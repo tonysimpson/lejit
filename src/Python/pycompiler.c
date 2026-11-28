@@ -336,32 +336,48 @@ psyco_cs_promo_stats(void)
 /*****************************************************************/
 /***   Meta functions                                          ***/
 
-DEFINEVAR PyObject *Psyco_Meta_Dict = NULL;
+static psyco_meta_t no_metas[1];
+DEFINEVAR psyco_meta_t *Psyco_Metas = no_metas;
+DEFINEVAR size_t Psyco_Metas_Mask = 0;
+static size_t nmetas = 0;
+
+static void
+meta_insert(void *c_function, void *psyco_function)
+{
+    size_t i = ((size_t)c_function >> 4) & Psyco_Metas_Mask;
+    while (Psyco_Metas[i].c_function != NULL &&
+           Psyco_Metas[i].c_function != c_function)
+        i = (i + 1) & Psyco_Metas_Mask;
+    if (Psyco_Metas[i].c_function == NULL)
+        nmetas++;
+    Psyco_Metas[i].c_function = c_function;
+    Psyco_Metas[i].meta = psyco_function;
+}
 
 DEFINEFN
 void
 Psyco_DefineMeta(void *c_function, void *psyco_function)
 {
-    PyObject *key;
-    PyObject *value;
-    if (Psyco_Meta_Dict == NULL) {
-        Psyco_Meta_Dict = PyDict_New();
-        if (Psyco_Meta_Dict == NULL)
-            return;
-    }
-    if (c_function == NULL) {
-        /* should not occur */
+    if (c_function == NULL)
         return;
-    }
-    key = PyLong_FromLong((long)c_function);
-    if (key != NULL) {
-        value = PyLong_FromLong((long)psyco_function);
-        if (value != NULL) {
-            PyDict_SetItem(Psyco_Meta_Dict, key, value);
-            Py_DECREF(value);
+    if (2 * (nmetas + 1) > Psyco_Metas_Mask + 1) {
+        psyco_meta_t *old = Psyco_Metas;
+        size_t old_size = old == no_metas ? 0 : Psyco_Metas_Mask + 1, i;
+        size_t size = old_size == 0 ? 512 : 2 * old_size;
+        Psyco_Metas = calloc(size, sizeof(psyco_meta_t));
+        if (Psyco_Metas == NULL) {
+            Psyco_Metas = old;
+            return;
         }
-        Py_DECREF(key);
+        nmetas = 0;
+        Psyco_Metas_Mask = size - 1;
+        for (i = 0; i < old_size; i++)
+            if (old[i].c_function != NULL)
+                meta_insert(old[i].c_function, old[i].meta);
+        if (old != no_metas)
+            free(old);
     }
+    meta_insert(c_function, psyco_function);
 }
 
 DEFINEFN
@@ -4612,6 +4628,25 @@ ex_direct_call(PsycoObject *po, vinfo_t *func, vinfo_t *callargs,
     return result;
 }
 
+/* whether the dict of the f(*a, **d) being compiled is one its own
+   instructions made, which nothing else holds: f(*a, **k) passes the local
+   k itself where no instruction merges it into a new dict */
+static bool
+ex_call_owns_dict(PsycoObject *po)
+{
+    le_code_t c = le_code(po->pr.co);
+    int pos = po->pr.next_instr;
+    int op = le_prev(c, &pos).op;
+    return op == BUILD_MAP || op == BUILD_CONST_KEY_MAP
+#if LE_HAS_OPCODE_DICT_MERGE
+           || op == DICT_MERGE
+#endif
+#if LE_HAS_OPCODE_BUILD_MAP_UNPACK_WITH_CALL
+           || op == BUILD_MAP_UNPACK_WITH_CALL
+#endif
+        ;
+}
+
 /* psyco_ext_do_call_ex's call, once callargs' type 't' is known */
 static vinfo_t *
 ex_call(PsycoObject *po, vinfo_t *func, vinfo_t *callargs, vinfo_t *kwargs,
@@ -4645,7 +4680,7 @@ ex_call(PsycoObject *po, vinfo_t *func, vinfo_t *callargs, vinfo_t *kwargs,
          Psyco_KnownType(func) == &PyMethod_Type)) {
         /* f(*args, **d) of a Python function, d an exact dict: its keywords
            bind at run time (psyfunc.c:psyco_dict_keywords) */
-        po->pr.ex_keywords = 1;
+        po->pr.ex_keywords = ex_call_owns_dict(po) ? EX_KEYWORDS_OWN : 1;
         result = ex_direct_call(po, func, callargs, kwargs);
         po->pr.ex_keywords = 0;
         goto done;
@@ -6171,6 +6206,83 @@ unpack_known_tuples(PsycoObject *po, int n)
 }
 #endif
 
+/* the tuple of n items, then the items of the exact tuple 'tail' */
+static PyObject *
+cimpl_tuple_after(PyObject **items, long n, PyObject *tail)
+{
+    Py_ssize_t i, m = PyTuple_GET_SIZE(tail);
+    PyObject *t = PyTuple_New(n + m);
+    if (t == NULL)
+        return NULL;
+    for (i = 0; i < n; i++) {
+        Py_INCREF(items[i]);
+        PyTuple_SET_ITEM(t, i, items[i]);
+    }
+    for (i = 0; i < m; i++) {
+        PyObject *o = PyTuple_GET_ITEM(tail, i);
+        Py_INCREF(o);
+        PyTuple_SET_ITEM(t, n + i, o);
+    }
+    return t;
+}
+
+/* f(a, *t) and (a, *t), t an exact tuple: the tuple CPython makes through
+   a list (LIST_EXTEND then LIST_TO_TUPLE, or BUILD_TUPLE_UNPACK), made at
+   once from the items 'known' holds (taken here), then t's. Nothing it
+   reads can change, and it runs no code. */
+static vinfo_t *
+tuple_after_items(PsycoObject *po, vinfo_array_t *known, vinfo_t *tail)
+{
+    vinfo_t *t = psyco_generic_call(
+        po, cimpl_tuple_after, CfCommonNewRefPyObject | CfNoPython | CfNoBlock,
+        "ilv", known, (long)known->count, tail);
+    array_delete(known, po);
+    if (t != NULL)
+        Psyco_AssertType(po, t, &PyTuple_Type);
+    return t;
+}
+
+#if LE_HAS_OPCODE_BUILD_TUPLE_UNPACK || \
+    LE_HAS_OPCODE_BUILD_TUPLE_UNPACK_WITH_CALL
+/* BUILD_TUPLE_UNPACK of the top n items where the last is an exact tuple
+   and the others tuples with known items: 1 when the tuple of their items
+   has replaced them, 0 when they are not, -1 on error */
+static int
+unpack_onto_tuple(PsycoObject *po, int n)
+{
+    vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
+    vinfo_array_t *known;
+    vinfo_t *tuple;
+    PyTypeObject *t;
+    int i, j, k, count = 0;
+    for (i = n; i > 1; i--) {
+        k = PsycoTuple_Load(NTOP(i));
+        if (k < 0)
+            return 0;
+        count += k;
+    }
+    t = Psyco_NeedType(po, NTOP(1));
+    if (t == NULL)
+        return -1;
+    if (t != &PyTuple_Type)
+        return 0;
+    known = array_new(count);
+    count = 0;
+    for (i = n; i > 1; i--)
+        for (j = 0; j < PsycoTuple_Load(NTOP(i)); j++) {
+            vinfo_t *item = PsycoTuple_GET_ITEM(NTOP(i), j);
+            vinfo_incref(item);
+            known->items[count++] = item;
+        }
+    tuple = tuple_after_items(po, known, NTOP(1));
+    if (tuple == NULL)
+        return -1;
+    POP_DECREF_N(n);
+    PUSH(tuple);
+    return 1;
+}
+#endif
+
 /* what a family's cases leave the main loop to do */
 enum {
     OPCODE_ELSEWHERE, /* not one of the family's opcodes */
@@ -7286,6 +7398,8 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
             vinfo_t *sum;
             int i, known;
             known = unpack_known_tuples(po, oparg);
+            if (known == 0)
+                known = unpack_onto_tuple(po, oparg);
             if (known < 0)
                 break;
             if (known > 0)
@@ -7335,6 +7449,8 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
             int i, known;
             if (opcode == BUILD_TUPLE_UNPACK) {
                 known = unpack_known_tuples(po, oparg);
+                if (known == 0)
+                    known = unpack_onto_tuple(po, oparg);
                 if (known < 0)
                     break;
                 if (known > 0)
@@ -7399,8 +7515,36 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
             vinfo_t *iterable;
             vinfo_t *list;
             vinfo_t *none_val;
+            int known;
             iterable = NTOP(1);
             list = NTOP(oparg + 1);
+            known = oparg == 1 ? PsycoList_Load(list) : -1;
+            if (known >= 0 && next_instr < le_code(po->pr.co).size &&
+                le_instr(le_code(po->pr.co), next_instr).op == LIST_TO_TUPLE &&
+                psyco_next_merge_point(po->pr.merge_points, next_instr)
+                        ->bytecode_position != next_instr) {
+                /* with the LIST_TO_TUPLE after it */
+                PyTypeObject *t = Psyco_NeedType(po, iterable);
+                if (t == NULL)
+                    break;
+                if (t == &PyTuple_Type) {
+                    vinfo_array_t *items = array_new(known);
+                    vinfo_t *tuple;
+                    int i;
+                    for (i = 0; i < known; i++) {
+                        items->items[i] = list->array->items[VLIST_ITEMS + i];
+                        vinfo_incref(items->items[i]);
+                    }
+                    tuple = tuple_after_items(po, items, iterable);
+                    if (tuple == NULL)
+                        break;
+                    POP_DECREF();
+                    POP_DECREF();
+                    PUSH(tuple);
+                    next_instr = le_instr(le_code(po->pr.co), next_instr).next;
+                    goto fine;
+                }
+            }
             none_val = psyco_generic_call(po, cimpl_list_extend,
                                           CfCommonNewRefPyObject, "vv", list,
                                           iterable);

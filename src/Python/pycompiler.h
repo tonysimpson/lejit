@@ -353,25 +353,26 @@ psyco_PyErr_Occurred(PsycoObject *po)
    from the standard version).
 */
 
-EXTERNVAR PyObject *Psyco_Meta_Dict; /* key is an int holding the
-                                        address of the C function, value is
-                                        an int holding the address
-                                        of the corresponding Psyco function. */
+/* The metas by C function: open addressing on the address, at most half
+   full; an empty slot's c_function is NULL. */
+typedef struct {
+    void *c_function;
+    void *meta;
+} psyco_meta_t;
+EXTERNVAR psyco_meta_t *Psyco_Metas;
+EXTERNVAR size_t Psyco_Metas_Mask; /* the table's size minus one */
 EXTERNFN void
 Psyco_DefineMeta(void *c_function, void *psyco_function);
 PSY_INLINE void *
 Psyco_Lookup(void *c_function)
 {
-    PyObject *value;
-    PyObject *key = PyLong_FromLong((long)c_function);
-    if (key == NULL || LE_FAIL(LE_FAIL_LOOKUP))
-        OUT_OF_MEMORY();
-    value = PyDict_GetItem(Psyco_Meta_Dict, key);
-    Py_DECREF(key);
-    if (value != NULL)
-        return (void *)PyLong_AS_LONG(value);
-    else
-        return NULL;
+    size_t i = ((size_t)c_function >> 4) & Psyco_Metas_Mask;
+    while (Psyco_Metas[i].c_function != c_function) {
+        if (Psyco_Metas[i].c_function == NULL)
+            return NULL;
+        i = (i + 1) & Psyco_Metas_Mask;
+    }
+    return Psyco_Metas[i].meta;
 }
 
 /*** To map the content of a Python module to meta-implementations. ***/

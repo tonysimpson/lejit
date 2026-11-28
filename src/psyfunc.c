@@ -244,18 +244,38 @@ keyword_params_left(PyCodeObject *co, Py_ssize_t npos, Py_ssize_t *base)
     return total_args - *base;
 }
 
+/* a new dict of the items of 'd' before the one PyDict_Next stepped to
+   'end' over */
+static PyObject *
+dict_of_first(PyObject *d, Py_ssize_t end)
+{
+    PyObject *first = PyDict_New(), *key, *value;
+    Py_ssize_t pos = 0;
+    if (first == NULL)
+        return NULL;
+    while (PyDict_Next(d, &pos, &key, &value) && pos < end) {
+        if (PyDict_SetItem(first, key, value) < 0) {
+            Py_DECREF(first);
+            return NULL;
+        }
+    }
+    return first;
+}
+
 /* The keyword arguments of an f(*a, **d) call of the function 'func',
    whose code 'co' was compiled with 'npos' positional arguments, bound as
    ceval's binder binds them: out[i] gets the parameter base + i
    (keyword_params_left) from the exact dict 'd', or its default from
-   'func', then, where co takes **kwargs, a new dict of the rest, in d's
-   order. Each a new reference. 1 when bound; 0 where ceval's binder
+   'func', then, where co takes **kwargs, a dict of the rest, in d's
+   order: d itself where 'own' (the call site made d, so nothing else
+   holds it) and every key is left over, else a new one. Each a new
+   reference. 1 when bound; 0 where ceval's binder
    raises, or would compare a key that isn't an exact str by running code:
    every out[] is then None, and the real call follows; -1 on an error. No
    code runs: the keys are exact str. */
 static int
 cimpl_bind_dict(PyObject *func, PyCodeObject *co, long npos, PyObject *d,
-                PyObject **out)
+                long own, PyObject **out)
 {
     Py_ssize_t base, nleft = keyword_params_left(co, npos, &base);
     Py_ssize_t i, j, pos = 0, total_args = base + nleft;
@@ -265,10 +285,12 @@ cimpl_bind_dict(PyObject *func, PyCodeObject *co, long npos, PyObject *d,
     Py_ssize_t first = 0;
 #endif
     bool varkw = (co->co_flags & CO_VARKEYWORDS) != 0;
+    /* d becomes **kwargs while every key seen so far is left over */
+    bool keep = own && varkw;
     PyObject *key, *value, *rest = NULL;
     int r = 0;
     for (i = 0; i < nleft; i++) out[i] = NULL;
-    if (varkw && (rest = PyDict_New()) == NULL) {
+    if (varkw && !keep && (rest = PyDict_New()) == NULL) {
         r = -1;
         goto fail;
     }
@@ -290,9 +312,19 @@ cimpl_bind_dict(PyObject *func, PyCodeObject *co, long npos, PyObject *d,
         if (j < base)
             goto fail; /* multiple values */
         if (j < total_args) {
+            if (keep) {
+                /* a parameter: the keys before it are the rest */
+                if ((rest = dict_of_first(d, pos)) == NULL) {
+                    r = -1;
+                    goto fail;
+                }
+                keep = false;
+            }
             Py_INCREF(value);
             out[j - base] = value;
         }
+        else if (keep)
+            continue;
         else if (rest == NULL)
             goto fail; /* unexpected, or positional-only */
         else if (PyDict_SetItem(rest, key, value) < 0) {
@@ -326,6 +358,10 @@ cimpl_bind_dict(PyObject *func, PyCodeObject *co, long npos, PyObject *d,
         }
         Py_INCREF(value);
         out[i] = value;
+    }
+    if (keep) {
+        Py_INCREF(d);
+        rest = d;
     }
     if (varkw)
         out[nleft] = rest;
@@ -1317,11 +1353,13 @@ psyco_dict_keywords(PsycoObject *po, vinfo_t *kw)
    positional arguments and the run-time dict 'kw', bound by
    cimpl_bind_dict: *names (a new tuple) and *values the parameters and
    their values, then **kwargs in values->items[count of names] where co
-   takes it. 1, or 0 for the real call (tested at run time), or -1 on an
-   error. */
+   takes it, which is kw itself where 'own' (the call site made kw) and
+   nothing else names a parameter. 1, or 0 for the real call (tested at
+   run time), or -1 on an error. */
 static int
 bind_dict_keywords(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co, int npos,
-                   vinfo_t *kw, PyObject **names, vinfo_array_t **values)
+                   vinfo_t *kw, bool own, PyObject **names,
+                   vinfo_array_t **values)
 {
     Py_ssize_t i, base, nleft = keyword_params_left(co, npos, &base);
     bool varkw = (co->co_flags & CO_VARKEYWORDS) != 0;
@@ -1337,9 +1375,9 @@ bind_dict_keywords(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co, int npos,
         PyTuple_SET_ITEM(*names, i, name);
     }
     out = array_new(nleft + varkw);
-    status =
-        psyco_generic_call(po, cimpl_bind_dict, CfReturnTypeInt | CfPyErrIfNeg,
-                           "vllvA", vfunc, (long)co, (long)npos, kw, out);
+    status = psyco_generic_call(
+        po, cimpl_bind_dict, CfReturnTypeInt | CfPyErrIfNeg, "vllvlA", vfunc,
+        (long)co, (long)npos, kw, (long)own, out);
     r = status == NULL ? -1 : runtime_NON_NULL_t(po, status);
     if (r <= 0) {
         array_delete(out, po);
@@ -1374,6 +1412,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     struct fncall_arg_s fncall;
     /* an f(*a, **d) call's dict, bound at run time (bind_dict_keywords) */
     bool dict_kw = psyco_dict_keywords(po, kw);
+    bool own_dict = po->pr.ex_keywords == EX_KEYWORDS_OWN;
     vinfo_array_t *dict_values = NULL;
     vinfo_t *kwdict = NULL;
     /* a bound method's f(*a, **kw) call, which CPython runs from C */
@@ -1479,8 +1518,8 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
        only to check it: its cells were made for the body. A generator's
        binding is checked here and done again by its consumer. */
     if (dict_kw) {
-        switch (bind_dict_keywords(po, vfunc, co, tuple_size, kw, &kwnames,
-                                   &dict_values)) {
+        switch (bind_dict_keywords(po, vfunc, co, tuple_size, kw, own_dict,
+                                   &kwnames, &dict_values)) {
             case 1:
                 break;
             case 0:
