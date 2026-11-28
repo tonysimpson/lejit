@@ -4650,10 +4650,8 @@ static bool
 ex_call_owns_dict(PsycoObject *po)
 {
     le_code_t c = le_code(po->pr.co);
-    int op;
-    if (po->pr.next_instr <= 0)
-        return false;
-    op = le_instr(c, le_prev(c, po->pr.next_instr)).op;
+    int pos = po->pr.next_instr;
+    int op = le_prev(c, &pos).op;
     return op == BUILD_MAP || op == BUILD_CONST_KEY_MAP
 #if LE_HAS_OPCODE_DICT_MERGE
            || op == DICT_MERGE
