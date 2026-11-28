@@ -220,6 +220,47 @@ def mutation(n):
     return out
 
 
+KEPT = []
+
+
+def keeps(*args, **kw):
+    KEPT.append(kw)
+    kw['seen'] = len(KEPT)
+    return kw
+
+
+def binds_some(a, b=0, c=1, **rest):
+    rest['added'] = a
+    return a, b, c, list(rest.items())
+
+
+def own_dicts(n):
+    # the dict a call site makes can be the callee's **kwargs; one the
+    # caller holds never is, and a callee binding some keys gets the rest
+    del KEPT[:]
+    out = []
+    for i in range(n):
+        d = {'q': i}
+        k1 = keeps(**d)
+        k2 = keeps(*(), **d)
+        k3 = keeps(x=i, **d)
+        k4 = keeps(*(i,), x=i)
+        out.append((d, k1, k2, k3, k4, k1 is d, k2 is d, k3 is d,
+                    k1 is k2, KEPT[-4] is k1))
+        out.append(binds_some(i, x=1, b=2, y=3, **{'z': 4}))
+        out.append(binds_some(i, **{'b': 2, 'x': 1, 'y': 3}))
+        out.append(binds_some(i, **{'x': 1, 'y': 3, 'c': 5}))
+        out.append(binds_some(i, **{'x': 1, 'c': 5, 'y': 3, 'b': 6}))
+        out.append(binds_some(i, **{'c': 5}))
+        out.append(binds_some(i, x=1, **Sub(b=1)))
+        out.append(binds_some(i, x=1, **Mapping()))
+        try:
+            out.append(binds_some(i, x=1, **{'q': 2, 'a': 3}))
+        except TypeError as e:
+            out.append(str(e))
+    return out, KEPT[:]
+
+
 def gen(a, b=0, **k):
     yield a
     yield b
@@ -240,4 +281,5 @@ CASES = [
     ('order', [(2,)], {}),
     ('mutation', [(2,)], {}),
     ('generators', [(2,)], {}),
+    ('own_dicts', [(3,)], {}),
 ]

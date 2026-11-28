@@ -113,6 +113,9 @@ typedef struct {
     int b_level;   /* the value stack's depth in it */
 } le_block_t;
 
+/* pr.ex_keywords for a dict no one else holds */
+#define EX_KEYWORDS_OWN 2
+
 typedef struct {
     PyCodeObject *co; /* code object we are compiling */
     int next_instr;   /* next instruction to compile, maybe |NEXT_INSTR_POP */
@@ -147,7 +150,8 @@ typedef struct {
                                (psyfunc.c:psyco_call_pyfunc) */
     char ex_keywords;       /* the call being compiled is an f(*a, **d)
                                call whose keywords are a run-time exact dict
-                               the binder may read (psyco_dict_keywords) */
+                               the binder may read (psyco_dict_keywords);
+                               EX_KEYWORDS_OWN where the call site made d */
     char ex_method;         /* the call being compiled is an f(*a, **kw)
                                of a bound method, which CPython runs from C
                                (PyObject_Call) */
