@@ -1111,6 +1111,7 @@ vinfo_t *
 PsycoCtypes_Call(PsycoObject *po, PyTypeObject *tp, vinfo_t *vf,
                  vinfo_t *vargs, vinfo_t *kw)
 {
+    static PyObject *s_flags = NULL; /* made once: a compile makes no str */
     PyObject *f, *flags, *restype, *converters;
     seen_fields_t *fs;
     vinfo_t *w[MAX_ARGS], *vptr, *vfn, *vts, *r;
@@ -1146,7 +1147,9 @@ PsycoCtypes_Call(PsycoObject *po, PyTypeObject *tp, vinfo_t *vf,
     if (fs == NULL || fs->fields[4] != NULL || fs->fields[3] != NULL ||
         fs->fields[5] != NULL)
         return NULL;
-    flags = PyObject_GetAttrString((PyObject *)tp, "_flags_");
+    if (s_flags == NULL)
+        s_flags = PyUnicode_InternFromString("_flags_");
+    flags = s_flags == NULL ? NULL : PyObject_GetAttr((PyObject *)tp, s_flags);
     if (flags == NULL) {
         PyErr_Clear();
         return NULL;
