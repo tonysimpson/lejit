@@ -103,7 +103,7 @@ K = 3
 
 
 # small enough to be inlined into make_many's loop, and reads a global, so
-# its inlined body has a join point
+# its inlined body has a guarded site
 def made_and_used(i):
     class C:
         k = i + K

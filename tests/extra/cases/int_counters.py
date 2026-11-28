@@ -82,14 +82,14 @@ def unpacked_from_constant(n):
 
 def _check_pair(result, expected):
     # as test_math's testFrexp: loop-free, so it is inlined, and 'abs' is a
-    # split site whose block starts at a join point
+    # guarded site
     (m, e), (em, ee) = result, expected
     return abs(m - em) < 1e-9 and e == ee, m + e + em + ee
 
 
 def inlined_constant_arg(n):
     # the inlined call's constant argument (0, 0) is unpacked into locals
-    # that share its items; then a join point in the inlined frame
+    # that share its items; then a guarded site in the inlined frame
     out = []
     for i in range(n):
         out.append(_check_pair((0.0, 0), (0, 0)))

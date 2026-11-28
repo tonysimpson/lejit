@@ -90,7 +90,6 @@ typedef struct parked_state_s {
             unsigned long mp_serial;
             int respawn_cnt, stack_base, stack_level;
             short fixpath[FIXPATH_MAX]; /* ended by -1 if shorter */
-            char split_after_global;
         };
     };
 } parked_state_t;
@@ -145,14 +144,6 @@ EXTERNVAR bool psyco_compatible_keep_facts;
    (lejit._core._stats()['fact_drops']) */
 EXTERNVAR long psyco_stat_fact_drops;
 #endif
-/* the same, at a join point (vcompiler.c:psyco_compile_join): with
-   'drop_fields' the known fields of a run-time value that the snapshot
-   hasn't are dropped at any depth, not only below the first two
-   (compatible_array, CHECK_FOR_NULL) */
-EXTERNFN vcompatible_t *
-psyco_compatible_join(PsycoObject *po, global_entries_t *pattern,
-                      bool drop_fields);
-
 /* What psyco_compatible() can reject a snapshot by without reading it:
    for the first 63 vlocals, two bits each of what the item must be in a
    state that matches (b1:b0 = 00 anything, 01 run-time, 10 compile-time,
@@ -401,8 +392,29 @@ runtime_condition_t(PsycoObject *po, condition_code_t cond)
    they must *always* get called in a sequence that doesn't depend on external
    factors that may change. If a call is in one branch on an if/else, for
    example, then you must make sure that the "if" condition cannot give a
-   different result during later respawning. See load_global for a what to do
-   if this is not the case. */
+   different result during later respawning: read such a condition through
+   LE_LOG_READ. */
+
+/* A compile-time read of state that may change between a block's compile
+   and a replay of it (a dict's contents, a type's attributes): 'var', as
+   read now, is logged with the block (CodeBufferObject.log) by its
+   compile, and overwritten with the logged value in a replay, so that the
+   replay decides as the compile did. Each block's reads are logged in
+   order; a replay reads the log of each block of its chain in turn
+   (do_respawn_body). 'witness' (checked builds only) stands for the
+   state read, or is 0: a replay that finds it unchanged checks that the
+   read gives the logged value again. */
+#if ALL_CHECKS
+EXTERNFN void
+psyco_log_read(PsycoObject *po, void *var, size_t size,
+               unsigned long witness);
+#define LE_LOG_READ(po, var, witness) \
+    psyco_log_read(po, &(var), sizeof(var), witness)
+#else
+EXTERNFN void
+psyco_log_read(PsycoObject *po, void *var, size_t size);
+#define LE_LOG_READ(po, var, witness) psyco_log_read(po, &(var), sizeof(var))
+#endif
 
 /* the following functions let you test at compile-time the fact that a
    value is 0 or not. Returns 0 or 1, or -1 in case of error.

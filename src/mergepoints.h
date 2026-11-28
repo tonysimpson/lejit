@@ -105,10 +105,6 @@ psyco_inline_loop_head(PyObject *mergepoints, int *pause);
 EXTERNFN mergepoint_t *
 psyco_exact_merge_point(PyObject *mergepoints, int position);
 
-/* The snapshots of the blocks started at 'position' after a split site
-   (vcompiler.c:psyco_compile_join); NULL if out of memory. */
-EXTERNFN global_entries_t *
-psyco_join_point(PyObject *mergepoints, int position);
 /* whether 'ge' is one of this report's lists (codemanager.c) */
 EXTERNFN bool
 psyco_ge_in_report(PyObject *mergepoints, global_entries_t *ge);

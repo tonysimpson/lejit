@@ -8,8 +8,8 @@
  *    known. So an opcode must do nothing irreversible before the last point
  *    where it can fail or promote (use TOP(), and POP() only at the end).
  *  - LOAD_GLOBAL is a constant behind a dict-version guard whose failure
- *    respawns (load_global_cached); the block is split after each such
- *    site so that a respawn replay never re-decides one.
+ *    respawns (load_global_cached); a respawn replay takes what the site
+ *    read from the log (LE_LOG_READ), so it never re-decides one.
  *  - Most of the switch's cases are translated from CPython's ceval.c
  *    (the stack, locals, cells, jumps, operators, attributes and the
  *    BUILD_ cases); the others are written for LeJIT. In front of the
@@ -2761,6 +2761,19 @@ load_global_rearmed(PsycoObject *po, changed_global_t *cg, vinfo_t **result)
                                cg->name, &sg->vg, result);
 }
 
+#if ALL_CHECKS
+/* what a cached site's read depends on, for LE_LOG_READ: 0 if unknown */
+static unsigned long
+globals_witness(PyObject *globals, PyObject *builtins)
+{
+    global_guard_t tags;
+    global_tags_set(&tags, globals, builtins != NULL ? builtins : globals);
+    if (tags.tags[0] == 0 || tags.tags[1] == 0)
+        return 0;
+    return (unsigned long)(tags.tags[0] * 1000003u ^ tags.tags[1]);
+}
+#endif
+
 /* The value at 'name' in 'globals', then 'builtins', cached; or, with
    'module' set and 'builtins' NULL, a module's attribute from its dict
    'globals', whose guard is always the entry form, which reads no tags:
@@ -2781,7 +2794,11 @@ load_cached(PsycoObject *po, PyObject *globals, PyObject *builtins,
     global_absent_t absent;
     long shape = 0, offset = 0;
     char form = GLOBAL_TAGS;
-    bool varying;
+    bool varying, uncounted = false;
+    struct {
+        PyObject *value;
+        long varying; /* loaded at run time: no watcher counts */
+    } seen;
 
     *result = NULL;
     if (module != NULL && (key = PyTuple_Pack(2, module, name)) == NULL)
@@ -2810,21 +2827,28 @@ load_cached(PsycoObject *po, PyObject *globals, PyObject *builtins,
     }
 #if !LE_HAS_DICT_VERSION_TAG
     /* the other forms compare the counts of LeJIT's dict watcher */
-    if (form != GLOBAL_ENTRY &&
-        (le_dict_counter((PyDictObject *)globals) == NULL ||
-         le_dict_counter((PyDictObject *)builtins) == NULL))
-        return load_global_varying(po, globals, builtins, NULL, name, NULL,
-                                   result);
+    uncounted = form != GLOBAL_ENTRY &&
+                (le_dict_counter((PyDictObject *)globals) == NULL ||
+                 le_dict_counter((PyDictObject *)builtins) == NULL);
 #endif
+    seen.value = value;
+    seen.varying = uncounted;
 
     /* A respawn replays compilation from the block's snapshot with the
-       dicts as they are then, so a cached site must not be re-decided:
-       - both forms of the guard change the compiler's state in the same
-         way, and a replay's guard is trashed, so the replay may take
-         either;
-       - the block ends right after the site (split_after_global), so no
-         later respawn point replays through it: later blocks start from a
-         snapshot holding the constant. */
+       dicts as they are then, so the site decides from the log. Every
+       form of the guard changes the compiler's state in the same way, and
+       a replay's guard is trashed, so a replay that now finds another
+       value only needs a form that shows any value: the entry form. */
+    LE_LOG_READ(po, seen, globals_witness(globals, builtins));
+    if (seen.varying)
+        return load_global_varying(po, globals, builtins, NULL, name, NULL,
+                                   result);
+    if (seen.value != value || uncounted) {
+        value = seen.value;
+        form = GLOBAL_ENTRY;
+        shape = -1;
+        offset = 0;
+    }
     if (is_respawning(po))
         guard = &respawn_guard;
     else {
@@ -2866,7 +2890,6 @@ load_cached(PsycoObject *po, PyObject *globals, PyObject *builtins,
     }
     cg = (changed_global_t *)psyco_prepare_respawn_ex(
         po, cc, &do_changed_global, sizeof(changed_global_t));
-    po->pr.split_after_global = 1;
     if (cg != NULL) {
         cg->resume = po->code;
         LE_RELOC_SLOT(&cg->resume);
@@ -10457,7 +10480,6 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 (next_instr >= bytecode.size ||
                  !keeps_pieces(le_instr(bytecode, next_instr).op) ||
                  mp->bytecode_position == next_instr ||
-                 po->pr.split_after_global ||
                  (po->codelimit - po->code) < BUFFER_MARGIN) &&
                 !PsycoList_ForcePieces(po, NULL))
                 break;
@@ -10484,22 +10506,6 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                         mp = NULL;
                     code1 = psyco_compile(po, mp, false);
                     goto finished;
-                }
-            }
-
-            /* end the block after a guarded site (load_global_cached,
-               pobject.c): a new buffer, contiguous, with its own snapshot,
-               kept at this instruction so that a branch respawned from the
-               site's checks can join it (vcompiler.c:psyco_compile_join) */
-            if (po->pr.split_after_global) {
-                po->pr.split_after_global = 0;
-                if (!is_respawning(po) &&
-                    mp->bytecode_position != next_instr) {
-                    SAVE_NEXT_INSTR(next_instr);
-                    code1 = psyco_compile_join(
-                        po, psyco_join_point(po->pr.merge_points, next_instr));
-                    if (code1 != NULL)
-                        goto finished;
                 }
             }
 
