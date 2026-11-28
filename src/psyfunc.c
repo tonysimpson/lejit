@@ -1099,8 +1099,10 @@ psyco_tracing_on(PsycoObject *po)
    tested that its globals are this frame's) the caller's after a run-time
    test that they are the same, the call being the real one where not. Else
    the caller's when the globals are the same, or the globals'
-   __builtins__. The globals' are read at compile time, so a module's
-   __builtins__ replaced after a call site compiled is not seen there. */
+   __builtins__ as first seen for them (psyco_record, so a replay finds the
+   same), which compiled code checks at the call ('at_call'), the call being
+   the real one where they changed. A pending generator's frame took its
+   builtins at the call, so its later uses check nothing. */
 static bool
 same_globals(PsycoObject *po, vinfo_t *vglobals)
 {
@@ -1113,7 +1115,7 @@ same_globals(PsycoObject *po, vinfo_t *vglobals)
 
 static int
 callee_builtins(PsycoObject *po, vinfo_t *vfunc, vinfo_t *vglobals,
-                vinfo_t **out)
+                bool at_call, vinfo_t **out)
 {
     PyObject *b;
 #if LE_HAS_FRAME_BUILTINS_OF_FUNCTION
@@ -1152,7 +1154,10 @@ callee_builtins(PsycoObject *po, vinfo_t *vfunc, vinfo_t *vglobals,
     vinfo_incref(LOC_BUILTINS);
     *out = LOC_BUILTINS;
     return 1;
-#endif
+#else
+    /* globals -> their builtins first seen */
+    static le_addrmap_t seen_builtins;
+    PyObject *globals, **rec;
     if (same_globals(po, vglobals)) {
         vinfo_incref(LOC_BUILTINS);
         *out = LOC_BUILTINS;
@@ -1160,10 +1165,33 @@ callee_builtins(PsycoObject *po, vinfo_t *vfunc, vinfo_t *vglobals,
     }
     if (!is_compiletime(vglobals->source))
         return 0;
-    b = psy_get_builtins((PyObject *)CompileTime_Get(vglobals->source)->value);
+    globals = (PyObject *)CompileTime_Get(vglobals->source)->value;
+    rec = psyco_record(&seen_builtins, globals);
+    if (*rec == NULL) {
+        *rec = psy_get_builtins(globals);
+        Py_INCREF(*rec);
+    }
+    b = *rec;
+    if (at_call) {
+        condition_code_t cc;
+        vinfo_t *vexp, *vb = psyco_generic_call(po, psy_get_builtins,
+                                                CfReturnTypePtr | CfNoPython,
+                                                "v", vglobals);
+        if (vb == NULL)
+            return -1;
+        vexp = vinfo_new(CompileTime_New((long)b));
+        cc = integer_cmp(po, vb, vexp, Py_NE);
+        vinfo_decref(vexp, po);
+        vinfo_decref(vb, po);
+        if (cc == CC_ERROR)
+            return -1;
+        if (runtime_condition_f(po, cc))
+            return 0;
+    }
     Py_INCREF(b); /* owned by the constant, as in PsycoObject_FromCode */
     *out = vinfo_new(CompileTime_NewSk(sk_new((long)b, SkFlagPyObj)));
     return 1;
+#endif
 }
 
 #define MAX_CALL_FREES 64
@@ -1484,7 +1512,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     /* prepare a frame */
     if (!fncall_init(&fncall, co, nfrees))
         goto fail_to_default; /* unsupported bytecode features */
-    switch (callee_builtins(po, vfunc, vglobals, &vbuiltins)) {
+    switch (callee_builtins(po, vfunc, vglobals, true, &vbuiltins)) {
         case 1:
             break;
         case 0:
@@ -1783,7 +1811,7 @@ genexpr_bind(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
 #else
     (void)comp;
 #endif
-    if (callee_builtins(po, vfunc, vglobals, &vbuiltins) != 1)
+    if (callee_builtins(po, vfunc, vglobals, false, &vbuiltins) != 1)
         psyco_fatal_msg("generator builtins");
     /* the defaults are among the arguments (args_with_defaults), and their
        count bound at the call */
@@ -2372,7 +2400,7 @@ vgen_start(PsycoObject *po, vinfo_t *vgen, PyCodeObject *co,
     long start = le_gen_record_start_unit(co, &takes_iter);
     long nstack = takes_iter ? 1 + LE_HAS_GET_ITER_INDEX : 0;
     int r, i;
-    if (callee_builtins(po, vfunc, vglobals, &vb) != 1)
+    if (callee_builtins(po, vfunc, vglobals, false, &vb) != 1)
         return 0;
     vt = vinfo_new(CompileTime_New((long)t));
     r = gen_run_tests(po, co, vt, vts, NULL, &record_layout, vglobals, vb);
@@ -2917,7 +2945,7 @@ pending_runnable(PsycoObject *po, vinfo_t *v)
     }
     /* psyco_call_genexpr's builtins: of a function known now or still
        virtual (psyco_call_pyfunc), so with nothing emitted */
-    if (callee_builtins(po, vfunc, v->array->items[iGENEXPR_GLOBALS],
+    if (callee_builtins(po, vfunc, v->array->items[iGENEXPR_GLOBALS], false,
                         &vbuiltins) != 1)
         return false;
     vinfo_decref(vbuiltins, po);

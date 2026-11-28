@@ -151,6 +151,40 @@ def coroutine_raises_inlined(n):
     return out
 
 
+# functions of other globals: up to 3.9 each frame takes its builtins
+# from its globals' __builtins__ when the call is made, later ones from
+# the function
+OTHER = {'__builtins__': __builtins__}
+exec('def other_len(x):\n'
+     '    return len(x)\n'
+     'def other_lens(x):\n'
+     '    yield len(x)\n', OTHER)
+other_len = OTHER['other_len']
+other_lens = OTHER['other_lens']
+
+
+def fake_len(x):
+    return -1
+
+
+def builtins_replaced(n):
+    out = []
+    for i in range(n):
+        out.append(other_len('ab'))
+        for v in other_lens('abc'):
+            out.append(v)
+    OTHER['__builtins__'] = {'len': fake_len}
+    try:
+        out.append(other_len('ab'))
+        g = other_lens('abc')
+    finally:
+        OTHER['__builtins__'] = __builtins__
+    for v in g:
+        out.append(v)
+    out.append(other_len('ab'))
+    return out
+
+
 CASES = [
     ('rebound', [(8,)], {}),
     ('deleted', [(6,)], {}),
@@ -161,4 +195,5 @@ CASES = [
     ('traceback_locals', [(3,)], {}),
     ('first_items', [(6,)], {}),
     ('coroutine_raises_inlined', [(3,)], {}),
+    ('builtins_replaced', [(20,)], {}),
 ]
