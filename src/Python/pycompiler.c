@@ -4643,6 +4643,27 @@ ex_direct_call(PsycoObject *po, vinfo_t *func, vinfo_t *callargs,
     return result;
 }
 
+/* whether the dict of the f(*a, **d) being compiled is one its own
+   instructions made, which nothing else holds: f(*a, **k) passes the local
+   k itself where no instruction merges it into a new dict */
+static bool
+ex_call_owns_dict(PsycoObject *po)
+{
+    le_code_t c = le_code(po->pr.co);
+    int op;
+    if (po->pr.next_instr <= 0)
+        return false;
+    op = le_instr(c, le_prev(c, po->pr.next_instr)).op;
+    return op == BUILD_MAP || op == BUILD_CONST_KEY_MAP
+#if LE_HAS_OPCODE_DICT_MERGE
+           || op == DICT_MERGE
+#endif
+#if LE_HAS_OPCODE_BUILD_MAP_UNPACK_WITH_CALL
+           || op == BUILD_MAP_UNPACK_WITH_CALL
+#endif
+        ;
+}
+
 /* psyco_ext_do_call_ex's call, once callargs' type 't' is known */
 static vinfo_t *
 ex_call(PsycoObject *po, vinfo_t *func, vinfo_t *callargs, vinfo_t *kwargs,
@@ -4676,7 +4697,7 @@ ex_call(PsycoObject *po, vinfo_t *func, vinfo_t *callargs, vinfo_t *kwargs,
          Psyco_KnownType(func) == &PyMethod_Type)) {
         /* f(*args, **d) of a Python function, d an exact dict: its keywords
            bind at run time (psyfunc.c:psyco_dict_keywords) */
-        po->pr.ex_keywords = 1;
+        po->pr.ex_keywords = ex_call_owns_dict(po) ? EX_KEYWORDS_OWN : 1;
         result = ex_direct_call(po, func, callargs, kwargs);
         po->pr.ex_keywords = 0;
         goto done;
