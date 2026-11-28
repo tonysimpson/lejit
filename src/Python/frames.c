@@ -29,7 +29,7 @@
  * first, as they are then (view_sync). A traceback's frame gets
  * the locals when the exception leaves the frame (psyco_frame_write_locals);
  * the frame that catches it takes its kept frame as the entry's
- * (psyco_innermost_view), which reads them while it runs and gets them at
+ * (psyco_innermost_frame), which reads them while it runs and gets them at
  * the end while something else holds it (pycompiler.c:end_word); a
  * virtual list becomes real as it becomes one of its locals
  * (end_local_readable). Known gaps: virtual lists in other frames,
@@ -2470,9 +2470,10 @@ psyco_activation_returned(long *sp)
 static stack_frame_info_t **
 innermost_slot(FrameRuntime **run);
 
-DEFINEFN
-PyFrameObject *
-psyco_innermost_activation(PyCodeObject *co)
+/* the frame object kept for the innermost compiled frame, or the frame
+   inlined in it, if it is of code 'co' (borrowed), else NULL */
+static PyFrameObject *
+innermost_activation(PyCodeObject *co)
 {
     FrameRuntime *run;
     PyFrameObject *g;
@@ -2498,9 +2499,12 @@ psyco_innermost_activation(PyCodeObject *co)
     return a->frame;
 }
 
-DEFINEFN
-PyFrameObject *
-psyco_innermost_view(PyCodeObject *co, PyObject *globals, PyObject **word)
+/* the kept frame of the innermost compiled frame, a compiled callee or a
+   frameless run's own frame of code 'co' in 'globals', made now and kept
+   until the frame ends, standing for the call in its end word 'word' (a
+   new reference); else NULL */
+static PyFrameObject *
+innermost_view(PyCodeObject *co, PyObject *globals, PyObject **word)
 {
     FrameRuntime *run;
     stack_frame_info_t **slot = innermost_slot(&run), **own;
@@ -2522,17 +2526,29 @@ psyco_innermost_view(PyCodeObject *co, PyObject *globals, PyObject **word)
                       word);
 }
 
-DEFINEFN
-PyFunctionObject *
-psyco_innermost_function(PyCodeObject *co)
+/* the function of the innermost compiled frame, if it is of code 'co'
+   (any if NULL) and LeJIT knows it; a real frame's only if 'real'
+   (borrowed), else NULL */
+static PyFunctionObject *
+innermost_function(PyCodeObject *co, bool real)
 {
     FrameRuntime *run;
     stack_frame_info_t **slot = innermost_slot(&run);
     if (slot != NULL)
-        return (*slot)->co == co ? record_function(slot, 0) : NULL;
-    if (run == NULL || run->psy_code != co)
+        return co == NULL || (*slot)->co == co ? record_function(slot, 0)
+                                               : NULL;
+    if (run == NULL || (co != NULL && run->psy_code != co))
         return NULL;
-    return run->frame != NULL ? le_frame_function(run->frame) : run->func;
+    if (run->frame == NULL)
+        return run->func;
+    return real ? le_frame_function(run->frame) : NULL;
+}
+
+DEFINEFN
+PyFunctionObject *
+psyco_innermost_function(PyCodeObject *co)
+{
+    return innermost_function(co, true);
 }
 
 /* A frame object for a frame pvisitframes visits: a real frame, or a new
@@ -3606,7 +3622,7 @@ psyco_frame_link_callee(PyFrameObject *callee, PyFrameObject *f)
         if (!runs_compiled(back))
             return;
         /* the root slot is even while that code is in a compiled callee or
-           inlined frame (psyco_running_real_frame) */
+           inlined frame (running_real_frame) */
         fr = psyco_frame_start_get(le_frame_of(back));
         if ((((long)**fr->psy_frames_start) & 1) != 0)
             return;
@@ -3631,7 +3647,7 @@ psyco_frame_called_from_callee(le_frame_t *back)
     FrameRuntime *fr = run_at(f);
     /* a frameless run entered at it made the call, or the root slot is
        even while the code is in a compiled callee or inlined frame
-       (psyco_running_real_frame) */
+       (running_real_frame) */
     if (fr != NULL && run_frameless(fr))
         return !fr->resumed;
     if (f != back)
@@ -3767,9 +3783,10 @@ psyco_end_word_shared(PyObject **word)
     return 0;
 }
 
-DEFINEFN
-PyFrameObject *
-psyco_running_real_frame(PyCodeObject *co)
+/* the real frame, if the compiled code 'co' making the current C call is
+   the one LeCode_Run runs (not a compiled callee); borrowed, or NULL */
+static PyFrameObject *
+running_real_frame(PyCodeObject *co)
 {
     le_frame_t *f = le_frame_current(PyThreadState_GET());
     FrameRuntime *fstart;
@@ -3783,6 +3800,22 @@ psyco_running_real_frame(PyCodeObject *co)
         (((long)**fstart->psy_frames_start) & 1) == 0)
         return NULL;
     return le_frame_object(f);
+}
+
+DEFINEFN PyFrameObject *
+psyco_innermost_frame(PyCodeObject *co, PyObject *globals, PyObject **word,
+                      int make)
+{
+    PyFrameObject *f = running_real_frame(co);
+    if (f == NULL && make && word != NULL &&
+        (f = innermost_view(co, globals, word)) != NULL)
+        return f; /* found or made, in one walk */
+    if (f == NULL)
+        f = innermost_activation(co);
+    if (f == NULL && word != NULL)
+        f = (PyFrameObject *)*word;
+    Py_XINCREF(f);
+    return f;
 }
 
 static PyObject *original_getframe = NULL;
@@ -5145,19 +5178,18 @@ visit_innermost(const visited_frame_t *v, void *unused)
 }
 
 /* the innermost frame Python sees, a new reference or NULL, linked by
-   f_back to the frames out as sys._getframe's is if 'linked', with its
-   locals now if 'locals'. Any exception set stays. */
+   f_back to the frames out as sys._getframe's is, at its place. Any
+   exception set stays. */
 static PyFrameObject *
-capi_innermost(int linked, int locals)
+capi_innermost(void)
 {
     PyObject *t, *v, *tb;
     PyFrameObject *f;
     PyErr_Fetch(&t, &v, &tb);
     capi_finding = 1;
-    f = linked ? linked_frame(0, NULL)
-               : (PyFrameObject *)pvisitframes(visit_innermost, NULL);
+    f = linked_frame(0, NULL);
     if (f != NULL)
-        view_sync(f, VIEW_PLACE | (locals ? VIEW_LOCALS : 0));
+        view_sync(f, VIEW_PLACE);
     capi_finding = 0;
     PyErr_Restore(t, v, tb);
     return f;
@@ -5259,7 +5291,7 @@ capi_eval_getframe(void)
 {
     PyFrameObject *top;
     if (!capi_compiled_innermost(PyThreadState_GET()) ||
-        (top = capi_innermost(1, 0)) == NULL)
+        (top = capi_innermost()) == NULL)
         return le_cpython_eval_getframe();
     capi_hold(top);
     return top;
@@ -5270,7 +5302,7 @@ capi_threadstate_getframe(PyThreadState *ts)
 {
     PyFrameObject *top;
     if (ts != PyThreadState_GET() || !capi_may_make_objects() ||
-        !capi_compiled_innermost(ts) || (top = capi_innermost(1, 0)) == NULL)
+        !capi_compiled_innermost(ts) || (top = capi_innermost()) == NULL)
         return threadstate_getframe_cpython(ts);
     return top;
 }
@@ -5283,14 +5315,9 @@ static PyFunctionObject *
 capi_innermost_function(void)
 {
 #if LE_HAS_FRAME_BUILTINS_OF_FUNCTION
-    FrameRuntime *run;
-    stack_frame_info_t **slot;
     if (!capi_compiled_innermost(PyThreadState_GET()))
         return NULL;
-    slot = innermost_slot(&run);
-    if (slot != NULL)
-        return record_function(slot, 0);
-    return run != NULL && run->frame == NULL ? run->func : NULL;
+    return innermost_function(NULL, false);
 #else
     return NULL;
 #endif
