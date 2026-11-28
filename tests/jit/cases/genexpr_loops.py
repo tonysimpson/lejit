@@ -176,6 +176,48 @@ def many_kinds(n):
     return [any(x > n for x in k(range(i))) for i, k in enumerate(KINDS)]
 
 
+# a class already seen whose __iter__ is set later: the generator
+# expression takes its iterator at the call again, in CPython's order
+class LateIter(list):
+    pass
+
+
+def late_iter(self):
+    LOG.append('iter')
+    raise ValueError('late')
+
+
+def consume_late(k):
+    return run(lambda: list(x for x in k))
+
+
+def loop_late(k):
+    try:
+        r = []
+        for x in (y for y in k):
+            r.append(x)
+        return r
+    except Exception as e:
+        return ('raised', type(e).__name__, str(e), tb_names(e)[1:])
+
+
+def iter_set_later(n):
+    LOG.clear()
+    out = []
+    for i in range(n):
+        out.append(consume_late(LateIter([i])))
+        out.append(loop_late(LateIter([i])))
+    LateIter.__iter__ = late_iter
+    try:
+        out.append(consume_late(LateIter([1])))
+        out.append(loop_late(LateIter([1])))
+    finally:
+        del LateIter.__iter__
+    out.append(consume_late(LateIter([2])))
+    out.append(list(LOG))
+    return out
+
+
 CASES = [
     ('consumers', [(0,), (1,), (3,)], {}),
     ('strings', [(0,), (3,)], {}),
@@ -187,4 +229,5 @@ CASES = [
     ('iterable_dies', [(2,)], {}),
     ('in_generator', [(3,)], {}),
     ('many_kinds', [(5,)], {}),
+    ('iter_set_later', [(20,)], {}),
 ]
