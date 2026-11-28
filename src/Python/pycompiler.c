@@ -6243,6 +6243,83 @@ unpack_known_tuples(PsycoObject *po, int n)
 }
 #endif
 
+/* the tuple of n items, then the items of the exact tuple 'tail' */
+static PyObject *
+cimpl_tuple_after(PyObject **items, long n, PyObject *tail)
+{
+    Py_ssize_t i, m = PyTuple_GET_SIZE(tail);
+    PyObject *t = PyTuple_New(n + m);
+    if (t == NULL)
+        return NULL;
+    for (i = 0; i < n; i++) {
+        Py_INCREF(items[i]);
+        PyTuple_SET_ITEM(t, i, items[i]);
+    }
+    for (i = 0; i < m; i++) {
+        PyObject *o = PyTuple_GET_ITEM(tail, i);
+        Py_INCREF(o);
+        PyTuple_SET_ITEM(t, n + i, o);
+    }
+    return t;
+}
+
+/* f(a, *t) and (a, *t), t an exact tuple: the tuple CPython makes through
+   a list (LIST_EXTEND then LIST_TO_TUPLE, or BUILD_TUPLE_UNPACK), made at
+   once from the items 'known' holds (taken here), then t's. Nothing it
+   reads can change, and it runs no code. */
+static vinfo_t *
+tuple_after_items(PsycoObject *po, vinfo_array_t *known, vinfo_t *tail)
+{
+    vinfo_t *t = psyco_generic_call(
+        po, cimpl_tuple_after, CfCommonNewRefPyObject | CfNoPython | CfNoBlock,
+        "ilv", known, (long)known->count, tail);
+    array_delete(known, po);
+    if (t != NULL)
+        Psyco_AssertType(po, t, &PyTuple_Type);
+    return t;
+}
+
+#if LE_HAS_OPCODE_BUILD_TUPLE_UNPACK || \
+    LE_HAS_OPCODE_BUILD_TUPLE_UNPACK_WITH_CALL
+/* BUILD_TUPLE_UNPACK of the top n items where the last is an exact tuple
+   and the others tuples with known items: 1 when the tuple of their items
+   has replaced them, 0 when they are not, -1 on error */
+static int
+unpack_onto_tuple(PsycoObject *po, int n)
+{
+    vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
+    vinfo_array_t *known;
+    vinfo_t *tuple;
+    PyTypeObject *t;
+    int i, j, k, count = 0;
+    for (i = n; i > 1; i--) {
+        k = PsycoTuple_Load(NTOP(i));
+        if (k < 0)
+            return 0;
+        count += k;
+    }
+    t = Psyco_NeedType(po, NTOP(1));
+    if (t == NULL)
+        return -1;
+    if (t != &PyTuple_Type)
+        return 0;
+    known = array_new(count);
+    count = 0;
+    for (i = n; i > 1; i--)
+        for (j = 0; j < PsycoTuple_Load(NTOP(i)); j++) {
+            vinfo_t *item = PsycoTuple_GET_ITEM(NTOP(i), j);
+            vinfo_incref(item);
+            known->items[count++] = item;
+        }
+    tuple = tuple_after_items(po, known, NTOP(1));
+    if (tuple == NULL)
+        return -1;
+    POP_DECREF_N(n);
+    PUSH(tuple);
+    return 1;
+}
+#endif
+
 /* what a family's cases leave the main loop to do */
 enum {
     OPCODE_ELSEWHERE, /* not one of the family's opcodes */
@@ -7359,6 +7436,8 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
             vinfo_t *sum;
             int i, known;
             known = unpack_known_tuples(po, oparg);
+            if (known == 0)
+                known = unpack_onto_tuple(po, oparg);
             if (known < 0)
                 break;
             if (known > 0)
@@ -7408,6 +7487,8 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
             int i, known;
             if (opcode == BUILD_TUPLE_UNPACK) {
                 known = unpack_known_tuples(po, oparg);
+                if (known == 0)
+                    known = unpack_onto_tuple(po, oparg);
                 if (known < 0)
                     break;
                 if (known > 0)
@@ -7472,8 +7553,36 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
             vinfo_t *iterable;
             vinfo_t *list;
             vinfo_t *none_val;
+            int known;
             iterable = NTOP(1);
             list = NTOP(oparg + 1);
+            known = oparg == 1 ? PsycoList_Load(list) : -1;
+            if (known >= 0 && next_instr < le_code(po->pr.co).size &&
+                le_instr(le_code(po->pr.co), next_instr).op == LIST_TO_TUPLE &&
+                psyco_next_merge_point(po->pr.merge_points, next_instr)
+                        ->bytecode_position != next_instr) {
+                /* with the LIST_TO_TUPLE after it */
+                PyTypeObject *t = Psyco_NeedType(po, iterable);
+                if (t == NULL)
+                    break;
+                if (t == &PyTuple_Type) {
+                    vinfo_array_t *items = array_new(known);
+                    vinfo_t *tuple;
+                    int i;
+                    for (i = 0; i < known; i++) {
+                        items->items[i] = list->array->items[VLIST_ITEMS + i];
+                        vinfo_incref(items->items[i]);
+                    }
+                    tuple = tuple_after_items(po, items, iterable);
+                    if (tuple == NULL)
+                        break;
+                    POP_DECREF();
+                    POP_DECREF();
+                    PUSH(tuple);
+                    next_instr = le_instr(le_code(po->pr.co), next_instr).next;
+                    goto fine;
+                }
+            }
             none_val = psyco_generic_call(po, cimpl_list_extend,
                                           CfCommonNewRefPyObject, "vv", list,
                                           iterable);
