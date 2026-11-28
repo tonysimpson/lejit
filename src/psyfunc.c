@@ -1862,22 +1862,28 @@ psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
 
 /* whether iter() of an object of type 'tp' can't raise but for memory,
    nor run Python: so that taking it in a generator expression's
-   consumer, not in the body before RETURN_GENERATOR, can't be seen */
-static bool
-iter_cannot_raise(PyTypeObject *tp)
+   consumer, not in the body before RETURN_GENERATOR, can't be seen. A
+   heap type's tp_iter is read as first seen, behind a guard
+   (Psyco_TypeSlot): 0 on the path where it changed. 1, 0 or -1. */
+static int
+iter_cannot_raise(PsycoObject *po, PyTypeObject *tp)
 {
     static PyTypeObject *const iterables[] = {
         &PyList_Type,     &PyTuple_Type,      &PyRange_Type,
         &PyDict_Type,     &PySet_Type,        &PyFrozenSet_Type,
         &PyUnicode_Type,  &PyBytes_Type,      &PyByteArray_Type,
         &PyDictKeys_Type, &PyDictValues_Type, &PyDictItems_Type};
+    getiterfunc iter;
     size_t i;
-    if (tp->tp_iter == PyObject_SelfIter)
-        return true;
+    int r = Psyco_TypeSlot(po, tp, &tp->tp_iter, (void **)&iter);
+    if (r <= 0)
+        return r;
+    if (iter == PyObject_SelfIter)
+        return 1;
     for (i = 0; i < sizeof(iterables) / sizeof(iterables[0]); i++)
-        if (tp->tp_iter == iterables[i]->tp_iter)
-            return true;
-    return false;
+        if (iter == iterables[i]->tp_iter)
+            return 1;
+    return 0;
 }
 
 #if LE_HAS_INTERPRETER_FRAME
@@ -2311,7 +2317,7 @@ vgen_startable(PsycoObject *po, vinfo_t *vgen, PyCodeObject *co)
     if (!takes_iter)
         return 1;
     r = Psyco_NeedTypeMega(po, PsycoTuple_GET_ITEM(args, 0), &tp);
-    return r > 0 ? iter_cannot_raise(tp) : r;
+    return r > 0 ? iter_cannot_raise(po, tp) : r;
 }
 
 /* 'v' put in word 'k' of a record whose words are on 'vwords' (its
@@ -3073,8 +3079,9 @@ loop_cannot_pause(PsycoObject *po)
    in the loop instead can't be seen; the frame can't pause in the
    loop, which would make its stack real (yield_resumable); and where a
    step can come back round without yielding (psyco_inline_loop_head),
-   the FOR_ITER is a merge point, where the loop it then restarts closes */
-static bool
+   the FOR_ITER is a merge point, where the loop it then restarts closes.
+   1, 0, or -1 on error. */
+static int
 gen_inlinable(PsycoObject *po, vinfo_t *vgen)
 {
     PyCodeObject *co;
@@ -3083,27 +3090,31 @@ gen_inlinable(PsycoObject *po, vinfo_t *vgen)
     int pause;
     if (po->pr.is_inlining || vgen->refcount != 1 || !inline_into(po) ||
         !pending_runnable(po, vgen))
-        return false;
+        return 0;
     co = pending_code(vgen);
     mps = psyco_get_merge_points(co);
     /* records make it real (psyco_gen_inline_compute) */
     if (!(co->co_flags & CO_GENERATOR) || mps == Py_None ||
         !(psyco_mp_flags(mps) & MP_FLAGS_GEN_INLINABLE) ||
         !le_gen_record_ready())
-        return false;
+        return 0;
     if (psyco_inline_loop_head(mps, &pause) >= 0 &&
         psyco_exact_merge_point(po->pr.merge_points, po->pr.next_instr) ==
             NULL)
-        return false;
+        return 0;
+    if (!loop_cannot_pause(po))
+        return 0;
     if (takes_iter_at_call(co)) {
         vinfo_t *args = vgen->array->items[iGENEXPR_ARGS];
         if (PsycoTuple_Load(args) < 1)
-            return false;
+            return 0;
         tp = Psyco_KnownType(PsycoTuple_GET_ITEM(args, 0));
-        if (tp == NULL || !iter_cannot_raise(tp))
-            return false;
+        if (tp == NULL)
+            return 0;
+        /* last, as it may add a guard */
+        return iter_cannot_raise(po, tp);
     }
-    return loop_cannot_pause(po);
+    return 1;
 }
 
 /* The first step of 'vgen' (gen_inlinable): its frame bound as for a
@@ -3196,8 +3207,11 @@ psyco_gen_inline_next(PsycoObject *po, vinfo_t *vgen, vinfo_t **out)
         psyco_assert(place >= 0);
         return gen_inline_resume(po, vgen);
     }
-    if (!PsycoGenexpr_Check(vgen) || !gen_inlinable(po, vgen))
+    if (!PsycoGenexpr_Check(vgen))
         return 0;
+    r = gen_inlinable(po, vgen);
+    if (r <= 0)
+        return r;
     vts = load_tstate(po);
     if (vts == NULL)
         return -1;
