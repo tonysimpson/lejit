@@ -336,32 +336,48 @@ psyco_cs_promo_stats(void)
 /*****************************************************************/
 /***   Meta functions                                          ***/
 
-DEFINEVAR PyObject *Psyco_Meta_Dict = NULL;
+static psyco_meta_t no_metas[1];
+DEFINEVAR psyco_meta_t *Psyco_Metas = no_metas;
+DEFINEVAR size_t Psyco_Metas_Mask = 0;
+static size_t nmetas = 0;
+
+static void
+meta_insert(void *c_function, void *psyco_function)
+{
+    size_t i = ((size_t)c_function >> 4) & Psyco_Metas_Mask;
+    while (Psyco_Metas[i].c_function != NULL &&
+           Psyco_Metas[i].c_function != c_function)
+        i = (i + 1) & Psyco_Metas_Mask;
+    if (Psyco_Metas[i].c_function == NULL)
+        nmetas++;
+    Psyco_Metas[i].c_function = c_function;
+    Psyco_Metas[i].meta = psyco_function;
+}
 
 DEFINEFN
 void
 Psyco_DefineMeta(void *c_function, void *psyco_function)
 {
-    PyObject *key;
-    PyObject *value;
-    if (Psyco_Meta_Dict == NULL) {
-        Psyco_Meta_Dict = PyDict_New();
-        if (Psyco_Meta_Dict == NULL)
-            return;
-    }
-    if (c_function == NULL) {
-        /* should not occur */
+    if (c_function == NULL)
         return;
-    }
-    key = PyLong_FromLong((long)c_function);
-    if (key != NULL) {
-        value = PyLong_FromLong((long)psyco_function);
-        if (value != NULL) {
-            PyDict_SetItem(Psyco_Meta_Dict, key, value);
-            Py_DECREF(value);
+    if (2 * (nmetas + 1) > Psyco_Metas_Mask + 1) {
+        psyco_meta_t *old = Psyco_Metas;
+        size_t old_size = old == no_metas ? 0 : Psyco_Metas_Mask + 1, i;
+        size_t size = old_size == 0 ? 512 : 2 * old_size;
+        Psyco_Metas = calloc(size, sizeof(psyco_meta_t));
+        if (Psyco_Metas == NULL) {
+            Psyco_Metas = old;
+            return;
         }
-        Py_DECREF(key);
+        nmetas = 0;
+        Psyco_Metas_Mask = size - 1;
+        for (i = 0; i < old_size; i++)
+            if (old[i].c_function != NULL)
+                meta_insert(old[i].c_function, old[i].meta);
+        if (old != no_metas)
+            free(old);
     }
+    meta_insert(c_function, psyco_function);
 }
 
 DEFINEFN
