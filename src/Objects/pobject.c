@@ -1112,11 +1112,16 @@ load_guard_set(attr_guard_t *guard, PyTypeObject *tp)
 }
 
 #if ALL_CHECKS
-/* what a type guard's kind depends on, for LE_LOG_READ: 0 if unknown */
+static unsigned long
+tags_renewed(void);
+
+/* what a type guard's kind depends on, for LE_LOG_READ: 0 if unknown. A
+   tag given again after every type's was taken is another state. */
 static unsigned long
 type_witness(PyTypeObject *tp)
 {
-    return version_tag_valid(tp) ? tp->tp_version_tag : 0;
+    unsigned long renewed = tags_renewed();
+    return version_tag_valid(tp) ? tp->tp_version_tag ^ renewed << 32 : 0;
 }
 #endif
 
@@ -2495,28 +2500,50 @@ mega_slot(unsigned int tag, PyObject *name)
     return &mega_table[(h ^ (h >> 29)) & (MEGA_ENTRIES - 1)];
 }
 
+/* the times the witness was found without a tag */
+static unsigned long mega_renewals = 0;
+
+/* whether the witness has a tag, given it again, with the table emptied
+   first, where every type's tag was taken */
+static bool
+mega_witness_tagged(void)
+{
+    static PyObject *witness_name = NULL;
+    int i;
+    if (version_tag_valid(&MegaWitness_Type))
+        return true;
+    mega_renewals++;
+    for (i = 0; i < MEGA_ENTRIES; i++) {
+        mega_table[i].tp = NULL;
+        Py_CLEAR(mega_table[i].name);
+    }
+    if (witness_name == NULL &&
+        (witness_name = PyUnicode_InternFromString("tag")) == NULL)
+        OUT_OF_MEMORY();
+    (void)_PyType_Lookup(&MegaWitness_Type, witness_name);
+    return version_tag_valid(&MegaWitness_Type);
+}
+
+#if ALL_CHECKS
+/* changes whenever every type's tag has been taken */
+static unsigned long
+tags_renewed(void)
+{
+    (void)mega_witness_tagged();
+    return mega_renewals;
+}
+#endif
+
 /* the type's entry for 'name', filled if it isn't there; NULL where the
    type has no tag */
 static mega_entry_t *
 mega_fill(PyTypeObject *tp, PyObject *name)
 {
-    static PyObject *witness_name = NULL;
     PyObject *descr, *kind;
     mega_entry_t *e, fresh;
     void *skind;
-    int i;
-    if (!version_tag_valid(&MegaWitness_Type)) {
-        for (i = 0; i < MEGA_ENTRIES; i++) {
-            mega_table[i].tp = NULL;
-            Py_CLEAR(mega_table[i].name);
-        }
-        if (witness_name == NULL &&
-            (witness_name = PyUnicode_InternFromString("tag")) == NULL)
-            OUT_OF_MEMORY();
-        (void)_PyType_Lookup(&MegaWitness_Type, witness_name);
-        if (!version_tag_valid(&MegaWitness_Type))
-            return NULL;
-    }
+    if (!mega_witness_tagged())
+        return NULL;
     enable_version_tag(tp);
     if (le_type_dict(tp) == NULL)
         return NULL;

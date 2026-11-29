@@ -262,8 +262,10 @@ def insertion_order(n):
 
 def property_reinit(n):
     # the getter a property has now, where the type is known and where it
-    # isn't
-    prop = property(lambda self: 'first')
+    # isn't. Each getter takes a second argument: CPython 3.14 specialises
+    # a load of a property whose getter takes one, keeping that getter
+    # without a reference, and calls it freed after property.__init__
+    prop = property(lambda self, unused=None: 'first')
     cs = classes(9, q=prop)
     objs = [c(i) for i, c in enumerate(cs)]
     one = objs[0]
@@ -272,11 +274,11 @@ def property_reinit(n):
         out.append([o.q for o in objs])
         out.append([one.q for i in range(3)])
         if r == 1:
-            prop.__init__(lambda self: 'second')
+            prop.__init__(lambda self, unused=None: 'second')
         if r == 2:
             prop.__init__(None)
         if r == 3:
-            prop.__init__(lambda self: 'fourth')
+            prop.__init__(lambda self, unused=None: 'fourth')
     out.append(attempt(lambda: one.q))
     return out
 

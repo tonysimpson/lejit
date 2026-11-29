@@ -118,6 +118,10 @@ while True:
     sweeps = lejit._core._stats()['sweeps'] if checked else None
     blocks = [0] * 10
     if counting:
+        # a dict the last collection emptied (a base's subclasses, when
+        # they die) is tracked until the next full one: counted after it
+        # however many collections came before
+        gc.collect()
         exec(COUNT_ALIVE, {'gc': gc}, counted)
         alive_before = counted['alive']
     before = sys.getallocatedblocks()
@@ -160,6 +164,7 @@ if checked:
     del stats
 left = []
 if counting:
+    gc.collect()
     exec(COUNT_ALIVE, {'gc': gc}, counted)
     alive = counted['alive']
     left = sorted((name, alive.get(name, 0) - alive_before.get(name, 0))
