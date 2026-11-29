@@ -108,6 +108,14 @@ psyco_frame_link_callee(PyFrameObject *callee, PyFrameObject *f);
    an exception. Where 'func' is NULL, its names are its code's. */
 EXTERNFN PyObject *
 le_gen_of_frame(PyFrameObject *f, PyFunctionObject *func);
+/* The generator, coroutine or async generator a call of 'func' makes, as
+   CPython's call leaves it, but with every word of its frame NULL, for
+   compiled code to write its arguments and then its cells
+   (genrecord.c:le_gen_record_start). 'start' is the unit of its
+   RETURN_GENERATOR (genrecord.c:le_gen_record_start_unit). No origin is
+   recorded. Tracked; NULL with an exception. */
+EXTERNFN PyObject *
+le_gen_new(PyFunctionObject *func, long start);
 #if LE_HAS_INTERPRETER_FRAME
 /* the generator or coroutine for func, written directly, its frame for the
    caller to fill and the caller to track */
