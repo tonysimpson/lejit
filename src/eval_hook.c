@@ -6,6 +6,7 @@
 #include "codemanager.h"
 #include "mergepoints.h"
 #include "Python/pycompiler.h"
+#include "Objects/punicodeobject.h"
 #include "x64/ipatch.h"
 #include <Python.h>
 /* how CPython's frames, tracing flag and recursion count are reached */
@@ -713,12 +714,20 @@ frameless_bind(PyFunctionObject *func, PyCodeObject *co, PyObject **into,
                     break;
             /* as CPython, then by equality: an exact str's has no side
                effects (C callers often name keywords with strings of
-               their own) */
-            if (i == total && PyUnicode_CheckExact(name))
-                for (i = co->co_posonlyargcount; i < total; i++)
-                    if (PyUnicode_Compare(le_code_local_name(co, i), name) ==
-                        0)
+               their own). Equal strings have equal hashes, and a hash
+               held is one cached. */
+            if (i == total && PyUnicode_CheckExact(name)) {
+                Py_hash_t hash = ((PyASCIIObject *)name)->hash;
+                if (hash == -1 && (hash = PyObject_Hash(name)) == -1)
+                    return -1;
+                for (i = co->co_posonlyargcount; i < total; i++) {
+                    PyObject *param = le_code_local_name(co, i);
+                    Py_hash_t h = ((PyASCIIObject *)param)->hash;
+                    if (h == -1 ? PyUnicode_Compare(param, name) == 0
+                                : h == hash && le_unicode_eq(param, name))
                         break;
+                }
+            }
             if (i == total || into[i] != NULL)
                 return -1;
             into[i] = args[n + k];
