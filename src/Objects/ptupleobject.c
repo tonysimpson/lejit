@@ -9,6 +9,7 @@
  * refuses constant tuples longer than CT_TUPLE_LOAD_SIZE_LIMIT).
  */
 #include "ptupleobject.h"
+#include "piterobject.h"
 #include "../initialize.h"
 
 /***************************************************************/
@@ -321,6 +322,14 @@ tupleitem(PsycoObject *po, vinfo_t *a, vinfo_t *i)
     return psyco_get_field_array(po, a, FPYREF(TUPLE_ob_item), i);
 }
 
+/* tuple_iter: a virtual tuple_iterator (piterobject.c) */
+static vinfo_t *
+ptuple_iter(PsycoObject *po, vinfo_t *a)
+{
+    vinfo_incref(a);
+    return PsycoTupleIter_NEW(po, a);
+}
+
 static vinfo_t *
 tuplelength(PsycoObject *po, vinfo_t *a)
 {
@@ -402,6 +411,7 @@ gen_tupleobject_init(void)
     Psyco_DefineMeta(PyTuple_Type.tp_as_sequence->sq_contains, tuplecontains);
     Psyco_DefineMeta(PyTuple_Type.tp_as_sequence->sq_item, tupleitem);
     Psyco_DefineMeta(PyTuple_Type.tp_as_sequence->sq_length, tuplelength);
+    Psyco_DefineMeta(PyTuple_Type.tp_iter, ptuple_iter);
     Psyco_DefineMeta(PyTuple_Type.tp_as_sequence->sq_repeat, tuplerepeat);
     Psyco_DefineMeta(PyTuple_Type.tp_richcompare, tuplerichcompare);
 }

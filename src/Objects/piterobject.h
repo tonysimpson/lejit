@@ -45,4 +45,8 @@ PsycoListIter_New(PsycoObject *po, vinfo_t *list)
     return PsycoListIter_NEW(po, list);
 }
 
+/* the same, of type tuple_iterator, for a tuple */
+EXTERNFN vinfo_t *
+PsycoTupleIter_NEW(PsycoObject *po, vinfo_t *tuple);
+
 #endif /* _PSY_ITEROBJECT_H */
