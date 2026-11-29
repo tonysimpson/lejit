@@ -219,6 +219,12 @@ SKIPPED = {
     "counts the collector's young objects around one list, which compiled "
     "code doesn't make the same way":
         'test.test_gc.GCTests.test_get_count',
+    "expect the collection to start at assertEqual's call of the bound "
+    "method it makes, which compiled code keeps virtual, so the young "
+    "objects cross the threshold at the loop's list instead and the "
+    "collection starts at the backward jump":
+        'test.test_gc.GCTogglingTests.test_bug1055820c '
+        'test.test_gc.GCTogglingTests.test_bug1055820d',
     "objects compiled code keeps virtual are never made, so the ref tracer "
     "doesn't see them destroyed":
         'test.test_capi.test_object.RefTracerTest.test_destroy_traced_for_trashcan_deferred_objects',
