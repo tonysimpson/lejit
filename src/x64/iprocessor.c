@@ -217,16 +217,19 @@ write_stub_trampoline(PsycoObject *po, bool respawn)
    is saved here and holds the unaligned RSP; compiled code keeps its
    values in callee-saved registers, which the C callee preserves, and in
    XMM8-XMM14, which the copy that 'keep_xmm' writes saves too. The dealloc
-   path first pushes an exact float on CPython's free list where it can,
-   and returns. */
+   path first pushes an exact float or compact int on CPython's free list
+   where it can, and returns. */
 static void
 write_aligned_call(PsycoObject *po, void *fn, bool dealloc_rax, bool keep_xmm)
 {
-    const le_float_free_list_t *fl = dealloc_rax ? le_float_free_list() : NULL;
-    code_t *pushed = NULL;
+    const le_free_list_t *floats = dealloc_rax ? le_float_free_list() : NULL;
+    const le_free_list_t *ints = dealloc_rax ? le_int_free_list() : NULL;
+    code_t *float_pushed = NULL, *int_pushed = NULL;
     BEGIN_CODE
-    if (fl != NULL)
-        code = psyco_float_push(code, fl, REG_X64_RAX, false, &pushed);
+    if (floats != NULL)
+        code = psyco_box_push(code, floats, REG_X64_RAX, false, &float_pushed);
+    if (ints != NULL)
+        code = psyco_box_push(code, ints, REG_X64_RAX, false, &int_pushed);
     PUSH_R(REG_X64_RBP);
     MOV_R_R(REG_X64_RBP, REG_X64_RSP);
     AND_R_I8(REG_X64_RSP, -16);
@@ -273,8 +276,11 @@ write_aligned_call(PsycoObject *po, void *fn, bool dealloc_rax, bool keep_xmm)
     MOV_R_R(REG_X64_RSP, REG_X64_RBP);
     POP_R(REG_X64_RBP);
     RET();
-    if (pushed != NULL) {
-        psyco_near_land(code, pushed);
+    if (float_pushed != NULL || int_pushed != NULL) {
+        if (float_pushed != NULL)
+            psyco_near_land(code, float_pushed);
+        if (int_pushed != NULL)
+            psyco_near_land(code, int_pushed);
         RET();
     }
     END_CODE

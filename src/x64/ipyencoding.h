@@ -440,22 +440,24 @@ EXTERNFN vinfo_t *
 psyco_float_from_double(PsycoObject *po, vinfo_t *fval);
 
 /* Pushes the object in 'rg', whose refcount has reached 0, on CPython's
-   float free list as _PyFloat_ExactDealloc does, testing first that it is
-   an exact float unless 'known', then jumps to the near jump whose end is
-   put in '*done' for psyco_near_land. Where it can't (another type, a ref
-   tracer set, the list full or finalised) it goes on after the code
-   written. Changes R10 and R11. */
+   free list 'fl' as _PyFloat_ExactDealloc and _PyLong_ExactDealloc do,
+   testing first that it is of the list's exact type unless 'known', then
+   jumps to the near jump whose end is put in '*done' for psyco_near_land.
+   Where it can't (another type, an int that isn't compact, a ref tracer
+   set, the list full or finalised) it goes on after the code written.
+   Changes R10 and R11. */
 EXTERNFN code_t *
-psyco_float_push(code_t *code, const le_float_free_list_t *fl, reg_t rg,
-                 bool known, code_t **done);
+psyco_box_push(code_t *code, const le_free_list_t *fl, reg_t rg, bool known,
+               code_t **done);
 EXTERNFN void
 psyco_near_land(code_t *code, code_t *end);
 
 /* PyLong_FromLong of the run-time word 'x': where x + low is below
-   'count', table[x + low] (a reference is added if 'incref'), with no
-   call. The result is in a register, tested (zero: the call's error), and
-   not yet owned: the caller checks the condition CC_E, then adds the
-   reference. */
+   'count', table[x + low] (a reference is added if 'incref'), and a medium
+   int popped from CPython's int free list (Python/pyruntime.c:
+   le_int_free_list) where it can be, with no call. The result is in a
+   register, tested (zero: the call's error), and not yet owned: the caller
+   checks the condition CC_E, then adds the reference. */
 EXTERNFN vinfo_t *
 psyco_long_from_word(PsycoObject *po, vinfo_t *x, PyObject *const *table,
                      long low, long count, bool incref);
