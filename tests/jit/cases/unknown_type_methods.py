@@ -158,5 +158,7 @@ CASES = [
     ('builtins', [(2,)], {}),
     ('errors', [(2,)], {}),
     ('changed_class', [(5,)], {}),
-    ('raising', [(2,)], {}),
+    ('raising', [(2,)],
+     {'warmup': (15, "each call makes new classes, and promoting them "
+                     "goes on compiling for ten calls")}),
 ]

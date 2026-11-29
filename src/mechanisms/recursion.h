@@ -238,6 +238,30 @@ le_recursion_resume(void)
     PyThreadState_GET()->LE_RECURSION_COUNT += LE_RECURSION_STEP;
 }
 
+/* Room for the C recursion a compile makes (PyObject_RichCompare and the
+   like, which Py_EnterRecursiveCall counts), so that a compile started
+   near the limit doesn't fail on it: this thread's count is given that
+   many more calls while the compile runs. Where C recursion is counted
+   apart from Python calls, the Python count protects nothing, and nothing
+   is given. */
+#define LE_COMPILE_HEADROOM 50
+static inline void
+le_compile_headroom_give(void)
+{
+#if !LE_HAS_PY_RECURSION_REMAINING
+    PyThreadState_GET()->LE_RECURSION_COUNT -=
+        LE_COMPILE_HEADROOM * LE_RECURSION_STEP;
+#endif
+}
+static inline void
+le_compile_headroom_take(void)
+{
+#if !LE_HAS_PY_RECURSION_REMAINING
+    PyThreadState_GET()->LE_RECURSION_COUNT +=
+        LE_COMPILE_HEADROOM * LE_RECURSION_STEP;
+#endif
+}
+
 #if LE_HAS_PY_RECURSION_REMAINING
 _Static_assert(__builtin_types_compatible_p(
                    __typeof__(((PyThreadState *)0)->py_recursion_remaining),

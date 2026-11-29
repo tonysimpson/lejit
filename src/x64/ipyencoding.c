@@ -115,11 +115,6 @@ xmm_restore_live(PsycoObject *po, code_t *code, int area)
     return code;
 }
 
-#if LE_HAS_DEALLOC_DEFERS_TO_TRASHCAN
-_Static_assert(Py_TPFLAGS_HAVE_GC >> 8 < 256 &&
-                   (Py_TPFLAGS_HAVE_GC & 255) == 0,
-               "the GC flag is tested in tp_flags' second byte");
-
 /* a forward 8-bit jump, on 'cc' or always (CC_ALWAYS_TRUE), whose end is
    put in '*end' for short_jump_land */
 static code_t *
@@ -140,6 +135,196 @@ short_jump_land(code_t *code, code_t *end)
         le_trace_jump_cond(end - 2, end, code);
     end[-1] = (code_t)amount;
 }
+/* a forward 32-bit jump, on 'cc' or always, whose end is put in '*end' for
+   psyco_near_land */
+static code_t *
+near_jump(code_t *code, condition_code_t cc, code_t **end)
+{
+    if (cc == CC_ALWAYS_TRUE) {
+        code[0] = 0xE9;
+        code += 5;
+    }
+    else {
+        code[0] = 0x0F;
+        code[1] = 0x80 | cc;
+        code += 6;
+    }
+    *end = code;
+    return code;
+}
+DEFINEFN void
+psyco_near_land(code_t *code, code_t *end)
+{
+    if (end[-5] == 0xE9)
+        le_trace_jump(end - 5, code);
+    else
+        le_trace_jump_cond(end - 6, end, code);
+    *(dword_t *)(end - 4) = (dword_t)((long)code - (long)end);
+}
+
+/* the running interpreter, whose float free list is at fl's offsets, in
+   't' */
+static code_t *
+float_list_interp(code_t *code, const le_float_free_list_t *fl, reg_t t)
+{
+    if (fl->tstate_word == NULL)
+        MOV_R_FS(t, fl->tstate_at);
+    else {
+        MOV_R_I(t, (long)fl->tstate_word);
+        MOV_R_O(t, t, 0);
+    }
+    MOV_R_O(t, t, fl->interp_at);
+    return code;
+}
+
+/* the list's count, in the interpreter in 't', changed by 'by' */
+static code_t *
+float_list_count_add(code_t *code, const le_float_free_list_t *fl, reg_t t,
+                     int by)
+{
+    if (fl->count_is_int) {
+        ADD_DO_I8(t, fl->count_at, by);
+    }
+    else {
+        ADD_O_I8(t, fl->count_at, by);
+    }
+    return code;
+}
+
+/*   [type unknown] cmp [RG + ob_type], &PyFloat_Type; jne GENERIC
+     [ref tracer]   cmp qword [tracer], 0; jne GENERIC
+     t = the interpreter; cmp count, most; jae GENERIC   (unsigned: a
+                                    disabled list's -1 is above too)
+     [RG + link] = [t + head]; [t + head] = RG; count += 1; jmp DONE
+   GENERIC: */
+DEFINEFN code_t *
+psyco_float_push(code_t *code, const le_float_free_list_t *fl, reg_t rg,
+                 bool known, code_t **done)
+{
+    reg_t t = REG_TRANSIENT_1, w = REG_TRANSIENT_2;
+    code_t *other = NULL, *traced = NULL, *full;
+    if (!known) {
+        MOV_R_I(w, (long)&PyFloat_Type);
+        CMP_R_O8(w, rg, CPY_OFFSET(PyObject, ob_type));
+        code = short_jump(code, CC_NE, &other);
+    }
+    if (fl->tracer != NULL) {
+        MOV_R_I(t, (long)fl->tracer);
+        CMP_I8_A(0, t);
+        code = short_jump(code, CC_NE, &traced);
+    }
+    code = float_list_interp(code, fl, t);
+    if (fl->count_is_int) {
+        CMP_I8_DO(fl->most, t, fl->count_at);
+    }
+    else {
+        CMP_I8_O(fl->most, t, fl->count_at);
+    }
+    code = short_jump(code, CC_NB, &full);
+    MOV_R_O(w, t, fl->head_at);
+    MOV_O_R(rg, fl->link_at, w);
+    MOV_O_R(t, fl->head_at, rg);
+    code = float_list_count_add(code, fl, t, 1);
+    code = near_jump(code, CC_ALWAYS_TRUE, done);
+    if (other != NULL)
+        short_jump_land(code, other);
+    if (traced != NULL)
+        short_jump_land(code, traced);
+    short_jump_land(code, full);
+    return code;
+}
+
+/*   t = the interpreter; RG = [t + head]; test RG, RG; jz SLOW
+     [ref tracer]  cmp qword [tracer], 0; jne SLOW
+     [tracemalloc] cmp dword [tracing], 0; jne SLOW
+     [t + head] = [RG + link]; count -= 1
+     qword [RG] = 1 (the whole refcount word)
+     [linked through ob_type] [RG + ob_type] = &PyFloat_Type
+     [RG + ob_fval] = fval; jmp DONE
+   SLOW: (live XMM saved) xmm0 = fval; call PyFloat_FromDouble; RG = rax
+   DONE: test RG, RG
+   Hand-allocated like psyco_long_from_word, so the compiler's state is
+   the same on both paths. */
+DEFINEFN vinfo_t *
+psyco_float_from_double(PsycoObject *po, vinfo_t *fval)
+{
+    const le_float_free_list_t *fl = le_float_free_list();
+    char xmm_call = po->xmm_call;
+    int xmm_live, xmm_area = 0;
+    vinfo_t *v;
+    reg_t rg, rv = REG_X64_RSI, t = REG_TRANSIENT_1, w = REG_TRANSIENT_2;
+    code_t *empty, *traced = NULL, *tracing = NULL, *done;
+    extra_assert(is_runtime(fval->source) && fl != NULL);
+    if (!is_respawning(po) && po->codelimit - po->code < 256)
+        PsycoObject_EmergencyCodeRoom(po);
+    BEGIN_CODE
+    NEED_CC();
+    NEED_REGISTER(REG_X64_RAX);
+    NEED_REGISTER(REG_X64_RCX);
+    NEED_REGISTER(REG_X64_RDX);
+    NEED_REGISTER(REG_X64_RSI);
+    NEED_REGISTER(REG_X64_RDI);
+    NEED_REGISTER(REG_X64_R8);
+    NEED_REGISTER(REG_X64_R9);
+    NEED_FREE_REG(rg); /* callee-saved: the call keeps it */
+    xmm_live = xmm_live_count(po);
+    if (RUNTIME_REG_IS_NONE(fval))
+        LOAD_REG_FROM_RT(fval->source, rv);
+    else if (REG_IS_XMM(RUNTIME_REG(fval)))
+        MOVQ_QR_XMM(rv, XMM_HW(RUNTIME_REG(fval)));
+    else
+        MOV_R_R(rv, RUNTIME_REG(fval));
+    code = float_list_interp(code, fl, t);
+    MOV_R_O(rg, t, fl->head_at);
+    TEST_R_R(rg, rg);
+    code = short_jump(code, CC_E, &empty);
+    if (fl->tracer != NULL) {
+        MOV_R_I(w, (long)fl->tracer);
+        CMP_I8_A(0, w);
+        code = short_jump(code, CC_NE, &traced);
+    }
+    if (fl->tracing != NULL) {
+        CMP_I8_DABS(0, fl->tracing);
+        code = short_jump(code, CC_NE, &tracing);
+    }
+    MOV_R_O(w, rg, fl->link_at);
+    MOV_O_R(t, fl->head_at, w);
+    code = float_list_count_add(code, fl, t, -1);
+    MOV_O_I32(rg, 0, 1);
+    if (fl->link_at == CPY_OFFSET(PyObject, ob_type)) {
+        MOV_R_I(w, (long)&PyFloat_Type);
+        MOV_O_R(rg, CPY_OFFSET(PyObject, ob_type), w);
+    }
+    MOV_O_R(rg, offsetof(PyFloatObject, ob_fval), rv);
+    code = near_jump(code, CC_ALWAYS_TRUE, &done);
+    short_jump_land(code, empty);
+    if (traced != NULL)
+        short_jump_land(code, traced);
+    if (tracing != NULL)
+        short_jump_land(code, tracing);
+    if (xmm_live > 0) {
+        code = xmm_save_live(po, code, &xmm_area);
+        po->xmm_call = XMM_CALL_KEPT;
+    }
+    BEGIN_CALL(0);
+    MOVQ_XMM_QR(0, rv);
+    END_CALL_I(PyFloat_FromDouble);
+    if (xmm_area > 0)
+        code = xmm_restore_live(po, code, xmm_area);
+    po->xmm_call = xmm_call;
+    MOV_R_R(rg, REG_X64_RAX);
+    psyco_near_land(code, done);
+    TEST_R_R(rg, rg);
+    END_CODE
+    v = vinfo_new(RunTime_New(rg, false, false));
+    REG_NUMBER(po, rg) = v;
+    return v;
+}
+
+#if LE_HAS_DEALLOC_DEFERS_TO_TRASHCAN
+_Static_assert(Py_TPFLAGS_HAVE_GC >> 8 < 256 &&
+                   (Py_TPFLAGS_HAVE_GC & 255) == 0,
+               "the GC flag is tested in tp_flags' second byte");
 
 /* Frees the object in RDI, at a stack aligned for a call, as _Py_Dealloc
    would, given the ref tracer's word: 'fn' is the tp_dealloc of its type,
@@ -248,13 +433,21 @@ dealloc_choice(PyTypeObject *type, destructor *fn, void **tracer)
     return trash;
 }
 
+/* the float free list a decref of an object of 'type' pushes on, or NULL */
+static const le_float_free_list_t *
+float_freed_inline(PyTypeObject *type)
+{
+    return type == NULL || type == &PyFloat_Type ? le_float_free_list() : NULL;
+}
+
 DEFINEFN
 bool
 decref_dealloc_long(PsycoObject *po, PyTypeObject *type)
 {
     destructor fn;
     void *tracer;
-    return xmm_live_count(po) > 0 || dealloc_choice(type, &fn, &tracer);
+    return xmm_live_count(po) > 0 || dealloc_choice(type, &fn, &tracer) ||
+           float_freed_inline(type) != NULL;
 }
 
 DEFINEFN
@@ -267,6 +460,9 @@ decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg,
     bool trash = dealloc_choice(type, &fn, &tracer);
     char xmm_call = po->xmm_call;
     int xmm_live = xmm_live_count(po), xmm_area = 0;
+    const le_float_free_list_t *fl = float_freed_inline(type);
+    bool far = xmm_live > 0 || trash || fl != NULL;
+    code_t *pushed = NULL;
     extra_assert(CPY_OFFSET(PyObject, ob_type) < 128);
     extra_assert(CPY_OFFSET(PyTypeObject, tp_dealloc) < 128);
 #if LE_HAS_IMMORTAL_OBJECTS
@@ -274,14 +470,16 @@ decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg,
        alone */
     NEED_CC_REG(rg);
     CMP_I8_DA(0, rg);
-    BEGIN_COND_JUMP_OF(1, CC_S, xmm_live > 0 || trash);
+    BEGIN_COND_JUMP_OF(1, CC_S, far);
     LE_SUB_OB_REFCNT(rg);
 #else
     DEC_OB_REFCNT_NZ(rg);
 #endif
-    /* NE is the not zero flag; saving XMM registers or the trashcan's test
-       makes the path too long for an 8-bit jump */
-    BEGIN_COND_JUMP_OF(0, CC_NE, xmm_live > 0 || trash);
+    /* NE is the not zero flag; saving XMM registers, the trashcan's test or
+       a float's push makes the path too long for an 8-bit jump */
+    BEGIN_COND_JUMP_OF(0, CC_NE, far);
+    if (fl != NULL)
+        code = psyco_float_push(code, fl, rg, type != NULL, &pushed);
     if (xmm_live > 0) {
         code = xmm_save_live(po, code, &xmm_area);
         po->xmm_call = XMM_CALL_KEPT;
@@ -331,6 +529,8 @@ decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg,
     if (xmm_area > 0)
         code = xmm_restore_live(po, code, xmm_area);
     po->xmm_call = xmm_call;
+    if (pushed != NULL)
+        psyco_near_land(code, pushed);
     END_JUMP_OF(0);
 #if LE_HAS_IMMORTAL_OBJECTS
     END_JUMP_OF(1);

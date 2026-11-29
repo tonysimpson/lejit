@@ -1414,6 +1414,134 @@ bind_dict_keywords(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co, int npos,
     return 1;
 }
 
+/* Virtual tuples go into a separately compiled callee virtual, sharing an
+   identity word on this frame's stack (ptupleobject.h:PsycoTuple_Share) */
+static bool
+tuple_spared(vinfo_t *v)
+{
+    return PsycoTuple_IsPlain(v) || PsycoTuple_IsShared(v);
+}
+
+#define MAX_SHARED_TUPLES 8
+struct shared_tuple_s {
+    vinfo_t *v;
+    int word; /* the identity word's stack depth */
+};
+
+/* each plain virtual tuple in 'a', at any depth, shared with a new word,
+   pushed as NULL with its address above it; past MAX_SHARED_TUPLES, forced.
+   The binder's *args tuple 'own' is the callee's alone, as no frame here
+   holds it: it goes plain, as CPython's is a new object too, and only its
+   items are shared. */
+static bool
+share_tuples(PsycoObject *po, vinfo_array_t *a, vinfo_t *own,
+             struct shared_tuple_s *shared, int *n)
+{
+    int i;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *vi = a->items[i];
+        if (vi == NULL || !is_virtualtime(vi->source))
+            continue;
+        if (vi != own && PsycoTuple_IsPlain(vi)) {
+            if (*n == MAX_SHARED_TUPLES) {
+                if (!compute_vinfo(vi, po))
+                    return false;
+                continue;
+            }
+            BEGIN_CODE
+            PUSH_I8(0);
+            psyco_inc_stackdepth(po);
+            shared[*n].word = po->stack_depth;
+            PUSH_R(REG_X64_RSP);
+            psyco_inc_stackdepth(po);
+            END_CODE
+            PsycoTuple_Share(vi, vinfo_new(RunTime_NewStack(po->stack_depth,
+                                                            false, false)));
+            vinfo_incref(vi);
+            shared[(*n)++].v = vi;
+        }
+        if (!share_tuples(po, vi->array, NULL, shared, n))
+            return false;
+    }
+    return true;
+}
+
+/* the word at stack depth 'word' made plain again if still NULL, else its
+   object, with its reference, becomes the tuple 'v' */
+static void
+take_word(PsycoObject *po, vinfo_t *v, int word)
+{
+    vinfo_t *vw = vinfo_new(RunTime_NewStack(word, false, false));
+    condition_code_t cc = integer_non_null(po, vw);
+    if (runtime_condition_f(po, cc)) {
+        vw->source = add_rtref(vw->source);
+        PsycoTuple_Unshare(po, v, vw);
+    }
+    else {
+        vinfo_decref(vw, po);
+        PsycoTuple_Unshare(po, v, NULL);
+    }
+}
+
+/* the shared tuple in 'a', at any depth, whose identity word is at stack
+   depth 'word' (its address was pushed just above it) */
+static vinfo_t *
+find_shared(vinfo_array_t *a, int word)
+{
+    int i;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *vi = a->items[i], *found;
+        if (vi == NULL || !is_virtualtime(vi->source))
+            continue;
+        if (PsycoTuple_IsShared(vi)) {
+            vinfo_t *vaddr = vi->array->items[vi->array->count - 1];
+            if (getstack(vaddr->source) == word + (int)sizeof(long))
+                return vi;
+        }
+        if ((found = find_shared(vi->array, word)) != NULL)
+            return found;
+    }
+    return NULL;
+}
+
+/* After the call the tuples stay shared until the instruction ends
+   (psyco_take_shared_tuples), when the code that called knows whether it
+   still holds each */
+static void
+take_shared_tuples(PsycoObject *po, struct shared_tuple_s *shared, int n)
+{
+    int k;
+    for (k = 0; k < n; k++) {
+        if (po->pr.shared_pending == LE_SHARED_PENDING)
+            take_word(po, shared[k].v, shared[k].word);
+        else
+            po->pr.shared_words[po->pr.shared_pending++] = shared[k].word;
+        vinfo_decref(shared[k].v, po);
+    }
+}
+
+/* At the end of an instruction that made a direct call, or raised after
+   one: a tuple the frame still holds is taken as above (take_word); one it
+   doesn't hold is gone, and only the word's reference, if a callee made the
+   object, is dropped. So a tuple made for the call and kept by the callee
+   costs no new compile. */
+DEFINEFN
+void
+psyco_take_shared_tuples(PsycoObject *po)
+{
+    while (po->pr.shared_pending > 0) {
+        int word = po->pr.shared_words[--po->pr.shared_pending];
+        vinfo_t *v = find_shared(&po->vlocals, word);
+        if (v != NULL)
+            take_word(po, v, word);
+        else {
+            vinfo_t *vw = vinfo_new(RunTime_NewStack(word, true, false) |
+                                    RunTime_MaybeNull);
+            vinfo_decref(vw, po);
+        }
+    }
+}
+
 /* psyco_call_pyfunc, leaving the values a dict's keywords bound to in
    'held', for the caller to keep until the call is emitted */
 static vinfo_t *
@@ -1435,6 +1563,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     vinfo_t *vbuiltins;
     vinfo_t **frees = NULL;
     vinfo_t *freebuf[MAX_CALL_FREES];
+    struct shared_tuple_s shared[MAX_SHARED_TUPLES];
     struct fncall_arg_s fncall;
     /* an f(*a, **d) call's dict, bound at run time (bind_dict_keywords) */
     bool dict_kw = psyco_dict_keywords(po, kw);
@@ -1503,7 +1632,10 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
        including the processor condition codes */
     /* This is expected to have already been done on default arguments;
        see PsycoFunction_New() */
-    if (!psyco_forking(po, arg_tuple->array) ||
+    if (!(generator ? psyco_forking(po, arg_tuple->array)
+                    : psyco_limit_nested_weight_ex(
+                          po, arg_tuple->array, NWI_FUNCALL, NESTED_WEIGHT_END,
+                          tuple_spared)) ||
         (kwnames != NULL && !psyco_forking(po, kw->array)))
         return NULL;
 
@@ -1540,6 +1672,12 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
                allow_inline && !po->pr.is_inlining && co != po->pr.co &&
                (psyco_mp_flags(fncall.merge_points) & MP_FLAGS_INLINABLE) &&
                (LOC_INLINING != NULL || inline_into(po));
+    /* an inlined body shares the caller's vinfo_t's, but a frame read of an
+       inlined frame rebuilds a virtual tuple: forced, as before */
+    if (inlining && !psyco_forking(po, arg_tuple->array)) {
+        vinfo_decref(vbuiltins, po);
+        return NULL;
+    }
     /* the instruction restarting with the inlined body's result binds again
        only to check it: its cells were made for the body. A generator's
        binding is checked here and done again by its consumer. */
@@ -1674,7 +1812,25 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     else {
         /* non-inlining call: the callee's entry compares the arguments' known
            types, after what this instruction called so far */
+        int nshared = 0;
+        vinfo_t *own =
+            co->co_flags & CO_VARARGS
+                ? fncall.inputvinfos
+                      ->items[INDEX_LOC_LOCALS_PLUS + co->co_argcount +
+                              co->co_kwonlyargcount]
+                : NULL;
         Psyco_ForgetClasses(po);
+        if (!share_tuples(po, fncall.inputvinfos, own, shared, &nshared)) {
+            /* no frame has seen the words */
+            while (nshared--) {
+                PsycoTuple_Unshare(po, shared[nshared].v, NULL);
+                vinfo_decref(shared[nshared].v, po);
+            }
+            psyco_leave_recursive_call(po, through_c);
+            array_delete(fncall.inputvinfos, po);
+            vinfo_decref(vbuiltins, po);
+            return NULL;
+        }
         mypo = psyco_build_frame(po, &fncall, recursion, &sources);
         if (mypo == NULL) {
             psyco_leave_recursive_call(po, through_c);
@@ -1694,6 +1850,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         result = psyco_call_psyco(po, codebuf, sources, argcount, finfo,
                                   through_c, vfunc);
         PyMem_FREE(sources);
+        take_shared_tuples(po, shared, nshared);
     }
     vinfo_decref(vbuiltins, po);
     return result;
@@ -2531,6 +2688,187 @@ record_iter_send_long(PyObject *rec, PyObject *v, PyObject *out[])
 }
 #endif
 
+/* What __anext__() of an async generator gives (le_asend_t), and its
+   generator's flag that an asend() of it is running and that its hooks
+   are set up */
+#define ASEND_gen DEF_FIELD(le_asend_t, ags_gen, OB_type)
+#define iASEND_GEN FIELD_INDEX(ASEND_gen)
+#define ASEND_sendval DEF_FIELD(le_asend_t, ags_sendval, ASEND_gen)
+#define iASEND_SENDVAL FIELD_INDEX(ASEND_sendval)
+#define ASEND_state FMUT(DEF_FIELD(le_asend_t, ags_state, ASEND_sendval))
+#define iASEND_STATE FIELD_INDEX(ASEND_state)
+#if LE_HAS_ASYNC_GEN_RUNNING_ASYNC
+#define AGEN_running_async \
+    FMUT(DEF_FIELD(PyAsyncGenObject, ag_running_async, GEN_code))
+#endif
+#define AGEN_hooks_inited \
+    FMUT(DEF_FIELD(PyAsyncGenObject, ag_hooks_inited, GEN_code))
+
+/* __anext__() of an async generator, made at GET_ANEXT for the await that
+   follows, is kept virtual (psyco_get_anext), with le_asend_t's fields:
+   that await steps the generator with nothing made. Forced (the consumer
+   pausing in the await), it is made by __anext__() itself, the hooks being
+   set up already, in the state the virtual one has reached. */
+DEFINEVAR source_virtual_t psyco_virtual_asend;
+
+static PyObject *
+cimpl_asend_made(PyObject *gen, long state)
+{
+    PyObject *a = Py_TYPE(gen)->tp_as_async->am_anext(gen);
+    if (a != NULL)
+        ((le_asend_t *)a)->ags_state = (int)state;
+    return a;
+}
+
+DEFINEFN bool
+psyco_compute_asend(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_t *a = psyco_generic_call(
+        po, cimpl_asend_made, CfCommonNewRefPyObject | CfNoPython, "vv",
+        v->array->items[iASEND_GEN], v->array->items[iASEND_STATE]);
+    if (a == NULL)
+        return false;
+    vinfo_move(po, v, a);
+    return true;
+}
+
+/* what __anext__() does before it makes its awaitable: the hooks set up,
+   as async_gen_init_hooks, which it calls; the awaitable is dropped,
+   closed first, as it would never be awaited */
+static int
+cimpl_agen_hooks(PyObject *gen)
+{
+    PyObject *a = Py_TYPE(gen)->tp_as_async->am_anext(gen);
+    if (a == NULL)
+        return -1;
+    ((le_asend_t *)a)->ags_state = LE_ASEND_CLOSED;
+    Py_DECREF(a);
+    return 0;
+}
+
+DEFINEFN int
+psyco_get_anext(PsycoObject *po, vinfo_t *vaiter, vinfo_t **result)
+{
+    PyTypeObject *tp;
+    vinfo_t *a;
+    int r;
+    if (psyco_async_gen_asend == NULL)
+        return 0;
+    tp = Psyco_NeedType(po, vaiter);
+    if (tp == NULL)
+        return -1;
+    if (tp != &PyAsyncGen_Type)
+        return 0;
+    r = gen_field_test_i(po, vaiter, AGEN_hooks_inited, 0, Py_EQ);
+    if (r < 0 ||
+        (r > 0 && psyco_generic_call(po, cimpl_agen_hooks, CfCommonIntZeroOk,
+                                     "v", vaiter) == NULL))
+        return -1;
+    a = vinfo_new(VirtualTime_New(&psyco_virtual_asend));
+    a->array = array_new(FIELDS_TOTAL(ASEND_state));
+    a->array->items[iOB_TYPE] =
+        vinfo_new(CompileTime_New((long)psyco_async_gen_asend));
+    vinfo_incref(vaiter);
+    a->array->items[iASEND_GEN] = vaiter;
+    a->array->items[iASEND_SENDVAL] = psyco_vi_Zero();
+    a->array->items[iASEND_STATE] = vinfo_new(CompileTime_New(LE_ASEND_INIT));
+    *result = a;
+    return 1;
+}
+
+DEFINEFN bool
+psyco_asend_ended(PsycoObject *po, vinfo_t *v)
+{
+    return v->source != VirtualTime_New(&psyco_virtual_asend) ||
+           gen_put_i(po, v, ASEND_state, LE_ASEND_CLOSED);
+}
+
+/* what asend() marks as it first sends into its generator 'vgen' */
+static bool
+asend_marks_sent(PsycoObject *po, vinfo_t *vasend, vinfo_t *vgen)
+{
+    if (!gen_put_i(po, vasend, ASEND_state, LE_ASEND_ITER))
+        return false;
+#if LE_HAS_ASYNC_GEN_RUNNING_ASYNC
+    if (!gen_put_i(po, vgen, AGEN_running_async, 1))
+        return false;
+#endif
+    return true;
+}
+
+/* 'vasend' as the C functions below take it: NULL (0) for a virtual one,
+   whose state is the compiler's */
+static vinfo_t *
+asend_arg(vinfo_t *vasend)
+{
+    if (vasend->source == VirtualTime_New(&psyco_virtual_asend))
+        return psyco_vi_Zero();
+    vinfo_incref(vasend);
+    return vasend;
+}
+
+/* what an await of 'asend' (NULL for a virtual one) of 'gen' gets of
+   'result', which the generator's step yielded, as asend() unwraps it
+   (async_gen_unwrap_value) and the await takes the StopIteration of a
+   yield's value: 0 with that value in out[0], 1 with 'result' itself,
+   which an await in the body yielded. A yield in compiled code gave its
+   value with no wrapper (psyco_async_gen_yielded). */
+static int
+le_asend_unwrap(PyObject *gen, PyObject *asend, PyObject *result,
+                PyObject *out[])
+{
+    if (result == psyco_async_gen_yielded) {
+        Py_DECREF(result);
+        out[0] = le_agen_parked_take(gen);
+    }
+    else if (Py_TYPE(result) == psyco_async_gen_wrapper) {
+        out[0] = *(PyObject **)(result + 1);
+        Py_INCREF(out[0]);
+        Py_DECREF(result);
+    }
+    else {
+        out[0] = result;
+        return 1;
+    }
+#if LE_HAS_ASYNC_GEN_RUNNING_ASYNC
+    ((PyAsyncGenObject *)gen)->ag_running_async = 0;
+#endif
+    if (asend != NULL)
+        ((le_asend_t *)asend)->ags_state = LE_ASEND_CLOSED;
+    return 0;
+}
+
+/* exported by CPython, declared in its internal headers where it has them */
+PyAPI_FUNC(int) _PyGen_FetchStopIterationValue(PyObject **);
+
+/* The rest of a step of the generator 'gen' of 'asend' that compiled code
+   (NULL for a virtual one) made itself and whose run didn't pause at a
+   yield in compiled code
+   (le_gen_direct_send_status), then what asend() and the await make of
+   it, as le_iter_send would: an async generator that returns raises
+   StopAsyncIteration */
+static int
+le_asend_end(PyThreadState *ts, PyObject *gen, PyObject *result,
+             PyObject *asend, PyObject *out[])
+{
+    int r = le_gen_direct_send_status(ts, gen, result, out);
+    if (r > 0)
+        return le_asend_unwrap(gen, asend, out[0], out);
+    if (r == 0)
+        Py_DECREF(out[0]);
+    if (r == 0 || !PyErr_Occurred())
+        PyErr_SetNone(PyExc_StopAsyncIteration);
+    if (PyErr_ExceptionMatches(PyExc_StopAsyncIteration) ||
+        PyErr_ExceptionMatches(PyExc_GeneratorExit))
+        ((PyAsyncGenObject *)gen)->ag_closed = 1;
+#if LE_HAS_ASYNC_GEN_RUNNING_ASYNC
+    ((PyAsyncGenObject *)gen)->ag_running_async = 0;
+#endif
+    if (asend != NULL)
+        ((le_asend_t *)asend)->ags_state = LE_ASEND_CLOSED;
+    return _PyGen_FetchStopIterationValue(&out[0]) == 0 ? 0 : -1;
+}
+
 /* Compiled code's step of the generator 'vgen' (next(), a for loop, or
    send(varg) when 'varg' isn't NULL), which gen_send_ex2 would run
    compiled (eval_hook.c:le_gen_iternext): a direct call of the compiled
@@ -2551,7 +2889,7 @@ record_iter_send_long(PyObject *rec, PyObject *v, PyObject *out[])
    run it. */
 static vinfo_t *
 gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
-         vinfo_array_t *out, int through_c)
+         vinfo_array_t *out, int through_c, vinfo_t *vasend)
 {
     const struct gen_layout *L = &gen_layout;
     PyCodeObject *co = NULL;
@@ -2665,6 +3003,8 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     if (PsycoVgen_Check(vgen))
         vobj = vgen->array->items[iVGEN_RECORD];
     vinfo_incref(vobj); /* until the step ends */
+    if (vasend != NULL && !asend_marks_sent(po, vasend, vobj))
+        goto error_nov;
 
     /* the run, as gen_send_ex2 starts it: nothing above may respawn now */
     v = psyco_get_field(po, vts, TSTATE_exc_info);
@@ -2773,7 +3113,14 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     if (r < 0)
         goto error_nov;
     if (r > 0) {
-        if (out != NULL)
+        if (vasend != NULL) {
+            vinfo_t *va = asend_arg(vasend);
+            v = psyco_generic_call(po, le_asend_end,
+                                   CfReturnTypeInt | CfPyErrIfNeg, "vvvvA",
+                                   vts, vobj, vresult, va, out);
+            vinfo_decref(va, po);
+        }
+        else if (out != NULL)
             v = psyco_generic_call(po, L->send_status,
                                    CfReturnTypeInt | CfPyErrIfNeg, "vvvA", vts,
                                    vobj, vresult, out);
@@ -2817,6 +3164,16 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
 #endif
 #endif
     vinfo_decref(vbase, po);
+    if (vasend != NULL) {
+        vinfo_t *va = asend_arg(vasend);
+        v = psyco_generic_call(po, le_asend_unwrap,
+                               CfReturnTypeInt | CfNoPython, "vvvA", vobj, va,
+                               vresult, out);
+        vinfo_decref(va, po);
+        vinfo_decref(vresult, po);
+        vinfo_decref(vobj, po);
+        return v;
+    }
     vinfo_decref(vobj, po);
     vresult->source = add_rtref(vresult->source);
     if (out != NULL) {
@@ -2842,16 +3199,16 @@ generic:
     if (as_direct && out != NULL)
         return psyco_generic_call(
             po, le_call_as_direct, CfReturnTypeInt | CfPyErrIfNeg, "lvvA",
-            (long)(held ? record_iter_send_long : iter_send_long), vgen, varg,
-            out);
+            (long)(held ? record_iter_send_long : iter_send_long),
+            vasend != NULL ? vasend : vgen, varg, out);
     if (as_direct)
         return psyco_generic_call(po, le_call_as_direct, CfCommonIterNext,
                                   "lv", (long)le_gen_iternext, vgen);
 #endif
     if (out != NULL)
         return psyco_generic_call(po, held ? record_iter_send : le_iter_send,
-                                  CfReturnTypeInt | CfPyErrIfNeg, "vvA", vgen,
-                                  varg, out);
+                                  CfReturnTypeInt | CfPyErrIfNeg, "vvA",
+                                  vasend != NULL ? vasend : vgen, varg, out);
     if (varg != NULL)
         return psyco_generic_call(po, send, CfCommonNewRefPyObject, "vv", vgen,
                                   varg);
@@ -2863,21 +3220,21 @@ DEFINEFN
 vinfo_t *
 psyco_gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send)
 {
-    return gen_send(po, vgen, varg, send, NULL, LE_C_SEND);
+    return gen_send(po, vgen, varg, send, NULL, LE_C_SEND, NULL);
 }
 
 DEFINEFN
 vinfo_t *
 psyco_gen_step(PsycoObject *po, vinfo_t *vgen)
 {
-    return gen_send(po, vgen, NULL, NULL, NULL, LE_C_NONE);
+    return gen_send(po, vgen, NULL, NULL, NULL, LE_C_NONE, NULL);
 }
 
 DEFINEFN
 vinfo_t *
 psyco_gen_next(PsycoObject *po, vinfo_t *vgen)
 {
-    return gen_send(po, vgen, NULL, NULL, NULL, LE_C_NEXT);
+    return gen_send(po, vgen, NULL, NULL, NULL, LE_C_NEXT, NULL);
 }
 
 DEFINEFN
@@ -2914,7 +3271,39 @@ vinfo_t *
 psyco_gen_send_status(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg,
                       vinfo_array_t *out)
 {
-    return gen_send(po, vgen, varg, NULL, out, LE_C_NONE);
+    return gen_send(po, vgen, varg, NULL, out, LE_C_NONE, NULL);
+}
+
+/* asend() of __anext__()'s, from INIT with no value of its own to send,
+   on an async generator no asend() of which is running, steps it as
+   gen_send does: compiled here. Anything else is le_iter_send's. */
+DEFINEFN
+vinfo_t *
+psyco_asend_send_status(PsycoObject *po, vinfo_t *vasend, vinfo_array_t *out)
+{
+    vinfo_t *vnone = psyco_vi_None(), *vgen = NULL, *v;
+    int r = gen_field_test_i(po, vasend, ASEND_state, LE_ASEND_INIT, Py_NE);
+    if (r == 0)
+        r = gen_field_test_i(po, vasend, ASEND_sendval, 0, Py_NE);
+    if (r == 0 && (vgen = psyco_get_field(po, vasend, ASEND_gen)) == NULL)
+        r = -1;
+#if LE_HAS_ASYNC_GEN_RUNNING_ASYNC
+    if (r == 0)
+        r = gen_field_test_i(po, vgen, AGEN_running_async, 0, Py_NE);
+#endif
+    if (r == 0) {
+        Psyco_AssertType(po, vgen, &PyAsyncGen_Type);
+        v = gen_send(po, vgen, vnone, NULL, out, LE_C_SEND, vasend);
+    }
+    else if (r > 0)
+        v = psyco_generic_call(po, le_iter_send,
+                               CfReturnTypeInt | CfPyErrIfNeg, "vvA", vasend,
+                               vnone, out);
+    else
+        v = NULL;
+    vinfo_xdecref(vgen, po);
+    vinfo_decref(vnone, po);
+    return v;
 }
 
 /* whether psyco_call_genexpr can run 'v', a pending generator or

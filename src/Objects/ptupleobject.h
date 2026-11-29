@@ -28,11 +28,33 @@
 EXTERNFN vinfo_t *
 PsycoTuple_New(int count, vinfo_t **source);
 
+EXTERNVAR source_virtual_t psyco_computed_tuple;
+/* PyTuple_New(n) with the n references given, untracked as CPython builds
+   it; NULL with each released on an error */
+EXTERNFN PyObject *
+PsycoTuple_FromArraySteal(PyObject **items, int n);
+
 /* get the (possibly virtual) array of items in the tuple,
    returning the length of the tuple or -1 if it fails (items not known).
    The items are then found in PsycoTuple_GET_ITEM(tuple, i).
    Never sets a PycException. */
 EXTERNFN int
 PsycoTuple_Load(vinfo_t *tuple);
+
+/* A virtual tuple passed to a separately compiled callee shares one
+   identity word, a machine-stack word of the frame that made it, whose
+   address 'vaddr' (run-time) becomes its last item: any frame that forces
+   it uses the word's object, building it there first if the word is still
+   NULL. The making frame tests the word after the call and either makes it
+   plain again (PsycoTuple_Unshare with NULL) or takes the word's object and
+   its reference ('vword'). */
+EXTERNFN void
+PsycoTuple_Share(vinfo_t *v, vinfo_t *vaddr);
+EXTERNFN bool
+PsycoTuple_IsShared(vinfo_t *v);
+EXTERNFN bool
+PsycoTuple_IsPlain(vinfo_t *v);
+EXTERNFN void
+PsycoTuple_Unshare(PsycoObject *po, vinfo_t *v, vinfo_t *vword);
 
 #endif /* _PSY_TUPLEOBJECT_H */

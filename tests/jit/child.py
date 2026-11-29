@@ -71,7 +71,10 @@ if checked:
 # and runs at their end: where it is scheduled through eval_breaker, a
 # collection starting in compiled code takes that test's rare path, which
 # is compiled when first taken, so which of them compile during the rounds
-# would depend on when collections happen.
+# would depend on when collections happen. The last warm-up round runs
+# with the collector off as well: where a collection is due at the same
+# point in every round with it on, the path taken without one compiles
+# then, not in the counted rounds.
 # The type cache keeps the attribute names it was last asked for, by slot,
 # so a name made afresh for each lookup (PyObject_CallMethod's) stays alive
 # until another lookup takes its slot: an amount that differs from process
@@ -83,12 +86,16 @@ if checked:
 # rounds, would be released by the sweep (codemanager.c) during them and
 # compiled again after them
 clear_type_cache = sys._clear_type_cache if sys.argv[8] == '1' else int
-for _ in range(int(sys.argv[7])):
+warmup = int(sys.argv[7])
+for _ in range(warmup):
+    if _ == warmup - 1:
+        gc.disable()
     for args in calls:
         try:
             fn(*args)
         except Exception:
             pass
+gc.enable()
 # In a checked build, if anything compiled during the rounds, they are run
 # again (up to three times) and the last run counts: a branch first taken
 # late (a thread switch or a signal landing at a check not reached before)

@@ -222,7 +222,10 @@ CASES = [
     ('threads_calling_c', [()], {}),
     ('python_runs_while_c_sleeps', [()], TIMED),
     ('main_sleeps_in_c', [()], TIMED),
-    ('signal_during_calls', [()], TIMED),
+    ('signal_during_calls', [()],
+     dict(TIMED, leaks='where the alarm lands decides which paths after the '
+                       'calls are first taken, and compiled, and at which '
+                       'round')),
     ('async_exception_after_call', [()], TIMED),
     ('stress_tiny_switch_interval', [()],
      dict(TIMED, leaks='at this switch interval the eval_breaker paths after '
