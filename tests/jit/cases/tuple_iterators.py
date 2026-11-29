@@ -194,7 +194,9 @@ CASES = [
     ('escapes', [((1, 2, 3), 2), ((1, 2, 3), 9), ((), 0)], {}),
     ('forced', [((1, 2, 3), 0), ((1, 2, 3), 2), ((1, 2, 3), 4), ((), 0)],
      {}),
-    ('pickled', [((1, 2, 3), 2), ((1, 2, 3), 9)], {}),
+    ('pickled', [((1, 2, 3), 2), ((1, 2, 3), 9)],
+     {'clear_type_cache': 'unpickling looks iter up by a name it reads '
+                          'afresh each time'}),
     ('run_time', "[(iter((1, 2, 3)),), (made((1, 2, 3), 1),),"
                  " (made((1, 2, 3), -1),), (made((1, 2, 3), 9),)]", {}),
     ('replaced_through_c', [(2,), (4,)], {}),
