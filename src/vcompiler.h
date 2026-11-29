@@ -899,6 +899,8 @@ struct PsycoObject_s {
        of the block whose serial is log_serial; NULL before the first */
     struct le_log_entry_s **log_next;
     unsigned long log_serial;
+    /* fz_respawn_value of the block a respawn just reached */
+    long respawn_value;
     unsigned long mp_serial; /* serial of the block started at the last merge
                                 point: the facts stamped since then are in use
                                 (dispatcher.c:compatible_unused_fact) */

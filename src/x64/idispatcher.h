@@ -145,7 +145,7 @@ EXTERNVAR code_t *psyco_stub_trampoline;
 EXTERNFN code_t *
 psyco_write_stub(code_t *code, void *record);
 EXTERNFN code_t *
-psyco_stub_enter(void *record, long value); /* dispatcher.c */
+psyco_stub_enter(void *record, long value, long rax); /* dispatcher.c */
 /* dispatcher.c: a stub that calls 'fn' with a new closure of 'size' bytes;
    returns the closure and sets *stub to the code to jump to. The record
    lives as long as the current owner (codemanager.h); one that holds
@@ -171,7 +171,7 @@ EXTERNVAR code_t *psyco_respawn_trampoline;
 EXTERNFN code_t *
 psyco_write_respawn_stub(code_t *code);
 EXTERNFN code_t *
-psyco_respawn_enter(code_t *record); /* dispatcher.c */
+psyco_respawn_enter(code_t *record, long rax); /* dispatcher.c */
 
 /* write the miss path 'mov rsi, reg; mov r11, record; jmp trampoline' */
 PSY_INLINE code_t *

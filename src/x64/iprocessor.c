@@ -57,6 +57,11 @@ write_glue_run_code_fn(PsycoObject *po, bool aligned)
     CMP_R_R(REG_X64_RDX, REG_X64_RSI);
     END_REVERSE_SHORT_COND_JUMP(1, CC_NE);
     CALL_R(REG_X64_RDI);
+    /* C gets a real object: a virtual return is made one here */
+    CMP_I32_R(LE_VRET_LIMIT, REG_X64_RAX);
+    BEGIN_SHORT_COND_JUMP(2, CC_uGE);
+    CALL_I(psyco_vret_box_glue);
+    END_SHORT_JUMP(2);
     ADD_R_I8(REG_X64_RSP, sizeof(long));
     POP_R(REG_X64_R15);
     POP_R(REG_X64_R14);
@@ -155,11 +160,36 @@ restore_tracked_xmm(code_t *code)
    after the stub) and comes here to run psyco_respawn_enter. */
 DEFINEVAR code_t *psyco_respawn_trampoline;
 
+/* the registers a callee's virtual return leaves its parts in
+   (codegen.h:psyco_vret_prepare), kept by the code a stub or the return
+   barrier runs: the code after a call reads them once it is compiled */
+static code_t *
+push_vret_parts(code_t *code)
+{
+    int i;
+    for (i = 0; i < LE_VRET_PARTS; i++) PUSH_R(psyco_vret_regs[i]);
+    return code;
+}
+static code_t *
+pop_vret_parts(code_t *code)
+{
+    int i;
+    for (i = LE_VRET_PARTS; i--;) POP_R(psyco_vret_regs[i]);
+    return code;
+}
+
 static void
 write_stub_trampoline(PsycoObject *po, bool respawn)
 {
     BEGIN_CODE
     PUSH_R(REG_X64_RAX);
+    code = push_vret_parts(code);
+    /* RAX as the last argument: a respawn after a call reads it
+       (dispatcher.c:psyco_stub_rax) */
+    if (respawn)
+        MOV_R_R(REG_X64_RSI, REG_X64_RAX);
+    else
+        MOV_R_R(REG_X64_RDX, REG_X64_RAX);
     MOV_R_R(REG_X64_RDI, REG_X64_R11); /* the record */
     MOV_R_R(REG_X64_RAX, REG_X64_RSP);
     AND_R_I8(REG_X64_RSP, -16);
@@ -174,6 +204,7 @@ write_stub_trampoline(PsycoObject *po, bool respawn)
     ADD_R_I8(REG_X64_RSP, 8);
     POP_R(REG_X64_RSP);
     MOV_R_R(REG_X64_R11, REG_X64_RAX);
+    code = pop_vret_parts(code);
     POP_R(REG_X64_RAX);
     JMP_R(REG_X64_R11);
     END_CODE
@@ -285,7 +316,8 @@ write_return_barrier(PsycoObject *po)
 {
     BEGIN_CODE
     PUSH_R(REG_X64_RAX);
-    MOV_R_R(REG_X64_RDI, REG_X64_RSP);
+    code = push_vret_parts(code);
+    LEA_R_O(REG_X64_RDI, REG_X64_RSP, LE_VRET_PARTS * 8);
     MOV_R_R(REG_X64_RAX, REG_X64_RSP);
     AND_R_I8(REG_X64_RSP, -16);
     PUSH_R(REG_X64_RAX); /* the unaligned RSP */
@@ -294,8 +326,35 @@ write_return_barrier(PsycoObject *po)
     ADD_R_I8(REG_X64_RSP, 8);
     POP_R(REG_X64_RSP);
     MOV_R_R(REG_X64_R11, REG_X64_RAX);
+    code = pop_vret_parts(code);
     POP_R(REG_X64_RAX);
     JMP_R(REG_X64_R11);
+    END_CODE
+}
+
+/* Makes the real object of a virtual return (RAX the pattern, the parts
+   in their registers: psyco_vret_regs) and returns it in RAX, or NULL
+   with an exception set; RAX 0 (an error) stays 0. Called with the
+   stack at any alignment; keeps the callee-saved registers, as C does. */
+DEFINEVAR code_t *psyco_vret_box_glue;
+
+static void
+write_vret_box_glue(PsycoObject *po)
+{
+    BEGIN_CODE
+    PUSH_R(REG_X64_RBP);
+    MOV_R_R(REG_X64_RBP, REG_X64_RSP);
+    {
+        int i; /* the parts' array, part 0 lowest */
+        for (i = LE_VRET_PARTS; i--;) PUSH_R(psyco_vret_regs[i]);
+    }
+    MOV_R_R(REG_X64_RSI, REG_X64_RSP);
+    MOV_R_R(REG_X64_RDI, REG_X64_RAX);
+    AND_R_I8(REG_X64_RSP, -16);
+    CALL_I(psyco_vret_box);
+    MOV_R_R(REG_X64_RSP, REG_X64_RBP);
+    POP_R(REG_X64_RBP);
+    RET();
     END_CODE
 }
 
@@ -376,6 +435,8 @@ psyco_processor_init(void)
 {
     PsycoObject *po = PsycoObject_New(0);
     code_t *start = po->code = psyco_code_open(&po->codelimit);
+    psyco_vret_box_glue = po->code; /* before the glue that calls it */
+    write_vret_box_glue(po);
     glue_run_code_aligned = (glue_run_code_fn)po->code;
     write_glue_run_code_fn(po, true);
     glue_run_code_unaligned = (glue_run_code_fn)po->code;

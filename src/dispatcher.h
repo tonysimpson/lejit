@@ -29,6 +29,9 @@ struct FrozenPsycoObject_s {
     Source *fz_vlocals_opc; /* compact pseudo-code copy */
     PROCESSOR_FROZENOBJECT_FIELDS
     short fz_respawned_cnt;
+    /* a respawned block's: RAX below LE_VRET_LIMIT at its stub, else -1
+       (psyco_call_psyco) */
+    short fz_respawn_value;
     int fz_next_instr; /* pr.next_instr, which fz_pyc_data leaves out */
     CodeBufferObject *fz_respawned_from;
     pyc_data_t *fz_pyc_data; /* partially allocated, and shared by the
@@ -41,6 +44,7 @@ PSY_INLINE void
 fpo_mark_new(FrozenPsycoObject *fpo)
 {
     fpo->fz_respawned_cnt = 0;
+    fpo->fz_respawn_value = -1;
     fpo->fz_respawned_from = NULL;
 }
 PSY_INLINE void

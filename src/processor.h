@@ -49,6 +49,8 @@ psyco_glue_keeping_xmm(code_t *glue);
 /* the return address given to a compiled callee whose frame object is
    kept (x64/iprocessor.c, frames.c:psyco_activation) */
 EXTERNVAR code_t *psyco_return_barrier;
+/* the real object of a virtual return (iprocessor.c) */
+EXTERNVAR code_t *psyco_vret_box_glue;
 
 /* find the next stack frame
    ("next" = more recent in time = towards innermost frames) */

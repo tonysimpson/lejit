@@ -5495,7 +5495,7 @@ exit_function(PsycoObject *po)
 {
     vinfo_t **locals_plus;
     vinfo_t **pp;
-    long i, n, last = -1;
+    long i, n, last = -1, pattern = 0;
     Source retsource;
     long mode = psyco_generator_mode(po); /* before the locals go */
     extra_assert(!po->pr.is_inlining);
@@ -5557,7 +5557,14 @@ exit_function(PsycoObject *po)
         }
     }
 
-    if (PycException_Is(po, &EReturn)) {
+    if (PycException_Is(po, &EReturn) && mode != GENEXPR_RESUMABLE &&
+        is_virtualtime(po->pr.val->source) &&
+        (pattern = psyco_vret_prepare(po, po->pr.val)) != 0) {
+        /* returned virtual: no one has seen it, so it is made only where
+           something needs the object (x64/iencoding.c) */
+        retsource = CompileTime_New(pattern);
+    }
+    else if (PycException_Is(po, &EReturn)) {
         /* load the return value */
         vinfo_t *retval = po->pr.val;
         extra_assert(retval != NULL);
@@ -5587,7 +5594,13 @@ exit_function(PsycoObject *po)
         retsource = CompileTime_NewSk(&psyco_skZero); /*to return NULL */
     }
 
-    return psyco_finish_return(po, retsource);
+    if (pattern == 0)
+        return psyco_finish_return(po, retsource);
+    {
+        code_t *end = psyco_finish_return(po, retsource);
+        sk_decref(CompileTime_Get(retsource));
+        return end;
+    }
 #undef RELEASED
 }
 
