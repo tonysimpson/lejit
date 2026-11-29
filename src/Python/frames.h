@@ -336,7 +336,8 @@ psyco_frame_start_register(FrameRuntime *fr, le_frame_t *f,
                            stack_frame_info_t ***psy_frames_start);
 /* the same for a frameless run of func's code */
 EXTERNFN void
-psyco_frame_start_register_frameless(FrameRuntime *fr, PyFunctionObject *func,
+psyco_frame_start_register_frameless(FrameRuntime *fr, PyThreadState *ts,
+                                     PyFunctionObject *func,
                                      stack_frame_info_t ***psy_frames_start);
 /* the frameless run's own frame's frame object, made now if need be; a
    new reference */
@@ -347,8 +348,9 @@ psyco_frameless_frame(FrameRuntime *fr);
 EXTERNFN PyObject *
 le_function_entry(PyFunctionObject *func);
 EXTERNFN PyObject *
-le_run_frameless(PyObject *codebuf, PyFunctionObject *func,
-                 PyObject *const *args, Py_ssize_t nargs);
+le_run_frameless(PyThreadState *tstate, PyObject *codebuf,
+                 PyFunctionObject *func, PyObject *const *args,
+                 Py_ssize_t nargs);
 EXTERNFN void
 psyco_frame_start_unregister(FrameRuntime *fr);
 #ifdef PyFrameLocalsProxy_Check

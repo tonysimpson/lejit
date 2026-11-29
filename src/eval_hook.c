@@ -172,10 +172,10 @@ LeCode_Run(PyThreadState *tstate, PyObject *codebuf, le_frame_t *f)
    or free variables, not a generator's code. As ceval, the depth is
    counted and the eval_breaker tested at the start. */
 DEFINEFN PyObject *
-le_run_frameless(PyObject *codebuf, PyFunctionObject *func,
-                 PyObject *const *args, Py_ssize_t nargs)
+le_run_frameless(PyThreadState *tstate, PyObject *codebuf,
+                 PyFunctionObject *func, PyObject *const *args,
+                 Py_ssize_t nargs)
 {
-    PyThreadState *tstate = PyThreadState_GET();
     stack_frame_info_t *no_frames = (stack_frame_info_t *)-1;
     stack_frame_info_t **finfo = &no_frames;
     FrameRuntime fr;
@@ -186,7 +186,7 @@ le_run_frameless(PyObject *codebuf, PyFunctionObject *func,
         return NULL;
     Py_INCREF(func);
     for (i = 0; i < nargs; i++) Py_XINCREF(args[i]);
-    psyco_frame_start_register_frameless(&fr, func, &finfo);
+    psyco_frame_start_register_frameless(&fr, tstate, func, &finfo);
     if (le_eval_breaker_at_entry(tstate, (PyCodeObject *)func->func_code) <
         0) {
         PyFrameObject *f = psyco_frameless_frame(&fr);
@@ -636,7 +636,8 @@ le_code_to_run(PyThreadState *tstate, PyCodeObject *co, PyObject *globals,
                 x->entry_point = entry_point;
                 x->entry_globals = globals;
                 x->entry_builtins = builtins;
-                x->frameless = entry_point != Py_None && frameless_suits(co);
+                x->frameless =
+                    entry_point != Py_None ? frameless_suits(co) : 0;
             }
             if (entry_point != Py_None && x->entry_globals == globals &&
                 x->entry_builtins == builtins) {
@@ -798,7 +799,8 @@ le_frameless_vectorcall(PyObject *callable, PyObject *const *args,
         args = bound;
     }
     x->cold = 0; /* entered, as through the hook */
-    result = le_run_frameless(x->entry_point, func, args, frameless_words(co));
+    result = le_run_frameless(tstate, x->entry_point, func, args,
+                              frameless_words(co));
     for (k = 0; k < nheld; k++) Py_DECREF(held[k]);
     return result;
 cpython:

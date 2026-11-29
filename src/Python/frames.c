@@ -563,10 +563,11 @@ psyco_frame_start_register(FrameRuntime *fr, le_frame_t *f,
 }
 
 DEFINEFN void
-psyco_frame_start_register_frameless(FrameRuntime *fr, PyFunctionObject *func,
+psyco_frame_start_register_frameless(FrameRuntime *fr, PyThreadState *ts,
+                                     PyFunctionObject *func,
                                      stack_frame_info_t ***psy_frames_start)
 {
-    fr->ts = PyThreadState_GET();
+    fr->ts = ts;
     run_register(fr, NULL, complete_frame(le_frame_current(fr->ts)), func,
                  psy_frames_start, (PyCodeObject *)func->func_code,
                  func->func_globals);

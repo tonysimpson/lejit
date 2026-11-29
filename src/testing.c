@@ -526,7 +526,7 @@ le_run_frameless_test(PyObject *self, PyObject *const *args, Py_ssize_t n)
             PyErr_SetString(PyExc_ValueError, "no compiled entry");
         return NULL;
     }
-    return le_run_frameless(entry, func, args + 1, n - 1);
+    return le_run_frameless(PyThreadState_GET(), entry, func, args + 1, n - 1);
 }
 #endif
 
