@@ -3,8 +3,9 @@
 # (so later uses see one object), the same object twice in a tuple, a
 # virtual met twice in one value (refused: it is made, once), values too
 # deep or with too many parts to return unmade, mixed shapes past a call
-# site's cap, and calls from C. Each callee has a loop, so it is called,
-# not inlined.
+# site's cap, calls from C, and a virtual whose field must stay a constant
+# (a split's separator from a global: it is made, not returned unmade).
+# Each callee has a loop, so it is called, not inlined.
 
 
 def pair(x):
@@ -162,6 +163,23 @@ def from_c(n):
             dict(map(key_pair, data)))
 
 
+SEPARATOR = ':'
+
+
+def words(s):
+    for _ in range(1):
+        pass
+    return s.split(SEPARATOR)
+
+
+def split_kept(n):
+    out = []
+    for i in range(n):
+        for w in words('a:b%d:c' % i):
+            out.append(w)
+    return out
+
+
 CASES = [
     ('flat', [(0,), (5,), (40,)], {}),
     ('nested_unpack', [(8,)], {}),
@@ -173,4 +191,5 @@ CASES = [
     ('shared_inner', [(6,)], {}),
     ('past_the_cap', [(30,)], {}),
     ('from_c', [(12,)], {}),
+    ('split_kept', [(6,)], {}),
 ]
