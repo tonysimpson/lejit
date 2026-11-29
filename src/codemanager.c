@@ -2818,6 +2818,9 @@ static void
 codebuf_dealloc(CodeBufferObject *self)
 {
     LE_STAT(psyco_stat_code_buffers_freed++);
+    /* freed while a compile is open: the slot is not patched when it ends */
+    le_reloc_forget(0, (code_t *)&self->codestart,
+                    (code_t *)(&self->codestart + 1));
     fpo_release(&self->snapshot);
     PyObject_Del(self);
 }
