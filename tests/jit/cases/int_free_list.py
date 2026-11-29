@@ -12,6 +12,9 @@
 import sys, threading, tracemalloc
 
 MASK = (1 << 30) - 1
+# loop indices made once: plain CPython boxes each index above 256 that a
+# range gives, taking a block from the list, and compiled code doesn't
+INDICES = list(range(1000))
 
 
 class Box:
@@ -55,12 +58,12 @@ def refcounts(n):
 def emptied_and_filled(n):
     # n ints live empty the list; freed, the first 100 are kept, and the
     # next ints made are those, last freed first
-    held = [i + 100000 for i in range(n)]
+    held = [i + 100000 for i in INDICES[:n]]
     ids = [id(x) for x in held]
-    for i in range(n):
+    for i in INDICES[:n]:
         held[i] = None
     again = []
-    for i in range(n):
+    for i in INDICES[:n]:
         again.append(i + 700000)
     where = dict((x, k) for k, x in enumerate(ids))
     return [where.get(id(x), -1) for x in again[:100]], sum(again)
@@ -72,19 +75,19 @@ def made_on_a_thread(n):
     made = []
 
     def make():
-        for i in range(n):
+        for i in INDICES[:n]:
             made.append(i + 100000)
     t = threading.Thread(target=make)
     t.start()
     t.join()
     total = sum(made)
     ids = [id(x) for x in made]
-    for i in range(n):
+    for i in INDICES[:n]:
         made[i] = None
     again = []
 
     def remake():
-        for i in range(n):
+        for i in INDICES[:n]:
             again.append(i + 50000000)
     t = threading.Thread(target=remake)
     t.start()
@@ -99,15 +102,15 @@ class Sub(int):
 
 def never_kept(n, big):
     # int subclasses and ints of two digits or more are freed, not kept
-    held = [i + 100000 for i in range(n)]
+    held = [i + 100000 for i in INDICES[:n]]
     ids = [id(x) for x in held]
-    for i in range(n):
+    for i in INDICES[:n]:
         held[i] = None
     others = [Sub(i + 100000) for i in range(10)]
     others += [big + i for i in range(10)]
     for i in range(20):
         others[i] = None
-    again = [i + 900000 for i in range(n)]
+    again = [i + 900000 for i in INDICES[:n]]
     where = dict((x, k) for k, x in enumerate(ids))
     return [where.get(id(x), -1) for x in again[:100]]
 
@@ -178,14 +181,27 @@ CASES = [
 ]
 
 
-def _has_int_free_list():
+def _int_block_kept():
     # a freed int's block goes back to the allocator, and the next object
-    # of its size class takes it, unless an int free list keeps it
+    # of its size class takes it, unless an int free list keeps it. The
+    # ints made first empty any such list; those either side keep the
+    # freed block's pool in use, as the allocator gives back a pool left
+    # empty and takes the next block from another
+    before = [i + 5000000 for i in range(200)]
     x = int('5000001')
+    after = [i + 6000000 for i in range(200)]
     where = id(x)
     del x
     other = complex(float('1.5'), float('2.5'))
+    del before, after
     return id(other) != where
+
+
+def _has_int_free_list():
+    # the first time, making the complex can make another object of its
+    # size, which takes the block: only a block kept every time is a free
+    # list's
+    return all([_int_block_kept() for _ in range(3)])
 
 
 if not _has_int_free_list():
