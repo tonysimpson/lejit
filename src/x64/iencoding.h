@@ -1733,7 +1733,7 @@ psyco_compute_cc(PsycoObject *po, code_t *code, reg_t reserved);
 /* a free tracked XMM register in 'targ', its value stored if none is free */
 #define NEED_FREE_XMM(targ) (code = psyco_need_free_xmm(po, code, &(targ)))
 /* every XMM value to its stack slot, the registers forgotten: before a C
-   call, and at merge points, whose snapshots hold no XMM register */
+   call */
 #define XMM_SPILL()                       \
     do {                                  \
         code = psyco_xmm_store(po, code); \

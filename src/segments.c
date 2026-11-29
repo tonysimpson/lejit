@@ -112,9 +112,13 @@ le_stack_init(void)
    segment back to the caller. */
 extern void
 le_switch_call(void *arg, void (*fn)(void *), void *top);
+/* global but hidden: link-time optimisation may compile its callers in
+   another part than this asm */
 __asm__(
     ".text\n"
     ".p2align 4\n"
+    ".globl le_switch_call\n"
+    ".hidden le_switch_call\n"
     ".type le_switch_call, @function\n"
     "le_switch_call:\n"
     ".cfi_startproc\n"

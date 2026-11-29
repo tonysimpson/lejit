@@ -233,9 +233,11 @@ le_code_info(PyObject *self, PyObject *co)
         return PyUnicode_FromString("unsupported");
     if (e->entry_point == NULL || e->entry_point == Py_None) {
         /* a resumable generator's body: an entry at its start or a yield */
-        int i;
-        for (i = 0; i < e->nresumes; i++)
-            if (e->resumes[i].code != NULL && e->resumes[i].code != Py_None)
+        long i;
+        for (i = 0;
+             e->direct != NULL && i < le_gen_direct_slots((PyCodeObject *)co);
+             i++)
+            if (e->direct->entries[i] != NULL)
                 return PyUnicode_FromString("compiled");
         return PyUnicode_FromString("no entry point");
     }
@@ -381,7 +383,7 @@ allocs_free(void *ctx, void *ptr)
     allocs_under.free(allocs_under.ctx, ptr);
 }
 
-DEFINEFN void
+LE_EXPORTED void
 le_allocs_begin(void)
 {
     PyMemAllocatorEx hook = {NULL, allocs_malloc, allocs_calloc,
@@ -396,7 +398,7 @@ le_allocs_begin(void)
 
 /* the count, or -1 if another hook was put over this one meanwhile (a
    tracemalloc.start() not stopped): this one then stays, under it */
-DEFINEFN long
+LE_EXPORTED long
 le_allocs_end(void)
 {
     PyMemAllocatorEx now;
@@ -411,7 +413,7 @@ le_allocs_end(void)
 }
 
 /* the calls to lejit._core's test functions since le_allocs_begin */
-DEFINEFN long
+LE_EXPORTED long
 le_allocs_asked(void)
 {
     return allocs_asked;

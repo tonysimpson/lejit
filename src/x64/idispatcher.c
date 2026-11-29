@@ -7,10 +7,14 @@
  * overwrite their slots. If the moves overflow the current buffer they are
  * copied to a new one (data_new_buffer). A value wanted in several
  * registers (shared in po, distinct in the snapshot) is moved to one and
- * copied to the others last. With ALL_CHECKS the generated code verifies
- * every target register after the moves and traps (UD2, SIGILL) on a
- * mismatch; whether a given loop reaches the case depends on register
- * allocation.
+ * copied to the others last. A double may be in a general or an XMM
+ * register in either state; moves between kinds use movq, and an exchange
+ * involving an XMM register goes through XMM15. Once the references are
+ * settled, a register's bits are all that matter, so a value may pass
+ * through a register of the other kind on its way. With ALL_CHECKS the
+ * generated code verifies every target register after the moves and traps
+ * (UD2, SIGILL) on a mismatch; whether a given loop reaches the case depends
+ * on register allocation.
  */
 #include "idispatcher.h"
 #include "../dispatcher.h"
@@ -32,6 +36,41 @@ struct dmove_s {
     code_t *code; /* only used by data_update_stack() */
     CodeBufferObject *private_codebuf;
 };
+
+/* register 'dst' = register 'src', either of each kind */
+static code_t *
+reg_move(code_t *code, reg_t dst, reg_t src)
+{
+    if (REG_IS_XMM(dst) && REG_IS_XMM(src))
+        MOVAPD_XMM_XMM(XMM_HW(dst), XMM_HW(src));
+    else if (REG_IS_XMM(dst))
+        MOVQ_XMM_QR(XMM_HW(dst), src);
+    else if (REG_IS_XMM(src))
+        MOVQ_QR_XMM(dst, XMM_HW(src));
+    else
+        MOV_R_R(dst, src);
+    return code;
+}
+
+/* exchange registers 'a' and 'b'; there is no xchg for XMM */
+static code_t *
+reg_exchange(code_t *code, reg_t a, reg_t b)
+{
+    if (!REG_IS_XMM(a) && !REG_IS_XMM(b)) {
+        XCHG_R_R(a, b);
+        return code;
+    }
+    if (REG_IS_XMM(a))
+        MOVAPD_XMM_XMM(XMM_SCRATCH, XMM_HW(a));
+    else
+        MOVQ_XMM_QR(XMM_SCRATCH, a);
+    code = reg_move(code, a, b);
+    if (REG_IS_XMM(b))
+        MOVAPD_XMM_XMM(XMM_HW(b), XMM_SCRATCH);
+    else
+        MOVQ_QR_XMM(b, XMM_SCRATCH);
+    return code;
+}
 
 static code_t *
 data_new_buffer(code_t *code, struct dmove_s *dm)
@@ -168,7 +207,14 @@ data_update_stack(vinfo_t *a, RunTimeSource bsource, struct dmove_s *dm)
         else {
             /* save 'a' to 'dststack' and load the previous value of 'dststack'
                back into the register 'rg' */
-            XCHG_REG_AND_EBP_BASE(rg, dststack);
+            if (REG_IS_XMM(rg)) {
+                MOV_R_O(REG_TRANSIENT_1, REG_X64_RSP,
+                        STACK_POS_OFFSET(dststack));
+                SAVE_REG_TO_EBP_BASE(rg, dststack);
+                MOVQ_XMM_QR(XMM_HW(rg), REG_TRANSIENT_1);
+            }
+            else
+                XCHG_REG_AND_EBP_BASE(rg, dststack);
             SET_RUNTIME_REG_TO(overridden, rg);
             REG_NUMBER(po, rg) = overridden;
             rg = REG_NONE;
@@ -253,8 +299,12 @@ unify_check_save(code_t *code, struct dmove_s *dm, vinfo_t *wanted[])
     for (i = 0; i < REG_TOTAL; i++) {
         if (wanted[i] != NULL && RUNTIME_REG(wanted[i]) != REG_NONE) {
             le_trace_begin_simple_code(code);
+            reg_t rg = RUNTIME_REG(wanted[i]);
             MOV_R_IABS(REG_TRANSIENT_2, (long)&unify_check_buf[i]);
-            MOV_O_R(REG_TRANSIENT_2, 0, RUNTIME_REG(wanted[i]));
+            if (REG_IS_XMM(rg))
+                MOVSD_O_XMM(REG_TRANSIENT_2, 0, XMM_HW(rg));
+            else
+                MOV_O_R(REG_TRANSIENT_2, 0, rg);
             le_trace_end_simple_code(code);
             if (code > dm->code_limit)
                 code = data_new_buffer(code, dm);
@@ -274,7 +324,12 @@ unify_check_verify(code_t *code, struct dmove_s *dm, vinfo_t *wanted[],
             WRITE_1(0x9C); /* PUSHFQ */
             MOV_R_IABS(REG_TRANSIENT_2, (long)&unify_check_buf[i]);
             MOV_R_O(REG_TRANSIENT_1, REG_TRANSIENT_2, 0);
-            CMP_R_R(REG_TRANSIENT_1, i);
+            if (REG_IS_XMM(i)) {
+                MOVQ_QR_XMM(REG_TRANSIENT_2, XMM_HW(i));
+                CMP_R_R(REG_TRANSIENT_1, REG_TRANSIENT_2);
+            }
+            else
+                CMP_R_R(REG_TRANSIENT_1, i);
             {
                 BEGIN_SHORT_COND_JUMP(0, CC_E);
                 WRITE_2(0x0F, 0x0B); /* UD2 */
@@ -313,7 +368,6 @@ psyco_unify(PsycoObject *po, vcompatible_t *lastmatch,
     extra_assert(lastmatch->diff ==
                  NullArray); /* unify with exact match only */
     psyco_assert_coherent(po);
-    extra_assert(!psyco_xmm_live(po)); /* snapshots hold no XMM register */
     dm.usages_size = sdepth + sizeof(vinfo_t **);
     dm.usages = (char *)PyMem_MALLOC(dm.usages_size);
     if (dm.usages == NULL)
@@ -389,7 +443,7 @@ psyco_unify(PsycoObject *po, vcompatible_t *lastmatch,
                         /* Theres something in register i exchange and update
                          */
                         le_trace_begin_simple_code(code);
-                        XCHG_R_R(rg, i);
+                        code = reg_exchange(code, rg, i);
                         REG_NUMBER(po, i) = v;
                         SET_RUNTIME_REG_TO(v, i);
                         REG_NUMBER(po, rg) = v2;
@@ -399,7 +453,7 @@ psyco_unify(PsycoObject *po, vcompatible_t *lastmatch,
                     else {
                         /* Register i is free just move rg to i */
                         le_trace_begin_simple_code(code);
-                        MOV_R_R(i, rg);
+                        code = reg_move(code, i, rg);
                         REG_NUMBER(po, rg) = NULL;
                         REG_NUMBER(po, i) = v;
                         SET_RUNTIME_REG_TO(v, i);
@@ -407,6 +461,8 @@ psyco_unify(PsycoObject *po, vcompatible_t *lastmatch,
                     }
                 }
                 dm.copy_regs[i] = NULL;
+                if (code > dm.code_limit)
+                    code = data_new_buffer(code, &dm);
             }
         }
     }
@@ -419,7 +475,7 @@ psyco_unify(PsycoObject *po, vcompatible_t *lastmatch,
             vinfo_t *w = REG_NUMBER(po, i);
             extra_assert(RUNTIME_REG(wanted[i]) == copy_from[i]);
             le_trace_begin_simple_code(code);
-            MOV_R_R(i, copy_from[i]);
+            code = reg_move(code, i, copy_from[i]);
             le_trace_end_simple_code(code);
             if (w != NULL && w != wanted[i]) {
                 SET_RUNTIME_REG_TO_NONE(w);
@@ -439,8 +495,14 @@ psyco_unify(PsycoObject *po, vcompatible_t *lastmatch,
         vinfo_t *v = dm.copy_regs[i];
         if (v != NULL) {
             le_trace_begin_simple_code(code);
-            RTVINFO_FROM_STACK_TO_REG(v, i);
+            if (REG_IS_XMM(i))
+                MOVSD_XMM_O(XMM_HW(i), REG_X64_RSP,
+                            STACK_POS_OFFSET(RUNTIME_STACK(v)));
+            else
+                RTVINFO_FROM_STACK_TO_REG(v, i);
             le_trace_end_simple_code(code);
+            if (code > dm.code_limit)
+                code = data_new_buffer(code, &dm);
         }
     }
 

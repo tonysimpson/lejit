@@ -351,5 +351,8 @@ CASES = [
     ('generators', [(4,)], {'checked': 'needs lejit._core._run_frameless'}),
     ('from_interpreted', [(3,)], {'checked': 'needs lejit._core._run_frameless'}),
     ('resumed_locals', [(3,)], {'checked': 'needs lejit._core._run_frameless'}),
-    ('subinterpreter', [(3,)], {'checked': 'needs lejit._core._run_frameless'}),
+    ('subinterpreter', [(3,)],
+     {'checked': 'needs lejit._core._run_frameless',
+      'clear_type_cache': 'running a subinterpreter looks up names made '
+                          'afresh each time'}),
 ]
