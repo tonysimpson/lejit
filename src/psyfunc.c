@@ -262,20 +262,44 @@ dict_of_first(PyObject *d, Py_ssize_t end)
     return first;
 }
 
+/* a bit for each hash a parameter of 'co' that a keyword can name has
+   (keyword_slot), by its low six bits: a key whose bit is clear names
+   none of them, as equal strings have equal hashes */
+static unsigned long
+keyword_hash_bits(PyCodeObject *co)
+{
+    Py_ssize_t i, total_args = co->co_argcount + co->co_kwonlyargcount;
+#if LE_HAS_CODE_POSONLY_ARGS
+    Py_ssize_t first = co->co_posonlyargcount;
+#else
+    Py_ssize_t first = 0;
+#endif
+    unsigned long bits = 0;
+    for (i = first; i < total_args; i++) {
+        Py_hash_t h = PyObject_Hash(le_code_local_name(co, (int)i));
+        if (h == -1) {
+            PyErr_Clear();
+            return ~0UL;
+        }
+        bits |= 1UL << (h & 63);
+    }
+    return bits;
+}
+
 /* The keyword arguments of an f(*a, **d) call of the function 'func',
    whose code 'co' was compiled with 'npos' positional arguments, bound as
    ceval's binder binds them: out[i] gets the parameter base + i
    (keyword_params_left) from the exact dict 'd', or its default from
    'func', then, where co takes **kwargs, a dict of the rest, in d's
    order: d itself where 'own' (the call site made d, so nothing else
-   holds it) and every key is left over, else a new one. Each a new
-   reference. 1 when bound; 0 where ceval's binder
-   raises, or would compare a key that isn't an exact str by running code:
-   every out[] is then None, and the real call follows; -1 on an error. No
-   code runs: the keys are exact str. */
+   holds it) and every key is left over, else a new one; 'bits' is
+   keyword_hash_bits(co). Each a new reference. 1 when bound; 0 where ceval's
+   binder raises, or would compare a key that isn't an exact str by running
+   code: every out[] is then None, and the real call follows; -1 on an error.
+   No code runs: the keys are exact str. */
 static int
 cimpl_bind_dict(PyObject *func, PyCodeObject *co, long npos, PyObject *d,
-                long own, PyObject **out)
+                long own, unsigned long bits, PyObject **out)
 {
     Py_ssize_t base, nleft = keyword_params_left(co, npos, &base);
     Py_ssize_t i, j, pos = 0, total_args = base + nleft;
@@ -302,7 +326,9 @@ cimpl_bind_dict(PyObject *func, PyCodeObject *co, long npos, PyObject *d,
            object, then an equal string) find; a key in a dict has its hash
            cached, and differing cached hashes are differing strings */
         hash = ((PyASCIIObject *)key)->hash;
-        for (j = first; j < total_args; j++) {
+        /* a clear bit: the key names no parameter */
+        j = hash != -1 && !(bits & (1UL << (hash & 63))) ? total_args : first;
+        for (; j < total_args; j++) {
             PyObject *name = le_code_local_name(co, (int)j);
             Py_hash_t h = ((PyASCIIObject *)name)->hash;
             if (name == key || ((h == hash || h == -1 || hash == -1) &&
@@ -1402,8 +1428,8 @@ bind_dict_keywords(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co, int npos,
     }
     out = array_new(nleft + varkw);
     status = psyco_generic_call(
-        po, cimpl_bind_dict, CfReturnTypeInt | CfPyErrIfNeg, "vllvlA", vfunc,
-        (long)co, (long)npos, kw, (long)own, out);
+        po, cimpl_bind_dict, CfReturnTypeInt | CfPyErrIfNeg, "vllvllA", vfunc,
+        (long)co, (long)npos, kw, (long)own, (long)keyword_hash_bits(co), out);
     r = status == NULL ? -1 : runtime_NON_NULL_t(po, status);
     if (r <= 0) {
         array_delete(out, po);
