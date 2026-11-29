@@ -467,6 +467,8 @@ field_changed(PsycoObject *po, PyObject *f, defield_t df, PyObject *expected)
 #define FUNC_code_now FMUT(FUNC_code)
 #define FUNC_defaults_now FMUT(FUNC_defaults)
 #define FUNC_kwdefaults_now FMUT(FUNC_kwdefaults)
+/* a code object's flags, which never change */
+#define CODE_flags DEF_FIELD(PyCodeObject, co_flags, OB_type)
 
 #ifdef Py_TPFLAGS_HAVE_VECTORCALL
 DEFINEVAR vectorcallfunc le_usual_vectorcall;
@@ -686,29 +688,53 @@ pfunction_call(PsycoObject *po, vinfo_t *func, vinfo_t *arg, vinfo_t *kw)
         if (is_megamorphic(func->source))
             goto fallback;
         if (!is_compiletime(func->source)) {
-            /* the code first: nested functions (CO_NESTED: closures,
-               lambdas, defs inside a function) are new function objects on
-               every run of the code that makes them, but their code is
-               not. Promoting one would only add a specialisation per
-               object, each keeping it alive, until the site went
-               megamorphic: it is called with its cells read at run time
-               instead, while it still has the code promoted. */
+            /* nested functions (CO_NESTED: closures, lambdas, defs inside a
+               function) are new function objects on every run of the code
+               that makes them, but their code is not: promoting one would
+               add a specialisation per object, each keeping it alive,
+               until the site went megamorphic, so it is called with its
+               code promoted and its cells read at run time. Any other
+               function is promoted as a whole. The flag is read at run
+               time, not by promoting the code: this code would then keep
+               the code alive, and through the globals its compiled code
+               holds, the function. */
             PyObject *c;
             int r;
+            condition_code_t cc;
             vinfo_t *fcode = psyco_get_const(po, func, FUNC_code);
             if (fcode == NULL)
                 return NULL;
-            r = psyco_pyobj_atcompiletime_mega(po, fcode, &c);
-            if (r < 0)
-                return NULL;
-            if (r == 0)
-                goto fallback;
-            if (((PyCodeObject *)c)->co_flags & CO_NESTED) {
+            if (is_compiletime(fcode->source))
+                cc = ((PyCodeObject *)CompileTime_Get(fcode->source)->value)
+                                 ->co_flags &
+                             CO_NESTED
+                         ? CC_ALWAYS_TRUE
+                         : CC_ALWAYS_FALSE;
+            else {
+                vinfo_t *flags, *nested, *mask;
+                flags = psyco_get_const(po, fcode, CODE_flags);
+                if (flags == NULL)
+                    return NULL;
+                mask = vinfo_new(CompileTime_New(CO_NESTED));
+                nested = integer_and(po, flags, mask);
+                vinfo_decref(mask, po);
+                if (nested == NULL)
+                    return NULL;
+                cc = integer_non_null(po, nested);
+                vinfo_decref(nested, po);
+                if (cc == CC_ERROR)
+                    return NULL;
+            }
+            if (runtime_condition_f(po, cc)) {
+                r = psyco_pyobj_atcompiletime_mega(po, fcode, &c);
+                if (r < 0)
+                    return NULL;
+                if (r == 0)
+                    goto fallback;
                 /* its defaults are its own: positional calls only */
                 if (keywords)
                     goto fallback;
                 if (!psyco_inlined_call_returned(po)) {
-                    condition_code_t cc;
                     vinfo_t *now = psyco_get_field(po, func, FUNC_code_now);
                     if (now == NULL)
                         return NULL;
