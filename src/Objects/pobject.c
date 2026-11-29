@@ -390,6 +390,8 @@ static vinfo_t *
 generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic);
 static vinfo_t *
 class_getattr(PsycoObject *po, vinfo_t *vcls, vinfo_t *vname);
+static bool
+method_load_by_cpython(PsycoObject *po, PyTypeObject *tp, vinfo_t *vname);
 
 /* The type of 'obj' as a constant, promoted for at most MEGAMORPHIC_MAX
    types at a site: 1 (*tp set), 0 (megamorphic: stay generic), or -1. A
@@ -478,7 +480,7 @@ PsycoObject_GetMethod(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name,
         r = Psyco_NeedTypeMega(po, o, &tp);
     if (r < 0)
         return -1;
-    if (r > 0) {
+    if (r > 0 && !method_load_by_cpython(po, tp, attr_name)) {
         *meth = PsycoObject_GetAttr(po, o, attr_name);
         return *meth == NULL ? -1 : 0;
     }
@@ -1100,6 +1102,34 @@ type_witness(PyTypeObject *tp)
     return version_tag_valid(tp) ? tp->tp_version_tag : 0;
 }
 #endif
+
+/* Whether a method load of 'vname' from an instance of 'tp' is left to
+   CPython's own (cimpl_get_method): where the class attribute is a method
+   descriptor that the attribute load doesn't bind virtually, such as a
+   slot's wrapper (__init__, __len__), which ceval calls with its self and
+   the attribute load would bind. */
+static bool
+method_load_by_cpython(PsycoObject *po, PyTypeObject *tp, vinfo_t *vname)
+{
+    bool by_cpython = false;
+#ifdef Py_TPFLAGS_METHOD_DESCRIPTOR
+    PyObject *name, *descr;
+    if (!is_compiletime(vname->source))
+        return false;
+    name = (PyObject *)CompileTime_Get(vname->source)->value;
+    if (PyUnicode_CheckExact(name) &&
+        tp->tp_getattro == PyObject_GenericGetAttr) {
+        enable_version_tag(tp);
+        descr = _PyType_Lookup(tp, name); /* borrowed */
+        by_cpython =
+            descr != NULL &&
+            PyType_HasFeature(Py_TYPE(descr), Py_TPFLAGS_METHOD_DESCRIPTOR) &&
+            load_kind(tp, name) == LOAD_GENERIC;
+    }
+    LE_LOG_READ(po, by_cpython, type_witness(tp));
+#endif
+    return by_cpython;
+}
 
 /* The guard of a message that names a class (pycompiler.c:
    PycException_SetTypeFormat): the class's tp_name as it is now. A rename
