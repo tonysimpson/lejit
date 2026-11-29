@@ -2157,37 +2157,21 @@ has_locals(PyObject *qualname)
                           1) >= 0;
 }
 
-/* Does 'o' look as if it may die while code specialised on it lives? A
-   function or class made inside a function ('<locals>' in its qualified
-   name), or a class made by Python code that its module doesn't name (by
-   type(), or replaced); not one a module names, which lives as long as
-   it. Getting it wrong costs memory, never correctness. Only dict
-   lookups, so no Python code runs. */
+/* Is 'o' what the module named 'module' names at 'qualname', through its
+   dict and classes' dicts? */
 static bool
-looks_short_lived(PyObject *o)
+module_names(PyObject *module, PyObject *qualname, PyObject *o)
 {
-    PyTypeObject *tp = (PyTypeObject *)o;
-    PyObject *qualname, *module, *d, *found = NULL;
+    PyObject *d, *found = NULL;
     Py_ssize_t start = 0, i, n;
-    if (PyFunction_Check(o)) {
-        qualname = ((PyFunctionObject *)o)->func_qualname;
-        return qualname != NULL && PyUnicode_Check(qualname) &&
-               has_locals(qualname);
-    }
-    if (!PyType_Check(o) || !(tp->tp_flags & Py_TPFLAGS_HEAPTYPE) ||
-        tp->tp_dealloc != python_class_dealloc)
+    if (module == NULL || !PyUnicode_Check(module) || qualname == NULL ||
+        !PyUnicode_Check(qualname) || has_locals(qualname))
         return false;
-    qualname = ((PyHeapTypeObject *)tp)->ht_qualname;
-    module = PyDict_GetItemString(le_type_dict(tp), "__module__");
-    if (qualname == NULL || !PyUnicode_Check(qualname) || module == NULL ||
-        !PyUnicode_Check(module) || has_locals(qualname))
-        return true;
     d = le_modules_dict();
     if (d != NULL && PyDict_CheckExact(d))
         found = PyDict_GetItem(d, module);
     if (found == NULL || !PyModule_Check(found))
-        return true;
-    /* the dotted name, from the module's dict through classes' */
+        return false;
     n = PyUnicode_GET_LENGTH(qualname);
     d = PyModule_GetDict(found);
     for (i = 0; i <= n; i++) {
@@ -2195,20 +2179,50 @@ looks_short_lived(PyObject *o)
         if (i < n && PyUnicode_READ_CHAR(qualname, i) != '.')
             continue;
         if (d == NULL || !PyDict_CheckExact(d))
-            return true;
+            return false;
         part = PyUnicode_Substring(qualname, start, i);
         if (part == NULL) {
             PyErr_Clear();
-            return true;
+            return false;
         }
         found = PyDict_GetItem(d, part);
         Py_DECREF(part);
         if (found == NULL)
-            return true;
+            return false;
         d = PyType_Check(found) ? le_type_dict((PyTypeObject *)found) : NULL;
         start = i + 1;
     }
-    return found != o;
+    if (found != o && (Py_TYPE(found) == &PyStaticMethod_Type ||
+                       Py_TYPE(found) == &PyClassMethod_Type)) {
+        /* a member: no Python code runs */
+        PyObject *func = PyObject_GetAttrString(found, "__func__");
+        if (func == NULL)
+            PyErr_Clear();
+        Py_XDECREF(func);
+        return func == o;
+    }
+    return found == o;
+}
+
+/* Does 'o' look as if it may die while code specialised on it lives? A
+   function or a class made by Python code that its module doesn't name:
+   one made inside a function ('<locals>' in its qualified name), by
+   exec() or type(), or replaced; not one a module names, which lives as
+   long as it. Getting it wrong costs memory, never correctness. Only
+   dict lookups, so no Python code runs. */
+static bool
+looks_short_lived(PyObject *o)
+{
+    PyTypeObject *tp = (PyTypeObject *)o;
+    if (PyFunction_Check(o)) {
+        PyFunctionObject *f = (PyFunctionObject *)o;
+        return !module_names(f->func_module, f->func_qualname, o);
+    }
+    if (!PyType_Check(o) || !(tp->tp_flags & Py_TPFLAGS_HEAPTYPE) ||
+        tp->tp_dealloc != python_class_dealloc)
+        return false;
+    return !module_names(PyDict_GetItemString(le_type_dict(tp), "__module__"),
+                         ((PyHeapTypeObject *)tp)->ht_qualname, o);
 }
 
 DEFINEFN le_owner_t *
