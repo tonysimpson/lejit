@@ -450,6 +450,7 @@ HEADER_DETECTORS = {
     'FLOAT_STATE': internal(features.float_state),
     'FLOAT_FREELIST_ITEMS': internal(features.float_freelist_items),
     'FREELIST_GENERIC': internal(features.freelist_generic),
+    'INT_FREE_LIST': internal(features.int_free_list),
     'NEW_REFERENCE_TRACEMALLOC': new_reference_tracemalloc,
     'NEW_REFERENCE_TRACEMALLOC_RUNTIME': new_reference_tracemalloc_runtime,
     'NEW_REFERENCE_TRACED': new_reference_traced,

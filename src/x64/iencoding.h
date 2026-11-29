@@ -619,6 +619,9 @@ psyco_write_far_jump(code_t *code, code_t *target);
 /* @asm: movzx {r:d}, byte ptr [{rm}{o}] */
 #define MOVZX_DR_BO(r, rm, o) \
     OFFSET_ENCODING(false, false, 2, 0x0F, 0xB6, 0, 0, 0, r, rm, o)
+/* @asm: mov dword ptr [{rm}{o}], {r:d} */
+#define MOV_DO_R(rm, o, r) \
+    OFFSET_ENCODING(false, false, 1, 0x89, 0, 0, 0, 0, r, rm, o)
 /* @asm: mov byte ptr [{rm}{o}], {r:b} */
 #define MOV_BO_R(rm, o, r) \
     OFFSET_ENCODING(false, REX_BYTE, 1, 0x88, 0, 0, 0, 0, r, rm, o)
@@ -948,6 +951,8 @@ psyco_clobber_xmm(code_t *code);
 #define ADD_R_R(r, rm) DIRECT_ENCODING(true, 1, 0x03, 0, 0, 0, r, rm);
 /* @asm: xor {r}, {rm} */
 #define XOR_R_R(r, rm) DIRECT_ENCODING(true, 1, 0x33, 0, 0, 0, r, rm);
+/* @asm: sub {r}, {rm} */
+#define SUB_R_R(r, rm) DIRECT_ENCODING(true, 1, 0x2B, 0, 0, 0, r, rm);
 /* @asm: or {r}, {rm} */
 #define OR_R_R(r, rm) DIRECT_ENCODING(true, 1, 0x0B, 0, 0, 0, r, rm)
 /* @asm: and {r}, {rm} */
