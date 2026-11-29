@@ -8354,6 +8354,9 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
             if (tp == &PyGen_Type || tp == &PyCoro_Type ||
                 LE_RECORD_TYPE_IS(tp))
                 x = psyco_gen_send_status(po, iter, TOP(), array);
+            else if (tp == psyco_async_gen_asend &&
+                     psyco_knowntobe(TOP(), (long)Py_None))
+                x = psyco_asend_send_status(po, iter, array);
             else
                 x = psyco_generic_call(po, le_iter_send,
                                        CfReturnTypeInt | CfPyErrIfNeg, "vvA",
@@ -8430,6 +8433,9 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
             if (tp == &PyGen_Type || tp == &PyCoro_Type ||
                 LE_RECORD_TYPE_IS(tp))
                 x = psyco_gen_send_status(po, iter, TOP(), array);
+            else if (tp == psyco_async_gen_asend &&
+                     psyco_knowntobe(TOP(), (long)Py_None))
+                x = psyco_asend_send_status(po, iter, array);
             else
                 x = psyco_generic_call(po, le_iter_send,
                                        CfReturnTypeInt | CfPyErrIfNeg, "vvA",

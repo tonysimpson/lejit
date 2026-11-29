@@ -62,6 +62,18 @@ EXTERNVAR source_virtual_t ERtPython; /* Exception raised by Python */
 /* the type an async generator's yield wraps its value in, or NULL
    (eval_hook.c) */
 EXTERNVAR PyTypeObject *psyco_async_gen_wrapper;
+/* what __anext__() of an async generator gives (genobject.c's
+   PyAsyncGenASend, which CPython doesn't export), as LeJIT reads it: the
+   type, or NULL where one found as LeJIT starts isn't laid out so
+   (eval_hook.c), and its states */
+typedef struct {
+    PyObject ob_base;
+    PyObject *ags_gen;
+    PyObject *ags_sendval;
+    int ags_state;
+} le_asend_t;
+enum { LE_ASEND_INIT, LE_ASEND_ITER, LE_ASEND_CLOSED };
+EXTERNVAR PyTypeObject *psyco_async_gen_asend;
 EXTERNVAR source_virtual_t EReturn;   /* 'return' statement */
 EXTERNVAR source_virtual_t EBreak;    /* 'break' statement */
 EXTERNVAR source_virtual_t EContinue; /* 'continue' statement */

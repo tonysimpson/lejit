@@ -396,7 +396,7 @@ le_gen_direct_table(PyCodeObject *co, le_code_extra_t *x)
     PyObject *mergepoints;
     if (x->direct != NULL)
         return x->direct;
-    if (x->nresumes < 0 || !(co->co_flags & (CO_GENERATOR | CO_COROUTINE)) ||
+    if (x->nresumes < 0 || !(co->co_flags & LE_GENERATOR_FLAGS) ||
         le_code_nlocalsplus(co) + co->co_stacksize > LE_FRAME_WORDS_MAX)
         return NULL;
     mergepoints = psyco_get_merge_points(co);
@@ -1079,11 +1079,12 @@ le_gen_direct_send_status(PyThreadState *ts, PyObject *self, PyObject *result,
         return 0;
     }
     /* gen_send_ex2 finishes the run, as for le_gen_direct_end, sending
-       None as the hook takes it back */
+       None as the hook takes it back: through the generator type's
+       am_send, which an async generator, laid out as one, lacks */
     gen->gi_frame_state = FRAME_SUSPENDED;
     gen_ending_frame = f;
     gen_ending_result = result;
-    r = PyIter_Send(self, Py_None, &out[0]);
+    r = PyGen_Type.tp_as_async->am_send(self, Py_None, &out[0]);
     if (r == PYGEN_ERROR)
         return -1;
     return r == PYGEN_NEXT;
@@ -1336,6 +1337,7 @@ le_gen_direct_send_status(PyThreadState *ts, PyObject *self, PyObject *result,
    returned isn't laid out as expected: async generators then run
    interpreted. */
 DEFINEVAR PyTypeObject *psyco_async_gen_wrapper = NULL;
+DEFINEVAR PyTypeObject *psyco_async_gen_asend = NULL;
 static PyCodeObject *wrap_code;
 static PyObject *wrap_value, *wrap_seen;
 static le_eval_frame_fn wrap_next;
@@ -1369,6 +1371,50 @@ wrap_probe(PyFrameObject *f, int throwflag)
     return r;
 }
 #endif
+
+/* The type of what __anext__() of an async generator gives, which CPython
+   doesn't export: taken from one, and used only if laid out as le_asend_t
+   reads it, its generator and no value to send held, and its state INIT
+   until it is sent into, ITER while the body awaits, then CLOSED once it
+   has yielded. 'g' is find_async_gen_wrapper's namespace. */
+static void
+find_async_gen_asend(PyObject *g)
+{
+    PyObject *r, *a, *gen, *got;
+    le_asend_t *s;
+    bool fits;
+    r = PyRun_String(
+        "class P:\n"
+        "    def __await__(self):\n"
+        "        yield 0\n"
+        "async def x():\n"
+        "    await P()\n"
+        "    yield v\n"
+        "x_gen = x()\n"
+        "x_next = x_gen.__anext__()\n",
+        Py_file_input, g, g);
+    if (r == NULL)
+        return;
+    Py_DECREF(r);
+    a = PyDict_GetItemString(g, "x_next");
+    gen = PyDict_GetItemString(g, "x_gen");
+    if (a == NULL || gen == NULL || !PyAsyncGen_CheckExact(gen) ||
+        Py_TYPE(a)->tp_basicsize != sizeof(le_asend_t) ||
+        Py_TYPE(a)->tp_itemsize != 0)
+        return;
+    s = (le_asend_t *)a;
+    fits = s->ags_gen == gen && s->ags_sendval == NULL &&
+           s->ags_state == LE_ASEND_INIT;
+    got = fits ? PyObject_CallMethod(a, "send", "O", Py_None) : NULL;
+    fits = got != NULL && s->ags_state == LE_ASEND_ITER;
+    Py_XDECREF(got);
+    got = fits ? PyObject_CallMethod(a, "send", "O", Py_None) : NULL;
+    fits = got == NULL && PyErr_ExceptionMatches(PyExc_StopIteration) &&
+           s->ags_state == LE_ASEND_CLOSED;
+    Py_XDECREF(got);
+    if (fits)
+        psyco_async_gen_asend = Py_TYPE(a);
+}
 
 static void
 find_async_gen_wrapper(void)
@@ -1412,6 +1458,8 @@ find_async_gen_wrapper(void)
             *(PyObject **)(wrap_seen + 1) == wrap_value)
             psyco_async_gen_wrapper = t;
     }
+    if (psyco_async_gen_wrapper != NULL)
+        find_async_gen_asend(g);
 done:
     PyErr_Clear();
     if (g != NULL)
