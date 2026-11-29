@@ -438,6 +438,104 @@ def ceval_paused(n):
     return out
 
 
+# tracing, or a code's own sys.monitoring events, switched on between two
+# resumes of a paused chain: a step down the chain tests them once, at its
+# top, and also tests the events of each generator whose code isn't the
+# code of the generator stepping it
+def chain_tracer(log, codes):
+    def tracer(frame, event, arg):
+        if frame.f_code in codes:
+            log.append((event, frame.f_code.co_name,
+                        frame.f_lineno - frame.f_code.co_firstlineno))
+    return tracer
+
+
+# each walk makes its generator itself, as one passed to it would be made
+# real
+def traced_steps(k, log, codes):
+    if k == 2:
+        sys.settrace(chain_tracer(log, codes))
+    elif k == 4:
+        sys.settrace(None)
+
+
+def traced_walks(t, n, log, codes):
+    out = []
+    try:
+        k = 0
+        for x in t:
+            out.append(x)
+            k += 1
+            traced_steps(k, log, codes)
+        k = 0
+        for x in top(n):
+            out.append(x)
+            k += 1
+            traced_steps(k, log, codes)
+    finally:
+        sys.settrace(None)
+    return out
+
+
+def tracing_between(n):
+    log = []
+    codes = (Tree.__iter__.__code__, leaf.__code__, mid.__code__,
+             top.__code__)
+    t = tree(list(range(n)))
+    # again once the chain's code has compiled
+    return [traced_walks(t, n, log, codes) for _ in range(3)], log
+
+
+def watched_steps(k, mon, tool, code):
+    if k == 2:
+        mon.set_local_events(tool, code,
+                             mon.events.PY_RESUME | mon.events.PY_YIELD)
+    elif k == 4:
+        mon.set_local_events(tool, code, 0)
+
+
+def watched_walks(t, n, mon, tool):
+    out = []
+    try:
+        # the same code at every level, then a leaf of other code than
+        # the generator stepping it
+        k = 0
+        for x in t:
+            out.append(x)
+            k += 1
+            watched_steps(k, mon, tool, Tree.__iter__.__code__)
+        mon.set_local_events(tool, Tree.__iter__.__code__, 0)
+        k = 0
+        for x in top(n):
+            out.append(x)
+            k += 1
+            watched_steps(k, mon, tool, leaf.__code__)
+    finally:
+        mon.set_local_events(tool, Tree.__iter__.__code__, 0)
+        mon.set_local_events(tool, leaf.__code__, 0)
+    return out
+
+
+def local_resume_events(n):
+    if not hasattr(sys, 'monitoring'):
+        return None
+    mon = sys.monitoring
+    tool = mon.DEBUGGER_ID
+    events = []
+    mon.use_tool_id(tool, 'test')
+    mon.register_callback(tool, mon.events.PY_RESUME,
+                          lambda c, off: events.append(('resume', c.co_name)))
+    mon.register_callback(
+        tool, mon.events.PY_YIELD,
+        lambda c, off, v: events.append(('yield', c.co_name, v)))
+    t = tree(list(range(n)))
+    try:
+        # again once the chain's code has compiled
+        out = [watched_walks(t, n, mon, tool) for _ in range(3)]
+    finally:
+        mon.free_tool_id(tool)
+    return out, events
+
 CASES = [
     ('trees', [(1,), (2,), (20,)], {}),
     ('sends', [(2,)], {}),
@@ -452,4 +550,6 @@ CASES = [
     ('deep', [(40,), (300,)], {}),
     ('sent_objects', [(3,)], {}),
     ('ceval_paused', [(3,)], {}),
+    ('tracing_between', [(7,)], {}),
+    ('local_resume_events', [(7,)], {}),
 ]

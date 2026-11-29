@@ -2505,25 +2505,35 @@ gen_value_test(PsycoObject *po, vinfo_t *vg, vinfo_t *vgen, defield_t df,
    another eval hook, a pending event, and globals and builtins other than
    those the entries of the table 'vt' were compiled for: 'vg' and 'vb',
    or where those are NULL the fields of 'vgen' laid out as 'L'; as
-   gen_test */
+   gen_test. Where 'resumed' (resumed_with_tests), of the first three only
+   the sys.monitoring tools of 'co' itself are tested, and only where 'co'
+   isn't the code being compiled. */
 static int
 gen_run_tests(PsycoObject *po, PyCodeObject *co, vinfo_t *vt, vinfo_t *vts,
               vinfo_t *vgen, const struct gen_layout *L, vinfo_t *vg,
-              vinfo_t *vb)
+              vinfo_t *vb, bool resumed)
 {
     vinfo_t *tg, *tb;
     int r;
-    if (le_direct_call_refused(po, vts, co))
-        return 1;
-    if ((r = gen_test(po, le_eval_breaker_test_on(po, vts))) != 0)
-        return r;
-#if !LE_HAS_INTERPRETER_FRAME
-    /* the frame links to the thread's innermost frame while it runs; with
-       none (compiled code run from C without one) the step is left to
-       gen_send_ex */
-    if ((r = gen_field_test_i(po, vts, TSTATE_frame, 0, Py_EQ)) != 0)
-        return r;
+    if (resumed) {
+#if LE_HAS_MONITORING
+        if (co != po->pr.co && (r = le_code_tools_on(po, co)) != 0)
+            return r;
 #endif
+    }
+    else {
+        if (le_direct_call_refused(po, vts, co))
+            return 1;
+        if ((r = gen_test(po, le_eval_breaker_test_on(po, vts))) != 0)
+            return r;
+#if !LE_HAS_INTERPRETER_FRAME
+        /* the frame links to the thread's innermost frame while it runs;
+           with none (compiled code run from C without one) the step is
+           left to gen_send_ex */
+        if ((r = gen_field_test_i(po, vts, TSTATE_frame, 0, Py_EQ)) != 0)
+            return r;
+#endif
+    }
     tg = psyco_get_field(po, vt, DIRECT_globals);
     tb = psyco_get_field(po, vt, DIRECT_builtins);
     r = tg == NULL || tb == NULL
@@ -2543,11 +2553,12 @@ gen_run_tests(PsycoObject *po, PyCodeObject *co, vinfo_t *vt, vinfo_t *vts,
    for the step's fallback instead (anything gen_send_ex2 or le_gen_to_run
    would do other than run the entry: the generator running or finished,
    or not started when the value sent may not be None, frame locals made,
-   gen_run_tests, no entry compiled yet), -1 on error. */
+   gen_run_tests, no entry compiled yet), -1 on error. 'resumed' as for
+   gen_run_tests. */
 static int
 gen_step_tests(PsycoObject *po, const struct gen_layout *L, vinfo_t *vgen,
                PyCodeObject *co, le_gen_direct_t *t, vinfo_t *vts,
-               bool sends_any, vinfo_t **vbase, vinfo_t **ventry)
+               bool sends_any, bool resumed, vinfo_t **vbase, vinfo_t **ventry)
 {
     vinfo_t *vt, *vindex, *vb;
     int r;
@@ -2589,7 +2600,7 @@ gen_step_tests(PsycoObject *po, const struct gen_layout *L, vinfo_t *vgen,
         return r < 0 ? -1 : 0;
     }
     vt = vinfo_new(CompileTime_New((long)t));
-    r = gen_run_tests(po, co, vt, vts, vb, L, NULL, NULL);
+    r = gen_run_tests(po, co, vt, vts, vb, L, NULL, NULL, resumed);
     if (r == 0) {
         /* the entry at the frame's place */
         vindex = gen_direct_index(po, co, vb);
@@ -2692,7 +2703,8 @@ vgen_start(PsycoObject *po, vinfo_t *vgen, PyCodeObject *co,
     if (callee_builtins(po, vfunc, vglobals, false, &vb) != 1)
         return 0;
     vt = vinfo_new(CompileTime_New((long)t));
-    r = gen_run_tests(po, co, vt, vts, NULL, &record_layout, vglobals, vb);
+    r = gen_run_tests(po, co, vt, vts, NULL, &record_layout, vglobals, vb,
+                      false);
     vinfo_decref(vb, po);
     if (r == 0) {
         /* the start's entry */
@@ -3080,6 +3092,21 @@ le_asend_end(PyThreadState *ts, PyObject *gen, PyObject *result,
     return _PyGen_FetchStopIterationValue(&out[0]) == 0 ? 0 : -1;
 }
 
+/* Whether a record held in the frame being compiled (pycompiler.c:
+   records_held) is stepped just after the step that resumed that frame
+   tested tracing, the eval hook and pending events for its code, with
+   nothing run since. A held record is only ever in a word of a paused
+   record's frame, under the value of the yield from that steps it; only
+   compiled code resumes such a frame, at that yield, which goes straight
+   back to the send. (ceval doesn't test eval_breaker after a yield from
+   either.) Not in a frame inlined into the one being compiled. */
+static bool
+resumed_with_tests(PsycoObject *po)
+{
+    return !po->pr.is_inlining &&
+           psyco_generator_mode(po) == GENEXPR_RESUMABLE;
+}
+
 /* Compiled code's step of the generator 'vgen' (next(), a for loop, or
    send(varg) when 'varg' isn't NULL), which gen_send_ex2 would run
    compiled (eval_hook.c:le_gen_iternext): a direct call of the compiled
@@ -3183,7 +3210,7 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
         if (PsycoVgen_Check(vgen))
             vobj = vgen->array->items[iVGEN_RECORD];
         r = gen_step_tests(po, L, vobj, co, t, vts, sends_any && may_be_new,
-                           &vbase, &ventry);
+                           held && resumed_with_tests(po), &vbase, &ventry);
     }
     if (r == 1 && vbase == NULL) {
         /* a new virtual generator's: its record's frame */
