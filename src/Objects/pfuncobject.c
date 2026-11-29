@@ -858,7 +858,7 @@ pclassmethod_descr_get(PsycoObject *po, PyObject *descr, long obj,
 {
     vinfo_t *vfunc, *vtype, *result;
     (void)obj;
-    if (type != NULL && Py_IS_TYPE(descr, &PyClassMethod_Type) &&
+    if (type != NULL && Py_TYPE(descr) == &PyClassMethod_Type &&
         (vfunc = wrapped_function(po, descr)) != NULL) {
         Py_INCREF(type);
         vtype = vinfo_new(CompileTime_NewSk(sk_new((long)type, SkFlagPyObj)));
@@ -880,7 +880,7 @@ pstaticmethod_descr_get(PsycoObject *po, PyObject *descr, long obj,
 {
     vinfo_t *vfunc;
     (void)obj;
-    if (Py_IS_TYPE(descr, &PyStaticMethod_Type) &&
+    if (Py_TYPE(descr) == &PyStaticMethod_Type &&
         (vfunc = wrapped_function(po, descr)) != NULL)
         return vfunc;
     if (PycException_Occurred(po))
