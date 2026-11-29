@@ -64,6 +64,28 @@ def fills_parameters(n):
     return out
 
 
+def wide(p0, p1, p2, p3, p4=4, p5=5, *, p6=6, p7=7, **kw):
+    return p0, p1, p2, p3, p4, p5, p6, p7, list(kw.items())
+
+
+def many_keys(n):
+    # keys made at run time, not the parameters' own strings: enough of
+    # them that some share a parameter's low hash bits
+    others = {''.join(['k', str(j)]): j for j in range(80)}
+    out = []
+    for i in range(n):
+        d = dict(others)
+        d[''.join(['p', '5'])] = i
+        d[''.join(['p', '7'])] = -i
+        out.append(wide(0, 1, 2, 3, **d))
+        out.append(wide(0, 1, 2, 3, **others))
+        try:
+            wide(0, 1, 2, 3, **{''.join(['p', '2']): i})
+        except TypeError as e:
+            out.append(str(e))
+    return out
+
+
 def positional_only(n):
     if not POSONLY:
         return None
@@ -275,6 +297,7 @@ CASES = [
     ('submit_shape', [(3,)], {}),
     ('fills_parameters', [(3,)], {}),
     ('positional_only', [(3,)], {}),
+    ('many_keys', [(3,)], {}),
     ('defaults_at_run_time', [(3,)], {}),
     ('errors', [(2,)], {}),
     ('other_mappings', [(2,)], {}),
