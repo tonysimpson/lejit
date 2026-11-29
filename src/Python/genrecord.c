@@ -28,12 +28,6 @@ PyAPI_FUNC(PyObject *)
 DEFINEVAR long le_stat_gen_records[6];
 #endif
 
-DEFINEFN bool
-le_gen_record_check(PyObject *o)
-{
-    return Py_TYPE(o) == &le_gen_record_type;
-}
-
 /* the collector's header before a generator (PyGC_Head): two words where
    it is internal */
 #if LE_HAS_GC_HEAD_INTERNAL

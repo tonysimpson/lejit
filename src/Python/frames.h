@@ -60,8 +60,10 @@ psyco_inline_gen_pause(PyObject *gen, long pos, long nstack, PyObject **words);
 EXTERNFN PyObject *
 psyco_inline_gen_new(PyObject *func, long pos, long nstack, PyObject **words);
 
-/* A compiled frame going on interpreted: psyco_resume_begin, then each of
-   its f_localsplus and value stack items in order (psyco_resume_value) and
+/* A compiled frame going on interpreted: psyco_resume_begin, then its
+   f_localsplus and value stack items, in order, written by compiled code
+   at psyco_resume_values_offset into what it gives and held by
+   psyco_resume_values, and
    its blocks (psyco_resume_block); psyco_resume_run runs it in ceval from
    the instruction after 'lasti' and returns its result. Called from
    compiled code (pycompiler.c:resume_if_tracing). 'frame' says what is
@@ -78,8 +80,9 @@ struct resume_s;
 EXTERNFN struct resume_s *
 psyco_resume_begin(PyCodeObject *co, PyObject *globals, PyObject *builtins,
                    long nvalues, PyObject **word, long frame);
+EXTERNVAR const long psyco_resume_values_offset;
 EXTERNFN void
-psyco_resume_value(struct resume_s *st, long i, PyObject *v);
+psyco_resume_values(struct resume_s *st, long n);
 #if !LE_HAS_EXCEPTION_TABLE
 EXTERNFN void
 psyco_resume_block(struct resume_s *st, long type, long handler, long level);
