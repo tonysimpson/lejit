@@ -1071,27 +1071,16 @@ set_frame_place(PyFrameObject *f, int lasti, int lineno)
     f->f_lineno = LE_HAS_LINENO_WHEN_SET ? 0 : lineno;
 }
 
-/* the frame object that already stands for a compiled frame running code:
-   the real one, one asked for, or its end word's; NULL if none */
-static PyFrameObject *
-existing_frame(PyCodeObject *code, PyObject **word)
-{
-    PyFrameObject *f = psyco_running_real_frame(code);
-    if (f == NULL)
-        f = psyco_innermost_activation(code);
-    if (f == NULL && word != NULL)
-        f = (PyFrameObject *)*word;
-    return f;
-}
-
 /* a re-raise's place in the frame, where it has one: the exception leaves
    the frame from there, with no new traceback entry */
 static void
 cimpl_reraise_place(PyCodeObject *code, int pos, int lineno, PyObject **word)
 {
-    PyFrameObject *f = existing_frame(code, word);
-    if (f != NULL)
+    PyFrameObject *f = psyco_innermost_frame(code, NULL, word, 0);
+    if (f != NULL) {
         set_frame_place(f, pos, lineno);
+        Py_DECREF(f);
+    }
 }
 
 static PyFrameObject *
@@ -1106,11 +1095,7 @@ cimpl_new_frame(PyCodeObject *code, PyObject *globals, int lasti, int lineno,
        Otherwise a new one, holding the frame's function where LeJIT knows
        it (psyco_build_pyframe), whose f_back is the entry's over it
        (psyco_frame_link_callee). */
-    PyFrameObject *result = NULL;
-    if (word != NULL && psyco_running_real_frame(code) == NULL)
-        result = psyco_innermost_view(code, globals, word); /* found or made */
-    if (result == NULL && (result = existing_frame(code, word)) != NULL)
-        Py_INCREF(result);
+    PyFrameObject *result = psyco_innermost_frame(code, globals, word, 1);
     if (result == NULL)
         result =
             psyco_build_pyframe(code, globals, psyco_innermost_function(code));

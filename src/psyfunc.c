@@ -1097,8 +1097,10 @@ psyco_tracing_on(PsycoObject *po)
    tested that its globals are this frame's) the caller's after a run-time
    test that they are the same, the call being the real one where not. Else
    the caller's when the globals are the same, or the globals'
-   __builtins__. The globals' are read at compile time, so a module's
-   __builtins__ replaced after a call site compiled is not seen there. */
+   __builtins__ as first seen for them (psyco_record, so a replay finds the
+   same), which compiled code checks at the call ('at_call'), the call being
+   the real one where they changed. A pending generator's frame took its
+   builtins at the call, so its later uses check nothing. */
 static bool
 same_globals(PsycoObject *po, vinfo_t *vglobals)
 {
@@ -1111,7 +1113,7 @@ same_globals(PsycoObject *po, vinfo_t *vglobals)
 
 static int
 callee_builtins(PsycoObject *po, vinfo_t *vfunc, vinfo_t *vglobals,
-                vinfo_t **out)
+                bool at_call, vinfo_t **out)
 {
     PyObject *b;
 #if LE_HAS_FRAME_BUILTINS_OF_FUNCTION
@@ -1150,7 +1152,10 @@ callee_builtins(PsycoObject *po, vinfo_t *vfunc, vinfo_t *vglobals,
     vinfo_incref(LOC_BUILTINS);
     *out = LOC_BUILTINS;
     return 1;
-#endif
+#else
+    /* globals -> their builtins first seen */
+    static le_addrmap_t seen_builtins;
+    PyObject *globals, **rec;
     if (same_globals(po, vglobals)) {
         vinfo_incref(LOC_BUILTINS);
         *out = LOC_BUILTINS;
@@ -1158,10 +1163,33 @@ callee_builtins(PsycoObject *po, vinfo_t *vfunc, vinfo_t *vglobals,
     }
     if (!is_compiletime(vglobals->source))
         return 0;
-    b = psy_get_builtins((PyObject *)CompileTime_Get(vglobals->source)->value);
+    globals = (PyObject *)CompileTime_Get(vglobals->source)->value;
+    rec = psyco_record(&seen_builtins, globals);
+    if (*rec == NULL) {
+        *rec = psy_get_builtins(globals);
+        Py_INCREF(*rec);
+    }
+    b = *rec;
+    if (at_call) {
+        condition_code_t cc;
+        vinfo_t *vexp, *vb = psyco_generic_call(po, psy_get_builtins,
+                                                CfReturnTypePtr | CfNoPython,
+                                                "v", vglobals);
+        if (vb == NULL)
+            return -1;
+        vexp = vinfo_new(CompileTime_New((long)b));
+        cc = integer_cmp(po, vb, vexp, Py_NE);
+        vinfo_decref(vexp, po);
+        vinfo_decref(vb, po);
+        if (cc == CC_ERROR)
+            return -1;
+        if (runtime_condition_f(po, cc))
+            return 0;
+    }
     Py_INCREF(b); /* owned by the constant, as in PsycoObject_FromCode */
     *out = vinfo_new(CompileTime_NewSk(sk_new((long)b, SkFlagPyObj)));
     return 1;
+#endif
 }
 
 #define MAX_CALL_FREES 64
@@ -1482,7 +1510,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     /* prepare a frame */
     if (!fncall_init(&fncall, co, nfrees))
         goto fail_to_default; /* unsupported bytecode features */
-    switch (callee_builtins(po, vfunc, vglobals, &vbuiltins)) {
+    switch (callee_builtins(po, vfunc, vglobals, true, &vbuiltins)) {
         case 1:
             break;
         case 0:
@@ -1781,7 +1809,7 @@ genexpr_bind(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
 #else
     (void)comp;
 #endif
-    if (callee_builtins(po, vfunc, vglobals, &vbuiltins) != 1)
+    if (callee_builtins(po, vfunc, vglobals, false, &vbuiltins) != 1)
         psyco_fatal_msg("generator builtins");
     /* the defaults are among the arguments (args_with_defaults), and their
        count bound at the call */
@@ -1860,22 +1888,28 @@ psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
 
 /* whether iter() of an object of type 'tp' can't raise but for memory,
    nor run Python: so that taking it in a generator expression's
-   consumer, not in the body before RETURN_GENERATOR, can't be seen */
-static bool
-iter_cannot_raise(PyTypeObject *tp)
+   consumer, not in the body before RETURN_GENERATOR, can't be seen. A
+   heap type's tp_iter is read as first seen, behind a guard
+   (Psyco_TypeSlot): 0 on the path where it changed. 1, 0 or -1. */
+static int
+iter_cannot_raise(PsycoObject *po, PyTypeObject *tp)
 {
     static PyTypeObject *const iterables[] = {
         &PyList_Type,     &PyTuple_Type,      &PyRange_Type,
         &PyDict_Type,     &PySet_Type,        &PyFrozenSet_Type,
         &PyUnicode_Type,  &PyBytes_Type,      &PyByteArray_Type,
         &PyDictKeys_Type, &PyDictValues_Type, &PyDictItems_Type};
+    getiterfunc iter;
     size_t i;
-    if (tp->tp_iter == PyObject_SelfIter)
-        return true;
+    int r = Psyco_TypeSlot(po, tp, &tp->tp_iter, (void **)&iter);
+    if (r <= 0)
+        return r;
+    if (iter == PyObject_SelfIter)
+        return 1;
     for (i = 0; i < sizeof(iterables) / sizeof(iterables[0]); i++)
-        if (tp->tp_iter == iterables[i]->tp_iter)
-            return true;
-    return false;
+        if (iter == iterables[i]->tp_iter)
+            return 1;
+    return 0;
 }
 
 #if LE_HAS_INTERPRETER_FRAME
@@ -2309,7 +2343,7 @@ vgen_startable(PsycoObject *po, vinfo_t *vgen, PyCodeObject *co)
     if (!takes_iter)
         return 1;
     r = Psyco_NeedTypeMega(po, PsycoTuple_GET_ITEM(args, 0), &tp);
-    return r > 0 ? iter_cannot_raise(tp) : r;
+    return r > 0 ? iter_cannot_raise(po, tp) : r;
 }
 
 /* 'v' put in word 'k' of a record whose words are on 'vwords' (its
@@ -2370,7 +2404,7 @@ vgen_start(PsycoObject *po, vinfo_t *vgen, PyCodeObject *co,
     long start = le_gen_record_start_unit(co, &takes_iter);
     long nstack = takes_iter ? 1 + LE_HAS_GET_ITER_INDEX : 0;
     int r, i;
-    if (callee_builtins(po, vfunc, vglobals, &vb) != 1)
+    if (callee_builtins(po, vfunc, vglobals, false, &vb) != 1)
         return 0;
     vt = vinfo_new(CompileTime_New((long)t));
     r = gen_run_tests(po, co, vt, vts, NULL, &record_layout, vglobals, vb);
@@ -2915,7 +2949,7 @@ pending_runnable(PsycoObject *po, vinfo_t *v)
     }
     /* psyco_call_genexpr's builtins: of a function known now or still
        virtual (psyco_call_pyfunc), so with nothing emitted */
-    if (callee_builtins(po, vfunc, v->array->items[iGENEXPR_GLOBALS],
+    if (callee_builtins(po, vfunc, v->array->items[iGENEXPR_GLOBALS], false,
                         &vbuiltins) != 1)
         return false;
     vinfo_decref(vbuiltins, po);
@@ -3071,8 +3105,9 @@ loop_cannot_pause(PsycoObject *po)
    in the loop instead can't be seen; the frame can't pause in the
    loop, which would make its stack real (yield_resumable); and where a
    step can come back round without yielding (psyco_inline_loop_head),
-   the FOR_ITER is a merge point, where the loop it then restarts closes */
-static bool
+   the FOR_ITER is a merge point, where the loop it then restarts closes.
+   1, 0, or -1 on error. */
+static int
 gen_inlinable(PsycoObject *po, vinfo_t *vgen)
 {
     PyCodeObject *co;
@@ -3081,27 +3116,31 @@ gen_inlinable(PsycoObject *po, vinfo_t *vgen)
     int pause;
     if (po->pr.is_inlining || vgen->refcount != 1 || !inline_into(po) ||
         !pending_runnable(po, vgen))
-        return false;
+        return 0;
     co = pending_code(vgen);
     mps = psyco_get_merge_points(co);
     /* records make it real (psyco_gen_inline_compute) */
     if (!(co->co_flags & CO_GENERATOR) || mps == Py_None ||
         !(psyco_mp_flags(mps) & MP_FLAGS_GEN_INLINABLE) ||
         !le_gen_record_ready())
-        return false;
+        return 0;
     if (psyco_inline_loop_head(mps, &pause) >= 0 &&
         psyco_exact_merge_point(po->pr.merge_points, po->pr.next_instr) ==
             NULL)
-        return false;
+        return 0;
+    if (!loop_cannot_pause(po))
+        return 0;
     if (takes_iter_at_call(co)) {
         vinfo_t *args = vgen->array->items[iGENEXPR_ARGS];
         if (PsycoTuple_Load(args) < 1)
-            return false;
+            return 0;
         tp = Psyco_KnownType(PsycoTuple_GET_ITEM(args, 0));
-        if (tp == NULL || !iter_cannot_raise(tp))
-            return false;
+        if (tp == NULL)
+            return 0;
+        /* last, as it may add a guard */
+        return iter_cannot_raise(po, tp);
     }
-    return loop_cannot_pause(po);
+    return 1;
 }
 
 /* The first step of 'vgen' (gen_inlinable): its frame bound as for a
@@ -3194,8 +3233,11 @@ psyco_gen_inline_next(PsycoObject *po, vinfo_t *vgen, vinfo_t **out)
         psyco_assert(place >= 0);
         return gen_inline_resume(po, vgen);
     }
-    if (!PsycoGenexpr_Check(vgen) || !gen_inlinable(po, vgen))
+    if (!PsycoGenexpr_Check(vgen))
         return 0;
+    r = gen_inlinable(po, vgen);
+    if (r <= 0)
+        return r;
     vts = load_tstate(po);
     if (vts == NULL)
         return -1;

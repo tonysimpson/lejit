@@ -14,10 +14,6 @@
 #include "../mechanisms/frames.h"
 #include "../segments.h"
 
-/* the real frame, if the compiled code 'co' making the current C call is
-   the one LeCode_Run runs (not a compiled callee); borrowed, or NULL */
-EXTERNFN PyFrameObject *
-psyco_running_real_frame(PyCodeObject *co);
 /* ceval evaluating a frame itself, past the hook (eval_hook.c) */
 EXTERNFN PyObject *
 le_eval_frame_default(le_frame_t *f);
@@ -33,16 +29,14 @@ le_code_instrument(le_frame_t *f);
    gives the call's real return address */
 EXTERNFN code_t *
 psyco_activation_returned(long *sp);
-/* the frame object kept for the innermost compiled frame, or the frame
-   inlined in it, if it is of code 'co' (borrowed), else NULL */
+/* The frame object standing for the innermost compiled frame, running
+   code 'co' in 'globals' and making the current C call: the real frame
+   LeCode_Run runs, its kept frame, or the one in its end word 'word'
+   (NULL if none). If it has none and 'make', its kept frame, made now
+   and standing for the call in 'word'. A new reference, or NULL. */
 EXTERNFN PyFrameObject *
-psyco_innermost_activation(PyCodeObject *co);
-/* the kept frame of the innermost compiled frame, a compiled callee or a
-   frameless run's own frame of code 'co' in 'globals', made now if need
-   be and kept until the frame ends, standing for the call in its end
-   word 'word' (a new reference); else NULL */
-EXTERNFN PyFrameObject *
-psyco_innermost_view(PyCodeObject *co, PyObject *globals, PyObject **word);
+psyco_innermost_frame(PyCodeObject *co, PyObject *globals, PyObject **word,
+                      int make);
 /* the function of the innermost compiled frame, if it is of code 'co' and
    LeJIT knows it (borrowed), else NULL */
 EXTERNFN PyFunctionObject *
