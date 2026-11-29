@@ -93,6 +93,11 @@ le_iter_send(PyObject *iter, PyObject *v, PyObject *out[]);
 EXTERNFN vinfo_t *
 psyco_gen_send_status(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg,
                       vinfo_array_t *out);
+/* the same for an await of 'vasend', of type psyco_async_gen_asend,
+   sending None: the step of its async generator, compiled as asend()
+   would make it, with what a yield gave unwrapped */
+EXTERNFN vinfo_t *
+psyco_asend_send_status(PsycoObject *po, vinfo_t *vasend, vinfo_array_t *out);
 /* whether the await being compiled runs the body of the pending coroutine
    'v' as a call, emitting the tests: 1 to, 0 not to, -1 with an
    exception */

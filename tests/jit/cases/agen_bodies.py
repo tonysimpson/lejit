@@ -177,6 +177,97 @@ def with_asyncio(n):
     return asyncio.run(consume(n)), compiled(ticks)
 
 
+# async for over an async generator, in a compiled body: each await of
+# __anext__() steps the generator's body directly, doing what asend() does
+async def watched(n, holder):
+    for i in range(n):
+        g = holder[0]
+        yield (i, g.ag_running, g.ag_await)
+        if i == 1:
+            got = await pause(('paused', i))
+            yield ('got', got)
+    yield 'last'
+
+
+async def reenters(holder):
+    yield 1
+    try:
+        await holder[0].__anext__()
+    except BaseException as e:
+        yield (type(e).__name__, str(e))
+    try:
+        raise StopAsyncIteration('in the body')
+    except StopAsyncIteration:
+        pass
+    yield 2
+    raise StopAsyncIteration('sai')
+
+
+class Tree:
+    def __init__(self, left, value, right):
+        self.left, self.value, self.right = left, value, right
+
+    async def __aiter__(self):
+        if self.left:
+            async for i in self.left:
+                yield i
+        yield self.value
+        if self.right:
+            async for i in self.right:
+                yield i
+
+
+def tree(values):
+    if not values:
+        return None
+    i = len(values) // 2
+    return Tree(tree(values[:i]), values[i], tree(values[i + 1:]))
+
+
+async def stepping(n, log):
+    holder = []
+    g = watched(n, holder)
+    holder.append(g)
+    async for v in g:
+        log.append((v, g.ag_running, g.ag_await))
+    log.append(('done', g.ag_running, g.ag_frame))
+    a = g.__anext__()
+    for _ in 0, 1:
+        try:
+            await a
+        except BaseException as e:
+            log.append((type(e).__name__, str(e)))
+    log.append([v async for v in tree(list(range(n * 5)))])
+    del holder[:]
+    g = reenters(holder)
+    holder.append(g)
+    try:
+        async for v in g:
+            log.append(v)
+    except BaseException as e:
+        log.append((type(e).__name__, str(e), type(e.__cause__).__name__))
+    g = raising(2)
+    try:
+        async for v in g:
+            log.append(v)
+    except BaseException as e:
+        log.append((type(e).__name__, str(e)))
+    g = counting(4, False)
+    async for v in g:
+        if v == 10:
+            break
+    log.append((await g.asend('x'), await g.__anext__()))
+    await g.aclose()
+    log.append(g.ag_frame)
+    return len(log)
+
+
+def stepped(n):
+    log = []
+    return run(stepping(n, log)), log, compiled(stepping, watched,
+                                                Tree.__aiter__)
+
+
 TRACED = []
 
 
@@ -210,4 +301,5 @@ CASES = [
       'leaks_with_aslr': 'what plain CPython itself keeps after the rounds '
                          'varies with addresses, by tens of blocks'}),
     ('tracing', [(0,)], HOOKED_TRACE),
+    ('stepped', [(3,)], {}),
 ]

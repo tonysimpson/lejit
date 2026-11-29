@@ -991,6 +991,19 @@ def gen_code_field(s):
     return False, 'every header: _PyGenObject_HEAD'
 
 
+def async_gen_running_async(s):
+    """an async generator records that an asend() or athrow() of it is
+    running (ag_running_async: in _PyGenObject_HEAD, or a field of
+    PyAsyncGenObject's own), which asend() sets as it sends and tests
+    before its first send"""
+    for path in s.headers:
+        with open(os.path.join(s.src, path), encoding='latin-1') as f:
+            text = ''.join(f.read().split())
+        if 'ag_running_async;' in text or 'prefix##_running_async;' in text:
+            return True, '%s: ag_running_async' % path
+    return False, 'every header: ag_running_async'
+
+
 def frame_stackrefs(s):
     """an interpreter frame's words are _PyStackRefs (f_executable,
     f_funcobj, localsplus): a word with its low bit set holds no reference
@@ -1726,6 +1739,7 @@ FRAMES = [
     ('GEN_NEW_AROUND_FRAME', gen_new_around_frame),
     ('GEN_KEEPS_CODE', gen_keeps_code),
     ('GEN_CODE_FIELD', gen_code_field),
+    ('ASYNC_GEN_RUNNING_ASYNC', async_gen_running_async),
     ('GETFRAME_AUDITS_RESULT', D('sys._getframe\'s audit event names the frame it returns, after the walk (none when the stack is too shallow), not the current frame before it',
                                  lambda s: _body_has(s, 'Python/sysmodule.c', 'sys__getframe_impl', '"sys._getframe", "(O)", pyFrame', missing=False))),
 ]
