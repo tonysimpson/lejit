@@ -509,26 +509,76 @@ psyco_ret_below(PsycoObject *po)
 struct lm_build {
     long *items;
     int count, size;
+    int room; /* the words made room for: count never passes it */
 };
 
+/* room for 'more' words, besides the room already made: each value takes
+   at most two (frames.h:locals_map_s), so a value's room is made before
+   it is written */
 static void
-lm_add(struct lm_build *b, long kind, long value, long n)
+lm_room(struct lm_build *b, int more)
 {
-    if (le_grow(&b->items, &b->size, b->count + 3, 48, sizeof *b->items) < 0)
+    b->room += more;
+    if (le_grow(&b->items, &b->size, b->room, 64, sizeof *b->items) < 0)
         OUT_OF_MEMORY();
-    b->items[b->count++] = kind;
-    b->items[b->count++] = value;
-    b->items[b->count++] = n;
+}
+
+static void
+lm_value(PsycoObject *po, struct lm_build *b, vinfo_t *vi, const long *reg_pos,
+         int level);
+
+/* the position of run-time 'vi', held only in caller-saved register
+   'rg', where it is stored now: the call will move it (RAX, from a call
+   just made) */
+static __attribute__((noinline)) long
+lm_spill(PsycoObject *po, vinfo_t *vi, reg_t rg)
+{
+    BEGIN_CODE
+    SAVE_REG_VINFO(vi, rg);
+    END_CODE
+    return getstack(vi->source);
 }
 
 /* Virtual values are kept only if they can be computed from their items
    at run time (direct_compute_fn), up to a few levels deep. */
-static void
+static __attribute__((noinline)) void
+lm_virtual(PsycoObject *po, struct lm_build *b, vinfo_t *vi,
+           const long *reg_pos, int level)
+{
+    long *w = b->items + b->count;
+    source_virtual_t *sv = VirtualTime_Get(vi->source);
+    int i, n = vi->array->count;
+    if (psyco_frame_word_index(vi) >= 0) {
+        /* read from the frame (pycompiler.c:direct_compute_frame_word),
+           its only item */
+        w[0] = LM_WORD(LM_VIRTUAL, 1);
+        w[1] = (long)sv;
+        b->count += 2;
+        lm_room(b, 2);
+        lm_value(po, b, psyco_frame_words_frame(po), reg_pos, level + 1);
+        return;
+    }
+    if (sv->direct_compute_fn == NULL || level > 3) {
+        w[0] = LM_NONE;
+        b->count++;
+        return;
+    }
+    w[0] = LM_WORD(LM_VIRTUAL, n);
+    w[1] = (long)sv;
+    b->count += 2;
+    lm_room(b, 2 * n);
+    for (i = 0; i < n; i++)
+        lm_value(po, b, vi->array->items[i], reg_pos, level + 1);
+}
+
+PSY_INLINE void
 lm_value(PsycoObject *po, struct lm_build *b, vinfo_t *vi, const long *reg_pos,
          int level)
 {
+    long *w = b->items + b->count;
     if (vi == NULL) {
-        lm_add(b, LM_NONE, 0, 0);
+        w[0] = LM_NONE;
+        b->count++;
         return;
     }
     switch (gettime(vi->source)) {
@@ -539,7 +589,8 @@ lm_value(PsycoObject *po, struct lm_build *b, vinfo_t *vi, const long *reg_pos,
                 /* a call stores XMM values first (psyco_xmm_store) */
                 extra_assert(rg == REG_NONE || !REG_IS_XMM(rg));
                 if (rg == REG_NONE) {
-                    lm_add(b, LM_NONE, 0, 0);
+                    w[0] = LM_NONE;
+                    b->count++;
                     return;
                 }
                 if (reg_pos != NULL) {
@@ -547,47 +598,28 @@ lm_value(PsycoObject *po, struct lm_build *b, vinfo_t *vi, const long *reg_pos,
                 }
                 else if (callee_saved_reg_table[rg]) {
                     /* the C callee keeps it: frames.c finds where */
-                    lm_add(b, LM_REG, rg, 0);
+                    w[0] = LM_WORD(LM_REG, rg);
+                    b->count++;
                     return;
                 }
-                else {
-                    /* the call will move it (RAX, from a call just made) */
-                    BEGIN_CODE
-                    SAVE_REG_VINFO(vi, rg);
-                    END_CODE
-                    pos = getstack(vi->source);
-                }
+                else
+                    pos = lm_spill(po, vi, rg);
             }
-            lm_add(b, LM_STACK, pos, 0);
+            w[0] = LM_WORD(LM_STACK, pos);
+            b->count++;
             return;
         }
         case CompileTime: {
             source_known_t *sk = CompileTime_Get(vi->source);
             if (sk->refcount1_flags & SkFlagPyObj)
                 psyco_owner_pin((PyObject *)sk->value);
-            lm_add(b, LM_CONST, sk->value, 0);
+            w[0] = LM_CONST;
+            w[1] = sk->value;
+            b->count += 2;
             return;
         }
-        default: {
-            source_virtual_t *sv = VirtualTime_Get(vi->source);
-            int i, n = vi->array->count;
-            if (psyco_frame_word_index(vi) >= 0) {
-                /* read from the frame (pycompiler.c:
-                   direct_compute_frame_word), its only item */
-                lm_add(b, LM_VIRTUAL, (long)sv, 1);
-                lm_value(po, b, psyco_frame_words_frame(po), reg_pos,
-                         level + 1);
-                return;
-            }
-            if (sv->direct_compute_fn == NULL || level > 3) {
-                lm_add(b, LM_NONE, 0, 0);
-                return;
-            }
-            lm_add(b, LM_VIRTUAL, (long)sv, n);
-            for (i = 0; i < n; i++)
-                lm_value(po, b, vi->array->items[i], reg_pos, level + 1);
-            return;
-        }
+        default:
+            lm_virtual(po, b, vi, reg_pos, level);
     }
 }
 
@@ -648,7 +680,7 @@ psyco_locals_map(PsycoObject *po, int lasti, const long *reg_pos, int own,
     vinfo_t **locals = LOC_LOCALS_PLUS;
     int i, n;
     /* kept between maps, as there is one per call site */
-    static struct lm_build b = {NULL, 0, 0};
+    static struct lm_build b = {NULL, 0, 0, 0};
     struct locals_map_s *map;
     if (po->pr.is_inlining && !own) {
         /* the call's slot is the inlined frame's parent's: map its locals */
@@ -658,7 +690,8 @@ psyco_locals_map(PsycoObject *po, int lasti, const long *reg_pos, int own,
         locals = a->items + TOTAL_LOC_INLINE + INDEX_LOC_LOCALS_PLUS;
     }
     n = le_code_nlocalsplus(co);
-    b.count = 0;
+    b.count = b.room = 0;
+    lm_room(&b, 2 * (n + 1));
     for (i = 0; i < n; i++) lm_value(po, &b, locals[i], reg_pos, 0);
     if (own)
         func = inlined_func_vinfo(po);
@@ -666,24 +699,19 @@ psyco_locals_map(PsycoObject *po, int lasti, const long *reg_pos, int own,
         func = NULL;
     if (func != NULL)
         lm_value(po, &b, func, reg_pos, 0);
+    extra_assert(b.count <= b.room);
     map = psyco_owner_alloc(offsetof(struct locals_map_s, items) +
-                            (b.count + 1) * sizeof(long));
+                            b.count * sizeof(long));
     map->lasti = lasti;
     map->nvalues = n;
     map->func = func != NULL;
-    /* after the pushes: positions are offsets down from the stack top */
+    /* the stack top after the pushes, which positions are read down from */
     map->below = po->stack_depth - INITIAL_STACK_DEPTH;
     map->word = -1;
     if (!po->pr.is_inlining && LOC_CONTINUATION->array->count > 0)
         map->word = po->stack_depth -
                     getstack(LOC_CONTINUATION->array->items[0]->source);
-    for (i = 0; i < b.count; i += 3) {
-        map->items[i] = b.items[i];
-        map->items[i + 1] = b.items[i] == LM_STACK
-                                ? po->stack_depth - b.items[i + 1]
-                                : b.items[i + 1];
-        map->items[i + 2] = b.items[i + 2];
-    }
+    memcpy(map->items, b.items, b.count * sizeof(long));
     return map;
 }
 

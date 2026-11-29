@@ -240,6 +240,46 @@ runs_list(void)
     PyErr_Restore(t, v, tb);
 }
 
+/* the innermost of thread 'ts''s runs, or NULL if it has run no compiled
+   code */
+static FrameRuntime *
+thread_runs(PyThreadState *ts)
+{
+    PyObject *c = ts->dict == NULL ? NULL : PyDict_GetItem(ts->dict, runs_key);
+    return c == NULL ? NULL : *(FrameRuntime **)PyCapsule_GetPointer(c, NULL);
+}
+
+/* A run's slots go from its root slot in, one for each frame making a
+   compiled call, which holds that call's record; the innermost holds a
+   note or tag (odd), or the record of an inlined frame on top. */
+
+/* the record in 'slot', or NULL if it holds a note or tag */
+static inline stack_frame_info_t *
+slot_record(stack_frame_info_t **slot)
+{
+    return (((long)*slot) & 1) == 0 ? *slot : NULL;
+}
+
+/* the slot of the frame that 'slot''s record calls, or NULL if 'slot' is
+   its run's innermost */
+static inline stack_frame_info_t **
+run_slot_next(stack_frame_info_t **slot)
+{
+    stack_frame_info_t *rec = slot_record(slot);
+    return rec == NULL || rec->link_stack_depth == 0
+               ? NULL
+               : psyco_next_stack_frame(slot);
+}
+
+/* the innermost slot of the run whose root slot is 'slot' */
+static stack_frame_info_t **
+run_inner_slot(stack_frame_info_t **slot)
+{
+    stack_frame_info_t **next;
+    while ((next = run_slot_next(slot)) != NULL) slot = next;
+    return slot;
+}
+
 /* at most this many runs of compiled code on one thread are unwound */
 #define MAX_RUNS 64
 /* the code objects of one compiled frame and the frames inlined in it */
@@ -290,14 +330,9 @@ psyco_frames_running(void (*mark)(PyCodeObject **cos, int ncos, code_t *at,
     }
     for (ts = PyInterpreterState_ThreadHead(PyInterpreterState_Main());
          ts != NULL; ts = PyThreadState_Next(ts)) {
-        PyObject *c =
-            ts->dict == NULL ? NULL : PyDict_GetItem(ts->dict, runs_key);
         FrameRuntime *fr;
-        if (c == NULL)
-            continue; /* it never ran compiled code */
-        for (fr = *(FrameRuntime **)PyCapsule_GetPointer(c, NULL); fr != NULL;
-             fr = fr->next) {
-            stack_frame_info_t **f1;
+        for (fr = thread_runs(ts); fr != NULL; fr = fr->next) {
+            stack_frame_info_t **f1, **next;
             PyCodeObject *co = fr->psy_code, *cos[LE_FRAME_CODES_MAX];
             code_t *at;
             int i;
@@ -308,8 +343,7 @@ psyco_frames_running(void (*mark)(PyCodeObject **cos, int ncos, code_t *at,
             /* each frame making a compiled call goes on where the call's
                record says it returns */
             for (f1 = *fr->psy_frames_start;
-                 (((long)*f1) & 1) == 0 && (*f1)->link_stack_depth != 0;
-                 f1 = psyco_next_stack_frame(f1)) {
+                 (next = run_slot_next(f1)) != NULL; f1 = next) {
                 mark(cos, frame_codes(co, *f1, cos), (*f1)->ret_addr, arg);
                 co = (*f1)->co;
             }
@@ -321,9 +355,7 @@ psyco_frames_running(void (*mark)(PyCodeObject **cos, int ncos, code_t *at,
                         at = ips[i];
                         break;
                     }
-            mark(cos,
-                 frame_codes(co, (((long)*f1) & 1) == 0 ? *f1 : NULL, cos), at,
-                 arg);
+            mark(cos, frame_codes(co, slot_record(f1), cos), at, arg);
         }
     }
     return 0;
@@ -426,6 +458,47 @@ frameless_next(FrameRuntime *run)
                : NULL;
 }
 
+/* A walk out through this thread's runs from its current frame, as they
+   nest: at each frame, the frameless runs entered at it, innermost first,
+   then its own run if it is executing. */
+typedef struct {
+    le_frame_t *f;           /* the frame whose own run comes next */
+    FrameRuntime *run;       /* the next run out in this thread's list */
+    FrameRuntime *frameless; /* the next frameless run entered at f */
+} runs_out_t;
+
+static void
+runs_out_start(runs_out_t *w)
+{
+    w->f = le_frame_current(PyThreadState_GET());
+    w->run = frame_runs;
+    w->frameless = frameless_at(w->run, w->f);
+}
+
+/* the next run out, or NULL */
+static FrameRuntime *
+runs_out_next(runs_out_t *w)
+{
+    for (;;) {
+        FrameRuntime *fr = w->frameless;
+        le_frame_t *f = w->f;
+        if (fr != NULL) {
+            w->run = fr->next;
+            w->frameless = frameless_next(fr);
+            return fr;
+        }
+        if (f == NULL)
+            return NULL;
+        fr = psyco_frame_start_get(f);
+        if (fr != NULL)
+            w->run = fr->next;
+        w->f = le_frame_back(f);
+        w->frameless = frameless_at(w->run, w->f);
+        if (fr != NULL && le_frame_executing(f))
+            return fr;
+    }
+}
+
 /* the run whose compiled code this thread runs innermost, if Python's
    innermost frame is that run's: its real frame, or the frame a frameless
    run was entered at. NULL if none. */
@@ -515,7 +588,7 @@ psyco_direct_calls_size(const char *lo, const char *hi,
         }
         if (inside || fr->resumed)
             continue;
-        for (f1 = *fr->psy_frames_start; (((long)*f1) & 1) == 0;
+        for (f1 = *fr->psy_frames_start; slot_record(f1) != NULL;
              f1 = psyco_next_stack_frame(f1)) {
             stack_frame_info_t *last = finfo_last(*f1);
             if (last->link_stack_depth == 0)
@@ -666,13 +739,8 @@ static bool
 run_here(FrameRuntime *fr, stack_frame_info_t **roots[],
          stack_frame_info_t **inners[], int *n, stack_frame_info_t **upto)
 {
-    stack_frame_info_t **f1;
     roots[*n] = *fr->psy_frames_start;
-    for (f1 = roots[*n]; (((long)(*f1)) & 1) == 0;
-         f1 = psyco_next_stack_frame(f1))
-        if ((*f1)->link_stack_depth == 0)
-            break;
-    inners[*n] = f1;
+    inners[*n] = run_inner_slot(roots[*n]);
     return inners[(*n)++] == upto;
 }
 
@@ -685,27 +753,14 @@ static int
 runs_here(stack_frame_info_t **roots[MAX_RUNS],
           stack_frame_info_t **inners[MAX_RUNS], stack_frame_info_t **upto)
 {
-    le_frame_t *f = le_frame_current(PyThreadState_GET());
-    FrameRuntime *run = frame_runs, *fr;
+    runs_out_t w;
+    FrameRuntime *fr;
     int n = 0;
-    for (;;) {
-        /* the frameless runs entered at f, innermost first, then f's own */
-        for (fr = frameless_at(run, f); fr != NULL && n < MAX_RUNS;
-             fr = frameless_next(fr)) {
-            run = fr->next;
-            if (run_here(fr, roots, inners, &n, upto))
-                return n;
-        }
-        if (f == NULL || n >= MAX_RUNS)
-            return n;
-        fr = psyco_frame_start_get(f);
-        if (fr != NULL) {
-            run = fr->next;
-            if (le_frame_executing(f) && run_here(fr, roots, inners, &n, upto))
-                return n;
-        }
-        f = le_frame_back(f);
-    }
+    runs_out_start(&w);
+    while (n < MAX_RUNS && (fr = runs_out_next(&w)) != NULL)
+        if (run_here(fr, roots, inners, &n, upto))
+            break;
+    return n;
 }
 
 /* whether 'ip' is in a loaded object, not compiled code. dladdr searches
@@ -824,27 +879,29 @@ slot_registers(stack_frame_info_t **slot, long regs[REG_TOTAL],
     return true;
 }
 
+/* the value at *p in a map whose stack top is 'below' (frames.h:
+   locals_map_s), moving *p past it */
 static vinfo_t *
-lm_vinfo(long **p, const long *regs)
+lm_vinfo(long **p, const long *regs, long below)
 {
-    long *it = *p;
+    long w = *(*p)++, payload = w >> LM_KIND_BITS;
     vinfo_t *vi;
     int i;
-    *p += 3;
-    switch (it[0]) {
+    switch (w & ((1 << LM_KIND_BITS) - 1)) {
         case LM_STACK:
-            return vinfo_new(RunTime_NewStack((int)it[1], false, false));
+            return vinfo_new(RunTime_NewStack(
+                (int)(below + INITIAL_STACK_DEPTH - payload), false, false));
         case LM_REG:
-            if (regs == NULL || it[1] < 0 || it[1] >= REG_TOTAL)
+            if (regs == NULL || payload < 0 || payload >= REG_TOTAL)
                 return NULL;
-            return vinfo_new(CompileTime_New(regs[it[1]]));
+            return vinfo_new(CompileTime_New(regs[payload]));
         case LM_CONST:
-            return vinfo_new(CompileTime_New(it[1]));
+            return vinfo_new(CompileTime_New(*(*p)++));
         case LM_VIRTUAL:
-            vi = vinfo_new(VirtualTime_New((source_virtual_t *)it[1]));
-            vi->array = array_new((int)it[2]);
-            for (i = 0; i < it[2]; i++)
-                vi->array->items[i] = lm_vinfo(p, regs);
+            vi = vinfo_new(VirtualTime_New((source_virtual_t *)*(*p)++));
+            vi->array = array_new((int)payload);
+            for (i = 0; i < payload; i++)
+                vi->array->items[i] = lm_vinfo(p, regs, below);
             return vi;
         default:
             return NULL;
@@ -920,7 +977,7 @@ slot_locals(stack_frame_info_t **slot, PyCodeObject *co, PyObject **values,
     p = map->items;
     PyErr_Fetch(&t, &val, &tb);
     for (i = 0; i < n; i++) {
-        vinfo_t *vi = lm_vinfo(&p, pregs);
+        vinfo_t *vi = lm_vinfo(&p, pregs, map->below);
         values[i] = NULL;
         if (vi == NULL)
             continue;
@@ -1303,10 +1360,9 @@ act_remove(activation_t *a)
 static activation_t *
 act_at(stack_frame_info_t **slot, PyCodeObject *co)
 {
-    stack_frame_info_t *rec = *slot;
+    stack_frame_info_t *rec = slot_record(slot);
     activation_t *a;
-    if (acts_count == 0 || (((long)rec) & 1) != 0 || rec->nargs < 0 ||
-        rec->co != co)
+    if (acts_count == 0 || rec == NULL || rec->nargs < 0 || rec->co != co)
         return NULL;
     a = act_find(psyco_next_stack_frame(slot));
     return a != NULL && a->slot == slot && le_pyframe_code(a->frame) == co
@@ -1482,32 +1538,17 @@ static code_t **
 return_search_end(stack_frame_info_t **own)
 {
     code_t **lo;
-    le_frame_t *t;
-    FrameRuntime *run = frame_runs, *fr;
-    if ((((long)*own) & 1) == 0)
+    runs_out_t w;
+    FrameRuntime *fr;
+    if (slot_record(own) != NULL)
         return (code_t **)psyco_next_stack_frame(own) + 1;
     lo = (code_t **)&lo;
-#define LOWER_TO(fr)                                                  \
-    do {                                                              \
-        code_t **root = (code_t **)*(fr)->psy_frames_start;           \
-        if (!(fr)->resumed && root < (code_t **)own && root + 1 > lo) \
-            lo = root + 1;                                            \
-    } while (0)
-    for (t = le_frame_current(PyThreadState_GET());; t = le_frame_back(t)) {
-        for (fr = frameless_at(run, t); fr != NULL; fr = frameless_next(fr)) {
-            run = fr->next;
-            LOWER_TO(fr);
-        }
-        if (t == NULL)
-            break;
-        fr = psyco_frame_start_get(t);
-        if (fr != NULL) {
-            run = fr->next;
-            if (le_frame_executing(t))
-                LOWER_TO(fr);
-        }
+    runs_out_start(&w);
+    while ((fr = runs_out_next(&w)) != NULL) {
+        code_t **root = (code_t **)*fr->psy_frames_start;
+        if (!fr->resumed && root < (code_t **)own && root + 1 > lo)
+            lo = root + 1;
     }
-#undef LOWER_TO
     return lo;
 }
 
@@ -1578,13 +1619,13 @@ walked_watch(struct walked_calls_s *w, size_t k)
     if (c->seen)
         return;
     slot = c[-1].own;
-    rec = *slot;
-    if ((((long)rec) & 1) != 0 || rec->nargs < 0)
+    rec = slot_record(slot);
+    if (rec == NULL || rec->nargs < 0)
         return;
     a = act_find(c->own);
     if (a != NULL && a->slot != slot)
         return;
-    if ((((long)*c->own) & 1) != 0)
+    if (slot_record(c->own) == NULL)
         return;
     /* every copy a move left in its frame, above its callee's slot, beside
        a kept frame's barrier: the call returns from one of them */
@@ -1637,9 +1678,9 @@ walked_returned(stack_frame_info_t **own, FrameRuntime **run)
 static le_frame_t *
 gen_frame_at(stack_frame_info_t **slot)
 {
-    stack_frame_info_t *rec = *slot;
+    stack_frame_info_t *rec = slot_record(slot);
     le_frame_t *f;
-    if ((((long)rec) & 1) != 0 || !rec->on_gen_frame)
+    if (rec == NULL || !rec->on_gen_frame)
         return NULL;
     f = *(le_frame_t **)(psyco_next_stack_frame(slot) + 1);
     return f;
@@ -1998,8 +2039,9 @@ map_function(stack_frame_info_t **slot, struct locals_map_s *map,
     if (map == NULL || !map->func)
         return NULL;
     p = map->items;
-    for (i = 0; i < map->nvalues; i++) vinfo_xdecref(lm_vinfo(&p, regs), NULL);
-    vi = lm_vinfo(&p, regs);
+    for (i = 0; i < map->nvalues; i++)
+        vinfo_xdecref(lm_vinfo(&p, regs, map->below), NULL);
+    vi = lm_vinfo(&p, regs, map->below);
     if (vi == NULL)
         return NULL;
     PyErr_Fetch(&t, &val, &tb);
@@ -2372,22 +2414,16 @@ psyco_coros_realise(void)
     PyErr_Fetch(&t, &v, &tb);
     for (ts = PyInterpreterState_ThreadHead(PyInterpreterState_Main());
          ts != NULL; ts = PyThreadState_Next(ts)) {
-        PyObject *c =
-            ts->dict == NULL ? NULL : PyDict_GetItem(ts->dict, runs_key);
         FrameRuntime *fr;
-        if (c == NULL)
-            continue;
-        for (fr = *(FrameRuntime **)PyCapsule_GetPointer(c, NULL); fr != NULL;
-             fr = fr->next) {
+        for (fr = thread_runs(ts); fr != NULL; fr = fr->next) {
             stack_frame_info_t **f1;
             if (fr->resumed)
                 continue;
-            for (f1 = *fr->psy_frames_start; (((long)*f1) & 1) == 0;
-                 f1 = psyco_next_stack_frame(f1)) {
-                if ((*f1)->coro_func != NULL && (*f1)->nargs >= 0)
+            for (f1 = *fr->psy_frames_start; f1 != NULL;
+                 f1 = run_slot_next(f1)) {
+                stack_frame_info_t *rec = slot_record(f1);
+                if (rec != NULL && rec->coro_func != NULL && rec->nargs >= 0)
                     coro_realise(f1);
-                if ((*f1)->link_stack_depth == 0)
-                    break; /* stack top is an inline frame */
             }
         }
     }
@@ -2656,7 +2692,7 @@ visit_run(FrameRuntime *fstart, le_frame_t *f, PyFrameObject *fo,
     visited_frame_t v;
     PyObject *g;
     long tag;
-    stack_frame_info_t **f1;
+    stack_frame_info_t **f1, **next;
     stack_frame_info_t *fdata;
     stack_frame_info_t *flimit;
     int lasti = -1; /* the place of the frame visited next */
@@ -2666,23 +2702,24 @@ visit_run(FrameRuntime *fstart, le_frame_t *f, PyFrameObject *fo,
        (real pointers cannot be odd at all because they are aligned
        anyway). */
     revlist = NULL;
-    for (f1 = *(fstart->psy_frames_start); (((long)(*f1)) & 1) == 0;
-         f1 = psyco_next_stack_frame(f1)) {
-        p = (struct sfitmp_s *)PyMem_MALLOC(sizeof(struct sfitmp_s));
-        if (p == NULL)
-            OUT_OF_MEMORY();
-        p->fi = f1;
-        p->next = revlist;
-        revlist = p;
-        if ((*f1)->link_stack_depth == 0)
-            break; /* stack top is an inline frame */
+    for (f1 = *fstart->psy_frames_start;; f1 = next) {
+        if (slot_record(f1) != NULL) {
+            p = (struct sfitmp_s *)PyMem_MALLOC(sizeof(struct sfitmp_s));
+            if (p == NULL)
+                OUT_OF_MEMORY();
+            p->fi = f1;
+            p->next = revlist;
+            revlist = p;
+        }
+        if ((next = run_slot_next(f1)) == NULL)
+            break;
     }
     /* the innermost frame's place, if it noted one */
     *returning = (long)*f1 == FINFO_RETURNING;
-    if ((((long)*f1) & 1) != 0 && (long)*f1 != -1 && !*returning)
-        lasti = psyco_note_map((long)*f1)->lasti;
-    else if ((((long)*f1) & 1) == 0)
+    if (slot_record(f1) != NULL)
         lasti = (*f1)->own_lasti;
+    else if ((long)*f1 != -1 && !*returning)
+        lasti = psyco_note_map((long)*f1)->lasti;
 
     /* now actually visit them in the correct order */
     while (revlist) {
@@ -3033,17 +3070,16 @@ static FrameRuntime *
 run_holding(stack_frame_info_t **own)
 {
     FrameRuntime *fr;
-    stack_frame_info_t **f1;
+    stack_frame_info_t **f1, **next;
     for (fr = frame_runs; fr != NULL; fr = fr->next) {
         if (fr->resumed || fr->popped ||
             (fr->frame != NULL && !le_frame_executing(fr->frame)))
             continue;
         if (fr->frame == NULL && *fr->psy_frames_start == own)
             return fr;
-        for (f1 = *fr->psy_frames_start;
-             (((long)*f1) & 1) == 0 && (*f1)->link_stack_depth != 0;
-             f1 = psyco_next_stack_frame(f1))
-            if (psyco_next_stack_frame(f1) == own)
+        for (f1 = *fr->psy_frames_start; (next = run_slot_next(f1)) != NULL;
+             f1 = next)
+            if (next == own)
                 return fr;
     }
     return NULL;
@@ -3624,7 +3660,7 @@ psyco_frame_link_callee(PyFrameObject *callee, PyFrameObject *f)
         /* the root slot is even while that code is in a compiled callee or
            inlined frame (running_real_frame) */
         fr = psyco_frame_start_get(le_frame_of(back));
-        if ((((long)**fr->psy_frames_start) & 1) != 0)
+        if (slot_record(*fr->psy_frames_start) == NULL)
             return;
     }
 link:
@@ -3653,7 +3689,7 @@ psyco_frame_called_from_callee(le_frame_t *back)
     if (f != back)
         fr = back == NULL ? NULL : psyco_frame_start_get(back);
     return fr != NULL && !fr->resumed && le_frame_executing(back) &&
-           (((long)**fr->psy_frames_start) & 1) == 0;
+           slot_record(*fr->psy_frames_start) != NULL;
 }
 
 DEFINEFN
@@ -3797,7 +3833,7 @@ running_real_frame(PyCodeObject *co)
     /* the top compiled frame's finfo slot is odd (-1) except while it is in a
        compiled sub-call (ABOUT_TO_CALL_SUBFUNCTION) */
     if (fstart == NULL || fstart->frame != f || fstart->resumed ||
-        (((long)**fstart->psy_frames_start) & 1) == 0)
+        slot_record(*fstart->psy_frames_start) != NULL)
         return NULL;
     return le_frame_object(f);
 }
@@ -5762,7 +5798,7 @@ static stack_frame_info_t **
 innermost_slot(FrameRuntime **run)
 {
     FrameRuntime *fstart = innermost_run();
-    stack_frame_info_t **root, **f1, **last = NULL;
+    stack_frame_info_t **root, **f1, **next, **last = NULL;
     struct walked_calls_s *w;
     size_t from = 0;
     bool kept;
@@ -5792,12 +5828,11 @@ innermost_slot(FrameRuntime **run)
             fstart->walked->calls[0].seen = true;
     }
     for (f1 = kept ? fstart->walked->calls[from].own : root;
-         (((long)(*f1)) & 1) == 0;) {
+         slot_record(f1) != NULL; f1 = next) {
         last = f1;
-        if ((*f1)->link_stack_depth == 0)
+        if ((next = run_slot_next(f1)) == NULL)
             break;
-        f1 = psyco_next_stack_frame(f1);
-        if (kept && !walked_push(fstart, f1))
+        if (kept && !walked_push(fstart, next))
             kept = false;
     }
     if (!kept && fstart->walked != &walked_once)

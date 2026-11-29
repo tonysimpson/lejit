@@ -160,6 +160,9 @@ psyco_recursion_levels_over(PsycoObject *po, int levels);
 /* tests the 32-bit int at 'address' at run time: CC_NE if it isn't 0 */
 EXTERNFN condition_code_t
 psyco_int32_nonzero_at(PsycoObject *po, void *address);
+/* compares the words at 'a' and 'b' at run time: CC_NE if they differ */
+EXTERNFN condition_code_t
+psyco_words_differ_at(PsycoObject *po, const void *a, const void *b);
 /* tests the 32-bit int at 'offset' in the run-time pointer 'vbase': CC_NE
    if it isn't 0 */
 EXTERNFN condition_code_t
@@ -185,8 +188,8 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
    can't be so returned */
 EXTERNFN long
 psyco_vret_prepare(PsycoObject *po, vinfo_t *retval);
-/* the object of a virtual return with 'pattern' and 'parts'
-   (psyco_vret_box_glue); NULL for pattern 0 */
+/* the object of a virtual return with 'pattern' and 'parts', taking the
+   parts' references (psyco_vret_box_glue); NULL for pattern 0 */
 EXTERNFN PyObject *
 psyco_vret_box(long pattern, long *parts);
 /* As psyco_call_psyco, to the compiled code at 'ventry' (run time), with

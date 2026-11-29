@@ -376,7 +376,8 @@ static PyObject *
 le_layouts(PyObject *self, PyObject *unused)
 {
     PyObject *result = PyDict_New(), *list = PyList_New(0), *d = PyDict_New();
-    PyObject *it = NULL, *r = NULL, *rit = NULL, *one = NULL;
+    PyObject *it = NULL, *r = NULL, *rit = NULL, *one = NULL, *cm = NULL,
+             *sm = NULL;
     int ok;
     if (result == NULL || list == NULL || d == NULL)
         goto error;
@@ -431,6 +432,19 @@ le_layouts(PyObject *self, PyObject *unused)
                    ok) < 0)
         goto error;
 
+    /* Objects/funcobject.c's classmethod and staticmethod, of a list */
+    cm = PyClassMethod_New(list);
+    sm = cm ? PyStaticMethod_New(list) : NULL;
+    if (sm == NULL)
+        goto error;
+    ok = PyClassMethod_Type.tp_basicsize == sizeof(le_wrapped_callable) &&
+         PyStaticMethod_Type.tp_basicsize == sizeof(le_wrapped_callable) &&
+         ((le_wrapped_callable *)cm)->callable == list &&
+         ((le_wrapped_callable *)sm)->callable == list;
+    if (add_layout(result, "classmethod", PyClassMethod_Type.tp_basicsize,
+                   ok) < 0)
+        goto error;
+
     /* the dict keys and entries: a dict of one item has keys of its own,
        whose size dict.__sizeof__ counts from the real structs. Where keys
        have a kind, a str key's entries hold no hash, an int key's do. */
@@ -460,6 +474,8 @@ le_layouts(PyObject *self, PyObject *unused)
                        header >= 0 ? header : whole, header >= 0) < 0)
             goto error;
     }
+    Py_DECREF(sm);
+    Py_DECREF(cm);
     Py_DECREF(one);
     Py_DECREF(rit);
     Py_DECREF(r);
@@ -468,6 +484,8 @@ le_layouts(PyObject *self, PyObject *unused)
     Py_DECREF(d);
     return result;
 error:
+    Py_XDECREF(sm);
+    Py_XDECREF(cm);
     Py_XDECREF(one);
     Py_XDECREF(rit);
     Py_XDECREF(r);
@@ -527,7 +545,9 @@ build_dict(void)
         add_layout(layouts, "rangeobject", sizeof(rangeobject), 1) < 0 ||
         add_layout(layouts, "rangeiterobject", sizeof(rangeiterobject), 1) <
             0 ||
-        add_layout(layouts, "PyDictKeysObject", sizeof(le_dictkeys_t), 1) < 0)
+        add_layout(layouts, "PyDictKeysObject", sizeof(le_dictkeys_t), 1) <
+            0 ||
+        add_layout(layouts, "classmethod", sizeof(le_wrapped_callable), 1) < 0)
         goto error;
     if (add_str(d, "source_version", LE_FEATURES_SOURCE_VERSION) < 0 ||
         add_str(d, "build", ALL_CHECKS ? "checked" : "release") < 0 ||

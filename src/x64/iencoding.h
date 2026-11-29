@@ -908,6 +908,14 @@ psyco_clobber_xmm(code_t *code);
 #define ADD_O8_I8(rm, o, i)                                      \
     OFFSET_ENCODING(false, true, 1, 0x83, 0, 0, 0, 8, 0, rm, o); \
     WRITE_8BIT(i)
+/* @asm: add qword ptr [{rm}{o}], {i:i8} */
+#define ADD_O_I8(rm, o, i)                                       \
+    OFFSET_ENCODING(false, true, 1, 0x83, 0, 0, 0, 0, 0, rm, o); \
+    WRITE_8BIT(i)
+/* @asm: add dword ptr [{rm}{o}], {i:i8} */
+#define ADD_DO_I8(rm, o, i)                                       \
+    OFFSET_ENCODING(false, false, 1, 0x83, 0, 0, 0, 0, 0, rm, o); \
+    WRITE_8BIT(i)
 /* @asm: sub qword ptr [{rm}], {i:i8} */
 #define SUB_A_I8(rm, i)                                  \
     INDIRECT_ENCODING(true, 1, 0x83, 0, 0, 0x28, 0, rm); \
@@ -980,6 +988,12 @@ psyco_clobber_xmm(code_t *code);
     do {                                 \
         MOV_R_I(REG_TRANSIENT_1, immed); \
         PUSH_R(REG_TRANSIENT_1);         \
+    } while (0)
+/* @asm: push {i:i8} */
+#define PUSH_I8(i)     \
+    do {               \
+        WRITE_1(0x6A); \
+        WRITE_8BIT(i); \
     } while (0)
 /* @asm: push qword ptr [{rm}{o}] */
 #define PUSH_O(rm, o) \
