@@ -217,7 +217,7 @@ psyco_cs_promo_begin(int site, long key, int kind)
         PyObject *o = (PyObject *)key;
         const char *detail = "";
         char buf[64];
-        if (PyType_Check(o))
+        if (LE_TYPE_CHECK(o))
             detail = ((PyTypeObject *)o)->tp_name;
         else if (PyFunction_Check(o)) {
             PyObject *q = ((PyFunctionObject *)o)->func_qualname;

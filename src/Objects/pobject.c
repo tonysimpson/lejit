@@ -105,7 +105,7 @@ forget_mutable_type(PsycoObject *po, vinfo_t *v, bool runtime)
         if (vt != NULL && is_compiletime(vt->source) &&
             (CompileTime_Get(vt->source)->refcount1_flags & SkFlagPyObj) &&
             (t = (PyObject *)CompileTime_Get(vt->source)->value) != NULL &&
-            PyType_Check(t) && Psyco_ClassMutable((PyTypeObject *)t)) {
+            LE_TYPE_CHECK(t) && Psyco_ClassMutable((PyTypeObject *)t)) {
             if (is_runtime(v->source)) {
                 source_known_t *sk = CompileTime_Get(vt->source);
                 sk_incref(sk);

@@ -348,6 +348,52 @@ le_fail_after(PyObject *self, PyObject *args)
     return NULL;
 }
 
+/* For tests/jit, through ctypes as le_allocs_begin is: iterators of types
+   that never go through PyType_Ready, as some extensions' don't, so their
+   tp_dict and tp_mro stay NULL; one's ob_type is NULL as well, the other's
+   is type. CPython reaches them only through their slots.
+   le_unreadied_iter(n, typed) counts n down to 1. */
+typedef struct {
+    PyObject_HEAD long left;
+} unreadied_iter_t;
+
+static PyObject *
+unreadied_iter_next(PyObject *self)
+{
+    unreadied_iter_t *it = (unreadied_iter_t *)self;
+    return it->left > 0 ? PyLong_FromLong(it->left--) : NULL;
+}
+
+static void
+unreadied_iter_dealloc(PyObject *self)
+{
+    PyObject_Free(self);
+}
+
+#define UNREADIED_ITER_TYPE(metatype, name)                \
+    {                                                      \
+        PyVarObject_HEAD_INIT(metatype, 0).tp_name = name, \
+        .tp_basicsize = sizeof(unreadied_iter_t),          \
+        .tp_dealloc = unreadied_iter_dealloc,              \
+        .tp_flags = Py_TPFLAGS_DEFAULT,                    \
+        .tp_iter = PyObject_SelfIter,                      \
+        .tp_iternext = unreadied_iter_next,                \
+    }
+static PyTypeObject unreadied_iter_types[2] = {
+    UNREADIED_ITER_TYPE(NULL, "unreadied_iter"),
+    UNREADIED_ITER_TYPE(&PyType_Type, "unreadied_typed_iter"),
+};
+
+LE_EXPORTED PyObject *
+le_unreadied_iter(long n, int typed)
+{
+    unreadied_iter_t *it =
+        PyObject_New(unreadied_iter_t, &unreadied_iter_types[typed != 0]);
+    if (it != NULL)
+        it->left = n;
+    return (PyObject *)it;
+}
+
 /* For tests/jit: counts the object allocator's allocations (PyObject_Malloc,
    _Calloc, and _Realloc of NULL) made outside compiles, from
    le_allocs_begin to le_allocs_end. They are plain C functions, called
