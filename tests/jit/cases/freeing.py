@@ -389,6 +389,45 @@ def made_functions_free():
     return r, vinfos() - start < 100
 
 
+STARTS = '''
+def g(n):
+    k = [n]
+
+    def inner():
+        return k[0]
+    yield inner()
+    yield n
+
+def f(n):
+    t = 0
+    for x in g(n):
+        t += x
+    return t
+'''
+
+
+def started_generators_free():
+    # a virtual generator with a cell starts by le_gen_record_start, whose
+    # status must be released, or each compile of code that starts one
+    # keeps a vinfo for good (a reload)
+    import sys
+    lejit = sys.modules.get('lejit')
+
+    def one():
+        ns = {}
+        _exec(STARTS, ns)
+        r = sum(map(ns['f'], (2, 3)))
+        ns.clear()
+        return r
+    for _ in range(20):
+        one()
+    vinfos = lambda: (lejit._core._stats().get('vinfos') or (0,))[0] if lejit else 0
+    start = vinfos()
+    for _ in range(300):
+        r = one()
+    return r, vinfos() - start < 100
+
+
 def _attr_callee(v):
     return v + 1
 
@@ -531,6 +570,7 @@ CASES = [
     ('recompiled_loops_free', [()], {'compiles_each_call': FRESH}),
     ('call_notes_reused', [()], {'compiles_each_call': FRESH, 'checked': 'reads lejit._core._stats'}),
     ('made_functions_free', [()], {'compiles_each_call': FRESH, 'checked': 'reads lejit._core._stats'}),
+    ('started_generators_free', [()], {'compiles_each_call': FRESH, 'checked': 'reads lejit._core._stats'}),
     ('promoted_reference_released', [()], {}),
     ('freed_lists_traced', [(50,)], {}),
     ('callee_outlives_constants', [()], {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
