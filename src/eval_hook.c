@@ -306,60 +306,6 @@ compile_resume(le_frame_t *f, le_code_extra_t *x, PyObject *mergepoints,
     return codebuf;
 }
 
-/* the entries at the resume point after f_lasti, -1 for the start: the
-   record has one per yield, one per SEND (a throw into a yield from whose
-   iterator returns resumes the frame after its loop, where the evaluator
-   doesn't jump there itself), two per YIELD_FROM (resumed at it, or after
-   it by such a throw) and one for the start, each taken by the first
-   resume there. NULL to run interpreted: the code isn't resumable
-   (nresumes -1), or out of memory. */
-static le_resume_point_t *
-resume_point(le_code_extra_t *x, PyCodeObject *co, int lasti)
-{
-    int i;
-    /* a generator resumed in a loop resumes at the same yield each time */
-    if (x->last_resume != NULL && x->last_resume->lasti == lasti)
-        return x->last_resume;
-    if (x->resumes == NULL) {
-        le_code_t c = le_code(co);
-        PyObject *mergepoints = x->merge_points;
-        int pos, n = 1;
-        if (x->nresumes < 0)
-            return NULL;
-        if (mergepoints == NULL)
-            mergepoints = psyco_analyse_code(co, x);
-        if (mergepoints == NULL) {
-            PyErr_Clear(); /* out of memory */
-            return NULL;
-        }
-        if (mergepoints == Py_None ||
-            !(psyco_mp_flags(mergepoints) & MP_FLAGS_RESUMABLE)) {
-            x->nresumes = -1;
-            return NULL;
-        }
-        for (pos = 0; pos < c.size;) {
-            le_instr_t in = le_instr(c, pos);
-            pos = in.next;
-            n += in.op == YIELD_VALUE || in.op == SEND ? 1
-                 : in.op == YIELD_FROM                 ? 2
-                                                       : 0;
-        }
-        x->resumes = PyMem_Calloc(n, sizeof(le_resume_point_t));
-        if (x->resumes == NULL)
-            return NULL;
-        x->nresumes = n;
-        for (i = 0; i < n; i++) x->resumes[i].lasti = -2;
-    }
-    for (i = 0; i < x->nresumes; i++) {
-        le_resume_point_t *p = &x->resumes[i];
-        if (p->lasti == -2)
-            p->lasti = lasti;
-        if (p->lasti == lasti)
-            return x->last_resume = p;
-    }
-    return NULL;
-}
-
 /* whether a plain generator's or a coroutine's frame 'f' may resume
    compiled: not while it is thrown into, nor once its code is known not to
    be resumable. Its code's record,
@@ -375,7 +321,7 @@ gen_may_resume(le_frame_t *f, int throwflag, le_code_extra_t **x)
         !le_frame_is_gen(f))
         return false;
     *x = le_code_extra_get(co);
-    if (*x != NULL && (*x)->nresumes < 0) {
+    if (*x != NULL && (*x)->unresumable) {
         le_gen_interpreted = co;
         le_gen_interpreted_x = *x;
         return false;
@@ -383,54 +329,57 @@ gen_may_resume(le_frame_t *f, int throwflag, le_code_extra_t **x)
     return true;
 }
 
-static size_t
-direct_size(PyCodeObject *co)
+/* the entries of a table of 'co': one per code unit, and two more
+   (le_gen_direct_index) */
+DEFINEFN long
+le_gen_direct_slots(PyCodeObject *co)
 {
-    return offsetof(le_gen_direct_t, entries) +
-           (le_code(co).size / LE_UNIT + 2) * sizeof(code_t *);
+    return le_code(co).size / LE_UNIT + 2;
 }
 
 DEFINEFN le_gen_direct_t *
 le_gen_direct_table(PyCodeObject *co, le_code_extra_t *x)
 {
     PyObject *mergepoints;
-    if (x->direct != NULL)
+    le_gen_direct_t *t;
+    long n;
+    /* the sweep keeps the table, emptied, for the compiled code that
+       reads it, and drops the merge points */
+    if (x->direct != NULL && x->merge_points != NULL)
         return x->direct;
-    if (x->nresumes < 0 || !(co->co_flags & LE_GENERATOR_FLAGS) ||
+    if (x->unresumable || !(co->co_flags & LE_GENERATOR_FLAGS) ||
         le_code_nlocalsplus(co) + co->co_stacksize > LE_FRAME_WORDS_MAX)
         return NULL;
     mergepoints = psyco_get_merge_points(co);
     if (mergepoints == Py_None ||
-        !(psyco_mp_flags(mergepoints) & MP_FLAGS_RESUMABLE))
+        !(psyco_mp_flags(mergepoints) & MP_FLAGS_RESUMABLE)) {
+        x->unresumable = 1;
         return NULL;
-    x->direct = PyMem_Calloc(1, direct_size(co));
-    return x->direct;
+    }
+    if (x->direct != NULL)
+        return x->direct;
+    n = le_gen_direct_slots(co);
+    t = PyMem_Calloc(
+        1, offsetof(le_gen_direct_t, entries) + n * sizeof(code_t *));
+    if (t == NULL)
+        return NULL;
+    if ((t->blocks = PyMem_Calloc(n, sizeof(CodeBufferObject *))) == NULL) {
+        PyMem_Free(t);
+        return NULL;
+    }
+    return x->direct = t;
 }
 
 DEFINEFN void
 le_gen_direct_clear(PyCodeObject *co, le_code_extra_t *x)
 {
-    if (x->direct != NULL)
-        memset(x->direct, 0, direct_size(co));
-}
-
-/* the entry 'codebuf' resumes 'f' with, into its code's table of direct
-   entries if it has one for these globals and builtins */
-static inline void
-direct_entry_put(le_code_extra_t *x, le_frame_t *f, CodeBufferObject *codebuf)
-{
     le_gen_direct_t *t = x->direct;
+    long n = le_gen_direct_slots(co);
     if (t == NULL)
         return;
-    if (t->globals == NULL) {
-        t->globals = le_frame_globals(f);
-        t->builtins = le_frame_builtins(f);
-    }
-    if (t->globals == le_frame_globals(f) &&
-        t->builtins == le_frame_builtins(f)) {
-        t->entries[le_gen_direct_index(f)] = codebuf->codestart;
-        LE_RELOC_SLOT(&t->entries[le_gen_direct_index(f)]);
-    }
+    t->globals = t->builtins = NULL;
+    memset(t->entries, 0, n * sizeof(code_t *));
+    memset(t->blocks, 0, n * sizeof(CodeBufferObject *));
 }
 
 /* The compiled entry to resume the generator's frame 'f' with, compiled
@@ -442,8 +391,9 @@ le_gen_to_run(PyThreadState *tstate, le_frame_t *f, le_code_extra_t *x,
 {
     PyCodeObject *co = le_frame_code(f);
     PyObject *globals = le_frame_globals(f), *builtins = le_frame_builtins(f);
-    le_resume_point_t *p;
-    CodeBufferObject *codebuf;
+    le_gen_direct_t *t;
+    CodeBufferObject **blocks, *codebuf;
+    long i;
     /* as le_code_to_run; and ceval's test of eval_breaker as it resumes
        the frame, whose exception the frame's own handlers may catch, is
        left to ceval */
@@ -456,36 +406,34 @@ le_gen_to_run(PyThreadState *tstate, le_frame_t *f, le_code_extra_t *x,
         return NULL;
     }
     x->cold = 0;
-    p = resume_point(x, co, le_frame_lasti(f));
-    if (p == NULL || !le_frame_iterators_real(f, nstack))
+    t = le_gen_direct_table(co, x);
+    if (t == NULL || !le_frame_iterators_real(f, nstack))
         return NULL;
-    if (p->code != NULL) {
-        if (p->code == Py_None || p->globals != globals ||
-            p->builtins != builtins)
-            return NULL;
-        direct_entry_put(x, f, (CodeBufferObject *)p->code);
-        return (CodeBufferObject *)p->code;
+    if (t->globals == NULL) {
+        t->globals = globals;
+        t->builtins = builtins;
     }
+    else if (t->globals != globals || t->builtins != builtins)
+        return NULL;
+    blocks = t->blocks;
+    i = le_gen_direct_index(f);
+    if (blocks[i] != NULL)
+        return blocks[i] == (CodeBufferObject *)Py_None ? NULL : blocks[i];
 #if !LE_HAS_EXCEPTION_TABLE
     /* a coroutine's yield in an exception handler (mergepoints.c:
        handler_yields_kept) resumes in ceval, which has the handler's
        blocks */
     if (psyco_in_handler(co, resume_start(le_frame_lasti(f)))) {
-        Py_INCREF(Py_None);
-        p->code = Py_None;
-        p->globals = globals;
-        p->builtins = builtins;
+        blocks[i] = (CodeBufferObject *)Py_None;
         return NULL;
     }
 #endif
     codebuf = compile_resume(f, x, x->merge_points, nstack);
     if (codebuf == NULL)
         return NULL; /* out of memory */
-    Py_INCREF(codebuf);
-    p->code = (PyObject *)codebuf;
-    p->globals = globals;
-    p->builtins = builtins;
-    direct_entry_put(x, f, codebuf);
+    blocks[i] = codebuf;
+    t->entries[i] = codebuf->codestart;
+    LE_RELOC_SLOT(&t->entries[i]);
     return codebuf;
 }
 

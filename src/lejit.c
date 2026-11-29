@@ -141,11 +141,10 @@ static PyObject *record_died_fn = NULL;
 DEFINEFN void
 le_code_extra_free(le_code_extra_t *x)
 {
-    int i;
     if (x == le_gen_interpreted_x)
         le_gen_interpreted = NULL;
-    for (i = 0; i < x->nresumes; i++) Py_XDECREF(x->resumes[i].code);
-    PyMem_Free(x->resumes);
+    if (x->direct != NULL)
+        PyMem_Free(x->direct->blocks);
     PyMem_Free(x->direct);
     psyco_owner_release(&x->owner, x->merge_points, x->entry_point);
     psyco_owner_untrack(x); /* after: releasing can keep into the owner */
@@ -162,13 +161,9 @@ DEFINEFN void
 le_code_extra_reset(le_code_extra_t *x, PyObject **mergepoints,
                     PyObject **entry_point)
 {
-    int i;
     if (x == le_gen_interpreted_x)
         le_gen_interpreted = NULL;
-    for (i = 0; i < x->nresumes; i++) Py_XDECREF(x->resumes[i].code);
-    PyMem_Free(x->resumes);
-    x->resumes = x->last_resume = NULL;
-    x->nresumes = 0;
+    x->unresumable = 0;
     le_gen_direct_clear(le_code_extra_code(x), x);
     *mergepoints = x->merge_points;
     *entry_point = x->entry_point;
