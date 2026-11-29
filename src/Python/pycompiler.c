@@ -10258,7 +10258,6 @@ psyco_pycompiler_mainloop(PsycoObject *po)
     int oparg = 0;  /* Current opcode argument, if any */
     le_instr_t in;  /* the instruction, as bytecode.h:le_instr reads it */
     code_t *code1;
-    int saved_rec_limit;
     int unwound = 0;  /* the frame went on interpreted (resume_if_tracing) */
     int reraised = 0; /* exception_unwind: an exception raised again */
     /* the exception being unwound has no entry of this frame's from this
@@ -10285,10 +10284,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
     PyObject *old_py_exc, *old_py_val, *old_py_tb;
     PyErr_Fetch(&old_py_exc, &old_py_val, &old_py_tb);
 
-    /* hack: protection against obscure failures during compilation caused by
-       the CPython recursion depth being very close to the limit */
-    saved_rec_limit = Py_GetRecursionLimit();
-    Py_SetRecursionLimit(saved_rec_limit + 50);
+    le_compile_headroom_give();
 
     /* a frame with handlers has its end word (end_word); an
        inlined generator's only handler, PEP 479's, runs as it is left */
@@ -10886,7 +10882,7 @@ finished:
         codestats_flush(po);
     cs_owner = cs_saved_owner;
 #endif
-    Py_SetRecursionLimit(saved_rec_limit);
+    le_compile_headroom_take();
 
     PyErr_Restore(old_py_exc, old_py_val, old_py_tb);
     return code1;
