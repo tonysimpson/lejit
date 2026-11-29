@@ -48,6 +48,7 @@ rare_opcodes.del_cell                              3.10                         
 rare_opcodes.shown                                 3.7,3.8,3.9,3.10                   not looked at yet
 rare_opcodes.shown_values                          3.7,3.8,3.9,3.10                   not looked at yet
 rejoin.class_changes                               3.7,3.8,3.9,3.10                   not looked at yet
+rejoin.loads_one_at_a_time                         3.7,3.8,3.9,3.10                   the class changes on every pass, so the loads' type guards are repaired at run time on every pass
 slices.not_ready                                   3.7,3.8,3.9,3.10                   not looked at yet; leaves more alive: dict
 slot_items.missing_delitem                         3.7,3.8,3.9,3.10                   not looked at yet
 special_methods.instances                          3.7,3.8,3.9,3.10                   not looked at yet
