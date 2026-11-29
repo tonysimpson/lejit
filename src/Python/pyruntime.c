@@ -225,7 +225,7 @@ _Static_assert(8 < sizeof(((PyInterpreterState *)0)->monitors.tools) &&
 /* The interpreter's monitoring version, which CPython changes with every
    change to its tools table, and the last one seen in the main interpreter
    while no tool was set and no frame's locals were exposed, or -1. While
-   they are equal, no tool is set (mechanisms/tracing.h:le_tracing_flag). */
+   they are equal, no tool is set (mechanisms/tracing.h:le_tracing_test). */
 #if LE_HAS_INTERP_MONITORING_VERSION
 #define LE_MONITORING_VERSION(i) ((i)->monitoring_version)
 #else
