@@ -336,6 +336,53 @@ def tuple_get_empty(h):
     return True, '%s:_Py_tuple_state.free_list, %s:_is.tuple' % (path, ipath)
 
 
+def _ref_tracer_create(h):
+    """the header that has PyRefTracer_CREATE, or None"""
+    for path, toks in h.headers_with('PyRefTracer_CREATE'):
+        if 'PyRefTracer_CREATE' in _texts(toks):
+            return path
+    return None
+
+
+def new_reference_tracemalloc(h):
+    """headers: libpython exports _Py_tracemalloc_config, whose tracing
+    flag _Py_NewReference tests (PyAPI_DATA)"""
+    for path, toks in h.headers_with('_Py_tracemalloc_config'):
+        if features._has_run(_texts(toks), ['PyAPI_DATA', '(', 'struct',
+                                            '_PyTraceMalloc_Config', ')',
+                                            '_Py_tracemalloc_config', ';']):
+            return True, '%s: PyAPI_DATA _Py_tracemalloc_config' % path
+    return False, 'every header: no PyAPI_DATA _Py_tracemalloc_config'
+
+
+def new_reference_tracemalloc_runtime(h):
+    """headers: the runtime state holds tracemalloc's state, whose
+    config.tracing new_reference tests where no ref tracer has a CREATE
+    event (PyRefTracer_CREATE) that tracemalloc would use instead"""
+    h.need_internal()
+    traced = _ref_tracer_create(h)
+    if traced is not None:
+        return False, '%s: PyRefTracer_CREATE' % traced
+    path, runtime = h.struct('pyruntimestate')
+    if runtime is None:
+        raise Unanswered('no struct pyruntimestate in the headers')
+    if 'tracemalloc' not in runtime:
+        return False, '%s:pyruntimestate: no tracemalloc' % path
+    cpath, config = h.struct('_PyTraceMalloc_Config')
+    if config is None or 'tracing' not in config:
+        raise Unanswered('pyruntimestate.tracemalloc, but no'
+                         ' _PyTraceMalloc_Config.tracing')
+    return True, '%s:pyruntimestate.tracemalloc, %s:_PyTraceMalloc_Config' % (
+        path, cpath)
+
+
+def new_reference_traced(h):
+    """headers: the ref tracer has a CREATE event (PyRefTracer_CREATE),
+    which making an object's first reference reports"""
+    path = _ref_tracer_create(h)
+    return path is not None, '%s: PyRefTracer_CREATE' % (path or 'every header')
+
+
 HEADER_DETECTORS = {
     'CHECK_RESULT_TSTATE': check_result_tstate,
     'OBJECTDICT_SETITEM_OBJECT': features.objectdict_setitem_object,
@@ -400,6 +447,12 @@ HEADER_DETECTORS = {
     'REFCOUNT_32': features.refcount_32,
     'DICT_VERSION_TAG': features.dict_version_tag,
     'DEALLOC_DEFERS_TO_TRASHCAN': features.dealloc_defers_to_trashcan,
+    'FLOAT_STATE': internal(features.float_state),
+    'FLOAT_FREELIST_ITEMS': internal(features.float_freelist_items),
+    'FREELIST_GENERIC': internal(features.freelist_generic),
+    'NEW_REFERENCE_TRACEMALLOC': new_reference_tracemalloc,
+    'NEW_REFERENCE_TRACEMALLOC_RUNTIME': new_reference_tracemalloc_runtime,
+    'NEW_REFERENCE_TRACED': new_reference_traced,
     # where the interpreter's probe can't answer: a frame object with no
     # f_lasti of its own
     'LASTI_IN_INSTRUCTIONS': features.interpreter_frame_lasti,

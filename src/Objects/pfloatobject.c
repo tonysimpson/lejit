@@ -14,6 +14,7 @@
 #include "pfloatobject.h"
 #include "pboolobject.h"
 #include "plongobject.h"
+#include "../pycodegen.h"
 #include "../initialize.h"
 
 static int
@@ -122,9 +123,20 @@ compute_float(PsycoObject *po, vinfo_t *floatobj)
     if (fval == NULL)
         return false;
 
-    /* call PyFloat_FromDouble() */
-    newobj = psyco_generic_call(po, PyFloat_FromDouble,
-                                CfPure | CfCommonNewRefPyObject, "d", fval);
+    if (is_runtime(fval->source) && le_float_free_list() != NULL) {
+        newobj = psyco_float_from_double(po, fval);
+        if (runtime_condition_f(po, CC_E)) {
+            vinfo_decref(newobj, po);
+            PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)),
+                               NULL);
+            return false;
+        }
+        newobj->source = add_rtref(newobj->source);
+    }
+    else
+        newobj =
+            psyco_generic_call(po, PyFloat_FromDouble,
+                               CfPure | CfCommonNewRefPyObject, "d", fval);
 
     if (newobj == NULL)
         return false;

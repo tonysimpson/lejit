@@ -1144,6 +1144,71 @@ def range_iter_free_list(s):
     return _body_has(s, 'Objects/rangeobject.c', 'fast_range_iter', '_Py_FREELIST_POP')
 
 
+def float_state(s):
+    """the interpreter keeps its float free list in its float_state, a
+    _Py_float_state: an int numfree and free_list, linked through each free
+    float's ob_type"""
+    found, where = _field(s, '_is', 'float_state')
+    if not found:
+        return found, where
+    path, fields = s.struct('_Py_float_state')
+    if fields is None or 'numfree' not in fields or 'free_list' not in fields:
+        raise Unanswered('_is.float_state, but no _Py_float_state with'
+                         ' numfree and free_list')
+    return True, '%s, %s:_Py_float_state' % (where, path)
+
+
+def float_freelist_items(s):
+    """the float free list is the interpreter's object_state.freelists.floats,
+    a _Py_float_freelist: an int numfree and items, linked through each free
+    float's ob_type"""
+    found, where = _field(s, '_Py_float_freelist', 'items', missing=False)
+    if found and _field(s, '_Py_float_freelist', 'numfree')[0] is False:
+        raise Unanswered('_Py_float_freelist.items, but no numfree')
+    return found, where
+
+
+def freelist_generic(s):
+    """the float free list is the interpreter's object_state.freelists.floats,
+    a struct _Py_freelist: freelist and a Py_ssize_t size, linked through
+    each free object's first word"""
+    path, lists = s.struct('_Py_freelists')
+    if lists is None or '_Py_freelist' not in lists.get('floats', ''):
+        return False, 'Include, every header: _Py_freelists.floats, a _Py_freelist'
+    lpath, fields = s.struct('_Py_freelist')
+    if fields is None or 'freelist' not in fields or 'size' not in fields:
+        raise Unanswered('_Py_freelists.floats, but no _Py_freelist with'
+                         ' freelist and size')
+    return True, '%s:_Py_freelists.floats, %s:_Py_freelist' % (path, lpath)
+
+
+def _new_reference_has(s, text):
+    """the body of new_reference, else _Py_NewReference, in Objects/object.c
+    has text; neither there is no"""
+    for function in ('new_reference', '_Py_NewReference'):
+        if s.body_of(s.tokens('Objects/object.c') or [], function) is not None:
+            return _body_has(s, 'Objects/object.c', function, text)
+    return False, 'Objects/object.c: no new_reference or _Py_NewReference'
+
+
+def new_reference_tracemalloc(s):
+    """making an object's first reference tells tracemalloc while its
+    _Py_tracemalloc_config.tracing is set (_Py_NewReference)"""
+    return _new_reference_has(s, '_Py_tracemalloc_config.tracing')
+
+
+def new_reference_tracemalloc_runtime(s):
+    """making an object's first reference tells tracemalloc while the
+    runtime's tracemalloc.config.tracing is set (new_reference)"""
+    return _new_reference_has(s, '_PyRuntime.tracemalloc.config.tracing')
+
+
+def new_reference_traced(s):
+    """making an object's first reference reports PyRefTracer_CREATE to the
+    ref tracer (new_reference)"""
+    return _new_reference_has(s, 'PyRefTracer_CREATE')
+
+
 def inline_values(s):
     """a class with Py_TPFLAGS_INLINE_VALUES keeps its instances' values in
     the object, at its tp_basicsize (_PyObject_InlineValues): a PyDictValues
@@ -1861,6 +1926,12 @@ OBJECTS = [
     ('MANAGED_VALUES_POINTER', managed_values_pointer),
     ('RANGE_ITER_INDEX', range_iter_index),
     ('RANGE_ITER_FREE_LIST', range_iter_free_list),
+    ('FLOAT_STATE', float_state),
+    ('FLOAT_FREELIST_ITEMS', float_freelist_items),
+    ('FREELIST_GENERIC', freelist_generic),
+    ('NEW_REFERENCE_TRACEMALLOC', new_reference_tracemalloc),
+    ('NEW_REFERENCE_TRACEMALLOC_RUNTIME', new_reference_tracemalloc_runtime),
+    ('NEW_REFERENCE_TRACED', new_reference_traced),
     ('TAGGED_DICT_OR_VALUES', tagged_dict_or_values),
 
 

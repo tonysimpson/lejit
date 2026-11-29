@@ -102,6 +102,28 @@ extern bool
 le_trashcan_words(long *tstate_at, long *soft_at, long *chain_at, long *room);
 #endif
 
+/* CPython's float free list, which compiled code pops and pushes as
+   PyFloat_FromDouble and _PyFloat_ExactDealloc do
+   (x64/ipyencoding.c:psyco_float_from_double, float_push): where the
+   running interpreter's list is, from the thread pointer, and what those
+   functions test besides */
+typedef struct {
+    long tstate_at;     /* the thread state, from the thread pointer, */
+    void *tstate_word;  /* or in this word, where it is not NULL */
+    long interp_at;     /* the interpreter, in the thread state */
+    long head_at;       /* the first free float, in the interpreter */
+    long count_at;      /* how many are free, in the interpreter */
+    bool count_is_int;  /* that count is an int, else a Py_ssize_t */
+    int most;           /* the most the list keeps */
+    long link_at;       /* where a free float holds the next one */
+    const int *tracing; /* tracemalloc's flag a pop tests, or NULL */
+    void *tracer; /* the ref tracer's word a pop and push test, or NULL */
+} le_float_free_list_t;
+
+/* the list, or NULL where compiled code calls CPython */
+extern const le_float_free_list_t *
+le_float_free_list(void);
+
 /* the functions compiled code calls to release the GIL and take it back
    (mechanisms/gil.h) */
 extern void
