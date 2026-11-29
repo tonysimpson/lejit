@@ -77,8 +77,10 @@ typedef enum {
 #define REG_LOOP_START REG_X64_R13
 #define REG_IS_XMM(rg) ((rg) >= REG_X64_XMM8)
 #define XMM_HW(rg) ((rg) - 8) /* a tracked register's number for encoders */
-#define XMM_SCRATCH 15        /* XMM15, an encoder number */
-#define XMM_SCRATCH_2 0       /* XMM0: free between calls */
+#define XMM_FVAL(po, rg) ((po)->xmm_fval[(rg) - REG_X64_XMM8])
+#define XMM_FVAL_USED(po, rg) ((po)->xmm_fval_used[(rg) - REG_X64_XMM8])
+#define XMM_SCRATCH 15  /* XMM15, an encoder number */
+#define XMM_SCRATCH_2 0 /* XMM0: free between calls */
 /* po->xmm_call: no XMM value may be live at a call; they are stored to
    stack slots (the call may clobber the registers); the callee keeps
    them (glue that saves them) */
@@ -156,7 +158,12 @@ typedef enum {
     reg_t last_used_reg;       /* the most recently used register        */   \
     reg_t last_used_xmm;       /* and XMM register                       */   \
     char xmm_call;    /* XMM_CALL_*: how live XMM values survive a call    */ \
-    code_t *call_end; /* just after the last END_CALL_I's call   */
+    code_t *call_end; /* just after the last END_CALL_I's call   */           \
+    /* the float object's double each XMM register holds, as read since       \
+       the last merge point (psyco_float_fval), with the instruction that     \
+       last used it */                                                        \
+    vinfo_t *xmm_fval[REG_X64_XMM14 - REG_X64_XMM8 + 1];                      \
+    unsigned long xmm_fval_used[REG_X64_XMM14 - REG_X64_XMM8 + 1];
 #define INIT_PROCESSOR_PSYCOOBJECT(po) \
     (po->last_used_reg = REG_LOOP_START, po->last_used_xmm = REG_X64_XMM14)
 
@@ -215,10 +222,13 @@ typedef enum {
 #define REG_NUMBER(po, rg) ((po)->reg_array[(int)(rg)])
 
 /* release a run-time vinfo_t */
-#define RTVINFO_RELEASE(rtsource)                         \
-    do {                                                  \
-        if (!RSOURCE_REG_IS_NONE(rtsource))               \
-            REG_NUMBER(po, RSOURCE_REG(rtsource)) = NULL; \
+#define RTVINFO_RELEASE(rtsource)                           \
+    do {                                                    \
+        if (!RSOURCE_REG_IS_NONE(rtsource)) {               \
+            REG_NUMBER(po, RSOURCE_REG(rtsource)) = NULL;   \
+            if (REG_IS_XMM(RSOURCE_REG(rtsource)))          \
+                XMM_FVAL(po, RSOURCE_REG(rtsource)) = NULL; \
+        }                                                   \
     } while (0)
 
 /* move a run-time vinfo_t */
@@ -1777,6 +1787,17 @@ psyco_float_cmp(PsycoObject *po, int py_op, vinfo_t *a, vinfo_t *b);
 /* the condition that run-time double 'vi' is +0.0 or -0.0 */
 EXTERNFN condition_code_t
 psyco_float_is_zero(PsycoObject *po, vinfo_t *vi);
+/* the ob_fval of run-time float object 'floatobj': its item, else read
+   into an XMM register and kept as its item. No new reference. When the
+   XMM registers run out, a double read this way and not used in the
+   current instruction is dropped from its object, to be read again,
+   rather than stored to a new stack slot (psyco_need_free_xmm) */
+EXTERNFN vinfo_t *
+psyco_float_fval(PsycoObject *po, vinfo_t *floatobj);
+/* forget which XMM registers hold doubles read from objects: at merge
+   points, so that a respawn's replay, which starts from one, decides as
+   the first compile did */
+#define XMM_FVAL_FORGET(po) memset((po)->xmm_fval, 0, sizeof((po)->xmm_fval))
 /* (double) of a run-time word, rounded to nearest even as C's cast */
 EXTERNFN vinfo_t *
 psyco_float_from_word(PsycoObject *po, vinfo_t *w);

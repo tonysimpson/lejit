@@ -1044,6 +1044,7 @@ code_t *
 psyco_compile(PsycoObject *po, mergepoint_t *mp, bool continue_compilation)
 {
     vcompatible_t *cmp;
+    XMM_FVAL_FORGET(po);
     cmp = mp == NULL ? NULL : psyco_compatible(po, &mp->entries);
 
     /*psyco_assert_cleared_tmp_marks(&po->vlocals);  -- not needed -- */

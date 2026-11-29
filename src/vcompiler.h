@@ -906,6 +906,9 @@ struct PsycoObject_s {
     unsigned long log_serial;
     /* fz_respawn_value of the block a respawn just reached */
     long respawn_value;
+    /* counts the bytecode instructions compiled: a value a meta holds
+       without a reference was got in the current one */
+    unsigned long insn_serial;
     unsigned long mp_serial; /* serial of the block started at the last merge
                                 point: the facts stamped since then are in use
                                 (dispatcher.c:compatible_unused_fact) */

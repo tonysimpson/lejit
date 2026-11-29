@@ -7,7 +7,8 @@
 # run by the eval breaker, frames read from C, more live floats than there
 # are registers. Floats also stay in XMM registers across loop heads and
 # other points where compiled paths join, which then move them between
-# registers, to and from general registers and the stack.
+# registers, to and from general registers and the stack. The double of a
+# float object read at run time goes straight into an XMM register.
 import gc, math, random, signal, struct, sys
 from array import array
 
@@ -297,6 +298,22 @@ def signal_between(n):
         signal.signal(signal.SIGUSR1, old)
 
 
+
+class F(float):
+    pass
+
+
+def read_objects(n):
+    # each float object's double, read from memory, through every op
+    out = []
+    items = [v for v in VALUES if isinstance(v, float)] + [F(2.5), F(-0.0)]
+    for a in items:
+        for b in items:
+            out.append((bits(a + b), bits(a * b), bits(a - b), a < b,
+                        a == b, bits(-a), bits(abs(b))))
+    return out
+
+
 def loop_sum(n):
     t = 0.0
     x = n * 0.5
@@ -423,6 +440,20 @@ def kinds_rotated(n):
     return bits(a), bits(b), bits(c)
 
 
+def dropped_and_reread(n):
+    # more float objects' doubles than XMM registers: the earliest are
+    # dropped from their objects and read again from them when used. The
+    # types are checked first, so that no type check comes between reads
+    a, b, c, d, e, f, g, h, i, j = [n * 0.5 + k for k in range(10)]
+    if (type(a) is float and type(b) is float and type(c) is float and
+            type(d) is float and type(e) is float and type(f) is float and
+            type(g) is float and type(h) is float and type(i) is float and
+            type(j) is float):
+        first = a * b + c * d + e * f + g * h + i * j
+        second = a - b - c - d - e - f - g - h - i - j
+        third = (a < j, j < a, a == a, -a, abs(j))
+        return bits(first), bits(second), third, bits(a + j)
+
 CASES = [
     ('table', [(0,)], {}),
     ('unary', [(1,), (-1,)], {}),
@@ -437,6 +468,7 @@ CASES = [
     ('seen_from_c', [(3,)], {}),
     ('traceback_mid_chain', [(3,)], {}),
     ('signal_between', [(3,)], {}),
+    ('read_objects', [(0,)], {}),
     ('loop_sum', [(3,), (-1.5,)], {}),
     ('swapped', [(3,)], {}),
     ('rotate_many', [(3,), (0.5,)], {}),
@@ -447,4 +479,5 @@ CASES = [
     ('nan_through_loop', [(3,)], {}),
     ('kinds_swapped', [(3,), (-1.5,)], {}),
     ('kinds_rotated', [(3,), (0.25,)], {}),
+    ('dropped_and_reread', [(3,), (-2.5,)], {}),
 ]
