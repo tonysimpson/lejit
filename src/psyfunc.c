@@ -1373,6 +1373,36 @@ pending_steppable(PyCodeObject *co)
            psyco_is_resumable_generator(co);
 }
 
+#define TSTATE_origin_depth                                        \
+    FMUT(DEF_FIELD(PyThreadState, coroutine_origin_tracking_depth, \
+                   NO_PREV_FIELD))
+#if LE_HAS_COROUTINE_WRAPPER
+#define TSTATE_coroutine_wrapper \
+    FMUT(DEF_FIELD(PyThreadState, coroutine_wrapper, NO_PREV_FIELD))
+#endif
+/* Emits the tests of whether a coroutine CPython makes now on the thread
+   'vts' would record its origin (sys.set_coroutine_origin_tracking_depth)
+   or be given to a wrapper: 1 if so, 0 if not, -1 with an exception */
+static int
+coro_watched(PsycoObject *po, vinfo_t *vts)
+{
+    vinfo_t *vfield = psyco_get_field(po, vts, TSTATE_origin_depth);
+    condition_code_t cc =
+        vfield == NULL ? CC_ERROR : integer_non_null(po, vfield);
+    int on;
+    vinfo_xdecref(vfield, po);
+    on = cc == CC_ERROR ? -1 : runtime_condition_f(po, cc);
+#if LE_HAS_COROUTINE_WRAPPER
+    if (!on) {
+        vfield = psyco_get_field(po, vts, TSTATE_coroutine_wrapper);
+        cc = vfield == NULL ? CC_ERROR : object_non_null(po, vfield);
+        vinfo_xdecref(vfield, po);
+        on = cc == CC_ERROR ? -1 : runtime_condition_f(po, cc);
+    }
+#endif
+    return on;
+}
+
 /* whether the coroutine of 'co' that the call being compiled makes is
    awaited at once, by the next instruction of a coroutine compiled to run
    its awaits (GET_AWAITABLE), and its body can run as a call there */
@@ -1568,6 +1598,10 @@ psyco_take_shared_tuples(PsycoObject *po)
     }
 }
 
+static int
+coro_make(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co, vinfo_t *args,
+          vinfo_t **out);
+
 /* psyco_call_pyfunc, leaving the values a dict's keywords bound to in
    'held', for the caller to keep until the call is emitted */
 static vinfo_t *
@@ -1585,7 +1619,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     stack_frame_info_t *finfo;
     int tuple_size, argcount, defcount = -2;
     int nfrees, bound;
-    bool inlining, generator;
+    bool inlining, generator, made_here;
     vinfo_t *vbuiltins;
     vinfo_t **frees = NULL;
     vinfo_t *freebuf[MAX_CALL_FREES];
@@ -1610,13 +1644,20 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     /* a generator is run only by a consumer that knows it
        (psyco_call_genexpr): until then it is a pending generator, of a
        function known now or still virtual, whose arguments bind here; a
-       coroutine too, where it is awaited at once (psyco_coro_start) */
+       coroutine too, where it is awaited at once (psyco_coro_start). Any
+       other coroutine is made here (coro_make). */
     generator = (co->co_flags & LE_BODY_FLAGS) != 0;
+    made_here = generator && (co->co_flags & CO_COROUTINE) &&
+                !(co->co_flags & (CO_VARARGS | CO_VARKEYWORDS)) &&
+                !awaited_at_once(po, co);
     if (--recursion < 0)
         goto fail_to_default;
-    if (generator && (vfunc == NULL || is_runtime(vfunc->source) ||
-                      !(psyco_is_fusable_generator(co) ||
-                        awaited_at_once(po, co) || pending_steppable(co))))
+    if (generator && !made_here &&
+        (vfunc == NULL || is_runtime(vfunc->source) ||
+         !(psyco_is_fusable_generator(co) || awaited_at_once(po, co) ||
+           pending_steppable(co))))
+        goto fail_to_default;
+    if (made_here && vfunc == NULL)
         goto fail_to_default;
     /* keyword arguments, pending (pdictobject.c) for the binder; a
        generator's binding is positional only */
@@ -1757,6 +1798,13 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
             need_reference(po, PsycoTuple_GET_ITEM(args, i));
         array_delete(fncall.inputvinfos, po);
         vinfo_decref(vbuiltins, po);
+        if (made_here) {
+            int r = coro_make(po, vfunc, co, args, &result);
+            vinfo_decref(args, po);
+            if (r == 0)
+                goto fail_to_default;
+            return r < 0 ? NULL : result;
+        }
         result = PsycoGenexpr_New(vfunc, args, vglobals, co);
         vinfo_decref(args, po);
         return result;
@@ -2663,6 +2711,79 @@ error:
     vinfo_xdecref(viter, po);
     vinfo_decref(*ventry, po);
     *ventry = NULL;
+    return -1;
+}
+
+/* The coroutine a call of 'vfunc' (code 'co') with the positional
+   arguments 'args' (defaults included) makes, written here as CPython's
+   call and RETURN_GENERATOR write it (frames.c:le_gen_new), its arguments
+   in its words and its cells made as vgen_start makes a record's. Not
+   where CPython would record its origin or give it to a wrapper, nor
+   while tracing or under another eval hook. Where a generator's call runs
+   its frame in ceval, which counts it, the recursion limit is tested as for
+   a direct call. 1 with the coroutine in '*out', 0 for the real call, -1
+   with an exception. */
+static int
+coro_make(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co, vinfo_t *args,
+          vinfo_t **out)
+{
+    bool takes_iter;
+    long start = le_gen_record_start_unit(co, &takes_iter);
+    int i, r, n = PsycoTuple_Load(args);
+    vinfo_t *vts, *vgen, *vwords;
+    if (start < 0 || takes_iter || n != co->co_argcount)
+        return 0;
+    vts = load_tstate(po);
+    if (vts == NULL)
+        return -1;
+    r = direct_call_refused(po, vts, co) ? 1 : coro_watched(po, vts);
+#if LE_HAS_INTERPRETER_FRAME
+    if (r == 0)
+        r = psyco_enter_recursive_call(po, vts, LE_C_NONE) &&
+                    psyco_leave_recursive_call(po, LE_C_NONE)
+                ? 0
+                : -1;
+#endif
+    vinfo_decref(vts, po);
+    if (r != 0)
+        return r < 0 ? -1 : 0;
+    /* the arguments made real before the coroutine, whose words are NULL
+       until they are written */
+    for (i = 0; i < n; i++)
+        if (!compute_vinfo(PsycoTuple_GET_ITEM(args, i), po))
+            return -1;
+    vgen = psyco_generic_call(po, le_gen_new, CfCommonNewRefPyObject, "vl",
+                              vfunc, start);
+    if (vgen == NULL)
+        return -1;
+    Psyco_AssertType(po, vgen, &PyCoro_Type);
+    vwords = gen_frame_base(po, vgen);
+    if (vwords == NULL)
+        goto error;
+    for (i = 0; i < n; i++)
+        if (!record_word_put(po, vwords, i, PsycoTuple_GET_ITEM(args, i))) {
+            vinfo_decref(vwords, po);
+            goto error;
+        }
+    r = 0;
+    if (le_code_ncells(co) == 0 && le_code_nfrees(co) > 0)
+        r = record_frees_put(po, vwords, vfunc, co);
+    vinfo_decref(vwords, po);
+    if (r < 0)
+        goto error;
+    if (r == 0 && (le_code_ncells(co) > 0 || le_code_nfrees(co) > 0)) {
+        vinfo_t *status = psyco_generic_call(po, le_gen_record_start,
+                                             CfReturnTypeInt | CfPyErrIfNeg,
+                                             "vv", vgen, vfunc);
+        if (status == NULL)
+            goto error;
+        vinfo_decref(status, po);
+    }
+    *out = vgen;
+    return 1;
+
+error:
+    vinfo_decref(vgen, po);
     return -1;
 }
 
@@ -3857,19 +3978,11 @@ psyco_gen_inline_ended(PsycoObject *po)
    types (fuse_stopped): there the coroutine is made and sent into. Emits
    those tests: 1 to run the body, 0 for the usual await, -1 with an
    exception. */
-#define TSTATE_origin_depth                                        \
-    FMUT(DEF_FIELD(PyThreadState, coroutine_origin_tracking_depth, \
-                   NO_PREV_FIELD))
-#if LE_HAS_COROUTINE_WRAPPER
-#define TSTATE_coroutine_wrapper \
-    FMUT(DEF_FIELD(PyThreadState, coroutine_wrapper, NO_PREV_FIELD))
-#endif
 DEFINEFN
 int
 psyco_coro_start(PsycoObject *po, vinfo_t *v)
 {
-    vinfo_t *vts, *vfield;
-    condition_code_t cc;
+    vinfo_t *vts;
     int on;
     /* the function is known, for the coroutine made if it is realised
        (frames.c:psyco_coros_realise) */
@@ -3881,20 +3994,8 @@ psyco_coro_start(PsycoObject *po, vinfo_t *v)
     if (vts == NULL)
         return -1;
     on = tracing_on(po, vts, pending_code(v));
-    if (!on) {
-        vfield = psyco_get_field(po, vts, TSTATE_origin_depth);
-        cc = vfield == NULL ? CC_ERROR : integer_non_null(po, vfield);
-        vinfo_xdecref(vfield, po);
-        on = cc == CC_ERROR ? -1 : runtime_condition_f(po, cc);
-    }
-#if LE_HAS_COROUTINE_WRAPPER
-    if (!on) {
-        vfield = psyco_get_field(po, vts, TSTATE_coroutine_wrapper);
-        cc = vfield == NULL ? CC_ERROR : object_non_null(po, vfield);
-        vinfo_xdecref(vfield, po);
-        on = cc == CC_ERROR ? -1 : runtime_condition_f(po, cc);
-    }
-#endif
+    if (!on)
+        on = coro_watched(po, vts);
     vinfo_decref(vts, po);
     if (on != 0)
         return on < 0 ? -1 : 0;

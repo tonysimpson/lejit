@@ -2352,6 +2352,38 @@ le_gen_make(PyFunctionObject *func)
     gen->gi_frame_state = FRAME_CLEARED;
     return (PyObject *)gen;
 }
+
+DEFINEFN PyObject *
+le_gen_new(PyFunctionObject *func, long start)
+{
+    PyObject *gen = le_gen_make(func);
+    if (gen == NULL)
+        return NULL;
+    le_frame_init_gen(
+        (le_frame_t *)((char *)gen + offsetof(PyGenObject, gi_iframe)), func,
+        (int)start, FRAME_OWNED_BY_GENERATOR);
+    ((PyGenObject *)gen)->gi_frame_state = FRAME_CREATED;
+    PyObject_GC_Track(gen);
+    return gen;
+}
+#else
+DEFINEFN PyObject *
+le_gen_new(PyFunctionObject *func, long start)
+{
+    PyCodeObject *co = (PyCodeObject *)func->func_code;
+    PyFrameObject *f =
+        le_pyframe_new_by_cpython(PyThreadState_GET(), co, func->func_globals);
+    (void)start;
+    if (f == NULL)
+        return NULL;
+    /* as CPython's call leaves a generator's frame: no caller until it
+       runs */
+    Py_CLEAR(f->f_back);
+#if LE_HAS_FRAME_BUILTINS_OF_FUNCTION
+    le_frame_set_builtins(f, func->func_builtins);
+#endif
+    return le_gen_of_frame(f, func);
+}
 #endif
 
 /* a realised coroutine runs (psyco_coros_realise) or not, as gen_send_ex
