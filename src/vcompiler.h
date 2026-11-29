@@ -951,7 +951,6 @@ vinfo_move(PsycoObject *po, vinfo_t *vtarget, vinfo_t *vsource);
 EXTERNFN code_t *
 psyco_compile(PsycoObject *po, mergepoint_t *mp, bool continue_compilation);
 
-
 /* Conditional compilation: the state 'po' is compiled to be executed only if
    'condition' holds. In general this creates a coding pause for it to be
    compiled later. It always makes a copy of 'po' so that the original can be

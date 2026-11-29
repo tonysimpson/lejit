@@ -59,8 +59,8 @@ psyco_codestats_buffer(const char *kind, code_t *start, code_t *end);
 struct CodeBufferObject_s {
     PyObject_HEAD void *codestart;
     FrozenPsycoObject snapshot;
-    unsigned long serial; /* order of creation: psyco_block_serial() */
-    global_entries_t *ge; /* the list it is registered in, or NULL */
+    unsigned long serial;       /* order of creation: psyco_block_serial() */
+    global_entries_t *ge;       /* the list it is registered in, or NULL */
     struct le_log_entry_s *log; /* its compile's reads (LE_LOG_READ) */
     /* of the snapshot, if 'ge' (dispatcher.h); last, and as large as its
        type says: none in a CodeBuffer_Type, 'head' in a

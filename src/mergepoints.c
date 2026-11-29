@@ -39,7 +39,7 @@ typedef struct {
     int flags;
     int fuse_stopped; /* psyco_fuse_stopped */
     Py_ssize_t mergepoint_count;
-    Py_ssize_t unit_count;   /* code units in the bytecode */
+    Py_ssize_t unit_count; /* code units in the bytecode */
     /* one per code unit: compiled code tests eval_breaker before that
        instruction. Allocated after the merge points. */
     unsigned char *breaker_checks;

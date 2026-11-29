@@ -406,8 +406,7 @@ runtime_condition_t(PsycoObject *po, condition_code_t cond)
    read gives the logged value again. */
 #if ALL_CHECKS
 EXTERNFN void
-psyco_log_read(PsycoObject *po, void *var, size_t size,
-               unsigned long witness);
+psyco_log_read(PsycoObject *po, void *var, size_t size, unsigned long witness);
 #define LE_LOG_READ(po, var, witness) \
     psyco_log_read(po, &(var), sizeof(var), witness)
 #else

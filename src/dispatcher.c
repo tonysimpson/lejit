@@ -1143,8 +1143,9 @@ psyco_log_read(PsycoObject *po, void *var, size_t size)
         psyco_assert(e->size == size);
         if (e->witness != 0 && e->witness == witness &&
             memcmp(e->value, var, size) != 0)
-            Py_FatalError("psyco: a replay read differs from its log, with "
-                          "what it reads unchanged");
+            Py_FatalError(
+                "psyco: a replay read differs from its log, with "
+                "what it reads unchanged");
 #endif
         memcpy(var, e->value, size);
         po->log_next = &e->next;
@@ -1816,25 +1817,25 @@ compatible_array(vinfo_array_t *aa, int count, vinfo_array_t **result,
        shared structures. */
 
     /* special-case test. See comments below. */
-#define CHECK_FOR_NULL(a)                                               \
-    if (a != NULL) {                                                    \
-        if (psyco_compatible_keep_facts && is_megamorphic(a->source))   \
-            return false;                                               \
-        if (compatible_unused_fact(a, rt_parent))                       \
-            compatible_drops++;                                         \
-        else {                                                          \
-            /* if there is no proved progress, and 'a'                  \
-               might just have been promoted,                           \
-               then we have to let compilation go on */                 \
-            if (*result == NullArray && is_compiletime(a->source) &&    \
-                ((CompileTime_Get(a->source)->refcount1_flags &         \
-                  SkFlagFixed) != 0))                                   \
-                return false;                                           \
-            /* if we are not too deep in the array, then we might as    \
-               well try compiling with this extra information */        \
-            if (recdepth <= 2)                                          \
-                return false;                                           \
-        }                                                               \
+#define CHECK_FOR_NULL(a)                                             \
+    if (a != NULL) {                                                  \
+        if (psyco_compatible_keep_facts && is_megamorphic(a->source)) \
+            return false;                                             \
+        if (compatible_unused_fact(a, rt_parent))                     \
+            compatible_drops++;                                       \
+        else {                                                        \
+            /* if there is no proved progress, and 'a'                \
+               might just have been promoted,                         \
+               then we have to let compilation go on */               \
+            if (*result == NullArray && is_compiletime(a->source) &&  \
+                ((CompileTime_Get(a->source)->refcount1_flags &       \
+                  SkFlagFixed) != 0))                                 \
+                return false;                                         \
+            /* if we are not too deep in the array, then we might as  \
+               well try compiling with this extra information */      \
+            if (recdepth <= 2)                                        \
+                return false;                                         \
+        }                                                             \
     }
 
     bool rt_parent = compatible_rt_parent;
