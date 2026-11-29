@@ -2143,6 +2143,15 @@ static source_virtual_t pending_super;
 static bool
 compute_pending_super(PsycoObject *po, vinfo_t *v);
 
+/* an async generator's yield's value wrapped (psyco_async_gen_wrapper),
+   made only if something takes it but the yield, which parks the value
+   instead (yield_resumable) */
+static source_virtual_t agen_wrapped;
+#define iAGEN_WRAPPED_VALUE (iOB_TYPE + 1)
+
+static bool
+compute_agen_wrapped(PsycoObject *po, vinfo_t *v);
+
 INITIALIZATIONFN
 void
 psyco_pycompiler_init(void)
@@ -2192,6 +2201,8 @@ psyco_pycompiler_init(void)
     EInline = psyco_vsource_not_important;
     EYield = psyco_vsource_not_important;
     INIT_SVIRTUAL_NOCALL(pending_super, compute_pending_super, 1);
+    INIT_SVIRTUAL_NOCALL(agen_wrapped, compute_agen_wrapped, 1);
+    INIT_SVIRTUAL_NOCALL(psyco_virtual_asend, psyco_compute_asend, 1);
 }
 
 /***************************************************************/
@@ -5418,8 +5429,8 @@ cimpl_generator_stop(long coroutine)
 /* what CPython's _PyAsyncGenValueWrapperNew makes (eval_hook.c:
    psyco_async_gen_wrapper): a wrapper made the way that makes one past
    its free list, which its dealloc takes back */
-static PyObject *
-cimpl_async_gen_wrap(PyObject *v)
+DEFINEFN PyObject *
+psyco_async_gen_wrap(PyObject *v)
 {
     PyObject *o = _PyObject_GC_New(psyco_async_gen_wrapper);
     if (o == NULL)
@@ -5428,6 +5439,33 @@ cimpl_async_gen_wrap(PyObject *v)
     *(PyObject **)(o + 1) = v;
     PyObject_GC_Track(o);
     return o;
+}
+
+static bool
+compute_agen_wrapped(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_t *w = psyco_generic_call(po, psyco_async_gen_wrap,
+                                    CfCommonNewRefPyObject | CfNoPython, "v",
+                                    v->array->items[iAGEN_WRAPPED_VALUE]);
+    if (w == NULL)
+        return false;
+    vinfo_array_shrink(po, v, iOB_TYPE + 1);
+    vinfo_move(po, v, w);
+    return true;
+}
+
+/* the value on top, which an async generator's yield yields, wrapped */
+static void
+agen_wrap_top(PsycoObject *po)
+{
+    vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
+    vinfo_t *w = vinfo_new(VirtualTime_New(&agen_wrapped)), *v;
+    w->array = array_new(iAGEN_WRAPPED_VALUE + 1);
+    w->array->items[iOB_TYPE] =
+        vinfo_new(CompileTime_New((long)psyco_async_gen_wrapper));
+    POP(v);
+    w->array->items[iAGEN_WRAPPED_VALUE] = v;
+    PUSH(w);
 }
 
 #ifdef INTRINSIC_BUILD_FROZENSET
@@ -8413,6 +8451,11 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
                 break;
             }
             yielded = runtime_condition_t(po, cc);
+            if (!yielded && !psyco_asend_ended(po, iter)) {
+                vinfo_decref(array->items[0], po);
+                array_release(array);
+                break;
+            }
             POP_DECREF(); /* the value sent */
             if (!yielded && !LE_HAS_OPCODE_END_SEND)
                 POP_DECREF(); /* the iterator */
@@ -8492,6 +8535,11 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
                 break;
             }
             yielded = runtime_condition_t(po, cc);
+            if (!yielded && !psyco_asend_ended(po, iter)) {
+                vinfo_decref(array->items[0], po);
+                array_release(array);
+                break;
+            }
             POP_DECREF(); /* the value sent */
             if (yielded) {
                 PUSH(array->items[0]);
@@ -8593,13 +8641,7 @@ compile_calls(PsycoObject *po, int opcode, int oparg, int target,
         /* an async generator's yield: its value wrapped
            (psyco_async_gen_wrapper) */
         case ASYNC_GEN_WRAP:
-            x = psyco_generic_call(po, cimpl_async_gen_wrap,
-                                   CfCommonNewRefPyObject | CfNoPython, "v",
-                                   TOP());
-            if (x == NULL)
-                break;
-            POP_DECREF();
-            PUSH(x);
+            agen_wrap_top(po);
             goto fine;
 
 #ifdef INTRINSIC_BUILD_FROZENSET
@@ -9047,7 +9089,7 @@ yield_resumable(PsycoObject *po, int at, bool after_await)
     PyCodeObject *co = po->pr.co;
     int nlocals = le_code_nlocals(co), nplus = le_code_nlocalsplus(co);
     int nstack = STACK_LEVEL() - 1, i;
-    vinfo_t *v;
+    vinfo_t *v, *parked = NULL;
 #if !LE_HAS_INTERPRETER_FRAME
     int traced = 0;
     /* the await ran code, which may have started tracing: tested while
@@ -9056,11 +9098,21 @@ yield_resumable(PsycoObject *po, int at, bool after_await)
         return;
 #else
     (void)after_await;
+    const int traced = 0;
 #endif
     if (!records_held(po, stack_a, nstack))
         return;
     if (!end_flush(po))
         return;
+    /* an async generator's yield, its value's wrapper never made: the
+       value is parked in the frame's word above the stack, and the run
+       returns psyco_async_gen_yielded. A tracer is given the wrapper. */
+    v = stack_a[nstack];
+    if (v->source == VirtualTime_New(&agen_wrapped) && !traced) {
+        parked = v->array->items[iAGEN_WRAPPED_VALUE];
+        if (!compute_vinfo(parked, po))
+            return;
+    }
     /* every item real before anything is stored: making one may call */
     for (i = 0; i < nlocals + nstack; i++) {
         v = i < nlocals ? LOC_LOCALS_PLUS[i] : stack_a[i - nlocals];
@@ -9084,6 +9136,13 @@ yield_resumable(PsycoObject *po, int at, bool after_await)
             vinfo_decref(v, po);
             *slot = NULL;
         }
+    }
+    if (parked != NULL) {
+        if (!frame_word_store(po, nplus + nstack, parked))
+            return;
+        vinfo_decref(stack_a[nstack], po);
+        stack_a[nstack] =
+            vinfo_new(CompileTime_New((long)psyco_async_gen_yielded));
     }
     v = stack_a[nstack];
 #if !LE_HAS_INTERPRETER_FRAME
@@ -9274,15 +9333,8 @@ compile_functions_and_returns(PsycoObject *po, int opcode, int oparg,
 #if LE_HAS_YIELD_VALUE_WRAPS
             /* an async generator's yield wraps its value, as ASYNC_GEN_WRAP
                does where that is an instruction of its own */
-            if (co->co_flags & CO_ASYNC_GENERATOR) {
-                x = psyco_generic_call(po, cimpl_async_gen_wrap,
-                                       CfCommonNewRefPyObject | CfNoPython,
-                                       "v", TOP());
-                if (x == NULL)
-                    break;
-                POP_DECREF();
-                PUSH(x);
-            }
+            if (co->co_flags & CO_ASYNC_GENERATOR)
+                agen_wrap_top(po);
 #endif
             /* compiled into its consumer's loop: the frame is left, with
                the value send() would have pushed for the POP_TOP after,
@@ -9366,9 +9418,13 @@ compile_functions_and_returns(PsycoObject *po, int opcode, int oparg,
 
         /* async for's next value: what awaiting __anext__() iterates,
            above the async iterator; the await follows */
-        case GET_ANEXT:
-            x = psyco_generic_call(po, cimpl_get_anext, CfCommonNewRefPyObject,
-                                   "v", TOP());
+        case GET_ANEXT: {
+            int r = psyco_get_anext(po, TOP(), &x);
+            if (r < 0)
+                break;
+            if (r == 0)
+                x = psyco_generic_call(po, cimpl_get_anext,
+                                       CfCommonNewRefPyObject, "v", TOP());
             if (x == NULL)
                 break;
             PUSH(x);
@@ -9377,6 +9433,7 @@ compile_functions_and_returns(PsycoObject *po, int opcode, int oparg,
                 PUSH(psyco_vi_None());
             }
             goto fine;
+        }
 
         /* a resumable coroutine's await (psyco_is_resumable_generator):
            GET_AWAITABLE, then SEND's or YIELD_FROM's loop; where

@@ -637,6 +637,11 @@ le_gen_direct_send_end(PyThreadState *ts, PyObject *gen, PyObject *result);
 EXTERNFN int
 le_gen_direct_send_status(PyThreadState *ts, PyObject *gen, PyObject *result,
                           PyObject *out[]);
+/* the value an async generator's yield in compiled code parked in the
+   frame of 'gen' as it returned psyco_async_gen_yielded, taken
+   (eval_hook.c) */
+EXTERNFN PyObject *
+le_agen_parked_take(PyObject *gen);
 /* every record, newest first (lejit.c) */
 EXTERNVAR le_code_extra_t *le_code_extras;
 /* the record lives in a weak reference to its code object (lejit.c) */

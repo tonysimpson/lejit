@@ -4,7 +4,7 @@
 # case drives async generators by hand (asend, athrow, aclose) or with
 # asyncio and returns what CPython shows of them; compiled() says whether
 # their bodies were compiled.
-import asyncio, sys, traceback
+import asyncio, gc, sys, traceback
 
 from coro_bodies import HOOKED_TRACE, compiled, pause, work
 
@@ -268,6 +268,60 @@ def stepped(n):
                                                 Tree.__aiter__)
 
 
+# async for steps with no __anext__() awaitable or yield wrapper made where
+# nothing can see them: where something can, they are there. The hooks run
+# at a generator's first step, and one that raises stops the async for; an
+# await in the body that pauses leaves the consumer awaiting the awaitable,
+# holding the generator.
+async def pausing(n):
+    for i in range(n):
+        if i == 1:
+            yield ('got', await pause(('paused', i)))
+        yield i
+
+
+def raising_firstiter(g):
+    HOOKED.append(('first', g.__name__))
+    if g.__name__ == 'returns_early':
+        raise KeyError('hook')
+
+
+async def consuming(n, log):
+    g = pausing(n)
+    async for v in g:
+        log.append(v)
+    try:
+        async for v in returns_early(0):
+            log.append(v)
+    except KeyError as e:
+        log.append(('KeyError', str(e)))
+    async for v in counting(n, False):
+        log.append(v)
+        if v == 10:
+            break
+    return len(log)
+
+
+def awaited(n):
+    log = []
+    old = sys.get_asyncgen_hooks()
+    sys.set_asyncgen_hooks(raising_firstiter, finalizer)
+    try:
+        c = consuming(n, log)
+        out = [c.send(None)]
+        aw = c.cr_await
+        out.append((type(aw).__name__, [type(o).__name__ for o in
+                                        gc.get_referents(aw)]))
+        del aw
+        out.append(run(c, ['sent']))
+    finally:
+        sys.set_asyncgen_hooks(*old)
+    out.append(log)
+    out.append(HOOKED[:])
+    del HOOKED[:]
+    return out, compiled(consuming, pausing)
+
+
 TRACED = []
 
 
@@ -302,4 +356,5 @@ CASES = [
                          'varies with addresses, by tens of blocks'}),
     ('tracing', [(0,)], HOOKED_TRACE),
     ('stepped', [(3,)], {}),
+    ('awaited', [(3,)], {}),
 ]

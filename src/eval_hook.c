@@ -489,6 +489,25 @@ le_gen_to_run(PyThreadState *tstate, le_frame_t *f, le_code_extra_t *x,
     return codebuf;
 }
 
+/* the value an async generator's yield in compiled code parked in its
+   paused frame 'f' (pycompiler.c:yield_resumable), taken */
+static inline PyObject *
+agen_parked_take(le_frame_t *f)
+{
+    return le_frame_word_take(
+        f, le_code_nlocalsplus(le_frame_code(f)) + le_frame_stack_depth(f));
+}
+
+DEFINEFN PyObject *
+le_agen_parked_take(PyObject *gen)
+{
+#if LE_HAS_INTERPRETER_FRAME
+    return agen_parked_take((le_frame_t *)((char *)gen + LE_GEN_FRAME_OFS));
+#else
+    return agen_parked_take(((PyGenObject *)gen)->gi_frame);
+#endif
+}
+
 /* As LeCode_Run, for a resumable generator's frame, whose compiled code is
    given the frame and the value 'sent', which it takes, and reads the
    frame's words itself (vcompiler.c:PsycoObject_FromGenFrame). The frame
@@ -519,6 +538,13 @@ LeGen_Run(PyThreadState *tstate, CodeBufferObject *codebuf, le_frame_t *f,
     args[1] = (long)sent;
     le_gen_frame_run(f);
     result = psyco_processor_run(codebuf, args, &finfo);
+    if (result == psyco_async_gen_yielded && result != NULL) {
+        /* an async generator's yield: its value as CPython's gives it */
+        PyObject *v = agen_parked_take(f);
+        Py_DECREF(result);
+        result = psyco_async_gen_wrap(v);
+        Py_DECREF(v);
+    }
 #if LE_HAS_EVAL_FRAME_POPS
     if (fr.popped) {
         /* ceval ran it on to a yield or its end (frames.c:
@@ -1338,6 +1364,7 @@ le_gen_direct_send_status(PyThreadState *ts, PyObject *self, PyObject *result,
    interpreted. */
 DEFINEVAR PyTypeObject *psyco_async_gen_wrapper = NULL;
 DEFINEVAR PyTypeObject *psyco_async_gen_asend = NULL;
+DEFINEVAR PyObject *psyco_async_gen_yielded = NULL;
 static PyCodeObject *wrap_code;
 static PyObject *wrap_value, *wrap_seen;
 static le_eval_frame_fn wrap_next;
@@ -1446,8 +1473,14 @@ find_async_gen_wrapper(void)
             *(PyObject **)(wrap_seen + 1) == wrap_value)
             psyco_async_gen_wrapper = t;
     }
-    if (psyco_async_gen_wrapper != NULL)
-        find_async_gen_asend(w);
+    if (psyco_async_gen_wrapper != NULL) {
+        psyco_async_gen_yielded =
+            PyObject_CallObject((PyObject *)&PyBaseObject_Type, NULL);
+        if (psyco_async_gen_yielded == NULL)
+            psyco_async_gen_wrapper = NULL;
+        else
+            find_async_gen_asend(w);
+    }
 done:
     PyErr_Clear();
     if (g != NULL)
