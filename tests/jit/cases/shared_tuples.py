@@ -216,6 +216,16 @@ def returned_inside(n):
     w = wrap(t)
     return w[0] is t, first_a(t) is t
 
+# a tuple made only for the call, which the callee keeps: the caller
+# drops the word's reference at the end of the instruction
+def kept_temporaries(n):
+    del KEPT[:]
+    for i in range(n):
+        keep((i, i + 1))
+        if i % 2:
+            keep((i, (i, i)))
+    return KEPT, [sys.getrefcount(t) for t in KEPT]
+
 # the binder's *args tuple is the callee's; the caller's tuples in it are
 # still the caller's
 def star(*a):
@@ -250,4 +260,5 @@ CASES = [
     ('kept_key', [(3,)], {}),
     ('returned_inside', [(3,)], {}),
     ('star_items', [(3,)], {}),
+    ('kept_temporaries', [(5,)], {}),
 ]

@@ -1466,25 +1466,79 @@ share_tuples(PsycoObject *po, vinfo_array_t *a, vinfo_t *own,
     return true;
 }
 
-/* after the call, before its error test: a word still NULL makes its tuple
-   plain again; else the tuple is the word's object, with its reference */
+/* the word at stack depth 'word' made plain again if still NULL, else its
+   object, with its reference, becomes the tuple 'v' */
+static void
+take_word(PsycoObject *po, vinfo_t *v, int word)
+{
+    vinfo_t *vw = vinfo_new(RunTime_NewStack(word, false, false));
+    condition_code_t cc = integer_non_null(po, vw);
+    if (runtime_condition_f(po, cc)) {
+        vw->source = add_rtref(vw->source);
+        PsycoTuple_Unshare(po, v, vw);
+    }
+    else {
+        vinfo_decref(vw, po);
+        PsycoTuple_Unshare(po, v, NULL);
+    }
+}
+
+/* the shared tuple in 'a', at any depth, whose identity word is at stack
+   depth 'word' (its address was pushed just above it) */
+static vinfo_t *
+find_shared(vinfo_array_t *a, int word)
+{
+    int i;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *vi = a->items[i], *found;
+        if (vi == NULL || !is_virtualtime(vi->source))
+            continue;
+        if (PsycoTuple_IsShared(vi)) {
+            vinfo_t *vaddr = vi->array->items[vi->array->count - 1];
+            if (getstack(vaddr->source) == word + (int)sizeof(long))
+                return vi;
+        }
+        if ((found = find_shared(vi->array, word)) != NULL)
+            return found;
+    }
+    return NULL;
+}
+
+/* After the call the tuples stay shared until the instruction ends
+   (psyco_take_shared_tuples), when the code that called knows whether it
+   still holds each */
 static void
 take_shared_tuples(PsycoObject *po, struct shared_tuple_s *shared, int n)
 {
     int k;
     for (k = 0; k < n; k++) {
-        vinfo_t *vw =
-            vinfo_new(RunTime_NewStack(shared[k].word, false, false));
-        condition_code_t cc = integer_non_null(po, vw);
-        if (runtime_condition_f(po, cc)) {
-            vw->source = add_rtref(vw->source);
-            PsycoTuple_Unshare(po, shared[k].v, vw);
-        }
-        else {
-            vinfo_decref(vw, po);
-            PsycoTuple_Unshare(po, shared[k].v, NULL);
-        }
+        if (po->pr.shared_pending == LE_SHARED_PENDING)
+            take_word(po, shared[k].v, shared[k].word);
+        else
+            po->pr.shared_words[po->pr.shared_pending++] = shared[k].word;
         vinfo_decref(shared[k].v, po);
+    }
+}
+
+/* At the end of an instruction that made a direct call, or raised after
+   one: a tuple the frame still holds is taken as above (take_word); one it
+   doesn't hold is gone, and only the word's reference, if a callee made the
+   object, is dropped. So a tuple made for the call and kept by the callee
+   costs no new compile. */
+DEFINEFN
+void
+psyco_take_shared_tuples(PsycoObject *po)
+{
+    while (po->pr.shared_pending > 0) {
+        int word = po->pr.shared_words[--po->pr.shared_pending];
+        vinfo_t *v = find_shared(&po->vlocals, word);
+        if (v != NULL)
+            take_word(po, v, word);
+        else {
+            vinfo_t *vw = vinfo_new(RunTime_NewStack(word, true, false) |
+                                    RunTime_MaybeNull);
+            vinfo_decref(vw, po);
+        }
     }
 }
 

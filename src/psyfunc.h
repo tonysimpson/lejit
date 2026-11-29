@@ -19,6 +19,10 @@ psyco_call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
                   vinfo_t *vglobals, vinfo_t *vdefaults, vinfo_t *arg_tuple,
                   vinfo_t *kw, PyObject *kwdefs, int recursion,
                   bool allow_inline);
+/* the tuples this instruction's direct calls shared, taken back at its end
+   (pycompiler.c:psyco_pycompiler_mainloop) */
+EXTERNFN void
+psyco_take_shared_tuples(PsycoObject *po);
 /* whether 'kw' is the run-time dict of the f(*a, **d) call being
    compiled (pycompiler.c:ex_call), an exact dict no code can reach before
    the call reads it; a function or method call may bind it */
