@@ -140,7 +140,7 @@ fix_run_time_args(PsycoObject *po, vinfo_array_t *target,
 
 struct fncall_arg_s {
     PyCodeObject *co;
-    PyObject *merge_points;
+    co_report_t *merge_points;
     /* the callee frame's vlocals up to its stack: globals, builtins, the
        bound locals (a known NULL where unbound), the code's own cells and
        the free cells, then any extra slots; each item owned */
@@ -160,7 +160,7 @@ fncall_init(struct fncall_arg_s *fncall, PyCodeObject *co, int nfrees)
     }
     fncall->co = co;
     fncall->merge_points = psyco_get_merge_points(co);
-    return fncall->merge_points != Py_None;
+    return fncall->merge_points != NULL;
 }
 
 /* The frame's own cells, as CPython makes them for a call: a cell
@@ -3343,7 +3343,7 @@ pending_runnable(PsycoObject *po, vinfo_t *v)
         return false;
     co = pending_code(v);
     nfrees = PyCode_GetNumFree(co);
-    if (psyco_get_merge_points(co) == Py_None || nfrees > MAX_CALL_FREES)
+    if (psyco_get_merge_points(co) == NULL || nfrees > MAX_CALL_FREES)
         return false;
     /* a virtual function's cells: its closure tuple's (load_frees) */
     if (nfrees > 0 && is_virtualtime(vfunc->source)) {
@@ -3515,7 +3515,7 @@ static int
 gen_inlinable(PsycoObject *po, vinfo_t *vgen)
 {
     PyCodeObject *co;
-    PyObject *mps;
+    co_report_t *mps;
     PyTypeObject *tp;
     int pause;
     if (po->pr.is_inlining || vgen->refcount != 1 || !inline_into(po) ||
@@ -3524,7 +3524,7 @@ gen_inlinable(PsycoObject *po, vinfo_t *vgen)
     co = pending_code(vgen);
     mps = psyco_get_merge_points(co);
     /* records make it real (psyco_gen_inline_compute) */
-    if (!(co->co_flags & CO_GENERATOR) || mps == Py_None ||
+    if (!(co->co_flags & CO_GENERATOR) || mps == NULL ||
         !(psyco_mp_flags(mps) & MP_FLAGS_GEN_INLINABLE) ||
         !le_gen_record_ready())
         return 0;

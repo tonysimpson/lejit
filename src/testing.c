@@ -227,10 +227,10 @@ le_code_info(PyObject *self, PyObject *co)
         return NULL;
     }
     e = le_code_extra_get((PyCodeObject *)co);
+    if (e != NULL && e->unsupported)
+        return PyUnicode_FromString("unsupported");
     if (e == NULL || e->merge_points == NULL)
         return PyUnicode_FromString("not seen");
-    if (e->merge_points == Py_None)
-        return PyUnicode_FromString("unsupported");
     if (e->entry_point == NULL || e->entry_point == Py_None) {
         /* a resumable generator's body: an entry at its start or a yield */
         int i;
@@ -247,7 +247,8 @@ le_code_info(PyObject *self, PyObject *co)
 static PyObject *
 le_dead_locals(PyObject *self, PyObject *co)
 {
-    PyObject *mps, *result;
+    co_report_t *mps;
+    PyObject *result;
     mergepoint_t *mp;
     allocs_asked++;
     if (!PyCode_Check(co)) {
@@ -257,7 +258,7 @@ le_dead_locals(PyObject *self, PyObject *co)
     if (le_not_set_up("_dead_locals"))
         return NULL;
     mps = psyco_get_merge_points((PyCodeObject *)co);
-    if (mps == Py_None)
+    if (mps == NULL)
         Py_RETURN_NONE;
     result = PyDict_New();
     if (result == NULL)
@@ -297,7 +298,7 @@ fail:
 static PyObject *
 le_inlinable(PyObject *self, PyObject *co)
 {
-    PyObject *mps;
+    co_report_t *mps;
     allocs_asked++;
     if (!PyCode_Check(co)) {
         PyErr_SetString(PyExc_TypeError, "_inlinable() needs a code object");
@@ -306,7 +307,7 @@ le_inlinable(PyObject *self, PyObject *co)
     if (le_not_set_up("_inlinable"))
         return NULL;
     mps = psyco_get_merge_points((PyCodeObject *)co);
-    return PyBool_FromLong(mps != Py_None &&
+    return PyBool_FromLong(mps != NULL &&
                            (psyco_mp_flags(mps) & MP_FLAGS_INLINABLE) != 0);
 }
 

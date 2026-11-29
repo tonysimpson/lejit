@@ -1,7 +1,7 @@
 /*
  * LeJIT's replacement for Psyco's merge-point analysis. It has three jobs:
  *  1. It is the opcode whitelist. A code object containing any opcode not
- *     handled in the switch gets Py_None and is never compiled.
+ *     handled in the switch gets no report and is never compiled.
  *  2. It marks merge points: bytecode positions where the state is compared
  *     with already-compiled code, and where a new code buffer (and the
  *     snapshot a respawn replays from) starts. As upstream, they go only
@@ -35,7 +35,16 @@
 #include "codemanager.h"
 #include "Python/pycompiler.h"
 
-typedef struct {
+/* What the rest of LeJIT holds of a report: one of its two views, all its
+   merge points or none (psyco_inline_merge_points) */
+struct co_report_s {
+    struct report_s *report;
+    mergepoint_t *first; /* psyco_first_merge_point */
+};
+
+typedef struct report_s {
+    co_report_t whole;       /* every merge point: the code's own */
+    co_report_t inline_view; /* psyco_inline_merge_points */
     int flags;
     int fuse_stopped; /* psyco_fuse_stopped */
     Py_ssize_t mergepoint_count;
@@ -43,8 +52,6 @@ typedef struct {
     /* one per code unit: compiled code tests eval_breaker before that
        instruction. Allocated after the merge points. */
     unsigned char *breaker_checks;
-    /* psyco_inline_merge_points, or NULL */
-    PyObject *inline_view;
     /* psyco_inline_loop_head, or -1, and the place after the yield */
     int inline_head, inline_pause;
     /*
@@ -52,25 +59,21 @@ typedef struct {
     on allocation we extend this array to count(mergepoints) + 1.
     */
     mergepoint_t mergepoints[1];
-} co_report_t;
+} report_t;
 
-/* when the code object dies (lejit.c:code_extra_free) */
-static void
-report_free(co_report_t *report)
+DEFINEFN void
+psyco_report_free(co_report_t *whole)
 {
+    report_t *report;
     Py_ssize_t i;
-    Py_XDECREF(report->inline_view);
+    if (whole == NULL)
+        return;
+    report = whole->report;
     for (i = 0; i < report->mergepoint_count; i++) {
         psyco_ge_changed(&report->mergepoints[i].entries);
         ge_free(&report->mergepoints[i].entries);
     }
     PyMem_Free(report);
-}
-
-static void
-report_destructor(PyObject *capsule)
-{
-    report_free(PyCapsule_GetPointer(capsule, NULL));
 }
 
 #define _ENTER_INC(loc)             \
@@ -393,9 +396,9 @@ _bound_blocks(const df_t *df, const uint64_t *g, const uint64_t *p,
    also a cell, which the *_DEREF instructions read. */
 static void
 _find_dead_locals(PyCodeObject *co, const le_instr_t *decoded, int ndecoded,
-                  co_report_t **reportp)
+                  report_t **reportp)
 {
-    co_report_t *report = *reportp;
+    report_t *report = *reportp;
     le_code_t c = le_code(co);
     Py_ssize_t n = c.size / LE_UNIT;
     int nlocals = le_code_nlocals(co), words = LIVE_WORDS(le_code_nlocals(co));
@@ -644,8 +647,7 @@ _find_dead_locals(PyCodeObject *co, const le_instr_t *decoded, int ndecoded,
     if (ndead == 0)
         goto done;
     /* after the breaker checks, at the end of _find_merge_points' block */
-    at = (sizeof(co_report_t) +
-          sizeof(mergepoint_t) * report->mergepoint_count +
+    at = (sizeof(report_t) + sizeof(mergepoint_t) * report->mergepoint_count +
           report->unit_count + 1 + sizeof(int) - 1) /
          sizeof(int);
     report = PyMem_Realloc(report, (at + ndead) * sizeof(int));
@@ -676,7 +678,7 @@ done:
 
 /* NULL with *bad set: a jump to no instruction's start, which LeJIT doesn't
    compile (a wrong unit would be a jump to the wrong place) */
-static co_report_t *
+static report_t *
 _find_merge_points(PyCodeObject *co, const le_instr_t *decoded, int ndecoded,
                    int *bad)
 {
@@ -686,7 +688,7 @@ _find_merge_points(PyCodeObject *co, const le_instr_t *decoded, int ndecoded,
     Py_ssize_t next_unit = 0, end_unit = c.size / LE_UNIT;
     Py_ssize_t mergepoint_count = 0;
     Py_ssize_t mergepoint_index = 0;
-    co_report_t *report;
+    report_t *report;
     int k, flags = 0;
     int weight = 0, loop_block = 0;
     Py_ssize_t entry_count_index = -1;
@@ -807,8 +809,8 @@ _find_merge_points(PyCodeObject *co, const le_instr_t *decoded, int ndecoded,
     }
 
     /* zeroed: each merge point has no block yet */
-    report = (co_report_t *)PyMem_Calloc(
-        1, sizeof(co_report_t) + (sizeof(mergepoint_t) * mergepoint_count) +
+    report = (report_t *)PyMem_Calloc(
+        1, sizeof(report_t) + (sizeof(mergepoint_t) * mergepoint_count) +
                entry_count_len);
     if (report == NULL) {
         PyMem_Free(entry_count);
@@ -825,7 +827,6 @@ _find_merge_points(PyCodeObject *co, const le_instr_t *decoded, int ndecoded,
         flags |= MP_FLAGS_INLINABLE;
     report->flags = flags;
     report->fuse_stopped = 0;
-    report->inline_view = NULL;
     report->inline_head = -1;
     report->mergepoint_count = mergepoint_count;
     report->unit_count = entry_count_len - 1;
@@ -870,15 +871,16 @@ fusable_yield(PyCodeObject *co);
 static int
 inlinable_generator(PyCodeObject *co, le_code_t c, int yield, int *head);
 
-static PyObject *
-_build_merge_points(PyCodeObject *co)
+static co_report_t *
+_build_merge_points(PyCodeObject *co, bool *unsupported)
 {
     le_code_t c;
     int pos, opcode = -1, oparg, ndecoded = 0;
-    co_report_t *report;
+    report_t *report;
     le_instr_t *decoded = NULL; /* each instruction, in order */
     int reads_class, resumable, bad = 0;
 
+    *unsupported = false;
     if (le_code_prepare(co) < 0)
         return NULL;
     if (le_code_nlocalsplus(co) + co->co_stacksize > MAX_FRAME_VALUES)
@@ -953,32 +955,20 @@ _build_merge_points(PyCodeObject *co)
         report->flags |= MP_FLAGS_RESUMABLE;
     if (co->co_flags & CO_GENERATOR) {
         int yield = fusable_yield(co), head;
-        /* made now: compiling the frame must not fail for memory */
         if (yield >= 0 && inlinable_generator(co, c, yield, &head)) {
-            PyObject *view = PyCapsule_New(report, NULL, NULL);
-            if (view != NULL && PyCapsule_SetContext(view, report) == 0) {
-                report->inline_view = view;
-                report->inline_head = head;
-                report->inline_pause = le_instr(c, yield).next;
-                report->flags |= MP_FLAGS_GEN_INLINABLE;
-            }
-            else {
-                Py_XDECREF(view);
-                PyErr_Clear(); /* out of memory: not inlined */
-            }
+            report->inline_head = head;
+            report->inline_pause = le_instr(c, yield).next;
+            report->flags |= MP_FLAGS_GEN_INLINABLE;
         }
     }
-    {
-        PyObject *capsule = PyCapsule_New(report, NULL, report_destructor);
-        if (capsule == NULL)
-            report_free(report);
-        return capsule;
-    }
+    report->whole.report = report->inline_view.report = report;
+    report->whole.first = &report->mergepoints[0];
+    report->inline_view.first = &report->mergepoints[report->mergepoint_count];
+    return &report->whole;
 not_ok:
     PyMem_Free(decoded);
-    /*printf("Unsupported bytecode %d for %s\n", opcode,
-           PyUnicode_AsUTF8(co->co_name));*/
-    Py_RETURN_NONE;
+    *unsupported = true;
+    return NULL;
 }
 
 /* whether an exception raised at 'yield' (the position of the code's one
@@ -1598,43 +1588,44 @@ psyco_is_startable_coroutine(PyCodeObject *co)
            body_compilable(co, &c);
 }
 
-DEFINEFN PyObject *
+DEFINEFN co_report_t *
 psyco_get_merge_points(PyCodeObject *co)
 {
-    /* borrowed: the record keeps it */
     le_code_extra_t *x = le_code_extra(co);
     if (x == NULL) {
         PyErr_Clear(); /* out of memory: just don't compile */
-        return Py_None;
+        return NULL;
     }
     if (x->merge_points != NULL)
         return x->merge_points;
     return psyco_analyse_code(co, x);
 }
 
-DEFINEFN __attribute__((noinline)) PyObject *
+DEFINEFN __attribute__((noinline)) co_report_t *
 psyco_analyse_code(PyCodeObject *co, le_code_extra_t *x)
 {
-    if (x->merge_points == NULL) {
-        PyObject *mps;
+    if (x->merge_points == NULL && !x->unsupported) {
+        co_report_t *report;
+        bool unsupported;
         LE_COMPILE_BEGIN(LE_ENTER_ANALYSE);
-        mps = _build_merge_points(co);
+        report = _build_merge_points(co, &unsupported);
         LE_COMPILE_END(LE_ENTER_ANALYSE);
-        if (mps == NULL) {
-            /* out of memory: don't compile this time, and
-               leave nothing cached so that a later call tries again */
-            PyErr_Clear();
-            return Py_None;
+        if (report == NULL) {
+            if (unsupported)
+                x->unsupported = 1;
+            else
+                PyErr_Clear(); /* out of memory: a later call tries again */
+            return NULL;
         }
-        x->merge_points = mps;
+        x->merge_points = report;
     }
     return x->merge_points;
 }
 
 DEFINEFN mergepoint_t *
-psyco_next_merge_point(PyObject *mergepoints, int position)
+psyco_next_merge_point(co_report_t *mergepoints, int position)
 {
-    mergepoint_t *mp = psyco_first_merge_point(mergepoints);
+    mergepoint_t *mp = mergepoints->first;
     /* the array ends with a sentinel whose bytecode_position is -1; stop
        there rather than walking past it */
     while (mp->bytecode_position >= 0 && mp->bytecode_position < position) {
@@ -1644,38 +1635,34 @@ psyco_next_merge_point(PyObject *mergepoints, int position)
 }
 
 DEFINEFN mergepoint_t *
-psyco_first_merge_point(PyObject *mergepoints)
+psyco_first_merge_point(co_report_t *mergepoints)
 {
-    co_report_t *report = PyCapsule_GetPointer(mergepoints, NULL);
-    if (PyCapsule_GetContext(mergepoints) != NULL)
-        return &report->mergepoints[report->mergepoint_count];
-    return &report->mergepoints[0];
+    return mergepoints->first;
 }
 
 /* The report 'mergepoints' seen with no merge points, only its sentinel:
    for a generator compiled into its consumer's loop
    (pycompiler.c:pyc_data_build), whose state no merge point may snapshot,
    as an inlined frame's never is. Its breaker checks and flags are
-   the report's own. Borrowed: the report keeps it. Only for a report
-   with MP_FLAGS_GEN_INLINABLE. */
-DEFINEFN PyObject *
-psyco_inline_merge_points(PyObject *mergepoints)
+   the report's own. Only for a report with MP_FLAGS_GEN_INLINABLE. */
+DEFINEFN co_report_t *
+psyco_inline_merge_points(co_report_t *mergepoints)
 {
-    co_report_t *report = PyCapsule_GetPointer(mergepoints, NULL);
-    psyco_assert(report->inline_view != NULL);
-    return report->inline_view;
+    report_t *report = mergepoints->report;
+    psyco_assert(report->flags & MP_FLAGS_GEN_INLINABLE);
+    return &report->inline_view;
 }
 
 DEFINEFN int
-psyco_inline_loop_head(PyObject *mergepoints, int *pause)
+psyco_inline_loop_head(co_report_t *mergepoints, int *pause)
 {
-    co_report_t *report = PyCapsule_GetPointer(mergepoints, NULL);
+    report_t *report = mergepoints->report;
     *pause = report->inline_pause;
     return report->inline_head;
 }
 
 DEFINEFN mergepoint_t *
-psyco_exact_merge_point(PyObject *mergepoints, int position)
+psyco_exact_merge_point(co_report_t *mergepoints, int position)
 {
     mergepoint_t *mp = psyco_next_merge_point(mergepoints, position);
     if (mp->bytecode_position == position) {
@@ -1686,12 +1673,12 @@ psyco_exact_merge_point(PyObject *mergepoints, int position)
 
 /* whether 'ge' is one of this report's lists (codemanager.c) */
 DEFINEFN bool
-psyco_ge_in_report(PyObject *mergepoints, global_entries_t *ge)
+psyco_ge_in_report(co_report_t *mergepoints, global_entries_t *ge)
 {
-    co_report_t *report;
-    if (mergepoints == NULL || !PyCapsule_CheckExact(mergepoints))
+    report_t *report;
+    if (mergepoints == NULL)
         return false;
-    report = PyCapsule_GetPointer(mergepoints, NULL);
+    report = mergepoints->report;
     if (ge >= &report->mergepoints[0].entries &&
         ge <= &report->mergepoints[report->mergepoint_count].entries)
         return true;
@@ -1699,22 +1686,19 @@ psyco_ge_in_report(PyObject *mergepoints, global_entries_t *ge)
 }
 
 DEFINEFN int
-psyco_mp_flags(PyObject *mergepoints)
+psyco_mp_flags(co_report_t *mergepoints)
 {
-    co_report_t *report = PyCapsule_GetPointer(mergepoints, NULL);
-    return report->flags;
+    return mergepoints->report->flags;
 }
 
 DEFINEFN int *
-psyco_fuse_stopped(PyObject *mergepoints)
+psyco_fuse_stopped(co_report_t *mergepoints)
 {
-    co_report_t *report = PyCapsule_GetPointer(mergepoints, NULL);
-    return &report->fuse_stopped;
+    return &mergepoints->report->fuse_stopped;
 }
 
 DEFINEFN int
-psyco_breaker_check_at(PyObject *mergepoints, int position)
+psyco_breaker_check_at(co_report_t *mergepoints, int position)
 {
-    co_report_t *report = PyCapsule_GetPointer(mergepoints, NULL);
-    return report->breaker_checks[position / 2];
+    return mergepoints->report->breaker_checks[position / 2];
 }

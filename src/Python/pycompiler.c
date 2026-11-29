@@ -600,7 +600,7 @@ psyco_atcompiletime_static_type(PsycoObject *po, vinfo_t *vi, PyObject **out)
 
 DEFINEFN
 void
-pyc_data_build(PsycoObject *po, PyObject *merge_points)
+pyc_data_build(PsycoObject *po, co_report_t *merge_points)
 {
     /* rebuild the data in the pyc_data_t */
     int i;

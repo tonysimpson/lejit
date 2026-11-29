@@ -576,29 +576,32 @@ typedef struct {
    its compiled code with no frame (eval_hook.c:le_frameless_vectorcall) */
 #define LE_ENTERS_FUNCTIONS_FRAMELESS LE_HAS_FUNCTION_VECTORCALL
 
+/* a code object's merge points and what they say of it (mergepoints.h) */
+typedef struct co_report_s co_report_t;
+
 typedef struct le_code_extra_s {
-    PyObject *merge_points;   /* capsule, Py_None if unsupported, NULL if not
-                                 built yet; owned */
-    PyObject *entry_point;    /* codebuf, Py_None if compiling failed, NULL if
-                                 not tried; owned */
-    PyObject *entry_globals;  /* the globals it was compiled for: borrowed, so
-                                 maybe dead and reused (vcompiler.c says why
-                                 that is safe) */
-    PyObject *entry_builtins; /* and its f_builtins: borrowed,
-                                 the compiled code owns it */
-    long serial;              /* never reused, unlike the code object's
-                                 address (psyfunc.c:psyco_save_inline_po) */
-    unsigned long inline_end; /* 0, or 1 + the first block serial whose
-                                 code inlines no calls (psyfunc.c) */
-    le_owner_t owner;         /* what its compiled code holds */
-    char counted;             /* in the owner scan's count (codemanager.c) */
-    unsigned char cold;       /* sweeps since its code was last entered
-                                 (through the hook, or frameless from C)
-                                 or found running (codemanager.c) */
-    unsigned char releases;   /* times the sweep released its code */
-    char swept;               /* being released by the sweep */
-    char frameless;           /* the entry point may be run with no frame,
-                                 by a call from C (eval_hook.c) */
+    co_report_t *merge_points; /* NULL if not built yet; owned */
+    PyObject *entry_point;     /* codebuf, Py_None if compiling failed, NULL if
+                                  not tried; owned */
+    PyObject *entry_globals;   /* the globals it was compiled for: borrowed, so
+                                  maybe dead and reused (vcompiler.c says why
+                                  that is safe) */
+    PyObject *entry_builtins;  /* and its f_builtins: borrowed,
+                                  the compiled code owns it */
+    long serial;               /* never reused, unlike the code object's
+                                  address (psyfunc.c:psyco_save_inline_po) */
+    unsigned long inline_end;  /* 0, or 1 + the first block serial whose
+                                  code inlines no calls (psyfunc.c) */
+    le_owner_t owner;          /* what its compiled code holds */
+    char counted;              /* in the owner scan's count (codemanager.c) */
+    unsigned char cold;        /* sweeps since its code was last entered
+                                  (through the hook, or frameless from C)
+                                  or found running (codemanager.c) */
+    unsigned char releases;    /* times the sweep released its code */
+    char swept;                /* being released by the sweep */
+    char frameless;            /* the entry point may be run with no frame,
+                                  by a call from C (eval_hook.c) */
+    char unsupported;          /* the code is never compiled: no report */
     struct le_code_extra_s *prev, *next; /* in le_code_extras */
     int nresumes; /* a resumable generator's points, or -1: not resumable */
     le_resume_point_t *resumes;     /* one per yield and the start, or NULL */
@@ -676,7 +679,7 @@ le_code_extra_code(le_code_extra_t *x)
    the report and entry point given back, and its table of direct entries,
    which compiled code may still hold: emptied. Its code object lives. */
 EXTERNFN void
-le_code_extra_reset(le_code_extra_t *x, PyObject **mergepoints,
+le_code_extra_reset(le_code_extra_t *x, co_report_t **mergepoints,
                     PyObject **entry_point);
 /* the code last found not resumable, and its record, which outlives it
    (eval_hook.c:gen_may_resume) */
@@ -684,8 +687,10 @@ EXTERNVAR PyCodeObject *le_gen_interpreted;
 EXTERNVAR le_code_extra_t *le_gen_interpreted_x;
 /* the compiler is set up: lejit._core's first _start did it (lejit.c) */
 EXTERNVAR int le_set_up;
-/* releases the record and its compiled code; its code object is dead */
-EXTERNFN void
+/* releases the record and its compiled code; its code object is dead.
+   Gives back its report, which the caller frees (psyco_report_free) once
+   no block listed in it is left to release. */
+EXTERNFN co_report_t *
 le_code_extra_free(le_code_extra_t *x);
 /* takes the record off 'co', unfreed, and returns it */
 EXTERNFN le_code_extra_t *

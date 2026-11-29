@@ -460,7 +460,7 @@ Psyco_Meta3x(PsycoObject *po, void *c_function, int flags,
 
 /* construction for non-frozen snapshots */
 EXTERNFN void
-pyc_data_build(PsycoObject *po, PyObject *merge_points);
+pyc_data_build(PsycoObject *po, co_report_t *merge_points);
 PSY_INLINE void
 pyc_data_release(pyc_data_t *pyc)
 {

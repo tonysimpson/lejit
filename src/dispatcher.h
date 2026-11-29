@@ -91,7 +91,7 @@ typedef struct parked_state_s {
         struct {
             FrozenPsycoObject fz; /* unused (fpo_mark_unused) once released */
             CodeBufferObject *respawn_proxy;
-            PyObject *merge_points;
+            co_report_t *merge_points;
             unsigned long mp_serial;
             int respawn_cnt, stack_base, stack_level;
             short fixpath[FIXPATH_MAX]; /* ended by -1 if shorter */

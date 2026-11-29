@@ -57,12 +57,17 @@ psyco_dead_local(int item, bool *either)
    encountered at this point.
 */
 
-/* Get merge points (cached) */
-EXTERNFN PyObject *
+/* The report of a code object: its merge points (cached), or NULL if it
+   is never compiled, or out of memory */
+EXTERNFN co_report_t *
 psyco_get_merge_points(PyCodeObject *co);
 /* the same where x->merge_points is NULL: analyses 'co' */
-EXTERNFN PyObject *
+EXTERNFN co_report_t *
 psyco_analyse_code(PyCodeObject *co, le_code_extra_t *x);
+/* frees a report its record gave up (lejit.c:le_code_extra_free); NULL
+   does nothing */
+EXTERNFN void
+psyco_report_free(co_report_t *report);
 EXTERNFN int
 psyco_is_fusable_generator(PyCodeObject *co);
 EXTERNFN int
@@ -86,30 +91,30 @@ psyco_class_cell(PyCodeObject *co);
 /* Get a pointer to the first mergepoint_t structure in the array whose
    'bytecode_ptr' is >= position. */
 EXTERNFN mergepoint_t *
-psyco_next_merge_point(PyObject *mergepoints, int position);
+psyco_next_merge_point(co_report_t *mergepoints, int position);
 
 /* Get a pointer to the very first mergepoint_t structure in the array */
 EXTERNFN mergepoint_t *
-psyco_first_merge_point(PyObject *mergepoints);
+psyco_first_merge_point(co_report_t *mergepoints);
 
-EXTERNFN PyObject *
-psyco_inline_merge_points(PyObject *mergepoints);
+EXTERNFN co_report_t *
+psyco_inline_merge_points(co_report_t *mergepoints);
 /* A generator compiled into its consumer's loop: the position of the loop
    head its yield's resumption jumps back to, where a step that comes back
    round without yielding ends, as a pause at the yield (mergepoints.c:
    inlinable_generator), or -1; the place after its yield, where it then
    pauses, in '*pause'. From the report or its inline view. */
 EXTERNFN int
-psyco_inline_loop_head(PyObject *mergepoints, int *pause);
+psyco_inline_loop_head(co_report_t *mergepoints, int *pause);
 
 /* Same as psyco_next_merge_point() but returns NULL if bytecode_ptr!=position
  */
 EXTERNFN mergepoint_t *
-psyco_exact_merge_point(PyObject *mergepoints, int position);
+psyco_exact_merge_point(co_report_t *mergepoints, int position);
 
 /* whether 'ge' is one of this report's lists (codemanager.c) */
 EXTERNFN bool
-psyco_ge_in_report(PyObject *mergepoints, global_entries_t *ge);
+psyco_ge_in_report(co_report_t *mergepoints, global_entries_t *ge);
 
 #define MP_FLAGS_HAS_EXCEPT 1     /* the code block has an 'except' clause */
 #define MP_FLAGS_HAS_FINALLY 2    /* the code block has a 'finally' clause */
@@ -118,18 +123,18 @@ psyco_ge_in_report(PyObject *mergepoints, global_entries_t *ge);
 #define MP_FLAGS_GEN_INLINABLE 64 /* mergepoints.c:inlinable_generator   */
 
 EXTERNFN int
-psyco_mp_flags(PyObject *mergepoints);
+psyco_mp_flags(co_report_t *mergepoints);
 /* a generator expression's flag, set once a type site in its fused code
    (psyfunc.c:psyco_call_genexpr) has seen more than MEGAMORPHIC_MAX
    types: from then on its consumers run it as a generator
    (psyfunc.c:psyco_genexpr_fuse), so classes made per call don't each get
    fused code that keeps them alive. Never cleared. */
 EXTERNFN int *
-psyco_fuse_stopped(PyObject *mergepoints);
+psyco_fuse_stopped(co_report_t *mergepoints);
 /* whether compiled code tests eval_breaker before the instruction at
    position (a byte offset) */
 EXTERNFN int
-psyco_breaker_check_at(PyObject *mergepoints, int position);
+psyco_breaker_check_at(co_report_t *mergepoints, int position);
 /* whether ceval doesn't test eval_breaker before an instruction, but
    before the next one, as it goes on with DISPATCH(): op is the code unit
    ceval reads there, not the LeJIT opcode (bytecode.h) */
