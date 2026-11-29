@@ -10,7 +10,7 @@
    sys.setprofile are tools of its, so other tools are tracing too, and
    compiled code, which gives them no events, does not run. le_tracing_now
    makes the interpreter's test in place at run time (the eval hook).
-   Compiled code tests it as le_tracing_flag: the main interpreter's
+   Compiled code tests it as le_tracing_test: the main interpreter's
    monitoring version against the last one seen with no tool set
    (pyruntime.c:le_quiet_version), which is -1 while a frame's locals are
    exposed; only where that fails does it make the exact test
@@ -27,37 +27,8 @@ le_tracing_now(PyThreadState *ts, PyCodeObject *co)
            (co->_co_monitoring != NULL && le_code_monitored(co));
 }
 
-/* nonzero where the tools may have changed since they were last seen
-   empty, or a frame's locals are exposed ('vts', 'vinterp' and 'co'
-   unused) */
-static inline vinfo_t *
-le_tracing_flag(PsycoObject *po, vinfo_t *vts, vinfo_t *vinterp,
-                PyCodeObject *co)
-{
-    vinfo_t *vk, *vv, *vq, *vany;
-    (void)vts;
-    (void)vinterp;
-    (void)co;
-    vk = vinfo_new(CompileTime_New((long)le_monitoring_version_address()));
-    vv = psyco_get_field_offset(po, vk, FMUT(DEF_ARRAY(long, 0)), 0);
-    vinfo_decref(vk, po);
-    if (vv == NULL)
-        return NULL;
-    vk = vinfo_new(CompileTime_New((long)&le_quiet_version));
-    vq = psyco_get_field_offset(po, vk, FMUT(DEF_ARRAY(long, 0)), 0);
-    vinfo_decref(vk, po);
-    if (vq == NULL) {
-        vinfo_decref(vv, po);
-        return NULL;
-    }
-    vany = integer_xor(po, vv, vq);
-    vinfo_decref(vv, po);
-    vinfo_decref(vq, po);
-    return vany;
-}
-
 /* Whether code 'co' has a tool of its own on (le_code_monitored), for
-   compiled code once le_tracing_flag has passed: 1, 0, or -1 on an error.
+   compiled code once le_tracing_test has passed: 1, 0, or -1 on an error.
    It tests the code's monitoring data first, which CPython makes the first
    time a tool instruments the code and keeps for the code's life. Only on
    the rare path where that exists, compiled when first taken, are its
@@ -99,16 +70,15 @@ le_code_tools_on(PsycoObject *po, PyCodeObject *co)
     return runtime_NON_NULL_f(po, vany);
 }
 
+/* CC_NE where the tools may have changed since they were last seen
+   empty, or a frame's locals are exposed ('vts' and 'co' unused) */
 static inline condition_code_t
 le_tracing_test(PsycoObject *po, vinfo_t *vts, PyCodeObject *co)
 {
-    condition_code_t cc;
-    vinfo_t *vflag = le_tracing_flag(po, vts, NULL, co);
-    if (vflag == NULL)
-        return CC_ERROR;
-    cc = integer_non_null(po, vflag);
-    vinfo_decref(vflag, po);
-    return cc;
+    (void)vts;
+    (void)co;
+    return psyco_words_differ_at(po, le_monitoring_version_address(),
+                                 &le_quiet_version);
 }
 #elif LE_HAS_CFRAME
 /* Tracing is on in a thread while the use_tracing of its current CFrame
@@ -132,22 +102,6 @@ typedef __typeof__(*((PyThreadState *)0)->cframe) le_cframe_t;
 #define TSTATE_cframe FMUT(DEF_FIELD(PyThreadState, cframe, NO_PREV_FIELD))
 #define CFRAME_use_tracing \
     FMUT(DEF_FIELD(le_cframe_t, use_tracing, NO_PREV_FIELD))
-
-/* the flag itself, for le_direct_call_refused ('vinterp' and 'co' unused
-   here) */
-static inline vinfo_t *
-le_tracing_flag(PsycoObject *po, vinfo_t *vts, vinfo_t *vinterp,
-                PyCodeObject *co)
-{
-    vinfo_t *vflag, *vcframe = psyco_get_field(po, vts, TSTATE_cframe);
-    (void)vinterp;
-    (void)co;
-    if (vcframe == NULL)
-        return NULL;
-    vflag = psyco_get_field(po, vcframe, CFRAME_use_tracing);
-    vinfo_decref(vcframe, po);
-    return vflag;
-}
 
 static inline condition_code_t
 le_tracing_test(PsycoObject *po, vinfo_t *vts, PyCodeObject *co)
@@ -194,18 +148,6 @@ le_tracing_test(PsycoObject *po, vinfo_t *vts, PyCodeObject *co)
     return psyco_int32_nonzero_in(po, vts,
                                   offsetof(PyThreadState, use_tracing));
 }
-
-/* the flag itself, for le_direct_call_refused ('vinterp' and 'co' unused
-   here) */
-static inline vinfo_t *
-le_tracing_flag(PsycoObject *po, vinfo_t *vts, vinfo_t *vinterp,
-                PyCodeObject *co)
-{
-    (void)vinterp;
-    (void)co;
-    return psyco_get_field(
-        po, vts, FMUT(DEF_FIELD(PyThreadState, use_tracing, NO_PREV_FIELD)));
-}
 #endif
 
 /* A compiled call or inlined frame skips the eval hook, so it is made only
@@ -223,30 +165,21 @@ static inline bool
 le_direct_call_refused(PsycoObject *po, vinfo_t *vts, PyCodeObject *co)
 {
     condition_code_t cc;
-    vinfo_t *vhook, *vmine, *vflag,
-        *vinterp = psyco_get_field(po, vts, TSTATE_interp);
+    vinfo_t *vhook, *vmine, *vinterp = psyco_get_field(po, vts, TSTATE_interp);
     if (vinterp == NULL)
         return true;
     vhook = psyco_get_field_offset(po, vinterp, FMUT(DEF_ARRAY(long, 0)),
                                    le_interp_eval_frame_at);
-    if (vhook == NULL) {
-        vinfo_decref(vinterp, po);
+    vinfo_decref(vinterp, po);
+    if (vhook == NULL)
         return true;
-    }
     vmine = vinfo_new(CompileTime_New((long)le_eval_hook()));
     cc = integer_cmp(po, vhook, vmine, Py_NE);
     vinfo_decref(vmine, po);
     vinfo_decref(vhook, po);
-    if (cc == CC_ERROR || runtime_condition_f(po, cc)) {
-        vinfo_decref(vinterp, po);
+    if (cc == CC_ERROR || runtime_condition_f(po, cc))
         return true;
-    }
-    vflag = le_tracing_flag(po, vts, vinterp, co);
-    vinfo_decref(vinterp, po);
-    if (vflag == NULL)
-        return true;
-    cc = integer_non_null(po, vflag);
-    vinfo_decref(vflag, po);
+    cc = le_tracing_test(po, vts, co);
     if (cc == CC_ERROR)
         return true;
 #if LE_HAS_MONITORING
@@ -259,9 +192,9 @@ le_direct_call_refused(PsycoObject *po, vinfo_t *vts, PyCodeObject *co)
 #if LE_HAS_MONITORING
     /* the exact test, which also makes the version's pass again once no
        tool is set */
-    vflag = psyco_generic_call(po, le_tracing_recheck,
-                               CfReturnTypeInt | CfNoBlock | CfNoPython, "l",
-                               (long)co);
+    vinfo_t *vflag = psyco_generic_call(
+        po, le_tracing_recheck, CfReturnTypeInt | CfNoBlock | CfNoPython, "l",
+        (long)co);
     if (vflag == NULL)
         return true;
     cc = integer_non_null(po, vflag);

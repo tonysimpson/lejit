@@ -2557,6 +2557,7 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     PyCodeObject *co = NULL;
     vinfo_t *vobj = vgen, *vcode, *vts = NULL, *ventry = NULL, *vf = NULL;
     vinfo_t *v, *vresult = NULL, *vsent = NULL, *vbase = NULL;
+    vinfo_t *vprevious = NULL;
     PyObject *o;
     le_code_extra_t *x;
     le_gen_direct_t *t;
@@ -2628,10 +2629,12 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
         /* not started: CPython's TypeError for anything but None */
         r = sends_any ? 0 : vgen_start(po, vgen, co, t, vts, &ventry);
     else {
+        /* a record has had its first step: it was made for it */
+        bool may_be_new = !held && !PsycoVgen_Check(vgen);
         if (PsycoVgen_Check(vgen))
             vobj = vgen->array->items[iVGEN_RECORD];
-        r = gen_step_tests(po, L, vobj, co, t, vts, sends_any, &vbase,
-                           &ventry);
+        r = gen_step_tests(po, L, vobj, co, t, vts, sends_any && may_be_new,
+                           &vbase, &ventry);
     }
     if (r == 1 && vbase == NULL) {
         /* a new virtual generator's: its record's frame */
@@ -2726,9 +2729,14 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
 #endif
 #endif
 
-    /* the value sent, as gen_send_ex2 sends it, and the frame */
+    /* the value sent, as gen_send_ex2 sends it, and the frame. yield
+       from's caller drops its value after the step, so a reference it
+       owns alone is the one sent. */
     vsent = varg != NULL ? (vinfo_incref(varg), varg) : psyco_vi_None();
-    if (!psyco_incref_v(po, vsent))
+    if (out != NULL && varg != NULL && varg->refcount == 2 &&
+        has_rtref(varg->source))
+        varg->source = remove_rtref(varg->source);
+    else if (!psyco_incref_v(po, vsent))
         goto error_nov;
     v = make_runtime_copy(po, vsent);
     vinfo_decref(vsent, po);
@@ -2763,13 +2771,19 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     /* paused at a yield, compiled: what gen_send_ex2 does then */
 #if LE_HAS_INTERPRETER_FRAME
     r = gen_field_test_i(po, vobj, L->state, FRAME_EXECUTING, Py_GE);
-    if (r == 0)
-        r = gen_field_test_i(po, vobj, L->exc_previous, 0, Py_EQ);
+    if (r == 0) {
+        vprevious = psyco_get_field(po, vobj, L->exc_previous);
+        r = vprevious == NULL
+                ? -1
+                : gen_test(po, integer_cmp_i(po, vprevious, 0, Py_EQ));
+    }
 #elif LE_HAS_FRAME_STATE
     r = gen_field_test_i(po, vbase, FO_state, FRAME_SUSPENDED, Py_NE);
 #else
     r = gen_field_test_i(po, vbase, FO_stacktop, 0, Py_EQ);
 #endif
+    if (r != 0)
+        vinfo_xdecref(vprevious, po);
     if (r < 0)
         goto error_nov;
     if (r > 0) {
@@ -2789,7 +2803,8 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
         vinfo_decref(vobj, po);
         return v;
     }
-    v = psyco_get_field(po, vobj, L->exc_previous);
+    v = vprevious != NULL ? vprevious
+                          : psyco_get_field(po, vobj, L->exc_previous);
     if (v == NULL || !psyco_put_field(po, vts, TSTATE_exc_info, v))
         goto error;
     vinfo_decref(v, po);

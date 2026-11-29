@@ -1431,16 +1431,25 @@ cimpl_frame_iterators_real(le_frame_t *f, long nstack)
    may be above an exact list, tuple, str or bytes on its stack. Compiled
    code that steps the generator directly (psyfunc.c:gen_send) passes no
    eval hook to make each such pair an iterator and NULL
-   (le_frame_iterators_real), so the entry does, before any item is taken. */
+   (le_frame_iterators_real), so the entry does, before any item is taken.
+   Resumed at a yield from's yield, the top word is the one between the
+   iterator and the value, which a pause leaves PyStackRef_NULL: tested for
+   that first, it is the NULL constant from then on, with nothing to take. */
 static bool
 stack_iterators_real(PsycoObject *po)
 {
     vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
     vinfo_t *frame = psyco_frame_words_frame(po);
-    int nplus = le_code_nlocalsplus(po->pr.co), nstack = 0, k;
+    int nplus = le_code_nlocalsplus(po->pr.co), nstack = 0, k, at, top_null;
+    le_instr_t yield;
     while (nstack < po->pr.stack_level &&
            psyco_frame_word_index(stack_a[nstack]) == nplus + nstack)
         nstack++;
+    if (nstack < 2)
+        return true;
+    at = po->pr.next_instr;
+    yield = le_prev(le_code(po->pr.co), &at);
+    top_null = yield.op == YIELD_VALUE && yield.arg != 0 ? nstack - 1 : -1;
     for (k = nstack - 1; k >= 1; k--) {
         vinfo_t *w = psyco_get_nth_field(po, frame, FRAME_localsplus,
                                          nplus + k),
@@ -1448,6 +1457,18 @@ stack_iterators_real(PsycoObject *po)
         condition_code_t cc;
         if (w == NULL)
             return false;
+        cc = k != top_null ? CC_ALWAYS_FALSE
+                           : integer_cmp_i(po, w, PyStackRef_NULL.bits, Py_EQ);
+        if (cc == CC_ERROR) {
+            vinfo_decref(w, po);
+            return false;
+        }
+        if (runtime_condition_t(po, cc)) {
+            vinfo_decref(w, po);
+            vinfo_decref(stack_a[k], po);
+            stack_a[k] = psyco_vi_Zero();
+            continue;
+        }
         mask = vinfo_new(CompileTime_New(Py_TAG_BITS));
         tag = integer_and(po, w, mask);
         vinfo_decref(mask, po);

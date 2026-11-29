@@ -1403,6 +1403,33 @@ psyco_int32_nonzero_at(PsycoObject *po, void *address)
     return CC_NE;
 }
 
+/* RIP-relative when in reach, else through REG_TRANSIENT_2, so that the
+   compiler's state doesn't depend on where the code is */
+DEFINEFN
+condition_code_t
+psyco_words_differ_at(PsycoObject *po, const void *a, const void *b)
+{
+    long off;
+    BEGIN_CODE
+    NEED_CC();
+    off = (long)a - ((long)code + 7);
+    if (FITS_IN_32BITS(off))
+        MOV_R_RIP(REG_TRANSIENT_1, off);
+    else {
+        MOV_R_I(REG_TRANSIENT_1, (long)a);
+        MOV_R_A(REG_TRANSIENT_1, REG_TRANSIENT_1);
+    }
+    off = (long)b - ((long)code + 7);
+    if (FITS_IN_32BITS(off))
+        CMP_R_RIP(REG_TRANSIENT_1, off);
+    else {
+        MOV_R_I(REG_TRANSIENT_2, (long)b);
+        CMP_R_A(REG_TRANSIENT_1, REG_TRANSIENT_2);
+    }
+    END_CODE
+    return CC_NE;
+}
+
 DEFINEFN
 condition_code_t
 psyco_int32_nonzero_in(PsycoObject *po, vinfo_t *vbase, long offset)
