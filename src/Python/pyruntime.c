@@ -1376,3 +1376,153 @@ le_gil_calls(void **release, void **take)
     *release = (void *)le_gil_release_cpython;
     *take = (void *)PyEval_RestoreThread;
 }
+
+/* le_float_free_list. The description is read from the struct that holds
+   the list (the LE_HAS_ features below), then checked once against
+   CPython's own functions: every float popped while the list is emptied
+   is its head, with a refcount word of 1 and its type; every float freed
+   while it fills is pushed, linked to the head before, until a free leaves
+   it alone, which gives the most it keeps; the next float made is the last
+   pushed. While a tracer is set, which would see those floats, the check
+   waits for a later call, and compiled code calls CPython. A debug, statistics
+   or free-threaded build, a list no header describes, or any mismatch, and
+   compiled code calls CPython. */
+#if (LE_HAS_FLOAT_STATE || LE_HAS_FLOAT_FREELIST_ITEMS || \
+     LE_HAS_FREELIST_GENERIC) &&                          \
+    !defined(Py_REF_DEBUG) && !defined(Py_TRACE_REFS) &&  \
+    !defined(Py_STATS) && !defined(Py_GIL_DISABLED)
+#if LE_HAS_NEW_REFERENCE_TRACEMALLOC
+#include "internal/pycore_pymem.h" /* _Py_tracemalloc_config */
+#endif
+#define FLOAT_FREE_LIST_CHECKED 512 /* floats, more than any list keeps */
+
+static Py_ssize_t
+float_free_count(const le_float_free_list_t *fl, char *interp)
+{
+    if (fl->count_is_int)
+        return *(int *)(interp + fl->count_at);
+    return *(Py_ssize_t *)(interp + fl->count_at);
+}
+
+static bool
+float_free_list_matches(le_float_free_list_t *fl)
+{
+    char *interp = (char *)PyThreadState_Get()->interp;
+    void **head = (void **)(interp + fl->head_at);
+    PyObject *made[FLOAT_FREE_LIST_CHECKED];
+    void *before;
+    Py_ssize_t count;
+    int n = 0, most = -1;
+    bool ok = true;
+    while (ok && n < FLOAT_FREE_LIST_CHECKED) {
+        before = *head;
+        count = float_free_count(fl, interp);
+        made[n] = PyFloat_FromDouble(0.5);
+        if (made[n] == NULL) {
+            PyErr_Clear();
+            ok = false;
+            break;
+        }
+        if (before != NULL)
+            ok =
+                made[n] == before && float_free_count(fl, interp) == count - 1;
+        ok = ok && *(Py_ssize_t *)made[n] == 1 &&
+             Py_TYPE(made[n]) == &PyFloat_Type;
+        n++;
+    }
+    while (n > 0) {
+        PyObject *f = made[--n];
+        before = *head;
+        count = float_free_count(fl, interp);
+        Py_DECREF(f);
+        if (most < 0 && float_free_count(fl, interp) == count + 1)
+            ok = ok && *head == (void *)f &&
+                 *(void **)((char *)f + fl->link_at) == before;
+        else if (float_free_count(fl, interp) == count && *head == before) {
+            if (most < 0)
+                most = (int)count;
+        }
+        else
+            ok = false;
+    }
+    if (ok && most > 0) {
+        PyObject *f;
+        before = *head;
+        f = PyFloat_FromDouble(0.5);
+        ok = f != NULL && (void *)f == before;
+        Py_XDECREF(f);
+        PyErr_Clear();
+    }
+    fl->most = most;
+    return ok && 0 < most && most < 128;
+}
+
+const le_float_free_list_t *
+le_float_free_list(void)
+{
+    static le_float_free_list_t fl;
+    static int found = 0; /* 1 matches, -1 not */
+    if (found != 0)
+        return found > 0 ? &fl : NULL;
+#if LE_HAS_THREAD_LOCAL_TSTATE
+    if (!le_tstate_thread_offset(&fl.tstate_at)) {
+        found = -1;
+        return NULL;
+    }
+    fl.tstate_word = NULL;
+#else
+    fl.tstate_at = 0;
+    fl.tstate_word = le_tstate_current_address();
+#endif
+    fl.interp_at = offsetof(PyThreadState, interp);
+#if LE_HAS_FREELIST_GENERIC
+    fl.head_at =
+        offsetof(PyInterpreterState, object_state.freelists.floats.freelist);
+    fl.count_at =
+        offsetof(PyInterpreterState, object_state.freelists.floats.size);
+    fl.count_is_int = false;
+    fl.link_at = 0;
+#elif LE_HAS_FLOAT_FREELIST_ITEMS
+    fl.head_at =
+        offsetof(PyInterpreterState, object_state.freelists.floats.items);
+    fl.count_at =
+        offsetof(PyInterpreterState, object_state.freelists.floats.numfree);
+    fl.count_is_int = true;
+    fl.link_at = offsetof(PyObject, ob_type);
+#else
+    fl.head_at = offsetof(PyInterpreterState, float_state.free_list);
+    fl.count_at = offsetof(PyInterpreterState, float_state.numfree);
+    fl.count_is_int = true;
+    fl.link_at = offsetof(PyObject, ob_type);
+#endif
+#if LE_HAS_NEW_REFERENCE_TRACEMALLOC
+    fl.tracing = &_Py_tracemalloc_config.tracing;
+#elif LE_HAS_NEW_REFERENCE_TRACEMALLOC_RUNTIME
+    fl.tracing = &_PyRuntime.tracemalloc.config.tracing;
+#else
+    fl.tracing = NULL;
+#endif
+    fl.tracer = NULL;
+#if LE_HAS_NEW_REFERENCE_TRACED
+#if LE_HAS_DEALLOC_HOOKS
+    fl.tracer = le_ref_tracer_word();
+#endif
+    if (fl.tracer == NULL) {
+        found = -1;
+        return NULL;
+    }
+#endif
+    /* checked later, where a tracer would see the check's floats */
+    if ((fl.tracing != NULL && *fl.tracing) ||
+        (fl.tracer != NULL && *(void **)fl.tracer != NULL))
+        return NULL;
+    found = float_free_list_matches(&fl) ? 1 : -1;
+    return found > 0 ? &fl : NULL;
+}
+#else
+const le_float_free_list_t *
+le_float_free_list(void)
+{
+    return NULL;
+}
+#endif
