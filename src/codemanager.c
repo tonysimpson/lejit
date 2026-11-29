@@ -772,6 +772,48 @@ note_target(note_t *n)
     return t;
 }
 
+/* stops unless the rel32 of note 'x' is what it was noted as: a jump's or
+   call's (E8, E9, 0F 8x), the displacement of an operand addressing
+   memory relative to RIP (ModRM mod 0, r/m 5), or a record's distance
+   back to the end of such a jump (an 'end' of 0 or less); a note left from
+   code written over stops here when the new code holds its bytes */
+static void
+note_check(const note_t *x)
+{
+    const code_t *at = x->at, *t = x->at + x->end + (dword_t)x->value, *p;
+    bool fits;
+    char msg[200];
+    if (x->kind == LE_RELOC_JUMP)
+        fits = x->end == 4 && in_regions(x->at - 2) &&
+               (at[-1] == 0xE8 || at[-1] == 0xE9 ||
+                (at[-2] == 0x0F && (at[-1] & 0xF0) == 0x80));
+    else if (x->end <= 0)
+        fits = in_regions((code_t *)t - 6) &&
+               (t[-5] == 0xE9 || (t[-6] == 0x0F && (t[-5] & 0xF0) == 0x80));
+    else
+        fits = x->end >= 4 && in_regions(x->at - 1) && (at[-1] & 0xC7) == 5;
+    if (fits)
+        return;
+    /* a record's bytes are those of the jump it reaches back to */
+    p = x->end <= 0 ? t - 4 : at;
+    if (in_regions((code_t *)p - 2) && in_regions((code_t *)p + 3))
+        PyOS_snprintf(msg, sizeof msg,
+                      "psyco: note %ld (%s, end %d) at %p is not after a "
+                      "jump, call or RIP-relative operand: bytes at %p "
+                      "%02x %02x [%02x %02x %02x %02x]",
+                      x->seq, x->kind == LE_RELOC_JUMP ? "jump" : "data",
+                      x->end, (void *)x->at, (void *)p, p[-2], p[-1], p[0],
+                      p[1], p[2], p[3]);
+    else
+        PyOS_snprintf(msg, sizeof msg,
+                      "psyco: note %ld (%s, end %d) at %p is not after a "
+                      "jump, call or RIP-relative operand: %p is outside "
+                      "code",
+                      x->seq, x->kind == LE_RELOC_JUMP ? "jump" : "data",
+                      x->end, (void *)x->at, (void *)p);
+    Py_FatalError(msg);
+}
+
 static void
 piece_stay(made_t *m)
 {
@@ -938,6 +980,8 @@ psyco_code_move_made(void)
         made_t *m = made_find(x->at);
         if (m == NULL && in_copies(x->at, NOTE_SIZE(x)))
             continue;
+        if (x->kind != LE_RELOC_WORD)
+            note_check(x);
         if (x->kind == LE_RELOC_WORD) {
             code_t *v, *w;
             memcpy(&v, x->at, sizeof(v));
