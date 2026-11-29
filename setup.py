@@ -134,7 +134,12 @@ def cpython_warnings():
 if LE_TRACE:
     extra_compile_args = ['-O0', '-g3', '-fno-stack-protector']
 else:
-    extra_compile_args = ['-O3']
+    # link-time optimisation: the compiler inlines across LeJIT's files
+    extra_compile_args = ['-O3', '-flto']
+# only what Python and ctypes look up by name is exported (PyInit__core,
+# testing.h's allocation counts): other calls between LeJIT's files are
+# then direct, not through the PLT, and the compiler may inline them
+extra_compile_args += ['-fvisibility=hidden']
 extra_compile_args += cpython_warnings()
 # pyenv's CFLAGS demote these to warnings; a missing prototype makes a
 # pointer result an int, truncated (a segfault, found adding
@@ -153,7 +158,7 @@ extra_compile_args += ['-Wno-type-limits', '-Wno-deprecated-declarations']
 extra_compile_args += ['-Wmissing-prototypes']
 # any other warning is an error, so the tree stays clean
 extra_compile_args += ['-Werror']
-extra_link_args = []
+extra_link_args = [] if LE_TRACE else ['-O3', '-flto']
 sources = find_sources(PROCESSOR)
 # distutils rebuilds only when a file listed here or in sources is newer
 # than the module: list every header and .c file

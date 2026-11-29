@@ -17,18 +17,6 @@
    tools/features/strings.py */
 #include "le_strings_gen.h"
 
-/* sys.modules, borrowed, or NULL (with no exception) once finalisation has
-   cleared it: PyImport_GetModuleDict is then a fatal error, and LeJIT
-   compiles and collects while finalisers run */
-static inline PyObject *
-le_modules_dict(void)
-{
-    PyObject *t, *v, *tb, *m;
-    PyErr_Fetch(&t, &v, &tb);
-    m = PySys_GetObject("modules");
-    PyErr_Restore(t, v, tb);
-    return m != NULL && PyDict_Check(m) ? m : NULL;
-}
 /* the offsets of the CPython fields that hand-written emitted code reads
    (vcompiler.h:CPY_OFFSET), each checked at compile time for the width
    and kind that code reads, and private structs of CPython's */
@@ -349,9 +337,23 @@ typedef qword_t stackitem_t;
 
 #define EXTERNVAR extern
 #define EXTERNFN
+/* a function looked up by name from outside (setup.py builds with
+   -fvisibility=hidden) */
+#define LE_EXPORTED __attribute__((visibility("default")))
 #define DEFINEVAR
 #define DEFINEFN
 #define INITIALIZATIONFN DEFINEFN
+
+/* d[name], borrowed, or NULL; never leaves or reports an error. From 3.13
+   PyDict_GetItemString and PySys_GetObject print a failure (running out of
+   memory for the key) as unraisable, where plain CPython looks up nothing. */
+EXTERNFN PyObject *
+le_dict_item(PyObject *d, const char *name);
+/* sys.modules, borrowed, or NULL (with no exception) once finalisation has
+   cleared it: PyImport_GetModuleDict is then a fatal error, and LeJIT
+   compiles and collects while finalisers run */
+EXTERNFN PyObject *
+le_modules_dict(void);
 
 #define psyco_assert(x) ((void)((x) || psyco_fatal_msg("assertion failed")))
 #define psyco_fatal_msg(msg) psyco_fatal_error(msg, __FILE__, __LINE__)
@@ -562,16 +564,6 @@ le_gen_iternext(PyObject *gen);
 /* a frame with more words (locals plus stack) resumes interpreted */
 #define LE_FRAME_WORDS_MAX 1024
 
-/* A resumable generator's compiled entry at one resume point, compiled
-   when first needed */
-typedef struct {
-    int lasti;         /* f_lasti there, -1 for the start */
-    PyObject *code;    /* codebuf, Py_None if compiling failed, NULL if not
-                          compiled yet; owned */
-    PyObject *globals; /* as entry_globals and entry_builtins */
-    PyObject *builtins;
-} le_resume_point_t;
-
 /* A call of a Python function from C (_PyFunction_Vectorcall) may run
    its compiled code with no frame (eval_hook.c:le_frameless_vectorcall) */
 #define LE_ENTERS_FUNCTIONS_FRAMELESS LE_HAS_FUNCTION_VECTORCALL
@@ -602,27 +594,36 @@ typedef struct le_code_extra_s {
     char frameless;            /* the entry point may be run with no frame,
                                   by a call from C (eval_hook.c) */
     char unsupported;          /* the code is never compiled: no report */
+    char unresumable;          /* a generator's code whose body can't run
+                                  compiled */
     struct le_code_extra_s *prev, *next; /* in le_code_extras */
-    int nresumes; /* a resumable generator's points, or -1: not resumable */
-    le_resume_point_t *resumes;     /* one per yield and the start, or NULL */
-    le_resume_point_t *last_resume; /* the one the last resume used */
-    struct le_gen_direct_s *direct; /* le_gen_direct_t, or NULL */
+    struct le_gen_direct_s *direct;      /* le_gen_direct_t, or NULL */
 } le_code_extra_t;
-/* A resumable generator's compiled entries as compiled code that steps it
-   calls them (psyfunc.c:psyco_gen_step): indexed by its frame's place
-   (le_gen_direct_index), each the start of the entry's code, or NULL
-   where none is compiled yet; one entry serves all the code's frames
-   with these globals and builtins, set by the first entry put in. The
-   entries' buffers are the resume points' (le_resume_point_t). */
+/* A resumable generator's compiled entries, one per place its frame
+   resumes at (le_gen_direct_index), each compiled by the first resume
+   there: compiled code that steps it (psyfunc.c:psyco_gen_step) and the
+   eval hook (eval_hook.c:le_gen_to_run) call them. Each entry serves all
+   the code's frames with these globals and builtins, set by the first
+   resume; frames with others resume in ceval. 'entries' is what compiled
+   code calls, NULL where none is compiled yet. */
 typedef struct le_gen_direct_s {
     PyObject *globals, *builtins; /* borrowed, as entry_globals */
+    /* each entry's block, borrowed from the record's owner, NULL where
+       none is compiled yet and Py_None where the place resumes in ceval;
+       allocated apart from the entries, so that a small code's table
+       stays in the object allocator's arenas: compiled code reading one
+       from the system allocator cost bm_generators 1.3% more instructions
+       on 3.11 */
+    CodeBufferObject **blocks;
     code_t *entries[1];
 } le_gen_direct_t;
 /* the table of 'co' (record 'x'), made if the code is a resumable
-   generator's that compiled code may step; NULL if not, or out of
-   memory (eval_hook.c) */
+   generator's; NULL if not, or out of memory (eval_hook.c) */
 EXTERNFN le_gen_direct_t *
 le_gen_direct_table(PyCodeObject *co, le_code_extra_t *x);
+/* the entries of a table of 'co' */
+EXTERNFN long
+le_gen_direct_slots(PyCodeObject *co);
 /* its entries emptied, as if none were compiled yet */
 EXTERNFN void
 le_gen_direct_clear(PyCodeObject *co, le_code_extra_t *x);

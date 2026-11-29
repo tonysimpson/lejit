@@ -10534,11 +10534,13 @@ psyco_pycompiler_mainloop(PsycoObject *po)
         fine:
             extra_assert(!PycException_Occurred(po));
             psyco_take_shared_tuples(po);
+            /* any instruction's Python, not only a call's, may have asked
+               for the inlined frame */
+            if (po->pr.is_inlining && po->pr.python_call)
+                po->pr.inline_ran_python = 1;
             if ((po->pr.python_call && ((le_op_flags(opcode) & LE_OPF_CALL) ||
                                         po->pr.proxy_write)) ||
                 po->pr.resume_pending) {
-                if (po->pr.is_inlining && po->pr.python_call)
-                    po->pr.inline_ran_python = 1;
                 if (po->pr.inline_left) {
                     bool paused = po->pr.inline_left == INLINE_LEFT_PAUSED;
                     po->pr.inline_left = 0;

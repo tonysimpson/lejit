@@ -142,11 +142,10 @@ DEFINEFN co_report_t *
 le_code_extra_free(le_code_extra_t *x)
 {
     co_report_t *report = x->merge_points;
-    int i;
     if (x == le_gen_interpreted_x)
         le_gen_interpreted = NULL;
-    for (i = 0; i < x->nresumes; i++) Py_XDECREF(x->resumes[i].code);
-    PyMem_Free(x->resumes);
+    if (x->direct != NULL)
+        PyMem_Free(x->direct->blocks);
     PyMem_Free(x->direct);
     psyco_owner_release(&x->owner, x->merge_points, x->entry_point);
     psyco_owner_untrack(x); /* after: releasing can keep into the owner */
@@ -164,13 +163,9 @@ DEFINEFN void
 le_code_extra_reset(le_code_extra_t *x, co_report_t **mergepoints,
                     PyObject **entry_point)
 {
-    int i;
     if (x == le_gen_interpreted_x)
         le_gen_interpreted = NULL;
-    for (i = 0; i < x->nresumes; i++) Py_XDECREF(x->resumes[i].code);
-    PyMem_Free(x->resumes);
-    x->resumes = x->last_resume = NULL;
-    x->nresumes = 0;
+    x->unresumable = 0;
     le_gen_direct_clear(le_code_extra_code(x), x);
     *mergepoints = x->merge_points;
     *entry_point = x->entry_point;
@@ -280,6 +275,32 @@ psyco_fatal_error(char *msg, char *filename, int lineno)
     return 0;
 }
 
+/* sys's dict, which PySys_GetObject reads: taken at import, as from 3.13
+   CPython reads it only through calls that report their failures */
+static PyObject *sys_dict = NULL;
+
+DEFINEFN PyObject *
+le_dict_item(PyObject *d, const char *name)
+{
+    PyObject *t, *v, *tb, *key, *item = NULL;
+    PyErr_Fetch(&t, &v, &tb);
+    key = PyUnicode_FromString(name);
+    if (key != NULL) {
+        item = PyDict_GetItemWithError(d, key);
+        Py_DECREF(key);
+    }
+    PyErr_Clear();
+    PyErr_Restore(t, v, tb);
+    return item;
+}
+
+DEFINEFN PyObject *
+le_modules_dict(void)
+{
+    PyObject *m = sys_dict != NULL ? le_dict_item(sys_dict, "modules") : NULL;
+    return m != NULL && PyDict_Check(m) ? m : NULL;
+}
+
 static const char MODULE_NAME[] = "lejit._core";
 
 /* Importing lejit._core sets nothing up and hooks nothing: the first _start
@@ -380,14 +401,15 @@ static PyObject *
 le_layouts(PyObject *self, PyObject *unused)
 {
     PyObject *result = PyDict_New(), *list = PyList_New(0), *d = PyDict_New();
-    PyObject *it = NULL, *r = NULL, *rit = NULL, *one = NULL, *cm = NULL,
-             *sm = NULL;
+    PyObject *it = NULL, *tuple = NULL, *r = NULL, *rit = NULL, *one = NULL,
+             *cm = NULL, *sm = NULL;
     int ok;
     if (result == NULL || list == NULL || d == NULL)
         goto error;
 
     /* Objects/iterobject.c's seqiterobject, whose layout piterobject.c also
-       uses for Objects/listobject.c's list iterators */
+       uses for the list and tuple iterators of Objects/listobject.c and
+       Objects/tupleobject.c */
     it = PySeqIter_New(list);
     if (it == NULL)
         goto error;
@@ -401,6 +423,16 @@ le_layouts(PyObject *self, PyObject *unused)
     ok = ok && Py_TYPE(it) == &PyListIter_Type &&
          PyListIter_Type.tp_basicsize == sizeof(seqiterobject) &&
          ((seqiterobject *)it)->it_seq == list &&
+         ((seqiterobject *)it)->it_index == 0;
+    Py_DECREF(it);
+    /* a tuple of one */
+    tuple = PyTuple_Pack(1, list);
+    it = tuple ? PyObject_GetIter(tuple) : NULL;
+    if (it == NULL)
+        goto error;
+    ok = ok && Py_TYPE(it) == &PyTupleIter_Type &&
+         PyTupleIter_Type.tp_basicsize == sizeof(seqiterobject) &&
+         ((seqiterobject *)it)->it_seq == tuple &&
          ((seqiterobject *)it)->it_index == 0;
     if (add_layout(result, "seqiterobject", PySeqIter_Type.tp_basicsize, ok) <
         0)
@@ -484,6 +516,7 @@ le_layouts(PyObject *self, PyObject *unused)
     Py_DECREF(rit);
     Py_DECREF(r);
     Py_DECREF(it);
+    Py_DECREF(tuple);
     Py_DECREF(list);
     Py_DECREF(d);
     return result;
@@ -494,6 +527,7 @@ error:
     Py_XDECREF(rit);
     Py_XDECREF(r);
     Py_XDECREF(it);
+    Py_XDECREF(tuple);
     Py_XDECREF(list);
     Py_XDECREF(d);
     Py_XDECREF(result);
@@ -577,16 +611,22 @@ static struct PyModuleDef le_module = {PyModuleDef_HEAD_INIT, MODULE_NAME,
                                        NULL, -1, module_methods};
 
 /* Importing lejit._core starts nothing: lejit.start calls _start. */
-PyMODINIT_FUNC
+LE_EXPORTED PyMODINIT_FUNC
 PyInit__core(void);
-PyMODINIT_FUNC
+LE_EXPORTED PyMODINIT_FUNC
 PyInit__core(void)
 {
-    PyObject *module = PyModule_Create(&le_module), *build;
+    PyObject *module = PyModule_Create(&le_module), *build, *sys;
     if (module == NULL)
         return NULL;
     if (code_records_init() < 0)
         goto error;
+    sys = PyImport_ImportModule("sys");
+    if (sys == NULL)
+        goto error;
+    sys_dict = PyModule_GetDict(sys);
+    Py_XINCREF(sys_dict);
+    Py_DECREF(sys);
     if (PyModule_AddFunctions(module, le_testing_methods) < 0)
         goto error;
     build = build_dict();

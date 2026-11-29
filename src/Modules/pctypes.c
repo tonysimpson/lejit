@@ -371,19 +371,17 @@ PsycoCtypes_IsFunction(PyTypeObject *tp, ternaryfunc call)
     if (ctypes_state == 0) {
         /* probed with the first function of ctypes' own call, new and
            init that is met */
-        /* sys.modules, not PyImport_GetModuleDict(): that one is fatal
-           once shutdown has cleared it, and compiled code still runs then */
-        PyObject *modules = PySys_GetObject("modules");
+        PyObject *modules = le_modules_dict();
         PyObject *mod, *base;
         bool candidate;
-        if (modules == NULL || !PyDict_Check(modules))
+        if (modules == NULL)
             return false;
-        mod = PyDict_GetItemString(modules, "_ctypes");
+        mod = le_dict_item(modules, "_ctypes");
         if (mod == NULL || !PyModule_Check(mod))
             return false;
         /* from the module's dict: a getattr would leave the name, made
            afresh on every call, in CPython's type cache */
-        base = PyDict_GetItemString(PyModule_GetDict(mod), "CFuncPtr");
+        base = le_dict_item(PyModule_GetDict(mod), "CFuncPtr");
         candidate = base != NULL && PyType_Check(base) &&
                     call == ((PyTypeObject *)base)->tp_call &&
                     tp->tp_new == ((PyTypeObject *)base)->tp_new &&
@@ -991,15 +989,15 @@ PsycoCtypes_Byref(PsycoObject *po, PyMethodDef *ml, vinfo_t *vargs)
         return NULL;
     if (ctypes_state == 0) {
         /* probed with a function ctypes makes itself, memmove */
-        PyObject *modules = PySys_GetObject("modules");
+        PyObject *modules = le_modules_dict();
         PyObject *mod, *f;
-        if (modules == NULL || !PyDict_Check(modules))
+        if (modules == NULL)
             return NULL;
-        mod = PyDict_GetItemString(modules, "ctypes");
+        mod = le_dict_item(modules, "ctypes");
         if (mod == NULL || !PyModule_Check(mod))
             return NULL;
         /* from the module's dict, as for CFuncPtr */
-        f = PyDict_GetItemString(PyModule_GetDict(mod), "memmove");
+        f = le_dict_item(PyModule_GetDict(mod), "memmove");
         if (f == NULL)
             return NULL;
         Py_INCREF(f); /* the probe runs Python */

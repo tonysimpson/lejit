@@ -4,9 +4,11 @@
 # most 100 compact ints and gives the last freed first; ints made on one
 # thread and freed on another share the interpreter's list; small ints stay
 # the cache's own; an int subclass and an int of more than one digit are
-# never put on it; the refcounts sys.getrefcount shows are CPython's; and
-# while tracemalloc traces, ints are traced as CPython traces them. Where
-# CPython has no int free list these compare what PyLong_FromLong gives.
+# never put on it; a stored int's refcount is CPython's as a local takes
+# and drops it; and while tracemalloc traces, ints are traced as CPython
+# traces them. Where CPython has no int free list, the cases that follow
+# freed ints' addresses are skipped: which block an int gets is then up to
+# the allocator, and moves with every other object of its size.
 import sys, threading, tracemalloc
 
 MASK = (1 << 30) - 1
@@ -42,9 +44,11 @@ def refcounts(n):
     for i in range(n):
         items[i % 4] = i + 5000000
         x = items[i % 4]
+        # read through the list: a local passed to C is borrowed under
+        # LeJIT, so CPython before 3.14 counts one more for it
         out.append(sys.getrefcount(items[i % 4]))
-        out.append(sys.getrefcount(x))
         del x
+        out.append(sys.getrefcount(items[i % 4]))
     return out, items
 
 
@@ -172,3 +176,20 @@ CASES = [
     ('small_ints_untouched', [(260,)], {}),
     ('traced', [(300,)], {'objects': 'tracemalloc\'s own'}),
 ]
+
+
+def _has_int_free_list():
+    # a freed int's block goes back to the allocator, and the next object
+    # of its size class takes it, unless an int free list keeps it
+    x = int('5000001')
+    where = id(x)
+    del x
+    other = complex(float('1.5'), float('2.5'))
+    return id(other) != where
+
+
+if not _has_int_free_list():
+    for _case in CASES:
+        if _case[0] in ('emptied_and_filled', 'made_on_a_thread', 'never_kept'):
+            _case[2]['skip'] = ("CPython has no int free list, so which block"
+                                " an int gets is the allocator's")

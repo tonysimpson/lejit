@@ -10,6 +10,9 @@
  * seqiterobject's (checked by lejit.c:le_layouts). A list iterator ends at
  * the list's size, with no IndexError, and is finished by CPython's own
  * listiter_next, which leaves its exhausted state as CPython does.
+ * Tuple iterators (tupleiter_next) are made the same way by
+ * ptupleobject.c:ptuple_iter, with that layout too: they read items with
+ * tuple's own item slot and end at its bounds test.
  * seqiterobject is re-declared in the header because CPython keeps it private.
  */
 #include "piterobject.h"
@@ -49,11 +52,29 @@ PsycoListIter_NEW(PsycoObject *po, vinfo_t *list)
     return new_iter(po, list, &PyListIter_Type);
 }
 
+DEFINEFN vinfo_t *
+PsycoTupleIter_NEW(PsycoObject *po, vinfo_t *tuple)
+{
+    return new_iter(po, tuple, &PyTupleIter_Type);
+}
+
+static PyTypeObject *
+iter_type(vinfo_t *v)
+{
+    return (PyTypeObject *)CompileTime_Get(v->array->items[iOB_TYPE]->source)
+        ->value;
+}
+
 static bool
 is_listiter(vinfo_t *v)
 {
-    return (PyTypeObject *)CompileTime_Get(v->array->items[iOB_TYPE]->source)
-               ->value == &PyListIter_Type;
+    return iter_type(v) == &PyListIter_Type;
+}
+
+static bool
+is_tupleiter(vinfo_t *v)
+{
+    return iter_type(v) == &PyTupleIter_Type;
 }
 
 /* a list iterator at its list's end: CPython's listiter_next finishes it */
@@ -99,6 +120,20 @@ cimpl_seqiter_exhausted(void)
     return (PyObject *)it;
 }
 
+/* an exhausted tuple iterator, as tupleiter_next leaves it */
+static PyObject *
+cimpl_tupleiter_exhausted(void)
+{
+    PyObject *empty = PyTuple_New(0), *it;
+    if (empty == NULL)
+        return NULL;
+    it = PyObject_GetIter(empty);
+    Py_DECREF(empty);
+    if (it != NULL)
+        cimpl_seqiter_drop_seq((seqiterobject *)it);
+    return it;
+}
+
 static vinfo_t *
 piter_stop(PsycoObject *po)
 {
@@ -132,7 +167,7 @@ piter_iternext(PsycoObject *po, vinfo_t *v)
     vinfo_t *index;
     vinfo_t *result;
     PyTypeObject *tp;
-    bool cached, list;
+    bool cached, list, tuple;
 
     /* a constant iterator's fields change under the compiled code */
     if (is_compiletime(v->source)) {
@@ -143,6 +178,7 @@ piter_iternext(PsycoObject *po, vinfo_t *v)
     cached =
         is_virtualtime(v->source) || vinfo_getitem(v, iSEQITER_IT_SEQ) != NULL;
     list = is_listiter(v);
+    tuple = is_tupleiter(v);
 
     if (vinfo_getitem(v, iSEQITER_SPLIT_POS) != NULL) {
         seq = vinfo_getitem(v, iSEQITER_IT_SEQ);
@@ -176,9 +212,7 @@ piter_iternext(PsycoObject *po, vinfo_t *v)
                 return piter_stop(po);
             }
             psyco_forget_field(po, v, SEQITER_it_seq);
-            return psyco_generic_call(po,
-                                      list ? PyListIter_Type.tp_iternext
-                                           : PySeqIter_Type.tp_iternext,
+            return psyco_generic_call(po, iter_type(v)->tp_iternext,
                                       CfCommonIterNext, "v", v);
         }
     }
@@ -211,6 +245,12 @@ piter_iternext(PsycoObject *po, vinfo_t *v)
            user-overridden __getitem__ slot, as CPython's
            list iterator does. */
         result = plist_item(po, seq, index);
+    }
+    else if (tuple) {
+        /* tupleiter_next reads the items, whatever __getitem__ a subclass
+           has */
+        result = Psyco_META2(po, PyTuple_Type.tp_as_sequence->sq_item,
+                             CfCommonNewRefPyObject, "vv", seq, index);
     }
     else {
         result = PsycoSequence_GetItem(po, seq, index);
@@ -266,10 +306,12 @@ compute_seqiter(PsycoObject *po, vinfo_t *v)
 
     if (psyco_knowntobe(seq, 0)) {
         /* exhausted: its index is never read again */
-        newobj = psyco_generic_call(po,
-                                    is_listiter(v) ? cimpl_listiter_exhausted
-                                                   : cimpl_seqiter_exhausted,
-                                    CfCommonNewRefPyObject, "");
+        newobj = psyco_generic_call(
+            po,
+            is_listiter(v)    ? (void *)cimpl_listiter_exhausted
+            : is_tupleiter(v) ? (void *)cimpl_tupleiter_exhausted
+                              : (void *)cimpl_seqiter_exhausted,
+            CfCommonNewRefPyObject, "");
         if (newobj == NULL)
             return false;
         psyco_forget_field(po, v, SEQITER_it_index);
@@ -279,7 +321,8 @@ compute_seqiter(PsycoObject *po, vinfo_t *v)
     }
 
     newobj = psyco_generic_call(
-        po, is_listiter(v) ? PyObject_GetIter : PySeqIter_New,
+        po,
+        is_listiter(v) || is_tupleiter(v) ? PyObject_GetIter : PySeqIter_New,
         CfCommonNewRefPyObject, "v", seq);
     if (newobj == NULL)
         return false;
@@ -337,6 +380,7 @@ psy_iterobject_init(void)
 {
     Psyco_DefineMeta(PySeqIter_Type.tp_iternext, &piter_iternext);
     Psyco_DefineMeta(PyListIter_Type.tp_iternext, &piter_iternext);
+    Psyco_DefineMeta(PyTupleIter_Type.tp_iternext, &piter_iternext);
     Psyco_DefineMeta(PyGen_Type.tp_iternext, &pgen_iternext);
     cfunc_gen_send =
         Psyco_DefineMethodFn(&PyGen_Type, "send", METH_O, &pgen_send);

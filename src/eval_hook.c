@@ -70,6 +70,47 @@ run_on_words(CodeBufferObject *codebuf, le_frame_t *f,
     psyco_processor_run(codebuf, (long *)le_frame_args(f), finfo)
 #endif
 
+/* A run of compiled code from C on the real frame 'f' starts, its chain
+   of compiled frames at 'finfo': as ceval, the frame is the current one
+   while its code runs, so that sys._getframe, frames made by calls from
+   here (their f_back) and pvisitframes() see it, and it is executing, so
+   that frame.clear() (traceback.clear_frames, unittest's assertRaises)
+   refuses to clear it, since the compiled code borrows the cells and
+   arguments in f_localsplus. The depth is counted already. */
+static inline void
+run_enter(PyThreadState *tstate, FrameRuntime *fr, le_frame_t *f,
+          stack_frame_info_t ***finfo)
+{
+    psyco_frame_start_register(fr, f, finfo);
+    le_frame_push(tstate, f);
+    le_frame_set_executing(f, 1);
+}
+
+/* ceval ran the real frame of the run 'fr' on and popped it (frames.c:
+   psyco_resume_run), which left the run with no frame */
+static inline bool
+run_popped(const FrameRuntime *fr)
+{
+#if LE_HAS_EVAL_FRAME_POPS
+    return fr->popped;
+#else
+    return false;
+#endif
+}
+
+/* The run 'fr' ends: if it still has its real frame (it isn't frameless
+   and ceval didn't pop it), now no longer executing, the frame out of that
+   one is the current one again; the depth counted for the run is given
+   back. */
+static inline void
+run_leave(PyThreadState *tstate, FrameRuntime *fr)
+{
+    if (fr->frame != NULL)
+        le_frame_set_current(tstate, le_frame_back(fr->frame));
+    le_recursion_leave(tstate);
+    psyco_frame_start_unregister(fr);
+}
+
 /* 'tstate' is the thread's, which the hook is given */
 static PyObject *
 LeCode_Run(PyThreadState *tstate, PyObject *codebuf, le_frame_t *f)
@@ -81,6 +122,7 @@ LeCode_Run(PyThreadState *tstate, PyObject *codebuf, le_frame_t *f)
     stack_frame_info_t **finfo = &no_frames;
     FrameRuntime fr;
     PyObject *result;
+    bool popped;
 
     /* ceval counts the depth on entering every frame */
 #if LE_HAS_EX_CALL_SKIPS_RECURSION_TEST
@@ -93,15 +135,7 @@ LeCode_Run(PyThreadState *tstate, PyObject *codebuf, le_frame_t *f)
 #endif
         if (le_recursion_enter(tstate))
         return le_frame_finish(tstate, f, NULL, frame_done);
-    psyco_frame_start_register(&fr, f, &finfo);
-    /* as ceval: the frame is the current one while its code runs, so that
-       sys._getframe, frames made by calls from here (their f_back) and
-       pvisitframes() see it */
-    le_frame_push(tstate, f);
-    /* also as ceval: frame.clear() (traceback.clear_frames, unittest's
-       assertRaises) must refuse to clear it, since the compiled code borrows
-       the cells and arguments in f_localsplus */
-    le_frame_set_executing(f, 1);
+    run_enter(tstate, &fr, f, &finfo);
     /* ceval's eval_breaker test at the start */
     if (le_frame_start(f) < 0 ||
         le_eval_breaker_at_entry(tstate, le_frame_code(f)) < 0) {
@@ -110,19 +144,13 @@ LeCode_Run(PyThreadState *tstate, PyObject *codebuf, le_frame_t *f)
     }
     else
         result = run_on_words((CodeBufferObject *)codebuf, f, &finfo);
-#if LE_HAS_EVAL_FRAME_POPS
-    if (fr.popped) {
-        /* ceval ran it on to its end and popped it (frames.c:
-           psyco_resume_run) */
-        le_recursion_leave(tstate);
-        psyco_frame_start_unregister(&fr);
+    /* ceval may have run it on to its end */
+    popped = run_popped(&fr);
+    if (!popped)
+        le_frame_set_executing(f, 0);
+    run_leave(tstate, &fr);
+    if (popped)
         return result;
-    }
-#endif
-    le_frame_set_executing(f, 0);
-    le_frame_set_current(tstate, le_frame_back(f));
-    le_recursion_leave(tstate);
-    psyco_frame_start_unregister(&fr);
 #if LE_HAS_EVAL_FRAME_POPS
     /* before le_frame_finish pops it */
     if (le_frame_outlives(f) != NULL)
@@ -168,8 +196,7 @@ le_run_frameless(PyObject *codebuf, PyFunctionObject *func,
     else
         result = psyco_processor_run((CodeBufferObject *)codebuf, (long *)args,
                                      &finfo);
-    le_recursion_leave(tstate);
-    psyco_frame_start_unregister(&fr);
+    run_leave(tstate, &fr);
     for (i = 0; i < nargs; i++) Py_XDECREF(args[i]);
     Py_DECREF(func);
     return result;
@@ -306,56 +333,6 @@ compile_resume(le_frame_t *f, le_code_extra_t *x, co_report_t *mergepoints,
     return codebuf;
 }
 
-/* the entries at the resume point after f_lasti, -1 for the start: the
-   record has one per yield, one per SEND (a throw into a yield from whose
-   iterator returns resumes the frame after its loop, where the evaluator
-   doesn't jump there itself), two per YIELD_FROM (resumed at it, or after
-   it by such a throw) and one for the start, each taken by the first
-   resume there. NULL to run interpreted: the code isn't resumable
-   (nresumes -1), or out of memory. */
-static le_resume_point_t *
-resume_point(le_code_extra_t *x, PyCodeObject *co, int lasti)
-{
-    int i;
-    /* a generator resumed in a loop resumes at the same yield each time */
-    if (x->last_resume != NULL && x->last_resume->lasti == lasti)
-        return x->last_resume;
-    if (x->resumes == NULL) {
-        le_code_t c = le_code(co);
-        co_report_t *mergepoints = x->merge_points;
-        int pos, n = 1;
-        if (x->nresumes < 0)
-            return NULL;
-        if (mergepoints == NULL)
-            mergepoints = psyco_analyse_code(co, x);
-        if (mergepoints == NULL ||
-            !(psyco_mp_flags(mergepoints) & MP_FLAGS_RESUMABLE)) {
-            x->nresumes = -1;
-            return NULL;
-        }
-        for (pos = 0; pos < c.size;) {
-            le_instr_t in = le_instr(c, pos);
-            pos = in.next;
-            n += in.op == YIELD_VALUE || in.op == SEND ? 1
-                 : in.op == YIELD_FROM                 ? 2
-                                                       : 0;
-        }
-        x->resumes = PyMem_Calloc(n, sizeof(le_resume_point_t));
-        if (x->resumes == NULL)
-            return NULL;
-        x->nresumes = n;
-        for (i = 0; i < n; i++) x->resumes[i].lasti = -2;
-    }
-    for (i = 0; i < x->nresumes; i++) {
-        le_resume_point_t *p = &x->resumes[i];
-        if (p->lasti == -2)
-            p->lasti = lasti;
-        if (p->lasti == lasti)
-            return x->last_resume = p;
-    }
-    return NULL;
-}
-
 /* whether a plain generator's or a coroutine's frame 'f' may resume
    compiled: not while it is thrown into, nor once its code is known not to
    be resumable. Its code's record,
@@ -371,7 +348,7 @@ gen_may_resume(le_frame_t *f, int throwflag, le_code_extra_t **x)
         !le_frame_is_gen(f))
         return false;
     *x = le_code_extra_get(co);
-    if (*x != NULL && (*x)->nresumes < 0) {
+    if (*x != NULL && (*x)->unresumable) {
         le_gen_interpreted = co;
         le_gen_interpreted_x = *x;
         return false;
@@ -379,54 +356,57 @@ gen_may_resume(le_frame_t *f, int throwflag, le_code_extra_t **x)
     return true;
 }
 
-static size_t
-direct_size(PyCodeObject *co)
+/* the entries of a table of 'co': one per code unit, and two more
+   (le_gen_direct_index) */
+DEFINEFN long
+le_gen_direct_slots(PyCodeObject *co)
 {
-    return offsetof(le_gen_direct_t, entries) +
-           (le_code(co).size / LE_UNIT + 2) * sizeof(code_t *);
+    return le_code(co).size / LE_UNIT + 2;
 }
 
 DEFINEFN le_gen_direct_t *
 le_gen_direct_table(PyCodeObject *co, le_code_extra_t *x)
 {
     co_report_t *mergepoints;
-    if (x->direct != NULL)
+    le_gen_direct_t *t;
+    long n;
+    /* the sweep keeps the table, emptied, for the compiled code that
+       reads it, and drops the merge points */
+    if (x->direct != NULL && x->merge_points != NULL)
         return x->direct;
-    if (x->nresumes < 0 || !(co->co_flags & LE_GENERATOR_FLAGS) ||
+    if (x->unresumable || !(co->co_flags & LE_GENERATOR_FLAGS) ||
         le_code_nlocalsplus(co) + co->co_stacksize > LE_FRAME_WORDS_MAX)
         return NULL;
     mergepoints = psyco_get_merge_points(co);
     if (mergepoints == NULL ||
-        !(psyco_mp_flags(mergepoints) & MP_FLAGS_RESUMABLE))
+        !(psyco_mp_flags(mergepoints) & MP_FLAGS_RESUMABLE)) {
+        x->unresumable = 1;
         return NULL;
-    x->direct = PyMem_Calloc(1, direct_size(co));
-    return x->direct;
+    }
+    if (x->direct != NULL)
+        return x->direct;
+    n = le_gen_direct_slots(co);
+    t = PyMem_Calloc(
+        1, offsetof(le_gen_direct_t, entries) + n * sizeof(code_t *));
+    if (t == NULL)
+        return NULL;
+    if ((t->blocks = PyMem_Calloc(n, sizeof(CodeBufferObject *))) == NULL) {
+        PyMem_Free(t);
+        return NULL;
+    }
+    return x->direct = t;
 }
 
 DEFINEFN void
 le_gen_direct_clear(PyCodeObject *co, le_code_extra_t *x)
 {
-    if (x->direct != NULL)
-        memset(x->direct, 0, direct_size(co));
-}
-
-/* the entry 'codebuf' resumes 'f' with, into its code's table of direct
-   entries if it has one for these globals and builtins */
-static inline void
-direct_entry_put(le_code_extra_t *x, le_frame_t *f, CodeBufferObject *codebuf)
-{
     le_gen_direct_t *t = x->direct;
+    long n = le_gen_direct_slots(co);
     if (t == NULL)
         return;
-    if (t->globals == NULL) {
-        t->globals = le_frame_globals(f);
-        t->builtins = le_frame_builtins(f);
-    }
-    if (t->globals == le_frame_globals(f) &&
-        t->builtins == le_frame_builtins(f)) {
-        t->entries[le_gen_direct_index(f)] = codebuf->codestart;
-        LE_RELOC_SLOT(&t->entries[le_gen_direct_index(f)]);
-    }
+    t->globals = t->builtins = NULL;
+    memset(t->entries, 0, n * sizeof(code_t *));
+    memset(t->blocks, 0, n * sizeof(CodeBufferObject *));
 }
 
 /* The compiled entry to resume the generator's frame 'f' with, compiled
@@ -438,8 +418,9 @@ le_gen_to_run(PyThreadState *tstate, le_frame_t *f, le_code_extra_t *x,
 {
     PyCodeObject *co = le_frame_code(f);
     PyObject *globals = le_frame_globals(f), *builtins = le_frame_builtins(f);
-    le_resume_point_t *p;
-    CodeBufferObject *codebuf;
+    le_gen_direct_t *t;
+    CodeBufferObject **blocks, *codebuf;
+    long i;
     /* as le_code_to_run; and ceval's test of eval_breaker as it resumes
        the frame, whose exception the frame's own handlers may catch, is
        left to ceval */
@@ -452,36 +433,34 @@ le_gen_to_run(PyThreadState *tstate, le_frame_t *f, le_code_extra_t *x,
         return NULL;
     }
     x->cold = 0;
-    p = resume_point(x, co, le_frame_lasti(f));
-    if (p == NULL || !le_frame_iterators_real(f, nstack))
+    t = le_gen_direct_table(co, x);
+    if (t == NULL || !le_frame_iterators_real(f, nstack))
         return NULL;
-    if (p->code != NULL) {
-        if (p->code == Py_None || p->globals != globals ||
-            p->builtins != builtins)
-            return NULL;
-        direct_entry_put(x, f, (CodeBufferObject *)p->code);
-        return (CodeBufferObject *)p->code;
+    if (t->globals == NULL) {
+        t->globals = globals;
+        t->builtins = builtins;
     }
+    else if (t->globals != globals || t->builtins != builtins)
+        return NULL;
+    blocks = t->blocks;
+    i = le_gen_direct_index(f);
+    if (blocks[i] != NULL)
+        return blocks[i] == (CodeBufferObject *)Py_None ? NULL : blocks[i];
 #if !LE_HAS_EXCEPTION_TABLE
     /* a coroutine's yield in an exception handler (mergepoints.c:
        handler_yields_kept) resumes in ceval, which has the handler's
        blocks */
     if (psyco_in_handler(co, resume_start(le_frame_lasti(f)))) {
-        Py_INCREF(Py_None);
-        p->code = Py_None;
-        p->globals = globals;
-        p->builtins = builtins;
+        blocks[i] = (CodeBufferObject *)Py_None;
         return NULL;
     }
 #endif
     codebuf = compile_resume(f, x, x->merge_points, nstack);
     if (codebuf == NULL)
         return NULL; /* out of memory */
-    Py_INCREF(codebuf);
-    p->code = (PyObject *)codebuf;
-    p->globals = globals;
-    p->builtins = builtins;
-    direct_entry_put(x, f, codebuf);
+    blocks[i] = codebuf;
+    t->entries[i] = codebuf->codestart;
+    LE_RELOC_SLOT(&t->entries[i]);
     return codebuf;
 }
 
@@ -517,6 +496,7 @@ LeGen_Run(PyThreadState *tstate, CodeBufferObject *codebuf, le_frame_t *f,
     stack_frame_info_t **finfo = &no_frames;
     FrameRuntime fr;
     PyObject *result;
+    bool popped;
     long args[2];
     extra_assert(RUN_ARGC(codebuf) == 2);
     if (le_recursion_enter(tstate)) {
@@ -527,9 +507,7 @@ LeGen_Run(PyThreadState *tstate, CodeBufferObject *codebuf, le_frame_t *f,
         return NULL;
 #endif
     }
-    psyco_frame_start_register(&fr, f, &finfo);
-    le_frame_push(tstate, f);
-    le_frame_set_executing(f, 1);
+    run_enter(tstate, &fr, f, &finfo);
     args[0] = (long)f;
     args[1] = (long)sent;
     le_gen_frame_run(f);
@@ -541,19 +519,13 @@ LeGen_Run(PyThreadState *tstate, CodeBufferObject *codebuf, le_frame_t *f,
         result = psyco_async_gen_wrap(v);
         Py_DECREF(v);
     }
-#if LE_HAS_EVAL_FRAME_POPS
-    if (fr.popped) {
-        /* ceval ran it on to a yield or its end (frames.c:
-           psyco_resume_run) */
-        le_recursion_leave(tstate);
-        psyco_frame_start_unregister(&fr);
+    /* ceval may have run it on to a yield or its end */
+    popped = run_popped(&fr);
+    if (!popped)
+        le_gen_frame_end(f, result);
+    run_leave(tstate, &fr);
+    if (popped)
         return result;
-    }
-#endif
-    le_gen_frame_end(f, result);
-    le_frame_set_current(tstate, le_frame_back(f));
-    le_recursion_leave(tstate);
-    psyco_frame_start_unregister(&fr);
 #if LE_HAS_EVAL_FRAME_POPS
     result = le_gen_frame_leave(tstate, f, result, frame_done);
 #endif
