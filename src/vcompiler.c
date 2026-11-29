@@ -438,6 +438,7 @@ psyco_duplicate(PsycoObject *po)
 
     /* the rest of the data is copied with no change */
     result->respawn_cnt = po->respawn_cnt;
+    result->respawn_value = po->respawn_value;
     result->respawn_proxy = po->respawn_proxy;
     result->mp_serial = po->mp_serial;
     result->code = po->code;

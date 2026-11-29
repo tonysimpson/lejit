@@ -179,6 +179,16 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
                  Source argsources[], int argcount,
                  struct stack_frame_info_s *finfo, int through_c,
                  vinfo_t *vfunc);
+/* A return of 'retval', still virtual, unmade (x64/iencoding.c): its parts
+   loaded into their registers, each object part owned by the caller, and
+   its pattern given, to be returned in RAX; 0, with nothing emitted, if it
+   can't be so returned */
+EXTERNFN long
+psyco_vret_prepare(PsycoObject *po, vinfo_t *retval);
+/* the object of a virtual return with 'pattern' and 'parts'
+   (psyco_vret_box_glue); NULL for pattern 0 */
+EXTERNFN PyObject *
+psyco_vret_box(long pattern, long *parts);
 /* As psyco_call_psyco, to the compiled code at 'ventry' (run time), with
    'vframe' (run time) in the word above the callee's own slot, where the
    record says to find it (Python/frames.h:on_gen_frame). The callee's

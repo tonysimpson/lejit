@@ -21,6 +21,9 @@
 #include "../segments.h"
 #include "../vcompiler.h"
 #include "ipyencoding.h"
+#include "../pycodegen.h"
+#include "../Objects/pfloatobject.h"
+#include "../Objects/plongobject.h"
 
 /* RBP is allocated only where CPython's C doesn't keep it as the frame
    pointer (LE_KEEPS_FRAME_POINTERS, from setup.py) */
@@ -847,6 +850,9 @@ xmm_spill_args(PsycoObject *po, code_t *code, Source argsources[],
     return code;
 }
 
+static vinfo_t *
+vret_received(PsycoObject *po, int through_c);
+
 DEFINEFN
 vinfo_t *
 psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
@@ -862,7 +868,6 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     int stack_correction;
     long reg_pos[REG_TOTAL];
     vinfo_t *vresult;
-    condition_code_t cc;
 
     po->pr.class_unchecked = 1; /* the callee may assign __class__ */
     po->pr.python_call = 1;
@@ -956,20 +961,19 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
         POP_CC();
 
     END_CODE
-    /* leave the depth counted by the caller (psyco_call_pyfunc) before the
-       error check, with the result in a register and no reference yet, so
-       that the error path doesn't release it */
+    /* RAX below LE_VRET_LIMIT is an error or a virtual return, whose parts
+       are still in their registers */
+    BEGIN_CODE
+    NEED_CC();
+    CMP_I32_R(LE_VRET_LIMIT, REG_X64_RAX);
+    END_CODE
+    if (runtime_condition_f(po, CC_uL))
+        return vret_received(po, through_c);
+    /* leave the depth counted by the caller (psyco_call_pyfunc), with the
+       result in a register */
     vresult = run_time_result(po, CfReturnTypePtr);
     if (!psyco_leave_recursive_call(po, through_c)) {
         vinfo_decref(vresult, po);
-        return NULL;
-    }
-    cc = integer_non_null(po, vresult);
-    if (cc == CC_ERROR || !runtime_condition_t(po, cc)) {
-        vinfo_decref(vresult, po);
-        if (cc != CC_ERROR)
-            PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)),
-                               NULL);
         return NULL;
     }
     vresult->source = add_rtref(vresult->source);
@@ -1409,4 +1413,387 @@ psyco_int32_nonzero_in(PsycoObject *po, vinfo_t *vbase, long offset)
     CMP_I8_DO(0, getreg(vbase->source), offset);
     END_CODE
     return CC_NE;
+}
+
+/*****************************************************************/
+/***   Virtual returns                                         ***/
+
+/* A separately compiled callee whose return value is still virtual returns
+   it unmade: nothing has seen it, so nothing can tell. Its shape (what it
+   is made of, down to its run-time words) is interned here as a pattern, a
+   number below LE_VRET_LIMIT returned in RAX, and its run-time words, the
+   parts, go in psyco_vret_regs. The caller compiles the code after the call
+   per pattern seen there (vret_received), and C callers get the object made
+   (psyco_vret_box). Only ints, bools and floats are returned so. Patterns
+   are never freed: a shape holds no object but static ones, so none
+   outlives what it names. */
+DEFINEVAR const reg_t psyco_vret_regs[LE_VRET_PARTS] = {
+    REG_X64_RDX, REG_X64_RCX, REG_X64_RSI,
+    REG_X64_RDI, REG_X64_R8,  REG_X64_R9};
+
+#define VR_NODES 24
+#define VR_NONE 0
+#define VR_CONST 1   /* value, and the constant's SkFlag... */
+#define VR_PART 2    /* part number, VR_OBJ | VR_NONNEG */
+#define VR_VIRTUAL 3 /* source_virtual_t, item count */
+#define VR_OBJ 1     /* the part is an object; the caller owns it */
+#define VR_NONNEG 2
+/* how many patterns a call site compiles before it makes the rest real */
+#define VR_SITE_PATTERNS 4
+
+/* how psyco_vret_box makes a pattern's object, from the one part holding
+   its value */
+#define VRF_NONE 0
+#define VRF_LONG 1
+#define VRF_BOOL 2
+#define VRF_FLOAT 3
+
+typedef struct {
+    int nitems; /* the items are triples, as VR_... */
+    long *items;
+    int kind;  /* VRF_... */
+    int vpart; /* the part holding the value */
+} vret_shape_t;
+
+static vret_shape_t *vret_shapes[LE_VRET_LIMIT];
+static int vret_count = 1; /* 0 is an error */
+static PyObject *vret_index = NULL;
+
+struct vr_walk {
+    long items[3 * VR_NODES];
+    int count;
+    vinfo_t *parts[LE_VRET_PARTS];
+    unsigned char pflags[LE_VRET_PARTS];
+    int nparts;
+};
+
+/* an object a pattern may name: one that lives for good */
+static bool
+vr_static_object(PyObject *o)
+{
+    if (o == NULL || o == Py_None || o == Py_True || o == Py_False ||
+        o == Py_Ellipsis || o == Py_NotImplemented)
+        return true;
+    if (PyType_Check(o))
+        return !(((PyTypeObject *)o)->tp_flags & Py_TPFLAGS_HEAPTYPE);
+    return false;
+}
+
+static bool
+vr_add(struct vr_walk *w, long kind, long value, long extra)
+{
+    if (w->count + 3 > 3 * VR_NODES)
+        return false;
+    w->items[w->count++] = kind;
+    w->items[w->count++] = value;
+    w->items[w->count++] = extra;
+    return true;
+}
+
+static bool
+vr_part(struct vr_walk *w, vinfo_t *vi, unsigned char flags)
+{
+    int j;
+    for (j = 0; j < w->nparts; j++)
+        if (w->parts[j] == vi)
+            break;
+    if (j == w->nparts) {
+        if (j == LE_VRET_PARTS)
+            return false;
+        w->parts[j] = vi;
+        w->pflags[j] = flags;
+        w->nparts++;
+    }
+    else if (w->pflags[j] != flags)
+        return false;
+    return vr_add(w, VR_PART, j, flags);
+}
+
+/* an item of the returned virtual: a constant or a run-time word */
+static bool
+vr_walk_item(struct vr_walk *w, vinfo_t *vi, bool obj)
+{
+    if (vi == NULL)
+        return vr_add(w, VR_NONE, 0, 0);
+    switch (gettime(vi->source)) {
+        case RunTime:
+            if (vi->source & (RunTime_MaybeNull | RunTime_Megamorphic))
+                return false;
+            if (!obj && has_rtref(vi->source))
+                return false;
+            return vr_part(w, vi,
+                           (obj ? VR_OBJ : 0) |
+                               (is_rtnonneg(vi->source) ? VR_NONNEG : 0));
+        case CompileTime: {
+            source_known_t *sk = CompileTime_Get(vi->source);
+            long flags = sk->refcount1_flags & SkFlagMask;
+            if (obj || (flags & SkFlagPyObj)) {
+                if (!vr_static_object((PyObject *)sk->value))
+                    return vr_part(w, vi, VR_OBJ | VR_NONNEG);
+                flags &= ~SkFlagBorrowed;
+            }
+            return vr_add(w, VR_CONST, sk->value, flags);
+        }
+        default:
+            return false;
+    }
+}
+
+/* the VRF_... kind of a walked virtual int, bool or float whose value is
+   its one part, a word (put in '*vpart'); VRF_NONE for anything else */
+static int
+vr_kind(vinfo_t *vi, const struct vr_walk *w, int *vpart)
+{
+    source_virtual_t *sv = VirtualTime_Get(vi->source);
+    int kind, field;
+    const long *f;
+    if (sv == &psyco_computed_long)
+        kind = VRF_LONG, field = iLONG_VALUE;
+    else if (sv == &psyco_computed_bool)
+        kind = VRF_BOOL, field = iLONG_VALUE;
+    else if (sv == &psyco_computed_float)
+        kind = VRF_FLOAT, field = iFLOAT_OB_FVAL;
+    else
+        return VRF_NONE;
+    if (field >= vi->array->count || w->nparts != 1)
+        return VRF_NONE;
+    f = w->items + 3 * (field + 1);
+    if (f[0] != VR_PART || (f[2] & VR_OBJ))
+        return VRF_NONE;
+    *vpart = (int)f[1];
+    return kind;
+}
+
+/* the shape of 'vi', virtual, walked into 'w'; its VRF_... kind, or
+   VRF_NONE if it can't be returned unmade */
+static int
+vr_walk(struct vr_walk *w, vinfo_t *vi, int *vpart)
+{
+    source_virtual_t *sv = VirtualTime_Get(vi->source);
+    int i, n = vi->array->count;
+    if (sv->direct_compute_fn == NULL ||
+        psyco_vsource_cc(vi->source) != CC_ALWAYS_FALSE ||
+        psyco_frame_word_index(vi) >= 0)
+        return VRF_NONE;
+    if (!vr_add(w, VR_VIRTUAL, (long)sv, n))
+        return VRF_NONE;
+    for (i = 0; i < n; i++) {
+        long mask = sv->pyobject_mask;
+        bool o = i < LONG_BIT - 1 ? (mask >> i) & 1 : mask < 0;
+        if (!vr_walk_item(w, vi->array->items[i], o))
+            return VRF_NONE;
+    }
+    return vr_kind(vi, w, vpart);
+}
+
+/* the pattern of the walked shape, interned; 0 if the table is full */
+static long
+vr_intern(struct vr_walk *w, int kind, int vpart)
+{
+    PyObject *key, *found, *et, *ev, *etb;
+    vret_shape_t *sh;
+    long pattern = 0;
+    PyErr_Fetch(&et, &ev, &etb);
+    if (vret_index == NULL && (vret_index = PyDict_New()) == NULL)
+        OUT_OF_MEMORY();
+    key = PyBytes_FromStringAndSize((char *)w->items, w->count * sizeof(long));
+    if (key == NULL)
+        OUT_OF_MEMORY();
+    found = PyDict_GetItem(vret_index, key);
+    if (found != NULL)
+        pattern = PyLong_AsLong(found);
+    else if (vret_count < LE_VRET_LIMIT) {
+        PyObject *num = PyLong_FromLong(vret_count);
+        sh = PyMem_Malloc(sizeof(vret_shape_t));
+        if (sh == NULL || num == NULL ||
+            (sh->items = PyMem_Malloc(w->count * sizeof(long))) == NULL ||
+            PyDict_SetItem(vret_index, key, num) < 0)
+            OUT_OF_MEMORY();
+        Py_DECREF(num);
+        sh->nitems = w->count;
+        memcpy(sh->items, w->items, w->count * sizeof(long));
+        sh->kind = kind;
+        sh->vpart = vpart;
+        pattern = vret_count;
+        vret_shapes[vret_count++] = sh;
+    }
+    Py_DECREF(key);
+    PyErr_Restore(et, ev, etb);
+    return pattern;
+}
+
+DEFINEFN
+long
+psyco_vret_prepare(PsycoObject *po, vinfo_t *retval)
+{
+    struct vr_walk w;
+    long pattern;
+    int j, kind, vpart = 0;
+    w.count = w.nparts = 0;
+    kind = vr_walk(&w, retval, &vpart);
+    if (kind == VRF_NONE)
+        return 0;
+    pattern = vr_intern(&w, kind, vpart);
+    if (pattern == 0)
+        return 0;
+    BEGIN_CODE
+    if (psyco_xmm_live(po))
+        XMM_SPILL();
+    END_CODE
+    /* the caller owns each object part */
+    for (j = 0; j < w.nparts; j++) {
+        vinfo_t *v = w.parts[j];
+        if (!(w.pflags[j] & VR_OBJ))
+            continue;
+        if (is_compiletime(v->source)) {
+            PyObject *o = (PyObject *)CompileTime_Get(v->source)->value;
+            BEGIN_CODE
+            INC_KNOWN_OB_REFCNT(o);
+            END_CODE
+        }
+        else
+            need_reference(po, v);
+    }
+    /* what a run-time part's known fields hold goes now, as a real
+       return's does (pycompiler.c:exit_function) */
+    for (j = 0; j < w.nparts; j++) {
+        vinfo_t *v = w.parts[j];
+        if (v->array->count > 0) {
+            array_delete(v->array, po);
+            v->array = NullArray;
+        }
+    }
+    BEGIN_CODE
+    for (j = 0; j < w.nparts; j++) {
+        vinfo_t *v = w.parts[j];
+        LOAD_REG_FROM(v->source, psyco_vret_regs[j]);
+    }
+    END_CODE
+    for (j = 0; j < w.nparts; j++)
+        if (is_runtime(w.parts[j]->source))
+            w.parts[j]->source = remove_rtref(w.parts[j]->source);
+    return pattern;
+}
+
+DEFINEFN
+PyObject *
+psyco_vret_box(long pattern, long *parts)
+{
+    vret_shape_t *sh;
+    long value;
+    if (pattern == 0)
+        return NULL;
+    sh = vret_shapes[pattern];
+    value = parts[sh->vpart];
+    switch (sh->kind) {
+        case VRF_LONG:
+            return PyLong_FromLong(value);
+        case VRF_BOOL:
+            return PyBool_FromLong(value);
+        case VRF_FLOAT: {
+            double d;
+            memcpy(&d, &value, sizeof(d));
+            return PyFloat_FromDouble(d);
+        }
+    }
+    psyco_fatal_msg("a virtual return's pattern has no kind");
+    return NULL;
+}
+
+/* the value of 'items' from '*k' on, its parts taken from their
+   registers into ones of the caller's */
+static vinfo_t *
+vr_received_value(PsycoObject *po, const long *items, int *k, vinfo_t **parts)
+{
+    long kind = items[*k], value = items[*k + 1], extra = items[*k + 2];
+    vinfo_t *v;
+    int i;
+    *k += 3;
+    switch (kind) {
+        case VR_CONST:
+            if (extra & SkFlagPyObj)
+                Py_INCREF((PyObject *)value); /* the constant's owner's */
+            return vinfo_new(CompileTime_NewSk(sk_new(value, extra)));
+        case VR_PART:
+            if (parts[value] == NULL) {
+                reg_t rg;
+                BEGIN_CODE
+                NEED_FREE_REG(rg);
+                MOV_R_R(rg, psyco_vret_regs[value]);
+                END_CODE
+                parts[value] = new_rtvinfo(po, rg, (extra & VR_OBJ) != 0,
+                                           (extra & VR_NONNEG) != 0);
+            }
+            else
+                vinfo_incref(parts[value]);
+            return parts[value];
+        case VR_VIRTUAL:
+            v = vinfo_new(VirtualTime_New((source_virtual_t *)value));
+            v->array = array_new(extra);
+            for (i = 0; i < extra; i++)
+                v->array->items[i] = vr_received_value(po, items, k, parts);
+            return v;
+        default:
+            return NULL;
+    }
+}
+
+/* the call's result, RAX below LE_VRET_LIMIT: compiled per value seen
+   there, a chain of tests each a respawn, then the object made */
+static vinfo_t *
+vret_received(PsycoObject *po, int through_c)
+{
+    long p = po->respawn_value;
+    vinfo_t *vresult;
+    condition_code_t cc;
+    int k;
+    for (k = 0;; k++) {
+        if (k == VR_SITE_PATTERNS || p < 0) {
+            BEGIN_CODE
+            CALL_I(psyco_vret_box_glue);
+            END_CODE
+            vresult = run_time_result(po, CfReturnTypePtr);
+            if (!psyco_leave_recursive_call(po, through_c)) {
+                vinfo_decref(vresult, po);
+                return NULL;
+            }
+            cc = integer_non_null(po, vresult);
+            if (cc == CC_ERROR || !runtime_condition_t(po, cc)) {
+                vinfo_decref(vresult, po);
+                if (cc != CC_ERROR)
+                    PycException_Raise(
+                        po, vinfo_new(VirtualTime_New(&ERtPython)), NULL);
+                return NULL;
+            }
+            vresult->source = add_rtref(vresult->source);
+            return vresult;
+        }
+        BEGIN_CODE
+        NEED_CC();
+        if (p == 0)
+            TEST_R_R(REG_X64_RAX, REG_X64_RAX);
+        else
+            CMP_I32_R(p, REG_X64_RAX);
+        END_CODE
+        if (!runtime_condition_f(po, CC_NE))
+            break;
+        p = po->respawn_value;
+    }
+    if (p == 0) {
+        if (psyco_leave_recursive_call(po, through_c))
+            PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)),
+                               NULL);
+        return NULL;
+    }
+    {
+        vret_shape_t *sh = vret_shapes[p];
+        vinfo_t *parts[LE_VRET_PARTS] = {NULL};
+        int i = 0;
+        vresult = vr_received_value(po, sh->items, &i, parts);
+    }
+    if (!psyco_leave_recursive_call(po, through_c)) {
+        vinfo_decref(vresult, po);
+        return NULL;
+    }
+    return vresult;
 }

@@ -88,6 +88,13 @@ typedef enum {
 
 #define REG_ANY_CALLEE_SAVED REG_X64_RBX /* saved by C functions */
 #define REG_FUNCTIONS_RETURN REG_X64_RAX
+/* A separately compiled callee may return a value still virtual
+   (codegen.h:psyco_vret_prepare): RAX below LE_VRET_LIMIT is then 0 for
+   an error or the value's pattern, and its parts are in these registers,
+   which compiled code never allocates */
+#define LE_VRET_LIMIT 4096
+#define LE_VRET_PARTS 6
+EXTERNVAR const reg_t psyco_vret_regs[LE_VRET_PARTS];
 #define REG_TRANSIENT_1 REG_X64_R10
 #define REG_TRANSIENT_2 REG_X64_R11
 
@@ -807,6 +814,12 @@ psyco_write_far_jump(code_t *code, code_t *target);
 #define CMP_I8_DR(i, rm)                                \
     DIRECT_ENCODING(false, 1, 0x83, 0, 0, 0xF8, 0, rm); \
     WRITE_8BIT(i)
+/* @asm: cmp {rm}, {i:i32} */
+#define CMP_I32_R(i, rm)                                   \
+    do {                                                   \
+        DIRECT_ENCODING(true, 1, 0x81, 0, 0, 0xF8, 0, rm); \
+        WRITE_32BIT(i);                                    \
+    } while (0)
 #define CMP_I_R(i1, r2)                                        \
     do {                                                       \
         if (FITS_IN_8BITS(i1)) {                               \

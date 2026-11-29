@@ -967,14 +967,20 @@ respawn_check(respawn_t *rs, PsycoObject *po)
 }
 #endif
 
+/* RAX as compiled code left it at the stub that is entering the compiler:
+   after a call, 0 or a virtual return's pattern (psyco_call_psyco). Read
+   at once, before anything can run that may enter another stub. */
+static long psyco_stub_rax;
+
 static code_t *
-do_respawn_body(respawn_t *rs);
+do_respawn_body(respawn_t *rs, long rax);
 /* a stub function: 'value' (RSI) is used only by promotions */
 static code_t *
 do_respawn(respawn_t *rs, long value)
 {
     code_t *r;
     le_compile_guard_t g;
+    long rax = psyco_stub_rax;
 #if LE_CODESTATS
     long t0 = le_now_ns();
     psyco_cs_load_respawn = false;
@@ -983,7 +989,7 @@ do_respawn(respawn_t *rs, long value)
     psyco_guard_push(&g);
     if (sigsetjmp(g.env, 0) != 0)
         psyco_guard_retry(&g); /* the replay starts from the snapshot again */
-    r = do_respawn_body(rs);
+    r = do_respawn_body(rs, rax);
     psyco_guard_pop(&g);
     LE_COMPILE_END(LE_ENTER_RESPAWN);
     r = psyco_code_moved(r);
@@ -997,7 +1003,7 @@ do_respawn(respawn_t *rs, long value)
 }
 
 static code_t *
-do_respawn_body(respawn_t *rs)
+do_respawn_body(respawn_t *rs, long rax)
 {
     /* called when entering a not-compiled branch requiring a respawn */
     code_t *code;
@@ -1035,6 +1041,8 @@ do_respawn_body(respawn_t *rs)
     codebuf->snapshot.fz_stuff.respawning = rs;
     codebuf->snapshot.fz_respawned_cnt = rs->respawn_cnt;
     codebuf->snapshot.fz_respawned_from = firstcodebuf;
+    codebuf->snapshot.fz_respawn_value =
+        rax >= 0 && rax < LE_VRET_LIMIT ? rax : -1;
     po->code = insn_code_label(codebuf->codestart);
     /* respawn by restarting the Python compiler at the beginning of the
        instruction where it left. It will probably re-emit a few machine
@@ -1081,6 +1089,7 @@ psyco_respawn_detected(PsycoObject *po)
           do_respawn(). */
     if (current == rs->respawn_from) {
         /* respawn finished */
+        po->respawn_value = codebuf->snapshot.fz_respawn_value;
 #if ALL_CHECKS
         respawn_check(rs, po);
 #endif
@@ -1096,6 +1105,7 @@ psyco_respawn_detected(PsycoObject *po)
              nextblock = nextblock->snapshot.fz_respawned_from)
             respawn_cnt = nextblock->snapshot.fz_respawned_cnt;
         codebuf->snapshot.fz_respawned_from = nextblock;
+        po->respawn_value = nextblock->snapshot.fz_respawn_value;
         po->respawn_cnt = -respawn_cnt;
         /* where that block's compile built its snapshot */
         Psyco_ForgetConstantClasses(po);
@@ -1187,10 +1197,11 @@ typedef struct {
    stub copies it there). Respawn and pause functions take only the closure;
    under SysV the extra argument is harmless. */
 DEFINEFN code_t *
-psyco_stub_enter(void *record, long value)
+psyco_stub_enter(void *record, long value, long rax)
 {
     stub_record_t *r = (stub_record_t *)record;
     code_t *result;
+    psyco_stub_rax = rax;
     LE_OWNER_ENTER(r->owner);
     result = r->fn(r + 1, value);
     LE_OWNER_LEAVE();
@@ -1400,7 +1411,7 @@ owner_buf_index(le_owner_t *o, CodeBufferObject *b)
 }
 
 DEFINEFN code_t *
-psyco_respawn_enter(code_t *record)
+psyco_respawn_enter(code_t *record, long rax)
 {
     pooled_respawn_t r;
     le_owner_t *o;
@@ -1414,6 +1425,7 @@ psyco_respawn_enter(code_t *record)
 #if ALL_CHECKS
     rs.check = *r.check;
 #endif
+    psyco_stub_rax = rax;
     LE_OWNER_ENTER(o);
     result = do_respawn(&rs, 0);
     LE_OWNER_LEAVE();
