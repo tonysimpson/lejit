@@ -2117,6 +2117,59 @@ psyco_long_from_word(PsycoObject *po, vinfo_t *x, PyObject *const *table,
     return v;
 }
 
+/*   [ob_size] s = size >> 63; size = (size ^ s) - s; jz DONE   (the digit
+                count; zero may have no digit)
+     [lv_tag]  s = -((size >> 1) & 1); size >>= 3   (negative flag 2)
+     size >>= 1                                     (1 for two digits)
+     hi = digit[size]; hi &= -size; hi <<= PyLong_SHIFT
+     size = digit[0] + hi; size = (size ^ s) - s
+   DONE: */
+DEFINEFN vinfo_t *
+psyco_long_two_digits(PsycoObject *po, vinfo_t *v, vinfo_t *size)
+{
+    vinfo_t *r;
+    reg_t rg, base, hi, sign = REG_TRANSIENT_2;
+    const long digits = offsetof(PyLongObject, LE_PyLongObject_digits);
+    BEGIN_CODE
+    NEED_CC();
+    COPY_IN_REG(size, rg);
+    if (is_runtime(v->source) && !RUNTIME_REG_IS_NONE(v))
+        base = RUNTIME_REG(v);
+    else {
+        base = REG_TRANSIENT_1;
+        LOAD_REG_FROM(v->source, base);
+    }
+    NEED_FREE_REG_COND(hi, hi != rg && hi != base);
+    MOV_R_R(sign, rg);
+#if LE_HAS_LONG_VALUE
+    SHIFT_RIGHT_BY(sign, 1);
+    AND_R_I8(sign, 1);
+    UNARY_INSTR_ON_REG(3, sign); /* neg */
+    SHIFT_RIGHT_BY(rg, 4);
+#else
+    SHIFT_SIGNED_RIGHT_BY(sign, 63);
+    XOR_R_R(rg, sign);
+    SUB_R_R(rg, sign);
+    BEGIN_SHORT_COND_JUMP(0, CC_E);
+    SHIFT_RIGHT_BY(rg, 1);
+#endif
+    MOV_DR_X8(hi, base, digits, rg, 4);
+    UNARY_INSTR_ON_REG(3, rg); /* neg */
+    AND_R_R(hi, rg);
+    SHIFT_LEFT_BY(hi, PyLong_SHIFT);
+    MOV_DR_O(rg, base, digits);
+    ADD_R_R(rg, hi);
+    XOR_R_R(rg, sign);
+    SUB_R_R(rg, sign);
+#if !LE_HAS_LONG_VALUE
+    END_SHORT_JUMP(0);
+#endif
+    END_CODE
+    r = vinfo_new(RunTime_New(rg, false, false));
+    REG_NUMBER(po, rg) = r;
+    return r;
+}
+
 #if !LE_HAS_LONG_VALUE
 DEFINEFN vinfo_t *
 psyco_long_size_times_digit(PsycoObject *po, vinfo_t *v, vinfo_t *size)

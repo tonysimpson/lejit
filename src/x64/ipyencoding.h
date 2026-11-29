@@ -462,6 +462,13 @@ EXTERNFN vinfo_t *
 psyco_long_from_word(PsycoObject *po, vinfo_t *x, PyObject *const *table,
                      long low, long count, bool incref);
 
+/* The value of int 'v' at run time, given its ob_size or lv_tag 'size' of
+   at most two digits: each digit read only where the int has it, as the
+   high digit indexed by the count, masked off for one. One path for every
+   value. */
+EXTERNFN vinfo_t *
+psyco_long_two_digits(PsycoObject *po, vinfo_t *v, vinfo_t *size);
+
 #if !LE_HAS_LONG_VALUE
 /* MEDIUM_VALUE of int 'v' at run time, given its ob_size 'size' of -1, 0 or
    1: ob_size times the first digit, read only when ob_size isn't 0, since

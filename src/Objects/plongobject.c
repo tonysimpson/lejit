@@ -11,7 +11,8 @@
  * virtual operand is its whole word instead, with no range test: + - *
  * with the processor's overflow test (only an overflow goes to the slot),
  * & | ^, the left side of >>, compares, and a dividend over a constant
- * divisor.
+ * divisor. & | ^ and the left side of >> take a real int of up to two
+ * digits too.
  *
  * + - * unary - ~ + abs(), bool, / and ** are translated from
  * longobject.c with the word representation (below). Not translated: the
@@ -749,12 +750,59 @@ plong_richcompare(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op)
    long_and etc. work on digit arrays with no one-digit fast path, but
    3.12's long_and/long_or/long_xor have one (_PyLong_IsCompact), which
    the word representation could translate there. & | ^ are exact on any
-   two's-complement words, so a virtual int is its whole word. A word
+   two's-complement words, so a virtual int is its whole word and a real
+   one may have two digits (bitop_word). A word
    shift has Python's meaning for >> (a count of 64 or more gives the
    sign, a negative one raises ValueError, as integer_rshift does), on any
    word; for << the count must be at most 32 and the value one digit,
    which keeps the result inside a word. */
 enum { OP_AND, OP_OR, OP_XOR, OP_LSHIFT, OP_RSHIFT };
+
+/* An operand of & | ^ or the left side of >>, which are exact on any word,
+   as a word in *pw: a virtual int's or a run-time int's kept word, a
+   constant's value if it fits, or a run-time int of up to two digits read
+   with no split. Not kept as the int's word: other code takes a run-time
+   int's word to be range-tested. 1; 0 if it doesn't fit (the caller falls
+   back); -1 on error or promotion. */
+static int
+bitop_word(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
+{
+    vinfo_t *size;
+    condition_code_t cc;
+    vinfo_t *w = PsycoLong_IsVirtual(v) || is_runtime(v->source)
+                     ? vinfo_getitem(v, iLONG_VALUE)
+                     : NULL;
+    if (w != NULL) {
+        vinfo_incref(w);
+        *pw = w;
+        return 1;
+    }
+    if (is_compiletime(v->source)) {
+        int overflow;
+        long value = PyLong_AsLongAndOverflow(
+            (PyObject *)CompileTime_Get(v->source)->value, &overflow);
+        if (overflow != 0)
+            return 0;
+        *pw = vinfo_new(CompileTime_New(value));
+        return 1;
+    }
+    cc = PsycoLong_SizeWithin(po, v, 2);
+    if (cc == CC_ERROR)
+        return -1;
+    if (!runtime_condition_t(po, cc))
+        return 0;
+#if LE_HAS_LONG_VALUE
+    size = psyco_get_const(po, v, LONG_lv_tag);
+#else
+    size = psyco_get_const(po, v, LONG_ob_size);
+#endif
+    if (size == NULL)
+        return -1;
+    if (!is_runtime(size->source))
+        return read_medium_value(po, v, pw);
+    *pw = psyco_long_two_digits(po, v, size);
+    return *pw != NULL ? 1 : -1;
+}
 
 static vinfo_t *
 plong_bitop(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op, void *slot)
@@ -764,11 +812,11 @@ plong_bitop(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op, void *slot)
     if (r <= 0)
         return r < 0 ? NULL : psyco_vi_NotImplemented();
     r = op == OP_LSHIFT ? plong_medium_value(po, v, &a)
-                        : PsycoLong_Word(po, v, &a);
+                        : bitop_word(po, v, &a);
     if (r <= 0)
         return r < 0 ? NULL : plong_fallback2(po, slot, v, w);
     r = op == OP_LSHIFT || op == OP_RSHIFT ? plong_medium_value(po, w, &b)
-                                           : PsycoLong_Word(po, w, &b);
+                                           : bitop_word(po, w, &b);
     if (r <= 0) {
         vinfo_decref(a, po);
         return r < 0 ? NULL : plong_fallback2(po, slot, v, w);

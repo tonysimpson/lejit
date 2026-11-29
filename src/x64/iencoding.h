@@ -688,6 +688,10 @@ psyco_write_far_jump(code_t *code, code_t *target);
 #define MOV_R_X8(r, base, offset, index, scale)                            \
     SIB_ENCODING(false, true, 1, 0x8B, 0, 0, 0, 8, r, base, offset, index, \
                  scale)
+/* @asm: mov {r:d}, dword ptr [{base}+{index}*{scale}{offset:d8}] */
+#define MOV_DR_X8(r, base, offset, index, scale)                            \
+    SIB_ENCODING(false, false, 1, 0x8B, 0, 0, 0, 8, r, base, offset, index, \
+                 scale)
 /* @asm: mov qword ptr [{base}+{index}*{scale}{offset:d8}], {r} */
 #define MOV_X8_R(base, offset, index, scale, r)                            \
     SIB_ENCODING(false, true, 1, 0x89, 0, 0, 0, 8, r, base, offset, index, \
