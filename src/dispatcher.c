@@ -1523,6 +1523,7 @@ psyco_prepare_respawn_ex(PsycoObject *po, condition_code_t jmpcondition,
            first compile did, so a condition held in the flags is resolved the
            same way */
         psyco_resolved_cc(po, INVERT_CC(jmpcondition));
+        le_reloc_forget(0, (code_t *)po->respawn_proxy->codestart, po->code);
         po->code = (code_t *)po->respawn_proxy->codestart;
         INIT_CODE_EMISSION(po->code);
         return NULL;
@@ -1588,6 +1589,7 @@ PsycoObject_EmergencyCodeRoom(PsycoObject *po)
     }
     else {
         /* respawning case: trash everything written so far */
+        le_reloc_forget(0, (code_t *)po->respawn_proxy->codestart, po->code);
         po->code = (code_t *)po->respawn_proxy->codestart;
         INIT_CODE_EMISSION(po->code);
     }
