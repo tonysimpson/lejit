@@ -1377,16 +1377,16 @@ le_gil_calls(void **release, void **take)
     *take = (void *)PyEval_RestoreThread;
 }
 
-/* le_float_free_list. The description is read from the struct that holds
-   the list (the LE_HAS_ features below), then checked once against
-   CPython's own functions: every float popped while the list is emptied
-   is its head, with a refcount word of 1 and its type; every float freed
-   while it fills is pushed, linked to the head before, until a free leaves
-   it alone, which gives the most it keeps; the next float made is the last
-   pushed. While a tracer is set, which would see those floats, the check
-   waits for a later call, and compiled code calls CPython. A debug, statistics
-   or free-threaded build, a list no header describes, or any mismatch, and
-   compiled code calls CPython. */
+/* le_float_free_list, le_int_free_list. The description is read from the
+   struct that holds the list (the LE_HAS_ features below), then checked
+   once against CPython's own functions: every object popped while the list
+   is emptied is its head, with a refcount word of 1, its type and (an int)
+   its tag; every object freed while it fills is pushed, linked to the head
+   before, until a free leaves it alone, which gives the most it keeps; the
+   next object made is the last pushed. While a tracer is set, which would
+   see those objects, the check waits for a later call, and compiled code
+   calls CPython. A debug, statistics or free-threaded build, a list no
+   header describes, or any mismatch, and compiled code calls CPython. */
 #if (LE_HAS_FLOAT_STATE || LE_HAS_FLOAT_FREELIST_ITEMS || \
      LE_HAS_FREELIST_GENERIC) &&                          \
     !defined(Py_REF_DEBUG) && !defined(Py_TRACE_REFS) &&  \
@@ -1394,51 +1394,58 @@ le_gil_calls(void **release, void **take)
 #if LE_HAS_NEW_REFERENCE_TRACEMALLOC
 #include "internal/pycore_pymem.h" /* _Py_tracemalloc_config */
 #endif
-#define FLOAT_FREE_LIST_CHECKED 512 /* floats, more than any list keeps */
+#define FREE_LIST_CHECKED 512 /* objects, more than any list keeps */
 
 static Py_ssize_t
-float_free_count(const le_float_free_list_t *fl, char *interp)
+free_list_count(const le_free_list_t *fl, char *interp)
 {
     if (fl->count_is_int)
         return *(int *)(interp + fl->count_at);
     return *(Py_ssize_t *)(interp + fl->count_at);
 }
 
+/* what an object just made by 'make' must be: refcount word 1, the list's
+   type, and an int's tag that of one positive digit */
 static bool
-float_free_list_matches(le_float_free_list_t *fl)
+free_list_made(const le_free_list_t *fl, PyObject *made)
+{
+    return *(Py_ssize_t *)made == 1 && Py_TYPE(made) == fl->type &&
+           (fl->tag_at < 0 || *(uintptr_t *)((char *)made + fl->tag_at) == 8);
+}
+
+static bool
+free_list_matches(le_free_list_t *fl, PyObject *(*make)(void))
 {
     char *interp = (char *)PyThreadState_Get()->interp;
     void **head = (void **)(interp + fl->head_at);
-    PyObject *made[FLOAT_FREE_LIST_CHECKED];
+    PyObject *made[FREE_LIST_CHECKED];
     void *before;
     Py_ssize_t count;
     int n = 0, most = -1;
     bool ok = true;
-    while (ok && n < FLOAT_FREE_LIST_CHECKED) {
+    while (ok && n < FREE_LIST_CHECKED) {
         before = *head;
-        count = float_free_count(fl, interp);
-        made[n] = PyFloat_FromDouble(0.5);
+        count = free_list_count(fl, interp);
+        made[n] = make();
         if (made[n] == NULL) {
             PyErr_Clear();
             ok = false;
             break;
         }
         if (before != NULL)
-            ok =
-                made[n] == before && float_free_count(fl, interp) == count - 1;
-        ok = ok && *(Py_ssize_t *)made[n] == 1 &&
-             Py_TYPE(made[n]) == &PyFloat_Type;
+            ok = made[n] == before && free_list_count(fl, interp) == count - 1;
+        ok = ok && free_list_made(fl, made[n]);
         n++;
     }
     while (n > 0) {
         PyObject *f = made[--n];
         before = *head;
-        count = float_free_count(fl, interp);
+        count = free_list_count(fl, interp);
         Py_DECREF(f);
-        if (most < 0 && float_free_count(fl, interp) == count + 1)
+        if (most < 0 && free_list_count(fl, interp) == count + 1)
             ok = ok && *head == (void *)f &&
                  *(void **)((char *)f + fl->link_at) == before;
-        else if (float_free_count(fl, interp) == count && *head == before) {
+        else if (free_list_count(fl, interp) == count && *head == before) {
             if (most < 0)
                 most = (int)count;
         }
@@ -1448,8 +1455,8 @@ float_free_list_matches(le_float_free_list_t *fl)
     if (ok && most > 0) {
         PyObject *f;
         before = *head;
-        f = PyFloat_FromDouble(0.5);
-        ok = f != NULL && (void *)f == before;
+        f = make();
+        ok = f != NULL && (void *)f == before && free_list_made(fl, f);
         Py_XDECREF(f);
         PyErr_Clear();
     }
@@ -1457,24 +1464,66 @@ float_free_list_matches(le_float_free_list_t *fl)
     return ok && 0 < most && most < 128;
 }
 
-const le_float_free_list_t *
+/* where every list's thread state, interpreter and tracers are; false
+   where compiled code can't find them */
+static bool
+free_list_reached(le_free_list_t *fl)
+{
+#if LE_HAS_THREAD_LOCAL_TSTATE
+    if (!le_tstate_thread_offset(&fl->tstate_at))
+        return false;
+    fl->tstate_word = NULL;
+#else
+    fl->tstate_at = 0;
+    fl->tstate_word = le_tstate_current_address();
+#endif
+    fl->interp_at = offsetof(PyThreadState, interp);
+#if LE_HAS_NEW_REFERENCE_TRACEMALLOC
+    fl->tracing = &_Py_tracemalloc_config.tracing;
+#elif LE_HAS_NEW_REFERENCE_TRACEMALLOC_RUNTIME
+    fl->tracing = &_PyRuntime.tracemalloc.config.tracing;
+#else
+    fl->tracing = NULL;
+#endif
+    fl->tracer = NULL;
+#if LE_HAS_NEW_REFERENCE_TRACED
+#if LE_HAS_DEALLOC_HOOKS
+    fl->tracer = le_ref_tracer_word();
+#endif
+    if (fl->tracer == NULL)
+        return false;
+#endif
+    return true;
+}
+
+/* 1 where the list matches, -1 where not, 0 while a tracer is set (the
+   check waits for a later call) */
+static int
+free_list_found(le_free_list_t *fl, PyObject *(*make)(void))
+{
+    if ((fl->tracing != NULL && *fl->tracing) ||
+        (fl->tracer != NULL && *(void **)fl->tracer != NULL))
+        return 0;
+    return free_list_matches(fl, make) ? 1 : -1;
+}
+
+static PyObject *
+float_made(void)
+{
+    return PyFloat_FromDouble(0.5);
+}
+
+const le_free_list_t *
 le_float_free_list(void)
 {
-    static le_float_free_list_t fl;
+    static le_free_list_t fl;
     static int found = 0; /* 1 matches, -1 not */
     if (found != 0)
         return found > 0 ? &fl : NULL;
-#if LE_HAS_THREAD_LOCAL_TSTATE
-    if (!le_tstate_thread_offset(&fl.tstate_at)) {
+    if (!free_list_reached(&fl)) {
         found = -1;
         return NULL;
     }
-    fl.tstate_word = NULL;
-#else
-    fl.tstate_at = 0;
-    fl.tstate_word = le_tstate_current_address();
-#endif
-    fl.interp_at = offsetof(PyThreadState, interp);
 #if LE_HAS_FREELIST_GENERIC
     fl.head_at =
         offsetof(PyInterpreterState, object_state.freelists.floats.freelist);
@@ -1495,33 +1544,58 @@ le_float_free_list(void)
     fl.count_is_int = true;
     fl.link_at = offsetof(PyObject, ob_type);
 #endif
-#if LE_HAS_NEW_REFERENCE_TRACEMALLOC
-    fl.tracing = &_Py_tracemalloc_config.tracing;
-#elif LE_HAS_NEW_REFERENCE_TRACEMALLOC_RUNTIME
-    fl.tracing = &_PyRuntime.tracemalloc.config.tracing;
-#else
-    fl.tracing = NULL;
-#endif
-    fl.tracer = NULL;
-#if LE_HAS_NEW_REFERENCE_TRACED
-#if LE_HAS_DEALLOC_HOOKS
-    fl.tracer = le_ref_tracer_word();
-#endif
-    if (fl.tracer == NULL) {
+    fl.type = &PyFloat_Type;
+    fl.tag_at = -1;
+    found = free_list_found(&fl, float_made);
+    return found > 0 ? &fl : NULL;
+}
+
+#if LE_HAS_INT_FREE_LIST
+/* a medium int, past any small-int cache (3.15's ends at 1024) */
+static PyObject *
+int_made(void)
+{
+    return PyLong_FromLong(1 << 20);
+}
+
+const le_free_list_t *
+le_int_free_list(void)
+{
+    static le_free_list_t fl;
+    static int found = 0; /* 1 matches, -1 not */
+    if (found != 0)
+        return found > 0 ? &fl : NULL;
+    if (!free_list_reached(&fl)) {
         found = -1;
         return NULL;
     }
-#endif
-    /* checked later, where a tracer would see the check's floats */
-    if ((fl.tracing != NULL && *fl.tracing) ||
-        (fl.tracer != NULL && *(void **)fl.tracer != NULL))
-        return NULL;
-    found = float_free_list_matches(&fl) ? 1 : -1;
+    fl.head_at =
+        offsetof(PyInterpreterState, object_state.freelists.ints.freelist);
+    fl.count_at =
+        offsetof(PyInterpreterState, object_state.freelists.ints.size);
+    fl.count_is_int = false;
+    fl.link_at = 0;
+    fl.type = &PyLong_Type;
+    fl.tag_at = offsetof(PyLongObject, long_value.lv_tag);
+    found = free_list_found(&fl, int_made);
     return found > 0 ? &fl : NULL;
 }
 #else
-const le_float_free_list_t *
+const le_free_list_t *
+le_int_free_list(void)
+{
+    return NULL;
+}
+#endif
+#else
+const le_free_list_t *
 le_float_free_list(void)
+{
+    return NULL;
+}
+
+const le_free_list_t *
+le_int_free_list(void)
 {
     return NULL;
 }

@@ -1169,6 +1169,17 @@ def freelist_generic(s):
     return True, '%s:_Py_freelists.floats, %s:_Py_freelist' % (path, lpath)
 
 
+def int_free_list(s):
+    """the interpreter keeps a free list of compact ints,
+    object_state.freelists.ints, a struct _Py_freelist like the floats'"""
+    path, lists = s.struct('_Py_freelists')
+    if lists is None or 'ints' not in lists:
+        return False, 'Include, every header: no _Py_freelists.ints'
+    if '_Py_freelist' not in lists['ints']:
+        raise Unanswered('_Py_freelists.ints, but not a _Py_freelist')
+    return True, '%s:_Py_freelists.ints' % path
+
+
 def _new_reference_has(s, text):
     """the body of new_reference, else _Py_NewReference, in Objects/object.c
     has text; neither there is no"""
@@ -1915,6 +1926,7 @@ OBJECTS = [
     ('FLOAT_STATE', float_state),
     ('FLOAT_FREELIST_ITEMS', float_freelist_items),
     ('FREELIST_GENERIC', freelist_generic),
+    ('INT_FREE_LIST', int_free_list),
     ('NEW_REFERENCE_TRACEMALLOC', new_reference_tracemalloc),
     ('NEW_REFERENCE_TRACEMALLOC_RUNTIME', new_reference_tracemalloc_runtime),
     ('NEW_REFERENCE_TRACED', new_reference_traced),

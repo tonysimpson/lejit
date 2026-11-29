@@ -165,7 +165,7 @@ psyco_near_land(code_t *code, code_t *end)
 /* the running interpreter, whose float free list is at fl's offsets, in
    't' */
 static code_t *
-float_list_interp(code_t *code, const le_float_free_list_t *fl, reg_t t)
+free_list_interp(code_t *code, const le_free_list_t *fl, reg_t t)
 {
     if (fl->tstate_word == NULL)
         MOV_R_FS(t, fl->tstate_at);
@@ -179,8 +179,7 @@ float_list_interp(code_t *code, const le_float_free_list_t *fl, reg_t t)
 
 /* the list's count, in the interpreter in 't', changed by 'by' */
 static code_t *
-float_list_count_add(code_t *code, const le_float_free_list_t *fl, reg_t t,
-                     int by)
+free_list_count_add(code_t *code, const le_free_list_t *fl, reg_t t, int by)
 {
     if (fl->count_is_int) {
         ADD_DO_I8(t, fl->count_at, by);
@@ -191,29 +190,34 @@ float_list_count_add(code_t *code, const le_float_free_list_t *fl, reg_t t,
     return code;
 }
 
-/*   [type unknown] cmp [RG + ob_type], &PyFloat_Type; jne GENERIC
+/*   [type unknown] cmp [RG + ob_type], type; jne GENERIC
+     [ints]         cmp qword [RG + lv_tag], 16; jae GENERIC   (not compact)
      [ref tracer]   cmp qword [tracer], 0; jne GENERIC
      t = the interpreter; cmp count, most; jae GENERIC   (unsigned: a
                                     disabled list's -1 is above too)
      [RG + link] = [t + head]; [t + head] = RG; count += 1; jmp DONE
    GENERIC: */
 DEFINEFN code_t *
-psyco_float_push(code_t *code, const le_float_free_list_t *fl, reg_t rg,
-                 bool known, code_t **done)
+psyco_box_push(code_t *code, const le_free_list_t *fl, reg_t rg, bool known,
+               code_t **done)
 {
     reg_t t = REG_TRANSIENT_1, w = REG_TRANSIENT_2;
-    code_t *other = NULL, *traced = NULL, *full;
+    code_t *other = NULL, *large = NULL, *traced = NULL, *full;
     if (!known) {
-        MOV_R_I(w, (long)&PyFloat_Type);
+        MOV_R_I(w, (long)fl->type);
         CMP_R_O8(w, rg, CPY_OFFSET(PyObject, ob_type));
         code = short_jump(code, CC_NE, &other);
+    }
+    if (fl->tag_at >= 0) {
+        CMP_I8_O(16, rg, fl->tag_at);
+        code = short_jump(code, CC_NB, &large);
     }
     if (fl->tracer != NULL) {
         MOV_R_I(t, (long)fl->tracer);
         CMP_I8_A(0, t);
         code = short_jump(code, CC_NE, &traced);
     }
-    code = float_list_interp(code, fl, t);
+    code = free_list_interp(code, fl, t);
     if (fl->count_is_int) {
         CMP_I8_DO(fl->most, t, fl->count_at);
     }
@@ -224,10 +228,12 @@ psyco_float_push(code_t *code, const le_float_free_list_t *fl, reg_t rg,
     MOV_R_O(w, t, fl->head_at);
     MOV_O_R(rg, fl->link_at, w);
     MOV_O_R(t, fl->head_at, rg);
-    code = float_list_count_add(code, fl, t, 1);
+    code = free_list_count_add(code, fl, t, 1);
     code = near_jump(code, CC_ALWAYS_TRUE, done);
     if (other != NULL)
         short_jump_land(code, other);
+    if (large != NULL)
+        short_jump_land(code, large);
     if (traced != NULL)
         short_jump_land(code, traced);
     short_jump_land(code, full);
@@ -248,7 +254,7 @@ psyco_float_push(code_t *code, const le_float_free_list_t *fl, reg_t rg,
 DEFINEFN vinfo_t *
 psyco_float_from_double(PsycoObject *po, vinfo_t *fval)
 {
-    const le_float_free_list_t *fl = le_float_free_list();
+    const le_free_list_t *fl = le_float_free_list();
     char xmm_call = po->xmm_call;
     int xmm_live, xmm_area = 0;
     vinfo_t *v;
@@ -274,7 +280,7 @@ psyco_float_from_double(PsycoObject *po, vinfo_t *fval)
         MOVQ_QR_XMM(rv, XMM_HW(RUNTIME_REG(fval)));
     else
         MOV_R_R(rv, RUNTIME_REG(fval));
-    code = float_list_interp(code, fl, t);
+    code = free_list_interp(code, fl, t);
     MOV_R_O(rg, t, fl->head_at);
     TEST_R_R(rg, rg);
     code = short_jump(code, CC_E, &empty);
@@ -289,7 +295,7 @@ psyco_float_from_double(PsycoObject *po, vinfo_t *fval)
     }
     MOV_R_O(w, rg, fl->link_at);
     MOV_O_R(t, fl->head_at, w);
-    code = float_list_count_add(code, fl, t, -1);
+    code = free_list_count_add(code, fl, t, -1);
     MOV_O_I32(rg, 0, 1);
     if (fl->link_at == CPY_OFFSET(PyObject, ob_type)) {
         MOV_R_I(w, (long)&PyFloat_Type);
@@ -433,11 +439,15 @@ dealloc_choice(PyTypeObject *type, destructor *fn, void **tracer)
     return trash;
 }
 
-/* the float free list a decref of an object of 'type' pushes on, or NULL */
-static const le_float_free_list_t *
-float_freed_inline(PyTypeObject *type)
+/* the float and int free lists a decref of an object of 'type' pushes on,
+   each NULL where it doesn't */
+static void
+boxes_freed_inline(PyTypeObject *type, const le_free_list_t **floats,
+                   const le_free_list_t **ints)
 {
-    return type == NULL || type == &PyFloat_Type ? le_float_free_list() : NULL;
+    *floats =
+        type == NULL || type == &PyFloat_Type ? le_float_free_list() : NULL;
+    *ints = type == NULL || type == &PyLong_Type ? le_int_free_list() : NULL;
 }
 
 DEFINEFN
@@ -446,8 +456,10 @@ decref_dealloc_long(PsycoObject *po, PyTypeObject *type)
 {
     destructor fn;
     void *tracer;
+    const le_free_list_t *floats, *ints;
+    boxes_freed_inline(type, &floats, &ints);
     return xmm_live_count(po) > 0 || dealloc_choice(type, &fn, &tracer) ||
-           float_freed_inline(type) != NULL;
+           floats != NULL || ints != NULL;
 }
 
 DEFINEFN
@@ -460,9 +472,11 @@ decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg,
     bool trash = dealloc_choice(type, &fn, &tracer);
     char xmm_call = po->xmm_call;
     int xmm_live = xmm_live_count(po), xmm_area = 0;
-    const le_float_free_list_t *fl = float_freed_inline(type);
-    bool far = xmm_live > 0 || trash || fl != NULL;
-    code_t *pushed = NULL;
+    const le_free_list_t *floats, *ints;
+    bool far;
+    code_t *float_pushed = NULL, *int_pushed = NULL;
+    boxes_freed_inline(type, &floats, &ints);
+    far = xmm_live > 0 || trash || floats != NULL || ints != NULL;
     extra_assert(CPY_OFFSET(PyObject, ob_type) < 128);
     extra_assert(CPY_OFFSET(PyTypeObject, tp_dealloc) < 128);
 #if LE_HAS_IMMORTAL_OBJECTS
@@ -476,10 +490,12 @@ decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg,
     DEC_OB_REFCNT_NZ(rg);
 #endif
     /* NE is the not zero flag; saving XMM registers, the trashcan's test or
-       a float's push makes the path too long for an 8-bit jump */
+       a box's push makes the path too long for an 8-bit jump */
     BEGIN_COND_JUMP_OF(0, CC_NE, far);
-    if (fl != NULL)
-        code = psyco_float_push(code, fl, rg, type != NULL, &pushed);
+    if (floats != NULL)
+        code = psyco_box_push(code, floats, rg, type != NULL, &float_pushed);
+    if (ints != NULL)
+        code = psyco_box_push(code, ints, rg, type != NULL, &int_pushed);
     if (xmm_live > 0) {
         code = xmm_save_live(po, code, &xmm_area);
         po->xmm_call = XMM_CALL_KEPT;
@@ -529,8 +545,10 @@ decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg,
     if (xmm_area > 0)
         code = xmm_restore_live(po, code, xmm_area);
     po->xmm_call = xmm_call;
-    if (pushed != NULL)
-        psyco_near_land(code, pushed);
+    if (float_pushed != NULL)
+        psyco_near_land(code, float_pushed);
+    if (int_pushed != NULL)
+        psyco_near_land(code, int_pushed);
     END_JUMP_OF(0);
 #if LE_HAS_IMMORTAL_OBJECTS
     END_JUMP_OF(1);
@@ -1966,7 +1984,68 @@ psyco_global_load(PsycoObject *po, PyObject *globals, PyObject *name,
     return v;
 }
 
+#if LE_HAS_INT_FREE_LIST
+_Static_assert(PyLong_SHIFT == 30 && sizeof(digit) == 4,
+               "a medium int is one 32-bit digit");
+
+/*   lea rax, [X + MASK]; cmp rax, 2 * MASK; ja SLOW   (not medium)
+     t = the interpreter; RG = [t + head]; test RG, RG; jz SLOW
+     [ref tracer]  cmp qword [tracer], 0; jne SLOW
+     [tracemalloc] cmp dword [tracing], 0; jne SLOW
+     [t + head] = [RG + link]; count -= 1
+     qword [RG] = 1 (the whole refcount word)
+     rax = X >> 63; dword [RG + digit] = (X ^ rax) - rax   (|X|)
+     [RG + lv_tag] = 8 | (rax & 2)   (one digit, its sign)
+     jmp DONE (near, put in '*done')
+   SLOW: */
+static code_t *
+int_pop(code_t *code, const le_free_list_t *fl, reg_t rx, reg_t rg,
+        code_t **done)
+{
+    reg_t t = REG_TRANSIENT_1, w = REG_TRANSIENT_2;
+    code_t *large, *empty, *traced = NULL, *tracing = NULL;
+    LEA_R_O(REG_X64_RAX, rx, (long)PyLong_MASK);
+    COMMON_INSTR_IMMED(CMP, REG_X64_RAX, 2 * (long)PyLong_MASK);
+    code = short_jump(code, CC_NBE, &large);
+    code = free_list_interp(code, fl, t);
+    MOV_R_O(rg, t, fl->head_at);
+    TEST_R_R(rg, rg);
+    code = short_jump(code, CC_E, &empty);
+    if (fl->tracer != NULL) {
+        MOV_R_I(w, (long)fl->tracer);
+        CMP_I8_A(0, w);
+        code = short_jump(code, CC_NE, &traced);
+    }
+    if (fl->tracing != NULL) {
+        CMP_I8_DABS(0, fl->tracing);
+        code = short_jump(code, CC_NE, &tracing);
+    }
+    MOV_R_O(w, rg, fl->link_at);
+    MOV_O_R(t, fl->head_at, w);
+    code = free_list_count_add(code, fl, t, -1);
+    MOV_O_I32(rg, 0, 1);
+    MOV_R_R(REG_X64_RAX, rx);
+    SHIFT_SIGNED_RIGHT_BY(REG_X64_RAX, 63);
+    MOV_R_R(w, rx);
+    XOR_R_R(w, REG_X64_RAX);
+    SUB_R_R(w, REG_X64_RAX);
+    MOV_DO_R(rg, offsetof(PyLongObject, long_value.ob_digit), w);
+    AND_R_I8(REG_X64_RAX, 2);
+    ADD_R_I8(REG_X64_RAX, 8);
+    MOV_O_R(rg, fl->tag_at, REG_X64_RAX);
+    code = near_jump(code, CC_ALWAYS_TRUE, done);
+    short_jump_land(code, large);
+    short_jump_land(code, empty);
+    if (traced != NULL)
+        short_jump_land(code, traced);
+    if (tracing != NULL)
+        short_jump_land(code, tracing);
+    return code;
+}
+#endif
+
 /*   lea rax, [X + low]; cmp rax, count; jb SMALL
+     [int free list] pop a medium int into RG (int_pop); jmp DONE
      rdi = X; call PyLong_FromLong; RG = rax; jmp DONE
    SMALL: mov r, table; RG = [r + rax*8] (incref RG)
    DONE: test RG, RG
@@ -1982,6 +2061,8 @@ psyco_long_from_word(PsycoObject *po, vinfo_t *x, PyObject *const *table,
     int xmm_live, xmm_area = 0;
     vinfo_t *v;
     reg_t rg, rx;
+    const le_free_list_t *ints = le_int_free_list();
+    code_t *popped = NULL;
     extra_assert(is_runtime(x->source));
     if (!is_respawning(po) && po->codelimit - po->code < 256)
         PsycoObject_EmergencyCodeRoom(po);
@@ -2004,7 +2085,11 @@ psyco_long_from_word(PsycoObject *po, vinfo_t *x, PyObject *const *table,
         rx = RUNTIME_REG(x);
     LEA_R_O(REG_X64_RAX, rx, low);
     COMMON_INSTR_IMMED(CMP, REG_X64_RAX, count);
-    BEGIN_COND_JUMP_OF(0, CC_uL, xmm_live > 0);
+    BEGIN_COND_JUMP_OF(0, CC_uL, xmm_live > 0 || ints != NULL);
+#if LE_HAS_INT_FREE_LIST
+    if (ints != NULL)
+        code = int_pop(code, ints, rx, rg, &popped);
+#endif
     if (xmm_live > 0) {
         code = xmm_save_live(po, code, &xmm_area);
         po->xmm_call = XMM_CALL_KEPT;
@@ -2023,6 +2108,8 @@ psyco_long_from_word(PsycoObject *po, vinfo_t *x, PyObject *const *table,
     if (incref)
         INC_OB_REFCNT_internal(rg);
     END_SHORT_JUMP(1);
+    if (popped != NULL)
+        psyco_near_land(code, popped);
     TEST_R_R(rg, rg);
     END_CODE
     v = vinfo_new(RunTime_New(rg, false, false));
