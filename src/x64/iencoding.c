@@ -1536,8 +1536,13 @@ vr_walk(struct vr_walk *w, vinfo_t *vi, bool obj, int level)
             source_known_t *sk = CompileTime_Get(vi->source);
             long flags = sk->refcount1_flags & SkFlagMask;
             if (obj || (flags & SkFlagPyObj)) {
-                if (!vr_static_object((PyObject *)sk->value))
+                if (!vr_static_object((PyObject *)sk->value)) {
+                    /* code relies on the value being known: as a part
+                       the caller would have it at run time */
+                    if (flags & SkFlagFixed)
+                        return false;
                     return vr_part(w, vi, VR_OBJ | VR_NONNEG);
+                }
                 flags &= ~SkFlagBorrowed;
             }
             return vr_add(w, VR_CONST, sk->value, flags);
