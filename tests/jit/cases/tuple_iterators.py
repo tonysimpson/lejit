@@ -161,6 +161,33 @@ def paused(t):
     return [first, list(g), next(g, 'end')]
 
 
+# a tuple made here and passed into a compiled callee (shared) is looped
+# over there, or given back inside an iterator: still one object
+def sum_items(t):
+    s = 0
+    for x in t:
+        s += x
+    return s
+
+
+def iter_back(t):
+    for i in range(1):
+        pass
+    return iter(t)
+
+
+def shared(n):
+    out = []
+    for i in range(n):
+        t = (i, i + 1, i + 2)
+        out.append(sum_items(t))
+        it = iter_back(t)
+        out.append(next(it))
+        out.append(it.__reduce__()[1][0] is t)
+        out.append(list(it))
+    return out
+
+
 CASES = [
     ('loops', [((1, 2, 3),), ((),), (('a',),)], {}),
     ('subclasses', [(3,), (0,)], {}),
@@ -175,4 +202,5 @@ CASES = [
     ('frame_lines', [((1, 2),)], {}),
     ('traced', [((0, 1, 2),)], {}),
     ('paused', [((1, 2, 3),), ((),)], {}),
+    ('shared', [(3,)], {}),
 ]
