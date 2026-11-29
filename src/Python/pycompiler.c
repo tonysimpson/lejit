@@ -845,6 +845,16 @@ cimpl_pyerr_fetch(PyObject *target[])
     }
 }
 
+/* the frame of 'tb', a traceback entry (or anything else, or NULL: then
+   nothing), taken by the end word 'word' if there is one
+   (frames.c:psyco_frame_catch) */
+static void
+catch_into_word(PyObject *tb, PyObject **word)
+{
+    if (word != NULL && tb != NULL && PyTraceBack_Check(tb))
+        psyco_frame_catch(((PyTracebackObject *)tb)->tb_frame, word);
+}
+
 /* Catching an exception, as 3.7 ceval.c's exception_unwind does for
    SETUP_EXCEPT: the handled exception that was current (tstate->exc_info) is
    saved, then the pending error is fetched, normalised and made current.
@@ -886,8 +896,8 @@ cimpl_push_exc_info(PyObject *target[], PyObject **word)
     target[3] = tb;
     target[4] = val;
     target[5] = exc;
-    if (word != NULL && tb == raised_tb && PyTraceBack_Check(tb))
-        psyco_frame_catch(((PyTracebackObject *)tb)->tb_frame, word);
+    if (tb == raised_tb)
+        catch_into_word(tb, word);
 }
 
 /* The restoring half (ceval's UNWIND_EXCEPT_HANDLER), for POP_EXCEPT and for
@@ -923,8 +933,7 @@ cimpl_catch(PyObject **word)
     extra_assert(PyErr_Occurred());
     val = le_exc_take(PyThreadState_GET());
     tb = ((PyBaseExceptionObject *)val)->traceback;
-    if (word != NULL && tb != NULL && PyTraceBack_Check(tb))
-        psyco_frame_catch(((PyTracebackObject *)tb)->tb_frame, word);
+    catch_into_word(tb, word);
     return val;
 }
 
@@ -4319,6 +4328,33 @@ at_run_time:
                               CfNoReturnValue | CfReturnTypeInt | CfPyErrIfNeg,
                               "v", right) != NULL;
 }
+
+/* the condition under which the exception 'exc' matches 'cls', a class
+   or a tuple of them (PyErr_GivenExceptionMatches, which can't fail) */
+static condition_code_t
+exc_matches(PsycoObject *po, vinfo_t *exc, vinfo_t *cls)
+{
+    condition_code_t cc;
+    vinfo_t *x = psyco_generic_call(
+        po, PyErr_GivenExceptionMatches,
+        CfReturnTypeInt | CfNotNegative | CfNoPython | CfNoBlock, "vv", exc,
+        cls);
+    if (x == NULL)
+        return CC_ERROR;
+    cc = integer_non_null(po, x);
+    vinfo_decref(x, po);
+    return cc;
+}
+
+/* exc_matches for the class 'cls' known now */
+static condition_code_t
+exc_matches_class(PsycoObject *po, vinfo_t *exc, PyObject *cls)
+{
+    vinfo_t *vcls = vinfo_new(CompileTime_New((long)cls));
+    condition_code_t cc = exc_matches(po, exc, vcls);
+    vinfo_decref(vcls, po);
+    return cc;
+}
 #endif
 
 #if LE_HAS_OPCODE_MATCH_MAPPING
@@ -4509,18 +4545,11 @@ static vinfo_t *
 cmp_outcome(PsycoObject *po, int op, vinfo_t *v, vinfo_t *w)
 {
     condition_code_t cc;
-    vinfo_t *res;
     if (op != PyCmp_EXC_MATCH)
         return PsycoObject_RichCompare(po, v, w, op);
     if (!except_type_valid(po, w))
         return NULL;
-    res = psyco_generic_call(po, PyErr_GivenExceptionMatches,
-                             CfReturnTypeInt | CfNoPython | CfNoBlock, "vv", v,
-                             w);
-    if (res == NULL)
-        return NULL;
-    cc = integer_non_null(po, res);
-    vinfo_decref(res, po);
+    cc = exc_matches(po, v, w);
     if (cc == CC_ERROR)
         return NULL;
     return PsycoBool_FromCondition(po, cc);
@@ -5036,9 +5065,7 @@ cimpl_reraise(PyCodeObject *code, PyObject *globals, int lasti, int lineno,
     if (type == Py_None || type == NULL) {
         PyErr_SetString(PyExc_RuntimeError, LE_MSG_NO_ACTIVE_EXCEPTION);
         cimpl_rt_traceback(code, globals, lasti, lineno, word);
-        tb = le_exc_traceback(tstate);
-        if (word != NULL && tb != NULL && PyTraceBack_Check(tb))
-            psyco_frame_catch(((PyTracebackObject *)tb)->tb_frame, word);
+        catch_into_word(le_exc_traceback(tstate), word);
         return;
     }
     Py_XINCREF(type);
@@ -9438,6 +9465,20 @@ out:
     return ended;
 }
 
+#if LE_HAS_EXCEPTION_TABLE
+/* the exception value on top raised again, from the place 'pos' */
+static void
+reraise_top(PsycoObject *po, int pos)
+{
+    vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
+    psyco_generic_call(po, cimpl_reraise_value, CfPyErrAlways | CfNoPython,
+                       "v", TOP());
+    reraise_place(po, pos);
+    if (locals_wanted_now(po))
+        traceback_locals(po, NULL);
+}
+#endif
+
 /* blocks, with statements and exceptions */
 static int
 compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
@@ -9487,30 +9528,19 @@ compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
                     raise_lasti = (int)lasti;
                 }
             }
-            psyco_generic_call(po, cimpl_reraise_value,
-                               CfPyErrAlways | CfNoPython, "v", TOP());
             /* the place of the instruction that first raised, or
                this one's */
-            reraise_place(po, raise_lasti < 0 ? po->pr.next_instr
-                              : LE_HAS_LASTI_IN_INSTRUCTIONS
-                                  ? raise_lasti * LE_UNIT
-                                  : raise_lasti);
-            if (locals_wanted_now(po))
-                traceback_locals(po, NULL);
+            reraise_top(po, raise_lasti < 0 ? po->pr.next_instr
+                            : LE_HAS_LASTI_IN_INSTRUCTIONS
+                                ? raise_lasti * LE_UNIT
+                                : raise_lasti);
             goto exception_unwind;
 
         /* async for's handler, for its await of __anext__(), with the
            exception above the async iterator: StopAsyncIteration ends the
            loop, any other is raised again */
         case END_ASYNC_FOR:
-            x = psyco_generic_call(
-                po, PyErr_GivenExceptionMatches,
-                CfCommonIntBoolOrError | CfNoPython | CfNoBlock, "vl", TOP(),
-                (long)PyExc_StopAsyncIteration);
-            if (x == NULL)
-                break;
-            cc = integer_non_null(po, x);
-            vinfo_decref(x, po);
+            cc = exc_matches_class(po, TOP(), PyExc_StopAsyncIteration);
             if (cc == CC_ERROR)
                 break;
             if (runtime_condition_f(po, cc)) {
@@ -9518,11 +9548,7 @@ compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
                 POP_DECREF(); /* the async iterator */
                 goto fine;
             }
-            psyco_generic_call(po, cimpl_reraise_value,
-                               CfPyErrAlways | CfNoPython, "v", TOP());
-            reraise_place(po, po->pr.next_instr);
-            if (locals_wanted_now(po))
-                traceback_locals(po, NULL);
+            reraise_top(po, po->pr.next_instr);
             goto exception_unwind;
 
 #if LE_HAS_OPCODE_CLEANUP_THROW
@@ -9531,14 +9557,7 @@ compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
            loop's value (with a None under it), any other exception is
            raised again */
         case CLEANUP_THROW:
-            x = psyco_generic_call(
-                po, PyErr_GivenExceptionMatches,
-                CfCommonIntBoolOrError | CfNoPython | CfNoBlock, "vl", TOP(),
-                (long)PyExc_StopIteration);
-            if (x == NULL)
-                break;
-            cc = integer_non_null(po, x);
-            vinfo_decref(x, po);
+            cc = exc_matches_class(po, TOP(), PyExc_StopIteration);
             if (cc == CC_ERROR)
                 break;
             if (runtime_condition_f(po, cc)) {
@@ -9558,11 +9577,7 @@ compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
                 PUSH(v);
                 goto fine;
             }
-            psyco_generic_call(po, cimpl_reraise_value,
-                               CfPyErrAlways | CfNoPython, "v", TOP());
-            reraise_place(po, po->pr.next_instr);
-            if (locals_wanted_now(po))
-                traceback_locals(po, NULL);
+            reraise_top(po, po->pr.next_instr);
             goto exception_unwind;
 #endif
 #elif LE_HAS_OPCODE_RERAISE
@@ -9586,18 +9601,9 @@ compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
         case JUMP_IF_NOT_EXC_MATCH:
             if (!except_type_valid(po, TOP()))
                 break;
-            x = psyco_generic_call(
-                po, PyErr_GivenExceptionMatches,
-                CfCommonIntBoolOrError | CfNoPython | CfNoBlock, "vv", NTOP(2),
-                TOP());
-            if (x == NULL)
+            cc = exc_matches(po, NTOP(2), TOP());
+            if (cc == CC_ERROR)
                 break;
-            cc = integer_non_null(po, x);
-            if (cc == CC_ERROR) {
-                vinfo_decref(x, po);
-                break;
-            }
-            vinfo_decref(x, po);
             x = psyco_vinfo_condition(po, cc);
             POP_DECREF();
             POP_DECREF();
@@ -9728,14 +9734,7 @@ compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
         case CHECK_EXC_MATCH:
             if (!except_type_valid(po, TOP()))
                 break;
-            x = psyco_generic_call(
-                po, PyErr_GivenExceptionMatches,
-                CfCommonIntBoolOrError | CfNoPython | CfNoBlock, "vv", NTOP(2),
-                TOP());
-            if (x == NULL)
-                break;
-            cc = integer_non_null(po, x);
-            vinfo_decref(x, po);
+            cc = exc_matches(po, NTOP(2), TOP());
             if (cc == CC_ERROR)
                 break;
             x = PsycoBool_FromCondition(po, cc);
@@ -9839,14 +9838,7 @@ compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
            with an exception's six items above the async iterator:
            StopAsyncIteration ends the loop, any other is raised again */
         case END_ASYNC_FOR:
-            x = psyco_generic_call(
-                po, PyErr_GivenExceptionMatches,
-                CfCommonIntBoolOrError | CfNoPython | CfNoBlock, "vl", TOP(),
-                (long)PyExc_StopAsyncIteration);
-            if (x == NULL)
-                break;
-            cc = integer_non_null(po, x);
-            vinfo_decref(x, po);
+            cc = exc_matches_class(po, TOP(), PyExc_StopAsyncIteration);
             if (cc == CC_ERROR)
                 break;
             if (runtime_condition_f(po, cc)) {
@@ -10735,12 +10727,11 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 while (STACK_LEVEL() > h.depth) POP_DECREF();
                 if (h.lasti)
                     PUSH(offset_int(lasti));
-                if (word != NULL && !raised_again)
-                    v = psyco_generic_call(po, cimpl_catch,
-                                           CfCommonNewRefPyObject, "r", word);
-                else
-                    v = psyco_generic_call(po, cimpl_catch,
-                                           CfCommonNewRefPyObject, "l", 0L);
+                if (raised_again)
+                    word = NULL;
+                v = psyco_generic_call(po, cimpl_catch, CfCommonNewRefPyObject,
+                                       word != NULL ? "r" : "l",
+                                       word != NULL ? (long)word : 0L);
                 if (v == NULL)
                     break;
                 PUSH(v);
@@ -10814,13 +10805,12 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 block_setup(po, EXCEPT_HANDLER, -1,
                             STACK_LEVEL()); /* reuses *b */
                 array = array_new(6);
-                if (word != NULL && !raised_again)
-                    ok =
-                        psyco_generic_call(po, cimpl_push_exc_info,
-                                           CfNoReturnValue, "Ar", array, word);
-                else
-                    ok = psyco_generic_call(po, cimpl_push_exc_info,
-                                            CfNoReturnValue, "Al", array, 0L);
+                if (raised_again)
+                    word = NULL;
+                ok = psyco_generic_call(po, cimpl_push_exc_info,
+                                        CfNoReturnValue,
+                                        word != NULL ? "Ar" : "Al", array,
+                                        word != NULL ? (long)word : 0L);
                 if (ok == NULL) {
                     array_release(array);
                     break;
