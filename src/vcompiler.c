@@ -463,8 +463,9 @@ PsycoObject_Delete(PsycoObject *po)
 
 DEFINEFN
 bool
-psyco_limit_nested_weight(PsycoObject *po, vinfo_array_t *array, int nw_index,
-                          signed char nw_end)
+psyco_limit_nested_weight_ex(PsycoObject *po, vinfo_array_t *array,
+                             int nw_index, signed char nw_end,
+                             bool (*spared)(vinfo_t *))
 {
     signed char nw;
     int i;
@@ -474,7 +475,9 @@ psyco_limit_nested_weight(PsycoObject *po, vinfo_array_t *array, int nw_index,
             nw = nw_end;
             if (is_virtualtime(vi->source)) {
                 source_virtual_t *sv = VirtualTime_Get(vi->source);
-                nw -= sv->nested_weight[nw_index];
+                nw -= spared != NULL && spared(vi)
+                          ? sv->nested_weight[NWI_NORMAL]
+                          : sv->nested_weight[nw_index];
                 if (nw <= 0) {
                     /* maximum reached, force out of virtual-time */
                     if (!sv->compute_fn(po, vi))
@@ -484,11 +487,20 @@ psyco_limit_nested_weight(PsycoObject *po, vinfo_array_t *array, int nw_index,
                 }
             }
             if (vi->array != NullArray)
-                if (!psyco_limit_nested_weight(po, vi->array, nw_index, nw))
+                if (!psyco_limit_nested_weight_ex(po, vi->array, nw_index, nw,
+                                                  spared))
                     return false;
         }
     }
     return true;
+}
+
+DEFINEFN
+bool
+psyco_limit_nested_weight(PsycoObject *po, vinfo_array_t *array, int nw_index,
+                          signed char nw_end)
+{
+    return psyco_limit_nested_weight_ex(po, array, nw_index, nw_end, NULL);
 }
 
 DEFINEFN

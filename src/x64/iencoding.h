@@ -981,6 +981,12 @@ psyco_clobber_xmm(code_t *code);
         MOV_R_I(REG_TRANSIENT_1, immed); \
         PUSH_R(REG_TRANSIENT_1);         \
     } while (0)
+/* @asm: push {i:i8} */
+#define PUSH_I8(i)     \
+    do {               \
+        WRITE_1(0x6A); \
+        WRITE_8BIT(i); \
+    } while (0)
 /* @asm: push qword ptr [{rm}{o}] */
 #define PUSH_O(rm, o) \
     OFFSET_ENCODING(false, false, 1, 0xFF, 0, 0, 0x30, 0, 0, rm, o)

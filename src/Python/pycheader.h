@@ -116,6 +116,10 @@ typedef struct {
 /* pr.ex_keywords for a dict no one else holds */
 #define EX_KEYWORDS_OWN 2
 
+/* how many tuples' identity words an instruction's direct calls can leave
+   for its end; more are taken at their call */
+#define LE_SHARED_PENDING 8
+
 typedef struct {
     PyCodeObject *co; /* code object we are compiling */
     int next_instr;   /* next instruction to compile, maybe |NEXT_INSTR_POP */
@@ -179,6 +183,10 @@ typedef struct {
     char pieces;       /* a pieces list may be live (plistobject.c:
                           PsycoList_ForcePieces); set when unsure */
     char inlgen_round; /* the EYield raised is inline_gen_round's */
+    /* the identity words of tuples passed to direct calls in this
+       instruction, by stack depth (psyfunc.c:psyco_take_shared_tuples) */
+    int shared_pending;
+    int shared_words[LE_SHARED_PENDING];
 } pyc_data_t;
 
 #define AUTO_RECURSION_MAX 200

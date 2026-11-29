@@ -41,4 +41,20 @@ PsycoTuple_FromArraySteal(PyObject **items, int n);
 EXTERNFN int
 PsycoTuple_Load(vinfo_t *tuple);
 
+/* A virtual tuple passed to a separately compiled callee shares one
+   identity word, a machine-stack word of the frame that made it, whose
+   address 'vaddr' (run-time) becomes its last item: any frame that forces
+   it uses the word's object, building it there first if the word is still
+   NULL. The making frame tests the word after the call and either makes it
+   plain again (PsycoTuple_Unshare with NULL) or takes the word's object and
+   its reference ('vword'). */
+EXTERNFN void
+PsycoTuple_Share(vinfo_t *v, vinfo_t *vaddr);
+EXTERNFN bool
+PsycoTuple_IsShared(vinfo_t *v);
+EXTERNFN bool
+PsycoTuple_IsPlain(vinfo_t *v);
+EXTERNFN void
+PsycoTuple_Unshare(PsycoObject *po, vinfo_t *v, vinfo_t *vword);
+
 #endif /* _PSY_TUPLEOBJECT_H */

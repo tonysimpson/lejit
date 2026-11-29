@@ -1414,6 +1414,134 @@ bind_dict_keywords(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co, int npos,
     return 1;
 }
 
+/* Virtual tuples go into a separately compiled callee virtual, sharing an
+   identity word on this frame's stack (ptupleobject.h:PsycoTuple_Share) */
+static bool
+tuple_spared(vinfo_t *v)
+{
+    return PsycoTuple_IsPlain(v) || PsycoTuple_IsShared(v);
+}
+
+#define MAX_SHARED_TUPLES 8
+struct shared_tuple_s {
+    vinfo_t *v;
+    int word; /* the identity word's stack depth */
+};
+
+/* each plain virtual tuple in 'a', at any depth, shared with a new word,
+   pushed as NULL with its address above it; past MAX_SHARED_TUPLES, forced.
+   The binder's *args tuple 'own' is the callee's alone, as no frame here
+   holds it: it goes plain, as CPython's is a new object too, and only its
+   items are shared. */
+static bool
+share_tuples(PsycoObject *po, vinfo_array_t *a, vinfo_t *own,
+             struct shared_tuple_s *shared, int *n)
+{
+    int i;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *vi = a->items[i];
+        if (vi == NULL || !is_virtualtime(vi->source))
+            continue;
+        if (vi != own && PsycoTuple_IsPlain(vi)) {
+            if (*n == MAX_SHARED_TUPLES) {
+                if (!compute_vinfo(vi, po))
+                    return false;
+                continue;
+            }
+            BEGIN_CODE
+            PUSH_I8(0);
+            psyco_inc_stackdepth(po);
+            shared[*n].word = po->stack_depth;
+            PUSH_R(REG_X64_RSP);
+            psyco_inc_stackdepth(po);
+            END_CODE
+            PsycoTuple_Share(vi, vinfo_new(RunTime_NewStack(po->stack_depth,
+                                                            false, false)));
+            vinfo_incref(vi);
+            shared[(*n)++].v = vi;
+        }
+        if (!share_tuples(po, vi->array, NULL, shared, n))
+            return false;
+    }
+    return true;
+}
+
+/* the word at stack depth 'word' made plain again if still NULL, else its
+   object, with its reference, becomes the tuple 'v' */
+static void
+take_word(PsycoObject *po, vinfo_t *v, int word)
+{
+    vinfo_t *vw = vinfo_new(RunTime_NewStack(word, false, false));
+    condition_code_t cc = integer_non_null(po, vw);
+    if (runtime_condition_f(po, cc)) {
+        vw->source = add_rtref(vw->source);
+        PsycoTuple_Unshare(po, v, vw);
+    }
+    else {
+        vinfo_decref(vw, po);
+        PsycoTuple_Unshare(po, v, NULL);
+    }
+}
+
+/* the shared tuple in 'a', at any depth, whose identity word is at stack
+   depth 'word' (its address was pushed just above it) */
+static vinfo_t *
+find_shared(vinfo_array_t *a, int word)
+{
+    int i;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *vi = a->items[i], *found;
+        if (vi == NULL || !is_virtualtime(vi->source))
+            continue;
+        if (PsycoTuple_IsShared(vi)) {
+            vinfo_t *vaddr = vi->array->items[vi->array->count - 1];
+            if (getstack(vaddr->source) == word + (int)sizeof(long))
+                return vi;
+        }
+        if ((found = find_shared(vi->array, word)) != NULL)
+            return found;
+    }
+    return NULL;
+}
+
+/* After the call the tuples stay shared until the instruction ends
+   (psyco_take_shared_tuples), when the code that called knows whether it
+   still holds each */
+static void
+take_shared_tuples(PsycoObject *po, struct shared_tuple_s *shared, int n)
+{
+    int k;
+    for (k = 0; k < n; k++) {
+        if (po->pr.shared_pending == LE_SHARED_PENDING)
+            take_word(po, shared[k].v, shared[k].word);
+        else
+            po->pr.shared_words[po->pr.shared_pending++] = shared[k].word;
+        vinfo_decref(shared[k].v, po);
+    }
+}
+
+/* At the end of an instruction that made a direct call, or raised after
+   one: a tuple the frame still holds is taken as above (take_word); one it
+   doesn't hold is gone, and only the word's reference, if a callee made the
+   object, is dropped. So a tuple made for the call and kept by the callee
+   costs no new compile. */
+DEFINEFN
+void
+psyco_take_shared_tuples(PsycoObject *po)
+{
+    while (po->pr.shared_pending > 0) {
+        int word = po->pr.shared_words[--po->pr.shared_pending];
+        vinfo_t *v = find_shared(&po->vlocals, word);
+        if (v != NULL)
+            take_word(po, v, word);
+        else {
+            vinfo_t *vw = vinfo_new(RunTime_NewStack(word, true, false) |
+                                    RunTime_MaybeNull);
+            vinfo_decref(vw, po);
+        }
+    }
+}
+
 /* psyco_call_pyfunc, leaving the values a dict's keywords bound to in
    'held', for the caller to keep until the call is emitted */
 static vinfo_t *
@@ -1435,6 +1563,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     vinfo_t *vbuiltins;
     vinfo_t **frees = NULL;
     vinfo_t *freebuf[MAX_CALL_FREES];
+    struct shared_tuple_s shared[MAX_SHARED_TUPLES];
     struct fncall_arg_s fncall;
     /* an f(*a, **d) call's dict, bound at run time (bind_dict_keywords) */
     bool dict_kw = psyco_dict_keywords(po, kw);
@@ -1503,7 +1632,10 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
        including the processor condition codes */
     /* This is expected to have already been done on default arguments;
        see PsycoFunction_New() */
-    if (!psyco_forking(po, arg_tuple->array) ||
+    if (!(generator ? psyco_forking(po, arg_tuple->array)
+                    : psyco_limit_nested_weight_ex(
+                          po, arg_tuple->array, NWI_FUNCALL, NESTED_WEIGHT_END,
+                          tuple_spared)) ||
         (kwnames != NULL && !psyco_forking(po, kw->array)))
         return NULL;
 
@@ -1540,6 +1672,12 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
                allow_inline && !po->pr.is_inlining && co != po->pr.co &&
                (psyco_mp_flags(fncall.merge_points) & MP_FLAGS_INLINABLE) &&
                (LOC_INLINING != NULL || inline_into(po));
+    /* an inlined body shares the caller's vinfo_t's, but a frame read of an
+       inlined frame rebuilds a virtual tuple: forced, as before */
+    if (inlining && !psyco_forking(po, arg_tuple->array)) {
+        vinfo_decref(vbuiltins, po);
+        return NULL;
+    }
     /* the instruction restarting with the inlined body's result binds again
        only to check it: its cells were made for the body. A generator's
        binding is checked here and done again by its consumer. */
@@ -1674,7 +1812,25 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     else {
         /* non-inlining call: the callee's entry compares the arguments' known
            types, after what this instruction called so far */
+        int nshared = 0;
+        vinfo_t *own =
+            co->co_flags & CO_VARARGS
+                ? fncall.inputvinfos
+                      ->items[INDEX_LOC_LOCALS_PLUS + co->co_argcount +
+                              co->co_kwonlyargcount]
+                : NULL;
         Psyco_ForgetClasses(po);
+        if (!share_tuples(po, fncall.inputvinfos, own, shared, &nshared)) {
+            /* no frame has seen the words */
+            while (nshared--) {
+                PsycoTuple_Unshare(po, shared[nshared].v, NULL);
+                vinfo_decref(shared[nshared].v, po);
+            }
+            psyco_leave_recursive_call(po, through_c);
+            array_delete(fncall.inputvinfos, po);
+            vinfo_decref(vbuiltins, po);
+            return NULL;
+        }
         mypo = psyco_build_frame(po, &fncall, recursion, &sources);
         if (mypo == NULL) {
             psyco_leave_recursive_call(po, through_c);
@@ -1694,6 +1850,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         result = psyco_call_psyco(po, codebuf, sources, argcount, finfo,
                                   through_c, vfunc);
         PyMem_FREE(sources);
+        take_shared_tuples(po, shared, nshared);
     }
     vinfo_decref(vbuiltins, po);
     return result;

@@ -1550,9 +1550,10 @@ vr_walk(struct vr_walk *w, vinfo_t *vi, bool obj, int level)
         default: {
             source_virtual_t *sv = VirtualTime_Get(vi->source);
             int i, n = vi->array->count;
+            /* a shared tuple's identity may already be held by a caller */
             if (sv->direct_compute_fn == NULL || level >= VR_DEPTH ||
                 psyco_vsource_cc(vi->source) != CC_ALWAYS_FALSE ||
-                psyco_frame_word_index(vi) >= 0)
+                psyco_frame_word_index(vi) >= 0 || PsycoTuple_IsShared(vi))
                 return false;
             for (i = 0; i < w->nvirtuals; i++)
                 if (w->virtuals[i] == vi)
