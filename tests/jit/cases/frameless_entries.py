@@ -55,7 +55,9 @@ def names_not_identical(n):
     y = ''.join(['y'])
     return ([functools.partial(f, **{y: 5})(i) for i in range(n)],
             [functools.partial(f, **{Name('y'): 6})(i) for i in range(n)],
-            error(lambda: functools.partial(f, **{''.join(['x']): 1})(2)))
+            error(lambda: functools.partial(f, **{''.join(['x']): 1})(2)),
+            error(lambda: functools.partial(f, **{''.join(['q']): 1})(2)),
+            [functools.partial(f, **{''.join(['z']): i})(i) for i in range(n)])
 
 
 def h(a, b=(1,), *, k=[2]):
