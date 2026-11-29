@@ -409,7 +409,8 @@ def f(n):
 def started_generators_free():
     # a virtual generator with a cell starts by le_gen_record_start, whose
     # status must be released, or each compile of code that starts one
-    # keeps a vinfo for good (a reload)
+    # keeps a vinfo for good (a reload); few compiles a call, as the leak
+    # check calls this over a hundred times
     import sys
     lejit = sys.modules.get('lejit')
 
@@ -419,13 +420,14 @@ def started_generators_free():
         r = sum(map(ns['f'], (2, 3)))
         ns.clear()
         return r
-    for _ in range(20):
-        one()
     vinfos = lambda: (lejit._core._stats().get('vinfos') or (0,))[0] if lejit else 0
-    start = vinfos()
-    for _ in range(300):
+    # one loop, so that its own compile is in the first rounds, not counted
+    for i in range(40):
+        if i == 10:
+            start = vinfos()
         r = one()
-    return r, vinfos() - start < 100
+    # one a compile before the fix
+    return r, vinfos() - start < 15
 
 
 def _attr_callee(v):
