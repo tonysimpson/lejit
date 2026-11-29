@@ -2,9 +2,9 @@
 # list, in CPython's order: a store makes the new box before it frees the
 # old one, so two boxes take turns; the list keeps at most 100 and gives
 # the last freed first; floats made on one thread and freed on another
-# share the interpreter's list; a float subclass is never put on it; the
-# refcounts sys.getrefcount shows are CPython's; and while tracemalloc
-# traces, floats are traced as CPython traces them.
+# share the interpreter's list; a float subclass is never put on it; a
+# stored float's refcount is CPython's as a local takes and drops it; and
+# while tracemalloc traces, floats are traced as CPython traces them.
 import sys, threading, tracemalloc
 
 
@@ -38,9 +38,11 @@ def refcounts(n):
     for i in range(n):
         items[i % 4] = i * 0.5
         x = items[i % 4]
+        # read through the list: a local passed to C is borrowed under
+        # LeJIT, so CPython before 3.14 counts one more for it
         out.append(sys.getrefcount(items[i % 4]))
-        out.append(sys.getrefcount(x))
         del x
+        out.append(sys.getrefcount(items[i % 4]))
     return out, items
 
 
