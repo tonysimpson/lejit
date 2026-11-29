@@ -2700,11 +2700,14 @@ vgen_start(PsycoObject *po, vinfo_t *vgen, PyCodeObject *co,
             return 1;
     }
     vinfo_decref(vwords, po);
-    if ((le_code_ncells(co) > 0 || le_code_nfrees(co) > 0) &&
-        psyco_generic_call(po, le_gen_record_start,
-                           CfReturnTypeInt | CfPyErrIfNeg, "vv", vrec,
-                           vfunc) == NULL)
-        goto error;
+    if (le_code_ncells(co) > 0 || le_code_nfrees(co) > 0) {
+        vinfo_t *vstatus = psyco_generic_call(po, le_gen_record_start,
+                                              CfReturnTypeInt | CfPyErrIfNeg,
+                                              "vv", vrec, vfunc);
+        if (vstatus == NULL)
+            goto error;
+        vinfo_decref(vstatus, po);
+    }
     return 1;
 
 error:
