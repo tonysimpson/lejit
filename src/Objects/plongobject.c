@@ -761,9 +761,9 @@ enum { OP_AND, OP_OR, OP_XOR, OP_LSHIFT, OP_RSHIFT };
 /* An operand of & | ^ or the left side of >>, which are exact on any word,
    as a word in *pw: a virtual int's or a run-time int's kept word, a
    constant's value if it fits, or a run-time int of up to two digits read
-   with no split. Not kept as the int's word: other code takes a run-time
-   int's word to be range-tested. 1; 0 if it doesn't fit (the caller falls
-   back); -1 on error or promotion. */
+   with no split and kept as its word (whoever wants one digit range-tests
+   a kept word). 1; 0 if it doesn't fit (the caller falls back); -1 on
+   error or promotion. */
 static int
 bitop_word(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
 {
@@ -799,9 +799,13 @@ bitop_word(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
     if (size == NULL)
         return -1;
     if (!is_runtime(size->source))
-        return read_medium_value(po, v, pw);
+        return plong_medium_value(po, v, pw);
     *pw = psyco_long_two_digits(po, v, size);
-    return *pw != NULL ? 1 : -1;
+    if (*pw == NULL)
+        return -1;
+    vinfo_incref(*pw);
+    vinfo_setitem(po, v, iLONG_VALUE, *pw);
+    return 1;
 }
 
 static vinfo_t *

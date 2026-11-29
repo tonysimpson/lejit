@@ -57,6 +57,17 @@ def chained(values):
     return out
 
 
+def read_then_other_ops(values):
+    # a real int read by a bitwise operation, then by operations that take
+    # one digit only
+    out = []
+    for a in values:
+        x = a ^ 1
+        out.append((seen(x), seen(a + 1), seen(-a), seen(~a), seen(a * 3),
+                    seen(a << 2), seen(1 << 3 >> (a & 7)), a == x, hash(a)))
+    return out
+
+
 def table_rounds(rounds, big):
     # table words XORed in a loop, as an AES round does
     base = (1 << 31) if big else 0
@@ -78,5 +89,6 @@ CASES = [
     ('shifts', [(EDGES, COUNTS)], {}),
     ('with_constants', [(EDGES,)], {}),
     ('chained', [(EDGES,)], {}),
+    ('read_then_other_ops', [(EDGES,)], {}),
     ('table_rounds', [(50, 0), (50, 1)], {}),
 ]
