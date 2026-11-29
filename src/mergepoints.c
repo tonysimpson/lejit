@@ -1082,6 +1082,34 @@ psyco_handlers_only_pep479(PyCodeObject *co)
     return 1;
 }
 
+/* whether every exception handler of 'co' is one CPython's compiler adds
+   to a generator or coroutine that only passes the exception on: PEP
+   479's around the whole body, which raises it again (StopIteration as
+   RuntimeError), and a throw's into yield from or await (CLEANUP_THROW),
+   which raises it again or ends the yield from with StopIteration's
+   value */
+DEFINEFN int
+psyco_handlers_only_implicit(PyCodeObject *co)
+{
+#if LE_HAS_EXCEPTION_TABLE
+    Py_ssize_t at = 0;
+    le_handler_t h;
+    while (le_handler_next(co, &at, &h)) {
+        int op = le_instr(le_code(co), h.handler).op;
+#if LE_HAS_OPCODE_CLEANUP_THROW
+        if (op == CLEANUP_THROW)
+            continue;
+#endif
+        if (op != STOPITERATION_ERROR)
+            return 0;
+    }
+    return 1;
+#else
+    (void)co;
+    return 0;
+#endif
+}
+
 /* the successors of the instruction at 'unit' for inlinable_generator's
    walk, in units; the yield's way on is none */
 static int

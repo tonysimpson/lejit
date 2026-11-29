@@ -160,6 +160,9 @@ psyco_recursion_levels_over(PsycoObject *po, int levels);
 /* tests the 32-bit int at 'address' at run time: CC_NE if it isn't 0 */
 EXTERNFN condition_code_t
 psyco_int32_nonzero_at(PsycoObject *po, void *address);
+/* compares the words at 'a' and 'b' at run time: CC_NE if they differ */
+EXTERNFN condition_code_t
+psyco_words_differ_at(PsycoObject *po, const void *a, const void *b);
 /* tests the 32-bit int at 'offset' in the run-time pointer 'vbase': CC_NE
    if it isn't 0 */
 EXTERNFN condition_code_t

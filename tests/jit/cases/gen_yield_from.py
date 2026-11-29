@@ -425,6 +425,52 @@ def exception_state(n):
     return out
 
 
+# the locals of a delegating generator whose body has only the handlers
+# CPython adds (PEP 479's and a throw's), as an exception leaves it and
+# as it returns: in a frame object taken before, and in the traceback's
+# frame
+FRAMES = []
+
+
+def raiser(n):
+    yield n
+    raise ValueError(n)
+
+
+def stopper(n):
+    yield n
+    raise StopIteration(n)
+
+
+def locals_outer(inner, n):
+    a = n
+    FRAMES.append(sys._getframe())
+    a = yield from inner
+    b = a
+    return b
+
+
+def end_locals(n):
+    out = []
+    for make in (raiser, stopper, counter):
+        total = 0
+        e = None
+        try:
+            for x in locals_outer(make(n), n):
+                total += x
+        except Exception as caught:
+            e = caught
+        f = FRAMES.pop()
+        names = sorted(k for k in f.f_locals if k != 'inner')
+        out.append((total, names, f.f_locals.get('a'), f.f_locals.get('b')))
+        if e is not None:
+            out.append((type(e).__name__, str(e), tb_entries(e),
+                        type(e.__cause__).__name__,
+                        e.__traceback__.tb_next.tb_frame is f))
+        e = None
+    return out, compiled(locals_outer)
+
+
 CASES = [
     ('delegation', [(3,), (0,)], {}),
     ('sends', [(3,)], {}),
@@ -436,4 +482,5 @@ CASES = [
     ('trees', [(20,), (1,)], {}),
     ('tracing', [(1,)], {}),
     ('exception_state', [(1,)], {}),
+    ('end_locals', [(2,)], {}),
 ]

@@ -386,6 +386,58 @@ def deep(n):
     return walk(chain(n))
 
 
+# objects sent down the chain by send(): the one the body keeps is the
+# one sent, and once the chain has gone nothing more holds it
+def keeper():
+    got = []
+    while True:
+        x = yield len(got)
+        if x is None:
+            return got
+        got.append(x)
+
+
+def passes_on():
+    r = yield from keeper()
+    yield r
+
+
+def sent_objects(n):
+    objs = [[i] for i in range(n)]
+    before = [sys.getrefcount(objs[i]) for i in range(n)]
+    g = passes_on()
+    out = [next(g)]
+    for i in range(n):
+        out.append(g.send(objs[i]))
+    r = g.send(None)
+    out.append([r[i] is objs[i] for i in range(n)])
+    del r, g
+    out.append([sys.getrefcount(objs[i]) - before[i] for i in range(n)])
+    return out, compiled(keeper, passes_on)
+
+
+# paused by ceval (tracing on) inside a yield from, then resumed compiled:
+# what is under the value is ceval's, a list and its index included
+def from_items(items):
+    yield 'start'
+    yield from items
+    yield from (x for x in items)
+    yield 'end'
+
+
+def ceval_paused(n):
+    out = []
+    for k in (2, n + 2):
+        g = from_items(list(range(n)))
+        sys.settrace(lambda *a: None)
+        try:
+            out.append([next(g) for _ in range(k)])
+        finally:
+            sys.settrace(None)
+        out.append(list(g))
+    return out
+
+
 CASES = [
     ('trees', [(1,), (2,), (20,)], {}),
     ('sends', [(2,)], {}),
@@ -398,4 +450,6 @@ CASES = [
     ('holds', [(3,)], {}),
     ('traces', [(3,)], {}),
     ('deep', [(40,), (300,)], {}),
+    ('sent_objects', [(3,)], {}),
+    ('ceval_paused', [(3,)], {}),
 ]

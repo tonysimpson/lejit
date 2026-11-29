@@ -2106,7 +2106,10 @@ psyco_stackref_from_steal(PsycoObject *po, vinfo_t *v)
     BEGIN_CODE
     NEED_CC();
     COPY_IN_REG(v, rg);
-    if (is_maybe_null(v->source)) {
+    if (Psyco_KnownType(v) == &le_gen_record_type) {
+        /* LeJIT's own, never immortal: no tag */
+    }
+    else if (is_maybe_null(v->source)) {
         TEST_R_R(rg, rg);
         BEGIN_SHORT_COND_JUMP(0, CC_NE);
         MOV_R_I(rg, PyStackRef_NULL.bits);

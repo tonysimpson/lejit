@@ -70,6 +70,8 @@ psyco_is_resumable_generator(PyCodeObject *co);
 EXTERNFN int
 psyco_handlers_only_pep479(PyCodeObject *co);
 EXTERNFN int
+psyco_handlers_only_implicit(PyCodeObject *co);
+EXTERNFN int
 psyco_handler_awaits(PyCodeObject *co, int handler);
 EXTERNFN int
 psyco_is_startable_coroutine(PyCodeObject *co);
