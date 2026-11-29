@@ -440,6 +440,20 @@ def kinds_rotated(n):
     return bits(a), bits(b), bits(c)
 
 
+def dropped_and_reread(n):
+    # more float objects' doubles than XMM registers: the earliest are
+    # dropped from their objects and read again from them when used. The
+    # types are checked first, so that no type check comes between reads
+    a, b, c, d, e, f, g, h, i, j = [n * 0.5 + k for k in range(10)]
+    if (type(a) is float and type(b) is float and type(c) is float and
+            type(d) is float and type(e) is float and type(f) is float and
+            type(g) is float and type(h) is float and type(i) is float and
+            type(j) is float):
+        first = a * b + c * d + e * f + g * h + i * j
+        second = a - b - c - d - e - f - g - h - i - j
+        third = (a < j, j < a, a == a, -a, abs(j))
+        return bits(first), bits(second), third, bits(a + j)
+
 CASES = [
     ('table', [(0,)], {}),
     ('unary', [(1,), (-1,)], {}),
@@ -465,4 +479,5 @@ CASES = [
     ('nan_through_loop', [(3,)], {}),
     ('kinds_swapped', [(3,), (-1.5,)], {}),
     ('kinds_rotated', [(3,), (0.25,)], {}),
+    ('dropped_and_reread', [(3,), (-2.5,)], {}),
 ]

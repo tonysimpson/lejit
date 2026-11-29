@@ -57,8 +57,8 @@ PsycoFloat_FromDouble(vinfo_t *vdouble)
 PSY_INLINE vinfo_t *
 PsycoFloat_AS_DOUBLE(PsycoObject *po, vinfo_t *v)
 { /* no type check; does not return a new reference. */
-    if (is_runtime(v->source) && vinfo_getitem(v, iFLOAT_OB_FVAL) == NULL)
-        return psyco_float_read_fval(po, v);
+    if (is_runtime(v->source))
+        return psyco_float_fval(po, v);
     return psyco_get_const(po, v, FLOAT_ob_fval);
 }
 

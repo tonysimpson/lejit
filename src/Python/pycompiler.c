@@ -10424,6 +10424,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             /* are we potentially running out of stack space? */
             CHECK_STACK_SPACE();
 
+            po->insn_serial++;
             /* save 'next_instr' and 'respawn_cnt' */
             SAVE_NEXT_INSTR(next_instr); /* could be optimized, not needed in
                                             the case of an opcode that cannot

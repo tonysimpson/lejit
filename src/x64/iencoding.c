@@ -389,6 +389,54 @@ next_xmm(PsycoObject *po)
     return po->last_used_xmm;
 }
 
+/* the run-time float object in 'array' (searched in depth) whose double
+   is 'fval', if it owns a reference to it, so it stays alive */
+static vinfo_t *
+fval_owner(vinfo_array_t *array, vinfo_t *fval)
+{
+    int i;
+    for (i = array->count; i--;) {
+        vinfo_t *vi = array->items[i];
+        vinfo_t *found;
+        if (vi == NULL || vi->array == NullArray)
+            continue;
+        if (is_runtime(vi->source) && has_rtref(vi->source) &&
+            vinfo_getitem(vi, iFLOAT_OB_FVAL) == fval) {
+            vinfo_t *tp = vinfo_getitem(vi, iOB_TYPE);
+            if (tp != NULL && is_compiletime(tp->source) &&
+                PyType_IsSubtype(
+                    (PyTypeObject *)CompileTime_Get(tp->source)->value,
+                    &PyFloat_Type))
+                return vi;
+        }
+        found = fval_owner(vi->array, fval);
+        if (found != NULL)
+            return found;
+    }
+    return NULL;
+}
+
+/* drop from its object a double in XMM register 'rg' that
+   psyco_float_fval read: the object is kept, and nothing else holds the
+   double, nor used it in this instruction. Returns whether it did. */
+static bool
+xmm_drop_fval(PsycoObject *po, reg_t rg)
+{
+    vinfo_t *fval = REG_NUMBER(po, rg);
+    vinfo_t *owner;
+    if (fval == NULL || XMM_FVAL(po, rg) != fval || fval->refcount != 1 ||
+        XMM_FVAL_USED(po, rg) == po->insn_serial ||
+        RUNTIME_STACK(fval) != RUNTIME_STACK_NONE)
+        return false;
+    owner = fval_owner(&po->vlocals, fval);
+    if (owner == NULL)
+        return false;
+    XMM_FVAL(po, rg) = NULL;
+    psyco_forget_field(po, owner, FLOAT_ob_fval); /* frees the register */
+    extra_assert(REG_NUMBER(po, rg) == NULL);
+    return true;
+}
+
 DEFINEFN
 code_t *
 psyco_need_free_xmm(PsycoObject *po, code_t *code, reg_t *targ)
@@ -397,13 +445,18 @@ psyco_need_free_xmm(PsycoObject *po, code_t *code, reg_t *targ)
     int i;
     for (i = REG_X64_XMM8; i <= REG_X64_XMM14; i++) {
         rg = next_xmm(po);
-        if (REG_NUMBER(po, rg) == NULL) {
-            *targ = rg;
-            return code;
-        }
+        if (REG_NUMBER(po, rg) == NULL)
+            goto found;
+    }
+    for (i = REG_X64_XMM8; i <= REG_X64_XMM14; i++) {
+        rg = next_xmm(po);
+        if (xmm_drop_fval(po, rg))
+            goto found;
     }
     rg = next_xmm(po);
     NEED_REGISTER(rg);
+found:
+    XMM_FVAL(po, rg) = NULL;
     *targ = rg;
     return code;
 }
@@ -652,10 +705,17 @@ psyco_float_from_word(PsycoObject *po, vinfo_t *w)
 
 DEFINEFN
 vinfo_t *
-psyco_float_read_fval(PsycoObject *po, vinfo_t *floatobj)
+psyco_float_fval(PsycoObject *po, vinfo_t *floatobj)
 {
     reg_t rg;
-    vinfo_t *fval;
+    vinfo_t *fval = vinfo_getitem(floatobj, iFLOAT_OB_FVAL);
+    if (fval != NULL) {
+        if (is_runtime(fval->source) && !RUNTIME_REG_IS_NONE(fval) &&
+            REG_IS_XMM(RUNTIME_REG(fval)) &&
+            XMM_FVAL(po, RUNTIME_REG(fval)) == fval)
+            XMM_FVAL_USED(po, RUNTIME_REG(fval)) = po->insn_serial;
+        return fval;
+    }
     BEGIN_CODE
     NEED_FREE_XMM(rg);
     RTVINFO_IN_REG(floatobj);
@@ -664,6 +724,8 @@ psyco_float_read_fval(PsycoObject *po, vinfo_t *floatobj)
     END_CODE
     fval = new_rtvinfo(po, rg, false, false);
     vinfo_setitem(po, floatobj, iFLOAT_OB_FVAL, fval);
+    XMM_FVAL(po, rg) = fval;
+    XMM_FVAL_USED(po, rg) = po->insn_serial;
     return fval;
 }
 
