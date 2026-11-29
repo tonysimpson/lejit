@@ -9,6 +9,7 @@
 # other points where compiled paths join, which then move them between
 # registers, to and from general registers and the stack.
 import gc, math, random, signal, struct, sys
+from array import array
 
 NAN1 = struct.unpack('<d', struct.pack('<Q', 0x7FF8000000000001))[0]
 NEG_NAN = struct.unpack('<d', struct.pack('<Q', 0xFFF8000000000002))[0]
@@ -388,6 +389,40 @@ def nan_through_loop(n):
     return bits(t), bits(z), t != t
 
 
+
+def kinds_swapped(n):
+    # an array('d') item is read into a general register and an operation's
+    # result into an XMM one: each branch leaves a and b in the other
+    # kinds, so the join moves and exchanges between general and XMM
+    # registers
+    arr = array('d', [0.5, 1.5, NAN1, -0.0])
+    a = n * 0.5
+    b = arr[0]
+    for i in range(40):
+        if i % 2:
+            a, b = arr[i % 4], a * 1.5
+        else:
+            a, b = b * 0.5, arr[(i + 1) % 4]
+    return bits(a), bits(b)
+
+
+def kinds_rotated(n):
+    # three floats of both kinds rotating: the join stores an XMM value to
+    # a stack slot another value still needs
+    arr = array('d', [0.5, 1.5, 2.5, -3.5])
+    a = n * 0.5
+    b = arr[0]
+    c = arr[1]
+    for i in range(40):
+        if i % 3 == 0:
+            a, b, c = arr[i % 4], a * 1.5, c
+        elif i % 3 == 1:
+            a, b, c = c, b, arr[(i + 1) % 4] + a
+        else:
+            a, b, c = b, arr[(i + 2) % 4], a - c
+    return bits(a), bits(b), bits(c)
+
+
 CASES = [
     ('table', [(0,)], {}),
     ('unary', [(1,), (-1,)], {}),
@@ -410,4 +445,6 @@ CASES = [
     ('loop_with_calls', [(3,)], {}),
     ('nested_loops', [(3,), (0.25,)], {}),
     ('nan_through_loop', [(3,)], {}),
+    ('kinds_swapped', [(3,), (-1.5,)], {}),
+    ('kinds_rotated', [(3,), (0.25,)], {}),
 ]
