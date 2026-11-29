@@ -74,12 +74,15 @@ EXTERNVAR PyObject *psyco_async_gen_yielded;
 /* what __anext__() of an async generator gives (genobject.c's
    PyAsyncGenASend, which CPython doesn't export), as LeJIT reads it: the
    type, or NULL where one found as LeJIT starts isn't laid out so
-   (eval_hook.c), and its states */
+   (eval_hook.c), and its states. The state is read and written as one
+   byte: CPython's field is an int8_t, or an enum whose low byte holds the
+   state (x86-64 is little-endian), its other bytes 0 as __anext__() sets
+   the whole field. */
 typedef struct {
     PyObject ob_base;
     PyObject *ags_gen;
     PyObject *ags_sendval;
-    int ags_state;
+    int8_t ags_state;
 } le_asend_t;
 enum { LE_ASEND_INIT, LE_ASEND_ITER, LE_ASEND_CLOSED };
 EXTERNVAR PyTypeObject *psyco_async_gen_asend;
