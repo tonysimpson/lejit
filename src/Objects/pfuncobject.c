@@ -817,6 +817,78 @@ pfunc_descr_get(PsycoObject *po, PyObject *func, vinfo_t *obj, PyObject *type)
     return result;
 }
 
+/* a classmethod's or staticmethod's callable (lejit.c:le_layouts checks
+   the layout) */
+#define WRAPPED_callable \
+    FMUT(DEF_FIELD(le_wrapped_callable, callable, OB_type))
+
+/* the function a classmethod or staticmethod 'descr' holds now, a
+   constant behind a run-time test that it still holds it (__init__ can
+   replace it); NULL with no exception if it isn't a function, or if the
+   test fails at run time */
+static vinfo_t *
+wrapped_function(PsycoObject *po, PyObject *descr)
+{
+    PyObject *func = ((le_wrapped_callable *)descr)->callable;
+    vinfo_t *vd, *now, *vfunc;
+    condition_code_t cc;
+    if (func == NULL || !PyFunction_Check(func))
+        return NULL;
+    vd = vinfo_new(CompileTime_New((long)descr));
+    now = psyco_get_field(po, vd, WRAPPED_callable);
+    vinfo_decref(vd, po);
+    if (now == NULL)
+        return NULL;
+    Py_INCREF(func);
+    vfunc = vinfo_new(CompileTime_NewSk(sk_new((long)func, SkFlagPyObj)));
+    cc = integer_cmp(po, now, vfunc, Py_NE);
+    vinfo_decref(now, po);
+    if (cc == CC_ERROR || runtime_condition_f(po, cc)) {
+        vinfo_decref(vfunc, po);
+        return NULL;
+    }
+    return vfunc;
+}
+
+/* cm_descr_get with a type: a virtual bound method of the function and
+   the type, which a call unpacks (3.14's method load makes none) */
+static vinfo_t *
+pclassmethod_descr_get(PsycoObject *po, PyObject *descr, long obj,
+                       PyObject *type)
+{
+    vinfo_t *vfunc, *vtype, *result;
+    (void)obj;
+    if (type != NULL && Py_IS_TYPE(descr, &PyClassMethod_Type) &&
+        (vfunc = wrapped_function(po, descr)) != NULL) {
+        Py_INCREF(type);
+        vtype = vinfo_new(CompileTime_NewSk(sk_new((long)type, SkFlagPyObj)));
+        result = PsycoMethod_New(vfunc, vtype);
+        vinfo_decref(vtype, po);
+        vinfo_decref(vfunc, po);
+        return result;
+    }
+    if (PycException_Occurred(po))
+        return NULL;
+    return psyco_generic_call(po, PyClassMethod_Type.tp_descr_get,
+                              CfCommonNewRefPyObject, "lll", descr, 0L, type);
+}
+
+/* sm_descr_get: the function itself */
+static vinfo_t *
+pstaticmethod_descr_get(PsycoObject *po, PyObject *descr, long obj,
+                        PyObject *type)
+{
+    vinfo_t *vfunc;
+    (void)obj;
+    if (Py_IS_TYPE(descr, &PyStaticMethod_Type) &&
+        (vfunc = wrapped_function(po, descr)) != NULL)
+        return vfunc;
+    if (PycException_Occurred(po))
+        return NULL;
+    return psyco_generic_call(po, PyStaticMethod_Type.tp_descr_get,
+                              CfCommonNewRefPyObject, "lll", descr, 0L, type);
+}
+
 static PyObject *
 function_call_unshared(PyObject *f, PyObject *a, PyObject *k)
 {
@@ -857,6 +929,9 @@ psy_funcobject_init(void)
 #endif
     Psyco_DefineCallMeta(&PyFunction_Type, pfunction_call);
     Psyco_DefineMeta(PyFunction_Type.tp_descr_get, pfunc_descr_get);
+    Psyco_DefineMeta(PyClassMethod_Type.tp_descr_get, pclassmethod_descr_get);
+    Psyco_DefineMeta(PyStaticMethod_Type.tp_descr_get,
+                     pstaticmethod_descr_get);
 
     /* function object are mutable;
        they must be forced out of virtual-time across function calls */

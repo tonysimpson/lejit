@@ -218,6 +218,12 @@ typedef struct {
     PyObject *it_seq;
 } seqiterobject;
 
+/* Objects/funcobject.c's classmethod and staticmethod */
+typedef struct {
+    PyObject_HEAD PyObject *callable;
+    PyObject *dict;
+} le_wrapped_callable;
+
 typedef struct {
     PyObject_HEAD PyObject *start;
     PyObject *stop;
