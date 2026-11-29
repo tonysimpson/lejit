@@ -24,6 +24,7 @@
 #include "../pycodegen.h"
 #include "../Objects/pfloatobject.h"
 #include "../Objects/plongobject.h"
+#include "../Objects/ptupleobject.h"
 
 /* RBP is allocated only where CPython's C doesn't keep it as the frame
    pointer (LE_KEEPS_FRAME_POINTERS, from setup.py) */
@@ -1571,9 +1572,10 @@ vr_walk(struct vr_walk *w, vinfo_t *vi, int *vpart)
 {
     source_virtual_t *sv = VirtualTime_Get(vi->source);
     int i, n = vi->array->count;
+    /* a shared tuple's identity may already be held by a caller */
     if (sv->direct_compute_fn == NULL ||
         psyco_vsource_cc(vi->source) != CC_ALWAYS_FALSE ||
-        psyco_frame_word_index(vi) >= 0)
+        psyco_frame_word_index(vi) >= 0 || PsycoTuple_IsShared(vi))
         return VRF_NONE;
     if (!vr_add(w, VR_VIRTUAL, (long)sv, n))
         return VRF_NONE;
