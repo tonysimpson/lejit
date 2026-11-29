@@ -4545,7 +4545,6 @@ static vinfo_t *
 cmp_outcome(PsycoObject *po, int op, vinfo_t *v, vinfo_t *w)
 {
     condition_code_t cc;
-    vinfo_t *res;
     if (op != PyCmp_EXC_MATCH)
         return PsycoObject_RichCompare(po, v, w, op);
     if (!except_type_valid(po, w))
