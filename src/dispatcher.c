@@ -3462,8 +3462,8 @@ do_promotion(rt_promotion_t *fs, long key)
              (((PyTypeObject *)key)->tp_flags & Py_TPFLAGS_HEAPTYPE));
         if (past_max && (pflags & PFlagFused)) {
             parked_state_t *ps = &fs->state;
-            PyObject *mps = ps->live != NULL ? ps->live->pr.merge_points
-                                             : ps->merge_points;
+            co_report_t *mps = ps->live != NULL ? ps->live->pr.merge_points
+                                                : ps->merge_points;
             *psyco_fuse_stopped(mps) = 1;
         }
         if ((pflags & PFlagMegamorphic) && (past_max || not_static_type)) {

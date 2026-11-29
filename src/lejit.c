@@ -138,9 +138,10 @@ static PyObject *record_died_fn = NULL;
 #define RECORD_OF(px) \
     ((code_record_t *)((char *)(px) - offsetof(code_record_t, x)))
 
-DEFINEFN void
+DEFINEFN co_report_t *
 le_code_extra_free(le_code_extra_t *x)
 {
+    co_report_t *report = x->merge_points;
     if (x == le_gen_interpreted_x)
         le_gen_interpreted = NULL;
     if (x->direct != NULL)
@@ -155,10 +156,11 @@ le_code_extra_free(le_code_extra_t *x)
     if (x->next != NULL)
         x->next->prev = x->prev;
     Py_DECREF(RECORD_OF(x));
+    return report;
 }
 
 DEFINEFN void
-le_code_extra_reset(le_code_extra_t *x, PyObject **mergepoints,
+le_code_extra_reset(le_code_extra_t *x, co_report_t **mergepoints,
                     PyObject **entry_point)
 {
     if (x == le_gen_interpreted_x)
@@ -167,7 +169,9 @@ le_code_extra_reset(le_code_extra_t *x, PyObject **mergepoints,
     le_gen_direct_clear(le_code_extra_code(x), x);
     *mergepoints = x->merge_points;
     *entry_point = x->entry_point;
-    x->merge_points = x->entry_point = NULL;
+    x->merge_points = NULL;
+    x->entry_point = NULL;
+    x->unsupported = 0;
     x->entry_globals = x->entry_builtins = NULL;
     x->inline_end = 0;
     x->serial = ++next_serial;
@@ -198,7 +202,7 @@ record_died(PyObject *self, PyObject *ref)
     if (Py_TYPE(ref) == &CodeRecord_Type && r->attached &&
         weakref_is_dead(ref)) {
         r->attached = 0;
-        le_code_extra_free(&r->x);
+        psyco_report_free(le_code_extra_free(&r->x));
     }
     Py_RETURN_NONE;
 }

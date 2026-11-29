@@ -1344,7 +1344,7 @@ frame_globals(PsycoObject *po, PyObject *globals, PyObject *builtins)
 DEFINEFN
 PsycoObject *
 PsycoObject_FromCode(PyCodeObject *co, PyObject *globals, PyObject *builtins,
-                     PyObject *merge_points, int recursion)
+                     co_report_t *merge_points, int recursion)
 {
     int i, argc, extras;
     PsycoObject *po;
@@ -1446,7 +1446,7 @@ PsycoObject_FromCode(PyCodeObject *co, PyObject *globals, PyObject *builtins,
 DEFINEFN
 PsycoObject *
 PsycoObject_FromGenFrame(PyCodeObject *co, PyObject *globals,
-                         PyObject *builtins, PyObject *merge_points,
+                         PyObject *builtins, co_report_t *merge_points,
                          int recursion, int next_instr, int nstack,
                          const int *blocks, int nblocks, vinfo_t **unpushed)
 {

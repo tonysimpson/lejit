@@ -176,7 +176,7 @@ typedef struct {
     /* fields after 'blockstack' are not saved in a FrozenPsycoObject */
     int stack_base;  /* number of items before the stack in LOC_LOCALS_PLUS */
     int stack_level; /* see note below */
-    PyObject *merge_points; /* see mergepoints.h */
+    co_report_t *merge_points; /* see mergepoints.h */
     vinfo_t *exc;      /* current compile-time (pseudo) exception, see below */
     vinfo_t *val;      /* exception value */
     vinfo_t *tb;       /* traceback object */

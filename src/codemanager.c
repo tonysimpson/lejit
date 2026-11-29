@@ -1207,7 +1207,7 @@ pins_drop(le_owner_t *o)
    dealloc may run any code, so they are dropped last. A block listed in
    'mergepoints' stays listed, since the report dies with it. */
 static void
-owner_free(le_owner_t *o, PyObject *mergepoints, PyObject *entry_point)
+owner_free(le_owner_t *o, co_report_t *mergepoints, PyObject *entry_point)
 {
     le_owner_t dead;
     int i;
@@ -1225,7 +1225,6 @@ owner_free(le_owner_t *o, PyObject *mergepoints, PyObject *entry_point)
     psyco_owner_release_records(o);
     psyco_const_forget(o);
     Py_XDECREF(entry_point);
-    Py_XDECREF(mergepoints);
     for (i = 0; i < o->nbufs; i++) Py_DECREF(o->bufs[i]);
     LE_OWNER_LEAVE();
     dead = *o;
@@ -1260,12 +1259,11 @@ owner_free(le_owner_t *o, PyObject *mergepoints, PyObject *entry_point)
 /* frees 'g', its references moved into 'pins_to'; 'forget': its site
    lives on */
 static void
-group_free(le_group_t *g, PyObject *mergepoints, le_owner_t *pins_to,
+group_free(le_group_t *g, co_report_t *mergepoints, le_owner_t *pins_to,
            bool forget)
 {
     if (forget && g->site != NULL)
         psyco_promotion_forget(g->site, (long)g->key);
-    Py_XINCREF(mergepoints); /* owner_free releases it */
     owner_free(&g->owner, mergepoints, NULL);
     pins_take(pins_to, &g->owner);
     PyMem_Free(g->deps);
@@ -1275,7 +1273,7 @@ group_free(le_group_t *g, PyObject *mergepoints, le_owner_t *pins_to,
 }
 
 DEFINEFN void
-psyco_owner_release(le_owner_t *o, PyObject *mergepoints,
+psyco_owner_release(le_owner_t *o, co_report_t *mergepoints,
                     PyObject *entry_point)
 {
     /* its groups first, the newest first, so that a group is freed
@@ -1796,7 +1794,7 @@ owners_scan(void)
     PyCodeObject **dead_co = NULL;
     le_code_extra_t **dead = NULL;
     le_group_t **dead_groups = NULL;
-    PyObject **reports = NULL;
+    co_report_t **reports = NULL;
     le_owner_t dropped;
     long i, ng = 0, n = scan_find(&dead_co, &dead_groups, &ng);
     PyMem_Free(scan.nodes);
@@ -1828,7 +1826,7 @@ owners_scan(void)
     if (n > 0)
         dead = PyMem_Malloc(n * sizeof(le_code_extra_t *));
     if (n > 0 && dead != NULL &&
-        (reports = PyMem_Malloc(n * sizeof(PyObject *))) == NULL) {
+        (reports = PyMem_Malloc(n * sizeof(co_report_t *))) == NULL) {
         PyMem_Free(dead);
         dead = NULL;
     }
@@ -1842,12 +1840,8 @@ owners_scan(void)
     for (i = 0; i < n; i++) dead[i] = le_code_extra_detach(dead_co[i]);
     /* a block of one may be listed in another's report, so every report
        lives until all are released */
-    for (i = 0; i < n; i++) {
-        reports[i] = dead[i]->merge_points;
-        Py_XINCREF(reports[i]);
-    }
-    for (i = 0; i < n; i++) le_code_extra_free(dead[i]);
-    for (i = 0; i < n; i++) Py_XDECREF(reports[i]);
+    for (i = 0; i < n; i++) reports[i] = le_code_extra_free(dead[i]);
+    for (i = 0; i < n; i++) psyco_report_free(reports[i]);
     PyMem_Free(reports);
     LE_STAT(psyco_stat_owners_collected += n);
     PyMem_Free(dead);
@@ -1944,7 +1938,8 @@ static void
 sweep(void)
 {
     le_code_extra_t *x, **cand;
-    PyObject **reports;
+    co_report_t **reports;
+    PyObject **entries;
     le_owner_t dropped;
     size_t n = 0, ncand = 0, nstack = 0, i, k;
     LE_STAT(le_stat_sweeps[0]++);
@@ -1984,7 +1979,9 @@ sweep(void)
             cand[k++] = cand[i];
     ncand = k;
     /* each one's report and entry point */
-    reports = ncand > 0 ? PyMem_Malloc(2 * ncand * sizeof(PyObject *)) : NULL;
+    reports = ncand > 0 ? PyMem_Malloc(ncand * (sizeof(co_report_t *) +
+                                                sizeof(PyObject *)))
+                        : NULL;
     if (reports == NULL) {
         for (i = 0; i < ncand; i++) cand[i]->swept = 0;
         PyMem_Free(cand);
@@ -1994,10 +1991,9 @@ sweep(void)
        released, so that code a dealloc runs compiles afresh, and every
        report lives until all are released; their references are dropped
        last */
-    for (i = 0; i < ncand; i++) {
-        le_code_extra_reset(cand[i], &reports[i], &reports[ncand + i]);
-        Py_XINCREF(reports[i]);
-    }
+    entries = (PyObject **)(reports + ncand);
+    for (i = 0; i < ncand; i++)
+        le_code_extra_reset(cand[i], &reports[i], &entries[i]);
     memset(&dropped, 0, sizeof(dropped));
     for (i = 0; i < ncand; i++) {
         le_owner_t *o = &cand[i]->owner;
@@ -2019,13 +2015,13 @@ sweep(void)
             o->groups = g->next;
             group_free(g, reports[i], o, false);
         }
-        owner_free(o, reports[i], reports[ncand + i]);
+        owner_free(o, reports[i], entries[i]);
         pins_take(&dropped, o);
         psyco_owner_untrack(cand[i]);
         cand[i]->swept = 0;
         cand[i]->releases++;
     }
-    for (i = 0; i < ncand; i++) Py_XDECREF(reports[i]);
+    for (i = 0; i < ncand; i++) psyco_report_free(reports[i]);
     PyMem_Free(reports);
     PyMem_Free(cand);
     pins_drop(&dropped);

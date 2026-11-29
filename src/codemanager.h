@@ -97,10 +97,11 @@ psyco_owner_pin(PyObject *o);
 /* memory for a record the code uses, freed with the owner (zeroed) */
 EXTERNFN void *
 psyco_owner_alloc(size_t size);
-/* release everything 'o' holds; its code object is dead. The references
-   to the code's report and entry point are released with it. */
+/* release everything 'o' holds; its code object is dead. The reference
+   to the code's entry point is released with it; its report, in which
+   blocks stay listed, is the caller's to free. */
 EXTERNFN void
-psyco_owner_release(le_owner_t *o, PyObject *mergepoints,
+psyco_owner_release(le_owner_t *o, co_report_t *mergepoints,
                     PyObject *entry_point);
 
 /* A group is a child owner: the code a promotion site compiles for one

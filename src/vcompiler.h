@@ -1034,10 +1034,10 @@ EXTERNFN mergepoint_t *
 PsycoObject_Ready(PsycoObject *po);
 EXTERNFN PsycoObject *
 PsycoObject_FromCode(PyCodeObject *co, PyObject *globals, PyObject *builtins,
-                     PyObject *mergepoints, int recursion);
+                     co_report_t *mergepoints, int recursion);
 EXTERNFN PsycoObject *
 PsycoObject_FromGenFrame(PyCodeObject *co, PyObject *globals,
-                         PyObject *builtins, PyObject *merge_points,
+                         PyObject *builtins, co_report_t *merge_points,
                          int recursion, int next_instr, int nstack,
                          const int *blocks, int nblocks, vinfo_t **unpushed);
 EXTERNFN CodeBufferObject *

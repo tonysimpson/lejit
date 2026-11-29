@@ -246,7 +246,7 @@ le_code_instrument(le_frame_t *f)
    locals in memory, and le_code_to_run runs for every frame */
 static __attribute__((noinline)) CodeBufferObject *
 compile_entry(PyCodeObject *co, le_code_extra_t *x, PyObject *globals,
-              PyObject *builtins, PyObject *mergepoints)
+              PyObject *builtins, co_report_t *mergepoints)
 {
     PsycoObject *po;
     CodeBufferObject *volatile codebuf = NULL;
@@ -293,7 +293,7 @@ resume_start(int lasti)
 /* the entry compiled for resuming 'f' after f_lasti, with 'nstack' stack
    items under the value sent; NULL if out of memory */
 static __attribute__((noinline)) CodeBufferObject *
-compile_resume(le_frame_t *f, le_code_extra_t *x, PyObject *mergepoints,
+compile_resume(le_frame_t *f, le_code_extra_t *x, co_report_t *mergepoints,
                int nstack)
 {
     PyCodeObject *co = le_frame_code(f);
@@ -368,7 +368,7 @@ le_gen_direct_slots(PyCodeObject *co)
 DEFINEFN le_gen_direct_t *
 le_gen_direct_table(PyCodeObject *co, le_code_extra_t *x)
 {
-    PyObject *mergepoints;
+    co_report_t *mergepoints;
     le_gen_direct_t *t;
     long n;
     /* the sweep keeps the table, emptied, for the compiled code that
@@ -379,7 +379,7 @@ le_gen_direct_table(PyCodeObject *co, le_code_extra_t *x)
         le_code_nlocalsplus(co) + co->co_stacksize > LE_FRAME_WORDS_MAX)
         return NULL;
     mergepoints = psyco_get_merge_points(co);
-    if (mergepoints == Py_None ||
+    if (mergepoints == NULL ||
         !(psyco_mp_flags(mergepoints) & MP_FLAGS_RESUMABLE)) {
         x->unresumable = 1;
         return NULL;
@@ -612,7 +612,7 @@ le_code_to_run(PyThreadState *tstate, PyCodeObject *co, PyObject *globals,
     if ((co->co_flags & CO_OPTIMIZED)
             ? locals == NULL
             : locals == globals && PyDict_CheckExact(globals)) {
-        PyObject *mergepoints;
+        co_report_t *mergepoints;
         le_code_extra_t *x = le_code_extra(co);
         if (x == NULL) {
             PyErr_Clear(); /* out of memory: this call runs interpreted */
@@ -621,7 +621,7 @@ le_code_to_run(PyThreadState *tstate, PyCodeObject *co, PyObject *globals,
         mergepoints = x->merge_points;
         if (mergepoints == NULL)
             mergepoints = psyco_analyse_code(co, x);
-        if (mergepoints != Py_None) {
+        if (mergepoints != NULL) {
             PyObject *entry_point;
             entry_point = x->entry_point;
             if (entry_point == NULL) {
