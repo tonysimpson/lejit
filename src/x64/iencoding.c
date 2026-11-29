@@ -24,6 +24,7 @@
 #include "../pycodegen.h"
 #include "../Objects/pfloatobject.h"
 #include "../Objects/plongobject.h"
+#include "../Objects/ptupleobject.h"
 
 /* RBP is allocated only where CPython's C doesn't keep it as the frame
    pointer (LE_KEEPS_FRAME_POINTERS, from setup.py) */
@@ -1419,19 +1420,22 @@ psyco_int32_nonzero_in(PsycoObject *po, vinfo_t *vbase, long offset)
 /***   Virtual returns                                         ***/
 
 /* A separately compiled callee whose return value is still virtual returns
-   it unmade: nothing has seen it, so nothing can tell. Its shape (what it
-   is made of, down to its run-time words) is interned here as a pattern, a
-   number below LE_VRET_LIMIT returned in RAX, and its run-time words, the
-   parts, go in psyco_vret_regs. The caller compiles the code after the call
-   per pattern seen there (vret_received), and C callers get the object made
-   (psyco_vret_box). Only ints, bools and floats are returned so. Patterns
-   are never freed: a shape holds no object but static ones, so none
-   outlives what it names. */
+   it unmade: nothing has seen it, so nothing can tell. Its shape (what each
+   virtual is made of, down to its run-time words) is interned here as a
+   pattern, a number below LE_VRET_LIMIT returned in RAX, and its run-time
+   words, the parts, go in psyco_vret_regs. The caller compiles the code
+   after the call per pattern seen there (vret_received), and C callers get
+   the object made (psyco_vret_box). A virtual met twice in one value is
+   refused, as making it once is what shows its identity. Patterns are never
+   freed: a shape holds no object but static ones, so none outlives what it
+   names. */
 DEFINEVAR const reg_t psyco_vret_regs[LE_VRET_PARTS] = {
     REG_X64_RDX, REG_X64_RCX, REG_X64_RSI,
     REG_X64_RDI, REG_X64_R8,  REG_X64_R9};
 
 #define VR_NODES 24
+/* how deep virtuals may nest in a returned value */
+#define VR_DEPTH 3
 #define VR_NONE 0
 #define VR_CONST 1   /* value, and the constant's SkFlag... */
 #define VR_PART 2    /* part number, VR_OBJ | VR_NONNEG */
@@ -1441,19 +1445,22 @@ DEFINEVAR const reg_t psyco_vret_regs[LE_VRET_PARTS] = {
 /* how many patterns a call site compiles before it makes the rest real */
 #define VR_SITE_PATTERNS 4
 
-/* how psyco_vret_box makes a pattern's object, from the one part holding
-   its value */
-#define VRF_NONE 0
-#define VRF_LONG 1
-#define VRF_BOOL 2
-#define VRF_FLOAT 3
-
 typedef struct {
     int nitems; /* the items are triples, as VR_... */
+    int nparts;
     long *items;
-    int kind;  /* VRF_... */
-    int vpart; /* the part holding the value */
+    vinfo_t *made; /* the value with its parts on a stack (psyco_vret_box) */
+    unsigned char pflags[LE_VRET_PARTS];
+    /* a shape psyco_vret_box makes without 'made': VRF_..., and for a
+       tuple its items, each a part number or ~ a static object */
+    int fast, nfast;
+    long fastitems[LE_VRET_PARTS];
 } vret_shape_t;
+#define VRF_NONE 0
+#define VRF_LONG 1 /* fastitems[0] the part holding the value */
+#define VRF_BOOL 2
+#define VRF_FLOAT 3
+#define VRF_TUPLE 4
 
 static vret_shape_t *vret_shapes[LE_VRET_LIMIT];
 static int vret_count = 1; /* 0 is an error */
@@ -1465,6 +1472,8 @@ struct vr_walk {
     vinfo_t *parts[LE_VRET_PARTS];
     unsigned char pflags[LE_VRET_PARTS];
     int nparts;
+    vinfo_t *virtuals[VR_NODES];
+    int nvirtuals;
 };
 
 /* an object a pattern may name: one that lives for good */
@@ -1509,9 +1518,8 @@ vr_part(struct vr_walk *w, vinfo_t *vi, unsigned char flags)
     return vr_add(w, VR_PART, j, flags);
 }
 
-/* an item of the returned virtual: a constant or a run-time word */
 static bool
-vr_walk_item(struct vr_walk *w, vinfo_t *vi, bool obj)
+vr_walk(struct vr_walk *w, vinfo_t *vi, bool obj, int level)
 {
     if (vi == NULL)
         return vr_add(w, VR_NONE, 0, 0);
@@ -1534,65 +1542,114 @@ vr_walk_item(struct vr_walk *w, vinfo_t *vi, bool obj)
             }
             return vr_add(w, VR_CONST, sk->value, flags);
         }
-        default:
-            return false;
+        default: {
+            source_virtual_t *sv = VirtualTime_Get(vi->source);
+            int i, n = vi->array->count;
+            if (sv->direct_compute_fn == NULL || level >= VR_DEPTH ||
+                psyco_vsource_cc(vi->source) != CC_ALWAYS_FALSE ||
+                psyco_frame_word_index(vi) >= 0)
+                return false;
+            for (i = 0; i < w->nvirtuals; i++)
+                if (w->virtuals[i] == vi)
+                    return false; /* shared: its identity is seen twice */
+            if (w->nvirtuals == VR_NODES)
+                return false;
+            w->virtuals[w->nvirtuals++] = vi;
+            if (!vr_add(w, VR_VIRTUAL, (long)sv, n))
+                return false;
+            for (i = 0; i < n; i++) {
+                long mask = sv->pyobject_mask;
+                bool o = i < LONG_BIT - 1 ? (mask >> i) & 1 : mask < 0;
+                if (!vr_walk(w, vi->array->items[i], o, level + 1))
+                    return false;
+            }
+            return true;
+        }
     }
 }
 
-/* the VRF_... kind of a walked virtual int, bool or float whose value is
-   its one part, a word (put in '*vpart'); VRF_NONE for anything else */
-static int
-vr_kind(vinfo_t *vi, const struct vr_walk *w, int *vpart)
+/* the shapes C entries see most, made without direct_xobj_vinfo: an
+   int, bool or float from its value's part, a tuple of parts and static
+   objects */
+static void
+vr_fast(vret_shape_t *sh)
 {
-    source_virtual_t *sv = VirtualTime_Get(vi->source);
-    int kind, field;
-    const long *f;
+    const long *it = sh->items;
+    source_virtual_t *sv = (source_virtual_t *)it[1];
+    long n = it[2];
+    int i, field = -1;
+    sh->fast = VRF_NONE;
+    if (it[0] != VR_VIRTUAL || sh->nitems != 3 * (n + 1))
+        return; /* nested */
     if (sv == &psyco_computed_long)
-        kind = VRF_LONG, field = iLONG_VALUE;
+        sh->fast = VRF_LONG, field = iLONG_VALUE;
     else if (sv == &psyco_computed_bool)
-        kind = VRF_BOOL, field = iLONG_VALUE;
+        sh->fast = VRF_BOOL, field = iLONG_VALUE;
     else if (sv == &psyco_computed_float)
-        kind = VRF_FLOAT, field = iFLOAT_OB_FVAL;
-    else
-        return VRF_NONE;
-    if (field >= vi->array->count || w->nparts != 1)
-        return VRF_NONE;
-    f = w->items + 3 * (field + 1);
-    if (f[0] != VR_PART || (f[2] & VR_OBJ))
-        return VRF_NONE;
-    *vpart = (int)f[1];
-    return kind;
+        sh->fast = VRF_FLOAT, field = iFLOAT_OB_FVAL;
+    if (field >= 0) {
+        const long *f = it + 3 * (field + 1);
+        if (field >= n || sh->nparts != 1 || f[0] != VR_PART ||
+            (f[2] & VR_OBJ))
+            sh->fast = VRF_NONE;
+        else
+            sh->fastitems[0] = f[1];
+        return;
+    }
+    if (sv != &psyco_computed_tuple || n - iTUPLE_OB_ITEM > LE_VRET_PARTS)
+        return;
+    for (i = iTUPLE_OB_ITEM; i < n; i++) {
+        const long *f = it + 3 * (i + 1);
+        if (f[0] == VR_PART && (f[2] & VR_OBJ))
+            sh->fastitems[i - iTUPLE_OB_ITEM] = f[1];
+        else if (f[0] == VR_CONST && f[1] != 0 && (f[2] & SkFlagPyObj))
+            sh->fastitems[i - iTUPLE_OB_ITEM] = ~f[1];
+        else
+            return;
+    }
+    sh->nfast = n - iTUPLE_OB_ITEM;
+    sh->fast = VRF_TUPLE;
 }
 
-/* the shape of 'vi', virtual, walked into 'w'; its VRF_... kind, or
-   VRF_NONE if it can't be returned unmade */
-static int
-vr_walk(struct vr_walk *w, vinfo_t *vi, int *vpart)
+/* the value of 'items' from '*k' on, with its parts on a stack, for
+   direct_compute (psyco_vret_box): part j at 8 * (j + 1) */
+static vinfo_t *
+vr_made(const long *items, int *k, vinfo_t **parts)
 {
-    source_virtual_t *sv = VirtualTime_Get(vi->source);
-    int i, n = vi->array->count;
-    if (sv->direct_compute_fn == NULL ||
-        psyco_vsource_cc(vi->source) != CC_ALWAYS_FALSE ||
-        psyco_frame_word_index(vi) >= 0)
-        return VRF_NONE;
-    if (!vr_add(w, VR_VIRTUAL, (long)sv, n))
-        return VRF_NONE;
-    for (i = 0; i < n; i++) {
-        long mask = sv->pyobject_mask;
-        bool o = i < LONG_BIT - 1 ? (mask >> i) & 1 : mask < 0;
-        if (!vr_walk_item(w, vi->array->items[i], o))
-            return VRF_NONE;
+    long kind = items[*k], value = items[*k + 1], extra = items[*k + 2];
+    vinfo_t *v;
+    int i;
+    *k += 3;
+    switch (kind) {
+        case VR_CONST:
+            return vinfo_new(
+                CompileTime_NewSk(sk_new(value, extra & ~SkFlagPyObj)));
+        case VR_PART:
+            if (parts[value] == NULL)
+                parts[value] = vinfo_new(RunTime_NewStack(
+                    8 * (value + 1), false, (extra & VR_NONNEG) != 0));
+            vinfo_incref(parts[value]);
+            return parts[value];
+        case VR_VIRTUAL:
+            v = vinfo_new(VirtualTime_New((source_virtual_t *)value));
+            v->array = array_new(extra);
+            for (i = 0; i < extra; i++)
+                v->array->items[i] = vr_made(items, k, parts);
+            return v;
+        default:
+            return NULL;
     }
-    return vr_kind(vi, w, vpart);
 }
 
 /* the pattern of the walked shape, interned; 0 if the table is full */
 static long
-vr_intern(struct vr_walk *w, int kind, int vpart)
+vr_intern(struct vr_walk *w)
 {
     PyObject *key, *found, *et, *ev, *etb;
     vret_shape_t *sh;
+    vinfo_t *parts[LE_VRET_PARTS] = {NULL};
     long pattern = 0;
+    int k = 0, j;
     PyErr_Fetch(&et, &ev, &etb);
     if (vret_index == NULL && (vret_index = PyDict_New()) == NULL)
         OUT_OF_MEMORY();
@@ -1611,9 +1668,12 @@ vr_intern(struct vr_walk *w, int kind, int vpart)
             OUT_OF_MEMORY();
         Py_DECREF(num);
         sh->nitems = w->count;
+        sh->nparts = w->nparts;
         memcpy(sh->items, w->items, w->count * sizeof(long));
-        sh->kind = kind;
-        sh->vpart = vpart;
+        memcpy(sh->pflags, w->pflags, sizeof(sh->pflags));
+        sh->made = vr_made(sh->items, &k, parts);
+        vr_fast(sh);
+        for (j = 0; j < LE_VRET_PARTS; j++) vinfo_xdecref(parts[j], NULL);
         pattern = vret_count;
         vret_shapes[vret_count++] = sh;
     }
@@ -1628,12 +1688,11 @@ psyco_vret_prepare(PsycoObject *po, vinfo_t *retval)
 {
     struct vr_walk w;
     long pattern;
-    int j, kind, vpart = 0;
-    w.count = w.nparts = 0;
-    kind = vr_walk(&w, retval, &vpart);
-    if (kind == VRF_NONE)
+    int j;
+    w.count = w.nparts = w.nvirtuals = 0;
+    if (!vr_walk(&w, retval, true, 0) || w.nvirtuals == 0)
         return 0;
-    pattern = vr_intern(&w, kind, vpart);
+    pattern = vr_intern(&w);
     if (pattern == 0)
         return 0;
     BEGIN_CODE
@@ -1680,24 +1739,40 @@ PyObject *
 psyco_vret_box(long pattern, long *parts)
 {
     vret_shape_t *sh;
-    long value;
+    PyObject *o;
+    int j;
     if (pattern == 0)
         return NULL;
     sh = vret_shapes[pattern];
-    value = parts[sh->vpart];
-    switch (sh->kind) {
+    switch (sh->fast) {
         case VRF_LONG:
-            return PyLong_FromLong(value);
+            return PyLong_FromLong(parts[sh->fastitems[0]]);
         case VRF_BOOL:
-            return PyBool_FromLong(value);
+            return PyBool_FromLong(parts[sh->fastitems[0]]);
         case VRF_FLOAT: {
             double d;
-            memcpy(&d, &value, sizeof(d));
+            memcpy(&d, &parts[sh->fastitems[0]], sizeof(d));
             return PyFloat_FromDouble(d);
         }
+        case VRF_TUPLE: {
+            PyObject *items[LE_VRET_PARTS];
+            unsigned seen = 0; /* the parts given: a part may be two items */
+            for (j = 0; j < sh->nfast; j++) {
+                long x = sh->fastitems[j];
+                items[j] = (PyObject *)(x >= 0 ? parts[x] : ~x);
+                if (x < 0 || (seen & (1u << x)))
+                    Py_INCREF(items[j]);
+                else
+                    seen |= 1u << x;
+            }
+            return PsycoTuple_FromArraySteal(items, sh->nfast);
+        }
     }
-    psyco_fatal_msg("a virtual return's pattern has no kind");
-    return NULL;
+    o = direct_xobj_vinfo(sh->made, (char *)(parts - 1));
+    for (j = 0; j < sh->nparts; j++)
+        if (sh->pflags[j] & VR_OBJ)
+            Py_DECREF((PyObject *)parts[j]);
+    return o;
 }
 
 /* the value of 'items' from '*k' on, its parts taken from their

@@ -14,7 +14,7 @@
 /***************************************************************/
 /***   Virtual tuples                                        ***/
 
-static source_virtual_t psyco_computed_tuple;
+DEFINEVAR source_virtual_t psyco_computed_tuple;
 
 /* PsycoTuple_New, compute_tuple and direct_compute_tuple: a virtual
    PyTuple_New */
@@ -48,6 +48,22 @@ direct_compute_tuple(vinfo_t *v, char *data)
         }
         PyTuple_SET_ITEM(o, i, item);
     }
+#if LE_HAS_TUPLE_UNTRACKED_AT_BUILD
+    cimpl_tuple_untrack_atoms(o);
+#endif
+    return o;
+}
+
+DEFINEFN PyObject *
+PsycoTuple_FromArraySteal(PyObject **items, int n)
+{
+    int i;
+    PyObject *o = PyTuple_New(n);
+    if (o == NULL) {
+        for (i = 0; i < n; i++) Py_DECREF(items[i]);
+        return NULL;
+    }
+    for (i = 0; i < n; i++) PyTuple_SET_ITEM(o, i, items[i]);
 #if LE_HAS_TUPLE_UNTRACKED_AT_BUILD
     cimpl_tuple_untrack_atoms(o);
 #endif
