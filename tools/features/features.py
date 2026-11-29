@@ -1004,6 +1004,18 @@ def async_gen_running_async(s):
     return False, 'every header: ag_running_async'
 
 
+def asend_state_int8(s):
+    """the state of what __anext__() of an async generator gives
+    (PyAsyncGenASend.ags_state) is an int8_t, not the int-sized enum
+    AwaitableState"""
+    path = 'Objects/genobject.c'
+    if _file_has(s, path, 'int8_t ags_state ;')[0]:
+        return True, '%s: int8_t ags_state' % path
+    if _file_has(s, path, 'AwaitableState ags_state ;')[0]:
+        return False, '%s: AwaitableState ags_state' % path
+    raise Unanswered('%s: no ags_state of either type' % path)
+
+
 def frame_stackrefs(s):
     """an interpreter frame's words are _PyStackRefs (f_executable,
     f_funcobj, localsplus): a word with its low bit set holds no reference
@@ -1816,6 +1828,7 @@ FRAMES = [
     ('GEN_KEEPS_CODE', gen_keeps_code),
     ('GEN_CODE_FIELD', gen_code_field),
     ('ASYNC_GEN_RUNNING_ASYNC', async_gen_running_async),
+    ('ASEND_STATE_INT8', asend_state_int8),
     ('GETFRAME_AUDITS_RESULT', D('sys._getframe\'s audit event names the frame it returns, after the walk (none when the stack is too shallow), not the current frame before it',
                                  lambda s: _body_has(s, 'Python/sysmodule.c', 'sys__getframe_impl', '"sys._getframe", "(O)", pyFrame', missing=False))),
 ]

@@ -75,11 +75,16 @@ EXTERNVAR PyObject *psyco_async_gen_yielded;
    PyAsyncGenASend, which CPython doesn't export), as LeJIT reads it: the
    type, or NULL where one found as LeJIT starts isn't laid out so
    (eval_hook.c), and its states */
+#if LE_HAS_ASEND_STATE_INT8
+typedef int8_t le_asend_state_t;
+#else
+typedef int le_asend_state_t; /* the enum AwaitableState */
+#endif
 typedef struct {
     PyObject ob_base;
     PyObject *ags_gen;
     PyObject *ags_sendval;
-    int ags_state;
+    le_asend_state_t ags_state;
 } le_asend_t;
 enum { LE_ASEND_INIT, LE_ASEND_ITER, LE_ASEND_CLOSED };
 EXTERNVAR PyTypeObject *psyco_async_gen_asend;
