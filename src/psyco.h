@@ -337,6 +337,9 @@ typedef qword_t stackitem_t;
 
 #define EXTERNVAR extern
 #define EXTERNFN
+/* a function looked up by name from outside (setup.py builds with
+   -fvisibility=hidden) */
+#define LE_EXPORTED __attribute__((visibility("default")))
 #define DEFINEVAR
 #define DEFINEFN
 #define INITIALIZATIONFN DEFINEFN

@@ -612,9 +612,9 @@ static struct PyModuleDef le_module = {PyModuleDef_HEAD_INIT, MODULE_NAME,
                                        NULL, -1, module_methods};
 
 /* Importing lejit._core starts nothing: lejit.start calls _start. */
-PyMODINIT_FUNC
+LE_EXPORTED PyMODINIT_FUNC
 PyInit__core(void);
-PyMODINIT_FUNC
+LE_EXPORTED PyMODINIT_FUNC
 PyInit__core(void)
 {
     PyObject *module = PyModule_Create(&le_module), *build, *sys;

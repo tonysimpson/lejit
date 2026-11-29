@@ -135,6 +135,10 @@ if LE_TRACE:
     extra_compile_args = ['-O0', '-g3', '-fno-stack-protector']
 else:
     extra_compile_args = ['-O3']
+# only what Python and ctypes look up by name is exported (PyInit__core,
+# testing.h's allocation counts): other calls between LeJIT's files are
+# then direct, not through the PLT, and the compiler may inline them
+extra_compile_args += ['-fvisibility=hidden']
 extra_compile_args += cpython_warnings()
 # pyenv's CFLAGS demote these to warnings; a missing prototype makes a
 # pointer result an int, truncated (a segfault, found adding
