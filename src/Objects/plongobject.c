@@ -7,7 +7,11 @@
  * (|ob_size| <= 1, or lv_tag's count where ints have one), for
  * a virtual one a range test on the word. Both are run-time conditions
  * (respawn), and an operand that fails falls back to CPython's slot, as
- * longobject.c does.
+ * longobject.c does. Where the word operation is exact on any word, a
+ * virtual operand is its whole word instead, with no range test: + - *
+ * with the processor's overflow test (only an overflow goes to the slot),
+ * & | ^, the left side of >>, compares, and a dividend over a constant
+ * divisor.
  *
  * + - * unary - ~ + abs(), bool, / and ** are translated from
  * longobject.c with the word representation (below). Not translated: the
@@ -514,16 +518,34 @@ long_abs(PsycoObject *po, vinfo_t *v)
     return made_long(po, long_long(po, v));
 }
 
-/* + - * of two medium ints, whose result fits in a word: 'slot' is the
-   whole operation for the others, and 'cf' its flags */
+/* whether a word read by PsycoLong_Word is known to be one digit: a real
+   int's is range-tested and a bool's is 0 or 1; a virtual int's only if it
+   is a constant */
+static bool
+word_is_medium(vinfo_t *v, vinfo_t *w)
+{
+    long c;
+    if (v->source != VirtualTime_New(&psyco_computed_long))
+        return true;
+    if (!is_compiletime(w->source))
+        return false;
+    c = CompileTime_Get(w->source)->value;
+    return -PyLong_MASK <= c && c <= PyLong_MASK;
+}
+
+/* + - * of two words: of two medium ints the result fits in a word; where
+   either may be wider, an overflow is tested, and only then is the result
+   the slot's. 'slot' is the whole operation for the others, and 'cf' its
+   flags */
 static vinfo_t *
 long_binop(PsycoObject *po, vinfo_t *a, vinfo_t *b, binaryfunc slot, int cf,
            vinfo_t *(*op)(PsycoObject *, vinfo_t *, vinfo_t *, bool))
 {
     vinfo_t *w_a, *w_b, *x;
+    bool ovf;
     if (!check_binop(po, a, b, &x))
         return x;
-    switch (PsycoLong_MediumValue(po, a, &w_a)) {
+    switch (PsycoLong_Word(po, a, &w_a)) {
         case 1:
             break;
         case 0:
@@ -531,7 +553,7 @@ long_binop(PsycoObject *po, vinfo_t *a, vinfo_t *b, binaryfunc slot, int cf,
         default:
             return NULL;
     }
-    switch (PsycoLong_MediumValue(po, b, &w_b)) {
+    switch (PsycoLong_Word(po, b, &w_b)) {
         case 1:
             break;
         case 0:
@@ -542,16 +564,22 @@ long_binop(PsycoObject *po, vinfo_t *a, vinfo_t *b, binaryfunc slot, int cf,
             vinfo_decref(w_a, po);
             return NULL;
     }
-    x = op(po, w_a, w_b, false);
+    ovf = !word_is_medium(a, w_a) || !word_is_medium(b, w_b);
+    x = op(po, w_a, w_b, ovf);
     vinfo_decref(w_a, po);
     vinfo_decref(w_b, po);
-    return x != NULL ? PsycoLong_FROM_WORD(x) : NULL;
+    if (x != NULL)
+        return PsycoLong_FROM_WORD(x);
+    if (!ovf || PycException_Occurred(po))
+        return NULL;
+    /* on the path where it overflows */
+    return made_long(po, psyco_generic_call(po, slot, cf, "vv", a, b));
 }
 
 static vinfo_t *
 long_add(PsycoObject *po, vinfo_t *a, vinfo_t *b)
 {
-    /* in [-2147483646, 2147483646]: no overflow */
+    /* of medium ints in [-2147483646, 2147483646]: no overflow */
     return long_binop(po, a, b, PyLong_Type.tp_as_number->nb_add, CF_LONG,
                       integer_add);
 }
@@ -559,7 +587,7 @@ long_add(PsycoObject *po, vinfo_t *a, vinfo_t *b)
 static vinfo_t *
 long_sub(PsycoObject *po, vinfo_t *a, vinfo_t *b)
 {
-    /* in [-2147483646, 2147483646]: no overflow */
+    /* of medium ints in [-2147483646, 2147483646]: no overflow */
     return long_binop(po, a, b, PyLong_Type.tp_as_number->nb_subtract, CF_LONG,
                       integer_sub);
 }
@@ -567,7 +595,8 @@ long_sub(PsycoObject *po, vinfo_t *a, vinfo_t *b)
 static vinfo_t *
 long_mul(PsycoObject *po, vinfo_t *a, vinfo_t *b)
 {
-    /* in [-1152921502459363329, 1152921502459363329]: no overflow */
+    /* of medium ints in [-1152921502459363329, 1152921502459363329]: no
+       overflow */
     return long_binop(po, a, b, PyLong_Type.tp_as_number->nb_multiply,
                       CfCommonNewRefPyObject, integer_mul);
 }
@@ -681,8 +710,8 @@ plong_hash(PsycoObject *po, vinfo_t *v)
     return x;
 }
 
-/* long_richcompare: for one-digit ints, long_compare is the comparison of
-   their values */
+/* long_richcompare: for one-digit ints and virtual ints' words,
+   long_compare is the comparison of their values */
 static vinfo_t *
 plong_richcompare(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op)
 {
@@ -694,11 +723,11 @@ plong_richcompare(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op)
     if (r == 0)
         return psyco_vi_NotImplemented();
 
-    r = plong_medium_value(po, v, &a);
+    r = PsycoLong_Word(po, v, &a);
     if (r < 0)
         return NULL;
     if (r > 0) {
-        r = plong_medium_value(po, w, &b);
+        r = PsycoLong_Word(po, w, &b);
         if (r <= 0)
             vinfo_decref(a, po);
         if (r < 0)
@@ -719,10 +748,12 @@ plong_richcompare(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op)
 /* & | ^ << >> on one-digit ints as word operations. Hand-written: 3.7's
    long_and etc. work on digit arrays with no one-digit fast path, but
    3.12's long_and/long_or/long_xor have one (_PyLong_IsCompact), which
-   the word representation could translate there. A word shift has
-   Python's meaning for >> (a count of 64 or more gives the sign, a
-   negative one raises ValueError, as integer_rshift does); for << the
-   count must be at most 32, which keeps a one-digit value inside a word. */
+   the word representation could translate there. & | ^ are exact on any
+   two's-complement words, so a virtual int is its whole word. A word
+   shift has Python's meaning for >> (a count of 64 or more gives the
+   sign, a negative one raises ValueError, as integer_rshift does), on any
+   word; for << the count must be at most 32 and the value one digit,
+   which keeps the result inside a word. */
 enum { OP_AND, OP_OR, OP_XOR, OP_LSHIFT, OP_RSHIFT };
 
 static vinfo_t *
@@ -732,10 +763,12 @@ plong_bitop(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op, void *slot)
     int r = both_longs(po, v, w);
     if (r <= 0)
         return r < 0 ? NULL : psyco_vi_NotImplemented();
-    r = plong_medium_value(po, v, &a);
+    r = op == OP_LSHIFT ? plong_medium_value(po, v, &a)
+                        : PsycoLong_Word(po, v, &a);
     if (r <= 0)
         return r < 0 ? NULL : plong_fallback2(po, slot, v, w);
-    r = plong_medium_value(po, w, &b);
+    r = op == OP_LSHIFT || op == OP_RSHIFT ? plong_medium_value(po, w, &b)
+                                           : PsycoLong_Word(po, w, &b);
     if (r <= 0) {
         vinfo_decref(a, po);
         return r < 0 ? NULL : plong_fallback2(po, slot, v, w);
@@ -811,7 +844,8 @@ cimpl_floor_mod(long a, long b)
     return m;
 }
 
-/* the quotient and/or remainder of two one-digit words (*pq, *pm may be
+/* the quotient and/or remainder of two words, of which the dividend is
+   one digit or the divisor isn't -1 (*pq, *pm may be
    NULL when not wanted): 1, 0 if the divisor is zero (the caller takes the
    real slot, which raises), -1 on error */
 static int
@@ -876,12 +910,16 @@ plong_divmod_op(PsycoObject *po, vinfo_t *v, vinfo_t *w, int which, void *slot)
     int r = both_longs(po, v, w);
     if (r <= 0)
         return r < 0 ? NULL : psyco_vi_NotImplemented();
-    r = plong_medium_value(po, v, &a);
+    r = plong_medium_value(po, w, &b);
     if (r <= 0)
         return r < 0 ? NULL : divmod_fallback(po, which, slot, v, w);
-    r = plong_medium_value(po, w, &b);
+    /* over a constant divisor but -1 (LONG_MIN // -1 overflows), the
+       dividend may be any word */
+    r = is_compiletime(b->source) && CompileTime_Get(b->source)->value != -1
+            ? PsycoLong_Word(po, v, &a)
+            : plong_medium_value(po, v, &a);
     if (r <= 0) {
-        vinfo_decref(a, po);
+        vinfo_decref(b, po);
         return r < 0 ? NULL : divmod_fallback(po, which, slot, v, w);
     }
     r = floor_divmod_words(po, a, b, which != 1 ? &q : NULL,
