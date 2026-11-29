@@ -416,7 +416,7 @@ _PsycoEval_EvalCodeWithName(PsycoObject *po, PyObject *_co,
                             Py_ssize_t argcount, PyObject *kwnames,
                             vinfo_t **kwargs, vinfo_t *kwdict, vinfo_t **defs,
                             Py_ssize_t defcount, PyObject *kwdefs,
-                            vinfo_t **closure, bool make_cells)
+                            vinfo_t **closure, enum bind_make make)
 {
     PyCodeObject *co = (PyCodeObject *)_co;
     Py_ssize_t total_args = co->co_argcount + co->co_kwonlyargcount;
@@ -515,14 +515,14 @@ _PsycoEval_EvalCodeWithName(PsycoObject *po, PyObject *_co,
     }
     if (co->co_flags & CO_VARKEYWORDS) {
         /* a new dict, as CPython makes for every call, in the call's order;
-           not made when the binding is only checked again (bind_cells) */
+           not made when the binding is only checked again */
         Py_ssize_t slot = total_args + ((co->co_flags & CO_VARARGS) ? 1 : 0);
         vinfo_t *d;
         if (kwdict != NULL) {
             vinfo_incref(kwdict);
             d = kwdict;
         }
-        else if (!make_cells) {
+        else if (make == BIND_CHECK) {
             d = psyco_vi_Zero();
         }
         else {
@@ -542,7 +542,8 @@ _PsycoEval_EvalCodeWithName(PsycoObject *po, PyObject *_co,
         vinfo_xdecref(fastlocals[slot], po);
         fastlocals[slot] = d;
     }
-    if (!bind_cells(po, co, f_localsplus, make_cells)) {
+    if (make != BIND_PARAMS &&
+        !bind_cells(po, co, f_localsplus, make == BIND_ALL)) {
         return -2;
     }
     for (i = 0; i < le_code_nfrees(co); i++) {
@@ -553,21 +554,52 @@ _PsycoEval_EvalCodeWithName(PsycoObject *po, PyObject *_co,
     return 0;
 }
 
+/* the parameters of 'co': its positional and keyword-only ones, then
+ *args and **kwargs where it takes them, its first locals */
+static int
+code_nparams(PyCodeObject *co)
+{
+    return co->co_argcount + co->co_kwonlyargcount +
+           ((co->co_flags & CO_VARARGS) ? 1 : 0) +
+           ((co->co_flags & CO_VARKEYWORDS) ? 1 : 0);
+}
+
+/* The frame's locals from its parameters' values already bound, 'params'
+   (bound_params), with its own cells made and its free cells, as the
+   binder leaves them: 0, or -2 on an error */
+static int
+bind_given_params(PsycoObject *po, PyCodeObject *co, vinfo_t **f_localsplus,
+                  vinfo_t **params, vinfo_t **closure)
+{
+    int i;
+    for (i = 0; i < code_nparams(co); i++) {
+        vinfo_incref(params[i]);
+        f_localsplus[i] = params[i];
+    }
+    if (!bind_cells(po, co, f_localsplus, true))
+        return -2;
+    for (i = 0; i < le_code_nfrees(co); i++) {
+        vinfo_incref(closure[i]);
+        f_localsplus[le_code_free_slot(co, i)] = closure[i];
+    }
+    return 0;
+}
+
 /* The callee frame's locals: the call's arguments (keyword ones named by
    'kwnames', or none), defaults, cells and free variables bound as
    _PyEval_EvalCodeWithName binds them (the translated binder), and the
-   'nextra' values of 'extra' after them. Its own cells are made only if
-   'make_cells' (bind_cells); 'kwdict', if not NULL, is the **kwargs made
-   at run time (dict_keywords). 0 when that binding needs the real call: a
-   wrong count or a keyword it doesn't take (whose TypeError's wording
-   CPython's own call gives), or more extra positional arguments than a
-   virtual tuple holds; -1 on an error. */
+   'nextra' values of 'extra' after them. 'make' says what is made (enum
+   bind_make); 'kwdict', if not NULL, is the **kwargs made at run time
+   (dict_keywords). 0 when that binding needs the real call: a wrong count
+   or a keyword it doesn't take (whose TypeError's wording CPython's own
+   call gives), or more extra positional arguments than a virtual tuple
+   holds; -1 on an error. */
 static int
 fncall_bind(struct fncall_arg_s *fncall, PsycoObject *po, vinfo_t *vglobals,
             vinfo_t *vbuiltins, vinfo_t **argarray, int argcount,
             PyObject *kwnames, vinfo_t **kwargs, vinfo_t *kwdict,
             vinfo_t **defarray, int defcount, PyObject *kwdefs,
-            vinfo_t **frees, int nextra, vinfo_t **extra, bool make_cells)
+            vinfo_t **frees, int nextra, vinfo_t **extra, enum bind_make make)
 {
     PyCodeObject *co = fncall->co;
     int i, nlocals = le_code_nlocals(co), nslots = le_code_nlocalsplus(co);
@@ -579,9 +611,14 @@ fncall_bind(struct fncall_arg_s *fncall, PsycoObject *po, vinfo_t *vglobals,
     a->items[INDEX_LOC_GLOBALS] = vglobals;
     vinfo_incref(vbuiltins);
     a->items[INDEX_LOC_BUILTINS] = vbuiltins;
-    bound = _PsycoEval_EvalCodeWithName(
-        po, (PyObject *)co, locals, argarray, argcount, kwnames, kwargs,
-        kwdict, defarray, defcount, kwdefs, frees, make_cells);
+    if (make == BIND_GIVEN) {
+        psyco_assert(argcount == code_nparams(co));
+        bound = bind_given_params(po, co, locals, argarray, frees);
+    }
+    else
+        bound = _PsycoEval_EvalCodeWithName(
+            po, (PyObject *)co, locals, argarray, argcount, kwnames, kwargs,
+            kwdict, defarray, defcount, kwdefs, frees, make);
     if (bound < 0) {
         array_delete(a, po);
         return bound == -1 ? 0 : -1;
@@ -1110,7 +1147,7 @@ psyco_tracing_on(PsycoObject *po)
         if (cc == CC_ERROR) /* error or more likely promotion */ \
             return NULL;                                         \
         if (runtime_condition_t(po, cc))                         \
-            defcount = PsycoTuple_Load(vdefaults);               \
+            defcount = PsycoTuple_LoadDefaults(vdefaults);       \
         else                                                     \
             defcount = 0; /* vdefaults==NULL at run-time */      \
     } while (0)
@@ -1256,23 +1293,15 @@ load_frees(PsycoObject *po, vinfo_t *vfunc, int nfrees, vinfo_t **buf,
     return 1;
 }
 
-/* The positional arguments of a call that binding gave 'nargs' arguments
-   and the last of 'ndefs' defaults: the arguments, then the defaults it
-   used. A new reference. */
+/* The parameters' values a generator's call bound in 'fncall'
+   (BIND_PARAMS), in their order (code_nparams): a new virtual tuple */
 static vinfo_t *
-args_with_defaults(PyCodeObject *co, vinfo_t *arg_tuple, int nargs,
-                   vinfo_t **defs, int ndefs)
+bound_params(struct fncall_arg_s *fncall)
 {
-    int i, n = co->co_argcount;
-    vinfo_t *t;
-    if (nargs >= n) {
-        vinfo_incref(arg_tuple);
-        return arg_tuple;
-    }
-    t = PsycoTuple_New(n, NULL);
+    int i, n = code_nparams(fncall->co);
+    vinfo_t *t = PsycoTuple_New(n, NULL);
     for (i = 0; i < n; i++) {
-        vinfo_t *x = i < nargs ? PsycoTuple_GET_ITEM(arg_tuple, i)
-                               : defs[ndefs - (n - i)];
+        vinfo_t *x = fncall->inputvinfos->items[INDEX_LOC_LOCALS_PLUS + i];
         vinfo_incref(x);
         PsycoTuple_GET_ITEM(t, i) = x;
     }
@@ -1600,7 +1629,7 @@ psyco_take_shared_tuples(PsycoObject *po)
 
 static int
 coro_make(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co, vinfo_t *args,
-          vinfo_t **out);
+          bool untested, vinfo_t **out);
 
 /* psyco_call_pyfunc, leaving the values a dict's keywords bound to in
    'held', for the caller to keep until the call is emitted */
@@ -1619,7 +1648,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     stack_frame_info_t *finfo;
     int tuple_size, argcount, defcount = -2;
     int nfrees, bound;
-    bool inlining, generator, made_here;
+    bool inlining, generator, coroutine, made_here;
     vinfo_t *vbuiltins;
     vinfo_t **frees = NULL;
     vinfo_t *freebuf[MAX_CALL_FREES];
@@ -1632,12 +1661,11 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     vinfo_t *kwdict = NULL;
     /* a bound method's f(*a, **kw) call, which CPython runs from C */
     int through_c = po->pr.ex_method ? LE_C_EX_METHOD : LE_C_NONE;
-#if LE_HAS_EX_CALL_SKIPS_RECURSION_TEST
     /* an f(*a, **kw) call: its frame is counted untested, here or where
-       the real call's frame is entered (le_ex_callee) */
+       the real call's frame is entered (le_ex_callee). Set only where
+       LE_HAS_EX_CALL_SKIPS_RECURSION_TEST. */
     bool untested = po->pr.ex_call;
     po->pr.ex_call = 0;
-#endif
     po->pr.ex_keywords = 0;
     po->pr.ex_method = 0;
 
@@ -1645,11 +1673,11 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
        (psyco_call_genexpr): until then it is a pending generator, of a
        function known now or still virtual, whose arguments bind here; a
        coroutine too, where it is awaited at once (psyco_coro_start). Any
-       other coroutine is made here (coro_make). */
+       other coroutine is made here (coro_make). A plain generator's
+       binding is positional only; a coroutine's takes keywords too. */
     generator = (co->co_flags & LE_BODY_FLAGS) != 0;
-    made_here = generator && (co->co_flags & CO_COROUTINE) &&
-                !(co->co_flags & (CO_VARARGS | CO_VARKEYWORDS)) &&
-                !awaited_at_once(po, co);
+    coroutine = generator && (co->co_flags & CO_COROUTINE);
+    made_here = coroutine && !awaited_at_once(po, co);
     if (--recursion < 0)
         goto fail_to_default;
     if (generator && !made_here &&
@@ -1659,14 +1687,13 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         goto fail_to_default;
     if (made_here && vfunc == NULL)
         goto fail_to_default;
-    /* keyword arguments, pending (pdictobject.c) for the binder; a
-       generator's binding is positional only */
-    if (dict_kw &&
-        (generator || vfunc == NULL || is_virtualtime(vfunc->source)))
+    /* keyword arguments, pending (pdictobject.c) for the binder */
+    if (dict_kw && ((generator && !coroutine) || vfunc == NULL ||
+                    is_virtualtime(vfunc->source)))
         goto fail_to_default;
     if (kw != NULL && !psyco_known_NULL(kw) && !dict_kw) {
         kwnames = PsycoDict_PendingNames(kw, &kwargs);
-        if (kwnames == NULL || generator)
+        if (kwnames == NULL || (generator && !coroutine))
             goto fail_to_default;
     }
     /* closure code: the cells, read below (load_frees) */
@@ -1674,8 +1701,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     if (nfrees != 0 && (vfunc == NULL || nfrees > MAX_CALL_FREES))
         goto fail_to_default;
 
-    /* a pending generator's arguments are positional only */
-    if (generator && co->co_kwonlyargcount != 0)
+    if (generator && !coroutine && co->co_kwonlyargcount != 0)
         goto fail_to_default;
 
     tuple_size = PsycoTuple_Load(arg_tuple);
@@ -1768,7 +1794,9 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         &fncall, po, vglobals, vbuiltins, &PsycoTuple_GET_ITEM(arg_tuple, 0),
         tuple_size, kwnames, kwargs, kwdict,
         &PsycoTuple_GET_ITEM(vdefaults, 0), defcount, kwdefs, frees, 0, NULL,
-        !generator && (!inlining || LOC_INLINING == NULL));
+        generator                           ? BIND_PARAMS
+        : !inlining || LOC_INLINING == NULL ? BIND_ALL
+                                            : BIND_CHECK);
     if (dict_kw) {
         *held = dict_values;
         Py_DECREF(kwnames);
@@ -1789,9 +1817,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     }
     if (generator) {
         int i;
-        vinfo_t *args =
-            args_with_defaults(co, arg_tuple, tuple_size,
-                               &PsycoTuple_GET_ITEM(vdefaults, 0), defcount);
+        vinfo_t *args = bound_params(&fncall);
         /* an argument can be borrowed from an object the caller drops
            before the generator is made (a bound method's self) */
         for (i = PsycoTuple_Load(args); i--;)
@@ -1799,13 +1825,13 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         array_delete(fncall.inputvinfos, po);
         vinfo_decref(vbuiltins, po);
         if (made_here) {
-            int r = coro_make(po, vfunc, co, args, &result);
+            int r = coro_make(po, vfunc, co, args, untested, &result);
             vinfo_decref(args, po);
             if (r == 0)
                 goto fail_to_default;
             return r < 0 ? NULL : result;
         }
-        result = PsycoGenexpr_New(vfunc, args, vglobals, co);
+        result = PsycoGenexpr_New(vfunc, args, vglobals, co, untested);
         vinfo_decref(args, po);
         return result;
     }
@@ -2005,9 +2031,35 @@ pending_code(vinfo_t *vgen)
     return (PyCodeObject *)CompileTime_Get(vcode->source)->value;
 }
 
-/* The frame of the pending generator 'vgen' bound in 'fncall', as a call
-   of its code with its arguments: 'mode', 'acc' and 'comp' in the
-   GENEXPR slots (pycheader.h). 1, or -1 on an error. */
+/* psyco_enter_recursive_call, or where 'untested' the level counted
+   without the limit's test, an inlined frame's own level tested first, as
+   psyco_call_pyfunc counts an f(*a, **kw) call's */
+static bool
+enter_maybe_untested(PsycoObject *po, vinfo_t *vts, int through_c,
+                     bool untested)
+{
+#if LE_HAS_EX_CALL_SKIPS_RECURSION_TEST
+    if (untested)
+        return (!po->pr.is_inlining || enter_recursive_levels(po, vts, 1)) &&
+               count_recursive_call(po, vts);
+#else
+    (void)untested;
+#endif
+    return psyco_enter_recursive_call(po, vts, through_c);
+}
+
+/* whether the call that made a pending generator counted its frame
+   without testing the recursion limit */
+static bool
+pending_untested(vinfo_t *vgen)
+{
+    return CompileTime_Get(vgen->array->items[iGENEXPR_UNTESTED]->source)
+               ->value != 0;
+}
+
+/* The frame of the pending generator 'vgen' bound in 'fncall', from its
+   parameters' values: 'mode', 'acc' and 'comp' in the GENEXPR slots
+   (pycheader.h). 1, or -1 on an error. */
 static int
 genexpr_bind(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
              vinfo_t *comp, struct fncall_arg_s *fncall)
@@ -2042,12 +2094,10 @@ genexpr_bind(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
 #endif
     if (callee_builtins(po, vfunc, vglobals, false, &vbuiltins) != 1)
         psyco_fatal_msg("generator builtins");
-    /* the defaults are among the arguments (args_with_defaults), and their
-       count bound at the call */
     r = fncall_bind(fncall, po, vglobals, vbuiltins,
                     &PsycoTuple_GET_ITEM(args, 0), PsycoTuple_Load(args), NULL,
                     NULL, NULL, NULL, 0, NULL, frees, GENEXPR_SLOTS, extra,
-                    true);
+                    BIND_GIVEN);
     if (r == 0)
         psyco_fatal_msg("generator arguments");
     vinfo_decref(vmode, po);
@@ -2083,11 +2133,15 @@ psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
         return NULL;
 
     /* as psyco_call_pyfunc's non-inlining call; CPython runs the body from
-       C, its consumer's, but awaits a coroutine with no C between */
+       C, its consumer's, but awaits a coroutine with no C between. Where
+       the call that made it counted its frame untested, so does its await,
+       as ceval's SEND does. */
     result = NULL;
     through_c = mode != GENEXPR_DIRECT ? LE_C_CONSUMER : LE_C_NONE;
     vts = load_tstate(po);
-    if (vts != NULL && psyco_enter_recursive_call(po, vts, through_c)) {
+    if (vts != NULL && enter_maybe_untested(
+                           po, vts, through_c,
+                           mode == GENEXPR_DIRECT && pending_untested(vgen))) {
         vinfo_decref(vts, po);
         vts = NULL;
         Psyco_ForgetClasses(po);
@@ -2717,35 +2771,42 @@ error:
     return -1;
 }
 
-/* The coroutine a call of 'vfunc' (code 'co') with the positional
-   arguments 'args' (defaults included) makes, written here as CPython's
-   call and RETURN_GENERATOR write it (frames.c:le_gen_new), its arguments
-   in its words and its cells made as vgen_start makes a record's. Not
-   where CPython would record its origin or give it to a wrapper, nor
-   while tracing or under another eval hook. Where a generator's call runs
-   its frame in ceval, which counts it, the recursion limit is tested as for
-   a direct call. 1 with the coroutine in '*out', 0 for the real call, -1
-   with an exception. */
+/* The coroutine a call of 'vfunc' (code 'co') makes, its parameters
+   bound to 'args' (bound_params), written here as CPython's call and
+   RETURN_GENERATOR write it (frames.c:le_gen_new), its parameters in its
+   words and its cells made as vgen_start makes a record's. Not where
+   CPython would record its origin or give it to a wrapper, nor while
+   tracing or under another eval hook. Where a generator's call runs its
+   frame in ceval, which counts it, the recursion limit is tested as for a
+   direct call; not where the call counts it 'untested' (an f(*a, **kw)
+   call), but for an inlined frame's own level, as there. 1 with the
+   coroutine in '*out', 0 for the real call, -1 with an exception. */
 static int
 coro_make(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co, vinfo_t *args,
-          vinfo_t **out)
+          bool untested, vinfo_t **out)
 {
     bool takes_iter;
     long start = le_gen_record_start_unit(co, &takes_iter);
     int i, r, n = PsycoTuple_Load(args);
     vinfo_t *vts, *vgen, *vwords;
-    if (start < 0 || takes_iter || n != co->co_argcount)
+    if (start < 0 || takes_iter || n != code_nparams(co))
         return 0;
     vts = load_tstate(po);
     if (vts == NULL)
         return -1;
     r = direct_call_refused(po, vts, co) ? 1 : coro_watched(po, vts);
 #if LE_HAS_INTERPRETER_FRAME
-    if (r == 0)
+    if (r == 0 && !untested)
         r = psyco_enter_recursive_call(po, vts, LE_C_NONE) &&
                     psyco_leave_recursive_call(po, LE_C_NONE)
                 ? 0
                 : -1;
+    else if (r == 0 && po->pr.is_inlining)
+        r = enter_recursive_levels(po, vts, 1) && leave_recursive_call(po, vts)
+                ? 0
+                : -1;
+#else
+    (void)untested;
 #endif
     vinfo_decref(vts, po);
     if (r != 0)

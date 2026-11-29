@@ -124,8 +124,8 @@ psyco_coro_start(PsycoObject *po, vinfo_t *v);
    into psyfunc.c: run while compiling a call, it binds the values in 'args',
    the keyword arguments named by 'kwnames' (a tuple constant, or NULL) in
    'kwargs', 'defs' and 'closure' into the frame's locals, 'f_localsplus'
-   (all NULL on entry), taking a reference for each, and makes the code's
-   own cells (only if 'make_cells': psyfunc.c:bind_cells). -1 where
+   (all NULL on entry), taking a reference for each, and makes what 'make'
+   says (enum bind_make). -1 where
    CPython's binding needs what the compiler can't do or raises (a wrong
    count, a keyword it doesn't take, **kwargs): the caller releases the
    locals and makes the real call, which raises CPython's own error; -2 on
@@ -133,13 +133,27 @@ psyco_coro_start(PsycoObject *po, vinfo_t *v);
    the compiler's own. A keyword-only parameter with no argument is left
    to the real call, which has the defaults. 'kwdict', if not NULL, is the
    callee's **kwargs, already made. */
+/* what binding makes, besides the bound locals */
+enum bind_make {
+    /* nothing: the binding is only checked again; each cell and the
+     **kwargs dict a known NULL */
+    BIND_CHECK,
+    /* the **kwargs dict but no cells, each argument left in its own slot:
+       a generator's parameters, whose cells its start makes */
+    BIND_PARAMS,
+    /* the **kwargs dict and the cells (psyfunc.c:bind_cells) */
+    BIND_ALL,
+    /* for psyfunc.c:fncall_bind alone: the values are the parameters'
+       already bound (psyfunc.c:bound_params), and only the cells are made */
+    BIND_GIVEN
+};
 EXTERNFN int
 _PsycoEval_EvalCodeWithName(PsycoObject *po, PyObject *_co,
                             vinfo_t **f_localsplus, vinfo_t **args,
                             Py_ssize_t argcount, PyObject *kwnames,
                             vinfo_t **kwargs, vinfo_t *kwdict, vinfo_t **defs,
                             Py_ssize_t defcount, PyObject *kwdefs,
-                            vinfo_t **closure, bool make_cells);
+                            vinfo_t **closure, enum bind_make make);
 
 /* for pycompiler.c */
 EXTERNFN vinfo_t *

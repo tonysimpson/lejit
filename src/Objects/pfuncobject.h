@@ -64,20 +64,24 @@ PsycoFunction_SetField(PsycoObject *po, vinfo_t *func, int which,
 
 /* A generator called but not yet run (a generator expression, or a
    generator function psyfunc.c:psyco_call_pyfunc has bound the arguments
-   of): the function, its positional arguments with the defaults the call
-   used, the globals and the code (a fixed constant). A consumer that knows
-   it (sum, any, all, min, max, list, tuple, set, str.join) runs its code
-   fused (psyfunc.c:psyco_call_genexpr); anything else makes the real
-   generator by calling the function with those arguments. Delaying is safe
-   because creating a generator runs no code. A coroutine awaited as soon
-   as it is made is one too (psyfunc.c:psyco_coro_start). */
+   of): the function, its parameters' values in their order
+   (psyfunc.c:bound_params), the globals, the code (a fixed constant), and
+   whether the call counted its frame without testing the recursion limit
+   (a fixed constant: an f(*a, **kw) call, psyfunc.c:psyco_call_pyfunc). A
+   consumer that knows it (sum, any, all, min, max, list, tuple, set,
+   str.join) runs its code fused (psyfunc.c:psyco_call_genexpr); anything
+   else makes the real generator by calling the function with arguments
+   that bind to those values. Delaying is safe because creating a
+   generator runs no code. A coroutine awaited as soon as it is made is
+   one too (psyfunc.c:psyco_coro_start). */
 #define iGENEXPR_FUNC (iOB_TYPE + 1)
 #define iGENEXPR_ARGS (iOB_TYPE + 2)
 #define iGENEXPR_GLOBALS (iOB_TYPE + 3)
 #define iGENEXPR_CODE (iOB_TYPE + 4)
+#define iGENEXPR_UNTESTED (iOB_TYPE + 5)
 EXTERNFN vinfo_t *
-PsycoGenexpr_New(vinfo_t *vfunc, vinfo_t *arg_tuple, vinfo_t *vglobals,
-                 PyCodeObject *co);
+PsycoGenexpr_New(vinfo_t *vfunc, vinfo_t *params, vinfo_t *vglobals,
+                 PyCodeObject *co, bool untested);
 EXTERNFN bool
 PsycoGenexpr_Check(vinfo_t *v);
 /* A generator compiled into the for loop that steps it
