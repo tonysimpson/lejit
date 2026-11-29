@@ -132,8 +132,10 @@ FRAME_OBJECTS = _frame_objects()
 
 
 def deep(k):
+    # every argument given: CPython 3.13's specialised call that fills in
+    # defaults (CALL_PY_GENERAL) counts the frame without testing the limit
     if k == 0:
-        return plain(1)
+        return plain(1, 10)
     return deep(k - 1)
 
 
