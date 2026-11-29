@@ -5,7 +5,8 @@
 # of call that can come between two operations: C calls, a dealloc, an
 # attribute store's slow path, a promotion, a generator's yield, a handler
 # run by the eval breaker, frames read from C, more live floats than there
-# are registers.
+# are registers. The double of a float object read at run time goes
+# straight into an XMM register.
 import gc, math, random, signal, struct, sys
 
 NAN1 = struct.unpack('<d', struct.pack('<Q', 0x7FF8000000000001))[0]
@@ -294,6 +295,22 @@ def signal_between(n):
         signal.signal(signal.SIGUSR1, old)
 
 
+
+class F(float):
+    pass
+
+
+def read_objects(n):
+    # each float object's double, read from memory, through every op
+    out = []
+    items = [v for v in VALUES if isinstance(v, float)] + [F(2.5), F(-0.0)]
+    for a in items:
+        for b in items:
+            out.append((bits(a + b), bits(a * b), bits(a - b), a < b,
+                        a == b, bits(-a), bits(abs(b))))
+    return out
+
+
 CASES = [
     ('table', [(0,)], {}),
     ('unary', [(1,), (-1,)], {}),
@@ -308,4 +325,5 @@ CASES = [
     ('seen_from_c', [(3,)], {}),
     ('traceback_mid_chain', [(3,)], {}),
     ('signal_between', [(3,)], {}),
+    ('read_objects', [(0,)], {}),
 ]

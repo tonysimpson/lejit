@@ -1777,6 +1777,10 @@ psyco_float_cmp(PsycoObject *po, int py_op, vinfo_t *a, vinfo_t *b);
 /* the condition that run-time double 'vi' is +0.0 or -0.0 */
 EXTERNFN condition_code_t
 psyco_float_is_zero(PsycoObject *po, vinfo_t *vi);
+/* the ob_fval of run-time float object 'floatobj', read into an XMM
+   register and kept as its item: no new reference */
+EXTERNFN vinfo_t *
+psyco_float_read_fval(PsycoObject *po, vinfo_t *floatobj);
 /* (double) of a run-time word, rounded to nearest even as C's cast */
 EXTERNFN vinfo_t *
 psyco_float_from_word(PsycoObject *po, vinfo_t *w);

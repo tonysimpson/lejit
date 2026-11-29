@@ -650,6 +650,23 @@ psyco_float_from_word(PsycoObject *po, vinfo_t *w)
     return new_rtvinfo(po, rg, false, false);
 }
 
+DEFINEFN
+vinfo_t *
+psyco_float_read_fval(PsycoObject *po, vinfo_t *floatobj)
+{
+    reg_t rg;
+    vinfo_t *fval;
+    BEGIN_CODE
+    NEED_FREE_XMM(rg);
+    RTVINFO_IN_REG(floatobj);
+    MOVSD_XMM_O(XMM_HW(rg), RUNTIME_REG(floatobj),
+                offsetof(PyFloatObject, ob_fval));
+    END_CODE
+    fval = new_rtvinfo(po, rg, false, false);
+    vinfo_setitem(po, floatobj, iFLOAT_OB_FVAL, fval);
+    return fval;
+}
+
 static vinfo_t *
 run_time_result(PsycoObject *po, int flags)
 {
