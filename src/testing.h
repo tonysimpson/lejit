@@ -12,11 +12,11 @@ EXTERNVAR PyMethodDef le_testing_methods[];
 
 /* tests/jit's count of the object allocator's allocations, called through
    ctypes */
-EXTERNFN void
+LE_EXPORTED void
 le_allocs_begin(void);
-EXTERNFN long
+LE_EXPORTED long
 le_allocs_end(void);
-EXTERNFN long
+LE_EXPORTED long
 le_allocs_asked(void);
 
 #endif /* _TESTING_H */
