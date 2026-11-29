@@ -564,16 +564,6 @@ le_gen_iternext(PyObject *gen);
 /* a frame with more words (locals plus stack) resumes interpreted */
 #define LE_FRAME_WORDS_MAX 1024
 
-/* A resumable generator's compiled entry at one resume point, compiled
-   when first needed */
-typedef struct {
-    int lasti;         /* f_lasti there, -1 for the start */
-    PyObject *code;    /* codebuf, Py_None if compiling failed, NULL if not
-                          compiled yet; owned */
-    PyObject *globals; /* as entry_globals and entry_builtins */
-    PyObject *builtins;
-} le_resume_point_t;
-
 /* A call of a Python function from C (_PyFunction_Vectorcall) may run
    its compiled code with no frame (eval_hook.c:le_frameless_vectorcall) */
 #define LE_ENTERS_FUNCTIONS_FRAMELESS LE_HAS_FUNCTION_VECTORCALL
@@ -601,27 +591,36 @@ typedef struct le_code_extra_s {
     char swept;               /* being released by the sweep */
     char frameless;           /* the entry point may be run with no frame,
                                  by a call from C (eval_hook.c) */
+    char unresumable;         /* a generator's code whose body can't run
+                                 compiled */
     struct le_code_extra_s *prev, *next; /* in le_code_extras */
-    int nresumes; /* a resumable generator's points, or -1: not resumable */
-    le_resume_point_t *resumes;     /* one per yield and the start, or NULL */
-    le_resume_point_t *last_resume; /* the one the last resume used */
-    struct le_gen_direct_s *direct; /* le_gen_direct_t, or NULL */
+    struct le_gen_direct_s *direct;      /* le_gen_direct_t, or NULL */
 } le_code_extra_t;
-/* A resumable generator's compiled entries as compiled code that steps it
-   calls them (psyfunc.c:psyco_gen_step): indexed by its frame's place
-   (le_gen_direct_index), each the start of the entry's code, or NULL
-   where none is compiled yet; one entry serves all the code's frames
-   with these globals and builtins, set by the first entry put in. The
-   entries' buffers are the resume points' (le_resume_point_t). */
+/* A resumable generator's compiled entries, one per place its frame
+   resumes at (le_gen_direct_index), each compiled by the first resume
+   there: compiled code that steps it (psyfunc.c:psyco_gen_step) and the
+   eval hook (eval_hook.c:le_gen_to_run) call them. Each entry serves all
+   the code's frames with these globals and builtins, set by the first
+   resume; frames with others resume in ceval. 'entries' is what compiled
+   code calls, NULL where none is compiled yet. */
 typedef struct le_gen_direct_s {
     PyObject *globals, *builtins; /* borrowed, as entry_globals */
+    /* each entry's block, borrowed from the record's owner, NULL where
+       none is compiled yet and Py_None where the place resumes in ceval;
+       allocated apart from the entries, so that a small code's table
+       stays in the object allocator's arenas: compiled code reading one
+       from the system allocator cost bm_generators 1.3% more instructions
+       on 3.11 */
+    CodeBufferObject **blocks;
     code_t *entries[1];
 } le_gen_direct_t;
 /* the table of 'co' (record 'x'), made if the code is a resumable
-   generator's that compiled code may step; NULL if not, or out of
-   memory (eval_hook.c) */
+   generator's; NULL if not, or out of memory (eval_hook.c) */
 EXTERNFN le_gen_direct_t *
 le_gen_direct_table(PyCodeObject *co, le_code_extra_t *x);
+/* the entries of a table of 'co' */
+EXTERNFN long
+le_gen_direct_slots(PyCodeObject *co);
 /* its entries emptied, as if none were compiled yet */
 EXTERNFN void
 le_gen_direct_clear(PyCodeObject *co, le_code_extra_t *x);

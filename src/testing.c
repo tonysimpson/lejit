@@ -233,9 +233,11 @@ le_code_info(PyObject *self, PyObject *co)
         return PyUnicode_FromString("unsupported");
     if (e->entry_point == NULL || e->entry_point == Py_None) {
         /* a resumable generator's body: an entry at its start or a yield */
-        int i;
-        for (i = 0; i < e->nresumes; i++)
-            if (e->resumes[i].code != NULL && e->resumes[i].code != Py_None)
+        long i;
+        for (i = 0;
+             e->direct != NULL && i < le_gen_direct_slots((PyCodeObject *)co);
+             i++)
+            if (e->direct->entries[i] != NULL)
                 return PyUnicode_FromString("compiled");
         return PyUnicode_FromString("no entry point");
     }
