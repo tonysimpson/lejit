@@ -6,7 +6,8 @@
  * PyTuple_New and item stores are emitted. Tuples are immutable, so they stay
  * virtual across calls. PsycoTuple_Load is how other code gets a compile-time
  * length and the item vinfos (it returns -1 if the length is unknown, and
- * refuses constant tuples longer than CT_TUPLE_LOAD_SIZE_LIMIT).
+ * refuses constant tuples longer than CT_TUPLE_LOAD_SIZE_LIMIT, but a
+ * function's defaults: PsycoTuple_LoadDefaults).
  */
 #include "ptupleobject.h"
 #include "piterobject.h"
@@ -253,9 +254,8 @@ gen_virtual_tuple_init(void)
 /* do not load a constant tuple into a vinfo_array_t if longer than: */
 #define CT_TUPLE_LOAD_SIZE_LIMIT 15
 
-DEFINEFN
-int
-PsycoTuple_Load(vinfo_t *tuple)
+static int
+tuple_load(vinfo_t *tuple, int limit)
 {
     int size;
     /* if the tuple is virtual, then all items in its
@@ -274,7 +274,7 @@ PsycoTuple_Load(vinfo_t *tuple)
             return -1;
         size = PyTuple_GET_SIZE(o);
         if (tuple->array->count < iTUPLE_OB_ITEM + size) {
-            if (/*not_too_much &&*/ size > CT_TUPLE_LOAD_SIZE_LIMIT)
+            if (size > limit)
                 return -1;
             vinfo_array_grow(tuple, iTUPLE_OB_ITEM + size);
         }
@@ -293,6 +293,20 @@ PsycoTuple_Load(vinfo_t *tuple)
     else
         return -1;
     return size;
+}
+
+DEFINEFN
+int
+PsycoTuple_Load(vinfo_t *tuple)
+{
+    return tuple_load(tuple, CT_TUPLE_LOAD_SIZE_LIMIT);
+}
+
+DEFINEFN
+int
+PsycoTuple_LoadDefaults(vinfo_t *tuple)
+{
+    return tuple_load(tuple, INT_MAX);
 }
 
 /* the slots of tupleobject.c: sq_length, sq_item, sq_contains, sq_concat,

@@ -178,17 +178,66 @@ PsycoFunction_SetField(PsycoObject *po, vinfo_t *func, int which,
 
 static source_virtual_t psyco_pending_genexpr;
 
+/* The generator a call of the function 'func' makes whose parameters
+   bind to 'params', laid out for its code 'co' (psyfunc.c:bound_params):
+   CPython's own call, with the positional ones and *args' items as
+   positional arguments and the keyword-only ones and **kwargs' items as
+   keywords */
+static PyObject *
+cimpl_call_with_params(PyObject *func, PyObject *params, PyCodeObject *co)
+{
+    Py_ssize_t i, n = co->co_argcount, total = n + co->co_kwonlyargcount;
+    PyObject *extra =
+        (co->co_flags & CO_VARARGS) ? PyTuple_GET_ITEM(params, total) : NULL;
+    Py_ssize_t nextra = extra == NULL ? 0 : PyTuple_GET_SIZE(extra);
+    PyObject *args = PyTuple_New(n + nextra), *kw = NULL, *result = NULL;
+    if (args == NULL)
+        return NULL;
+    for (i = 0; i < n + nextra; i++) {
+        PyObject *x = i < n ? PyTuple_GET_ITEM(params, i)
+                            : PyTuple_GET_ITEM(extra, i - n);
+        Py_INCREF(x);
+        PyTuple_SET_ITEM(args, i, x);
+    }
+    if (total > n || (co->co_flags & CO_VARKEYWORDS)) {
+        kw = PyDict_New();
+        if (kw == NULL)
+            goto done;
+        for (i = n; i < total; i++)
+            if (PyDict_SetItem(kw, le_code_local_name(co, (int)i),
+                               PyTuple_GET_ITEM(params, i)) < 0)
+                goto done;
+        if ((co->co_flags & CO_VARKEYWORDS) &&
+            PyDict_Update(
+                kw, PyTuple_GET_ITEM(params, total + (extra != NULL))) < 0)
+            goto done;
+    }
+    result = le_function_tp_call()(func, args, kw);
+done:
+    Py_DECREF(args);
+    Py_XDECREF(kw);
+    return result;
+}
+
 static bool
 compute_genexpr(PsycoObject *po, vinfo_t *v)
 {
     vinfo_t *f, *a, *g;
     int i;
+    PyCodeObject *co =
+        (PyCodeObject *)CompileTime_Get(v->array->items[iGENEXPR_CODE]->source)
+            ->value;
     f = vinfo_getitem(v, iGENEXPR_FUNC);
     a = vinfo_getitem(v, iGENEXPR_ARGS);
     if (f == NULL || a == NULL)
         return false;
-    g = psyco_generic_call(po, le_function_tp_call(), CfCommonNewRefPyObject,
-                           "vvl", f, a, 0L);
+    if (co->co_kwonlyargcount == 0 &&
+        !(co->co_flags & (CO_VARARGS | CO_VARKEYWORDS)))
+        g = psyco_generic_call(po, le_function_tp_call(),
+                               CfCommonNewRefPyObject, "vvl", f, a, 0L);
+    else
+        g = psyco_generic_call(po, cimpl_call_with_params,
+                               CfCommonNewRefPyObject, "vvl", f, a, (long)co);
     if (g == NULL)
         return false;
     /* the call's function and arguments, which the generator's frame now
@@ -204,22 +253,24 @@ compute_genexpr(PsycoObject *po, vinfo_t *v)
 
 DEFINEFN
 vinfo_t *
-PsycoGenexpr_New(vinfo_t *vfunc, vinfo_t *arg_tuple, vinfo_t *vglobals,
-                 PyCodeObject *co)
+PsycoGenexpr_New(vinfo_t *vfunc, vinfo_t *params, vinfo_t *vglobals,
+                 PyCodeObject *co, bool untested)
 {
     vinfo_t *r = vinfo_new(VirtualTime_New(&psyco_pending_genexpr));
-    r->array = array_new(iGENEXPR_CODE + 1);
+    r->array = array_new(iGENEXPR_UNTESTED + 1);
     r->array->items[iOB_TYPE] = vinfo_new(CompileTime_New(
         (long)((co->co_flags & CO_COROUTINE) ? &PyCoro_Type : &PyGen_Type)));
     vinfo_incref(vfunc);
     r->array->items[iGENEXPR_FUNC] = vfunc;
-    vinfo_incref(arg_tuple);
-    r->array->items[iGENEXPR_ARGS] = arg_tuple;
+    vinfo_incref(params);
+    r->array->items[iGENEXPR_ARGS] = params;
     vinfo_incref(vglobals);
     r->array->items[iGENEXPR_GLOBALS] = vglobals;
     Py_INCREF(co);
     r->array->items[iGENEXPR_CODE] = vinfo_new(
         CompileTime_NewSk(sk_new((long)co, SkFlagPyObj | SkFlagFixed)));
+    r->array->items[iGENEXPR_UNTESTED] =
+        vinfo_new(CompileTime_NewSk(sk_new(untested, SkFlagFixed)));
     return r;
 }
 

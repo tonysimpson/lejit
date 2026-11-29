@@ -40,6 +40,10 @@ PsycoTuple_FromArraySteal(PyObject **items, int n);
    Never sets a PycException. */
 EXTERNFN int
 PsycoTuple_Load(vinfo_t *tuple);
+/* the same for a function's defaults, of any length: a call binds them
+   all, and the function's parameters bound how many there are */
+EXTERNFN int
+PsycoTuple_LoadDefaults(vinfo_t *tuple);
 
 /* A virtual tuple passed to a separately compiled callee shares one
    identity word, a machine-stack word of the frame that made it, whose
