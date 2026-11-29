@@ -14,7 +14,13 @@
 /***************************************************************/
 /***   Virtual tuples                                        ***/
 
-static source_virtual_t psyco_computed_tuple;
+DEFINEVAR source_virtual_t psyco_computed_tuple;
+/* a virtual tuple passed to a compiled callee: its items, then the address
+   of the identity word of the frame that made it (PsycoTuple_Share) */
+static source_virtual_t psyco_shared_tuple;
+/* the flags of a C call that makes a tuple, and its result */
+#define CF_TUPLE (CfCommonNewRefPyObject | CfNoPython | CfNoBlock)
+#define CF_SHARE CF_TUPLE
 
 /* PsycoTuple_New, compute_tuple and direct_compute_tuple: a virtual
    PyTuple_New */
@@ -33,9 +39,9 @@ cimpl_tuple_untrack_atoms(PyObject *o)
 #endif
 /* PyTuple_New(n) and PyTuple_SET_ITEM for each item, on raw values */
 static PyObject *
-direct_compute_tuple(vinfo_t *v, char *data)
+direct_compute_items(vinfo_t *v, char *data, int n)
 {
-    int i, n = v->array->count - iTUPLE_OB_ITEM;
+    int i;
     PyObject *o = PyTuple_New(n);
     if (o == NULL)
         return NULL;
@@ -48,6 +54,45 @@ direct_compute_tuple(vinfo_t *v, char *data)
         }
         PyTuple_SET_ITEM(o, i, item);
     }
+#if LE_HAS_TUPLE_UNTRACKED_AT_BUILD
+    cimpl_tuple_untrack_atoms(o);
+#endif
+    return o;
+}
+static PyObject *
+direct_compute_tuple(vinfo_t *v, char *data)
+{
+    return direct_compute_items(v, data, v->array->count - iTUPLE_OB_ITEM);
+}
+
+/* the identity word's object, building it from the items the first time;
+   the word owns a reference until the frame that made it takes it */
+static PyObject *
+direct_compute_shared_tuple(vinfo_t *v, char *data)
+{
+    int n = v->array->count - iTUPLE_OB_ITEM - 1;
+    PyObject **word = (PyObject **)direct_read_vinfo(
+        v->array->items[iTUPLE_OB_ITEM + n], data);
+    if (*word == NULL) {
+        PyObject *o = direct_compute_items(v, data, n);
+        if (o == NULL)
+            return NULL;
+        *word = o;
+    }
+    Py_INCREF(*word);
+    return *word;
+}
+
+DEFINEFN PyObject *
+PsycoTuple_FromArraySteal(PyObject **items, int n)
+{
+    int i;
+    PyObject *o = PyTuple_New(n);
+    if (o == NULL) {
+        for (i = 0; i < n; i++) Py_DECREF(items[i]);
+        return NULL;
+    }
+    for (i = 0; i < n; i++) PyTuple_SET_ITEM(o, i, items[i]);
 #if LE_HAS_TUPLE_UNTRACKED_AT_BUILD
     cimpl_tuple_untrack_atoms(o);
 #endif
@@ -99,6 +144,80 @@ compute_tuple(PsycoObject *po, vinfo_t *v)
     return true;
 }
 
+/* the object of identity word 'word', which becomes 'built' if it is still
+   empty; a new reference */
+static PyObject *
+cimpl_tuple_share(PyObject **word, PyObject *built)
+{
+    if (*word == NULL) {
+        Py_INCREF(built);
+        *word = built;
+    }
+    Py_INCREF(*word);
+    return *word;
+}
+
+/* forced: built as a plain virtual tuple would be, then the identity
+   word's object, which the first force of any frame sharing it chose */
+static bool
+compute_shared_tuple(PsycoObject *po, vinfo_t *v)
+{
+    int n = v->array->count - iTUPLE_OB_ITEM - 1;
+    vinfo_t *vaddr = v->array->items[iTUPLE_OB_ITEM + n];
+    vinfo_t *built, *result;
+    vinfo_incref(vaddr);
+    vinfo_array_shrink(po, v, iTUPLE_OB_ITEM + n);
+    built = PsycoTuple_New(n, &PsycoTuple_GET_ITEM(v, 0));
+    if (!compute_tuple(po, built)) {
+        vinfo_decref(built, po);
+        vinfo_decref(vaddr, po);
+        return false;
+    }
+    result = psyco_generic_call(po, cimpl_tuple_share, CF_SHARE, "vv", vaddr,
+                                built);
+    vinfo_decref(built, po);
+    vinfo_decref(vaddr, po);
+    if (result == NULL)
+        return false;
+    vinfo_move(po, v, result);
+    return true;
+}
+
+DEFINEFN
+void
+PsycoTuple_Share(vinfo_t *v, vinfo_t *vaddr)
+{
+    int n = v->array->count;
+    v->array = array_grow1(v->array, n + 1);
+    v->array->items[n] = vaddr;
+    v->source = VirtualTime_New(&psyco_shared_tuple);
+}
+
+DEFINEFN
+bool
+PsycoTuple_IsShared(vinfo_t *v)
+{
+    return v->source == VirtualTime_New(&psyco_shared_tuple);
+}
+
+DEFINEFN
+bool
+PsycoTuple_IsPlain(vinfo_t *v)
+{
+    return v->source == VirtualTime_New(&psyco_computed_tuple);
+}
+
+DEFINEFN
+void
+PsycoTuple_Unshare(PsycoObject *po, vinfo_t *v, vinfo_t *vword)
+{
+    vinfo_array_shrink(po, v, v->array->count - 1);
+    if (vword == NULL)
+        v->source = VirtualTime_New(&psyco_computed_tuple);
+    else
+        vinfo_move(po, v, vword);
+}
+
 /* a virtual tuple of count items, taking new references to source[0..count)
    (or filled by the caller when source is NULL) */
 DEFINEFN
@@ -125,6 +244,9 @@ gen_virtual_tuple_init(void)
 {
     INIT_SVIRTUAL(psyco_computed_tuple, compute_tuple, direct_compute_tuple,
                   (-1 << iTUPLE_OB_ITEM), NW_TUPLES_NORMAL, NW_TUPLES_FUNCALL);
+    INIT_SVIRTUAL(psyco_shared_tuple, compute_shared_tuple,
+                  direct_compute_shared_tuple, (-1 << iTUPLE_OB_ITEM),
+                  NW_TUPLES_NORMAL, NW_TUPLES_FUNCALL);
 }
 
 /* do not load a constant tuple into a vinfo_array_t if longer than: */
@@ -139,6 +261,8 @@ PsycoTuple_Load(vinfo_t *tuple)
        vinfo_array_t are already filled */
     if (tuple->source == VirtualTime_New(&psyco_computed_tuple))
         size = tuple->array->count - iTUPLE_OB_ITEM;
+    else if (tuple->source == VirtualTime_New(&psyco_shared_tuple))
+        size = tuple->array->count - iTUPLE_OB_ITEM - 1;
     else if (is_compiletime(tuple->source)) {
         /* a constant tuple means constant tuple items */
         int i;
@@ -173,8 +297,6 @@ PsycoTuple_Load(vinfo_t *tuple)
 /* the slots of tupleobject.c: sq_length, sq_item, sq_contains, sq_concat,
    sq_repeat, tp_richcompare */
 
-/* the flags of a C call that makes a tuple, and its result */
-#define CF_TUPLE (CfCommonNewRefPyObject | CfNoPython | CfNoBlock)
 static vinfo_t *
 made_tuple(PsycoObject *po, vinfo_t *t)
 {

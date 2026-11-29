@@ -30,8 +30,9 @@
  *    specialises on static types and sends anything else to the
  *    megamorphic version.
  *  - Parked states: the state a coding pause or a promotion site compiles
- *    from stays live for the PARK_LIVE_MAX newest, and is frozen after,
- *    with what a snapshot leaves out kept beside it (psyco_park).
+ *    from stays live until it is first used or PARK_LIVE_MAX newer ones
+ *    are, and is frozen then, with what a snapshot leaves out kept beside
+ *    it (psyco_park).
  * psyco_forget_dead_vars puts the dead locals that mergepoints.c lists
  * at each merge point (mp_dead) in one form, keeping their values;
  * psyco_make_dead_virtuals_real makes their virtual values real once a
@@ -666,17 +667,20 @@ fixpath_find(vinfo_array_t *a, vinfo_t *v, short *path)
     return false;
 }
 
-/* the oldest live state, frozen, or left live for good */
-static void
+/* a live state frozen in place: the live one, now the caller's, or NULL
+   if it is left live for good */
+static PsycoObject *
 park_freeze(parked_state_t *ps)
 {
     PsycoObject *po = ps->live;
     FrozenPsycoObject fz;
     short fixpath[FIXPATH_MAX];
     live_unlink(ps);
+    if (po->pr.exc != NULL || po->pr.val != NULL || po->pr.tb != NULL)
+        return NULL;
     fixpath[0] = -1;
     if (ps->fix != NULL && !fixpath_find(&po->vlocals, ps->fix, fixpath))
-        return;
+        return NULL;
     psyco_assert_coherent(po);
     fpo_mark_new(&fz);
     fz.fz_next_instr = po->pr.next_instr;
@@ -695,7 +699,7 @@ park_freeze(parked_state_t *ps)
     ps->stack_level = po->pr.stack_level;
     ps->live = NULL;
     LE_STAT(psyco_stat_parked_frozen++);
-    PsycoObject_Delete(po);
+    return po;
 }
 
 DEFINEFN void
@@ -707,8 +711,11 @@ psyco_park(parked_state_t *ps, PsycoObject *po, vinfo_t *fix)
     if (po->pr.exc != NULL || po->pr.val != NULL || po->pr.tb != NULL)
         return;
     live_append(ps);
-    if (le_parked_live > PARK_LIVE_MAX)
-        park_freeze(live_oldest);
+    if (le_parked_live > PARK_LIVE_MAX) {
+        PsycoObject *oldest = park_freeze(live_oldest);
+        if (oldest != NULL)
+            PsycoObject_Delete(oldest);
+    }
 }
 
 DEFINEFN PsycoObject *
@@ -716,8 +723,16 @@ psyco_unpark(parked_state_t *ps, vinfo_t **fix)
 {
     PsycoObject *po = ps->live;
     if (po != NULL) {
-        /* the copy has the 'tmp' marks of 'po' pointing into it */
-        PsycoObject *copy = PsycoObject_Duplicate(po);
+        /* freezing it costs less than copying it, and a state used once,
+           as most are, is never unfrozen */
+        vinfo_t *live_fix = ps->fix; /* park_freeze writes over it */
+        PsycoObject *copy;
+        if (park_freeze(ps) != NULL) {
+            *fix = live_fix;
+            return po;
+        }
+        /* left live: the copy has the 'tmp' marks of 'po' pointing into it */
+        copy = PsycoObject_Duplicate(po);
         *fix = ps->fix;
         ps->live = copy;
         if (ps->fix != NULL)
@@ -1523,6 +1538,7 @@ psyco_prepare_respawn_ex(PsycoObject *po, condition_code_t jmpcondition,
            first compile did, so a condition held in the flags is resolved the
            same way */
         psyco_resolved_cc(po, INVERT_CC(jmpcondition));
+        le_reloc_forget(0, (code_t *)po->respawn_proxy->codestart, po->code);
         po->code = (code_t *)po->respawn_proxy->codestart;
         INIT_CODE_EMISSION(po->code);
         return NULL;
@@ -1588,6 +1604,7 @@ PsycoObject_EmergencyCodeRoom(PsycoObject *po)
     }
     else {
         /* respawning case: trash everything written so far */
+        le_reloc_forget(0, (code_t *)po->respawn_proxy->codestart, po->code);
         po->code = (code_t *)po->respawn_proxy->codestart;
         INIT_CODE_EMISSION(po->code);
     }

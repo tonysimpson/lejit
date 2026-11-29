@@ -16,7 +16,7 @@ import lejit  # noqa: E402
 KEYS = {'source_version', 'build', 'trace', 'codestats', 'features',
         'messages', 'layouts'}
 LAYOUTS = {'seqiterobject', 'rangeobject', 'rangeiterobject',
-           'PyDictKeysObject'}
+           'PyDictKeysObject', 'classmethod'}
 
 
 def main():

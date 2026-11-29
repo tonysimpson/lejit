@@ -165,12 +165,16 @@ psyco_resume_run(struct resume_s *st, long lasti, long nstack);
    are during a call it makes that may run Python: in its slot, as a note
    ((index in psyco_locals_maps << 1) | 1) for a C call, or as the
    callee's record's back_locals for a compiled one. A note stays after
-   its call (no store to clear it): its return address tells. Each value is
-   three longs, (LM_STACK, offset from data, 0), (LM_REG, register, 0) for a
-   callee-saved register at a C call, (LM_CONST, value, 0), (LM_NONE, 0, 0) or
-   (LM_VIRTUAL, source_virtual_t *, n) followed by its n items; data is the
-   slot's address minus 'below' (frames.c:slot_locals). */
+   its call (no store to clear it): its return address tells. Each value
+   is one word, LM_WORD(kind, payload): (LM_STACK, stack position), at
+   data + below + INITIAL_STACK_DEPTH - position, where data is the slot's
+   address minus 'below' (frames.c:slot_locals); (LM_REG, register) for a
+   callee-saved register at a C call; or LM_NONE. Or two: LM_CONST, then
+   the value. Or LM_WORD(LM_VIRTUAL, n), then its source_virtual_t *, then
+   its n items. */
 enum { LM_NONE, LM_STACK, LM_REG, LM_CONST, LM_VIRTUAL };
+#define LM_KIND_BITS 3
+#define LM_WORD(kind, payload) (((long)(payload) << LM_KIND_BITS) | (kind))
 struct locals_map_s {
     code_t *retaddr; /* a C call's return address, to tell a stale note */
     int lasti;       /* the call's instruction */

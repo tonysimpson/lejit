@@ -64,17 +64,18 @@ fpo_unfreeze(FrozenPsycoObject *fpo);
 
 /* A compiler state kept until run time reaches it: a coding pause's, or a
    promotion site's for each new value, with a variable in it ('fix', the
-   promoted one). Most are never used, and a live PsycoObject is about four
-   times the size of its frozen form, but freezing one and unfreezing it
-   costs more than copying it. So a parked state stays live until
-   PARK_LIVE_MAX newer ones are, then is frozen: a short program never
-   freezes one. A frozen state has the fields a snapshot rebuilds or
-   leaves out saved as they were, and 'fix' as the indices leading to it;
-   unlike fpo_build, freezing keeps what is known of constants' classes,
-   since the code compiled from it runs only after the checks before it.
-   A state with a pending pseudo-exception, or whose 'fix' is too deep or
-   under a constant, stays live. What only a live state uses and what only
-   a frozen one does share their bytes; 'live' says which is there. */
+   promoted one). Most are never used, so a parked state stays live, about
+   four times the size of its frozen form, until it is first used or
+   PARK_LIVE_MAX newer ones are. It is frozen then; when used, the live
+   one is compiled from, and the frozen one is kept for a compile that
+   runs out of memory, or a promotion's next value. A frozen state has the
+   fields a snapshot rebuilds or leaves out saved as they were, and 'fix'
+   as the indices leading to it; unlike fpo_build, freezing keeps what is
+   known of constants' classes, since the code compiled from it runs only
+   after the checks before it. A state with a pending pseudo-exception, or
+   whose 'fix' is too deep or under a constant, stays live. What only a
+   live state uses and what only a frozen one does share their bytes;
+   'live' says which is there. */
 #ifndef PARK_LIVE_MAX
 #define PARK_LIVE_MAX 4096
 #endif
@@ -101,9 +102,9 @@ typedef struct parked_state_s {
 EXTERNFN void
 psyco_park(parked_state_t *ps, PsycoObject *po, vinfo_t *fix);
 /* a state to compile from, and 'fix' in it. The parked one stays, for a
-   compile that runs out of memory to start again from: a frozen one is
-   unfrozen afresh, a live one is returned and replaced by a copy
-   (psyco_duplicate) */
+   compile that runs out of memory to start again from: a live one is
+   returned and frozen in its place (or, if it can't be frozen, replaced by
+   a copy), a frozen one is unfrozen afresh */
 EXTERNFN PsycoObject *
 psyco_unpark(parked_state_t *ps, vinfo_t **fix);
 /* releases the parked state; it may be released again */

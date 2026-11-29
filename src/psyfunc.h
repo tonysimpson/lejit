@@ -19,6 +19,10 @@ psyco_call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
                   vinfo_t *vglobals, vinfo_t *vdefaults, vinfo_t *arg_tuple,
                   vinfo_t *kw, PyObject *kwdefs, int recursion,
                   bool allow_inline);
+/* the tuples this instruction's direct calls shared, taken back at its end
+   (pycompiler.c:psyco_pycompiler_mainloop) */
+EXTERNFN void
+psyco_take_shared_tuples(PsycoObject *po);
 /* whether 'kw' is the run-time dict of the f(*a, **d) call being
    compiled (pycompiler.c:ex_call), an exact dict no code can reach before
    the call reads it; a function or method call may bind it */
@@ -93,6 +97,23 @@ le_iter_send(PyObject *iter, PyObject *v, PyObject *out[]);
 EXTERNFN vinfo_t *
 psyco_gen_send_status(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg,
                       vinfo_array_t *out);
+/* the same for an await of 'vasend', of type psyco_async_gen_asend,
+   sending None: the step of its async generator, compiled as asend()
+   would make it, with what a yield gave unwrapped */
+EXTERNFN vinfo_t *
+psyco_asend_send_status(PsycoObject *po, vinfo_t *vasend, vinfo_array_t *out);
+/* GET_ANEXT of 'vaiter': 1 with what __anext__() gives in '*result', kept
+   virtual, where 'vaiter' is an exact async generator; 0 for CPython's
+   GET_ANEXT; -1 */
+EXTERNFN int
+psyco_get_anext(PsycoObject *po, vinfo_t *vaiter, vinfo_t **result);
+/* the await of 'v' (anything SEND sends into) ended with its value, as
+   asend() then marks it */
+EXTERNFN bool
+psyco_asend_ended(PsycoObject *po, vinfo_t *v);
+EXTERNVAR source_virtual_t psyco_virtual_asend;
+EXTERNFN bool
+psyco_compute_asend(PsycoObject *po, vinfo_t *v);
 /* whether the await being compiled runs the body of the pending coroutine
    'v' as a call, emitting the tests: 1 to, 0 not to, -1 with an
    exception */

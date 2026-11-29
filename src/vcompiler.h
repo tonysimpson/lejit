@@ -538,6 +538,11 @@ compute_vinfo(vinfo_t *vi, PsycoObject *po)
 EXTERNFN bool
 psyco_limit_nested_weight(PsycoObject *po, vinfo_array_t *array, int nw_index,
                           signed char nw_end);
+/* the same, with the virtuals 'spared' says weighed as within a function */
+EXTERNFN bool
+psyco_limit_nested_weight_ex(PsycoObject *po, vinfo_array_t *array,
+                             int nw_index, signed char nw_end,
+                             bool (*spared)(vinfo_t *));
 EXTERNFN long
 direct_read_vinfo(vinfo_t *vi, char *data);
 EXTERNFN PyObject *

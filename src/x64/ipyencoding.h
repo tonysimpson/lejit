@@ -17,6 +17,7 @@
 #include "../dispatcher.h"
 #include "../processor.h"
 #include "iencoding.h"
+#include "../Python/pyruntime.h"
 
 /* emit the equivalent of the Py_INCREF() macro */
 /* the PyObject* is stored in the register 'rg' */
@@ -430,6 +431,25 @@ EXTERNFN vinfo_t *
 psyco_global_load(PsycoObject *po, PyObject *globals, PyObject *name,
                   global_patch_t *entry, long shape, long offset,
                   code_t *miss_glue, void *arg);
+
+/* PyFloat_FromDouble of the run-time double 'fval', popped from CPython's
+   free list with no call where it can be (Python/pyruntime.c:
+   le_float_free_list, which must not be NULL). The result is as
+   psyco_long_from_word's. */
+EXTERNFN vinfo_t *
+psyco_float_from_double(PsycoObject *po, vinfo_t *fval);
+
+/* Pushes the object in 'rg', whose refcount has reached 0, on CPython's
+   float free list as _PyFloat_ExactDealloc does, testing first that it is
+   an exact float unless 'known', then jumps to the near jump whose end is
+   put in '*done' for psyco_near_land. Where it can't (another type, a ref
+   tracer set, the list full or finalised) it goes on after the code
+   written. Changes R10 and R11. */
+EXTERNFN code_t *
+psyco_float_push(code_t *code, const le_float_free_list_t *fl, reg_t rg,
+                 bool known, code_t **done);
+EXTERNFN void
+psyco_near_land(code_t *code, code_t *end);
 
 /* PyLong_FromLong of the run-time word 'x': where x + low is below
    'count', table[x + low] (a reference is added if 'incref'), with no
