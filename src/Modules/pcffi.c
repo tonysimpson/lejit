@@ -188,13 +188,11 @@ static bool
 cffi_usable(void)
 {
     if (cffi_state == 0) {
-        /* sys.modules, not PyImport_GetModuleDict(): that one is fatal
-           once shutdown has cleared it, and compiled code still runs then */
-        PyObject *modules = PySys_GetObject("modules");
+        PyObject *modules = le_modules_dict();
         PyObject *mod, *exc_type, *exc_value, *exc_tb;
-        if (modules == NULL || !PyDict_Check(modules))
+        if (modules == NULL)
             return false;
-        mod = PyDict_GetItemString(modules, "_cffi_backend");
+        mod = le_dict_item(modules, "_cffi_backend");
         if (mod == NULL)
             return false;
         PyErr_Fetch(&exc_type, &exc_value, &exc_tb);

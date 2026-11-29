@@ -2142,8 +2142,7 @@ scan_callback_list(void)
     PyErr_Fetch(&t, &v, &tb);
     if (scan_callback == NULL) {
         PyObject *modules = le_modules_dict();
-        PyObject *gc =
-            modules != NULL ? PyDict_GetItemString(modules, "gc") : NULL;
+        PyObject *gc = modules != NULL ? le_dict_item(modules, "gc") : NULL;
         if (gc == NULL || !PyModule_Check(gc))
             goto done;
         gc_callbacks = PyObject_GetAttrString(gc, "callbacks");
