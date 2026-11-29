@@ -98,6 +98,18 @@ psyco_gen_send_status(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg,
    would make it, with what a yield gave unwrapped */
 EXTERNFN vinfo_t *
 psyco_asend_send_status(PsycoObject *po, vinfo_t *vasend, vinfo_array_t *out);
+/* GET_ANEXT of 'vaiter': 1 with what __anext__() gives in '*result', kept
+   virtual, where 'vaiter' is an exact async generator; 0 for CPython's
+   GET_ANEXT; -1 */
+EXTERNFN int
+psyco_get_anext(PsycoObject *po, vinfo_t *vaiter, vinfo_t **result);
+/* the await of 'v' (anything SEND sends into) ended with its value, as
+   asend() then marks it */
+EXTERNFN bool
+psyco_asend_ended(PsycoObject *po, vinfo_t *v);
+EXTERNVAR source_virtual_t psyco_virtual_asend;
+EXTERNFN bool
+psyco_compute_asend(PsycoObject *po, vinfo_t *v);
 /* whether the await being compiled runs the body of the pending coroutine
    'v' as a call, emitting the tests: 1 to, 0 not to, -1 with an
    exception */

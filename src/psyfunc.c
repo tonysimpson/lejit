@@ -2532,14 +2532,99 @@ record_iter_send_long(PyObject *rec, PyObject *v, PyObject *out[])
 #endif
 
 /* What __anext__() of an async generator gives (le_asend_t), and its
-   generator's flag that an asend() of it is running */
+   generator's flag that an asend() of it is running and that its hooks
+   are set up */
 #define ASEND_gen DEF_FIELD(le_asend_t, ags_gen, OB_type)
+#define iASEND_GEN FIELD_INDEX(ASEND_gen)
 #define ASEND_sendval DEF_FIELD(le_asend_t, ags_sendval, ASEND_gen)
+#define iASEND_SENDVAL FIELD_INDEX(ASEND_sendval)
 #define ASEND_state FMUT(DEF_FIELD(le_asend_t, ags_state, ASEND_sendval))
+#define iASEND_STATE FIELD_INDEX(ASEND_state)
 #if LE_HAS_ASYNC_GEN_RUNNING_ASYNC
 #define AGEN_running_async \
     FMUT(DEF_FIELD(PyAsyncGenObject, ag_running_async, GEN_code))
 #endif
+#define AGEN_hooks_inited \
+    FMUT(DEF_FIELD(PyAsyncGenObject, ag_hooks_inited, GEN_code))
+
+/* __anext__() of an async generator, made at GET_ANEXT for the await that
+   follows, is kept virtual (psyco_get_anext), with le_asend_t's fields:
+   that await steps the generator with nothing made. Forced (the consumer
+   pausing in the await), it is made by __anext__() itself, the hooks being
+   set up already, in the state the virtual one has reached. */
+DEFINEVAR source_virtual_t psyco_virtual_asend;
+
+static PyObject *
+cimpl_asend_made(PyObject *gen, long state)
+{
+    PyObject *a = Py_TYPE(gen)->tp_as_async->am_anext(gen);
+    if (a != NULL)
+        ((le_asend_t *)a)->ags_state = (int)state;
+    return a;
+}
+
+DEFINEFN bool
+psyco_compute_asend(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_t *a = psyco_generic_call(
+        po, cimpl_asend_made, CfCommonNewRefPyObject | CfNoPython, "vv",
+        v->array->items[iASEND_GEN], v->array->items[iASEND_STATE]);
+    if (a == NULL)
+        return false;
+    vinfo_move(po, v, a);
+    return true;
+}
+
+/* what __anext__() does before it makes its awaitable: the hooks set up,
+   as async_gen_init_hooks, which it calls; the awaitable is dropped,
+   closed first, as it would never be awaited */
+static int
+cimpl_agen_hooks(PyObject *gen)
+{
+    PyObject *a = Py_TYPE(gen)->tp_as_async->am_anext(gen);
+    if (a == NULL)
+        return -1;
+    ((le_asend_t *)a)->ags_state = LE_ASEND_CLOSED;
+    Py_DECREF(a);
+    return 0;
+}
+
+DEFINEFN int
+psyco_get_anext(PsycoObject *po, vinfo_t *vaiter, vinfo_t **result)
+{
+    PyTypeObject *tp;
+    vinfo_t *a;
+    int r;
+    if (psyco_async_gen_asend == NULL)
+        return 0;
+    tp = Psyco_NeedType(po, vaiter);
+    if (tp == NULL)
+        return -1;
+    if (tp != &PyAsyncGen_Type)
+        return 0;
+    r = gen_field_test_i(po, vaiter, AGEN_hooks_inited, 0, Py_EQ);
+    if (r < 0 ||
+        (r > 0 && psyco_generic_call(po, cimpl_agen_hooks, CfCommonIntZeroOk,
+                                     "v", vaiter) == NULL))
+        return -1;
+    a = vinfo_new(VirtualTime_New(&psyco_virtual_asend));
+    a->array = array_new(FIELDS_TOTAL(ASEND_state));
+    a->array->items[iOB_TYPE] =
+        vinfo_new(CompileTime_New((long)psyco_async_gen_asend));
+    vinfo_incref(vaiter);
+    a->array->items[iASEND_GEN] = vaiter;
+    a->array->items[iASEND_SENDVAL] = psyco_vi_Zero();
+    a->array->items[iASEND_STATE] = vinfo_new(CompileTime_New(LE_ASEND_INIT));
+    *result = a;
+    return 1;
+}
+
+DEFINEFN bool
+psyco_asend_ended(PsycoObject *po, vinfo_t *v)
+{
+    return v->source != VirtualTime_New(&psyco_virtual_asend) ||
+           gen_put_i(po, v, ASEND_state, LE_ASEND_CLOSED);
+}
 
 /* what asend() marks as it first sends into its generator 'vgen' */
 static bool
@@ -2554,25 +2639,45 @@ asend_marks_sent(PsycoObject *po, vinfo_t *vasend, vinfo_t *vgen)
     return true;
 }
 
-/* what an await of 'asend' gets of 'result', which its generator's step
-   yielded, as asend() unwraps it (async_gen_unwrap_value) and the await
-   takes the StopIteration of a yield's value: 0 with that value in out[0],
-   1 with 'result' itself, which an await in the body yielded */
-static int
-le_asend_unwrap(PyObject *asend, PyObject *result, PyObject *out[])
+/* 'vasend' as the C functions below take it: NULL (0) for a virtual one,
+   whose state is the compiler's */
+static vinfo_t *
+asend_arg(vinfo_t *vasend)
 {
-    le_asend_t *s = (le_asend_t *)asend;
-    if (Py_TYPE(result) != psyco_async_gen_wrapper) {
+    if (vasend->source == VirtualTime_New(&psyco_virtual_asend))
+        return psyco_vi_Zero();
+    vinfo_incref(vasend);
+    return vasend;
+}
+
+/* what an await of 'asend' (NULL for a virtual one) of 'gen' gets of
+   'result', which the generator's step yielded, as asend() unwraps it
+   (async_gen_unwrap_value) and the await takes the StopIteration of a
+   yield's value: 0 with that value in out[0], 1 with 'result' itself,
+   which an await in the body yielded. A yield in compiled code gave its
+   value with no wrapper (psyco_async_gen_yielded). */
+static int
+le_asend_unwrap(PyObject *gen, PyObject *asend, PyObject *result,
+                PyObject *out[])
+{
+    if (result == psyco_async_gen_yielded) {
+        Py_DECREF(result);
+        out[0] = le_agen_parked_take(gen);
+    }
+    else if (Py_TYPE(result) == psyco_async_gen_wrapper) {
+        out[0] = *(PyObject **)(result + 1);
+        Py_INCREF(out[0]);
+        Py_DECREF(result);
+    }
+    else {
         out[0] = result;
         return 1;
     }
-    out[0] = *(PyObject **)(result + 1);
-    Py_INCREF(out[0]);
-    Py_DECREF(result);
 #if LE_HAS_ASYNC_GEN_RUNNING_ASYNC
-    ((PyAsyncGenObject *)s->ags_gen)->ag_running_async = 0;
+    ((PyAsyncGenObject *)gen)->ag_running_async = 0;
 #endif
-    s->ags_state = LE_ASEND_CLOSED;
+    if (asend != NULL)
+        ((le_asend_t *)asend)->ags_state = LE_ASEND_CLOSED;
     return 0;
 }
 
@@ -2580,7 +2685,8 @@ le_asend_unwrap(PyObject *asend, PyObject *result, PyObject *out[])
 PyAPI_FUNC(int) _PyGen_FetchStopIterationValue(PyObject **);
 
 /* The rest of a step of the generator 'gen' of 'asend' that compiled code
-   made itself and whose run didn't pause at a yield in compiled code
+   (NULL for a virtual one) made itself and whose run didn't pause at a
+   yield in compiled code
    (le_gen_direct_send_status), then what asend() and the await make of
    it, as le_iter_send would: an async generator that returns raises
    StopAsyncIteration */
@@ -2590,7 +2696,7 @@ le_asend_end(PyThreadState *ts, PyObject *gen, PyObject *result,
 {
     int r = le_gen_direct_send_status(ts, gen, result, out);
     if (r > 0)
-        return le_asend_unwrap(asend, out[0], out);
+        return le_asend_unwrap(gen, asend, out[0], out);
     if (r == 0)
         Py_DECREF(out[0]);
     if (r == 0 || !PyErr_Occurred())
@@ -2601,7 +2707,8 @@ le_asend_end(PyThreadState *ts, PyObject *gen, PyObject *result,
 #if LE_HAS_ASYNC_GEN_RUNNING_ASYNC
     ((PyAsyncGenObject *)gen)->ag_running_async = 0;
 #endif
-    ((le_asend_t *)asend)->ags_state = LE_ASEND_CLOSED;
+    if (asend != NULL)
+        ((le_asend_t *)asend)->ags_state = LE_ASEND_CLOSED;
     return _PyGen_FetchStopIterationValue(&out[0]) == 0 ? 0 : -1;
 }
 
@@ -2849,10 +2956,13 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     if (r < 0)
         goto error_nov;
     if (r > 0) {
-        if (vasend != NULL)
+        if (vasend != NULL) {
+            vinfo_t *va = asend_arg(vasend);
             v = psyco_generic_call(po, le_asend_end,
                                    CfReturnTypeInt | CfPyErrIfNeg, "vvvvA",
-                                   vts, vobj, vresult, vasend, out);
+                                   vts, vobj, vresult, va, out);
+            vinfo_decref(va, po);
+        }
         else if (out != NULL)
             v = psyco_generic_call(po, L->send_status,
                                    CfReturnTypeInt | CfPyErrIfNeg, "vvvA", vts,
@@ -2897,14 +3007,17 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
 #endif
 #endif
     vinfo_decref(vbase, po);
-    vinfo_decref(vobj, po);
     if (vasend != NULL) {
+        vinfo_t *va = asend_arg(vasend);
         v = psyco_generic_call(po, le_asend_unwrap,
-                               CfReturnTypeInt | CfNoPython, "vvA", vasend,
+                               CfReturnTypeInt | CfNoPython, "vvvA", vobj, va,
                                vresult, out);
+        vinfo_decref(va, po);
         vinfo_decref(vresult, po);
+        vinfo_decref(vobj, po);
         return v;
     }
+    vinfo_decref(vobj, po);
     vresult->source = add_rtref(vresult->source);
     if (out != NULL) {
         out->items[0] = vresult;
