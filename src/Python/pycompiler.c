@@ -10375,11 +10375,15 @@ psyco_pycompiler_mainloop(PsycoObject *po)
 
     le_compile_headroom_give();
 
-    /* a frame with handlers has its end word (end_word); an
+    /* a frame with handlers has its end word (end_word), but not one
+       whose handlers only pass the exception on
+       (mergepoints.c:psyco_handlers_only_implicit): its locals go to the
+       traceback's frame as the exception leaves, as with no handler. An
        inlined generator's only handler, PEP 479's, runs as it is left */
     if (!po->pr.is_inlining &&
         (psyco_mp_flags(po->pr.merge_points) &
          (MP_FLAGS_HAS_EXCEPT | MP_FLAGS_HAS_FINALLY)) != 0 &&
+        !psyco_handlers_only_implicit(po->pr.co) &&
         (LOC_CONTINUATION->array == NullArray))
         psyco_emit_header(po, 1);
 
