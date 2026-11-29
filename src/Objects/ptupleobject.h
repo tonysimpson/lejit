@@ -28,6 +28,12 @@
 EXTERNFN vinfo_t *
 PsycoTuple_New(int count, vinfo_t **source);
 
+EXTERNVAR source_virtual_t psyco_computed_tuple;
+/* PyTuple_New(n) with the n references given, untracked as CPython builds
+   it; NULL with each released on an error */
+EXTERNFN PyObject *
+PsycoTuple_FromArraySteal(PyObject **items, int n);
+
 /* get the (possibly virtual) array of items in the tuple,
    returning the length of the tuple or -1 if it fails (items not known).
    The items are then found in PsycoTuple_GET_ITEM(tuple, i).

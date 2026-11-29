@@ -14,7 +14,7 @@
 /***************************************************************/
 /***   Virtual tuples                                        ***/
 
-static source_virtual_t psyco_computed_tuple;
+DEFINEVAR source_virtual_t psyco_computed_tuple;
 /* a virtual tuple passed to a compiled callee: its items, then the address
    of the identity word of the frame that made it (PsycoTuple_Share) */
 static source_virtual_t psyco_shared_tuple;
@@ -81,6 +81,22 @@ direct_compute_shared_tuple(vinfo_t *v, char *data)
     }
     Py_INCREF(*word);
     return *word;
+}
+
+DEFINEFN PyObject *
+PsycoTuple_FromArraySteal(PyObject **items, int n)
+{
+    int i;
+    PyObject *o = PyTuple_New(n);
+    if (o == NULL) {
+        for (i = 0; i < n; i++) Py_DECREF(items[i]);
+        return NULL;
+    }
+    for (i = 0; i < n; i++) PyTuple_SET_ITEM(o, i, items[i]);
+#if LE_HAS_TUPLE_UNTRACKED_AT_BUILD
+    cimpl_tuple_untrack_atoms(o);
+#endif
+    return o;
 }
 
 /* forced: a constant if every item is one and CPython would share the
