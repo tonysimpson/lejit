@@ -309,6 +309,8 @@ def read_objects(n):
     items = [v for v in VALUES if isinstance(v, float)] + [F(2.5), F(-0.0)]
     for a in items:
         for b in items:
+            if a != a and b != b:   # one NaN at a time, as table does
+                continue
             out.append((bits(a + b), bits(a * b), bits(a - b), a < b,
                         a == b, bits(-a), bits(abs(b))))
     return out
