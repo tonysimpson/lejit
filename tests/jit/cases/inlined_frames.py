@@ -236,6 +236,21 @@ def kept_during_jump_exit(n):
     return first, later
 
 
+class AsksOnLoad:
+    def __getattr__(self, name):
+        return sys._getframe(1)
+
+
+def load_asks(o):                      # inlined: runs Python with no call
+    return o.anything
+
+
+def frames_per_call(n):
+    o = AsksOnLoad()
+    frames = [load_asks(o) for i in range(n)]
+    return [f is frames[0] for f in frames], [f.f_code.co_name for f in frames]
+
+
 CASES = [
     ('caller', [(3,)], {}),
     ('property_caller', [(3,)], {}),
@@ -247,4 +262,5 @@ CASES = [
     ('locals_seen', [(3,)], {}),
     ('kept_after_error', [(3,)], {}),
     ('kept_during_jump_exit', [(3,)], {}),
+    ('frames_per_call', [(3,)], {}),
 ]

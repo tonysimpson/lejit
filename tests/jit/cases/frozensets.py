@@ -9,6 +9,14 @@ class Unhashable:
     __hash__ = None
 
 
+# an element the collector always tracks: a tuple of untracked objects, such
+# as (1, 2), is untracked by the first collection after it is made, so a
+# frozenset holding it would be tracked or not by when that ran
+class Tracked:
+    def __repr__(self):
+        return 'Tracked()'
+
+
 def display(a, b, c):
     try:
         s = frozenset({a, b, c})
@@ -41,8 +49,8 @@ rebound = _REBOUND['rebound']
 
 
 CASES = [
-    ('display', '[(1, 2, 3), (1, 1, 1), ("a", "b", "a"), (None, (1, 2), 3.5),'
-                ' (1, Unhashable(), 2), ([], 1, 2)]', {}),
+    ('display', '[(1, 2, 3), (1, 1, 1), ("a", "b", "a"),'
+                ' (None, Tracked(), 3.5), (1, Unhashable(), 2), ([], 1, 2)]', {}),
     ('comprehension', [([1, 2, 3],), ([],), (range(10),), ((5, 5, 5),)], {}),
     ('of_genexpr', [([1, 2, 3],), ([],), (range(10),)], {}),
     ('holding', [(1,), (2,)], {}),
