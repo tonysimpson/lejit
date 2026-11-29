@@ -541,21 +541,6 @@ le_eval_breaker_handler(void)
     le_compute_eval_breaker(interp);
     return 0;
 }
-
-/* The same test before a frame's first instruction, for compiled code
-   entered through the eval hook (eval_hook.c:LeCode_Run). A direct call
-   from compiled code tests before it (psyfunc.c:psyco_call_pyfunc). -1 with
-   the exception set, for the caller to give the frame a traceback entry, as
-   ceval's error path would. */
-int
-le_eval_breaker_at_entry(PyThreadState *ts, PyCodeObject *co)
-{
-    (void)ts;
-    (void)co;
-    if (!_Py_atomic_load_relaxed(&le_ceval2()->eval_breaker))
-        return 0;
-    return le_eval_breaker_handler();
-}
 #elif LE_HAS_EVAL_FRAME_HANDLE_PENDING
 /* eval_breaker in the interpreter's ceval state, and what ceval does when
    it is set: the static ceval.c:eval_frame_handle_pending, with signals
@@ -641,26 +626,6 @@ le_eval_breaker_handler(void)
     }
     return 0;
 }
-
-/* The same test before a frame's first instruction, for compiled code
-   entered through the eval hook (eval_hook.c:LeCode_Run), skipping the
-   instructions ceval's loop top skips. A direct call from compiled code
-   tests before it (psyfunc.c:psyco_call_pyfunc). -1 with the exception
-   set, for the caller to give the frame a traceback entry, as ceval's error
-   path would. */
-int
-le_eval_breaker_at_entry(PyThreadState *ts, PyCodeObject *co)
-{
-    int op;
-    (void)ts;
-    if (!_Py_atomic_load_relaxed(&le_ceval2()->eval_breaker))
-        return 0;
-    op = le_op(le_code(co), 0);
-    if (op == SETUP_FINALLY || op == SETUP_WITH || op == BEFORE_ASYNC_WITH ||
-        op == YIELD_FROM)
-        return 0;
-    return le_eval_breaker_handler();
-}
 #elif LE_HAS_SIGNALS_PENDING
 /* eval_breaker in _PyRuntime.ceval, and what ceval does when it is set:
    inline at the top of _PyEval_EvalFrameDefault's loop, a signal flagged
@@ -738,26 +703,6 @@ le_eval_breaker_handler(void)
     }
     return 0;
 }
-
-/* The same test before a frame's first instruction, for compiled code
-   entered through the eval hook (eval_hook.c:LeCode_Run), skipping the
-   instructions ceval's loop top skips. A direct call from compiled code
-   tests before it (psyfunc.c:psyco_call_pyfunc). -1 with the exception
-   set, for the caller to give the frame a traceback entry, as ceval's error
-   path would. */
-int
-le_eval_breaker_at_entry(PyThreadState *ts, PyCodeObject *co)
-{
-    int op;
-    (void)ts;
-    if (!_Py_atomic_load_relaxed(&_PyRuntime.ceval.eval_breaker))
-        return 0;
-    op = le_op(le_code(co), 0);
-    if (op == SETUP_FINALLY || op == SETUP_WITH || op == BEFORE_ASYNC_WITH ||
-        op == YIELD_FROM)
-        return 0;
-    return le_eval_breaker_handler();
-}
 #else
 /* eval_breaker in _PyRuntime.ceval, and what ceval does when it is set:
    inline at the top of _PyEval_EvalFrameDefault's loop, a signal coming as
@@ -833,24 +778,30 @@ le_eval_breaker_handler(void)
     }
     return 0;
 }
-
+#endif
+#if !LE_HAS_TSTATE_EVAL_BREAKER
 /* The same test before a frame's first instruction, for compiled code
    entered through the eval hook (eval_hook.c:LeCode_Run), skipping the
-   instructions ceval's loop top skips. A direct call from compiled code
-   tests before it (psyfunc.c:psyco_call_pyfunc). -1 with the exception
-   set, for the caller to give the frame a traceback entry, as ceval's error
-   path would. */
+   instructions ceval's loop top skips, where it skips any. A direct call
+   from compiled code tests before it (psyfunc.c:psyco_call_pyfunc). -1
+   with the exception set, for the caller to give the frame a traceback
+   entry, as ceval's error path would. */
 int
 le_eval_breaker_at_entry(PyThreadState *ts, PyCodeObject *co)
 {
-    int op;
     (void)ts;
-    if (!_Py_atomic_load_relaxed(&_PyRuntime.ceval.eval_breaker))
+    if (!_Py_atomic_load_relaxed((_Py_atomic_int *)le_eval_breaker_address()))
         return 0;
-    op = le_op(le_code(co), 0);
-    if (op == SETUP_FINALLY || op == SETUP_WITH || op == BEFORE_ASYNC_WITH ||
-        op == YIELD_FROM)
-        return 0;
+#if LE_HAS_OPCODE_SETUP_FINALLY
+    {
+        int op = le_op(le_code(co), 0);
+        if (op == SETUP_FINALLY || op == SETUP_WITH ||
+            op == BEFORE_ASYNC_WITH || op == YIELD_FROM)
+            return 0;
+    }
+#else
+    (void)co;
+#endif
     return le_eval_breaker_handler();
 }
 #endif
