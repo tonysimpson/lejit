@@ -70,6 +70,47 @@ run_on_words(CodeBufferObject *codebuf, le_frame_t *f,
     psyco_processor_run(codebuf, (long *)le_frame_args(f), finfo)
 #endif
 
+/* A run of compiled code from C on the real frame 'f' starts, its chain
+   of compiled frames at 'finfo': as ceval, the frame is the current one
+   while its code runs, so that sys._getframe, frames made by calls from
+   here (their f_back) and pvisitframes() see it, and it is executing, so
+   that frame.clear() (traceback.clear_frames, unittest's assertRaises)
+   refuses to clear it, since the compiled code borrows the cells and
+   arguments in f_localsplus. The depth is counted already. */
+static inline void
+run_enter(PyThreadState *tstate, FrameRuntime *fr, le_frame_t *f,
+          stack_frame_info_t ***finfo)
+{
+    psyco_frame_start_register(fr, f, finfo);
+    le_frame_push(tstate, f);
+    le_frame_set_executing(f, 1);
+}
+
+/* ceval ran the real frame of the run 'fr' on and popped it (frames.c:
+   psyco_resume_run), which left the run with no frame */
+static inline bool
+run_popped(const FrameRuntime *fr)
+{
+#if LE_HAS_EVAL_FRAME_POPS
+    return fr->popped;
+#else
+    return false;
+#endif
+}
+
+/* The run 'fr' ends: if it still has its real frame (it isn't frameless
+   and ceval didn't pop it), now no longer executing, the frame out of that
+   one is the current one again; the depth counted for the run is given
+   back. */
+static inline void
+run_leave(PyThreadState *tstate, FrameRuntime *fr)
+{
+    if (fr->frame != NULL)
+        le_frame_set_current(tstate, le_frame_back(fr->frame));
+    le_recursion_leave(tstate);
+    psyco_frame_start_unregister(fr);
+}
+
 /* 'tstate' is the thread's, which the hook is given */
 static PyObject *
 LeCode_Run(PyThreadState *tstate, PyObject *codebuf, le_frame_t *f)
@@ -81,6 +122,7 @@ LeCode_Run(PyThreadState *tstate, PyObject *codebuf, le_frame_t *f)
     stack_frame_info_t **finfo = &no_frames;
     FrameRuntime fr;
     PyObject *result;
+    bool popped;
 
     /* ceval counts the depth on entering every frame */
 #if LE_HAS_EX_CALL_SKIPS_RECURSION_TEST
@@ -93,15 +135,7 @@ LeCode_Run(PyThreadState *tstate, PyObject *codebuf, le_frame_t *f)
 #endif
         if (le_recursion_enter(tstate))
         return le_frame_finish(tstate, f, NULL, frame_done);
-    psyco_frame_start_register(&fr, f, &finfo);
-    /* as ceval: the frame is the current one while its code runs, so that
-       sys._getframe, frames made by calls from here (their f_back) and
-       pvisitframes() see it */
-    le_frame_push(tstate, f);
-    /* also as ceval: frame.clear() (traceback.clear_frames, unittest's
-       assertRaises) must refuse to clear it, since the compiled code borrows
-       the cells and arguments in f_localsplus */
-    le_frame_set_executing(f, 1);
+    run_enter(tstate, &fr, f, &finfo);
     /* ceval's eval_breaker test at the start */
     if (le_frame_start(f) < 0 ||
         le_eval_breaker_at_entry(tstate, le_frame_code(f)) < 0) {
@@ -110,19 +144,13 @@ LeCode_Run(PyThreadState *tstate, PyObject *codebuf, le_frame_t *f)
     }
     else
         result = run_on_words((CodeBufferObject *)codebuf, f, &finfo);
-#if LE_HAS_EVAL_FRAME_POPS
-    if (fr.popped) {
-        /* ceval ran it on to its end and popped it (frames.c:
-           psyco_resume_run) */
-        le_recursion_leave(tstate);
-        psyco_frame_start_unregister(&fr);
+    /* ceval may have run it on to its end */
+    popped = run_popped(&fr);
+    if (!popped)
+        le_frame_set_executing(f, 0);
+    run_leave(tstate, &fr);
+    if (popped)
         return result;
-    }
-#endif
-    le_frame_set_executing(f, 0);
-    le_frame_set_current(tstate, le_frame_back(f));
-    le_recursion_leave(tstate);
-    psyco_frame_start_unregister(&fr);
 #if LE_HAS_EVAL_FRAME_POPS
     /* before le_frame_finish pops it */
     if (le_frame_outlives(f) != NULL)
@@ -168,8 +196,7 @@ le_run_frameless(PyObject *codebuf, PyFunctionObject *func,
     else
         result = psyco_processor_run((CodeBufferObject *)codebuf, (long *)args,
                                      &finfo);
-    le_recursion_leave(tstate);
-    psyco_frame_start_unregister(&fr);
+    run_leave(tstate, &fr);
     for (i = 0; i < nargs; i++) Py_XDECREF(args[i]);
     Py_DECREF(func);
     return result;
@@ -521,6 +548,7 @@ LeGen_Run(PyThreadState *tstate, CodeBufferObject *codebuf, le_frame_t *f,
     stack_frame_info_t **finfo = &no_frames;
     FrameRuntime fr;
     PyObject *result;
+    bool popped;
     long args[2];
     extra_assert(RUN_ARGC(codebuf) == 2);
     if (le_recursion_enter(tstate)) {
@@ -531,9 +559,7 @@ LeGen_Run(PyThreadState *tstate, CodeBufferObject *codebuf, le_frame_t *f,
         return NULL;
 #endif
     }
-    psyco_frame_start_register(&fr, f, &finfo);
-    le_frame_push(tstate, f);
-    le_frame_set_executing(f, 1);
+    run_enter(tstate, &fr, f, &finfo);
     args[0] = (long)f;
     args[1] = (long)sent;
     le_gen_frame_run(f);
@@ -545,19 +571,13 @@ LeGen_Run(PyThreadState *tstate, CodeBufferObject *codebuf, le_frame_t *f,
         result = psyco_async_gen_wrap(v);
         Py_DECREF(v);
     }
-#if LE_HAS_EVAL_FRAME_POPS
-    if (fr.popped) {
-        /* ceval ran it on to a yield or its end (frames.c:
-           psyco_resume_run) */
-        le_recursion_leave(tstate);
-        psyco_frame_start_unregister(&fr);
+    /* ceval may have run it on to a yield or its end */
+    popped = run_popped(&fr);
+    if (!popped)
+        le_gen_frame_end(f, result);
+    run_leave(tstate, &fr);
+    if (popped)
         return result;
-    }
-#endif
-    le_gen_frame_end(f, result);
-    le_frame_set_current(tstate, le_frame_back(f));
-    le_recursion_leave(tstate);
-    psyco_frame_start_unregister(&fr);
 #if LE_HAS_EVAL_FRAME_POPS
     result = le_gen_frame_leave(tstate, f, result, frame_done);
 #endif

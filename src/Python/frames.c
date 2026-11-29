@@ -260,6 +260,18 @@ slot_record(stack_frame_info_t **slot)
     return (((long)*slot) & 1) == 0 ? *slot : NULL;
 }
 
+/* the locals map of the note in 'slot', or NULL if it holds a record or a
+   tag (-1, or FINFO_RETURNING). A note may be left from a call that has
+   returned (slot_at_call). */
+static inline struct locals_map_s *
+slot_note_map(stack_frame_info_t **slot)
+{
+    long v = (long)*slot;
+    if ((v & 1) == 0 || v == -1 || v == FINFO_RETURNING)
+        return NULL;
+    return psyco_note_map(v);
+}
+
 /* the slot of the frame that 'slot''s record calls, or NULL if 'slot' is
    its run's innermost */
 static inline stack_frame_info_t **
@@ -914,6 +926,16 @@ n_locals_plus(PyCodeObject *co)
     return le_code_nlocalsplus(co);
 }
 
+/* the call the frame whose slot is 'slot' is in returns where 'map's
+   does, unwinding to it, with the registers it left in regs */
+static bool
+slot_at_call(stack_frame_info_t **slot, struct locals_map_s *map,
+             long regs[REG_TOTAL])
+{
+    code_t *ip;
+    return slot_registers(slot, regs, &ip) && ip == map->retaddr;
+}
+
 /* The locals of the compiled frame of code 'co' whose stack slot is
    'slot', as new references in values[n_locals_plus(co)], NULL where
    unknown (unbound, dead, or a virtual value not computable here). False
@@ -924,18 +946,15 @@ static bool
 slot_locals(stack_frame_info_t **slot, PyCodeObject *co, PyObject **values,
             int own)
 {
-    long v = (long)*slot;
-    struct locals_map_s *map;
+    stack_frame_info_t *rec = slot_record(slot);
+    struct locals_map_s *map = slot_note_map(slot);
     PyObject *t, *val, *tb;
     long *p, regs[REG_TOTAL], *pregs = NULL;
     char *data;
     int i, n = n_locals_plus(co);
-    if (v == -1 || v == FINFO_RETURNING)
-        return false;
     if (own) {
-        stack_frame_info_t *rec = (stack_frame_info_t *)v, *in;
-        code_t *ip;
-        if ((v & 1) != 0)
+        stack_frame_info_t *in;
+        if (rec == NULL)
             return false;
         in = rec->link_stack_depth == 0 ? rec : rec + 1;
         map = in->own_locals;
@@ -944,35 +963,32 @@ slot_locals(stack_frame_info_t **slot, PyCodeObject *co, PyObject **values,
             return false;
         /* at a call through C, as for its parent's (below) */
         if (in == rec && rec->back_locals->retaddr != NULL) {
-            if (!slot_registers(slot, regs, &ip) ||
-                ip != rec->back_locals->retaddr)
+            if (!slot_at_call(slot, rec->back_locals, regs))
                 return false;
             pregs = regs;
         }
     }
-    else if ((v & 1) != 0) {
+    else if (map != NULL) {
         /* a note is for the call the frame is in only if that call returns
            where the note's did */
-        code_t *ip;
-        map = psyco_note_map(v);
-        if (map->nvalues != n || !slot_registers(slot, regs, &ip) ||
-            ip != map->retaddr)
+        if (map->nvalues != n || !slot_at_call(slot, map, regs))
             return false;
         pregs = regs;
     }
-    else {
-        code_t *ip;
-        map = ((stack_frame_info_t *)v)->back_locals;
+    else if (rec != NULL) {
+        map = rec->back_locals;
         if (map == NULL || map->nvalues != n)
             return false;
         /* an inlined frame's call through C, which may have left the
            parent's locals in callee-saved registers, as for a note */
         if (map->retaddr != NULL) {
-            if (!slot_registers(slot, regs, &ip) || ip != map->retaddr)
+            if (!slot_at_call(slot, map, regs))
                 return false;
             pregs = regs;
         }
     }
+    else
+        return false;
     data = (char *)slot - map->below;
     p = map->items;
     PyErr_Fetch(&t, &val, &tb);
@@ -1010,21 +1026,19 @@ keeps_own_locals(PyCodeObject *co)
 static PyObject **
 slot_word(stack_frame_info_t **slot, PyCodeObject *co)
 {
-    long v = (long)*slot, regs[REG_TOTAL];
-    struct locals_map_s *map;
+    stack_frame_info_t *rec = slot_record(slot);
+    struct locals_map_s *note = slot_note_map(slot), *map;
+    long regs[REG_TOTAL];
     PyObject **word;
-    code_t *ip;
-    if (v == -1 || v == FINFO_RETURNING || keeps_own_locals(co))
+    if (keeps_own_locals(co))
         return NULL;
-    map = (v & 1) != 0 ? psyco_note_map(v)
-                       : ((stack_frame_info_t *)v)->back_locals;
+    map = note != NULL ? note : rec != NULL ? rec->back_locals : NULL;
     if (map == NULL || map->word < 0 || map->nvalues != n_locals_plus(co))
         return NULL;
     word = (PyObject **)((char *)slot - map->below + map->word);
     if (*word != NULL)
         return NULL;
-    if ((v & 1) != 0 ? !slot_registers(slot, regs, &ip) || ip != map->retaddr
-                     : map->retaddr != NULL)
+    if (note != NULL ? !slot_at_call(slot, map, regs) : map->retaddr != NULL)
         return NULL;
     return word;
 }
@@ -1083,24 +1097,40 @@ locals_from_slot(PyFrameObject *f, stack_frame_info_t **slot, int own)
 /* An emulated frame's locals are read from its compiled frame each time
    they are asked for (view_sync), not made with it: most emulated
    frames are walked over for their code and line. Its empty value stack
-   holds LOCALS_NOTE and its tag meanwhile. Once the compiled frame no
-   longer runs (its code and tag no longer in LeJIT's chain), the frame
-   keeps what was read last. */
+   holds LOCALS_NOTE and its key (visited_key) meanwhile. Once the
+   compiled frame no longer runs (its code and key no longer in LeJIT's
+   chain), the frame keeps what was read last. */
 static char locals_note;
 #define LOCALS_NOTE ((PyObject *)&locals_note)
 
 /* one frame pvisitframes visits: a real frame of its own ('code' NULL), a
-   compiled frame ('frame' NULL: its code, globals, tag and the place it is
-   at), or the real frame whose code LeCode_Run runs (its code, globals,
-   frame and place); all borrowed. A real frame's object is 'object', or
-   NULL if none is made yet (visited_object makes it). */
+   compiled frame ('frame' NULL: its code, globals, where it is and the
+   place it is at), or the real frame whose code LeCode_Run runs (its code,
+   globals, frame and place); all borrowed. A real frame's object is
+   'object', or NULL if none is made yet (visited_object makes it). A
+   compiled frame is entry 'entry' of the record in slot 'slot' (0 for the
+   first, then one per frame inlined in it), or the own frame of the
+   frameless run 'run'. */
 typedef struct {
     PyObject *code, *globals;
     le_frame_t *frame;
     PyFrameObject *object;
-    long tag;
+    stack_frame_info_t **slot;
+    int entry;
+    FrameRuntime *run;
     int lasti;
 } visited_frame_t;
+
+/* the visited compiled frame's key in its frame object's note: its run
+   negated, or its slot less its entry, which no other frame visited then
+   has */
+static long
+visited_key(const visited_frame_t *v)
+{
+    if (v->run != NULL)
+        return -(long)v->run;
+    return (long)v->slot - v->entry;
+}
 
 /* the visited real frame's object (borrowed), made if it has none, or
    NULL */
@@ -1114,54 +1144,76 @@ static PyObject *
 pvisitframes(PyObject *(*callback)(const visited_frame_t *, void *),
              void *data);
 
+/* a frame object with a LOCALS_NOTE, and the compiled frame it stands
+   for once visit_noted finds it */
+struct noted_s {
+    PyFrameObject *frame;
+    visited_frame_t found;
+};
+
 static PyObject *
-visit_tag(const visited_frame_t *v, void *f)
+visit_noted(const visited_frame_t *v, void *data)
 {
-    PyFrameObject *frame = (PyFrameObject *)f;
-    if (v->frame == NULL && v->code == (PyObject *)le_pyframe_code(frame) &&
-        v->tag == (long)le_pyframe_stack(frame)[NOTE_KEY]) {
+    struct noted_s *n = (struct noted_s *)data;
+    if (v->frame == NULL && v->code == (PyObject *)le_pyframe_code(n->frame) &&
+        visited_key(v) == (long)le_pyframe_stack(n->frame)[NOTE_KEY]) {
+        n->found = *v;
         Py_INCREF(Py_True);
         return Py_True;
     }
     return NULL;
 }
 
-/* the slot that says where the locals of the frame of a walk's 'tag'
-   (pvisitframes) are, and whether it is that of the frame it is inlined
-   in (slot_locals) */
-static stack_frame_info_t **
-tag_locals_slot(long tag, int *own)
+/* the compiled frame, running now, that the frame object 'f' with a
+   LOCALS_NOTE stands for, in *found; false if none is */
+static bool
+noted_running(PyFrameObject *f, visited_frame_t *found)
 {
-    stack_frame_info_t **slot = (stack_frame_info_t **)(tag + ((-tag) & 7));
+    struct noted_s n;
+    PyObject *r;
+    n.frame = f;
+    r = pvisitframes(visit_noted, &n);
+    if (r == NULL)
+        return false;
+    Py_DECREF(r);
+    *found = n.found;
+    return true;
+}
+
+/* the slot that says where the locals of the visited compiled frame 'v'
+   are, and whether it is that of the frame it is inlined in
+   (slot_locals); NULL for a frameless run's own frame */
+static stack_frame_info_t **
+visited_locals_slot(const visited_frame_t *v, int *own)
+{
     stack_frame_info_t **next;
     *own = 1;
-    if ((stack_frame_info_t **)tag != slot)
-        return slot;
-    next = psyco_next_stack_frame(slot);
-    *own = next == slot;
+    if (v->run != NULL)
+        return NULL;
+    if (v->entry != 0)
+        return v->slot;
+    next = psyco_next_stack_frame(v->slot);
+    *own = next == v->slot;
     return next;
 }
 
 static void
 fill_noted_locals(PyFrameObject *f)
 {
-    PyObject *found;
+    visited_frame_t found;
     stack_frame_info_t **slot;
-    long tag;
     int own;
     if (le_frame_is_executing(f) || !le_frame_stack_empty(f) ||
         le_pyframe_code(f)->co_stacksize < NOTE_WORDS ||
         le_pyframe_stack(f)[NOTE_KIND] != LOCALS_NOTE)
         return;
-    tag = (long)le_pyframe_stack(f)[NOTE_KEY];
-    found = pvisitframes(visit_tag, f);
-    if (found == NULL) {
+    if (!noted_running(f, &found)) {
         le_pyframe_stack(f)[NOTE_KIND] = le_pyframe_stack(f)[NOTE_KEY] = NULL;
         return;
     }
-    Py_DECREF(found);
-    slot = tag_locals_slot(tag, &own);
-    locals_from_slot(f, slot, own);
+    slot = visited_locals_slot(&found, &own);
+    if (slot != NULL)
+        locals_from_slot(f, slot, own);
 }
 
 #if LE_HAS_INTERPRETER_FRAME
@@ -1270,11 +1322,6 @@ typedef struct {
 } activation_t;
 
 #define INLINE_KEY(own) ((stack_frame_info_t **)((char *)(own) + 1))
-
-/* A frameless run's own frame is visited with this tag (pvisitframes),
-   which no slot's is: it is the run's address, negated */
-#define ROOT_TAG(fr) (-(long)(fr))
-#define TAG_ROOT(tag) ((tag) < 0 ? (FrameRuntime *)-(tag) : NULL)
 
 /* how many inlined frames' frames are kept: the code leaving an inlined
    frame that ran Python tests it */
@@ -1427,22 +1474,21 @@ live_activation(PyFrameObject *f)
 static int
 kept_lasti(activation_t *a)
 {
-    long v = (long)*(a->inlined ? a->slot : a->own);
+    stack_frame_info_t **slot = a->inlined ? a->slot : a->own;
+    stack_frame_info_t *rec = slot_record(slot);
+    struct locals_map_s *note = slot_note_map(slot);
     if (a->inlined) {
         /* in the parent's slot: the inlined frame's own record, or that of
            the compiled call it makes, after the callee's entry */
-        stack_frame_info_t *rec = (stack_frame_info_t *)v;
-        if ((v & 1) != 0)
+        if (rec == NULL)
             return -1;
         if (rec->link_stack_depth == 0)
             return rec->own_lasti;
         return finfo_last(rec) == rec + 1 ? rec->back_lasti : -1;
     }
-    if (v == -1 || v == FINFO_RETURNING)
-        return -1;
-    if ((v & 1) != 0)
-        return psyco_note_map(v)->lasti;
-    return finfo_last((stack_frame_info_t *)v)->back_lasti;
+    if (note != NULL)
+        return note->lasti;
+    return rec != NULL ? finfo_last(rec)->back_lasti : -1;
 }
 
 /* innermost_slot's last walk, kept for the next: a run's compiled calls
@@ -1563,15 +1609,17 @@ return_search_end(stack_frame_info_t **own)
 static code_t **
 return_address(stack_frame_info_t **own, stack_frame_info_t *rec)
 {
-    long v = (long)*own, below = (rec->nargs + 1) * (long)sizeof(long);
+    long below = (rec->nargs + 1) * (long)sizeof(long);
+    stack_frame_info_t *in = slot_record(own);
+    struct locals_map_s *note = slot_note_map(own);
     code_t **p, **lo, **q, **found = NULL;
     walked_call_t *w = walked_call(own);
     bool barrier = w != NULL && w->ret != NULL;
     code_t *want = barrier ? psyco_return_barrier : rec->ret_addr;
-    if ((v & 1) == 0)
-        below = ((stack_frame_info_t *)v)->ret_below;
-    else if (v != -1 && v != FINFO_RETURNING)
-        below = psyco_note_map(v)->ret_below;
+    if (in != NULL)
+        below = in->ret_below;
+    else if (note != NULL)
+        below = note->ret_below;
     p = (code_t **)((char *)own - below);
     if (*p == want)
         return p;
@@ -1730,10 +1778,9 @@ gen_kept_frame(stack_frame_info_t **slot, int lasti)
 static le_frame_t *
 visited_gen_frame(const visited_frame_t *v)
 {
-    if (v->frame != NULL || (v->tag & (sizeof(long) - 1)) != 0 ||
-        TAG_ROOT(v->tag) != NULL)
+    if (v->frame != NULL || v->entry != 0 || v->run != NULL)
         return NULL;
-    return gen_frame_at((stack_frame_info_t **)v->tag);
+    return gen_frame_at(v->slot);
 }
 
 /* where Python's writes into the locals a generator's body holds are kept
@@ -2143,28 +2190,26 @@ root_ended(FrameRuntime *fr)
     drop_activation(a);
 }
 
-/* the function of the compiled frame of 'tag' (kept_frame) where it is
-   known, else NULL */
+/* the function of the visited compiled frame 'v' where it is known, else
+   NULL */
 static PyFunctionObject *
-tag_function(long tag)
+visited_function(const visited_frame_t *v)
 {
-    long entry;
-    if (TAG_ROOT(tag) != NULL)
-        return TAG_ROOT(tag)->func;
-    entry = (-tag) & (sizeof(long) - 1);
-    return record_function((stack_frame_info_t **)(tag + entry), entry);
+    if (v->run != NULL)
+        return v->run->func;
+    return record_function(v->slot, v->entry);
 }
 
-/* 'tag' is the slot holding the frame's record, less one per inlined
-   frame before it (pvisitframes) */
+/* the kept frame of the visited compiled frame 'v' */
 static PyFrameObject *
-kept_frame(long tag, PyObject *co, PyObject *globals, int lasti)
+kept_frame(const visited_frame_t *v)
 {
-    long entry = (-tag) & (sizeof(long) - 1);
-    stack_frame_info_t **slot = (stack_frame_info_t **)(tag + entry), **own;
+    stack_frame_info_t **slot = v->slot, **own;
     stack_frame_info_t *rec;
-    if (TAG_ROOT(tag) != NULL)
-        return keep_root(TAG_ROOT(tag), lasti, NULL);
+    PyObject *co = v->code, *globals = v->globals;
+    int entry = v->entry, lasti = v->lasti;
+    if (v->run != NULL)
+        return keep_root(v->run, lasti, NULL);
     rec = *slot;
     if (entry == 0 && rec->nargs >= 0 && rec->co == (PyCodeObject *)co) {
         /* a compiled callee */
@@ -2369,6 +2414,7 @@ coro_realise(stack_frame_info_t **slot)
     stack_frame_info_t *rec = *slot;
     PyFunctionObject *func = rec->coro_func;
     activation_t *a = act_find(psyco_next_stack_frame(slot));
+    visited_frame_t callee = {NULL, NULL, NULL, NULL, slot, 0, NULL, -1};
     PyFrameObject *f;
     PyObject *coro;
     struct coro_run_s *r;
@@ -2377,7 +2423,9 @@ coro_realise(stack_frame_info_t **slot)
             return r->coro;
     if (a != NULL && a->coro != NULL)
         return a->coro;
-    f = kept_frame((long)slot, (PyObject *)rec->co, func->func_globals, -1);
+    callee.code = (PyObject *)rec->co;
+    callee.globals = func->func_globals;
+    f = kept_frame(&callee);
     if (f == NULL)
         return NULL;
     a = act_find(psyco_next_stack_frame(slot));
@@ -2606,25 +2654,25 @@ emulate_frame(const visited_frame_t *v)
         PyObject *co = v->code;
         PyObject *globals = v->globals;
         PyFrameObject *result;
-        long tag = v->tag;
         int lasti = v->lasti;
         extra_assert(co != NULL);
         extra_assert(globals != NULL);
-        if ((result = kept_frame(tag, co, globals, lasti)) != NULL)
+        if ((result = kept_frame(v)) != NULL)
             return result;
         result = psyco_build_pyframe((PyCodeObject *)co, globals,
-                                     tag_function(tag));
+                                     visited_function(v));
         if (result == NULL)
             OUT_OF_MEMORY();
         le_frame_set_lasti(le_frame_of(result), le_lasti_of(lasti));
         if (((PyCodeObject *)co)->co_stacksize >= NOTE_WORDS) {
             le_pyframe_stack(result)[NOTE_KIND] = LOCALS_NOTE;
-            le_pyframe_stack(result)[NOTE_KEY] = (PyObject *)tag;
+            le_pyframe_stack(result)[NOTE_KEY] = (PyObject *)visited_key(v);
         }
         else {
             int own;
-            stack_frame_info_t **slot = tag_locals_slot(tag, &own);
-            if (slot_locals(slot, (PyCodeObject *)co,
+            stack_frame_info_t **slot = visited_locals_slot(v, &own);
+            if (slot != NULL &&
+                slot_locals(slot, (PyCodeObject *)co,
                             le_frame_args(le_frame_of(result)), own))
                 le_frame_words_own(le_frame_of(result),
                                    n_locals_plus((PyCodeObject *)co));
@@ -2691,7 +2739,6 @@ visit_run(FrameRuntime *fstart, le_frame_t *f, PyFrameObject *fo,
     struct sfitmp_s *p;
     visited_frame_t v;
     PyObject *g;
-    long tag;
     stack_frame_info_t **f1, **next;
     stack_frame_info_t *fdata;
     stack_frame_info_t *flimit;
@@ -2718,17 +2765,19 @@ visit_run(FrameRuntime *fstart, le_frame_t *f, PyFrameObject *fo,
     *returning = (long)*f1 == FINFO_RETURNING;
     if (slot_record(f1) != NULL)
         lasti = (*f1)->own_lasti;
-    else if ((long)*f1 != -1 && !*returning)
-        lasti = psyco_note_map((long)*f1)->lasti;
+    else if (slot_note_map(f1) != NULL)
+        lasti = slot_note_map(f1)->lasti;
 
     /* now actually visit them in the correct order */
     while (revlist) {
         bool skip = *returning;
         p = revlist;
-        /* a compiled frame is visited as its code, globals, tag (the
-           address of *fi) and place */
+        /* a compiled frame is visited as its code, globals, slot, entry
+           and place */
         if (result == NULL) {
-            tag = (long)(p->fi);
+            v.slot = p->fi;
+            v.entry = 0;
+            v.run = NULL;
             fdata = *p->fi;
             flimit = finfo_last(fdata);
             if (skip || (hidden_frames != NULL && is_hidden(p->fi))) {
@@ -2736,7 +2785,7 @@ visit_run(FrameRuntime *fstart, le_frame_t *f, PyFrameObject *fo,
                 lasti = fdata->back_lasti;
                 if (fdata == flimit)
                     goto next_record;
-                fdata++, tag--;
+                fdata++, v.entry++;
             }
             while (1) {
                 le_frame_t *gf = fdata == *p->fi ? gen_frame_at(p->fi) : NULL;
@@ -2748,7 +2797,6 @@ visit_run(FrameRuntime *fstart, le_frame_t *f, PyFrameObject *fo,
                 v.globals = g;
                 v.frame = NULL;
                 v.object = NULL;
-                v.tag = tag;
                 v.lasti = lasti;
                 lasti = fdata->back_lasti;
                 result = callback(&v, data);
@@ -2756,7 +2804,7 @@ visit_run(FrameRuntime *fstart, le_frame_t *f, PyFrameObject *fo,
                     break;
                 if (fdata == flimit)
                     break;
-                fdata++, tag--;
+                fdata++, v.entry++;
             }
         }
     next_record:
@@ -2767,12 +2815,14 @@ visit_run(FrameRuntime *fstart, le_frame_t *f, PyFrameObject *fo,
         return result;
 
     /* the run's own frame, visited as its code, globals, frame and place:
-       a real frame's, or a frameless run's tagged as the run */
+       a real frame's, or a frameless run's as the run */
     v.code = (PyObject *)fstart->psy_code;
     v.globals = fstart->psy_globals;
     v.frame = f;
     v.object = fo;
-    v.tag = f == NULL ? ROOT_TAG(fstart) : 0;
+    v.slot = NULL;
+    v.entry = 0;
+    v.run = f == NULL ? fstart : NULL;
     v.lasti = lasti;
     return callback(&v, data);
 }
@@ -2847,7 +2897,7 @@ pvisitframes(PyObject *(*callback)(const visited_frame_t *, void *),
         }
         else {
             /* a real unshadowed Python frame */
-            visited_frame_t real = {NULL, NULL, f, fo, 0, -1};
+            visited_frame_t real = {NULL, NULL, f, fo, NULL, 0, NULL, -1};
             result = callback(&real, data);
         }
         if (result != NULL)
@@ -3019,14 +3069,11 @@ visit_back_frame(const visited_frame_t *v, void *data)
     PyFrameObject *f;
     if (!b->found) {
         if (b->frame == NULL && b->root != NULL)
-            b->found = v->tag == ROOT_TAG(b->root);
+            b->found = v->run == b->root;
         else if (b->frame == NULL)
             b->found = v->frame == NULL && v->code == (PyObject *)b->co &&
-                       (v->tag & (sizeof(long) - 1)) == 0 &&
-                       TAG_ROOT(v->tag) == NULL &&
-                       (stack_frame_info_t **)v->tag != b->own &&
-                       psyco_next_stack_frame((stack_frame_info_t **)v->tag) ==
-                           b->own;
+                       v->entry == 0 && v->run == NULL && v->slot != b->own &&
+                       psyco_next_stack_frame(v->slot) == b->own;
         else
             b->found = v->frame != NULL
                            ? v->frame == le_frame_of(b->frame)
@@ -3124,23 +3171,26 @@ caller_in_walk(FrameRuntime *fr, stack_frame_info_t **last,
     rec = *last;
     v.frame = NULL;
     v.object = NULL;
+    v.slot = NULL;
+    v.entry = 0;
+    v.run = NULL;
     v.lasti = rec->back_lasti;
     if (finfo_last(rec) != rec) {
         /* an inlined frame of the frame whose slot is 'last' */
         in = rec + 1;
-        v.tag = (long)last - 1;
+        v.slot = last;
+        v.entry = 1;
     }
     else if (last == *fr->psy_frames_start) {
         v.code = (PyObject *)fr->psy_code;
         v.globals = fr->psy_globals;
         *found = true;
         if (fr->frame == NULL) {
-            v.tag = ROOT_TAG(fr);
+            v.run = fr;
             return emulate_frame(&v);
         }
         v.frame = fr->frame;
         v.object = le_frame_object(fr->frame);
-        v.tag = 0;
         return v.object == NULL ? NULL : emulate_frame(&v);
     }
     else {
@@ -3148,7 +3198,7 @@ caller_in_walk(FrameRuntime *fr, stack_frame_info_t **last,
             return NULL;
         p = w->calls[n - 3].own;
         in = *p;
-        v.tag = (long)p;
+        v.slot = p;
         gf = gen_frame_at(p);
     }
     v.code = (PyObject *)in->co;
@@ -3588,16 +3638,14 @@ static PyMethodDef *clear_cpython, clear_def;
 static bool
 stands_for_running(PyFrameObject *f)
 {
-    PyObject *found;
+    visited_frame_t found;
     if (le_frame_is_executing(f))
         return false; /* CPython's method refuses it itself */
     if (!le_frame_stack_empty(f) ||
         le_pyframe_code(f)->co_stacksize < NOTE_WORDS ||
         le_pyframe_stack(f)[NOTE_KIND] != LOCALS_NOTE)
         return false;
-    found = pvisitframes(visit_tag, f);
-    Py_XDECREF(found);
-    return found != NULL;
+    return noted_running(f, &found);
 }
 
 static PyObject *
