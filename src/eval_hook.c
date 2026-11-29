@@ -1373,47 +1373,35 @@ wrap_probe(PyFrameObject *f, int throwflag)
 #endif
 
 /* The type of what __anext__() of an async generator gives, which CPython
-   doesn't export: taken from one, and used only if laid out as le_asend_t
-   reads it, its generator and no value to send held, and its state INIT
-   until it is sent into, ITER while the body awaits, then CLOSED once it
-   has yielded. 'g' is find_async_gen_wrapper's namespace. */
+   doesn't export: taken from one of 'w', made by find_async_gen_wrapper,
+   and used only if laid out as le_asend_t reads it: its generator held, no
+   value to send, its state INIT until sent into and CLOSED once the
+   generator has yielded. asend() tests only for those two states, so any
+   other value is ITER to it. */
 static void
-find_async_gen_asend(PyObject *g)
+find_async_gen_asend(PyObject *w)
 {
-    PyObject *r, *a, *gen, *got;
+    PyObject *gen = PyObject_CallObject(w, NULL), *a = NULL, *got = NULL;
     le_asend_t *s;
-    bool fits;
-    r = PyRun_String(
-        "class P:\n"
-        "    def __await__(self):\n"
-        "        yield 0\n"
-        "async def x():\n"
-        "    await P()\n"
-        "    yield v\n"
-        "x_gen = x()\n"
-        "x_next = x_gen.__anext__()\n",
-        Py_file_input, g, g);
-    if (r == NULL)
-        return;
-    Py_DECREF(r);
-    a = PyDict_GetItemString(g, "x_next");
-    gen = PyDict_GetItemString(g, "x_gen");
-    if (a == NULL || gen == NULL || !PyAsyncGen_CheckExact(gen) ||
-        Py_TYPE(a)->tp_basicsize != sizeof(le_asend_t) ||
+    if (gen == NULL || !PyAsyncGen_CheckExact(gen))
+        goto done;
+    a = Py_TYPE(gen)->tp_as_async->am_anext(gen);
+    if (a == NULL || Py_TYPE(a)->tp_basicsize != sizeof(le_asend_t) ||
         Py_TYPE(a)->tp_itemsize != 0)
-        return;
+        goto done;
     s = (le_asend_t *)a;
-    fits = s->ags_gen == gen && s->ags_sendval == NULL &&
-           s->ags_state == LE_ASEND_INIT;
-    got = fits ? PyObject_CallMethod(a, "send", "O", Py_None) : NULL;
-    fits = got != NULL && s->ags_state == LE_ASEND_ITER;
-    Py_XDECREF(got);
-    got = fits ? PyObject_CallMethod(a, "send", "O", Py_None) : NULL;
-    fits = got == NULL && PyErr_ExceptionMatches(PyExc_StopIteration) &&
-           s->ags_state == LE_ASEND_CLOSED;
-    Py_XDECREF(got);
-    if (fits)
+    if (s->ags_gen != gen || s->ags_sendval != NULL ||
+        s->ags_state != LE_ASEND_INIT)
+        goto done;
+    got = PyObject_CallMethod(a, "send", "O", Py_None);
+    if (got == NULL && PyErr_ExceptionMatches(PyExc_StopIteration) &&
+        s->ags_state == LE_ASEND_CLOSED)
         psyco_async_gen_asend = Py_TYPE(a);
+done:
+    PyErr_Clear();
+    Py_XDECREF(got);
+    Py_XDECREF(a);
+    Py_XDECREF(gen);
 }
 
 static void
@@ -1459,7 +1447,7 @@ find_async_gen_wrapper(void)
             psyco_async_gen_wrapper = t;
     }
     if (psyco_async_gen_wrapper != NULL)
-        find_async_gen_asend(g);
+        find_async_gen_asend(w);
 done:
     PyErr_Clear();
     if (g != NULL)
