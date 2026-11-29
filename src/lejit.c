@@ -402,14 +402,15 @@ static PyObject *
 le_layouts(PyObject *self, PyObject *unused)
 {
     PyObject *result = PyDict_New(), *list = PyList_New(0), *d = PyDict_New();
-    PyObject *it = NULL, *r = NULL, *rit = NULL, *one = NULL, *cm = NULL,
-             *sm = NULL;
+    PyObject *it = NULL, *tuple = NULL, *r = NULL, *rit = NULL, *one = NULL,
+             *cm = NULL, *sm = NULL;
     int ok;
     if (result == NULL || list == NULL || d == NULL)
         goto error;
 
     /* Objects/iterobject.c's seqiterobject, whose layout piterobject.c also
-       uses for Objects/listobject.c's list iterators */
+       uses for the list and tuple iterators of Objects/listobject.c and
+       Objects/tupleobject.c */
     it = PySeqIter_New(list);
     if (it == NULL)
         goto error;
@@ -423,6 +424,16 @@ le_layouts(PyObject *self, PyObject *unused)
     ok = ok && Py_TYPE(it) == &PyListIter_Type &&
          PyListIter_Type.tp_basicsize == sizeof(seqiterobject) &&
          ((seqiterobject *)it)->it_seq == list &&
+         ((seqiterobject *)it)->it_index == 0;
+    Py_DECREF(it);
+    /* a tuple of one */
+    tuple = PyTuple_Pack(1, list);
+    it = tuple ? PyObject_GetIter(tuple) : NULL;
+    if (it == NULL)
+        goto error;
+    ok = ok && Py_TYPE(it) == &PyTupleIter_Type &&
+         PyTupleIter_Type.tp_basicsize == sizeof(seqiterobject) &&
+         ((seqiterobject *)it)->it_seq == tuple &&
          ((seqiterobject *)it)->it_index == 0;
     if (add_layout(result, "seqiterobject", PySeqIter_Type.tp_basicsize, ok) <
         0)
@@ -506,6 +517,7 @@ le_layouts(PyObject *self, PyObject *unused)
     Py_DECREF(rit);
     Py_DECREF(r);
     Py_DECREF(it);
+    Py_DECREF(tuple);
     Py_DECREF(list);
     Py_DECREF(d);
     return result;
@@ -516,6 +528,7 @@ error:
     Py_XDECREF(rit);
     Py_XDECREF(r);
     Py_XDECREF(it);
+    Py_XDECREF(tuple);
     Py_XDECREF(list);
     Py_XDECREF(d);
     Py_XDECREF(result);
