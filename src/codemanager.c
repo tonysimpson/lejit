@@ -1796,8 +1796,8 @@ owners_scan(void)
     /* all records are taken off their code objects before any reference is
        dropped, so that code a finaliser runs is compiled afresh */
     for (i = 0; i < n; i++) dead[i] = le_code_extra_detach(dead_co[i]);
-    /* a block of one may be listed in another's report (an inlined
-       callee's join point), so every report lives until all are released */
+    /* a block of one may be listed in another's report, so every report
+       lives until all are released */
     for (i = 0; i < n; i++) {
         reports[i] = dead[i]->merge_points;
         Py_XINCREF(reports[i]);
@@ -2699,7 +2699,7 @@ psyco_guard_abandon(void)
 /* A block (CodeBufferObject) is held by its owner, which takes the new
    reference: it is returned borrowed. A registered one is held by its
    list too, which it leaves when its compile is abandoned or its owner is
-   released while the list lives on (an inlined callee's join point). */
+   released while the list lives on. */
 static void
 owner_add_buffer(le_owner_t *o, CodeBufferObject *b)
 {
@@ -2744,6 +2744,7 @@ codebuf_new(PsycoObject *po, global_entries_t *ge, code_t *codestart,
         OUT_OF_MEMORY();
     b->serial = psyco_next_serial++;
     b->ge = NULL;
+    b->log = NULL;
     b->codestart = codestart;
     LE_RELOC_SLOT(&b->codestart);
     /* in the journal before it is registered, so that running out of

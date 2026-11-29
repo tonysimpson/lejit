@@ -89,6 +89,9 @@ CASES = [
     ('finaliser_lets_a_thread_compile', [(5,)],
      {'compiles_each_call': 'it makes new functions on every call',
       'objects': 'the other thread\'s allocations depend on timing',
+      'leaks': 'a third copy of the loop body promotes f too, keeping up '
+               'to five more of the functions and their code, freed with '
+               'this code object',
       **({'xfail': "compile state is global: the other thread's compile stops "
                    "the process in codemanager.c:le_compile_thread_check"}
          if _collects_inside_c_calls() else {})}),

@@ -52,15 +52,16 @@ psyco_codestats_buffer(const char *kind, code_t *start, code_t *end);
 
 /* A block: an entry point into compiled code, with the snapshot of the
    compiler state it was compiled from, and that snapshot's summary if the
-   block is registered at a merge or join point. It is made at the start
+   block is registered at a merge point. It is made at the start
    of a new extent (psyco_new_code_buffer) or where the code being written
    has got to (psyco_proxy_code_buffer, a proxy), and lives as long as its
    owner (codemanager.c, "Blocks"). */
 struct CodeBufferObject_s {
     PyObject_HEAD void *codestart;
     FrozenPsycoObject snapshot;
-    unsigned long serial; /* order of creation: psyco_block_serial() */
-    global_entries_t *ge; /* the list it is registered in, or NULL */
+    unsigned long serial;       /* order of creation: psyco_block_serial() */
+    global_entries_t *ge;       /* the list it is registered in, or NULL */
+    struct le_log_entry_s *log; /* its compile's reads (LE_LOG_READ) */
     /* of the snapshot, if 'ge' (dispatcher.h); last, and as large as its
        type says: none in a CodeBuffer_Type, 'head' in a
        CodeBufferShort_Type, 'full' in a CodeBufferSummary_Type */

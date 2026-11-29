@@ -39,8 +39,7 @@ typedef struct {
     int flags;
     int fuse_stopped; /* psyco_fuse_stopped */
     Py_ssize_t mergepoint_count;
-    Py_ssize_t unit_count;   /* code units in the bytecode */
-    global_entries_t *joins; /* per code unit, or NULL: psyco_join_point */
+    Py_ssize_t unit_count; /* code units in the bytecode */
     /* one per code unit: compiled code tests eval_breaker before that
        instruction. Allocated after the merge points. */
     unsigned char *breaker_checks;
@@ -64,10 +63,6 @@ report_free(co_report_t *report)
     for (i = 0; i < report->mergepoint_count; i++) {
         psyco_ge_changed(&report->mergepoints[i].entries);
         ge_free(&report->mergepoints[i].entries);
-    }
-    if (report->joins != NULL) {
-        for (i = 0; i < report->unit_count; i++) ge_free(&report->joins[i]);
-        PyMem_Free(report->joins);
     }
     PyMem_Free(report);
 }
@@ -135,8 +130,7 @@ report_destructor(PyObject *capsule)
 
 /* inlining (upstream's rule): one merge point (the start), no block, and at
    most this many instructions that are not "light" (produce little or no
-   code). A global read may be inlined: its guard ends the block there, which
-   inside an inlined frame is a join point like any other (vcompiler.c) */
+   code). A global read may be inlined. */
 #define INLINE_MAXIMUM_WEIGHT 16
 #define IS_LIGHT_INSTR(op) (le_op_flags(op) & LE_OPF_LIGHT)
 
@@ -835,7 +829,6 @@ _find_merge_points(PyCodeObject *co, const le_instr_t *decoded, int ndecoded,
     report->inline_head = -1;
     report->mergepoint_count = mergepoint_count;
     report->unit_count = entry_count_len - 1;
-    report->joins = NULL;
     for (entry_count_index = 0; entry_count_index < entry_count_len;
          entry_count_index++) {
         if (entry_count[entry_count_index] > 1) {
@@ -1634,8 +1627,8 @@ psyco_first_merge_point(PyObject *mergepoints)
 /* The report 'mergepoints' seen with no merge points, only its sentinel:
    for a generator compiled into its consumer's loop
    (pycompiler.c:pyc_data_build), whose state no merge point may snapshot,
-   as an inlined frame's never is. Its breaker checks, join points and flags
-   are the report's own. Borrowed: the report keeps it. Only for a report
+   as an inlined frame's never is. Its breaker checks and flags are
+   the report's own. Borrowed: the report keeps it. Only for a report
    with MP_FLAGS_GEN_INLINABLE. */
 DEFINEFN PyObject *
 psyco_inline_merge_points(PyObject *mergepoints)
@@ -1663,22 +1656,6 @@ psyco_exact_merge_point(PyObject *mergepoints, int position)
     return NULL;
 }
 
-/* The blocks started after a split site at 'position' (pycompiler.c, the
-   split_after_global branch), made on first use; NULL if out of memory. */
-DEFINEFN global_entries_t *
-psyco_join_point(PyObject *mergepoints, int position)
-{
-    co_report_t *report = PyCapsule_GetPointer(mergepoints, NULL);
-    psyco_assert(position >= 0 && position / 2 < report->unit_count);
-    if (report->joins == NULL) {
-        report->joins =
-            PyMem_Calloc(report->unit_count, sizeof(global_entries_t));
-        if (report->joins == NULL)
-            return NULL;
-    }
-    return &report->joins[position / 2];
-}
-
 /* whether 'ge' is one of this report's lists (codemanager.c) */
 DEFINEFN bool
 psyco_ge_in_report(PyObject *mergepoints, global_entries_t *ge)
@@ -1690,8 +1667,7 @@ psyco_ge_in_report(PyObject *mergepoints, global_entries_t *ge)
     if (ge >= &report->mergepoints[0].entries &&
         ge <= &report->mergepoints[report->mergepoint_count].entries)
         return true;
-    return report->joins != NULL && ge >= report->joins &&
-           ge < report->joins + report->unit_count;
+    return false;
 }
 
 DEFINEFN int

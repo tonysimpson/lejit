@@ -693,7 +693,6 @@ park_freeze(parked_state_t *ps)
     ps->respawn_cnt = po->respawn_cnt;
     ps->stack_base = po->pr.stack_base;
     ps->stack_level = po->pr.stack_level;
-    ps->split_after_global = po->pr.split_after_global;
     ps->live = NULL;
     LE_STAT(psyco_stat_parked_frozen++);
     PsycoObject_Delete(po);
@@ -736,7 +735,6 @@ psyco_unpark(parked_state_t *ps, vinfo_t **fix)
         po->respawn_cnt = ps->respawn_cnt;
         po->pr.stack_base = ps->stack_base;
         po->pr.stack_level = ps->stack_level;
-        po->pr.split_after_global = ps->split_after_global;
         psyco_assert_coherent(po);
         a = &po->vlocals;
         for (i = 0; i < FIXPATH_MAX && ps->fixpath[i] >= 0; i++) {
@@ -1108,6 +1106,65 @@ psyco_respawn_detected(PsycoObject *po)
     le_reloc_forget(0, (code_t *)codebuf->codestart, po->code);
     po->code = (code_t *)codebuf->codestart;
     INIT_CODE_EMISSION(po->code);
+}
+
+struct le_log_entry_s {
+    struct le_log_entry_s *next;
+#if ALL_CHECKS
+    size_t size;
+    unsigned long witness;
+#endif
+    long value[]; /* 'size' bytes */
+};
+
+DEFINEFN void
+#if ALL_CHECKS
+psyco_log_read(PsycoObject *po, void *var, size_t size, unsigned long witness)
+#else
+psyco_log_read(PsycoObject *po, void *var, size_t size)
+#endif
+{
+    CodeBufferObject *b = po->respawn_proxy;
+    struct le_log_entry_s *e;
+    if (b == NULL)
+        return;
+    if (is_respawning(po)) {
+        b = b->snapshot.fz_respawned_from; /* the block being replayed */
+        if (po->log_next == NULL || po->log_serial != b->serial) {
+            po->log_serial = b->serial;
+            po->log_next = &b->log;
+        }
+        e = *po->log_next;
+        if (e == NULL) {
+            extra_assert(!"a replay reads more than its block logged");
+            return;
+        }
+#if ALL_CHECKS
+        psyco_assert(e->size == size);
+        if (e->witness != 0 && e->witness == witness &&
+            memcmp(e->value, var, size) != 0)
+            Py_FatalError(
+                "psyco: a replay read differs from its log, with "
+                "what it reads unchanged");
+#endif
+        memcpy(var, e->value, size);
+        po->log_next = &e->next;
+        return;
+    }
+    if (po->log_next == NULL || po->log_serial != b->serial) {
+        po->log_serial = b->serial;
+        po->log_next = &b->log;
+        while (*po->log_next != NULL) po->log_next = &(*po->log_next)->next;
+    }
+    e = psyco_owner_alloc(sizeof(*e) + size);
+    e->next = NULL;
+#if ALL_CHECKS
+    e->size = size;
+    e->witness = witness;
+#endif
+    memcpy(e->value, var, size);
+    *po->log_next = e;
+    po->log_next = &e->next;
 }
 
 /* Stubs (idispatcher.h): records on the heap (psyco_owner_alloc), code
@@ -1527,19 +1584,9 @@ PsycoObject_EmergencyCodeRoom(PsycoObject *po)
 /*****************************************************************/
 
 /* forward */
-/* psyco_compatible_join: the known fields of a run-time value that the
-   snapshot doesn't have are dropped at any depth, as compatible_array
-   drops anything below the first two levels. A run-time object's known
-   fields are loads of immutable fields (FMUT ones are never cached) or
-   what it was computed from (a computed tuple's items), so the code they
-   join reloads them; psyco_unify releases what they hold.
-   Not the fields of other values: a virtual object's fields are its
-   contents. compatible_rt_parent passes "aa belongs to a run-time value"
-   into the next compatible_array() call. */
-static bool compatible_drop_extra = false;
+/* passes "aa belongs to a run-time value" into the next
+   compatible_array() call */
 static bool compatible_rt_parent = false;
-/* set by psyco_compatible_join: rule 1 does not apply at join points */
-static bool compatible_at_join = false;
 
 /* At a merge point, a known field of
    a run-time value (its type, mostly) that the snapshot lacks is dropped if
@@ -1547,8 +1594,7 @@ static bool compatible_at_join = false;
    sk_mark_used, against po->mp_serial), instead of starting a new block:
    the block was compiled without the fact and loads or promotes it itself
    if it needs it. A match that drops is taken only if no block matches
-   without dropping. Not at join points (they have their own rule), and
-   not a virtual value's fields, which are its contents.
+   without dropping. Not a virtual value's fields, which are its contents.
    Never in the compare that a promotion's continuation makes at its own
    instruction (psyco_compatible_keep_facts, cleared in vcompiler.c once
    that compare is over): the state there is the state before the
@@ -1574,7 +1620,7 @@ static int compatible_drops;
 DEFINEFN void
 psyco_compile_abandoned(void)
 {
-    compatible_drop_extra = compatible_rt_parent = compatible_at_join = false;
+    compatible_rt_parent = false;
     compatible_drop_unused = psyco_compatible_keep_facts = false;
 }
 
@@ -1771,25 +1817,25 @@ compatible_array(vinfo_array_t *aa, int count, vinfo_array_t **result,
        shared structures. */
 
     /* special-case test. See comments below. */
-#define CHECK_FOR_NULL(a)                                               \
-    if (a != NULL) {                                                    \
-        if (psyco_compatible_keep_facts && is_megamorphic(a->source))   \
-            return false;                                               \
-        if (compatible_unused_fact(a, rt_parent))                       \
-            compatible_drops++;                                         \
-        else {                                                          \
-            /* if there is no proved progress, and 'a'                  \
-               might just have been promoted,                           \
-               then we have to let compilation go on */                 \
-            if (*result == NullArray && is_compiletime(a->source) &&    \
-                ((CompileTime_Get(a->source)->refcount1_flags &         \
-                  SkFlagFixed) != 0))                                   \
-                return false;                                           \
-            /* if we are not too deep in the array, then we might as    \
-               well try compiling with this extra information */        \
-            if (recdepth <= 2 && !(compatible_drop_extra && rt_parent)) \
-                return false;                                           \
-        }                                                               \
+#define CHECK_FOR_NULL(a)                                             \
+    if (a != NULL) {                                                  \
+        if (psyco_compatible_keep_facts && is_megamorphic(a->source)) \
+            return false;                                             \
+        if (compatible_unused_fact(a, rt_parent))                     \
+            compatible_drops++;                                       \
+        else {                                                        \
+            /* if there is no proved progress, and 'a'                \
+               might just have been promoted,                         \
+               then we have to let compilation go on */               \
+            if (*result == NullArray && is_compiletime(a->source) &&  \
+                ((CompileTime_Get(a->source)->refcount1_flags &       \
+                  SkFlagFixed) != 0))                                 \
+                return false;                                         \
+            /* if we are not too deep in the array, then we might as  \
+               well try compiling with this extra information */      \
+            if (recdepth <= 2)                                        \
+                return false;                                         \
+        }                                                             \
     }
 
     bool rt_parent = compatible_rt_parent;
@@ -2660,8 +2706,7 @@ psyco_compatible(PsycoObject *po, global_entries_t *patterns)
     bool summarised = false;
     int i;
     for (i = 0; i < le_code_nlocals(po->pr.co); i++) canonical_int(po, i);
-    compatible_drop_unused =
-        !compatible_at_join && !psyco_compatible_keep_facts;
+    compatible_drop_unused = !psyco_compatible_keep_facts;
     /* facts stamped since the last merge point are in use. 0 (all kept)
        at a call's entry, where the caller's facts about the arguments are
        what the callee specialises on, and in a respawned branch, which
@@ -2771,20 +2816,6 @@ psyco_compatible(PsycoObject *po, global_entries_t *patterns)
         result.diff = bestresult;
         return &result;
     }
-}
-
-DEFINEFN
-vcompatible_t *
-psyco_compatible_join(PsycoObject *po, global_entries_t *patterns,
-                      bool drop_fields)
-{
-    vcompatible_t *r;
-    compatible_drop_extra = drop_fields;
-    compatible_at_join = true;
-    r = psyco_compatible(po, patterns);
-    compatible_at_join = false;
-    compatible_drop_extra = false;
-    return r;
 }
 
 DEFINEFN

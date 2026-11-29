@@ -1,12 +1,7 @@
-# Respawned branches rejoin the main path (vcompiler.c:psyco_compile_join):
-# many checks in a row, failing one at a time, each branch then joining the main path's block after its
-# site. The results must be right whichever block a branch ends in.
-import sys
-
-
-def _joins():
-    lejit = sys.modules.get('lejit')
-    return lejit._core._stats()['joins'][0] if lejit is not None else 0
+# Many guarded sites in a row, failing one at a time: each failure replays
+# its block through the sites before it (dispatcher.c:psyco_log_read), and
+# its branch runs on to the next merge point. The results must be right
+# whichever block a branch ends in.
 
 
 class P:
@@ -45,15 +40,12 @@ def load_shapes(n):
 
 
 def loads_one_at_a_time(n):
-    # a class change makes each load's type guard fail, respawn, and the
-    # branch join the next load's block, whose guard fails in turn
-    j = _joins()
+    # a class change makes each load's type guard fail and respawn
     out = []
     for i in range(n):
         out.append(_total(P(i)))
         P.unrelated = i
-    joined = _joins() - j
-    return out, 'lejit' not in sys.modules or joined >= 3
+    return out
 
 
 class Q:
@@ -72,8 +64,8 @@ def _use(o):
 
 def shadowed(n):
     # the branch's value differs from the main path's (an instance
-    # attribute where the class had a method): it must not join a block
-    # that knows the main path's value
+    # attribute where the class had a method): it must not go on in a
+    # block that knows the main path's value
     out = []
     for i in range(n):
         o = Q()
@@ -125,7 +117,7 @@ def _xy(o, i):
 
 
 def inlined_two_sites(n):
-    # _xy is inlined at four call sites: its split sites are inside an
+    # _xy is inlined at four call sites: its guarded sites are inside an
     # inlined frame, whose caller position must not be generalised
     out = []
     for i in range(n):

@@ -573,17 +573,13 @@ generic:
    becomes a direct call); else the attribute itself.
 
    Respawns (dispatcher.h) replay compilation with the type as it is then,
-   so, as for load_global_cached:
+   so, as for load_cached:
    - nothing before the guard depends on the type's mutable state (the
      expected tag is read from the guard record, which only the guard's
      address depends on);
-   - the block ends right after the site (split_after_global), so the only
-     replays through it are for its own conditions: the guard (the type
-     changed: generic), or one just after a passed guard, with the type in
-     a state of the kind compiled, which the replay recomputes (as
-     heap_setattr's stores). For that, only descriptors whose __get__ runs no
-     Python code are specialised (a property getter could change the
-     class and then raise, which is a respawn).
+   - the kind is read through the log (LE_LOG_READ), so a replay compiles
+     the kind the compile did, which the type may no longer give: a replay
+     must not set the shared guard, and uses a guard of its own.
    - Only descriptors of built-in types: a heap descriptor type could gain
      or lose __get__/__set__ without the guard seeing it.
    - The C descriptor metas don't check the instance's type, as
@@ -1096,6 +1092,15 @@ load_guard_set(attr_guard_t *guard, PyTypeObject *tp)
     guard->flags = version_tag_valid(tp) ? tp->tp_flags : 0;
 }
 
+#if ALL_CHECKS
+/* what a type guard's kind depends on, for LE_LOG_READ: 0 if unknown */
+static unsigned long
+type_witness(PyTypeObject *tp)
+{
+    return version_tag_valid(tp) ? tp->tp_version_tag : 0;
+}
+#endif
+
 /* The guard of a message that names a class (pycompiler.c:
    PycException_SetTypeFormat): the class's tp_name as it is now. A rename
    points tp_name at the new name's text (typeobject.c:type_set_name),
@@ -1464,8 +1469,13 @@ lazy_dict_made(PsycoObject *po, vinfo_t *obj)
 static vinfo_t *
 generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
 {
+    static load_guard_t respawn_guard; /* written for trashed code only */
     PyTypeObject *tp;
     PyObject *name, *descr;
+    struct {
+        PyObject *descr; /* load_kind's */
+        long calls_python;
+    } kind;
     descrgetfunc f = NULL;
     load_guard_t *guard;
     vinfo_t *v;
@@ -1487,9 +1497,20 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
         goto generic;
 
     enable_version_tag(tp);
-    descr = load_kind(tp, name);
-    guard = load_guard(tp, name, descr, true);
-    load_guard_set(&guard->guard, tp);
+    kind.descr = load_kind(tp, name);
+    kind.calls_python = false;
+#if LE_STACK_SEGMENTS
+    kind.calls_python =
+        kind.descr == LOAD_GENERIC && load_calls_python(tp, name);
+#endif
+    LE_LOG_READ(po, kind, type_witness(tp));
+    descr = kind.descr;
+    if (is_respawning(po))
+        guard = &respawn_guard;
+    else {
+        guard = load_guard(tp, name, descr, true);
+        load_guard_set(&guard->guard, tp);
+    }
 #if LE_CODESTATS
     if (!is_respawning(po))
         psyco_cs_load[0]++;
@@ -1497,7 +1518,6 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
     cc = type_changed(po, tp, &guard->guard);
     if (cc == CC_ERROR)
         return NULL;
-    po->pr.split_after_global = 1;
     if (runtime_condition_f(po, cc)) {
 #if LE_CODESTATS
         if (!is_respawning(po)) {
@@ -1513,7 +1533,7 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
 
     /* the type is in a state that gives the kind compiled */
 #if LE_STACK_SEGMENTS
-    if (descr == LOAD_GENERIC && load_calls_python(tp, name))
+    if (kind.calls_python)
         return psyco_generic_call(po, le_call_as_direct,
                                   CfCommonNewRefPyObject, "lvv", (long)generic,
                                   obj, vname);
@@ -1644,15 +1664,20 @@ class_getattr(PsycoObject *po, vinfo_t *vcls, vinfo_t *vname)
     load_guard_t *guard;
     condition_code_t cc;
     void *generic = PyObject_GetAttr;
+    static load_guard_t respawn_guard; /* written for trashed code only */
 
     enable_version_tag(cls);
     descr = class_load_kind(cls, name);
-    guard = load_guard(cls, name, CLASS_KIND(descr), true);
-    load_guard_set(&guard->guard, cls);
+    LE_LOG_READ(po, descr, type_witness(cls));
+    if (is_respawning(po)) /* as generic_getattr's */
+        guard = &respawn_guard;
+    else {
+        guard = load_guard(cls, name, CLASS_KIND(descr), true);
+        load_guard_set(&guard->guard, cls);
+    }
     cc = type_changed(po, cls, &guard->guard);
     if (cc == CC_ERROR)
         return NULL;
-    po->pr.split_after_global = 1;
     if (runtime_condition_f(po, cc)) {
         generic = cimpl_class_load_changed;
         goto generic;
@@ -2218,31 +2243,42 @@ slot_store(PsycoObject *po, vinfo_t *obj, long offset, vinfo_t *v)
    (keys_inline, which a replay repeats) is inline_store. For a class
    without shared keys, a store into an existing combined dict uses the
    name's hash computed now.
-   Respawns: the guard is found by (type, name, kind), so a replay of a
-   point after a passed guard sees a type of the kind compiled, and the
-   failure branch needs no guard. The block ends after the site
-   (split_after_global); no Python code runs before the call. */
+   Respawns: the kind and the type's attribute are read through the log,
+   so a replay compiles what the compile did, with a guard of its own, as
+   generic_getattr's. */
 static bool
 heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
              vinfo_t *v)
 {
+    static attr_guard_t respawn_guard; /* written for trashed code only */
+    struct {
+        void *kind; /* store_kind's */
+        PyObject *descr;
+    } seen;
     void *kind;
     PyObject *descr;
     attr_guard_t *guard;
     vinfo_t *vd, *vv, *r;
     condition_code_t cc;
     enable_version_tag(tp);
-    kind = store_kind(tp, name);
-    guard = store_guard(tp, name, kind, true);
-    if (guard == NULL)
-        OUT_OF_MEMORY();
-    descr = _PyType_Lookup(tp, name); /* borrowed */
-    if (kind == SLOT_KIND(descr))
-        /* held, so that its address names it while a guard of that kind
-           can be repaired */
-        psyco_owner_pin(descr);
-    /* the guard takes the state store_kind saw */
-    store_guard_set(guard, tp);
+    seen.kind = store_kind(tp, name);
+    seen.descr = _PyType_Lookup(tp, name); /* borrowed */
+    LE_LOG_READ(po, seen, type_witness(tp));
+    kind = seen.kind;
+    descr = seen.descr;
+    if (is_respawning(po))
+        guard = &respawn_guard;
+    else {
+        guard = store_guard(tp, name, kind, true);
+        if (guard == NULL)
+            OUT_OF_MEMORY();
+        if (kind == SLOT_KIND(descr))
+            /* held, so that its address names it while a guard of that
+               kind can be repaired */
+            psyco_owner_pin(descr);
+        /* the guard takes the state store_kind saw */
+        store_guard_set(guard, tp);
+    }
     /* making a virtual value can collect garbage and so run any code: do it
        before the guard, and before the inline store's checks */
     if (v != NULL && !compute_vinfo(v, po))
@@ -2250,7 +2286,6 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
     cc = type_changed(po, tp, guard);
     if (cc == CC_ERROR)
         return false;
-    po->pr.split_after_global = 1;
     if (runtime_condition_f(po, cc)) {
         r = psyco_generic_call(po, cimpl_store_type_changed, CfCommonIntZeroOk,
                                v ? "vlv" : "vll", obj, (long)name, v);

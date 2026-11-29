@@ -754,16 +754,14 @@ psyco_save_inline_po(PsycoObject *po, vinfo_t *func)
     vinfo_t *v = vinfo_new(VirtualTime_New(&EInline));
     v->array = array_new(TOTAL_LOC_INLINE + i);
     /* fixed: the return reads them at compile time, so a match must never
-       make them run-time (a join point in the inlined frame) */
+       make them run-time */
     v->array->items[LOC_INLINE_CO] =
         vinfo_new(CompileTime_NewSk(sk_new((long)po->pr.co, SkFlagFixed)));
     v->array->items[LOC_INLINE_NEXT_INSTR] =
         vinfo_new(CompileTime_NewSk(sk_new(po->pr.next_instr, SkFlagFixed)));
     /* The caller's code object is borrowed, so once it dies another can take
-       its address. Blocks compiled inside the inlined frame stay in the
-       callee's join points (vcompiler.c:psyco_compile_join), and their code
-       goes on in the dead caller's: the serial keeps a new caller from
-       matching them. */
+       its address: the serial keeps a block compiled for the dead caller
+       from matching a new one. */
     x = le_code_extra(po->pr.co);
     psyco_assert(x != NULL); /* made with the merge points */
     v->array->items[LOC_INLINE_SERIAL] =
@@ -1668,8 +1666,8 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
 
     /* try to inline the call */
     if (inlining) {
-        /* inlining call: blocks compiled in the inlined frame are listed at
-           the callee's join points until this owner dies (codemanager.c) */
+        /* inlining call: the inlined frame names the callee's code until
+           this owner dies */
         psyco_owner_pin((PyObject *)co);
         result = call_with_inline_frame(po, &fncall, vfunc, recursion);
     }
@@ -3170,7 +3168,7 @@ gen_inline_start(PsycoObject *po, vinfo_t *vgen)
         CompileTime_NewSk(sk_new(inline_func_item(po, vfunc), SkFlagFixed)));
     fncall_store_arguments(&fncall, v->array->items + TOTAL_LOC_INLINE);
     array_release(fncall.inputvinfos);
-    /* blocks compiled in its frame are listed at its join points */
+    /* the inlined frame names its code */
     psyco_owner_pin((PyObject *)co);
     PsycoInlineGen_FromPending(po, vgen, fncall.po_size);
     PycException_Raise(po, vinfo_new(VirtualTime_New(&EInline)), v);

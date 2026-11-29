@@ -895,6 +895,10 @@ struct PsycoObject_s {
     PROCESSOR_PSYCOOBJECT_FIELDS /* processor state                       */
         int respawn_cnt;         /* see psyco_prepare_respawn()           */
     CodeBufferObject *respawn_proxy; /* see psyco_prepare_respawn() */
+    /* where LE_LOG_READ reads, in a replay, or appends: a link in the log
+       of the block whose serial is log_serial; NULL before the first */
+    struct le_log_entry_s **log_next;
+    unsigned long log_serial;
     unsigned long mp_serial; /* serial of the block started at the last merge
                                 point: the facts stamped since then are in use
                                 (dispatcher.c:compatible_unused_fact) */
@@ -946,16 +950,6 @@ vinfo_move(PsycoObject *po, vinfo_t *vtarget, vinfo_t *vsource);
 */
 EXTERNFN code_t *
 psyco_compile(PsycoObject *po, mergepoint_t *mp, bool continue_compilation);
-
-/* The end of a block at a split site: start a new block registered in 'ge'
-   (or jump into a block there, see vcompiler.c). Returns NULL to continue
-   compiling 'po'. */
-EXTERNFN code_t *
-psyco_compile_join(PsycoObject *po, global_entries_t *ge);
-#if ALL_CHECKS
-/* joins of a respawned branch: exact, partial, none; of a main path: exact */
-EXTERNVAR long psyco_stat_joins[4];
-#endif
 
 /* Conditional compilation: the state 'po' is compiled to be executed only if
    'condition' holds. In general this creates a coding pause for it to be

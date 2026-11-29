@@ -437,10 +437,9 @@ def run(n):
 
 
 def inlined_callee_dies_first():
-    # close inlines maintype, and a block compiled in that inlined frame is
-    # listed at maintype's join point. All die in one owner scan, which
-    # finds maintype (compiled on its own too, and made after a collection)
-    # before close and frees it first: that list must outlive close.
+    # close inlines maintype. All die in one owner scan, which finds
+    # maintype (compiled on its own too, and made after a collection)
+    # before close and frees it first.
     refs = []
     out = []
     for k in range(5):

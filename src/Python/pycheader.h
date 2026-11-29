@@ -173,16 +173,12 @@ typedef struct {
     int stack_base;  /* number of items before the stack in LOC_LOCALS_PLUS */
     int stack_level; /* see note below */
     PyObject *merge_points; /* see mergepoints.h */
-    vinfo_t *exc; /* current compile-time (pseudo) exception, see below */
-    vinfo_t *val; /* exception value */
-    vinfo_t *tb;  /* traceback object */
-    char split_after_global; /* a guarded LOAD_GLOBAL or attribute lookup was
-                                just compiled: start a new block
-                                (pycompiler.c:load_global_cached,
-                                pobject.c:generic_getattr) */
-    char pieces;             /* a pieces list may be live (plistobject.c:
-                                PsycoList_ForcePieces); set when unsure */
-    char inlgen_round;       /* the EYield raised is inline_gen_round's */
+    vinfo_t *exc;      /* current compile-time (pseudo) exception, see below */
+    vinfo_t *val;      /* exception value */
+    vinfo_t *tb;       /* traceback object */
+    char pieces;       /* a pieces list may be live (plistobject.c:
+                          PsycoList_ForcePieces); set when unsure */
+    char inlgen_round; /* the EYield raised is inline_gen_round's */
 } pyc_data_t;
 
 #define AUTO_RECURSION_MAX 200
