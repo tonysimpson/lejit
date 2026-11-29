@@ -824,27 +824,29 @@ slot_registers(stack_frame_info_t **slot, long regs[REG_TOTAL],
     return true;
 }
 
+/* the value at *p in a map whose stack top is 'below' (frames.h:
+   locals_map_s), moving *p past it */
 static vinfo_t *
-lm_vinfo(long **p, const long *regs)
+lm_vinfo(long **p, const long *regs, long below)
 {
-    long *it = *p;
+    long w = *(*p)++, payload = w >> LM_KIND_BITS;
     vinfo_t *vi;
     int i;
-    *p += 3;
-    switch (it[0]) {
+    switch (w & ((1 << LM_KIND_BITS) - 1)) {
         case LM_STACK:
-            return vinfo_new(RunTime_NewStack((int)it[1], false, false));
+            return vinfo_new(RunTime_NewStack(
+                (int)(below + INITIAL_STACK_DEPTH - payload), false, false));
         case LM_REG:
-            if (regs == NULL || it[1] < 0 || it[1] >= REG_TOTAL)
+            if (regs == NULL || payload < 0 || payload >= REG_TOTAL)
                 return NULL;
-            return vinfo_new(CompileTime_New(regs[it[1]]));
+            return vinfo_new(CompileTime_New(regs[payload]));
         case LM_CONST:
-            return vinfo_new(CompileTime_New(it[1]));
+            return vinfo_new(CompileTime_New(*(*p)++));
         case LM_VIRTUAL:
-            vi = vinfo_new(VirtualTime_New((source_virtual_t *)it[1]));
-            vi->array = array_new((int)it[2]);
-            for (i = 0; i < it[2]; i++)
-                vi->array->items[i] = lm_vinfo(p, regs);
+            vi = vinfo_new(VirtualTime_New((source_virtual_t *)*(*p)++));
+            vi->array = array_new((int)payload);
+            for (i = 0; i < payload; i++)
+                vi->array->items[i] = lm_vinfo(p, regs, below);
             return vi;
         default:
             return NULL;
@@ -920,7 +922,7 @@ slot_locals(stack_frame_info_t **slot, PyCodeObject *co, PyObject **values,
     p = map->items;
     PyErr_Fetch(&t, &val, &tb);
     for (i = 0; i < n; i++) {
-        vinfo_t *vi = lm_vinfo(&p, pregs);
+        vinfo_t *vi = lm_vinfo(&p, pregs, map->below);
         values[i] = NULL;
         if (vi == NULL)
             continue;
@@ -1998,8 +2000,9 @@ map_function(stack_frame_info_t **slot, struct locals_map_s *map,
     if (map == NULL || !map->func)
         return NULL;
     p = map->items;
-    for (i = 0; i < map->nvalues; i++) vinfo_xdecref(lm_vinfo(&p, regs), NULL);
-    vi = lm_vinfo(&p, regs);
+    for (i = 0; i < map->nvalues; i++)
+        vinfo_xdecref(lm_vinfo(&p, regs, map->below), NULL);
+    vi = lm_vinfo(&p, regs, map->below);
     if (vi == NULL)
         return NULL;
     PyErr_Fetch(&t, &val, &tb);
