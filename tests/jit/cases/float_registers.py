@@ -5,7 +5,9 @@
 # of call that can come between two operations: C calls, a dealloc, an
 # attribute store's slow path, a promotion, a generator's yield, a handler
 # run by the eval breaker, frames read from C, more live floats than there
-# are registers.
+# are registers. Floats also stay in XMM registers across loop heads and
+# other points where compiled paths join, which then move them between
+# registers, to and from general registers and the stack.
 import gc, math, random, signal, struct, sys
 
 NAN1 = struct.unpack('<d', struct.pack('<Q', 0x7FF8000000000001))[0]
@@ -294,6 +296,98 @@ def signal_between(n):
         signal.signal(signal.SIGUSR1, old)
 
 
+def loop_sum(n):
+    t = 0.0
+    x = n * 0.5
+    for i in range(1000):
+        t = t + x
+    return bits(t)
+
+
+def swapped(n):
+    # two floats change places each pass: the join exchanges registers
+    a = n * 0.25
+    b = 1.0 / 3.0
+    for i in range(50):
+        a, b = b, a + b * 0.5
+    return bits(a), bits(b)
+
+
+def rotate_many(n):
+    # more loop-carried floats than registers, rotating each pass
+    a, b, c, d, e = n * 1.0, 1.5, -2.25, 3.125, 0.1
+    f, g, h, j = 7.0, -0.5, 2.0, 9.75
+    for i in range(40):
+        a, b, c, d, e, f, g, h, j = b + 1.0, c, d * 0.5, e, f - a, g, h, j, a
+    return [bits(v) for v in (a, b, c, d, e, f, g, h, j)]
+
+
+def joins(n):
+    # if/else branches that each leave the float in a different place
+    t = n * 1.0
+    items = [0.5, 1.25, -3.0, 4.0]
+    for i in range(64):
+        if i % 3 == 0:
+            t = t * 1.0001
+        elif i % 3 == 1:
+            t = items[i % 4]            # read from a float object
+        else:
+            t = t - 0.75
+        if t < 0.0:
+            t = -t
+            continue
+        if t > 100.0:
+            break
+    return bits(t)
+
+
+def mandel(n):
+    # a call-free float loop that ends on a float compare
+    out = []
+    for k in range(-2, 3):
+        cr, ci = k * 0.4 + n * 0.01, 0.3
+        zr = zi = 0.0
+        i = 0
+        while i < 100 and zr * zr + zi * zi <= 4.0:
+            zr, zi = zr * zr - zi * zi + cr, 2.0 * zr * zi + ci
+            i += 1
+        out.append((i, bits(zr), bits(zi)))
+    return out
+
+
+def loop_with_calls(n):
+    # a call in the loop stores the floats; the loop head keeps them
+    t = n * 0.5
+    u = 1.0
+    out = []
+    for i in range(20):
+        t = t * 1.5 - u
+        if i % 5 == 0:
+            out.append(bits(t))
+        u = u + 0.125
+    return out, bits(t), bits(u)
+
+
+def nested_loops(n):
+    s = 0.0
+    for i in range(10):
+        r = i * 0.5 + n
+        for j in range(10):
+            r = r * 0.9 + j
+            s = s + r
+        s = s - r * 0.5
+    return bits(s)
+
+
+def nan_through_loop(n):
+    t = NAN1
+    z = -0.0
+    for i in range(5):
+        t = t + z
+        z = z * 1.0
+    return bits(t), bits(z), t != t
+
+
 CASES = [
     ('table', [(0,)], {}),
     ('unary', [(1,), (-1,)], {}),
@@ -308,4 +402,12 @@ CASES = [
     ('seen_from_c', [(3,)], {}),
     ('traceback_mid_chain', [(3,)], {}),
     ('signal_between', [(3,)], {}),
+    ('loop_sum', [(3,), (-1.5,)], {}),
+    ('swapped', [(3,)], {}),
+    ('rotate_many', [(3,), (0.5,)], {}),
+    ('joins', [(3,), (-7,)], {}),
+    ('mandel', [(0,), (3,)], {}),
+    ('loop_with_calls', [(3,)], {}),
+    ('nested_loops', [(3,), (0.25,)], {}),
+    ('nan_through_loop', [(3,)], {}),
 ]
