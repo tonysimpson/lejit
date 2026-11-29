@@ -22,8 +22,12 @@ async def varkw(a, **kw):
     return a, list(kw.items())
 
 
-async def everything(a, /, b=2, *rest, k, j=7, **kw):
-    return a, b, rest, k, j, list(kw.items())
+# positional-only parameters are 3.8's syntax: where code objects have no
+# count of them, everything and positional_only take a and b0..b16 as
+# ordinary parameters
+SLASH = ', /' if hasattr(defaults.__code__, 'co_posonlyargcount') else ''
+exec('async def everything(a%s, b=2, *rest, k, j=7, **kw):\n'
+     '    return a, b, rest, k, j, list(kw.items())\n' % SLASH)
 
 
 async def keeps(**kw):
@@ -52,10 +56,10 @@ def many_plain(a, b0=0, b1=1, b2=2, b3=3, b4=4, b5=5, b6=6, b7=7, b8=8,
     return a, b0, b8, b16
 
 
-def positional_only(a, b0=0, b1=1, b2=2, b3=3, b4=4, b5=5, b6=6, b7=7, b8=8,
-                    b9=9, b10=10, b11=11, b12=12, b13=13, b14=14, b15=15,
-                    b16=16, /, **kw):
-    return a, b0, b16, kw
+exec('def positional_only(a, b0=0, b1=1, b2=2, b3=3, b4=4, b5=5, b6=6, b7=7,\n'
+     '                    b8=8, b9=9, b10=10, b11=11, b12=12, b13=13, b14=14,\n'
+     '                    b15=15, b16=16%s, **kw):\n'
+     '    return a, b0, b16, kw\n' % SLASH)
 
 
 class Session:
@@ -239,14 +243,17 @@ FRAME_OBJECTS = _frame_objects()
 
 def recursion(n):
     # f(*a, **kw) calls count their frames untested on some versions
-    # (CALL_EX_PY), so recursion through them passes the limit there
+    # (CALL_EX_PY), so recursion through them passes the limit there.
+    # Depths within a level or two of the limit aren't asked: where C calls
+    # share the count (3.11), compiled code's call of send() doesn't take
+    # the level ends' send() takes in CPython.
     out = []
     old = sys.getrecursionlimit()
     try:
         for fn in () if FRAME_OBJECTS else (down_kw, down_named):
             sys.setrecursionlimit(depth() + 100)
             row = []
-            for k in (50, 99, 101, 150):
+            for k in (50, 97, 102, 150):
                 row.append(ends(fn(k)))
             out.append(row)
         sys.setrecursionlimit(depth() + 100)
