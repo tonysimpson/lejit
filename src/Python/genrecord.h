@@ -65,9 +65,6 @@ le_gen_record_real(PyObject *rec);
    as code that makes records is first compiled. */
 EXTERNFN bool
 le_gen_record_ready(void);
-/* whether 'o' is a record */
-EXTERNFN bool
-le_gen_record_check(PyObject *o);
 /* the record whose frame 'f' is (a record's frame), made the real
    generator now, while its body runs, so that ceval can run the body on
    (frames.c:psyco_resume_begin): the generator, borrowed (it is the

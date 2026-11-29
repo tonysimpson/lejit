@@ -6174,6 +6174,7 @@ resume_state(PsycoObject *po, int nstack, long frame)
     int nblocks = po->pr.is_inlining ? 0 : po->pr.iblock;
     int i;
     vinfo_t *st, *word = end_word(po);
+    defield_t values = FMUT(DEF_ARRAY(PyObject *, psyco_resume_values_offset));
 
     st = psyco_generic_call(
         po, psyco_resume_begin, CfReturnTypePtr | CfPyErrIfNull,
@@ -6181,25 +6182,26 @@ resume_state(PsycoObject *po, int nstack, long frame)
         (long)(nlocals + nstack), (long)word, frame);
     if (st == NULL)
         return 0;
+    /* each value is written where ceval will find it, borrowed; the call
+       after the last takes their references */
     for (i = 0; i < nlocals + nstack; i++) {
         vinfo_t *v = i < nlocals ? LOC_LOCALS_PLUS[i] : stack_a[i - nlocals];
-        vinfo_t *ok;
-        if (v == NULL)
-            ok = psyco_generic_call(po, psyco_resume_value, CfNoReturnValue,
-                                    "vll", st, (long)i, 0L);
-        else {
-            /* a word the frame still holds is given as it is */
-            v = frame_word_peek(po, v);
-            ok = v == NULL ? NULL
-                           : psyco_generic_call(po, psyco_resume_value,
-                                                CfNoReturnValue, "vlv", st,
-                                                (long)i, v);
-            vinfo_xdecref(v, po);
-        }
-        if (ok == NULL) {
+        vinfo_t *vi = vinfo_new(CompileTime_New(i));
+        bool ok;
+        /* a word the frame still holds is given as it is */
+        v = v == NULL ? vinfo_new(CompileTime_New(0)) : frame_word_peek(po, v);
+        ok = v != NULL && psyco_put_field_array(po, st, values, vi, v);
+        vinfo_xdecref(v, po);
+        vinfo_decref(vi, po);
+        if (!ok) {
             vinfo_decref(st, po);
             return NULL;
         }
+    }
+    if (psyco_generic_call(po, psyco_resume_values, CfNoReturnValue, "vl", st,
+                           (long)(nlocals + nstack)) == NULL) {
+        vinfo_decref(st, po);
+        return NULL;
     }
 #if LE_HAS_EXCEPTION_TABLE
     (void)nblocks; /* ceval has no block stack */

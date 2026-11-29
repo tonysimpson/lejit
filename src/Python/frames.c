@@ -6042,26 +6042,34 @@ psyco_resume_begin(PyCodeObject *co, PyObject *globals, PyObject *builtins,
     return st;
 }
 
+DEFINEVAR const long psyco_resume_values_offset =
+    offsetof(struct resume_s, values);
+
 DEFINEFN
 void
-psyco_resume_value(struct resume_s *st, long i, PyObject *v)
+psyco_resume_values(struct resume_s *st, long n)
 {
-    bool object = v != NULL;
-#if LE_HAS_TAGGED_LASTI
-    /* a handler's lasti, as the frame holds it (pycompiler.c:offset_int) */
-    object = object && ((uintptr_t)v & Py_INT_TAG) != Py_INT_TAG;
-#endif
-    /* a record yield from steps: ceval steps its real generator */
-    if (object && le_gen_record_check(v)) {
-        v = le_gen_record_real(v);
+    long i;
+    for (i = 0; i < n; i++) {
+        PyObject *v = st->values[i];
         if (v == NULL)
-            OUT_OF_MEMORY();
-        object = false;
+            continue;
+#if LE_HAS_TAGGED_LASTI
+        /* a handler's lasti, as the frame holds it (pycompiler.c:offset_int)
+         */
+        if (((uintptr_t)v & Py_INT_TAG) == Py_INT_TAG)
+            continue;
+#endif
+        /* a record yield from steps: ceval steps its real generator */
+        if (Py_TYPE(v) == &le_gen_record_type) {
+            st->values[i] = le_gen_record_real(v);
+            if (st->values[i] == NULL)
+                OUT_OF_MEMORY();
+        }
+        else
+            Py_INCREF(v);
     }
-    if (object)
-        Py_INCREF(v);
-    st->values[i] = v;
-    st->nvalues = i + 1;
+    st->nvalues = (int)n;
 }
 
 #if !LE_HAS_EXCEPTION_TABLE
@@ -6416,7 +6424,7 @@ coro_exc_give(_PyErr_StackItem *to, _PyErr_StackItem *from)
 }
 
 /* As psyco_resume_run, but the frame, with what psyco_resume_begin and
-   psyco_resume_value gave it, is paused at 'at' as ceval leaves it at the
+   psyco_resume_values gave it, is paused at 'at' as ceval leaves it at the
    await's yield, and becomes the coroutine 'func' made, as CPython made it at
    the call: its origin is not recorded (psyco_coro_start), whatever the
    depth is now. 'value' is what it yielded. The marker the body returns,
@@ -6453,10 +6461,17 @@ psyco_resume_suspend(struct resume_s *st, long at, long nstack, long level,
         frame = le_frame_of(f);
     /* suspending in its own handler */
     coro_exc_take(st, level, nstack, &held, PyThreadState_GET()->exc_info);
-    resume_locals(st, frame, nlocals);
-    for (i = 0; i < nstack; i++)
-        le_frame_word_put(frame, nlocals + i, st->values[nlocals + i]);
-    for (i = 0; i < nlocals; i++) Py_XDECREF(st->values[i]);
+    if (f == NULL) {
+        /* a new frame's words are empty */
+        for (i = 0; i < st->nvalues; i++)
+            le_frame_word_put(frame, i, st->values[i]);
+    }
+    else {
+        resume_locals(st, frame, nlocals);
+        for (i = 0; i < nstack; i++)
+            le_frame_word_put(frame, nlocals + i, st->values[nlocals + i]);
+        for (i = 0; i < nlocals; i++) Py_XDECREF(st->values[i]);
+    }
     if (st->stood != NULL) {
         if (st->stood != f)
             stood_write_locals(st->stood, frame, nlocals);
