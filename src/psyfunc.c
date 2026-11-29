@@ -2863,7 +2863,7 @@ cimpl_asend_made(PyObject *gen, long state)
 {
     PyObject *a = Py_TYPE(gen)->tp_as_async->am_anext(gen);
     if (a != NULL)
-        ((le_asend_t *)a)->ags_state = (int8_t)state;
+        ((le_asend_t *)a)->ags_state = (le_asend_state_t)state;
     return a;
 }
 

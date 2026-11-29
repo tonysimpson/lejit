@@ -1308,6 +1308,30 @@ def FINISHED_GENERATOR_UNLINKED():
 
 
 @probe
+def ASEND_STATE_INT8():
+    """what __anext__() of an async generator gives keeps its state in one
+    byte, after its generator and value to send: with the int there set to
+    0x100 (state INIT in its low byte), send runs the generator to its
+    yield, which sets the state CLOSED, and the byte above is left as it
+    was (ctypes, writing the state; run)"""
+    async def g():
+        yield 1
+    a = g().__anext__()
+    state = ctypes.c_int.from_address(
+        id(a) + object.__basicsize__ + 2 * ctypes.sizeof(ctypes.c_void_p))
+    if state.value & 0xFF != 0:
+        raise Unanswered('state %#x before the send, not INIT' % state.value)
+    state.value = 0x100
+    try:
+        a.send(None)
+    except StopIteration:
+        pass
+    if state.value not in (0x102, 2):
+        raise Unanswered('state %#x after the send' % state.value)
+    return state.value == 0x102, 'run: state %#x after the send' % state.value
+
+
+@probe
 def GEN_CLOSE_UNRUN():
     """a generator paused at a yield in no try block, which RESUME's
     argument tells from one in a try block (dis), is left where it paused
