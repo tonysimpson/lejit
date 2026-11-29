@@ -783,13 +783,16 @@ note_check(const note_t *x)
     const code_t *at = x->at, *t = x->at + x->end + (dword_t)x->value, *p;
     bool fits;
     char msg[200];
+    /* a one-byte opcode may be the first byte of a region */
     if (x->kind == LE_RELOC_JUMP)
-        fits = x->end == 4 && in_regions(x->at - 2) &&
+        fits = x->end == 4 && in_regions(x->at - 1) &&
                (at[-1] == 0xE8 || at[-1] == 0xE9 ||
-                (at[-2] == 0x0F && (at[-1] & 0xF0) == 0x80));
+                (in_regions(x->at - 2) && at[-2] == 0x0F &&
+                 (at[-1] & 0xF0) == 0x80));
     else if (x->end <= 0)
-        fits = in_regions((code_t *)t - 6) &&
-               (t[-5] == 0xE9 || (t[-6] == 0x0F && (t[-5] & 0xF0) == 0x80));
+        fits = in_regions((code_t *)t - 5) &&
+               (t[-5] == 0xE9 || (in_regions((code_t *)t - 6) &&
+                                  t[-6] == 0x0F && (t[-5] & 0xF0) == 0x80));
     else
         fits = x->end >= 4 && in_regions(x->at - 1) && (at[-1] & 0xC7) == 5;
     if (fits)
