@@ -276,6 +276,32 @@ psyco_fatal_error(char *msg, char *filename, int lineno)
     return 0;
 }
 
+/* sys's dict, which PySys_GetObject reads: taken at import, as from 3.13
+   CPython reads it only through calls that report their failures */
+static PyObject *sys_dict = NULL;
+
+DEFINEFN PyObject *
+le_dict_item(PyObject *d, const char *name)
+{
+    PyObject *t, *v, *tb, *key, *item = NULL;
+    PyErr_Fetch(&t, &v, &tb);
+    key = PyUnicode_FromString(name);
+    if (key != NULL) {
+        item = PyDict_GetItemWithError(d, key);
+        Py_DECREF(key);
+    }
+    PyErr_Clear();
+    PyErr_Restore(t, v, tb);
+    return item;
+}
+
+DEFINEFN PyObject *
+le_modules_dict(void)
+{
+    PyObject *m = sys_dict != NULL ? le_dict_item(sys_dict, "modules") : NULL;
+    return m != NULL && PyDict_Check(m) ? m : NULL;
+}
+
 static const char MODULE_NAME[] = "lejit._core";
 
 /* Importing lejit._core sets nothing up and hooks nothing: the first _start
@@ -578,11 +604,17 @@ PyInit__core(void);
 PyMODINIT_FUNC
 PyInit__core(void)
 {
-    PyObject *module = PyModule_Create(&le_module), *build;
+    PyObject *module = PyModule_Create(&le_module), *build, *sys;
     if (module == NULL)
         return NULL;
     if (code_records_init() < 0)
         goto error;
+    sys = PyImport_ImportModule("sys");
+    if (sys == NULL)
+        goto error;
+    sys_dict = PyModule_GetDict(sys);
+    Py_XINCREF(sys_dict);
+    Py_DECREF(sys);
     if (PyModule_AddFunctions(module, le_testing_methods) < 0)
         goto error;
     build = build_dict();

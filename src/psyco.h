@@ -17,18 +17,6 @@
    tools/features/strings.py */
 #include "le_strings_gen.h"
 
-/* sys.modules, borrowed, or NULL (with no exception) once finalisation has
-   cleared it: PyImport_GetModuleDict is then a fatal error, and LeJIT
-   compiles and collects while finalisers run */
-static inline PyObject *
-le_modules_dict(void)
-{
-    PyObject *t, *v, *tb, *m;
-    PyErr_Fetch(&t, &v, &tb);
-    m = PySys_GetObject("modules");
-    PyErr_Restore(t, v, tb);
-    return m != NULL && PyDict_Check(m) ? m : NULL;
-}
 /* the offsets of the CPython fields that hand-written emitted code reads
    (vcompiler.h:CPY_OFFSET), each checked at compile time for the width
    and kind that code reads, and private structs of CPython's */
@@ -352,6 +340,17 @@ typedef qword_t stackitem_t;
 #define DEFINEVAR
 #define DEFINEFN
 #define INITIALIZATIONFN DEFINEFN
+
+/* d[name], borrowed, or NULL; never leaves or reports an error. From 3.13
+   PyDict_GetItemString and PySys_GetObject print a failure (running out of
+   memory for the key) as unraisable, where plain CPython looks up nothing. */
+EXTERNFN PyObject *
+le_dict_item(PyObject *d, const char *name);
+/* sys.modules, borrowed, or NULL (with no exception) once finalisation has
+   cleared it: PyImport_GetModuleDict is then a fatal error, and LeJIT
+   compiles and collects while finalisers run */
+EXTERNFN PyObject *
+le_modules_dict(void);
 
 #define psyco_assert(x) ((void)((x) || psyco_fatal_msg("assertion failed")))
 #define psyco_fatal_msg(msg) psyco_fatal_error(msg, __FILE__, __LINE__)
