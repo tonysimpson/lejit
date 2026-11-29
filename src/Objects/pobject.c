@@ -392,6 +392,10 @@ static vinfo_t *
 class_getattr(PsycoObject *po, vinfo_t *vcls, vinfo_t *vname);
 static bool
 method_load_by_cpython(PsycoObject *po, PyTypeObject *tp, vinfo_t *vname);
+static vinfo_t *
+mega_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname);
+static int
+cimpl_mega_method(PyObject *obj, PyObject *name, PyObject *out[]);
 
 /* The type of 'obj' as a constant, promoted for at most MEGAMORPHIC_MAX
    types at a site: 1 (*tp set), 0 (megamorphic: stay generic), or -1. A
@@ -487,8 +491,14 @@ PsycoObject_GetMethod(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name,
         return *meth == NULL ? -1 : 0;
     }
     out = array_new(1);
-    found = psyco_generic_call(po, cimpl_get_method, CfCommonIntBoolOrError,
-                               "vvA", o, attr_name, out);
+    found = psyco_generic_call(
+        po,
+        is_compiletime(attr_name->source) &&
+                PyUnicode_CheckExact(
+                    (PyObject *)CompileTime_Get(attr_name->source)->value)
+            ? (void *)cimpl_mega_method
+            : (void *)cimpl_get_method,
+        CfCommonIntBoolOrError, "vvA", o, attr_name, out);
     if (found == NULL) {
         array_release(out);
         return -1;
@@ -547,6 +557,8 @@ PsycoObject_GetAttr(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name)
     r = Psyco_NeedTypeMega(po, o, &tp);
     if (r < 0)
         return NULL;
+    if (r == 0)
+        return mega_getattr(po, o, attr_name);
     /* a heap type's tp_getattro can change (a new __getattr__), and a respawn
        replays this with the type as it is then: so don't test it here, before
        generic_getattr's guard, but after it */
@@ -865,7 +877,8 @@ safe_descriptor(PyTypeObject *dtp)
 /* What a load compiled after a passed guard does, as a function of the
    type: LOAD_GENERIC (the generic call), NULL (no class attribute: the
    instance dict only) or the descriptor or class attribute it specialises
-   on. Assigns the version tag. */
+   on, a property among them (its getter is called as Python code is).
+   Assigns the version tag. */
 #define LOAD_GENERIC ((PyObject *)1)
 static PyObject *
 load_kind(PyTypeObject *tp, PyObject *name)
@@ -878,6 +891,8 @@ load_kind(PyTypeObject *tp, PyObject *name)
     if (descr == NULL)
         return NULL;
     dtp = Py_TYPE(descr);
+    if (dtp == &PyProperty_Type)
+        return descr;
     if ((dtp->tp_flags & Py_TPFLAGS_HEAPTYPE) || !safe_descriptor(dtp))
         return LOAD_GENERIC;
     if (c_descriptor(dtp) && !PyType_IsSubtype(tp, PyDescr_TYPE(descr)))
@@ -1415,38 +1430,24 @@ interned(PyObject **cache, const char *name)
     return *cache;
 }
 
-/* The load of 'name' from an instance of 'tp' is a call of a Python
-   function that CPython makes with no C stack: a property's getter, or the
-   type's own __getattribute__ where it has no __getattr__ (ceval's
-   LOAD_ATTR_PROPERTY and LOAD_ATTR_GETATTRIBUTE_OVERRIDDEN). */
+/* The load from an instance of 'tp' is a call of a Python function that
+   CPython makes with no C stack: the type's own __getattribute__ where it
+   has no __getattr__ (ceval's LOAD_ATTR_GETATTRIBUTE_OVERRIDDEN). */
 static bool
-load_calls_python(PyTypeObject *tp, PyObject *name)
+load_calls_python(PyTypeObject *tp)
 {
-    static PyObject *s_getattribute, *s_getattr, *s_fget;
-    PyObject *descr, *fget;
-    bool python;
+    static PyObject *s_getattribute, *s_getattr;
+    PyObject *descr;
     if (interned(&s_getattribute, "__getattribute__") == NULL ||
-        interned(&s_getattr, "__getattr__") == NULL ||
-        interned(&s_fget, "fget") == NULL) {
+        interned(&s_getattr, "__getattr__") == NULL) {
         PyErr_Clear();
         return false;
     }
-    if (tp->tp_getattro != PyObject_GenericGetAttr) {
-        descr = _PyType_Lookup(tp, s_getattribute);
-        return descr != NULL && Py_TYPE(descr) == &PyFunction_Type &&
-               _PyType_Lookup(tp, s_getattr) == NULL;
-    }
-    descr = _PyType_Lookup(tp, name);
-    if (descr == NULL || Py_TYPE(descr) != &PyProperty_Type)
+    if (tp->tp_getattro == PyObject_GenericGetAttr)
         return false;
-    fget = PyObject_GetAttr(descr, s_fget);
-    if (fget == NULL) {
-        PyErr_Clear();
-        return false;
-    }
-    python = Py_TYPE(fget) == &PyFunction_Type;
-    Py_DECREF(fget);
-    return python;
+    descr = _PyType_Lookup(tp, s_getattribute);
+    return descr != NULL && Py_TYPE(descr) == &PyFunction_Type &&
+           _PyType_Lookup(tp, s_getattr) == NULL;
 }
 #endif
 
@@ -1495,6 +1496,32 @@ lazy_dict_made(PsycoObject *po, vinfo_t *obj)
 }
 #endif
 
+/* the start of every CPython's property object */
+typedef struct {
+    PyObject_HEAD PyObject *prop_get;
+} le_property_t;
+#define PROPERTY_get FMUT(DEF_ARRAY(PyObject *, 0))
+
+/* getter(obj), as property_descr_get calls it, for a getter that is a
+   Python function: a direct call of a known one (never inlined: its
+   return would restart the load), else a vectorcall */
+static vinfo_t *
+call_getter(PsycoObject *po, vinfo_t *obj, PyObject *known, vinfo_t *getter)
+{
+    vinfo_t *args = PsycoTuple_New(1, &obj), *v;
+    if (known != NULL) {
+        Py_INCREF(known);
+        getter =
+            vinfo_new(CompileTime_NewSk(sk_new((long)known, SkFlagPyObj)));
+        v = pfunction_simple_call(po, getter, known, args, NULL, false);
+        vinfo_decref(getter, po);
+    }
+    else
+        v = PsycoFunction_RealCall(po, getter, args, NULL, false);
+    vinfo_decref(args, po);
+    return v;
+}
+
 /* 'generic' is the function the compiled code calls when the type has
    changed: PyObject_GetAttr from PsycoObject_GetAttr, because the change
    may have given the type a __getattr__ or __getattribute__. */
@@ -1508,6 +1535,7 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
         PyObject *descr; /* load_kind's */
         long calls_python;
     } kind;
+    PyObject *getter = NULL; /* a property's, if a Python function */
     descrgetfunc f = NULL;
     load_guard_t *guard;
     vinfo_t *v;
@@ -1532,11 +1560,18 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
     kind.descr = load_kind(tp, name);
     kind.calls_python = false;
 #if LE_STACK_SEGMENTS
-    kind.calls_python =
-        kind.descr == LOAD_GENERIC && load_calls_python(tp, name);
+    kind.calls_python = kind.descr == LOAD_GENERIC && load_calls_python(tp);
 #endif
     LE_LOG_READ(po, kind, type_witness(tp));
     descr = kind.descr;
+    if (descr != NULL && descr != LOAD_GENERIC &&
+        Py_TYPE(descr) == &PyProperty_Type) {
+        /* not the type's state: property.__init__ changes it */
+        getter = ((le_property_t *)descr)->prop_get;
+        if (getter != NULL && !PyFunction_Check(getter))
+            getter = NULL;
+        LE_LOG_READ(po, getter, 0);
+    }
     if (is_respawning(po))
         guard = &respawn_guard;
     else {
@@ -1572,10 +1607,31 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
 #endif
     if (descr == LOAD_GENERIC)
         goto generic;
-    if (descr != NULL) {
-        f = Py_TYPE(descr)->tp_descr_get;
+    if (descr != NULL)
         psyco_owner_pin(descr); /* held while the compiled code lives */
+    if (descr != NULL && Py_TYPE(descr) == &PyProperty_Type) {
+        /* a data descriptor: a call of the getter it had, a Python
+           function, while it still has it (property.__init__ can change
+           it); any other is CPython's load */
+        vinfo_t *vd, *vget;
+        if (getter == NULL)
+            goto generic;
+        vd = vinfo_new(CompileTime_New((long)descr));
+        vget = psyco_get_field_offset(po, vd, PROPERTY_get,
+                                      offsetof(le_property_t, prop_get));
+        vinfo_decref(vd, po);
+        if (vget == NULL)
+            return NULL;
+        cc = integer_cmp_i(po, vget, (long)getter, Py_NE);
+        vinfo_decref(vget, po);
+        if (cc == CC_ERROR)
+            return NULL;
+        if (runtime_condition_f(po, cc))
+            goto generic;
+        return call_getter(po, obj, getter, NULL);
     }
+    if (descr != NULL)
+        f = Py_TYPE(descr)->tp_descr_get;
 
     if (f != NULL && PyDescr_IsData(descr))
         return Psyco_META3(po, f, CfCommonNewRefPyObject, "lvl", descr, obj,
@@ -2381,6 +2437,378 @@ dict_set:
     return r != NULL;
 }
 
+/*** Megamorphic attribute sites ***/
+
+/* A site whose object has had more types than it promotes
+   (Psyco_NeedTypeMega) loads and stores through a cache in data: one
+   table for every such site, with an entry per (type, version tag, name)
+   saying what load_kind and store_kind would compile for it, and where
+   the instance keeps its own attributes. Any change to a type or a base
+   gives it a new tag (version_tag_valid), so an entry stands for the
+   type's state, and its class attribute, borrowed, is alive while the
+   type is in that state. No two types are given one tag, except that
+   CPython 3.7-3.10's PyType_ClearCache gives every type its tag afresh
+   from 0: it then takes the tag of every type, the witness's too, which
+   only this cache looks up, so a witness without a tag empties the table
+   first. Every miss fills the entry and loads or stores as a hit would. */
+enum {
+    MEGA_GENERIC,  /* CPython's own load or store */
+    MEGA_INSTANCE, /* load: the instance's own attribute, then descr's */
+    MEGA_PROPERTY, /* load: descr's getter, called by the compiled code */
+    MEGA_DATA,     /* load: a data descriptor's __get__ */
+    MEGA_SLOT,     /* the member at 'offset' */
+    MEGA_DICT,   /* store: into the instance dict (cimpl_instance_dict_set) */
+    MEGA_VALUES, /* store: into the instance's values at index 'ix' */
+};
+enum {
+    IN_NONE, /* no attributes of its own */
+    IN_DICT, /* in the dict at tp_dictoffset */
+#if LE_MANAGED_VALUES
+    IN_VALUES, /* in values, at the name's index 'ix' in the class keys,
+                  or in the dict made from them */
+#endif
+};
+typedef struct {
+    PyTypeObject *tp; /* NULL: unused */
+    PyObject *name;   /* a reference */
+    PyObject *descr;  /* the class attribute, or NULL */
+    Py_ssize_t ix;    /* -1: not in the class keys of 'nentries' names */
+    Py_ssize_t nentries;
+    Py_ssize_t offset; /* MEGA_SLOT's */
+    unsigned int tag;
+    unsigned char load, store, in;
+} mega_entry_t;
+
+#define MEGA_ENTRIES 4096
+static mega_entry_t mega_table[MEGA_ENTRIES];
+
+static PyTypeObject MegaWitness_Type = {
+    PyVarObject_HEAD_INIT(NULL, 0).tp_name = "lejit.attribute_cache_witness",
+    .tp_basicsize = sizeof(PyObject),
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+};
+
+static mega_entry_t *
+mega_slot(unsigned int tag, PyObject *name)
+{
+    size_t h = (size_t)tag * 0x9E3779B97F4A7C15UL ^ ((size_t)name >> 4);
+    return &mega_table[(h ^ (h >> 29)) & (MEGA_ENTRIES - 1)];
+}
+
+/* the type's entry for 'name', filled if it isn't there; NULL where the
+   type has no tag */
+static mega_entry_t *
+mega_fill(PyTypeObject *tp, PyObject *name)
+{
+    static PyObject *witness_name = NULL;
+    PyObject *descr, *kind;
+    mega_entry_t *e, fresh;
+    void *skind;
+    int i;
+    if (!version_tag_valid(&MegaWitness_Type)) {
+        for (i = 0; i < MEGA_ENTRIES; i++) {
+            mega_table[i].tp = NULL;
+            Py_CLEAR(mega_table[i].name);
+        }
+        if (witness_name == NULL &&
+            (witness_name = PyUnicode_InternFromString("tag")) == NULL)
+            OUT_OF_MEMORY();
+        (void)_PyType_Lookup(&MegaWitness_Type, witness_name);
+        if (!version_tag_valid(&MegaWitness_Type))
+            return NULL;
+    }
+    enable_version_tag(tp);
+    if (le_type_dict(tp) == NULL)
+        return NULL;
+    descr = _PyType_Lookup(tp, name); /* borrowed; assigns the tag */
+    kind = load_kind(tp, name);
+    skind = store_kind(tp, name);
+    if (!version_tag_valid(tp))
+        return NULL;
+    fresh.tp = tp;
+    fresh.tag = tp->tp_version_tag;
+    fresh.descr = descr;
+    fresh.ix = -1;
+    fresh.nentries = -1;
+    fresh.offset = 0;
+    fresh.in = tp->tp_dictoffset != 0 ? IN_DICT : IN_NONE;
+    fresh.load = MEGA_INSTANCE;
+#if LE_HAS_MANAGED_DICT
+    if (tp->tp_flags & Py_TPFLAGS_MANAGED_DICT) {
+        fresh.in = IN_NONE;
+        fresh.load = MEGA_GENERIC; /* a dict made lazily: CPython's load */
+    }
+#endif
+#if LE_MANAGED_VALUES
+    if (has_managed_values(tp)) {
+        fresh.in = IN_VALUES;
+        fresh.load = MEGA_INSTANCE;
+    }
+#endif
+    if (kind == LOAD_GENERIC)
+        fresh.load = MEGA_GENERIC;
+    else if (kind != NULL && Py_TYPE(kind) == &PyProperty_Type)
+        fresh.load = MEGA_PROPERTY;
+    else if (kind != NULL && Py_TYPE(kind)->tp_descr_get != NULL &&
+             PyDescr_IsData(kind))
+        fresh.load = MEGA_DATA;
+    if (skind == SLOT_KIND(descr)) {
+        fresh.store = MEGA_SLOT;
+        fresh.offset = slot_member(tp, descr)->offset;
+    }
+    else if (skind != (void *)cimpl_instance_dict_set)
+        fresh.store = MEGA_GENERIC;
+#if LE_MANAGED_VALUES
+    else if (fresh.in == IN_VALUES)
+        fresh.store = MEGA_VALUES;
+#endif
+    else
+        fresh.store = MEGA_DICT;
+    /* a member read as a store writes it */
+    if (fresh.load == MEGA_DATA && fresh.store == MEGA_SLOT &&
+        slot_member(tp, descr)->type == T_OBJECT_EX)
+        fresh.load = MEGA_SLOT;
+#if LE_MANAGED_VALUES
+    if (fresh.in == IN_VALUES) {
+        le_dictkeys_t *keys = class_keys(tp);
+        fresh.ix = class_keys_index(keys, name);
+        fresh.nentries = keys->dk_nentries;
+    }
+#endif
+    e = mega_slot(fresh.tag, name);
+    Py_INCREF(name);
+    fresh.name = name;
+    Py_XDECREF(e->name); /* a str: runs no code */
+    *e = fresh;
+    return e;
+}
+
+/* the entry for 'name' on obj's type */
+static inline mega_entry_t *
+mega_entry(PyObject *obj, PyObject *name)
+{
+    PyTypeObject *tp = Py_TYPE(obj);
+    mega_entry_t *e = mega_slot(tp->tp_version_tag, name);
+    if (e->tp == tp && e->tag == tp->tp_version_tag && e->name == name &&
+        version_tag_valid(tp) && version_tag_valid(&MegaWitness_Type))
+        return e;
+    return mega_fill(tp, name);
+}
+
+#if LE_MANAGED_VALUES
+/* the name's index in the class keys, which may have it now if they
+   didn't, or -1 */
+static Py_ssize_t
+mega_values_ix(mega_entry_t *e)
+{
+    le_dictkeys_t *keys = class_keys(e->tp);
+    if (e->ix < 0 && keys->dk_nentries != e->nentries) {
+        e->ix = class_keys_index(keys, e->name);
+        e->nentries = keys->dk_nentries;
+    }
+    return e->ix;
+}
+
+/* index 'ix', which they don't hold, added to the order of 'values', as
+   _PyDictValues_AddToInsertionOrder does: the order's entries follow the
+   values' 'capacity' words and 'size' is its length
+   (LE_HAS_INLINE_VALUES); or its length is the byte below the values,
+   its entries the bytes below that, the first nearest */
+static void
+values_add_order(PyObject **values, Py_ssize_t ix)
+{
+#if LE_HAS_INLINE_VALUES
+    uint8_t *head = (uint8_t *)values - LE_VALUES_ARRAY;
+    uint8_t size = head[LE_VALUES_SIZE];
+    ((uint8_t *)(values + head[LE_VALUES_CAPACITY]))[size] = (uint8_t)ix;
+    head[LE_VALUES_SIZE] = size + 1;
+#else
+    uint8_t *size = (uint8_t *)values - 2;
+    size[-1 - *size] = (uint8_t)ix;
+    (*size)++;
+#endif
+}
+#endif
+
+/* the instance's own attribute: borrowed, or NULL */
+static PyObject *
+mega_instance_attr(PyObject *obj, mega_entry_t *e)
+{
+    PyObject *dict = NULL, **dictptr;
+    switch (e->in) {
+#if LE_MANAGED_VALUES
+        case IN_VALUES: {
+            PyObject **values = instance_values(obj);
+            if (values == NULL) {
+                dict = *(PyObject **)((char *)obj + LE_MANAGED_DICT_OFFSET);
+                break;
+            }
+            return mega_values_ix(e) < 0 ? NULL : values[e->ix];
+        }
+#endif
+        case IN_DICT:
+            dictptr = _PyObject_GetDictPtr(obj);
+            if (dictptr != NULL)
+                dict = *dictptr;
+            break;
+    }
+    if (dict == NULL)
+        return NULL;
+    return cimpl_dict_get_known(dict, e->name, PyObject_Hash(e->name));
+}
+
+/* A load at a megamorphic site: 0 with the attribute in out[0], 1 with a
+   property's getter that is a Python function, for the compiled code to
+   call with obj, or -1 */
+static int
+cimpl_mega_load(PyObject *obj, PyObject *name, PyObject *out[])
+{
+    mega_entry_t *e = mega_entry(obj, name);
+    PyObject *v, *descr;
+    descrgetfunc f;
+    if (e == NULL)
+        goto generic;
+    descr = e->descr;
+    switch (e->load) {
+        case MEGA_PROPERTY:
+            v = ((le_property_t *)descr)->prop_get;
+            if (v == NULL || !PyFunction_Check(v))
+                goto generic;
+            Py_INCREF(v);
+            out[0] = v;
+            return 1;
+        case MEGA_SLOT:
+            v = *(PyObject **)((char *)obj + e->offset);
+            if (v == NULL)
+                goto generic; /* CPython's error */
+            Py_INCREF(v);
+            out[0] = v;
+            return 0;
+        case MEGA_DATA:
+            v = Py_TYPE(descr)->tp_descr_get(descr, obj,
+                                             (PyObject *)Py_TYPE(obj));
+            goto done;
+        case MEGA_INSTANCE:
+            v = mega_instance_attr(obj, e);
+            if (v != NULL) {
+                Py_INCREF(v);
+                out[0] = v;
+                return 0;
+            }
+            if (descr == NULL)
+                goto generic; /* CPython's error */
+            f = Py_TYPE(descr)->tp_descr_get;
+            if (f == NULL) {
+                Py_INCREF(descr);
+                v = descr;
+            }
+            else if (PyFunction_Check(descr))
+                v = PyMethod_New(descr, obj);
+            else
+                v = f(descr, obj, (PyObject *)Py_TYPE(obj));
+            goto done;
+    }
+generic:
+    v = PyObject_GetAttr(obj, name);
+done:
+    if (v == NULL)
+        return -1;
+    out[0] = v;
+    return 0;
+}
+
+/* A method load at a megamorphic site, as cimpl_get_method's */
+static int
+cimpl_mega_method(PyObject *obj, PyObject *name, PyObject *out[])
+{
+    mega_entry_t *e = mega_entry(obj, name);
+    PyObject *v, *descr;
+    if (e == NULL || e->load != MEGA_INSTANCE)
+        return cimpl_get_method(obj, name, out);
+    descr = e->descr;
+    v = mega_instance_attr(obj, e);
+    if (v != NULL) {
+        Py_INCREF(v);
+        out[0] = v;
+        return 0;
+    }
+    if (descr != NULL &&
+        (PyFunction_Check(descr) || Py_TYPE(descr) == &PyMethodDescr_Type)) {
+        Py_INCREF(descr);
+        out[0] = descr;
+        return 1;
+    }
+    return cimpl_get_method(obj, name, out);
+}
+
+/* A store at a megamorphic site */
+static int
+cimpl_mega_store(PyObject *obj, PyObject *name, PyObject *value)
+{
+    mega_entry_t *e = mega_entry(obj, name);
+    PyObject **at, *old;
+    if (e == NULL)
+        return PyObject_SetAttr(obj, name, value);
+    switch (e->store) {
+        case MEGA_SLOT:
+            at = (PyObject **)((char *)obj + e->offset);
+            break;
+#if LE_MANAGED_VALUES
+        case MEGA_VALUES: {
+            /* into values with no dict, as CPython's
+               STORE_ATTR_INSTANCE_VALUE: a new value is added to their
+               order */
+            PyObject **values = instance_values(obj);
+#if LE_HAS_INLINE_VALUES
+            if (*(PyObject **)((char *)obj + LE_MANAGED_DICT_OFFSET) != NULL)
+                values = NULL;
+#endif
+            if (values == NULL || mega_values_ix(e) < 0)
+                return PyObject_GenericSetAttr(obj, name, value);
+            at = &values[e->ix];
+            if (*at == NULL)
+                values_add_order(values, e->ix);
+            break;
+        }
+#endif
+        case MEGA_DICT:
+            return cimpl_instance_dict_set(obj, name, value);
+        default:
+            return PyObject_SetAttr(obj, name, value);
+    }
+    old = *at;
+    Py_INCREF(value);
+    *at = value;
+    Py_XDECREF(old); /* last: may run any code */
+    return 0;
+}
+
+static vinfo_t *
+mega_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname)
+{
+    vinfo_array_t *out = array_new(1);
+    vinfo_t *found, *v;
+    int r;
+    found = psyco_generic_call(po, cimpl_mega_load, CfCommonIntBoolOrError,
+                               "vvA", obj, vname, out);
+    if (found == NULL) {
+        array_release(out);
+        return NULL;
+    }
+    v = out->items[0];
+    array_release(out);
+    r = runtime_NON_NULL_f(po, found); /* consumes found */
+    if (r <= 0) {
+        if (r < 0)
+            vinfo_decref(v, po);
+        return r < 0 ? NULL : v;
+    }
+    Psyco_AssertType(po, v, &PyFunction_Type);
+    found = call_getter(po, obj, NULL, v);
+    vinfo_decref(v, po);
+    return found;
+}
+
 DEFINEFN
 bool
 PsycoObject_SetAttr(PsycoObject *po, vinfo_t *o, vinfo_t *vattrname,
@@ -2401,10 +2829,19 @@ PsycoObject_SetAttr(PsycoObject *po, vinfo_t *o, vinfo_t *vattrname,
     r = Psyco_NeedTypeMega(po, o, &tp);
     if (r < 0)
         return false;
-    if (r == 0)
+    if (r == 0 && v == NULL)
         goto generic;
     Py_INCREF(name);
     PyUnicode_InternInPlace(&name);
+    if (r == 0) {
+        /* the interned name, held by the code */
+        vinfo_t *vname =
+            vinfo_new(CompileTime_NewSk(sk_new((long)name, SkFlagPyObj)));
+        vresult = psyco_generic_call(po, cimpl_mega_store, CfCommonIntZeroOk,
+                                     "vvv", o, vname, v);
+        vinfo_decref(vname, po);
+        return vresult != NULL;
+    }
     /* a heap type's tp_setattro can change: read it only behind a guard */
     if ((tp->tp_flags & Py_TPFLAGS_HEAPTYPE) && tp->tp_setattro != NULL) {
         bool ok = heap_setattr(po, o, tp, name, v);
@@ -2688,6 +3125,8 @@ psy_object_init(void)
     /* associate the Python implementation of some functions with
        the one from Psyco */
     Psyco_DefineMeta(PyObject_GenericGetAttr, PsycoObject_GenericGetAttr);
+    if (PyType_Ready(&MegaWitness_Type) < 0)
+        OUT_OF_MEMORY();
     gen_object_init();
     store_miss_glue = psyco_aligned_call_glue(cimpl_store_miss);
     load_miss_glue = psyco_aligned_call_glue(cimpl_load_miss);
