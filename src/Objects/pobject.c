@@ -474,8 +474,10 @@ PsycoObject_GetMethod(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name,
     if (is_compiletime(o->source) &&
         PyModule_Check((PyObject *)CompileTime_Get(o->source)->value) &&
         Py_TYPE((PyObject *)CompileTime_Get(o->source)->value)->tp_getattro !=
-            PyObject_GenericGetAttr)
+            PyObject_GenericGetAttr) {
+        tp = Py_TYPE((PyObject *)CompileTime_Get(o->source)->value);
         r = 1;
+    }
     else
         r = Psyco_NeedTypeMega(po, o, &tp);
     if (r < 0)
