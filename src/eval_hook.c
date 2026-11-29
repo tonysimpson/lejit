@@ -1389,6 +1389,7 @@ find_async_gen_asend(PyObject *w)
 {
     PyObject *gen = PyObject_CallObject(w, NULL), *a = NULL, *got = NULL;
     le_asend_t *s;
+    int sent = 0;
     if (gen == NULL || !PyAsyncGen_CheckExact(gen))
         goto done;
     a = Py_TYPE(gen)->tp_as_async->am_anext(gen);
@@ -1400,12 +1401,19 @@ find_async_gen_asend(PyObject *w)
         s->ags_state != LE_ASEND_INIT)
         goto done;
     got = PyObject_CallMethod(a, "send", "O", Py_None);
+    sent = 1;
     if (got == NULL && PyErr_ExceptionMatches(PyExc_StopIteration) &&
         s->ags_state == LE_ASEND_CLOSED)
         psyco_async_gen_asend = Py_TYPE(a);
 done:
     PyErr_Clear();
     Py_XDECREF(got);
+    /* CPython warns of one freed before it was sent into */
+    if (a != NULL && !sent) {
+        got = PyObject_CallMethod(a, "close", NULL);
+        PyErr_Clear();
+        Py_XDECREF(got);
+    }
     Py_XDECREF(a);
     Py_XDECREF(gen);
 }
