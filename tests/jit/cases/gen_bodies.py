@@ -485,6 +485,11 @@ def frame_words(xs):
 
 def words_resumed_by_ceval(n):
     out = []
+    # a resume with eval_breaker set runs in ceval (a collection may have
+    # asked for LeJIT's sweep), and g's first resume must be compiled for
+    # ceval to resume a frame compiled code paused: a generator resumed
+    # first lets ceval run whatever is pending
+    next(frame_words(range(n)))
     g = frame_words(range(n))
     out.append(next(g))
     sys.setprofile(lambda *a: None)
