@@ -231,7 +231,10 @@ PsycoTuple_New(int count, vinfo_t **source)
     v->array = array_new(iTUPLE_OB_ITEM + count);
     v->array->items[iOB_TYPE] =
         vinfo_new(CompileTime_New((long)&PyTuple_Type));
-    v->array->items[iFIX_SIZE] = vinfo_new(CompileTime_New(count));
+    /* fixed: the items are the array's, so a snapshot of another length
+       must never match by un-promoting it */
+    v->array->items[iFIX_SIZE] =
+        vinfo_new(CompileTime_NewSk(sk_new(count, SkFlagFixed)));
     if (source != NULL)
         for (i = 0; i < count; i++) {
             vinfo_incref(source[i]);
@@ -307,6 +310,31 @@ int
 PsycoTuple_LoadDefaults(vinfo_t *tuple)
 {
     return tuple_load(tuple, INT_MAX);
+}
+
+DEFINEFN
+vinfo_t *
+PsycoTuple_LengthPromoted(PsycoObject *po, vinfo_t *tuple)
+{
+    vinfo_t *vsize, *items[CT_TUPLE_LOAD_SIZE_LIMIT];
+    long size;
+    int i;
+    vsize = psyco_get_const(po, tuple, FIX_size);
+    if (vsize == NULL)
+        return NULL;
+    size = psyco_atcompiletime(po, vsize);
+    if (size < 0)
+        return NULL;
+    if (size > CT_TUPLE_LOAD_SIZE_LIMIT) {
+        vinfo_incref(tuple);
+        return tuple;
+    }
+    for (i = 0; i < size; i++) {
+        items[i] = psyco_get_nth_const(po, tuple, TUPLE_ob_item, i);
+        if (items[i] == NULL)
+            return NULL;
+    }
+    return PsycoTuple_New((int)size, items);
 }
 
 /* the slots of tupleobject.c: sq_length, sq_item, sq_contains, sq_concat,
