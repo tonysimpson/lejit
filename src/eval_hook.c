@@ -407,7 +407,8 @@ le_gen_direct_clear(PyCodeObject *co, le_code_extra_t *x)
     long n = le_gen_direct_slots(co);
     if (t == NULL)
         return;
-    t->globals = t->builtins = NULL;
+    /* the globals and builtins are kept: a generator record made for them
+       is stepped without testing its own (psyfunc.c:gen_run_tests) */
     memset(t->entries, 0, n * sizeof(code_t *));
     memset(t->blocks, 0, n * sizeof(CodeBufferObject *));
 }

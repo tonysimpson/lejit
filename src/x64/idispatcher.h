@@ -141,7 +141,6 @@ ipromotion_write_entry(code_t *code, int rg, long value, code_t *target)
    code_t *fn(void *closure), with the closure just after it.
    psyco_write_stub writes one at 'code' and returns its end. */
 #define STUB_SIZE_MAX 15
-EXTERNVAR code_t *psyco_stub_trampoline;
 EXTERNFN code_t *
 psyco_write_stub(code_t *code, void *record);
 EXTERNFN code_t *
@@ -167,7 +166,6 @@ psyco_stub_set_release(void *closure, void (*fn)(void *));
    psyco_write_respawn_stub writes one at 'code' and returns its end, the
    record's address. */
 #define RESPAWN_STUB_SIZE 12
-EXTERNVAR code_t *psyco_respawn_trampoline;
 EXTERNFN code_t *
 psyco_write_respawn_stub(code_t *code);
 EXTERNFN code_t *
@@ -224,10 +222,13 @@ ipromotion_finish(PsycoObject *po, vinfo_t *fix, void *do_promotion,
 /***************************************************************/
 /***   Misc.                                                 ***/
 
+/* the tag is the end of the jump: END_CODE may go on in a new extent, so
+   po->code afterwards is not */
 PSY_INLINE void *
 conditional_jump_to(PsycoObject *po, code_t *target,
                     condition_code_t condition)
 {
+    code_t *jump_end;
     BEGIN_CODE
     switch (condition) {
         case CC_ALWAYS_FALSE: /* never jumps */
@@ -238,8 +239,9 @@ conditional_jump_to(PsycoObject *po, code_t *target,
         default:
             FAR_COND_JUMP_TO(target, condition);
     }
+    jump_end = code;
     END_CODE
-    return po->code;
+    return jump_end;
 }
 
 PSY_INLINE void

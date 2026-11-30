@@ -24,9 +24,17 @@
 #include "../pycodegen.h"
 #include "../codemanager.h"
 #include "pboolobject.h"
+#include "pfuncobject.h"
+#include "ptupleobject.h"
 #include "punicodeobject.h"
 #include "../segments.h"
 #include "../initialize.h"
+
+/* Before a run-time value's type is promoted: if it was forgotten and
+   vi->type_hint holds it, a guard against it, which leaves the type known
+   on the likely path. False on error. */
+static bool
+Psyco_TypeHintGuard(PsycoObject *po, vinfo_t *vi);
 
 DEFINEFN
 PyTypeObject *
@@ -142,8 +150,7 @@ forget_mutable_types(PsycoObject *po, vinfo_array_t *a, bool runtime)
    type. The type is held by the owner from when the hint's
    source_known_t is made (sk_new), so its address can't be reused while
    code compares with it. */
-DEFINEFN
-bool
+static bool
 Psyco_TypeHintGuard(PsycoObject *po, vinfo_t *vi)
 {
     source_known_t *sk = vi->type_hint;
@@ -596,8 +603,9 @@ generic:
    - the kind is read through the log (LE_LOG_READ), so a replay compiles
      the kind the compile did, which the type may no longer give: a replay
      must not set the shared guard, and uses a guard of its own.
-   - Only descriptors of built-in types: a heap descriptor type could gain
-     or lose __get__/__set__ without the guard seeing it.
+   - A descriptor whose type is a heap type could gain or lose
+     __get__/__set__ without the guard seeing it: the compiled code checks
+     for __set__, and its __get__ is CPython's (load_kind).
    - The C descriptor metas don't check the instance's type, as
      descr_check does, so they are used only when it is a subtype of the
      descriptor's d_type.
@@ -877,8 +885,13 @@ safe_descriptor(PyTypeObject *dtp)
 /* What a load compiled after a passed guard does, as a function of the
    type: LOAD_GENERIC (the generic call), NULL (no class attribute: the
    instance dict only) or the descriptor or class attribute it specialises
-   on, a property among them (its getter is called as Python code is).
-   Assigns the version tag. */
+   on, a property among them (its getter is called as Python code is). A
+   class attribute whose type is a heap type may gain or lose __set__
+   without the guard seeing it, so the compiled code reads its type's
+   tp_descr_set (heap_descr_slot): if set, the generic call; else the
+   instance dict first, as CPython's lookup is (util.propertycache,
+   functools.cached_property), then the generic call. Assigns the version
+   tag. */
 #define LOAD_GENERIC ((PyObject *)1)
 static PyObject *
 load_kind(PyTypeObject *tp, PyObject *name)
@@ -893,7 +906,9 @@ load_kind(PyTypeObject *tp, PyObject *name)
     dtp = Py_TYPE(descr);
     if (dtp == &PyProperty_Type)
         return descr;
-    if ((dtp->tp_flags & Py_TPFLAGS_HEAPTYPE) || !safe_descriptor(dtp))
+    if (dtp->tp_flags & Py_TPFLAGS_HEAPTYPE)
+        return descr;
+    if (!safe_descriptor(dtp))
         return LOAD_GENERIC;
     if (c_descriptor(dtp) && !PyType_IsSubtype(tp, PyDescr_TYPE(descr)))
         return LOAD_GENERIC;
@@ -1501,6 +1516,33 @@ lazy_dict_made(PsycoObject *po, vinfo_t *obj)
 }
 #endif
 
+#define TYPE_tp_descr_get \
+    FMUT(DEF_FIELD(PyTypeObject, tp_descr_get, NO_PREV_FIELD))
+#define TYPE_tp_descr_set \
+    FMUT(DEF_FIELD(PyTypeObject, tp_descr_set, NO_PREV_FIELD))
+
+/* A class attribute whose type is a heap type, which may change, as may
+   the attribute's __class__: whether that type's slot 'field' is set now,
+   read at run time, a condition code */
+static condition_code_t
+heap_descr_slot(PsycoObject *po, PyObject *descr, defield_t field)
+{
+    vinfo_t *vd = vinfo_new(CompileTime_New((long)descr));
+    vinfo_t *vt = psyco_get_field_offset(po, vd, FMUT(OB_type), 0);
+    vinfo_t *vslot;
+    condition_code_t cc;
+    vinfo_decref(vd, po);
+    if (vt == NULL)
+        return CC_ERROR;
+    vslot = psyco_get_field(po, vt, field);
+    vinfo_decref(vt, po);
+    if (vslot == NULL)
+        return CC_ERROR;
+    cc = integer_non_null(po, vslot);
+    vinfo_decref(vslot, po);
+    return cc;
+}
+
 /* the start of every CPython's property object */
 typedef struct {
     PyObject_HEAD PyObject *prop_get;
@@ -1541,6 +1583,7 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
         long calls_python;
     } kind;
     PyObject *getter = NULL; /* a property's, if a Python function */
+    bool dict_first;         /* a descriptor whose type is a heap type */
     descrgetfunc f = NULL;
     load_guard_t *guard;
     vinfo_t *v;
@@ -1569,6 +1612,9 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
 #endif
     LE_LOG_READ(po, kind, type_witness(tp));
     descr = kind.descr;
+    /* a heap type's instance never gets a static type as its __class__ */
+    dict_first = descr != NULL && descr != LOAD_GENERIC &&
+                 (Py_TYPE(descr)->tp_flags & Py_TPFLAGS_HEAPTYPE);
     if (descr != NULL && descr != LOAD_GENERIC &&
         Py_TYPE(descr) == &PyProperty_Type) {
         /* not the type's state: property.__init__ changes it */
@@ -1635,7 +1681,15 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
             goto generic;
         return call_getter(po, obj, getter, NULL);
     }
-    if (descr != NULL)
+    if (dict_first) {
+        /* a data descriptor now, or its __get__: CPython's load */
+        cc = heap_descr_slot(po, descr, TYPE_tp_descr_set);
+        if (cc == CC_ERROR)
+            return NULL;
+        if (runtime_condition_f(po, cc))
+            goto generic;
+    }
+    else if (descr != NULL)
         f = Py_TYPE(descr)->tp_descr_get;
 
     if (f != NULL && PyDescr_IsData(descr))
@@ -1649,7 +1703,7 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
        is made, as ceval's LOAD_ATTR_METHOD_LAZY_DICT. */
     if ((tp->tp_flags & Py_TPFLAGS_MANAGED_DICT) &&
         !(has_managed_values(tp) && PyUnicode_CheckExact(name))) {
-        if (descr == NULL || lazy_dict_values(tp))
+        if (descr == NULL || dict_first || lazy_dict_values(tp))
             goto generic;
         cc = lazy_dict_made(po, obj);
         if (cc == CC_ERROR)
@@ -1660,8 +1714,11 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
     }
 #endif
     if (tp->tp_dictoffset != 0) {
-        bool found;
-        v = instance_dict_get(po, obj, tp, name, descr != NULL);
+        /* a value cached in the instance by its descriptor is likely
+           there; an attribute shadowing a method is rare; one without a
+           class attribute is likely in the instance */
+        bool expect_absent = descr != NULL && !dict_first, found;
+        v = instance_dict_get(po, obj, tp, name, expect_absent);
         if (v == NULL)
             return NULL;
         cc = integer_non_null(po, v);
@@ -1669,9 +1726,7 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
             vinfo_decref(v, po);
             return NULL;
         }
-        /* an attribute shadowing a method is rare; one without a class
-           attribute is likely in the instance */
-        found = descr != NULL ? runtime_condition_f(po, cc)
+        found = expect_absent ? runtime_condition_f(po, cc)
                               : runtime_condition_t(po, cc);
         if (found) {
             need_reference(po, v);
@@ -1683,6 +1738,8 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
 #if LE_HAS_MANAGED_DICT
 class_attribute:
 #endif
+    if (dict_first)
+        goto generic;
     if (f != NULL)
         return Psyco_META3(po, f, CfCommonNewRefPyObject, "lvl", descr, obj,
                            tp);
@@ -1744,9 +1801,6 @@ cimpl_class_load_changed(PyObject *cls, PyObject *name)
     return PyObject_GetAttr(cls, name);
 }
 
-#define TYPE_tp_descr_get \
-    FMUT(DEF_FIELD(PyTypeObject, tp_descr_get, NO_PREV_FIELD))
-
 static vinfo_t *
 class_getattr(PsycoObject *po, vinfo_t *vcls, vinfo_t *vname)
 {
@@ -1780,18 +1834,7 @@ class_getattr(PsycoObject *po, vinfo_t *vcls, vinfo_t *vname)
     psyco_owner_pin(descr); /* held while the compiled code lives */
     dtp = Py_TYPE(descr);
     if (dtp->tp_flags & Py_TPFLAGS_HEAPTYPE) {
-        vinfo_t *vd = vinfo_new(CompileTime_New((long)descr));
-        vinfo_t *vt = psyco_get_field_offset(po, vd, FMUT(OB_type), 0);
-        vinfo_t *vget;
-        vinfo_decref(vd, po);
-        if (vt == NULL)
-            return NULL;
-        vget = psyco_get_field(po, vt, TYPE_tp_descr_get);
-        vinfo_decref(vt, po);
-        if (vget == NULL)
-            return NULL;
-        cc = integer_non_null(po, vget);
-        vinfo_decref(vget, po);
+        cc = heap_descr_slot(po, descr, TYPE_tp_descr_get);
         if (cc == CC_ERROR)
             return NULL;
         if (runtime_condition_f(po, cc))
@@ -1807,8 +1850,7 @@ generic:
                               vname);
 }
 
-DEFINEFN
-vinfo_t *
+static vinfo_t *
 PsycoObject_GenericGetAttr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname)
 {
     return generic_getattr(po, obj, vname, PyObject_GenericGetAttr);
@@ -2110,9 +2152,25 @@ class_keys_cache_set(store_cache_t *c, le_dictkeys_t *keys, Py_ssize_t ix)
     }
 }
 
+/* the array of values of a dict made from them, which shares the class
+   keys 'keys', or NULL (a combined dict, or one on other keys) */
+static PyObject **
+split_dict_values(PyObject *dict, le_dictkeys_t *keys)
+{
+    PyDictObject *mp = (PyDictObject *)dict;
+    if (mp->ma_values == NULL || (le_dictkeys_t *)mp->ma_keys != keys)
+        return NULL;
+#if LE_HAS_INLINE_VALUES
+    return (PyObject **)((char *)mp->ma_values + LE_VALUES_ARRAY);
+#else
+    return (PyObject **)mp->ma_values;
+#endif
+}
+
 /* The miss path of an inline load from an instance's values (inline_load_t
    with keys): the value, borrowed, or NULL, as CPython's lookup finds it,
-   reading the dict if one was made; the cache follows the class keys. */
+   reading the dict if one was made; the cache follows the class keys,
+   which a dict made from the values may still share. */
 static PyObject *
 cimpl_managed_load_miss(PyObject *obj, store_cache_t *c)
 {
@@ -2123,7 +2181,9 @@ cimpl_managed_load_miss(PyObject *obj, store_cache_t *c)
         PyObject *dict = *(PyObject **)((char *)obj + LE_MANAGED_DICT_OFFSET);
         if (dict == NULL)
             return NULL;
-        return cimpl_dict_get_known(dict, c->name, PyObject_Hash(c->name));
+        values = split_dict_values(dict, keys);
+        if (values == NULL)
+            return cimpl_dict_get_known(dict, c->name, PyObject_Hash(c->name));
     }
     ix = class_keys_index(keys, c->name);
     class_keys_cache_set(c, keys, ix);
@@ -2572,7 +2632,9 @@ mega_fill(PyTypeObject *tp, PyObject *name)
         fresh.load = MEGA_INSTANCE;
     }
 #endif
-    if (kind == LOAD_GENERIC)
+    if (kind == LOAD_GENERIC ||
+        (kind != NULL && (Py_TYPE(kind)->tp_flags & Py_TPFLAGS_HEAPTYPE) &&
+         PyDescr_IsData(kind)))
         fresh.load = MEGA_GENERIC;
     else if (kind != NULL && Py_TYPE(kind) == &PyProperty_Type)
         fresh.load = MEGA_PROPERTY;
@@ -2716,6 +2778,9 @@ cimpl_mega_load(PyObject *obj, PyObject *name, PyObject *out[])
                                              (PyObject *)Py_TYPE(obj));
             goto done;
         case MEGA_INSTANCE:
+            /* a heap type's descriptor may have become a data one */
+            if (descr != NULL && PyDescr_IsData(descr))
+                goto generic;
             v = mega_instance_attr(obj, e);
             if (v != NULL) {
                 Py_INCREF(v);
@@ -2750,7 +2815,8 @@ cimpl_mega_method(PyObject *obj, PyObject *name, PyObject *out[])
 {
     mega_entry_t *e = mega_entry(obj, name);
     PyObject *v, *descr;
-    if (e == NULL || e->load != MEGA_INSTANCE)
+    if (e == NULL || e->load != MEGA_INSTANCE ||
+        (e->descr != NULL && PyDescr_IsData(e->descr)))
         return cimpl_get_method(obj, name, out);
     descr = e->descr;
     v = mega_instance_attr(obj, e);
@@ -3138,13 +3204,6 @@ PsycoObject_SelfIter(PsycoObject *po, vinfo_t *obj)
     return obj;
 }
 
-static void
-gen_object_init(void)
-{
-    Psyco_DefineMeta(PyRangeIter_Type.tp_iter, PsycoObject_SelfIter);
-    Psyco_DefineMeta(PySeqIter_Type.tp_iter, PsycoObject_SelfIter);
-}
-
 INITIALIZATIONFN
 void
 psy_object_init(void)
@@ -3154,7 +3213,8 @@ psy_object_init(void)
     Psyco_DefineMeta(PyObject_GenericGetAttr, PsycoObject_GenericGetAttr);
     if (PyType_Ready(&MegaWitness_Type) < 0)
         OUT_OF_MEMORY();
-    gen_object_init();
+    Psyco_DefineMeta(PyRangeIter_Type.tp_iter, PsycoObject_SelfIter);
+    Psyco_DefineMeta(PySeqIter_Type.tp_iter, PsycoObject_SelfIter);
     store_miss_glue = psyco_aligned_call_glue(cimpl_store_miss);
     load_miss_glue = psyco_aligned_call_glue(cimpl_load_miss);
 #if LE_MANAGED_VALUES

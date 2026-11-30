@@ -349,6 +349,9 @@ typedef qword_t stackitem_t;
    memory for the key) as unraisable, where plain CPython looks up nothing. */
 EXTERNFN PyObject *
 le_dict_item(PyObject *d, const char *name);
+/* sys's dict, borrowed, or NULL if lejit._core couldn't take it */
+EXTERNFN PyObject *
+le_sys_dict(void);
 /* sys.modules, borrowed, or NULL (with no exception) once finalisation has
    cleared it: PyImport_GetModuleDict is then a fatal error, and LeJIT
    compiles and collects while finalisers run */
@@ -609,8 +612,9 @@ typedef struct le_code_extra_s {
    there: compiled code that steps it (psyfunc.c:psyco_gen_step) and the
    eval hook (eval_hook.c:le_gen_to_run) call them. Each entry serves all
    the code's frames with these globals and builtins, set by the first
-   resume; frames with others resume in ceval. 'entries' is what compiled
-   code calls, NULL where none is compiled yet. */
+   resume and kept for the table's life; frames with others resume in
+   ceval. 'entries' is what compiled code calls, NULL where none is
+   compiled yet. */
 typedef struct le_gen_direct_s {
     PyObject *globals, *builtins; /* borrowed, as entry_globals */
     /* each entry's block, borrowed from the record's owner, NULL where

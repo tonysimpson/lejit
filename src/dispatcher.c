@@ -32,7 +32,8 @@
  *  - Parked states: the state a coding pause or a promotion site compiles
  *    from stays live until it is first used or PARK_LIVE_MAX newer ones
  *    are, and is frozen then, with what a snapshot leaves out kept beside
- *    it (psyco_park).
+ *    it (psyco_park). The first block compiled from it takes the frozen
+ *    form as its snapshot (psyco_park_offer).
  * psyco_forget_dead_vars puts the dead locals that mergepoints.c lists
  * at each merge point (mp_dead) in one form, keeping their values;
  * psyco_make_dead_virtuals_real makes their virtual values real once a
@@ -316,6 +317,31 @@ fz_parse(int length, bool clear)
     }
 }
 
+/* the slot of the source of the item at 'path' (ended by -1 if shorter
+   than FIXPATH_MAX) in an array of 'count' items, from depth 'depth': NULL
+   if the item is a link to one stored earlier or has items under it */
+static Source *
+fz_slot_at(int count, const short *path, int depth)
+{
+    while (count--) {
+        int opc = fz_getopc();
+        Source *slot;
+        if (opc < 0) { /* NULL, or a link */
+            if (count == path[depth])
+                return NULL;
+            continue;
+        }
+        slot = --cmpinternal.buf_args;
+        if (count == path[depth]) {
+            if (depth + 1 < FIXPATH_MAX && path[depth + 1] >= 0)
+                return fz_slot_at(opc, path, depth + 1);
+            return opc == 0 ? slot : NULL;
+        }
+        fz_parse(opc, false);
+    }
+    return NULL;
+}
+
 static void
 fz_find_rt1(vinfo_array_t *aa, int length, fz_find_fn callback, void *extra)
 { /* simplified version of fz_uncompress()
@@ -556,23 +582,27 @@ fpo_release(FrozenPsycoObject *fpo)
 }
 
 static void
-fpo_find_regs_array(vinfo_array_t *source, PsycoObject *po)
+fpo_find_reg(vinfo_t *a, PsycoObject *po)
 {
     condition_code_t cc;
+    Source src = a->source;
+#if REG_TOTAL > 0
+    if (is_runtime(src) && !is_reg_none(src))
+        REG_NUMBER(po, getreg(src)) = a;
+    else
+#endif
+        if ((cc = psyco_vsource_cc(src)) != CC_ALWAYS_FALSE)
+        po->ccregs[INDEX_CC(cc)] = a;
+}
+
+static void
+fpo_find_regs_array(vinfo_array_t *source, PsycoObject *po)
+{
     int i = source->count;
     while (i--) {
         vinfo_t *a = source->items[i];
         if (a != NULL) {
-            Source src = a->source;
-#if REG_TOTAL > 0
-            if (is_runtime(src) && !is_reg_none(src))
-                REG_NUMBER(po, getreg(src)) = a;
-            else
-#endif
-                if ((cc = psyco_vsource_cc(src)) != CC_ALWAYS_FALSE)
-                po->ccregs[INDEX_CC(cc)] = a;
-            else { /* nothing */
-            }
+            fpo_find_reg(a, po);
             if (a->array != NullArray)
                 fpo_find_regs_array(a->array, po);
         }
@@ -756,9 +786,99 @@ psyco_unpark(parked_state_t *ps, vinfo_t **fix)
             v = a->items[ps->fixpath[i]];
             a = v->array;
         }
+        if (ps->fz.fz_respawned_from != NULL && v != NULL &&
+            v->source != ps->fix_was) {
+            /* the block's snapshot has it constant */
+            sk_decref(CompileTime_Get(v->source));
+            v->source = ps->fix_was;
+            fpo_find_reg(v, po);
+            psyco_assert_coherent(po);
+        }
         *fix = v;
         return po;
     }
+}
+
+/* the state offered to the next block (psyco_park_offer) */
+static parked_state_t *offered_ps;
+static PsycoObject *offered_po;
+
+DEFINEFN void
+psyco_park_offer(parked_state_t *ps, PsycoObject *po)
+{
+    if (ps != NULL && (ps->live != NULL || ps->fz.fz_vlocals_opc == NULL ||
+                       ps->fz.fz_respawned_from != NULL))
+        ps = NULL; /* live, released, or a block's already */
+    offered_ps = ps;
+    offered_po = ps != NULL ? po : NULL;
+}
+
+DEFINEFN bool
+psyco_park_take(FrozenPsycoObject *fpo, PsycoObject *po, CodeBufferObject *b)
+{
+    parked_state_t *ps = offered_ps;
+    Source *slot = NULL;
+    Source now = 0;
+    if (ps == NULL || offered_po != po)
+        return false;
+    psyco_park_offer(NULL, NULL);
+    if (ps->fixpath[0] >= 0) {
+        /* the fix, in the frozen form and in 'po' */
+        vinfo_array_t *a = &po->vlocals;
+        int i;
+        for (i = 0; i < FIXPATH_MAX && ps->fixpath[i] >= 0; i++) {
+            now = a->items[ps->fixpath[i]]->source;
+            a = a->items[ps->fixpath[i]]->array;
+        }
+        fz_load_fpo(&ps->fz);
+        slot = fz_slot_at(fz_getopc(), ps->fixpath, 0);
+        if (slot == NULL || !is_runtime(*slot) || !is_compiletime(now))
+            return false;
+    }
+    /* what fpo_build does to the state, but freezing it */
+    Psyco_ForgetConstantClasses(po);
+    psyco_assert_coherent1(po, false);
+    if (slot != NULL) {
+        ps->fix_was = *slot;
+        sk_incref(CompileTime_Get(now)); /* the snapshot's reference */
+        *slot = now;
+    }
+    *fpo = ps->fz;
+    fpo_mark_new(fpo);
+    Py_INCREF(b);
+    ps->fz.fz_respawned_from = b;
+#if ALL_CHECKS
+    {
+        /* the snapshot fpo_build would make */
+        FrozenPsycoObject built;
+        signed char *s1, *s2;
+        Source *a1, *a2;
+        fpo_mark_new(&built);
+        fpo_build(&built, po);
+        psyco_assert(built.fz_stuff.fz_stack_depth ==
+                         fpo->fz_stuff.fz_stack_depth &&
+                     built.fz_next_instr == fpo->fz_next_instr &&
+                     built.fz_pyc_data == fpo->fz_pyc_data &&
+                     built.fz_last_used_reg == fpo->fz_last_used_reg);
+        fz_load_fpo(&built);
+        fz_parse(fz_getopc(), false);
+        a1 = cmpinternal.buf_args;
+        s1 = cmpinternal.buf_opc;
+        fz_load_fpo(fpo);
+        fz_parse(fz_getopc(), false);
+        a2 = cmpinternal.buf_args;
+        s2 = cmpinternal.buf_opc;
+        psyco_assert(
+            built.fz_vlocals_opc - a1 == fpo->fz_vlocals_opc - a2 &&
+            s1 - (signed char *)built.fz_vlocals_opc ==
+                s2 - (signed char *)fpo->fz_vlocals_opc &&
+            memcmp(a1, a2, (char *)built.fz_vlocals_opc - (char *)a1) == 0 &&
+            memcmp(built.fz_vlocals_opc, fpo->fz_vlocals_opc,
+                   s1 - (signed char *)built.fz_vlocals_opc) == 0);
+        fpo_release(&built);
+    }
+#endif
+    return true;
 }
 
 DEFINEFN void
@@ -768,6 +888,12 @@ psyco_park_release(parked_state_t *ps)
         live_unlink(ps);
         PsycoObject_Delete(ps->live);
         ps->live = NULL;
+    }
+    else if (ps->fz.fz_respawned_from != NULL) {
+        CodeBufferObject *b = ps->fz.fz_respawned_from;
+        LE_STAT(psyco_stat_parked_frozen--);
+        ps->fz.fz_respawned_from = NULL;
+        Py_DECREF(b);
     }
     else if (ps->fz.fz_vlocals_opc != NULL || ps->fz.fz_pyc_data != NULL) {
         LE_STAT(psyco_stat_parked_frozen--);
@@ -2734,6 +2860,7 @@ psyco_compatible(PsycoObject *po, global_entries_t *patterns)
     fz_summary_t summary;
     bool summarised = false;
     int i;
+    psyco_park_offer(NULL, NULL); /* the state may change from here */
     for (i = 0; i < le_code_nlocals(po->pr.co); i++) canonical_int(po, i);
     compatible_drop_unused = !psyco_compatible_keep_facts;
     /* facts stamped since the last merge point are in use. 0 (all kept)
@@ -3194,7 +3321,9 @@ do_promotion_internal_body(rt_promotion_t *fs, long key, source_known_t *sk)
         if (owned)
             psyco_decref_c(po, (PyObject *)key);
         psyco_compatible_keep_facts = true;
+        psyco_park_offer(&fs->state, po);
         codeend = psyco_compile(po, mp, false);
+        psyco_park_offer(NULL, NULL);
         psyco_compatible_keep_facts = false;
         CLOSE_CODE("promotion", start, codeend);
 
@@ -3601,8 +3730,6 @@ psyco_unfix(PsycoObject *po, vinfo_t *vi)
     vinfo_t *newvi;
     source_known_t *sk;
     CHKTIME(vi->source, CompileTime);
-
-    /*printf("psyco_unfix(%p, %p, %p)\n", po, po->code, vi);*/
 
     /* forget all sub-items of the compile-time 'vi',
        which should all be compile-time */

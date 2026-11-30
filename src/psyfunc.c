@@ -1977,11 +1977,25 @@ psyco_call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     /* the values cimpl_bind_dict gives are owned here: the callee's frame
        borrows them */
     vinfo_array_t *held = NULL;
-    vinfo_t *result =
-        call_pyfunc(po, vfunc, co, vglobals, vdefaults, arg_tuple, kw, kwdefs,
-                    recursion, allow_inline, &held);
+    vinfo_t *result, *promoted = NULL;
+    /* a coroutine awaited at once (f(*a) with a run-time a): its length
+       promoted, so that its body starts from the await as for a tuple of
+       known length, and an f(*a, **kw) call's await counts its level as
+       the call does (psyco_call_genexpr) */
+    if ((co->co_flags & CO_COROUTINE) && PsycoTuple_Load(arg_tuple) < 0 &&
+        is_runtime(arg_tuple->source) &&
+        Psyco_KnownType(arg_tuple) == &PyTuple_Type &&
+        awaited_at_once(po, co)) {
+        promoted = PsycoTuple_LengthPromoted(po, arg_tuple);
+        if (promoted == NULL)
+            return NULL;
+        arg_tuple = promoted;
+    }
+    result = call_pyfunc(po, vfunc, co, vglobals, vdefaults, arg_tuple, kw,
+                         kwdefs, recursion, allow_inline, &held);
     if (held != NULL)
         array_delete(held, po);
+    vinfo_xdecref(promoted, po);
     return result;
 }
 
@@ -2510,7 +2524,10 @@ gen_value_test(PsycoObject *po, vinfo_t *vg, vinfo_t *vgen, defield_t df,
    or where those are NULL the fields of 'vgen' laid out as 'L'; as
    gen_test. Where 'resumed' (resumed_with_tests), of the first three only
    the sys.monitoring tools of 'co' itself are tested, and only where 'co'
-   isn't the code being compiled. */
+   isn't the code being compiled. A record already made ('vgen' laid out
+   as a record) has its globals and builtins untested: vgen_start made it
+   only for the table's, which the table keeps
+   (eval_hook.c:le_gen_direct_clear), and a frame's never change. */
 static int
 gen_run_tests(PsycoObject *po, PyCodeObject *co, vinfo_t *vt, vinfo_t *vts,
               vinfo_t *vgen, const struct gen_layout *L, vinfo_t *vg,
@@ -2537,6 +2554,8 @@ gen_run_tests(PsycoObject *po, PyCodeObject *co, vinfo_t *vt, vinfo_t *vts,
             return r;
 #endif
     }
+    if (L == &record_layout && vg == NULL)
+        return 0;
     tg = psyco_get_field(po, vt, DIRECT_globals);
     tb = psyco_get_field(po, vt, DIRECT_builtins);
     r = tg == NULL || tb == NULL

@@ -25,11 +25,6 @@ EXTERNFN vinfo_t *
 psyco_vectorcall_as_direct(PsycoObject *po, vinfo_t *callable, vinfo_t **args,
                            int nargs, PyObject *kwnames, vinfo_t **kwvalues);
 #endif
-/* the same for a virtual tuple of arguments and kw known to be NULL or
-   pending keywords (pdictobject.h) */
-EXTERNFN vinfo_t *
-psyco_vectorcall_tuple(PsycoObject *po, vinfo_t *callable, vinfo_t *args,
-                       vinfo_t *kw);
 /* call(callable, args, kw), a residual call with PyObject_Call's
    arguments, through psyco_vectorcall_tuple where it can be */
 EXTERNFN vinfo_t *
@@ -45,8 +40,6 @@ Psyco_DefineCallMeta(PyTypeObject *tp, call_meta_fn meta);
 EXTERNFN vinfo_t *
 PsycoObject_Size(PsycoObject *po, vinfo_t *vi);
 EXTERNFN vinfo_t *
-PsycoMapping_Size(PsycoObject *po, vinfo_t *vi);
-EXTERNFN vinfo_t *
 PsycoObject_GetItem(PsycoObject *po, vinfo_t *o, vinfo_t *key);
 EXTERNFN bool
 PsycoObject_SetItem(PsycoObject *po, vinfo_t *o, vinfo_t *key, vinfo_t *value);
@@ -55,10 +48,6 @@ PsycoObject_DelItem(PsycoObject *po, vinfo_t *o, vinfo_t *key);
 
 EXTERNFN vinfo_t *
 PsycoSequence_GetItem(PsycoObject *po, vinfo_t *o, vinfo_t *i);
-EXTERNFN bool
-PsycoSequence_SetItem(PsycoObject *po, vinfo_t *o, vinfo_t *i, vinfo_t *value);
-EXTERNFN bool
-PsycoSequence_DelItem(PsycoObject *po, vinfo_t *o, vinfo_t *i);
 EXTERNFN vinfo_t *
 PsycoSequence_Contains(PsycoObject *po, vinfo_t *seq, vinfo_t *ob);
 EXTERNFN vinfo_t *

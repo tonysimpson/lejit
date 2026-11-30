@@ -536,6 +536,47 @@ def local_resume_events(n):
         mon.free_tool_id(tool)
     return out, events
 
+
+# one generator code with two globals, around the sweeps that release
+# compiled code: a paused chain made with the first, then the code run
+# with the second, then the chain resumed; each sees its own
+LEAF_SRC = '''
+def scaled_leaf(n):
+    for i in range(n):
+        yield i * SCALE
+'''
+FIRST_GLOBALS = {'SCALE': 10}
+exec(LEAF_SRC, FIRST_GLOBALS)
+first_leaf = FIRST_GLOBALS['scaled_leaf']
+second_leaf = type(first_leaf)(first_leaf.__code__, {'SCALE': 1000})
+
+
+def scaled_mid(n):
+    yield from first_leaf(n)
+
+
+def scaled_top(n):
+    yield from scaled_mid(n)
+
+
+def started_top(n):
+    g = scaled_top(n)
+    return g, [next(g), next(g)]
+
+
+def globals_across_release(n):
+    # the chain is started through C, so that no running code calls its
+    # code directly and keeps it from release
+    out = list(scaled_top(n))
+    g, first = next(map(started_top, [n]))
+    out += first
+    for _ in range(8):
+        gc.collect()
+    out.append(list(second_leaf(n)))
+    out.extend(g)
+    return out
+
+
 CASES = [
     ('trees', [(1,), (2,), (20,)], {}),
     ('sends', [(2,)], {}),
@@ -552,4 +593,5 @@ CASES = [
     ('ceval_paused', [(3,)], {}),
     ('tracing_between', [(7,)], {}),
     ('local_resume_events', [(7,)], {}),
+    ('globals_across_release', [(5,)], {}),
 ]
