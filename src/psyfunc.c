@@ -1994,6 +1994,10 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         /* inlining call: the inlined frame names the callee's code until
            this owner dies */
         psyco_owner_pin((PyObject *)co);
+        /* its arguments may hold a virtual instance that a walk of the
+           locals since (a binding's call) didn't reach */
+        if (may_inline)
+            po->pr.instances = 1;
         result = call_with_inline_frame(po, &fncall, vfunc, tail, step);
     }
     else {

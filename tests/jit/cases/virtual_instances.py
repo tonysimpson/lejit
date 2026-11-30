@@ -448,6 +448,21 @@ def init_calls(n):
     return o.seen, attrs(o)
 
 
+class Keywords:
+    def __init__(self, *args, **kw):
+        self.args = args
+        self.n = len(kw)
+        self.seen = sorted(kw.items())
+
+
+def init_keywords(n):
+    out = []
+    for i in range(n):
+        o = Keywords(i, a=i, b=2)
+        out.append((attrs(o), look(o)))
+    return out
+
+
 class Big:
     def __init__(self, n):
         for i in range(n):
@@ -458,6 +473,32 @@ def init_not_inlined(n):
     o = Big(n)
     o.z = n
     return attrs(o)
+
+
+class Section:
+    def __init__(self, owner):
+        self.owner = owner
+        self.items = []
+
+
+class Owner:
+    def __init__(self):
+        self.root = Section(self)
+
+
+def list_field_stored(n):
+    # made real where it is stored, with a virtual list as an attribute
+    holder = C()
+    o = C()
+    o.items = [n]
+    holder.o = o
+    owners = [Owner() for i in range(n)]
+    return (holder.o.items, [w.root.owner is w for w in owners],
+            owners[0].root.items, items_of(Section(n)), items_of(o))
+
+
+def items_of(o):
+    return o.items
 
 
 CASES = [
@@ -494,5 +535,7 @@ CASES = [
     ('init_class_assigned', "[(3,)]", {}),
     ('init_stores_self', "[(3,)]", {}),
     ('init_calls', "[(3,)]", {}),
+    ('init_keywords', "[(3,)]", {}),
     ('init_not_inlined', "[(3,)]", {}),
+    ('list_field_stored', "[(3,)]", {}),
 ]

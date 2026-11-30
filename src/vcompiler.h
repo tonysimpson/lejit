@@ -520,16 +520,13 @@ vinfo_xdecref(vinfo_t *vi, PsycoObject *po)
         vinfo_decref(vi, po);
 }
 
-/* promoting out of virtual-time */
+/* promoting out of virtual-time (psyco_compute_virtual) */
+EXTERNFN bool
+psyco_compute_virtual(PsycoObject *po, vinfo_t *vi);
 PSY_INLINE bool
 compute_vinfo(vinfo_t *vi, PsycoObject *po)
 {
-    if (is_virtualtime(vi->source)) {
-        if (!VirtualTime_Get(vi->source)->compute_fn(po, vi))
-            return false;
-        extra_assert(!is_virtualtime(vi->source));
-    }
-    return true;
+    return !is_virtualtime(vi->source) || psyco_compute_virtual(po, vi);
 }
 EXTERNFN bool
 psyco_limit_nested_weight(PsycoObject *po, vinfo_array_t *array, int nw_index,
