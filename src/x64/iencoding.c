@@ -1589,7 +1589,7 @@ vr_static_object(PyObject *o)
     if (o == NULL || o == Py_None || o == Py_True || o == Py_False ||
         o == Py_Ellipsis || o == Py_NotImplemented)
         return true;
-    if (PyType_Check(o))
+    if (LE_TYPE_CHECK(o))
         return !(((PyTypeObject *)o)->tp_flags & Py_TPFLAGS_HEAPTYPE);
     return false;
 }

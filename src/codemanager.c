@@ -1533,7 +1533,9 @@ scan_node(PyObject *o, char kind)
     if (kind == NODE_GC || kind == NODE_CODE) {
         if (PyCode_Check(o) && has_record(o))
             kind = NODE_CODE;
-        else if (PyObject_IS_GC(o) && Py_TYPE(o)->tp_traverse != NULL)
+        /* a type never readied has no type (LE_TYPE_CHECK) */
+        else if (Py_TYPE(o) != NULL && PyObject_IS_GC(o) &&
+                 Py_TYPE(o)->tp_traverse != NULL)
             kind = NODE_GC;
         else
             return -1;
@@ -2260,7 +2262,7 @@ looks_short_lived(PyObject *o)
         PyFunctionObject *f = (PyFunctionObject *)o;
         return !module_names(f->func_module, f->func_qualname, o);
     }
-    if (!PyType_Check(o) || !(tp->tp_flags & Py_TPFLAGS_HEAPTYPE) ||
+    if (!LE_TYPE_CHECK(o) || !(tp->tp_flags & Py_TPFLAGS_HEAPTYPE) ||
         tp->tp_dealloc != python_class_dealloc)
         return false;
     return !module_names(PyDict_GetItemString(le_type_dict(tp), "__module__"),
@@ -2338,7 +2340,7 @@ holds(le_owner_t *o, source_known_t *sk)
     PyObject *p = (PyObject *)sk->value;
     return (sk->refcount1_flags & (SkFlagPyObj | SkFlagBorrowed)) !=
                SkFlagPyObj ||
-           (PyType_Check(p) &&
+           (LE_TYPE_CHECK(p) &&
             !(((PyTypeObject *)p)->tp_flags & Py_TPFLAGS_HEAPTYPE)) ||
            (o->pins != NULL && o->pins[pin_slot(o, p)] == p);
 }

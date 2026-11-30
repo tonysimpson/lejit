@@ -458,6 +458,11 @@ le_type_dict(PyTypeObject *tp)
 #define le_type_dict(tp) ((tp)->tp_dict)
 #endif
 
+/* PyType_Check, true as well of a static type that never went through
+   PyType_Ready, as some extensions' don't: the only objects whose ob_type
+   is NULL. CPython reaches such a type only through its slots. */
+#define LE_TYPE_CHECK(o) (Py_TYPE(o) == NULL || PyType_Check(o))
+
 typedef unsigned char code_t;
 
 /* Relocations: every place that holds where compiled code is, noted as

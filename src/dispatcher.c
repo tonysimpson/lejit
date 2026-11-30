@@ -3458,7 +3458,7 @@ do_promotion(rt_promotion_t *fs, long key)
             lookup_count_previous_values(fs, &megabuf) >= MEGAMORPHIC_MAX;
         bool not_static_type =
             (pflags & PFlagStaticType) &&
-            (!PyType_Check((PyObject *)key) ||
+            (!LE_TYPE_CHECK((PyObject *)key) ||
              (((PyTypeObject *)key)->tp_flags & Py_TPFLAGS_HEAPTYPE));
         if (past_max && (pflags & PFlagFused)) {
             parked_state_t *ps = &fs->state;
