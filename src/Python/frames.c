@@ -61,6 +61,7 @@
  */
 #include "frames.h"
 #include "pyruntime.h"
+#include "../eval_hook.h"
 #include "genrecord.h"
 #include "../Objects/pobject.h"
 #include "../codemanager.h"
