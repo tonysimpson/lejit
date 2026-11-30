@@ -159,7 +159,8 @@ def thrown(n):
 
 # frames of skipped levels kept past the step that made them, seen from
 # the loop that steps the chain: each is its generator's (a for loop, so
-# that the chain is stepped at its innermost once warm)
+# that the chain is stepped at its innermost once warm). With no levels
+# above, the frame is of the generator the loop steps, which paused.
 def keeping(n, keep):
     for i in range(n):
         yield i
@@ -177,9 +178,9 @@ def frame_seen(f):
 
 def kept_frames(n):
     seen = []
-    for _ in range(200):
+    for i in range(400):
         out, keep = [], []
-        for x in nest(3, holder(n, keeping(n, keep))):
+        for x in nest(i % 2 * 3, holder(n, keeping(n, keep))):
             out.append(x)
             if keep:
                 out.append([frame_seen(f) for f in keep])

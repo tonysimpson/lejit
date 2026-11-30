@@ -47,6 +47,7 @@
 #include "pbltinmodule.h"
 #include "../bytecode.h"
 #include "frames.h"
+#include "genrecord.h"
 #include "pyruntime.h"
 /* le_frame_current, le_frame_set_current */
 #include "../mechanisms/frames.h"
@@ -9061,10 +9062,10 @@ cimpl_get_anext(PyObject *aiter)
     return awaitable;
 }
 
-/* whether the frame being compiled is a record's that has no frame
-   object, at run time: 1, 0, or -1 on an error */
+/* the frame being compiled, at run time: not a record's (0), a record's
+   with no frame object (1), or a record's with one (2); -1 on an error */
 static int
-frame_unseen_record(PsycoObject *po)
+frame_record_state(PsycoObject *po)
 {
     vinfo_t *frame = psyco_frame_words_frame(po), *v;
     condition_code_t cc;
@@ -9099,7 +9100,35 @@ frame_unseen_record(PsycoObject *po)
     vinfo_xdecref(v, po);
     if (cc == CC_ERROR)
         return -1;
-    return !runtime_condition_f(po, cc);
+    return runtime_condition_f(po, cc) ? 2 : 1;
+}
+
+/* whether the frame being compiled is a record's that has no frame
+   object, at run time: 1, 0, or -1 on an error */
+static int
+frame_unseen_record(PsycoObject *po)
+{
+    int state = frame_record_state(po);
+    return state < 0 ? -1 : state == 1;
+}
+
+/* At a pause, a record whose frame had a frame object made for it while
+   it ran becomes its generator, so that the frame object is a paused
+   generator's frame's, as CPython's is */
+static bool
+record_seen_escape(PsycoObject *po)
+{
+    vinfo_t *gen;
+    int state = frame_record_state(po);
+    if (state != 2)
+        return state >= 0;
+    gen = psyco_generic_call(po, le_gen_record_escape_frame,
+                             CfCommonNewRefPyObject, "v",
+                             psyco_frame_words_frame(po));
+    if (gen == NULL)
+        return false;
+    vinfo_decref(gen, po);
+    return true;
 }
 
 /* the word of a record that names the record its yield from steps
@@ -9287,6 +9316,8 @@ yield_resumable(PsycoObject *po, int at, bool after_await)
         vinfo_decref(ok, po);
     }
 #endif
+    if (!record_seen_escape(po))
+        return;
     stack_a[nstack] = NULL;
     po->pr.stack_level = 0;
     po->pr.iblock = 0;
