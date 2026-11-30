@@ -132,11 +132,15 @@ def lowered(levels, how, real):
     f, here = sys._getframe(), 0
     while f is not None:
         f, here = f.f_back, here + 1
-    old = sys.getrecursionlimit()
+    old, err = sys.getrecursionlimit(), sys.stderr
     seen = []
     g = nest(levels, counting())
     if real:
         kept.append(g)
+    # where the chain raises, the levels below the one that raised close
+    # at the low limit and raise too, which CPython reports on stderr,
+    # naming objects by address
+    sys.stderr = None
     try:
         if how == 'for':
             for x in g:
@@ -151,6 +155,7 @@ def lowered(levels, how, real):
         seen.append(('RecursionError', str(e)))
     finally:
         sys.setrecursionlimit(old)
+        sys.stderr = err
         kept.clear()
     return seen
 
