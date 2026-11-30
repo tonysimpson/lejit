@@ -23,6 +23,10 @@ class cached:
         return value
 
 
+# functools.cached_property where there is one (3.8+), else the same kind
+# of descriptor
+cached_property = getattr(functools, 'cached_property', cached)
+
 # the getters' calls; a count kept in the class would change the class
 _calls = [0]
 
@@ -37,7 +41,7 @@ class Index:
         _calls[0] += 1
         return len(self._data) * 2
 
-    @functools.cached_property
+    @cached_property
     def total(self):
         _calls[0] += 1
         return sum(self._data)
