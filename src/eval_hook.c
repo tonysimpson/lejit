@@ -1,3 +1,4 @@
+#include "eval_hook.h"
 #include "Python/frames.h"
 #include "Python/pyruntime.h"
 #include "bytecode.h"

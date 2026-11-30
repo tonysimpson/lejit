@@ -14,16 +14,6 @@
 #include "../mechanisms/frames.h"
 #include "../segments.h"
 
-/* ceval evaluating a frame itself, past the hook (eval_hook.c) */
-EXTERNFN PyObject *
-le_eval_frame_default(le_frame_t *f);
-#if LE_HAS_EVAL_FRAME_POPS
-/* ceval instruments the code of frame 'f' for sys.monitoring now; -1 with
-   an exception set if it can't (eval_hook.c) */
-EXTERNFN int
-le_code_instrument(le_frame_t *f);
-#endif
-
 /* called by psyco_return_barrier as a compiled callee whose frame object
    was kept returns, 'sp' one word below its slot: lets the frame go and
    gives the call's real return address */
@@ -354,14 +344,6 @@ psyco_frame_start_register_frameless(FrameRuntime *fr, PyThreadState *ts,
    new reference */
 EXTERNFN PyFrameObject *
 psyco_frameless_frame(FrameRuntime *fr);
-/* eval_hook.c: the compiled entry for a call of func, or NULL, and a run
-   of it with no real frame */
-EXTERNFN PyObject *
-le_function_entry(PyFunctionObject *func);
-EXTERNFN PyObject *
-le_run_frameless(PyThreadState *tstate, PyObject *codebuf,
-                 PyFunctionObject *func, PyObject *const *args,
-                 Py_ssize_t nargs);
 EXTERNFN void
 psyco_frame_start_unregister(FrameRuntime *fr);
 #ifdef PyFrameLocalsProxy_Check
