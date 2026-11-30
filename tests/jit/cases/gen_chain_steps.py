@@ -115,6 +115,55 @@ def too_deep(n):
         sys.setrecursionlimit(old)
 
 
+# a paused chain stepped once the limit is lowered below its depth: its
+# levels resumed as CPython's yield from resumes them, and a call from the
+# innermost tested against the limit; the top a record or a real generator,
+# stepped by a for loop or next()
+def counting():
+    yield 0
+    yield 1
+    yield run(lambda: deeper(1))
+
+
+kept = []
+
+
+def lowered(levels, how, real):
+    f, here = sys._getframe(), 0
+    while f is not None:
+        f, here = f.f_back, here + 1
+    old = sys.getrecursionlimit()
+    seen = []
+    g = nest(levels, counting())
+    if real:
+        kept.append(g)
+    try:
+        if how == 'for':
+            for x in g:
+                seen.append(x)
+                sys.setrecursionlimit(here + 10)
+        else:
+            seen.append(next(g))
+            sys.setrecursionlimit(here + 10)
+            seen.append(next(g))
+            seen.append(next(g))
+    except RecursionError as e:
+        seen.append(('RecursionError', str(e)))
+    finally:
+        sys.setrecursionlimit(old)
+        kept.clear()
+    return seen
+
+
+# the last round's: before nest is compiled, its yield from is ceval's
+# under an eval hook, which steps through C and tests the limit
+def lowered_limit(levels):
+    for _ in range(3):
+        out = [lowered(levels, how, real) for how in ('for', 'next')
+               for real in (False, True)]
+    return out, compiled(nest)
+
+
 # a skipped level's frame, asked for from inside, cleared or written
 def frame_of(level, n):
     f = sys._getframe(1)
@@ -374,6 +423,7 @@ CASES = [
     ('depth', [(3,)], {}),
     ('too_deep', [(1,)], {'leaks': 'a RecursionError out of a chain of '
                           'generators deeper than the limit leaks on 3.11'}),
+    ('lowered_limit', [(30,)], {}),
     ('skipped_frames', [(3,)], {}),
     ('thrown', [(3,)], {}),
     ('kept_frames', [(3,)], {}),

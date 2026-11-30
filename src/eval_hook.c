@@ -1419,26 +1419,40 @@ chain_is_record(PyGenObject *g)
     return Py_TYPE(g) == &le_gen_record_type;
 }
 
+/* How many levels below the top a chain's walk may go. Where ceval's yield
+   from resumes a frame without testing the limit, as many as it lists:
+   the step of the top made the top's test (psyfunc.c:gen_send). Else no
+   more than the thread may enter, the top's own level taken. */
+static inline int
+chain_room(PyThreadState *ts)
+{
+#if LE_HAS_SEND_GEN_SKIPS_RECURSION_TEST
+    (void)ts;
+    return LE_GEN_CHAIN_MAX;
+#else
+    int room = le_recursion_room(ts) - 1;
+    return room > LE_GEN_CHAIN_MAX ? LE_GEN_CHAIN_MAX : room;
+#endif
+}
+
 /* The levels of the chain from the record 'top' down: lv[0] is the top,
    lv[k] the innermost, k returned. A level's word names the next while it
    is paused at that yield from (pycompiler.c:yield_resumable); the walk
    goes on while the next is a record, and, where sys.monitoring has tools
-   of a code's own, its code has no monitoring data. No deeper than the count
-   of levels the thread may enter allows, so that RecursionError comes from the
-   innermost's own yield from, where CPython raises it. '*one' is the code of
-   every level, if they share one, else NULL. */
+   of a code's own, its code has no monitoring data. No deeper than chain_room
+   allows, so that where ceval tests each level RecursionError comes from
+   the innermost's own yield from, where CPython raises it. '*one' is the
+   code of every level, if they share one, else NULL. */
 static int
 chain_walk(PyThreadState *ts, PyGenObject *top, PyGenObject **lv,
            PyCodeObject **one)
 {
-    int k = 0, room = le_recursion_room(ts) - 1; /* the top's own */
+    int k = 0, room = chain_room(ts);
     PyCodeObject *co = le_frame_code(CHAIN_FRAME(top));
     *one = co;
     lv[0] = top;
     if (!chain_is_record(top))
         return 0;
-    if (room > LE_GEN_CHAIN_MAX)
-        room = LE_GEN_CHAIN_MAX;
     /* a record held at a yield from is paused while its holder is, and
        one that a frame object was made for escapes at its pause or the
        step's end: that it is still a record says enough */
@@ -1477,8 +1491,9 @@ chain_entry(le_frame_t *f)
 /* One step of the paused level 'g' from C, as compiled code makes it
    (psyfunc.c:gen_send), on the compiled entry at its place: sent 'sent'
    (borrowed). Tracing, the eval hook and pending events are the chain
-   step's to have tested. As le_iter_send; -2, with nothing done, where it
-   has no entry there (chain_entry). */
+   step's to have tested, and the level is counted as ceval resumes it
+   from its parent's yield from or by the return into it. As le_iter_send;
+   -2, with nothing done, where it has no entry there (chain_entry). */
 static int
 chain_run(PyThreadState *ts, PyGenObject *g, PyObject *sent, PyObject *out[])
 {
@@ -1491,7 +1506,11 @@ chain_run(PyThreadState *ts, PyGenObject *g, PyObject *sent, PyObject *out[])
     long args[2];
     if (codebuf == NULL)
         return -2;
+#if LE_HAS_SEND_GEN_SKIPS_RECURSION_TEST
+    if (le_recursion_enter_untested(ts))
+#else
     if (le_recursion_enter(ts))
+#endif
         return -1;
     /* as gen_send_ex2 starts the run */
 #if !LE_HAS_INTERPRETER_FRAME
@@ -1782,13 +1801,11 @@ le_gen_chain_enter(PyThreadState *ts, PyObject *top)
 {
     /* chain_walk's walk, the levels not listed */
     PyGenObject *g = (PyGenObject *)top, *c;
-    int k = 0, room = le_recursion_room(ts) - 1;
+    int k = 0, room = chain_room(ts);
     uintptr_t mixed = 0;
 #if LE_HAS_MONITORING
     PyCodeObject *co = le_frame_code(CHAIN_FRAME(g));
 #endif
-    if (room > LE_GEN_CHAIN_MAX)
-        room = LE_GEN_CHAIN_MAX;
     for (; k < room; k++, g = c) {
         c = (PyGenObject *)g->gi_weakreflist;
         if (c == NULL || ((uintptr_t)c & LE_GEN_CHAIN_TOP) ||

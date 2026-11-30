@@ -3438,6 +3438,36 @@ chain_paused(PsycoObject *po, vinfo_t *vts, vinfo_t *vobj, PyCodeObject *co,
 #endif
 }
 
+/* Whether ceval counts the frame of this step of a generator without
+   testing the limit: its specialised yield from (SEND_GEN, 'out') where
+   it does, not a for loop, a step from C ('through_c') nor an async
+   generator's asend ('vasend') */
+static bool
+step_skips_recursion_test(vinfo_array_t *out, int through_c, vinfo_t *vasend)
+{
+    return LE_HAS_SEND_GEN_SKIPS_RECURSION_TEST && out != NULL &&
+           through_c == LE_C_NONE && vasend == NULL;
+}
+
+/* the step's own level counted in 'vts', the way 'through_c', tested
+   unless 'untested': 1 if counted, 0 if a test would fail (nothing
+   counted), -1 with an exception set in 'po' */
+static int
+step_enter(PsycoObject *po, vinfo_t *vts, int through_c, bool untested)
+{
+#if LE_HAS_SEND_GEN_SKIPS_RECURSION_TEST
+    if (untested)
+        return through_c != LE_C_NONE
+                   ? count_c_recursive_call_or_not(po, vts, through_c)
+                   : (count_recursive_call(po, vts) ? 1 : -1);
+#else
+    (void)untested;
+#endif
+    return through_c != LE_C_NONE
+               ? enter_c_recursive_call_or_not(po, vts, through_c)
+               : enter_recursive_call_or_not(po, vts);
+}
+
 /* Compiled code's step of the generator 'vgen' (next(), a for loop, or
    send(varg) when 'varg' isn't NULL), which gen_send_ex2 would run
    compiled (eval_hook.c:le_gen_iternext): a direct call of the compiled
@@ -3603,6 +3633,19 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
         if (r != 0) {
             vinfo_xdecref(ventry, po);
             vinfo_xdecref(vbase, po);
+#if LE_HAS_SEND_GEN_SKIPS_RECURSION_TEST
+            /* the levels below the top resume untested, as SEND_GEN
+               resumes them (step_enter): the top's own test is here,
+               where its step makes one */
+            if (r > 0 && !step_skips_recursion_test(out, through_c, NULL)) {
+                condition_code_t cc = call_count_over(po, vts);
+                r = cc == CC_ERROR ? -1 : runtime_condition_f(po, cc) ? 0 : 1;
+                if (r == 0) {
+                    vinfo_decref(vts, po);
+                    goto generic;
+                }
+            }
+#endif
             v = r < 0 ? NULL
                       : gen_chain_inner(po, vts, vobj, co, varg, send, out,
                                         through_c);
@@ -3611,10 +3654,13 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
         }
         r = 1;
     }
+    /* a chain's innermost, or its parent when it ended, is resumed by its
+       parent's yield from, or by the return into it */
     if (r == 1)
-        r = through_c != LE_C_NONE
-                ? enter_c_recursive_call_or_not(po, vts, through_c)
-                : enter_recursive_call_or_not(po, vts);
+        r = step_enter(
+            po, vts, through_c,
+            chain != NULL ? LE_HAS_SEND_GEN_SKIPS_RECURSION_TEST
+                          : step_skips_recursion_test(out, through_c, vasend));
     if (r <= 0) {
         vinfo_decref(vts, po);
         vinfo_xdecref(ventry, po);

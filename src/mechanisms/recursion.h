@@ -157,6 +157,8 @@ le_recursion_leave(PyThreadState *ts)
    ceval's CALL_EX_PY does (le_recursion_enter_untested). The call clears
    it once made. */
 EXTERNVAR PyObject *le_ex_callee;
+#endif
+#if LE_HAS_EX_CALL_SKIPS_RECURSION_TEST || LE_HAS_SEND_GEN_SKIPS_RECURSION_TEST
 /* le_recursion_enter, the Python count taken without its test */
 static inline int
 le_recursion_enter_untested(PyThreadState *ts)
@@ -479,14 +481,10 @@ enter_recursive_call(PsycoObject *po, vinfo_t *vts)
     return enter_recursive_levels(po, vts, 1);
 }
 
-#if LE_HAS_EX_CALL_SKIPS_RECURSION_TEST
-typedef struct {
-    long value;
-} long_slot_t;
-#define LONG_value FMUT(DEF_FIELD(long_slot_t, value, NO_PREV_FIELD))
-
+#if LE_HAS_EX_CALL_SKIPS_RECURSION_TEST || LE_HAS_SEND_GEN_SKIPS_RECURSION_TEST
 /* one call counted in thread state 'vts' without the limit's test, as
-   CALL_EX_PY counts its frame: false with an exception set in 'po' */
+   CALL_EX_PY counts its frame, and SEND_GEN the generator's it resumes:
+   false with an exception set in 'po' */
 static inline bool
 count_recursive_call(PsycoObject *po, vinfo_t *vts)
 {
@@ -496,6 +494,13 @@ count_recursive_call(PsycoObject *po, vinfo_t *vts)
     vinfo_decref(vdepth, po);
     return true;
 }
+#endif
+
+#if LE_HAS_EX_CALL_SKIPS_RECURSION_TEST
+typedef struct {
+    long value;
+} long_slot_t;
+#define LONG_value FMUT(DEF_FIELD(long_slot_t, value, NO_PREV_FIELD))
 
 /* le_ex_callee set to 'v', a function or 0: false with an exception set
    in 'po' */
@@ -788,6 +793,40 @@ enter_c_recursive_call_or_not(PsycoObject *po, vinfo_t *vts, int through_c)
     return enter_recursive_call_or_not(po, vts);
 #endif
 }
+
+#if LE_HAS_SEND_GEN_SKIPS_RECURSION_TEST
+/* enter_c_recursive_call_or_not, the Python count taken without its
+   test: 1 if counted, 0 if the C check would fail (nothing counted), -1
+   with an exception set in 'po' */
+static inline int
+count_c_recursive_call_or_not(PsycoObject *po, vinfo_t *vts, int through_c)
+{
+#if LE_C_RECURSION_CHECKED
+    condition_code_t cc = c_recursion_low(po, vts, through_c);
+    if (cc == CC_ERROR)
+        return -1;
+    if (runtime_condition_f(po, cc))
+        return c_recursion_give(po, vts, through_c) ? 0 : -1;
+#else
+    (void)through_c;
+#endif
+    return count_recursive_call(po, vts) ? 1 : -1;
+}
+
+/* the condition under which a call's test of the Python count in thread
+   state 'vts' would fail, nothing counted */
+static inline condition_code_t
+call_count_over(PsycoObject *po, vinfo_t *vts)
+{
+    condition_code_t cc;
+    vinfo_t *vcount = psyco_get_field(po, vts, TSTATE_depth);
+    if (vcount == NULL)
+        return CC_ERROR;
+    cc = integer_cmp_i(po, vcount, 1, Py_LT);
+    vinfo_decref(vcount, po);
+    return cc;
+}
+#endif
 
 /* consumes 'vts'; false with an exception set in 'po' */
 static inline bool
