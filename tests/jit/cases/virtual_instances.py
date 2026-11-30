@@ -339,6 +339,49 @@ def gen_consumed(n):
     return total, found
 
 
+def items_of(o):
+    return o.items
+
+
+def list_field(n):
+    # made real with a virtual list as an attribute: where it is stored,
+    # and where it is passed to a call
+    holder = C()
+    o = C()
+    o.items = [n]
+    holder.o = o
+    p = C()
+    p.items = [n, n]
+    return holder.o.items, items_of(p)
+
+
+def function_field(n):
+    # made real with a function made here as an attribute
+    o = C()
+
+    def f(a):
+        return a + n
+    o.f = f
+    keys = sorted(items_of_dict(o))
+    return o.f is f, o.__dict__['f'] is f, o.f(1), keys
+
+
+def items_of_dict(o):
+    return o.__dict__
+
+
+def method_field(n):
+    # made real with a bound method as an attribute, as
+    # test_xml_etree's writer.write = raw.write
+    raw = []
+    o = C()
+    o.write = raw.append
+    o.seekable = lambda: True
+    keys = sorted(items_of_dict(o))
+    o.write(n)
+    return raw, o.seekable(), keys
+
+
 CASES = [
     ('plain_loop', "[(1000,)]", {}),
     ('escapes', "[(3,)]", {}),
@@ -366,4 +409,7 @@ CASES = [
     ('self_held', "[(3,)]", {}),
     ('gen_paused', "[(3,)]", {}),
     ('gen_consumed', "[(3,)]", {}),
+    ('list_field', "[(3,)]", {}),
+    ('function_field', "[(3,)]", {}),
+    ('method_field', "[(3,)]", {}),
 ]
