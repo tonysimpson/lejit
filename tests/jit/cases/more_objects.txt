@@ -147,6 +147,8 @@ keyword_dict_callees.many                          3.7,3.8                      
 lazy_imports.from_proxy                            3.15,3.16                          not looked at yet
 lazy_imports.global_reified                        3.15,3.16                          not looked at yet
 lazy_imports.missing_reified                       3.15,3.16                          not looked at yet
+len_calls.bad_result_traceback                     3.14,3.15,3.16                     not looked at yet, as callable_instances.tracebacks
+len_calls.raised_traceback                         3.14,3.15,3.16                     not looked at yet, as callable_instances.tracebacks
 list_slices.bounds                                 3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 list_slices.stores                                 3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 load_guards.bases_assigned                         3.14,3.15,3.16                     not looked at yet
