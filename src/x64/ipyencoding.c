@@ -1143,14 +1143,18 @@ psyco_inline_store_end(PsycoObject *po, inline_store_t *s)
        perturb >>= 5; i = (i*5 + perturb + 1) & mask
        rax = indices[i]; cmp rax, -1; jne LOOP; jmp NONE
    with 'keys' (a managed dict's values, at the values pointer):
-     rcx = OBJ; r8 = [OBJ + dictoffset]; test r8, r8; jz MISS
+     rcx = OBJ; r8 = [OBJ + dictoffset]; test r8, r8; jz DICT
      (or, with the values in the object, test [OBJ + dictoffset + valid];
-     jz MISS; r8 = OBJ, and the array is further on)
-     r9 = keys, rdx = cache
+     jz DICT; r8 = OBJ, and the array is further on)
+     r9 = keys
+     KEYS: rdx = cache
      cmp [r9 + kword*8], name; je PRESENT
      cmp [r9 + dk_nentries], [rdx + nentries]; jne MISS
      xor RG, RG; jmp DONE
      PRESENT: RG = [r8 + ix*8]; jmp DONE
+     DICT: rsi = the dict made: none, MISS; combined, the probe below;
+     split: r8 = its values, r9 = keys, cmp r9, [rsi + ma_keys]; jne MISS;
+     jmp KEYS
    MISS: rdi = rcx, rsi = cache; call miss_glue; RG = rax
    DONE:
 
@@ -1255,14 +1259,16 @@ inline_load_body(PsycoObject *po, code_t *code, inline_load_t *s, reg_t rg,
     }
     if (IN_VALUES(s)) {
 #if LE_MANAGED_VALUES
-        code_t *jpresent;
+        code_t *jpresent, *in_keys;
         long values_at = 0;       /* the values' array, from R8 */
+        long dict_values_at = 0;  /* the array of a split dict's values */
         MOV_R_R(REG_X64_RCX, ro); /* for the miss call */
 #if LE_HAS_INLINE_VALUES
         TEST_I8_BO(ro, s->dictoffset + LE_VALUES_VALID, 1);
         NEAR_JCC(CC_E, jdict, ndict); /* no longer its attributes */
         LEA_R_O(REG_X64_R8, ro, s->dictoffset);
         values_at = LE_VALUES_ARRAY;
+        dict_values_at = LE_VALUES_ARRAY;
 #elif LE_HAS_TAGGED_DICT_OR_VALUES
         TEST_I8_BO(ro, s->dictoffset, 1);
         NEAR_JCC(CC_E, jdict, ndict); /* the dict, or none */
@@ -1274,6 +1280,7 @@ inline_load_body(PsycoObject *po, code_t *code, inline_load_t *s, reg_t rg,
         NEAR_JCC(CC_E, jdict, ndict); /* the dict was made */
 #endif
         LOAD_ADDRESS(REG_X64_R9, s->keys);
+        in_keys = code;
         LOAD_ADDRESS(REG_X64_RDX, s->cache);
         MOV_R_O(REG_X64_RAX, REG_X64_RDX, offsetof(store_cache_t, kword));
         MOV_R_X8(REG_X64_RAX, REG_X64_R9, 0, REG_X64_RAX, 8);
@@ -1298,7 +1305,21 @@ inline_load_body(PsycoObject *po, code_t *code, inline_load_t *s, reg_t rg,
         MOV_R_O(REG_X64_R8, REG_X64_RSI, CPY_OFFSET(PyDictObject, ma_values));
         TEST_R_R(REG_X64_R8, REG_X64_R8);
         NEAR_JCC(CC_E, jdict, ndict); /* combined: the probe */
-        NEAR_JMP(jmiss, nmiss);
+        /* split, on the class keys: their values, read as the object's */
+        LOAD_ADDRESS(REG_X64_R9, s->keys);
+        CMP_R_O8(REG_X64_R9, REG_X64_RSI, CPY_OFFSET(PyDictObject, ma_keys));
+        NEAR_JCC(CC_NE, jmiss, nmiss);
+        if (dict_values_at != values_at)
+            LEA_R_O(REG_X64_R8, REG_X64_R8, dict_values_at - values_at);
+        if (in_keys - (code + 2) >= -128) {
+            SHORT_BACK(-1, in_keys);
+        }
+        else {
+            WRITE_1(0xE9);
+            *(dword_t *)code = REL32(code + 4, in_keys);
+            code += 4;
+            le_trace_jump(code - 5, in_keys);
+        }
 #endif
     }
     /* the probe reads entries that hold their hash, which keys with a kind

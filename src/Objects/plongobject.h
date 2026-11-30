@@ -63,11 +63,6 @@ PsycoLong_MediumValue(PsycoObject *po, vinfo_t *v, vinfo_t **pval);
    the path where it has more than one digit; -1 on error or promotion */
 EXTERNFN int
 PsycoLong_Word(PsycoObject *po, vinfo_t *v, vinfo_t **pw);
-/* a new reference to a word with the sign of the int: a virtual int's
-   word, a real int's ob_size (or, where ints have an lv_tag, 1, 0 or -1);
-   NULL on error */
-EXTERNFN vinfo_t *
-PsycoLong_Sign(PsycoObject *po, vinfo_t *v);
 /* the run-time condition that a real int has at most n digits; CC_ERROR
    on error */
 EXTERNFN condition_code_t

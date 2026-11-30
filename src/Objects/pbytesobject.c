@@ -100,17 +100,11 @@ bytes_length(PsycoObject *po, vinfo_t *a)
     return psyco_get_field(po, a, FIX_size);
 }
 
-static void
-gen_bytesobject_init(void)
-{
-    Psyco_DefineMeta(PyBytes_Type.tp_as_sequence->sq_length, bytes_length);
-}
-
 INITIALIZATIONFN
 void
 psy_bytesobject_init(void)
 {
     bytes_subscript = PyBytes_Type.tp_as_mapping->mp_subscript;
-    gen_bytesobject_init();
+    Psyco_DefineMeta(PyBytes_Type.tp_as_sequence->sq_length, bytes_length);
     Psyco_DefineMeta(bytes_subscript, pbytes_subscript);
 }

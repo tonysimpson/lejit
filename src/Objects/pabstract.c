@@ -18,6 +18,15 @@
 #include "../Modules/pcffi.h"
 #include "../Modules/pctypes.h"
 
+static bool
+PsycoSequence_SetItem(PsycoObject *po, vinfo_t *o, vinfo_t *i, vinfo_t *value);
+
+static bool
+PsycoSequence_DelItem(PsycoObject *po, vinfo_t *o, vinfo_t *i);
+
+static vinfo_t *
+PsycoMapping_Size(PsycoObject *po, vinfo_t *vi);
+
 /* abstract.c's type_error: msg has one %.200s for the type's name */
 static vinfo_t *
 type_error_tp(PsycoObject *po, const char *msg, PyTypeObject *tp)
@@ -123,8 +132,9 @@ psyco_vectorcall_as_direct(PsycoObject *po, vinfo_t *callable, vinfo_t **args,
 }
 #endif
 
-DEFINEFN
-vinfo_t *
+/* psyco_vectorcall_as_direct for a virtual tuple of arguments and kw known
+   to be NULL or pending keywords (pdictobject.h) */
+static vinfo_t *
 psyco_vectorcall_tuple(PsycoObject *po, vinfo_t *callable, vinfo_t *args,
                        vinfo_t *kw)
 {
@@ -1670,7 +1680,7 @@ PsycoSequence_GetItem(PsycoObject *po, vinfo_t *s, vinfo_t *i)
     return type_error(po, LE_MSG_SEQ_NO_GET, s);
 }
 
-DEFINEFN bool
+static bool
 PsycoSequence_SetItem(PsycoObject *po, vinfo_t *s, vinfo_t *i, vinfo_t *o)
 {
     PyTypeObject *tp_s = Psyco_NeedType(po, s);
@@ -1769,7 +1779,7 @@ PsycoSequence_SetItem(PsycoObject *po, vinfo_t *s, vinfo_t *i, vinfo_t *o)
     return false;
 }
 
-DEFINEFN bool
+static bool
 PsycoSequence_DelItem(PsycoObject *po, vinfo_t *s, vinfo_t *i)
 {
     PyTypeObject *tp_s = Psyco_NeedType(po, s);
@@ -1900,7 +1910,7 @@ PsycoSequence_Contains(PsycoObject *po, vinfo_t *seq, vinfo_t *ob)
 
 /* Operations on mappings */
 
-DEFINEFN vinfo_t *
+static vinfo_t *
 PsycoMapping_Size(PsycoObject *po, vinfo_t *o)
 {
     PyTypeObject *tp_o = Psyco_NeedType(po, o);

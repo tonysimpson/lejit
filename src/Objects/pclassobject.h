@@ -10,9 +10,6 @@
 
 /* Instance methods: METHOD_im_func, METHOD_im_self and their indices are
    in pobject.h */
-EXTERNFN vinfo_t *
-pinstancemethod_call(PsycoObject *po, vinfo_t *methobj, vinfo_t *arg,
-                     vinfo_t *kw);
 
 /***************************************************************/
 /***   Virtual-time object builder                           ***/

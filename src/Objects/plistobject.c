@@ -651,8 +651,7 @@ plist_ass_item(PsycoObject *po, vinfo_t *a, vinfo_t *i, vinfo_t *v)
     return ok ? VINFO_OK : NULL;
 }
 
-DEFINEFN
-vinfo_t *
+static vinfo_t *
 psyco_plist_concat(PsycoObject *po, vinfo_t *a, vinfo_t *b)
 {
     PyTypeObject *btp = Psyco_NeedType(po, b);
@@ -845,19 +844,13 @@ list_length(PsycoObject *po, vinfo_t *a)
     return psyco_get_field(po, a, VAR_size);
 }
 
-static void
-gen_listobject_init(void)
-{
-    Psyco_DefineMeta(PyList_Type.tp_as_sequence->sq_length, list_length);
-}
-
 INITIALIZATIONFN
 void
 psy_listobject_init(void)
 {
     PyMappingMethods *mm;
     PySequenceMethods *m = PyList_Type.tp_as_sequence;
-    gen_listobject_init();
+    Psyco_DefineMeta(PyList_Type.tp_as_sequence->sq_length, list_length);
     Psyco_DefineMeta(m->sq_item, plist_item);
     Psyco_DefineMeta(m->sq_ass_item, plist_ass_item);
     Psyco_DefineMeta(m->sq_concat, psyco_plist_concat);

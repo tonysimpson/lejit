@@ -215,7 +215,22 @@ le_recursion_leave(PyThreadState *ts)
 #endif
 #ifndef LE_KEEPS_RECURSION_LIMIT
 #define LE_KEEPS_RECURSION_LIMIT 0
+#endif /* how many more Python levels the thread may enter before its count \
+    reaches the limit, none of them tested against it */
+static inline int
+le_recursion_room(PyThreadState *ts)
+{
+#if LE_HAS_PY_RECURSION_REMAINING
+    return ts->py_recursion_remaining;
+#elif LE_HAS_RECURSION_REMAINING
+    return ts->recursion_remaining;
+#elif LE_HAS_INTERP_RECURSION_LIMIT
+    return *le_recursion_limit - ts->recursion_depth;
+#else
+    return ts->overflowed ? 0 : _Py_CheckRecursionLimit - ts->recursion_depth;
 #endif
+}
+
 /* the count compiled code changes, and by how much for one call */
 #if LE_HAS_PY_RECURSION_REMAINING
 #define LE_RECURSION_COUNT py_recursion_remaining

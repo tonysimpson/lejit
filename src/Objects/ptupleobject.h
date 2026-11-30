@@ -44,6 +44,12 @@ PsycoTuple_Load(vinfo_t *tuple);
    all, and the function's parameters bound how many there are */
 EXTERNFN int
 PsycoTuple_LoadDefaults(vinfo_t *tuple);
+/* A run-time tuple as a virtual tuple of its items, its length promoted:
+   a new reference, the tuple itself where it is longer than
+   PsycoTuple_Load loads, or NULL to stop (the promotion or an exception
+   in 'po') */
+EXTERNFN vinfo_t *
+PsycoTuple_LengthPromoted(PsycoObject *po, vinfo_t *tuple);
 
 /* A virtual tuple passed to a separately compiled callee shares one
    identity word, a machine-stack word of the frame that made it, whose

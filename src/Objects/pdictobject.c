@@ -412,20 +412,6 @@ dict_setdefault(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
     }
 }
 
-static void
-gen_dictobject_init(void)
-{
-    Psyco_DefineMeta(PyDict_Type.tp_as_mapping->mp_length, dict_length);
-}
-static void
-gen_dictobject_methods_init(void)
-{
-    cfunc_dict_get =
-        Psyco_DefineMethodFn(&PyDict_Type, "get", METH_FASTCALL, &dict_get);
-    cfunc_dict_setdefault = Psyco_DefineMethodFn(
-        &PyDict_Type, "setdefault", METH_FASTCALL, &dict_setdefault);
-}
-
 /* The exact-str key probe of d[k], k in d and d[k] = v. A dict whose keys
    are all exact str looks a key up with lookdict_unicode or
    lookdict_unicode_nodummy (dk_lookup), or where keys have a kind,
@@ -1071,13 +1057,14 @@ INITIALIZATIONFN
 void
 psy_dictobject_init(void)
 {
-    gen_dictobject_init();
-    gen_dictobject_methods_init();
+    Psyco_DefineMeta(PyDict_Type.tp_as_mapping->mp_length, dict_length);
+    cfunc_dict_get =
+        Psyco_DefineMethodFn(&PyDict_Type, "get", METH_FASTCALL, &pdict_get);
+    cfunc_dict_setdefault = Psyco_DefineMethodFn(
+        &PyDict_Type, "setdefault", METH_FASTCALL, &dict_setdefault);
     /* a dict is mutable: made real before any call it would go into */
     INIT_SVIRTUAL_NOCALL(psyco_pending_keywords, compute_pending_keywords,
                          NW_VLISTS);
     no_names = PyTuple_New(0);
     define_str_probes();
-    if (cfunc_dict_get != NULL)
-        Psyco_DefineMeta(cfunc_dict_get, pdict_get);
 }

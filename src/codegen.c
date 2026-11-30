@@ -20,6 +20,12 @@
 #include "Objects/plistobject.h"
 #include "initialize.h"
 
+static void
+psyco_note_call_site(PsycoObject *po, int lasti);
+
+static vinfo_t *
+integer_lshift_i(PsycoObject *po, vinfo_t *v1, long counter);
+
 /*** The processor-independent part of the code generator. ***/
 
 DEFINEFN
@@ -467,8 +473,7 @@ psyco_release_notes(int *notes, int n)
     }
 }
 
-DEFINEFN
-void
+static void
 psyco_note_call_site(PsycoObject *po, int lasti)
 {
     struct locals_map_s *map;
@@ -984,8 +989,7 @@ integer_lshift(PsycoObject *po, vinfo_t *v1, vinfo_t *v2)
     return BINARY_INSTR_LSHIFT(false);
 }
 
-DEFINEFN
-vinfo_t *
+static vinfo_t *
 integer_lshift_i(PsycoObject *po, vinfo_t *v1, long counter)
 {
     GENERIC_BINARY_HEADER_i;

@@ -11,9 +11,15 @@
 #include "../mergepoints.h"
 #include "../initialize.h"
 
+#if LE_HAS_SUM_COMPENSATED
+static bool
+psyco_sum_start(PsycoObject *po, vinfo_t *start, int *phase, vinfo_t **acc,
+                vinfo_t **comp);
+#endif
+
 /* the metas of Python/bltinmodule.c's abs, callable, delattr, divmod,
    getattr, hasattr, hash, id, isinstance, issubclass, len, pow and setattr;
-   gen_bltinmodule_init registers them. The rest of this file is LeJIT's
+   psyco_bltinmodule_init registers them. The rest of this file is LeJIT's
    own, each with its reason. */
 /* the C functions, for the fallbacks: set by the registration */
 static PyCFunction cfunc_builtin_abs;
@@ -285,36 +291,6 @@ builtin_setattr(PsycoObject *po, vinfo_t *module, vinfo_t *vargs)
     return psyco_vi_None();
 }
 #undef ARG
-
-static void
-gen_bltinmodule_init(PyObject *md)
-{
-    cfunc_builtin_abs = Psyco_DefineModuleFn(md, "abs", METH_O, &builtin_abs);
-    cfunc_builtin_callable =
-        Psyco_DefineModuleFn(md, "callable", METH_O, &builtin_callable);
-    cfunc_builtin_delattr =
-        Psyco_DefineModuleFn(md, "delattr", METH_FASTCALL, &builtin_delattr);
-    cfunc_builtin_divmod =
-        Psyco_DefineModuleFn(md, "divmod", METH_FASTCALL, &builtin_divmod);
-    cfunc_builtin_getattr =
-        Psyco_DefineModuleFn(md, "getattr", METH_FASTCALL, &builtin_getattr);
-    cfunc_builtin_hasattr =
-        Psyco_DefineModuleFn(md, "hasattr", METH_FASTCALL, &builtin_hasattr);
-    cfunc_builtin_hash =
-        Psyco_DefineModuleFn(md, "hash", METH_O, &builtin_hash);
-    cfunc_builtin_id = Psyco_DefineModuleFn(md, "id", METH_O, &builtin_id);
-    cfunc_builtin_isinstance = Psyco_DefineModuleFn(
-        md, "isinstance", METH_FASTCALL, &builtin_isinstance);
-    cfunc_builtin_issubclass = Psyco_DefineModuleFn(
-        md, "issubclass", METH_FASTCALL, &builtin_issubclass);
-    cfunc_builtin_len = Psyco_DefineModuleFn(md, "len", METH_O, &builtin_len);
-    cfunc_builtin_next =
-        Psyco_DefineModuleFn(md, "next", METH_FASTCALL, &builtin_next);
-    cfunc_builtin_pow =
-        Psyco_DefineModuleFn(md, "pow", POW_FLAGS, &builtin_pow);
-    cfunc_builtin_setattr =
-        Psyco_DefineModuleFn(md, "setattr", METH_FASTCALL, &builtin_setattr);
-}
 
 static PyCFunction cimpl_globals;
 static PyCFunction cimpl_min;
@@ -996,8 +972,7 @@ fail:
 }
 
 /* the start of a sum(): 'start' is its start argument, or NULL for 0 */
-DEFINEFN
-bool
+static bool
 psyco_sum_start(PsycoObject *po, vinfo_t *start, int *phase, vinfo_t **acc,
                 vinfo_t **comp)
 {
@@ -1556,7 +1531,31 @@ psyco_bltinmodule_init(void)
     PyObject *md = Psyco_DefineMetaModule("builtins");
     PyObject *min;
 
-    gen_bltinmodule_init(md);
+    cfunc_builtin_abs = Psyco_DefineModuleFn(md, "abs", METH_O, &builtin_abs);
+    cfunc_builtin_callable =
+        Psyco_DefineModuleFn(md, "callable", METH_O, &builtin_callable);
+    cfunc_builtin_delattr =
+        Psyco_DefineModuleFn(md, "delattr", METH_FASTCALL, &builtin_delattr);
+    cfunc_builtin_divmod =
+        Psyco_DefineModuleFn(md, "divmod", METH_FASTCALL, &builtin_divmod);
+    cfunc_builtin_getattr =
+        Psyco_DefineModuleFn(md, "getattr", METH_FASTCALL, &builtin_getattr);
+    cfunc_builtin_hasattr =
+        Psyco_DefineModuleFn(md, "hasattr", METH_FASTCALL, &builtin_hasattr);
+    cfunc_builtin_hash =
+        Psyco_DefineModuleFn(md, "hash", METH_O, &builtin_hash);
+    cfunc_builtin_id = Psyco_DefineModuleFn(md, "id", METH_O, &builtin_id);
+    cfunc_builtin_isinstance = Psyco_DefineModuleFn(
+        md, "isinstance", METH_FASTCALL, &builtin_isinstance);
+    cfunc_builtin_issubclass = Psyco_DefineModuleFn(
+        md, "issubclass", METH_FASTCALL, &builtin_issubclass);
+    cfunc_builtin_len = Psyco_DefineModuleFn(md, "len", METH_O, &builtin_len);
+    cfunc_builtin_next =
+        Psyco_DefineModuleFn(md, "next", METH_FASTCALL, &builtin_next);
+    cfunc_builtin_pow =
+        Psyco_DefineModuleFn(md, "pow", POW_FLAGS, &builtin_pow);
+    cfunc_builtin_setattr =
+        Psyco_DefineModuleFn(md, "setattr", METH_FASTCALL, &builtin_setattr);
 #define DEFMETA(name, flags) \
     cimpl_##name = Psyco_DefineModuleFn(md, #name, flags, &pbuiltin_##name)
     DEFMETA(globals, METH_NOARGS);

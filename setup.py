@@ -164,12 +164,14 @@ sources = find_sources(PROCESSOR)
 # than the module: list every header and .c file
 depends = sorted(set(glob.glob('./src/**/*.h', recursive=True) +
                      glob.glob('./src/**/*.c', recursive=True)))
-# switching LEJIT_DEV_TRACE must also rebuild: remember the
-# options, and remove the built module when they change (distutils compares
-# whole seconds, so a fresh stamp file alone is not reliably "newer").
+# switching LEJIT_DEV_TRACE, CFLAGS or CPPFLAGS must also rebuild: remember
+# the options, and remove the built module when they change (distutils
+# compares whole seconds, so a fresh stamp file alone is not reliably
+# "newer").
 # Each CPython version has its own stamp and module (its extension suffix),
 # so building for one leaves the other's alone
-config = repr((macros, extra_compile_args, extra_link_args))
+config = repr((macros, extra_compile_args, extra_link_args,
+               os.environ.get('CFLAGS'), os.environ.get('CPPFLAGS')))
 version = '%d.%d' % sys.version_info[:2]
 module = 'lejit/_core' + sysconfig.get_config_var('EXT_SUFFIX')
 stamp = os.path.join('build', 'le_config-%s.stamp' % version)

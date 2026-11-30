@@ -75,7 +75,11 @@ fpo_unfreeze(FrozenPsycoObject *fpo);
    after the checks before it. A state with a pending pseudo-exception, or
    whose 'fix' is too deep or under a constant, stays live. What only a
    live state uses and what only a frozen one does share their bytes;
-   'live' says which is there. */
+   'live' says which is there.
+   The first block compiled from a frozen state may take its frozen form
+   as its snapshot (psyco_park_offer); the parked state then reads that
+   snapshot, holding the block ('fz.fz_respawned_from'), with 'fix'
+   constant in it, and puts back 'fix_was', its source when parked. */
 #ifndef PARK_LIVE_MAX
 #define PARK_LIVE_MAX 4096
 #endif
@@ -95,6 +99,7 @@ typedef struct parked_state_s {
             unsigned long mp_serial;
             int respawn_cnt, stack_base, stack_level;
             short fixpath[FIXPATH_MAX]; /* ended by -1 if shorter */
+            Source fix_was;
         };
     };
 } parked_state_t;
@@ -107,6 +112,16 @@ psyco_park(parked_state_t *ps, PsycoObject *po, vinfo_t *fix);
    a copy), a frozen one is unfrozen afresh */
 EXTERNFN PsycoObject *
 psyco_unpark(parked_state_t *ps, vinfo_t **fix);
+/* The next block made for 'po' at no merge point
+   (codemanager.c:codebuf_new), unless 'po' is compared at a merge point
+   first, takes the frozen form of 'ps' as its snapshot, with the fix in
+   it, instead of building one. 'po' must be as psyco_unpark(ps) returned
+   it but for the fix's new source and code emitted. NULL withdraws it. */
+EXTERNFN void
+psyco_park_offer(parked_state_t *ps, PsycoObject *po);
+/* fills 'fpo', the snapshot of 'b', if it was offered for 'po' */
+EXTERNFN bool
+psyco_park_take(FrozenPsycoObject *fpo, PsycoObject *po, CodeBufferObject *b);
 /* releases the parked state; it may be released again */
 EXTERNFN void
 psyco_park_release(parked_state_t *ps);

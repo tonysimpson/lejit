@@ -127,16 +127,6 @@ unicode_length(PsycoObject *po, vinfo_t *self)
     return psyco_get_field(po, self, UNICODE_length);
 }
 
-static void
-gen_unicodeobject_init(void)
-{
-    Psyco_DefineMeta(PyUnicode_Type.tp_as_sequence->sq_concat,
-                     PsycoUnicode_Concat);
-    Psyco_DefineMeta(PyUnicode_Type.tp_as_sequence->sq_contains,
-                     PsycoUnicode_Contains);
-    Psyco_DefineMeta(PyUnicode_Type.tp_as_sequence->sq_length, unicode_length);
-}
-
 /* A view is a str not built yet: 'len' characters of 'root' (a real str,
    ready) from 'start'. It is exact str and its length is the real
    string's field, so len() and type tests read it as they would the
@@ -2022,8 +2012,9 @@ psy_unicodeobject_init(void)
     Psyco_DefineMeta(unicode_subscript, punicode_subscript);
     if ((unicode_empty = PyUnicode_New(0, 0)) == NULL)
         Py_FatalError("lejit: no empty string");
-    gen_unicodeobject_init();
-    /* the views' metas in front of the translated ones they fall back on */
+    Psyco_DefineMeta(PyUnicode_Type.tp_as_sequence->sq_concat,
+                     PsycoUnicode_Concat);
+    /* the views' metas, which fall back on the translated ones */
     Psyco_DefineMeta(PyUnicode_Type.tp_as_sequence->sq_length,
                      punicode_length);
     Psyco_DefineMeta(PyUnicode_Type.tp_as_sequence->sq_contains,

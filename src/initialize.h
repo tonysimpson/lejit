@@ -1,34 +1,14 @@
-/* Including this file results in all headers Objects/xxx.h
-   being included, so that it has roughly the same result
-   for Psyco as a "#include <Python.h>" has for Python:
-   including all headers extension modules generally need.
-
-   It also declares each file's start-up function, so every definition
-   is checked against it, and with PSYCO_INITIALIZATION defined (by
-   lejit.c) gives initialize_all_files instead of the headers. */
-
-#ifndef PSYCO_INITIALIZATION
-
-#include "Objects/pabstract.h"
-#include "Objects/pboolobject.h"
-#include "Objects/pclassobject.h"
-#include "Objects/pdescrobject.h"
-#include "Objects/pdictobject.h"
-#include "Objects/pfloatobject.h"
-#include "Objects/pfuncobject.h"
-#include "Objects/piterobject.h"
-#include "Objects/plistobject.h"
-#include "Objects/plongobject.h"
-#include "Objects/pmethodobject.h"
-#include "Objects/pobject.h"
-#include "Objects/psliceobject.h"
-#include "Objects/pstructmember.h"
-#include "Objects/ptupleobject.h"
-#include "Objects/ptypeobject.h"
-#endif /* !PSYCO_INITIALIZATION */
+/* Each file's start-up function, which lejit.c:initialize_all_files calls,
+   and the eval hook's install and remove, declared here so that every
+   definition is checked against its declaration. */
 
 #ifndef LE_INITIALIZE_H
 #define LE_INITIALIZE_H
+
+#include "psyco.h"
+
+EXTERNFN void
+psyco_processor_init(void); /* x64/iprocessor.c */
 EXTERNFN void
 psyco_compiler_init(void); /* vcompiler.c */
 EXTERNFN void
@@ -82,40 +62,3 @@ codemanager_init(void); /* codemanager.c */
 EXTERNFN void
 psycofunction_init(void); /* psyfunc.c */
 #endif                    /* LE_INITIALIZE_H */
-
-#ifdef PSYCO_INITIALIZATION
-#undef PSYCO_INITIALIZATION
-
-#include <iinitialize.h> /* processor-specific initialization */
-
-PSY_INLINE void
-initialize_all_files(void)
-{
-    initialize_processor_files();
-    psyco_compiler_init();    /* vcompiler.c */
-    psyco_codegen_init();     /* codegen.c */
-    psyco_pycompiler_init();  /* Python/pycompiler.c */
-    psyco_frames_init();      /* Python/frames.c */
-    psyco_bltinmodule_init(); /* Python/pbltinmodule.c */
-    psy_object_init();        /* Objects/pobject.c */
-    psy_bytesobject_init();   /* Objects/pbytesobject.c */
-    psy_classobject_init();   /* Objects/pclassobject.c */
-    psy_descrobject_init();   /* Objects/pdescrobject.c */
-    psy_dictobject_init();    /* Objects/pdictobject.c */
-    psy_floatobject_init();   /* Objects/pfloatobject.c */
-    psy_funcobject_init();    /* Objects/pfuncobject.c */
-    psy_iterobject_init();    /* Objects/piterobject.c */
-    psy_listobject_init();    /* Objects/plistobject.c */
-    psy_longobject_init();    /* Objects/plongobject.c */
-    psy_methodobject_init();  /* Objects/pmethodobject.c */
-    psy_rangeobject_init();   /* Objects/prangeobject.c */
-    psy_sliceobject_init();   /* Objects/psliceobject.c */
-    psy_tupleobject_init();   /* Objects/ptupleobject.c */
-    psy_typeobject_init();    /* Objects/ptypeobject.c */
-    psy_unicodeobject_init(); /* Objects/punicodeobject.c */
-    psyco_initmath();         /* Modules/pmath.c */
-    codemanager_init();       /* codemanager.c */
-    psycofunction_init();     /* psyfunc.c */
-}
-
-#endif /* PSYCO_INITIALIZATION */

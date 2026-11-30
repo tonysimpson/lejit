@@ -231,24 +231,16 @@ PsycoTuple_New(int count, vinfo_t **source)
     v->array = array_new(iTUPLE_OB_ITEM + count);
     v->array->items[iOB_TYPE] =
         vinfo_new(CompileTime_New((long)&PyTuple_Type));
-    v->array->items[iFIX_SIZE] = vinfo_new(CompileTime_New(count));
+    /* fixed: the items are the array's, so a snapshot of another length
+       must never match by un-promoting it */
+    v->array->items[iFIX_SIZE] =
+        vinfo_new(CompileTime_NewSk(sk_new(count, SkFlagFixed)));
     if (source != NULL)
         for (i = 0; i < count; i++) {
             vinfo_incref(source[i]);
             v->array->items[iTUPLE_OB_ITEM + i] = source[i];
         }
     return v;
-}
-
-/* the force and direct functions, with their weights */
-static void
-gen_virtual_tuple_init(void)
-{
-    INIT_SVIRTUAL(psyco_computed_tuple, compute_tuple, direct_compute_tuple,
-                  (-1 << iTUPLE_OB_ITEM), NW_TUPLES_NORMAL, NW_TUPLES_FUNCALL);
-    INIT_SVIRTUAL(psyco_shared_tuple, compute_shared_tuple,
-                  direct_compute_shared_tuple, (-1 << iTUPLE_OB_ITEM),
-                  NW_TUPLES_NORMAL, NW_TUPLES_FUNCALL);
 }
 
 /* do not load a constant tuple into a vinfo_array_t if longer than: */
@@ -307,6 +299,31 @@ int
 PsycoTuple_LoadDefaults(vinfo_t *tuple)
 {
     return tuple_load(tuple, INT_MAX);
+}
+
+DEFINEFN
+vinfo_t *
+PsycoTuple_LengthPromoted(PsycoObject *po, vinfo_t *tuple)
+{
+    vinfo_t *vsize, *items[CT_TUPLE_LOAD_SIZE_LIMIT];
+    long size;
+    int i;
+    vsize = psyco_get_const(po, tuple, FIX_size);
+    if (vsize == NULL)
+        return NULL;
+    size = psyco_atcompiletime(po, vsize);
+    if (size < 0)
+        return NULL;
+    if (size > CT_TUPLE_LOAD_SIZE_LIMIT) {
+        vinfo_incref(tuple);
+        return tuple;
+    }
+    for (i = 0; i < size; i++) {
+        items[i] = psyco_get_nth_const(po, tuple, TUPLE_ob_item, i);
+        if (items[i] == NULL)
+            return NULL;
+    }
+    return PsycoTuple_New((int)size, items);
 }
 
 /* the slots of tupleobject.c: sq_length, sq_item, sq_contains, sq_concat,
@@ -540,9 +557,11 @@ tuplerichcompare(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op)
                               (long)op);
 }
 
-static void
-gen_tupleobject_init(void)
+INITIALIZATIONFN
+void
+psy_tupleobject_init(void)
 {
+    PyMappingMethods *mm;
     Psyco_DefineMeta(PyTuple_Type.tp_as_sequence->sq_concat, tupleconcat);
     Psyco_DefineMeta(PyTuple_Type.tp_as_sequence->sq_contains, tuplecontains);
     Psyco_DefineMeta(PyTuple_Type.tp_as_sequence->sq_item, tupleitem);
@@ -550,19 +569,16 @@ gen_tupleobject_init(void)
     Psyco_DefineMeta(PyTuple_Type.tp_iter, ptuple_iter);
     Psyco_DefineMeta(PyTuple_Type.tp_as_sequence->sq_repeat, tuplerepeat);
     Psyco_DefineMeta(PyTuple_Type.tp_richcompare, tuplerichcompare);
-}
-
-INITIALIZATIONFN
-void
-psy_tupleobject_init(void)
-{
-    PyMappingMethods *mm;
-    gen_tupleobject_init();
 
     mm = PyTuple_Type.tp_as_mapping;
     if (mm) { /* Python >= 2.3 */
         Psyco_DefineMeta(mm->mp_subscript, psyco_generic_subscript);
     }
 
-    gen_virtual_tuple_init();
+    /* the force and direct functions, with their weights */
+    INIT_SVIRTUAL(psyco_computed_tuple, compute_tuple, direct_compute_tuple,
+                  (-1 << iTUPLE_OB_ITEM), NW_TUPLES_NORMAL, NW_TUPLES_FUNCALL);
+    INIT_SVIRTUAL(psyco_shared_tuple, compute_shared_tuple,
+                  direct_compute_shared_tuple, (-1 << iTUPLE_OB_ITEM),
+                  NW_TUPLES_NORMAL, NW_TUPLES_FUNCALL);
 }

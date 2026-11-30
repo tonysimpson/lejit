@@ -19,10 +19,6 @@
    fields: virtual iterators only */
 #define iSEQITER_SPLIT_POS SEQITER_TOTAL
 
-/*********************************************************************/
-/* Virtual sequence iterators. Created if needed by PySeqIter_New(). */
-EXTERNVAR source_virtual_t psyco_computed_seqiter;
-
 /* !! consumes a ref on 'seq' */
 EXTERNFN vinfo_t *
 PsycoSeqIter_NEW(PsycoObject *po, vinfo_t *seq);

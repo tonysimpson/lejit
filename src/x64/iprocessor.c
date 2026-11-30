@@ -12,7 +12,7 @@
 #include "../processor.h"
 #include "iencoding.h"
 #include "ipyencoding.h"
-#include "iinitialize.h"
+#include "../initialize.h"
 
 typedef PyObject *(*glue_run_code_fn)(code_t *code_target, long *stack_end,
                                       long *initial_stack,
@@ -131,7 +131,7 @@ write_psyco_int_mul_ovf(PsycoObject *po)
    and XMM8-XMM14, which are saved here);
    the flags are not saved: promotion spills them first (NEED_CC) and
    psyco_coding_pause asserts none is left. */
-DEFINEVAR code_t *psyco_stub_trampoline;
+static code_t *psyco_stub_trampoline;
 
 /* XMM8-XMM14 below RSP, which must be 16-byte aligned and stays so: C
    code clobbers every XMM register, and compiled code may hold doubles in
@@ -158,7 +158,7 @@ restore_tracked_xmm(code_t *code)
 }
 /* The same for a respawn's stub, which loads its record's address (just
    after the stub) and comes here to run psyco_respawn_enter. */
-DEFINEVAR code_t *psyco_respawn_trampoline;
+static code_t *psyco_respawn_trampoline;
 
 /* the registers a callee's virtual return leaves its parts in
    (codegen.h:psyco_vret_prepare), kept by the code a stub or the return

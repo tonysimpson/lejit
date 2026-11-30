@@ -14,10 +14,6 @@
 #define iCFUNC_M_SELF FIELD_INDEX(CFUNC_m_self)
 #define CFUNC_TOTAL FIELDS_TOTAL(CFUNC_m_self)
 
-EXTERNFN vinfo_t *
-PsycoCFunction_Call(PsycoObject *po, vinfo_t *func, vinfo_t *tuple,
-                    vinfo_t *kw);
-
 /* A meta for a METH_FASTCALL function takes its positional arguments as a
    tuple, like a METH_VARARGS one (vself, vargs). Its residual fallback is
    PsycoCFunction_CallFast: the C function itself takes an array. */
