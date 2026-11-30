@@ -224,10 +224,13 @@ ipromotion_finish(PsycoObject *po, vinfo_t *fix, void *do_promotion,
 /***************************************************************/
 /***   Misc.                                                 ***/
 
+/* the tag is the end of the jump: END_CODE may go on in a new extent, so
+   po->code afterwards is not */
 PSY_INLINE void *
 conditional_jump_to(PsycoObject *po, code_t *target,
                     condition_code_t condition)
 {
+    code_t *jump_end;
     BEGIN_CODE
     switch (condition) {
         case CC_ALWAYS_FALSE: /* never jumps */
@@ -238,8 +241,9 @@ conditional_jump_to(PsycoObject *po, code_t *target,
         default:
             FAR_COND_JUMP_TO(target, condition);
     }
+    jump_end = code;
     END_CODE
-    return po->code;
+    return jump_end;
 }
 
 PSY_INLINE void
