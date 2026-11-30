@@ -1,4 +1,6 @@
 #include "Python/frames.h"
+#include "Python/genrecord.h"
+#include "psyfunc.h"
 #include "Python/pyruntime.h"
 #include "bytecode.h"
 #include "processor.h"
@@ -410,6 +412,9 @@ le_gen_direct_clear(PyCodeObject *co, le_code_extra_t *x)
     memset(t->blocks, 0, n * sizeof(CodeBufferObject *));
 }
 
+static CodeBufferObject *
+gen_entry(le_frame_t *f, le_code_extra_t *x, le_gen_direct_t *t, int nstack);
+
 /* The compiled entry to resume the generator's frame 'f' with, compiled
    now if needed, or NULL to run it interpreted; 'x' is its code's record,
    if it has one. 'nstack' items are on its stack under the value sent. */
@@ -420,8 +425,6 @@ le_gen_to_run(PyThreadState *tstate, le_frame_t *f, le_code_extra_t *x,
     PyCodeObject *co = le_frame_code(f);
     PyObject *globals = le_frame_globals(f), *builtins = le_frame_builtins(f);
     le_gen_direct_t *t;
-    CodeBufferObject **blocks, *codebuf;
-    long i;
     /* as le_code_to_run; and ceval's test of eval_breaker as it resumes
        the frame, whose exception the frame's own handlers may catch, is
        left to ceval */
@@ -435,13 +438,26 @@ le_gen_to_run(PyThreadState *tstate, le_frame_t *f, le_code_extra_t *x,
     }
     x->cold = 0;
     t = le_gen_direct_table(co, x);
-    if (t == NULL || !le_frame_iterators_real(f, nstack))
+    if (t == NULL)
         return NULL;
     if (t->globals == NULL) {
         t->globals = globals;
         t->builtins = builtins;
     }
-    else if (t->globals != globals || t->builtins != builtins)
+    return gen_entry(f, x, t, nstack);
+}
+
+/* the entry of the table 't' of the frame 'f''s code, whose record is 'x',
+   at the frame's place, compiled now if this place has never resumed, for
+   a frame with 'nstack' items on its stack; or NULL */
+static CodeBufferObject *
+gen_entry(le_frame_t *f, le_code_extra_t *x, le_gen_direct_t *t, int nstack)
+{
+    CodeBufferObject **blocks, *codebuf;
+    long i;
+    if (t->globals != le_frame_globals(f) ||
+        t->builtins != le_frame_builtins(f) ||
+        !le_frame_iterators_real(f, nstack))
         return NULL;
     blocks = t->blocks;
     i = le_gen_direct_index(f);
@@ -451,7 +467,7 @@ le_gen_to_run(PyThreadState *tstate, le_frame_t *f, le_code_extra_t *x,
     /* a coroutine's yield in an exception handler (mergepoints.c:
        handler_yields_kept) resumes in ceval, which has the handler's
        blocks */
-    if (psyco_in_handler(co, resume_start(le_frame_lasti(f)))) {
+    if (psyco_in_handler(le_frame_code(f), resume_start(le_frame_lasti(f)))) {
         blocks[i] = (CodeBufferObject *)Py_None;
         return NULL;
     }
@@ -1332,6 +1348,380 @@ le_gen_direct_send_status(PyThreadState *ts, PyObject *self, PyObject *result,
     return paused;
 }
 #endif
+
+/* A paused chain of records stepped at its innermost: the levels between
+   would only pass the value sent down and the value yielded up, so they
+   are skipped. They are counted for recursion as CPython counts them, and
+   frames.c lists them while the step runs (frames.c:visit_skipped). A
+   level that ends hands its outcome to its parent, which runs on from
+   its yield from: one level at a time, as CPython's chain ends. The
+   outcome is kept only while the parent's resume goes straight to the
+   send that takes it, where nothing else runs. */
+
+PyAPI_FUNC(int) _PyGen_SetStopIterationValue(PyObject *);
+
+DEFINEVAR PyObject *le_gen_chain_ended = NULL;
+static PyObject *chain_value, *chain_exc[3];
+
+DEFINEFN int
+le_gen_chain_take(PyObject *out[])
+{
+    le_gen_chain_ended = NULL;
+    if (chain_value != NULL) {
+        out[0] = chain_value;
+        chain_value = NULL;
+        return 0;
+    }
+    PyErr_Restore(chain_exc[0], chain_exc[1], chain_exc[2]);
+    return -1;
+}
+
+/* the outcome 'st' (as le_iter_send's, ended) of the level 'g', kept */
+static void
+chain_keep(PyGenObject *g, int st, PyObject *out[])
+{
+    le_gen_chain_ended = (PyObject *)g;
+    if (st == 0)
+        chain_value = out[0];
+    else
+        PyErr_Fetch(&chain_exc[0], &chain_exc[1], &chain_exc[2]);
+}
+
+/* an outcome kept that no send took, dropped */
+static void
+chain_drop_kept(void)
+{
+    PyObject *out[1];
+    if (le_gen_chain_ended == NULL)
+        return;
+    if (le_gen_chain_take(out) == 0)
+        Py_DECREF(out[0]);
+    else
+        PyErr_Clear();
+}
+
+#if LE_HAS_INTERPRETER_FRAME
+#define CHAIN_FRAME(g) ((le_frame_t *)((char *)(g) + LE_GEN_FRAME_OFS))
+#else
+#define CHAIN_FRAME(g) ((g)->gi_frame)
+#endif
+
+static inline bool
+chain_is_record(PyGenObject *g)
+{
+    return Py_TYPE(g) == &le_gen_record_type;
+}
+
+/* The levels of the chain from the record 'top' down: lv[0] is the top,
+   lv[k] the innermost, k returned. A level's word names the next while it
+   is paused at that yield from (pycompiler.c:yield_resumable); the walk
+   goes on while the next is a record, and, where sys.monitoring has tools
+   of a code's own, its code has no monitoring data. No deeper than the count
+   of levels the thread may enter allows, so that RecursionError comes from the
+   innermost's own yield from, where CPython raises it. '*one' is the code of
+   every level, if they share one, else NULL. */
+static int
+chain_walk(PyThreadState *ts, PyGenObject *top, PyGenObject **lv,
+           PyCodeObject **one)
+{
+    int k = 0, room = le_recursion_room(ts) - 1; /* the top's own */
+    PyCodeObject *co = le_frame_code(CHAIN_FRAME(top));
+    *one = co;
+    lv[0] = top;
+    if (!chain_is_record(top))
+        return 0;
+    if (room > LE_GEN_CHAIN_MAX)
+        room = LE_GEN_CHAIN_MAX;
+    /* a record held at a yield from is paused while its holder is, and
+       one that a frame object was made for escapes at its pause or the
+       step's end: that it is still a record says enough */
+    while (k < room) {
+        PyGenObject *c = (PyGenObject *)lv[k]->gi_weakreflist;
+        if (c == NULL || ((uintptr_t)c & LE_GEN_CHAIN_TOP) ||
+            !chain_is_record(c))
+            break;
+#if LE_HAS_MONITORING
+        if (le_frame_code(CHAIN_FRAME(c)) != co) {
+            co = le_frame_code(CHAIN_FRAME(c));
+            if (co->_co_monitoring != NULL)
+                break;
+            *one = NULL;
+        }
+#endif
+        lv[++k] = c;
+    }
+    return k;
+}
+
+/* One step of the paused level 'g' from C, as compiled code makes it
+   (psyfunc.c:gen_send), on the compiled entry at its place: sent 'sent'
+   (borrowed). Tracing, the eval hook and pending events are the chain
+   step's to have tested. As le_iter_send; -2, with nothing done, where it
+   has no entry there (its globals aren't its table's, it has a locals
+   mapping, or the entry can't be compiled). */
+static int
+chain_run(PyThreadState *ts, PyGenObject *g, PyObject *sent, PyObject *out[])
+{
+    le_frame_t *f = CHAIN_FRAME(g);
+    le_code_extra_t *x = le_code_extra_get(le_frame_code(f));
+    stack_frame_info_t *no_frames = (stack_frame_info_t *)-1;
+    stack_frame_info_t **finfo = &no_frames;
+    CodeBufferObject *codebuf;
+    FrameRuntime fr;
+    PyObject *result;
+    long args[2];
+    if (x == NULL || x->direct == NULL || x->merge_points == NULL ||
+        (x->cold = 0) || le_frame_locals(f) != NULL ||
+        (codebuf = gen_entry(f, x, x->direct, le_frame_stack_depth(f))) ==
+            NULL)
+        return -2;
+    if (le_recursion_enter(ts))
+        return -1;
+    /* as gen_send_ex2 starts the run */
+#if !LE_HAS_INTERPRETER_FRAME
+    Py_XINCREF(ts->frame);
+    f->f_back = ts->frame;
+#if !LE_HAS_FRAME_STATE
+    g->gi_running = 1;
+#endif
+#endif
+    g->gi_exc_state.previous_item = ts->exc_info;
+    ts->exc_info = &g->gi_exc_state;
+#if LE_HAS_INTERPRETER_FRAME
+    g->gi_frame_state = FRAME_EXECUTING;
+#endif
+    run_enter(ts, &fr, f, &finfo);
+    le_gen_frame_run(f);
+    args[0] = (long)f;
+    Py_INCREF(sent);
+    args[1] = (long)sent;
+    result = psyco_processor_run(codebuf, args, &finfo);
+    run_leave(ts, &fr);
+#if LE_HAS_INTERPRETER_FRAME
+    return le_gen_record_send_status(ts, (PyObject *)g, result, out);
+#else
+    return le_gen_direct_send_status(ts, (PyObject *)g, result, out);
+#endif
+}
+
+/* The level 'p' can't run compiled (chain_run) where the level 'e' its
+   yield from steps ended, with 'st' (0 with out[0], -1 with the exception
+   set): CPython's throw() hands p's yield from that outcome, as the end
+   of its send. e, a record whose function was 'func', is made an ended
+   generator first, for p's yield from to throw into. As le_iter_send. */
+static int
+chain_throw(PyGenObject *p, PyGenObject *e, PyObject *func, int st,
+            PyObject *out[])
+{
+    PyObject *t, *v, *tb, *gen, *res;
+    if (st == 0) {
+        _PyGen_SetStopIterationValue(out[0]);
+        Py_DECREF(out[0]);
+    }
+    PyErr_Fetch(&t, &v, &tb);
+    PyErr_NormalizeException(&t, &v, &tb);
+    if (tb != NULL)
+        PyException_SetTraceback(v, tb);
+    if ((gen = le_gen_record_escape((PyObject *)e, func)) != NULL) {
+        Py_DECREF(gen);
+        gen = le_gen_record_real((PyObject *)p);
+    }
+    res = gen == NULL ? NULL : PyObject_CallMethod(gen, "throw", "O", v);
+    Py_XDECREF(gen);
+    Py_DECREF(t);
+    Py_DECREF(v);
+    Py_XDECREF(tb);
+    if (res != NULL) {
+        out[0] = res;
+        return 1;
+    }
+    if (!PyErr_ExceptionMatches(PyExc_StopIteration))
+        return -1;
+    PyErr_Fetch(&t, &v, &tb);
+    PyErr_NormalizeException(&t, &v, &tb);
+    out[0] = PyObject_GetAttrString(v, "value");
+    Py_DECREF(t);
+    Py_DECREF(v);
+    Py_XDECREF(tb);
+    return out[0] == NULL ? -1 : 0;
+}
+
+/* whether a tool may want the yields of the levels above lv[j], which
+   share the code 'one' (or NULL) */
+static bool
+chain_traced(PyThreadState *ts, PyGenObject **lv, int j, PyCodeObject *one)
+{
+#if LE_HAS_MONITORING
+    if (*(const uint64_t *)le_monitoring_version_address() != le_quiet_version)
+        return true;
+    if (one != NULL)
+        return one->_co_monitoring != NULL;
+    while (j-- > 0)
+        if (le_frame_code(CHAIN_FRAME(lv[j]))->_co_monitoring != NULL)
+            return true;
+    return false;
+#else
+    (void)lv;
+    (void)j;
+    (void)one;
+    return le_tracing_now(ts, NULL);
+#endif
+}
+
+/* The skipped level 'g' yields out[0], which the level below it yielded,
+   as its yield from would: its yield's events where a tool wants them.
+   As le_iter_send, out[0] what it yields. */
+static int
+chain_yield(PyThreadState *ts, PyGenObject *g, PyObject *out[])
+{
+#if LE_HAS_INTERPRETER_FRAME
+    /* ceval runs its yield from the YIELD_VALUE, with the value as the
+       send pushes it, as it goes on from SEND: the value's events and
+       anything a tool's error starts are CPython's own */
+    le_frame_t *f = CHAIN_FRAME(g);
+    PyCodeObject *co = le_frame_code(f), *was = le_gen_interpreted;
+    PyObject *w = out[0], *gen;
+    int st;
+    if (!le_tracing_now(ts, co))
+        return 1;
+    gen = le_gen_record_real((PyObject *)g);
+    if (gen == NULL) {
+        Py_DECREF(w);
+        return -1;
+    }
+#if LE_HAS_MONITORING
+    if (le_code_instrument(f) < 0) {
+        Py_DECREF(gen);
+        Py_DECREF(w);
+        return -1;
+    }
+#endif
+    LE_FRAME_PLACE(f) -= 1;
+    le_gen_interpreted = co; /* ceval's, not a compiled resume */
+    st = le_iter_send(gen, w, out);
+    le_gen_interpreted = was;
+    Py_DECREF(gen);
+    Py_DECREF(w);
+    return st;
+#else
+    /* its 'return' events, the frame as ceval's yield from leaves it */
+    if (psyco_trace_yield(g->gi_frame, out[0]) < 0) {
+        Py_CLEAR(out[0]);
+        return -1;
+    }
+    return 1;
+#endif
+}
+
+/* the thread's count holds 'n' levels more than the step's own */
+static inline void
+chain_count(PyThreadState *ts, int *added, int n)
+{
+    ts->LE_RECURSION_COUNT += (n - *added) * LE_RECURSION_STEP;
+    *added = n;
+}
+
+DEFINEFN int
+le_gen_chain_send_status(PyThreadState *ts, PyObject *topo, PyObject *sent,
+                         PyObject *out[])
+{
+    PyGenObject *top = (PyGenObject *)topo, *lv[LE_GEN_CHAIN_MAX + 1];
+    PyCodeObject *one;
+    PyObject *func = NULL;
+    int k = chain_walk(ts, top, lv, &one), j = k, added = 0, st;
+    bool ended = false; /* lv[j + 1] ended, its outcome sent to lv[j] */
+    for (;;) {
+        PyGenObject *g = lv[j];
+        bool record = chain_is_record(g);
+        /* the levels above g; chain_run counts g */
+        chain_count(ts, &added, j);
+        if (record) {
+            /* frames.c finds the levels above from it */
+            g->gi_weakreflist =
+                j > 0 ? (PyObject *)((uintptr_t)top | LE_GEN_CHAIN_TOP) : NULL;
+#if LE_HAS_INTERPRETER_FRAME
+            Py_XSETREF(
+                func,
+                Py_XNewRef((PyObject *)le_frame_function(CHAIN_FRAME(g))));
+#endif
+        }
+        st = chain_run(ts, g, ended ? Py_None : sent, out);
+        if (record && chain_is_record(g) &&
+            ((uintptr_t)g->gi_weakreflist & LE_GEN_CHAIN_TOP))
+            g->gi_weakreflist = NULL;
+        if (psyco_gen_chain_marks)
+            psyco_gen_chain_unmark(topo, 0);
+        if (st == -2 && ended) {
+            /* the outcome goes in through CPython's throw() */
+            st = le_gen_chain_take(out);
+            st = chain_throw(g, lv[j + 1], func, st, out);
+        }
+        else if (st == -2) {
+            if (j == 0) {
+                /* the top through CPython */
+                PyObject *gen = le_gen_record_real(topo);
+                st = gen == NULL ? -1 : le_iter_send(gen, sent, out);
+                Py_XDECREF(gen);
+                break;
+            }
+            /* its parent's yield from steps it, as CPython's */
+            j--;
+            continue;
+        }
+        chain_drop_kept();
+        ended = false;
+        /* yielded: the levels above yield it in turn */
+        while (st == 1 && j > 0 && chain_traced(ts, lv, j, one)) {
+            j--;
+            /* ceval counts the level where it runs its yield */
+            chain_count(ts, &added, j + 1 - LE_HAS_INTERPRETER_FRAME);
+            st = chain_yield(ts, lv[j], out);
+        }
+        if (st == 1 || j == 0)
+            break;
+        /* ended: its parent's yield from takes the outcome */
+        chain_keep(lv[j], st, out);
+        ended = true;
+        j--;
+    }
+    chain_count(ts, &added, 0);
+    Py_XDECREF(func);
+    if (psyco_gen_chain_marks)
+        psyco_gen_chain_unmark(topo, 1);
+    return st;
+}
+
+DEFINEFN PyObject *
+le_gen_chain_send(PyThreadState *ts, PyObject *top, PyObject *sent)
+{
+    PyObject *out[1];
+    int st = le_gen_chain_send_status(ts, top, sent, out);
+    if (st < 0)
+        return NULL;
+    if (st == 1)
+        return out[0];
+    if (out[0] == Py_None)
+        PyErr_SetNone(PyExc_StopIteration);
+    else
+        _PyGen_SetStopIterationValue(out[0]);
+    Py_DECREF(out[0]);
+    return NULL;
+}
+
+DEFINEFN PyObject *
+le_gen_chain_next(PyThreadState *ts, PyObject *top, PyObject *sent)
+{
+    PyObject *out[1];
+    int st = le_gen_chain_send_status(ts, top, sent, out);
+    if (st < 0)
+        return NULL;
+    if (st == 1)
+        return out[0];
+    if (out[0] != Py_None)
+        _PyGen_SetStopIterationValue(out[0]);
+    Py_DECREF(out[0]);
+    return NULL;
+}
 
 /* The type of the object an async generator's yield wraps its value in,
    for asend() to tell it from what an await in the body yields: an object

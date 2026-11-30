@@ -9034,24 +9034,13 @@ cimpl_get_anext(PyObject *aiter)
     return awaitable;
 }
 
-/* At a pause, a virtual generator on the stack that nothing else holds
-   (one yield from steps) stays a record, held in the frame's word, where
-   the frame is a record's with no frame object: so a paused chain of them
-   is records only, which nothing CPython runs sees (gen_send steps one
-   from the word; genrecord.c makes them real with the frame that holds
-   them). Elsewhere it is made real, as any virtual is at a pause. */
-static bool
-records_held(PsycoObject *po, vinfo_t **stack_a, int nstack)
+/* whether the frame being compiled is a record's that has no frame
+   object, at run time: 1, 0, or -1 on an error */
+static int
+frame_unseen_record(PsycoObject *po)
 {
-    vinfo_t *frame, *v;
+    vinfo_t *frame = psyco_frame_words_frame(po), *v;
     condition_code_t cc;
-    int i;
-    for (i = 0; i < nstack; i++)
-        if (PsycoVgen_Check(stack_a[i]) && stack_a[i]->refcount == 1)
-            break;
-    if (i == nstack)
-        return true;
-    frame = psyco_frame_words_frame(po);
 #if LE_HAS_INTERPRETER_FRAME
     v = psyco_get_field(po, frame, FRAME_owner);
     cc = v == NULL ? CC_ERROR
@@ -9069,9 +9058,9 @@ records_held(PsycoObject *po, vinfo_t **stack_a, int nstack)
 #endif
     vinfo_xdecref(v, po);
     if (cc == CC_ERROR)
-        return false;
+        return -1;
     if (!runtime_condition_t(po, cc))
-        return true;
+        return 0;
 #if LE_HAS_INTERPRETER_FRAME
     v = psyco_get_field(po, frame, FRAME_frame_obj);
     cc = v == NULL ? CC_ERROR : object_non_null(po, v);
@@ -9082,9 +9071,96 @@ records_held(PsycoObject *po, vinfo_t **stack_a, int nstack)
 #endif
     vinfo_xdecref(v, po);
     if (cc == CC_ERROR)
-        return false;
-    if (runtime_condition_f(po, cc))
+        return -1;
+    return !runtime_condition_f(po, cc);
+}
+
+/* the word of a record that names the record its yield from steps
+   (eval_hook.c:le_gen_chain_send_status) */
+#define REC_chain FMUT(DEF_FIELD(PyGenObject, gi_weakreflist, NO_PREV_FIELD))
+
+/* The stack item of the receiver of the yield from whose yield at 'at'
+   pauses the generator's body being compiled ('after_await' where that is
+   a YIELD_FROM's), where a step of the body's record may skip it
+   (eval_hook.c:le_gen_chain_send_status): not in an except block, whose
+   handled exception the skipped level would have to show; else -1. */
+static int
+chain_receiver(PsycoObject *po, int at, int nstack, bool after_await)
+{
+    PyCodeObject *co = po->pr.co;
+    int recv = nstack - 1 - LE_HAS_GET_ITER_INDEX;
+    if (!(co->co_flags & CO_GENERATOR) || po->pr.is_inlining || recv < 0 ||
+        handled_level(po, at) >= 0)
+        return -1;
+#if LE_HAS_OPCODE_YIELD_FROM
+    if (!after_await)
+        return -1;
+#else
+    {
+        /* the RESUME after a yield from's yield */
+        le_code_t c = le_code(co);
+        le_instr_t y = le_instr(c, at), r;
+        (void)after_await;
+        if (y.next >= c.size)
+            return -1;
+        r = le_instr(c, y.next);
+        if (r.op != RESUME || (r.arg & 3) != 2)
+            return -1;
+    }
+#endif
+    return recv;
+}
+
+/* At such a pause, the record's word names the receiver 'v' if it is a
+   record held in the frame (records_held), which 'held' says it has just
+   become; else it stays NULL, as every step of a record leaves it */
+static bool
+chain_word_store(PsycoObject *po, vinfo_t *v, bool held)
+{
+    vinfo_t *frame, *rec;
+    bool ok;
+    if (held ? PsycoVgen_Check(v)
+             : !is_runtime(v->source) ||
+                   Psyco_KnownType(v) != &le_gen_record_type)
         return true;
+    if (!held) {
+        int r = frame_unseen_record(po);
+        if (r <= 0)
+            return r == 0;
+    }
+    frame = psyco_frame_words_frame(po);
+#if LE_HAS_INTERPRETER_FRAME
+    rec = integer_add_i(po, frame, -(long)LE_GEN_FRAME_OFS, true);
+#else
+    rec = psyco_get_field(po, frame, FRAME_gen);
+#endif
+    if (rec == NULL || !compute_vinfo(v, po))
+        ok = false;
+    else
+        ok = psyco_put_field(po, rec, REC_chain, v);
+    vinfo_xdecref(rec, po);
+    return ok;
+}
+
+/* At a pause, a virtual generator on the stack that nothing else holds
+   (one yield from steps) stays a record, held in the frame's word, where
+   the frame is a record's with no frame object: so a paused chain of them
+   is records only, which nothing CPython runs sees (gen_send steps one
+   from the word; genrecord.c makes them real with the frame that holds
+   them). Elsewhere it is made real, as any virtual is at a pause. */
+static bool
+records_held(PsycoObject *po, vinfo_t **stack_a, int nstack)
+{
+    vinfo_t *v;
+    int i, r;
+    for (i = 0; i < nstack; i++)
+        if (PsycoVgen_Check(stack_a[i]) && stack_a[i]->refcount == 1)
+            break;
+    if (i == nstack)
+        return true;
+    r = frame_unseen_record(po);
+    if (r <= 0)
+        return r == 0;
     for (; i < nstack; i++) {
         v = stack_a[i];
         if (PsycoVgen_Check(v) && v->refcount == 1) {
@@ -9111,8 +9187,9 @@ yield_resumable(PsycoObject *po, int at, bool after_await)
     vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
     PyCodeObject *co = po->pr.co;
     int nlocals = le_code_nlocals(co), nplus = le_code_nlocalsplus(co);
-    int nstack = STACK_LEVEL() - 1, i;
+    int nstack = STACK_LEVEL() - 1, i, recv;
     vinfo_t *v, *parked = NULL;
+    bool held;
 #if !LE_HAS_INTERPRETER_FRAME
     int traced = 0;
     /* the await ran code, which may have started tracing: tested while
@@ -9123,7 +9200,12 @@ yield_resumable(PsycoObject *po, int at, bool after_await)
     (void)after_await;
     const int traced = 0;
 #endif
+    recv = chain_receiver(po, at, nstack, after_await);
+    held = recv >= 0 && PsycoVgen_Check(stack_a[recv]) &&
+           stack_a[recv]->refcount == 1;
     if (!records_held(po, stack_a, nstack))
+        return;
+    if (recv >= 0 && !chain_word_store(po, stack_a[recv], held))
         return;
     if (!end_flush(po))
         return;

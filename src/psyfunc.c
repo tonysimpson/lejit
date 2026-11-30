@@ -2288,6 +2288,9 @@ struct gen_layout {
     void *end, *send_end, *send_status;
 };
 static struct gen_layout gen_layout, record_layout;
+/* a record's word that names the record its yield from steps, or its
+   chain's top while a chain's step runs it (eval_hook.c) */
+#define GEN_chain FMUT(DEF_FIELD(PyGenObject, gi_weakreflist, NO_PREV_FIELD))
 #if LE_HAS_INTERPRETER_FRAME
 /* a record's words, as its frame's */
 #define REC_words                                                 \
@@ -2888,8 +2891,11 @@ loop_has_no_yield(PsycoObject *po)
 static int
 record_iter_send(PyObject *rec, PyObject *v, PyObject *out[])
 {
-    PyObject *gen = le_gen_record_real(rec);
+    PyObject *gen;
     int r;
+    if (rec == le_gen_chain_ended)
+        return le_gen_chain_take(out);
+    gen = le_gen_record_real(rec);
     if (gen == NULL)
         return -1;
     r = le_iter_send(gen, v, out);
@@ -3098,13 +3104,40 @@ le_asend_end(PyThreadState *ts, PyObject *gen, PyObject *result,
    nothing run since. A held record is only ever in a word of a paused
    record's frame, under the value of the yield from that steps it; only
    compiled code resumes such a frame, at that yield, which goes straight
-   back to the send. (ceval doesn't test eval_breaker after a yield from
-   either.) Not in a frame inlined into the one being compiled. */
+   back to the send, or C stepping the chain the frame is in at its
+   innermost (eval_hook.c:le_gen_chain_send_status), after the step of the
+   chain's top tested them for that top's code (and the walk, sys.
+   monitoring's tools of each level's). (ceval doesn't test eval_breaker
+   after a yield from either.) Not in a frame inlined into the one being
+   compiled. */
 static bool
 resumed_with_tests(PsycoObject *po)
 {
     return !po->pr.is_inlining &&
            psyco_generator_mode(po) == GENEXPR_RESUMABLE;
+}
+
+/* the step of the record 'vobj' whose word says it steps a chain
+   (le_gen_chain_send_status), on the thread state 'vts': as gen_send */
+static vinfo_t *
+gen_chain_step(PsycoObject *po, vinfo_t *vts, vinfo_t *vobj, vinfo_t *varg,
+               vinfo_array_t *out)
+{
+    vinfo_t *vsent =
+        varg != NULL ? (vinfo_incref(varg), varg) : psyco_vi_None();
+    vinfo_t *v;
+    if (out != NULL)
+        v = psyco_generic_call(po, le_gen_chain_send_status,
+                               CfReturnTypeInt | CfPyErrIfNeg, "vvvA", vts,
+                               vobj, vsent, out);
+    else if (varg != NULL)
+        v = psyco_generic_call(po, le_gen_chain_send, CfCommonNewRefPyObject,
+                               "vvv", vts, vobj, vsent);
+    else
+        v = psyco_generic_call(po, le_gen_chain_next, CfCommonIterNext, "vvv",
+                               vts, vobj, vsent);
+    vinfo_decref(vsent, po);
+    return v;
 }
 
 /* Compiled code's step of the generator 'vgen' (next(), a for loop, or
@@ -3229,6 +3262,24 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
         goto generic;
     }
 #endif
+    /* a record paused at a yield from that steps another record: the
+       chain is stepped from C, at its innermost (eval_hook.c) */
+    if (r == 1 && L == &record_layout && vasend == NULL &&
+        !PsycoGenexpr_Check(vgen) && (co->co_flags & CO_GENERATOR)) {
+        if (PsycoVgen_Check(vgen))
+            vobj = vgen->array->items[iVGEN_RECORD];
+        v = psyco_get_field(po, vobj, GEN_chain);
+        r = v == NULL ? -1 : gen_test(po, integer_cmp_i(po, v, 0, Py_NE));
+        vinfo_xdecref(v, po);
+        if (r != 0) {
+            vinfo_xdecref(ventry, po);
+            vinfo_xdecref(vbase, po);
+            v = r < 0 ? NULL : gen_chain_step(po, vts, vobj, varg, out);
+            vinfo_decref(vts, po);
+            return v;
+        }
+        r = 1;
+    }
     if (r == 1)
         r = through_c != LE_C_NONE
                 ? enter_c_recursive_call_or_not(po, vts, through_c)
@@ -3494,6 +3545,9 @@ DEFINEFN
 int
 le_iter_send(PyObject *iter, PyObject *v, PyObject *out[])
 {
+    /* a level of a chain that ended, become its generator (eval_hook.c) */
+    if (iter == le_gen_chain_ended)
+        return le_gen_chain_take(out);
 #if LE_HAS_ITER_SEND
     PySendResult r = PyIter_Send(iter, v, &out[0]);
     if (r == PYGEN_ERROR)
