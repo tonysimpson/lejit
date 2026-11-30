@@ -4,6 +4,7 @@
 # the innermost, the recursion depth, a skipped level's frame cleared or
 # its locals written, a handled exception of a level, and tools started
 # from inside the innermost.
+import gc
 import sys
 
 
@@ -156,6 +157,38 @@ def thrown(n):
     return out
 
 
+# frames of skipped levels kept past the step that made them, seen from
+# the loop that steps the chain: each is its generator's (a for loop, so
+# that the chain is stepped at its innermost once warm)
+def keeping(n, keep):
+    for i in range(n):
+        yield i
+    keep.append(sys._getframe(1))
+    keep.append(sys._getframe(2))
+    yield n
+
+
+def frame_seen(f):
+    gen = getattr(f, 'f_generator', None)
+    return (f.f_code.co_name,
+            sorted(type(o).__name__ for o in gc.get_referents(f)),
+            type(gen).__name__, gen is None or gc.is_tracked(gen))
+
+
+def kept_frames(n):
+    seen = []
+    for _ in range(200):
+        out, keep = [], []
+        for x in nest(3, holder(n, keeping(n, keep))):
+            out.append(x)
+            if keep:
+                out.append([frame_seen(f) for f in keep])
+                del keep[:]
+        if out not in seen:
+            seen.append(out)
+    return seen
+
+
 # a level paused in an except block, its handled exception seen inside
 def exc_leaf(n):
     for i in range(n):
@@ -276,6 +309,7 @@ CASES = [
                           'generators deeper than the limit leaks on 3.11'}),
     ('skipped_frames', [(3,)], {}),
     ('thrown', [(3,)], {}),
+    ('kept_frames', [(3,)], {}),
     ('handled', [(2,)], {}),
     ('profiled', [(1,)], PROFILED),
     ('monitored', [(1,)], {}),
