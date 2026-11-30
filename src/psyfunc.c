@@ -167,21 +167,16 @@ fncall_init(struct fncall_arg_s *fncall, PyCodeObject *co, int nfrees)
    starts with its argument's value, if it is one, else empty. Where the
    cell has a slot of its own (ceval.c:_PyEval_EvalCodeWithName), the
    argument's slot is left unbound; where it is the argument's slot
-   (MAKE_CELL), it holds the cell. With 'make' false, as when the bound
-   locals are only checked again, no cell is made and each slot is a known
-   NULL. False on an error. */
+   (MAKE_CELL), it holds the cell. False on an error. */
 static bool
-bind_cells(PsycoObject *po, PyCodeObject *co, vinfo_t **f_localsplus,
-           bool make)
+bind_cells(PsycoObject *po, PyCodeObject *co, vinfo_t **f_localsplus)
 {
     int i;
     for (i = 0; i < le_code_ncells(co); i++) {
         int slot = le_code_cell_slot(co, i), arg = le_code_cell_arg(co, i);
         vinfo_t *start = arg >= 0 ? f_localsplus[arg] : NULL;
         vinfo_t *cell;
-        if (!make)
-            cell = psyco_vi_Zero();
-        else if (start != NULL)
+        if (start != NULL)
             cell = psyco_generic_call(po, PyCell_New,
                                       CfCommonNewRefPyObject | CfNoPython, "v",
                                       start);
@@ -514,16 +509,12 @@ _PsycoEval_EvalCodeWithName(PsycoObject *po, PyObject *_co,
         }
     }
     if (co->co_flags & CO_VARKEYWORDS) {
-        /* a new dict, as CPython makes for every call, in the call's order;
-           not made when the binding is only checked again */
+        /* a new dict, as CPython makes for every call, in the call's order */
         Py_ssize_t slot = total_args + ((co->co_flags & CO_VARARGS) ? 1 : 0);
         vinfo_t *d;
         if (kwdict != NULL) {
             vinfo_incref(kwdict);
             d = kwdict;
-        }
-        else if (make == BIND_CHECK) {
-            d = psyco_vi_Zero();
         }
         else {
             d = psyco_generic_call(po, PyDict_New, CfCommonNewRefPyObject, "");
@@ -542,8 +533,7 @@ _PsycoEval_EvalCodeWithName(PsycoObject *po, PyObject *_co,
         vinfo_xdecref(fastlocals[slot], po);
         fastlocals[slot] = d;
     }
-    if (make != BIND_PARAMS &&
-        !bind_cells(po, co, f_localsplus, make == BIND_ALL)) {
+    if (make != BIND_PARAMS && !bind_cells(po, co, f_localsplus)) {
         return -2;
     }
     for (i = 0; i < le_code_nfrees(co); i++) {
@@ -576,7 +566,7 @@ bind_given_params(PsycoObject *po, PyCodeObject *co, vinfo_t **f_localsplus,
         vinfo_incref(params[i]);
         f_localsplus[i] = params[i];
     }
-    if (!bind_cells(po, co, f_localsplus, true))
+    if (!bind_cells(po, co, f_localsplus))
         return -2;
     for (i = 0; i < le_code_nfrees(co); i++) {
         vinfo_incref(closure[i]);
@@ -768,48 +758,47 @@ inline_func_item(PsycoObject *po, vinfo_t *vfunc)
     return 0;
 }
 
-DEFINEFN
-bool
-psyco_inlined_call_returned(PsycoObject *po)
+/* a fixed constant for LOC_INLINE_CONT (Python/pycheader.h) */
+static vinfo_t *
+inline_cont_item(long cont)
 {
-    return !po->pr.is_inlining && LOC_INLINING != NULL;
+    return vinfo_new(CompileTime_NewSk(sk_new(cont, SkFlagFixed)));
 }
 
+/* Moves the bound locals into an EInline pseudo-exception, which the main
+   loop compiles the body from (pycompiler.c); the body's result returns
+   into the calling instruction, which pops 'tail' - 1 stack items
+   (pr.inline_tail). NULL. */
 static vinfo_t *
 call_with_inline_frame(PsycoObject *po, struct fncall_arg_s *fncall,
-                       vinfo_t *vfunc, int recursion)
+                       vinfo_t *vfunc, int tail)
 {
-    /* note: 'recursion' is ignored */
-    vinfo_t *vresult;
-    if (LOC_INLINING != NULL) /* we have the result ready from the
-                                 initial case below */
-    {
-        vresult = LOC_INLINING;
-        LOC_INLINING = NULL;
-    }
-    else {
-        /* initial case: move the bound locals into an EInline
-           pseudo-exception */
-        vinfo_t *v = vinfo_new(SOURCE_NOT_IMPORTANT);
-        v->array = array_new(TOTAL_LOC_INLINE + fncall->po_size);
-        v->array->items[LOC_INLINE_CO] = vinfo_new(
-            CompileTime_New((long)fncall->co)); /* borrowed, as above */
-        /* borrowed: the constant the call knows it by holds it, or the
-           caller's stack does */
-        v->array->items[LOC_INLINE_FUNC] = vinfo_new(CompileTime_NewSk(
-            sk_new(inline_func_item(po, vfunc), SkFlagFixed)));
-        fncall_store_arguments(fncall, v->array->items + TOTAL_LOC_INLINE);
-        array_release(fncall->inputvinfos);
-        PycException_Raise(po, vinfo_new(VirtualTime_New(&EInline)), v);
-        return NULL;
-    }
-    array_delete(fncall->inputvinfos, po);
-    return vresult;
+    vinfo_t *v = vinfo_new(SOURCE_NOT_IMPORTANT);
+    long cont = (tail - 1) | LE_INLINE_CONT_CALL;
+    if (po->pr.python_call)
+        cont |= LE_INLINE_CONT_PYTHON;
+    if (po->pr.proxy_write)
+        cont |= LE_INLINE_CONT_PROXY;
+    if (po->blocking_call)
+        cont |= LE_INLINE_CONT_BLOCKING;
+    extra_assert(tail - 1 <= LE_INLINE_CONT_POPS);
+    v->array = array_new(TOTAL_LOC_INLINE + fncall->po_size);
+    v->array->items[LOC_INLINE_CO] =
+        vinfo_new(CompileTime_New((long)fncall->co)); /* borrowed, as above */
+    /* borrowed: the constant the call knows it by holds it, or the
+       caller's stack does */
+    v->array->items[LOC_INLINE_FUNC] = vinfo_new(
+        CompileTime_NewSk(sk_new(inline_func_item(po, vfunc), SkFlagFixed)));
+    v->array->items[LOC_INLINE_CONT] = inline_cont_item(cont);
+    fncall_store_arguments(fncall, v->array->items + TOTAL_LOC_INLINE);
+    array_release(fncall->inputvinfos);
+    PycException_Raise(po, vinfo_new(VirtualTime_New(&EInline)), v);
+    return NULL;
 }
 
 DEFINEFN
 vinfo_t *
-psyco_save_inline_po(PsycoObject *po, vinfo_t *func)
+psyco_save_inline_po(PsycoObject *po, vinfo_t *func, vinfo_t *cont)
 {
     le_code_extra_t *x;
     int i = po->vlocals.count;
@@ -830,6 +819,7 @@ psyco_save_inline_po(PsycoObject *po, vinfo_t *func)
     v->array->items[LOC_INLINE_SERIAL] =
         vinfo_new(CompileTime_NewSk(sk_new(x->serial, SkFlagFixed)));
     v->array->items[LOC_INLINE_FUNC] = func;
+    v->array->items[LOC_INLINE_CONT] = cont;
     while (i--) {
         v->array->items[TOTAL_LOC_INLINE + i] = pp[i];
         pp[i] = NULL;
@@ -840,9 +830,7 @@ psyco_save_inline_po(PsycoObject *po, vinfo_t *func)
 /* whether the code being compiled may inline a call: not in blocks made
    after one of its merge points reached its cap (vcompiler.c:mp_new_block).
    One-way and read by the block's serial, so a replay decides the same
-   (codemanager.h:psyco_block_serial). An inlined call's instruction, which
-   restarts with the body's result (LOC_INLINING), is inlining whatever
-   the block it restarts in. */
+   (codemanager.h:psyco_block_serial). */
 static bool
 inline_into(PsycoObject *po)
 {
@@ -886,6 +874,7 @@ psyco_restore_inline_po(PsycoObject *po, vinfo_array_t **a)
     vinfo_xdecref(v, NULL);
     vinfo_xdecref(array->items[LOC_INLINE_SERIAL], NULL);
     vinfo_xdecref(array->items[LOC_INLINE_FUNC], NULL);
+    vinfo_xdecref(array->items[LOC_INLINE_CONT], NULL);
     array_release(array);
 
     pyc_data_build(po, psyco_get_merge_points(po->pr.co));
@@ -1665,6 +1654,10 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
        the real call's frame is entered (le_ex_callee). Set only where
        LE_HAS_EX_CALL_SKIPS_RECURSION_TEST. */
     bool untested = po->pr.ex_call;
+    /* only the call its instruction's tail names returns into it: the
+       first one reached */
+    int tail = po->pr.inline_tail;
+    po->pr.inline_tail = 0;
     po->pr.ex_call = 0;
     po->pr.ex_keywords = 0;
     po->pr.ex_method = 0;
@@ -1757,23 +1750,21 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     }
     /* not into itself: inlined calls aren't counted in the recursion depth,
        and a closure calling itself through its cell would
-       reach RecursionError at twice CPython's depth. Not a call whose
-       binding emits code (a dict's keywords): the instruction restarting
-       after an inlined body would emit it again. Not a frame CPython runs
-       from C, whose level counts C too. */
-    inlining = !generator && !dict_kw && through_c == LE_C_NONE &&
+       reach RecursionError at twice CPython's depth. Not a frame CPython
+       runs from C, whose level counts C too. Only where the instruction
+       has said what it does with the result (pr.inline_tail). */
+    inlining = !generator && tail != 0 && through_c == LE_C_NONE &&
                allow_inline && !po->pr.is_inlining && co != po->pr.co &&
                (psyco_mp_flags(fncall.merge_points) & MP_FLAGS_INLINABLE) &&
-               (LOC_INLINING != NULL || inline_into(po));
+               inline_into(po);
     /* an inlined body shares the caller's vinfo_t's, but a frame read of an
        inlined frame rebuilds a virtual tuple: forced, as before */
     if (inlining && !psyco_forking(po, arg_tuple->array)) {
         vinfo_decref(vbuiltins, po);
         return NULL;
     }
-    /* the instruction restarting with the inlined body's result binds again
-       only to check it: its cells were made for the body. A generator's
-       binding is checked here and done again by its consumer. */
+    /* a generator's binding is checked here and done again by its
+       consumer */
     if (dict_kw) {
         switch (bind_dict_keywords(po, vfunc, co, tuple_size, kw, own_dict,
                                    &kwnames, &dict_values)) {
@@ -1790,13 +1781,11 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         if (co->co_flags & CO_VARKEYWORDS)
             kwdict = dict_values->items[PyTuple_GET_SIZE(kwnames)];
     }
-    bound = fncall_bind(
-        &fncall, po, vglobals, vbuiltins, &PsycoTuple_GET_ITEM(arg_tuple, 0),
-        tuple_size, kwnames, kwargs, kwdict,
-        &PsycoTuple_GET_ITEM(vdefaults, 0), defcount, kwdefs, frees, 0, NULL,
-        generator                           ? BIND_PARAMS
-        : !inlining || LOC_INLINING == NULL ? BIND_ALL
-                                            : BIND_CHECK);
+    bound = fncall_bind(&fncall, po, vglobals, vbuiltins,
+                        &PsycoTuple_GET_ITEM(arg_tuple, 0), tuple_size,
+                        kwnames, kwargs, kwdict,
+                        &PsycoTuple_GET_ITEM(vdefaults, 0), defcount, kwdefs,
+                        frees, 0, NULL, generator ? BIND_PARAMS : BIND_ALL);
     if (dict_kw) {
         *held = dict_values;
         Py_DECREF(kwnames);
@@ -1846,9 +1835,8 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         for (i = 0; i < nfrees; i++) need_reference(po, freebuf[i]);
     }
     /* a traced call, or one under another eval hook, goes through the
-       hook (direct_call_refused). Not again when the instruction restarts
-       after the inlined body with its result. */
-    if (!inlining || LOC_INLINING == NULL) {
+       hook (direct_call_refused) */
+    {
         bool refused, entered = true;
         vinfo_t *vts = load_tstate(po);
         if (vts == NULL) {
@@ -1907,7 +1895,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         /* inlining call: the inlined frame names the callee's code until
            this owner dies */
         psyco_owner_pin((PyObject *)co);
-        result = call_with_inline_frame(po, &fncall, vfunc, recursion);
+        result = call_with_inline_frame(po, &fncall, vfunc, tail);
     }
     else {
         /* non-inlining call: the callee's entry compares the arguments' known
@@ -3881,6 +3869,7 @@ gen_inline_start(PsycoObject *po, vinfo_t *vgen)
         vinfo_new(CompileTime_NewSk(sk_new((long)co, SkFlagFixed)));
     v->array->items[LOC_INLINE_FUNC] = vinfo_new(
         CompileTime_NewSk(sk_new(inline_func_item(po, vfunc), SkFlagFixed)));
+    v->array->items[LOC_INLINE_CONT] = inline_cont_item(0);
     fncall_store_arguments(&fncall, v->array->items + TOTAL_LOC_INLINE);
     array_release(fncall.inputvinfos);
     /* the inlined frame names its code */
@@ -3905,6 +3894,7 @@ gen_inline_resume(PsycoObject *po, vinfo_t *vgen)
         CompileTime_NewSk(sk_new(PsycoInlineGen_Place(vgen), SkFlagFixed)));
     v->array->items[LOC_INLINE_FUNC] = vinfo_new(CompileTime_NewSk(sk_new(
         inline_func_item(po, vgen->array->items[iINLGEN_FUNC]), SkFlagFixed)));
+    v->array->items[LOC_INLINE_CONT] = inline_cont_item(0);
     words = vgen->array->items + iINLGEN_WORDS;
     for (k = 0; k < n; k++) {
         v->array->items[TOTAL_LOC_INLINE + k] = words[inlgen_word(co, k)];

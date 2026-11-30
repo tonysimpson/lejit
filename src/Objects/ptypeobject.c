@@ -25,10 +25,9 @@
  * self's method declined is binary_rest, CPython's end of SLOT1BINFULL
  * with the types as they are then.
  *
- * The calls are never inlined: an inlined body returns by restarting the
- * instruction (pycompiler.c, EReturn), which would run a first call's
- * NotImplemented check and the guards again before a second call, and
- * hand the first call's result to the second.
+ * The calls are never inlined: an inlined body's result goes straight to
+ * the end of its CALL_* (pycompiler.c:call_ended), which has no place for
+ * what a slot does with it (a NotImplemented check, a reflected call).
  */
 #include "ptypeobject.h"
 #include "pfuncobject.h"

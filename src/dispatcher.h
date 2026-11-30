@@ -168,7 +168,8 @@ EXTERNVAR long psyco_stat_fact_drops;
    for the first 63 vlocals, two bits each of what the item must be in a
    state that matches (b1:b0 = 00 anything, 01 run-time, 10 compile-time,
    11 virtual); in an inlined frame, a hash of the fixed constants
-   LOC_INLINING starts with (its code object, position and serial; 0 if
+   LOC_INLINING starts with (its code object, position, serial, function
+   and continuation; 0 if
    none), which a state that matches has the same, and the same two bits
    for the first 64 items of the parent frame after them. Made when a
    buffer is registered (codemanager.c), from the state its snapshot is

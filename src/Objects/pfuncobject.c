@@ -617,23 +617,20 @@ pfunction_simple_call(PsycoObject *po, vinfo_t *func, PyObject *f,
     PyObject *kwdefs = NULL;
     int tuple_size;
     bool as_direct = true;
-    bool returned = psyco_inlined_call_returned(po);
 
     /* the code and the defaults are those compiled while f still has
        them */
     co = compiled_code(f);
 #ifdef Py_TPFLAGS_HAVE_VECTORCALL
     /* as vectorcall_replaced, read when compiling the call */
-    if (!returned &&
-        *(vectorcallfunc *)((char *)f + Py_TYPE(f)->tp_vectorcall_offset) !=
-            le_usual_vectorcall) {
+    if (*(vectorcallfunc *)((char *)f + Py_TYPE(f)->tp_vectorcall_offset) !=
+        le_usual_vectorcall) {
         /* CPython calls it from C too */
         as_direct = false;
         goto fallback;
     }
 #endif
-    switch (returned ? 0
-                     : field_changed(po, f, FUNC_code_now, (PyObject *)co)) {
+    switch (field_changed(po, f, FUNC_code_now, (PyObject *)co)) {
         case 0:
             break;
         case 1:
@@ -652,9 +649,8 @@ pfunction_simple_call(PsycoObject *po, vinfo_t *func, PyObject *f,
         PyObject *rec;
         if (!names_every_kwonly(co, kwnames) &&
             (rec = compiled_kwdefaults(f)) != NULL) {
-            switch (returned ? 0
-                             : field_changed(po, f, FUNC_kwdefaults_now,
-                                             PyTuple_GET_ITEM(rec, 0))) {
+            switch (field_changed(po, f, FUNC_kwdefaults_now,
+                                  PyTuple_GET_ITEM(rec, 0))) {
                 case 0:
                     break;
                 case 1:
@@ -662,12 +658,9 @@ pfunction_simple_call(PsycoObject *po, vinfo_t *func, PyObject *f,
                 default:
                     return NULL;
             }
-            switch (returned
-                        ? 0
-                        : word_changed(
-                              po, PyLong_AsVoidPtr(PyTuple_GET_ITEM(rec, 1)),
-                              PyLong_AsUnsignedLongLong(
-                                  PyTuple_GET_ITEM(rec, 2)))) {
+            switch (word_changed(
+                po, PyLong_AsVoidPtr(PyTuple_GET_ITEM(rec, 1)),
+                PyLong_AsUnsignedLongLong(PyTuple_GET_ITEM(rec, 2)))) {
                 case 0:
                     break;
                 case 1:
@@ -683,7 +676,7 @@ pfunction_simple_call(PsycoObject *po, vinfo_t *func, PyObject *f,
        use the defaults */
     defl = compiled_defaults(f);
     tuple_size = PsycoTuple_Load(arg);
-    if (!returned && (tuple_size < 0 || tuple_size < co->co_argcount))
+    if (tuple_size < 0 || tuple_size < co->co_argcount)
         switch (field_changed(po, f, FUNC_defaults_now, defl)) {
             case 0:
                 break;
@@ -751,6 +744,7 @@ pfunction_call(PsycoObject *po, vinfo_t *func, vinfo_t *arg, vinfo_t *kw)
             PyObject *c;
             int r;
             condition_code_t cc;
+            vinfo_t *now;
             vinfo_t *fcode = psyco_get_const(po, func, FUNC_code);
             if (fcode == NULL)
                 return NULL;
@@ -784,27 +778,25 @@ pfunction_call(PsycoObject *po, vinfo_t *func, vinfo_t *arg, vinfo_t *kw)
                 /* its defaults are its own: positional calls only */
                 if (keywords)
                     goto fallback;
-                if (!psyco_inlined_call_returned(po)) {
-                    vinfo_t *now = psyco_get_field(po, func, FUNC_code_now);
-                    if (now == NULL)
-                        return NULL;
-                    cc = integer_cmp(po, now, fcode, Py_NE);
-                    vinfo_decref(now, po);
-                    if (cc == CC_ERROR)
-                        return NULL;
-                    if (runtime_condition_f(po, cc))
-                        goto fallback;
+                now = psyco_get_field(po, func, FUNC_code_now);
+                if (now == NULL)
+                    return NULL;
+                cc = integer_cmp(po, now, fcode, Py_NE);
+                vinfo_decref(now, po);
+                if (cc == CC_ERROR)
+                    return NULL;
+                if (runtime_condition_f(po, cc))
+                    goto fallback;
 #ifdef Py_TPFLAGS_HAVE_VECTORCALL
-                    switch (vectorcall_replaced(po, func)) {
-                        case 0:
-                            break;
-                        case 1:
-                            goto fallback;
-                        default:
-                            return NULL;
-                    }
-#endif
+                switch (vectorcall_replaced(po, func)) {
+                    case 0:
+                        break;
+                    case 1:
+                        goto fallback;
+                    default:
+                        return NULL;
                 }
+#endif
                 return psyco_call_closure(po, func, (PyCodeObject *)c, arg);
             }
         }
