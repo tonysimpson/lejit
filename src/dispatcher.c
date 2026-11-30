@@ -2745,12 +2745,20 @@ static unsigned long
 summary_inline_key(vinfo_t *v, bool snapshot)
 {
     unsigned long h = 0;
+    vinfo_t *cont;
     int k;
     if (v == NULL || !is_virtualtime(v->source) ||
         v->array->count < TOTAL_LOC_INLINE)
         return 0;
-    for (k = 0; k < TOTAL_LOC_INLINE; k++) {
-        vinfo_t *w = v->array->items[k];
+    cont = v->array->items[LOC_INLINE_CONT];
+    if (cont == NULL || cont->array->count < LE_CONT_SAVED)
+        return 0;
+    /* the items before the continuation, then its tail, step and step
+       number */
+    for (k = 0; k < LOC_INLINE_CONT + LE_CONT_SAVED; k++) {
+        vinfo_t *w = k < LOC_INLINE_CONT
+                         ? v->array->items[k]
+                         : cont->array->items[k - LOC_INLINE_CONT];
         source_known_t *sk;
         if (w == NULL || !is_compiletime(w->source))
             return 0;

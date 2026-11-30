@@ -47,9 +47,7 @@
    object, position and code serial (psyfunc.c:psyco_save_inline_po), the
    inlined frame's function where the call knows it, else (i << 1) | 1 if
    it is the parent's run-time vlocal i, else 0, the continuation, then
-   the parent's vlocals. The continuation is what the calling instruction
-   does with the body's result (LE_INLINE_CONT_*), a fixed constant, so
-   only states with the same one match. */
+   the parent's vlocals. */
 #define LOC_INLINE_CO 0
 #define LOC_INLINE_NEXT_INSTR 1
 #define LOC_INLINE_SERIAL 2
@@ -57,17 +55,29 @@
 #define LOC_INLINE_CONT 4
 #define TOTAL_LOC_INLINE 5
 
-/* LOC_INLINE_CONT: 0 for a generator compiled into its loop, whose
-   FOR_ITER is compiled again with the value (psyfunc.c:
-   psyco_gen_inline_next); for a call, the number of stack items its
-   instruction pops, under the flags of what that instruction had done
-   before the call, which hold when the instruction ends with the result
-   pushed (pycompiler.c:psyco_call_returned) */
+/* LOC_INLINE_CONT's array: what the calling instruction does with the
+   body's result. Its first items are fixed constants, so only states
+   with the same continuation match:
+   - the tail: 0 for a generator compiled into its loop, whose FOR_ITER is
+     compiled again with the value (psyfunc.c:psyco_gen_inline_next);
+     else the number of stack items the instruction pops, under the flags
+     of what it had done before the call, which hold when it ends with the
+     result pushed (pycompiler.c:psyco_pycompiler_mainloop);
+   - the step run on the result first (psyfunc.h:inline_step_fn), or 0
+     where the result is the instruction's;
+   - the step's number, which the step reads as it likes;
+   then the values the step needs (psyfunc.c:psyco_inline_continue). */
+#define LE_CONT_TAIL 0
+#define LE_CONT_STEP 1
+#define LE_CONT_STEP_NO 2
+#define LE_CONT_SAVED 3
+
 #define LE_INLINE_CONT_POPS 0xffff
-#define LE_INLINE_CONT_CALL (1 << 16)
+#define LE_INLINE_CONT_CALL (1 << 16)     /* a CALL_*: call_ended */
 #define LE_INLINE_CONT_PYTHON (1 << 17)   /* pr.python_call */
 #define LE_INLINE_CONT_PROXY (1 << 18)    /* pr.proxy_write */
 #define LE_INLINE_CONT_BLOCKING (1 << 19) /* po->blocking_call */
+#define LE_INLINE_CONT_OP (1 << 20)       /* an operator: its result pushed */
 
 /* A generator compiled into its consumer
    (psyfunc.c:psyco_call_genexpr) has two more slots, after its free
@@ -191,10 +201,27 @@ typedef struct {
     /* fields after 'blockstack' are not saved in a FrozenPsycoObject */
     int stack_base;  /* number of items before the stack in LOC_LOCALS_PLUS */
     int stack_level; /* see note below */
-    int inline_tail; /* 1 + the stack items the CALL_* being compiled pops,
-                        or 0: its call may be inlined, and returns into
-                        the instruction (LOC_INLINE_CONT); read and cleared
-                        by the first Python call it reaches */
+    int inline_tail; /* the tail (LE_CONT_TAIL) of the instruction being
+                        compiled, LE_INLINE_CONT_CALL or _OP with the stack
+                        items it pops, or 0: its call may be inlined, and
+                        returns into the instruction (LOC_INLINE_CONT);
+                        read and cleared by the first Python call it
+                        reaches */
+    /* the operation an operator's or len()'s tail is for, and its
+       operands, which a special method's meta compares with its own
+       before letting its call take the tail (Objects/ptypeobject.c) */
+    const void *inline_op;
+    vinfo_t *inline_a, *inline_b;
+    /* where binary_op1 or binary_iop1 is while it calls a slot's meta:
+       NUMBER_AT_* (Objects/pabstract.h), and for NUMBER_AT_BINARY the slot
+       it calls next if this one declines, else NULL */
+    int number_at;
+    void *number_next;
+    /* the step a special method's meta gives the call it makes next, for
+       the continuation if it is inlined (psyfunc.c:psyco_call_with_step) */
+    struct inline_step_s *inline_step;
+    char in_step; /* an inlined call's step is being compiled: nothing may
+                     promote (psyfunc.c:psyco_inline_continue) */
     co_report_t *merge_points; /* see mergepoints.h */
     vinfo_t *exc;      /* current compile-time (pseudo) exception, see below */
     vinfo_t *val;      /* exception value */

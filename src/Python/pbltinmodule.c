@@ -229,13 +229,7 @@ builtin_issubclass(PsycoObject *po, vinfo_t *module, vinfo_t *vargs)
 static vinfo_t *
 builtin_len(PsycoObject *po, vinfo_t *module, vinfo_t *obj)
 {
-    vinfo_t *x, *res = PsycoObject_Size(po, obj);
-    if (res == NULL) {
-        return NULL;
-    }
-    x = PsycoLong_FromSsize_t(po, res);
-    vinfo_decref(res, po);
-    return x;
+    return PsycoObject_Length(po, obj);
 }
 
 /* next(g) of a generator is its step (psyfunc.c:psyco_gen_next); next()

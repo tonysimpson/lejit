@@ -140,6 +140,7 @@ inlined_frames.local_written                       3.14,3.15,3.16               
 inlined_frames.locals_seen                         3.14,3.15,3.16                     not looked at yet
 inlined_globals.deleted                            3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 inlined_globals.own_globals                        3.13,3.14                          not looked at yet
+inlining.special_tracebacks                        3.14,3.15,3.16                     not looked at yet, as callable_instances.tracebacks
 isinstance_metaclass.recursion_limit               3.7,3.8                            not looked at yet
 isinstance_metaclass.registered_later              3.14                               not looked at yet
 keyword_c_calls.errors                             3.11,3.12,3.13,3.14,3.15,3.16      not looked at yet

@@ -33,6 +33,40 @@ EXTERNFN vinfo_t *
 psyco_call_closure(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
                    vinfo_t *arg_tuple);
 
+/* A step run on a special method's result 'r' (a new reference, which it
+   takes), with its number and the values saved for it (borrowed). Run by
+   the meta after a direct call ('inlined' false), its result going back to
+   the layers that called the meta; or by the main loop after an inlined
+   body returned ('inlined' true), when the step also does what those
+   layers would have done, so that its result is the instruction's
+   (pr.inline_op). The result is a new reference, or NULL with an
+   exception set, which from the main loop may be EInline for another
+   call of the instruction. A step never promotes: the instruction can't
+   be compiled again once the method has run. */
+typedef vinfo_t *(*inline_step_fn)(PsycoObject *po, vinfo_t *r, long no,
+                                   vinfo_t **saved, bool inlined);
+#define LE_CONT_MAX_SAVED 4
+struct inline_step_s {
+    inline_step_fn fn;
+    long no;
+    int nsaved;
+    vinfo_t *saved[LE_CONT_MAX_SAVED];
+};
+/* The direct call f(self, *args) of a special method, compiled
+   separately, with 'step' applied to its result; with 'inline_ok' (the
+   meta has checked that the instruction's tail is for its operation) its
+   body may be inlined instead, the step running when it returns (NULL
+   with EInline). */
+EXTERNFN vinfo_t *
+psyco_call_with_step(PsycoObject *po, PyObject *f, vinfo_t *self,
+                     vinfo_t **args, int n, struct inline_step_s *step,
+                     bool inline_ok);
+/* the main loop's end of an inlined call: the step of 'cont' (a
+   LOC_INLINE_CONT) on the body's result 'r', which it takes; as
+   inline_step_fn with 'inlined' */
+EXTERNFN vinfo_t *
+psyco_inline_continue(PsycoObject *po, vinfo_t *cont, vinfo_t *r);
+
 /* emits the test of whether a trace or profile function is set in this
    thread; true on its rare path, -1 with an exception set in 'po' */
 EXTERNFN int
