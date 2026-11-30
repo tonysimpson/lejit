@@ -49,130 +49,122 @@ le_promostats(PyObject *self, PyObject *unused)
    without LeJIT doesn't */
 static long allocs_asked;
 
+/* lejit._core._stats(): each name's counter, or a tuple of counters
+   ('n' of them), or a dict of them ('keys', the counters' names) */
+typedef struct {
+    const char *name;
+    int n;
+    long *v[8];
+    const char *keys[8];
+} le_stat_t;
+static const le_stat_t le_stat_table[] = {
+    {"code_buffers", 0, {&psyco_stat_code_buffers}},
+    {"code_buffers_freed", 0, {&psyco_stat_code_buffers_freed}},
+    {"code_bytes", 0, {&psyco_stat_code_bytes}},
+    {"cfunc_fast", 0, {&psyco_stat_cfunc_fast}},
+    {"cfunc_proxy", 0, {&psyco_stat_cfunc_proxy}},
+    {"store_misses", 0, {&psyco_stat_store_misses}},
+    {"store_refreshes", 0, {&psyco_stat_store_refreshes}},
+    {"store_type_changes", 0, {&psyco_stat_store_type_changes}},
+    {"load_type_changes", 0, {&psyco_stat_load_type_changes}},
+    {"load_repairs", 0, {&psyco_stat_load_repairs}},
+    {"fact_drops", 0, {&psyco_stat_fact_drops}},
+    /* machine code not freed yet, and references never to be dropped */
+    {"code_live", 2, {&psyco_stat_code_bytes_live, &psyco_stat_kept_for_good}},
+    /* virtual generators' records (Python/genrecord.c) */
+    {"gen_records",
+     6,
+     {&le_stat_gen_records[0], &le_stat_gen_records[1],
+      &le_stat_gen_records[2], &le_stat_gen_records[3],
+      &le_stat_gen_records[4], &le_stat_gen_records[5]},
+     {"made", "escaped", "dropped_paused", "running", "ended",
+      "closed_unrun"}},
+    /* code moved after its compile, code that stayed, and relocations kept
+       (codemanager.c:psyco_code_move_made) */
+    {"code_moved",
+     3,
+     {&psyco_stat_code_moved[0], &psyco_stat_code_moved[1],
+      &psyco_stat_code_moved[2]}},
+    /* call-site notes' map indices made, and free for reuse (codegen.c) */
+    {"call_notes", 2, {&le_notes_made, &le_notes_free}},
+    /* compiler states kept for pauses and promotions (dispatcher.h) */
+    {"parked", 2, {&le_parked_live, &psyco_stat_parked_frozen}},
+#if LE_HAS_MONITORING
+    /* compiled code's exact tracing tests (pyruntime.c) */
+    {"tracing_rechecks", 0, {&le_stat_tracing_rechecks}},
+#endif
+    /* frame objects made (frames.c:le_pyframe_new,
+       mechanisms/frames.h:le_frame_object) */
+    {"frame_objects", 0, {&le_stat_frame_objects}},
+    /* failed guards of cached globals (pycompiler.c:do_changed_global) */
+    {"global_fails", 0, {&psyco_stat_global_fails}},
+    /* cycle scans run, the owners they freed, and the records counted now
+       (codemanager.c) */
+    {"owner_scans",
+     3,
+     {&psyco_stat_owner_scans, &psyco_stat_owners_collected,
+      &le_owners_counted}},
+    /* sweeps run, the code objects whose compiled code they released, and
+       its bytes (codemanager.c) */
+    {"sweeps",
+     3,
+     {&le_stat_sweeps[0], &le_stat_sweeps[1], &le_stat_sweeps[2]}},
+    /* promotion groups made and freed (codemanager.h, le_group_t) */
+    {"groups", 2, {&psyco_stat_groups_made, &psyco_stat_groups_freed}},
+#if LE_CODESTATS
+    {"load_guards",
+     8,
+     {&psyco_cs_load[0], &psyco_stat_load_type_changes,
+      &psyco_stat_load_repairs, &psyco_cs_load[3], &psyco_cs_load[4],
+      &psyco_cs_load[5], &psyco_cs_load[6], &psyco_cs_load[7]}},
+#endif
+};
+
+/* one entry's value: a new reference, or NULL */
+static PyObject *
+le_stat_value(const le_stat_t *s)
+{
+    PyObject *t;
+    int i;
+    if (s->n == 0)
+        return PyLong_FromLong(*s->v[0]);
+    t = s->keys[0] != NULL ? PyDict_New() : PyTuple_New(s->n);
+    for (i = 0; t != NULL && i < s->n; i++) {
+        PyObject *x = PyLong_FromLong(*s->v[i]);
+        if (x == NULL)
+            Py_CLEAR(t);
+        else if (s->keys[0] == NULL)
+            PyTuple_SET_ITEM(t, i, x);
+        else {
+            if (PyDict_SetItemString(t, s->keys[i], x) < 0)
+                Py_CLEAR(t);
+            Py_DECREF(x);
+        }
+    }
+    return t;
+}
+
 static PyObject *
 le_stats(PyObject *self, PyObject *unused)
 {
     static const char *kinds[LE_ENTER_KINDS] = {"analyse", "call", "pause",
                                                 "respawn", "promotion"};
-    PyObject *d = Py_BuildValue(
-        "{slslslslslslslslslsl}", "code_buffers", psyco_stat_code_buffers,
-        "code_buffers_freed", psyco_stat_code_buffers_freed, "code_bytes",
-        psyco_stat_code_bytes, "cfunc_fast", psyco_stat_cfunc_fast,
-        "cfunc_proxy", psyco_stat_cfunc_proxy, "store_misses",
-        psyco_stat_store_misses, "store_refreshes", psyco_stat_store_refreshes,
-        "store_type_changes", psyco_stat_store_type_changes,
-        "load_type_changes", psyco_stat_load_type_changes, "load_repairs",
-        psyco_stat_load_repairs);
-    int i;
+    PyObject *d = PyDict_New();
+    size_t i;
     allocs_asked++;
+    for (i = 0;
+         d != NULL && i < sizeof(le_stat_table) / sizeof(*le_stat_table);
+         i++) {
+        PyObject *t = le_stat_value(&le_stat_table[i]);
+        if (t == NULL || PyDict_SetItemString(d, le_stat_table[i].name, t) < 0)
+            Py_CLEAR(d);
+        Py_XDECREF(t);
+    }
+    /* each kind of compile's count and seconds */
     for (i = 0; d != NULL && i < LE_ENTER_KINDS; i++) {
         PyObject *t = Py_BuildValue("(ld)", psyco_stat_compile_count[i],
                                     psyco_stat_compile_ns[i] * 1e-9);
-        if (t == NULL || PyDict_SetItemString(d, kinds[i], t) < 0) {
-            Py_XDECREF(t);
-            Py_CLEAR(d);
-            break;
-        }
-        Py_DECREF(t);
-    }
-    if (d != NULL) {
-        PyObject *t = PyLong_FromLong(psyco_stat_fact_drops);
-        if (t == NULL || PyDict_SetItemString(d, "fact_drops", t) < 0)
-            Py_CLEAR(d);
-        Py_XDECREF(t);
-    }
-    if (d != NULL) {
-        /* machine code not freed yet, and references never to be dropped */
-        PyObject *t = Py_BuildValue("(ll)", psyco_stat_code_bytes_live,
-                                    psyco_stat_kept_for_good);
-        if (t == NULL || PyDict_SetItemString(d, "code_live", t) < 0)
-            Py_CLEAR(d);
-        Py_XDECREF(t);
-    }
-    if (d != NULL) {
-        /* virtual generators' records (Python/genrecord.c) */
-        PyObject *t = Py_BuildValue(
-            "{slslslslslsl}", "made", le_stat_gen_records[0], "escaped",
-            le_stat_gen_records[1], "dropped_paused", le_stat_gen_records[2],
-            "running", le_stat_gen_records[3], "ended", le_stat_gen_records[4],
-            "closed_unrun", le_stat_gen_records[5]);
-        if (t == NULL || PyDict_SetItemString(d, "gen_records", t) < 0)
-            Py_CLEAR(d);
-        Py_XDECREF(t);
-    }
-    if (d != NULL) {
-        /* code moved after its compile, code that stayed, and relocations
-           kept (codemanager.c:psyco_code_move_made) */
-        PyObject *t =
-            Py_BuildValue("(lll)", psyco_stat_code_moved[0],
-                          psyco_stat_code_moved[1], psyco_stat_code_moved[2]);
-        if (t == NULL || PyDict_SetItemString(d, "code_moved", t) < 0)
-            Py_CLEAR(d);
-        Py_XDECREF(t);
-    }
-    if (d != NULL) {
-        /* call-site notes' map indices made, and free for reuse (codegen.c) */
-        PyObject *t = Py_BuildValue("(ll)", le_notes_made, le_notes_free);
-        if (t == NULL || PyDict_SetItemString(d, "call_notes", t) < 0)
-            Py_CLEAR(d);
-        Py_XDECREF(t);
-    }
-    if (d != NULL) {
-        /* compiler states kept for pauses and promotions (dispatcher.h) */
-        PyObject *t =
-            Py_BuildValue("(ll)", le_parked_live, psyco_stat_parked_frozen);
-        if (t == NULL || PyDict_SetItemString(d, "parked", t) < 0)
-            Py_CLEAR(d);
-        Py_XDECREF(t);
-    }
-#if LE_HAS_MONITORING
-    if (d != NULL) {
-        /* compiled code's exact tracing tests (pyruntime.c) */
-        PyObject *t = PyLong_FromLong(le_stat_tracing_rechecks);
-        if (t == NULL || PyDict_SetItemString(d, "tracing_rechecks", t) < 0)
-            Py_CLEAR(d);
-        Py_XDECREF(t);
-    }
-#endif
-    if (d != NULL) {
-        /* frame objects made (frames.c:le_pyframe_new,
-           mechanisms/frames.h:le_frame_object) */
-        PyObject *t = PyLong_FromLong(le_stat_frame_objects);
-        if (t == NULL || PyDict_SetItemString(d, "frame_objects", t) < 0)
-            Py_CLEAR(d);
-        Py_XDECREF(t);
-    }
-    if (d != NULL) {
-        /* failed guards of cached globals (pycompiler.c:do_changed_global) */
-        PyObject *t = PyLong_FromLong(psyco_stat_global_fails);
-        if (t == NULL || PyDict_SetItemString(d, "global_fails", t) < 0)
-            Py_CLEAR(d);
-        Py_XDECREF(t);
-    }
-    if (d != NULL) {
-        /* cycle scans run, the owners they freed, and the records counted
-           now (codemanager.c) */
-        PyObject *t =
-            Py_BuildValue("(lll)", psyco_stat_owner_scans,
-                          psyco_stat_owners_collected, le_owners_counted);
-        if (t == NULL || PyDict_SetItemString(d, "owner_scans", t) < 0)
-            Py_CLEAR(d);
-        Py_XDECREF(t);
-    }
-    if (d != NULL) {
-        /* sweeps run, the code objects whose compiled code they released,
-           and its bytes (codemanager.c) */
-        PyObject *t = Py_BuildValue("(lll)", le_stat_sweeps[0],
-                                    le_stat_sweeps[1], le_stat_sweeps[2]);
-        if (t == NULL || PyDict_SetItemString(d, "sweeps", t) < 0)
-            Py_CLEAR(d);
-        Py_XDECREF(t);
-    }
-    if (d != NULL) {
-        /* promotion groups made and freed (codemanager.h, le_group_t) */
-        PyObject *t = Py_BuildValue("(ll)", psyco_stat_groups_made,
-                                    psyco_stat_groups_freed);
-        if (t == NULL || PyDict_SetItemString(d, "groups", t) < 0)
+        if (t == NULL || PyDict_SetItemString(d, kinds[i], t) < 0)
             Py_CLEAR(d);
         Py_XDECREF(t);
     }
@@ -186,17 +178,6 @@ le_stats(PyObject *self, PyObject *unused)
         for (p = psyco_linked_list_sk; p != NULL; p = (void **)*p) ns--;
         PyObject *t = Py_BuildValue("(ll)", nv, ns);
         if (t == NULL || PyDict_SetItemString(d, "vinfos", t) < 0)
-            Py_CLEAR(d);
-        Py_XDECREF(t);
-    }
-#endif
-#if LE_CODESTATS
-    if (d != NULL) {
-        long *c = psyco_cs_load;
-        PyObject *t = Py_BuildValue(
-            "(llllllll)", c[0], psyco_stat_load_type_changes,
-            psyco_stat_load_repairs, c[3], c[4], c[5], c[6], c[7]);
-        if (t == NULL || PyDict_SetItemString(d, "load_guards", t) < 0)
             Py_CLEAR(d);
         Py_XDECREF(t);
     }
