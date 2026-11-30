@@ -41,7 +41,7 @@ it; the seed also sets each case's hash seed, shared by its two runs.
 
     python3.X tests/jit/run.py [DIR] [-k substring] [-v] [--release] [--seed N]
 """
-import compileall, glob, os, signal, subprocess, sys, warnings
+import compileall, glob, os, signal, subprocess, sys, time, warnings
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, 'tests'))
@@ -80,6 +80,25 @@ def kill_group(p):
         pass
 
 
+def thread_states(pid):
+    """Each of the process's threads, from /proc: its id, name, state (R
+    running, S waiting) and the kernel function it waits in."""
+    states = []
+    for task in sorted(glob.glob('/proc/%d/task/*' % pid)):
+        try:
+            stat = open(task + '/stat').read()
+            name, _, rest = stat.partition('(')[2].rpartition(')')
+            try:
+                wchan = open(task + '/wchan').read() or '-'
+            except OSError:
+                wchan = '?'
+            states.append('%s %s %s %s' % (os.path.basename(task), name,
+                                           rest.split()[0], wchan))
+        except OSError:
+            pass
+    return '; '.join(states) or 'none left'
+
+
 def run_child(modname, fname, calls, lejit_mode, warmup=9, env=None,
               clear_type_cache=False, compiles_each_call=False):
     if not isinstance(calls, str):
@@ -95,9 +114,18 @@ def run_child(modname, fname, calls, lejit_mode, warmup=9, env=None,
     try:
         out, err = p.communicate(timeout=TIMEOUT)
     except subprocess.TimeoutExpired:
+        threads = thread_states(p.pid)
+        # child.py prints every thread's stack on SIGUSR2; setarch
+        # executes Python in its own place, so p.pid is the case's Python
+        try:
+            os.kill(p.pid, signal.SIGUSR2)
+            time.sleep(2)
+        except ProcessLookupError:
+            pass
         kill_group(p)
-        p.communicate()
-        return None, 'timeout after %ds' % TIMEOUT
+        out, err = p.communicate()
+        return None, 'timeout after %ds; threads (id name state waiting-in): %s\n%s' % (
+            TIMEOUT, threads, err.decode(errors='replace').rstrip())
     finally:
         # processes the case started and left running
         kill_group(p)
