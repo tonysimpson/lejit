@@ -3,7 +3,9 @@
 # what Python sees from inside such a step is CPython's: the frames above
 # the innermost, the recursion depth, a skipped level's frame cleared or
 # its locals written, a handled exception of a level, and tools started
-# from inside the innermost.
+# from inside the innermost. A chain is stepped at its innermost only when
+# compiled code steps its top, so the cases step chains with for loops of
+# their own: list() and other C consumers make the top a real generator.
 import gc
 import sys
 
@@ -24,19 +26,21 @@ def run(f):
         return ('raised', type(e).__name__, str(e))
 
 
-def frames_seen(f):
+def frames_seen(f, levels=8):
     out = []
-    while f is not None and len(out) < 8:
+    while f is not None:
         c = f.f_code
         out.append((c.co_name, f.f_lineno - c.co_firstlineno,
-                    f.f_lasti >= 0, f.f_back is not None))
+                    f.f_lasti >= 0))
+        if len(out) == levels:
+            break
         f = f.f_back
     return out
 
 
-def looking(n):
+def looking(n, levels=8):
     for i in range(n):
-        yield frames_seen(sys._getframe(1))
+        yield frames_seen(sys._getframe(1), levels)
 
 
 def nest(n, inner):
@@ -46,11 +50,18 @@ def nest(n, inner):
         yield from inner
 
 
-# the frames above the innermost: names, lines and places of every level
+# the frames above the innermost: names, lines and places of every level.
+# A frame object of the chain's top makes the top a real generator, which
+# isn't stepped at its innermost, so the compiled loop's rounds look only
+# at the levels below it; list()'s look at all of them.
 def frames(n):
     out = []
     for _ in range(3):
-        out.append(list(nest(4, looking(n))))
+        seen = []
+        for x in nest(4, looking(n, 4)):
+            seen.append(x)
+        out.append(seen)
+    out.append(list(nest(4, looking(n))))
     return out, compiled(nest)
 
 
@@ -77,13 +88,18 @@ def overflowing(n):
         yield run(lambda: deeper(10 ** 6))
 
 
+# with overflowing's chain stepped by a compiled loop; depth_leaf walks to
+# the top's frame, which makes the top real, so list() steps its chain
 def depth(n):
     out = [list(nest(6, depth_leaf(n))) for _ in range(3)]
     old = sys.getrecursionlimit()
     sys.setrecursionlimit(200)
     try:
         for _ in range(3):
-            out.append(list(nest(20, overflowing(n))))
+            seen = []
+            for x in nest(20, overflowing(n)):
+                seen.append(x)
+            out.append(seen)
     finally:
         sys.setrecursionlimit(old)
     return out
@@ -134,15 +150,43 @@ def holder(n, inner):
 def skipped_frames(n):
     out = []
     for _ in range(3):
-        out.append(list(nest(3, holder(n, clearing(n)))))
-        out.append(list(nest(3, holder(n, writing(n)))))
+        seen = []
+        for x in nest(3, holder(n, clearing(n))):
+            seen.append(x)
+        out.append(seen)
+        seen = []
+        for x in nest(3, holder(n, writing(n))):
+            seen.append(x)
+        out.append(seen)
     return out
 
 
-# a kept frame of a skipped level, then throw and close into the chain
+def raising(n):
+    yield 1
+    yield 2
+    raise KeyError(n)
+
+
+# a kept frame of a skipped level, then throw and close into the chain; a
+# generator a local holds is real, so these steps aren't at the innermost.
+# Then an exception out of the innermost in a step, and a stepped chain
+# dropped by the loop's break.
 def thrown(n):
     out = []
     for _ in range(3):
+        seen = []
+        try:
+            for x in nest(3, holder(n, raising(n))):
+                seen.append(x)
+        except KeyError as e:
+            seen.append(('raised', repr(e)))
+        out.append(seen)
+        seen = []
+        for x in nest(3, holder(n, raising(n))):
+            seen.append(x)
+            if x == 2:
+                break
+        out.append(seen)
         g = nest(3, holder(n, looking(5)))
         out.append(next(g))
         f = g.gi_frame
@@ -205,7 +249,13 @@ def in_except(n, inner):
 
 
 def handled(n):
-    return [list(nest(3, in_except(n, exc_leaf(n)))) for _ in range(3)]
+    out = []
+    for _ in range(3):
+        seen = []
+        for x in nest(3, in_except(n, exc_leaf(n))):
+            seen.append(x)
+        out.append(seen)
+    return out
 
 
 # tools started from inside the innermost, while the chain runs
@@ -220,7 +270,12 @@ def profiling(n, log):
 
 def profiled(n):
     log = []
-    out = [list(nest(3, profiling(n, log))) for _ in range(3)]
+    out = []
+    for _ in range(3):
+        seen = []
+        for x in nest(3, profiling(n, log)):
+            seen.append(x)
+        out.append(seen)
     return out, log
 
 
@@ -256,8 +311,14 @@ def monitored(n):
     try:
         out = []
         for _ in range(3):
-            out.append(list(nest(3, monitoring(n, mon, tool))))
-            out.append(list(nest(3, local_monitoring(n, mon, tool))))
+            seen = []
+            for x in nest(3, monitoring(n, mon, tool)):
+                seen.append(x)
+            out.append(seen)
+            seen = []
+            for x in nest(3, local_monitoring(n, mon, tool)):
+                seen.append(x)
+            out.append(seen)
     finally:
         mon.set_events(tool, 0)
         mon.set_local_events(tool, nest.__code__, 0)
@@ -294,6 +355,11 @@ def drops(n):
         next(g)
         del g
         LOG.append('dropped')
+        # stepped at its innermost, then dropped by the loop's break
+        for x in noting(n, 'f'):
+            if x == 2:
+                break
+        LOG.append('broken')
     return LOG[:]
 
 
