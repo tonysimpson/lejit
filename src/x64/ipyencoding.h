@@ -320,7 +320,9 @@ psyco_inline_store_end(PsycoObject *po, inline_store_t *s);
    dict's own probe sequence (lookdict_split's) and is done at an empty
    index slot; otherwise the name is read from the dict's values at the
    index the cache gives, if the keys hold it there. With 'keys' (a
-   managed dict's), that is the only form, and keys whose entry count is
+   managed dict's), that is the form for the values and for a dict made
+   from them that still shares those keys, as CPython's
+   LOAD_ATTR_WITH_HINT reads such a dict, and keys whose entry count is
    the cache's 'nentries' don't hold the name. Anything else calls
    miss_glue(dict, cache), or with 'keys' miss_glue(obj, cache), which
    returns the same. Nothing depends on which keys a dict has when the

@@ -2146,9 +2146,25 @@ class_keys_cache_set(store_cache_t *c, le_dictkeys_t *keys, Py_ssize_t ix)
     }
 }
 
+/* the array of values of a dict made from them, which shares the class
+   keys 'keys', or NULL (a combined dict, or one on other keys) */
+static PyObject **
+split_dict_values(PyObject *dict, le_dictkeys_t *keys)
+{
+    PyDictObject *mp = (PyDictObject *)dict;
+    if (mp->ma_values == NULL || (le_dictkeys_t *)mp->ma_keys != keys)
+        return NULL;
+#if LE_HAS_INLINE_VALUES
+    return (PyObject **)((char *)mp->ma_values + LE_VALUES_ARRAY);
+#else
+    return (PyObject **)mp->ma_values;
+#endif
+}
+
 /* The miss path of an inline load from an instance's values (inline_load_t
    with keys): the value, borrowed, or NULL, as CPython's lookup finds it,
-   reading the dict if one was made; the cache follows the class keys. */
+   reading the dict if one was made; the cache follows the class keys,
+   which a dict made from the values may still share. */
 static PyObject *
 cimpl_managed_load_miss(PyObject *obj, store_cache_t *c)
 {
@@ -2159,7 +2175,9 @@ cimpl_managed_load_miss(PyObject *obj, store_cache_t *c)
         PyObject *dict = *(PyObject **)((char *)obj + LE_MANAGED_DICT_OFFSET);
         if (dict == NULL)
             return NULL;
-        return cimpl_dict_get_known(dict, c->name, PyObject_Hash(c->name));
+        values = split_dict_values(dict, keys);
+        if (values == NULL)
+            return cimpl_dict_get_known(dict, c->name, PyObject_Hash(c->name));
     }
     ix = class_keys_index(keys, c->name);
     class_keys_cache_set(c, keys, ix);
