@@ -2521,7 +2521,10 @@ gen_value_test(PsycoObject *po, vinfo_t *vg, vinfo_t *vgen, defield_t df,
    or where those are NULL the fields of 'vgen' laid out as 'L'; as
    gen_test. Where 'resumed' (resumed_with_tests), of the first three only
    the sys.monitoring tools of 'co' itself are tested, and only where 'co'
-   isn't the code being compiled. */
+   isn't the code being compiled. A record already made ('vgen' laid out
+   as a record) has its globals and builtins untested: vgen_start made it
+   only for the table's, which the table keeps
+   (eval_hook.c:le_gen_direct_clear), and a frame's never change. */
 static int
 gen_run_tests(PsycoObject *po, PyCodeObject *co, vinfo_t *vt, vinfo_t *vts,
               vinfo_t *vgen, const struct gen_layout *L, vinfo_t *vg,
@@ -2548,6 +2551,8 @@ gen_run_tests(PsycoObject *po, PyCodeObject *co, vinfo_t *vt, vinfo_t *vts,
             return r;
 #endif
     }
+    if (L == &record_layout && vg == NULL)
+        return 0;
     tg = psyco_get_field(po, vt, DIRECT_globals);
     tb = psyco_get_field(po, vt, DIRECT_builtins);
     r = tg == NULL || tb == NULL
