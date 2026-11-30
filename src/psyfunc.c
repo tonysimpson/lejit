@@ -3120,8 +3120,8 @@ resumed_with_tests(PsycoObject *po)
 /* A chain's innermost stepped by compiled code (gen_send): the record
    'vtop' the step was of, of code 'co', and the thread's recursion count
    before le_gen_chain_enter counted the levels above. Where 'mixed', the
-   levels' code is not all the innermost's. Where 'ended', the innermost
-   ended and the level stepped is its parent, sent its outcome
+   levels' code is not all co. Where 'ended', the innermost ended and the
+   level stepped is its parent, sent its outcome
    (le_gen_chain_ended_status). */
 struct chain_step {
     vinfo_t *vtop, *vcount;
@@ -3158,17 +3158,55 @@ gen_chain_step(PsycoObject *po, vinfo_t *vts, vinfo_t *vobj, vinfo_t *varg,
     return v;
 }
 
+/* While a chain's step is compiled, the top record's vinfo holds its
+   innermost, the count before the step, the top's code and, where the
+   levels' code differs, a mark: so that the innermost's code can be
+   promoted, the promotion compiling the step again from there (gen_send).
+   No field of a run-time record is kept at these indices: only its type
+   and code are. */
+#define iGEN_CHAIN_INNER (iGEN_CODE + 8)
+#define iGEN_CHAIN_COUNT (iGEN_CHAIN_INNER + 1)
+#define iGEN_CHAIN_CODE (iGEN_CHAIN_INNER + 2)
+#define iGEN_CHAIN_MIXED (iGEN_CHAIN_INNER + 3)
+
+/* the step of 'chain' compiled, or failed other than by the promotion
+   of its innermost's code (whose compile goes on from it): the top's
+   vinfo no longer holds it (gen_chain_inner) */
+static void
+chain_compiled(PsycoObject *po, const struct chain_step *chain)
+{
+    if (PycException_Occurred(po) &&
+        is_virtualtime(po->pr.exc->source) &&
+        psyco_vsource_is_promotion(po->pr.exc->source))
+        return;
+    vinfo_setitem(po, chain->vtop, iGEN_CHAIN_INNER, NULL);
+    vinfo_setitem(po, chain->vtop, iGEN_CHAIN_COUNT, NULL);
+    vinfo_setitem(po, chain->vtop, iGEN_CHAIN_MIXED, NULL);
+    vinfo_setitem(po, chain->vtop, iGEN_CHAIN_CODE, NULL);
+}
+
 /* The step of the record 'vtop' of code 'co' whose word says it steps a
    chain, made at the chain's innermost (le_gen_chain_enter) by a direct
-   call where the innermost's code is co too, as gen_send steps a record a
-   frame word holds; else from C. As gen_send. */
+   call, as gen_send steps a record a frame word holds, where it has
+   compiled code; else from C. With the innermost already in vtop's vinfo,
+   the step goes on from there. As gen_send. */
 static vinfo_t *
 gen_chain_inner(PsycoObject *po, vinfo_t *vts, vinfo_t *vtop, PyCodeObject *co,
                 vinfo_t *varg, PyCFunction send, vinfo_array_t *out,
                 int through_c)
 {
     struct chain_step chain = {vtop, NULL, co, false, false};
-    vinfo_t *vinner, *v;
+    vinfo_t *vinner = vinfo_getitem(vtop, iGEN_CHAIN_INNER), *v;
+    if (vinner != NULL) {
+        chain.co = (PyCodeObject *)CompileTime_Get(
+                       vinfo_getitem(vtop, iGEN_CHAIN_CODE)->source)
+                       ->value;
+        chain.vcount = vinfo_getitem(vtop, iGEN_CHAIN_COUNT);
+        chain.mixed = vinfo_getitem(vtop, iGEN_CHAIN_MIXED) != NULL;
+        v = gen_send(po, vinner, varg, send, out, through_c, NULL, &chain);
+        chain_compiled(po, &chain);
+        return v;
+    }
     chain.vcount = psyco_get_field(po, vts, TSTATE_depth);
     if (chain.vcount == NULL)
         return NULL;
@@ -3197,11 +3235,17 @@ gen_chain_inner(PsycoObject *po, vinfo_t *vts, vinfo_t *vtop, PyCodeObject *co,
         return NULL;
     }
     Psyco_AssertType(po, vinner, &le_gen_record_type);
+    vinfo_setitem(po, vtop, iGEN_CHAIN_INNER, vinner);
+    vinfo_setitem(po, vtop, iGEN_CHAIN_COUNT, chain.vcount);
+    vinfo_setitem(po, vtop, iGEN_CHAIN_CODE,
+                  vinfo_new(CompileTime_New((long)co)));
+    if (chain.mixed)
+        vinfo_setitem(po, vtop, iGEN_CHAIN_MIXED, psyco_vi_One());
     v = gen_send(po, vinner, varg, send, out, through_c, NULL, &chain);
-    vinfo_decref(vinner, po);
-    vinfo_decref(chain.vcount, po);
+    chain_compiled(po, &chain);
     return v;
 }
+
 
 /* the code of every level of 'chain', or 0 where they differ, for
    eval_hook.c */
@@ -3355,6 +3399,20 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
 #if LE_STACK_SEGMENTS
     bool as_direct = false;
 #endif
+    if (chain == NULL && vasend == NULL && !PsycoGenexpr_Check(vgen)) {
+        /* a chain's step whose innermost's code was just promoted: the
+           top's tests and the walk ran already */
+        vinfo_t *vtop =
+            PsycoVgen_Check(vgen) ? vgen->array->items[iVGEN_RECORD] : vgen;
+        if (vtop != NULL && vinfo_getitem(vtop, iGEN_CHAIN_INNER) != NULL) {
+            vts = le_tstate_load(po);
+            v = vts == NULL ? NULL
+                            : gen_chain_inner(po, vts, vtop, NULL, varg, send,
+                                              out, through_c);
+            vinfo_xdecref(vts, po);
+            return v;
+        }
+    }
     if (PsycoGenexpr_Check(vgen) || PsycoVgen_Check(vgen)) {
         co = pending_code(vgen);
         /* a generator's body pausing would make one it steps real at
@@ -3389,9 +3447,9 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     sends_any = varg != NULL &&
                 !(is_compiletime(varg->source) &&
                   CompileTime_Get(varg->source)->value == (long)Py_None);
-    if (chain != NULL) {
-        /* the top's code, tested: a promotion would compile the top's
-           step again */
+    if (chain != NULL && chain->ended) {
+        /* the top's code, tested: a promotion would compile the step again
+           from the top's innermost */
         vcode = code_of(po, vgen, GEN_code_word);
         r = vcode == NULL ? -1
                           : gen_test(po, integer_cmp_i(po, vcode,
