@@ -593,6 +593,21 @@ PsycoObject_Size(PsycoObject *po, vinfo_t *o)
 }
 
 DEFINEFN vinfo_t *
+PsycoObject_Length(PsycoObject *po, vinfo_t *o)
+{
+    vinfo_t *x, *res;
+    po->pr.inline_op = (const void *)PsycoObject_Length;
+    po->pr.inline_a = o;
+    res = PsycoObject_Size(po, o);
+    po->pr.inline_op = NULL;
+    if (res == NULL)
+        return NULL;
+    x = PsycoLong_FromSsize_t(po, res);
+    vinfo_decref(res, po);
+    return x;
+}
+
+DEFINEFN vinfo_t *
 PsycoObject_GetItem(PsycoObject *po, vinfo_t *o, vinfo_t *key)
 {
     PyTypeObject *tp_o = Psyco_NeedType(po, o);
@@ -834,7 +849,130 @@ PsycoObject_DelItem(PsycoObject *po, vinfo_t *o, vinfo_t *key)
     return false;
 }
 
+/* The operators a special method's call may be inlined for, the tail of
+   their instruction (pr.inline_op): for the rest of the operation after
+   the method declined (cimpl_number_declined) */
+typedef struct {
+    const void *fn;
+    int op_slot, iop_slot; /* iop_slot -1: not in place */
+    const char *name;
+} inline_op_t;
+
+#define IOP(fn, iop, op, name) \
+    {(const void *)fn, NB_SLOT(op), NB_SLOT(iop), name}
+#define OP(fn, op, name) {(const void *)fn, NB_SLOT(op), -1, name}
+static const inline_op_t inline_ops[] = {
+    OP(PsycoNumber_Add, nb_add, LE_MSG_OP_ADD),
+    OP(PsycoNumber_Subtract, nb_subtract, LE_MSG_OP_SUB),
+    OP(PsycoNumber_Multiply, nb_multiply, LE_MSG_OP_MUL),
+    OP(PsycoNumber_MatrixMultiply, nb_matrix_multiply, LE_MSG_OP_MATMUL),
+    OP(PsycoNumber_TrueDivide, nb_true_divide, LE_MSG_OP_TRUEDIV),
+    OP(PsycoNumber_FloorDivide, nb_floor_divide, LE_MSG_OP_FLOORDIV),
+    OP(PsycoNumber_Remainder, nb_remainder, LE_MSG_OP_MOD),
+    OP(PsycoNumber_Lshift, nb_lshift, LE_MSG_OP_LSHIFT),
+    OP(PsycoNumber_Rshift, nb_rshift, LE_MSG_OP_RSHIFT),
+    OP(PsycoNumber_And, nb_and, LE_MSG_OP_AND),
+    OP(PsycoNumber_Xor, nb_xor, LE_MSG_OP_XOR),
+    OP(PsycoNumber_Or, nb_or, LE_MSG_OP_OR),
+    IOP(PsycoNumber_InPlaceAdd, nb_inplace_add, nb_add, LE_MSG_OP_IADD),
+    IOP(PsycoNumber_InPlaceSubtract, nb_inplace_subtract, nb_subtract,
+        LE_MSG_OP_ISUB),
+    IOP(PsycoNumber_InPlaceMultiply, nb_inplace_multiply, nb_multiply,
+        LE_MSG_OP_IMUL),
+    IOP(PsycoNumber_InPlaceMatrixMultiply, nb_inplace_matrix_multiply,
+        nb_matrix_multiply, LE_MSG_OP_IMATMUL),
+    IOP(PsycoNumber_InPlaceTrueDivide, nb_inplace_true_divide, nb_true_divide,
+        LE_MSG_OP_ITRUEDIV),
+    IOP(PsycoNumber_InPlaceFloorDivide, nb_inplace_floor_divide,
+        nb_floor_divide, LE_MSG_OP_IFLOORDIV),
+    IOP(PsycoNumber_InPlaceRemainder, nb_inplace_remainder, nb_remainder,
+        LE_MSG_OP_IMOD),
+    IOP(PsycoNumber_InPlaceLshift, nb_inplace_lshift, nb_lshift,
+        LE_MSG_OP_ILSHIFT),
+    IOP(PsycoNumber_InPlaceRshift, nb_inplace_rshift, nb_rshift,
+        LE_MSG_OP_IRSHIFT),
+    IOP(PsycoNumber_InPlaceAnd, nb_inplace_and, nb_and, LE_MSG_OP_IAND),
+    IOP(PsycoNumber_InPlaceXor, nb_inplace_xor, nb_xor, LE_MSG_OP_IXOR),
+    IOP(PsycoNumber_InPlaceOr, nb_inplace_or, nb_or, LE_MSG_OP_IOR),
+};
+#undef IOP
+#undef OP
+#define N_INLINE_OPS ((long)(sizeof(inline_ops) / sizeof(inline_ops[0])))
+
+/* What the operator inline_ops[i] does once the slot called at 'at'
+   (NUMBER_AT_*) declined, with the types as they are now, as the other
+   ends of a call (binary_rest, cimpl_binary_iop_rest): binary_op1 after
+   the in-place slot, or binary_op1's slot 'next' if not NULL; then the
+   operator's own end */
+static PyObject *
+cimpl_number_declined(PyObject *v, PyObject *w, long i, long at,
+                      binaryfunc next)
+{
+    const inline_op_t *op = &inline_ops[i];
+    PyObject *x;
+    if (at == NUMBER_AT_INPLACE)
+        return cimpl_binary_iop_rest(v, w, op->iop_slot, op->op_slot,
+                                     op->name);
+    if (next != NULL) {
+        x = next(v, w);
+        if (x != Py_NotImplemented)
+            return x;
+        Py_DECREF(x);
+    }
+    if (op->fn == (const void *)PsycoNumber_InPlaceAdd)
+        return LeNumber_InPlaceAdd(v, w, Py_TYPE(v)->tp_as_sequence);
+    if (op->fn == (const void *)PsycoNumber_InPlaceMultiply)
+        return LeNumber_InPlaceMultiply(v, w, Py_TYPE(v)->tp_as_sequence,
+                                        Py_TYPE(w)->tp_as_sequence);
+    if (op->fn == (const void *)PsycoNumber_Add)
+        return LeNumber_Add(v, w, Py_TYPE(v)->tp_as_sequence);
+    if (op->fn == (const void *)PsycoNumber_Multiply)
+        return LeNumber_Multiply(v, w, Py_TYPE(v)->tp_as_sequence,
+                                 Py_TYPE(w)->tp_as_sequence);
+    if (op->iop_slot >= 0)
+        return cimpl_binop_type_error(v, w, op->name);
+    return cimpl_binary_op_error(v, w, op->op_slot, op->name);
+}
+
+DEFINEFN
+long
+PsycoNumber_InlineRest(PsycoObject *po, vinfo_t *v, vinfo_t *w, size_t slot,
+                       bool inplace, void **next)
+{
+    long i;
+    int at = inplace ? NUMBER_AT_INPLACE : NUMBER_AT_BINARY;
+    if (!(po->pr.inline_tail & LE_INLINE_CONT_OP) || po->pr.inline_a != v ||
+        po->pr.inline_b != w || po->pr.number_at != at)
+        return -1;
+    for (i = 0; i < N_INLINE_OPS; i++)
+        if (inline_ops[i].fn == po->pr.inline_op)
+            break;
+    if (i == N_INLINE_OPS || (inplace ? inline_ops[i].iop_slot
+                                      : inline_ops[i].op_slot) != (int)slot)
+        return -1;
+    *next = po->pr.number_next;
+    return i | ((long)at << 8);
+}
+
+DEFINEFN
+vinfo_t *
+PsycoNumber_Declined(PsycoObject *po, vinfo_t *v, vinfo_t *w, long rest,
+                     void *next)
+{
+    return psyco_generic_call(po, cimpl_number_declined,
+                              CfCommonNewRefPyObject, "vvlll", v, w,
+                              rest & 0xff, rest >> 8, (long)next);
+}
+
 /* Binary operators */
+
+/* binary_op1 is about to call a slot's meta, then 'next' if it declines */
+static void
+number_at(PsycoObject *po, void *next)
+{
+    po->pr.number_at = NUMBER_AT_BINARY;
+    po->pr.number_next = next;
+}
 
 static vinfo_t *
 binary_op1(PsycoObject *po, vinfo_t *v, vinfo_t *w, const int op_slot)
@@ -902,23 +1040,29 @@ binary_op1(PsycoObject *po, vinfo_t *v, vinfo_t *w, const int op_slot)
                     return NULL;
             }
             if (w_is_subtype) {
+                number_at(po, slotv);
                 x = Psyco_META2(po, slotw, CfCommonCheckNotImplemented, "vv",
                                 v, w);
+                po->pr.number_at = 0;
                 if (IS_IMPLEMENTED(x))
                     return x;
                 vinfo_decref(x, po); /* can't do it */
                 slotw = NULL;
             }
         }
+        number_at(po, slotw);
         x = Psyco_META2(po, slotv, CfCommonCheckNotImplemented, "vv", v, w);
+        po->pr.number_at = 0;
         if (IS_IMPLEMENTED(x)) {
             return x;
         }
         vinfo_decref(x, po); /* can't do it */
     }
     if (slotw) {
-        vinfo_t *x =
-            Psyco_META2(po, slotw, CfCommonCheckNotImplemented, "vv", v, w);
+        vinfo_t *x;
+        number_at(po, NULL);
+        x = Psyco_META2(po, slotw, CfCommonCheckNotImplemented, "vv", v, w);
+        po->pr.number_at = 0;
         if (IS_IMPLEMENTED(x)) {
             return x;
         }
@@ -1303,8 +1447,10 @@ binary_iop1(PsycoObject *po, vinfo_t *v, vinfo_t *w, const int iop_slot,
                 return NULL;
         }
         if (slot) {
-            vinfo_t *x =
-                Psyco_META2(po, slot, CfCommonCheckNotImplemented, "vv", v, w);
+            vinfo_t *x;
+            po->pr.number_at = NUMBER_AT_INPLACE;
+            x = Psyco_META2(po, slot, CfCommonCheckNotImplemented, "vv", v, w);
+            po->pr.number_at = 0;
             if (IS_IMPLEMENTED(x)) {
                 return x;
             }

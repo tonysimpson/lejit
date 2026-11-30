@@ -1,11 +1,12 @@
 /*
  * typeobject.c's slot functions for special methods defined in Python
- * (slot_nb_add and the rest of SLOT1BINFULL, the SLOT0 unary ones,
- * slot_tp_richcompare, slot_mp_subscript, slot_mp_ass_subscript,
- * slot_tp_call, slot_tp_iter, slot_sq_length): a user's __add__,
- * __getitem__, __call__, __iter__ or __len__ called from compiled code is a
- * direct call of the compiled function, as CALL_FUNCTION's, instead of the
- * residual slot function entering it from C through the eval hook.
+ * (slot_nb_add and the rest of SLOT1BINFULL, the in-place SLOT1 ones, the
+ * SLOT0 unary ones, slot_tp_richcompare, slot_mp_subscript,
+ * slot_mp_ass_subscript, slot_tp_call, slot_tp_iter, slot_sq_length,
+ * slot_tp_init): a user's __add__, __iadd__, __getitem__, __call__,
+ * __iter__, __len__ or __init__ called from compiled code is a direct call
+ * of the compiled function, as CALL_FUNCTION's, instead of the residual
+ * slot function entering it from C through the eval hook.
  *
  * The slot functions are static in typeobject.c: their addresses are read
  * from a class made at start-up (probe_slots), as Psyco did for
@@ -14,25 +15,33 @@
  * guard), and anything else CPython would do (a method that isn't a plain
  * function, the reflected operand's subclass case with method_is_overloaded,
  * a missing method that raises) is the slot function itself, called before
- * any method has been, so nothing runs twice. Every guard is emitted
- * before the first call.
+ * any method has been, so nothing runs twice.
  *
  * The known types are right only until something runs Python code
  * (po->pr.class_unchecked: a __class__ assignment), and the instruction
  * forgets them only when it ends. So a meta reached after an earlier call
  * of the same instruction (a second slot of binary_op1 or
- * try_rich_compare) is the slot function, and the reflected call after
- * self's method declined is binary_rest, CPython's end of SLOT1BINFULL
- * with the types as they are then.
+ * try_rich_compare) is the slot function, and the reflected method after
+ * self's declined is looked up then only if the types are still known,
+ * else it is binary_rest, CPython's end of SLOT1BINFULL with the types as
+ * they are then.
  *
- * The calls are never inlined: an inlined body's result goes straight to
- * the end of its CALL_* (pycompiler.c:call_ended), which has no place for
- * what a slot does with it (a NotImplemented check, a reflected call).
+ * The calls of operators' methods, __len__ for len() and __init__ for a
+ * class call may be inlined: what the slot function does with the result
+ * (a NotImplemented test, the reflected call, the result's checks) is a
+ * step (psyfunc.h:inline_step_fn), run after the direct call or, from the
+ * continuation, once the inlined body has returned into the instruction.
+ * There the step also does what the layers above the meta would have
+ * done: an operator's rest once both methods declined
+ * (pabstract.c:PsycoNumber_Declined), len()'s int. The other metas' calls
+ * are never inlined.
  */
 #include "ptypeobject.h"
 #include "pfuncobject.h"
+#include "plongobject.h"
 #include "ptupleobject.h"
 #include "../initialize.h"
+#include "../psyfunc.h"
 
 /* the slot functions, from probe_slots; NULL if not found */
 typedef struct {
@@ -62,8 +71,32 @@ static number_slot_t number_slots[] = {
     {"__abs__", NULL, NB(nb_absolute)},
     {"__invert__", NULL, NB(nb_invert)},
 };
-#undef NB
 #define N_NUMBER_SLOTS (sizeof(number_slots) / sizeof(number_slots[0]))
+
+/* SLOT1's in-place operators (not __ipow__, a ternary slot) */
+typedef struct {
+    const char *op;
+    size_t offset; /* in PyNumberMethods */
+    void *cfunc;
+    PyObject *op_name;
+} inplace_slot_t;
+
+static inplace_slot_t inplace_slots[] = {
+    {"__iadd__", NB(nb_inplace_add)},
+    {"__isub__", NB(nb_inplace_subtract)},
+    {"__imul__", NB(nb_inplace_multiply)},
+    {"__imod__", NB(nb_inplace_remainder)},
+    {"__ilshift__", NB(nb_inplace_lshift)},
+    {"__irshift__", NB(nb_inplace_rshift)},
+    {"__iand__", NB(nb_inplace_and)},
+    {"__ixor__", NB(nb_inplace_xor)},
+    {"__ior__", NB(nb_inplace_or)},
+    {"__ifloordiv__", NB(nb_inplace_floor_divide)},
+    {"__itruediv__", NB(nb_inplace_true_divide)},
+    {"__imatmul__", NB(nb_inplace_matrix_multiply)},
+};
+#undef NB
+#define N_INPLACE_SLOTS (sizeof(inplace_slots) / sizeof(inplace_slots[0]))
 
 /* object.c's order of rich comparison operators */
 static const char *const richcmp_names[] = {"__lt__", "__le__", "__eq__",
@@ -135,6 +168,9 @@ not_implemented(PsycoObject *po, vinfo_t *r)
     condition_code_t cc;
     if (r == NULL)
         return NULL;
+    /* a new object */
+    if (is_virtualtime(r->source))
+        return r;
     cc = integer_cmp_i(po, r, (long)Py_NotImplemented, Py_EQ);
     if (cc == CC_ERROR) {
         vinfo_decref(r, po);
@@ -189,6 +225,121 @@ binary_rest(PyObject *self, PyObject *other, PyObject *rop)
     return r;
 }
 
+static vinfo_t *
+fixed_value(long value)
+{
+    return vinfo_new(CompileTime_NewSk(sk_new(value, SkFlagFixed)));
+}
+
+static long
+fixed_of(vinfo_t *v)
+{
+    return CompileTime_Get(v->source)->value;
+}
+
+/* The steps of an operator's method (inline_step_fn), by number: the
+   method's kind, and its slot's index in number_slots or inplace_slots.
+   Saved: self, other, then the operator's rest and next slot
+   (PsycoNumber_InlineRest; the rest is -1 where the call isn't for the
+   instruction's operator). */
+#define STEP_SELF 0      /* SLOT1BINFULL's call of self's method */
+#define STEP_REFLECTED 1 /* its call of other's reflected method */
+#define STEP_INPLACE 2   /* SLOT1's call of an in-place method */
+#define STEP_KIND 3
+#define STEP_DO_OTHER 4 /* self's: other's slot is the same function */
+#define STEP_INDEX(no) ((no) >> 3)
+
+/* the slot's result 'r', which is final: for the layers above, or for the
+   instruction, where they are left to do once the slot declined */
+static vinfo_t *
+number_end(PsycoObject *po, vinfo_t *r, vinfo_t **saved, bool inlined)
+{
+    if (!inlined || IS_IMPLEMENTED(r))
+        return r;
+    vinfo_decref(r, po);
+    return PsycoNumber_Declined(po, saved[0], saved[1], fixed_of(saved[2]),
+                                (void *)fixed_of(saved[3]));
+}
+
+static vinfo_t *
+number_step(PsycoObject *po, vinfo_t *r, long no, vinfo_t **saved,
+            bool inlined)
+{
+    vinfo_t *self = saved[0], *other = saved[1];
+    const number_slot_t *s;
+    PyTypeObject *ts, *to;
+    PyObject *mo = NULL;
+    struct inline_step_s next;
+    int i;
+
+    r = not_implemented(po, r);
+    if (r == NULL)
+        return NULL;
+    if (IS_IMPLEMENTED(r) || (no & STEP_KIND) != STEP_SELF ||
+        !(no & STEP_DO_OTHER))
+        return number_end(po, r, saved, inlined);
+    vinfo_decref(r, po);
+    /* self's method declined: other's reflected one, looked up now as
+       binary_rest does, where the types are still known */
+    s = &number_slots[STEP_INDEX(no)];
+    ts = Psyco_KnownType(self);
+    to = Psyco_KnownType(other);
+    if (ts != NULL && to != NULL && ts != to && to->tp_as_number != NULL &&
+        !po->pr.class_unchecked) {
+        switch (special_method(po, to,
+                               (char *)to->tp_as_number + s->offset + 1,
+                               s->rop_name, &mo)) {
+            case 1:
+                if (mo == NULL)
+                    return number_end(po, psyco_vi_NotImplemented(), saved,
+                                      inlined);
+                next.fn = number_step;
+                next.no = STEP_REFLECTED | (no & ~STEP_KIND & ~STEP_DO_OTHER);
+                next.nsaved = 4;
+                for (i = 0; i < 4; i++) next.saved[i] = saved[i];
+                return psyco_call_with_step(po, mo, other, &self, 1, &next,
+                                            inlined);
+            case -1:
+                return NULL;
+            default:
+                break;
+        }
+    }
+    r = psyco_generic_call(po, binary_rest, CfCommonCheckNotImplemented, "vvl",
+                           self, other, (long)s->rop_name);
+    if (r == NULL)
+        return NULL;
+    return number_end(po, r, saved, inlined);
+}
+
+/* m(self, other) or m(other, self) for the slot at 'offset', with the
+   step 'no' after it; inlined where the call is the instruction's
+   operator's (PsycoNumber_InlineRest) */
+static vinfo_t *
+number_call(PsycoObject *po, PyObject *m, vinfo_t *self, vinfo_t *other,
+            size_t offset, bool inplace, long no)
+{
+    void *next = NULL;
+    long rest =
+        PsycoNumber_InlineRest(po, self, other, offset, inplace, &next);
+    struct inline_step_s step;
+    vinfo_t *r;
+    int i;
+    step.fn = number_step;
+    step.no = no;
+    step.nsaved = 4;
+    step.saved[0] = self;
+    step.saved[1] = other;
+    step.saved[2] = fixed_value(rest);
+    step.saved[3] = fixed_value((long)next);
+    if ((no & STEP_KIND) == STEP_REFLECTED)
+        r = psyco_call_with_step(po, m, other, &self, 1, &step, rest >= 0);
+    else
+        r = psyco_call_with_step(po, m, self, &other, 1, &step, rest >= 0);
+    for (i = 2; i < 4; i++) vinfo_decref(step.saved[i], po);
+    return r;
+}
+
 /* SLOT1BINFULL(FUNCNAME, FUNCNAME, ...) */
 static vinfo_t *
 slot_binary(PsycoObject *po, const number_slot_t *s, vinfo_t *self,
@@ -198,7 +349,7 @@ slot_binary(PsycoObject *po, const number_slot_t *s, vinfo_t *self,
     void *fs, *fo = NULL;
     PyObject *ms = NULL, *mo = NULL;
     bool do_other = false, self_has, sub;
-    vinfo_t *r;
+    long index = s - number_slots;
 
     /* the slot was read from known types, unchecked only after an earlier
        call of this instruction */
@@ -248,8 +399,12 @@ slot_binary(PsycoObject *po, const number_slot_t *s, vinfo_t *self,
             default:
                 goto generic;
         }
-    /* after self's method, binary_rest finds other's */
-    if (do_other && !(self_has && ms != NULL))
+    /* after self's method, its step finds other's */
+    if (self_has && ms != NULL)
+        return number_call(
+            po, ms, self, other, s->offset, false,
+            STEP_SELF | (do_other ? STEP_DO_OTHER : 0) | (index << 3));
+    if (do_other) {
         switch (special_method(po, to,
                                (char *)to->tp_as_number + s->offset + 1,
                                s->rop_name, &mo)) {
@@ -260,24 +415,39 @@ slot_binary(PsycoObject *po, const number_slot_t *s, vinfo_t *self,
             default:
                 goto generic;
         }
-
-    if (self_has) {
-        r = ms != NULL ? not_implemented(po, call_special(po, ms, self, other))
-                       : psyco_vi_NotImplemented();
-        if (IS_IMPLEMENTED(r) || to == ts)
-            return r;
-        vinfo_decref(r, po);
-        if (do_other && ms != NULL)
-            return psyco_generic_call(po, binary_rest,
-                                      CfCommonCheckNotImplemented, "vvl", self,
-                                      other, (long)s->rop_name);
+        if (mo != NULL)
+            return number_call(po, mo, self, other, s->offset, false,
+                               STEP_REFLECTED | (index << 3));
     }
-    if (do_other)
-        return mo != NULL
-                   ? not_implemented(po, call_special(po, mo, other, self))
-                   : psyco_vi_NotImplemented();
     return psyco_vi_NotImplemented();
 
+generic:
+    return psyco_generic_call(po, s->cfunc, CfCommonCheckNotImplemented, "vv",
+                              self, other);
+}
+
+/* SLOT1: vectorcall_method(self, op, {other}), whose lookup_method raises
+   AttributeError for a missing method */
+static vinfo_t *
+slot_inplace(PsycoObject *po, const inplace_slot_t *s, vinfo_t *self,
+             vinfo_t *other)
+{
+    PyTypeObject *ts = Psyco_KnownType(self);
+    PyObject *m = NULL;
+    if (ts == NULL || ts->tp_as_number == NULL || po->pr.class_unchecked)
+        goto generic;
+    switch (special_method(po, ts, (char *)ts->tp_as_number + s->offset,
+                           s->op_name, &m)) {
+        case 1:
+            break;
+        case -1:
+            return NULL;
+        default:
+            goto generic;
+    }
+    if (m != NULL)
+        return number_call(po, m, self, other, s->offset, true,
+                           STEP_INPLACE | ((long)(s - inplace_slots) << 3));
 generic:
     return psyco_generic_call(po, s->cfunc, CfCommonCheckNotImplemented, "vv",
                               self, other);
@@ -486,12 +656,29 @@ cimpl_len_result(PyObject *res)
     return len;
 }
 
+/* __len__'s step: its result's checks, then for len() inlined
+   (PsycoObject_Length) the int */
+static vinfo_t *
+len_step(PsycoObject *po, vinfo_t *r, long no, vinfo_t **saved, bool inlined)
+{
+    vinfo_t *len, *x;
+    len = psyco_generic_call(
+        po, cimpl_len_result,
+        CfReturnTypeNative | CfNotNegative | CfPyErrIfNeg | CfNoBlock, "v", r);
+    vinfo_decref(r, po);
+    if (len == NULL || !inlined)
+        return len;
+    x = PsycoLong_FromSsize_t(po, len);
+    vinfo_decref(len, po);
+    return x;
+}
+
 static vinfo_t *
 pslot_sq_length(PsycoObject *po, vinfo_t *self)
 {
     PyTypeObject *ts = Psyco_KnownType(self);
     PyObject *m = NULL;
-    vinfo_t *r, *len;
+    struct inline_step_s step;
     if (ts == NULL || ts->tp_as_sequence == NULL || po->pr.class_unchecked)
         goto generic;
     switch (
@@ -505,14 +692,13 @@ pslot_sq_length(PsycoObject *po, vinfo_t *self)
     }
     if (m == NULL)
         goto generic;
-    r = call_special(po, m, self, NULL);
-    if (r == NULL)
-        return NULL;
-    len = psyco_generic_call(
-        po, cimpl_len_result,
-        CfReturnTypeNative | CfNotNegative | CfPyErrIfNeg | CfNoBlock, "v", r);
-    vinfo_decref(r, po);
-    return len;
+    step.fn = len_step;
+    step.no = 0;
+    step.nsaved = 0;
+    return psyco_call_with_step(
+        po, m, self, NULL, 0, &step,
+        po->pr.inline_op == (const void *)PsycoObject_Length &&
+            po->pr.inline_a == self);
 generic:
     return psyco_generic_call(po, slot_sq_length, CfCommonPySSizeTResult, "v",
                               self);
@@ -551,6 +737,27 @@ init_result_error(PyObject *res)
     return NULL;
 }
 
+/* __init__'s step: slot_tp_init's test of its result, then type_call's
+   instance (saved) */
+static vinfo_t *
+init_step(PsycoObject *po, vinfo_t *r, long no, vinfo_t **saved, bool inlined)
+{
+    condition_code_t cc = integer_cmp_i(po, r, (long)Py_None, Py_NE);
+    if (cc == CC_ERROR)
+        goto error;
+    if (runtime_condition_f(po, cc)) {
+        psyco_generic_call(po, init_result_error,
+                           CfReturnTypePtr | CfPyErrAlways, "v", r);
+        goto error;
+    }
+    vinfo_decref(r, po);
+    vinfo_incref(saved[0]);
+    return saved[0];
+error:
+    vinfo_decref(r, po);
+    return NULL;
+}
+
 static bool
 has_vectorcall(PyTypeObject *tp)
 {
@@ -584,9 +791,9 @@ psyco_heap_type_call(PsycoObject *po, PyTypeObject *tp, vinfo_t *vtype,
     newfunc new;
     initproc init;
     PyObject *m = NULL;
-    vinfo_t *vobj, *args, *vf, *r;
-    condition_code_t cc;
-    int i, n = PsycoTuple_Load(varg);
+    vinfo_t *vobj, *r;
+    struct inline_step_s step;
+    int n = PsycoTuple_Load(varg);
 
     if (n < 0 || !psyco_knowntobe(vkw, 0) || slot_tp_init == NULL ||
         !(tp->tp_flags & Py_TPFLAGS_HEAPTYPE) || has_vectorcall(tp))
@@ -629,38 +836,17 @@ psyco_heap_type_call(PsycoObject *po, PyTypeObject *tp, vinfo_t *vtype,
                               "l", (long)tp);
     if (vobj == NULL || m == NULL)
         return vobj;
-    /* slot_tp_init: _PyObject_Call_Prepend(__init__, self, args, NULL) */
-    args = PsycoTuple_New(n + 1, NULL);
-    vinfo_incref(vobj);
-    PsycoTuple_GET_ITEM(args, 0) = vobj;
-    for (i = 0; i < n; i++) {
-        vinfo_t *v = PsycoTuple_GET_ITEM(varg, i);
-        vinfo_incref(v);
-        PsycoTuple_GET_ITEM(args, i + 1) = v;
-    }
-    Py_INCREF(m);
-    vf = vinfo_new(CompileTime_NewSk(sk_new((long)m, SkFlagPyObj)));
-    r = pfunction_simple_call(po, vf, m, args, NULL, false);
-    vinfo_decref(vf, po);
-    vinfo_decref(args, po);
-    if (r == NULL)
-        goto error;
-    cc = integer_cmp_i(po, r, (long)Py_None, Py_NE);
-    if (cc == CC_ERROR)
-        goto error_r;
-    if (runtime_condition_f(po, cc)) {
-        psyco_generic_call(po, init_result_error,
-                           CfReturnTypePtr | CfPyErrAlways, "v", r);
-        goto error_r;
-    }
-    vinfo_decref(r, po);
-    return vobj;
-
-error_r:
-    vinfo_decref(r, po);
-error:
+    /* slot_tp_init: _PyObject_Call_Prepend(__init__, self, args, NULL);
+       inlined only as the call's whole result */
+    step.fn = init_step;
+    step.no = 0;
+    step.nsaved = 1;
+    step.saved[0] = vobj;
+    r = psyco_call_with_step(po, m, vobj, &PsycoTuple_GET_ITEM(varg, 0), n,
+                             &step,
+                             (po->pr.inline_tail & LE_INLINE_CONT_CALL) != 0);
     vinfo_decref(vobj, po);
-    return NULL;
+    return r;
 fallback:
     return class_call(po, tp, vtype, varg, vkw);
 }
@@ -681,11 +867,27 @@ BINARY(7) BINARY(8) BINARY(9) BINARY(10) BINARY(11) BINARY(12)
 UNARY(13) UNARY(14) UNARY(15) UNARY(16)
 #undef BINARY
 #undef UNARY
+#define INPLACE(i)                                                      \
+    static vinfo_t *pslot_inplace_##i(PsycoObject *po, vinfo_t *a,      \
+                                      vinfo_t *b)                       \
+    {                                                                   \
+        return slot_inplace(po, &inplace_slots[i], a, b);               \
+    }
+/* clang-format off */
+INPLACE(0) INPLACE(1) INPLACE(2) INPLACE(3) INPLACE(4) INPLACE(5)
+INPLACE(6) INPLACE(7) INPLACE(8) INPLACE(9) INPLACE(10) INPLACE(11)
+#undef INPLACE
+static void *const inplace_metas[N_INPLACE_SLOTS] = {
+    pslot_inplace_0, pslot_inplace_1, pslot_inplace_2,  pslot_inplace_3,
+    pslot_inplace_4, pslot_inplace_5, pslot_inplace_6,  pslot_inplace_7,
+    pslot_inplace_8, pslot_inplace_9, pslot_inplace_10, pslot_inplace_11,
+};
+/* clang-format on */
 static void *const number_metas[N_NUMBER_SLOTS] = {
-    pslot_binary_0,  pslot_binary_1,  pslot_binary_2,  pslot_binary_3,
-    pslot_binary_4,  pslot_binary_5,  pslot_binary_6,  pslot_binary_7,
-    pslot_binary_8,  pslot_binary_9,  pslot_binary_10, pslot_binary_11,
-    pslot_binary_12, pslot_unary_13,  pslot_unary_14,  pslot_unary_15,
+    pslot_binary_0,  pslot_binary_1, pslot_binary_2,  pslot_binary_3,
+    pslot_binary_4,  pslot_binary_5, pslot_binary_6,  pslot_binary_7,
+    pslot_binary_8,  pslot_binary_9, pslot_binary_10, pslot_binary_11,
+    pslot_binary_12, pslot_unary_13, pslot_unary_14,  pslot_unary_15,
     pslot_unary_16,
 };
 /* clang-format on */
@@ -713,6 +915,9 @@ probe_slots(void)
         if (PyDict_SetItemString(d, number_slots[i].op, Py_True) < 0 ||
             (number_slots[i].rop != NULL &&
              PyDict_SetItemString(d, number_slots[i].rop, Py_True) < 0))
+            goto done;
+    for (i = 0; i < N_INPLACE_SLOTS; i++)
+        if (PyDict_SetItemString(d, inplace_slots[i].op, Py_True) < 0)
             goto done;
     for (i = 0; i < 6; i++)
         if (PyDict_SetItemString(d, richcmp_names[i], Py_True) < 0)
@@ -750,6 +955,13 @@ psy_typeobject_init(void)
         s->rop_name = s->rop != NULL ? slot_name(s->rop) : NULL;
         if (s->cfunc != NULL)
             Psyco_DefineMeta(s->cfunc, number_metas[i]);
+    }
+    for (i = 0; i < N_INPLACE_SLOTS; i++) {
+        inplace_slot_t *s = &inplace_slots[i];
+        s->cfunc = *(void **)((char *)t->tp_as_number + s->offset);
+        s->op_name = slot_name(s->op);
+        if (s->cfunc != NULL)
+            Psyco_DefineMeta(s->cfunc, inplace_metas[i]);
     }
     for (i = 0; i < 6; i++) richcmp_name[i] = slot_name(richcmp_names[i]);
     init_name = slot_name("__init__");

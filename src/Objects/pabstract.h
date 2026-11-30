@@ -39,6 +39,11 @@ Psyco_DefineCallMeta(PyTypeObject *tp, call_meta_fn meta);
 
 EXTERNFN vinfo_t *
 PsycoObject_Size(PsycoObject *po, vinfo_t *vi);
+/* len(o): its size as an int, the result of the call of len being
+   compiled, which a Python __len__'s body may be inlined into
+   (ptypeobject.c:pslot_sq_length) */
+EXTERNFN vinfo_t *
+PsycoObject_Length(PsycoObject *po, vinfo_t *o);
 EXTERNFN vinfo_t *
 PsycoObject_GetItem(PsycoObject *po, vinfo_t *o, vinfo_t *key);
 EXTERNFN bool
@@ -62,6 +67,25 @@ PsycoNumber_Invert(PsycoObject *po, vinfo_t *vi);
 EXTERNFN vinfo_t *
 PsycoNumber_Absolute(PsycoObject *po, vinfo_t *vi);
 
+/* Where binary_op1 or binary_iop1 is while it calls a slot's meta
+   (pr.number_at): NUMBER_AT_BINARY, binary_op1's call of a slot, with
+   pr.number_next the slot it calls next if this one declines;
+   NUMBER_AT_INPLACE, binary_iop1's call of the in-place slot. */
+#define NUMBER_AT_BINARY 1
+#define NUMBER_AT_INPLACE 2
+/* Whether the call of slot 'slot' (an offset in PyNumberMethods, an
+   in-place one if 'inplace') on v and w, from binary_op1 or binary_iop1,
+   is for the operator whose instruction's tail is set (pr.inline_op): what
+   the operator does if the call declines, for PsycoNumber_Declined, with
+   *next, or -1 */
+EXTERNFN long
+PsycoNumber_InlineRest(PsycoObject *po, vinfo_t *v, vinfo_t *w, size_t slot,
+                       bool inplace, void **next);
+/* the operator's result once that call declined, emitted as its run-time
+   rest */
+EXTERNFN vinfo_t *
+PsycoNumber_Declined(PsycoObject *po, vinfo_t *v, vinfo_t *w, long rest,
+                     void *next);
 EXTERNFN vinfo_t *
 PsycoNumber_Add(PsycoObject *po, vinfo_t *v, vinfo_t *w);
 EXTERNFN vinfo_t *

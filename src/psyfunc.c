@@ -758,42 +758,111 @@ inline_func_item(PsycoObject *po, vinfo_t *vfunc)
     return 0;
 }
 
-/* a fixed constant for LOC_INLINE_CONT (Python/pycheader.h) */
+/* a fixed constant for LOC_INLINE_CONT's array (Python/pycheader.h) */
 static vinfo_t *
-inline_cont_item(long cont)
+fixed_item(long value)
 {
-    return vinfo_new(CompileTime_NewSk(sk_new(cont, SkFlagFixed)));
+    return vinfo_new(CompileTime_NewSk(sk_new(value, SkFlagFixed)));
+}
+
+/* LOC_INLINE_CONT: the instruction's tail and the step, if any */
+static vinfo_t *
+inline_cont_new(long tail, struct inline_step_s *step)
+{
+    int i, n = step != NULL ? step->nsaved : 0;
+    vinfo_t *v = vinfo_new(SOURCE_NOT_IMPORTANT);
+    v->array = array_new(LE_CONT_SAVED + n);
+    v->array->items[LE_CONT_TAIL] = fixed_item(tail);
+    v->array->items[LE_CONT_STEP] =
+        fixed_item(step != NULL ? (long)step->fn : 0);
+    v->array->items[LE_CONT_STEP_NO] = fixed_item(step != NULL ? step->no : 0);
+    for (i = 0; i < n; i++) {
+        vinfo_incref(step->saved[i]);
+        v->array->items[LE_CONT_SAVED + i] = step->saved[i];
+    }
+    return v;
 }
 
 /* Moves the bound locals into an EInline pseudo-exception, which the main
    loop compiles the body from (pycompiler.c); the body's result returns
-   into the calling instruction, which pops 'tail' - 1 stack items
-   (pr.inline_tail). NULL. */
+   into the calling instruction, whose tail is 'tail' (pr.inline_tail),
+   through 'step' if not NULL. NULL. */
 static vinfo_t *
 call_with_inline_frame(PsycoObject *po, struct fncall_arg_s *fncall,
-                       vinfo_t *vfunc, int tail)
+                       vinfo_t *vfunc, int tail, struct inline_step_s *step)
 {
     vinfo_t *v = vinfo_new(SOURCE_NOT_IMPORTANT);
-    long cont = (tail - 1) | LE_INLINE_CONT_CALL;
+    long cont = tail;
     if (po->pr.python_call)
         cont |= LE_INLINE_CONT_PYTHON;
     if (po->pr.proxy_write)
         cont |= LE_INLINE_CONT_PROXY;
     if (po->blocking_call)
         cont |= LE_INLINE_CONT_BLOCKING;
-    extra_assert(tail - 1 <= LE_INLINE_CONT_POPS);
     v->array = array_new(TOTAL_LOC_INLINE + fncall->po_size);
     v->array->items[LOC_INLINE_CO] =
         vinfo_new(CompileTime_New((long)fncall->co)); /* borrowed, as above */
     /* borrowed: the constant the call knows it by holds it, or the
        caller's stack does */
-    v->array->items[LOC_INLINE_FUNC] = vinfo_new(
-        CompileTime_NewSk(sk_new(inline_func_item(po, vfunc), SkFlagFixed)));
-    v->array->items[LOC_INLINE_CONT] = inline_cont_item(cont);
+    v->array->items[LOC_INLINE_FUNC] = fixed_item(inline_func_item(po, vfunc));
+    v->array->items[LOC_INLINE_CONT] = inline_cont_new(cont, step);
     fncall_store_arguments(fncall, v->array->items + TOTAL_LOC_INLINE);
     array_release(fncall->inputvinfos);
     PycException_Raise(po, vinfo_new(VirtualTime_New(&EInline)), v);
     return NULL;
+}
+
+DEFINEFN
+vinfo_t *
+psyco_call_with_step(PsycoObject *po, PyObject *f, vinfo_t *self,
+                     vinfo_t **args, int n, struct inline_step_s *step,
+                     bool inline_ok)
+{
+    vinfo_t *vf, *targs, *r;
+    int i;
+    targs = PsycoTuple_New(n + 1, NULL);
+    vinfo_incref(self);
+    PsycoTuple_GET_ITEM(targs, 0) = self;
+    for (i = 0; i < n; i++) {
+        vinfo_incref(args[i]);
+        PsycoTuple_GET_ITEM(targs, i + 1) = args[i];
+    }
+    Py_INCREF(f);
+    vf = vinfo_new(CompileTime_NewSk(sk_new((long)f, SkFlagPyObj)));
+    /* the step goes with the tail to the call that takes it */
+    if (inline_ok && po->pr.inline_tail != 0)
+        po->pr.inline_step = step;
+    r = pfunction_simple_call(po, vf, f, targs, NULL,
+                              inline_ok && po->pr.inline_tail != 0);
+    po->pr.inline_step = NULL;
+    vinfo_decref(vf, po);
+    vinfo_decref(targs, po);
+    if (r == NULL)
+        return NULL;
+    return step->fn(po, r, step->no, step->saved, false);
+}
+
+DEFINEFN
+vinfo_t *
+psyco_inline_continue(PsycoObject *po, vinfo_t *cont, vinfo_t *r)
+{
+    vinfo_t **items = cont->array->items, *x;
+    inline_step_fn fn =
+        (inline_step_fn)CompileTime_Get(items[LE_CONT_STEP]->source)->value;
+    long tail = CompileTime_Get(items[LE_CONT_TAIL]->source)->value;
+    if (fn == NULL)
+        return r;
+    /* a further call the step makes may be inlined too */
+    po->pr.inline_tail =
+        (int)(tail &
+              (LE_INLINE_CONT_POPS | LE_INLINE_CONT_CALL | LE_INLINE_CONT_OP));
+    po->pr.in_step = 1;
+    x = fn(po, r, CompileTime_Get(items[LE_CONT_STEP_NO]->source)->value,
+           items + LE_CONT_SAVED, true);
+    po->pr.in_step = 0;
+    po->pr.inline_tail = 0;
+    po->pr.inline_step = NULL;
+    return x;
 }
 
 DEFINEFN
@@ -1655,9 +1724,13 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
        LE_HAS_EX_CALL_SKIPS_RECURSION_TEST. */
     bool untested = po->pr.ex_call;
     /* only the call its instruction's tail names returns into it: the
-       first one reached */
-    int tail = po->pr.inline_tail;
+       first one reached, and only a CALL_*'s without a step */
+    struct inline_step_s *step = po->pr.inline_step;
+    int tail = step != NULL || (po->pr.inline_tail & LE_INLINE_CONT_CALL)
+                   ? po->pr.inline_tail
+                   : 0;
     po->pr.inline_tail = 0;
+    po->pr.inline_step = NULL;
     po->pr.ex_call = 0;
     po->pr.ex_keywords = 0;
     po->pr.ex_method = 0;
@@ -1895,7 +1968,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         /* inlining call: the inlined frame names the callee's code until
            this owner dies */
         psyco_owner_pin((PyObject *)co);
-        result = call_with_inline_frame(po, &fncall, vfunc, tail);
+        result = call_with_inline_frame(po, &fncall, vfunc, tail, step);
     }
     else {
         /* non-inlining call: the callee's entry compares the arguments' known
@@ -3869,7 +3942,7 @@ gen_inline_start(PsycoObject *po, vinfo_t *vgen)
         vinfo_new(CompileTime_NewSk(sk_new((long)co, SkFlagFixed)));
     v->array->items[LOC_INLINE_FUNC] = vinfo_new(
         CompileTime_NewSk(sk_new(inline_func_item(po, vfunc), SkFlagFixed)));
-    v->array->items[LOC_INLINE_CONT] = inline_cont_item(0);
+    v->array->items[LOC_INLINE_CONT] = inline_cont_new(0, NULL);
     fncall_store_arguments(&fncall, v->array->items + TOTAL_LOC_INLINE);
     array_release(fncall.inputvinfos);
     /* the inlined frame names its code */
@@ -3894,7 +3967,7 @@ gen_inline_resume(PsycoObject *po, vinfo_t *vgen)
         CompileTime_NewSk(sk_new(PsycoInlineGen_Place(vgen), SkFlagFixed)));
     v->array->items[LOC_INLINE_FUNC] = vinfo_new(CompileTime_NewSk(sk_new(
         inline_func_item(po, vgen->array->items[iINLGEN_FUNC]), SkFlagFixed)));
-    v->array->items[LOC_INLINE_CONT] = inline_cont_item(0);
+    v->array->items[LOC_INLINE_CONT] = inline_cont_new(0, NULL);
     words = vgen->array->items + iINLGEN_WORDS;
     for (k = 0; k < n; k++) {
         v->array->items[TOTAL_LOC_INLINE + k] = words[inlgen_word(co, k)];

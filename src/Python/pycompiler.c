@@ -694,6 +694,8 @@ PycException_Promote(PsycoObject *po, vinfo_t *vi, c_promotion_t *promotion)
 #if LE_CODESTATS
     cs_promo_nbt = backtrace(cs_promo_bt, CS_PROMO_BT);
 #endif
+    /* it would compile the instruction again, calling its method twice */
+    extra_assert(!po->pr.in_step);
     vinfo_incref(vi);
     PycException_Raise(po, vinfo_new(VirtualTime_New(&promotion->header)), vi);
 }
@@ -2268,14 +2270,22 @@ psyco_pycompiler_init(void)
         POP_DECREF();                 \
         PUSH(x);                      \
         goto fine
-#define BINARY_OPCODE(opcode, psycofn)     \
-    case opcode:                           \
-        x = psycofn(po, NTOP(2), NTOP(1)); \
-        if (x == NULL)                     \
-            break;                         \
-        POP_DECREF();                      \
-        POP_DECREF();                      \
-        PUSH(x);                           \
+/* a special method the operator calls may be inlined, its body
+   returning into the instruction's end (pr.inline_tail) */
+#define BINARY_OPCODE(opcode, psycofn)              \
+    case opcode:                                    \
+        po->pr.inline_tail = LE_INLINE_CONT_OP | 2; \
+        po->pr.inline_op = (const void *)psycofn;   \
+        po->pr.inline_a = NTOP(2);                  \
+        po->pr.inline_b = NTOP(1);                  \
+        x = psycofn(po, NTOP(2), NTOP(1));          \
+        po->pr.inline_tail = 0;                     \
+        po->pr.inline_op = NULL;                    \
+        if (x == NULL)                              \
+            break;                                  \
+        POP_DECREF();                               \
+        POP_DECREF();                               \
+        PUSH(x);                                    \
         goto fine
 /* ** and **=, whose third argument is None */
 #define POWER_OPCODE(opcode, psycofn)         \
@@ -8836,7 +8846,7 @@ compile_calls(PsycoObject *po, int opcode, int oparg, int target,
             /* a Python function called here may be inlined, its body
                returning into this instruction's end (call_ended) */
             pops = null + (ex ? call_ex_pops(oparg) : oparg + 1 + kw);
-            po->pr.inline_tail = 1 + pops;
+            po->pr.inline_tail = LE_INLINE_CONT_CALL | pops;
             if (ex)
                 x = psyco_ext_do_call_ex(po, oparg, STACK_POINTER(),
                                          &stack_to_pop);
@@ -10477,8 +10487,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
     int ended; /* what the instruction's case left to do */
     /* an inlined body's result, returning into the call it was inlined
        for, and that call's LOC_INLINE_CONT */
-    vinfo_t *inline_result = NULL;
-    long inline_cont = 0;
+    vinfo_t *inline_result = NULL, *inline_cont = NULL;
 #if LE_CODESTATS
     PsycoObject *cs_saved_owner = cs_owner;
     cs_owner = po;
@@ -10534,24 +10543,34 @@ psyco_pycompiler_mainloop(PsycoObject *po)
         /* main loop */
         while (1) {
             if (inline_result != NULL) {
-                /* the call's instruction ends with the inlined body's
-                   result, as it would after any call: nothing before the
-                   call is compiled again */
-                vinfo_t *x = inline_result;
-                inline_result = NULL;
+                /* the instruction ends with the inlined body's result,
+                   through the continuation's step, as it would after any
+                   call: nothing before the call is compiled again */
+                vinfo_t *x = inline_result, *cont = inline_cont;
+                long tail =
+                    CompileTime_Get(cont->array->items[LE_CONT_TAIL]->source)
+                        ->value;
+                int popped = (int)(tail & LE_INLINE_CONT_POPS);
+                inline_result = inline_cont = NULL;
                 in = le_instr(bytecode, next_instr);
                 opcode = in.op;
                 next_instr = in.next;
                 mp = psyco_next_merge_point(po->pr.merge_points, next_instr);
-                po->pr.python_call =
-                    (inline_cont & LE_INLINE_CONT_PYTHON) != 0;
-                po->pr.proxy_write = (inline_cont & LE_INLINE_CONT_PROXY) != 0;
-                po->blocking_call =
-                    (inline_cont & LE_INLINE_CONT_BLOCKING) != 0;
-                if (!call_ended(po, x,
-                                (int)(inline_cont & LE_INLINE_CONT_POPS),
-                                next_instr))
-                    break;
+                po->pr.python_call = (tail & LE_INLINE_CONT_PYTHON) != 0;
+                po->pr.proxy_write = (tail & LE_INLINE_CONT_PROXY) != 0;
+                po->blocking_call = (tail & LE_INLINE_CONT_BLOCKING) != 0;
+                x = psyco_inline_continue(po, cont, x);
+                vinfo_decref(cont, po);
+                if (x == NULL)
+                    break; /* an exception, or EInline for another call */
+                if (tail & LE_INLINE_CONT_CALL) {
+                    if (!call_ended(po, x, popped, next_instr))
+                        break;
+                }
+                else {
+                    POP_DECREF_N(popped);
+                    PUSH(x);
+                }
                 goto fine;
             }
             extra_assert(!PycException_Occurred(po));
@@ -10607,6 +10626,9 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             po->blocking_call = 0;
             po->pr.python_call = 0;
             po->pr.proxy_write = 0;
+            po->pr.inline_tail = 0;
+            po->pr.inline_op = NULL;
+            po->pr.number_at = 0;
 
             /* Main switch on opcode */
 
@@ -10810,9 +10832,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             /* unwind the inlined frame by restoring the parent one */
             vinfo_t *v = LOC_INLINING;
             bool returned = PycException_Is(po, &EReturn);
-            long cont =
-                CompileTime_Get(v->array->items[LOC_INLINE_CONT]->source)
-                    ->value;
+            vinfo_t *cont = v->array->items[LOC_INLINE_CONT];
             /* a generator compiled into its consumer's loop */
             bool gen = psyco_generator_mode(po) == GENEXPR_INLINED;
             if (PycException_Is(po, &EYield)) {
@@ -10857,11 +10877,18 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             if (returned)
                 psyco_inline_exit(po);
             LOC_INLINING = NULL;
+            /* the continuation's values go after the frame's locals, as
+               type_call drops its instance after __init__'s frame */
+            v->array->items[LOC_INLINE_CONT] = NULL;
             po = psyco_restore_inline_po(po, &v->array);
             stack_a = po->vlocals.items + po->pr.stack_base;
             vinfo_decref(v, po);
             po->pr.is_inlining = false;
             po->pr.inlgen_fresh = 0;
+            if (!returned || gen) {
+                vinfo_decref(cont, po);
+                cont = NULL;
+            }
             if (gen)
                 psyco_gen_inline_ended(po);
             if (!returned)
@@ -10896,7 +10923,6 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                    its continuation says (the top of the main loop). The
                    result may be borrowed from the body's locals, now
                    gone. */
-                extra_assert(cont & LE_INLINE_CONT_CALL);
                 inline_result = po->pr.val;
                 inline_cont = cont;
                 po->pr.val = NULL;
