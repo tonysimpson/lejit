@@ -593,6 +593,41 @@ def EX_CALL_SKIPS_RECURSION_TEST():
 
 
 @probe
+def SEND_GEN_SKIPS_RECURSION_TEST():
+    """a paused yield from chain deeper than the recursion limit steps on:
+    ceval's specialised yield from counts each frame it resumes without
+    testing the count (run: a chain of 50 stepped by next() at a limit 20
+    levels above the caller)"""
+    def depth():
+        f, n = sys._getframe(), 0
+        while f is not None:
+            f, n = f.f_back, n + 1
+        return n
+
+    def counting():
+        yield 0
+        yield 1
+
+    def level(inner):
+        yield from inner
+    g = counting()
+    for _ in range(50):
+        g = level(g)
+    old = sys.getrecursionlimit()
+    next(g)
+    sys.setrecursionlimit(depth() + 20)
+    try:
+        next(g)
+        passed = True
+    except RecursionError:
+        passed = False
+    finally:
+        sys.setrecursionlimit(old)
+    return passed, 'a yield from chain 50 deep, at a limit 20 deeper, %s' % (
+        'steps' if passed else 'raises RecursionError')
+
+
+@probe
 def BREAKER_AFTER_BACK_JUMP():
     """a signal handled at a loop's backward jump is caught by an exception
     table entry for the code unit before the loop head alone (run: a loop

@@ -802,6 +802,27 @@ def py_recursion_remaining(s):
     return _field(s, '_ts', 'py_recursion_remaining')
 
 
+def send_gen_skips_recursion_test(s):
+    """ceval's specialised yield from of a generator or coroutine
+    (SEND_GEN) counts the frame it resumes in py_recursion_remaining
+    without testing the count, so a paused yield from chain deeper than the
+    limit steps on"""
+    path, case = _case_file(s, 'SEND_GEN')
+    if case is None:
+        return False, '%s: no TARGET(SEND_GEN)' % ', '.join(CASE_FILES)
+    where = '%s:TARGET(SEND_GEN)' % path
+    # tested at start_frame, after DISPATCH_INLINED
+    if _has_run(case, ['DISPATCH_INLINED']) or \
+            _has_run(case, ['_Py_EnterRecursivePy']):
+        return False, where
+    if not _has_run(case, ['py_recursion_remaining', '--']):
+        raise Unanswered('%s: no py_recursion_remaining-- and no'
+                         ' DISPATCH_INLINED' % where)
+    tests = [i for i, t in enumerate(case[:-1]) if t == 'py_recursion_remaining'
+             and case[i + 1] in ('<', '<=', '>', '>=', '==')]
+    return not tests, where
+
+
 def ex_call_skips_recursion_test(s):
     """ceval's specialised f(*a, **kw) call of a Python function
     (CALL_EX_PY) counts the frame it pushes in py_recursion_remaining
@@ -1873,6 +1894,7 @@ STATE = [
     ('THREAD_LOCAL_TSTATE', thread_local_tstate),
     ('PY_RECURSION_REMAINING', py_recursion_remaining),
     ('EX_CALL_SKIPS_RECURSION_TEST', ex_call_skips_recursion_test),
+    ('SEND_GEN_SKIPS_RECURSION_TEST', send_gen_skips_recursion_test),
     ('C_RECURSION_REMAINING', c_recursion_remaining),
     ('C_STACK_SOFT_LIMIT', c_stack_soft_limit),
     ('CURRENT_EXCEPTION', current_exception),
