@@ -399,6 +399,13 @@ psyco_code_close(code_t *code)
             memmove(open_ext + i, open_ext + i + 1,
                     (nopen - i - 1) * sizeof(open_extent_t));
             nopen--;
+            /* nothing written: a jump to a new extent at the last END_CODE
+               left this one empty, and an empty extent kept by its owner
+               would be freed again inside free memory */
+            if (code == x.start) {
+                free_insert(x.start, x.end);
+                return;
+            }
             /* checked builds fill the padding, which must stay in the extent
              */
             if (x.end - code >= 16)
