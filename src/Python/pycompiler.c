@@ -153,6 +153,7 @@ le_module_spec_is_initializing(PyObject *spec)
 #if LE_CODESTATS
 #include <dlfcn.h>
 #include <execinfo.h>
+
 /* Promotion sites (pycompiler.h). Each site is a list
    [code, instr, opcode, pflags, stub bytes, (backtrace offsets in
    lejit._core), entry kind, [values], parent, parent's value] and each value
@@ -653,6 +654,10 @@ DEFINEVAR source_virtual_t EInline;   /* request to inline a function */
 DEFINEVAR source_virtual_t EYield;    /* yield of a generator compiled
                                          into its consumer's loop */
 
+/* consumes a reference on 'v': */
+static void
+PycException_SetObject(PsycoObject *po, PyObject *e, PyObject *v);
+
 DEFINEFN
 void
 PycException_SetString(PsycoObject *po, PyObject *e, const char *text)
@@ -663,8 +668,7 @@ PycException_SetString(PsycoObject *po, PyObject *e, const char *text)
     PycException_SetObject(po, e, s);
 }
 
-DEFINEFN
-void
+static void
 PycException_SetObject(PsycoObject *po, PyObject *e, PyObject *v)
 {
     PycException_Raise(
@@ -690,8 +694,7 @@ PycException_Promote(PsycoObject *po, vinfo_t *vi, c_promotion_t *promotion)
     PycException_Raise(po, vinfo_new(VirtualTime_New(&promotion->header)), vi);
 }
 
-DEFINEFN
-void
+static void
 PycException_SetFormat(PsycoObject *po, PyObject *e, const char *fmt, ...)
 {
     PyObject *s;
@@ -1049,8 +1052,10 @@ cimpl_with_exit_exc_self(PyObject *exit_func, PyObject *self, PyObject *value)
 }
 #endif
 
-DEFINEFN
-void
+/* fetch a Python exception set at run-time (that is, a ERtPython) and turn
+   into a pseudo-exception. This is a no-op if !PycException_Is(po,
+   &ERtPython). */
+static void
 PycException_Fetch(PsycoObject *po)
 {
     if (PycException_Is(po, &ERtPython)) {
@@ -2071,8 +2076,7 @@ locals_wanted_now(PsycoObject *po)
 /* ceval's _PyErr_Restore of three stack items: they become the
    exception, raised again with no traceback entry (exception_unwind), its
    locals put in the traceback's frame as END_FINALLY's are */
-DEFINEFN
-void
+static void
 PycException_Reraise(PsycoObject *po, vinfo_t *exc, vinfo_t *val, vinfo_t *tb)
 {
     extra_assert(!PycException_Occurred(po));

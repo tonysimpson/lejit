@@ -30,6 +30,12 @@
 #include "../pycodegen.h"
 #include "../initialize.h"
 
+/* a new reference to a word with the sign of the int: a virtual int's
+   word, a real int's ob_size (or, where ints have an lv_tag, 1, 0 or -1);
+   NULL on error */
+static vinfo_t *
+PsycoLong_Sign(PsycoObject *po, vinfo_t *v);
+
 /* MEDIUM_VALUE(v) of an int that is one digit at run time, as a new
    reference in *pval. Returns 1; 0 if it isn't one digit (the caller falls
    back); -1 on error or promotion. */
@@ -147,7 +153,7 @@ PsycoLong_Word(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
     return plong_medium_value(po, v, pw);
 }
 
-DEFINEFN vinfo_t *
+static vinfo_t *
 PsycoLong_Sign(PsycoObject *po, vinfo_t *v)
 {
     vinfo_t *r;

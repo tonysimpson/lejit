@@ -6,6 +6,14 @@
 #include "mechanisms/exc.h"
 #include <ipyencoding.h>
 
+/* A record is counted once its owner holds a reference (psyco_owner_keep):
+   the count since the last scan decides when the scan that frees owners
+   whose code objects are reachable only from garbage runs (codemanager.c,
+   cycles through code objects); one that holds none can't keep anything
+   alive. */
+static void
+psyco_owner_track(le_code_extra_t *x);
+
 /*** Executable memory ***/
 
 /* Machine code is written into extents of executable memory, mapped
@@ -2175,7 +2183,7 @@ owners_count_one(void)
         scan_asked = true; /* a full queue: asked again by the next record */
 }
 
-DEFINEFN void
+static void
 psyco_owner_track(le_code_extra_t *x)
 {
     if (x->counted)
@@ -2379,13 +2387,6 @@ psyco_owner_root_holding(vinfo_array_t *a)
         return NULL;
     holds_all(root, a, true);
     return root;
-}
-
-DEFINEFN bool
-psyco_owner_would_hold(CodeBufferObject *b)
-{
-    return (psyco_owner == NULL || psyco_owner->parent == NULL) &&
-           group_blocks.n != 0 && amap_get(&group_blocks, b) != NULL;
 }
 
 DEFINEFN void
@@ -2782,6 +2783,9 @@ codebuf_unlist(CodeBufferObject *b)
     b->ge = NULL;
 }
 
+static PyTypeObject CodeBuffer_Type, CodeBufferShort_Type,
+    CodeBufferSummary_Type;
+
 /* a block at 'codestart' of the state 'po' (none if NULL), registered in
    'ge' if both are given; 'po' then compiles as that block */
 static CodeBufferObject *
@@ -2877,11 +2881,11 @@ codebuf_dealloc(CodeBufferObject *self)
         .tp_repr = (reprfunc)codebuf_repr,                     \
     }
 /* the three sizes of CodeBufferObject (codemanager.h) */
-DEFINEVAR PyTypeObject CodeBuffer_Type =
+static PyTypeObject CodeBuffer_Type =
     CODEBUF_TYPE(offsetof(CodeBufferObject, summary));
-DEFINEVAR PyTypeObject CodeBufferShort_Type = CODEBUF_TYPE(
+static PyTypeObject CodeBufferShort_Type = CODEBUF_TYPE(
     offsetof(CodeBufferObject, summary) + sizeof(fz_summary_head_t));
-DEFINEVAR PyTypeObject CodeBufferSummary_Type =
+static PyTypeObject CodeBufferSummary_Type =
     CODEBUF_TYPE(sizeof(CodeBufferObject));
 
 DEFINEFN

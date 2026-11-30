@@ -28,8 +28,6 @@
 #define iFUNC_QUALNAME FIELD_INDEX(FUNC_qualname)
 #define FUNC_TOTAL FIELDS_TOTAL(FUNC_qualname)
 
-EXTERNFN vinfo_t *
-pfunction_call(PsycoObject *po, vinfo_t *func, vinfo_t *arg, vinfo_t *kw);
 /* PyFunction_Type's tp_call as compiled code calls it */
 EXTERNFN ternaryfunc
 le_function_tp_call(void);

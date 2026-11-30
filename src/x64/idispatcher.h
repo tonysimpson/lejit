@@ -141,7 +141,6 @@ ipromotion_write_entry(code_t *code, int rg, long value, code_t *target)
    code_t *fn(void *closure), with the closure just after it.
    psyco_write_stub writes one at 'code' and returns its end. */
 #define STUB_SIZE_MAX 15
-EXTERNVAR code_t *psyco_stub_trampoline;
 EXTERNFN code_t *
 psyco_write_stub(code_t *code, void *record);
 EXTERNFN code_t *
@@ -167,7 +166,6 @@ psyco_stub_set_release(void *closure, void (*fn)(void *));
    psyco_write_respawn_stub writes one at 'code' and returns its end, the
    record's address. */
 #define RESPAWN_STUB_SIZE 12
-EXTERNVAR code_t *psyco_respawn_trampoline;
 EXTERNFN code_t *
 psyco_write_respawn_stub(code_t *code);
 EXTERNFN code_t *
