@@ -103,6 +103,7 @@ function_watchers.annotated_inner                  3.15,3.16                    
 function_watchers.watched                          3.15,3.16                          not looked at yet
 gen_bodies.from_outside                            3.13                               not looked at yet
 gen_bodies.many_types                              3.14,3.15,3.16                     not looked at yet
+gen_chain_steps.kept_frames                        3.14,3.15,3.16                     not looked at yet
 gen_chain_steps.monitored                          3.12,3.13,3.14,3.15,3.16           not looked at yet
 gen_chain_steps.skipped_frames                     3.14,3.15,3.16                     not looked at yet
 gen_chain_steps.too_deep                           3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet

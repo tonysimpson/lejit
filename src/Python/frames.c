@@ -2767,6 +2767,10 @@ walk_back(le_frame_t **f, PyFrameObject **fo)
 typedef struct {
     PyGenObject *gen;
     PyObject *top;
+    /* marked: as a walk left it, its own state kept below; held: put back
+       after a run with a frame made for it, a reference kept, so that the
+       step's end makes it its generator */
+    bool marked, held;
 #if LE_HAS_INTERPRETER_FRAME
     _Py_CODEUNIT *place;
     int8_t state;
@@ -2808,19 +2812,28 @@ chain_mark(PyGenObject *g, PyObject *top, le_frame_t *back)
     int i;
     for (i = 0; i < psyco_gen_chain_marks; i++)
         if (chain_marks[i].gen == g)
+            break;
+    if (i < psyco_gen_chain_marks) {
+        m = &chain_marks[i];
+        if (m->marked)
             return;
-    if (psyco_gen_chain_marks == chain_marks_room) {
-        int room = chain_marks_room * 2 + 16;
-        chain_mark_t *more =
-            PyMem_Realloc(chain_marks, room * sizeof(chain_mark_t));
-        if (more == NULL)
-            OUT_OF_MEMORY();
-        chain_marks = more;
-        chain_marks_room = room;
     }
-    m = &chain_marks[psyco_gen_chain_marks++];
-    m->gen = g;
-    m->top = top;
+    else {
+        if (psyco_gen_chain_marks == chain_marks_room) {
+            int room = chain_marks_room * 2 + 16;
+            chain_mark_t *more =
+                PyMem_Realloc(chain_marks, room * sizeof(chain_mark_t));
+            if (more == NULL)
+                OUT_OF_MEMORY();
+            chain_marks = more;
+            chain_marks_room = room;
+        }
+        m = &chain_marks[psyco_gen_chain_marks++];
+        m->gen = g;
+        m->top = top;
+        m->held = false;
+    }
+    m->marked = true;
 #if LE_HAS_INTERPRETER_FRAME
     m->place = LE_FRAME_PLACE(f);
     m->state = g->gi_frame_state;
@@ -2837,40 +2850,73 @@ chain_mark(PyGenObject *g, PyObject *top, le_frame_t *back)
 #endif
 }
 
+/* whether a frame object was made for the level 'g' that outlives a run:
+   a generator's, if it hasn't ended */
+static bool
+chain_frame_made(PyGenObject *g)
+{
+#if LE_HAS_INTERPRETER_FRAME
+    return CHAIN_FRAME(g)->frame_obj != NULL;
+#else
+    return g->gi_frame != NULL && Py_REFCNT(g->gi_frame) > 1;
+#endif
+}
+
 DEFINEFN void
 psyco_gen_chain_unmark(PyObject *top, int escape)
 {
-    int i, n = 0;
+    PyGenObject *released[LE_GEN_CHAIN_MAX + 1];
+    int i, n = 0, nreleased = 0;
+    /* all put back first: on 3.7-3.10 a marked level's frame holds the
+       frame of the level above */
+    for (i = 0; i < psyco_gen_chain_marks; i++) {
+        chain_mark_t *m = &chain_marks[i];
+        le_frame_t *f;
+        if (m->top != top || !m->marked)
+            continue;
+        f = CHAIN_FRAME(m->gen);
+#if LE_HAS_INTERPRETER_FRAME
+        LE_FRAME_PLACE(f) = m->place;
+        m->gen->gi_frame_state = m->state;
+        f->previous = NULL;
+#else
+        f->f_lasti = m->lasti;
+        le_pyframe_unmark_running(f, m->running);
+        Py_CLEAR(f->f_back);
+#endif
+        m->marked = false;
+    }
     for (i = 0; i < psyco_gen_chain_marks; i++) {
         chain_mark_t *m = &chain_marks[i];
         PyGenObject *g = m->gen;
-        le_frame_t *f = CHAIN_FRAME(g);
         PyObject *gen;
         if (m->top != top) {
             chain_marks[n++] = *m;
             continue;
         }
-#if LE_HAS_INTERPRETER_FRAME
-        LE_FRAME_PLACE(f) = m->place;
-        g->gi_frame_state = m->state;
-        f->previous = NULL;
-        if (!escape || f->frame_obj == NULL)
+        if (chain_frame_made(g) && !escape) {
+            /* kept until the step ends: it may run, end and be dropped
+               before then */
+            if (!m->held)
+                Py_INCREF(g);
+            m->held = true;
+            chain_marks[n++] = *m;
             continue;
-#else
-        f->f_lasti = m->lasti;
-        le_pyframe_unmark_running(f, m->running);
-        Py_CLEAR(f->f_back);
-        if (!escape || Py_REFCNT(f) == 1)
-            continue;
-#endif
-        /* a frame made for it: it becomes its generator, as a record
-           does at a pause with one */
-        gen = le_gen_record_real((PyObject *)g);
-        if (gen == NULL)
-            PyErr_Clear();
-        Py_XDECREF(gen);
+        }
+        if (chain_frame_made(g)) {
+            /* a frame made for it: it becomes its generator, as a record
+               does at a pause with one */
+            gen = le_gen_record_real((PyObject *)g);
+            if (gen == NULL)
+                PyErr_Clear();
+            Py_XDECREF(gen);
+        }
+        if (m->held)
+            released[nreleased++] = g;
     }
     psyco_gen_chain_marks = n;
+    /* once the list is whole: a level that ended is freed here */
+    while (nreleased > 0) Py_DECREF(released[--nreleased]);
 }
 
 /* the skipped levels above the level whose frame 'f' a chain's step runs,
