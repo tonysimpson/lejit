@@ -30,9 +30,6 @@ PsycoList_Append(PsycoObject *po, vinfo_t *v, vinfo_t *vitem);
 EXTERNFN int
 PsycoList_Load(vinfo_t *list);
 
-EXTERNFN vinfo_t *
-psyco_plist_concat(PsycoObject *po, vinfo_t *a, vinfo_t *b);
-
 /* for piterobject.c */
 EXTERNFN vinfo_t *
 plist_item(PsycoObject *po, vinfo_t *a, vinfo_t *i);

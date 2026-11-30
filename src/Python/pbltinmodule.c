@@ -11,6 +11,12 @@
 #include "../mergepoints.h"
 #include "../initialize.h"
 
+#if LE_HAS_SUM_COMPENSATED
+static bool
+psyco_sum_start(PsycoObject *po, vinfo_t *start, int *phase, vinfo_t **acc,
+                vinfo_t **comp);
+#endif
+
 /* the metas of Python/bltinmodule.c's abs, callable, delattr, divmod,
    getattr, hasattr, hash, id, isinstance, issubclass, len, pow and setattr;
    psyco_bltinmodule_init registers them. The rest of this file is LeJIT's
@@ -966,8 +972,7 @@ fail:
 }
 
 /* the start of a sum(): 'start' is its start argument, or NULL for 0 */
-DEFINEFN
-bool
+static bool
 psyco_sum_start(PsycoObject *po, vinfo_t *start, int *phase, vinfo_t **acc,
                 vinfo_t **comp)
 {

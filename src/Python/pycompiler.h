@@ -139,8 +139,6 @@ PycException_Restore(PsycoObject *po, vinfo_t *exc, vinfo_t *val, vinfo_t *tb)
 /* for Python exceptions detected at compile-time */
 EXTERNFN void
 PycException_SetString(PsycoObject *po, PyObject *e, const char *text);
-EXTERNFN void
-PycException_SetFormat(PsycoObject *po, PyObject *e, const char *fmt, ...);
 /* PycException_SetFormat for a message naming the types t1 and t2 (NULL
    for none): fmt's arguments are s (left out if NULL), then their names */
 EXTERNFN void
@@ -148,13 +146,7 @@ PycException_SetTypeFormat(PsycoObject *po, PyObject *e, const char *fmt,
                            const char *s, PyTypeObject *t1, PyTypeObject *t2);
 /* consumes a reference on 'v': */
 EXTERNFN void
-PycException_SetObject(PsycoObject *po, PyObject *e, PyObject *v);
-/* consumes a reference on 'v': */
-EXTERNFN void
 PycException_SetVInfo(PsycoObject *po, PyObject *e, vinfo_t *v);
-/* takes its own references (pycompiler.c) */
-EXTERNFN void
-PycException_Reraise(PsycoObject *po, vinfo_t *exc, vinfo_t *val, vinfo_t *tb);
 /* checking for the Python class of an exception */
 EXTERNFN vinfo_t *
 PycException_Matches(PsycoObject *po, PyObject *e);
@@ -183,12 +175,6 @@ PycException_IsPython(PsycoObject *po)
    a pseudo-exception (typically to be re-raised at run-time). */
 EXTERNFN void
 psyco_virtualize_exception(PsycoObject *po);
-
-/* fetch a Python exception set at run-time (that is, a ERtPython) and turn
-   into a pseudo-exception. This is a no-op if !PycException_Is(po,
-   &ERtPython). */
-EXTERNFN void
-PycException_Fetch(PsycoObject *po);
 
 /*****************************************************************/
 /***   Promotion                                               ***/

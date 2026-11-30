@@ -651,8 +651,7 @@ plist_ass_item(PsycoObject *po, vinfo_t *a, vinfo_t *i, vinfo_t *v)
     return ok ? VINFO_OK : NULL;
 }
 
-DEFINEFN
-vinfo_t *
+static vinfo_t *
 psyco_plist_concat(PsycoObject *po, vinfo_t *a, vinfo_t *b)
 {
     PyTypeObject *btp = Psyco_NeedType(po, b);

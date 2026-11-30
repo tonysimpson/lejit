@@ -718,8 +718,7 @@ fallback:
     return result;
 }
 
-DEFINEFN
-vinfo_t *
+static vinfo_t *
 pfunction_call(PsycoObject *po, vinfo_t *func, vinfo_t *arg, vinfo_t *kw)
 {
     /* keyword arguments: pending ones (pdictobject.c) or an f(*a, **d)

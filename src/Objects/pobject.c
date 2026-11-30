@@ -30,6 +30,12 @@
 #include "../segments.h"
 #include "../initialize.h"
 
+/* Before a run-time value's type is promoted: if it was forgotten and
+   vi->type_hint holds it, a guard against it, which leaves the type known
+   on the likely path. False on error. */
+static bool
+Psyco_TypeHintGuard(PsycoObject *po, vinfo_t *vi);
+
 DEFINEFN
 PyTypeObject *
 Psyco_NeedType(PsycoObject *po, vinfo_t *vi)
@@ -144,8 +150,7 @@ forget_mutable_types(PsycoObject *po, vinfo_array_t *a, bool runtime)
    type. The type is held by the owner from when the hint's
    source_known_t is made (sk_new), so its address can't be reused while
    code compares with it. */
-DEFINEFN
-bool
+static bool
 Psyco_TypeHintGuard(PsycoObject *po, vinfo_t *vi)
 {
     source_known_t *sk = vi->type_hint;
@@ -1845,8 +1850,7 @@ generic:
                               vname);
 }
 
-DEFINEFN
-vinfo_t *
+static vinfo_t *
 PsycoObject_GenericGetAttr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname)
 {
     return generic_getattr(po, obj, vname, PyObject_GenericGetAttr);

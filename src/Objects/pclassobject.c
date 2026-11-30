@@ -71,8 +71,7 @@ PsycoMethod_New(vinfo_t *func, vinfo_t *self)
 /***************************************************************/
 /*** instance method objects meta-implementation             ***/
 
-DEFINEFN
-vinfo_t *
+static vinfo_t *
 pinstancemethod_call(PsycoObject *po, vinfo_t *methobj, vinfo_t *arg,
                      vinfo_t *kw)
 {

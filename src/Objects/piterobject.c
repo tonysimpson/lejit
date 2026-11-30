@@ -22,6 +22,9 @@
 /* for plist_getitem */
 #include "../initialize.h"
 
+/* virtual sequence iterators, made if need be by PySeqIter_New() */
+static source_virtual_t psyco_computed_seqiter;
+
 static vinfo_t *
 new_iter(PsycoObject *po, vinfo_t *seq, PyTypeObject *tp)
 {
@@ -348,8 +351,6 @@ compute_seqiter(PsycoObject *po, vinfo_t *v)
     vinfo_move(po, v, newobj);
     return true;
 }
-
-DEFINEVAR source_virtual_t psyco_computed_seqiter;
 
 /* compiled code's step of a generator resumes it directly
    (psyfunc.c:psyco_gen_step) */
