@@ -128,7 +128,7 @@ le_lookup_special_id(PyObject *self, _Py_Identifier *attrid)
 /* names looked up by the run-time helpers, interned at start-up
    (psyco_pycompiler_init) */
 static PyObject *s_initializing, *s_name, *s_spec, *s_match_args, *s_get,
-    *s_build_class, *s_keys, *s_all, *s_dict, *s_annotations;
+    *s_build_class, *s_keys, *s_all, *s_dict, *s_annotations, *s_displayhook;
 
 #if LE_HAS_IMPORT_FROM_SPEC
 /* moduleobject.c:_PyModuleSpec_IsInitializing: spec._initializing is
@@ -2188,10 +2188,11 @@ psyco_pycompiler_init(void)
     s_all = PyUnicode_InternFromString("__all__");
     s_dict = PyUnicode_InternFromString("__dict__");
     s_annotations = PyUnicode_InternFromString("__annotations__");
+    s_displayhook = PyUnicode_InternFromString("displayhook");
     if (s_builtin_object == NULL || s_initializing == NULL || s_name == NULL ||
         s_spec == NULL || s_match_args == NULL || s_get == NULL ||
         s_build_class == NULL || s_keys == NULL || s_all == NULL ||
-        s_dict == NULL || s_annotations == NULL)
+        s_dict == NULL || s_annotations == NULL || s_displayhook == NULL)
         Py_FatalError("lejit: no names for the compiler");
     load_global_miss_glue = psyco_aligned_call_glue(cimpl_load_global_miss);
     module_attr_miss_glue = psyco_aligned_call_glue(cimpl_module_attr_miss);
@@ -3770,11 +3771,14 @@ fail:
 }
 #endif
 
-/* ceval.c PRINT_EXPR */
+/* ceval.c PRINT_EXPR: sys.displayhook looked up by an interned name, as
+   ceval does, so no key is made on each call */
 static int
 cimpl_print_expr(PyObject *value)
 {
-    PyObject *hook = PySys_GetObject("displayhook");
+    PyObject *sys = le_sys_dict();
+    PyObject *hook =
+        sys != NULL ? PyDict_GetItemWithError(sys, s_displayhook) : NULL;
     PyObject *res;
     if (hook == NULL) {
         PyErr_SetString(PyExc_RuntimeError, LE_MSG_NO_DISPLAYHOOK);

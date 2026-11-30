@@ -295,6 +295,12 @@ le_dict_item(PyObject *d, const char *name)
 }
 
 DEFINEFN PyObject *
+le_sys_dict(void)
+{
+    return sys_dict;
+}
+
+DEFINEFN PyObject *
 le_modules_dict(void)
 {
     PyObject *m = sys_dict != NULL ? le_dict_item(sys_dict, "modules") : NULL;
