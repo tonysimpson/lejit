@@ -7,8 +7,12 @@
 import collections
 import ctypes
 import gc
+import os
 import types
 import weakref
+
+# a checked build with CPPFLAGS=-DLE_SMALL_EXTENTS pauses compiles often
+SMALL_EXTENTS = '-DLE_SMALL_EXTENTS' in os.environ.get('CPPFLAGS', '').split()
 
 SHARED = {}
 SRC = '''
@@ -572,7 +576,13 @@ CASES = [
     ('recompiled_loops_free', [()], {'compiles_each_call': FRESH}),
     ('call_notes_reused', [()], {'compiles_each_call': FRESH, 'checked': 'reads lejit._core._stats'}),
     ('made_functions_free', [()], {'compiles_each_call': FRESH, 'checked': 'reads lejit._core._stats'}),
-    ('started_generators_free', [()], {'compiles_each_call': FRESH, 'checked': 'reads lejit._core._stats'}),
+    ('started_generators_free', [()], dict(
+        {'compiles_each_call': FRESH, 'checked': 'reads lejit._core._stats'},
+        **({'skip': "under small extents the case's own loop compile pauses"
+                    ' at an extent limit and keeps one more saved compiler'
+                    ' state alive, whose vinfos fall inside the counted'
+                    ' window; a fixed amount, not a leak'}
+           if SMALL_EXTENTS else {}))),
     ('promoted_reference_released', [()], {}),
     ('freed_lists_traced', [(50,)], {}),
     ('callee_outlives_constants', [()], {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),

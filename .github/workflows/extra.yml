@@ -1,7 +1,7 @@
 name: Extra tests
 
-# the slower tests and the fuzzers (make extra-test): nightly, not on pull
-# requests
+# the slower tests and the fuzzers (make extra-test), and make test with small
+# code extents: nightly, not on pull requests
 on:
   schedule:
     - cron: "17 3 * * *"
@@ -25,3 +25,30 @@ jobs:
           apt-get install -y --no-install-recommends libffi-dev libunwind-dev
       - name: make extra-test
         run: make -k extra-test PY=python
+
+  # make test on a checked build whose code extents are small, so that
+  # compiles cross an extent's limit and pause often: versions whose layouts
+  # differ most
+  small-extents:
+    name: make test, small extents (${{ matrix.python }})
+    runs-on: ubuntu-24.04
+    container: python:${{ matrix.python }}-bookworm
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9.21", "3.11.11", "3.15.2"]
+    env:
+      CPPFLAGS: -DLE_SMALL_EXTENTS
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install libffi, libunwind, setuptools and cffi
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends libffi-dev libunwind-dev
+          # the 3.12 images and later have no setuptools
+          python -c 'import setuptools' 2>/dev/null || pip install setuptools
+          # for tests/jit's cffi cases, which are skipped without it
+          pip install cffi
+      - name: make test
+        run: make -k test PY=python
