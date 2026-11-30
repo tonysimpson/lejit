@@ -240,17 +240,6 @@ PsycoTuple_New(int count, vinfo_t **source)
     return v;
 }
 
-/* the force and direct functions, with their weights */
-static void
-gen_virtual_tuple_init(void)
-{
-    INIT_SVIRTUAL(psyco_computed_tuple, compute_tuple, direct_compute_tuple,
-                  (-1 << iTUPLE_OB_ITEM), NW_TUPLES_NORMAL, NW_TUPLES_FUNCALL);
-    INIT_SVIRTUAL(psyco_shared_tuple, compute_shared_tuple,
-                  direct_compute_shared_tuple, (-1 << iTUPLE_OB_ITEM),
-                  NW_TUPLES_NORMAL, NW_TUPLES_FUNCALL);
-}
-
 /* do not load a constant tuple into a vinfo_array_t if longer than: */
 #define CT_TUPLE_LOAD_SIZE_LIMIT 15
 
@@ -540,9 +529,11 @@ tuplerichcompare(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op)
                               (long)op);
 }
 
-static void
-gen_tupleobject_init(void)
+INITIALIZATIONFN
+void
+psy_tupleobject_init(void)
 {
+    PyMappingMethods *mm;
     Psyco_DefineMeta(PyTuple_Type.tp_as_sequence->sq_concat, tupleconcat);
     Psyco_DefineMeta(PyTuple_Type.tp_as_sequence->sq_contains, tuplecontains);
     Psyco_DefineMeta(PyTuple_Type.tp_as_sequence->sq_item, tupleitem);
@@ -550,19 +541,16 @@ gen_tupleobject_init(void)
     Psyco_DefineMeta(PyTuple_Type.tp_iter, ptuple_iter);
     Psyco_DefineMeta(PyTuple_Type.tp_as_sequence->sq_repeat, tuplerepeat);
     Psyco_DefineMeta(PyTuple_Type.tp_richcompare, tuplerichcompare);
-}
-
-INITIALIZATIONFN
-void
-psy_tupleobject_init(void)
-{
-    PyMappingMethods *mm;
-    gen_tupleobject_init();
 
     mm = PyTuple_Type.tp_as_mapping;
     if (mm) { /* Python >= 2.3 */
         Psyco_DefineMeta(mm->mp_subscript, psyco_generic_subscript);
     }
 
-    gen_virtual_tuple_init();
+    /* the force and direct functions, with their weights */
+    INIT_SVIRTUAL(psyco_computed_tuple, compute_tuple, direct_compute_tuple,
+                  (-1 << iTUPLE_OB_ITEM), NW_TUPLES_NORMAL, NW_TUPLES_FUNCALL);
+    INIT_SVIRTUAL(psyco_shared_tuple, compute_shared_tuple,
+                  direct_compute_shared_tuple, (-1 << iTUPLE_OB_ITEM),
+                  NW_TUPLES_NORMAL, NW_TUPLES_FUNCALL);
 }

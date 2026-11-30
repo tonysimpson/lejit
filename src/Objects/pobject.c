@@ -24,6 +24,8 @@
 #include "../pycodegen.h"
 #include "../codemanager.h"
 #include "pboolobject.h"
+#include "pfuncobject.h"
+#include "ptupleobject.h"
 #include "punicodeobject.h"
 #include "../segments.h"
 #include "../initialize.h"
@@ -3138,13 +3140,6 @@ PsycoObject_SelfIter(PsycoObject *po, vinfo_t *obj)
     return obj;
 }
 
-static void
-gen_object_init(void)
-{
-    Psyco_DefineMeta(PyRangeIter_Type.tp_iter, PsycoObject_SelfIter);
-    Psyco_DefineMeta(PySeqIter_Type.tp_iter, PsycoObject_SelfIter);
-}
-
 INITIALIZATIONFN
 void
 psy_object_init(void)
@@ -3154,7 +3149,8 @@ psy_object_init(void)
     Psyco_DefineMeta(PyObject_GenericGetAttr, PsycoObject_GenericGetAttr);
     if (PyType_Ready(&MegaWitness_Type) < 0)
         OUT_OF_MEMORY();
-    gen_object_init();
+    Psyco_DefineMeta(PyRangeIter_Type.tp_iter, PsycoObject_SelfIter);
+    Psyco_DefineMeta(PySeqIter_Type.tp_iter, PsycoObject_SelfIter);
     store_miss_glue = psyco_aligned_call_glue(cimpl_store_miss);
     load_miss_glue = psyco_aligned_call_glue(cimpl_load_miss);
 #if LE_MANAGED_VALUES

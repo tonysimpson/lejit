@@ -10,8 +10,37 @@
 #include "testing.h"
 #include "le_features_gen.h"
 
-#define PSYCO_INITIALIZATION
 #include "initialize.h"
+
+static void
+initialize_all_files(void)
+{
+    psyco_processor_init();
+    psyco_compiler_init();
+    psyco_codegen_init();
+    psyco_pycompiler_init();
+    psyco_frames_init();
+    psyco_bltinmodule_init();
+    psy_object_init();
+    psy_bytesobject_init();
+    psy_classobject_init();
+    psy_descrobject_init();
+    psy_dictobject_init();
+    psy_floatobject_init();
+    psy_funcobject_init();
+    psy_iterobject_init();
+    psy_listobject_init();
+    psy_longobject_init();
+    psy_methodobject_init();
+    psy_rangeobject_init();
+    psy_sliceobject_init();
+    psy_tupleobject_init();
+    psy_typeobject_init();
+    psy_unicodeobject_init();
+    psyco_initmath();
+    codemanager_init();
+    psycofunction_init();
+}
 
 DEFINEFN
 void

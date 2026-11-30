@@ -12,7 +12,7 @@
 #include "../processor.h"
 #include "iencoding.h"
 #include "ipyencoding.h"
-#include "iinitialize.h"
+#include "../initialize.h"
 
 typedef PyObject *(*glue_run_code_fn)(code_t *code_target, long *stack_end,
                                       long *initial_stack,
