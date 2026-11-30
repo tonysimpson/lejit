@@ -198,11 +198,6 @@ data_update_stack(vinfo_t *a, RunTimeSource bsource, struct dmove_s *dm)
         can_save_only:
             /* copy 'a' to 'dststack' */
             SAVE_REG_TO_EBP_BASE(rg, dststack);
-            /*if (rgb == REG_NONE)
-               {
-                REG_NUMBER(po, rg) = NULL;
-                rg = REG_NONE;
-               }*/
         }
         else {
             /* save 'a' to 'dststack' and load the previous value of 'dststack'

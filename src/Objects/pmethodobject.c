@@ -155,8 +155,7 @@ call_keywords(PsycoObject *po, PyMethodDef *ml, int flags, vinfo_t *vself,
                                            fmt, __VA_ARGS__),              \
                         func))
 
-DEFINEFN
-vinfo_t *
+static vinfo_t *
 PsycoCFunction_Call(PsycoObject *po, vinfo_t *func, vinfo_t *args,
                     vinfo_t *kwargs)
 {

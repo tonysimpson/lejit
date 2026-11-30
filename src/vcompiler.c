@@ -108,8 +108,7 @@ sk_release(source_known_t *sk)
     sk_delete(sk);
 }
 
-DEFINEFN
-vinfo_t *
+static vinfo_t *
 vinfo_copy(vinfo_t *vi)
 {
     vinfo_t *result = vinfo_new_skref(vi->source);
@@ -408,17 +407,6 @@ duplicate_array(vinfo_array_t *target, vinfo_array_t *source)
         }
     }
     target->count = source->count;
-
-    /*return true;
-
-   fail:
-    while (i--)
-      if (items[i] != NULL)
-        {
-          items[i]->tmp = NULL;
-          target->items[i]->decref(NULL);
-        }
-        return false;*/
 }
 
 DEFINEFN
@@ -794,6 +782,7 @@ psyco_assert_field(PsycoObject *po, vinfo_t *vi, defield_t df, long value)
 
 /*****************************************************************/
 
+typedef code_t *(*resume_fn_t)(PsycoObject *po, void *extra);
 typedef struct {
     parked_state_t state;
     resume_fn_t resume_fn;
@@ -826,8 +815,11 @@ do_resume_coding_body(coding_pause_t *cp)
        kept until it is done, for a compile that runs out of memory to start
        again from. */
     vinfo_t *unused;
-    code_t *target =
-        (cp->resume_fn)(psyco_unpark(&cp->state, &unused), cp + 1);
+    PsycoObject *po = psyco_unpark(&cp->state, &unused);
+    code_t *target;
+    psyco_park_offer(&cp->state, po);
+    target = (cp->resume_fn)(po, cp + 1);
+    psyco_park_offer(NULL, NULL);
 
     /* then fix the jump to point to 'target' */
     change_cond_jump_target(cp->jump_to_fix, target);
@@ -844,16 +836,15 @@ coding_pause_release(void *closure)
     psyco_park_release(&((coding_pause_t *)closure)->state);
 }
 
-/* Prepare a 'coding pause', i.e. a stub (idispatcher.h) that will be
-   entered only if the execution actually reaches it to go on with
-   compilation.
-   'po' is the PsycoObject corresponding to the stub.
-   'jmpcondition' should not be CC_ALWAYS_FALSE.
-   The (possibly conditional) jump to the stub is written at 'po->code'.
+/* Prepare a 'coding pause', i.e. a stub (idispatcher.h) that will be entered
+   only if the execution actually reaches it to go on with compilation.
+   'po' is the PsycoObject corresponding to the stub, which it takes
+   (parked, dispatcher.h). 'jmpcondition' may not be CC_ALWAYS_FALSE.
+   The (possibly conditional) jump to the stub is written at 'po->code';
+   the end of the jump is returned.
    When the execution reaches the stub, 'resume_fn' is called, the original
    jump is repointed to the newly compiled code and the record is freed. */
-DEFINEFN
-code_t *
+static code_t *
 psyco_coding_pause(PsycoObject *po, condition_code_t jmpcondition,
                    resume_fn_t resume_fn, void *extra, size_t extrasize)
 {
@@ -1047,8 +1038,6 @@ psyco_compile(PsycoObject *po, mergepoint_t *mp, bool continue_compilation)
     XMM_FVAL_FORGET(po);
     cmp = mp == NULL ? NULL : psyco_compatible(po, &mp->entries);
 
-    /*psyco_assert_cleared_tmp_marks(&po->vlocals);  -- not needed -- */
-
     if (cmp != NULL && cmp->diff == NullArray) /* exact match, jump there */
     {
         CodeBufferObject *oldcodebuf;
@@ -1182,8 +1171,6 @@ psyco_compile_code(PsycoObject *po, mergepoint_t *mp)
     vcompatible_t *cmp;
 
     cmp = mp == NULL ? NULL : psyco_compatible(po, &mp->entries);
-
-    /*psyco_assert_cleared_tmp_marks(&po->vlocals);  -- not needed -- */
 
     if (cmp != NULL && cmp->diff == NullArray) /* exact match */
         return psyco_unify_code(po, cmp);

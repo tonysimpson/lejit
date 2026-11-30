@@ -15,8 +15,6 @@
 #include "../mechanisms/exc.h"
 #include "../mechanisms/tstate.h"
 
-/*#define MAX3(a,b,c)  ((a)>(b)?((a)>(c)?(a):(c)):(b)>(c)?(b):(c))*/
-
 /*****************************************************************/
 /***   Common constants                                        ***/
 
@@ -139,8 +137,6 @@ PycException_Restore(PsycoObject *po, vinfo_t *exc, vinfo_t *val, vinfo_t *tb)
 /* for Python exceptions detected at compile-time */
 EXTERNFN void
 PycException_SetString(PsycoObject *po, PyObject *e, const char *text);
-EXTERNFN void
-PycException_SetFormat(PsycoObject *po, PyObject *e, const char *fmt, ...);
 /* PycException_SetFormat for a message naming the types t1 and t2 (NULL
    for none): fmt's arguments are s (left out if NULL), then their names */
 EXTERNFN void
@@ -148,13 +144,7 @@ PycException_SetTypeFormat(PsycoObject *po, PyObject *e, const char *fmt,
                            const char *s, PyTypeObject *t1, PyTypeObject *t2);
 /* consumes a reference on 'v': */
 EXTERNFN void
-PycException_SetObject(PsycoObject *po, PyObject *e, PyObject *v);
-/* consumes a reference on 'v': */
-EXTERNFN void
 PycException_SetVInfo(PsycoObject *po, PyObject *e, vinfo_t *v);
-/* takes its own references (pycompiler.c) */
-EXTERNFN void
-PycException_Reraise(PsycoObject *po, vinfo_t *exc, vinfo_t *val, vinfo_t *tb);
 /* checking for the Python class of an exception */
 EXTERNFN vinfo_t *
 PycException_Matches(PsycoObject *po, PyObject *e);
@@ -183,12 +173,6 @@ PycException_IsPython(PsycoObject *po)
    a pseudo-exception (typically to be re-raised at run-time). */
 EXTERNFN void
 psyco_virtualize_exception(PsycoObject *po);
-
-/* fetch a Python exception set at run-time (that is, a ERtPython) and turn
-   into a pseudo-exception. This is a no-op if !PycException_Is(po,
-   &ERtPython). */
-EXTERNFN void
-PycException_Fetch(PsycoObject *po);
 
 /*****************************************************************/
 /***   Promotion                                               ***/
@@ -313,8 +297,6 @@ psyco_trace_yield(PyFrameObject *frame, PyObject *value);
 /* the same again, detecting megamorphic sites: if many different run-time
    values keep showing up, return 0.  If successfully promoted, return 1.
    In case of exception, return -1. */
-/*EXTERNFN int psyco_atcompiletime_mega(PsycoObject* po, vinfo_t *vi,
-                                        long *out);*/
 EXTERNFN int
 psyco_pyobj_atcompiletime_mega(PsycoObject *po, vinfo_t *vi, PyObject **out);
 /* the same, but only a static type is promoted (psyco_static_type_promotion):

@@ -349,6 +349,9 @@ typedef qword_t stackitem_t;
    memory for the key) as unraisable, where plain CPython looks up nothing. */
 EXTERNFN PyObject *
 le_dict_item(PyObject *d, const char *name);
+/* sys's dict, borrowed, or NULL if lejit._core couldn't take it */
+EXTERNFN PyObject *
+le_sys_dict(void);
 /* sys.modules, borrowed, or NULL (with no exception) once finalisation has
    cleared it: PyImport_GetModuleDict is then a fatal error, and LeJIT
    compiles and collects while finalisers run */
@@ -609,8 +612,9 @@ typedef struct le_code_extra_s {
    there: compiled code that steps it (psyfunc.c:psyco_gen_step) and the
    eval hook (eval_hook.c:le_gen_to_run) call them. Each entry serves all
    the code's frames with these globals and builtins, set by the first
-   resume; frames with others resume in ceval. 'entries' is what compiled
-   code calls, NULL where none is compiled yet. */
+   resume and kept for the table's life; frames with others resume in
+   ceval. 'entries' is what compiled code calls, NULL where none is
+   compiled yet. */
 typedef struct le_gen_direct_s {
     PyObject *globals, *builtins; /* borrowed, as entry_globals */
     /* each entry's block, borrowed from the record's owner, NULL where
@@ -646,6 +650,33 @@ le_gen_direct_send_end(PyThreadState *ts, PyObject *gen, PyObject *result);
 EXTERNFN int
 le_gen_direct_send_status(PyThreadState *ts, PyObject *gen, PyObject *result,
                           PyObject *out[]);
+/* A paused chain of records, each paused at a yield from that steps
+   the next (pycompiler.c:yield_resumable, whose word gi_weakreflist says
+   which), is stepped at its innermost: what compiled code calls in place
+   of a step of the record 'top', on thread 'ts' (psyfunc.c:gen_send),
+   which counts its levels itself. The value sent is 'sent',
+   borrowed. As le_gen_direct_send_status, le_gen_direct_send_end and
+   le_gen_direct_end return for the same step (eval_hook.c). */
+EXTERNFN int
+le_gen_chain_send_status(PyThreadState *ts, PyObject *top, PyObject *sent,
+                         PyObject *out[]);
+EXTERNFN PyObject *
+le_gen_chain_send(PyThreadState *ts, PyObject *top, PyObject *sent);
+EXTERNFN PyObject *
+le_gen_chain_next(PyThreadState *ts, PyObject *top, PyObject *sent);
+/* the record of a chain whose step has just ended (le_gen_chain_send_status),
+   its outcome kept for its parent's yield from, whose send takes it
+   (le_gen_chain_take): as le_iter_send would give it */
+EXTERNVAR PyObject *le_gen_chain_ended;
+EXTERNFN int
+le_gen_chain_take(PyObject *out[]);
+/* the tag on the word of a record that a chain's step runs, with the
+   chain's top record in the rest of the word (frames.c lists the levels
+   between) */
+#define LE_GEN_CHAIN_TOP 1
+/* the most levels a chain's step skips: a deeper chain is stepped again
+   from there, by the innermost's own yield from */
+#define LE_GEN_CHAIN_MAX 128
 /* the value an async generator's yield in compiled code parked in the
    frame of 'gen' as it returned psyco_async_gen_yielded, taken
    (eval_hook.c) */

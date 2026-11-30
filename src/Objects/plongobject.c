@@ -30,6 +30,12 @@
 #include "../pycodegen.h"
 #include "../initialize.h"
 
+/* a new reference to a word with the sign of the int: a virtual int's
+   word, a real int's ob_size (or, where ints have an lv_tag, 1, 0 or -1);
+   NULL on error */
+static vinfo_t *
+PsycoLong_Sign(PsycoObject *po, vinfo_t *v);
+
 /* MEDIUM_VALUE(v) of an int that is one digit at run time, as a new
    reference in *pval. Returns 1; 0 if it isn't one digit (the caller falls
    back); -1 on error or promotion. */
@@ -147,7 +153,7 @@ PsycoLong_Word(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
     return plong_medium_value(po, v, pw);
 }
 
-DEFINEFN vinfo_t *
+static vinfo_t *
 PsycoLong_Sign(PsycoObject *po, vinfo_t *v)
 {
     vinfo_t *r;
@@ -670,23 +676,6 @@ long_true_divide(PsycoObject *po, vinfo_t *v, vinfo_t *w)
     return x;
 }
 
-static void
-gen_longobject_init(void)
-{
-    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_absolute, long_abs);
-    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_add, long_add);
-    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_bool, long_bool);
-    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_float, long_float);
-    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_invert, long_invert);
-    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_positive, long_long);
-    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_multiply, long_mul);
-    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_negative, long_neg);
-    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_power, long_pow);
-    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_subtract, long_sub);
-    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_true_divide,
-                     long_true_divide);
-}
-
 /* long_hash: a one-digit int hashes to its value, but -1 to -2 (-1 means
    an error) */
 static long
@@ -1023,7 +1012,18 @@ psy_longobject_init(void)
 {
     PyNumberMethods *m = PyLong_Type.tp_as_number;
 
-    gen_longobject_init();
+    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_absolute, long_abs);
+    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_add, long_add);
+    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_bool, long_bool);
+    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_float, long_float);
+    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_invert, long_invert);
+    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_positive, long_long);
+    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_multiply, long_mul);
+    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_negative, long_neg);
+    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_power, long_pow);
+    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_subtract, long_sub);
+    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_true_divide,
+                     long_true_divide);
     find_small_ints();
     Psyco_DefineMeta(m->nb_remainder, plong_mod);
     Psyco_DefineMeta(m->nb_lshift, plong_lshift);

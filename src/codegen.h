@@ -215,8 +215,6 @@ EXTERNFN void
 psyco_inline_enter(PsycoObject *po);
 EXTERNFN void
 psyco_inline_exit(PsycoObject *po);
-EXTERNFN void
-psyco_note_call_site(PsycoObject *po, int lasti);
 /* where po's machine frame keeps its return address now, in bytes below
    its own slot: where the call pushed it, unless a block it went on in
    keeps it elsewhere (a unification may move it, as any stack value) */
@@ -254,8 +252,6 @@ EXTERNFN /* 'unsafe': optimize by silently assuming no overflow is possible */
 EXTERNFN
 vinfo_t *
 integer_sub(PsycoObject *po, vinfo_t *v1, vinfo_t *v2, bool ovf);
-/*EXTERNFN XXX implement me
-  vinfo_t* integer_sub_i(PsycoObject* po, vinfo_t* v1, long value2);*/
 EXTERNFN
 vinfo_t *
 integer_mul(PsycoObject *po, vinfo_t *v1, vinfo_t *v2, bool ovf);
@@ -274,11 +270,6 @@ integer_lshift(PsycoObject *po, vinfo_t *v1, vinfo_t *v2);
 EXTERNFN /* signed */
     vinfo_t *
     integer_rshift(PsycoObject *po, vinfo_t *v1, vinfo_t *v2);
-/*EXTERNFN              unsigned
-  vinfo_t* integer_urshift  (PsycoObject* po, vinfo_t* v1, vinfo_t* v2);*/
-EXTERNFN
-vinfo_t *
-integer_lshift_i(PsycoObject *po, vinfo_t *v1, long counter);
 EXTERNFN /* signed */
     vinfo_t *
     integer_rshift_i(PsycoObject *po, vinfo_t *v1, long counter);

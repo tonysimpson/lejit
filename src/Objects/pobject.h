@@ -96,12 +96,6 @@ Psyco_TypesStale(PsycoObject *po, PyTypeObject *a, PyTypeObject *b)
 EXTERNFN void
 Psyco_ForgetClasses(PsycoObject *po);
 
-/* Before a run-time value's type is promoted: if it was forgotten and
-   vi->type_hint holds it, a guard against it, which leaves the type known
-   on the likely path. False on error. */
-EXTERNFN bool
-Psyco_TypeHintGuard(PsycoObject *po, vinfo_t *vi);
-
 /* A constant object whose class can be assigned: its
    type is not read when compiling, but checked at run time
    (Psyco_ConstantType). */
@@ -290,8 +284,6 @@ EXTERNVAR long psyco_stat_load_repairs;
 EXTERNVAR long psyco_cs_load[8];
 EXTERNVAR bool psyco_cs_load_respawn;
 #endif
-EXTERNFN vinfo_t *
-PsycoObject_GenericGetAttr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname);
 
 EXTERNFN vinfo_t *
 PsycoObject_RichCompare(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op);

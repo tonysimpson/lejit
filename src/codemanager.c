@@ -6,6 +6,14 @@
 #include "mechanisms/exc.h"
 #include <ipyencoding.h>
 
+/* A record is counted once its owner holds a reference (psyco_owner_keep):
+   the count since the last scan decides when the scan that frees owners
+   whose code objects are reachable only from garbage runs (codemanager.c,
+   cycles through code objects); one that holds none can't keep anything
+   alive. */
+static void
+psyco_owner_track(le_code_extra_t *x);
+
 /*** Executable memory ***/
 
 /* Machine code is written into extents of executable memory, mapped
@@ -407,6 +415,13 @@ psyco_code_close(code_t *code)
             memmove(open_ext + i, open_ext + i + 1,
                     (nopen - i - 1) * sizeof(open_extent_t));
             nopen--;
+            /* nothing written: a jump to a new extent at the last END_CODE
+               left this one empty, and an empty extent kept by its owner
+               would be freed again inside free memory */
+            if (code == x.start) {
+                free_insert(x.start, x.end);
+                return;
+            }
             /* checked builds fill the padding, which must stay in the extent
              */
             if (x.end - code >= 16)
@@ -2183,7 +2198,7 @@ owners_count_one(void)
         scan_asked = true; /* a full queue: asked again by the next record */
 }
 
-DEFINEFN void
+static void
 psyco_owner_track(le_code_extra_t *x)
 {
     if (x->counted)
@@ -2387,13 +2402,6 @@ psyco_owner_root_holding(vinfo_array_t *a)
         return NULL;
     holds_all(root, a, true);
     return root;
-}
-
-DEFINEFN bool
-psyco_owner_would_hold(CodeBufferObject *b)
-{
-    return (psyco_owner == NULL || psyco_owner->parent == NULL) &&
-           group_blocks.n != 0 && amap_get(&group_blocks, b) != NULL;
 }
 
 DEFINEFN void
@@ -2731,6 +2739,7 @@ psyco_guard_abandon(void)
     PyObject *type, *value, *tb;
     /* nothing below may run out of memory under this guard again */
     psyco_compile_guard = g->prev;
+    psyco_park_offer(NULL, NULL);
     while (njournal > g->njournal) {
         CodeBufferObject *b = journal[--njournal];
         if (b->ge != NULL)
@@ -2790,6 +2799,9 @@ codebuf_unlist(CodeBufferObject *b)
     b->ge = NULL;
 }
 
+static PyTypeObject CodeBuffer_Type, CodeBufferShort_Type,
+    CodeBufferSummary_Type;
+
 /* a block at 'codestart' of the state 'po' (none if NULL), registered in
    'ge' if both are given; 'po' then compiles as that block */
 static CodeBufferObject *
@@ -2824,7 +2836,8 @@ codebuf_new(PsycoObject *po, global_entries_t *ge, code_t *codestart,
     else {
         if (is_respawning(po))
             Py_FatalError("psyco: internal bug: respawning in codebuf_new()");
-        fpo_build(&b->snapshot, po);
+        if (ge != NULL || !psyco_park_take(&b->snapshot, po, b))
+            fpo_build(&b->snapshot, po);
         if (ge != NULL) {
             if (tp == &CodeBufferShort_Type)
                 psyco_summary_build_short(&b->summary.head, &po->vlocals);
@@ -2885,11 +2898,11 @@ codebuf_dealloc(CodeBufferObject *self)
         .tp_repr = (reprfunc)codebuf_repr,                     \
     }
 /* the three sizes of CodeBufferObject (codemanager.h) */
-DEFINEVAR PyTypeObject CodeBuffer_Type =
+static PyTypeObject CodeBuffer_Type =
     CODEBUF_TYPE(offsetof(CodeBufferObject, summary));
-DEFINEVAR PyTypeObject CodeBufferShort_Type = CODEBUF_TYPE(
+static PyTypeObject CodeBufferShort_Type = CODEBUF_TYPE(
     offsetof(CodeBufferObject, summary) + sizeof(fz_summary_head_t));
-DEFINEVAR PyTypeObject CodeBufferSummary_Type =
+static PyTypeObject CodeBufferSummary_Type =
     CODEBUF_TYPE(sizeof(CodeBufferObject));
 
 DEFINEFN

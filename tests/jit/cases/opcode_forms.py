@@ -194,14 +194,19 @@ def fstring_ints_made(n, c):
 # an expression statement typed at the REPL: its value goes to
 # sys.displayhook, and the statement leaves nothing on the stack
 _SINGLE = compile('x * 2\n', '<single>', 'single')
+# one globals dict for every run: compiled code runs only with the globals
+# it was compiled for, and a new dict each call would get that dict's
+# address back only in some heap layouts
+_SINGLE_GLOBALS = {}
 
 
 def interactive_print(x):
     seen = []
     old = sys.displayhook
     sys.displayhook = seen.append
+    _SINGLE_GLOBALS['x'] = x
     try:
-        exec(_SINGLE, {'x': x})
+        exec(_SINGLE, _SINGLE_GLOBALS)
     finally:
         sys.displayhook = old
     return seen

@@ -199,6 +199,13 @@ async def down_named(n, x=0):
     return await down_named(n - 1, x=x) + 1
 
 
+async def down_star(n, *a):
+    # a's length known only at run time
+    if n == 0:
+        return len(a)
+    return await down_star(n - 1, *a) + 1
+
+
 async def leaf(n, **kw):
     return n
 
@@ -250,11 +257,13 @@ def recursion(n):
     out = []
     old = sys.getrecursionlimit()
     try:
-        for fn in () if FRAME_OBJECTS else (down_kw, down_named):
+        calls = ((down_kw, ()), (down_named, ()), (down_star, ()),
+                 (down_star, (1, 2)))
+        for fn, args in () if FRAME_OBJECTS else calls:
             sys.setrecursionlimit(depth() + 100)
             row = []
             for k in (50, 97, 102, 150):
-                row.append(ends(fn(k)))
+                row.append(ends(fn(k, *args)))
             out.append(row)
         sys.setrecursionlimit(depth() + 100)
         row = []

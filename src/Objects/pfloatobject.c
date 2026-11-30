@@ -941,8 +941,9 @@ float_hash(PsycoObject *po, vinfo_t *v)
     return hash;
 }
 
-static void
-gen_floatobject_init(void)
+INITIALIZATIONFN
+void
+psy_floatobject_init(void)
 {
     Psyco_DefineMeta(PyFloat_Type.tp_as_number->nb_absolute, float_abs);
     Psyco_DefineMeta(PyFloat_Type.tp_as_number->nb_add, float_add);
@@ -955,13 +956,6 @@ gen_floatobject_init(void)
     Psyco_DefineMeta(PyFloat_Type.tp_as_number->nb_negative, float_neg);
     Psyco_DefineMeta(PyFloat_Type.tp_as_number->nb_remainder, float_rem);
     Psyco_DefineMeta(PyFloat_Type.tp_as_number->nb_subtract, float_sub);
-}
-
-INITIALIZATIONFN
-void
-psy_floatobject_init(void)
-{
-    gen_floatobject_init();
     Psyco_DefineMeta(PyFloat_Type.tp_richcompare, pfloat_richcompare);
 
     INIT_SVIRTUAL(psyco_computed_float, compute_float, direct_compute_float, 0,

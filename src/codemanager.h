@@ -55,7 +55,8 @@ psyco_codestats_buffer(const char *kind, code_t *start, code_t *end);
    block is registered at a merge point. It is made at the start
    of a new extent (psyco_new_code_buffer) or where the code being written
    has got to (psyco_proxy_code_buffer, a proxy), and lives as long as its
-   owner (codemanager.c, "Blocks"). */
+   owner (codemanager.c, "Blocks"), or a parked state that reads its
+   snapshot (dispatcher.h). */
 struct CodeBufferObject_s {
     PyObject_HEAD void *codestart;
     FrozenPsycoObject snapshot;
@@ -135,10 +136,6 @@ psyco_group_new(PyObject *key, void *site);
    last and holding its object; restored by the caller's LE_OWNER_LEAVE */
 EXTERNFN void
 psyco_owner_enter_groups(vinfo_array_t *a);
-/* would the current owner's code jumping into 'b' keep a group alive for
-   as long as its code object lives? */
-EXTERNFN bool
-psyco_owner_would_hold(CodeBufferObject *b);
 /* the current owner's code jumps into 'b' */
 EXTERNFN void
 psyco_owner_depend(CodeBufferObject *b);
@@ -160,13 +157,6 @@ psyco_frames_running(void (*mark)(PyCodeObject **cos, int ncos, code_t *at,
 EXTERNFN void
 psyco_promotion_forget(void *site, long key);
 
-/* A record is counted once its owner holds a reference (psyco_owner_keep):
-   the count since the last scan decides when the scan that frees owners
-   whose code objects are reachable only from garbage runs (codemanager.c,
-   cycles through code objects); one that holds none can't keep anything
-   alive. */
-EXTERNFN void
-psyco_owner_track(le_code_extra_t *x);
 EXTERNFN void
 psyco_owner_untrack(le_code_extra_t *x);
 /* scans run, owners they freed, records counted: lejit._core._stats() */
@@ -261,8 +251,6 @@ sk_mark_used(PsycoObject *po, source_known_t *sk)
         sk->used = po->respawn_proxy->serial;
 }
 
-EXTERNVAR PyTypeObject CodeBuffer_Type, CodeBufferShort_Type,
-    CodeBufferSummary_Type;
 #if ALL_CHECKS
 /* extents opened by psyco_code_open, and blocks freed: lejit._core._stats()'s
    code_buffers and code_buffers_freed */

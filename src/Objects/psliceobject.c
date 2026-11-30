@@ -138,16 +138,6 @@ PsycoSlice_FromConstant(PyObject *slice)
     return v;
 }
 
-/* the force and direct functions, with their weights */
-static void
-gen_virtual_slice_init(void)
-{
-    INIT_SVIRTUAL(
-        psyco_computed_slice, compute_slice, direct_compute_slice,
-        (1 << iSLICE_START) | (1 << iSLICE_STOP) | (1 << iSLICE_STEP), 4,
-        NW_FORCE);
-}
-
 static bool
 is_none(vinfo_t *v)
 {
@@ -258,7 +248,10 @@ INITIALIZATIONFN
 void
 psy_sliceobject_init(void)
 {
-    /* immutable, but forced across calls like ranges, for identity:
-       their weights */
-    gen_virtual_slice_init();
+    /* the force and direct functions, with their weights: immutable, but
+       forced across calls like ranges, for identity */
+    INIT_SVIRTUAL(
+        psyco_computed_slice, compute_slice, direct_compute_slice,
+        (1 << iSLICE_START) | (1 << iSLICE_STOP) | (1 << iSLICE_STEP), 4,
+        NW_FORCE);
 }

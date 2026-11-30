@@ -200,9 +200,14 @@ MATH_1(sqrt, 0)
 MATH_1(tan, 0)
 MATH_1(tanh, 0)
 
-static void
-gen_mathmodule_init(PyObject *md)
+INITIALIZATIONFN
+void
+psyco_initmath(void)
 {
+    PyObject *md = Psyco_DefineMetaModule("math");
+
+    fallback_ceil = Psyco_DefineModuleFn(md, "ceil", METH_O, pmath_ceil);
+    fallback_floor = Psyco_DefineModuleFn(md, "floor", METH_O, pmath_floor);
     cfunc_math_acos = Psyco_DefineModuleFn(md, "acos", METH_O, &math_acos);
     cfunc_math_asin = Psyco_DefineModuleFn(md, "asin", METH_O, &math_asin);
     cfunc_math_atan = Psyco_DefineModuleFn(md, "atan", METH_O, &math_atan);
@@ -215,17 +220,6 @@ gen_mathmodule_init(PyObject *md)
     cfunc_math_sqrt = Psyco_DefineModuleFn(md, "sqrt", METH_O, &math_sqrt);
     cfunc_math_tan = Psyco_DefineModuleFn(md, "tan", METH_O, &math_tan);
     cfunc_math_tanh = Psyco_DefineModuleFn(md, "tanh", METH_O, &math_tanh);
-}
-
-INITIALIZATIONFN
-void
-psyco_initmath(void)
-{
-    PyObject *md = Psyco_DefineMetaModule("math");
-
-    fallback_ceil = Psyco_DefineModuleFn(md, "ceil", METH_O, pmath_ceil);
-    fallback_floor = Psyco_DefineModuleFn(md, "floor", METH_O, pmath_floor);
-    gen_mathmodule_init(md);
 
     Py_XDECREF(md);
 }

@@ -68,19 +68,10 @@ PsycoMethod_New(vinfo_t *func, vinfo_t *self)
     return v;
 }
 
-/* the force and direct functions, with their weights */
-static void
-gen_virtual_method_init(void)
-{
-    INIT_SVIRTUAL(psyco_computed_method, compute_method, direct_compute_method,
-                  (1 << iMETHOD_IM_FUNC) | (1 << iMETHOD_IM_SELF), 0, 0);
-}
-
 /***************************************************************/
 /*** instance method objects meta-implementation             ***/
 
-DEFINEFN
-vinfo_t *
+static vinfo_t *
 pinstancemethod_call(PsycoObject *po, vinfo_t *methobj, vinfo_t *arg,
                      vinfo_t *kw)
 {
@@ -141,5 +132,7 @@ psy_classobject_init(void)
 {
     Psyco_DefineCallMeta(&PyMethod_Type, pinstancemethod_call);
 
-    gen_virtual_method_init();
+    /* the force and direct functions, with their weights */
+    INIT_SVIRTUAL(psyco_computed_method, compute_method, direct_compute_method,
+                  (1 << iMETHOD_IM_FUNC) | (1 << iMETHOD_IM_SELF), 0, 0);
 }

@@ -10,12 +10,13 @@
  *  - LOAD_GLOBAL is a constant behind a dict-version guard whose failure
  *    respawns (load_global_cached); a respawn replay takes what the site
  *    read from the log (LE_LOG_READ), so it never re-decides one.
- *  - Most of the switch's cases are translated from CPython's ceval.c
- *    (the stack, locals, cells, jumps, operators, attributes and the
- *    BUILD_ cases); the others are written for LeJIT. In front of the
+ *  - The opcode cases are in families, in ceval.c's order
+ *    (compile_opcode). Most are translated from CPython's ceval.c (the
+ *    stack, locals, cells, jumps, operators, attributes and the BUILD_
+ *    cases); the others are written for LeJIT. In front of the
  *    translated BINARY_ADD and INPLACE_ADD, unicode_concatenate does
  *    ceval's in-place append of a str stored back into its variable.
- *  - After the switch come the merge-point checks, then the handling of
+ *  - After an opcode's case come the merge-point checks, then the handling of
  *    pseudo-exceptions (promotion, EInline, EReturn/EBreak/EContinue, Python
  *    exceptions) with ceval-style unwinding of the block stack.
  *  - After a call that may have started tracing, a frame can leave compiled
@@ -128,7 +129,7 @@ le_lookup_special_id(PyObject *self, _Py_Identifier *attrid)
 /* names looked up by the run-time helpers, interned at start-up
    (psyco_pycompiler_init) */
 static PyObject *s_initializing, *s_name, *s_spec, *s_match_args, *s_get,
-    *s_build_class, *s_keys, *s_all, *s_dict, *s_annotations;
+    *s_build_class, *s_keys, *s_all, *s_dict, *s_annotations, *s_displayhook;
 
 #if LE_HAS_IMPORT_FROM_SPEC
 /* moduleobject.c:_PyModuleSpec_IsInitializing: spec._initializing is
@@ -153,6 +154,7 @@ le_module_spec_is_initializing(PyObject *spec)
 #if LE_CODESTATS
 #include <dlfcn.h>
 #include <execinfo.h>
+
 /* Promotion sites (pycompiler.h). Each site is a list
    [code, instr, opcode, pflags, stub bytes, (backtrace offsets in
    lejit._core), entry kind, [values], parent, parent's value] and each value
@@ -350,6 +352,9 @@ meta_insert(void *c_function, void *psyco_function)
         i = (i + 1) & Psyco_Metas_Mask;
     if (Psyco_Metas[i].c_function == NULL)
         nmetas++;
+    /* one meta per C function: a second would silently replace the first */
+    extra_assert(Psyco_Metas[i].c_function == NULL ||
+                 Psyco_Metas[i].meta == psyco_function);
     Psyco_Metas[i].c_function = c_function;
     Psyco_Metas[i].meta = psyco_function;
 }
@@ -653,6 +658,10 @@ DEFINEVAR source_virtual_t EInline;   /* request to inline a function */
 DEFINEVAR source_virtual_t EYield;    /* yield of a generator compiled
                                          into its consumer's loop */
 
+/* consumes a reference on 'v': */
+static void
+PycException_SetObject(PsycoObject *po, PyObject *e, PyObject *v);
+
 DEFINEFN
 void
 PycException_SetString(PsycoObject *po, PyObject *e, const char *text)
@@ -663,8 +672,7 @@ PycException_SetString(PsycoObject *po, PyObject *e, const char *text)
     PycException_SetObject(po, e, s);
 }
 
-DEFINEFN
-void
+static void
 PycException_SetObject(PsycoObject *po, PyObject *e, PyObject *v)
 {
     PycException_Raise(
@@ -690,8 +698,7 @@ PycException_Promote(PsycoObject *po, vinfo_t *vi, c_promotion_t *promotion)
     PycException_Raise(po, vinfo_new(VirtualTime_New(&promotion->header)), vi);
 }
 
-DEFINEFN
-void
+static void
 PycException_SetFormat(PsycoObject *po, PyObject *e, const char *fmt, ...)
 {
     PyObject *s;
@@ -1049,17 +1056,13 @@ cimpl_with_exit_exc_self(PyObject *exit_func, PyObject *self, PyObject *value)
 }
 #endif
 
-DEFINEFN
-void
+/* fetch a Python exception set at run-time (that is, a ERtPython) and turn
+   into a pseudo-exception. This is a no-op if !PycException_Is(po,
+   &ERtPython). */
+static void
 PycException_Fetch(PsycoObject *po)
 {
     if (PycException_Is(po, &ERtPython)) {
-        /* 		vinfo_t* exc = vinfo_new(SOURCE_DUMMY_WITH_REF); */
-        /* 		vinfo_t* val = vinfo_new(SOURCE_DUMMY_WITH_REF); */
-        /* 		vinfo_t* tb  = vinfo_new(SOURCE_DUMMY_WITH_REF); */
-        /* 		psyco_generic_call(po, PyErr_Fetch, CfNoReturnValue, */
-        /* 				   "rrr", exc, val, tb); */
-        /* 		vinfo_decref(tb, po); */
         vinfo_array_t *array = array_new(3);
         psyco_generic_call(po, cimpl_pyerr_fetch, CfNoReturnValue, "A", array);
         clear_pseudo_exception(po);
@@ -2071,8 +2074,7 @@ locals_wanted_now(PsycoObject *po)
 /* ceval's _PyErr_Restore of three stack items: they become the
    exception, raised again with no traceback entry (exception_unwind), its
    locals put in the traceback's frame as END_FINALLY's are */
-DEFINEFN
-void
+static void
 PycException_Reraise(PsycoObject *po, vinfo_t *exc, vinfo_t *val, vinfo_t *tb)
 {
     extra_assert(!PycException_Occurred(po));
@@ -2188,10 +2190,11 @@ psyco_pycompiler_init(void)
     s_all = PyUnicode_InternFromString("__all__");
     s_dict = PyUnicode_InternFromString("__dict__");
     s_annotations = PyUnicode_InternFromString("__annotations__");
+    s_displayhook = PyUnicode_InternFromString("displayhook");
     if (s_builtin_object == NULL || s_initializing == NULL || s_name == NULL ||
         s_spec == NULL || s_match_args == NULL || s_get == NULL ||
         s_build_class == NULL || s_keys == NULL || s_all == NULL ||
-        s_dict == NULL || s_annotations == NULL)
+        s_dict == NULL || s_annotations == NULL || s_displayhook == NULL)
         Py_FatalError("lejit: no names for the compiler");
     load_global_miss_glue = psyco_aligned_call_glue(cimpl_load_global_miss);
     module_attr_miss_glue = psyco_aligned_call_glue(cimpl_module_attr_miss);
@@ -2287,7 +2290,6 @@ psyco_pycompiler_init(void)
         PUSH(x);                              \
         goto fine
 
-/*#define GETCODEOBJ()    ((PyCodeObject*)(KNOWN_SOURCE(LOC_CODE)->value))*/
 #define GETCONST(i) (PyTuple_GET_ITEM(co->co_consts, i))
 #define GETNAMEV(i) (PyTuple_GET_ITEM(co->co_names, i))
 
@@ -3770,11 +3772,14 @@ fail:
 }
 #endif
 
-/* ceval.c PRINT_EXPR */
+/* ceval.c PRINT_EXPR: sys.displayhook looked up by an interned name, as
+   ceval does, so no key is made on each call */
 static int
 cimpl_print_expr(PyObject *value)
 {
-    PyObject *hook = PySys_GetObject("displayhook");
+    PyObject *sys = le_sys_dict();
+    PyObject *hook =
+        sys != NULL ? PyDict_GetItemWithError(sys, s_displayhook) : NULL;
     PyObject *res;
     if (hook == NULL) {
         PyErr_SetString(PyExc_RuntimeError, LE_MSG_NO_DISPLAYHOOK);
@@ -5076,10 +5081,7 @@ cimpl_unpack_list(PyObject *listobject, long argcnt, PyObject **sp)
     return 0;
 }
 
-/* Logic for the raise statement.
-   XXX a meta-implementation would be nice (e.g. to know at compile-time
-   which exception class we got, so that we can know at compile-time which
-   except: statements match) */
+/* Logic for the raise statement. */
 /* 3.7 ceval.c do_raise's reraise, with ceval's traceback rule: a reraised
    exception gets no entry for this frame (ceval goes to exception_unwind),
    so the unwind loop records none, and the RuntimeError
@@ -9034,24 +9036,13 @@ cimpl_get_anext(PyObject *aiter)
     return awaitable;
 }
 
-/* At a pause, a virtual generator on the stack that nothing else holds
-   (one yield from steps) stays a record, held in the frame's word, where
-   the frame is a record's with no frame object: so a paused chain of them
-   is records only, which nothing CPython runs sees (gen_send steps one
-   from the word; genrecord.c makes them real with the frame that holds
-   them). Elsewhere it is made real, as any virtual is at a pause. */
-static bool
-records_held(PsycoObject *po, vinfo_t **stack_a, int nstack)
+/* whether the frame being compiled is a record's that has no frame
+   object, at run time: 1, 0, or -1 on an error */
+static int
+frame_unseen_record(PsycoObject *po)
 {
-    vinfo_t *frame, *v;
+    vinfo_t *frame = psyco_frame_words_frame(po), *v;
     condition_code_t cc;
-    int i;
-    for (i = 0; i < nstack; i++)
-        if (PsycoVgen_Check(stack_a[i]) && stack_a[i]->refcount == 1)
-            break;
-    if (i == nstack)
-        return true;
-    frame = psyco_frame_words_frame(po);
 #if LE_HAS_INTERPRETER_FRAME
     v = psyco_get_field(po, frame, FRAME_owner);
     cc = v == NULL ? CC_ERROR
@@ -9069,9 +9060,9 @@ records_held(PsycoObject *po, vinfo_t **stack_a, int nstack)
 #endif
     vinfo_xdecref(v, po);
     if (cc == CC_ERROR)
-        return false;
+        return -1;
     if (!runtime_condition_t(po, cc))
-        return true;
+        return 0;
 #if LE_HAS_INTERPRETER_FRAME
     v = psyco_get_field(po, frame, FRAME_frame_obj);
     cc = v == NULL ? CC_ERROR : object_non_null(po, v);
@@ -9082,9 +9073,96 @@ records_held(PsycoObject *po, vinfo_t **stack_a, int nstack)
 #endif
     vinfo_xdecref(v, po);
     if (cc == CC_ERROR)
-        return false;
-    if (runtime_condition_f(po, cc))
+        return -1;
+    return !runtime_condition_f(po, cc);
+}
+
+/* the word of a record that names the record its yield from steps
+   (eval_hook.c:le_gen_chain_send_status) */
+#define REC_chain FMUT(DEF_FIELD(PyGenObject, gi_weakreflist, NO_PREV_FIELD))
+
+/* The stack item of the receiver of the yield from whose yield at 'at'
+   pauses the generator's body being compiled ('after_await' where that is
+   a YIELD_FROM's), where a step of the body's record may skip it
+   (eval_hook.c:le_gen_chain_send_status): not in an except block, whose
+   handled exception the skipped level would have to show; else -1. */
+static int
+chain_receiver(PsycoObject *po, int at, int nstack, bool after_await)
+{
+    PyCodeObject *co = po->pr.co;
+    int recv = nstack - 1 - LE_HAS_GET_ITER_INDEX;
+    if (!(co->co_flags & CO_GENERATOR) || po->pr.is_inlining || recv < 0 ||
+        handled_level(po, at) >= 0)
+        return -1;
+#if LE_HAS_OPCODE_YIELD_FROM
+    if (!after_await)
+        return -1;
+#else
+    {
+        /* the RESUME after a yield from's yield */
+        le_code_t c = le_code(co);
+        le_instr_t y = le_instr(c, at), r;
+        (void)after_await;
+        if (y.next >= c.size)
+            return -1;
+        r = le_instr(c, y.next);
+        if (r.op != RESUME || (r.arg & 3) != 2)
+            return -1;
+    }
+#endif
+    return recv;
+}
+
+/* At such a pause, the record's word names the receiver 'v' if it is a
+   record held in the frame (records_held), which 'held' says it has just
+   become; else it stays NULL, as every step of a record leaves it */
+static bool
+chain_word_store(PsycoObject *po, vinfo_t *v, bool held)
+{
+    vinfo_t *frame, *rec;
+    bool ok;
+    if (held ? PsycoVgen_Check(v)
+             : !is_runtime(v->source) ||
+                   Psyco_KnownType(v) != &le_gen_record_type)
         return true;
+    if (!held) {
+        int r = frame_unseen_record(po);
+        if (r <= 0)
+            return r == 0;
+    }
+    frame = psyco_frame_words_frame(po);
+#if LE_HAS_INTERPRETER_FRAME
+    rec = integer_add_i(po, frame, -(long)LE_GEN_FRAME_OFS, true);
+#else
+    rec = psyco_get_field(po, frame, FRAME_gen);
+#endif
+    if (rec == NULL || !compute_vinfo(v, po))
+        ok = false;
+    else
+        ok = psyco_put_field(po, rec, REC_chain, v);
+    vinfo_xdecref(rec, po);
+    return ok;
+}
+
+/* At a pause, a virtual generator on the stack that nothing else holds
+   (one yield from steps) stays a record, held in the frame's word, where
+   the frame is a record's with no frame object: so a paused chain of them
+   is records only, which nothing CPython runs sees (gen_send steps one
+   from the word; genrecord.c makes them real with the frame that holds
+   them). Elsewhere it is made real, as any virtual is at a pause. */
+static bool
+records_held(PsycoObject *po, vinfo_t **stack_a, int nstack)
+{
+    vinfo_t *v;
+    int i, r;
+    for (i = 0; i < nstack; i++)
+        if (PsycoVgen_Check(stack_a[i]) && stack_a[i]->refcount == 1)
+            break;
+    if (i == nstack)
+        return true;
+    r = frame_unseen_record(po);
+    if (r <= 0)
+        return r == 0;
     for (; i < nstack; i++) {
         v = stack_a[i];
         if (PsycoVgen_Check(v) && v->refcount == 1) {
@@ -9111,8 +9189,9 @@ yield_resumable(PsycoObject *po, int at, bool after_await)
     vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
     PyCodeObject *co = po->pr.co;
     int nlocals = le_code_nlocals(co), nplus = le_code_nlocalsplus(co);
-    int nstack = STACK_LEVEL() - 1, i;
+    int nstack = STACK_LEVEL() - 1, i, recv;
     vinfo_t *v, *parked = NULL;
+    bool held;
 #if !LE_HAS_INTERPRETER_FRAME
     int traced = 0;
     /* the await ran code, which may have started tracing: tested while
@@ -9123,7 +9202,12 @@ yield_resumable(PsycoObject *po, int at, bool after_await)
     (void)after_await;
     const int traced = 0;
 #endif
+    recv = chain_receiver(po, at, nstack, after_await);
+    held = recv >= 0 && PsycoVgen_Check(stack_a[recv]) &&
+           stack_a[recv]->refcount == 1;
     if (!records_held(po, stack_a, nstack))
+        return;
+    if (recv >= 0 && !chain_word_store(po, stack_a[recv], held))
         return;
     if (!end_flush(po))
         return;
@@ -10291,7 +10375,7 @@ compile_opcode(PsycoObject *po, int opcode, int oparg, int target,
                int *next_instr_io, mergepoint_t **mp_io, int *raise_lasti_io)
 {
     /* each opcode's family, plus one, once a family has compiled it */
-    static unsigned char family_of[512];
+    static unsigned char family_of[LE_MAX_OPCODE + 1];
     int i, ended;
     if (opcode >= 0 && opcode < (int)sizeof(family_of) && family_of[opcode])
         return compile_families[family_of[opcode] - 1](
@@ -10428,9 +10512,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
 
             po->insn_serial++;
             /* save 'next_instr' and 'respawn_cnt' */
-            SAVE_NEXT_INSTR(next_instr); /* could be optimized, not needed in
-                                            the case of an opcode that cannot
-                                            set run-time conditions */
+            SAVE_NEXT_INSTR(next_instr);
 
             /* a type-promotion site's megamorphic version: ceval runs the
                frame from this instruction, which the promotion restarted
@@ -10481,8 +10563,8 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             /* !!IMPORTANT!!
                No operation with side-effects must be performed before we are
                sure the compilation of the current instruction succeeded!
-               Indeed, if the compilation is interrupted by a C++ exception,
-               it will be restarted by re-running psyco_pycompiler_mainloop()
+               Indeed, if the compilation is interrupted by a promotion, it
+               will be restarted by re-running psyco_pycompiler_mainloop()
                and this will restart the compilation of the instruction from
                the beginning. In particular, use POP() with care. Better use
                TOP() to get the arguments off the stack and call POP() at the
@@ -10770,8 +10852,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 LOC_INLINING = po->pr.val;
                 po->pr.val = NULL;
                 clear_pseudo_exception(po);
-                need_reference(po,
-                               LOC_INLINING); /* see test5.makeSelection() */
+                need_reference(po, LOC_INLINING);
                 continue;
             }
 
@@ -10962,8 +11043,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
         /* If LOC_EXCEPTION is still set after exit_function(), it
            means an exception was raised while handling the function
            return... In this case, we do a function return again,
-           this time with the newly raised exception. XXX make sure
-           this loop cannot be endless */
+           this time with the newly raised exception. */
     }
 
 finished:
