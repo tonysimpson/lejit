@@ -3013,6 +3013,7 @@ static void
 end_call_site(PsycoObject *po)
 {
     po->pr.call_site = 0;
+    po->pr.inline_tail = 0;
 }
 
 static vinfo_t *
@@ -4638,6 +4639,15 @@ static vinfo_t *
 ex_call(PsycoObject *po, vinfo_t *func, vinfo_t *callargs, vinfo_t *kwargs,
         PyTypeObject *t);
 
+/* the stack items CALL_FUNCTION_EX pops: [kwargs], args, the callable,
+   and the NULL under it, where PUSH_NULL puts one there */
+static int
+call_ex_pops(int oparg)
+{
+    return 2 + (LE_HAS_CALL_EX_KWARGS_SLOT || (oparg & 1)) +
+           LE_HAS_OPCODE_PUSH_NULL;
+}
+
 /* CALL_FUNCTION_EX: f(*args) or f(*args, **kwargs). The stack, top down:
    [kwargs], args, and the callable beside its NULL. The kwargs slot is
    there whenever argument bit 0 is set, or always where CALL_EX_KWARGS_SLOT
@@ -4659,8 +4669,7 @@ psyco_ext_do_call_ex(PsycoObject *po, int oparg, vinfo_t **stack_top,
 #if LE_HAS_EX_CALL_SKIPS_RECURSION_TEST
     vinfo_t *result;
 #endif
-    /* and the NULL under the callable, where PUSH_NULL puts one there */
-    *stack_to_pop = 2 + slot + LE_HAS_OPCODE_PUSH_NULL;
+    *stack_to_pop = call_ex_pops(oparg);
     if (kwargs != NULL && psyco_knowntobe(kwargs, 0))
         kwargs = NULL;
 
@@ -8638,6 +8647,31 @@ out:
 }
 
 /* calls */
+/* The end of the CALL_* being compiled, with its result 'x': its 'pops'
+   stack items go, 'x' is pushed and the eval_breaker test after a call is
+   made. From the opcode, or from the main loop where an inlined body
+   returns into its call (LOC_INLINE_CONT). False with an exception set. */
+static bool
+call_ended(PsycoObject *po, vinfo_t *x, int pops, int next_instr)
+{
+    vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
+    while (pops--) /* args, callable, NULL */
+        POP_DECREF();
+    PUSH(x);
+#if LE_HAS_BREAKER_SKIPPED_AFTER_LOAD_SPECIAL
+    /* ceval doesn't test eval_breaker after the call that follows
+       LOAD_SPECIAL (__enter__'s, __aenter__'s), so an interrupt
+       landing there is raised inside the with block, whose
+       __exit__ runs */
+    {
+        int call = po->pr.next_instr;
+        if (le_prev(le_code(po->pr.co), &call).op == LOAD_SPECIAL)
+            return true;
+    }
+#endif
+    return breaker_after_call(po, next_instr);
+}
+
 static int
 compile_calls(PsycoObject *po, int opcode, int oparg, int target,
               int *next_instr_io, mergepoint_t **mp_io, int *raise_lasti_io)
@@ -8769,7 +8803,7 @@ compile_calls(PsycoObject *po, int opcode, int oparg, int target,
                CALL_FUNCTION_KW's keyword names are on top; CALL's are its
                KW_NAMES's. CALL_FUNCTION_EX finds its own. */
             le_code_t c = le_code(co);
-            int i, stack_to_pop, null = 0;
+            int stack_to_pop, pops, null = 0;
             bool kw = opcode == CALL_KW || opcode == CALL_FUNCTION_KW;
             bool ex = opcode == CALL_FUNCTION_EX;
             PyObject *kwnames = NULL;
@@ -8799,6 +8833,10 @@ compile_calls(PsycoObject *po, int opcode, int oparg, int target,
                 kwnames = call_kwnames(co, po->pr.next_instr);
 #endif
             po->pr.call_site = le_place(c, po->pr.next_instr) + 1;
+            /* a Python function called here may be inlined, its body
+               returning into this instruction's end (call_ended) */
+            pops = null + (ex ? call_ex_pops(oparg) : oparg + 1 + kw);
+            po->pr.inline_tail = 1 + pops;
             if (ex)
                 x = psyco_ext_do_call_ex(po, oparg, STACK_POINTER(),
                                          &stack_to_pop);
@@ -8808,21 +8846,8 @@ compile_calls(PsycoObject *po, int opcode, int oparg, int target,
             end_call_site(po);
             if (x == NULL)
                 break;
-            for (i = stack_to_pop + null; i--;) /* args, callable, NULL */
-                POP_DECREF();
-            PUSH(x);
-#if LE_HAS_BREAKER_SKIPPED_AFTER_LOAD_SPECIAL
-            /* ceval doesn't test eval_breaker after the call that follows
-               LOAD_SPECIAL (__enter__'s, __aenter__'s), so an interrupt
-               landing there is raised inside the with block, whose
-               __exit__ runs */
-            {
-                int call = po->pr.next_instr;
-                if (le_prev(c, &call).op == LOAD_SPECIAL)
-                    goto fine;
-            }
-#endif
-            if (!breaker_after_call(po, next_instr))
+            extra_assert(stack_to_pop + null == pops);
+            if (!call_ended(po, x, pops, next_instr))
                 break;
             goto fine;
         }
@@ -10450,6 +10475,10 @@ psyco_pycompiler_mainloop(PsycoObject *po)
 #endif
     int resumed = 0;
     int ended; /* what the instruction's case left to do */
+    /* an inlined body's result, returning into the call it was inlined
+       for, and that call's LOC_INLINE_CONT */
+    vinfo_t *inline_result = NULL;
+    long inline_cont = 0;
 #if LE_CODESTATS
     PsycoObject *cs_saved_owner = cs_owner;
     cs_owner = po;
@@ -10504,6 +10533,27 @@ psyco_pycompiler_mainloop(PsycoObject *po)
 
         /* main loop */
         while (1) {
+            if (inline_result != NULL) {
+                /* the call's instruction ends with the inlined body's
+                   result, as it would after any call: nothing before the
+                   call is compiled again */
+                vinfo_t *x = inline_result;
+                inline_result = NULL;
+                in = le_instr(bytecode, next_instr);
+                opcode = in.op;
+                next_instr = in.next;
+                mp = psyco_next_merge_point(po->pr.merge_points, next_instr);
+                po->pr.python_call =
+                    (inline_cont & LE_INLINE_CONT_PYTHON) != 0;
+                po->pr.proxy_write = (inline_cont & LE_INLINE_CONT_PROXY) != 0;
+                po->blocking_call =
+                    (inline_cont & LE_INLINE_CONT_BLOCKING) != 0;
+                if (!call_ended(po, x,
+                                (int)(inline_cont & LE_INLINE_CONT_POPS),
+                                next_instr))
+                    break;
+                goto fine;
+            }
             extra_assert(!PycException_Occurred(po));
             psyco_assert_coherent(po); /* this test is expensive */
 
@@ -10721,8 +10771,10 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             extra_assert(!po->pr.is_inlining);
             /* store po->vlocals away, with the inlined frame's function */
             v = psyco_save_inline_po(
-                po, po->pr.val->array->items[LOC_INLINE_FUNC]);
+                po, po->pr.val->array->items[LOC_INLINE_FUNC],
+                po->pr.val->array->items[LOC_INLINE_CONT]);
             po->pr.val->array->items[LOC_INLINE_FUNC] = NULL;
+            po->pr.val->array->items[LOC_INLINE_CONT] = NULL;
             /* copy po->pr.val->array to po->vlocals */
             po = psyco_restore_inline_po(po, &po->pr.val->array);
             stack_a = po->vlocals.items + po->pr.stack_base;
@@ -10758,12 +10810,15 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             /* unwind the inlined frame by restoring the parent one */
             vinfo_t *v = LOC_INLINING;
             bool returned = PycException_Is(po, &EReturn);
+            long cont =
+                CompileTime_Get(v->array->items[LOC_INLINE_CONT]->source)
+                    ->value;
             /* a generator compiled into its consumer's loop */
             bool gen = psyco_generator_mode(po) == GENEXPR_INLINED;
             if (PycException_Is(po, &EYield)) {
                 /* it yielded: its frame is kept in the loop's generator,
-                   and FOR_ITER restarts with the value, as an inlined
-                   call's instruction does with its result below */
+                   and FOR_ITER is compiled again, finding the value
+                   (psyfunc.c:psyco_gen_inline_next) */
                 vinfo_t *value = po->pr.val;
                 bool round = po->pr.inlgen_round;
                 po->pr.inlgen_round = 0;
@@ -10836,23 +10891,17 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 continue;
             }
             if (PycException_Is(po, &EReturn)) {
-                /* caught EReturn from the inlined frame */
-
-                /* 'po' is now in the parent frame, pointing to the instruction
-                   (typically CALL_FUNCTION) which triggered the inline
-                   compilation in the first place.  We restart this instruction
-                   entierely.  With almost no code emitted we should reach the
-                   psyco_call_pyfunc() again, which will at that point return
-                   the expected result.  To this end we save the result in
-                   LOC_INLINING.  It might be exceptionally possible that the
-                   restarting CALL_FUNCTION does not reach psyco_call_pyfunc()
-                   again in some cases; this hopefully corresponds to cases
-                   that can never occur at run-time.  The waste of code is
-                   minimal. */
-                LOC_INLINING = po->pr.val;
+                /* 'po' is the parent frame again, at the call the body was
+                   inlined for: the result returns into it, which ends as
+                   its continuation says (the top of the main loop). The
+                   result may be borrowed from the body's locals, now
+                   gone. */
+                extra_assert(cont & LE_INLINE_CONT_CALL);
+                inline_result = po->pr.val;
+                inline_cont = cont;
                 po->pr.val = NULL;
                 clear_pseudo_exception(po);
-                need_reference(po, LOC_INLINING);
+                need_reference(po, inline_result);
                 continue;
             }
 

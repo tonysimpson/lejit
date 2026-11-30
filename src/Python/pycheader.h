@@ -46,13 +46,28 @@
 /* LOC_INLINING's array, while a frame is inlined: the parent's code
    object, position and code serial (psyfunc.c:psyco_save_inline_po), the
    inlined frame's function where the call knows it, else (i << 1) | 1 if
-   it is the parent's run-time vlocal i, else 0, then the
-   parent's vlocals */
+   it is the parent's run-time vlocal i, else 0, the continuation, then
+   the parent's vlocals. The continuation is what the calling instruction
+   does with the body's result (LE_INLINE_CONT_*), a fixed constant, so
+   only states with the same one match. */
 #define LOC_INLINE_CO 0
 #define LOC_INLINE_NEXT_INSTR 1
 #define LOC_INLINE_SERIAL 2
 #define LOC_INLINE_FUNC 3
-#define TOTAL_LOC_INLINE 4
+#define LOC_INLINE_CONT 4
+#define TOTAL_LOC_INLINE 5
+
+/* LOC_INLINE_CONT: 0 for a generator compiled into its loop, whose
+   FOR_ITER is compiled again with the value (psyfunc.c:
+   psyco_gen_inline_next); for a call, the number of stack items its
+   instruction pops, under the flags of what that instruction had done
+   before the call, which hold when the instruction ends with the result
+   pushed (pycompiler.c:psyco_call_returned) */
+#define LE_INLINE_CONT_POPS 0xffff
+#define LE_INLINE_CONT_CALL (1 << 16)
+#define LE_INLINE_CONT_PYTHON (1 << 17)   /* pr.python_call */
+#define LE_INLINE_CONT_PROXY (1 << 18)    /* pr.proxy_write */
+#define LE_INLINE_CONT_BLOCKING (1 << 19) /* po->blocking_call */
 
 /* A generator compiled into its consumer
    (psyfunc.c:psyco_call_genexpr) has two more slots, after its free
@@ -176,6 +191,10 @@ typedef struct {
     /* fields after 'blockstack' are not saved in a FrozenPsycoObject */
     int stack_base;  /* number of items before the stack in LOC_LOCALS_PLUS */
     int stack_level; /* see note below */
+    int inline_tail; /* 1 + the stack items the CALL_* being compiled pops,
+                        or 0: its call may be inlined, and returns into
+                        the instruction (LOC_INLINE_CONT); read and cleared
+                        by the first Python call it reaches */
     co_report_t *merge_points; /* see mergepoints.h */
     vinfo_t *exc;      /* current compile-time (pseudo) exception, see below */
     vinfo_t *val;      /* exception value */
