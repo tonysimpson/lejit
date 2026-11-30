@@ -46,6 +46,13 @@ static int nopen = 0, opencap = 0;
 /* an open extent with less room than this is full: what is left of it
    stays with the code before it */
 #define EXTENT_MIN (BUFFER_MARGIN + 2 * GUARANTEED_MINIMUM)
+#if ALL_CHECKS && defined(LE_SMALL_EXTENTS)
+/* a checked build with CPPFLAGS=-DLE_SMALL_EXTENTS opens small extents, so
+   that compiled code crosses an extent's limit often: twice the smallest,
+   so that what a short compile leaves is still freed */
+#define EXTENT_PREFERRED (2 * EXTENT_MIN)
+#define EXTENT_MAX (2 * EXTENT_MIN)
+#else
 /* a compile prefers an extent this large, so that it doesn't pause soon */
 #define EXTENT_PREFERRED 16384
 /* and takes no more than this, so that the few extents written at once
@@ -54,6 +61,7 @@ static int nopen = 0, opencap = 0;
    one map a new region: under transparent huge pages every region touched
    costs at least 2 MB of RSS */
 #define EXTENT_MAX (256 * 1024)
+#endif
 
 /* false if there was no room to list it: it is then never used again, so
    that freeing never fails */
