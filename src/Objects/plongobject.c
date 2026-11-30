@@ -670,23 +670,6 @@ long_true_divide(PsycoObject *po, vinfo_t *v, vinfo_t *w)
     return x;
 }
 
-static void
-gen_longobject_init(void)
-{
-    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_absolute, long_abs);
-    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_add, long_add);
-    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_bool, long_bool);
-    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_float, long_float);
-    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_invert, long_invert);
-    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_positive, long_long);
-    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_multiply, long_mul);
-    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_negative, long_neg);
-    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_power, long_pow);
-    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_subtract, long_sub);
-    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_true_divide,
-                     long_true_divide);
-}
-
 /* long_hash: a one-digit int hashes to its value, but -1 to -2 (-1 means
    an error) */
 static long
@@ -1023,7 +1006,18 @@ psy_longobject_init(void)
 {
     PyNumberMethods *m = PyLong_Type.tp_as_number;
 
-    gen_longobject_init();
+    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_absolute, long_abs);
+    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_add, long_add);
+    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_bool, long_bool);
+    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_float, long_float);
+    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_invert, long_invert);
+    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_positive, long_long);
+    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_multiply, long_mul);
+    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_negative, long_neg);
+    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_power, long_pow);
+    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_subtract, long_sub);
+    Psyco_DefineMeta(PyLong_Type.tp_as_number->nb_true_divide,
+                     long_true_divide);
     find_small_ints();
     Psyco_DefineMeta(m->nb_remainder, plong_mod);
     Psyco_DefineMeta(m->nb_lshift, plong_lshift);

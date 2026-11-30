@@ -34,12 +34,6 @@ member_get(PsycoObject *po, PyMemberDescrObject *descr, vinfo_t *obj,
     return PsycoMember_GetOne(po, obj, descr->d_member);
 }
 
-static void
-gen_descrobject_init(void)
-{
-    Psyco_DefineMeta(PyMemberDescr_Type.tp_descr_get, member_get);
-}
-
 #ifdef METH_METHOD
 /* A method that takes its defining class (METH_METHOD) bound to obj, not
    made yet: [iOB_TYPE] PyCMethod_Type, the descriptor, then obj. A call
@@ -125,7 +119,7 @@ INITIALIZATIONFN
 void
 psy_descrobject_init(void)
 {
-    gen_descrobject_init();
+    Psyco_DefineMeta(PyMemberDescr_Type.tp_descr_get, member_get);
     Psyco_DefineMeta(PyMethodDescr_Type.tp_descr_get, pmethod_get);
 #ifdef METH_METHOD
     /* a bound method holds the pending one's descriptor and obj */

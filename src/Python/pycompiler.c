@@ -350,6 +350,9 @@ meta_insert(void *c_function, void *psyco_function)
         i = (i + 1) & Psyco_Metas_Mask;
     if (Psyco_Metas[i].c_function == NULL)
         nmetas++;
+    /* one meta per C function: a second would silently replace the first */
+    extra_assert(Psyco_Metas[i].c_function == NULL ||
+                 Psyco_Metas[i].meta == psyco_function);
     Psyco_Metas[i].c_function = c_function;
     Psyco_Metas[i].meta = psyco_function;
 }
