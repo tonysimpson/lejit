@@ -449,6 +449,23 @@ PsycoObject_Delete(PsycoObject *po)
     PyMem_FREE(po);
 }
 
+/* The calls that make a virtual value real (an allocation) count as
+   making it, as if no Python may run, so they don't make virtual instances
+   real (pobject.c:PsycoInstance_MakeReal): one may hold the value being
+   made, and would make it again. */
+DEFINEFN
+bool
+psyco_compute_virtual(PsycoObject *po, vinfo_t *vi)
+{
+    char instances = po->pr.instances;
+    bool made;
+    po->pr.instances = 0;
+    made = VirtualTime_Get(vi->source)->compute_fn(po, vi);
+    po->pr.instances = instances;
+    extra_assert(!made || !is_virtualtime(vi->source));
+    return made;
+}
+
 DEFINEFN
 bool
 psyco_limit_nested_weight_ex(PsycoObject *po, vinfo_array_t *array,
@@ -468,7 +485,7 @@ psyco_limit_nested_weight_ex(PsycoObject *po, vinfo_array_t *array,
                           : sv->nested_weight[nw_index];
                 if (nw <= 0) {
                     /* maximum reached, force out of virtual-time */
-                    if (!sv->compute_fn(po, vi))
+                    if (!compute_vinfo(vi, po))
                         return false;
                     /* vi->array may be modified by compute_fn() */
                     continue;
