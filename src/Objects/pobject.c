@@ -18,7 +18,9 @@
  * class's shared keys, which CPython re-shares only when the class holds
  * the sole reference.
  * Other slots of a heap type are read through Psyco_HeapSlot, a guard
- * against the value first seen.
+ * against the value first seen. A new instance of a plain class stays
+ * virtual while no Python code runs (psyco_computed_instance), its loads
+ * and stores answered at compile time behind the same guards.
  */
 #include "pobject.h"
 #include "../pycodegen.h"
@@ -26,6 +28,7 @@
 #include "pboolobject.h"
 #include "pfuncobject.h"
 #include "ptupleobject.h"
+#include "ptypeobject.h"
 #include "punicodeobject.h"
 #include "../segments.h"
 #include "../initialize.h"
@@ -867,6 +870,59 @@ helper:
                               (long)name);
 }
 
+/* A virtual instance: a new instance of a plain class
+   (instance_template_ok) made by a class call, kept virtual while it
+   stays in compiled code. [iOB_TYPE] is the class, then a name and its
+   value for each attribute set, in the order first set, which is the
+   order CPython's instance dict keeps. A value is anything the compiler
+   holds, a virtual object too. Made real (compute_instance) as CPython
+   made it: the allocation, then each value stored into the instance's
+   own storage. No Python code runs while one is virtual: every call that
+   may run Python makes them real first (PsycoInstance_MakeReal), so no
+   frame read, collector, tracer or class change sees one. No map can give
+   one (no direct_compute_fn): a frame read, a resume in ceval and a
+   return make it real. */
+static source_virtual_t psyco_computed_instance;
+#define iINST_FIELDS (iOB_TYPE + 1)
+#define INST_FIELDS_MAX 16
+#define INST_NAME(v, k) ((v)->array->items[iINST_FIELDS + 2 * (k)])
+#define INST_VALUE(v, k) ((v)->array->items[iINST_FIELDS + 2 * (k) + 1])
+#define NW_INSTANCES 4
+
+DEFINEFN
+bool
+PsycoInstance_IsVirtual(vinfo_t *v)
+{
+    return v->source == VirtualTime_New(&psyco_computed_instance);
+}
+
+static int
+instance_count(vinfo_t *v)
+{
+    return (v->array->count - iINST_FIELDS) / 2;
+}
+
+static PyTypeObject *
+instance_type(vinfo_t *v)
+{
+    return (PyTypeObject *)CompileTime_Get(v->array->items[iOB_TYPE]->source)
+        ->value;
+}
+
+/* the index of the attribute 'name', an exact str, or -1 */
+static int
+instance_field(vinfo_t *v, PyObject *name)
+{
+    int k, n = instance_count(v);
+    for (k = 0; k < n; k++) {
+        PyObject *f =
+            (PyObject *)CompileTime_Get(INST_NAME(v, k)->source)->value;
+        if (f == name || le_unicode_eq(f, name))
+            return k;
+    }
+    return -1;
+}
+
 /* descriptor types whose __get__ is C code that runs no Python code */
 static bool
 c_descriptor(PyTypeObject *dtp)
@@ -1300,6 +1356,75 @@ cimpl_type_lookup_changed(PyTypeObject *tp, PyObject *name, PyObject *descr)
     }
 }
 
+/* A class's template guard: one guard of its version tag that stands for
+   the facts 'facts' checks about it, which code compiled for its virtual
+   instances relies on. It is a load guard of a name no attribute has and
+   a kind no load has, so it only ever holds a state of the class in which
+   the facts hold. A failed guard calls cimpl_template_changed, which
+   re-arms it if they still do, so a change the facts don't depend on (a
+   new method) leaves that code alone. Whether the facts held is recorded
+   when first seen, as Psyco_TypeLookup records the attribute, so a replay
+   decides what the first compile did. */
+#define TEMPLATE_KIND ((PyObject *)(uintptr_t)0x10)
+static PyObject *template_name;
+
+static void
+template_arm(PyTypeObject *tp, load_guard_t *g)
+{
+    enable_version_tag(tp);
+    (void)_PyType_Lookup(tp, template_name); /* assigns the tag */
+    load_guard_set(&g->guard, tp);
+}
+
+static void
+cimpl_template_changed(PyTypeObject *tp, bool (*facts)(PyTypeObject *))
+{
+    load_guard_t *g = load_guard(tp, template_name, TEMPLATE_KIND, false);
+    LE_STAT(psyco_stat_load_type_changes++);
+    if (g != NULL && facts(tp)) {
+        template_arm(tp, g);
+        LE_STAT(psyco_stat_load_repairs++);
+    }
+}
+
+/* 1 on the path where the facts hold, 0 where they don't (never, or on
+   the path where tp changed), -1 */
+static int
+Psyco_TemplateGuard(PsycoObject *po, PyTypeObject *tp,
+                    bool (*facts)(PyTypeObject *))
+{
+    static le_addrmap_t seen; /* tp -> whether the facts held, first seen */
+    PyObject **rec = psyco_record(&seen, tp);
+    load_guard_t *g;
+    condition_code_t cc;
+    bool now = facts(tp);
+    if (*rec == NULL) {
+        *rec = now ? Py_True : Py_False;
+        Py_INCREF(*rec);
+    }
+    if (*rec == Py_False)
+        return 0;
+    g = load_guard(tp, template_name, TEMPLATE_KIND, true);
+    if (now)
+        template_arm(tp, g);
+    else if (g->guard.tag == tp->tp_version_tag) {
+        g->guard.flags = 0;
+        g->guard.tag = 0;
+    }
+    psyco_owner_pin((PyObject *)tp); /* the repair is passed its address */
+    cc = type_changed(po, tp, &g->guard);
+    if (cc == CC_ERROR)
+        return -1;
+    if (runtime_condition_f(po, cc)) {
+        if (psyco_generic_call(po, cimpl_template_changed,
+                               CfNoReturnValue | CfNoPython | CfNoBlock, "ll",
+                               (long)tp, (long)facts) == NULL)
+            return -1;
+        return 0;
+    }
+    return 1;
+}
+
 /* typeobject.c:do_super_lookup's search: 'name' in the classes of tp's
    MRO after cls, borrowed, or NULL (none, or cls not in it) */
 static PyObject *
@@ -1725,6 +1850,17 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
         return Psyco_META3(po, f, CfCommonNewRefPyObject, "lvl", descr, obj,
                            tp);
 
+    /* a virtual instance's own attributes are known */
+    if (PsycoInstance_IsVirtual(obj)) {
+        int k = instance_field(obj, name);
+        if (k < 0)
+            goto class_attribute;
+        v = INST_VALUE(obj, k);
+        vinfo_incref(v);
+        if (vget != NULL)
+            vinfo_decref(vget, po);
+        return v;
+    }
 #if LE_HAS_MANAGED_DICT
     /* the attributes may be in values with no dict: read inline for an
        exact str (instance_dict_get); CPython makes the dict for any other
@@ -1766,9 +1902,7 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
         vinfo_decref(v, po);
     }
 
-#if LE_HAS_MANAGED_DICT
 class_attribute:
-#endif
     if (vget != NULL) {
         v = psyco_generic_call(po, cimpl_heap_descr_get,
                                CfCommonNewRefPyObject, "vlvl", vget, descr,
@@ -2368,10 +2502,12 @@ init_store(PsycoObject *po, vinfo_t *obj)
    and stores, with every failed check calling cimpl_store_miss out of line,
    then the error check of that call here. No check is a respawn point, so the
    emitted code depends only on constants and on what is known of the value's
-   type, never on the cache's contents, and a replay emits the same. */
+   type, never on the cache's contents, and a replay emits the same. A
+   'fresh' object is one just made, which has no old value and whose
+   attributes are stored in order. */
 static bool
 inline_store(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, vinfo_t *v,
-             store_cache_t *c)
+             store_cache_t *c, bool fresh)
 {
     PyTypeObject *vtp = Psyco_KnownType(v);
     inline_store_t s;
@@ -2388,18 +2524,20 @@ inline_store(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, vinfo_t *v,
     s.dict_gc = s.gc;
     /* filling a dict doesn't add to the insertion order that values keep
        where keys have a kind */
-    s.fill = !LE_HAS_DICT_KEYS_KIND && init_store(po, obj);
+    s.fill = !LE_HAS_DICT_KEYS_KIND && (fresh || init_store(po, obj));
     s.miss_glue = store_miss_glue;
 #if LE_MANAGED_VALUES
     if (has_managed_values(tp)) { /* values with no dict, nor its tracking */
         s.dictoffset = values_offset(tp);
         s.keys = class_keys(tp);
         s.gc = STORE_GC_NONE;
-        s.fill = init_store(po, obj);
+        s.fill = fresh || init_store(po, obj);
         s.miss_glue = managed_store_miss_glue;
     }
 #endif
-    po->pr.class_unchecked = 1; /* the old value's dealloc may run Python */
+    /* the old value's dealloc may run Python */
+    if (!fresh)
+        po->pr.class_unchecked = 1;
     psyco_inline_store_begin(po, &s);
     if (runtime_condition_f(po, CC_NE)) {
         PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)), NULL);
@@ -2428,6 +2566,37 @@ slot_store(PsycoObject *po, vinfo_t *obj, long offset, vinfo_t *v)
     psyco_xdecref_v(po, old);
     vinfo_decref(old, po);
     return VINFO_OK;
+}
+
+/* whether virtual instance 'o' can take 'v' as its attribute 'name' */
+static bool
+instance_takes(vinfo_t *o, PyObject *name, vinfo_t *v)
+{
+    return (instance_field(o, name) >= 0 ||
+            instance_count(o) < INST_FIELDS_MAX) &&
+           !vinfo_would_be_recursive(o, v);
+}
+
+/* o.name = v into virtual instance 'o', where its dict would take it:
+   the value replaces the one it had, or is added after the others */
+static void
+instance_set(PsycoObject *po, vinfo_t *o, PyObject *name, vinfo_t *v)
+{
+    int k = instance_field(o, name);
+    need_reference(po, v);
+    vinfo_incref(v);
+    if (k >= 0) {
+        vinfo_t *old = INST_VALUE(o, k);
+        INST_VALUE(o, k) = v;
+        vinfo_decref(old, po);
+        return;
+    }
+    k = instance_count(o);
+    vinfo_array_grow(o, iINST_FIELDS + 2 * k + 2);
+    Py_INCREF(name);
+    INST_NAME(o, k) = vinfo_new(
+        CompileTime_NewSk(sk_new((long)name, SkFlagPyObj | SkFlagFixed)));
+    INST_VALUE(o, k) = v;
 }
 
 /* PyObject_SetAttr on a heap type, specialised on the type behind a guard
@@ -2474,9 +2643,15 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
         /* the guard takes the state store_kind saw */
         store_guard_set(guard, tp);
     }
+    /* a virtual instance takes the value where its dict would */
+    if (PsycoInstance_IsVirtual(obj) &&
+        !(v != NULL && kind == (void *)cimpl_instance_dict_set &&
+          instance_takes(obj, name, v)) &&
+        !compute_vinfo(obj, po))
+        return false;
     /* making a virtual value can collect garbage and so run any code: do it
        before the guard, and before the inline store's checks */
-    if (v != NULL && !compute_vinfo(v, po))
+    if (v != NULL && !PsycoInstance_IsVirtual(obj) && !compute_vinfo(v, po))
         return false;
     cc = type_changed(po, tp, guard);
     if (cc == CC_ERROR)
@@ -2485,6 +2660,10 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
         r = psyco_generic_call(po, cimpl_store_type_changed, CfCommonIntZeroOk,
                                v ? "vlv" : "vll", obj, (long)name, v);
         return r != NULL;
+    }
+    if (PsycoInstance_IsVirtual(obj)) {
+        instance_set(po, obj, name, v);
+        return true;
     }
     if (kind == SLOT_KIND(descr)) {
         /* a deletion is CPython's, for its error */
@@ -2505,10 +2684,10 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
     if (has_managed_values(tp)) {
         if (v == NULL)
             goto dict_set;
-        return inline_store(po, obj, tp, v, store_cache(tp, name));
+        return inline_store(po, obj, tp, v, store_cache(tp, name), false);
     }
     if (v != NULL && keys_inline(po, tp))
-        return inline_store(po, obj, tp, v, store_cache(tp, name));
+        return inline_store(po, obj, tp, v, store_cache(tp, name), false);
     if (v != NULL) {
         vd = psyco_get_field_offset(po, obj, INSTANCE_dict, tp->tp_dictoffset);
         if (vd == NULL)
@@ -2542,6 +2721,157 @@ dict_set:
     r = psyco_generic_call(po, cimpl_instance_dict_set, CfCommonIntZeroOk,
                            v ? "vlv" : "vll", obj, (long)name, v);
     return r != NULL;
+}
+
+/*** Virtual instances (psyco_computed_instance) ***/
+
+/* a plain class with no __slots__, made by a class statement: its
+   instances' layout, as type_new gives it, and its dealloc */
+static PyTypeObject *plain_class;
+
+/* The facts about class tp that a virtual instance of it relies on
+   (Psyco_TemplateGuard): its instances are laid out as a plain class's
+   and freed by its dealloc, as is every class in its MRO but object, so
+   making one real is the allocation and its attributes, and dropping one
+   unmade runs no other C; attribute access is the generic one, which
+   compiled loads and stores do; no finaliser or __del__ would run when it
+   dies; its attributes live where heap_setattr stores them; and its
+   instances can be made (not abstract). */
+static bool
+instance_template_ok(PyTypeObject *tp)
+{
+    const unsigned long layout = 0
+#ifdef Py_TPFLAGS_MANAGED_DICT
+                                 | Py_TPFLAGS_MANAGED_DICT
+#endif
+#ifdef Py_TPFLAGS_INLINE_VALUES
+                                 | Py_TPFLAGS_INLINE_VALUES
+#endif
+#ifdef Py_TPFLAGS_MANAGED_WEAKREF
+                                 | Py_TPFLAGS_MANAGED_WEAKREF
+#endif
+                                 | Py_TPFLAGS_HAVE_GC;
+    PyTypeObject *p = plain_class;
+    Py_ssize_t i;
+    if (p == NULL || !(tp->tp_flags & Py_TPFLAGS_HEAPTYPE) ||
+        (tp->tp_flags & Py_TPFLAGS_IS_ABSTRACT) ||
+        tp->tp_basicsize != p->tp_basicsize || tp->tp_itemsize != 0 ||
+        tp->tp_dictoffset != p->tp_dictoffset ||
+        tp->tp_weaklistoffset != p->tp_weaklistoffset ||
+        (tp->tp_flags & layout) != (p->tp_flags & layout) ||
+        tp->tp_alloc != p->tp_alloc || tp->tp_free != p->tp_free ||
+        tp->tp_getattro != PyObject_GenericGetAttr ||
+        tp->tp_setattro != PyObject_GenericSetAttr ||
+        tp->tp_finalize != NULL || tp->tp_del != NULL ||
+        !(tp->tp_dictoffset > 0 || has_managed_values(tp)) ||
+        tp->tp_mro == NULL || !PyTuple_Check(tp->tp_mro))
+        return false;
+    for (i = 0; i < PyTuple_GET_SIZE(tp->tp_mro); i++) {
+        PyTypeObject *b = (PyTypeObject *)PyTuple_GET_ITEM(tp->tp_mro, i);
+        if (b != &PyBaseObject_Type &&
+            (!PyType_Check(b) || !(b->tp_flags & Py_TPFLAGS_HEAPTYPE) ||
+             b->tp_dealloc != p->tp_dealloc))
+            return false;
+    }
+    return true;
+}
+
+/* A new instance of tp, as object_new makes it with no arguments, kept
+   virtual: 1 with *out, 0 where tp doesn't allow it (here or on the path
+   where it changed), -1 */
+DEFINEFN
+int
+PsycoInstance_New(PsycoObject *po, PyTypeObject *tp, vinfo_t **out)
+{
+    vinfo_t *v;
+    int r = Psyco_TemplateGuard(po, tp, instance_template_ok);
+    if (r <= 0)
+        return r;
+    v = vinfo_new(VirtualTime_New(&psyco_computed_instance));
+    v->array = array_new(iINST_FIELDS);
+    Py_INCREF(tp);
+    v->array->items[iOB_TYPE] = vinfo_new(
+        CompileTime_NewSk(sk_new((long)tp, SkFlagPyObj | SkFlagFixed)));
+    po->pr.instances = 1;
+    *out = v;
+    return 1;
+}
+
+/* the store of a value into a new instance's own storage, as
+   heap_setattr's into its dict: no Python ran since the store into the
+   virtual instance, whose guard found the class gave no data descriptor
+   for the name */
+static bool
+instance_store_made(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp,
+                    PyObject *name, vinfo_t *v)
+{
+    if (has_managed_values(tp) || keys_inline(po, tp))
+        return inline_store(po, obj, tp, v, store_cache(tp, name), true);
+    return psyco_generic_call(po, cimpl_instance_dict_set,
+                              CfCommonIntZeroOk | CfNoPython, "vlv", obj,
+                              (long)name, v) != NULL;
+}
+
+/* made real: the allocation type_call made, then the attributes in the
+   order they were set; it then has the class as its known type, as a
+   promoted one (forgotten after a call that may assign __class__) */
+static bool
+compute_instance(PsycoObject *po, vinfo_t *v)
+{
+    PyTypeObject *tp = instance_type(v);
+    int k, n = instance_count(v);
+    vinfo_t *newobj;
+    psyco_owner_pin((PyObject *)tp);
+    newobj =
+        psyco_generic_call(po, psyco_object_new_checked,
+                           CfCommonNewRefPyObject | CfNoPython, "l", (long)tp);
+    if (newobj == NULL)
+        return false;
+    for (k = 0; k < n; k++) {
+        PyObject *name =
+            (PyObject *)CompileTime_Get(INST_NAME(v, k)->source)->value;
+        if (!compute_vinfo(INST_VALUE(v, k), po) ||
+            !instance_store_made(po, newobj, tp, name, INST_VALUE(v, k))) {
+            vinfo_decref(newobj, po);
+            return false;
+        }
+    }
+    vinfo_array_shrink(po, v, iOB_TYPE);
+    vinfo_move(po, v, newobj);
+    Py_INCREF(tp);
+    vinfo_setitem(po, v, iOB_TYPE,
+                  vinfo_new(CompileTime_NewSk(sk_new((long)tp, SkFlagPyObj))));
+    return true;
+}
+
+static bool
+instances_walk(PsycoObject *po, vinfo_array_t *a, int depth)
+{
+    int i;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *v = a->items[i];
+        if (v == NULL)
+            continue;
+        if (PsycoInstance_IsVirtual(v)) {
+            if (!compute_vinfo(v, po))
+                return false;
+        }
+        else if (v->array != NullArray && depth < NESTED_WEIGHT_END) {
+            if (!instances_walk(po, v->array, depth + 1))
+                return false;
+        }
+    }
+    return true;
+}
+
+DEFINEFN
+bool
+PsycoInstance_MakeReal(PsycoObject *po)
+{
+    if (!po->pr.instances)
+        return true;
+    po->pr.instances = 0;
+    return instances_walk(po, &po->vlocals, 0);
 }
 
 /*** Megamorphic attribute sites ***/
@@ -3281,6 +3611,14 @@ psy_object_init(void)
         OUT_OF_MEMORY();
     Psyco_DefineMeta(PyRangeIter_Type.tp_iter, PsycoObject_SelfIter);
     Psyco_DefineMeta(PySeqIter_Type.tp_iter, PsycoObject_SelfIter);
+    INIT_SVIRTUAL_NOCALL(psyco_computed_instance, compute_instance,
+                         NW_INSTANCES);
+    template_name = PyUnicode_InternFromString("<lejit template>");
+    plain_class = (PyTypeObject *)PyObject_CallFunction(
+        (PyObject *)&PyType_Type, "s(O){}", "le_plain",
+        (PyObject *)&PyBaseObject_Type);
+    if (template_name == NULL || plain_class == NULL)
+        OUT_OF_MEMORY();
     store_miss_glue = psyco_aligned_call_glue(cimpl_store_miss);
     load_miss_glue = psyco_aligned_call_glue(cimpl_load_miss);
 #if LE_MANAGED_VALUES

@@ -201,6 +201,8 @@ typedef struct {
     vinfo_t *tb;       /* traceback object */
     char pieces;       /* a pieces list may be live (plistobject.c:
                           PsycoList_ForcePieces); set when unsure */
+    char instances;    /* a virtual instance may be live (pobject.c:
+                          PsycoInstance_MakeReal); set when unsure */
     char inlgen_round; /* the EYield raised is inline_gen_round's */
     /* the identity words of tuples passed to direct calls in this
        instruction, by stack depth (psyfunc.c:psyco_take_shared_tuples) */

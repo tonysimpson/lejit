@@ -529,8 +529,9 @@ static initproc slot_tp_init;
    allocation, or object_new itself for its error, and where classes have
    managed dicts for the instance's values (_PyObject_InitializeDict),
    which only it can give */
-static PyObject *
-object_new_checked(PyTypeObject *tp)
+DEFINEFN
+PyObject *
+psyco_object_new_checked(PyTypeObject *tp)
 {
     PyObject *r, *args;
     if (!LE_HAS_MANAGED_DICT && !(tp->tp_flags & Py_TPFLAGS_IS_ABSTRACT))
@@ -625,8 +626,18 @@ psyco_heap_type_call(PsycoObject *po, PyTypeObject *tp, vinfo_t *vtype,
             goto fallback;
     }
 
-    vobj = psyco_generic_call(po, object_new_checked, CfCommonNewRefPyObject,
-                              "l", (long)tp);
+    /* with object.__init__, the instance may stay virtual */
+    if (m == NULL)
+        switch (PsycoInstance_New(po, tp, &vobj)) {
+            case 1:
+                return vobj;
+            case -1:
+                return NULL;
+            default:
+                break;
+        }
+    vobj = psyco_generic_call(po, psyco_object_new_checked,
+                              CfCommonNewRefPyObject, "l", (long)tp);
     if (vobj == NULL || m == NULL)
         return vobj;
     /* slot_tp_init: _PyObject_Call_Prepend(__init__, self, args, NULL) */

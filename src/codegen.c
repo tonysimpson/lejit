@@ -18,6 +18,7 @@
 #include "codemanager.h"
 #include "pycodegen.h"
 #include "Objects/plistobject.h"
+#include "Objects/pobject.h"
 #include "initialize.h"
 
 static void
@@ -221,6 +222,9 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
         flags |= CfNoPython;
     if (po->pr.pieces && !(flags & CfNoPython) &&
         !PsycoList_ForcePieces(po, NULL))
+        return NULL;
+    if (po->pr.instances && !(flags & CfNoPython) &&
+        !PsycoInstance_MakeReal(po))
         return NULL;
 
     for (count = 0; arguments[count]; count++) {

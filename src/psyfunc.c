@@ -1907,6 +1907,12 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
                       ->items[INDEX_LOC_LOCALS_PLUS + co->co_argcount +
                               co->co_kwonlyargcount]
                 : NULL;
+        if (!PsycoInstance_MakeReal(po)) {
+            psyco_leave_recursive_call(po, through_c);
+            array_delete(fncall.inputvinfos, po);
+            vinfo_decref(vbuiltins, po);
+            return NULL;
+        }
         Psyco_ForgetClasses(po);
         if (!share_tuples(po, fncall.inputvinfos, own, shared, &nshared)) {
             /* no frame has seen the words */
@@ -2140,6 +2146,10 @@ psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
        as ceval's SEND does. */
     result = NULL;
     through_c = mode != GENEXPR_DIRECT ? LE_C_CONSUMER : LE_C_NONE;
+    if (!PsycoInstance_MakeReal(po)) {
+        array_delete(fncall.inputvinfos, po);
+        return NULL;
+    }
     vts = load_tstate(po);
     if (vts != NULL && enter_maybe_untested(
                            po, vts, through_c,
@@ -3404,6 +3414,8 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
 #if LE_STACK_SEGMENTS
     bool as_direct = false;
 #endif
+    if (!PsycoInstance_MakeReal(po))
+        return NULL;
     if (chain == NULL && vasend == NULL && !PsycoGenexpr_Check(vgen)) {
         /* a chain's step whose innermost's code was just promoted: the
            top's tests and the walk ran already */
