@@ -216,6 +216,62 @@ def megamorphic(n):
     return out
 
 
+# test_descr's test_vicious_descriptor_nonsense: a key of the instance
+# dict whose hash is the name's and whose __eq__ removes the class
+# attribute while the dict is searched. CPython calls the __get__ of the
+# descriptor it found before the search.
+class Vicious:
+    def __init__(self, cls):
+        self.cls = cls
+
+    def __hash__(self):
+        return hash('attr')
+
+    def __eq__(self, other):
+        if 'attr' in self.cls.__dict__:
+            del self.cls.attr
+        return False
+
+
+class One:
+    def __get__(self, ob, type=None):
+        return 1
+
+
+def _load_attr(o):
+    return o.attr
+
+
+def _call_attr(o):
+    return o.attr()
+
+
+class Two:
+    def __get__(self, ob, type=None):
+        return lambda: 2
+
+
+_vicious_classes = [type('V%d' % i, (), {}) for i in range(10)]
+_vicious_objects = [c() for c in _vicious_classes]
+for _o in _vicious_objects:
+    _o.__dict__[Vicious(type(_o))] = 0
+
+
+def removed_during_dict_lookup(n):
+    out = []
+    for r in range(n):
+        for c in _vicious_classes:
+            c.attr = One()
+        out.append([_load_attr(o) for o in _vicious_objects[:1]])
+        for c in _vicious_classes:
+            c.attr = One()
+        out.append([_load_attr(o) for o in _vicious_objects])
+        for c in _vicious_classes:
+            c.attr = Two()
+        out.append([_call_attr(o) for o in _vicious_objects])
+    return out
+
+
 CASES = [
     ('cached_values', [(5,)], {}),
     ('deleted_value', [(4,)], {}),
@@ -225,4 +281,5 @@ CASES = [
     ('descriptor_gains_set', [(3,)], {}),
     ('descriptor_reclassed', [(3,)], {}),
     ('megamorphic', [(3,)], {}),
+    ('removed_during_dict_lookup', [(3,)], {}),
 ]
