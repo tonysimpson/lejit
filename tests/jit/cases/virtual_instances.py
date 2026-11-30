@@ -339,6 +339,127 @@ def gen_consumed(n):
     return total, found
 
 
+# Instances made by a class call whose __init__ is compiled into it: kept
+# virtual while __init__ fills them, and after it
+
+
+class Point:
+    def __init__(self, x, y):
+        self.x = x
+        self.y = y
+
+
+def init_loop(n):
+    a = 0
+    for i in range(n):
+        p = Point(i, 2)
+        a += p.x + p.y
+    return a
+
+
+def init_escapes(n):
+    kept = []
+    for i in range(n):
+        kept.append(Point(i, i * 2))
+    return [attrs(p) for p in kept]
+
+
+class ReturnsOne:
+    def __init__(self, n):
+        self.x = n
+        return 1
+
+
+class ReturnsArg:
+    def __init__(self, n):
+        self.x = n
+        return n
+
+
+def init_returns(n):
+    out = []
+    for cls, arg in ((ReturnsOne, n), (ReturnsArg, None), (ReturnsArg, n)):
+        try:
+            out.append(attrs(cls(arg)))
+        except TypeError as e:
+            out.append(str(e))
+    return out
+
+
+class Raises:
+    def __init__(self, n):
+        self.x = n
+        self.y = 1 // (n - n)
+
+
+def init_raises(n):
+    try:
+        Raises(n)
+    except ZeroDivisionError as e:
+        tb = e.__traceback__
+        while tb.tb_next is not None:
+            tb = tb.tb_next
+        self = tb.tb_frame.f_locals['self']
+        return tb.tb_frame.f_code.co_name, type(self).__name__, attrs(self)
+
+
+class Becomes:
+    def __init__(self, n):
+        self.x = n
+        self.__class__ = Other
+        self.y = n + 1
+
+
+def init_class_assigned(n):
+    o = Becomes(n)
+    return type(o).__name__, attrs(o), o.x + o.y
+
+
+HELD = []
+
+
+class Holds:
+    def __init__(self, n):
+        self.x = n
+        self.me = self
+        HELD.append(self)
+        self.y = n + 1
+
+
+def init_stores_self(n):
+    del HELD[:]
+    o = Holds(n)
+    return o.me is o, HELD[0] is o, len(HELD), attrs(o)[0], o.y
+
+
+def look(o):
+    return sorted(o.__dict__)
+
+
+class Calls:
+    def __init__(self, n):
+        self.x = n
+        self.seen = look(self)
+        self.y = n
+
+
+def init_calls(n):
+    o = Calls(n)
+    return o.seen, attrs(o)
+
+
+class Big:
+    def __init__(self, n):
+        for i in range(n):
+            setattr(self, 'a%d' % i, i)
+
+
+def init_not_inlined(n):
+    o = Big(n)
+    o.z = n
+    return attrs(o)
+
+
 CASES = [
     ('plain_loop', "[(1000,)]", {}),
     ('escapes', "[(3,)]", {}),
@@ -366,4 +487,12 @@ CASES = [
     ('self_held', "[(3,)]", {}),
     ('gen_paused', "[(3,)]", {}),
     ('gen_consumed', "[(3,)]", {}),
+    ('init_loop', "[(1000,)]", {}),
+    ('init_escapes', "[(3,)]", {}),
+    ('init_returns', "[(3,)]", {}),
+    ('init_raises', "[(3,)]", {}),
+    ('init_class_assigned', "[(3,)]", {}),
+    ('init_stores_self', "[(3,)]", {}),
+    ('init_calls', "[(3,)]", {}),
+    ('init_not_inlined', "[(3,)]", {}),
 ]
