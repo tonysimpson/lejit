@@ -370,6 +370,18 @@ def items_of_dict(o):
     return o.__dict__
 
 
+def method_field(n):
+    # made real with a bound method as an attribute, as
+    # test_xml_etree's writer.write = raw.write
+    raw = []
+    o = C()
+    o.write = raw.append
+    o.seekable = lambda: True
+    keys = sorted(items_of_dict(o))
+    o.write(n)
+    return raw, o.seekable(), keys
+
+
 CASES = [
     ('plain_loop', "[(1000,)]", {}),
     ('escapes', "[(3,)]", {}),
@@ -399,4 +411,5 @@ CASES = [
     ('gen_consumed', "[(3,)]", {}),
     ('list_field', "[(3,)]", {}),
     ('function_field', "[(3,)]", {}),
+    ('method_field', "[(3,)]", {}),
 ]
