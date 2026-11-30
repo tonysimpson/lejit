@@ -2,9 +2,8 @@
  * typeobject.c's slot functions for special methods defined in Python
  * (slot_nb_add and the rest of SLOT1BINFULL, the SLOT0 unary ones,
  * slot_tp_richcompare, slot_mp_subscript, slot_mp_ass_subscript,
- * slot_tp_call, slot_tp_iter): a user's __add__, __getitem__, __call__ or
- * __iter__ called from
- * compiled code is a
+ * slot_tp_call, slot_tp_iter, slot_sq_length): a user's __add__,
+ * __getitem__, __call__, __iter__ or __len__ called from compiled code is a
  * direct call of the compiled function, as CALL_FUNCTION's, instead of the
  * residual slot function entering it from C through the eval hook.
  *
@@ -459,6 +458,66 @@ generic:
                               "vvv", self, key, value);
 }
 
+/* slot_sq_length: __len__ looked up on the type, called with self, whose
+   vectorcall_method raises AttributeError for a missing method: the slot
+   function then. Its result's checks are cimpl_len_result. */
+static lenfunc slot_sq_length;
+static PyObject *len_name;
+
+/* slot_sq_length's checks on __len__'s result, in its order: the index
+   conversion, the sign, then PyNumber_AsSsize_t's OverflowError */
+static Py_ssize_t
+cimpl_len_result(PyObject *res)
+{
+    int overflow;
+    long len;
+    PyObject *index = PyNumber_Index(res);
+    if (index == NULL)
+        return -1;
+    len = PyLong_AsLongAndOverflow(index, &overflow);
+    if (overflow < 0 || (overflow == 0 && len < 0)) {
+        Py_DECREF(index);
+        PyErr_SetString(PyExc_ValueError, "__len__() should return >= 0");
+        return -1;
+    }
+    if (overflow > 0)
+        len = PyNumber_AsSsize_t(index, PyExc_OverflowError);
+    Py_DECREF(index);
+    return len;
+}
+
+static vinfo_t *
+pslot_sq_length(PsycoObject *po, vinfo_t *self)
+{
+    PyTypeObject *ts = Psyco_KnownType(self);
+    PyObject *m = NULL;
+    vinfo_t *r, *len;
+    if (ts == NULL || ts->tp_as_sequence == NULL || po->pr.class_unchecked)
+        goto generic;
+    switch (
+        special_method(po, ts, &ts->tp_as_sequence->sq_length, len_name, &m)) {
+        case 1:
+            break;
+        case -1:
+            return NULL;
+        default:
+            goto generic;
+    }
+    if (m == NULL)
+        goto generic;
+    r = call_special(po, m, self, NULL);
+    if (r == NULL)
+        return NULL;
+    len = psyco_generic_call(
+        po, cimpl_len_result,
+        CfReturnTypeNative | CfNotNegative | CfPyErrIfNeg | CfNoBlock, "v", r);
+    vinfo_decref(r, po);
+    return len;
+generic:
+    return psyco_generic_call(po, slot_sq_length, CfCommonPySSizeTResult, "v",
+                              self);
+}
+
 /* type_call(tp, args, NULL) for a heap class with no vectorcall whose
    tp_new is object_new and whose tp_init is slot_tp_init with a plain
    function as __init__, or object_init with no arguments; anything else is
@@ -662,7 +721,8 @@ probe_slots(void)
         PyDict_SetItemString(d, "__getitem__", Py_True) < 0 ||
         PyDict_SetItemString(d, "__setitem__", Py_True) < 0 ||
         PyDict_SetItemString(d, "__call__", Py_True) < 0 ||
-        PyDict_SetItemString(d, "__iter__", Py_True) < 0)
+        PyDict_SetItemString(d, "__iter__", Py_True) < 0 ||
+        PyDict_SetItemString(d, "__len__", Py_True) < 0)
         goto done;
     t = PyObject_CallFunction((PyObject *)&PyType_Type, "s(O)O", "le_slots",
                               (PyObject *)&PyBaseObject_Type, d);
@@ -714,5 +774,9 @@ psy_typeobject_init(void)
     slot_tp_iter = t->tp_iter;
     if (slot_tp_iter != NULL)
         Psyco_DefineMeta(slot_tp_iter, pslot_tp_iter);
+    len_name = slot_name("__len__");
+    slot_sq_length = t->tp_as_sequence->sq_length;
+    if (slot_sq_length != NULL)
+        Psyco_DefineMeta(slot_sq_length, pslot_sq_length);
     Py_DECREF(t);
 }
