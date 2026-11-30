@@ -1676,8 +1676,9 @@ chain_steps(PyThreadState *ts, PyGenObject **lv, PyCodeObject *one, int j,
                     j > 0 ? (PyObject *)((uintptr_t)topo | LE_GEN_CHAIN_TOP)
                           : NULL;
 #if LE_HAS_INTERPRETER_FRAME
-                Py_XSETREF(func, Py_XNewRef((PyObject *)le_frame_function(
-                                     CHAIN_FRAME(g))));
+                Py_XSETREF(
+                    func,
+                    Py_XNewRef((PyObject *)le_frame_function(CHAIN_FRAME(g))));
 #endif
             }
             st = chain_run(ts, g, ended ? Py_None : sent, out);
@@ -1826,8 +1827,8 @@ chain_levels_to(PyGenObject *top, PyGenObject *inner, PyGenObject **lv)
    function in '*func' (a reference, or NULL where the frame doesn't name
    it) */
 static int
-chain_inner_ended(PyThreadState *ts, PyGenObject **lv, int k,
-                  PyObject *result, PyObject **func, PyObject *out[])
+chain_inner_ended(PyThreadState *ts, PyGenObject **lv, int k, PyObject *result,
+                  PyObject **func, PyObject *out[])
 {
     PyObject *inner = (PyObject *)lv[k];
     int st;
@@ -1912,9 +1913,8 @@ le_gen_chain_end(PyThreadState *ts, PyObject *top, PyObject *inner,
 }
 
 DEFINEFN int
-le_gen_chain_yielded_status(PyThreadState *ts, PyObject *top,
-                            PyObject *inner, PyObject *value, PyObject *one,
-                            PyObject *out[])
+le_gen_chain_yielded_status(PyThreadState *ts, PyObject *top, PyObject *inner,
+                            PyObject *value, PyObject *one, PyObject *out[])
 {
     PyGenObject *lv[LE_GEN_CHAIN_MAX + 1];
     int k = chain_levels_to((PyGenObject *)top, (PyGenObject *)inner, lv);

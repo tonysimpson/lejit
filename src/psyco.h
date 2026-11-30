@@ -682,9 +682,8 @@ EXTERNFN PyObject *
 le_gen_chain_end(PyThreadState *ts, PyObject *top, PyObject *inner,
                  PyObject *result, PyObject *one, long form);
 EXTERNFN int
-le_gen_chain_yielded_status(PyThreadState *ts, PyObject *top,
-                            PyObject *inner, PyObject *value, PyObject *one,
-                            PyObject *out[]);
+le_gen_chain_yielded_status(PyThreadState *ts, PyObject *top, PyObject *inner,
+                            PyObject *value, PyObject *one, PyObject *out[]);
 EXTERNFN PyObject *
 le_gen_chain_yielded(PyThreadState *ts, PyObject *top, PyObject *inner,
                      PyObject *value, PyObject *one, long form);

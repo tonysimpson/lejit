@@ -3194,8 +3194,7 @@ gen_chain_step(PsycoObject *po, vinfo_t *vts, vinfo_t *vobj, vinfo_t *varg,
 static void
 chain_compiled(PsycoObject *po, const struct chain_step *chain)
 {
-    if (PycException_Occurred(po) &&
-        is_virtualtime(po->pr.exc->source) &&
+    if (PycException_Occurred(po) && is_virtualtime(po->pr.exc->source) &&
         psyco_vsource_is_promotion(po->pr.exc->source))
         return;
     vinfo_setitem(po, chain->vtop, iGEN_CHAIN_INNER, NULL);
@@ -3265,7 +3264,6 @@ gen_chain_inner(PsycoObject *po, vinfo_t *vts, vinfo_t *vtop, PyCodeObject *co,
     return v;
 }
 
-
 /* the code of every level of 'chain', or 0 where they differ, for
    eval_hook.c */
 static long
@@ -3287,17 +3285,17 @@ chain_count_back(PsycoObject *po, vinfo_t *vts, const struct chain_step *chain)
    can be, its outcome sent, as gen_send steps the innermost; else the
    outcome of the whole step. As gen_send. */
 static vinfo_t *
-gen_chain_parent(PsycoObject *po, vinfo_t *vts, vinfo_t *vobj, vinfo_t *vresult,
-                 vinfo_t *varg, PyCFunction send, vinfo_array_t *out,
-                 int through_c, const struct chain_step *chain)
+gen_chain_parent(PsycoObject *po, vinfo_t *vts, vinfo_t *vobj,
+                 vinfo_t *vresult, vinfo_t *varg, PyCFunction send,
+                 vinfo_array_t *out, int through_c,
+                 const struct chain_step *chain)
 {
     vinfo_array_t *got = array_new(1);
     vinfo_t *vst, *vgot, *v;
     int r;
-    vst = psyco_generic_call(po, le_gen_chain_ended_status,
-                             CfReturnTypeInt | CfPyErrIfNeg, "vvvvlA", vts,
-                             chain->vtop, vobj, vresult, chain_one(chain),
-                             got);
+    vst = psyco_generic_call(
+        po, le_gen_chain_ended_status, CfReturnTypeInt | CfPyErrIfNeg,
+        "vvvvlA", vts, chain->vtop, vobj, vresult, chain_one(chain), got);
     vgot = got->items[0];
     array_release(got);
     if (vst == NULL)
@@ -3362,8 +3360,8 @@ chain_paused(PsycoObject *po, vinfo_t *vts, vinfo_t *vobj, PyCodeObject *co,
         return -1;
     if (chain->mixed)
         return 1;
-    if ((r = gen_test(po, psyco_int32_nonzero_at(po, &psyco_gen_chain_marks))) !=
-            0 ||
+    if ((r = gen_test(
+             po, psyco_int32_nonzero_at(po, &psyco_gen_chain_marks))) != 0 ||
         (r = gen_test(po, le_tracing_test(po, vts, co))) != 0)
         return r;
 #if LE_HAS_MONITORING
@@ -3470,9 +3468,10 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
         /* the top's code, tested: a promotion would compile the step again
            from the top's innermost */
         vcode = code_of(po, vgen, GEN_code_word);
-        r = vcode == NULL ? -1
-                          : gen_test(po, integer_cmp_i(po, vcode,
-                                                       (long)chain->co, Py_NE));
+        r = vcode == NULL
+                ? -1
+                : gen_test(po,
+                           integer_cmp_i(po, vcode, (long)chain->co, Py_NE));
         vinfo_xdecref(vcode, po);
         if (r < 0)
             return NULL;
@@ -3820,10 +3819,9 @@ generic:
         if (vts == NULL)
             v = NULL;
         else if (out != NULL)
-            v = psyco_generic_call(po, le_gen_chain_resume_status,
-                                   CfReturnTypeInt | CfPyErrIfNeg, "vvvlA",
-                                   vts, chain->vtop, vgen, chain_one(chain),
-                                   out);
+            v = psyco_generic_call(
+                po, le_gen_chain_resume_status, CfReturnTypeInt | CfPyErrIfNeg,
+                "vvvlA", vts, chain->vtop, vgen, chain_one(chain), out);
         else
             v = psyco_generic_call(
                 po, le_gen_chain_resume,
