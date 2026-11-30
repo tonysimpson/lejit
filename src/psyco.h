@@ -660,6 +660,51 @@ EXTERNFN PyObject *
 le_gen_chain_send(PyThreadState *ts, PyObject *top, PyObject *sent);
 EXTERNFN PyObject *
 le_gen_chain_next(PyThreadState *ts, PyObject *top, PyObject *sent);
+/* The same step made by compiled code (psyfunc.c:gen_send), which steps
+   the innermost itself: le_gen_chain_enter walks the chain from 'top',
+   counts the levels above the innermost and returns it, tagged with
+   LE_GEN_CHAIN_MIXED where the levels' code is not all the innermost's.
+   Its run ended, le_gen_chain_end_* takes the run's 'result' and goes on
+   up; yielded 'value' (borrowed) where a tool may want the levels' yields
+   or a frame walk marked them, le_gen_chain_yielded_* does the rest, the
+   count already given back. 'one' is the code of every level, or NULL
+   where they differ; 'form' 1 for send(), 0 for next(). */
+EXTERNFN PyObject *
+le_gen_chain_enter(PyThreadState *ts, PyObject *top);
+EXTERNFN int
+le_gen_chain_end_status(PyThreadState *ts, PyObject *top, PyObject *inner,
+                        PyObject *result, PyObject *one, PyObject *out[]);
+EXTERNFN PyObject *
+le_gen_chain_end(PyThreadState *ts, PyObject *top, PyObject *inner,
+                 PyObject *result, PyObject *one, long form);
+EXTERNFN int
+le_gen_chain_yielded_status(PyThreadState *ts, PyObject *top,
+                            PyObject *inner, PyObject *value, PyObject *one,
+                            PyObject *out[]);
+EXTERNFN PyObject *
+le_gen_chain_yielded(PyThreadState *ts, PyObject *top, PyObject *inner,
+                     PyObject *value, PyObject *one, long form);
+#define LE_GEN_CHAIN_MIXED 2
+/* Where the innermost's run ended, le_gen_chain_ended_status gives
+   LE_GEN_CHAIN_PARENT with the parent in out[0] (borrowed), its yield
+   from's outcome kept and its levels counted, for compiled code to run;
+   else (the innermost was the top, or the parent is no longer a record)
+   as le_gen_chain_end_status. That run is le_gen_chain_resume_*'s where
+   compiled code can't make it.
+   le_gen_chain_outcome gives a status and its value (taken) as 'form'
+   does. */
+#define LE_GEN_CHAIN_PARENT 2
+EXTERNFN int
+le_gen_chain_ended_status(PyThreadState *ts, PyObject *top, PyObject *inner,
+                          PyObject *result, PyObject *one, PyObject *out[]);
+EXTERNFN int
+le_gen_chain_resume_status(PyThreadState *ts, PyObject *top, PyObject *p,
+                           PyObject *one, PyObject *out[]);
+EXTERNFN PyObject *
+le_gen_chain_resume(PyThreadState *ts, PyObject *top, PyObject *p,
+                    PyObject *one, long form);
+EXTERNFN PyObject *
+le_gen_chain_outcome(long st, PyObject *value, long form);
 /* the record of a chain whose step has just ended (le_gen_chain_send_status),
    its outcome kept for its parent's yield from, whose send takes it
    (le_gen_chain_take): as le_iter_send would give it */

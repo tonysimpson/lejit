@@ -3117,8 +3117,26 @@ resumed_with_tests(PsycoObject *po)
            psyco_generator_mode(po) == GENEXPR_RESUMABLE;
 }
 
-/* the step of the record 'vobj' whose word says it steps a chain
-   (le_gen_chain_send_status), on the thread state 'vts': as gen_send */
+/* A chain's innermost stepped by compiled code (gen_send): the record
+   'vtop' the step was of, of code 'co', and the thread's recursion count
+   before le_gen_chain_enter counted the levels above. Where 'mixed', the
+   levels' code is not all the innermost's. Where 'ended', the innermost
+   ended and the level stepped is its parent, sent its outcome
+   (le_gen_chain_ended_status). */
+struct chain_step {
+    vinfo_t *vtop, *vcount;
+    PyCodeObject *co;
+    bool mixed, ended;
+};
+
+static vinfo_t *
+gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
+         vinfo_array_t *out, int through_c, vinfo_t *vasend,
+         const struct chain_step *chain);
+
+/* the step of the record 'vobj' whose word says it steps a chain, as
+   le_gen_chain_send_status makes it, on the thread state 'vts': as
+   gen_send */
 static vinfo_t *
 gen_chain_step(PsycoObject *po, vinfo_t *vts, vinfo_t *vobj, vinfo_t *varg,
                vinfo_array_t *out)
@@ -3138,6 +3156,164 @@ gen_chain_step(PsycoObject *po, vinfo_t *vts, vinfo_t *vobj, vinfo_t *varg,
                                vts, vobj, vsent);
     vinfo_decref(vsent, po);
     return v;
+}
+
+/* The step of the record 'vtop' of code 'co' whose word says it steps a
+   chain, made at the chain's innermost (le_gen_chain_enter) by a direct
+   call where the innermost's code is co too, as gen_send steps a record a
+   frame word holds; else from C. As gen_send. */
+static vinfo_t *
+gen_chain_inner(PsycoObject *po, vinfo_t *vts, vinfo_t *vtop, PyCodeObject *co,
+                vinfo_t *varg, PyCFunction send, vinfo_array_t *out,
+                int through_c)
+{
+    struct chain_step chain = {vtop, NULL, co, false, false};
+    vinfo_t *vinner, *v;
+    chain.vcount = psyco_get_field(po, vts, TSTATE_depth);
+    if (chain.vcount == NULL)
+        return NULL;
+    vinner = psyco_generic_call(po, le_gen_chain_enter,
+                                CfReturnTypePtr | CfNoPython | CfNoBlock, "vv",
+                                vts, vtop);
+#if LE_HAS_MONITORING
+    if (vinner != NULL) {
+        vinfo_t *vmask = vinfo_new(CompileTime_New(LE_GEN_CHAIN_MIXED));
+        int r;
+        v = integer_and(po, vinner, vmask);
+        vinfo_decref(vmask, po);
+        r = v == NULL ? -1 : gen_test(po, integer_NON_NULL(po, v));
+        if (r != 0) {
+            vmask = vinfo_new(CompileTime_New(~(long)LE_GEN_CHAIN_MIXED));
+            v = r < 0 ? NULL : integer_and(po, vinner, vmask);
+            vinfo_decref(vmask, po);
+            vinfo_decref(vinner, po);
+            vinner = v;
+            chain.mixed = true;
+        }
+    }
+#endif
+    if (vinner == NULL) {
+        vinfo_decref(chain.vcount, po);
+        return NULL;
+    }
+    Psyco_AssertType(po, vinner, &le_gen_record_type);
+    v = gen_send(po, vinner, varg, send, out, through_c, NULL, &chain);
+    vinfo_decref(vinner, po);
+    vinfo_decref(chain.vcount, po);
+    return v;
+}
+
+/* the code of every level of 'chain', or 0 where they differ, for
+   eval_hook.c */
+static long
+chain_one(const struct chain_step *chain)
+{
+    return chain->mixed ? 0 : (long)chain->co;
+}
+
+/* the thread's recursion count put back as it was before 'chain''s
+   step counted its levels */
+static bool
+chain_count_back(PsycoObject *po, vinfo_t *vts, const struct chain_step *chain)
+{
+    return psyco_put_field(po, vts, TSTATE_depth, chain->vcount);
+}
+
+/* The innermost 'vobj' of 'chain' ended its run with 'vresult': its
+   parent stepped by a direct call where le_gen_chain_ended_status says it
+   can be, its outcome sent, as gen_send steps the innermost; else the
+   outcome of the whole step. As gen_send. */
+static vinfo_t *
+gen_chain_parent(PsycoObject *po, vinfo_t *vts, vinfo_t *vobj, vinfo_t *vresult,
+                 vinfo_t *varg, PyCFunction send, vinfo_array_t *out,
+                 int through_c, const struct chain_step *chain)
+{
+    vinfo_array_t *got = array_new(1);
+    vinfo_t *vst, *vgot, *v;
+    int r;
+    vst = psyco_generic_call(po, le_gen_chain_ended_status,
+                             CfReturnTypeInt | CfPyErrIfNeg, "vvvvlA", vts,
+                             chain->vtop, vobj, vresult, chain_one(chain),
+                             got);
+    vgot = got->items[0];
+    array_release(got);
+    if (vst == NULL)
+        return NULL;
+    r = gen_test(po, integer_cmp_i(po, vst, LE_GEN_CHAIN_PARENT, Py_NE));
+    if (r == 0) {
+        struct chain_step parent = *chain;
+        parent.ended = true;
+        /* borrowed: its holder still holds it */
+        vgot->source = remove_rtref(vgot->source);
+        Psyco_AssertType(po, vgot, &le_gen_record_type);
+        v = gen_send(po, vgot, varg, send, out, through_c, NULL, &parent);
+        vinfo_decref(vgot, po);
+    }
+    else if (r < 0) {
+        vinfo_decref(vgot, po);
+        v = NULL;
+    }
+    else if (out != NULL) {
+        /* the step's own outcome */
+        out->items[0] = vgot;
+        vinfo_incref(vst);
+        v = vst;
+    }
+    else {
+        consume_reference(po, vgot);
+        v = psyco_generic_call(
+            po, le_gen_chain_outcome,
+            varg != NULL ? CfCommonNewRefPyObject : CfCommonIterNext, "vvl",
+            vst, vgot, (long)(varg != NULL));
+        vinfo_decref(vgot, po);
+    }
+    vinfo_decref(vst, po);
+    return v;
+}
+
+/* After the innermost 'vobj' of 'chain', of code 'co', paused: its word's
+   tag (le_gen_chain_enter) taken off where its pause left it, and whether
+   the rest is le_gen_chain_yielded's: a frame walk marked levels, or a
+   tool may want their yields (eval_hook.c:chain_traced). 1, 0, or -1. */
+static int
+chain_paused(PsycoObject *po, vinfo_t *vts, vinfo_t *vobj, PyCodeObject *co,
+             const struct chain_step *chain)
+{
+    vinfo_t *vw = psyco_get_field(po, vobj, GEN_chain), *vone, *vbit, *v;
+    bool ok;
+    int r;
+    if (vw == NULL)
+        return -1;
+    /* the word less its tag where the tag is set: w & ((w & 1) - 1) */
+    vone = vinfo_new(CompileTime_New(LE_GEN_CHAIN_TOP));
+    vbit = integer_and(po, vw, vone);
+    vinfo_decref(vone, po);
+    v = vbit == NULL ? NULL : integer_add_i(po, vbit, -1, true);
+    vinfo_xdecref(vbit, po);
+    vbit = v == NULL ? NULL : integer_and(po, vw, v);
+    vinfo_xdecref(v, po);
+    vinfo_decref(vw, po);
+    ok = vbit != NULL && psyco_put_field(po, vobj, GEN_chain, vbit);
+    vinfo_xdecref(vbit, po);
+    if (!ok)
+        return -1;
+    if (chain->mixed)
+        return 1;
+    if ((r = gen_test(po, psyco_int32_nonzero_at(po, &psyco_gen_chain_marks))) !=
+            0 ||
+        (r = gen_test(po, le_tracing_test(po, vts, co))) != 0)
+        return r;
+#if LE_HAS_MONITORING
+    /* every level's code is co: a tool of its own (chain_traced) */
+    v = vinfo_new(CompileTime_New((long)&co->_co_monitoring));
+    vw = psyco_get_field_offset(po, v, FMUT(DEF_ARRAY(long, 0)), 0);
+    vinfo_decref(v, po);
+    if (co != po->pr.co && !is_respawning(po))
+        psyco_owner_pin((PyObject *)co);
+    return runtime_NON_NULL_f(po, vw);
+#else
+    return 0;
+#endif
 }
 
 /* Compiled code's step of the generator 'vgen' (next(), a for loop, or
@@ -3160,7 +3336,8 @@ gen_chain_step(PsycoObject *po, vinfo_t *vts, vinfo_t *vobj, vinfo_t *varg,
    run it. */
 static vinfo_t *
 gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
-         vinfo_array_t *out, int through_c, vinfo_t *vasend)
+         vinfo_array_t *out, int through_c, vinfo_t *vasend,
+         const struct chain_step *chain)
 {
     const struct gen_layout *L = &gen_layout;
     PyCodeObject *co = NULL;
@@ -3199,7 +3376,7 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
         else
             L = &record_layout;
     }
-    else if (out != NULL && is_runtime(vgen->source) &&
+    else if ((out != NULL || chain != NULL) && is_runtime(vgen->source) &&
              Psyco_KnownType(vgen) == &le_gen_record_type) {
         L = &record_layout;
         held = true;
@@ -3212,7 +3389,21 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     sends_any = varg != NULL &&
                 !(is_compiletime(varg->source) &&
                   CompileTime_Get(varg->source)->value == (long)Py_None);
-    if (L == &gen_layout || held) {
+    if (chain != NULL) {
+        /* the top's code, tested: a promotion would compile the top's
+           step again */
+        vcode = code_of(po, vgen, GEN_code_word);
+        r = vcode == NULL ? -1
+                          : gen_test(po, integer_cmp_i(po, vcode,
+                                                       (long)chain->co, Py_NE));
+        vinfo_xdecref(vcode, po);
+        if (r < 0)
+            return NULL;
+        if (r > 0)
+            goto generic;
+        co = chain->co;
+    }
+    else if (L == &gen_layout || held) {
         vcode = code_of(po, vgen, GEN_code_word);
         if (vcode == NULL)
             return NULL;
@@ -3243,7 +3434,8 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
         if (PsycoVgen_Check(vgen))
             vobj = vgen->array->items[iVGEN_RECORD];
         r = gen_step_tests(po, L, vobj, co, t, vts, sends_any && may_be_new,
-                           held && resumed_with_tests(po), &vbase, &ventry);
+                           held && (chain != NULL || resumed_with_tests(po)),
+                           &vbase, &ventry);
     }
     if (r == 1 && vbase == NULL) {
         /* a new virtual generator's: its record's frame */
@@ -3253,7 +3445,7 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     }
 #if LE_STACK_SEGMENTS
     /* with the stack low, the step through C instead, on a segment */
-    if (r == 1 && through_c == LE_C_NONE &&
+    if (r == 1 && chain == NULL && through_c == LE_C_NONE &&
         runtime_condition_f(po, psyco_stack_low(po))) {
         vinfo_decref(vts, po);
         vinfo_xdecref(ventry, po);
@@ -3263,8 +3455,8 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     }
 #endif
     /* a record paused at a yield from that steps another record: the
-       chain is stepped from C, at its innermost (eval_hook.c) */
-    if (r == 1 && L == &record_layout && vasend == NULL &&
+       chain is stepped at its innermost (eval_hook.c) */
+    if (r == 1 && chain == NULL && L == &record_layout && vasend == NULL &&
         !PsycoGenexpr_Check(vgen) && (co->co_flags & CO_GENERATOR)) {
         if (PsycoVgen_Check(vgen))
             vobj = vgen->array->items[iVGEN_RECORD];
@@ -3274,7 +3466,9 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
         if (r != 0) {
             vinfo_xdecref(ventry, po);
             vinfo_xdecref(vbase, po);
-            v = r < 0 ? NULL : gen_chain_step(po, vts, vobj, varg, out);
+            v = r < 0 ? NULL
+                      : gen_chain_inner(po, vts, vobj, co, varg, send, out,
+                                        through_c);
             vinfo_decref(vts, po);
             return v;
         }
@@ -3361,8 +3555,11 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     /* the value sent, as gen_send_ex2 sends it, and the frame. yield
        from's caller drops its value after the step, so a reference it
        owns alone is the one sent. */
-    vsent = varg != NULL ? (vinfo_incref(varg), varg) : psyco_vi_None();
-    if (out != NULL && varg != NULL && varg->refcount == 2 &&
+    if (chain != NULL && chain->ended)
+        vsent = psyco_vi_None(); /* its yield from takes the outcome kept */
+    else
+        vsent = varg != NULL ? (vinfo_incref(varg), varg) : psyco_vi_None();
+    if (out != NULL && vsent == varg && varg->refcount == 2 &&
         has_rtref(varg->source))
         varg->source = remove_rtref(varg->source);
     else if (!psyco_incref_v(po, vsent))
@@ -3416,7 +3613,21 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     if (r < 0)
         goto error_nov;
     if (r > 0) {
-        if (vasend != NULL) {
+        if (chain != NULL && !chain->ended)
+            v = gen_chain_parent(po, vts, vobj, vresult, varg, send, out,
+                                 through_c, chain);
+        else if (chain != NULL && out != NULL)
+            v = psyco_generic_call(po, le_gen_chain_end_status,
+                                   CfReturnTypeInt | CfPyErrIfNeg, "vvvvlA",
+                                   vts, chain->vtop, vobj, vresult,
+                                   chain_one(chain), out);
+        else if (chain != NULL)
+            v = psyco_generic_call(
+                po, le_gen_chain_end,
+                varg != NULL ? CfCommonNewRefPyObject : CfCommonIterNext,
+                "vvvvll", vts, chain->vtop, vobj, vresult, chain_one(chain),
+                (long)(varg != NULL));
+        else if (vasend != NULL) {
             vinfo_t *va = asend_arg(vasend);
             v = psyco_generic_call(po, le_asend_end,
                                    CfReturnTypeInt | CfPyErrIfNeg, "vvvvA",
@@ -3444,8 +3655,17 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     if (v == NULL || !psyco_put_field(po, vts, TSTATE_exc_info, v))
         goto error;
     vinfo_decref(v, po);
-    vinfo_decref(vts, po);
-    vts = NULL;
+    if (chain != NULL) {
+        r = chain_count_back(po, vts, chain) ? 1 : -1;
+        if (r > 0)
+            r = chain_paused(po, vts, vobj, co, chain);
+        if (r < 0)
+            goto error_nov;
+    }
+    if (chain == NULL || r == 0) {
+        vinfo_decref(vts, po);
+        vts = NULL;
+    }
     if (!gen_put_i(po, vobj, L->exc_previous, 0))
         goto error_nov;
 #if LE_HAS_INTERPRETER_FRAME
@@ -3478,8 +3698,26 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
         vinfo_decref(vobj, po);
         return v;
     }
-    vinfo_decref(vobj, po);
     vresult->source = add_rtref(vresult->source);
+    if (vts != NULL) {
+        /* the rest of the chain's step */
+        if (out != NULL)
+            v = psyco_generic_call(po, le_gen_chain_yielded_status,
+                                   CfReturnTypeInt | CfPyErrIfNeg, "vvvvlA",
+                                   vts, chain->vtop, vobj, vresult,
+                                   chain_one(chain), out);
+        else
+            v = psyco_generic_call(
+                po, le_gen_chain_yielded,
+                varg != NULL ? CfCommonNewRefPyObject : CfCommonIterNext,
+                "vvvvll", vts, chain->vtop, vobj, vresult, chain_one(chain),
+                (long)(varg != NULL));
+        vinfo_decref(vts, po);
+        vinfo_decref(vresult, po);
+        vinfo_decref(vobj, po);
+        return v;
+    }
+    vinfo_decref(vobj, po);
     if (out != NULL) {
         out->items[0] = vresult;
         return psyco_vi_One();
@@ -3499,6 +3737,34 @@ error_nov:
     return NULL;
 
 generic:
+    if (chain != NULL && chain->ended) {
+        /* the parent's run from C, with its levels counted */
+        vts = le_tstate_load(po);
+        if (vts == NULL)
+            v = NULL;
+        else if (out != NULL)
+            v = psyco_generic_call(po, le_gen_chain_resume_status,
+                                   CfReturnTypeInt | CfPyErrIfNeg, "vvvlA",
+                                   vts, chain->vtop, vgen, chain_one(chain),
+                                   out);
+        else
+            v = psyco_generic_call(
+                po, le_gen_chain_resume,
+                varg != NULL ? CfCommonNewRefPyObject : CfCommonIterNext,
+                "vvvll", vts, chain->vtop, vgen, chain_one(chain),
+                (long)(varg != NULL));
+        vinfo_xdecref(vts, po);
+        return v;
+    }
+    if (chain != NULL) {
+        /* the chain's step from C, which steps the innermost as it can */
+        vts = le_tstate_load(po);
+        v = vts == NULL || !chain_count_back(po, vts, chain)
+                ? NULL
+                : gen_chain_step(po, vts, chain->vtop, varg, out);
+        vinfo_xdecref(vts, po);
+        return v;
+    }
 #if LE_STACK_SEGMENTS
     if (as_direct && out != NULL)
         return psyco_generic_call(
@@ -3524,21 +3790,21 @@ DEFINEFN
 vinfo_t *
 psyco_gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send)
 {
-    return gen_send(po, vgen, varg, send, NULL, LE_C_SEND, NULL);
+    return gen_send(po, vgen, varg, send, NULL, LE_C_SEND, NULL, NULL);
 }
 
 DEFINEFN
 vinfo_t *
 psyco_gen_step(PsycoObject *po, vinfo_t *vgen)
 {
-    return gen_send(po, vgen, NULL, NULL, NULL, LE_C_NONE, NULL);
+    return gen_send(po, vgen, NULL, NULL, NULL, LE_C_NONE, NULL, NULL);
 }
 
 DEFINEFN
 vinfo_t *
 psyco_gen_next(PsycoObject *po, vinfo_t *vgen)
 {
-    return gen_send(po, vgen, NULL, NULL, NULL, LE_C_NEXT, NULL);
+    return gen_send(po, vgen, NULL, NULL, NULL, LE_C_NEXT, NULL, NULL);
 }
 
 DEFINEFN
@@ -3578,7 +3844,7 @@ vinfo_t *
 psyco_gen_send_status(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg,
                       vinfo_array_t *out)
 {
-    return gen_send(po, vgen, varg, NULL, out, LE_C_NONE, NULL);
+    return gen_send(po, vgen, varg, NULL, out, LE_C_NONE, NULL, NULL);
 }
 
 /* asend() of __anext__()'s, from INIT with no value of its own to send,
@@ -3600,7 +3866,7 @@ psyco_asend_send_status(PsycoObject *po, vinfo_t *vasend, vinfo_array_t *out)
 #endif
     if (r == 0) {
         Psyco_AssertType(po, vgen, &PyAsyncGen_Type);
-        v = gen_send(po, vgen, vnone, NULL, out, LE_C_SEND, vasend);
+        v = gen_send(po, vgen, vnone, NULL, out, LE_C_SEND, vasend, NULL);
     }
     else if (r > 0)
         v = psyco_generic_call(po, le_iter_send,

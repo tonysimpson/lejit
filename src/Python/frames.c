@@ -2758,8 +2758,9 @@ walk_back(le_frame_t **f, PyFrameObject **fo)
     *fo = p != NULL ? le_frame_object_made(p) : NULL;
 }
 
-/* A chain's step (eval_hook.c:le_gen_chain_send_status) runs one level
-   from C, its word tagged with the chain's top: the levels between,
+/* A chain's step (eval_hook.c:le_gen_chain_send_status) runs one level,
+   from C or by a direct call from compiled code (psyfunc.c:gen_send), its
+   word tagged with the chain's top: the levels between,
    which it skips, are as CPython has them while their yield froms' sends
    run. Each is marked so as a walk passes it: running, at its send, its
    caller the level above (the top's the run's caller). The step puts
@@ -2984,6 +2985,10 @@ visit_run(FrameRuntime *fstart, le_frame_t *f, PyFrameObject *fo,
                 v.lasti = lasti;
                 lasti = fdata->back_lasti;
                 result = callback(&v, data);
+                /* a chain's innermost run by a direct call: the levels it
+                   skips, then its caller */
+                if (result == NULL && gf != NULL)
+                    result = visit_skipped(gf, callback, data);
                 if (result != NULL)
                     break;
                 if (fdata == flimit)
