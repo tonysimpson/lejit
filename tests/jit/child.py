@@ -2,6 +2,9 @@
 # this module's code is already running when lejit.start() is called, so the
 # harness itself isn't compiled.
 import sys, importlib
+# on a timeout, tests/jit/run.py sends SIGUSR2 for every thread's stack
+import faulthandler, signal
+faulthandler.register(signal.SIGUSR2)
 sys.path.insert(0, sys.argv[1])          # repo root (for lejit)
 sys.path.insert(0, sys.argv[2])          # cases directory
 mod = importlib.import_module(sys.argv[3])
