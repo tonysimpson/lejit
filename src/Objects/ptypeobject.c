@@ -35,6 +35,9 @@
 #include "pfuncobject.h"
 #include "ptupleobject.h"
 #include "../initialize.h"
+#include "../bytecode.h"
+#include "../pycodegen.h"
+#include "../Python/pyruntime.h"
 
 /* the slot functions, from probe_slots; NULL if not found */
 typedef struct {
@@ -103,8 +106,8 @@ special_method(PsycoObject *po, PyTypeObject *tp, void *key, PyObject *name,
    'n' more arguments and the keywords 'kw' (NULL: none), compiled
    separately (see the header) */
 static vinfo_t *
-call_special_n(PsycoObject *po, PyObject *f, vinfo_t *self, vinfo_t **arg,
-               int n, vinfo_t *kw)
+call_special_inl(PsycoObject *po, PyObject *f, vinfo_t *self, vinfo_t **arg,
+                 int n, vinfo_t *kw, bool allow_inline)
 {
     vinfo_t *vf, *args, *r;
     int i;
@@ -117,10 +120,17 @@ call_special_n(PsycoObject *po, PyObject *f, vinfo_t *self, vinfo_t **arg,
     }
     Py_INCREF(f);
     vf = vinfo_new(CompileTime_NewSk(sk_new((long)f, SkFlagPyObj)));
-    r = pfunction_simple_call(po, vf, f, args, kw, false);
+    r = pfunction_simple_call(po, vf, f, args, kw, allow_inline);
     vinfo_decref(vf, po);
     vinfo_decref(args, po);
     return r;
+}
+
+static vinfo_t *
+call_special_n(PsycoObject *po, PyObject *f, vinfo_t *self, vinfo_t **arg,
+               int n, vinfo_t *kw)
+{
+    return call_special_inl(po, f, self, arg, n, kw, false);
 }
 
 static vinfo_t *
@@ -137,6 +147,9 @@ not_implemented(PsycoObject *po, vinfo_t *r)
     condition_code_t cc;
     if (r == NULL)
         return NULL;
+    /* a new instance is never NotImplemented */
+    if (PsycoInstance_IsVirtual(r))
+        return r;
     cc = integer_cmp_i(po, r, (long)Py_NotImplemented, Py_EQ);
     if (cc == CC_ERROR) {
         vinfo_decref(r, po);
@@ -264,8 +277,13 @@ slot_binary(PsycoObject *po, const number_slot_t *s, vinfo_t *self,
         }
 
     if (self_has) {
-        r = ms != NULL ? not_implemented(po, call_special(po, ms, self, other))
-                       : psyco_vi_NotImplemented();
+        /* with both operands of one class there is one call only: its
+           body may be inlined, as the instruction restarting after it
+           runs the same checks to the same call */
+        r = ms != NULL
+                ? not_implemented(po, call_special_inl(po, ms, self, &other, 1,
+                                                       NULL, ts == to))
+                : psyco_vi_NotImplemented();
         if (IS_IMPLEMENTED(r) || to == ts)
             return r;
         vinfo_decref(r, po);
@@ -503,6 +521,360 @@ has_vectorcall(PyTypeObject *tp)
 #endif
 }
 
+/***************************************************************/
+/***   Virtual instances (spike, 3.13+ inline values only)    ***/
+
+/* A new instance of a plain class (instance_class_ok), kept virtual:
+   [iOB_TYPE] the class (a constant, pinned by the code), then one item per
+   index of the class's shared keys, NULL where the attribute is unset.
+   Attributes are set in key order, so made real (compute_instance) the
+   stores in that order give CPython's insertion order. */
+DEFINEVAR source_virtual_t psyco_computed_instance;
+#define iINST_FIELDS (iOB_TYPE + 1)
+
+DEFINEFN
+bool
+PsycoInstance_IsVirtual(vinfo_t *v)
+{
+    return v->source == VirtualTime_New(&psyco_computed_instance);
+}
+
+#ifdef Py_TPFLAGS_INLINE_VALUES
+#define INST_KEYS(tp) \
+    ((le_dictkeys_t *)((PyHeapTypeObject *)(tp))->ht_cached_keys)
+
+/* the index of exact str 'name' in tp's shared keys, or -1 */
+static Py_ssize_t
+inst_key_index(PyTypeObject *tp, PyObject *name)
+{
+    le_dictkeys_t *keys = INST_KEYS(tp);
+    Py_ssize_t i;
+    for (i = 0; i < keys->dk_nentries; i++) {
+        PyObject *key = *le_dict_key_slot(keys, i);
+        if (key == name || (key != NULL && PyUnicode_Check(key) &&
+                            PyUnicode_Compare(key, name) == 0))
+            return i;
+    }
+    return -1;
+}
+#endif
+
+#ifdef Py_TPFLAGS_INLINE_VALUES
+/* __init__'s store of value 'v' at index 'ix' of a new instance 'o', as
+   CPython made it while the class allowed it (no descriptor of that name
+   then): into its inline values and their insertion order directly, as
+   dictobject.c:store_instance_attr_lock_held, so a descriptor added to
+   the class since doesn't run */
+static void
+cimpl_inst_store(PyObject *o, long ix, PyObject *v)
+{
+    uint8_t *head = (uint8_t *)o + Py_TYPE(o)->tp_basicsize;
+    PyObject **values = (PyObject **)(head + LE_VALUES_ARRAY);
+    uint8_t size = head[LE_VALUES_SIZE];
+    Py_INCREF(v);
+    values[ix] = v;
+    ((uint8_t *)(values + head[LE_VALUES_CAPACITY]))[size] = (uint8_t)ix;
+    head[LE_VALUES_SIZE] = size + 1;
+}
+#endif
+
+/* the real instance, as type_call makes it and __init__'s stores fill it */
+static PyObject *
+direct_compute_instance(vinfo_t *v, char *data)
+{
+#ifdef Py_TPFLAGS_INLINE_VALUES
+    PyTypeObject *tp =
+        (PyTypeObject *)CompileTime_Get(v->array->items[iOB_TYPE]->source)
+            ->value;
+    PyObject *o = object_new_checked(tp);
+    int i;
+    if (o == NULL)
+        return NULL;
+    for (i = iINST_FIELDS; i < v->array->count; i++) {
+        PyObject *item;
+        if (v->array->items[i] == NULL)
+            continue;
+        item = direct_xobj_vinfo(v->array->items[i], data);
+        if (item == NULL) {
+            Py_DECREF(o);
+            return NULL;
+        }
+        cimpl_inst_store(o, i - iINST_FIELDS, item);
+        Py_DECREF(item);
+    }
+    return o;
+#else
+    Py_FatalError("virtual instance");
+    return NULL;
+#endif
+}
+
+static bool
+compute_instance(PsycoObject *po, vinfo_t *v)
+{
+#ifdef Py_TPFLAGS_INLINE_VALUES
+    PyTypeObject *tp =
+        (PyTypeObject *)CompileTime_Get(v->array->items[iOB_TYPE]->source)
+            ->value;
+    vinfo_t *newobj;
+    int i;
+    newobj = psyco_generic_call(po, object_new_checked, CfCommonNewRefPyObject,
+                                "l", (long)tp);
+    if (newobj == NULL)
+        return false;
+    for (i = iINST_FIELDS; i < v->array->count; i++) {
+        bool ok;
+        if (v->array->items[i] == NULL)
+            continue;
+        ok = psyco_generic_call(po, cimpl_inst_store,
+                                CfNoReturnValue | CfNoPython | CfNoBlock,
+                                "vlv", newobj, (long)(i - iINST_FIELDS),
+                                v->array->items[i]) != NULL;
+        if (!ok) {
+            vinfo_decref(newobj, po);
+            return false;
+        }
+    }
+    vinfo_move(po, v, newobj);
+    return true;
+#else
+    return false;
+#endif
+}
+
+#ifdef Py_TPFLAGS_INLINE_VALUES
+/* The template facts of a plain class (instance_new_virtual): made by
+   type, a direct subclass of object with no __slots__, values inline
+   (3.13+), generic attribute access, no finaliser, and no class attribute
+   named as any instance attribute in its shared keys, so an instance's
+   own value is what a load finds and a store sets. Checked again by the
+   template guard's repair. */
+static bool
+instance_template_ok(PyTypeObject *tp)
+{
+    le_dictkeys_t *keys;
+    Py_ssize_t i;
+    if (!(Py_TYPE(tp) == &PyType_Type && tp->tp_base == &PyBaseObject_Type &&
+          tp->tp_basicsize == sizeof(PyObject) && tp->tp_itemsize == 0 &&
+          (tp->tp_flags & Py_TPFLAGS_INLINE_VALUES) &&
+          !(tp->tp_flags & Py_TPFLAGS_IS_ABSTRACT) &&
+          ((PyHeapTypeObject *)tp)->ht_cached_keys != NULL &&
+          tp->tp_getattro == PyObject_GenericGetAttr &&
+          tp->tp_setattro == PyObject_GenericSetAttr &&
+          tp->tp_finalize == NULL && tp->tp_del == NULL))
+        return false;
+    keys = INST_KEYS(tp);
+    for (i = 0; i < keys->dk_nentries; i++) {
+        PyObject *key = *le_dict_key_slot(keys, i);
+        if (key != NULL && _PyType_Lookup(tp, key) != NULL)
+            return false;
+    }
+    return true;
+}
+
+#define INIT_MAX_STORES 16
+/* An __init__ whose body only stores its arguments (or constants) into
+   self's attributes and returns None: what it stores where, read from its
+   bytecode. Number of stores, or -1 if the body is anything else. */
+static int
+simple_init_stores(PyTypeObject *tp, PyCodeObject *co, int nargs,
+                   PyObject **names, Py_ssize_t *ixs, int *src_local,
+                   PyObject **src_const)
+{
+    le_code_t c;
+    int pos = 0, nstores = 0, sp = 0, i;
+    /* the stack: a local's index (>= 0) or a constant (-1, stack_const) */
+    int stack[4];
+    PyObject *stack_const[4];
+    Py_ssize_t last_ix = -1;
+    if (co->co_argcount != nargs || co->co_kwonlyargcount != 0 ||
+        (co->co_flags &
+         (CO_VARARGS | CO_VARKEYWORDS | CO_GENERATOR | CO_COROUTINE |
+          CO_ASYNC_GENERATOR | CO_ITERABLE_COROUTINE)) ||
+        PyCode_GetNumFree(co) != 0 || co->co_ncellvars != 0)
+        return -1;
+    if (le_code_prepare(co) < 0) {
+        PyErr_Clear();
+        return -1;
+    }
+    c = le_code(co);
+    for (;;) {
+        le_instr_t in = le_next(c, &pos);
+        switch (in.op) {
+#ifdef RESUME
+            case RESUME:
+#endif
+            case NOP:
+                continue;
+            case LOAD_FAST:
+                if (sp == 4 || in.arg >= nargs)
+                    return -1;
+                stack[sp++] = in.arg;
+                continue;
+#ifdef LOAD_FAST_LOAD_FAST
+            case LOAD_FAST_LOAD_FAST:
+                if (sp > 2 || (in.arg >> 4) >= nargs || (in.arg & 15) >= nargs)
+                    return -1;
+                stack[sp++] = in.arg >> 4;
+                stack[sp++] = in.arg & 15;
+                continue;
+#endif
+#ifdef LOAD_SMALL_INT
+            case LOAD_SMALL_INT: {
+                PyObject *small = PyLong_FromLong(in.arg);
+                Py_DECREF(small); /* immortal */
+                if (sp == 4)
+                    return -1;
+                stack_const[sp] = small;
+                stack[sp++] = -1;
+                continue;
+            }
+#endif
+#ifdef LOAD_COMMON_CONSTANT
+            case LOAD_COMMON_CONSTANT:
+                if (sp == 4)
+                    return -1;
+                stack_const[sp] = le_common_constant(in.arg);
+                stack[sp++] = -1;
+                continue;
+#endif
+            case LOAD_CONST:
+                if (sp == 4)
+                    return -1;
+                stack_const[sp] = PyTuple_GET_ITEM(co->co_consts, in.arg);
+                stack[sp++] = -1;
+                continue;
+            case STORE_ATTR: {
+                PyObject *name = PyTuple_GET_ITEM(co->co_names, in.arg);
+                Py_ssize_t ix;
+                if (sp != 2 || stack[1] != 0 || stack[0] == 0 ||
+                    nstores == INIT_MAX_STORES || !PyUnicode_CheckExact(name))
+                    return -1;
+                ix = inst_key_index(tp, name);
+                /* in key order, each once */
+                if (ix <= last_ix)
+                    return -1;
+                last_ix = ix;
+                names[nstores] = name;
+                ixs[nstores] = ix;
+                src_local[nstores] = stack[0];
+                src_const[nstores] = stack[0] < 0 ? stack_const[0] : NULL;
+                nstores++;
+                sp = 0;
+                continue;
+            }
+            case RETURN_VALUE:
+                if (sp != 1 || stack[0] != -1 || stack_const[0] != Py_None)
+                    return -1;
+                return nstores;
+#ifdef RETURN_CONST
+            case RETURN_CONST:
+                if (sp != 0 ||
+                    PyTuple_GET_ITEM(co->co_consts, in.arg) != Py_None)
+                    return -1;
+                return nstores;
+#endif
+            default:
+                return -1;
+        }
+    }
+    (void)i;
+}
+#endif
+
+/* Test(args) as a virtual instance, with __init__ (the function 'init')
+   applied at compile time: 1 with *out, 0 where it can't (the caller
+   makes it real), -1 */
+static int
+instance_new_virtual(PsycoObject *po, PyTypeObject *tp, PyObject *init,
+                     vinfo_t *varg, int n, vinfo_t **out)
+{
+#ifdef Py_TPFLAGS_INLINE_VALUES
+    PyObject *names[INIT_MAX_STORES], *src_const[INIT_MAX_STORES];
+    Py_ssize_t ixs[INIT_MAX_STORES];
+    int src_local[INIT_MAX_STORES];
+    PyCodeObject *co;
+    vinfo_t *v;
+    int i, r, nstores;
+    Py_ssize_t nkeys;
+
+    /* creation facts, which never change; the rest is the template
+       guard's */
+    if (!PyFunction_Check(init) ||
+        !(tp->tp_flags & Py_TPFLAGS_INLINE_VALUES) ||
+        ((PyHeapTypeObject *)tp)->ht_cached_keys == NULL)
+        return 0;
+    /* the code __init__ has now, checked at run time */
+    r = Psyco_HeapSlot(po, &((PyFunctionObject *)init)->func_code,
+                       (void **)&co);
+    if (r <= 0)
+        return r;
+    nstores =
+        simple_init_stores(tp, co, n + 1, names, ixs, src_local, src_const);
+    if (nstores < 0)
+        return 0;
+    r = Psyco_TemplateGuard(po, tp, instance_template_ok);
+    if (r <= 0)
+        return r;
+    psyco_owner_pin((PyObject *)tp);
+    psyco_owner_pin((PyObject *)co);
+    nkeys = INST_KEYS(tp)->dk_nentries;
+    v = vinfo_new(VirtualTime_New(&psyco_computed_instance));
+    v->array = array_new(iINST_FIELDS + (int)nkeys);
+    v->array->items[iOB_TYPE] = vinfo_new(CompileTime_New((long)tp));
+    for (i = 0; i < nstores; i++) {
+        vinfo_t *item;
+        if (src_local[i] < 0) {
+            Py_INCREF(src_const[i]);
+            item = vinfo_new(
+                CompileTime_NewSk(sk_new((long)src_const[i], SkFlagPyObj)));
+        }
+        else {
+            item = PsycoTuple_GET_ITEM(varg, src_local[i] - 1);
+            need_reference(po, item);
+            vinfo_incref(item);
+        }
+        v->array->items[iINST_FIELDS + ixs[i]] = item;
+    }
+    *out = v;
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+/* o.name of a virtual instance: 1 with *out (a new reference), 0 when
+   it was made real (the caller does the load it would do), -1 */
+DEFINEFN
+int
+PsycoInstance_GetAttr(PsycoObject *po, vinfo_t *o, PyObject *name,
+                      vinfo_t **out)
+{
+#ifdef Py_TPFLAGS_INLINE_VALUES
+    PyTypeObject *tp =
+        (PyTypeObject *)CompileTime_Get(o->array->items[iOB_TYPE]->source)
+            ->value;
+    Py_ssize_t ix;
+    int r;
+    if (!PyUnicode_CheckExact(name))
+        goto force;
+    ix = inst_key_index(tp, name);
+    if (ix < 0 || iINST_FIELDS + ix >= o->array->count ||
+        o->array->items[iINST_FIELDS + ix] == NULL)
+        goto force;
+    r = Psyco_TemplateGuard(po, tp, instance_template_ok);
+    if (r < 0)
+        return -1;
+    if (r == 0)
+        goto force;
+    *out = o->array->items[iINST_FIELDS + ix];
+    vinfo_incref(*out);
+    return 1;
+force:
+#endif
+    return compute_vinfo(o, po) ? 0 : -1;
+}
+
 /* PyObject_Call's call of the class tp: through its vectorcall where it
    has one, with the arguments in an array where they are known; else
    type_call, which takes the tuple and the dict (made of pending keywords)
@@ -567,6 +939,16 @@ psyco_heap_type_call(PsycoObject *po, PyTypeObject *tp, vinfo_t *vtype,
             goto fallback;
     }
 
+    if (m != NULL) {
+        switch (instance_new_virtual(po, tp, m, varg, n, &vobj)) {
+            case 1:
+                return vobj;
+            case 0:
+                break;
+            default:
+                return NULL;
+        }
+    }
     vobj = psyco_generic_call(po, object_new_checked, CfCommonNewRefPyObject,
                               "l", (long)tp);
     if (vobj == NULL || m == NULL)
@@ -680,6 +1062,8 @@ psy_typeobject_init(void)
 {
     PyTypeObject *t = probe_slots();
     size_t i;
+    INIT_SVIRTUAL(psyco_computed_instance, compute_instance,
+                  direct_compute_instance, (-1L << iINST_FIELDS), 4, NW_FORCE);
     if (t == NULL) {
         PyErr_Clear();
         return;

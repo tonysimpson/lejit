@@ -140,6 +140,12 @@ EXTERNVAR long psyco_stat_forgotten_types;
 EXTERNFN int
 Psyco_HeapSlot(PsycoObject *po, void *slot, void **value);
 
+/* one tag guard for facts about tp that 'facts' checks (spike): 1 on the
+   path where they hold, 0 where they don't or tp changed, -1 */
+EXTERNFN int
+Psyco_TemplateGuard(PsycoObject *po, PyTypeObject *tp,
+                    bool (*facts)(PyTypeObject *));
+
 /* the same for any type's slot: a static type's is read now */
 PSY_INLINE int
 Psyco_TypeSlot(PsycoObject *po, PyTypeObject *tp, void *slot, void **value)

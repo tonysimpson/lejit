@@ -26,6 +26,7 @@
 #include "Objects/pdictobject.h"
 #include "Objects/pfuncobject.h"
 #include "Objects/ptupleobject.h"
+#include "Objects/ptypeobject.h"
 #include "Objects/punicodeobject.h"
 #include "Python/frames.h"
 #include "Python/pyruntime.h"
@@ -1507,6 +1508,21 @@ tuple_spared(vinfo_t *v)
     return PsycoTuple_IsPlain(v) || PsycoTuple_IsShared(v);
 }
 
+/* a call that may be inlined keeps virtual instances virtual: the inlined
+   body shares the caller's vinfo_t's. Forced if the call isn't inlined
+   after all. */
+static bool
+tuple_or_instance_spared(vinfo_t *v)
+{
+    return tuple_spared(v) || PsycoInstance_IsVirtual(v);
+}
+
+static bool
+instance_spared(vinfo_t *v)
+{
+    return PsycoInstance_IsVirtual(v);
+}
+
 #define MAX_SHARED_TUPLES 8
 struct shared_tuple_s {
     vinfo_t *v;
@@ -1725,10 +1741,11 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
        including the processor condition codes */
     /* This is expected to have already been done on default arguments;
        see PsycoFunction_New() */
-    if (!(generator ? psyco_forking(po, arg_tuple->array)
-                    : psyco_limit_nested_weight_ex(
-                          po, arg_tuple->array, NWI_FUNCALL, NESTED_WEIGHT_END,
-                          tuple_spared)) ||
+    if (!(generator
+              ? psyco_forking(po, arg_tuple->array)
+              : psyco_limit_nested_weight_ex(
+                    po, arg_tuple->array, NWI_FUNCALL, NESTED_WEIGHT_END,
+                    allow_inline ? tuple_or_instance_spared : tuple_spared)) ||
         (kwnames != NULL && !psyco_forking(po, kw->array)))
         return NULL;
 
@@ -1767,7 +1784,12 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
                (LOC_INLINING != NULL || inline_into(po));
     /* an inlined body shares the caller's vinfo_t's, but a frame read of an
        inlined frame rebuilds a virtual tuple: forced, as before */
-    if (inlining && !psyco_forking(po, arg_tuple->array)) {
+    if (!(inlining ? psyco_limit_nested_weight_ex(
+                         po, arg_tuple->array, NWI_FUNCALL, NESTED_WEIGHT_END,
+                         instance_spared)
+                   : !allow_inline || psyco_limit_nested_weight_ex(
+                                          po, arg_tuple->array, NWI_FUNCALL,
+                                          NESTED_WEIGHT_END, tuple_spared))) {
         vinfo_decref(vbuiltins, po);
         return NULL;
     }

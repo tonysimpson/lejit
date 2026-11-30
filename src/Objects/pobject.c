@@ -26,7 +26,19 @@
 #include "pboolobject.h"
 #include "punicodeobject.h"
 #include "../segments.h"
+#include "../psyfunc.h"
 #include "../initialize.h"
+
+/* SPIKE EXPERIMENT ONLY, unsafe: LEJIT_SPIKE_NO_GUARDS=1 drops class and
+   slot guards, to measure what moving them out of loops could give */
+static int
+le_spike_no_guards(void)
+{
+    static int v = -1;
+    if (v < 0)
+        v = getenv("LEJIT_SPIKE_NO_GUARDS") != NULL;
+    return v;
+}
 
 DEFINEFN
 PyTypeObject *
@@ -280,6 +292,10 @@ heap_word(PsycoObject *po, void *slot, void **value, bool hold)
     else
         *value = *rec == Py_None ? NULL : *rec;
 
+    /* an instruction restarting after an inlined call it made: checked
+       before that call, which the result shows was made */
+    if (psyco_inlined_call_returned(po) || le_spike_no_guards())
+        return 1;
     vslot = vinfo_new(CompileTime_New((long)slot));
     vnow = psyco_get_field(po, vslot, SLOT_value);
     vinfo_decref(vslot, po);
@@ -473,6 +489,13 @@ PsycoObject_GetMethod(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name,
     vinfo_array_t *out;
     vinfo_t *found;
     int r;
+    if (PsycoInstance_IsVirtual(o) && is_compiletime(attr_name->source)) {
+        r = PsycoInstance_GetAttr(
+            po, o, (PyObject *)CompileTime_Get(attr_name->source)->value,
+            meth);
+        if (r != 0)
+            return r < 0 ? -1 : 0;
+    }
     /* a module: _PyObject_GetMethod's load is PyObject_GetAttr, as for
        any type whose tp_getattro isn't the generic one */
     if (is_compiletime(o->source) &&
@@ -546,6 +569,13 @@ PsycoObject_GetAttr(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name)
         !PyUnicode_CheckExact(
             (PyObject *)CompileTime_Get(attr_name->source)->value))
         goto generic;
+    if (PsycoInstance_IsVirtual(o)) {
+        vinfo_t *v;
+        r = PsycoInstance_GetAttr(
+            po, o, (PyObject *)CompileTime_Get(attr_name->source)->value, &v);
+        if (r != 0)
+            return r < 0 ? NULL : v;
+    }
     /* any module: a replay may see it with another class */
     if (is_compiletime(o->source) &&
         PyModule_Check((PyObject *)CompileTime_Get(o->source)->value)) {
@@ -1263,10 +1293,81 @@ Psyco_TypeLookup(PsycoObject *po, PyTypeObject *tp, void *key, PyObject *name,
         guard->guard.flags = 0;
         guard->guard.tag = 0;
     }
+    if (psyco_inlined_call_returned(po) || le_spike_no_guards())
+        return 1; /* as heap_word */
     cc = type_changed(po, tp, &guard->guard);
     if (cc == CC_ERROR)
         return -1;
     return !runtime_condition_f(po, cc);
+}
+
+/* A class's template guard (spike): one tag guard per class standing for
+   facts about it that 'facts' checks, which code compiled for its
+   instances relies on. On a tag change the guard is re-armed only if
+   'facts' still holds, so code relying on the facts keeps working while
+   unrelated changes (a new method) leave it alone. */
+static PyObject *template_name;
+#define TEMPLATE_KIND ((PyObject *)(uintptr_t)0x10)
+
+static void
+template_arm(PyTypeObject *tp, load_guard_t *g)
+{
+    enable_version_tag(tp);
+    (void)_PyType_Lookup(tp, template_name); /* assigns the tag */
+    load_guard_set(&g->guard, tp);
+}
+
+static void
+cimpl_template_changed(PyTypeObject *tp, bool (*facts)(PyTypeObject *))
+{
+    load_guard_t *g = load_guard(tp, template_name, TEMPLATE_KIND, false);
+    if (g != NULL && facts(tp))
+        template_arm(tp, g);
+}
+
+DEFINEFN
+int
+Psyco_TemplateGuard(PsycoObject *po, PyTypeObject *tp,
+                    bool (*facts)(PyTypeObject *))
+{
+    load_guard_t *g;
+    condition_code_t cc;
+    if (template_name == NULL) {
+        template_name = PyUnicode_InternFromString("<lejit template>");
+        if (template_name == NULL)
+            OUT_OF_MEMORY();
+    }
+    /* what the facts were when first seen, so a replay decides the same */
+    {
+        static le_addrmap_t seen;
+        PyObject **rec = psyco_record(&seen, tp);
+        if (*rec == NULL) {
+            *rec = facts(tp) ? Py_True : Py_False;
+            Py_INCREF(*rec);
+        }
+        if (*rec == Py_False)
+            return 0;
+    }
+    g = load_guard(tp, template_name, TEMPLATE_KIND, true);
+    if (facts(tp))
+        template_arm(tp, g);
+    else if (g->guard.tag == tp->tp_version_tag) {
+        g->guard.flags = 0;
+        g->guard.tag = 0;
+    }
+    if (le_spike_no_guards())
+        return 1;
+    cc = type_changed(po, tp, &g->guard);
+    if (cc == CC_ERROR)
+        return -1;
+    if (runtime_condition_f(po, cc)) {
+        if (psyco_generic_call(po, cimpl_template_changed,
+                               CfNoReturnValue | CfNoPython | CfNoBlock, "ll",
+                               (long)tp, (long)facts) == NULL)
+            return -1;
+        return 0;
+    }
+    return 1;
 }
 
 DEFINEFN
@@ -2845,6 +2946,9 @@ PsycoObject_SetAttr(PsycoObject *po, vinfo_t *o, vinfo_t *vattrname,
     PyTypeObject *tp;
     vinfo_t *vresult;
     int r;
+    /* a virtual instance is made real for any store after __init__ */
+    if (PsycoInstance_IsVirtual(o) && !compute_vinfo(o, po))
+        return false;
     /* as in PsycoObject_GenericGetAttr() we don't try to analyse
        a non-constant vattrname */
     if (!is_compiletime(vattrname->source))
