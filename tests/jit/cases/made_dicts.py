@@ -81,10 +81,27 @@ def keys_grow_after(n):
     return out
 
 
+class MadeFirst:
+    def __init__(self, i):
+        self.x = i
+        self.y = i + 1
+        self.__dict__['z'] = i + 2
+
+
+def made_before_any_load(n):
+    # every instance's dict is made before compiled code reads one
+    out = []
+    for i in range(n):
+        o = MadeFirst(i)
+        out.append((o.x, o.y, o.z, getattr(o, 'w', None)))
+    return out
+
+
 CASES = [
     ('made_by_reading', [(3,)], {}),
     ('name_added_through_dict', [(3,)], {}),
     ('values_changed', [(3,)], {}),
     ('dict_of_other_keys', [(3,)], {}),
     ('keys_grow_after', [(3,)], {}),
+    ('made_before_any_load', [(4,)], {}),
 ]
