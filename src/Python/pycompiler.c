@@ -10291,7 +10291,7 @@ compile_opcode(PsycoObject *po, int opcode, int oparg, int target,
                int *next_instr_io, mergepoint_t **mp_io, int *raise_lasti_io)
 {
     /* each opcode's family, plus one, once a family has compiled it */
-    static unsigned char family_of[512];
+    static unsigned char family_of[LE_MAX_OPCODE + 1];
     int i, ended;
     if (opcode >= 0 && opcode < (int)sizeof(family_of) && family_of[opcode])
         return compile_families[family_of[opcode] - 1](

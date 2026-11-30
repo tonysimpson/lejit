@@ -2039,6 +2039,9 @@ def render(found, ops, version, origin):
     lines += ['#define %s %d' % (op, base + OPCODES.index(op)) for op in absent]
     lines += ['#define %s %d' % (op, base + len(OPCODES) + i)
               for i, op in enumerate(LEJIT_OPCODES)]
+    lines += ['/* the largest of them, and of every opcode */',
+              '#define LE_MAX_OPCODE %d'
+              % (base + len(OPCODES) + len(LEJIT_OPCODES) - 1)]
     lines +=['', '/* the opcodes whose argument is a jump (Lib/opcode.py hasjrel,'
               ' hasjabs) */']
     for macro, jump_ops in (('LE_IS_JREL', ops.jrel), ('LE_IS_JABS', ops.jabs)):
