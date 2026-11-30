@@ -10,12 +10,13 @@
  *  - LOAD_GLOBAL is a constant behind a dict-version guard whose failure
  *    respawns (load_global_cached); a respawn replay takes what the site
  *    read from the log (LE_LOG_READ), so it never re-decides one.
- *  - Most of the switch's cases are translated from CPython's ceval.c
- *    (the stack, locals, cells, jumps, operators, attributes and the
- *    BUILD_ cases); the others are written for LeJIT. In front of the
+ *  - The opcode cases are in families, in ceval.c's order
+ *    (compile_opcode). Most are translated from CPython's ceval.c (the
+ *    stack, locals, cells, jumps, operators, attributes and the BUILD_
+ *    cases); the others are written for LeJIT. In front of the
  *    translated BINARY_ADD and INPLACE_ADD, unicode_concatenate does
  *    ceval's in-place append of a str stored back into its variable.
- *  - After the switch come the merge-point checks, then the handling of
+ *  - After an opcode's case come the merge-point checks, then the handling of
  *    pseudo-exceptions (promotion, EInline, EReturn/EBreak/EContinue, Python
  *    exceptions) with ceval-style unwinding of the block stack.
  *  - After a call that may have started tracing, a frame can leave compiled
@@ -1062,12 +1063,6 @@ static void
 PycException_Fetch(PsycoObject *po)
 {
     if (PycException_Is(po, &ERtPython)) {
-        /* 		vinfo_t* exc = vinfo_new(SOURCE_DUMMY_WITH_REF); */
-        /* 		vinfo_t* val = vinfo_new(SOURCE_DUMMY_WITH_REF); */
-        /* 		vinfo_t* tb  = vinfo_new(SOURCE_DUMMY_WITH_REF); */
-        /* 		psyco_generic_call(po, PyErr_Fetch, CfNoReturnValue, */
-        /* 				   "rrr", exc, val, tb); */
-        /* 		vinfo_decref(tb, po); */
         vinfo_array_t *array = array_new(3);
         psyco_generic_call(po, cimpl_pyerr_fetch, CfNoReturnValue, "A", array);
         clear_pseudo_exception(po);
@@ -2295,7 +2290,6 @@ psyco_pycompiler_init(void)
         PUSH(x);                              \
         goto fine
 
-/*#define GETCODEOBJ()    ((PyCodeObject*)(KNOWN_SOURCE(LOC_CODE)->value))*/
 #define GETCONST(i) (PyTuple_GET_ITEM(co->co_consts, i))
 #define GETNAMEV(i) (PyTuple_GET_ITEM(co->co_names, i))
 
@@ -5087,10 +5081,7 @@ cimpl_unpack_list(PyObject *listobject, long argcnt, PyObject **sp)
     return 0;
 }
 
-/* Logic for the raise statement.
-   XXX a meta-implementation would be nice (e.g. to know at compile-time
-   which exception class we got, so that we can know at compile-time which
-   except: statements match) */
+/* Logic for the raise statement. */
 /* 3.7 ceval.c do_raise's reraise, with ceval's traceback rule: a reraised
    exception gets no entry for this frame (ceval goes to exception_unwind),
    so the unwind loop records none, and the RuntimeError
@@ -10521,9 +10512,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
 
             po->insn_serial++;
             /* save 'next_instr' and 'respawn_cnt' */
-            SAVE_NEXT_INSTR(next_instr); /* could be optimized, not needed in
-                                            the case of an opcode that cannot
-                                            set run-time conditions */
+            SAVE_NEXT_INSTR(next_instr);
 
             /* a type-promotion site's megamorphic version: ceval runs the
                frame from this instruction, which the promotion restarted
@@ -10574,8 +10563,8 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             /* !!IMPORTANT!!
                No operation with side-effects must be performed before we are
                sure the compilation of the current instruction succeeded!
-               Indeed, if the compilation is interrupted by a C++ exception,
-               it will be restarted by re-running psyco_pycompiler_mainloop()
+               Indeed, if the compilation is interrupted by a promotion, it
+               will be restarted by re-running psyco_pycompiler_mainloop()
                and this will restart the compilation of the instruction from
                the beginning. In particular, use POP() with care. Better use
                TOP() to get the arguments off the stack and call POP() at the
@@ -10863,8 +10852,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 LOC_INLINING = po->pr.val;
                 po->pr.val = NULL;
                 clear_pseudo_exception(po);
-                need_reference(po,
-                               LOC_INLINING); /* see test5.makeSelection() */
+                need_reference(po, LOC_INLINING);
                 continue;
             }
 
@@ -11055,8 +11043,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
         /* If LOC_EXCEPTION is still set after exit_function(), it
            means an exception was raised while handling the function
            return... In this case, we do a function return again,
-           this time with the newly raised exception. XXX make sure
-           this loop cannot be endless */
+           this time with the newly raised exception. */
     }
 
 finished:

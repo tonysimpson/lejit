@@ -407,17 +407,6 @@ duplicate_array(vinfo_array_t *target, vinfo_array_t *source)
         }
     }
     target->count = source->count;
-
-    /*return true;
-
-   fail:
-    while (i--)
-      if (items[i] != NULL)
-        {
-          items[i]->tmp = NULL;
-          target->items[i]->decref(NULL);
-        }
-        return false;*/
 }
 
 DEFINEFN
@@ -1049,8 +1038,6 @@ psyco_compile(PsycoObject *po, mergepoint_t *mp, bool continue_compilation)
     XMM_FVAL_FORGET(po);
     cmp = mp == NULL ? NULL : psyco_compatible(po, &mp->entries);
 
-    /*psyco_assert_cleared_tmp_marks(&po->vlocals);  -- not needed -- */
-
     if (cmp != NULL && cmp->diff == NullArray) /* exact match, jump there */
     {
         CodeBufferObject *oldcodebuf;
@@ -1184,8 +1171,6 @@ psyco_compile_code(PsycoObject *po, mergepoint_t *mp)
     vcompatible_t *cmp;
 
     cmp = mp == NULL ? NULL : psyco_compatible(po, &mp->entries);
-
-    /*psyco_assert_cleared_tmp_marks(&po->vlocals);  -- not needed -- */
 
     if (cmp != NULL && cmp->diff == NullArray) /* exact match */
         return psyco_unify_code(po, cmp);

@@ -1115,20 +1115,6 @@ integer_extend(PsycoObject *po, vinfo_t *v, int size, bool is_signed)
     return r;
 }
 
-/* DEFINEFN */
-/* vinfo_t* integer_lshift(PsycoObject* po, vinfo_t* v1, vinfo_t* v2) */
-/* { */
-/*   NonVirtualSource v1s, v2s; */
-/*   v2s = vinfo_compute(v2, po); */
-/*   if (v2s == SOURCE_ERROR) return NULL; */
-/*   if (is_compiletime(v2s)) */
-/*     return integer_lshift_i(po, v1, CompileTime_Get(v2s)->value); */
-
-/*   v1s = vinfo_compute(v1, po); */
-/*   if (v1s == SOURCE_ERROR) return NULL; */
-/*   XXX implement me */
-/* } */
-
 #define GENERIC_UNARY_HEADER    \
     if (!compute_vinfo(v1, po)) \
         return NULL;

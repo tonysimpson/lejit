@@ -3731,8 +3731,6 @@ psyco_unfix(PsycoObject *po, vinfo_t *vi)
     source_known_t *sk;
     CHKTIME(vi->source, CompileTime);
 
-    /*printf("psyco_unfix(%p, %p, %p)\n", po, po->code, vi);*/
-
     /* forget all sub-items of the compile-time 'vi',
        which should all be compile-time */
     if (vi->array != NullArray) {
