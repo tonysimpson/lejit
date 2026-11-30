@@ -1,0 +1,369 @@
+# Instances of plain classes made by a class call and filled by attribute
+# stores in the same code, which compiled code keeps virtual: every way
+# Python can see one finds the object CPython would have made, with its
+# attributes in the order they were set. Classes with __slots__, their own
+# __getattribute__ or __setattr__, or a __del__ give the same results.
+import gc, sys, tracemalloc, weakref
+
+
+class C:
+    pass
+
+
+class Other:
+    pass
+
+
+class WithDefault:
+    x = 5
+
+    def total(self):
+        return self.x + self.y
+
+
+class Slotted:
+    __slots__ = ('x', 'y')
+
+
+class Shown:
+    def __getattribute__(self, name):
+        return 'shown ' + name
+
+
+class Doubled:
+    def __setattr__(self, name, value):
+        object.__setattr__(self, name, value * 2)
+
+
+DELETED = []
+
+
+class Finalised:
+    def __del__(self):
+        DELETED.append(self.x)
+
+
+class Toggled:
+    pass
+
+
+def attrs(o):
+    return list(o.__dict__.items())
+
+
+def plain_loop(n):
+    a = 0
+    for i in range(n):
+        o = C()
+        o.x = i
+        o.y = 2
+        a += o.x + o.y
+    return a
+
+
+def escapes(n):
+    kept = []
+    for i in range(n):
+        o = C()
+        o.y = i
+        o.x = i * 2
+        o.y = i * 3
+        kept.append(o)
+    return [(type(o).__name__, attrs(o)) for o in kept]
+
+
+def dict_written(n):
+    o = C()
+    o.x = n
+    d = o.__dict__
+    d['y'] = n + 1
+    return o.y, sorted(d)
+
+
+def carried(n):
+    o = C()
+    o.s = 0
+    for i in range(n):
+        o.s = o.s + i
+    return o.s
+
+
+def chain(n):
+    node = None
+    for i in range(n):
+        new = C()
+        new.value = i
+        new.next = node
+        node = new
+    count = 0
+    while node is not None:
+        count += node.value
+        node = node.next
+    return count
+
+
+def nested(n):
+    o = C()
+    o.inner = C()
+    o.inner.v = n
+    o.t = (n, o.inner.v * 1.5)
+    return o.inner.v, o.t, sorted(o.__dict__)
+
+
+def seen_by_gc(n):
+    o = C()
+    o.x = n
+    return any(x is o for x in gc.get_objects()), o.x
+
+
+def peek():
+    return sys._getframe(1).f_locals
+
+
+def frame_changes(n):
+    o = C()
+    o.x = n
+    seen = peek()['o']
+    seen.x = n * 10
+    return seen is o, o.x
+
+
+def caught_locals(n):
+    o = C()
+    o.x = n
+    try:
+        1 / (n - n)
+    except ZeroDivisionError as e:
+        f = e.__traceback__.tb_frame
+        return f.f_locals['o'] is o, attrs(f.f_locals['o'])
+
+
+def raises(n):
+    o = C()
+    o.x = n
+    1 / (n - n)
+
+
+def traceback_locals(n):
+    try:
+        raises(n)
+    except ZeroDivisionError as e:
+        return attrs(e.__traceback__.tb_next.tb_frame.f_locals['o'])
+
+
+def identity(n):
+    o = C()
+    o.x = n
+    p = o
+    q = C()
+    q.x = n
+    return o is p, o is q, id(o) == id(p), o == p, o.x == q.x
+
+
+def weakly_held(n):
+    o = C()
+    o.x = n
+    r = weakref.ref(o)
+    return r() is o, r().x
+
+
+def class_assigned(n):
+    o = C()
+    o.x = n
+    o.__class__ = Other
+    return type(o).__name__, o.x
+
+
+class Made:
+    def __init__(self, n):
+        self.x = n
+
+
+def refcount(n):
+    # as one made by __init__, which is real from the start
+    o = C()
+    o.x = n
+    m = Made(n)
+    return sys.getrefcount(o) - sys.getrefcount(m)
+
+
+def traced(n):
+    before = C()
+    before.x = n
+    tracemalloc.start()
+    try:
+        after = C()
+        after.x = n
+        return (tracemalloc.get_object_traceback(before) is None,
+                tracemalloc.get_object_traceback(after) is not None)
+    finally:
+        tracemalloc.stop()
+
+
+def resumed_traced(n):
+    seen = []
+
+    def tracer(frame, event, arg):
+        if event == 'line' and 'o' in frame.f_locals:
+            seen.append(sorted(frame.f_locals['o'].__dict__))
+        return tracer
+
+    o = C()
+    o.x = n
+    sys._getframe().f_trace = tracer
+    sys.settrace(tracer)
+    try:
+        o.y = n + 1
+        r = o.x + o.y
+    finally:
+        sys.settrace(None)
+    return r, seen[:2]
+
+
+def missing(n):
+    o = C()
+    o.x = n
+    try:
+        return o.y
+    except AttributeError as e:
+        return str(e)
+
+
+def deleted(n):
+    o = C()
+    o.x = n
+    o.y = n
+    del o.x
+    try:
+        return o.x
+    except AttributeError as e:
+        return str(e), attrs(o)
+
+
+def class_default(n):
+    o = WithDefault()
+    first = o.x
+    o.x = n
+    o.y = 1
+    return first, o.x, o.total(), WithDefault.x
+
+
+def property_added(n):
+    o = C()
+    o.x = n
+    before = o.x
+    C.x = property(lambda self: 'property')
+    try:
+        during = o.x
+    finally:
+        del C.x
+    return before, during, o.x
+
+
+def not_plain(n):
+    s = Slotted()
+    s.x = n
+    s.y = n + 1
+    g = Shown()
+    g.x = n
+    d = Doubled()
+    d.x = n
+    f = Finalised()
+    f.x = n
+    del f
+    return s.x + s.y, g.x, d.x, attrs(d), DELETED[-1]
+
+
+def toggled(n):
+    # the class changes between calls: the code compiled for one state
+    # must give the other's result
+    if n % 2:
+        Toggled.__setattr__ = lambda self, k, v: object.__setattr__(
+            self, k, v + 100)
+    elif '__setattr__' in Toggled.__dict__:
+        del Toggled.__setattr__
+    o = Toggled()
+    o.x = n
+    return o.x
+
+
+def returned(n):
+    o = C()
+    o.x = n
+    o.items = [n]
+    return o
+
+
+def from_returned(n):
+    o = returned(n)
+    return o.x, o.items, sorted(o.__dict__)
+
+
+def self_held(n):
+    o = C()
+    o.x = n
+    o.me = o
+    a = C()
+    b = C()
+    a.b = b
+    b.a = a
+    b.v = n
+    return o.me is o, o.me.x, a.b.a is a, a.b.v
+
+
+def gen_body(n):
+    for i in range(n):
+        o = C()
+        o.x = i
+        yield o.x
+        o.y = i
+        yield o
+
+
+def gen_paused(n):
+    g = gen_body(n)
+    first = next(g)
+    seen = sorted(g.gi_frame.f_locals['o'].__dict__)
+    rest = [v if isinstance(v, int) else (v.x, v.y) for v in g]
+    return first, seen, rest
+
+
+def gen_consumed(n):
+    total = 0
+    found = []
+    for v in gen_body(n):
+        if isinstance(v, int):
+            total += v
+        else:
+            found.append(any(x is v for x in gc.get_objects()))
+    return total, found
+
+
+CASES = [
+    ('plain_loop', "[(1000,)]", {}),
+    ('escapes', "[(3,)]", {}),
+    ('dict_written', "[(3,)]", {}),
+    ('carried', "[(100,)]", {}),
+    ('chain', "[(50,)]", {}),
+    ('nested', "[(3,)]", {}),
+    ('seen_by_gc', "[(3,)]", {}),
+    ('frame_changes', "[(3,)]", {}),
+    ('caught_locals', "[(3,)]", {}),
+    ('traceback_locals', "[(3,)]", {}),
+    ('identity', "[(3,)]", {}),
+    ('weakly_held', "[(3,)]", {}),
+    ('class_assigned', "[(3,)]", {}),
+    ('refcount', "[(3,)]", {}),
+    ('traced', "[(3,)]", {}),
+    ('resumed_traced', "[(3,)]", {}),
+    ('missing', "[(3,)]", {}),
+    ('deleted', "[(3,)]", {}),
+    ('class_default', "[(3,)]", {}),
+    ('property_added', "[(3,)]", {}),
+    ('not_plain', "[(3,)]", {}),
+    ('toggled', "[(1,), (2,), (3,), (4,)]", {}),
+    ('from_returned', "[(3,)]", {}),
+    ('self_held', "[(3,)]", {}),
+    ('gen_paused', "[(3,)]", {}),
+    ('gen_consumed', "[(3,)]", {}),
+]
