@@ -1808,11 +1808,11 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     /* a call that may be inlined keeps its virtual instances until it is
        known whether it is */
     may_inline = !generator && tail != 0 && allow_inline;
-    if (!(generator ? psyco_forking(po, arg_tuple->array)
-                    : psyco_limit_nested_weight_ex(
-                          po, arg_tuple->array, NWI_FUNCALL, NESTED_WEIGHT_END,
-                          may_inline ? tuple_or_instance_spared
-                                     : tuple_spared)) ||
+    if (!(generator
+              ? psyco_forking(po, arg_tuple->array)
+              : psyco_limit_nested_weight_ex(
+                    po, arg_tuple->array, NWI_FUNCALL, NESTED_WEIGHT_END,
+                    may_inline ? tuple_or_instance_spared : tuple_spared)) ||
         (kwnames != NULL && !psyco_forking(po, kw->array)))
         return NULL;
 
@@ -1852,13 +1852,12 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
        inlined frame rebuilds a virtual tuple: forced, as before. A call
        that isn't inlined after all makes its arguments' instances real, as
        the ones it may hold through the frame are below. */
-    if (inlining ? !psyco_limit_nested_weight_ex(po, arg_tuple->array,
-                                                 NWI_FUNCALL,
-                                                 NESTED_WEIGHT_END,
-                                                 instance_spared)
-                 : may_inline && !psyco_limit_nested_weight_ex(
-                                     po, arg_tuple->array, NWI_FUNCALL,
-                                     NESTED_WEIGHT_END, tuple_spared)) {
+    if (inlining
+            ? !psyco_limit_nested_weight_ex(po, arg_tuple->array, NWI_FUNCALL,
+                                            NESTED_WEIGHT_END, instance_spared)
+            : may_inline && !psyco_limit_nested_weight_ex(
+                                po, arg_tuple->array, NWI_FUNCALL,
+                                NESTED_WEIGHT_END, tuple_spared)) {
         vinfo_decref(vbuiltins, po);
         return NULL;
     }

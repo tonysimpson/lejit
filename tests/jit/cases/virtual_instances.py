@@ -501,6 +501,17 @@ def items_of(o):
     return o.items
 
 
+def function_field(n):
+    # made real, with a function made here as an attribute
+    o = C()
+
+    def f(a):
+        return a + n
+    o.f = f
+    items_of_f = look(o)
+    return o.f is f, o.__dict__['f'] is f, o.f(1), items_of_f
+
+
 CASES = [
     ('plain_loop', "[(1000,)]", {}),
     ('escapes', "[(3,)]", {}),
@@ -538,4 +549,5 @@ CASES = [
     ('init_keywords', "[(3,)]", {}),
     ('init_not_inlined', "[(3,)]", {}),
     ('list_field_stored', "[(3,)]", {}),
+    ('function_field', "[(3,)]", {}),
 ]
