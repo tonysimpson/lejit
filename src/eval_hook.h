@@ -1,0 +1,30 @@
+/* What eval_hook.c gives the rest of LeJIT besides start-up
+   (initialize.h) and the generator entries (psyco.h). */
+
+#ifndef LE_EVAL_HOOK_H
+#define LE_EVAL_HOOK_H
+
+#include "psyco.h"
+/* le_frame_t */
+#include "mechanisms/frames.h"
+
+/* ceval evaluating a frame itself, past the hook */
+EXTERNFN PyObject *
+le_eval_frame_default(le_frame_t *f);
+#if LE_HAS_EVAL_FRAME_POPS
+/* ceval instruments the code of frame 'f' for sys.monitoring now; -1 with
+   an exception set if it can't */
+EXTERNFN int
+le_code_instrument(le_frame_t *f);
+#endif
+
+/* the compiled entry for a call of func, or NULL, and a run of it with no
+   real frame */
+EXTERNFN PyObject *
+le_function_entry(PyFunctionObject *func);
+EXTERNFN PyObject *
+le_run_frameless(PyThreadState *tstate, PyObject *codebuf,
+                 PyFunctionObject *func, PyObject *const *args,
+                 Py_ssize_t nargs);
+
+#endif /* LE_EVAL_HOOK_H */

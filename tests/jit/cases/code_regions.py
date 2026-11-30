@@ -8,6 +8,8 @@
 # sites have filled its stub pool's chunk in the first. Run in a child,
 # once: the mapping is never touched.
 
+import os
+
 CHILD = r'''
 import mmap, sys
 if sys.argv[1] == '1':
@@ -60,6 +62,11 @@ def far_mapping():
     return _result[0]
 
 
+# a checked build with CPPFLAGS=-DLE_SMALL_EXTENTS keeps more code live
+SMALL_EXTENTS = '-DLE_SMALL_EXTENTS' in os.environ.get('CPPFLAGS', '').split()
+
 CASES = [
-    ('far_mapping', [()], {}),
+    ('far_mapping', [()],
+     {'skip': 'small extents: the code kept live needs more than a 4 GB'
+              ' address-space limit'} if SMALL_EXTENTS else {}),
 ]

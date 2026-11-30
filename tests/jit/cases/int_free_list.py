@@ -9,7 +9,10 @@
 # traces them. Where CPython has no int free list, the cases that follow
 # freed ints' addresses are skipped: which block an int gets is then up to
 # the allocator, and moves with every other object of its size.
-import sys, threading, tracemalloc
+import os, sys, threading, tracemalloc
+
+# a checked build with CPPFLAGS=-DLE_SMALL_EXTENTS pauses compiles often
+SMALL_EXTENTS = '-DLE_SMALL_EXTENTS' in os.environ.get('CPPFLAGS', '').split()
 
 MASK = (1 << 30) - 1
 # loop indices made once: plain CPython boxes each index above 256 that a
@@ -170,7 +173,10 @@ def traced(n):
 
 
 CASES = [
-    ('take_turns', "[([0], Box(), {'v': 0}, n) for n in (1, 6, 40)]", {}),
+    ('take_turns', "[([0], Box(), {'v': 0}, n) for n in (1, 6, 40)]",
+     {'skip': 'small extents: a compile pauses inside the loop, which changes'
+              ' which freed blocks its first call reuses'}
+     if SMALL_EXTENTS else {}),
     ('refcounts', [(10,)], {}),
     ('emptied_and_filled', [(300,), (300,)], {}),
     ('made_on_a_thread', [(300,)], {'objects': 'a thread\'s objects'}),

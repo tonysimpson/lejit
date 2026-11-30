@@ -41,7 +41,7 @@ it; the seed also sets each case's hash seed, shared by its two runs.
 
     python3.X tests/jit/run.py [DIR] [-k substring] [-v] [--release] [--seed N]
 """
-import glob, os, signal, subprocess, sys, warnings
+import compileall, glob, os, signal, subprocess, sys, warnings
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, 'tests'))
@@ -172,6 +172,10 @@ def main():
     filt = args[args.index('-k') + 1] if '-k' in args else None
     if args and not args[0].startswith('-'):
         CASES = os.path.abspath(args[0])
+    # each run loads the cases' modules from their bytecode files: a run
+    # that compiles its module from source first leaves the allocator's free
+    # lists otherwise, which changes what the objects check counts
+    compileall.compile_dir(CASES, quiet=1)
     verbose = '-v' in args
     release = '--release' in args
     if not aslr_off_works():

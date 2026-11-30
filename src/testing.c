@@ -4,6 +4,7 @@
    builds (LEJIT_DEV_CODESTATS=1). lejit.c adds them to the module. */
 #include "Python/genrecord.h"
 #include "Python/frames.h"
+#include "eval_hook.h"
 #include "Python/pyruntime.h"
 #include "Python/pycompiler.h"
 #include "Objects/pmethodobject.h"

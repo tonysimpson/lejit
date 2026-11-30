@@ -1522,25 +1522,49 @@ lazy_dict_made(PsycoObject *po, vinfo_t *obj)
     FMUT(DEF_FIELD(PyTypeObject, tp_descr_set, NO_PREV_FIELD))
 
 /* A class attribute whose type is a heap type, which may change, as may
-   the attribute's __class__: whether that type's slot 'field' is set now,
-   read at run time, a condition code */
-static condition_code_t
-heap_descr_slot(PsycoObject *po, PyObject *descr, defield_t field)
+   the attribute's __class__: that type's slot 'field' as it is now, read
+   at run time */
+static vinfo_t *
+heap_descr_field(PsycoObject *po, PyObject *descr, defield_t field)
 {
     vinfo_t *vd = vinfo_new(CompileTime_New((long)descr));
     vinfo_t *vt = psyco_get_field_offset(po, vd, FMUT(OB_type), 0);
     vinfo_t *vslot;
-    condition_code_t cc;
     vinfo_decref(vd, po);
     if (vt == NULL)
-        return CC_ERROR;
+        return NULL;
     vslot = psyco_get_field(po, vt, field);
     vinfo_decref(vt, po);
+    return vslot;
+}
+
+/* whether that slot is set now, a condition code */
+static condition_code_t
+heap_descr_slot(PsycoObject *po, PyObject *descr, defield_t field)
+{
+    vinfo_t *vslot = heap_descr_field(po, descr, field);
+    condition_code_t cc;
     if (vslot == NULL)
         return CC_ERROR;
     cc = integer_non_null(po, vslot);
     vinfo_decref(vslot, po);
     return cc;
+}
+
+/* After the instance dict didn't have the name: a heap type's descriptor
+   'descr', found before the lookup, with the __get__ 'f' its type had
+   then, as _PyObject_GenericGetAttrWithDict keeps both: the lookup may
+   have run a key's __eq__, which may have removed the class attribute or
+   changed its type (descr is held by the compiled code). */
+static PyObject *
+cimpl_heap_descr_get(descrgetfunc f, PyObject *descr, PyObject *obj,
+                     PyTypeObject *tp)
+{
+    if (f == NULL) {
+        Py_INCREF(descr);
+        return descr;
+    }
+    return f(descr, obj, (PyObject *)tp);
 }
 
 /* the start of every CPython's property object */
@@ -1584,6 +1608,8 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
     } kind;
     PyObject *getter = NULL; /* a property's, if a Python function */
     bool dict_first;         /* a descriptor whose type is a heap type */
+    vinfo_t *vget = NULL;    /* then its type's __get__, read before the
+                                instance dict */
     descrgetfunc f = NULL;
     load_guard_t *guard;
     vinfo_t *v;
@@ -1688,6 +1714,9 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
             return NULL;
         if (runtime_condition_f(po, cc))
             goto generic;
+        vget = heap_descr_field(po, descr, TYPE_tp_descr_get);
+        if (vget == NULL)
+            return NULL;
     }
     else if (descr != NULL)
         f = Py_TYPE(descr)->tp_descr_get;
@@ -1720,16 +1749,18 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
         bool expect_absent = descr != NULL && !dict_first, found;
         v = instance_dict_get(po, obj, tp, name, expect_absent);
         if (v == NULL)
-            return NULL;
+            goto error;
         cc = integer_non_null(po, v);
         if (cc == CC_ERROR) {
             vinfo_decref(v, po);
-            return NULL;
+            goto error;
         }
         found = expect_absent ? runtime_condition_f(po, cc)
                               : runtime_condition_t(po, cc);
         if (found) {
             need_reference(po, v);
+            if (vget != NULL)
+                vinfo_decref(vget, po);
             return v;
         }
         vinfo_decref(v, po);
@@ -1738,8 +1769,13 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
 #if LE_HAS_MANAGED_DICT
 class_attribute:
 #endif
-    if (dict_first)
-        goto generic;
+    if (vget != NULL) {
+        v = psyco_generic_call(po, cimpl_heap_descr_get,
+                               CfCommonNewRefPyObject, "vlvl", vget, descr,
+                               obj, tp);
+        vinfo_decref(vget, po);
+        return v;
+    }
     if (f != NULL)
         return Psyco_META3(po, f, CfCommonNewRefPyObject, "lvl", descr, obj,
                            tp);
@@ -1749,8 +1785,14 @@ class_attribute:
     }
     /* not found: the generic call raises AttributeError */
 generic:
+    if (vget != NULL)
+        vinfo_decref(vget, po);
     return psyco_generic_call(po, generic, CfCommonNewRefPyObject, "vv", obj,
                               vname);
+error:
+    if (vget != NULL)
+        vinfo_decref(vget, po);
+    return NULL;
 }
 
 /* A load from a heap class whose metaclass is type, as type_getattro
@@ -2781,15 +2823,19 @@ cimpl_mega_load(PyObject *obj, PyObject *name, PyObject *out[])
             /* a heap type's descriptor may have become a data one */
             if (descr != NULL && PyDescr_IsData(descr))
                 goto generic;
+            /* the descriptor and its __get__ as found before the dict
+               lookup, which may run a key's __eq__ that removes them */
+            f = descr != NULL ? Py_TYPE(descr)->tp_descr_get : NULL;
+            Py_XINCREF(descr);
             v = mega_instance_attr(obj, e);
             if (v != NULL) {
                 Py_INCREF(v);
+                Py_XDECREF(descr);
                 out[0] = v;
                 return 0;
             }
             if (descr == NULL)
                 goto generic; /* CPython's error */
-            f = Py_TYPE(descr)->tp_descr_get;
             if (f == NULL) {
                 Py_INCREF(descr);
                 v = descr;
@@ -2798,6 +2844,7 @@ cimpl_mega_load(PyObject *obj, PyObject *name, PyObject *out[])
                 v = PyMethod_New(descr, obj);
             else
                 v = f(descr, obj, (PyObject *)Py_TYPE(obj));
+            Py_DECREF(descr);
             goto done;
     }
 generic:
@@ -2815,23 +2862,42 @@ cimpl_mega_method(PyObject *obj, PyObject *name, PyObject *out[])
 {
     mega_entry_t *e = mega_entry(obj, name);
     PyObject *v, *descr;
+    descrgetfunc f;
     if (e == NULL || e->load != MEGA_INSTANCE ||
         (e->descr != NULL && PyDescr_IsData(e->descr)))
         return cimpl_get_method(obj, name, out);
+    /* as cimpl_mega_load's, a heap type's descriptor and its __get__ are
+       those found before the dict lookup */
     descr = e->descr;
+    f = descr != NULL ? Py_TYPE(descr)->tp_descr_get : NULL;
+    Py_XINCREF(descr);
     v = mega_instance_attr(obj, e);
     if (v != NULL) {
         Py_INCREF(v);
+        Py_XDECREF(descr);
         out[0] = v;
         return 0;
     }
-    if (descr != NULL &&
-        (PyFunction_Check(descr) || Py_TYPE(descr) == &PyMethodDescr_Type)) {
-        Py_INCREF(descr);
-        out[0] = descr;
+    if (descr == NULL)
+        return cimpl_get_method(obj, name, out); /* CPython's error */
+    if (PyFunction_Check(descr) || Py_TYPE(descr) == &PyMethodDescr_Type) {
+        out[0] = descr; /* the reference taken */
         return 1;
     }
-    return cimpl_get_method(obj, name, out);
+    if (!(Py_TYPE(descr)->tp_flags & Py_TPFLAGS_HEAPTYPE)) {
+        Py_DECREF(descr);
+        return cimpl_get_method(obj, name, out);
+    }
+    if (f == NULL) {
+        out[0] = descr;
+        return 0;
+    }
+    v = f(descr, obj, (PyObject *)Py_TYPE(obj));
+    Py_DECREF(descr);
+    if (v == NULL)
+        return -1;
+    out[0] = v;
+    return 0;
 }
 
 /* A store at a megamorphic site */
