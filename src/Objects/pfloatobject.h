@@ -67,9 +67,6 @@ PsycoFloat_AS_DOUBLE(PsycoObject *po, vinfo_t *v)
 EXTERNFN vinfo_t *
 PsycoFloat_AsDouble(PsycoObject *po, vinfo_t *op);
 
-/*EXTERNFN condition_code_t float_cmp(PsycoObject* po, vinfo_t* a1, vinfo_t*
-  a2, vinfo_t* b1, vinfo_t* b2, int op);*/
-
 EXTERNFN double
 cimpl_fp_from_long(long value);
 

@@ -15,8 +15,6 @@
 #include "../mechanisms/exc.h"
 #include "../mechanisms/tstate.h"
 
-/*#define MAX3(a,b,c)  ((a)>(b)?((a)>(c)?(a):(c)):(b)>(c)?(b):(c))*/
-
 /*****************************************************************/
 /***   Common constants                                        ***/
 
@@ -313,8 +311,6 @@ psyco_trace_yield(PyFrameObject *frame, PyObject *value);
 /* the same again, detecting megamorphic sites: if many different run-time
    values keep showing up, return 0.  If successfully promoted, return 1.
    In case of exception, return -1. */
-/*EXTERNFN int psyco_atcompiletime_mega(PsycoObject* po, vinfo_t *vi,
-                                        long *out);*/
 EXTERNFN int
 psyco_pyobj_atcompiletime_mega(PsycoObject *po, vinfo_t *vi, PyObject **out);
 /* the same, but only a static type is promoted (psyco_static_type_promotion):

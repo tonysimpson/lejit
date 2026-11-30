@@ -254,8 +254,6 @@ EXTERNFN /* 'unsafe': optimize by silently assuming no overflow is possible */
 EXTERNFN
 vinfo_t *
 integer_sub(PsycoObject *po, vinfo_t *v1, vinfo_t *v2, bool ovf);
-/*EXTERNFN XXX implement me
-  vinfo_t* integer_sub_i(PsycoObject* po, vinfo_t* v1, long value2);*/
 EXTERNFN
 vinfo_t *
 integer_mul(PsycoObject *po, vinfo_t *v1, vinfo_t *v2, bool ovf);
