@@ -364,7 +364,9 @@ CASES = [
     ('missing', [(2,)], {}),
     ('class_changes', [(5,)], {}),
     ('getattr_fallback', [(3,)], {}),
-    ('class_assigned', [(12,)], {}),
+    ('class_assigned', [(12,)],
+     {'clear_type_cache': 'its rounds look up names on so many new classes '
+      'that they push out of the type cache names made afresh before them'}),
     ('stores', [(4,)], {}),
     ('insertion_order', [(4,)], {}),
     ('property_reinit', [(5,)], {}),
