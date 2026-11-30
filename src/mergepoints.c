@@ -726,6 +726,9 @@ _find_merge_points(PyCodeObject *co, const le_instr_t *decoded, int ndecoded,
         extra_assert(
             (in.target >= 0) ==
             ((le_op_flags(opcode) & (LE_OPF_JUMPS | LE_OPF_BRANCHES)) != 0));
+        /* BREAKER_SKIPS is asked of the opcode as CPython wrote it, as
+           ceval asks it: decoding must not change the answer */
+        extra_assert(!BREAKER_SKIPS(in.raw) == !BREAKER_SKIPS(opcode));
         switch (opcode) {
             /* a handler can be entered from anywhere in the block; ceval
                goes on from it at its loop top, which tests eval_breaker */
