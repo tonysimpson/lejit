@@ -9,7 +9,10 @@
  * as CPython would have left it at that point. A record that ends is
  * cleared as CPython clears a generator's frame that ends; one dropped
  * while paused escapes, so that CPython closes the generator, running its
- * finally blocks at the drop.
+ * finally blocks at the drop. A record paused at a yield from that steps
+ * another record names it in its gi_weakreflist (pycompiler.c:
+ * chain_word_store), so that a step of the chain's top can step its
+ * innermost directly (eval_hook.c:le_gen_chain_send_status).
  */
 #include "genrecord.h"
 #include "../vcompiler.h"
@@ -123,6 +126,7 @@ le_gen_record_new(PyObject *func, long start, long nstack)
     r->gi_exc_state.exc_value = NULL;
     r->gi_exc_state.previous_item = NULL;
     r->gi_frame_state = FRAME_CREATED;
+    r->gi_weakreflist = NULL; /* the record its yield from steps */
     le_frame_init_gen(le_record_frame(r), (PyFunctionObject *)func, (int)start,
                       LE_FRAME_OWNED_BY_RECORD);
     for (i = 0; i < nstack; i++)
@@ -676,6 +680,7 @@ record_escape(le_gen_record_t *r)
     if (f != NULL && !le_frame_executing(f) && words_escape(f) < 0)
         return -1;
     LE_STAT(le_stat_gen_records[f == NULL ? 4 : 1]++);
+    r->gi_weakreflist = NULL; /* a generator's weak references from now */
     ((PyObject *)r)->ob_type = &PyGen_Type;
     if (f != NULL && !LE_GC_IS_TRACKED(f))
         PyObject_GC_Track(f);

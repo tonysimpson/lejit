@@ -650,6 +650,33 @@ le_gen_direct_send_end(PyThreadState *ts, PyObject *gen, PyObject *result);
 EXTERNFN int
 le_gen_direct_send_status(PyThreadState *ts, PyObject *gen, PyObject *result,
                           PyObject *out[]);
+/* A paused chain of records, each paused at a yield from that steps
+   the next (pycompiler.c:yield_resumable, whose word gi_weakreflist says
+   which), is stepped at its innermost: what compiled code calls in place
+   of a step of the record 'top', on thread 'ts' (psyfunc.c:gen_send),
+   which counts its levels itself. The value sent is 'sent',
+   borrowed. As le_gen_direct_send_status, le_gen_direct_send_end and
+   le_gen_direct_end return for the same step (eval_hook.c). */
+EXTERNFN int
+le_gen_chain_send_status(PyThreadState *ts, PyObject *top, PyObject *sent,
+                         PyObject *out[]);
+EXTERNFN PyObject *
+le_gen_chain_send(PyThreadState *ts, PyObject *top, PyObject *sent);
+EXTERNFN PyObject *
+le_gen_chain_next(PyThreadState *ts, PyObject *top, PyObject *sent);
+/* the record of a chain whose step has just ended (le_gen_chain_send_status),
+   its outcome kept for its parent's yield from, whose send takes it
+   (le_gen_chain_take): as le_iter_send would give it */
+EXTERNVAR PyObject *le_gen_chain_ended;
+EXTERNFN int
+le_gen_chain_take(PyObject *out[]);
+/* the tag on the word of a record that a chain's step runs, with the
+   chain's top record in the rest of the word (frames.c lists the levels
+   between) */
+#define LE_GEN_CHAIN_TOP 1
+/* the most levels a chain's step skips: a deeper chain is stepped again
+   from there, by the innermost's own yield from */
+#define LE_GEN_CHAIN_MAX 128
 /* the value an async generator's yield in compiled code parked in the
    frame of 'gen' as it returned psyco_async_gen_yielded, taken
    (eval_hook.c) */

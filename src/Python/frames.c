@@ -2758,6 +2758,157 @@ walk_back(le_frame_t **f, PyFrameObject **fo)
     *fo = p != NULL ? le_frame_object_made(p) : NULL;
 }
 
+/* A chain's step (eval_hook.c:le_gen_chain_send_status) runs one level
+   from C, its word tagged with the chain's top: the levels between,
+   which it skips, are as CPython has them while their yield froms' sends
+   run. Each is marked so as a walk passes it: running, at its send, its
+   caller the level above (the top's the run's caller). The step puts
+   them back as it ends (psyco_gen_chain_unmark). */
+typedef struct {
+    PyGenObject *gen;
+    PyObject *top;
+#if LE_HAS_INTERPRETER_FRAME
+    _Py_CODEUNIT *place;
+    int8_t state;
+#else
+    int lasti, running;
+#endif
+} chain_mark_t;
+static chain_mark_t *chain_marks;
+static int chain_marks_room;
+DEFINEVAR int psyco_gen_chain_marks = 0;
+
+#if LE_HAS_INTERPRETER_FRAME
+#define CHAIN_FRAME(g) ((le_frame_t *)((char *)(g) + LE_GEN_FRAME_OFS))
+/* the place of a frame paused at a yield from's yield while the send
+   before it runs, as CPython gives it */
+static int
+chain_send_lasti(le_frame_t *f)
+{
+    PyCodeObject *co = le_frame_code(f);
+    le_code_t c = le_code(co);
+    int yield = (int)((char *)LE_FRAME_PLACE(f) - (char *)_PyCode_CODE(co)) -
+                LE_HAS_FRAME_INSTR_PTR * LE_UNIT;
+    int pos, send = -1;
+    for (pos = 0; pos < yield && pos < c.size; pos = le_instr(c, pos).next)
+        if (le_instr(c, pos).op == SEND)
+            send = pos;
+    return send < 0 ? le_frame_lasti(f)
+                    : le_lasti_of(psyco_call_lasti(co, send));
+}
+#else
+#define CHAIN_FRAME(g) ((g)->gi_frame)
+#endif
+
+static void
+chain_mark(PyGenObject *g, PyObject *top, le_frame_t *back)
+{
+    le_frame_t *f = CHAIN_FRAME(g);
+    chain_mark_t *m;
+    int i;
+    for (i = 0; i < psyco_gen_chain_marks; i++)
+        if (chain_marks[i].gen == g)
+            return;
+    if (psyco_gen_chain_marks == chain_marks_room) {
+        int room = chain_marks_room * 2 + 16;
+        chain_mark_t *more =
+            PyMem_Realloc(chain_marks, room * sizeof(chain_mark_t));
+        if (more == NULL)
+            OUT_OF_MEMORY();
+        chain_marks = more;
+        chain_marks_room = room;
+    }
+    m = &chain_marks[psyco_gen_chain_marks++];
+    m->gen = g;
+    m->top = top;
+#if LE_HAS_INTERPRETER_FRAME
+    m->place = LE_FRAME_PLACE(f);
+    m->state = g->gi_frame_state;
+    le_frame_set_lasti(f, chain_send_lasti(f));
+    g->gi_frame_state = FRAME_EXECUTING;
+    f->previous = back;
+#else
+    /* the YIELD_FROM itself, as ceval runs it */
+    m->lasti = f->f_lasti;
+    m->running = le_pyframe_mark_running(f);
+    f->f_lasti += LE_HAS_LASTI_IN_INSTRUCTIONS ? 1 : LE_UNIT;
+    Py_XINCREF(back);
+    f->f_back = back;
+#endif
+}
+
+DEFINEFN void
+psyco_gen_chain_unmark(PyObject *top, int escape)
+{
+    int i, n = 0;
+    for (i = 0; i < psyco_gen_chain_marks; i++) {
+        chain_mark_t *m = &chain_marks[i];
+        PyGenObject *g = m->gen;
+        le_frame_t *f = CHAIN_FRAME(g);
+        PyObject *gen;
+        if (m->top != top) {
+            chain_marks[n++] = *m;
+            continue;
+        }
+#if LE_HAS_INTERPRETER_FRAME
+        LE_FRAME_PLACE(f) = m->place;
+        g->gi_frame_state = m->state;
+        f->previous = NULL;
+        if (!escape || f->frame_obj == NULL)
+            continue;
+#else
+        f->f_lasti = m->lasti;
+        le_pyframe_unmark_running(f, m->running);
+        Py_CLEAR(f->f_back);
+        if (!escape || Py_REFCNT(f) == 1)
+            continue;
+#endif
+        /* a frame made for it: it becomes its generator, as a record
+           does at a pause with one */
+        gen = le_gen_record_real((PyObject *)g);
+        if (gen == NULL)
+            PyErr_Clear();
+        Py_XDECREF(gen);
+    }
+    psyco_gen_chain_marks = n;
+}
+
+/* the skipped levels above the level whose frame 'f' a chain's step runs,
+   marked, visited innermost first; the callback's result, or NULL */
+static PyObject *
+visit_skipped(le_frame_t *f,
+              PyObject *(*callback)(const visited_frame_t *, void *),
+              void *data)
+{
+    PyGenObject *g, *lv[LE_GEN_CHAIN_MAX + 1], *c;
+    PyObject *result = NULL;
+    uintptr_t w;
+    int n = 0, i;
+    if (!le_frame_is_gen(f))
+        return NULL;
+    g = le_frame_gen(f);
+    w = (uintptr_t)g->gi_weakreflist;
+    if (Py_TYPE(g) != &le_gen_record_type || !(w & LE_GEN_CHAIN_TOP))
+        return NULL;
+    for (c = (PyGenObject *)(w & ~(uintptr_t)LE_GEN_CHAIN_TOP); c != g;
+         c = (PyGenObject *)c->gi_weakreflist) {
+        if (c == NULL || ((uintptr_t)c & LE_GEN_CHAIN_TOP) ||
+            Py_TYPE(c) != &le_gen_record_type || n == LE_GEN_CHAIN_MAX)
+            return NULL;
+        lv[n++] = c;
+    }
+    for (i = 0; i < n; i++)
+        chain_mark(lv[i], (PyObject *)lv[0],
+                   i == 0 ? le_frame_back(f) : CHAIN_FRAME(lv[i - 1]));
+    while (result == NULL && n-- > 0) {
+        le_frame_t *lf = CHAIN_FRAME(lv[n]);
+        visited_frame_t real = {NULL, NULL, lf,   le_frame_object_made(lf),
+                                NULL, 0,    NULL, -1};
+        result = callback(&real, data);
+    }
+    return result;
+}
+
 /* the run 'fstart''s compiled frames, innermost first, then its own: the
    real frame 'f' (with frame object 'fo') or a frameless run's. The
    callback's result, or NULL; *returning: its own frame is clearing its
@@ -2857,7 +3008,10 @@ visit_run(FrameRuntime *fstart, le_frame_t *f, PyFrameObject *fo,
     v.entry = 0;
     v.run = f == NULL ? fstart : NULL;
     v.lasti = lasti;
-    return callback(&v, data);
+    result = callback(&v, data);
+    if (result == NULL && f != NULL)
+        result = visit_skipped(f, callback, data);
+    return result;
 }
 
 static PyObject *
