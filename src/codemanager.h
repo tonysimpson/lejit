@@ -55,7 +55,8 @@ psyco_codestats_buffer(const char *kind, code_t *start, code_t *end);
    block is registered at a merge point. It is made at the start
    of a new extent (psyco_new_code_buffer) or where the code being written
    has got to (psyco_proxy_code_buffer, a proxy), and lives as long as its
-   owner (codemanager.c, "Blocks"). */
+   owner (codemanager.c, "Blocks"), or a parked state that reads its
+   snapshot (dispatcher.h). */
 struct CodeBufferObject_s {
     PyObject_HEAD void *codestart;
     FrozenPsycoObject snapshot;

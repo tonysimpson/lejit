@@ -2730,6 +2730,7 @@ psyco_guard_abandon(void)
     PyObject *type, *value, *tb;
     /* nothing below may run out of memory under this guard again */
     psyco_compile_guard = g->prev;
+    psyco_park_offer(NULL, NULL);
     while (njournal > g->njournal) {
         CodeBufferObject *b = journal[--njournal];
         if (b->ge != NULL)
@@ -2823,7 +2824,8 @@ codebuf_new(PsycoObject *po, global_entries_t *ge, code_t *codestart,
     else {
         if (is_respawning(po))
             Py_FatalError("psyco: internal bug: respawning in codebuf_new()");
-        fpo_build(&b->snapshot, po);
+        if (ge != NULL || !psyco_park_take(&b->snapshot, po, b))
+            fpo_build(&b->snapshot, po);
         if (ge != NULL) {
             if (tp == &CodeBufferShort_Type)
                 psyco_summary_build_short(&b->summary.head, &po->vlocals);

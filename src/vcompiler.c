@@ -826,8 +826,11 @@ do_resume_coding_body(coding_pause_t *cp)
        kept until it is done, for a compile that runs out of memory to start
        again from. */
     vinfo_t *unused;
-    code_t *target =
-        (cp->resume_fn)(psyco_unpark(&cp->state, &unused), cp + 1);
+    PsycoObject *po = psyco_unpark(&cp->state, &unused);
+    code_t *target;
+    psyco_park_offer(&cp->state, po);
+    target = (cp->resume_fn)(po, cp + 1);
+    psyco_park_offer(NULL, NULL);
 
     /* then fix the jump to point to 'target' */
     change_cond_jump_target(cp->jump_to_fix, target);
