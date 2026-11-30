@@ -245,6 +245,11 @@ SKIPPED = {
         'test.test_ctypes.test_refcounts.RefcountTestCase.test_1 '
         'test.test_ctypes.test_refcounts.RefcountTestCase.test_refcount '
         'test.test_ctypes.test_stringptr.StringPtrTestCase.test__POINTER_c_char',
+    "leaves two multiprocessing managers to the gc; when a collection "
+    "frees one while a later test has socket.socket patched with a mock, "
+    "the manager's finaliser connects through the mock and closes fd 1 "
+    '(the mock as a handle is 1), so the run loses its stdout; plain too':
+        'test.test_logging.ConfigDictTest.test_multiprocessing_queues',
     "a dead test's __del__ runs its event loop until a queue is joined, "
     'which a task finalised before it never does; plain 3.9 hangs the same '
     'when full collections come at other moments (gc.set_threshold(200, 3, 3))':
