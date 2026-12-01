@@ -562,8 +562,7 @@ EXTERNFN void
 PsycoInstance_ForgetDropped(PsycoObject *po);
 EXTERNFN int
 le_instance_fill(PyObject *obj, Py_ssize_t s, PyObject *value);
-/* At a return of v that reaches a compact instance, the head of a
-   structure of them: every virtual instance in v made compact, as a
+/* At a return of v: every virtual instance in v made compact, as a
    call's arguments are (PsycoInstance_MakeCompact), so that a compiled
    caller is given the blocks; 1, 0 or -1 likewise. */
 EXTERNFN int
