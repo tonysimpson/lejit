@@ -536,6 +536,12 @@ EXTERNFN bool
 psyco_limit_nested_weight_ex(PsycoObject *po, vinfo_array_t *array,
                              int nw_index, signed char nw_end,
                              bool (*spared)(vinfo_t *));
+/* the same, each virtual past the limit made real or compact by
+   'settle' */
+EXTERNFN bool
+psyco_limit_nested_weight_settle(PsycoObject *po, vinfo_array_t *array,
+                                 int nw_index, signed char nw_end,
+                                 bool (*settle)(PsycoObject *, vinfo_t *));
 EXTERNFN long
 direct_read_vinfo(vinfo_t *vi, char *data);
 EXTERNFN PyObject *

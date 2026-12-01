@@ -1451,6 +1451,7 @@ psyco_stack_pointer(PsycoObject *po)
 #define REBIND_MAX 8
 struct rebind_s {
     vinfo_t *v[REBIND_MAX];
+    vinfo_t *old[REBIND_MAX];
     int stack[REBIND_MAX];
     int n;
 };
@@ -1467,6 +1468,8 @@ rebind_pairs(struct rebind_s *r, vinfo_t *old, vinfo_t *v)
             RUNTIME_STACK(v) == RUNTIME_STACK_NONE &&
             !RUNTIME_REG_IS_NONE(v) && r->n < REBIND_MAX) {
             r->v[r->n] = v;
+            vinfo_incref(old);
+            r->old[r->n] = old;
             r->stack[r->n] = RUNTIME_STACK(old);
             r->n++;
         }
@@ -1493,9 +1496,21 @@ psyco_rebind_local(PsycoObject *po, vinfo_t **slot, vinfo_t *v)
     *slot = v;
     if (r.n == 0)
         return;
+    /* an old part kept past the release (a compact block noted to free,
+       pobject.c:PsycoInstance_Dropped) moves to a register; the others
+       go as the release would have let them */
+    for (i = 0; i < r.n; i++)
+        if (r.old[i]->refcount == 1) {
+            vinfo_decref(r.old[i], po);
+            r.old[i] = NULL;
+        }
     BEGIN_CODE
     for (i = 0; i < r.n; i++) {
-        vinfo_t *w = r.v[i];
+        vinfo_t *w = r.v[i], *old = r.old[i];
+        if (old != NULL && RUNTIME_STACK(old) == r.stack[i]) {
+            RTVINFO_IN_REG(old);
+            SET_RUNTIME_STACK_TO_NONE(old);
+        }
         /* the release may have spilled it */
         if (RUNTIME_STACK(w) != RUNTIME_STACK_NONE || RUNTIME_REG_IS_NONE(w) ||
             r.stack[i] > po->stack_depth)
@@ -1504,6 +1519,7 @@ psyco_rebind_local(PsycoObject *po, vinfo_t **slot, vinfo_t *v)
         SET_RUNTIME_STACK_TO(w, r.stack[i]);
     }
     END_CODE
+    for (i = 0; i < r.n; i++) vinfo_xdecref(r.old[i], po);
 }
 
 DEFINEFN
@@ -1611,6 +1627,18 @@ psyco_double_in(PsycoObject *po, vinfo_t *vbase, long offset)
     MOVSD_XMM_O(XMM_HW(rg), RUNTIME_REG(vbase), offset);
     END_CODE
     return new_rtvinfo(po, rg, false, false);
+}
+
+DEFINEFN
+condition_code_t
+psyco_int16_nonzero_in(PsycoObject *po, vinfo_t *vbase, long offset)
+{
+    BEGIN_CODE
+    NEED_CC();
+    RTVINFO_IN_REG(vbase);
+    CMP_I16_WO(0, getreg(vbase->source), offset);
+    END_CODE
+    return CC_NE;
 }
 
 DEFINEFN
