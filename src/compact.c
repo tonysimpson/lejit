@@ -14,11 +14,11 @@
  *
  * A block holds references to real objects: its own real object once it
  * is made real, until compiled code holds no compact instance
- * (le_compact_forget), and its real slots. Every block is listed, hidden from the
- * collector; when a collection's marking ends, the blocks it didn't mark
+ * (le_compact_forget), and its real slots. Every block is listed, hidden from
+ * the collector; when a collection's marking ends, the blocks it didn't mark
  * leave the list and their references are kept to be dropped where Python
- * code may run: at CPython's next collection, in le_compact_collect, or in
- * a pending call once many wait. A collector
+ * code may run: in le_compact_collect, or in a pending call once many
+ * wait. A collector
  * that frees only what it doesn't reach never visits the dead blocks
  * itself.
  */
@@ -31,15 +31,15 @@
 #include <pthread.h>
 
 static bool heap_ready = false;
-static bool dropping = false;     /* in drop_dead */
-static bool drop_asked = false;   /* the pending call is queued */
-static char *scanned_top = NULL;  /* the stack top the collector scans */
+static bool dropping = false;    /* in drop_dead */
+static bool drop_asked = false;  /* the pending call is queued */
+static char *scanned_top = NULL; /* the stack top the collector scans */
 
-/* Dead references wait for a collection of CPython's (its gc.callbacks
-   entry) or gc.collect(), unless there are this many: a pending call sets
-   the eval breaker, which compiled code answers by making its compact
-   instances real (a call that may run Python) */
-#define DROP_SOON 65536
+/* Dead references wait for gc.collect() or the gc functions that list
+   objects, or until there are this many, when a pending call drops them:
+   it sets the eval breaker, which compiled code answers by making its
+   compact instances real (a call that may run Python) */
+#define DROP_SOON 4096
 
 /* every block, hidden (GC_HIDE_POINTER) */
 static GC_hidden_pointer *blocks = NULL;
@@ -57,9 +57,8 @@ static _Thread_local char *thread_lo, *thread_hi;
 static char *
 stack_top(void)
 {
-    char here, *sp = &here;
 #if LE_STACK_SEGMENTS
-    char *seg = le_stack_top(sp);
+    char here, *seg = le_stack_top(&here);
     if (seg != NULL)
         return seg;
 #endif
@@ -164,14 +163,15 @@ collection_event(GC_EventType event)
 
 /*** Hooks into gc ***/
 
-/* gc.get_objects(), gc.get_referrers() and gc.get_referents() collect the
-   compact heap first, so that what only dead blocks held is gone, as it
-   is in CPython; a full collection collects it too, from a gc.callbacks
-   entry. No live block is in reach of either: they are calls that may
-   run Python code. */
-static const char *const gc_listers[] = {"get_objects", "get_referrers",
-                                         "get_referents"};
-#define NLISTERS 3
+/* gc.collect(), gc.get_objects(), gc.get_referrers() and gc.get_referents()
+   collect the compact heap first, so that what only dead blocks held is
+   gone, as it is in CPython. No live block is in reach of them: they are
+   calls that may run Python code. They are wrapped once the program has
+   imported gc, as any program calling them has: importing it here would
+   run importlib's Python code, which LeJIT compiles, in every program. */
+static const char *const gc_listers[] = {"collect", "get_objects",
+                                         "get_referrers", "get_referents"};
+#define NLISTERS 4
 static PyMethodDef lister_defs[NLISTERS];
 static bool hooks_in = false;
 
@@ -194,43 +194,17 @@ lister_fastcall(PyObject *original, PyObject *const *args, Py_ssize_t nargs,
 }
 #endif
 
-static PyObject *
-gc_callback(PyObject *self, PyObject *args)
-{
-    const char *phase;
-    PyObject *info, *gen;
-    if (!PyArg_ParseTuple(args, "sO", &phase, &info))
-        return NULL;
-    if (strcmp(phase, "start") == 0 &&
-        PyThreadState_GET()->interp == PyInterpreterState_Main()) {
-        gen = PyDict_Check(info) ? PyDict_GetItemString(info, "generation")
-                                 : NULL;
-        if (gen != NULL && PyLong_Check(gen) && PyLong_AsLong(gen) == 2)
-            le_compact_collect();
-        else
-            le_compact_collect_dead();
-    }
-    Py_RETURN_NONE;
-}
-
-static PyMethodDef gc_callback_def = {"le_compact_collect", gc_callback,
-                                      METH_VARARGS, NULL};
-
 static int
 hooks_pending(void *unused)
 {
-    PyObject *gc, *callbacks = NULL, *cb = NULL, *name = NULL;
+    PyObject *gc = NULL, *name;
     int i;
     if (hooks_in)
         return 0;
-    gc = PyImport_ImportModule("gc");
-    if (gc == NULL)
-        goto done;
     name = PyUnicode_FromString("gc");
-    callbacks = PyObject_GetAttrString(gc, "callbacks");
-    cb = PyCFunction_New(&gc_callback_def, NULL);
-    if (name == NULL || callbacks == NULL || !PyList_Check(callbacks) ||
-        cb == NULL || PyList_Append(callbacks, cb) < 0)
+    if (name != NULL)
+        gc = PyImport_GetModule(name);
+    if (gc == NULL)
         goto done;
     for (i = 0; i < NLISTERS; i++) {
         PyObject *original = PyObject_GetAttrString(gc, gc_listers[i]);
@@ -263,8 +237,6 @@ hooks_pending(void *unused)
     hooks_in = true;
 done:
     PyErr_Clear(); /* not in: tried again at the next drop */
-    Py_XDECREF(cb);
-    Py_XDECREF(callbacks);
     Py_XDECREF(name);
     Py_XDECREF(gc);
     return 0;
@@ -324,8 +296,7 @@ le_compact_collect_dead(void)
     if (dropping)
         return;
     dropping = true;
-    while (ndead > 0)
-        Py_DECREF(dead_refs[--ndead]);
+    while (ndead > 0) Py_DECREF(dead_refs[--ndead]);
     dropping = false;
 }
 
@@ -341,8 +312,7 @@ le_compact_collect(void)
 /* the real object of block c, made if it isn't yet, borrowed; NULL with
    an exception */
 static PyObject *
-real_of(le_compact_t *c, le_compact_t ***stack, Py_ssize_t *n,
-        Py_ssize_t *cap)
+real_of(le_compact_t *c, le_compact_t ***stack, Py_ssize_t *n, Py_ssize_t *cap)
 {
     PyObject *r;
     if (c->head == LE_COMPACT_TAG) {
@@ -414,20 +384,19 @@ le_compact_real(le_compact_t *c)
         le_compact_t *b = stack[--n];
         PyObject *obj = (PyObject *)(b->head & ~(uintptr_t)LE_COMPACT_TAG);
         Py_ssize_t i, nset = 0;
-        for (s = 0; s < b->nslots; s++)
-            nset += b->slots[s] != 0;
+        for (s = 0; s < b->nslots; s++) nset += b->slots[s] != 0;
         for (i = 0, s = -1; i < nset; i++) {
             uintptr_t w;
             PyObject *value;
             if (b->order != 0)
                 s = (Py_ssize_t)((b->order >> (4 * i)) & 15);
             else
-                while (b->slots[++s] == 0)
-                    ;
+                while (b->slots[++s] == 0);
             w = b->slots[s];
             if (w & LE_COMPACT_TAG) {
-                value = real_of((le_compact_t *)(w & ~(uintptr_t)LE_COMPACT_TAG),
-                                &stack, &n, &cap);
+                value =
+                    real_of((le_compact_t *)(w & ~(uintptr_t)LE_COMPACT_TAG),
+                            &stack, &n, &cap);
                 if (value == NULL) {
                     Py_DECREF(r);
                     goto fail;
