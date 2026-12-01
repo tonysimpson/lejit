@@ -2363,6 +2363,7 @@ le_list_as_tuple(le_compact_list_t *c)
 {
     PyObject *t, *r;
     Py_ssize_t i;
+    bool object;
     if (c->head & LE_COMPACT_TAG) {
         r = le_compact_real((le_compact_t *)c);
         if (r == NULL)
@@ -2372,8 +2373,15 @@ le_list_as_tuple(le_compact_list_t *c)
         return t;
     }
     t = PyTuple_New(c->size);
+    object = LE_LIST_KIND(LAYOUT_OF(c)) == LE_LIST_OBJECT;
     for (i = 0; t != NULL && i < c->size; i++) {
-        PyObject *item = le_list_item(c, i);
+        PyObject *item;
+        if (object && !(c->items[i] & LE_COMPACT_TAG)) {
+            item = (PyObject *)c->items[i];
+            Py_INCREF(item);
+        }
+        else
+            item = le_list_item(c, i);
         if (item == NULL)
             Py_CLEAR(t);
         else
@@ -2387,6 +2395,359 @@ le_list_sizeof(le_compact_list_t *c)
 {
     return (Py_ssize_t)sizeof(*c) +
            c->allocated * (Py_ssize_t)sizeof(uintptr_t);
+}
+
+/*** Builtins on compact lists ***/
+
+/* item i's raw value of a list of raw items, or a repeat of a raw value:
+   the int an int, True or False is; a double's bits otherwise */
+static inline uintptr_t
+raw_word(le_compact_list_t *c, int repeated, Py_ssize_t i)
+{
+    switch (repeated) {
+        case -1:
+            return c->items[i];
+        case LE_SLOT_TRUE:
+            return 1;
+        case LE_SLOT_FALSE:
+        case LE_SLOT_NONE:
+            return 0;
+    }
+    return c->value;
+}
+
+static inline double
+word_double(uintptr_t w)
+{
+    double d;
+    memcpy(&d, &w, sizeof(d));
+    return d;
+}
+
+DEFINEFN long
+le_list_sum_ints(le_compact_list_t *c)
+{
+    int repeated = LE_LIST_REPEATED(LE_LIST_KIND(LAYOUT_OF(c)));
+    long total = 0;
+    Py_ssize_t i;
+    for (i = 0; i < c->size; i++)
+        if (__builtin_add_overflow(total, (long)raw_word(c, repeated, i),
+                                   &total) ||
+            total == LONG_MIN)
+            return LONG_MIN;
+    return total;
+}
+
+DEFINEFN long
+le_list_minmax_ints(le_compact_list_t *c, long is_min)
+{
+    int repeated = LE_LIST_REPEATED(LE_LIST_KIND(LAYOUT_OF(c)));
+    long best = (long)raw_word(c, repeated, 0);
+    Py_ssize_t i;
+    for (i = 1; i < c->size; i++) {
+        long x = (long)raw_word(c, repeated, i);
+        if (is_min ? x < best : x > best)
+            best = x;
+    }
+    return best;
+}
+
+DEFINEFN double
+le_list_minmax_floats(le_compact_list_t *c, long is_min)
+{
+    int repeated = LE_LIST_REPEATED(LE_LIST_KIND(LAYOUT_OF(c)));
+    double best = word_double(raw_word(c, repeated, 0));
+    Py_ssize_t i;
+    for (i = 1; i < c->size; i++) {
+        double x = word_double(raw_word(c, repeated, i));
+        if (is_min ? x < best : x > best)
+            best = x;
+    }
+    return best;
+}
+
+DEFINEFN long
+le_list_truth(le_compact_list_t *c, long all)
+{
+    int kind = LE_LIST_KIND(LAYOUT_OF(c)), repeated = LE_LIST_REPEATED(kind);
+    Py_ssize_t i;
+    if (repeated >= 0)
+        kind = repeated;
+    for (i = 0; i < c->size; i++) {
+        uintptr_t w =
+            raw_word(c, LE_LIST_REPEATED(LE_LIST_KIND(LAYOUT_OF(c))), i);
+        bool truth = kind == LE_LIST_FLOAT ? word_double(w) != 0.0 : w != 0;
+        if (truth != (bool)all)
+            return !all;
+    }
+    return all;
+}
+
+/* a stable merge sort of n words, through 'tmp' (room for n), by 'less':
+   runs of SORT_RUN by insertion, then merged in pairs */
+#define SORT_RUN 16
+static inline __attribute__((always_inline)) void
+words_sort(uintptr_t *w, uintptr_t *tmp, Py_ssize_t n,
+           bool (*less)(uintptr_t, uintptr_t))
+{
+    Py_ssize_t width, i, j;
+    for (i = 0; i < n; i += SORT_RUN) {
+        Py_ssize_t end = i + SORT_RUN < n ? i + SORT_RUN : n;
+        for (j = i + 1; j < end; j++) {
+            uintptr_t x = w[j];
+            Py_ssize_t k = j;
+            for (; k > i && less(x, w[k - 1]); k--) w[k] = w[k - 1];
+            w[k] = x;
+        }
+    }
+    for (width = SORT_RUN; width < n; width *= 2) {
+        for (i = 0; i < n; i += 2 * width) {
+            Py_ssize_t a = i, mid = i + width < n ? i + width : n;
+            Py_ssize_t b = mid, end = i + 2 * width < n ? i + 2 * width : n;
+            Py_ssize_t k = i;
+            while (a < mid && b < end)
+                tmp[k++] = less(w[b], w[a]) ? w[b++] : w[a++];
+            while (a < mid) tmp[k++] = w[a++];
+            while (b < end) tmp[k++] = w[b++];
+        }
+        memcpy(w, tmp, n * sizeof(uintptr_t));
+    }
+}
+
+static bool
+int_less(uintptr_t a, uintptr_t b)
+{
+    return (long)a < (long)b;
+}
+
+static bool
+float_less(uintptr_t a, uintptr_t b)
+{
+    return word_double(a) < word_double(b);
+}
+
+DEFINEFN int
+le_list_sort(le_compact_list_t *c)
+{
+    int kind = LE_LIST_KIND(LAYOUT_OF(c));
+    uintptr_t *tmp;
+    if ((kind != LE_LIST_INT && kind != LE_LIST_FLOAT) || c->size < 2)
+        return 0;
+    tmp = PyMem_Malloc(c->size * sizeof(uintptr_t));
+    if (tmp == NULL) {
+        PyErr_NoMemory();
+        return -1;
+    }
+    if (kind == LE_LIST_INT)
+        words_sort(c->items, tmp, c->size, int_less);
+    else
+        words_sort(c->items, tmp, c->size, float_less);
+    PyMem_Free(tmp);
+    return 0;
+}
+
+DEFINEFN le_compact_list_t *
+le_list_sorted(le_compact_list_t *c)
+{
+    le_layout_t *l = LAYOUT_OF(c);
+    le_compact_list_t *r;
+    if (LE_LIST_REPEATED(LE_LIST_KIND(l)) >= 0)
+        return le_list_repeat(l, c->size, c->value);
+    /* list(x) of a list, as PySequence_List makes it: one resize */
+    r = le_list_new(l, c->size, le_list_grown(0, 0, c->size), c->items);
+    if (r != NULL && le_list_sort(r) < 0)
+        return NULL;
+    return r;
+}
+
+/* the words of a, then of b, both of one array kind, or one of them
+   empty: list_concat's list, of PyList_New's room */
+DEFINEFN le_compact_list_t *
+le_list_concat(le_compact_list_t *a, le_compact_list_t *b, le_layout_t *to)
+{
+    le_compact_list_t *r;
+    Py_ssize_t n;
+    if (a->size > PY_SSIZE_T_MAX - b->size) {
+        PyErr_NoMemory();
+        return NULL;
+    }
+    n = a->size + b->size;
+    r = le_list_new(to, a->size, n, a->items);
+    if (r == NULL || b->size == 0)
+        return r;
+    if (LE_LIST_KIND(to) == LE_LIST_OBJECT) {
+        Py_ssize_t i;
+        for (i = 0; i < b->size; i++) {
+            uintptr_t w = b->items[i];
+            if (w & LE_COMPACT_TAG)
+                le_compact_link(w);
+            else
+                Py_INCREF((PyObject *)w);
+        }
+    }
+    memcpy(r->items + a->size, b->items, b->size * sizeof(uintptr_t));
+    r->size = n;
+    return r;
+}
+
+/* list_repeat of a list of an array kind */
+DEFINEFN le_compact_list_t *
+le_list_mul(le_compact_list_t *c, Py_ssize_t n)
+{
+    le_layout_t *l = LAYOUT_OF(c);
+    le_compact_list_t *r;
+    Py_ssize_t size = c->size, i;
+    if (n < 0)
+        n = 0;
+    if (size > 0 && n > PY_SSIZE_T_MAX / size) {
+        PyErr_NoMemory();
+        return NULL;
+    }
+    if (LE_LIST_REPEATED(LE_LIST_KIND(l)) >= 0)
+        return le_list_repeat(l, size * n, c->value);
+    if (size * n == 0)
+        return le_list_new(l, 0, 0, NULL);
+    r = le_list_new(l, size, size * n, c->items);
+    if (r == NULL)
+        return NULL;
+    for (i = 1; i < n; i++) {
+        if (LE_LIST_KIND(l) == LE_LIST_OBJECT) {
+            Py_ssize_t k;
+            for (k = 0; k < size; k++) {
+                uintptr_t w = c->items[k];
+                if (w & LE_COMPACT_TAG)
+                    le_compact_link(w);
+                else
+                    Py_INCREF((PyObject *)w);
+            }
+        }
+        memcpy(r->items + i * size, c->items, size * sizeof(uintptr_t));
+    }
+    r->size = size * n;
+    return r;
+}
+
+/* An iterator over a compact list's items, for CPython's own builtins
+   given a list that stays compact: it reads the list as list_iterator
+   reads a list, its size again at each step, and the real list instead
+   once C code made it real. Each item is as le_list_item gives it. Only
+   the C call that made it holds it, and compiled code holds the block
+   across that call. */
+typedef struct {
+    PyObject_HEAD le_compact_list_t *list;
+    Py_ssize_t index;
+} block_iter_t;
+
+static PyObject *
+block_iter_next(block_iter_t *it)
+{
+    le_compact_list_t *c = it->list;
+    PyObject *item;
+    if (c == NULL)
+        return NULL;
+    if (c->head & LE_COMPACT_TAG) {
+        PyObject *l = (PyObject *)LE_COMPACT_POINTER(c->head);
+        if (it->index < PyList_GET_SIZE(l)) {
+            item = PyList_GET_ITEM(l, it->index++);
+            Py_INCREF(item);
+            return item;
+        }
+    }
+    else if (it->index < c->size)
+        return le_list_item(c, it->index++);
+    it->list = NULL;
+    return NULL;
+}
+
+static void
+block_iter_dealloc(block_iter_t *it)
+{
+    PyObject_Free(it);
+}
+
+static PyTypeObject block_iter_type = {
+    PyVarObject_HEAD_INIT(NULL, 0) "list_iterator",
+    sizeof(block_iter_t),
+    0,
+    (destructor)block_iter_dealloc,
+};
+
+DEFINEFN PyObject *
+le_list_iter(le_compact_list_t *c)
+{
+    block_iter_t *it;
+    if (block_iter_type.tp_iternext == NULL) {
+        block_iter_type.tp_flags = Py_TPFLAGS_DEFAULT;
+        block_iter_type.tp_iter = PyObject_SelfIter;
+        block_iter_type.tp_iternext = (iternextfunc)block_iter_next;
+        if (PyType_Ready(&block_iter_type) < 0) {
+            block_iter_type.tp_iternext = NULL;
+            return NULL;
+        }
+    }
+    it = PyObject_New(block_iter_t, &block_iter_type);
+    if (it == NULL)
+        return NULL;
+    it->list = c;
+    it->index = 0;
+    return (PyObject *)it;
+}
+
+/* one iterator kept for the next call, as CPython keeps freed objects */
+static block_iter_t *spare_iter = NULL;
+
+DEFINEFN PyObject *
+le_list_call_with(PyObject *fn, le_compact_list_t *c, PyObject *arg)
+{
+    block_iter_t *it = spare_iter;
+    PyObject *r;
+    if (it != NULL) {
+        spare_iter = NULL;
+        it->list = c;
+        it->index = 0;
+    }
+    else if ((it = (block_iter_t *)le_list_iter(c)) == NULL)
+        return NULL;
+    r = PyObject_CallFunctionObjArgs(fn, (PyObject *)it, arg, NULL);
+    it->list = NULL;
+    if (Py_REFCNT(it) == 1 && spare_iter == NULL)
+        spare_iter = it;
+    else
+        Py_DECREF(it);
+    return r;
+}
+
+DEFINEFN PyObject *
+le_list_sum_wide(le_compact_list_t *c)
+{
+    int repeated = LE_LIST_REPEATED(LE_LIST_KIND(LAYOUT_OF(c)));
+    __int128 total = 0;
+    unsigned __int128 magnitude;
+    PyObject *hi, *lo, *shift, *r;
+    Py_ssize_t i;
+    for (i = 0; i < c->size; i++) total += (long)raw_word(c, repeated, i);
+    if (total >= LONG_MIN && total <= LONG_MAX)
+        return PyLong_FromLong((long)total);
+    magnitude =
+        total < 0 ? -(unsigned __int128)total : (unsigned __int128)total;
+    hi = PyLong_FromUnsignedLongLong((unsigned long long)(magnitude >> 64));
+    shift = PyLong_FromLong(64);
+    r = hi == NULL || shift == NULL ? NULL : PyNumber_Lshift(hi, shift);
+    Py_XDECREF(hi);
+    Py_XDECREF(shift);
+    hi = r;
+    if (hi == NULL)
+        return NULL;
+    lo = PyLong_FromUnsignedLongLong((unsigned long long)magnitude);
+    r = lo == NULL ? NULL : PyNumber_Add(hi, lo);
+    Py_DECREF(hi);
+    Py_XDECREF(lo);
+    if (r != NULL && total < 0) {
+        PyObject *neg = PyNumber_Negative(r);
+        Py_DECREF(r);
+        r = neg;
+    }
+    return r;
 }
 
 /*** Compact tuples ***/

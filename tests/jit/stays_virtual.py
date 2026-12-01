@@ -208,10 +208,12 @@ def extend_generator(n):
         l.clear()
 
 
+# str keys: CPython 3.11-3.13 reuse a small dict's table only for str
+# keys, and allocate any other from the object allocator
 def items(n):
     for i in range(n):
-        yield (i, i)
-        yield (-i, i)
+        yield ('a', i)
+        yield ('b', i)
 
 
 def dict_generator(n):

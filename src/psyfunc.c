@@ -2788,6 +2788,31 @@ gen_value_test(PsycoObject *po, vinfo_t *vg, vinfo_t *vgen, defield_t df,
     return gen_test(po, cc);
 }
 
+/* eval_breaker tested before a step, as gen_test: set, the step is left
+   to its fallback, whose entry handles the event. But for the first step
+   of a pending generator ('starting'), which nothing but compiled code
+   can reach, an event that can't raise (a GC run, a GIL drop) is handled
+   here, as a direct call's is (psyco_call_pyfunc), and the step stays
+   direct: a collection scheduled as the step comes would otherwise make
+   the generator real, and with it every generator its body steps. */
+static int
+gen_breaker_test(PsycoObject *po, vinfo_t *vts, bool starting)
+{
+    condition_code_t cc = le_eval_breaker_test_on(po, vts);
+    vinfo_t *handled;
+    if (!starting || cc == CC_ERROR)
+        return gen_test(po, cc);
+    if (!runtime_condition_f(po, cc))
+        return 0;
+    handled = psyco_generic_call(po, le_eval_breaker_handle_quiet,
+                                 CfReturnTypeInt | CfPyErrIfNeg, "");
+    cc = handled == NULL ? CC_ERROR : integer_non_null(po, handled);
+    vinfo_xdecref(handled, po);
+    if (cc == CC_ERROR)
+        return -1;
+    return runtime_condition_t(po, cc) ? 0 : 1;
+}
+
 /* the tests that don't depend on the generator's state: tracing or
    another eval hook, a pending event, and globals and builtins other than
    those the entries of the table 'vt' were compiled for: 'vg' and 'vb',
@@ -2797,11 +2822,12 @@ gen_value_test(PsycoObject *po, vinfo_t *vg, vinfo_t *vgen, defield_t df,
    isn't the code being compiled. A record already made ('vgen' laid out
    as a record) has its globals and builtins untested: vgen_start made it
    only for the table's, which the table keeps
-   (eval_hook.c:le_gen_layout_clear), and a frame's never change. */
+   (eval_hook.c:le_gen_layout_clear), and a frame's never change.
+   'starting' as for gen_breaker_test. */
 static int
 gen_run_tests(PsycoObject *po, PyCodeObject *co, vinfo_t *vt, vinfo_t *vts,
               vinfo_t *vgen, const struct gen_layout *L, vinfo_t *vg,
-              vinfo_t *vb, bool resumed)
+              vinfo_t *vb, bool resumed, bool starting)
 {
     vinfo_t *tg, *tb;
     int r;
@@ -2814,7 +2840,7 @@ gen_run_tests(PsycoObject *po, PyCodeObject *co, vinfo_t *vt, vinfo_t *vts,
     else {
         if (le_direct_call_refused(po, vts, co))
             return 1;
-        if ((r = gen_test(po, le_eval_breaker_test_on(po, vts))) != 0)
+        if ((r = gen_breaker_test(po, vts, starting)) != 0)
             return r;
 #if !LE_HAS_INTERPRETER_FRAME
         /* the frame links to the thread's innermost frame while it runs;
@@ -2892,7 +2918,7 @@ gen_step_tests(PsycoObject *po, const struct gen_layout *L, vinfo_t *vgen,
         return r < 0 ? -1 : 0;
     }
     vt = vinfo_new(CompileTime_New((long)t));
-    r = gen_run_tests(po, co, vt, vts, vb, L, NULL, NULL, resumed);
+    r = gen_run_tests(po, co, vt, vts, vb, L, NULL, NULL, resumed, false);
     if (r == 0) {
         /* the entry at the frame's place */
         vindex = gen_direct_index(po, co, vb);
@@ -3001,7 +3027,7 @@ vgen_start(PsycoObject *po, vinfo_t *vgen, PyCodeObject *co,
         return 0;
     vt = vinfo_new(CompileTime_New((long)t));
     r = gen_run_tests(po, co, vt, vts, NULL, &record_layout, vglobals, vb,
-                      false);
+                      false, true);
     vinfo_decref(vb, po);
     if (r == 0) {
         /* the start's entry */
@@ -3734,7 +3760,7 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     Source sources[2];
     bool sends_any;
     int r, startable = 1;
-    bool held = false;
+    bool held = false, starting = false;
 #if LE_STACK_SEGMENTS
     bool as_direct = false;
 #endif
@@ -3841,9 +3867,11 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     vts = le_tstate_load(po);
     if (vts == NULL)
         return NULL;
-    if (PsycoGenexpr_Check(vgen))
+    if (PsycoGenexpr_Check(vgen)) {
         /* not started: CPython's TypeError for anything but None */
         r = sends_any ? 0 : vgen_start(po, vgen, co, t, vts, &ventry);
+        starting = true;
+    }
     else {
         /* a record has had its first step: it was made for it */
         bool may_be_new = !held && !PsycoVgen_Check(vgen);
@@ -3904,12 +3932,15 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
         r = 1;
     }
     /* a chain's innermost, or its parent when it ended, is resumed by its
-       parent's yield from, or by the return into it */
+       parent's yield from, or by the return into it. A new one's first
+       step is tested all the same: CPython tests the limit at the call
+       that made it, whose frame runs to RETURN_GENERATOR. */
     if (r == 1)
-        r = step_enter(
-            po, vts, through_c,
-            chain != NULL ? LE_HAS_SEND_GEN_SKIPS_RECURSION_TEST
-                          : step_skips_recursion_test(out, through_c, vasend));
+        r = step_enter(po, vts, through_c,
+                       chain != NULL
+                           ? LE_HAS_SEND_GEN_SKIPS_RECURSION_TEST
+                           : !starting && step_skips_recursion_test(
+                                              out, through_c, vasend));
     if (r <= 0) {
         vinfo_decref(vts, po);
         vinfo_xdecref(ventry, po);
