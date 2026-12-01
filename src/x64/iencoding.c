@@ -1492,6 +1492,19 @@ rebind_pairs(struct rebind_s *r, vinfo_t *old, vinfo_t *v)
             rebind_pairs(r, old->array->items[i], v->array->items[i]);
 }
 
+/* w, only in a register, takes stack slot 'at' */
+static code_t *
+rebind_take_slot(PsycoObject *po, code_t *code, vinfo_t *w, int at)
+{
+    /* moving or releasing the old part may have spilled it */
+    if (RUNTIME_STACK(w) != RUNTIME_STACK_NONE || RUNTIME_REG_IS_NONE(w) ||
+        at > po->stack_depth)
+        return code;
+    SAVE_REG_TO_EBP_BASE(RUNTIME_REG(w), at);
+    SET_RUNTIME_STACK_TO(w, at);
+    return code;
+}
+
 DEFINEFN
 void
 psyco_rebind_local(PsycoObject *po, vinfo_t **slot, vinfo_t *v)
@@ -1500,31 +1513,41 @@ psyco_rebind_local(PsycoObject *po, vinfo_t **slot, vinfo_t *v)
     int i;
     r.n = 0;
     rebind_pairs(&r, *slot, v);
+    /* an old part holding a reference moves to a register and gives up its
+       slot now, so that the release drops it in its order, as CPython
+       frees a list's or tuple's items last first */
+    BEGIN_CODE
+    for (i = 0; i < r.n; i++) {
+        vinfo_t *old = r.old[i];
+        if (!has_rtref(old->source))
+            continue;
+        RTVINFO_IN_REG(old);
+        SET_RUNTIME_STACK_TO_NONE(old);
+        code = rebind_take_slot(po, code, r.v[i], r.stack[i]);
+        r.old[i] = r.v[i] = NULL;
+        vinfo_decref(old, po);
+    }
+    END_CODE
     vinfo_xdecref(*slot, po);
     *slot = v;
-    if (r.n == 0)
-        return;
     /* an old part kept past the release (a compact block noted to free,
        pobject.c:PsycoInstance_Dropped) moves to a register; the others
        go as the release would have let them */
     for (i = 0; i < r.n; i++)
-        if (r.old[i]->refcount == 1) {
+        if (r.old[i] != NULL && r.old[i]->refcount == 1) {
             vinfo_decref(r.old[i], po);
             r.old[i] = NULL;
         }
     BEGIN_CODE
     for (i = 0; i < r.n; i++) {
-        vinfo_t *w = r.v[i], *old = r.old[i];
+        vinfo_t *old = r.old[i];
+        if (r.v[i] == NULL)
+            continue;
         if (old != NULL && RUNTIME_STACK(old) == r.stack[i]) {
             RTVINFO_IN_REG(old);
             SET_RUNTIME_STACK_TO_NONE(old);
         }
-        /* the release may have spilled it */
-        if (RUNTIME_STACK(w) != RUNTIME_STACK_NONE || RUNTIME_REG_IS_NONE(w) ||
-            r.stack[i] > po->stack_depth)
-            continue;
-        SAVE_REG_TO_EBP_BASE(RUNTIME_REG(w), r.stack[i]);
-        SET_RUNTIME_STACK_TO(w, r.stack[i]);
+        code = rebind_take_slot(po, code, r.v[i], r.stack[i]);
     }
     END_CODE
     for (i = 0; i < r.n; i++) vinfo_xdecref(r.old[i], po);
