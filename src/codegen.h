@@ -167,6 +167,18 @@ psyco_words_differ_at(PsycoObject *po, const void *a, const void *b);
    if it isn't 0 */
 EXTERNFN condition_code_t
 psyco_int32_nonzero_in(PsycoObject *po, vinfo_t *vbase, long offset);
+/* compares the signed 32-bit int at 'offset' in the run-time pointer
+   'vbase' with 'value': CC_L if it is below */
+EXTERNFN condition_code_t
+psyco_int32_below_in(PsycoObject *po, vinfo_t *vbase, long offset, long value);
+/* sets 'bits' (0 to 127) in the word at 'offset' in the run-time pointer
+   'vbase' */
+EXTERNFN void
+psyco_word_or_in(PsycoObject *po, vinfo_t *vbase, long offset, int bits);
+/* clears the bits not in 'bits' (-128 to -1) in the word at 'offset' in
+   the run-time pointer 'vbase' */
+EXTERNFN void
+psyco_word_and_in(PsycoObject *po, vinfo_t *vbase, long offset, int bits);
 /* ceval's eval_breaker test at a loop head or after a call (psyfunc.c);
    false with an exception set */
 EXTERNFN bool
@@ -175,13 +187,26 @@ psyco_check_eval_breaker(PsycoObject *po);
    test (psyfunc.c) */
 EXTERNFN bool
 psyco_cannot_block(void *c_function);
+/* whether a call of a C function with these arguments runs no Python code
+   (psyfunc.c): NO_PYTHON_CHANGES_LIST if it may change a list given to it,
+   so pieces lists are made first */
+#define NO_PYTHON_NOT 0
+#define NO_PYTHON 1
+#define NO_PYTHON_CHANGES_LIST 2
+/* the table's kind for NO_PYTHON while every argument is an exact str or
+   int, or None */
+#define NO_PYTHON_EXACT_ARGS 3
+EXTERNFN int
+psyco_runs_no_python(void *c_function, const char *arguments, va_list vargs);
 /* 'through_c' as psyco_leave_recursive_call's; 'vfunc' is the function
-   called, or NULL (Python/frames.h:psyco_locals_map) */
+   called, or NULL (Python/frames.h:psyco_locals_map); with 'hold', the
+   caller holds compact instances across the call (compact.h:
+   le_compact_holds) */
 EXTERNFN vinfo_t *
 psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
                  Source argsources[], int argcount,
                  struct stack_frame_info_s *finfo, int through_c,
-                 vinfo_t *vfunc);
+                 vinfo_t *vfunc, bool hold);
 /* A return of 'retval', still virtual, unmade (x64/iencoding.c): its parts
    loaded into their registers, each object part owned by the caller, and
    its pattern given, to be returned in RAX; 0, with nothing emitted, if it

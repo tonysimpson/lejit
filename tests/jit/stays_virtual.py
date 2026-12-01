@@ -9,7 +9,10 @@ generators a for loop steps through zip (zip_generators), enumerate
 map object either, and a zip of a generator, a tuple and a range
 (zip_mixed); or a generator with two yields that list.extend()
 (extend_generator) or dict() (dict_generator) runs, or max() with a key
-and a default (max_key_generator) or set.update() (update_generator).
+and a default (max_key_generator) or set.update() (update_generator); or
+a tree of instances built in a loop and walked, which stays compact, out
+of CPython's heap, even where the eval breaker's handler runs
+(compact_tree).
 Counts the object
 allocator's allocations outside compiles (testing.c:le_allocs_begin),
 after the loops are warm.
@@ -175,10 +178,29 @@ def update_generator(n):
         s.clear()
 
 
+class Tree:
+    def __init__(self, left, right, v):
+        self.left = left
+        self.right = right
+        self.v = v
+
+
+def compact_tree(n):
+    t = None
+    for i in range(n):
+        # small ints: a larger one would be boxed for its slot
+        t = Tree(t, Tree(None, None, i & 7), 1)
+    s = 0
+    while t is not None:
+        s += t.v + t.right.v
+        t = t.left
+    return s
+
+
 LOOPS = [fast_class, point, for_generator, sum_generator, zip_generators,
          enumerate_generator, map_generator, yield_from, zip_mixed,
          extend_generator, dict_generator, max_key_generator,
-         update_generator]
+         update_generator, compact_tree]
 failed = 0
 for loop in LOOPS:
     for _ in range(5):

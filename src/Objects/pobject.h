@@ -479,7 +479,8 @@ Psyco_TemplateGuard(PsycoObject *po, PyTypeObject *tp, psyco_template_t *t);
    it, 0 where t's facts don't hold, -1. PsycoInstance_Widen: at a merge
    point past its cap, whether its attributes known not set became ones
    that may be. PsycoInstance_MakeReal makes every one that may be live
-   real, before a call that may run Python. PsycoInstance_Address: the
+   real, before a call that may run Python where no locals map can give
+   them (a generator's). PsycoInstance_Address: the
    address one will have once real, run-time and borrowed, or NULL. */
 EXTERNFN bool
 PsycoInstance_IsVirtual(vinfo_t *v);
@@ -505,7 +506,36 @@ EXTERNFN bool
 PsycoInstance_IsCompact(vinfo_t *v);
 EXTERNFN bool
 PsycoInstance_LoopHead(PsycoObject *po);
+/* Before a compiled call that isn't inlined, or a call to C, which may run
+   Python: every virtual instance in 'a' made compact instead of real, so
+   that the callee and the caller share its block (psyfunc.c:
+   psyco_call_pyfunc), or the caller holds it across (codegen.c:
+   generic_call).
+   1 if a compact instance is left in 'a', 0 if none, -1 on an error. */
+EXTERNFN int
+PsycoInstance_MakeCompact(PsycoObject *po, vinfo_array_t *a);
+/* Around that call, with its arguments 'args': PsycoInstance_Hold, before
+   it, marks held the blocks this frame made of the compact instances it
+   holds (compact.h), giving them; PsycoInstance_Release unmarks them
+   after. A block another frame made, that frame holds across its own
+   call. PsycoInstance_Given: the callee's frame, built, has made none of
+   the compact instances it is given. PsycoInstance_AfterCall, after the
+   call: the compact instances the callee made real, made real here too,
+   with their classes forgotten; false on an error. */
+EXTERNFN vinfo_array_t *
+PsycoInstance_Hold(PsycoObject *po, vinfo_array_t *args);
+EXTERNFN void
+PsycoInstance_Release(PsycoObject *po, vinfo_array_t *blocks);
+EXTERNFN void
+PsycoInstance_Given(PsycoObject *po);
+EXTERNFN bool
+PsycoInstance_AfterCall(PsycoObject *po, vinfo_array_t *args);
 EXTERNFN int
 le_instance_fill(PyObject *obj, Py_ssize_t s, PyObject *value);
+
+/* the condition that a is b, without making a virtual or compact instance
+   real; CC_ERROR on an error */
+EXTERNFN condition_code_t
+PsycoObject_Is(PsycoObject *po, vinfo_t *a, vinfo_t *b);
 
 #endif /* _PSY_OBJECT_H */

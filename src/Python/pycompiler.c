@@ -7093,7 +7093,7 @@ compile_compares(PsycoObject *po, int opcode, int oparg, int target,
 #endif
 
         case IS_OP:
-            cc = integer_cmp(po, NTOP(2), NTOP(1), Py_EQ);
+            cc = PsycoObject_Is(po, NTOP(2), NTOP(1));
             if (cc == CC_ERROR)
                 break;
             x = PsycoBool_FromCondition(po, oparg ? INVERT_CC(cc) : cc);
@@ -8275,7 +8275,9 @@ compile_jumps(PsycoObject *po, int opcode, int oparg, int target,
         case POP_JUMP_IF_NOT_NONE: {
             vinfo_t *cond = NTOP(1);
             condition_code_t cc =
-                integer_cmp_i(po, cond, (long)Py_None, Py_EQ);
+                PsycoInstance_IsVirtual(cond) || PsycoInstance_IsCompact(cond)
+                    ? CC_ALWAYS_FALSE
+                    : integer_cmp_i(po, cond, (long)Py_None, Py_EQ);
             if (cc == CC_ERROR)
                 break;
             if (opcode == POP_JUMP_IF_NOT_NONE)

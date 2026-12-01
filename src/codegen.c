@@ -212,6 +212,7 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
     long raw_args[MAX_ARGUMENTS_COUNT], args[MAX_ARGUMENTS_COUNT];
     int count, i, j, totalstackspace = 0;
     vinfo_t *vresult;
+    vinfo_array_t *marked = NULL;
     bool has_refs = false;
 
     extra_assert(c_function != NULL || vtarget != NULL);
@@ -220,11 +221,20 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
     /* still so when the call is made at run time, without CfPure */
     if (flags & CfPure)
         flags |= CfNoPython;
+    if (!(flags & CfNoPython) && vtarget == NULL) {
+        va_list args_copy;
+        int no_python;
+        va_copy(args_copy, vargs);
+        no_python = psyco_runs_no_python(c_function, arguments, args_copy);
+        va_end(args_copy);
+        if (no_python == NO_PYTHON_CHANGES_LIST && po->pr.pieces &&
+            !PsycoList_ForcePieces(po, NULL))
+            return NULL;
+        if (no_python != NO_PYTHON_NOT)
+            flags |= CfNoPython;
+    }
     if (po->pr.pieces && !(flags & CfNoPython) &&
         !PsycoList_ForcePieces(po, NULL))
-        return NULL;
-    if (po->pr.instances && !(flags & CfNoPython) &&
-        !PsycoInstance_MakeReal(po))
         return NULL;
 
     for (count = 0; arguments[count]; count++) {
@@ -309,6 +319,23 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
         args[count] = arg;
         argtags[count] = tag;
     }
+    /* The arguments are made real above, with what they reach. The
+       frame's other instances stay compact across the call, held, as
+       across a compiled call (PsycoInstance_MakeCompact): no real object
+       refers to one, so the call can reach them only through the frame's
+       locals map (pobject.c:direct_compute_compact), which makes them
+       real, and the frame takes that up after the call. */
+    if (po->pr.instances && !(flags & CfNoPython)) {
+        int held = PsycoInstance_MakeCompact(po, &po->vlocals);
+        if (held < 0)
+            return NULL;
+        if (held) {
+            marked = PsycoInstance_Hold(po, NullArray);
+            flags |= CfHoldCompact;
+        }
+        else
+            po->pr.instances = 0;
+    }
     vresult = VINFO_FRESH;
     if (flags & CfPure) {
         /* calling a pure function with no run-time argument now at compile
@@ -369,6 +396,15 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
         vresult = run_time_call(po, c_function, vtarget, flags, count, argtags,
                                 args, totalstackspace);
         po->pr.pending_map = NULL;
+        if (marked != NULL && vresult != NULL) {
+            PsycoInstance_Release(po, marked);
+            marked = NULL;
+            if (!PsycoInstance_AfterCall(po, NullArray)) {
+                if (vresult != VINFO_OK)
+                    vinfo_decref(vresult, po);
+                vresult = NULL;
+            }
+        }
         if (vresult == NULL && has_refs) {
             /* error - we should free the vinfo_ts we created */
             for (i = 0; i < count; i++) {
@@ -385,6 +421,8 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
             }
         }
     }
+    if (marked != NULL)
+        array_delete(marked, po);
     return vresult;
 }
 

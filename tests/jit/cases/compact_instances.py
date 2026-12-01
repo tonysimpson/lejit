@@ -3,7 +3,7 @@
 # reaches them from outside compiled code finds the objects CPython would
 # have made: C functions, containers, identity, the collector and its
 # functions, and finalisers.
-import gc, io, threading, weakref
+import gc, io, sys, threading, weakref
 
 
 class Node:
@@ -125,6 +125,179 @@ def identity(n):
     return (kept[0] is b, a is b, id(a) == id(node.next), node.next.next is kept[0].next)
 
 
+def identity_kept(n):
+    """is and is not on compact instances, before and after C code made
+    them real"""
+    node = None
+    for i in range(n):
+        node = Node(i, node)
+    a = node.next
+    b = node.next
+    c = node.next.next
+    fresh = Node(-1, None)
+    before = (a is b, a is c, a is not c, a is None, c is not None,
+              node is fresh, fresh is a, node.next.next.next is c.next)
+    kept = [node]
+    return before + (a is b, a is kept[0].next, kept[0].next.next is c,
+                     c is a.next, node.next is not b, kept[0] is node)
+
+
+def walked_with_c(n):
+    """a walk that calls C functions that run no Python, with others
+    compact all along"""
+    t = None
+    for i in range(n):
+        t = Tree(t, Tree(None, None, -i), i)
+    out = []
+    words = []
+    s = 'a,b,c'
+    while t is not None:
+        if isinstance(t, Tree) and not isinstance(t, Node):
+            out.append(t.v)
+        if isinstance(t.right, (Node, Tree)):
+            out.append(len((t.v, 1)) + len(s) + len({1: 2}) + len('xy'))
+        words.append(s.split(',')[t.v % 3].upper())
+        t = t.left
+    out.reverse()
+    return out, words
+
+
+class Meta(type):
+    def __instancecheck__(cls, obj):
+        return True
+
+
+class Anything(metaclass=Meta):
+    pass
+
+
+class Disguised:
+    def __init__(self, x, next):
+        self.x = x
+        self.next = next
+
+    @property
+    def __class__(self):
+        return Node
+
+
+class SubNode(Node):
+    pass
+
+
+def isinstance_kinds(n):
+    node = None
+    for i in range(n):
+        node = (SubNode if i % 2 else Node)(i, node)
+    d = None
+    for i in range(n):
+        d = Disguised(i, d)
+    return (isinstance(node.next, Node), isinstance(node.next, SubNode),
+            isinstance(node.next.next, SubNode), isinstance(node.next, Tree),
+            isinstance(node.next, Anything), isinstance(node.next, object),
+            isinstance(d.next, Node), isinstance(d.next, Disguised),
+            isinstance(d.next, Tree), walk(node))
+
+
+def pieces_and_append(n):
+    """a list's slice not made yet, then the list changed by a C function
+    that runs no Python"""
+    items = list(range(n))
+    node = None
+    for i in range(n):
+        node = Node(i, node)
+    part = items[1:4]
+    items.append(node.next.x)
+    items.reverse()
+    return part, items[:3], walk(node)
+
+
+class Index:
+    def __init__(self, v):
+        self.v = v
+
+    def __index__(self):
+        DELETED.append(self.v)
+        return self.v
+
+
+def str_method_index(n):
+    """a str method whose argument runs Python, while instances are
+    compact"""
+    node = None
+    for i in range(n):
+        node = Node(i, node)
+    del DELETED[:]
+    found = 'abcabc'.find('c', Index(3))
+    return found, list(DELETED), walk(node)
+
+
+class Key:
+    """a sort key that runs Python, which reads and changes the caller's
+    locals while sorted() runs"""
+    def __init__(self, v):
+        self.v = v
+
+    def __lt__(self, other):
+        caller = sys._getframe(1)
+        while caller.f_code is not held_frame_read.__code__:
+            caller = caller.f_back
+        node = caller.f_locals['node']
+        node.next.x += 1000
+        SEEN.append(node.next.next.x)
+        return self.v < other.v
+
+
+SEEN = []
+
+
+def held_frame_read(n):
+    """instances held across a C call that runs Python: the frame read
+    inside it makes them real, and the frame goes on with them"""
+    del SEEN[:]
+    node = None
+    for i in range(n):
+        node = Node(i, node)
+    other = Node(-1, node.next)
+    keys = sorted([Key(3), Key(1), Key(2)])
+    seen = list(SEEN)
+    return ([k.v for k in keys], walk(node), walk(other), seen,
+            other.next is node.next)
+
+
+def held_unread(n):
+    """instances held across a C call that runs Python without reading
+    the frame: they are read and written after it as before"""
+    node = None
+    for i in range(n):
+        node = Node(i, node)
+    keys = sorted([Key2(3), Key2(1), Key2(2)])
+    node.next.x = -1
+    return [k.v for k in keys], walk(node)
+
+
+class Key2:
+    def __init__(self, v):
+        self.v = v
+
+    def __lt__(self, other):
+        return self.v < other.v
+
+
+def referrers_held(n):
+    """gc.get_referrers on an object a compact instance holds, from a C
+    call the instance is held across"""
+    marker = Held()
+    node = None
+    for i in range(n):
+        node = Node(marker if i == 2 else i, node)
+    refs = gc.get_referrers(marker)
+    holders = [r for r in refs if type(r) is Node or
+               (type(r) is dict and r.get('x') is marker)]
+    objs = sum(1 for o in gc.get_objects() if type(o) is Node)
+    return len(holders), objs >= n, walk(node)[:2]
+
+
 def collected(n):
     held = Held()
     w = weakref.ref(held)
@@ -210,6 +383,14 @@ CASES = [
     ('stored_in_list', "[(20,)]", {}),
     ('c_function', "[(10,)]", {}),
     ('identity', "[(10,)]", {}),
+    ('identity_kept', "[(10,)]", {}),
+    ('walked_with_c', "[(0,), (1,), (20,)]", {}),
+    ('isinstance_kinds', "[(10,)]", {}),
+    ('pieces_and_append', "[(10,)]", {}),
+    ('str_method_index', "[(10,)]", {}),
+    ('held_frame_read', "[(3,), (10,)]", {}),
+    ('held_unread', "[(10,)]", {}),
+    ('referrers_held', "[(10,)]", {}),
     ('collected', "[(10,)]", {}),
     ('collected_in_loop', "[(30,)]", {}),
     ('referrers', "[(10,)]", {}),
