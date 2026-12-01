@@ -623,6 +623,8 @@ real_of(le_compact_t *c, to_fill_t **stack, Py_ssize_t *n, Py_ssize_t *cap)
     layout = (le_layout_t *)LE_COMPACT_POINTER(c->head);
     if (layout == le_list_layout)
         r = PyList_New(0);
+    else if (layout->tp == &PyTuple_Type)
+        r = PyTuple_New(layout->nslots);
     else if (layout->reserved) {
         /* made at its address, the placeholder's reference taken */
         PyObject *reserved = (PyObject *)c->slots[layout->nslots];
@@ -873,6 +875,43 @@ slot_value(int kind, uintptr_t w, to_fill_t **stack, Py_ssize_t *n,
     return value;
 }
 
+/* the items of compact tuple b, of layout l, given to its real tuple,
+   whose items are all NULL yet; then b drops them. A tuple of no item
+   the collector tracks is untracked, as CPython builds it. 0, or -1 with
+   an exception. */
+static int
+tuple_fill(le_compact_t *b, le_layout_t *l, PyObject *obj, to_fill_t **stack,
+           Py_ssize_t *n, Py_ssize_t *cap)
+{
+    Py_ssize_t s;
+    int r = 0;
+#if LE_HAS_TUPLE_UNTRACKED_AT_BUILD
+    bool tracked = false;
+#endif
+    for (s = 0; s < l->nslots; s++) {
+        PyObject *value = slot_value(l->kinds[s], b->slots[s], stack, n, cap);
+        if (value == NULL) {
+            r = -1;
+            break;
+        }
+#if LE_HAS_TUPLE_UNTRACKED_AT_BUILD
+        tracked |= PyType_IS_GC(Py_TYPE(value));
+#endif
+        PyTuple_SET_ITEM(obj, s, value);
+    }
+#if LE_HAS_TUPLE_UNTRACKED_AT_BUILD
+    if (r == 0 && !tracked)
+        PyObject_GC_UnTrack(obj);
+#endif
+    for (s = 0; s < l->nslots; s++) {
+        uintptr_t w = b->slots[s];
+        b->slots[s] = 0;
+        if (l->kinds[s] == LE_SLOT_OBJECT && !(w & LE_COMPACT_TAG))
+            Py_DECREF((PyObject *)w);
+    }
+    return r;
+}
+
 /* Every block reached is made real in one pass, with no recursion: each is
    given its real object, which its head then forwards to, before its slots
    are filled, so a cycle ends at a block already made. */
@@ -893,6 +932,13 @@ le_compact_real(le_compact_t *c)
         if (l == le_list_layout) {
             if (list_fill((le_compact_list_t *)b, (PyListObject *)obj, &stack,
                           &n, &cap) < 0) {
+                Py_DECREF(r);
+                goto fail;
+            }
+            continue;
+        }
+        if (l->tp == &PyTuple_Type) {
+            if (tuple_fill(b, l, obj, &stack, &n, &cap) < 0) {
                 Py_DECREF(r);
                 goto fail;
             }
@@ -1068,4 +1114,16 @@ le_list_sizeof(le_compact_list_t *c)
 {
     return (Py_ssize_t)sizeof(*c) +
            c->allocated * (Py_ssize_t)sizeof(uintptr_t);
+}
+
+/*** Compact tuples ***/
+
+DEFINEFN PyObject *
+le_tuple_item(le_compact_t *c, Py_ssize_t i)
+{
+    le_layout_t *l = (le_layout_t *)LE_COMPACT_POINTER(c->head);
+    uintptr_t w = c->slots[i];
+    if (l->kinds[i] == LE_SLOT_OBJECT && (w & LE_COMPACT_TAG))
+        return le_compact_real((le_compact_t *)(w - LE_COMPACT_TAG));
+    return slot_value(l->kinds[i], w, NULL, NULL, NULL);
 }

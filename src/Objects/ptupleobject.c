@@ -8,6 +8,15 @@
  * length and the item vinfos (it returns -1 if the length is unknown, and
  * refuses constant tuples longer than CT_TUPLE_LOAD_SIZE_LIMIT, but a
  * function's defaults: PsycoTuple_LoadDefaults).
+ *
+ * Compact tuples: a virtual tuple stored where it outlives the registers
+ * (a compact list, a compact instance's slot, another compact tuple, a
+ * loop head past the nesting limit) becomes a block of the compact heap,
+ * held as a compact instance is (pobject.c:tuple_compact), its layout of
+ * its length and the kind of each item. Its length, items, unpacking,
+ * iteration, `in` and `==` are read from the block, behind the check that
+ * C code hasn't made it real; C code gets a real copy, which is exact, as
+ * a tuple can't change (compact.c:le_compact_real).
  */
 #include "ptupleobject.h"
 #include "piterobject.h"
@@ -326,6 +335,131 @@ PsycoTuple_LengthPromoted(PsycoObject *po, vinfo_t *tuple)
     return PsycoTuple_New((int)size, items);
 }
 
+/*** Compact tuples ***/
+
+/* a compact tuple's items, as words, from index 0 */
+#define CTUPLE_item FMUT(DEF_ARRAY(long, offsetof(le_compact_t, slots)))
+/* While an operation reads a compact tuple's items, they are kept in its
+   own array, so that they are in the frame's state: a promotion of one,
+   of its type say, restarts the instruction with them, known. */
+#define iCTUPLE_VIEW (iCOMPACT_MINE + 1)
+
+DEFINEFN
+int
+PsycoTuple_CompactItems(PsycoObject *po, vinfo_t *v, vinfo_t **view)
+{
+    le_layout_t *l;
+    int i, r;
+    vinfo_t *t;
+    if (!PsycoInstance_IsCompact(v))
+        return 0;
+    t = vinfo_getitem(v, iCTUPLE_VIEW);
+    if (t != NULL) {
+        /* read on this path already, before a promotion */
+        vinfo_incref(t);
+        *view = t;
+        return 1;
+    }
+    r = PsycoCompact_Check(po, v, &l);
+    if (r <= 0)
+        return r;
+    t = PsycoTuple_New((int)l->nslots, NULL);
+    for (i = 0; i < l->nslots; i++) {
+        vinfo_t *item = PsycoCompact_Slot(po, v, l, i);
+        if (item == NULL) {
+            vinfo_decref(t, po);
+            return -1;
+        }
+        PsycoTuple_SET_ITEM(t, i, item);
+    }
+    vinfo_incref(t);
+    vinfo_setitem(po, v, iCTUPLE_VIEW, t);
+    *view = t;
+    return 1;
+}
+
+DEFINEFN
+void
+PsycoTuple_CompactDone(PsycoObject *po, vinfo_t *v)
+{
+    if (PsycoInstance_IsCompact(v) && vinfo_getitem(v, iCTUPLE_VIEW) != NULL)
+        vinfo_setitem(po, v, iCTUPLE_VIEW, NULL);
+}
+
+/* item i of compact tuple a, of layout l, checked, i in its bounds and
+   run-time: read in place where every item is an object, else boxed by
+   le_tuple_item */
+static vinfo_t *
+ctuple_item(PsycoObject *po, vinfo_t *a, le_layout_t *l, vinfo_t *i)
+{
+    vinfo_t *block = a->array->items[iCOMPACT_BLOCK], *w, *v;
+    int s;
+    for (s = 0; s < l->nslots && l->kinds[s] == LE_SLOT_OBJECT; s++);
+    if (s < l->nslots)
+        return psyco_generic_call(po, le_tuple_item,
+                                  CfCommonNewRefPyObject | CfNoPython, "vv",
+                                  block, i);
+    w = psyco_get_field_array(po, block, CTUPLE_item, i);
+    if (w == NULL)
+        return NULL;
+    v = PsycoCompact_Value(po, w);
+    vinfo_decref(w, po);
+    return v;
+}
+
+/* whether t's items can be had at compile time, without making it real */
+static bool
+items_known(vinfo_t *t)
+{
+    return PsycoInstance_IsCompact(t) || PsycoTuple_Load(t) >= 0;
+}
+
+/* t's items, in a virtual tuple or t itself, a new reference: 1, 0 where
+   t is real, or -1 on an error */
+static int
+items_of(PsycoObject *po, vinfo_t *t, vinfo_t **items)
+{
+    int r = PsycoTuple_CompactItems(po, t, items);
+    if (r != 0)
+        return r;
+    if (PsycoTuple_Load(t) < 0)
+        return 0;
+    vinfo_incref(t);
+    *items = t;
+    return 1;
+}
+
+/* tuplerichcompare's == or != (op) of tuples of known items a and b: the
+   items compared in turn, each by identity first, until one differs */
+static bool
+need_item_types(PsycoObject *po, vinfo_t *a, int n);
+
+static vinfo_t *
+items_equal(PsycoObject *po, vinfo_t *a, vinfo_t *b, int op)
+{
+    int n = PsycoTuple_Load(a), m = PsycoTuple_Load(b), i;
+    /* promoted before any comparison runs code, as a promotion restarts
+       the instruction */
+    if (!need_item_types(po, a, n < m ? n : m) ||
+        !need_item_types(po, b, n < m ? n : m))
+        return NULL;
+    for (i = 0; i < n && i < m; i++) {
+        condition_code_t cc;
+        vinfo_t *k = PsycoObject_RichCompareBool(
+            po, PsycoTuple_GET_ITEM(a, i), PsycoTuple_GET_ITEM(b, i), Py_EQ);
+        if (k == NULL)
+            return NULL;
+        cc = integer_non_null(po, k);
+        vinfo_decref(k, po);
+        if (cc == CC_ERROR)
+            return NULL;
+        if (!runtime_condition_t(po, cc))
+            return op == Py_EQ ? psyco_vi_Py_False() : psyco_vi_Py_True();
+    }
+    return (n == m) == (op == Py_EQ) ? psyco_vi_Py_True()
+                                     : psyco_vi_Py_False();
+}
+
 /* the slots of tupleobject.c: sq_length, sq_item, sq_contains, sq_concat,
    sq_repeat, tp_richcompare */
 
@@ -416,6 +550,19 @@ tuplecontains(PsycoObject *po, vinfo_t *a, vinfo_t *el)
     condition_code_t cc;
     int i, n;
 
+    if (PsycoInstance_IsCompact(a)) {
+        vinfo_t *items;
+        int known = PsycoTuple_CompactItems(po, a, &items);
+        if (known < 0)
+            return NULL;
+        if (known > 0) {
+            cmp = tuplecontains(po, items, el);
+            vinfo_decref(items, po);
+            if (cmp != NULL)
+                PsycoTuple_CompactDone(po, a);
+            return cmp;
+        }
+    }
     n = PsycoTuple_Load(a);
     if (n < 0 || n > 16) {
         return psyco_generic_call(po, PyTuple_Type.tp_as_sequence->sq_contains,
@@ -459,7 +606,29 @@ static vinfo_t *
 tupleitem(PsycoObject *po, vinfo_t *a, vinfo_t *i)
 {
     condition_code_t cc;
-    vinfo_t *size = psyco_get_field(po, a, FIX_size);
+    vinfo_t *size;
+    if (PsycoInstance_IsCompact(a)) {
+        le_layout_t *l;
+        int live = PsycoCompact_Check(po, a, &l);
+        if (live < 0)
+            return NULL;
+        if (live > 0) {
+            cc = integer_cmp_i(po, i, l->nslots, Py_GE | COMPARE_UNSIGNED);
+            if (cc == CC_ERROR)
+                return NULL;
+            if (runtime_condition_f(po, cc)) {
+                PycException_SetString(po, PyExc_IndexError,
+                                       LE_MSG_TUPLE_INDEX_RANGE);
+                return NULL;
+            }
+            if (is_compiletime(i->source))
+                return PsycoCompact_Slot(
+                    po, a, l, (int)CompileTime_Get(i->source)->value);
+            assert_nonneg(i);
+            return ctuple_item(po, a, l, i);
+        }
+    }
+    size = psyco_get_field(po, a, FIX_size);
     if (size == NULL) {
         return NULL;
     }
@@ -486,6 +655,15 @@ ptuple_iter(PsycoObject *po, vinfo_t *a)
 static vinfo_t *
 tuplelength(PsycoObject *po, vinfo_t *a)
 {
+    /* a compact tuple's length is its layout's, made real or not */
+    if (PsycoInstance_IsCompact(a)) {
+        le_layout_t *l;
+        int known = PsycoCompact_Layout(po, a, &l);
+        if (known < 0)
+            return NULL;
+        if (known > 0)
+            return vinfo_new(CompileTime_New(l->nslots));
+    }
     return psyco_get_field(po, a, FIX_size);
 }
 
@@ -551,6 +729,28 @@ tuplerichcompare(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op)
     }
     if ((tp_w->tp_flags & Py_TPFLAGS_TUPLE_SUBCLASS) == 0) {
         return psyco_vi_NotImplemented();
+    }
+    if ((op == Py_EQ || op == Py_NE) &&
+        (PsycoInstance_IsCompact(v) || PsycoInstance_IsCompact(w)) &&
+        items_known(v) && items_known(w)) {
+        vinfo_t *a, *b, *r = NULL;
+        int known = items_of(po, v, &a);
+        if (known < 0)
+            return NULL;
+        if (known > 0) {
+            known = items_of(po, w, &b);
+            if (known > 0) {
+                r = items_equal(po, a, b, op);
+                vinfo_decref(b, po);
+            }
+            vinfo_decref(a, po);
+            if (r != NULL) {
+                PsycoTuple_CompactDone(po, v);
+                PsycoTuple_CompactDone(po, w);
+            }
+            if (known != 0)
+                return r;
+        }
     }
     return psyco_generic_call(po, PyTuple_Type.tp_richcompare,
                               CfCommonCheckNotImplemented, "vvl", v, w,

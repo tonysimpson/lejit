@@ -8141,6 +8141,26 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
                 break;
 
             if (vtp == &PyTuple_Type) {
+                /* a compact tuple's items, read from its block */
+                vinfo_t *view;
+                int known = PsycoTuple_CompactItems(po, v, &view);
+                if (known < 0)
+                    break;
+                if (known > 0) {
+                    PsycoTuple_CompactDone(po, v);
+                    if (PsycoTuple_Load(view) != oparg) {
+                        vinfo_decref(view, po);
+                        goto unpack_generic;
+                    }
+                    POP_DECREF();
+                    for (i = oparg; i--;) {
+                        w = PsycoTuple_GET_ITEM(view, i);
+                        vinfo_incref(w);
+                        PUSH(w);
+                    }
+                    vinfo_decref(view, po);
+                    goto fine;
+                }
                 /* shortcut: is this a virtual tuple?
                              of the correct length? */
                 if (PsycoTuple_Load(v) != oparg) {
@@ -11060,10 +11080,12 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                     break;
                 extra_assert(!is_respawning(po));
                 /* what grows each pass goes compact (the loop-head
-                   rule), then simplify the po->vlocals array */
+                   rule; a tuple nested too deep), then simplify the
+                   po->vlocals array */
                 if (!PsycoInstance_LoopHead(po) ||
-                    !psyco_limit_nested_weight(po, &po->vlocals, NWI_NORMAL,
-                                               NESTED_WEIGHT_END))
+                    !psyco_limit_nested_weight_settle(
+                        po, &po->vlocals, NWI_NORMAL, NESTED_WEIGHT_END,
+                        PsycoCompact_Settle))
                     break;
                 psyco_forget_dead_vars(po, mp, true);
                 code1 = psyco_compile(po, mp, true);

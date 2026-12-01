@@ -47,7 +47,10 @@ enum {
    layout (le_layout_widen); other blocks keep theirs. 'reserved' is 1
    where id() took the instance's address while it was virtual: the word
    after its slots then holds the placeholder at that address
-   (idslots.c), with its reference, until it is made real there. */
+   (idslots.c), with its reference, until it is made real there. A
+   compact tuple's layout has 'tp' &PyTuple_Type and a slot for each
+   item, in order (Objects/pobject.c:tuple_compact); made real, it is a
+   tuple of those items. */
 typedef struct {
     PyTypeObject *tp;
     Py_ssize_t nslots;
@@ -159,6 +162,10 @@ EXTERNFN Py_ssize_t
 le_list_grown(Py_ssize_t size, Py_ssize_t allocated, Py_ssize_t newsize);
 EXTERNFN Py_ssize_t
 le_list_sizeof(le_compact_list_t *c);
+/* le_tuple_item: item i of compact tuple c, a new reference: a raw value
+   boxed, a compact item made real; NULL with an exception */
+EXTERNFN PyObject *
+le_tuple_item(le_compact_t *c, Py_ssize_t i);
 EXTERNFN void
 le_compact_forget(void);
 EXTERNFN void
