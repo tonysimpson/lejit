@@ -22,8 +22,6 @@
 #include "../mechanisms/store_gc.h"
 #include "pyruntime.h"
 
-/* exported by CPython, declared in its internal headers where it has them */
-PyAPI_FUNC(int) _PyGen_SetStopIterationValue(PyObject *);
 PyAPI_FUNC(PyObject *)
     _PyErr_FormatFromCause(PyObject *exception, const char *format, ...);
 
@@ -390,34 +388,17 @@ le_gen_record_escape_running(le_frame_t *f)
 }
 
 /* The end of a run of the record's body from compiled code that did not
-   pause in the usual way, for the step's three forms: 0 for next(), 1
-   for send(), 2 for yield from's send (out, as le_iter_send). Paused (in
-   the usual way after all), the yielded value; else ended, as gen_send_ex2
-   and ceval end a generator's run: the thread's exception state is the
-   caller's again, StopIteration raised by the body becomes RuntimeError
-   where CPython's C does it (where the bytecode doesn't), and the frame is
-   cleared, in CPython's order. */
-static PyObject *
-record_end(PyThreadState *ts, le_gen_record_t *r, PyObject *result, int form,
-           int *paused)
+   pause in the usual way. Paused (in the usual way after all), the yielded
+   value; else ended, as gen_send_ex2 and ceval end a generator's run: the
+   thread's exception state is the caller's again, StopIteration raised by
+   the body becomes RuntimeError where CPython's C does it (where the
+   bytecode doesn't), and the frame is cleared, in CPython's order. */
+DEFINEFN PyObject *
+le_gen_record_finish(PyThreadState *ts, PyObject *rec, PyObject *result,
+                     int *paused)
 {
+    le_gen_record_t *r = (le_gen_record_t *)rec;
     *paused = 0;
-    if (record_escaped(r)) {
-        /* made real while it ran: ended as a generator's run */
-        PyObject *gen = (PyObject *)r;
-        if (form == 2) {
-            PyObject *out[1];
-            int st = le_gen_direct_send_status(ts, gen, result, out);
-            if (st < 0)
-                return NULL;
-            *paused = st;
-            return out[0];
-        }
-        result = form == 1 ? le_gen_direct_send_end(ts, gen, result)
-                           : le_gen_direct_end(ts, gen, result);
-        *paused = result != NULL;
-        return result;
-    }
     le_gen_frame_end(le_record_frame(r), result);
     ts->exc_info = r->gi_exc_state.previous_item;
     r->gi_exc_state.previous_item = NULL;
@@ -447,46 +428,6 @@ record_end(PyThreadState *ts, le_gen_record_t *r, PyObject *result, int form,
 #endif
     le_record_frame(r)->previous = NULL;
     return result;
-}
-
-DEFINEFN PyObject *
-le_gen_record_end(PyThreadState *ts, PyObject *rec, PyObject *result)
-{
-    int paused;
-    result = record_end(ts, (le_gen_record_t *)rec, result, 0, &paused);
-    if (paused || result == NULL)
-        return result;
-    if (result != Py_None)
-        _PyGen_SetStopIterationValue(result);
-    Py_DECREF(result);
-    return NULL;
-}
-
-DEFINEFN PyObject *
-le_gen_record_send_end(PyThreadState *ts, PyObject *rec, PyObject *result)
-{
-    int paused;
-    result = record_end(ts, (le_gen_record_t *)rec, result, 1, &paused);
-    if (paused || result == NULL)
-        return result;
-    if (result == Py_None)
-        PyErr_SetNone(PyExc_StopIteration);
-    else
-        _PyGen_SetStopIterationValue(result);
-    Py_DECREF(result);
-    return NULL;
-}
-
-DEFINEFN int
-le_gen_record_send_status(PyThreadState *ts, PyObject *rec, PyObject *result,
-                          PyObject *out[])
-{
-    int paused;
-    result = record_end(ts, (le_gen_record_t *)rec, result, 2, &paused);
-    if (result == NULL)
-        return -1;
-    out[0] = result;
-    return paused;
 }
 
 /* Dropped: as CPython drops a generator in the same state. Not started,
@@ -552,7 +493,7 @@ record_dealloc(PyObject *self)
 /* Here a record is a generator object of the record's type holding a
    frame object, which is linked to it as a generator's frame is (f_gen):
    neither is tracked until the record escapes. A run of its body that
-   ends is finished as a generator's (eval_hook.c:le_gen_direct_end),
+   ends is finished as a generator's (eval_hook.c:le_gen_step_end),
    which lets its frame go (gi_frame NULL). */
 
 /* the instructions before RETURN_GENERATOR: none here, the record's

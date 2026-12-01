@@ -233,8 +233,9 @@ compute_genexpr(PsycoObject *po, vinfo_t *v)
         return false;
     if (co->co_kwonlyargcount == 0 &&
         !(co->co_flags & (CO_VARARGS | CO_VARKEYWORDS)))
-        g = psyco_generic_call(po, le_function_tp_call(),
-                               CfCommonNewRefPyObject, "vvl", f, a, 0L);
+        /* LeJIT makes the generator, the call only where it can't */
+        g = psyco_generic_call(po, le_face_new, CfCommonNewRefPyObject, "vv",
+                               f, a);
     else
         g = psyco_generic_call(po, cimpl_call_with_params,
                                CfCommonNewRefPyObject, "vvl", f, a, (long)co);
