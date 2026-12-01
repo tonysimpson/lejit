@@ -12,11 +12,16 @@
    compiled code's registers and stack and from other compact instances.
    'order' is the order the slots were set in, as CPython's instance dict
    keeps it: 0 for slot order, else the slots packed 4 bits each, first
-   set first. */
+   set first. 'pins' counts the frames in compiled calls holding it
+   across (Objects/pobject.c:PsycoInstance_Pin); 'linked' is set once
+   another block's slot refers to it. Either keeps its real object, once
+   made, from being forgotten (le_compact_forget). */
 typedef struct {
     uintptr_t head;
     Py_ssize_t nslots;
     uintptr_t order;
+    Py_ssize_t pins;
+    uintptr_t linked;
     uintptr_t slots[];
 } le_compact_t;
 
@@ -30,11 +35,25 @@ typedef struct {
    the gc functions that list objects call it first);
    le_compact_collect_dead, those found dead by the last collection only.
    le_compact_forget: the blocks made real drop their real objects, where
-   compiled code holds no compact instance. */
+   the frame calling it holds no compact instance, but those that frames
+   in compiled calls hold or, while one does, that another block refers
+   to. */
+/* How many frames, of every thread, are in a compiled call holding
+   compact instances across it, counted by compiled code around the call
+   (x64/iencoding.c:psyco_call_psyco). While any are, a collection that
+   might not see one of their stacks doesn't happen. */
+EXTERNVAR long le_compact_holds;
+
 EXTERNFN le_compact_t *
 le_compact_new(PyTypeObject *tp, Py_ssize_t nslots);
 EXTERNFN PyObject *
 le_compact_real(le_compact_t *c);
+/* le_compact_real for a compact instance compiled code holds and now
+   holds as the real object instead: where no frame pins the block and no
+   block links it, nothing can read it again, and it is forgotten at once,
+   its reference given */
+EXTERNFN PyObject *
+le_compact_real_own(le_compact_t *c);
 EXTERNFN void
 le_compact_collect(void);
 EXTERNFN void

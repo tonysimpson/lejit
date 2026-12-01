@@ -505,6 +505,23 @@ EXTERNFN bool
 PsycoInstance_IsCompact(vinfo_t *v);
 EXTERNFN bool
 PsycoInstance_LoopHead(PsycoObject *po);
+/* Before a compiled call that isn't inlined, which may run Python: every
+   virtual instance in 'a' made compact instead of real, so that the
+   callee and the caller share its block (psyfunc.c:psyco_call_pyfunc).
+   1 if a compact instance is left in 'a', 0 if none, -1 on an error. */
+EXTERNFN int
+PsycoInstance_MakeCompact(PsycoObject *po, vinfo_array_t *a);
+/* Around that call, with its arguments 'args': PsycoInstance_Pin pins
+   the blocks of the compact instances this frame holds, giving them;
+   PsycoInstance_Unpin unpins them after. PsycoInstance_AfterCall, after
+   the call and the unpinning: the compact instances the callee made real,
+   made real here too, with their classes forgotten; false on an error. */
+EXTERNFN vinfo_array_t *
+PsycoInstance_Pin(PsycoObject *po, vinfo_array_t *args);
+EXTERNFN void
+PsycoInstance_Unpin(PsycoObject *po, vinfo_array_t *blocks);
+EXTERNFN bool
+PsycoInstance_AfterCall(PsycoObject *po, vinfo_array_t *args);
 EXTERNFN int
 le_instance_fill(PyObject *obj, Py_ssize_t s, PyObject *value);
 

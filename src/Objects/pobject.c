@@ -913,9 +913,13 @@ static source_virtual_t psyco_computed_instance;
    Its slots are read and written in place, behind one test of the block's
    head, which is the class until C code made the block real
    (compact_load, compact_store). Made real by compute_compact, with every
-   compact instance it reaches (compact.c:le_compact_real); as virtual
-   instances are, before any call that may run Python
-   (PsycoInstance_MakeReal), so only compiled code ever holds a block. */
+   compact instance it reaches (compact.c:le_compact_real), before any
+   call to C that may run Python (PsycoInstance_MakeReal). A compiled
+   call that isn't inlined gives the callee the block, which it is
+   compiled for, and the caller holds it across (PsycoInstance_MakeCompact,
+   compact.h:le_compact_holds): a frame read meanwhile makes it real from
+   the caller's map (direct_compute_compact). So only compiled code ever
+   holds a block. */
 static source_virtual_t psyco_compact_instance;
 #define iCOMPACT_BLOCK (iOB_TYPE + 1)
 #define iCOMPACT_NSLOTS (iOB_TYPE + 2)
@@ -3244,6 +3248,8 @@ own_reference(PsycoObject *po, vinfo_t *v)
 #define COMPACT_word FMUT(DEF_ARRAY(long, 0))
 #define COMPACT_HEAD offsetof(le_compact_t, head)
 #define COMPACT_NSLOTS offsetof(le_compact_t, nslots)
+#define COMPACT_PINS offsetof(le_compact_t, pins)
+#define COMPACT_LINKED offsetof(le_compact_t, linked)
 #define COMPACT_SLOT(s) \
     ((long)offsetof(le_compact_t, slots) + (long)(s) * (long)sizeof(uintptr_t))
 
@@ -3277,8 +3283,10 @@ cimpl_compact_make(PyTypeObject *tp, long compact_mask, long order,
         return NULL;
     for (s = 0; s < nslots; s++) {
         uintptr_t w = fields[s];
-        if ((compact_mask >> s) & 1)
+        if ((compact_mask >> s) & 1) {
+            ((le_compact_t *)w)->linked = 1;
             w |= LE_COMPACT_TAG;
+        }
         else if (w != 0)
             Py_INCREF((PyObject *)w);
         c->slots[s] = w;
@@ -3339,7 +3347,7 @@ static bool
 compute_compact(PsycoObject *po, vinfo_t *v)
 {
     PyTypeObject *tp = compact_type(v);
-    vinfo_t *r = psyco_generic_call(po, le_compact_real,
+    vinfo_t *r = psyco_generic_call(po, le_compact_real_own,
                                     CfCommonNewRefPyObject | CfNoPython, "v",
                                     v->array->items[iCOMPACT_BLOCK]);
     if (r == NULL)
@@ -3353,6 +3361,138 @@ compute_compact(PsycoObject *po, vinfo_t *v)
             vinfo_new(CompileTime_NewSk(sk_new((long)tp, SkFlagPyObj))));
     }
     return true;
+}
+
+/* made real from a compiled frame's map, as a frame read finds it while
+   the frame is in a compiled call (Python/frames.c:slot_locals) */
+static PyObject *
+direct_compute_compact(vinfo_t *v, char *data)
+{
+    return le_compact_real((le_compact_t *)direct_read_vinfo(
+        v->array->items[iCOMPACT_BLOCK], data));
+}
+
+/* every virtual instance in 'a' made compact (instance_compact); *held
+   is set where a compact instance is left in it */
+static bool
+compact_walk(PsycoObject *po, vinfo_array_t *a, int depth, bool *held)
+{
+    int i;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *v = a->items[i];
+        if (v == NULL)
+            continue;
+        if (PsycoInstance_IsVirtual(v) && !instance_compact(po, v))
+            return false;
+        if (PsycoInstance_IsCompact(v))
+            *held = true;
+        else if (v->array != NullArray && depth < NESTED_WEIGHT_END &&
+                 !compact_walk(po, v->array, depth + 1, held))
+            return false;
+    }
+    return true;
+}
+
+DEFINEFN
+int
+PsycoInstance_MakeCompact(PsycoObject *po, vinfo_array_t *a)
+{
+    bool held = false;
+    if (!po->pr.instances)
+        return 0;
+    if (!compact_walk(po, a, 0, &held))
+        return -1;
+    return held;
+}
+
+static int
+pin_walk(vinfo_array_t *a, int depth, vinfo_t **out, int n, int max)
+{
+    int i;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *v = a->items[i];
+        if (v == NULL)
+            continue;
+        if (PsycoInstance_IsCompact(v)) {
+            if (n < max)
+                out[n] = v->array->items[iCOMPACT_BLOCK];
+            n++;
+        }
+        else if (v->array != NullArray && depth < NESTED_WEIGHT_END)
+            n = pin_walk(v->array, depth + 1, out, n, max);
+    }
+    return n;
+}
+
+DEFINEFN
+vinfo_array_t *
+PsycoInstance_Pin(PsycoObject *po, vinfo_array_t *args)
+{
+    int n =
+        pin_walk(&po->vlocals, 0, NULL, 0, 0) + pin_walk(args, 0, NULL, 0, 0);
+    int i;
+    vinfo_array_t *blocks = array_new(n);
+    n = pin_walk(&po->vlocals, 0, blocks->items, 0, n);
+    pin_walk(args, 0, blocks->items, n, blocks->count);
+    for (i = 0; i < blocks->count; i++) {
+        vinfo_incref(blocks->items[i]);
+        psyco_word_add_in(po, blocks->items[i], COMPACT_PINS, 1);
+    }
+    return blocks;
+}
+
+DEFINEFN
+void
+PsycoInstance_Unpin(PsycoObject *po, vinfo_array_t *blocks)
+{
+    int i;
+    for (i = 0; i < blocks->count; i++)
+        psyco_word_add_in(po, blocks->items[i], COMPACT_PINS, -1);
+    array_delete(blocks, po);
+}
+
+/* After a compiled call, each compact instance in 'a' whose block the
+   callee, or C code it called, made real is made real here too, its
+   class forgotten (forget_mutable_type): the callee may have assigned
+   __class__. Past this check its class is known again. */
+static bool
+after_call_walk(PsycoObject *po, vinfo_array_t *a, int depth)
+{
+    int i;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *v = a->items[i], *head;
+        condition_code_t cc;
+        if (v == NULL)
+            continue;
+        if (!PsycoInstance_IsCompact(v)) {
+            if (v->array != NullArray && depth < NESTED_WEIGHT_END &&
+                !after_call_walk(po, v->array, depth + 1))
+                return false;
+            continue;
+        }
+        head = psyco_get_field_offset(po, v->array->items[iCOMPACT_BLOCK],
+                                      COMPACT_word, COMPACT_HEAD);
+        if (head == NULL)
+            return false;
+        cc = integer_cmp(po, head, v->array->items[iOB_TYPE], Py_NE);
+        vinfo_decref(head, po);
+        if (cc == CC_ERROR)
+            return false;
+        if (runtime_condition_f(po, cc)) {
+            if (!compute_vinfo(v, po))
+                return false;
+            forget_mutable_type(po, v, true);
+        }
+    }
+    return true;
+}
+
+DEFINEFN
+bool
+PsycoInstance_AfterCall(PsycoObject *po, vinfo_array_t *args)
+{
+    return after_call_walk(po, &po->vlocals, 0) &&
+           after_call_walk(po, args, 0);
 }
 
 /* the condition that block's head isn't class tp's: C code made it real */
@@ -3545,6 +3685,16 @@ compact_store(PsycoObject *po, vinfo_t *obj, PyObject *name, int s, vinfo_t *v)
     }
     if (!compact)
         consume_reference(po, word);
+    else {
+        vinfo_t *one = vinfo_new(CompileTime_New(1));
+        bool ok = psyco_put_field_offset(po, v->array->items[iCOMPACT_BLOCK],
+                                         COMPACT_word, COMPACT_LINKED, one);
+        vinfo_decref(one, po);
+        if (!ok) {
+            vinfo_decref(old, po);
+            goto fail;
+        }
+    }
     if (!psyco_put_field_offset(po, block, COMPACT_word, COMPACT_SLOT(s),
                                 word)) {
         vinfo_decref(old, po);
@@ -4373,7 +4523,8 @@ psy_object_init(void)
     Psyco_DefineMeta(PySeqIter_Type.tp_iter, PsycoObject_SelfIter);
     INIT_SVIRTUAL_NOCALL(psyco_computed_instance, compute_instance,
                          NW_INSTANCES);
-    INIT_SVIRTUAL_NOCALL(psyco_compact_instance, compute_compact, 1);
+    INIT_SVIRTUAL(psyco_compact_instance, compute_compact,
+                  direct_compute_compact, 0, 1, NW_FORCE);
     template_name = PyUnicode_InternFromString("<lejit template>");
     plain_class = (PyTypeObject *)PyObject_CallFunction(
         (PyObject *)&PyType_Type, "s(O){}", "le_plain",

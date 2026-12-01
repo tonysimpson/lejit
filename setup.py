@@ -190,7 +190,9 @@ processor_dir = os.path.join('./src', PROCESSOR or '')
 # a release, unchanged, built as a static library linked into the module.
 # Without threads (only the thread running compiled code holds compact
 # objects), without reading GC_* environment variables, and taking its
-# memory with mmap, never sbrk, which the C library's malloc uses.
+# memory with mmap, never sbrk, which the C library's malloc uses. It
+# clears only a little of the stack it runs on at a time: clearing down to
+# the deepest stack pointer it has seen would run off a thread's stack.
 BDWGC = os.path.join('vendor', 'bdwgc')
 bdwgc_lib = ('lejit_bdwgc', {
     'sources': [os.path.join(BDWGC, 'extra', 'gc.c')],
@@ -198,7 +200,8 @@ bdwgc_lib = ('lejit_bdwgc', {
     'macros': [('NO_EXECUTE_PERMISSION', None), ('USE_MMAP', None),
                ('USE_MUNMAP', None), ('NO_GETENV', None),
                ('GC_DISABLE_INCREMENTAL', None), ('NO_DEBUGGING', None),
-               ('DONT_USE_ATEXIT', None), ('ALL_INTERIOR_POINTERS', None)],
+               ('DONT_USE_ATEXIT', None), ('ALL_INTERIOR_POINTERS', None),
+               ('ALWAYS_SMALL_CLEAR_STACK', None)],
     'cflags': ['-O2', '-fvisibility=hidden', '-w'],
 })
 HERE = os.path.dirname(os.path.abspath(__file__))

@@ -30,6 +30,8 @@
 #include <gc_mark.h>
 #include <pthread.h>
 
+DEFINEVAR long le_compact_holds = 0;
+
 static bool heap_ready = false;
 static bool dropping = false;    /* in drop_dead */
 static bool drop_asked = false;  /* the pending call is queued */
@@ -260,14 +262,39 @@ heap_init(void)
     Py_AddPendingCall(hooks_pending, NULL);
 }
 
+/* Whether a collection now could miss a live block: the stack scanned is
+   this thread's from where it runs, but a frame in a compiled call holds
+   its blocks across it (le_compact_holds), and that frame may be on
+   another thread, which released the GIL, or on this thread's stack below
+   the stack segment it runs on now. The heap then grows instead. */
+static bool
+collection_unsafe(void)
+{
+    PyThreadState *ts;
+    if (le_compact_holds == 0)
+        return false;
+#if LE_STACK_SEGMENTS
+    if (le_stack_on_segment())
+        return true;
+#endif
+    ts = PyInterpreterState_ThreadHead(PyInterpreterState_Main());
+    return ts != PyThreadState_GET() || PyThreadState_Next(ts) != NULL;
+}
+
 DEFINEFN le_compact_t *
 le_compact_new(PyTypeObject *tp, Py_ssize_t nslots)
 {
     le_compact_t *c;
+    size_t size = sizeof(le_compact_t) + nslots * sizeof(uintptr_t);
     if (!heap_ready)
         heap_init();
-    c = (le_compact_t *)GC_MALLOC(sizeof(le_compact_t) +
-                                  nslots * sizeof(uintptr_t));
+    if (collection_unsafe()) {
+        GC_disable();
+        c = (le_compact_t *)GC_MALLOC(size);
+        GC_enable();
+    }
+    else
+        c = (le_compact_t *)GC_MALLOC(size);
     if (c == NULL) {
         PyErr_NoMemory();
         return NULL;
@@ -305,7 +332,8 @@ le_compact_collect(void)
 {
     if (!heap_ready || dropping)
         return;
-    GC_gcollect();
+    if (!collection_unsafe())
+        GC_gcollect();
     le_compact_collect_dead();
 }
 
@@ -354,18 +382,39 @@ real_of(le_compact_t *c, le_compact_t ***stack, Py_ssize_t *n, Py_ssize_t *cap)
 }
 
 /* Where compiled code has made every compact instance it holds real
-   (Objects/pobject.c:PsycoInstance_MakeReal), no block made real can be
-   read again: each drops its real object, which then lives as long as it
-   would in CPython, not until the collector finds the block dead. */
+   (Objects/pobject.c:PsycoInstance_MakeReal), a block made real can be
+   read again only by a frame that holds it across a compiled call, which
+   pins it, or through another block, which links it: each other drops
+   its real object, which then lives as long as it would in CPython, not
+   until the collector finds the block dead. */
 DEFINEFN void
 le_compact_forget(void)
 {
-    while (nmade > 0) {
-        le_compact_t *c = (le_compact_t *)GC_REVEAL_POINTER(made[--nmade]);
-        PyObject *r = (PyObject *)(c->head & ~(uintptr_t)LE_COMPACT_TAG);
+    /* a block another refers to may be read through that one while a
+       frame in a compiled call holds any */
+    bool linked_too = le_compact_holds == 0;
+    PyObject **drop;
+    size_t i, kept = 0, n = 0;
+    if (nmade == 0)
+        return;
+    drop = malloc(nmade * sizeof(*drop));
+    if (drop == NULL)
+        return; /* out of memory: forgotten later */
+    for (i = 0; i < nmade; i++) {
+        le_compact_t *c = (le_compact_t *)GC_REVEAL_POINTER(made[i]);
+        if (c->head == LE_COMPACT_TAG)
+            continue; /* its reference went with it (le_compact_real_own) */
+        if (c->pins != 0 || (c->linked && !linked_too)) {
+            made[kept++] = made[i];
+            continue;
+        }
+        drop[n++] = (PyObject *)(c->head & ~(uintptr_t)LE_COMPACT_TAG);
         c->head = LE_COMPACT_TAG;
-        Py_DECREF(r);
     }
+    nmade = kept;
+    /* each may run any code, which may make and forget more */
+    for (i = 0; i < n; i++) Py_DECREF(drop[i]);
+    free(drop);
 }
 
 /* Every block reached is made real in one pass, with no recursion: each is
@@ -426,4 +475,17 @@ le_compact_real(le_compact_t *c)
 fail:
     free(stack);
     return NULL;
+}
+
+DEFINEFN PyObject *
+le_compact_real_own(le_compact_t *c)
+{
+    PyObject *r = le_compact_real(c);
+    /* nothing else can read the block: its real object's reference goes
+       with it */
+    if (r != NULL && c->pins == 0 && !c->linked) {
+        c->head = LE_COMPACT_TAG;
+        Py_DECREF(r);
+    }
+    return r;
 }

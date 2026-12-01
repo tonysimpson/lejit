@@ -19,6 +19,8 @@
 #include "../codemanager.h"
 #include "../dispatcher.h"
 #include "../segments.h"
+#include "../compact.h"
+#include "../Objects/pobject.h"
 #include "../vcompiler.h"
 #include "ipyencoding.h"
 #include "../pycodegen.h"
@@ -938,7 +940,7 @@ vinfo_t *
 psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
                  Source argsources[], int argcount,
                  struct stack_frame_info_s *finfo, int through_c,
-                 vinfo_t *vfunc)
+                 vinfo_t *vfunc, bool hold)
 {
     /* this is a simplified version of psyco_generic_call() which
         assumes Psyco's calling convention instead of the C's. */
@@ -1015,9 +1017,19 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     }
     po->stack_depth += stack_correction;
 
+    /* the flags are pushed (PUSH_CC) or dead, and the transient register
+       and RAX are free on both sides of the call */
+    if (hold) {
+        MOV_R_I(REG_TRANSIENT_2, (long)&le_compact_holds);
+        INC_A(REG_TRANSIENT_2);
+    }
     CALL_I(codebuf->codestart);
     finfo->ret_addr = code;
     LE_RELOC_SLOT_END(&finfo->ret_addr);
+    if (hold) {
+        MOV_R_I(REG_TRANSIENT_2, (long)&le_compact_holds);
+        DEC_A(REG_TRANSIENT_2);
+    }
     /* psyco callees remove args :| */
     po->stack_depth = initial_stack_depth;
     RETURNED_FROM_SUBFUNCTION();
@@ -1507,6 +1519,17 @@ psyco_words_differ_at(PsycoObject *po, const void *a, const void *b)
 }
 
 DEFINEFN
+void
+psyco_word_add_in(PsycoObject *po, vinfo_t *vbase, long offset, int by)
+{
+    BEGIN_CODE
+    NEED_CC();
+    RTVINFO_IN_REG(vbase);
+    ADD_O_I8(getreg(vbase->source), offset, by);
+    END_CODE
+}
+
+DEFINEFN
 condition_code_t
 psyco_int32_nonzero_in(PsycoObject *po, vinfo_t *vbase, long offset)
 {
@@ -1653,7 +1676,11 @@ vr_walk(struct vr_walk *w, vinfo_t *vi, bool obj, int level)
             source_virtual_t *sv = VirtualTime_Get(vi->source);
             int i, n = vi->array->count;
             /* a shared tuple's identity may already be held by a caller */
+            /* a compact instance is returned real: a caller holding its
+               block would have to make it real before its calls that may
+               run Python (pobject.c:PsycoInstance_MakeReal) */
             if (sv->direct_compute_fn == NULL || level >= VR_DEPTH ||
+                PsycoInstance_IsCompact(vi) ||
                 psyco_vsource_cc(vi->source) != CC_ALWAYS_FALSE ||
                 psyco_frame_word_index(vi) >= 0 || PsycoTuple_IsShared(vi))
                 return false;
