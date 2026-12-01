@@ -330,8 +330,11 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
         if (held < 0)
             return NULL;
         if (held) {
+            int links = PsycoInstance_HoldsLinks(po, NullArray);
+            if (links < 0)
+                return NULL;
             marked = PsycoInstance_Hold(po, NullArray);
-            flags |= CfHoldCompact;
+            flags |= CfHoldCompact | (links ? CfHoldLinks : 0);
         }
         else
             po->pr.instances = 0;
@@ -389,9 +392,11 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
         if (!(flags & CfNoPython)) {
             po->pr.class_unchecked = 1; /* it may assign __class__ */
             po->pr.python_call = 1;
-            psyco_note_call_site(
-                po, po->pr.call_site ? po->pr.call_site - 1
-                                     : po->pr.next_instr & ~NEXT_INSTR_POP);
+            if (!po->pr.return_tagged)
+                psyco_note_call_site(
+                    po, po->pr.call_site
+                            ? po->pr.call_site - 1
+                            : po->pr.next_instr & ~NEXT_INSTR_POP);
         }
         vresult = run_time_call(po, c_function, vtarget, flags, count, argtags,
                                 args, totalstackspace);

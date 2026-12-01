@@ -166,9 +166,7 @@ vlist_compact(PsycoObject *po, vinfo_t *v, int kind, Py_ssize_t allocated,
 }
 
 /* virtual list v made compact, its items with 'item' it is about to hold
-   of one raw kind, else objects. An empty one with no item to come stays
-   real for now: stored into an instance as it is made, it slows code
-   that later fills it with instances (raytrace's Scene). */
+   of one raw kind, else objects, or none */
 static bool
 vlist_settle(PsycoObject *po, vinfo_t *v, vinfo_t *item)
 {
@@ -178,9 +176,9 @@ vlist_settle(PsycoObject *po, vinfo_t *v, vinfo_t *item)
         return compute_vinfo(v, po);
     words = array_new(vlist_length(v));
     kind = vlist_kind(po, v, item, words);
-    if (kind < 0 || (kind == LE_LIST_EMPTY && item == NULL)) {
+    if (kind < 0) {
         array_delete(words, po);
-        return kind >= 0 && compute_vinfo(v, po);
+        return false;
     }
     return vlist_compact(po, v, kind, vlist_length(v), words);
 }

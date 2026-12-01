@@ -35,8 +35,9 @@ EXTERNFN vinfo_t *
 plist_item(PsycoObject *po, vinfo_t *a, vinfo_t *i);
 
 /* Compact lists (plistobject.c). PsycoList_IsVirtual: whether v is a short
-   virtual list. PsycoList_Compact: virtual list v made compact where it
-   holds a virtual or compact instance, else real; false on an error.
+   virtual list. PsycoList_Compact: virtual list v made compact where its
+   items allow (plistobject.c:vlist_settle), else real; false on an
+   error.
    PsycoList_Unpack: the n items of a virtual or compact list into 'out',
    new references: 1; 0 where it can't (other lengths, other lists), -1 on
    an error. */

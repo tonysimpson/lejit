@@ -777,6 +777,10 @@ run_time_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
         MOV_R_I(REG_TRANSIENT_1, (long)&le_compact_holds);
         INC_A(REG_TRANSIENT_1);
     }
+    if (flags & CfHoldLinks) {
+        MOV_R_I(REG_TRANSIENT_1, (long)&le_compact_link_holds);
+        INC_A(REG_TRANSIENT_1);
+    }
     stackbase = po->stack_depth;
     po->stack_depth += total_output_array_size;
     STACK_CORRECTION(total_output_array_size);
@@ -799,7 +803,8 @@ run_time_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
             src = v->source;
             if (is_compiletime(src))
                 SAVE_IMMED_TO_EBP_BASE(CompileTime_Get(src)->value, at);
-            else if (RSOURCE_REG_IS_NONE(src)) {
+            else if (RSOURCE_REG_IS_NONE(src) || REG_IS_XMM(getreg(src))) {
+                /* an XMM register's value is in its slot (psyco_xmm_store) */
                 LOAD_REG_FROM_EBP_BASE(REG_TRANSIENT_1, getstack(src));
                 SAVE_REG_TO_EBP_BASE(REG_TRANSIENT_1, at);
             }
@@ -896,6 +901,10 @@ run_time_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
         MOV_R_I(REG_TRANSIENT_2, (long)&le_compact_holds);
         DEC_A(REG_TRANSIENT_2);
     }
+    if (flags & CfHoldLinks) {
+        MOV_R_I(REG_TRANSIENT_2, (long)&le_compact_link_holds);
+        DEC_A(REG_TRANSIENT_2);
+    }
     END_CODE
     psyco_xmm_forget(po);
     if (po->pr.pending_map != NULL) {
@@ -950,7 +959,7 @@ vinfo_t *
 psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
                  Source argsources[], int argcount,
                  struct stack_frame_info_s *finfo, int through_c,
-                 vinfo_t *vfunc, bool hold)
+                 vinfo_t *vfunc, int hold)
 {
     /* this is a simplified version of psyco_generic_call() which
         assumes Psyco's calling convention instead of the C's. */
@@ -1029,15 +1038,23 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
 
     /* the flags are pushed (PUSH_CC) or dead, and the transient register
        and RAX are free on both sides of the call */
-    if (hold) {
+    if (hold & CfHoldCompact) {
         MOV_R_I(REG_TRANSIENT_2, (long)&le_compact_holds);
+        INC_A(REG_TRANSIENT_2);
+    }
+    if (hold & CfHoldLinks) {
+        MOV_R_I(REG_TRANSIENT_2, (long)&le_compact_link_holds);
         INC_A(REG_TRANSIENT_2);
     }
     CALL_I(codebuf->codestart);
     finfo->ret_addr = code;
     LE_RELOC_SLOT_END(&finfo->ret_addr);
-    if (hold) {
+    if (hold & CfHoldCompact) {
         MOV_R_I(REG_TRANSIENT_2, (long)&le_compact_holds);
+        DEC_A(REG_TRANSIENT_2);
+    }
+    if (hold & CfHoldLinks) {
+        MOV_R_I(REG_TRANSIENT_2, (long)&le_compact_link_holds);
         DEC_A(REG_TRANSIENT_2);
     }
     /* psyco callees remove args :| */

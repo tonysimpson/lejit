@@ -25,8 +25,9 @@ whose loop heads reach their cap so that calls past it aren't inlined
 (dead_at_head); a list of a class whose __init__, never inlined, sets the
 attributes of the compact instance it is given (branched_init); or a list
 of instances appended to and walked (node_list), made by a comprehension,
-stored into, sliced and unpacked (comprehension_list), or returned compact
-(returned_list); or a list of ints (int_list) or floats (float_list),
+stored into, sliced and unpacked (comprehension_list), returned compact
+(returned_list), or made empty by an __init__ and filled by a method
+(filled_later); or a list of ints (int_list) or floats (float_list),
 kept raw, appended to, stored into and walked; or a list of tuples of an
 int and an instance, unpacked (tuple_list), and such a tuple stored in an
 instance's slot and read back (tuple_slot); or a set of ints added to,
@@ -333,6 +334,24 @@ def returned_list(n):
     return s
 
 
+class Scene:
+    def __init__(self):
+        self.objects = []
+
+    def add(self, o):
+        self.objects.append(o)
+
+
+def filled_later(n):
+    scene = Scene()
+    for i in range(n):
+        scene.add(Node(i & 7, 1))
+    s = 0
+    for node in scene.objects:
+        s += node.x
+    return s
+
+
 def int_list(n):
     out = []
     for i in range(n):
@@ -490,8 +509,8 @@ LOOPS = [fast_class, point, id_compare, id_compact_tree, for_generator, sum_gene
          extend_generator, dict_generator, max_key_generator,
          update_generator, compact_tree, compact_floats, returned_tree,
          rebuilt_walk, unlinked_walk, dead_at_head, branched_init,
-         node_list, comprehension_list, returned_list, int_list, float_list,
-         tuple_list, tuple_slot, int_set, id_set]
+         node_list, comprehension_list, returned_list, filled_later, int_list,
+         float_list, tuple_list, tuple_slot, int_set, id_set]
 failed = 0
 for loop in LOOPS:
     for _ in range(5):
