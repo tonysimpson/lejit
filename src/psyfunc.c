@@ -1920,9 +1920,13 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     /* This is expected to have already been done on default arguments;
        see PsycoFunction_New() */
     /* a call keeps its virtual instances until it is known whether it is
-       inlined, and they go compact if it isn't */
+       inlined, and they go compact if it isn't; a generator's go compact,
+       its frame holding them as a callee's does */
     may_inline = !generator && tail != 0 && allow_inline;
-    if (!(generator ? psyco_forking(po, arg_tuple->array)
+    if (!(generator ? PsycoInstance_MakeCompact(po, arg_tuple->array) >= 0 &&
+                          psyco_limit_nested_weight_ex(
+                              po, arg_tuple->array, NWI_FUNCALL,
+                              NESTED_WEIGHT_END, PsycoInstance_IsCompact)
                     : psyco_limit_nested_weight_ex(
                           po, arg_tuple->array, NWI_FUNCALL, NESTED_WEIGHT_END,
                           tuple_or_instance_spared)) ||
@@ -2357,7 +2361,14 @@ genexpr_bind(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
     /* each checked by the consumer (psyco_genexpr_fusable) */
     if (nfrees != 0 && load_frees(po, vfunc, nfrees, freebuf, &frees) != 1)
         psyco_fatal_msg("generator closure");
-    if (!psyco_forking(po, args->array) || !fncall_init(fncall, co, nfrees))
+    /* compact instances go into a generator inlined in its loop as into
+       an inlined call */
+    if (!(mode == GENEXPR_INLINED
+              ? psyco_limit_nested_weight_ex(po, args->array, NWI_FUNCALL,
+                                             NESTED_WEIGHT_END,
+                                             PsycoInstance_IsCompact)
+              : psyco_forking(po, args->array)) ||
+        !fncall_init(fncall, co, nfrees))
         psyco_fatal_msg("generator call");
     /* fixed: the fused code reads it at compile time (pycompiler.c), so a
        snapshot for another consumer must not match by un-promoting it */

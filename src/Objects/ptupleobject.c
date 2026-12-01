@@ -607,6 +607,11 @@ tupleitem(PsycoObject *po, vinfo_t *a, vinfo_t *i)
 {
     condition_code_t cc;
     vinfo_t *size;
+    /* an item at an index known only at run time: of the tuple made
+       compact, not real, so that the instances it holds stay compact */
+    if (PsycoTuple_IsPlain(a) && !is_compiletime(i->source) &&
+        !PsycoCompact_Settle(po, a))
+        return NULL;
     if (PsycoInstance_IsCompact(a)) {
         le_layout_t *l;
         int live = PsycoCompact_Check(po, a, &l);

@@ -1410,9 +1410,10 @@ static size_t freeing_cap;
 
 /* Block c of this thread, which nothing refers to, freed, with each block
    that only it referred to, made after 'mark', which no live local holds,
-   in the order CPython's deallocs would take them: each slot in turn, a
-   block's before the slot after it. The references they held are kept to
-   drop; a block they leave at zero that may not go is listed (zero_push).
+   in the order CPython's deallocs would take them: each slot in turn (a
+   list's items last first), a block's before the slot after it. The
+   references they held are kept to drop; a block they leave at zero that
+   may not go is listed (zero_push).
    A freed block's head is a tomb, its count its size in words, its seq
    kept for the region's end; tombs ending the list leave it. */
 static void
@@ -1437,7 +1438,8 @@ free_block(thread_blocks_t *t, le_compact_t *c, uintptr_t mark, long nlive,
         if (is_list_block(b)) {
             le_compact_list_t *lb = (le_compact_list_t *)b;
             uintptr_t *first;
-            if (s == list_refs(b, &first)) {
+            Py_ssize_t nrefs = list_refs(b, &first);
+            if (s == nrefs) {
                 if (list_array(b))
                     items_free(lb->items, lb->allocated, LE_LIST_KIND(l));
                 lb->items = NULL;
@@ -1448,8 +1450,9 @@ free_block(thread_blocks_t *t, le_compact_t *c, uintptr_t mark, long nlive,
                 n--;
                 continue;
             }
+            /* last first, as list_dealloc */
             freeing[n - 1].s = s + 1;
-            w = first[s];
+            w = first[nrefs - 1 - s];
             goto word;
         }
         if (s == l->nslots) {
