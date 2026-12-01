@@ -9,17 +9,24 @@
    its value in the form its layout gives it (LE_SLOT_...). A real object
    never refers to a compact one, so the heap is reachable only from
    compiled code's registers and stack and from other compact instances.
-   The head also has LE_COMPACT_LINKED set once another block's slot
-   refers to it, and LE_COMPACT_HELD while the frame that made it holds it
-   across a compiled call (Objects/pobject.c:PsycoInstance_Hold), both kept
-   when it is made real: either keeps it, once made real, from being
-   forgotten while a frame is in such a call (le_compact_forget). The flags
-   are in the head's high half, so its low half is the layout itself:
-   compiled code compares it with the layout it expects. */
+   The head also has LE_COMPACT_HELD while the frame that made it holds it
+   across a compiled call (Objects/pobject.c:PsycoInstance_Hold), kept
+   when it is made real: that, or a slot referring to it, keeps it, once
+   made real, from being forgotten while a frame is in such a call
+   (le_compact_forget). The flag is in the head's high half, so its low
+   half is the layout itself: compiled code compares it with the layout it
+   expects. 'meta' is le_compact_seq as it was made, shifted up
+   LE_COUNT_BITS, and how many slots of blocks refer to it, sticky at
+   LE_COUNT_MAX. Locals aren't counted: the compiler knows which hold it. */
 typedef struct {
     uintptr_t head;
+    uintptr_t meta;
     uintptr_t slots[];
 } le_compact_t;
+#define LE_COUNT_BITS 16
+#define LE_COUNT_MAX (((uintptr_t)1 << LE_COUNT_BITS) - 1)
+#define LE_COMPACT_COUNT(c) ((c)->meta & LE_COUNT_MAX)
+#define LE_COMPACT_SEQ(c) ((c)->meta >> LE_COUNT_BITS)
 
 /* What a slot holds. LE_SLOT_UNSET: nothing, its word 0. LE_SLOT_OBJECT:
    a real object, which the block holds a reference to, or another compact
@@ -72,9 +79,12 @@ typedef struct {
    kind widens the list's items once (le_list_widen): from empty to the
    stored kind, from a repeat to an array of the value, of its raw kind
    where that is the stored one's, else to objects. 'allocated' grows as
-   CPython's list_resize would make it grow; a repeat's is 0. */
+   CPython's list_resize would make it grow; a repeat's is 0. A compact
+   item, or a repeat's compact value, is counted as a slot is; item arrays
+   are reused as blocks are. */
 typedef struct {
     uintptr_t head;
+    uintptr_t meta;
     Py_ssize_t size;
     Py_ssize_t allocated;
     union {
@@ -101,9 +111,13 @@ enum {
 EXTERNVAR le_layout_t *le_list_layouts[LE_LIST_KINDS];
 
 #define LE_COMPACT_TAG 1
-#define LE_COMPACT_LINKED ((uintptr_t)1 << 62)
 #define LE_COMPACT_HELD ((uintptr_t)1 << 61)
-#define LE_COMPACT_FLAGS (LE_COMPACT_LINKED | LE_COMPACT_HELD)
+#define LE_COMPACT_FLAGS LE_COMPACT_HELD
+/* the head of a freed block, whose count bits hold its size in words.
+   Compiled code frees a block of raw slots by writing it, leaving the
+   block listed: le_compact_new takes such blocks off the list's end for
+   reuse, and a region's end or the collector frees the others. */
+#define LE_COMPACT_TOMB ((uintptr_t)9)
 /* the layout or real object a head points to: both are aligned to 16
    bytes, leaving its low four bits to tag it, and below 2**48 */
 #define LE_COMPACT_POINTER(head) \
@@ -125,7 +139,7 @@ EXTERNVAR le_layout_t *le_list_layouts[LE_LIST_KINDS];
    le_compact_forget: the blocks made real drop their real objects, where
    the frame calling it holds no compact instance, but, while a frame is
    in a compiled call holding compact instances, those marked held or
-   linked. */
+   that a slot refers to. */
 /* How many frames, of every thread, are in a compiled call holding
    compact instances across it, counted by compiled code around the call
    (x64/iencoding.c:psyco_call_psyco). While any are, a collection that
@@ -176,7 +190,7 @@ le_compact_collect(void);
 
 /* le_list_new: a compact list of 'layout', of 'size' items, room for
    'allocated', its items taken from 'words' (borrowed: real objects get a
-   reference, a compact block, tagged, is marked linked; raw words are
+   reference, a compact block, tagged, is counted; raw words are
    copied); NULL with a MemoryError. le_list_repeat: a repeat list of
    'layout', [value] * n, value borrowed as le_list_new's words are; NULL
    with a MemoryError. le_list_slice: c[start:stop], of c's layout, as
@@ -215,5 +229,30 @@ EXTERNFN void
 le_compact_collect_dead(void);
 EXTERNFN bool
 le_compact_pending_is_own(int (*func)(void *));
+
+/* Counts. Anything that stores a word into a block's slot calls
+   le_compact_link(new) and le_compact_unlink(old): each is a slot word, a
+   block tagged (counted) or anything else (ignored). A block whose count
+   unlink takes to zero is listed, le_compact_nzero counting the list; the
+   next le_compact_free_dropped frees it where no local holds it.
+
+   le_compact_free_dropped is called by compiled code after an instruction
+   where locals holding blocks went (Objects/pobject.c:PsycoInstance_Flush),
+   or the list may have grown. 'words' holds 'ndropped' blocks whose last
+   local went, tagged where the frame didn't make them, then 'nlive', the
+   blocks its locals still hold. Each block dropped or listed that no slot
+   and no live local refers to, and that the frame made or that was made
+   after 'mark' (no caller holds it), is freed, with each block it alone
+   reached, and the references they held dropped, as CPython's decrefs
+   would at that instruction. */
+EXTERNVAR long le_compact_nzero;
+EXTERNVAR uintptr_t le_compact_zero_max;
+EXTERNFN void
+le_compact_link(uintptr_t w);
+EXTERNFN void
+le_compact_unlink(uintptr_t w);
+EXTERNFN void
+le_compact_free_dropped(uintptr_t mark, long ndropped, long nlive,
+                        uintptr_t *words);
 
 #endif /* LE_COMPACT_H */

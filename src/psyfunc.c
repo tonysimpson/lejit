@@ -2149,10 +2149,12 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
            each, which both read and write. The arguments may hold one
            that no local does yet (the instance a class call makes). */
         int held = PsycoInstance_MakeCompact(po, &po->vlocals);
+        bool given = false;
         vinfo_array_t *marked;
         if (held >= 0) {
             int in_args = PsycoInstance_MakeCompact(po, arg_tuple->array);
             held = in_args < 0 ? -1 : held | in_args;
+            given = in_args > 0;
         }
         if (held < 0) {
             psyco_leave_recursive_call(po, through_c);
@@ -2211,6 +2213,9 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
             vinfo_decref(result, po);
             result = NULL;
         }
+        /* the callee may have unlinked the blocks it was given */
+        if (given)
+            po->pr.unlinked = 1;
         take_shared_tuples(po, shared, nshared);
     }
     vinfo_decref(vbuiltins, po);

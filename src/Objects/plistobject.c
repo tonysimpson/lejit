@@ -344,12 +344,15 @@ store_word(PsycoObject *po, vinfo_t *list, le_layout_t **pl, vinfo_t *v,
     return word;
 }
 
-/* the reference an item held, dropped */
+/* item word w stored over old: w counted, the reference old held dropped */
 static void
-cimpl_item_drop(uintptr_t w)
+cimpl_item_relink(uintptr_t w, uintptr_t old)
 {
-    if (!(w & LE_COMPACT_TAG))
-        Py_DECREF((PyObject *)w);
+    le_compact_link(w);
+    if (old & LE_COMPACT_TAG)
+        le_compact_unlink(old);
+    else
+        Py_DECREF((PyObject *)old);
 }
 
 /* item i = v, its word and kind from store_prepare (consumed); NULL on an
@@ -382,10 +385,12 @@ clist_ass_item(PsycoObject *po, vinfo_t *list, le_layout_t *l, vinfo_t *i,
     ok = items != NULL && (old != NULL || LE_LIST_KIND(l) != LE_LIST_OBJECT);
     ok = ok && psyco_put_field_array(po, items, CLIST_word, i, word);
     vinfo_xdecref(items, po);
-    vinfo_decref(word, po);
-    ok = ok && (old == NULL || psyco_generic_call(po, cimpl_item_drop,
+    ok = ok && (old == NULL || psyco_generic_call(po, cimpl_item_relink,
                                                   CfNoReturnValue | CfNoPython,
-                                                  "v", old) != NULL);
+                                                  "vv", word, old) != NULL);
+    if (old != NULL)
+        po->pr.unlinked = 1;
+    vinfo_decref(word, po);
     vinfo_xdecref(old, po);
     return ok ? VINFO_OK : NULL;
 }
@@ -435,6 +440,10 @@ clist_append(PsycoObject *po, vinfo_t *list, le_layout_t *l, vinfo_t *v,
     ok = items != NULL &&
          psyco_put_field_array(po, items, CLIST_word, size, word) &&
          psyco_put_field_offset(po, block, CLIST_word, CLIST_SIZE, more);
+    ok = ok &&
+         (!PsycoInstance_IsCompact(v) ||
+          psyco_generic_call(po, le_compact_link, CfNoReturnValue | CfNoPython,
+                             "v", word) != NULL);
     vinfo_xdecref(items, po);
     vinfo_decref(more, po);
     vinfo_decref(size, po);

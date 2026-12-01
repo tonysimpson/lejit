@@ -356,7 +356,8 @@ psyco_assert_coherent1(PsycoObject *po, bool full)
 {
     union {
         vinfo_array_t a;
-        char room[offsetof(vinfo_array_t, items) + 3 * sizeof(vinfo_t *)];
+        char room[offsetof(vinfo_array_t, items) +
+                  (3 + LE_DROPPED_MAX) * sizeof(vinfo_t *)];
     } extra_refs;
     vinfo_array_t *debug_extra_refs = &extra_refs.a;
     int found[REG_TOTAL + HAVE_CCREG];
@@ -369,6 +370,9 @@ psyco_assert_coherent1(PsycoObject *po, bool full)
     debug_extra_refs->items[1] =
         po->pr.val; /* but this is for debugging only */
     debug_extra_refs->items[2] = po->pr.tb; /* run-time after END_FINALLY */
+    /* the blocks noted to free (Objects/pobject.c:PsycoInstance_Dropped) */
+    for (i = 0; i < po->pr.ndropped; i++)
+        debug_extra_refs->items[debug_extra_refs->count++] = po->pr.dropped[i];
     coherent_array(&po->vlocals, po, found, true);
     coherent_array(debug_extra_refs, po, found, true);
     if (full) {

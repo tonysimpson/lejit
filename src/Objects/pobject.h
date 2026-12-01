@@ -505,13 +505,6 @@ PsycoInstance_Address(PsycoObject *po, vinfo_t *v);
    an exception. */
 EXTERNFN bool
 PsycoInstance_IsCompact(vinfo_t *v);
-/* As compact instance v dies, the stack word and callee-saved register
-   its block is kept in are zeroed where nothing else holds the block: the
-   collector scans the stack and registers for blocks, and a dead copy
-   would keep it, and all it refers to, alive across gc.collect(). Nothing
-   for any other v. */
-EXTERNFN void
-PsycoInstance_Dropped(PsycoObject *po, vinfo_t *v);
 /* the class of compact instance v, from its layout, promoted where that
    is run-time: 1 (*tp set), 0 where too many layouts were seen there (the
    class is then promoted as any object's), -1 to promote or on an error */
@@ -549,6 +542,24 @@ EXTERNFN bool
 PsycoInstance_Given(PsycoObject *po);
 EXTERNFN bool
 PsycoInstance_AfterCall(PsycoObject *po, vinfo_array_t *args);
+/* Freeing blocks at once (compact.h: le_compact_free_dropped).
+   PsycoInstance_Dropped: compact instance v's last reference in the
+   compiler went, noted in pr.dropped where the frame could free it; as
+   the last holder of its block goes, the stack word and callee-saved
+   register the block is kept in are zeroed: the collector scans them, and
+   a dead copy would keep it, and all it refers to, alive across
+   gc.collect(). Nothing for any other v.
+   PsycoInstance_Flush, after each instruction: each block noted whose
+   count is zero, or any listed at zero where a store or a call given
+   compact instances may have unlinked one, is freed where no local holds
+   it. PsycoInstance_ForgetDropped: the notes dropped, the blocks then
+   freed at the region's end. */
+EXTERNFN void
+PsycoInstance_Dropped(PsycoObject *po, vinfo_t *v);
+EXTERNFN bool
+PsycoInstance_Flush(PsycoObject *po);
+EXTERNFN void
+PsycoInstance_ForgetDropped(PsycoObject *po);
 EXTERNFN int
 le_instance_fill(PyObject *obj, Py_ssize_t s, PyObject *value);
 /* At a return of v that reaches a compact instance, the head of a
@@ -604,8 +615,9 @@ PsycoInstance_Shared(vinfo_array_t *a);
    PsycoCompact_Value: what a block's word w (never 0) holds, a new reference:
    a real object or a compact block. PsycoCompact_Word: the word a block stores
    for v, v made compact first where it is virtual, real where it can't be; a
-   compact block's is tagged and the block marked linked, a real object's is v,
-   whose reference the store then takes (consume_reference); NULL on an error.
+   compact block's is tagged, and the store counts it (compact.h:
+   le_compact_link), a real object's is v, whose reference the store then
+   takes (consume_reference); NULL on an error.
    PsycoRegion_MarkFor: before a block of v is made, the mark of its
    region read if not yet. */
 #define iCOMPACT_BLOCK (iOB_TYPE + 3)
