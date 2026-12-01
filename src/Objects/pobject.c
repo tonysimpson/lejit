@@ -1247,11 +1247,17 @@ load_guard(PyTypeObject *tp, PyObject *name, PyObject *kind, bool create)
     g->tp = tp;
     g->name = name;
     g->kind = kind;
+    /* complete before it is in the table: a later failure leaves it there */
+    g->capsule = PyCapsule_New(g, NULL, load_guard_dealloc);
+    if (g->capsule == NULL) {
+        PyMem_Free(g);
+        OUT_OF_MEMORY();
+    }
     for (i = load_guard_slot(tp, name, kind); load_guards[i] != NULL;
          i = (i + 1) & load_guards_mask);
     load_guards[i] = g;
     load_guards_count++;
-    g->capsule = shared_record(g, load_guard_dealloc);
+    psyco_owner_keep(g->capsule); /* the owner's is the only reference */
     return g;
 }
 
