@@ -461,15 +461,35 @@ le_dict_watched(PyDictObject *mp)
     return (mp->LE_DICT_TAG_FIELD & LE_DICT_WATCHER_MASK) != 0;
 }
 
+/* Facts about a class that compiled code relies on, behind one guard per
+   class and template (pobject.c:Psyco_TemplateGuard): 1 on the path where
+   they hold, 0 where they don't (never, or on the path where the class
+   changed), -1. A template is a static object: its address names it. */
+typedef struct {
+    bool (*facts)(PyTypeObject *);
+    le_addrmap_t seen; /* class -> whether the facts held, first seen */
+} psyco_template_t;
+EXTERNFN int
+Psyco_TemplateGuard(PsycoObject *po, PyTypeObject *tp, psyco_template_t *t);
+
 /* Virtual instances of plain classes (pobject.c:psyco_computed_instance).
-   PsycoInstance_New: 1 with a new one of tp in *out, 0 where tp doesn't
-   allow it, -1. PsycoInstance_MakeReal makes every one that may be live
+   PsycoInstance_TemplateOk: the facts about a class its virtual instances
+   rely on, part of a class call's template. PsycoInstance_New: behind the
+   guard of template t, 1 with a new one of tp in *out, as object_new makes
+   it, 0 where t's facts don't hold, -1. PsycoInstance_Widen: at a merge
+   point past its cap, whether its attributes known not set became ones
+   that may be. PsycoInstance_MakeReal makes every one that may be live
    real, before a call that may run Python. PsycoInstance_Address: the
    address one will have once real, run-time and borrowed, or NULL. */
 EXTERNFN bool
 PsycoInstance_IsVirtual(vinfo_t *v);
+EXTERNFN bool
+PsycoInstance_TemplateOk(PyTypeObject *tp);
 EXTERNFN int
-PsycoInstance_New(PsycoObject *po, PyTypeObject *tp, vinfo_t **out);
+PsycoInstance_New(PsycoObject *po, PyTypeObject *tp, psyco_template_t *t,
+                  vinfo_t **out);
+EXTERNFN bool
+PsycoInstance_Widen(PsycoObject *po, vinfo_t *v);
 EXTERNFN bool
 PsycoInstance_MakeReal(PsycoObject *po);
 EXTERNFN vinfo_t *
