@@ -28,7 +28,9 @@ of instances appended to and walked (node_list), made by a comprehension,
 stored into, sliced and unpacked (comprehension_list), returned compact
 (returned_list), or made empty by an __init__ and filled by a method
 (filled_later); or a list of ints (int_list) or floats (float_list),
-kept raw, appended to, stored into and walked.
+kept raw, appended to, stored into and walked; or a list of tuples of an
+int and an instance, unpacked (tuple_list), and such a tuple stored in an
+instance's slot and read back (tuple_slot).
 Counts the object
 allocator's allocations outside compiles (testing.c:le_allocs_begin),
 after the loops are warm.
@@ -370,6 +372,26 @@ def float_list(n):
     return s
 
 
+def tuple_list(n):
+    out = []
+    for i in range(n):
+        out.append((i & 7, Node(i & 7, 1)))
+    s = 0
+    for i, node in out:
+        s += i + node.y
+    return s
+
+
+def tuple_slot(n):
+    keep = Node(None, None)
+    s = 0
+    for i in range(n):
+        keep.x = (i & 7, Node(1, 2))
+        a, node = keep.x
+        s += a + node.y
+    return s
+
+
 def id_compact_tree(n):
     t = Tree(None, None, 0)
     a = 0
@@ -455,7 +477,7 @@ LOOPS = [fast_class, point, id_compare, id_compact_tree, for_generator, sum_gene
          update_generator, compact_tree, compact_floats, returned_tree,
          rebuilt_walk, unlinked_walk, dead_at_head, branched_init,
          node_list, comprehension_list, returned_list, filled_later, int_list,
-         float_list]
+         float_list, tuple_list, tuple_slot]
 failed = 0
 for loop in LOOPS:
     for _ in range(5):

@@ -165,12 +165,14 @@ vlist_compact(PsycoObject *po, vinfo_t *v, int kind, Py_ssize_t allocated,
     return true;
 }
 
-/* whether v is an instance compiled code keeps out of CPython's heap */
+/* whether v is an instance or a tuple compiled code keeps out of
+   CPython's heap */
 static bool
 held_instance(vinfo_t *v)
 {
     int i;
-    if (PsycoInstance_IsVirtual(v) || PsycoInstance_IsCompact(v))
+    if (PsycoInstance_IsVirtual(v) || PsycoInstance_IsCompact(v) ||
+        PsycoTuple_IsPlain(v))
         return true;
     if (PsycoList_IsVirtual(v))
         for (i = vlist_length(v); i--;)
@@ -342,12 +344,15 @@ store_word(PsycoObject *po, vinfo_t *list, le_layout_t **pl, vinfo_t *v,
     return word;
 }
 
-/* the reference an item held, dropped */
+/* item word w stored over old: w counted, the reference old held dropped */
 static void
-cimpl_item_drop(uintptr_t w)
+cimpl_item_relink(uintptr_t w, uintptr_t old)
 {
-    if (!(w & LE_COMPACT_TAG))
-        Py_DECREF((PyObject *)w);
+    le_compact_link(w);
+    if (old & LE_COMPACT_TAG)
+        le_compact_unlink(old);
+    else
+        Py_DECREF((PyObject *)old);
 }
 
 /* item i = v, its word and kind from store_prepare (consumed); NULL on an
@@ -380,10 +385,12 @@ clist_ass_item(PsycoObject *po, vinfo_t *list, le_layout_t *l, vinfo_t *i,
     ok = items != NULL && (old != NULL || LE_LIST_KIND(l) != LE_LIST_OBJECT);
     ok = ok && psyco_put_field_array(po, items, CLIST_word, i, word);
     vinfo_xdecref(items, po);
-    vinfo_decref(word, po);
-    ok = ok && (old == NULL || psyco_generic_call(po, cimpl_item_drop,
+    ok = ok && (old == NULL || psyco_generic_call(po, cimpl_item_relink,
                                                   CfNoReturnValue | CfNoPython,
-                                                  "v", old) != NULL);
+                                                  "vv", word, old) != NULL);
+    if (old != NULL)
+        po->pr.unlinked = 1;
+    vinfo_decref(word, po);
     vinfo_xdecref(old, po);
     return ok ? VINFO_OK : NULL;
 }
@@ -433,6 +440,7 @@ clist_append(PsycoObject *po, vinfo_t *list, le_layout_t *l, vinfo_t *v,
     ok = items != NULL &&
          psyco_put_field_array(po, items, CLIST_word, size, word) &&
          psyco_put_field_offset(po, block, CLIST_word, CLIST_SIZE, more);
+    ok = ok && (!PsycoInstance_IsCompact(v) || PsycoCompact_Link(po, word));
     vinfo_xdecref(items, po);
     vinfo_decref(more, po);
     vinfo_decref(size, po);
@@ -1462,16 +1470,29 @@ static PyCFunction cfunc_getsizeof;
 static int getsizeof_flags;
 
 /* sys.getsizeof(o) of a compact list: the size it has now, its block and
-   item array; VINFO_OK where o isn't one */
+   item array; of a compact tuple, its block's; VINFO_OK where o isn't
+   one */
 static vinfo_t *
 compact_sizeof(PsycoObject *po, vinfo_t *o)
 {
     PyTypeObject *tp;
+    le_layout_t *l;
     if (!PsycoInstance_IsCompact(o))
         return VINFO_OK;
     tp = Psyco_NeedType(po, o);
     if (tp == NULL)
         return NULL;
+    if (tp == &PyTuple_Type)
+        switch (PsycoCompact_Check(po, o, &l)) {
+            case 1:
+                return PsycoLong_FROM_WORD(vinfo_new(CompileTime_New(
+                    (long)(sizeof(le_compact_t) +
+                           (l->nslots + l->reserved) * sizeof(uintptr_t)))));
+            case -1:
+                return NULL;
+            default:
+                return VINFO_OK;
+        }
     if (tp != &PyList_Type)
         return VINFO_OK;
     switch (clist_live(po, o, NULL)) {

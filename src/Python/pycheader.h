@@ -142,6 +142,9 @@
 #define GENEXPR_SLOT_MODE(co) (INDEX_LOC_LOCALS_PLUS + le_code_nlocalsplus(co))
 #define GENEXPR_SLOT_ACC(co) (GENEXPR_SLOT_MODE(co) + 1)
 
+/* how many blocks pr.dropped holds */
+#define LE_DROPPED_MAX 8
+
 #define LOC_CONTINUATION (po->vlocals.items[INDEX_LOC_CONTINUATION])
 #define LOC_GLOBALS (po->vlocals.items[INDEX_LOC_GLOBALS])
 #define LOC_INLINING (po->vlocals.items[INDEX_LOC_INLINING])
@@ -249,6 +252,17 @@ typedef struct {
     le_block_t blockstack[LE_MAXBLOCKS]; /* for try and loop blocks */
 
     /* fields after 'blockstack' are not saved in a FrozenPsycoObject */
+    /* the blocks of compact instances whose last local went in this
+       instruction, with a bit set in dropped_mine for each the frame made
+       and its layout in dropped_layout where that is known and of an
+       instance's block (not a list's, nor reserved);
+       and whether a slot store may have taken a count to zero
+       (Objects/pobject.c:PsycoInstance_Flush). A copy of the state starts
+       with none: those it had are freed later. */
+    vinfo_t *dropped[LE_DROPPED_MAX];
+    void *dropped_layout[LE_DROPPED_MAX];
+    unsigned char ndropped, dropped_mine;
+    char unlinked;
     int stack_base;  /* number of items before the stack in LOC_LOCALS_PLUS */
     int stack_level; /* see note below */
     int inline_tail; /* the tail (LE_CONT_TAIL) of the instruction being

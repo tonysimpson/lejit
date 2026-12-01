@@ -93,6 +93,16 @@ run_enter(PyThreadState *tstate, FrameRuntime *fr, le_frame_t *f,
     le_frame_set_executing(f, 1);
 }
 
+/* the same on a generator's frame */
+static inline void
+run_enter_gen(PyThreadState *tstate, FrameRuntime *fr, le_frame_t *f,
+              stack_frame_info_t ***finfo)
+{
+    psyco_frame_start_register_gen(fr, f, finfo);
+    le_frame_push(tstate, f);
+    le_frame_set_executing(f, 1);
+}
+
 /* ceval ran the real frame of the run 'fr' on and popped it (frames.c:
    psyco_resume_run), which left the run with no frame */
 static inline bool
@@ -495,7 +505,7 @@ face_run(PyThreadState *tstate, CodeBufferObject *codebuf, le_frame_t *f,
         return NULL;
 #endif
     }
-    run_enter(tstate, &fr, f, &finfo);
+    run_enter_gen(tstate, &fr, f, &finfo);
     args[0] = (long)f;
     args[1] = (long)sent;
     le_gen_frame_run(f);
@@ -1561,7 +1571,7 @@ chain_run(PyThreadState *ts, PyGenObject *g, PyObject *sent, PyObject *out[])
 #if LE_HAS_INTERPRETER_FRAME
     g->gi_frame_state = FRAME_EXECUTING;
 #endif
-    run_enter(ts, &fr, f, &finfo);
+    run_enter_gen(ts, &fr, f, &finfo);
     le_gen_frame_run(f);
     args[0] = (long)f;
     Py_INCREF(sent);
