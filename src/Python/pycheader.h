@@ -121,7 +121,7 @@
 /* how deep frames are inlined, each in the one before (pr.inline_depth),
    and how much the bodies inlined in one frame may weigh together, each
    at most mergepoints.c:INLINE_MAXIMUM_WEIGHT (psyfunc.c:inline_room) */
-#define LE_INLINE_DEPTH 3
+#define LE_INLINE_DEPTH 5
 #define LE_INLINE_CHAIN_WEIGHT 32
 #define GENEXPR_SLOTS (2 + LE_HAS_SUM_COMPENSATED)
 /* the code whose body may run compiled on its own frame, with the slots
