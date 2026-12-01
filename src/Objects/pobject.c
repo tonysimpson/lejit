@@ -4071,7 +4071,8 @@ compact_store(PsycoObject *po, vinfo_t *obj, PyObject *name, int s, vinfo_t *v)
         goto fail;
     }
     {
-        vinfo_t *linked = compact ? (vinfo_incref(word), word) : psyco_vi_Zero();
+        vinfo_t *linked =
+            compact ? (vinfo_incref(word), word) : psyco_vi_Zero();
         if (at_once < 0)
             at_once = getenv("DC_AT_ONCE") != NULL;
         if (at_once) {
@@ -4940,7 +4941,6 @@ PsycoInstance_Leaving(bool leaving)
     compact_leaving = leaving;
 }
 
-
 DEFINEFN
 void
 PsycoInstance_Dropped(PsycoObject *po, vinfo_t *v)
@@ -4956,10 +4956,10 @@ PsycoInstance_Dropped(PsycoObject *po, vinfo_t *v)
         if (compact_leaving || !PsycoInstance_IsCompact(v) ||
             k >= LE_DROPPED_MAX)
             return;
-        w = compact_mine(v) ? (vinfo_incref(v->array->items[iCOMPACT_BLOCK]),
-                               v->array->items[iCOMPACT_BLOCK])
-                            : integer_add_i(po, v->array->items[iCOMPACT_BLOCK],
-                                            1, true);
+        w = compact_mine(v)
+                ? (vinfo_incref(v->array->items[iCOMPACT_BLOCK]),
+                   v->array->items[iCOMPACT_BLOCK])
+                : integer_add_i(po, v->array->items[iCOMPACT_BLOCK], 1, true);
         if (w == NULL)
             return;
         addr = vinfo_new(CompileTime_New((long)le_compact_dropped));

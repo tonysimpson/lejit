@@ -195,11 +195,11 @@ static size_t zero_cap = 0;
 static size_t zero_front = 0;
 static uintptr_t front_max = 0;
 #define ZERO_SYNC() (le_compact_nzero = zero_n - (long)zero_front)
-#define ZERO_DROP_AT(i)                                     \
-    do {                                                    \
-        zero_list[i] = zero_list[--zero_n];       \
-        zero_front = 0;                                     \
-        ZERO_SYNC();                                        \
+#define ZERO_DROP_AT(i)                     \
+    do {                                    \
+        zero_list[i] = zero_list[--zero_n]; \
+        zero_front = 0;                     \
+        ZERO_SYNC();                        \
     } while (0)
 
 static void
@@ -886,7 +886,6 @@ le_compact_real_own(le_compact_t *c)
 }
 
 /*** Freeing at map points ***/
-
 
 static PyObject **early_refs;
 static size_t early_nrefs, early_cap;
