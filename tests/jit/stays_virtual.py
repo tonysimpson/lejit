@@ -3,7 +3,10 @@ each pass of a loop that should keep its instances virtual: a class call
 in an inlined __add__ (fast_class), and one in the loop itself (point);
 or a generator or its frame: one consumed by a for loop, its body with two
 yields and a loop of its own (for_generator), one summed (sum_generator),
-and one that yields from another where there is a SEND (yield_from).
+one that yields from another where there is a SEND (yield_from), and
+generators a for loop steps through zip (zip_generators), enumerate
+(enumerate_generator) and map (map_generator), with no zip, enumerate or
+map object either.
 Counts the object
 allocator's allocations outside compiles (testing.c:le_allocs_begin),
 after the loops are warm.
@@ -102,7 +105,32 @@ def yield_from(n):
     return a
 
 
-LOOPS = [fast_class, point, for_generator, sum_generator]
+def zip_generators(n):
+    a = 0
+    for i in range(n):
+        for x, y in zip(pairs(2), squares(3)):
+            a += x * y
+    return a
+
+
+def enumerate_generator(n):
+    a = 0
+    for i in range(n):
+        for k, x in enumerate(pairs(2), 1):
+            a += k * x
+    return a
+
+
+def map_generator(n):
+    a = 0
+    for i in range(n):
+        for x in map(abs, pairs(2)):
+            a += x
+    return a
+
+
+LOOPS = [fast_class, point, for_generator, sum_generator, zip_generators,
+         enumerate_generator, map_generator]
 # where YIELD_FROM sends and yields in one instruction, a generator with a
 # yield from is a generator of its own
 if 'SEND' in dis.opmap:

@@ -1502,6 +1502,16 @@ ptype_call(PsycoObject *po, vinfo_t *vtype, vinfo_t *varg, vinfo_t *vkw)
         }
         goto fallback;
     }
+    /* over generators, stepped by a for loop as its own */
+    if (m != 0 && psyco_knowntobe(vkw, 0) &&
+        (t == (PyObject *)&PyEnum_Type || t == (PyObject *)&PyZip_Type ||
+         t == (PyObject *)&PyMap_Type)) {
+        int r = psyco_iter_over_new(po, (PyTypeObject *)t, varg, &x);
+        if (r < 0)
+            return NULL;
+        if (r > 0)
+            return x;
+    }
     if (m != 0 && psyco_knowntobe(vkw, 0) && PsycoTuple_Load(varg) == 1 &&
         (t == (PyObject *)&PyList_Type || t == (PyObject *)&PyTuple_Type ||
          t == (PyObject *)&PySet_Type) &&
