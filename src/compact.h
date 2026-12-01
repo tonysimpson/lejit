@@ -56,20 +56,45 @@ typedef struct {
     unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
 } le_layout_t;
 
-/* A compact list: a block of le_list_layout, with its own item array, so
-   the block never moves as it grows. Each item is a real object, which
+/* A compact list: a block of one of le_list_layouts, with its own item
+   array, so the block never moves as it grows. Its layout's 'order' is
+   what its items are (LE_LIST_KIND): LE_LIST_OBJECT, a real object, which
    the block holds a reference to, or a compact block with the low bit
-   set; 'allocated' grows as CPython's list_resize would make it grow. */
+   set; LE_LIST_INT, a C long; LE_LIST_FLOAT, a double, never a NaN;
+   LE_LIST_EMPTY, none yet; or LE_LIST_REPEAT + an LE_SLOT_... kind: every
+   item is the one value 'value' holds as a slot of that kind does, with
+   no array ([x] * n), its reference held where it has any items. Raw
+   items' arrays are not scanned by the collector. A store of another
+   kind widens the list's items once (le_list_widen): from empty to the
+   stored kind, from a repeat to an array of the value, of its raw kind
+   where that is the stored one's, else to objects. 'allocated' grows as
+   CPython's list_resize would make it grow; a repeat's is 0. */
 typedef struct {
     uintptr_t head;
     Py_ssize_t size;
     Py_ssize_t allocated;
-    uintptr_t *items;
+    union {
+        uintptr_t *items;
+        uintptr_t value;
+    };
 } le_compact_list_t;
 
-/* the layout of every compact list, or NULL where lists are not made
-   compact (le_list_resize's rule wasn't recognised) */
-EXTERNVAR le_layout_t *le_list_layout;
+enum {
+    LE_LIST_OBJECT = LE_SLOT_OBJECT,
+    LE_LIST_INT = LE_SLOT_INT,
+    LE_LIST_FLOAT = LE_SLOT_FLOAT,
+    LE_LIST_EMPTY,
+    LE_LIST_REPEAT,
+    LE_LIST_KINDS = LE_LIST_REPEAT + LE_SLOT_FALSE + 1
+};
+#define LE_LIST_KIND(layout) ((int)(layout)->order)
+/* the kind of a repeat list's value, or -1 where the list is no repeat */
+#define LE_LIST_REPEATED(kind) \
+    ((kind) >= LE_LIST_REPEAT ? (kind) - LE_LIST_REPEAT : -1)
+
+/* the layout of compact lists of each kind, or NULLs where lists are not
+   made compact (le_list_resize's rule wasn't recognised) */
+EXTERNVAR le_layout_t *le_list_layouts[LE_LIST_KINDS];
 
 #define LE_COMPACT_TAG 1
 #define LE_COMPACT_LINKED ((uintptr_t)1 << 62)
@@ -141,22 +166,39 @@ le_compact_real_own(le_compact_t *c);
 EXTERNFN void
 le_compact_collect(void);
 
-/* le_list_new: a compact list of 'size' items, room for 'allocated', its
-   items taken from 'words' (borrowed: real objects get a reference, a
-   compact block, tagged, is marked linked); NULL with a MemoryError.
-   le_list_resize: room for 'newsize' items, as CPython's list_resize
-   makes it; 0, or -1 with a MemoryError. le_list_grown: the room that
-   rule gives a list of 'size' items in 'allocated' for 'newsize'.
-   le_compact_list_init sets le_list_layout, at start-up. le_list_sizeof: what
-   sys.getsizeof gives for a compact list, the block and its item array. */
+/* le_list_new: a compact list of 'layout', of 'size' items, room for
+   'allocated', its items taken from 'words' (borrowed: real objects get a
+   reference, a compact block, tagged, is marked linked; raw words are
+   copied); NULL with a MemoryError. le_list_repeat: a repeat list of
+   'layout', [value] * n, value borrowed as le_list_new's words are; NULL
+   with a MemoryError. le_list_slice: c[start:stop], of c's layout, as
+   list_subscript's slice of step 1; NULL with a MemoryError.
+   le_list_resize: room for 'newsize'
+   items, as CPython's list_resize makes it; 0, or -1 with a MemoryError.
+   le_list_grown: the room that rule gives a list of 'size' items in
+   'allocated' for 'newsize'. le_list_widen: list c's items made those of
+   layout 'to', of a wider kind; 0, or -1 with a MemoryError.
+   le_list_item: item i of c, a new reference: a raw item boxed, a compact
+   one made real; NULL with an exception. le_compact_list_init sets
+   le_list_layouts, at start-up. le_list_sizeof: what sys.getsizeof gives
+   for a compact list, the block and its item array. */
 EXTERNFN void
 le_compact_list_init(void);
 EXTERNFN le_compact_list_t *
-le_list_new(Py_ssize_t size, Py_ssize_t allocated, uintptr_t *words);
+le_list_new(le_layout_t *layout, Py_ssize_t size, Py_ssize_t allocated,
+            uintptr_t *words);
+EXTERNFN le_compact_list_t *
+le_list_repeat(le_layout_t *layout, Py_ssize_t n, uintptr_t value);
+EXTERNFN le_compact_list_t *
+le_list_slice(le_compact_list_t *c, Py_ssize_t start, Py_ssize_t stop);
 EXTERNFN int
 le_list_resize(le_compact_list_t *c, Py_ssize_t newsize);
 EXTERNFN Py_ssize_t
 le_list_grown(Py_ssize_t size, Py_ssize_t allocated, Py_ssize_t newsize);
+EXTERNFN int
+le_list_widen(le_compact_list_t *c, le_layout_t *to);
+EXTERNFN PyObject *
+le_list_item(le_compact_list_t *c, Py_ssize_t i);
 EXTERNFN Py_ssize_t
 le_list_sizeof(le_compact_list_t *c);
 EXTERNFN void

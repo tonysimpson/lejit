@@ -4258,10 +4258,10 @@ compact_value(PsycoObject *po, vinfo_t *w)
 
 DEFINEFN
 int
-PsycoCompact_Check(PsycoObject *po, vinfo_t *v)
+PsycoCompact_Check(PsycoObject *po, vinfo_t *v, le_layout_t **pl)
 {
     le_layout_t *l;
-    return compact_check(po, v, &l);
+    return compact_check(po, v, pl != NULL ? pl : &l);
 }
 
 DEFINEFN
@@ -4320,6 +4320,67 @@ raw_value(vinfo_t *w, source_virtual_t *sv, PyTypeObject *tp, int total)
     v->array->items[total - 1] = w;
     v->array->items[total] = psyco_vi_One();
     return v;
+}
+
+DEFINEFN
+int
+PsycoCompact_RawKind(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
+{
+    int kind;
+    if (PsycoInstance_IsCompact(v)) {
+        *pw = NULL;
+        return LE_SLOT_OBJECT;
+    }
+    if (is_runtime(v->source) && Psyco_KnownType(v) == &PyLong_Type) {
+        /* a real int of one digit: its value */
+        int r = PsycoLong_MediumValue(po, v, pw);
+        if (r <= 0)
+            *pw = NULL;
+        return r < 0 ? -1 : r == 1 ? LE_SLOT_INT : LE_SLOT_OBJECT;
+    }
+    kind = slot_kind(po, v, pw);
+    if (kind == LE_SLOT_FLOAT) {
+        vinfo_t *w = *pw;
+        bool nan;
+        if (is_compiletime(w->source)) {
+            long bits = CompileTime_Get(w->source)->value;
+            double d;
+            memcpy(&d, &bits, sizeof(d));
+            nan = isnan(d);
+        }
+        else {
+            condition_code_t cc = psyco_float_cmp(po, Py_NE, w, w);
+            if (cc == CC_ERROR) {
+                vinfo_decref(w, po);
+                *pw = NULL;
+                return -1;
+            }
+            nan = runtime_condition_f(po, cc);
+        }
+        if (nan) {
+            vinfo_decref(w, po);
+            *pw = NULL;
+            return LE_SLOT_OBJECT;
+        }
+    }
+    else if (kind != LE_SLOT_INT) {
+        if (*pw != NULL)
+            vinfo_decref(*pw, po);
+        *pw = NULL;
+        return LE_SLOT_OBJECT;
+    }
+    return kind;
+}
+
+DEFINEFN
+vinfo_t *
+PsycoCompact_RawValue(vinfo_t *w, int kind)
+{
+    if (kind == LE_SLOT_INT)
+        return raw_value(w, &psyco_computed_long, &PyLong_Type,
+                         iLONG_VALUE + 1);
+    return raw_value(w, &psyco_computed_float, &PyFloat_Type,
+                     iFLOAT_OB_FVAL + 1);
 }
 
 /* The load of slot s of compact instance obj (-1: the class has no slot

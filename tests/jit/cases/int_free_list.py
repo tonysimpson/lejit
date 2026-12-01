@@ -24,6 +24,16 @@ class Box:
     pass
 
 
+def boxes(n, base):
+    """a list holding n ints from base, boxed in order: a list that holds
+    a None first holds its ints as objects, not raw"""
+    out = [None]
+    for i in INDICES[:n]:
+        out.append(base + i)
+    del out[0]
+    return out
+
+
 def labels_of_ids(ids):
     """each id as the order it was first seen in"""
     seen = {}
@@ -61,13 +71,11 @@ def refcounts(n):
 def emptied_and_filled(n):
     # n ints live empty the list; freed, the first 100 are kept, and the
     # next ints made are those, last freed first
-    held = [i + 100000 for i in INDICES[:n]]
+    held = boxes(n, 100000)
     ids = [id(x) for x in held]
     for i in INDICES[:n]:
         held[i] = None
-    again = []
-    for i in INDICES[:n]:
-        again.append(i + 700000)
+    again = boxes(n, 700000)
     where = dict((x, k) for k, x in enumerate(ids))
     return [where.get(id(x), -1) for x in again[:100]], sum(again)
 
@@ -105,7 +113,7 @@ class Sub(int):
 
 def never_kept(n, big):
     # int subclasses and ints of two digits or more are freed, not kept
-    held = [i + 100000 for i in INDICES[:n]]
+    held = boxes(n, 100000)
     ids = [id(x) for x in held]
     for i in INDICES[:n]:
         held[i] = None
@@ -113,7 +121,7 @@ def never_kept(n, big):
     others += [big + i for i in range(10)]
     for i in range(20):
         others[i] = None
-    again = [i + 900000 for i in INDICES[:n]]
+    again = boxes(n, 900000)
     where = dict((x, k) for k, x in enumerate(ids))
     return [where.get(id(x), -1) for x in again[:100]]
 

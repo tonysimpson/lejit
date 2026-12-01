@@ -25,7 +25,8 @@ whose loop heads reach their cap so that calls past it aren't inlined
 attributes of the compact instance it is given (branched_init); or a list
 of instances appended to and walked (node_list), made by a comprehension,
 stored into, sliced and unpacked (comprehension_list), or returned compact
-(returned_list).
+(returned_list); or a list of ints (int_list) or floats (float_list),
+kept raw, appended to, stored into and walked.
 Counts the object
 allocator's allocations outside compiles (testing.c:le_allocs_begin),
 after the loops are warm.
@@ -309,6 +310,28 @@ def returned_list(n):
     return s
 
 
+def int_list(n):
+    out = []
+    for i in range(n):
+        out.append(i * 3)
+    out[0] = n
+    s = 0
+    for x in out:
+        s += x
+    return s
+
+
+def float_list(n):
+    out = []
+    for i in range(n):
+        out.append(i * 0.5)
+    out[-1] = 2.5
+    s = 0.0
+    for x in out:
+        s += x
+    return s
+
+
 def id_compact_tree(n):
     t = Tree(None, None, 0)
     a = 0
@@ -393,7 +416,7 @@ LOOPS = [fast_class, point, id_compare, id_compact_tree, for_generator, sum_gene
          extend_generator, dict_generator, max_key_generator,
          update_generator, compact_tree, compact_floats, returned_tree,
          rebuilt_walk, unlinked_walk, dead_at_head, branched_init,
-         node_list, comprehension_list, returned_list]
+         node_list, comprehension_list, returned_list, int_list, float_list]
 failed = 0
 for loop in LOOPS:
     for _ in range(5):

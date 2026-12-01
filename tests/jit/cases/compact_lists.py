@@ -239,6 +239,258 @@ def freed_items(n):
     return sorted(DIED)
 
 
+
+# Lists of ints or floats only keep them raw, unboxed; a store of another
+# kind widens that list alone.
+
+def int_items(n):
+    xs = []
+    for i in range(n):
+        xs.append(i * 3 - n)
+    s = 0
+    for x in xs:
+        s += x
+    xs[0] = xs[-1] + 1
+    a = xs[:3]
+    return s, len(xs), xs[0], xs[-1], a, n in xs, -n in xs, 1.0 in xs, xs
+
+
+def float_items(n):
+    xs = []
+    for i in range(n):
+        xs.append(i * 0.5)
+    s = 0.0
+    for x in xs:
+        s += x
+    xs[-1] = -0.0
+    return (s, xs[0], repr(xs[-1]), str(xs[1:3]), 0 in xs, 0.5 in xs,
+            sorted(xs)[:2], xs)
+
+
+def big_ints(n):
+    xs = [1]
+    for i in range(n):
+        xs.append(2 ** 62 + i)
+        xs.append(2 ** 64 * i)
+        xs.append(-2 ** 63)
+    return xs, sum(xs), xs[-2] == 0 or xs[-2] > 2 ** 64
+
+
+def bools_not_ints(n):
+    xs = []
+    for i in range(n):
+        xs.append(i % 2 == 0)
+        xs.append(i)
+    return [type(x).__name__ for x in xs[:4]], xs, True in xs, xs[0] is True
+
+
+def nans(n):
+    nan = float('nan')
+    xs = [0.5]
+    for i in range(n):
+        xs.append(nan * i)
+    xs.append(nan)
+    y = xs[-1]
+    return (nan in xs, y is nan, xs == xs, xs[-1] is xs[-1],
+            [x != x for x in xs][:3], len(xs))
+
+
+def negative_zero(n):
+    xs = []
+    for i in range(n):
+        xs.append(-0.0 * i)
+    return [repr(x) for x in xs][:3], 0.0 in xs, xs.index(0.0) if xs else None
+
+
+def widened(n):
+    a, b, c, d, e = [], [], [], [], []
+    for i in range(n):
+        a.append(i)
+        b.append(i * 1.5)
+        c.append(i)
+        d.append(i)
+        e.append(i * 1.5)
+    a.append(1.5)
+    b.append(2)
+    c.append('s')
+    d[0] = Node(1, 2)
+    e.append(None)
+    b[0] = 7
+    return a, b, c, d, [type(x).__name__ for x in e], a[-1] + a[0]
+
+
+def widened_in_loop(n):
+    xs = []
+    for i in range(n):
+        if i == n // 2:
+            xs.append('half')
+        elif i % 3 == 0:
+            xs.append(i * 0.25)
+        else:
+            xs.append(i)
+    return xs
+
+
+def raw_aliased(n):
+    a = []
+    b = a
+    for i in range(n):
+        a.append(i)
+    b.append(2.5)
+    c = a[:]
+    c.append(-1)
+    return a is b, a, c, b[-1], len(c)
+
+
+def raw_given_to_c(n):
+    xs = []
+    ys = []
+    for i in range(n):
+        xs.append(n - i)
+        ys.append((n - i) / 4)
+    xs.sort()
+    return (xs, sorted(ys), max(ys), min(xs), sum(ys), repr(ys[:2]),
+            list(reversed(xs))[:2], tuple(ys)[-1:])
+
+
+def raw_identity(n):
+    xs = []
+    for i in range(n):
+        xs.append(i + 1000)
+        xs.append(i + 0.5)
+    return (xs[0] is xs[0], xs[1] is xs[1], id(xs) == id(xs),
+            [type(x).__name__ for x in xs[:2]], xs)
+
+
+def raw_unpacked(n):
+    t = 0
+    for i in range(n):
+        xs = [i, i + 1]
+        xs.append(i + 2)
+        a, b, c = xs
+        ys = [0.5, i * 1.0]
+        ys.append(1.5)
+        d, e, f = ys
+        t += a + b + c + d + e + f
+    return t
+
+
+def raw_sizes(n):
+    xs = []
+    ys = []
+    for i in range(n):
+        xs.append(i)
+        ys.append(i * 2.0)
+    # the room an item takes, the same in a compact list as in a real one
+    return (sys.getsizeof(xs) - sys.getsizeof(xs[:0]),
+            sys.getsizeof(ys) - sys.getsizeof(ys[:0]))
+
+
+def raw_frame_sees(n):
+    xs = []
+    for i in range(n):
+        xs.append(i)
+        if i == n // 2:
+            seen = sys._getframe().f_locals['xs']
+            seen.append(-1)
+    return xs, seen is xs
+
+
+def raw_in_instance(n):
+    node = None
+    for i in range(n):
+        xs = []
+        xs.append(i)
+        xs.append(i * 0.5)
+        node = Node(xs, node)
+    out = []
+    while node is not None:
+        out.append(node.x[0] + node.x[1])
+        node = node.y
+    return out
+
+
+def empty_stored(n):
+    node = Node([], [])
+    for i in range(n):
+        node.x.append(i * 1.5)
+        node.y.append(i)
+    return node.x, node.y
+
+
+# [x] * n keeps x once, with the length, until a store of another value.
+
+def repeated(n):
+    a = [0] * n
+    b = [None] * n
+    c = [0.5] * n
+    d = [False] * n
+    s = 0
+    for x in a:
+        s += x
+    t = 0.0
+    for x in c:
+        t += x
+    return (s, t, len(b), b[-1] if b else 1, d[:2], a == [0] * n,
+            None in b, 0 in a, 1 in a, a[1:3], c)
+
+
+def repeated_stored(n):
+    a = [0] * n
+    b = [None] * n
+    c = [0.0] * n
+    e = [7] * n
+    for i in range(n):
+        a[i] = i * 2
+        b[i] = Node(i, i)
+        c[i] += i * 0.5
+    e.append(8)
+    e[0] = 'x'
+    return a, [node.x for node in b], c, e
+
+
+def repeated_objects(n):
+    box = []
+    xs = [box] * n
+    nan = float('nan')
+    ys = [nan] * n
+    node = Node(1, 2)
+    zs = [node] * n
+    big = [2 ** 70] * n
+    if n:
+        xs[0].append(1)
+    return (xs, xs[0] is xs[-1] if n else None, nan in ys,
+            ys[0] is ys[-1] if n else None, [z.x for z in zs],
+            zs[0] is zs[-1] if n else None, big[0] is big[-1] if n else None,
+            len(zs))
+
+
+def repeated_edges(n):
+    a = [1] * -n
+    b = [1] * 0
+    c = n * [2.5]
+    b.append(3)
+    try:
+        [0] * (2 ** 62)
+    except MemoryError:
+        err = 'MemoryError'
+    try:
+        [0] * 'x'
+    except TypeError as e:
+        err += str(e)
+    return a, b, c, err, len(a)
+
+
+def repeated_given(n):
+    xs = [3] * n
+    ys = [None] * n
+    return sorted(xs), repr(ys[:2]), tuple(xs), sum(xs), xs.count(3)
+
+
+def repeated_sizes(n):
+    xs = [0] * n
+    return sys.getsizeof(xs) > 0, sys.getsizeof(list(xs)) > 0, len(xs)
+
 CASES = [
     ('appended_walked', "[(0,), (1,), (3,), (4,), (5,), (50,)]", {}),
     ('comprehension', "[(0,), (3,), (20,)]", {}),
@@ -259,4 +511,26 @@ CASES = [
     ('referrers', "[(3,), (20,)]", {}),
     ('sizes', "[(3,), (20,)]", {}),
     ('freed_items', "[(3,), (20,)]", {}),
+    ('int_items', "[(1,), (5,), (40,)]", {}),
+    ('float_items', "[(2,), (40,)]", {}),
+    ('big_ints', "[(0,), (3,), (20,)]", {}),
+    ('bools_not_ints', "[(2,), (20,)]", {}),
+    ('nans', "[(1,), (20,)]", {}),
+    ('negative_zero', "[(0,), (3,), (20,)]", {}),
+    ('widened', "[(1,), (20,)]", {}),
+    ('widened_in_loop', "[(1,), (20,)]", {}),
+    ('raw_aliased', "[(0,), (20,)]", {}),
+    ('raw_given_to_c', "[(1,), (20,)]", {}),
+    ('raw_identity', "[(1,), (20,)]", {}),
+    ('raw_unpacked', "[(1,), (20,)]", {}),
+    ('raw_sizes', "[(1,), (5,), (40,)]", {}),
+    ('raw_frame_sees', "[(2,), (20,)]", {}),
+    ('raw_in_instance', "[(1,), (20,)]", {}),
+    ('empty_stored', "[(1,), (20,)]", {}),
+    ('repeated', "[(0,), (1,), (20,)]", {}),
+    ('repeated_stored', "[(0,), (1,), (20,)]", {}),
+    ('repeated_objects', "[(0,), (1,), (20,)]", {}),
+    ('repeated_edges', "[(0,), (3,)]", {}),
+    ('repeated_given', "[(0,), (20,)]", {}),
+    ('repeated_sizes', "[(0,), (20,)]", {}),
 ]
