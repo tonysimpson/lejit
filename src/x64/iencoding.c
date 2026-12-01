@@ -772,6 +772,11 @@ run_time_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
     BEGIN_CODE
     NEED_CC();
     code = psyco_xmm_store(po, code);
+    /* no argument is in the transient registers yet */
+    if (flags & CfHoldCompact) {
+        MOV_R_I(REG_TRANSIENT_1, (long)&le_compact_holds);
+        INC_A(REG_TRANSIENT_1);
+    }
     stackbase = po->stack_depth;
     po->stack_depth += total_output_array_size;
     STACK_CORRECTION(total_output_array_size);
@@ -886,6 +891,11 @@ run_time_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
             MOV_R_R(REG_TRANSIENT_2, getreg(s));
     }
     END_CALL_I_OR_R(c_function, REG_TRANSIENT_2);
+    /* before the result is tested, so on every path out */
+    if (flags & CfHoldCompact) {
+        MOV_R_I(REG_TRANSIENT_2, (long)&le_compact_holds);
+        DEC_A(REG_TRANSIENT_2);
+    }
     END_CODE
     psyco_xmm_forget(po);
     if (po->pr.pending_map != NULL) {
