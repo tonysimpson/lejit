@@ -688,6 +688,28 @@ has_managed_values(PyTypeObject *tp)
 #endif
 }
 
+static le_dictkeys_t *
+class_keys(PyTypeObject *tp)
+{
+    return (le_dictkeys_t *)((PyHeapTypeObject *)tp)->ht_cached_keys;
+}
+
+/* the index of the exact str 'name' in class keys, as
+   _PyDictKeys_StringLookup finds it, or -1 */
+static Py_ssize_t
+class_keys_index(le_dictkeys_t *keys, PyObject *name)
+{
+    Py_hash_t hash = PyObject_Hash(name);
+    Py_ssize_t i;
+    for (i = 0; i < keys->dk_nentries; i++) {
+        PyObject *key = *le_dict_key_slot(keys, i);
+        if (key == name ||
+            (le_dict_hash(keys, i) == hash && le_unicode_eq(key, name)))
+            return i;
+    }
+    return -1;
+}
+
 #if LE_MANAGED_VALUES
 #if LE_HAS_INLINE_VALUES
 /* where such an instance's values are */
@@ -734,27 +756,6 @@ instance_values(PyObject *obj)
 }
 #endif
 
-static le_dictkeys_t *
-class_keys(PyTypeObject *tp)
-{
-    return (le_dictkeys_t *)((PyHeapTypeObject *)tp)->ht_cached_keys;
-}
-
-/* the index of the exact str 'name' in class keys, as
-   _PyDictKeys_StringLookup finds it, or -1 */
-static Py_ssize_t
-class_keys_index(le_dictkeys_t *keys, PyObject *name)
-{
-    Py_hash_t hash = PyObject_Hash(name);
-    Py_ssize_t i;
-    for (i = 0; i < keys->dk_nentries; i++) {
-        PyObject *key = *le_dict_key_slot(keys, i);
-        if (key == name ||
-            (le_dict_hash(keys, i) == hash && le_unicode_eq(key, name)))
-            return i;
-    }
-    return -1;
-}
 #endif
 
 #define INSTANCE_dict FMUT(DEF_ARRAY(PyObject *, 0))
@@ -875,19 +876,24 @@ helper:
    (instance_template_ok) made by a class call, kept virtual while it
    stays in compiled code. [iOB_TYPE] is the class; [iINST_ADDRESS] the
    address it will have once real, once id() has asked for it
-   (PsycoInstance_Address), else the fixed 0; then a name and its
-   value for each attribute set, in the order first set, which is the
-   order CPython's instance dict keeps. A value is anything the compiler
-   holds, a virtual object too. Made real (compute_instance) as CPython
-   made it: the allocation, then each value stored into the instance's
-   own storage. No Python code runs while one is virtual: every call that
-   may run Python makes them real first (PsycoInstance_MakeReal), so no
-   frame read, collector, tracer or class change sees one. No map can give
-   one (no direct_compute_fn): a frame read, a resume in ceval and a
-   return make it real. */
+   (PsycoInstance_Address), else the fixed 0; [iINST_RESERVED] whether
+   its allocation took a place in the class keys (PsycoInstance_New);
+   [iINST_KEYS] their count of names or NULL (class_keys_have); then a
+   name and its value for each attribute set, in the order first set,
+   which is the order CPython's instance dict keeps; only a name the
+   class keys already have (instance_takes). A value is anything the
+   compiler holds, a virtual object too. Made real (compute_instance) as
+   CPython made it: the allocation, then each value stored into the
+   instance's own storage. No Python code runs while one is virtual:
+   every call that may run Python makes them real first
+   (PsycoInstance_MakeReal), so no frame read, collector, tracer or class
+   change sees one. No map can give one (no direct_compute_fn): a frame
+   read, a resume in ceval and a return make it real. */
 static source_virtual_t psyco_computed_instance;
 #define iINST_ADDRESS (iOB_TYPE + 1)
-#define iINST_FIELDS (iOB_TYPE + 2)
+#define iINST_RESERVED (iOB_TYPE + 2)
+#define iINST_KEYS (iOB_TYPE + 3)
+#define iINST_FIELDS (iOB_TYPE + 4)
 #define INST_FIELDS_MAX 16
 #define INST_NAME(v, k) ((v)->array->items[iINST_FIELDS + 2 * (k)])
 #define INST_VALUE(v, k) ((v)->array->items[iINST_FIELDS + 2 * (k) + 1])
@@ -911,6 +917,13 @@ instance_type(vinfo_t *v)
 {
     return (PyTypeObject *)CompileTime_Get(v->array->items[iOB_TYPE]->source)
         ->value;
+}
+
+/* whether its allocation took a place in the class keys */
+static long
+instance_reserved(vinfo_t *v)
+{
+    return CompileTime_Get(v->array->items[iINST_RESERVED]->source)->value;
 }
 
 /* the index of the attribute 'name', an exact str, or -1 */
@@ -2572,13 +2585,62 @@ slot_store(PsycoObject *po, vinfo_t *obj, long offset, vinfo_t *v)
     return VINFO_OK;
 }
 
-/* whether virtual instance 'o' can take 'v' as its attribute 'name' */
-static bool
-instance_takes(vinfo_t *o, PyObject *name, vinfo_t *v)
+#define KEYS_dk_nentries \
+    FMUT(DEF_FIELD(le_dictkeys_t, dk_nentries, NO_PREV_FIELD))
+#define KEYS_dk_usable FMUT(DEF_FIELD(le_dictkeys_t, dk_usable, NO_PREV_FIELD))
+
+/* Whether the class keys of virtual instance 'o' have 'name': 1, 0, or
+   -1 (an error, or a promotion). Keys that are never replaced only grow:
+   ones that lack it now are read where the code runs, as their count of
+   names, promoted, so that the code is compiled for the keys as they are
+   then; [iINST_KEYS] holds that count. */
+static int
+class_keys_have(PsycoObject *po, vinfo_t *o, PyObject *name)
 {
-    return (instance_field(o, name) >= 0 ||
-            instance_count(o) < INST_FIELDS_MAX) &&
-           !vinfo_would_be_recursive(o, v);
+    PyTypeObject *tp = instance_type(o);
+    le_dictkeys_t *keys = class_keys(tp);
+    vinfo_t *vn;
+    Py_ssize_t i, n;
+    bool have = keys == NULL || class_keys_index(keys, name) >= 0;
+    LE_LOG_READ(po, have, 0);
+    if (have || !has_managed_values(tp))
+        return have;
+    vn = o->array->items[iINST_KEYS];
+    if (vn == NULL) {
+        vinfo_t *vk = vinfo_new(CompileTime_New((long)keys));
+        psyco_owner_pin((PyObject *)tp);
+        vn = psyco_get_field(po, vk, KEYS_dk_nentries);
+        vinfo_decref(vk, po);
+        if (vn == NULL)
+            return -1;
+        o->array->items[iINST_KEYS] = vn;
+    }
+    if (!is_compiletime(vn->source)) {
+        PycException_Promote(po, vn, &psyco_nonfixed_promotion);
+        return -1;
+    }
+    n = CompileTime_Get(vn->source)->value;
+    for (i = 0; i < n; i++) {
+        PyObject *key = *le_dict_key_slot(keys, i);
+        if (key == name || le_unicode_eq(key, name))
+            return 1;
+    }
+    return 0;
+}
+
+/* whether virtual instance 'o' can take 'v' as its attribute 'name': 1, 0
+   or -1. A name new to the class keys would join them with CPython's
+   store, even if the instance then dies, so that store is a real one's. */
+static int
+instance_takes(PsycoObject *po, vinfo_t *o, PyObject *name, vinfo_t *v)
+{
+    if (vinfo_would_be_recursive(o, v))
+        return 0;
+    if (instance_field(o, name) >= 0)
+        return 1;
+    if (instance_count(o) >= INST_FIELDS_MAX)
+        return 0;
+    return class_keys_have(po, o, name);
 }
 
 /* o.name = v into virtual instance 'o', where its dict would take it:
@@ -2648,11 +2710,13 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
         store_guard_set(guard, tp);
     }
     /* a virtual instance takes the value where its dict would */
-    if (PsycoInstance_IsVirtual(obj) &&
-        !(v != NULL && kind == (void *)cimpl_instance_dict_set &&
-          instance_takes(obj, name, v)) &&
-        !compute_vinfo(obj, po))
-        return false;
+    if (PsycoInstance_IsVirtual(obj)) {
+        int takes = v != NULL && kind == (void *)cimpl_instance_dict_set
+                        ? instance_takes(po, obj, name, v)
+                        : 0;
+        if (takes < 0 || (takes == 0 && !compute_vinfo(obj, po)))
+            return false;
+    }
     /* making a virtual value can collect garbage and so run any code: do it
        before the guard, and before the inline store's checks */
     if (v != NULL && !PsycoInstance_IsVirtual(obj) && !compute_vinfo(v, po))
@@ -2780,6 +2844,42 @@ instance_template_ok(PyTypeObject *tp)
     return true;
 }
 
+/* What CPython's allocation of an instance with values does to its class
+   keys (_PyObject_InitInlineValues): while more than one name may still
+   join them, it keeps one of those places for its own values. Emitted
+   where the instance is made virtual; the path where it keeps one
+   compiles apart. Returns whether it is on that path; *r is -1 on an
+   error. */
+static bool
+instance_reserve(PsycoObject *po, PyTypeObject *tp, int *r)
+{
+    vinfo_t *keys, *usable, *less;
+    condition_code_t cc;
+    bool ok;
+    psyco_owner_pin((PyObject *)tp);
+    keys = vinfo_new(CompileTime_New((long)class_keys(tp)));
+    usable = psyco_get_field(po, keys, KEYS_dk_usable);
+    if (usable == NULL) {
+        vinfo_decref(keys, po);
+        *r = -1;
+        return false;
+    }
+    cc = integer_cmp_i(po, usable, 1, Py_GT);
+    if (cc == CC_ERROR || !runtime_condition_f(po, cc)) {
+        vinfo_decref(usable, po);
+        vinfo_decref(keys, po);
+        *r = cc == CC_ERROR ? -1 : 1;
+        return false;
+    }
+    less = integer_add_i(po, usable, -1, true);
+    ok = less != NULL && psyco_put_field(po, keys, KEYS_dk_usable, less);
+    vinfo_xdecref(less, po);
+    vinfo_decref(usable, po);
+    vinfo_decref(keys, po);
+    *r = ok ? 1 : -1;
+    return ok;
+}
+
 /* A new instance of tp, as object_new makes it with no arguments, kept
    virtual: 1 with *out, 0 where tp doesn't allow it (here or on the path
    where it changed), -1 */
@@ -2788,15 +2888,21 @@ int
 PsycoInstance_New(PsycoObject *po, PyTypeObject *tp, vinfo_t **out)
 {
     vinfo_t *v;
+    bool reserved;
     int r = Psyco_TemplateGuard(po, tp, instance_template_ok);
     if (r <= 0)
         return r;
+    reserved = has_managed_values(tp) && instance_reserve(po, tp, &r);
+    if (r < 0)
+        return -1;
     v = vinfo_new(VirtualTime_New(&psyco_computed_instance));
     v->array = array_new(iINST_FIELDS);
     Py_INCREF(tp);
     v->array->items[iOB_TYPE] = vinfo_new(
         CompileTime_NewSk(sk_new((long)tp, SkFlagPyObj | SkFlagFixed)));
     v->array->items[iINST_ADDRESS] = psyco_vi_Zero();
+    v->array->items[iINST_RESERVED] =
+        vinfo_new(CompileTime_NewSk(sk_new(reserved, SkFlagFixed)));
     po->pr.instances = 1;
     *out = v;
     return 1;
@@ -2817,6 +2923,45 @@ instance_store_made(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp,
                               (long)name, v) != NULL;
 }
 
+/* The allocation type_call would have made as the instance was made
+   virtual, at 'address' if id() reserved one. Where that kept a place in
+   the class keys, it is given back first, for object_new to keep again:
+   the values are then the size CPython's were. */
+static PyObject *
+cimpl_instance_alloc_at(PyTypeObject *tp, long reserved, PyObject *address)
+{
+    le_dictkeys_t *keys = reserved ? class_keys(tp) : NULL;
+    Py_ssize_t usable = keys ? keys->dk_usable : 0;
+    PyObject *r;
+    if (keys)
+        keys->dk_usable = usable + 1;
+    r = address != NULL ? le_slot_made_at(tp, address)
+                        : psyco_object_new_checked(tp);
+    if (r == NULL && keys)
+        keys->dk_usable = usable;
+    return r;
+}
+
+static PyObject *
+cimpl_instance_alloc(PyTypeObject *tp, long reserved)
+{
+    return cimpl_instance_alloc_at(tp, reserved, NULL);
+}
+
+/* id()'s slot, of the size cimpl_instance_alloc_at will ask for */
+static PyObject *
+cimpl_slot_reserve(PyTypeObject *tp, long reserved)
+{
+    le_dictkeys_t *keys = reserved ? class_keys(tp) : NULL;
+    PyObject *r;
+    if (keys)
+        keys->dk_usable++;
+    r = le_slot_reserve(tp);
+    if (keys)
+        keys->dk_usable--;
+    return r;
+}
+
 /* the reserved address, while the instance stays virtual; where no slot is
    free (on that path), or none can be taken, the instance made real */
 DEFINEFN
@@ -2830,8 +2975,9 @@ PsycoInstance_Address(PsycoObject *po, vinfo_t *v)
     if (le_slots_ready()) {
         PyTypeObject *tp = instance_type(v);
         psyco_owner_pin((PyObject *)tp);
-        a = psyco_generic_call(po, le_slot_reserve,
-                               CfReturnTypePtr | CfNoPython, "l", (long)tp);
+        a = psyco_generic_call(po, cimpl_slot_reserve,
+                               CfReturnTypePtr | CfNoPython, "ll", (long)tp,
+                               instance_reserved(v));
         if (a == NULL)
             return NULL;
         cc = integer_non_null(po, a);
@@ -2860,20 +3006,21 @@ compute_instance(PsycoObject *po, vinfo_t *v)
     int k, n = instance_count(v);
     vinfo_t *address = v->array->items[iINST_ADDRESS];
     vinfo_t *newobj;
+    long reserved = instance_reserved(v);
     psyco_owner_pin((PyObject *)tp);
     if (is_runtime(address->source)) {
         /* the call takes the placeholder's reference, which nothing else
            holds */
         extra_assert(address->refcount == 1 && has_rtref(address->source));
         address->source = remove_rtref(address->source);
-        newobj = psyco_generic_call(po, le_slot_made_at,
-                                    CfCommonNewRefPyObject | CfNoPython, "lv",
-                                    (long)tp, address);
+        newobj = psyco_generic_call(po, cimpl_instance_alloc_at,
+                                    CfCommonNewRefPyObject | CfNoPython, "llv",
+                                    (long)tp, reserved, address);
     }
     else
-        newobj = psyco_generic_call(po, psyco_object_new_checked,
-                                    CfCommonNewRefPyObject | CfNoPython, "l",
-                                    (long)tp);
+        newobj = psyco_generic_call(po, cimpl_instance_alloc,
+                                    CfCommonNewRefPyObject | CfNoPython, "ll",
+                                    (long)tp, reserved);
     if (newobj == NULL)
         return false;
     for (k = 0; k < n; k++) {
