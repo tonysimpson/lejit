@@ -1,8 +1,8 @@
 # A compiled generator resumed by C code (sum, deque), so through the eval
-# hook (eval_hook.c:LeGen_Eval): each resume counts a level of recursion as
+# hook (eval_hook.c:face_step): each resume counts a level of recursion as
 # ceval does, and leaves the run to ceval while an event is flagged
 # (signals, KeyboardInterrupt) or a tool is monitoring.
-import collections, signal, sys
+import collections, itertools, signal, sys
 
 
 def compiled(*fns):
@@ -206,6 +206,41 @@ def monitoring_between_resumes(n):
     return [monitored(n) for k in range(3)], compiled(watched)
 
 
+# A resume from C refused at the recursion limit ends the generator as
+# ceval's does, raising there: the paused frame it clears still holds its
+# stack items (two loops' iterators), which go with it.
+def pairs(seq):
+    for x in seq:
+        for y in seq:
+            yield x * 10 + y
+
+
+def resumed_at(depth, g):
+    if depth:
+        return resumed_at(depth - 1, g)
+    return list(itertools.islice(g, 1))
+
+
+def refused_resume(n):
+    g = pairs(list(range(n)))
+    got = [next(g)]
+    refused = False
+    old = sys.getrecursionlimit()
+    sys.setrecursionlimit(80)
+    try:
+        for depth in range(200):
+            try:
+                got += resumed_at(depth, g)
+            except RecursionError:
+                refused = True
+                break
+    finally:
+        sys.setrecursionlimit(old)
+    every = [x * 10 + y for x in range(n) for y in range(n)]
+    return (refused, got == every[:len(got)], list(g), g.gi_frame,
+            compiled(pairs))
+
+
 CASES = [
     ('recursion_depth', [()], {}),
     ('stack_limit', [()], {}),
@@ -213,4 +248,5 @@ CASES = [
     ('handler_runs', [()], {}),
     ('keyboard_interrupt', [()], {}),
     ('monitoring_between_resumes', [(10,)], {}),
+    ('refused_resume', [(30,)], {}),
 ]
