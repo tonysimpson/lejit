@@ -469,6 +469,38 @@ def walks(n):
     return out, compiled(Node.__iter__)
 
 
+# a tree made in the loop's own function and walked at once, with
+# collections frequent: one is often due as a walk's first step comes,
+# which handles it and goes on, its generators kept as they would be
+# with none due; under LeJIT none of them gets a generator of its own once
+# the loop is warm
+def escapes():
+    lejit = sys.modules.get('lejit')
+    if lejit is None or not lejit._started:
+        return 0
+    stats = lejit._core._stats()['gen_records']
+    return stats['escaped'] + stats['dropped_paused']
+
+
+def collected_first(n):
+    old = gc.get_threshold()
+    gc.set_threshold(1)
+    try:
+        out, before = [], 0
+        for i in range(4):
+            # the first round's loop runs before its code is warm
+            if i == 1:
+                before = escapes()
+            t = tree(i, i + n)
+            seen = []
+            for x in t:
+                seen.append(x)
+            out.append(seen)
+        return out, escapes() - before
+    finally:
+        gc.set_threshold(*old)
+
+
 # where code has no co_lines, a profile function set inside a yield from
 # chain two or more deep loses the innermost's next value
 PROFILED = {} if hasattr(nest.__code__, 'co_lines') else {
@@ -489,4 +521,6 @@ CASES = [
     ('monitored', [(1,)], {}),
     ('drops', [(4,)], {}),
     ('walks', [(40,)], {}),
+    ('collected_first', [(40,)],
+     {'checked': 'reads lejit._core._stats'}),
 ]
