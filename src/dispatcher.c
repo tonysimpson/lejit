@@ -2265,12 +2265,15 @@ psyco_forget_dead_vars(PsycoObject *po, mergepoint_t *mp, bool unfix)
    where the blocks here held virtual objects (vcompiler.c:mp_new_block):
    there they split loop heads as much as the objects do (re's parser),
    while a numeric loop would box its int temporaries on every pass. Nor
-   an id int, which would make its object real */
+   an id int, which would make its object real; nor a compact instance,
+   which is no virtual object: it is one block, the same in every state,
+   made real only where C code reaches it. */
 static bool
 made_real_when_dead(vinfo_t *vi, mergepoint_t *mp)
 {
     source_virtual_t *sv;
-    if (vi == NULL || !is_virtualtime(vi->source))
+    if (vi == NULL || !is_virtualtime(vi->source) ||
+        PsycoInstance_IsCompact(vi))
         return false;
     if (psyco_frame_word_index(vi) >= 0)
         return false;
@@ -2282,16 +2285,14 @@ made_real_when_dead(vinfo_t *vi, mergepoint_t *mp)
         return mp->virtual_objects > 0 &&
                4 * mp->virtual_objects >= mp->virtual_numbers;
     }
-    /* a compact value's state is the same on every pass: only its block
-       differs, at run time */
-    return sv != &psyco_computed_float && sv != &psyco_computed_id &&
-           !PsycoInstance_IsCompact(vi);
+    return sv != &psyco_computed_float && sv != &psyco_computed_id;
 }
 
 /* Past a merge point's cap, a dead local holding a virtual object is made
    real there: it is the object CPython holds in that local anyway, and
    then psyco_forget_dead_vars drops what is known about it, so states
-   that differ only in it share a block. Otherwise a big function's loop
+   that differ only in it share a block. A virtual instance is made
+   compact instead, with what it reaches. Otherwise a big function's loop
    heads keep one block per combination of what its dead locals held
    (re's parser: a character set's list and its bound append method,
    kept after use). Not before the cap: making real costs an allocation
@@ -2312,7 +2313,19 @@ psyco_make_dead_virtuals_real(PsycoObject *po, mergepoint_t *mp)
     for (i = 0; i < limit; i++) {
         bool either;
         vinfo_t *vi = LOC_LOCALS_PLUS[psyco_dead_local(dead[i], &either)];
-        if (made_real_when_dead(vi, mp) && !compute_vinfo(vi, po))
+        if (!made_real_when_dead(vi, mp))
+            continue;
+        if (PsycoInstance_IsVirtual(vi)) {
+            vinfo_array_t *a = array_new(1);
+            int r;
+            vinfo_incref(vi);
+            a->items[0] = vi;
+            r = PsycoInstance_MakeCompact(po, a);
+            array_delete(a, po);
+            if (r < 0)
+                return false;
+        }
+        else if (!compute_vinfo(vi, po))
             return false;
     }
     return true;

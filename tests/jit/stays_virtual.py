@@ -17,9 +17,15 @@ of CPython's heap, even where the eval breaker's handler runs
 (compact_tree, compact_floats), and one returned compact by the function
 that built it (returned_tree); or instances whose id() is taken, compared
 and offset (id_compare), and a tree of them, which stays compact
-(id_compact_tree); or a list of instances appended to and walked
-(node_list), made by a comprehension, stored into, sliced and unpacked
-(comprehension_list), or returned compact (returned_list).
+(id_compact_tree); a list built and walked on each pass of an outer loop,
+whose loop heads reach their cap so that calls past it aren't inlined
+(rebuilt_walk); a tree walked as its children are unlinked
+(unlinked_walk); a compact local dead at a loop head past its cap
+(dead_at_head); a list of a class whose __init__, never inlined, sets the
+attributes of the compact instance it is given (branched_init); or a list
+of instances appended to and walked (node_list), made by a comprehension,
+stored into, sliced and unpacked (comprehension_list), or returned compact
+(returned_list).
 Counts the object
 allocator's allocations outside compiles (testing.c:le_allocs_begin),
 after the loops are warm.
@@ -318,11 +324,75 @@ def id_compact_tree(n):
     return a + s
 
 
+def rebuilt_walk(n):
+    s = 0
+    for r in range(10):
+        t = None
+        for i in range(n // 10):
+            t = Tree(t, None, i & 7)
+        while t is not None:
+            s += t.v
+            t = t.left
+    return s
+
+
+def unlinked_walk(n):
+    t = None
+    for i in range(n):
+        t = Tree(t, Tree(None, None, i & 7), 1)
+    s = 0
+    while t is not None:
+        s += t.v + t.right.v
+        left = t.left
+        t.left = None
+        t = left
+    return s
+
+
+def dead_at_head(n):
+    s = 0
+    # 200 nodes a list: past its cap, the loop head boxes its dead 'i'
+    for r in range(n // 200):
+        t = None
+        for i in range(200):
+            t = Tree(t, None, i & 7)
+            old = t.left
+            if old is not None:
+                s += old.v
+        while t is not None:
+            s += t.v
+            t = t.left
+    return s
+
+
+class Branched:
+    def __init__(self, a, b):
+        if a:
+            self.y = b
+            self.x = a
+        else:
+            self.x = a
+            self.y = b
+
+
+def branched_init(n):
+    s = 0
+    for r in range(n // 200):
+        head = None
+        for i in range(200):
+            head = Branched(i & 1, head)
+        while head is not None:
+            s += head.x
+            head = head.y
+    return s
+
+
 LOOPS = [fast_class, point, id_compare, id_compact_tree, for_generator, sum_generator, zip_generators,
          enumerate_generator, map_generator, yield_from, try_generator,
          zip_mixed,
          extend_generator, dict_generator, max_key_generator,
          update_generator, compact_tree, compact_floats, returned_tree,
+         rebuilt_walk, unlinked_walk, dead_at_head, branched_init,
          node_list, comprehension_list, returned_list]
 failed = 0
 for loop in LOOPS:

@@ -2798,6 +2798,32 @@ layout_slot(PyTypeObject *tp, PyObject *name)
     return (int)PyList_GET_SIZE(names) - 1;
 }
 
+/* the number of slots the class's layout has now: a block made with as
+   many takes, in place, the attributes a callee sets first. Where the
+   instances have dicts, the names CPython's shared keys for the class
+   hold join the layout first, as a class's code that never ran compiled
+   sets them. */
+static int
+layout_count(PyTypeObject *tp)
+{
+    Py_ssize_t n, i;
+    if (has_managed_values(tp))
+        n = class_keys(tp)->dk_nentries;
+    else {
+        le_dictkeys_t *keys =
+            (tp->tp_flags & Py_TPFLAGS_HEAPTYPE)
+                ? (le_dictkeys_t *)((PyHeapTypeObject *)tp)->ht_cached_keys
+                : NULL;
+        for (i = 0; keys != NULL && i < keys->dk_nentries; i++) {
+            PyObject *key = *le_dict_key_slot(keys, i);
+            if (key != NULL && PyUnicode_CheckExact(key))
+                layout_slot(tp, key);
+        }
+        n = PyList_GET_SIZE(own_layout(tp));
+    }
+    return n < INST_SLOTS_MAX ? (int)n : INST_SLOTS_MAX;
+}
+
 /* the slot virtual instance 'o' takes 'v' as its attribute 'name' in;
    -1 where it can't, or -2. A name new to the class keys would join them
    with CPython's store, even if the instance then dies, so that store is
@@ -3681,7 +3707,7 @@ static bool
 instance_compact(PsycoObject *po, vinfo_t *v)
 {
     PyTypeObject *tp = instance_type(v);
-    int s, n = instance_nslots(v);
+    int s, nset = instance_nslots(v), n = nset;
     long mask = 0;
     unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
     vinfo_array_t *fields;
@@ -3689,10 +3715,25 @@ instance_compact(PsycoObject *po, vinfo_t *v)
     le_layout_t *layout;
     if (!region_mark(po, v))
         return false;
+    /* an instance with no attribute set yet, given to its __init__ where
+       that isn't inlined, has a slot for each attribute the class has, for
+       the callee to set in place. The class's layout grows as code runs:
+       a replay makes the block its compile made. */
+    for (s = 0; s < nset && instance_unset(v, s); s++);
+    if (s == nset) {
+        n = layout_count(tp);
+        LE_LOG_READ(po, n, 0);
+        if (n < nset)
+            n = nset;
+    }
     fields = array_new(n);
     for (s = 0; s < n; s++) {
-        vinfo_t *f = INST_SLOT(v, s), *w;
+        vinfo_t *f = s < nset ? INST_SLOT(v, s) : NULL, *w;
         kinds[s] = LE_SLOT_OBJECT;
+        if (s >= nset) {
+            fields->items[s] = psyco_vi_Zero();
+            continue;
+        }
         if (f != NULL && !instance_unset(v, s) && !is_maybe_null(f->source)) {
             kinds[s] = (unsigned char)slot_kind(po, f, &w);
             if (kinds[s] != LE_SLOT_OBJECT) {
@@ -4322,36 +4363,54 @@ cimpl_compact_drop(uintptr_t w)
         Py_DECREF((PyObject *)w);
 }
 
-/* the store compact_store doesn't make in place: into the real object,
-   'w' being the slot word it would have written, borrowed */
-static int
-cimpl_compact_store_real(le_compact_t *c, PyObject *name, uintptr_t w)
+/* The first store into slot s, an object's, of block c, which then has
+   the layout with s set last, as a new attribute comes last in CPython's
+   order: w the word, a real object, borrowed, or a block tagged. The new
+   layout, or NULL with a MemoryError. */
+static le_layout_t *
+cimpl_compact_store_new(le_compact_t *c, long s, uintptr_t w)
 {
-    PyObject *obj = le_compact_real(c), *value;
-    int r = -1;
-    if (obj == NULL)
-        return -1;
+    le_layout_t *l = (le_layout_t *)LE_COMPACT_POINTER(c->head);
+    uintptr_t order = 0;
+    int i, n = 0, last = -1;
+    bool sorted = true;
+    for (i = 0; i < l->nslots; i++) n += LE_SLOT_SET(l, c, i);
+    for (i = 0; i <= n; i++) {
+        int k;
+        if (i == n)
+            k = (int)s;
+        else if (l->order != 0)
+            k = (int)((l->order >> (4 * i)) & 15);
+        else
+            for (k = last + 1; !LE_SLOT_SET(l, c, k); k++);
+        sorted &= k > last;
+        last = k;
+        order |= (uintptr_t)k << (4 * i);
+    }
+    {
+        uintptr_t reserved = l->reserved;
+        l = le_layout(l->tp, l->nslots, sorted ? 0 : order, l->kinds);
+        if (l != NULL && reserved)
+            l = le_layout_reserved(l);
+    }
+    if (l == NULL)
+        return NULL;
+    c->head = (uintptr_t)l | (c->head & LE_COMPACT_FLAGS);
     if (w & LE_COMPACT_TAG)
-        value =
-            le_compact_real((le_compact_t *)(w & ~(uintptr_t)LE_COMPACT_TAG));
-    else {
-        value = (PyObject *)w;
-        Py_INCREF(value);
-    }
-    if (value != NULL) {
-        r = cimpl_instance_dict_set(obj, name, value);
-        Py_DECREF(value);
-    }
-    Py_DECREF(obj);
-    return r;
+        ((le_compact_t *)(w & ~(uintptr_t)LE_COMPACT_TAG))->head |=
+            LE_COMPACT_LINKED;
+    else
+        Py_INCREF((PyObject *)w);
+    c->slots[s] = w;
+    return l;
 }
 
-/* obj.name = v into slot s of compact instance obj, in place where it is
-   set: a value of the slot's kind as that kind, else as an object, which
-   gives the block the layout with that slot an object's (towards boxed).
-   Where it isn't set (a new attribute would come last in the order, not
-   in slot order) or C code made the block real, the store is into the
-   real object. 0, or -1 on an error. */
+/* obj.name = v into slot s of compact instance obj, in place: a value of
+   the slot's kind as that kind, else as an object, which gives the block
+   the layout with that slot an object's (towards boxed). A first store
+   into a slot gives the block the layout with it set last, run-time.
+   Where the block has no slot s or C code made it real, the store is into
+   the real object. 0, or -1 on an error. */
 static int
 compact_store(PsycoObject *po, vinfo_t *obj, PyObject *name, int s, vinfo_t *v)
 {
@@ -4427,7 +4486,14 @@ compact_store(PsycoObject *po, vinfo_t *obj, PyObject *name, int s, vinfo_t *v)
         vinfo_decref(old, po);
         if (cc == CC_ERROR)
             goto fail;
-        goto store_real;
+        r = psyco_generic_call(po, cimpl_compact_store_new,
+                               CfReturnTypePtr | CfPyErrIfNull | CfNoPython,
+                               "vlv", block, (long)s, word);
+        vinfo_decref(word, po);
+        if (r == NULL)
+            return -1;
+        vinfo_setitem(po, obj, iCOMPACT_LAYOUT, r);
+        return 0;
     }
     if (!compact)
         consume_reference(po, word);
@@ -4443,12 +4509,6 @@ compact_store(PsycoObject *po, vinfo_t *obj, PyObject *name, int s, vinfo_t *v)
     r = psyco_generic_call(po, cimpl_compact_drop,
                            CfNoReturnValue | CfNoPython, "v", old);
     vinfo_decref(old, po);
-    vinfo_decref(word, po);
-    return r == NULL ? -1 : 0;
-store_real:
-    r = psyco_generic_call(po, cimpl_compact_store_real,
-                           CfCommonIntZeroOk | CfNoPython, "vlv", block,
-                           (long)name, word);
     vinfo_decref(word, po);
     return r == NULL ? -1 : 0;
 fail:
