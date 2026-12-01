@@ -919,25 +919,24 @@ inline_into(PsycoObject *po)
 
 /* whether a call of code 'co', whose merge points are 'mps', may be
    inlined in the frame being compiled: an inlinable body, at most
-   LE_INLINE_DEPTH frames deep, not in an inlined generator's body (which
-   runs at depth 1, psyco_gen_inline_next), and not code already on the
-   chain, which bounds recursion through cells and closures; the bodies
-   inlined in the machine frame weigh at most LE_INLINE_CHAIN_WEIGHT. */
+   LE_INLINE_DEPTH frames deep, and not code already on the chain, which
+   bounds recursion through cells and closures; the bodies inlined in the
+   machine frame weigh at most LE_INLINE_CHAIN_WEIGHT. A generator body
+   compiled into its consumer's loop isn't weighed: its places bound it
+   (mergepoints.c:inlinable_generator). */
 static bool
 inline_room(PsycoObject *po, PyCodeObject *co, co_report_t *mps)
 {
     int k, weight;
     if (!(psyco_mp_flags(mps) & MP_FLAGS_INLINABLE) ||
-        po->pr.inline_depth >= LE_INLINE_DEPTH ||
-        (po->pr.inline_depth && (po->pr.co->co_flags & LE_BODY_FLAGS)) ||
-        !inline_into(po))
+        po->pr.inline_depth >= LE_INLINE_DEPTH || !inline_into(po))
         return false;
     weight = psyco_inline_weight(mps);
     for (k = 0; k <= po->pr.inline_depth; k++) {
         PyCodeObject *c = psyco_level_code(po, k);
         if (c == co)
             return false;
-        if (k > 0)
+        if (k > 0 && !(c->co_flags & LE_BODY_FLAGS))
             weight += psyco_inline_weight(psyco_get_merge_points(c));
     }
     return weight <= LE_INLINE_CHAIN_WEIGHT;
