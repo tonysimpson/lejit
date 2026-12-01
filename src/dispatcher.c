@@ -2636,7 +2636,8 @@ psyco_forget_counters(PsycoObject *po)
      so identity is kept (canonical_int); a constant object is loaded as
      the same object either way.
    - If none of that changes anything, locals are widened by whether they
-     are bound (widen_unbound).
+     are bound (widen_unbound), and the attributes of virtual instances in
+     them by whether they are set (pobject.c:PsycoInstance_Widen).
    Returns whether anything changed. */
 DEFINEFN
 bool
@@ -2690,7 +2691,14 @@ psyco_forget_values(PsycoObject *po, global_entries_t *ge)
         a->source = (a->source | RunTime_Megamorphic) & ~RunTime_NonNeg;
         changed = true;
     }
-    return changed || widen_unbound(po, ge, nlocals);
+    if (changed)
+        return true;
+    changed = widen_unbound(po, ge, nlocals);
+    for (i = 0; i < nlocals; i++)
+        if (LOC_LOCALS_PLUS[i] != NULL &&
+            PsycoInstance_Widen(po, LOC_LOCALS_PLUS[i]))
+            changed = true;
+    return changed;
 }
 
 /* A second form at a merge point (vcompiler.c:psyco_compile): each constant

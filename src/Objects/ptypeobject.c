@@ -784,6 +784,35 @@ class_call(PsycoObject *po, PyTypeObject *tp, vinfo_t *vtype, vinfo_t *varg,
                               vtype, varg, vkw);
 }
 
+/* The facts LeJIT's own class call relies on, behind the class's template
+   guard: its instances may be virtual (PsycoInstance_TemplateOk), its
+   __new__ is object.__new__, and its __init__ is object.__init__ (plain)
+   or one from Python (with_init), whose function the call's lookup of it
+   guards. The metaclass's __call__ is type.__call__ by the guard of the
+   call itself (pabstract.c:PsycoObject_Call promotes it), and a class
+   can't change its metaclass. */
+static bool
+plain_call_ok(PyTypeObject *tp)
+{
+    return tp->tp_new == PyBaseObject_Type.tp_new &&
+           tp->tp_init == PyBaseObject_Type.tp_init && !has_vectorcall(tp) &&
+           PsycoInstance_TemplateOk(tp);
+}
+static bool
+init_call_ok(PyTypeObject *tp)
+{
+    return tp->tp_new == PyBaseObject_Type.tp_new &&
+           tp->tp_init == slot_tp_init && !has_vectorcall(tp) &&
+           PsycoInstance_TemplateOk(tp);
+}
+static psyco_template_t plain_call = {plain_call_ok};
+static psyco_template_t with_init = {init_call_ok};
+
+/* type_call for a class known now. LeJIT owns the call where the class's
+   template holds: self is a virtual instance, and __init__ runs on it,
+   inlined where it may be; then, as type_call, its result must be None
+   (init_step). Elsewhere self is real: object_new behind guards of the
+   class's slots, or CPython's whole call. */
 DEFINEFN
 vinfo_t *
 psyco_heap_type_call(PsycoObject *po, PyTypeObject *tp, vinfo_t *vtype,
@@ -794,12 +823,55 @@ psyco_heap_type_call(PsycoObject *po, PyTypeObject *tp, vinfo_t *vtype,
     PyObject *m = NULL;
     vinfo_t *vobj, *r;
     struct inline_step_s step;
-    bool inline_ok;
+    struct {
+        newfunc new;
+        initproc init;
+    } seen;
+    bool inline_ok = (po->pr.inline_tail & LE_INLINE_CONT_CALL) != 0;
     int n = PsycoTuple_Load(varg);
 
     if (n < 0 || !psyco_knowntobe(vkw, 0) || slot_tp_init == NULL ||
         !(tp->tp_flags & Py_TPFLAGS_HEAPTYPE) || has_vectorcall(tp))
         goto fallback;
+
+    /* LeJIT's own call: the instance may stay virtual with
+       object.__init__, or with an __init__ function that may be inlined;
+       one that isn't makes it real first (psyfunc.c:call_pyfunc). The
+       slots are read through the log, so a replay takes the path the
+       compile took; the template's guard then stands for them. */
+    seen.new = tp->tp_new;
+    seen.init = tp->tp_init;
+    LE_LOG_READ(po, seen, 0);
+    if (seen.new == PyBaseObject_Type.tp_new &&
+        (seen.init == PyBaseObject_Type.tp_init ? n == 0
+                                                : seen.init == slot_tp_init)) {
+        psyco_template_t *t = &plain_call;
+        if (seen.init == slot_tp_init) {
+            switch (special_method(po, tp, &tp->tp_init, init_name, &m)) {
+                case 1:
+                    break;
+                case -1:
+                    return NULL;
+                default:
+                    goto fallback;
+            }
+            /* none: lookup_method's AttributeError */
+            if (m == NULL)
+                goto fallback;
+            t = &with_init;
+        }
+        if (m == NULL || (inline_ok && po->pr.inline_depth < LE_INLINE_DEPTH &&
+                          PyFunction_Check(m)))
+            switch (PsycoInstance_New(po, tp, t, &vobj)) {
+                case 1:
+                    goto made;
+                case -1:
+                    return NULL;
+                default:
+                    break;
+            }
+    }
+
     switch (Psyco_TypeSlot(po, tp, &tp->tp_new, (void **)&new)) {
         case 1:
             break;
@@ -820,6 +892,7 @@ psyco_heap_type_call(PsycoObject *po, PyTypeObject *tp, vinfo_t *vtype,
     }
     if (init == PyBaseObject_Type.tp_init ? n > 0 : init != slot_tp_init)
         goto fallback;
+    m = NULL;
     if (init == slot_tp_init) {
         switch (special_method(po, tp, &tp->tp_init, init_name, &m)) {
             case 1:
@@ -833,24 +906,9 @@ psyco_heap_type_call(PsycoObject *po, PyTypeObject *tp, vinfo_t *vtype,
         if (m == NULL)
             goto fallback;
     }
-
-    /* the instance may stay virtual with object.__init__, or with an
-       __init__ function that may be inlined; one that isn't makes it real
-       first (psyfunc.c:call_pyfunc) */
-    inline_ok = (po->pr.inline_tail & LE_INLINE_CONT_CALL) != 0;
-    switch (m == NULL || (inline_ok && po->pr.inline_depth < LE_INLINE_DEPTH &&
-                          PyFunction_Check(m))
-                ? PsycoInstance_New(po, tp, &vobj)
-                : 0) {
-        case 1:
-            break;
-        case -1:
-            return NULL;
-        default:
-            vobj = psyco_generic_call(po, psyco_object_new_checked,
-                                      CfCommonNewRefPyObject, "l", (long)tp);
-            break;
-    }
+    vobj = psyco_generic_call(po, psyco_object_new_checked,
+                              CfCommonNewRefPyObject, "l", (long)tp);
+made:
     if (vobj == NULL || m == NULL)
         return vobj;
     /* slot_tp_init: _PyObject_Call_Prepend(__init__, self, args, NULL);

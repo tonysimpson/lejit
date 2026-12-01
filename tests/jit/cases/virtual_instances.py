@@ -678,7 +678,150 @@ def id_seen_by_gc(n):
     return any(x is o for x in gc.get_objects()), i == id(o)
 
 
+# a class's layout: a name keeps the slot it first took in any instance;
+# each instance keeps the order it set its own names in
+class Optional:
+    y = -1
+
+    def __init__(self, x, y=None):
+        self.x = x
+        if y is not None:
+            self.y = y
+
+
+def default_skips(n):
+    a = 0
+    kept = []
+    for i in range(n):
+        p = Optional(i) if i % 3 else Optional(i, i * 2)
+        a += p.x + p.y
+        if i < 6:
+            kept.append(p)
+    return a, [attrs(p) for p in kept]
+
+
+class Ordered:
+    def __init__(self, first, a, b):
+        if first:
+            self.a = a
+            self.b = b
+        else:
+            self.b = b
+            self.a = a
+
+
+def set_orders(n):
+    a = 0
+    kept = []
+    for i in range(n):
+        o = Ordered(i % 2, i, 2)
+        o.c = 3
+        a += o.a + o.b + o.c
+        if i < 4:
+            kept.append(o)
+    return a, [attrs(o) for o in kept]
+
+
+class Grows:
+    pass
+
+
+def gains_name(n, late):
+    # a store of a name no instance has set yet, after the code compiled
+    a = 0
+    kept = []
+    for i in range(n):
+        o = Grows()
+        o.p = i
+        if late and i >= n - 3:
+            o.q = i
+            kept.append(o)
+        a += o.p
+    return a, [attrs(o) for o in kept]
+
+
+class Meta(type):
+    pass
+
+
+class MetaMade(metaclass=Meta):
+    def __init__(self, x):
+        self.x = x
+
+
+def meta_call(*args):
+    return 'called'
+
+
+def meta_call_changes(n):
+    out = []
+    for changed in (False, True, False):
+        if changed:
+            Meta.__call__ = meta_call
+        a = []
+        for i in range(n):
+            o = MetaMade(i)
+            a.append(o if isinstance(o, str) else o.x)
+        if changed:
+            del Meta.__call__
+        out.append(a[-3:])
+    return out
+
+
+class NewOverridden:
+    def __init__(self, x):
+        self.x = x
+
+
+def new_made(cls, *args):
+    o = object.__new__(cls)
+    o.made = 1
+    return o
+
+
+def give_new():
+    if '__new__' not in vars(NewOverridden):
+        NewOverridden.__new__ = new_made
+
+
+def new_changes(n):
+    # the class gains a __new__ on the first call, after the loop compiled
+    out = []
+    for changed in (False, True):
+        if changed:
+            give_new()
+        a = 0
+        for i in range(n):
+            o = NewOverridden(i)
+            a += o.x
+        out.append((a, attrs(o)))
+    return out
+
+
+class ReturnsLate:
+    def __init__(self, n):
+        self.x = n
+        return n if n == 7 else None
+
+
+def init_returns_late(n):
+    a = 0
+    for i in range(n):
+        try:
+            a += ReturnsLate(i).x
+        except TypeError as e:
+            a += 1000
+            err = str(e)
+    return a, err
+
+
 CASES = [
+    ('default_skips', "[(100,)]", {}),
+    ('set_orders', "[(100,)]", {}),
+    ('gains_name', "[(50, False), (50, True)]", {}),
+    ('meta_call_changes', "[(30,)]", {}),
+    ('new_changes', "[(30,)]", {}),
+    ('init_returns_late', "[(20,)]", {}),
     ('plain_loop', "[(1000,)]", {}),
     ('escapes', "[(3,)]", {}),
     ('dict_written', "[(3,)]", {}),
