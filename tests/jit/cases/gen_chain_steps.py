@@ -417,6 +417,90 @@ def drops(n):
     return LOG[:]
 
 
+# chains whose shape changes at every step: a tree walked by a yield from
+# at each node, deepening and ending as the walk goes; two walks stepped
+# in turn; one broken off, then another walked
+class Node:
+    def __init__(self, left, value, right):
+        self.left = left
+        self.value = value
+        self.right = right
+
+    def __iter__(self):
+        if self.left:
+            yield from self.left
+        yield self.value
+        if self.right:
+            yield from self.right
+
+
+def tree(lo, hi):
+    if lo >= hi:
+        return None
+    mid = (lo + hi) // 2
+    return Node(tree(lo, mid), mid, tree(mid + 1, hi))
+
+
+def walk(t):
+    yield from t
+
+
+def walks(n):
+    t, u = tree(0, n), tree(100, 100 + n)
+    out = []
+    for _ in range(3):
+        seen = []
+        for x in t:
+            seen.append(x)
+        out.append(seen)
+        seen = []
+        g = walk(u)
+        for x in walk(t):
+            seen.append((x, next(g)))
+        out.append(seen)
+        seen = []
+        for x in t:
+            seen.append(x)
+            if x == n // 3:
+                break
+        for x in u:
+            seen.append(x)
+        out.append(seen)
+    return out, compiled(Node.__iter__)
+
+
+# a tree made in the loop's own function and walked at once, with
+# collections frequent: one is often due as a walk's first step comes,
+# which handles it and goes on, its generators kept as they would be
+# with none due; under LeJIT none of them gets a generator of its own once
+# the loop is warm
+def escapes():
+    lejit = sys.modules.get('lejit')
+    if lejit is None or not lejit._started:
+        return 0
+    stats = lejit._core._stats()['gen_records']
+    return stats['escaped'] + stats['dropped_paused']
+
+
+def collected_first(n):
+    old = gc.get_threshold()
+    gc.set_threshold(1)
+    try:
+        out, before = [], 0
+        for i in range(4):
+            # the first round's loop runs before its code is warm
+            if i == 1:
+                before = escapes()
+            t = tree(i, i + n)
+            seen = []
+            for x in t:
+                seen.append(x)
+            out.append(seen)
+        return out, escapes() - before
+    finally:
+        gc.set_threshold(*old)
+
+
 # where code has no co_lines, a profile function set inside a yield from
 # chain two or more deep loses the innermost's next value
 PROFILED = {} if hasattr(nest.__code__, 'co_lines') else {
@@ -436,4 +520,7 @@ CASES = [
     ('profiled', [(1,)], PROFILED),
     ('monitored', [(1,)], {}),
     ('drops', [(4,)], {}),
+    ('walks', [(40,)], {}),
+    ('collected_first', [(40,)],
+     {'checked': 'reads lejit._core._stats'}),
 ]
