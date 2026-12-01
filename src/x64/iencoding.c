@@ -191,6 +191,64 @@ var_call(void *c_function, int flags, int arg_count, char argtags[],
     return result;
 }
 
+
+/* research only (do not merge): run-time counts of the calls that
+   generator machine frames make, per call site */
+#include <dlfcn.h>
+#include <stdlib.h>
+struct cc_site { long count; void *fn; int kind; char name[120]; };
+#define CC_N 200000
+static struct cc_site *cc_tab;
+static int cc_n;
+static void cc_dump(void)
+{
+    const char *f = getenv("LE_CCALLS_OUT");
+    FILE *o;
+    int i;
+    if (!f || !cc_tab)
+        return;
+    o = fopen(f, "w");
+    if (!o)
+        return;
+    for (i = 0; i < cc_n; i++) {
+        Dl_info di;
+        const char *sym = "?";
+        if (cc_tab[i].fn && dladdr(cc_tab[i].fn, &di) && di.dli_sname)
+            sym = di.dli_sname;
+        fprintf(o, "%ld\t%d\t%s\t%s\t%s\t%lx\n", cc_tab[i].count,
+                cc_tab[i].kind, sym, cc_tab[i].name,
+                cc_tab[i].fn && dladdr(cc_tab[i].fn, &di) ? di.dli_fname : "-",
+                cc_tab[i].fn && dladdr(cc_tab[i].fn, &di)
+                    ? (unsigned long)((char *)cc_tab[i].fn - (char *)di.dli_fbase)
+                    : 0UL);
+    }
+    fclose(o);
+}
+/* kind 0 compiled call, 1 C call no python, 2 C call may run python;
+   returns the counter to increment, or NULL */
+static long *
+cc_site(PsycoObject *po, void *fn, int kind)
+{
+    PyCodeObject *co;
+    struct cc_site *e;
+    if (!getenv("LE_CCALLS_OUT"))
+        return NULL;
+    co = psyco_level_code(po, 0);
+    if (!(co->co_flags & (CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR)))
+        return NULL;
+    if (!cc_tab) {
+        cc_tab = calloc(CC_N, sizeof *cc_tab);
+        atexit(cc_dump);
+    }
+    if (cc_n == CC_N)
+        return NULL;
+    e = &cc_tab[cc_n++];
+    e->fn = fn;
+    e->kind = kind;
+    snprintf(e->name, sizeof e->name, "%s:%d", PyUnicode_AsUTF8(co->co_name),
+             co->co_firstlineno);
+    return &e->count;
+}
 DEFINEFN vinfo_t *
 compile_time_call(PsycoObject *po, void *c_function, int flags, int arg_count,
                   char argtags[], long args[])
@@ -773,6 +831,13 @@ run_time_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
     NEED_CC();
     code = psyco_xmm_store(po, code);
     /* no argument is in the transient registers yet */
+    {
+        long *cc = cc_site(po, c_function, (flags & CfNoPython) ? 1 : 2);
+        if (cc != NULL) {
+            MOV_R_I(REG_TRANSIENT_1, (long)cc);
+            INC_A(REG_TRANSIENT_1);
+        }
+    }
     if (flags & CfHoldCompact) {
         MOV_R_I(REG_TRANSIENT_1, (long)&le_compact_holds);
         INC_A(REG_TRANSIENT_1);
@@ -1045,6 +1110,13 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
 
     /* the flags are pushed (PUSH_CC) or dead, and the transient register
        and RAX are free on both sides of the call */
+    {
+        long *cc = cc_site(po, codebuf->codestart, 0);
+        if (cc != NULL) {
+            MOV_R_I(REG_TRANSIENT_2, (long)cc);
+            INC_A(REG_TRANSIENT_2);
+        }
+    }
     if (hold & CfHoldCompact) {
         MOV_R_I(REG_TRANSIENT_2, (long)&le_compact_holds);
         INC_A(REG_TRANSIENT_2);
