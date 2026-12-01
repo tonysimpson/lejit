@@ -97,13 +97,17 @@ psyco_resume_block(struct resume_s *st, long type, long handler, long level);
    the call ends with (pycompiler.c:end_word). psyco_frame_catch puts 'f'
    in it as the frame catches. As the call ends, psyco_end_word_shared
    lets it go if nothing else holds it, and says whether something does;
-   psyco_end_word_release lets it go once given its locals. */
+   psyco_end_word_release lets it go once given its locals.
+   psyco_end_word_own lets it go if it is the object of 'f', a generator's
+   frame, which gives it the locals itself, and says whether it wasn't. */
 EXTERNFN void
 psyco_frame_catch(PyFrameObject *f, PyObject **word);
 EXTERNFN long
 psyco_end_word_shared(PyObject **word);
 EXTERNFN void
 psyco_end_word_release(PyObject **word);
+EXTERNFN long
+psyco_end_word_own(PyObject **word, le_frame_t *f);
 EXTERNFN void
 psyco_frame_link_callee(PyFrameObject *callee, PyFrameObject *f);
 /* A new generator, coroutine or async generator (by the code's flags) of

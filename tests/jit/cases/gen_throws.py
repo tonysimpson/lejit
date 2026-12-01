@@ -358,6 +358,50 @@ def exception_state(n):
     return out, compiled(exc_info_in), thrown(before, 3)
 
 
+SAVED = []
+
+
+def keeps_caught(n):
+    total = n
+    try:
+        yield total
+    except ValueError as e:
+        SAVED.append(e)
+    total += 10
+    try:
+        raise KeyError(total)
+    except KeyError as e:
+        SAVED.append(e)
+    total += 1
+    word = 'w%d' % total
+    return word
+
+
+def tb_locals(e):
+    out = []
+    tb = e.__traceback__
+    while tb is not None:
+        if tb.tb_frame.f_code is keeps_caught.__code__:
+            out.append(sorted((k, v) for k, v in tb.tb_frame.f_locals.items()
+                              if k != 'e'))
+        tb = tb.tb_next
+    return out
+
+
+def ended_locals(n):
+    # an exception the generator caught keeps its frame: once the generator
+    # has ended, its locals are as it ended
+    before = throws()
+    out = []
+    for i in range(3):
+        g = keeps_caught(n + i)
+        next(g)
+        out.append(run(lambda: g.throw(ValueError(i))))
+        out.append([tb_locals(e) for e in SAVED])
+        del SAVED[:]
+    return out, compiled(keeps_caught), thrown(before, 3)
+
+
 EVENTS = []
 
 
@@ -395,5 +439,6 @@ CASES = [
     ('yield_from', [(2,)], {}),
     ('coroutines', [(2,)], {}),
     ('exception_state', [(2,)], {}),
+    ('ended_locals', [(2,)], {}),
     ('traced', [(2,)], {}),
 ]

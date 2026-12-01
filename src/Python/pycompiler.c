@@ -935,13 +935,15 @@ cimpl_pop_exc_info(PyObject *type, PyObject *value, PyObject *tb)
    ceval.c's exception_unwind: the exception being raised is taken
    (exc.h:le_exc_take), and its value returned for the handler's stack (a
    new reference). The handled exception changes only at the handler's
-   PUSH_EXC_INFO. 'word' as for cimpl_push_exc_info. */
+   PUSH_EXC_INFO. 'word' as for cimpl_push_exc_info. The thread's state
+   is given, as compiled code loads it (tstate.h:le_tstate_load), here and
+   for PUSH_EXC_INFO and POP_EXCEPT. */
 static PyObject *
-cimpl_catch(PyObject **word)
+cimpl_catch(PyThreadState *tstate, PyObject **word)
 {
     PyObject *val, *tb;
     extra_assert(PyErr_Occurred());
-    val = le_exc_take(PyThreadState_GET());
+    val = le_exc_take(tstate);
     tb = ((PyBaseExceptionObject *)val)->traceback;
     catch_into_word(tb, word);
     return val;
@@ -950,9 +952,8 @@ cimpl_catch(PyObject **word)
 /* PUSH_EXC_INFO: 'value' becomes the handled exception, and the one it
    replaces is returned (a new reference; None for none) */
 static PyObject *
-cimpl_push_exc_value(PyObject *value)
+cimpl_push_exc_value(PyThreadState *tstate, PyObject *value)
 {
-    PyThreadState *tstate = PyThreadState_GET();
     PyObject *old = le_exc_info_value(tstate);
     Py_INCREF(value);
     le_exc_info_put_value(tstate, value);
@@ -969,9 +970,8 @@ cimpl_push_exc_value(PyObject *value)
    way to its caller's, which _PyErr_GetTopmostException finds past a NULL
    but from 3.13 not past None. */
 static void
-cimpl_pop_exc_value(PyObject *value)
+cimpl_pop_exc_value(PyThreadState *tstate, PyObject *value)
 {
-    PyThreadState *tstate = PyThreadState_GET();
     PyObject *old = le_exc_info_value(tstate);
     if (value == Py_None)
         value = NULL;
@@ -1956,6 +1956,22 @@ end_flush(PsycoObject *po)
     on = runtime_NON_NULL_f(po, now);
     if (on <= 0)
         return on == 0;
+    /* a resumable generator's word holding its own frame's object is let
+       go: that frame gets the locals as the run pauses or ends
+       (gen_frame_pause, gen_locals_end). With a virtual local they are
+       written here, which makes it real: a raise that ends the run lets
+       it go. */
+    if (psyco_generator_mode(po) == GENEXPR_RESUMABLE &&
+        !has_virtual_local(po)) {
+        vinfo_t *other =
+            psyco_generic_call(po, psyco_end_word_own, CfReturnTypeLong, "rv",
+                               word, psyco_frame_words_frame(po));
+        if (other == NULL)
+            return false;
+        on = runtime_NON_NULL_t(po, other);
+        if (on <= 0)
+            return on == 0;
+    }
     shared = psyco_generic_call(po, psyco_end_word_shared, CfReturnTypeLong,
                                 "r", word);
     if (shared == NULL)
@@ -2139,9 +2155,9 @@ PsycoTraceBack_Here(PsycoObject *po, int pos)
 /* the traceback entry of an exception thrown into the generator's frame
    'f' (thrown_traceback) */
 static void
-cimpl_thrown_traceback(le_frame_t *f)
+cimpl_thrown_traceback(PyThreadState *ts, le_frame_t *f)
 {
-    PyFrameObject *o = le_frame_object(f);
+    PyFrameObject *o = le_frame_object_of(ts, f);
     if (o != NULL)
         PyTraceBack_Here(o);
 }
@@ -2153,10 +2169,15 @@ static void
 thrown_traceback(PsycoObject *po, int pos)
 {
     int lasti = le_place(le_code(po->pr.co), pos);
-    if (gen_frame_place(po, le_lasti_of(lasti)) &&
-        psyco_generic_call(po, cimpl_thrown_traceback, CfNoReturnValue, "v",
-                           psyco_frame_words_frame(po)) != NULL &&
-        locals_wanted_now(po))
+    vinfo_t *vts;
+    bool ok;
+    if (!gen_frame_place(po, le_lasti_of(lasti)) ||
+        (vts = le_tstate_load(po)) == NULL)
+        return;
+    ok = psyco_generic_call(po, cimpl_thrown_traceback, CfNoReturnValue, "vv",
+                            vts, psyco_frame_words_frame(po)) != NULL;
+    vinfo_decref(vts, po);
+    if (ok && locals_wanted_now(po))
         traceback_locals(po, NULL);
 }
 
@@ -10135,8 +10156,13 @@ compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
 #if LE_HAS_EXCEPTION_TABLE
         /* the handled exception PUSH_EXC_INFO saved is put back */
         case POP_EXCEPT: {
-            if (psyco_generic_call(po, cimpl_pop_exc_value, CfNoReturnValue,
-                                   "v", TOP()) == NULL)
+            vinfo_t *vts = le_tstate_load(po);
+            if (vts == NULL)
+                break;
+            x = psyco_generic_call(po, cimpl_pop_exc_value, CfNoReturnValue,
+                                   "vv", vts, TOP());
+            vinfo_decref(vts, po);
+            if (x == NULL)
                 break;
             POP_DECREF();
             goto fine;
@@ -10145,9 +10171,13 @@ compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
         /* the exception caught becomes the handled one; the one it
            replaces goes under it */
         case PUSH_EXC_INFO:
+            v = le_tstate_load(po);
+            if (v == NULL)
+                break;
             x = psyco_generic_call(po, cimpl_push_exc_value,
-                                   CfCommonNewRefPyObject | CfNoPython, "v",
-                                   TOP());
+                                   CfCommonNewRefPyObject | CfNoPython, "vv",
+                                   v, TOP());
+            vinfo_decref(v, po);
             if (x == NULL)
                 break;
             POP(v);
@@ -11303,7 +11333,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
 #endif
             if (le_handler_find(po->pr.co, handler_pos, &h)) {
                 int next_instr;
-                vinfo_t *word = end_word(po), *v;
+                vinfo_t *word = end_word(po), *v, *vts;
                 if (!compute_and_raise_exception(po))
                     break;
                 clear_pseudo_exception(po);
@@ -11312,9 +11342,13 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                     PUSH(offset_int(lasti));
                 if (raised_again)
                     word = NULL;
+                vts = le_tstate_load(po);
+                if (vts == NULL)
+                    break;
                 v = psyco_generic_call(po, cimpl_catch, CfCommonNewRefPyObject,
-                                       word != NULL ? "r" : "l",
+                                       word != NULL ? "vr" : "vl", vts,
                                        word != NULL ? (long)word : 0L);
+                vinfo_decref(vts, po);
                 if (v == NULL)
                     break;
                 PUSH(v);
