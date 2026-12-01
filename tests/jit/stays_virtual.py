@@ -14,7 +14,7 @@ a tree of instances built in a loop and walked, which stays compact, out
 of CPython's heap, even where the eval breaker's handler runs
 (compact_tree), and one returned compact by the function that built it
 (returned_tree); or instances whose id() is taken, compared and offset
-(id_compare).
+(id_compare), and a tree of them, which stays compact (id_compact_tree).
 Counts the object
 allocator's allocations outside compiles (testing.c:le_allocs_begin),
 after the loops are warm.
@@ -226,7 +226,22 @@ def returned_tree(n):
     return s
 
 
-LOOPS = [fast_class, point, id_compare, for_generator, sum_generator, zip_generators,
+def id_compact_tree(n):
+    t = Tree(None, None, 0)
+    a = 0
+    for i in range(n):
+        u = Tree(t, None, i & 7)
+        if id(u) != id(t) and id(u.left) == id(t):
+            a += u.v
+        t = u
+    s = 0
+    while t is not None:
+        s += t.v
+        t = t.left
+    return a + s
+
+
+LOOPS = [fast_class, point, id_compare, id_compact_tree, for_generator, sum_generator, zip_generators,
          enumerate_generator, map_generator, yield_from, zip_mixed,
          extend_generator, dict_generator, max_key_generator,
          update_generator, compact_tree, returned_tree]
