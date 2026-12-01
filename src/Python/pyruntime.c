@@ -406,6 +406,31 @@ le_pending_calls(void *ignored)
 /* le_eval_breaker_address, le_eval_breaker_handler,
    le_eval_breaker_at_entry */
 
+/* whether ceval's loop tests no eval_breaker before the instruction at
+   'pos' of 'co', where a frame starts or resumes: one that sets up a block
+   (before 3.11), or the resume of a yield from or an await, so that a
+   chain of them is resumed to its innermost frame first */
+static bool
+le_breaker_skipped_at(PyCodeObject *co, int pos)
+{
+    le_code_t c = le_code(co);
+    if (pos < 0 || pos >= c.size)
+        return false;
+#if LE_HAS_OPCODE_SETUP_FINALLY
+    {
+        int op = le_op(c, pos);
+        return op == SETUP_FINALLY || op == SETUP_WITH ||
+               op == BEFORE_ASYNC_WITH || op == YIELD_FROM;
+    }
+#else
+    {
+        /* RESUME's low bits say where: 2 after a yield from, 3 an await */
+        le_instr_t in = le_instr(c, pos);
+        return in.op == RESUME && (in.arg & 3) >= 2;
+    }
+#endif
+}
+
 /* whether the queue of pending calls 'p' holds one not LeJIT's own, which
    may raise: LeJIT's own never do. Read without its lock: one queued
    meanwhile by another thread is run by the handler all the same. */
@@ -463,17 +488,19 @@ le_eval_breaker_handler(void)
     return _Py_HandlePending(ts);
 }
 
-/* The same test before a frame's first instruction, for compiled code
-   entered through the eval hook (eval_hook.c:LeCode_Run). A direct call
-   from compiled code tests before it (psyfunc.c:psyco_call_pyfunc). -1 with
-   the exception set, for the caller to give the frame a traceback entry, as
-   ceval's error path would. */
+/* The same test before the instruction at 'pos' a frame starts or
+   resumes at (0 for a new one), for compiled code entered through the eval
+   hook (eval_hook.c:LeCode_Run, face_step), but where ceval tests none
+   there (le_breaker_skipped_at). A direct call from compiled code tests
+   before it (psyfunc.c:psyco_call_pyfunc). -1 with the exception set, for
+   the caller to give the frame a traceback entry, as ceval's error path
+   would. */
 int
-le_eval_breaker_at_entry(PyThreadState *ts, PyCodeObject *co)
+le_eval_breaker_at_entry(PyThreadState *ts, PyCodeObject *co, int pos)
 {
-    (void)co;
     if (!(_Py_atomic_load_uintptr_relaxed(&ts->eval_breaker) &
-          _PY_EVAL_EVENTS_MASK))
+          _PY_EVAL_EVENTS_MASK) ||
+        le_breaker_skipped_at(co, pos))
         return 0;
     return _Py_HandlePending(ts);
 }
@@ -859,28 +886,21 @@ le_eval_breaker_handle_quiet(void)
     return le_eval_breaker_handler() < 0 ? -1 : 1;
 }
 #if !LE_HAS_TSTATE_EVAL_BREAKER
-/* The same test before a frame's first instruction, for compiled code
-   entered through the eval hook (eval_hook.c:LeCode_Run), skipping the
-   instructions ceval's loop top skips, where it skips any. A direct call
-   from compiled code tests before it (psyfunc.c:psyco_call_pyfunc). -1
-   with the exception set, for the caller to give the frame a traceback
-   entry, as ceval's error path would. */
+/* The same test before the instruction at 'pos' a frame starts or
+   resumes at (0 for a new one), for compiled code entered through the eval
+   hook (eval_hook.c:LeCode_Run, face_step), but where ceval tests none
+   there (le_breaker_skipped_at). A direct call from compiled code tests
+   before it (psyfunc.c:psyco_call_pyfunc). -1 with the exception set, for
+   the caller to give the frame a traceback entry, as ceval's error path
+   would. */
 int
-le_eval_breaker_at_entry(PyThreadState *ts, PyCodeObject *co)
+le_eval_breaker_at_entry(PyThreadState *ts, PyCodeObject *co, int pos)
 {
     (void)ts;
-    if (!_Py_atomic_load_relaxed((_Py_atomic_int *)le_eval_breaker_address()))
+    if (!_Py_atomic_load_relaxed(
+            (_Py_atomic_int *)le_eval_breaker_address()) ||
+        le_breaker_skipped_at(co, pos))
         return 0;
-#if LE_HAS_OPCODE_SETUP_FINALLY
-    {
-        int op = le_op(le_code(co), 0);
-        if (op == SETUP_FINALLY || op == SETUP_WITH ||
-            op == BEFORE_ASYNC_WITH || op == YIELD_FROM)
-            return 0;
-    }
-#else
-    (void)co;
-#endif
     return le_eval_breaker_handler();
 }
 #endif

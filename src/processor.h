@@ -19,6 +19,9 @@ struct stack_frame_info_s;
 EXTERNFN PyObject *
 psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[],
                     struct stack_frame_info_s ***finfo);
+/* what the finfo slot of the last run held as its code returned, read
+   before anything can run more */
+EXTERNVAR long psyco_run_end_word;
 
 #if LE_ENTERS_FUNCTIONS_FRAMELESS
 /* the code a patched _PyFunction_Vectorcall jumps to (x64/iprocessor.c) */

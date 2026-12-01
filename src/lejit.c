@@ -173,8 +173,10 @@ le_code_extra_free(le_code_extra_t *x)
     co_report_t *report = x->merge_points;
     if (x == le_gen_interpreted_x)
         le_gen_interpreted = NULL;
-    if (x->layout != NULL)
+    if (x->layout != NULL) {
         PyMem_Free(x->layout->blocks);
+        PyMem_Free(x->layout->throws);
+    }
     PyMem_Free(x->layout);
     psyco_owner_release(&x->owner, x->merge_points, x->entry_point);
     psyco_owner_untrack(x); /* after: releasing can keep into the owner */

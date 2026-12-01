@@ -80,6 +80,8 @@ static const le_stat_t le_stat_table[] = {
       &le_stat_gen_records[4], &le_stat_gen_records[5]},
      {"made", "escaped", "dropped_paused", "running", "ended",
       "closed_unrun"}},
+    /* exceptions thrown into faces, raised compiled (eval_hook.c) */
+    {"gen_throws", 0, {&le_stat_gen_throws}},
     /* code moved after its compile, code that stayed, and relocations kept
        (codemanager.c:psyco_code_move_made) */
     {"code_moved",

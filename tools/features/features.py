@@ -1161,6 +1161,37 @@ def tagged_dict_or_values(s):
     return True, '%s:_PyObject_DictOrValuesPointer, _PyDictOrValues_SetValues' % obj
 
 
+def object_new_makes_values(s):
+    """object_new makes the values of an instance of a class with a managed
+    dict after tp_alloc (_PyObject_InitializeDict, init_inline_values): it
+    takes one usable entry from the class keys while they have more than
+    one, then PyMem_Malloc's block of a prefix, the entries plus two bytes
+    rounded up to a word, whose last byte is its size and the byte before
+    it 0, and a NULL word per entry the keys have and can still take
+    (new_values, shared_keys_usable_size)"""
+    tp, d = 'Objects/typeobject.c', 'Objects/dictobject.c'
+    if not _body_has(s, tp, 'object_new', '_PyObject_InitializeDict(obj)')[0]:
+        return False, '%s:object_new' % tp
+    steps = [
+        ('init_inline_values', 'if (keys->dk_usable > 1) { keys->dk_usable--; }'),
+        ('init_inline_values', '((uint8_t *)values)[-2] = 0;'),
+        ('init_inline_values', 'values->values[i] = NULL;'),
+        ('new_values', 'size_t prefix_size = _Py_SIZE_ROUND_UP(size+2, sizeof(PyObject *));'),
+        ('new_values', 'uint8_t *mem = PyMem_Malloc(n);'),
+        ('new_values', 'mem[prefix_size-1] = (uint8_t)prefix_size;'),
+        ('_PyObject_InitializeDict', 'if (tp->tp_dictoffset == 0) { return 0; }'),
+        ('_PyObject_InitializeDict', 'if (tp->tp_flags & Py_TPFLAGS_MANAGED_DICT) {'),
+    ]
+    for function, text in steps:
+        if not _body_has(s, d, function, text)[0]:
+            raise Unanswered('%s:%s lacks %r' % (d, function, text))
+    if not any(_body_has(s, d, 'shared_keys_usable_size', sum)[0] for sum in (
+            'return keys->dk_nentries + keys->dk_usable;',
+            'return (size_t)keys->dk_nentries + (size_t)keys->dk_usable;')):
+        raise Unanswered('%s:shared_keys_usable_size' % d)
+    return True, '%s:object_new, %s:_PyObject_InitializeDict' % (tp, d)
+
+
 def range_iter_index(s):
     """a range iterator counts the items it has given in index, from a start
     that stays put; without it, it moves start on and counts len down"""
@@ -1980,6 +2011,7 @@ OBJECTS = [
     ('NEW_REFERENCE_TRACEMALLOC_RUNTIME', new_reference_tracemalloc_runtime),
     ('NEW_REFERENCE_TRACED', new_reference_traced),
     ('TAGGED_DICT_OR_VALUES', tagged_dict_or_values),
+    ('OBJECT_NEW_MAKES_VALUES', object_new_makes_values),
 
 
     ('INLINE_VALUES', inline_values),
