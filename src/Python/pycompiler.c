@@ -630,8 +630,7 @@ static void
 block_setup(PsycoObject *po, int type, int handler, int level)
 {
     le_block_t *b;
-    extra_assert(!po->pr.inline_depth);
-    if (po->pr.iblock >= CO_MAXBLOCKS)
+    if (po->pr.iblock >= LE_MAXBLOCKS)
         Py_FatalError("block stack overflow");
     b = &po->pr.blockstack[(int)(po->pr.iblock++)];
     b->b_type = type;
@@ -642,7 +641,6 @@ block_setup(PsycoObject *po, int type, int handler, int level)
 static le_block_t *
 block_pop(PsycoObject *po)
 {
-    extra_assert(!po->pr.inline_depth);
     if (po->pr.iblock <= 0)
         Py_FatalError("block stack underflow");
     return &po->pr.blockstack[(int)(--po->pr.iblock)];
@@ -1098,6 +1096,12 @@ cimpl_reraise_place(PyCodeObject *code, int pos, int lineno, PyObject **word)
     }
 }
 
+/* the word a traceback entry is given for a generator compiled into its
+   consumer's loop that catches the exception itself (level_catches): its
+   entry takes its inlined frame's kept frame, the one Python then asks
+   for in the handler, which reads its locals while it runs */
+static PyObject *inline_catch_word;
+
 static PyFrameObject *
 cimpl_new_frame(PyCodeObject *code, PyObject *globals, int lasti, int lineno,
                 PyObject **word)
@@ -1110,7 +1114,13 @@ cimpl_new_frame(PyCodeObject *code, PyObject *globals, int lasti, int lineno,
        Otherwise a new one, holding the frame's function where LeJIT knows
        it (psyco_build_pyframe), whose f_back is the entry's over it
        (psyco_frame_link_callee). */
-    PyFrameObject *result = psyco_innermost_frame(code, globals, word, 1);
+    PyFrameObject *result;
+    if (word == &inline_catch_word) {
+        result = psyco_inline_frame_kept(code, globals);
+        word = NULL;
+    }
+    else
+        result = psyco_innermost_frame(code, globals, word, 1);
     if (result == NULL)
         result =
             psyco_build_pyframe(code, globals, psyco_innermost_function(code));
@@ -2053,9 +2063,9 @@ locals_wanted_now(PsycoObject *po)
     return !le_handler_find(co, call, &h) ||
            !handler_drops_exception(co, h.handler);
 #else
-    /* an inlined frame's blocks in 'pr' are its caller's, with their
-       handlers in the caller's code */
-    for (i = po->pr.iblock; i-- > 0;) {
+    /* the machine frame's blocks in 'pr', with their handlers in its
+       code, are under any of an inlined generator's own */
+    for (i = po->pr.block_base; i-- > 0;) {
         le_block_t *b = &po->pr.blockstack[i];
         if (b->b_type == SETUP_LOOP)
             continue;
@@ -2095,6 +2105,9 @@ reraise_place(PsycoObject *po, int pos)
                        word != NULL ? (long)word : 0L);
 }
 
+static bool
+level_catches(PsycoObject *po, int handler_at);
+
 /* record a traceback entry for the current virtual Python exception */
 PSY_INLINE void
 PsycoTraceBack_Here(PsycoObject *po, int pos)
@@ -2105,12 +2118,19 @@ PsycoTraceBack_Here(PsycoObject *po, int pos)
        the entry's frame is the frame's kept frame (cimpl_new_frame) */
     vinfo_t *word = caught_here(po) ? end_word(po) : NULL;
     const char *tags = word != NULL ? "lvllr" : "lvlll";
+    long kept = 0;
+    if (po->pr.inline_depth && level_catches(po, -1)) {
+        /* its kept frame is let go as the level is left */
+        kept = (long)&inline_catch_word;
+        po->pr.inline_ran_python = 1;
+    }
 
     if (PycException_Is(po, &ERtPython)) {
         /* Python exception is actually set at run-time */
         if (psyco_generic_call(po, cimpl_rt_traceback, CfNoReturnValue, tags,
                                (long)po->pr.co, LOC_GLOBALS, (long)lasti,
-                               (long)lineno, (long)word) != NULL &&
+                               (long)lineno,
+                               word != NULL ? (long)word : kept) != NULL &&
             locals_wanted_now(po))
             traceback_locals(po, NULL);
     }
@@ -2121,7 +2141,7 @@ PsycoTraceBack_Here(PsycoObject *po, int pos)
         vinfo_t *tb =
             psyco_generic_call(po, cimpl_vt_traceback, CfCommonNewRefPyObject,
                                tags, (long)po->pr.co, LOC_GLOBALS, (long)lasti,
-                               (long)lineno, (long)word);
+                               (long)lineno, word != NULL ? (long)word : kept);
         vinfo_xdecref(po->pr.tb, po);
         po->pr.tb = tb;
         if (tb != NULL && locals_wanted_now(po))
@@ -6240,8 +6260,10 @@ resume_state(PsycoObject *po, int nstack, long frame)
     PyCodeObject *co = po->pr.co;
     vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
     int nlocals = le_code_nlocalsplus(co);
-    /* an inlined frame has no blocks of its own: those in 'pr' are its
-       caller's, which goes on compiled once the call returns */
+    /* an inlined frame that can go on in ceval has no blocks of its own
+       (an inlined generator's can't, psyco_can_go_interpreted): those in
+       'pr' are its caller's, which goes on compiled once the call
+       returns */
     int nblocks = po->pr.inline_depth ? 0 : po->pr.iblock;
     int i;
     vinfo_t *st, *word = end_word(po);
@@ -10074,10 +10096,7 @@ compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
             break;
 
         case POP_BLOCK: {
-            le_block_t *b;
-            if (psyco_generator_mode(po) == GENEXPR_INLINED)
-                goto fine; /* SETUP_LOOP's */
-            b = block_pop(po);
+            le_block_t *b = block_pop(po);
             if (LE_HAS_POP_BLOCK_UNWINDS) {
                 while (STACK_LEVEL() > b->b_level) {
                     POP(v);
@@ -10292,12 +10311,6 @@ compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
         case SETUP_LOOP:
         case SETUP_EXCEPT:
         case SETUP_FINALLY:
-            /* a generator compiled into its consumer's loop keeps no
-               blocks, and has only loops with no break or continue
-               (mergepoints.c:inlinable_generator) */
-            if (opcode == SETUP_LOOP &&
-                psyco_generator_mode(po) == GENEXPR_INLINED)
-                goto fine;
             block_setup(po, opcode, INSTR_OFFSET() + LE_JUMP_BYTES(oparg),
                         STACK_LEVEL());
             goto fine;
@@ -10603,6 +10616,74 @@ compile_opcode(PsycoObject *po, int opcode, int oparg, int target,
     return OPCODE_ELSEWHERE;
 }
 
+#if !LE_HAS_EXCEPTION_TABLE
+/* The blocks of the generator compiled into its consumer's loop whose
+   frame is being entered at 'pos', the start, a yield's resumption or a
+   loop head, put above the machine frame's: the loops, trys and withs
+   around it, as its code fixes them. No handler runs there
+   (mergepoints.c:handlers_away_from_yields), so what the stack holds under
+   each is the iterators of the for loops around it and the __exit__ of
+   the withs. */
+static void
+level_blocks(PsycoObject *po, int pos)
+{
+    le_code_t c = le_code(po->pr.co);
+    int at, level = 0;
+    for (at = 0; at < pos;) {
+        le_instr_t in = le_instr(c, at);
+        if (in.target > pos)
+            switch (in.op) {
+                case SETUP_LOOP:
+                case SETUP_EXCEPT:
+                case SETUP_FINALLY:
+                    block_setup(po, in.op, in.target, level);
+                    break;
+                case SETUP_WITH:
+                    level++; /* its __exit__ */
+                    block_setup(po, SETUP_FINALLY, in.target, level);
+                    break;
+                case FOR_ITER:
+                    level++;
+                    break;
+            }
+        at = in.next;
+    }
+}
+#endif
+
+/* whether the (pseudo) exception being raised in a generator compiled
+   into its consumer's loop is caught at its own level, by a handler of
+   its code (mergepoints.c:handlers_away_from_yields), before it leaves for
+   the consumer; PEP 479's runs as it leaves. 'handler_at' as in
+   psyco_pycompiler_mainloop, or -1. */
+static bool
+level_catches(PsycoObject *po, int handler_at)
+{
+    if (psyco_generator_mode(po) != GENEXPR_INLINED)
+        return false;
+#if LE_HAS_EXCEPTION_TABLE
+    {
+        le_handler_t h;
+        int op;
+        if (!PycException_IsPython(po) ||
+            !le_handler_find(po->pr.co,
+                             handler_at >= 0 ? handler_at : po->pr.next_instr,
+                             &h))
+            return false;
+        op = le_instr(le_code(po->pr.co), h.handler).op;
+#if LE_HAS_OPCODE_CLEANUP_THROW
+        if (op == CLEANUP_THROW)
+            return false;
+#endif
+        return op != STOPITERATION_ERROR;
+    }
+#else
+    (void)handler_at;
+    /* a pause at a loop head inside a try leaves it, running nothing */
+    return po->pr.iblock > po->pr.block_base && !PycException_Is(po, &EYield);
+#endif
+}
+
 /* A generator compiled into its consumer's loop (GENEXPR_INLINED), about
    to compile a loop head (mergepoints.c:inlinable_generator): the first
    time in a step it goes on; come round to it again without yielding, the
@@ -10689,7 +10770,8 @@ psyco_pycompiler_mainloop(PsycoObject *po)
        whose handlers only pass the exception on
        (mergepoints.c:psyco_handlers_only_implicit): its locals go to the
        traceback's frame as the exception leaves, as with no handler. An
-       inlined generator's only handler, PEP 479's, runs as it is left */
+       inlined generator has none: its traceback entries take its inlined
+       frame, whose locals its maps give */
     if (!po->pr.inline_depth &&
         (psyco_mp_flags(po->pr.merge_points) &
          (MP_FLAGS_HAS_EXCEPT | MP_FLAGS_HAS_FINALLY)) != 0 &&
@@ -11006,6 +11088,12 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             extra_assert(LOC_INLINING == NULL);
             LOC_INLINING = v;
             po->pr.inline_depth = depth + 1;
+            if (depth == 0)
+                po->pr.block_base = po->pr.iblock;
+#if !LE_HAS_EXCEPTION_TABLE
+            if (psyco_generator_mode(po) == GENEXPR_INLINED)
+                level_blocks(po, po->pr.next_instr);
+#endif
             /* the parent's flag waits while the frame runs */
             po->pr.inline_saved |= po->pr.inline_ran_python << depth;
             po->pr.inline_ran_python = 0;
@@ -11036,12 +11124,21 @@ psyco_pycompiler_mainloop(PsycoObject *po)
         raised_again = reraised;
         reraised = 0;
 
-        /* All exceptions raised inside an inlined frame are passed to the
-           parent (neither exception handlers nor loops are allowed in
-           inlinable code objects), level by level out to the machine
-           frame's. */
+        /* An exception raised inside an inlined frame is passed to the
+           parent, level by level out to the machine frame's, unless a
+           generator compiled into its consumer's loop catches it itself
+           (inlinable functions have no handlers). */
     unwind_inlined:
-        if (po->pr.inline_depth) {
+        /* the instruction left by an exception may have run Python */
+        if (po->pr.inline_depth && po->pr.python_call)
+            po->pr.inline_ran_python = 1;
+        if (po->pr.inline_depth && !level_catches(po,
+#if LE_HAS_BREAKER_AFTER_BACK_JUMP
+                                                  handler_at
+#else
+                                                  -1
+#endif
+                                                  )) {
             /* unwind the inlined frame by restoring the parent one */
             vinfo_t *v = LOC_INLINING;
             int depth = po->pr.inline_depth - 1; /* the parent's */
@@ -11077,6 +11174,9 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                     po = psyco_gen_inline_yield(po, value);
                     stack_a = po->vlocals.items + po->pr.stack_base;
                     depth = po->pr.inline_depth;
+                    po->pr.iblock = po->pr.block_base;
+                    if (depth == 0)
+                        po->pr.block_base = 0;
                     po->pr.inlgen_passed = po->pr.inlgen_passed_saved[depth];
                     if (escape)
                         psyco_gen_inline_escape(po,
@@ -11119,9 +11219,6 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 need_reference(po, LOC_INLINING);
                 continue;
             }
-            /* the instruction left by an exception may have run Python */
-            if (po->pr.python_call)
-                po->pr.inline_ran_python = 1;
             ran_python = po->pr.inline_ran_python;
             /* mark this point as an inline frame exit: on a return, before
                its locals go, as CPython pops the frame first */
@@ -11135,6 +11232,14 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             stack_a = po->vlocals.items + po->pr.stack_base;
             vinfo_decref(v, po);
             po->pr.inlgen_passed = po->pr.inlgen_passed_saved[depth];
+            po->pr.iblock = po->pr.block_base;
+            if (depth == 0)
+                po->pr.block_base = 0;
+            /* the level's RERAISE place is no handler's of the parent */
+            raise_lasti = -1;
+#if LE_HAS_BREAKER_AFTER_BACK_JUMP
+            handler_at = -1;
+#endif
             /* the parent's own flag, and what the frame ran, which may have
                asked for the parent's frame too */
             po->pr.inline_ran_python =
@@ -11201,7 +11306,8 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 PsycoTraceBack_Here(po, po->pr.next_instr);
             }
             raised_again = 0;
-            /* an inlined parent has no handlers: on to its own parent */
+            /* an inlined parent, at a call or a yield from, catches
+               nothing there: on to its own parent */
             if (depth)
                 goto unwind_inlined;
         }
@@ -11257,7 +11363,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
            the (pseudo) exception. You will recognize here
            ceval.c's stack unwinding code. */
 
-        while (po->pr.iblock > 0) {
+        while (po->pr.iblock > (po->pr.inline_depth ? po->pr.block_base : 0)) {
             le_block_t *b = block_pop(po);
 
             if (b->b_type == SETUP_LOOP && PycException_Is(po, &EContinue)) {
@@ -11362,8 +11468,11 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             }
         } /* end of unwind stack */
 
-        /* End the function if we still have a (pseudo) exception */
+        /* End the function if we still have a (pseudo) exception, or
+           leave the inlined generator whose blocks didn't catch it */
         if (PycException_Occurred(po)) {
+            if (po->pr.inline_depth)
+                goto unwind_inlined;
             break;
         }
         /* a handler is reached without passing 'fine'. Not at the top

@@ -35,6 +35,13 @@ psyco_activation_returned(long *sp);
 EXTERNFN PyFrameObject *
 psyco_innermost_frame(PyCodeObject *co, PyObject *globals, PyObject **word,
                       int make);
+/* the kept frame of the innermost frame inlined in the innermost compiled
+   frame, of code 'co' in 'globals', made now if need be: a generator
+   compiled into its consumer's loop that catches an exception, whose
+   traceback's frame is the one Python asks for in the handler. A new
+   reference, or NULL. */
+EXTERNFN PyFrameObject *
+psyco_inline_frame_kept(PyCodeObject *co, PyObject *globals);
 /* the compact instances that this thread's compiled frames hold across
    the calls they are in, made real through their locals maps, as a read
    of each frame's locals does: for the gc functions that list objects

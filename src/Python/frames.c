@@ -1950,7 +1950,7 @@ inline_gen_realise(stack_frame_info_t **slot, long entry, PyFrameObject *f)
 #if !LE_HAS_INTERPRETER_FRAME
 /* the blocks of a frame of code 'co' paused at its yield at 'pos': the
    loops around it (SETUP_LOOP), each over the iterators of the for loops
-   around it. No others: the body has no handlers
+   around it. No others: no try or with is around a yield
    (mergepoints.c:inlinable_generator). */
 static int
 yield_blocks(PyCodeObject *co, int pos, PyTryBlock *blocks)
@@ -2658,6 +2658,25 @@ innermost_view(PyCodeObject *co, PyObject *globals, PyObject **word)
                       act_find(own) != NULL ? NULL : return_address(own, rec),
                       (PyObject *)co, globals, record_function(slot, 0), -1,
                       word);
+}
+
+DEFINEFN PyFrameObject *
+psyco_inline_frame_kept(PyCodeObject *co, PyObject *globals)
+{
+    FrameRuntime *run;
+    stack_frame_info_t **slot = innermost_slot(&run);
+    stack_frame_info_t **own = innermost_own(slot, run), *rec;
+    PyFrameObject *f;
+    int level;
+    if (own == NULL || (rec = slot_record(own)) == NULL ||
+        finfo_is_call(rec) || (level = finfo_level(rec, 0)) <= 0 ||
+        rec->co != co)
+        return NULL;
+    f = keep_frame(INLINE_KEY(own, level), own, level, NULL, (PyObject *)co,
+                   globals, record_function(own, 0), -1, NULL);
+    if (f != NULL && (co->co_flags & CO_GENERATOR))
+        inline_gen_realise(own, 0, f);
+    return f;
 }
 
 /* the function of the innermost compiled frame, if it is of code 'co'
