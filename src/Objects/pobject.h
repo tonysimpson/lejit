@@ -6,6 +6,7 @@
 #define _PSY_OBJECT_H
 
 #include "../Python/pycompiler.h"
+#include "../compact.h"
 
 /*#define OB_REFCOUNT         never directly manipulated*/
 #define OB_type DEF_FIELD(PyObject, ob_type, NO_PREV_FIELD)
@@ -577,6 +578,37 @@ PsycoRegion_Leave(PsycoObject *po, vinfo_t *vmark, vinfo_t *result);
    inlined frame given one shares its caller's region */
 EXTERNFN bool
 PsycoInstance_Shared(vinfo_array_t *a);
+
+/* Compact blocks of other types, made by their own files (plistobject.c):
+   held as compact instances are, with the type known or read from the
+   layout. The parts below iCOMPACT_BLOCK are never set, so a field read
+   of the type's own (a list's size) finds none and makes the block real.
+   PsycoCompact_Become: virtual v becomes the compact one of the run-time
+   'block' this frame made, of 'layout'. PsycoCompact_Check: before an
+   access to compact v's block, the check that C code hasn't made it real,
+   as for an instance's slot: 1, 0 where it has and v is now real, or -1
+   to promote or on an error. PsycoCompact_Value: what a block's word w
+   (never 0) holds, a new reference: a real object or a compact block.
+   PsycoCompact_Word: the word a block stores for v, v made compact first
+   where it is virtual, real where it can't be; a compact block's is
+   tagged and the block marked linked, a real object's is v, whose
+   reference the store then takes (consume_reference); NULL on an error.
+   PsycoRegion_MarkFor: before a block of v is made, the mark of its
+   region read if not yet. */
+#define iCOMPACT_BLOCK (iOB_TYPE + 3)
+#define iCOMPACT_LAYOUT (iOB_TYPE + 4)
+#define iCOMPACT_MINE (iOB_TYPE + 5)
+EXTERNFN void
+PsycoCompact_Become(PsycoObject *po, vinfo_t *v, vinfo_t *block,
+                    le_layout_t *layout);
+EXTERNFN int
+PsycoCompact_Check(PsycoObject *po, vinfo_t *v);
+EXTERNFN vinfo_t *
+PsycoCompact_Value(PsycoObject *po, vinfo_t *w);
+EXTERNFN vinfo_t *
+PsycoCompact_Word(PsycoObject *po, vinfo_t *v);
+EXTERNFN bool
+PsycoRegion_MarkFor(PsycoObject *po, vinfo_t *v);
 
 /* the condition that a is b, without making a virtual or compact instance
    real; CC_ERROR on an error */

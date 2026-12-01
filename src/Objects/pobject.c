@@ -28,6 +28,7 @@
 #include "pboolobject.h"
 #include "pfloatobject.h"
 #include "pfuncobject.h"
+#include "plistobject.h"
 #include "ptupleobject.h"
 #include "ptypeobject.h"
 #include "punicodeobject.h"
@@ -940,11 +941,9 @@ static source_virtual_t psyco_computed_instance;
    (PsycoInstance_MakeCompact, compact.h:le_compact_holds): a frame read
    meanwhile makes it real from the caller's map (direct_compute_compact). A
    compiled callee returns it as it is (x64/iencoding.c:psyco_vret_prepare). So
-   only compiled code ever holds a block. */
+   only compiled code ever holds a block. A compact list is held the same
+   way (pobject.h:PsycoCompact_Become), with the type list. */
 static source_virtual_t psyco_compact_instance;
-#define iCOMPACT_BLOCK (iOB_TYPE + 1)
-#define iCOMPACT_LAYOUT (iOB_TYPE + 2)
-#define iCOMPACT_MINE (iOB_TYPE + 3)
 static bool
 instance_compact(PsycoObject *po, vinfo_t *v);
 /* what compact_load and compact_store give besides a value */
@@ -1971,7 +1970,11 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
     }
     /* a compact instance's slot, read in place */
     if (PsycoInstance_IsCompact(obj)) {
-        v = compact_load(po, obj, layout_find(tp, name));
+        /* the class keys grow as instances gain names: a replay compiles
+           for the slot the compile found */
+        int s = layout_find(tp, name);
+        LE_LOG_READ(po, s, 0);
+        v = compact_load(po, obj, s);
         if (v == NULL)
             goto error;
         if (v == COMPACT_UNSET)
@@ -2985,6 +2988,7 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
         slot = v != NULL && kind == (void *)cimpl_instance_dict_set
                    ? layout_find(tp, name)
                    : -1;
+        LE_LOG_READ(po, slot, 0);
         if (slot >= 0) {
             int known = compact_layout(po, obj, &l);
             if (known < 0)
@@ -2996,6 +3000,8 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
             return false;
         if (slot >= 0 && PsycoInstance_IsVirtual(v) &&
             !instance_compact(po, v))
+            return false;
+        if (slot >= 0 && PsycoList_IsVirtual(v) && !PsycoList_Compact(po, v))
             return false;
     }
     /* making a virtual value can collect garbage and so run any code: do it
@@ -3454,6 +3460,13 @@ region_mark(PsycoObject *po, vinfo_t *v)
 }
 
 DEFINEFN
+bool
+PsycoRegion_MarkFor(PsycoObject *po, vinfo_t *v)
+{
+    return region_mark(po, v);
+}
+
+DEFINEFN
 vinfo_t *
 PsycoRegion_Mark(PsycoObject *po)
 {
@@ -3484,7 +3497,8 @@ has_compact(vinfo_t *v, int depth, bool virtuals)
     int i;
     if (v == NULL)
         return false;
-    if (PsycoInstance_IsCompact(v) || (virtuals && PsycoInstance_IsVirtual(v)))
+    if (PsycoInstance_IsCompact(v) ||
+        (virtuals && (PsycoInstance_IsVirtual(v) || PsycoList_IsVirtual(v))))
         return true;
     if (depth < NESTED_WEIGHT_END)
         for (i = 0; i < v->array->count; i++)
@@ -3729,6 +3743,8 @@ instance_compact(PsycoObject *po, vinfo_t *v)
         }
         if (PsycoInstance_IsVirtual(f) && !instance_compact(po, f))
             goto fail;
+        if (PsycoList_IsVirtual(f) && !PsycoList_Compact(po, f))
+            goto fail;
         if (PsycoInstance_IsCompact(f)) {
             mask |= 1L << s;
             f = f->array->items[iCOMPACT_BLOCK];
@@ -3870,13 +3886,15 @@ PsycoObject_Is(PsycoObject *po, vinfo_t *a, vinfo_t *b)
     if (PsycoInstance_IsCompact(b))
         return integer_cmp(po, a->array->items[iCOMPACT_BLOCK],
                            b->array->items[iCOMPACT_BLOCK], Py_EQ);
-    /* a compact instance's class is a heap type: None, or any other
-       constant of a static type, is never it */
+    /* a compact instance's class is a heap type, a compact list's list:
+       None, or any other constant not of that type, is never it */
     if (is_compiletime(b->source)) {
         PyObject *o = (PyObject *)CompileTime_Get(b->source)->value;
         PyTypeObject *tp = compact_type(a);
-        if (o == NULL || !(Py_TYPE(o)->tp_flags & Py_TPFLAGS_HEAPTYPE) ||
-            (tp != NULL && Py_TYPE(o) != tp))
+        if (o == NULL ||
+            (tp != NULL ? Py_TYPE(o) != tp
+                        : !(Py_TYPE(o)->tp_flags & Py_TPFLAGS_HEAPTYPE) &&
+                              Py_TYPE(o) != &PyList_Type))
             return CC_ALWAYS_FALSE;
     }
     r = psyco_generic_call(po, cimpl_compact_is,
@@ -4221,6 +4239,59 @@ compact_value(PsycoObject *po, vinfo_t *w)
         return NULL;
     }
     po->pr.instances = 1;
+    return v;
+}
+
+DEFINEFN
+int
+PsycoCompact_Check(PsycoObject *po, vinfo_t *v)
+{
+    le_layout_t *l;
+    return compact_check(po, v, &l);
+}
+
+DEFINEFN
+vinfo_t *
+PsycoCompact_Value(PsycoObject *po, vinfo_t *w)
+{
+    return compact_value(po, w);
+}
+
+DEFINEFN
+void
+PsycoCompact_Become(PsycoObject *po, vinfo_t *v, vinfo_t *block,
+                    le_layout_t *layout)
+{
+    vinfo_array_shrink(po, v, iOB_TYPE);
+    vinfo_setitem(po, v, iOB_TYPE,
+                  vinfo_new(CompileTime_New((long)layout->tp)));
+    vinfo_setitem(po, v, iCOMPACT_BLOCK, block);
+    vinfo_setitem(
+        po, v, iCOMPACT_LAYOUT,
+        vinfo_new(CompileTime_NewSk(sk_new((long)layout, SkFlagFixed))));
+    vinfo_setitem(po, v, iCOMPACT_MINE,
+                  vinfo_new(CompileTime_NewSk(sk_new(1, SkFlagFixed))));
+    v->source = VirtualTime_New(&psyco_compact_instance);
+    po->pr.instances = 1;
+}
+
+DEFINEFN
+vinfo_t *
+PsycoCompact_Word(PsycoObject *po, vinfo_t *v)
+{
+    if (PsycoInstance_IsVirtual(v) && !instance_compact(po, v))
+        return NULL;
+    if (PsycoList_IsVirtual(v) && !PsycoList_Compact(po, v))
+        return NULL;
+    if (PsycoInstance_IsCompact(v)) {
+        vinfo_t *block = v->array->items[iCOMPACT_BLOCK];
+        psyco_int32_or_in(po, block, COMPACT_FLAGS_HALF,
+                          (long)(LE_COMPACT_LINKED >> 32));
+        return integer_add_i(po, block, LE_COMPACT_TAG, true);
+    }
+    if (!compute_vinfo(v, po))
+        return NULL;
+    vinfo_incref(v);
     return v;
 }
 
