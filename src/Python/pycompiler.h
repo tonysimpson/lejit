@@ -67,7 +67,7 @@ psyco_async_gen_wrap(PyObject *v);
    wrapped value: the value is parked in its frame's word just above the
    stack, for a step that unwraps it to take with no wrapper made
    (psyfunc.c:le_asend_unwrap) and for the eval hook to wrap
-   (eval_hook.c:LeGen_Run) */
+   (eval_hook.c:face_run) */
 EXTERNVAR PyObject *psyco_async_gen_yielded;
 /* what __anext__() of an async generator gives (genobject.c's
    PyAsyncGenASend, which CPython doesn't export), as LeJIT reads it: the

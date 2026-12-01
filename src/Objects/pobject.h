@@ -509,6 +509,11 @@ PsycoInstance_IsCompact(vinfo_t *v);
    class is then promoted as any object's), -1 to promote or on an error */
 EXTERNFN int
 PsycoInstance_CompactType(PsycoObject *po, vinfo_t *v, PyTypeObject **tp);
+/* the address compact instance v has, or will have once real, a new
+   reference; where its block has none reserved, v made real and given
+   back, a new reference; NULL on an error */
+EXTERNFN vinfo_t *
+PsycoInstance_CompactAddress(PsycoObject *po, vinfo_t *v);
 EXTERNFN bool
 PsycoInstance_LoopHead(PsycoObject *po);
 /* Before a compiled call that isn't inlined, or a call to C, which may run

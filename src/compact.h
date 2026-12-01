@@ -44,11 +44,15 @@ enum {
    in, as CPython's instance dict keeps it: 0 for slot order, else the
    slots packed 4 bits each, first set first; 'kinds' each slot's
    LE_SLOT_... A store of another kind into a slot gives the block another
-   layout (le_layout_widen); other blocks keep theirs. */
+   layout (le_layout_widen); other blocks keep theirs. 'reserved' is 1
+   where id() took the instance's address while it was virtual: the word
+   after its slots then holds the placeholder at that address
+   (idslots.c), with its reference, until it is made real there. */
 typedef struct {
     PyTypeObject *tp;
     Py_ssize_t nslots;
     uintptr_t order;
+    uintptr_t reserved;
     unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
 } le_layout_t;
 
@@ -102,6 +106,13 @@ le_layout(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
           const unsigned char *kinds);
 EXTERNFN le_layout_t *
 le_layout_widen(le_layout_t *l, Py_ssize_t s, int kind);
+/* le_layout_reserved: the layout like 'l' with a reserved address; NULL
+   with a MemoryError. le_compact_address: the address block c's object
+   has, or will have once real, or 0 where none is reserved. */
+EXTERNFN le_layout_t *
+le_layout_reserved(le_layout_t *l);
+EXTERNFN uintptr_t
+le_compact_address(le_compact_t *c);
 EXTERNFN le_compact_t *
 le_compact_new(le_layout_t *layout);
 EXTERNFN PyObject *

@@ -29,6 +29,7 @@
 #include "Objects/ptypeobject.h"
 #include "segments.h"
 #include "Python/frames.h"
+#include "idslots.h"
 #include <gc.h>
 #include <gc_mark.h>
 #include <pthread.h>
@@ -166,6 +167,9 @@ block_refs(le_compact_t *c, void (*give)(PyObject *))
                 !(w & LE_COMPACT_TAG))
                 give((PyObject *)w);
         }
+        /* the placeholder: its slot is freed with it */
+        if (l->reserved && c->slots[l->nslots] != 0)
+            give((PyObject *)c->slots[l->nslots]);
     }
 }
 
@@ -403,16 +407,16 @@ layout_alloc(void)
     return l;
 }
 
-DEFINEFN le_layout_t *
-le_layout(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
-          const unsigned char *kinds)
+static le_layout_t *
+layout_of(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
+          const unsigned char *kinds, uintptr_t reserved)
 {
     size_t i;
     le_layout_t *l, **more;
     for (i = 0; i < nlayouts; i++) {
         l = layouts[i];
         if (l->tp == tp && l->nslots == nslots && l->order == order &&
-            memcmp(l->kinds, kinds, nslots) == 0)
+            l->reserved == reserved && memcmp(l->kinds, kinds, nslots) == 0)
             return l;
     }
     more = realloc(layouts, (nlayouts + 1) * sizeof(*layouts));
@@ -429,10 +433,18 @@ le_layout(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
     l->tp = tp;
     l->nslots = nslots;
     l->order = order;
+    l->reserved = reserved;
     memset(l->kinds, LE_SLOT_OBJECT, sizeof(l->kinds));
     memcpy(l->kinds, kinds, nslots);
     layouts[nlayouts++] = l;
     return l;
+}
+
+DEFINEFN le_layout_t *
+le_layout(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
+          const unsigned char *kinds)
+{
+    return layout_of(tp, nslots, order, kinds, 0);
 }
 
 DEFINEFN le_layout_t *
@@ -441,7 +453,23 @@ le_layout_widen(le_layout_t *l, Py_ssize_t s, int kind)
     unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
     memcpy(kinds, l->kinds, sizeof(kinds));
     kinds[s] = (unsigned char)kind;
-    return le_layout(l->tp, l->nslots, l->order, kinds);
+    return layout_of(l->tp, l->nslots, l->order, kinds, l->reserved);
+}
+
+DEFINEFN le_layout_t *
+le_layout_reserved(le_layout_t *l)
+{
+    return layout_of(l->tp, l->nslots, l->order, l->kinds, 1);
+}
+
+DEFINEFN uintptr_t
+le_compact_address(le_compact_t *c)
+{
+    le_layout_t *l;
+    if (c->head & LE_COMPACT_TAG)
+        return LE_COMPACT_POINTER(c->head);
+    l = (le_layout_t *)LE_COMPACT_POINTER(c->head);
+    return l->reserved ? c->slots[l->nslots] : 0;
 }
 
 DEFINEFN le_compact_t *
@@ -455,7 +483,8 @@ le_compact_new(le_layout_t *layout)
     t = this_thread();
     if (t == NULL)
         return NULL;
-    size = sizeof(le_compact_t) + layout->nslots * sizeof(uintptr_t);
+    size = sizeof(le_compact_t) +
+           (layout->nslots + layout->reserved) * sizeof(uintptr_t);
     if (collection_unsafe()) {
         GC_disable();
         c = (le_compact_t *)GC_MALLOC(size);
@@ -568,7 +597,14 @@ real_of(le_compact_t *c, to_fill_t **stack, Py_ssize_t *n, Py_ssize_t *cap)
         *cap = more;
     }
     layout = (le_layout_t *)LE_COMPACT_POINTER(c->head);
-    r = psyco_object_new_checked(layout->tp);
+    if (layout->reserved) {
+        /* made at its address, the placeholder's reference taken */
+        PyObject *reserved = (PyObject *)c->slots[layout->nslots];
+        c->slots[layout->nslots] = 0;
+        r = le_slot_made_at(layout->tp, reserved);
+    }
+    else
+        r = psyco_object_new_checked(layout->tp);
     if (r == NULL)
         return NULL;
     /* the block keeps this reference: compact instances that refer to it
@@ -678,8 +714,10 @@ le_compact_region_free(uintptr_t mark)
             n++;
             made_real = true;
         }
-        else
-            n += ((le_layout_t *)LE_COMPACT_POINTER(c->head))->nslots;
+        else {
+            le_layout_t *l = (le_layout_t *)LE_COMPACT_POINTER(c->head);
+            n += l->nslots + l->reserved;
+        }
     }
     /* shared with the frees that dropping these references runs: each
        takes its own part above 'base' */
