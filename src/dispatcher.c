@@ -46,12 +46,14 @@
 #include "Objects/pboolobject.h"
 #include "Objects/pfloatobject.h"
 #include "Objects/plongobject.h"
+#include "Objects/pfuncobject.h"
 #include "Python/pycompiler.h" /* for pyc_data_xxx() */
 #include "blockalloc.h"
 #include "codegen.h"
 #include "codemanager.h"
 #include "mergepoints.h"
 #include "psyco.h"
+#include "psyfunc.h"
 #include "pycodegen.h" /* psyco_decref_c */
 #include <idispatcher.h>
 
@@ -2570,39 +2572,77 @@ widen_unbound(PsycoObject *po, global_entries_t *ge, int nlocals)
    else holds too gets its own, for small ints only, which computing gives back
    as the same object. Only loads of constants are emitted. Returns whether
    anything changed. */
+/* psyco_forget_counters' work on one local, '*slot' */
+static bool
+forget_counter(PsycoObject *po, vinfo_t **slot)
+{
+    vinfo_t *a = *slot;
+    vinfo_t *w;
+    long value;
+    if (a == NULL || !PsycoLong_IsVirtual(a) || a->array->count <= iLONG_VALUE)
+        return false;
+    w = a->array->items[iLONG_VALUE];
+    if (w == NULL || !is_compiletime(w->source) ||
+        (CompileTime_Get(w->source)->refcount1_flags & SkFlagFixed))
+        return false;
+    value = CompileTime_Get(w->source)->value;
+    if ((a->refcount > 1 || w->refcount > 1) && -5 <= value && value <= 256) {
+        vinfo_t *b = vinfo_new(a->source);
+        b->array = array_new(LONG_TOTAL);
+        if ((b->array->items[iOB_TYPE] = a->array->items[iOB_TYPE]) != NULL)
+            vinfo_incref(b->array->items[iOB_TYPE]);
+        b->array->items[iLONG_VALUE] = w = vinfo_new(CompileTime_New(value));
+        *slot = b;
+        vinfo_decref(a, po);
+    }
+    psyco_unfix(po, w);
+    w->source &= ~RunTime_NonNeg;
+    return true;
+}
+
+/* psyco_forget_counters' work on 'g', if it is a generator compiled into
+   a loop, paused */
+static bool
+forget_inlgen_counters(PsycoObject *po, vinfo_t *g)
+{
+    bool changed = false;
+    int j, n;
+    if (g == NULL || !PsycoInlineGen_Check(g) || PsycoInlineGen_Place(g) < 0)
+        return false;
+    /* and those of the generators its yield from steps */
+    for (; g != NULL && PsycoInlineGen_Check(g);
+         g = psyco_gen_inline_delegate(g)) {
+        n = psyco_gen_inline_nlocals(g);
+        for (j = 0; j < n; j++)
+            changed |= forget_counter(po, psyco_gen_inline_local(g, j));
+    }
+    return changed;
+}
+
 DEFINEFN
 bool
 psyco_forget_counters(PsycoObject *po)
 {
     bool changed = false;
-    int i;
-    for (i = 0; i < le_code_nlocals(po->pr.co); i++) {
-        vinfo_t *a = LOC_LOCALS_PLUS[i];
-        vinfo_t *w;
-        long value;
-        if (a == NULL || !PsycoLong_IsVirtual(a) ||
-            a->array->count <= iLONG_VALUE)
-            continue;
-        w = a->array->items[iLONG_VALUE];
-        if (w == NULL || !is_compiletime(w->source) ||
-            (CompileTime_Get(w->source)->refcount1_flags & SkFlagFixed))
-            continue;
-        value = CompileTime_Get(w->source)->value;
-        if ((a->refcount > 1 || w->refcount > 1) && -5 <= value &&
-            value <= 256) {
-            vinfo_t *b = vinfo_new(a->source);
-            b->array = array_new(LONG_TOTAL);
-            if ((b->array->items[iOB_TYPE] = a->array->items[iOB_TYPE]) !=
-                NULL)
-                vinfo_incref(b->array->items[iOB_TYPE]);
-            b->array->items[iLONG_VALUE] = w =
-                vinfo_new(CompileTime_New(value));
-            LOC_LOCALS_PLUS[i] = b;
-            vinfo_decref(a, po);
+    int i, j;
+    vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
+    for (i = 0; i < le_code_nlocals(po->pr.co); i++)
+        changed |= forget_counter(po, &LOC_LOCALS_PLUS[i]);
+    /* and those of a generator compiled into a loop of this frame, paused:
+       its loops go round through this one's (psyfunc.c:
+       psyco_gen_inline_yield) */
+    for (i = 0; i < po->pr.stack_level; i++) {
+        vinfo_t *g = stack_a[i];
+        if (g != NULL && PsycoIterOver_Check(g)) {
+            /* and enumerate's index and the generators of a zip,
+               enumerate or map */
+            changed |= forget_counter(po, PsycoIterOver_Extra(g));
+            for (j = 0; j < PsycoIterOver_Count(g); j++)
+                changed |=
+                    forget_inlgen_counters(po, *PsycoIterOver_Item(g, j));
         }
-        psyco_unfix(po, w);
-        w->source &= ~RunTime_NonNeg;
-        changed = true;
+        else
+            changed |= forget_inlgen_counters(po, g);
     }
     return changed;
 }

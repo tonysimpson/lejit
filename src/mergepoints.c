@@ -42,6 +42,10 @@ struct co_report_s {
     mergepoint_t *first; /* psyco_first_merge_point */
 };
 
+/* the loop heads a generator compiled into its consumer's loop can have
+   (inlinable_generator); one with more is not compiled in */
+#define INLINE_PAUSE_HEADS 16
+
 typedef struct report_s {
     co_report_t whole;       /* every merge point: the code's own */
     co_report_t inline_view; /* psyco_inline_merge_points */
@@ -53,8 +57,13 @@ typedef struct report_s {
     /* one per code unit: compiled code tests eval_breaker before that
        instruction. Allocated after the merge points. */
     unsigned char *breaker_checks;
-    /* psyco_inline_loop_head, or -1, and the place after the yield */
-    int inline_head, inline_pause;
+    /* psyco_inline_pause_head: the loop heads where a step of a generator
+       compiled into its consumer's loop ends, and where it pauses there */
+    int inline_heads, inline_places;
+    struct {
+        int head, place;
+        bool push; /* the value sent is pushed at a pause there */
+    } inline_pauses[INLINE_PAUSE_HEADS];
     /*
     NULL terminated.
     on allocation we extend this array to count(mergepoints) + 1.
@@ -136,6 +145,13 @@ psyco_report_free(co_report_t *whole)
    most this many instructions that are not "light" (produce little or no
    code). A global read may be inlined. */
 #define INLINE_MAXIMUM_WEIGHT 16
+/* the most a generator compiled into its consumer's loop may weigh, as
+   INLINE_MAXIMUM_WEIGHT counts: its steps are compiled only where it
+   pauses, not into each caller (nqueens' permutations weighs 82) */
+#define INLINE_GENERATOR_WEIGHT 128
+/* the most places a generator compiled into its consumer's loop can pause
+   at, the consumer's loop being compiled once for each */
+#define INLINE_MAXIMUM_PLACES 8
 #define IS_LIGHT_INSTR(op) (le_op_flags(op) & LE_OPF_LIGHT)
 
 /* ceval tests eval_breaker before every instruction it reaches through
@@ -832,7 +848,7 @@ _find_merge_points(PyCodeObject *co, const le_instr_t *decoded, int ndecoded,
     report->flags = flags;
     report->inline_weight = weight;
     report->fuse_stopped = 0;
-    report->inline_head = -1;
+    report->inline_heads = 0;
     report->mergepoint_count = mergepoint_count;
     report->unit_count = entry_count_len - 1;
     for (entry_count_index = 0; entry_count_index < entry_count_len;
@@ -871,10 +887,10 @@ loads_frame_locals_builtin(PyCodeObject *co, int namei)
     return 0;
 }
 
+static bool
+fusable(PyCodeObject *co);
 static int
-fusable_yield(PyCodeObject *co);
-static int
-inlinable_generator(PyCodeObject *co, le_code_t c, int yield, int *head);
+inlinable_generator(PyCodeObject *co, le_code_t c, report_t *report);
 
 static co_report_t *
 _build_merge_points(PyCodeObject *co, bool *unsupported)
@@ -958,14 +974,8 @@ _build_merge_points(PyCodeObject *co, bool *unsupported)
         return NULL;
     if (resumable)
         report->flags |= MP_FLAGS_RESUMABLE;
-    if (co->co_flags & CO_GENERATOR) {
-        int yield = fusable_yield(co), head;
-        if (yield >= 0 && inlinable_generator(co, c, yield, &head)) {
-            report->inline_head = head;
-            report->inline_pause = le_instr(c, yield).next;
-            report->flags |= MP_FLAGS_GEN_INLINABLE;
-        }
-    }
+    if (inlinable_generator(co, c, report))
+        report->flags |= MP_FLAGS_GEN_INLINABLE;
     report->whole.report = report->inline_view.report = report;
     report->whole.first = &report->mergepoints[0];
     report->inline_view.first = &report->mergepoints[report->mergepoint_count];
@@ -1008,23 +1018,22 @@ yield_has_handler(PyCodeObject *co, le_code_t c, int yield)
 #endif
 }
 
-/* the code of a generator a builtin consumer can run fused
+/* whether a builtin consumer can run the generator of code 'co' fused
    (psyfunc.c:psyco_call_genexpr), as a generator expression's: a plain
-   generator with one yield (3.7 also allows a yield expression inside a
-   generator expression), no yield from, and no handler around its yield,
-   so that a consumer stopping early can drop it with no code run. Where
-   its yield is, or -1. */
-static int
-fusable_yield(PyCodeObject *co)
+   generator with yields (3.7 also allows a yield expression inside a
+   generator expression), no yield from, and no handler around a yield,
+   so that a consumer stopping early can drop it with no code run */
+static bool
+fusable(PyCodeObject *co)
 {
     le_code_t c;
-    int pos, yields = 0, yield = -1;
+    int pos, yields = 0;
     if ((co->co_flags & (CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR |
                          CO_ITERABLE_COROUTINE)) != CO_GENERATOR)
-        return -1;
+        return false;
     if (le_code_prepare(co) < 0) {
         PyErr_Clear(); /* out of memory: made as a plain generator */
-        return -1;
+        return false;
     }
     c = le_code(co);
     for (pos = 0; pos < c.size;) {
@@ -1032,19 +1041,20 @@ fusable_yield(PyCodeObject *co)
         int at = pos;
         pos = in.next;
         if (in.op == YIELD_VALUE) {
+            if (yield_has_handler(co, c, at))
+                return false;
             yields++;
-            yield = at;
         }
         else if (in.op == YIELD_FROM || in.op == GET_YIELD_FROM_ITER)
-            return -1;
+            return false;
     }
-    return yields == 1 && !yield_has_handler(co, c, yield) ? yield : -1;
+    return yields > 0;
 }
 
 DEFINEFN int
 psyco_is_fusable_generator(PyCodeObject *co)
 {
-    return fusable_yield(co) >= 0;
+    return fusable(co);
 }
 
 /* whether the code 'co' has no exception handler but the one around a
@@ -1121,24 +1131,26 @@ walk_successors(le_code_t c, int unit, int next[2])
     return n;
 }
 
-/* The loop head that the generator's resumption after its 'yield' jumps
-   back to once it has popped the value sent ([RESUME], POP_TOP, then a
-   jump with nothing else), or -1.
+/* The loop head that the generator's resumption after the yield at
+   'yield' jumps straight back to ([RESUME], then a jump, after a POP_TOP of
+   the value sent, '*popped', or keeping it for a yield from's SEND), or
+   -1.
    Any other way into that loop head is a step going round the loop
    without yielding, which leaves the generator exactly as a pause at the
    yield would, once resumed: at the loop head, with the same stack (an
-   instruction's stack depth is the same on every way in). */
+   instruction's stack depth is the same on every way in), the value sent
+   pushed where the resumption keeps it. */
 static int
-yield_loop_head(le_code_t c, int yield)
+yield_loop_head(le_code_t c, int yield, bool *popped)
 {
     int pos = le_instr(c, yield).next;
-    bool popped = false;
+    *popped = false;
     while (pos < c.size) {
         le_instr_t in = le_instr(c, pos);
-        if (in.op == POP_TOP && !popped)
-            popped = true;
-        else if (popped && (le_op_flags(in.op) & LE_OPF_JUMPS) &&
-                 in.target >= 0 && in.target < yield)
+        if (in.op == POP_TOP && !*popped)
+            *popped = true;
+        else if ((le_op_flags(in.op) & LE_OPF_JUMPS) && in.target >= 0 &&
+                 in.target < yield)
             return in.target;
         else if (in.op != RESUME && in.op != NOP)
             return -1;
@@ -1147,85 +1159,235 @@ yield_loop_head(le_code_t c, int yield)
     return -1;
 }
 
+/* whether the code 'co''s exception handlers are only PEP 479's around
+   the whole body and those throw() into a yield from runs
+   (CLEANUP_THROW), which nothing throws into a generator compiled into
+   its consumer's loop */
+static int
+handlers_only_pep479_or_throw(PyCodeObject *co)
+{
+#if LE_HAS_EXCEPTION_TABLE && LE_HAS_OPCODE_SEND
+    Py_ssize_t at = 0;
+    le_handler_t h;
+    while (le_handler_next(co, &at, &h)) {
+        int op = le_instr(le_code(co), h.handler).op;
+        if (op != STOPITERATION_ERROR && op != CLEANUP_THROW)
+            return 0;
+    }
+    return 1;
+#else
+    return psyco_handlers_only_pep479(co);
+#endif
+}
+
+/* whether the yield from whose SEND (or YIELD_FROM) is at 'send' in the
+   code 'co' can
+   send into a generator compiled into its consumer's loop too: it is of a
+   call's result, and 'co' names no global or attribute as it is named,
+   which would likely be itself. What it sends into is otherwise most
+   likely not compiled in, which makes the generator real
+   (psyfunc.c:psyco_gen_inline_escape). */
+static bool
+yield_from_of_call(PyCodeObject *co, le_code_t c, int send)
+{
+    int at = send, op;
+    Py_ssize_t k;
+    le_prev(c, &at); /* the None sent first */
+    op = le_prev(c, &at).op;
+    if (op != GET_ITER && op != GET_YIELD_FROM_ITER)
+        return false;
+    op = le_prev(c, &at).op;
+    if (op != CALL && op != CALL_FUNCTION && op != CALL_METHOD &&
+        op != CALL_FUNCTION_KW)
+        return false;
+    for (k = 0; k < PyTuple_GET_SIZE(co->co_names); k++)
+        if (PyUnicode_Compare(PyTuple_GET_ITEM(co->co_names, k),
+                              co->co_name) == 0)
+            return false;
+    return true;
+}
+
+/* where plain flow can go from the instruction at 'unit', in units, a
+   yield going on to the next instruction when resumed */
+static int
+flow_successors(le_code_t c, int unit, int next[2])
+{
+    le_instr_t in = le_instr(c, unit * LE_UNIT);
+    int f = le_op_flags(in.op), n = 0;
+    if (f & LE_OPF_STOPS)
+        return 0;
+    if (f & (LE_OPF_JUMPS | LE_OPF_BRANCHES))
+        next[n++] = in.target / LE_UNIT;
+    if (!(f & LE_OPF_JUMPS) && in.next < c.size)
+        next[n++] = in.next / LE_UNIT;
+    return n;
+}
+
 /* whether a for loop can compile the generator of code 'co' into its own
    body (psyfunc.c:psyco_gen_inline_next), each step running the code from
-   where it paused to its one yield: fusable, with no exception handler but
-   PEP 479's around the whole body nor a break or continue (an inlined
-   frame keeps no blocks, and its exceptions go straight to its caller),
-   no cycle that misses both the yield and the loop head its resumption
-   jumps back to (an inlined frame has no merge points:
-   psyco_inline_merge_points), and no heavier than a function LeJIT
-   inlines. 'yield' is where the yield is. A way back into that loop head
-   from elsewhere in the loop (a filter's) ends the step there, as a pause
-   at the yield (pycompiler.c:inline_gen_round): its position goes in
-   '*head', or -1 where the resumption has no such loop head. */
+   where it paused to a yield, or to a loop head. It is a plain generator
+   with no exception handler but PEP 479's around the whole body and
+   throw()'s into a yield from (an inlined frame keeps no blocks, and its
+   exceptions go straight to its caller), no break or continue, and no
+   yield from but of a call (yield_from_of_call); no heavier than
+   INLINE_GENERATOR_WEIGHT, with at most INLINE_MAXIMUM_PLACES places it can
+   pause at. An inlined frame has no merge points (psyco_inline_merge_points),
+   so a step that comes back to a loop head it has passed ends there
+   (pycompiler.c:inline_gen_round), and the consumer's FOR_ITER, a merge
+   point, is compiled again, which closes the loop. Where the head is the
+   one a yield's resumption jumps straight back to, the generator is then
+   paused at that yield, as a resumption leaves it at the head with the
+   same stack; at any other loop head it is paused at the head itself, a
+   place CPython has no generator paused at
+   (psyfunc.c:psyco_gen_inline_at_loop). The heads go in 'report'
+   (psyco_inline_pause_head). Every cycle must pass a yield or a head: the
+   walk checks it. */
+#define HEAD 4
+#define REACHED 8
 static int
-inlinable_generator(PyCodeObject *co, le_code_t c, int yield, int *head)
+inlinable_generator(PyCodeObject *co, le_code_t c, report_t *report)
 {
-    int units = c.size / LE_UNIT, pos, top, weight = 0, ok = 1, r;
-    int roots[3], *work, loop = -1;
-    unsigned char *state; /* 0 unseen, 1 on the walk's path, 2 done */
-    *head = -1;
-    if (!psyco_handlers_only_pep479(co))
+    int units = c.size / LE_UNIT, pos, top, weight = 0, ok = 1, r, k;
+    int yields = 0, places, nroots = 0, *roots, *work;
+    unsigned char *state; /* 0 unseen, 1 on the walk's path, 2 done; plus
+                             HEAD for a loop head, REACHED for code plain
+                             flow reaches */
+    report->inline_heads = 0;
+    report->inline_places = 0;
+    if ((co->co_flags & (CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR |
+                         CO_ITERABLE_COROUTINE)) != CO_GENERATOR ||
+        !handlers_only_pep479_or_throw(co))
         return 0;
     for (pos = 0; pos < c.size;) {
         le_instr_t in = le_instr(c, pos);
-        pos = in.next;
         if (in.op == BREAK_LOOP || in.op == CONTINUE_LOOP)
             return 0;
-        if (!IS_LIGHT_INSTR(in.op))
-            weight++;
+        pos = in.next;
     }
-    if (weight > INLINE_MAXIMUM_WEIGHT)
-        return 0;
-    pos = yield_loop_head(c, yield);
-    if (pos >= 0)
-        loop = pos / LE_UNIT;
-    /* depth-first from the start, from after the yield and from that
-       loop head: an edge to an instruction on the walk's path closes a
-       cycle. An edge to the loop head ends there, the head being walked
-       from itself. Each entry of the work list is a unit and how many of
-       its successors are walked. */
-    work = PyMem_Malloc((units + 1) * (2 * sizeof(int) + 1));
+    work = PyMem_Malloc((units + 1) * (3 * sizeof(int) + 1));
     if (work == NULL)
         return 0;
-    state = (unsigned char *)(work + 2 * (units + 1));
+    roots = work + 2 * (units + 1);
+    state = (unsigned char *)(roots + units + 1);
     memset(state, 0, units + 1);
-    roots[0] = 0;
-    roots[1] = le_instr(c, yield).next / LE_UNIT;
-    roots[2] = loop;
-    for (r = 0; r < 3 && ok; r++) {
-        if (roots[r] < 0 || roots[r] >= units || state[roots[r]] != 0)
+    /* what plain flow reaches from the start (not a handler's code): its
+       weight, its yields, and its jumps back, whose targets are loop
+       heads */
+    state[0] = REACHED;
+    work[0] = 0;
+    top = 1;
+    while (top > 0) {
+        int next[2], u = work[--top], n = flow_successors(c, u, next);
+        le_instr_t in = le_instr(c, u * LE_UNIT);
+        if (in.op == YIELD_VALUE || in.op == YIELD_FROM)
+            yields++;
+        if ((in.op == SEND || in.op == YIELD_FROM) &&
+            !yield_from_of_call(co, c, u * LE_UNIT)) {
+            PyMem_Free(work);
+            report->inline_heads = 0;
+            return 0;
+        }
+        if (!IS_LIGHT_INSTR(in.op))
+            weight++;
+        for (k = 0; k < n; k++) {
+            if (next[k] <= u && in.target / LE_UNIT == next[k] &&
+                !(state[next[k]] & HEAD)) {
+                int h = report->inline_heads;
+                if (h == INLINE_PAUSE_HEADS) {
+                    PyMem_Free(work);
+                    report->inline_heads = 0;
+                    return 0;
+                }
+                state[next[k]] |= HEAD;
+                report->inline_pauses[h].head = next[k] * LE_UNIT;
+                report->inline_pauses[h].place = next[k] * LE_UNIT;
+                report->inline_pauses[h].push = false;
+                report->inline_heads++;
+            }
+            if (next[k] < units && !(state[next[k]] & REACHED)) {
+                state[next[k]] |= REACHED;
+                work[top++] = next[k];
+            }
+        }
+    }
+    /* a head a yield's resumption jumps straight back to pauses as that
+       yield */
+    places = yields + report->inline_heads;
+    for (pos = 0; pos < c.size;) {
+        le_instr_t in = le_instr(c, pos);
+        bool popped;
+        int head;
+        if (in.op == YIELD_VALUE && (state[pos / LE_UNIT] & REACHED) &&
+            (head = yield_loop_head(c, pos, &popped)) >= 0)
+            for (k = 0; k < report->inline_heads; k++)
+                if (report->inline_pauses[k].head == head &&
+                    report->inline_pauses[k].place == head) {
+                    report->inline_pauses[k].place = in.next;
+                    report->inline_pauses[k].push = popped;
+                    places--;
+                    break;
+                }
+        pos = in.next;
+    }
+    /* the consumer's loop is compiled once per place */
+    if (yields == 0 || weight > INLINE_GENERATOR_WEIGHT ||
+        places > INLINE_MAXIMUM_PLACES) {
+        PyMem_Free(work);
+        report->inline_heads = 0;
+        return 0;
+    }
+    /* depth-first from the start, from after each yield and from each
+       loop head: an edge to an instruction on the walk's path closes a
+       cycle. An edge to a loop head ends there, the head being walked
+       from itself. Each entry of the work list is a unit and how many of
+       its successors are walked. */
+    for (k = 0; k <= units; k++) state[k] &= HEAD;
+    roots[nroots++] = 0;
+    for (k = 0; k < report->inline_heads; k++)
+        roots[nroots++] = report->inline_pauses[k].head / LE_UNIT;
+    for (pos = 0; pos < c.size;) {
+        le_instr_t in = le_instr(c, pos);
+        if ((in.op == YIELD_VALUE || in.op == YIELD_FROM) &&
+            in.next < c.size && nroots <= units)
+            roots[nroots++] = in.next / LE_UNIT;
+        pos = in.next;
+    }
+    for (r = 0; r < nroots && ok; r++) {
+        int root = roots[r];
+        if (root < 0 || root >= units || (state[root] & ~HEAD) != 0)
             continue;
-        state[roots[r]] = 1;
-        work[0] = roots[r];
+        state[root] |= 1;
+        work[0] = root;
         work[1] = 0;
         top = 1;
         while (ok && top > 0) {
             int next[2], u = work[2 * (top - 1)];
             int n = walk_successors(c, u, next);
-            int k = work[2 * (top - 1) + 1]++;
-            if (k >= n) {
-                state[u] = 2;
+            int i = work[2 * (top - 1) + 1]++;
+            if (i >= n) {
+                state[u] = (state[u] & HEAD) | 2;
                 top--;
             }
-            else if (next[k] == loop)
-                ; /* walked from itself */
-            else if (state[next[k]] == 1)
+            else if (state[next[i]] & HEAD)
+                ; /* a loop head: walked from itself */
+            else if (state[next[i]] == 1)
                 ok = 0;
-            else if (state[next[k]] == 0) {
-                state[next[k]] = 1;
-                work[2 * top] = next[k];
+            else if (state[next[i]] == 0) {
+                state[next[i]] = 1;
+                work[2 * top] = next[i];
                 work[2 * top + 1] = 0;
                 top++;
             }
         }
     }
     PyMem_Free(work);
-    if (ok && loop >= 0)
-        *head = loop * LE_UNIT;
+    report->inline_places = places;
+    if (!ok)
+        report->inline_heads = 0;
     return ok;
 }
+#undef HEAD
+#undef REACHED
 
 /* whether a YIELD_VALUE can run while an exception handler's block is
    live: reached by plain control flow from a handler's start (a SETUP_*
@@ -1659,11 +1821,30 @@ psyco_inline_merge_points(co_report_t *mergepoints)
 }
 
 DEFINEFN int
-psyco_inline_loop_head(co_report_t *mergepoints, int *pause)
+psyco_inline_pause_head(co_report_t *mergepoints, int pos, int *place,
+                        bool *push)
 {
     report_t *report = mergepoints->report;
-    *pause = report->inline_pause;
-    return report->inline_head;
+    int k;
+    for (k = 0; k < report->inline_heads; k++)
+        if (report->inline_pauses[k].head == pos) {
+            *place = report->inline_pauses[k].place;
+            *push = report->inline_pauses[k].push;
+            return k;
+        }
+    return -1;
+}
+
+DEFINEFN int
+psyco_inline_pause_heads(co_report_t *mergepoints)
+{
+    return mergepoints->report->inline_heads;
+}
+
+DEFINEFN int
+psyco_inline_places(co_report_t *mergepoints)
+{
+    return mergepoints->report->inline_places;
 }
 
 DEFINEFN mergepoint_t *

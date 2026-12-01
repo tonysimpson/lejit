@@ -403,18 +403,16 @@ def g(n):
     yield n
 
 def f(n):
-    t = 0
-    for x in g(n):
-        t += x
-    return t
+    return next(g(n)) + n
 '''
 
 
 def started_generators_free():
-    # a virtual generator with a cell starts by le_gen_record_start, whose
-    # status must be released, or each compile of code that starts one
-    # keeps a vinfo for good (a reload); few compiles a call, as the leak
-    # check calls this over a hundred times
+    # a virtual generator with a cell, stepped by next() so that it has a
+    # record, starts by le_gen_record_start, whose status must be released,
+    # or each compile of code that starts one keeps a vinfo for good (a
+    # reload); few compiles a call, as the leak check calls this over a
+    # hundred times
     import sys
     lejit = sys.modules.get('lejit')
 

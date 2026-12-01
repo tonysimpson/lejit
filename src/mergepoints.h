@@ -18,6 +18,8 @@
 struct mergepoint_s {
     int bytecode_position;
     int blocks; /* blocks compiled from here (vcompiler.c, the cap) */
+    int places; /* the most places a generator compiled into the loop
+                   here can pause at, as the cap's multiple, or 0 */
     global_entries_t entries;
     /* 0, or 1 + the first block serial that makes dead virtual locals
        real here (dispatcher.c:psyco_make_dead_virtuals_real) */
@@ -99,13 +101,23 @@ psyco_first_merge_point(co_report_t *mergepoints);
 
 EXTERNFN co_report_t *
 psyco_inline_merge_points(co_report_t *mergepoints);
-/* A generator compiled into its consumer's loop: the position of the loop
-   head its yield's resumption jumps back to, where a step that comes back
-   round without yielding ends, as a pause at the yield (mergepoints.c:
-   inlinable_generator), or -1; the place after its yield, where it then
-   pauses, in '*pause'. From the report or its inline view. */
+/* A generator compiled into its consumer's loop (mergepoints.c:
+   inlinable_generator): if the instruction at 'pos' is a loop head where
+   a step that comes to it again ends, the head's index (below
+   psyco_inline_pause_heads), with in '*place' where the generator is then
+   paused: after the yield whose resumption jumps straight back to it, or
+   at the head itself; and in '*push' whether the value sent is pushed
+   there, as the resumption pops it; else -1. From the report or its inline
+   view. */
 EXTERNFN int
-psyco_inline_loop_head(co_report_t *mergepoints, int *pause);
+psyco_inline_pause_head(co_report_t *mergepoints, int pos, int *place,
+                        bool *push);
+EXTERNFN int
+psyco_inline_pause_heads(co_report_t *mergepoints);
+/* how many places such a generator can pause at: its yields and the loop
+   heads it pauses at */
+EXTERNFN int
+psyco_inline_places(co_report_t *mergepoints);
 
 /* Same as psyco_next_merge_point() but returns NULL if bytecode_ptr!=position
  */

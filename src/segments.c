@@ -47,6 +47,8 @@ static _Thread_local uintptr_t stack_low
     __attribute__((tls_model("initial-exec")));
 /* the stack the thread is on: its own, or a segment */
 static _Thread_local char *stack_lo, *stack_hi;
+/* how many calls on segments this thread is in */
+static _Thread_local int segment_depth;
 /* this thread's free segment, or NULL */
 static _Thread_local char *spare_segment;
 #if LE_HAS_C_STACK_SOFT_LIMIT
@@ -104,6 +106,19 @@ le_stack_init(void)
         stack_low = (uintptr_t)stack_lo + (size - guard) / 2;
     }
     pthread_attr_destroy(&attr);
+}
+
+DEFINEFN bool
+le_stack_on_segment(void)
+{
+    return segment_depth != 0;
+}
+
+DEFINEFN char *
+le_stack_top(char *sp)
+{
+    return stack_hi != NULL && sp >= stack_lo && sp < stack_hi ? stack_hi
+                                                               : NULL;
 }
 
 /* Calls fn(arg) with the stack pointer at 'top', returning to the caller's
@@ -215,7 +230,9 @@ call_on_segment(segment_call_t *call)
     le_c_stack_limits_set(ts, (uintptr_t)base, (uintptr_t)stack_hi, room,
                           saved);
 #endif
+    segment_depth++;
     le_switch_call(call, segment_run, stack_hi);
+    segment_depth--;
 #if LE_HAS_C_STACK_SOFT_LIMIT
     le_c_stack_limits_put_back(ts, saved);
 #endif

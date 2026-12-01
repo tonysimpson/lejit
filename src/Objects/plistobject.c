@@ -17,6 +17,7 @@
 #include "punicodeobject.h"
 #include "psliceobject.h"
 #include "../pycodegen.h"
+#include "../psyfunc.h"
 #include "../initialize.h"
 
 /***************************************************************/
@@ -844,6 +845,32 @@ list_length(PsycoObject *po, vinfo_t *a)
     return psyco_get_field(po, a, VAR_size);
 }
 
+static PyCFunction cfunc_list_extend;
+
+/* l.extend(x): a pending generator only the call holds runs fused
+   (psyfunc.c:psyco_call_genexpr), each value appended to the list, as
+   list_extend appends what it iterates */
+static vinfo_t *
+plist_extend(PsycoObject *po, vinfo_t *self, vinfo_t *x)
+{
+    int fuse =
+        Psyco_KnownType(self) == &PyList_Type ? psyco_genexpr_fuse(po, x) : 0;
+    vinfo_t *r;
+    if (fuse < 0)
+        return NULL;
+    if (fuse == 0)
+        return psyco_generic_call(po, cfunc_list_extend,
+                                  CfCommonNewRefPyObject, "vv", self, x);
+    /* the fused code appends to the list itself, at run time */
+    if (!compute_vinfo(self, po))
+        return NULL;
+    r = psyco_call_genexpr(po, x, GENEXPR_LIST, self, NULL);
+    if (r == NULL)
+        return NULL;
+    vinfo_decref(r, po);
+    return psyco_vi_None();
+}
+
 INITIALIZATIONFN
 void
 psy_listobject_init(void)
@@ -860,6 +887,9 @@ psy_listobject_init(void)
         Psyco_DefineMeta(mm->mp_subscript, plist_subscript);
         Psyco_DefineMeta(mm->mp_ass_subscript, plist_ass_subscript);
     }
+
+    cfunc_list_extend =
+        Psyco_DefineMethodFn(&PyList_Type, "extend", METH_O, plist_extend);
 
     /* iter(l) is a virtual list_iterator (piterobject.c) */
     if (PyList_Type.tp_iter != NULL)
