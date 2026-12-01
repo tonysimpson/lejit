@@ -4344,8 +4344,7 @@ cimpl_compact_store_new(le_compact_t *c, long s, uintptr_t w)
         return NULL;
     c->head = (uintptr_t)l | (c->head & LE_COMPACT_FLAGS);
     if (w & LE_COMPACT_TAG)
-        ((le_compact_t *)(w & ~(uintptr_t)LE_COMPACT_TAG))->head |=
-            LE_COMPACT_LINKED;
+        le_compact_link(w);
     else
         Py_INCREF((PyObject *)w);
     c->slots[s] = w;
