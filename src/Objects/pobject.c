@@ -3725,6 +3725,31 @@ slot_kind(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
     return LE_SLOT_OBJECT;
 }
 
+/* The values in 'fields' of kind LE_SLOT_OBJECT, each made ready for a
+   block (PsycoCompact_Ready) in turn, as a block stores them: a compact's
+   block, its bit set in *mask, or the real object. Read only once all are
+   ready, because making one real may make real one before it. */
+static bool
+fields_blocks(PsycoObject *po, vinfo_array_t *fields, unsigned char *kinds,
+              long *mask)
+{
+    int s;
+    for (s = 0; s < fields->count; s++) {
+        vinfo_t *f = fields->items[s];
+        if (kinds[s] != LE_SLOT_OBJECT)
+            continue;
+        if (PsycoInstance_IsCompact(f)) {
+            *mask |= 1L << s;
+            fields->items[s] = f->array->items[iCOMPACT_BLOCK];
+            vinfo_incref(fields->items[s]);
+            vinfo_decref(f, po);
+        }
+        else if (!compute_vinfo(f, po))
+            return false;
+    }
+    return true;
+}
+
 /* Virtual instance v made compact, with every virtual instance it holds;
    one whose address id() took keeps it, its block holding the
    placeholder. An int, a float, None, True or False is kept in its slot's
@@ -3770,21 +3795,13 @@ instance_compact(PsycoObject *po, vinfo_t *v)
             fields->items[s] = w; /* NULL for a constant */
             continue;
         }
-        if (PsycoInstance_IsVirtual(f) && !instance_compact(po, f))
-            goto fail;
-        if (PsycoList_IsVirtual(f) && !PsycoList_Compact(po, f))
-            goto fail;
-        if (PsycoTuple_IsPlain(f) && !tuple_compact(po, f))
-            goto fail;
-        if (PsycoInstance_IsCompact(f)) {
-            mask |= 1L << s;
-            f = f->array->items[iCOMPACT_BLOCK];
-        }
-        else if (!compute_vinfo(f, po))
+        if (!PsycoCompact_Ready(po, f))
             goto fail;
         vinfo_incref(f);
         fields->items[s] = f;
     }
+    if (!fields_blocks(po, fields, kinds, &mask))
+        goto fail;
     layout = le_layout(
         tp, n, CompileTime_Get(v->array->items[iINST_ORDER]->source)->value,
         kinds);
@@ -3894,21 +3911,13 @@ tuple_compact(PsycoObject *po, vinfo_t *v)
             fields->items[s] = w; /* NULL for a constant */
             continue;
         }
-        if (PsycoInstance_IsVirtual(f) && !instance_compact(po, f))
-            goto fail;
-        if (PsycoList_IsVirtual(f) && !PsycoList_Compact(po, f))
-            goto fail;
-        if (PsycoTuple_IsPlain(f) && !tuple_compact(po, f))
-            goto fail;
-        if (PsycoInstance_IsCompact(f)) {
-            mask |= 1L << s;
-            f = f->array->items[iCOMPACT_BLOCK];
-        }
-        else if (!compute_vinfo(f, po))
+        if (!PsycoCompact_Ready(po, f))
             goto fail;
         vinfo_incref(f);
         fields->items[s] = f;
     }
+    if (!fields_blocks(po, fields, kinds, &mask))
+        goto fail;
     layout = le_layout(&PyTuple_Type, n, 0, kinds);
     if (layout == NULL)
         OUT_OF_MEMORY();
@@ -4390,8 +4399,12 @@ PsycoInstance_AfterCall(PsycoObject *po, vinfo_array_t *args)
         links = holds_links(po, args, NULL, 0);
     if (links < 0)
         return false;
-    return links || psyco_generic_call(po, le_compact_forget, CfNoReturnValue,
-                                       "") != NULL;
+    if (links)
+        return true;
+    /* the forget may free the blocks noted */
+    drop_notes(po);
+    return psyco_generic_call(po, le_compact_forget, CfNoReturnValue, "") !=
+           NULL;
 }
 
 /* obj's layout as last checked, promoted where it is run-time, unless
@@ -4582,14 +4595,23 @@ PsycoCompact_WordRelease(PsycoObject *po, vinfo_t *w)
 }
 
 DEFINEFN
+bool
+PsycoCompact_Ready(PsycoObject *po, vinfo_t *v)
+{
+    if (PsycoInstance_IsVirtual(v))
+        return instance_compact(po, v);
+    if (PsycoList_IsVirtual(v))
+        return PsycoList_Compact(po, v);
+    if (PsycoTuple_IsPlain(v))
+        return tuple_compact(po, v);
+    return PsycoInstance_IsCompact(v) || compute_vinfo(v, po);
+}
+
+DEFINEFN
 vinfo_t *
 PsycoCompact_Word(PsycoObject *po, vinfo_t *v)
 {
-    if (PsycoInstance_IsVirtual(v) && !instance_compact(po, v))
-        return NULL;
-    if (PsycoList_IsVirtual(v) && !PsycoList_Compact(po, v))
-        return NULL;
-    if (PsycoTuple_IsPlain(v) && !tuple_compact(po, v))
+    if (!PsycoCompact_Ready(po, v))
         return NULL;
     if (PsycoInstance_IsCompact(v)) {
         vinfo_t *block = v->array->items[iCOMPACT_BLOCK];

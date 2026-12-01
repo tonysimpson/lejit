@@ -507,6 +507,43 @@ def repeated_sizes(n):
     xs = [0] * n
     return sys.getsizeof(xs) > 0, sys.getsizeof(list(xs)) > 0, len(xs)
 
+# made real in one C call, more than a quarter of the blocks: freed at
+# once, while the frame still has the deepest to look at
+def deep_to_c(n):
+    import marshal
+    out = []
+    for k in range(2):
+        head = last = []
+        for i in range(n):
+            last.append([k])
+            last = last[-1]
+        out.append(len(marshal.dumps(head)))
+    return out
+
+
+class Collects:
+    def __init__(self):
+        self.ready = True
+
+
+class Collector(Collects):
+    # self goes compact for Collects.__init__, which isn't inlined: the
+    # bound method's list is made real after the list went into a slot
+    def __init__(self):
+        self.events = []
+        self.append = self.events.append
+        Collects.__init__(self)
+
+
+def bound_method_stored(n):
+    out = []
+    for i in range(n):
+        c = Collector()
+        c.append(i)
+        out.append((c.events, c.ready))
+    return out
+
+
 CASES = [
     ('appended_walked', "[(0,), (1,), (3,), (4,), (5,), (50,)]", {}),
     ('comprehension', "[(0,), (3,), (20,)]", {}),
@@ -551,4 +588,6 @@ CASES = [
     ('repeated_given', "[(0,), (20,)]", {}),
     ('repeated_computed_float', "[(0, 1), (3, 5)]", {}),
     ('repeated_sizes', "[(0,), (20,)]", {}),
+    ('deep_to_c', "[(3,), (1100,)]", {}),
+    ('bound_method_stored', "[(1,), (20,)]", {}),
 ]

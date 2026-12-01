@@ -295,11 +295,7 @@ CASES = [
     ('hashed', "[(1,), (20,)]", {}),
     ('sizes', "[(1,), (20,)]", {}),
     ('given_to_c', "[(1,), (20,)]", {}),
-    ('nested', "[(1,), (20,)]",
-     {'xfail': 'two reads of one block in a value being returned: the '
-               'first made real forgets the block '
-               '(pobject.c:compute_compact looks for the other only in the '
-               'frame), as for compact instances'}),
+    ('nested', "[(1,), (20,)]", {}),
     ('nan_items', "[(1,), (20,)]", {}),
     ('compared', "[(1,), (20,)]", {}),
     ('eq_calls', "[(1,), (5,)]", {}),

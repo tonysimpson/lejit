@@ -629,10 +629,14 @@ PsycoInstance_Shared(vinfo_array_t *a);
    raw word w (consumed) of that kind, which `is` compares by value.
    PsycoCompact_Value: what a block's word w (never 0) holds, a new reference:
    a real object or a compact block. PsycoCompact_Word: the word a block stores
-   for v, v made compact first where it is virtual, real where it can't be; a
+   for v, v made ready first (PsycoCompact_Ready); a
    compact block's is tagged, and the store counts it (compact.h:
    le_compact_link), a real object's is v, whose reference the store then
-   takes (consume_reference); NULL on an error. PsycoCompact_WordRelease:
+   takes (consume_reference); NULL on an error. PsycoCompact_Ready: v made
+   compact where it is virtual, real where it can't be; false on an error.
+   Making one value real may make real a compact one ready before it, so a
+   block of several values reads their words once all are ready.
+   PsycoCompact_WordRelease:
    such a word as the compiler lets it go, its stack word and callee-saved
    register zeroed where nothing else holds it, so that the collector takes
    no stale copy for a holder of the block. PsycoCompact_Link: that
@@ -660,6 +664,8 @@ EXTERNFN vinfo_t *
 PsycoCompact_RawValue(vinfo_t *w, int kind);
 EXTERNFN vinfo_t *
 PsycoCompact_Value(PsycoObject *po, vinfo_t *w);
+EXTERNFN bool
+PsycoCompact_Ready(PsycoObject *po, vinfo_t *v);
 EXTERNFN vinfo_t *
 PsycoCompact_Word(PsycoObject *po, vinfo_t *v);
 EXTERNFN void
