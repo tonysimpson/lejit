@@ -963,6 +963,36 @@ def TAGGED_DICT_OR_VALUES():
 
 
 @probe
+def OBJECT_NEW_MAKES_VALUES():
+    """an instance of a plain class fresh from object.__new__, before any
+    attribute is set, already has values behind a pointer (four words
+    before it, or three words before it less one): a prefix whose last byte
+    is its size, a multiple of a word, and the byte before it 0, then a
+    NULL word for each entry the prefix has room to count"""
+    class C(object):
+        pass
+    if C.__dictoffset__ >= 0:
+        return False, 'class C: __dictoffset__ == %d' % C.__dictoffset__
+    c = object.__new__(C)
+    word = ctypes.c_void_p.from_address
+    four, three = word(id(c) - 32).value, word(id(c) - 24).value
+    if three is not None and three & 1:
+        values = three + 1
+    elif three is None and four is not None:
+        values = four
+    else:
+        return False, 'object.__new__(C): words -4 and -3 %r' % ((four, three),)
+    size = ctypes.c_uint8.from_address(values - 1).value
+    count = ctypes.c_uint8.from_address(values - 2).value
+    entries = max(1, size - 9)
+    nulls = [word(values + 8 * i).value for i in range(entries)]
+    if size % 8 != 0 or size == 0 or count != 0 or any(nulls):
+        raise Unanswered('object.__new__(C): values prefix %d, count %d,'
+                         ' words %r' % (size, count, nulls))
+    return True, 'object.__new__(C): values before any attribute, prefix %d' % size
+
+
+@probe
 def RANGE_ITER_FREE_LIST():
     """range iterators given up are kept for the next ones, not all freed:
     the object allocator's blocks in use fall by fewer than the 100 that
