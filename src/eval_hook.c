@@ -19,6 +19,9 @@
 #include "mechanisms/store_gc.h"
 #include "initialize.h"
 
+/* exported by CPython, declared in its internal headers where it has them */
+PyAPI_FUNC(int) _PyGen_SetStopIterationValue(PyObject *);
+
 #if LE_HAS_TSTATE_EVAL_BREAKER
 /* whether an event is flagged for the thread: its eval_breaker's low byte
    (pyruntime.c:le_eval_breaker_handler) */
@@ -268,10 +271,9 @@ compile_entry(PyCodeObject *co, le_code_extra_t *x, PyObject *globals,
     return codebuf;
 }
 
-/* every resume of a generator or coroutine comes through the hook: a
-   resumable generator's runs compiled (LeGen_Run), any other goes on
-   interpreted before any lookup (and their frames have no caller between
-   runs) */
+/* every step of a generator or coroutine made from C comes through the
+   hook: a face's runs compiled (face_step), any other goes on interpreted
+   (and their frames have no caller between runs) */
 #define LE_GENERATOR_FLAGS (CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR)
 
 /* f_lasti's bytes, as le_lasti_of's inverse */
@@ -337,47 +339,24 @@ compile_resume(le_frame_t *f, le_code_extra_t *x, co_report_t *mergepoints,
     return codebuf;
 }
 
-/* whether a plain generator's or a coroutine's frame 'f' may resume
-   compiled: not while it is thrown into, nor once its code is known not to
-   be resumable. Its code's record,
-   if it has one, in '*x'. Generators resumed in a loop are mostly of one
-   code, so the last one found not resumable is kept, to answer it without
-   looking up its record. */
-static inline bool
-gen_may_resume(le_frame_t *f, int throwflag, le_code_extra_t **x)
-{
-    PyCodeObject *co = le_frame_code(f);
-    int kinds = CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR;
-    if (co == le_gen_interpreted || !(co->co_flags & kinds) || throwflag ||
-        !le_frame_is_gen(f))
-        return false;
-    *x = le_code_extra_get(co);
-    if (*x != NULL && (*x)->unresumable) {
-        le_gen_interpreted = co;
-        le_gen_interpreted_x = *x;
-        return false;
-    }
-    return true;
-}
-
 /* the entries of a table of 'co': one per code unit, and two more
-   (le_gen_direct_index) */
+   (le_gen_layout_index) */
 DEFINEFN long
-le_gen_direct_slots(PyCodeObject *co)
+le_gen_layout_slots(PyCodeObject *co)
 {
     return le_code(co).size / LE_UNIT + 2;
 }
 
-DEFINEFN le_gen_direct_t *
-le_gen_direct_table(PyCodeObject *co, le_code_extra_t *x)
+DEFINEFN le_gen_layout_t *
+le_gen_layout_of(PyCodeObject *co, le_code_extra_t *x)
 {
     co_report_t *mergepoints;
-    le_gen_direct_t *t;
+    le_gen_layout_t *t;
     long n;
     /* the sweep keeps the table, emptied, for the compiled code that
        reads it, and drops the merge points */
-    if (x->direct != NULL && x->merge_points != NULL)
-        return x->direct;
+    if (x->layout != NULL && x->merge_points != NULL)
+        return x->layout;
     if (x->unresumable || !(co->co_flags & LE_GENERATOR_FLAGS) ||
         le_code_nlocalsplus(co) + co->co_stacksize > LE_FRAME_WORDS_MAX)
         return NULL;
@@ -387,25 +366,25 @@ le_gen_direct_table(PyCodeObject *co, le_code_extra_t *x)
         x->unresumable = 1;
         return NULL;
     }
-    if (x->direct != NULL)
-        return x->direct;
-    n = le_gen_direct_slots(co);
+    if (x->layout != NULL)
+        return x->layout;
+    n = le_gen_layout_slots(co);
     t = PyMem_Calloc(
-        1, offsetof(le_gen_direct_t, entries) + n * sizeof(code_t *));
+        1, offsetof(le_gen_layout_t, entries) + n * sizeof(code_t *));
     if (t == NULL)
         return NULL;
     if ((t->blocks = PyMem_Calloc(n, sizeof(CodeBufferObject *))) == NULL) {
         PyMem_Free(t);
         return NULL;
     }
-    return x->direct = t;
+    return x->layout = t;
 }
 
 DEFINEFN void
-le_gen_direct_clear(PyCodeObject *co, le_code_extra_t *x)
+le_gen_layout_clear(PyCodeObject *co, le_code_extra_t *x)
 {
-    le_gen_direct_t *t = x->direct;
-    long n = le_gen_direct_slots(co);
+    le_gen_layout_t *t = x->layout;
+    long n = le_gen_layout_slots(co);
     if (t == NULL)
         return;
     /* the globals and builtins are kept: a generator record made for them
@@ -414,46 +393,11 @@ le_gen_direct_clear(PyCodeObject *co, le_code_extra_t *x)
     memset(t->blocks, 0, n * sizeof(CodeBufferObject *));
 }
 
-static CodeBufferObject *
-gen_entry(le_frame_t *f, le_code_extra_t *x, le_gen_direct_t *t, int nstack);
-
-/* The compiled entry to resume the generator's frame 'f' with, compiled
-   now if needed, or NULL to run it interpreted; 'x' is its code's record,
-   if it has one. 'nstack' items are on its stack under the value sent. */
-static inline CodeBufferObject *
-le_gen_to_run(PyThreadState *tstate, le_frame_t *f, le_code_extra_t *x,
-              int nstack)
-{
-    PyCodeObject *co = le_frame_code(f);
-    PyObject *globals = le_frame_globals(f), *builtins = le_frame_builtins(f);
-    le_gen_direct_t *t;
-    /* as le_code_to_run; and ceval's test of eval_breaker as it resumes
-       the frame, whose exception the frame's own handlers may catch, is
-       left to ceval */
-    if (le_tracing_now(tstate, co) || le_frame_locals(f) != NULL ||
-        le_code_nlocalsplus(co) + co->co_stacksize > LE_FRAME_WORDS_MAX ||
-        le_eval_breaker_pending(tstate))
-        return NULL;
-    if (x == NULL && (x = le_code_extra(co)) == NULL) {
-        PyErr_Clear(); /* out of memory */
-        return NULL;
-    }
-    x->cold = 0;
-    t = le_gen_direct_table(co, x);
-    if (t == NULL)
-        return NULL;
-    if (t->globals == NULL) {
-        t->globals = globals;
-        t->builtins = builtins;
-    }
-    return gen_entry(f, x, t, nstack);
-}
-
 /* the entry of the table 't' of the frame 'f''s code, whose record is 'x',
    at the frame's place, compiled now if this place has never resumed, for
    a frame with 'nstack' items on its stack; or NULL */
 static CodeBufferObject *
-gen_entry(le_frame_t *f, le_code_extra_t *x, le_gen_direct_t *t, int nstack)
+gen_entry(le_frame_t *f, le_code_extra_t *x, le_gen_layout_t *t, int nstack)
 {
     CodeBufferObject **blocks, *codebuf;
     long i;
@@ -462,7 +406,7 @@ gen_entry(le_frame_t *f, le_code_extra_t *x, le_gen_direct_t *t, int nstack)
         !le_frame_iterators_real(f, nstack))
         return NULL;
     blocks = t->blocks;
-    i = le_gen_direct_index(f);
+    i = le_gen_layout_index(f);
     if (blocks[i] != NULL)
         return blocks[i] == (CodeBufferObject *)Py_None ? NULL : blocks[i];
 #if !LE_HAS_EXCEPTION_TABLE
@@ -502,14 +446,14 @@ le_agen_parked_take(PyObject *gen)
 #endif
 }
 
-/* As LeCode_Run, for a resumable generator's frame, whose compiled code is
-   given the frame and the value 'sent', which it takes, and reads the
-   frame's words itself (vcompiler.c:PsycoObject_FromGenFrame). The frame
-   is left paused at a yield, or ended (le_gen_frame_end); gen_send_ex does
-   the rest, with le_gen_frame_leave where the evaluator pops frames. */
+/* As LeCode_Run, for a face's frame, whose compiled code is given the
+   frame and the value 'sent', which it takes, and reads the frame's words
+   itself (vcompiler.c:PsycoObject_FromGenFrame). The frame is left paused
+   at a yield, or ended (le_gen_frame_end); gen_send_ex does the rest, with
+   le_gen_frame_leave where the evaluator pops frames. */
 static inline PyObject *
-LeGen_Run(PyThreadState *tstate, CodeBufferObject *codebuf, le_frame_t *f,
-          PyObject *sent)
+face_run(PyThreadState *tstate, CodeBufferObject *codebuf, le_frame_t *f,
+         PyObject *sent)
 {
     stack_frame_info_t *no_frames = (stack_frame_info_t *)-1;
     stack_frame_info_t **finfo = &no_frames;
@@ -551,31 +495,92 @@ LeGen_Run(PyThreadState *tstate, CodeBufferObject *codebuf, le_frame_t *f,
     return result;
 }
 
-/* A plain generator's or a coroutine's frame 'f' resumed compiled, whose
-   code's record is 'x' (or NULL), if its resume there is compiled: 1 with
-   what the run gave in '*result', else 0 */
-static inline int
-gen_resume_compiled(PyThreadState *tstate, le_frame_t *f, le_code_extra_t *x,
-                    PyObject **result)
+/* the entry to step the face's frame 'f' with when its place's entry
+   isn't compiled yet, or its code's table can't be read at once: as
+   le_code_to_run finds a function's, compiled now; NULL to step it in
+   ceval. 'x' is its code's record, if it has one; 'nstack' items are on
+   its stack under the value sent. */
+static __attribute__((noinline)) CodeBufferObject *
+face_entry(le_frame_t *f, le_code_extra_t *x, int nstack)
 {
-    int pushed = le_gen_frame_sent_pushed(f);
-    int nstack = le_frame_stack_depth(f) - pushed;
-    CodeBufferObject *resume = le_gen_to_run(tstate, f, x, nstack);
+    PyCodeObject *co = le_frame_code(f);
+    le_gen_layout_t *t;
+    if (le_code_nlocalsplus(co) + co->co_stacksize > LE_FRAME_WORDS_MAX)
+        return NULL;
+    if (x == NULL && (x = le_code_extra(co)) == NULL) {
+        PyErr_Clear(); /* out of memory */
+        return NULL;
+    }
+    x->cold = 0;
+    t = le_gen_layout_of(co, x);
+    if (t == NULL) {
+        if (x->unresumable) {
+            /* generators stepped in a loop are mostly of one code: the
+               last one found not resumable is answered without its
+               record */
+            le_gen_interpreted = co;
+            le_gen_interpreted_x = x;
+        }
+        return NULL;
+    }
+    if (t->globals == NULL) {
+        t->globals = le_frame_globals(f);
+        t->builtins = le_frame_builtins(f);
+    }
+    return gen_entry(f, x, t, nstack);
+}
+
+/* How the hook steps a face: a generator's, coroutine's or async
+   generator's frame 'f' that gen_send_ex2 (gen_send_ex before 3.11) runs,
+   not thrown into. FACE_RAN with what the step gave in '*result': its
+   compiled entry at its place ran on it, compiled now on the place's
+   first step. FACE_THROW where a pending event raised as it was handled
+   first, as ceval's resume handles it: ceval throws that in at the place.
+   FACE_CEVAL where ceval steps it: tracing, frame locals made, code that
+   runs interpreted, or globals other than the table's. */
+enum { FACE_CEVAL, FACE_RAN, FACE_THROW };
+
+static inline int
+face_step(PyThreadState *tstate, le_frame_t *f, PyObject **result)
+{
+    PyCodeObject *co = le_frame_code(f);
+    int pushed, nstack;
+    le_code_extra_t *x;
+    le_gen_layout_t *t;
+    CodeBufferObject *entry = NULL;
     PyObject *sent;
-    if (resume == NULL)
-        return 0;
+    if (co == le_gen_interpreted || !le_frame_is_gen(f) ||
+        le_tracing_now(tstate, co) || le_frame_locals(f) != NULL)
+        return FACE_CEVAL;
+    pushed = le_gen_frame_sent_pushed(f);
+    nstack = le_frame_stack_depth(f) - pushed;
+    x = le_code_extra_get(co);
+    t = x != NULL ? x->layout : NULL;
+    if (t != NULL && t->globals == le_frame_globals(f) &&
+        t->builtins == le_frame_builtins(f))
+        entry = t->blocks[le_gen_layout_index(f)];
+    if (entry == NULL || !le_frame_iterators_real(f, nstack))
+        entry = face_entry(f, x, nstack);
+    else if (entry == (CodeBufferObject *)Py_None)
+        entry = NULL;
+    else
+        x->cold = 0;
+    if (entry == NULL)
+        return FACE_CEVAL;
+    if (le_eval_breaker_pending(tstate) &&
+        le_eval_breaker_at_entry(tstate, co) < 0)
+        return FACE_THROW;
     /* the value sent, as gen_send_ex pushed it, or None */
     if (pushed) {
-        sent = le_frame_word_take(
-            f, le_code_nlocalsplus(le_frame_code(f)) + nstack);
+        sent = le_frame_word_take(f, le_code_nlocalsplus(co) + nstack);
         le_gen_frame_set_depth(f, nstack);
     }
     else {
         sent = Py_None;
         Py_INCREF(sent);
     }
-    *result = LeGen_Run(tstate, resume, f, sent);
-    return 1;
+    *result = face_run(tstate, entry, f, sent);
+    return FACE_RAN;
 }
 
 #if LE_ENTERS_FUNCTIONS_FRAMELESS
@@ -919,77 +924,15 @@ eval_from_callee(PyThreadState *ts, le_frame_t *f, int throwflag)
 }
 #endif
 
-/* a plain generator's or a coroutine's frame, resumed, whose code's
-   record is 'x' (or NULL) */
-static __attribute__((noinline)) PyObject *
-LeGen_Eval(PyThreadState *tstate, le_frame_t *frame, le_code_extra_t *x)
-{
-    PyObject *result;
-    if (gen_resume_compiled(tstate, frame, x, &result))
-        return result;
-    return original_eval_frame(tstate, frame, 0);
-}
-
 #if LE_HAS_INTERPRETER_FRAME
-#if LE_HAS_EVAL_FRAME_POPS
-/* exported by CPython, declared in its internal headers where it has them */
-PyAPI_FUNC(int) _PyGen_SetStopIterationValue(PyObject *);
-#else
-/* A generator's run that ended (returned or raised) in le_gen_iternext,
+#if !LE_HAS_EVAL_FRAME_POPS
+/* A generator's run that ended (returned or raised) in a direct step,
    left for gen_send_ex2 to finish as it finishes any run: the frame, and
    what the run gave, which the hook gives back at once (LeEval_EvalFrame).
    Not per thread: the GIL is held from setting them to the hook. */
 static le_frame_t *gen_ending_frame;
 static PyObject *gen_ending_result;
 #endif
-
-/* gen_iternext, for compiled code: a generator paused at a yield, or not
-   started, whose resume there is compiled, runs it without gen_send_ex2 and
-   the hook, doing what gen_send_ex2 does around the run. A run that ends
-   is finished by gen_send_ex2 itself, or where the evaluator pops frames
-   (and the run leaves the frame as ceval does), as gen_iternext finishes
-   it. Anything else goes to gen_iternext. */
-DEFINEFN PyObject *
-le_gen_iternext(PyObject *self)
-{
-    PyGenObject *gen = (PyGenObject *)self;
-    le_frame_t *f =
-        (le_frame_t *)((char *)gen + offsetof(PyGenObject, gi_iframe));
-    PyThreadState *ts;
-    le_code_extra_t *x;
-    CodeBufferObject *resume;
-    PyObject *result;
-    if (gen->gi_frame_state >= FRAME_EXECUTING || !gen_may_resume(f, 0, &x))
-        return PyGen_Type.tp_iternext(self);
-    ts = PyThreadState_GET();
-    resume = le_gen_to_run(ts, f, x, le_frame_stack_depth(f));
-    if (resume == NULL)
-        return PyGen_Type.tp_iternext(self);
-    gen->gi_exc_state.previous_item = ts->exc_info;
-    ts->exc_info = &gen->gi_exc_state;
-    gen->gi_frame_state = FRAME_EXECUTING;
-    /* the value sent, as gen_send_ex2 sends it */
-    Py_INCREF(Py_None);
-    result = LeGen_Run(ts, resume, f, Py_None);
-#if LE_HAS_EVAL_FRAME_POPS
-    if (LE_GEN_PAUSED(gen->gi_frame_state) || result == NULL)
-        return result;
-    if (result != Py_None)
-        _PyGen_SetStopIterationValue(result);
-    Py_DECREF(result);
-    return NULL;
-#else
-    ts->exc_info = gen->gi_exc_state.previous_item;
-    gen->gi_exc_state.previous_item = NULL;
-    f->previous = NULL;
-    if (LE_GEN_PAUSED(gen->gi_frame_state))
-        return result;
-    gen->gi_frame_state = FRAME_SUSPENDED;
-    gen_ending_frame = f;
-    gen_ending_result = result;
-    return PyGen_Type.tp_iternext(self);
-#endif
-}
 
 #if !LE_HAS_EVAL_FRAME_POPS
 /* A direct step's run of 'gen' that returned, its frame 'f' unlinked,
@@ -1018,17 +961,28 @@ gen_returned_clear(PyGenObject *gen, le_frame_t *f)
 #endif
 
 /* The rest of a step compiled code made itself (psyfunc.c:psyco_gen_step)
-   whose run didn't pause at a yield in compiled code, as le_gen_iternext
-   finishes a run of LeGen_Run: here the frame was never the thread's
-   innermost, and the depth is counted back already. Where ceval ran it on
+   whose run didn't pause at a yield in compiled code, as gen_send_ex2
+   finishes a run: here the frame was never the thread's innermost, and
+   the depth is counted back already. Where ceval ran it on
    (psyco_resume_run) and the evaluator pops frames, ceval has left it as
-   gen_send_ex2 expects, its exception state unlinked. */
+   gen_send_ex2 expects, its exception state unlinked. A record that
+   didn't escape is finished by genrecord.c. */
 DEFINEFN PyObject *
-le_gen_direct_end(PyThreadState *ts, PyObject *self, PyObject *result)
+le_gen_step_end(PyThreadState *ts, PyObject *self, PyObject *result)
 {
     PyGenObject *gen = (PyGenObject *)self;
     le_frame_t *f =
         (le_frame_t *)((char *)gen + offsetof(PyGenObject, gi_iframe));
+    if (Py_TYPE(self) == &le_gen_record_type) {
+        int paused;
+        result = le_gen_record_finish(ts, self, result, &paused);
+        if (paused || result == NULL)
+            return result;
+        if (result != Py_None)
+            _PyGen_SetStopIterationValue(result);
+        Py_DECREF(result);
+        return NULL;
+    }
 #if LE_HAS_EVAL_FRAME_POPS
     if (gen->gi_exc_state.previous_item != NULL) {
         le_gen_frame_end(f, result);
@@ -1063,17 +1017,18 @@ le_gen_direct_end(PyThreadState *ts, PyObject *self, PyObject *result)
 /* gen_iternext and gen_send differ only in a return of None, where
    send raises StopIteration */
 DEFINEFN PyObject *
-le_gen_direct_send_end(PyThreadState *ts, PyObject *self, PyObject *result)
+le_gen_step_send_end(PyThreadState *ts, PyObject *self, PyObject *result)
 {
-    result = le_gen_direct_end(ts, self, result);
+    result = le_gen_step_end(ts, self, result);
     if (result == NULL && !PyErr_Occurred())
         PyErr_SetNone(PyExc_StopIteration);
     return result;
 }
 
-DEFINEFN int
-le_gen_direct_send_status(PyThreadState *ts, PyObject *self, PyObject *result,
-                          PyObject *out[])
+/* le_gen_step_send_status of a generator, not a record */
+static __attribute__((noinline)) int
+gen_step_send_status(PyThreadState *ts, PyObject *self, PyObject *result,
+                     PyObject *out[])
 {
     PyGenObject *gen = (PyGenObject *)self;
     le_frame_t *f =
@@ -1101,7 +1056,7 @@ le_gen_direct_send_status(PyThreadState *ts, PyObject *self, PyObject *result,
         out[0] = result;
         return 0;
     }
-    /* gen_send_ex2 finishes the run, as for le_gen_direct_end, sending
+    /* gen_send_ex2 finishes the run, as for le_gen_step_end, sending
        None as the hook takes it back: through the generator type's
        am_send, which an async generator, laid out as one, lacks */
     gen->gi_frame_state = FRAME_SUSPENDED;
@@ -1112,6 +1067,30 @@ le_gen_direct_send_status(PyThreadState *ts, PyObject *self, PyObject *result,
         return -1;
     return r == PYGEN_NEXT;
 #endif
+}
+
+/* le_gen_step_send_status, inlined into a chain's steps, whose levels are
+   records but where one escaped */
+static inline int
+step_send_status(PyThreadState *ts, PyObject *self, PyObject *result,
+                 PyObject *out[])
+{
+    if (Py_TYPE(self) == &le_gen_record_type) {
+        int paused;
+        result = le_gen_record_finish(ts, self, result, &paused);
+        if (result == NULL)
+            return -1;
+        out[0] = result;
+        return paused;
+    }
+    return gen_step_send_status(ts, self, result, out);
+}
+
+DEFINEFN int
+le_gen_step_send_status(PyThreadState *ts, PyObject *self, PyObject *result,
+                        PyObject *out[])
+{
+    return step_send_status(ts, self, result, out);
 }
 #endif
 
@@ -1152,7 +1131,8 @@ static PyObject *
 LeEval_EvalFrame(PyThreadState *tstate, le_frame_t *frame, int throwflag)
 {
     if (le_frame_code(frame)->co_flags & LE_GENERATOR_FLAGS) {
-        le_code_extra_t *x;
+        PyObject *result;
+        int how;
 #if LE_HAS_INTERPRETER_FRAME && !LE_HAS_EVAL_FRAME_POPS
         if (frame == gen_ending_frame) {
             /* the value gen_send_ex2 sent */
@@ -1164,9 +1144,21 @@ LeEval_EvalFrame(PyThreadState *tstate, le_frame_t *frame, int throwflag)
 #endif
 #if LE_HAS_INTERPRETER_FRAME
         le_frame_t *back = le_frame_current(tstate);
-        PyObject *result = gen_may_resume(frame, throwflag, &x)
-                               ? LeGen_Eval(tstate, frame, x)
-                               : original_eval_frame(tstate, frame, throwflag);
+        if (!throwflag && !le_frame_is_gen(frame)) {
+            /* the call of a generator function: LeJIT makes its face */
+            bool made;
+#if LE_HAS_EVAL_FRAME_POPS
+            result = le_face_of_call(tstate, frame, frame_done, &made);
+#else
+            result = le_face_of_call(tstate, frame, NULL, &made);
+#endif
+            if (made)
+                return result;
+        }
+        how = throwflag ? FACE_CEVAL : face_step(tstate, frame, &result);
+        if (how != FACE_RAN)
+            result = original_eval_frame(tstate, frame,
+                                         throwflag || how == FACE_THROW);
         /* a frame object that outlives its generator's ended run has its
            caller's frame object as f_back (the first run, which makes the
            generator, runs on the thread's frame) */
@@ -1176,9 +1168,11 @@ LeEval_EvalFrame(PyThreadState *tstate, le_frame_t *frame, int throwflag)
         return result;
 #else
         /* gen_send_ex unlinks the frame's f_back after each run */
-        if (gen_may_resume(frame, throwflag, &x))
-            return LeGen_Eval(tstate, frame, x);
-        return original_eval_frame(tstate, frame, throwflag);
+        how = throwflag ? FACE_CEVAL : face_step(tstate, frame, &result);
+        if (how == FACE_RAN)
+            return result;
+        return original_eval_frame(tstate, frame,
+                                   throwflag || how == FACE_THROW);
 #endif
     }
     return LeFunc_Eval(tstate, frame, throwflag);
@@ -1214,17 +1208,6 @@ typedef PyObject *(*le_eval_frame_fn)(PyFrameObject *, int);
 
 static le_eval_frame_fn original_eval_frame = NULL;
 
-/* a plain generator's or a coroutine's frame, resumed, whose code's
-   record is 'x' (or NULL) */
-static __attribute__((noinline)) PyObject *
-LeGen_Eval(PyFrameObject *frame, le_code_extra_t *x)
-{
-    PyObject *result;
-    if (gen_resume_compiled(PyThreadState_GET(), frame, x, &result))
-        return result;
-    return original_eval_frame(frame, 0);
-}
-
 /* any other frame */
 static __attribute__((noinline)) PyObject *
 LeFunc_Eval(PyFrameObject *frame, int throwflag)
@@ -1248,10 +1231,12 @@ static PyObject *
 LeEval_EvalFrame(PyFrameObject *frame, int throwflag)
 {
     if (frame->f_code->co_flags & LE_GENERATOR_FLAGS) {
-        le_code_extra_t *x;
-        if (gen_may_resume(frame, throwflag, &x))
-            return LeGen_Eval(frame, x);
-        return original_eval_frame(frame, throwflag);
+        PyObject *result;
+        int how = throwflag ? FACE_CEVAL
+                            : face_step(PyThreadState_GET(), frame, &result);
+        if (how == FACE_RAN)
+            return result;
+        return original_eval_frame(frame, throwflag || how == FACE_THROW);
     }
     return LeFunc_Eval(frame, throwflag);
 }
@@ -1276,13 +1261,6 @@ le_eval_frame_default(le_frame_t *f)
 #endif
 
 #if !LE_HAS_INTERPRETER_FRAME
-/* gen_iternext, for compiled code: gen_send_ex runs a compiled resume
-   through the hook */
-DEFINEFN PyObject *
-le_gen_iternext(PyObject *self)
-{
-    return PyGen_Type.tp_iternext(self);
-}
 
 /* The rest of a step compiled code made itself (psyfunc.c:psyco_gen_step)
    whose run didn't pause at a yield in compiled code, as gen_send_ex
@@ -1320,7 +1298,7 @@ gen_direct_finish(PyThreadState *ts, PyGenObject *gen, PyObject *result)
 }
 
 DEFINEFN PyObject *
-le_gen_direct_end(PyThreadState *ts, PyObject *self, PyObject *result)
+le_gen_step_end(PyThreadState *ts, PyObject *self, PyObject *result)
 {
     if (gen_direct_finish(ts, (PyGenObject *)self, result) || result == NULL)
         return result;
@@ -1331,17 +1309,17 @@ le_gen_direct_end(PyThreadState *ts, PyObject *self, PyObject *result)
 }
 
 DEFINEFN PyObject *
-le_gen_direct_send_end(PyThreadState *ts, PyObject *self, PyObject *result)
+le_gen_step_send_end(PyThreadState *ts, PyObject *self, PyObject *result)
 {
-    result = le_gen_direct_end(ts, self, result);
+    result = le_gen_step_end(ts, self, result);
     if (result == NULL && !PyErr_Occurred())
         PyErr_SetNone(PyExc_StopIteration);
     return result;
 }
 
 DEFINEFN int
-le_gen_direct_send_status(PyThreadState *ts, PyObject *self, PyObject *result,
-                          PyObject *out[])
+le_gen_step_send_status(PyThreadState *ts, PyObject *self, PyObject *result,
+                        PyObject *out[])
 {
     int paused = gen_direct_finish(ts, (PyGenObject *)self, result);
     if (result == NULL)
@@ -1349,6 +1327,9 @@ le_gen_direct_send_status(PyThreadState *ts, PyObject *self, PyObject *result,
     out[0] = result;
     return paused;
 }
+#endif
+#if !LE_HAS_INTERPRETER_FRAME
+#define step_send_status le_gen_step_send_status
 #endif
 
 /* A paused chain of records stepped at its innermost: the levels between
@@ -1482,10 +1463,10 @@ static CodeBufferObject *
 chain_entry(le_frame_t *f)
 {
     le_code_extra_t *x = le_code_extra_get(le_frame_code(f));
-    if (x == NULL || x->direct == NULL || x->merge_points == NULL ||
+    if (x == NULL || x->layout == NULL || x->merge_points == NULL ||
         (x->cold = 0) || le_frame_locals(f) != NULL)
         return NULL;
-    return gen_entry(f, x, x->direct, le_frame_stack_depth(f));
+    return gen_entry(f, x, x->layout, le_frame_stack_depth(f));
 }
 
 /* One step of the paused level 'g' from C, as compiled code makes it
@@ -1532,11 +1513,7 @@ chain_run(PyThreadState *ts, PyGenObject *g, PyObject *sent, PyObject *out[])
     args[1] = (long)sent;
     result = psyco_processor_run(codebuf, args, &finfo);
     run_leave(ts, &fr);
-#if LE_HAS_INTERPRETER_FRAME
-    return le_gen_record_send_status(ts, (PyObject *)g, result, out);
-#else
-    return le_gen_direct_send_status(ts, (PyObject *)g, result, out);
-#endif
+    return step_send_status(ts, (PyObject *)g, result, out);
 }
 
 /* The level 'p' can't run compiled (chain_run) where the level 'e' its
@@ -1844,7 +1821,7 @@ chain_levels_to(PyGenObject *top, PyGenObject *inner, PyGenObject **lv)
    (chain_levels_to), ended with 'result': as le_iter_send, with its
    function in '*func' (a reference, or NULL where the frame doesn't name
    it) */
-static int
+static inline __attribute__((always_inline)) int
 chain_inner_ended(PyThreadState *ts, PyGenObject **lv, int k, PyObject *result,
                   PyObject **func, PyObject *out[])
 {
@@ -1852,11 +1829,10 @@ chain_inner_ended(PyThreadState *ts, PyGenObject **lv, int k, PyObject *result,
     int st;
 #if LE_HAS_INTERPRETER_FRAME
     *func = Py_NewRef((PyObject *)le_frame_function(CHAIN_FRAME(lv[k])));
-    st = le_gen_record_send_status(ts, inner, result, out);
 #else
     *func = NULL;
-    st = le_gen_direct_send_status(ts, inner, result, out);
 #endif
+    st = step_send_status(ts, inner, result, out);
     chain_ran(lv[k], (PyObject *)lv[0]);
     return st;
 }

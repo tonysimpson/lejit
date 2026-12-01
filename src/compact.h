@@ -25,11 +25,15 @@ typedef struct {
    for good: the slots are the class's (Objects/pobject.c:layout_slot), and
    'order' the order they were set in, as CPython's instance dict keeps
    it: 0 for slot order, else the slots packed 4 bits each, first set
-   first. */
+   first. 'reserved' is 1 where id() took the instance's address while it
+   was virtual: the word after its slots then holds the placeholder at
+   that address (idslots.c), with its reference, until it is made real
+   there. */
 typedef struct {
     PyTypeObject *tp;
     Py_ssize_t nslots;
     uintptr_t order;
+    uintptr_t reserved;
 } le_layout_t;
 
 #define LE_COMPACT_TAG 1
@@ -58,8 +62,29 @@ typedef struct {
    might not see one of their stacks doesn't happen. */
 EXTERNVAR long le_compact_holds;
 
+/* How many blocks were ever made: each block's number is this once it
+   is made. A frame given no compact instance owns every block its thread
+   makes after its mark, this number read before its first: real objects
+   never refer to compact ones, and a frame can link a block only into
+   blocks it made or was given. So where it returns anything but a compact
+   instance, or leaves by an exception, they are dead, and
+   le_compact_region_free(mark) frees them, dropping what they held, as a
+   decref of their objects would at that return. A frame returning a
+   compact instance gives its mark with it instead
+   (pobject.c:PsycoRegion_Adopt). */
+EXTERNVAR uintptr_t le_compact_seq;
+EXTERNFN void
+le_compact_region_free(uintptr_t mark);
+
 EXTERNFN le_layout_t *
 le_layout(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order);
+/* le_layout_reserved: the layout like 'l' with a reserved address; NULL
+   with a MemoryError. le_compact_address: the address block c's object
+   has, or will have once real, or 0 where none is reserved. */
+EXTERNFN le_layout_t *
+le_layout_reserved(le_layout_t *l);
+EXTERNFN uintptr_t
+le_compact_address(le_compact_t *c);
 EXTERNFN le_compact_t *
 le_compact_new(le_layout_t *layout);
 EXTERNFN PyObject *

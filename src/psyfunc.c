@@ -809,6 +809,12 @@ call_with_inline_frame(PsycoObject *po, struct fncall_arg_s *fncall,
     v->array->items[LOC_INLINE_FUNC] = fixed_item(inline_func_item(po, vfunc));
     v->array->items[LOC_INLINE_CONT] = inline_cont_new(cont, step);
     fncall_store_arguments(fncall, v->array->items + TOTAL_LOC_INLINE);
+    /* given no compact or virtual instance, it frees the blocks made under
+       it as it leaves (Objects/pobject.c:PsycoRegion_Leave) */
+    if (!(fncall->co->co_flags & LE_BODY_FLAGS) &&
+        !PsycoInstance_Shared(fncall->inputvinfos))
+        v->array->items[TOTAL_LOC_INLINE + INDEX_LOC_REGION] =
+            PsycoRegion_New();
     array_release(fncall->inputvinfos);
     PycException_Raise(po, vinfo_new(VirtualTime_New(&EInline)), v);
     return NULL;
@@ -2183,10 +2189,13 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         if (vfunc != NULL && is_compiletime(vfunc->source))
             finfo->func =
                 (PyFunctionObject *)CompileTime_Get(vfunc->source)->value;
-        if (held) {
+        /* a frame given no compact instance frees the blocks made under
+           it as it returns (compact.h:le_compact_seq) */
+        if (held)
             mypo->pr.instances = 1;
-            PsycoInstance_Given(mypo);
-        }
+        if (!(held && PsycoInstance_Given(mypo)) &&
+            !(co->co_flags & LE_BODY_FLAGS))
+            mypo->vlocals.items[INDEX_LOC_REGION] = PsycoRegion_New();
 
         /* compile the function (this frees mypo) */
         codebuf = compile_callee(mypo, co);
@@ -2536,20 +2545,20 @@ typedef __typeof__(*((PyThreadState *)0)->cframe) le_gen_cframe_t;
 #define TSTATE_exc_info FMUT(DEF_FIELD(PyThreadState, exc_info, NO_PREV_FIELD))
 #define TSTATE_frame FMUT(DEF_FIELD(PyThreadState, frame, NO_PREV_FIELD))
 #endif
-/* a code's table of direct entries (psyco.h:le_gen_direct_t) */
-#define DIRECT_globals FMUT(DEF_FIELD(le_gen_direct_t, globals, NO_PREV_FIELD))
-#define DIRECT_builtins \
-    FMUT(DEF_FIELD(le_gen_direct_t, builtins, NO_PREV_FIELD))
-/* by le_gen_direct_index less one: the place's unit */
-#define DIRECT_entries       \
+/* a code's layout (psyco.h:le_gen_layout_t) */
+#define LAYOUT_globals FMUT(DEF_FIELD(le_gen_layout_t, globals, NO_PREV_FIELD))
+#define LAYOUT_builtins \
+    FMUT(DEF_FIELD(le_gen_layout_t, builtins, NO_PREV_FIELD))
+/* by le_gen_layout_index less one: the place's unit */
+#define LAYOUT_entries       \
     FMUT(DEF_ARRAY(code_t *, \
-                   offsetof(le_gen_direct_t, entries) + sizeof(code_t *)))
+                   offsetof(le_gen_layout_t, entries) + sizeof(code_t *)))
 
 /* What a step reads and writes of a generator, or of a virtual one's
    record (mechanisms/frames.h:le_gen_record_t), which keeps the same
-   fields; and what ends a step that didn't pause in the usual way. The
-   fields of the frame (globals, builtins, locals) are read on the frame's
-   base (gen_frame_base). */
+   fields; both end a step that didn't pause in the usual way with
+   le_gen_step_end and its two forms. The fields of the frame (globals,
+   builtins, locals) are read on the frame's base (gen_frame_base). */
 struct gen_layout {
     defield_t exc_previous, locals, globals, builtins;
 #if LE_HAS_INTERPRETER_FRAME
@@ -2557,12 +2566,11 @@ struct gen_layout {
     long frame_ofs;
 #endif
     long exc_ofs;
-    void *end, *send_end, *send_status;
 };
-static struct gen_layout gen_layout, record_layout;
 /* a record's word that names the record its yield from steps, or its
    chain's top while a chain's step runs it (eval_hook.c) */
 #define GEN_chain FMUT(DEF_FIELD(PyGenObject, gi_weakreflist, NO_PREV_FIELD))
+static struct gen_layout gen_layout, record_layout;
 #if LE_HAS_INTERPRETER_FRAME
 /* a record's words, as its frame's */
 #define REC_words                                                 \
@@ -2571,30 +2579,20 @@ static struct gen_layout gen_layout, record_layout;
 static void
 gen_layouts_init(void)
 {
-    struct gen_layout g = {GEN_exc_previous,
-                           GEN_locals,
-                           GEN_globals,
-                           GEN_builtins,
-                           GEN_frame_state,
-                           GEN_place,
-                           GEN_previous,
+    struct gen_layout g = {
+        GEN_exc_previous, GEN_locals,
+        GEN_globals,      GEN_builtins,
+        GEN_frame_state,  GEN_place,
+        GEN_previous,
 #if LE_HAS_FRAME_STACKREFS
-                           GEN_stackpointer,
+        GEN_stackpointer,
 #else
-                           GEN_stacktop,
+        GEN_stacktop,
 #endif
-                           LE_GEN_FRAME_OFS,
-                           offsetof(PyGenObject, gi_exc_state),
-                           (void *)le_gen_direct_end,
-                           (void *)le_gen_direct_send_end,
-                           (void *)le_gen_direct_send_status};
-    /* a record is laid out as a generator: only the ends differ */
-    struct gen_layout r = g;
-    r.end = (void *)le_gen_record_end;
-    r.send_end = (void *)le_gen_record_send_end;
-    r.send_status = (void *)le_gen_record_send_status;
+        LE_GEN_FRAME_OFS, offsetof(PyGenObject, gi_exc_state)};
+    /* a record is laid out as a generator */
     gen_layout = g;
-    record_layout = r;
+    record_layout = g;
 }
 
 /* the base the fields of the frame of 'vobj', a generator or record, are
@@ -2613,14 +2611,8 @@ static void
 gen_layouts_init(void)
 {
     /* a record is a generator, its runs ended as a generator's */
-    struct gen_layout g = {GEN_exc_previous,
-                           FO_locals,
-                           FO_globals,
-                           FO_builtins,
-                           offsetof(PyGenObject, gi_exc_state),
-                           (void *)le_gen_direct_end,
-                           (void *)le_gen_direct_send_end,
-                           (void *)le_gen_direct_send_status};
+    struct gen_layout g = {GEN_exc_previous, FO_locals, FO_globals,
+                           FO_builtins, offsetof(PyGenObject, gi_exc_state)};
     gen_layout = g;
     record_layout = g;
 }
@@ -2713,12 +2705,12 @@ gen_current_frame(PsycoObject *po, vinfo_t *vts)
 }
 #endif
 
-/* the entry in the table 't' at 'vindex' (le_gen_direct_index), tested:
+/* the entry in the table 't' at 'vindex' (le_gen_layout_index), tested:
    1 with it in '*ventry' if there is one, 0 if none, -1 on error */
 static int
 gen_entry_at(PsycoObject *po, vinfo_t *vt, vinfo_t *vindex, vinfo_t **ventry)
 {
-    vinfo_t *ve = psyco_get_field_array(po, vt, DIRECT_entries, vindex);
+    vinfo_t *ve = psyco_get_field_array(po, vt, LAYOUT_entries, vindex);
     int r;
     if (ve == NULL)
         return -1;
@@ -2731,7 +2723,7 @@ gen_entry_at(PsycoObject *po, vinfo_t *vt, vinfo_t *vindex, vinfo_t **ventry)
     return 1;
 }
 
-/* le_gen_direct_index less one, as DIRECT_entries is indexed, of the
+/* le_gen_layout_index less one, as LAYOUT_entries is indexed, of the
    frame whose base is 'vbase' (gen_frame_base), of code 'co' */
 static vinfo_t *
 gen_direct_index(PsycoObject *po, PyCodeObject *co, vinfo_t *vbase)
@@ -2785,7 +2777,7 @@ gen_value_test(PsycoObject *po, vinfo_t *vg, vinfo_t *vgen, defield_t df,
    isn't the code being compiled. A record already made ('vgen' laid out
    as a record) has its globals and builtins untested: vgen_start made it
    only for the table's, which the table keeps
-   (eval_hook.c:le_gen_direct_clear), and a frame's never change. */
+   (eval_hook.c:le_gen_layout_clear), and a frame's never change. */
 static int
 gen_run_tests(PsycoObject *po, PyCodeObject *co, vinfo_t *vt, vinfo_t *vts,
               vinfo_t *vgen, const struct gen_layout *L, vinfo_t *vg,
@@ -2814,8 +2806,8 @@ gen_run_tests(PsycoObject *po, PyCodeObject *co, vinfo_t *vt, vinfo_t *vts,
     }
     if (L == &record_layout && vg == NULL)
         return 0;
-    tg = psyco_get_field(po, vt, DIRECT_globals);
-    tb = psyco_get_field(po, vt, DIRECT_builtins);
+    tg = psyco_get_field(po, vt, LAYOUT_globals);
+    tb = psyco_get_field(po, vt, LAYOUT_builtins);
     r = tg == NULL || tb == NULL
             ? -1
             : gen_value_test(po, vg, vgen, L->globals, tg, Py_NE);
@@ -2830,14 +2822,14 @@ gen_run_tests(PsycoObject *po, PyCodeObject *co, vinfo_t *vt, vinfo_t *vts,
    generator's record, 'vgen' (laid out as 'L') of code 'co', whose table
    is 't', on the thread state 'vts': 1 if all pass, with the entry to
    call in '*ventry' and the frame's base (gen_frame_base) in '*vbase', 0
-   for the step's fallback instead (anything gen_send_ex2 or le_gen_to_run
+   for the step's fallback instead (anything gen_send_ex2 or face_step
    would do other than run the entry: the generator running or finished,
    or not started when the value sent may not be None, frame locals made,
    gen_run_tests, no entry compiled yet), -1 on error. 'resumed' as for
    gen_run_tests. */
 static int
 gen_step_tests(PsycoObject *po, const struct gen_layout *L, vinfo_t *vgen,
-               PyCodeObject *co, le_gen_direct_t *t, vinfo_t *vts,
+               PyCodeObject *co, le_gen_layout_t *t, vinfo_t *vts,
                bool sends_any, bool resumed, vinfo_t **vbase, vinfo_t **ventry)
 {
     vinfo_t *vt, *vindex, *vb;
@@ -2970,7 +2962,7 @@ record_frees_put(PsycoObject *po, vinfo_t *vwords, vinfo_t *vfunc,
    generator is made real), -1 on error. */
 static int
 vgen_start(PsycoObject *po, vinfo_t *vgen, PyCodeObject *co,
-           le_gen_direct_t *t, vinfo_t *vts, vinfo_t **ventry)
+           le_gen_layout_t *t, vinfo_t *vts, vinfo_t **ventry)
 {
     vinfo_t *vfunc = vgen->array->items[iGENEXPR_FUNC];
     vinfo_t *vglobals = vgen->array->items[iGENEXPR_GLOBALS];
@@ -3357,14 +3349,14 @@ PyAPI_FUNC(int) _PyGen_FetchStopIterationValue(PyObject **);
 /* The rest of a step of the generator 'gen' of 'asend' that compiled code
    (NULL for a virtual one) made itself and whose run didn't pause at a
    yield in compiled code
-   (le_gen_direct_send_status), then what asend() and the await make of
+   (le_gen_step_send_status), then what asend() and the await make of
    it, as le_iter_send would: an async generator that returns raises
    StopAsyncIteration */
 static int
 le_asend_end(PyThreadState *ts, PyObject *gen, PyObject *result,
              PyObject *asend, PyObject *out[])
 {
-    int r = le_gen_direct_send_status(ts, gen, result, out);
+    int r = le_gen_step_send_status(ts, gen, result, out);
     if (r > 0)
         return le_asend_unwrap(gen, asend, out[0], out);
     if (r == 0)
@@ -3447,7 +3439,11 @@ gen_chain_step(PsycoObject *po, vinfo_t *vts, vinfo_t *vobj, vinfo_t *varg,
    levels' code differs, a mark: so that the innermost's code can be
    promoted, the promotion compiling the step again from there (gen_send).
    No field of a run-time record is kept at these indices: only its type
-   and code are. */
+   and code are. The code is a fixed constant, so that the state is never
+   taken for a merge point's that lacks these: deep in a virtual value (a
+   generator a zip or enumerate steps), what a snapshot lacks is otherwise
+   dropped, and the step would start again from the top, counting its
+   levels again, for ever. */
 #define iGEN_CHAIN_INNER (iGEN_CODE + 8)
 #define iGEN_CHAIN_COUNT (iGEN_CHAIN_INNER + 1)
 #define iGEN_CHAIN_CODE (iGEN_CHAIN_INNER + 2)
@@ -3521,7 +3517,7 @@ gen_chain_inner(PsycoObject *po, vinfo_t *vts, vinfo_t *vtop, PyCodeObject *co,
     vinfo_setitem(po, vtop, iGEN_CHAIN_INNER, vinner);
     vinfo_setitem(po, vtop, iGEN_CHAIN_COUNT, chain.vcount);
     vinfo_setitem(po, vtop, iGEN_CHAIN_CODE,
-                  vinfo_new(CompileTime_New((long)co)));
+                  vinfo_new(CompileTime_NewSk(sk_new((long)co, SkFlagFixed))));
     if (chain.mixed)
         vinfo_setitem(po, vtop, iGEN_CHAIN_MIXED, psyco_vi_One());
     v = gen_send(po, vinner, varg, send, out, through_c, NULL, &chain);
@@ -3673,18 +3669,18 @@ step_enter(PsycoObject *po, vinfo_t *vts, int through_c, bool untested)
 }
 
 /* Compiled code's step of the generator 'vgen' (next(), a for loop, or
-   send(varg) when 'varg' isn't NULL), which gen_send_ex2 would run
-   compiled (eval_hook.c:le_gen_iternext): a direct call of the compiled
-   entry at the frame's place, doing what gen_send_ex2 and ceval's
+   send(varg) when 'varg' isn't NULL): the one step, as the eval hook makes
+   it for a face (eval_hook.c:face_step) but made here: a direct call of the
+   compiled entry at the frame's place, doing what gen_send_ex2 and ceval's
    FOR_ITER_GEN do around the run, inline. The frame is linked to the
    thread's innermost and the generator's exception state into the
    thread's, but the frame isn't pushed: the call's record says the body
    runs on it (Python/frames.h:on_gen_frame), so that the frame walk finds
    it there. A pending generator's first step makes it a virtual one
    (vgen_start) and a virtual one's steps run on its record the same way.
-   Anything else is le_gen_iternext's, or for send() the C function 'send'
-   (gen_send), on the real generator. A record a frame word holds
-   (yield_resumable), known by its type, is stepped as a virtual one's,
+   Anything else is the generator type's tp_iternext's, or for send() the
+   C function 'send' (gen_send), on the real generator. A record a frame word
+   holds (yield_resumable), known by its type, is stepped as a virtual one's,
    its fallback on its real generator. With 'out', for yield from's SEND,
    the result is an int, as le_iter_send's: 1 with what the body yielded
    in out's item, 0 with what it returned. 'through_c' how CPython runs the
@@ -3702,7 +3698,7 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     vinfo_t *vprevious = NULL;
     PyObject *o;
     le_code_extra_t *x;
-    le_gen_direct_t *t;
+    le_gen_layout_t *t;
     stack_frame_info_t *finfo;
     Source sources[2];
     bool sends_any;
@@ -3792,7 +3788,7 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
         PyErr_Clear(); /* out of memory */
         goto generic;
     }
-    if ((t = le_gen_direct_table(co, x)) == NULL)
+    if ((t = le_gen_layout_of(co, x)) == NULL)
         goto generic;
 
     vts = le_tstate_load(po);
@@ -4024,15 +4020,16 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
             vinfo_decref(va, po);
         }
         else if (out != NULL)
-            v = psyco_generic_call(po, L->send_status,
+            v = psyco_generic_call(po, le_gen_step_send_status,
                                    CfReturnTypeInt | CfPyErrIfNeg, "vvvA", vts,
                                    vobj, vresult, out);
         else if (varg != NULL)
-            v = psyco_generic_call(po, L->send_end, CfCommonNewRefPyObject,
-                                   "vvv", vts, vobj, vresult);
+            v = psyco_generic_call(po, le_gen_step_send_end,
+                                   CfCommonNewRefPyObject, "vvv", vts, vobj,
+                                   vresult);
         else
-            v = psyco_generic_call(po, L->end, CfCommonIterNext, "vvv", vts,
-                                   vobj, vresult);
+            v = psyco_generic_call(po, le_gen_step_end, CfCommonIterNext,
+                                   "vvv", vts, vobj, vresult);
         vinfo_decref(vts, po);
         vinfo_decref(vresult, po);
         vinfo_decref(vbase, po);
@@ -4161,7 +4158,7 @@ generic:
             vasend != NULL ? vasend : vgen, varg, out);
     if (as_direct)
         return psyco_generic_call(po, le_call_as_direct, CfCommonIterNext,
-                                  "lv", (long)le_gen_iternext, vgen);
+                                  "lv", (long)PyGen_Type.tp_iternext, vgen);
 #endif
     if (out != NULL)
         return psyco_generic_call(po, held ? record_iter_send : le_iter_send,
@@ -4170,8 +4167,8 @@ generic:
     if (varg != NULL)
         return psyco_generic_call(po, send, CfCommonNewRefPyObject, "vv", vgen,
                                   varg);
-    return psyco_generic_call(po, le_gen_iternext, CfCommonIterNext, "v",
-                              vgen);
+    return psyco_generic_call(po, PyGen_Type.tp_iternext, CfCommonIterNext,
+                              "v", vgen);
 }
 
 DEFINEFN

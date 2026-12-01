@@ -4,7 +4,8 @@
 # CPython's: values, which iterator is stepped and when, exceptions and
 # tracebacks from a generator or map's function, the zip used after a
 # break, the order objects die in, frames asked for in a generator's body,
-# and tracing turned on in the loop.
+# tracing turned on in the loop, and generators whose yield from steps
+# another of their own code.
 import sys
 
 LOG = []
@@ -265,6 +266,32 @@ def traced_zip(n):
     return out
 
 
+def leaves(node, path=None):
+    if path is None:
+        path = []
+    path.append(node)
+    if isinstance(node, list):
+        for e in node:
+            yield from leaves(e, path)
+    else:
+        yield node, len(path)
+    path.pop()
+
+
+def recursive(n):
+    # each call steps the yield from chains again, through a zip or
+    # enumerate, from compiled code
+    tree = [[1, [2]], 3]
+    for k in range(n):
+        tree = [tree, k]
+    out = [list(leaves(tree))]
+    for i, (x, depth) in enumerate(leaves(tree)):
+        out.append((i, x, depth))
+    for t in zip(leaves(tree)):
+        out.append(t)
+    return out
+
+
 def paused():
     yield 1
 
@@ -277,17 +304,20 @@ def close_traced():
             events.append(event)
         return tracer
     g = paused()
-    next(g)
     sys.settrace(tracer)
     try:
+        next(g)
+        del events[:]
         g.close()
     finally:
         sys.settrace(None)
     return events
 
 
-# whether CPython's close of a paused generator is traced: some versions
-# close one paused in no try block without running it, tracer or not
+# whether CPython's close of a paused generator, resumed while traced as
+# traced_zip's is, is traced: some versions close one paused in no try
+# block without running it, tracer or not; some ask the code's tools as
+# they were when it last ran
 CLOSE_TRACED = bool(close_traced())
 
 
@@ -299,6 +329,7 @@ CASES = [
     ('finalisers', [(3,)], {}),
     ('frames', [(3,)], {}),
     ('traced', [(3,)], {}),
+    ('recursive', [(0,), (1,), (3,)], {}),
     ('traced_zip', [(3,)],
      {'xfail': 'a generator compiled into its loop, made real by tracing and '
                'dropped paused, is closed with no trace events, as after a '

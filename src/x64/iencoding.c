@@ -1602,7 +1602,10 @@ DEFINEVAR const reg_t psyco_vret_regs[LE_VRET_PARTS] = {
 #define VR_CONST 1   /* value, and the constant's SkFlag... */
 #define VR_PART 2    /* part number, VR_OBJ | VR_NONNEG */
 #define VR_VIRTUAL 3 /* source_virtual_t, item count */
-#define VR_OBJ 1     /* the part is an object; the caller owns it */
+/* last, after the value: the part holding the returning frame's mark,
+   given with a compact instance (Objects/pobject.c:PsycoRegion_Adopt) */
+#define VR_MARK 4
+#define VR_OBJ 1 /* the part is an object; the caller owns it */
 #define VR_NONNEG 2
 /* how many patterns a call site compiles before it makes the rest real */
 #define VR_SITE_PATTERNS 4
@@ -1617,6 +1620,8 @@ typedef struct {
        tuple its items, each a part number or ~ a static object */
     int fast, nfast;
     long fastitems[LE_VRET_PARTS];
+    bool compact;  /* it holds a compact instance */
+    int mark_part; /* VR_MARK's part, or -1 */
 } vret_shape_t;
 #define VRF_NONE 0
 #define VRF_LONG 1 /* fastitems[0] the part holding the value */
@@ -1636,6 +1641,7 @@ struct vr_walk {
     int nparts;
     vinfo_t *virtuals[VR_NODES];
     int nvirtuals;
+    bool compact;
 };
 
 /* an object a pattern may name: one that lives for good */
@@ -1712,12 +1718,9 @@ vr_walk(struct vr_walk *w, vinfo_t *vi, bool obj, int level)
         default: {
             source_virtual_t *sv = VirtualTime_Get(vi->source);
             int i, n = vi->array->count;
+            bool compact = PsycoInstance_IsCompact(vi);
             /* a shared tuple's identity may already be held by a caller */
-            /* a compact instance is returned real: a caller holding its
-               block would have to make it real before its calls that may
-               run Python (pobject.c:PsycoInstance_MakeReal) */
             if (sv->direct_compute_fn == NULL || level >= VR_DEPTH ||
-                PsycoInstance_IsCompact(vi) ||
                 psyco_vsource_cc(vi->source) != CC_ALWAYS_FALSE ||
                 psyco_frame_word_index(vi) >= 0 || PsycoTuple_IsShared(vi))
                 return false;
@@ -1729,10 +1732,22 @@ vr_walk(struct vr_walk *w, vinfo_t *vi, bool obj, int level)
             w->virtuals[w->nvirtuals++] = vi;
             if (!vr_add(w, VR_VIRTUAL, (long)sv, n))
                 return false;
+            w->compact |= compact;
             for (i = 0; i < n; i++) {
                 long mask = sv->pyobject_mask;
                 bool o = i < LONG_BIT - 1 ? (mask >> i) & 1 : mask < 0;
-                if (!vr_walk(w, vi->array->items[i], o, level + 1))
+                vinfo_t *item = vi->array->items[i];
+                /* a compact instance's known class, a heap type: the
+                   callee's code keeps it alive while it returns it, and
+                   the caller's code its own reference */
+                if (compact && i == iOB_TYPE && is_compiletime(item->source)) {
+                    if (!vr_add(w, VR_CONST,
+                                CompileTime_Get(item->source)->value,
+                                SkFlagPyObj))
+                        return false;
+                    continue;
+                }
+                if (!vr_walk(w, item, o, level + 1))
                     return false;
             }
             return true;
@@ -1844,6 +1859,9 @@ vr_intern(struct vr_walk *w)
         memcpy(sh->items, w->items, w->count * sizeof(long));
         memcpy(sh->pflags, w->pflags, sizeof(sh->pflags));
         sh->made = vr_made(sh->items, &k, parts);
+        sh->compact = w->compact;
+        sh->mark_part =
+            k < w->count && w->items[k] == VR_MARK ? (int)w->items[k + 1] : -1;
         vr_fast(sh);
         for (j = 0; j < LE_VRET_PARTS; j++) vinfo_xdecref(parts[j], NULL);
         pattern = vret_count;
@@ -1862,11 +1880,29 @@ psyco_vret_prepare(PsycoObject *po, vinfo_t *retval)
     long pattern;
     int j;
     w.count = w.nparts = w.nvirtuals = 0;
+    w.compact = false;
     if (!vr_walk(&w, retval, true, 0) || w.nvirtuals == 0)
         return 0;
+    if (w.compact) {
+        /* the blocks made under this frame live on in the caller's
+           region, which takes this frame's mark */
+        vinfo_t *mark = PsycoRegion_Mark(po);
+        if (mark != NULL) {
+            int k = w.nparts;
+            if (k == LE_VRET_PARTS)
+                return 0;
+            w.parts[k] = mark;
+            w.pflags[k] = 0;
+            w.nparts++;
+            if (!vr_add(&w, VR_MARK, k, 0))
+                return 0;
+        }
+    }
     pattern = vr_intern(&w);
     if (pattern == 0)
         return 0;
+    if (!w.compact && !PsycoRegion_Free(po))
+        return -1;
     BEGIN_CODE
     if (psyco_xmm_live(po))
         XMM_SPILL();
@@ -1944,6 +1980,9 @@ psyco_vret_box(long pattern, long *parts)
     for (j = 0; j < sh->nparts; j++)
         if (sh->pflags[j] & VR_OBJ)
             Py_DECREF((PyObject *)parts[j]);
+    /* C gets the real object: the returning frame's blocks are dead */
+    if (sh->mark_part >= 0)
+        le_compact_region_free((uintptr_t)parts[sh->mark_part]);
     return o;
 }
 
@@ -2037,6 +2076,16 @@ vret_received(PsycoObject *po, int through_c)
         vinfo_t *parts[LE_VRET_PARTS] = {NULL};
         int i = 0;
         vresult = vr_received_value(po, sh->items, &i, parts);
+        if (sh->compact)
+            po->pr.instances = 1;
+        if (sh->mark_part >= 0) {
+            reg_t rg;
+            BEGIN_CODE
+            NEED_FREE_REG(rg);
+            MOV_R_R(rg, psyco_vret_regs[sh->mark_part]);
+            END_CODE
+            PsycoRegion_Adopt(po, new_rtvinfo(po, rg, false, true));
+        }
     }
     if (!psyco_leave_recursive_call(po, through_c)) {
         vinfo_decref(vresult, po);

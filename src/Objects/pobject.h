@@ -504,6 +504,11 @@ PsycoInstance_Address(PsycoObject *po, vinfo_t *v);
    an exception. */
 EXTERNFN bool
 PsycoInstance_IsCompact(vinfo_t *v);
+/* the address compact instance v has, or will have once real, a new
+   reference; where its block has none reserved, v made real and given
+   back, a new reference; NULL on an error */
+EXTERNFN vinfo_t *
+PsycoInstance_CompactAddress(PsycoObject *po, vinfo_t *v);
 EXTERNFN bool
 PsycoInstance_LoopHead(PsycoObject *po);
 /* Before a compiled call that isn't inlined, or a call to C, which may run
@@ -519,19 +524,54 @@ PsycoInstance_MakeCompact(PsycoObject *po, vinfo_array_t *a);
    holds (compact.h), giving them; PsycoInstance_Release unmarks them
    after. A block another frame made, that frame holds across its own
    call. PsycoInstance_Given: the callee's frame, built, has made none of
-   the compact instances it is given. PsycoInstance_AfterCall, after the
-   call: the compact instances the callee made real, made real here too,
-   with their classes forgotten; false on an error. */
+   the compact instances it is given; whether it is given any.
+   PsycoInstance_AfterCall, after the call: the compact instances the callee
+   made real, made real here too, with their classes forgotten; false on an
+   error. */
 EXTERNFN vinfo_array_t *
 PsycoInstance_Hold(PsycoObject *po, vinfo_array_t *args);
 EXTERNFN void
 PsycoInstance_Release(PsycoObject *po, vinfo_array_t *blocks);
-EXTERNFN void
+EXTERNFN bool
 PsycoInstance_Given(PsycoObject *po);
 EXTERNFN bool
 PsycoInstance_AfterCall(PsycoObject *po, vinfo_array_t *args);
 EXTERNFN int
 le_instance_fill(PyObject *obj, Py_ssize_t s, PyObject *value);
+/* At a return of v that reaches a compact instance, the head of a
+   structure of them: every virtual instance in v made compact, as a
+   call's arguments are (PsycoInstance_MakeCompact), so that a compiled
+   caller is given the blocks; 1, 0 or -1 likewise. */
+EXTERNFN int
+PsycoInstance_ReturnCompact(PsycoObject *po, vinfo_t *v);
+
+/* The blocks of a frame given no compact instance (compact.h:
+   le_compact_seq). PsycoRegion_New: its mark, as it starts (LOC_REGION).
+   PsycoRegion_Mark: the mark of the region this frame's blocks go to,
+   read now if not yet, borrowed; NULL where a caller's holds them.
+   PsycoRegion_Free uses that mark.
+   PsycoRegion_Adopt: a callee's mark, taken (vmark, run-time), given back
+   with a compact instance, becomes this frame's where it has made no
+   block yet. PsycoRegion_Free, as the frame leaves returning no compact
+   instance: its blocks freed, where it made any; false on an error. */
+EXTERNFN vinfo_t *
+PsycoRegion_New(void);
+EXTERNFN vinfo_t *
+PsycoRegion_Mark(PsycoObject *po);
+EXTERNFN void
+PsycoRegion_Adopt(PsycoObject *po, vinfo_t *vmark);
+EXTERNFN bool
+PsycoRegion_Free(PsycoObject *po);
+/* As an inlined frame given no compact instance, whose mark was 'vmark'
+   (taken), has left, returning 'result' or NULL: its blocks go with the
+   result to the frame it returned into where the result holds a compact
+   instance, else are freed. False on an error. */
+EXTERNFN bool
+PsycoRegion_Leave(PsycoObject *po, vinfo_t *vmark, vinfo_t *result);
+/* whether the values in 'a' hold a compact or virtual instance: an
+   inlined frame given one shares its caller's region */
+EXTERNFN bool
+PsycoInstance_Shared(vinfo_array_t *a);
 
 /* the condition that a is b, without making a virtual or compact instance
    real; CC_ERROR on an error */
