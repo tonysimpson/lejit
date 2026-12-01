@@ -12,6 +12,16 @@ class Box:
     pass
 
 
+def boxes(n, step):
+    """a list holding n floats, boxed in order: a list that holds a None
+    first holds its floats as objects, not raw"""
+    out = [None]
+    for i in range(n):
+        out.append(i * step)
+    del out[0]
+    return out
+
+
 def take_turns(items, box, values, n):
     # a list item, an attribute and a dict value overwritten in a loop
     seen_item, seen_attr, seen_value = [], [], []
@@ -33,7 +43,8 @@ def labels_of_ids(ids):
 
 
 def refcounts(n):
-    items = [0.0] * 4
+    # None first: a list of ints or floats only holds them raw
+    items = [None] * 4
     out = []
     for i in range(n):
         items[i % 4] = i * 0.5
@@ -49,13 +60,11 @@ def refcounts(n):
 def emptied_and_filled(n):
     # n floats live empty the list; freed, the first 100 are kept, and the
     # next floats made are those, last freed first
-    held = [i * 0.5 for i in range(n)]
+    held = boxes(n, 0.5)
     ids = [id(x) for x in held]
     for i in range(n):
         held[i] = None
-    again = []
-    for i in range(n):
-        again.append(i * 0.25)
+    again = boxes(n, 0.25)
     where = dict((x, k) for k, x in enumerate(ids))
     return [where.get(id(x), -1) for x in again[:100]], sum(again)
 
@@ -90,14 +99,14 @@ class Sub(float):
 
 
 def subclass_never_kept(n):
-    held = [i * 0.5 for i in range(n)]
+    held = boxes(n, 0.5)
     ids = [id(x) for x in held]
     for i in range(n):
         held[i] = None
     subs = [Sub(i) for i in range(10)]
     for i in range(10):
         subs[i] = None
-    again = [i * 0.25 for i in range(n)]
+    again = boxes(n, 0.25)
     where = dict((x, k) for k, x in enumerate(ids))
     return [where.get(id(x), -1) for x in again[:100]]
 
