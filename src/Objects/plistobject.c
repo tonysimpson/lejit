@@ -147,6 +147,8 @@ vlist_compact(PsycoObject *po, vinfo_t *v, int kind, Py_ssize_t allocated,
     le_layout_t *layout = le_list_layouts[kind];
     vinfo_t *block;
     bool ok = PsycoRegion_MarkFor(po, v);
+    for (i = 0; ok && i < n && kind == LE_LIST_OBJECT; i++)
+        ok = PsycoCompact_Ready(po, v->array->items[VLIST_ITEMS + i]);
     for (i = 0; ok && i < n && kind == LE_LIST_OBJECT; i++) {
         vinfo_xdecref(words->items[i], po);
         words->items[i] =
@@ -188,6 +190,20 @@ bool
 PsycoList_Compact(PsycoObject *po, vinfo_t *v)
 {
     return vlist_settle(po, v, NULL);
+}
+
+DEFINEFN
+vinfo_t *
+PsycoList_AsTuple(PsycoObject *po, vinfo_t *v)
+{
+    if (PsycoInstance_IsCompact(v))
+        return psyco_generic_call(
+            po, le_list_as_tuple,
+            CfCommonNewRefPyObject | CfNoPython | CfNoBlock, "v",
+            v->array->items[iCOMPACT_BLOCK]);
+    return psyco_generic_call(po, PyList_AsTuple,
+                              CfCommonNewRefPyObject | CfNoPython | CfNoBlock,
+                              "v", v);
 }
 
 /* whether compact list v is still compact on this path: 1 (*pl its

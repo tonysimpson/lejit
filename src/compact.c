@@ -1135,6 +1135,7 @@ typedef struct {
     le_compact_t *c;
     le_layout_t *layout;
 } to_fill_t;
+#define FILL_LOCAL 8
 
 /* more room in t's list of blocks made real; -1 with a MemoryError */
 static int
@@ -1172,12 +1173,17 @@ real_of(le_compact_t *c, to_fill_t **stack, Py_ssize_t *n, Py_ssize_t *cap)
     if (t->nmade == t->made_cap && made_room(t) < 0)
         return NULL;
     if (*n == *cap) {
+        /* the first FILL_LOCAL are le_compact_real's own */
         Py_ssize_t more = *cap * 2 + 16;
-        to_fill_t *s = realloc(*stack, more * sizeof(**stack));
+        to_fill_t *s = *cap == FILL_LOCAL
+                           ? malloc(more * sizeof(**stack))
+                           : realloc(*stack, more * sizeof(**stack));
         if (s == NULL) {
             PyErr_NoMemory();
             return NULL;
         }
+        if (*cap == FILL_LOCAL)
+            memcpy(s, *stack, *n * sizeof(**stack));
         *stack = s;
         *cap = more;
     }
@@ -1523,15 +1529,19 @@ list_fill(le_compact_list_t *b, le_layout_t *l, PyListObject *obj,
         obj->allocated = b->allocated;
     }
     for (i = 0; i < size; i++) {
-        PyObject *value = slot_value(kind, b->items[i], stack, n, cap);
-        if (value == NULL) {
+        uintptr_t w = b->items[i];
+        PyObject *value;
+        if (kind == LE_LIST_OBJECT && !(w & LE_COMPACT_TAG))
+            value = (PyObject *)w; /* the block's reference, given */
+        else if ((value = slot_value(kind, w, stack, n, cap)) == NULL) {
             r = -1;
             break;
         }
         obj->ob_item[i] = value;
         ((PyVarObject *)obj)->ob_size = i + 1;
     }
-    for (i = 0; i < size && kind == LE_LIST_OBJECT; i++) {
+    /* those not given, where one failed */
+    for (; i < size && kind == LE_LIST_OBJECT; i++) {
         uintptr_t w = b->items[i];
         if (!(w & LE_COMPACT_TAG))
             Py_DECREF((PyObject *)w);
@@ -1626,8 +1636,8 @@ set_fill(le_compact_set_t *b, PySetObject *so, to_fill_t **stack,
 DEFINEFN PyObject *
 le_compact_real(le_compact_t *c)
 {
-    to_fill_t *stack = NULL;
-    Py_ssize_t n = 0, cap = 0, s;
+    to_fill_t local[FILL_LOCAL], *stack = local;
+    Py_ssize_t n = 0, cap = FILL_LOCAL, s;
     PyObject *r = real_of(c, &stack, &n, &cap);
     if (r == NULL)
         goto fail;
@@ -1692,10 +1702,12 @@ le_compact_real(le_compact_t *c)
                 Py_DECREF((PyObject *)w);
         }
     }
-    free(stack);
+    if (stack != local)
+        free(stack);
     return r;
 fail:
-    free(stack);
+    if (stack != local)
+        free(stack);
     return NULL;
 }
 
@@ -2307,6 +2319,30 @@ le_list_item(le_compact_list_t *c, Py_ssize_t i)
     if (kind == LE_LIST_OBJECT && (w & LE_COMPACT_TAG))
         return le_compact_real((le_compact_t *)(w - LE_COMPACT_TAG));
     return slot_value(kind, w, NULL, NULL, NULL);
+}
+
+DEFINEFN PyObject *
+le_list_as_tuple(le_compact_list_t *c)
+{
+    PyObject *t, *r;
+    Py_ssize_t i;
+    if (c->head & LE_COMPACT_TAG) {
+        r = le_compact_real((le_compact_t *)c);
+        if (r == NULL)
+            return NULL;
+        t = PyList_AsTuple(r);
+        Py_DECREF(r);
+        return t;
+    }
+    t = PyTuple_New(c->size);
+    for (i = 0; t != NULL && i < c->size; i++) {
+        PyObject *item = le_list_item(c, i);
+        if (item == NULL)
+            Py_CLEAR(t);
+        else
+            PyTuple_SET_ITEM(t, i, item);
+    }
+    return t;
 }
 
 DEFINEFN Py_ssize_t

@@ -2,7 +2,7 @@
 # the instances stored in them. Whatever reaches them from outside compiled
 # code finds the lists CPython would have made: C functions, identity,
 # aliases, the collector and its functions, and frames.
-import gc, sys
+import gc, marshal, sys
 
 
 class Node:
@@ -507,8 +507,89 @@ def repeated_sizes(n):
     xs = [0] * n
     return sys.getsizeof(xs) > 0, sys.getsizeof(list(xs)) > 0, len(xs)
 
+class Holder:
+    def __init__(self, items):
+        self.items = items
+
+
+def made_real_read_again(n):
+    # zip() makes the list in h's slot real; later reads find the real list
+    h = Holder([Node(i, i) for i in range(n)])
+    pairs = list(zip(h.items, h.items))
+    s = 0
+    for k in range(3):
+        items = h.items
+        items.append(Node(k, -k))
+        s += len(items) + items[-1].y
+    nested = [[Node(i, 0)] for i in range(n)]
+    sorted(nested[0] + nested[-1], key=id)
+    for inner in nested:
+        s += len(inner)
+    return s, len(pairs), h.items[-1], [len(x) for x in nested]
+
+
+def as_tuple(n):
+    # tuple() of a generator expression builds a list, then its tuple
+    out = [Node(i, i) for i in range(n)]
+    t = tuple(node for node in out)
+    u = tuple(node.x * 1.5 for node in out)
+    v = tuple(node.x for node in out)
+    w = tuple(Node(node.x, 0) for node in out)
+    return t == tuple(out), t is not out, u, v, w, [x.x for x in w]
+
+
+def into_consumers(n):
+    # a compact list given to generators run inside sum(), set(), sorted()
+    out = [Node(i, -i) for i in range(n)]
+    a = sum(node.x for node in out)
+    b = set(node.y for node in out)
+    c = sorted((node for node in out), key=lambda node: node.y)
+    d = any(node.x > n for node in out)
+    out.append(Node(n, n))
+    return a, sorted(b), [x.x for x in c], d, len(out), out[-1]
+
+
+# made real in one C call, more than a quarter of the blocks: freed at
+# once, while the frame still has the deepest to look at
+def deep_to_c(n):
+    out = []
+    for k in range(2):
+        head = last = []
+        for i in range(n):
+            last.append([k])
+            last = last[-1]
+        out.append(len(marshal.dumps(head)))
+    return out
+
+
+class Collects:
+    def __init__(self):
+        self.ready = True
+
+
+class Collector(Collects):
+    # self goes compact for Collects.__init__, which isn't inlined: the
+    # bound method's list is made real after the list went into a slot
+    def __init__(self):
+        self.events = []
+        self.append = self.events.append
+        Collects.__init__(self)
+
+
+def bound_method_stored(n):
+    out = []
+    for i in range(n):
+        c = Collector()
+        c.append(i)
+        out.append((c.events, c.ready))
+    return out
+
+
 CASES = [
     ('appended_walked', "[(0,), (1,), (3,), (4,), (5,), (50,)]", {}),
+    ('made_real_read_again', "[(1,), (20,)]", {}),
+    ('as_tuple', "[(0,), (1,), (20,)]", {}),
+    ('into_consumers', "[(0,), (1,), (20,)]", {}),
     ('comprehension', "[(0,), (3,), (20,)]", {}),
     ('indexed', "[(1,), (5,), (30,)]", {}),
     ('contains', "[(1,), (20,)]", {}),
@@ -551,4 +632,6 @@ CASES = [
     ('repeated_given', "[(0,), (20,)]", {}),
     ('repeated_computed_float', "[(0, 1), (3, 5)]", {}),
     ('repeated_sizes', "[(0,), (20,)]", {}),
+    ('deep_to_c', "[(3,), (1100,)]", {}),
+    ('bound_method_stored', "[(1,), (20,)]", {}),
 ]
