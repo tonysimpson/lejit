@@ -354,6 +354,15 @@ le_frame_lasti(le_frame_t *f)
 {
     return _PyInterpreterFrame_LASTI(f);
 }
+/* where a paused frame goes on, in bytes: the instruction after its
+   place */
+static inline int
+le_frame_resume_pos(le_frame_t *f)
+{
+    return (int)((char *)LE_FRAME_PLACE(f) -
+                 (char *)_PyCode_CODE(LE_FRAME_CODE(f))) +
+           (LE_HAS_FRAME_INSTR_PTR ? 0 : (int)sizeof(_Py_CODEUNIT));
+}
 /* a place before the first traceable instruction (-1: before the first) is
    the first, as for a frame ceval has started, so the frame is complete */
 static inline void
@@ -942,6 +951,17 @@ static inline int
 le_frame_lasti(le_frame_t *f)
 {
     return f->f_lasti;
+}
+/* where a paused frame goes on, in bytes: the instruction after f_lasti */
+static inline int
+le_frame_resume_pos(le_frame_t *f)
+{
+    if (f->f_lasti < 0)
+        return 0;
+    return (LE_HAS_LASTI_IN_INSTRUCTIONS
+                ? f->f_lasti * (int)sizeof(_Py_CODEUNIT)
+                : f->f_lasti) +
+           (int)sizeof(_Py_CODEUNIT);
 }
 static inline void
 le_frame_set_lasti(le_frame_t *f, int lasti)
