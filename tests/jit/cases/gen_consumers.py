@@ -304,17 +304,20 @@ def close_traced():
             events.append(event)
         return tracer
     g = paused()
-    next(g)
     sys.settrace(tracer)
     try:
+        next(g)
+        del events[:]
         g.close()
     finally:
         sys.settrace(None)
     return events
 
 
-# whether CPython's close of a paused generator is traced: some versions
-# close one paused in no try block without running it, tracer or not
+# whether CPython's close of a paused generator, resumed while traced as
+# traced_zip's is, is traced: some versions close one paused in no try
+# block without running it, tracer or not; some ask the code's tools as
+# they were when it last ran
 CLOSE_TRACED = bool(close_traced())
 
 
