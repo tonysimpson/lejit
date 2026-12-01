@@ -679,6 +679,124 @@ def id_seen_by_gc(n):
     return any(x is o for x in gc.get_objects()), i == id(o)
 
 
+# id() of a virtual instance is an int that keeps the instance virtual
+# until the int leaves compiled code
+def id_compared(n):
+    a = C()
+    a.x = n
+    b = C()
+    b.x = n
+    i = id(a)
+    return i == id(a), i != id(b), id(a) < id(b) or id(b) < id(a), a.x + b.x
+
+
+def id_offset(n):
+    o = C()
+    o.x = n
+    p = id(o) + 16
+    q = 8 + p - 24
+    return (q == id(o), p > id(o), p - 16 == id(o),
+            ctypes.cast(q, ctypes.py_object).value is o,
+            ctypes.cast(p - 16, ctypes.py_object).value.x)
+
+
+def id_constant(n):
+    o = C()
+    o.x = n
+    return (id(o) & 0) + (id(o) * 0), (id(o) & 15) == (id(o) & 15), o.x
+
+
+def id_two_pointers(n):
+    a = C()
+    a.x = n
+    b = C()
+    b.x = n + 1
+    d = id(a) - id(b)
+    s = id(a) + id(b)
+    return (d != 0, s - id(b) == id(a),
+            ctypes.cast(id(a), ctypes.py_object).value is a,
+            ctypes.cast(s - id(a), ctypes.py_object).value.x)
+
+
+def id_other_ops(n):
+    o = C()
+    o.x = n
+    i = id(o)
+    return (hash(i) == hash(id(o)), -i == -id(o), bool(i), i % 7 == id(o) % 7,
+            i // 16 == id(o) >> 4, float(i) == float(id(o)),
+            divmod(i, 16) == divmod(id(o), 16), str(i) == str(id(o)))
+
+
+def id_memo(n):
+    memo = {}
+    o = C()
+    o.x = n
+    memo[id(o)] = o
+    return memo[id(o)] is o, id(o) in memo, len(memo)
+
+
+def id_of(o):
+    return id(o)
+
+
+def id_returned(n):
+    o = C()
+    o.x = n
+    i = id_of(o)
+    return i == id(o), ctypes.cast(i, ctypes.py_object).value is o
+
+
+def id_frame_read(n):
+    o = C()
+    o.x = n
+    i = id(o) + 0
+    seen = sys._getframe().f_locals['i']
+    return seen == id(o), ctypes.cast(seen, ctypes.py_object).value is o
+
+
+def id_outlives(n):
+    o = C()
+    o.x = n
+    i = id(o)
+    w = weakref.ref(o)
+    del o
+    return w() is None, i != 0
+
+
+def id_in_loop(n):
+    a = 0
+    first = None
+    for k in range(n):
+        o = C()
+        o.x = k
+        i = id(o) if k % 3 else k
+        if k % 3 and i == id(o):
+            a += 1
+        if first is None:
+            first = o
+            j = id(o)
+    return a, j == id(first), ctypes.cast(j, ctypes.py_object).value is first
+
+
+def id_kept_in_loop(n):
+    o = C()
+    o.x = n
+    i = id(o)
+    a = 0
+    for k in range(n):
+        a += (i + k) - k == id(o)
+        i = i + 1 - 1
+    return a, i == id(o), ctypes.cast(i, ctypes.py_object).value is o
+
+
+def id_in_container(n):
+    o = C()
+    o.x = n
+    t = (id(o), o)
+    l = [id(o)]
+    return t[0] == id(o), l[0] == id(t[1]), t[1] is o
+
+
 # a class's layout: a name keeps the slot it first took in any instance;
 # each instance keeps the order it set its own names in
 class Optional:
@@ -873,4 +991,16 @@ CASES = [
     ('id_many', "[(500,)]", {}),
     ('id_traced', "[(3,)]", {}),
     ('id_seen_by_gc', "[(3,)]", {}),
+    ('id_compared', "[(3,)]", {}),
+    ('id_offset', "[(3,)]", {}),
+    ('id_constant', "[(3,)]", {}),
+    ('id_two_pointers', "[(3,)]", {}),
+    ('id_other_ops', "[(3,)]", {}),
+    ('id_memo', "[(3,)]", {}),
+    ('id_returned', "[(3,)]", {}),
+    ('id_frame_read', "[(3,)]", {}),
+    ('id_outlives', "[(3,)]", {}),
+    ('id_in_loop', "[(100,)]", {}),
+    ('id_kept_in_loop', "[(100,)]", {}),
+    ('id_in_container', "[(3,)]", {}),
 ]
