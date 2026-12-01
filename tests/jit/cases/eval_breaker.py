@@ -255,7 +255,8 @@ def _inc(box):
 
 
 # Ctrl-C in a loop whose body is only a call that is inlined: no test after
-# the call (it makes no C call), the loop head's test stops it
+# the call (it makes no C call), the loop head's test or the inlined
+# frame's entry test stops it
 def keyboard_interrupt_inlined_body():
     old = signal.signal(signal.SIGALRM, signal.default_int_handler)
     box = Box()
@@ -461,7 +462,9 @@ CASES = [
     ('interrupt_in_enter', [()], {}),
     ('signal_in_c_loop', [()], TIMED),
     ('signal_in_c_call_from_c_loop', [()], TIMED),
-    ('keyboard_interrupt_inlined_body', [()], TIMED),
+    ('keyboard_interrupt_inlined_body', [()],
+     dict(TIMED, warmup=(5000, 'the entry check compiles its branch the '
+                               'first time the signal lands there'))),
     ('async_exc_from_thread', [()], TIMED),
     ('async_exc_on_self', [()], {}),
     ('switch_interval', [()], TIMED),
