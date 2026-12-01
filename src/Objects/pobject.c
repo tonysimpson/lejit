@@ -894,6 +894,8 @@ helper:
      asked for it (PsycoInstance_Address), else the fixed 0;
    - [iINST_KEYS] the class keys' count of names, or NULL
      (class_keys_have);
+   - [iINST_KEYS_AT] the class keys as the type holds them where the code
+     runs, or NULL (class_keys_have, where the type may replace them);
    - [iINST_ORDER] the order its attributes were first set in, which is
      the order CPython's instance dict keeps: 0 for slot order, else the
      slots packed (instance_order);
@@ -912,8 +914,9 @@ helper:
 static source_virtual_t psyco_computed_instance;
 #define iINST_ADDRESS (iOB_TYPE + 1)
 #define iINST_KEYS (iOB_TYPE + 2)
-#define iINST_ORDER (iOB_TYPE + 3)
-#define iINST_SLOTS (iOB_TYPE + 4)
+#define iINST_KEYS_AT (iOB_TYPE + 3)
+#define iINST_ORDER (iOB_TYPE + 4)
+#define iINST_SLOTS (iOB_TYPE + 5)
 #define INST_SLOTS_MAX 16 /* the order packs a slot in 4 bits */
 #define INST_SLOT(v, s) ((v)->array->items[iINST_SLOTS + (s)])
 #define NW_INSTANCES 4
@@ -2698,12 +2701,16 @@ slot_store(PsycoObject *po, vinfo_t *obj, long offset, vinfo_t *v)
 
 #define KEYS_dk_nentries \
     FMUT(DEF_FIELD(le_dictkeys_t, dk_nentries, NO_PREV_FIELD))
+#define HEAPTYPE_ht_cached_keys \
+    FMUT(DEF_FIELD(PyHeapTypeObject, ht_cached_keys, NO_PREV_FIELD))
 
 /* Whether the class keys of virtual instance 'o' have 'name': 1, 0, or
-   -1 (an error, or a promotion). Keys that are never replaced only grow:
-   ones that lack it now are read where the code runs, as their count of
-   names, promoted, so that the code is compiled for the keys as they are
-   then; [iINST_KEYS] holds that count. */
+   -1 (an error, or a promotion). Keys only grow: ones that lack it now are
+   read where the code runs, as their count of names, promoted, so that
+   the code is compiled for the keys as they are then; [iINST_KEYS] holds
+   that count. Where instances have a dict, the type replaces its keys
+   with a grown copy, or drops them, as a store grows them, so the keys
+   themselves are read and promoted first ([iINST_KEYS_AT]). */
 static int
 class_keys_have(PsycoObject *po, vinfo_t *o, PyObject *name)
 {
@@ -2713,8 +2720,27 @@ class_keys_have(PsycoObject *po, vinfo_t *o, PyObject *name)
     Py_ssize_t i, n;
     bool have = keys == NULL || class_keys_index(keys, name) >= 0;
     LE_LOG_READ(po, have, 0);
-    if (have || !has_managed_values(tp))
-        return have;
+    if (have)
+        return 1;
+    if (!has_managed_values(tp)) {
+        vinfo_t *vk = o->array->items[iINST_KEYS_AT];
+        if (vk == NULL) {
+            vinfo_t *vt = vinfo_new(CompileTime_New((long)tp));
+            psyco_owner_pin((PyObject *)tp);
+            vk = psyco_get_field(po, vt, HEAPTYPE_ht_cached_keys);
+            vinfo_decref(vt, po);
+            if (vk == NULL)
+                return -1;
+            o->array->items[iINST_KEYS_AT] = vk;
+        }
+        if (!is_compiletime(vk->source)) {
+            PycException_Promote(po, vk, &psyco_nonfixed_promotion);
+            return -1;
+        }
+        keys = (le_dictkeys_t *)CompileTime_Get(vk->source)->value;
+        if (keys == NULL)
+            return 1;
+    }
     vn = o->array->items[iINST_KEYS];
     if (vn == NULL) {
         vinfo_t *vk = vinfo_new(CompileTime_New((long)keys));
@@ -3289,24 +3315,27 @@ compact_own_layout(vinfo_t *v)
 }
 
 /* every virtual or compact instance in 'a' made real, but blocks laid out
-   by their own code; *made counts them */
+   by their own code, which set *kept; *made counts those made */
 static bool
-instances_walk(PsycoObject *po, vinfo_array_t *a, int depth, int *made)
+instances_walk(PsycoObject *po, vinfo_array_t *a, int depth, int *made,
+               bool *kept)
 {
     int i;
     for (i = 0; i < a->count; i++) {
         vinfo_t *v = a->items[i];
         if (v == NULL)
             continue;
-        if (PsycoInstance_IsCompact(v) && compact_own_layout(v))
+        if (PsycoInstance_IsCompact(v) && compact_own_layout(v)) {
+            *kept = true;
             continue;
+        }
         if (PsycoInstance_IsVirtual(v) || PsycoInstance_IsCompact(v)) {
             if (!compute_vinfo(v, po))
                 return false;
             (*made)++;
         }
         else if (v->array != NullArray && depth < NESTED_WEIGHT_END) {
-            if (!instances_walk(po, v->array, depth + 1, made))
+            if (!instances_walk(po, v->array, depth + 1, made, kept))
                 return false;
         }
     }
@@ -3336,14 +3365,17 @@ bool
 PsycoInstance_MakeReal(PsycoObject *po)
 {
     int made = 0;
+    bool kept = false;
     if (!po->pr.instances)
         return true;
     po->pr.instances = 0;
     /* then no block made real can be read again (compact.c), decided by
        what was made, so that a replay, which may start unsure, emits the
-       same; the forget may free the blocks noted */
-    if (!instances_walk(po, &po->vlocals, 0, &made))
+       same; the forget may free the blocks noted. A block left compact
+       keeps the frame unsure, as a replay would be. */
+    if (!instances_walk(po, &po->vlocals, 0, &made, &kept))
         return false;
+    po->pr.instances = kept;
     if (made == 0)
         return true;
     drop_notes(po);
@@ -4445,10 +4477,14 @@ PsycoInstance_AfterCall(PsycoObject *po, vinfo_array_t *args)
         return false;
     if (links)
         return true;
-    /* the forget may free the blocks noted */
+    /* the forget may free the blocks noted. Its call finds no instance
+       among the locals, but the call's result, not yet among them, may be
+       compact: still unsure after it, as a replay would be */
     drop_notes(po);
-    return psyco_generic_call(po, le_compact_forget, CfNoReturnValue, "") !=
-           NULL;
+    if (psyco_generic_call(po, le_compact_forget, CfNoReturnValue, "") == NULL)
+        return false;
+    po->pr.instances = 1;
+    return true;
 }
 
 /* obj's layout as last checked, promoted where it is run-time, unless
