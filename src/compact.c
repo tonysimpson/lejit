@@ -144,11 +144,12 @@ collection_event(GC_EventType event)
             if (r != NULL)
                 dead_ref(r);
         }
-        for (s = 0; s < c->nslots; s++) {
-            uintptr_t w = c->slots[s];
-            if (w != 0 && !(w & LE_COMPACT_TAG))
-                dead_ref((PyObject *)w);
-        }
+        else
+            for (s = 0; s < ((le_layout_t *)c->head)->nslots; s++) {
+                uintptr_t w = c->slots[s];
+                if (w != 0 && !(w & LE_COMPACT_TAG))
+                    dead_ref((PyObject *)w);
+            }
     }
     nblocks = kept;
     /* a dead block's real object is dropped with it, not forgotten */
@@ -252,7 +253,10 @@ heap_init(void)
 {
     /* the roots are the stack and the heap: no static data holds a block */
     GC_set_no_dls(1);
-    GC_set_free_space_divisor(1);
+    /* a collection once the heap has grown by half, not a third as by
+       default: fewer collections in a loop that builds a list, for about
+       the same memory */
+    GC_set_free_space_divisor(2);
     GC_set_on_collection_event(collection_event);
     GC_set_warn_proc(ignore_warning);
     GC_INIT();
@@ -260,14 +264,44 @@ heap_init(void)
     Py_AddPendingCall(hooks_pending, NULL);
 }
 
+static le_layout_t **layouts = NULL;
+static size_t nlayouts = 0;
+
+DEFINEFN le_layout_t *
+le_layout(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order)
+{
+    size_t i;
+    le_layout_t *l, **more;
+    for (i = 0; i < nlayouts; i++) {
+        l = layouts[i];
+        if (l->tp == tp && l->nslots == nslots && l->order == order)
+            return l;
+    }
+    l = malloc(sizeof(*l));
+    more = realloc(layouts, (nlayouts + 1) * sizeof(*layouts));
+    if (l == NULL || more == NULL) {
+        free(l);
+        if (more != NULL)
+            layouts = more;
+        PyErr_NoMemory();
+        return NULL;
+    }
+    layouts = more;
+    l->tp = tp;
+    l->nslots = nslots;
+    l->order = order;
+    layouts[nlayouts++] = l;
+    return l;
+}
+
 DEFINEFN le_compact_t *
-le_compact_new(PyTypeObject *tp, Py_ssize_t nslots)
+le_compact_new(le_layout_t *layout)
 {
     le_compact_t *c;
     if (!heap_ready)
         heap_init();
     c = (le_compact_t *)GC_MALLOC(sizeof(le_compact_t) +
-                                  nslots * sizeof(uintptr_t));
+                                  layout->nslots * sizeof(uintptr_t));
     if (c == NULL) {
         PyErr_NoMemory();
         return NULL;
@@ -283,8 +317,7 @@ le_compact_new(PyTypeObject *tp, Py_ssize_t nslots)
         blocks_cap = more;
     }
     blocks[nblocks++] = GC_HIDE_POINTER(c);
-    c->head = (uintptr_t)tp;
-    c->nslots = nslots;
+    c->head = (uintptr_t)layout;
     return c;
 }
 
@@ -309,12 +342,19 @@ le_compact_collect(void)
     le_compact_collect_dead();
 }
 
+/* a block made real whose slots are still to fill, with its layout */
+typedef struct {
+    le_compact_t *c;
+    le_layout_t *layout;
+} to_fill_t;
+
 /* the real object of block c, made if it isn't yet, borrowed; NULL with
    an exception */
 static PyObject *
-real_of(le_compact_t *c, le_compact_t ***stack, Py_ssize_t *n, Py_ssize_t *cap)
+real_of(le_compact_t *c, to_fill_t **stack, Py_ssize_t *n, Py_ssize_t *cap)
 {
     PyObject *r;
+    le_layout_t *layout;
     if (c->head == LE_COMPACT_TAG) {
         PyErr_SetString(PyExc_SystemError,
                         "lejit: a compact object used after it was forgotten");
@@ -334,7 +374,7 @@ real_of(le_compact_t *c, le_compact_t ***stack, Py_ssize_t *n, Py_ssize_t *cap)
     }
     if (*n == *cap) {
         Py_ssize_t more = *cap * 2 + 16;
-        le_compact_t **s = realloc(*stack, more * sizeof(**stack));
+        to_fill_t *s = realloc(*stack, more * sizeof(**stack));
         if (s == NULL) {
             PyErr_NoMemory();
             return NULL;
@@ -342,30 +382,61 @@ real_of(le_compact_t *c, le_compact_t ***stack, Py_ssize_t *n, Py_ssize_t *cap)
         *stack = s;
         *cap = more;
     }
-    r = psyco_object_new_checked((PyTypeObject *)c->head);
+    layout = (le_layout_t *)c->head;
+    r = psyco_object_new_checked(layout->tp);
     if (r == NULL)
         return NULL;
     /* the block keeps this reference: compact instances that refer to it
        find the real object through it */
     c->head = (uintptr_t)r | LE_COMPACT_TAG;
     made[nmade++] = GC_HIDE_POINTER(c);
-    (*stack)[(*n)++] = c;
+    (*stack)[*n].c = c;
+    (*stack)[*n].layout = layout;
+    (*n)++;
     return r;
 }
 
 /* Where compiled code has made every compact instance it holds real
    (Objects/pobject.c:PsycoInstance_MakeReal), no block made real can be
    read again: each drops its real object, which then lives as long as it
-   would in CPython, not until the collector finds the block dead. */
+   would in CPython, not until the collector finds the block dead. Then
+   every block alive is made real (the heap is reached only from compiled
+   code), so none points to these: when they are a good part of the heap,
+   they are freed now, taken off the list of blocks in one pass. */
+/* a real object's head, marked to be freed (as it is aligned) */
+#define FREED ((uintptr_t)3)
+
 DEFINEFN void
 le_compact_forget(void)
 {
-    while (nmade > 0) {
-        le_compact_t *c = (le_compact_t *)GC_REVEAL_POINTER(made[--nmade]);
-        PyObject *r = (PyObject *)(c->head & ~(uintptr_t)LE_COMPACT_TAG);
-        c->head = LE_COMPACT_TAG;
-        Py_DECREF(r);
+    /* taken first: dropping a real object may run code that makes more */
+    GC_hidden_pointer *taken = made;
+    size_t i, kept, n = nmade;
+    bool free_now = n >= 1024 && n >= nblocks / 4;
+    made = NULL;
+    nmade = made_cap = 0;
+    if (free_now) {
+        /* marked, taken off the list, then freed, before any code runs:
+           the collector would free them too, as nothing reaches them */
+        for (i = 0; i < n; i++)
+            ((le_compact_t *)GC_REVEAL_POINTER(taken[i]))->head |= FREED;
+        for (i = kept = 0; i < nblocks; i++)
+            if ((((le_compact_t *)GC_REVEAL_POINTER(blocks[i]))->head &
+                 FREED) != FREED)
+                blocks[kept++] = blocks[i];
+        nblocks = kept;
     }
+    for (i = 0; i < n; i++) {
+        le_compact_t *c = (le_compact_t *)GC_REVEAL_POINTER(taken[i]);
+        uintptr_t r = c->head & ~FREED;
+        if (free_now)
+            GC_FREE(c);
+        else
+            c->head = LE_COMPACT_TAG;
+        taken[i] = (GC_hidden_pointer)r; /* the real objects, to drop */
+    }
+    for (i = 0; i < n; i++) Py_DECREF((PyObject *)taken[i]);
+    free(taken);
 }
 
 /* Every block reached is made real in one pass, with no recursion: each is
@@ -374,22 +445,23 @@ le_compact_forget(void)
 DEFINEFN PyObject *
 le_compact_real(le_compact_t *c)
 {
-    le_compact_t **stack = NULL;
+    to_fill_t *stack = NULL;
     Py_ssize_t n = 0, cap = 0, s;
     PyObject *r = real_of(c, &stack, &n, &cap);
     if (r == NULL)
         goto fail;
     Py_INCREF(r);
     while (n > 0) {
-        le_compact_t *b = stack[--n];
+        le_compact_t *b = stack[--n].c;
+        le_layout_t *l = stack[n].layout;
         PyObject *obj = (PyObject *)(b->head & ~(uintptr_t)LE_COMPACT_TAG);
         Py_ssize_t i, nset = 0;
-        for (s = 0; s < b->nslots; s++) nset += b->slots[s] != 0;
+        for (s = 0; s < l->nslots; s++) nset += b->slots[s] != 0;
         for (i = 0, s = -1; i < nset; i++) {
             uintptr_t w;
             PyObject *value;
-            if (b->order != 0)
-                s = (Py_ssize_t)((b->order >> (4 * i)) & 15);
+            if (l->order != 0)
+                s = (Py_ssize_t)((l->order >> (4 * i)) & 15);
             else
                 while (b->slots[++s] == 0);
             w = b->slots[s];
@@ -414,7 +486,7 @@ le_compact_real(le_compact_t *c)
            slots of a block made real are not read again: what they held
            lives as long as the real object keeps it, not as long as the
            block */
-        for (s = 0; s < b->nslots; s++) {
+        for (s = 0; s < l->nslots; s++) {
             uintptr_t w = b->slots[s];
             b->slots[s] = 0;
             if (w != 0 && !(w & LE_COMPACT_TAG))

@@ -911,7 +911,7 @@ static source_virtual_t psyco_computed_instance;
    - [iCOMPACT_BLOCK] the block, run-time;
    - [iCOMPACT_NSLOTS] its number of slots, known or run-time likewise.
    Its slots are read and written in place, behind one test of the block's
-   head, which is the class until C code made the block real
+   head, which is its layout until C code made the block real
    (compact_load, compact_store). Made real by compute_compact, with every
    compact instance it reaches (compact.c:le_compact_real); as virtual
    instances are, before any call that may run Python
@@ -3243,7 +3243,9 @@ own_reference(PsycoObject *po, vinfo_t *v)
 
 #define COMPACT_word FMUT(DEF_ARRAY(long, 0))
 #define COMPACT_HEAD offsetof(le_compact_t, head)
-#define COMPACT_NSLOTS offsetof(le_compact_t, nslots)
+#define LAYOUT_word FMUT(DEF_ARRAY(long, 0))
+#define LAYOUT_TP offsetof(le_layout_t, tp)
+#define LAYOUT_NSLOTS offsetof(le_layout_t, nslots)
 #define COMPACT_SLOT(s) \
     ((long)offsetof(le_compact_t, slots) + (long)(s) * (long)sizeof(uintptr_t))
 
@@ -3268,14 +3270,13 @@ compact_type(vinfo_t *v)
    the slots in 'compact_mask' are compact blocks, the others real objects
    or NULL. */
 static le_compact_t *
-cimpl_compact_make(PyTypeObject *tp, long compact_mask, long order,
-                   long nslots, uintptr_t *fields)
+cimpl_compact_make(le_layout_t *layout, long compact_mask, uintptr_t *fields)
 {
-    le_compact_t *c = le_compact_new(tp, nslots);
+    le_compact_t *c = le_compact_new(layout);
     long s;
     if (c == NULL)
         return NULL;
-    for (s = 0; s < nslots; s++) {
+    for (s = 0; s < layout->nslots; s++) {
         uintptr_t w = fields[s];
         if ((compact_mask >> s) & 1)
             w |= LE_COMPACT_TAG;
@@ -3283,7 +3284,6 @@ cimpl_compact_make(PyTypeObject *tp, long compact_mask, long order,
             Py_INCREF((PyObject *)w);
         c->slots[s] = w;
     }
-    c->order = (uintptr_t)order;
     return c;
 }
 
@@ -3298,8 +3298,13 @@ instance_compact(PsycoObject *po, vinfo_t *v)
     long mask = 0;
     vinfo_array_t *fields;
     vinfo_t *block;
+    le_layout_t *layout;
     if (is_runtime(v->array->items[iINST_ADDRESS]->source))
         return compute_vinfo(v, po);
+    layout = le_layout(
+        tp, n, CompileTime_Get(v->array->items[iINST_ORDER]->source)->value);
+    if (layout == NULL)
+        OUT_OF_MEMORY();
     fields = array_new(n);
     for (s = 0; s < n; s++) {
         vinfo_t *f = INST_SLOT(v, s);
@@ -3315,11 +3320,9 @@ instance_compact(PsycoObject *po, vinfo_t *v)
         fields->items[s] = f;
     }
     psyco_owner_pin((PyObject *)tp);
-    block = psyco_generic_call(
-        po, cimpl_compact_make, CfReturnTypePtr | CfPyErrIfNull | CfNoPython,
-        "lllli", (long)tp, mask,
-        CompileTime_Get(v->array->items[iINST_ORDER]->source)->value, (long)n,
-        fields);
+    block = psyco_generic_call(po, cimpl_compact_make,
+                               CfReturnTypePtr | CfPyErrIfNull | CfNoPython,
+                               "lli", (long)layout, mask, fields);
     array_delete(fields, po);
     if (block == NULL)
         return false;
@@ -3355,16 +3358,19 @@ compute_compact(PsycoObject *po, vinfo_t *v)
     return true;
 }
 
-/* the condition that block's head isn't class tp's: C code made it real */
 static condition_code_t
-compact_made_real(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp)
+compact_tagged(PsycoObject *po, vinfo_t *w);
+
+/* the condition that the block's head is tagged: C code made it real */
+static condition_code_t
+compact_made_real(PsycoObject *po, vinfo_t *obj)
 {
     vinfo_t *head = psyco_get_field_offset(
         po, obj->array->items[iCOMPACT_BLOCK], COMPACT_word, COMPACT_HEAD);
     condition_code_t cc;
     if (head == NULL)
         return CC_ERROR;
-    cc = integer_cmp_i(po, head, (long)tp, Py_NE);
+    cc = compact_tagged(po, head);
     vinfo_decref(head, po);
     return cc;
 }
@@ -3435,11 +3441,14 @@ compact_value(PsycoObject *po, vinfo_t *w)
     }
     v = vinfo_new(VirtualTime_New(&psyco_compact_instance));
     v->array = array_new(iCOMPACT_NSLOTS + 1);
-    v->array->items[iOB_TYPE] = head;
     v->array->items[iCOMPACT_BLOCK] = block;
+    v->array->items[iOB_TYPE] =
+        psyco_get_field_offset(po, head, LAYOUT_word, LAYOUT_TP);
     v->array->items[iCOMPACT_NSLOTS] =
-        psyco_get_field_offset(po, block, COMPACT_word, COMPACT_NSLOTS);
-    if (v->array->items[iCOMPACT_NSLOTS] == NULL) {
+        psyco_get_field_offset(po, head, LAYOUT_word, LAYOUT_NSLOTS);
+    vinfo_decref(head, po);
+    if (v->array->items[iOB_TYPE] == NULL ||
+        v->array->items[iCOMPACT_NSLOTS] == NULL) {
         vinfo_decref(v, po);
         return NULL;
     }
@@ -3454,7 +3463,7 @@ static vinfo_t *
 compact_load(PsycoObject *po, vinfo_t *obj, int s)
 {
     vinfo_t *w, *v;
-    condition_code_t cc = compact_made_real(po, obj, compact_type(obj));
+    condition_code_t cc = compact_made_real(po, obj);
     if (cc == CC_ERROR)
         return NULL;
     if (runtime_condition_f(po, cc))
@@ -3528,7 +3537,7 @@ compact_store(PsycoObject *po, vinfo_t *obj, PyObject *name, int s, vinfo_t *v)
                    : (vinfo_incref(v), v);
     if (word == NULL)
         return -1;
-    cc = compact_made_real(po, obj, compact_type(obj));
+    cc = compact_made_real(po, obj);
     if (cc == CC_ERROR)
         goto fail;
     if (runtime_condition_f(po, cc))
