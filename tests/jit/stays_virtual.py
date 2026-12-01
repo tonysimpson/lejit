@@ -22,7 +22,10 @@ whose loop heads reach their cap so that calls past it aren't inlined
 (rebuilt_walk); a tree walked as its children are unlinked
 (unlinked_walk); a compact local dead at a loop head past its cap
 (dead_at_head); a list of a class whose __init__, never inlined, sets the
-attributes of the compact instance it is given (branched_init).
+attributes of the compact instance it is given (branched_init); or a list
+of instances appended to and walked (node_list), made by a comprehension,
+stored into, sliced and unpacked (comprehension_list), or returned compact
+(returned_list).
 Counts the object
 allocator's allocations outside compiles (testing.c:le_allocs_begin),
 after the loops are warm.
@@ -272,6 +275,40 @@ def returned_tree(n):
     return s
 
 
+class Node:
+    def __init__(self, x, y):
+        self.x = x
+        self.y = y
+
+
+def node_list(n):
+    out = []
+    for i in range(n):
+        out.append(Node(i & 7, 1))
+    s = 0
+    for node in out:
+        s += node.x
+    return s + len(out)
+
+
+def comprehension_list(n):
+    out = [Node(i & 7, 1) for i in range(n)]
+    out[0] = Node(2, 2)
+    a, b = out[:2]
+    return a.x + b.y + out[-1].x
+
+
+def list_of(n):
+    return [Node(i & 7, 1) for i in range(n)]
+
+
+def returned_list(n):
+    s = 0
+    for node in list_of(n):
+        s += node.x
+    return s
+
+
 def id_compact_tree(n):
     t = Tree(None, None, 0)
     a = 0
@@ -355,7 +392,8 @@ LOOPS = [fast_class, point, id_compare, id_compact_tree, for_generator, sum_gene
          zip_mixed,
          extend_generator, dict_generator, max_key_generator,
          update_generator, compact_tree, compact_floats, returned_tree,
-         rebuilt_walk, unlinked_walk, dead_at_head, branched_init]
+         rebuilt_walk, unlinked_walk, dead_at_head, branched_init,
+         node_list, comprehension_list, returned_list]
 failed = 0
 for loop in LOOPS:
     for _ in range(5):

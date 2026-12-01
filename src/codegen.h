@@ -157,6 +157,10 @@ psyco_leave_recursive_call(PsycoObject *po, int through_c);
    (mechanisms/recursion.h:recursion_levels_over); nothing is counted */
 EXTERNFN condition_code_t
 psyco_recursion_levels_over(PsycoObject *po, int levels);
+/* zeroes the stack word and callee-saved register run-time 'vi' is kept
+   in, if any, as it dies */
+EXTERNFN void
+psyco_stack_word_clear(PsycoObject *po, vinfo_t *vi);
 /* tests the 32-bit int at 'address' at run time: CC_NE if it isn't 0 */
 EXTERNFN condition_code_t
 psyco_int32_nonzero_at(PsycoObject *po, void *address);

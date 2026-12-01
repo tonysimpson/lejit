@@ -63,6 +63,23 @@ typedef struct {
     unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
 } le_layout_t;
 
+/* A compact list: a block of le_list_layout, with its own item array, so
+   the block never moves as it grows. Each item is a real object, which
+   the block holds a reference to, or a compact block with the low bit
+   set, each counted as a slot is; 'allocated' grows as CPython's list_resize
+   would make it grow. Its item arrays are reused as its blocks are. */
+typedef struct {
+    uintptr_t head;
+    uintptr_t meta;
+    Py_ssize_t size;
+    Py_ssize_t allocated;
+    uintptr_t *items;
+} le_compact_list_t;
+
+/* the layout of every compact list, or NULL where lists are not made
+   compact (le_list_resize's rule wasn't recognised) */
+EXTERNVAR le_layout_t *le_list_layout;
+
 #define LE_COMPACT_TAG 1
 #define LE_COMPACT_HELD ((uintptr_t)1 << 61)
 #define LE_COMPACT_FLAGS LE_COMPACT_HELD
@@ -131,6 +148,25 @@ EXTERNFN PyObject *
 le_compact_real_own(le_compact_t *c);
 EXTERNFN void
 le_compact_collect(void);
+
+/* le_list_new: a compact list of 'size' items, room for 'allocated', its
+   items taken from 'words' (borrowed: real objects get a reference, a
+   compact block, tagged, is counted); NULL with a MemoryError.
+   le_list_resize: room for 'newsize' items, as CPython's list_resize
+   makes it; 0, or -1 with a MemoryError. le_list_grown: the room that
+   rule gives a list of 'size' items in 'allocated' for 'newsize'.
+   le_compact_list_init sets le_list_layout, at start-up. le_list_sizeof: what
+   sys.getsizeof gives for a compact list, the block and its item array. */
+EXTERNFN void
+le_compact_list_init(void);
+EXTERNFN le_compact_list_t *
+le_list_new(Py_ssize_t size, Py_ssize_t allocated, uintptr_t *words);
+EXTERNFN int
+le_list_resize(le_compact_list_t *c, Py_ssize_t newsize);
+EXTERNFN Py_ssize_t
+le_list_grown(Py_ssize_t size, Py_ssize_t allocated, Py_ssize_t newsize);
+EXTERNFN Py_ssize_t
+le_list_sizeof(le_compact_list_t *c);
 EXTERNFN void
 le_compact_forget(void);
 EXTERNFN void
