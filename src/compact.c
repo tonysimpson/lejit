@@ -1037,7 +1037,7 @@ fail:
 DEFINEFN PyObject *
 le_compact_real_own(le_compact_t *c, long alone)
 {
-    size_t first = mine != NULL ? mine->nmade : 0, i;
+    size_t first = mine != NULL ? mine->nmade : 0, i, kept = first;
     bool unread = alone && le_compact_holds == 0;
     PyObject *r = le_compact_real(c);
     if (r == NULL)
@@ -1045,17 +1045,21 @@ le_compact_real_own(le_compact_t *c, long alone)
     if (unread && mine != NULL) {
         /* nor any block made real with it: the objects that refer to
            theirs keep them alive, so dropping these references frees
-           nothing */
+           nothing. A list may be one the frame still holds. */
         for (i = first; i < mine->nmade; i++) {
             le_compact_t *b =
                 (le_compact_t *)GC_REVEAL_POINTER(mine->made[i].block);
             PyObject *o = (PyObject *)LE_COMPACT_POINTER(b->head);
             if (b == c)
                 continue;
+            if (alone == LE_REAL_BUT_RAW_LISTS && PyList_CheckExact(o)) {
+                mine->made[kept++] = mine->made[i];
+                continue;
+            }
             b->head = LE_COMPACT_TAG;
             Py_DECREF(o);
         }
-        mine->nmade = first;
+        mine->nmade = kept;
     }
     /* nothing else can read the block: its real object's reference goes
        with it */

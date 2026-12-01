@@ -3825,6 +3825,11 @@ other_compact(vinfo_array_t *a, vinfo_t *v, PyTypeObject *tp, int depth)
     return false;
 }
 
+static condition_code_t
+compact_moved(PsycoObject *po, vinfo_t *obj);
+static int
+holds_links(PsycoObject *po, vinfo_array_t *a, vinfo_t *skip, int depth);
+
 /* made real (compact.c:le_compact_real); a known class stays known. Where
    the frame holds another value that may be the same block, that one
    reads the block again, so the block keeps its reference */
@@ -3833,14 +3838,22 @@ compute_compact(PsycoObject *po, vinfo_t *v)
 {
     PyTypeObject *tp = compact_type(v);
     vinfo_t *block = v->array->items[iCOMPACT_BLOCK], *r;
+    long alone = LE_REAL_ALONE;
     if (other_compact(&po->vlocals, v, tp, 0))
         r = psyco_generic_call(po, le_compact_real,
                                CfCommonNewRefPyObject | CfNoPython, "v",
                                block);
-    else
-        r = psyco_generic_call(
-            po, le_compact_real_own, CfCommonNewRefPyObject | CfNoPython, "vl",
-            block, (long)!other_compact(&po->vlocals, v, NULL, 0));
+    else {
+        if (other_compact(&po->vlocals, v, NULL, 0)) {
+            int links = holds_links(po, &po->vlocals, v, 0);
+            if (links < 0)
+                return false;
+            alone = links ? 0 : LE_REAL_BUT_RAW_LISTS;
+        }
+        r = psyco_generic_call(po, le_compact_real_own,
+                               CfCommonNewRefPyObject | CfNoPython, "vl",
+                               block, alone);
+    }
     if (r == NULL)
         return false;
     vinfo_array_shrink(po, v, 0);
@@ -4026,19 +4039,16 @@ hold_walk(vinfo_array_t *a, int depth, vinfo_t **out, int n, int max)
     return n;
 }
 
-static condition_code_t
-compact_moved(PsycoObject *po, vinfo_t *obj);
-
-/* PsycoInstance_HoldsLinks of the compact instances in 'a': 0 where each
-   is a list of raw items this frame made, with its head still the layout
-   last checked; 1 for any other; -1 on an error */
+/* PsycoInstance_HoldsLinks of the compact instances in 'a' but 'skip': 0
+   where each is a list of raw items this frame made, with its head still
+   the layout last checked; 1 for any other; -1 on an error */
 static int
-holds_links(PsycoObject *po, vinfo_array_t *a, int depth)
+holds_links(PsycoObject *po, vinfo_array_t *a, vinfo_t *skip, int depth)
 {
     int i, r;
     for (i = 0; i < a->count; i++) {
         vinfo_t *v = a->items[i];
-        if (v == NULL)
+        if (v == NULL || v == skip)
             continue;
         if (PsycoInstance_IsCompact(v)) {
             vinfo_t *vl = v->array->items[iCOMPACT_LAYOUT];
@@ -4059,7 +4069,7 @@ holds_links(PsycoObject *po, vinfo_array_t *a, int depth)
                 return 1;
         }
         else if (v->array != NullArray && depth < NESTED_WEIGHT_END) {
-            r = holds_links(po, v->array, depth + 1);
+            r = holds_links(po, v->array, skip, depth + 1);
             if (r != 0)
                 return r;
         }
@@ -4073,7 +4083,7 @@ PsycoInstance_HoldsLinks(PsycoObject *po, vinfo_array_t *args)
 {
     if (other_compact(args, NULL, NULL, 0))
         return 1;
-    return holds_links(po, &po->vlocals, 0);
+    return holds_links(po, &po->vlocals, NULL, 0);
 }
 
 DEFINEFN
@@ -4213,9 +4223,9 @@ PsycoInstance_AfterCall(PsycoObject *po, vinfo_array_t *args)
     /* as in PsycoInstance_MakeReal, where this frame holds none now, or
        only lists of raw items, which refer to no block: the blocks made
        real hold their real objects no longer than CPython */
-    links = holds_links(po, &po->vlocals, 0);
+    links = holds_links(po, &po->vlocals, NULL, 0);
     if (links == 0)
-        links = holds_links(po, args, 0);
+        links = holds_links(po, args, NULL, 0);
     if (links < 0)
         return false;
     return links || psyco_generic_call(po, le_compact_forget, CfNoReturnValue,

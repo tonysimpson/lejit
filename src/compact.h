@@ -170,9 +170,12 @@ le_compact_real(le_compact_t *c);
    holds as the real object instead, where the frame holds no other value
    that may be the same block: where it is neither held nor linked, nothing
    can read it again, and it is forgotten at once, its reference given.
-   Where the frame holds no other compact instance at all ('alone') and no
-   frame holds any across a call, neither can any block made real with
-   it, and those are forgotten too. */
+   Where the frame holds no other compact instance at all ('alone'
+   LE_REAL_ALONE) and no frame holds any across a call, neither can any
+   block made real with it, and those are forgotten too; where it holds
+   only lists of raw items it made (LE_REAL_BUT_RAW_LISTS), which refer to
+   no block, those that aren't lists are. */
+enum { LE_REAL_ALONE = 1, LE_REAL_BUT_RAW_LISTS = 2 };
 EXTERNFN PyObject *
 le_compact_real_own(le_compact_t *c, long alone);
 EXTERNFN void
