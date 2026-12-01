@@ -106,6 +106,13 @@ le_stack_init(void)
     pthread_attr_destroy(&attr);
 }
 
+DEFINEFN char *
+le_stack_top(char *sp)
+{
+    return stack_hi != NULL && sp >= stack_lo && sp < stack_hi ? stack_hi
+                                                               : NULL;
+}
+
 /* Calls fn(arg) with the stack pointer at 'top', returning to the caller's
    stack after. rbp keeps the caller's stack pointer, and the unwind
    information says so, so that debuggers and libunwind walk from the

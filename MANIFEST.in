@@ -1,4 +1,5 @@
 graft src
+graft vendor
 include lejit/__init__.py
 include tools/features/*.py tools/features/cpython_sha256.txt
 include LICENSE LICENSE-CPython AUTHORS README.md

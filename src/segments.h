@@ -20,6 +20,10 @@ EXTERNFN long
 le_call_as_direct(void *fn, long a, long b, long c, long d);
 /* one of those calls, on le_call_as_direct's C stack: a list per thread,
    innermost first */
+/* the top of the stack segment the stack pointer 'sp' is on, or NULL if
+   it is on none */
+EXTERNFN char *
+le_stack_top(char *sp);
 typedef struct le_direct_entry_s {
     struct le_direct_entry_s *next;
 } le_direct_entry_t;

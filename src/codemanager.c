@@ -1,4 +1,5 @@
 #include "codemanager.h"
+#include "compact.h"
 #include "Python/pyruntime.h"
 #include "mergepoints.h"
 #include <time.h>
@@ -2115,7 +2116,8 @@ owners_pending(void *arg)
 DEFINEFN bool
 le_pending_is_own(int (*func)(void *))
 {
-    return func == sweep_pending || func == owners_pending;
+    return func == sweep_pending || func == owners_pending ||
+           le_compact_pending_is_own(func);
 }
 
 static bool

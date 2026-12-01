@@ -1592,12 +1592,12 @@ tuple_spared(vinfo_t *v)
     return PsycoTuple_IsPlain(v) || PsycoTuple_IsShared(v);
 }
 
-/* virtual instances stay virtual into an inlined body, which shares the
-   caller's vinfo_t's and runs no Python while they are virtual */
+/* virtual and compact instances stay so into an inlined body, which
+   shares the caller's vinfo_t's and runs no Python while they are */
 static bool
 instance_spared(vinfo_t *v)
 {
-    return PsycoInstance_IsVirtual(v);
+    return PsycoInstance_IsVirtual(v) || PsycoInstance_IsCompact(v);
 }
 
 static bool
