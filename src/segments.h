@@ -2,6 +2,33 @@
 #define LE_SEGMENTS_H
 #include "psyco.h"
 
+/* Signals never run on a stack segment: each thread that runs compiled
+   code has an alternate signal stack, and every handler is installed
+   with SA_ONSTACK. le_signals_init fixes the handlers at start, and
+   PyOS_setsig where it leaves the flag out; le_signal_stack_init gives
+   this thread its stack, once; le_signals_onstack fixes handlers
+   installed since, at each collection (compact.c). */
+EXTERNFN void
+le_signals_init(void);
+EXTERNFN void
+le_signal_stack_init(void);
+EXTERNFN void
+le_signals_onstack(void);
+
+/* While compiled code runs on a segment, the offsets from the thread
+   pointer of: the stack pointer each C call it makes runs below, on the
+   thread's own stack (16-byte aligned; 0 off a segment, and while such a
+   call runs); and the segment's low mark, which a direct call compiled
+   for a segment compares the stack pointer with. */
+EXTERNVAR long le_seg_c_sp_at, le_seg_low_at;
+#if ALL_CHECKS
+/* fn(arg) run with the stack pointer at 'top', the top of a segment whose
+   lowest usable byte is 'base', as compiled code compiled for a segment
+   runs (a test's way in: nothing else runs on such a segment yet) */
+EXTERNFN void
+le_segment_test_call(void (*fn)(void *), void *arg, char *base, char *top);
+#endif
+
 #if LE_STACK_SEGMENTS
 /* the offset from the thread pointer (%fs:0) of this thread's stack low
    mark: compiled code below it makes its next Python call through CPython

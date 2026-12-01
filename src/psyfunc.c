@@ -604,6 +604,10 @@ fncall_bind(struct fncall_arg_s *fncall, PsycoObject *po, vinfo_t *vglobals,
     a->items[INDEX_LOC_GLOBALS] = vglobals;
     vinfo_incref(vbuiltins);
     a->items[INDEX_LOC_BUILTINS] = vbuiltins;
+    if (po->vlocals.count > INDEX_LOC_SEGMENT && LOC_SEGMENT != NULL) {
+        vinfo_incref(LOC_SEGMENT);
+        a->items[INDEX_LOC_SEGMENT] = LOC_SEGMENT;
+    }
     if (make == BIND_GIVEN) {
         psyco_assert(argcount == code_nparams(co));
         bound = bind_given_params(po, co, locals, argarray, frees);

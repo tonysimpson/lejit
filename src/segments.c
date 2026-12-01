@@ -28,15 +28,196 @@
  * whose body calls on) still raises RecursionError.
  */
 #include "segments.h"
+#include "compact.h"
+#include "x64/ipatch.h"
+#include <pthread.h>
+#include <signal.h>
+#include <sys/auxv.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+/* Calls fn(arg) with the stack pointer at 'top', returning to the caller's
+   stack after. rbp keeps the caller's stack pointer, and the unwind
+   information says so, so that debuggers and libunwind walk from the
+   segment back to the caller. */
+extern void
+le_switch_call(void *arg, void (*fn)(void *), void *top);
+/* global but hidden: link-time optimisation may compile its callers in
+   another part than this asm */
+__asm__(
+    ".text\n"
+    ".p2align 4\n"
+    ".globl le_switch_call\n"
+    ".hidden le_switch_call\n"
+    ".type le_switch_call, @function\n"
+    "le_switch_call:\n"
+    ".cfi_startproc\n"
+    "push %rbp\n"
+    ".cfi_def_cfa_offset 16\n"
+    ".cfi_offset %rbp, -16\n"
+    "mov %rsp, %rbp\n"
+    ".cfi_def_cfa_register %rbp\n"
+    "mov %rdx, %rsp\n"
+    "call *%rsi\n"
+    "mov %rbp, %rsp\n"
+    ".cfi_def_cfa_register %rsp\n"
+    "pop %rbp\n"
+    ".cfi_def_cfa_offset 8\n"
+    "ret\n"
+    ".cfi_endproc\n"
+    ".size le_switch_call, .-le_switch_call\n");
+
+/* Signals. The kernel runs a handler on the stack the thread is on unless
+   the handler has SA_ONSTACK and the thread an alternate signal stack, and
+   a segment has no room for one. As Go's runtime does (setsigstack), a
+   handler installed without the flag is installed again with it: those
+   there at start, and any installed since, at each collection. */
+
+static pthread_key_t altstack_key;
+static pthread_once_t altstack_key_once = PTHREAD_ONCE_INIT;
+
+static void
+altstack_free(void *mem)
+{
+    stack_t ss;
+    /* only the stack given here: faulthandler may have put its own */
+    if (sigaltstack(NULL, &ss) == 0 && ss.ss_sp == mem) {
+        ss.ss_flags = SS_DISABLE;
+        sigaltstack(&ss, NULL);
+    }
+    free(mem);
+}
+
+static void
+altstack_key_make(void)
+{
+    if (pthread_key_create(&altstack_key, altstack_free) != 0)
+        altstack_key = (pthread_key_t)-1;
+}
+
+static _Thread_local bool altstack_tried;
+
+DEFINEFN void
+le_signal_stack_init(void)
+{
+    stack_t ss;
+    if (altstack_tried)
+        return;
+    altstack_tried = true;
+    if (sigaltstack(NULL, &ss) != 0 || !(ss.ss_flags & SS_DISABLE))
+        return; /* one is set already (faulthandler's, or the program's) */
+    pthread_once(&altstack_key_once, altstack_key_make);
+    if (altstack_key == (pthread_key_t)-1)
+        return;
+    /* faulthandler's size */
+    ss.ss_size = SIGSTKSZ + getauxval(AT_MINSIGSTKSZ);
+    ss.ss_sp = malloc(ss.ss_size);
+    ss.ss_flags = 0;
+    if (ss.ss_sp == NULL)
+        return;
+    if (sigaltstack(&ss, NULL) != 0) {
+        free(ss.ss_sp);
+        return;
+    }
+    pthread_setspecific(altstack_key, ss.ss_sp);
+}
+
+DEFINEFN void
+le_signals_onstack(void)
+{
+    int sig;
+    for (sig = 1; sig < NSIG; sig++) {
+        struct sigaction sa;
+        if (sigaction(sig, NULL, &sa) != 0 || (sa.sa_flags & SA_ONSTACK) ||
+            sa.sa_handler == SIG_DFL || sa.sa_handler == SIG_IGN)
+            continue;
+        sa.sa_flags |= SA_ONSTACK;
+        sigaction(sig, &sa, NULL);
+    }
+}
+
+/* PyOS_setsig as CPython has it where it sets SA_ONSTACK */
+static PyOS_sighandler_t
+setsig_onstack(int sig, PyOS_sighandler_t handler)
+{
+    struct sigaction context, ocontext;
+    context.sa_handler = handler;
+    sigemptyset(&context.sa_mask);
+    context.sa_flags = SA_ONSTACK;
+    if (sigaction(sig, &context, &ocontext) == -1)
+        return SIG_ERR;
+    return ocontext.sa_handler;
+}
+
+/* whether PyOS_setsig installs handlers with SA_ONSTACK: tried on a
+   signal left at its default, which it is given again */
+static bool
+setsig_sets_onstack(void)
+{
+    int sig;
+    for (sig = 1; sig < NSIG; sig++) {
+        struct sigaction before, after;
+        bool on;
+        if (sig == SIGKILL || sig == SIGSTOP ||
+            sigaction(sig, NULL, &before) != 0 ||
+            before.sa_handler != SIG_DFL)
+            continue;
+        if (PyOS_setsig(sig, SIG_DFL) == SIG_ERR)
+            continue;
+        on = sigaction(sig, NULL, &after) == 0 &&
+             (after.sa_flags & SA_ONSTACK);
+        sigaction(sig, &before, NULL);
+        return on;
+    }
+    return true;
+}
+
+DEFINEFN void
+le_signals_init(void)
+{
+    if (!setsig_sets_onstack())
+        le_patch_entry((void *)PyOS_setsig, (void *)setsig_onstack);
+    le_signals_onstack();
+}
+
+/* While compiled code runs on a segment: where its C calls run, and the
+   segment's low mark (segments.h) */
+static _Thread_local uintptr_t seg_c_sp
+    __attribute__((tls_model("initial-exec")));
+static _Thread_local uintptr_t seg_low
+    __attribute__((tls_model("initial-exec")));
+DEFINEVAR long le_seg_c_sp_at, le_seg_low_at;
+
+static char *
+thread_pointer(void)
+{
+    char *tp;
+    __asm__("mov %%fs:0, %0" : "=r"(tp));
+    return tp;
+}
+
+#if ALL_CHECKS
+DEFINEFN void
+le_segment_test_call(void (*fn)(void *), void *arg, char *base, char *top)
+{
+    uintptr_t c_sp = seg_c_sp, low = seg_low, sp;
+    __asm__("mov %%rsp, %0" : "=r"(sp));
+    /* below le_switch_call's own frame */
+    seg_c_sp = (sp - 64) & ~(uintptr_t)15;
+    seg_low = (uintptr_t)base + 16384;
+    le_compact_scan_range(base, top, true);
+    le_switch_call(arg, fn, top);
+    le_compact_scan_range(base, top, false);
+    seg_c_sp = c_sp;
+    seg_low = low;
+}
+#endif
 
 #if LE_STACK_SEGMENTS
 #include "Python/frames.h"
 #include "Python/pyruntime.h"
 #include "dispatcher.h"
 #include "mechanisms/recursion.h"
-#include <pthread.h>
-#include <sys/mman.h>
-#include <unistd.h>
 
 #define SEGMENT_SIZE (8L << 20)
 
@@ -76,14 +257,6 @@ spare_key_make(void)
         spare_key = (pthread_key_t)-1;
 }
 
-static char *
-thread_pointer(void)
-{
-    char *tp;
-    __asm__("mov %%fs:0, %0" : "=r"(tp));
-    return tp;
-}
-
 /* the same for every thread, known once the module is loaded */
 static void __attribute__((constructor))
 stack_low_find(void)
@@ -120,37 +293,6 @@ le_stack_top(char *sp)
     return stack_hi != NULL && sp >= stack_lo && sp < stack_hi ? stack_hi
                                                                : NULL;
 }
-
-/* Calls fn(arg) with the stack pointer at 'top', returning to the caller's
-   stack after. rbp keeps the caller's stack pointer, and the unwind
-   information says so, so that debuggers and libunwind walk from the
-   segment back to the caller. */
-extern void
-le_switch_call(void *arg, void (*fn)(void *), void *top);
-/* global but hidden: link-time optimisation may compile its callers in
-   another part than this asm */
-__asm__(
-    ".text\n"
-    ".p2align 4\n"
-    ".globl le_switch_call\n"
-    ".hidden le_switch_call\n"
-    ".type le_switch_call, @function\n"
-    "le_switch_call:\n"
-    ".cfi_startproc\n"
-    "push %rbp\n"
-    ".cfi_def_cfa_offset 16\n"
-    ".cfi_offset %rbp, -16\n"
-    "mov %rsp, %rbp\n"
-    ".cfi_def_cfa_register %rbp\n"
-    "mov %rdx, %rsp\n"
-    "call *%rsi\n"
-    "mov %rbp, %rsp\n"
-    ".cfi_def_cfa_register %rsp\n"
-    "pop %rbp\n"
-    ".cfi_def_cfa_offset 8\n"
-    "ret\n"
-    ".cfi_endproc\n"
-    ".size le_switch_call, .-le_switch_call\n");
 
 typedef struct {
     long (*fn)(long, long, long, long);
@@ -278,3 +420,10 @@ le_call_as_direct(void *fn, long a, long b, long c, long d)
     return call.result;
 }
 #endif /* LE_STACK_SEGMENTS */
+
+static void __attribute__((constructor))
+seg_words_find(void)
+{
+    le_seg_c_sp_at = (char *)&seg_c_sp - thread_pointer();
+    le_seg_low_at = (char *)&seg_low - thread_pointer();
+}
