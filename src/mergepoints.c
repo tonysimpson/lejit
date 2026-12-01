@@ -145,13 +145,12 @@ psyco_report_free(co_report_t *whole)
    most this many instructions that are not "light" (produce little or no
    code). A global read may be inlined. */
 #define INLINE_MAXIMUM_WEIGHT 16
-/* the most a generator compiled into its consumer's loop may weigh, as
-   INLINE_MAXIMUM_WEIGHT counts: its steps are compiled only where it
-   pauses, not into each caller (nqueens' permutations weighs 82) */
-#define INLINE_GENERATOR_WEIGHT 128
 /* the most places a generator compiled into its consumer's loop can pause
-   at, the consumer's loop being compiled once for each */
-#define INLINE_MAXIMUM_PLACES 8
+   at. The consumer's loop is compiled once for each, so the compile grows
+   faster than the places, while a heavier body still compiles cheaper
+   than stepping it. Above this, the compile costs more than the steps it
+   saves on the few items a generator usually yields. */
+#define INLINE_MAXIMUM_PLACES 4
 #define IS_LIGHT_INSTR(op) (le_op_flags(op) & LE_OPF_LIGHT)
 
 /* ceval tests eval_breaker before every instruction it reaches through
@@ -1229,14 +1228,13 @@ flow_successors(le_code_t c, int unit, int next[2])
    with no exception handler but PEP 479's around the whole body and
    throw()'s into a yield from (an inlined frame keeps no blocks, and its
    exceptions go straight to its caller), no break or continue, and no
-   yield from but of a call (yield_from_of_call); no heavier than
-   INLINE_GENERATOR_WEIGHT, with at most INLINE_MAXIMUM_PLACES places it can
-   pause at. An inlined frame has no merge points (psyco_inline_merge_points),
-   so a step that comes back to a loop head it has passed ends there
-   (pycompiler.c:inline_gen_round), and the consumer's FOR_ITER, a merge
-   point, is compiled again, which closes the loop. Where the head is the
-   one a yield's resumption jumps straight back to, the generator is then
-   paused at that yield, as a resumption leaves it at the head with the
+   yield from but of a call (yield_from_of_call); with at most
+   INLINE_MAXIMUM_PLACES places it can pause at. An inlined frame has no merge
+   points (psyco_inline_merge_points), so a step that comes back to a loop head
+   it has passed ends there (pycompiler.c:inline_gen_round), and the consumer's
+   FOR_ITER, a merge point, is compiled again, which closes the loop. Where the
+   head is the one a yield's resumption jumps straight back to, the generator
+   is then paused at that yield, as a resumption leaves it at the head with the
    same stack; at any other loop head it is paused at the head itself, a
    place CPython has no generator paused at
    (psyfunc.c:psyco_gen_inline_at_loop). The heads go in 'report'
@@ -1247,7 +1245,7 @@ flow_successors(le_code_t c, int unit, int next[2])
 static int
 inlinable_generator(PyCodeObject *co, le_code_t c, report_t *report)
 {
-    int units = c.size / LE_UNIT, pos, top, weight = 0, ok = 1, r, k;
+    int units = c.size / LE_UNIT, pos, top, ok = 1, r, k;
     int yields = 0, places, nroots = 0, *roots, *work;
     unsigned char *state; /* 0 unseen, 1 on the walk's path, 2 done; plus
                              HEAD for a loop head, REACHED for code plain
@@ -1271,8 +1269,7 @@ inlinable_generator(PyCodeObject *co, le_code_t c, report_t *report)
     state = (unsigned char *)(roots + units + 1);
     memset(state, 0, units + 1);
     /* what plain flow reaches from the start (not a handler's code): its
-       weight, its yields, and its jumps back, whose targets are loop
-       heads */
+       yields, and its jumps back, whose targets are loop heads */
     state[0] = REACHED;
     work[0] = 0;
     top = 1;
@@ -1287,8 +1284,6 @@ inlinable_generator(PyCodeObject *co, le_code_t c, report_t *report)
             report->inline_heads = 0;
             return 0;
         }
-        if (!IS_LIGHT_INSTR(in.op))
-            weight++;
         for (k = 0; k < n; k++) {
             if (next[k] <= u && in.target / LE_UNIT == next[k] &&
                 !(state[next[k]] & HEAD)) {
@@ -1330,8 +1325,7 @@ inlinable_generator(PyCodeObject *co, le_code_t c, report_t *report)
         pos = in.next;
     }
     /* the consumer's loop is compiled once per place */
-    if (yields == 0 || weight > INLINE_GENERATOR_WEIGHT ||
-        places > INLINE_MAXIMUM_PLACES) {
+    if (yields == 0 || places > INLINE_MAXIMUM_PLACES) {
         PyMem_Free(work);
         report->inline_heads = 0;
         return 0;
