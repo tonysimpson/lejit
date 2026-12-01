@@ -47,7 +47,14 @@ SKIPPED = {
         'test.test_os.test_os.TimerfdTests.test_timerfd_*poll',
     'sys.getsizeof gives the size a compact list has as it is stored, not '
     "the size CPython's list would have":
-        'test.test_list.ListTest.test_preallocation',
+        'test.test_list.ListTest.test_preallocation '
+        'test.test_sys.SizeofTest.test_objecttypes',
+    'sys.getsizeof gives the size a compact set has as it is stored, not '
+    "the size CPython's set would have":
+        'test.test_sys.SizeofTest.test_slots',
+    "compact blocks are LeJIT's own memory, freed by their counts, so making "
+    "them doesn't count towards CPython's collection threshold":
+        'test.test_gc.GCTogglingTests.test_get_count_does_not_prevent_collection',
     'connects to a port it found unused, which a test running at the same '
     'time can take, and expects the connection to fail':
         'test.test_asyncio.test_events.*EventLoopTests.'
