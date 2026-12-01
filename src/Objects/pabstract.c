@@ -2108,18 +2108,18 @@ PsycoMapping_Size(PsycoObject *po, vinfo_t *o)
 #if LE_HAS_ITER_CHECK_FUNCTION
 #endif
 
-/* PyObject_GetIter's end: its result 'res' for 'o' if an iterator, else
-   its TypeError */
+/* PyObject_GetIter's end: its result 'res' for an object of type 'tp' if
+   an iterator, else its TypeError */
 static PyObject *
-cimpl_iter_result(PyObject *o, PyObject *res)
+cimpl_iter_result(PyTypeObject *tp, PyObject *res)
 {
     if (!PyIter_Check(res)) {
 #ifdef LE_MSG_ITER_RETURNED_NON_ITERATOR_QUALIFIED
         PyErr_Format(PyExc_TypeError,
-                     LE_MSG_ITER_RETURNED_NON_ITERATOR_QUALIFIED, Py_TYPE(o),
+                     LE_MSG_ITER_RETURNED_NON_ITERATOR_QUALIFIED, tp,
                      Py_TYPE(res));
 #else
-        (void)o;
+        (void)tp;
         PyErr_Format(PyExc_TypeError, LE_MSG_ITER_RETURNED_NON_ITERATOR,
                      Py_TYPE(res)->tp_name);
 #endif
@@ -2129,17 +2129,19 @@ cimpl_iter_result(PyObject *o, PyObject *res)
     return res;
 }
 
-/* the same on 'r', the result for 'vi', which it consumes: no test where
-   r is known to be a generator, pending or not */
+/* the same on 'r', the result for an object of type 'tp', which it
+   consumes: no test where r is known to be a generator, pending or not.
+   The object itself isn't made real: __iter__ may have returned it as r */
 static vinfo_t *
-iter_result(PsycoObject *po, vinfo_t *vi, vinfo_t *r)
+iter_result(PsycoObject *po, PyTypeObject *tp, vinfo_t *r)
 {
     vinfo_t *checked;
     if (Psyco_KnownType(r) == &PyGen_Type)
         return r;
-    checked =
-        psyco_generic_call(po, cimpl_iter_result,
-                           CfCommonNewRefPyObject | CfNoPython, "vv", vi, r);
+    psyco_owner_pin((PyObject *)tp);
+    checked = psyco_generic_call(po, cimpl_iter_result,
+                                 CfCommonNewRefPyObject | CfNoPython, "lv",
+                                 (long)tp, r);
     vinfo_decref(r, po);
     return checked;
 }
@@ -2182,7 +2184,7 @@ PsycoObject_GetIter(PsycoObject *po, vinfo_t *vi)
        and PyObject_GetIter's check that it returned an iterator */
     if (Psyco_Lookup(f) != NULL) {
         vinfo_t *r = Psyco_META1(po, f, CfCommonNewRefPyObject, "v", vi);
-        return r == NULL ? NULL : iter_result(po, vi, r);
+        return r == NULL ? NULL : iter_result(po, t, r);
     }
 generic:
     return psyco_generic_call(po, PyObject_GetIter, CfCommonNewRefPyObject,

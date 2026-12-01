@@ -938,12 +938,31 @@ fail:
 }
 
 DEFINEFN PyObject *
-le_compact_real_own(le_compact_t *c)
+le_compact_real_own(le_compact_t *c, long alone)
 {
+    size_t first = mine != NULL ? mine->nmade : 0, i;
+    bool unread = alone && le_compact_holds == 0;
     PyObject *r = le_compact_real(c);
+    if (r == NULL)
+        return NULL;
+    if (unread && mine != NULL) {
+        /* nor any block made real with it: the objects that refer to
+           theirs keep them alive, so dropping these references frees
+           nothing */
+        for (i = first; i < mine->nmade; i++) {
+            le_compact_t *b =
+                (le_compact_t *)GC_REVEAL_POINTER(mine->made[i].block);
+            PyObject *o = (PyObject *)LE_COMPACT_POINTER(b->head);
+            if (b == c)
+                continue;
+            b->head = LE_COMPACT_TAG;
+            Py_DECREF(o);
+        }
+        mine->nmade = first;
+    }
     /* nothing else can read the block: its real object's reference goes
        with it */
-    if (r != NULL && (c->head & LE_COMPACT_FLAGS) == 0) {
+    if (unread || (c->head & LE_COMPACT_FLAGS) == 0) {
         c->head = LE_COMPACT_TAG;
         Py_DECREF(r);
     }
