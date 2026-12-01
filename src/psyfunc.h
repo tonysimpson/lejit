@@ -103,6 +103,14 @@ psyco_gen_inline_became_real(PsycoObject *po, vinfo_t *g);
 /* 'vgen', paused, made real: the generator CPython has paused there */
 EXTERNFN bool
 psyco_gen_inline_compute(PsycoObject *po, vinfo_t *vgen);
+EXTERNFN bool
+psyco_gen_inline_at_loop(vinfo_t *vgen);
+EXTERNFN int
+psyco_gen_inline_nlocals(vinfo_t *vgen);
+EXTERNFN int
+psyco_gen_inline_places_here(PsycoObject *po);
+EXTERNFN vinfo_t **
+psyco_gen_inline_local(vinfo_t *vgen, int k);
 /* compiled code's step of the generator 'vgen', as a for loop's */
 EXTERNFN vinfo_t *
 psyco_gen_step(PsycoObject *po, vinfo_t *vgen);

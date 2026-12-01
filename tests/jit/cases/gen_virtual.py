@@ -86,7 +86,8 @@ def loops(n):
     for x in closure_gen(n):
         out.append(x)
     out.append(list(LOG))
-    return out, compiled(loops, two)
+    # two is compiled into this loop, so has no code of its own
+    return out, compiled(loops)
 
 
 def nexts(n):

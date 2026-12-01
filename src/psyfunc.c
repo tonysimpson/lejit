@@ -4271,12 +4271,74 @@ inlgen_word(PyCodeObject *co, int k)
 #endif
 }
 
+static long
+inlgen_fixed(vinfo_t *vgen, int item)
+{
+    return CompileTime_Get(vgen->array->items[item]->source)->value;
+}
+
+static void
+inlgen_set_fixed(PsycoObject *po, vinfo_t *vgen, int item, long value)
+{
+    vinfo_decref(vgen->array->items[item], po);
+    vgen->array->items[item] =
+        vinfo_new(CompileTime_NewSk(sk_new(value, SkFlagFixed)));
+}
+
 static PyCodeObject *
 inlgen_code(vinfo_t *vgen)
 {
     return (PyCodeObject *)CompileTime_Get(
                vgen->array->items[iINLGEN_CODE]->source)
         ->value;
+}
+
+/* the places a generator compiled into a loop of the frame being compiled,
+   paused on its stack, can pause at (mergepoints.h:psyco_inline_places),
+   or 0 */
+DEFINEFN int
+psyco_gen_inline_places_here(PsycoObject *po)
+{
+    int i;
+    for (i = 0; i < po->pr.stack_level; i++) {
+        vinfo_t *v = po->vlocals.items[po->pr.stack_base + i];
+        if (v != NULL && PsycoInlineGen_Check(v) &&
+            PsycoInlineGen_Place(v) >= 0)
+            return psyco_inline_places(psyco_get_merge_points(inlgen_code(v)));
+    }
+    return 0;
+}
+
+/* the number of locals of the generator 'vgen' compiled into its
+   consumer's loop, and where its local 'k' is kept while it is paused */
+DEFINEFN int
+psyco_gen_inline_nlocals(vinfo_t *vgen)
+{
+    return le_code_nlocals(inlgen_code(vgen));
+}
+
+DEFINEFN vinfo_t **
+psyco_gen_inline_local(vinfo_t *vgen, int k)
+{
+    return &vgen->array->items[iINLGEN_WORDS +
+                               inlgen_word(inlgen_code(vgen),
+                                           INDEX_LOC_LOCALS_PLUS + k)];
+}
+
+/* whether the generator 'vgen' compiled into its consumer's loop is
+   paused at a loop head (mergepoints.c:inlinable_generator), where no
+   generator of CPython's can be: stepped again at once, it is never made
+   real there */
+DEFINEFN bool
+psyco_gen_inline_at_loop(vinfo_t *vgen)
+{
+    long place = PsycoInlineGen_Place(vgen);
+    int pos;
+    if (place < 0)
+        return false;
+    return psyco_inline_pause_head(psyco_get_merge_points(inlgen_code(vgen)),
+                                   (int)place, &pos) >= 0 &&
+           pos == place;
 }
 
 /* whether the generator of code 'co' takes the iterator of its argument
@@ -4331,7 +4393,7 @@ loop_cannot_pause(PsycoObject *po)
    expression takes at the call can't raise or run Python, so taking it
    in the loop instead can't be seen; the frame can't pause in the
    loop, which would make its stack real (yield_resumable); and where a
-   step can come back round without yielding (psyco_inline_loop_head),
+   step can come back round without yielding (psyco_inline_pause_head),
    the FOR_ITER is a merge point, where the loop it then restarts closes.
    1, 0, or -1 on error. */
 static int
@@ -4340,7 +4402,6 @@ gen_inlinable(PsycoObject *po, vinfo_t *vgen)
     PyCodeObject *co;
     co_report_t *mps;
     PyTypeObject *tp;
-    int pause;
     if (po->pr.inline_depth || vgen->refcount != 1 || !inline_into(po) ||
         !pending_runnable(po, vgen))
         return 0;
@@ -4351,7 +4412,7 @@ gen_inlinable(PsycoObject *po, vinfo_t *vgen)
         !(psyco_mp_flags(mps) & MP_FLAGS_GEN_INLINABLE) ||
         !le_gen_record_ready())
         return 0;
-    if (psyco_inline_loop_head(mps, &pause) >= 0 &&
+    if (psyco_inline_pause_heads(mps) > 0 &&
         psyco_exact_merge_point(po->pr.merge_points, po->pr.next_instr) ==
             NULL)
         return 0;
@@ -4424,6 +4485,12 @@ gen_inline_resume(PsycoObject *po, vinfo_t *vgen)
         v->array->items[TOTAL_LOC_INLINE + k] = words[inlgen_word(co, k)];
         words[inlgen_word(co, k)] = NULL;
     }
+    /* paused at a loop head by a step that ran Python, which may have made
+       its generator real around a frame object it asked for: this step is
+       that step going on, with that frame and generator
+       (frames.c:inline_gen_realise), and lets them go at its end */
+    po->pr.inlgen_kept = (char)inlgen_fixed(vgen, iINLGEN_KEPT);
+    inlgen_set_fixed(po, vgen, iINLGEN_KEPT, 0);
     PsycoInlineGen_SetPlace(po, vgen, INLGEN_RUNNING);
     PycException_Raise(po, vinfo_new(VirtualTime_New(&EInline)), v);
     return -1;
@@ -4495,14 +4562,20 @@ psyco_gen_inline_yield(PsycoObject *po, vinfo_t *value)
 {
     PyCodeObject *co = po->pr.co;
     vinfo_t *parent = LOC_INLINING, *vgen;
-    int n = po->vlocals.count, k, pause;
+    int n = po->vlocals.count, k;
     long place = le_instr(le_code(co), po->pr.next_instr).next;
     /* under the value sent, which the instruction after the yield pops */
     long depth = po->pr.stack_level - 1;
+    bool at_loop = value == NULL && po->pr.inlgen_at_loop;
+    /* the step that pauses it at a loop head goes on at once, with what it
+       ran (gen_inline_resume) */
+    long kept = at_loop && po->pr.inline_ran_python;
     vinfo_array_t *words;
-    if (value == NULL &&
-        psyco_inline_loop_head(po->pr.merge_points, &pause) >= 0)
-        place = pause;
+    if (value == NULL) {
+        place = po->pr.inlgen_place;
+        if (at_loop)
+            depth = po->pr.stack_level;
+    }
     words = array_new(n);
     LOC_INLINING = NULL;
     for (k = 0; k < n; k++) {
@@ -4520,9 +4593,8 @@ psyco_gen_inline_yield(PsycoObject *po, vinfo_t *value)
             words->items[k];
     array_release(words);
     PsycoInlineGen_SetPlace(po, vgen, place);
-    vinfo_decref(vgen->array->items[iINLGEN_DEPTH], po);
-    vgen->array->items[iINLGEN_DEPTH] =
-        vinfo_new(CompileTime_NewSk(sk_new(depth, SkFlagFixed)));
+    inlgen_set_fixed(po, vgen, iINLGEN_DEPTH, depth);
+    inlgen_set_fixed(po, vgen, iINLGEN_KEPT, kept);
     LOC_INLINING = value;
     return po;
 }
@@ -4541,7 +4613,7 @@ inlgen_frame_words(PsycoObject *po, vinfo_t *vgen, int *pos, int *depth)
     int locals = INDEX_LOC_LOCALS_PLUS;
     int stack = locals + nplus + GENEXPR_SLOTS;
     vinfo_array_t *words;
-    psyco_assert(place >= 0);
+    psyco_assert(place >= 0 && !psyco_gen_inline_at_loop(vgen));
     *depth =
         (int)CompileTime_Get(vgen->array->items[iINLGEN_DEPTH]->source)->value;
     for (at = 0; le_instr(c, at).next != place;) at = le_instr(c, at).next;

@@ -1,10 +1,12 @@
-# A generator with one yield, stepped by a for loop (a generator
-# expression's consumer, or a loop over a generator function's call),
-# which LeJIT compiles into the loop. What Python sees must be CPython's:
-# values, the return value dropped, exceptions and tracebacks raised in
-# the body (PEP 479's RuntimeError included), frames asked for in it, and
-# the order objects die in when the generator ends, stops early or raises;
-# and the same for a step that goes round its loop without yielding.
+# A generator stepped by a for loop (a generator expression's consumer, or
+# a loop over a generator function's call), which LeJIT compiles into the
+# loop. What Python sees must be CPython's: values, the return value
+# dropped, exceptions and tracebacks raised in the body (PEP 479's
+# RuntimeError included), frames asked for in it, and the order objects
+# die in when the generator ends, stops early or raises; the same for a
+# step that goes round its loop without yielding, and for generators with
+# several yields and with loops of their own, whose steps can end at a
+# loop head.
 import inspect
 import sys
 
@@ -457,6 +459,163 @@ def filter_traced(n):
     return out, seen
 
 
+# several yields, and loops in the body: a step can end at a yield or at
+# a loop head it comes back to, and the consumer's loop steps it again
+def pairs(xs):
+    for x in xs:
+        yield x
+        yield -x
+    return 'done'
+
+
+def evens_while(n):
+    i = 0
+    while i < n:
+        if i % 2 == 0:
+            yield i
+        i += 1
+
+
+def triangle(n):
+    for i in range(n):
+        for j in range(i):
+            yield i * 10 + j
+
+
+def summed(rows):
+    for row in rows:
+        t = 0
+        for x in row:
+            t += x
+        yield t
+
+
+def several(n):
+    xs = list(range(n))
+    out = [[y for y in pairs(xs)], [y for y in evens_while(n)],
+           [y for y in triangle(n)], [y for y in summed([xs] * n)]]
+    t = 0
+    for y in pairs(xs):
+        for z in pairs(xs):
+            t += y * z
+    out.append(t)
+    # a break at each yield, and in the inner loop
+    for stop in (0, 1, -1):
+        y = None
+        for y in pairs(xs):
+            if y == stop:
+                break
+        out.append(y)
+    y = None
+    for y in triangle(n):
+        if y == 21:
+            break
+    out.append(y)
+    return out
+
+
+def held_pairs(n):
+    for i in range(n):
+        b = Noted(i)
+        yield i
+        yield -i
+
+
+def held_loop(n):
+    a = Noted('a')
+    i = 0
+    while i < n:
+        if i % 2:
+            yield i
+        b = Noted(i)
+        i += 1
+
+
+def several_finalisers(n):
+    out = []
+    for stop in range(-n, n):
+        LOG.clear()
+        for y in held_pairs(n):
+            if y == stop:
+                break
+        out.append((stop, list(LOG)))
+    LOG.clear()
+    for y in held_pairs(n):
+        pass
+    out.append(list(LOG))
+    for stop in range(n):
+        LOG.clear()
+        for y in held_loop(n):
+            if y == stop:
+                break
+        out.append((stop, list(LOG)))
+    LOG.clear()
+    for y in held_loop(n):
+        pass
+    out.append(list(LOG))
+    return out
+
+
+def raise_second(xs):
+    for x in xs:
+        yield x
+        yield raiser(x)
+
+
+def stop_in_loop(n):
+    i = 0
+    while True:
+        i += 1
+        if i > n:
+            raise StopIteration(i)
+        if i % 2:
+            yield i
+
+
+def several_raises(n):
+    xs = list(range(n))
+    return [run(lambda: [y for y in raise_second(xs)]),
+            run(lambda: [y for y in stop_in_loop(n)])]
+
+
+def grab_while(n):
+    i = 0
+    while i < n:
+        if grab(i) % 3 == 0:
+            yield i
+        i += 1
+
+
+def several_frames(n):
+    FRAMES.clear()
+    out = [y for y in grab_while(n)]
+    out.append((len(FRAMES), all(g is FRAMES[0] for g in FRAMES),
+                FRAMES[0].f_code.co_name, FRAMES[0].f_back is None,
+                sorted(FRAMES[0].f_locals)))
+    FRAMES.clear()
+    return out
+
+
+def several_traced(n):
+    seen = []
+
+    def tracer(frame, event, arg):
+        if frame.f_code.co_name in ('triangle', 'several_traced'):
+            seen.append((frame.f_code.co_name, event, place(frame)))
+        return tracer
+    old = sys.gettrace()
+    out = []
+    try:
+        for y in triangle(n):
+            if y == 21:
+                sys.settrace(tracer)
+                sys._getframe().f_trace = tracer
+            out.append(y)
+    finally:
+        sys.settrace(old)
+    return out, seen
+
+
 CASES = [
     ('loops', [(0,), (1,), (4,)], {}),
     ('raises', [(4,)], {}),
@@ -476,4 +635,9 @@ CASES = [
     ('filter_finalisers', [(3,)], {}),
     ('filter_kinds', [(3,)], {}),
     ('filter_traced', [(7,)], {}),
+    ('several', [(0,), (1,), (5,)], {}),
+    ('several_finalisers', [(4,)], {}),
+    ('several_raises', [(4,)], {}),
+    ('several_frames', [(7,)], {}),
+    ('several_traced', [(5,)], {}),
 ]
