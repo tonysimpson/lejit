@@ -422,10 +422,7 @@ clist_append(PsycoObject *po, vinfo_t *list, le_layout_t *l, vinfo_t *v,
     ok = items != NULL &&
          psyco_put_field_array(po, items, CLIST_word, size, word) &&
          psyco_put_field_offset(po, block, CLIST_word, CLIST_SIZE, more);
-    ok = ok &&
-         (!PsycoInstance_IsCompact(v) ||
-          psyco_generic_call(po, le_compact_link, CfNoReturnValue | CfNoPython,
-                             "v", word) != NULL);
+    ok = ok && (!PsycoInstance_IsCompact(v) || PsycoCompact_Link(po, word));
     vinfo_xdecref(items, po);
     vinfo_decref(more, po);
     vinfo_decref(size, po);
