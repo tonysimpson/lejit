@@ -1652,6 +1652,18 @@ psyco_double_in(PsycoObject *po, vinfo_t *vbase, long offset)
 
 DEFINEFN
 condition_code_t
+psyco_note_looked(PsycoObject *po)
+{
+    BEGIN_CODE
+    NEED_CC();
+    TEST_I8_BO(REG_X64_RSP, STACK_POS_OFFSET(INITIAL_STACK_DEPTH) + 7,
+               (int)(LE_NOTE_LOOKED >> 56));
+    END_CODE
+    return CC_NE;
+}
+
+DEFINEFN
+condition_code_t
 psyco_int16_nonzero_in(PsycoObject *po, vinfo_t *vbase, long offset)
 {
     BEGIN_CODE
