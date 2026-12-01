@@ -151,6 +151,7 @@ isinstance_metaclass.recursion_limit               3.7,3.8                      
 isinstance_metaclass.registered_later              3.14                               not looked at yet
 keyword_c_calls.errors                             3.11,3.12,3.13,3.14,3.15,3.16      not looked at yet
 keyword_dict_callees.many                          3.7,3.8                            not looked at yet
+lazy_holds.stack_value                             3.7,3.8,3.9,3.10,3.11,3.12         not looked at yet (main makes as many)
 lazy_imports.from_proxy                            3.15,3.16                          not looked at yet
 lazy_imports.global_reified                        3.15,3.16                          not looked at yet
 lazy_imports.missing_reified                       3.15,3.16                          not looked at yet
