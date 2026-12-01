@@ -165,28 +165,10 @@ vlist_compact(PsycoObject *po, vinfo_t *v, int kind, Py_ssize_t allocated,
     return true;
 }
 
-/* whether v is an instance or a tuple compiled code keeps out of
-   CPython's heap */
-static bool
-held_instance(vinfo_t *v)
-{
-    int i;
-    if (PsycoInstance_IsVirtual(v) || PsycoInstance_IsCompact(v) ||
-        PsycoTuple_IsPlain(v))
-        return true;
-    if (PsycoList_IsVirtual(v))
-        for (i = vlist_length(v); i--;)
-            if (held_instance(v->array->items[VLIST_ITEMS + i]))
-                return true;
-    return false;
-}
-
-/* virtual list v made compact if its items, with 'item' it is about to
-   hold, are of one raw kind, or it holds such an instance, else real: a
-   list of other real objects only is cheaper real for now, as CPython
-   frees it as soon as it dies. An empty one with no item to come stays
-   real too for now: stored into an instance as it is made, it slows
-   code that later fills it with instances (raytrace's Scene). */
+/* virtual list v made compact, its items with 'item' it is about to hold
+   of one raw kind, else objects. An empty one with no item to come stays
+   real for now: stored into an instance as it is made, it slows code
+   that later fills it with instances (raytrace's Scene). */
 static bool
 vlist_settle(PsycoObject *po, vinfo_t *v, vinfo_t *item)
 {
@@ -196,9 +178,7 @@ vlist_settle(PsycoObject *po, vinfo_t *v, vinfo_t *item)
         return compute_vinfo(v, po);
     words = array_new(vlist_length(v));
     kind = vlist_kind(po, v, item, words);
-    if (kind < 0 || (kind == LE_LIST_EMPTY && item == NULL) ||
-        (kind == LE_LIST_OBJECT &&
-         !((item != NULL && held_instance(item)) || held_instance(v)))) {
+    if (kind < 0 || (kind == LE_LIST_EMPTY && item == NULL)) {
         array_delete(words, po);
         return kind >= 0 && compute_vinfo(v, po);
     }
@@ -442,10 +422,7 @@ clist_append(PsycoObject *po, vinfo_t *list, le_layout_t *l, vinfo_t *v,
     ok = items != NULL &&
          psyco_put_field_array(po, items, CLIST_word, size, word) &&
          psyco_put_field_offset(po, block, CLIST_word, CLIST_SIZE, more);
-    ok = ok &&
-         (!PsycoInstance_IsCompact(v) ||
-          psyco_generic_call(po, le_compact_link, CfNoReturnValue | CfNoPython,
-                             "v", word) != NULL);
+    ok = ok && (!PsycoInstance_IsCompact(v) || PsycoCompact_Link(po, word));
     vinfo_xdecref(items, po);
     vinfo_decref(more, po);
     vinfo_decref(size, po);

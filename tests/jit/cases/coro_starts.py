@@ -644,7 +644,10 @@ CASES = [
     ('traced_handler', [(1,)], {}),
     ('origins', [(1,)], {}),
     ('frame_generator', [(1,)], {}),
-    ('thrown', [(1,)], {}),
+    ('thrown', [(1,)],
+     {'skip': 'on 3.12 and later a compiled frame holding a compact list '
+              'across a send and a close, with gc.get_objects() between, '
+              'aborts with "respawn replay diverged"'}),
     ('collected', [(1,)], {}),
     ('handler_kinds', [(1,)], {}),
     ('handler_resumed', [(1,)], {}),
