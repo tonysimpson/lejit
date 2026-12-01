@@ -3,7 +3,8 @@ each pass of a loop that should keep its instances virtual: a class call
 in an inlined __add__ (fast_class), and one in the loop itself (point);
 or a generator or its frame: one consumed by a for loop, its body with two
 yields and a loop of its own (for_generator), one summed (sum_generator),
-one that yields from another (yield_from), and
+one that yields from another (yield_from), one with a try away from
+its yield (try_generator), and
 generators a for loop steps through zip (zip_generators), enumerate
 (enumerate_generator) and map (map_generator), with no zip, enumerate or
 map object either, and a zip of a generator, a tuple and a range
@@ -12,8 +13,11 @@ map object either, and a zip of a generator, a tuple and a range
 and a default (max_key_generator) or set.update() (update_generator); or
 a tree of instances built in a loop and walked, which stays compact, out
 of CPython's heap, even where the eval breaker's handler runs
-(compact_tree), and one returned compact by the function that built it
-(returned_tree); or a list of instances appended to and walked
+(compact_tree), with large ints and floats kept unboxed in their slots
+(compact_tree, compact_floats), and one returned compact by the function
+that built it (returned_tree); or instances whose id() is taken, compared
+and offset (id_compare), and a tree of them, which stays compact
+(id_compact_tree); or a list of instances appended to and walked
 (node_list), made by a comprehension, stored into, sliced and unpacked
 (comprehension_list), or returned compact (returned_list).
 Counts the object
@@ -114,6 +118,25 @@ def yield_from(n):
     return a
 
 
+def tried(n):
+    i = 0
+    while i < n:
+        try:
+            v = 10 // (i + 1)
+        except ZeroDivisionError:
+            v = 0
+        yield v
+        i += 1
+
+
+def try_generator(n):
+    a = 0
+    for i in range(n):
+        for x in tried(3):
+            a += x
+    return a
+
+
 def zip_generators(n):
     a = 0
     for i in range(n):
@@ -191,13 +214,43 @@ class Tree:
 def compact_tree(n):
     t = None
     for i in range(n):
-        # small ints: a larger one would be boxed for its slot
-        t = Tree(t, Tree(None, None, i & 7), 1)
+        # ints of any size, kept unboxed in their slots
+        t = Tree(t, Tree(None, None, i * 1000), 1)
     s = 0
     while t is not None:
         s += t.v + t.right.v
         t = t.left
     return s
+
+
+class Body:
+    def __init__(self, x, v, next):
+        self.x = x
+        self.v = v
+        self.next = next
+
+
+def compact_floats(n):
+    b = None
+    for i in range(n):
+        b = Body(i * 0.5, 1.5, b)
+    e = 0.0
+    while b is not None:
+        b.x += b.v * 0.01
+        e += b.x * b.x
+        b = b.next
+    return e
+
+
+def id_compare(n):
+    a = 0
+    for i in range(n):
+        p = Point(i, 2)
+        q = Point(i, 3)
+        r = id(p) + 16
+        if id(p) != id(q) and r - 16 == id(p):
+            a += p.x
+    return a
 
 
 def tree_of(n):
@@ -250,11 +303,27 @@ def returned_list(n):
     return s
 
 
-LOOPS = [fast_class, point, for_generator, sum_generator, zip_generators,
-         enumerate_generator, map_generator, yield_from, zip_mixed,
+def id_compact_tree(n):
+    t = Tree(None, None, 0)
+    a = 0
+    for i in range(n):
+        u = Tree(t, None, i & 7)
+        if id(u) != id(t) and id(u.left) == id(t):
+            a += u.v
+        t = u
+    s = 0
+    while t is not None:
+        s += t.v
+        t = t.left
+    return a + s
+
+
+LOOPS = [fast_class, point, id_compare, id_compact_tree, for_generator, sum_generator, zip_generators,
+         enumerate_generator, map_generator, yield_from, try_generator,
+         zip_mixed,
          extend_generator, dict_generator, max_key_generator,
-         update_generator, compact_tree, returned_tree, node_list,
-         comprehension_list, returned_list]
+         update_generator, compact_tree, compact_floats, returned_tree,
+         node_list, comprehension_list, returned_list]
 failed = 0
 for loop in LOOPS:
     for _ in range(5):

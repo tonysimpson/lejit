@@ -1883,7 +1883,7 @@ owners_scan(void)
 
 /* After every full collection, the compiled code of each code object that
    no frame has entered through the hook (eval_hook.c:le_code_to_run,
-   le_gen_to_run) or was found running in for SWEEP_COLD sweeps is
+   face_step) or was found running in for SWEEP_COLD sweeps is
    released with everything its owner and groups hold, as if the code
    object had died, unless code that stays may jump into it: code that
    stays keeps the code of every code object it pins (compiled code holds

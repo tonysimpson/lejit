@@ -36,19 +36,14 @@ le_gen_record_escape(PyObject *rec, PyObject *func);
 EXTERNFN PyObject *
 le_gen_record_escape_frame(le_frame_t *f);
 /* A run of the record's body from compiled code (psyfunc.c:gen_send) that
-   didn't pause there in the usual way: it ended, or paused with a frame
-   object asked for (the record escapes then), or the record escaped while
-   it ran. As eval_hook.c's le_gen_direct_end, le_gen_direct_send_end and
-   le_gen_direct_send_status do for a generator; where a record holds a
-   frame object, those finish its runs too. */
+   didn't pause there in the usual way, and that the record didn't escape
+   during, finished (eval_hook.c:le_gen_step_end): the run's result, with
+   '*paused' set if it paused after all. Where a record holds a frame
+   object, its runs are finished as a generator's. */
 #if LE_HAS_INTERPRETER_FRAME
 EXTERNFN PyObject *
-le_gen_record_end(PyThreadState *ts, PyObject *rec, PyObject *result);
-EXTERNFN PyObject *
-le_gen_record_send_end(PyThreadState *ts, PyObject *rec, PyObject *result);
-EXTERNFN int
-le_gen_record_send_status(PyThreadState *ts, PyObject *rec, PyObject *result,
-                          PyObject *out[]);
+le_gen_record_finish(PyThreadState *ts, PyObject *rec, PyObject *result,
+                     int *paused);
 #endif
 /* the unit of RETURN_GENERATOR in the code of a generator function, -1 if
    a record can't start there; '*takes_iter' if the code takes the

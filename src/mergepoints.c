@@ -907,7 +907,7 @@ _build_merge_points(PyCodeObject *co, bool *unsupported)
         goto not_ok;
     /* a generator compiles into its consumer (psyfunc.c:psyco_call_genexpr)
        or, resumable, as its own body run through the eval hook
-       (eval_hook.c:LeGen_Run); psyco_call_pyfunc makes a pending generator
+       (eval_hook.c:face_run); psyco_call_pyfunc makes a pending generator
        of a fusable one */
     resumable = psyco_is_resumable_generator(co);
     if (co->co_flags & (CO_COROUTINE | CO_GENERATOR | CO_ASYNC_GENERATOR) &&
@@ -1114,15 +1114,24 @@ psyco_handlers_only_implicit(PyCodeObject *co)
 #endif
 }
 
-/* the successors of the instruction at 'unit' for inlinable_generator's
-   walk, in units; the yield's way on is none */
 static int
-walk_successors(le_code_t c, int unit, int next[2])
+try_handler(PyCodeObject *co, le_code_t c, int pos);
+
+/* the successors of the instruction at 'unit' of 'co' for
+   inlinable_generator's walk, in units: where plain flow goes, and the
+   handler that runs code (try_handler) an exception goes to; the yield's
+   way on is none */
+static int
+walk_successors(PyCodeObject *co, le_code_t c, int unit, int next[3])
 {
     le_instr_t in = le_instr(c, unit * LE_UNIT);
-    int f = le_op_flags(in.op), n = 0;
-    if (in.op == YIELD_VALUE || (f & LE_OPF_STOPS))
+    int f = le_op_flags(in.op), n = 0, h;
+    if (in.op == YIELD_VALUE)
         return 0;
+    if ((h = try_handler(co, c, unit * LE_UNIT)) >= 0)
+        next[n++] = h / LE_UNIT;
+    if (f & LE_OPF_STOPS)
+        return n;
     if (f & (LE_OPF_JUMPS | LE_OPF_BRANCHES))
         next[n++] = in.target / LE_UNIT;
     if (!(f & LE_OPF_JUMPS) && in.next < c.size)
@@ -1222,12 +1231,129 @@ flow_successors(le_code_t c, int unit, int next[2])
     return n;
 }
 
+static int
+handler_reach(PyCodeObject *co, le_code_t c, int from, int at);
+static int
+yields_in_handler(PyCodeObject *co, le_code_t c);
+
+/* where an exception raised by the instruction at 'pos' in 'co' goes, if
+   to a handler that runs code (not PEP 479's, nor a throw()'s into a
+   yield from); else -1 */
+static int
+try_handler(PyCodeObject *co, le_code_t c, int pos)
+{
+#if LE_HAS_EXCEPTION_TABLE
+    le_handler_t h;
+    int op;
+    if (!le_handler_find(co, pos, &h))
+        return -1;
+    op = le_instr(c, h.handler).op;
+#if LE_HAS_OPCODE_CLEANUP_THROW
+    if (op == CLEANUP_THROW)
+        return -1;
+#endif
+    return op == STOPITERATION_ERROR ? -1 : h.handler;
+#else
+    /* the innermost block around it */
+    int at, handler = -1;
+    (void)co;
+    for (at = 0; at < pos;) {
+        le_instr_t in = le_instr(c, at);
+        switch (in.op) {
+            case SETUP_EXCEPT:
+            case SETUP_FINALLY:
+            case SETUP_WITH:
+            case SETUP_ASYNC_WITH:
+                if (pos < in.target)
+                    handler = in.target;
+        }
+        at = in.next;
+    }
+    return handler;
+#endif
+}
+
+#define HEAD 4
+#define REACHED 8
+#define HANDLED 16
+
+/* whether the handlers of the generator 'co', whose plain flow
+   inlinable_generator has walked ('state', the heads in 'report'), can run
+   with it compiled into its consumer's loop, at its level
+   (pycompiler.c:level_catches): no yield in a try or with, or in a
+   handler, and no place in a handler, so that no pause leaves a handler
+   running or a block open with code to run, and closing it runs none; and
+   no yield in code only a handler reaches, whose places weren't counted.
+   The walk's cycles go through handlers too (walk_successors). 'work' has
+   room for a unit each. */
+static bool
+handlers_away_from_yields(PyCodeObject *co, le_code_t c, unsigned char *state,
+                          report_t *report, int *work)
+{
+    int units = c.size / LE_UNIT, top = 0, pos, k;
+    if (handlers_only_pep479_or_throw(co))
+        return true;
+    for (pos = 0; pos < c.size;) {
+        le_instr_t in = le_instr(c, pos);
+        int at = pos;
+        pos = in.next;
+        if ((in.op == YIELD_VALUE || in.op == YIELD_FROM || in.op == SEND) &&
+            try_handler(co, c, at) >= 0)
+            return false;
+#if !LE_HAS_EXCEPTION_TABLE
+        switch (in.op) {
+            case SETUP_EXCEPT:
+            case SETUP_FINALLY:
+            case SETUP_WITH:
+            case SETUP_ASYNC_WITH:
+                if (!(state[in.target / LE_UNIT] & HANDLED)) {
+                    state[in.target / LE_UNIT] |= HANDLED;
+                    work[top++] = in.target / LE_UNIT;
+                }
+        }
+#endif
+    }
+#if LE_HAS_EXCEPTION_TABLE
+    {
+        Py_ssize_t at = 0;
+        le_handler_t h;
+        while (le_handler_next(co, &at, &h)) {
+            int op = le_instr(c, h.handler).op, u = h.handler / LE_UNIT;
+#if LE_HAS_OPCODE_CLEANUP_THROW
+            if (op == CLEANUP_THROW)
+                continue;
+#endif
+            if (op != STOPITERATION_ERROR && !(state[u] & HANDLED)) {
+                state[u] |= HANDLED;
+                work[top++] = u;
+            }
+        }
+    }
+#endif
+    if (yields_in_handler(co, c))
+        return false;
+    for (k = 0; k < report->inline_heads; k++)
+        if (handler_reach(co, c, -1, report->inline_pauses[k].head))
+            return false;
+    while (top > 0) {
+        int next[2], u = work[--top], n = flow_successors(c, u, next);
+        le_instr_t in = le_instr(c, u * LE_UNIT);
+        if (in.op == YIELD_VALUE || in.op == YIELD_FROM || in.op == SEND)
+            return false;
+        for (k = 0; k < n; k++)
+            if (next[k] < units && !(state[next[k]] & (REACHED | HANDLED))) {
+                state[next[k]] |= HANDLED;
+                work[top++] = next[k];
+            }
+    }
+    return true;
+}
+
 /* whether a for loop can compile the generator of code 'co' into its own
    body (psyfunc.c:psyco_gen_inline_next), each step running the code from
    where it paused to a yield, or to a loop head. It is a plain generator
-   with no exception handler but PEP 479's around the whole body and
-   throw()'s into a yield from (an inlined frame keeps no blocks, and its
-   exceptions go straight to its caller), no break or continue, and no
+   whose handlers are away from its yields and places
+   (handlers_away_from_yields), no break or continue, and no
    yield from but of a call (yield_from_of_call); with at most
    INLINE_MAXIMUM_PLACES places it can pause at. An inlined frame has no merge
    points (psyco_inline_merge_points), so a step that comes back to a loop head
@@ -1240,8 +1366,6 @@ flow_successors(le_code_t c, int unit, int next[2])
    (psyfunc.c:psyco_gen_inline_at_loop). The heads go in 'report'
    (psyco_inline_pause_head). Every cycle must pass a yield or a head: the
    walk checks it. */
-#define HEAD 4
-#define REACHED 8
 static int
 inlinable_generator(PyCodeObject *co, le_code_t c, report_t *report)
 {
@@ -1253,8 +1377,7 @@ inlinable_generator(PyCodeObject *co, le_code_t c, report_t *report)
     report->inline_heads = 0;
     report->inline_places = 0;
     if ((co->co_flags & (CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR |
-                         CO_ITERABLE_COROUTINE)) != CO_GENERATOR ||
-        !handlers_only_pep479_or_throw(co))
+                         CO_ITERABLE_COROUTINE)) != CO_GENERATOR)
         return 0;
     for (pos = 0; pos < c.size;) {
         le_instr_t in = le_instr(c, pos);
@@ -1325,7 +1448,8 @@ inlinable_generator(PyCodeObject *co, le_code_t c, report_t *report)
         pos = in.next;
     }
     /* the consumer's loop is compiled once per place */
-    if (yields == 0 || places > INLINE_MAXIMUM_PLACES) {
+    if (yields == 0 || places > INLINE_MAXIMUM_PLACES ||
+        !handlers_away_from_yields(co, c, state, report, work)) {
         PyMem_Free(work);
         report->inline_heads = 0;
         return 0;
@@ -1355,8 +1479,8 @@ inlinable_generator(PyCodeObject *co, le_code_t c, report_t *report)
         work[1] = 0;
         top = 1;
         while (ok && top > 0) {
-            int next[2], u = work[2 * (top - 1)];
-            int n = walk_successors(c, u, next);
+            int next[3], u = work[2 * (top - 1)];
+            int n = walk_successors(co, c, u, next);
             int i = work[2 * (top - 1) + 1]++;
             if (i >= n) {
                 state[u] = (state[u] & HEAD) | 2;
@@ -1382,6 +1506,7 @@ inlinable_generator(PyCodeObject *co, le_code_t c, report_t *report)
 }
 #undef HEAD
 #undef REACHED
+#undef HANDLED
 
 /* whether a YIELD_VALUE can run while an exception handler's block is
    live: reached by plain control flow from a handler's start (a SETUP_*
@@ -1617,7 +1742,7 @@ body_compilable(PyCodeObject *co, le_code_t *c)
 }
 
 /* the code of a generator or coroutine whose body can run compiled,
-   resumed at each yield through the eval hook (eval_hook.c:LeGen_Run), its
+   resumed at each yield through the eval hook (eval_hook.c:face_run), its
    state kept in its frame between resumes (body_compilable) */
 DEFINEFN int
 psyco_is_resumable_generator(PyCodeObject *co)

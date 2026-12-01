@@ -137,7 +137,7 @@ vlist_compact(PsycoObject *po, vinfo_t *v, Py_ssize_t allocated)
     array_delete(words, po);
     if (block == NULL)
         return false;
-    PsycoCompact_Become(po, v, block, &PyList_Type);
+    PsycoCompact_Become(po, v, block, le_list_layout);
     return true;
 }
 
@@ -179,12 +179,7 @@ PsycoList_Compact(PsycoObject *po, vinfo_t *v)
 static int
 clist_live(PsycoObject *po, vinfo_t *v)
 {
-    condition_code_t cc = PsycoCompact_MadeReal(po, v);
-    if (cc == CC_ERROR)
-        return -1;
-    if (runtime_condition_f(po, cc))
-        return compute_vinfo(v, po) ? 0 : -1;
-    return 1;
+    return PsycoCompact_Check(po, v);
 }
 
 static vinfo_t *
@@ -389,7 +384,7 @@ clist_slice(PsycoObject *po, vinfo_t *list, vinfo_t *i, vinfo_t *j)
     if (block == NULL)
         return NULL;
     r = PsycoList_NEW(0);
-    PsycoCompact_Become(po, r, block, &PyList_Type);
+    PsycoCompact_Become(po, r, block, le_list_layout);
     return r;
 }
 

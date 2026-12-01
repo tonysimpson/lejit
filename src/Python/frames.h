@@ -35,6 +35,13 @@ psyco_activation_returned(long *sp);
 EXTERNFN PyFrameObject *
 psyco_innermost_frame(PyCodeObject *co, PyObject *globals, PyObject **word,
                       int make);
+/* the kept frame of the innermost frame inlined in the innermost compiled
+   frame, of code 'co' in 'globals', made now if need be: a generator
+   compiled into its consumer's loop that catches an exception, whose
+   traceback's frame is the one Python asks for in the handler. A new
+   reference, or NULL. */
+EXTERNFN PyFrameObject *
+psyco_inline_frame_kept(PyCodeObject *co, PyObject *globals);
 /* the compact instances that this thread's compiled frames hold across
    the calls they are in, made real through their locals maps, as a read
    of each frame's locals does: for the gc functions that list objects
@@ -121,6 +128,23 @@ le_gen_of_frame(PyFrameObject *f, PyFunctionObject *func);
    recorded. Tracked; NULL with an exception. */
 EXTERNFN PyObject *
 le_gen_new(PyFunctionObject *func, long start);
+/* A face: the generator, coroutine or async generator a call of 'func'
+   with the positional arguments 'args' (a tuple) makes, made by LeJIT,
+   its arguments in its frame's words and its cells made, for compiled code
+   to step. Where CPython must make it (a tool on, a coroutine's origin
+   tracked, arguments that need binding), the call makes it. A new
+   reference, or NULL with an exception. */
+EXTERNFN PyObject *
+le_face_new(PyObject *func, PyObject *args);
+#if LE_HAS_INTERPRETER_FRAME
+/* The face the call whose frame 'f' the eval hook was given makes, the
+   frame's words, the arguments CPython bound, moved into it, as
+   RETURN_GENERATOR would have made it. The frame is ended as the hook ends
+   any frame. A new reference, or NULL with an exception; '*made' is false,
+   nothing done, where ceval must make it. */
+EXTERNFN PyObject *
+le_face_of_call(PyThreadState *ts, le_frame_t *f, PyObject *done, bool *made);
+#endif
 #if LE_HAS_INTERPRETER_FRAME
 /* the generator or coroutine for func, written directly, its frame for the
    caller to fill and the caller to track */

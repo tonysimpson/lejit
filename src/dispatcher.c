@@ -2264,7 +2264,8 @@ psyco_forget_dead_vars(PsycoObject *po, mergepoint_t *mp, bool unfix)
    one its frame still holds. An int or bool with a run-time value only
    where the blocks here held virtual objects (vcompiler.c:mp_new_block):
    there they split loop heads as much as the objects do (re's parser),
-   while a numeric loop would box its int temporaries on every pass */
+   while a numeric loop would box its int temporaries on every pass. Nor
+   an id int, which would make its object real */
 static bool
 made_real_when_dead(vinfo_t *vi, mergepoint_t *mp)
 {
@@ -2283,7 +2284,8 @@ made_real_when_dead(vinfo_t *vi, mergepoint_t *mp)
     }
     /* a compact value's state is the same on every pass: only its block
        differs, at run time */
-    return sv != &psyco_computed_float && !PsycoInstance_IsCompact(vi);
+    return sv != &psyco_computed_float && sv != &psyco_computed_id &&
+           !PsycoInstance_IsCompact(vi);
 }
 
 /* Past a merge point's cap, a dead local holding a virtual object is made
@@ -3712,6 +3714,7 @@ psyco_finish_promotion(PsycoObject *po, vinfo_t *fix, int pflags)
         remove_non_compiletime(fix, po);
     switch (pflags) {
         case 0:
+        case PFlagMegamorphic:
         case PFlagPyObj:
         case PFlagPyObj | PFlagMegamorphic:
         case PFlagPyObj | PFlagMegamorphic | PFlagStaticType:

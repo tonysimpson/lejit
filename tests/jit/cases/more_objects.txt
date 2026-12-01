@@ -112,6 +112,7 @@ gen_direct.over_sequences                          3.15,3.16                    
 gen_direct.send_tracing                            3.12,3.13                          not looked at yet
 gen_functions.arguments_freed                      3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 gen_functions.early_stop                           3.14,3.15,3.16                     not looked at yet
+gen_loops_handlers.frames_in_handler               3.11,3.12,3.13,3.14,3.15,3.16      a frame asked for in a generator compiled into its loop is made on its own, then the generator around it, where CPython's frame object comes with its generator
 gen_loops_inlined.filter_kinds                     3.11,3.12,3.13,3.14,3.15,3.16      not looked at yet (as many_kinds)
 gen_loops_inlined.keeps_alive                      3.11,3.14,3.15,3.16                an inlined frame asked for has its caller's frame made with it (frames.c:visit_link_frame), where CPython makes that when f_back is read
 gen_loops_inlined.many_kinds                       3.11,3.12,3.13,3.14,3.15,3.16      not looked at yet

@@ -63,6 +63,7 @@
 #include "pyruntime.h"
 #include "../eval_hook.h"
 #include "genrecord.h"
+#include "../Objects/pfuncobject.h"
 #include "../Objects/pobject.h"
 #include "../codemanager.h"
 #include "../vcompiler.h"
@@ -1458,7 +1459,7 @@ gen_activation_find(PyFrameObject *f);
 /* whether the generator's frame 'f' may be running its body as a direct
    call from compiled code (psyfunc.c:psyco_gen_step): running, but
    neither run from C (with a FrameRuntime) nor in the thread's chain,
-   where ceval or LeGen_Run put the frames they run */
+   where ceval or face_run put the frames they run */
 static bool
 gen_runs_direct(le_frame_t *f)
 {
@@ -1950,7 +1951,7 @@ inline_gen_realise(stack_frame_info_t **slot, long entry, PyFrameObject *f)
 #if !LE_HAS_INTERPRETER_FRAME
 /* the blocks of a frame of code 'co' paused at its yield at 'pos': the
    loops around it (SETUP_LOOP), each over the iterators of the for loops
-   around it. No others: the body has no handlers
+   around it. No others: no try or with is around a yield
    (mergepoints.c:inlinable_generator). */
 static int
 yield_blocks(PyCodeObject *co, int pos, PyTryBlock *blocks)
@@ -2404,6 +2405,99 @@ le_gen_new(PyFunctionObject *func, long start)
 }
 #endif
 
+/* whether CPython must make the generator of 'co' that a call on thread
+   'ts' makes: a tool would see it, or a coroutine's origin is recorded or
+   it is given to a wrapper */
+static bool
+face_refused(PyThreadState *ts, PyCodeObject *co)
+{
+    if (le_tracing_now(ts, co))
+        return true;
+    if (!(co->co_flags & CO_COROUTINE))
+        return false;
+    return ts->coroutine_origin_tracking_depth != 0
+#if LE_HAS_COROUTINE_WRAPPER
+           || ts->coroutine_wrapper != NULL
+#endif
+        ;
+}
+
+/* the face of 'func' whose first 'n' words are taken from 'words' (each a
+   reference it takes) at code unit 'start', its cells made */
+static PyObject *
+face_fill(PyFunctionObject *func, long start, PyObject **words, int n)
+{
+    PyCodeObject *co = (PyCodeObject *)func->func_code;
+    PyObject *gen = le_gen_new(func, start);
+    le_frame_t *f;
+    int i;
+    if (gen == NULL) {
+        for (i = 0; i < n; i++) Py_XDECREF(words[i]);
+        return NULL;
+    }
+    f = le_record_frame((le_gen_record_t *)gen);
+    for (i = 0; i < n; i++) le_frame_word_put(f, i, words[i]);
+    if ((le_code_ncells(co) > 0 || le_code_nfrees(co) > 0) &&
+        le_gen_record_start(gen, (PyObject *)func) < 0) {
+        Py_DECREF(gen);
+        return NULL;
+    }
+    return gen;
+}
+
+DEFINEFN PyObject *
+le_face_new(PyObject *func, PyObject *args)
+{
+    PyFunctionObject *fn = (PyFunctionObject *)func;
+    PyCodeObject *co = (PyCodeObject *)fn->func_code;
+    PyThreadState *ts = PyThreadState_GET();
+    int i, n = (int)PyTuple_GET_SIZE(args);
+    PyObject *words[LE_FRAME_WORDS_MAX];
+    bool takes_iter;
+    long start;
+    if (n != co->co_argcount || co->co_kwonlyargcount != 0 ||
+        (co->co_flags & (CO_VARARGS | CO_VARKEYWORDS)) ||
+        face_refused(ts, co) ||
+        (start = le_gen_record_start_unit(co, &takes_iter)) < 0 || takes_iter)
+        return le_function_tp_call()(func, args, NULL);
+#if LE_HAS_INTERPRETER_FRAME
+    /* the depth CPython tests as the call's frame starts */
+    if (le_recursion_enter(ts))
+        return NULL;
+    le_recursion_leave(ts);
+#endif
+    for (i = 0; i < n; i++) {
+        words[i] = PyTuple_GET_ITEM(args, i);
+        Py_INCREF(words[i]);
+    }
+    return face_fill(fn, start, words, n);
+}
+
+#if LE_HAS_INTERPRETER_FRAME
+DEFINEFN PyObject *
+le_face_of_call(PyThreadState *ts, le_frame_t *f, PyObject *done, bool *made)
+{
+    PyCodeObject *co = le_frame_code(f);
+    PyFunctionObject *func = le_frame_function(f);
+    int i, n = le_code_nlocalsplus(co);
+    PyObject *words[LE_FRAME_WORDS_MAX], *gen;
+    bool takes_iter;
+    long start;
+    *made = false;
+    if (func == NULL || n > LE_FRAME_WORDS_MAX || f->frame_obj != NULL ||
+        le_frame_locals(f) != NULL || face_refused(ts, co) ||
+        (start = le_gen_record_start_unit(co, &takes_iter)) < 0 || takes_iter)
+        return NULL;
+    *made = true;
+    if (le_recursion_enter(ts))
+        return le_frame_finish(ts, f, NULL, done);
+    le_recursion_leave(ts);
+    for (i = 0; i < n; i++) words[i] = le_frame_word_take(f, i);
+    gen = face_fill(func, start, words, n);
+    return le_frame_finish(ts, f, gen, done);
+}
+#endif
+
 /* a realised coroutine runs (psyco_coros_realise) or not, as gen_send_ex
    marks it: on a frame with no state its own flag says so, and its frame
    has no stack top while it runs */
@@ -2658,6 +2752,25 @@ innermost_view(PyCodeObject *co, PyObject *globals, PyObject **word)
                       act_find(own) != NULL ? NULL : return_address(own, rec),
                       (PyObject *)co, globals, record_function(slot, 0), -1,
                       word);
+}
+
+DEFINEFN PyFrameObject *
+psyco_inline_frame_kept(PyCodeObject *co, PyObject *globals)
+{
+    FrameRuntime *run;
+    stack_frame_info_t **slot = innermost_slot(&run);
+    stack_frame_info_t **own = innermost_own(slot, run), *rec;
+    PyFrameObject *f;
+    int level;
+    if (own == NULL || (rec = slot_record(own)) == NULL ||
+        finfo_is_call(rec) || (level = finfo_level(rec, 0)) <= 0 ||
+        rec->co != co)
+        return NULL;
+    f = keep_frame(INLINE_KEY(own, level), own, level, NULL, (PyObject *)co,
+                   globals, record_function(own, 0), -1, NULL);
+    if (f != NULL && (co->co_flags & CO_GENERATOR))
+        inline_gen_realise(own, 0, f);
+    return f;
 }
 
 /* the function of the innermost compiled frame, if it is of code 'co'

@@ -3,7 +3,7 @@
 # reaches them from outside compiled code finds the objects CPython would
 # have made: C functions, containers, identity, the collector and its
 # functions, and finalisers.
-import gc, io, sys, threading, weakref
+import ctypes, gc, io, sys, threading, weakref
 
 
 class Node:
@@ -481,6 +481,245 @@ def freed_after_exception(n):
     return k, sorted(DELETED)
 
 
+class Slots:
+    def __init__(self, a, b, c, next):
+        self.a = a
+        self.b = b
+        self.c = c
+        self.next = next
+
+
+def slots_of(head):
+    out = []
+    while head is not None:
+        out.append((head.a, type(head.a).__name__, repr(head.b), head.c))
+        head = head.next
+    return out
+
+
+def raw_kinds(n):
+    """ints of any size that fit a word, floats, None, True and False kept
+    in their slots, and big ints boxed"""
+    head = None
+    for i in range(n):
+        head = Slots(i * 1000003 - 7, i * 0.5 - 1.0,
+                     None if i % 3 == 0 else i % 3 == 1, head)
+    big = None
+    for i in range(n):
+        big = Slots(2 ** 70 + i, -i, 2 ** 63 - 1 + i, big)
+    return slots_of(head), slots_of(big)
+
+
+def float_values(n):
+    """NaN, signed zeros and infinities read back from float slots"""
+    values = [float('nan'), -0.0, 0.0, float('inf'), -float('inf'), 1e308,
+              5e-324]
+    head = None
+    for i in range(n):
+        head = Slots(values[i % 7] * 1.0, i, values[(i + 3) % 7] + 0.0, head)
+    out = []
+    while head is not None:
+        a = head.a
+        out.append((repr(a), a == a, repr(head.c), head.a is head.a, a is a))
+        head = head.next
+    return out
+
+
+def widened(n):
+    """a store of another kind gives a block another layout: the block
+    stays compact, others keep theirs"""
+    head = None
+    for i in range(n):
+        head = Slots(i * 1000, i * 1.5, None, head)
+    k = 0
+    node = head
+    while node is not None:
+        if k % 4 == 0:
+            node.a = node.a * 0.25
+        elif k % 4 == 1:
+            node.b = 'b%d' % k
+        elif k % 4 == 2:
+            node.c = node
+        else:
+            node.a = 2 ** 80
+        k += 1
+        node = node.next
+    out = []
+    node = head
+    while node is not None:
+        out.append((node.a, node.b, node.c is node, node.c is None))
+        node = node.next
+    return out
+
+
+def aliased(n):
+    """two values read from the same slot: a store through one widens the
+    block, and the other finds the new layout"""
+    head = None
+    for i in range(n):
+        head = Slots(i * 1000, i * 1.5, True, head)
+    out = []
+    node = head
+    while node is not None and node.next is not None:
+        a = node.next
+        b = node.next
+        x = b.a
+        a.a = 'now a str'
+        a.c = 7.5
+        out.append((x, b.a, b.c, b.b))
+        node = node.next.next
+    return out
+
+
+def change_kind(node, i):
+    node.a = i * 0.5 if i % 2 else 'odd'
+
+
+def callee_widens(n):
+    """a callee given the block changes a slot's kind"""
+    head = None
+    for i in range(n):
+        head = Slots(i * 1000, i, False, head)
+    out = []
+    node = head
+    i = 0
+    while node is not None:
+        before = node.a
+        change_kind(node, i)
+        out.append((before, node.a, node.b + 1, node.c))
+        i += 1
+        node = node.next
+    return out
+
+
+def same_values(n):
+    """o.x is o.x stays True for a value read from a raw slot"""
+    head = None
+    for i in range(n):
+        head = Slots(i * 1000003, i * 0.1, None, head)
+    out = []
+    node = head
+    while node is not None:
+        a = node.a
+        b = node.a
+        out.append((node.a is node.a, a is b, node.b is node.b,
+                    node.c is node.c, node.a is node.b))
+        node = node.next
+    return out
+
+
+def made_real(n):
+    """conversion boxes each raw slot, small ints from CPython's cache, in
+    the order the attributes were set"""
+    head = None
+    for i in range(n):
+        head = Slots(i - 3, i * 0.5, i % 2 == 0, head)
+    kept = []
+    node = head
+    while node is not None:
+        kept.append(node)
+        node = node.next
+    out = []
+    for k in kept:
+        out.append((list(k.__dict__), k.a, k.a is (k.a + 0), k.b, type(k.b),
+                    k.c is True))
+    return out
+
+
+def many_layouts(n):
+    """more layouts at one site than are compiled for"""
+    kinds = [None, True, False, 1, 1.5, 'x', 10 ** 30]
+    head = None
+    for i in range(n):
+        head = Slots(kinds[i % 7], kinds[(i // 7) % 7],
+                     kinds[(i // 49) % 7], head)
+    out = []
+    while head is not None:
+        out.append((head.a, head.b, head.c))
+        head = head.next
+    return out
+
+
+# id(): an instance whose id was taken goes compact keeping that
+# address, and a compact one is given the address it has once real
+def ids_kept_compact(n):
+    node = None
+    ids = []
+    for i in range(n):
+        node = Node(i, node)
+        ids.append(id(node) - 0 == id(node))
+        if i == 1:
+            first = id(node)
+    second = node
+    while second.next is not None and second.next.next is not None:
+        second = second.next
+    return (ids.count(True), first == id(second),
+            ctypes.cast(first, ctypes.py_object).value is second,
+            walk(node)[-3:])
+
+
+def ids_compared(n):
+    t = None
+    same = 0
+    for i in range(n):
+        u = Tree(t, None, i)
+        if t is not None and id(u.left) == id(t) and id(u) != id(t):
+            same += 1
+        t = u
+    return same, t.left.left.v
+
+
+def id_of_compact(n):
+    node = None
+    for i in range(n):
+        node = Node(i, node)
+    a = node.next.next
+    i = id(a)
+    j = id(node.next.next) + 8
+    return (i == j - 8, ctypes.cast(i, ctypes.py_object).value is a,
+            a is node.next.next, repr(a), walk(node)[:3])
+
+
+IDSEEN = []
+
+
+class IdKey:
+    """a sort key that reads an id from the caller's frame"""
+    def __init__(self, v):
+        self.v = v
+
+    def __lt__(self, other):
+        caller = sys._getframe(1)
+        while caller.f_code is not id_frame_read.__code__:
+            caller = caller.f_back
+        k = caller.f_locals['k']
+        IDSEEN.append(ctypes.cast(k, ctypes.py_object).value.x)
+        return self.v < other.v
+
+
+def id_frame_read(n):
+    del IDSEEN[:]
+    node = None
+    for i in range(n):
+        node = Node(i, node)
+    k = id(node.next) + 0
+    keys = sorted([IdKey(2), IdKey(1)])
+    return (list(IDSEEN), k == id(node.next), [k.v for k in keys],
+            walk(node)[:2])
+
+
+def id_slots_freed(n):
+    # many compact instances with ids, all dying, then again
+    out = []
+    for r in range(3):
+        node = None
+        for i in range(n):
+            node = Node(i, node)
+            out.append(id(node) == id(node))
+        out.append(len(walk(node)))
+    return out.count(True), out[-1]
+
+
 CASES = [
     ('built', "[(0,), (1,), (2,), (3,), (50,)]", {}),
     ('tree', "[(0,), (1,), (2,), (30,)]", {}),
@@ -510,4 +749,17 @@ CASES = [
     ('returned_nested', "[(3,), (20,)]", {}),
     ('returned_to_c', "[(3,), (20,)]", {}),
     ('freed_after_exception', "[(3,), (20,)]", {}),
+    ('raw_kinds', "[(1,), (10,)]", {}),
+    ('float_values', "[(14,)]", {}),
+    ('widened', "[(3,), (20,)]", {}),
+    ('aliased', "[(10,)]", {}),
+    ('callee_widens', "[(10,)]", {}),
+    ('same_values', "[(10,)]", {}),
+    ('made_real', "[(10,)]", {}),
+    ('many_layouts', "[(400,)]", {}),
+    ('ids_kept_compact', "[(3,), (20,)]", {}),
+    ('ids_compared', "[(3,), (20,)]", {}),
+    ('id_of_compact', "[(3,), (20,)]", {}),
+    ('id_frame_read', "[(3,), (10,)]", {}),
+    ('id_slots_freed', "[(300,)]", {}),
 ]

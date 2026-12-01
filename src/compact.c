@@ -29,9 +29,11 @@
 #include "Objects/ptypeobject.h"
 #include "segments.h"
 #include "Python/frames.h"
+#include "idslots.h"
 #include <gc.h>
 #include <gc_mark.h>
 #include <pthread.h>
+#include <sys/mman.h>
 
 DEFINEVAR long le_compact_holds = 0;
 
@@ -149,37 +151,40 @@ dead_ref(PyObject *o)
 
 DEFINEVAR le_layout_t *le_list_layout = NULL;
 
-/* the words a block holds references in: a list's items, or an
-   instance's slots */
-static uintptr_t *
-block_words(le_compact_t *c, Py_ssize_t *n)
+/* whether block c (not made real) is a compact list */
+static inline bool
+is_list_block(le_compact_t *c)
 {
-    le_layout_t *layout = (le_layout_t *)LE_COMPACT_POINTER(c->head);
-    if (layout == le_list_layout) {
-        *n = ((le_compact_list_t *)c)->size;
-        return ((le_compact_list_t *)c)->items;
-    }
-    *n = layout->nslots;
-    return c->slots;
+    return LE_COMPACT_POINTER(c->head) == (uintptr_t)le_list_layout;
 }
 
 /* the references block c holds, given to dead_ref */
 static void
 block_refs(le_compact_t *c, void (*give)(PyObject *))
 {
-    Py_ssize_t s, n;
-    uintptr_t *words;
+    Py_ssize_t s;
     if (c->head & LE_COMPACT_TAG) {
         PyObject *r = (PyObject *)LE_COMPACT_POINTER(c->head);
         if (r != NULL)
             give(r);
-        return;
     }
-    words = block_words(c, &n);
-    for (s = 0; s < n; s++) {
-        uintptr_t w = words[s];
-        if (w != 0 && !(w & LE_COMPACT_TAG))
-            give((PyObject *)w);
+    else if (is_list_block(c)) {
+        le_compact_list_t *b = (le_compact_list_t *)c;
+        for (s = 0; s < b->size; s++)
+            if (!(b->items[s] & LE_COMPACT_TAG))
+                give((PyObject *)b->items[s]);
+    }
+    else {
+        le_layout_t *l = (le_layout_t *)LE_COMPACT_POINTER(c->head);
+        for (s = 0; s < l->nslots; s++) {
+            uintptr_t w = c->slots[s];
+            if (l->kinds[s] == LE_SLOT_OBJECT && w != 0 &&
+                !(w & LE_COMPACT_TAG))
+                give((PyObject *)w);
+        }
+        /* the placeholder: its slot is freed with it */
+        if (l->reserved && c->slots[l->nslots] != 0)
+            give((PyObject *)c->slots[l->nslots]);
     }
 }
 
@@ -395,30 +400,57 @@ collection_unsafe(void)
 
 static le_layout_t **layouts = NULL;
 static size_t nlayouts = 0;
+/* where layouts are made: memory mapped below 2 GB, a chunk at a time */
+static char *layout_next = NULL, *layout_end = NULL;
+#define LAYOUT_CHUNK (64 * 1024)
+#define LAYOUT_SIZE ((sizeof(le_layout_t) + 15) & ~(size_t)15)
 
-DEFINEFN le_layout_t *
-le_layout(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order)
+static le_layout_t *
+layout_alloc(void)
+{
+    le_layout_t *l;
+    if (layout_next == layout_end) {
+        void *chunk = mmap(NULL, LAYOUT_CHUNK, PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+        if (chunk == MAP_FAILED)
+            return NULL;
+        layout_next = chunk;
+        layout_end = layout_next + LAYOUT_CHUNK / LAYOUT_SIZE * LAYOUT_SIZE;
+    }
+    l = (le_layout_t *)layout_next;
+    layout_next += LAYOUT_SIZE;
+    return l;
+}
+
+static le_layout_t *
+layout_of(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
+          const unsigned char *kinds, uintptr_t reserved)
 {
     size_t i;
     le_layout_t *l, **more;
     for (i = 0; i < nlayouts; i++) {
         l = layouts[i];
-        if (l->tp == tp && l->nslots == nslots && l->order == order)
+        if (l->tp == tp && l->nslots == nslots && l->order == order &&
+            l->reserved == reserved && memcmp(l->kinds, kinds, nslots) == 0)
             return l;
     }
-    l = malloc(sizeof(*l));
     more = realloc(layouts, (nlayouts + 1) * sizeof(*layouts));
-    if (l == NULL || more == NULL) {
-        free(l);
-        if (more != NULL)
-            layouts = more;
+    if (more == NULL) {
         PyErr_NoMemory();
         return NULL;
     }
     layouts = more;
+    l = layout_alloc();
+    if (l == NULL) {
+        PyErr_NoMemory();
+        return NULL;
+    }
     l->tp = tp;
     l->nslots = nslots;
     l->order = order;
+    l->reserved = reserved;
+    memset(l->kinds, LE_SLOT_OBJECT, sizeof(l->kinds));
+    memcpy(l->kinds, kinds, nslots);
     layouts[nlayouts++] = l;
     return l;
 }
@@ -441,6 +473,38 @@ heap_alloc(size_t size)
     return p;
 }
 
+DEFINEFN le_layout_t *
+le_layout(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
+          const unsigned char *kinds)
+{
+    return layout_of(tp, nslots, order, kinds, 0);
+}
+
+DEFINEFN le_layout_t *
+le_layout_widen(le_layout_t *l, Py_ssize_t s, int kind)
+{
+    unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
+    memcpy(kinds, l->kinds, sizeof(kinds));
+    kinds[s] = (unsigned char)kind;
+    return layout_of(l->tp, l->nslots, l->order, kinds, l->reserved);
+}
+
+DEFINEFN le_layout_t *
+le_layout_reserved(le_layout_t *l)
+{
+    return layout_of(l->tp, l->nslots, l->order, l->kinds, 1);
+}
+
+DEFINEFN uintptr_t
+le_compact_address(le_compact_t *c)
+{
+    le_layout_t *l;
+    if (c->head & LE_COMPACT_TAG)
+        return LE_COMPACT_POINTER(c->head);
+    l = (le_layout_t *)LE_COMPACT_POINTER(c->head);
+    return l->reserved ? c->slots[l->nslots] : 0;
+}
+
 DEFINEFN le_compact_t *
 le_compact_new(le_layout_t *layout)
 {
@@ -452,7 +516,8 @@ le_compact_new(le_layout_t *layout)
     if (t == NULL)
         return NULL;
     c = (le_compact_t *)heap_alloc(sizeof(le_compact_t) +
-                                   layout->nslots * sizeof(uintptr_t));
+                                   (layout->nslots + layout->reserved) *
+                                       sizeof(uintptr_t));
     if (c == NULL)
         return NULL;
     if (t->nblocks == t->blocks_cap) {
@@ -556,8 +621,16 @@ real_of(le_compact_t *c, to_fill_t **stack, Py_ssize_t *n, Py_ssize_t *cap)
         *cap = more;
     }
     layout = (le_layout_t *)LE_COMPACT_POINTER(c->head);
-    r = layout == le_list_layout ? PyList_New(0)
-                                 : psyco_object_new_checked(layout->tp);
+    if (layout == le_list_layout)
+        r = PyList_New(0);
+    else if (layout->reserved) {
+        /* made at its address, the placeholder's reference taken */
+        PyObject *reserved = (PyObject *)c->slots[layout->nslots];
+        c->slots[layout->nslots] = 0;
+        r = le_slot_made_at(layout->tp, reserved);
+    }
+    else
+        r = psyco_object_new_checked(layout->tp);
     if (r == NULL)
         return NULL;
     /* the block keeps this reference: compact instances that refer to it
@@ -668,9 +741,12 @@ le_compact_region_free(uintptr_t mark)
             made_real = true;
         }
         else {
-            Py_ssize_t k;
-            block_words(c, &k);
-            n += k;
+            if (is_list_block(c))
+                n += ((le_compact_list_t *)c)->size;
+            else {
+                le_layout_t *l = (le_layout_t *)LE_COMPACT_POINTER(c->head);
+                n += l->nslots + l->reserved;
+            }
         }
     }
     /* shared with the frees that dropping these references runs: each
@@ -706,7 +782,7 @@ le_compact_region_free(uintptr_t mark)
     for (i = first; i < end; i++) {
         le_compact_t *c =
             (le_compact_t *)GC_REVEAL_POINTER(t->blocks[i].block);
-        if (LE_COMPACT_POINTER(c->head) == (uintptr_t)le_list_layout)
+        if (is_list_block(c))
             GC_FREE(((le_compact_list_t *)c)->items);
         GC_FREE(c);
     }
@@ -760,6 +836,43 @@ list_fill(le_compact_list_t *b, PyListObject *obj, to_fill_t **stack,
     return r;
 }
 
+/* the value slot word w of kind 'kind' holds, set, as a new reference:
+   a raw value boxed, as CPython would make it (small ints from its cache);
+   NULL with an exception */
+static PyObject *
+slot_value(int kind, uintptr_t w, to_fill_t **stack, Py_ssize_t *n,
+           Py_ssize_t *cap)
+{
+    PyObject *value;
+    double d;
+    switch (kind) {
+        case LE_SLOT_INT:
+            return PyLong_FromLong((long)w);
+        case LE_SLOT_FLOAT:
+            memcpy(&d, &w, sizeof(d));
+            return PyFloat_FromDouble(d);
+        case LE_SLOT_NONE:
+            Py_INCREF(Py_None);
+            return Py_None;
+        case LE_SLOT_TRUE:
+            Py_INCREF(Py_True);
+            return Py_True;
+        case LE_SLOT_FALSE:
+            Py_INCREF(Py_False);
+            return Py_False;
+    }
+    if (w & LE_COMPACT_TAG) {
+        value = real_of((le_compact_t *)(w & ~(uintptr_t)LE_COMPACT_TAG),
+                        stack, n, cap);
+        if (value == NULL)
+            return NULL;
+    }
+    else
+        value = (PyObject *)w;
+    Py_INCREF(value);
+    return value;
+}
+
 /* Every block reached is made real in one pass, with no recursion: each is
    given its real object, which its head then forwards to, before its slots
    are filled, so a cycle ends at a block already made. */
@@ -785,27 +898,21 @@ le_compact_real(le_compact_t *c)
             }
             continue;
         }
-        for (s = 0; s < l->nslots; s++) nset += b->slots[s] != 0;
+        for (s = 0; s < l->nslots; s++) nset += LE_SLOT_SET(l, b, s);
         for (i = 0, s = -1; i < nset; i++) {
             uintptr_t w;
             PyObject *value;
             if (l->order != 0)
                 s = (Py_ssize_t)((l->order >> (4 * i)) & 15);
             else
-                while (b->slots[++s] == 0);
+                do s++;
+                while (!LE_SLOT_SET(l, b, s));
             w = b->slots[s];
-            if (w & LE_COMPACT_TAG) {
-                value =
-                    real_of((le_compact_t *)(w & ~(uintptr_t)LE_COMPACT_TAG),
-                            &stack, &n, &cap);
-                if (value == NULL) {
-                    Py_DECREF(r);
-                    goto fail;
-                }
+            value = slot_value(l->kinds[s], w, &stack, &n, &cap);
+            if (value == NULL) {
+                Py_DECREF(r);
+                goto fail;
             }
-            else
-                value = (PyObject *)w;
-            Py_INCREF(value);
             if (le_instance_fill(obj, s, value) < 0) {
                 Py_DECREF(r);
                 goto fail;
@@ -818,7 +925,8 @@ le_compact_real(le_compact_t *c)
         for (s = 0; s < l->nslots; s++) {
             uintptr_t w = b->slots[s];
             b->slots[s] = 0;
-            if (w != 0 && !(w & LE_COMPACT_TAG))
+            if (l->kinds[s] == LE_SLOT_OBJECT && w != 0 &&
+                !(w & LE_COMPACT_TAG))
                 Py_DECREF((PyObject *)w);
         }
     }
@@ -884,9 +992,12 @@ rule_matches(int rule)
 DEFINEFN void
 le_compact_list_init(void)
 {
+    /* a list block's three words, as its layout gives them: no objects */
+    static const unsigned char words[3] = {LE_SLOT_INT, LE_SLOT_INT,
+                                           LE_SLOT_INT};
     if (!rule_matches(1) && !rule_matches(2))
         return;
-    le_list_layout = le_layout(&PyList_Type, 3, 0);
+    le_list_layout = le_layout(&PyList_Type, 3, 0, words);
     if (le_list_layout == NULL)
         PyErr_Clear();
 }
