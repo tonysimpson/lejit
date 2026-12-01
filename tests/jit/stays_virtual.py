@@ -8,7 +8,8 @@ generators a for loop steps through zip (zip_generators), enumerate
 (enumerate_generator) and map (map_generator), with no zip, enumerate or
 map object either, and a zip of a generator, a tuple and a range
 (zip_mixed); or a generator with two yields that list.extend()
-(extend_generator) or dict() (dict_generator) runs.
+(extend_generator) or dict() (dict_generator) runs, or max() with a key
+and a default (max_key_generator) or set.update() (update_generator).
 Counts the object
 allocator's allocations outside compiles (testing.c:le_allocs_begin),
 after the loops are warm.
@@ -160,9 +161,24 @@ def dict_generator(n):
     return a
 
 
+def max_key_generator(n):
+    a = 0
+    for i in range(n):
+        a += max(pairs(2), key=lambda v: -v, default=0)
+    return a
+
+
+def update_generator(n):
+    s = set()
+    for i in range(n):
+        s.update(pairs(2))
+        s.clear()
+
+
 LOOPS = [fast_class, point, for_generator, sum_generator, zip_generators,
          enumerate_generator, map_generator, yield_from, zip_mixed,
-         extend_generator, dict_generator]
+         extend_generator, dict_generator, max_key_generator,
+         update_generator]
 failed = 0
 for loop in LOOPS:
     for _ in range(5):

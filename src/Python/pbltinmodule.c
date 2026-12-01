@@ -7,6 +7,7 @@
 #include "../Objects/prangeobject.h"
 #include "../Objects/ptupleobject.h"
 #include "../Objects/ptypeobject.h"
+#include "../Objects/pdictobject.h"
 #include "../psyfunc.h"
 #include "../mergepoints.h"
 #include "../initialize.h"
@@ -335,12 +336,24 @@ static PyCFunction cimpl_min;
 static PyCFunction cimpl_max;
 static PyCFunction cimpl_round;
 static PyCFunction cimpl_sum;
+static PyCFunction cimpl_sorted;
 /* the fastcall builtins' own ml_flags (Psyco_DefineModuleFast) */
-static int round_flags, sum_flags;
+static int round_flags, sum_flags, sorted_flags;
 /* min's and max's, METH_VARARGS | METH_KEYWORDS or a fastcall convention */
 static int min_max_flags;
 static PyCFunction cimpl_any;
 static PyCFunction cimpl_all;
+
+/* frozenset(x) once x's items are added to the new frozenset 'fs': on
+   some versions frozenset_new gives its empty one for none */
+static PyObject *
+cimpl_frozenset_end(PyObject *fs)
+{
+    if (PySet_GET_SIZE(fs) == 0)
+        return PyObject_CallObject((PyObject *)&PyFrozenSet_Type, NULL);
+    Py_INCREF(fs);
+    return fs;
+}
 
 /* a pending generator (pfuncobject.h) consumed whole by a
    builtin: run its code fused with the consumer's step, so neither the
@@ -355,8 +368,12 @@ genexpr_consume(PsycoObject *po, vinfo_t *vgen, int mode, PyTypeObject *tp,
         acc = psyco_generic_call(po, PyList_New, CfCommonNewRefPyObject, "l",
                                  0L);
     else if (mode == GENEXPR_SET)
-        acc =
-            psyco_generic_call(po, PySet_New, CfCommonNewRefPyObject, "l", 0L);
+        /* PySet_Add fills a frozenset not yet seen, as make_new_set does */
+        acc = psyco_generic_call(po,
+                                 tp == &PyFrozenSet_Type
+                                     ? (void *)PyFrozenSet_New
+                                     : (void *)PySet_New,
+                                 CfCommonNewRefPyObject, "l", 0L);
     else if (mode == GENEXPR_DICT) {
         acc = psyco_generic_call(po, PyDict_New, CfCommonNewRefPyObject, "");
         /* the count of items had, at run time: one block for every count */
@@ -382,18 +399,61 @@ genexpr_consume(PsycoObject *po, vinfo_t *vgen, int mode, PyTypeObject *tp,
         vinfo_xdecref(comp, po);
         return NULL;
     }
-    result = psyco_call_genexpr(po, vgen, mode, acc, comp);
+    result = psyco_call_genexpr(po, vgen, mode, acc, comp, NULL);
     vinfo_decref(acc, po);
     vinfo_xdecref(comp, po);
-    if (result != NULL && tp == &PyTuple_Type) {
-        t = psyco_generic_call(po, PyList_AsTuple, CfCommonNewRefPyObject, "v",
-                               result);
+    if (result != NULL && (tp == &PyTuple_Type || tp == &PyFrozenSet_Type)) {
+        t = psyco_generic_call(po,
+                               tp == &PyTuple_Type
+                                   ? (void *)PyList_AsTuple
+                                   : (void *)cimpl_frozenset_end,
+                               CfCommonNewRefPyObject, "v", result);
         vinfo_decref(result, po);
         result = t;
     }
     if (result != NULL && tp != NULL)
         Psyco_AssertType(po, result, tp);
     return result;
+}
+
+DEFINEFN vinfo_t *
+psyco_genexpr_into(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc)
+{
+    vinfo_t *r, *count = NULL;
+    if (!compute_vinfo(acc, po))
+        return NULL;
+    if (mode == GENEXPR_DICT)
+        count = make_runtime_copy(po, psyco_vi_Zero());
+    r = psyco_call_genexpr(po, vgen, mode, acc, count, NULL);
+    vinfo_xdecref(count, po);
+    if (r == NULL)
+        return NULL;
+    vinfo_decref(r, po);
+    return psyco_vi_None();
+}
+
+/* s.update(x) of one pending generator only the call holds, into an
+   exact set: run fused, adding to it as set() does (GENEXPR_SET), as
+   set_update_internal adds what it iterates */
+static PyCFunction cfunc_set_update;
+static int set_update_flags;
+
+static vinfo_t *
+pset_update(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
+{
+    int fuse = 0;
+    if (Psyco_KnownType(self) == &PySet_Type && PsycoTuple_Load(vargs) == 1)
+        fuse = psyco_genexpr_fuse(po, PsycoTuple_GET_ITEM(vargs, 0));
+    if (fuse < 0)
+        return NULL;
+    if (fuse > 0)
+        return psyco_genexpr_into(po, PsycoTuple_GET_ITEM(vargs, 0),
+                                  GENEXPR_SET, self);
+    if (set_update_flags == METH_VARARGS)
+        return psyco_generic_call(po, cfunc_set_update, CfCommonNewRefPyObject,
+                                  "vv", self, vargs);
+    return PsycoCFunction_CallFast(po, cfunc_set_update, set_update_flags,
+                                   self, vargs);
 }
 
 static vinfo_t *
@@ -434,31 +494,168 @@ pbuiltin_globals(PsycoObject *po, vinfo_t *vself, vinfo_t *vnull)
     return LOC_GLOBALS;
 }
 
+/* min_max's marker of no item, which the fused code returns for none
+   (psyco_minmax_result) */
+static PyObject *minmax_none;
+
+static PyObject *
+cimpl_minmax_result(PyObject *best)
+{
+    if (best == NULL)
+        best = minmax_none;
+    Py_INCREF(best);
+    return best;
+}
+
+DEFINEFN vinfo_t *
+psyco_minmax_result(PsycoObject *po, vinfo_t *best)
+{
+    return psyco_generic_call(po, cimpl_minmax_result, CfCommonNewRefPyObject,
+                              "v", best);
+}
+
+/* min_max's end: the best item 'r', or for none the default, or its
+   error */
+static PyObject *
+cimpl_minmax_end(PyObject *r, PyObject *dflt, long is_min)
+{
+    if (r == minmax_none) {
+        if (dflt == NULL) {
+            PyErr_Format(
+                PyExc_ValueError, LE_MSG_MINMAX_EMPTY,
+                is_min ? LE_MSG_MINMAX_NAME_MIN : LE_MSG_MINMAX_NAME_MAX);
+            return NULL;
+        }
+        r = dflt;
+    }
+    Py_INCREF(r);
+    return r;
+}
+
+DEFINEFN bool
+psyco_minmax_key_step(PsycoObject *po, int op, vinfo_t *key, vinfo_t **best,
+                      vinfo_t **bestkey, vinfo_t *item, vinfo_t **drop)
+{
+    vinfo_t *t, *w, *val, *cmp;
+    condition_code_t cc;
+    int better = 1;
+    *drop = NULL;
+    t = PsycoTuple_New(1, &item);
+    w = psyco_vi_Zero();
+    val = PsycoObject_Call(po, key, t, w);
+    vinfo_decref(w, po);
+    vinfo_decref(t, po);
+    if (val == NULL)
+        return false;
+    cc = integer_non_null(po, *bestkey);
+    if (cc == CC_ERROR)
+        goto fail;
+    if (runtime_condition_t(po, cc)) {
+        /* by CPython's own comparison: the key's type isn't known, and
+           can't be promoted after the key has been called */
+        cmp = psyco_generic_call(po, PyObject_RichCompareBool, CfCommonInquiry,
+                                 "vvl", val, *bestkey, (long)op);
+        if (cmp == NULL)
+            goto fail;
+        better = runtime_NON_NULL_f(po, cmp); /* consumes cmp */
+        if (better < 0)
+            goto fail;
+    }
+    if (!better) {
+        *drop = val;
+        return true;
+    }
+    vinfo_decref(*bestkey, po);
+    vinfo_decref(*best, po);
+    *bestkey = val;
+    vinfo_incref(item);
+    *best = item;
+    return true;
+fail:
+    vinfo_decref(val, po);
+    return false;
+}
+
+/* min() or max() of one pending generator only the call holds, with the
+   keywords 'vkw' (pending, or NULL for none): run fused, as min_max
+   steps it (GENEXPR_MIN, or GENEXPR_MIN_KEY with a key). NULL with no
+   exception where it isn't. */
+static vinfo_t *
+minmax_fused(PsycoObject *po, vinfo_t *vargs, vinfo_t *vkw, int op)
+{
+    vinfo_t *vgen, *key = NULL, *dflt = NULL, *r, *x, **values;
+    PyObject *names;
+    PyTypeObject *tp;
+    Py_ssize_t i;
+    int fuse, mode;
+    if (PsycoTuple_Load(vargs) != 1)
+        return NULL;
+    vgen = PsycoTuple_GET_ITEM(vargs, 0);
+    if (vkw != NULL && !psyco_knowntobe(vkw, (long)NULL)) {
+        names = PsycoDict_PendingNames(vkw, &values);
+        if (names == NULL)
+            return NULL;
+        for (i = 0; i < PyTuple_GET_SIZE(names); i++) {
+            if (PyUnicode_CompareWithASCIIString(PyTuple_GET_ITEM(names, i),
+                                                 "key") == 0)
+                key = values[i];
+            else if (PyUnicode_CompareWithASCIIString(
+                         PyTuple_GET_ITEM(names, i), "default") == 0)
+                dflt = values[i];
+            else
+                return NULL;
+        }
+    }
+    /* promoted before anything is emitted; key=None is CPython's to read,
+       as it means no key on some versions only */
+    if (key != NULL) {
+        tp = Psyco_NeedType(po, key);
+        if (tp == NULL || tp == Py_TYPE(Py_None))
+            return NULL;
+    }
+    fuse = psyco_genexpr_fuse(po, vgen);
+    if (fuse <= 0)
+        return NULL;
+    if (key != NULL)
+        mode = op == Py_LT ? GENEXPR_MIN_KEY : GENEXPR_MAX_KEY;
+    else
+        mode = op == Py_LT ? GENEXPR_MIN : GENEXPR_MAX;
+    x = psyco_vi_Zero();
+    r = psyco_call_genexpr(po, vgen, mode, x, x, key);
+    vinfo_decref(x, po);
+    if (r == NULL)
+        return NULL;
+    if (dflt != NULL)
+        x = psyco_generic_call(po, cimpl_minmax_end, CfCommonNewRefPyObject,
+                               "vvl", r, dflt, (long)(op == Py_LT));
+    else
+        x = psyco_generic_call(po, cimpl_minmax_end, CfCommonNewRefPyObject,
+                               "vll", r, (long)NULL, (long)(op == Py_LT));
+    vinfo_decref(r, po);
+    return x;
+}
+
 /* bltinmodule.c:min_max with two or more positional arguments: compare in
    order, keeping the first extreme item, as CPython does. Each comparison
    picks a path at run time (respawn), so a virtual result stays virtual.
    Every type is promoted before the first comparison: a promotion restarts
    the instruction, which would run a comparison already emitted again
    (a user __gt__ twice). A comparison after one that may have changed a
-   class is CPython's (pobject.h:Psyco_TypesStale). One iterable argument,
-   or key=/default=, goes to CPython: walking a sequence of run-time length
+   class is CPython's (pobject.h:Psyco_TypesStale). One pending generator
+   runs fused (minmax_fused); any other one iterable argument, or
+   key=/default=, goes to CPython: walking a sequence of run-time length
    can't be compiled (the NFS branch tried). vkw is NULL for a fastcall
-   min and max, whose metas get no keywords. */
+   min and max, whose metas get no keywords (pbuiltin_min_kw has them). */
 static vinfo_t *
 pbuiltin_min_max(PsycoObject *po, vinfo_t *vself, vinfo_t *vargs, vinfo_t *vkw,
                  int op, PyCFunction cimpl)
 {
     int i, n = PsycoTuple_Load(vargs);
     vinfo_t *best, *item, *cmp;
-    int fuse = 0;
     bool no_kw = vkw == NULL || psyco_knowntobe(vkw, (long)NULL);
-    if (n == 1 && no_kw &&
-        (fuse = psyco_genexpr_fuse(po, PsycoTuple_GET_ITEM(vargs, 0))) < 0)
-        return NULL;
-    if (fuse)
-        return genexpr_consume(po, PsycoTuple_GET_ITEM(vargs, 0),
-                               op == Py_LT ? GENEXPR_MIN : GENEXPR_MAX, NULL,
-                               NULL);
+    best = minmax_fused(po, vargs, NULL, op);
+    if (best != NULL || PycException_Occurred(po))
+        return best;
     if (vkw == NULL && n < 2)
         return PsycoCFunction_CallFast(po, cimpl, min_max_flags, vself, vargs);
     if (n < 2 || !no_kw)
@@ -497,6 +694,88 @@ static vinfo_t *
 pbuiltin_max(PsycoObject *po, vinfo_t *vself, vinfo_t *vargs, vinfo_t *vkw)
 {
     return pbuiltin_min_max(po, vself, vargs, vkw, Py_GT, cimpl_max);
+}
+
+/* min() and max() called with keywords (pmethodobject.h:keywords_meta_fn) */
+static vinfo_t *
+pbuiltin_min_kw(PsycoObject *po, vinfo_t *vself, vinfo_t *vargs, vinfo_t *vkw)
+{
+    return minmax_fused(po, vargs, vkw, Py_LT);
+}
+
+static vinfo_t *
+pbuiltin_max_kw(PsycoObject *po, vinfo_t *vself, vinfo_t *vargs, vinfo_t *vkw)
+{
+    return minmax_fused(po, vargs, vkw, Py_GT);
+}
+
+/* sorted(x, **kw), as builtin_sorted: list(x), then its sort(**kw), which
+   checks the keywords. A pending generator only the call holds runs fused
+   into the list (GENEXPR_LIST), as list() runs it; the sort is list_sort
+   called as the bound method's vectorcall calls it. NULL with no exception
+   where it isn't fused. */
+static PyCFunction list_sort_fn;
+
+static vinfo_t *
+sorted_fused(PsycoObject *po, vinfo_t *vargs, vinfo_t *vkw)
+{
+    vinfo_t *list, *r, *vnames, **values = NULL;
+    vinfo_array_t *array;
+    PyObject *names = NULL;
+    int fuse, i, k = 0;
+    if (list_sort_fn == NULL || PsycoTuple_Load(vargs) != 1)
+        return NULL;
+    if (vkw != NULL && !psyco_knowntobe(vkw, (long)NULL)) {
+        names = PsycoDict_PendingNames(vkw, &values);
+        if (names == NULL)
+            return NULL;
+        k = (int)PyTuple_GET_SIZE(names);
+        if (k == 0)
+            names = NULL;
+    }
+    fuse = psyco_genexpr_fuse(po, PsycoTuple_GET_ITEM(vargs, 0));
+    if (fuse <= 0)
+        return NULL;
+    list = genexpr_consume(po, PsycoTuple_GET_ITEM(vargs, 0), GENEXPR_LIST,
+                           &PyList_Type, NULL);
+    if (list == NULL)
+        return NULL;
+    if (names != NULL) {
+        Py_INCREF(names);
+        vnames =
+            vinfo_new(CompileTime_NewSk(sk_new((long)names, SkFlagPyObj)));
+    }
+    else
+        vnames = psyco_vi_Zero();
+    array = array_new(k);
+    for (i = 0; i < k; i++) array->items[i] = values[i];
+    r = psyco_generic_call(po, list_sort_fn, CfCommonNewRefPyObject, "vilv",
+                           list, array, 0L, vnames);
+    array_release(array);
+    vinfo_decref(vnames, po);
+    if (r == NULL) {
+        vinfo_decref(list, po);
+        return NULL;
+    }
+    vinfo_decref(r, po);
+    return list;
+}
+
+static vinfo_t *
+pbuiltin_sorted(PsycoObject *po, vinfo_t *vself, vinfo_t *vargs)
+{
+    vinfo_t *r = sorted_fused(po, vargs, NULL);
+    if (r != NULL || PycException_Occurred(po))
+        return r;
+    return PsycoCFunction_CallFast(po, cimpl_sorted, sorted_flags, vself,
+                                   vargs);
+}
+
+static vinfo_t *
+pbuiltin_sorted_kw(PsycoObject *po, vinfo_t *vself, vinfo_t *vargs,
+                   vinfo_t *vkw)
+{
+    return sorted_fused(po, vargs, vkw);
 }
 
 static vinfo_t *
@@ -1519,15 +1798,18 @@ ptype_call(PsycoObject *po, vinfo_t *vtype, vinfo_t *varg, vinfo_t *vkw)
     }
     if (m != 0 && psyco_knowntobe(vkw, 0) && PsycoTuple_Load(varg) == 1 &&
         (t == (PyObject *)&PyList_Type || t == (PyObject *)&PyTuple_Type ||
-         t == (PyObject *)&PySet_Type || t == (PyObject *)&PyDict_Type) &&
+         t == (PyObject *)&PySet_Type || t == (PyObject *)&PyFrozenSet_Type ||
+         t == (PyObject *)&PyDict_Type) &&
         (fuse = psyco_genexpr_fuse(po, PsycoTuple_GET_ITEM(varg, 0))) != 0) {
         if (fuse < 0)
             return NULL;
-        return genexpr_consume(po, PsycoTuple_GET_ITEM(varg, 0),
-                               t == (PyObject *)&PySet_Type    ? GENEXPR_SET
-                               : t == (PyObject *)&PyDict_Type ? GENEXPR_DICT
-                                                               : GENEXPR_LIST,
-                               (PyTypeObject *)t, NULL);
+        return genexpr_consume(
+            po, PsycoTuple_GET_ITEM(varg, 0),
+            t == (PyObject *)&PySet_Type || t == (PyObject *)&PyFrozenSet_Type
+                ? GENEXPR_SET
+            : t == (PyObject *)&PyDict_Type ? GENEXPR_DICT
+                                            : GENEXPR_LIST,
+            (PyTypeObject *)t, NULL);
     }
     /* a class known now (a cached global, a class attribute): its code
        already holds it */
@@ -1583,7 +1865,7 @@ psyco_bltinmodule_init(void)
        lists a virtual seq-iterator, right for a for loop but the wrong type
        for iter() to hand out. */
     PyObject *md = Psyco_DefineMetaModule("builtins");
-    PyObject *min;
+    PyObject *min, *sort;
 
     cfunc_builtin_abs = Psyco_DefineModuleFn(md, "abs", METH_O, &builtin_abs);
     cfunc_builtin_callable =
@@ -1629,8 +1911,28 @@ psyco_bltinmodule_init(void)
         DEFMETA(max, METH_VARARGS | METH_KEYWORDS);
     }
     Py_XDECREF(min);
+    Psyco_DefineKeywordsMeta(cimpl_min, pbuiltin_min_kw);
+    Psyco_DefineKeywordsMeta(cimpl_max, pbuiltin_max_kw);
+    minmax_none = PyObject_CallObject((PyObject *)&PyBaseObject_Type, NULL);
+    if (minmax_none == NULL)
+        Py_FatalError("lejit: no marker for min() and max()");
     DEFFAST(round);
     DEFFAST(sum);
+    DEFFAST(sorted);
+    sort = PyDict_GetItemString(le_type_dict(&PySet_Type), "update");
+    if (sort != NULL && Py_TYPE(sort) == &PyMethodDescr_Type) {
+        set_update_flags = ((PyMethodDescrObject *)sort)->d_method->ml_flags;
+        if (set_update_flags == METH_VARARGS ||
+            set_update_flags == METH_FASTCALL)
+            cfunc_set_update = Psyco_DefineMethodFn(
+                &PySet_Type, "update", set_update_flags, pset_update);
+    }
+    Psyco_DefineKeywordsMeta(cimpl_sorted, pbuiltin_sorted_kw);
+    sort = PyDict_GetItemString(le_type_dict(&PyList_Type), "sort");
+    if (sort != NULL && Py_TYPE(sort) == &PyMethodDescr_Type &&
+        ((PyMethodDescrObject *)sort)->d_method->ml_flags ==
+            (METH_FASTCALL | METH_KEYWORDS))
+        list_sort_fn = ((PyMethodDescrObject *)sort)->d_method->ml_meth;
     DEFMETA(any, METH_O);
     DEFMETA(all, METH_O);
     type_call = PyType_Type.tp_call;
