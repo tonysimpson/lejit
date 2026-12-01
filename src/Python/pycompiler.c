@@ -630,7 +630,7 @@ static void
 block_setup(PsycoObject *po, int type, int handler, int level)
 {
     le_block_t *b;
-    extra_assert(!po->pr.is_inlining);
+    extra_assert(!po->pr.inline_depth);
     if (po->pr.iblock >= CO_MAXBLOCKS)
         Py_FatalError("block stack overflow");
     b = &po->pr.blockstack[(int)(po->pr.iblock++)];
@@ -642,7 +642,7 @@ block_setup(PsycoObject *po, int type, int handler, int level)
 static le_block_t *
 block_pop(PsycoObject *po)
 {
-    extra_assert(!po->pr.is_inlining);
+    extra_assert(!po->pr.inline_depth);
     if (po->pr.iblock <= 0)
         Py_FatalError("block stack underflow");
     return &po->pr.blockstack[(int)(--po->pr.iblock)];
@@ -1287,18 +1287,12 @@ psyco_frame_word_index(vinfo_t *v)
 }
 
 /* the resumed generator's frame, whose words these are: in an inlined
-   frame, its parent's (psyfunc.c:psyco_save_inline_po) */
+   frame, the machine frame's (psyfunc.c:psyco_save_inline_po) */
 DEFINEFN vinfo_t *
 psyco_frame_words_frame(PsycoObject *po)
 {
-    if (po->pr.is_inlining) {
-        vinfo_t **parent = LOC_INLINING->array->items;
-        PyCodeObject *co =
-            (PyCodeObject *)CompileTime_Get(parent[LOC_INLINE_CO]->source)
-                ->value;
-        return parent[TOTAL_LOC_INLINE + GENEXPR_SLOT_ACC(co)];
-    }
-    return po->vlocals.items[GENEXPR_SLOT_ACC(po->pr.co)];
+    return psyco_level_vlocals(po,
+                               0)[GENEXPR_SLOT_ACC(psyco_level_code(po, 0))];
 }
 
 /* whether word i is a cell or free variable, which the frame keeps */
@@ -1895,7 +1889,7 @@ traceback_locals(PsycoObject *po, vinfo_t *tb)
 static vinfo_t *
 end_word(PsycoObject *po)
 {
-    if (po->pr.is_inlining || LOC_CONTINUATION->array->count == 0)
+    if (po->pr.inline_depth || LOC_CONTINUATION->array->count == 0)
         return NULL;
     return LOC_CONTINUATION->array->items[0];
 }
@@ -2048,15 +2042,13 @@ locals_wanted_now(PsycoObject *po)
 #else
     int i;
 #endif
-    if (!po->pr.is_inlining)
+    if (!po->pr.inline_depth)
         return !caught_here(po);
-    co = (PyCodeObject *)CompileTime_Get(
-             LOC_INLINING->array->items[LOC_INLINE_CO]->source)
-             ->value;
+    co = psyco_level_code(po, 0);
 #if LE_HAS_EXCEPTION_TABLE
-    /* the caller's handler for its call, in the caller's code */
+    /* the machine frame's handler for its call, in its code */
     call = (int)CompileTime_Get(
-               LOC_INLINING->array->items[LOC_INLINE_NEXT_INSTR]->source)
+               psyco_level_record(po, 1)[LOC_INLINE_NEXT_INSTR]->source)
                ->value;
     return !le_handler_find(co, call, &h) ||
            !handler_drops_exception(co, h.handler);
@@ -5606,7 +5598,7 @@ exit_function(PsycoObject *po)
     long i, n, last = -1, pattern = 0;
     Source retsource;
     long mode = psyco_generator_mode(po); /* before the locals go */
-    extra_assert(!po->pr.is_inlining);
+    extra_assert(!po->pr.inline_depth);
     (void)last;
 
     /* the frame that stood for the call keeps its locals as they end */
@@ -6088,8 +6080,9 @@ may_write_locals_proxy(vinfo_t *container)
 #endif
 }
 
-/* the frame object kept for an inlined frame being left, if any, goes
-   (frames.c:psyco_inline_frame_left): 'test' first whether any is kept.
+/* the frame object kept for the inlined frame just left, one level in
+   from po's, if any, goes (frames.c:psyco_inline_frame_left): 'test'
+   first whether any is kept.
    A generator compiled into the loop, 'paused' at its yield, whose
    generator was made with its frame, is that generator from then on. */
 static bool
@@ -6105,7 +6098,8 @@ let_inline_frame_go(PsycoObject *po, bool test, bool paused)
             return true;
     }
     v = psyco_generic_call(po, psyco_inline_frame_left,
-                           CfReturnTypePtr | CfNoPython, "l", (long)paused);
+                           CfReturnTypePtr | CfNoPython, "ll", (long)paused,
+                           (long)po->pr.inline_depth + 1);
     if (v == NULL)
         return false;
     cc = paused ? integer_non_null(po, v) : CC_ALWAYS_FALSE;
@@ -6193,7 +6187,7 @@ resume_state(PsycoObject *po, int nstack, long frame)
     int nlocals = le_code_nlocalsplus(co);
     /* an inlined frame has no blocks of its own: those in 'pr' are its
        caller's, which goes on compiled once the call returns */
-    int nblocks = po->pr.is_inlining ? 0 : po->pr.iblock;
+    int nblocks = po->pr.inline_depth ? 0 : po->pr.iblock;
     int i;
     vinfo_t *st, *word = end_word(po);
     defield_t values = FMUT(DEF_ARRAY(PyObject *, psyco_resume_values_offset));
@@ -6251,7 +6245,7 @@ handled_level(PsycoObject *po, int at)
 #if LE_HAS_EXCEPTION_TABLE
     return psyco_handled_saved(po->pr.co, at);
 #else
-    int i, nblocks = po->pr.is_inlining ? 0 : po->pr.iblock;
+    int i, nblocks = po->pr.inline_depth ? 0 : po->pr.iblock;
     (void)at;
     for (i = 0; i < nblocks; i++)
         if (po->pr.blockstack[i].b_type == EXCEPT_HANDLER)
@@ -6302,14 +6296,15 @@ resume_in_ceval(PsycoObject *po, int next_instr, int *unwound)
     while (STACK_LEVEL() > 0) POP_DECREF();
     /* the generator's frame is ceval's now: the end stores nothing in it
        (gen_locals_end) */
-    if (!po->pr.is_inlining && psyco_generator_mode(po) == GENEXPR_RESUMABLE) {
+    if (!po->pr.inline_depth &&
+        psyco_generator_mode(po) == GENEXPR_RESUMABLE) {
         int i;
         for (i = 0; i < le_code_nlocals(co); i++) {
             vinfo_xdecref(LOC_LOCALS_PLUS[i], po);
             LOC_LOCALS_PLUS[i] = NULL;
         }
     }
-    if (!po->pr.is_inlining)
+    if (!po->pr.inline_depth)
         po->pr.iblock = 0;
     *unwound = 1;
     if (result != NULL)
@@ -9155,7 +9150,7 @@ chain_receiver(PsycoObject *po, int at, int nstack, bool after_await)
 {
     PyCodeObject *co = po->pr.co;
     int recv = nstack - 1 - LE_HAS_GET_ITER_INDEX;
-    if (!(co->co_flags & CO_GENERATOR) || po->pr.is_inlining || recv < 0 ||
+    if (!(co->co_flags & CO_GENERATOR) || po->pr.inline_depth || recv < 0 ||
         handled_level(po, at) >= 0)
         return -1;
 #if LE_HAS_OPCODE_YIELD_FROM
@@ -10471,7 +10466,7 @@ inline_gen_round(PsycoObject *po)
 {
     vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
     int pause;
-    if (!po->pr.is_inlining || psyco_generator_mode(po) != GENEXPR_INLINED ||
+    if (!po->pr.inline_depth || psyco_generator_mode(po) != GENEXPR_INLINED ||
         po->pr.next_instr !=
             psyco_inline_loop_head(po->pr.merge_points, &pause))
         return false;
@@ -10535,7 +10530,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
        (mergepoints.c:psyco_handlers_only_implicit): its locals go to the
        traceback's frame as the exception leaves, as with no handler. An
        inlined generator's only handler, PEP 479's, runs as it is left */
-    if (!po->pr.is_inlining &&
+    if (!po->pr.inline_depth &&
         (psyco_mp_flags(po->pr.merge_points) &
          (MP_FLAGS_HAS_EXCEPT | MP_FLAGS_HAS_FINALLY)) != 0 &&
         !psyco_handlers_only_implicit(po->pr.co) &&
@@ -10590,6 +10585,18 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 po->pr.python_call = (tail & LE_INLINE_CONT_PYTHON) != 0;
                 po->pr.proxy_write = (tail & LE_INLINE_CONT_PROXY) != 0;
                 po->blocking_call = (tail & LE_INLINE_CONT_BLOCKING) != 0;
+                /* a step may inline another call at the same level: the
+                   frame object of the one just left goes first */
+                if (po->pr.inline_left &&
+                    CompileTime_Get(cont->array->items[LE_CONT_STEP]->source)
+                            ->value != 0) {
+                    po->pr.inline_left = 0;
+                    if (!let_inline_frame_go(po, true, false)) {
+                        vinfo_decref(x, po);
+                        vinfo_decref(cont, po);
+                        break;
+                    }
+                }
                 x = psyco_inline_continue(po, cont, x);
                 vinfo_decref(cont, po);
                 if (x == NULL)
@@ -10724,7 +10731,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             psyco_take_shared_tuples(po);
             /* any instruction's Python, not only a call's, may have asked
                for the inlined frame */
-            if (po->pr.is_inlining && po->pr.python_call)
+            if (po->pr.inline_depth && po->pr.python_call)
                 po->pr.inline_ran_python = 1;
             if ((po->pr.python_call && ((le_op_flags(opcode) & LE_OPF_CALL) ||
                                         po->pr.proxy_write)) ||
@@ -10820,8 +10827,10 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             vinfo_t *v;
 
             /* po->pr.val->array contains the new sub-frame that we
-               should now start to compile, inlined into the parent frame */
-            extra_assert(!po->pr.is_inlining);
+               should now start to compile, inlined into the parent frame,
+               which may itself be inlined (psyfunc.c:inline_room) */
+            int depth = po->pr.inline_depth;
+            extra_assert(depth < LE_INLINE_DEPTH && !po->pr.inline_left);
             /* store po->vlocals away, with the inlined frame's function */
             v = psyco_save_inline_po(
                 po, po->pr.val->array->items[LOC_INLINE_FUNC],
@@ -10829,12 +10838,14 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             po->pr.val->array->items[LOC_INLINE_FUNC] = NULL;
             po->pr.val->array->items[LOC_INLINE_CONT] = NULL;
             /* copy po->pr.val->array to po->vlocals */
-            po = psyco_restore_inline_po(po, &po->pr.val->array);
+            po = psyco_restore_inline_po(po, &po->pr.val->array, depth);
             stack_a = po->vlocals.items + po->pr.stack_base;
             /* save the copy of the previous po->vlocals to LOC_INLINING */
             extra_assert(LOC_INLINING == NULL);
             LOC_INLINING = v;
-            po->pr.is_inlining = true;
+            po->pr.inline_depth = depth + 1;
+            /* the parent's flag waits while the frame runs */
+            po->pr.inline_saved |= po->pr.inline_ran_python << depth;
             po->pr.inline_ran_python = 0;
             po->pr.inlgen_fresh = 1;
             /* mark this point as an inline frame entry */
@@ -10858,20 +10869,25 @@ psyco_pycompiler_mainloop(PsycoObject *po)
 
         /* All exceptions raised inside an inlined frame are passed to the
            parent (neither exception handlers nor loops are allowed in
-           inlinable code objects). */
-        if (po->pr.is_inlining) {
+           inlinable code objects), level by level out to the machine
+           frame's. */
+    unwind_inlined:
+        if (po->pr.inline_depth) {
             /* unwind the inlined frame by restoring the parent one */
             vinfo_t *v = LOC_INLINING;
+            int depth = po->pr.inline_depth - 1; /* the parent's */
             bool returned = PycException_Is(po, &EReturn);
             vinfo_t *cont = v->array->items[LOC_INLINE_CONT];
             /* a generator compiled into its consumer's loop */
             bool gen = psyco_generator_mode(po) == GENEXPR_INLINED;
+            bool ran_python;
             if (PycException_Is(po, &EYield)) {
                 /* it yielded: its frame is kept in the loop's generator,
                    and FOR_ITER is compiled again, finding the value
                    (psyfunc.c:psyco_gen_inline_next) */
                 vinfo_t *value = po->pr.val;
                 bool round = po->pr.inlgen_round;
+                extra_assert(depth == 0);
                 po->pr.inlgen_round = 0;
                 po->pr.val = NULL;
                 clear_pseudo_exception(po);
@@ -10883,8 +10899,8 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 }
                 po = psyco_gen_inline_yield(po, value);
                 stack_a = po->vlocals.items + po->pr.stack_base;
-                po->pr.is_inlining = false;
                 po->pr.inlgen_fresh = 0;
+                po->pr.inline_saved &= ~(1 << depth);
                 if (po->pr.inline_ran_python) {
                     po->pr.resume_pending = 1;
                     po->pr.inline_left = INLINE_LEFT_PAUSED;
@@ -10903,19 +10919,24 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             /* the instruction left by an exception may have run Python */
             if (po->pr.python_call)
                 po->pr.inline_ran_python = 1;
+            ran_python = po->pr.inline_ran_python;
             /* mark this point as an inline frame exit: on a return, before
                its locals go, as CPython pops the frame first */
             if (returned)
-                psyco_inline_exit(po);
+                psyco_inline_exit(po, depth);
             LOC_INLINING = NULL;
             /* the continuation's values go after the frame's locals, as
                type_call drops its instance after __init__'s frame */
             v->array->items[LOC_INLINE_CONT] = NULL;
-            po = psyco_restore_inline_po(po, &v->array);
+            po = psyco_restore_inline_po(po, &v->array, depth);
             stack_a = po->vlocals.items + po->pr.stack_base;
             vinfo_decref(v, po);
-            po->pr.is_inlining = false;
             po->pr.inlgen_fresh = 0;
+            /* the parent's own flag, and what the frame ran, which may have
+               asked for the parent's frame too */
+            po->pr.inline_ran_python =
+                ((po->pr.inline_saved >> depth) & 1) | ran_python;
+            po->pr.inline_saved &= ~(1 << depth);
             if (!returned || gen) {
                 vinfo_decref(cont, po);
                 cont = NULL;
@@ -10923,20 +10944,19 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             if (gen)
                 psyco_gen_inline_ended(po);
             if (!returned)
-                psyco_inline_exit(po);
+                psyco_inline_exit(po, depth);
             /* the inlined frame went on interpreted, or ran Python that may
                have exposed the caller's frame: so may the caller, after the
                instruction that called it */
-            if (resumed || po->pr.inline_ran_python)
+            if (resumed || ran_python)
                 po->pr.resume_pending = 1;
             /* its frame object, if one was asked for, goes now */
-            if (po->pr.inline_ran_python) {
+            if (ran_python) {
                 if (returned)
                     po->pr.inline_left = 1;
                 else if (!let_inline_frame_go(po, false, false))
                     break;
             }
-            po->pr.inline_ran_python = 0;
             resumed = 0; /* the caller's handlers are still to run */
 
             if (gen && returned) {
@@ -10976,6 +10996,9 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 PsycoTraceBack_Here(po, po->pr.next_instr);
             }
             raised_again = 0;
+            /* an inlined parent has no handlers: on to its own parent */
+            if (depth)
+                goto unwind_inlined;
         }
 
 #if LE_HAS_EXCEPTION_TABLE

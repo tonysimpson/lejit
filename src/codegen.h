@@ -210,11 +210,14 @@ get_arguments_count(vinfo_array_t *vlocals)
     return (retpos - (INITIAL_STACK_DEPTH + sizeof(long))) / sizeof(long);
 }
 
-/* Emit the code to mark the presence of an inlined frame */
+/* Emit the code to mark the presence of an inlined frame: the machine
+   frame's slot holds the record of the frames inlined in it */
 EXTERNFN void
 psyco_inline_enter(PsycoObject *po);
+/* ... and its absence, with 'levels' of po's inlined frames still there:
+   their record, or with none, -1 */
 EXTERNFN void
-psyco_inline_exit(PsycoObject *po);
+psyco_inline_exit(PsycoObject *po, int levels);
 /* where po's machine frame keeps its return address now, in bytes below
    its own slot: where the call pushed it, unless a block it went on in
    keeps it elsewhere (a unification may move it, as any stack value) */

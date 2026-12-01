@@ -41,13 +41,14 @@ EXTERNFN PyFunctionObject *
 psyco_innermost_function(PyCodeObject *co);
 /* how many frame objects of inlined frames are kept: compiled code
    leaving an inlined frame that ran Python then calls
-   psyco_inline_frame_left, which lets its own go. A generator's body
+   psyco_inline_frame_left with its level, which lets its own go. A
+   generator's body
    compiled into its consumer's loop has its generator made with its frame
    (inline_gen_realise): left 'paused' at its yield, the generator is
    returned (a new reference) for psyco_inline_gen_pause, else closed. */
 EXTERNVAR int psyco_inline_frames_kept;
 EXTERNFN PyObject *
-psyco_inline_frame_left(long paused);
+psyco_inline_frame_left(long paused, long level);
 /* the generator 'gen' paused at its yield at 'pos', with its 'nstack'
    stack items under the value yielded, with the words (borrowed) of its
    body compiled into its consumer's loop: its locals, then its stack */
@@ -239,16 +240,21 @@ struct stack_frame_info_s {
     long ret_below;
 };
 
-/* the map of po's locals now, with lasti; while inlining, of the
-   inlined frame's parent's, whose slot the call uses, unless 'own'. A
-   local only in a register is found there (LM_REG), or with reg_pos at
-   the position its register is pushed at for this call
-   (psyco_call_psyco). Nothing is emitted. After the locals, the
-   function of the frame called, if known only at run time: 'func', or
-   for 'own' the inlined frame's (LOC_INLINE_FUNC). */
+/* the map of the locals now of po's inlined level 'level', with lasti:
+   0 is the machine frame, whose slot the call uses. A local only in a
+   register is found there (LM_REG), or with reg_pos at the position its
+   register is pushed at for this call (psyco_call_psyco). Nothing is
+   emitted. After the locals, the function of the frame called, if known
+   only at run time: 'func', or for an inlined level its own
+   (LOC_INLINE_FUNC). */
 EXTERNFN struct locals_map_s *
-psyco_locals_map(PsycoObject *po, int lasti, const long *reg_pos, int own,
+psyco_locals_map(PsycoObject *po, int lasti, const long *reg_pos, int level,
                  vinfo_t *func);
+/* each inlined level's own_locals in 'rec', a record of po's
+   (frames.c:psyco_finfo), the innermost at 'lasti' */
+EXTERNFN void
+psyco_inlined_maps(PsycoObject *po, stack_frame_info_t *rec, int lasti,
+                   const long *reg_pos);
 EXTERNVAR struct locals_map_s **psyco_locals_maps;
 EXTERNFN bool
 psyco_locals_map_reads(vinfo_t *vi, int level);
@@ -267,8 +273,38 @@ finfo_last(stack_frame_info_t *finfo)
     return finfo;
 }
 
+/* A record in a frame's slot is a call's (its callee's entry, then one
+   for each frame inlined in the slot's frame, innermost first, the last
+   linking to the callee's slot), or, with no call, only the entries of
+   the frames inlined in it. Either way level k's entry, level 1 inlined
+   in the slot's frame, is finfo_last + 1 - k. */
+PSY_INLINE int
+finfo_is_call(stack_frame_info_t *rec)
+{
+    return finfo_last(rec)->link_stack_depth != 0;
+}
+
+/* how many frames inlined in the slot's frame the record has entries for */
+PSY_INLINE int
+finfo_inlined_count(stack_frame_info_t *rec)
+{
+    return (int)(finfo_last(rec) - rec) + !finfo_is_call(rec);
+}
+
+/* the inlined level of entry 'entry', or 0 for a call's callee */
+PSY_INLINE int
+finfo_level(stack_frame_info_t *rec, int entry)
+{
+    return entry == 0 && finfo_is_call(rec)
+               ? 0
+               : (int)(finfo_last(rec) - rec) + 1 - entry;
+}
+
 EXTERNFN stack_frame_info_t *
 psyco_finfo(PsycoObject *caller, PsycoObject *callee);
+/* the record of po's inlined levels 'levels' to 1, innermost first */
+EXTERNFN stack_frame_info_t *
+psyco_finfo_inlined(PsycoObject *po, int levels);
 /* the record of a call from 'caller' that runs a body of the generator
    code 'co' on the generator's own frame (on_gen_frame) */
 EXTERNFN stack_frame_info_t *

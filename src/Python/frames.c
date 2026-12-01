@@ -101,42 +101,38 @@ psyco_call_lasti(PyCodeObject *co, int pos)
     return le_instr(c, pos).next - LE_UNIT;
 }
 
-/* the place of an inlined frame's parent while it calls it, or -1 */
+/* the place of inlined level 'level''s parent while it calls it, or -1 */
 static int
-inline_parent_lasti(PsycoObject *po)
+inline_parent_lasti(PsycoObject *po, int level)
 {
-    vinfo_t *v = po->vlocals.items[INDEX_LOC_INLINING];
-    vinfo_t *co;
-    if (v == NULL || v->array->count <= LOC_INLINE_NEXT_INSTR ||
-        v->array->items[LOC_INLINE_NEXT_INSTR] == NULL)
+    vinfo_t **rec = psyco_level_record(po, level);
+    if (rec[LOC_INLINE_NEXT_INSTR] == NULL)
         return -1;
-    co = v->array->items[LOC_INLINE_CO];
     return psyco_call_lasti(
-        (PyCodeObject *)CompileTime_Get(co->source)->value,
-        (int)CompileTime_Get(v->array->items[LOC_INLINE_NEXT_INSTR]->source)
-            ->value);
+        (PyCodeObject *)CompileTime_Get(rec[LOC_INLINE_CO]->source)->value,
+        (int)CompileTime_Get(rec[LOC_INLINE_NEXT_INSTR]->source)->value);
 }
 
-/* the function of the frame inlined in 'po', where the call knows it */
+/* the function of inlined level 'level', where the call knows it */
 static PyFunctionObject *
-inlined_function(PsycoObject *po)
+inlined_function(PsycoObject *po, int level)
 {
-    vinfo_t *v = po->vlocals.items[INDEX_LOC_INLINING];
-    long f = CompileTime_Get(v->array->items[LOC_INLINE_FUNC]->source)->value;
+    vinfo_t **rec = psyco_level_record(po, level);
+    long f = CompileTime_Get(rec[LOC_INLINE_FUNC]->source)->value;
     return (f & 1) != 0 ? NULL : (PyFunctionObject *)f;
 }
 
-/* the entry after a record's first for the inlined frame 'caller' runs
-   in, which made the call */
+/* the entry of a record for inlined level 'level' of 'po' */
 static void
-finfo_inlined_caller(stack_frame_info_t *p, PsycoObject *caller)
+finfo_inlined(stack_frame_info_t *p, PsycoObject *po, int level)
 {
-    Source sglobals = caller->vlocals.items[INDEX_LOC_GLOBALS]->source;
-    p->co = caller->pr.co;
-    p->func = inlined_function(caller);
+    Source sglobals =
+        psyco_level_vlocals(po, level)[INDEX_LOC_GLOBALS]->source;
+    p->co = psyco_level_code(po, level);
+    p->func = inlined_function(po, level);
     p->nargs = -1;
     p->own_lasti = -1;
-    p->back_lasti = inline_parent_lasti(caller);
+    p->back_lasti = inline_parent_lasti(po, level);
     if (is_compiletime(sglobals))
         p->globals = (PyObject *)CompileTime_Get(sglobals)->value;
     else
@@ -145,34 +141,49 @@ finfo_inlined_caller(stack_frame_info_t *p, PsycoObject *caller)
 
 /* held by the code that passes it, so it lives as long as that code's
    owner (codemanager.h). Each entry says where the frame out of it is,
-   for f_lineno: the innermost compiled frame's own place isn't known. */
+   for f_lineno: the innermost compiled frame's own place isn't known.
+   A call's record: the callee's entry, then one for each frame inlined in
+   'caller', innermost first. With 'caller' NULL, the record of the frames
+   inlined in 'callee' (frames.h:finfo_inlined_first). */
 DEFINEFN
 stack_frame_info_t *
 psyco_finfo(PsycoObject *caller, PsycoObject *callee)
 {
     Source sglobals;
     stack_frame_info_t *p;
-    int inlining = caller != NULL && caller->pr.is_inlining;
+    int k, n;
 
-    p = psyco_owner_alloc((inlining + 1) * sizeof(stack_frame_info_t));
-    memset(p, 0, (inlining + 1) * sizeof(stack_frame_info_t));
-    p->link_stack_depth = -inlining;
+    if (caller == NULL)
+        return psyco_finfo_inlined(callee, callee->pr.inline_depth);
+    n = caller->pr.inline_depth + 1;
+    p = psyco_owner_alloc(n * sizeof(stack_frame_info_t));
+    memset(p, 0, n * sizeof(stack_frame_info_t));
+    p->link_stack_depth = 1 - n;
+    p->ret_below = psyco_ret_below(caller);
     p->nargs = -1;
     p->own_lasti = -1;
     p->co = callee->pr.co;
-    p->ret_below = psyco_ret_below(caller != NULL ? caller : callee);
-    p->back_lasti =
-        caller != NULL ? psyco_call_lasti(caller->pr.co, caller->pr.next_instr)
-                       : inline_parent_lasti(callee);
+    p->back_lasti = psyco_call_lasti(caller->pr.co, caller->pr.next_instr);
     sglobals = callee->vlocals.items[INDEX_LOC_GLOBALS]->source;
     if (is_compiletime(sglobals))
         p->globals = (PyObject *)CompileTime_Get(sglobals)->value;
     else
         p->globals = NULL; /* uncommon */
-    if (inlining)
-        finfo_inlined_caller(p + 1, caller);
-    else if (caller == NULL && callee->pr.is_inlining)
-        p->func = inlined_function(callee);
+    for (k = 1; k < n; k++) finfo_inlined(p + k, caller, n - k);
+    return p;
+}
+
+DEFINEFN
+stack_frame_info_t *
+psyco_finfo_inlined(PsycoObject *po, int levels)
+{
+    stack_frame_info_t *p;
+    int k;
+    p = psyco_owner_alloc(levels * sizeof(stack_frame_info_t));
+    memset(p, 0, levels * sizeof(stack_frame_info_t));
+    p->ret_below = psyco_ret_below(po);
+    for (k = 0; k < levels; k++) finfo_inlined(p + k, po, levels - k);
+    p->link_stack_depth = 1 - levels;
     return p;
 }
 
@@ -182,18 +193,17 @@ stack_frame_info_t *
 psyco_finfo_gen(PsycoObject *caller, PyCodeObject *co)
 {
     stack_frame_info_t *p;
-    int inlining = caller->pr.is_inlining;
-    p = psyco_owner_alloc((inlining + 1) * sizeof(stack_frame_info_t));
-    memset(p, 0, (inlining + 1) * sizeof(stack_frame_info_t));
-    p->link_stack_depth = -inlining;
+    int k, n = caller->pr.inline_depth + 1;
+    p = psyco_owner_alloc(n * sizeof(stack_frame_info_t));
+    memset(p, 0, n * sizeof(stack_frame_info_t));
+    p->link_stack_depth = 1 - n;
     p->nargs = -1;
     p->own_lasti = -1;
     p->co = co;
     p->ret_below = psyco_ret_below(caller);
     p->back_lasti = psyco_call_lasti(caller->pr.co, caller->pr.next_instr);
     p->on_gen_frame = 1;
-    if (inlining)
-        finfo_inlined_caller(p + 1, caller);
+    for (k = 1; k < n; k++) finfo_inlined(p + k, caller, n - k);
     return p;
 }
 
@@ -279,9 +289,8 @@ static inline stack_frame_info_t **
 run_slot_next(stack_frame_info_t **slot)
 {
     stack_frame_info_t *rec = slot_record(slot);
-    return rec == NULL || rec->link_stack_depth == 0
-               ? NULL
-               : psyco_next_stack_frame(slot);
+    return rec == NULL || !finfo_is_call(rec) ? NULL
+                                              : psyco_next_stack_frame(slot);
 }
 
 /* the innermost slot of the run whose root slot is 'slot' */
@@ -316,7 +325,7 @@ frame_codes(PyCodeObject *co, stack_frame_info_t *rec, PyCodeObject **cos)
     if (rec == NULL)
         return n;
     last = finfo_last(rec);
-    for (fd = rec->link_stack_depth == 0 ? rec : rec + 1; fd <= last; fd++)
+    for (fd = finfo_is_call(rec) ? rec + 1 : rec; fd <= last; fd++)
         if (n < LE_FRAME_CODES_MAX)
             cos[n++] = fd->co;
     return n;
@@ -943,7 +952,8 @@ slot_at_call(stack_frame_info_t **slot, struct locals_map_s *map,
    unknown (unbound, dead, or a virtual value not computable here). False
    if the slot doesn't say: the frame is between calls that may run
    Python. Read while the frame is in that call. With 'own', the frame is
-   inlined in the frame whose slot it is, and its own record says. */
+   inlined at that level in the frame whose slot it is, and its entry in
+   the slot's record says. */
 static bool
 slot_locals(stack_frame_info_t **slot, PyCodeObject *co, PyObject **values,
             int own)
@@ -956,15 +966,14 @@ slot_locals(stack_frame_info_t **slot, PyCodeObject *co, PyObject **values,
     int i, n = n_locals_plus(co);
     if (own) {
         stack_frame_info_t *in;
-        if (rec == NULL)
+        if (rec == NULL || finfo_inlined_count(rec) < own)
             return false;
-        in = rec->link_stack_depth == 0 ? rec : rec + 1;
+        in = finfo_last(rec) + 1 - own;
         map = in->own_locals;
-        if ((rec->link_stack_depth != 0 && rec->link_stack_depth != -1) ||
-            in->co != co || map == NULL || map->nvalues != n)
+        if (in->co != co || map == NULL || map->nvalues != n)
             return false;
-        /* at a call through C, as for its parent's (below) */
-        if (in == rec && rec->back_locals->retaddr != NULL) {
+        /* at a call through C, as for the machine frame's (below) */
+        if (!finfo_is_call(rec) && rec->back_locals->retaddr != NULL) {
             if (!slot_at_call(slot, rec->back_locals, regs))
                 return false;
             pregs = regs;
@@ -1183,20 +1192,22 @@ noted_running(PyFrameObject *f, visited_frame_t *found)
 }
 
 /* the slot that says where the locals of the visited compiled frame 'v'
-   are, and whether it is that of the frame it is inlined in
+   are, and its inlined level in the frame whose slot that is, or 0
    (slot_locals); NULL for a frameless run's own frame */
 static stack_frame_info_t **
 visited_locals_slot(const visited_frame_t *v, int *own)
 {
-    stack_frame_info_t **next;
+    stack_frame_info_t *rec;
     *own = 1;
     if (v->run != NULL)
         return NULL;
-    if (v->entry != 0)
+    rec = *v->slot;
+    if (v->entry != 0 || !finfo_is_call(rec)) {
+        *own = finfo_level(rec, v->entry);
         return v->slot;
-    next = psyco_next_stack_frame(v->slot);
-    *own = next == v->slot;
-    return next;
+    }
+    *own = 0;
+    return psyco_next_stack_frame(v->slot);
 }
 
 static void
@@ -1297,8 +1308,8 @@ psyco_build_pyframe(PyCodeObject *co, PyObject *globals,
    slot, a stack address, unique among the calls running in every thread.
    An inlined frame has no call of its own whose return could be seen: its
    frame is kept until the code it is inlined in leaves it, which then
-   lets it go (psyco_inline_frame_left); keyed by its parent's slot plus
-   one. */
+   lets it go (psyco_inline_frame_left); keyed by the slot of the frame it
+   is inlined in plus its level. */
 typedef struct {
     stack_frame_info_t **own;  /* the callee's slot; NULL: a free entry */
     stack_frame_info_t **slot; /* its caller's, holding the callee's record */
@@ -1317,13 +1328,14 @@ typedef struct {
     int gen;
     PyObject **keep;
     int nkeep;
-    int inlined; /* an inlined frame's */
+    int inlined; /* an inlined frame's: its level, else 0 */
     /* a frameless run's own frame's (keep_root), which ends with the run
        (root_ended), or NULL */
     FrameRuntime *root;
 } activation_t;
 
-#define INLINE_KEY(own) ((stack_frame_info_t **)((char *)(own) + 1))
+#define INLINE_KEY(own, level) \
+    ((stack_frame_info_t **)((char *)(own) + (level)))
 
 /* how many inlined frames' frames are kept: the code leaving an inlined
    frame that ran Python tests it */
@@ -1480,13 +1492,16 @@ kept_lasti(activation_t *a)
     stack_frame_info_t *rec = slot_record(slot);
     struct locals_map_s *note = slot_note_map(slot);
     if (a->inlined) {
-        /* in the parent's slot: the inlined frame's own record, or that of
-           the compiled call it makes, after the callee's entry */
-        if (rec == NULL)
+        /* in the slot of the frame it is inlined in: the inlined frames'
+           record, or that of the compiled call the innermost makes, its
+           level's entry after the entry of the frame it calls */
+        stack_frame_info_t *in;
+        if (rec == NULL || finfo_inlined_count(rec) < a->inlined)
             return -1;
-        if (rec->link_stack_depth == 0)
+        in = finfo_last(rec) + 1 - a->inlined;
+        if (in == rec)
             return rec->own_lasti;
-        return finfo_last(rec) == rec + 1 ? rec->back_lasti : -1;
+        return (in - 1)->back_lasti;
     }
     if (note != NULL)
         return note->lasti;
@@ -1856,21 +1871,21 @@ static stack_frame_info_t **
 innermost_own(stack_frame_info_t **slot, FrameRuntime *run)
 {
     if (slot != NULL)
-        return (*slot)->link_stack_depth == 0 ? slot
-                                              : psyco_next_stack_frame(slot);
+        return !finfo_is_call(*slot) ? slot : psyco_next_stack_frame(slot);
     return run == NULL ? NULL : *run->psy_frames_start;
 }
 
-/* the kept frame of the frame of code 'co' inlined in the innermost
-   compiled frame, if any and ceval doesn't run it */
+/* the kept frame of the innermost frame inlined in the innermost
+   compiled frame, if it is of code 'co' and ceval doesn't run it */
 static activation_t *
 inline_kept_at(stack_frame_info_t **slot, FrameRuntime *run, PyCodeObject *co)
 {
-    stack_frame_info_t **own = innermost_own(slot, run);
+    stack_frame_info_t **own = innermost_own(slot, run), *rec;
     activation_t *a;
     if (psyco_inline_frames_kept == 0 || own == NULL ||
-        (a = act_find(INLINE_KEY(own))) == NULL || a->resumed ||
-        le_pyframe_code(a->frame) != co)
+        (rec = slot_record(own)) == NULL || finfo_is_call(rec) ||
+        (a = act_find(INLINE_KEY(own, finfo_inlined_count(rec)))) == NULL ||
+        a->resumed || le_pyframe_code(a->frame) != co)
         return NULL;
     return a;
 }
@@ -1883,14 +1898,14 @@ static PyFunctionObject *
 record_function(stack_frame_info_t **slot, long entry);
 
 DEFINEFN PyObject *
-psyco_inline_frame_left(long paused)
+psyco_inline_frame_left(long paused, long level)
 {
     FrameRuntime *run;
     stack_frame_info_t **slot = innermost_slot(&run), **own;
     activation_t *a;
     PyObject *gen = NULL;
     own = innermost_own(slot, run);
-    if (own != NULL && (a = act_find(INLINE_KEY(own))) != NULL) {
+    if (own != NULL && (a = act_find(INLINE_KEY(own, level))) != NULL) {
         gen = a->coro;
         a->coro = NULL;
         if (gen != NULL && !paused) {
@@ -1914,7 +1929,7 @@ psyco_inline_frame_left(long paused)
 static void
 inline_gen_realise(stack_frame_info_t **slot, long entry, PyFrameObject *f)
 {
-    activation_t *a = act_find(INLINE_KEY(slot));
+    activation_t *a = act_find(INLINE_KEY(slot, finfo_level(*slot, entry)));
     PyObject *gen, *t, *v, *tb;
     if (a == NULL || a->frame != f || a->coro != NULL || a->resumed ||
         (entry == 0 && (*slot)->own_lasti < 0))
@@ -2017,15 +2032,15 @@ psyco_inline_gen_new(PyObject *func, long pos, long nstack, PyObject **words)
     return gen;
 }
 
-/* keep_frame's kinds of frame */
+/* keep_frame's kinds of frame; an inlined frame's is its level, from 1 */
 #define KEEP_CALLEE 0
-#define KEEP_INLINED 1
-#define KEEP_ROOT 2
+#define KEEP_ROOT (-1)
 
 /* the activation with key 'own' for the frame of code 'co' whose record
    is in 'slot', made if need be. A compiled callee's call's return address
-   is at 'ret' (NULL: not found, and none is made); an inlined frame's has
-   none, nor has a frameless run's own frame (KEEP_ROOT), whose slot is
+   is at 'ret' (NULL: not found, and none is made); an inlined frame's
+   (kind its level) has none, nor has a frameless run's own frame
+   (KEEP_ROOT), whose slot is
    NULL. The frame stands for the call in its frame's word 'word', or, if
    NULL, the one its slot names (stand_for_call). The frame, a new
    reference, or NULL. */
@@ -2043,7 +2058,7 @@ keep_frame(stack_frame_info_t **own, stack_frame_info_t **slot, int inlined,
         Py_INCREF(f);
         if (!a->resumed) {
             le_frame_set_lasti(le_frame_of(f), le_lasti_of(lasti));
-            if (inlined != KEEP_INLINED)
+            if (inlined <= 0)
                 stand_for_call(f, own, word);
         }
         return f;
@@ -2062,9 +2077,9 @@ keep_frame(stack_frame_info_t **own, stack_frame_info_t **slot, int inlined,
     }
     a = act_add(own);
     a->slot = slot;
-    a->inlined = inlined == KEEP_INLINED;
+    a->inlined = inlined > 0 ? inlined : 0;
     a->frame = f; /* the table's reference */
-    if (inlined == KEEP_INLINED)
+    if (inlined > 0)
         psyco_inline_frames_kept++;
     else {
         a->ret = inlined == KEEP_ROOT ? NULL : barrier_taken(own, ret);
@@ -2119,17 +2134,18 @@ record_function(stack_frame_info_t **slot, long entry)
     code_t *ip;
     if (rec[entry].func != NULL)
         return rec[entry].func;
-    if (entry == 0 && rec->nargs >= 0 && rec->link_stack_depth != 0)
+    if (entry == 0 && rec->nargs >= 0 && finfo_is_call(rec))
         /* a compiled callee: its caller's map, at the call */
         return rec->back_locals == NULL || rec->back_locals->retaddr != NULL
                    ? NULL
                    : map_function(slot, rec->back_locals, NULL, rec->co);
-    /* an inlined frame, in the compiled call it makes or in its own record
-       (as slot_locals reads its locals) */
-    in = rec->link_stack_depth == 0 ? rec : rec + 1;
-    if (in != rec + entry || in->own_locals == NULL)
+    /* an inlined frame, in the compiled call the innermost makes or in
+       their own record (as slot_locals reads its locals) */
+    in = rec + entry;
+    if (finfo_level(rec, entry) <= 0 || in > finfo_last(rec) ||
+        in->own_locals == NULL)
         return NULL;
-    if (in == rec && rec->back_locals != NULL &&
+    if (!finfo_is_call(rec) && rec->back_locals != NULL &&
         rec->back_locals->retaddr != NULL) {
         if (!slot_registers(slot, regs, &ip) ||
             ip != rec->back_locals->retaddr)
@@ -2209,7 +2225,7 @@ kept_frame(const visited_frame_t *v)
     stack_frame_info_t **slot = v->slot, **own;
     stack_frame_info_t *rec;
     PyObject *co = v->code, *globals = v->globals;
-    int entry = v->entry, lasti = v->lasti;
+    int entry = v->entry, lasti = v->lasti, level;
     if (v->run != NULL)
         return keep_root(v->run, lasti, NULL);
     rec = *slot;
@@ -2224,14 +2240,14 @@ kept_frame(const visited_frame_t *v)
             act_find(own) != NULL ? NULL : return_address(own, rec), co,
             globals, record_function(slot, 0), lasti, NULL);
     }
-    if ((entry == 1 && rec->nargs >= 0 && finfo_last(rec) == rec + 1 &&
-         (rec + 1)->co == (PyCodeObject *)co) ||
-        (entry == 0 && rec->link_stack_depth == 0 &&
-         rec->co == (PyCodeObject *)co)) {
-        /* an inlined frame, in the compiled call it makes or in its own
-           record: its parent's slot is the one holding them */
+    level = finfo_level(rec, entry);
+    if (level > 0 && rec + entry <= finfo_last(rec) &&
+        rec[entry].co == (PyCodeObject *)co) {
+        /* an inlined frame, in the compiled call the innermost makes or in
+           their own record: the slot of the frame they are inlined in is
+           the one holding them */
         PyFrameObject *f =
-            keep_frame(INLINE_KEY(slot), slot, KEEP_INLINED, NULL, co, globals,
+            keep_frame(INLINE_KEY(slot, level), slot, level, NULL, co, globals,
                        record_function(slot, entry), lasti, NULL);
         if (f != NULL && (((PyCodeObject *)co)->co_flags & CO_GENERATOR))
             inline_gen_realise(slot, entry, f);
@@ -4706,7 +4722,7 @@ locals_made_real(PsycoObject *po)
     static vinfo_t *meta_with_frame##i(PsycoObject *po, vinfo_t *vself,     \
                                        vinfo_t *vargs)                      \
     {                                                                       \
-        if (!po->pr.is_inlining && !locals_made_real(po))                   \
+        if (!po->pr.inline_depth && !locals_made_real(po))                  \
             return NULL;                                                    \
         if (vargs == NULL)                                                  \
             return psyco_generic_call(po, cimpl_with_frame,                 \

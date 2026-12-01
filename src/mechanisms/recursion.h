@@ -376,10 +376,11 @@ add_to_depth(PsycoObject *po, long delta, vinfo_t *vts)
     return add_to_count(po, vts, TSTATE_depth, delta);
 }
 
-/* the check of a count taken for two levels at once
-   (enter_recursive_levels): the second is given back too when it raises */
+/* the check of a count taken for 'levels' levels at once
+   (enter_recursive_levels): the others are given back too when it
+   raises */
 static int
-cimpl_check_two_levels(void)
+cimpl_check_levels(long levels)
 {
 #if LE_HAS_INTERP_RECURSION_LIMIT || LE_HAS_RECURSION_REMAINING || \
     LE_HAS_PY_RECURSION_REMAINING
@@ -388,7 +389,7 @@ cimpl_check_two_levels(void)
     if (_Py_CheckRecursiveCall("") == 0)
 #endif
         return 0;
-    le_recursion_suspend();
+    while (--levels > 0) le_recursion_suspend();
     return -1;
 }
 
@@ -434,9 +435,9 @@ recursion_count_over(PsycoObject *po, vinfo_t *vts, int levels)
     return cc;
 }
 
-/* 'levels' (1 or 2) calls entered at once, the limit tested on the
-   innermost, whose count's rare path calls 'check' (for two levels, one
-   that gives the second back when it raises) */
+/* 'levels' calls entered at once, the limit tested on the innermost,
+   whose count's rare path calls 'check' (for more than one level, one that
+   gives the others back when it raises) */
 static inline bool
 enter_recursive_levels_checked_by(PsycoObject *po, vinfo_t *vts, int levels,
                                   void *check)
@@ -446,12 +447,13 @@ enter_recursive_levels_checked_by(PsycoObject *po, vinfo_t *vts, int levels,
         return false;
     if (!runtime_condition_f(po, cc))
         return true;
+    if (levels > 1)
+        return psyco_generic_call(po, check, CfCommonIntZeroOk, "l",
+                                  (long)levels) != NULL;
 #if LE_HAS_INTERP_RECURSION_LIMIT || LE_HAS_RECURSION_REMAINING || \
     LE_HAS_PY_RECURSION_REMAINING
     return psyco_generic_call(po, check, CfCommonIntZeroOk, "") != NULL;
 #else
-    if (levels == 2)
-        return psyco_generic_call(po, check, CfCommonIntZeroOk, "") != NULL;
     return psyco_generic_call(po, check, CfCommonIntZeroOk, "l", (long)"") !=
            NULL;
 #endif
@@ -461,9 +463,9 @@ enter_recursive_levels_checked_by(PsycoObject *po, vinfo_t *vts, int levels,
 static inline bool
 enter_recursive_levels(PsycoObject *po, vinfo_t *vts, int levels)
 {
-    if (levels == 2)
-        return enter_recursive_levels_checked_by(po, vts, 2,
-                                                 cimpl_check_two_levels);
+    if (levels > 1)
+        return enter_recursive_levels_checked_by(po, vts, levels,
+                                                 cimpl_check_levels);
 #if LE_HAS_INTERP_RECURSION_LIMIT || LE_HAS_RECURSION_REMAINING || \
     LE_HAS_PY_RECURSION_REMAINING
     return enter_recursive_levels_checked_by(po, vts, 1,
@@ -472,6 +474,38 @@ enter_recursive_levels(PsycoObject *po, vinfo_t *vts, int levels)
     return enter_recursive_levels_checked_by(po, vts, 1,
                                              _Py_CheckRecursiveCall);
 #endif
+}
+
+/* the limit's test of a frame entered with 'levels' - 1 under it that
+   aren't counted, as enter_recursive_levels tests it, but the count left
+   as it was: an inlined frame's entry (psyfunc.c:psyco_call_pyfunc).
+   False with an exception set in 'po'. */
+static inline bool
+test_recursive_levels(PsycoObject *po, vinfo_t *vts, int levels)
+{
+    condition_code_t cc;
+    vinfo_t *vcount = psyco_get_field(po, vts, TSTATE_depth), *v;
+    if (vcount == NULL)
+        return false;
+    v = integer_add_i(po, vcount, levels * LE_RECURSION_STEP, true);
+    vinfo_decref(vcount, po);
+    if (v == NULL)
+        return false;
+    cc = count_over(po, v);
+    vinfo_decref(v, po);
+    if (cc == CC_ERROR)
+        return false;
+    if (!runtime_condition_f(po, cc))
+        return true;
+    /* past it: counted and checked as a call's, then given back if the
+       check lets it run */
+    if (!enter_recursive_levels(po, vts, levels))
+        return false;
+    v = add_to_depth(po, -levels * LE_RECURSION_STEP, vts);
+    if (v == NULL)
+        return false;
+    vinfo_decref(v, po);
+    return true;
 }
 
 /* false with an exception set in 'po' */
@@ -715,7 +749,7 @@ recursion_levels_over(PsycoObject *po, vinfo_t *vts, int levels)
     cc = CC_ALWAYS_TRUE;
 #endif
 #else
-    levels += po->pr.is_inlining;
+    levels += po->pr.inline_depth;
     vcount = psyco_get_field(po, vts, TSTATE_depth);
     if (vcount == NULL)
         return CC_ERROR;
@@ -730,14 +764,14 @@ recursion_levels_over(PsycoObject *po, vinfo_t *vts, int levels)
 }
 
 #if LE_C_RECURSION_CHECKED
-/* cimpl_check_recursive_call_after_c for two levels at once: the second is
-   given back too when it raises */
+/* cimpl_check_recursive_call_after_c for 'levels' levels at once: the
+   others are given back too when it raises */
 static int
-cimpl_check_two_levels_after_c(long through_c)
+cimpl_check_levels_after_c(long through_c, long levels)
 {
     if (cimpl_check_recursive_call_after_c(through_c) == 0)
         return 0;
-    le_recursion_suspend();
+    while (--levels > 0) le_recursion_suspend();
     return -1;
 }
 #endif
@@ -760,11 +794,13 @@ enter_c_recursive_levels(PsycoObject *po, vinfo_t *vts, int levels,
     if (cc == CC_ERROR)
         return false;
     if (runtime_condition_f(po, cc))
-        return psyco_generic_call(
-                   po,
-                   levels == 2 ? (void *)cimpl_check_two_levels_after_c
-                               : (void *)cimpl_check_recursive_call_after_c,
-                   CfCommonIntZeroOk, "l", (long)through_c) != NULL;
+        return levels > 1
+                   ? psyco_generic_call(po, cimpl_check_levels_after_c,
+                                        CfCommonIntZeroOk, "ll",
+                                        (long)through_c, (long)levels) != NULL
+                   : psyco_generic_call(po, cimpl_check_recursive_call_after_c,
+                                        CfCommonIntZeroOk, "l",
+                                        (long)through_c) != NULL;
     return true;
 #else
     (void)through_c;

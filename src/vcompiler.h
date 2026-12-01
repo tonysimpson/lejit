@@ -926,6 +926,52 @@ struct PsycoObject_s {
     offsetof(PsycoObject, vlocals) + offsetof(vinfo_array_t, items) + \
         (arraycnt) * sizeof(vinfo_t *)
 
+/* The locals of inlined level 'level' of 'po': 0 is the machine frame's,
+   pr.inline_depth po's own. Each level's LOC_INLINING record holds its
+   parent's after its first TOTAL_LOC_INLINE items (Python/pycheader.h). */
+PSY_INLINE vinfo_t **
+psyco_level_vlocals(PsycoObject *po, int level)
+{
+    vinfo_t **items = po->vlocals.items;
+    int d;
+    for (d = po->pr.inline_depth; d > level; d--)
+        items = items[INDEX_LOC_INLINING]->array->items + TOTAL_LOC_INLINE;
+    return items;
+}
+
+/* how many locals psyco_level_vlocals gives */
+PSY_INLINE int
+psyco_level_vlocals_count(PsycoObject *po, int level)
+{
+    vinfo_t **items = po->vlocals.items;
+    int d, n = po->vlocals.count;
+    for (d = po->pr.inline_depth; d > level; d--) {
+        vinfo_array_t *a = items[INDEX_LOC_INLINING]->array;
+        items = a->items + TOTAL_LOC_INLINE;
+        n = a->count - TOTAL_LOC_INLINE;
+    }
+    return n;
+}
+
+/* the record level 'level' (1 to pr.inline_depth) was inlined with: its
+   LOC_INLINING's items */
+PSY_INLINE vinfo_t **
+psyco_level_record(PsycoObject *po, int level)
+{
+    return psyco_level_vlocals(po, level)[INDEX_LOC_INLINING]->array->items;
+}
+
+/* the code of level 'level' */
+PSY_INLINE PyCodeObject *
+psyco_level_code(PsycoObject *po, int level)
+{
+    if (level == po->pr.inline_depth)
+        return po->pr.co;
+    return (PyCodeObject *)CompileTime_Get(
+               psyco_level_record(po, level + 1)[LOC_INLINE_CO]->source)
+        ->value;
+}
+
 /* move 'vsource->source' into 'vtarget->source'. Must be the last reference
    to 'vsource', which is freed. 'vsource' must have no array, and
    'vtarget->source' must hold no reference to anything. In short, this

@@ -46,7 +46,8 @@ typedef struct report_s {
     co_report_t whole;       /* every merge point: the code's own */
     co_report_t inline_view; /* psyco_inline_merge_points */
     int flags;
-    int fuse_stopped; /* psyco_fuse_stopped */
+    int inline_weight; /* psyco_inline_weight */
+    int fuse_stopped;  /* psyco_fuse_stopped */
     Py_ssize_t mergepoint_count;
     Py_ssize_t unit_count; /* code units in the bytecode */
     /* one per code unit: compiled code tests eval_breaker before that
@@ -829,6 +830,7 @@ _find_merge_points(PyCodeObject *co, const le_instr_t *decoded, int ndecoded,
         weight <= INLINE_MAXIMUM_WEIGHT)
         flags |= MP_FLAGS_INLINABLE;
     report->flags = flags;
+    report->inline_weight = weight;
     report->fuse_stopped = 0;
     report->inline_head = -1;
     report->mergepoint_count = mergepoint_count;
@@ -1692,6 +1694,12 @@ DEFINEFN int
 psyco_mp_flags(co_report_t *mergepoints)
 {
     return mergepoints->report->flags;
+}
+
+DEFINEFN int
+psyco_inline_weight(co_report_t *mergepoints)
+{
+    return mergepoints->report->inline_weight;
 }
 
 DEFINEFN int *
