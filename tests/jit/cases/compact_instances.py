@@ -484,7 +484,7 @@ def freed_after_exception(n):
 
 def rebuilt_walks(n):
     """a list built and walked again on each pass of an outer loop: the
-    loop head's blocks reach their cap, and calls past it aren't inlined"""
+    loop head's blocks reach their cap"""
     out = []
     for r in range(4):
         node = None

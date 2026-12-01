@@ -204,7 +204,6 @@ le_code_extra_reset(le_code_extra_t *x, co_report_t **mergepoints,
     x->entry_point = NULL;
     x->unsupported = 0;
     x->entry_globals = x->entry_builtins = NULL;
-    x->inline_end = 0;
     x->serial = ++next_serial;
     x->cold = 0;
     x->frameless = 0;

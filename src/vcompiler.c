@@ -1045,14 +1045,6 @@ mp_new_block(PsycoObject *po, mergepoint_t *mp)
        (dispatcher.c:psyco_make_dead_virtuals_real) */
     if (mp->blocks == mp_cap(mp) && mp->real_from == 0)
         mp->real_from = psyco_next_serial + 1;
-    if (mp->blocks == mp_cap(mp) && !po->pr.inline_depth) {
-        /* a code object with a merge point at its cap compiles many copies
-           of its code: blocks made from now on inline no calls, whose
-           bodies would be copied too (psyfunc.c:psyco_call_pyfunc) */
-        le_code_extra_t *x = le_code_extra_get(po->pr.co);
-        if (x != NULL && x->inline_end == 0)
-            x->inline_end = psyco_next_serial + 1;
-    }
     po->mp_serial = po->respawn_proxy->serial;
 #if LE_CODESTATS
     cs_state(po);
@@ -1126,11 +1118,12 @@ psyco_compile(PsycoObject *po, mergepoint_t *mp, bool continue_compilation)
 
         /* a second block at this merge point: large int constants become
            run-time objects first, and at a loop head so do counters'
-           values, which a pass changes. Replay-safe for the same
-           reasons as the cap. */
+           values, which a pass changes, and signs are forgotten. Replay-safe
+           for the same reasons as the cap. */
         if (mp != NULL && mp->blocks > 0 &&
             (psyco_unpromote_large_ints(po) ||
-             (mp->loop_head && psyco_forget_counters(po))))
+             (mp->loop_head &&
+              (psyco_forget_counters(po) || psyco_forget_signs(po)))))
             return psyco_compile(po, mp, continue_compilation);
 
         if (mp_capped(mp) && psyco_forget_values(po, &mp->entries))
