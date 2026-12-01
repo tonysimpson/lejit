@@ -425,12 +425,10 @@ le_layout(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order)
 
 /* memory in the compact heap, scanned by the collector; NULL with a
    MemoryError */
-static void *
+static inline void *
 heap_alloc(size_t size)
 {
     void *p;
-    if (!heap_ready)
-        heap_init();
     if (collection_unsafe()) {
         GC_disable();
         p = GC_MALLOC(size);
@@ -909,8 +907,11 @@ DEFINEFN le_compact_list_t *
 le_list_new(Py_ssize_t size, Py_ssize_t allocated, uintptr_t *words)
 {
     le_compact_list_t *c;
-    uintptr_t *items = items_alloc(allocated);
+    uintptr_t *items;
     Py_ssize_t i;
+    if (!heap_ready)
+        heap_init();
+    items = items_alloc(allocated);
     if (items == NULL && allocated > 0)
         return NULL;
     c = (le_compact_list_t *)le_compact_new(le_list_layout);
