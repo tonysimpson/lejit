@@ -12,7 +12,8 @@ map object either, and a zip of a generator, a tuple and a range
 and a default (max_key_generator) or set.update() (update_generator); or
 a tree of instances built in a loop and walked, which stays compact, out
 of CPython's heap, even where the eval breaker's handler runs
-(compact_tree); or instances whose id() is taken, compared and offset
+(compact_tree), and one returned compact by the function that built it
+(returned_tree); or instances whose id() is taken, compared and offset
 (id_compare).
 Counts the object
 allocator's allocations outside compiles (testing.c:le_allocs_begin),
@@ -209,10 +210,26 @@ def id_compare(n):
     return a
 
 
+def tree_of(n):
+    t = None
+    for i in range(n):
+        t = Tree(t, Tree(None, None, i & 7), 1)
+    return t
+
+
+def returned_tree(n):
+    t = tree_of(n)
+    s = 0
+    while t is not None:
+        s += t.v + t.right.v
+        t = t.left
+    return s
+
+
 LOOPS = [fast_class, point, id_compare, for_generator, sum_generator, zip_generators,
          enumerate_generator, map_generator, yield_from, zip_mixed,
          extend_generator, dict_generator, max_key_generator,
-         update_generator, compact_tree]
+         update_generator, compact_tree, returned_tree]
 failed = 0
 for loop in LOOPS:
     for _ in range(5):

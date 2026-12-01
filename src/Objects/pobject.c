@@ -895,7 +895,7 @@ helper:
    (PsycoInstance_MakeCompact) or real (PsycoInstance_MakeReal) first, so
    no frame read, collector, tracer or
    class change sees one. No map can give one (no direct_compute_fn): a
-   frame read, a resume in ceval and a return make it real. */
+   frame read and a resume in ceval make it real, a return compact. */
 static source_virtual_t psyco_computed_instance;
 #define iINST_ADDRESS (iOB_TYPE + 1)
 #define iINST_KEYS (iOB_TYPE + 2)
@@ -922,8 +922,9 @@ static source_virtual_t psyco_computed_instance;
    which it is compiled for; across it, and across any other call that
    may run Python, the caller holds it (PsycoInstance_MakeCompact,
    compact.h:le_compact_holds): a frame read meanwhile makes it real from
-   the caller's map (direct_compute_compact). So only compiled code ever
-   holds a block. */
+   the caller's map (direct_compute_compact). A compiled callee returns it
+   as it is (x64/iencoding.c:psyco_vret_prepare). So only compiled code
+   ever holds a block. */
 static source_virtual_t psyco_compact_instance;
 #define iCOMPACT_BLOCK (iOB_TYPE + 1)
 #define iCOMPACT_NSLOTS (iOB_TYPE + 2)
@@ -3284,6 +3285,233 @@ compact_type(vinfo_t *v)
                : NULL;
 }
 
+/*** Regions (compact.h: le_compact_seq) ***/
+
+/* A frame's mark (LOC_REGION) before it has made or been given back a
+   block: no block its thread has made yet is its, so the mark is read only
+   where it first makes one (region_mark), or a callee's is taken with the
+   compact instance it returns (PsycoRegion_Adopt). A return with the mark
+   still this frees nothing, so tests nothing. */
+static source_virtual_t psyco_region_unmarked;
+
+static vinfo_t *
+region_seq(PsycoObject *po)
+{
+    vinfo_t *addr = vinfo_new(CompileTime_New((long)&le_compact_seq));
+    vinfo_t *seq =
+        psyco_get_field_offset(po, addr, FMUT(DEF_ARRAY(long, 0)), 0);
+    vinfo_decref(addr, po);
+    return seq;
+}
+
+static bool
+compute_region_mark(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_t *seq = region_seq(po);
+    if (seq == NULL)
+        return false;
+    vinfo_move(po, v, seq);
+    return true;
+}
+
+static bool
+region_unmarked(vinfo_t *v)
+{
+    return v != NULL && v->source == VirtualTime_New(&psyco_region_unmarked);
+}
+
+DEFINEFN
+vinfo_t *
+PsycoRegion_New(void)
+{
+    return vinfo_new(VirtualTime_New(&psyco_region_unmarked));
+}
+
+/* the mark of the region this frame's blocks go to: its own, or, where
+   it was given compact instances, that of the nearest frame it is inlined
+   in that has one; NULL if none has, the region then a caller's */
+static vinfo_t **
+region_slot(PsycoObject *po)
+{
+    int level;
+    vinfo_t **slot = NULL;
+    for (level = po->pr.inline_depth; level >= 0; level--) {
+        slot = &psyco_level_vlocals(po, level)[INDEX_LOC_REGION];
+        if (*slot != NULL)
+            break;
+    }
+    return slot;
+}
+
+/* how deep reaches() looks */
+#define REACH_DEPTH 32
+
+static bool
+reaches(vinfo_t *from, vinfo_t *v, int depth)
+{
+    int i;
+    if (from == v)
+        return true;
+    if (from == NULL || depth == REACH_DEPTH)
+        return false;
+    for (i = 0; i < from->array->count; i++)
+        if (reaches(from->array->items[i], v, depth + 1))
+            return true;
+    return false;
+}
+
+/* The mark of the region a block made of virtual instance v goes to:
+   that of the frame that made v, which is the outermost of the inlined
+   levels whose own values reach it, or the nearest one it is inlined in
+   that has a mark. Where none is found, the machine frame's. */
+static vinfo_t **
+region_slot_of(PsycoObject *po, vinfo_t *v)
+{
+    int level, owner = 0, i;
+    vinfo_t **slot = NULL;
+    for (level = 0; level <= po->pr.inline_depth; level++) {
+        vinfo_t **items = psyco_level_vlocals(po, level);
+        int n = psyco_level_vlocals_count(po, level);
+        for (i = 0; i < n; i++)
+            if (i != INDEX_LOC_INLINING && reaches(items[i], v, 0))
+                break;
+        if (i < n)
+            break;
+    }
+    if (level <= po->pr.inline_depth)
+        owner = level;
+    for (level = owner; level >= 0; level--) {
+        slot = &psyco_level_vlocals(po, level)[INDEX_LOC_REGION];
+        if (*slot != NULL)
+            break;
+    }
+    return slot;
+}
+
+/* before a block of v is made: the mark of its region read, if not yet */
+static bool
+region_mark(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_t *m = *(v != NULL ? region_slot_of(po, v) : region_slot(po));
+    return !region_unmarked(m) || compute_vinfo(m, po);
+}
+
+DEFINEFN
+vinfo_t *
+PsycoRegion_Mark(PsycoObject *po)
+{
+    vinfo_t *m = *region_slot(po);
+    if (m == NULL || !region_mark(po, NULL))
+        return NULL;
+    return m;
+}
+
+DEFINEFN
+void
+PsycoRegion_Adopt(PsycoObject *po, vinfo_t *vmark)
+{
+    vinfo_t **slot = region_slot(po);
+    if (region_unmarked(*slot)) {
+        vinfo_decref(*slot, po);
+        *slot = vmark;
+    }
+    else
+        vinfo_decref(vmark, po);
+}
+
+/* whether v holds a compact instance, or a virtual one, which may become
+   a block of the region of the frame that made it ('virtuals') */
+static bool
+has_compact(vinfo_t *v, int depth, bool virtuals)
+{
+    int i;
+    if (v == NULL)
+        return false;
+    if (PsycoInstance_IsCompact(v) || (virtuals && PsycoInstance_IsVirtual(v)))
+        return true;
+    if (depth < NESTED_WEIGHT_END)
+        for (i = 0; i < v->array->count; i++)
+            if (has_compact(v->array->items[i], depth + 1, virtuals))
+                return true;
+    return false;
+}
+
+DEFINEFN
+bool
+PsycoInstance_Shared(vinfo_array_t *a)
+{
+    int i;
+    for (i = 0; i < a->count; i++)
+        if (has_compact(a->items[i], 0, true))
+            return true;
+    return false;
+}
+
+static bool
+region_free(PsycoObject *po, vinfo_t *m)
+{
+    vinfo_t *seq;
+    condition_code_t cc;
+    if (m == NULL || region_unmarked(m))
+        return true;
+    seq = region_seq(po);
+    if (seq == NULL)
+        return false;
+    cc = integer_cmp(po, seq, m, Py_NE);
+    vinfo_decref(seq, po);
+    if (cc == CC_ERROR)
+        return false;
+    /* a decref of what the blocks hold, where one may run anyway */
+    return !runtime_condition_f(po, cc) ||
+           psyco_generic_call(po, le_compact_region_free,
+                              CfNoReturnValue | CfNoPython, "v", m) != NULL;
+}
+
+DEFINEFN
+bool
+PsycoRegion_Free(PsycoObject *po)
+{
+    return region_free(po, *region_slot(po));
+}
+
+DEFINEFN
+bool
+PsycoRegion_Leave(PsycoObject *po, vinfo_t *vmark, vinfo_t *result)
+{
+    if (result != NULL && has_compact(result, 0, false)) {
+        if (region_unmarked(vmark))
+            vinfo_decref(vmark, po);
+        else
+            PsycoRegion_Adopt(po, vmark);
+        return true;
+    }
+    if (!region_free(po, vmark)) {
+        vinfo_decref(vmark, po);
+        return false;
+    }
+    vinfo_decref(vmark, po);
+    return true;
+}
+
+DEFINEFN
+int
+PsycoInstance_ReturnCompact(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_array_t *a;
+    int r;
+    /* where the value reaches none, the caller is mostly given a real
+       object, by C code, a container or a store: made compact here, it
+       would be made twice */
+    if (!has_compact(v, 0, false))
+        return 0;
+    a = array_new(1);
+    vinfo_incref(v);
+    a->items[0] = v;
+    r = PsycoInstance_MakeCompact(po, a);
+    array_delete(a, po);
+    return r;
+}
+
 /* A virtual instance's block, its slots filled from 'fields', borrowed:
    the slots in 'compact_mask' are compact blocks, the others real objects
    or NULL. */
@@ -3321,6 +3549,8 @@ instance_compact(PsycoObject *po, vinfo_t *v)
     le_layout_t *layout;
     if (is_runtime(v->array->items[iINST_ADDRESS]->source))
         return compute_vinfo(v, po);
+    if (!region_mark(po, v))
+        return false;
     layout = le_layout(
         tp, n, CompileTime_Get(v->array->items[iINST_ORDER]->source)->value);
     if (layout == NULL)
@@ -3533,28 +3763,31 @@ PsycoInstance_Release(PsycoObject *po, vinfo_array_t *blocks)
     array_delete(blocks, po);
 }
 
-static void
+static bool
 given_walk(PsycoObject *po, vinfo_array_t *a, int depth)
 {
     int i;
+    bool any = false;
     for (i = 0; i < a->count; i++) {
         vinfo_t *v = a->items[i];
         if (v == NULL)
             continue;
         if (PsycoInstance_IsCompact(v)) {
+            any = true;
             if (compact_mine(v))
                 vinfo_setitem(po, v, iCOMPACT_MINE, NULL);
         }
         else if (v->array != NullArray && depth < NESTED_WEIGHT_END)
-            given_walk(po, v->array, depth + 1);
+            any |= given_walk(po, v->array, depth + 1);
     }
+    return any;
 }
 
 DEFINEFN
-void
+bool
 PsycoInstance_Given(PsycoObject *po)
 {
-    given_walk(po, &po->vlocals, 0);
+    return given_walk(po, &po->vlocals, 0);
 }
 
 /* After a compiled call, each compact instance in 'a' whose block the
@@ -4639,6 +4872,7 @@ psy_object_init(void)
                          NW_INSTANCES);
     INIT_SVIRTUAL(psyco_compact_instance, compute_compact,
                   direct_compute_compact, 0, 1, NW_FORCE);
+    INIT_SVIRTUAL_NOCALL(psyco_region_unmarked, compute_region_mark, 0);
     template_name = PyUnicode_InternFromString("<lejit template>");
     plain_class = (PyTypeObject *)PyObject_CallFunction(
         (PyObject *)&PyType_Type, "s(O){}", "le_plain",

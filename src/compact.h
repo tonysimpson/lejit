@@ -58,6 +58,20 @@ typedef struct {
    might not see one of their stacks doesn't happen. */
 EXTERNVAR long le_compact_holds;
 
+/* How many blocks were ever made: each block's number is this once it
+   is made. A frame given no compact instance owns every block its thread
+   makes after its mark, this number read before its first: real objects
+   never refer to compact ones, and a frame can link a block only into
+   blocks it made or was given. So where it returns anything but a compact
+   instance, or leaves by an exception, they are dead, and
+   le_compact_region_free(mark) frees them, dropping what they held, as a
+   decref of their objects would at that return. A frame returning a
+   compact instance gives its mark with it instead
+   (pobject.c:PsycoRegion_Adopt). */
+EXTERNVAR uintptr_t le_compact_seq;
+EXTERNFN void
+le_compact_region_free(uintptr_t mark);
+
 EXTERNFN le_layout_t *
 le_layout(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order);
 EXTERNFN le_compact_t *
