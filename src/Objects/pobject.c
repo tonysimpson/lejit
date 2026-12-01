@@ -3371,11 +3371,12 @@ compute_compact(PsycoObject *po, vinfo_t *v)
 }
 
 /* whether compact instance c is the real object 'obj', which it is once
-   C code made it real as obj */
+   C code made it real as obj: its head is obj tagged, with any flags */
 static int
 cimpl_compact_is(le_compact_t *c, PyObject *obj)
 {
-    return c->head == ((uintptr_t)obj | LE_COMPACT_TAG);
+    return (c->head & LE_COMPACT_TAG) &&
+           LE_COMPACT_POINTER(c->head) == (uintptr_t)obj;
 }
 
 DEFINEFN
