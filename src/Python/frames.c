@@ -399,9 +399,9 @@ runs_hashed(le_frame_t *f)
 }
 
 /* the run on the generator's frame 'f', or NULL: such a run starts and
-   ends at every step of a generator from C, which a hash made a fifth
-   dearer, so it is found in this thread's list of runs instead, which
-   has one for each call into compiled code from C that hasn't returned */
+   ends at every step of a generator from C, so it isn't hashed, and is
+   found in this thread's list of runs instead, which has one for each
+   call into compiled code from C that hasn't returned */
 static FrameRuntime *
 gen_run_of(le_frame_t *f)
 {
@@ -549,7 +549,7 @@ innermost_run(void)
     return fr != NULL && fr->frame != NULL && fr->frame != f ? NULL : fr;
 }
 
-/* inlined in each: a call cost a step from C a fifth of its registration */
+/* inlined in each: it runs at every step of a generator from C */
 static inline __attribute__((always_inline)) void
 run_register(FrameRuntime *fr, le_frame_t *f, le_frame_t *back,
              PyFunctionObject *func, stack_frame_info_t ***psy_frames_start,
