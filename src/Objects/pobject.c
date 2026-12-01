@@ -3800,14 +3800,45 @@ fail:
     return false;
 }
 
-/* made real (compact.c:le_compact_real); a known class stays known */
+/* whether 'a' holds a compact instance other than v that may be the same
+   block: of class tp, or any where tp or its class is not known. A callee
+   may return the block it was given, as another value. */
+static bool
+other_compact(vinfo_array_t *a, vinfo_t *v, PyTypeObject *tp, int depth)
+{
+    int i;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *w = a->items[i];
+        if (w == NULL || w == v)
+            continue;
+        if (PsycoInstance_IsCompact(w)) {
+            PyTypeObject *wtp = compact_type(w);
+            if (tp == NULL || wtp == NULL || wtp == tp)
+                return true;
+        }
+        if (w->array != NullArray && depth < NESTED_WEIGHT_END &&
+            other_compact(w->array, v, tp, depth + 1))
+            return true;
+    }
+    return false;
+}
+
+/* made real (compact.c:le_compact_real); a known class stays known. Where
+   the frame holds another value that may be the same block, that one
+   reads the block again, so the block keeps its reference */
 static bool
 compute_compact(PsycoObject *po, vinfo_t *v)
 {
     PyTypeObject *tp = compact_type(v);
-    vinfo_t *r = psyco_generic_call(po, le_compact_real_own,
-                                    CfCommonNewRefPyObject | CfNoPython, "v",
-                                    v->array->items[iCOMPACT_BLOCK]);
+    vinfo_t *block = v->array->items[iCOMPACT_BLOCK], *r;
+    if (other_compact(&po->vlocals, v, tp, 0))
+        r = psyco_generic_call(po, le_compact_real,
+                               CfCommonNewRefPyObject | CfNoPython, "v",
+                               block);
+    else
+        r = psyco_generic_call(
+            po, le_compact_real_own, CfCommonNewRefPyObject | CfNoPython, "vl",
+            block, (long)!other_compact(&po->vlocals, v, NULL, 0));
     if (r == NULL)
         return false;
     vinfo_array_shrink(po, v, 0);
@@ -4084,7 +4115,7 @@ compact_moved(PsycoObject *po, vinfo_t *obj)
    __class__. Past this check its class is known again. One whose layout
    the callee changed has it run-time again. */
 static bool
-after_call_walk(PsycoObject *po, vinfo_array_t *a, int depth)
+after_call_walk(PsycoObject *po, vinfo_array_t *a, int depth, bool *made)
 {
     int i;
     for (i = 0; i < a->count; i++) {
@@ -4094,7 +4125,7 @@ after_call_walk(PsycoObject *po, vinfo_array_t *a, int depth)
             continue;
         if (!PsycoInstance_IsCompact(v)) {
             if (v->array != NullArray && depth < NESTED_WEIGHT_END &&
-                !after_call_walk(po, v->array, depth + 1))
+                !after_call_walk(po, v->array, depth + 1, made))
                 return false;
             continue;
         }
@@ -4110,6 +4141,7 @@ after_call_walk(PsycoObject *po, vinfo_array_t *a, int depth)
             if (!compute_vinfo(v, po))
                 return false;
             forget_mutable_type(po, v, true);
+            *made = true;
         }
     }
     return true;
@@ -4119,8 +4151,16 @@ DEFINEFN
 bool
 PsycoInstance_AfterCall(PsycoObject *po, vinfo_array_t *args)
 {
-    return after_call_walk(po, &po->vlocals, 0) &&
-           after_call_walk(po, args, 0);
+    bool made = false;
+    if (!after_call_walk(po, &po->vlocals, 0, &made) ||
+        !after_call_walk(po, args, 0, &made))
+        return false;
+    /* as in PsycoInstance_MakeReal, where this frame holds none now: the
+       blocks made real hold their real objects no longer than CPython */
+    return !made || other_compact(&po->vlocals, NULL, NULL, 0) ||
+           other_compact(args, NULL, NULL, 0) ||
+           psyco_generic_call(po, le_compact_forget, CfNoReturnValue, "") !=
+               NULL;
 }
 
 /* obj's layout as last checked, promoted where it is run-time, unless

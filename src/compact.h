@@ -133,11 +133,14 @@ le_compact_new(le_layout_t *layout);
 EXTERNFN PyObject *
 le_compact_real(le_compact_t *c);
 /* le_compact_real for a compact instance compiled code holds and now
-   holds as the real object instead: where it is neither held nor linked,
-   nothing can read it again, and it is forgotten at once, its reference given
- */
+   holds as the real object instead, where the frame holds no other value
+   that may be the same block: where it is neither held nor linked, nothing
+   can read it again, and it is forgotten at once, its reference given.
+   Where the frame holds no other compact instance at all ('alone') and no
+   frame holds any across a call, neither can any block made real with
+   it, and those are forgotten too. */
 EXTERNFN PyObject *
-le_compact_real_own(le_compact_t *c);
+le_compact_real_own(le_compact_t *c, long alone);
 EXTERNFN void
 le_compact_collect(void);
 
