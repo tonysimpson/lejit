@@ -37,7 +37,9 @@ jobs:
   # request gets format, and lint unless it changes only docs and tests; a
   # run by hand gets the jobs and versions chosen. `jobs` lists the jobs to
   # run, and each job that runs on several versions has its versions here,
-  # empty when it doesn't run
+  # empty when it doesn't run. On a push to main it first waits ten
+  # minutes, so a newer merge in that time cancels this run before its jobs
+  # take the runners pull requests need
   changes:
     name: changes
     if: ${{ !github.event.pull_request.draft }}
@@ -51,6 +53,9 @@ jobs:
       install-uv: ${{ steps.what.outputs.install-uv }}
       detectors-newer: ${{ steps.what.outputs.detectors-newer }}
     steps:
+      - name: Wait for a newer merge
+        if: github.event_name == 'push'
+        run: sleep 600
       # a pull request's checkout is its merge into the base: the first
       # parent is the base
       - uses: actions/checkout@v4
@@ -130,6 +135,8 @@ jobs:
     container: python:${{ matrix.python }}-bookworm
     strategy:
       fail-fast: false
+      # on main, four at a time, so a pull request's checks find a runner
+      max-parallel: ${{ github.event_name == 'push' && 4 || 16 }}
       matrix:
         python: ${{ fromJSON(needs.changes.outputs.check) }}
     steps:
@@ -221,6 +228,8 @@ jobs:
     container: python:${{ matrix.python }}-bookworm
     strategy:
       fail-fast: false
+      # on main, four at a time, so a pull request's checks find a runner
+      max-parallel: ${{ github.event_name == 'push' && 4 || 16 }}
       matrix:
         python: ${{ fromJSON(needs.changes.outputs.build) }}
     steps:
@@ -245,6 +254,8 @@ jobs:
     container: python:${{ matrix.python }}-bookworm
     strategy:
       fail-fast: false
+      # on main, four at a time, so a pull request's checks find a runner
+      max-parallel: ${{ github.event_name == 'push' && 4 || 16 }}
       matrix:
         python: ${{ fromJSON(needs.changes.outputs.install-newer) }}
     steps:
@@ -277,6 +288,8 @@ jobs:
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
+      # on main, four at a time, so a pull request's checks find a runner
+      max-parallel: ${{ github.event_name == 'push' && 4 || 16 }}
       matrix:
         python: ${{ fromJSON(needs.changes.outputs.install-uv) }}
     steps:
