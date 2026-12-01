@@ -933,13 +933,15 @@ cimpl_pop_exc_info(PyObject *type, PyObject *value, PyObject *tb)
    ceval.c's exception_unwind: the exception being raised is taken
    (exc.h:le_exc_take), and its value returned for the handler's stack (a
    new reference). The handled exception changes only at the handler's
-   PUSH_EXC_INFO. 'word' as for cimpl_push_exc_info. */
+   PUSH_EXC_INFO. 'word' as for cimpl_push_exc_info. The thread's state
+   is given, as compiled code loads it (tstate.h:le_tstate_load), here and
+   for PUSH_EXC_INFO and POP_EXCEPT. */
 static PyObject *
-cimpl_catch(PyObject **word)
+cimpl_catch(PyThreadState *tstate, PyObject **word)
 {
     PyObject *val, *tb;
     extra_assert(PyErr_Occurred());
-    val = le_exc_take(PyThreadState_GET());
+    val = le_exc_take(tstate);
     tb = ((PyBaseExceptionObject *)val)->traceback;
     catch_into_word(tb, word);
     return val;
@@ -948,9 +950,8 @@ cimpl_catch(PyObject **word)
 /* PUSH_EXC_INFO: 'value' becomes the handled exception, and the one it
    replaces is returned (a new reference; None for none) */
 static PyObject *
-cimpl_push_exc_value(PyObject *value)
+cimpl_push_exc_value(PyThreadState *tstate, PyObject *value)
 {
-    PyThreadState *tstate = PyThreadState_GET();
     PyObject *old = le_exc_info_value(tstate);
     Py_INCREF(value);
     le_exc_info_put_value(tstate, value);
@@ -967,9 +968,8 @@ cimpl_push_exc_value(PyObject *value)
    way to its caller's, which _PyErr_GetTopmostException finds past a NULL
    but from 3.13 not past None. */
 static void
-cimpl_pop_exc_value(PyObject *value)
+cimpl_pop_exc_value(PyThreadState *tstate, PyObject *value)
 {
-    PyThreadState *tstate = PyThreadState_GET();
     PyObject *old = le_exc_info_value(tstate);
     if (value == Py_None)
         value = NULL;
@@ -1966,6 +1966,22 @@ end_flush(PsycoObject *po)
     on = runtime_NON_NULL_f(po, now);
     if (on <= 0)
         return on == 0;
+    /* a resumable generator's word holding its own frame's object is let
+       go: that frame gets the locals as the run pauses or ends
+       (gen_frame_pause, gen_locals_end). With a virtual local they are
+       written here, which makes it real: a raise that ends the run lets
+       it go. */
+    if (psyco_generator_mode(po) == GENEXPR_RESUMABLE &&
+        !has_virtual_local(po)) {
+        vinfo_t *other =
+            psyco_generic_call(po, psyco_end_word_own, CfReturnTypeLong, "rv",
+                               word, psyco_frame_words_frame(po));
+        if (other == NULL)
+            return false;
+        on = runtime_NON_NULL_t(po, other);
+        if (on <= 0)
+            return on == 0;
+    }
     shared = psyco_generic_call(po, psyco_end_word_shared, CfReturnTypeLong,
                                 "r", word);
     if (shared == NULL)
@@ -2065,7 +2081,7 @@ locals_wanted_now(PsycoObject *po)
 #else
     /* the machine frame's blocks in 'pr', with their handlers in its
        code, are under any of an inlined generator's own */
-    for (i = po->pr.block_base; i-- > 0;) {
+    for (i = po->pr.block_bases[0]; i-- > 0;) {
         le_block_t *b = &po->pr.blockstack[i];
         if (b->b_type == SETUP_LOOP)
             continue;
@@ -2094,11 +2110,18 @@ PycException_Reraise(PsycoObject *po, vinfo_t *exc, vinfo_t *val, vinfo_t *tb)
 }
 
 /* the frame's place set to pos at run time, for an exception raised again
-   (cimpl_reraise_place) */
+   (cimpl_reraise_place): a resumable generator's is its own frame's, which
+   its frame object reads */
 static void
 reraise_place(PsycoObject *po, int pos)
 {
-    vinfo_t *word = end_word(po);
+    vinfo_t *word;
+    if (LE_HAS_LINENO_WHEN_SET && !po->pr.inline_depth &&
+        psyco_generator_mode(po) == GENEXPR_RESUMABLE) {
+        gen_frame_place(po, le_lasti_of(pos));
+        return;
+    }
+    word = end_word(po);
     psyco_generic_call(po, cimpl_reraise_place, CfNoReturnValue,
                        word != NULL ? "lllr" : "llll", (long)po->pr.co,
                        (long)pos, (long)PyCode_Addr2Line(po->pr.co, pos),
@@ -2147,6 +2170,35 @@ PsycoTraceBack_Here(PsycoObject *po, int pos)
         if (tb != NULL && locals_wanted_now(po))
             traceback_locals(po, tb);
     }
+}
+
+/* the traceback entry of an exception thrown into the generator's frame
+   'f' (thrown_traceback) */
+static void
+cimpl_thrown_traceback(PyThreadState *ts, le_frame_t *f)
+{
+    PyFrameObject *o = le_frame_object_of(ts, f);
+    if (o != NULL)
+        PyTraceBack_Here(o);
+}
+
+/* As PsycoTraceBack_Here, for the exception a throw() raises as a
+   resumable generator's frame is entered: its entry is the frame's own,
+   at its place, and no frame it came out of is a callee of this one */
+static void
+thrown_traceback(PsycoObject *po, int pos)
+{
+    int lasti = le_place(le_code(po->pr.co), pos);
+    vinfo_t *vts;
+    bool ok;
+    if (!gen_frame_place(po, le_lasti_of(lasti)) ||
+        (vts = le_tstate_load(po)) == NULL)
+        return;
+    ok = psyco_generic_call(po, cimpl_thrown_traceback, CfNoReturnValue, "vv",
+                            vts, psyco_frame_words_frame(po)) != NULL;
+    vinfo_decref(vts, po);
+    if (ok && locals_wanted_now(po))
+        traceback_locals(po, NULL);
 }
 
 /***************************************************************/
@@ -10138,8 +10190,13 @@ compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
 #if LE_HAS_EXCEPTION_TABLE
         /* the handled exception PUSH_EXC_INFO saved is put back */
         case POP_EXCEPT: {
-            if (psyco_generic_call(po, cimpl_pop_exc_value, CfNoReturnValue,
-                                   "v", TOP()) == NULL)
+            vinfo_t *vts = le_tstate_load(po);
+            if (vts == NULL)
+                break;
+            x = psyco_generic_call(po, cimpl_pop_exc_value, CfNoReturnValue,
+                                   "vv", vts, TOP());
+            vinfo_decref(vts, po);
+            if (x == NULL)
                 break;
             POP_DECREF();
             goto fine;
@@ -10148,9 +10205,13 @@ compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
         /* the exception caught becomes the handled one; the one it
            replaces goes under it */
         case PUSH_EXC_INFO:
+            v = le_tstate_load(po);
+            if (v == NULL)
+                break;
             x = psyco_generic_call(po, cimpl_push_exc_value,
-                                   CfCommonNewRefPyObject | CfNoPython, "v",
-                                   TOP());
+                                   CfCommonNewRefPyObject | CfNoPython, "vv",
+                                   v, TOP());
+            vinfo_decref(v, po);
             if (x == NULL)
                 break;
             POP(v);
@@ -10648,8 +10709,8 @@ compile_opcode(PsycoObject *po, int opcode, int oparg, int target,
 #if !LE_HAS_EXCEPTION_TABLE
 /* The blocks of the generator compiled into its consumer's loop whose
    frame is being entered at 'pos', the start, a yield's resumption or a
-   loop head, put above the machine frame's: the loops, trys and withs
-   around it, as its code fixes them. No handler runs there
+   loop head, put above those of the levels out from it: the loops, trys and
+   withs around it, as its code fixes them. No handler runs there
    (mergepoints.c:handlers_away_from_yields), so what the stack holds under
    each is the iterators of the for loops around it and the __exit__ of
    the withs. */
@@ -10709,7 +10770,8 @@ level_catches(PsycoObject *po, int handler_at)
 #else
     (void)handler_at;
     /* a pause at a loop head inside a try leaves it, running nothing */
-    return po->pr.iblock > po->pr.block_base && !PycException_Is(po, &EYield);
+    return po->pr.iblock > po->pr.block_bases[po->pr.inline_depth - 1] &&
+           !PycException_Is(po, &EYield);
 #endif
 }
 
@@ -10774,12 +10836,15 @@ psyco_pycompiler_mainloop(PsycoObject *po)
     /* the place, as ceval's lasti, of an exception RERAISE raises again
        from the place under it; else -1 */
     int raise_lasti = -1;
-#if LE_HAS_BREAKER_AFTER_BACK_JUMP
+#if LE_HAS_EXCEPTION_TABLE
     /* where the exception table is read for an exception the
-       eval_breaker test at a backward jump raised; else -1 */
+       eval_breaker test at a backward jump raised, or a throw() where the
+       place is the instruction to go on with; else -1 */
     int handler_at = -1;
 #endif
     int resumed = 0;
+    /* the exception is the one a throw() raised at the start */
+    int thrown_in = 0;
     int ended; /* what the instruction's case left to do */
     /* an inlined body's result, returning into the call it was inlined
        for, and that call's LOC_INLINE_CONT */
@@ -10905,6 +10970,21 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             }
             if (inline_gen_round(po))
                 break;
+            if (po->pr.thrown) {
+                /* thrown into at its place: raised there, as ceval's
+                   resume with throwflag raises it, with this place's
+                   traceback entry and handler */
+                po->pr.thrown = 0;
+                thrown_in = 1;
+                PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)),
+                                   NULL);
+#if LE_HAS_FRAME_INSTR_PTR
+                /* the place is past the yield: ceval reads the table at
+                   the unit before it */
+                handler_at = po->pr.next_instr - LE_UNIT;
+#endif
+                break;
+            }
 
 #if LE_CODESTATS
             codestats_begin(po, next_instr, le_op(bytecode, next_instr));
@@ -11117,8 +11197,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             extra_assert(LOC_INLINING == NULL);
             LOC_INLINING = v;
             po->pr.inline_depth = depth + 1;
-            if (depth == 0)
-                po->pr.block_base = po->pr.iblock;
+            po->pr.block_bases[depth] = po->pr.iblock;
 #if !LE_HAS_EXCEPTION_TABLE
             if (psyco_generator_mode(po) == GENEXPR_INLINED)
                 level_blocks(po, po->pr.next_instr);
@@ -11144,10 +11223,13 @@ psyco_pycompiler_mainloop(PsycoObject *po)
 
         /* At this point, we got a real pseudo-exception. */
 
-        if (PycException_IsPython(po) && !reraised && !unwound) {
+        if (thrown_in)
+            thrown_traceback(po, po->pr.next_instr);
+        else if (PycException_IsPython(po) && !reraised && !unwound) {
             /* log traceback info for real Python exceptions */
             PsycoTraceBack_Here(po, po->pr.next_instr);
         }
+        thrown_in = 0;
         resumed = unwound;
         unwound = 0;
         raised_again = reraised;
@@ -11204,9 +11286,8 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                     po = psyco_gen_inline_yield(po, value);
                     stack_a = po->vlocals.items + po->pr.stack_base;
                     depth = po->pr.inline_depth;
-                    po->pr.iblock = po->pr.block_base;
-                    if (depth == 0)
-                        po->pr.block_base = 0;
+                    po->pr.iblock = po->pr.block_bases[depth];
+                    po->pr.block_bases[depth] = 0;
                     po->pr.inlgen_passed = po->pr.inlgen_passed_saved[depth];
                     if (escape)
                         psyco_gen_inline_escape(po,
@@ -11265,9 +11346,8 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             stack_a = po->vlocals.items + po->pr.stack_base;
             vinfo_decref(v, po);
             po->pr.inlgen_passed = po->pr.inlgen_passed_saved[depth];
-            po->pr.iblock = po->pr.block_base;
-            if (depth == 0)
-                po->pr.block_base = 0;
+            po->pr.iblock = po->pr.block_bases[depth];
+            po->pr.block_bases[depth] = 0;
             /* the level's RERAISE place is no handler's of the parent */
             raise_lasti = -1;
 #if LE_HAS_BREAKER_AFTER_BACK_JUMP
@@ -11365,14 +11445,14 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                                                    po->pr.next_instr));
             int handler_pos = po->pr.next_instr;
             raise_lasti = -1;
-#if LE_HAS_BREAKER_AFTER_BACK_JUMP
+#if LE_HAS_EXCEPTION_TABLE
             if (handler_at >= 0)
                 handler_pos = handler_at;
             handler_at = -1;
 #endif
             if (le_handler_find(po->pr.co, handler_pos, &h)) {
                 int next_instr;
-                vinfo_t *word = end_word(po), *v;
+                vinfo_t *word = end_word(po), *v, *vts;
                 if (!compute_and_raise_exception(po))
                     break;
                 clear_pseudo_exception(po);
@@ -11381,9 +11461,13 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                     PUSH(offset_int(lasti));
                 if (raised_again)
                     word = NULL;
+                vts = le_tstate_load(po);
+                if (vts == NULL)
+                    break;
                 v = psyco_generic_call(po, cimpl_catch, CfCommonNewRefPyObject,
-                                       word != NULL ? "r" : "l",
+                                       word != NULL ? "vr" : "vl", vts,
                                        word != NULL ? (long)word : 0L);
+                vinfo_decref(vts, po);
                 if (v == NULL)
                     break;
                 PUSH(v);
@@ -11399,7 +11483,10 @@ psyco_pycompiler_mainloop(PsycoObject *po)
            the (pseudo) exception. You will recognize here
            ceval.c's stack unwinding code. */
 
-        while (po->pr.iblock > (po->pr.inline_depth ? po->pr.block_base : 0)) {
+        while (po->pr.iblock >
+               (po->pr.inline_depth
+                    ? po->pr.block_bases[po->pr.inline_depth - 1]
+                    : 0)) {
             le_block_t *b = block_pop(po);
 
             if (b->b_type == SETUP_LOOP && PycException_Is(po, &EContinue)) {

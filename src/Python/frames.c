@@ -4231,6 +4231,19 @@ psyco_end_word_release(PyObject **word)
 
 DEFINEFN
 long
+psyco_end_word_own(PyObject **word, le_frame_t *f)
+{
+    PyObject *o = *word;
+    if (o != (PyObject *)le_frame_object_made(f))
+        return 1;
+    /* the frame holds its object too: this can't free it */
+    *word = NULL;
+    Py_DECREF(o);
+    return 0;
+}
+
+DEFINEFN
+long
 psyco_end_word_shared(PyObject **word)
 {
     PyFrameObject *f = (PyFrameObject *)*word;
