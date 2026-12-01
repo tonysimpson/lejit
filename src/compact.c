@@ -195,6 +195,8 @@ static void
 block_refs(le_compact_t *c, void (*give)(PyObject *))
 {
     Py_ssize_t s;
+    if (LE_IS_TOMB(c->head))
+        return;
     if (c->head & LE_COMPACT_TAG) {
         PyObject *r = (PyObject *)LE_COMPACT_POINTER(c->head);
         if (r != NULL)
@@ -330,11 +332,17 @@ thread_free(thread_blocks_t *t)
    didn't mark leave the lists, their references kept to be dropped, before
    their memory is reused. */
 static void
+set_index(le_compact_t *c, size_t i);
+static void
+take_pending(void);
+
+static void
 collection_event(GC_EventType event)
 {
     thread_blocks_t **link, *t;
     size_t i, kept;
     if (event == GC_EVENT_MARK_START) {
+        take_pending();
         scan_this_stack();
         /* the blocks kept for reuse go back to the collector */
         memset(free_blocks, 0, sizeof(free_blocks));
@@ -347,8 +355,10 @@ collection_event(GC_EventType event)
             le_compact_t *c = (le_compact_t *)GC_REVEAL_POINTER(t->blocks[i]);
             if (t->blocks[i] == HOLE)
                 continue;
-            if (GC_is_marked(c))
+            if (GC_is_marked(c)) {
+                set_index(c, kept);
                 t->blocks[kept++] = t->blocks[i];
+            }
             else
                 block_refs(c, dead_ref);
         }
@@ -653,6 +663,51 @@ le_compact_address(le_compact_t *c)
     return l->reserved ? c->slots[l->nslots] : 0;
 }
 
+DEFINEVAR void *le_compact_pending = NULL;
+
+static void
+set_index(le_compact_t *c, size_t i)
+{
+    if (!(c->head & LE_COMPACT_TAG))
+        c->head =
+            (c->head & ~LE_INDEX_MASK) | ((uintptr_t)i << LE_INDEX_SHIFT);
+}
+
+/* the thread whose list has c at i, this one most likely; NULL if none */
+static thread_blocks_t *
+listed_by(le_compact_t *c, size_t i)
+{
+    GC_hidden_pointer hidden = GC_HIDE_POINTER(c);
+    thread_blocks_t *t = mine;
+    if (t != NULL && i < t->nblocks && t->blocks[i] == hidden)
+        return t;
+    for (t = all_threads; t != NULL; t = t->next)
+        if (i < t->nblocks && t->blocks[i] == hidden)
+            return t;
+    return NULL;
+}
+
+static void
+unlist(thread_blocks_t *t, le_compact_t *c, size_t i);
+
+/* the blocks compiled code freed (le_compact_pending), off their lists
+   and kept for reuse: before anything else reads or moves the lists */
+static void
+take_pending(void)
+{
+    le_compact_t *c = le_compact_pending, *next;
+    le_compact_pending = NULL;
+    for (; c != NULL; c = next) {
+        size_t i = LE_COMPACT_INDEX(c->head);
+        thread_blocks_t *t = listed_by(c, i);
+        next = (le_compact_t *)c->slots[0];
+        c->slots[0] = 0;
+        c->head = TOMB;
+        if (t != NULL)
+            unlist(t, c, i);
+    }
+}
+
 DEFINEFN le_compact_t *
 le_compact_new(le_layout_t *layout)
 {
@@ -665,23 +720,8 @@ le_compact_new(le_layout_t *layout)
     if (t == NULL)
         return NULL;
     size = block_size(layout);
-    /* blocks compiled code freed, off the list's end for reuse */
-    while (t->nblocks > 0) {
-        GC_hidden_pointer e = t->blocks[t->nblocks - 1];
-        le_compact_t *f = (le_compact_t *)GC_REVEAL_POINTER(e);
-        size_t fsize;
-        if (e != HOLE) {
-            if (f->head != TOMB)
-                break;
-            fsize = LE_COMPACT_COUNT(f);
-            if (fsize < FREE_SIZES) {
-                memset(f->slots, 0, (fsize - 2) * sizeof(uintptr_t));
-                f->meta = (uintptr_t)free_blocks[fsize];
-                free_blocks[fsize] = f;
-            }
-        }
-        t->nblocks--;
-    }
+    if (le_compact_pending != NULL)
+        take_pending();
     if (t->nblocks == t->blocks_cap) {
         size_t more = t->blocks_cap * 2 + 1024;
         GC_hidden_pointer *b = realloc(t->blocks, more * sizeof(*b));
@@ -710,8 +750,8 @@ le_compact_new(le_layout_t *layout)
         return NULL;
     }
 made:
+    c->head = (uintptr_t)layout | ((uintptr_t)t->nblocks << LE_INDEX_SHIFT);
     t->blocks[t->nblocks++] = GC_HIDE_POINTER(c);
-    c->head = (uintptr_t)layout;
     c->meta = ++le_compact_seq << LE_COUNT_BITS;
     return c;
 }
@@ -847,6 +887,7 @@ le_compact_forget(void)
     bool free_now;
     if (t == NULL || t->nmade == 0)
         return;
+    take_pending();
     drop = malloc(t->nmade * sizeof(*drop));
     if (drop == NULL)
         return; /* out of memory: forgotten later */
@@ -868,11 +909,13 @@ le_compact_forget(void)
            the collector would free them too, as nothing reaches them */
         for (i = 0; i < n; i++)
             ((le_compact_t *)GC_REVEAL_POINTER(drop[i]))->head |= FREED;
-        for (i = kept = 0; i < t->nblocks; i++)
-            if (t->blocks[i] != HOLE &&
-                (((le_compact_t *)GC_REVEAL_POINTER(t->blocks[i]))->head &
-                 FREED) != FREED)
+        for (i = kept = 0; i < t->nblocks; i++) {
+            le_compact_t *c = (le_compact_t *)GC_REVEAL_POINTER(t->blocks[i]);
+            if (t->blocks[i] != HOLE && (c->head & FREED) != FREED) {
+                set_index(c, kept);
                 t->blocks[kept++] = t->blocks[i];
+            }
+        }
         t->nblocks = kept;
         for (i = 0; i < zero_n;)
             if ((zero_list[i].block->head & FREED) == FREED)
@@ -913,6 +956,8 @@ le_compact_region_free(uintptr_t mark)
     bool made_real = false;
     if (t == NULL)
         return;
+    if (le_compact_pending != NULL)
+        take_pending();
     end = t->nblocks;
     for (first = end;
          first > 0 && (t->blocks[first - 1] == HOLE ||
@@ -1178,65 +1223,31 @@ is_live(le_compact_t *c, long nlive, uintptr_t *live)
     return false;
 }
 
-/* the first entry of t's list from i up to 'hi' that isn't a hole; 'hi'
-   where all are */
-static size_t
-listed_at(thread_blocks_t *t, size_t i, size_t hi)
-{
-    while (i < hi && t->blocks[i] == HOLE) i++;
-    return i;
-}
-
-/* block c, freed, leaves t's list, a hole in its place, and is kept for
-   reuse. Blocks are listed in order of seq, mostly without gaps: its place
-   is first looked for where it would be without them, then among the last
-   few. */
+/* block c, freed, at i in t's list, leaves it, a hole in its place, and
+   is kept for reuse */
 static void
-unlist(thread_blocks_t *t, le_compact_t *c)
+unlist(thread_blocks_t *t, le_compact_t *c, size_t i)
 {
-    GC_hidden_pointer hidden = GC_HIDE_POINTER(c);
-    uintptr_t seq = LE_COMPACT_SEQ(c);
-    size_t n = t->nblocks, lo = 0, hi = n, size = LE_COMPACT_COUNT(c);
-    if (n > 0 && t->blocks[n - 1] != HOLE) {
-        uintptr_t back = LE_COMPACT_SEQ((le_compact_t *)GC_REVEAL_POINTER(
-                             t->blocks[n - 1])) -
-                         seq;
-        if (back < n && t->blocks[n - 1 - back] == hidden) {
-            lo = n - 1 - back;
-            goto found;
-        }
-    }
-    /* most often among the last made */
-    for (lo = n; lo > 0 && lo + 8 > n;)
-        if (t->blocks[--lo] == hidden)
-            goto found;
-    lo = 0;
-    while (lo < hi) {
-        size_t mid = lo + (hi - lo) / 2, at = listed_at(t, mid, hi);
-        uintptr_t at_seq;
-        if (at == hi) {
-            hi = mid;
-            continue;
-        }
-        if (t->blocks[at] == hidden) {
-            lo = at;
-            goto found;
-        }
-        at_seq =
-            LE_COMPACT_SEQ((le_compact_t *)GC_REVEAL_POINTER(t->blocks[at]));
-        if (at_seq < seq)
-            lo = at + 1;
-        else
-            hi = mid;
-    }
-    return; /* not listed: left to the collector */
-found:
-    t->blocks[lo] = HOLE;
+    size_t size = LE_COMPACT_COUNT(c);
+    t->blocks[i] = HOLE;
     while (t->nblocks > 0 && t->blocks[t->nblocks - 1] == HOLE) t->nblocks--;
     if (size < FREE_SIZES) {
+        memset(c->slots, 0, (size - 2) * sizeof(uintptr_t));
         c->meta = (uintptr_t)free_blocks[size];
         free_blocks[size] = c;
     }
+}
+
+/* block b, of layout l, freed: off its list, kept for reuse */
+static void
+tomb(le_compact_t *b, le_layout_t *l)
+{
+    size_t i = LE_COMPACT_INDEX(b->head);
+    thread_blocks_t *t = listed_by(b, i);
+    b->head = TOMB;
+    b->meta = (b->meta & ~LE_COUNT_MAX) | block_size(l);
+    if (t != NULL)
+        unlist(t, b, i);
 }
 
 typedef struct {
@@ -1278,9 +1289,7 @@ free_block(thread_blocks_t *t, le_compact_t *c, uintptr_t mark, long nlive,
                 items_free(lb->items, lb->allocated);
                 lb->items = NULL;
                 lb->size = lb->allocated = 0;
-                b->head = TOMB;
-                b->meta = (b->meta & ~LE_COUNT_MAX) | block_size(l);
-                unlist(t, b);
+                tomb(b, l);
                 n--;
                 continue;
             }
@@ -1294,9 +1303,7 @@ free_block(thread_blocks_t *t, le_compact_t *c, uintptr_t mark, long nlive,
                     early_ref((PyObject *)b->slots[s]);
                 b->slots[s] = 0;
             }
-            b->head = TOMB;
-            b->meta = (b->meta & ~LE_COUNT_MAX) | block_size(l);
-            unlist(t, b);
+            tomb(b, l);
             n--;
             continue;
         }

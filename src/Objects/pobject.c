@@ -4423,7 +4423,7 @@ cimpl_compact_store_new(le_compact_t *c, long s, uintptr_t w)
     }
     if (l == NULL)
         return NULL;
-    c->head = (uintptr_t)l | (c->head & LE_COMPACT_FLAGS);
+    c->head = (uintptr_t)l | (c->head & (LE_COMPACT_FLAGS | LE_INDEX_MASK));
     if (w & LE_COMPACT_TAG)
         le_compact_link(w);
     else
@@ -5408,7 +5408,7 @@ raw_layout(vinfo_t *v)
     if (vl == NULL || !is_compiletime(vl->source))
         return NULL;
     l = (le_layout_t *)CompileTime_Get(vl->source)->value;
-    if (l == le_list_layout || l->reserved)
+    if (l == le_list_layout || l->reserved || l->nslots == 0)
         return NULL;
     for (s = 0; s < l->nslots; s++)
         if (l->kinds[s] == LE_SLOT_OBJECT)
@@ -5486,18 +5486,28 @@ free_mark(PsycoObject *po)
     return m;
 }
 
-/* block, of raw layout l and no longer referred to, freed: its head the
-   tomb, its size in its count, which is zero */
+/* block, of raw layout l and no longer referred to, freed: the tomb in
+   its head's low half, its size in its count, which is zero, and put on
+   le_compact_pending through its first slot (compact.h) */
 static bool
 raw_free(PsycoObject *po, vinfo_t *block, le_layout_t *l)
 {
     vinfo_t *tomb = vinfo_new(CompileTime_New((long)LE_COMPACT_TOMB));
-    bool ok = psyco_put_field_offset(po, block, COMPACT_word,
-                                     offsetof(le_compact_t, head), tomb);
+    vinfo_t *at = vinfo_new(CompileTime_New((long)&le_compact_pending));
+    vinfo_t *next;
+    bool ok =
+        psyco_put_field_offset(po, block, COMPACT_dword, COMPACT_HEAD, tomb);
     vinfo_decref(tomb, po);
     if (ok)
         psyco_int32_or_in(po, block, offsetof(le_compact_t, meta),
                           2 + (long)l->nslots);
+    next = ok ? psyco_get_field_offset(po, at, COMPACT_word, 0) : NULL;
+    ok = next != NULL &&
+         psyco_put_field_offset(po, block, COMPACT_word, COMPACT_SLOT(0),
+                                next) &&
+         psyco_put_field_offset(po, at, COMPACT_word, 0, block);
+    vinfo_xdecref(next, po);
+    vinfo_decref(at, po);
     return ok;
 }
 
