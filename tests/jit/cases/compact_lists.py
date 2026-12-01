@@ -221,6 +221,7 @@ def sizes(n):
     for i in range(n):
         xs.append(i)
     real = list(xs)
+    real.__sizeof__()  # a C method makes it real
     # a compact list says its own size; a real one CPython's
     return sys.getsizeof(xs) > 0, sys.getsizeof(real) == real.__sizeof__() + (
         sys.getsizeof([]) - [].__sizeof__())
@@ -585,6 +586,135 @@ def bound_method_stored(n):
     return out
 
 
+
+# builtins given compact lists, which stay compact: raw items reduced and
+# sorted by LeJIT, others by CPython's builtins over their items
+class Ordered:
+    def __init__(self, k):
+        self.k = k
+
+    def __lt__(self, other):
+        return self.k < other.k
+
+    def __gt__(self, other):
+        return self.k > other.k
+
+    def __repr__(self):
+        return 'Ordered(%r)' % self.k
+
+
+def reduced(n):
+    xs, fs, os = [], [], []
+    for i in range(n):
+        xs.append((i * 7) % (n + 1) - 3)
+        fs.append(i * 0.25 - 1.5)
+        os.append(Ordered(n - i))
+    out = [sum(xs), sum(fs), any(xs), all(xs), any(fs), all(fs)]
+    for f in (min, max):
+        for l in (xs, fs, os):
+            try:
+                out.append(f(l))
+            except ValueError as e:
+                out.append(str(e))
+    try:
+        out.append(sum(os))
+    except TypeError as e:
+        out.append(str(e))
+    out.append((any(os), all(os), sum(xs, 10), sum(fs, 0.5)))
+    xs.append(0)
+    return out, xs[-1], len(os)
+
+
+def reduced_edges(n):
+    zs, big = [], []
+    for i in range(n):
+        zs.append(-0.0)
+        big.append(2 ** 62)
+    return (sum(zs), min(zs), max(zs), sum(big), sum([True] * n),
+            sum([2.5] * n), any([None] * n), all([0.0] * n), all([1] * n),
+            sum(zs[:0]), any(big[:0]), all(big[:0]), sum([0.1] * n),
+            sum([1e308] * n), max([n] * n), min(big[1:]) if n > 1 else 0)
+
+
+def sorted_lists(n):
+    xs, fs, ss, os = [], [], [], []
+    for i in range(n):
+        xs.append((i * 7919) % (n + 3) - 2)
+        fs.append(((i * 31) % 7) * -0.5)
+        ss.append(str((i * 13) % 11))
+        os.append(Ordered((i * 5) % 4))
+    a, b, c, d = sorted(xs), sorted(fs), sorted(ss), sorted(os)
+    e = sorted([n] * n)
+    xs.sort()
+    fs.sort()
+    a.append(-1)
+    return a, b, c, [o.k for o in d], e, xs, fs, sorted(fs) is fs
+
+
+def built_from(n):
+    xs, os = [], []
+    for i in range(n):
+        xs.append(i % 4)
+        os.append(Ordered(i))
+    a, b, c, d = list(xs), tuple(xs), set(xs), frozenset(xs)
+    e, f = list(os), tuple(os)
+    a.append(-1)
+    e.append(None)
+    return (a, b, sorted(c), sorted(d), len(e), [o.k for o in f], a is xs,
+            e[0] is os[0], f[-1] is os[-1] if n else None, len(xs))
+
+
+def joined(n):
+    ss, xs = [], []
+    for i in range(n):
+        ss.append(str(i))
+        xs.append(i)
+    one = ss[:1]
+    out = [','.join(ss), ''.join(one), ''.join(one) is one[0] if n else None]
+    try:
+        out.append(','.join(xs))
+    except TypeError as e:
+        out.append(str(e))
+    ss.append('end')
+    return out, ss[-1]
+
+
+def concatenated(n):
+    xs, fs, os = [], [], []
+    for i in range(n):
+        xs.append(i)
+        fs.append(i * 1.5)
+        os.append(Ordered(i))
+    a = xs + xs
+    b = fs * 3
+    c = os + os
+    d = xs * 0
+    e = os * -2
+    f = [] + xs
+    g = xs + os
+    h = ([None] * 2) * n
+    a.append(0)
+    return a, b, [o.k for o in c], c[0] is c[n] if n else None, d, e, f, \
+        len(g), h, len(xs), len(os)
+
+
+def mutated_while_reduced(n):
+    # CPython's builtin over the items sees the list change under it
+    class Growing:
+        def __init__(self, k, into):
+            self.k = k
+            self.into = into
+
+        def __bool__(self):
+            if len(self.into) < 2 * n:
+                self.into.append(Growing(-self.k, self.into))
+            return False
+
+    xs = []
+    for i in range(n):
+        xs.append(Growing(i, xs))
+    return any(xs), len(xs), [g.k for g in xs]
+
 CASES = [
     ('appended_walked', "[(0,), (1,), (3,), (4,), (5,), (50,)]", {}),
     ('made_real_read_again', "[(1,), (20,)]", {}),
@@ -634,4 +764,11 @@ CASES = [
     ('repeated_sizes', "[(0,), (20,)]", {}),
     ('deep_to_c', "[(3,), (1100,)]", {}),
     ('bound_method_stored', "[(1,), (20,)]", {}),
+    ('reduced', "[(0,), (1,), (20,)]", {}),
+    ('reduced_edges', "[(0,), (1,), (5,)]", {}),
+    ('sorted_lists', "[(0,), (1,), (40,)]", {}),
+    ('built_from', "[(0,), (1,), (20,)]", {}),
+    ('joined', "[(0,), (1,), (20,)]", {}),
+    ('concatenated', "[(0,), (1,), (20,)]", {}),
+    ('mutated_while_reduced', "[(0,), (1,), (5,)]", {}),
 ]

@@ -709,6 +709,10 @@ le_gen_chain_outcome(long st, PyObject *value, long form);
    its outcome kept for its parent's yield from, whose send takes it
    (le_gen_chain_take): as le_iter_send would give it */
 EXTERNVAR PyObject *le_gen_chain_ended;
+/* the top of the chain whose levels the last walk kept (eval_hook.c),
+   forgotten as any record gets a face, closes or is freed, and as ceval
+   runs one */
+EXTERNVAR PyObject *le_gen_chain_known;
 EXTERNFN int
 le_gen_chain_take(PyObject *out[]);
 /* the tag on the word of a record that a chain's step runs, with the

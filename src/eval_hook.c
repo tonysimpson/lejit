@@ -1518,30 +1518,45 @@ chain_room(PyThreadState *ts)
 #endif
 }
 
-/* The levels of the chain from the record 'top' down: lv[0] is the top,
-   lv[k] the innermost, k returned. A level's word names the next while it
-   is paused at that yield from (pycompiler.c:yield_resumable); the walk
-   goes on while the next is a record, and, where sys.monitoring has tools
-   of a code's own, its code has no monitoring data. No deeper than chain_room
-   allows, so that where ceval tests each level RecursionError comes from
-   the innermost's own yield from, where CPython raises it. '*one' is the
-   code of every level, if they share one, else NULL. */
+/* The chain whose levels a step last walked: its top, and its levels
+   known_lv[0] (the top) to known_lv[known_k], each paused at the yield
+   from that steps the next, every one a record of the top's code. A step
+   of the same top walks on from known_lv[known_k] only, so that a deep
+   chain is walked once, not at each step. Its levels above known_k don't
+   run but by the chain's own steps, which keep it as levels end; a step
+   of another top's chain replaces it, and a face made or the top closed
+   forgets it (genrecord.c). */
+DEFINEVAR PyObject *le_gen_chain_known = NULL;
+static int known_k;
+static PyGenObject *known_lv[LE_GEN_CHAIN_MAX + 1];
+
+/* The levels of the chain from the record 'top' down, in known_lv: k
+   returned, known_lv[k] the innermost. A level's word names the next
+   while it is paused at that yield from (pycompiler.c:yield_resumable); the
+   walk goes on while the next is a record, and, where sys.monitoring has
+   tools of a code's own, its code has no monitoring data. No deeper than
+   chain_room allows, so that where ceval tests each level RecursionError
+   comes from the innermost's own yield from, where CPython raises it.
+   '*mixed' is LE_GEN_CHAIN_MIXED where the levels' code is not all the
+   top's, else 0; such a chain is not kept. */
 static int
-chain_walk(PyThreadState *ts, PyGenObject *top, PyGenObject **lv,
-           PyCodeObject **one)
+chain_known_walk(PyThreadState *ts, PyGenObject *top, uintptr_t *mixed)
 {
     int k = 0, room = chain_room(ts);
-    PyCodeObject *co;
-    lv[0] = top;
-    *one = NULL;
-    if (!chain_is_record(top))
-        return 0;
-    *one = co = le_frame_code(CHAIN_FRAME(top));
+#if LE_HAS_MONITORING
+    PyCodeObject *co = le_frame_code(CHAIN_FRAME(top));
+#endif
+    PyGenObject *g, *c;
+    *mixed = 0;
+    if (le_gen_chain_known == (PyObject *)top)
+        k = known_k <= room ? known_k : room > 0 ? room : 0;
+    else
+        known_lv[0] = top;
     /* a record held at a yield from is paused while its holder is, and
        one that a frame object was made for escapes at its pause or the
        step's end: that it is still a record says enough */
-    while (k < room) {
-        PyGenObject *c = (PyGenObject *)lv[k]->gi_weakreflist;
+    for (g = known_lv[k]; k < room; k++, g = c) {
+        c = (PyGenObject *)g->gi_weakreflist;
         if (c == NULL || ((uintptr_t)c & LE_GEN_CHAIN_TOP) ||
             !chain_is_record(c))
             break;
@@ -1550,12 +1565,43 @@ chain_walk(PyThreadState *ts, PyGenObject *top, PyGenObject **lv,
             co = le_frame_code(CHAIN_FRAME(c));
             if (co->_co_monitoring != NULL)
                 break;
-            *one = NULL;
+            *mixed = LE_GEN_CHAIN_MIXED;
         }
 #endif
-        lv[++k] = c;
+        known_lv[k + 1] = c;
     }
+    le_gen_chain_known = *mixed ? NULL : (PyObject *)top;
+    known_k = k;
     return k;
+}
+
+/* the levels of the chain from 'top' down, as chain_known_walk finds
+   them, copied into lv: k returned. '*one' is the code of every level, if
+   they share one, else NULL. */
+static int
+chain_walk(PyThreadState *ts, PyGenObject *top, PyGenObject **lv,
+           PyCodeObject **one)
+{
+    uintptr_t mixed;
+    int k;
+    lv[0] = top;
+    *one = NULL;
+    if (!chain_is_record(top))
+        return 0;
+    k = chain_known_walk(ts, top, &mixed);
+    memcpy(lv, known_lv, (k + 1) * sizeof(*lv));
+    if (!mixed)
+        *one = le_frame_code(CHAIN_FRAME(top));
+    return k;
+}
+
+/* the chain of 'top' kept with lv[k] its innermost, where it is still the
+   one known: its levels above k have not run since it was walked */
+static inline void
+chain_known_at(PyGenObject *top, int k)
+{
+    if (le_gen_chain_known == (PyObject *)top)
+        known_k = k;
 }
 
 /* The compiled entry of the paused level whose frame is 'f' at its place
@@ -1767,10 +1813,12 @@ chain_steps(PyThreadState *ts, PyGenObject **lv, PyCodeObject *one, int j,
             PyObject *out[])
 {
     PyObject *topo = (PyObject *)lv[0];
+    int inner = j; /* the innermost: the last level run */
     for (;;) {
         if (st == CHAIN_TO_RUN) {
             PyGenObject *g = lv[j];
             bool record = chain_is_record(g);
+            inner = j;
             /* the levels above g; chain_run counts g */
             chain_count(ts, &added, j);
             if (record) {
@@ -1832,6 +1880,7 @@ chain_steps(PyThreadState *ts, PyGenObject **lv, PyCodeObject *one, int j,
     Py_XDECREF(func);
     if (psyco_gen_chain_marks)
         psyco_gen_chain_unmark(topo, 1);
+    chain_known_at(lv[0], inner);
     return st;
 }
 
@@ -1882,27 +1931,9 @@ le_gen_chain_next(PyThreadState *ts, PyObject *top, PyObject *sent)
 DEFINEFN PyObject *
 le_gen_chain_enter(PyThreadState *ts, PyObject *top)
 {
-    /* chain_walk's walk, the levels not listed */
-    PyGenObject *g = (PyGenObject *)top, *c;
-    int k = 0, room = chain_room(ts);
-    uintptr_t mixed = 0;
-#if LE_HAS_MONITORING
-    PyCodeObject *co = le_frame_code(CHAIN_FRAME(g));
-#endif
-    for (; k < room; k++, g = c) {
-        c = (PyGenObject *)g->gi_weakreflist;
-        if (c == NULL || ((uintptr_t)c & LE_GEN_CHAIN_TOP) ||
-            !chain_is_record(c))
-            break;
-#if LE_HAS_MONITORING
-        if (le_frame_code(CHAIN_FRAME(c)) != co) {
-            co = le_frame_code(CHAIN_FRAME(c));
-            if (co->_co_monitoring != NULL)
-                break;
-            mixed = LE_GEN_CHAIN_MIXED;
-        }
-#endif
-    }
+    uintptr_t mixed;
+    int k = chain_known_walk(ts, (PyGenObject *)top, &mixed);
+    PyGenObject *g = known_lv[k];
     ts->LE_RECURSION_COUNT += k * LE_RECURSION_STEP;
     g->gi_weakreflist =
         k > 0 ? (PyObject *)((uintptr_t)top | LE_GEN_CHAIN_TOP) : NULL;
@@ -1910,11 +1941,16 @@ le_gen_chain_enter(PyThreadState *ts, PyObject *top)
 }
 
 /* the levels from the record 'top' to 'inner', which le_gen_chain_enter
-   walked to, in lv as chain_walk lists them: k returned */
+   walked to, in lv as chain_walk lists them: k returned. The known chain's
+   where it ends at inner. */
 static int
 chain_levels_to(PyGenObject *top, PyGenObject *inner, PyGenObject **lv)
 {
     int k = 0;
+    if (le_gen_chain_known == (PyObject *)top && known_lv[known_k] == inner) {
+        memcpy(lv, known_lv, (known_k + 1) * sizeof(*lv));
+        return known_k;
+    }
     lv[0] = top;
     while (lv[k] != inner) {
         lv[k + 1] = (PyGenObject *)lv[k]->gi_weakreflist;
@@ -1971,6 +2007,7 @@ le_gen_chain_ended_status(PyThreadState *ts, PyObject *top, PyObject *inner,
     chain_drop_kept();
     chain_keep(lv[k], st, out, func);
     p = lv[k - 1];
+    chain_known_at(lv[0], k - 1);
     p->gi_weakreflist =
         k > 1 ? (PyObject *)((uintptr_t)top | LE_GEN_CHAIN_TOP) : NULL;
     ts->LE_RECURSION_COUNT -= LE_RECURSION_STEP;

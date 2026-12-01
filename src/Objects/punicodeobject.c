@@ -1733,6 +1733,7 @@ punicode_join(PsycoObject *po, vinfo_t *self, vinfo_t *x)
 {
     vinfo_t *list, *r;
     PyTypeObject *tp;
+    le_layout_t *l;
     int fuse = psyco_genexpr_fuse(po, x);
     if (fuse < 0)
         return NULL;
@@ -1749,6 +1750,19 @@ punicode_join(PsycoObject *po, vinfo_t *self, vinfo_t *x)
                                "vv", self, list);
         vinfo_decref(list, po);
         goto done;
+    }
+    switch (PsycoList_Block(po, x, &l)) {
+        case 1:
+            /* a compact list's items read as a tuple of them */
+            list = PsycoList_AsTuple(po, x);
+            if (list == NULL)
+                return NULL;
+            r = psyco_generic_call(po, PyUnicode_Join, CfCommonNewRefPyObject,
+                                   "vv", self, list);
+            vinfo_decref(list, po);
+            goto done;
+        case -1:
+            return NULL;
     }
     tp = Psyco_KnownType(x);
     if (tp == &PyList_Type || tp == &PyTuple_Type)
