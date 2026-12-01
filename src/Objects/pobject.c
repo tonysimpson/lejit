@@ -879,8 +879,6 @@ helper:
    - [iOB_TYPE] the class;
    - [iINST_ADDRESS] the address it will have once real, once id() has
      asked for it (PsycoInstance_Address), else the fixed 0;
-   - [iINST_RESERVED] whether its allocation took a place in the class
-     keys (PsycoInstance_New);
    - [iINST_KEYS] the class keys' count of names, or NULL
      (class_keys_have);
    - [iINST_ORDER] the order its attributes were first set in, which is
@@ -899,10 +897,9 @@ helper:
    frame read, a resume in ceval and a return make it real. */
 static source_virtual_t psyco_computed_instance;
 #define iINST_ADDRESS (iOB_TYPE + 1)
-#define iINST_RESERVED (iOB_TYPE + 2)
-#define iINST_KEYS (iOB_TYPE + 3)
-#define iINST_ORDER (iOB_TYPE + 4)
-#define iINST_SLOTS (iOB_TYPE + 5)
+#define iINST_KEYS (iOB_TYPE + 2)
+#define iINST_ORDER (iOB_TYPE + 3)
+#define iINST_SLOTS (iOB_TYPE + 4)
 #define INST_SLOTS_MAX 16 /* the order packs a slot in 4 bits */
 #define INST_SLOT(v, s) ((v)->array->items[iINST_SLOTS + (s)])
 #define NW_INSTANCES 4
@@ -2658,7 +2655,6 @@ slot_store(PsycoObject *po, vinfo_t *obj, long offset, vinfo_t *v)
 
 #define KEYS_dk_nentries \
     FMUT(DEF_FIELD(le_dictkeys_t, dk_nentries, NO_PREV_FIELD))
-#define KEYS_dk_usable FMUT(DEF_FIELD(le_dictkeys_t, dk_usable, NO_PREV_FIELD))
 
 /* Whether the class keys of virtual instance 'o' have 'name': 1, 0, or
    -1 (an error, or a promotion). Keys that are never replaced only grow:
@@ -3066,65 +3062,21 @@ PsycoInstance_TemplateOk(PyTypeObject *tp)
     return true;
 }
 
-/* What CPython's allocation of an instance with values does to its class
-   keys (_PyObject_InitInlineValues): while more than one name may still
-   join them, it keeps one of those places for its own values. Returns
-   whether it kept one, run-time, or NULL. Emitted where the instance is
-   made virtual, with no branch, so that the instance's state stays one
-   that an inlined frame and a loop head can share. */
-static vinfo_t *
-instance_reserve(PsycoObject *po, PyTypeObject *tp)
-{
-    vinfo_t *keys, *usable, *kept = NULL, *less = NULL;
-    condition_code_t cc;
-    psyco_owner_pin((PyObject *)tp);
-    keys = vinfo_new(CompileTime_New((long)class_keys(tp)));
-    usable = psyco_get_field(po, keys, KEYS_dk_usable);
-    if (usable == NULL)
-        goto done;
-    cc = integer_cmp_i(po, usable, 1, Py_GT);
-    if (cc == CC_ERROR)
-        goto done;
-    kept = psyco_vinfo_condition(po, cc);
-    if (!compute_vinfo(kept, po))
-        goto fail;
-    less = integer_sub(po, usable, kept, false);
-    if (less == NULL || !psyco_put_field(po, keys, KEYS_dk_usable, less))
-        goto fail;
-    goto done;
-fail:
-    vinfo_decref(kept, po);
-    kept = NULL;
-done:
-    vinfo_xdecref(less, po);
-    vinfo_xdecref(usable, po);
-    vinfo_decref(keys, po);
-    return kept;
-}
-
 DEFINEFN
 int
 PsycoInstance_New(PsycoObject *po, PyTypeObject *tp, psyco_template_t *t,
                   vinfo_t **out)
 {
-    vinfo_t *v, *reserved;
+    vinfo_t *v;
     int r = Psyco_TemplateGuard(po, tp, t);
     if (r <= 0)
         return r;
-    if (has_managed_values(tp)) {
-        reserved = instance_reserve(po, tp);
-        if (reserved == NULL)
-            return -1;
-    }
-    else
-        reserved = psyco_vi_Zero();
     v = vinfo_new(VirtualTime_New(&psyco_computed_instance));
     v->array = array_new(iINST_SLOTS);
     Py_INCREF(tp);
     v->array->items[iOB_TYPE] = vinfo_new(
         CompileTime_NewSk(sk_new((long)tp, SkFlagPyObj | SkFlagFixed)));
     v->array->items[iINST_ADDRESS] = psyco_vi_Zero();
-    v->array->items[iINST_RESERVED] = reserved;
     v->array->items[iINST_ORDER] =
         vinfo_new(CompileTime_NewSk(sk_new(0, SkFlagFixed)));
     po->pr.instances = 1;
@@ -3147,45 +3099,6 @@ instance_store_made(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp,
                               (long)name, v) != NULL;
 }
 
-/* The allocation type_call would have made as the instance was made
-   virtual, at 'address' if id() reserved one. Where that kept a place in
-   the class keys, it is given back first, for object_new to keep again:
-   the values are then the size CPython's were. */
-static PyObject *
-cimpl_instance_alloc_at(PyTypeObject *tp, long reserved, PyObject *address)
-{
-    le_dictkeys_t *keys = reserved ? class_keys(tp) : NULL;
-    Py_ssize_t usable = keys ? keys->dk_usable : 0;
-    PyObject *r;
-    if (keys)
-        keys->dk_usable = usable + 1;
-    r = address != NULL ? le_slot_made_at(tp, address)
-                        : psyco_object_new_checked(tp);
-    if (r == NULL && keys)
-        keys->dk_usable = usable;
-    return r;
-}
-
-static PyObject *
-cimpl_instance_alloc(PyTypeObject *tp, long reserved)
-{
-    return cimpl_instance_alloc_at(tp, reserved, NULL);
-}
-
-/* id()'s slot, of the size cimpl_instance_alloc_at will ask for */
-static PyObject *
-cimpl_slot_reserve(PyTypeObject *tp, long reserved)
-{
-    le_dictkeys_t *keys = reserved ? class_keys(tp) : NULL;
-    PyObject *r;
-    if (keys)
-        keys->dk_usable++;
-    r = le_slot_reserve(tp);
-    if (keys)
-        keys->dk_usable--;
-    return r;
-}
-
 /* the reserved address, while the instance stays virtual; where no slot is
    free (on that path), or none can be taken, the instance made real */
 DEFINEFN
@@ -3199,9 +3112,8 @@ PsycoInstance_Address(PsycoObject *po, vinfo_t *v)
     if (le_slots_ready()) {
         PyTypeObject *tp = instance_type(v);
         psyco_owner_pin((PyObject *)tp);
-        a = psyco_generic_call(po, cimpl_slot_reserve,
-                               CfReturnTypePtr | CfNoPython, "lv", (long)tp,
-                               v->array->items[iINST_RESERVED]);
+        a = psyco_generic_call(po, le_slot_reserve,
+                               CfReturnTypePtr | CfNoPython, "l", (long)tp);
         if (a == NULL)
             return NULL;
         cc = integer_non_null(po, a);
@@ -3237,21 +3149,20 @@ compute_instance(PsycoObject *po, vinfo_t *v)
     int slots[INST_SLOTS_MAX], i, n = instance_order(v, slots);
     vinfo_t *address = v->array->items[iINST_ADDRESS];
     vinfo_t *newobj;
-    vinfo_t *reserved = v->array->items[iINST_RESERVED];
     psyco_owner_pin((PyObject *)tp);
     if (is_runtime(address->source)) {
         /* the call takes the placeholder's reference, which nothing else
            holds */
         extra_assert(address->refcount == 1 && has_rtref(address->source));
         address->source = remove_rtref(address->source);
-        newobj = psyco_generic_call(po, cimpl_instance_alloc_at,
-                                    CfCommonNewRefPyObject | CfNoPython, "lvv",
-                                    (long)tp, reserved, address);
+        newobj = psyco_generic_call(po, le_slot_made_at,
+                                    CfCommonNewRefPyObject | CfNoPython, "lv",
+                                    (long)tp, address);
     }
     else
-        newobj = psyco_generic_call(po, cimpl_instance_alloc,
-                                    CfCommonNewRefPyObject | CfNoPython, "lv",
-                                    (long)tp, reserved);
+        newobj = psyco_generic_call(po, psyco_object_new_checked,
+                                    CfCommonNewRefPyObject | CfNoPython, "l",
+                                    (long)tp);
     if (newobj == NULL)
         return false;
     for (i = 0; i < n; i++) {
