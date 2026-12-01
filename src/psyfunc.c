@@ -2226,8 +2226,6 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
             vinfo_decref(result, po);
             result = NULL;
         }
-        if (result != NULL)
-            PsycoInstance_Returned(po, result, given);
         /* the callee may have unlinked the blocks it was given */
         if (given)
             po->pr.unlinked = 1;

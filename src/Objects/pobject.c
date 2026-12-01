@@ -4330,32 +4330,6 @@ PsycoInstance_Given(PsycoObject *po)
     return given_walk(po, &po->vlocals, 0);
 }
 
-static void
-returned_walk(PsycoObject *po, vinfo_t *v, int depth)
-{
-    int i;
-    if (v == NULL)
-        return;
-    if (PsycoInstance_IsCompact(v)) {
-        if (!compact_mine(v))
-            vinfo_setitem(
-                po, v, iCOMPACT_MINE,
-                vinfo_new(CompileTime_NewSk(sk_new(1, SkFlagFixed))));
-        return;
-    }
-    if (depth < NESTED_WEIGHT_END)
-        for (i = 0; i < v->array->count; i++)
-            returned_walk(po, v->array->items[i], depth + 1);
-}
-
-DEFINEFN
-void
-PsycoInstance_Returned(PsycoObject *po, vinfo_t *result, bool given)
-{
-    if (!given || region_slot(po) != NULL)
-        returned_walk(po, result, 0);
-}
-
 static condition_code_t
 compact_tagged(PsycoObject *po, vinfo_t *w);
 
