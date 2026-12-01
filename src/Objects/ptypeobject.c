@@ -838,8 +838,8 @@ psyco_heap_type_call(PsycoObject *po, PyTypeObject *tp, vinfo_t *vtype,
        __init__ function that may be inlined; one that isn't makes it real
        first (psyfunc.c:call_pyfunc) */
     inline_ok = (po->pr.inline_tail & LE_INLINE_CONT_CALL) != 0;
-    switch (m == NULL ||
-                    (inline_ok && !po->pr.is_inlining && PyFunction_Check(m))
+    switch (m == NULL || (inline_ok && po->pr.inline_depth < LE_INLINE_DEPTH &&
+                          PyFunction_Check(m))
                 ? PsycoInstance_New(po, tp, &vobj)
                 : 0) {
         case 1:
