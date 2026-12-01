@@ -5476,18 +5476,6 @@ cimpl_dict_item(PyObject *d, PyObject *item, Py_ssize_t index)
     return r;
 }
 
-static PyObject *
-cimpl_minmax_result(PyObject *best, long is_min)
-{
-    if (best == NULL) {
-        PyErr_Format(PyExc_ValueError, LE_MSG_MINMAX_EMPTY,
-                     is_min ? LE_MSG_MINMAX_NAME_MIN : LE_MSG_MINMAX_NAME_MAX);
-        return NULL;
-    }
-    Py_INCREF(best);
-    return best;
-}
-
 static void
 cimpl_generator_stop(long coroutine)
 {
@@ -9520,7 +9508,7 @@ start_directly(PsycoObject *po, int depth, bool drop)
     /* the body returns the await's value, or the marker that it
        suspended, having made its coroutine */
     x = psyco_call_genexpr(po, pending, GENEXPR_DIRECT,
-                           pending->array->items[iGENEXPR_FUNC], NULL);
+                           pending->array->items[iGENEXPR_FUNC], NULL, NULL);
     if (x == NULL)
         return -1;
     cc = integer_cmp_i(po, x, (long)psyco_coro_suspended, Py_EQ);
@@ -9595,11 +9583,9 @@ compile_functions_and_returns(PsycoObject *po, int opcode, int oparg,
                     v = psyco_vi_Py_False();
                 else if (mode == GENEXPR_ALL)
                     v = psyco_vi_Py_True();
-                else if (mode == GENEXPR_MIN || mode == GENEXPR_MAX) {
-                    v = psyco_generic_call(po, cimpl_minmax_result,
-                                           CfCommonNewRefPyObject, "vl",
-                                           po->vlocals.items[slot + 1],
-                                           (long)(mode == GENEXPR_MIN));
+                else if (mode == GENEXPR_MIN || mode == GENEXPR_MAX ||
+                         mode == GENEXPR_MIN_KEY || mode == GENEXPR_MAX_KEY) {
+                    v = psyco_minmax_result(po, po->vlocals.items[slot + 1]);
                     if (v == NULL)
                         break;
                 }
@@ -9714,6 +9700,19 @@ compile_functions_and_returns(PsycoObject *po, int opcode, int oparg,
                     goto step_failed;
                 vinfo_decref(*count, po);
                 *count = x;
+            }
+            else if (mode == GENEXPR_MIN_KEY || mode == GENEXPR_MAX_KEY) {
+                if (!psyco_minmax_key_step(
+                        po, mode == GENEXPR_MIN_KEY ? Py_LT : Py_GT,
+                        po->vlocals.items[slot + 3],
+                        &po->vlocals.items[slot + 1],
+                        &po->vlocals.items[slot + 2], v, &x))
+                    goto step_failed;
+                /* the item, then its key, as min_max drops them */
+                POP_DECREF();
+                vinfo_xdecref(x, po);
+                PUSH(psyco_vi_None());
+                goto fine;
             }
             else if (mode == GENEXPR_MIN || mode == GENEXPR_MAX) {
                 x = psyco_generic_call(
