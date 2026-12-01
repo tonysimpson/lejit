@@ -2,7 +2,7 @@
 # the instances stored in them. Whatever reaches them from outside compiled
 # code finds the lists CPython would have made: C functions, identity,
 # aliases, the collector and its functions, and frames.
-import gc, sys
+import gc, marshal, sys
 
 
 class Node:
@@ -510,7 +510,6 @@ def repeated_sizes(n):
 # made real in one C call, more than a quarter of the blocks: freed at
 # once, while the frame still has the deepest to look at
 def deep_to_c(n):
-    import marshal
     out = []
     for k in range(2):
         head = last = []
