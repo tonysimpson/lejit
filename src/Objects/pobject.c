@@ -3180,11 +3180,12 @@ compute_instance(PsycoObject *po, vinfo_t *v)
     int slots[INST_SLOTS_MAX], i, n = instance_order(v, slots);
     vinfo_t *address = v->array->items[iINST_ADDRESS];
     vinfo_t *newobj;
+    bool has_id = is_runtime(address->source);
     psyco_owner_pin((PyObject *)tp);
-    if (is_runtime(address->source)) {
-        /* the call takes the placeholder's reference, which nothing else
-           holds */
-        extra_assert(address->refcount == 1 && has_rtref(address->source));
+    if (has_id) {
+        /* the call takes the placeholder's reference; its id ints hold
+           the address as a word */
+        extra_assert(has_rtref(address->source));
         address->source = remove_rtref(address->source);
         newobj = psyco_generic_call(po, le_slot_made_at,
                                     CfCommonNewRefPyObject | CfNoPython, "lv",
@@ -3216,6 +3217,8 @@ compute_instance(PsycoObject *po, vinfo_t *v)
     Py_INCREF(tp);
     vinfo_setitem(po, v, iOB_TYPE,
                   vinfo_new(CompileTime_NewSk(sk_new((long)tp, SkFlagPyObj))));
+    if (has_id)
+        PsycoLong_IdsOwnerReal(po, &po->vlocals, v, 0);
     return true;
 }
 
@@ -3526,14 +3529,18 @@ PsycoInstance_ReturnCompact(PsycoObject *po, vinfo_t *v)
 
 /* A virtual instance's block, its slots filled from 'fields', borrowed:
    the slots in 'compact_mask' are compact blocks, the others real objects
-   or NULL. */
+   or NULL. Where the layout has a reserved address, 'reserved' is its
+   placeholder, whose reference the block takes once made. */
 static le_compact_t *
-cimpl_compact_make(le_layout_t *layout, long compact_mask, uintptr_t *fields)
+cimpl_compact_make(le_layout_t *layout, long compact_mask, uintptr_t *fields,
+                   PyObject *reserved)
 {
     le_compact_t *c = le_compact_new(layout);
     long s;
     if (c == NULL)
         return NULL;
+    if (layout->reserved)
+        c->slots[layout->nslots] = (uintptr_t)reserved;
     for (s = 0; s < layout->nslots; s++) {
         uintptr_t w = fields[s];
         if ((compact_mask >> s) & 1) {
@@ -3548,8 +3555,9 @@ cimpl_compact_make(le_layout_t *layout, long compact_mask, uintptr_t *fields)
 }
 
 /* Virtual instance v made compact, with every virtual instance it holds;
-   one whose address id() took is made real instead. Its other virtual
-   values are made real: a slot holds a boxed object for now. */
+   one whose address id() took keeps it, its block holding the
+   placeholder. Its other virtual values are made real: a slot holds a
+   boxed object for now. */
 static bool
 instance_compact(PsycoObject *po, vinfo_t *v)
 {
@@ -3557,10 +3565,8 @@ instance_compact(PsycoObject *po, vinfo_t *v)
     int s, nset = instance_nslots(v), n = layout_count(tp);
     long mask = 0;
     vinfo_array_t *fields;
-    vinfo_t *block;
+    vinfo_t *block, *address = v->array->items[iINST_ADDRESS];
     le_layout_t *layout;
-    if (is_runtime(v->array->items[iINST_ADDRESS]->source))
-        return compute_vinfo(v, po);
     if (!region_mark(po, v))
         return false;
     /* the class's layout grows as code runs: a replay makes the block
@@ -3570,6 +3576,8 @@ instance_compact(PsycoObject *po, vinfo_t *v)
         n = nset;
     layout = le_layout(
         tp, n, CompileTime_Get(v->array->items[iINST_ORDER]->source)->value);
+    if (layout != NULL && is_runtime(address->source))
+        layout = le_layout_reserved(layout);
     if (layout == NULL)
         OUT_OF_MEMORY();
     fields = array_new(n);
@@ -3591,12 +3599,16 @@ instance_compact(PsycoObject *po, vinfo_t *v)
         fields->items[s] = f;
     }
     psyco_owner_pin((PyObject *)tp);
-    block = psyco_generic_call(po, cimpl_compact_make,
-                               CfReturnTypePtr | CfPyErrIfNull | CfNoPython,
-                               "lli", (long)layout, mask, fields);
+    block = psyco_generic_call(
+        po, cimpl_compact_make, CfReturnTypePtr | CfPyErrIfNull | CfNoPython,
+        layout->reserved ? "lliv" : "llil", (long)layout, mask, fields,
+        layout->reserved ? (long)address : 0L);
     array_delete(fields, po);
     if (block == NULL)
         return false;
+    /* the block has the placeholder's reference; id ints keep the word */
+    if (layout->reserved)
+        address->source = remove_rtref(address->source);
     vinfo_array_shrink(po, v, iOB_TYPE + 1);
     vinfo_setitem(po, v, iCOMPACT_BLOCK, block);
     vinfo_setitem(po, v, iCOMPACT_NSLOTS,
@@ -3628,7 +3640,32 @@ compute_compact(PsycoObject *po, vinfo_t *v)
             po, v, iOB_TYPE,
             vinfo_new(CompileTime_NewSk(sk_new((long)tp, SkFlagPyObj))));
     }
+    PsycoLong_IdsOwnerReal(po, &po->vlocals, v, 0);
     return true;
+}
+
+DEFINEFN
+vinfo_t *
+PsycoInstance_CompactAddress(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_t *a = psyco_generic_call(po, le_compact_address,
+                                    CfReturnTypePtr | CfNoPython, "v",
+                                    v->array->items[iCOMPACT_BLOCK]);
+    condition_code_t cc;
+    if (a == NULL)
+        return NULL;
+    cc = integer_non_null(po, a);
+    if (cc == CC_ERROR) {
+        vinfo_decref(a, po);
+        return NULL;
+    }
+    if (runtime_condition_t(po, cc))
+        return a;
+    vinfo_decref(a, po);
+    if (!compute_vinfo(v, po))
+        return NULL;
+    vinfo_incref(v);
+    return v;
 }
 
 /* whether compact instance c is the real object 'obj', which it is once
@@ -4050,7 +4087,12 @@ cimpl_compact_store_new(le_compact_t *c, long s, uintptr_t w)
         last = k;
         order |= (uintptr_t)k << (4 * i);
     }
-    l = le_layout(l->tp, l->nslots, sorted ? 0 : order);
+    {
+        uintptr_t reserved = l->reserved;
+        l = le_layout(l->tp, l->nslots, sorted ? 0 : order);
+        if (l != NULL && reserved)
+            l = le_layout_reserved(l);
+    }
     if (l == NULL)
         return -1;
     c->head = (uintptr_t)l | (c->head & LE_COMPACT_FLAGS);

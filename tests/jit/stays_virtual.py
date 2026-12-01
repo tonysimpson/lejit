@@ -13,12 +13,14 @@ and a default (max_key_generator) or set.update() (update_generator); or
 a tree of instances built in a loop and walked, which stays compact, out
 of CPython's heap, even where the eval breaker's handler runs
 (compact_tree), and one returned compact by the function that built it
-(returned_tree); a list built and walked on each pass of an outer loop,
-whose loop heads reach their cap so that calls past it aren't inlined
-(rebuilt_walk); a tree walked as its children are unlinked
-(unlinked_walk); a compact local dead at a loop head past its cap
-(dead_at_head); a list of a class whose __init__, never inlined, sets the
-attributes of the compact instance it is given (branched_init).
+(returned_tree); or instances whose id() is taken, compared and offset
+(id_compare), and a tree of them, which stays compact (id_compact_tree);
+a list built and walked on each pass of an outer loop, whose loop heads
+reach their cap so that calls past it aren't inlined (rebuilt_walk); a
+tree walked as its children are unlinked (unlinked_walk); a compact local
+dead at a loop head past its cap (dead_at_head); a list of a class whose
+__init__, never inlined, sets the attributes of the compact instance it
+is given (branched_init).
 Counts the object
 allocator's allocations outside compiles (testing.c:le_allocs_begin),
 after the loops are warm.
@@ -203,6 +205,17 @@ def compact_tree(n):
     return s
 
 
+def id_compare(n):
+    a = 0
+    for i in range(n):
+        p = Point(i, 2)
+        q = Point(i, 3)
+        r = id(p) + 16
+        if id(p) != id(q) and r - 16 == id(p):
+            a += p.x
+    return a
+
+
 def tree_of(n):
     t = None
     for i in range(n):
@@ -217,6 +230,21 @@ def returned_tree(n):
         s += t.v + t.right.v
         t = t.left
     return s
+
+
+def id_compact_tree(n):
+    t = Tree(None, None, 0)
+    a = 0
+    for i in range(n):
+        u = Tree(t, None, i & 7)
+        if id(u) != id(t) and id(u.left) == id(t):
+            a += u.v
+        t = u
+    s = 0
+    while t is not None:
+        s += t.v
+        t = t.left
+    return a + s
 
 
 def rebuilt_walk(n):
@@ -282,7 +310,7 @@ def branched_init(n):
     return s
 
 
-LOOPS = [fast_class, point, for_generator, sum_generator, zip_generators,
+LOOPS = [fast_class, point, id_compare, id_compact_tree, for_generator, sum_generator, zip_generators,
          enumerate_generator, map_generator, yield_from, zip_mixed,
          extend_generator, dict_generator, max_key_generator,
          update_generator, compact_tree, returned_tree, rebuilt_walk,

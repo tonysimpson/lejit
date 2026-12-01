@@ -2265,8 +2265,9 @@ psyco_forget_dead_vars(PsycoObject *po, mergepoint_t *mp, bool unfix)
    where the blocks here held virtual objects (vcompiler.c:mp_new_block):
    there they split loop heads as much as the objects do (re's parser),
    while a numeric loop would box its int temporaries on every pass. Nor
-   a compact instance, which is no virtual object: it is one block, the
-   same in every state, made real only where C code reaches it. */
+   an id int, which would make its object real; nor a compact instance,
+   which is no virtual object: it is one block, the same in every state,
+   made real only where C code reaches it. */
 static bool
 made_real_when_dead(vinfo_t *vi, mergepoint_t *mp)
 {
@@ -2284,7 +2285,7 @@ made_real_when_dead(vinfo_t *vi, mergepoint_t *mp)
         return mp->virtual_objects > 0 &&
                4 * mp->virtual_objects >= mp->virtual_numbers;
     }
-    return sv != &psyco_computed_float;
+    return sv != &psyco_computed_float && sv != &psyco_computed_id;
 }
 
 /* Past a merge point's cap, a dead local holding a virtual object is made

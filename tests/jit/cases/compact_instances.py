@@ -3,7 +3,7 @@
 # reaches them from outside compiled code finds the objects CPython would
 # have made: C functions, containers, identity, the collector and its
 # functions, and finalisers.
-import gc, io, sys, threading, weakref
+import ctypes, gc, io, sys, threading, weakref
 
 
 class Node:
@@ -558,6 +558,86 @@ def init_with_branch(n):
     return total, [list(head.__dict__), list(head.y.__dict__),
                    list(head.y.y.__dict__)]
 
+# id(): an instance whose id was taken goes compact keeping that
+# address, and a compact one is given the address it has once real
+def ids_kept_compact(n):
+    node = None
+    ids = []
+    for i in range(n):
+        node = Node(i, node)
+        ids.append(id(node) - 0 == id(node))
+        if i == 1:
+            first = id(node)
+    second = node
+    while second.next is not None and second.next.next is not None:
+        second = second.next
+    return (ids.count(True), first == id(second),
+            ctypes.cast(first, ctypes.py_object).value is second,
+            walk(node)[-3:])
+
+
+def ids_compared(n):
+    t = None
+    same = 0
+    for i in range(n):
+        u = Tree(t, None, i)
+        if t is not None and id(u.left) == id(t) and id(u) != id(t):
+            same += 1
+        t = u
+    return same, t.left.left.v
+
+
+def id_of_compact(n):
+    node = None
+    for i in range(n):
+        node = Node(i, node)
+    a = node.next.next
+    i = id(a)
+    j = id(node.next.next) + 8
+    return (i == j - 8, ctypes.cast(i, ctypes.py_object).value is a,
+            a is node.next.next, repr(a), walk(node)[:3])
+
+
+IDSEEN = []
+
+
+class IdKey:
+    """a sort key that reads an id from the caller's frame"""
+    def __init__(self, v):
+        self.v = v
+
+    def __lt__(self, other):
+        caller = sys._getframe(1)
+        while caller.f_code is not id_frame_read.__code__:
+            caller = caller.f_back
+        k = caller.f_locals['k']
+        IDSEEN.append(ctypes.cast(k, ctypes.py_object).value.x)
+        return self.v < other.v
+
+
+def id_frame_read(n):
+    del IDSEEN[:]
+    node = None
+    for i in range(n):
+        node = Node(i, node)
+    k = id(node.next) + 0
+    keys = sorted([IdKey(2), IdKey(1)])
+    return (list(IDSEEN), k == id(node.next), [k.v for k in keys],
+            walk(node)[:2])
+
+
+def id_slots_freed(n):
+    # many compact instances with ids, all dying, then again
+    out = []
+    for r in range(3):
+        node = None
+        for i in range(n):
+            node = Node(i, node)
+            out.append(id(node) == id(node))
+        out.append(len(walk(node)))
+    return out.count(True), out[-1]
+
+
 CASES = [
     ('built', "[(0,), (1,), (2,), (3,), (50,)]", {}),
     ('tree', "[(0,), (1,), (2,), (30,)]", {}),
@@ -591,4 +671,9 @@ CASES = [
     ('unlinked_walk', "[(1,), (5,), (200,)]", {}),
     ('dead_at_loop_head', "[(1,), (200,)]", {}),
     ('init_with_branch', "[(1,), (3,), (200,)]", {}),
+    ('ids_kept_compact', "[(3,), (20,)]", {}),
+    ('ids_compared', "[(3,), (20,)]", {}),
+    ('id_of_compact', "[(3,), (20,)]", {}),
+    ('id_frame_read', "[(3,), (10,)]", {}),
+    ('id_slots_freed', "[(300,)]", {}),
 ]

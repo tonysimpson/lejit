@@ -504,6 +504,11 @@ PsycoInstance_Address(PsycoObject *po, vinfo_t *v);
    an exception. */
 EXTERNFN bool
 PsycoInstance_IsCompact(vinfo_t *v);
+/* the address compact instance v has, or will have once real, a new
+   reference; where its block has none reserved, v made real and given
+   back, a new reference; NULL on an error */
+EXTERNFN vinfo_t *
+PsycoInstance_CompactAddress(PsycoObject *po, vinfo_t *v);
 EXTERNFN bool
 PsycoInstance_LoopHead(PsycoObject *po);
 /* Before a compiled call that isn't inlined, or a call to C, which may run
