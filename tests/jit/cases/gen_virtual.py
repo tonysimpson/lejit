@@ -31,6 +31,14 @@ def compiled(*fns):
                for f in fns)
 
 
+def compiled_in_loop(fn):
+    # compiled only into the loop that steps it, it has no entry of its own
+    lejit = sys.modules.get('lejit')
+    if lejit is None or not hasattr(lejit._core, '_code_info'):
+        return True
+    return lejit._core._code_info(fn.__code__) in ('compiled', 'no entry point')
+
+
 def run(f):
     try:
         return f()
@@ -86,7 +94,8 @@ def loops(n):
     for x in closure_gen(n):
         out.append(x)
     out.append(list(LOG))
-    return out, compiled(loops, two)
+    # two is compiled into this loop, so has no code of its own
+    return out, compiled(loops)
 
 
 def nexts(n):
@@ -129,7 +138,8 @@ def yield_from(n):
     out = []
     for x in delegating(n):
         out.append(x)
-    return out, compiled(delegating, inner_gen)
+    # where they are compiled into this loop, they have no code of their own
+    return out, compiled(yield_from)
 
 
 # how a run ends: StopIteration's value, an exception, PEP 479
@@ -249,7 +259,7 @@ def frames(n):
     out = [frame_loop(n)]
     for x in catching_gen(n):
         out.append(x)
-    return out, compiled(frame_gen, catching_gen)
+    return out, compiled(catching_gen) and compiled_in_loop(frame_gen)
 
 
 KEPT = []

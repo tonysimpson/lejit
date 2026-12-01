@@ -1,8 +1,17 @@
 """Fails if warm code makes an instance real, or allocates anything, on
 each pass of a loop that should keep its instances virtual: a class call
-in an inlined __add__ (fast_class), and one in the loop itself (point).
-Counts the object allocator's allocations outside compiles
-(testing.c:le_allocs_begin), after the loops are warm.
+in an inlined __add__ (fast_class), and one in the loop itself (point);
+or a generator or its frame: one consumed by a for loop, its body with two
+yields and a loop of its own (for_generator), one summed (sum_generator),
+one that yields from another (yield_from), and
+generators a for loop steps through zip (zip_generators), enumerate
+(enumerate_generator) and map (map_generator), with no zip, enumerate or
+map object either, and a zip of a generator, a tuple and a range
+(zip_mixed); or a generator with two yields that list.extend()
+(extend_generator) or dict() (dict_generator) runs.
+Counts the object
+allocator's allocations outside compiles (testing.c:le_allocs_begin),
+after the loops are warm.
 
     python3.X tests/jit/stays_virtual.py [-v]
 """
@@ -50,8 +59,112 @@ def point(n):
     return a
 
 
+def pairs(n):
+    i = 0
+    while i < n:
+        yield i
+        yield -i
+        i += 1
+
+
+def for_generator(n):
+    a = 0
+    for i in range(n):
+        for x in pairs(3):
+            a += x
+    return a
+
+
+def squares(n):
+    i = 0
+    while i < n:
+        yield i * i
+        i += 1
+
+
+def sum_generator(n):
+    a = 0
+    for i in range(n):
+        a += sum(squares(4))
+    return a
+
+
+def inner():
+    yield 1
+    yield 2
+
+
+def outer():
+    yield from inner()
+    yield from inner()
+
+
+def yield_from(n):
+    a = 0
+    for i in range(n):
+        for x in outer():
+            a += x
+    return a
+
+
+def zip_generators(n):
+    a = 0
+    for i in range(n):
+        for x, y in zip(pairs(2), squares(3)):
+            a += x * y
+    return a
+
+
+def enumerate_generator(n):
+    a = 0
+    for i in range(n):
+        for k, x in enumerate(pairs(2), 1):
+            a += k * x
+    return a
+
+
+def map_generator(n):
+    a = 0
+    for i in range(n):
+        for x in map(abs, pairs(2)):
+            a += x
+    return a
+
+
+def zip_mixed(n):
+    a = 0
+    t = (1, 2, 3)
+    for i in range(n):
+        for x, y, z in zip(pairs(2), t, range(5)):
+            a += x * y + z
+    return a
+
+
+def extend_generator(n):
+    l = []
+    for i in range(n):
+        l.extend(pairs(2))
+        l.clear()
+
+
+def items(n):
+    for i in range(n):
+        yield (i, i)
+        yield (-i, i)
+
+
+def dict_generator(n):
+    a = 0
+    for i in range(n):
+        a += len(dict(items(2)))
+    return a
+
+
+LOOPS = [fast_class, point, for_generator, sum_generator, zip_generators,
+         enumerate_generator, map_generator, yield_from, zip_mixed,
+         extend_generator, dict_generator]
 failed = 0
-for loop in (fast_class, point):
+for loop in LOOPS:
     for _ in range(5):
         loop(1000)
     core.le_allocs_begin()

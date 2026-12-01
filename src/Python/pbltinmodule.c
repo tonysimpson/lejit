@@ -357,6 +357,11 @@ genexpr_consume(PsycoObject *po, vinfo_t *vgen, int mode, PyTypeObject *tp,
     else if (mode == GENEXPR_SET)
         acc =
             psyco_generic_call(po, PySet_New, CfCommonNewRefPyObject, "l", 0L);
+    else if (mode == GENEXPR_DICT) {
+        acc = psyco_generic_call(po, PyDict_New, CfCommonNewRefPyObject, "");
+        /* the count of items had, at run time: one block for every count */
+        comp = make_runtime_copy(po, psyco_vi_Zero());
+    }
     else if (mode == GENEXPR_SUM) {
 #if LE_HAS_SUM_COMPENSATED
         /* the fused code goes on from the phase the start is in */
@@ -1554,16 +1559,27 @@ ptype_call(PsycoObject *po, vinfo_t *vtype, vinfo_t *varg, vinfo_t *vkw)
         }
         goto fallback;
     }
+    /* over generators, stepped by a for loop as its own */
+    if (m != 0 && psyco_knowntobe(vkw, 0) &&
+        (t == (PyObject *)&PyEnum_Type || t == (PyObject *)&PyZip_Type ||
+         t == (PyObject *)&PyMap_Type)) {
+        int r = psyco_iter_over_new(po, (PyTypeObject *)t, varg, &x);
+        if (r < 0)
+            return NULL;
+        if (r > 0)
+            return x;
+    }
     if (m != 0 && psyco_knowntobe(vkw, 0) && PsycoTuple_Load(varg) == 1 &&
         (t == (PyObject *)&PyList_Type || t == (PyObject *)&PyTuple_Type ||
-         t == (PyObject *)&PySet_Type) &&
+         t == (PyObject *)&PySet_Type || t == (PyObject *)&PyDict_Type) &&
         (fuse = psyco_genexpr_fuse(po, PsycoTuple_GET_ITEM(varg, 0))) != 0) {
         if (fuse < 0)
             return NULL;
-        return genexpr_consume(
-            po, PsycoTuple_GET_ITEM(varg, 0),
-            t == (PyObject *)&PySet_Type ? GENEXPR_SET : GENEXPR_LIST,
-            (PyTypeObject *)t, NULL);
+        return genexpr_consume(po, PsycoTuple_GET_ITEM(varg, 0),
+                               t == (PyObject *)&PySet_Type    ? GENEXPR_SET
+                               : t == (PyObject *)&PyDict_Type ? GENEXPR_DICT
+                                                               : GENEXPR_LIST,
+                               (PyTypeObject *)t, NULL);
     }
     /* a class known now (a cached global, a class attribute): its code
        already holds it */

@@ -83,8 +83,9 @@
    (psyfunc.c:psyco_call_genexpr) has two more slots, after its free
    variables and before the stack: what YIELD_VALUE does (GENEXPR_*, a
    compile-time value, so versions for different consumers never match at
-   a merge point) and the accumulator; and where sum() compensates float
-   sums, a third, the compensation (pbltinmodule.c:psyco_sum_step). Its
+   a merge point) and the accumulator; and a third: where sum()
+   compensates float sums, the compensation (pbltinmodule.c:psyco_sum_step),
+   and dict()'s count of the items it has had. Its
    RETURN_VALUE returns the result. */
 #define GENEXPR_LIST 1 /* list(), tuple(): acc is a list, append */
 #define GENEXPR_SET 2  /* set(): acc is a set, add */
@@ -116,6 +117,9 @@
    gives the loop's FOR_ITER the value; its return ends it. acc is
    unused. */
 #define GENEXPR_INLINED 13
+/* dict(): acc is a dict, each value a key and value pair added as
+   dict_merge_from_seq2 adds it */
+#define GENEXPR_DICT 14
 /* pr.inline_left for a generator compiled into its loop left at its yield */
 #define INLINE_LEFT_PAUSED 2
 /* how deep frames are inlined, each in the one before (pr.inline_depth),
@@ -123,7 +127,7 @@
    at most mergepoints.c:INLINE_MAXIMUM_WEIGHT (psyfunc.c:inline_room) */
 #define LE_INLINE_DEPTH 5
 #define LE_INLINE_CHAIN_WEIGHT 32
-#define GENEXPR_SLOTS (2 + LE_HAS_SUM_COMPENSATED)
+#define GENEXPR_SLOTS 3
 /* the code whose body may run compiled on its own frame, with the slots
    above (psyco_generator_mode) */
 #define LE_BODY_FLAGS (CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR)
@@ -197,12 +201,22 @@ typedef struct {
     char ex_method;         /* the call being compiled is an f(*a, **kw)
                                of a bound method, which CPython runs from C
                                (PyObject_Call) */
-    char inlgen_fresh;      /* a generator compiled into its consumer's
-                               loop (GENEXPR_INLINED) has not reached the
-                               loop head its yield's resumption jumps to in
-                               this step: coming to it again ends the step
-                               (pycompiler.c:inline_gen_round) */
-    int call_site; /* 1 + the CALL_* instruction being compiled, or 0 */
+    char inlgen_kept;       /* the step of a generator compiled into its
+                               consumer's loop being entered goes on from
+                               one that ran Python (psyfunc.c:
+                               gen_inline_resume) */
+    int inlgen_passed;      /* the loop heads a generator compiled into its
+                               consumer's loop (GENEXPR_INLINED) has passed
+                               in this step, by index (mergepoints.h:
+                               psyco_inline_pause_head): coming to one again
+                               ends the step (pycompiler.c:
+                               inline_gen_round); each inlined frame's
+                               parent's, saved while it runs */
+    int inlgen_passed_saved[LE_INLINE_DEPTH];
+    char inlgen_again; /* the yield from at the instruction being compiled
+                          again sent into a generator compiled in, which
+                          returned: it isn't a new pass of a loop head */
+    int call_site;     /* 1 + the CALL_* instruction being compiled, or 0 */
     struct locals_map_s *pending_map; /* noted for the C call being emitted,
                                          which gives it its return address */
     PyObject *changing_globals; /* names of globals detected to change: saved
@@ -243,7 +257,13 @@ typedef struct {
                           PsycoList_ForcePieces); set when unsure */
     char instances;    /* a virtual instance may be live (pobject.c:
                           PsycoInstance_MakeReal); set when unsure */
-    char inlgen_round; /* the EYield raised is inline_gen_round's */
+    char inlgen_round; /* the EYield raised is inline_gen_round's, which
+                          pauses the generator at 'inlgen_place': after a
+                          yield, or a loop head ('inlgen_at_loop') */
+    char inlgen_at_loop;
+    char inlgen_escape; /* and is made real at its next step
+                           (psyfunc.c:psyco_gen_inline_escape) */
+    int inlgen_place;
     /* the identity words of tuples passed to direct calls in this
        instruction, by stack depth (psyfunc.c:psyco_take_shared_tuples) */
     int shared_pending;

@@ -301,6 +301,8 @@ PsycoInlineGen_FromPending(PsycoObject *po, vinfo_t *v, int nwords)
         vinfo_new(CompileTime_NewSk(sk_new(INLGEN_RUNNING, SkFlagFixed)));
     v->array->items[iINLGEN_FUNC] = old->items[iGENEXPR_FUNC];
     v->array->items[iINLGEN_DEPTH] = psyco_vi_Zero();
+    v->array->items[iINLGEN_KEPT] =
+        vinfo_new(CompileTime_NewSk(sk_new(0, SkFlagFixed)));
     vinfo_xdecref(old->items[iGENEXPR_ARGS], po);
     vinfo_xdecref(old->items[iGENEXPR_GLOBALS], po);
     array_release(old);
