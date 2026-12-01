@@ -2281,7 +2281,9 @@ made_real_when_dead(vinfo_t *vi, mergepoint_t *mp)
         return mp->virtual_objects > 0 &&
                4 * mp->virtual_objects >= mp->virtual_numbers;
     }
-    return sv != &psyco_computed_float;
+    /* a compact value's state is the same on every pass: only its block
+       differs, at run time */
+    return sv != &psyco_computed_float && !PsycoInstance_IsCompact(vi);
 }
 
 /* Past a merge point's cap, a dead local holding a virtual object is made
