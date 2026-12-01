@@ -1,5 +1,6 @@
 # zip(), enumerate() and map() over generators, which a for loop steps as
-# its own, compiling the generators into its body. What Python sees must be
+# its own, compiling the generators into its body, with lists, tuples and
+# ranges alongside them. What Python sees must be
 # CPython's: values, which iterator is stepped and when, exceptions and
 # tracebacks from a generator or map's function, the zip used after a
 # break, the order objects die in, frames asked for in a generator's body,
@@ -85,6 +86,27 @@ def values(n):
     for x in zip(upto(n)):
         out.append(x)
     out.append(list(LOG))
+    return out
+
+
+def mixed(n):
+    LOG.clear()
+    out = []
+    for x, y in zip(upto(n), [10, 20, 30]):
+        out.append((x, y))
+    for t in zip(range(5), pairs(n), (7, 8, 9, 10, 11, 12)):
+        out.append(t)
+    for x in map(plus, nested(n), range(100, 200)):
+        out.append(x)
+    for x in map(plus, (1, 2), upto(n)):
+        out.append(x)
+    for x, y in zip([], upto(n)):
+        out.append(x)
+    out.append(list(LOG))
+    l = [1, 2, 3]
+    for x, y in zip(upto(n), l):
+        l.append(x)
+    out.append(l)
     return out
 
 
@@ -245,6 +267,7 @@ def traced_zip(n):
 
 CASES = [
     ('values', [(0,), (1,), (4,)], {}),
+    ('mixed', [(0,), (2,), (5,)], {}),
     ('raises', [(4,)], {}),
     ('after_break', [(4,)], {}),
     ('finalisers', [(3,)], {}),

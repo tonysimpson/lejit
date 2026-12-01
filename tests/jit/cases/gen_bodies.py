@@ -105,10 +105,10 @@ def masks(n):
 
 
 def local_masks(n):
-    out = [list(late(n))]
+    out = [drain(late(n))]
     # more kinds of NULL locals at one yield than it keeps entries for
     for k in range(8):
-        out.append(list(masks(k)))
+        out.append(drain(masks(k)))
     return out, compiled(late, masks)
 
 
@@ -173,8 +173,8 @@ def run(f):
 
 
 def blocks(n):
-    out = [list(handlers()), taken(), list(with_block()), taken(),
-           list(loop_block(n)), drain(nested_handler()), taken()]
+    out = [drain(handlers()), taken(), drain(with_block()), taken(),
+           drain(loop_block(n)), drain(nested_handler()), taken()]
     for f in (handlers, with_block, nested_handler):
         g = f()
         next(g)
