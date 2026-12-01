@@ -3,7 +3,7 @@
 # reaches them from outside compiled code finds the objects CPython would
 # have made: C functions, containers, identity, the collector and its
 # functions, and finalisers.
-import gc, io, weakref
+import gc, io, threading, weakref
 
 
 class Node:
@@ -186,6 +186,21 @@ def finalised(n):
     return first, sorted(DELETED)
 
 
+def on_threads(n):
+    out = []
+
+    def work(k):
+        out.append((k, built(n)[:3], len(tree(n // 2))))
+
+    threads = [threading.Thread(target=work, args=(k,)) for k in range(3)]
+    for t in threads:
+        t.start()
+    work(3)
+    for t in threads:
+        t.join()
+    return sorted(out)
+
+
 CASES = [
     ('built', "[(0,), (1,), (2,), (3,), (50,)]", {}),
     ('tree', "[(0,), (1,), (2,), (30,)]", {}),
@@ -200,4 +215,5 @@ CASES = [
     ('referrers', "[(10,)]", {}),
     ('held_dies', "[(10,)]", {}),
     ('finalised', "[(10,)]", {}),
+    ('on_threads', "[(3000,)]", {}),
 ]
