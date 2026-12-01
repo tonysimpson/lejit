@@ -2084,11 +2084,18 @@ PycException_Reraise(PsycoObject *po, vinfo_t *exc, vinfo_t *val, vinfo_t *tb)
 }
 
 /* the frame's place set to pos at run time, for an exception raised again
-   (cimpl_reraise_place) */
+   (cimpl_reraise_place): a resumable generator's is its own frame's, which
+   its frame object reads */
 static void
 reraise_place(PsycoObject *po, int pos)
 {
-    vinfo_t *word = end_word(po);
+    vinfo_t *word;
+    if (LE_HAS_LINENO_WHEN_SET && !po->pr.inline_depth &&
+        psyco_generator_mode(po) == GENEXPR_RESUMABLE) {
+        gen_frame_place(po, le_lasti_of(pos));
+        return;
+    }
+    word = end_word(po);
     psyco_generic_call(po, cimpl_reraise_place, CfNoReturnValue,
                        word != NULL ? "lllr" : "llll", (long)po->pr.co,
                        (long)pos, (long)PyCode_Addr2Line(po->pr.co, pos),
@@ -2127,6 +2134,30 @@ PsycoTraceBack_Here(PsycoObject *po, int pos)
         if (tb != NULL && locals_wanted_now(po))
             traceback_locals(po, tb);
     }
+}
+
+/* the traceback entry of an exception thrown into the generator's frame
+   'f' (thrown_traceback) */
+static void
+cimpl_thrown_traceback(le_frame_t *f)
+{
+    PyFrameObject *o = le_frame_object(f);
+    if (o != NULL)
+        PyTraceBack_Here(o);
+}
+
+/* As PsycoTraceBack_Here, for the exception a throw() raises as a
+   resumable generator's frame is entered: its entry is the frame's own,
+   at its place, and no frame it came out of is a callee of this one */
+static void
+thrown_traceback(PsycoObject *po, int pos)
+{
+    int lasti = le_place(le_code(po->pr.co), pos);
+    if (gen_frame_place(po, le_lasti_of(lasti)) &&
+        psyco_generic_call(po, cimpl_thrown_traceback, CfNoReturnValue, "v",
+                           psyco_frame_words_frame(po)) != NULL &&
+        locals_wanted_now(po))
+        traceback_locals(po, NULL);
 }
 
 /***************************************************************/
@@ -10678,12 +10709,15 @@ psyco_pycompiler_mainloop(PsycoObject *po)
     /* the place, as ceval's lasti, of an exception RERAISE raises again
        from the place under it; else -1 */
     int raise_lasti = -1;
-#if LE_HAS_BREAKER_AFTER_BACK_JUMP
+#if LE_HAS_EXCEPTION_TABLE
     /* where the exception table is read for an exception the
-       eval_breaker test at a backward jump raised; else -1 */
+       eval_breaker test at a backward jump raised, or a throw() where the
+       place is the instruction to go on with; else -1 */
     int handler_at = -1;
 #endif
     int resumed = 0;
+    /* the exception is the one a throw() raised at the start */
+    int thrown_in = 0;
     int ended; /* what the instruction's case left to do */
     /* an inlined body's result, returning into the call it was inlined
        for, and that call's LOC_INLINE_CONT */
@@ -10808,6 +10842,21 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             }
             if (inline_gen_round(po))
                 break;
+            if (po->pr.thrown) {
+                /* thrown into at its place: raised there, as ceval's
+                   resume with throwflag raises it, with this place's
+                   traceback entry and handler */
+                po->pr.thrown = 0;
+                thrown_in = 1;
+                PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)),
+                                   NULL);
+#if LE_HAS_FRAME_INSTR_PTR
+                /* the place is past the yield: ceval reads the table at
+                   the unit before it */
+                handler_at = po->pr.next_instr - LE_UNIT;
+#endif
+                break;
+            }
 
 #if LE_CODESTATS
             codestats_begin(po, next_instr, le_op(bytecode, next_instr));
@@ -11041,10 +11090,13 @@ psyco_pycompiler_mainloop(PsycoObject *po)
 
         /* At this point, we got a real pseudo-exception. */
 
-        if (PycException_IsPython(po) && !reraised && !unwound) {
+        if (thrown_in)
+            thrown_traceback(po, po->pr.next_instr);
+        else if (PycException_IsPython(po) && !reraised && !unwound) {
             /* log traceback info for real Python exceptions */
             PsycoTraceBack_Here(po, po->pr.next_instr);
         }
+        thrown_in = 0;
         resumed = unwound;
         unwound = 0;
         raised_again = reraised;
@@ -11244,7 +11296,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                                                    po->pr.next_instr));
             int handler_pos = po->pr.next_instr;
             raise_lasti = -1;
-#if LE_HAS_BREAKER_AFTER_BACK_JUMP
+#if LE_HAS_EXCEPTION_TABLE
             if (handler_at >= 0)
                 handler_pos = handler_at;
             handler_at = -1;

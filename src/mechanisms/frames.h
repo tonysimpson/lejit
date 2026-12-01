@@ -624,6 +624,13 @@ le_frame_stack_depth(le_frame_t *f)
     return f->stacktop - LE_FRAME_CODE(f)->co_nlocalsplus;
 #endif
 }
+/* whether the generator's frame 'f' has run: a new one's place is before
+   its first traceable instruction (RESUME) */
+static inline int
+le_gen_frame_started(le_frame_t *f)
+{
+    return le_frame_lasti(f) >= LE_FRAME_CODE(f)->_co_firsttraceable;
+}
 /* whether gen_send_ex2 has pushed the value it sends on the stack of
    the generator's frame 'f' it resumes: always */
 static inline int
@@ -1046,6 +1053,12 @@ le_gen_frame_set_depth(le_frame_t *f, int n)
 {
     le_frame_set_stack_depth(f, n);
 }
+/* whether the generator's frame 'f' has run */
+static inline int
+le_gen_frame_started(le_frame_t *f)
+{
+    return f->f_lasti >= 0;
+}
 /* whether gen_send_ex has pushed the value it sends on the stack of the
    generator's frame 'f' it resumes: where the code has an instruction to
    pop it at the start (GEN_START), always, else only past the start */
@@ -1433,10 +1446,12 @@ psyco_frame_returned(le_frame_t *f); /* Python/frames.c */
    never incomplete). Where CPython clears an ended generator's frame
    still linked to its caller, a frame object that outlives the frame
    gets the frame the generator was run from as f_back: a compiled one
-   where compiled code ran it (psyco_frame_returned). */
+   where compiled code ran it (psyco_frame_returned), unless not
+   'compiled_back': then the nearest real one, as ceval's clear gives it.
+   Finding a compiled one from C walks the stack. */
 static inline PyObject *
 le_gen_frame_leave(PyThreadState *ts, le_frame_t *f, PyObject *result,
-                   PyObject *done)
+                   PyObject *done, int compiled_back)
 {
     PyGenObject *gen = le_frame_gen(f);
     if (result != NULL && LE_GEN_PAUSED(gen->gi_frame_state)) {
@@ -1454,8 +1469,10 @@ le_gen_frame_leave(PyThreadState *ts, le_frame_t *f, PyObject *result,
     }
 #if !LE_HAS_FINISHED_GENERATOR_UNLINKED
     f->previous = le_frame_current(ts);
-    if (f->frame_obj != NULL && Py_REFCNT(f->frame_obj) > 1)
+    if (compiled_back && f->frame_obj != NULL && Py_REFCNT(f->frame_obj) > 1)
         psyco_frame_returned(f);
+#else
+    (void)compiled_back;
 #endif
 #if LE_HAS_FRAME_CLEAR_AND_POP_LINKABLE
     result = le_frame_finish(ts, f, result, done);

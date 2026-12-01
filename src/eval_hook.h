@@ -27,4 +27,10 @@ le_run_frameless(PyThreadState *tstate, PyObject *codebuf,
                  PyFunctionObject *func, PyObject *const *args,
                  Py_ssize_t nargs);
 
+#if ALL_CHECKS
+/* exceptions thrown into a face (throw(), close()) that its compiled
+   entry raised (lejit._core._stats) */
+EXTERNVAR long le_stat_gen_throws;
+#endif
+
 #endif /* LE_EVAL_HOOK_H */
