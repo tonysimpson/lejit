@@ -10788,8 +10788,10 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 if (!psyco_make_dead_virtuals_real(po, mp))
                     break;
                 extra_assert(!is_respawning(po));
-                /* simplify the po->vlocals array */
-                if (!psyco_limit_nested_weight(po, &po->vlocals, NWI_NORMAL,
+                /* what grows each pass goes compact (the loop-head
+                   rule), then simplify the po->vlocals array */
+                if (!PsycoInstance_LoopHead(po) ||
+                    !psyco_limit_nested_weight(po, &po->vlocals, NWI_NORMAL,
                                                NESTED_WEIGHT_END))
                     break;
                 psyco_forget_dead_vars(po, mp, true);

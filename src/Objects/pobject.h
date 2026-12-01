@@ -495,4 +495,17 @@ PsycoInstance_MakeReal(PsycoObject *po);
 EXTERNFN vinfo_t *
 PsycoInstance_Address(PsycoObject *po, vinfo_t *v);
 
+/* Compact instances (compact.h; pobject.c:psyco_compact_instance).
+   PsycoInstance_IsCompact: whether v is one. PsycoInstance_LoopHead, at a
+   loop head: the loop-head rule, false on an error. le_instance_fill: the
+   store of 'value' (a reference, taken) as attribute slot s of the new
+   instance obj that a compact one is made real as, in slot order; -1 with
+   an exception. */
+EXTERNFN bool
+PsycoInstance_IsCompact(vinfo_t *v);
+EXTERNFN bool
+PsycoInstance_LoopHead(PsycoObject *po);
+EXTERNFN int
+le_instance_fill(PyObject *obj, Py_ssize_t s, PyObject *value);
+
 #endif /* _PSY_OBJECT_H */
