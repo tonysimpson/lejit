@@ -1013,6 +1013,24 @@ region_ref(PyObject *o)
 /* The blocks this thread made after 'mark' are dead (compact.h): taken
    off the lists, then freed, before any code runs, then their references
    dropped. */
+/* where t's blocks newer than 'mark' start: the list is in seq order,
+   holes aside */
+static size_t
+region_start(thread_blocks_t *t, uintptr_t mark)
+{
+    size_t lo = 0, hi = t->nblocks;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2, j = mid;
+        while (j < hi && t->blocks[j] == HOLE) j++;
+        if (j == hi || LE_COMPACT_SEQ((le_compact_t *)GC_REVEAL_POINTER(
+                           t->blocks[j])) > mark)
+            hi = mid;
+        else
+            lo = j + 1;
+    }
+    return lo;
+}
+
 DEFINEFN void
 le_compact_region_free(uintptr_t mark)
 {
@@ -1024,11 +1042,7 @@ le_compact_region_free(uintptr_t mark)
     if (le_compact_pending != NULL)
         take_pending();
     end = t->nblocks;
-    for (first = end;
-         first > 0 && (t->blocks[first - 1] == HOLE ||
-                       LE_COMPACT_SEQ((le_compact_t *)GC_REVEAL_POINTER(
-                           t->blocks[first - 1])) > mark);
-         first--);
+    first = region_start(t, mark);
     if (first == end)
         return;
     for (i = 0; i < zero_n;)
