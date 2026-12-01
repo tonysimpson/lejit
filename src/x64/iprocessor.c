@@ -49,7 +49,7 @@ write_glue_run_code_fn(PsycoObject *po, bool aligned)
     PUSH_R(REG_X64_R13);
     PUSH_R(REG_X64_R14);
     PUSH_R(REG_X64_R15);
-    PUSH_I(-1); /* finfo */
+    PUSH_I8(-1); /* finfo */
     MOV_A_R(REG_X64_RCX, REG_X64_RSP);
     BEGIN_SHORT_JUMP(0);
     BEGIN_REVERSE_SHORT_JUMP(1);

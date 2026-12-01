@@ -195,6 +195,42 @@ is_list_block(le_compact_t *c)
     return !(c->head & LE_COMPACT_TAG) && LAYOUT_OF(c)->tp == &PyList_Type;
 }
 
+/* whether block c is a compact set or frozenset, not made real */
+static inline bool
+is_set_block(le_compact_t *c)
+{
+    if (c->head & LE_COMPACT_TAG)
+        return false;
+    return LAYOUT_OF(c)->container == LE_CONTAINER_SET;
+}
+
+/* the table and owners of set block c freed, as it is */
+static void
+set_arrays_free(le_compact_t *c)
+{
+    le_compact_set_t *b = (le_compact_set_t *)c;
+    if (b->table != NULL)
+        GC_FREE(b->table);
+    if (b->owners != NULL)
+        GC_FREE(b->owners);
+    b->table = NULL;
+    b->owners = NULL;
+    b->used = 0;
+    b->mask = 0;
+}
+
+/* set block c's owners unlinked, in table order, and its arrays freed */
+static void
+set_drop(le_compact_t *c)
+{
+    le_compact_set_t *b = (le_compact_set_t *)c;
+    size_t i;
+    for (i = 0; b->owners != NULL && i <= b->mask; i++)
+        if (b->owners[i] != 0)
+            le_compact_unlink(b->owners[i]);
+    set_arrays_free(c);
+}
+
 /* how many references list block c holds: its items', where they are
    objects, or a repeat's value's; the first is then *first */
 static inline Py_ssize_t
@@ -359,6 +395,122 @@ thread_free(thread_blocks_t *t)
     free(t);
 }
 
+/* While gc.collect() or a gc lister collects (keep_cycles), the dead
+   blocks CPython's collector would find are kept for it, to be made real
+   (cycles_real): those left once the dead blocks no slot refers to are
+   freed, with each block that only they reach, as CPython's decrefs would
+   have freed them already. Each is marked, so this collection doesn't free
+   it, and listed in 'cycles', hidden. */
+static bool keep_cycles = false;
+static GC_hidden_pointer *cycles = NULL;
+static size_t ncycles = 0, cycles_cap = 0;
+
+/* whether block c, compact, wasn't reached by the collection */
+static inline bool
+dead_compact(le_compact_t *c)
+{
+    return !(c->head & LE_COMPACT_TAG) && !GC_is_marked(c);
+}
+
+static bool
+dead_push(le_compact_t ***stack, size_t *n, size_t *cap, le_compact_t *c)
+{
+    if (*n == *cap) {
+        size_t more = *cap * 2 + 256;
+        le_compact_t **s = realloc(*stack, more * sizeof(**stack));
+        if (s == NULL)
+            return false;
+        *stack = s;
+        *cap = more;
+    }
+    (*stack)[(*n)++] = c;
+    return true;
+}
+
+static void
+find_cycles(void)
+{
+    thread_blocks_t *t;
+    le_compact_t **stack = NULL;
+    size_t n = 0, cap = 0, i;
+    bool whole = true;
+    for (t = all_threads; t != NULL && whole; t = t->next)
+        for (i = 0; i < t->nblocks && whole; i++) {
+            le_compact_t *c = (le_compact_t *)GC_REVEAL_POINTER(t->blocks[i]);
+            if (t->blocks[i] != HOLE && dead_compact(c) &&
+                LE_COMPACT_COUNT(c) == 0)
+                whole = dead_push(&stack, &n, &cap, c);
+        }
+    /* out of memory, more are kept: made real, those that are no cycle's
+       are freed as their references go */
+    while (whole && n > 0) {
+        le_compact_t *b = stack[--n];
+        uintptr_t *words;
+        Py_ssize_t s, end;
+        le_layout_t *l = LAYOUT_OF(b);
+        bool list = is_list_block(b);
+        if (list)
+            end = list_refs(b, &words);
+        else {
+            words = b->slots;
+            end = l->nslots;
+        }
+        for (s = 0; s < end && whole; s++) {
+            le_compact_t *child;
+            uintptr_t count;
+            if (!(words[s] & LE_COMPACT_TAG) ||
+                (!list && l->kinds[s] != LE_SLOT_OBJECT))
+                continue;
+            child = (le_compact_t *)(words[s] - LE_COMPACT_TAG);
+            count = LE_COMPACT_COUNT(child);
+            if (!dead_compact(child) || count == 0 || count == LE_COUNT_MAX)
+                continue;
+            child->meta--;
+            if (count == 1)
+                whole = dead_push(&stack, &n, &cap, child);
+        }
+    }
+    free(stack);
+    for (t = all_threads; t != NULL; t = t->next)
+        for (i = 0; i < t->nblocks; i++) {
+            le_compact_t *c = (le_compact_t *)GC_REVEAL_POINTER(t->blocks[i]);
+            if (t->blocks[i] == HOLE || !dead_compact(c) ||
+                (whole && LE_COMPACT_COUNT(c) == 0))
+                continue;
+            if (ncycles == cycles_cap) {
+                size_t more = cycles_cap * 2 + 64;
+                GC_hidden_pointer *k = realloc(cycles, more * sizeof(*k));
+                if (k == NULL)
+                    return; /* out of memory: the rest are freed */
+                cycles = k;
+                cycles_cap = more;
+            }
+            GC_set_mark_bit(c);
+            if (is_list_block(c) && list_array(c) &&
+                ((le_compact_list_t *)c)->items != NULL)
+                GC_set_mark_bit(((le_compact_list_t *)c)->items);
+            cycles[ncycles++] = t->blocks[i];
+        }
+    /* and the dead blocks made real that they refer to, whose real objects
+       theirs will */
+    for (i = 0; i < ncycles; i++) {
+        le_compact_t *c = (le_compact_t *)GC_REVEAL_POINTER(cycles[i]);
+        uintptr_t *words;
+        Py_ssize_t s, end;
+        bool list = is_list_block(c);
+        if (list)
+            end = list_refs(c, &words);
+        else {
+            words = c->slots;
+            end = LAYOUT_OF(c)->nslots;
+        }
+        for (s = 0; s < end; s++)
+            if ((words[s] & LE_COMPACT_TAG) &&
+                (list || LAYOUT_OF(c)->kinds[s] == LE_SLOT_OBJECT))
+                GC_set_mark_bit((void *)(words[s] - LE_COMPACT_TAG));
+    }
+}
+
 /* As a collection starts marking, it scans this thread's stack; when it
    has marked what is alive (the allocation lock held), the blocks it
    didn't mark leave the lists, their references kept to be dropped, before
@@ -382,6 +534,8 @@ collection_event(GC_EventType event)
     }
     if (event != GC_EVENT_MARK_END)
         return;
+    if (keep_cycles)
+        find_cycles();
     for (link = &all_threads; (t = *link) != NULL;) {
         for (i = kept = 0; i < t->nblocks; i++) {
             le_compact_t *c = (le_compact_t *)GC_REVEAL_POINTER(t->blocks[i]);
@@ -618,11 +772,15 @@ layout_of(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
 {
     size_t i;
     le_layout_t *l, **more;
+    int32_t id_taken = 0;
     for (i = 0; i < nlayouts; i++) {
         l = layouts[i];
-        if (l->tp == tp && l->nslots == nslots && l->order == order &&
+        if (l->tp != tp)
+            continue;
+        if (l->nslots == nslots && l->order == order &&
             l->reserved == reserved && memcmp(l->kinds, kinds, nslots) == 0)
             return l;
+        id_taken |= l->id_taken;
     }
     more = realloc(layouts, (nlayouts + 1) * sizeof(*layouts));
     if (more == NULL) {
@@ -639,9 +797,14 @@ layout_of(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
     l->nslots = nslots;
     l->order = order;
     l->reserved = reserved;
+    l->id_taken = id_taken;
+    l->container = tp == &PyList_Type ? LE_CONTAINER_LIST
+                   : tp == &PySet_Type || tp == &PyFrozenSet_Type
+                       ? LE_CONTAINER_SET
+                       : LE_CONTAINER_NONE;
     memset(l->kinds, LE_SLOT_UNSET, sizeof(l->kinds));
     memcpy(l->kinds, kinds, nslots);
-    l->raw = tp != &PyList_Type && !reserved && nslots > 0
+    l->raw = l->container == LE_CONTAINER_NONE && !reserved && nslots > 0
                  ? 2 + (uintptr_t)nslots
                  : 0;
     for (i = 0; i < (size_t)nslots; i++)
@@ -771,10 +934,21 @@ DEFINEFN uintptr_t
 le_compact_address(le_compact_t *c)
 {
     le_layout_t *l;
+    size_t i;
     if (c->head & LE_COMPACT_TAG)
         return LE_COMPACT_POINTER(c->head);
     l = (le_layout_t *)LE_COMPACT_POINTER(c->head);
-    return l->reserved ? c->slots[l->nslots] : 0;
+    if (l->reserved) {
+        if (c->slots[l->nslots] == 0)
+            c->slots[l->nslots] = (uintptr_t)le_slot_reserve(l->tp);
+        return c->slots[l->nslots];
+    }
+    /* the class's blocks made from now on keep a word for it */
+    if (l->container == LE_CONTAINER_NONE && l->tp != &PyTuple_Type)
+        for (i = 0; i < nlayouts; i++)
+            if (layouts[i]->tp == l->tp)
+                layouts[i]->id_taken = 1;
+    return 0;
 }
 
 DEFINEVAR void *le_compact_pending = NULL;
@@ -899,6 +1073,47 @@ clear_stack_below(void)
     __asm__ volatile("" : : "r"(area) : "memory");
 }
 
+/* The blocks find_cycles kept made real, and their own references to
+   their real objects dropped, so that only the real objects refer to each
+   other, as the garbage CPython's collector finds. Until all are made real
+   no collection runs, nor does a forget free them: a block made real that
+   is still to be dropped is held as compiled code holds one across a call. */
+static void
+cycles_real(void)
+{
+    PyObject **drop;
+    size_t i, n = ncycles;
+    if (n == 0)
+        return;
+    ncycles = 0;
+    drop = malloc(n * sizeof(*drop));
+    if (drop == NULL)
+        return; /* out of memory: freed by the next collection */
+    GC_disable();
+    le_compact_holds++;
+    for (i = 0; i < n; i++) {
+        le_compact_t *c = (le_compact_t *)GC_REVEAL_POINTER(cycles[i]);
+        if (!(c->head & LE_COMPACT_TAG)) {
+            PyObject *r = le_compact_real(c);
+            if (r == NULL)
+                PyErr_Clear(); /* left compact: the collector frees it */
+            Py_XDECREF(r);
+        }
+    }
+    for (i = 0; i < n; i++) {
+        le_compact_t *c = (le_compact_t *)GC_REVEAL_POINTER(cycles[i]);
+        drop[i] = (c->head & LE_COMPACT_TAG)
+                      ? (PyObject *)LE_COMPACT_POINTER(c->head)
+                      : NULL;
+        if (drop[i] != NULL)
+            c->head = LE_COMPACT_TAG;
+    }
+    le_compact_holds--;
+    GC_enable();
+    for (i = 0; i < n; i++) Py_XDECREF(drop[i]);
+    free(drop);
+}
+
 DEFINEFN void
 le_compact_collect(void)
 {
@@ -906,7 +1121,10 @@ le_compact_collect(void)
         return;
     if (!collection_unsafe()) {
         clear_stack_below();
+        keep_cycles = true;
         GC_gcollect();
+        keep_cycles = false;
+        cycles_real();
     }
     le_compact_collect_dead();
 }
@@ -969,11 +1187,16 @@ real_of(le_compact_t *c, to_fill_t **stack, Py_ssize_t *n, Py_ssize_t *cap)
         r = PyList_New(0);
     else if (layout->tp == &PyTuple_Type)
         r = PyTuple_New(layout->nslots);
+    else if (layout->tp == &PySet_Type)
+        r = PySet_New(NULL);
+    else if (layout->tp == &PyFrozenSet_Type)
+        r = PyFrozenSet_New(NULL);
     else if (layout->reserved) {
         /* made at its address, the placeholder's reference taken */
         PyObject *reserved = (PyObject *)c->slots[layout->nslots];
         c->slots[layout->nslots] = 0;
-        r = le_slot_made_at(layout->tp, reserved);
+        r = reserved != NULL ? le_slot_made_at(layout->tp, reserved)
+                             : psyco_object_new_checked(layout->tp);
     }
     else
         r = psyco_object_new_checked(layout->tp);
@@ -1229,6 +1452,8 @@ le_compact_region_free(uintptr_t mark)
             items_free(((le_compact_list_t *)c)->items,
                        ((le_compact_list_t *)c)->allocated,
                        LE_LIST_KIND(LAYOUT_OF(c)));
+        else if (is_set_block(c))
+            set_arrays_free(c);
         GC_FREE(c);
     }
     t->nblocks = first;
@@ -1390,6 +1615,10 @@ tuple_fill(le_compact_t *b, le_layout_t *l, PyObject *obj, to_fill_t **stack,
     return r;
 }
 
+static int
+set_fill(le_compact_set_t *b, PySetObject *so, to_fill_t **stack,
+         Py_ssize_t *n, Py_ssize_t *cap);
+
 /* Every block reached is made real in one pass, with no recursion: each is
    given its real object, which its head then forwards to, before its slots
    are filled, so a cycle ends at a block already made. */
@@ -1410,6 +1639,14 @@ le_compact_real(le_compact_t *c)
         if (l->tp == &PyList_Type) {
             if (list_fill((le_compact_list_t *)b, l, (PyListObject *)obj,
                           &stack, &n, &cap) < 0) {
+                Py_DECREF(r);
+                goto fail;
+            }
+            continue;
+        }
+        if (l->tp == &PySet_Type || l->tp == &PyFrozenSet_Type) {
+            if (set_fill((le_compact_set_t *)b, (PySetObject *)obj, &stack, &n,
+                         &cap) < 0) {
                 Py_DECREF(r);
                 goto fail;
             }
@@ -1564,11 +1801,12 @@ typedef struct {
 
 /* Block c of this thread, which nothing refers to, freed, with each block
    that only it referred to, made after 'mark', which no live local holds,
-   in the order CPython's deallocs would take them: each slot in turn (a
-   list's items last first), a block's before the slot after it. The
-   references they held are kept to drop; a block they leave at zero that may
-   not go is listed (zero_push), but for one a live local holds, noted again as
-   that goes. A freed block's head is a tomb, its count its size in words. */
+   in the order CPython's deallocs would take them: each slot in turn, a
+   list's and a tuple's items last to first, a block's before the slot
+   after it. The references they held are kept to
+   drop; a block they leave at zero that may not go is listed (zero_push),
+   but for one a live local holds, noted again as that goes. A freed
+   block's head is a tomb, its count its size in words. */
 static void
 free_block(thread_blocks_t *t, le_compact_t *c, uintptr_t mark, long nlive,
            uintptr_t *live)
@@ -1577,9 +1815,9 @@ free_block(thread_blocks_t *t, le_compact_t *c, uintptr_t mark, long nlive,
     size_t n = 0, cap = 32;
     le_compact_t *b = c, *child;
     le_layout_t *l = (le_layout_t *)LE_COMPACT_POINTER(b->head);
-    Py_ssize_t s = 0, end;
+    Py_ssize_t s = 0, end, at;
     uintptr_t *words, w;
-    bool list;
+    bool list, backwards;
     for (;;) {
         if (l->ops != NULL) {
             /* closed as its last reference goes, then freed */
@@ -1592,20 +1830,27 @@ free_block(thread_blocks_t *t, le_compact_t *c, uintptr_t mark, long nlive,
             continue;
         }
         list = is_list_block(b);
+        backwards = list || l->tp == &PyTuple_Type;
         if (list)
             end = list_refs(b, &words);
+        else if (l->container == LE_CONTAINER_SET) {
+            /* its owners go with the blocks left at zero, after this */
+            set_drop(b);
+            words = NULL;
+            end = 0;
+        }
         else {
             words = b->slots;
             end = l->nslots;
         }
         for (; s < end; s++) {
-            /* a list's last first, as list_dealloc */
-            w = words[list ? end - 1 - s : s];
+            at = backwards ? end - 1 - s : s;
+            w = words[at];
             if (w == 0)
                 continue;
             if (!list) {
-                words[s] = 0;
-                if (l->kinds[s] != LE_SLOT_OBJECT)
+                words[at] = 0;
+                if (l->kinds[at] != LE_SLOT_OBJECT)
                     continue;
             }
             if (!(w & LE_COMPACT_TAG)) {
@@ -2064,4 +2309,329 @@ le_tuple_item(le_compact_t *c, Py_ssize_t i)
     if (l->kinds[i] == LE_SLOT_OBJECT && (w & LE_COMPACT_TAG))
         return le_compact_real((le_compact_t *)(w - LE_COMPACT_TAG));
     return slot_value(l->kinds[i], w, NULL, NULL, NULL);
+}
+
+/*** Compact sets ***/
+
+DEFINEVAR le_layout_t *le_set_layouts[2];
+
+/* setobject.c's probe: from the key's hash, LINEAR_PROBES entries after
+   each, then on by the perturbed hash */
+#define SET_LINEAR_PROBES 9
+#define SET_PERTURB_SHIFT 5
+
+/* the index of key's entry in 'table', or of the empty entry where it
+   goes, as set_add_entry's and set_insert_clean's probes find it */
+static size_t
+set_find(le_set_entry_t *table, size_t mask, uintptr_t key, Py_hash_t hash)
+{
+    size_t perturb = (size_t)hash, i = (size_t)hash & mask;
+    for (;;) {
+        le_set_entry_t *e = &table[i];
+        int probes = i + SET_LINEAR_PROBES <= mask ? SET_LINEAR_PROBES : 0;
+        do {
+            if (e->hash == -1 || (e->hash == hash && e->key == key))
+                return (size_t)(e - table);
+            e++;
+        } while (probes--);
+        perturb >>= SET_PERTURB_SHIFT;
+        i = (i * 5 + 1 + perturb) & mask;
+    }
+}
+
+/* a table of n entries, all empty, in the collector's heap where 'heap'
+   (else malloc's, for the check at start-up); NULL with a MemoryError */
+static le_set_entry_t *
+set_table_alloc(size_t n, bool heap)
+{
+    le_set_entry_t *t;
+    size_t i;
+    if (n > PY_SSIZE_T_MAX / sizeof(*t)) {
+        PyErr_NoMemory();
+        return NULL;
+    }
+    if (!heap)
+        t = malloc(n * sizeof(*t));
+    else if (collection_unsafe()) {
+        GC_disable();
+        t = GC_MALLOC_ATOMIC(n * sizeof(*t));
+        GC_enable();
+    }
+    else
+        t = GC_MALLOC_ATOMIC(n * sizeof(*t));
+    if (t == NULL) {
+        PyErr_NoMemory();
+        return NULL;
+    }
+    for (i = 0; i < n; i++) t[i].hash = -1;
+    return t;
+}
+
+static void
+set_table_free(le_set_entry_t *t, bool heap)
+{
+    if (heap)
+        GC_FREE(t);
+    else
+        free(t);
+}
+
+/* set_table_resize: the smallest table above 'minused' entries, the keys
+   put in it in the old table's order */
+static int
+set_resize(le_compact_set_t *c, Py_ssize_t minused, bool heap)
+{
+    size_t newsize = LE_SET_MINSIZE, i, j;
+    le_set_entry_t *table;
+    uintptr_t *owners = NULL;
+    while (newsize <= (size_t)minused) newsize <<= 1;
+    table = set_table_alloc(newsize, heap);
+    if (table == NULL)
+        return -1;
+    if (c->owners != NULL) {
+        owners = heap_alloc(newsize * sizeof(uintptr_t));
+        if (owners == NULL) {
+            set_table_free(table, heap);
+            return -1;
+        }
+    }
+    for (i = 0; i <= c->mask; i++) {
+        if (c->table[i].hash == -1)
+            continue;
+        j = set_find(table, newsize - 1, c->table[i].key, c->table[i].hash);
+        table[j] = c->table[i];
+        if (owners != NULL)
+            owners[j] = c->owners[i];
+    }
+    set_table_free(c->table, heap);
+    if (c->owners != NULL)
+        GC_FREE(c->owners);
+    c->table = table;
+    c->owners = owners;
+    c->mask = newsize - 1;
+    return 0;
+}
+
+/* set_add_entry, on a table with no dummies */
+static int
+set_add(le_compact_set_t *c, uintptr_t key, Py_hash_t hash, uintptr_t owner,
+        bool heap)
+{
+    size_t mask = c->mask, i = set_find(c->table, mask, key, hash);
+    if (c->table[i].hash != -1)
+        return 0;
+    if (owner != 0 && c->owners == NULL) {
+        c->owners = heap_alloc((mask + 1) * sizeof(uintptr_t));
+        if (c->owners == NULL)
+            return -1;
+    }
+    c->table[i].hash = hash;
+    c->table[i].key = key;
+    if (owner != 0) {
+        c->owners[i] = owner;
+        le_compact_link(owner);
+    }
+    c->used++;
+    if ((size_t)c->used * 5 < mask * 3)
+        return 0;
+    return set_resize(c, c->used > 50000 ? c->used * 2 : c->used * 4, heap);
+}
+
+DEFINEFN le_compact_set_t *
+le_set_new(le_layout_t *layout)
+{
+    le_compact_set_t *c;
+    le_set_entry_t *table;
+    if (!heap_ready)
+        heap_init();
+    table = set_table_alloc(LE_SET_MINSIZE, true);
+    if (table == NULL)
+        return NULL;
+    c = (le_compact_set_t *)le_compact_new(layout);
+    if (c == NULL) {
+        GC_FREE(table);
+        return NULL;
+    }
+    c->used = 0;
+    c->mask = LE_SET_MINSIZE - 1;
+    c->table = table;
+    c->owners = NULL;
+    return c;
+}
+
+DEFINEFN int
+le_set_add(le_compact_set_t *c, uintptr_t key, Py_hash_t hash, uintptr_t owner)
+{
+    return set_add(c, key, hash, owner, true);
+}
+
+DEFINEFN int
+le_set_lookup(le_compact_set_t *c, uintptr_t key, Py_hash_t hash)
+{
+    return c->table[set_find(c->table, c->mask, key, hash)].hash != -1;
+}
+
+/* long_hash's, for an int of one C long: its value modulo the hash
+   modulus, of its sign; -1 becomes -2 */
+DEFINEFN Py_hash_t
+le_long_hash(long v)
+{
+    uint64_t a = v < 0 ? -(uint64_t)v : (uint64_t)v;
+    Py_hash_t h;
+    a %= (uint64_t)_PyHASH_MODULUS;
+    h = v < 0 ? -(Py_hash_t)a : (Py_hash_t)a;
+    return h == -1 ? -2 : h;
+}
+
+DEFINEFN Py_ssize_t
+le_set_next(le_compact_set_t *c, Py_ssize_t i)
+{
+    for (; (size_t)i <= c->mask; i++)
+        if (c->table[i].hash != -1)
+            return i;
+    return -1;
+}
+
+/* set_merge into an empty set: one resize first where the keys would
+   fill it, then their entries at the same places where the tables are
+   the same size, else each put in the new table in the old one's order */
+DEFINEFN le_compact_set_t *
+le_set_copy(le_compact_set_t *c, le_layout_t *layout)
+{
+    le_compact_set_t *r = le_set_new(layout);
+    size_t i, j;
+    if (r == NULL)
+        return NULL;
+    if (c->used == 0)
+        return r;
+    if ((size_t)c->used * 5 >= r->mask * 3 &&
+        set_resize(r, c->used * 2, true) < 0)
+        return NULL;
+    if (c->owners != NULL) {
+        r->owners = heap_alloc((r->mask + 1) * sizeof(uintptr_t));
+        if (r->owners == NULL)
+            return NULL;
+    }
+    for (i = 0; i <= c->mask; i++) {
+        if (c->table[i].hash == -1)
+            continue;
+        j = r->mask == c->mask ? i
+                               : set_find(r->table, r->mask, c->table[i].key,
+                                          c->table[i].hash);
+        r->table[j] = c->table[i];
+        if (c->owners != NULL && c->owners[i] != 0) {
+            r->owners[j] = c->owners[i];
+            le_compact_link(c->owners[i]);
+        }
+    }
+    r->used = c->used;
+    return r;
+}
+
+DEFINEFN Py_ssize_t
+le_set_sizeof(le_compact_set_t *c)
+{
+    Py_ssize_t n = (Py_ssize_t)(c->mask + 1);
+    return (Py_ssize_t)sizeof(*c) + n * (Py_ssize_t)sizeof(le_set_entry_t) +
+           (c->owners != NULL ? n * (Py_ssize_t)sizeof(uintptr_t) : 0);
+}
+
+/* The real set of block b, empty as PySet_New made it, given b's table:
+   at the same places, so in the same order, each owner made real first
+   at the address its key is; then b drops its arrays. 0, or -1 with an
+   exception. */
+static int
+set_fill(le_compact_set_t *b, PySetObject *so, to_fill_t **stack,
+         Py_ssize_t *n, Py_ssize_t *cap)
+{
+    size_t i, size = b->mask + 1;
+    int r = 0;
+    if (size > PySet_MINSIZE) {
+        setentry *t = PyMem_New(setentry, size);
+        if (t == NULL) {
+            PyErr_NoMemory();
+            return -1;
+        }
+        memset(t, 0, size * sizeof(setentry));
+        so->table = t;
+        so->mask = (Py_ssize_t)size - 1;
+    }
+    for (i = 0; i < size; i++) {
+        PyObject *key;
+        if (b->table[i].hash == -1)
+            continue;
+        if (b->owners != NULL && b->owners[i] != 0 &&
+            real_of((le_compact_t *)(b->owners[i] - LE_COMPACT_TAG), stack, n,
+                    cap) == NULL) {
+            r = -1;
+            break;
+        }
+        key = PyLong_FromLong((long)b->table[i].key);
+        if (key == NULL) {
+            r = -1;
+            break;
+        }
+        so->table[i].hash = b->table[i].hash;
+        so->table[i].key = key;
+        so->fill++;
+        so->used++;
+    }
+    set_arrays_free((le_compact_t *)b);
+    return r;
+}
+
+/* Whether a set this file fills holds its keys at the places and in the
+   order CPython's does: keys added one at a time (colliding, of both
+   signs, past several resizes), and their hashes, against a real set's */
+static bool
+set_rule_matches(void)
+{
+    le_compact_set_t c = {0};
+    PyObject *s = PySet_New(NULL), *it = NULL, *k;
+    size_t i = 0;
+    long j;
+    bool ok = s != NULL;
+    c.mask = LE_SET_MINSIZE - 1;
+    c.table = set_table_alloc(LE_SET_MINSIZE, false);
+    ok = ok && c.table != NULL;
+    for (j = 0; ok && j < 600; j++) {
+        long v = j % 3 == 0   ? j * 8
+                 : j % 3 == 1 ? (j * 2654435761L) % 1000003 - 500000
+                              : -(j << 40);
+        PyObject *o = PyLong_FromLong(v);
+        Py_hash_t h = le_long_hash(v);
+        ok = o != NULL && PyObject_Hash(o) == h && PySet_Add(s, o) == 0 &&
+             set_add(&c, (uintptr_t)v, h, 0, false) == 0;
+        Py_XDECREF(o);
+    }
+    ok = ok && (size_t)((PySetObject *)s)->mask == c.mask &&
+         PySet_GET_SIZE(s) == c.used && (it = PyObject_GetIter(s)) != NULL;
+    while (ok && (k = PyIter_Next(it)) != NULL) {
+        while (i <= c.mask && c.table[i].hash == -1) i++;
+        ok = i <= c.mask && PyLong_AsLong(k) == (long)c.table[i].key;
+        i++;
+        Py_DECREF(k);
+    }
+    Py_XDECREF(it);
+    Py_XDECREF(s);
+    if (c.table != NULL)
+        free(c.table);
+    PyErr_Clear();
+    return ok;
+}
+
+DEFINEFN void
+le_compact_set_init(void)
+{
+    /* a set block's four words, as its layout gives them: no objects */
+    static const unsigned char words[4] = {LE_SLOT_INT, LE_SLOT_INT,
+                                           LE_SLOT_INT, LE_SLOT_INT};
+    if (!set_rule_matches())
+        return;
+    le_set_layouts[0] = le_layout(&PySet_Type, 4, 0, words);
+    le_set_layouts[1] = le_layout(&PyFrozenSet_Type, 4, 0, words);
+    if (le_set_layouts[0] == NULL || le_set_layouts[1] == NULL) {
+        PyErr_Clear();
+        memset(le_set_layouts, 0, sizeof(le_set_layouts));
+    }
 }

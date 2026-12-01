@@ -59,6 +59,7 @@
 #include "../Objects/pdictobject.h"
 #include "../Objects/pfuncobject.h"
 #include "../Objects/plistobject.h"
+#include "../Objects/psetobject.h"
 #include "../Objects/plongobject.h"
 #include "../Objects/pboolobject.h"
 #include "../Objects/pclassobject.h"
@@ -5782,11 +5783,12 @@ exit_function(PsycoObject *po)
         PsycoInstance_ReturnCompact(po, po->pr.val) < 0)
         return NULL;
     if (PycException_Is(po, &EReturn) && mode != GENEXPR_RESUMABLE &&
-        is_virtualtime(po->pr.val->source) &&
+        !is_runtime(po->pr.val->source) &&
         (pattern = psyco_vret_prepare(po, po->pr.val)) != 0) {
         /* returned virtual: no one has seen it, so it is made only where
            something needs the object (x64/iencoding.c); one holding a
-           compact instance keeps this frame's blocks for the caller */
+           compact instance keeps this frame's blocks for the caller. A
+           constant is returned as one too, for the caller to know. */
         if (pattern < 0)
             return NULL;
         retsource = CompileTime_New(pattern);
@@ -7634,8 +7636,7 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
                                          "vv", set, v);
             else
 #endif
-                err = psyco_generic_call(po, PySet_Add, CfCommonIntZeroOk,
-                                         "vv", set, v);
+                err = PsycoSet_Add(po, set, v) ? VINFO_OK : NULL;
             if (err == NULL) {
                 break;
             }
@@ -7877,14 +7878,12 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
             vinfo_t *err;
             vinfo_t *set;
             int i;
-            set = psyco_generic_call(po, PySet_New, CfCommonNewRefPyObject,
-                                     "l", 0L);
+            set = PsycoSet_New(po);
             if (set == NULL) {
                 break;
             }
             for (i = oparg; i > 0; i--) {
-                err = psyco_generic_call(po, PySet_Add, CfCommonIntZeroOk,
-                                         "vv", set, NTOP(i));
+                err = PsycoSet_Add(po, set, NTOP(i)) ? VINFO_OK : NULL;
                 if (err == NULL) {
                     break;
                 }
@@ -11194,7 +11193,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 if (!PsycoInstance_LoopHead(po) ||
                     !psyco_limit_nested_weight_settle(
                         po, &po->vlocals, NWI_NORMAL, NESTED_WEIGHT_END,
-                        PsycoCompact_Settle))
+                        PsycoCompact_SettleAtHead))
                     break;
                 psyco_forget_dead_vars(po, mp, true);
                 PsycoInstance_ForgetDropped(po);

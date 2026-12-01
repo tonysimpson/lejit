@@ -1009,7 +1009,7 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
         po->stack_depth += stack_correction;
     } while (0);
 
-    PUSH_I(-1); /* finfo */
+    PUSH_I8(-1); /* finfo */
     psyco_inc_stackdepth(po);
 
     ABOUT_TO_CALL_SUBFUNCTION(finfo);
@@ -1155,7 +1155,7 @@ psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
     STACK_CORRECTION(stack_correction);
     po->stack_depth += stack_correction;
     PUSH_SOURCE(sframe);
-    PUSH_I(-1); /* finfo */
+    PUSH_I8(-1); /* finfo */
     psyco_inc_stackdepth(po);
     ABOUT_TO_CALL_SUBFUNCTION(finfo);
     finfo->nargs = argcount;
@@ -1577,6 +1577,19 @@ psyco_words_differ_at(PsycoObject *po, const void *a, const void *b)
 }
 
 DEFINEFN
+condition_code_t
+psyco_int32_add_in(PsycoObject *po, vinfo_t *vbase, long offset, long delta)
+{
+    extra_assert(FITS_IN_8BITS(delta));
+    BEGIN_CODE
+    NEED_CC();
+    RTVINFO_IN_REG(vbase);
+    ADD_DO_I8(getreg(vbase->source), offset, delta);
+    END_CODE
+    return CC_L;
+}
+
+DEFINEFN
 void
 psyco_int32_or_in(PsycoObject *po, vinfo_t *vbase, long offset, long bits)
 {
@@ -1748,6 +1761,31 @@ vr_static_object(PyObject *o)
     return false;
 }
 
+/* A constant tuple returned as a pattern of its own, which a compiled
+   caller then knows, instead of reading and counting its items at run
+   time: one whose items are numbers, objects that live for good or such
+   tuples, none of whose lives anything can see (no weak reference, no
+   finaliser), so that the pattern naming it can outlive it. The code that
+   returns it holds it, as does each caller's code compiled for it, so the
+   object a pattern names is alive wherever the pattern is met. Other
+   constants cost the caller little as objects, and a pattern would only
+   compile a second copy of the code after the call. */
+static bool
+vr_lasting_constant(PyObject *o, int level)
+{
+    Py_ssize_t i;
+    if (level > 0 && (vr_static_object(o) || PyLong_CheckExact(o) ||
+                      PyFloat_CheckExact(o) || PyComplex_CheckExact(o)))
+        return true;
+    if (!PyTuple_CheckExact(o) || PyTuple_GET_SIZE(o) == 0 ||
+        level >= VR_DEPTH)
+        return false;
+    for (i = 0; i < PyTuple_GET_SIZE(o); i++)
+        if (!vr_lasting_constant(PyTuple_GET_ITEM(o, i), level + 1))
+            return false;
+    return true;
+}
+
 static bool
 vr_add(struct vr_walk *w, long kind, long value, long extra)
 {
@@ -1776,6 +1814,20 @@ vr_part(struct vr_walk *w, vinfo_t *vi, unsigned char flags)
     else if (w->pflags[j] != flags)
         return false;
     return vr_add(w, VR_PART, j, flags);
+}
+
+/* a known value of an int or float, as a part of its own, so that returns
+   differing only in the numbers they know share a pattern */
+static bool
+vr_known_number(struct vr_walk *w, vinfo_t *vi)
+{
+    int j = w->nparts;
+    if (j == LE_VRET_PARTS)
+        return false;
+    w->parts[j] = vi;
+    w->pflags[j] = 0;
+    w->nparts++;
+    return vr_add(w, VR_PART, j, 0);
 }
 
 static bool
@@ -1836,6 +1888,13 @@ vr_walk(struct vr_walk *w, vinfo_t *vi, bool obj, int level)
                     if (!vr_add(w, VR_CONST,
                                 CompileTime_Get(item->source)->value,
                                 SkFlagPyObj))
+                        return false;
+                    continue;
+                }
+                if (item != NULL && is_compiletime(item->source) &&
+                    ((sv == &psyco_computed_long && i == iLONG_VALUE) ||
+                     (sv == &psyco_computed_float && i == iFLOAT_OB_FVAL))) {
+                    if (!vr_known_number(w, item))
                         return false;
                     continue;
                 }
@@ -1973,7 +2032,14 @@ psyco_vret_prepare(PsycoObject *po, vinfo_t *retval)
     int j;
     w.count = w.nparts = w.nvirtuals = 0;
     w.compact = false;
-    if (!vr_walk(&w, retval, true, 0) || w.nvirtuals == 0)
+    if (is_compiletime(retval->source)) {
+        /* an object, which each caller's code compiled for it holds */
+        long value = CompileTime_Get(retval->source)->value;
+        if (!vr_lasting_constant((PyObject *)value, 0) ||
+            !vr_add(&w, VR_CONST, value, SkFlagPyObj))
+            return 0;
+    }
+    else if (!vr_walk(&w, retval, true, 0) || w.nvirtuals == 0)
         return 0;
     if (w.compact) {
         /* the blocks made under this frame live on in the caller's
