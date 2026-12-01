@@ -183,7 +183,7 @@ computed_promotion(PsycoObject *po, vinfo_t *v)
 
 DEFINEVAR c_promotion_t psyco_nonfixed_promotion;
 DEFINEVAR c_promotion_t psyco_nonfixed_pyobj_promotion;
-/*DEFINEVAR c_promotion_t psyco_nonfixed_promotion_mega;*/
+DEFINEVAR c_promotion_t psyco_nonfixed_promotion_mega;
 DEFINEVAR c_promotion_t psyco_nonfixed_pyobj_promotion_mega;
 DEFINEVAR c_promotion_t psyco_static_type_promotion;
 DEFINEVAR c_promotion_t psyco_interp_pyobj_promotion;
@@ -1430,8 +1430,8 @@ psyco_codegen_init(void)
     psyco_nonfixed_pyobj_promotion.header.compute_fn = &computed_promotion;
     psyco_nonfixed_pyobj_promotion.pflags = PFlagPyObj;
 
-    /*psyco_nonfixed_promotion_mega.header.compute_fn = &computed_promotion;
-      psyco_nonfixed_promotion_mega.pflags = PFlagMegamorphic;*/
+    psyco_nonfixed_promotion_mega.header.compute_fn = &computed_promotion;
+    psyco_nonfixed_promotion_mega.pflags = PFlagMegamorphic;
 
     psyco_nonfixed_pyobj_promotion_mega.header.compute_fn =
         &computed_promotion;

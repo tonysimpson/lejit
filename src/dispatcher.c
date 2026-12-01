@@ -3711,6 +3711,7 @@ psyco_finish_promotion(PsycoObject *po, vinfo_t *fix, int pflags)
         remove_non_compiletime(fix, po);
     switch (pflags) {
         case 0:
+        case PFlagMegamorphic:
         case PFlagPyObj:
         case PFlagPyObj | PFlagMegamorphic:
         case PFlagPyObj | PFlagMegamorphic | PFlagStaticType:

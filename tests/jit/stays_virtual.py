@@ -13,9 +13,11 @@ map object either, and a zip of a generator, a tuple and a range
 and a default (max_key_generator) or set.update() (update_generator); or
 a tree of instances built in a loop and walked, which stays compact, out
 of CPython's heap, even where the eval breaker's handler runs
-(compact_tree), and one returned compact by the function that built it
-(returned_tree); or instances whose id() is taken, compared and offset
-(id_compare), and a tree of them, which stays compact (id_compact_tree).
+(compact_tree), with large ints and floats kept unboxed in their slots
+(compact_tree, compact_floats), and one returned compact by the function
+that built it (returned_tree); or instances whose id() is taken, compared
+and offset (id_compare), and a tree of them, which stays compact
+(id_compact_tree).
 Counts the object
 allocator's allocations outside compiles (testing.c:le_allocs_begin),
 after the loops are warm.
@@ -210,13 +212,32 @@ class Tree:
 def compact_tree(n):
     t = None
     for i in range(n):
-        # small ints: a larger one would be boxed for its slot
-        t = Tree(t, Tree(None, None, i & 7), 1)
+        # ints of any size, kept unboxed in their slots
+        t = Tree(t, Tree(None, None, i * 1000), 1)
     s = 0
     while t is not None:
         s += t.v + t.right.v
         t = t.left
     return s
+
+
+class Body:
+    def __init__(self, x, v, next):
+        self.x = x
+        self.v = v
+        self.next = next
+
+
+def compact_floats(n):
+    b = None
+    for i in range(n):
+        b = Body(i * 0.5, 1.5, b)
+    e = 0.0
+    while b is not None:
+        b.x += b.v * 0.01
+        e += b.x * b.x
+        b = b.next
+    return e
 
 
 def id_compare(n):
@@ -265,7 +286,7 @@ LOOPS = [fast_class, point, id_compare, id_compact_tree, for_generator, sum_gene
          enumerate_generator, map_generator, yield_from, try_generator,
          zip_mixed,
          extend_generator, dict_generator, max_key_generator,
-         update_generator, compact_tree, returned_tree]
+         update_generator, compact_tree, compact_floats, returned_tree]
 failed = 0
 for loop in LOOPS:
     for _ in range(5):

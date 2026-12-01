@@ -1530,24 +1530,56 @@ psyco_words_differ_at(PsycoObject *po, const void *a, const void *b)
 
 DEFINEFN
 void
-psyco_word_or_in(PsycoObject *po, vinfo_t *vbase, long offset, int bits)
+psyco_int32_or_in(PsycoObject *po, vinfo_t *vbase, long offset, long bits)
 {
     BEGIN_CODE
     NEED_CC();
     RTVINFO_IN_REG(vbase);
-    OR_O_I8(getreg(vbase->source), offset, bits);
+    OR_DO_I32(getreg(vbase->source), offset, bits);
     END_CODE
 }
 
 DEFINEFN
 void
-psyco_word_and_in(PsycoObject *po, vinfo_t *vbase, long offset, int bits)
+psyco_int32_and_in(PsycoObject *po, vinfo_t *vbase, long offset, long bits)
 {
     BEGIN_CODE
     NEED_CC();
     RTVINFO_IN_REG(vbase);
-    AND_O_I8(getreg(vbase->source), offset, bits);
+    AND_DO_I32(getreg(vbase->source), offset, bits);
     END_CODE
+}
+
+DEFINEFN
+condition_code_t
+psyco_int32_differs_in(PsycoObject *po, vinfo_t *vbase, long offset,
+                       long value)
+{
+    BEGIN_CODE
+    NEED_CC();
+    RTVINFO_IN_REG(vbase);
+    if (FITS_IN_8BITS(value)) {
+        CMP_I8_DO(value, getreg(vbase->source), offset);
+    }
+    else
+        CMP_I32_DO(value, getreg(vbase->source), offset);
+    END_CODE
+    return CC_NE;
+}
+
+/* the double at 'offset' in the run-time pointer 'vbase', read into an XMM
+   register */
+DEFINEFN
+vinfo_t *
+psyco_double_in(PsycoObject *po, vinfo_t *vbase, long offset)
+{
+    reg_t rg;
+    BEGIN_CODE
+    NEED_FREE_XMM(rg);
+    RTVINFO_IN_REG(vbase);
+    MOVSD_XMM_O(XMM_HW(rg), RUNTIME_REG(vbase), offset);
+    END_CODE
+    return new_rtvinfo(po, rg, false, false);
 }
 
 DEFINEFN
