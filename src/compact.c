@@ -1442,11 +1442,11 @@ typedef struct {
 
 /* Block c of this thread, which nothing refers to, freed, with each block
    that only it referred to, made after 'mark', which no live local holds,
-   in the order CPython's deallocs would take them: each slot in turn, a
-   block's before the slot after it. The references they held are kept to
-   drop; a block they leave at zero that may not go is listed (zero_push),
-   but for one a live local holds, noted again as that goes. A freed
-   block's head is a tomb, its count its size in words. */
+   in the order CPython's deallocs would take them: each slot in turn (a
+   list's items last first), a block's before the slot after it. The
+   references they held are kept to drop; a block they leave at zero that may
+   not go is listed (zero_push), but for one a live local holds, noted again as
+   that goes. A freed block's head is a tomb, its count its size in words. */
 static void
 free_block(thread_blocks_t *t, le_compact_t *c, uintptr_t mark, long nlive,
            uintptr_t *live)
@@ -1467,7 +1467,8 @@ free_block(thread_blocks_t *t, le_compact_t *c, uintptr_t mark, long nlive,
             end = l->nslots;
         }
         for (; s < end; s++) {
-            w = words[s];
+            /* a list's last first, as list_dealloc */
+            w = words[list ? end - 1 - s : s];
             if (w == 0)
                 continue;
             if (!list) {
@@ -1551,13 +1552,24 @@ le_compact_free_dropped(uintptr_t mark, long ndropped, long nlive,
     for (d = 0; d < ndropped; d++) {
         uintptr_t w = words[d];
         le_compact_t *c = (le_compact_t *)(w & ~(uintptr_t)LE_COMPACT_TAG);
-        if ((c->head & LE_COMPACT_TAG) || LE_COMPACT_COUNT(c) != 0)
+        if (LE_COMPACT_COUNT(c) != 0)
             continue;
         /* one the frame didn't make: a caller may hold it */
         if ((w & LE_COMPACT_TAG) && LE_COMPACT_SEQ(c) <= mark)
             continue;
-        if (!is_live(c, nlive, live))
-            free_block(t, c, mark, nlive, live);
+        if (is_live(c, nlive, live))
+            continue;
+        /* made real: nothing reads the block again, so its reference to
+           the real object goes, as le_compact_real_own's does */
+        if (c->head & LE_COMPACT_TAG) {
+            PyObject *o = (PyObject *)LE_COMPACT_POINTER(c->head);
+            if (o != NULL && !(c->head & (LE_COMPACT_HELD | FREED))) {
+                c->head = LE_COMPACT_TAG;
+                early_ref(o);
+            }
+            continue;
+        }
+        free_block(t, c, mark, nlive, live);
     }
     /* what the frees above unlinked too, and the blocks slot stores did:
        a live one is looked at again as its last local goes; another
