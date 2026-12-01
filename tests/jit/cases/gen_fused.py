@@ -165,12 +165,23 @@ def referrers(n):
     return list(holding())
 
 
+def running_holds():
+    held = Held()
+    yield gc.get_referrers(held)
+
+
+# whether CPython's gc finds a running generator, or its frame, holding its
+# locals: some versions don't traverse a running frame
+RUNNING_FOUND = bool(next(running_holds()))
+
+
 CASES = [
     ('values', [(0,), (1,), (4,)], {}),
     ('raises', [(4,)], {}),
     ('finalisers', [(3,)], {}),
     ('lists', [(3,)], {}),
-    ('referrers', [(0,)], {'xfail': 'a generator run fused into its consumer '
-                           'has no generator object for gc.get_referrers() '
-                           'to find holding its locals'}),
+    ('referrers', [(0,)],
+     {'xfail': 'a generator run fused into its consumer has no generator '
+               'object for gc.get_referrers() to find holding its locals'}
+     if RUNNING_FOUND else {}),
 ]
