@@ -3340,11 +3340,56 @@ region_slot(PsycoObject *po)
     return slot;
 }
 
-/* before this frame makes a block: its mark read, if not yet */
+/* how deep reaches() looks */
+#define REACH_DEPTH 32
+
 static bool
-region_mark(PsycoObject *po)
+reaches(vinfo_t *from, vinfo_t *v, int depth)
 {
-    vinfo_t *m = *region_slot(po);
+    int i;
+    if (from == v)
+        return true;
+    if (from == NULL || depth == REACH_DEPTH)
+        return false;
+    for (i = 0; i < from->array->count; i++)
+        if (reaches(from->array->items[i], v, depth + 1))
+            return true;
+    return false;
+}
+
+/* The mark of the region a block made of virtual instance v goes to:
+   that of the frame that made v, which is the outermost of the inlined
+   levels whose own values reach it, or the nearest one it is inlined in
+   that has a mark. Where none is found, the machine frame's. */
+static vinfo_t **
+region_slot_of(PsycoObject *po, vinfo_t *v)
+{
+    int level, owner = 0, i;
+    vinfo_t **slot = NULL;
+    for (level = 0; level <= po->pr.inline_depth; level++) {
+        vinfo_t **items = psyco_level_vlocals(po, level);
+        int n = psyco_level_vlocals_count(po, level);
+        for (i = 0; i < n; i++)
+            if (i != INDEX_LOC_INLINING && reaches(items[i], v, 0))
+                break;
+        if (i < n)
+            break;
+    }
+    if (level <= po->pr.inline_depth)
+        owner = level;
+    for (level = owner; level >= 0; level--) {
+        slot = &psyco_level_vlocals(po, level)[INDEX_LOC_REGION];
+        if (*slot != NULL)
+            break;
+    }
+    return slot;
+}
+
+/* before a block of v is made: the mark of its region read, if not yet */
+static bool
+region_mark(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_t *m = *(v != NULL ? region_slot_of(po, v) : region_slot(po));
     return !region_unmarked(m) || compute_vinfo(m, po);
 }
 
@@ -3353,7 +3398,7 @@ vinfo_t *
 PsycoRegion_Mark(PsycoObject *po)
 {
     vinfo_t *m = *region_slot(po);
-    if (m == NULL || !region_mark(po))
+    if (m == NULL || !region_mark(po, NULL))
         return NULL;
     return m;
 }
@@ -3496,7 +3541,7 @@ instance_compact(PsycoObject *po, vinfo_t *v)
     le_layout_t *layout;
     if (is_runtime(v->array->items[iINST_ADDRESS]->source))
         return compute_vinfo(v, po);
-    if (!region_mark(po))
+    if (!region_mark(po, v))
         return false;
     layout = le_layout(
         tp, n, CompileTime_Get(v->array->items[iINST_ORDER]->source)->value);
