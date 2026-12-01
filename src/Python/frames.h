@@ -14,6 +14,14 @@
 #include "../mechanisms/frames.h"
 #include "../segments.h"
 
+/* the levels of chains a frame walk has marked as running (frames.c),
+   and their marks taken off, for the chain whose top is 'top', as its
+   step ends; where 'escape', each with a frame made for it becomes its
+   generator */
+EXTERNVAR int psyco_gen_chain_marks;
+EXTERNFN void
+psyco_gen_chain_unmark(PyObject *top, int escape);
+
 /* called by psyco_return_barrier as a compiled callee whose frame object
    was kept returns, 'sp' one word below its slot: lets the frame go and
    gives the call's real return address */
