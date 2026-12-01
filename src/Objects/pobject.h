@@ -533,9 +533,10 @@ EXTERNFN bool
 PsycoInstance_AfterCall(PsycoObject *po, vinfo_array_t *args);
 EXTERNFN int
 le_instance_fill(PyObject *obj, Py_ssize_t s, PyObject *value);
-/* At a return: every virtual instance in v made compact, as a call's
-   arguments are (PsycoInstance_MakeCompact), so that a compiled caller is
-   given its block; 1, 0 or -1 likewise. */
+/* At a return of v that reaches a compact instance, the head of a
+   structure of them: every virtual instance in v made compact, as a
+   call's arguments are (PsycoInstance_MakeCompact), so that a compiled
+   caller is given the blocks; 1, 0 or -1 likewise. */
 EXTERNFN int
 PsycoInstance_ReturnCompact(PsycoObject *po, vinfo_t *v);
 

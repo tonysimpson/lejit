@@ -3494,8 +3494,14 @@ DEFINEFN
 int
 PsycoInstance_ReturnCompact(PsycoObject *po, vinfo_t *v)
 {
-    vinfo_array_t *a = array_new(1);
+    vinfo_array_t *a;
     int r;
+    /* where the value reaches none, the caller is mostly given a real
+       object, by C code, a container or a store: made compact here, it
+       would be made twice */
+    if (!has_compact(v, 0, false))
+        return 0;
+    a = array_new(1);
     vinfo_incref(v);
     a->items[0] = v;
     r = PsycoInstance_MakeCompact(po, a);
