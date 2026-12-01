@@ -302,13 +302,24 @@ def returned_as_given(n):
 
 def cycles_counted(n):
     # dead cycles of compact blocks are made real for gc.collect(), which
-    # counts them as CPython's does; the last few may still be on the stack
+    # counts them as CPython's does
     for i in range(n):
         l = []
         t = (l,)
         l.append(t)
     l = t = None
     return gc.collect() >= n
+
+
+def cycle_counted_exactly():
+    # what compiled code left on the stack or in registers doesn't keep it
+    l = []
+    t = (l,)
+    l.append(t)
+    gc.collect()
+    del t
+    del l
+    return gc.collect()
 
 
 class Lock:
@@ -359,5 +370,6 @@ CASES = [
     ('item_outlives_its_list', "[(20,)]", {}),
     ('returned_as_given', "[(50,)]", {}),
     ('cycles_counted', "[(50,)]", {}),
+    ('cycle_counted_exactly', "[()]", {}),
     ('given_to_init', "[(1,), (5,)]", {}),
 ]

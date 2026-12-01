@@ -42,6 +42,9 @@ static bool heap_ready = false;
 static bool dropping = false;    /* in drop_dead */
 static bool drop_asked = false;  /* the pending call is queued */
 static char *scanned_top = NULL; /* the stack top the collector scans */
+/* where the collector's scan of the stack ends instead of its top, while
+   gc.collect() or a lister collects and no frame holds blocks */
+static char *scan_end = NULL;
 
 /* Dead references wait for gc.collect() or the gc functions that list
    objects, or until there are this many, when a pending call drops them:
@@ -144,7 +147,7 @@ stack_top(void)
 static void
 scan_this_stack(void)
 {
-    char *top = stack_top();
+    char *top = scan_end != NULL ? scan_end : stack_top();
     if (top != NULL && top != scanned_top) {
         struct GC_stack_base sb = {top};
         GC_set_stackbottom(NULL, &sb);
@@ -1115,6 +1118,37 @@ cycles_real(void)
     free(drop);
 }
 
+/* A collection that scans only its own frames: called with the
+   callee-saved registers cleared, so that what it scans holds nothing of
+   the frames above */
+static __attribute__((noinline)) void
+collect_own_frames(void)
+{
+    scan_end = __builtin_frame_address(0);
+    GC_gcollect();
+    scan_end = NULL;
+}
+
+/* With no frame holding blocks across a call (le_compact_holds), as at a
+   call of gc.collect() that holds none, nothing on the stack refers to a
+   live block: the words compiled code and the C between left there are
+   stale, and a block they name is dead. The registers compiled code left
+   are cleared too, saved by this frame where the scan doesn't reach. */
+static __attribute__((noinline)) void
+collect_unrooted(void)
+{
+    __asm__ volatile(
+        "xor %%ebx, %%ebx\n\t"
+        "xor %%r12d, %%r12d\n\t"
+        "xor %%r13d, %%r13d\n\t"
+        "xor %%r14d, %%r14d\n\t"
+        "xor %%r15d, %%r15d"
+        :
+        :
+        : "rbx", "r12", "r13", "r14", "r15");
+    collect_own_frames();
+}
+
 DEFINEFN void
 le_compact_collect(void)
 {
@@ -1123,7 +1157,10 @@ le_compact_collect(void)
     if (!collection_unsafe()) {
         clear_stack_below();
         keep_cycles = true;
-        GC_gcollect();
+        if (le_compact_holds == 0)
+            collect_unrooted();
+        else
+            GC_gcollect();
         keep_cycles = false;
         cycles_real();
     }
