@@ -84,7 +84,7 @@ static size_t ndead = 0, dead_cap = 0;
 #define FREED ((uintptr_t)8)
 /* the head of a block freed early (le_compact_free_dropped), kept for
    reuse */
-#define TOMB (LE_COMPACT_TAG | FREED)
+#define TOMB LE_COMPACT_TOMB
 /* a thread's list's entry for a block freed early: skipped, and dropped
    when a collection compacts the list */
 #define HOLE GC_HIDE_POINTER(NULL)
@@ -665,6 +665,23 @@ le_compact_new(le_layout_t *layout)
     if (t == NULL)
         return NULL;
     size = block_size(layout);
+    /* blocks compiled code freed, off the list's end for reuse */
+    while (t->nblocks > 0) {
+        GC_hidden_pointer e = t->blocks[t->nblocks - 1];
+        le_compact_t *f = (le_compact_t *)GC_REVEAL_POINTER(e);
+        size_t fsize;
+        if (e != HOLE) {
+            if (f->head != TOMB)
+                break;
+            fsize = LE_COMPACT_COUNT(f);
+            if (fsize < FREE_SIZES) {
+                memset(f->slots, 0, (fsize - 2) * sizeof(uintptr_t));
+                f->meta = (uintptr_t)free_blocks[fsize];
+                free_blocks[fsize] = f;
+            }
+        }
+        t->nblocks--;
+    }
     if (t->nblocks == t->blocks_cap) {
         size_t more = t->blocks_cap * 2 + 1024;
         GC_hidden_pointer *b = realloc(t->blocks, more * sizeof(*b));
@@ -1172,7 +1189,8 @@ listed_at(thread_blocks_t *t, size_t i, size_t hi)
 
 /* block c, freed, leaves t's list, a hole in its place, and is kept for
    reuse. Blocks are listed in order of seq, mostly without gaps: its place
-   is first looked for where it would be without them. */
+   is first looked for where it would be without them, then among the last
+   few. */
 static void
 unlist(thread_blocks_t *t, le_compact_t *c)
 {
@@ -1188,6 +1206,11 @@ unlist(thread_blocks_t *t, le_compact_t *c)
             goto found;
         }
     }
+    /* most often among the last made */
+    for (lo = n; lo > 0 && lo + 8 > n;)
+        if (t->blocks[--lo] == hidden)
+            goto found;
+    lo = 0;
     while (lo < hi) {
         size_t mid = lo + (hi - lo) / 2, at = listed_at(t, mid, hi);
         uintptr_t at_seq;

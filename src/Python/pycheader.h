@@ -248,11 +248,13 @@ typedef struct {
 
     /* fields after 'blockstack' are not saved in a FrozenPsycoObject */
     /* the blocks of compact instances whose last local went in this
-       instruction, with a bit set in dropped_mine for each the frame made;
+       instruction, with a bit set in dropped_mine for each the frame made
+       and its layout in dropped_raw where that holds no object;
        and whether a slot store may have taken a count to zero
        (Objects/pobject.c:PsycoInstance_Flush). A copy of the state starts
        with none: those it had are freed later. */
     vinfo_t *dropped[LE_DROPPED_MAX];
+    void *dropped_raw[LE_DROPPED_MAX];
     unsigned char ndropped, dropped_mine;
     char unlinked;
     int stack_base;  /* number of items before the stack in LOC_LOCALS_PLUS */

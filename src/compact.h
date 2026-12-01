@@ -83,6 +83,11 @@ EXTERNVAR le_layout_t *le_list_layout;
 #define LE_COMPACT_TAG 1
 #define LE_COMPACT_HELD ((uintptr_t)1 << 61)
 #define LE_COMPACT_FLAGS LE_COMPACT_HELD
+/* the head of a freed block, whose count bits hold its size in words.
+   Compiled code frees a block of raw slots by writing it, leaving the
+   block listed: le_compact_new takes such blocks off the list's end for
+   reuse, and a region's end or the collector frees the others. */
+#define LE_COMPACT_TOMB ((uintptr_t)9)
 /* the layout or real object a head points to: both are aligned to 16
    bytes, leaving its low four bits to tag it, and below 2**48 */
 #define LE_COMPACT_POINTER(head) \

@@ -5397,6 +5397,25 @@ frame_marked(PsycoObject *po)
     return false;
 }
 
+/* the layout of compact instance v where it is known and every slot it
+   has is raw, which compiled code frees by itself; else NULL */
+static le_layout_t *
+raw_layout(vinfo_t *v)
+{
+    vinfo_t *vl = v->array->items[iCOMPACT_LAYOUT];
+    le_layout_t *l;
+    Py_ssize_t s;
+    if (vl == NULL || !is_compiletime(vl->source))
+        return NULL;
+    l = (le_layout_t *)CompileTime_Get(vl->source)->value;
+    if (l == le_list_layout || l->reserved)
+        return NULL;
+    for (s = 0; s < l->nslots; s++)
+        if (l->kinds[s] == LE_SLOT_OBJECT)
+            return NULL;
+    return l;
+}
+
 DEFINEFN
 void
 PsycoInstance_Dropped(PsycoObject *po, vinfo_t *v)
@@ -5418,6 +5437,7 @@ PsycoInstance_Dropped(PsycoObject *po, vinfo_t *v)
     }
     vinfo_incref(b);
     po->pr.dropped[k] = b;
+    po->pr.dropped_raw[k] = raw_layout(v);
     if (mine)
         po->pr.dropped_mine |= 1 << k;
     else
@@ -5466,6 +5486,21 @@ free_mark(PsycoObject *po)
     return m;
 }
 
+/* block, of raw layout l and no longer referred to, freed: its head the
+   tomb, its size in its count, which is zero */
+static bool
+raw_free(PsycoObject *po, vinfo_t *block, le_layout_t *l)
+{
+    vinfo_t *tomb = vinfo_new(CompileTime_New((long)LE_COMPACT_TOMB));
+    bool ok = psyco_put_field_offset(po, block, COMPACT_word,
+                                     offsetof(le_compact_t, head), tomb);
+    vinfo_decref(tomb, po);
+    if (ok)
+        psyco_int32_or_in(po, block, offsetof(le_compact_t, meta),
+                          2 + (long)l->nslots);
+    return ok;
+}
+
 /* the word at 'address', read at run time */
 static vinfo_t *
 global_word(PsycoObject *po, void *address)
@@ -5499,6 +5534,7 @@ bool
 PsycoInstance_Flush(PsycoObject *po)
 {
     vinfo_t *dropped[LE_DROPPED_MAX], *kept[LE_DROPPED_MAX];
+    le_layout_t *raw[LE_DROPPED_MAX];
     vinfo_t *live_items[64], *vmark = NULL;
     int k = po->pr.ndropped, nlive, i, j, n = 0;
     unsigned mine = po->pr.dropped_mine, kept_mine = 0;
@@ -5526,6 +5562,7 @@ PsycoInstance_Flush(PsycoObject *po)
             continue;
         if ((mine >> i) & 1)
             kept_mine |= 1 << n;
+        raw[n] = po->pr.dropped_raw[i];
         kept[n++] = dropped[i];
     }
     vmark = free_mark(po);
@@ -5546,6 +5583,22 @@ PsycoInstance_Flush(PsycoObject *po)
             }
             if (!runtime_condition_t(po, cc))
                 continue;
+        }
+        if (raw[i] != NULL) {
+            /* still compact, of that layout: freed here, nothing to walk */
+            cc = psyco_int32_differs_in(
+                po, kept[i], offsetof(le_compact_t, head), (long)raw[i]);
+            if (cc == CC_ERROR) {
+                ok = false;
+                goto done;
+            }
+            if (runtime_condition_f(po, cc))
+                goto free;
+            if (!raw_free(po, kept[i], raw[i])) {
+                ok = false;
+                goto done;
+            }
+            continue;
         }
         goto free;
     }
