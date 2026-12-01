@@ -34,6 +34,24 @@ def objects(_):
     return 1
 
 
+def read_and_raise(_):
+    sys._getframe(1).f_locals
+    raise KeyError(1)
+
+
+def raised(n):
+    total = 0
+    for i in range(n):
+        p = P(i, i + 1)
+        q = P(p, 2)
+        try:
+            sum(map(read_and_raise, [0]))
+        except KeyError:
+            total += 1
+        total += p.x + q.y + q.x.y
+    return total
+
+
 def held(look, n):
     total = 0
     for i in range(n):
@@ -112,4 +130,5 @@ CASES = [
     ('tiny_stack', [(5,), (50,)], {}),
     ('stack_value', [(5,), (50,)], {}),
     ('arg_made_real', [(5,), (50,)], {}),
+    ('raised', [(5,), (50,)], {}),
 ]
