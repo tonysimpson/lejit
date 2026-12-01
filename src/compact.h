@@ -21,19 +21,21 @@ typedef struct {
     uintptr_t slots[];
 } le_compact_t;
 
-/* What a slot holds. LE_SLOT_OBJECT: NULL (not set), a real object, which
-   the block holds a reference to, or another compact instance with the low
-   bit set. LE_SLOT_INT: a C long, the int's value. LE_SLOT_FLOAT: a
-   double. LE_SLOT_NONE, _TRUE and _FALSE: that object, its word unused.
-   Every kind but LE_SLOT_OBJECT is set and holds no reference. A virtual
-   value of any other kind is boxed, LE_SLOT_OBJECT. */
+/* What a slot holds. LE_SLOT_UNSET: nothing, its word 0. LE_SLOT_OBJECT:
+   a real object, which the block holds a reference to, or another compact
+   instance with the low bit set. LE_SLOT_INT: a C long, the int's value.
+   LE_SLOT_FLOAT: a double. LE_SLOT_NONE, _TRUE and _FALSE: that object,
+   its word unused. Only LE_SLOT_OBJECT holds a reference. A virtual value
+   of any other kind is boxed, LE_SLOT_OBJECT. */
 enum {
     LE_SLOT_OBJECT,
     LE_SLOT_INT,
     LE_SLOT_FLOAT,
     LE_SLOT_NONE,
     LE_SLOT_TRUE,
-    LE_SLOT_FALSE
+    LE_SLOT_FALSE,
+    LE_SLOT_UNSET,
+    LE_SLOT_KINDS
 };
 #define LE_LAYOUT_SLOTS_MAX 16 /* the order packs a slot in 4 bits */
 
@@ -43,17 +45,19 @@ enum {
    class's (Objects/pobject.c:layout_slot), 'order' the order they were set
    in, as CPython's instance dict keeps it: 0 for slot order, else the
    slots packed 4 bits each, first set first; 'kinds' each slot's
-   LE_SLOT_... A store of another kind into a slot gives the block another
-   layout (le_layout_widen); other blocks keep theirs. 'reserved' is 1
-   where id() took the instance's address while it was virtual: the word
-   after its slots then holds the placeholder at that address
-   (idslots.c), with its reference, until it is made real there. */
+   LE_SLOT_... A store into an unset slot, or of another kind, gives the
+   block another layout (le_layout_store), found again from 'next', by
+   slot and kind stored (0 until first asked for); other blocks keep
+   theirs. 'reserved' is 1 where id() took the instance's address while it
+   was virtual: the word after its slots then holds the placeholder at that
+   address (idslots.c), with its reference, until it is made real there. */
 typedef struct {
     PyTypeObject *tp;
     Py_ssize_t nslots;
     uintptr_t order;
     uintptr_t reserved;
     unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
+    uint32_t next[LE_LAYOUT_SLOTS_MAX][LE_SLOT_KINDS];
 } le_layout_t;
 
 /* A compact list: a block of le_list_layout, with its own item array, so
@@ -79,14 +83,15 @@ EXTERNVAR le_layout_t *le_list_layout;
    bytes, leaving its low four bits to tag it, and below 2**48 */
 #define LE_COMPACT_POINTER(head) \
     ((head) & ((((uintptr_t)1 << 48) - 1) & ~(uintptr_t)15))
-/* whether slot s of block c with layout l is set */
-#define LE_SLOT_SET(l, c, s) \
-    ((l)->kinds[s] != LE_SLOT_OBJECT || (c)->slots[s] != 0)
+/* whether slot s of a block with layout l is set */
+#define LE_SLOT_SET(l, s) ((l)->kinds[s] != LE_SLOT_UNSET)
 
 /* le_layout: the layout of tp with nslots slots set in 'order', of
-   'kinds' (nslots of them); NULL with a MemoryError. le_layout_widen: l
-   with slot s of kind 'kind'. le_compact_new: a block of that layout, its
-   slots unset; NULL with a MemoryError. le_compact_real: the real object of a
+   'kinds' (nslots of them); NULL with a MemoryError. le_layout_store: the
+   layout a block of layout l has once a value of kind 'kind' is stored in
+   its slot s, set last in the order where it was unset; NULL with a
+   MemoryError. le_compact_new: a block of that layout, its slot words 0;
+   NULL with a MemoryError. le_compact_real: the real object of a
    compact instance, made with every compact instance it reaches, a new
    reference; NULL with an exception. le_compact_collect: frees the dead
    compact instances, dropping the references they held (gc.collect() and
@@ -120,7 +125,7 @@ EXTERNFN le_layout_t *
 le_layout(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
           const unsigned char *kinds);
 EXTERNFN le_layout_t *
-le_layout_widen(le_layout_t *l, Py_ssize_t s, int kind);
+le_layout_store(le_layout_t *l, Py_ssize_t s, int kind);
 /* le_layout_reserved: the layout like 'l' with a reserved address; NULL
    with a MemoryError. le_compact_address: the address block c's object
    has, or will have once real, or 0 where none is reserved. */
