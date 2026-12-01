@@ -366,6 +366,8 @@ typedef struct frame_runtime_s {
     /* ceval ran the real frame on to its end and popped it
        (psyco_resume_run) */
     int popped;
+    /* run on a generator's frame (psyco_frame_start_register_gen) */
+    int on_gen;
     stack_frame_info_t ***psy_frames_start;
     PyCodeObject *psy_code;
     PyObject *psy_globals;
@@ -380,9 +382,9 @@ typedef struct frame_runtime_s {
                         or NULL if not found yet */
     struct frame_runtime_s *next; /* the next outer one */
     /* the next run of any thread whose frame hashes alike (frames.c:
-       psyco_frame_start_get) */
+       psyco_frame_start_get), unless on_gen */
     struct frame_runtime_s *same_hash;
-    FrameRuntime_list_t *list; /* its thread's frame_runs */
+    FrameRuntime_list_t *list; /* its thread's frame_runs, unless on_gen */
 } FrameRuntime;
 
 /* The locals of a resumable generator's frame 'f' that its compiled run
@@ -413,6 +415,12 @@ psyco_resume_run_coro(struct resume_s *st, long lasti, long nstack, long level,
 EXTERNFN void
 psyco_frame_start_register(FrameRuntime *fr, le_frame_t *f,
                            stack_frame_info_t ***psy_frames_start);
+/* the same for a run on the generator's frame 'f' (eval_hook.c:face_run,
+   chain_run), which starts at every step from C: not hashed, it is found
+   by a scan of this thread's runs (frames.c:gen_run_of) */
+EXTERNFN void
+psyco_frame_start_register_gen(FrameRuntime *fr, le_frame_t *f,
+                               stack_frame_info_t ***psy_frames_start);
 /* the same for a frameless run of func's code */
 EXTERNFN void
 psyco_frame_start_register_frameless(FrameRuntime *fr, PyThreadState *ts,

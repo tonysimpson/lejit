@@ -398,6 +398,22 @@ runs_hashed(le_frame_t *f)
     return &runs_by_frame[((a >> 4) ^ (a >> 14)) % RUN_HASHES];
 }
 
+/* the run on the generator's frame 'f', or NULL: such a run starts and
+   ends at every step of a generator from C, which a hash made a fifth
+   dearer, so it is found in this thread's list of runs instead, which
+   has one for each call into compiled code from C that hasn't returned */
+static FrameRuntime *
+gen_run_of(le_frame_t *f)
+{
+    FrameRuntime *fr;
+    if (!le_frame_is_gen(f))
+        return NULL;
+    for (fr = frame_runs; fr != NULL; fr = fr->next)
+        if (fr->frame == f && fr->on_gen)
+            return fr;
+    return NULL;
+}
+
 /* a run with no real frame of its own, not one whose frame ceval popped */
 static bool
 run_frameless(const FrameRuntime *fr)
@@ -425,7 +441,7 @@ static void
 run_unhash(FrameRuntime *fr)
 {
     FrameRuntime **p;
-    if (fr->popped)
+    if (fr->popped || fr->on_gen)
         return;
     for (p = runs_hashed(run_key(fr)); *p != fr;) p = &(*p)->same_hash;
     *p = fr->same_hash;
@@ -449,7 +465,7 @@ run_at(le_frame_t *f)
             ((fr->frame != NULL && fr->frame == f) ||
              frameless_entered_at(fr, f)))
             return fr;
-    return NULL;
+    return f == NULL ? NULL : gen_run_of(f);
 }
 
 static le_frame_t *
@@ -533,16 +549,18 @@ innermost_run(void)
     return fr != NULL && fr->frame != NULL && fr->frame != f ? NULL : fr;
 }
 
-static void
+/* inlined in each: a call cost a step from C a fifth of its registration */
+static inline __attribute__((always_inline)) void
 run_register(FrameRuntime *fr, le_frame_t *f, le_frame_t *back,
              PyFunctionObject *func, stack_frame_info_t ***psy_frames_start,
-             PyCodeObject *co, PyObject *globals)
+             PyCodeObject *co, PyObject *globals, bool on_gen)
 {
     fr->frame = f;
     fr->back = back;
     fr->func = func;
     fr->root_own = NULL;
     fr->popped = 0;
+    fr->on_gen = on_gen;
     fr->psy_frames_start = psy_frames_start;
     fr->psy_code = co;
     fr->psy_globals = globals;
@@ -554,9 +572,11 @@ run_register(FrameRuntime *fr, le_frame_t *f, le_frame_t *back,
     fr->word = NULL;
     fr->next = frame_runs;
     frame_runs = fr;
-    fr->list = &frame_runs;
-    fr->same_hash = *runs_hashed(run_key(fr));
-    *runs_hashed(run_key(fr)) = fr;
+    if (!on_gen) {
+        fr->list = &frame_runs;
+        fr->same_hash = *runs_hashed(run_key(fr));
+        *runs_hashed(run_key(fr)) = fr;
+    }
     if (fr->next == NULL && !runs_listed) {
         runs_list();
 #if LE_STACK_SEGMENTS
@@ -570,7 +590,15 @@ psyco_frame_start_register(FrameRuntime *fr, le_frame_t *f,
                            stack_frame_info_t ***psy_frames_start)
 {
     run_register(fr, f, NULL, NULL, psy_frames_start, le_frame_code(f),
-                 le_frame_globals(f));
+                 le_frame_globals(f), false);
+}
+
+DEFINEFN void
+psyco_frame_start_register_gen(FrameRuntime *fr, le_frame_t *f,
+                               stack_frame_info_t ***psy_frames_start)
+{
+    run_register(fr, f, NULL, NULL, psy_frames_start, le_frame_code(f),
+                 le_frame_globals(f), true);
 }
 
 DEFINEFN void
@@ -581,7 +609,7 @@ psyco_frame_start_register_frameless(FrameRuntime *fr, PyThreadState *ts,
     fr->ts = ts;
     run_register(fr, NULL, complete_frame(le_frame_current(fr->ts)), func,
                  psy_frames_start, (PyCodeObject *)func->func_code,
-                 func->func_globals);
+                 func->func_globals, false);
     nframeless++;
 }
 
@@ -638,24 +666,14 @@ psyco_frame_start_get(le_frame_t *f)
     for (fr = *runs_hashed(f); fr != NULL; fr = fr->same_hash)
         if (fr->frame == f && f != NULL && fr->list == &frame_runs)
             return fr;
-    return NULL;
+    return f == NULL ? NULL : gen_run_of(f);
 }
 
-DEFINEFN void
-psyco_frame_start_unregister(FrameRuntime *fr)
+/* the end of what walkers gave the run 'fr' that ends */
+static __attribute__((noinline)) void
+run_given_end(FrameRuntime *fr)
 {
     int i;
-    /* fr is the innermost unless the C stack was switched under it */
-    if (frame_runs == fr)
-        frame_runs = fr->next;
-    else {
-        FrameRuntime **p = &frame_runs;
-        while (*p != fr) p = &(*p)->next;
-        *p = fr->next;
-    }
-    run_unhash(fr);
-    if (run_frameless(fr))
-        nframeless--;
     if (fr->root_own != NULL)
         root_ended(fr);
     if (fr->walked != NULL)
@@ -669,6 +687,28 @@ psyco_frame_start_unregister(FrameRuntime *fr)
     psyco_frames_written--;
     for (i = 0; i < fr->n_entry_locals; i++) Py_XDECREF(fr->entry_locals[i]);
     PyMem_Free(fr->entry_locals);
+}
+
+DEFINEFN void
+psyco_frame_start_unregister(FrameRuntime *fr)
+{
+    /* fr is the innermost unless the C stack was switched under it */
+    if (frame_runs == fr)
+        frame_runs = fr->next;
+    else {
+        FrameRuntime **p = &frame_runs;
+        while (*p != fr) p = &(*p)->next;
+        *p = fr->next;
+    }
+    if (!fr->on_gen) {
+        run_unhash(fr);
+        if (run_frameless(fr))
+            nframeless--;
+    }
+    /* what walkers gave the run, seldom: tested at once */
+    if (((uintptr_t)fr->root_own | (uintptr_t)fr->walked |
+         (uintptr_t)fr->entry_locals | (unsigned)fr->exposed) != 0)
+        run_given_end(fr);
 }
 
 static PyObject ***
