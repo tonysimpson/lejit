@@ -481,11 +481,6 @@ def freed_after_exception(n):
     return k, sorted(DELETED)
 
 
-# walk's list is compact: the items it holds die at its region's end, not
-# when it is dropped
-LIST_ITEMS_LATE = {'xfail': "a compact list's items die at its region's "
-                            "end, not when it is dropped"}
-
 CASES = [
     ('built', "[(0,), (1,), (2,), (3,), (50,)]", {}),
     ('tree', "[(0,), (1,), (2,), (30,)]", {}),
@@ -512,7 +507,7 @@ CASES = [
     ('freed_at_callee_return', "[(3,), (20,)]", {}),
     ('weakref_callbacks', "[(3,), (20,)]", {}),
     ('returned_compact', "[(3,), (20,)]", {}),
-    ('returned_nested', "[(3,), (20,)]", LIST_ITEMS_LATE),
-    ('returned_to_c', "[(3,), (20,)]", LIST_ITEMS_LATE),
+    ('returned_nested', "[(3,), (20,)]", {}),
+    ('returned_to_c', "[(3,), (20,)]", {}),
     ('freed_after_exception', "[(3,), (20,)]", {}),
 ]

@@ -141,13 +141,37 @@ vlist_compact(PsycoObject *po, vinfo_t *v, Py_ssize_t allocated)
     return true;
 }
 
+/* whether v is an instance compiled code keeps out of CPython's heap */
+static bool
+held_instance(vinfo_t *v)
+{
+    int i;
+    if (PsycoInstance_IsVirtual(v) || PsycoInstance_IsCompact(v))
+        return true;
+    if (PsycoList_IsVirtual(v))
+        for (i = vlist_length(v); i--;)
+            if (held_instance(v->array->items[VLIST_ITEMS + i]))
+                return true;
+    return false;
+}
+
+/* virtual list v made compact if it holds such an instance or is about to
+   ('item'), else real: a list of real objects only is cheaper real, as
+   CPython frees it as soon as it dies */
+static bool
+vlist_settle(PsycoObject *po, vinfo_t *v, vinfo_t *item)
+{
+    if (le_list_layout == NULL || vlist_length(v) > CLIST_WORDS_MAX ||
+        !((item != NULL && held_instance(item)) || held_instance(v)))
+        return compute_vinfo(v, po);
+    return vlist_compact(po, v, vlist_length(v));
+}
+
 DEFINEFN
 bool
 PsycoList_Compact(PsycoObject *po, vinfo_t *v)
 {
-    if (le_list_layout == NULL || vlist_length(v) > CLIST_WORDS_MAX)
-        return compute_vinfo(v, po);
-    return vlist_compact(po, v, vlist_length(v));
+    return vlist_settle(po, v, NULL);
 }
 
 /* whether compact list v is still compact on this path: 1; 0 where C code
@@ -889,7 +913,7 @@ plist_item(PsycoObject *po, vinfo_t *a, vinfo_t *i)
     vinfo_t *result;
 
     if (PsycoList_IsVirtual(a) && !is_compiletime(i->source) &&
-        le_list_layout != NULL && !PsycoList_Compact(po, a))
+        !PsycoList_Compact(po, a))
         return NULL;
     if (PsycoInstance_IsCompact(a)) {
         switch (clist_live(po, a)) {
@@ -954,7 +978,7 @@ plist_ass_item(PsycoObject *po, vinfo_t *a, vinfo_t *i, vinfo_t *v)
     if (!PsycoList_ForcePieces(po, NULL))
         return NULL;
     if (PsycoList_IsVirtual(a) && !is_compiletime(i->source) &&
-        le_list_layout != NULL && !PsycoList_Compact(po, a))
+        !PsycoList_Compact(po, a))
         return NULL;
     if (PsycoInstance_IsCompact(a)) {
         /* making v compact or real may run code: before the test */
@@ -1066,8 +1090,7 @@ DEFINEFN
 bool
 PsycoList_Append(PsycoObject *po, vinfo_t *v, vinfo_t *vitem)
 {
-    if (PsycoList_IsVirtual(v) && le_list_layout != NULL &&
-        !PsycoList_Compact(po, v))
+    if (PsycoList_IsVirtual(v) && !vlist_settle(po, v, vitem))
         return false;
     if (PsycoInstance_IsCompact(v)) {
         /* making the item compact or real may run code: before the test */
@@ -1094,36 +1117,6 @@ PsycoList_Append(PsycoObject *po, vinfo_t *v, vinfo_t *vitem)
 /* LIST_EXTEND of a constant tuple into an empty virtual list (a list
    display of constants): the list made compact with the items, with the
    room CPython's extend leaves, found by doing it on a real list now */
-DEFINEFN
-int
-PsycoList_ExtendConstant(PsycoObject *po, vinfo_t *list, PyObject *tuple)
-{
-    Py_ssize_t i, n = PyTuple_GET_SIZE(tuple), allocated;
-    PyObject *probe, *none;
-    if (le_list_layout == NULL || !PsycoList_IsVirtual(list) ||
-        vlist_length(list) != 0 || n > CLIST_WORDS_MAX)
-        return 0;
-    probe = PyList_New(0);
-    if (probe == NULL)
-        OUT_OF_MEMORY();
-    none = _PyList_Extend((PyListObject *)probe, tuple);
-    if (none == NULL)
-        OUT_OF_MEMORY();
-    Py_DECREF(none);
-    allocated = ((PyListObject *)probe)->allocated;
-    Py_DECREF(probe);
-    vinfo_array_grow(list, VLIST_ITEMS + (int)n);
-    for (i = 0; i < n; i++) {
-        PyObject *o = PyTuple_GET_ITEM(tuple, i);
-        Py_INCREF(o);
-        list->array->items[VLIST_ITEMS + i] =
-            vinfo_new(CompileTime_NewSk(sk_new((long)o, SkFlagPyObj)));
-    }
-    vinfo_setitem(po, list, iVAR_SIZE,
-                  vinfo_new(CompileTime_NewSk(sk_new(n, SkFlagFixed))));
-    return vlist_compact(po, list, allocated) ? 1 : -1;
-}
-
 /* list_subscript's slice case with step 1, after PySlice_Unpack */
 static PyObject *
 cimpl_list_slice(PyObject *self, Py_ssize_t start, Py_ssize_t stop)

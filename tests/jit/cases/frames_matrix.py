@@ -225,20 +225,6 @@ def kind_resumed(n):
             [raised_frame(resumed, i, True) for i in range(n)])
 
 
-def _hides_locals():
-    marker = [0]
-    yield marker in gc.get_referents(sys._getframe())
-
-
-# where a running generator's frame object doesn't list its locals, LeJIT's
-# lists them once a loop holding a compact block steps the generator: the
-# frame object owns its frame while the generator runs
-GEN_FRAME_OWNED = ({'xfail': "a generator stepped in a loop that holds a "
-                             "compact block has its frame owned by the "
-                             "frame object while it runs"}
-                   if not next(_hides_locals()) else {})
-
-
 CASES = [
     ('kind_callee', [(3,)], {}),
     ('kind_inlined', [(3,)], {}),
@@ -246,7 +232,7 @@ CASES = [
     ('kind_frameless', [(3,)], {'checked': 'needs lejit._core._run_frameless'}),
     ('kind_gen_from_c', [(3,)], {}),
     ('kind_gen_record', [(3,)], {}),
-    ('kind_gen_in_loop', [(3,)], GEN_FRAME_OWNED),
+    ('kind_gen_in_loop', [(3,)], {}),
     ('kind_catching', [(3,)], {}),
     ('kind_resumed', [(3,)], {}),
 ]

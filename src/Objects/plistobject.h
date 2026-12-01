@@ -35,20 +35,17 @@ EXTERNFN vinfo_t *
 plist_item(PsycoObject *po, vinfo_t *a, vinfo_t *i);
 
 /* Compact lists (plistobject.c). PsycoList_IsVirtual: whether v is a short
-   virtual list. PsycoList_Compact: virtual list v made compact (real where
-   lists aren't made compact); false on an error. PsycoList_Unpack: the n items
-   of a virtual or compact list into 'out', new references: 1; 0 where it can't
-   (other lengths, other lists), -1 on an error. PsycoList_ExtendConstant:
-   LIST_EXTEND of constant tuple into an empty virtual list: 1, 0 where it
-   isn't that, -1. */
+   virtual list. PsycoList_Compact: virtual list v made compact where it
+   holds a virtual or compact instance, else real; false on an error.
+   PsycoList_Unpack: the n items of a virtual or compact list into 'out',
+   new references: 1; 0 where it can't (other lengths, other lists), -1 on
+   an error. */
 EXTERNFN bool
 PsycoList_IsVirtual(vinfo_t *v);
 EXTERNFN bool
 PsycoList_Compact(PsycoObject *po, vinfo_t *v);
 EXTERNFN int
 PsycoList_Unpack(PsycoObject *po, vinfo_t *list, int n, vinfo_array_t *out);
-EXTERNFN int
-PsycoList_ExtendConstant(PsycoObject *po, vinfo_t *list, PyObject *tuple);
 
 /* make every pieces list (plistobject.c) but 'keep' into a real list,
    before code that can run Python or change a list */

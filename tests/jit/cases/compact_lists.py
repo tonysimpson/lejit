@@ -30,17 +30,19 @@ def comprehension(n):
 
 
 def indexed(n):
-    xs = []
+    # a list goes compact only once it holds an instance
+    xs = [Node(-1, -1)]
     for i in range(n):
         xs.append(i)
-    for i in range(n):
+    for i in range(1, n + 1):
         xs[i] = xs[i] * 2 + xs[-1]
+    xs[0] = xs[0].x
     try:
-        xs[n] = 0
+        xs[n + 1] = 0
     except IndexError as e:
         err = str(e)
     try:
-        xs[n]
+        xs[n + 1]
     except IndexError as e:
         err += str(e)
     return xs, xs[-1], err
@@ -109,11 +111,13 @@ def given_to_c(n):
 
 
 def grown_during_loop(n):
-    xs = []
+    xs = [Node(-1, -1)]
     for i in range(4):
         xs.append(i)
     seen = []
     for x in xs:
+        if x.__class__ is Node:
+            x = x.x
         seen.append(x)
         if len(seen) < n:
             xs.append(x + 10)
@@ -202,7 +206,7 @@ def referrers(n):
 
 
 def sizes(n):
-    xs = []
+    xs = [Node(-1, -1)]
     for i in range(n):
         xs.append(i)
     real = list(xs)
@@ -223,7 +227,7 @@ class Finalised:
 
 
 def frees_at_return(n):
-    xs = []
+    xs = [Node(-1, -1)]
     for i in range(n):
         xs.append(Finalised(i))
     return len(xs)

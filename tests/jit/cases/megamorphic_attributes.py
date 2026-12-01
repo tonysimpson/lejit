@@ -373,8 +373,6 @@ CASES = [
     ('getter_arity', [(2,)], {}),
     ('getter_raises', [(2,)], {}),
     ('known_property', [(20,)], {}),
-    ('classes_die', [(5,)],
-     {'warmup': (20, "its sites go on compiling for some rounds as "
-                     "classes come and go")}),
+    ('classes_die', [(5,)], {}),
     ('type_cache_emptied', [(4,)], {'clear_type_cache': 'empties it in its calls'}),
 ]
