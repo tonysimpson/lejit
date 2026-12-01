@@ -1967,6 +1967,22 @@ le_compact_drop(le_compact_t *c)
 }
 
 DEFINEFN void
+le_compact_close_dropped(le_compact_t *c)
+{
+    thread_blocks_t *t = mine;
+    if (c->head & LE_COMPACT_TAG) {
+        PyObject *o = (PyObject *)LE_COMPACT_POINTER(c->head);
+        if (o != NULL && !(c->head & (LE_COMPACT_HELD | FREED))) {
+            c->head = LE_COMPACT_TAG;
+            Py_DECREF(o);
+        }
+        return;
+    }
+    if (t != NULL)
+        close_own(t, c, LAYOUT_OF(c));
+}
+
+DEFINEFN void
 le_compact_free_dropped(uintptr_t mark, long ndropped, long nlive,
                         uintptr_t *words)
 {

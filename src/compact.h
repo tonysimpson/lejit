@@ -269,6 +269,12 @@ le_compact_type_own(PyTypeObject *tp);
    was its last, it is closed and freed now, or its real object let go */
 EXTERNFN void
 le_compact_drop(le_compact_t *c);
+/* le_compact_close_dropped: block c of such a layout, which compiled code
+   made, at count zero, that no local of the frame holds any more: closed
+   and freed now, or its real object let go, as le_compact_free_dropped
+   would */
+EXTERNFN void
+le_compact_close_dropped(le_compact_t *c);
 EXTERNFN uintptr_t
 le_compact_address(le_compact_t *c);
 EXTERNFN le_compact_t *

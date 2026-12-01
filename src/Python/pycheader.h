@@ -258,13 +258,14 @@ typedef struct {
     /* the blocks of compact instances whose last local went in this
        instruction, with a bit set in dropped_mine for each the frame made
        and its layout in dropped_layout where that is known and of an
-       instance's block (not a list's, nor reserved);
+       instance's block (not a list's, nor reserved), a bit in dropped_own
+       for one of a layout its own code closes (compact.h:le_block_ops_t);
        and whether a slot store may have taken a count to zero
        (Objects/pobject.c:PsycoInstance_Flush). A copy of the state starts
        with none: those it had are freed later. */
     vinfo_t *dropped[LE_DROPPED_MAX];
     void *dropped_layout[LE_DROPPED_MAX];
-    unsigned char ndropped, dropped_mine;
+    unsigned char ndropped, dropped_mine, dropped_own;
     char unlinked;
     int stack_base;  /* number of items before the stack in LOC_LOCALS_PLUS */
     int stack_level; /* see note below */

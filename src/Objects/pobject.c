@@ -5804,6 +5804,10 @@ PsycoInstance_Dropped(PsycoObject *po, vinfo_t *v)
         po->pr.dropped_mine |= 1 << k;
     else
         po->pr.dropped_mine &= ~(1 << k);
+    if (compact_own_layout(v))
+        po->pr.dropped_own |= 1 << k;
+    else
+        po->pr.dropped_own &= ~(1 << k);
     po->pr.ndropped = k + 1;
 }
 
@@ -6166,6 +6170,7 @@ PsycoInstance_Flush(PsycoObject *po)
     vinfo_t *live_items[64], *vmark = NULL;
     int k = po->pr.ndropped, nlive, i, j, n = 0;
     unsigned mine = po->pr.dropped_mine, kept_mine = 0;
+    unsigned owns = po->pr.dropped_own, kept_own = 0;
     bool unlinked = po->pr.unlinked, deep = false, ok = true;
     condition_code_t cc;
     vinfo_array_t *words;
@@ -6191,6 +6196,8 @@ PsycoInstance_Flush(PsycoObject *po)
         if ((mine >> i) & 1)
             kept_mine |= 1 << n;
         raw[n] = po->pr.dropped_layout[i];
+        if ((owns >> i) & 1)
+            kept_own |= 1 << n;
         kept[n++] = dropped[i];
     }
     vmark = free_mark(po);
@@ -6212,7 +6219,7 @@ PsycoInstance_Flush(PsycoObject *po)
             if (!runtime_condition_t(po, cc))
                 continue;
         }
-        if (raw[i] != NULL) {
+        if (raw[i] != NULL || ((kept_own & kept_mine) >> i & 1)) {
             /* another value of the frame may be the same block, as a
                callee may return the block it was given: one a live local
                holds is freed as that goes */
@@ -6229,6 +6236,16 @@ PsycoInstance_Flush(PsycoObject *po)
             }
             if (j < nlive)
                 continue;
+        }
+        if ((kept_own & kept_mine) >> i & 1) {
+            /* one of its own code's layouts, which closes it */
+            if (psyco_generic_call(po, le_compact_close_dropped,
+                                   CfNoReturnValue | CfNoPython, "v",
+                                   kept[i]) == NULL) {
+                ok = false;
+                goto done;
+            }
+            continue;
         }
         if (raw[i] != NULL && raw[i]->raw != 0) {
             /* still compact, of that layout: freed here, nothing to walk */
