@@ -208,6 +208,10 @@ typedef struct {
     char go_interpreted;    /* the frame goes on in ceval from the next
                                instruction: a type-promotion site's
                                megamorphic version (Psyco_NeedType) */
+    char thrown;            /* a generator's entry for a throw() at its
+                               place: the exception set as it is entered
+                               is raised there, before any instruction
+                               (eval_hook.c:face_step) */
     char ex_call;           /* the call being compiled is an f(*a, **kw)
                                call of a Python function, whose frame is
                                counted without the recursion limit's test

@@ -64,13 +64,19 @@ def _squares(n):
 def _echo():
     total = 0
     while True:
-        total += yield total
+        sent = yield total
+        if sent is None:
+            return
+        total += sent
 
 
 def _generators(n):
+    # run to its end: closing it paused throws GeneratorExit in where close
+    # runs the frame, and that traceback has a frame object, CPython's too
     g = _echo()
     next(g)
     sent = [g.send(i) for i in range(n)]
+    sent.append(next(g, 'end'))
     return sum(_squares(n)), list(_squares(n)), sent
 
 

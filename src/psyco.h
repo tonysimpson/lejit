@@ -619,6 +619,9 @@ typedef struct le_gen_layout_s {
        from the system allocator cost bm_generators 1.3% more instructions
        on 3.11 */
     CodeBufferObject **blocks;
+    /* as 'blocks', for the entries that raise the exception a throw() or
+       close() sets at a place; NULL until the code is first thrown into */
+    CodeBufferObject **throws;
     code_t *entries[1];
 } le_gen_layout_t;
 /* the layout of 'co' (record 'x'), made if the code is a resumable
