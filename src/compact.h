@@ -123,14 +123,18 @@ EXTERNVAR le_layout_t *le_list_layouts[LE_LIST_KINDS];
    the gc functions that list objects call it first);
    le_compact_collect_dead, those found dead by the last collection only.
    le_compact_forget: the blocks made real drop their real objects, where
-   the frame calling it holds no compact instance, but, while a frame is
-   in a compiled call holding compact instances, those marked held or
-   linked. */
+   the frame calling it holds no compact instance, but those marked held,
+   and, while a frame is in a compiled call holding compact instances that
+   may refer to others (le_compact_link_holds), those linked. */
 /* How many frames, of every thread, are in a compiled call holding
    compact instances across it, counted by compiled code around the call
    (x64/iencoding.c:psyco_call_psyco). While any are, a collection that
    might not see one of their stacks doesn't happen. */
 EXTERNVAR long le_compact_holds;
+/* Of those, how many may read a block through another's slot after the
+   call: all but frames that hold only lists of raw items they made
+   (pobject.c:PsycoInstance_HoldsLinks). */
+EXTERNVAR long le_compact_link_holds;
 
 /* How many blocks were ever made: each block's number is this once it
    is made. A frame given no compact instance owns every block its thread

@@ -4026,6 +4026,56 @@ hold_walk(vinfo_array_t *a, int depth, vinfo_t **out, int n, int max)
     return n;
 }
 
+static condition_code_t
+compact_moved(PsycoObject *po, vinfo_t *obj);
+
+/* PsycoInstance_HoldsLinks of the compact instances in 'a': 0 where each
+   is a list of raw items this frame made, with its head still the layout
+   last checked; 1 for any other; -1 on an error */
+static int
+holds_links(PsycoObject *po, vinfo_array_t *a, int depth)
+{
+    int i, r;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *v = a->items[i];
+        if (v == NULL)
+            continue;
+        if (PsycoInstance_IsCompact(v)) {
+            vinfo_t *vl = v->array->items[iCOMPACT_LAYOUT];
+            int kind;
+            condition_code_t cc;
+            if (compact_type(v) != &PyList_Type || !compact_mine(v) ||
+                !is_compiletime(vl->source))
+                return 1;
+            kind = LE_LIST_KIND(
+                (le_layout_t *)CompileTime_Get(vl->source)->value);
+            if (kind == LE_LIST_OBJECT ||
+                LE_LIST_REPEATED(kind) == LE_SLOT_OBJECT)
+                return 1;
+            cc = compact_moved(po, v);
+            if (cc == CC_ERROR)
+                return -1;
+            if (runtime_condition_f(po, cc))
+                return 1;
+        }
+        else if (v->array != NullArray && depth < NESTED_WEIGHT_END) {
+            r = holds_links(po, v->array, depth + 1);
+            if (r != 0)
+                return r;
+        }
+    }
+    return 0;
+}
+
+DEFINEFN
+int
+PsycoInstance_HoldsLinks(PsycoObject *po, vinfo_array_t *args)
+{
+    if (other_compact(args, NULL, NULL, 0))
+        return 1;
+    return holds_links(po, &po->vlocals, 0);
+}
+
 DEFINEFN
 vinfo_array_t *
 PsycoInstance_Hold(PsycoObject *po, vinfo_array_t *args)
@@ -4154,15 +4204,22 @@ bool
 PsycoInstance_AfterCall(PsycoObject *po, vinfo_array_t *args)
 {
     bool made = false;
+    int links;
     if (!after_call_walk(po, &po->vlocals, 0, &made) ||
         !after_call_walk(po, args, 0, &made))
         return false;
-    /* as in PsycoInstance_MakeReal, where this frame holds none now: the
-       blocks made real hold their real objects no longer than CPython */
-    return !made || other_compact(&po->vlocals, NULL, NULL, 0) ||
-           other_compact(args, NULL, NULL, 0) ||
-           psyco_generic_call(po, le_compact_forget, CfNoReturnValue, "") !=
-               NULL;
+    if (!made)
+        return true;
+    /* as in PsycoInstance_MakeReal, where this frame holds none now, or
+       only lists of raw items, which refer to no block: the blocks made
+       real hold their real objects no longer than CPython */
+    links = holds_links(po, &po->vlocals, 0);
+    if (links == 0)
+        links = holds_links(po, args, 0);
+    if (links < 0)
+        return false;
+    return links || psyco_generic_call(po, le_compact_forget, CfNoReturnValue,
+                                       "") != NULL;
 }
 
 /* obj's layout as last checked, promoted where it is run-time, unless

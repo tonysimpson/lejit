@@ -212,14 +212,15 @@ psyco_cannot_block(void *c_function);
 EXTERNFN int
 psyco_runs_no_python(void *c_function, const char *arguments, va_list vargs);
 /* 'through_c' as psyco_leave_recursive_call's; 'vfunc' is the function
-   called, or NULL (Python/frames.h:psyco_locals_map); with 'hold', the
-   caller holds compact instances across the call (compact.h:
-   le_compact_holds) */
+   called, or NULL (Python/frames.h:psyco_locals_map); 'hold' is
+   CfHoldCompact where the caller holds compact instances across the call
+   (compact.h:le_compact_holds), with CfHoldLinks where they may refer to
+   other blocks */
 EXTERNFN vinfo_t *
 psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
                  Source argsources[], int argcount,
                  struct stack_frame_info_s *finfo, int through_c,
-                 vinfo_t *vfunc, bool hold);
+                 vinfo_t *vfunc, int hold);
 /* A return of 'retval', still virtual, unmade (x64/iencoding.c): its parts
    loaded into their registers, each object part owned by the caller, and
    its pattern given, to be returned in RAX; 0, with nothing emitted, if it

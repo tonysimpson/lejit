@@ -543,6 +543,14 @@ PsycoInstance_MakeCompact(PsycoObject *po, vinfo_array_t *a);
    error. */
 EXTERNFN vinfo_array_t *
 PsycoInstance_Hold(PsycoObject *po, vinfo_array_t *args);
+/* Before PsycoInstance_Hold: whether the frame, holding them, may read a
+   block through another's slot after the call (compact.h:
+   le_compact_link_holds): 0 where the callee is given none ('args') and
+   the frame holds only lists of raw items it made, their heads checked at
+   run time, as a store through another value may have widened one; 1
+   otherwise; -1 on an error. */
+EXTERNFN int
+PsycoInstance_HoldsLinks(PsycoObject *po, vinfo_array_t *args);
 EXTERNFN void
 PsycoInstance_Release(PsycoObject *po, vinfo_array_t *blocks);
 EXTERNFN bool

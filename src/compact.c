@@ -36,6 +36,7 @@
 #include <sys/mman.h>
 
 DEFINEVAR long le_compact_holds = 0;
+DEFINEVAR long le_compact_link_holds = 0;
 
 static bool heap_ready = false;
 static bool dropping = false;    /* in drop_dead */
@@ -719,8 +720,8 @@ DEFINEFN void
 le_compact_forget(void)
 {
     /* a block another refers to may be read through that one while a
-       frame in a compiled call holds any */
-    bool linked_too = le_compact_holds == 0;
+       frame in a compiled call holds one that may refer to it */
+    bool linked_too = le_compact_link_holds == 0;
     thread_blocks_t *t = mine;
     GC_hidden_pointer *drop;
     size_t i, kept = 0, n = 0;
@@ -734,7 +735,8 @@ le_compact_forget(void)
         le_compact_t *c = (le_compact_t *)GC_REVEAL_POINTER(t->made[i].block);
         if ((c->head & ~(uintptr_t)LE_COMPACT_FLAGS) == LE_COMPACT_TAG)
             continue; /* its reference went with it (le_compact_real_own) */
-        if (!linked_too && (c->head & LE_COMPACT_FLAGS) != 0)
+        if ((c->head & LE_COMPACT_HELD) ||
+            (!linked_too && (c->head & LE_COMPACT_LINKED)))
             t->made[kept++] = t->made[i];
         else
             drop[n++] = t->made[i].block;
