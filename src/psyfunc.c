@@ -25,6 +25,7 @@
 #include "psyfunc.h"
 #include "Objects/pdictobject.h"
 #include "Objects/pfuncobject.h"
+#include "Objects/plistobject.h"
 #include "Objects/plongobject.h"
 #include "Objects/pabstract.h"
 #include "Objects/ptupleobject.h"
@@ -1671,12 +1672,15 @@ tuple_spared(vinfo_t *v)
     return PsycoTuple_IsPlain(v) || PsycoTuple_IsShared(v);
 }
 
-/* virtual and compact instances stay so into an inlined body, which
-   shares the caller's vinfo_t's and runs no Python while they are */
+/* virtual and compact instances, and virtual lists, stay so into an
+   inlined body, which shares the caller's vinfo_t's and runs no Python
+   while the instances are; a call that isn't inlined makes the lists its
+   arguments' instances hold compact or real with them */
 static bool
 instance_spared(vinfo_t *v)
 {
-    return PsycoInstance_IsVirtual(v) || PsycoInstance_IsCompact(v);
+    return PsycoInstance_IsVirtual(v) || PsycoInstance_IsCompact(v) ||
+           PsycoList_IsVirtual(v);
 }
 
 static bool

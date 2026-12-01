@@ -180,11 +180,9 @@ held_instance(vinfo_t *v)
 }
 
 /* virtual list v made compact if its items, with 'item' it is about to
-   hold, are of one raw kind, or it holds such an instance, else real: a
-   list of other real objects only is cheaper real for now, as CPython
-   frees it as soon as it dies. An empty one with no item to come stays
-   real too for now: stored into an instance as it is made, it slows
-   code that later fills it with instances (raytrace's Scene). */
+   hold, are of one raw kind, or none, or it holds such an instance, else
+   real: a list of other real objects only is cheaper real for now, as
+   CPython frees it as soon as it dies */
 static bool
 vlist_settle(PsycoObject *po, vinfo_t *v, vinfo_t *item)
 {
@@ -194,7 +192,7 @@ vlist_settle(PsycoObject *po, vinfo_t *v, vinfo_t *item)
         return compute_vinfo(v, po);
     words = array_new(vlist_length(v));
     kind = vlist_kind(po, v, item, words);
-    if (kind < 0 || (kind == LE_LIST_EMPTY && item == NULL) ||
+    if (kind < 0 ||
         (kind == LE_LIST_OBJECT &&
          !((item != NULL && held_instance(item)) || held_instance(v)))) {
         array_delete(words, po);
