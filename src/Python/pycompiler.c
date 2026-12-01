@@ -7755,6 +7755,20 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
                     goto fine;
                 }
             }
+            if (is_compiletime(iterable->source) &&
+                PyTuple_CheckExact(
+                    (PyObject *)CompileTime_Get(iterable->source)->value)) {
+                known = PsycoList_ExtendConstant(
+                    po, list,
+                    (PyObject *)CompileTime_Get(iterable->source)->value);
+                if (known < 0)
+                    break;
+                if (known > 0) {
+                    POP(iterable);
+                    vinfo_decref(iterable, po);
+                    goto fine;
+                }
+            }
             none_val = psyco_generic_call(po, cimpl_list_extend,
                                           CfCommonNewRefPyObject, "vv", list,
                                           iterable);
@@ -8162,8 +8176,23 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
                 goto fine;
             }
 
-            if (vtp == &PyList_Type)
+            if (vtp == &PyList_Type) {
+                /* a virtual or compact list's items, as they are */
+                vinfo_array_t *array = array_new(oparg);
+                int known = PsycoList_Unpack(po, v, oparg, array);
+                if (known != 0) {
+                    if (known < 0) {
+                        array_delete(array, po);
+                        break;
+                    }
+                    POP_DECREF();
+                    for (i = oparg; i--;) PUSH(array->items[i]);
+                    array_release(array);
+                    goto fine;
+                }
+                array_delete(array, po);
                 cimpl_unpack = cimpl_unpack_list;
+            }
             else
             unpack_generic:
                 cimpl_unpack = cimpl_unpack_iterable;

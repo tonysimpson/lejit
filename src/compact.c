@@ -147,23 +147,40 @@ dead_ref(PyObject *o)
     dead_refs[ndead++] = o;
 }
 
+DEFINEVAR le_layout_t *le_list_layout = NULL;
+
+/* the words a block holds references in: a list's items, or an
+   instance's slots */
+static uintptr_t *
+block_words(le_compact_t *c, Py_ssize_t *n)
+{
+    le_layout_t *layout = (le_layout_t *)LE_COMPACT_POINTER(c->head);
+    if (layout == le_list_layout) {
+        *n = ((le_compact_list_t *)c)->size;
+        return ((le_compact_list_t *)c)->items;
+    }
+    *n = layout->nslots;
+    return c->slots;
+}
+
 /* the references block c holds, given to dead_ref */
 static void
 block_refs(le_compact_t *c, void (*give)(PyObject *))
 {
-    Py_ssize_t s;
+    Py_ssize_t s, n;
+    uintptr_t *words;
     if (c->head & LE_COMPACT_TAG) {
         PyObject *r = (PyObject *)LE_COMPACT_POINTER(c->head);
         if (r != NULL)
             give(r);
+        return;
     }
-    else
-        for (s = 0; s < ((le_layout_t *)LE_COMPACT_POINTER(c->head))->nslots;
-             s++) {
-            uintptr_t w = c->slots[s];
-            if (w != 0 && !(w & LE_COMPACT_TAG))
-                give((PyObject *)w);
-        }
+    words = block_words(c, &n);
+    for (s = 0; s < n; s++) {
+        uintptr_t w = words[s];
+        if (w != 0 && !(w & LE_COMPACT_TAG))
+            give((PyObject *)w);
+    }
 }
 
 static void
@@ -406,29 +423,40 @@ le_layout(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order)
     return l;
 }
 
+/* memory in the compact heap, scanned by the collector; NULL with a
+   MemoryError */
+static void *
+heap_alloc(size_t size)
+{
+    void *p;
+    if (!heap_ready)
+        heap_init();
+    if (collection_unsafe()) {
+        GC_disable();
+        p = GC_MALLOC(size);
+        GC_enable();
+    }
+    else
+        p = GC_MALLOC(size);
+    if (p == NULL)
+        PyErr_NoMemory();
+    return p;
+}
+
 DEFINEFN le_compact_t *
 le_compact_new(le_layout_t *layout)
 {
     le_compact_t *c;
     thread_blocks_t *t;
-    size_t size;
     if (!heap_ready)
         heap_init();
     t = this_thread();
     if (t == NULL)
         return NULL;
-    size = sizeof(le_compact_t) + layout->nslots * sizeof(uintptr_t);
-    if (collection_unsafe()) {
-        GC_disable();
-        c = (le_compact_t *)GC_MALLOC(size);
-        GC_enable();
-    }
-    else
-        c = (le_compact_t *)GC_MALLOC(size);
-    if (c == NULL) {
-        PyErr_NoMemory();
+    c = (le_compact_t *)heap_alloc(sizeof(le_compact_t) +
+                                   layout->nslots * sizeof(uintptr_t));
+    if (c == NULL)
         return NULL;
-    }
     if (t->nblocks == t->blocks_cap) {
         size_t more = t->blocks_cap * 2 + 1024;
         listed_t *b = realloc(t->blocks, more * sizeof(*b));
@@ -530,7 +558,8 @@ real_of(le_compact_t *c, to_fill_t **stack, Py_ssize_t *n, Py_ssize_t *cap)
         *cap = more;
     }
     layout = (le_layout_t *)LE_COMPACT_POINTER(c->head);
-    r = psyco_object_new_checked(layout->tp);
+    r = layout == le_list_layout ? PyList_New(0)
+                                 : psyco_object_new_checked(layout->tp);
     if (r == NULL)
         return NULL;
     /* the block keeps this reference: compact instances that refer to it
@@ -640,8 +669,11 @@ le_compact_region_free(uintptr_t mark)
             n++;
             made_real = true;
         }
-        else
-            n += ((le_layout_t *)LE_COMPACT_POINTER(c->head))->nslots;
+        else {
+            Py_ssize_t k;
+            block_words(c, &k);
+            n += k;
+        }
     }
     /* shared with the frees that dropping these references runs: each
        takes its own part above 'base' */
@@ -673,10 +705,61 @@ le_compact_region_free(uintptr_t mark)
                 t->made[kept++] = t->made[i];
         t->nmade = kept;
     }
-    for (i = first; i < end; i++)
-        GC_FREE(GC_REVEAL_POINTER(t->blocks[i].block));
+    for (i = first; i < end; i++) {
+        le_compact_t *c =
+            (le_compact_t *)GC_REVEAL_POINTER(t->blocks[i].block);
+        if (LE_COMPACT_POINTER(c->head) == (uintptr_t)le_list_layout)
+            GC_FREE(((le_compact_list_t *)c)->items);
+        GC_FREE(c);
+    }
     t->nblocks = first;
     while (region_nrefs > base) Py_DECREF(region_refs[--region_nrefs]);
+}
+
+/* the items of compact list b given to its real list, which has none
+   yet: in CPython's own allocation, with the room b has, its size grown
+   as each is stored, so that a collection meanwhile finds what is set;
+   then b drops them and its item array. 0, or -1 with an exception. */
+static int
+list_fill(le_compact_list_t *b, PyListObject *obj, to_fill_t **stack,
+          Py_ssize_t *n, Py_ssize_t *cap)
+{
+    Py_ssize_t i, size = b->size;
+    int r = 0;
+    if (b->allocated > 0) {
+        obj->ob_item = PyMem_New(PyObject *, b->allocated);
+        if (obj->ob_item == NULL) {
+            PyErr_NoMemory();
+            return -1;
+        }
+        obj->allocated = b->allocated;
+    }
+    for (i = 0; i < size; i++) {
+        uintptr_t w = b->items[i];
+        PyObject *value;
+        if (w & LE_COMPACT_TAG) {
+            value = real_of((le_compact_t *)(w & ~(uintptr_t)LE_COMPACT_TAG),
+                            stack, n, cap);
+            if (value == NULL) {
+                r = -1;
+                break;
+            }
+        }
+        else
+            value = (PyObject *)w;
+        Py_INCREF(value);
+        obj->ob_item[i] = value;
+        ((PyVarObject *)obj)->ob_size = i + 1;
+    }
+    for (i = 0; i < size; i++) {
+        uintptr_t w = b->items[i];
+        if (!(w & LE_COMPACT_TAG))
+            Py_DECREF((PyObject *)w);
+    }
+    GC_FREE(b->items);
+    b->items = NULL;
+    b->size = b->allocated = 0;
+    return r;
 }
 
 /* Every block reached is made real in one pass, with no recursion: each is
@@ -696,6 +779,14 @@ le_compact_real(le_compact_t *c)
         le_layout_t *l = stack[n].layout;
         PyObject *obj = (PyObject *)LE_COMPACT_POINTER(b->head);
         Py_ssize_t i, nset = 0;
+        if (l == le_list_layout) {
+            if (list_fill((le_compact_list_t *)b, (PyListObject *)obj, &stack,
+                          &n, &cap) < 0) {
+                Py_DECREF(r);
+                goto fail;
+            }
+            continue;
+        }
         for (s = 0; s < l->nslots; s++) nset += b->slots[s] != 0;
         for (i = 0, s = -1; i < nset; i++) {
             uintptr_t w;
@@ -751,4 +842,118 @@ le_compact_real_own(le_compact_t *c)
         Py_DECREF(r);
     }
     return r;
+}
+
+/*** Compact lists ***/
+
+/* CPython's list_resize grows a list's room for 'newsize' items by one of
+   two rules (listobject.c), found at start-up by growing a real list */
+static int list_rule = 0;
+
+DEFINEFN Py_ssize_t
+le_list_grown(Py_ssize_t size, Py_ssize_t allocated, Py_ssize_t newsize)
+{
+    size_t grown;
+    if (allocated >= newsize)
+        return allocated;
+    if (list_rule == 1)
+        grown = (size_t)newsize + (newsize >> 3) + (newsize < 9 ? 3 : 6);
+    else {
+        grown = ((size_t)newsize + (newsize >> 3) + 6) & ~(size_t)3;
+        if (newsize - size > (Py_ssize_t)(grown - newsize))
+            grown = ((size_t)newsize + 3) & ~(size_t)3;
+    }
+    return (Py_ssize_t)grown;
+}
+
+static bool
+rule_matches(int rule)
+{
+    PyObject *l = PyList_New(0);
+    Py_ssize_t i, allocated = 0;
+    bool ok = l != NULL;
+    list_rule = rule;
+    for (i = 0; ok && i < 200; i++) {
+        allocated = le_list_grown(i, allocated, i + 1);
+        ok = PyList_Append(l, Py_None) == 0 &&
+             ((PyListObject *)l)->allocated == allocated;
+    }
+    Py_XDECREF(l);
+    PyErr_Clear();
+    return ok;
+}
+
+DEFINEFN void
+le_compact_list_init(void)
+{
+    if (!rule_matches(1) && !rule_matches(2))
+        return;
+    le_list_layout = le_layout(&PyList_Type, 3, 0);
+    if (le_list_layout == NULL)
+        PyErr_Clear();
+}
+
+static uintptr_t *
+items_alloc(Py_ssize_t allocated)
+{
+    if (allocated == 0)
+        return NULL;
+    if ((size_t)allocated > PY_SSIZE_T_MAX / sizeof(uintptr_t)) {
+        PyErr_NoMemory();
+        return NULL;
+    }
+    return (uintptr_t *)heap_alloc(allocated * sizeof(uintptr_t));
+}
+
+DEFINEFN le_compact_list_t *
+le_list_new(Py_ssize_t size, Py_ssize_t allocated, uintptr_t *words)
+{
+    le_compact_list_t *c;
+    uintptr_t *items = items_alloc(allocated);
+    Py_ssize_t i;
+    if (items == NULL && allocated > 0)
+        return NULL;
+    c = (le_compact_list_t *)le_compact_new(le_list_layout);
+    if (c == NULL) {
+        GC_FREE(items);
+        return NULL;
+    }
+    c->items = items;
+    c->allocated = allocated;
+    for (i = 0; i < size; i++) {
+        uintptr_t w = words[i];
+        if (w & LE_COMPACT_TAG)
+            ((le_compact_t *)(w - LE_COMPACT_TAG))->head |= LE_COMPACT_LINKED;
+        else
+            Py_INCREF((PyObject *)w);
+        items[i] = w;
+    }
+    c->size = size;
+    return c;
+}
+
+/* only the block points to its item array: the old one is freed at once */
+DEFINEFN int
+le_list_resize(le_compact_list_t *c, Py_ssize_t newsize)
+{
+    Py_ssize_t allocated = le_list_grown(c->size, c->allocated, newsize);
+    uintptr_t *items;
+    if (allocated == c->allocated)
+        return 0;
+    items = items_alloc(allocated);
+    if (items == NULL)
+        return -1;
+    if (c->size > 0)
+        memcpy(items, c->items, c->size * sizeof(uintptr_t));
+    GC_FREE(c->items);
+    c->items = items;
+    c->allocated = allocated;
+    return 0;
+}
+
+DEFINEFN Py_ssize_t
+le_list_sizeof(le_compact_list_t *c)
+{
+    return (Py_ssize_t)sizeof(*c) +
+           c->allocated * (Py_ssize_t)sizeof(uintptr_t);
 }

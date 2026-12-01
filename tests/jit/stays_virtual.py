@@ -13,7 +13,9 @@ and a default (max_key_generator) or set.update() (update_generator); or
 a tree of instances built in a loop and walked, which stays compact, out
 of CPython's heap, even where the eval breaker's handler runs
 (compact_tree), and one returned compact by the function that built it
-(returned_tree).
+(returned_tree); or a list of instances appended to and walked
+(node_list), made by a comprehension, stored into, sliced and unpacked
+(comprehension_list), or returned compact (returned_list).
 Counts the object
 allocator's allocations outside compiles (testing.c:le_allocs_begin),
 after the loops are warm.
@@ -214,10 +216,45 @@ def returned_tree(n):
     return s
 
 
+class Node:
+    def __init__(self, x, y):
+        self.x = x
+        self.y = y
+
+
+def node_list(n):
+    out = []
+    for i in range(n):
+        out.append(Node(i & 7, 1))
+    s = 0
+    for node in out:
+        s += node.x
+    return s + len(out)
+
+
+def comprehension_list(n):
+    out = [Node(i & 7, 1) for i in range(n)]
+    out[0] = Node(2, 2)
+    a, b = out[:2]
+    return a.x + b.y + out[-1].x
+
+
+def list_of(n):
+    return [Node(i & 7, 1) for i in range(n)]
+
+
+def returned_list(n):
+    s = 0
+    for node in list_of(n):
+        s += node.x
+    return s
+
+
 LOOPS = [fast_class, point, for_generator, sum_generator, zip_generators,
          enumerate_generator, map_generator, yield_from, zip_mixed,
          extend_generator, dict_generator, max_key_generator,
-         update_generator, compact_tree, returned_tree]
+         update_generator, compact_tree, returned_tree, node_list,
+         comprehension_list, returned_list]
 failed = 0
 for loop in LOOPS:
     for _ in range(5):

@@ -568,6 +568,35 @@ PsycoRegion_Leave(PsycoObject *po, vinfo_t *vmark, vinfo_t *result);
 EXTERNFN bool
 PsycoInstance_Shared(vinfo_array_t *a);
 
+/* Compact blocks of other types, made by their own files (plistobject.c):
+   held as compact instances are, with the type known or read from the
+   layout. The parts below iCOMPACT_BLOCK are never set, so a field read
+   of the type's own (a list's size) finds none and makes the block real.
+   PsycoCompact_Become: virtual v becomes the compact one of the run-time
+   'block' this frame made, of type tp. PsycoCompact_MadeReal: the
+   condition that C code made compact v real. PsycoCompact_Value: what a
+   block's word w (never 0) holds, a new reference: a real object or a
+   compact block. PsycoCompact_Word: the word a block stores for v, v
+   made compact first where it is virtual, real where it can't be; a
+   compact block's is tagged and the block marked linked, a real object's
+   is v, whose reference the store then takes (consume_reference); NULL
+   on an error. PsycoRegion_MarkFor: before a block of v is made, the
+   mark of its region read if not yet. */
+#define iCOMPACT_BLOCK (iOB_TYPE + 3)
+#define iCOMPACT_NSLOTS (iOB_TYPE + 4)
+#define iCOMPACT_MINE (iOB_TYPE + 5)
+EXTERNFN void
+PsycoCompact_Become(PsycoObject *po, vinfo_t *v, vinfo_t *block,
+                    PyTypeObject *tp);
+EXTERNFN condition_code_t
+PsycoCompact_MadeReal(PsycoObject *po, vinfo_t *v);
+EXTERNFN vinfo_t *
+PsycoCompact_Value(PsycoObject *po, vinfo_t *w);
+EXTERNFN vinfo_t *
+PsycoCompact_Word(PsycoObject *po, vinfo_t *v);
+EXTERNFN bool
+PsycoRegion_MarkFor(PsycoObject *po, vinfo_t *v);
+
 /* the condition that a is b, without making a virtual or compact instance
    real; CC_ERROR on an error */
 EXTERNFN condition_code_t
