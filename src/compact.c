@@ -363,13 +363,31 @@ le_compact_collect_dead(void)
     dropping = false;
 }
 
+/* The collector's own frames lie where compiled code's frames were, and
+   any slot they leave unwritten still holds what that code put there:
+   often a block's address, which the collector would take for a root and
+   keep, with its real object and all that object keeps, until another
+   collection. This clears that part of the stack first. */
+#define STACK_CLEARED (16 * 1024)
+
+static __attribute__((noinline)) void
+clear_stack_below(void)
+{
+    char area[STACK_CLEARED];
+    memset(area, 0, sizeof(area));
+    /* the stores are kept, though nothing reads them */
+    __asm__ volatile("" : : "r"(area) : "memory");
+}
+
 DEFINEFN void
 le_compact_collect(void)
 {
     if (!heap_ready || dropping)
         return;
-    if (!collection_unsafe())
+    if (!collection_unsafe()) {
+        clear_stack_below();
         GC_gcollect();
+    }
     le_compact_collect_dead();
 }
 
