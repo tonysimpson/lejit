@@ -3447,7 +3447,11 @@ gen_chain_step(PsycoObject *po, vinfo_t *vts, vinfo_t *vobj, vinfo_t *varg,
    levels' code differs, a mark: so that the innermost's code can be
    promoted, the promotion compiling the step again from there (gen_send).
    No field of a run-time record is kept at these indices: only its type
-   and code are. */
+   and code are. The code is a fixed constant, so that the state is never
+   taken for a merge point's that lacks these: deep in a virtual value (a
+   generator a zip or enumerate steps), what a snapshot lacks is otherwise
+   dropped, and the step would start again from the top, counting its
+   levels again, for ever. */
 #define iGEN_CHAIN_INNER (iGEN_CODE + 8)
 #define iGEN_CHAIN_COUNT (iGEN_CHAIN_INNER + 1)
 #define iGEN_CHAIN_CODE (iGEN_CHAIN_INNER + 2)
@@ -3521,7 +3525,7 @@ gen_chain_inner(PsycoObject *po, vinfo_t *vts, vinfo_t *vtop, PyCodeObject *co,
     vinfo_setitem(po, vtop, iGEN_CHAIN_INNER, vinner);
     vinfo_setitem(po, vtop, iGEN_CHAIN_COUNT, chain.vcount);
     vinfo_setitem(po, vtop, iGEN_CHAIN_CODE,
-                  vinfo_new(CompileTime_New((long)co)));
+                  vinfo_new(CompileTime_NewSk(sk_new((long)co, SkFlagFixed))));
     if (chain.mixed)
         vinfo_setitem(po, vtop, iGEN_CHAIN_MIXED, psyco_vi_One());
     v = gen_send(po, vinner, varg, send, out, through_c, NULL, &chain);
