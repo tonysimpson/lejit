@@ -2057,7 +2057,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
            each, which both read and write. The arguments may hold one
            that no local does yet (the instance a class call makes). */
         int held = PsycoInstance_MakeCompact(po, &po->vlocals);
-        vinfo_array_t *pinned;
+        vinfo_array_t *marked;
         if (held >= 0) {
             int in_args = PsycoInstance_MakeCompact(po, arg_tuple->array);
             held = in_args < 0 ? -1 : held | in_args;
@@ -2069,7 +2069,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
             return NULL;
         }
         /* before the arguments' sources are taken (psyco_build_frame) */
-        pinned = held ? PsycoInstance_Pin(po, arg_tuple->array) : NULL;
+        marked = held ? PsycoInstance_Hold(po, arg_tuple->array) : NULL;
         Psyco_ForgetClasses(po);
         if (!share_tuples(po, fncall.inputvinfos, own, shared, &nshared)) {
             /* no frame has seen the words */
@@ -2077,8 +2077,8 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
                 PsycoTuple_Unshare(po, shared[nshared].v, NULL);
                 vinfo_decref(shared[nshared].v, po);
             }
-            if (pinned != NULL)
-                PsycoInstance_Unpin(po, pinned);
+            if (marked != NULL)
+                PsycoInstance_Release(po, marked);
             psyco_leave_recursive_call(po, through_c);
             array_delete(fncall.inputvinfos, po);
             vinfo_decref(vbuiltins, po);
@@ -2086,8 +2086,8 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         }
         mypo = psyco_build_frame(po, &fncall, recursion, &sources);
         if (mypo == NULL) {
-            if (pinned != NULL)
-                PsycoInstance_Unpin(po, pinned);
+            if (marked != NULL)
+                PsycoInstance_Release(po, marked);
             psyco_leave_recursive_call(po, through_c);
             goto pyerr;
         }
@@ -2096,8 +2096,10 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         if (vfunc != NULL && is_compiletime(vfunc->source))
             finfo->func =
                 (PyFunctionObject *)CompileTime_Get(vfunc->source)->value;
-        if (held)
+        if (held) {
             mypo->pr.instances = 1;
+            PsycoInstance_Given(mypo);
+        }
 
         /* compile the function (this frees mypo) */
         codebuf = compile_callee(mypo, co);
@@ -2107,8 +2109,8 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         result = psyco_call_psyco(po, codebuf, sources, argcount, finfo,
                                   through_c, vfunc, held != 0);
         PyMem_FREE(sources);
-        if (pinned != NULL)
-            PsycoInstance_Unpin(po, pinned);
+        if (marked != NULL)
+            PsycoInstance_Release(po, marked);
         if (result != NULL && held &&
             !PsycoInstance_AfterCall(po, arg_tuple->array)) {
             vinfo_decref(result, po);

@@ -909,7 +909,10 @@ static source_virtual_t psyco_computed_instance;
    - [iOB_TYPE] the class, known, or run-time for one read from another
      compact instance's slot (a promotion makes it known);
    - [iCOMPACT_BLOCK] the block, run-time;
-   - [iCOMPACT_NSLOTS] its number of slots, known or run-time likewise.
+   - [iCOMPACT_NSLOTS] its number of slots, known or run-time likewise;
+   - [iCOMPACT_MINE] known 1 where this frame made the block, which then
+     no other frame holds across a call (PsycoInstance_Hold); absent
+     where it was given or read from a slot.
    Its slots are read and written in place, behind one test of the block's
    head, which is its layout until C code made the block real
    (compact_load, compact_store). Made real by compute_compact, with every
@@ -923,6 +926,7 @@ static source_virtual_t psyco_computed_instance;
 static source_virtual_t psyco_compact_instance;
 #define iCOMPACT_BLOCK (iOB_TYPE + 1)
 #define iCOMPACT_NSLOTS (iOB_TYPE + 2)
+#define iCOMPACT_MINE (iOB_TYPE + 3)
 static bool
 instance_compact(PsycoObject *po, vinfo_t *v);
 /* what compact_load and compact_store give besides a value */
@@ -3247,8 +3251,6 @@ own_reference(PsycoObject *po, vinfo_t *v)
 
 #define COMPACT_word FMUT(DEF_ARRAY(long, 0))
 #define COMPACT_HEAD offsetof(le_compact_t, head)
-#define COMPACT_PINS offsetof(le_compact_t, pins)
-#define COMPACT_LINKED offsetof(le_compact_t, linked)
 #define LAYOUT_word FMUT(DEF_ARRAY(long, 0))
 #define LAYOUT_TP offsetof(le_layout_t, tp)
 #define LAYOUT_NSLOTS offsetof(le_layout_t, nslots)
@@ -3285,7 +3287,7 @@ cimpl_compact_make(le_layout_t *layout, long compact_mask, uintptr_t *fields)
     for (s = 0; s < layout->nslots; s++) {
         uintptr_t w = fields[s];
         if ((compact_mask >> s) & 1) {
-            ((le_compact_t *)w)->linked = 1;
+            ((le_compact_t *)w)->head |= LE_COMPACT_LINKED;
             w |= LE_COMPACT_TAG;
         }
         else if (w != 0)
@@ -3338,6 +3340,8 @@ instance_compact(PsycoObject *po, vinfo_t *v)
     vinfo_setitem(po, v, iCOMPACT_BLOCK, block);
     vinfo_setitem(po, v, iCOMPACT_NSLOTS,
                   vinfo_new(CompileTime_NewSk(sk_new(n, SkFlagFixed))));
+    vinfo_setitem(po, v, iCOMPACT_MINE,
+                  vinfo_new(CompileTime_NewSk(sk_new(1, SkFlagFixed))));
     v->source = VirtualTime_New(&psyco_compact_instance);
     return true;
 fail:
@@ -3413,8 +3417,15 @@ PsycoInstance_MakeCompact(PsycoObject *po, vinfo_array_t *a)
     return held;
 }
 
+static bool
+compact_mine(vinfo_t *v)
+{
+    return v->array->count > iCOMPACT_MINE &&
+           v->array->items[iCOMPACT_MINE] != NULL;
+}
+
 static int
-pin_walk(vinfo_array_t *a, int depth, vinfo_t **out, int n, int max)
+hold_walk(vinfo_array_t *a, int depth, vinfo_t **out, int n, int max)
 {
     int i;
     for (i = 0; i < a->count; i++) {
@@ -3422,41 +3433,68 @@ pin_walk(vinfo_array_t *a, int depth, vinfo_t **out, int n, int max)
         if (v == NULL)
             continue;
         if (PsycoInstance_IsCompact(v)) {
-            if (n < max)
-                out[n] = v->array->items[iCOMPACT_BLOCK];
-            n++;
+            if (compact_mine(v)) {
+                if (n < max)
+                    out[n] = v->array->items[iCOMPACT_BLOCK];
+                n++;
+            }
         }
         else if (v->array != NullArray && depth < NESTED_WEIGHT_END)
-            n = pin_walk(v->array, depth + 1, out, n, max);
+            n = hold_walk(v->array, depth + 1, out, n, max);
     }
     return n;
 }
 
 DEFINEFN
 vinfo_array_t *
-PsycoInstance_Pin(PsycoObject *po, vinfo_array_t *args)
+PsycoInstance_Hold(PsycoObject *po, vinfo_array_t *args)
 {
-    int n =
-        pin_walk(&po->vlocals, 0, NULL, 0, 0) + pin_walk(args, 0, NULL, 0, 0);
+    int n = hold_walk(&po->vlocals, 0, NULL, 0, 0) +
+            hold_walk(args, 0, NULL, 0, 0);
     int i;
     vinfo_array_t *blocks = array_new(n);
-    n = pin_walk(&po->vlocals, 0, blocks->items, 0, n);
-    pin_walk(args, 0, blocks->items, n, blocks->count);
-    for (i = 0; i < blocks->count; i++) {
+    hold_walk(args, 0, blocks->items,
+              hold_walk(&po->vlocals, 0, blocks->items, 0, n), n);
+    for (i = 0; i < n; i++) {
         vinfo_incref(blocks->items[i]);
-        psyco_int32_add_in(po, blocks->items[i], COMPACT_PINS, 1);
+        psyco_word_or_in(po, blocks->items[i], COMPACT_HEAD, LE_COMPACT_HELD);
     }
     return blocks;
 }
 
 DEFINEFN
 void
-PsycoInstance_Unpin(PsycoObject *po, vinfo_array_t *blocks)
+PsycoInstance_Release(PsycoObject *po, vinfo_array_t *blocks)
 {
     int i;
     for (i = 0; i < blocks->count; i++)
-        psyco_int32_add_in(po, blocks->items[i], COMPACT_PINS, -1);
+        psyco_word_and_in(po, blocks->items[i], COMPACT_HEAD,
+                          ~LE_COMPACT_HELD);
     array_delete(blocks, po);
+}
+
+static void
+given_walk(PsycoObject *po, vinfo_array_t *a, int depth)
+{
+    int i;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *v = a->items[i];
+        if (v == NULL)
+            continue;
+        if (PsycoInstance_IsCompact(v)) {
+            if (compact_mine(v))
+                vinfo_setitem(po, v, iCOMPACT_MINE, NULL);
+        }
+        else if (v->array != NullArray && depth < NESTED_WEIGHT_END)
+            given_walk(po, v->array, depth + 1);
+    }
+}
+
+DEFINEFN
+void
+PsycoInstance_Given(PsycoObject *po)
+{
+    given_walk(po, &po->vlocals, 0);
 }
 
 /* After a compiled call, each compact instance in 'a' whose block the
@@ -3579,6 +3617,19 @@ compact_value(PsycoObject *po, vinfo_t *w)
         vinfo_decref(block, po);
         return v;
     }
+    {
+        /* a compact block's head: the layout, with flags */
+        vinfo_t *mask =
+            vinfo_new(CompileTime_New((long)~(uintptr_t)LE_COMPACT_FLAGS));
+        vinfo_t *layout = integer_and(po, head, mask);
+        vinfo_decref(mask, po);
+        vinfo_decref(head, po);
+        if (layout == NULL) {
+            vinfo_decref(block, po);
+            return NULL;
+        }
+        head = layout;
+    }
     v = vinfo_new(VirtualTime_New(&psyco_compact_instance));
     v->array = array_new(iCOMPACT_NSLOTS + 1);
     v->array->items[iCOMPACT_BLOCK] = block;
@@ -3695,15 +3746,8 @@ compact_store(PsycoObject *po, vinfo_t *obj, PyObject *name, int s, vinfo_t *v)
     if (!compact)
         consume_reference(po, word);
     else {
-        vinfo_t *one = vinfo_new(CompileTime_New(1));
-        bool ok = psyco_put_field_offset(po, v->array->items[iCOMPACT_BLOCK],
-                                         FMUT(DEF_ARRAY(char, 0)),
-                                         COMPACT_LINKED, one);
-        vinfo_decref(one, po);
-        if (!ok) {
-            vinfo_decref(old, po);
-            goto fail;
-        }
+        psyco_word_or_in(po, v->array->items[iCOMPACT_BLOCK], COMPACT_HEAD,
+                         LE_COMPACT_LINKED);
     }
     if (!psyco_put_field_offset(po, block, COMPACT_word, COMPACT_SLOT(s),
                                 word)) {

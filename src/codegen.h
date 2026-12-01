@@ -167,10 +167,14 @@ psyco_words_differ_at(PsycoObject *po, const void *a, const void *b);
    if it isn't 0 */
 EXTERNFN condition_code_t
 psyco_int32_nonzero_in(PsycoObject *po, vinfo_t *vbase, long offset);
-/* adds 'by' (-128 to 127) to the 32-bit integer at 'offset' in the run-time
-   pointer 'vbase' */
+/* sets 'bits' (0 to 127) in the word at 'offset' in the run-time pointer
+   'vbase' */
 EXTERNFN void
-psyco_int32_add_in(PsycoObject *po, vinfo_t *vbase, long offset, int by);
+psyco_word_or_in(PsycoObject *po, vinfo_t *vbase, long offset, int bits);
+/* clears the bits not in 'bits' (-128 to -1) in the word at 'offset' in
+   the run-time pointer 'vbase' */
+EXTERNFN void
+psyco_word_and_in(PsycoObject *po, vinfo_t *vbase, long offset, int bits);
 /* ceval's eval_breaker test at a loop head or after a call (psyfunc.c);
    false with an exception set */
 EXTERNFN bool

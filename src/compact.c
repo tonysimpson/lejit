@@ -142,12 +142,14 @@ collection_event(GC_EventType event)
             continue;
         }
         if (c->head & LE_COMPACT_TAG) {
-            PyObject *r = (PyObject *)(c->head & ~(uintptr_t)LE_COMPACT_TAG);
+            PyObject *r = (PyObject *)LE_COMPACT_POINTER(c->head);
             if (r != NULL)
                 dead_ref(r);
         }
         else
-            for (s = 0; s < ((le_layout_t *)c->head)->nslots; s++) {
+            for (s = 0;
+                 s < ((le_layout_t *)LE_COMPACT_POINTER(c->head))->nslots;
+                 s++) {
                 uintptr_t w = c->slots[s];
                 if (w != 0 && !(w & LE_COMPACT_TAG))
                     dead_ref((PyObject *)w);
@@ -384,13 +386,13 @@ real_of(le_compact_t *c, to_fill_t **stack, Py_ssize_t *n, Py_ssize_t *cap)
 {
     PyObject *r;
     le_layout_t *layout;
-    if (c->head == LE_COMPACT_TAG) {
+    if ((c->head & ~(uintptr_t)LE_COMPACT_FLAGS) == LE_COMPACT_TAG) {
         PyErr_SetString(PyExc_SystemError,
                         "lejit: a compact object used after it was forgotten");
         return NULL;
     }
     if (c->head & LE_COMPACT_TAG)
-        return (PyObject *)(c->head & ~(uintptr_t)LE_COMPACT_TAG);
+        return (PyObject *)LE_COMPACT_POINTER(c->head);
     if (nmade == made_cap) {
         size_t more = made_cap * 2 + 256;
         GC_hidden_pointer *m = realloc(made, more * sizeof(*m));
@@ -411,13 +413,13 @@ real_of(le_compact_t *c, to_fill_t **stack, Py_ssize_t *n, Py_ssize_t *cap)
         *stack = s;
         *cap = more;
     }
-    layout = (le_layout_t *)c->head;
+    layout = (le_layout_t *)LE_COMPACT_POINTER(c->head);
     r = psyco_object_new_checked(layout->tp);
     if (r == NULL)
         return NULL;
     /* the block keeps this reference: compact instances that refer to it
        find the real object through it */
-    c->head = (uintptr_t)r | LE_COMPACT_TAG;
+    c->head = (uintptr_t)r | LE_COMPACT_TAG | (c->head & LE_COMPACT_FLAGS);
     made[nmade++] = GC_HIDE_POINTER(c);
     (*stack)[*n].c = c;
     (*stack)[*n].layout = layout;
@@ -427,15 +429,16 @@ real_of(le_compact_t *c, to_fill_t **stack, Py_ssize_t *n, Py_ssize_t *cap)
 
 /* Where compiled code has made every compact instance it holds real
    (Objects/pobject.c:PsycoInstance_MakeReal), a block made real can be
-   read again only by a frame that holds it across a compiled call, which
-   pins it, or through another block, which links it: each other drops its
-   real object, which then lives as long as it would in CPython, not until
+   read again only by a frame that holds it across a compiled call, or
+   through another block, and only while a frame is in such a call: the
+   ones marked held or linked (compact.h) are then kept. Each other drops
+   its real object, which then lives as long as it would in CPython, not until
    the collector finds the block dead. No block alive points to these (the
    heap is reached only from compiled code, and the blocks that frames hold
-   are kept): when they are a good part of the heap, they are freed now,
-   taken off the list of blocks in one pass. */
+   and that blocks refer to are kept): when they are a good part of the heap,
+   they are freed now, taken off the list of blocks in one pass. */
 /* a real object's head, marked to be freed (as it is aligned) */
-#define FREED ((uintptr_t)3)
+#define FREED ((uintptr_t)8)
 
 DEFINEFN void
 le_compact_forget(void)
@@ -453,9 +456,9 @@ le_compact_forget(void)
         return; /* out of memory: forgotten later */
     for (i = 0; i < nmade; i++) {
         le_compact_t *c = (le_compact_t *)GC_REVEAL_POINTER(made[i]);
-        if (c->head == LE_COMPACT_TAG)
+        if ((c->head & ~(uintptr_t)LE_COMPACT_FLAGS) == LE_COMPACT_TAG)
             continue; /* its reference went with it (le_compact_real_own) */
-        if (c->pins != 0 || (c->linked && !linked_too))
+        if (!linked_too && (c->head & LE_COMPACT_FLAGS) != 0)
             made[kept++] = made[i];
         else
             drop[n++] = made[i];
@@ -476,7 +479,7 @@ le_compact_forget(void)
     }
     for (i = 0; i < n; i++) {
         le_compact_t *c = (le_compact_t *)GC_REVEAL_POINTER(drop[i]);
-        uintptr_t r = c->head & ~FREED;
+        uintptr_t r = LE_COMPACT_POINTER(c->head);
         if (free_now)
             GC_FREE(c);
         else
@@ -502,7 +505,7 @@ le_compact_real(le_compact_t *c)
     while (n > 0) {
         le_compact_t *b = stack[--n].c;
         le_layout_t *l = stack[n].layout;
-        PyObject *obj = (PyObject *)(b->head & ~(uintptr_t)LE_COMPACT_TAG);
+        PyObject *obj = (PyObject *)LE_COMPACT_POINTER(b->head);
         Py_ssize_t i, nset = 0;
         for (s = 0; s < l->nslots; s++) nset += b->slots[s] != 0;
         for (i = 0, s = -1; i < nset; i++) {
@@ -554,7 +557,7 @@ le_compact_real_own(le_compact_t *c)
     PyObject *r = le_compact_real(c);
     /* nothing else can read the block: its real object's reference goes
        with it */
-    if (r != NULL && c->pins == 0 && !c->linked) {
+    if (r != NULL && (c->head & LE_COMPACT_FLAGS) == 0) {
         c->head = LE_COMPACT_TAG;
         Py_DECREF(r);
     }

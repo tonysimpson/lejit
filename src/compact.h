@@ -9,15 +9,15 @@
    NULL (not set), a real object, which the block holds a reference to, or
    another compact instance with the low bit set. A real object never
    refers to a compact one, so the heap is reachable only from compiled
-   code's registers and stack and from other compact instances. 'pins'
-   counts the frames in compiled calls holding it across
-   (Objects/pobject.c:PsycoInstance_Pin); 'linked' is set once another
-   block's slot refers to it. Either keeps it, once made real, from being
-   forgotten (le_compact_forget). */
+   code's registers and stack and from other compact instances. The head
+   also has LE_COMPACT_LINKED set once another block's slot refers to it,
+   and LE_COMPACT_HELD while the frame that made it holds it across a
+   compiled call (Objects/pobject.c:PsycoInstance_Hold), both kept when
+   it is made real:
+   either keeps it, once made real, from being forgotten while a frame is
+   in such a call (le_compact_forget). */
 typedef struct {
     uintptr_t head;
-    int32_t pins;
-    char linked;
     uintptr_t slots[];
 } le_compact_t;
 
@@ -33,6 +33,12 @@ typedef struct {
 } le_layout_t;
 
 #define LE_COMPACT_TAG 1
+#define LE_COMPACT_LINKED 2
+#define LE_COMPACT_HELD 4
+#define LE_COMPACT_FLAGS (LE_COMPACT_LINKED | LE_COMPACT_HELD)
+/* the layout or real object a head points to: both are aligned to 16
+   bytes, leaving its low four bits to tag it */
+#define LE_COMPACT_POINTER(head) ((head) & ~(uintptr_t)15)
 
 /* le_layout: the layout of tp with nslots slots set in 'order'; NULL
    with a MemoryError. le_compact_new: a block of that layout, its slots
@@ -43,9 +49,9 @@ typedef struct {
    the gc functions that list objects call it first);
    le_compact_collect_dead, those found dead by the last collection only.
    le_compact_forget: the blocks made real drop their real objects, where
-   the frame calling it holds no compact instance, but those that frames
-   in compiled calls hold or, while one does, that another block refers
-   to. */
+   the frame calling it holds no compact instance, but, while a frame is
+   in a compiled call holding compact instances, those marked held or
+   linked. */
 /* How many frames, of every thread, are in a compiled call holding
    compact instances across it, counted by compiled code around the call
    (x64/iencoding.c:psyco_call_psyco). While any are, a collection that
@@ -59,9 +65,9 @@ le_compact_new(le_layout_t *layout);
 EXTERNFN PyObject *
 le_compact_real(le_compact_t *c);
 /* le_compact_real for a compact instance compiled code holds and now
-   holds as the real object instead: where no frame pins the block and no
-   block links it, nothing can read it again, and it is forgotten at once,
-   its reference given */
+   holds as the real object instead: where it is neither held nor linked,
+   nothing can read it again, and it is forgotten at once, its reference given
+ */
 EXTERNFN PyObject *
 le_compact_real_own(le_compact_t *c);
 EXTERNFN void

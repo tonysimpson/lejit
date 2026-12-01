@@ -511,15 +511,20 @@ PsycoInstance_LoopHead(PsycoObject *po);
    1 if a compact instance is left in 'a', 0 if none, -1 on an error. */
 EXTERNFN int
 PsycoInstance_MakeCompact(PsycoObject *po, vinfo_array_t *a);
-/* Around that call, with its arguments 'args': PsycoInstance_Pin pins
-   the blocks of the compact instances this frame holds, giving them;
-   PsycoInstance_Unpin unpins them after. PsycoInstance_AfterCall, after
-   the call and the unpinning: the compact instances the callee made real,
-   made real here too, with their classes forgotten; false on an error. */
+/* Around that call, with its arguments 'args': PsycoInstance_Hold, before
+   it, marks held the blocks this frame made of the compact instances it
+   holds (compact.h), giving them; PsycoInstance_Release unmarks them
+   after. A block another frame made, that frame holds across its own
+   call. PsycoInstance_Given: the callee's frame, built, has made none of
+   the compact instances it is given. PsycoInstance_AfterCall, after the
+   call: the compact instances the callee made real, made real here too,
+   with their classes forgotten; false on an error. */
 EXTERNFN vinfo_array_t *
-PsycoInstance_Pin(PsycoObject *po, vinfo_array_t *args);
+PsycoInstance_Hold(PsycoObject *po, vinfo_array_t *args);
 EXTERNFN void
-PsycoInstance_Unpin(PsycoObject *po, vinfo_array_t *blocks);
+PsycoInstance_Release(PsycoObject *po, vinfo_array_t *blocks);
+EXTERNFN void
+PsycoInstance_Given(PsycoObject *po);
 EXTERNFN bool
 PsycoInstance_AfterCall(PsycoObject *po, vinfo_array_t *args);
 EXTERNFN int

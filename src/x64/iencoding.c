@@ -1520,12 +1520,23 @@ psyco_words_differ_at(PsycoObject *po, const void *a, const void *b)
 
 DEFINEFN
 void
-psyco_int32_add_in(PsycoObject *po, vinfo_t *vbase, long offset, int by)
+psyco_word_or_in(PsycoObject *po, vinfo_t *vbase, long offset, int bits)
 {
     BEGIN_CODE
     NEED_CC();
     RTVINFO_IN_REG(vbase);
-    ADD_DO_I8(getreg(vbase->source), offset, by);
+    OR_O_I8(getreg(vbase->source), offset, bits);
+    END_CODE
+}
+
+DEFINEFN
+void
+psyco_word_and_in(PsycoObject *po, vinfo_t *vbase, long offset, int bits)
+{
+    BEGIN_CODE
+    NEED_CC();
+    RTVINFO_IN_REG(vbase);
+    AND_O_I8(getreg(vbase->source), offset, bits);
     END_CODE
 }
 
