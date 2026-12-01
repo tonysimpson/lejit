@@ -2156,7 +2156,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
            and this frame's own stay compact across the call: one block
            each, which both read and write. The arguments may hold one
            that no local does yet (the instance a class call makes). */
-        int held = PsycoInstance_MakeCompact(po, &po->vlocals);
+        int held = PsycoInstance_MakeCompact(po, &po->vlocals), links = 0;
         bool given = false;
         vinfo_array_t *marked;
         if (held >= 0) {
@@ -2164,6 +2164,10 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
             held = in_args < 0 ? -1 : held | in_args;
             given = in_args > 0;
         }
+        if (held > 0)
+            links = PsycoInstance_HoldsLinks(po, arg_tuple->array);
+        if (links < 0)
+            held = -1;
         if (held < 0) {
             psyco_leave_recursive_call(po, through_c);
             array_delete(fncall.inputvinfos, po);
@@ -2211,8 +2215,9 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
 
         /* get the run-time argument sources and push them on the stack
            and write the actual CALL */
-        result = psyco_call_psyco(po, codebuf, sources, argcount, finfo,
-                                  through_c, vfunc, held != 0);
+        result = psyco_call_psyco(
+            po, codebuf, sources, argcount, finfo, through_c, vfunc,
+            held ? CfHoldCompact | (links ? CfHoldLinks : 0) : 0);
         PyMem_FREE(sources);
         if (marked != NULL)
             PsycoInstance_Release(po, marked);
@@ -2461,7 +2466,7 @@ psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
                     (PyFunctionObject *)CompileTime_Get(vfunc->source)->value;
             codebuf = compile_callee(mypo, co);
             result = psyco_call_psyco(po, codebuf, sources, argcount, finfo,
-                                      through_c, vfunc, false);
+                                      through_c, vfunc, 0);
             PyMem_FREE(sources);
         }
     }

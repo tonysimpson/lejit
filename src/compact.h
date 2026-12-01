@@ -154,14 +154,19 @@ EXTERNVAR void *le_compact_pending;
    the gc functions that list objects call it first);
    le_compact_collect_dead, those found dead by the last collection only.
    le_compact_forget: the blocks made real drop their real objects, where
-   the frame calling it holds no compact instance, but, while a frame is
-   in a compiled call holding compact instances, those marked held or
-   that a slot refers to. */
+   the frame calling it holds no compact instance, but those marked held,
+   and, while a frame is in a compiled call holding compact instances that
+   may refer to others (le_compact_link_holds), those that a slot refers
+   to. */
 /* How many frames, of every thread, are in a compiled call holding
    compact instances across it, counted by compiled code around the call
    (x64/iencoding.c:psyco_call_psyco). While any are, a collection that
    might not see one of their stacks doesn't happen. */
 EXTERNVAR long le_compact_holds;
+/* Of those, how many may read a block through another's slot after the
+   call: all but frames that hold only lists of raw items they made
+   (pobject.c:PsycoInstance_HoldsLinks). */
+EXTERNVAR long le_compact_link_holds;
 
 /* How many blocks were ever made: each block's number is this once it
    is made. A frame given no compact instance owns every block its thread
@@ -197,9 +202,12 @@ le_compact_real(le_compact_t *c);
    holds as the real object instead, where the frame holds no other value
    that may be the same block: where it is neither held nor linked, nothing
    can read it again, and it is forgotten at once, its reference given.
-   Where the frame holds no other compact instance at all ('alone') and no
-   frame holds any across a call, neither can any block made real with
-   it, and those are forgotten too. */
+   Where the frame holds no other compact instance at all ('alone'
+   LE_REAL_ALONE) and no frame holds any across a call, neither can any
+   block made real with it, and those are forgotten too; where it holds
+   only lists of raw items it made (LE_REAL_BUT_RAW_LISTS), which refer to
+   no block, those that aren't lists are. */
+enum { LE_REAL_ALONE = 1, LE_REAL_BUT_RAW_LISTS = 2 };
 EXTERNFN PyObject *
 le_compact_real_own(le_compact_t *c, long alone);
 EXTERNFN void
