@@ -1592,6 +1592,20 @@ tuple_spared(vinfo_t *v)
     return PsycoTuple_IsPlain(v) || PsycoTuple_IsShared(v);
 }
 
+/* virtual instances stay virtual into an inlined body, which shares the
+   caller's vinfo_t's and runs no Python while they are virtual */
+static bool
+instance_spared(vinfo_t *v)
+{
+    return PsycoInstance_IsVirtual(v);
+}
+
+static bool
+tuple_or_instance_spared(vinfo_t *v)
+{
+    return tuple_spared(v) || instance_spared(v);
+}
+
 #define MAX_SHARED_TUPLES 8
 struct shared_tuple_s {
     vinfo_t *v;
@@ -1733,7 +1747,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     stack_frame_info_t *finfo;
     int tuple_size, argcount, defcount = -2;
     int nfrees, bound;
-    bool inlining, generator, coroutine, made_here;
+    bool inlining, generator, coroutine, made_here, may_inline;
     vinfo_t *vbuiltins;
     vinfo_t **frees = NULL;
     vinfo_t *freebuf[MAX_CALL_FREES];
@@ -1818,10 +1832,14 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
        including the processor condition codes */
     /* This is expected to have already been done on default arguments;
        see PsycoFunction_New() */
-    if (!(generator ? psyco_forking(po, arg_tuple->array)
-                    : psyco_limit_nested_weight_ex(
-                          po, arg_tuple->array, NWI_FUNCALL, NESTED_WEIGHT_END,
-                          tuple_spared)) ||
+    /* a call that may be inlined keeps its virtual instances until it is
+       known whether it is */
+    may_inline = !generator && tail != 0 && allow_inline;
+    if (!(generator
+              ? psyco_forking(po, arg_tuple->array)
+              : psyco_limit_nested_weight_ex(
+                    po, arg_tuple->array, NWI_FUNCALL, NESTED_WEIGHT_END,
+                    may_inline ? tuple_or_instance_spared : tuple_spared)) ||
         (kwnames != NULL && !psyco_forking(po, kw->array)))
         return NULL;
 
@@ -1854,8 +1872,15 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     inlining = !generator && tail != 0 && through_c == LE_C_NONE &&
                allow_inline && inline_room(po, co, fncall.merge_points);
     /* an inlined body shares the caller's vinfo_t's, but a frame read of an
-       inlined frame rebuilds a virtual tuple: forced, as before */
-    if (inlining && !psyco_forking(po, arg_tuple->array)) {
+       inlined frame rebuilds a virtual tuple: forced, as before. A call
+       that isn't inlined after all makes its arguments' instances real, as
+       the ones it may hold through the frame are below. */
+    if (inlining
+            ? !psyco_limit_nested_weight_ex(po, arg_tuple->array, NWI_FUNCALL,
+                                            NESTED_WEIGHT_END, instance_spared)
+            : may_inline && !psyco_limit_nested_weight_ex(
+                                po, arg_tuple->array, NWI_FUNCALL,
+                                NESTED_WEIGHT_END, tuple_spared)) {
         vinfo_decref(vbuiltins, po);
         return NULL;
     }
@@ -2002,6 +2027,10 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         /* inlining call: the inlined frame names the callee's code until
            this owner dies */
         psyco_owner_pin((PyObject *)co);
+        /* its arguments may hold a virtual instance that a walk of the
+           locals since (a binding's call) didn't reach */
+        if (may_inline)
+            po->pr.instances = 1;
         result = call_with_inline_frame(po, &fncall, vfunc, tail, step);
     }
     else {
