@@ -582,8 +582,6 @@ typedef struct le_code_extra_s {
                                   the compiled code owns it */
     long serial;               /* never reused, unlike the code object's
                                   address (psyfunc.c:psyco_save_inline_po) */
-    unsigned long inline_end;  /* 0, or 1 + the first block serial whose
-                                  code inlines no calls (psyfunc.c) */
     le_owner_t owner;          /* what its compiled code holds */
     char counted;              /* in the owner scan's count (codemanager.c) */
     unsigned char cold;        /* sweeps since its code was last entered
@@ -619,6 +617,9 @@ typedef struct le_gen_layout_s {
        from the system allocator cost bm_generators 1.3% more instructions
        on 3.11 */
     CodeBufferObject **blocks;
+    /* as 'blocks', for the entries that raise the exception a throw() or
+       close() sets at a place; NULL until the code is first thrown into */
+    CodeBufferObject **throws;
     code_t *entries[1];
 } le_gen_layout_t;
 /* the layout of 'co' (record 'x'), made if the code is a resumable

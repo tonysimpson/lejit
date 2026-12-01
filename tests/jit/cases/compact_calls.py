@@ -210,12 +210,130 @@ def threads(n):
     return sorted(results.items())
 
 
+def same(p, n):
+    if n > 0:
+        return same(p, n - 1)
+    return p
+
+
+# the callee returns the block it was given: made real through one of the
+# two values, it is read again through the other
+def returned_given(n):
+    out = []
+    for i in range(n):
+        p = P(i, 0)
+        q = same(p, 2)
+        p.z = i
+        out.append(q.x + q.z)
+    return out
+
+
+class Stream:
+    def __init__(self, n):
+        self.n = n
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self.n == 0:
+            raise StopIteration
+        self.n -= 1
+        return self.n
+
+
+# __iter__ returns the compact instance it is given
+def iterated_self(n):
+    out = []
+    for i in range(n):
+        s = Stream(3)
+        bump_n(s, 2)
+        for x in s:
+            out.append(x)
+    return out
+
+
+def bump_n(s, n):
+    if n > 0:
+        return bump_n(s, n - 1)
+    s.n += 1
+
+
+class Formatter:
+    def __init__(self):
+        try:
+            width = {}['COLUMNS']
+        except KeyError:
+            width = 80
+
+    def set_parser(self, parser):
+        self.parser = parser
+
+
+class Parser:
+    def __init__(self, formatter=None):
+        self.groups = []
+        if formatter is None:
+            formatter = Formatter()
+        self.formatter = formatter
+        self.formatter.set_parser(self)
+
+    def destroy(self):
+        for group in self.groups:
+            pass
+        del self.formatter
+
+
+class Option:
+    def __init__(self, *names):
+        self.names = names
+
+
+class OptionParser(Parser):
+    def __init__(self, formatter=None):
+        self.groups = []
+        if formatter is None:
+            formatter = Formatter()
+        self.formatter = formatter
+        self.formatter.set_parser(self)
+        self.add_option('-h')
+
+    def add_option(self, *names):
+        option = Option(*names)
+        option.container = self
+
+
+def linked(cls):
+    big = [42]
+    before = sys.getrefcount(big)
+    parser = cls()
+    parser.big = big
+    parser.destroy()
+    del parser
+    return sys.getrefcount(big) - before
+
+
+# a parser in a cycle with its formatter, made real as an attribute is
+# added, or in a callee as it is stored in a real object: once the cycle
+# is broken it dies at its del, as in CPython
+def made_real_linked(n):
+    return [linked(Parser) for i in range(n)]
+
+
+def stored_linked(n):
+    return [linked(OptionParser) for i in range(n)]
+
+
 CASES = [
     ('callee_writes', "[(20,)]", {}),
     ('callee_stores', "[(20,)]", {}),
     ('callee_raises', "[(20,)]", {}),
     ('recursion', "[(0,), (1,), (30,)]", {}),
     ('identity', "[(20,)]", {}),
+    ('returned_given', "[(20,)]", {}),
+    ('iterated_self', "[(20,)]", {}),
+    ('made_real_linked', "[(5,)]", {}),
+    ('stored_linked', "[(5,)]", {}),
     ('cast_inside', "[(20,)]", {}),
     ('frame_sees', "[(20,)]", {}),
     ('tracer_sees', "[(10,)]", {}),

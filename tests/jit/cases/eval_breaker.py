@@ -2,8 +2,8 @@
 # and on entry from the interpreter: other threads get the
 # GIL, signal handlers run and async exceptions arrive while a compiled loop
 # spins. Without the test these loops never end (the harness's timeout).
-import _thread, ctypes, functools, itertools, operator, os, signal, sys, \
-    threading, time, zlib
+import _testcapi, _thread, ctypes, functools, itertools, operator, os, \
+    signal, sys, threading, time, zlib
 
 
 class Box:
@@ -216,6 +216,44 @@ def interrupt_in_enter():
             return (_loop_in_with(box), box.exited)
         except KeyboardInterrupt:
             return ('left the frame', box.exited)
+    finally:
+        signal.signal(signal.SIGINT, old)
+
+
+def _inner_catches():
+    try:
+        yield
+    except KeyboardInterrupt:
+        return 'caught inside'
+    return 'not interrupted'
+
+
+def _outer_delegates():
+    return (yield from _inner_catches())
+
+
+def _interrupt_seen(signum, frame):
+    _INTERRUPTS_SEEN.append(frame.f_code.co_name)
+    raise KeyboardInterrupt
+
+
+_INTERRUPTS_SEEN = []
+
+
+# SIGINT marked as arrived just before C sends into a yield from chain:
+# ceval handles it in the innermost generator, not as it resumes the
+# outer, and gives the handler that generator's frame
+def interrupt_into_yield_from():
+    old = signal.signal(signal.SIGINT, _interrupt_seen)
+    del _INTERRUPTS_SEEN[:]
+    try:
+        gen = _outer_delegates()
+        gen.send(None)
+        try:
+            _testcapi.raise_SIGINT_then_send_None(gen)
+        except BaseException as e:
+            return (type(e).__name__, getattr(e, 'value', None),
+                    _INTERRUPTS_SEEN[:])
     finally:
         signal.signal(signal.SIGINT, old)
 
@@ -460,6 +498,7 @@ CASES = [
     ('keyboard_interrupt_from_timer', [()], TIMED),
     ('signal_at_entry', [()], {}),
     ('interrupt_in_enter', [()], {}),
+    ('interrupt_into_yield_from', [()], {}),
     ('signal_in_c_loop', [()], TIMED),
     ('signal_in_c_call_from_c_loop', [()], TIMED),
     ('keyboard_interrupt_inlined_body', [()],

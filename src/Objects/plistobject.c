@@ -111,33 +111,57 @@ PsycoList_NEW(int size);
 /* the most items a virtual list made compact passes in one call */
 #define CLIST_WORDS_MAX 64
 
-/* virtual list v as a compact list with room for 'allocated' (its length
-   at least), its items' words given to the block */
+/* The kind of compact list virtual list v's items and 'item' (where not
+   NULL) are kept in: LE_LIST_EMPTY where there are none, a raw kind
+   where all are of it, its items' raw words then in 'raw', else
+   LE_LIST_OBJECT; -1 on an error. */
+static int
+vlist_kind(PsycoObject *po, vinfo_t *v, vinfo_t *item, vinfo_array_t *raw)
+{
+    int i, n = vlist_length(v), kind = LE_LIST_EMPTY;
+    for (i = 0; i <= n && kind != LE_LIST_OBJECT; i++) {
+        vinfo_t *f = i < n ? v->array->items[VLIST_ITEMS + i] : item, *w;
+        int k;
+        if (f == NULL)
+            continue;
+        k = PsycoCompact_RawKind(po, f, &w);
+        if (k < 0)
+            return -1;
+        if (i < n)
+            raw->items[i] = w;
+        else if (w != NULL)
+            vinfo_decref(w, po);
+        kind = kind == LE_LIST_EMPTY || kind == k ? k : LE_LIST_OBJECT;
+    }
+    return kind;
+}
+
+/* virtual list v as a compact list of 'kind' with room for 'allocated'
+   (its length at least): its items' words given to the block, raw ones
+   from 'words' (vlist_kind), consumed */
 static bool
-vlist_compact(PsycoObject *po, vinfo_t *v, Py_ssize_t allocated)
+vlist_compact(PsycoObject *po, vinfo_t *v, int kind, Py_ssize_t allocated,
+              vinfo_array_t *words)
 {
     int i, n = vlist_length(v);
-    vinfo_array_t *words;
+    le_layout_t *layout = le_list_layouts[kind];
     vinfo_t *block;
-    if (!PsycoRegion_MarkFor(po, v))
-        return false;
-    words = array_new(n);
-    for (i = 0; i < n; i++) {
+    bool ok = PsycoRegion_MarkFor(po, v);
+    for (i = 0; ok && i < n && kind == LE_LIST_OBJECT; i++) {
+        vinfo_xdecref(words->items[i], po);
         words->items[i] =
             PsycoCompact_Word(po, v->array->items[VLIST_ITEMS + i]);
-        if (words->items[i] == NULL) {
-            array_delete(words, po);
-            return false;
-        }
+        ok = words->items[i] != NULL;
     }
-    block = psyco_generic_call(
-        po, le_list_new,
-        CfReturnTypePtr | CfPyErrIfNull | CfNoPython | CfNoBlock, "lli",
-        (long)n, (long)allocated, words);
+    block = !ok ? NULL
+                : psyco_generic_call(
+                      po, le_list_new,
+                      CfReturnTypePtr | CfPyErrIfNull | CfNoPython | CfNoBlock,
+                      "llli", (long)layout, (long)n, (long)allocated, words);
     array_delete(words, po);
     if (block == NULL)
         return false;
-    PsycoCompact_Become(po, v, block, le_list_layout);
+    PsycoCompact_Become(po, v, block, layout);
     return true;
 }
 
@@ -157,16 +181,28 @@ held_instance(vinfo_t *v)
     return false;
 }
 
-/* virtual list v made compact if it holds such an instance or is about to
-   ('item'), else real: a list of real objects only is cheaper real, as
-   CPython frees it as soon as it dies */
+/* virtual list v made compact if its items, with 'item' it is about to
+   hold, are of one raw kind, or it holds such an instance, else real: a
+   list of other real objects only is cheaper real for now, as CPython
+   frees it as soon as it dies. An empty one with no item to come stays
+   real too for now: stored into an instance as it is made, it slows
+   code that later fills it with instances (raytrace's Scene). */
 static bool
 vlist_settle(PsycoObject *po, vinfo_t *v, vinfo_t *item)
 {
-    if (le_list_layout == NULL || vlist_length(v) > CLIST_WORDS_MAX ||
-        !((item != NULL && held_instance(item)) || held_instance(v)))
+    int kind;
+    vinfo_array_t *words;
+    if (le_list_layouts[0] == NULL || vlist_length(v) > CLIST_WORDS_MAX)
         return compute_vinfo(v, po);
-    return vlist_compact(po, v, vlist_length(v));
+    words = array_new(vlist_length(v));
+    kind = vlist_kind(po, v, item, words);
+    if (kind < 0 || (kind == LE_LIST_EMPTY && item == NULL) ||
+        (kind == LE_LIST_OBJECT &&
+         !((item != NULL && held_instance(item)) || held_instance(v)))) {
+        array_delete(words, po);
+        return kind >= 0 && compute_vinfo(v, po);
+    }
+    return vlist_compact(po, v, kind, vlist_length(v), words);
 }
 
 DEFINEFN
@@ -176,12 +212,13 @@ PsycoList_Compact(PsycoObject *po, vinfo_t *v)
     return vlist_settle(po, v, NULL);
 }
 
-/* whether compact list v is still compact on this path: 1; 0 where C code
-   made it real, v then the real list; -1 on an error */
+/* whether compact list v is still compact on this path: 1 (*pl its
+   layout); 0 where C code made it real, v then the real list; -1 on an
+   error */
 static int
-clist_live(PsycoObject *po, vinfo_t *v)
+clist_live(PsycoObject *po, vinfo_t *v, le_layout_t **pl)
 {
-    return PsycoCompact_Check(po, v, NULL);
+    return PsycoCompact_Check(po, v, pl);
 }
 
 static vinfo_t *
@@ -215,10 +252,38 @@ clist_word(PsycoObject *po, vinfo_t *v, vinfo_t *i)
     return w;
 }
 
+/* item i of compact list v, of layout l, in bounds: a new reference */
 static vinfo_t *
-clist_item(PsycoObject *po, vinfo_t *v, vinfo_t *i)
+clist_read(PsycoObject *po, vinfo_t *v, le_layout_t *l, vinfo_t *i)
 {
+    int kind = LE_LIST_KIND(l), repeated = LE_LIST_REPEATED(kind);
     vinfo_t *w, *r;
+    switch (repeated) {
+        case LE_SLOT_NONE:
+            return psyco_vi_None();
+        case LE_SLOT_TRUE:
+            return psyco_vi_Py_True();
+        case LE_SLOT_FALSE:
+            return psyco_vi_Py_False();
+    }
+    if (repeated >= 0) {
+        kind = repeated;
+        w = clist_field(po, v, CLIST_ITEMS);
+    }
+    else
+        w = clist_word(po, v, i);
+    if (w == NULL)
+        return NULL;
+    if (kind == LE_LIST_INT || kind == LE_LIST_FLOAT)
+        return PsycoCompact_RawValue(w, kind);
+    r = PsycoCompact_Value(po, w);
+    vinfo_decref(w, po);
+    return r;
+}
+
+static vinfo_t *
+clist_item(PsycoObject *po, vinfo_t *v, le_layout_t *l, vinfo_t *i)
+{
     condition_code_t cc = clist_past(po, v, i);
     if (cc == CC_ERROR)
         return NULL;
@@ -227,12 +292,58 @@ clist_item(PsycoObject *po, vinfo_t *v, vinfo_t *i)
         return NULL;
     }
     assert_nonneg(i);
-    w = clist_word(po, v, i);
-    if (w == NULL)
+    return clist_read(po, v, l, i);
+}
+
+/* Before the list's check, what a store of v into a compact list writes:
+   v's raw word, of *pkind, or its object word (LE_LIST_OBJECT), as making
+   it compact or real may run code; NULL on an error. */
+static vinfo_t *
+store_prepare(PsycoObject *po, vinfo_t *v, int *pkind)
+{
+    vinfo_t *w;
+    *pkind = PsycoCompact_RawKind(po, v, &w);
+    if (*pkind < 0)
         return NULL;
-    r = PsycoCompact_Value(po, w);
-    vinfo_decref(w, po);
-    return r;
+    return *pkind == LE_LIST_OBJECT ? PsycoCompact_Word(po, v) : w;
+}
+
+/* After the check of 'list', of layout *pl: the word to store for v, of
+   'kind', from store_prepare (consumed): the list widened first where its
+   items are of another kind, *pl then the wider layout, and v boxed where
+   they are objects, which runs no code. A real object's reference is
+   taken by the store. NULL on an error. */
+static vinfo_t *
+store_word(PsycoObject *po, vinfo_t *list, le_layout_t **pl, vinfo_t *v,
+           int kind, vinfo_t *word)
+{
+    int now = LE_LIST_KIND(*pl), repeated = LE_LIST_REPEATED(now);
+    int to = now == kind || now == LE_LIST_EMPTY          ? kind
+             : repeated == kind && kind != LE_LIST_OBJECT ? kind
+                                                          : LE_LIST_OBJECT;
+    if (to != now) {
+        le_layout_t *wider = le_list_layouts[to];
+        if (psyco_generic_call(po, le_list_widen,
+                               CfCommonIntZeroOk | CfNoPython | CfNoBlock,
+                               "vl", list->array->items[iCOMPACT_BLOCK],
+                               (long)wider) == NULL) {
+            vinfo_decref(word, po);
+            return NULL;
+        }
+        vinfo_setitem(
+            po, list, iCOMPACT_LAYOUT,
+            vinfo_new(CompileTime_NewSk(sk_new((long)wider, SkFlagFixed))));
+        *pl = wider;
+    }
+    if (to == LE_LIST_OBJECT && kind != LE_LIST_OBJECT) {
+        vinfo_decref(word, po);
+        word = PsycoCompact_Word(po, v);
+        if (word == NULL)
+            return NULL;
+    }
+    if (to == LE_LIST_OBJECT && !PsycoInstance_IsCompact(v))
+        consume_reference(po, word);
+    return word;
 }
 
 /* the reference an item held, dropped */
@@ -243,56 +354,66 @@ cimpl_item_drop(uintptr_t w)
         Py_DECREF((PyObject *)w);
 }
 
-/* item i = the block word 'word' of v; NULL on an error */
+/* item i = v, its word and kind from store_prepare (consumed); NULL on an
+   error */
 static vinfo_t *
-clist_ass_item(PsycoObject *po, vinfo_t *list, vinfo_t *i, vinfo_t *v,
-               vinfo_t *word)
+clist_ass_item(PsycoObject *po, vinfo_t *list, le_layout_t *l, vinfo_t *i,
+               vinfo_t *v, int kind, vinfo_t *word)
 {
     vinfo_t *items, *old;
     bool ok;
     condition_code_t cc = clist_past(po, list, i);
-    if (cc == CC_ERROR)
+    if (cc == CC_ERROR) {
+        vinfo_decref(word, po);
         return NULL;
+    }
     if (runtime_condition_f(po, cc)) {
+        vinfo_decref(word, po);
         PycException_SetString(po, PyExc_IndexError,
                                LE_MSG_LIST_ASSIGN_INDEX_RANGE);
         return NULL;
     }
     assert_nonneg(i);
+    word = store_word(po, list, &l, v, kind, word);
+    if (word == NULL)
+        return NULL;
     items = clist_field(po, list, CLIST_ITEMS);
-    if (items == NULL)
-        return NULL;
-    old = psyco_get_field_array(po, items, CLIST_word, i);
-    if (old == NULL) {
-        vinfo_decref(items, po);
-        return NULL;
-    }
-    if (!PsycoInstance_IsCompact(v))
-        consume_reference(po, word);
-    ok = psyco_put_field_array(po, items, CLIST_word, i, word);
-    vinfo_decref(items, po);
-    ok = ok &&
-         psyco_generic_call(po, cimpl_item_drop, CfNoReturnValue | CfNoPython,
-                            "v", old) != NULL;
-    vinfo_decref(old, po);
+    old = items == NULL || LE_LIST_KIND(l) != LE_LIST_OBJECT
+              ? NULL
+              : psyco_get_field_array(po, items, CLIST_word, i);
+    ok = items != NULL && (old != NULL || LE_LIST_KIND(l) != LE_LIST_OBJECT);
+    ok = ok && psyco_put_field_array(po, items, CLIST_word, i, word);
+    vinfo_xdecref(items, po);
+    vinfo_decref(word, po);
+    ok = ok && (old == NULL || psyco_generic_call(po, cimpl_item_drop,
+                                                  CfNoReturnValue | CfNoPython,
+                                                  "v", old) != NULL);
+    vinfo_xdecref(old, po);
     return ok ? VINFO_OK : NULL;
 }
 
-/* v appended, its block word 'word', where the list has room, after a
-   resize as CPython's where it hasn't */
+/* v appended, its word and kind from store_prepare (consumed), where the
+   list has room, after a resize as CPython's where it hasn't */
 static bool
-clist_append(PsycoObject *po, vinfo_t *list, vinfo_t *v, vinfo_t *word)
+clist_append(PsycoObject *po, vinfo_t *list, le_layout_t *l, vinfo_t *v,
+             int kind, vinfo_t *word)
 {
     vinfo_t *block = list->array->items[iCOMPACT_BLOCK];
     vinfo_t *size, *allocated, *items, *more;
     condition_code_t cc;
     bool ok;
-    size = clist_field(po, list, CLIST_SIZE);
-    if (size == NULL)
+    word = store_word(po, list, &l, v, kind, word);
+    if (word == NULL)
         return false;
+    size = clist_field(po, list, CLIST_SIZE);
+    if (size == NULL) {
+        vinfo_decref(word, po);
+        return false;
+    }
     allocated = clist_field(po, list, CLIST_ALLOCATED);
     if (allocated == NULL) {
         vinfo_decref(size, po);
+        vinfo_decref(word, po);
         return false;
     }
     cc = integer_cmp(po, size, allocated, Py_GE);
@@ -300,6 +421,7 @@ clist_append(PsycoObject *po, vinfo_t *list, vinfo_t *v, vinfo_t *word)
     more = cc == CC_ERROR ? NULL : integer_add_i(po, size, 1, false);
     if (more == NULL) {
         vinfo_decref(size, po);
+        vinfo_decref(word, po);
         return false;
     }
     if (runtime_condition_f(po, cc) &&
@@ -308,23 +430,23 @@ clist_append(PsycoObject *po, vinfo_t *list, vinfo_t *v, vinfo_t *word)
                            block, more) == NULL) {
         vinfo_decref(more, po);
         vinfo_decref(size, po);
+        vinfo_decref(word, po);
         return false;
     }
     items = clist_field(po, list, CLIST_ITEMS);
-    ok = items != NULL;
-    if (ok && !PsycoInstance_IsCompact(v))
-        consume_reference(po, word);
-    ok = ok && psyco_put_field_array(po, items, CLIST_word, size, word) &&
+    ok = items != NULL &&
+         psyco_put_field_array(po, items, CLIST_word, size, word) &&
          psyco_put_field_offset(po, block, CLIST_word, CLIST_SIZE, more);
     vinfo_xdecref(items, po);
     vinfo_decref(more, po);
     vinfo_decref(size, po);
+    vinfo_decref(word, po);
     return ok;
 }
 
 /* list_contains on a compact list, as CPython's on the real list it may
    become meanwhile: the comparisons may run any code. A compact item is
-   made real to be compared. */
+   made real to be compared, a raw one boxed. */
 static int
 cimpl_clist_contains(le_compact_list_t *c, PyObject *el)
 {
@@ -340,19 +462,11 @@ cimpl_clist_contains(le_compact_list_t *c, PyObject *el)
             Py_INCREF(item);
         }
         else {
-            uintptr_t w;
             if (i >= c->size)
                 break;
-            w = c->items[i];
-            if (w & LE_COMPACT_TAG) {
-                item = le_compact_real((le_compact_t *)(w - LE_COMPACT_TAG));
-                if (item == NULL)
-                    return -1;
-            }
-            else {
-                item = (PyObject *)w;
-                Py_INCREF(item);
-            }
+            item = le_list_item(c, i);
+            if (item == NULL)
+                return -1;
         }
         /* list_contains changed its order with tuplecontains */
 #if LE_HAS_CONTAINS_ITEM_FIRST
@@ -365,28 +479,21 @@ cimpl_clist_contains(le_compact_list_t *c, PyObject *el)
     return cmp;
 }
 
-/* list_subscript's slice of step 1, as a new compact list */
-static le_compact_list_t *
-cimpl_clist_slice(le_compact_list_t *c, Py_ssize_t start, Py_ssize_t stop)
-{
-    Py_ssize_t n = PySlice_AdjustIndices(c->size, &start, &stop, 1);
-    return le_list_new(n, n, c->items + start);
-}
-
 static vinfo_t *
-clist_slice(PsycoObject *po, vinfo_t *list, vinfo_t *i, vinfo_t *j)
+clist_slice(PsycoObject *po, vinfo_t *list, le_layout_t *l, vinfo_t *i,
+            vinfo_t *j)
 {
     vinfo_t *r, *block;
     if (!PsycoRegion_MarkFor(po, NULL))
         return NULL;
     block = psyco_generic_call(
-        po, cimpl_clist_slice,
+        po, le_list_slice,
         CfReturnTypePtr | CfPyErrIfNull | CfNoPython | CfNoBlock, "vvv",
         list->array->items[iCOMPACT_BLOCK], i, j);
     if (block == NULL)
         return NULL;
     r = PsycoList_NEW(0);
-    PsycoCompact_Become(po, r, block, le_list_layout);
+    PsycoCompact_Become(po, r, block, l);
     return r;
 }
 
@@ -397,6 +504,7 @@ PsycoList_Unpack(PsycoObject *po, vinfo_t *list, int n, vinfo_array_t *out)
     int i, live;
     condition_code_t cc;
     vinfo_t *size;
+    le_layout_t *l;
     if (PsycoList_IsVirtual(list)) {
         if (vlist_length(list) != n)
             return 0;
@@ -409,7 +517,7 @@ PsycoList_Unpack(PsycoObject *po, vinfo_t *list, int n, vinfo_array_t *out)
     }
     if (!PsycoInstance_IsCompact(list))
         return 0;
-    live = clist_live(po, list);
+    live = clist_live(po, list, &l);
     if (live <= 0)
         return live;
     size = clist_field(po, list, CLIST_SIZE);
@@ -423,12 +531,8 @@ PsycoList_Unpack(PsycoObject *po, vinfo_t *list, int n, vinfo_array_t *out)
         return 0; /* CPython's error, from the list made real */
     for (i = 0; i < n; i++) {
         vinfo_t *vi = vinfo_new(CompileTime_New(i));
-        vinfo_t *w = clist_word(po, list, vi);
+        out->items[i] = clist_read(po, list, l, vi);
         vinfo_decref(vi, po);
-        if (w == NULL)
-            return -1;
-        out->items[i] = PsycoCompact_Value(po, w);
-        vinfo_decref(w, po);
         if (out->items[i] == NULL)
             return -1;
     }
@@ -913,9 +1017,10 @@ plist_item(PsycoObject *po, vinfo_t *a, vinfo_t *i)
         !PsycoList_Compact(po, a))
         return NULL;
     if (PsycoInstance_IsCompact(a)) {
-        switch (clist_live(po, a)) {
+        le_layout_t *l;
+        switch (clist_live(po, a, &l)) {
             case 1:
-                return clist_item(po, a, i);
+                return clist_item(po, a, l, i);
             case -1:
                 return NULL;
         }
@@ -979,14 +1084,14 @@ plist_ass_item(PsycoObject *po, vinfo_t *a, vinfo_t *i, vinfo_t *v)
         return NULL;
     if (PsycoInstance_IsCompact(a)) {
         /* making v compact or real may run code: before the test */
-        vinfo_t *word = PsycoCompact_Word(po, v), *r;
+        le_layout_t *l;
+        int kind;
+        vinfo_t *word = store_prepare(po, v, &kind);
         if (word == NULL)
             return NULL;
-        switch (clist_live(po, a)) {
+        switch (clist_live(po, a, &l)) {
             case 1:
-                r = clist_ass_item(po, a, i, v, word);
-                vinfo_decref(word, po);
-                return r;
+                return clist_ass_item(po, a, l, i, v, kind, word);
             case -1:
                 vinfo_decref(word, po);
                 return NULL;
@@ -1091,15 +1196,14 @@ PsycoList_Append(PsycoObject *po, vinfo_t *v, vinfo_t *vitem)
         return false;
     if (PsycoInstance_IsCompact(v)) {
         /* making the item compact or real may run code: before the test */
-        vinfo_t *word = PsycoCompact_Word(po, vitem);
-        bool ok;
+        le_layout_t *l;
+        int kind;
+        vinfo_t *word = store_prepare(po, vitem, &kind);
         if (word == NULL)
             return false;
-        switch (clist_live(po, v)) {
+        switch (clist_live(po, v, &l)) {
             case 1:
-                ok = clist_append(po, v, vitem, word);
-                vinfo_decref(word, po);
-                return ok;
+                return clist_append(po, v, l, vitem, kind, word);
             case -1:
                 vinfo_decref(word, po);
                 return false;
@@ -1111,9 +1215,6 @@ PsycoList_Append(PsycoObject *po, vinfo_t *v, vinfo_t *vitem)
                               vitem) != NULL;
 }
 
-/* LIST_EXTEND of a constant tuple into an empty virtual list (a list
-   display of constants): the list made compact with the items, with the
-   room CPython's extend leaves, found by doing it on a real list now */
 /* list_subscript's slice case with step 1, after PySlice_Unpack */
 static PyObject *
 cimpl_list_slice(PyObject *self, Py_ssize_t start, Py_ssize_t stop)
@@ -1170,13 +1271,14 @@ plist_subscript(PsycoObject *po, vinfo_t *o, vinfo_t *key)
     }
     if (PsycoInstance_IsCompact(o) && Psyco_KnownType(key) == &PySlice_Type) {
         vinfo_t *i, *j, *r = NULL;
+        le_layout_t *l;
         switch (PsycoSlice_Unpack(po, key, &i, &j)) {
             case -1:
                 return NULL;
             case 1:
-                switch (clist_live(po, o)) {
+                switch (clist_live(po, o, &l)) {
                     case 1:
-                        r = clist_slice(po, o, i, j);
+                        r = clist_slice(po, o, l, i, j);
                         break;
                     case 0:
                         r = psyco_generic_call(po, cimpl_list_slice,
@@ -1271,7 +1373,7 @@ static vinfo_t *
 list_length(PsycoObject *po, vinfo_t *a)
 {
     if (PsycoInstance_IsCompact(a)) {
-        switch (clist_live(po, a)) {
+        switch (clist_live(po, a, NULL)) {
             case 1: {
                 vinfo_t *size = clist_field(po, a, CLIST_SIZE);
                 if (size != NULL)
@@ -1290,7 +1392,7 @@ static vinfo_t *
 list_contains(PsycoObject *po, vinfo_t *a, vinfo_t *el)
 {
     if (PsycoInstance_IsCompact(a)) {
-        switch (clist_live(po, a)) {
+        switch (clist_live(po, a, NULL)) {
             case 1:
                 return psyco_generic_call(po, cimpl_clist_contains,
                                           CfCommonIntBoolOrError, "vv",
@@ -1301,6 +1403,51 @@ list_contains(PsycoObject *po, vinfo_t *a, vinfo_t *el)
     }
     return psyco_generic_call(po, PyList_Type.tp_as_sequence->sq_contains,
                               CfCommonIntBoolOrError, "vv", a, el);
+}
+
+/* [v] * n of a one-item virtual list: a repeat list, of v's kind, v's
+   word borrowed */
+static vinfo_t *
+plist_repeat(PsycoObject *po, vinfo_t *a, vinfo_t *n)
+{
+    vinfo_t *v, *word = NULL, *block, *r;
+    int kind = LE_SLOT_OBJECT;
+    if (!PsycoList_IsVirtual(a) || vlist_length(a) != 1 ||
+        le_list_layouts[0] == NULL)
+        return psyco_generic_call(po, PyList_Type.tp_as_sequence->sq_repeat,
+                                  CfCommonNewRefPyObject, "vv", a, n);
+    v = a->array->items[VLIST_ITEMS];
+    if (is_compiletime(v->source)) {
+        PyObject *o = (PyObject *)CompileTime_Get(v->source)->value;
+        kind = o == Py_None    ? LE_SLOT_NONE
+               : o == Py_True  ? LE_SLOT_TRUE
+               : o == Py_False ? LE_SLOT_FALSE
+                               : LE_SLOT_OBJECT;
+    }
+    if (kind == LE_SLOT_OBJECT) {
+        kind = PsycoCompact_RawKind(po, v, &word);
+        if (kind < 0)
+            return NULL;
+        if (kind == LE_SLOT_OBJECT &&
+            (word = PsycoCompact_Word(po, v)) == NULL)
+            return NULL;
+    }
+    if (!PsycoRegion_MarkFor(po, NULL)) {
+        vinfo_xdecref(word, po);
+        return NULL;
+    }
+    if (word == NULL)
+        word = psyco_vi_Zero();
+    block = psyco_generic_call(
+        po, le_list_repeat,
+        CfReturnTypePtr | CfPyErrIfNull | CfNoPython | CfNoBlock, "lvv",
+        (long)le_list_layouts[LE_LIST_REPEAT + kind], n, word);
+    vinfo_decref(word, po);
+    if (block == NULL)
+        return NULL;
+    r = PsycoList_NEW(0);
+    PsycoCompact_Become(po, r, block, le_list_layouts[LE_LIST_REPEAT + kind]);
+    return r;
 }
 
 static PyCFunction cfunc_list_append;
@@ -1344,7 +1491,7 @@ compact_sizeof(PsycoObject *po, vinfo_t *o)
         }
     if (tp != &PyList_Type)
         return VINFO_OK;
-    switch (clist_live(po, o)) {
+    switch (clist_live(po, o, NULL)) {
         case 1: {
             vinfo_t *size = psyco_generic_call(
                 po, le_list_sizeof, CfReturnTypeLong | CfNoPython | CfNoBlock,
@@ -1437,6 +1584,7 @@ psy_listobject_init(void)
     cfunc_list_append =
         Psyco_DefineMethodFn(&PyList_Type, "append", METH_O, plist_append);
     Psyco_DefineMeta(m->sq_contains, list_contains);
+    Psyco_DefineMeta(m->sq_repeat, plist_repeat);
     getsizeof_init();
     le_compact_list_init();
 

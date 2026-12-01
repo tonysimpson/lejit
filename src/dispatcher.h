@@ -205,6 +205,11 @@ EXTERNFN void
 psyco_ge_changed(global_entries_t *ge);
 EXTERNFN bool
 psyco_unpromote_large_ints(PsycoObject *po);
+
+/* no run-time value in the state is known to be non-negative any more;
+   whether anything changed */
+EXTERNFN bool
+psyco_forget_signs(PsycoObject *po);
 #if LE_CODESTATS
 EXTERNVAR int psyco_cs_align_rejects;
 #endif

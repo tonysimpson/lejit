@@ -175,16 +175,15 @@ le_frame_start(le_frame_t *f)
 }
 /* the frame object Python sees (borrowed), made if it has none:
    PyEval_GetFrame makes the current frame's, so the frame is made current
-   for it. NULL with no exception set if it can't be made. */
+   for it on 'ts', the running thread. NULL with no exception set if it
+   can't be made. */
 static inline PyFrameObject *
-le_frame_object(le_frame_t *f)
+le_frame_object_of(PyThreadState *ts, le_frame_t *f)
 {
-    PyThreadState *ts;
     le_frame_t *cur;
     PyFrameObject *o;
     if (f->frame_obj != NULL)
         return f->frame_obj;
-    ts = PyThreadState_GET();
     cur = le_frame_current(ts);
     le_frame_set_current(ts, f);
     o = le_cpython_eval_getframe();
@@ -193,6 +192,14 @@ le_frame_object(le_frame_t *f)
     le_stat_frame_objects += o != NULL;
 #endif
     return o;
+}
+/* as le_frame_object_of, on this thread */
+static inline PyFrameObject *
+le_frame_object(le_frame_t *f)
+{
+    if (f->frame_obj != NULL)
+        return f->frame_obj;
+    return le_frame_object_of(PyThreadState_GET(), f);
 }
 /* the frame object Python sees (borrowed), or NULL if none is made yet */
 static inline PyFrameObject *
@@ -346,6 +353,15 @@ static inline int
 le_frame_lasti(le_frame_t *f)
 {
     return _PyInterpreterFrame_LASTI(f);
+}
+/* where a paused frame goes on, in bytes: the instruction after its
+   place */
+static inline int
+le_frame_resume_pos(le_frame_t *f)
+{
+    return (int)((char *)LE_FRAME_PLACE(f) -
+                 (char *)_PyCode_CODE(LE_FRAME_CODE(f))) +
+           (LE_HAS_FRAME_INSTR_PTR ? 0 : (int)sizeof(_Py_CODEUNIT));
 }
 /* a place before the first traceable instruction (-1: before the first) is
    the first, as for a frame ceval has started, so the frame is complete */
@@ -624,6 +640,13 @@ le_frame_stack_depth(le_frame_t *f)
     return f->stacktop - LE_FRAME_CODE(f)->co_nlocalsplus;
 #endif
 }
+/* whether the generator's frame 'f' has run: a new one's place is before
+   its first traceable instruction (RESUME) */
+static inline int
+le_gen_frame_started(le_frame_t *f)
+{
+    return le_frame_lasti(f) >= LE_FRAME_CODE(f)->_co_firsttraceable;
+}
 /* whether gen_send_ex2 has pushed the value it sends on the stack of
    the generator's frame 'f' it resumes: always */
 static inline int
@@ -835,6 +858,12 @@ le_frame_object(le_frame_t *f)
     return f;
 }
 static inline PyFrameObject *
+le_frame_object_of(PyThreadState *ts, le_frame_t *f)
+{
+    (void)ts;
+    return f;
+}
+static inline PyFrameObject *
 le_frame_object_made(le_frame_t *f)
 {
     return f;
@@ -922,6 +951,17 @@ static inline int
 le_frame_lasti(le_frame_t *f)
 {
     return f->f_lasti;
+}
+/* where a paused frame goes on, in bytes: the instruction after f_lasti */
+static inline int
+le_frame_resume_pos(le_frame_t *f)
+{
+    if (f->f_lasti < 0)
+        return 0;
+    return (LE_HAS_LASTI_IN_INSTRUCTIONS
+                ? f->f_lasti * (int)sizeof(_Py_CODEUNIT)
+                : f->f_lasti) +
+           (int)sizeof(_Py_CODEUNIT);
 }
 static inline void
 le_frame_set_lasti(le_frame_t *f, int lasti)
@@ -1045,6 +1085,12 @@ static inline void
 le_gen_frame_set_depth(le_frame_t *f, int n)
 {
     le_frame_set_stack_depth(f, n);
+}
+/* whether the generator's frame 'f' has run */
+static inline int
+le_gen_frame_started(le_frame_t *f)
+{
+    return f->f_lasti >= 0;
 }
 /* whether gen_send_ex has pushed the value it sends on the stack of the
    generator's frame 'f' it resumes: where the code has an instruction to
@@ -1433,10 +1479,12 @@ psyco_frame_returned(le_frame_t *f); /* Python/frames.c */
    never incomplete). Where CPython clears an ended generator's frame
    still linked to its caller, a frame object that outlives the frame
    gets the frame the generator was run from as f_back: a compiled one
-   where compiled code ran it (psyco_frame_returned). */
+   where compiled code ran it (psyco_frame_returned), unless not
+   'compiled_back': then the nearest real one, as ceval's clear gives it.
+   Finding a compiled one from C walks the stack. */
 static inline PyObject *
 le_gen_frame_leave(PyThreadState *ts, le_frame_t *f, PyObject *result,
-                   PyObject *done)
+                   PyObject *done, int compiled_back)
 {
     PyGenObject *gen = le_frame_gen(f);
     if (result != NULL && LE_GEN_PAUSED(gen->gi_frame_state)) {
@@ -1454,8 +1502,10 @@ le_gen_frame_leave(PyThreadState *ts, le_frame_t *f, PyObject *result,
     }
 #if !LE_HAS_FINISHED_GENERATOR_UNLINKED
     f->previous = le_frame_current(ts);
-    if (f->frame_obj != NULL && Py_REFCNT(f->frame_obj) > 1)
+    if (compiled_back && f->frame_obj != NULL && Py_REFCNT(f->frame_obj) > 1)
         psyco_frame_returned(f);
+#else
+    (void)compiled_back;
 #endif
 #if LE_HAS_FRAME_CLEAR_AND_POP_LINKABLE
     result = le_frame_finish(ts, f, result, done);

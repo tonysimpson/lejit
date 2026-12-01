@@ -711,17 +711,64 @@ generic:
    subtype test passes. */
 static initproc slot_tp_init;
 
+#if LE_HAS_OBJECT_NEW_MAKES_VALUES
+/* _PyObject_InitializeDict for an instance of a class with a managed dict
+   and class keys: its values, all NULL, behind the prefix new_values
+   makes */
+static int
+make_values(PyObject *obj, le_dictkeys_t *keys)
+{
+    Py_ssize_t size, prefix;
+    uint8_t *mem;
+    if (keys->dk_usable > 1)
+        keys->dk_usable--;
+    size = keys->dk_nentries + keys->dk_usable;
+    prefix = (size + 2 + sizeof(PyObject *) - 1) & ~(sizeof(PyObject *) - 1);
+    mem = PyMem_Malloc(prefix + size * sizeof(PyObject *));
+    if (mem == NULL) {
+        PyErr_NoMemory();
+        return -1;
+    }
+    mem[prefix - 1] = (uint8_t)prefix;
+    mem[prefix - 2] = 0;
+    memset(mem + prefix, 0, size * sizeof(PyObject *));
+#if LE_HAS_TAGGED_DICT_OR_VALUES
+    *(char **)((char *)obj + LE_MANAGED_DICT_OFFSET) =
+        (char *)mem + prefix - 1;
+#elif LE_HAS_MANAGED_VALUES_POINTER
+    *(uint8_t **)((char *)obj - 4 * (long)sizeof(PyObject *)) = mem + prefix;
+#else
+#error "LeJIT: object_new makes values, but where they go is unknown"
+#endif
+    return 0;
+}
+#endif
+
 /* object_new once its excess_args test has passed at compile time: the
-   allocation, or object_new itself for its error, and where classes have
-   managed dicts for the instance's values (_PyObject_InitializeDict),
-   which only it can give */
+   allocation and, where object_new makes them, a managed dict's values;
+   object_new itself for its error for an abstract class, or for a dict it
+   would make at a positive offset */
 DEFINEFN
 PyObject *
 psyco_object_new_checked(PyTypeObject *tp)
 {
     PyObject *r, *args;
-    if (!LE_HAS_MANAGED_DICT && !(tp->tp_flags & Py_TPFLAGS_IS_ABSTRACT))
-        return tp->tp_alloc(tp, 0);
+    if (tp->tp_flags & Py_TPFLAGS_IS_ABSTRACT)
+        goto object_new;
+#if LE_HAS_OBJECT_NEW_MAKES_VALUES
+    if (tp->tp_dictoffset != 0) {
+        le_dictkeys_t *keys =
+            (le_dictkeys_t *)((PyHeapTypeObject *)tp)->ht_cached_keys;
+        if (!(tp->tp_flags & Py_TPFLAGS_MANAGED_DICT) || keys == NULL)
+            goto object_new;
+        r = tp->tp_alloc(tp, 0);
+        if (r != NULL && make_values(r, keys) < 0)
+            Py_CLEAR(r);
+        return r;
+    }
+#endif
+    return tp->tp_alloc(tp, 0);
+object_new:
     args = PyTuple_New(0);
     if (args == NULL)
         return NULL;

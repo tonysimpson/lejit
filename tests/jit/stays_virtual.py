@@ -4,7 +4,8 @@ in an inlined __add__ (fast_class), and one in the loop itself (point);
 or a generator or its frame: one consumed by a for loop, its body with two
 yields and a loop of its own (for_generator), one summed (sum_generator),
 one that yields from another (yield_from), one with a try away from
-its yield (try_generator), and
+its yield (try_generator), one whose body calls a function that makes an
+instance (called_in_generator), and
 generators a for loop steps through zip (zip_generators), enumerate
 (enumerate_generator) and map (map_generator), with no zip, enumerate or
 map object either, and a zip of a generator, a tuple and a range
@@ -25,9 +26,10 @@ whose loop heads reach their cap so that calls past it aren't inlined
 attributes of the compact instance it is given (branched_init); or a list
 of instances appended to and walked (node_list), made by a comprehension,
 stored into, sliced and unpacked (comprehension_list), or returned compact
-(returned_list); or a list of tuples of an int and an instance, unpacked
-(tuple_list), and such a tuple stored in an instance's slot and read back
-(tuple_slot).
+(returned_list); or a list of ints (int_list) or floats (float_list),
+kept raw, appended to, stored into and walked; or a list of tuples of an
+int and an instance, unpacked (tuple_list), and such a tuple stored in an
+instance's slot and read back (tuple_slot).
 Counts the object
 allocator's allocations outside compiles (testing.c:le_allocs_begin),
 after the loops are warm.
@@ -142,6 +144,24 @@ def try_generator(n):
     for i in range(n):
         for x in tried(3):
             a += x
+    return a
+
+
+def moved(p):
+    return Point(p.x + 1, p.y)
+
+
+def stepped(ps):
+    for p in ps:
+        yield moved(p)
+
+
+def called_in_generator(n):
+    ps = (Point(1, 2), Point(3, 4))
+    a = 0
+    for i in range(n):
+        for q in stepped(ps):
+            a += q.x
     return a
 
 
@@ -311,6 +331,28 @@ def returned_list(n):
     return s
 
 
+def int_list(n):
+    out = []
+    for i in range(n):
+        out.append(i * 3)
+    out[0] = n
+    s = 0
+    for x in out:
+        s += x
+    return s
+
+
+def float_list(n):
+    out = []
+    for i in range(n):
+        out.append(i * 0.5)
+    out[-1] = 2.5
+    s = 0.0
+    for x in out:
+        s += x
+    return s
+
+
 def tuple_list(n):
     out = []
     for i in range(n):
@@ -411,12 +453,12 @@ def branched_init(n):
 
 LOOPS = [fast_class, point, id_compare, id_compact_tree, for_generator, sum_generator, zip_generators,
          enumerate_generator, map_generator, yield_from, try_generator,
-         zip_mixed,
+         called_in_generator, zip_mixed,
          extend_generator, dict_generator, max_key_generator,
          update_generator, compact_tree, compact_floats, returned_tree,
          rebuilt_walk, unlinked_walk, dead_at_head, branched_init,
-         node_list, comprehension_list, returned_list, tuple_list,
-         tuple_slot]
+         node_list, comprehension_list, returned_list, int_list, float_list,
+         tuple_list, tuple_slot]
 failed = 0
 for loop in LOOPS:
     for _ in range(5):

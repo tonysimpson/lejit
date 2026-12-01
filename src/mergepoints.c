@@ -1114,22 +1114,19 @@ psyco_handlers_only_implicit(PyCodeObject *co)
 #endif
 }
 
-static int
-try_handler(PyCodeObject *co, le_code_t c, int pos);
-
-/* the successors of the instruction at 'unit' of 'co' for
+/* the successors of the instruction at 'unit' of 'c' for
    inlinable_generator's walk, in units: where plain flow goes, and the
-   handler that runs code (try_handler) an exception goes to; the yield's
-   way on is none */
+   handler that runs code an exception goes to ('handler', per unit, from
+   try_handlers); the yield's way on is none */
 static int
-walk_successors(PyCodeObject *co, le_code_t c, int unit, int next[3])
+walk_successors(le_code_t c, const int *handler, int unit, int next[3])
 {
     le_instr_t in = le_instr(c, unit * LE_UNIT);
-    int f = le_op_flags(in.op), n = 0, h;
+    int f = le_op_flags(in.op), n = 0;
     if (in.op == YIELD_VALUE)
         return 0;
-    if ((h = try_handler(co, c, unit * LE_UNIT)) >= 0)
-        next[n++] = h / LE_UNIT;
+    if (handler[unit] >= 0)
+        next[n++] = handler[unit] / LE_UNIT;
     if (f & LE_OPF_STOPS)
         return n;
     if (f & (LE_OPF_JUMPS | LE_OPF_BRANCHES))
@@ -1236,40 +1233,48 @@ handler_reach(PyCodeObject *co, le_code_t c, int from, int at);
 static int
 yields_in_handler(PyCodeObject *co, le_code_t c);
 
-/* where an exception raised by the instruction at 'pos' in 'co' goes, if
-   to a handler that runs code (not PEP 479's, nor a throw()'s into a
-   yield from); else -1 */
-static int
-try_handler(PyCodeObject *co, le_code_t c, int pos)
+/* for each unit of 'c', where an exception raised by the instruction
+   there goes, if to a handler that runs code (not PEP 479's, nor a
+   throw()'s into a yield from); else -1. In one pass: code can be tens of
+   thousands of instructions long. */
+static void
+try_handlers(PyCodeObject *co, le_code_t c, int *handler)
 {
+    int units = c.size / LE_UNIT, u;
 #if LE_HAS_EXCEPTION_TABLE
-    le_handler_t h;
-    int op;
-    if (!le_handler_find(co, pos, &h))
-        return -1;
-    op = le_instr(c, h.handler).op;
+    for (u = 0; u < units; u++) {
+        le_handler_t h;
+        int op;
+        handler[u] = -1;
+        if (!le_handler_find(co, u * LE_UNIT, &h))
+            continue;
+        op = le_instr(c, h.handler).op;
 #if LE_HAS_OPCODE_CLEANUP_THROW
-    if (op == CLEANUP_THROW)
-        return -1;
+        if (op == CLEANUP_THROW)
+            continue;
 #endif
-    return op == STOPITERATION_ERROR ? -1 : h.handler;
+        if (op != STOPITERATION_ERROR)
+            handler[u] = h.handler;
+    }
 #else
-    /* the innermost block around it */
-    int at, handler = -1;
+    /* the innermost block around it: a later block's range is written
+       over an earlier one's */
+    int at;
     (void)co;
-    for (at = 0; at < pos;) {
+    for (u = 0; u < units; u++) handler[u] = -1;
+    for (at = 0; at < c.size;) {
         le_instr_t in = le_instr(c, at);
         switch (in.op) {
             case SETUP_EXCEPT:
             case SETUP_FINALLY:
             case SETUP_WITH:
             case SETUP_ASYNC_WITH:
-                if (pos < in.target)
-                    handler = in.target;
+                for (u = at / LE_UNIT + 1;
+                     u < in.target / LE_UNIT && u < units; u++)
+                    handler[u] = in.target;
         }
         at = in.next;
     }
-    return handler;
 #endif
 }
 
@@ -1285,10 +1290,10 @@ try_handler(PyCodeObject *co, le_code_t c, int pos)
    running or a block open with code to run, and closing it runs none; and
    no yield in code only a handler reaches, whose places weren't counted.
    The walk's cycles go through handlers too (walk_successors). 'work' has
-   room for a unit each. */
+   room for a unit each; 'handler' is try_handlers'. */
 static bool
 handlers_away_from_yields(PyCodeObject *co, le_code_t c, unsigned char *state,
-                          report_t *report, int *work)
+                          report_t *report, int *work, const int *handler)
 {
     int units = c.size / LE_UNIT, top = 0, pos, k;
     if (handlers_only_pep479_or_throw(co))
@@ -1298,7 +1303,7 @@ handlers_away_from_yields(PyCodeObject *co, le_code_t c, unsigned char *state,
         int at = pos;
         pos = in.next;
         if ((in.op == YIELD_VALUE || in.op == YIELD_FROM || in.op == SEND) &&
-            try_handler(co, c, at) >= 0)
+            handler[at / LE_UNIT] >= 0)
             return false;
 #if !LE_HAS_EXCEPTION_TABLE
         switch (in.op) {
@@ -1370,7 +1375,7 @@ static int
 inlinable_generator(PyCodeObject *co, le_code_t c, report_t *report)
 {
     int units = c.size / LE_UNIT, pos, top, ok = 1, r, k;
-    int yields = 0, places, nroots = 0, *roots, *work;
+    int yields = 0, places, nroots = 0, *roots, *work, *handler;
     unsigned char *state; /* 0 unseen, 1 on the walk's path, 2 done; plus
                              HEAD for a loop head, REACHED for code plain
                              flow reaches */
@@ -1385,11 +1390,12 @@ inlinable_generator(PyCodeObject *co, le_code_t c, report_t *report)
             return 0;
         pos = in.next;
     }
-    work = PyMem_Malloc((units + 1) * (3 * sizeof(int) + 1));
+    work = PyMem_Malloc((units + 1) * (4 * sizeof(int) + 1));
     if (work == NULL)
         return 0;
     roots = work + 2 * (units + 1);
-    state = (unsigned char *)(roots + units + 1);
+    handler = roots + units + 1;
+    state = (unsigned char *)(handler + units + 1);
     memset(state, 0, units + 1);
     /* what plain flow reaches from the start (not a handler's code): its
        yields, and its jumps back, whose targets are loop heads */
@@ -1447,9 +1453,10 @@ inlinable_generator(PyCodeObject *co, le_code_t c, report_t *report)
                 }
         pos = in.next;
     }
+    try_handlers(co, c, handler);
     /* the consumer's loop is compiled once per place */
     if (yields == 0 || places > INLINE_MAXIMUM_PLACES ||
-        !handlers_away_from_yields(co, c, state, report, work)) {
+        !handlers_away_from_yields(co, c, state, report, work, handler)) {
         PyMem_Free(work);
         report->inline_heads = 0;
         return 0;
@@ -1480,7 +1487,7 @@ inlinable_generator(PyCodeObject *co, le_code_t c, report_t *report)
         top = 1;
         while (ok && top > 0) {
             int next[3], u = work[2 * (top - 1)];
-            int n = walk_successors(co, c, u, next);
+            int n = walk_successors(c, handler, u, next);
             int i = work[2 * (top - 1) + 1]++;
             if (i >= n) {
                 state[u] = (state[u] & HEAD) | 2;

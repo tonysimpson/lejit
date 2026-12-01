@@ -687,7 +687,8 @@ def id_compared(n):
     b = C()
     b.x = n
     i = id(a)
-    return i == id(a), i != id(b), id(a) < id(b) or id(b) < id(a), a.x + b.x
+    return (i == id(a), i != id(b), (id(a) < id(b)) != (id(b) < id(a)),
+            a.x + b.x)
 
 
 def id_offset(n):

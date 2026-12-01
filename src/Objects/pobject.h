@@ -604,12 +604,17 @@ PsycoInstance_Shared(vinfo_array_t *a);
    check, a new reference; NULL on an error. PsycoCompact_Settle: virtual
    v made compact where it is a tuple of a length a layout has (a tuple
    of length 1 to LE_LAYOUT_SLOTS_MAX), else real; false on an error.
-   PsycoCompact_Value: what a block's word w
-   (never 0) holds, a new reference: a real object or a compact block.
-   PsycoCompact_Word: the word a block stores for v, v made compact first
-   where it is virtual, real where it can't be; a compact block's is
-   tagged and the block marked linked, a real object's is v, whose
-   reference the store then takes (consume_reference); NULL on an error.
+   PsycoCompact_RawKind: the raw kind v is kept in, LE_SLOT_INT (a
+   virtual int, or a real one of one digit) or LE_SLOT_FLOAT, its word a new
+   reference in *pw, or LE_SLOT_OBJECT (*pw NULL) for any other value, a NaN
+   included: a NaN is found by identity in a container, which only an object
+   keeps; -1 on an error. PsycoCompact_RawValue: the virtual int or float of
+   raw word w (consumed) of that kind, which `is` compares by value.
+   PsycoCompact_Value: what a block's word w (never 0) holds, a new reference:
+   a real object or a compact block. PsycoCompact_Word: the word a block stores
+   for v, v made compact first where it is virtual, real where it can't be; a
+   compact block's is tagged and the block marked linked, a real object's is v,
+   whose reference the store then takes (consume_reference); NULL on an error.
    PsycoRegion_MarkFor: before a block of v is made, the mark of its
    region read if not yet. */
 #define iCOMPACT_BLOCK (iOB_TYPE + 3)
@@ -626,6 +631,10 @@ EXTERNFN vinfo_t *
 PsycoCompact_Slot(PsycoObject *po, vinfo_t *v, le_layout_t *l, int s);
 EXTERNFN bool
 PsycoCompact_Settle(PsycoObject *po, vinfo_t *v);
+EXTERNFN int
+PsycoCompact_RawKind(PsycoObject *po, vinfo_t *v, vinfo_t **pw);
+EXTERNFN vinfo_t *
+PsycoCompact_RawValue(vinfo_t *w, int kind);
 EXTERNFN vinfo_t *
 PsycoCompact_Value(PsycoObject *po, vinfo_t *w);
 EXTERNFN vinfo_t *
