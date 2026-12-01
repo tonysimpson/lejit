@@ -1513,13 +1513,24 @@ le_compact_free_dropped(uintptr_t mark, long ndropped, long nlive,
     for (d = 0; d < ndropped; d++) {
         uintptr_t w = words[d];
         le_compact_t *c = (le_compact_t *)(w & ~(uintptr_t)LE_COMPACT_TAG);
-        if ((c->head & LE_COMPACT_TAG) || LE_COMPACT_COUNT(c) != 0)
+        if (LE_COMPACT_COUNT(c) != 0)
             continue;
         /* one the frame didn't make: a caller may hold it */
         if ((w & LE_COMPACT_TAG) && LE_COMPACT_SEQ(c) <= mark)
             continue;
-        if (!is_live(c, nlive, live))
-            free_block(t, c, mark, nlive, live);
+        if (is_live(c, nlive, live))
+            continue;
+        /* made real: nothing reads the block again, so its reference to
+           the real object goes, as le_compact_real_own's does */
+        if (c->head & LE_COMPACT_TAG) {
+            PyObject *o = (PyObject *)LE_COMPACT_POINTER(c->head);
+            if (o != NULL && !(c->head & (LE_COMPACT_HELD | FREED))) {
+                c->head = LE_COMPACT_TAG;
+                early_ref(o);
+            }
+            continue;
+        }
+        free_block(t, c, mark, nlive, live);
     }
     /* what the frees above unlinked too, and the blocks slot stores did:
        a live one is looked at again as its last local goes; another
