@@ -198,7 +198,8 @@ static vinfo_t *
 builtin_id(PsycoObject *po, vinfo_t *self, vinfo_t *v)
 {
     vinfo_t *id;
-    bool audited = true;
+    /* whether a hook may see the call */
+    bool audited = LE_HAS_AUDIT_HOOKS;
 #if LE_HAS_AUDIT_HOOKS
     /* a virtual instance's is the address it will have, where no hook
        would see it; where one would, the audit makes it real */
@@ -217,9 +218,12 @@ builtin_id(PsycoObject *po, vinfo_t *self, vinfo_t *v)
     }
 #endif
     if (PsycoInstance_IsVirtual(v) && !audited) {
-        v = PsycoInstance_Address(po, v);
-        if (v == NULL)
+        vinfo_t *address = PsycoInstance_Address(po, v);
+        if (address == NULL)
             return NULL;
+        /* unless no slot was free and it was made real */
+        if (PsycoInstance_IsVirtual(v))
+            return PsycoLong_Id(address, v);
     }
     id = psyco_generic_call(po, PyLong_FromVoidPtr,
                             CfCommonNewRefPyObject | CfNoPython | CfNoBlock,
