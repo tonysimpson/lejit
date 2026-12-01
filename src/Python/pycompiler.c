@@ -8329,8 +8329,8 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
             if (v == NULL)
                 break;
             for (i = oparg; i > 0; i--) {
-                vinfo_t *key = vinfo_new(CompileTime_New(
-                    (long)PyTuple_GET_ITEM(keys, oparg - i)));
+                vinfo_t *key = vinfo_new(
+                    CompileTime_New((long)PyTuple_GET_ITEM(keys, oparg - i)));
                 bool ok = PsycoDict_SetItem(po, v, key, NTOP(i + 1));
                 vinfo_decref(key, po);
                 if (!ok)

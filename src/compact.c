@@ -245,7 +245,8 @@ static void
 dict_arrays_free(le_compact_t *c)
 {
     le_compact_dict_t *b = (le_compact_dict_t *)c;
-    if (b->indices != NULL)
+    /* (a dict that never held a key has none of its own) */
+    if (b->mask > 0)
         GC_FREE(b->indices);
     if (b->entries != NULL)
         GC_FREE(b->entries);
@@ -444,7 +445,11 @@ le_compact_unlink(uintptr_t w)
     if (LE_COMPACT_COUNT(c) == LE_COUNT_MAX)
         return; /* sticky: freed at its region's end or by the collector */
     c->meta--;
-    if (LE_COMPACT_COUNT(c) == 0 && !(c->head & LE_COMPACT_TAG))
+    /* one made real too, while it keeps its real object for the locals
+       that may be it: dropped once none is live */
+    if (LE_COMPACT_COUNT(c) == 0 && (!(c->head & LE_COMPACT_TAG) ||
+                                     (LE_COMPACT_POINTER(c->head) != 0 &&
+                                      !(c->head & (LE_COMPACT_HELD | FREED)))))
         zero_push(c);
 }
 
@@ -1700,8 +1705,8 @@ static int
 set_fill(le_compact_set_t *b, PySetObject *so, to_fill_t **stack,
          Py_ssize_t *n, Py_ssize_t *cap);
 static int
-dict_fill(le_compact_dict_t *b, le_layout_t *l, PyObject *d,
-          to_fill_t **stack, Py_ssize_t *n, Py_ssize_t *cap);
+dict_fill(le_compact_dict_t *b, le_layout_t *l, PyObject *d, to_fill_t **stack,
+          Py_ssize_t *n, Py_ssize_t *cap);
 
 /* Every block reached is made real in one pass, with no recursion: each is
    given its real object, which its head then forwards to, before its slots
@@ -2127,13 +2132,24 @@ le_compact_free_dropped(uintptr_t mark, long ndropped, long nlive,
         zero_unpark();
     for (i = zero_front; i < zero_n;) {
         le_compact_t *c = zero_list[i].block;
-        if ((c->head & LE_COMPACT_TAG) || LE_COMPACT_COUNT(c) != 0)
+        bool real = (c->head & LE_COMPACT_TAG) != 0;
+        if (LE_COMPACT_COUNT(c) != 0 ||
+            (real && (LE_COMPACT_POINTER(c->head) == 0 ||
+                      (c->head & (LE_COMPACT_HELD | FREED)))))
             zero_remove_at(i);
         else if (zero_list[i].owner != t || LE_COMPACT_SEQ(c) <= mark)
             zero_park(i++);
         else {
             zero_remove_at(i);
-            if (!is_live(c, nlive, live))
+            if (is_live(c, nlive, live))
+                continue;
+            if (real) {
+                /* as a dropped block made real, above */
+                PyObject *o = (PyObject *)LE_COMPACT_POINTER(c->head);
+                c->head = LE_COMPACT_TAG;
+                early_ref(o);
+            }
+            else
                 free_block(t, c, mark, nlive, live);
         }
     }
@@ -2783,6 +2799,9 @@ DEFINEVAR le_layout_t *le_dict_layouts[LE_DKEY_KINDS * LE_DICT_VALUES];
 #define DICT_PERTURB_SHIFT 5
 #define DICT_INDEX_EMPTY (-1)
 #define DICT_INDEX_DUMMY (-2)
+/* the indices of a dict that never held a key: one, empty, so that a
+   probe needs no test */
+static int32_t dict_no_index[1] = {DICT_INDEX_EMPTY};
 
 /* hash() of key, of key kind 'kind' */
 static Py_hash_t
@@ -2827,13 +2846,42 @@ dict_slot(le_compact_dict_t *c, int kind, uintptr_t key, Py_hash_t hash)
     }
 }
 
+/* memory of 'size' bytes the collector doesn't scan; NULL with a
+   MemoryError */
+static void *
+atomic_alloc(size_t size)
+{
+    void *p;
+    if (collection_unsafe()) {
+        GC_disable();
+        p = GC_MALLOC_ATOMIC(size);
+        GC_enable();
+    }
+    else
+        p = GC_MALLOC_ATOMIC(size);
+    if (p == NULL)
+        PyErr_NoMemory();
+    return p;
+}
+
+/* entries for a dict of layout l: scanned by the collector only where
+   its values may be blocks (a str key is CPython's) */
+static le_dict_entry_t *
+dict_entries_alloc(le_layout_t *l, Py_ssize_t allocated)
+{
+    size_t size = (size_t)allocated * sizeof(le_dict_entry_t);
+    return LE_DICT_VALUE(l) == LE_LIST_OBJECT ? heap_alloc(size)
+                                              : atomic_alloc(size);
+}
+
 /* c's entries made room for 'allocated' (the live ones moved to the
    front, in order) and its indices made again, a third larger at least;
    0, or -1 with a MemoryError */
 static int
 dict_resize(le_compact_dict_t *c, Py_ssize_t allocated)
 {
-    int kind = LE_DICT_KEY(LAYOUT_OF((le_compact_t *)c));
+    le_layout_t *l = LAYOUT_OF((le_compact_t *)c);
+    int kind = LE_DICT_KEY(l);
     size_t size = 8, i;
     Py_ssize_t j, n = 0;
     le_dict_entry_t *entries;
@@ -2843,19 +2891,12 @@ dict_resize(le_compact_dict_t *c, Py_ssize_t allocated)
         return -1;
     }
     while (size < (size_t)allocated + (size_t)allocated / 2) size <<= 1;
-    entries = heap_alloc((size_t)allocated * sizeof(*entries));
+    entries = dict_entries_alloc(l, allocated);
     if (entries == NULL)
         return -1;
-    if (collection_unsafe()) {
-        GC_disable();
-        indices = GC_MALLOC_ATOMIC(size * sizeof(*indices));
-        GC_enable();
-    }
-    else
-        indices = GC_MALLOC_ATOMIC(size * sizeof(*indices));
+    indices = atomic_alloc(size * sizeof(*indices));
     if (indices == NULL) {
         GC_FREE(entries);
-        PyErr_NoMemory();
         return -1;
     }
     memset(indices, 0xff, size * sizeof(*indices));
@@ -2864,7 +2905,7 @@ dict_resize(le_compact_dict_t *c, Py_ssize_t allocated)
             entries[n++] = c->entries[j];
     if (c->entries != NULL)
         GC_FREE(c->entries);
-    if (c->indices != NULL)
+    if (c->mask > 0)
         GC_FREE(c->indices);
     c->entries = entries;
     c->indices = indices;
@@ -2889,7 +2930,7 @@ le_dict_new(le_layout_t *layout)
         return NULL;
     c->used = c->nentries = c->allocated = 0;
     c->mask = 0;
-    c->indices = NULL;
+    c->indices = dict_no_index;
     c->entries = NULL;
     return c;
 }
@@ -2923,12 +2964,12 @@ le_dict_store(le_compact_dict_t *c, uintptr_t key, uintptr_t value)
     le_layout_t *l = LAYOUT_OF((le_compact_t *)c);
     int kind = LE_DICT_KEY(l), vkind = LE_DICT_VALUE(l);
     Py_hash_t hash = dict_hash(kind, key);
-    size_t i;
+    size_t i = 0;
     le_dict_entry_t *e;
     if (vkind == LE_LIST_OBJECT && (value & LE_COMPACT_TAG))
         le_compact_link(value);
-    if (c->used > 0) {
-        int32_t ix = c->indices[dict_slot(c, kind, key, hash)];
+    {
+        int32_t ix = c->indices[i = dict_slot(c, kind, key, hash)];
         if (ix >= 0) {
             uintptr_t old = c->entries[ix].value;
             c->entries[ix].value = value;
@@ -2936,12 +2977,13 @@ le_dict_store(le_compact_dict_t *c, uintptr_t key, uintptr_t value)
             return 0;
         }
     }
-    if (c->nentries == c->allocated &&
-        dict_resize(c, c->used < 4 ? 8 : c->used * 2) < 0) {
-        dict_value_drop(vkind, value);
-        return -1;
+    if (c->nentries == c->allocated) {
+        if (dict_resize(c, c->used < 4 ? 8 : c->used * 2) < 0) {
+            dict_value_drop(vkind, value);
+            return -1;
+        }
+        i = dict_slot(c, kind, key, hash);
     }
-    i = dict_slot(c, kind, key, hash);
     e = &c->entries[c->nentries];
     e->hash = hash;
     e->key = key;
@@ -2984,6 +3026,16 @@ le_dict_widen(le_compact_dict_t *c, le_layout_t *to)
 {
     int from = LE_DICT_VALUE(LAYOUT_OF((le_compact_t *)c));
     Py_ssize_t i;
+    if (LE_DICT_VALUE(to) == LE_LIST_OBJECT && from != LE_LIST_OBJECT &&
+        c->allocated > 0) {
+        /* into memory the collector scans */
+        le_dict_entry_t *e = dict_entries_alloc(to, c->allocated);
+        if (e == NULL)
+            return -1;
+        memcpy(e, c->entries, (size_t)c->nentries * sizeof(*e));
+        GC_FREE(c->entries);
+        c->entries = e;
+    }
     if (LE_DICT_VALUE(to) == LE_LIST_OBJECT && from != LE_LIST_OBJECT &&
         from != LE_LIST_EMPTY)
         /* raw values boxed, as CPython would have them */
@@ -3030,7 +3082,7 @@ le_dict_sizeof(le_compact_dict_t *c)
 {
     return (Py_ssize_t)sizeof(*c) +
            c->allocated * (Py_ssize_t)sizeof(le_dict_entry_t) +
-           (c->indices != NULL ? (Py_ssize_t)(c->mask + 1) * 4 : 0);
+           (c->mask > 0 ? (Py_ssize_t)(c->mask + 1) * 4 : 0);
 }
 
 /* The real dict of block b, of layout l, empty as PyDict_New made it,
@@ -3039,8 +3091,8 @@ le_dict_sizeof(le_compact_dict_t *c)
    and arrays. Storing an int or str key runs no code. 0, or -1 with an
    exception. */
 static int
-dict_fill(le_compact_dict_t *b, le_layout_t *l, PyObject *d,
-          to_fill_t **stack, Py_ssize_t *n, Py_ssize_t *cap)
+dict_fill(le_compact_dict_t *b, le_layout_t *l, PyObject *d, to_fill_t **stack,
+          Py_ssize_t *n, Py_ssize_t *cap)
 {
     int kind = LE_DICT_KEY(l), vkind = LE_DICT_VALUE(l);
     Py_ssize_t i;
@@ -3056,7 +3108,8 @@ dict_fill(le_compact_dict_t *b, le_layout_t *l, PyObject *d,
             key = (PyObject *)e->key;
             Py_INCREF(key);
         }
-        value = key == NULL ? NULL : slot_value(vkind, e->value, stack, n, cap);
+        value =
+            key == NULL ? NULL : slot_value(vkind, e->value, stack, n, cap);
         if (value == NULL || PyDict_SetItem(d, key, value) < 0)
             r = -1;
         Py_XDECREF(key);

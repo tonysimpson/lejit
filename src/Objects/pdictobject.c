@@ -180,6 +180,9 @@ PsycoDict_MergeEmpty(PsycoObject *po, vinfo_t *d, vinfo_t *update)
 #define CDICT_word FMUT(DEF_ARRAY(long, 0))
 #define CDICT_USED offsetof(le_compact_dict_t, used)
 #define CDICT_ENTRIES offsetof(le_compact_dict_t, entries)
+#define CDICT_MASK offsetof(le_compact_dict_t, mask)
+#define CDICT_INDICES offsetof(le_compact_dict_t, indices)
+#define CDICT_index FMUT(DEF_ARRAY(int32_t, 0))
 /* an entry's words: its hash, key and value */
 #define CDICT_ENTRY_WORDS 3
 
@@ -194,8 +197,7 @@ PsycoDict_Compact(PsycoObject *po)
         return PsycoDict_New(po);
     v = vinfo_new(VirtualTime_New(&psyco_compact_instance));
     v->array = array_new(iCOMPACT_MINE + 1);
-    v->array->items[iOB_TYPE] =
-        vinfo_new(CompileTime_New((long)&PyDict_Type));
+    v->array->items[iOB_TYPE] = vinfo_new(CompileTime_New((long)&PyDict_Type));
     if (!PsycoRegion_MarkFor(po, v)) {
         vinfo_decref(v, po);
         return NULL;
@@ -253,19 +255,116 @@ cdict_key(PsycoObject *po, vinfo_t *key, vinfo_t **pw)
     return -1;
 }
 
+/* The first probe of compact.c:dict_slot, inline: for an int key, or a
+   str constant (its hash known), compared by identity. The pointer to
+   the value word where the entry it finds holds key; 0 where it finds
+   none; VINFO_OK where le_dict_find must look further (or can't say: an
+   int key of -1, whose hash isn't itself). A new reference. */
+static vinfo_t *
+cdict_probe(PsycoObject *po, vinfo_t *d, int kind, vinfo_t *kw)
+{
+    vinfo_t *hash, *mask, *i, *indices, *ix, *at, *entries, *w, *r;
+    condition_code_t cc;
+    if (is_compiletime(kw->source)) {
+        long k = CompileTime_Get(kw->source)->value;
+        Py_hash_t h = kind == LE_DKEY_INT ? le_long_hash(k)
+                                          : PyObject_Hash((PyObject *)k);
+        if (h == -1) {
+            PyErr_Clear();
+            return VINFO_OK;
+        }
+        hash = vinfo_new(CompileTime_New((long)h));
+    }
+    else {
+        if (kind != LE_DKEY_INT)
+            return VINFO_OK;
+        cc = integer_cmp_i(po, kw, -1, Py_EQ);
+        if (cc == CC_ERROR)
+            return NULL;
+        if (runtime_condition_f(po, cc))
+            return VINFO_OK;
+        vinfo_incref(kw);
+        hash = kw;
+    }
+    mask = cdict_field(po, d, CDICT_MASK);
+    i = mask == NULL ? NULL : integer_and(po, hash, mask);
+    vinfo_decref(hash, po);
+    vinfo_xdecref(mask, po);
+    if (i == NULL)
+        return NULL;
+    indices = cdict_field(po, d, CDICT_INDICES);
+    ix = indices == NULL ? NULL
+                         : psyco_get_field_array(po, indices, CDICT_index, i);
+    vinfo_xdecref(indices, po);
+    vinfo_decref(i, po);
+    if (ix == NULL)
+        return NULL;
+    r = NULL;
+    cc = integer_cmp_i(po, ix, -1, Py_EQ);
+    if (cc == CC_ERROR)
+        goto out;
+    if (runtime_condition_f(po, cc)) {
+        r = psyco_vi_Zero();
+        goto out;
+    }
+    cc = integer_cmp_i(po, ix, 0, Py_LT);
+    if (cc == CC_ERROR)
+        goto out;
+    if (runtime_condition_f(po, cc)) {
+        r = VINFO_OK;
+        goto out;
+    }
+    assert_nonneg(ix);
+    /* entry ix's key, then the address of its value */
+    at = integer_add(po, ix, ix, false);
+    w = at == NULL ? NULL : integer_add(po, at, ix, false);
+    vinfo_xdecref(at, po);
+    at = w == NULL ? NULL : integer_add_i(po, w, 1, false);
+    vinfo_xdecref(w, po);
+    entries = at == NULL ? NULL : cdict_field(po, d, CDICT_ENTRIES);
+    w = entries == NULL ? NULL
+                        : psyco_get_field_array(po, entries, CDICT_word, at);
+    cc = w == NULL ? CC_ERROR : integer_cmp(po, w, kw, Py_EQ);
+    vinfo_xdecref(w, po);
+    if (cc != CC_ERROR) {
+        if (runtime_condition_t(po, cc)) {
+            vinfo_t *three = vinfo_new(CompileTime_New(3));
+            vinfo_t *off = integer_lshift(po, at, three);
+            vinfo_decref(three, po);
+            r = off == NULL ? NULL : integer_add(po, entries, off, false);
+            vinfo_xdecref(off, po);
+            if (r != NULL) {
+                w = integer_add_i(po, r, sizeof(uintptr_t), false);
+                vinfo_decref(r, po);
+                r = w;
+            }
+        }
+        else
+            r = VINFO_OK;
+    }
+    vinfo_xdecref(entries, po);
+    vinfo_xdecref(at, po);
+out:
+    vinfo_decref(ix, po);
+    return r;
+}
+
 /* the word of the value of key (word 'kw', of kind 'kind') in checked
    compact dict d of layout l, or 0 where d doesn't hold it: known so at
    compile time where d holds no key of that kind, as an int is never
    equal to a str. A new reference. */
 static vinfo_t *
-cdict_find(PsycoObject *po, vinfo_t *d, le_layout_t *l, int kind,
-           vinfo_t *kw)
+cdict_find(PsycoObject *po, vinfo_t *d, le_layout_t *l, int kind, vinfo_t *kw)
 {
+    vinfo_t *r;
     if (LE_DICT_KEY(l) != kind)
         return psyco_vi_Zero();
-    return psyco_generic_call(
-        po, le_dict_find, CfReturnTypePtr | CfNoPython | CfNoBlock, "vv",
-        d->array->items[iCOMPACT_BLOCK], kw);
+    r = cdict_probe(po, d, kind, kw);
+    if (r != VINFO_OK)
+        return r;
+    return psyco_generic_call(po, le_dict_find,
+                              CfReturnTypePtr | CfNoPython | CfNoBlock, "vv",
+                              d->array->items[iCOMPACT_BLOCK], kw);
 }
 
 /* the value word w (borrowed) of a dict of layout l holds, a new
@@ -417,6 +516,18 @@ cdict_setdefault(PsycoObject *po, vinfo_t *d, vinfo_t *key, vinfo_t *dflt)
     }
 }
 
+/* value word w stored over old: w counted, the reference old held
+   dropped */
+static void
+cimpl_value_relink(uintptr_t w, uintptr_t old)
+{
+    le_compact_link(w);
+    if (old & LE_COMPACT_TAG)
+        le_compact_unlink(old);
+    else
+        Py_DECREF((PyObject *)old);
+}
+
 /* d[key] = value where d is compact and keeps key: 1; 0 where it isn't
    or can't keep key, d then left as it is or real; -1 on an error. The
    key's type is promoted first, before any code is emitted: a promotion
@@ -426,7 +537,7 @@ cdict_store(PsycoObject *po, vinfo_t *d, vinfo_t *key, vinfo_t *value)
 {
     le_layout_t *l, *to;
     int kind, vkind, now, tov, r;
-    vinfo_t *kw, *vw;
+    vinfo_t *kw, *vw, *p;
     if (!PsycoInstance_IsCompact(d))
         return 0;
     if (Psyco_NeedType(po, key) == NULL)
@@ -451,10 +562,9 @@ cdict_store(PsycoObject *po, vinfo_t *d, vinfo_t *key, vinfo_t *value)
     to = le_dict_layouts[kind * LE_DICT_VALUES + tov];
     r = -1;
     if (to != l) {
-        if (psyco_generic_call(po, le_dict_widen,
-                               CfCommonIntZeroOk | CfNoPython | CfNoBlock,
-                               "vl", d->array->items[iCOMPACT_BLOCK],
-                               (long)to) == NULL)
+        if (psyco_generic_call(
+                po, le_dict_widen, CfCommonIntZeroOk | CfNoPython | CfNoBlock,
+                "vl", d->array->items[iCOMPACT_BLOCK], (long)to) == NULL)
             goto out;
         vinfo_setitem(
             po, d, iCOMPACT_LAYOUT,
@@ -468,12 +578,34 @@ cdict_store(PsycoObject *po, vinfo_t *d, vinfo_t *key, vinfo_t *value)
     }
     if (tov == LE_LIST_OBJECT && !PsycoInstance_IsCompact(value))
         consume_reference(po, vw);
+    if (tov == LE_LIST_OBJECT)
+        po->pr.unlinked = 1;
+    p = cdict_probe(po, d, kind, kw);
+    if (p == NULL)
+        goto out;
+    if (p != VINFO_OK && !psyco_knowntobe(p, 0)) {
+        /* over the value it holds */
+        vinfo_t *old = tov == LE_LIST_OBJECT
+                           ? psyco_get_field_offset(po, p, CDICT_word, 0)
+                           : NULL;
+        bool ok = (tov != LE_LIST_OBJECT || old != NULL) &&
+                  psyco_put_field_offset(po, p, CDICT_word, 0, vw);
+        ok = ok &&
+             (old == NULL || psyco_generic_call(po, cimpl_value_relink,
+                                                CfNoReturnValue | CfNoPython,
+                                                "vv", vw, old) != NULL);
+        vinfo_xdecref(old, po);
+        vinfo_decref(p, po);
+        if (ok)
+            r = 1;
+        goto out;
+    }
+    if (p != VINFO_OK)
+        vinfo_decref(p, po);
     if (psyco_generic_call(po, le_dict_store,
                            CfCommonIntZeroOk | CfNoPython | CfNoBlock, "vvv",
                            d->array->items[iCOMPACT_BLOCK], kw, vw) != NULL)
         r = 1;
-    if (tov == LE_LIST_OBJECT)
-        po->pr.unlinked = 1;
 out:
     vinfo_decref(kw, po);
     if (vw != NULL)
@@ -672,10 +804,9 @@ compute_dictiter(PsycoObject *po, vinfo_t *v)
         newobj = psyco_generic_call(po, cimpl_dictiter_exhausted,
                                     CfCommonNewRefPyObject, "l", kind);
     else
-        newobj = psyco_generic_call(po, cimpl_dictiter_at,
-                                    CfCommonNewRefPyObject, "vlvv", d, kind,
-                                    v->array->items[iDICTITER_USED],
-                                    v->array->items[iDICTITER_LEN]);
+        newobj = psyco_generic_call(
+            po, cimpl_dictiter_at, CfCommonNewRefPyObject, "vlvv", d, kind,
+            v->array->items[iDICTITER_USED], v->array->items[iDICTITER_LEN]);
     if (newobj == NULL)
         return false;
     vinfo_array_shrink(po, v, iOB_TYPE + 1);
@@ -880,9 +1011,10 @@ pdictiter_next(PsycoObject *po, vinfo_t *it)
     if ((kind != 1 && kw == NULL) || (kind != 0 && vw == NULL))
         goto done;
     if (kind != 1) {
-        vinfo_t *k = LE_DICT_KEY(l) == LE_DKEY_INT
-                         ? (vinfo_incref(kw), PsycoCompact_RawValue(kw, LE_SLOT_INT))
-                         : PsycoCompact_Value(po, kw);
+        vinfo_t *k =
+            LE_DICT_KEY(l) == LE_DKEY_INT
+                ? (vinfo_incref(kw), PsycoCompact_RawValue(kw, LE_SLOT_INT))
+                : PsycoCompact_Value(po, kw);
         vinfo_decref(kw, po);
         kw = k;
         if (kw == NULL)
@@ -1202,8 +1334,8 @@ dict_get(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
     if ((nargs == 1 || nargs == 2) && PsycoInstance_IsCompact(self)) {
         default_value =
             nargs == 2 ? PsycoTuple_GET_ITEM(vargs, 1) : psyco_vi_None();
-        return_value = cdict_get(po, self, PsycoTuple_GET_ITEM(vargs, 0),
-                                 default_value);
+        return_value =
+            cdict_get(po, self, PsycoTuple_GET_ITEM(vargs, 0), default_value);
         if (nargs == 1)
             vinfo_decref(default_value, po);
         if (return_value != VINFO_OK)
@@ -1253,8 +1385,8 @@ dict_setdefault(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
     if ((nargs == 1 || nargs == 2) && PsycoInstance_IsCompact(self)) {
         default_value =
             nargs == 2 ? PsycoTuple_GET_ITEM(vargs, 1) : psyco_vi_None();
-        return_value = cdict_setdefault(po, self, PsycoTuple_GET_ITEM(vargs, 0),
-                                        default_value);
+        return_value = cdict_setdefault(
+            po, self, PsycoTuple_GET_ITEM(vargs, 0), default_value);
         if (nargs == 1)
             vinfo_decref(default_value, po);
         if (return_value != VINFO_OK)
