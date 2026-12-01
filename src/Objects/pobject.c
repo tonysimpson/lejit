@@ -946,11 +946,15 @@ static source_virtual_t psyco_computed_instance;
 static source_virtual_t psyco_compact_instance;
 static bool
 instance_compact(PsycoObject *po, vinfo_t *v);
+static bool
+tuple_compact(PsycoObject *po, vinfo_t *v);
 /* what compact_load and compact_store give besides a value */
 #define COMPACT_UNSET ((vinfo_t *)1) /* not set: the class's attribute */
 #define COMPACT_REAL ((vinfo_t *)2)  /* made real: the real object's path */
 static vinfo_t *
 compact_load(PsycoObject *po, vinfo_t *obj, int s);
+static vinfo_t *
+slot_read(PsycoObject *po, vinfo_t *block, le_layout_t *l, int s);
 static int
 compact_store(PsycoObject *po, vinfo_t *obj, PyObject *name, int s,
               vinfo_t *v);
@@ -3003,6 +3007,8 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
             return false;
         if (slot >= 0 && PsycoList_IsVirtual(v) && !PsycoList_Compact(po, v))
             return false;
+        if (slot >= 0 && PsycoTuple_IsPlain(v) && !tuple_compact(po, v))
+            return false;
     }
     /* making a virtual value can collect garbage and so run any code: do it
        before the guard, and before the inline store's checks. An int or a
@@ -3773,6 +3779,8 @@ instance_compact(PsycoObject *po, vinfo_t *v)
             goto fail;
         if (PsycoList_IsVirtual(f) && !PsycoList_Compact(po, f))
             goto fail;
+        if (PsycoTuple_IsPlain(f) && !tuple_compact(po, f))
+            goto fail;
         if (PsycoInstance_IsCompact(f)) {
             mask |= 1L << s;
             f = f->array->items[iCOMPACT_BLOCK];
@@ -3840,6 +3848,79 @@ other_compact(vinfo_array_t *a, vinfo_t *v, PyTypeObject *tp, int depth)
 /* made real (compact.c:le_compact_real); a known class stays known. Where
    the frame holds another value that may be the same block, that one
    reads the block again, so the block keeps its reference */
+/* Virtual tuple v made compact, a block of the layout of its length and
+   item kinds, with every virtual instance, list or tuple it holds; real
+   where its length has no layout. Items are kept as an instance's slots
+   are (slot_kind), but for a NaN, which is kept as an object
+   (PsycoCompact_RawKind): a tuple compares its items by identity first. */
+static bool
+tuple_compact(PsycoObject *po, vinfo_t *v)
+{
+    int s, n = v->array->count - iTUPLE_OB_ITEM;
+    long mask = 0;
+    unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
+    vinfo_array_t *fields;
+    vinfo_t *block;
+    le_layout_t *layout;
+    if (n < 1 || n > LE_LAYOUT_SLOTS_MAX)
+        return compute_vinfo(v, po);
+    if (!region_mark(po, v))
+        return false;
+    fields = array_new(n);
+    for (s = 0; s < n; s++) {
+        vinfo_t *f = PsycoTuple_GET_ITEM(v, s), *w;
+        kinds[s] = (unsigned char)slot_kind(po, f, &w);
+        if (kinds[s] == LE_SLOT_FLOAT) {
+            /* the same word, or an object where it is a NaN */
+            int kind;
+            vinfo_decref(w, po);
+            kind = PsycoCompact_RawKind(po, f, &w);
+            if (kind < 0)
+                goto fail;
+            kinds[s] = (unsigned char)kind;
+        }
+        if (kinds[s] != LE_SLOT_OBJECT) {
+            fields->items[s] = w; /* NULL for a constant */
+            continue;
+        }
+        if (PsycoInstance_IsVirtual(f) && !instance_compact(po, f))
+            goto fail;
+        if (PsycoList_IsVirtual(f) && !PsycoList_Compact(po, f))
+            goto fail;
+        if (PsycoTuple_IsPlain(f) && !tuple_compact(po, f))
+            goto fail;
+        if (PsycoInstance_IsCompact(f)) {
+            mask |= 1L << s;
+            f = f->array->items[iCOMPACT_BLOCK];
+        }
+        else if (!compute_vinfo(f, po))
+            goto fail;
+        vinfo_incref(f);
+        fields->items[s] = f;
+    }
+    layout = le_layout(&PyTuple_Type, n, 0, kinds);
+    if (layout == NULL)
+        OUT_OF_MEMORY();
+    block = psyco_generic_call(po, cimpl_compact_make,
+                               CfReturnTypePtr | CfPyErrIfNull | CfNoPython,
+                               "llil", (long)layout, mask, fields, 0L);
+    array_delete(fields, po);
+    if (block == NULL)
+        return false;
+    PsycoCompact_Become(po, v, block, layout);
+    return true;
+fail:
+    array_delete(fields, po);
+    return false;
+}
+
+DEFINEFN
+bool
+PsycoCompact_Settle(PsycoObject *po, vinfo_t *v)
+{
+    return PsycoTuple_IsPlain(v) ? tuple_compact(po, v) : compute_vinfo(v, po);
+}
+
 static bool
 compute_compact(PsycoObject *po, vinfo_t *v)
 {
@@ -3945,15 +4026,17 @@ PsycoObject_Is(PsycoObject *po, vinfo_t *a, vinfo_t *b)
     if (PsycoInstance_IsCompact(b))
         return integer_cmp(po, a->array->items[iCOMPACT_BLOCK],
                            b->array->items[iCOMPACT_BLOCK], Py_EQ);
-    /* a compact instance's class is a heap type, a compact list's list:
-       None, or any other constant not of that type, is never it */
+    /* a compact instance's class is a heap type, a compact list's list, a
+       compact tuple's tuple: None, or any other constant not of that
+       type, is never it */
     if (is_compiletime(b->source)) {
         PyObject *o = (PyObject *)CompileTime_Get(b->source)->value;
         PyTypeObject *tp = compact_type(a);
         if (o == NULL ||
             (tp != NULL ? Py_TYPE(o) != tp
                         : !(Py_TYPE(o)->tp_flags & Py_TPFLAGS_HEAPTYPE) &&
-                              Py_TYPE(o) != &PyList_Type))
+                              Py_TYPE(o) != &PyList_Type &&
+                              Py_TYPE(o) != &PyTuple_Type))
             return CC_ALWAYS_FALSE;
     }
     r = psyco_generic_call(po, cimpl_compact_is,
@@ -4319,6 +4402,20 @@ PsycoCompact_Check(PsycoObject *po, vinfo_t *v, le_layout_t **pl)
 }
 
 DEFINEFN
+int
+PsycoCompact_Layout(PsycoObject *po, vinfo_t *v, le_layout_t **pl)
+{
+    return compact_layout(po, v, pl);
+}
+
+DEFINEFN
+vinfo_t *
+PsycoCompact_Slot(PsycoObject *po, vinfo_t *v, le_layout_t *l, int s)
+{
+    return slot_read(po, v->array->items[iCOMPACT_BLOCK], l, s);
+}
+
+DEFINEFN
 vinfo_t *
 PsycoCompact_Value(PsycoObject *po, vinfo_t *w)
 {
@@ -4350,6 +4447,8 @@ PsycoCompact_Word(PsycoObject *po, vinfo_t *v)
     if (PsycoInstance_IsVirtual(v) && !instance_compact(po, v))
         return NULL;
     if (PsycoList_IsVirtual(v) && !PsycoList_Compact(po, v))
+        return NULL;
+    if (PsycoTuple_IsPlain(v) && !tuple_compact(po, v))
         return NULL;
     if (PsycoInstance_IsCompact(v)) {
         vinfo_t *block = v->array->items[iCOMPACT_BLOCK];
@@ -4441,7 +4540,6 @@ PsycoCompact_RawValue(vinfo_t *w, int kind)
 static vinfo_t *
 compact_load(PsycoObject *po, vinfo_t *obj, int s)
 {
-    vinfo_t *block = obj->array->items[iCOMPACT_BLOCK], *w, *v;
     le_layout_t *l;
     int r = compact_check(po, obj, &l);
     if (r < 0)
@@ -4450,6 +4548,15 @@ compact_load(PsycoObject *po, vinfo_t *obj, int s)
         return COMPACT_REAL;
     if (s < 0 || s >= l->nslots)
         return COMPACT_UNSET;
+    return slot_read(po, obj->array->items[iCOMPACT_BLOCK], l, s);
+}
+
+/* slot s of 'block', of layout l, read: its value, or COMPACT_UNSET where
+   it isn't set; NULL on an error */
+static vinfo_t *
+slot_read(PsycoObject *po, vinfo_t *block, le_layout_t *l, int s)
+{
+    vinfo_t *w, *v;
     switch (l->kinds[s]) {
         case LE_SLOT_UNSET:
             return COMPACT_UNSET;

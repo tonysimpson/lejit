@@ -597,15 +597,24 @@ PsycoRegion_Leave(PsycoObject *po, vinfo_t *vmark, vinfo_t *result);
 EXTERNFN bool
 PsycoInstance_Shared(vinfo_array_t *a);
 
-/* Compact blocks of other types, made by their own files (plistobject.c):
-   held as compact instances are, with the type known or read from the
-   layout. The parts below iCOMPACT_BLOCK are never set, so a field read
-   of the type's own (a list's size) finds none and makes the block real.
+/* Compact blocks of other types, made by their own files (plistobject.c)
+   or here (tuples): held as compact instances are, with the type known or
+   read from the layout. The parts below iCOMPACT_BLOCK are never set, so
+   a field read of the type's own (a list's or a tuple's size) finds none
+   and makes the block real. A tuple's item fields overlap the compact
+   parts: they are read only past a read of its size, or by
+   ptupleobject.c, which knows compact tuples.
    PsycoCompact_Become: virtual v becomes the compact one of the run-time
    'block' this frame made, of 'layout'. PsycoCompact_Check: before an
    access to compact v's block, the check that C code hasn't made it real,
    as for an instance's slot: 1 (*pl its layout, where pl isn't NULL), 0
    where it has and v is now real, or -1 to promote or on an error.
+   PsycoCompact_Layout: v's layout as last checked, promoted, with no
+   check: 1, 0 where too many were seen there, -1 as above.
+   PsycoCompact_Slot: slot s of v, of layout l, set, read just after a
+   check, a new reference; NULL on an error. PsycoCompact_Settle: virtual
+   v made compact where it is a tuple of a length a layout has (a tuple
+   of length 1 to LE_LAYOUT_SLOTS_MAX), else real; false on an error.
    PsycoCompact_RawKind: the raw kind v is kept in, LE_SLOT_INT (a
    virtual int, or a real one of one digit) or LE_SLOT_FLOAT, its word a new
    reference in *pw, or LE_SLOT_OBJECT (*pw NULL) for any other value, a NaN
@@ -628,6 +637,12 @@ PsycoCompact_Become(PsycoObject *po, vinfo_t *v, vinfo_t *block,
                     le_layout_t *layout);
 EXTERNFN int
 PsycoCompact_Check(PsycoObject *po, vinfo_t *v, le_layout_t **pl);
+EXTERNFN int
+PsycoCompact_Layout(PsycoObject *po, vinfo_t *v, le_layout_t **pl);
+EXTERNFN vinfo_t *
+PsycoCompact_Slot(PsycoObject *po, vinfo_t *v, le_layout_t *l, int s);
+EXTERNFN bool
+PsycoCompact_Settle(PsycoObject *po, vinfo_t *v);
 EXTERNFN int
 PsycoCompact_RawKind(PsycoObject *po, vinfo_t *v, vinfo_t **pw);
 EXTERNFN vinfo_t *
