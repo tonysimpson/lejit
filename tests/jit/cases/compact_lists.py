@@ -498,6 +498,11 @@ def repeated_given(n):
     return sorted(xs), repr(ys[:2]), tuple(xs), sum(xs), xs.count(3)
 
 
+def repeated_computed_float(n, m):
+    # the float is computed into a register, not boxed
+    return n * [float(m)], [m * 0.5] * n
+
+
 def repeated_sizes(n):
     xs = [0] * n
     return sys.getsizeof(xs) > 0, sys.getsizeof(list(xs)) > 0, len(xs)
@@ -544,5 +549,6 @@ CASES = [
     ('repeated_objects', "[(0,), (1,), (20,)]", {}),
     ('repeated_edges', "[(0,), (3,)]", {}),
     ('repeated_given', "[(0,), (20,)]", {}),
+    ('repeated_computed_float', "[(0, 1), (3, 5)]", {}),
     ('repeated_sizes', "[(0,), (20,)]", {}),
 ]

@@ -45,6 +45,9 @@ SKIPPED = {
         'test.test_os.test_os.TimerfdTests.test_timerfd_*TFD_TIMER_ABSTIME '
         'test.test_os.test_os.TimerfdTests.test_timerfd_*select '
         'test.test_os.test_os.TimerfdTests.test_timerfd_*poll',
+    'sys.getsizeof gives the size a compact list has as it is stored, not '
+    "the size CPython's list would have":
+        'test.test_list.ListTest.test_preallocation',
     'connects to a port it found unused, which a test running at the same '
     'time can take, and expects the connection to fail':
         'test.test_asyncio.test_events.*EventLoopTests.'

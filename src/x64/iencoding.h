@@ -1628,9 +1628,11 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
             psyco_inc_stackdepth(po);                      \
         }                                                  \
     } while (0)
+/* a value in an XMM register is read from its stack slot, which
+   psyco_xmm_store gave it before the call */
 #define CALL_SET_ARG_FROM_RT(source, arg_index)                               \
     do {                                                                      \
-        if (RSOURCE_REG_IS_NONE(source)) {                                    \
+        if (RSOURCE_REG_IS_NONE(source) || REG_IS_XMM(getreg(source))) {      \
             _CHECK_IS_NEXT_ARG(arg_index);                                    \
             extra_assert(getstack(source) != RUNTIME_STACK_NONE);             \
             if (arg_index < argument_reg_table_len) {                         \

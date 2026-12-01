@@ -799,7 +799,8 @@ run_time_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
             src = v->source;
             if (is_compiletime(src))
                 SAVE_IMMED_TO_EBP_BASE(CompileTime_Get(src)->value, at);
-            else if (RSOURCE_REG_IS_NONE(src)) {
+            else if (RSOURCE_REG_IS_NONE(src) || REG_IS_XMM(getreg(src))) {
+                /* an XMM register's value is in its slot (psyco_xmm_store) */
                 LOAD_REG_FROM_EBP_BASE(REG_TRANSIENT_1, getstack(src));
                 SAVE_REG_TO_EBP_BASE(REG_TRANSIENT_1, at);
             }
