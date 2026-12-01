@@ -38,6 +38,17 @@ class Doubled:
 DELETED = []
 
 
+class Keyed:
+    pass
+
+
+class Reserved:
+    pass
+
+
+Reserved().p = 0
+
+
 class Finalised:
     def __del__(self):
         DELETED.append(self.x)
@@ -382,6 +393,36 @@ def method_field(n):
     return raw, o.seekable(), keys
 
 
+# what an instance's own storage shows of its class's shared names
+try:
+    from _testinternalcapi import get_object_dict_values as values_of
+except ImportError:
+    def values_of(o):
+        return None
+
+
+def keys_kept(n):
+    # names stored into an instance that dies still join the class's names
+    for i in range(n):
+        o = Keyed()
+        o.p = i
+        o.q = i
+    o = Keyed()
+    o.r = 1
+    return values_of(o), sys.getsizeof(o.__dict__)
+
+
+def keys_reserved(n):
+    # each instance made keeps room for one more name, until one is left
+    for i in range(n):
+        o = Reserved()
+        o.p = i
+    o = Reserved()
+    for name in 'abcdef':
+        setattr(o, name, 1)
+    return values_of(o), sys.getsizeof(o.__dict__), attrs(o)
+
+
 CASES = [
     ('plain_loop', "[(1000,)]", {}),
     ('escapes', "[(3,)]", {}),
@@ -412,4 +453,6 @@ CASES = [
     ('list_field', "[(3,)]", {}),
     ('function_field', "[(3,)]", {}),
     ('method_field', "[(3,)]", {}),
+    ('keys_kept', "[(3,), (3,)]", {}),
+    ('keys_reserved', "[(40,)]", {}),
 ]
