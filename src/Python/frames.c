@@ -4164,6 +4164,48 @@ psyco_innermost_frame(PyCodeObject *co, PyObject *globals, PyObject **word,
     return f;
 }
 
+/* A visited compiled frame's locals, read and dropped: reading them makes
+   real the compact instances it holds across the call it is in
+   (Objects/pobject.c:direct_compute_compact) */
+static PyObject *
+visit_read_locals(const visited_frame_t *v, void *unused)
+{
+    PyCodeObject *co = (PyCodeObject *)v->code;
+    stack_frame_info_t **slot = NULL;
+    PyObject **values;
+    int own = 0, i, n;
+    if (co == NULL)
+        return NULL;
+    if (v->frame == NULL && v->run == NULL)
+        slot = visited_locals_slot(v, &own);
+    else {
+        /* a run's own frame: a real frame or a frameless run's */
+        FrameRuntime *fr =
+            v->run != NULL ? v->run : psyco_frame_start_get(v->frame);
+        if (fr != NULL && fr->psy_code == co && !fr->resumed)
+            slot = *fr->psy_frames_start;
+    }
+    if (slot == NULL)
+        return NULL;
+    n = n_locals_plus(co);
+    values = PyMem_Malloc(n * sizeof(PyObject *) + 1);
+    if (values == NULL)
+        return NULL;
+    if (slot_locals(slot, co, values, own))
+        for (i = 0; i < n; i++) Py_XDECREF(values[i]);
+    PyMem_Free(values);
+    return NULL;
+}
+
+DEFINEFN void
+psyco_frames_compact_real(void)
+{
+    PyObject *t, *val, *tb;
+    PyErr_Fetch(&t, &val, &tb);
+    pvisitframes(visit_read_locals, NULL);
+    PyErr_Restore(t, val, tb);
+}
+
 static PyObject *original_getframe = NULL;
 
 static PyObject *

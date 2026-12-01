@@ -479,7 +479,8 @@ Psyco_TemplateGuard(PsycoObject *po, PyTypeObject *tp, psyco_template_t *t);
    it, 0 where t's facts don't hold, -1. PsycoInstance_Widen: at a merge
    point past its cap, whether its attributes known not set became ones
    that may be. PsycoInstance_MakeReal makes every one that may be live
-   real, before a call that may run Python. PsycoInstance_Address: the
+   real, before a call that may run Python where no locals map can give
+   them (a generator's). PsycoInstance_Address: the
    address one will have once real, run-time and borrowed, or NULL. */
 EXTERNFN bool
 PsycoInstance_IsVirtual(vinfo_t *v);
@@ -505,9 +506,11 @@ EXTERNFN bool
 PsycoInstance_IsCompact(vinfo_t *v);
 EXTERNFN bool
 PsycoInstance_LoopHead(PsycoObject *po);
-/* Before a compiled call that isn't inlined, which may run Python: every
-   virtual instance in 'a' made compact instead of real, so that the
-   callee and the caller share its block (psyfunc.c:psyco_call_pyfunc).
+/* Before a compiled call that isn't inlined, or a call to C, which may run
+   Python: every virtual instance in 'a' made compact instead of real, so
+   that the callee and the caller share its block (psyfunc.c:
+   psyco_call_pyfunc), or the caller holds it across (codegen.c:
+   generic_call).
    1 if a compact instance is left in 'a', 0 if none, -1 on an error. */
 EXTERNFN int
 PsycoInstance_MakeCompact(PsycoObject *po, vinfo_array_t *a);

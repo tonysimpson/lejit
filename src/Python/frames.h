@@ -35,6 +35,12 @@ psyco_activation_returned(long *sp);
 EXTERNFN PyFrameObject *
 psyco_innermost_frame(PyCodeObject *co, PyObject *globals, PyObject **word,
                       int make);
+/* the compact instances that this thread's compiled frames hold across
+   the calls they are in, made real through their locals maps, as a read
+   of each frame's locals does: for the gc functions that list objects
+   (compact.c) */
+EXTERNFN void
+psyco_frames_compact_real(void);
 /* the function of the innermost compiled frame, if it is of code 'co' and
    LeJIT knows it (borrowed), else NULL */
 EXTERNFN PyFunctionObject *

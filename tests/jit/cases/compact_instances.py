@@ -3,7 +3,7 @@
 # reaches them from outside compiled code finds the objects CPython would
 # have made: C functions, containers, identity, the collector and its
 # functions, and finalisers.
-import gc, io, threading, weakref
+import gc, io, sys, threading, weakref
 
 
 class Node:
@@ -232,6 +232,72 @@ def str_method_index(n):
     return found, list(DELETED), walk(node)
 
 
+class Key:
+    """a sort key that runs Python, which reads and changes the caller's
+    locals while sorted() runs"""
+    def __init__(self, v):
+        self.v = v
+
+    def __lt__(self, other):
+        caller = sys._getframe(1)
+        while caller.f_code is not held_frame_read.__code__:
+            caller = caller.f_back
+        node = caller.f_locals['node']
+        node.next.x += 1000
+        SEEN.append(node.next.next.x)
+        return self.v < other.v
+
+
+SEEN = []
+
+
+def held_frame_read(n):
+    """instances held across a C call that runs Python: the frame read
+    inside it makes them real, and the frame goes on with them"""
+    del SEEN[:]
+    node = None
+    for i in range(n):
+        node = Node(i, node)
+    other = Node(-1, node.next)
+    keys = sorted([Key(3), Key(1), Key(2)])
+    seen = list(SEEN)
+    return ([k.v for k in keys], walk(node), walk(other), seen,
+            other.next is node.next)
+
+
+def held_unread(n):
+    """instances held across a C call that runs Python without reading
+    the frame: they are read and written after it as before"""
+    node = None
+    for i in range(n):
+        node = Node(i, node)
+    keys = sorted([Key2(3), Key2(1), Key2(2)])
+    node.next.x = -1
+    return [k.v for k in keys], walk(node)
+
+
+class Key2:
+    def __init__(self, v):
+        self.v = v
+
+    def __lt__(self, other):
+        return self.v < other.v
+
+
+def referrers_held(n):
+    """gc.get_referrers on an object a compact instance holds, from a C
+    call the instance is held across"""
+    marker = Held()
+    node = None
+    for i in range(n):
+        node = Node(marker if i == 2 else i, node)
+    refs = gc.get_referrers(marker)
+    holders = [r for r in refs if type(r) is Node or
+               (type(r) is dict and r.get('x') is marker)]
+    objs = sum(1 for o in gc.get_objects() if type(o) is Node)
+    return len(holders), objs >= n, walk(node)[:2]
+
+
 def collected(n):
     held = Held()
     w = weakref.ref(held)
@@ -322,6 +388,9 @@ CASES = [
     ('isinstance_kinds', "[(10,)]", {}),
     ('pieces_and_append', "[(10,)]", {}),
     ('str_method_index', "[(10,)]", {}),
+    ('held_frame_read', "[(3,), (10,)]", {}),
+    ('held_unread', "[(10,)]", {}),
+    ('referrers_held', "[(10,)]", {}),
     ('collected', "[(10,)]", {}),
     ('collected_in_loop', "[(30,)]", {}),
     ('referrers', "[(10,)]", {}),
