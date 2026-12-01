@@ -356,13 +356,63 @@ compute_vgen(PsycoObject *po, vinfo_t *v)
 }
 
 DEFINEFN void
-PsycoVgen_FromPending(PsycoObject *po, vinfo_t *v, vinfo_t *rec)
+PsycoVgen_FromPending(PsycoObject *po, vinfo_t *v, vinfo_t *rec,
+                      vinfo_t *block)
 {
     vinfo_decref(v->array->items[iGENEXPR_ARGS], po);
     v->array->items[iVGEN_RECORD] = rec;
     vinfo_xdecref(v->array->items[iGENEXPR_GLOBALS], po);
-    v->array->items[iGENEXPR_GLOBALS] = NULL;
+    v->array->items[iVGEN_BLOCK] = block;
     v->source = VirtualTime_New(&psyco_virtual_gen);
+}
+
+DEFINEFN bool
+PsycoGenBlock_Check(vinfo_t *v)
+{
+    return PsycoInstance_IsCompact(v) && v->array->count > iGENBLOCK_RECORD &&
+           v->array->items[iGENBLOCK_RECORD] != NULL;
+}
+
+DEFINEFN vinfo_t *
+PsycoGen_Record(vinfo_t *v)
+{
+    if (PsycoVgen_Check(v)) {
+        vinfo_t *b = v->array->items[iVGEN_BLOCK];
+        return b != NULL && PsycoInstance_IsCompact(b)
+                   ? v->array->items[iVGEN_RECORD]
+                   : NULL;
+    }
+    if (PsycoGenBlock_Check(v))
+        return v->array->items[iGENBLOCK_RECORD];
+    return NULL;
+}
+
+DEFINEFN bool
+PsycoGenBlock_FromHeld(PsycoObject *po, vinfo_t *v, le_layout_t *layout)
+{
+    vinfo_t *rec, *w, *block;
+    bool ok;
+    if (PsycoGenBlock_Check(v))
+        return true;
+    /* the record keeps the run-time value, which owns nothing */
+    rec = vinfo_new(remove_rtref(v->source));
+    RTVINFO_MOVE(rec->source, rec);
+    w = integer_add_i(
+        po, rec, -(long)offsetof(le_compact_t, slots) + LE_COMPACT_TAG, true);
+    if (w == NULL) {
+        vinfo_decref(rec, po);
+        return false;
+    }
+    ok = PsycoCompact_Unlink(po, w);
+    block = ok ? integer_add_i(po, w, -LE_COMPACT_TAG, true) : NULL;
+    vinfo_decref(w, po);
+    if (block == NULL) {
+        vinfo_decref(rec, po);
+        return false;
+    }
+    PsycoCompact_Become(po, v, block, layout);
+    vinfo_setitem(po, v, iGENBLOCK_RECORD, rec);
+    return true;
 }
 
 DEFINEFN bool

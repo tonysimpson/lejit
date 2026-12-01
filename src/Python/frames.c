@@ -2080,13 +2080,11 @@ psyco_inline_gen_pause(PyObject *gen, long pos, long nstack, PyObject **words)
 DEFINEFN PyObject *
 psyco_inline_gen_new(PyObject *func, long pos, long nstack, PyObject **words)
 {
-    PyObject *rec = le_gen_record_new(func, 0, nstack), *gen;
-    if (rec == NULL)
+    PyObject *gen = le_gen_new((PyFunctionObject *)func, 0);
+    if (gen == NULL)
         return NULL;
-    gen_frame_fill(le_record_frame((le_gen_record_t *)rec), (int)pos,
+    gen_frame_fill(le_record_frame((le_gen_record_t *)gen), (int)pos,
                    (int)nstack, words);
-    gen = le_gen_record_escape(rec, func);
-    Py_DECREF(rec);
     return gen;
 }
 
@@ -3070,10 +3068,10 @@ psyco_gen_chain_unmark(PyObject *top, int escape)
         le_frame_t *f;
         if (m->top != top || !m->marked)
             continue;
-        f = CHAIN_FRAME(m->gen);
+        f = CHAIN_FRAME(le_gen_level(m->gen));
 #if LE_HAS_INTERPRETER_FRAME
         LE_FRAME_PLACE(f) = m->place;
-        m->gen->gi_frame_state = m->state;
+        le_gen_level(m->gen)->gi_frame_state = m->state;
         f->previous = NULL;
 #else
         f->f_lasti = m->lasti;
@@ -3135,7 +3133,8 @@ visit_skipped(le_frame_t *f,
     for (c = (PyGenObject *)(w & ~(uintptr_t)LE_GEN_CHAIN_TOP); c != g;
          c = (PyGenObject *)c->gi_weakreflist) {
         if (c == NULL || ((uintptr_t)c & LE_GEN_CHAIN_TOP) ||
-            Py_TYPE(c) != &le_gen_record_type || n == LE_GEN_CHAIN_MAX)
+            Py_TYPE(c) != &le_gen_record_type ||
+            le_gen_record_face((PyObject *)c) != NULL || n == LE_GEN_CHAIN_MAX)
             return NULL;
         lv[n++] = c;
     }

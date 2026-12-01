@@ -1,20 +1,31 @@
 #ifndef _GENRECORD_H
 #define _GENRECORD_H
-/* Virtual generators' records (genrecord.c, mechanisms/frames.h:
-   le_gen_record_t) */
+/* Virtual generators' blocks and their records (genrecord.c,
+   mechanisms/frames.h:le_gen_record_t) */
 #include "frames.h"
+#include "../compact.h"
+
+/* the record of a generator block, and the block of a record */
+#define LE_GEN_RECORD(c) ((le_gen_record_t *)((le_compact_t *)(c))->slots)
+#define LE_GEN_BLOCK(r) \
+    ((le_compact_t *)((char *)(r) - offsetof(le_compact_t, slots)))
 
 #if ALL_CHECKS
 /* records made, and escapes: of a paused or new one, of one dropped
    paused, of one running, of one ended (lejit._core._stats) */
 EXTERNVAR long le_stat_gen_records[6];
 #endif
-/* A new record for a generator of the function 'func', paused as
-   RETURN_GENERATOR leaves a new generator, which is at code unit 'start'
-   of its code, with 'nstack' items on its stack: no words yet. A new
-   reference, or NULL with an exception. */
-EXTERNFN PyObject *
-le_gen_record_new(PyObject *func, long start, long nstack);
+/* The layout of the blocks of generators of 'co' (compact.h:
+   le_layout_words); NULL with an exception. */
+EXTERNFN le_layout_t *
+le_gen_block_layout(PyCodeObject *co);
+/* A new block of 'layout' (le_gen_block_layout) for a generator of the
+   function 'func', paused as RETURN_GENERATOR leaves a new generator,
+   which is at code unit 'start' of its code, with 'nstack' items on its
+   stack: no words yet. Its count is 0: compiled code holds it as it holds
+   a compact instance. NULL with an exception. */
+EXTERNFN le_compact_t *
+le_gen_block_new(PyObject *func, long start, long nstack, le_layout_t *layout);
 /* frame 'f' cleared as CPython clears a frame that ends, but its code,
    which the caller lets go: a frame object that outlives it takes it;
    else its locals go, then its function (a record's frame, as a
@@ -27,9 +38,10 @@ le_frame_clear(le_frame_t *f);
 EXTERNFN int
 le_gen_record_start(PyObject *rec, PyObject *func);
 /* The real generator the record 'rec' stands for, of the function 'func'
-   (needed only once the record has finished): the record becomes it now,
-   in the state it is in, unless it has already. A new reference, or NULL
-   with an exception. */
+   (needed only once the record has finished): its face, made now, in the
+   state it is in, unless it has been; the block forwards to it from then
+   on, and the record holds nothing. A new reference, or NULL with an
+   exception. */
 EXTERNFN PyObject *
 le_gen_record_escape(PyObject *rec, PyObject *func);
 /* the same, for the record whose frame 'f' is, paused */
@@ -56,14 +68,47 @@ le_gen_record_start_unit(PyCodeObject *co, bool *takes_iter);
    gone, gives None. */
 EXTERNFN PyObject *
 le_gen_record_real(PyObject *rec);
+/* the same, for the word of a frame that held 'rec', counted, and lets
+   it go */
+EXTERNFN PyObject *
+le_gen_record_take(PyObject *rec);
+/* the face the record's block forwards to, borrowed, or NULL if none was
+   made */
+static inline PyObject *
+le_gen_record_face(PyObject *rec)
+{
+    le_compact_t *c = LE_GEN_BLOCK(rec);
+    if (!(c->head & LE_COMPACT_TAG))
+        return NULL;
+    return (PyObject *)LE_COMPACT_POINTER(c->head);
+}
+/* the generator that steps as 'g', a record or not: a record's face,
+   once one was made */
+static inline PyGenObject *
+le_gen_level(PyGenObject *g)
+{
+    PyObject *face;
+    if (Py_TYPE(g) == &le_gen_record_type &&
+        (face = le_gen_record_face((PyObject *)g)) != NULL)
+        return (PyGenObject *)face;
+    return g;
+}
+/* Whether ceval ran the record's body on after le_gen_record_escape_running,
+   so that the step is ended as a generator's; le_gen_record_after_ceval
+   gives the record back its frame then, made a face if a frame object was
+   made for it. -1 with an exception. */
+EXTERNFN int
+le_gen_record_ran_in_ceval(PyObject *rec);
+EXTERNFN int
+le_gen_record_after_ceval(PyObject *rec);
 /* the record's type made ready, if it isn't: false if it can't be. Done
    as code that makes records is first compiled. */
 EXTERNFN bool
 le_gen_record_ready(void);
-/* the record whose frame 'f' is (a record's frame), made the real
-   generator now, while its body runs, so that ceval can run the body on
-   (frames.c:psyco_resume_begin): the generator, borrowed (it is the
-   record), running; NULL with an exception */
+/* the record whose frame 'f' is (a record's frame), given to ceval to
+   run the body on (frames.c:psyco_resume_begin) as its generator, which
+   it is laid out as: the record, borrowed, running; NULL with an
+   exception */
 EXTERNFN PyGenObject *
 le_gen_record_escape_running(le_frame_t *f);
 #endif /* _GENRECORD_H */

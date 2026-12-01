@@ -68,7 +68,11 @@ enum {
    in order (Objects/pobject.c:tuple_compact); made real, it is a tuple of
    those items. 'raw' is a block's size in words where no slot holds an
    object and it is neither a list nor reserved, else 0: compiled code
-   frees such a block with nothing to walk. */
+   frees such a block with nothing to walk. A block of a layout with 'ops'
+   (le_layout_words) is laid out by its own code, not in slots: its kinds
+   are unset and its slots only words, and 'ops' says what it holds, what
+   its last reference going does, and how it is made real. */
+typedef struct le_block_ops_s le_block_ops_t;
 typedef struct {
     PyTypeObject *tp;
     Py_ssize_t nslots;
@@ -79,6 +83,7 @@ typedef struct {
     unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
     unsigned char container; /* LE_CONTAINER_... */
     uint32_t next[LE_LAYOUT_SLOTS_MAX][LE_SLOT_KINDS];
+    const le_block_ops_t *ops;
 } le_layout_t;
 
 /* what a layout's blocks are, as the walks that free them need to know
@@ -154,7 +159,11 @@ EXTERNVAR le_layout_t *le_list_layouts[LE_LIST_KINDS];
 
 #define LE_COMPACT_TAG 1
 #define LE_COMPACT_HELD ((uintptr_t)1 << 61)
-#define LE_COMPACT_FLAGS LE_COMPACT_HELD
+/* a block of a layout with ops (le_layout_words), made real or not: its
+   own code reads it after it is made real, so it keeps its real object's
+   reference until its count is zero and no local holds it */
+#define LE_COMPACT_OWN ((uintptr_t)1 << 62)
+#define LE_COMPACT_FLAGS (LE_COMPACT_HELD | LE_COMPACT_OWN)
 /* A head that is a layout keeps the block's place in its thread's list in
    bits 32 to 60 (compact.c:unlist), so a freed block leaves it at once. */
 #define LE_INDEX_SHIFT 32
@@ -168,6 +177,18 @@ EXTERNVAR le_layout_t *le_list_layouts[LE_LIST_KINDS];
 #define LE_COMPACT_TOMB ((uintptr_t)9)
 #define LE_IS_TOMB(head) ((uint32_t)(head) == LE_COMPACT_TOMB)
 EXTERNVAR void *le_compact_pending;
+/* What a block laid out by its own code does. refs: gives each reference
+   the block holds to 'give', changing nothing, as the collector frees it
+   (no Python may run). close: what CPython does as the object's last
+   reference goes, which may run Python, the block left holding nothing;
+   it is freed after. real: its real object, a new reference, the block
+   left holding nothing; NULL with an exception, where it can't be made. */
+struct le_block_ops_s {
+    void (*refs)(le_compact_t *c, void (*give)(PyObject *));
+    void (*close)(le_compact_t *c);
+    PyObject *(*real)(le_compact_t *c);
+};
+
 /* the layout or real object a head points to: both are aligned to 16
    bytes, leaving its low four bits to tag it; a layout is below 2 GB, a
    real object below 2**48 */
@@ -230,6 +251,30 @@ le_layout_store(le_layout_t *l, Py_ssize_t s, int kind);
    from now on do) or no slot is free. */
 EXTERNFN le_layout_t *
 le_layout_reserved(le_layout_t *l);
+/* le_layout_words: the layout of tp's blocks of 'nwords' words after the
+   head and meta, laid out as 'ops' says; NULL with a MemoryError.
+   le_compact_made_real: block c, of such a layout, now forwards to its
+   real object r, whose reference it takes, as le_compact_real leaves a
+   block. */
+EXTERNFN le_layout_t *
+le_layout_words(PyTypeObject *tp, Py_ssize_t nwords,
+                const le_block_ops_t *ops);
+EXTERNFN int
+le_compact_made_real(le_compact_t *c, PyObject *r);
+/* whether the blocks of type tp are of such layouts */
+EXTERNFN bool
+le_compact_type_own(PyTypeObject *tp);
+/* le_compact_drop: a word that held block c of such a layout, counted,
+   let go of it by C code where no compiled local can hold it: where that
+   was its last, it is closed and freed now, or its real object let go */
+EXTERNFN void
+le_compact_drop(le_compact_t *c);
+/* le_compact_close_dropped: block c of such a layout, which compiled code
+   made, at count zero, that no local of the frame holds any more: closed
+   and freed now, or its real object let go, as le_compact_free_dropped
+   would */
+EXTERNFN void
+le_compact_close_dropped(le_compact_t *c);
 EXTERNFN uintptr_t
 le_compact_address(le_compact_t *c);
 EXTERNFN le_compact_t *

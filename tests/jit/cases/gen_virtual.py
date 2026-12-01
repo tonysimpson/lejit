@@ -376,6 +376,45 @@ def dropped_in_yield_from(n):
     return out
 
 
+# closed as the last reference goes, at once: each finally and each local
+# in CPython's order, before the next statement runs
+def leaf_closes(n):
+    x = Noted('leaf')
+    try:
+        for i in range(n):
+            yield work(i)
+    finally:
+        LOG.append('leaf finally')
+
+
+def mid_closes(n):
+    y = Noted('mid')
+    try:
+        yield from leaf_closes(n)
+    finally:
+        LOG.append('mid finally')
+
+
+def closes_at_zero(n):
+    out = []
+    for k in range(n):
+        LOG.clear()
+        for x in mid_closes(n):
+            if x == k:
+                break
+        out.append(list(LOG))
+    LOG.clear()
+    g = mid_closes(n)
+    out.append(next(g))
+    g = None
+    out.append(list(LOG))
+    LOG.clear()
+    for x in leaf_closes(n):
+        pass
+    out.append(list(LOG))
+    return out
+
+
 def stored(n):
     out = []
     it = iter(two(n))
@@ -482,6 +521,7 @@ CASES = [
     ('dropped_escaped', [(3,)], {}),
     ('dropped_in_yield_from', [(3,)], {}),
     ('stored', [(3,)], {}),
+    ('closes_at_zero', [(3,)], {}),
     ('traces', [(3,)], {}),
     ('recursion', [(4,)], {}),
     ('deep', [(30,)], {}),

@@ -9427,7 +9427,7 @@ chain_word_store(PsycoObject *po, vinfo_t *v, bool held)
 {
     vinfo_t *frame, *rec;
     bool ok;
-    if (held ? PsycoVgen_Check(v)
+    if (held ? PsycoGen_Record(v) != NULL
              : !is_runtime(v->source) ||
                    Psyco_KnownType(v) != &le_gen_record_type)
         return true;
@@ -9450,19 +9450,30 @@ chain_word_store(PsycoObject *po, vinfo_t *v, bool held)
     return ok;
 }
 
+/* the block of a virtual generator, or of a record's block a yield from
+   steps (psyfunc.c:gen_send), as a tagged word */
+static vinfo_t *
+gen_block_word(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_t *c = PsycoVgen_Check(v) ? v->array->items[iVGEN_BLOCK] : v;
+    return integer_add_i(po, c->array->items[iCOMPACT_BLOCK], LE_COMPACT_TAG,
+                         true);
+}
+
 /* At a pause, a virtual generator on the stack that nothing else holds
-   (one yield from steps) stays a record, held in the frame's word, where
-   the frame is a record's with no frame object: so a paused chain of them
-   is records only, which nothing CPython runs sees (gen_send steps one
-   from the word; genrecord.c makes them real with the frame that holds
-   them). Elsewhere it is made real, as any virtual is at a pause. */
+   (one yield from steps), or a block a yield from stepped, stays a
+   record, held in the frame's word, which counts its block, where the
+   frame is a record's with no frame object: so a paused chain of them is
+   records only, which nothing CPython runs sees (gen_send steps one from
+   the word; genrecord.c makes them real with the frame that holds them).
+   Elsewhere it is made real, as any virtual is at a pause. */
 static bool
 records_held(PsycoObject *po, vinfo_t **stack_a, int nstack)
 {
     vinfo_t *v;
     int i, r;
     for (i = 0; i < nstack; i++)
-        if (PsycoVgen_Check(stack_a[i]) && stack_a[i]->refcount == 1)
+        if (PsycoGen_Record(stack_a[i]) != NULL && stack_a[i]->refcount == 1)
             break;
     if (i == nstack)
         return true;
@@ -9471,8 +9482,13 @@ records_held(PsycoObject *po, vinfo_t **stack_a, int nstack)
         return r == 0;
     for (; i < nstack; i++) {
         v = stack_a[i];
-        if (PsycoVgen_Check(v) && v->refcount == 1) {
-            vinfo_t *rec = v->array->items[iVGEN_RECORD];
+        if (PsycoGen_Record(v) != NULL && v->refcount == 1) {
+            vinfo_t *rec = PsycoGen_Record(v), *w = gen_block_word(po, v);
+            if (w == NULL || !PsycoCompact_Link(po, w)) {
+                vinfo_xdecref(w, po);
+                return false;
+            }
+            vinfo_decref(w, po);
             vinfo_incref(rec);
             vinfo_decref(v, po);
             stack_a[i] = rec;
@@ -9509,7 +9525,7 @@ yield_resumable(PsycoObject *po, int at, bool after_await)
     const int traced = 0;
 #endif
     recv = chain_receiver(po, at, nstack, after_await);
-    held = recv >= 0 && PsycoVgen_Check(stack_a[recv]) &&
+    held = recv >= 0 && PsycoGen_Record(stack_a[recv]) != NULL &&
            stack_a[recv]->refcount == 1;
     if (!records_held(po, stack_a, nstack))
         return;

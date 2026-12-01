@@ -1033,15 +1033,25 @@ gen_returned_clear(PyGenObject *gen, le_frame_t *f)
    (psyco_resume_run) and the evaluator pops frames, ceval has left it as
    gen_send_ex2 expects, its exception state unlinked. A record that
    didn't escape is finished by genrecord.c. */
+static PyObject *
+gen_step_end(PyThreadState *ts, PyObject *self, PyObject *result);
+
 DEFINEFN PyObject *
 le_gen_step_end(PyThreadState *ts, PyObject *self, PyObject *result)
 {
-    PyGenObject *gen = (PyGenObject *)self;
-    le_frame_t *f =
-        (le_frame_t *)((char *)gen + offsetof(PyGenObject, gi_iframe));
+#if LE_HAS_INTERPRETER_FRAME
     if (Py_TYPE(self) == &le_gen_record_type) {
+        PyObject *face = le_gen_record_face(self);
         int paused;
-        result = le_gen_record_finish(ts, self, result, &paused);
+        if (face == NULL && le_gen_record_ran_in_ceval(self)) {
+            result = gen_step_end(ts, self, result);
+            if (le_gen_record_after_ceval(self) < 0)
+                Py_CLEAR(result);
+            return result;
+        }
+        /* a face made at its pause is finished as the record would be */
+        result = le_gen_record_finish(ts, face != NULL ? face : self, result,
+                                      &paused);
         if (paused || result == NULL)
             return result;
         if (result != Py_None)
@@ -1049,6 +1059,16 @@ le_gen_step_end(PyThreadState *ts, PyObject *self, PyObject *result)
         Py_DECREF(result);
         return NULL;
     }
+#endif
+    return gen_step_end(ts, self, result);
+}
+
+static PyObject *
+gen_step_end(PyThreadState *ts, PyObject *self, PyObject *result)
+{
+    PyGenObject *gen = (PyGenObject *)self;
+    le_frame_t *f =
+        (le_frame_t *)((char *)gen + offsetof(PyGenObject, gi_iframe));
 #if LE_HAS_EVAL_FRAME_POPS
     if (gen->gi_exc_state.previous_item != NULL) {
         le_gen_frame_end(f, result);
@@ -1141,14 +1161,27 @@ static inline int
 step_send_status(PyThreadState *ts, PyObject *self, PyObject *result,
                  PyObject *out[])
 {
+#if LE_HAS_INTERPRETER_FRAME
     if (Py_TYPE(self) == &le_gen_record_type) {
+        PyObject *face = le_gen_record_face(self);
         int paused;
-        result = le_gen_record_finish(ts, self, result, &paused);
+        if (face == NULL && le_gen_record_ran_in_ceval(self)) {
+            paused = gen_step_send_status(ts, self, result, out);
+            if (le_gen_record_after_ceval(self) < 0 && paused >= 0) {
+                Py_DECREF(out[0]);
+                paused = -1;
+            }
+            return paused;
+        }
+        /* a face made at its pause is finished as the record would be */
+        result = le_gen_record_finish(ts, face != NULL ? face : self, result,
+                                      &paused);
         if (result == NULL)
             return -1;
         out[0] = result;
         return paused;
     }
+#endif
     return gen_step_send_status(ts, self, result, out);
 }
 
@@ -1459,11 +1492,15 @@ chain_drop_kept(void)
 #define CHAIN_FRAME(g) ((g)->gi_frame)
 #endif
 
+/* whether level g is a record that still holds its state, not its face */
 static inline bool
 chain_is_record(PyGenObject *g)
 {
-    return Py_TYPE(g) == &le_gen_record_type;
+    return Py_TYPE(g) == &le_gen_record_type &&
+           le_gen_record_face((PyObject *)g) == NULL;
 }
+
+#define chain_level le_gen_level
 
 /* How many levels below the top a chain's walk may go. Where ceval's yield
    from resumes a frame without testing the limit, as many as it lists:
@@ -1494,11 +1531,12 @@ chain_walk(PyThreadState *ts, PyGenObject *top, PyGenObject **lv,
            PyCodeObject **one)
 {
     int k = 0, room = chain_room(ts);
-    PyCodeObject *co = le_frame_code(CHAIN_FRAME(top));
-    *one = co;
+    PyCodeObject *co;
     lv[0] = top;
+    *one = NULL;
     if (!chain_is_record(top))
         return 0;
+    *one = co = le_frame_code(CHAIN_FRAME(top));
     /* a record held at a yield from is paused while its holder is, and
        one that a frame object was made for escapes at its pause or the
        step's end: that it is still a record says enough */
@@ -1543,7 +1581,7 @@ chain_entry(le_frame_t *f)
 static int
 chain_run(PyThreadState *ts, PyGenObject *g, PyObject *sent, PyObject *out[])
 {
-    le_frame_t *f = CHAIN_FRAME(g);
+    le_frame_t *f = CHAIN_FRAME(g = chain_level(g));
     stack_frame_info_t *no_frames = (stack_frame_info_t *)-1;
     stack_frame_info_t **finfo = &no_frames;
     CodeBufferObject *codebuf = chain_entry(f);
@@ -1634,7 +1672,8 @@ chain_traced(PyThreadState *ts, PyGenObject **lv, int j, PyCodeObject *one)
     if (one != NULL)
         return one->_co_monitoring != NULL;
     while (j-- > 0)
-        if (le_frame_code(CHAIN_FRAME(lv[j]))->_co_monitoring != NULL)
+        if (le_frame_code(CHAIN_FRAME(chain_level(lv[j])))->_co_monitoring !=
+            NULL)
             return true;
     return false;
 #else
@@ -1651,6 +1690,7 @@ chain_traced(PyThreadState *ts, PyGenObject **lv, int j, PyCodeObject *one)
 static int
 chain_yield(PyThreadState *ts, PyGenObject *g, PyObject *out[])
 {
+    g = chain_level(g);
 #if LE_HAS_INTERPRETER_FRAME
     /* ceval runs its yield from the YIELD_VALUE, with the value as the
        send pushes it, as it goes on from SEND: the value's events and
@@ -1666,6 +1706,7 @@ chain_yield(PyThreadState *ts, PyGenObject *g, PyObject *out[])
         Py_DECREF(w);
         return -1;
     }
+    f = CHAIN_FRAME((PyGenObject *)gen); /* moved to the face */
 #if LE_HAS_MONITORING
     if (le_code_instrument(f) < 0) {
         Py_DECREF(gen);
@@ -1893,7 +1934,8 @@ chain_inner_ended(PyThreadState *ts, PyGenObject **lv, int k, PyObject *result,
     PyObject *inner = (PyObject *)lv[k];
     int st;
 #if LE_HAS_INTERPRETER_FRAME
-    *func = Py_NewRef((PyObject *)le_frame_function(CHAIN_FRAME(lv[k])));
+    *func = Py_XNewRef(
+        (PyObject *)le_frame_function(CHAIN_FRAME(chain_level(lv[k]))));
 #else
     *func = NULL;
 #endif
