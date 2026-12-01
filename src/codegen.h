@@ -210,7 +210,8 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
 /* A return of 'retval', still virtual, unmade (x64/iencoding.c): its parts
    loaded into their registers, each object part owned by the caller, and
    its pattern given, to be returned in RAX; 0, with nothing emitted, if it
-   can't be so returned */
+   can't be so returned; -1 on an error. Where it holds no compact
+   instance, the frame's blocks are freed first (PsycoRegion_Free). */
 EXTERNFN long
 psyco_vret_prepare(PsycoObject *po, vinfo_t *retval);
 /* the object of a virtual return with 'pattern' and 'parts', taking the

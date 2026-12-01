@@ -374,6 +374,113 @@ def on_threads(n):
     return sorted(out)
 
 
+class Dies:
+    """held in compact instances' slots: its __del__ and weakref callbacks
+    say when the last one goes"""
+    def __init__(self, k):
+        self.k = k
+
+    def __del__(self):
+        DELETED.append(self.k)
+
+
+def dying_list(n):
+    node = None
+    for i in range(n):
+        node = Node(Dies(i), node)
+    return node
+
+
+def built_dying(n):
+    node = dying_list(n)
+    return node.next.x.k
+
+
+def freed_at_callee_return(n):
+    """the blocks a callee made die as it returns, with what they hold"""
+    del DELETED[:]
+    k = built_dying(n)
+    return k, sorted(DELETED)
+
+
+def weakref_callbacks(n):
+    """weakref callbacks of what a callee's dead blocks held run as it
+    returns"""
+    called = []
+    targets = [Held() for i in range(n)]
+    refs = [weakref.ref(t, lambda r, i=i: called.append(i))
+            for i, t in enumerate(targets)]
+
+    def build():
+        node = None
+        for i in range(n):
+            node = Node(targets[i], node)
+        return node.next.x is targets[n - 2]
+
+    del targets[:]
+    same = build()
+    return same, sorted(called), sum(r() is None for r in refs)
+
+
+def walked_returned(n):
+    node = dying_list(n)
+    total = 0
+    while node is not None:
+        total += node.x.k
+        node = node.next
+    return total
+
+
+def returned_compact(n):
+    """a compact list returned to a compiled caller stays compact there;
+    its blocks die as that caller returns"""
+    del DELETED[:]
+    total = walked_returned(n)
+    return total, sorted(DELETED)
+
+
+def returned_virtual(n):
+    """a new instance returned holding a returned list"""
+    return Node(-1, dying_list(n))
+
+
+def used_nested(n):
+    head = returned_virtual(n)
+    return [d.k for d in walk(head.next)[:3]], head.x, head.next.next.x.k
+
+
+def returned_nested(n):
+    del DELETED[:]
+    out = used_nested(n)
+    return out, sorted(DELETED)
+
+
+def returned_to_c(n):
+    """returned to C code, the list is real"""
+    del DELETED[:]
+    lists = list(map(dying_list, [n, n + 1]))
+    lens = [len(walk(l)) for l in lists]
+    kinds = [type(l.next).__name__ for l in lists]
+    del lists
+    return lens, kinds, sorted(DELETED)
+
+
+def raises_after_building(n):
+    node = dying_list(n)
+    raise KeyError(node.next.x.k)
+
+
+def freed_after_exception(n):
+    """a frame left by an exception: what its blocks held lives as long
+    as the traceback that holds the frame"""
+    del DELETED[:]
+    try:
+        raises_after_building(n)
+    except KeyError as e:
+        k = e.args[0]
+    return k, sorted(DELETED)
+
+
 CASES = [
     ('built', "[(0,), (1,), (2,), (3,), (50,)]", {}),
     ('tree', "[(0,), (1,), (2,), (30,)]", {}),
@@ -397,4 +504,10 @@ CASES = [
     ('held_dies', "[(10,)]", {}),
     ('finalised', "[(10,)]", {}),
     ('on_threads', "[(3000,)]", {}),
+    ('freed_at_callee_return', "[(3,), (20,)]", {}),
+    ('weakref_callbacks', "[(3,), (20,)]", {}),
+    ('returned_compact', "[(3,), (20,)]", {}),
+    ('returned_nested', "[(3,), (20,)]", {}),
+    ('returned_to_c', "[(3,), (20,)]", {}),
+    ('freed_after_exception', "[(3,), (20,)]", {}),
 ]
