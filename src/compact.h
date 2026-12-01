@@ -57,12 +57,16 @@ enum {
    slot and kind stored (0 until first asked for); other blocks keep
    theirs. 'reserved' is 1 where id() took the instance's address while it
    was virtual: the word after its slots then holds the placeholder at that
-   address (idslots.c), with its reference, until it is made real there. */
+   address (idslots.c), with its reference, until it is made real there.
+   'raw' is a block's size in words where no slot holds an object and it
+   is neither a list nor reserved, else 0: compiled code frees such a block
+   with nothing to walk. */
 typedef struct {
     PyTypeObject *tp;
     Py_ssize_t nslots;
     uintptr_t order;
     uintptr_t reserved;
+    uintptr_t raw;
     unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
     uint32_t next[LE_LAYOUT_SLOTS_MAX][LE_SLOT_KINDS];
 } le_layout_t;

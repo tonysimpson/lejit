@@ -636,6 +636,12 @@ layout_of(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
     l->reserved = reserved;
     memset(l->kinds, LE_SLOT_UNSET, sizeof(l->kinds));
     memcpy(l->kinds, kinds, nslots);
+    l->raw = tp != &PyList_Type && !reserved && nslots > 0
+                 ? 2 + (uintptr_t)nslots
+                 : 0;
+    for (i = 0; i < (size_t)nslots; i++)
+        if (kinds[i] == LE_SLOT_OBJECT)
+            l->raw = 0;
     memset(l->next, 0, sizeof(l->next));
     layouts[nlayouts++] = l;
     return l;
