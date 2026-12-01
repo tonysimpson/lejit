@@ -3597,7 +3597,7 @@ PsycoInstance_ReturnCompact(PsycoObject *po, vinfo_t *v)
 
 /* A virtual instance's block, its slots filled from 'fields', borrowed:
    the slots in 'compact_mask' are compact blocks, the other slots of kind
-   LE_SLOT_OBJECT real objects or NULL, the rest raw words. Where the
+   LE_SLOT_OBJECT real objects, the rest raw words or 0. Where the
    layout has a reserved address, 'reserved' is its placeholder, whose
    reference the block takes once made. */
 static le_compact_t *
@@ -3742,18 +3742,20 @@ instance_compact(PsycoObject *po, vinfo_t *v)
     }
     fields = array_new(n);
     for (s = 0; s < n; s++) {
-        vinfo_t *f = s < nset ? INST_SLOT(v, s) : NULL, *w;
-        kinds[s] = LE_SLOT_OBJECT;
-        if (s >= nset) {
+        vinfo_t *f, *w;
+        int present = s < nset ? instance_present(po, v, s) : 0;
+        if (present < 0)
+            goto fail;
+        if (present == 0) {
+            kinds[s] = LE_SLOT_UNSET;
             fields->items[s] = psyco_vi_Zero();
             continue;
         }
-        if (f != NULL && !instance_unset(v, s) && !is_maybe_null(f->source)) {
-            kinds[s] = (unsigned char)slot_kind(po, f, &w);
-            if (kinds[s] != LE_SLOT_OBJECT) {
-                fields->items[s] = w; /* NULL for a constant */
-                continue;
-            }
+        f = INST_SLOT(v, s);
+        kinds[s] = (unsigned char)slot_kind(po, f, &w);
+        if (kinds[s] != LE_SLOT_OBJECT) {
+            fields->items[s] = w; /* NULL for a constant */
+            continue;
         }
         if (PsycoInstance_IsVirtual(f) && !instance_compact(po, f))
             goto fail;
@@ -4330,7 +4332,6 @@ compact_load(PsycoObject *po, vinfo_t *obj, int s)
 {
     vinfo_t *block = obj->array->items[iCOMPACT_BLOCK], *w, *v;
     le_layout_t *l;
-    condition_code_t cc;
     int r = compact_check(po, obj, &l);
     if (r < 0)
         return NULL;
@@ -4339,6 +4340,8 @@ compact_load(PsycoObject *po, vinfo_t *obj, int s)
     if (s < 0 || s >= l->nslots)
         return COMPACT_UNSET;
     switch (l->kinds[s]) {
+        case LE_SLOT_UNSET:
+            return COMPACT_UNSET;
         case LE_SLOT_NONE:
             return psyco_vi_None();
         case LE_SLOT_TRUE:
@@ -4359,11 +4362,6 @@ compact_load(PsycoObject *po, vinfo_t *obj, int s)
     w = psyco_get_field_offset(po, block, COMPACT_word, COMPACT_SLOT(s));
     if (w == NULL)
         return NULL;
-    cc = integer_non_null(po, w);
-    if (cc == CC_ERROR || !runtime_condition_t(po, cc)) {
-        vinfo_decref(w, po);
-        return cc == CC_ERROR ? NULL : COMPACT_UNSET;
-    }
     v = compact_value(po, w);
     vinfo_decref(w, po);
     return v;
@@ -4377,64 +4375,45 @@ cimpl_compact_drop(uintptr_t w)
         Py_DECREF((PyObject *)w);
 }
 
-/* The first store into slot s, an object's, of block c, which then has
-   the layout with s set last, as a new attribute comes last in CPython's
-   order: w the word, a real object, borrowed, or a block tagged. The new
-   layout, or NULL with a MemoryError. */
-static le_layout_t *
-cimpl_compact_store_new(le_compact_t *c, long s, uintptr_t w)
+/* The block of compact instance obj given layout l's transition by a store
+   of kind 'kind' into slot s, its word 'word' (NULL for none): the layout
+   is known here, so the new one is a constant. false on an error. */
+static bool
+compact_transition(PsycoObject *po, vinfo_t *obj, le_layout_t *l, int s,
+                   int kind, vinfo_t *word)
 {
-    le_layout_t *l = (le_layout_t *)LE_COMPACT_POINTER(c->head);
-    uintptr_t order = 0;
-    int i, n = 0, last = -1;
-    bool sorted = true;
-    for (i = 0; i < l->nslots; i++) n += LE_SLOT_SET(l, c, i);
-    for (i = 0; i <= n; i++) {
-        int k;
-        if (i == n)
-            k = (int)s;
-        else if (l->order != 0)
-            k = (int)((l->order >> (4 * i)) & 15);
-        else
-            for (k = last + 1; !LE_SLOT_SET(l, c, k); k++);
-        sorted &= k > last;
-        last = k;
-        order |= (uintptr_t)k << (4 * i);
-    }
-    {
-        uintptr_t reserved = l->reserved;
-        l = le_layout(l->tp, l->nslots, sorted ? 0 : order, l->kinds);
-        if (l != NULL && reserved)
-            l = le_layout_reserved(l);
-    }
-    if (l == NULL)
-        return NULL;
-    c->head = (uintptr_t)l | (c->head & LE_COMPACT_FLAGS);
-    if (w & LE_COMPACT_TAG)
-        ((le_compact_t *)(w & ~(uintptr_t)LE_COMPACT_TAG))->head |=
-            LE_COMPACT_LINKED;
-    else
-        Py_INCREF((PyObject *)w);
-    c->slots[s] = w;
-    return l;
+    vinfo_t *block = obj->array->items[iCOMPACT_BLOCK], *r;
+    le_layout_t *next = le_layout_store(l, s, kind);
+    bool ok;
+    if (next == NULL)
+        OUT_OF_MEMORY();
+    r = vinfo_new(CompileTime_New((long)next));
+    ok = (word == NULL || psyco_put_field_offset(po, block, COMPACT_word,
+                                                 COMPACT_SLOT(s), word)) &&
+         psyco_put_field_offset(po, block, COMPACT_dword, COMPACT_HEAD, r);
+    vinfo_decref(r, po);
+    if (ok)
+        vinfo_setitem(
+            po, obj, iCOMPACT_LAYOUT,
+            vinfo_new(CompileTime_NewSk(sk_new((long)next, SkFlagFixed))));
+    return ok;
 }
 
 /* obj.name = v into slot s of compact instance obj, in place: a value of
-   the slot's kind as that kind, else as an object, which gives the block
-   the layout with that slot an object's (towards boxed). A first store
-   into a slot gives the block the layout with it set last, run-time.
-   Where the block has no slot s or C code made it real, the store is into
-   the real object. 0, or -1 on an error. */
+   the slot's kind as that kind; into an unset slot, as its own kind
+   (slot_kind), which gives the block the layout with the slot set last;
+   else as an object, which gives the block the layout with that slot an
+   object's (towards boxed). Where the block has no slot s or C code made
+   it real, the store is into the real object. 0, or -1 on an error. */
 static int
 compact_store(PsycoObject *po, vinfo_t *obj, PyObject *name, int s, vinfo_t *v)
 {
     vinfo_t *block = obj->array->items[iCOMPACT_BLOCK], *word, *old, *r;
-    condition_code_t cc;
-    bool compact = PsycoInstance_IsCompact(v);
-    le_layout_t *l, *wider;
-    word = NULL;
+    bool compact = PsycoInstance_IsCompact(v), ok;
+    le_layout_t *l;
     int kind, vkind;
     int known = compact_check(po, obj, &l);
+    word = NULL;
     if (known < 0)
         return -1;
     if (known == 0 || s >= l->nslots) {
@@ -4448,11 +4427,14 @@ compact_store(PsycoObject *po, vinfo_t *obj, PyObject *name, int s, vinfo_t *v)
     }
     kind = l->kinds[s];
     vkind = compact ? LE_SLOT_OBJECT : slot_kind(po, v, &word);
-    if (kind != LE_SLOT_OBJECT && kind == vkind) {
+    if (vkind != LE_SLOT_OBJECT && (kind == vkind || kind == LE_SLOT_UNSET)) {
         /* raw, or a constant: no word */
-        bool ok =
-            word == NULL || psyco_put_field_offset(po, block, COMPACT_word,
-                                                   COMPACT_SLOT(s), word);
+        if (kind == vkind)
+            ok =
+                word == NULL || psyco_put_field_offset(po, block, COMPACT_word,
+                                                       COMPACT_SLOT(s), word);
+        else
+            ok = compact_transition(po, obj, l, s, vkind, word);
         if (word != NULL)
             vinfo_decref(word, po);
         return ok ? 0 : -1;
@@ -4466,68 +4448,31 @@ compact_store(PsycoObject *po, vinfo_t *obj, PyObject *name, int s, vinfo_t *v)
                    : (vinfo_incref(v), v);
     if (word == NULL)
         return -1;
-    if (kind != LE_SLOT_OBJECT) {
-        /* a raw slot takes an object: its old value holds no reference */
-        wider = le_layout_widen(l, s, LE_SLOT_OBJECT);
-        if (wider == NULL)
-            OUT_OF_MEMORY();
-        if (!compact)
-            consume_reference(po, word);
-        else
-            psyco_int32_or_in(po, v->array->items[iCOMPACT_BLOCK],
-                              COMPACT_FLAGS_HALF,
-                              (long)(LE_COMPACT_LINKED >> 32));
-        r = vinfo_new(CompileTime_New((long)wider));
-        if (!psyco_put_field_offset(po, block, COMPACT_word, COMPACT_SLOT(s),
-                                    word) ||
-            !psyco_put_field_offset(po, block, COMPACT_dword, COMPACT_HEAD,
-                                    r)) {
-            vinfo_decref(r, po);
-            goto fail;
-        }
-        vinfo_decref(r, po);
-        vinfo_decref(word, po);
-        vinfo_setitem(
-            po, obj, iCOMPACT_LAYOUT,
-            vinfo_new(CompileTime_NewSk(sk_new((long)wider, SkFlagFixed))));
-        return 0;
-    }
-    old = psyco_get_field_offset(po, block, COMPACT_word, COMPACT_SLOT(s));
-    if (old == NULL)
-        goto fail;
-    cc = integer_non_null(po, old);
-    if (cc == CC_ERROR || !runtime_condition_t(po, cc)) {
-        vinfo_decref(old, po);
-        if (cc == CC_ERROR)
-            goto fail;
-        r = psyco_generic_call(po, cimpl_compact_store_new,
-                               CfReturnTypePtr | CfPyErrIfNull | CfNoPython,
-                               "vlv", block, (long)s, word);
-        vinfo_decref(word, po);
-        if (r == NULL)
-            return -1;
-        vinfo_setitem(po, obj, iCOMPACT_LAYOUT, r);
-        return 0;
-    }
     if (!compact)
         consume_reference(po, word);
-    else {
+    else
         psyco_int32_or_in(po, v->array->items[iCOMPACT_BLOCK],
                           COMPACT_FLAGS_HALF, (long)(LE_COMPACT_LINKED >> 32));
+    if (kind != LE_SLOT_OBJECT) {
+        /* an unset or raw slot takes an object: its old word holds no
+           reference */
+        ok = compact_transition(po, obj, l, s, LE_SLOT_OBJECT, word);
+        vinfo_decref(word, po);
+        return ok ? 0 : -1;
     }
-    if (!psyco_put_field_offset(po, block, COMPACT_word, COMPACT_SLOT(s),
-                                word)) {
-        vinfo_decref(old, po);
-        goto fail;
+    old = psyco_get_field_offset(po, block, COMPACT_word, COMPACT_SLOT(s));
+    if (old == NULL) {
+        vinfo_decref(word, po);
+        return -1;
     }
-    r = psyco_generic_call(po, cimpl_compact_drop,
-                           CfNoReturnValue | CfNoPython, "v", old);
+    ok =
+        psyco_put_field_offset(po, block, COMPACT_word, COMPACT_SLOT(s), word);
+    vinfo_decref(word, po);
+    r = ok ? psyco_generic_call(po, cimpl_compact_drop,
+                                CfNoReturnValue | CfNoPython, "v", old)
+           : NULL;
     vinfo_decref(old, po);
-    vinfo_decref(word, po);
     return r == NULL ? -1 : 0;
-fail:
-    vinfo_decref(word, po);
-    return -1;
 }
 
 DEFINEFN int

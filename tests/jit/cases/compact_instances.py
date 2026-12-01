@@ -702,6 +702,37 @@ def made_real(n):
     return out
 
 
+class Firsts:
+    def __init__(self, i, next):
+        # a join: the body is never inlined
+        if i % 3:
+            self.f = float('nan') if i % 5 == 0 else i * 0.5
+            self.n = i * 1000003 - 7
+        else:
+            self.n = None
+        self.flag = i % 2 == 0
+        if i % 4 == 0:
+            self.late = 'late'
+        self.next = next
+
+
+def first_stores(n):
+    """an __init__ not inlined stores ints, floats, NaN, None, True and
+    False into a compact instance's unset slots, some only on one path:
+    read back, missing ones fall back to the class, in CPython's order"""
+    head = None
+    for i in range(n):
+        head = Firsts(i, head)
+    out = []
+    node = head
+    while node is not None:
+        f = getattr(node, 'f', 'unset')
+        out.append((repr(f), f is f, node.n, node.flag,
+                    getattr(node, 'late', None), hasattr(node, 'f')))
+        node = node.next
+    return out, [list(k.__dict__) for k in (head, head.next, head.next.next)]
+
+
 def many_layouts(n):
     """more layouts at one site than are compiled for"""
     kinds = [None, True, False, 1, 1.5, 'x', 10 ** 30]
@@ -836,6 +867,7 @@ CASES = [
     ('callee_widens', "[(10,)]", {}),
     ('same_values', "[(10,)]", {}),
     ('made_real', "[(10,)]", {}),
+    ('first_stores', "[(3,), (40,)]", {}),
     ('many_layouts', "[(400,)]", {}),
     ('ids_kept_compact', "[(3,), (20,)]", {}),
     ('ids_compared', "[(3,), (20,)]", {}),

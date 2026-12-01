@@ -449,8 +449,9 @@ layout_of(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
     l->nslots = nslots;
     l->order = order;
     l->reserved = reserved;
-    memset(l->kinds, LE_SLOT_OBJECT, sizeof(l->kinds));
+    memset(l->kinds, LE_SLOT_UNSET, sizeof(l->kinds));
     memcpy(l->kinds, kinds, nslots);
+    memset(l->next, 0, sizeof(l->next));
     layouts[nlayouts++] = l;
     return l;
 }
@@ -480,13 +481,44 @@ le_layout(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
     return layout_of(tp, nslots, order, kinds, 0);
 }
 
+/* the order of a block of layout l once its unset slot s is set, last */
+static uintptr_t
+order_after(le_layout_t *l, Py_ssize_t s)
+{
+    uintptr_t order = 0;
+    Py_ssize_t i, k, n = 0, last = -1;
+    bool sorted = true;
+    for (i = 0; i < l->nslots; i++) n += LE_SLOT_SET(l, i);
+    for (i = 0; i <= n; i++) {
+        if (i == n)
+            k = s;
+        else if (l->order != 0)
+            k = (Py_ssize_t)((l->order >> (4 * i)) & 15);
+        else
+            for (k = last + 1; !LE_SLOT_SET(l, k); k++);
+        sorted &= k > last;
+        last = k;
+        order |= (uintptr_t)k << (4 * i);
+    }
+    return sorted ? 0 : order;
+}
+
 DEFINEFN le_layout_t *
-le_layout_widen(le_layout_t *l, Py_ssize_t s, int kind)
+le_layout_store(le_layout_t *l, Py_ssize_t s, int kind)
 {
     unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
+    uintptr_t order = l->order;
+    le_layout_t *next;
+    if (l->next[s][kind] != 0)
+        return (le_layout_t *)(uintptr_t)l->next[s][kind];
+    if (!LE_SLOT_SET(l, s))
+        order = order_after(l, s);
     memcpy(kinds, l->kinds, sizeof(kinds));
     kinds[s] = (unsigned char)kind;
-    return layout_of(l->tp, l->nslots, l->order, kinds, l->reserved);
+    next = layout_of(l->tp, l->nslots, order, kinds, l->reserved);
+    if (next != NULL)
+        l->next[s][kind] = (uint32_t)(uintptr_t)next;
+    return next;
 }
 
 DEFINEFN le_layout_t *
@@ -898,7 +930,7 @@ le_compact_real(le_compact_t *c)
             }
             continue;
         }
-        for (s = 0; s < l->nslots; s++) nset += LE_SLOT_SET(l, b, s);
+        for (s = 0; s < l->nslots; s++) nset += LE_SLOT_SET(l, s);
         for (i = 0, s = -1; i < nset; i++) {
             uintptr_t w;
             PyObject *value;
@@ -906,7 +938,7 @@ le_compact_real(le_compact_t *c)
                 s = (Py_ssize_t)((l->order >> (4 * i)) & 15);
             else
                 do s++;
-                while (!LE_SLOT_SET(l, b, s));
+                while (!LE_SLOT_SET(l, s));
             w = b->slots[s];
             value = slot_value(l->kinds[s], w, &stack, &n, &cap);
             if (value == NULL) {
