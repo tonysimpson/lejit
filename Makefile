@@ -43,6 +43,7 @@ test: checked-build
 	$(PY) tests/jit/build_info.py
 	$(PY) tests/jit/check_started.py
 	$(PY) tests/jit/bounds.py
+	$(PY) tests/jit/stays_virtual.py
 	$(PY) tests/jit/out_of_memory.py
 	$(PY) tests/jit/no_threads.py
 	$(PY) tests/jit/deep_stacks.py
