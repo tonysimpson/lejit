@@ -156,6 +156,10 @@ typedef struct {
     int b_level;   /* the value stack's depth in it */
 } le_block_t;
 
+/* room for the machine frame's blocks and those of a generator compiled
+   into its consumer's loop, above them */
+#define LE_MAXBLOCKS (2 * CO_MAXBLOCKS)
+
 /* pr.ex_keywords for a dict no one else holds */
 #define EX_KEYWORDS_OWN 2
 
@@ -175,16 +179,21 @@ typedef struct {
                              locals, whose own holds the next out
                              (psyfunc.c:psyco_save_inline_po) */
     unsigned char iblock; /* index in blockstack */
-    char class_unchecked; /* a call that may assign __class__ was emitted
-                             since the known types were last forgotten
-                             (pobject.c:Psyco_ForgetClasses) */
-    char python_call;     /* a call that may run Python code, so may have
-                             started tracing, was emitted in this instruction
-                             (pycompiler.c:resume_if_tracing) */
-    char proxy_write;     /* this instruction stores or deletes an item of
-                             what may be a frame-locals proxy */
-    char resume_pending;  /* test for tracing at the next instruction: after
-                             an inlined frame's return, or at a handler */
+    unsigned char block_base; /* while a frame is inlined, how many of the
+                                 blocks are the machine frame's: those
+                                 above are a generator's compiled into its
+                                 consumer's loop (pycompiler.c:
+                                 level_blocks) */
+    char class_unchecked;     /* a call that may assign __class__ was emitted
+                                 since the known types were last forgotten
+                                 (pobject.c:Psyco_ForgetClasses) */
+    char python_call;         /* a call that may run Python code, so may have
+                                 started tracing, was emitted in this instruction
+                                 (pycompiler.c:resume_if_tracing) */
+    char proxy_write;         /* this instruction stores or deletes an item of
+                                 what may be a frame-locals proxy */
+    char resume_pending;    /* test for tracing at the next instruction: after
+                               an inlined frame's return, or at a handler */
     char inline_ran_python; /* the inlined frame made a call that may run
                                Python, which may have written its caller's
                                locals through a proxy */
@@ -232,7 +241,7 @@ typedef struct {
                                    in snapshots, so a respawn replays the same
                                    LOAD_GLOBAL decisions; shared, so never
                                    changed in place (mark_varying) */
-    le_block_t blockstack[CO_MAXBLOCKS]; /* for try and loop blocks */
+    le_block_t blockstack[LE_MAXBLOCKS]; /* for try and loop blocks */
 
     /* fields after 'blockstack' are not saved in a FrozenPsycoObject */
     int stack_base;  /* number of items before the stack in LOC_LOCALS_PLUS */

@@ -171,14 +171,23 @@ psyco_int32_nonzero_in(PsycoObject *po, vinfo_t *vbase, long offset);
    'vbase' with 'value': CC_L if it is below */
 EXTERNFN condition_code_t
 psyco_int32_below_in(PsycoObject *po, vinfo_t *vbase, long offset, long value);
-/* sets 'bits' (0 to 127) in the word at 'offset' in the run-time pointer
+/* sets 'bits' in the 32-bit int at 'offset' in the run-time pointer
    'vbase' */
 EXTERNFN void
-psyco_word_or_in(PsycoObject *po, vinfo_t *vbase, long offset, int bits);
-/* clears the bits not in 'bits' (-128 to -1) in the word at 'offset' in
-   the run-time pointer 'vbase' */
+psyco_int32_or_in(PsycoObject *po, vinfo_t *vbase, long offset, long bits);
+/* clears the bits not in 'bits' in the 32-bit int at 'offset' in the
+   run-time pointer 'vbase' */
 EXTERNFN void
-psyco_word_and_in(PsycoObject *po, vinfo_t *vbase, long offset, int bits);
+psyco_int32_and_in(PsycoObject *po, vinfo_t *vbase, long offset, long bits);
+/* the condition that the 32-bit int at 'offset' in the run-time pointer
+   'vbase' is not 'value' */
+EXTERNFN condition_code_t
+psyco_int32_differs_in(PsycoObject *po, vinfo_t *vbase, long offset,
+                       long value);
+/* the double at 'offset' in the run-time pointer 'vbase', a new run-time
+   value in an XMM register */
+EXTERNFN vinfo_t *
+psyco_double_in(PsycoObject *po, vinfo_t *vbase, long offset);
 /* ceval's eval_breaker test at a loop head or after a call (psyfunc.c);
    false with an exception set */
 EXTERNFN bool
@@ -391,7 +400,7 @@ EXTERNVAR c_promotion_t psyco_nonfixed_pyobj_promotion;
 /* The same, but detecting megamorphic sites, where many different run-time
    values keep showing up.  Promotion stop after MEGAMORPHIC_MAX different
    values. */
-/*EXTERNVAR c_promotion_t psyco_nonfixed_promotion_mega;*/
+EXTERNVAR c_promotion_t psyco_nonfixed_promotion_mega;
 EXTERNVAR c_promotion_t psyco_nonfixed_pyobj_promotion_mega;
 
 /* The same, but a value that is not a static (non-heap) type is never made

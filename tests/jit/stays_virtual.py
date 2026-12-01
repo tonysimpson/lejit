@@ -3,7 +3,8 @@ each pass of a loop that should keep its instances virtual: a class call
 in an inlined __add__ (fast_class), and one in the loop itself (point);
 or a generator or its frame: one consumed by a for loop, its body with two
 yields and a loop of its own (for_generator), one summed (sum_generator),
-one that yields from another (yield_from), and
+one that yields from another (yield_from), one with a try away from
+its yield (try_generator), and
 generators a for loop steps through zip (zip_generators), enumerate
 (enumerate_generator) and map (map_generator), with no zip, enumerate or
 map object either, and a zip of a generator, a tuple and a range
@@ -12,15 +13,16 @@ map object either, and a zip of a generator, a tuple and a range
 and a default (max_key_generator) or set.update() (update_generator); or
 a tree of instances built in a loop and walked, which stays compact, out
 of CPython's heap, even where the eval breaker's handler runs
-(compact_tree), and one returned compact by the function that built it
-(returned_tree); or instances whose id() is taken, compared and offset
-(id_compare), and a tree of them, which stays compact (id_compact_tree);
-a list built and walked on each pass of an outer loop, whose loop heads
-reach their cap so that calls past it aren't inlined (rebuilt_walk); a
-tree walked as its children are unlinked (unlinked_walk); a compact local
-dead at a loop head past its cap (dead_at_head); a list of a class whose
-__init__, never inlined, sets the attributes of the compact instance it
-is given (branched_init).
+(compact_tree), with large ints and floats kept unboxed in their slots
+(compact_tree, compact_floats), and one returned compact by the function
+that built it (returned_tree); or instances whose id() is taken, compared
+and offset (id_compare), and a tree of them, which stays compact
+(id_compact_tree); a list built and walked on each pass of an outer loop,
+whose loop heads reach their cap so that calls past it aren't inlined
+(rebuilt_walk); a tree walked as its children are unlinked
+(unlinked_walk); a compact local dead at a loop head past its cap
+(dead_at_head); a list of a class whose __init__, never inlined, sets the
+attributes of the compact instance it is given (branched_init).
 Counts the object
 allocator's allocations outside compiles (testing.c:le_allocs_begin),
 after the loops are warm.
@@ -119,6 +121,25 @@ def yield_from(n):
     return a
 
 
+def tried(n):
+    i = 0
+    while i < n:
+        try:
+            v = 10 // (i + 1)
+        except ZeroDivisionError:
+            v = 0
+        yield v
+        i += 1
+
+
+def try_generator(n):
+    a = 0
+    for i in range(n):
+        for x in tried(3):
+            a += x
+    return a
+
+
 def zip_generators(n):
     a = 0
     for i in range(n):
@@ -196,13 +217,32 @@ class Tree:
 def compact_tree(n):
     t = None
     for i in range(n):
-        # small ints: a larger one would be boxed for its slot
-        t = Tree(t, Tree(None, None, i & 7), 1)
+        # ints of any size, kept unboxed in their slots
+        t = Tree(t, Tree(None, None, i * 1000), 1)
     s = 0
     while t is not None:
         s += t.v + t.right.v
         t = t.left
     return s
+
+
+class Body:
+    def __init__(self, x, v, next):
+        self.x = x
+        self.v = v
+        self.next = next
+
+
+def compact_floats(n):
+    b = None
+    for i in range(n):
+        b = Body(i * 0.5, 1.5, b)
+    e = 0.0
+    while b is not None:
+        b.x += b.v * 0.01
+        e += b.x * b.x
+        b = b.next
+    return e
 
 
 def id_compare(n):
@@ -311,10 +351,11 @@ def branched_init(n):
 
 
 LOOPS = [fast_class, point, id_compare, id_compact_tree, for_generator, sum_generator, zip_generators,
-         enumerate_generator, map_generator, yield_from, zip_mixed,
+         enumerate_generator, map_generator, yield_from, try_generator,
+         zip_mixed,
          extend_generator, dict_generator, max_key_generator,
-         update_generator, compact_tree, returned_tree, rebuilt_walk,
-         unlinked_walk, dead_at_head, branched_init]
+         update_generator, compact_tree, compact_floats, returned_tree,
+         rebuilt_walk, unlinked_walk, dead_at_head, branched_init]
 failed = 0
 for loop in LOOPS:
     for _ in range(5):

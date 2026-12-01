@@ -504,6 +504,11 @@ PsycoInstance_Address(PsycoObject *po, vinfo_t *v);
    an exception. */
 EXTERNFN bool
 PsycoInstance_IsCompact(vinfo_t *v);
+/* the class of compact instance v, from its layout, promoted where that
+   is run-time: 1 (*tp set), 0 where too many layouts were seen there (the
+   class is then promoted as any object's), -1 to promote or on an error */
+EXTERNFN int
+PsycoInstance_CompactType(PsycoObject *po, vinfo_t *v, PyTypeObject **tp);
 /* the address compact instance v has, or will have once real, a new
    reference; where its block has none reserved, v made real and given
    back, a new reference; NULL on an error */
