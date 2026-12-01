@@ -59,11 +59,13 @@ extern PyFrameObject *
 le_pyframe_new_by_cpython(PyThreadState *ts, PyCodeObject *co,
                           PyObject *globals);
 
-/* ceval's eval_breaker: the handler compiled code calls when it is set, the
-   test at a frame's entry, and where it is when that is fixed for the
-   process */
+/* ceval's eval_breaker: the handler compiled code calls when it is set,
+   the same where no event flagged may raise, the test at a frame's entry, and
+   where it is when that is fixed for the process */
 extern int
 le_eval_breaker_handler(void);
+extern int
+le_eval_breaker_handle_quiet(void);
 extern int
 le_eval_breaker_at_entry(PyThreadState *ts, PyCodeObject *co);
 #if !LE_HAS_TSTATE_EVAL_BREAKER

@@ -405,6 +405,27 @@ le_pending_calls(void *ignored)
 
 /* le_eval_breaker_address, le_eval_breaker_handler,
    le_eval_breaker_at_entry */
+
+/* whether the queue of pending calls 'p' holds one not LeJIT's own, which
+   may raise: LeJIT's own never do. Read without its lock: one queued
+   meanwhile by another thread is run by the handler all the same. */
+#ifdef PENDINGCALLSARRAYSIZE
+#define LE_PENDING_END(p) ((p)->next)
+#define LE_PENDING_SIZE PENDINGCALLSARRAYSIZE
+#else
+#define LE_PENDING_END(p) ((p)->last)
+#define LE_PENDING_SIZE NPENDINGCALLS
+#endif
+static bool
+le_foreign_call_queued(const struct _pending_calls *p)
+{
+    int i;
+    for (i = p->first; i != LE_PENDING_END(p); i = (i + 1) % LE_PENDING_SIZE)
+        if (!le_pending_is_own(p->calls[i].func))
+            return true;
+    return false;
+}
+
 #if LE_HAS_TSTATE_EVAL_BREAKER
 /* Each thread has its own eval_breaker, in its state: the bits under
    _PY_EVAL_EVENTS_MASK are the events (signals, pending calls, a GIL drop,
@@ -455,6 +476,21 @@ le_eval_breaker_at_entry(PyThreadState *ts, PyCodeObject *co)
           _PY_EVAL_EVENTS_MASK))
         return 0;
     return _Py_HandlePending(ts);
+}
+
+/* whether an event flagged may raise: a signal, an asynchronous
+   exception or a pending call not LeJIT's own (a GC run or a GIL drop
+   can't) */
+static bool
+le_events_may_raise(void)
+{
+    PyThreadState *ts = PyThreadState_GET();
+    uintptr_t events = _Py_atomic_load_uintptr_relaxed(&ts->eval_breaker);
+    if (events & (_PY_SIGNALS_PENDING_BIT | _PY_ASYNC_EXCEPTION_BIT))
+        return true;
+    return (events & _PY_CALLS_TO_DO_BIT) &&
+           (le_foreign_call_queued(&ts->interp->ceval.pending) ||
+            le_foreign_call_queued(&_PyRuntime.ceval.pending_mainthread));
 }
 #elif LE_HAS_EVAL_BREAKER_GC
 /* eval_breaker in the interpreter's ceval state, and what ceval does when
@@ -549,6 +585,17 @@ le_eval_breaker_handler(void)
     le_compute_eval_breaker(interp);
     return 0;
 }
+
+static bool
+le_events_may_raise(void)
+{
+    PyThreadState *tstate = PyThreadState_GET();
+    PyInterpreterState *interp = tstate->interp;
+    return _Py_atomic_load_relaxed(&_PyRuntime.ceval.signals_pending) ||
+           tstate->async_exc != NULL ||
+           le_foreign_call_queued(&interp->ceval.pending) ||
+           le_foreign_call_queued(&_PyRuntime.ceval.pending_mainthread);
+}
 #elif LE_HAS_EVAL_FRAME_HANDLE_PENDING
 /* eval_breaker in the interpreter's ceval state, and what ceval does when
    it is set: the static ceval.c:eval_frame_handle_pending, with signals
@@ -634,6 +681,15 @@ le_eval_breaker_handler(void)
     }
     return 0;
 }
+
+static bool
+le_events_may_raise(void)
+{
+    PyThreadState *tstate = PyThreadState_GET();
+    return _Py_atomic_load_relaxed(&_PyRuntime.ceval.signals_pending) ||
+           tstate->async_exc != NULL ||
+           le_foreign_call_queued(&tstate->interp->ceval.pending);
+}
 #elif LE_HAS_SIGNALS_PENDING
 /* eval_breaker in _PyRuntime.ceval, and what ceval does when it is set:
    inline at the top of _PyEval_EvalFrameDefault's loop, a signal flagged
@@ -711,6 +767,14 @@ le_eval_breaker_handler(void)
     }
     return 0;
 }
+
+static bool
+le_events_may_raise(void)
+{
+    return _Py_atomic_load_relaxed(&_PyRuntime.ceval.signals_pending) ||
+           PyThreadState_GET()->async_exc != NULL ||
+           le_foreign_call_queued(&_PyRuntime.ceval.pending);
+}
 #else
 /* eval_breaker in _PyRuntime.ceval, and what ceval does when it is set:
    inline at the top of _PyEval_EvalFrameDefault's loop, a signal coming as
@@ -744,18 +808,6 @@ le_compute_eval_breaker(PyInterpreterState *interp)
             _PyRuntime.ceval.pending.async_exc);
 }
 
-/* whether a pending call queued may be a signal's: one not LeJIT's own */
-static int
-le_foreign_call_queued(void)
-{
-    const struct _pending_calls *p = &_PyRuntime.ceval.pending;
-    int i;
-    for (i = p->first; i != p->last; i = (i + 1) % NPENDINGCALLS)
-        if (!le_pending_is_own(p->calls[i].func))
-            return 1;
-    return 0;
-}
-
 /* -1 with an exception set */
 int
 le_eval_breaker_handler(void)
@@ -767,7 +819,7 @@ le_eval_breaker_handler(void)
     if (_Py_atomic_load_relaxed(&_PyRuntime.ceval.pending.calls_to_do)) {
         unsigned long main = _PyRuntime.ceval.pending.main_thread;
         if (((main == 0 || PyThread_get_thread_ident() == main) &&
-                     le_foreign_call_queued()
+                     le_foreign_call_queued(&_PyRuntime.ceval.pending)
                  ? le_with_frames_linked(le_pending_calls, NULL)
                  : Py_MakePendingCalls()) < 0)
             return -1;
@@ -786,7 +838,26 @@ le_eval_breaker_handler(void)
     }
     return 0;
 }
+
+/* a signal is a pending call */
+static bool
+le_events_may_raise(void)
+{
+    return PyThreadState_GET()->async_exc != NULL ||
+           le_foreign_call_queued(&_PyRuntime.ceval.pending);
+}
 #endif
+
+/* What le_eval_breaker_handler does, where no event flagged may raise:
+   1 once done, 0 where one may, which is left for ceval to handle where
+   it would; -1 with an exception set. */
+int
+le_eval_breaker_handle_quiet(void)
+{
+    if (le_events_may_raise())
+        return 0;
+    return le_eval_breaker_handler() < 0 ? -1 : 1;
+}
 #if !LE_HAS_TSTATE_EVAL_BREAKER
 /* The same test before a frame's first instruction, for compiled code
    entered through the eval hook (eval_hook.c:LeCode_Run), skipping the

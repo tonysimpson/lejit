@@ -13,7 +13,12 @@ and a default (max_key_generator) or set.update() (update_generator); or
 a tree of instances built in a loop and walked, which stays compact, out
 of CPython's heap, even where the eval breaker's handler runs
 (compact_tree), and one returned compact by the function that built it
-(returned_tree).
+(returned_tree); a list built and walked on each pass of an outer loop,
+whose loop heads reach their cap so that calls past it aren't inlined
+(rebuilt_walk); a tree walked as its children are unlinked
+(unlinked_walk); a compact local dead at a loop head past its cap
+(dead_at_head); a list of a class whose __init__, never inlined, sets the
+attributes of the compact instance it is given (branched_init).
 Counts the object
 allocator's allocations outside compiles (testing.c:le_allocs_begin),
 after the loops are warm.
@@ -214,10 +219,74 @@ def returned_tree(n):
     return s
 
 
+def rebuilt_walk(n):
+    s = 0
+    for r in range(10):
+        t = None
+        for i in range(n // 10):
+            t = Tree(t, None, i & 7)
+        while t is not None:
+            s += t.v
+            t = t.left
+    return s
+
+
+def unlinked_walk(n):
+    t = None
+    for i in range(n):
+        t = Tree(t, Tree(None, None, i & 7), 1)
+    s = 0
+    while t is not None:
+        s += t.v + t.right.v
+        left = t.left
+        t.left = None
+        t = left
+    return s
+
+
+def dead_at_head(n):
+    s = 0
+    # 200 nodes a list: past its cap, the loop head boxes its dead 'i'
+    for r in range(n // 200):
+        t = None
+        for i in range(200):
+            t = Tree(t, None, i & 7)
+            old = t.left
+            if old is not None:
+                s += old.v
+        while t is not None:
+            s += t.v
+            t = t.left
+    return s
+
+
+class Branched:
+    def __init__(self, a, b):
+        if a:
+            self.y = b
+            self.x = a
+        else:
+            self.x = a
+            self.y = b
+
+
+def branched_init(n):
+    s = 0
+    for r in range(n // 200):
+        head = None
+        for i in range(200):
+            head = Branched(i & 1, head)
+        while head is not None:
+            s += head.x
+            head = head.y
+    return s
+
+
 LOOPS = [fast_class, point, for_generator, sum_generator, zip_generators,
          enumerate_generator, map_generator, yield_from, zip_mixed,
          extend_generator, dict_generator, max_key_generator,
-         update_generator, compact_tree, returned_tree]
+         update_generator, compact_tree, returned_tree, rebuilt_walk,
+         unlinked_walk, dead_at_head, branched_init]
 failed = 0
 for loop in LOOPS:
     for _ in range(5):
