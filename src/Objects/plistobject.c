@@ -479,6 +479,101 @@ cimpl_clist_contains(le_compact_list_t *c, PyObject *el)
     return cmp;
 }
 
+DEFINEFN int
+PsycoList_Block(PsycoObject *po, vinfo_t *v, le_layout_t **pl)
+{
+    if (PsycoList_IsVirtual(v) && le_list_layouts[0] != NULL &&
+        !PsycoList_Compact(po, v))
+        return -1;
+    if (!PsycoInstance_IsCompact(v) || Psyco_KnownType(v) != &PyList_Type)
+        return 0;
+    return clist_live(po, v, pl);
+}
+
+DEFINEFN vinfo_t *
+PsycoList_Size(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_t *size = clist_field(po, v, CLIST_SIZE);
+    if (size != NULL)
+        assert_nonneg(size);
+    return size;
+}
+
+/* compact list v of layout l, a new compact list made by 'fn' of 'args'
+   (the block's then made from what the format gives), of 'layout' */
+static vinfo_t *
+clist_made(PsycoObject *po, le_layout_t *layout, void *fn, const char *fmt,
+           vinfo_t *a, vinfo_t *b, vinfo_t *c)
+{
+    vinfo_t *r, *block;
+    if (!PsycoRegion_MarkFor(po, NULL))
+        return NULL;
+    block = psyco_generic_call(
+        po, fn, CfReturnTypePtr | CfPyErrIfNull | CfNoPython | CfNoBlock, fmt,
+        a, b, c);
+    if (block == NULL)
+        return NULL;
+    r = PsycoList_NEW(0);
+    PsycoCompact_Become(po, r, block, layout);
+    return r;
+}
+
+DEFINEFN vinfo_t *
+PsycoList_Copy(PsycoObject *po, vinfo_t *v, le_layout_t *l)
+{
+    vinfo_t *lo = psyco_vi_Zero(), *r;
+    vinfo_t *hi = vinfo_new(CompileTime_New(PY_SSIZE_T_MAX));
+    r = clist_made(po, l, le_list_slice, "vvv",
+                   v->array->items[iCOMPACT_BLOCK], lo, hi);
+    vinfo_decref(hi, po);
+    vinfo_decref(lo, po);
+    return r;
+}
+
+/* whether a list of layout l keeps raw words that sort by value (raw
+   ints or floats, a repeat of one value, or none) */
+static bool
+sorts_raw(le_layout_t *l)
+{
+    int kind = LE_LIST_KIND(l);
+    return kind != LE_LIST_OBJECT && LE_LIST_REPEATED(kind) != LE_SLOT_OBJECT;
+}
+
+/* sorted(c): PySequence_List of its items, made as a tuple's are, which
+   gives the list the room sorted() would, then sorted in place */
+static PyObject *
+cimpl_sorted_real(le_compact_list_t *c)
+{
+    PyObject *t = le_list_as_tuple(c), *r;
+    if (t == NULL)
+        return NULL;
+    r = PySequence_List(t);
+    Py_DECREF(t);
+    if (r != NULL && PyList_Sort(r) < 0)
+        Py_CLEAR(r);
+    return r;
+}
+
+DEFINEFN vinfo_t *
+PsycoList_SortedReal(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_t *r =
+        psyco_generic_call(po, cimpl_sorted_real, CfCommonNewRefPyObject, "v",
+                           v->array->items[iCOMPACT_BLOCK]);
+    if (r != NULL)
+        Psyco_AssertType(po, r, &PyList_Type);
+    return r;
+}
+
+DEFINEFN vinfo_t *
+PsycoList_Sorted(PsycoObject *po, vinfo_t *v, le_layout_t *l)
+{
+    if (!sorts_raw(l))
+        return VINFO_OK;
+    return clist_made(po, l, le_list_sorted, "v",
+                      v->array->items[iCOMPACT_BLOCK], NULL, NULL);
+}
+
 static vinfo_t *
 clist_slice(PsycoObject *po, vinfo_t *list, le_layout_t *l, vinfo_t *i,
             vinfo_t *j)
@@ -1140,6 +1235,41 @@ plist_ass_item(PsycoObject *po, vinfo_t *a, vinfo_t *i, vinfo_t *v)
     return ok ? VINFO_OK : NULL;
 }
 
+/* a + b of two compact lists whose items are kept alike, or where one
+   has none yet: a new compact list; VINFO_OK where they aren't such */
+static vinfo_t *
+clist_concat(PsycoObject *po, vinfo_t *a, vinfo_t *b)
+{
+    le_layout_t *la, *lb, *to;
+    int ka, kb;
+    if (PsycoList_IsVirtual(a) && PsycoList_IsVirtual(b))
+        return VINFO_OK;
+    switch (PsycoList_Block(po, a, &la)) {
+        case 0:
+            return VINFO_OK;
+        case -1:
+            return NULL;
+    }
+    switch (PsycoList_Block(po, b, &lb)) {
+        case 0:
+            return VINFO_OK;
+        case -1:
+            return NULL;
+    }
+    /* b's test may have found a made real */
+    if (!PsycoInstance_IsCompact(a))
+        return VINFO_OK;
+    ka = LE_LIST_KIND(la);
+    kb = LE_LIST_KIND(lb);
+    if (LE_LIST_REPEATED(ka) >= 0 || LE_LIST_REPEATED(kb) >= 0 ||
+        (ka != kb && ka != LE_LIST_EMPTY && kb != LE_LIST_EMPTY))
+        return VINFO_OK;
+    to = ka == LE_LIST_EMPTY ? lb : la;
+    return clist_made(po, to, le_list_concat, "vvl",
+                      a->array->items[iCOMPACT_BLOCK],
+                      b->array->items[iCOMPACT_BLOCK], (vinfo_t *)to);
+}
+
 static vinfo_t *
 psyco_plist_concat(PsycoObject *po, vinfo_t *a, vinfo_t *b)
 {
@@ -1150,6 +1280,9 @@ psyco_plist_concat(PsycoObject *po, vinfo_t *a, vinfo_t *b)
     if (btp == &PyList_Type && Psyco_KnownType(a) == &PyList_Type) {
         vinfo_t *r = pieces_concat(po, a, b);
         if (r != NULL)
+            return r;
+        r = clist_concat(po, a, b);
+        if (r != VINFO_OK)
             return r;
     }
     if (PyType_TypeCheck(btp, &PyList_Type)) {
@@ -1413,9 +1546,18 @@ plist_repeat(PsycoObject *po, vinfo_t *a, vinfo_t *n)
     vinfo_t *v, *word = NULL, *block, *r;
     int kind = LE_SLOT_OBJECT;
     if (!PsycoList_IsVirtual(a) || vlist_length(a) != 1 ||
-        le_list_layouts[0] == NULL)
+        le_list_layouts[0] == NULL) {
+        le_layout_t *l;
+        switch (PsycoList_Block(po, a, &l)) {
+            case 1:
+                return clist_made(po, l, le_list_mul, "vv",
+                                  a->array->items[iCOMPACT_BLOCK], n, NULL);
+            case -1:
+                return NULL;
+        }
         return psyco_generic_call(po, PyList_Type.tp_as_sequence->sq_repeat,
                                   CfCommonNewRefPyObject, "vv", a, n);
+    }
     v = a->array->items[VLIST_ITEMS];
     if (is_compiletime(v->source)) {
         PyObject *o = (PyObject *)CompileTime_Get(v->source)->value;
@@ -1550,6 +1692,33 @@ getsizeof_init(void)
     Py_XDECREF(sys);
 }
 
+static PyCFunction cfunc_list_sort;
+static int list_sort_flags;
+
+/* l.sort() with no keywords: a compact list of raw items sorted in place,
+   as no comparison runs Python */
+static vinfo_t *
+plist_sort(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
+{
+    le_layout_t *l;
+    if (PsycoTuple_Load(vargs) == 0)
+        switch (PsycoList_Block(po, self, &l)) {
+            case 1:
+                if (!sorts_raw(l))
+                    break;
+                if (psyco_generic_call(
+                        po, le_list_sort,
+                        CfCommonIntZeroOk | CfNoPython | CfNoBlock, "v",
+                        self->array->items[iCOMPACT_BLOCK]) == NULL)
+                    return NULL;
+                return psyco_vi_None();
+            case -1:
+                return NULL;
+        }
+    return PsycoCFunction_CallFast(po, cfunc_list_sort, list_sort_flags, self,
+                                   vargs);
+}
+
 static PyCFunction cfunc_list_extend;
 
 /* l.extend(x): a pending generator only the call holds runs fused
@@ -1589,6 +1758,17 @@ psy_listobject_init(void)
         Psyco_DefineMethodFn(&PyList_Type, "extend", METH_O, plist_extend);
     cfunc_list_append =
         Psyco_DefineMethodFn(&PyList_Type, "append", METH_O, plist_append);
+    {
+        PyObject *sort =
+            PyDict_GetItemString(le_type_dict(&PyList_Type), "sort");
+        if (sort != NULL && Py_TYPE(sort) == &PyMethodDescr_Type &&
+            ((PyMethodDescrObject *)sort)->d_method->ml_flags ==
+                (METH_FASTCALL | METH_KEYWORDS)) {
+            list_sort_flags = METH_FASTCALL | METH_KEYWORDS;
+            cfunc_list_sort = Psyco_DefineMethodFn(
+                &PyList_Type, "sort", list_sort_flags, plist_sort);
+        }
+    }
     Psyco_DefineMeta(m->sq_contains, list_contains);
     Psyco_DefineMeta(m->sq_repeat, plist_repeat);
     getsizeof_init();

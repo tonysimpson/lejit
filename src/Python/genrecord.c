@@ -336,6 +336,7 @@ face_of(le_gen_record_t *r, PyFunctionObject *func, int8_t state)
     PyThreadState *ts = PyThreadState_GET();
     PyGenObject *gen;
     int n;
+    le_gen_chain_known = NULL;
     if (words_escape(f) < 0)
         return NULL;
     gen = (PyGenObject *)le_gen_make(func);
@@ -487,6 +488,7 @@ le_gen_record_escape_running(le_frame_t *f)
 {
     le_gen_record_t *r = le_frame_record(f);
     LE_STAT(le_stat_gen_records[3]++);
+    le_gen_chain_known = NULL;
     /* ceval goes on with the frame in place, the record as its generator,
        its exception state in the thread's chain already, its stack still
        compiled code's; the step's end gives the record back
@@ -688,6 +690,7 @@ face_of(le_gen_record_t *r)
     PyTypeObject *tp = (co->co_flags & CO_COROUTINE)         ? &PyCoro_Type
                        : (co->co_flags & CO_ASYNC_GENERATOR) ? &PyAsyncGen_Type
                                                              : &PyGen_Type;
+    le_gen_chain_known = NULL;
     if (f != NULL && !le_frame_is_executing(f) && words_escape(f) < 0)
         return NULL;
     gen = PyObject_GC_New(PyGenObject, tp);
@@ -735,6 +738,7 @@ le_gen_record_escape_running(le_frame_t *f)
     /* ceval goes on with its frame object, the record its generator,
        which is laid out as one and finished as one */
     LE_STAT(le_stat_gen_records[3]++);
+    le_gen_chain_known = NULL;
     return le_frame_record(f);
 }
 
@@ -877,23 +881,28 @@ le_gen_record_escape_frame(le_frame_t *f)
     return le_gen_record_real((PyObject *)le_frame_record(f));
 }
 
-static void
-block_refs(le_compact_t *c, void (*give)(PyObject *))
+/* the chain kept with the record 'r' as its top forgotten, as 'r' goes */
+static inline void
+known_forget(le_gen_record_t *r)
 {
-    record_refs(LE_GEN_RECORD(c), give);
+    if (le_gen_chain_known == (PyObject *)r)
+        le_gen_chain_known = NULL;
 }
 
 static void
+block_refs(le_compact_t *c, void (*give)(PyObject *))
+{
+    known_forget(LE_GEN_RECORD(c));
+    record_refs(LE_GEN_RECORD(c), give);
+}
+
+/* what is left of it is cleared as it is freed (compact.c:close_own) */
+static void
 block_close(le_compact_t *c)
 {
-    le_layout_t *l = (le_layout_t *)LE_COMPACT_POINTER(c->head);
     le_gen_record_t *r = LE_GEN_RECORD(c);
+    known_forget(r);
     record_close(r);
-    /* what is left of it is cleared, as a freed block's slots are, but
-       its header, which a word still holding it reads */
-    if (!(c->head & LE_COMPACT_TAG))
-        memset((char *)r + sizeof(PyObject), 0,
-               (size_t)l->nslots * sizeof(uintptr_t) - sizeof(PyObject));
 }
 
 /* whether the record's body runs: compiled code runs its frame where it is */

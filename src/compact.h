@@ -374,6 +374,44 @@ EXTERNFN PyObject *
 le_list_as_tuple(le_compact_list_t *c);
 EXTERNFN Py_ssize_t
 le_list_sizeof(le_compact_list_t *c);
+/* Builtins on compact lists, which run no Python but where they call
+   'fn'. Of raw items or a repeat of a raw value (LE_LIST_REPEATED):
+   le_list_sum_ints: sum() of ints, True and False, or LONG_MIN where it
+   doesn't fit a long less LONG_MIN; le_list_minmax_ints and _floats:
+   min() ('is_min') or max() of at least one int or float;
+   le_list_truth: all() ('all') or any(). le_list_sort: list.sort() of
+   ints or floats, in place (any other kind is left); 0, or -1 with a
+   MemoryError. le_list_sorted: sorted(c) of those or a repeat, a new
+   list of c's layout; NULL with a MemoryError. le_list_concat: a + b,
+   both of layout 'to' or empty, of layout 'to'; le_list_mul: c * n,
+   of c's layout; NULL with a MemoryError. le_list_iter: a new
+   iterator over c's items, as iter() of its real list would give them;
+   le_list_call_with: fn(that iterator) or, where 'arg' isn't NULL,
+   fn(that iterator, arg). */
+EXTERNFN long
+le_list_sum_ints(le_compact_list_t *c);
+/* le_list_sum_ints' sum where it didn't fit: a new int; NULL with a
+   MemoryError */
+EXTERNFN PyObject *
+le_list_sum_wide(le_compact_list_t *c);
+EXTERNFN long
+le_list_minmax_ints(le_compact_list_t *c, long is_min);
+EXTERNFN double
+le_list_minmax_floats(le_compact_list_t *c, long is_min);
+EXTERNFN long
+le_list_truth(le_compact_list_t *c, long all);
+EXTERNFN int
+le_list_sort(le_compact_list_t *c);
+EXTERNFN le_compact_list_t *
+le_list_sorted(le_compact_list_t *c);
+EXTERNFN le_compact_list_t *
+le_list_concat(le_compact_list_t *a, le_compact_list_t *b, le_layout_t *to);
+EXTERNFN le_compact_list_t *
+le_list_mul(le_compact_list_t *c, Py_ssize_t n);
+EXTERNFN PyObject *
+le_list_iter(le_compact_list_t *c);
+EXTERNFN PyObject *
+le_list_call_with(PyObject *fn, le_compact_list_t *c, PyObject *arg);
 /* The layouts of compact sets ([0]) and frozensets ([1]), NULL where sets
    are not made compact (CPython's table order wasn't recognised at
    start-up). le_set_new: an empty one of 'layout'; NULL with a

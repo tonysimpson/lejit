@@ -12,6 +12,7 @@
 #include "../psyfunc.h"
 #include "../mergepoints.h"
 #include "../initialize.h"
+#include "../compact.h"
 
 #if LE_HAS_SUM_COMPENSATED
 static bool
@@ -359,6 +360,11 @@ static int min_max_flags;
 static PyCFunction cimpl_any;
 static PyCFunction cimpl_all;
 
+/* sum(), min(), max(), any() and all() of a compact list (list_reduce) */
+enum { REDUCE_SUM, REDUCE_MIN, REDUCE_MAX, REDUCE_ANY, REDUCE_ALL, REDUCES };
+static vinfo_t *
+list_reduce(PsycoObject *po, int which, vinfo_t *x);
+
 /* frozenset(x) once x's items are added to the new frozenset 'fs': on
    some versions frozenset_new gives its empty one for none */
 static PyObject *
@@ -474,6 +480,9 @@ pset_update(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
 static vinfo_t *
 pbuiltin_any(PsycoObject *po, vinfo_t *vself, vinfo_t *vobj)
 {
+    vinfo_t *r = list_reduce(po, REDUCE_ANY, vobj);
+    if (r != VINFO_OK)
+        return r;
     switch (psyco_genexpr_fuse(po, vobj)) {
         case 1:
             return genexpr_consume(po, vobj, GENEXPR_ANY, &PyBool_Type, NULL);
@@ -487,6 +496,9 @@ pbuiltin_any(PsycoObject *po, vinfo_t *vself, vinfo_t *vobj)
 static vinfo_t *
 pbuiltin_all(PsycoObject *po, vinfo_t *vself, vinfo_t *vobj)
 {
+    vinfo_t *r = list_reduce(po, REDUCE_ALL, vobj);
+    if (r != VINFO_OK)
+        return r;
     switch (psyco_genexpr_fuse(po, vobj)) {
         case 1:
             return genexpr_consume(po, vobj, GENEXPR_ALL, &PyBool_Type, NULL);
@@ -671,6 +683,12 @@ pbuiltin_min_max(PsycoObject *po, vinfo_t *vself, vinfo_t *vargs, vinfo_t *vkw,
     best = minmax_fused(po, vargs, NULL, op);
     if (best != NULL || PycException_Occurred(po))
         return best;
+    if (n == 1 && no_kw) {
+        best = list_reduce(po, op == Py_LT ? REDUCE_MIN : REDUCE_MAX,
+                           PsycoTuple_GET_ITEM(vargs, 0));
+        if (best != VINFO_OK)
+            return best;
+    }
     if (vkw == NULL && n < 2)
         return PsycoCFunction_CallFast(po, cimpl, min_max_flags, vself, vargs);
     if (n < 2 || !no_kw)
@@ -780,8 +798,20 @@ static vinfo_t *
 pbuiltin_sorted(PsycoObject *po, vinfo_t *vself, vinfo_t *vargs)
 {
     vinfo_t *r = sorted_fused(po, vargs, NULL);
+    le_layout_t *l;
     if (r != NULL || PycException_Occurred(po))
         return r;
+    if (PsycoTuple_Load(vargs) == 1)
+        switch (PsycoList_Block(po, PsycoTuple_GET_ITEM(vargs, 0), &l)) {
+            case 1:
+                r = PsycoList_Sorted(po, PsycoTuple_GET_ITEM(vargs, 0), l);
+                if (r == VINFO_OK)
+                    r = PsycoList_SortedReal(po,
+                                             PsycoTuple_GET_ITEM(vargs, 0));
+                return r;
+            case -1:
+                return NULL;
+        }
     return PsycoCFunction_CallFast(po, cimpl_sorted, sorted_flags, vself,
                                    vargs);
 }
@@ -1594,6 +1624,151 @@ psyco_sum_result(PsycoObject *po, int phase, vinfo_t *acc, vinfo_t *comp)
 }
 #endif /* LE_HAS_SUM_COMPENSATED */
 
+/*** sum, min, max, any and all of a compact list ***/
+
+/* sum() of a list of at least one raw float, or a repeat of one, as
+   builtin_sum_impl adds it: its start, the int 0, and the first float as
+   float_add adds them, then its float loop */
+static double
+cimpl_list_sum_floats(le_compact_list_t *c)
+{
+    int repeated = LE_LIST_REPEATED(
+        LE_LIST_KIND((le_layout_t *)LE_COMPACT_POINTER(c->head)));
+    uintptr_t *items = repeated >= 0 ? &c->value : c->items;
+    double hi, x;
+    Py_ssize_t i;
+#if LE_HAS_SUM_COMPENSATED
+    double lo = 0.0;
+#endif
+    memcpy(&x, &items[0], sizeof(x));
+    hi = psyco_addsd(0.0, x);
+    for (i = 1; i < c->size; i++) {
+        memcpy(&x, &items[repeated >= 0 ? 0 : i], sizeof(x));
+#if LE_HAS_SUM_COMPENSATED
+        lo = cimpl_cs_lo(hi, lo, x);
+        hi = cimpl_cs_hi(hi, x);
+#else
+        hi = psyco_addsd(hi, x);
+#endif
+    }
+#if LE_HAS_SUM_COMPENSATED
+    return cimpl_cs_to_double(hi, lo);
+#else
+    return hi;
+#endif
+}
+
+static const char *const reduce_names[REDUCES] = {"sum", "min", "max", "any",
+                                                  "all"};
+/* the builtins themselves, which a compact list's iterator is given */
+static PyObject *reduce_fn[REDUCES];
+
+/* the condition that compact list x is empty */
+static condition_code_t
+list_empty(PsycoObject *po, vinfo_t *x)
+{
+    condition_code_t cc;
+    vinfo_t *size = PsycoList_Size(po, x);
+    if (size == NULL)
+        return CC_ERROR;
+    cc = integer_cmp_i(po, size, 0, Py_EQ);
+    vinfo_decref(size, po);
+    return cc;
+}
+
+/* sum(x), min(x), max(x), any(x) or all(x) ('which') of a list x that
+   is or goes compact, which stays so: on raw items, LeJIT's own loop over
+   them, where it gives CPython's result and runs no Python; else
+   CPython's builtin over an iterator of x's items. VINFO_OK where x is
+   no such list. */
+static vinfo_t *
+list_reduce(PsycoObject *po, int which, vinfo_t *x)
+{
+    le_layout_t *l;
+    vinfo_t *block, *w, *r;
+    condition_code_t cc;
+    int kind, repeated;
+    switch (PsycoList_Block(po, x, &l)) {
+        case 0:
+            return VINFO_OK;
+        case -1:
+            return NULL;
+    }
+    block = x->array->items[iCOMPACT_BLOCK];
+    kind = LE_LIST_KIND(l);
+    repeated = LE_LIST_REPEATED(kind);
+    if (repeated == LE_SLOT_INT || repeated == LE_SLOT_FLOAT)
+        kind = repeated;
+    switch (which) {
+        case REDUCE_ANY:
+        case REDUCE_ALL:
+            if (kind == LE_LIST_OBJECT || repeated == LE_SLOT_OBJECT)
+                break;
+            w = psyco_generic_call(po, le_list_truth,
+                                   CfReturnTypeLong | CfNoPython | CfNoBlock,
+                                   "vl", block, (long)(which == REDUCE_ALL));
+            return w == NULL ? NULL : PsycoBool_FROM_WORD(w);
+        case REDUCE_SUM:
+            if (kind == LE_LIST_FLOAT) {
+                cc = list_empty(po, x);
+                if (cc == CC_ERROR)
+                    return NULL;
+                if (runtime_condition_f(po, cc))
+                    return PsycoLong_FROM_LONG(po, psyco_vi_Zero());
+                w = psyco_generic_call(
+                    po, cimpl_list_sum_floats,
+                    CfReturnTypeDouble | CfNoPython | CfNoBlock, "v", block);
+                return w == NULL ? NULL : PsycoFloat_FROM_DOUBLE(w);
+            }
+            if (kind != LE_LIST_INT && kind != LE_LIST_EMPTY &&
+                repeated != LE_SLOT_TRUE && repeated != LE_SLOT_FALSE)
+                break;
+            w = psyco_generic_call(po, le_list_sum_ints,
+                                   CfReturnTypeLong | CfNoPython | CfNoBlock,
+                                   "v", block);
+            if (w == NULL)
+                return NULL;
+            cc = integer_cmp_i(po, w, LONG_MIN, Py_EQ);
+            if (cc == CC_ERROR) {
+                vinfo_decref(w, po);
+                return NULL;
+            }
+            if (!runtime_condition_f(po, cc))
+                return PsycoLong_FROM_LONG(po, w);
+            vinfo_decref(w, po);
+            r = psyco_generic_call(po, le_list_sum_wide,
+                                   CfCommonNewRefPyObject | CfNoPython, "v",
+                                   block);
+            if (r != NULL)
+                Psyco_AssertType(po, r, &PyLong_Type);
+            return r;
+        default:
+            if (kind != LE_LIST_INT && kind != LE_LIST_FLOAT)
+                break;
+            cc = list_empty(po, x);
+            if (cc == CC_ERROR)
+                return NULL;
+            if (runtime_condition_f(po, cc))
+                break; /* CPython's error */
+            w = psyco_generic_call(
+                po,
+                kind == LE_LIST_INT ? (void *)le_list_minmax_ints
+                                    : (void *)le_list_minmax_floats,
+                (kind == LE_LIST_INT ? CfReturnTypeLong : CfReturnTypeDouble) |
+                    CfNoPython | CfNoBlock,
+                "vl", block, (long)(which == REDUCE_MIN));
+            if (w == NULL)
+                return NULL;
+            return kind == LE_LIST_INT ? PsycoLong_FROM_LONG(po, w)
+                                       : PsycoFloat_FROM_DOUBLE(w);
+    }
+    r = psyco_generic_call(po, le_list_call_with, CfCommonNewRefPyObject,
+                           "lvl", (long)reduce_fn[which], block, 0L);
+    if (r != NULL && (which == REDUCE_ANY || which == REDUCE_ALL))
+        Psyco_AssertType(po, r, &PyBool_Type);
+    return r;
+}
+
 /* builtin_sum_impl (Python/bltinmodule.c) is a left fold of PyNumber_Add
    from start (default 0); its C fast path for exact ints gives the same
    results, and so does its one for floats except where SUM_COMPENSATED,
@@ -1613,6 +1788,11 @@ pbuiltin_sum(PsycoObject *po, vinfo_t *vself, vinfo_t *vargs)
     if (n != 1 && n != 2)
         goto fallback;
     vit = PsycoTuple_GET_ITEM(vargs, 0);
+    if (n == 1) {
+        result = list_reduce(po, REDUCE_SUM, vit);
+        if (result != VINFO_OK)
+            return result;
+    }
     if (psyco_genexpr_fusable(po, vit)) {
         if (n == 2) {
             tp = Psyco_NeedType(po, PsycoTuple_GET_ITEM(vargs, 1));
@@ -1806,6 +1986,34 @@ psuper_noargs(PsycoObject *po)
     return r;
 }
 
+/* list(x), tuple(x), set(x) or frozenset(x) ('tp') of a list x that is or
+   goes compact, which stays so: a compact copy, a tuple made from its
+   block, or the set CPython makes from an iterator of its items;
+   VINFO_OK where x is no such list */
+static vinfo_t *
+list_made(PsycoObject *po, PyTypeObject *tp, vinfo_t *x)
+{
+    le_layout_t *l;
+    vinfo_t *r;
+    switch (PsycoList_Block(po, x, &l)) {
+        case 0:
+            return VINFO_OK;
+        case -1:
+            return NULL;
+    }
+    if (tp == &PyList_Type)
+        return PsycoList_Copy(po, x, l);
+    if (tp == &PyTuple_Type)
+        r = PsycoList_AsTuple(po, x);
+    else
+        r = psyco_generic_call(po, le_list_call_with, CfCommonNewRefPyObject,
+                               "lvl", (long)tp,
+                               x->array->items[iCOMPACT_BLOCK], 0L);
+    if (r != NULL)
+        Psyco_AssertType(po, r, tp);
+    return r;
+}
+
 /* type_call (Objects/typeobject.c) for type(x), int(x) and float(x) with
    one positional argument of an exact type, and for a heap class already
    known (ptypeobject.c:psyco_heap_type_call); everything else is
@@ -1887,6 +2095,13 @@ ptype_call(PsycoObject *po, vinfo_t *vtype, vinfo_t *varg, vinfo_t *vkw)
                                             : GENEXPR_LIST,
             (PyTypeObject *)t, NULL);
     }
+    if (m != 0 && psyco_knowntobe(vkw, 0) && PsycoTuple_Load(varg) == 1 &&
+        (t == (PyObject *)&PyList_Type || t == (PyObject *)&PyTuple_Type ||
+         t == (PyObject *)&PySet_Type || t == (PyObject *)&PyFrozenSet_Type)) {
+        x = list_made(po, (PyTypeObject *)t, PsycoTuple_GET_ITEM(varg, 0));
+        if (x != VINFO_OK)
+            return x;
+    }
     /* a class known now (a cached global, a class attribute): its code
        already holds it */
     if (m != 0 && PyType_Check(t) &&
@@ -1942,6 +2157,7 @@ psyco_bltinmodule_init(void)
        for iter() to hand out. */
     PyObject *md = Psyco_DefineMetaModule("builtins");
     PyObject *min, *sort;
+    int i;
 
     cfunc_builtin_abs = Psyco_DefineModuleFn(md, "abs", METH_O, &builtin_abs);
     cfunc_builtin_callable =
@@ -2011,6 +2227,11 @@ psyco_bltinmodule_init(void)
         list_sort_fn = ((PyMethodDescrObject *)sort)->d_method->ml_meth;
     DEFMETA(any, METH_O);
     DEFMETA(all, METH_O);
+    for (i = 0; i < REDUCES; i++) {
+        reduce_fn[i] = PyObject_GetAttrString(md, reduce_names[i]);
+        if (reduce_fn[i] == NULL)
+            Py_FatalError("lejit: no builtin to reduce compact lists");
+    }
     type_call = PyType_Type.tp_call;
     Psyco_DefineMeta(type_call, ptype_call);
     str___class__ = PyUnicode_InternFromString("__class__");
