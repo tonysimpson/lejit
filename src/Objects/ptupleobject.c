@@ -602,11 +602,30 @@ tuplecontains(PsycoObject *po, vinfo_t *a, vinfo_t *el)
     return cmp;
 }
 
+/* whether virtual tuple a holds a virtual or compact instance */
+static bool
+holds_instance(vinfo_t *a)
+{
+    int i, n = a->array->count - iTUPLE_OB_ITEM;
+    for (i = 0; i < n; i++) {
+        vinfo_t *v = PsycoTuple_GET_ITEM(a, i);
+        if (v != NULL &&
+            (PsycoInstance_IsVirtual(v) || PsycoInstance_IsCompact(v)))
+            return true;
+    }
+    return false;
+}
+
 static vinfo_t *
 tupleitem(PsycoObject *po, vinfo_t *a, vinfo_t *i)
 {
     condition_code_t cc;
     vinfo_t *size;
+    /* an item at an index known only at run time: of the tuple made
+       compact, not real, where that keeps instances it holds compact */
+    if (PsycoTuple_IsPlain(a) && !is_compiletime(i->source) &&
+        holds_instance(a) && !PsycoCompact_Settle(po, a))
+        return NULL;
     if (PsycoInstance_IsCompact(a)) {
         le_layout_t *l;
         int live = PsycoCompact_Check(po, a, &l);
