@@ -173,8 +173,8 @@ collection_event(GC_EventType event)
 /* gc.collect(), gc.get_objects(), gc.get_referrers() and gc.get_referents()
    collect the compact heap first, so that what only dead blocks held is
    gone, as it is in CPython. The listers first make real the live blocks
-   that compiled frames hold (before_lister). They are wrapped once the program has
-   imported gc, as any program calling them has: importing it here would
+   that compiled frames hold (before_lister). They are wrapped once the program
+   has imported gc, as any program calling them has: importing it here would
    run importlib's Python code, which LeJIT compiles, in every program. */
 static const char *const gc_listers[] = {"collect", "get_objects",
                                          "get_referrers", "get_referents"};
@@ -189,8 +189,7 @@ static bool hooks_in = false;
 static void
 before_lister(PyObject *original)
 {
-    if (strcmp(((PyCFunctionObject *)original)->m_ml->ml_name, "collect") !=
-        0)
+    if (strcmp(((PyCFunctionObject *)original)->m_ml->ml_name, "collect") != 0)
         psyco_frames_compact_real();
     le_compact_collect();
 }
