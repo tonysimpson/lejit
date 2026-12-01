@@ -370,7 +370,7 @@ clist_ass_item(PsycoObject *po, vinfo_t *list, le_layout_t *l, vinfo_t *i,
                                                   "vv", word, old) != NULL);
     if (old != NULL)
         po->pr.unlinked = 1;
-    vinfo_decref(word, po);
+    PsycoCompact_WordRelease(po, word);
     vinfo_xdecref(old, po);
     return ok ? VINFO_OK : NULL;
 }
@@ -424,7 +424,7 @@ clist_append(PsycoObject *po, vinfo_t *list, le_layout_t *l, vinfo_t *v,
     vinfo_xdecref(items, po);
     vinfo_decref(more, po);
     vinfo_decref(size, po);
-    vinfo_decref(word, po);
+    PsycoCompact_WordRelease(po, word);
     return ok;
 }
 
@@ -1450,7 +1450,8 @@ static PyCFunction cfunc_getsizeof;
 static int getsizeof_flags;
 
 /* sys.getsizeof(o) of a compact list: the size it has now, its block and
-   item array; of a compact tuple, its block's; VINFO_OK where o isn't
+   item array; of a compact set, its block and table; of a compact tuple,
+   its block's; VINFO_OK where o isn't
    one */
 static vinfo_t *
 compact_sizeof(PsycoObject *po, vinfo_t *o)
@@ -1473,13 +1474,16 @@ compact_sizeof(PsycoObject *po, vinfo_t *o)
             default:
                 return VINFO_OK;
         }
-    if (tp != &PyList_Type)
+    if (tp != &PyList_Type && tp != &PySet_Type && tp != &PyFrozenSet_Type)
         return VINFO_OK;
     switch (clist_live(po, o, NULL)) {
         case 1: {
-            vinfo_t *size = psyco_generic_call(
-                po, le_list_sizeof, CfReturnTypeLong | CfNoPython | CfNoBlock,
-                "v", o->array->items[iCOMPACT_BLOCK]);
+            vinfo_t *size =
+                psyco_generic_call(po,
+                                   tp == &PyList_Type ? (void *)le_list_sizeof
+                                                      : (void *)le_set_sizeof,
+                                   CfReturnTypeLong | CfNoPython | CfNoBlock,
+                                   "v", o->array->items[iCOMPACT_BLOCK]);
             return size == NULL ? NULL : PsycoLong_FROM_WORD(size);
         }
         case -1:

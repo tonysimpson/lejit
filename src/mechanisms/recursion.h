@@ -369,11 +369,14 @@ add_to_count(PsycoObject *po, vinfo_t *vts, defield_t df, long delta)
     return NULL;
 }
 
-/* adds 'delta' to the Python count of thread state 'vts': the new count */
-static inline vinfo_t *
+/* adds 'delta' to the Python count of thread state 'vts', in place: false
+   with an exception set in 'po' */
+static inline bool
 add_to_depth(PsycoObject *po, long delta, vinfo_t *vts)
 {
-    return add_to_count(po, vts, TSTATE_depth, delta);
+    return psyco_int32_add_in(po, vts,
+                              offsetof(PyThreadState, LE_RECURSION_COUNT),
+                              delta) != CC_ERROR;
 }
 
 /* the check of a count taken for 'levels' levels at once
@@ -426,13 +429,23 @@ count_over(PsycoObject *po, vinfo_t *vdepth)
 static inline condition_code_t
 recursion_count_over(PsycoObject *po, vinfo_t *vts, int levels)
 {
+#if LE_HAS_RECURSION_REMAINING || LE_HAS_PY_RECURSION_REMAINING
+    /* over where the room left goes below 0 */
+    return psyco_int32_add_in(po, vts,
+                              offsetof(PyThreadState, LE_RECURSION_COUNT),
+                              levels * LE_RECURSION_STEP);
+#else
     condition_code_t cc;
-    vinfo_t *vdepth = add_to_depth(po, levels * LE_RECURSION_STEP, vts);
+    vinfo_t *vdepth;
+    if (!add_to_depth(po, levels * LE_RECURSION_STEP, vts))
+        return CC_ERROR;
+    vdepth = psyco_get_field(po, vts, TSTATE_depth);
     if (vdepth == NULL)
         return CC_ERROR;
     cc = count_over(po, vdepth);
     vinfo_decref(vdepth, po);
     return cc;
+#endif
 }
 
 /* 'levels' calls entered at once, the limit tested on the innermost,
@@ -484,7 +497,6 @@ static inline bool
 test_recursive_levels(PsycoObject *po, vinfo_t *vts, int levels)
 {
     condition_code_t cc;
-    vinfo_t *v;
 #if LE_HAS_RECURSION_REMAINING || LE_HAS_PY_RECURSION_REMAINING
     /* the room left, compared in place: less than 'levels' is past it */
     _Static_assert(sizeof(((PyThreadState *)0)->LE_RECURSION_COUNT) == 4,
@@ -492,7 +504,7 @@ test_recursive_levels(PsycoObject *po, vinfo_t *vts, int levels)
     cc = psyco_int32_below_in(
         po, vts, offsetof(PyThreadState, LE_RECURSION_COUNT), levels);
 #else
-    vinfo_t *vcount = psyco_get_field(po, vts, TSTATE_depth);
+    vinfo_t *v, *vcount = psyco_get_field(po, vts, TSTATE_depth);
     if (vcount == NULL)
         return false;
     v = integer_add_i(po, vcount, levels * LE_RECURSION_STEP, true);
@@ -510,11 +522,7 @@ test_recursive_levels(PsycoObject *po, vinfo_t *vts, int levels)
        check lets it run */
     if (!enter_recursive_levels(po, vts, levels))
         return false;
-    v = add_to_depth(po, -levels * LE_RECURSION_STEP, vts);
-    if (v == NULL)
-        return false;
-    vinfo_decref(v, po);
-    return true;
+    return add_to_depth(po, -levels * LE_RECURSION_STEP, vts);
 }
 
 /* false with an exception set in 'po' */
@@ -531,11 +539,7 @@ enter_recursive_call(PsycoObject *po, vinfo_t *vts)
 static inline bool
 count_recursive_call(PsycoObject *po, vinfo_t *vts)
 {
-    vinfo_t *vdepth = add_to_depth(po, LE_RECURSION_STEP, vts);
-    if (vdepth == NULL)
-        return false;
-    vinfo_decref(vdepth, po);
-    return true;
+    return add_to_depth(po, LE_RECURSION_STEP, vts);
 }
 #endif
 
@@ -563,21 +567,11 @@ ex_callee_store(PsycoObject *po, vinfo_t *v)
 static inline int
 enter_recursive_call_or_not(PsycoObject *po, vinfo_t *vts)
 {
-    condition_code_t cc;
-    vinfo_t *vdepth = add_to_depth(po, LE_RECURSION_STEP, vts);
-    if (vdepth == NULL)
-        return -1;
-    cc = count_over(po, vdepth);
-    vinfo_decref(vdepth, po);
+    condition_code_t cc = recursion_count_over(po, vts, 1);
     if (cc == CC_ERROR)
         return -1;
-    if (runtime_condition_f(po, cc)) {
-        vdepth = add_to_depth(po, -LE_RECURSION_STEP, vts);
-        if (vdepth == NULL)
-            return -1;
-        vinfo_decref(vdepth, po);
-        return 0;
-    }
+    if (runtime_condition_f(po, cc))
+        return add_to_depth(po, -LE_RECURSION_STEP, vts) ? 0 : -1;
     return 1;
 }
 
@@ -879,20 +873,17 @@ leave_recursive_call(PsycoObject *po, vinfo_t *vts)
 {
 #if LE_HAS_INTERP_RECURSION_LIMIT || LE_HAS_RECURSION_REMAINING || \
     LE_HAS_PY_RECURSION_REMAINING
-    vinfo_t *vdepth = add_to_depth(po, -LE_RECURSION_STEP, vts);
+    bool ok = add_to_depth(po, -LE_RECURSION_STEP, vts);
     vinfo_decref(vts, po);
-    if (vdepth == NULL)
+    if (!ok)
         return false;
-    vinfo_decref(vdepth, po);
 #else
-    vinfo_t *vover, *vdepth;
+    vinfo_t *vover;
     condition_code_t cc;
-    vdepth = add_to_depth(po, -1, vts);
-    if (vdepth == NULL) {
+    if (!add_to_depth(po, -1, vts)) {
         vinfo_decref(vts, po);
         return false;
     }
-    vinfo_decref(vdepth, po);
     vover = psyco_get_field(po, vts, TSTATE_overflowed);
     vinfo_decref(vts, po);
     cc = integer_NON_NULL(po, vover); /* consumes vover */

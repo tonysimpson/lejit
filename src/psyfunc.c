@@ -999,17 +999,13 @@ DEFINEFN
 bool
 psyco_leave_recursive_call(PsycoObject *po, int through_c)
 {
-    vinfo_t *vts = load_tstate(po), *vdepth;
+    vinfo_t *vts = load_tstate(po);
     if (vts == NULL)
         return false;
-    if (po->pr.inline_depth) {
-        vdepth =
-            add_to_depth(po, -LE_RECURSION_STEP * po->pr.inline_depth, vts);
-        if (vdepth == NULL) {
-            vinfo_decref(vts, po);
-            return false;
-        }
-        vinfo_decref(vdepth, po);
+    if (po->pr.inline_depth &&
+        !add_to_depth(po, -LE_RECURSION_STEP * po->pr.inline_depth, vts)) {
+        vinfo_decref(vts, po);
+        return false;
     }
     if (through_c != LE_C_NONE)
         return leave_c_recursive_call(po, vts, through_c);
@@ -3111,14 +3107,11 @@ coro_make(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co, vinfo_t *args,
                 : -1;
     else if (r == 0 && po->pr.inline_depth) {
         /* the inlined frames' levels tested, as their entries were */
-        vinfo_t *vdepth = NULL;
         r = enter_recursive_levels(po, vts, po->pr.inline_depth) &&
-                    (vdepth = add_to_depth(
-                         po, -LE_RECURSION_STEP * po->pr.inline_depth, vts)) !=
-                        NULL
+                    add_to_depth(po, -LE_RECURSION_STEP * po->pr.inline_depth,
+                                 vts)
                 ? 0
                 : -1;
-        vinfo_xdecref(vdepth, po);
     }
 #else
     (void)untested;

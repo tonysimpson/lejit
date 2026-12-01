@@ -943,7 +943,7 @@ static source_virtual_t psyco_computed_instance;
    compiled callee returns it as it is (x64/iencoding.c:psyco_vret_prepare). So
    only compiled code ever holds a block. A compact list is held the same
    way (pobject.h:PsycoCompact_Become), with the type list. */
-static source_virtual_t psyco_compact_instance;
+DEFINEVAR source_virtual_t psyco_compact_instance;
 static bool
 instance_compact(PsycoObject *po, vinfo_t *v);
 static bool
@@ -3180,6 +3180,10 @@ instance_store_made(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp,
                               (long)name, v) != NULL;
 }
 
+/* while the loop-head rules run (PsycoInstance_LoopHead,
+   PsycoCompact_SettleAtHead) */
+static bool at_loop_head = false;
+
 /* the reserved address, while the instance stays virtual; where no slot is
    free (on that path), or none can be taken, the instance made real */
 DEFINEFN
@@ -3611,8 +3615,8 @@ PsycoInstance_ReturnCompact(PsycoObject *po, vinfo_t *v)
 /* A virtual instance's block, its slots filled from 'fields', borrowed:
    the slots in 'compact_mask' are compact blocks, the other slots of kind
    LE_SLOT_OBJECT real objects, the rest raw words or 0. Where the
-   layout has a reserved address, 'reserved' is its placeholder, whose
-   reference the block takes once made. */
+   layout keeps an address, 'reserved' is its placeholder, whose
+   reference the block takes once made, or NULL until id() takes one. */
 static le_compact_t *
 cimpl_compact_make(le_layout_t *layout, long compact_mask, uintptr_t *fields,
                    PyObject *reserved)
@@ -3740,6 +3744,7 @@ instance_compact(PsycoObject *po, vinfo_t *v)
     vinfo_array_t *fields;
     vinfo_t *block, *address = v->array->items[iINST_ADDRESS];
     le_layout_t *layout;
+    bool has_address = is_runtime(address->source);
     if (!region_mark(po, v))
         return false;
     /* an instance with no attribute set yet, given to its __init__ where
@@ -3788,20 +3793,35 @@ instance_compact(PsycoObject *po, vinfo_t *v)
     layout = le_layout(
         tp, n, CompileTime_Get(v->array->items[iINST_ORDER]->source)->value,
         kinds);
-    if (layout != NULL && is_runtime(address->source))
+    if (layout == NULL)
+        OUT_OF_MEMORY();
+    /* a word for the address where id() was taken, of this instance or
+       of another of its class: tested as it is made, but at a loop head,
+       where no run-time condition may be (no replay goes past it), as it
+       is now */
+    if (has_address || (at_loop_head && layout->id_taken))
         layout = le_layout_reserved(layout);
+    else if (!at_loop_head) {
+        condition_code_t cc = psyco_int32_nonzero_at(po, &layout->id_taken);
+        if (cc == CC_ERROR) {
+            array_delete(fields, po);
+            return false;
+        }
+        if (runtime_condition_f(po, cc))
+            layout = le_layout_reserved(layout);
+    }
     if (layout == NULL)
         OUT_OF_MEMORY();
     psyco_owner_pin((PyObject *)tp);
-    block = psyco_generic_call(
-        po, cimpl_compact_make, CfReturnTypePtr | CfPyErrIfNull | CfNoPython,
-        layout->reserved ? "lliv" : "llil", (long)layout, mask, fields,
-        layout->reserved ? (long)address : 0L);
+    block = psyco_generic_call(po, cimpl_compact_make,
+                               CfReturnTypePtr | CfPyErrIfNull | CfNoPython,
+                               has_address ? "lliv" : "llil", (long)layout,
+                               mask, fields, has_address ? (long)address : 0L);
     array_delete(fields, po);
     if (block == NULL)
         return false;
     /* the block has the placeholder's reference; id ints keep the word */
-    if (layout->reserved)
+    if (has_address)
         address->source = remove_rtref(address->source);
     vinfo_array_shrink(po, v, iOB_TYPE + 1);
     vinfo_setitem(po, v, iCOMPACT_BLOCK, block);
@@ -4014,10 +4034,17 @@ DEFINEFN
 vinfo_t *
 PsycoInstance_CompactAddress(PsycoObject *po, vinfo_t *v)
 {
-    vinfo_t *a = psyco_generic_call(po, le_compact_address,
-                                    CfReturnTypePtr | CfNoPython, "v",
-                                    v->array->items[iCOMPACT_BLOCK]);
+    vinfo_t *a;
     condition_code_t cc;
+    if (!le_slots_ready()) {
+        if (!compute_vinfo(v, po))
+            return NULL;
+        vinfo_incref(v);
+        return v;
+    }
+    a = psyco_generic_call(po, le_compact_address,
+                           CfReturnTypePtr | CfNoPython, "v",
+                           v->array->items[iCOMPACT_BLOCK]);
     if (a == NULL)
         return NULL;
     cc = integer_non_null(po, a);
@@ -4162,8 +4189,11 @@ compact_mine(vinfo_t *v)
            v->array->items[iCOMPACT_MINE] != NULL;
 }
 
+/* the blocks of the compact instances in 'a' into out[n...], up to 'max',
+   those this frame made only where 'mine'; the new n */
 static int
-hold_walk(vinfo_array_t *a, int depth, vinfo_t **out, int n, int max)
+hold_walk(vinfo_array_t *a, int depth, bool mine, vinfo_t **out, int n,
+          int max)
 {
     int i;
     for (i = 0; i < a->count; i++) {
@@ -4171,14 +4201,14 @@ hold_walk(vinfo_array_t *a, int depth, vinfo_t **out, int n, int max)
         if (v == NULL)
             continue;
         if (PsycoInstance_IsCompact(v)) {
-            if (compact_mine(v)) {
+            if (!mine || compact_mine(v)) {
                 if (n < max)
                     out[n] = v->array->items[iCOMPACT_BLOCK];
                 n++;
             }
         }
         else if (v->array != NullArray && depth < NESTED_WEIGHT_END)
-            n = hold_walk(v->array, depth + 1, out, n, max);
+            n = hold_walk(v->array, depth + 1, mine, out, n, max);
     }
     return n;
 }
@@ -4230,22 +4260,36 @@ PsycoInstance_HoldsLinks(PsycoObject *po, vinfo_array_t *args)
     return holds_links(po, &po->vlocals, NULL, 0);
 }
 
+/* the blocks of the frame's values and of 'args', those it made only where
+   'mine' */
+static vinfo_array_t *
+hold_blocks(PsycoObject *po, vinfo_array_t *args, bool mine)
+{
+    int n = hold_walk(&po->vlocals, 0, mine, NULL, 0, 0) +
+            hold_walk(args, 0, mine, NULL, 0, 0);
+    vinfo_array_t *blocks = array_new(n);
+    int i;
+    hold_walk(args, 0, mine, blocks->items,
+              hold_walk(&po->vlocals, 0, mine, blocks->items, 0, n), n);
+    for (i = 0; i < n; i++) vinfo_incref(blocks->items[i]);
+    return blocks;
+}
+
+/* Every block is marked: one read from a slot that has since let it go,
+   or given by a frame that didn't make it, is held by no frame that marks
+   it. Only those the frame made are unmarked after the call, as another
+   frame may have marked the others; theirs stay marked. */
 DEFINEFN
 vinfo_array_t *
 PsycoInstance_Hold(PsycoObject *po, vinfo_array_t *args)
 {
-    int n = hold_walk(&po->vlocals, 0, NULL, 0, 0) +
-            hold_walk(args, 0, NULL, 0, 0);
+    vinfo_array_t *all = hold_blocks(po, args, false);
     int i;
-    vinfo_array_t *blocks = array_new(n);
-    hold_walk(args, 0, blocks->items,
-              hold_walk(&po->vlocals, 0, blocks->items, 0, n), n);
-    for (i = 0; i < n; i++) {
-        vinfo_incref(blocks->items[i]);
-        psyco_int32_or_in(po, blocks->items[i], COMPACT_FLAGS_HALF,
+    for (i = 0; i < all->count; i++)
+        psyco_int32_or_in(po, all->items[i], COMPACT_FLAGS_HALF,
                           (long)(LE_COMPACT_HELD >> 32));
-    }
-    return blocks;
+    array_delete(all, po);
+    return hold_blocks(po, args, true);
 }
 
 DEFINEFN
@@ -4555,6 +4599,13 @@ PsycoCompact_Become(PsycoObject *po, vinfo_t *v, vinfo_t *block,
                   vinfo_new(CompileTime_NewSk(sk_new(1, SkFlagFixed))));
     v->source = VirtualTime_New(&psyco_compact_instance);
     po->pr.instances = 1;
+}
+
+DEFINEFN
+void
+PsycoCompact_WordRelease(PsycoObject *po, vinfo_t *w)
+{
+    block_release(po, w);
 }
 
 DEFINEFN
@@ -4878,9 +4929,24 @@ bool
 PsycoInstance_LoopHead(PsycoObject *po)
 {
     PyTypeObject *path[LOOP_HEAD_PATH];
+    bool ok;
     if (!po->pr.instances)
         return true;
-    return loop_head_walk(po, &po->vlocals, path, 0, 0);
+    at_loop_head = true;
+    ok = loop_head_walk(po, &po->vlocals, path, 0, 0);
+    at_loop_head = false;
+    return ok;
+}
+
+DEFINEFN
+bool
+PsycoCompact_SettleAtHead(PsycoObject *po, vinfo_t *v)
+{
+    bool ok;
+    at_loop_head = true;
+    ok = PsycoCompact_Settle(po, v);
+    at_loop_head = false;
+    return ok;
 }
 
 /*** Megamorphic attribute sites ***/
@@ -6017,11 +6083,14 @@ inline_free(PsycoObject *po, vinfo_t *block, le_layout_t *l, vinfo_t *vmark,
     }
     if (!raw_free(po, block, l))
         goto out;
-    /* then the real objects' references, in slot order: what their
-       deallocs run finds the blocks freed */
-    for (i = 0; i < n; i++)
-        if (real[i] != NULL)
-            psyco_decref_rt(po, real[i]);
+    /* then the real objects' references, in slot order, a tuple's last
+       to first, as CPython's deallocs take them: what their deallocs run
+       finds the blocks freed */
+    for (i = 0; i < n; i++) {
+        int at = l->tp == &PyTuple_Type ? n - 1 - i : i;
+        if (real[at] != NULL)
+            psyco_decref_rt(po, real[at]);
+    }
     r = 1;
 out:
     for (i = 0; i < n; i++) {
@@ -6086,6 +6155,24 @@ PsycoInstance_Flush(PsycoObject *po)
                 goto done;
             }
             if (!runtime_condition_t(po, cc))
+                continue;
+        }
+        if (raw[i] != NULL) {
+            /* another value of the frame may be the same block, as a
+               callee may return the block it was given: one a live local
+               holds is freed as that goes */
+            if (nlive > INLINE_LIVE)
+                goto free;
+            for (j = 0; j < nlive; j++) {
+                cc = integer_cmp(po, kept[i], live_items[j], Py_EQ);
+                if (cc == CC_ERROR) {
+                    ok = false;
+                    goto done;
+                }
+                if (runtime_condition_f(po, cc))
+                    break;
+            }
+            if (j < nlive)
                 continue;
         }
         if (raw[i] != NULL && raw[i]->raw != 0) {
