@@ -1444,9 +1444,9 @@ typedef struct {
    that only it referred to, made after 'mark', which no live local holds,
    in the order CPython's deallocs would take them: each slot in turn (a
    list's items last first), a block's before the slot after it. The
-   references they held are kept to drop; a block they leave at zero that may not go is listed (zero_push),
-   but for one a live local holds, noted again as that goes. A freed
-   block's head is a tomb, its count its size in words. */
+   references they held are kept to drop; a block they leave at zero that may
+   not go is listed (zero_push), but for one a live local holds, noted again as
+   that goes. A freed block's head is a tomb, its count its size in words. */
 static void
 free_block(thread_blocks_t *t, le_compact_t *c, uintptr_t mark, long nlive,
            uintptr_t *live)
