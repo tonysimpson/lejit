@@ -1491,6 +1491,21 @@ psyco_rebind_local(PsycoObject *po, vinfo_t **slot, vinfo_t *v)
 }
 
 DEFINEFN
+void
+psyco_stack_word_clear(PsycoObject *po, vinfo_t *vi)
+{
+    long at = RUNTIME_STACK(vi);
+    reg_t rg = RUNTIME_REG(vi);
+    BEGIN_CODE
+    if (at != RUNTIME_STACK_NONE && at <= po->stack_depth)
+        SAVE_IMMED_TO_EBP_BASE(0, at);
+    /* a C function called later saves it in its frame */
+    if (rg != REG_NONE && !REG_IS_XMM(rg) && callee_saved_reg_table[rg])
+        MOV_R_I(rg, 0);
+    END_CODE
+}
+
+DEFINEFN
 condition_code_t
 psyco_int32_nonzero_at(PsycoObject *po, void *address)
 {

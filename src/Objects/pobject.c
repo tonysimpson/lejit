@@ -3332,6 +3332,18 @@ PsycoInstance_IsCompact(vinfo_t *v)
     return v->source == VirtualTime_New(&psyco_compact_instance);
 }
 
+DEFINEFN
+void
+PsycoInstance_Dropped(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_t *block;
+    if (!PsycoInstance_IsCompact(v) || v->array->count <= iCOMPACT_BLOCK)
+        return;
+    block = v->array->items[iCOMPACT_BLOCK];
+    if (block != NULL && block->refcount == 1 && is_runtime(block->source))
+        psyco_stack_word_clear(po, block);
+}
+
 /* the class of compact instance v, or NULL where it is run-time */
 static PyTypeObject *
 compact_type(vinfo_t *v)
@@ -3589,6 +3601,8 @@ cimpl_compact_make(le_layout_t *layout, long compact_mask, uintptr_t *fields,
         if ((compact_mask >> s) & 1) {
             ((le_compact_t *)w)->head |= LE_COMPACT_LINKED;
             w |= LE_COMPACT_TAG;
+            fields[s] = 0; /* not left on the stack, where the collector
+                              would take it for a holder of the block */
         }
         else if (layout->kinds[s] == LE_SLOT_OBJECT && w != 0)
             Py_INCREF((PyObject *)w);
