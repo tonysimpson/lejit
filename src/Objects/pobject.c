@@ -3562,18 +3562,24 @@ static bool
 instance_compact(PsycoObject *po, vinfo_t *v)
 {
     PyTypeObject *tp = instance_type(v);
-    int s, nset = instance_nslots(v), n = layout_count(tp);
+    int s, nset = instance_nslots(v), n = nset;
     long mask = 0;
     vinfo_array_t *fields;
     vinfo_t *block, *address = v->array->items[iINST_ADDRESS];
     le_layout_t *layout;
     if (!region_mark(po, v))
         return false;
-    /* the class's layout grows as code runs: a replay makes the block
-       its compile made */
-    LE_LOG_READ(po, n, 0);
-    if (n < nset)
-        n = nset;
+    /* an instance with no attribute set yet, given to its __init__ where
+       that isn't inlined, has a slot for each attribute the class has, for
+       the callee to set in place. The class's layout grows as code runs:
+       a replay makes the block its compile made. */
+    for (s = 0; s < nset && instance_unset(v, s); s++);
+    if (s == nset) {
+        n = layout_count(tp);
+        LE_LOG_READ(po, n, 0);
+        if (n < nset)
+            n = nset;
+    }
     layout = le_layout(
         tp, n, CompileTime_Get(v->array->items[iINST_ORDER]->source)->value);
     if (layout != NULL && is_runtime(address->source))
