@@ -3,7 +3,7 @@
 # Python can see one finds the object CPython would have made, with its
 # attributes in the order they were set. Classes with __slots__, their own
 # __getattribute__ or __setattr__, or a __del__ give the same results.
-import gc, sys, tracemalloc, weakref
+import ctypes, gc, sys, tracemalloc, weakref
 
 
 class C:
@@ -540,6 +540,103 @@ def method_field(n):
     return raw, o.seekable(), keys
 
 
+# id() of a virtual instance is the address it has once real
+def held(o):
+    return [o]
+
+
+def id_stable(n):
+    o = C()
+    o.x = n
+    i = id(o)
+    kept = held(o)
+    return i == id(kept[0]), i == id(o), kept[0].x
+
+
+def id_repr(n):
+    o = C()
+    o.x = n
+    i = id(o)
+    return repr(o) == '<%s.C object at %#x>' % (__name__, i)
+
+
+def pointer_hash(i):
+    bits = 8 * ctypes.sizeof(ctypes.c_void_p)
+    h = ((i >> 4) | (i << (bits - 4))) & ((1 << bits) - 1)
+    if h >= 1 << (bits - 1):
+        h -= 1 << bits
+    return -2 if h == -1 else h
+
+
+def id_hash(n):
+    o = C()
+    o.x = n
+    i = id(o)
+    return hash(o) == pointer_hash(i)
+
+
+def id_cast(n):
+    o = C()
+    o.x = n
+    seen = ctypes.cast(id(o), ctypes.py_object).value
+    return seen is o, seen.x
+
+
+def id_is(n):
+    a = C()
+    a.x = n
+    b = C()
+    b.x = n
+    p = a
+    return id(a) == id(p), id(a) != id(b), a is p, a is not b, id(a) == id(held(a)[0])
+
+
+def id_dies_virtual(n):
+    total = 0
+    for k in range(n):
+        o = C()
+        o.x = k
+        total += o.x + (id(o) & 0)
+    return total
+
+
+def id_many(n):
+    # more than a page of slots, all freed, then again
+    rounds = []
+    for r in range(3):
+        objs = []
+        ids = []
+        for k in range(n):
+            o = C()
+            o.x = k
+            ids.append(id(o))
+            objs.append(o)
+        rounds.append((len(set(ids)) == n,
+                       all(id(o) == i for o, i in zip(objs, ids)),
+                       sum(o.x for o in objs)))
+        del objs
+    return rounds
+
+
+def id_traced(n):
+    tracemalloc.start()
+    try:
+        o = C()
+        o.x = n
+        i = id(o)
+        return (tracemalloc.get_object_traceback(o) is not None,
+                i == id(o))
+    finally:
+        tracemalloc.stop()
+
+
+def id_seen_by_gc(n):
+    o = C()
+    o.x = n
+    i = id(o)
+    return any(x is o for x in gc.get_objects()), i == id(o)
+
+
 CASES = [
     ('plain_loop', "[(1000,)]", {}),
     ('escapes', "[(3,)]", {}),
@@ -580,4 +677,13 @@ CASES = [
     ('list_field', "[(3,)]", {}),
     ('function_field', "[(3,)]", {}),
     ('method_field', "[(3,)]", {}),
+    ('id_stable', "[(3,)]", {}),
+    ('id_repr', "[(3,)]", {}),
+    ('id_hash', "[(3,)]", {}),
+    ('id_cast', "[(3,)]", {}),
+    ('id_is', "[(3,)]", {}),
+    ('id_dies_virtual', "[(1000,)]", {}),
+    ('id_many', "[(500,)]", {}),
+    ('id_traced', "[(3,)]", {}),
+    ('id_seen_by_gc', "[(3,)]", {}),
 ]
