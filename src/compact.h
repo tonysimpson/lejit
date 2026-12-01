@@ -60,12 +60,15 @@ enum {
    address (idslots.c), with its reference, until it is made real there. A
    compact tuple's layout has 'tp' &PyTuple_Type and a slot for each item,
    in order (Objects/pobject.c:tuple_compact); made real, it is a tuple of
-   those items. */
+   those items. 'raw' is a block's size in words where no slot holds an
+   object and it is neither a list nor reserved, else 0: compiled code
+   frees such a block with nothing to walk. */
 typedef struct {
     PyTypeObject *tp;
     Py_ssize_t nslots;
     uintptr_t order;
     uintptr_t reserved;
+    uintptr_t raw;
     unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
     uint32_t next[LE_LAYOUT_SLOTS_MAX][LE_SLOT_KINDS];
 } le_layout_t;
@@ -116,15 +119,26 @@ EXTERNVAR le_layout_t *le_list_layouts[LE_LIST_KINDS];
 #define LE_COMPACT_TAG 1
 #define LE_COMPACT_HELD ((uintptr_t)1 << 61)
 #define LE_COMPACT_FLAGS LE_COMPACT_HELD
-/* the head of a freed block, whose count bits hold its size in words.
-   Compiled code frees a block of raw slots by writing it, leaving the
-   block listed: le_compact_new takes such blocks off the list's end for
-   reuse, and a region's end or the collector frees the others. */
+/* A head that is a layout keeps the block's place in its thread's list in
+   bits 32 to 60 (compact.c:unlist), so a freed block leaves it at once. */
+#define LE_INDEX_SHIFT 32
+#define LE_INDEX_MASK ((((uintptr_t)1 << 29) - 1) << LE_INDEX_SHIFT)
+#define LE_COMPACT_INDEX(head) (((head) & LE_INDEX_MASK) >> LE_INDEX_SHIFT)
+/* the head's low half of a freed block, whose count bits hold its size
+   in words. Compiled code frees a block of raw slots by writing it there,
+   keeping the place above it, and putting the block on le_compact_pending
+   through its first slot; the next call into the heap takes it off the
+   list for reuse. */
 #define LE_COMPACT_TOMB ((uintptr_t)9)
+#define LE_IS_TOMB(head) ((uint32_t)(head) == LE_COMPACT_TOMB)
+EXTERNVAR void *le_compact_pending;
 /* the layout or real object a head points to: both are aligned to 16
-   bytes, leaving its low four bits to tag it, and below 2**48 */
-#define LE_COMPACT_POINTER(head) \
-    ((head) & ((((uintptr_t)1 << 48) - 1) & ~(uintptr_t)15))
+   bytes, leaving its low four bits to tag it; a layout is below 2 GB, a
+   real object below 2**48 */
+#define LE_COMPACT_POINTER(head)                                  \
+    ((head) & LE_COMPACT_TAG                                      \
+         ? (head) & ((((uintptr_t)1 << 48) - 1) & ~(uintptr_t)15) \
+         : (head) & (uintptr_t)0xFFFFFFF0)
 /* whether slot s of a block with layout l is set */
 #define LE_SLOT_SET(l, s) ((l)->kinds[s] != LE_SLOT_UNSET)
 
@@ -256,6 +270,14 @@ EXTERNVAR long le_compact_nzero;
 EXTERNVAR uintptr_t le_compact_zero_max;
 EXTERNFN void
 le_compact_link(uintptr_t w);
+/* le_compact_link of a block's word w, tagged */
+static inline void
+le_compact_count(uintptr_t w)
+{
+    le_compact_t *c = (le_compact_t *)(w - LE_COMPACT_TAG);
+    if (LE_COMPACT_COUNT(c) != LE_COUNT_MAX)
+        c->meta++;
+}
 EXTERNFN void
 le_compact_unlink(uintptr_t w);
 EXTERNFN void

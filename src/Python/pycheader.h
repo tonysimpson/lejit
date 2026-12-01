@@ -206,6 +206,9 @@ typedef struct {
                                called it lets its kept frame go
                                (pycompiler.c:let_inline_frame_go) */
     int inline_left_place;  /* where that frame returned (bytes), or -1 */
+    char return_tagged;     /* the frame's own slot holds its return tag
+                               (pycompiler.c:exit_function): a call on the
+                               way out leaves it, writing no note */
     char inline_saved;      /* inline_ran_python of each inlined frame's
                                parent, saved while it runs: level k's
                                parent's at bit k - 1 */
@@ -254,12 +257,13 @@ typedef struct {
     /* fields after 'blockstack' are not saved in a FrozenPsycoObject */
     /* the blocks of compact instances whose last local went in this
        instruction, with a bit set in dropped_mine for each the frame made
-       and its layout in dropped_raw where that holds no object;
+       and its layout in dropped_layout where that is known and of an
+       instance's block (not a list's, nor reserved);
        and whether a slot store may have taken a count to zero
        (Objects/pobject.c:PsycoInstance_Flush). A copy of the state starts
        with none: those it had are freed later. */
     vinfo_t *dropped[LE_DROPPED_MAX];
-    void *dropped_raw[LE_DROPPED_MAX];
+    void *dropped_layout[LE_DROPPED_MAX];
     unsigned char ndropped, dropped_mine;
     char unlinked;
     int stack_base;  /* number of items before the stack in LOC_LOCALS_PLUS */
