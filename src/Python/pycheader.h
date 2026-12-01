@@ -179,19 +179,19 @@ typedef struct {
                              locals, whose own holds the next out
                              (psyfunc.c:psyco_save_inline_po) */
     unsigned char iblock; /* index in blockstack */
-    unsigned char block_base; /* while a frame is inlined, how many of the
-                                 blocks are the machine frame's: those
-                                 above are a generator's compiled into its
-                                 consumer's loop (pycompiler.c:
-                                 level_blocks) */
-    char class_unchecked;     /* a call that may assign __class__ was emitted
-                                 since the known types were last forgotten
-                                 (pobject.c:Psyco_ForgetClasses) */
-    char python_call;         /* a call that may run Python code, so may have
-                                 started tracing, was emitted in this instruction
-                                 (pycompiler.c:resume_if_tracing) */
-    char proxy_write;         /* this instruction stores or deletes an item of
-                                 what may be a frame-locals proxy */
+    /* while frames are inlined, how many of the blocks there were as each
+       level was entered, by its parent's level: those above a level's are
+       its own, a generator's compiled into its consumer's loop
+       (pycompiler.c:level_blocks) */
+    unsigned char block_bases[LE_INLINE_DEPTH];
+    char class_unchecked;   /* a call that may assign __class__ was emitted
+                               since the known types were last forgotten
+                               (pobject.c:Psyco_ForgetClasses) */
+    char python_call;       /* a call that may run Python code, so may have
+                               started tracing, was emitted in this instruction
+                               (pycompiler.c:resume_if_tracing) */
+    char proxy_write;       /* this instruction stores or deletes an item of
+                               what may be a frame-locals proxy */
     char resume_pending;    /* test for tracing at the next instruction: after
                                an inlined frame's return, or at a handler */
     char inline_ran_python; /* the inlined frame made a call that may run
