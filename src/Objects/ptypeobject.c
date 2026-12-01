@@ -794,6 +794,7 @@ psyco_heap_type_call(PsycoObject *po, PyTypeObject *tp, vinfo_t *vtype,
     PyObject *m = NULL;
     vinfo_t *vobj, *r;
     struct inline_step_s step;
+    bool inline_ok;
     int n = PsycoTuple_Load(varg);
 
     if (n < 0 || !psyco_knowntobe(vkw, 0) || slot_tp_init == NULL ||
@@ -833,18 +834,23 @@ psyco_heap_type_call(PsycoObject *po, PyTypeObject *tp, vinfo_t *vtype,
             goto fallback;
     }
 
-    /* with object.__init__, the instance may stay virtual */
-    if (m == NULL)
-        switch (PsycoInstance_New(po, tp, &vobj)) {
-            case 1:
-                return vobj;
-            case -1:
-                return NULL;
-            default:
-                break;
-        }
-    vobj = psyco_generic_call(po, psyco_object_new_checked,
-                              CfCommonNewRefPyObject, "l", (long)tp);
+    /* the instance may stay virtual with object.__init__, or with an
+       __init__ function that may be inlined; one that isn't makes it real
+       first (psyfunc.c:call_pyfunc) */
+    inline_ok = (po->pr.inline_tail & LE_INLINE_CONT_CALL) != 0;
+    switch (m == NULL ||
+                    (inline_ok && !po->pr.is_inlining && PyFunction_Check(m))
+                ? PsycoInstance_New(po, tp, &vobj)
+                : 0) {
+        case 1:
+            break;
+        case -1:
+            return NULL;
+        default:
+            vobj = psyco_generic_call(po, psyco_object_new_checked,
+                                      CfCommonNewRefPyObject, "l", (long)tp);
+            break;
+    }
     if (vobj == NULL || m == NULL)
         return vobj;
     /* slot_tp_init: _PyObject_Call_Prepend(__init__, self, args, NULL);
@@ -854,8 +860,7 @@ psyco_heap_type_call(PsycoObject *po, PyTypeObject *tp, vinfo_t *vtype,
     step.nsaved = 1;
     step.saved[0] = vobj;
     r = psyco_call_with_step(po, m, vobj, &PsycoTuple_GET_ITEM(varg, 0), n,
-                             &step,
-                             (po->pr.inline_tail & LE_INLINE_CONT_CALL) != 0);
+                             &step, inline_ok);
     vinfo_decref(vobj, po);
     return r;
 fallback:
