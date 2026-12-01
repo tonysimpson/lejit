@@ -481,6 +481,82 @@ def freed_after_exception(n):
     return k, sorted(DELETED)
 
 
+
+def rebuilt_walks(n):
+    """a list built and walked again on each pass of an outer loop: the
+    loop head's blocks reach their cap, and calls past it aren't inlined"""
+    out = []
+    for r in range(4):
+        node = None
+        for i in range(n):
+            node = Node(i * r, node)
+        total = 0
+        while node is not None:
+            total += node.x
+            node = node.next
+        out.append(total)
+    return out
+
+
+def unlinked_walk(n):
+    """a tree walked as its children are unlinked: from the third pass the
+    node is read from a slot, its number of slots known only at run time"""
+    t = None
+    for i in range(n):
+        t = Tree(t, Tree(None, None, i), -i)
+    kept = t
+    out = []
+    while t is not None:
+        out.append(t.v * 2 + t.right.v)
+        left = t.left
+        t.left = None
+        t.right.v = 0
+        t = left
+    return out, kept.left, kept.right.v, kept.v, sorted(kept.__dict__)
+
+
+def dead_at_loop_head(n):
+    """'old', compact, is dead at the loop head, which reaches its cap"""
+    out = []
+    for r in range(4):
+        t = None
+        for i in range(n):
+            t = Tree(t, Tree(None, None, i), r)
+            old = t.left
+            if old is not None:
+                out.append(old.right.v)
+        while t is not None:
+            out.append(t.v)
+            t = t.left
+    return out
+
+
+class Branched:
+    def __init__(self, a, b):
+        # a join: the body is never inlined
+        if a:
+            self.y = b
+            self.x = a
+        else:
+            self.x = a
+            self.y = b
+
+
+def init_with_branch(n):
+    """an __init__ not inlined sets the attributes of a compact instance
+    it is given, in either order"""
+    head = None
+    for i in range(n):
+        head = Branched(i & 1, head)
+    total = 0
+    node = head
+    while node is not None:
+        total += node.x
+        node = node.y
+    if n < 3:
+        return total, list(head.__dict__)
+    return total, [list(head.__dict__), list(head.y.__dict__),
+                   list(head.y.y.__dict__)]
 class Slots:
     def __init__(self, a, b, c, next):
         self.a = a
@@ -749,6 +825,10 @@ CASES = [
     ('returned_nested', "[(3,), (20,)]", {}),
     ('returned_to_c', "[(3,), (20,)]", {}),
     ('freed_after_exception', "[(3,), (20,)]", {}),
+    ('rebuilt_walks', "[(0,), (3,), (200,)]", {}),
+    ('unlinked_walk', "[(1,), (5,), (200,)]", {}),
+    ('dead_at_loop_head', "[(1,), (200,)]", {}),
+    ('init_with_branch', "[(1,), (3,), (200,)]", {}),
     ('raw_kinds', "[(1,), (10,)]", {}),
     ('float_values', "[(14,)]", {}),
     ('widened', "[(3,), (20,)]", {}),
