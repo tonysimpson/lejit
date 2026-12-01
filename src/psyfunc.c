@@ -904,19 +904,6 @@ psyco_save_inline_po(PsycoObject *po, vinfo_t *func, vinfo_t *cont)
     return v;
 }
 
-/* whether the code being compiled may inline a call: not in blocks made
-   after one of the machine frame's code's merge points reached its cap
-   (vcompiler.c:mp_new_block).
-   One-way and read by the block's serial, so a replay decides the same
-   (codemanager.h:psyco_block_serial). */
-static bool
-inline_into(PsycoObject *po)
-{
-    le_code_extra_t *x = le_code_extra_get(psyco_level_code(po, 0));
-    return x == NULL || x->inline_end == 0 ||
-           psyco_block_serial(po) + 1 < x->inline_end;
-}
-
 /* whether a call of code 'co', whose merge points are 'mps', may be
    inlined in the frame being compiled: an inlinable body, at most
    LE_INLINE_DEPTH frames deep, and not code already on the chain, which
@@ -929,7 +916,7 @@ inline_room(PsycoObject *po, PyCodeObject *co, co_report_t *mps)
 {
     int k, weight;
     if (!(psyco_mp_flags(mps) & MP_FLAGS_INLINABLE) ||
-        po->pr.inline_depth >= LE_INLINE_DEPTH || !inline_into(po))
+        po->pr.inline_depth >= LE_INLINE_DEPTH)
         return false;
     weight = psyco_inline_weight(mps);
     for (k = 0; k <= po->pr.inline_depth; k++) {
@@ -4639,7 +4626,7 @@ gen_inlinable(PsycoObject *po, vinfo_t *vgen)
     PyCodeObject *co;
     co_report_t *mps;
     PyTypeObject *tp;
-    if (po->pr.inline_depth || vgen->refcount != 1 || !inline_into(po) ||
+    if (po->pr.inline_depth || vgen->refcount != 1 ||
         !pending_runnable(po, vgen))
         return 0;
     co = pending_code(vgen);
@@ -5016,7 +5003,7 @@ gen_nested_inlinable(PsycoObject *po, vinfo_t *vgen)
     PyTypeObject *tp;
     int k;
     if (po->pr.inline_depth >= LE_INLINE_DEPTH || vgen->refcount != 1 ||
-        !inline_into(po) || !pending_runnable(po, vgen))
+        !pending_runnable(po, vgen))
         return 0;
     co = pending_code(vgen);
     mps = psyco_get_merge_points(co);

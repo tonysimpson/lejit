@@ -617,6 +617,32 @@ def nested_recursion_depth():
     finally:
         sys.setrecursionlimit(old)
 
+class Order:
+    def __init__(self, qty, price):
+        self.qty = qty
+        self.price = price
+
+    def total(self):
+        return self.qty * self.price
+
+
+def past_the_cap(n):
+    """calls inlined in blocks made after the loop head's cap: the locals
+    take more forms than it compiles blocks for (a constant, an int, a
+    float, None, a string, an instance)"""
+    forms = [0, 7, 2.5, None, 'x', Order(1, 2.0), -3, 1 << 70]
+    out = []
+    held = 0
+    for i in range(n):
+        held = forms[i % len(forms)]
+        o = Order(i, 1.5)
+        out.append((o.total(), type(held).__name__))
+        if i % 3 == 0:
+            held = Order(i, -1.0)
+            out.append(held.total())
+    return out
+
+
 CASES = [
     ('star_calls', [(6,)], {}),
     ('promoted', [(20,)], {}),
@@ -642,4 +668,5 @@ CASES = [
     ('nested_getframe_depths', [(3,)], {}),
     ('tracing_started_nested', [()], {}),
     ('nested_recursion_depth', [()], {}),
+    ('past_the_cap', [(40,)], {}),
 ]
