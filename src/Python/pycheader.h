@@ -41,7 +41,10 @@
                                    the frame starts, as f_builtins, so a \
                                    vlocal and not a 'pr' field (the      \
                                    note above) */
-#define INDEX_LOC_LOCALS_PLUS 4 /* start of local variables + stack */
+#define INDEX_LOC_REGION                                                  \
+    4 /* a frame given no compact instance: its mark                     \
+         (Objects/pobject.c:PsycoRegion_New), else NULL */
+#define INDEX_LOC_LOCALS_PLUS 5 /* start of local variables + stack */
 
 /* LOC_INLINING's array, while a frame is inlined: the parent's code
    object, position and code serial (psyfunc.c:psyco_save_inline_po), the
@@ -138,6 +141,7 @@
 #define LOC_GLOBALS (po->vlocals.items[INDEX_LOC_GLOBALS])
 #define LOC_INLINING (po->vlocals.items[INDEX_LOC_INLINING])
 #define LOC_BUILTINS (po->vlocals.items[INDEX_LOC_BUILTINS])
+#define LOC_REGION (po->vlocals.items[INDEX_LOC_REGION])
 #define LOC_LOCALS_PLUS (po->vlocals.items + INDEX_LOC_LOCALS_PLUS)
 
 /* a try or loop block of the code being compiled */

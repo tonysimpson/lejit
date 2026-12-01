@@ -5711,11 +5711,20 @@ exit_function(PsycoObject *po)
         }
     }
 
+    /* a virtual instance returned goes back compact, for a compiled
+       caller to hold */
+    if (PycException_Is(po, &EReturn) && mode == 0 &&
+        is_virtualtime(po->pr.val->source) &&
+        PsycoInstance_ReturnCompact(po, po->pr.val) < 0)
+        return NULL;
     if (PycException_Is(po, &EReturn) && mode != GENEXPR_RESUMABLE &&
         is_virtualtime(po->pr.val->source) &&
         (pattern = psyco_vret_prepare(po, po->pr.val)) != 0) {
         /* returned virtual: no one has seen it, so it is made only where
-           something needs the object (x64/iencoding.c) */
+           something needs the object (x64/iencoding.c); one holding a
+           compact instance keeps this frame's blocks for the caller */
+        if (pattern < 0)
+            return NULL;
         retsource = CompileTime_New(pattern);
     }
     else if (PycException_Is(po, &EReturn)) {
@@ -5730,6 +5739,9 @@ exit_function(PsycoObject *po)
             array_delete(retval->array, po);
             retval->array = NullArray;
         }
+        /* the blocks made under this frame are dead */
+        if (!PsycoRegion_Free(po))
+            return NULL;
         retsource = retval->source;
     }
     else {
@@ -5742,6 +5754,8 @@ exit_function(PsycoObject *po)
         if (mode != 0 && mode != GENEXPR_RESUMABLE &&
             !psyco_generic_call(po, cimpl_generator_stop, CfNoReturnValue, "l",
                                 (long)(mode == GENEXPR_DIRECT)))
+            return NULL;
+        if (!PsycoRegion_Free(po))
             return NULL;
         clear_pseudo_exception(po);
         sk_incref(&psyco_skZero);
@@ -11051,6 +11065,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             /* a generator compiled into its consumer's loop */
             bool gen = psyco_generator_mode(po) == GENEXPR_INLINED;
             bool ran_python;
+            vinfo_t *region;
             if (PycException_Is(po, &EYield)) {
                 /* it yielded: its frame is kept in the loop's generator,
                    and FOR_ITER is compiled again, finding the value
@@ -11129,6 +11144,9 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             if (returned)
                 psyco_inline_exit(po, depth);
             LOC_INLINING = NULL;
+            /* its blocks, freed once its locals have gone */
+            region = LOC_REGION;
+            LOC_REGION = NULL;
             /* the continuation's values go after the frame's locals, as
                type_call drops its instance after __init__'s frame */
             v->array->items[LOC_INLINE_CONT] = NULL;
@@ -11147,6 +11165,9 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             }
             if (gen)
                 psyco_gen_inline_ended(po, returned ? po->pr.val : NULL);
+            if (region != NULL &&
+                !PsycoRegion_Leave(po, region, returned ? po->pr.val : NULL))
+                break;
             if (!returned)
                 psyco_inline_exit(po, depth);
             /* the inlined frame went on interpreted, or ran Python that may
