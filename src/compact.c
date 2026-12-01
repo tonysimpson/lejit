@@ -355,6 +355,122 @@ thread_free(thread_blocks_t *t)
     free(t);
 }
 
+/* While gc.collect() or a gc lister collects (keep_cycles), the dead
+   blocks CPython's collector would find are kept for it, to be made real
+   (cycles_real): those left once the dead blocks no slot refers to are
+   freed, with each block that only they reach, as CPython's decrefs would
+   have freed them already. Each is marked, so this collection doesn't free
+   it, and listed in 'cycles', hidden. */
+static bool keep_cycles = false;
+static GC_hidden_pointer *cycles = NULL;
+static size_t ncycles = 0, cycles_cap = 0;
+
+/* whether block c, compact, wasn't reached by the collection */
+static inline bool
+dead_compact(le_compact_t *c)
+{
+    return !(c->head & LE_COMPACT_TAG) && !GC_is_marked(c);
+}
+
+static bool
+dead_push(le_compact_t ***stack, size_t *n, size_t *cap, le_compact_t *c)
+{
+    if (*n == *cap) {
+        size_t more = *cap * 2 + 256;
+        le_compact_t **s = realloc(*stack, more * sizeof(**stack));
+        if (s == NULL)
+            return false;
+        *stack = s;
+        *cap = more;
+    }
+    (*stack)[(*n)++] = c;
+    return true;
+}
+
+static void
+find_cycles(void)
+{
+    thread_blocks_t *t;
+    le_compact_t **stack = NULL;
+    size_t n = 0, cap = 0, i;
+    bool whole = true;
+    for (t = all_threads; t != NULL && whole; t = t->next)
+        for (i = 0; i < t->nblocks && whole; i++) {
+            le_compact_t *c = (le_compact_t *)GC_REVEAL_POINTER(t->blocks[i]);
+            if (t->blocks[i] != HOLE && dead_compact(c) &&
+                LE_COMPACT_COUNT(c) == 0)
+                whole = dead_push(&stack, &n, &cap, c);
+        }
+    /* out of memory, more are kept: made real, those that are no cycle's
+       are freed as their references go */
+    while (whole && n > 0) {
+        le_compact_t *b = stack[--n];
+        uintptr_t *words;
+        Py_ssize_t s, end;
+        le_layout_t *l = LAYOUT_OF(b);
+        bool list = is_list_block(b);
+        if (list)
+            end = list_refs(b, &words);
+        else {
+            words = b->slots;
+            end = l->nslots;
+        }
+        for (s = 0; s < end && whole; s++) {
+            le_compact_t *child;
+            uintptr_t count;
+            if (!(words[s] & LE_COMPACT_TAG) ||
+                (!list && l->kinds[s] != LE_SLOT_OBJECT))
+                continue;
+            child = (le_compact_t *)(words[s] - LE_COMPACT_TAG);
+            count = LE_COMPACT_COUNT(child);
+            if (!dead_compact(child) || count == 0 || count == LE_COUNT_MAX)
+                continue;
+            child->meta--;
+            if (count == 1)
+                whole = dead_push(&stack, &n, &cap, child);
+        }
+    }
+    free(stack);
+    for (t = all_threads; t != NULL; t = t->next)
+        for (i = 0; i < t->nblocks; i++) {
+            le_compact_t *c = (le_compact_t *)GC_REVEAL_POINTER(t->blocks[i]);
+            if (t->blocks[i] == HOLE || !dead_compact(c) ||
+                (whole && LE_COMPACT_COUNT(c) == 0))
+                continue;
+            if (ncycles == cycles_cap) {
+                size_t more = cycles_cap * 2 + 64;
+                GC_hidden_pointer *k = realloc(cycles, more * sizeof(*k));
+                if (k == NULL)
+                    return; /* out of memory: the rest are freed */
+                cycles = k;
+                cycles_cap = more;
+            }
+            GC_set_mark_bit(c);
+            if (is_list_block(c) && list_array(c) &&
+                ((le_compact_list_t *)c)->items != NULL)
+                GC_set_mark_bit(((le_compact_list_t *)c)->items);
+            cycles[ncycles++] = t->blocks[i];
+        }
+    /* and the dead blocks made real that they refer to, whose real objects
+       theirs will */
+    for (i = 0; i < ncycles; i++) {
+        le_compact_t *c = (le_compact_t *)GC_REVEAL_POINTER(cycles[i]);
+        uintptr_t *words;
+        Py_ssize_t s, end;
+        bool list = is_list_block(c);
+        if (list)
+            end = list_refs(c, &words);
+        else {
+            words = c->slots;
+            end = LAYOUT_OF(c)->nslots;
+        }
+        for (s = 0; s < end; s++)
+            if ((words[s] & LE_COMPACT_TAG) &&
+                (list || LAYOUT_OF(c)->kinds[s] == LE_SLOT_OBJECT))
+                GC_set_mark_bit((void *)(words[s] - LE_COMPACT_TAG));
+    }
+}
+
 /* As a collection starts marking, it scans this thread's stack; when it
    has marked what is alive (the allocation lock held), the blocks it
    didn't mark leave the lists, their references kept to be dropped, before
@@ -378,6 +494,8 @@ collection_event(GC_EventType event)
     }
     if (event != GC_EVENT_MARK_END)
         return;
+    if (keep_cycles)
+        find_cycles();
     for (link = &all_threads; (t = *link) != NULL;) {
         for (i = kept = 0; i < t->nblocks; i++) {
             le_compact_t *c = (le_compact_t *)GC_REVEAL_POINTER(t->blocks[i]);
@@ -850,6 +968,47 @@ clear_stack_below(void)
     __asm__ volatile("" : : "r"(area) : "memory");
 }
 
+/* The blocks find_cycles kept made real, and their own references to
+   their real objects dropped, so that only the real objects refer to each
+   other, as the garbage CPython's collector finds. Until all are made real
+   no collection runs, nor does a forget free them: a block made real that
+   is still to be dropped is held as compiled code holds one across a call. */
+static void
+cycles_real(void)
+{
+    PyObject **drop;
+    size_t i, n = ncycles;
+    if (n == 0)
+        return;
+    ncycles = 0;
+    drop = malloc(n * sizeof(*drop));
+    if (drop == NULL)
+        return; /* out of memory: freed by the next collection */
+    GC_disable();
+    le_compact_holds++;
+    for (i = 0; i < n; i++) {
+        le_compact_t *c = (le_compact_t *)GC_REVEAL_POINTER(cycles[i]);
+        if (!(c->head & LE_COMPACT_TAG)) {
+            PyObject *r = le_compact_real(c);
+            if (r == NULL)
+                PyErr_Clear(); /* left compact: the collector frees it */
+            Py_XDECREF(r);
+        }
+    }
+    for (i = 0; i < n; i++) {
+        le_compact_t *c = (le_compact_t *)GC_REVEAL_POINTER(cycles[i]);
+        drop[i] = (c->head & LE_COMPACT_TAG)
+                      ? (PyObject *)LE_COMPACT_POINTER(c->head)
+                      : NULL;
+        if (drop[i] != NULL)
+            c->head = LE_COMPACT_TAG;
+    }
+    le_compact_holds--;
+    GC_enable();
+    for (i = 0; i < n; i++) Py_XDECREF(drop[i]);
+    free(drop);
+}
+
 DEFINEFN void
 le_compact_collect(void)
 {
@@ -857,7 +1016,10 @@ le_compact_collect(void)
         return;
     if (!collection_unsafe()) {
         clear_stack_below();
+        keep_cycles = true;
         GC_gcollect();
+        keep_cycles = false;
+        cycles_real();
     }
     le_compact_collect_dead();
 }
@@ -1447,11 +1609,12 @@ typedef struct {
 
 /* Block c of this thread, which nothing refers to, freed, with each block
    that only it referred to, made after 'mark', which no live local holds,
-   in the order CPython's deallocs would take them: each slot in turn (a
-   list's items last first), a block's before the slot after it. The
-   references they held are kept to drop; a block they leave at zero that may
-   not go is listed (zero_push), but for one a live local holds, noted again as
-   that goes. A freed block's head is a tomb, its count its size in words. */
+   in the order CPython's deallocs would take them: each slot in turn, a
+   list's and a tuple's items last to first, a block's before the slot
+   after it. The references they held are kept to
+   drop; a block they leave at zero that may not go is listed (zero_push),
+   but for one a live local holds, noted again as that goes. A freed
+   block's head is a tomb, its count its size in words. */
 static void
 free_block(thread_blocks_t *t, le_compact_t *c, uintptr_t mark, long nlive,
            uintptr_t *live)
@@ -1460,11 +1623,12 @@ free_block(thread_blocks_t *t, le_compact_t *c, uintptr_t mark, long nlive,
     size_t n = 0, cap = 32;
     le_compact_t *b = c, *child;
     le_layout_t *l = (le_layout_t *)LE_COMPACT_POINTER(b->head);
-    Py_ssize_t s = 0, end;
+    Py_ssize_t s = 0, end, at;
     uintptr_t *words, w;
-    bool list;
+    bool list, backwards;
     for (;;) {
         list = is_list_block(b);
+        backwards = list || l->tp == &PyTuple_Type;
         if (list)
             end = list_refs(b, &words);
         else {
@@ -1472,13 +1636,13 @@ free_block(thread_blocks_t *t, le_compact_t *c, uintptr_t mark, long nlive,
             end = l->nslots;
         }
         for (; s < end; s++) {
-            /* a list's last first, as list_dealloc */
-            w = words[list ? end - 1 - s : s];
+            at = backwards ? end - 1 - s : s;
+            w = words[at];
             if (w == 0)
                 continue;
             if (!list) {
-                words[s] = 0;
-                if (l->kinds[s] != LE_SLOT_OBJECT)
+                words[at] = 0;
+                if (l->kinds[at] != LE_SLOT_OBJECT)
                     continue;
             }
             if (!(w & LE_COMPACT_TAG)) {

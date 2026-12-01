@@ -10,7 +10,8 @@
    never refers to a compact one, so the heap is reachable only from
    compiled code's registers and stack and from other compact instances.
    The head also has LE_COMPACT_HELD while the frame that made it holds it
-   across a compiled call (Objects/pobject.c:PsycoInstance_Hold), kept
+   across a compiled call, and for good once a frame that didn't make it
+   has (Objects/pobject.c:PsycoInstance_Hold), kept
    when it is made real: that, or a slot referring to it, keeps it, once
    made real, from being forgotten while a frame is in such a call
    (le_compact_forget). The flag is in the head's high half, so its low

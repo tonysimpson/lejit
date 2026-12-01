@@ -526,14 +526,13 @@ PsycoInstance_LoopHead(PsycoObject *po);
 EXTERNFN int
 PsycoInstance_MakeCompact(PsycoObject *po, vinfo_array_t *a);
 /* Around that call, with its arguments 'args': PsycoInstance_Hold, before
-   it, marks held the blocks this frame made of the compact instances it
-   holds (compact.h), giving them; PsycoInstance_Release unmarks them
-   after. A block another frame made, that frame holds across its own
-   call. PsycoInstance_Given: the callee's frame, built, has made none of
-   the compact instances it is given; whether it is given any.
-   PsycoInstance_AfterCall, after the call: the compact instances the callee
-   made real, made real here too, with their classes forgotten; false on an
-   error. */
+   it, marks held the blocks of the compact instances the frame holds
+   (compact.h), giving those it made; PsycoInstance_Release unmarks them
+   after. A block it didn't make stays marked. PsycoInstance_Given: the
+   callee's frame, built, has made none of the compact instances it is given;
+   whether it is given any. PsycoInstance_AfterCall, after the call: the
+   compact instances the callee made real, made real here too, with their
+   classes forgotten; false on an error. */
 EXTERNFN vinfo_array_t *
 PsycoInstance_Hold(PsycoObject *po, vinfo_array_t *args);
 /* Before PsycoInstance_Hold: whether the frame, holding them, may read a
@@ -633,7 +632,10 @@ PsycoInstance_Shared(vinfo_array_t *a);
    for v, v made compact first where it is virtual, real where it can't be; a
    compact block's is tagged, and the store counts it (compact.h:
    le_compact_link), a real object's is v, whose reference the store then
-   takes (consume_reference); NULL on an error. PsycoCompact_Link: that
+   takes (consume_reference); NULL on an error. PsycoCompact_WordRelease:
+   such a word as the compiler lets it go, its stack word and callee-saved
+   register zeroed where nothing else holds it, so that the collector takes
+   no stale copy for a holder of the block. PsycoCompact_Link: that
    count, in compiled code, of compact block word w (tagged); false on an
    error.
    PsycoRegion_MarkFor: before a block of v is made, the mark of its
@@ -660,6 +662,8 @@ EXTERNFN vinfo_t *
 PsycoCompact_Value(PsycoObject *po, vinfo_t *w);
 EXTERNFN vinfo_t *
 PsycoCompact_Word(PsycoObject *po, vinfo_t *v);
+EXTERNFN void
+PsycoCompact_WordRelease(PsycoObject *po, vinfo_t *w);
 EXTERNFN bool
 PsycoCompact_Link(PsycoObject *po, vinfo_t *w);
 EXTERNFN bool

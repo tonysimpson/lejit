@@ -1,6 +1,6 @@
 # The order finalisers run in, as in the adversarial suite's finalisers: a
 # returning function releases its locals and cells in its frame's order,
-# and a dropped list its items last to first.
+# and a dropped list or tuple its items last to first.
 ORDER = []
 
 
@@ -45,6 +45,15 @@ def pair_kept_to_end():
     return ORDER[:]
 
 
+def tuples_in_list_dropped():
+    del ORDER[:]
+    for i in range(3):
+        box = [(Handle('p%d' % i), Handle('q%d' % i)),
+               (Handle('r%d' % i), Handle('s%d' % i))]
+        box = None
+    return ORDER[:]
+
+
 def closure_locals(i):
     a = Handle('a%d' % i)
     b = Handle('b%d' % i)
@@ -66,5 +75,6 @@ CASES = [
     ('locals_released', "[()]", {}),
     ('pairs_dropped', "[(), (1,)]", {}),
     ('pair_kept_to_end', "[()]", {}),
+    ('tuples_in_list_dropped', "[()]", {}),
     ('cell_released_from_c', "[()]", {}),
 ]
