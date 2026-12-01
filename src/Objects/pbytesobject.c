@@ -2,6 +2,8 @@
 #include "pabstract.h"
 #include "plongobject.h"
 #include "psliceobject.h"
+#include "../psyfunc.h"
+#include "../Python/pycheader.h"
 #include "../initialize.h"
 
 /* unsigned, as a bytes' items are 0 to 255; ob_sval is of char */
@@ -100,6 +102,34 @@ bytes_length(PsycoObject *po, vinfo_t *a)
     return psyco_get_field(po, a, FIX_size);
 }
 
+/* sep.join(x): a pending generator only the call holds runs fused into a
+   list (GENEXPR_LIST, as list() runs it), which is the list
+   PySequence_Fast would make of it, then joined by bytes_join itself */
+static PyCFunction cfunc_bytes_join;
+
+static vinfo_t *
+pbytes_join(PsycoObject *po, vinfo_t *self, vinfo_t *x)
+{
+    vinfo_t *acc, *list, *r;
+    int fuse = psyco_genexpr_fuse(po, x);
+    if (fuse < 0)
+        return NULL;
+    if (fuse == 0)
+        return psyco_generic_call(po, cfunc_bytes_join, CfCommonNewRefPyObject,
+                                  "vv", self, x);
+    acc = psyco_generic_call(po, PyList_New, CfCommonNewRefPyObject, "l", 0L);
+    if (acc == NULL)
+        return NULL;
+    list = psyco_call_genexpr(po, x, GENEXPR_LIST, acc, NULL, NULL);
+    vinfo_decref(acc, po);
+    if (list == NULL)
+        return NULL;
+    r = psyco_generic_call(po, cfunc_bytes_join, CfCommonNewRefPyObject, "vv",
+                           self, list);
+    vinfo_decref(list, po);
+    return r;
+}
+
 INITIALIZATIONFN
 void
 psy_bytesobject_init(void)
@@ -107,4 +137,6 @@ psy_bytesobject_init(void)
     bytes_subscript = PyBytes_Type.tp_as_mapping->mp_subscript;
     Psyco_DefineMeta(PyBytes_Type.tp_as_sequence->sq_length, bytes_length);
     Psyco_DefineMeta(bytes_subscript, pbytes_subscript);
+    cfunc_bytes_join =
+        Psyco_DefineMethodFn(&PyBytes_Type, "join", METH_O, pbytes_join);
 }

@@ -86,14 +86,17 @@
    compile-time value, so versions for different consumers never match at
    a merge point) and the accumulator; and a third: where sum()
    compensates float sums, the compensation (pbltinmodule.c:psyco_sum_step),
-   and dict()'s count of the items it has had. Its
-   RETURN_VALUE returns the result. */
+   dict()'s count of the items it has had, and the best item's key in
+   GENEXPR_MIN_KEY and GENEXPR_MAX_KEY; and a fourth, their key function.
+   Its RETURN_VALUE returns the result. */
 #define GENEXPR_LIST 1 /* list(), tuple(): acc is a list, append */
 #define GENEXPR_SET 2  /* set(): acc is a set, add */
 #define GENEXPR_SUM 3  /* sum(): acc = acc + value */
 #define GENEXPR_ANY 4  /* any(): return True on a true value */
 #define GENEXPR_ALL 5  /* all(): return False on a false value */
-#define GENEXPR_MIN 6  /* min(), max(): acc is the best so far, or NULL */
+/* min(), max(): acc is the best so far, or NULL; the result is the best,
+   or the marker of none (pbltinmodule.c:psyco_minmax_result) */
+#define GENEXPR_MIN 6
 #define GENEXPR_MAX 7
 /* Not fused: the generator's own body, resumed on its frame
    (eval_hook.c:compile_resume). acc is its frame, borrowed: YIELD_VALUE
@@ -121,6 +124,10 @@
 /* dict(): acc is a dict, each value a key and value pair added as
    dict_merge_from_seq2 adds it */
 #define GENEXPR_DICT 14
+/* min(), max() with a key: as GENEXPR_MIN and GENEXPR_MAX, comparing the
+   key of each value */
+#define GENEXPR_MIN_KEY 15
+#define GENEXPR_MAX_KEY 16
 /* pr.inline_left for a generator compiled into its loop left at its yield */
 #define INLINE_LEFT_PAUSED 2
 /* how deep frames are inlined, each in the one before (pr.inline_depth),
@@ -128,7 +135,7 @@
    at most mergepoints.c:INLINE_MAXIMUM_WEIGHT (psyfunc.c:inline_room) */
 #define LE_INLINE_DEPTH 5
 #define LE_INLINE_CHAIN_WEIGHT 32
-#define GENEXPR_SLOTS 3
+#define GENEXPR_SLOTS 4
 /* the code whose body may run compiled on its own frame, with the slots
    above (psyco_generator_mode) */
 #define LE_BODY_FLAGS (CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR)

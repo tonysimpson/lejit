@@ -21,6 +21,15 @@ EXTERNFN vinfo_t *
 PsycoCFunction_CallFast(PsycoObject *po, PyCFunction meth, int flags,
                         vinfo_t *vself, vinfo_t *vargs);
 
+/* A meta for a call with keywords of the METH_KEYWORDS function 'meth',
+   which no other meta is given: (vself, vargs, kwargs), kwargs pending
+   (pdictobject.h:PsycoDict_PendingNames). It returns NULL with no
+   exception for the call as it would be made without it. */
+typedef vinfo_t *(*keywords_meta_fn)(PsycoObject *po, vinfo_t *vself,
+                                     vinfo_t *vargs, vinfo_t *kwargs);
+EXTERNFN void
+Psyco_DefineKeywordsMeta(PyCFunction meth, keywords_meta_fn meta);
+
 #if ALL_CHECKS
 /* compiled METH_FASTCALL calls with an argument array, and residual
    PyCFunction_Call sites (lejit._core._stats(), for tests) */

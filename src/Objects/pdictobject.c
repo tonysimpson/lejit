@@ -4,6 +4,8 @@
 #include "punicodeobject.h"
 /* LE_GC_IS_TRACKED */
 #include "../mechanisms/store_gc.h"
+#include "../psyfunc.h"
+#include "../Python/pbltinmodule.h"
 #include "../initialize.h"
 
 /* ma_used is read as its low 32 bits (psyco.h's layouts) */
@@ -1053,6 +1055,28 @@ define_str_probes(void)
     Psyco_DefineMeta(PyDict_Type.tp_as_sequence->sq_contains, pdict_contains);
 }
 
+/* d.update(x) of one pending generator only the call holds, into an
+   exact dict: run fused, adding each pair as dict() does (GENEXPR_DICT),
+   as dict_update_arg merges an object with no keys() (a generator) with
+   PyDict_MergeFromSeq2 */
+static PyCFunction cfunc_dict_update;
+
+static vinfo_t *
+pdict_update(PsycoObject *po, vinfo_t *self, vinfo_t *vargs, vinfo_t *vkw)
+{
+    int fuse = 0;
+    if (Psyco_KnownType(self) == &PyDict_Type && psyco_knowntobe(vkw, 0) &&
+        PsycoTuple_Load(vargs) == 1)
+        fuse = psyco_genexpr_fuse(po, PsycoTuple_GET_ITEM(vargs, 0));
+    if (fuse < 0)
+        return NULL;
+    if (fuse > 0)
+        return psyco_genexpr_into(po, PsycoTuple_GET_ITEM(vargs, 0),
+                                  GENEXPR_DICT, self);
+    return psyco_generic_call(po, cfunc_dict_update, CfCommonNewRefPyObject,
+                              "vvv", self, vargs, vkw);
+}
+
 INITIALIZATIONFN
 void
 psy_dictobject_init(void)
@@ -1062,6 +1086,8 @@ psy_dictobject_init(void)
         Psyco_DefineMethodFn(&PyDict_Type, "get", METH_FASTCALL, &pdict_get);
     cfunc_dict_setdefault = Psyco_DefineMethodFn(
         &PyDict_Type, "setdefault", METH_FASTCALL, &dict_setdefault);
+    cfunc_dict_update = Psyco_DefineMethodFn(
+        &PyDict_Type, "update", METH_VARARGS | METH_KEYWORDS, &pdict_update);
     /* a dict is mutable: made real before any call it would go into */
     INIT_SVIRTUAL_NOCALL(psyco_pending_keywords, compute_pending_keywords,
                          NW_VLISTS);

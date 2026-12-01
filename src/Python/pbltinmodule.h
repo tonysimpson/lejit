@@ -30,6 +30,25 @@ EXTERNFN vinfo_t *
 psyco_sum_add(PsycoObject *po, vinfo_t *acc, vinfo_t *item);
 #endif
 
+/* min() and max() fused with a generator (GENEXPR_MIN...): the fused
+   code's result, the best item or a marker of none, which the consumer
+   turns into the default or the error (a new reference); and the step of
+   an item with a key, the key and the best item and its key (NULL before
+   the first) replaced where it is better, '*drop' the key not kept, for
+   the caller to drop after the item (false on error) */
+EXTERNFN vinfo_t *
+psyco_minmax_result(PsycoObject *po, vinfo_t *best);
+EXTERNFN bool
+psyco_minmax_key_step(PsycoObject *po, int op, vinfo_t *key, vinfo_t **best,
+                      vinfo_t **bestkey, vinfo_t *item, vinfo_t **drop);
+
+/* the pending generator 'vgen', only the call holding it, run fused into
+   the container 'acc' it adds to, as list.extend, set.update and
+   dict.update add what they iterate (GENEXPR_LIST, GENEXPR_SET or
+   GENEXPR_DICT): None, or NULL on error */
+EXTERNFN vinfo_t *
+psyco_genexpr_into(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc);
+
 #if LE_HAS_AUDIT_HOOKS
 /* 1 where PySys_Audit would call a hook for 'event', else 0, without
    calling it */
