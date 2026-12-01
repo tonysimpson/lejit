@@ -10,6 +10,13 @@
 
 EXTERNFN vinfo_t *
 PsycoDict_New(PsycoObject *po);
+/* PsycoDict_Compact: a new empty dict, compact where dicts can be.
+   PsycoDict_SetItem: PyDict_SetItem's meta, done on the block of a
+   compact dict that keeps key; false on an error. */
+EXTERNFN vinfo_t *
+PsycoDict_Compact(PsycoObject *po);
+EXTERNFN bool
+PsycoDict_SetItem(PsycoObject *po, vinfo_t *d, vinfo_t *key, vinfo_t *value);
 EXTERNFN bool
 PsycoDict_SetItemC(PsycoObject *po, vinfo_t *vdict, PyObject *key,
                    vinfo_t *vvalue);

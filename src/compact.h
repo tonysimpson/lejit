@@ -88,7 +88,12 @@ typedef struct {
 
 /* what a layout's blocks are, as the walks that free them need to know
    at once */
-enum { LE_CONTAINER_NONE, LE_CONTAINER_LIST, LE_CONTAINER_SET };
+enum {
+    LE_CONTAINER_NONE,
+    LE_CONTAINER_LIST,
+    LE_CONTAINER_SET,
+    LE_CONTAINER_DICT
+};
 
 /* A compact list: a block of one of le_list_layouts, with its own item
    array, so the block never moves as it grows. Its layout's 'order' is
@@ -147,6 +152,40 @@ typedef struct {
     uintptr_t *owners;
 } le_compact_set_t;
 #define LE_SET_MINSIZE 8
+
+/* A compact dict: a block of le_dict_layouts, its arrays apart so that
+   the block never moves as it grows. 'entries' are in insertion order, as
+   CPython's dicts keep them (Raymond Hettinger's design): 'nentries' of
+   them written, 'used' of them live; a deleted one's hash is -1, which no
+   key has, and its words are 0. 'indices' (mask + 1 of them) is LeJIT's
+   own hash index into them: -1 for none, -2 for a deleted one; nothing
+   can see it, so it is not CPython's. The layout's 'order' is the key
+   kind (LE_DICT_KEY: none yet, a C long, or an exact str, whose reference
+   the block holds) and the value kind (LE_DICT_VALUE: a list item's
+   kind, LE_LIST_OBJECT, _INT, _FLOAT or _EMPTY). Storing a value of
+   another kind widens the values once (le_dict_widen); a key of another
+   kind makes the dict real. A compact value is counted as a list item
+   is. */
+typedef struct {
+    Py_hash_t hash;
+    uintptr_t key;
+    uintptr_t value;
+} le_dict_entry_t;
+typedef struct {
+    uintptr_t head;
+    uintptr_t meta;
+    Py_ssize_t used;
+    Py_ssize_t nentries;
+    Py_ssize_t allocated;
+    size_t mask;
+    int32_t *indices;
+    le_dict_entry_t *entries;
+} le_compact_dict_t;
+enum { LE_DKEY_EMPTY, LE_DKEY_INT, LE_DKEY_STR, LE_DKEY_KINDS };
+#define LE_DICT_VALUES 4 /* LE_LIST_OBJECT to LE_LIST_EMPTY */
+#define LE_DICT_KEY(layout) ((int)((layout)->order >> 2))
+#define LE_DICT_VALUE(layout) ((int)((layout)->order & 3))
+#define LE_DICT_ORDER(key, value) ((uintptr_t)(key) << 2 | (uintptr_t)(value))
 
 #define LE_LIST_KIND(layout) ((int)(layout)->order)
 /* the kind of a repeat list's value, or -1 where the list is no repeat */
@@ -363,6 +402,35 @@ EXTERNFN le_compact_set_t *
 le_set_copy(le_compact_set_t *c, le_layout_t *layout);
 EXTERNFN Py_ssize_t
 le_set_sizeof(le_compact_set_t *c);
+/* The layouts of compact dicts by LE_DICT_ORDER, NULLs where dicts are
+   not made compact. le_dict_new: an empty one of 'layout'; NULL with a
+   MemoryError. le_dict_find: the word of key's value in c (its key kind
+   tells what key is), or NULL where c doesn't hold it. le_dict_store:
+   d[key] = value, value's word given to the block (a real object's
+   reference, or a block tagged, counted here), of c's value kind, as is
+   key; a str key gets a reference where it is new; 0, or -1 with a
+   MemoryError. le_dict_delete: key deleted, its references dropped; 1,
+   or 0 where c doesn't hold it. le_dict_widen: c's layout made 'to', its
+   values boxed where 'to' keeps objects; 0, or -1 with a MemoryError.
+   le_dict_next: the index of c's first live entry from i, or -1.
+   le_dict_sizeof: what sys.getsizeof gives for one. */
+EXTERNVAR le_layout_t *le_dict_layouts[LE_DKEY_KINDS * LE_DICT_VALUES];
+EXTERNFN void
+le_compact_dict_init(void);
+EXTERNFN le_compact_dict_t *
+le_dict_new(le_layout_t *layout);
+EXTERNFN uintptr_t *
+le_dict_find(le_compact_dict_t *c, uintptr_t key);
+EXTERNFN int
+le_dict_store(le_compact_dict_t *c, uintptr_t key, uintptr_t value);
+EXTERNFN int
+le_dict_delete(le_compact_dict_t *c, uintptr_t key);
+EXTERNFN int
+le_dict_widen(le_compact_dict_t *c, le_layout_t *to);
+EXTERNFN Py_ssize_t
+le_dict_next(le_compact_dict_t *c, Py_ssize_t i);
+EXTERNFN Py_ssize_t
+le_dict_sizeof(le_compact_dict_t *c);
 /* le_tuple_item: item i of compact tuple c, a new reference: a raw value
    boxed, a compact item made real; NULL with an exception */
 EXTERNFN PyObject *

@@ -231,6 +231,65 @@ set_drop(le_compact_t *c)
     set_arrays_free(c);
 }
 
+/* whether block c is a compact dict, not made real */
+static inline bool
+is_dict_block(le_compact_t *c)
+{
+    if (c->head & LE_COMPACT_TAG)
+        return false;
+    return LAYOUT_OF(c)->container == LE_CONTAINER_DICT;
+}
+
+/* the arrays of dict block c freed, as it is */
+static void
+dict_arrays_free(le_compact_t *c)
+{
+    le_compact_dict_t *b = (le_compact_dict_t *)c;
+    if (b->indices != NULL)
+        GC_FREE(b->indices);
+    if (b->entries != NULL)
+        GC_FREE(b->entries);
+    b->indices = NULL;
+    b->entries = NULL;
+    b->used = b->nentries = b->allocated = 0;
+    b->mask = 0;
+}
+
+/* the references dict block c holds, in entry order, each key's before
+   its value's, as CPython's dealloc drops them: real ones given to
+   'give', compact ones to 'link' (where not NULL) */
+static void
+dict_refs(le_compact_t *c, void (*give)(PyObject *), void (*link)(uintptr_t))
+{
+    le_compact_dict_t *b = (le_compact_dict_t *)c;
+    le_layout_t *l = LAYOUT_OF(c);
+    bool keys = LE_DICT_KEY(l) == LE_DKEY_STR;
+    bool values = LE_DICT_VALUE(l) == LE_LIST_OBJECT;
+    Py_ssize_t i;
+    for (i = 0; i < b->nentries; i++) {
+        le_dict_entry_t *e = &b->entries[i];
+        if (e->hash == -1)
+            continue;
+        if (keys)
+            give((PyObject *)e->key);
+        if (!values)
+            continue;
+        if (!(e->value & LE_COMPACT_TAG))
+            give((PyObject *)e->value);
+        else if (link != NULL)
+            link(e->value);
+    }
+}
+
+/* dict block c's references dropped as free_block drops a set's, and its
+   arrays freed */
+static void
+dict_drop(le_compact_t *c, void (*give)(PyObject *))
+{
+    dict_refs(c, give, le_compact_unlink);
+    dict_arrays_free(c);
+}
+
 /* how many references list block c holds: its items', where they are
    objects, or a repeat's value's; the first is then *first */
 static inline Py_ssize_t
@@ -276,6 +335,8 @@ block_refs(le_compact_t *c, void (*give)(PyObject *))
             if (!(w[s] & LE_COMPACT_TAG))
                 give((PyObject *)w[s]);
     }
+    else if (is_dict_block(c))
+        dict_refs(c, give, NULL);
     else {
         le_layout_t *l = (le_layout_t *)LE_COMPACT_POINTER(c->head);
         for (s = 0; s < l->nslots; s++) {
@@ -490,6 +551,8 @@ find_cycles(void)
             if (is_list_block(c) && list_array(c) &&
                 ((le_compact_list_t *)c)->items != NULL)
                 GC_set_mark_bit(((le_compact_list_t *)c)->items);
+            if (is_dict_block(c) && ((le_compact_dict_t *)c)->entries != NULL)
+                GC_set_mark_bit(((le_compact_dict_t *)c)->entries);
             cycles[ncycles++] = t->blocks[i];
         }
     /* and the dead blocks made real that they refer to, whose real objects
@@ -802,7 +865,8 @@ layout_of(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
     l->container = tp == &PyList_Type ? LE_CONTAINER_LIST
                    : tp == &PySet_Type || tp == &PyFrozenSet_Type
                        ? LE_CONTAINER_SET
-                       : LE_CONTAINER_NONE;
+                   : tp == &PyDict_Type ? LE_CONTAINER_DICT
+                                        : LE_CONTAINER_NONE;
     memset(l->kinds, LE_SLOT_UNSET, sizeof(l->kinds));
     memcpy(l->kinds, kinds, nslots);
     l->raw = l->container == LE_CONTAINER_NONE && !reserved && nslots > 0
@@ -1198,6 +1262,8 @@ real_of(le_compact_t *c, to_fill_t **stack, Py_ssize_t *n, Py_ssize_t *cap)
         r = PySet_New(NULL);
     else if (layout->tp == &PyFrozenSet_Type)
         r = PyFrozenSet_New(NULL);
+    else if (layout->tp == &PyDict_Type)
+        r = PyDict_New();
     else if (layout->reserved) {
         /* made at its address, the placeholder's reference taken */
         PyObject *reserved = (PyObject *)c->slots[layout->nslots];
@@ -1414,6 +1480,8 @@ le_compact_region_free(uintptr_t mark)
                 uintptr_t *w;
                 n += list_refs(c, &w);
             }
+            else if (is_dict_block(c))
+                n += 2 * ((le_compact_dict_t *)c)->nentries;
             else {
                 le_layout_t *l = (le_layout_t *)LE_COMPACT_POINTER(c->head);
                 n += l->nslots + l->reserved;
@@ -1461,6 +1529,8 @@ le_compact_region_free(uintptr_t mark)
                        LE_LIST_KIND(LAYOUT_OF(c)));
         else if (is_set_block(c))
             set_arrays_free(c);
+        else if (is_dict_block(c))
+            dict_arrays_free(c);
         GC_FREE(c);
     }
     t->nblocks = first;
@@ -1629,6 +1699,9 @@ tuple_fill(le_compact_t *b, le_layout_t *l, PyObject *obj, to_fill_t **stack,
 static int
 set_fill(le_compact_set_t *b, PySetObject *so, to_fill_t **stack,
          Py_ssize_t *n, Py_ssize_t *cap);
+static int
+dict_fill(le_compact_dict_t *b, le_layout_t *l, PyObject *d,
+          to_fill_t **stack, Py_ssize_t *n, Py_ssize_t *cap);
 
 /* Every block reached is made real in one pass, with no recursion: each is
    given its real object, which its head then forwards to, before its slots
@@ -1658,6 +1731,14 @@ le_compact_real(le_compact_t *c)
         if (l->tp == &PySet_Type || l->tp == &PyFrozenSet_Type) {
             if (set_fill((le_compact_set_t *)b, (PySetObject *)obj, &stack, &n,
                          &cap) < 0) {
+                Py_DECREF(r);
+                goto fail;
+            }
+            continue;
+        }
+        if (l->tp == &PyDict_Type) {
+            if (dict_fill((le_compact_dict_t *)b, l, obj, &stack, &n, &cap) <
+                0) {
                 Py_DECREF(r);
                 goto fail;
             }
@@ -1849,6 +1930,12 @@ free_block(thread_blocks_t *t, le_compact_t *c, uintptr_t mark, long nlive,
         else if (l->container == LE_CONTAINER_SET) {
             /* its owners go with the blocks left at zero, after this */
             set_drop(b);
+            words = NULL;
+            end = 0;
+        }
+        else if (l->container == LE_CONTAINER_DICT) {
+            /* as a set's owners */
+            dict_drop(b, early_ref);
             words = NULL;
             end = 0;
         }
@@ -2687,4 +2774,324 @@ le_compact_set_init(void)
         PyErr_Clear();
         memset(le_set_layouts, 0, sizeof(le_set_layouts));
     }
+}
+
+/*** Compact dicts ***/
+
+DEFINEVAR le_layout_t *le_dict_layouts[LE_DKEY_KINDS * LE_DICT_VALUES];
+
+#define DICT_PERTURB_SHIFT 5
+#define DICT_INDEX_EMPTY (-1)
+#define DICT_INDEX_DUMMY (-2)
+
+/* hash() of key, of key kind 'kind' */
+static Py_hash_t
+dict_hash(int kind, uintptr_t key)
+{
+    if (kind == LE_DKEY_INT)
+        return le_long_hash((long)key);
+    /* an exact str: its hash runs no code, and is cached */
+    return PyObject_Hash((PyObject *)key);
+}
+
+/* unicode_eq: exact strs a and b, both hashed, so ready */
+static bool
+dict_str_eq(PyObject *a, PyObject *b)
+{
+    Py_ssize_t n = PyUnicode_GET_LENGTH(a);
+    return n == PyUnicode_GET_LENGTH(b) &&
+           PyUnicode_KIND(a) == PyUnicode_KIND(b) &&
+           memcmp(PyUnicode_DATA(a), PyUnicode_DATA(b),
+                  (size_t)n * PyUnicode_KIND(a)) == 0;
+}
+
+/* the index slot of key in c's indices: where its entry's index is, or
+   the empty one where it would go */
+static size_t
+dict_slot(le_compact_dict_t *c, int kind, uintptr_t key, Py_hash_t hash)
+{
+    size_t mask = c->mask, perturb = (size_t)hash, i = (size_t)hash & mask;
+    for (;;) {
+        int32_t ix = c->indices[i];
+        if (ix == DICT_INDEX_EMPTY)
+            return i;
+        if (ix >= 0) {
+            le_dict_entry_t *e = &c->entries[ix];
+            if (e->key == key ||
+                (kind == LE_DKEY_STR && e->hash == hash &&
+                 dict_str_eq((PyObject *)e->key, (PyObject *)key)))
+                return i;
+        }
+        perturb >>= DICT_PERTURB_SHIFT;
+        i = (i * 5 + perturb + 1) & mask;
+    }
+}
+
+/* c's entries made room for 'allocated' (the live ones moved to the
+   front, in order) and its indices made again, a third larger at least;
+   0, or -1 with a MemoryError */
+static int
+dict_resize(le_compact_dict_t *c, Py_ssize_t allocated)
+{
+    int kind = LE_DICT_KEY(LAYOUT_OF((le_compact_t *)c));
+    size_t size = 8, i;
+    Py_ssize_t j, n = 0;
+    le_dict_entry_t *entries;
+    int32_t *indices;
+    if ((size_t)allocated > (size_t)INT32_MAX / 2) {
+        PyErr_NoMemory();
+        return -1;
+    }
+    while (size < (size_t)allocated + (size_t)allocated / 2) size <<= 1;
+    entries = heap_alloc((size_t)allocated * sizeof(*entries));
+    if (entries == NULL)
+        return -1;
+    if (collection_unsafe()) {
+        GC_disable();
+        indices = GC_MALLOC_ATOMIC(size * sizeof(*indices));
+        GC_enable();
+    }
+    else
+        indices = GC_MALLOC_ATOMIC(size * sizeof(*indices));
+    if (indices == NULL) {
+        GC_FREE(entries);
+        PyErr_NoMemory();
+        return -1;
+    }
+    memset(indices, 0xff, size * sizeof(*indices));
+    for (j = 0; j < c->nentries; j++)
+        if (c->entries[j].hash != -1)
+            entries[n++] = c->entries[j];
+    if (c->entries != NULL)
+        GC_FREE(c->entries);
+    if (c->indices != NULL)
+        GC_FREE(c->indices);
+    c->entries = entries;
+    c->indices = indices;
+    c->mask = size - 1;
+    c->allocated = allocated;
+    c->nentries = n;
+    for (j = 0; j < n; j++) {
+        i = dict_slot(c, kind, entries[j].key, entries[j].hash);
+        indices[i] = (int32_t)j;
+    }
+    return 0;
+}
+
+DEFINEFN le_compact_dict_t *
+le_dict_new(le_layout_t *layout)
+{
+    le_compact_dict_t *c;
+    if (!heap_ready)
+        heap_init();
+    c = (le_compact_dict_t *)le_compact_new(layout);
+    if (c == NULL)
+        return NULL;
+    c->used = c->nentries = c->allocated = 0;
+    c->mask = 0;
+    c->indices = NULL;
+    c->entries = NULL;
+    return c;
+}
+
+DEFINEFN uintptr_t *
+le_dict_find(le_compact_dict_t *c, uintptr_t key)
+{
+    int kind = LE_DICT_KEY(LAYOUT_OF((le_compact_t *)c));
+    int32_t ix;
+    if (c->used == 0)
+        return NULL;
+    ix = c->indices[dict_slot(c, kind, key, dict_hash(kind, key))];
+    return ix >= 0 ? &c->entries[ix].value : NULL;
+}
+
+/* the reference a value word of kind 'kind' holds dropped */
+static void
+dict_value_drop(int kind, uintptr_t w)
+{
+    if (kind != LE_LIST_OBJECT)
+        return;
+    if (w & LE_COMPACT_TAG)
+        le_compact_unlink(w);
+    else
+        Py_DECREF((PyObject *)w);
+}
+
+DEFINEFN int
+le_dict_store(le_compact_dict_t *c, uintptr_t key, uintptr_t value)
+{
+    le_layout_t *l = LAYOUT_OF((le_compact_t *)c);
+    int kind = LE_DICT_KEY(l), vkind = LE_DICT_VALUE(l);
+    Py_hash_t hash = dict_hash(kind, key);
+    size_t i;
+    le_dict_entry_t *e;
+    if (vkind == LE_LIST_OBJECT && (value & LE_COMPACT_TAG))
+        le_compact_link(value);
+    if (c->used > 0) {
+        int32_t ix = c->indices[dict_slot(c, kind, key, hash)];
+        if (ix >= 0) {
+            uintptr_t old = c->entries[ix].value;
+            c->entries[ix].value = value;
+            dict_value_drop(vkind, old);
+            return 0;
+        }
+    }
+    if (c->nentries == c->allocated &&
+        dict_resize(c, c->used < 4 ? 8 : c->used * 2) < 0) {
+        dict_value_drop(vkind, value);
+        return -1;
+    }
+    i = dict_slot(c, kind, key, hash);
+    e = &c->entries[c->nentries];
+    e->hash = hash;
+    e->key = key;
+    e->value = value;
+    if (kind == LE_DKEY_STR)
+        Py_INCREF((PyObject *)key);
+    c->indices[i] = (int32_t)c->nentries++;
+    c->used++;
+    return 0;
+}
+
+DEFINEFN int
+le_dict_delete(le_compact_dict_t *c, uintptr_t key)
+{
+    le_layout_t *l = LAYOUT_OF((le_compact_t *)c);
+    int kind = LE_DICT_KEY(l);
+    size_t i;
+    int32_t ix;
+    le_dict_entry_t e;
+    if (c->used == 0)
+        return 0;
+    i = dict_slot(c, kind, key, dict_hash(kind, key));
+    ix = c->indices[i];
+    if (ix < 0)
+        return 0;
+    e = c->entries[ix];
+    c->indices[i] = DICT_INDEX_DUMMY;
+    c->entries[ix].hash = -1;
+    c->entries[ix].key = c->entries[ix].value = 0;
+    c->used--;
+    /* as delitem_common: the key, then the value */
+    if (kind == LE_DKEY_STR)
+        Py_DECREF((PyObject *)e.key);
+    dict_value_drop(LE_DICT_VALUE(l), e.value);
+    return 1;
+}
+
+DEFINEFN int
+le_dict_widen(le_compact_dict_t *c, le_layout_t *to)
+{
+    int from = LE_DICT_VALUE(LAYOUT_OF((le_compact_t *)c));
+    Py_ssize_t i;
+    if (LE_DICT_VALUE(to) == LE_LIST_OBJECT && from != LE_LIST_OBJECT &&
+        from != LE_LIST_EMPTY)
+        /* raw values boxed, as CPython would have them */
+        for (i = 0; i < c->nentries; i++) {
+            le_dict_entry_t *e = &c->entries[i];
+            PyObject *value;
+            if (e->hash == -1)
+                continue;
+            value = slot_value(from, e->value, NULL, NULL, NULL);
+            if (value == NULL) {
+                /* those boxed so far go back to raw */
+                while (i-- > 0) {
+                    e = &c->entries[i];
+                    if (e->hash == -1)
+                        continue;
+                    value = (PyObject *)e->value;
+                    if (from == LE_LIST_INT)
+                        e->value = (uintptr_t)PyLong_AsLong(value);
+                    else {
+                        double d = PyFloat_AS_DOUBLE(value);
+                        memcpy(&e->value, &d, sizeof(d));
+                    }
+                    Py_DECREF(value);
+                }
+                return -1;
+            }
+            e->value = (uintptr_t)value;
+        }
+    c->head = (uintptr_t)to | (c->head & (LE_COMPACT_FLAGS | LE_INDEX_MASK));
+    return 0;
+}
+
+DEFINEFN Py_ssize_t
+le_dict_next(le_compact_dict_t *c, Py_ssize_t i)
+{
+    for (; i < c->nentries; i++)
+        if (c->entries[i].hash != -1)
+            return i;
+    return -1;
+}
+
+DEFINEFN Py_ssize_t
+le_dict_sizeof(le_compact_dict_t *c)
+{
+    return (Py_ssize_t)sizeof(*c) +
+           c->allocated * (Py_ssize_t)sizeof(le_dict_entry_t) +
+           (c->indices != NULL ? (Py_ssize_t)(c->mask + 1) * 4 : 0);
+}
+
+/* The real dict of block b, of layout l, empty as PyDict_New made it,
+   given b's entries in their order, so its order is b's; raw keys and
+   values boxed, compact values made real; then b drops its references
+   and arrays. Storing an int or str key runs no code. 0, or -1 with an
+   exception. */
+static int
+dict_fill(le_compact_dict_t *b, le_layout_t *l, PyObject *d,
+          to_fill_t **stack, Py_ssize_t *n, Py_ssize_t *cap)
+{
+    int kind = LE_DICT_KEY(l), vkind = LE_DICT_VALUE(l);
+    Py_ssize_t i;
+    int r = 0;
+    for (i = 0; i < b->nentries && r == 0; i++) {
+        le_dict_entry_t *e = &b->entries[i];
+        PyObject *key, *value;
+        if (e->hash == -1)
+            continue;
+        if (kind == LE_DKEY_INT)
+            key = PyLong_FromLong((long)e->key);
+        else {
+            key = (PyObject *)e->key;
+            Py_INCREF(key);
+        }
+        value = key == NULL ? NULL : slot_value(vkind, e->value, stack, n, cap);
+        if (value == NULL || PyDict_SetItem(d, key, value) < 0)
+            r = -1;
+        Py_XDECREF(key);
+        Py_XDECREF(value);
+    }
+    for (i = 0; i < b->nentries; i++) {
+        le_dict_entry_t *e = &b->entries[i];
+        if (e->hash == -1)
+            continue;
+        if (kind == LE_DKEY_STR)
+            Py_DECREF((PyObject *)e->key);
+        if (vkind == LE_LIST_OBJECT && !(e->value & LE_COMPACT_TAG))
+            Py_DECREF((PyObject *)e->value);
+    }
+    dict_arrays_free((le_compact_t *)b);
+    return r;
+}
+
+DEFINEFN void
+le_compact_dict_init(void)
+{
+    /* a dict block's six words, as its layout gives them: no objects */
+    static const unsigned char words[6] = {LE_SLOT_INT, LE_SLOT_INT,
+                                           LE_SLOT_INT, LE_SLOT_INT,
+                                           LE_SLOT_INT, LE_SLOT_INT};
+    int k, v;
+    for (k = 0; k < LE_DKEY_KINDS; k++)
+        for (v = 0; v < LE_DICT_VALUES; v++) {
+            le_layout_t *l =
+                le_layout(&PyDict_Type, 6, LE_DICT_ORDER(k, v), words);
+            if (l == NULL) {
+                PyErr_Clear();
+                memset(le_dict_layouts, 0, sizeof(le_dict_layouts));
+                return;
+            }
+            le_dict_layouts[k * LE_DICT_VALUES + v] = l;
+        }
 }

@@ -7,6 +7,9 @@
 #include "../psyfunc.h"
 #include "../Python/pbltinmodule.h"
 #include "../initialize.h"
+#include "../compact.h"
+#include "../pycodegen.h"
+#include "plongobject.h"
 
 /* ma_used is read as its low 32 bits (psyco.h's layouts) */
 #define DICT_ma_used FMUT(DEF_FIELD(PyDictObject, ma_used, OB_type))
@@ -161,6 +164,843 @@ PsycoDict_MergeEmpty(PsycoObject *po, vinfo_t *d, vinfo_t *update)
             return 0;
         default:
             return -1;
+    }
+}
+
+/*** Compact dicts (compact.h:le_compact_dict_t) ***/
+
+/* A dict compiled code makes is compact while its keys are all exact ints
+   that fit a C long, or all exact strs: d[k], d[k] = v, del d[k], k in d,
+   len(d), d.get, d.setdefault and iteration over it and its views are
+   done on the block. Anything else (another key, a method this file
+   doesn't do, C code) makes it real first, in its insertion order, at
+   which point it is the dict CPython would have. It is held as a compact
+   instance of type dict. */
+
+#define CDICT_word FMUT(DEF_ARRAY(long, 0))
+#define CDICT_USED offsetof(le_compact_dict_t, used)
+#define CDICT_ENTRIES offsetof(le_compact_dict_t, entries)
+/* an entry's words: its hash, key and value */
+#define CDICT_ENTRY_WORDS 3
+
+DEFINEFN
+vinfo_t *
+PsycoDict_Compact(PsycoObject *po)
+{
+    le_layout_t *layout =
+        le_dict_layouts[LE_DKEY_EMPTY * LE_DICT_VALUES + LE_LIST_EMPTY];
+    vinfo_t *v, *block;
+    if (layout == NULL)
+        return PsycoDict_New(po);
+    v = vinfo_new(VirtualTime_New(&psyco_compact_instance));
+    v->array = array_new(iCOMPACT_MINE + 1);
+    v->array->items[iOB_TYPE] =
+        vinfo_new(CompileTime_New((long)&PyDict_Type));
+    if (!PsycoRegion_MarkFor(po, v)) {
+        vinfo_decref(v, po);
+        return NULL;
+    }
+    block = psyco_generic_call(
+        po, le_dict_new,
+        CfReturnTypePtr | CfPyErrIfNull | CfNoPython | CfNoBlock, "l",
+        (long)layout);
+    if (block == NULL) {
+        vinfo_decref(v, po);
+        return NULL;
+    }
+    PsycoCompact_Become(po, v, block, layout);
+    return v;
+}
+
+static vinfo_t *
+cdict_field(PsycoObject *po, vinfo_t *d, long offset)
+{
+    return psyco_get_field_offset(po, d->array->items[iCOMPACT_BLOCK],
+                                  CDICT_word, offset);
+}
+
+/* The key kind a compact dict keeps 'key' in, its word a new reference in
+   *pw: LE_DKEY_INT (a C long) or LE_DKEY_STR (the str itself); -1 for a
+   key of any other kind (*pw NULL), the type of one not known promoted
+   first; -2 on an error. */
+static int
+cdict_key(PsycoObject *po, vinfo_t *key, vinfo_t **pw)
+{
+    PyTypeObject *tp;
+    int kind;
+    *pw = NULL;
+    if (PsycoLong_IsId(key))
+        return -1;
+    tp = Psyco_NeedType(po, key);
+    if (tp == NULL)
+        return -2;
+    if (tp == &PyUnicode_Type) {
+        if (!PsycoUnicode_ForceKey(po, key))
+            return -2;
+        vinfo_incref(key);
+        *pw = key;
+        return LE_DKEY_STR;
+    }
+    if (tp != &PyLong_Type)
+        return -1;
+    kind = PsycoCompact_RawKind(po, key, pw);
+    if (kind < 0)
+        return -2;
+    if (kind == LE_SLOT_INT)
+        return LE_DKEY_INT;
+    vinfo_xdecref(*pw, po);
+    *pw = NULL;
+    return -1;
+}
+
+/* the word of the value of key (word 'kw', of kind 'kind') in checked
+   compact dict d of layout l, or 0 where d doesn't hold it: known so at
+   compile time where d holds no key of that kind, as an int is never
+   equal to a str. A new reference. */
+static vinfo_t *
+cdict_find(PsycoObject *po, vinfo_t *d, le_layout_t *l, int kind,
+           vinfo_t *kw)
+{
+    if (LE_DICT_KEY(l) != kind)
+        return psyco_vi_Zero();
+    return psyco_generic_call(
+        po, le_dict_find, CfReturnTypePtr | CfNoPython | CfNoBlock, "vv",
+        d->array->items[iCOMPACT_BLOCK], kw);
+}
+
+/* the value word w (borrowed) of a dict of layout l holds, a new
+   reference */
+static vinfo_t *
+cdict_value(PsycoObject *po, le_layout_t *l, vinfo_t *w)
+{
+    int kind = LE_DICT_VALUE(l);
+    if (kind == LE_LIST_INT || kind == LE_LIST_FLOAT) {
+        vinfo_incref(w);
+        return PsycoCompact_RawValue(w, kind);
+    }
+    return PsycoCompact_Value(po, w);
+}
+
+/* the value at the value word pointer p (not 0) of a dict of layout l, a
+   new reference */
+static vinfo_t *
+cdict_read(PsycoObject *po, le_layout_t *l, vinfo_t *p)
+{
+    vinfo_t *w = psyco_get_field_offset(po, p, CDICT_word, 0), *r;
+    if (w == NULL)
+        return NULL;
+    r = cdict_value(po, l, w);
+    vinfo_decref(w, po);
+    return r;
+}
+
+/* Where d is compact: 1 with *pl its layout and *pkind and *pkw key's
+   kind and word (a new reference); 0 where it isn't or key is of no kind
+   it keeps, d then left as it is or real; -1 on an error. */
+static int
+cdict_ready(PsycoObject *po, vinfo_t *d, vinfo_t *key, le_layout_t **pl,
+            int *pkind, vinfo_t **pkw)
+{
+    int r;
+    if (!PsycoInstance_IsCompact(d))
+        return 0;
+    *pkind = cdict_key(po, key, pkw);
+    if (*pkind == -2)
+        return -1;
+    if (*pkind == -1)
+        return 0;
+    r = PsycoCompact_Check(po, d, pl);
+    if (r != 1)
+        vinfo_decref(*pkw, po);
+    return r;
+}
+
+static void
+key_error(PsycoObject *po, vinfo_t *key)
+{
+    /* an int or a str: no tuple, so KeyError(key) as _PyErr_SetKeyError
+       makes it */
+    vinfo_incref(key);
+    PycException_SetVInfo(po, PyExc_KeyError, key);
+}
+
+/* d[key] of compact dict d, 0 where d isn't compact or can't keep key
+   (d may then be real); 'dflt' NULL for a KeyError where absent, else the
+   value then; NULL on an error */
+static vinfo_t *
+cdict_get(PsycoObject *po, vinfo_t *d, vinfo_t *key, vinfo_t *dflt)
+{
+    le_layout_t *l;
+    int kind;
+    vinfo_t *kw, *p, *r = NULL;
+    condition_code_t cc;
+    switch (cdict_ready(po, d, key, &l, &kind, &kw)) {
+        case 1:
+            break;
+        case 0:
+            return VINFO_OK;
+        default:
+            return NULL;
+    }
+    p = cdict_find(po, d, l, kind, kw);
+    vinfo_decref(kw, po);
+    if (p == NULL)
+        return NULL;
+    cc = integer_non_null(po, p);
+    if (cc != CC_ERROR) {
+        if (runtime_condition_t(po, cc))
+            r = cdict_read(po, l, p);
+        else if (dflt != NULL) {
+            vinfo_incref(dflt);
+            r = dflt;
+        }
+        else
+            key_error(po, key);
+    }
+    vinfo_decref(p, po);
+    return r;
+}
+
+/* the word to store for 'value', of *pkind (a list item's kind), before
+   d's check, as making it compact or real may run code; NULL on an error */
+static vinfo_t *
+cdict_value_word(PsycoObject *po, vinfo_t *value, int *pkind)
+{
+    vinfo_t *w;
+    *pkind = PsycoCompact_RawKind(po, value, &w);
+    if (*pkind < 0)
+        return NULL;
+    return *pkind == LE_LIST_OBJECT ? PsycoCompact_Word(po, value) : w;
+}
+
+static int
+cdict_store(PsycoObject *po, vinfo_t *d, vinfo_t *key, vinfo_t *value);
+
+/* d.setdefault(key, dflt) of compact dict d: the value where key is
+   there, else dflt, stored; VINFO_OK as cdict_get's; NULL on an error */
+static vinfo_t *
+cdict_setdefault(PsycoObject *po, vinfo_t *d, vinfo_t *key, vinfo_t *dflt)
+{
+    le_layout_t *l;
+    int kind;
+    vinfo_t *kw, *p, *r = NULL;
+    condition_code_t cc;
+    switch (cdict_ready(po, d, key, &l, &kind, &kw)) {
+        case 1:
+            break;
+        case 0:
+            return VINFO_OK;
+        default:
+            return NULL;
+    }
+    p = cdict_find(po, d, l, kind, kw);
+    vinfo_decref(kw, po);
+    if (p == NULL)
+        return NULL;
+    cc = integer_non_null(po, p);
+    if (cc != CC_ERROR && runtime_condition_t(po, cc)) {
+        r = cdict_read(po, l, p);
+        vinfo_decref(p, po);
+        return r;
+    }
+    vinfo_decref(p, po);
+    if (cc == CC_ERROR)
+        return NULL;
+    switch (cdict_store(po, d, key, dflt)) {
+        case 1:
+            vinfo_incref(dflt);
+            return dflt;
+        case 0:
+            return VINFO_OK;
+        default:
+            return NULL;
+    }
+}
+
+/* d[key] = value where d is compact and keeps key: 1; 0 where it isn't
+   or can't keep key, d then left as it is or real; -1 on an error */
+static int
+cdict_store(PsycoObject *po, vinfo_t *d, vinfo_t *key, vinfo_t *value)
+{
+    le_layout_t *l, *to;
+    int kind, vkind, now, tov, r;
+    vinfo_t *kw, *vw;
+    if (!PsycoInstance_IsCompact(d))
+        return 0;
+    vw = cdict_value_word(po, value, &vkind);
+    if (vw == NULL)
+        return -1;
+    r = cdict_ready(po, d, key, &l, &kind, &kw);
+    if (r != 1) {
+        vinfo_decref(vw, po);
+        return r;
+    }
+    now = LE_DICT_KEY(l);
+    if (now != LE_DKEY_EMPTY && now != kind) {
+        /* keys of two kinds: real */
+        vinfo_decref(kw, po);
+        vinfo_decref(vw, po);
+        return 0;
+    }
+    now = LE_DICT_VALUE(l);
+    tov = now == vkind || now == LE_LIST_EMPTY ? vkind : LE_LIST_OBJECT;
+    to = le_dict_layouts[kind * LE_DICT_VALUES + tov];
+    r = -1;
+    if (to != l) {
+        if (psyco_generic_call(po, le_dict_widen,
+                               CfCommonIntZeroOk | CfNoPython | CfNoBlock,
+                               "vl", d->array->items[iCOMPACT_BLOCK],
+                               (long)to) == NULL)
+            goto out;
+        vinfo_setitem(
+            po, d, iCOMPACT_LAYOUT,
+            vinfo_new(CompileTime_NewSk(sk_new((long)to, SkFlagFixed))));
+    }
+    if (tov == LE_LIST_OBJECT && vkind != LE_LIST_OBJECT) {
+        vinfo_decref(vw, po);
+        vw = PsycoCompact_Word(po, value);
+        if (vw == NULL)
+            goto out;
+    }
+    if (tov == LE_LIST_OBJECT && !PsycoInstance_IsCompact(value))
+        consume_reference(po, vw);
+    if (psyco_generic_call(po, le_dict_store,
+                           CfCommonIntZeroOk | CfNoPython | CfNoBlock, "vvv",
+                           d->array->items[iCOMPACT_BLOCK], kw, vw) != NULL)
+        r = 1;
+    if (tov == LE_LIST_OBJECT)
+        po->pr.unlinked = 1;
+out:
+    vinfo_decref(kw, po);
+    if (vw != NULL)
+        PsycoCompact_WordRelease(po, vw);
+    return r;
+}
+
+/* del d[key] where d is compact and keeps key: 1; 0 as cdict_store; -1
+   on an error, a KeyError where absent */
+static int
+cdict_delete(PsycoObject *po, vinfo_t *d, vinfo_t *key)
+{
+    le_layout_t *l;
+    int kind, r;
+    vinfo_t *kw, *done;
+    condition_code_t cc;
+    r = cdict_ready(po, d, key, &l, &kind, &kw);
+    if (r != 1)
+        return r;
+    if (LE_DICT_KEY(l) != kind) {
+        vinfo_decref(kw, po);
+        key_error(po, key);
+        return -1;
+    }
+    done = psyco_generic_call(po, le_dict_delete,
+                              CfReturnTypeInt | CfNoPython | CfNoBlock, "vv",
+                              d->array->items[iCOMPACT_BLOCK], kw);
+    vinfo_decref(kw, po);
+    if (done == NULL)
+        return -1;
+    po->pr.unlinked = 1;
+    cc = integer_non_null(po, done);
+    vinfo_decref(done, po);
+    if (cc == CC_ERROR)
+        return -1;
+    if (runtime_condition_t(po, cc))
+        return 1;
+    key_error(po, key);
+    return -1;
+}
+
+/* key in d where d is compact and keeps key: the 0 or 1 word; VINFO_OK
+   as cdict_get's; NULL on an error */
+static vinfo_t *
+cdict_contains(PsycoObject *po, vinfo_t *d, vinfo_t *key)
+{
+    le_layout_t *l;
+    int kind;
+    vinfo_t *kw, *p, *r;
+    condition_code_t cc;
+    switch (cdict_ready(po, d, key, &l, &kind, &kw)) {
+        case 1:
+            break;
+        case 0:
+            return VINFO_OK;
+        default:
+            return NULL;
+    }
+    p = cdict_find(po, d, l, kind, kw);
+    vinfo_decref(kw, po);
+    if (p == NULL)
+        return NULL;
+    cc = integer_non_null(po, p);
+    r = cc == CC_ERROR ? NULL : psyco_vinfo_condition(po, cc);
+    vinfo_decref(p, po);
+    return r;
+}
+
+/* len(d) of compact d: its count; VINFO_OK where C code made it real */
+static vinfo_t *
+cdict_len(PsycoObject *po, vinfo_t *d)
+{
+    vinfo_t *used;
+    switch (PsycoCompact_Check(po, d, NULL)) {
+        case 1:
+            used = cdict_field(po, d, CDICT_USED);
+            if (used != NULL)
+                assert_nonneg(used);
+            return used;
+        case 0:
+            return VINFO_OK;
+        default:
+            return NULL;
+    }
+}
+
+/*** Iterators over compact dicts and their views ***/
+
+/* A virtual view of a compact dict: d.keys(), d.values() or d.items(),
+   made real as that method of the real dict. */
+#define iDICTVIEW_DICT (iOB_TYPE + 1)
+#define DICTVIEW_TOTAL (iOB_TYPE + 2)
+static source_virtual_t psyco_computed_dictview;
+
+/* A virtual iterator over one: dictiterobject's fields (the dict, or 0
+   once exhausted; its size as the iterator was made; the next entry; the
+   items left). Made real, it is the real dict's iterator of that kind in
+   that state, at the position of the items it gave: the real dict's
+   entries have no holes. Compiled code falls back to it where the dict
+   was made real or changed size (the RuntimeError is then CPython's
+   own). */
+typedef struct {
+    PyObject_HEAD PyDictObject *di_dict;
+    Py_ssize_t di_used;
+    Py_ssize_t di_pos;
+    PyObject *di_result;
+    Py_ssize_t len;
+} le_dictiter_t;
+#define iDICTITER_DICT (iOB_TYPE + 1)
+#define iDICTITER_USED (iOB_TYPE + 2)
+#define iDICTITER_POS (iOB_TYPE + 3)
+#define iDICTITER_LEN (iOB_TYPE + 4)
+#define DICTITER_TOTAL (iOB_TYPE + 5)
+static source_virtual_t psyco_computed_dictiter;
+
+/* whether dictiterobject is le_dictiter_t, and whether an iterator that
+   finds an entry more than the dict had raises (both checked at
+   start-up); the views' methods, by kind (0 keys, 1 values, 2 items) */
+static bool dictiter_known = false, keys_changed_raises = false;
+static PyCFunction view_methods[3];
+static PyTypeObject *view_types[3] = {&PyDictKeys_Type, &PyDictValues_Type,
+                                      &PyDictItems_Type};
+static PyTypeObject *iter_types[3] = {
+    &PyDictIterKey_Type, &PyDictIterValue_Type, &PyDictIterItem_Type};
+
+static int
+iter_kind(PyTypeObject *tp)
+{
+    int k;
+    for (k = 0; k < 3; k++)
+        if (iter_types[k] == tp || view_types[k] == tp)
+            return k;
+    return -1;
+}
+
+static PyObject *
+cimpl_dictview(PyObject *d, long kind)
+{
+    return view_methods[kind](d, NULL);
+}
+
+static bool
+compute_dictview(PsycoObject *po, vinfo_t *v)
+{
+    int kind = iter_kind(Psyco_KnownType(v));
+    vinfo_t *newobj = psyco_generic_call(
+        po, cimpl_dictview, CfCommonNewRefPyObject | CfNoPython, "vl",
+        v->array->items[iDICTVIEW_DICT], (long)kind);
+    if (newobj == NULL)
+        return false;
+    vinfo_array_shrink(po, v, iOB_TYPE + 1);
+    vinfo_move(po, v, newobj);
+    return true;
+}
+
+/* iter() of the real dict's view of 'kind' (or of the dict, for keys) at
+   an iterator's state */
+static PyObject *
+cimpl_dictiter_at(PyObject *d, long kind, Py_ssize_t used, Py_ssize_t len)
+{
+    PyObject *it, *view = kind == 0 ? d : view_methods[kind](d, NULL);
+    if (view == NULL)
+        return NULL;
+    it = PyObject_GetIter(view);
+    if (kind != 0)
+        Py_DECREF(view);
+    if (it != NULL) {
+        le_dictiter_t *di = (le_dictiter_t *)it;
+        di->di_used = used;
+        di->di_pos = used - len;
+        di->len = len;
+    }
+    return it;
+}
+
+/* an exhausted dict iterator of 'kind', as dictiter_iternext* leave it */
+static PyObject *
+cimpl_dictiter_exhausted(long kind)
+{
+    PyObject *empty = PyDict_New(), *it;
+    if (empty == NULL)
+        return NULL;
+    it = cimpl_dictiter_at(empty, kind, 0, 0);
+    Py_DECREF(empty);
+    if (it != NULL)
+        Py_CLEAR(((le_dictiter_t *)it)->di_dict);
+    return it;
+}
+
+static bool
+compute_dictiter(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_t *d = v->array->items[iDICTITER_DICT], *newobj;
+    long kind = iter_kind(Psyco_KnownType(v));
+    if (psyco_knowntobe(d, 0))
+        newobj = psyco_generic_call(po, cimpl_dictiter_exhausted,
+                                    CfCommonNewRefPyObject, "l", kind);
+    else
+        newobj = psyco_generic_call(po, cimpl_dictiter_at,
+                                    CfCommonNewRefPyObject, "vlvv", d, kind,
+                                    v->array->items[iDICTITER_USED],
+                                    v->array->items[iDICTITER_LEN]);
+    if (newobj == NULL)
+        return false;
+    vinfo_array_shrink(po, v, iOB_TYPE + 1);
+    vinfo_move(po, v, newobj);
+    return true;
+}
+
+/* a virtual iterator of 'kind' over compact dict d, or VINFO_OK where C
+   code made d real */
+static vinfo_t *
+cdict_iter(PsycoObject *po, vinfo_t *d, int kind)
+{
+    vinfo_t *it, *used, *zero;
+    if (!dictiter_known)
+        return VINFO_OK;
+    switch (PsycoCompact_Check(po, d, NULL)) {
+        case 1:
+            break;
+        case 0:
+            return VINFO_OK;
+        default:
+            return NULL;
+    }
+    used = cdict_field(po, d, CDICT_USED);
+    if (used == NULL)
+        return NULL;
+    it = vinfo_new(VirtualTime_New(&psyco_computed_dictiter));
+    it->array = array_new(DICTITER_TOTAL);
+    it->array->items[iOB_TYPE] =
+        vinfo_new(CompileTime_New((long)iter_types[kind]));
+    vinfo_incref(d);
+    it->array->items[iDICTITER_DICT] = d;
+    vinfo_incref(used);
+    it->array->items[iDICTITER_USED] = used;
+    it->array->items[iDICTITER_LEN] = used;
+    /* run-time at once, so that the loop isn't specialised on it */
+    zero = psyco_vi_Zero();
+    it->array->items[iDICTITER_POS] = make_runtime_copy(po, zero);
+    vinfo_decref(zero, po);
+    return it;
+}
+
+/* dict's tp_iter */
+static vinfo_t *
+pdict_iter(PsycoObject *po, vinfo_t *d)
+{
+    if (PsycoInstance_IsCompact(d)) {
+        vinfo_t *r = cdict_iter(po, d, 0);
+        if (r != VINFO_OK)
+            return r;
+    }
+    return psyco_generic_call(po, PyDict_Type.tp_iter, CfCommonNewRefPyObject,
+                              "v", d);
+}
+
+/* d.keys(), d.values() and d.items() */
+static vinfo_t *
+cdict_view(PsycoObject *po, vinfo_t *d, int kind)
+{
+    vinfo_t *v;
+    if (!dictiter_known || !PsycoInstance_IsCompact(d))
+        return psyco_generic_call(po, view_methods[kind],
+                                  CfCommonNewRefPyObject, "vl", d, 0L);
+    v = vinfo_new(VirtualTime_New(&psyco_computed_dictview));
+    v->array = array_new(DICTVIEW_TOTAL);
+    v->array->items[iOB_TYPE] =
+        vinfo_new(CompileTime_New((long)view_types[kind]));
+    vinfo_incref(d);
+    v->array->items[iDICTVIEW_DICT] = d;
+    return v;
+}
+
+static vinfo_t *
+pdict_keys(PsycoObject *po, vinfo_t *d, vinfo_t *noarg)
+{
+    return cdict_view(po, d, 0);
+}
+
+static vinfo_t *
+pdict_values(PsycoObject *po, vinfo_t *d, vinfo_t *noarg)
+{
+    return cdict_view(po, d, 1);
+}
+
+static vinfo_t *
+pdict_items(PsycoObject *po, vinfo_t *d, vinfo_t *noarg)
+{
+    return cdict_view(po, d, 2);
+}
+
+/* the views' tp_iter */
+static vinfo_t *
+pdictview_iter(PsycoObject *po, vinfo_t *v)
+{
+    int kind = iter_kind(Psyco_KnownType(v));
+    if (v->source == VirtualTime_New(&psyco_computed_dictview) &&
+        PsycoInstance_IsCompact(v->array->items[iDICTVIEW_DICT])) {
+        vinfo_t *r = cdict_iter(po, v->array->items[iDICTVIEW_DICT], kind);
+        if (r != VINFO_OK)
+            return r;
+    }
+    return psyco_generic_call(po, view_types[kind]->tp_iter,
+                              CfCommonNewRefPyObject, "v", v);
+}
+
+static vinfo_t *
+dictiter_stop(PsycoObject *po, vinfo_t *it)
+{
+    vinfo_setitem(po, it, iDICTITER_DICT, psyco_vi_Zero());
+    PycException_SetVInfo(po, PyExc_StopIteration, psyco_vi_None());
+    return NULL;
+}
+
+/* word k (CDICT_ENTRY_WORDS) of entry i of checked compact dict d */
+static vinfo_t *
+cdict_entry_word(PsycoObject *po, vinfo_t *d, vinfo_t *i, int k)
+{
+    vinfo_t *entries, *at, *at2, *w;
+    at = integer_add(po, i, i, false);
+    at2 = at == NULL ? NULL : integer_add(po, at, i, false);
+    vinfo_xdecref(at, po);
+    if (at2 == NULL)
+        return NULL;
+    at = integer_add_i(po, at2, k, false);
+    vinfo_decref(at2, po);
+    if (at == NULL)
+        return NULL;
+    entries = cdict_field(po, d, CDICT_ENTRIES);
+    w = entries == NULL ? NULL
+                        : psyco_get_field_array(po, entries, CDICT_word, at);
+    vinfo_xdecref(entries, po);
+    vinfo_decref(at, po);
+    return w;
+}
+
+/* dictiter_iternextkey, _iternextvalue and _iternextitem */
+static vinfo_t *
+pdictiter_next(PsycoObject *po, vinfo_t *it)
+{
+    vinfo_t *d, *used, *i, *next, *left, *r = NULL, *kw, *vw;
+    le_layout_t *l;
+    int kind = iter_kind(Psyco_KnownType(it));
+    condition_code_t cc;
+    if (it->source != VirtualTime_New(&psyco_computed_dictiter))
+        goto real;
+    d = it->array->items[iDICTITER_DICT];
+    if (psyco_knowntobe(d, 0)) {
+        PycException_SetVInfo(po, PyExc_StopIteration, psyco_vi_None());
+        return NULL;
+    }
+    if (!PsycoInstance_IsCompact(d))
+        goto real;
+    switch (PsycoCompact_Check(po, d, &l)) {
+        case 1:
+            break;
+        case 0:
+            goto real;
+        default:
+            return NULL;
+    }
+    used = cdict_field(po, d, CDICT_USED);
+    cc = used == NULL
+             ? CC_ERROR
+             : integer_cmp(po, used, it->array->items[iDICTITER_USED], Py_NE);
+    vinfo_xdecref(used, po);
+    if (cc == CC_ERROR)
+        return NULL;
+    if (runtime_condition_f(po, cc))
+        goto real;
+    i = psyco_generic_call(
+        po, le_dict_next, CfReturnTypeLong | CfNoPython | CfNoBlock, "vv",
+        d->array->items[iCOMPACT_BLOCK], it->array->items[iDICTITER_POS]);
+    if (i == NULL)
+        return NULL;
+    cc = integer_cmp_i(po, i, 0, Py_LT);
+    if (cc == CC_ERROR) {
+        vinfo_decref(i, po);
+        return NULL;
+    }
+    if (runtime_condition_f(po, cc)) {
+        vinfo_decref(i, po);
+        return dictiter_stop(po, it);
+    }
+    assert_nonneg(i);
+    if (keys_changed_raises) {
+        /* an entry more than the dict had as the iterator was made */
+        cc = integer_cmp_i(po, it->array->items[iDICTITER_LEN], 0, Py_EQ);
+        if (cc == CC_ERROR) {
+            vinfo_decref(i, po);
+            return NULL;
+        }
+        if (runtime_condition_f(po, cc)) {
+            vinfo_decref(i, po);
+            vinfo_setitem(po, it, iDICTITER_DICT, psyco_vi_Zero());
+            PycException_SetString(po, PyExc_RuntimeError,
+                                   "dictionary keys changed during iteration");
+            return NULL;
+        }
+    }
+    kw = kind == 1 ? NULL : cdict_entry_word(po, d, i, 1);
+    vw = kind == 0 ? NULL : cdict_entry_word(po, d, i, 2);
+    if ((kind != 1 && kw == NULL) || (kind != 0 && vw == NULL))
+        goto done;
+    if (kind != 1) {
+        vinfo_t *k = LE_DICT_KEY(l) == LE_DKEY_INT
+                         ? (vinfo_incref(kw), PsycoCompact_RawValue(kw, LE_SLOT_INT))
+                         : PsycoCompact_Value(po, kw);
+        vinfo_decref(kw, po);
+        kw = k;
+        if (kw == NULL)
+            goto done;
+    }
+    if (kind != 0) {
+        vinfo_t *v = cdict_value(po, l, vw);
+        vinfo_decref(vw, po);
+        vw = v;
+        if (vw == NULL)
+            goto done;
+    }
+    if (kind == 2) {
+        vinfo_t *pair[2] = {kw, vw};
+        r = PsycoTuple_New(2, pair);
+    }
+    else {
+        r = kind == 0 ? kw : vw;
+        vinfo_incref(r);
+    }
+    next = integer_add_i(po, i, 1, false);
+    left = next == NULL
+               ? NULL
+               : integer_add_i(po, it->array->items[iDICTITER_LEN], -1, false);
+    if (left == NULL) {
+        vinfo_xdecref(next, po);
+        vinfo_decref(r, po);
+        r = NULL;
+        goto done;
+    }
+    vinfo_setitem(po, it, iDICTITER_POS, next);
+    vinfo_setitem(po, it, iDICTITER_LEN, left);
+done:
+    vinfo_xdecref(kw, po);
+    vinfo_xdecref(vw, po);
+    vinfo_decref(i, po);
+    return r;
+real:
+    return psyco_generic_call(po, iter_types[kind]->tp_iternext,
+                              CfCommonIterNext, "v", it);
+}
+
+/* whether the iterators' layout is le_dictiter_t's; then whether one
+   raises where its dict lost a key and gained another */
+static bool
+dictiter_layout_matches(void)
+{
+    PyObject *d = PyDict_New(), *one = PyLong_FromLong(1), *two = NULL;
+    PyObject *it = NULL, *k;
+    bool ok = d != NULL && one != NULL && PyDict_SetItem(d, one, one) == 0 &&
+              (it = PyObject_GetIter(d)) != NULL &&
+              Py_TYPE(it) == &PyDictIterKey_Type;
+    if (ok) {
+        le_dictiter_t *di = (le_dictiter_t *)it;
+        ok = di->di_dict == (PyDictObject *)d && di->di_used == 1 &&
+             di->di_pos == 0 && di->di_result == NULL && di->len == 1;
+    }
+    if (ok) {
+        k = PyIter_Next(it);
+        Py_XDECREF(k);
+        two = PyLong_FromLong(2);
+        ok = k != NULL && two != NULL && PyDict_DelItem(d, one) == 0 &&
+             PyDict_SetItem(d, two, two) == 0;
+    }
+    if (ok) {
+        k = PyIter_Next(it);
+        Py_XDECREF(k);
+        keys_changed_raises =
+            k == NULL && PyErr_ExceptionMatches(PyExc_RuntimeError);
+        ok = keys_changed_raises || k != NULL;
+    }
+    Py_XDECREF(it);
+    Py_XDECREF(one);
+    Py_XDECREF(two);
+    Py_XDECREF(d);
+    PyErr_Clear();
+    return ok;
+}
+
+static void
+cdict_init(void)
+{
+    static const char *names[3] = {"keys", "values", "items"};
+    int k;
+    le_compact_dict_init();
+    if (le_dict_layouts[0] == NULL)
+        return;
+    for (k = 0; k < 3; k++) {
+        PyObject *m =
+            PyDict_GetItemString(le_type_dict(&PyDict_Type), names[k]);
+        if (m == NULL || Py_TYPE(m) != &PyMethodDescr_Type ||
+            ((PyMethodDescrObject *)m)->d_method->ml_flags != METH_NOARGS)
+            return;
+        view_methods[k] = ((PyMethodDescrObject *)m)->d_method->ml_meth;
+    }
+    dictiter_known = dictiter_layout_matches();
+    if (!dictiter_known)
+        return;
+    Psyco_DefineMeta(PyDict_Type.tp_iter, pdict_iter);
+    Psyco_DefineMethodFn(&PyDict_Type, "keys", METH_NOARGS, pdict_keys);
+    Psyco_DefineMethodFn(&PyDict_Type, "values", METH_NOARGS, pdict_values);
+    Psyco_DefineMethodFn(&PyDict_Type, "items", METH_NOARGS, pdict_items);
+    for (k = 0; k < 3; k++) {
+        Psyco_DefineMeta(view_types[k]->tp_iter, pdictview_iter);
+        Psyco_DefineMeta(iter_types[k]->tp_iternext, pdictiter_next);
+    }
+    INIT_SVIRTUAL_NOCALL(psyco_computed_dictview, compute_dictview, 1);
+    INIT_SVIRTUAL_NOCALL(psyco_computed_dictiter, compute_dictiter, 1);
+}
+
+DEFINEFN
+bool
+PsycoDict_SetItem(PsycoObject *po, vinfo_t *d, vinfo_t *key, vinfo_t *value)
+{
+    switch (cdict_store(po, d, key, value)) {
+        case 1:
+            return true;
+        case 0:
+            return psyco_generic_call(po, PyDict_SetItem, CfCommonIntZeroOk,
+                                      "vvv", d, key, value) != NULL;
+        default:
+            return false;
     }
 }
 
@@ -355,6 +1195,16 @@ dict_get(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
     vinfo_t *key;
     vinfo_t *return_value;
     nargs = PsycoTuple_Load(vargs);
+    if ((nargs == 1 || nargs == 2) && PsycoInstance_IsCompact(self)) {
+        default_value =
+            nargs == 2 ? PsycoTuple_GET_ITEM(vargs, 1) : psyco_vi_None();
+        return_value = cdict_get(po, self, PsycoTuple_GET_ITEM(vargs, 0),
+                                 default_value);
+        if (nargs == 1)
+            vinfo_decref(default_value, po);
+        if (return_value != VINFO_OK)
+            return return_value;
+    }
     if (nargs < 1 || nargs > 2) {
         return PsycoCFunction_CallFast(po, cfunc_dict_get, METH_FASTCALL, self,
                                        vargs);
@@ -380,6 +1230,11 @@ dict_get(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
 static vinfo_t *
 dict_length(PsycoObject *po, vinfo_t *mp)
 {
+    if (PsycoInstance_IsCompact(mp)) {
+        vinfo_t *r = cdict_len(po, mp);
+        if (r != VINFO_OK)
+            return r;
+    }
     return psyco_get_field(po, mp, DICT_ma_used);
 }
 
@@ -391,6 +1246,16 @@ dict_setdefault(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
     vinfo_t *key;
     vinfo_t *return_value;
     nargs = PsycoTuple_Load(vargs);
+    if ((nargs == 1 || nargs == 2) && PsycoInstance_IsCompact(self)) {
+        default_value =
+            nargs == 2 ? PsycoTuple_GET_ITEM(vargs, 1) : psyco_vi_None();
+        return_value = cdict_setdefault(po, self, PsycoTuple_GET_ITEM(vargs, 0),
+                                        default_value);
+        if (nargs == 1)
+            vinfo_decref(default_value, po);
+        if (return_value != VINFO_OK)
+            return return_value;
+    }
     if (nargs < 1 || nargs > 2) {
         return PsycoCFunction_CallFast(po, cfunc_dict_setdefault,
                                        METH_FASTCALL, self, vargs);
@@ -886,6 +1751,7 @@ PsycoDict_StrKey(vinfo_t *mp, vinfo_t *key)
 {
     PyTypeObject *tk = Psyco_KnownType(key);
     return dict_get_fn != NULL && Psyco_KnownType(mp) == &PyDict_Type &&
+           !PsycoInstance_IsCompact(mp) &&
            (tk == NULL || tk == &PyUnicode_Type);
 }
 
@@ -955,6 +1821,11 @@ PsycoDict_StrForget(PsycoObject *po)
 static vinfo_t *
 pdict_subscript(PsycoObject *po, vinfo_t *mp, vinfo_t *key)
 {
+    if (PsycoInstance_IsCompact(mp)) {
+        vinfo_t *r = cdict_get(po, mp, key, NULL);
+        if (r != VINFO_OK)
+            return r;
+    }
     if (!PsycoDict_StrKey(mp, key))
         return psyco_generic_call(po, dict_subscript_fn,
                                   CfCommonNewRefPyObject, "vv", mp, key);
@@ -964,6 +1835,11 @@ pdict_subscript(PsycoObject *po, vinfo_t *mp, vinfo_t *key)
 static vinfo_t *
 pdict_contains(PsycoObject *po, vinfo_t *mp, vinfo_t *key)
 {
+    if (PsycoInstance_IsCompact(mp)) {
+        vinfo_t *r = cdict_contains(po, mp, key);
+        if (r != VINFO_OK)
+            return r;
+    }
     if (!PsycoDict_StrKey(mp, key))
         return psyco_generic_call(po, PyDict_Contains, CfCommonIntBoolOrError,
                                   "vv", mp, key);
@@ -983,6 +1859,10 @@ pdict_contains(PsycoObject *po, vinfo_t *mp, vinfo_t *key)
 static vinfo_t *
 pdict_ass_sub(PsycoObject *po, vinfo_t *mp, vinfo_t *key, vinfo_t *value)
 {
+    int r = value == NULL ? cdict_delete(po, mp, key)
+                          : cdict_store(po, mp, key, value);
+    if (r != 0)
+        return r > 0 ? VINFO_OK : NULL;
     if (value == NULL)
         return psyco_generic_call(po, dict_ass_sub_fn, CfCommonIntZeroOk,
                                   "vvl", mp, key, (long)NULL);
@@ -1048,11 +1928,6 @@ define_str_probes(void)
     dict_get_fn =
         (_PyCFunctionFast)(void (*)(void))((PyMethodDescrObject *)get)
             ->d_method->ml_meth;
-    dict_subscript_fn = PyDict_Type.tp_as_mapping->mp_subscript;
-    dict_ass_sub_fn = PyDict_Type.tp_as_mapping->mp_ass_subscript;
-    Psyco_DefineMeta(dict_subscript_fn, pdict_subscript);
-    Psyco_DefineMeta(dict_ass_sub_fn, pdict_ass_sub);
-    Psyco_DefineMeta(PyDict_Type.tp_as_sequence->sq_contains, pdict_contains);
 }
 
 /* d.update(x) of one pending generator only the call holds, into an
@@ -1092,5 +1967,11 @@ psy_dictobject_init(void)
     INIT_SVIRTUAL_NOCALL(psyco_pending_keywords, compute_pending_keywords,
                          NW_VLISTS);
     no_names = PyTuple_New(0);
+    dict_subscript_fn = PyDict_Type.tp_as_mapping->mp_subscript;
+    dict_ass_sub_fn = PyDict_Type.tp_as_mapping->mp_ass_subscript;
     define_str_probes();
+    Psyco_DefineMeta(dict_subscript_fn, pdict_subscript);
+    Psyco_DefineMeta(dict_ass_sub_fn, pdict_ass_sub);
+    Psyco_DefineMeta(PyDict_Type.tp_as_sequence->sq_contains, pdict_contains);
+    cdict_init();
 }

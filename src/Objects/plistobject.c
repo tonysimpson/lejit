@@ -1490,14 +1490,16 @@ compact_sizeof(PsycoObject *po, vinfo_t *o)
             default:
                 return VINFO_OK;
         }
-    if (tp != &PyList_Type && tp != &PySet_Type && tp != &PyFrozenSet_Type)
+    if (tp != &PyList_Type && tp != &PySet_Type &&
+        tp != &PyFrozenSet_Type && tp != &PyDict_Type)
         return VINFO_OK;
     switch (clist_live(po, o, NULL)) {
         case 1: {
             vinfo_t *size =
                 psyco_generic_call(po,
-                                   tp == &PyList_Type ? (void *)le_list_sizeof
-                                                      : (void *)le_set_sizeof,
+                                   tp == &PyList_Type   ? (void *)le_list_sizeof
+                                   : tp == &PyDict_Type ? (void *)le_dict_sizeof
+                                                        : (void *)le_set_sizeof,
                                    CfReturnTypeLong | CfNoPython | CfNoBlock,
                                    "v", o->array->items[iCOMPACT_BLOCK]);
             return size == NULL ? NULL : PsycoLong_FROM_WORD(size);

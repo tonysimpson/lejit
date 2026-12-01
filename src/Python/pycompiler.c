@@ -7927,7 +7927,6 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
 #endif
 
         case BUILD_MAP: {
-            vinfo_t *err;
             vinfo_t *map;
             int i;
 #if LE_HAS_OPCODE_DICT_MERGE
@@ -7936,18 +7935,13 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
                 goto fine;
             }
 #endif
-            map = _PsycoDict_NewPresized(po, (Py_ssize_t)oparg);
+            map = PsycoDict_Compact(po);
             if (map == NULL) {
                 break;
             }
-            for (i = oparg; i > 0; i--) {
-                err = psyco_generic_call(po, PyDict_SetItem, CfCommonIntZeroOk,
-                                         "vvv", map, NTOP(2 * i),
-                                         NTOP(2 * i - 1));
-                if (err == NULL) {
+            for (i = oparg; i > 0; i--)
+                if (!PsycoDict_SetItem(po, map, NTOP(2 * i), NTOP(2 * i - 1)))
                     break;
-                }
-            }
             if (i > 0) {
                 vinfo_decref(map, po);
                 break;
@@ -8061,7 +8055,6 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
 #endif
 
         case MAP_ADD: {
-            vinfo_t *err;
             vinfo_t *key;
             vinfo_t *map;
             vinfo_t *value;
@@ -8073,11 +8066,8 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
             value = NTOP(2);
 #endif
             map = NTOP(oparg + 2);
-            err = psyco_generic_call(po, PyDict_SetItem, CfCommonIntZeroOk,
-                                     "vvv", map, key, value);
-            if (err == NULL) {
+            if (!PsycoDict_SetItem(po, map, key, value))
                 break;
-            }
 #if LE_HAS_MAP_ADD_VALUE_ON_TOP
             POP(value);
 #endif
@@ -8328,13 +8318,17 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
                     "bad BUILD_CONST_KEY_MAP keys argument");
                 break;
             }
-            v = _PsycoDict_NewPresized(po, oparg);
+            v = PsycoDict_Compact(po);
             if (v == NULL)
                 break;
-            for (i = oparg; i > 0; i--)
-                if (!PsycoDict_SetItemC(
-                        po, v, PyTuple_GET_ITEM(keys, oparg - i), NTOP(i + 1)))
+            for (i = oparg; i > 0; i--) {
+                vinfo_t *key = vinfo_new(CompileTime_New(
+                    (long)PyTuple_GET_ITEM(keys, oparg - i)));
+                bool ok = PsycoDict_SetItem(po, v, key, NTOP(i + 1));
+                vinfo_decref(key, po);
+                if (!ok)
                     break;
+            }
             if (i > 0) {
                 vinfo_decref(v, po);
                 break;

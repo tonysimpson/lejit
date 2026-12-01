@@ -5804,8 +5804,8 @@ known_layout(vinfo_t *v)
     if (vl == NULL || !is_compiletime(vl->source))
         return NULL;
     l = (le_layout_t *)CompileTime_Get(vl->source)->value;
-    if (l->tp == &PyList_Type || l->reserved || l->nslots == 0 ||
-        l->ops != NULL)
+    if (l->tp == &PyList_Type || l->container == LE_CONTAINER_DICT ||
+        l->reserved || l->nslots == 0 || l->ops != NULL)
         return NULL;
     return l;
 }
