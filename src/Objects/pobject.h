@@ -541,6 +541,20 @@ EXTERNFN bool
 PsycoInstance_Given(PsycoObject *po);
 EXTERNFN bool
 PsycoInstance_AfterCall(PsycoObject *po, vinfo_array_t *args);
+/* Freeing blocks at once (compact.h: le_compact_free_dropped).
+   PsycoInstance_Dropped: compact instance v's last reference in the
+   compiler went, noted in pr.dropped where the frame could free it.
+   PsycoInstance_Flush, after each instruction: each block noted whose
+   count is zero, or any listed at zero where a store or a call given
+   compact instances may have unlinked one, is freed where no local holds
+   it. PsycoInstance_ForgetDropped: the notes dropped, the blocks then
+   freed at the region's end. */
+EXTERNFN void
+PsycoInstance_Dropped(PsycoObject *po, vinfo_t *v);
+EXTERNFN bool
+PsycoInstance_Flush(PsycoObject *po);
+EXTERNFN void
+PsycoInstance_ForgetDropped(PsycoObject *po);
 EXTERNFN int
 le_instance_fill(PyObject *obj, Py_ssize_t s, PyObject *value);
 /* At a return of v that reaches a compact instance, the head of a

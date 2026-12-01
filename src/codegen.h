@@ -167,6 +167,9 @@ psyco_words_differ_at(PsycoObject *po, const void *a, const void *b);
    if it isn't 0 */
 EXTERNFN condition_code_t
 psyco_int32_nonzero_in(PsycoObject *po, vinfo_t *vbase, long offset);
+/* the same for the 16-bit int there */
+EXTERNFN condition_code_t
+psyco_int16_nonzero_in(PsycoObject *po, vinfo_t *vbase, long offset);
 /* compares the signed 32-bit int at 'offset' in the run-time pointer
    'vbase' with 'value': CC_L if it is below */
 EXTERNFN condition_code_t

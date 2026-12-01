@@ -10985,6 +10985,9 @@ psyco_pycompiler_mainloop(PsycoObject *po)
         fine:
             extra_assert(!PycException_Occurred(po));
             psyco_take_shared_tuples(po);
+            /* the blocks whose last local and link went in it go now */
+            if (!PsycoInstance_Flush(po))
+                break;
             /* any instruction's Python, not only a call's, may have asked
                for the inlined frame */
             if (po->pr.inline_depth && po->pr.python_call)
@@ -11051,6 +11054,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                                                NESTED_WEIGHT_END))
                     break;
                 psyco_forget_dead_vars(po, mp, true);
+                PsycoInstance_ForgetDropped(po);
                 code1 = psyco_compile(po, mp, true);
                 if (code1 != NULL)
                     goto finished;

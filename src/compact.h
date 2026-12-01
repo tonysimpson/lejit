@@ -9,17 +9,24 @@
    its value in the form its layout gives it (LE_SLOT_...). A real object
    never refers to a compact one, so the heap is reachable only from
    compiled code's registers and stack and from other compact instances.
-   The head also has LE_COMPACT_LINKED set once another block's slot
-   refers to it, and LE_COMPACT_HELD while the frame that made it holds it
-   across a compiled call (Objects/pobject.c:PsycoInstance_Hold), both kept
-   when it is made real: either keeps it, once made real, from being
-   forgotten while a frame is in such a call (le_compact_forget). The flags
-   are in the head's high half, so its low half is the layout itself:
-   compiled code compares it with the layout it expects. */
+   The head also has LE_COMPACT_HELD while the frame that made it holds it
+   across a compiled call (Objects/pobject.c:PsycoInstance_Hold), kept
+   when it is made real: that, or a slot referring to it, keeps it, once
+   made real, from being forgotten while a frame is in such a call
+   (le_compact_forget). The flag is in the head's high half, so its low
+   half is the layout itself: compiled code compares it with the layout it
+   expects. 'meta' is le_compact_seq as it was made, shifted up
+   LE_COUNT_BITS, and how many slots of blocks refer to it, sticky at
+   LE_COUNT_MAX. Locals aren't counted: the compiler knows which hold it. */
 typedef struct {
     uintptr_t head;
+    uintptr_t meta;
     uintptr_t slots[];
 } le_compact_t;
+#define LE_COUNT_BITS 16
+#define LE_COUNT_MAX (((uintptr_t)1 << LE_COUNT_BITS) - 1)
+#define LE_COMPACT_COUNT(c) ((c)->meta & LE_COUNT_MAX)
+#define LE_COMPACT_SEQ(c) ((c)->meta >> LE_COUNT_BITS)
 
 /* What a slot holds. LE_SLOT_OBJECT: NULL (not set), a real object, which
    the block holds a reference to, or another compact instance with the low
@@ -57,9 +64,8 @@ typedef struct {
 } le_layout_t;
 
 #define LE_COMPACT_TAG 1
-#define LE_COMPACT_LINKED ((uintptr_t)1 << 62)
 #define LE_COMPACT_HELD ((uintptr_t)1 << 61)
-#define LE_COMPACT_FLAGS (LE_COMPACT_LINKED | LE_COMPACT_HELD)
+#define LE_COMPACT_FLAGS LE_COMPACT_HELD
 /* the layout or real object a head points to: both are aligned to 16
    bytes, leaving its low four bits to tag it, and below 2**48 */
 #define LE_COMPACT_POINTER(head) \
@@ -80,7 +86,7 @@ typedef struct {
    le_compact_forget: the blocks made real drop their real objects, where
    the frame calling it holds no compact instance, but, while a frame is
    in a compiled call holding compact instances, those marked held or
-   linked. */
+   that a slot refers to. */
 /* How many frames, of every thread, are in a compiled call holding
    compact instances across it, counted by compiled code around the call
    (x64/iencoding.c:psyco_call_psyco). While any are, a collection that
@@ -131,5 +137,29 @@ EXTERNFN void
 le_compact_collect_dead(void);
 EXTERNFN bool
 le_compact_pending_is_own(int (*func)(void *));
+
+/* Counts. Anything that stores a word into a block's slot calls
+   le_compact_link(new) and le_compact_unlink(old): each is a slot word, a
+   block tagged (counted) or anything else (ignored). A block whose count
+   unlink takes to zero is listed, le_compact_nzero counting the list; the
+   next le_compact_free_dropped frees it where no local holds it.
+
+   le_compact_free_dropped is called by compiled code after an instruction
+   where locals holding blocks went (Objects/pobject.c:PsycoInstance_Flush),
+   or the list may have grown. 'words' holds 'ndropped' blocks whose last
+   local went, tagged where the frame didn't make them, then 'nlive', the
+   blocks its locals still hold. Each block dropped or listed that no slot
+   and no live local refers to, and that the frame made or that was made
+   after 'mark' (no caller holds it), is freed, with each block it alone
+   reached, and the references they held dropped, as CPython's decrefs
+   would at that instruction. */
+EXTERNVAR long le_compact_nzero;
+EXTERNFN void
+le_compact_link(uintptr_t w);
+EXTERNFN void
+le_compact_unlink(uintptr_t w);
+EXTERNFN void
+le_compact_free_dropped(uintptr_t mark, long ndropped, long nlive,
+                        uintptr_t *words);
 
 #endif /* LE_COMPACT_H */
