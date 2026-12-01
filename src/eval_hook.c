@@ -149,8 +149,10 @@ LeCode_Run(PyThreadState *tstate, PyObject *codebuf, le_frame_t *f)
         PyTraceBack_Here(le_frame_object(f));
         result = NULL;
     }
-    else
+    else {
         result = run_on_words((CodeBufferObject *)codebuf, f, &finfo);
+        psyco_frame_run_returned(&fr);
+    }
     /* ceval may have run it on to its end */
     popped = run_popped(&fr);
     if (!popped)
@@ -200,9 +202,11 @@ le_run_frameless(PyThreadState *tstate, PyObject *codebuf,
         Py_DECREF(f);
         result = NULL;
     }
-    else
+    else {
         result = psyco_processor_run((CodeBufferObject *)codebuf, (long *)args,
                                      &finfo);
+        psyco_frame_run_returned(&fr);
+    }
     run_leave(tstate, &fr);
     for (i = 0; i < nargs; i++) Py_XDECREF(args[i]);
     Py_DECREF(func);

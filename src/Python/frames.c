@@ -273,13 +273,13 @@ slot_record(stack_frame_info_t **slot)
 }
 
 /* the locals map of the note in 'slot', or NULL if it holds a record or a
-   tag (-1, or FINFO_RETURNING). A note may be left from a call that has
-   returned (slot_at_call). */
+   tag (-1, or FINFO_RETURNING_AT). A note may be left from a call that
+   has returned (slot_at_call). */
 static inline struct locals_map_s *
 slot_note_map(stack_frame_info_t **slot)
 {
     long v = (long)*slot;
-    if ((v & 1) == 0 || v == -1 || v == FINFO_RETURNING)
+    if ((v & 1) == 0 || v < 0)
         return NULL;
     return psyco_note_map(v);
 }
@@ -552,6 +552,7 @@ run_register(FrameRuntime *fr, le_frame_t *f, le_frame_t *back,
     fr->exposed = 0;
     fr->walked = NULL;
     fr->word = NULL;
+    fr->end_place = -1;
     fr->next = frame_runs;
     frame_runs = fr;
     fr->list = &frame_runs;
@@ -642,6 +643,13 @@ psyco_frame_start_get(le_frame_t *f)
 }
 
 DEFINEFN void
+psyco_frame_run_returned(FrameRuntime *fr)
+{
+    long word = psyco_run_end_word;
+    fr->end_place = FINFO_IS_RETURNING(word) ? FINFO_RETURN_PLACE(word) : -1;
+}
+
+DEFINEFN void
 psyco_frame_start_unregister(FrameRuntime *fr)
 {
     int i;
@@ -656,6 +664,11 @@ psyco_frame_start_unregister(FrameRuntime *fr)
     run_unhash(fr);
     if (run_frameless(fr))
         nframeless--;
+    else if (fr->end_place >= 0 && fr->frame != NULL && !fr->resumed &&
+             le_frame_object_made(fr->frame) != NULL &&
+             le_frame_object_made(fr->frame)->f_trace == NULL)
+        /* left at the return it took, as ceval leaves it */
+        le_frame_set_lasti(fr->frame, le_lasti_of(fr->end_place));
     if (fr->root_own != NULL)
         root_ended(fr);
     if (fr->walked != NULL)
@@ -1899,7 +1912,7 @@ static PyFunctionObject *
 record_function(stack_frame_info_t **slot, long entry);
 
 DEFINEFN PyObject *
-psyco_inline_frame_left(long paused, long level)
+psyco_inline_frame_left(long paused, long level, long place)
 {
     FrameRuntime *run;
     stack_frame_info_t **slot = innermost_slot(&run), **own;
@@ -1915,6 +1928,8 @@ psyco_inline_frame_left(long paused, long level)
             coro_finish(gen);
             gen = NULL;
         }
+        if (place >= 0 && !a->resumed && a->frame->f_trace == NULL)
+            le_frame_set_lasti(le_frame_of(a->frame), le_lasti_of((int)place));
         drop_activation(a);
     }
     return gen;
@@ -2199,6 +2214,8 @@ root_ended(FrameRuntime *fr)
     if (a == NULL)
         return;
     f = a->frame;
+    if (fr->end_place >= 0 && !a->resumed && f->f_trace == NULL)
+        le_frame_set_lasti(le_frame_of(f), le_lasti_of(fr->end_place));
     if (f->f_back == NULL && Py_REFCNT(f) > 1) {
         PyErr_Fetch(&t, &v, &tb);
         f->f_back = psyco_frame_callee_back();
@@ -2667,6 +2684,12 @@ psyco_activation_returned(long *sp)
         PyErr_Restore(t, v, tb);
         a = act_find((stack_frame_info_t **)(sp + 1));
     }
+    /* left at the return it took, as ceval leaves it */
+    if (!gen && !a->resumed && f->f_trace == NULL &&
+        FINFO_IS_RETURNING((long)*a->own) &&
+        FINFO_RETURN_PLACE((long)*a->own) >= 0)
+        le_frame_set_lasti(le_frame_of(f),
+                           le_lasti_of(FINFO_RETURN_PLACE((long)*a->own)));
     /* the call is over, as its caller is about to say: the frame's
        finaliser may walk the frames */
     *a->slot = (stack_frame_info_t *)-1;
@@ -3123,7 +3146,7 @@ visit_run(FrameRuntime *fstart, le_frame_t *f, PyFrameObject *fo,
             break;
     }
     /* the innermost frame's place, if it noted one */
-    *returning = (long)*f1 == FINFO_RETURNING;
+    *returning = FINFO_IS_RETURNING((long)*f1);
     if (slot_record(f1) != NULL)
         lasti = (*f1)->own_lasti;
     else if (slot_note_map(f1) != NULL)
@@ -3658,7 +3681,7 @@ activation_caller(activation_t *a)
     if (a->root != NULL)
         return root_caller(a->root);
     return caller_at(a->own, le_pyframe_code(a->frame),
-                     (long)*a->own == FINFO_RETURNING);
+                     FINFO_IS_RETURNING((long)*a->own));
 }
 
 #ifdef PyFrameLocalsProxy_Check
