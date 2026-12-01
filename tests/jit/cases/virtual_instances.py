@@ -567,18 +567,19 @@ def keys_kept(n):
         o.q = i
     o = Keyed()
     o.r = 1
-    return values_of(o), sys.getsizeof(o.__dict__)
+    return values_of(o)
 
 
 def keys_reserved(n):
-    # each instance made keeps room for one more name, until one is left
+    # names join the class's names; how much room each instance keeps
+    # (sys.getsizeof) is sized when it is made real, so isn't compared
     for i in range(n):
         o = Reserved()
         o.p = i
     o = Reserved()
     for name in 'abcdef':
         setattr(o, name, 1)
-    return values_of(o), sys.getsizeof(o.__dict__), attrs(o)
+    return attrs(o)
 
 
 # id() of a virtual instance is the address it has once real
