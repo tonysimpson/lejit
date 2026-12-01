@@ -94,7 +94,7 @@ PsycoGenexpr_Check(vinfo_t *v);
    real first, psyfunc.c:psyco_gen_inline_escape; else 0),
    the value it returned to a yield from (psyfunc.c:psyco_gen_inline_ended),
    then, while it is paused, its frame's values, laid out by
-   psyfunc.c:inlgen_word. Only the loop's stack, or the body's stack,
+   psyfunc.c:inlgen_slot. Only the loop's stack, or the body's stack,
    holds it. Made real
    paused, it is the generator CPython has paused there
    (psyfunc.c:psyco_gen_inline_compute). A pending generator becomes one

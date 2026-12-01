@@ -294,7 +294,8 @@ DEFINEFN void
 PsycoInlineGen_FromPending(PsycoObject *po, vinfo_t *v, int nwords)
 {
     vinfo_array_t *old = v->array;
-    v->array = array_new(iINLGEN_WORDS + nwords);
+    /* and one more (psyfunc.c:inlgen_slot) */
+    v->array = array_new(iINLGEN_WORDS + nwords + 1);
     v->array->items[iOB_TYPE] = old->items[iOB_TYPE];
     v->array->items[iINLGEN_CODE] = old->items[iGENEXPR_CODE];
     v->array->items[iINLGEN_PLACE] =
