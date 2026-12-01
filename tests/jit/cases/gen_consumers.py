@@ -4,7 +4,8 @@
 # CPython's: values, which iterator is stepped and when, exceptions and
 # tracebacks from a generator or map's function, the zip used after a
 # break, the order objects die in, frames asked for in a generator's body,
-# and tracing turned on in the loop.
+# tracing turned on in the loop, and generators whose yield from steps
+# another of their own code.
 import sys
 
 LOG = []
@@ -265,6 +266,32 @@ def traced_zip(n):
     return out
 
 
+def leaves(node, path=None):
+    if path is None:
+        path = []
+    path.append(node)
+    if isinstance(node, list):
+        for e in node:
+            yield from leaves(e, path)
+    else:
+        yield node, len(path)
+    path.pop()
+
+
+def recursive(n):
+    # each call steps the yield from chains again, through a zip or
+    # enumerate, from compiled code
+    tree = [[1, [2]], 3]
+    for k in range(n):
+        tree = [tree, k]
+    out = [list(leaves(tree))]
+    for i, (x, depth) in enumerate(leaves(tree)):
+        out.append((i, x, depth))
+    for t in zip(leaves(tree)):
+        out.append(t)
+    return out
+
+
 CASES = [
     ('values', [(0,), (1,), (4,)], {}),
     ('mixed', [(0,), (2,), (5,)], {}),
@@ -273,6 +300,7 @@ CASES = [
     ('finalisers', [(3,)], {}),
     ('frames', [(3,)], {}),
     ('traced', [(3,)], {}),
+    ('recursive', [(0,), (1,), (3,)], {}),
     ('traced_zip', [(3,)], {'xfail': 'a generator compiled into its loop, '
                             'made real by tracing and dropped paused, is '
                             'closed with no trace events, as after a break '
