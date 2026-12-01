@@ -3165,11 +3165,12 @@ compute_instance(PsycoObject *po, vinfo_t *v)
     int slots[INST_SLOTS_MAX], i, n = instance_order(v, slots);
     vinfo_t *address = v->array->items[iINST_ADDRESS];
     vinfo_t *newobj;
+    bool has_id = is_runtime(address->source);
     psyco_owner_pin((PyObject *)tp);
-    if (is_runtime(address->source)) {
-        /* the call takes the placeholder's reference, which nothing else
-           holds */
-        extra_assert(address->refcount == 1 && has_rtref(address->source));
+    if (has_id) {
+        /* the call takes the placeholder's reference; its id ints hold
+           the address as a word */
+        extra_assert(has_rtref(address->source));
         address->source = remove_rtref(address->source);
         newobj = psyco_generic_call(po, le_slot_made_at,
                                     CfCommonNewRefPyObject | CfNoPython, "lv",
@@ -3201,6 +3202,8 @@ compute_instance(PsycoObject *po, vinfo_t *v)
     Py_INCREF(tp);
     vinfo_setitem(po, v, iOB_TYPE,
                   vinfo_new(CompileTime_NewSk(sk_new((long)tp, SkFlagPyObj))));
+    if (has_id)
+        PsycoLong_IdsOwnerReal(po, &po->vlocals, v, 0);
     return true;
 }
 
