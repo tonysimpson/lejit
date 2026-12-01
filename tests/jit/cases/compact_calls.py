@@ -221,7 +221,6 @@ CASES = [
     ('tracer_sees', "[(10,)]", {}),
     ('threads', "[(300,)]",
      {'objects': 'threads allocate as they are scheduled',
-      'leaks': 'at this switch interval the eval_breaker paths compiled during '
-               'the rounds depend on the threads\' timing, and a release '
-               'build can\'t run the rounds again when they do'}),
+      'release_leaks': 'at this switch interval, what compiles during the '
+                       'rounds depends on the threads\' timing'}),
 ]
