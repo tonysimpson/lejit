@@ -43,8 +43,7 @@ struct co_report_s {
 };
 
 /* the loop heads a generator compiled into its consumer's loop can have
-   (inlinable_generator): no more than its weight allows
-   (INLINE_MAXIMUM_WEIGHT) */
+   (inlinable_generator); one with more is not compiled in */
 #define INLINE_PAUSE_HEADS 16
 
 typedef struct report_s {
@@ -146,6 +145,10 @@ psyco_report_free(co_report_t *whole)
    most this many instructions that are not "light" (produce little or no
    code). A global read may be inlined. */
 #define INLINE_MAXIMUM_WEIGHT 16
+/* the most a generator compiled into its consumer's loop may weigh, as
+   INLINE_MAXIMUM_WEIGHT counts: its steps are compiled only where it
+   pauses, not into each caller (nqueens' permutations weighs 82) */
+#define INLINE_GENERATOR_WEIGHT 128
 /* the most places a generator compiled into its consumer's loop can pause
    at, the consumer's loop being compiled once for each */
 #define INLINE_MAXIMUM_PLACES 8
@@ -1225,7 +1228,7 @@ flow_successors(le_code_t c, int unit, int next[2])
    throw()'s into a yield from (an inlined frame keeps no blocks, and its
    exceptions go straight to its caller), no break or continue, and no
    yield from but of a call (yield_from_of_call), and none where there is
-   no SEND; no heavier than a function LeJIT inlines, with at most
+   no SEND; no heavier than INLINE_GENERATOR_WEIGHT, with at most
    INLINE_MAXIMUM_PLACES places it can pause at.
    An inlined frame has no merge points (psyco_inline_merge_points), so a
    step that comes back to a loop head it has passed ends there
@@ -1333,7 +1336,7 @@ inlinable_generator(PyCodeObject *co, le_code_t c, report_t *report)
         pos = in.next;
     }
     /* the consumer's loop is compiled once per place */
-    if (yields == 0 || weight > INLINE_MAXIMUM_WEIGHT ||
+    if (yields == 0 || weight > INLINE_GENERATOR_WEIGHT ||
         places > INLINE_MAXIMUM_PLACES) {
         PyMem_Free(work);
         report->inline_heads = 0;

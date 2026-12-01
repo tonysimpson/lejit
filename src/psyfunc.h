@@ -123,6 +123,23 @@ EXTERNFN int
 psyco_gen_inline_places_here(PsycoObject *po);
 EXTERNFN vinfo_t **
 psyco_gen_inline_local(vinfo_t *vgen, int k);
+/* zip(), enumerate() and map() over pending generators, which a for loop
+   steps as its own (psyfunc.c:psyco_iter_over_next) */
+EXTERNFN bool
+PsycoIterOver_Check(vinfo_t *v);
+EXTERNFN int
+PsycoIterOver_Count(vinfo_t *v);
+EXTERNFN vinfo_t **
+PsycoIterOver_Item(vinfo_t *v, int k);
+EXTERNFN vinfo_t **
+PsycoIterOver_Extra(vinfo_t *v);
+EXTERNFN int
+psyco_iter_over_new(PsycoObject *po, PyTypeObject *tp, vinfo_t *vargs,
+                    vinfo_t **out);
+EXTERNFN int
+psyco_iter_over_next(PsycoObject *po, vinfo_t *v, vinfo_t **out);
+EXTERNFN bool
+psyco_iter_over_can_go_interpreted(vinfo_t *v);
 /* compiled code's step of the generator 'vgen', as a for loop's */
 EXTERNFN vinfo_t *
 psyco_gen_step(PsycoObject *po, vinfo_t *vgen);

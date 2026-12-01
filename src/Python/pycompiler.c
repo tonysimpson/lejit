@@ -6113,6 +6113,16 @@ let_inline_frame_go(PsycoObject *po, bool test, bool paused)
     return true;
 }
 
+DEFINEFN bool
+psyco_inline_frame_go(PsycoObject *po)
+{
+    bool paused = po->pr.inline_left == INLINE_LEFT_PAUSED;
+    if (!po->pr.inline_left)
+        return true;
+    po->pr.inline_left = 0;
+    return let_inline_frame_go(po, true, paused);
+}
+
 static int
 resume_if_tracing(PsycoObject *po, int next_instr, int *unwound)
 {
@@ -6170,6 +6180,8 @@ psyco_can_go_interpreted(PsycoObject *po)
        there (psyfunc.c:psyco_gen_inline_compute) */
     for (i = 0; i < nstack; i++)
         if (is_pseudo_exception_tuple(stack_a[i]) ||
+            (PsycoIterOver_Check(stack_a[i]) &&
+             !psyco_iter_over_can_go_interpreted(stack_a[i])) ||
             (PsycoInlineGen_Check(stack_a[i]) &&
              (PsycoInlineGen_Place(stack_a[i]) < 0 ||
               psyco_gen_inline_at_loop(stack_a[i]))))
@@ -8639,14 +8651,18 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
             goto fine;
 
         case FOR_ITER: {
-            /* a generator compiled into the loop */
-            int inlined = psyco_gen_inline_next(
-                po, LE_HAS_GET_ITER_INDEX ? NTOP(2) : TOP(), &v);
+            /* a generator compiled into the loop, or a zip, enumerate
+               or map over generators */
+            vinfo_t *iter = LE_HAS_GET_ITER_INDEX ? NTOP(2) : TOP();
+            int inlined = PsycoIterOver_Check(iter)
+                              ? psyco_iter_over_next(po, iter, &v)
+                              : psyco_gen_inline_next(po, iter, &v);
             if (inlined < 0)
                 break;
             if (inlined == 0)
-                v = PsycoIter_Next(po,
-                                   LE_HAS_GET_ITER_INDEX ? NTOP(2) : TOP());
+                v = PsycoIter_Next(po, iter);
+            if (inlined == 3)
+                inlined = 0; /* stepped as PsycoIter_Next steps */
             if (inlined == 1 || (inlined == 0 && v != NULL)) {
                 /* iterator not exhausted */
                 PUSH(v);
