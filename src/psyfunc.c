@@ -2069,8 +2069,11 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         }
         refused = direct_call_refused(po, vts, co);
         /* ceval tests eval_breaker as the callee's frame starts, and a
-           direct call skips that test: with an event flagged it is the real
-           call instead, whose entry handles the event (LeCode_Run). Frames
+           direct call skips that test: with an event flagged that can't
+           raise (a GC run, a GIL drop) it is handled here, holding this
+           frame's compact instances, and the call stays direct; with any
+           other it is the real call instead, whose entry handles the
+           event (LeCode_Run), and which makes the arguments real. Frames
            inlined in an inlined frame aren't tested: their group is, as
            its outermost starts, so an event waits at most for the
            group. */
@@ -2079,8 +2082,18 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
             condition_code_t cc = le_eval_breaker_test_on(po, vts);
             if (cc == CC_ERROR)
                 entered = false;
-            else
-                refused = runtime_condition_f(po, cc);
+            else if (runtime_condition_f(po, cc)) {
+                vinfo_t *handled =
+                    psyco_generic_call(po, le_eval_breaker_handle_quiet,
+                                       CfReturnTypeInt | CfPyErrIfNeg, "");
+                cc =
+                    handled == NULL ? CC_ERROR : integer_non_null(po, handled);
+                vinfo_xdecref(handled, po);
+                if (cc == CC_ERROR)
+                    entered = false;
+                else
+                    refused = !runtime_condition_t(po, cc);
+            }
         }
 #if LE_STACK_SEGMENTS
         /* with the stack low, the real call instead, on a segment */
