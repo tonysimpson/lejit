@@ -1453,7 +1453,7 @@ PsycoObject_FromCode(PyCodeObject *co, PyObject *globals, PyObject *builtins,
 }
 
 /* A resumable generator's body entered at 'next_instr' (eval_hook.c:
-   LeGen_Run), given its frame, borrowed, and the value sent, owned, which
+   face_run), given its frame, borrowed, and the value sent, owned, which
    is on top of the 'nstack' stack items under it. Every local, cell, free
    variable and stack item starts as the frame's own word
    (pycompiler.c:psyco_frame_word), read where the code uses it, so the

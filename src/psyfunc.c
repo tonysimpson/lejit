@@ -2536,20 +2536,20 @@ typedef __typeof__(*((PyThreadState *)0)->cframe) le_gen_cframe_t;
 #define TSTATE_exc_info FMUT(DEF_FIELD(PyThreadState, exc_info, NO_PREV_FIELD))
 #define TSTATE_frame FMUT(DEF_FIELD(PyThreadState, frame, NO_PREV_FIELD))
 #endif
-/* a code's table of direct entries (psyco.h:le_gen_direct_t) */
-#define DIRECT_globals FMUT(DEF_FIELD(le_gen_direct_t, globals, NO_PREV_FIELD))
-#define DIRECT_builtins \
-    FMUT(DEF_FIELD(le_gen_direct_t, builtins, NO_PREV_FIELD))
-/* by le_gen_direct_index less one: the place's unit */
-#define DIRECT_entries       \
+/* a code's layout (psyco.h:le_gen_layout_t) */
+#define LAYOUT_globals FMUT(DEF_FIELD(le_gen_layout_t, globals, NO_PREV_FIELD))
+#define LAYOUT_builtins \
+    FMUT(DEF_FIELD(le_gen_layout_t, builtins, NO_PREV_FIELD))
+/* by le_gen_layout_index less one: the place's unit */
+#define LAYOUT_entries       \
     FMUT(DEF_ARRAY(code_t *, \
-                   offsetof(le_gen_direct_t, entries) + sizeof(code_t *)))
+                   offsetof(le_gen_layout_t, entries) + sizeof(code_t *)))
 
 /* What a step reads and writes of a generator, or of a virtual one's
    record (mechanisms/frames.h:le_gen_record_t), which keeps the same
-   fields; and what ends a step that didn't pause in the usual way. The
-   fields of the frame (globals, builtins, locals) are read on the frame's
-   base (gen_frame_base). */
+   fields; both end a step that didn't pause in the usual way with
+   le_gen_step_end and its two forms. The fields of the frame (globals,
+   builtins, locals) are read on the frame's base (gen_frame_base). */
 struct gen_layout {
     defield_t exc_previous, locals, globals, builtins;
 #if LE_HAS_INTERPRETER_FRAME
@@ -2557,12 +2557,8 @@ struct gen_layout {
     long frame_ofs;
 #endif
     long exc_ofs;
-    void *end, *send_end, *send_status;
 };
 static struct gen_layout gen_layout, record_layout;
-/* a record's word that names the record its yield from steps, or its
-   chain's top while a chain's step runs it (eval_hook.c) */
-#define GEN_chain FMUT(DEF_FIELD(PyGenObject, gi_weakreflist, NO_PREV_FIELD))
 #if LE_HAS_INTERPRETER_FRAME
 /* a record's words, as its frame's */
 #define REC_words                                                 \
@@ -2571,30 +2567,20 @@ static struct gen_layout gen_layout, record_layout;
 static void
 gen_layouts_init(void)
 {
-    struct gen_layout g = {GEN_exc_previous,
-                           GEN_locals,
-                           GEN_globals,
-                           GEN_builtins,
-                           GEN_frame_state,
-                           GEN_place,
-                           GEN_previous,
+    struct gen_layout g = {
+        GEN_exc_previous, GEN_locals,
+        GEN_globals,      GEN_builtins,
+        GEN_frame_state,  GEN_place,
+        GEN_previous,
 #if LE_HAS_FRAME_STACKREFS
-                           GEN_stackpointer,
+        GEN_stackpointer,
 #else
-                           GEN_stacktop,
+        GEN_stacktop,
 #endif
-                           LE_GEN_FRAME_OFS,
-                           offsetof(PyGenObject, gi_exc_state),
-                           (void *)le_gen_direct_end,
-                           (void *)le_gen_direct_send_end,
-                           (void *)le_gen_direct_send_status};
-    /* a record is laid out as a generator: only the ends differ */
-    struct gen_layout r = g;
-    r.end = (void *)le_gen_record_end;
-    r.send_end = (void *)le_gen_record_send_end;
-    r.send_status = (void *)le_gen_record_send_status;
+        LE_GEN_FRAME_OFS, offsetof(PyGenObject, gi_exc_state)};
+    /* a record is laid out as a generator */
     gen_layout = g;
-    record_layout = r;
+    record_layout = g;
 }
 
 /* the base the fields of the frame of 'vobj', a generator or record, are
@@ -2613,14 +2599,8 @@ static void
 gen_layouts_init(void)
 {
     /* a record is a generator, its runs ended as a generator's */
-    struct gen_layout g = {GEN_exc_previous,
-                           FO_locals,
-                           FO_globals,
-                           FO_builtins,
-                           offsetof(PyGenObject, gi_exc_state),
-                           (void *)le_gen_direct_end,
-                           (void *)le_gen_direct_send_end,
-                           (void *)le_gen_direct_send_status};
+    struct gen_layout g = {GEN_exc_previous, FO_locals, FO_globals,
+                           FO_builtins, offsetof(PyGenObject, gi_exc_state)};
     gen_layout = g;
     record_layout = g;
 }
@@ -2713,12 +2693,12 @@ gen_current_frame(PsycoObject *po, vinfo_t *vts)
 }
 #endif
 
-/* the entry in the table 't' at 'vindex' (le_gen_direct_index), tested:
+/* the entry in the table 't' at 'vindex' (le_gen_layout_index), tested:
    1 with it in '*ventry' if there is one, 0 if none, -1 on error */
 static int
 gen_entry_at(PsycoObject *po, vinfo_t *vt, vinfo_t *vindex, vinfo_t **ventry)
 {
-    vinfo_t *ve = psyco_get_field_array(po, vt, DIRECT_entries, vindex);
+    vinfo_t *ve = psyco_get_field_array(po, vt, LAYOUT_entries, vindex);
     int r;
     if (ve == NULL)
         return -1;
@@ -2731,7 +2711,7 @@ gen_entry_at(PsycoObject *po, vinfo_t *vt, vinfo_t *vindex, vinfo_t **ventry)
     return 1;
 }
 
-/* le_gen_direct_index less one, as DIRECT_entries is indexed, of the
+/* le_gen_layout_index less one, as LAYOUT_entries is indexed, of the
    frame whose base is 'vbase' (gen_frame_base), of code 'co' */
 static vinfo_t *
 gen_direct_index(PsycoObject *po, PyCodeObject *co, vinfo_t *vbase)
@@ -2785,7 +2765,7 @@ gen_value_test(PsycoObject *po, vinfo_t *vg, vinfo_t *vgen, defield_t df,
    isn't the code being compiled. A record already made ('vgen' laid out
    as a record) has its globals and builtins untested: vgen_start made it
    only for the table's, which the table keeps
-   (eval_hook.c:le_gen_direct_clear), and a frame's never change. */
+   (eval_hook.c:le_gen_layout_clear), and a frame's never change. */
 static int
 gen_run_tests(PsycoObject *po, PyCodeObject *co, vinfo_t *vt, vinfo_t *vts,
               vinfo_t *vgen, const struct gen_layout *L, vinfo_t *vg,
@@ -2814,8 +2794,8 @@ gen_run_tests(PsycoObject *po, PyCodeObject *co, vinfo_t *vt, vinfo_t *vts,
     }
     if (L == &record_layout && vg == NULL)
         return 0;
-    tg = psyco_get_field(po, vt, DIRECT_globals);
-    tb = psyco_get_field(po, vt, DIRECT_builtins);
+    tg = psyco_get_field(po, vt, LAYOUT_globals);
+    tb = psyco_get_field(po, vt, LAYOUT_builtins);
     r = tg == NULL || tb == NULL
             ? -1
             : gen_value_test(po, vg, vgen, L->globals, tg, Py_NE);
@@ -2830,14 +2810,14 @@ gen_run_tests(PsycoObject *po, PyCodeObject *co, vinfo_t *vt, vinfo_t *vts,
    generator's record, 'vgen' (laid out as 'L') of code 'co', whose table
    is 't', on the thread state 'vts': 1 if all pass, with the entry to
    call in '*ventry' and the frame's base (gen_frame_base) in '*vbase', 0
-   for the step's fallback instead (anything gen_send_ex2 or le_gen_to_run
+   for the step's fallback instead (anything gen_send_ex2 or face_step
    would do other than run the entry: the generator running or finished,
    or not started when the value sent may not be None, frame locals made,
    gen_run_tests, no entry compiled yet), -1 on error. 'resumed' as for
    gen_run_tests. */
 static int
 gen_step_tests(PsycoObject *po, const struct gen_layout *L, vinfo_t *vgen,
-               PyCodeObject *co, le_gen_direct_t *t, vinfo_t *vts,
+               PyCodeObject *co, le_gen_layout_t *t, vinfo_t *vts,
                bool sends_any, bool resumed, vinfo_t **vbase, vinfo_t **ventry)
 {
     vinfo_t *vt, *vindex, *vb;
@@ -2970,7 +2950,7 @@ record_frees_put(PsycoObject *po, vinfo_t *vwords, vinfo_t *vfunc,
    generator is made real), -1 on error. */
 static int
 vgen_start(PsycoObject *po, vinfo_t *vgen, PyCodeObject *co,
-           le_gen_direct_t *t, vinfo_t *vts, vinfo_t **ventry)
+           le_gen_layout_t *t, vinfo_t *vts, vinfo_t **ventry)
 {
     vinfo_t *vfunc = vgen->array->items[iGENEXPR_FUNC];
     vinfo_t *vglobals = vgen->array->items[iGENEXPR_GLOBALS];
@@ -3175,11 +3155,8 @@ loop_has_no_yield(PsycoObject *po)
 static int
 record_iter_send(PyObject *rec, PyObject *v, PyObject *out[])
 {
-    PyObject *gen;
+    PyObject *gen = le_gen_record_real(rec);
     int r;
-    if (rec == le_gen_chain_ended)
-        return le_gen_chain_take(out);
-    gen = le_gen_record_real(rec);
     if (gen == NULL)
         return -1;
     r = le_iter_send(gen, v, out);
@@ -3357,14 +3334,14 @@ PyAPI_FUNC(int) _PyGen_FetchStopIterationValue(PyObject **);
 /* The rest of a step of the generator 'gen' of 'asend' that compiled code
    (NULL for a virtual one) made itself and whose run didn't pause at a
    yield in compiled code
-   (le_gen_direct_send_status), then what asend() and the await make of
+   (le_gen_step_send_status), then what asend() and the await make of
    it, as le_iter_send would: an async generator that returns raises
    StopAsyncIteration */
 static int
 le_asend_end(PyThreadState *ts, PyObject *gen, PyObject *result,
              PyObject *asend, PyObject *out[])
 {
-    int r = le_gen_direct_send_status(ts, gen, result, out);
+    int r = le_gen_step_send_status(ts, gen, result, out);
     if (r > 0)
         return le_asend_unwrap(gen, asend, out[0], out);
     if (r == 0)
@@ -3388,258 +3365,14 @@ le_asend_end(PyThreadState *ts, PyObject *gen, PyObject *result,
    nothing run since. A held record is only ever in a word of a paused
    record's frame, under the value of the yield from that steps it; only
    compiled code resumes such a frame, at that yield, which goes straight
-   back to the send, or C stepping the chain the frame is in at its
-   innermost (eval_hook.c:le_gen_chain_send_status), after the step of the
-   chain's top tested them for that top's code (and the walk, sys.
-   monitoring's tools of each level's). (ceval doesn't test eval_breaker
-   after a yield from either.) Not in a frame inlined into the one being
+   back to the send. (ceval doesn't test eval_breaker after a yield from
+   either.) Not in a frame inlined into the one being
    compiled. */
 static bool
 resumed_with_tests(PsycoObject *po)
 {
     return !po->pr.inline_depth &&
            psyco_generator_mode(po) == GENEXPR_RESUMABLE;
-}
-
-/* A chain's innermost stepped by compiled code (gen_send): the record
-   'vtop' the step was of, of code 'co', and the thread's recursion count
-   before le_gen_chain_enter counted the levels above. Where 'mixed', the
-   levels' code is not all co. Where 'ended', the innermost ended and the
-   level stepped is its parent, sent its outcome
-   (le_gen_chain_ended_status). */
-struct chain_step {
-    vinfo_t *vtop, *vcount;
-    PyCodeObject *co;
-    bool mixed, ended;
-};
-
-static vinfo_t *
-gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
-         vinfo_array_t *out, int through_c, vinfo_t *vasend,
-         const struct chain_step *chain);
-
-/* the step of the record 'vobj' whose word says it steps a chain, as
-   le_gen_chain_send_status makes it, on the thread state 'vts': as
-   gen_send */
-static vinfo_t *
-gen_chain_step(PsycoObject *po, vinfo_t *vts, vinfo_t *vobj, vinfo_t *varg,
-               vinfo_array_t *out)
-{
-    vinfo_t *vsent =
-        varg != NULL ? (vinfo_incref(varg), varg) : psyco_vi_None();
-    vinfo_t *v;
-    if (out != NULL)
-        v = psyco_generic_call(po, le_gen_chain_send_status,
-                               CfReturnTypeInt | CfPyErrIfNeg, "vvvA", vts,
-                               vobj, vsent, out);
-    else if (varg != NULL)
-        v = psyco_generic_call(po, le_gen_chain_send, CfCommonNewRefPyObject,
-                               "vvv", vts, vobj, vsent);
-    else
-        v = psyco_generic_call(po, le_gen_chain_next, CfCommonIterNext, "vvv",
-                               vts, vobj, vsent);
-    vinfo_decref(vsent, po);
-    return v;
-}
-
-/* While a chain's step is compiled, the top record's vinfo holds its
-   innermost, the count before the step, the top's code and, where the
-   levels' code differs, a mark: so that the innermost's code can be
-   promoted, the promotion compiling the step again from there (gen_send).
-   No field of a run-time record is kept at these indices: only its type
-   and code are. */
-#define iGEN_CHAIN_INNER (iGEN_CODE + 8)
-#define iGEN_CHAIN_COUNT (iGEN_CHAIN_INNER + 1)
-#define iGEN_CHAIN_CODE (iGEN_CHAIN_INNER + 2)
-#define iGEN_CHAIN_MIXED (iGEN_CHAIN_INNER + 3)
-
-/* the step of 'chain' compiled, or failed other than by the promotion
-   of its innermost's code (whose compile goes on from it): the top's
-   vinfo no longer holds it (gen_chain_inner) */
-static void
-chain_compiled(PsycoObject *po, const struct chain_step *chain)
-{
-    if (PycException_Occurred(po) && is_virtualtime(po->pr.exc->source) &&
-        psyco_vsource_is_promotion(po->pr.exc->source))
-        return;
-    vinfo_setitem(po, chain->vtop, iGEN_CHAIN_INNER, NULL);
-    vinfo_setitem(po, chain->vtop, iGEN_CHAIN_COUNT, NULL);
-    vinfo_setitem(po, chain->vtop, iGEN_CHAIN_MIXED, NULL);
-    vinfo_setitem(po, chain->vtop, iGEN_CHAIN_CODE, NULL);
-}
-
-/* The step of the record 'vtop' of code 'co' whose word says it steps a
-   chain, made at the chain's innermost (le_gen_chain_enter) by a direct
-   call, as gen_send steps a record a frame word holds, where it has
-   compiled code; else from C. With the innermost already in vtop's vinfo,
-   the step goes on from there. As gen_send. */
-static vinfo_t *
-gen_chain_inner(PsycoObject *po, vinfo_t *vts, vinfo_t *vtop, PyCodeObject *co,
-                vinfo_t *varg, PyCFunction send, vinfo_array_t *out,
-                int through_c)
-{
-    struct chain_step chain = {vtop, NULL, co, false, false};
-    vinfo_t *vinner = vinfo_getitem(vtop, iGEN_CHAIN_INNER), *v;
-    if (vinner != NULL) {
-        chain.co = (PyCodeObject *)CompileTime_Get(
-                       vinfo_getitem(vtop, iGEN_CHAIN_CODE)->source)
-                       ->value;
-        chain.vcount = vinfo_getitem(vtop, iGEN_CHAIN_COUNT);
-        chain.mixed = vinfo_getitem(vtop, iGEN_CHAIN_MIXED) != NULL;
-        v = gen_send(po, vinner, varg, send, out, through_c, NULL, &chain);
-        chain_compiled(po, &chain);
-        return v;
-    }
-    chain.vcount = psyco_get_field(po, vts, TSTATE_depth);
-    if (chain.vcount == NULL)
-        return NULL;
-    vinner = psyco_generic_call(po, le_gen_chain_enter,
-                                CfReturnTypePtr | CfNoPython | CfNoBlock, "vv",
-                                vts, vtop);
-#if LE_HAS_MONITORING
-    if (vinner != NULL) {
-        vinfo_t *vmask = vinfo_new(CompileTime_New(LE_GEN_CHAIN_MIXED));
-        int r;
-        v = integer_and(po, vinner, vmask);
-        vinfo_decref(vmask, po);
-        r = v == NULL ? -1 : gen_test(po, integer_NON_NULL(po, v));
-        if (r != 0) {
-            vmask = vinfo_new(CompileTime_New(~(long)LE_GEN_CHAIN_MIXED));
-            v = r < 0 ? NULL : integer_and(po, vinner, vmask);
-            vinfo_decref(vmask, po);
-            vinfo_decref(vinner, po);
-            vinner = v;
-            chain.mixed = true;
-        }
-    }
-#endif
-    if (vinner == NULL) {
-        vinfo_decref(chain.vcount, po);
-        return NULL;
-    }
-    Psyco_AssertType(po, vinner, &le_gen_record_type);
-    vinfo_setitem(po, vtop, iGEN_CHAIN_INNER, vinner);
-    vinfo_setitem(po, vtop, iGEN_CHAIN_COUNT, chain.vcount);
-    vinfo_setitem(po, vtop, iGEN_CHAIN_CODE,
-                  vinfo_new(CompileTime_New((long)co)));
-    if (chain.mixed)
-        vinfo_setitem(po, vtop, iGEN_CHAIN_MIXED, psyco_vi_One());
-    v = gen_send(po, vinner, varg, send, out, through_c, NULL, &chain);
-    chain_compiled(po, &chain);
-    return v;
-}
-
-/* the code of every level of 'chain', or 0 where they differ, for
-   eval_hook.c */
-static long
-chain_one(const struct chain_step *chain)
-{
-    return chain->mixed ? 0 : (long)chain->co;
-}
-
-/* the thread's recursion count put back as it was before 'chain''s
-   step counted its levels */
-static bool
-chain_count_back(PsycoObject *po, vinfo_t *vts, const struct chain_step *chain)
-{
-    return psyco_put_field(po, vts, TSTATE_depth, chain->vcount);
-}
-
-/* The innermost 'vobj' of 'chain' ended its run with 'vresult': its
-   parent stepped by a direct call where le_gen_chain_ended_status says it
-   can be, its outcome sent, as gen_send steps the innermost; else the
-   outcome of the whole step. As gen_send. */
-static vinfo_t *
-gen_chain_parent(PsycoObject *po, vinfo_t *vts, vinfo_t *vobj,
-                 vinfo_t *vresult, vinfo_t *varg, PyCFunction send,
-                 vinfo_array_t *out, int through_c,
-                 const struct chain_step *chain)
-{
-    vinfo_array_t *got = array_new(1);
-    vinfo_t *vst, *vgot, *v;
-    int r;
-    vst = psyco_generic_call(
-        po, le_gen_chain_ended_status, CfReturnTypeInt | CfPyErrIfNeg,
-        "vvvvlA", vts, chain->vtop, vobj, vresult, chain_one(chain), got);
-    vgot = got->items[0];
-    array_release(got);
-    if (vst == NULL)
-        return NULL;
-    r = gen_test(po, integer_cmp_i(po, vst, LE_GEN_CHAIN_PARENT, Py_NE));
-    if (r == 0) {
-        struct chain_step parent = *chain;
-        parent.ended = true;
-        /* borrowed: its holder still holds it */
-        vgot->source = remove_rtref(vgot->source);
-        Psyco_AssertType(po, vgot, &le_gen_record_type);
-        v = gen_send(po, vgot, varg, send, out, through_c, NULL, &parent);
-        vinfo_decref(vgot, po);
-    }
-    else if (r < 0) {
-        vinfo_decref(vgot, po);
-        v = NULL;
-    }
-    else if (out != NULL) {
-        /* the step's own outcome */
-        out->items[0] = vgot;
-        vinfo_incref(vst);
-        v = vst;
-    }
-    else {
-        consume_reference(po, vgot);
-        v = psyco_generic_call(
-            po, le_gen_chain_outcome,
-            varg != NULL ? CfCommonNewRefPyObject : CfCommonIterNext, "vvl",
-            vst, vgot, (long)(varg != NULL));
-        vinfo_decref(vgot, po);
-    }
-    vinfo_decref(vst, po);
-    return v;
-}
-
-/* After the innermost 'vobj' of 'chain', of code 'co', paused: its word's
-   tag (le_gen_chain_enter) taken off where its pause left it, and whether
-   the rest is le_gen_chain_yielded's: a frame walk marked levels, or a
-   tool may want their yields (eval_hook.c:chain_traced). 1, 0, or -1. */
-static int
-chain_paused(PsycoObject *po, vinfo_t *vts, vinfo_t *vobj, PyCodeObject *co,
-             const struct chain_step *chain)
-{
-    vinfo_t *vw = psyco_get_field(po, vobj, GEN_chain), *vone, *vbit, *v;
-    bool ok;
-    int r;
-    if (vw == NULL)
-        return -1;
-    /* the word less its tag where the tag is set: w & ((w & 1) - 1) */
-    vone = vinfo_new(CompileTime_New(LE_GEN_CHAIN_TOP));
-    vbit = integer_and(po, vw, vone);
-    vinfo_decref(vone, po);
-    v = vbit == NULL ? NULL : integer_add_i(po, vbit, -1, true);
-    vinfo_xdecref(vbit, po);
-    vbit = v == NULL ? NULL : integer_and(po, vw, v);
-    vinfo_xdecref(v, po);
-    vinfo_decref(vw, po);
-    ok = vbit != NULL && psyco_put_field(po, vobj, GEN_chain, vbit);
-    vinfo_xdecref(vbit, po);
-    if (!ok)
-        return -1;
-    if (chain->mixed)
-        return 1;
-    if ((r = gen_test(
-             po, psyco_int32_nonzero_at(po, &psyco_gen_chain_marks))) != 0 ||
-        (r = gen_test(po, le_tracing_test(po, vts, co))) != 0)
-        return r;
-#if LE_HAS_MONITORING
-    /* every level's code is co: a tool of its own (chain_traced) */
-    v = vinfo_new(CompileTime_New((long)&co->_co_monitoring));
-    vw = psyco_get_field_offset(po, v, FMUT(DEF_ARRAY(long, 0)), 0);
-    vinfo_decref(v, po);
-    if (co != po->pr.co && !is_respawning(po))
-        psyco_owner_pin((PyObject *)co);
-    return runtime_NON_NULL_f(po, vw);
-#else
-    return 0;
-#endif
 }
 
 /* Whether ceval counts the frame of this step of a generator without
@@ -3673,18 +3406,18 @@ step_enter(PsycoObject *po, vinfo_t *vts, int through_c, bool untested)
 }
 
 /* Compiled code's step of the generator 'vgen' (next(), a for loop, or
-   send(varg) when 'varg' isn't NULL), which gen_send_ex2 would run
-   compiled (eval_hook.c:le_gen_iternext): a direct call of the compiled
-   entry at the frame's place, doing what gen_send_ex2 and ceval's
+   send(varg) when 'varg' isn't NULL): the one step, as the eval hook makes
+   it for a face (eval_hook.c:face_step) but made here: a direct call of the
+   compiled entry at the frame's place, doing what gen_send_ex2 and ceval's
    FOR_ITER_GEN do around the run, inline. The frame is linked to the
    thread's innermost and the generator's exception state into the
    thread's, but the frame isn't pushed: the call's record says the body
    runs on it (Python/frames.h:on_gen_frame), so that the frame walk finds
    it there. A pending generator's first step makes it a virtual one
    (vgen_start) and a virtual one's steps run on its record the same way.
-   Anything else is le_gen_iternext's, or for send() the C function 'send'
-   (gen_send), on the real generator. A record a frame word holds
-   (yield_resumable), known by its type, is stepped as a virtual one's,
+   Anything else is the generator type's tp_iternext's, or for send() the
+   C function 'send' (gen_send), on the real generator. A record a frame word
+   holds (yield_resumable), known by its type, is stepped as a virtual one's,
    its fallback on its real generator. With 'out', for yield from's SEND,
    the result is an int, as le_iter_send's: 1 with what the body yielded
    in out's item, 0 with what it returned. 'through_c' how CPython runs the
@@ -3692,8 +3425,7 @@ step_enter(PsycoObject *po, vinfo_t *vts, int through_c, bool untested)
    run it. */
 static vinfo_t *
 gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
-         vinfo_array_t *out, int through_c, vinfo_t *vasend,
-         const struct chain_step *chain)
+         vinfo_array_t *out, int through_c, vinfo_t *vasend)
 {
     const struct gen_layout *L = &gen_layout;
     PyCodeObject *co = NULL;
@@ -3702,7 +3434,7 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     vinfo_t *vprevious = NULL;
     PyObject *o;
     le_code_extra_t *x;
-    le_gen_direct_t *t;
+    le_gen_layout_t *t;
     stack_frame_info_t *finfo;
     Source sources[2];
     bool sends_any;
@@ -3713,20 +3445,6 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
 #endif
     if (!PsycoInstance_MakeReal(po))
         return NULL;
-    if (chain == NULL && vasend == NULL && !PsycoGenexpr_Check(vgen)) {
-        /* a chain's step whose innermost's code was just promoted: the
-           top's tests and the walk ran already */
-        vinfo_t *vtop =
-            PsycoVgen_Check(vgen) ? vgen->array->items[iVGEN_RECORD] : vgen;
-        if (vtop != NULL && vinfo_getitem(vtop, iGEN_CHAIN_INNER) != NULL) {
-            vts = le_tstate_load(po);
-            v = vts == NULL ? NULL
-                            : gen_chain_inner(po, vts, vtop, NULL, varg, send,
-                                              out, through_c);
-            vinfo_xdecref(vts, po);
-            return v;
-        }
-    }
     if (PsycoGenexpr_Check(vgen) || PsycoVgen_Check(vgen)) {
         co = pending_code(vgen);
         /* a generator's body pausing would make one it steps real at
@@ -3748,7 +3466,7 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
         else
             L = &record_layout;
     }
-    else if ((out != NULL || chain != NULL) && is_runtime(vgen->source) &&
+    else if (out != NULL && is_runtime(vgen->source) &&
              Psyco_KnownType(vgen) == &le_gen_record_type) {
         L = &record_layout;
         held = true;
@@ -3761,22 +3479,7 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     sends_any = varg != NULL &&
                 !(is_compiletime(varg->source) &&
                   CompileTime_Get(varg->source)->value == (long)Py_None);
-    if (chain != NULL && chain->ended) {
-        /* the top's code, tested: a promotion would compile the step again
-           from the top's innermost */
-        vcode = code_of(po, vgen, GEN_code_word);
-        r = vcode == NULL
-                ? -1
-                : gen_test(po,
-                           integer_cmp_i(po, vcode, (long)chain->co, Py_NE));
-        vinfo_xdecref(vcode, po);
-        if (r < 0)
-            return NULL;
-        if (r > 0)
-            goto generic;
-        co = chain->co;
-    }
-    else if (L == &gen_layout || held) {
+    if (L == &gen_layout || held) {
         vcode = code_of(po, vgen, GEN_code_word);
         if (vcode == NULL)
             return NULL;
@@ -3792,7 +3495,7 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
         PyErr_Clear(); /* out of memory */
         goto generic;
     }
-    if ((t = le_gen_direct_table(co, x)) == NULL)
+    if ((t = le_gen_layout_of(co, x)) == NULL)
         goto generic;
 
     vts = le_tstate_load(po);
@@ -3807,8 +3510,7 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
         if (PsycoVgen_Check(vgen))
             vobj = vgen->array->items[iVGEN_RECORD];
         r = gen_step_tests(po, L, vobj, co, t, vts, sends_any && may_be_new,
-                           held && (chain != NULL || resumed_with_tests(po)),
-                           &vbase, &ventry);
+                           held && resumed_with_tests(po), &vbase, &ventry);
     }
     if (r == 1 && vbase == NULL) {
         /* a new virtual generator's: its record's frame */
@@ -3818,7 +3520,7 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     }
 #if LE_STACK_SEGMENTS
     /* with the stack low, the step through C instead, on a segment */
-    if (r == 1 && chain == NULL && through_c == LE_C_NONE &&
+    if (r == 1 && through_c == LE_C_NONE &&
         runtime_condition_f(po, psyco_stack_low(po))) {
         vinfo_decref(vts, po);
         vinfo_xdecref(ventry, po);
@@ -3827,46 +3529,9 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
         goto generic;
     }
 #endif
-    /* a record paused at a yield from that steps another record: the
-       chain is stepped at its innermost (eval_hook.c) */
-    if (r == 1 && chain == NULL && L == &record_layout && vasend == NULL &&
-        !PsycoGenexpr_Check(vgen) && (co->co_flags & CO_GENERATOR)) {
-        if (PsycoVgen_Check(vgen))
-            vobj = vgen->array->items[iVGEN_RECORD];
-        v = psyco_get_field(po, vobj, GEN_chain);
-        r = v == NULL ? -1 : gen_test(po, integer_cmp_i(po, v, 0, Py_NE));
-        vinfo_xdecref(v, po);
-        if (r != 0) {
-            vinfo_xdecref(ventry, po);
-            vinfo_xdecref(vbase, po);
-#if LE_HAS_SEND_GEN_SKIPS_RECURSION_TEST
-            /* the levels below the top resume untested, as SEND_GEN
-               resumes them (step_enter): the top's own test is here,
-               where its step makes one */
-            if (r > 0 && !step_skips_recursion_test(out, through_c, NULL)) {
-                condition_code_t cc = call_count_over(po, vts);
-                r = cc == CC_ERROR ? -1 : runtime_condition_f(po, cc) ? 0 : 1;
-                if (r == 0) {
-                    vinfo_decref(vts, po);
-                    goto generic;
-                }
-            }
-#endif
-            v = r < 0 ? NULL
-                      : gen_chain_inner(po, vts, vobj, co, varg, send, out,
-                                        through_c);
-            vinfo_decref(vts, po);
-            return v;
-        }
-        r = 1;
-    }
-    /* a chain's innermost, or its parent when it ended, is resumed by its
-       parent's yield from, or by the return into it */
     if (r == 1)
-        r = step_enter(
-            po, vts, through_c,
-            chain != NULL ? LE_HAS_SEND_GEN_SKIPS_RECURSION_TEST
-                          : step_skips_recursion_test(out, through_c, vasend));
+        r = step_enter(po, vts, through_c,
+                       step_skips_recursion_test(out, through_c, vasend));
     if (r <= 0) {
         vinfo_decref(vts, po);
         vinfo_xdecref(ventry, po);
@@ -3944,10 +3609,7 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     /* the value sent, as gen_send_ex2 sends it, and the frame. yield
        from's caller drops its value after the step, so a reference it
        owns alone is the one sent. */
-    if (chain != NULL && chain->ended)
-        vsent = psyco_vi_None(); /* its yield from takes the outcome kept */
-    else
-        vsent = varg != NULL ? (vinfo_incref(varg), varg) : psyco_vi_None();
+    vsent = varg != NULL ? (vinfo_incref(varg), varg) : psyco_vi_None();
     if (out != NULL && vsent == varg && varg->refcount == 2 &&
         has_rtref(varg->source))
         varg->source = remove_rtref(varg->source);
@@ -4002,21 +3664,7 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     if (r < 0)
         goto error_nov;
     if (r > 0) {
-        if (chain != NULL && !chain->ended)
-            v = gen_chain_parent(po, vts, vobj, vresult, varg, send, out,
-                                 through_c, chain);
-        else if (chain != NULL && out != NULL)
-            v = psyco_generic_call(po, le_gen_chain_end_status,
-                                   CfReturnTypeInt | CfPyErrIfNeg, "vvvvlA",
-                                   vts, chain->vtop, vobj, vresult,
-                                   chain_one(chain), out);
-        else if (chain != NULL)
-            v = psyco_generic_call(
-                po, le_gen_chain_end,
-                varg != NULL ? CfCommonNewRefPyObject : CfCommonIterNext,
-                "vvvvll", vts, chain->vtop, vobj, vresult, chain_one(chain),
-                (long)(varg != NULL));
-        else if (vasend != NULL) {
+        if (vasend != NULL) {
             vinfo_t *va = asend_arg(vasend);
             v = psyco_generic_call(po, le_asend_end,
                                    CfReturnTypeInt | CfPyErrIfNeg, "vvvvA",
@@ -4024,15 +3672,16 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
             vinfo_decref(va, po);
         }
         else if (out != NULL)
-            v = psyco_generic_call(po, L->send_status,
+            v = psyco_generic_call(po, le_gen_step_send_status,
                                    CfReturnTypeInt | CfPyErrIfNeg, "vvvA", vts,
                                    vobj, vresult, out);
         else if (varg != NULL)
-            v = psyco_generic_call(po, L->send_end, CfCommonNewRefPyObject,
-                                   "vvv", vts, vobj, vresult);
+            v = psyco_generic_call(po, le_gen_step_send_end,
+                                   CfCommonNewRefPyObject, "vvv", vts, vobj,
+                                   vresult);
         else
-            v = psyco_generic_call(po, L->end, CfCommonIterNext, "vvv", vts,
-                                   vobj, vresult);
+            v = psyco_generic_call(po, le_gen_step_end, CfCommonIterNext,
+                                   "vvv", vts, vobj, vresult);
         vinfo_decref(vts, po);
         vinfo_decref(vresult, po);
         vinfo_decref(vbase, po);
@@ -4044,17 +3693,8 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     if (v == NULL || !psyco_put_field(po, vts, TSTATE_exc_info, v))
         goto error;
     vinfo_decref(v, po);
-    if (chain != NULL) {
-        r = chain_count_back(po, vts, chain) ? 1 : -1;
-        if (r > 0)
-            r = chain_paused(po, vts, vobj, co, chain);
-        if (r < 0)
-            goto error_nov;
-    }
-    if (chain == NULL || r == 0) {
-        vinfo_decref(vts, po);
-        vts = NULL;
-    }
+    vinfo_decref(vts, po);
+    vts = NULL;
     if (!gen_put_i(po, vobj, L->exc_previous, 0))
         goto error_nov;
 #if LE_HAS_INTERPRETER_FRAME
@@ -4088,24 +3728,6 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
         return v;
     }
     vresult->source = add_rtref(vresult->source);
-    if (vts != NULL) {
-        /* the rest of the chain's step */
-        if (out != NULL)
-            v = psyco_generic_call(po, le_gen_chain_yielded_status,
-                                   CfReturnTypeInt | CfPyErrIfNeg, "vvvvlA",
-                                   vts, chain->vtop, vobj, vresult,
-                                   chain_one(chain), out);
-        else
-            v = psyco_generic_call(
-                po, le_gen_chain_yielded,
-                varg != NULL ? CfCommonNewRefPyObject : CfCommonIterNext,
-                "vvvvll", vts, chain->vtop, vobj, vresult, chain_one(chain),
-                (long)(varg != NULL));
-        vinfo_decref(vts, po);
-        vinfo_decref(vresult, po);
-        vinfo_decref(vobj, po);
-        return v;
-    }
     vinfo_decref(vobj, po);
     if (out != NULL) {
         out->items[0] = vresult;
@@ -4126,33 +3748,6 @@ error_nov:
     return NULL;
 
 generic:
-    if (chain != NULL && chain->ended) {
-        /* the parent's run from C, with its levels counted */
-        vts = le_tstate_load(po);
-        if (vts == NULL)
-            v = NULL;
-        else if (out != NULL)
-            v = psyco_generic_call(
-                po, le_gen_chain_resume_status, CfReturnTypeInt | CfPyErrIfNeg,
-                "vvvlA", vts, chain->vtop, vgen, chain_one(chain), out);
-        else
-            v = psyco_generic_call(
-                po, le_gen_chain_resume,
-                varg != NULL ? CfCommonNewRefPyObject : CfCommonIterNext,
-                "vvvll", vts, chain->vtop, vgen, chain_one(chain),
-                (long)(varg != NULL));
-        vinfo_xdecref(vts, po);
-        return v;
-    }
-    if (chain != NULL) {
-        /* the chain's step from C, which steps the innermost as it can */
-        vts = le_tstate_load(po);
-        v = vts == NULL || !chain_count_back(po, vts, chain)
-                ? NULL
-                : gen_chain_step(po, vts, chain->vtop, varg, out);
-        vinfo_xdecref(vts, po);
-        return v;
-    }
 #if LE_STACK_SEGMENTS
     if (as_direct && out != NULL)
         return psyco_generic_call(
@@ -4161,7 +3756,7 @@ generic:
             vasend != NULL ? vasend : vgen, varg, out);
     if (as_direct)
         return psyco_generic_call(po, le_call_as_direct, CfCommonIterNext,
-                                  "lv", (long)le_gen_iternext, vgen);
+                                  "lv", (long)PyGen_Type.tp_iternext, vgen);
 #endif
     if (out != NULL)
         return psyco_generic_call(po, held ? record_iter_send : le_iter_send,
@@ -4170,38 +3765,35 @@ generic:
     if (varg != NULL)
         return psyco_generic_call(po, send, CfCommonNewRefPyObject, "vv", vgen,
                                   varg);
-    return psyco_generic_call(po, le_gen_iternext, CfCommonIterNext, "v",
-                              vgen);
+    return psyco_generic_call(po, PyGen_Type.tp_iternext, CfCommonIterNext,
+                              "v", vgen);
 }
 
 DEFINEFN
 vinfo_t *
 psyco_gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send)
 {
-    return gen_send(po, vgen, varg, send, NULL, LE_C_SEND, NULL, NULL);
+    return gen_send(po, vgen, varg, send, NULL, LE_C_SEND, NULL);
 }
 
 DEFINEFN
 vinfo_t *
 psyco_gen_step(PsycoObject *po, vinfo_t *vgen)
 {
-    return gen_send(po, vgen, NULL, NULL, NULL, LE_C_NONE, NULL, NULL);
+    return gen_send(po, vgen, NULL, NULL, NULL, LE_C_NONE, NULL);
 }
 
 DEFINEFN
 vinfo_t *
 psyco_gen_next(PsycoObject *po, vinfo_t *vgen)
 {
-    return gen_send(po, vgen, NULL, NULL, NULL, LE_C_NEXT, NULL, NULL);
+    return gen_send(po, vgen, NULL, NULL, NULL, LE_C_NEXT, NULL);
 }
 
 DEFINEFN
 int
 le_iter_send(PyObject *iter, PyObject *v, PyObject *out[])
 {
-    /* a level of a chain that ended, become its generator (eval_hook.c) */
-    if (iter == le_gen_chain_ended)
-        return le_gen_chain_take(out);
 #if LE_HAS_ITER_SEND
     PySendResult r = PyIter_Send(iter, v, &out[0]);
     if (r == PYGEN_ERROR)
@@ -4232,7 +3824,7 @@ vinfo_t *
 psyco_gen_send_status(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg,
                       vinfo_array_t *out)
 {
-    return gen_send(po, vgen, varg, NULL, out, LE_C_NONE, NULL, NULL);
+    return gen_send(po, vgen, varg, NULL, out, LE_C_NONE, NULL);
 }
 
 /* asend() of __anext__()'s, from INIT with no value of its own to send,
@@ -4254,7 +3846,7 @@ psyco_asend_send_status(PsycoObject *po, vinfo_t *vasend, vinfo_array_t *out)
 #endif
     if (r == 0) {
         Psyco_AssertType(po, vgen, &PyAsyncGen_Type);
-        v = gen_send(po, vgen, vnone, NULL, out, LE_C_SEND, vasend, NULL);
+        v = gen_send(po, vgen, vnone, NULL, out, LE_C_SEND, vasend);
     }
     else if (r > 0)
         v = psyco_generic_call(po, le_iter_send,

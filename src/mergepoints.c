@@ -908,7 +908,7 @@ _build_merge_points(PyCodeObject *co, bool *unsupported)
         goto not_ok;
     /* a generator compiles into its consumer (psyfunc.c:psyco_call_genexpr)
        or, resumable, as its own body run through the eval hook
-       (eval_hook.c:LeGen_Run); psyco_call_pyfunc makes a pending generator
+       (eval_hook.c:face_run); psyco_call_pyfunc makes a pending generator
        of a fusable one */
     resumable = psyco_is_resumable_generator(co);
     if (co->co_flags & (CO_COROUTINE | CO_GENERATOR | CO_ASYNC_GENERATOR) &&
@@ -1623,7 +1623,7 @@ body_compilable(PyCodeObject *co, le_code_t *c)
 }
 
 /* the code of a generator or coroutine whose body can run compiled,
-   resumed at each yield through the eval hook (eval_hook.c:LeGen_Run), its
+   resumed at each yield through the eval hook (eval_hook.c:face_run), its
    state kept in its frame between resumes (body_compilable) */
 DEFINEFN int
 psyco_is_resumable_generator(PyCodeObject *co)

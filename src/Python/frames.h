@@ -14,14 +14,6 @@
 #include "../mechanisms/frames.h"
 #include "../segments.h"
 
-/* the levels of chains a frame walk has marked as running (frames.c),
-   and their marks taken off, for the chain whose top is 'top', as its
-   step ends; where 'escape', each with a frame made for it becomes its
-   generator */
-EXTERNVAR int psyco_gen_chain_marks;
-EXTERNFN void
-psyco_gen_chain_unmark(PyObject *top, int escape);
-
 /* called by psyco_return_barrier as a compiled callee whose frame object
    was kept returns, 'sp' one word below its slot: lets the frame go and
    gives the call's real return address */
@@ -121,6 +113,23 @@ le_gen_of_frame(PyFrameObject *f, PyFunctionObject *func);
    recorded. Tracked; NULL with an exception. */
 EXTERNFN PyObject *
 le_gen_new(PyFunctionObject *func, long start);
+/* A face: the generator, coroutine or async generator a call of 'func'
+   with the positional arguments 'args' (a tuple) makes, made by LeJIT,
+   its arguments in its frame's words and its cells made, for compiled code
+   to step. Where CPython must make it (a tool on, a coroutine's origin
+   tracked, arguments that need binding), the call makes it. A new
+   reference, or NULL with an exception. */
+EXTERNFN PyObject *
+le_face_new(PyObject *func, PyObject *args);
+#if LE_HAS_INTERPRETER_FRAME
+/* The face the call whose frame 'f' the eval hook was given makes, the
+   frame's words, the arguments CPython bound, moved into it, as
+   RETURN_GENERATOR would have made it. The frame is ended as the hook ends
+   any frame. A new reference, or NULL with an exception; '*made' is false,
+   nothing done, where ceval must make it. */
+EXTERNFN PyObject *
+le_face_of_call(PyThreadState *ts, le_frame_t *f, PyObject *done, bool *made);
+#endif
 #if LE_HAS_INTERPRETER_FRAME
 /* the generator or coroutine for func, written directly, its frame for the
    caller to fill and the caller to track */

@@ -574,7 +574,7 @@ le_frame_set_stack_depth(PyFrameObject *f, int n)
 #endif
 }
 /* A generator's frame as ceval leaves it at a yield and resumes it
-   (eval_hook.c:LeGen_Run, pycompiler.c): its locals and its value stack,
+   (eval_hook.c:face_run, pycompiler.c): its locals and its value stack,
    which follows them, with the stack's depth (le_frame_stack_depth), its
    place at the yield and its generator's state. Compiled code stores into
    localsplus by its offset. */
@@ -604,11 +604,11 @@ le_gen_word_code(long w)
 #endif
 }
 /* A generator's frame's place, new or paused, as an index into its code's
-   table of direct entries (psyco.h:le_gen_direct_t): its code units from
+   layout (psyco.h:le_gen_layout_t): its code units from
    the first, plus one, since a new frame's place may be one before it. The
    table has a slot for each unit and two more. */
 static inline long
-le_gen_direct_index(le_frame_t *f)
+le_gen_layout_index(le_frame_t *f)
 {
     return (LE_FRAME_PLACE(f) - _PyCode_CODE(LE_FRAME_CODE(f))) + 1;
 }
@@ -1010,7 +1010,7 @@ le_frame_set_stack_depth(PyFrameObject *f, int n)
 }
 #endif
 /* A generator's frame as ceval leaves it at a yield and resumes it
-   (eval_hook.c:LeGen_Run, pycompiler.c): its locals and its value stack,
+   (eval_hook.c:face_run, pycompiler.c): its locals and its value stack,
    which follows them, with the stack's depth (le_frame_stack_depth),
    f_lasti at the yield and its blocks. Compiled code stores into
    f_localsplus by its offset. */
@@ -1091,11 +1091,11 @@ le_frame_is_record(le_frame_t *f)
     return f->f_gen != NULL && Py_TYPE(f->f_gen) == &le_gen_record_type;
 }
 /* A generator's frame's place, new or paused, as an index into its code's
-   table of direct entries (psyco.h:le_gen_direct_t): its f_lasti in code
+   layout (psyco.h:le_gen_layout_t): its f_lasti in code
    units, plus one, since a new frame's is -1. The table has a slot for
    each unit and two more. */
 static inline long
-le_gen_direct_index(le_frame_t *f)
+le_gen_layout_index(le_frame_t *f)
 {
     int lasti = f->f_lasti;
     if (!LE_HAS_LASTI_IN_INSTRUCTIONS && lasti >= 0)
@@ -1423,7 +1423,7 @@ le_frame_clear(le_frame_t *f); /* Python/genrecord.c */
 #endif
 extern void
 psyco_frame_returned(le_frame_t *f); /* Python/frames.c */
-/* A generator's frame 'f', run by compiled code (eval_hook.c:LeGen_Run) to
+/* A generator's frame 'f', run by compiled code (eval_hook.c:face_run) to
    give 'result', is left as ceval leaves it, which gen_send_ex expects:
    paused at a yield, the thread's exception state is its caller's again
    and the frame is unlinked; else, ended, it is cleared as ceval clears a

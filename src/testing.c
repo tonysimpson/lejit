@@ -217,9 +217,9 @@ le_code_info(PyObject *self, PyObject *co)
         /* a resumable generator's body: an entry at its start or a yield */
         long i;
         for (i = 0;
-             e->direct != NULL && i < le_gen_direct_slots((PyCodeObject *)co);
+             e->layout != NULL && i < le_gen_layout_slots((PyCodeObject *)co);
              i++)
-            if (e->direct->entries[i] != NULL)
+            if (e->layout->entries[i] != NULL)
                 return PyUnicode_FromString("compiled");
         return PyUnicode_FromString("no entry point");
     }
