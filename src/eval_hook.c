@@ -1543,7 +1543,9 @@ static int
 chain_known_walk(PyThreadState *ts, PyGenObject *top, uintptr_t *mixed)
 {
     int k = 0, room = chain_room(ts);
+#if LE_HAS_MONITORING
     PyCodeObject *co = le_frame_code(CHAIN_FRAME(top));
+#endif
     PyGenObject *g, *c;
     *mixed = 0;
     if (le_gen_chain_known == (PyObject *)top)
