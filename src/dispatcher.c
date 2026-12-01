@@ -2664,6 +2664,41 @@ psyco_forget_counters(PsycoObject *po)
     return changed;
 }
 
+/* psyco_forget_signs' work on 'a' and what it holds */
+static bool
+forget_signs(vinfo_array_t *a)
+{
+    bool changed = false;
+    int i;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *vi = a->items[i];
+        if (vi == NULL)
+            continue;
+        if (is_runtime(vi->source) && (vi->source & RunTime_NonNeg)) {
+            vi->source &= ~RunTime_NonNeg;
+            changed = true;
+        }
+        if (vi->array != NullArray)
+            changed |= forget_signs(vi->array);
+    }
+    return changed;
+}
+
+/* No run-time value in the state is known to be non-negative any more (at
+   a loop head's second block, vcompiler.c:psyco_compile). A value known
+   non-negative can join a block where it isn't, but not the other way
+   round, and the first passes of a loop know signs that later ones don't
+   (a constant made run-time is non-negative, a counter forgotten is not):
+   without this a loop head keeps a block per combination of the signs
+   its values happened to be known with. Returns whether anything
+   changed. */
+DEFINEFN
+bool
+psyco_forget_signs(PsycoObject *po)
+{
+    return forget_signs(&po->vlocals);
+}
+
 /* The cap's generalisation (vcompiler.c:mp_capped), in the
    locals only.
    - The value of each virtual int or bool becomes run-time
