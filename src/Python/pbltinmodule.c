@@ -198,7 +198,8 @@ static vinfo_t *
 builtin_id(PsycoObject *po, vinfo_t *self, vinfo_t *v)
 {
     vinfo_t *id;
-    bool audited = true;
+    /* whether a hook may see the call */
+    bool audited = LE_HAS_AUDIT_HOOKS;
 #if LE_HAS_AUDIT_HOOKS
     /* a virtual instance's is the address it will have, where no hook
        would see it; where one would, the audit makes it real */
