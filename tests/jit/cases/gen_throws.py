@@ -23,7 +23,8 @@ def compiled(*fns):
 
 def throws():
     lejit = sys.modules.get('lejit')
-    if lejit is None or 'gen_throws' not in lejit._core._stats():
+    # a release build keeps no counts
+    if lejit is None or not hasattr(lejit._core, '_stats'):
         return None
     return lejit._core._stats()['gen_throws']
 
