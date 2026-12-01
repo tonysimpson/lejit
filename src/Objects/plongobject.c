@@ -30,9 +30,10 @@
 #include "../pycodegen.h"
 #include "../initialize.h"
 
-/* id ints (psyco_computed_id): id() of a virtual instance, which stays
-   virtual (Objects/pobject.c:PsycoInstance_Address), as the address it
-   will have once real and the instance, its owner. It is a pointer into
+/* id ints (psyco_computed_id): id() of a virtual or compact instance,
+   which stays so (Objects/pobject.c:PsycoInstance_Address,
+   PsycoInstance_CompactAddress), as the address it will have once real
+   and the instance, its owner. It is a pointer into
    the owner. Compared, it is its address, and makes nothing real. An
    operation between it and a plain int that gives a run-time word is a
    pointer into the same owner (id_binop); any other operation on it, and
@@ -40,6 +41,9 @@
    plain int. Computed, when it leaves compiled code, it makes the owner
    real at that address, then boxes the address. Once the owner is real
    it is the plain virtual int of its address. */
+/* whether any id int was made: until then no scan for them is needed */
+static bool ids_made = false;
+
 static vinfo_t *
 id_new(vinfo_t *word, vinfo_t *owner) /* both references taken */
 {
@@ -49,6 +53,7 @@ id_new(vinfo_t *word, vinfo_t *owner) /* both references taken */
         vinfo_new(CompileTime_New((long)(&PyLong_Type)));
     v->array->items[iLONG_VALUE] = word;
     v->array->items[iID_OWNER] = owner;
+    ids_made = true;
     return v;
 }
 
@@ -105,6 +110,8 @@ PsycoLong_IdsOwnerReal(PsycoObject *po, vinfo_array_t *a, vinfo_t *owner,
                        int depth)
 {
     int i;
+    if (!ids_made)
+        return;
     for (i = 0; i < a->count; i++) {
         vinfo_t *v = a->items[i];
         if (v == NULL)
@@ -513,6 +520,21 @@ static bool
 compute_id(PsycoObject *po, vinfo_t *v)
 {
     return id_made_plain(po, v) && compute_long(po, v);
+}
+
+/* from a map, as a frame read finds it while its frame is in a call:
+   its owner is compact there, made real at the address first */
+static PyObject *
+direct_compute_id(vinfo_t *v, char *data)
+{
+    vinfo_t *owner = v->array->items[iID_OWNER];
+    if (owner != NULL && is_virtualtime(owner->source)) {
+        PyObject *o = direct_xobj_vinfo(owner, data);
+        if (o == NULL)
+            return NULL;
+        Py_DECREF(o);
+    }
+    return direct_compute_long(v, data);
 }
 
 DEFINEVAR source_virtual_t psyco_computed_id;
@@ -1236,8 +1258,6 @@ psy_longobject_init(void)
                   0);
     INIT_SVIRTUAL(psyco_computed_bool, compute_bool, direct_compute_bool, 0, 0,
                   0);
-    /* from a map only once its owner is real, as every call that may
-       read one makes it (pobject.c:PsycoInstance_MakeCompact) */
-    INIT_SVIRTUAL(psyco_computed_id, compute_id, direct_compute_long,
+    INIT_SVIRTUAL(psyco_computed_id, compute_id, direct_compute_id,
                   1L << iID_OWNER, 0, 0);
 }

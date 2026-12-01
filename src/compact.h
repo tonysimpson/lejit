@@ -25,11 +25,15 @@ typedef struct {
    for good: the slots are the class's (Objects/pobject.c:layout_slot), and
    'order' the order they were set in, as CPython's instance dict keeps
    it: 0 for slot order, else the slots packed 4 bits each, first set
-   first. */
+   first. 'reserved' is 1 where id() took the instance's address while it
+   was virtual: the word after its slots then holds the placeholder at
+   that address (idslots.c), with its reference, until it is made real
+   there. */
 typedef struct {
     PyTypeObject *tp;
     Py_ssize_t nslots;
     uintptr_t order;
+    uintptr_t reserved;
 } le_layout_t;
 
 #define LE_COMPACT_TAG 1
@@ -74,6 +78,13 @@ le_compact_region_free(uintptr_t mark);
 
 EXTERNFN le_layout_t *
 le_layout(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order);
+/* le_layout_reserved: the layout like 'l' with a reserved address; NULL
+   with a MemoryError. le_compact_address: the address block c's object
+   has, or will have once real, or 0 where none is reserved. */
+EXTERNFN le_layout_t *
+le_layout_reserved(le_layout_t *l);
+EXTERNFN uintptr_t
+le_compact_address(le_compact_t *c);
 EXTERNFN le_compact_t *
 le_compact_new(le_layout_t *layout);
 EXTERNFN PyObject *

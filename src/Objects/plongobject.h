@@ -42,8 +42,8 @@ PsycoLong_IsVirtual(vinfo_t *v)
            v->source == VirtualTime_New(&psyco_computed_bool);
 }
 
-/* An id int (plongobject.c "id ints"): id() of a virtual instance that
-   stays virtual, a virtual int whose [iLONG_VALUE] is the address the
+/* An id int (plongobject.c "id ints"): id() of a virtual or compact
+   instance that stays so, a virtual int whose [iLONG_VALUE] is the address the
    instance will have once real and [iID_OWNER] the instance.
    PsycoLong_Id: a new one, of 'owner' at 'address' (both borrowed).
    PsycoLong_IdsOwnerReal: once 'owner' is made real, the id ints of it in
