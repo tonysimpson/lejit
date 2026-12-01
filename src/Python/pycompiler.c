@@ -2081,7 +2081,7 @@ locals_wanted_now(PsycoObject *po)
 #else
     /* the machine frame's blocks in 'pr', with their handlers in its
        code, are under any of an inlined generator's own */
-    for (i = po->pr.block_base; i-- > 0;) {
+    for (i = po->pr.block_bases[0]; i-- > 0;) {
         le_block_t *b = &po->pr.blockstack[i];
         if (b->b_type == SETUP_LOOP)
             continue;
@@ -5712,6 +5712,10 @@ exit_function(PsycoObject *po)
     long i, n, last = -1, pattern = 0;
     Source retsource;
     long mode = psyco_generator_mode(po); /* before the locals go */
+    bool returning = PycException_Is(po, &EReturn), tagged = false;
+    /* the instruction the frame returns at */
+    int place =
+        le_place(le_code(po->pr.co), po->pr.next_instr & ~NEXT_INSTR_POP);
     extra_assert(!po->pr.inline_depth);
     (void)last;
 
@@ -5729,13 +5733,13 @@ exit_function(PsycoObject *po)
     (LE_HAS_FRAME_CLEARED_LAST_FIRST                       \
          ? po->vlocals.items + po->vlocals.count - 1 - (i) \
          : locals_plus + (i))
-    for (pp = locals_plus; PycException_Is(po, &EReturn) &&
-                           pp < po->vlocals.items + po->vlocals.count;
-         pp++)
+    for (pp = locals_plus;
+         returning && pp < po->vlocals.items + po->vlocals.count; pp++)
         if (*pp != NULL && !is_compiletime((*pp)->source)) {
             BEGIN_CODE
-            ABOUT_TO_RETURN();
+            ABOUT_TO_RETURN(place);
             END_CODE
+            tagged = true;
             break;
         }
     n = po->vlocals.items + po->vlocals.count - locals_plus;
@@ -5822,6 +5826,11 @@ exit_function(PsycoObject *po)
         retsource = CompileTime_NewSk(&psyco_skZero); /*to return NULL */
     }
 
+    if (returning && !tagged) {
+        BEGIN_CODE
+        ABOUT_TO_RETURN(place);
+        END_CODE
+    }
     if (pattern == 0)
         return psyco_finish_return(po, retsource);
     {
@@ -6226,8 +6235,9 @@ let_inline_frame_go(PsycoObject *po, bool test, bool paused)
             return true;
     }
     v = psyco_generic_call(po, psyco_inline_frame_left,
-                           CfReturnTypePtr | CfNoPython, "ll", (long)paused,
-                           (long)po->pr.inline_depth + 1);
+                           CfReturnTypePtr | CfNoPython, "lll", (long)paused,
+                           (long)po->pr.inline_depth + 1,
+                           paused ? -1L : (long)po->pr.inline_left_place);
     if (v == NULL)
         return false;
     cc = paused ? integer_non_null(po, v) : CC_ALWAYS_FALSE;
@@ -10709,8 +10719,8 @@ compile_opcode(PsycoObject *po, int opcode, int oparg, int target,
 #if !LE_HAS_EXCEPTION_TABLE
 /* The blocks of the generator compiled into its consumer's loop whose
    frame is being entered at 'pos', the start, a yield's resumption or a
-   loop head, put above the machine frame's: the loops, trys and withs
-   around it, as its code fixes them. No handler runs there
+   loop head, put above those of the levels out from it: the loops, trys and
+   withs around it, as its code fixes them. No handler runs there
    (mergepoints.c:handlers_away_from_yields), so what the stack holds under
    each is the iterators of the for loops around it and the __exit__ of
    the withs. */
@@ -10770,7 +10780,8 @@ level_catches(PsycoObject *po, int handler_at)
 #else
     (void)handler_at;
     /* a pause at a loop head inside a try leaves it, running nothing */
-    return po->pr.iblock > po->pr.block_base && !PycException_Is(po, &EYield);
+    return po->pr.iblock > po->pr.block_bases[po->pr.inline_depth - 1] &&
+           !PycException_Is(po, &EYield);
 #endif
 }
 
@@ -11196,8 +11207,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             extra_assert(LOC_INLINING == NULL);
             LOC_INLINING = v;
             po->pr.inline_depth = depth + 1;
-            if (depth == 0)
-                po->pr.block_base = po->pr.iblock;
+            po->pr.block_bases[depth] = po->pr.iblock;
 #if !LE_HAS_EXCEPTION_TABLE
             if (psyco_generator_mode(po) == GENEXPR_INLINED)
                 level_blocks(po, po->pr.next_instr);
@@ -11258,6 +11268,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             /* a generator compiled into its consumer's loop */
             bool gen = psyco_generator_mode(po) == GENEXPR_INLINED;
             bool ran_python;
+            int left_place;
             vinfo_t *region;
             if (PycException_Is(po, &EYield)) {
                 /* it yielded: its frame is kept in the loop's generator,
@@ -11286,9 +11297,8 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                     po = psyco_gen_inline_yield(po, value);
                     stack_a = po->vlocals.items + po->pr.stack_base;
                     depth = po->pr.inline_depth;
-                    po->pr.iblock = po->pr.block_base;
-                    if (depth == 0)
-                        po->pr.block_base = 0;
+                    po->pr.iblock = po->pr.block_bases[depth];
+                    po->pr.block_bases[depth] = 0;
                     po->pr.inlgen_passed = po->pr.inlgen_passed_saved[depth];
                     if (escape)
                         psyco_gen_inline_escape(po,
@@ -11332,6 +11342,10 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 continue;
             }
             ran_python = po->pr.inline_ran_python;
+            left_place = returned
+                             ? le_place(le_code(po->pr.co),
+                                        po->pr.next_instr & ~NEXT_INSTR_POP)
+                             : -1;
             /* mark this point as an inline frame exit: on a return, before
                its locals go, as CPython pops the frame first */
             if (returned)
@@ -11347,9 +11361,8 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             stack_a = po->vlocals.items + po->pr.stack_base;
             vinfo_decref(v, po);
             po->pr.inlgen_passed = po->pr.inlgen_passed_saved[depth];
-            po->pr.iblock = po->pr.block_base;
-            if (depth == 0)
-                po->pr.block_base = 0;
+            po->pr.iblock = po->pr.block_bases[depth];
+            po->pr.block_bases[depth] = 0;
             /* the level's RERAISE place is no handler's of the parent */
             raise_lasti = -1;
 #if LE_HAS_BREAKER_AFTER_BACK_JUMP
@@ -11377,6 +11390,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             if (resumed || ran_python)
                 po->pr.resume_pending = 1;
             /* its frame object, if one was asked for, goes now */
+            po->pr.inline_left_place = left_place;
             if (ran_python) {
                 if (returned)
                     po->pr.inline_left = 1;
@@ -11485,7 +11499,10 @@ psyco_pycompiler_mainloop(PsycoObject *po)
            the (pseudo) exception. You will recognize here
            ceval.c's stack unwinding code. */
 
-        while (po->pr.iblock > (po->pr.inline_depth ? po->pr.block_base : 0)) {
+        while (po->pr.iblock >
+               (po->pr.inline_depth
+                    ? po->pr.block_bases[po->pr.inline_depth - 1]
+                    : 0)) {
             le_block_t *b = block_pop(po);
 
             if (b->b_type == SETUP_LOOP && PycException_Is(po, &EContinue)) {

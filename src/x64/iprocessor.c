@@ -22,6 +22,8 @@ static glue_run_code_fn glue_run_code_aligned;
 
 static glue_run_code_fn glue_run_code_unaligned;
 
+DEFINEVAR long psyco_run_end_word = -1;
+
 /* The layout above the finfo slot is fixed, for frames.c:runs_unwind:
    the saved R15, R14, R13, R12, RBX and RBP, a copy of the return address,
    LE_GLUE_PAD if the stack needed aligning, then the return address.
@@ -62,6 +64,9 @@ write_glue_run_code_fn(PsycoObject *po, bool aligned)
     BEGIN_SHORT_COND_JUMP(2, CC_uGE);
     CALL_I(psyco_vret_box_glue);
     END_SHORT_JUMP(2);
+    MOV_R_O(REG_X64_R11, REG_X64_RSP, 0);
+    MOV_R_IABS(REG_X64_R10, &psyco_run_end_word);
+    MOV_A_R(REG_X64_R10, REG_X64_R11);
     ADD_R_I8(REG_X64_RSP, sizeof(long));
     POP_R(REG_X64_R15);
     POP_R(REG_X64_R14);

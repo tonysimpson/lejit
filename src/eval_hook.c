@@ -155,12 +155,14 @@ LeCode_Run(PyThreadState *tstate, PyObject *codebuf, le_frame_t *f)
     run_enter(tstate, &fr, f, &finfo);
     /* ceval's eval_breaker test at the start */
     if (le_frame_start(f) < 0 ||
-        le_eval_breaker_at_entry(tstate, le_frame_code(f)) < 0) {
+        le_eval_breaker_at_entry(tstate, le_frame_code(f), 0) < 0) {
         PyTraceBack_Here(le_frame_object(f));
         result = NULL;
     }
-    else
+    else {
         result = run_on_words((CodeBufferObject *)codebuf, f, &finfo);
+        psyco_frame_run_returned(&fr);
+    }
     /* ceval may have run it on to its end */
     popped = run_popped(&fr);
     if (!popped)
@@ -203,16 +205,18 @@ le_run_frameless(PyThreadState *tstate, PyObject *codebuf,
     Py_INCREF(func);
     for (i = 0; i < nargs; i++) Py_XINCREF(args[i]);
     psyco_frame_start_register_frameless(&fr, tstate, func, &finfo);
-    if (le_eval_breaker_at_entry(tstate, (PyCodeObject *)func->func_code) <
+    if (le_eval_breaker_at_entry(tstate, (PyCodeObject *)func->func_code, 0) <
         0) {
         PyFrameObject *f = psyco_frameless_frame(&fr);
         PyTraceBack_Here(f);
         Py_DECREF(f);
         result = NULL;
     }
-    else
+    else {
         result = psyco_processor_run((CodeBufferObject *)codebuf, (long *)args,
                                      &finfo);
+        psyco_frame_run_returned(&fr);
+    }
     run_leave(tstate, &fr);
     for (i = 0; i < nargs; i++) Py_XDECREF(args[i]);
     Py_DECREF(func);
@@ -622,10 +626,16 @@ face_step(PyThreadState *tstate, le_frame_t *f, int thrown, PyObject **result)
     if (entry == NULL)
         return FACE_CEVAL;
     /* ceval's throw goes to the exception at once, with no pending
-       events handled */
-    if (!thrown && le_eval_breaker_pending(tstate) &&
-        le_eval_breaker_at_entry(tstate, co) < 0)
-        return FACE_THROW;
+       events handled; a resume handles them with the frame the thread's
+       innermost, as ceval's does: a signal handler is given it */
+    if (!thrown && le_eval_breaker_pending(tstate)) {
+        int handled;
+        le_frame_push(tstate, f);
+        handled = le_eval_breaker_at_entry(tstate, co, le_frame_resume_pos(f));
+        le_frame_set_current(tstate, le_frame_back(f));
+        if (handled < 0)
+            return FACE_THROW;
+    }
     /* the value sent, as gen_send_ex pushed it, or None */
     if (pushed)
         sent = le_frame_word_take(f, le_code_nlocalsplus(co) + nstack);

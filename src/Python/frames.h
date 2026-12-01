@@ -54,14 +54,15 @@ EXTERNFN PyFunctionObject *
 psyco_innermost_function(PyCodeObject *co);
 /* how many frame objects of inlined frames are kept: compiled code
    leaving an inlined frame that ran Python then calls
-   psyco_inline_frame_left with its level, which lets its own go. A
+   psyco_inline_frame_left with its level and the place it returned at
+   (bytes, or -1), which lets its own go, left at that place. A
    generator's body
    compiled into its consumer's loop has its generator made with its frame
    (inline_gen_realise): left 'paused' at its yield, the generator is
    returned (a new reference) for psyco_inline_gen_pause, else closed. */
 EXTERNVAR int psyco_inline_frames_kept;
 EXTERNFN PyObject *
-psyco_inline_frame_left(long paused, long level);
+psyco_inline_frame_left(long paused, long level, long place);
 /* the generator 'gen' paused at its yield at 'pos', with its 'nstack'
    stack items under the value yielded, with the words (borrowed) of its
    body compiled into its consumer's loop: its locals, then its stack */
@@ -380,6 +381,7 @@ typedef struct frame_runtime_s {
     struct walked_calls_s *walked; /* frames.c:innermost_slot, or NULL */
     PyObject **word; /* the run's end word (frames.c:psyco_frame_stands),
                         or NULL if not found yet */
+    int end_place;   /* where its own frame returned (bytes), or -1 */
     struct frame_runtime_s *next; /* the next outer one */
     /* the next run of any thread whose frame hashes alike (frames.c:
        psyco_frame_start_get), unless on_gen */
@@ -432,6 +434,10 @@ EXTERNFN PyFrameObject *
 psyco_frameless_frame(FrameRuntime *fr);
 EXTERNFN void
 psyco_frame_start_unregister(FrameRuntime *fr);
+/* the code of the run 'fr' has just returned (psyco_run_end_word): its
+   own frame is left where it returned, as the run ends */
+EXTERNFN void
+psyco_frame_run_returned(FrameRuntime *fr);
 #ifdef PyFrameLocalsProxy_Check
 /* the compiled frame running code 'co' goes on in ceval at its next
    resume test: tracing is on, or its locals are exposed */
