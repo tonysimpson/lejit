@@ -192,21 +192,30 @@ block_refs(le_compact_t *c, void (*give)(PyObject *))
 /*** Counts (compact.h) ***/
 
 DEFINEVAR long le_compact_nzero = 0;
+DEFINEVAR uintptr_t le_compact_zero_max = 0;
 
 /* the blocks whose count went to zero, each with its thread, and not yet
-   looked at by le_compact_free_dropped; not scanned by the collector, so
-   purged of what it or a region's free frees */
+   freed: not scanned by the collector, so purged of what it or a region's
+   free frees. The first zero_front were looked at by a frame that could
+   not free them, made no later than le_compact_zero_max: a frame whose
+   mark is at least that skips them. le_compact_nzero counts them all. */
 typedef struct {
     le_compact_t *block;
     thread_blocks_t *owner;
 } zero_t;
 static zero_t *zero_list = NULL;
-static size_t zero_cap = 0;
+static size_t zero_n = 0, zero_front = 0, zero_cap = 0;
+
+static void
+zero_sync(void)
+{
+    le_compact_nzero = (long)zero_n;
+}
 
 static void
 zero_push(le_compact_t *c)
 {
-    if ((size_t)le_compact_nzero == zero_cap) {
+    if (zero_n == zero_cap) {
         size_t more = zero_cap * 2 + 64;
         zero_t *z = realloc(zero_list, more * sizeof(*z));
         if (z == NULL)
@@ -214,14 +223,42 @@ zero_push(le_compact_t *c)
         zero_list = z;
         zero_cap = more;
     }
-    zero_list[le_compact_nzero].block = c;
-    zero_list[le_compact_nzero++].owner = mine;
+    zero_list[zero_n].block = c;
+    zero_list[zero_n++].owner = mine;
+    zero_sync();
 }
 
 static void
 zero_remove_at(size_t i)
 {
-    zero_list[i] = zero_list[--le_compact_nzero];
+    if (i < zero_front) {
+        zero_list[i] = zero_list[--zero_front];
+        i = zero_front;
+    }
+    zero_list[i] = zero_list[--zero_n];
+    zero_sync();
+}
+
+/* entry i, at or after zero_front, joins the entries looked at */
+static void
+zero_park(size_t i)
+{
+    zero_t kept = zero_list[i];
+    uintptr_t seq = LE_COMPACT_SEQ(kept.block);
+    zero_list[i] = zero_list[zero_front];
+    zero_list[zero_front++] = kept;
+    if (seq > le_compact_zero_max)
+        le_compact_zero_max = seq;
+    zero_sync();
+}
+
+/* every entry is to be looked at again */
+static void
+zero_unpark(void)
+{
+    zero_front = 0;
+    le_compact_zero_max = 0;
+    zero_sync();
 }
 
 DEFINEFN void
@@ -297,7 +334,7 @@ collection_event(GC_EventType event)
         else
             link = &t->next;
     }
-    for (i = 0; i < (size_t)le_compact_nzero;)
+    for (i = 0; i < zero_n;)
         if (GC_is_marked(zero_list[i].block))
             i++;
         else
@@ -767,7 +804,7 @@ le_compact_forget(void)
                  FREED) != FREED)
                 t->blocks[kept++] = t->blocks[i];
         t->nblocks = kept;
-        for (i = 0; i < (size_t)le_compact_nzero;)
+        for (i = 0; i < zero_n;)
             if ((zero_list[i].block->head & FREED) == FREED)
                 zero_remove_at(i);
             else
@@ -814,7 +851,7 @@ le_compact_region_free(uintptr_t mark)
          first--);
     if (first == end)
         return;
-    for (i = 0; i < (size_t)le_compact_nzero;)
+    for (i = 0; i < zero_n;)
         if (zero_list[i].owner == t &&
             LE_COMPACT_SEQ(zero_list[i].block) > mark)
             zero_remove_at(i);
@@ -1163,12 +1200,14 @@ le_compact_free_dropped(uintptr_t mark, long ndropped, long nlive,
     /* what the frees above unlinked too, and the blocks slot stores did:
        a live one is looked at again as its last local goes; another
        thread's, or one older than the mark, stays for its own frame */
-    for (i = 0; i < (size_t)le_compact_nzero;) {
+    if (mark < le_compact_zero_max)
+        zero_unpark();
+    for (i = zero_front; i < zero_n;) {
         le_compact_t *c = zero_list[i].block;
         if ((c->head & LE_COMPACT_TAG) || LE_COMPACT_COUNT(c) != 0)
             zero_remove_at(i);
         else if (zero_list[i].owner != t || LE_COMPACT_SEQ(c) <= mark)
-            i++;
+            zero_park(i++);
         else {
             zero_remove_at(i);
             if (!is_live(c, nlive, live))
