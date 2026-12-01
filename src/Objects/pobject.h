@@ -504,6 +504,11 @@ PsycoInstance_Address(PsycoObject *po, vinfo_t *v);
    an exception. */
 EXTERNFN bool
 PsycoInstance_IsCompact(vinfo_t *v);
+/* the class of compact instance v, from its layout, promoted where that
+   is run-time: 1 (*tp set), 0 where too many layouts were seen there (the
+   class is then promoted as any object's), -1 to promote or on an error */
+EXTERNFN int
+PsycoInstance_CompactType(PsycoObject *po, vinfo_t *v, PyTypeObject **tp);
 EXTERNFN bool
 PsycoInstance_LoopHead(PsycoObject *po);
 /* Before a compiled call that isn't inlined, or a call to C, which may run

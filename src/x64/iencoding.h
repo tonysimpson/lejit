@@ -937,6 +937,18 @@ psyco_clobber_xmm(code_t *code);
 #define AND_O_I8(rm, o, i)                                       \
     OFFSET_ENCODING(false, true, 1, 0x83, 0, 0, 0, 0, 4, rm, o); \
     WRITE_8BIT(i)
+/* @asm: or dword ptr [{rm}{o}], {i:i32} */
+#define OR_DO_I32(rm, o, i)                                           \
+    do {                                                              \
+        OFFSET_ENCODING(false, false, 1, 0x81, 0, 0, 0, 0, 1, rm, o); \
+        WRITE_32BIT(i);                                               \
+    } while (0)
+/* @asm: and dword ptr [{rm}{o}], {i:i32} */
+#define AND_DO_I32(rm, o, i)                                          \
+    do {                                                              \
+        OFFSET_ENCODING(false, false, 1, 0x81, 0, 0, 0, 0, 4, rm, o); \
+        WRITE_32BIT(i);                                               \
+    } while (0)
 /* @asm: add dword ptr [{rm}{o}], {i:i8} */
 #define ADD_DO_I8(rm, o, i)                                       \
     OFFSET_ENCODING(false, false, 1, 0x83, 0, 0, 0, 0, 0, rm, o); \

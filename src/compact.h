@@ -5,44 +5,69 @@
 /* A compact instance (compact.c): an instance of a plain class kept in
    LeJIT's own heap instead of CPython's. 'head' is its layout, or, once
    made real, the real object with the low bit set, which the block holds a
-   reference to until it is forgotten (the low bit alone). Each slot is
-   NULL (not set), a real object, which the block holds a reference to, or
-   another compact instance with the low bit set. A real object never
-   refers to a compact one, so the heap is reachable only from compiled
-   code's registers and stack and from other compact instances. The head
-   also has LE_COMPACT_LINKED set once another block's slot refers to it,
-   and LE_COMPACT_HELD while the frame that made it holds it across a
-   compiled call (Objects/pobject.c:PsycoInstance_Hold), both kept when
-   it is made real:
-   either keeps it, once made real, from being forgotten while a frame is
-   in such a call (le_compact_forget). */
+   reference to until it is forgotten (the low bit alone). Each slot holds
+   its value in the form its layout gives it (LE_SLOT_...). A real object
+   never refers to a compact one, so the heap is reachable only from
+   compiled code's registers and stack and from other compact instances.
+   The head also has LE_COMPACT_LINKED set once another block's slot
+   refers to it, and LE_COMPACT_HELD while the frame that made it holds it
+   across a compiled call (Objects/pobject.c:PsycoInstance_Hold), both kept
+   when it is made real: either keeps it, once made real, from being
+   forgotten while a frame is in such a call (le_compact_forget). The flags
+   are in the head's high half, so its low half is the layout itself:
+   compiled code compares it with the layout it expects. */
 typedef struct {
     uintptr_t head;
     uintptr_t slots[];
 } le_compact_t;
 
-/* A layout, made once for each class, number of slots and order and kept
-   for good: the slots are the class's (Objects/pobject.c:layout_slot), and
-   'order' the order they were set in, as CPython's instance dict keeps
-   it: 0 for slot order, else the slots packed 4 bits each, first set
-   first. */
+/* What a slot holds. LE_SLOT_OBJECT: NULL (not set), a real object, which
+   the block holds a reference to, or another compact instance with the low
+   bit set. LE_SLOT_INT: a C long, the int's value. LE_SLOT_FLOAT: a
+   double. LE_SLOT_NONE, _TRUE and _FALSE: that object, its word unused.
+   Every kind but LE_SLOT_OBJECT is set and holds no reference. A virtual
+   value of any other kind is boxed, LE_SLOT_OBJECT. */
+enum {
+    LE_SLOT_OBJECT,
+    LE_SLOT_INT,
+    LE_SLOT_FLOAT,
+    LE_SLOT_NONE,
+    LE_SLOT_TRUE,
+    LE_SLOT_FALSE
+};
+#define LE_LAYOUT_SLOTS_MAX 16 /* the order packs a slot in 4 bits */
+
+/* A layout, made once for each class, number of slots, order and slot
+   kinds, and kept for good, below 2 GB, so that its address fits in the
+   head's low half and in an instruction's 32 bits: the slots are the
+   class's (Objects/pobject.c:layout_slot), 'order' the order they were set
+   in, as CPython's instance dict keeps it: 0 for slot order, else the
+   slots packed 4 bits each, first set first; 'kinds' each slot's
+   LE_SLOT_... A store of another kind into a slot gives the block another
+   layout (le_layout_widen); other blocks keep theirs. */
 typedef struct {
     PyTypeObject *tp;
     Py_ssize_t nslots;
     uintptr_t order;
+    unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
 } le_layout_t;
 
 #define LE_COMPACT_TAG 1
-#define LE_COMPACT_LINKED 2
-#define LE_COMPACT_HELD 4
+#define LE_COMPACT_LINKED ((uintptr_t)1 << 62)
+#define LE_COMPACT_HELD ((uintptr_t)1 << 61)
 #define LE_COMPACT_FLAGS (LE_COMPACT_LINKED | LE_COMPACT_HELD)
 /* the layout or real object a head points to: both are aligned to 16
-   bytes, leaving its low four bits to tag it */
-#define LE_COMPACT_POINTER(head) ((head) & ~(uintptr_t)15)
+   bytes, leaving its low four bits to tag it, and below 2**48 */
+#define LE_COMPACT_POINTER(head) \
+    ((head) & ((((uintptr_t)1 << 48) - 1) & ~(uintptr_t)15))
+/* whether slot s of block c with layout l is set */
+#define LE_SLOT_SET(l, c, s) \
+    ((l)->kinds[s] != LE_SLOT_OBJECT || (c)->slots[s] != 0)
 
-/* le_layout: the layout of tp with nslots slots set in 'order'; NULL
-   with a MemoryError. le_compact_new: a block of that layout, its slots
-   unset; NULL with a MemoryError. le_compact_real: the real object of a
+/* le_layout: the layout of tp with nslots slots set in 'order', of
+   'kinds' (nslots of them); NULL with a MemoryError. le_layout_widen: l
+   with slot s of kind 'kind'. le_compact_new: a block of that layout, its
+   slots unset; NULL with a MemoryError. le_compact_real: the real object of a
    compact instance, made with every compact instance it reaches, a new
    reference; NULL with an exception. le_compact_collect: frees the dead
    compact instances, dropping the references they held (gc.collect() and
@@ -73,7 +98,10 @@ EXTERNFN void
 le_compact_region_free(uintptr_t mark);
 
 EXTERNFN le_layout_t *
-le_layout(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order);
+le_layout(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
+          const unsigned char *kinds);
+EXTERNFN le_layout_t *
+le_layout_widen(le_layout_t *l, Py_ssize_t s, int kind);
 EXTERNFN le_compact_t *
 le_compact_new(le_layout_t *layout);
 EXTERNFN PyObject *
