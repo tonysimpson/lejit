@@ -4498,36 +4498,58 @@ psyco_gen_inline_at_loop(vinfo_t *vgen)
     return d != NULL && PsycoInlineGen_Check(d) && psyco_gen_inline_at_loop(d);
 }
 
+/* the frame item (as inlgen_word's 'k') holding what the generator 'vgen'
+   compiled into its consumer's loop, paused at a yield from, sends into;
+   else -1 */
+static int
+inlgen_delegate_item(vinfo_t *vgen)
+{
+    PyCodeObject *co = inlgen_code(vgen);
+    le_code_t c = le_code(co);
+    long place = PsycoInlineGen_Place(vgen);
+    int k, at = (int)place;
+    if (place < 0)
+        return -1;
+#if LE_HAS_OPCODE_SEND
+    if (le_prev(c, &at).op != YIELD_VALUE || le_prev(c, &at).op != SEND)
+        return -1;
+#else
+    /* paused at the YIELD_FROM itself, as ceval pauses there */
+    if (le_instr(c, at).op != YIELD_FROM)
+        return -1;
+#endif
+    /* its stack: the iterator, a NULL where GET_ITER leaves one */
+    k = (int)inlgen_fixed(vgen, iINLGEN_DEPTH) - 1 -
+        (LE_HAS_GET_ITER_INDEX ? 1 : 0);
+    if (k < 0)
+        return -1;
+    return INDEX_LOC_LOCALS_PLUS + le_code_nlocalsplus(co) + GENEXPR_SLOTS + k;
+}
+
+/* where frame item 'k' of the generator 'vgen' compiled into its
+   consumer's loop, paused, is among its words: as inlgen_word, but what it
+   sends into at a yield from is kept after them all, so that it goes
+   first, as close closes it before it clears the frame (gen_close). Its
+   place and depth are set first. */
+static int
+inlgen_slot(vinfo_t *vgen, int k)
+{
+    int nwords = vgen->array->count - iINLGEN_WORDS - 1;
+    return k == inlgen_delegate_item(vgen) ? nwords
+                                           : inlgen_word(inlgen_code(vgen), k);
+}
+
 /* what the generator 'vgen' compiled into its consumer's loop, paused at
    a yield from, sends into, if it is a generator that can be compiled into
    that loop too: one compiled in, not ended, or pending; else NULL */
 DEFINEFN vinfo_t *
 psyco_gen_inline_delegate(vinfo_t *vgen)
 {
-    PyCodeObject *co = inlgen_code(vgen);
-    le_code_t c = le_code(co);
-    long place = PsycoInlineGen_Place(vgen);
-    int depth, k, at = (int)place;
+    int k = inlgen_delegate_item(vgen);
     vinfo_t *d;
-    if (place < 0)
-        return NULL;
-    depth = (int)inlgen_fixed(vgen, iINLGEN_DEPTH);
-#if LE_HAS_OPCODE_SEND
-    if (le_prev(c, &at).op != YIELD_VALUE || le_prev(c, &at).op != SEND)
-        return NULL;
-#else
-    /* paused at the YIELD_FROM itself, as ceval pauses there */
-    if (le_instr(c, at).op != YIELD_FROM)
-        return NULL;
-#endif
-    /* its stack: the iterator, a NULL where GET_ITER leaves one */
-    k = depth - 1 - (LE_HAS_GET_ITER_INDEX ? 1 : 0);
     if (k < 0)
         return NULL;
-    d = vgen->array->items[iINLGEN_WORDS +
-                           inlgen_word(co, INDEX_LOC_LOCALS_PLUS +
-                                               le_code_nlocalsplus(co) +
-                                               GENEXPR_SLOTS + k)];
+    d = vgen->array->items[iINLGEN_WORDS + inlgen_slot(vgen, k)];
     if (d == NULL)
         return NULL;
     if (PsycoGenexpr_Check(d) ||
@@ -4665,7 +4687,7 @@ static int
 gen_inline_resume(PsycoObject *po, vinfo_t *vgen)
 {
     PyCodeObject *co = inlgen_code(vgen);
-    int n = vgen->array->count - iINLGEN_WORDS, k;
+    int n = vgen->array->count - iINLGEN_WORDS - 1, k;
     vinfo_t *v = vinfo_new(SOURCE_NOT_IMPORTANT), **words;
     v->array = array_new(TOTAL_LOC_INLINE + n);
     v->array->items[LOC_INLINE_CO] =
@@ -4677,8 +4699,8 @@ gen_inline_resume(PsycoObject *po, vinfo_t *vgen)
     v->array->items[LOC_INLINE_CONT] = inline_cont_new(0, NULL);
     words = vgen->array->items + iINLGEN_WORDS;
     for (k = 0; k < n; k++) {
-        v->array->items[TOTAL_LOC_INLINE + k] = words[inlgen_word(co, k)];
-        words[inlgen_word(co, k)] = NULL;
+        v->array->items[TOTAL_LOC_INLINE + k] = words[inlgen_slot(vgen, k)];
+        words[inlgen_slot(vgen, k)] = NULL;
     }
     /* paused at a loop head by a step that ran Python, which may have made
        its generator real around a frame object it asked for: this step is
@@ -4765,7 +4787,6 @@ psyco_gen_inline_next(PsycoObject *po, vinfo_t *vgen, vinfo_t **out)
 DEFINEFN PsycoObject *
 psyco_gen_inline_yield(PsycoObject *po, vinfo_t *value)
 {
-    PyCodeObject *co = po->pr.co;
     vinfo_t *parent = LOC_INLINING, *vgen;
     int n = po->vlocals.count, k, up = po->pr.inline_depth - 1;
     long place = po->pr.inlgen_place;
@@ -4784,13 +4805,13 @@ psyco_gen_inline_yield(PsycoObject *po, vinfo_t *value)
     vinfo_decref(parent, po);
     vgen = psyco_gen_inline_stepped(po);
     psyco_assert(PsycoInlineGen_Check(vgen) &&
-                 vgen->array->count == iINLGEN_WORDS + n);
-    for (k = 0; k < n; k++)
-        vgen->array->items[iINLGEN_WORDS + inlgen_word(co, k)] =
-            words->items[k];
-    array_release(words);
+                 vgen->array->count == iINLGEN_WORDS + n + 1);
     PsycoInlineGen_SetPlace(po, vgen, place);
     inlgen_set_fixed(po, vgen, iINLGEN_DEPTH, depth);
+    for (k = 0; k < n; k++)
+        vgen->array->items[iINLGEN_WORDS + inlgen_slot(vgen, k)] =
+            words->items[k];
+    array_release(words);
     inlgen_set_fixed(po, vgen, iINLGEN_KEPT, 0);
     if (up == 0)
         LOC_INLINING = value;
@@ -4854,9 +4875,10 @@ inlgen_frame_words(PsycoObject *po, vinfo_t *vgen, int *pos, int *depth)
     words = array_new(nplus + *depth);
     for (k = 0; k < nplus + *depth; k++) {
         vinfo_t *w =
-            vgen->array->items[iINLGEN_WORDS +
-                               inlgen_word(co, k < nplus ? locals + k
-                                                         : stack + k - nplus)];
+            vgen->array
+                ->items[iINLGEN_WORDS +
+                        inlgen_slot(
+                            vgen, k < nplus ? locals + k : stack + k - nplus)];
         if (w == NULL)
             w = psyco_vi_Zero();
         else {
