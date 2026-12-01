@@ -3817,27 +3817,46 @@ fail:
     return false;
 }
 
-/* whether 'a' holds a compact instance other than v that may be the same
-   block: of class tp, or any where tp or its class is not known. A callee
-   may return the block it was given, as another value. */
+static bool
+other_compact(vinfo_array_t *a, vinfo_t *v, PyTypeObject *tp, int depth);
+
+/* whether w is, or holds, a compact instance other than v that may be the
+   same block: of class tp, or any where tp or its class is not known */
+static bool
+other_compact_in(vinfo_t *w, vinfo_t *v, PyTypeObject *tp, int depth)
+{
+    if (w == NULL || w == v)
+        return false;
+    if (PsycoInstance_IsCompact(w)) {
+        PyTypeObject *wtp = compact_type(w);
+        if (tp == NULL || wtp == NULL || wtp == tp)
+            return true;
+    }
+    return w->array != NullArray && depth < NESTED_WEIGHT_END &&
+           other_compact(w->array, v, tp, depth + 1);
+}
+
+/* whether 'a' holds one. A callee may return the block it was given, as
+   another value. */
 static bool
 other_compact(vinfo_array_t *a, vinfo_t *v, PyTypeObject *tp, int depth)
 {
     int i;
-    for (i = 0; i < a->count; i++) {
-        vinfo_t *w = a->items[i];
-        if (w == NULL || w == v)
-            continue;
-        if (PsycoInstance_IsCompact(w)) {
-            PyTypeObject *wtp = compact_type(w);
-            if (tp == NULL || wtp == NULL || wtp == tp)
-                return true;
-        }
-        if (w->array != NullArray && depth < NESTED_WEIGHT_END &&
-            other_compact(w->array, v, tp, depth + 1))
+    for (i = 0; i < a->count; i++)
+        if (other_compact_in(a->items[i], v, tp, depth))
             return true;
-    }
     return false;
+}
+
+/* whether the frame does: its locals, or the value being returned or
+   raised, which is not among them */
+static bool
+frame_other_compact(PsycoObject *po, vinfo_t *v, PyTypeObject *tp)
+{
+    return other_compact(&po->vlocals, v, tp, 0) ||
+           other_compact_in(po->pr.exc, v, tp, 0) ||
+           other_compact_in(po->pr.val, v, tp, 0) ||
+           other_compact_in(po->pr.tb, v, tp, 0);
 }
 
 /* made real (compact.c:le_compact_real); a known class stays known. Where
@@ -3921,14 +3940,14 @@ compute_compact(PsycoObject *po, vinfo_t *v)
 {
     PyTypeObject *tp = compact_type(v);
     vinfo_t *block = v->array->items[iCOMPACT_BLOCK], *r;
-    if (other_compact(&po->vlocals, v, tp, 0))
+    if (frame_other_compact(po, v, tp))
         r = psyco_generic_call(po, le_compact_real,
                                CfCommonNewRefPyObject | CfNoPython, "v",
                                block);
     else
-        r = psyco_generic_call(
-            po, le_compact_real_own, CfCommonNewRefPyObject | CfNoPython, "vl",
-            block, (long)!other_compact(&po->vlocals, v, NULL, 0));
+        r = psyco_generic_call(po, le_compact_real_own,
+                               CfCommonNewRefPyObject | CfNoPython, "vl",
+                               block, (long)!frame_other_compact(po, v, NULL));
     if (r == NULL)
         return false;
     vinfo_array_shrink(po, v, 0);
