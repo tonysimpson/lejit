@@ -24,6 +24,9 @@ le_call_as_direct(void *fn, long a, long b, long c, long d);
    it is on none */
 EXTERNFN char *
 le_stack_top(char *sp);
+/* whether this thread runs on a segment now */
+EXTERNFN bool
+le_stack_on_segment(void);
 typedef struct le_direct_entry_s {
     struct le_direct_entry_s *next;
 } le_direct_entry_t;

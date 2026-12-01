@@ -167,6 +167,14 @@ psyco_words_differ_at(PsycoObject *po, const void *a, const void *b);
    if it isn't 0 */
 EXTERNFN condition_code_t
 psyco_int32_nonzero_in(PsycoObject *po, vinfo_t *vbase, long offset);
+/* sets 'bits' (0 to 127) in the word at 'offset' in the run-time pointer
+   'vbase' */
+EXTERNFN void
+psyco_word_or_in(PsycoObject *po, vinfo_t *vbase, long offset, int bits);
+/* clears the bits not in 'bits' (-128 to -1) in the word at 'offset' in
+   the run-time pointer 'vbase' */
+EXTERNFN void
+psyco_word_and_in(PsycoObject *po, vinfo_t *vbase, long offset, int bits);
 /* ceval's eval_breaker test at a loop head or after a call (psyfunc.c);
    false with an exception set */
 EXTERNFN bool
@@ -176,12 +184,14 @@ psyco_check_eval_breaker(PsycoObject *po);
 EXTERNFN bool
 psyco_cannot_block(void *c_function);
 /* 'through_c' as psyco_leave_recursive_call's; 'vfunc' is the function
-   called, or NULL (Python/frames.h:psyco_locals_map) */
+   called, or NULL (Python/frames.h:psyco_locals_map); with 'hold', the
+   caller holds compact instances across the call (compact.h:
+   le_compact_holds) */
 EXTERNFN vinfo_t *
 psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
                  Source argsources[], int argcount,
                  struct stack_frame_info_s *finfo, int through_c,
-                 vinfo_t *vfunc);
+                 vinfo_t *vfunc, bool hold);
 /* A return of 'retval', still virtual, unmade (x64/iencoding.c): its parts
    loaded into their registers, each object part owned by the caller, and
    its pattern given, to be returned in RAX; 0, with nothing emitted, if it
