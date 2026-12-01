@@ -35,6 +35,14 @@
 #include "internal/pycore_interpframe.h"
 #endif
 #endif
+#ifdef Py_TPFLAGS_MANAGED_DICT
+/* _PyType_PreHeaderSize */
+#include "internal/pycore_object.h"
+#endif
+#ifdef Py_TPFLAGS_INLINE_VALUES
+/* _PyInlineValuesSize */
+#include "internal/pycore_dict.h"
+#endif
 #include "opcode.h"
 #include "../bytecode.h"
 #include "pyruntime.h"
@@ -1551,3 +1559,22 @@ le_int_free_list(void)
     return NULL;
 }
 #endif
+
+/* what tp_alloc(tp, 0) asks PyObject_Malloc for, as PyType_GenericAlloc
+   works it out for a GC type with no items, and in *presize how far into
+   that memory the object starts */
+size_t
+le_instance_alloc_size(PyTypeObject *tp, size_t *presize)
+{
+    size_t size = _PyObject_VAR_SIZE(tp, 1);
+#ifdef Py_TPFLAGS_MANAGED_DICT
+    *presize = _PyType_PreHeaderSize(tp);
+#else
+    *presize = sizeof(PyGC_Head);
+#endif
+#ifdef Py_TPFLAGS_INLINE_VALUES
+    if (tp->tp_flags & Py_TPFLAGS_INLINE_VALUES)
+        size += _PyInlineValuesSize(tp);
+#endif
+    return *presize + size;
+}

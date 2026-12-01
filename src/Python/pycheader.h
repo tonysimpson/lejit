@@ -118,6 +118,11 @@
 #define GENEXPR_INLINED 13
 /* pr.inline_left for a generator compiled into its loop left at its yield */
 #define INLINE_LEFT_PAUSED 2
+/* how deep frames are inlined, each in the one before (pr.inline_depth),
+   and how much the bodies inlined in one frame may weigh together, each
+   at most mergepoints.c:INLINE_MAXIMUM_WEIGHT (psyfunc.c:inline_room) */
+#define LE_INLINE_DEPTH 3
+#define LE_INLINE_CHAIN_WEIGHT 32
 #define GENEXPR_SLOTS (2 + LE_HAS_SUM_COMPENSATED)
 /* the code whose body may run compiled on its own frame, with the slots
    above (psyco_generator_mode) */
@@ -150,7 +155,12 @@ typedef struct {
     int next_instr;   /* next instruction to compile, maybe |NEXT_INSTR_POP */
     short auto_recursion; /* # levels to auto-compile calls to Python functions
                            */
-    char is_inlining;     /* true when compiling a code inlined in a parent */
+    char inline_depth;    /* how many frames are inlined, each in the one
+                             before, with the machine frame's first: 0
+                             when compiling the machine frame's own code.
+                             Each level's LOC_INLINING holds its parent's
+                             locals, whose own holds the next out
+                             (psyfunc.c:psyco_save_inline_po) */
     unsigned char iblock; /* index in blockstack */
     char class_unchecked; /* a call that may assign __class__ was emitted
                              since the known types were last forgotten
@@ -170,6 +180,9 @@ typedef struct {
                                (INLINE_LEFT_PAUSED): the instruction that
                                called it lets its kept frame go
                                (pycompiler.c:let_inline_frame_go) */
+    char inline_saved;      /* inline_ran_python of each inlined frame's
+                               parent, saved while it runs: level k's
+                               parent's at bit k - 1 */
     char go_interpreted;    /* the frame goes on in ceval from the next
                                instruction: a type-promotion site's
                                megamorphic version (Psyco_NeedType) */

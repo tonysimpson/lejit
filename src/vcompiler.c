@@ -1000,7 +1000,7 @@ static void
 mp_count_virtuals(PsycoObject *po, mergepoint_t *mp)
 {
     int i, n = le_code_nlocalsplus(po->pr.co);
-    if (po->pr.is_inlining)
+    if (po->pr.inline_depth)
         return;
     for (i = 0; i < n && INDEX_LOC_LOCALS_PLUS + i < po->vlocals.count; i++) {
         vinfo_t *vi = LOC_LOCALS_PLUS[i];
@@ -1030,7 +1030,7 @@ mp_new_block(PsycoObject *po, mergepoint_t *mp)
        (dispatcher.c:psyco_make_dead_virtuals_real) */
     if (mp->blocks == MP_BLOCK_CAP && mp->real_from == 0)
         mp->real_from = psyco_next_serial + 1;
-    if (mp->blocks == MP_BLOCK_CAP && !po->pr.is_inlining) {
+    if (mp->blocks == MP_BLOCK_CAP && !po->pr.inline_depth) {
         /* a code object with a merge point at its cap compiles many copies
            of its code: blocks made from now on inline no calls, whose
            bodies would be copied too (psyfunc.c:psyco_call_pyfunc) */

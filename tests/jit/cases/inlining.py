@@ -384,6 +384,239 @@ def tracing_started_inside():
     return r, m, EVENTS[:]
 
 
+
+# Frames inlined in inlined frames, up to three deep: f's body is inlined
+# into its caller, g's into f's and h's into g's.
+def nest_h(a, b):
+    return a * b - 1
+
+
+def nest_g(a, b):
+    return nest_h(a + 1, b) + a
+
+
+def nest_f(a, b):
+    return nest_g(a, b * 2) * 3
+
+
+def nested(n):
+    t = 0
+    for i in range(n):
+        t += nest_f(i, i + 1)
+    return t
+
+
+class Num:                             # __init__ inlined inside __add__
+    def __init__(self, v):
+        self.v = v
+
+    def __add__(self, o):
+        return Num(self.v + o.v)
+
+
+def nested_init(n):
+    a = Num(1)
+    for i in range(n):
+        a += Num(i)
+    return a.v
+
+
+def raise_h(a, b):
+    return a // b
+
+
+def raise_g(a, b):
+    return raise_h(a, b - 1) + 1
+
+
+def raise_f(a, b):
+    return raise_g(a + 1, b) * 2
+
+
+def nested_tracebacks(n):
+    out = []
+    for i in range(n):
+        try:
+            out.append(raise_f(i, i % 2))
+        except ZeroDivisionError as e:
+            tb = e.__traceback__
+            names = []
+            while tb is not None:
+                f = tb.tb_frame
+                names.append((f.f_code.co_name,
+                              tb.tb_lineno - f.f_code.co_firstlineno,
+                              sorted(f.f_locals.items())
+                              if f.f_code is not CODE else None))
+                tb = tb.tb_next
+            out.append(names)
+    return out
+
+
+CODE = nested_tracebacks.__code__
+
+
+class InitDivides:
+    def __init__(self, v):
+        self.v = 1 // v
+
+
+class AddsInit:
+    def __init__(self, v):
+        self.v = v
+
+    def __add__(self, o):
+        return InitDivides(self.v - o.v)
+
+
+def nested_special_raises(n):
+    out = []
+    for i in range(n):
+        try:
+            out.append(AddsInit(i) + AddsInit(1))
+            out[-1] = out[-1].v
+        except ZeroDivisionError as e:
+            tb = e.__traceback__
+            names = []
+            while tb is not None:
+                names.append(tb.tb_frame.f_code.co_name)
+                tb = tb.tb_next
+            out.append(names)
+    return out
+
+
+def frame_seen(f):                     # called, not inlined, at depth 4
+    return (f.f_code.co_name, f.f_lineno - f.f_code.co_firstlineno,
+            sorted(kv for kv in f.f_locals.items() if kv[0] != 'f'))
+
+
+def frames_h(a):
+    f = sys._getframe()
+    return frame_seen(f), frame_seen(f.f_back), frame_seen(f.f_back.f_back)
+
+
+def frames_g(a):
+    b = a * 2
+    return frames_h(b + 1)
+
+
+def frames_f(a):
+    c = a - 1
+    return frames_g(c)
+
+
+def nested_frames(n):
+    return [frames_f(i) for i in range(n)]
+
+
+def depth_getframe_h(a):
+    return sys._getframe(2).f_locals['c'] + a, sys._getframe(3).f_code.co_name
+
+
+def depth_getframe_g(a):
+    return depth_getframe_h(a * 3)
+
+
+def depth_getframe_f(a):
+    c = a + 1
+    return depth_getframe_g(c)
+
+
+def nested_getframe_depths(n):
+    return [depth_getframe_f(i) for i in range(n)]
+
+
+NEST_EVENTS = []
+
+
+def nest_tracer(frame, event, arg):
+    NEST_EVENTS.append((frame.f_code.co_name, event))
+    return nest_tracer
+
+
+def traces_h(a):
+    sys.settrace(nest_tracer)
+    return a + 1
+
+
+def traces_g(a):
+    return traces_h(a) * 2
+
+
+def traces_f(a):
+    return traces_g(a) - 1
+
+
+def tracing_started_nested():
+    del NEST_EVENTS[:]
+    r = traces_f(3)
+    m = r + 1
+    sys.settrace(None)
+    return r, m, NEST_EVENTS[:]
+
+
+def rec_base():                       # a loop: called, not inlined
+    for _ in ():
+        pass
+    return 0
+
+
+def rec_c(n):
+    return rec_through(n - 1) + 1
+
+
+def rec_b(n):
+    return rec_c(n) + 1
+
+
+def rec_a(n):
+    return rec_b(n) + 1
+
+
+# RecursionError comes where CPython's does with three frames inlined at
+# every level, and with the deepest three inlined and calling nothing
+def rec_through(n):                   # three inlined frames a level
+    if not n:
+        return rec_base()
+    return rec_a(n)
+
+
+def leaf_c(n):
+    return n + 1
+
+
+def leaf_b(n):
+    return leaf_c(n) + 1
+
+
+def leaf_a(n):
+    return leaf_b(n) + 1
+
+
+def rec_to_leaf(n):                   # the deepest frames inlined, calling
+    if n:                             # nothing
+        return rec_to_leaf(n - 1)
+    return leaf_a(n)
+
+
+def rec_deepest(f):
+    n = 1
+    while True:
+        try:
+            f(n)
+        except RecursionError:
+            return n
+        n += 1
+
+
+def nested_recursion_depth():
+    old = sys.getrecursionlimit()
+    try:
+        sys.setrecursionlimit(200)
+        return (rec_deepest(rec_through), rec_deepest(rec_through),
+                rec_deepest(rec_to_leaf), rec_deepest(rec_to_leaf))
+    finally:
+        sys.setrecursionlimit(old)
+
 CASES = [
     ('star_calls', [(6,)], {}),
     ('promoted', [(20,)], {}),
@@ -401,4 +634,12 @@ CASES = [
     ('special_tracebacks', [()], {}),
     ('reflected_frames', [(3,)], {}),
     ('tracing_started_inside', [()], {}),
+    ('nested', [(30,)], {}),
+    ('nested_init', [(30,)], {}),
+    ('nested_tracebacks', [(4,)], {}),
+    ('nested_special_raises', [(4,)], {}),
+    ('nested_frames', [(3,)], {}),
+    ('nested_getframe_depths', [(3,)], {}),
+    ('tracing_started_nested', [()], {}),
+    ('nested_recursion_depth', [()], {}),
 ]

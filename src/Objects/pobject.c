@@ -32,6 +32,7 @@
 #include "punicodeobject.h"
 #include "../segments.h"
 #include "../initialize.h"
+#include "../idslots.h"
 
 /* Before a run-time value's type is promoted: if it was forgotten and
    vi->type_hint holds it, a guard against it, which leaves the type known
@@ -873,23 +874,26 @@ helper:
 
 /* A virtual instance: a new instance of a plain class
    (instance_template_ok) made by a class call, kept virtual while it
-   stays in compiled code. [iOB_TYPE] is the class, [iINST_RESERVED]
-   whether its allocation took a place in the class keys
-   (PsycoInstance_New), [iINST_KEYS] their count of names or NULL
-   (class_keys_have), then a name and its value for each attribute set,
-   in the order first set, which is the order CPython's instance dict
-   keeps; only a name the class keys already have (instance_takes). A
-   value is anything the compiler holds, a virtual object too. Made real
-   (compute_instance) as CPython made it: the allocation, then each value
-   stored into the instance's own storage. No Python code runs while one
-   is virtual: every call that may run Python makes them real first
+   stays in compiled code. [iOB_TYPE] is the class; [iINST_ADDRESS] the
+   address it will have once real, once id() has asked for it
+   (PsycoInstance_Address), else the fixed 0; [iINST_RESERVED] whether
+   its allocation took a place in the class keys (PsycoInstance_New);
+   [iINST_KEYS] their count of names or NULL (class_keys_have); then a
+   name and its value for each attribute set, in the order first set,
+   which is the order CPython's instance dict keeps; only a name the
+   class keys already have (instance_takes). A value is anything the
+   compiler holds, a virtual object too. Made real (compute_instance) as
+   CPython made it: the allocation, then each value stored into the
+   instance's own storage. No Python code runs while one is virtual:
+   every call that may run Python makes them real first
    (PsycoInstance_MakeReal), so no frame read, collector, tracer or class
    change sees one. No map can give one (no direct_compute_fn): a frame
    read, a resume in ceval and a return make it real. */
 static source_virtual_t psyco_computed_instance;
-#define iINST_RESERVED (iOB_TYPE + 1)
-#define iINST_KEYS (iOB_TYPE + 2)
-#define iINST_FIELDS (iOB_TYPE + 3)
+#define iINST_ADDRESS (iOB_TYPE + 1)
+#define iINST_RESERVED (iOB_TYPE + 2)
+#define iINST_KEYS (iOB_TYPE + 3)
+#define iINST_FIELDS (iOB_TYPE + 4)
 #define INST_FIELDS_MAX 16
 #define INST_NAME(v, k) ((v)->array->items[iINST_FIELDS + 2 * (k)])
 #define INST_VALUE(v, k) ((v)->array->items[iINST_FIELDS + 2 * (k) + 1])
@@ -913,6 +917,13 @@ instance_type(vinfo_t *v)
 {
     return (PyTypeObject *)CompileTime_Get(v->array->items[iOB_TYPE]->source)
         ->value;
+}
+
+/* whether its allocation took a place in the class keys */
+static long
+instance_reserved(vinfo_t *v)
+{
+    return CompileTime_Get(v->array->items[iINST_RESERVED]->source)->value;
 }
 
 /* the index of the attribute 'name', an exact str, or -1 */
@@ -2889,6 +2900,7 @@ PsycoInstance_New(PsycoObject *po, PyTypeObject *tp, vinfo_t **out)
     Py_INCREF(tp);
     v->array->items[iOB_TYPE] = vinfo_new(
         CompileTime_NewSk(sk_new((long)tp, SkFlagPyObj | SkFlagFixed)));
+    v->array->items[iINST_ADDRESS] = psyco_vi_Zero();
     v->array->items[iINST_RESERVED] =
         vinfo_new(CompileTime_NewSk(sk_new(reserved, SkFlagFixed)));
     po->pr.instances = 1;
@@ -2911,39 +2923,104 @@ instance_store_made(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp,
                               (long)name, v) != NULL;
 }
 
-/* the allocation type_call would have made as the instance was made
-   virtual. Where that kept a place in the class keys, it is given back
-   first, for object_new to keep again: the values are then the size
-   CPython's were. */
+/* The allocation type_call would have made as the instance was made
+   virtual, at 'address' if id() reserved one. Where that kept a place in
+   the class keys, it is given back first, for object_new to keep again:
+   the values are then the size CPython's were. */
 static PyObject *
-cimpl_instance_alloc(PyTypeObject *tp, long reserved)
+cimpl_instance_alloc_at(PyTypeObject *tp, long reserved, PyObject *address)
 {
     le_dictkeys_t *keys = reserved ? class_keys(tp) : NULL;
     Py_ssize_t usable = keys ? keys->dk_usable : 0;
     PyObject *r;
     if (keys)
         keys->dk_usable = usable + 1;
-    r = psyco_object_new_checked(tp);
+    r = address != NULL ? le_slot_made_at(tp, address)
+                        : psyco_object_new_checked(tp);
     if (r == NULL && keys)
         keys->dk_usable = usable;
     return r;
 }
 
-/* made real: the allocation type_call made, then the attributes in the
-   order they were set; it then has the class as its known type, as a
-   promoted one (forgotten after a call that may assign __class__) */
+static PyObject *
+cimpl_instance_alloc(PyTypeObject *tp, long reserved)
+{
+    return cimpl_instance_alloc_at(tp, reserved, NULL);
+}
+
+/* id()'s slot, of the size cimpl_instance_alloc_at will ask for */
+static PyObject *
+cimpl_slot_reserve(PyTypeObject *tp, long reserved)
+{
+    le_dictkeys_t *keys = reserved ? class_keys(tp) : NULL;
+    PyObject *r;
+    if (keys)
+        keys->dk_usable++;
+    r = le_slot_reserve(tp);
+    if (keys)
+        keys->dk_usable--;
+    return r;
+}
+
+/* the reserved address, while the instance stays virtual; where no slot is
+   free (on that path), or none can be taken, the instance made real */
+DEFINEFN
+vinfo_t *
+PsycoInstance_Address(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_t *a = v->array->items[iINST_ADDRESS];
+    condition_code_t cc;
+    if (is_runtime(a->source))
+        return a;
+    if (le_slots_ready()) {
+        PyTypeObject *tp = instance_type(v);
+        psyco_owner_pin((PyObject *)tp);
+        a = psyco_generic_call(po, cimpl_slot_reserve,
+                               CfReturnTypePtr | CfNoPython, "ll", (long)tp,
+                               instance_reserved(v));
+        if (a == NULL)
+            return NULL;
+        cc = integer_non_null(po, a);
+        if (cc == CC_ERROR) {
+            vinfo_decref(a, po);
+            return NULL;
+        }
+        if (runtime_condition_t(po, cc)) {
+            a->source = add_rtref(a->source);
+            vinfo_setitem(po, v, iINST_ADDRESS, a);
+            return a;
+        }
+        vinfo_decref(a, po);
+    }
+    return compute_vinfo(v, po) ? v : NULL;
+}
+
+/* made real: the allocation type_call made, at the address id() gave if
+   it was asked, then the attributes in the order they were set; it then
+   has the class as its known type, as a promoted one (forgotten after a
+   call that may assign __class__) */
 static bool
 compute_instance(PsycoObject *po, vinfo_t *v)
 {
     PyTypeObject *tp = instance_type(v);
     int k, n = instance_count(v);
+    vinfo_t *address = v->array->items[iINST_ADDRESS];
     vinfo_t *newobj;
-    long reserved =
-        CompileTime_Get(v->array->items[iINST_RESERVED]->source)->value;
+    long reserved = instance_reserved(v);
     psyco_owner_pin((PyObject *)tp);
-    newobj = psyco_generic_call(po, cimpl_instance_alloc,
-                                CfCommonNewRefPyObject | CfNoPython, "ll",
-                                (long)tp, reserved);
+    if (is_runtime(address->source)) {
+        /* the call takes the placeholder's reference, which nothing else
+           holds */
+        extra_assert(address->refcount == 1 && has_rtref(address->source));
+        address->source = remove_rtref(address->source);
+        newobj = psyco_generic_call(po, cimpl_instance_alloc_at,
+                                    CfCommonNewRefPyObject | CfNoPython, "llv",
+                                    (long)tp, reserved, address);
+    }
+    else
+        newobj = psyco_generic_call(po, cimpl_instance_alloc,
+                                    CfCommonNewRefPyObject | CfNoPython, "ll",
+                                    (long)tp, reserved);
     if (newobj == NULL)
         return false;
     for (k = 0; k < n; k++) {

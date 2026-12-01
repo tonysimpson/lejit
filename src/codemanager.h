@@ -288,6 +288,14 @@ EXTERNFN void
 le_untraced_begin(void);
 EXTERNFN void
 le_untraced_end(void);
+/* told the object allocator under tracemalloc's place changed, while it
+   doesn't trace (idslots.c's hook put in) */
+EXTERNFN void
+le_untraced_object_allocator_changed(void);
+/* 1 if tracemalloc traces, 0 if not, -1 if that can't be told; may call
+   Python */
+EXTERNFN int
+le_tracemalloc_tracing(void);
 /* The outermost compile also runs with the headroom CPython gives the
    raising of RecursionError (recursion_headroom), where there is a C limit
    apart from the Python one: a compile entered at that limit (the branch

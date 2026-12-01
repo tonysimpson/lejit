@@ -181,8 +181,9 @@ _PsycoEval_EvalCodeWithName(PsycoObject *po, PyObject *_co,
 /* for pycompiler.c */
 EXTERNFN vinfo_t *
 psyco_save_inline_po(PsycoObject *po, vinfo_t *func, vinfo_t *cont);
+/* po with the frame whose locals 'a' holds, at inlined depth 'depth' */
 EXTERNFN PsycoObject *
-psyco_restore_inline_po(PsycoObject *po, vinfo_array_t **a);
+psyco_restore_inline_po(PsycoObject *po, vinfo_array_t **a, int depth);
 
 EXTERNFN
 void

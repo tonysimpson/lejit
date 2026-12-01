@@ -3,7 +3,7 @@
 # Python can see one finds the object CPython would have made, with its
 # attributes in the order they were set. Classes with __slots__, their own
 # __getattribute__ or __setattr__, or a __del__ give the same results.
-import gc, sys, tracemalloc, weakref
+import ctypes, gc, sys, tracemalloc, weakref
 
 
 class C:
@@ -350,6 +350,164 @@ def gen_consumed(n):
     return total, found
 
 
+# Instances made by a class call whose __init__ is compiled into it: kept
+# virtual while __init__ fills them, and after it
+
+
+class Point:
+    def __init__(self, x, y):
+        self.x = x
+        self.y = y
+
+
+def init_loop(n):
+    a = 0
+    for i in range(n):
+        p = Point(i, 2)
+        a += p.x + p.y
+    return a
+
+
+def init_escapes(n):
+    kept = []
+    for i in range(n):
+        kept.append(Point(i, i * 2))
+    return [attrs(p) for p in kept]
+
+
+class ReturnsOne:
+    def __init__(self, n):
+        self.x = n
+        return 1
+
+
+class ReturnsArg:
+    def __init__(self, n):
+        self.x = n
+        return n
+
+
+def init_returns(n):
+    out = []
+    for cls, arg in ((ReturnsOne, n), (ReturnsArg, None), (ReturnsArg, n)):
+        try:
+            out.append(attrs(cls(arg)))
+        except TypeError as e:
+            out.append(str(e))
+    return out
+
+
+class Raises:
+    def __init__(self, n):
+        self.x = n
+        self.y = 1 // (n - n)
+
+
+def init_raises(n):
+    try:
+        Raises(n)
+    except ZeroDivisionError as e:
+        tb = e.__traceback__
+        while tb.tb_next is not None:
+            tb = tb.tb_next
+        self = tb.tb_frame.f_locals['self']
+        return tb.tb_frame.f_code.co_name, type(self).__name__, attrs(self)
+
+
+class Becomes:
+    def __init__(self, n):
+        self.x = n
+        self.__class__ = Other
+        self.y = n + 1
+
+
+def init_class_assigned(n):
+    o = Becomes(n)
+    return type(o).__name__, attrs(o), o.x + o.y
+
+
+HELD = []
+
+
+class Holds:
+    def __init__(self, n):
+        self.x = n
+        self.me = self
+        HELD.append(self)
+        self.y = n + 1
+
+
+def init_stores_self(n):
+    del HELD[:]
+    o = Holds(n)
+    return o.me is o, HELD[0] is o, len(HELD), attrs(o)[0], o.y
+
+
+def look(o):
+    return sorted(o.__dict__)
+
+
+class Calls:
+    def __init__(self, n):
+        self.x = n
+        self.seen = look(self)
+        self.y = n
+
+
+def init_calls(n):
+    o = Calls(n)
+    return o.seen, attrs(o)
+
+
+class Keywords:
+    def __init__(self, *args, **kw):
+        self.args = args
+        self.n = len(kw)
+        self.seen = sorted(kw.items())
+
+
+def init_keywords(n):
+    out = []
+    for i in range(n):
+        o = Keywords(i, a=i, b=2)
+        out.append((attrs(o), look(o)))
+    return out
+
+
+class Big:
+    def __init__(self, n):
+        for i in range(n):
+            setattr(self, 'a%d' % i, i)
+
+
+def init_not_inlined(n):
+    o = Big(n)
+    o.z = n
+    return attrs(o)
+
+
+class Section:
+    def __init__(self, owner):
+        self.owner = owner
+        self.items = []
+
+
+class Owner:
+    def __init__(self):
+        self.root = Section(self)
+
+
+def list_field_stored(n):
+    # made real where it is stored, with a virtual list as an attribute
+    holder = C()
+    o = C()
+    o.items = [n]
+    holder.o = o
+    owners = [Owner() for i in range(n)]
+    return (holder.o.items, [w.root.owner is w for w in owners],
+            owners[0].root.items, items_of(Section(n)), items_of(o))
+
+
 def items_of(o):
     return o.items
 
@@ -423,6 +581,103 @@ def keys_reserved(n):
     return values_of(o), sys.getsizeof(o.__dict__), attrs(o)
 
 
+# id() of a virtual instance is the address it has once real
+def held(o):
+    return [o]
+
+
+def id_stable(n):
+    o = C()
+    o.x = n
+    i = id(o)
+    kept = held(o)
+    return i == id(kept[0]), i == id(o), kept[0].x
+
+
+def id_repr(n):
+    o = C()
+    o.x = n
+    i = id(o)
+    return repr(o) == '<%s.C object at %#x>' % (__name__, i)
+
+
+def pointer_hash(i):
+    bits = 8 * ctypes.sizeof(ctypes.c_void_p)
+    h = ((i >> 4) | (i << (bits - 4))) & ((1 << bits) - 1)
+    if h >= 1 << (bits - 1):
+        h -= 1 << bits
+    return -2 if h == -1 else h
+
+
+def id_hash(n):
+    o = C()
+    o.x = n
+    i = id(o)
+    return hash(o) == pointer_hash(i)
+
+
+def id_cast(n):
+    o = C()
+    o.x = n
+    seen = ctypes.cast(id(o), ctypes.py_object).value
+    return seen is o, seen.x
+
+
+def id_is(n):
+    a = C()
+    a.x = n
+    b = C()
+    b.x = n
+    p = a
+    return id(a) == id(p), id(a) != id(b), a is p, a is not b, id(a) == id(held(a)[0])
+
+
+def id_dies_virtual(n):
+    total = 0
+    for k in range(n):
+        o = C()
+        o.x = k
+        total += o.x + (id(o) & 0)
+    return total
+
+
+def id_many(n):
+    # more than a page of slots, all freed, then again
+    rounds = []
+    for r in range(3):
+        objs = []
+        ids = []
+        for k in range(n):
+            o = C()
+            o.x = k
+            ids.append(id(o))
+            objs.append(o)
+        rounds.append((len(set(ids)) == n,
+                       all(id(o) == i for o, i in zip(objs, ids)),
+                       sum(o.x for o in objs)))
+        del objs
+    return rounds
+
+
+def id_traced(n):
+    tracemalloc.start()
+    try:
+        o = C()
+        o.x = n
+        i = id(o)
+        return (tracemalloc.get_object_traceback(o) is not None,
+                i == id(o))
+    finally:
+        tracemalloc.stop()
+
+
+def id_seen_by_gc(n):
+    o = C()
+    o.x = n
+    i = id(o)
+    return any(x is o for x in gc.get_objects()), i == id(o)
+
+
 CASES = [
     ('plain_loop', "[(1000,)]", {}),
     ('escapes', "[(3,)]", {}),
@@ -450,9 +705,28 @@ CASES = [
     ('self_held', "[(3,)]", {}),
     ('gen_paused', "[(3,)]", {}),
     ('gen_consumed', "[(3,)]", {}),
+    ('init_loop', "[(1000,)]", {}),
+    ('init_escapes', "[(3,)]", {}),
+    ('init_returns', "[(3,)]", {}),
+    ('init_raises', "[(3,)]", {}),
+    ('init_class_assigned', "[(3,)]", {}),
+    ('init_stores_self', "[(3,)]", {}),
+    ('init_calls', "[(3,)]", {}),
+    ('init_keywords', "[(3,)]", {}),
+    ('init_not_inlined', "[(3,)]", {}),
+    ('list_field_stored', "[(3,)]", {}),
     ('list_field', "[(3,)]", {}),
     ('function_field', "[(3,)]", {}),
     ('method_field', "[(3,)]", {}),
     ('keys_kept', "[(3,), (3,)]", {}),
     ('keys_reserved', "[(40,)]", {}),
+    ('id_stable', "[(3,)]", {}),
+    ('id_repr', "[(3,)]", {}),
+    ('id_hash', "[(3,)]", {}),
+    ('id_cast', "[(3,)]", {}),
+    ('id_is', "[(3,)]", {}),
+    ('id_dies_virtual', "[(1000,)]", {}),
+    ('id_many', "[(500,)]", {}),
+    ('id_traced', "[(3,)]", {}),
+    ('id_seen_by_gc', "[(3,)]", {}),
 ]
