@@ -635,6 +635,55 @@ isinstance_known_v(PsycoObject *po, PyTypeObject *tp, vinfo_t *vcls, int depth,
     return isinstance_known_c(po, tp, vcls, cls, depth, r, levels);
 }
 
+/* PyObject_IsInstance for an instance of class tp, without the instance,
+   where cls is a class of metaclass type: 1 or 0, or -1 where CPython
+   must decide (another metaclass, or obj.__class__ may not be the
+   ordinary one). Runs no Python code. */
+static int
+cimpl_isinstance_plain(PyTypeObject *tp, PyObject *cls)
+{
+    if ((PyObject *)tp == cls)
+        return 1;
+    if (!PyType_CheckExact(cls))
+        return -1;
+    if (PyType_IsSubtype(tp, (PyTypeObject *)cls))
+        return 1;
+    if (tp->tp_getattro == PyObject_GenericGetAttr &&
+        _PyType_Lookup(tp, str___class__) == object_class_descr)
+        return 0;
+    return -1;
+}
+
+/* isinstance of a virtual or compact instance asked by its class alone, so
+   that it and the others stay as they are; NULL with no exception set
+   where CPython must decide */
+static vinfo_t *
+isinstance_of_instance(PsycoObject *po, vinfo_t *vobj, vinfo_t *vcls)
+{
+    vinfo_t *r, *vtp;
+    condition_code_t cc;
+    if (!PsycoInstance_IsVirtual(vobj) && !PsycoInstance_IsCompact(vobj))
+        return NULL;
+    if (Psyco_KnownType(vcls) == &PyTuple_Type)
+        return NULL;
+    vtp = vobj->array->items[iOB_TYPE];
+    /* CPython's quick test */
+    if (is_compiletime(vtp->source) && is_compiletime(vcls->source) &&
+        CompileTime_Get(vtp->source)->value ==
+            CompileTime_Get(vcls->source)->value)
+        return psyco_vi_One();
+    r = psyco_generic_call(po, cimpl_isinstance_plain,
+                           CfReturnTypeInt | CfNoPython | CfNoBlock, "vv", vtp,
+                           vcls);
+    if (r == NULL)
+        return NULL;
+    cc = integer_cmp_i(po, r, 0, Py_GE);
+    if (cc != CC_ERROR && runtime_condition_t(po, cc))
+        return r;
+    vinfo_decref(r, po);
+    return NULL;
+}
+
 /* Objects/abstract.c:PyObject_IsInstance's meta, by hand: the answer at
    compile time when isinstance_known_v gives one (never for a heap type)
    and CPython's tests of the recursion limit would pass, else the real
@@ -647,6 +696,9 @@ PsycoObject_IsInstance(PsycoObject *po, vinfo_t *vobj, vinfo_t *vcls)
 {
     PyTypeObject *tp;
     int r, levels = 0;
+    vinfo_t *v = isinstance_of_instance(po, vobj, vcls);
+    if (v != NULL || PycException_Occurred(po))
+        return v;
     /* isinstance_known_c never folds for a heap type, so only a static
        type is promoted: a constant heap type would keep the class alive, and a
        class made per call would compile a new path each time */

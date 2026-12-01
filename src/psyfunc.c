@@ -1106,13 +1106,88 @@ add_cannot_block(void *c_function)
     cannot_block[cannot_block_count++] = c_function;
 }
 
-/* by ml_meth: a builtin type's method, or a builtin function (below) */
+/* The C functions that run no Python code, so that a call of one keeps
+   virtual and compact instances as they are (codegen.c:generic_call). One
+   goes in only if it calls no slot of an object it is given and drops no
+   reference that may be the last, since a dealloc can run __del__ or a
+   weakref callback. Its allocations count as making its result, as
+   compiled code's own do. The str methods qualify only while every
+   argument is an exact str or int, or None, since they take an int
+   argument by __index__. Filled at start-up. */
+#define NO_PYTHON_MAX 40
+static struct {
+    void *c_function;
+    int kind; /* NO_PYTHON_..., codegen.h */
+} no_python[NO_PYTHON_MAX];
+static int no_python_count = 0;
+
 static void
-add_method(PyTypeObject *tp, const char *name)
+add_no_python(void *c_function, int kind)
+{
+    psyco_assert(c_function != NULL && no_python_count < NO_PYTHON_MAX);
+    no_python[no_python_count].c_function = c_function;
+    no_python[no_python_count++].kind = kind;
+}
+
+static bool
+arg_exact(vinfo_t *v)
+{
+    PyTypeObject *tp;
+    if (v == NULL)
+        return true;
+    tp = Psyco_KnownType(v);
+    return tp == &PyUnicode_Type || tp == &PyLong_Type ||
+           tp == Py_TYPE(Py_None);
+}
+
+DEFINEFN
+int
+psyco_runs_no_python(void *c_function, const char *arguments, va_list vargs)
+{
+    int i, j;
+    for (i = 0; i < no_python_count; i++)
+        if (no_python[i].c_function == c_function)
+            break;
+    if (i == no_python_count)
+        return NO_PYTHON_NOT;
+    if (no_python[i].kind != NO_PYTHON_EXACT_ARGS)
+        return no_python[i].kind;
+    for (; *arguments; arguments++) {
+        long arg = va_arg(vargs, long);
+        switch (*arguments) {
+            case 'l':
+                break;
+            case 'v':
+                if (!arg_exact((vinfo_t *)arg))
+                    return NO_PYTHON_NOT;
+                break;
+            case 'i': {
+                vinfo_array_t *array = (vinfo_array_t *)arg;
+                for (j = 0; j < array->count; j++)
+                    if (!arg_exact(array->items[j]))
+                        return NO_PYTHON_NOT;
+                break;
+            }
+            default:
+                return NO_PYTHON_NOT;
+        }
+    }
+    return NO_PYTHON;
+}
+
+/* by ml_meth: a builtin type's method, or a builtin function (below) */
+static void *
+method_of(PyTypeObject *tp, const char *name)
 {
     PyObject *d = PyDict_GetItemString(le_type_dict(tp), name);
     psyco_assert(d != NULL && Py_TYPE(d) == &PyMethodDescr_Type);
-    add_cannot_block(((PyMethodDescrObject *)d)->d_method->ml_meth);
+    return ((PyMethodDescrObject *)d)->d_method->ml_meth;
+}
+
+static void
+add_method(PyTypeObject *tp, const char *name)
+{
+    add_cannot_block(method_of(tp, name));
 }
 
 static void
@@ -1157,6 +1232,16 @@ cannot_block_init(void)
     add_builtin(builtins, "chr");
     add_builtin(builtins, "callable");
     Py_DECREF(builtins);
+
+    add_no_python(method_of(&PyList_Type, "append"), NO_PYTHON_CHANGES_LIST);
+    add_no_python(PyList_Append, NO_PYTHON_CHANGES_LIST);
+    add_no_python(method_of(&PyList_Type, "reverse"), NO_PYTHON_CHANGES_LIST);
+    add_no_python(PyList_Type.tp_as_sequence->sq_length, NO_PYTHON);
+    add_no_python(PyTuple_Type.tp_as_sequence->sq_length, NO_PYTHON);
+    add_no_python(PyUnicode_Type.tp_as_sequence->sq_length, NO_PYTHON);
+    add_no_python(PyDict_Type.tp_as_mapping->mp_length, NO_PYTHON);
+    for (m = str_methods; *m != NULL; m++)
+        add_no_python(method_of(&PyUnicode_Type, *m), NO_PYTHON_EXACT_ARGS);
 }
 
 /* Whether a trace or profile function is set in this thread: a

@@ -183,6 +183,17 @@ psyco_check_eval_breaker(PsycoObject *po);
    test (psyfunc.c) */
 EXTERNFN bool
 psyco_cannot_block(void *c_function);
+/* whether a call of a C function with these arguments runs no Python code
+   (psyfunc.c): NO_PYTHON_CHANGES_LIST if it may change a list given to it,
+   so pieces lists are made first */
+#define NO_PYTHON_NOT 0
+#define NO_PYTHON 1
+#define NO_PYTHON_CHANGES_LIST 2
+/* the table's kind for NO_PYTHON while every argument is an exact str or
+   int, or None */
+#define NO_PYTHON_EXACT_ARGS 3
+EXTERNFN int
+psyco_runs_no_python(void *c_function, const char *arguments, va_list vargs);
 /* 'through_c' as psyco_leave_recursive_call's; 'vfunc' is the function
    called, or NULL (Python/frames.h:psyco_locals_map); with 'hold', the
    caller holds compact instances across the call (compact.h:
