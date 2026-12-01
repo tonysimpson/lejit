@@ -809,6 +809,12 @@ call_with_inline_frame(PsycoObject *po, struct fncall_arg_s *fncall,
     v->array->items[LOC_INLINE_FUNC] = fixed_item(inline_func_item(po, vfunc));
     v->array->items[LOC_INLINE_CONT] = inline_cont_new(cont, step);
     fncall_store_arguments(fncall, v->array->items + TOTAL_LOC_INLINE);
+    /* given no compact or virtual instance, it frees the blocks made under
+       it as it leaves (Objects/pobject.c:PsycoRegion_Leave) */
+    if (!(fncall->co->co_flags & LE_BODY_FLAGS) &&
+        !PsycoInstance_Shared(fncall->inputvinfos))
+        v->array->items[TOTAL_LOC_INLINE + INDEX_LOC_REGION] =
+            PsycoRegion_New();
     array_release(fncall->inputvinfos);
     PycException_Raise(po, vinfo_new(VirtualTime_New(&EInline)), v);
     return NULL;
@@ -2183,10 +2189,13 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         if (vfunc != NULL && is_compiletime(vfunc->source))
             finfo->func =
                 (PyFunctionObject *)CompileTime_Get(vfunc->source)->value;
-        if (held) {
+        /* a frame given no compact instance frees the blocks made under
+           it as it returns (compact.h:le_compact_seq) */
+        if (held)
             mypo->pr.instances = 1;
-            PsycoInstance_Given(mypo);
-        }
+        if (!(held && PsycoInstance_Given(mypo)) &&
+            !(co->co_flags & LE_BODY_FLAGS))
+            mypo->vlocals.items[INDEX_LOC_REGION] = PsycoRegion_New();
 
         /* compile the function (this frees mypo) */
         codebuf = compile_callee(mypo, co);
