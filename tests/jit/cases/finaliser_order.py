@@ -45,6 +45,18 @@ def pair_kept_to_end():
     return ORDER[:]
 
 
+def rebound_in_line():
+    # the last item, the call's result still in a register, takes the
+    # stack slot of the old value's last item
+    del ORDER[:]
+    pair = [Handle('p0'), Handle('q0')]
+    pair = [5, Handle('q1')]
+    two = (Handle('r0'), Handle('s0'))
+    two = (Handle('r1'), Handle('s1'))
+    pair = two = None
+    return ORDER[:]
+
+
 def tuples_in_list_dropped():
     del ORDER[:]
     for i in range(3):
@@ -75,6 +87,7 @@ CASES = [
     ('locals_released', "[()]", {}),
     ('pairs_dropped', "[(), (1,)]", {}),
     ('pair_kept_to_end', "[()]", {}),
+    ('rebound_in_line', "[()]", {}),
     ('tuples_in_list_dropped', "[()]", {}),
     ('cell_released_from_c', "[()]", {}),
 ]
