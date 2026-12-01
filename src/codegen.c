@@ -220,6 +220,18 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
     /* still so when the call is made at run time, without CfPure */
     if (flags & CfPure)
         flags |= CfNoPython;
+    if (!(flags & CfNoPython) && vtarget == NULL) {
+        va_list args_copy;
+        int no_python;
+        va_copy(args_copy, vargs);
+        no_python = psyco_runs_no_python(c_function, arguments, args_copy);
+        va_end(args_copy);
+        if (no_python == NO_PYTHON_CHANGES_LIST && po->pr.pieces &&
+            !PsycoList_ForcePieces(po, NULL))
+            return NULL;
+        if (no_python != NO_PYTHON_NOT)
+            flags |= CfNoPython;
+    }
     if (po->pr.pieces && !(flags & CfNoPython) &&
         !PsycoList_ForcePieces(po, NULL))
         return NULL;

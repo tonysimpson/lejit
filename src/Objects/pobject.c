@@ -3358,6 +3358,55 @@ compute_compact(PsycoObject *po, vinfo_t *v)
     return true;
 }
 
+/* whether compact instance c is the real object 'obj', which it is once
+   C code made it real as obj */
+static int
+cimpl_compact_is(le_compact_t *c, PyObject *obj)
+{
+    return c->head == ((uintptr_t)obj | LE_COMPACT_TAG);
+}
+
+DEFINEFN
+condition_code_t
+PsycoObject_Is(PsycoObject *po, vinfo_t *a, vinfo_t *b)
+{
+    vinfo_t *r;
+    condition_code_t cc;
+    if (!PsycoInstance_IsVirtual(a) && !PsycoInstance_IsCompact(a)) {
+        vinfo_t *t = a;
+        a = b;
+        b = t;
+    }
+    if (!PsycoInstance_IsVirtual(a) && !PsycoInstance_IsCompact(a))
+        return integer_cmp(po, a, b, Py_EQ);
+    if (a == b)
+        return CC_ALWAYS_TRUE;
+    /* a virtual instance is not made yet, so it is no other value */
+    if (PsycoInstance_IsVirtual(a) || PsycoInstance_IsVirtual(b))
+        return CC_ALWAYS_FALSE;
+    /* each block is made real as one object of its own */
+    if (PsycoInstance_IsCompact(b))
+        return integer_cmp(po, a->array->items[iCOMPACT_BLOCK],
+                           b->array->items[iCOMPACT_BLOCK], Py_EQ);
+    /* a compact instance's class is a heap type: None, or any other
+       constant of a static type, is never it */
+    if (is_compiletime(b->source)) {
+        PyObject *o = (PyObject *)CompileTime_Get(b->source)->value;
+        PyTypeObject *tp = compact_type(a);
+        if (o == NULL || !(Py_TYPE(o)->tp_flags & Py_TPFLAGS_HEAPTYPE) ||
+            (tp != NULL && Py_TYPE(o) != tp))
+            return CC_ALWAYS_FALSE;
+    }
+    r = psyco_generic_call(po, cimpl_compact_is,
+                           CfReturnTypeInt | CfNoPython | CfNoBlock, "vv",
+                           a->array->items[iCOMPACT_BLOCK], b);
+    if (r == NULL)
+        return CC_ERROR;
+    cc = integer_non_null(po, r);
+    vinfo_decref(r, po);
+    return cc;
+}
+
 static condition_code_t
 compact_tagged(PsycoObject *po, vinfo_t *w);
 

@@ -508,4 +508,9 @@ PsycoInstance_LoopHead(PsycoObject *po);
 EXTERNFN int
 le_instance_fill(PyObject *obj, Py_ssize_t s, PyObject *value);
 
+/* the condition that a is b, without making a virtual or compact instance
+   real; CC_ERROR on an error */
+EXTERNFN condition_code_t
+PsycoObject_Is(PsycoObject *po, vinfo_t *a, vinfo_t *b);
+
 #endif /* _PSY_OBJECT_H */
