@@ -7935,6 +7935,13 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
                 goto fine;
             }
 #endif
+            /* a promotion compiles the instruction again: the keys'
+               types before the dict is made */
+            for (i = oparg; i > 0; i--)
+                if (Psyco_NeedType(po, NTOP(2 * i)) == NULL)
+                    break;
+            if (i > 0)
+                break;
             map = PsycoDict_Compact(po);
             if (map == NULL) {
                 break;

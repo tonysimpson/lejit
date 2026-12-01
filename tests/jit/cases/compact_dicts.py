@@ -145,6 +145,8 @@ def changed_while_iterated(n):
 
 
 def keys_changed_while_iterated(n):
+    # within the room the dict has: past it, CPython's table is made again
+    # and its iterator's place moves with it
     d = {}
     for i in range(n):
         d[i] = i
@@ -321,7 +323,7 @@ CASES = [
     ('deleted', "[(1,), (10,), (100,)]", {}),
     ('iterated', "[(0,), (3,), (60,)]", {}),
     ('changed_while_iterated', "[(1,), (10,)]", {}),
-    ('keys_changed_while_iterated', "[(1,), (10,)]", {}),
+    ('keys_changed_while_iterated', "[(1,), (4,)]", {}),
     ('made_real_while_iterated', "[(2,), (10,)]", {}),
     ('iterator_escapes', "[(0,), (10,)]", {}),
     ('literals', "[(1,), (10,)]", {}),

@@ -418,7 +418,9 @@ cdict_setdefault(PsycoObject *po, vinfo_t *d, vinfo_t *key, vinfo_t *dflt)
 }
 
 /* d[key] = value where d is compact and keeps key: 1; 0 where it isn't
-   or can't keep key, d then left as it is or real; -1 on an error */
+   or can't keep key, d then left as it is or real; -1 on an error. The
+   key's type is promoted first, before any code is emitted: a promotion
+   compiles the instruction again. */
 static int
 cdict_store(PsycoObject *po, vinfo_t *d, vinfo_t *key, vinfo_t *value)
 {
@@ -427,6 +429,8 @@ cdict_store(PsycoObject *po, vinfo_t *d, vinfo_t *key, vinfo_t *value)
     vinfo_t *kw, *vw;
     if (!PsycoInstance_IsCompact(d))
         return 0;
+    if (Psyco_NeedType(po, key) == NULL)
+        return -1;
     vw = cdict_value_word(po, value, &vkind);
     if (vw == NULL)
         return -1;
