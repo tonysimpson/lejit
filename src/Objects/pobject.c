@@ -3943,6 +3943,11 @@ other_compact_with(PsycoObject *po, vinfo_array_t *args, vinfo_t *v,
            (args != NULL && other_compact(args, v, tp, 0));
 }
 
+static condition_code_t
+compact_moved(PsycoObject *po, vinfo_t *obj);
+static int
+holds_links(PsycoObject *po, vinfo_array_t *a, vinfo_t *skip, int depth);
+
 /* made real (compact.c:le_compact_real); a known class stays known. Where
    the frame, or 'args' (other_compact_with), holds another value that may
    be the same block, that one reads the block again, so the block keeps its
@@ -3952,6 +3957,7 @@ compact_real(PsycoObject *po, vinfo_t *v, vinfo_array_t *args)
 {
     PyTypeObject *tp = compact_type(v);
     vinfo_t *block = v->array->items[iCOMPACT_BLOCK], *r;
+    long alone = LE_REAL_ALONE;
     if (other_compact_with(po, args, v, tp)) {
         r = psyco_generic_call(po, le_compact_real,
                                CfCommonNewRefPyObject | CfNoPython, "v",
@@ -3965,10 +3971,25 @@ compact_real(PsycoObject *po, vinfo_t *v, vinfo_array_t *args)
             !other_compact_in(po->pr.tb, v, tp, 0))
             PsycoInstance_Dropped(po, v);
     }
-    else
-        r = psyco_generic_call(
-            po, le_compact_real_own, CfCommonNewRefPyObject | CfNoPython, "vl",
-            block, (long)!other_compact_with(po, args, v, NULL));
+    else {
+        if (other_compact_with(po, args, v, NULL)) {
+            /* only lists of raw items among the locals and arguments: none
+               refers to a block */
+            int links = other_compact_in(po->pr.exc, v, NULL, 0) ||
+                                other_compact_in(po->pr.val, v, NULL, 0) ||
+                                other_compact_in(po->pr.tb, v, NULL, 0)
+                            ? 1
+                            : holds_links(po, &po->vlocals, v, 0);
+            if (links == 0 && args != NULL)
+                links = holds_links(po, args, v, 0);
+            if (links < 0)
+                return false;
+            alone = links ? 0 : LE_REAL_BUT_RAW_LISTS;
+        }
+        r = psyco_generic_call(po, le_compact_real_own,
+                               CfCommonNewRefPyObject | CfNoPython, "vl",
+                               block, alone);
+    }
     if (r == NULL)
         return false;
     vinfo_array_shrink(po, v, 0);
@@ -4165,6 +4186,53 @@ hold_walk(vinfo_array_t *a, int depth, bool mine, vinfo_t **out, int n,
     return n;
 }
 
+/* PsycoInstance_HoldsLinks of the compact instances in 'a' but 'skip': 0
+   where each is a list of raw items this frame made, with its head still
+   the layout last checked; 1 for any other; -1 on an error */
+static int
+holds_links(PsycoObject *po, vinfo_array_t *a, vinfo_t *skip, int depth)
+{
+    int i, r;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *v = a->items[i];
+        if (v == NULL || v == skip)
+            continue;
+        if (PsycoInstance_IsCompact(v)) {
+            vinfo_t *vl = v->array->items[iCOMPACT_LAYOUT];
+            int kind;
+            condition_code_t cc;
+            if (compact_type(v) != &PyList_Type || !compact_mine(v) ||
+                !is_compiletime(vl->source))
+                return 1;
+            kind = LE_LIST_KIND(
+                (le_layout_t *)CompileTime_Get(vl->source)->value);
+            if (kind == LE_LIST_OBJECT ||
+                LE_LIST_REPEATED(kind) == LE_SLOT_OBJECT)
+                return 1;
+            cc = compact_moved(po, v);
+            if (cc == CC_ERROR)
+                return -1;
+            if (runtime_condition_f(po, cc))
+                return 1;
+        }
+        else if (v->array != NullArray && depth < NESTED_WEIGHT_END) {
+            r = holds_links(po, v->array, skip, depth + 1);
+            if (r != 0)
+                return r;
+        }
+    }
+    return 0;
+}
+
+DEFINEFN
+int
+PsycoInstance_HoldsLinks(PsycoObject *po, vinfo_array_t *args)
+{
+    if (other_compact(args, NULL, NULL, 0))
+        return 1;
+    return holds_links(po, &po->vlocals, NULL, 0);
+}
+
 /* the blocks of the frame's values and of 'args', those it made only where
    'mine' */
 static vinfo_array_t *
@@ -4308,15 +4376,22 @@ bool
 PsycoInstance_AfterCall(PsycoObject *po, vinfo_array_t *args)
 {
     bool made = false;
+    int links;
     if (!after_call_walk(po, &po->vlocals, 0, &made, args) ||
         !after_call_walk(po, args, 0, &made, args))
         return false;
-    /* as in PsycoInstance_MakeReal, where this frame holds none now: the
-       blocks made real hold their real objects no longer than CPython */
-    return !made || other_compact(&po->vlocals, NULL, NULL, 0) ||
-           other_compact(args, NULL, NULL, 0) ||
-           psyco_generic_call(po, le_compact_forget, CfNoReturnValue, "") !=
-               NULL;
+    if (!made)
+        return true;
+    /* as in PsycoInstance_MakeReal, where this frame holds none now, or
+       only lists of raw items, which refer to no block: the blocks made
+       real hold their real objects no longer than CPython */
+    links = holds_links(po, &po->vlocals, NULL, 0);
+    if (links == 0)
+        links = holds_links(po, args, NULL, 0);
+    if (links < 0)
+        return false;
+    return links || psyco_generic_call(po, le_compact_forget, CfNoReturnValue,
+                                       "") != NULL;
 }
 
 /* obj's layout as last checked, promoted where it is run-time, unless

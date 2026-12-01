@@ -330,8 +330,11 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
         if (held < 0)
             return NULL;
         if (held) {
+            int links = PsycoInstance_HoldsLinks(po, NullArray);
+            if (links < 0)
+                return NULL;
             marked = PsycoInstance_Hold(po, NullArray);
-            flags |= CfHoldCompact;
+            flags |= CfHoldCompact | (links ? CfHoldLinks : 0);
         }
         else
             po->pr.instances = 0;

@@ -27,6 +27,9 @@
    compact instances across the call, counted in le_compact_holds
    (compact.h) */
 #define CfHoldCompact 0x4000
+/* with CfHoldCompact, where they may refer to other blocks, counted in
+   le_compact_link_holds too */
+#define CfHoldLinks 0x8000
 
 #define VINFO_OK ((vinfo_t *)1)
 
