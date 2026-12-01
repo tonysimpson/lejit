@@ -2326,11 +2326,11 @@ pending_untested(vinfo_t *vgen)
 }
 
 /* The frame of the pending generator 'vgen' bound in 'fncall', from its
-   parameters' values: 'mode', 'acc' and 'comp' in the GENEXPR slots
+   parameters' values: 'mode', 'acc', 'comp' and 'key' in the GENEXPR slots
    (pycheader.h). 1, or -1 on an error. */
 static int
 genexpr_bind(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
-             vinfo_t *comp, struct fncall_arg_s *fncall)
+             vinfo_t *comp, vinfo_t *key, struct fncall_arg_s *fncall)
 {
     vinfo_t *vfunc = vgen->array->items[iGENEXPR_FUNC];
     vinfo_t *args = vgen->array->items[iGENEXPR_ARGS];
@@ -2356,6 +2356,11 @@ genexpr_bind(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
     else
         comp = psyco_vi_Zero();
     extra[2] = comp;
+    if (key != NULL)
+        vinfo_incref(key);
+    else
+        key = psyco_vi_Zero();
+    extra[3] = key;
     if (callee_builtins(po, vfunc, vglobals, false, &vbuiltins) != 1)
         psyco_fatal_msg("generator builtins");
     r = fncall_bind(fncall, po, vglobals, vbuiltins,
@@ -2366,6 +2371,7 @@ genexpr_bind(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
         psyco_fatal_msg("generator arguments");
     vinfo_decref(vmode, po);
     vinfo_decref(comp, po);
+    vinfo_decref(key, po);
     vinfo_decref(vbuiltins, po);
     return r;
 }
@@ -2377,7 +2383,7 @@ genexpr_bind(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
 DEFINEFN
 vinfo_t *
 psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
-                   vinfo_t *comp)
+                   vinfo_t *comp, vinfo_t *key)
 {
     vinfo_t *vfunc = vgen->array->items[iGENEXPR_FUNC];
     PyCodeObject *co = pending_code(vgen);
@@ -2391,7 +2397,7 @@ psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
     /* zeroed: gcc can't see that psyco_fatal_msg doesn't return */
     struct fncall_arg_s fncall = {0};
 
-    if (genexpr_bind(po, vgen, mode, acc, comp, &fncall) < 0)
+    if (genexpr_bind(po, vgen, mode, acc, comp, key, &fncall) < 0)
         return NULL;
 
     /* as psyco_call_pyfunc's non-inlining call; CPython runs the body from
@@ -4639,7 +4645,7 @@ gen_inline_start(PsycoObject *po, vinfo_t *vgen)
     vinfo_t *acc = psyco_vi_Zero(), *v;
     /* zeroed: gcc can't see that psyco_fatal_msg doesn't return */
     struct fncall_arg_s fncall = {0};
-    int r = genexpr_bind(po, vgen, GENEXPR_INLINED, acc, NULL, &fncall);
+    int r = genexpr_bind(po, vgen, GENEXPR_INLINED, acc, NULL, NULL, &fncall);
     vinfo_decref(acc, po);
     if (r < 0)
         return -1;

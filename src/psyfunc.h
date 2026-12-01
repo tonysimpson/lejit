@@ -81,10 +81,11 @@ psyco_genexpr_fusable(PsycoObject *po, vinfo_t *v);
 EXTERNFN int
 psyco_genexpr_fuse(PsycoObject *po, vinfo_t *v);
 /* 'comp' is sum()'s compensation where it compensates float sums
-   (pbltinmodule.c:psyco_sum_step), or NULL */
+   (pbltinmodule.c:psyco_sum_step), or NULL; 'key' min()'s and max()'s key
+   function (GENEXPR_MIN_KEY), or NULL */
 EXTERNFN vinfo_t *
 psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
-                   vinfo_t *comp);
+                   vinfo_t *comp, vinfo_t *key);
 /* generators compiled into the for loop that steps them (GENEXPR_INLINED):
    FOR_ITER's step, the yield, and the end of the generator's frame by a
    return or an exception */
