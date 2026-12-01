@@ -3121,7 +3121,12 @@ dict_fill(le_compact_dict_t *b, le_layout_t *l, PyObject *d, to_fill_t **stack,
             continue;
         if (kind == LE_DKEY_STR)
             Py_DECREF((PyObject *)e->key);
-        if (vkind == LE_LIST_OBJECT && !(e->value & LE_COMPACT_TAG))
+        if (vkind != LE_LIST_OBJECT)
+            continue;
+        /* a block value is real now, and the real dict holds it */
+        if (e->value & LE_COMPACT_TAG)
+            le_compact_unlink(e->value);
+        else
             Py_DECREF((PyObject *)e->value);
     }
     dict_arrays_free((le_compact_t *)b);
