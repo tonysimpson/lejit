@@ -1,23 +1,28 @@
 /*
- * Virtual generators' records (mechanisms/frames.h:le_gen_record_t). A
- * generator that only compiled code can reach is a virtual object there
- * (psyfunc.c:psyco_vgen_start), whose paused state between steps is a
- * record: a generator object of its own type, untracked, its frame run by
- * the same compiled entries as a generator's frame (psyfunc.c:gen_send).
- * Nothing CPython runs sees the record. Anything else that needs the
- * generator makes it escape: the record becomes the generator in place,
- * as CPython would have left it at that point. A record that ends is
- * cleared as CPython clears a generator's frame that ends; one dropped
- * while paused escapes, so that CPython closes the generator, running its
- * finally blocks at the drop. A record paused at a yield from that steps
- * another record names it in its gi_weakreflist (pycompiler.c:
- * chain_word_store), so that a step of the chain's top can step its
- * innermost directly (eval_hook.c:le_gen_chain_send_status).
+ * Generator blocks (genrecord.h). A generator that only compiled code can
+ * reach is a virtual object there (psyfunc.c:psyco_vgen_start), whose
+ * paused state between steps is a compact block (compact.h) of the
+ * generator layout: after the block's head and meta, its record, laid out
+ * as a generator, so that the same compiled entries run its frame as a
+ * generator's (psyfunc.c:gen_send). The record has a header of its own
+ * type, never deallocated, so that a run-time type test tells a record a
+ * frame word holds. Compiled code holds the block as it holds a compact
+ * instance: its locals aren't counted, a frame word holding it is a link
+ * (pycompiler.c:records_held), and as the last goes the block is closed
+ * as CPython closes a generator whose last reference goes, then freed
+ * (block_close). Anything else that needs the generator gives the block a
+ * face: a real generator made of the record, in the state it is in, its
+ * frame moved there, which the block forwards to from then on. A block
+ * paused at a yield from that steps another names it in its record's
+ * gi_weakreflist (pycompiler.c:chain_word_store), so that a step of the
+ * chain's top can step its innermost directly
+ * (eval_hook.c:le_gen_chain_send_status).
  */
 #include "genrecord.h"
 #include "../vcompiler.h"
 #include "pycinternal.h"
 #include "../bytecode.h"
+#include "../compact.h"
 #include "../mechanisms/frames.h"
 #include "../mechanisms/store_gc.h"
 #include "pyruntime.h"
@@ -29,40 +34,59 @@ PyAPI_FUNC(PyObject *)
 DEFINEVAR long le_stat_gen_records[6];
 #endif
 
-/* the collector's header before a generator (PyGC_Head): two words where
-   it is internal */
-#if LE_HAS_GC_HEAD_INTERNAL
-#define GC_HEAD_SIZE (2 * sizeof(uintptr_t))
-#else
-#define GC_HEAD_SIZE sizeof(PyGC_Head)
-#endif
-
-/* a record's memory: the collector's header, untracked, then the record,
-   not counted among the collector's allocations, so that a record that
-   never escapes doesn't hasten a collection; NULL with an exception */
-static le_gen_record_t *
-record_alloc(size_t size)
-{
-    char *mem = PyObject_Malloc(GC_HEAD_SIZE + size);
-    if (mem == NULL) {
-        PyErr_NoMemory();
-        return NULL;
-    }
-    memset(mem, 0, GC_HEAD_SIZE);
-#if !LE_HAS_GC_HEAD_INTERNAL && !LE_HAS_GC_TRACKED_BY_NEXT
-    _PyGCHead_SET_REFS((PyGC_Head *)mem, _PyGC_REFS_UNTRACKED);
-#endif
-    return (le_gen_record_t *)(mem + GC_HEAD_SIZE);
-}
-
-static void
-record_free(le_gen_record_t *r)
-{
-    PyObject_Free((char *)r - GC_HEAD_SIZE);
-}
+/* a record's references: never all dropped, as its block's life is
+   counted by the compact heap */
+#define RECORD_REFS ((Py_ssize_t)1 << 29)
 
 static int
 record_type_ready(void);
+
+static const le_block_ops_t block_ops;
+
+/* a record's size in bytes, for a generator of 'co' */
+static size_t
+record_size(PyCodeObject *co)
+{
+#if LE_HAS_INTERPRETER_FRAME
+    return (size_t)_PyObject_VAR_SIZE(&le_gen_record_type,
+                                      co->co_nlocalsplus + co->co_stacksize);
+#else
+    (void)co;
+    return (size_t)le_gen_record_type.tp_basicsize;
+#endif
+}
+
+DEFINEFN le_layout_t *
+le_gen_block_layout(PyCodeObject *co)
+{
+    size_t words =
+        (record_size(co) + sizeof(uintptr_t) - 1) / sizeof(uintptr_t);
+    return le_layout_words(&le_gen_record_type, (Py_ssize_t)words, &block_ops);
+}
+
+/* the record's header, as a generator's, of the record's type */
+static void
+record_init(le_gen_record_t *r, size_t size)
+{
+    memset(r, 0, size);
+    ((PyObject *)r)->ob_type = &le_gen_record_type;
+    ((PyObject *)r)->ob_refcnt = RECORD_REFS;
+    LE_STAT(le_stat_gen_records[0]++);
+}
+
+DEFINEFN PyObject *
+le_gen_record_face(PyObject *rec)
+{
+    le_compact_t *c = LE_GEN_BLOCK(rec);
+    if (!(c->head & LE_COMPACT_TAG))
+        return NULL;
+    return (PyObject *)LE_COMPACT_POINTER(c->head);
+}
+
+static int
+words_escape(le_frame_t *f);
+static void
+word_clear(PyObject *o);
 
 #if LE_HAS_INTERPRETER_FRAME
 /* the frame's function, the reference it holds taken (NULL for none) */
@@ -98,6 +122,26 @@ frame_func(le_frame_t *f)
 #endif
 }
 
+/* the frame's code, the reference it holds taken (NULL for none) */
+static PyObject *
+frame_code_take(le_frame_t *f)
+{
+    PyObject *code;
+#if LE_HAS_FRAME_STACKREFS
+    if (PyStackRef_IsNull(f->f_executable))
+        return NULL;
+    code = PyStackRef_AsPyObjectSteal(f->f_executable);
+    f->f_executable = PyStackRef_NULL;
+#elif LE_HAS_FRAME_EXECUTABLE
+    code = f->f_executable;
+    f->f_executable = NULL;
+#else
+    code = (PyObject *)f->f_code;
+    f->f_code = NULL;
+#endif
+    return code;
+}
+
 /* its locals and stack; a running frame's stack is compiled code's
    (LE_HAS_RUNNING_STACK_HIDDEN: depth -1) */
 static int
@@ -107,30 +151,24 @@ frame_nwords(le_frame_t *f)
     return LE_FRAME_CODE(f)->co_nlocalsplus + (depth > 0 ? depth : 0);
 }
 
-DEFINEFN PyObject *
-le_gen_record_new(PyObject *func, long start, long nstack)
+DEFINEFN le_compact_t *
+le_gen_block_new(PyObject *func, long start, long nstack, le_layout_t *layout)
 {
     PyCodeObject *co = (PyCodeObject *)((PyFunctionObject *)func)->func_code;
-    Py_ssize_t n = co->co_nlocalsplus + co->co_stacksize;
-    /* as a generator is laid out */
-    le_gen_record_t *r =
-        record_alloc(_PyObject_VAR_SIZE(&le_gen_record_type, n));
+    le_compact_t *c = le_compact_new(layout);
+    le_gen_record_t *r;
     long i;
-    if (r == NULL)
+    if (c == NULL)
         return NULL;
-    PyObject_Init((PyObject *)r, &le_gen_record_type);
-    Py_SET_SIZE(r, n);
-    LE_STAT(le_stat_gen_records[0]++);
-    r->gi_exc_state.exc_value = NULL;
-    r->gi_exc_state.previous_item = NULL;
+    r = LE_GEN_RECORD(c);
+    record_init(r, record_size(co));
     r->gi_frame_state = FRAME_CREATED;
-    r->gi_weakreflist = NULL; /* the record its yield from steps */
     le_frame_init_gen(le_record_frame(r), (PyFunctionObject *)func, (int)start,
                       LE_FRAME_OWNED_BY_RECORD);
     for (i = 0; i < nstack; i++)
         le_frame_word_put(le_record_frame(r), co->co_nlocalsplus + i, NULL);
     le_gen_frame_set_depth(le_record_frame(r), (int)nstack);
-    return (PyObject *)r;
+    return c;
 }
 
 /* the instructions before RETURN_GENERATOR: MAKE_CELL, COPY_FREE_VARS */
@@ -218,7 +256,7 @@ frame_clear_locals(le_frame_t *f)
 {
     int k, n = frame_nwords(f);
     for (k = 0; k < n; k++)
-        Py_XDECREF(le_frame_word_take(
+        word_clear(le_frame_word_take(
             f, LE_HAS_FRAME_CLEARED_LAST_FIRST ? n - 1 - k : k));
     le_gen_frame_set_depth(f, 0);
     Py_CLEAR(f->f_locals);
@@ -246,8 +284,8 @@ le_frame_clear(le_frame_t *f)
 #if LE_HAS_GEN_CLOSE_UNRUN
 /* CPython closes a generator paused at a yield in no try block of the
    body's own (the one around the body is PEP 479's) without running it,
-   unless a tool would see the unwinding (gen_close). A record closes so
-   only while no tool is on at all; otherwise its generator is made and
+   unless a tool would see the unwinding (block_close). A block closes so
+   only while no tool is on at all; otherwise its face is made and
    CPython chooses. */
 static bool
 record_closes_unrun(le_gen_record_t *r)
@@ -263,9 +301,6 @@ record_closes_unrun(le_gen_record_t *r)
 }
 #endif
 
-static int
-record_escape(le_gen_record_t *r, PyFunctionObject *func, int8_t state);
-
 /* whether word k of the frame 'f' is a record: one its body steps by
    yield from, held there while it is paused (pycompiler.c:yield_resumable) */
 static bool
@@ -280,124 +315,105 @@ word_is_record(le_frame_t *f, int k)
     return o != NULL && Py_TYPE(o) == &le_gen_record_type;
 }
 
-/* the records in the stack of the frame 'f' made real, so that a
-   generator made of the frame holds only real ones; -1 with an exception */
+/* the records in the stack of the frame 'f' given faces, which the frame
+   holds in their place, so that a generator made of the frame holds only
+   real ones; -1 with an exception */
 static int
 words_escape(le_frame_t *f)
 {
     int k, n = frame_nwords(f);
     for (k = LE_FRAME_CODE(f)->co_nlocalsplus; k < n; k++)
         if (word_is_record(f, k)) {
-            PyObject *gen = le_gen_record_real(LE_FRAME_WORD(f, k));
+            PyObject *gen = le_gen_record_take(LE_FRAME_WORD(f, k));
             if (gen == NULL)
                 return -1;
-            le_frame_word_set(f, k, gen);
+            le_frame_word_put(f, k, gen);
         }
     return 0;
 }
 
-/* whether the record 'r' has become its generator */
-static bool
-record_escaped(le_gen_record_t *r)
+/* The face of the record 'r', of the function 'func', in the state
+   'state', paused or new, or running where ceval goes on with it: a
+   generator of its own, the record's frame moved into it, its words,
+   function and code, and any frame object that is a view of it. The
+   record is left holding nothing. A new reference, or NULL with an
+   exception. */
+static PyObject *
+face_of(le_gen_record_t *r, PyFunctionObject *func, int8_t state)
 {
-    return Py_TYPE(r) != &le_gen_record_type;
-}
-
-DEFINEFN PyObject *
-le_gen_record_real(PyObject *rec)
-{
-    le_gen_record_t *r = (le_gen_record_t *)rec;
-    if (record_escaped(r))
-        return Py_NewRef(rec);
-    if (r->gi_frame_state >= FRAME_CLEARED) {
-        /* ended, its function let go: only the word that held it until
-           END_SEND pops it can still see it, which nothing reads */
-        return Py_NewRef(Py_None);
-    }
-    LE_STAT(le_stat_gen_records[1]++);
-    if (record_escape(r, frame_func(le_record_frame(r)), r->gi_frame_state) <
-        0)
+    le_frame_t *f = le_record_frame(r), *g;
+    PyThreadState *ts = PyThreadState_GET();
+    PyGenObject *gen;
+    int n;
+    if (words_escape(f) < 0)
         return NULL;
-    return Py_NewRef(rec);
+    gen = (PyGenObject *)le_gen_make(func);
+    if (gen == NULL)
+        return NULL;
+    gen->gi_exc_state = r->gi_exc_state;
+    r->gi_exc_state.exc_value = NULL;
+    r->gi_exc_state.previous_item = NULL;
+    if (ts->exc_info == &r->gi_exc_state)
+        ts->exc_info = &gen->gi_exc_state;
+    gen->gi_frame_state = state;
+    g = (le_frame_t *)((char *)gen + offsetof(PyGenObject, gi_iframe));
+    n = frame_nwords(f);
+    memcpy(g, f, (char *)&f->localsplus[n] - (char *)f);
+#if LE_HAS_FRAME_STACKREFS
+    g->stackpointer = g->localsplus + (f->stackpointer - f->localsplus);
+#endif
+    g->owner = FRAME_OWNED_BY_GENERATOR;
+    if (g->frame_obj != NULL)
+        g->frame_obj->f_frame = g;
+    /* the record keeps nothing */
+    memset(f, 0, (char *)&f->localsplus[n] - (char *)f);
+    /* but its code, borrowed, which compiled code reads before it sees
+       the record has its face */
+#if LE_HAS_FRAME_STACKREFS || LE_HAS_FRAME_EXECUTABLE
+    f->f_executable = g->f_executable;
+#else
+    f->f_code = g->f_code;
+#endif
+    r->gi_frame_state = FRAME_CLEARED;
+    r->gi_weakreflist = NULL; /* the chain word: steps go to the face */
+    PyObject_GC_Track(gen);
+    return (PyObject *)gen;
 }
 
-/* The record 'r' becomes the generator of the function 'func' it stands
-   for, in the state 'state', in place: its header is written, and its
-   frame, and any frame object that is a view of it, stay where they are.
-   -1 with an exception. */
-static int
-record_escape(le_gen_record_t *r, PyFunctionObject *func, int8_t state)
+/* the face of the live record 'r', made now, a new reference: an ended
+   one is a generator of 'func' that has ended (None where 'func' is NULL:
+   only the word that held it until END_SEND pops it can still see it,
+   which nothing reads) */
+static PyObject *
+record_face(le_gen_record_t *r, PyFunctionObject *func)
 {
     le_frame_t *f = le_record_frame(r);
-    if (words_escape(f) < 0)
-        return -1;
-    le_gen_init_names(r, func);
-    Py_SET_TYPE(r, le_gen_type(LE_FRAME_CODE(f)));
-    f->owner = FRAME_OWNED_BY_GENERATOR;
-    r->gi_frame_state = state;
-    PyObject_GC_Track(r);
-    return 0;
-}
-
-DEFINEFN PyObject *
-le_gen_record_escape(PyObject *rec, PyObject *func)
-{
-    le_gen_record_t *r = (le_gen_record_t *)rec;
-    int8_t state = r->gi_frame_state;
-    if (record_escaped(r))
-        return Py_NewRef(rec);
-    if (state < FRAME_CLEARED)
+    PyGenObject *gen;
+    if (r->gi_frame_state < FRAME_CLEARED) {
         LE_STAT(le_stat_gen_records[1]++);
-    else {
-        LE_STAT(le_stat_gen_records[4]++);
-        /* ended: a generator of the same function, ended too, its words
-           long freed */
-#if LE_HAS_FRAME_STACKREFS
-        le_record_frame(r)->f_funcobj = PyStackRef_FromPyObjectNew(func);
-#elif LE_HAS_FRAME_FUNCOBJ
-        le_record_frame(r)->f_funcobj = Py_NewRef(func);
-#else
-        le_record_frame(r)->f_func = (PyFunctionObject *)Py_NewRef(func);
-#endif
-        state = LE_GEN_ENDED_STATE;
+        return face_of(r, frame_func(f), r->gi_frame_state);
     }
-    if (record_escape(r, (PyFunctionObject *)func, state) < 0)
+    if (func == NULL)
+        return Py_NewRef(Py_None);
+    LE_STAT(le_stat_gen_records[4]++);
+    gen = (PyGenObject *)le_gen_make(func);
+    if (gen == NULL)
         return NULL;
-    return Py_NewRef(rec);
+    /* a generator of the same function, ended too, its words long freed */
+    le_frame_init_gen(
+        (le_frame_t *)((char *)gen + offsetof(PyGenObject, gi_iframe)), func,
+        0, FRAME_OWNED_BY_GENERATOR);
+    gen->gi_frame_state = LE_GEN_ENDED_STATE;
+    PyObject_GC_Track(gen);
+    return (PyObject *)gen;
 }
 
-DEFINEFN PyObject *
-le_gen_record_escape_frame(le_frame_t *f)
+/* A run of the record's body from compiled code that did not pause in
+   the usual way, ended: as le_gen_record_finish */
+static PyObject *
+record_finish(PyThreadState *ts, le_gen_record_t *r, PyObject *result,
+              int *paused)
 {
-    return le_gen_record_escape((PyObject *)le_frame_record(f),
-                                (PyObject *)frame_func(f));
-}
-
-DEFINEFN PyGenObject *
-le_gen_record_escape_running(le_frame_t *f)
-{
-    le_gen_record_t *r = le_frame_record(f);
-    if (record_escaped(r))
-        return r;
-    LE_STAT(le_stat_gen_records[3]++);
-    /* running, as gen_send_ex2 leaves it: its exception state is in the
-       thread's chain already, and its stack still compiled code's */
-    if (record_escape(r, frame_func(f), FRAME_EXECUTING) < 0)
-        return NULL;
-    return r;
-}
-
-/* The end of a run of the record's body from compiled code that did not
-   pause in the usual way. Paused (in the usual way after all), the yielded
-   value; else ended, as gen_send_ex2 and ceval end a generator's run: the
-   thread's exception state is the caller's again, StopIteration raised by
-   the body becomes RuntimeError where CPython's C does it (where the
-   bytecode doesn't), and the frame is cleared, in CPython's order. */
-DEFINEFN PyObject *
-le_gen_record_finish(PyThreadState *ts, PyObject *rec, PyObject *result,
-                     int *paused)
-{
-    le_gen_record_t *r = (le_gen_record_t *)rec;
     *paused = 0;
     le_gen_frame_end(le_record_frame(r), result);
     ts->exc_info = r->gi_exc_state.previous_item;
@@ -430,71 +446,125 @@ le_gen_record_finish(PyThreadState *ts, PyObject *rec, PyObject *result,
     return result;
 }
 
-/* Dropped: as CPython drops a generator in the same state. Not started,
-   its close only marks it ended, so its frame is cleared here; paused, it
-   escapes and the generator is dropped, which closes it. Compiled code
-   that knew the record's type calls this even after it has escaped, so an
-   escaped one goes to its generator's dealloc. */
-static void
-record_dealloc(PyObject *self)
+DEFINEFN PyObject *
+le_gen_record_finish(PyThreadState *ts, PyObject *rec, PyObject *result,
+                     int *paused)
 {
-    le_gen_record_t *r = (le_gen_record_t *)self;
+    return record_finish(ts, (le_gen_record_t *)rec, result, paused);
+}
+
+DEFINEFN int
+le_gen_record_ran_in_ceval(PyObject *rec)
+{
+    return le_record_frame((le_gen_record_t *)rec)->owner ==
+           FRAME_OWNED_BY_GENERATOR;
+}
+
+DEFINEFN int
+le_gen_record_after_ceval(PyObject *rec)
+{
+    le_gen_record_t *r = (le_gen_record_t *)rec;
+    le_frame_t *f = le_record_frame(r);
+    PyObject *gen;
+    f->owner = LE_FRAME_OWNED_BY_RECORD;
+    if (!LE_GEN_PAUSED(r->gi_frame_state) || f->frame_obj == NULL)
+        return 0;
+    /* a frame object ceval made: a paused record has none */
+    gen = le_gen_record_real(rec);
+    if (gen == NULL)
+        return -1;
+    Py_DECREF(gen);
+    return 0;
+}
+
+DEFINEFN PyGenObject *
+le_gen_record_escape_running(le_frame_t *f)
+{
+    le_gen_record_t *r = le_frame_record(f);
+    LE_STAT(le_stat_gen_records[3]++);
+    /* ceval goes on with the frame in place, the record as its generator,
+       its exception state in the thread's chain already, its stack still
+       compiled code's; the step's end gives the record back
+       (le_gen_record_after_ceval) */
+    f->owner = FRAME_OWNED_BY_GENERATOR;
+    return r;
+}
+
+/* Closed as its last reference goes, as CPython drops a generator in the
+   same state. Not started, its close only marks it ended, so its frame is
+   cleared here; paused, its face is made and dropped, which closes it. */
+static void
+record_close(le_gen_record_t *r)
+{
+    le_frame_t *f = le_record_frame(r);
     PyObject *code;
-    if (record_escaped(r)) {
-        Py_TYPE(self)->tp_dealloc(self);
-        return;
-    }
     if (r->gi_frame_state == FRAME_CREATED) {
         r->gi_frame_state = FRAME_CLEARED;
-        le_frame_clear(le_record_frame(r));
+        le_frame_clear(f);
     }
 #if LE_HAS_GEN_CLOSE_UNRUN
     else if (r->gi_frame_state != FRAME_CLEARED && record_closes_unrun(r)) {
         /* as CPython's close, then its dealloc */
         LE_STAT(le_stat_gen_records[5]++);
         if (LE_HAS_GEN_CLOSE_LOCALS_ONLY)
-            frame_clear_locals(le_record_frame(r));
+            frame_clear_locals(f);
         r->gi_frame_state = FRAME_CLEARED;
-        le_frame_clear(le_record_frame(r));
+        le_frame_clear(f);
         Py_CLEAR(r->gi_exc_state.exc_value);
     }
 #endif
     else if (r->gi_frame_state != FRAME_CLEARED) {
-        PyObject *t, *v, *tb;
-        int escaped;
+        PyObject *t, *v, *tb, *gen;
         PyErr_Fetch(&t, &v, &tb);
         LE_STAT(le_stat_gen_records[2]++);
-        escaped = record_escape(r, frame_func(le_record_frame(r)),
-                                r->gi_frame_state) == 0;
-        if (!escaped)
-            PyErr_WriteUnraisable(self);
-        PyErr_Restore(t, v, tb);
-        if (escaped) {
-            /* the generator's dealloc, which closes it */
-            Py_TYPE(self)->tp_dealloc(self);
-            return;
+        gen = face_of(r, frame_func(f), r->gi_frame_state);
+        if (gen == NULL) {
+            PyErr_WriteUnraisable(Py_None);
+            r->gi_frame_state = FRAME_CLEARED;
+            le_frame_clear(f);
         }
-        r->gi_frame_state = FRAME_CLEARED;
-        le_frame_clear(le_record_frame(r));
+        else
+            Py_DECREF(gen); /* the generator's dealloc, which closes it */
+        PyErr_Restore(t, v, tb);
+        if (gen != NULL)
+            return;
     }
     Py_CLEAR(r->gi_exc_state.exc_value);
-#if LE_HAS_FRAME_STACKREFS
-    code = PyStackRef_AsPyObjectSteal(le_record_frame(r)->f_executable);
-#elif LE_HAS_FRAME_EXECUTABLE
-    code = le_record_frame(r)->f_executable;
-#else
-    code = (PyObject *)le_record_frame(r)->f_code;
-#endif
+    code = frame_code_take(f);
     Py_XDECREF(code);
-    record_free(r);
+}
+
+/* the references the record holds, given to 'give', nothing changed */
+static void
+record_refs(le_gen_record_t *r, void (*give)(PyObject *))
+{
+    le_frame_t *f = le_record_frame(r);
+    PyObject *o;
+    int k, n = frame_nwords(f);
+    for (k = 0; k < n; k++) {
+#if LE_HAS_TAGGED_LASTI
+        if ((f->localsplus[k].bits & Py_INT_TAG) == Py_INT_TAG)
+            continue;
+#endif
+        o = LE_FRAME_WORD(f, k);
+        if (o != NULL && Py_TYPE(o) != &le_gen_record_type)
+            give(o);
+    }
+    if (f->f_locals != NULL)
+        give(f->f_locals);
+    if ((o = (PyObject *)frame_func(f)) != NULL)
+        give(o);
+    if ((o = (PyObject *)LE_FRAME_CODE(f)) != NULL)
+        give(o);
+    if (r->gi_exc_state.exc_value != NULL)
+        give(r->gi_exc_state.exc_value);
 }
 
 #else
-/* Here a record is a generator object of the record's type holding a
-   frame object, which is linked to it as a generator's frame is (f_gen):
-   neither is tracked until the record escapes. A run of its body that
-   ends is finished as a generator's (eval_hook.c:le_gen_step_end),
-   which lets its frame go (gi_frame NULL). */
+/* Here a record is a generator holding a frame object, which is linked to
+   it as a generator's frame is (f_gen): neither is tracked. A run of its
+   body that ends is finished as a generator's (eval_hook.c:
+   le_gen_step_end), which lets its frame go (gi_frame NULL). */
 
 /* the instructions before RETURN_GENERATOR: none here, the record's
    frame is made at its call */
@@ -511,47 +581,43 @@ le_gen_record_start_unit(PyCodeObject *co, bool *takes_iter)
     return 0;
 }
 
-DEFINEFN PyObject *
-le_gen_record_new(PyObject *func, long start, long nstack)
+DEFINEFN le_compact_t *
+le_gen_block_new(PyObject *func, long start, long nstack, le_layout_t *layout)
 {
     PyFunctionObject *fn = (PyFunctionObject *)func;
     PyCodeObject *co = (PyCodeObject *)fn->func_code;
     PyThreadState *ts = PyThreadState_GET();
+    le_compact_t *c;
     le_gen_record_t *r;
     PyFrameObject *f;
     (void)start;
     (void)nstack; /* none: a body takes nothing before its start */
-    r = record_alloc(le_gen_record_type.tp_basicsize);
-    if (r == NULL)
-        return NULL;
     /* the frame CPython's call makes, with its builtins, and no caller
        until it runs */
     f = le_pyframe_new_by_cpython(ts, co, fn->func_globals);
-    if (f == NULL) {
-        record_free(r);
+    if (f == NULL)
         return NULL;
-    }
     Py_CLEAR(f->f_back);
 #if LE_HAS_FRAME_BUILTINS_OF_FUNCTION
     le_frame_set_builtins(f, fn->func_builtins);
 #endif
     PyObject_GC_UnTrack(f);
-    PyObject_Init((PyObject *)r, &le_gen_record_type);
-    LE_STAT(le_stat_gen_records[0]++);
+    c = le_compact_new(layout);
+    if (c == NULL) {
+        Py_DECREF(f);
+        return NULL;
+    }
+    r = LE_GEN_RECORD(c);
+    record_init(r, record_size(co));
     r->gi_frame = f;
     f->f_gen = (PyObject *)r;
-#if !LE_HAS_FRAME_STATE
-    r->gi_running = 0;
-#endif
     Py_INCREF(co);
     r->gi_code = (PyObject *)co;
-    r->gi_weakreflist = NULL;
     Py_INCREF(fn->func_name);
     r->gi_name = fn->func_name;
     Py_INCREF(fn->func_qualname);
     r->gi_qualname = fn->func_qualname;
-    memset(&r->gi_exc_state, 0, sizeof(r->gi_exc_state));
-    return (PyObject *)r;
+    return c;
 }
 
 /* its arguments are in its words: its cells are made, a cell of an
@@ -581,14 +647,7 @@ le_gen_record_start(PyObject *rec, PyObject *func)
     return 0;
 }
 
-/* whether the record 'r' has become its generator */
-static bool
-record_escaped(le_gen_record_t *r)
-{
-    return Py_TYPE(r) != &le_gen_record_type;
-}
-
-/* the records in the stack of the paused frame 'f' made real (as
+/* the records in the stack of the paused frame 'f' given faces (as
    yield_resumable leaves one a yield from steps), so that a generator
    made of the frame holds only real ones; -1 with an exception */
 static int
@@ -599,50 +658,212 @@ words_escape(le_frame_t *f)
     for (k = base; k < n; k++) {
         PyObject *o = LE_FRAME_WORD(f, k);
         if (o != NULL && Py_TYPE(o) == &le_gen_record_type) {
-            PyObject *gen = le_gen_record_real(o);
+            PyObject *gen = le_gen_record_take(o);
             if (gen == NULL)
                 return -1;
-            le_frame_word_set(f, k, gen);
+            LE_FRAME_WORD(f, k) = gen;
         }
     }
     return 0;
 }
 
-/* The record 'r' becomes the generator it stands for, in place, in the
-   state it is in: its frame, if it has one, is the generator's, and
-   both are tracked from now on. A running one's stack is compiled
-   code's, so holds no records. -1 with an exception. */
-static int
-record_escape(le_gen_record_t *r)
+/* The face of the record 'r', in the state it is in, running too: a
+   generator of its own holding the record's frame object, which is the
+   generator's frame from then on, tracked, and the record's names and
+   exception state. The record is left holding nothing. A new reference,
+   or NULL with an exception. */
+static PyObject *
+face_of(le_gen_record_t *r)
 {
-    le_frame_t *f = le_record_frame(r);
-    if (record_escaped(r))
-        return 0;
-    if (f != NULL && !le_frame_executing(f) && words_escape(f) < 0)
-        return -1;
-    LE_STAT(le_stat_gen_records[f == NULL ? 4 : 1]++);
-    r->gi_weakreflist = NULL; /* a generator's weak references from now */
-    ((PyObject *)r)->ob_type = &PyGen_Type;
-    if (f != NULL && !LE_GC_IS_TRACKED(f))
-        PyObject_GC_Track(f);
-    PyObject_GC_Track(r);
+    PyFrameObject *f = r->gi_frame;
+    PyThreadState *ts = PyThreadState_GET();
+    PyGenObject *gen;
+    bool mid_step;
+    PyCodeObject *co = (PyCodeObject *)r->gi_code;
+    PyTypeObject *tp = (co->co_flags & CO_COROUTINE)         ? &PyCoro_Type
+                       : (co->co_flags & CO_ASYNC_GENERATOR) ? &PyAsyncGen_Type
+                                                             : &PyGen_Type;
+    if (f != NULL && !le_frame_is_executing(f) && words_escape(f) < 0)
+        return NULL;
+    gen = PyObject_GC_New(PyGenObject, tp);
+    if (gen == NULL)
+        return NULL;
+    memcpy((char *)gen + sizeof(PyObject), (char *)r + sizeof(PyObject),
+           (size_t)tp->tp_basicsize - sizeof(PyObject));
+    gen->gi_weakreflist = NULL; /* a generator's weak references from now */
+    mid_step = ts->exc_info == &r->gi_exc_state;
+    if (f != NULL) {
+        f->f_gen = (PyObject *)gen;
+        if (!LE_GC_IS_TRACKED(f))
+            PyObject_GC_Track(f);
+    }
+    memset((char *)r + sizeof(PyObject), 0,
+           (size_t)le_gen_record_type.tp_basicsize - sizeof(PyObject));
+    if (mid_step) {
+        /* made at its pause (pycompiler.c:record_seen_escape), whose end
+           compiled code goes on to write in the record, as gen_send_ex
+           ends a step: the face is left as that leaves it */
+        r->gi_exc_state.previous_item = gen->gi_exc_state.previous_item;
+        gen->gi_exc_state.previous_item = NULL;
+#if !LE_HAS_FRAME_STATE
+        gen->gi_running = 0;
+#endif
+    }
+    /* but its code, borrowed, which compiled code reads before it sees
+       the record has its face */
+    r->gi_code = gen->gi_code;
+    PyObject_GC_Track(gen);
+    return (PyObject *)gen;
+}
+
+static PyObject *
+record_face(le_gen_record_t *r, PyFunctionObject *func)
+{
+    (void)func;
+    LE_STAT(le_stat_gen_records[r->gi_frame == NULL ? 4 : 1]++);
+    return face_of(r);
+}
+
+DEFINEFN PyGenObject *
+le_gen_record_escape_running(le_frame_t *f)
+{
+    /* ceval goes on with its frame object, the record its generator,
+       which is laid out as one and finished as one */
+    LE_STAT(le_stat_gen_records[3]++);
+    return le_frame_record(f);
+}
+
+DEFINEFN int
+le_gen_record_ran_in_ceval(PyObject *rec)
+{
+    (void)rec;
     return 0;
+}
+
+DEFINEFN int
+le_gen_record_after_ceval(PyObject *rec)
+{
+    (void)rec;
+    return 0;
+}
+
+/* Closed as its last reference goes, as CPython drops a generator in the
+   same state. Not started, its close only unwinds it at once, so its frame
+   goes here; paused, its face is made and dropped, which closes it. */
+static void
+record_close(le_gen_record_t *r)
+{
+    PyFrameObject *f = r->gi_frame;
+    if (f != NULL && f->f_lasti >= 0) {
+        PyObject *t, *v, *tb, *gen;
+        PyErr_Fetch(&t, &v, &tb);
+        LE_STAT(le_stat_gen_records[2]++);
+        gen = face_of(r);
+        if (gen == NULL)
+            PyErr_WriteUnraisable(Py_None);
+        else
+            Py_DECREF(gen); /* the generator's dealloc, which closes it */
+        PyErr_Restore(t, v, tb);
+        if (gen != NULL)
+            return;
+    }
+    if (f != NULL) {
+        /* never run: its words, then the rest, as frame_dealloc frees */
+        int k, n = le_code_nlocalsplus(le_frame_code(f));
+        f->f_gen = NULL;
+        r->gi_frame = NULL;
+        for (k = 0; k < n; k++) word_clear(le_frame_word_take(f, k));
+        if (Py_REFCNT(f) > 1 && !LE_GC_IS_TRACKED(f))
+            PyObject_GC_Track(f);
+        Py_DECREF(f);
+    }
+    Py_CLEAR(r->gi_code);
+    Py_CLEAR(r->gi_name);
+    Py_CLEAR(r->gi_qualname);
+}
+
+/* the references the record holds, given to 'give', nothing changed but
+   its frame's link back to it */
+static void
+record_refs(le_gen_record_t *r, void (*give)(PyObject *))
+{
+    if (r->gi_frame != NULL) {
+        r->gi_frame->f_gen = NULL;
+        give((PyObject *)r->gi_frame);
+    }
+    if (r->gi_code != NULL)
+        give(r->gi_code);
+    if (r->gi_name != NULL)
+        give(r->gi_name);
+    if (r->gi_qualname != NULL)
+        give(r->gi_qualname);
+}
+#endif
+
+/* a word of a record's frame let go: a record a yield from steps is a
+   link to its block (pycompiler.c:records_held) */
+static void
+word_clear(PyObject *o)
+{
+    if (o == NULL)
+        return;
+    if (Py_TYPE(o) == &le_gen_record_type)
+        le_compact_drop(LE_GEN_BLOCK(o));
+    else
+        Py_DECREF(o);
 }
 
 DEFINEFN PyObject *
 le_gen_record_real(PyObject *rec)
 {
-    if (record_escape((le_gen_record_t *)rec) < 0)
-        return NULL;
-    Py_INCREF(rec);
-    return rec;
+    return le_gen_record_escape(rec, NULL);
 }
 
 DEFINEFN PyObject *
 le_gen_record_escape(PyObject *rec, PyObject *func)
 {
-    (void)func;
-    return le_gen_record_real(rec);
+    le_gen_record_t *r = (le_gen_record_t *)rec;
+    le_compact_t *c = LE_GEN_BLOCK(r);
+    PyObject *gen;
+    if (c->head & LE_COMPACT_TAG) {
+        gen = (PyObject *)LE_COMPACT_POINTER(c->head);
+        if (gen == NULL) {
+            PyErr_SetString(
+                PyExc_SystemError,
+                "lejit: a generator block used after it was freed");
+            return NULL;
+        }
+        Py_INCREF(gen);
+        return gen;
+    }
+    gen = record_face(r, (PyFunctionObject *)func);
+    if (gen == NULL)
+        return NULL;
+    Py_INCREF(gen);
+    if (le_compact_made_real(c, gen) < 0) {
+        Py_DECREF(gen);
+        return NULL;
+    }
+    return gen;
+}
+
+DEFINEFN PyObject *
+le_gen_record_take(PyObject *rec)
+{
+    le_compact_t *c = LE_GEN_BLOCK(rec);
+    PyObject *gen = le_gen_record_real(rec);
+    if (gen == NULL)
+        return NULL;
+    /* the word's link goes with it; where it was the last, nothing reads
+       the block again, and its reference to the face goes too */
+    if (LE_COMPACT_COUNT(c) != LE_COUNT_MAX && LE_COMPACT_COUNT(c) != 0)
+        c->meta--;
+    if (LE_COMPACT_COUNT(c) == 0 && !(c->head & LE_COMPACT_HELD) &&
+        (PyObject *)LE_COMPACT_POINTER(c->head) == gen) {
+        c->head = LE_COMPACT_TAG;
+        Py_DECREF(gen);
+    }
+    return gen;
 }
 
 DEFINEFN PyObject *
@@ -651,73 +872,55 @@ le_gen_record_escape_frame(le_frame_t *f)
     return le_gen_record_real((PyObject *)le_frame_record(f));
 }
 
-DEFINEFN PyGenObject *
-le_gen_record_escape_running(le_frame_t *f)
-{
-    le_gen_record_t *r = le_frame_record(f);
-    if (!record_escaped(r))
-        LE_STAT(le_stat_gen_records[3]++);
-    /* running, as gen_send_ex leaves it: its exception state is in the
-       thread's chain already */
-    if (record_escape(r) < 0)
-        return NULL;
-    return r;
-}
-
-/* Dropped: as CPython drops a generator in the same state. Not started,
-   its close only unwinds it at once, so its frame goes here; paused, it
-   escapes and the generator is dropped, which closes it. Compiled code that
-   knew the record's type calls this even after it has escaped, so an escaped
-   one goes to its generator's dealloc. */
 static void
-record_dealloc(PyObject *self)
+block_refs(le_compact_t *c, void (*give)(PyObject *))
 {
-    le_gen_record_t *r = (le_gen_record_t *)self;
-    le_frame_t *f = le_record_frame(r);
-    if (record_escaped(r)) {
-        Py_TYPE(self)->tp_dealloc(self);
-        return;
-    }
-    if (f != NULL && f->f_lasti >= 0) {
-        PyObject *t, *v, *tb;
-        int escaped;
-        PyErr_Fetch(&t, &v, &tb);
-        LE_STAT(le_stat_gen_records[2]++);
-        escaped = record_escape(r) == 0;
-        if (!escaped)
-            PyErr_WriteUnraisable(self);
-        PyErr_Restore(t, v, tb);
-        if (escaped) {
-            /* the generator's dealloc, which closes it */
-            Py_TYPE(self)->tp_dealloc(self);
-            return;
-        }
-    }
-    if (f != NULL) {
-        /* never run: its words, then the rest, as frame_dealloc frees */
-        int k, n = le_code_nlocalsplus(le_frame_code(f));
-        f->f_gen = NULL;
-        r->gi_frame = NULL;
-        for (k = 0; k < n; k++) Py_CLEAR(LE_FRAME_WORD(f, k));
-        if (Py_REFCNT(f) > 1 && !LE_GC_IS_TRACKED(f))
-            PyObject_GC_Track(f);
-        Py_DECREF(f);
-    }
-    Py_XDECREF(r->gi_code);
-    Py_XDECREF(r->gi_name);
-    Py_XDECREF(r->gi_qualname);
-    record_free(r);
+    record_refs(LE_GEN_RECORD(c), give);
 }
-#endif
 
-/* sized as a generator, for the generator it may become; the sizes are
-   set when the type is made ready (le_gen_record_start_unit). Not a type
-   the collector tracks: a record never is, only the generator it becomes,
-   and compiled code drops an object of such a type through _Py_Dealloc
-   where it could call record_dealloc. */
+static void
+block_close(le_compact_t *c)
+{
+    le_layout_t *l = (le_layout_t *)LE_COMPACT_POINTER(c->head);
+    le_gen_record_t *r = LE_GEN_RECORD(c);
+    record_close(r);
+    /* what is left of it is cleared, as a freed block's slots are, but
+       its header, which a word still holding it reads */
+    if (!(c->head & LE_COMPACT_TAG))
+        memset((char *)r + sizeof(PyObject), 0,
+               (size_t)l->nslots * sizeof(uintptr_t) - sizeof(PyObject));
+}
+
+/* whether the record's body runs: compiled code runs its frame where it is */
+static bool
+record_running(le_gen_record_t *r)
+{
+#if LE_HAS_INTERPRETER_FRAME
+    return r->gi_frame_state == FRAME_EXECUTING;
+#else
+    return r->gi_frame != NULL && le_frame_is_executing(r->gi_frame);
+#endif
+}
+
+static PyObject *
+block_real(le_compact_t *c)
+{
+    le_gen_record_t *r = LE_GEN_RECORD(c);
+    if (record_running(r)) {
+        PyErr_SetString(PyExc_SystemError,
+                        "lejit: no generator made of a running block");
+        return NULL;
+    }
+    return record_face(r, NULL);
+}
+
+static const le_block_ops_t block_ops = {block_refs, block_close, block_real};
+
+/* sized as a generator, for the generator it stands for; the sizes are
+   set when the type is made ready (le_gen_record_start_unit). Only ever a
+   block's record, whose references are never all dropped. */
 PyTypeObject le_gen_record_type = {
     PyVarObject_HEAD_INIT(NULL, 0).tp_name = "generator record",
-    .tp_dealloc = record_dealloc,
     .tp_flags = Py_TPFLAGS_DEFAULT,
 };
 

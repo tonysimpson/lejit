@@ -641,6 +641,11 @@ PsycoInstance_Shared(vinfo_array_t *a);
 #define iCOMPACT_BLOCK (iOB_TYPE + 3)
 #define iCOMPACT_LAYOUT (iOB_TYPE + 4)
 #define iCOMPACT_MINE (iOB_TYPE + 5)
+/* PsycoCompact_New: a new compact instance of the run-time 'block'
+   (taken) of 'layout', made by the frame, as PsycoCompact_Become leaves
+   one */
+EXTERNFN vinfo_t *
+PsycoCompact_New(PsycoObject *po, vinfo_t *block, le_layout_t *layout);
 EXTERNFN void
 PsycoCompact_Become(PsycoObject *po, vinfo_t *v, vinfo_t *block,
                     le_layout_t *layout);
@@ -662,6 +667,10 @@ EXTERNFN vinfo_t *
 PsycoCompact_Word(PsycoObject *po, vinfo_t *v);
 EXTERNFN bool
 PsycoCompact_Link(PsycoObject *po, vinfo_t *w);
+/* the count of compact block word w taken back, where a local now holds
+   what a word held: noted as that local goes (PsycoInstance_Dropped) */
+EXTERNFN bool
+PsycoCompact_Unlink(PsycoObject *po, vinfo_t *w);
 EXTERNFN bool
 PsycoRegion_MarkFor(PsycoObject *po, vinfo_t *v);
 

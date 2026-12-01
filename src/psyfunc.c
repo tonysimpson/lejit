@@ -2991,11 +2991,16 @@ vgen_start(PsycoObject *po, vinfo_t *vgen, PyCodeObject *co,
     vinfo_t *vfunc = vgen->array->items[iGENEXPR_FUNC];
     vinfo_t *vglobals = vgen->array->items[iGENEXPR_GLOBALS];
     vinfo_t *args = vgen->array->items[iGENEXPR_ARGS];
-    vinfo_t *vt, *vb, *vindex, *vrec, *vwords, *viter = NULL;
+    vinfo_t *vt, *vb, *vindex, *vrec, *vblock, *vc, *vwords, *viter = NULL;
     bool takes_iter;
     long start = le_gen_record_start_unit(co, &takes_iter);
     long nstack = takes_iter ? 1 + LE_HAS_GET_ITER_INDEX : 0;
+    le_layout_t *layout = le_gen_block_layout(co);
     int r, i;
+    if (layout == NULL) {
+        PyErr_Clear(); /* out of memory */
+        return 0;
+    }
     if (callee_builtins(po, vfunc, vglobals, false, &vb) != 1)
         return 0;
     vt = vinfo_new(CompileTime_New((long)t));
@@ -3026,12 +3031,21 @@ vgen_start(PsycoObject *po, vinfo_t *vgen, PyCodeObject *co,
         if (viter == NULL)
             goto error;
     }
-    vrec = psyco_generic_call(po, le_gen_record_new, CfCommonNewRefPyObject,
-                              "vll", vfunc, start, nstack);
-    if (vrec == NULL)
+    if (!PsycoRegion_MarkFor(po, NULL))
         goto error;
+    vblock = psyco_generic_call(po, le_gen_block_new,
+                                CfReturnTypePtr | CfPyErrIfNull, "vlll", vfunc,
+                                start, nstack, (long)layout);
+    if (vblock == NULL)
+        goto error;
+    vrec = integer_add_i(po, vblock, offsetof(le_compact_t, slots), true);
+    if (vrec == NULL) {
+        vinfo_decref(vblock, po);
+        goto error;
+    }
+    vc = PsycoCompact_New(po, vblock, layout);
     vinfo_incref(args);
-    PsycoVgen_FromPending(po, vgen, vrec);
+    PsycoVgen_FromPending(po, vgen, vrec, vc);
     vwords = gen_frame_base(po, vrec);
     if (vwords == NULL) {
         vinfo_decref(args, po);
@@ -3736,8 +3750,9 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     if (chain == NULL && vasend == NULL && !PsycoGenexpr_Check(vgen)) {
         /* a chain's step whose innermost's code was just promoted: the
            top's tests and the walk ran already */
-        vinfo_t *vtop =
-            PsycoVgen_Check(vgen) ? vgen->array->items[iVGEN_RECORD] : vgen;
+        vinfo_t *vtop = PsycoGen_Record(vgen);
+        if (vtop == NULL)
+            vtop = vgen;
         if (vtop != NULL && vinfo_getitem(vtop, iGEN_CHAIN_INNER) != NULL) {
             vts = le_tstate_load(po);
             v = vts == NULL ? NULL
@@ -3768,10 +3783,13 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
         else
             L = &record_layout;
     }
-    else if ((out != NULL || chain != NULL) && is_runtime(vgen->source) &&
-             Psyco_KnownType(vgen) == &le_gen_record_type) {
+    else if (PsycoGenBlock_Check(vgen) ||
+             ((out != NULL || chain != NULL) && is_runtime(vgen->source) &&
+              Psyco_KnownType(vgen) == &le_gen_record_type)) {
         L = &record_layout;
         held = true;
+        if (PsycoGenBlock_Check(vgen))
+            vobj = PsycoGen_Record(vgen);
     }
     if (L == &gen_layout && !is_runtime(vgen->source))
         goto generic;
@@ -3797,7 +3815,7 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
         co = chain->co;
     }
     else if (L == &gen_layout || held) {
-        vcode = code_of(po, vgen, GEN_code_word);
+        vcode = code_of(po, vobj, GEN_code_word);
         if (vcode == NULL)
             return NULL;
         r = psyco_pyobj_atcompiletime_mega(po, vcode, &o);
@@ -3814,6 +3832,18 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     }
     if ((t = le_gen_layout_of(co, x)) == NULL)
         goto generic;
+    if (held && chain == NULL && out != NULL && vasend == NULL &&
+        !PsycoGenBlock_Check(vgen)) {
+        /* the word's record, the local's from now on */
+        le_layout_t *layout = le_gen_block_layout(co);
+        if (layout == NULL) {
+            PyErr_Clear(); /* out of memory */
+            goto generic;
+        }
+        if (!PsycoGenBlock_FromHeld(po, vgen, layout))
+            return NULL;
+        vobj = PsycoGen_Record(vgen);
+    }
 
     vts = le_tstate_load(po);
     if (vts == NULL)
@@ -3825,7 +3855,7 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
         /* a record has had its first step: it was made for it */
         bool may_be_new = !held && !PsycoVgen_Check(vgen);
         if (PsycoVgen_Check(vgen))
-            vobj = vgen->array->items[iVGEN_RECORD];
+            vobj = PsycoGen_Record(vgen);
         r = gen_step_tests(po, L, vobj, co, t, vts, sends_any && may_be_new,
                            held && (chain != NULL || resumed_with_tests(po)),
                            &vbase, &ventry);
@@ -3852,7 +3882,7 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     if (r == 1 && chain == NULL && L == &record_layout && vasend == NULL &&
         !PsycoGenexpr_Check(vgen) && (co->co_flags & CO_GENERATOR)) {
         if (PsycoVgen_Check(vgen))
-            vobj = vgen->array->items[iVGEN_RECORD];
+            vobj = PsycoGen_Record(vgen);
         v = psyco_get_field(po, vobj, GEN_chain);
         r = v == NULL ? -1 : gen_test(po, integer_cmp_i(po, v, 0, Py_NE));
         vinfo_xdecref(v, po);
@@ -3896,7 +3926,7 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
         goto generic;
     }
     if (PsycoVgen_Check(vgen))
-        vobj = vgen->array->items[iVGEN_RECORD];
+        vobj = PsycoGen_Record(vgen);
     vinfo_incref(vobj); /* until the step ends */
     if (vasend != NULL && !asend_marks_sent(po, vasend, vobj))
         goto error_nov;
@@ -4179,7 +4209,10 @@ generic:
         return psyco_generic_call(
             po, le_call_as_direct, CfReturnTypeInt | CfPyErrIfNeg, "lvvA",
             (long)(held ? record_iter_send_long : iter_send_long),
-            vasend != NULL ? vasend : vgen, varg, out);
+            vasend != NULL ? vasend
+            : held         ? vobj
+                           : vgen,
+            varg, out);
     if (as_direct)
         return psyco_generic_call(po, le_call_as_direct, CfCommonIterNext,
                                   "lv", (long)PyGen_Type.tp_iternext, vgen);
@@ -4187,7 +4220,10 @@ generic:
     if (out != NULL)
         return psyco_generic_call(po, held ? record_iter_send : le_iter_send,
                                   CfReturnTypeInt | CfPyErrIfNeg, "vvA",
-                                  vasend != NULL ? vasend : vgen, varg, out);
+                                  vasend != NULL ? vasend
+                                  : held         ? vobj
+                                                 : vgen,
+                                  varg, out);
     if (varg != NULL)
         return psyco_generic_call(po, send, CfCommonNewRefPyObject, "vv", vgen,
                                   varg);

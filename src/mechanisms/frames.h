@@ -390,9 +390,10 @@ le_frame_gen(le_frame_t *f)
     (FRAME_CLEARED - FRAME_EXECUTING > 1 ? FRAME_EXECUTING + 1 : FRAME_CLEARED)
 /* A virtual generator's record (Python/genrecord.c): where a generator's
    body that compiled code runs before any generator object exists keeps
-   its paused state between runs. It is a generator object of the record's
-   type, untracked, so that the body reads and writes either the same way;
-   when it escapes it becomes the generator, in place. It is never in a
+   its paused state between runs, in its block. It is laid out as a
+   generator object, of the record's type, never tracked or deallocated,
+   so that the body reads and writes either the same way; when it escapes
+   its frame moves to its face, a generator of its own. It is never in a
    thread's chain; a frame object asked for while its body runs is a view
    of its frame, as of a generator's, until the record lets the frame go.
    CPython's code tells a generator's frame by its owner, and takes a frame
@@ -1114,11 +1115,12 @@ le_gen_frame_paused(le_frame_t *f)
 }
 /* A virtual generator's record (Python/genrecord.c): where a generator's
    body that compiled code runs before any generator object exists keeps
-   its paused state between runs. It is a generator object of the
-   record's type, untracked, holding a frame object of its own, untracked
-   too and linked to it as a generator's frame is (f_gen), so that the
-   body reads and writes either the same way; when it escapes it becomes
-   the generator, in place, and its frame the generator's frame. */
+   its paused state between runs, in its block. It is laid out as a
+   generator object, of the record's type, never tracked or deallocated,
+   holding a frame object of its own, untracked and linked to it as a
+   generator's frame is (f_gen), so that the body reads and writes either
+   the same way; when it escapes its frame object moves to its face, a
+   generator of its own. */
 typedef PyGenObject le_gen_record_t;
 extern PyTypeObject le_gen_record_type; /* Python/genrecord.c */
 static inline le_frame_t *

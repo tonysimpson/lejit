@@ -120,15 +120,32 @@ EXTERNFN void
 PsycoInlineGen_SetPlace(PsycoObject *po, vinfo_t *v, long place);
 
 /* A virtual generator: one compiled code has started stepping
-   (psyfunc.c:gen_send), its paused state in a record (Python/genrecord.c,
-   a run-time reference) in place of the arguments. Anything else makes it
-   escape, into the real generator, the same object each time. A pending
-   generator becomes one in place, keeping its function, type and code. */
+   (psyfunc.c:gen_send), its paused state in a block (Python/genrecord.c),
+   a compact instance (pobject.h:PsycoCompact_Become) in place of the
+   globals, and its record, a run-time pointer that owns nothing, in place
+   of the arguments. Anything else makes it escape, into the real
+   generator, the same object each time. A pending generator becomes one
+   in place, keeping its function, type and code. */
 #define iVGEN_RECORD iGENEXPR_ARGS
+#define iVGEN_BLOCK iGENEXPR_GLOBALS
 EXTERNFN void
-PsycoVgen_FromPending(PsycoObject *po, vinfo_t *v, vinfo_t *rec);
+PsycoVgen_FromPending(PsycoObject *po, vinfo_t *v, vinfo_t *rec,
+                      vinfo_t *block);
 EXTERNFN bool
 PsycoVgen_Check(vinfo_t *v);
 #define LE_VGEN_CHECK(v) PsycoVgen_Check(v)
+/* A record a frame's word held (pycompiler.c:records_held), stepped by
+   the yield from that resumed: PsycoGenBlock_FromHeld makes the run-time
+   record v the compact instance of its block, of 'layout', the word's
+   count its local's now, its record kept at iGENBLOCK_RECORD;
+   PsycoGenBlock_Check says whether v is one. PsycoGen_Record: the record
+   of a virtual generator or of such a block, borrowed, else NULL. */
+#define iGENBLOCK_RECORD (iCOMPACT_MINE + 1)
+EXTERNFN bool
+PsycoGenBlock_Check(vinfo_t *v);
+EXTERNFN bool
+PsycoGenBlock_FromHeld(PsycoObject *po, vinfo_t *v, le_layout_t *layout);
+EXTERNFN vinfo_t *
+PsycoGen_Record(vinfo_t *v);
 
 #endif /* _PSY_FUNCOBJECT_H */

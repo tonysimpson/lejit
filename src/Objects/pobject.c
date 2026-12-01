@@ -3272,7 +3272,20 @@ compute_instance(PsycoObject *po, vinfo_t *v)
     return true;
 }
 
-/* every virtual or compact instance in 'a' made real; *made counts them */
+static PyTypeObject *
+compact_type(vinfo_t *v);
+
+/* whether compact instance v's block is laid out by its own code
+   (compact.h:le_block_ops_t), which C code makes real as it needs it */
+static bool
+compact_own_layout(vinfo_t *v)
+{
+    PyTypeObject *tp = compact_type(v);
+    return tp != NULL && le_compact_type_own(tp);
+}
+
+/* every virtual or compact instance in 'a' made real, but blocks laid out
+   by their own code; *made counts them */
 static bool
 instances_walk(PsycoObject *po, vinfo_array_t *a, int depth, int *made)
 {
@@ -3280,6 +3293,8 @@ instances_walk(PsycoObject *po, vinfo_array_t *a, int depth, int *made)
     for (i = 0; i < a->count; i++) {
         vinfo_t *v = a->items[i];
         if (v == NULL)
+            continue;
+        if (PsycoInstance_IsCompact(v) && compact_own_layout(v))
             continue;
         if (PsycoInstance_IsVirtual(v) || PsycoInstance_IsCompact(v)) {
             if (!compute_vinfo(v, po))
@@ -4336,6 +4351,8 @@ after_call_walk(PsycoObject *po, vinfo_array_t *a, int depth, bool *made,
                 return false;
             continue;
         }
+        if (compact_own_layout(v))
+            continue; /* its own code reads it through what it was made */
         cc = compact_moved(po, v);
         if (cc == CC_ERROR)
             return false;
@@ -4545,6 +4562,7 @@ PsycoCompact_Become(PsycoObject *po, vinfo_t *v, vinfo_t *block,
                     le_layout_t *layout)
 {
     vinfo_array_shrink(po, v, iOB_TYPE);
+    v->source = VirtualTime_New(&psyco_compact_instance);
     vinfo_setitem(po, v, iOB_TYPE,
                   vinfo_new(CompileTime_New((long)layout->tp)));
     vinfo_setitem(po, v, iCOMPACT_BLOCK, block);
@@ -4555,6 +4573,16 @@ PsycoCompact_Become(PsycoObject *po, vinfo_t *v, vinfo_t *block,
                   vinfo_new(CompileTime_NewSk(sk_new(1, SkFlagFixed))));
     v->source = VirtualTime_New(&psyco_compact_instance);
     po->pr.instances = 1;
+}
+
+DEFINEFN
+vinfo_t *
+PsycoCompact_New(PsycoObject *po, vinfo_t *block, le_layout_t *layout)
+{
+    vinfo_t *v = vinfo_new(VirtualTime_New(&psyco_compact_instance));
+    v->array = array_new(iCOMPACT_MINE + 1);
+    PsycoCompact_Become(po, v, block, layout);
+    return v;
 }
 
 DEFINEFN
@@ -5678,7 +5706,8 @@ known_layout(vinfo_t *v)
     if (vl == NULL || !is_compiletime(vl->source))
         return NULL;
     l = (le_layout_t *)CompileTime_Get(vl->source)->value;
-    if (l->tp == &PyList_Type || l->reserved || l->nslots == 0)
+    if (l->tp == &PyList_Type || l->reserved || l->nslots == 0 ||
+        l->ops != NULL)
         return NULL;
     return l;
 }
@@ -5851,6 +5880,32 @@ PsycoCompact_Link(PsycoObject *po, vinfo_t *w)
     ok = cc != CC_ERROR;
     if (ok && !runtime_condition_f(po, cc)) {
         x = integer_add_i(po, meta, 1, true);
+        ok = x != NULL &&
+             psyco_put_field_offset(po, c, FMUT(DEF_ARRAY(long, 0)),
+                                    offsetof(le_compact_t, meta), x);
+        vinfo_xdecref(x, po);
+    }
+    vinfo_xdecref(meta, po);
+    vinfo_decref(c, po);
+    return ok;
+}
+
+DEFINEFN
+bool
+PsycoCompact_Unlink(PsycoObject *po, vinfo_t *w)
+{
+    vinfo_t *c = integer_add_i(po, w, -LE_COMPACT_TAG, true), *meta, *x;
+    condition_code_t cc;
+    bool ok;
+    if (c == NULL)
+        return false;
+    meta = meta_of(po, c);
+    x = meta == NULL ? NULL : and_i(po, meta, LE_COUNT_MAX);
+    cc = x == NULL ? CC_ERROR : integer_cmp_i(po, x, LE_COUNT_MAX, Py_EQ);
+    vinfo_xdecref(x, po);
+    ok = cc != CC_ERROR;
+    if (ok && !runtime_condition_f(po, cc)) {
+        x = integer_add_i(po, meta, -1, true);
         ok = x != NULL &&
              psyco_put_field_offset(po, c, FMUT(DEF_ARRAY(long, 0)),
                                     offsetof(le_compact_t, meta), x);
