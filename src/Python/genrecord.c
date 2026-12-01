@@ -458,6 +458,20 @@ le_gen_record_after_ceval(PyObject *rec)
     le_frame_t *f = le_record_frame(r);
     PyObject *gen;
     f->owner = LE_FRAME_OWNED_BY_RECORD;
+    if (r->gi_frame_state == FRAME_CLEARED && LE_FRAME_CODE(f) != NULL) {
+        /* ended there: CPython's clear released what the frame held but
+           left it pointing at it */
+        int k, n = LE_FRAME_CODE(f)->co_nlocalsplus;
+        for (k = 0; k < n; k++) le_frame_word_put(f, k, NULL);
+        le_gen_frame_set_depth(f, 0);
+        f->f_locals = NULL;
+        f->frame_obj = NULL;
+        (void)frame_func_take(f);
+#if !LE_HAS_GEN_KEEPS_CODE
+        /* its code too, which the record drops as it closes */
+        Py_INCREF(LE_FRAME_CODE(f));
+#endif
+    }
     if (!LE_GEN_PAUSED(r->gi_frame_state) || f->frame_obj == NULL)
         return 0;
     /* a frame object ceval made: a paused record has none */

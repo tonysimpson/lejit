@@ -453,7 +453,8 @@ find_cycles(void)
             end = list_refs(b, &words);
         else {
             words = b->slots;
-            end = l->nslots;
+            /* one laid out by its own code: kept, made real whole */
+            end = l->ops != NULL ? 0 : l->nslots;
         }
         for (s = 0; s < end && whole; s++) {
             le_compact_t *child;
@@ -502,7 +503,7 @@ find_cycles(void)
             end = list_refs(c, &words);
         else {
             words = c->slots;
-            end = LAYOUT_OF(c)->nslots;
+            end = LAYOUT_OF(c)->ops != NULL ? 0 : LAYOUT_OF(c)->nslots;
         }
         for (s = 0; s < end; s++)
             if ((words[s] & LE_COMPACT_TAG) &&
