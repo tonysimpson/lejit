@@ -30,7 +30,9 @@ stored into, sliced and unpacked (comprehension_list), returned compact
 (filled_later); or a list of ints (int_list) or floats (float_list),
 kept raw, appended to, stored into and walked; or a list of tuples of an
 int and an instance, unpacked (tuple_list), and such a tuple stored in an
-instance's slot and read back (tuple_slot).
+instance's slot and read back (tuple_slot); or a set of ints added to,
+tested and iterated (int_set), or of the id()s of instances in a list,
+which stay compact, iterated too (id_set).
 Counts the object
 allocator's allocations outside compiles (testing.c:le_allocs_begin),
 after the loops are warm.
@@ -470,6 +472,37 @@ def branched_init(n):
     return s
 
 
+def int_set(n):
+    s = 0
+    for r in range(n // 100):
+        seen = set()
+        for i in range(100):
+            seen.add(i * 7 & 63)
+        for k in seen:
+            s += k in seen
+        s += len(seen)
+    return s
+
+
+def id_set(n):
+    s = 0
+    for r in range(n // 100):
+        nodes = []
+        for i in range(10):
+            nodes.append(Node(i, i))
+        seen = set()
+        for i in range(100):
+            p = nodes[i * 7 % 10]
+            k = id(p)
+            if k not in seen:
+                seen.add(k)
+                s += p.x
+        for k in seen:
+            s += k in seen
+        s += len(seen)
+    return s
+
+
 LOOPS = [fast_class, point, id_compare, id_compact_tree, for_generator, sum_generator, zip_generators,
          enumerate_generator, map_generator, yield_from, try_generator,
          called_in_generator, zip_mixed,
@@ -477,7 +510,7 @@ LOOPS = [fast_class, point, id_compare, id_compact_tree, for_generator, sum_gene
          update_generator, compact_tree, compact_floats, returned_tree,
          rebuilt_walk, unlinked_walk, dead_at_head, branched_init,
          node_list, comprehension_list, returned_list, filled_later, int_list,
-         float_list, tuple_list, tuple_slot]
+         float_list, tuple_list, tuple_slot, int_set, id_set]
 failed = 0
 for loop in LOOPS:
     for _ in range(5):
