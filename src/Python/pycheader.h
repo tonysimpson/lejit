@@ -225,6 +225,8 @@ typedef struct {
                                    in snapshots, so a respawn replays the same
                                    LOAD_GLOBAL decisions; shared, so never
                                    changed in place (mark_varying) */
+    char dropped; /* le_compact_dropped words written since the last map
+                     point (pobject.c:PsycoInstance_Dropped) */
     le_block_t blockstack[CO_MAXBLOCKS]; /* for try and loop blocks */
 
     /* fields after 'blockstack' are not saved in a FrozenPsycoObject */

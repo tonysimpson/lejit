@@ -54,6 +54,8 @@ typedef struct {
     GC_hidden_pointer block;
     uintptr_t seq;
 } listed_t;
+/* a listed block freed early (le_compact_map_point) */
+#define TOMB GC_HIDE_POINTER(NULL)
 
 /* Each thread lists the blocks it made, oldest first, so that a frame's
    region is the end of its thread's list (le_compact_region_free), and
@@ -174,6 +176,107 @@ thread_free(thread_blocks_t *t)
     free(t);
 }
 
+/*** Deferred counts ***/
+
+DEFINEVAR uintptr_t le_compact_dropped[LE_DROPPED_MAX];
+DEFINEVAR long le_compact_nzero = 0; /* zero_n - zero_front */
+static long zero_n = 0;
+
+typedef struct {
+    le_compact_t *block;
+    thread_blocks_t *owner;
+} zero_t;
+/* not scanned by the collector: purged of what it frees */
+static zero_t *zero_list = NULL;
+static size_t zero_cap = 0;
+/* the first zero_front entries were kept by a frame whose mark was at
+   least their seq, the highest being front_max: a frame whose mark is at
+   least that skips them all */
+static size_t zero_front = 0;
+static uintptr_t front_max = 0;
+#define ZERO_SYNC() (le_compact_nzero = zero_n - (long)zero_front)
+#define ZERO_DROP_AT(i)                                     \
+    do {                                                    \
+        zero_list[i] = zero_list[--zero_n];       \
+        zero_front = 0;                                     \
+        ZERO_SYNC();                                        \
+    } while (0)
+
+static void
+zero_push(le_compact_t *c)
+{
+    if ((size_t)zero_n == zero_cap) {
+        size_t more = zero_cap * 2 + 256;
+        zero_t *z = realloc(zero_list, more * sizeof(*z));
+        if (z == NULL)
+            return; /* out of memory: freed later */
+        zero_list = z;
+        zero_cap = more;
+    }
+    c->head |= LE_COMPACT_ZERO;
+    zero_list[zero_n].block = c;
+    zero_list[zero_n++].owner = mine;
+    ZERO_SYNC();
+}
+
+static void
+zero_remove_at(size_t i)
+{
+    zero_list[i].block->head &= ~(uintptr_t)LE_COMPACT_ZERO;
+    zero_list[i] = zero_list[--zero_n];
+    if (i < zero_front || zero_front > (size_t)zero_n)
+        zero_front = 0;
+    ZERO_SYNC();
+}
+
+static void
+zero_remove(le_compact_t *c)
+{
+    size_t i;
+    for (i = 0; i < (size_t)zero_n; i++)
+        if (zero_list[i].block == c) {
+            zero_remove_at(i);
+            return;
+        }
+}
+
+static void
+zero_purge_unmarked(void)
+{
+    size_t i;
+    for (i = 0; i < (size_t)zero_n;)
+        if (!GC_is_marked(zero_list[i].block))
+            ZERO_DROP_AT(i);
+        else
+            i++;
+}
+
+DEFINEFN void
+le_compact_link(uintptr_t w)
+{
+    le_compact_t *c;
+    if (!(w & LE_COMPACT_TAG))
+        return;
+    c = (le_compact_t *)(w & ~(uintptr_t)LE_COMPACT_TAG);
+    if (LE_COMPACT_COUNT(c) != LE_COUNT_MAX)
+        c->meta++;
+}
+
+DEFINEFN void
+le_compact_unlink(uintptr_t w)
+{
+    le_compact_t *c;
+    if (!(w & LE_COMPACT_TAG))
+        return;
+    c = (le_compact_t *)(w & ~(uintptr_t)LE_COMPACT_TAG);
+    if (LE_COMPACT_COUNT(c) == LE_COUNT_MAX)
+        return; /* sticky: freed at the return or by the collector */
+    c->meta--;
+    if (LE_COMPACT_COUNT(c) == 0 &&
+        !(c->head & (LE_COMPACT_TAG | LE_COMPACT_ZERO)))
+        zero_push(c);
+}
+
 /* As a collection starts marking, it scans this thread's stack; when it
    has marked what is alive (the allocation lock held), the blocks it
    didn't mark leave the lists, their references kept to be dropped, before
@@ -191,6 +294,8 @@ collection_event(GC_EventType event)
         for (i = kept = 0; i < t->nblocks; i++) {
             le_compact_t *c =
                 (le_compact_t *)GC_REVEAL_POINTER(t->blocks[i].block);
+            if (t->blocks[i].block == TOMB)
+                continue;
             if (GC_is_marked(c))
                 t->blocks[kept++] = t->blocks[i];
             else
@@ -210,6 +315,7 @@ collection_event(GC_EventType event)
         else
             link = &t->next;
     }
+    zero_purge_unmarked();
     if (ndead >= DROP_SOON && !drop_asked &&
         Py_AddPendingCall(drop_pending, NULL) == 0)
         drop_asked = true;
@@ -351,6 +457,8 @@ heap_init(void)
     GC_set_on_collection_event(collection_event);
     GC_set_warn_proc(ignore_warning);
     GC_INIT();
+    /* a dropped block stays until its map point looks at it */
+    GC_add_roots(le_compact_dropped, le_compact_dropped + LE_DROPPED_MAX);
     if (pthread_key_create(&gone_key, thread_gone) != 0)
         Py_FatalError("lejit: no thread key for the compact heap");
     heap_ready = true;
@@ -442,6 +550,7 @@ le_compact_new(le_layout_t *layout)
     t->blocks[t->nblocks].block = GC_HIDE_POINTER(c);
     t->blocks[t->nblocks++].seq = ++le_compact_seq;
     c->head = (uintptr_t)layout;
+    c->meta = le_compact_seq << LE_COUNT_BITS;
     return c;
 }
 
@@ -576,7 +685,8 @@ le_compact_forget(void)
         le_compact_t *c = (le_compact_t *)GC_REVEAL_POINTER(t->made[i].block);
         if ((c->head & ~(uintptr_t)LE_COMPACT_FLAGS) == LE_COMPACT_TAG)
             continue; /* its reference went with it (le_compact_real_own) */
-        if (!linked_too && (c->head & LE_COMPACT_FLAGS) != 0)
+        if (!linked_too &&
+            ((c->head & LE_COMPACT_HELD) || LE_COMPACT_COUNT(c) != 0))
             t->made[kept++] = t->made[i];
         else
             drop[n++] = t->made[i].block;
@@ -590,11 +700,17 @@ le_compact_forget(void)
         for (i = 0; i < n; i++)
             ((le_compact_t *)GC_REVEAL_POINTER(drop[i]))->head |= FREED;
         for (i = kept = 0; i < t->nblocks; i++)
-            if ((((le_compact_t *)GC_REVEAL_POINTER(t->blocks[i].block))
+            if (t->blocks[i].block != TOMB &&
+                (((le_compact_t *)GC_REVEAL_POINTER(t->blocks[i].block))
                      ->head &
                  FREED) != FREED)
                 t->blocks[kept++] = t->blocks[i];
         t->nblocks = kept;
+        for (i = 0; i < (size_t)zero_n;)
+            if ((zero_list[i].block->head & FREED) == FREED)
+                ZERO_DROP_AT(i);
+            else
+                i++;
     }
     for (i = 0; i < n; i++) {
         le_compact_t *c = (le_compact_t *)GC_REVEAL_POINTER(drop[i]);
@@ -627,6 +743,9 @@ le_compact_region_free(uintptr_t mark)
     thread_blocks_t *t = mine;
     size_t i, end, first, n = 0, base;
     bool made_real = false;
+    /* the frames out from here look at all of the zero-count list again */
+    zero_front = 0;
+    ZERO_SYNC();
     if (t == NULL)
         return;
     end = t->nblocks;
@@ -636,6 +755,8 @@ le_compact_region_free(uintptr_t mark)
     for (i = first; i < end; i++) {
         le_compact_t *c =
             (le_compact_t *)GC_REVEAL_POINTER(t->blocks[i].block);
+        if (t->blocks[i].block == TOMB)
+            continue;
         if (c->head & LE_COMPACT_TAG) {
             n++;
             made_real = true;
@@ -654,9 +775,18 @@ le_compact_region_free(uintptr_t mark)
         region_refs = r;
         region_cap = more;
     }
+    /* the zero-count list loses what is freed here */
+    for (i = 0; i < (size_t)zero_n;)
+        if (zero_list[i].owner == t &&
+            LE_COMPACT_SEQ(zero_list[i].block) > mark)
+            ZERO_DROP_AT(i);
+        else
+            i++;
     for (i = first; i < end; i++) {
         le_compact_t *c =
             (le_compact_t *)GC_REVEAL_POINTER(t->blocks[i].block);
+        if (t->blocks[i].block == TOMB)
+            continue;
         block_refs(c, region_ref);
         if (c->head & LE_COMPACT_TAG)
             c->head |= FREED;
@@ -674,7 +804,8 @@ le_compact_region_free(uintptr_t mark)
         t->nmade = kept;
     }
     for (i = first; i < end; i++)
-        GC_FREE(GC_REVEAL_POINTER(t->blocks[i].block));
+        if (t->blocks[i].block != TOMB)
+            GC_FREE(GC_REVEAL_POINTER(t->blocks[i].block));
     t->nblocks = first;
     while (region_nrefs > base) Py_DECREF(region_refs[--region_nrefs]);
 }
@@ -746,9 +877,174 @@ le_compact_real_own(le_compact_t *c)
     PyObject *r = le_compact_real(c);
     /* nothing else can read the block: its real object's reference goes
        with it */
-    if (r != NULL && (c->head & LE_COMPACT_FLAGS) == 0) {
+    if (r != NULL && (c->head & LE_COMPACT_HELD) == 0 &&
+        LE_COMPACT_COUNT(c) == 0) {
         c->head = LE_COMPACT_TAG;
         Py_DECREF(r);
     }
     return r;
+}
+
+/*** Freeing at map points ***/
+
+
+static PyObject **early_refs;
+static size_t early_nrefs, early_cap;
+
+static void
+early_ref(PyObject *o)
+{
+    if (early_nrefs == early_cap) {
+        size_t more = early_cap * 2 + 256;
+        PyObject **r = realloc(early_refs, more * sizeof(*r));
+        if (r == NULL)
+            return; /* out of memory: kept alive */
+        early_refs = r;
+        early_cap = more;
+    }
+    early_refs[early_nrefs++] = o;
+}
+
+/* block c, untagged, which nothing refers to, freed: its real slots kept
+   to drop, its compact ones unlinked, its entry in the list a tomb */
+static void
+free_block(thread_blocks_t *t, le_compact_t *c)
+{
+    le_layout_t *l = (le_layout_t *)LE_COMPACT_POINTER(c->head);
+    uintptr_t seq = LE_COMPACT_SEQ(c);
+    size_t lo = 0, hi = t->nblocks;
+    Py_ssize_t s;
+    for (s = 0; s < l->nslots; s++) {
+        uintptr_t w = c->slots[s];
+        if (w & LE_COMPACT_TAG)
+            le_compact_unlink(w);
+        else if (w != 0)
+            early_ref((PyObject *)w);
+    }
+    /* blocks are listed in order of seq, mostly without gaps: its place
+       is at or after the one it would have without them */
+    if (hi > 0) {
+        uintptr_t back = t->blocks[hi - 1].seq - seq;
+        if (back < hi)
+            lo = hi - 1 - back;
+    }
+    if (lo < hi && t->blocks[lo].seq == seq)
+        hi = lo;
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (t->blocks[mid].seq < seq)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    if (lo < t->nblocks && t->blocks[lo].seq == seq)
+        t->blocks[lo].block = TOMB;
+    GC_FREE(c);
+}
+
+static bool
+is_live(le_compact_t *c, long nlive, uintptr_t *live)
+{
+    long i;
+    for (i = 0; i < nlive; i++)
+        if (live[i] == (uintptr_t)c)
+            return true;
+    return false;
+}
+
+DEFINEFN void
+le_compact_map_point(uintptr_t mark, long ndropped, long nlive,
+                     uintptr_t *live)
+{
+    thread_blocks_t *t = mine;
+    size_t i, base = early_nrefs;
+    long d;
+    if (t == NULL)
+        return;
+    for (d = 0; d < ndropped; d++) {
+        uintptr_t w = le_compact_dropped[d];
+        le_compact_t *c = (le_compact_t *)(w & ~(uintptr_t)LE_COMPACT_TAG);
+        le_compact_dropped[d] = 0;
+        if (c == NULL || (c->head & LE_COMPACT_TAG) ||
+            LE_COMPACT_COUNT(c) != 0)
+            continue;
+        /* one this frame didn't make: a caller may hold it */
+        if ((w & LE_COMPACT_TAG) && LE_COMPACT_SEQ(c) <= mark)
+            continue;
+        if (is_live(c, nlive, live)) {
+            if (!(c->head & LE_COMPACT_ZERO))
+                zero_push(c);
+            continue;
+        }
+        if (c->head & LE_COMPACT_ZERO)
+            zero_remove(c);
+        {
+            long e;
+            for (e = d + 1; e < ndropped; e++)
+                if ((le_compact_dropped[e] & ~(uintptr_t)LE_COMPACT_TAG) ==
+                    (uintptr_t)c)
+                    le_compact_dropped[e] = 0;
+        }
+        free_block(t, c);
+    }
+    if (mark >= front_max)
+        i = zero_front;
+    else
+        i = zero_front = front_max = 0;
+    while (i < (size_t)zero_n) {
+        le_compact_t *c = zero_list[i].block;
+        if (zero_list[i].owner != t)
+            i++;
+        else if ((c->head & LE_COMPACT_TAG) || LE_COMPACT_COUNT(c) != 0)
+            zero_remove_at(i);
+        else if (LE_COMPACT_SEQ(c) <= mark) {
+            zero_t kept = zero_list[i];
+            zero_list[i] = zero_list[zero_front];
+            zero_list[zero_front++] = kept;
+            if (LE_COMPACT_SEQ(c) > front_max)
+                front_max = LE_COMPACT_SEQ(c);
+            i++;
+        }
+        else if (is_live(c, nlive, live))
+            i++;
+        else {
+            zero_remove_at(i);
+            free_block(t, c);
+        }
+    }
+    ZERO_SYNC();
+    while (early_nrefs > base) Py_DECREF(early_refs[--early_nrefs]);
+}
+
+/* experiment: freeing at the drop itself */
+DEFINEFN void
+le_compact_drop_now(le_compact_t *c, uintptr_t mark, long mine_block,
+                    long nlive, uintptr_t *live)
+{
+    if ((c->head & LE_COMPACT_TAG) || LE_COMPACT_COUNT(c) != 0)
+        return;
+    if (mine_block) {
+        le_compact_dropped[0] = (uintptr_t)c;
+        le_compact_map_point(mark, 1, nlive, live);
+        return;
+    }
+    if (LE_COMPACT_SEQ(c) <= mark)
+        return;
+    if (!(c->head & LE_COMPACT_ZERO))
+        zero_push(c);
+    le_compact_map_point(mark, 0, nlive, live);
+}
+
+DEFINEFN void
+le_compact_relink_now(uintptr_t w, uintptr_t old, uintptr_t mark, long nlive,
+                      uintptr_t *live)
+{
+    le_compact_link(w);
+    if (!(old & LE_COMPACT_TAG)) {
+        Py_DECREF((PyObject *)old);
+        return;
+    }
+    le_compact_unlink(old);
+    if (zero_n != 0)
+        le_compact_map_point(mark, 0, nlive, live);
 }

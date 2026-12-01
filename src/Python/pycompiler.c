@@ -5706,7 +5706,9 @@ exit_function(PsycoObject *po)
             return NULL;
 #endif
         if (*pp != NULL) {
+            PsycoInstance_Leaving(true);
             vinfo_decref(*pp, po);
+            PsycoInstance_Leaving(false);
             *pp = NULL;
         }
     }
@@ -10904,6 +10906,8 @@ psyco_pycompiler_mainloop(PsycoObject *po)
         fine:
             extra_assert(!PycException_Occurred(po));
             psyco_take_shared_tuples(po);
+            if (!PsycoInstance_Flush(po))
+                break;
             /* any instruction's Python, not only a call's, may have asked
                for the inlined frame */
             if (po->pr.inline_depth && po->pr.python_call)
@@ -10959,6 +10963,8 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             /* mark merge points via a call to psyco_compile() */
             if (mp->bytecode_position == next_instr) {
                 SAVE_NEXT_INSTR(next_instr);
+                if (!PsycoInstance_MapPoint(po, NullArray))
+                    break;
                 /* the last place a replay can stop in this block */
                 if (!psyco_make_dead_virtuals_real(po, mp))
                     break;
@@ -11152,7 +11158,9 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             v->array->items[LOC_INLINE_CONT] = NULL;
             po = psyco_restore_inline_po(po, &v->array, depth);
             stack_a = po->vlocals.items + po->pr.stack_base;
+            PsycoInstance_Leaving(true);
             vinfo_decref(v, po);
+            PsycoInstance_Leaving(false);
             po->pr.inlgen_passed = po->pr.inlgen_passed_saved[depth];
             /* the parent's own flag, and what the frame ran, which may have
                asked for the parent's frame too */

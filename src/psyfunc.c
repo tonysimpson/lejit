@@ -2161,6 +2161,14 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
             vinfo_decref(vbuiltins, po);
             return NULL;
         }
+        if (held >= 0 && !PsycoInstance_MapPoint(po, arg_tuple->array))
+            held = -1;
+        if (held < 0) {
+            psyco_leave_recursive_call(po, through_c);
+            array_delete(fncall.inputvinfos, po);
+            vinfo_decref(vbuiltins, po);
+            return NULL;
+        }
         /* before the arguments' sources are taken (psyco_build_frame) */
         marked = held ? PsycoInstance_Hold(po, arg_tuple->array) : NULL;
         Psyco_ForgetClasses(po);

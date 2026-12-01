@@ -236,6 +236,8 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
     if (po->pr.pieces && !(flags & CfNoPython) &&
         !PsycoList_ForcePieces(po, NULL))
         return NULL;
+    if (!(flags & CfNoPython) && !PsycoInstance_MapPoint(po, NullArray))
+        return NULL;
 
     for (count = 0; arguments[count]; count++) {
         long arg;

@@ -529,6 +529,16 @@ EXTERNFN void
 PsycoInstance_Release(PsycoObject *po, vinfo_array_t *blocks);
 EXTERNFN bool
 PsycoInstance_Given(PsycoObject *po);
+/* deferred counts (compact.h): a compact instance's last local went;
+   a map point; the frame's locals going as it leaves are not drops */
+EXTERNFN void
+PsycoInstance_Dropped(PsycoObject *po, vinfo_t *v);
+EXTERNFN bool
+PsycoInstance_MapPoint(PsycoObject *po, vinfo_array_t *args);
+EXTERNFN void
+PsycoInstance_Leaving(bool leaving);
+EXTERNFN bool
+PsycoInstance_Flush(PsycoObject *po);
 EXTERNFN bool
 PsycoInstance_AfterCall(PsycoObject *po, vinfo_array_t *args);
 EXTERNFN int
