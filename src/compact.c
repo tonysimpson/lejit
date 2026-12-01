@@ -69,11 +69,10 @@ typedef struct thread_blocks_s {
 } thread_blocks_t;
 
 static thread_blocks_t *all_threads = NULL;
-static _Thread_local thread_blocks_t *mine = NULL;
-/* the lists last used, and their thread: reading 'mine' calls into the
-   dynamic linker */
-static thread_blocks_t *last_lists = NULL;
-static pthread_t last_thread;
+/* in the static TLS block (initial-exec), read straight off %fs, not
+   looked up through __tls_get_addr */
+static _Thread_local thread_blocks_t *mine
+    __attribute__((tls_model("initial-exec"))) = NULL;
 static pthread_key_t gone_key;
 /* the references dead blocks held, to drop */
 static PyObject **dead_refs = NULL;
@@ -170,8 +169,6 @@ block_refs(le_compact_t *c, void (*give)(PyObject *))
 static void
 thread_free(thread_blocks_t *t)
 {
-    if (t == last_lists)
-        last_lists = NULL;
     free(t->blocks);
     free(t->made);
     free(t);
@@ -225,24 +222,11 @@ thread_gone(void *t)
     __atomic_store_n(&((thread_blocks_t *)t)->gone, 1, __ATOMIC_RELEASE);
 }
 
-/* this thread's lists, or NULL if it has none */
-static thread_blocks_t *
-lists(void)
-{
-    pthread_t self = pthread_self();
-    if (last_lists == NULL || !pthread_equal(self, last_thread) ||
-        __atomic_load_n(&last_lists->gone, __ATOMIC_ACQUIRE)) {
-        last_lists = mine;
-        last_thread = self;
-    }
-    return last_lists;
-}
-
 /* this thread's lists, made on first use; NULL with a MemoryError */
 static thread_blocks_t *
 this_thread(void)
 {
-    thread_blocks_t *t = lists();
+    thread_blocks_t *t = mine;
     if (t != NULL)
         return t;
     t = calloc(1, sizeof(*t));
@@ -253,7 +237,7 @@ this_thread(void)
     }
     t->next = all_threads;
     all_threads = t;
-    mine = last_lists = t;
+    mine = t;
     return t;
 }
 
@@ -579,7 +563,7 @@ le_compact_forget(void)
     /* a block another refers to may be read through that one while a
        frame in a compiled call holds any */
     bool linked_too = le_compact_holds == 0;
-    thread_blocks_t *t = lists();
+    thread_blocks_t *t = mine;
     GC_hidden_pointer *drop;
     size_t i, kept = 0, n = 0;
     bool free_now;
@@ -640,7 +624,7 @@ region_ref(PyObject *o)
 DEFINEFN void
 le_compact_region_free(uintptr_t mark)
 {
-    thread_blocks_t *t = lists();
+    thread_blocks_t *t = mine;
     size_t i, end, first, n = 0, base;
     bool made_real = false;
     if (t == NULL)
