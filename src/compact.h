@@ -264,7 +264,9 @@ le_compact_collect(void);
    'allocated' for 'newsize'. le_list_widen: list c's items made those of
    layout 'to', of a wider kind; 0, or -1 with a MemoryError.
    le_list_item: item i of c, a new reference: a raw item boxed, a compact
-   one made real; NULL with an exception. le_compact_list_init sets
+   one made real; NULL with an exception. le_list_as_tuple: PyList_AsTuple
+   of c, its items as le_list_item gives them, or of its real list where
+   C code made it real. le_compact_list_init sets
    le_list_layouts, at start-up. le_list_sizeof: what sys.getsizeof gives
    for a compact list, the block and its item array. */
 EXTERNFN void
@@ -284,6 +286,8 @@ EXTERNFN int
 le_list_widen(le_compact_list_t *c, le_layout_t *to);
 EXTERNFN PyObject *
 le_list_item(le_compact_list_t *c, Py_ssize_t i);
+EXTERNFN PyObject *
+le_list_as_tuple(le_compact_list_t *c);
 EXTERNFN Py_ssize_t
 le_list_sizeof(le_compact_list_t *c);
 /* The layouts of compact sets ([0]) and frozensets ([1]), NULL where sets

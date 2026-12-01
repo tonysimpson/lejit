@@ -4544,12 +4544,22 @@ compact_value(PsycoObject *po, vinfo_t *w)
         return NULL;
     }
     if (runtime_condition_f(po, cc)) {
-        /* made real by C code */
+        /* made real by C code: the whole head is its real object, tagged
+           (compact.h:LE_COMPACT_POINTER) */
+        vinfo_t *mask, *full;
         vinfo_decref(head, po);
-        v = psyco_generic_call(po, le_compact_real,
-                               CfCommonNewRefPyObject | CfNoPython, "v",
-                               block);
+        full = psyco_get_field_offset(po, block, COMPACT_word, COMPACT_HEAD);
         vinfo_decref(block, po);
+        if (full == NULL)
+            return NULL;
+        mask = vinfo_new(CompileTime_New(
+            (long)((((uintptr_t)1 << 48) - 1) & ~(uintptr_t)15)));
+        v = integer_and(po, full, mask);
+        vinfo_decref(mask, po);
+        vinfo_decref(full, po);
+        if (v == NULL)
+            return NULL;
+        own_reference(po, v);
         return v;
     }
     /* the head's low half is the layout */

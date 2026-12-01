@@ -192,6 +192,20 @@ PsycoList_Compact(PsycoObject *po, vinfo_t *v)
     return vlist_settle(po, v, NULL);
 }
 
+DEFINEFN
+vinfo_t *
+PsycoList_AsTuple(PsycoObject *po, vinfo_t *v)
+{
+    if (PsycoInstance_IsCompact(v))
+        return psyco_generic_call(
+            po, le_list_as_tuple,
+            CfCommonNewRefPyObject | CfNoPython | CfNoBlock, "v",
+            v->array->items[iCOMPACT_BLOCK]);
+    return psyco_generic_call(po, PyList_AsTuple,
+                              CfCommonNewRefPyObject | CfNoPython | CfNoBlock,
+                              "v", v);
+}
+
 /* whether compact list v is still compact on this path: 1 (*pl its
    layout); 0 where C code made it real, v then the real list; -1 on an
    error */
