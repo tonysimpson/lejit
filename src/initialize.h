@@ -44,6 +44,8 @@ psy_methodobject_init(void); /* Objects/pmethodobject.c */
 EXTERNFN void
 psy_rangeobject_init(void); /* Objects/prangeobject.c */
 EXTERNFN void
+psy_setobject_init(void); /* Objects/psetobject.c */
+EXTERNFN void
 psy_sliceobject_init(void); /* Objects/psliceobject.c */
 EXTERNFN void
 psy_tupleobject_init(void); /* Objects/ptupleobject.c */
