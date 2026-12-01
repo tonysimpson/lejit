@@ -45,6 +45,10 @@ EXTERNFN bool
 PsycoList_IsVirtual(vinfo_t *v);
 EXTERNFN bool
 PsycoList_Compact(PsycoObject *po, vinfo_t *v);
+/* PyList_AsTuple of exact list v, a new reference: a compact list's made
+   from its block, without a real list */
+EXTERNFN vinfo_t *
+PsycoList_AsTuple(PsycoObject *po, vinfo_t *v);
 EXTERNFN int
 PsycoList_Unpack(PsycoObject *po, vinfo_t *list, int n, vinfo_array_t *out);
 

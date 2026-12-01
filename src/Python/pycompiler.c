@@ -7793,9 +7793,7 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
             vinfo_t *list;
             vinfo_t *tuple;
             list = NTOP(1);
-            tuple = psyco_generic_call(
-                po, PyList_AsTuple,
-                CfCommonNewRefPyObject | CfNoPython | CfNoBlock, "v", list);
+            tuple = PsycoList_AsTuple(po, list);
             if (tuple == NULL) {
                 break;
             }
