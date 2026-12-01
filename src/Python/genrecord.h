@@ -74,8 +74,14 @@ EXTERNFN PyObject *
 le_gen_record_take(PyObject *rec);
 /* the face the record's block forwards to, borrowed, or NULL if none was
    made */
-EXTERNFN PyObject *
-le_gen_record_face(PyObject *rec);
+static inline PyObject *
+le_gen_record_face(PyObject *rec)
+{
+    le_compact_t *c = LE_GEN_BLOCK(rec);
+    if (!(c->head & LE_COMPACT_TAG))
+        return NULL;
+    return (PyObject *)LE_COMPACT_POINTER(c->head);
+}
 /* the generator that steps as 'g', a record or not: a record's face,
    once one was made */
 static inline PyGenObject *

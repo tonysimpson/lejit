@@ -93,8 +93,8 @@ static size_t ndead = 0, dead_cap = 0;
 /* Blocks freed early, kept for le_compact_new by size in words, as
    CPython's allocator reuses a freed object's memory at once: the next
    block made is the one freed last, still in cache. A collection gives
-   them back to the collector. */
-#define FREE_SIZES (2 + LE_LAYOUT_SLOTS_MAX + 2)
+   them back to the collector. A generator's block is as big as its frame. */
+#define FREE_SIZES 128
 static le_compact_t *free_blocks[FREE_SIZES];
 /* and compact lists' item arrays of objects, by room (raw items' arrays,
    which the collector doesn't scan, go back to it) */
@@ -1110,6 +1110,8 @@ region_start(thread_blocks_t *t, uintptr_t mark)
 
 static void
 tomb(thread_blocks_t *t, le_compact_t *b, le_layout_t *l);
+static void
+close_own(thread_blocks_t *t, le_compact_t *c, le_layout_t *l);
 
 /* The blocks laid out by their own code that this thread made after
    'mark' closed, oldest first, as a holder's last reference going closes
@@ -1138,9 +1140,7 @@ region_close(thread_blocks_t *t, uintptr_t mark)
         l = LAYOUT_OF(c);
         if (l->ops == NULL)
             continue;
-        l->ops->close(c);
-        if (!(c->head & LE_COMPACT_TAG))
-            tomb(t, c, l);
+        close_own(t, c, l);
         if (le_compact_pending != NULL)
             take_pending();
     }
@@ -1680,9 +1680,20 @@ close_early(thread_blocks_t *t, le_compact_t *c)
     if (c->head & LE_COMPACT_TAG)
         return;
     l = LAYOUT_OF(c);
+    close_own(t, c, l);
+}
+
+/* block c of t, of layout l with its own close: closed, then, unless code
+   its close ran made it real, freed with its slots cleared, as le_compact_new
+   gives every block */
+static void
+close_own(thread_blocks_t *t, le_compact_t *c, le_layout_t *l)
+{
     l->ops->close(c);
-    if (!(c->head & LE_COMPACT_TAG))
-        tomb(t, c, l);
+    if (c->head & LE_COMPACT_TAG)
+        return;
+    memset(c->slots, 0, (block_size(l) - 2) * sizeof(uintptr_t));
+    tomb(t, c, l);
 }
 
 DEFINEFN void
@@ -1737,6 +1748,13 @@ le_compact_free_dropped(uintptr_t mark, long ndropped, long nlive,
                 c->head = LE_COMPACT_TAG;
                 early_ref(o);
             }
+            continue;
+        }
+        /* closed now where nothing is queued before it: the order the
+           queue would take */
+        if (d == ndropped - 1 && early_nrefs == base &&
+            LAYOUT_OF(c)->ops != NULL) {
+            close_own(t, c, LAYOUT_OF(c));
             continue;
         }
         free_block(t, c, mark, nlive, live);

@@ -64,23 +64,14 @@ le_gen_block_layout(PyCodeObject *co)
     return le_layout_words(&le_gen_record_type, (Py_ssize_t)words, &block_ops);
 }
 
-/* the record's header, as a generator's, of the record's type */
+/* the record's header, as a generator's, of the record's type, in a new
+   block, whose slots are clear */
 static void
-record_init(le_gen_record_t *r, size_t size)
+record_init(le_gen_record_t *r)
 {
-    memset(r, 0, size);
     ((PyObject *)r)->ob_type = &le_gen_record_type;
     ((PyObject *)r)->ob_refcnt = RECORD_REFS;
     LE_STAT(le_stat_gen_records[0]++);
-}
-
-DEFINEFN PyObject *
-le_gen_record_face(PyObject *rec)
-{
-    le_compact_t *c = LE_GEN_BLOCK(rec);
-    if (!(c->head & LE_COMPACT_TAG))
-        return NULL;
-    return (PyObject *)LE_COMPACT_POINTER(c->head);
 }
 
 static int
@@ -161,7 +152,7 @@ le_gen_block_new(PyObject *func, long start, long nstack, le_layout_t *layout)
     if (c == NULL)
         return NULL;
     r = LE_GEN_RECORD(c);
-    record_init(r, record_size(co));
+    record_init(r);
     r->gi_frame_state = FRAME_CREATED;
     le_frame_init_gen(le_record_frame(r), (PyFunctionObject *)func, (int)start,
                       LE_FRAME_OWNED_BY_RECORD);
@@ -608,7 +599,7 @@ le_gen_block_new(PyObject *func, long start, long nstack, le_layout_t *layout)
         return NULL;
     }
     r = LE_GEN_RECORD(c);
-    record_init(r, record_size(co));
+    record_init(r);
     r->gi_frame = f;
     f->f_gen = (PyObject *)r;
     Py_INCREF(co);
