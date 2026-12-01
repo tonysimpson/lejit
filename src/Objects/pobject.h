@@ -626,7 +626,9 @@ PsycoInstance_Shared(vinfo_array_t *a);
    for v, v made compact first where it is virtual, real where it can't be; a
    compact block's is tagged, and the store counts it (compact.h:
    le_compact_link), a real object's is v, whose reference the store then
-   takes (consume_reference); NULL on an error.
+   takes (consume_reference); NULL on an error. PsycoCompact_Link: that
+   count, in compiled code, of compact block word w (tagged); false on an
+   error.
    PsycoRegion_MarkFor: before a block of v is made, the mark of its
    region read if not yet. */
 #define iCOMPACT_BLOCK (iOB_TYPE + 3)
@@ -651,6 +653,8 @@ EXTERNFN vinfo_t *
 PsycoCompact_Value(PsycoObject *po, vinfo_t *w);
 EXTERNFN vinfo_t *
 PsycoCompact_Word(PsycoObject *po, vinfo_t *v);
+EXTERNFN bool
+PsycoCompact_Link(PsycoObject *po, vinfo_t *w);
 EXTERNFN bool
 PsycoRegion_MarkFor(PsycoObject *po, vinfo_t *v);
 
