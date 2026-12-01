@@ -14,11 +14,15 @@ def compiled(*fns):
                for f in fns)
 
 
-# Each level is one generator frame, resumed by sum.
+# Each level is one generator frame, resumed by sum. The handler around its
+# yields keeps sum() from running it fused into itself.
 def nest(k):
-    if k:
-        yield sum(nest(k - 1))
-    yield 1
+    try:
+        if k:
+            yield sum(nest(k - 1))
+        yield 1
+    finally:
+        pass
 
 
 def deepest(limit):

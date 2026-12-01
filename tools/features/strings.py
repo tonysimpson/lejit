@@ -555,6 +555,9 @@ msg('UNPACK_NOT_ENOUGH_AFTER_STAR', 'a, *b, c, d = fewer values than after '
     'exec("v0, *s, " + ", ".join("w%d" % i for i in range(args[0] - 1))'
     ' + " = range(args[1])", {"args": args})',
     [I('d'), I('zd')], ints=[[7, 3], [9, 4]])
+msg('DICT_ITEM_LENGTH', 'dict(x) of an x with an item not of length 2',
+    'ValueError', 'dict([(1, 2)] * args[0] + [(1,) * args[1]])',
+    [I('zd'), I('zd')], ints=[[7, 3], [9, 4]])
 msg('NO_ACTIVE_EXCEPTION', 'raise with no exception being handled',
     'RuntimeError', 'raise', text=True)
 msg('RAISE_NOT_INSTANCE', "raise of a class whose call doesn't make an "

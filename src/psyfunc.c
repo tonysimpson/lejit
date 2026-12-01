@@ -2230,15 +2230,11 @@ genexpr_bind(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
     vmode = vinfo_new(CompileTime_NewSk(sk_new(mode, SkFlagFixed)));
     extra[0] = vmode;
     extra[1] = acc;
-#if LE_HAS_SUM_COMPENSATED
     if (comp != NULL)
         vinfo_incref(comp);
     else
         comp = psyco_vi_Zero();
     extra[2] = comp;
-#else
-    (void)comp;
-#endif
     if (callee_builtins(po, vfunc, vglobals, false, &vbuiltins) != 1)
         psyco_fatal_msg("generator builtins");
     r = fncall_bind(fncall, po, vglobals, vbuiltins,
@@ -2248,9 +2244,7 @@ genexpr_bind(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
     if (r == 0)
         psyco_fatal_msg("generator arguments");
     vinfo_decref(vmode, po);
-#if LE_HAS_SUM_COMPENSATED
     vinfo_decref(comp, po);
-#endif
     vinfo_decref(vbuiltins, po);
     return r;
 }
@@ -4401,9 +4395,9 @@ psyco_gen_inline_delegate(vinfo_t *vgen)
     if (le_prev(c, &at).op != YIELD_VALUE || le_prev(c, &at).op != SEND)
         return NULL;
 #else
-    (void)c;
-    (void)at;
-    return NULL;
+    /* paused at the YIELD_FROM itself, as ceval pauses there */
+    if (le_instr(c, at).op != YIELD_FROM)
+        return NULL;
 #endif
     /* its stack: the iterator, a NULL where GET_ITER leaves one */
     k = depth - 1 - (LE_HAS_GET_ITER_INDEX ? 1 : 0);
@@ -4702,14 +4696,19 @@ psyco_gen_inline_escape(PsycoObject *po, vinfo_t *vgen)
 }
 
 /* the place the generator body compiled into its consumer's loop whose
-   yield from's SEND is being compiled is paused at, once what it sends
-   into has yielded: after the YIELD_VALUE after the SEND, as ceval pauses
-   it */
+   yield from's SEND (or YIELD_FROM) is being compiled is paused at, once
+   what it sends into has yielded: after the YIELD_VALUE after the SEND,
+   or the YIELD_FROM, as ceval pauses it */
 DEFINEFN int
 psyco_gen_inline_yield_from_place(PsycoObject *po)
 {
+#if LE_HAS_OPCODE_SEND
     le_code_t c = le_code(po->pr.co);
     return le_instr(c, le_instr(c, po->pr.next_instr).next).next;
+#else
+    /* YIELD_FROM itself, which ceval runs again with the value sent */
+    return po->pr.next_instr;
+#endif
 }
 
 /* The paused generator 'vgen''s frame as CPython has it: its locals, then
@@ -5048,22 +5047,43 @@ over_takes(vinfo_t *v)
     return PsycoGenexpr_Check(v) && Psyco_KnownType(v) == &PyGen_Type;
 }
 
+/* whether 'v' is a list, tuple or range, whose iter() a zip or map can
+   take, as it does, with nothing seen: 1, 0, or -1 on promotion or error */
+static int
+over_takes_iter(PsycoObject *po, vinfo_t *v)
+{
+    PyTypeObject *tp = Psyco_NeedType(po, v);
+    if (tp == NULL)
+        return -1;
+    return tp == &PyList_Type || tp == &PyTuple_Type || tp == &PyRange_Type;
+}
+
 /* enumerate(), zip() or map(), the type 'tp', called with the positional
    arguments 'vargs' and no keywords: 1 with the virtual one in '*out'
-   where its iterators are all pending generators (and enumerate's start
-   an int of one digit); 0 where not; -1 on error */
+   where its iterables are pending generators, and lists, tuples or ranges
+   with at least one generator (and enumerate's start an int of one
+   digit); 0 where not; -1 on error */
 DEFINEFN int
 psyco_iter_over_new(PsycoObject *po, PyTypeObject *tp, vinfo_t *vargs,
                     vinfo_t **out)
 {
     int n = PsycoTuple_Load(vargs), first = tp == &PyMap_Type, k;
-    vinfo_t *extra = NULL, *v;
+    int end = tp == &PyEnum_Type ? 1 : n;
+    bool gen = false;
+    vinfo_t *extra = NULL, *v, *it;
     if (n < 1 + first || n > first + OVER_MAX_ITEMS ||
         (tp == &PyEnum_Type && n > 2))
         return 0;
-    for (k = first; k < (tp == &PyEnum_Type ? 1 : n); k++)
-        if (!over_takes(PsycoTuple_GET_ITEM(vargs, k)))
-            return 0;
+    for (k = first; k < end; k++)
+        gen = gen || over_takes(PsycoTuple_GET_ITEM(vargs, k));
+    if (!gen)
+        return 0;
+    for (k = first; k < end; k++) {
+        int r;
+        it = PsycoTuple_GET_ITEM(vargs, k);
+        if (!over_takes(it) && (r = over_takes_iter(po, it)) != 1)
+            return r;
+    }
     if (tp == &PyEnum_Type) {
         vinfo_t *w;
         if (n == 1)
@@ -5093,8 +5113,13 @@ psyco_iter_over_new(PsycoObject *po, PyTypeObject *tp, vinfo_t *vargs,
         vinfo_new(CompileTime_NewSk(sk_new(0, SkFlagFixed)));
     v->array->items[iOVER_EXTRA] = extra;
     for (k = 0; k < n; k++) {
-        vinfo_t *it = PsycoTuple_GET_ITEM(vargs, first + k);
-        vinfo_incref(it);
+        it = PsycoTuple_GET_ITEM(vargs, first + k);
+        if (over_takes(it))
+            vinfo_incref(it);
+        else if ((it = PsycoObject_GetIter(po, it)) == NULL) {
+            vinfo_decref(v, po);
+            return -1;
+        }
         *PsycoIterOver_Item(v, k) = it;
     }
     *out = v;

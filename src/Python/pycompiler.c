@@ -5422,6 +5422,60 @@ cimpl_minmax_step(PyObject *best, PyObject *item, long op)
     return item;
 }
 
+/* dict_merge_from_seq2's step on 'item', the item at 'index', into 'd':
+   a list or tuple of two is its key and value. Anything else goes through
+   CPython's own loop, after 'index' pairs into a dict of their own, so
+   its errors say which item it was. 0, or -1 with an exception. */
+static int
+cimpl_dict_item(PyObject *d, PyObject *item, Py_ssize_t index)
+{
+    PyObject *seq, *own, *mark, *pair, *key, *value;
+    Py_ssize_t pos = 0, n, k;
+    int r;
+    if (PyTuple_CheckExact(item) || PyList_CheckExact(item)) {
+        n = PySequence_Fast_GET_SIZE(item);
+        if (n != 2) {
+            PyErr_Format(PyExc_ValueError, LE_MSG_DICT_ITEM_LENGTH, index, n);
+            return -1;
+        }
+        key = PySequence_Fast_GET_ITEM(item, 0);
+        value = PySequence_Fast_GET_ITEM(item, 1);
+        Py_INCREF(key);
+        Py_INCREF(value);
+        r = PyDict_SetItem(d, key, value);
+        Py_DECREF(key);
+        Py_DECREF(value);
+        return r;
+    }
+    /* (mark, None) * index, then the item, into a dict of their own:
+       'mark', a new object, is no key the item can have */
+    mark = PyObject_CallObject((PyObject *)&PyBaseObject_Type, NULL);
+    own = mark == NULL ? NULL : PyDict_New();
+    seq = own == NULL ? NULL : PyList_New(index + 1);
+    pair = seq == NULL ? NULL : PyTuple_Pack(2, mark, Py_None);
+    if (pair == NULL) {
+        Py_XDECREF(seq);
+        Py_XDECREF(own);
+        Py_XDECREF(mark);
+        return -1;
+    }
+    for (k = 0; k < index; k++) {
+        Py_INCREF(pair);
+        PyList_SET_ITEM(seq, k, pair);
+    }
+    Py_INCREF(item);
+    PyList_SET_ITEM(seq, index, item);
+    Py_DECREF(pair);
+    r = PyDict_MergeFromSeq2(own, seq, 1);
+    Py_DECREF(seq);
+    while (r == 0 && PyDict_Next(own, &pos, &key, &value))
+        if (key != mark)
+            r = PyDict_SetItem(d, key, value);
+    Py_DECREF(own);
+    Py_DECREF(mark);
+    return r;
+}
+
 static PyObject *
 cimpl_minmax_result(PyObject *best, long is_min)
 {
@@ -8572,6 +8626,32 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
             condition_code_t cc;
             PyTypeObject *tp;
             bool yielded;
+            if (psyco_generator_mode(po) == GENEXPR_INLINED) {
+                /* in a generator compiled into its consumer's loop, as
+                   SEND: the send compiles what it sends into into the
+                   loop too, whose yield pauses this one here, where
+                   ceval runs YIELD_FROM again with the value sent */
+                int sent = psyco_knowntobe(TOP(), (long)Py_None)
+                               ? psyco_gen_inline_send(po, iter, &v)
+                               : 0;
+                if (sent < 0)
+                    break;
+                if (sent == 2) {
+                    POP_DECREF(); /* the value sent */
+                    POP_DECREF(); /* the iterator */
+                    PUSH(v);
+                    goto fine;
+                }
+                /* not compiled in: paused here, and made real at its next
+                   step (psyfunc.c:psyco_gen_inline_next) */
+                po->pr.inlgen_place = psyco_gen_inline_yield_from_place(po);
+                po->pr.inlgen_at_loop = 0;
+                po->pr.inlgen_round = 1;
+                po->pr.inlgen_escape = 1;
+                PycException_Raise(po, vinfo_new(VirtualTime_New(&EYield)),
+                                   psyco_vi_None());
+                break;
+            }
             if (PsycoGenexpr_Check(iter)) {
                 int start = psyco_coro_start(po, iter);
                 if (start > 0) {
@@ -9571,14 +9651,15 @@ compile_functions_and_returns(PsycoObject *po, int opcode, int oparg,
                 yield_direct(po, next_instr - LE_UNIT);
                 break;
             }
+            /* the consumer's step */
             if (mode == GENEXPR_LIST) {
                 if (!PsycoList_Append(po, acc, v))
-                    break;
+                    goto step_failed;
             }
             else if (mode == GENEXPR_SET) {
                 if (!psyco_generic_call(po, PySet_Add, CfCommonIntZeroOk, "vv",
                                         acc, v))
-                    break;
+                    goto step_failed;
             }
 #if LE_HAS_SUM_COMPENSATED
             else if (mode == GENEXPR_SUM || mode == GENEXPR_SUM_FLOAT ||
@@ -9589,7 +9670,7 @@ compile_functions_and_returns(PsycoObject *po, int opcode, int oparg,
                 int phase = (int)mode;
                 if (!psyco_sum_step(po, &phase, &po->vlocals.items[slot + 1],
                                     &po->vlocals.items[slot + 2], v))
-                    break;
+                    goto step_failed;
                 if (phase != mode) {
                     vinfo_decref(po->vlocals.items[slot], po);
                     po->vlocals.items[slot] = vinfo_new(
@@ -9600,27 +9681,41 @@ compile_functions_and_returns(PsycoObject *po, int opcode, int oparg,
             else if (mode == GENEXPR_SUM) {
                 x = psyco_sum_add(po, acc, v);
                 if (x == NULL)
-                    break;
+                    goto step_failed;
                 po->vlocals.items[slot + 1] = x;
                 vinfo_decref(acc, po);
             }
 #endif
+            else if (mode == GENEXPR_DICT) {
+                vinfo_t **count = &po->vlocals.items[slot + 2];
+                if (!psyco_generic_call(po, cimpl_dict_item, CfCommonIntZeroOk,
+                                        "vvv", acc, v, *count))
+                    goto step_failed;
+                x = integer_add_i(po, *count, 1, false);
+                if (x == NULL)
+                    goto step_failed;
+                vinfo_decref(*count, po);
+                *count = x;
+            }
             else if (mode == GENEXPR_MIN || mode == GENEXPR_MAX) {
                 x = psyco_generic_call(
                     po, cimpl_minmax_step, CfCommonNewRefPyObject, "vvl", acc,
                     v, (long)(mode == GENEXPR_MIN ? Py_LT : Py_GT));
                 if (x == NULL)
-                    break;
+                    goto step_failed;
                 po->vlocals.items[slot + 1] = x;
                 vinfo_decref(acc, po);
             }
             else {
                 cc = integer_NON_NULL(po, PsycoObject_IsTrue(po, v));
                 if (cc == CC_ERROR)
-                    break;
+                    goto step_failed;
                 if (mode == GENEXPR_ALL)
                     cc = INVERT_CC(cc);
                 if (runtime_condition_f(po, cc)) {
+                    /* the value goes first, as the builtin drops it before
+                       it drops the generator */
+                    POP_DECREF();
                     PycException_Raise(
                         po, vinfo_new(VirtualTime_New(&EReturn)),
                         mode == GENEXPR_ANY ? psyco_vi_Py_True()
@@ -9631,6 +9726,11 @@ compile_functions_and_returns(PsycoObject *po, int opcode, int oparg,
             POP_DECREF();
             PUSH(psyco_vi_None());
             goto fine;
+        step_failed:
+            /* raised in the consumer, out of the generator's frame:
+               no traceback entry here */
+            ended = OPCODE_RERAISED;
+            goto out;
         }
 
         /* async for's next value: what awaiting __anext__() iterates,

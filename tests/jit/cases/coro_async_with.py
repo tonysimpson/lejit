@@ -476,7 +476,10 @@ def referrers(n):
     # collection for LeJIT's sweep, which could release holds_exception's
     # code
     ok = compiled(holds_exception) if HANDLERS_COMPILED else True
-    out.append([list(gen_holds(k)) for k in range(3)])
+    # real generators, made by map's call, for list() to resume: it would
+    # run one compiled code made fused into itself, with no generator
+    gens = list(map(gen_holds, range(3)))
+    out.append([list(g) for g in gens])
     out.append([outcome(resumed_holds(k)) for k in range(3)])
     return out, ok
 

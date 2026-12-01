@@ -31,6 +31,14 @@ def compiled(*fns):
                for f in fns)
 
 
+def compiled_in_loop(fn):
+    # compiled only into the loop that steps it, it has no entry of its own
+    lejit = sys.modules.get('lejit')
+    if lejit is None or not hasattr(lejit._core, '_code_info'):
+        return True
+    return lejit._core._code_info(fn.__code__) in ('compiled', 'no entry point')
+
+
 def run(f):
     try:
         return f()
@@ -251,7 +259,7 @@ def frames(n):
     out = [frame_loop(n)]
     for x in catching_gen(n):
         out.append(x)
-    return out, compiled(frame_gen, catching_gen)
+    return out, compiled(catching_gen) and compiled_in_loop(frame_gen)
 
 
 KEPT = []

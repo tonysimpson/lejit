@@ -887,8 +887,8 @@ loads_frame_locals_builtin(PyCodeObject *co, int namei)
     return 0;
 }
 
-static int
-fusable_yield(PyCodeObject *co);
+static bool
+fusable(PyCodeObject *co);
 static int
 inlinable_generator(PyCodeObject *co, le_code_t c, report_t *report);
 
@@ -1018,23 +1018,22 @@ yield_has_handler(PyCodeObject *co, le_code_t c, int yield)
 #endif
 }
 
-/* the code of a generator a builtin consumer can run fused
+/* whether a builtin consumer can run the generator of code 'co' fused
    (psyfunc.c:psyco_call_genexpr), as a generator expression's: a plain
-   generator with one yield (3.7 also allows a yield expression inside a
-   generator expression), no yield from, and no handler around its yield,
-   so that a consumer stopping early can drop it with no code run. Where
-   its yield is, or -1. */
-static int
-fusable_yield(PyCodeObject *co)
+   generator with yields (3.7 also allows a yield expression inside a
+   generator expression), no yield from, and no handler around a yield,
+   so that a consumer stopping early can drop it with no code run */
+static bool
+fusable(PyCodeObject *co)
 {
     le_code_t c;
-    int pos, yields = 0, yield = -1;
+    int pos, yields = 0;
     if ((co->co_flags & (CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR |
                          CO_ITERABLE_COROUTINE)) != CO_GENERATOR)
-        return -1;
+        return false;
     if (le_code_prepare(co) < 0) {
         PyErr_Clear(); /* out of memory: made as a plain generator */
-        return -1;
+        return false;
     }
     c = le_code(co);
     for (pos = 0; pos < c.size;) {
@@ -1042,19 +1041,20 @@ fusable_yield(PyCodeObject *co)
         int at = pos;
         pos = in.next;
         if (in.op == YIELD_VALUE) {
+            if (yield_has_handler(co, c, at))
+                return false;
             yields++;
-            yield = at;
         }
         else if (in.op == YIELD_FROM || in.op == GET_YIELD_FROM_ITER)
-            return -1;
+            return false;
     }
-    return yields == 1 && !yield_has_handler(co, c, yield) ? yield : -1;
+    return yields > 0;
 }
 
 DEFINEFN int
 psyco_is_fusable_generator(PyCodeObject *co)
 {
-    return fusable_yield(co) >= 0;
+    return fusable(co);
 }
 
 /* whether the code 'co' has no exception handler but the one around a
@@ -1180,8 +1180,8 @@ handlers_only_pep479_or_throw(PyCodeObject *co)
 #endif
 }
 
-#if LE_HAS_OPCODE_SEND
-/* whether the yield from whose SEND is at 'send' in the code 'co' can
+/* whether the yield from whose SEND (or YIELD_FROM) is at 'send' in the
+   code 'co' can
    send into a generator compiled into its consumer's loop too: it is of a
    call's result, and 'co' names no global or attribute as it is named,
    which would likely be itself. What it sends into is otherwise most
@@ -1194,8 +1194,11 @@ yield_from_of_call(PyCodeObject *co, le_code_t c, int send)
     Py_ssize_t k;
     le_prev(c, &at); /* the None sent first */
     op = le_prev(c, &at).op;
-    if ((op != GET_ITER && op != GET_YIELD_FROM_ITER) ||
-        le_prev(c, &at).op != CALL)
+    if (op != GET_ITER && op != GET_YIELD_FROM_ITER)
+        return false;
+    op = le_prev(c, &at).op;
+    if (op != CALL && op != CALL_FUNCTION && op != CALL_METHOD &&
+        op != CALL_FUNCTION_KW)
         return false;
     for (k = 0; k < PyTuple_GET_SIZE(co->co_names); k++)
         if (PyUnicode_Compare(PyTuple_GET_ITEM(co->co_names, k),
@@ -1203,7 +1206,6 @@ yield_from_of_call(PyCodeObject *co, le_code_t c, int send)
             return false;
     return true;
 }
-#endif
 
 /* where plain flow can go from the instruction at 'unit', in units, a
    yield going on to the next instruction when resumed */
@@ -1227,11 +1229,10 @@ flow_successors(le_code_t c, int unit, int next[2])
    with no exception handler but PEP 479's around the whole body and
    throw()'s into a yield from (an inlined frame keeps no blocks, and its
    exceptions go straight to its caller), no break or continue, and no
-   yield from but of a call (yield_from_of_call), and none where there is
-   no SEND; no heavier than INLINE_GENERATOR_WEIGHT, with at most
-   INLINE_MAXIMUM_PLACES places it can pause at.
-   An inlined frame has no merge points (psyco_inline_merge_points), so a
-   step that comes back to a loop head it has passed ends there
+   yield from but of a call (yield_from_of_call); no heavier than
+   INLINE_GENERATOR_WEIGHT, with at most INLINE_MAXIMUM_PLACES places it can
+   pause at. An inlined frame has no merge points (psyco_inline_merge_points),
+   so a step that comes back to a loop head it has passed ends there
    (pycompiler.c:inline_gen_round), and the consumer's FOR_ITER, a merge
    point, is compiled again, which closes the loop. Where the head is the
    one a yield's resumption jumps straight back to, the generator is then
@@ -1261,12 +1262,6 @@ inlinable_generator(PyCodeObject *co, le_code_t c, report_t *report)
         le_instr_t in = le_instr(c, pos);
         if (in.op == BREAK_LOOP || in.op == CONTINUE_LOOP)
             return 0;
-#if !LE_HAS_OPCODE_SEND
-        /* YIELD_FROM sends and yields in one instruction: a tracer the
-           send starts would see no yield from its frame */
-        if (in.op == YIELD_FROM)
-            return 0;
-#endif
         pos = in.next;
     }
     work = PyMem_Malloc((units + 1) * (3 * sizeof(int) + 1));
@@ -1286,13 +1281,12 @@ inlinable_generator(PyCodeObject *co, le_code_t c, report_t *report)
         le_instr_t in = le_instr(c, u * LE_UNIT);
         if (in.op == YIELD_VALUE || in.op == YIELD_FROM)
             yields++;
-#if LE_HAS_OPCODE_SEND
-        if (in.op == SEND && !yield_from_of_call(co, c, u * LE_UNIT)) {
+        if ((in.op == SEND || in.op == YIELD_FROM) &&
+            !yield_from_of_call(co, c, u * LE_UNIT)) {
             PyMem_Free(work);
             report->inline_heads = 0;
             return 0;
         }
-#endif
         if (!IS_LIGHT_INSTR(in.op))
             weight++;
         for (k = 0; k < n; k++) {
