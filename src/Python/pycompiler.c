@@ -5712,6 +5712,10 @@ exit_function(PsycoObject *po)
     long i, n, last = -1, pattern = 0;
     Source retsource;
     long mode = psyco_generator_mode(po); /* before the locals go */
+    bool returning = PycException_Is(po, &EReturn), tagged = false;
+    /* the instruction the frame returns at */
+    int place =
+        le_place(le_code(po->pr.co), po->pr.next_instr & ~NEXT_INSTR_POP);
     extra_assert(!po->pr.inline_depth);
     (void)last;
 
@@ -5729,13 +5733,13 @@ exit_function(PsycoObject *po)
     (LE_HAS_FRAME_CLEARED_LAST_FIRST                       \
          ? po->vlocals.items + po->vlocals.count - 1 - (i) \
          : locals_plus + (i))
-    for (pp = locals_plus; PycException_Is(po, &EReturn) &&
-                           pp < po->vlocals.items + po->vlocals.count;
-         pp++)
+    for (pp = locals_plus;
+         returning && pp < po->vlocals.items + po->vlocals.count; pp++)
         if (*pp != NULL && !is_compiletime((*pp)->source)) {
             BEGIN_CODE
-            ABOUT_TO_RETURN();
+            ABOUT_TO_RETURN(place);
             END_CODE
+            tagged = true;
             break;
         }
     n = po->vlocals.items + po->vlocals.count - locals_plus;
@@ -5822,6 +5826,11 @@ exit_function(PsycoObject *po)
         retsource = CompileTime_NewSk(&psyco_skZero); /*to return NULL */
     }
 
+    if (returning && !tagged) {
+        BEGIN_CODE
+        ABOUT_TO_RETURN(place);
+        END_CODE
+    }
     if (pattern == 0)
         return psyco_finish_return(po, retsource);
     {
@@ -6226,8 +6235,9 @@ let_inline_frame_go(PsycoObject *po, bool test, bool paused)
             return true;
     }
     v = psyco_generic_call(po, psyco_inline_frame_left,
-                           CfReturnTypePtr | CfNoPython, "ll", (long)paused,
-                           (long)po->pr.inline_depth + 1);
+                           CfReturnTypePtr | CfNoPython, "lll", (long)paused,
+                           (long)po->pr.inline_depth + 1,
+                           paused ? -1L : (long)po->pr.inline_left_place);
     if (v == NULL)
         return false;
     cc = paused ? integer_non_null(po, v) : CC_ALWAYS_FALSE;
@@ -11258,6 +11268,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             /* a generator compiled into its consumer's loop */
             bool gen = psyco_generator_mode(po) == GENEXPR_INLINED;
             bool ran_python;
+            int left_place;
             vinfo_t *region;
             if (PycException_Is(po, &EYield)) {
                 /* it yielded: its frame is kept in the loop's generator,
@@ -11331,6 +11342,10 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 continue;
             }
             ran_python = po->pr.inline_ran_python;
+            left_place = returned
+                             ? le_place(le_code(po->pr.co),
+                                        po->pr.next_instr & ~NEXT_INSTR_POP)
+                             : -1;
             /* mark this point as an inline frame exit: on a return, before
                its locals go, as CPython pops the frame first */
             if (returned)
@@ -11375,6 +11390,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             if (resumed || ran_python)
                 po->pr.resume_pending = 1;
             /* its frame object, if one was asked for, goes now */
+            po->pr.inline_left_place = left_place;
             if (ran_python) {
                 if (returned)
                     po->pr.inline_left = 1;

@@ -202,6 +202,7 @@ typedef struct {
                                (INLINE_LEFT_PAUSED): the instruction that
                                called it lets its kept frame go
                                (pycompiler.c:let_inline_frame_go) */
+    int inline_left_place;  /* where that frame returned (bytes), or -1 */
     char inline_saved;      /* inline_ran_python of each inlined frame's
                                parent, saved while it runs: level k's
                                parent's at bit k - 1 */
