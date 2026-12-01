@@ -1518,6 +1518,22 @@ psyco_int32_nonzero_in(PsycoObject *po, vinfo_t *vbase, long offset)
     return CC_NE;
 }
 
+DEFINEFN
+condition_code_t
+psyco_int32_below_in(PsycoObject *po, vinfo_t *vbase, long offset, long value)
+{
+    BEGIN_CODE
+    NEED_CC();
+    RTVINFO_IN_REG(vbase);
+    if (FITS_IN_8BITS(value)) {
+        CMP_I8_DO(value, getreg(vbase->source), offset);
+    }
+    else
+        CMP_I32_DO(value, getreg(vbase->source), offset);
+    END_CODE
+    return CC_L;
+}
+
 /*****************************************************************/
 /***   Virtual returns                                         ***/
 
