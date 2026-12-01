@@ -7,6 +7,7 @@
 # the plain run, so a case returns them only where LeJIT must also give 0.
 import abc
 import enum
+import gc
 import sys
 
 
@@ -61,6 +62,17 @@ class Differs:
 
 
 def different_value(n):
+    # with the collector off: where a collection falls depends on what
+    # the process allocated before, and code compiled where one interrupts
+    # compiled code fails its guards once more
+    gc.disable()
+    try:
+        return _different_value(n)
+    finally:
+        gc.enable()
+
+
+def _different_value(n):
     C = Differs
     C.k = 10
     C.f = _m1
