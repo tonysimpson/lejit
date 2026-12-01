@@ -503,6 +503,7 @@ PsycoInstance_Address(PsycoObject *po, vinfo_t *v);
    store of 'value' (a reference, taken) as attribute slot s of the new
    instance obj that a compact one is made real as, in slot order; -1 with
    an exception. */
+EXTERNVAR source_virtual_t psyco_compact_instance;
 EXTERNFN bool
 PsycoInstance_IsCompact(vinfo_t *v);
 /* the class of compact instance v, from its layout, promoted where that
@@ -644,6 +645,10 @@ EXTERNFN vinfo_t *
 PsycoCompact_Slot(PsycoObject *po, vinfo_t *v, le_layout_t *l, int s);
 EXTERNFN bool
 PsycoCompact_Settle(PsycoObject *po, vinfo_t *v);
+/* PsycoCompact_Settle at a loop head, past the last place a replay can
+   stop, where no run-time condition may be emitted */
+EXTERNFN bool
+PsycoCompact_SettleAtHead(PsycoObject *po, vinfo_t *v);
 EXTERNFN int
 PsycoCompact_RawKind(PsycoObject *po, vinfo_t *v, vinfo_t **pw);
 EXTERNFN vinfo_t *

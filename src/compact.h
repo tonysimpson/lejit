@@ -55,9 +55,14 @@ enum {
    LE_SLOT_... A store into an unset slot, or of another kind, gives the
    block another layout (le_layout_store), found again from 'next', by
    slot and kind stored (0 until first asked for); other blocks keep
-   theirs. 'reserved' is 1 where id() took the instance's address while it
-   was virtual: the word after its slots then holds the placeholder at that
-   address (idslots.c), with its reference, until it is made real there. A
+   theirs. 'container' says whether they are lists, sets (or frozensets)
+   or neither. 'reserved' is 1 where id() took the instance's address while it
+   was virtual, or its class's 'id_taken' was set as it was made: the word
+   after its slots then holds the placeholder at that address (idslots.c),
+   with its reference, until it is made real there, or 0 until id() takes
+   one (le_compact_address). 'id_taken' is 1 in every layout of a class
+   once id() was taken of one of its blocks made with none: compiled code
+   tests it as it makes a block. A
    compact tuple's layout has 'tp' &PyTuple_Type and a slot for each item,
    in order (Objects/pobject.c:tuple_compact); made real, it is a tuple of
    those items. 'raw' is a block's size in words where no slot holds an
@@ -69,9 +74,15 @@ typedef struct {
     uintptr_t order;
     uintptr_t reserved;
     uintptr_t raw;
+    int32_t id_taken;
     unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
+    unsigned char container; /* LE_CONTAINER_... */
     uint32_t next[LE_LAYOUT_SLOTS_MAX][LE_SLOT_KINDS];
 } le_layout_t;
+
+/* what a layout's blocks are, as the walks that free them need to know
+   at once */
+enum { LE_CONTAINER_NONE, LE_CONTAINER_LIST, LE_CONTAINER_SET };
 
 /* A compact list: a block of one of le_list_layouts, with its own item
    array, so the block never moves as it grows. Its layout's 'order' is
@@ -107,6 +118,30 @@ enum {
     LE_LIST_REPEAT,
     LE_LIST_KINDS = LE_LIST_REPEAT + LE_SLOT_FALSE + 1
 };
+/* A compact set or frozenset: a block of le_set_layouts, its table apart
+   so that the block never moves as it grows. The table is CPython's own
+   (setobject.c: the same probes, the same growth), so its order is the
+   one the real set has: 'mask' + 1 entries, 'used' of them set. Its keys
+   are ints, each kept as its C long, with its hash; an empty entry's
+   hash is -1, which no int has. Where a key is the id() of a compact
+   instance, 'owners' (NULL until one is) holds that block, tagged and
+   counted, at the key's index, so that the instance stays compact while
+   the set holds its id, and is made real at that address first where the
+   set is. The table isn't scanned by the collector; 'owners' is. */
+typedef struct {
+    Py_hash_t hash;
+    uintptr_t key;
+} le_set_entry_t;
+typedef struct {
+    uintptr_t head;
+    uintptr_t meta;
+    Py_ssize_t used;
+    size_t mask;
+    le_set_entry_t *table;
+    uintptr_t *owners;
+} le_compact_set_t;
+#define LE_SET_MINSIZE 8
+
 #define LE_LIST_KIND(layout) ((int)(layout)->order)
 /* the kind of a repeat list's value, or -1 where the list is no repeat */
 #define LE_LIST_REPEATED(kind) \
@@ -184,7 +219,9 @@ EXTERNFN le_layout_t *
 le_layout_store(le_layout_t *l, Py_ssize_t s, int kind);
 /* le_layout_reserved: the layout like 'l' with a reserved address; NULL
    with a MemoryError. le_compact_address: the address block c's object
-   has, or will have once real, or 0 where none is reserved. */
+   has, or will have once real, taken now where its layout keeps one and
+   none was taken yet; or 0 where it keeps none (its class's blocks made
+   from now on do) or no slot is free. */
 EXTERNFN le_layout_t *
 le_layout_reserved(le_layout_t *l);
 EXTERNFN uintptr_t
@@ -240,6 +277,34 @@ EXTERNFN PyObject *
 le_list_item(le_compact_list_t *c, Py_ssize_t i);
 EXTERNFN Py_ssize_t
 le_list_sizeof(le_compact_list_t *c);
+/* The layouts of compact sets ([0]) and frozensets ([1]), NULL where sets
+   are not made compact (CPython's table order wasn't recognised at
+   start-up). le_set_new: an empty one of 'layout'; NULL with a
+   MemoryError. le_set_add: key (its hash 'hash') added, with 'owner' (a
+   block tagged, counted here, or 0); 0, or -1 with a MemoryError.
+   le_set_lookup: whether c holds key. le_long_hash: hash() of the int
+   of value v. le_set_next: the index of c's first set entry from i, or
+   -1. le_set_copy: a new set of 'layout' with c's keys, in its order (as
+   CPython's set_merge copies a set into an empty one); NULL with a
+   MemoryError. le_set_sizeof: what sys.getsizeof gives for one. */
+EXTERNVAR le_layout_t *le_set_layouts[2];
+EXTERNFN void
+le_compact_set_init(void);
+EXTERNFN le_compact_set_t *
+le_set_new(le_layout_t *layout);
+EXTERNFN int
+le_set_add(le_compact_set_t *c, uintptr_t key, Py_hash_t hash,
+           uintptr_t owner);
+EXTERNFN int
+le_set_lookup(le_compact_set_t *c, uintptr_t key, Py_hash_t hash);
+EXTERNFN Py_hash_t
+le_long_hash(long v);
+EXTERNFN Py_ssize_t
+le_set_next(le_compact_set_t *c, Py_ssize_t i);
+EXTERNFN le_compact_set_t *
+le_set_copy(le_compact_set_t *c, le_layout_t *layout);
+EXTERNFN Py_ssize_t
+le_set_sizeof(le_compact_set_t *c);
 /* le_tuple_item: item i of compact tuple c, a new reference: a raw value
    boxed, a compact item made real; NULL with an exception */
 EXTERNFN PyObject *
