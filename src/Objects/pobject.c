@@ -3823,32 +3823,42 @@ fail:
 }
 
 static bool
-other_compact(vinfo_array_t *a, vinfo_t *v, PyTypeObject *tp, int depth);
+other_compact(vinfo_array_t *a, vinfo_t *v, PyTypeObject *tp, bool apart,
+              int depth);
+static bool
+compact_mine(vinfo_t *v);
 
 /* whether w is, or holds, a compact instance other than v that may be the
-   same block: of class tp, or any where tp or its class is not known */
+   same block: of class tp, or any where tp or its class is not known.
+   With 'apart', not one that, like v, this frame made, of another block:
+   those are two allocations. */
 static bool
-other_compact_in(vinfo_t *w, vinfo_t *v, PyTypeObject *tp, int depth)
+other_compact_in(vinfo_t *w, vinfo_t *v, PyTypeObject *tp, bool apart,
+                 int depth)
 {
     if (w == NULL || w == v)
         return false;
-    if (PsycoInstance_IsCompact(w)) {
+    if (PsycoInstance_IsCompact(w) &&
+        !(apart && compact_mine(v) && compact_mine(w) &&
+          w->array->items[iCOMPACT_BLOCK] !=
+              v->array->items[iCOMPACT_BLOCK])) {
         PyTypeObject *wtp = compact_type(w);
         if (tp == NULL || wtp == NULL || wtp == tp)
             return true;
     }
     return w->array != NullArray && depth < NESTED_WEIGHT_END &&
-           other_compact(w->array, v, tp, depth + 1);
+           other_compact(w->array, v, tp, apart, depth + 1);
 }
 
 /* whether 'a' holds one. A callee may return the block it was given, as
    another value. */
 static bool
-other_compact(vinfo_array_t *a, vinfo_t *v, PyTypeObject *tp, int depth)
+other_compact(vinfo_array_t *a, vinfo_t *v, PyTypeObject *tp, bool apart,
+              int depth)
 {
     int i;
     for (i = 0; i < a->count; i++)
-        if (other_compact_in(a->items[i], v, tp, depth))
+        if (other_compact_in(a->items[i], v, tp, apart, depth))
             return true;
     return false;
 }
@@ -3856,12 +3866,12 @@ other_compact(vinfo_array_t *a, vinfo_t *v, PyTypeObject *tp, int depth)
 /* whether the frame does: its locals, or the value being returned or
    raised, which is not among them */
 static bool
-frame_other_compact(PsycoObject *po, vinfo_t *v, PyTypeObject *tp)
+frame_other_compact(PsycoObject *po, vinfo_t *v, PyTypeObject *tp, bool apart)
 {
-    return other_compact(&po->vlocals, v, tp, 0) ||
-           other_compact_in(po->pr.exc, v, tp, 0) ||
-           other_compact_in(po->pr.val, v, tp, 0) ||
-           other_compact_in(po->pr.tb, v, tp, 0);
+    return other_compact(&po->vlocals, v, tp, apart, 0) ||
+           other_compact_in(po->pr.exc, v, tp, apart, 0) ||
+           other_compact_in(po->pr.val, v, tp, apart, 0) ||
+           other_compact_in(po->pr.tb, v, tp, apart, 0);
 }
 
 /* made real (compact.c:le_compact_real); a known class stays known. Where
@@ -3945,14 +3955,14 @@ compute_compact(PsycoObject *po, vinfo_t *v)
 {
     PyTypeObject *tp = compact_type(v);
     vinfo_t *block = v->array->items[iCOMPACT_BLOCK], *r;
-    if (frame_other_compact(po, v, tp))
+    if (frame_other_compact(po, v, tp, true))
         r = psyco_generic_call(po, le_compact_real,
                                CfCommonNewRefPyObject | CfNoPython, "v",
                                block);
     else
-        r = psyco_generic_call(po, le_compact_real_own,
-                               CfCommonNewRefPyObject | CfNoPython, "vl",
-                               block, (long)!frame_other_compact(po, v, NULL));
+        r = psyco_generic_call(
+            po, le_compact_real_own, CfCommonNewRefPyObject | CfNoPython, "vl",
+            block, (long)!frame_other_compact(po, v, NULL, false));
     if (r == NULL)
         return false;
     vinfo_array_shrink(po, v, 0);
@@ -4273,8 +4283,8 @@ PsycoInstance_AfterCall(PsycoObject *po, vinfo_array_t *args)
         return false;
     /* as in PsycoInstance_MakeReal, where this frame holds none now: the
        blocks made real hold their real objects no longer than CPython */
-    return !made || other_compact(&po->vlocals, NULL, NULL, 0) ||
-           other_compact(args, NULL, NULL, 0) ||
+    return !made || other_compact(&po->vlocals, NULL, NULL, false, 0) ||
+           other_compact(args, NULL, NULL, false, 0) ||
            psyco_generic_call(po, le_compact_forget, CfNoReturnValue, "") !=
                NULL;
 }
