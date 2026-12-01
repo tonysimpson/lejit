@@ -3398,10 +3398,12 @@ int
 PsycoInstance_MakeCompact(PsycoObject *po, vinfo_array_t *a)
 {
     bool held = false;
-    if (!po->pr.instances)
-        return 0;
+    /* walked even where no instance is thought live: 'a' may be values
+       outside the locals, which PsycoInstance_MakeReal didn't reach */
     if (!compact_walk(po, a, 0, &held))
         return -1;
+    if (held)
+        po->pr.instances = 1;
     return held;
 }
 

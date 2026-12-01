@@ -17,9 +17,6 @@ class Node:
         self.next = next
 
 
-class Held:
-    pass
-
 
 # recursive, so not inlined into the caller
 def bump(p, n):

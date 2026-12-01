@@ -2068,8 +2068,6 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
             vinfo_decref(vbuiltins, po);
             return NULL;
         }
-        if (!held)
-            po->pr.instances = 0;
         /* before the arguments' sources are taken (psyco_build_frame) */
         pinned = held ? PsycoInstance_Pin(po, arg_tuple->array) : NULL;
         Psyco_ForgetClasses(po);
