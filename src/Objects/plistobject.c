@@ -392,7 +392,7 @@ clist_ass_item(PsycoObject *po, vinfo_t *list, le_layout_t *l, vinfo_t *i,
                                                   "vv", word, old) != NULL);
     if (old != NULL)
         po->pr.unlinked = 1;
-    vinfo_decref(word, po);
+    PsycoCompact_WordRelease(po, word);
     vinfo_xdecref(old, po);
     return ok ? VINFO_OK : NULL;
 }
@@ -446,7 +446,7 @@ clist_append(PsycoObject *po, vinfo_t *list, le_layout_t *l, vinfo_t *v,
     vinfo_xdecref(items, po);
     vinfo_decref(more, po);
     vinfo_decref(size, po);
-    vinfo_decref(word, po);
+    PsycoCompact_WordRelease(po, word);
     return ok;
 }
 

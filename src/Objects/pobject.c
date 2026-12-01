@@ -4119,8 +4119,11 @@ compact_mine(vinfo_t *v)
            v->array->items[iCOMPACT_MINE] != NULL;
 }
 
+/* the blocks of the compact instances in 'a' into out[n...], up to 'max',
+   those this frame made only where 'mine'; the new n */
 static int
-hold_walk(vinfo_array_t *a, int depth, vinfo_t **out, int n, int max)
+hold_walk(vinfo_array_t *a, int depth, bool mine, vinfo_t **out, int n,
+          int max)
 {
     int i;
     for (i = 0; i < a->count; i++) {
@@ -4128,34 +4131,48 @@ hold_walk(vinfo_array_t *a, int depth, vinfo_t **out, int n, int max)
         if (v == NULL)
             continue;
         if (PsycoInstance_IsCompact(v)) {
-            if (compact_mine(v)) {
+            if (!mine || compact_mine(v)) {
                 if (n < max)
                     out[n] = v->array->items[iCOMPACT_BLOCK];
                 n++;
             }
         }
         else if (v->array != NullArray && depth < NESTED_WEIGHT_END)
-            n = hold_walk(v->array, depth + 1, out, n, max);
+            n = hold_walk(v->array, depth + 1, mine, out, n, max);
     }
     return n;
 }
 
+/* the blocks of the frame's values and of 'args', those it made only where
+   'mine' */
+static vinfo_array_t *
+hold_blocks(PsycoObject *po, vinfo_array_t *args, bool mine)
+{
+    int n = hold_walk(&po->vlocals, 0, mine, NULL, 0, 0) +
+            hold_walk(args, 0, mine, NULL, 0, 0);
+    vinfo_array_t *blocks = array_new(n);
+    int i;
+    hold_walk(args, 0, mine, blocks->items,
+              hold_walk(&po->vlocals, 0, mine, blocks->items, 0, n), n);
+    for (i = 0; i < n; i++) vinfo_incref(blocks->items[i]);
+    return blocks;
+}
+
+/* Every block is marked: one read from a slot that has since let it go,
+   or given by a frame that didn't make it, is held by no frame that marks
+   it. Only those the frame made are unmarked after the call, as another
+   frame may have marked the others; theirs stay marked. */
 DEFINEFN
 vinfo_array_t *
 PsycoInstance_Hold(PsycoObject *po, vinfo_array_t *args)
 {
-    int n = hold_walk(&po->vlocals, 0, NULL, 0, 0) +
-            hold_walk(args, 0, NULL, 0, 0);
+    vinfo_array_t *all = hold_blocks(po, args, false);
     int i;
-    vinfo_array_t *blocks = array_new(n);
-    hold_walk(args, 0, blocks->items,
-              hold_walk(&po->vlocals, 0, blocks->items, 0, n), n);
-    for (i = 0; i < n; i++) {
-        vinfo_incref(blocks->items[i]);
-        psyco_int32_or_in(po, blocks->items[i], COMPACT_FLAGS_HALF,
+    for (i = 0; i < all->count; i++)
+        psyco_int32_or_in(po, all->items[i], COMPACT_FLAGS_HALF,
                           (long)(LE_COMPACT_HELD >> 32));
-    }
-    return blocks;
+    array_delete(all, po);
+    return hold_blocks(po, args, true);
 }
 
 DEFINEFN
@@ -4457,6 +4474,13 @@ PsycoCompact_Become(PsycoObject *po, vinfo_t *v, vinfo_t *block,
                   vinfo_new(CompileTime_NewSk(sk_new(1, SkFlagFixed))));
     v->source = VirtualTime_New(&psyco_compact_instance);
     po->pr.instances = 1;
+}
+
+DEFINEFN
+void
+PsycoCompact_WordRelease(PsycoObject *po, vinfo_t *w)
+{
+    block_release(po, w);
 }
 
 DEFINEFN
@@ -5919,11 +5943,14 @@ inline_free(PsycoObject *po, vinfo_t *block, le_layout_t *l, vinfo_t *vmark,
     }
     if (!raw_free(po, block, l))
         goto out;
-    /* then the real objects' references, in slot order: what their
-       deallocs run finds the blocks freed */
-    for (i = 0; i < n; i++)
-        if (real[i] != NULL)
-            psyco_decref_rt(po, real[i]);
+    /* then the real objects' references, in slot order, a tuple's last
+       to first, as CPython's deallocs take them: what their deallocs run
+       finds the blocks freed */
+    for (i = 0; i < n; i++) {
+        int at = l->tp == &PyTuple_Type ? n - 1 - i : i;
+        if (real[at] != NULL)
+            psyco_decref_rt(po, real[at]);
+    }
     r = 1;
 out:
     for (i = 0; i < n; i++) {
@@ -5988,6 +6015,24 @@ PsycoInstance_Flush(PsycoObject *po)
                 goto done;
             }
             if (!runtime_condition_t(po, cc))
+                continue;
+        }
+        if (raw[i] != NULL) {
+            /* another value of the frame may be the same block, as a
+               callee may return the block it was given: one a live local
+               holds is freed as that goes */
+            if (nlive > INLINE_LIVE)
+                goto free;
+            for (j = 0; j < nlive; j++) {
+                cc = integer_cmp(po, kept[i], live_items[j], Py_EQ);
+                if (cc == CC_ERROR) {
+                    ok = false;
+                    goto done;
+                }
+                if (runtime_condition_f(po, cc))
+                    break;
+            }
+            if (j < nlive)
                 continue;
         }
         if (raw[i] != NULL && raw[i]->raw != 0) {

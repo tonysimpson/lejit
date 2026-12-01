@@ -232,6 +232,85 @@ def cycles(n):
     return sorted(LOG)
 
 
+# loops, so not inlined: what they return reaches the caller compact
+def pairs_made(i):
+    out = []
+    for k in ('a', 'b'):
+        out.append((k, str(i)))
+    return out
+
+
+def nodes_made(i):
+    out = []
+    for k in range(2):
+        out.append(N(None, i + k))
+    return out
+
+
+def shown(x):
+    for _ in range(2):
+        r = repr(x)
+    return len(r)
+
+
+def item_outlives_its_list(n):
+    # the list goes as the item is read, the item still a local's; the
+    # callee that makes it real must not forget it
+    total = []
+    for i in range(n):
+        x = pairs_made(i)[1]
+        shown(x)
+        total.append(x[1])
+        y = nodes_made(i)[1]
+        shown(y)
+        total.append(y.next)
+    return total
+
+
+class Raw:
+    pass
+
+
+def given_back(x):
+    return touch_back(x, 1)
+
+
+def touch_back(x, n):
+    if n > 0:
+        return touch_back(x, n - 1)
+    return x
+
+
+def returned_as_given(n):
+    # the callee returns the block it was given: dropping one value of it
+    # leaves the other
+    total = 0
+    for i in range(n):
+        a = Raw()
+        a.v = i
+        b = given_back(a)
+        a = None
+        total += b.v
+        a = Raw()
+        a.v = i
+        a.w = 'w'
+        b = given_back(a)
+        a = None
+        total += b.v
+    return total
+
+
+def cycles_counted(n):
+    # dead cycles of compact blocks are made real for gc.collect(), which
+    # counts them as CPython's does; the last few may still be on the stack
+    for i in range(n):
+        l = []
+        t = (l,)
+        l.append(t)
+    l = t = None
+    return gc.collect() >= n
+
+
 CASES = [
     ('none_in_loop', "[(20,)]", {}),
     ('del_local', "[(20,)]", {}),
@@ -245,4 +324,7 @@ CASES = [
     ('calls', "[(20,)]", {}),
     ('kept_by_c', "[(20,)]", {}),
     ('cycles', "[(20,)]", {}),
+    ('item_outlives_its_list', "[(20,)]", {}),
+    ('returned_as_given', "[(50,)]", {}),
+    ('cycles_counted', "[(50,)]", {}),
 ]
