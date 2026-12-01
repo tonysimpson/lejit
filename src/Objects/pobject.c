@@ -3626,7 +3626,7 @@ cimpl_compact_make(le_layout_t *layout, long compact_mask, uintptr_t *fields,
         uintptr_t w = fields[s];
         if ((compact_mask >> s) & 1) {
             w |= LE_COMPACT_TAG;
-            le_compact_link(w);
+            le_compact_count(w);
             fields[s] = 0; /* not left on the stack, where the collector
                               would take it for a holder of the block */
         }
@@ -4563,9 +4563,7 @@ compact_store(PsycoObject *po, vinfo_t *obj, PyObject *name, int s, vinfo_t *v)
         return -1;
     if (!compact)
         consume_reference(po, word);
-    else if (psyco_generic_call(po, le_compact_link,
-                                CfNoReturnValue | CfNoPython, "v",
-                                word) == NULL) {
+    else if (!PsycoCompact_Link(po, word)) {
         vinfo_decref(word, po);
         return -1;
     }
@@ -5611,6 +5609,32 @@ and_i(PsycoObject *po, vinfo_t *v, long bits)
     vinfo_t *b = vinfo_new(CompileTime_New(bits)), *r = integer_and(po, v, b);
     vinfo_decref(b, po);
     return r;
+}
+
+DEFINEFN
+bool
+PsycoCompact_Link(PsycoObject *po, vinfo_t *w)
+{
+    vinfo_t *c = integer_add_i(po, w, -LE_COMPACT_TAG, true), *meta, *x;
+    condition_code_t cc;
+    bool ok;
+    if (c == NULL)
+        return false;
+    meta = meta_of(po, c);
+    x = meta == NULL ? NULL : and_i(po, meta, LE_COUNT_MAX);
+    cc = x == NULL ? CC_ERROR : integer_cmp_i(po, x, LE_COUNT_MAX, Py_EQ);
+    vinfo_xdecref(x, po);
+    ok = cc != CC_ERROR;
+    if (ok && !runtime_condition_f(po, cc)) {
+        x = integer_add_i(po, meta, 1, true);
+        ok = x != NULL &&
+             psyco_put_field_offset(po, c, FMUT(DEF_ARRAY(long, 0)),
+                                    offsetof(le_compact_t, meta), x);
+        vinfo_xdecref(x, po);
+    }
+    vinfo_xdecref(meta, po);
+    vinfo_decref(c, po);
+    return ok;
 }
 
 #define INLINE_OBJECT_SLOTS 4

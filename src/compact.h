@@ -264,6 +264,14 @@ EXTERNVAR long le_compact_nzero;
 EXTERNVAR uintptr_t le_compact_zero_max;
 EXTERNFN void
 le_compact_link(uintptr_t w);
+/* le_compact_link of a block's word w, tagged */
+static inline void
+le_compact_count(uintptr_t w)
+{
+    le_compact_t *c = (le_compact_t *)(w - LE_COMPACT_TAG);
+    if (LE_COMPACT_COUNT(c) != LE_COUNT_MAX)
+        c->meta++;
+}
 EXTERNFN void
 le_compact_unlink(uintptr_t w);
 EXTERNFN void
