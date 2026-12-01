@@ -2,6 +2,7 @@
 #include "../Objects/pboolobject.h"
 #include "../Objects/pfloatobject.h"
 #include "../Objects/plistobject.h"
+#include "../Objects/psetobject.h"
 #include "../Objects/plongobject.h"
 #include "../Objects/pmethodobject.h"
 #include "../Objects/prangeobject.h"
@@ -1851,6 +1852,15 @@ ptype_call(PsycoObject *po, vinfo_t *vtype, vinfo_t *varg, vinfo_t *vkw)
                 return x;
         }
         goto fallback;
+    }
+    if (m != 0 && t == (PyObject *)&PySet_Type && psyco_knowntobe(vkw, 0) &&
+        PsycoTuple_Load(varg) == 0)
+        return PsycoSet_New(po);
+    if (m != 0 && t == (PyObject *)&PyFrozenSet_Type &&
+        psyco_knowntobe(vkw, 0) && PsycoTuple_Load(varg) == 1) {
+        x = PsycoSet_Frozen(po, PsycoTuple_GET_ITEM(varg, 0));
+        if (x != NULL || PycException_Occurred(po))
+            return x;
     }
     /* over generators, stepped by a for loop as its own */
     if (m != 0 && psyco_knowntobe(vkw, 0) &&
