@@ -412,8 +412,7 @@ gen_entry(le_frame_t *f, le_code_extra_t *x, le_gen_layout_t *t, int nstack,
     CodeBufferObject **blocks, *codebuf;
     long i;
     if (t->globals != le_frame_globals(f) ||
-        t->builtins != le_frame_builtins(f) ||
-        !le_frame_iterators_real(f, nstack))
+        t->builtins != le_frame_builtins(f))
         return NULL;
     if (thrown && t->throws == NULL &&
         (t->throws = PyMem_Calloc(le_gen_layout_slots(le_frame_code(f)),
@@ -432,6 +431,11 @@ gen_entry(le_frame_t *f, le_code_extra_t *x, le_gen_layout_t *t, int nstack,
         return NULL;
     }
 #endif
+    /* an entry makes ceval's index words iterators itself
+       (pycompiler.c:stack_words_taken); the first is compiled on a frame
+       that has none */
+    if (!le_frame_iterators_real(f, nstack))
+        return NULL;
     codebuf = compile_resume(f, x, x->merge_points, nstack, thrown);
     if (codebuf == NULL)
         return NULL; /* out of memory */
@@ -464,15 +468,16 @@ le_agen_parked_take(PyObject *gen)
 
 /* As LeCode_Run, for a face's frame, whose compiled code is given the
    frame and the value 'sent', which it takes, and reads the frame's words
-   itself (vcompiler.c:PsycoObject_FromGenFrame). The frame is left paused
-   at a yield, or ended (le_gen_frame_end); gen_send_ex does the rest, with
-   le_gen_frame_leave where the evaluator pops frames. A run 'thrown' into
-   that ends gives a frame object that outlives it the f_back ceval's
-   throw would: walking the stack for the compiled caller cost
+   itself (vcompiler.c:PsycoObject_FromGenFrame): the 'nstack' items under
+   the value, which the frame has again if the run never starts. The frame is
+   left paused at a yield, or ended (le_gen_frame_end); gen_send_ex does the
+   rest, with le_gen_frame_leave where the evaluator pops frames. A run
+   'thrown' into that ends gives a frame object that outlives it the f_back
+   ceval's throw would: walking the stack for the compiled caller cost
    contextlib's __exit__ five times the throw on 3.12. */
 static inline PyObject *
 face_run(PyThreadState *tstate, CodeBufferObject *codebuf, le_frame_t *f,
-         PyObject *sent, int thrown)
+         PyObject *sent, int nstack, int thrown)
 {
     stack_frame_info_t *no_frames = (stack_frame_info_t *)-1;
     stack_frame_info_t **finfo = &no_frames;
@@ -483,6 +488,7 @@ face_run(PyThreadState *tstate, CodeBufferObject *codebuf, le_frame_t *f,
     extra_assert(RUN_ARGC(codebuf) == 2);
     if (le_recursion_enter(tstate)) {
         Py_DECREF(sent);
+        le_gen_frame_set_depth(f, nstack);
 #if LE_HAS_EVAL_FRAME_POPS
         return le_gen_frame_leave(tstate, f, NULL, frame_done, !thrown);
 #else
@@ -600,7 +606,7 @@ face_step(PyThreadState *tstate, le_frame_t *f, int thrown, PyObject **result)
     if (entries != NULL && t->globals == le_frame_globals(f) &&
         t->builtins == le_frame_builtins(f))
         entry = entries[le_gen_layout_index(f)];
-    if (entry == NULL || !le_frame_iterators_real(f, nstack))
+    if (entry == NULL)
         entry = thrown ? face_throw_entry(f, x, nstack)
                        : face_entry(f, x, nstack, 0);
     else if (entry == (CodeBufferObject *)Py_None)
@@ -621,17 +627,15 @@ face_step(PyThreadState *tstate, le_frame_t *f, int thrown, PyObject **result)
             return FACE_THROW;
     }
     /* the value sent, as gen_send_ex pushed it, or None */
-    if (pushed) {
+    if (pushed)
         sent = le_frame_word_take(f, le_code_nlocalsplus(co) + nstack);
-        le_gen_frame_set_depth(f, nstack);
-    }
     else {
         sent = Py_None;
         Py_INCREF(sent);
     }
     if (thrown)
         LE_STAT(le_stat_gen_throws++);
-    *result = face_run(tstate, entry, f, sent, thrown);
+    *result = face_run(tstate, entry, f, sent, nstack, thrown);
     return FACE_RAN;
 }
 
