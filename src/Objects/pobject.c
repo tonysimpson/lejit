@@ -5617,17 +5617,17 @@ and_i(PsycoObject *po, vinfo_t *v, long bits)
 #define INLINE_LIVE 4
 
 /* block, of layout l, its count zero and no local's, freed in compiled code
-   where each object slot holds a compact block that stays (counted
-   elsewhere too, or a live local's) or is of a raw layout, made after the
-   mark, and goes with it, as CPython's dealloc would take it: 1 where it
-   was, 0 where le_compact_free_dropped must walk it, -1 on an error. A
-   block in two slots, or a real object in one, goes to C. */
+   where each object slot holds a real object, whose reference goes, or a
+   compact block that stays (counted elsewhere too, or a live local's) or
+   is of a raw layout, made after the mark, and goes with it, as CPython's
+   dealloc would take it: 1 where it was, 0 where le_compact_free_dropped
+   must walk it, -1 on an error. A block in two slots goes to C. */
 static int
 inline_free(PsycoObject *po, vinfo_t *block, le_layout_t *l, vinfo_t *vmark,
             vinfo_t **live, int nlive)
 {
     vinfo_t *child[INLINE_OBJECT_SLOTS], *meta[INLINE_OBJECT_SLOTS];
-    vinfo_t *size[INLINE_OBJECT_SLOTS], *x;
+    vinfo_t *size[INLINE_OBJECT_SLOTS], *real[INLINE_OBJECT_SLOTS], *x;
     int n = 0, s, i, r = -1;
     condition_code_t cc;
     for (s = 0; s < l->nslots; s++) n += l->kinds[s] == LE_SLOT_OBJECT;
@@ -5636,6 +5636,7 @@ inline_free(PsycoObject *po, vinfo_t *block, le_layout_t *l, vinfo_t *vmark,
     memset(child, 0, sizeof(child));
     memset(meta, 0, sizeof(meta));
     memset(size, 0, sizeof(size));
+    memset(real, 0, sizeof(real));
     cc = psyco_int32_differs_in(po, block, COMPACT_HEAD, (long)l);
     if (cc == CC_ERROR)
         return -1;
@@ -5649,16 +5650,27 @@ inline_free(PsycoObject *po, vinfo_t *block, le_layout_t *l, vinfo_t *vmark,
         x = w == NULL ? NULL : and_i(po, w, LE_COMPACT_TAG);
         cc = x == NULL ? CC_ERROR : integer_cmp_i(po, x, 0, Py_EQ);
         vinfo_xdecref(x, po);
-        if (cc == CC_ERROR || runtime_condition_f(po, cc)) {
+        if (cc == CC_ERROR) {
             vinfo_xdecref(w, po);
-            r = cc == CC_ERROR ? -1 : 0;
             goto out;
+        }
+        if (runtime_condition_f(po, cc)) {
+            /* a real object, its reference dropped as the block goes */
+            real[n++] = w;
+            cc = integer_cmp_i(po, w, 0, Py_EQ);
+            if (cc == CC_ERROR || runtime_condition_f(po, cc)) {
+                r = cc == CC_ERROR ? -1 : 0;
+                goto out;
+            }
+            continue;
         }
         child[n] = integer_add_i(po, w, -LE_COMPACT_TAG, true);
         vinfo_decref(w, po);
         if (child[n] == NULL)
             goto out;
         for (i = 0; i < n; i++) {
+            if (child[i] == NULL)
+                continue;
             cc = integer_cmp(po, child[n], child[i], Py_EQ);
             if (cc == CC_ERROR || runtime_condition_f(po, cc)) {
                 r = cc == CC_ERROR ? -1 : 0;
@@ -5729,6 +5741,8 @@ inline_free(PsycoObject *po, vinfo_t *block, le_layout_t *l, vinfo_t *vmark,
        link, those that go freed as it is */
     for (i = 0; i < n; i++) {
         bool ok;
+        if (child[i] == NULL)
+            continue;
         if (size[i] == NULL) {
             x = integer_add_i(po, meta[i], -1, true);
             ok = x != NULL &&
@@ -5749,9 +5763,17 @@ inline_free(PsycoObject *po, vinfo_t *block, le_layout_t *l, vinfo_t *vmark,
         if (!ok)
             goto out;
     }
-    r = raw_free(po, block, l) ? 1 : -1;
+    if (!raw_free(po, block, l))
+        goto out;
+    /* then the real objects' references, in slot order: what their
+       deallocs run finds the blocks freed */
+    for (i = 0; i < n; i++)
+        if (real[i] != NULL)
+            psyco_decref_rt(po, real[i]);
+    r = 1;
 out:
     for (i = 0; i < n; i++) {
+        vinfo_xdecref(real[i], po);
         vinfo_xdecref(child[i], po);
         vinfo_xdecref(meta[i], po);
         vinfo_xdecref(size[i], po);
