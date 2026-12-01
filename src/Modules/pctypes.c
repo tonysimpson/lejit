@@ -19,6 +19,7 @@
 #include "../Objects/plongobject.h"
 #include "../Objects/ptupleobject.h"
 #include "../Python/pycompiler.h"
+#include "../Python/pbltinmodule.h"
 #include "../codemanager.h"
 #include "../mechanisms/tstate.h"
 #include "../mechanisms/gil.h"
@@ -832,28 +833,6 @@ field_unchanged(PsycoObject *po, vinfo_t *vf, long offset, PyObject *value,
     return runtime_condition_t(po, cc);
 }
 
-#if LE_HAS_CTYPES_CALL_AUDITED
-/* PySys_Audit makes an event's arguments only when it has a hook to call
-   them with: this converter then stops it, and ctypes' own call raises the
-   event instead */
-static PyObject *
-cimpl_hooked(void *hooked)
-{
-    *(int *)hooked = 1;
-    PyErr_SetNone(PyExc_RuntimeError);
-    return NULL;
-}
-
-static int
-cimpl_audit_hooked(void)
-{
-    int hooked = 0;
-    if (PySys_Audit("ctypes.call_function", "O&", cimpl_hooked, &hooked) < 0)
-        PyErr_Clear();
-    return hooked;
-}
-#endif
-
 /* true where no audit hook would see the call, as ctypes audits it (on
    the path where one would, false, and ctypes' call is made) */
 static bool
@@ -876,8 +855,9 @@ not_audited(PsycoObject *po, bool *error)
         vinfo_xdecref(wb, po);
     }
     else
-        v = psyco_generic_call(po, cimpl_audit_hooked,
-                               CfReturnTypeInt | CfNoPython | CfNoBlock, "");
+        v = psyco_generic_call(po, le_audit_hooked,
+                               CfReturnTypeInt | CfNoPython | CfNoBlock, "l",
+                               (long)"ctypes.call_function");
     if (v == NULL) {
         *error = true;
         return false;

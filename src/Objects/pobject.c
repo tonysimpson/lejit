@@ -32,6 +32,7 @@
 #include "punicodeobject.h"
 #include "../segments.h"
 #include "../initialize.h"
+#include "../idslots.h"
 
 /* Before a run-time value's type is promoted: if it was forgotten and
    vi->type_hint holds it, a guard against it, which leaves the type known
@@ -872,7 +873,9 @@ helper:
 
 /* A virtual instance: a new instance of a plain class
    (instance_template_ok) made by a class call, kept virtual while it
-   stays in compiled code. [iOB_TYPE] is the class, then a name and its
+   stays in compiled code. [iOB_TYPE] is the class; [iINST_ADDRESS] the
+   address it will have once real, once id() has asked for it
+   (PsycoInstance_Address), else the fixed 0; then a name and its
    value for each attribute set, in the order first set, which is the
    order CPython's instance dict keeps. A value is anything the compiler
    holds, a virtual object too. Made real (compute_instance) as CPython
@@ -883,7 +886,8 @@ helper:
    one (no direct_compute_fn): a frame read, a resume in ceval and a
    return make it real. */
 static source_virtual_t psyco_computed_instance;
-#define iINST_FIELDS (iOB_TYPE + 1)
+#define iINST_ADDRESS (iOB_TYPE + 1)
+#define iINST_FIELDS (iOB_TYPE + 2)
 #define INST_FIELDS_MAX 16
 #define INST_NAME(v, k) ((v)->array->items[iINST_FIELDS + 2 * (k)])
 #define INST_VALUE(v, k) ((v)->array->items[iINST_FIELDS + 2 * (k) + 1])
@@ -2792,6 +2796,7 @@ PsycoInstance_New(PsycoObject *po, PyTypeObject *tp, vinfo_t **out)
     Py_INCREF(tp);
     v->array->items[iOB_TYPE] = vinfo_new(
         CompileTime_NewSk(sk_new((long)tp, SkFlagPyObj | SkFlagFixed)));
+    v->array->items[iINST_ADDRESS] = psyco_vi_Zero();
     po->pr.instances = 1;
     *out = v;
     return 1;
@@ -2812,19 +2817,63 @@ instance_store_made(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp,
                               (long)name, v) != NULL;
 }
 
-/* made real: the allocation type_call made, then the attributes in the
-   order they were set; it then has the class as its known type, as a
-   promoted one (forgotten after a call that may assign __class__) */
+/* the reserved address, while the instance stays virtual; where no slot is
+   free (on that path), or none can be taken, the instance made real */
+DEFINEFN
+vinfo_t *
+PsycoInstance_Address(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_t *a = v->array->items[iINST_ADDRESS];
+    condition_code_t cc;
+    if (is_runtime(a->source))
+        return a;
+    if (le_slots_ready()) {
+        PyTypeObject *tp = instance_type(v);
+        psyco_owner_pin((PyObject *)tp);
+        a = psyco_generic_call(po, le_slot_reserve,
+                               CfReturnTypePtr | CfNoPython, "l", (long)tp);
+        if (a == NULL)
+            return NULL;
+        cc = integer_non_null(po, a);
+        if (cc == CC_ERROR) {
+            vinfo_decref(a, po);
+            return NULL;
+        }
+        if (runtime_condition_t(po, cc)) {
+            a->source = add_rtref(a->source);
+            vinfo_setitem(po, v, iINST_ADDRESS, a);
+            return a;
+        }
+        vinfo_decref(a, po);
+    }
+    return compute_vinfo(v, po) ? v : NULL;
+}
+
+/* made real: the allocation type_call made, at the address id() gave if
+   it was asked, then the attributes in the order they were set; it then
+   has the class as its known type, as a promoted one (forgotten after a
+   call that may assign __class__) */
 static bool
 compute_instance(PsycoObject *po, vinfo_t *v)
 {
     PyTypeObject *tp = instance_type(v);
     int k, n = instance_count(v);
+    vinfo_t *address = v->array->items[iINST_ADDRESS];
     vinfo_t *newobj;
     psyco_owner_pin((PyObject *)tp);
-    newobj =
-        psyco_generic_call(po, psyco_object_new_checked,
-                           CfCommonNewRefPyObject | CfNoPython, "l", (long)tp);
+    if (is_runtime(address->source)) {
+        /* the call takes the placeholder's reference, which nothing else
+           holds */
+        extra_assert(address->refcount == 1 && has_rtref(address->source));
+        address->source = remove_rtref(address->source);
+        newobj = psyco_generic_call(po, le_slot_made_at,
+                                    CfCommonNewRefPyObject | CfNoPython, "lv",
+                                    (long)tp, address);
+    }
+    else
+        newobj = psyco_generic_call(po, psyco_object_new_checked,
+                                    CfCommonNewRefPyObject | CfNoPython, "l",
+                                    (long)tp);
     if (newobj == NULL)
         return false;
     for (k = 0; k < n; k++) {

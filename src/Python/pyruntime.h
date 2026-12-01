@@ -137,6 +137,11 @@ le_int_free_list(void);
 extern void
 le_gil_calls(void **release, void **take);
 
+/* what tp_alloc(tp, 0) asks PyObject_Malloc for, for a GC type with no
+   items, and in *presize how far into it the object starts */
+extern size_t
+le_instance_alloc_size(PyTypeObject *tp, size_t *presize);
+
 /* What pyruntime.c takes from the rest of LeJIT. */
 #ifdef PyFrameLocalsProxy_Check
 /* how many compiled frames' locals are their frame objects' now

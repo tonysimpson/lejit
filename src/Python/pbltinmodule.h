@@ -30,4 +30,11 @@ EXTERNFN vinfo_t *
 psyco_sum_add(PsycoObject *po, vinfo_t *acc, vinfo_t *item);
 #endif
 
+#if LE_HAS_AUDIT_HOOKS
+/* 1 where PySys_Audit would call a hook for 'event', else 0, without
+   calling it */
+EXTERNFN int
+le_audit_hooked(const char *event);
+#endif
+
 #endif /* _PSY_BLTINMODULE_H */

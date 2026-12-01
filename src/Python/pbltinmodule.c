@@ -172,15 +172,59 @@ builtin_hash(PsycoObject *po, vinfo_t *module, vinfo_t *obj)
     return res;
 }
 
+#if LE_HAS_AUDIT_HOOKS
+/* PySys_Audit makes an event's arguments only when it has a hook to call
+   them with: this converter then stops it */
+static PyObject *
+cimpl_hooked(void *hooked)
+{
+    *(int *)hooked = 1;
+    PyErr_SetNone(PyExc_RuntimeError);
+    return NULL;
+}
+
+DEFINEFN int
+le_audit_hooked(const char *event)
+{
+    int hooked = 0;
+    if (PySys_Audit(event, "O&", cimpl_hooked, &hooked) < 0)
+        PyErr_Clear();
+    return hooked;
+}
+#endif
+
 static vinfo_t *
 builtin_id(PsycoObject *po, vinfo_t *self, vinfo_t *v)
 {
     vinfo_t *id;
+    bool audited = true;
+#if LE_HAS_AUDIT_HOOKS
+    /* a virtual instance's is the address it will have, where no hook
+       would see it; where one would, the audit makes it real */
+    if (PsycoInstance_IsVirtual(v)) {
+        condition_code_t cc;
+        vinfo_t *hooked = psyco_generic_call(po, le_audit_hooked,
+                                             CfReturnTypeInt | CfNoPython, "l",
+                                             (long)"builtins.id");
+        if (hooked == NULL)
+            return NULL;
+        cc = integer_non_null(po, hooked);
+        vinfo_decref(hooked, po);
+        if (cc == CC_ERROR)
+            return NULL;
+        audited = runtime_condition_f(po, cc);
+    }
+#endif
+    if (PsycoInstance_IsVirtual(v) && !audited) {
+        v = PsycoInstance_Address(po, v);
+        if (v == NULL)
+            return NULL;
+    }
     id = psyco_generic_call(po, PyLong_FromVoidPtr,
                             CfCommonNewRefPyObject | CfNoPython | CfNoBlock,
                             "v", v);
 #if LE_HAS_AUDIT_HOOKS
-    if (id != NULL &&
+    if (id != NULL && audited &&
         psyco_generic_call(
             po, PySys_Audit, CfNoReturnValue | CfReturnTypeInt | CfPyErrIfNeg,
             "llv", (long)"builtins.id", (long)"O", id) == NULL) {

@@ -2578,8 +2578,8 @@ static PyObject *is_tracing_fn = NULL;
 /* 1 if tracemalloc traces, 0 if not, -1 if that can't be told. It can
    trace with its module not imported only if started as Python started
    (codemanager_init imports it then). */
-static int
-tracemalloc_tracing(void)
+DEFINEFN int
+le_tracemalloc_tracing(void)
 {
     PyObject *t, *v, *tb, *r;
     int result = -1;
@@ -2620,7 +2620,7 @@ le_untraced_begin(void)
         return; /* nothing is installed over them */
     for (i = 0; i < 2; i++)
         PyMem_GetAllocator(untraced_domains[i].domain, &now[i]);
-    tracing = tracemalloc_tracing();
+    tracing = le_tracemalloc_tracing();
     if (tracing == 0) {
         for (i = 0; i < 3; i++) untraced_domains[i].under = now[i];
         have_under = true;
@@ -2635,6 +2635,13 @@ le_untraced_begin(void)
         PyMem_SetAllocator(untraced_domains[i].domain, &hook);
     }
     untraced = true;
+}
+
+DEFINEFN void
+le_untraced_object_allocator_changed(void)
+{
+    if (have_under && !untraced)
+        PyMem_GetAllocator(PYMEM_DOMAIN_OBJ, &untraced_domains[2].under);
 }
 
 DEFINEFN void

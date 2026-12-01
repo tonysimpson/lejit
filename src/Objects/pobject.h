@@ -464,12 +464,15 @@ le_dict_watched(PyDictObject *mp)
 /* Virtual instances of plain classes (pobject.c:psyco_computed_instance).
    PsycoInstance_New: 1 with a new one of tp in *out, 0 where tp doesn't
    allow it, -1. PsycoInstance_MakeReal makes every one that may be live
-   real, before a call that may run Python. */
+   real, before a call that may run Python. PsycoInstance_Address: the
+   address one will have once real, run-time and borrowed, or NULL. */
 EXTERNFN bool
 PsycoInstance_IsVirtual(vinfo_t *v);
 EXTERNFN int
 PsycoInstance_New(PsycoObject *po, PyTypeObject *tp, vinfo_t **out);
 EXTERNFN bool
 PsycoInstance_MakeReal(PsycoObject *po);
+EXTERNFN vinfo_t *
+PsycoInstance_Address(PsycoObject *po, vinfo_t *v);
 
 #endif /* _PSY_OBJECT_H */
