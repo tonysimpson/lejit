@@ -145,7 +145,7 @@ LeCode_Run(PyThreadState *tstate, PyObject *codebuf, le_frame_t *f)
     run_enter(tstate, &fr, f, &finfo);
     /* ceval's eval_breaker test at the start */
     if (le_frame_start(f) < 0 ||
-        le_eval_breaker_at_entry(tstate, le_frame_code(f)) < 0) {
+        le_eval_breaker_at_entry(tstate, le_frame_code(f), 0) < 0) {
         PyTraceBack_Here(le_frame_object(f));
         result = NULL;
     }
@@ -193,7 +193,7 @@ le_run_frameless(PyThreadState *tstate, PyObject *codebuf,
     Py_INCREF(func);
     for (i = 0; i < nargs; i++) Py_XINCREF(args[i]);
     psyco_frame_start_register_frameless(&fr, tstate, func, &finfo);
-    if (le_eval_breaker_at_entry(tstate, (PyCodeObject *)func->func_code) <
+    if (le_eval_breaker_at_entry(tstate, (PyCodeObject *)func->func_code, 0) <
         0) {
         PyFrameObject *f = psyco_frameless_frame(&fr);
         PyTraceBack_Here(f);
@@ -567,9 +567,16 @@ face_step(PyThreadState *tstate, le_frame_t *f, PyObject **result)
         x->cold = 0;
     if (entry == NULL)
         return FACE_CEVAL;
-    if (le_eval_breaker_pending(tstate) &&
-        le_eval_breaker_at_entry(tstate, co) < 0)
-        return FACE_THROW;
+    if (le_eval_breaker_pending(tstate)) {
+        /* handled with the frame the thread's innermost, as ceval's resume
+           handles it: a signal handler is given it */
+        int handled;
+        le_frame_push(tstate, f);
+        handled = le_eval_breaker_at_entry(tstate, co, le_frame_resume_pos(f));
+        le_frame_set_current(tstate, le_frame_back(f));
+        if (handled < 0)
+            return FACE_THROW;
+    }
     /* the value sent, as gen_send_ex pushed it, or None */
     if (pushed) {
         sent = le_frame_word_take(f, le_code_nlocalsplus(co) + nstack);
