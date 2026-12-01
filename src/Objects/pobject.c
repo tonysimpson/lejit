@@ -5614,12 +5614,12 @@ and_i(PsycoObject *po, vinfo_t *v, long bits)
 }
 
 #define INLINE_OBJECT_SLOTS 4
-#define INLINE_LIVE 4
+#define INLINE_LIVE 8
 
 /* block, of layout l, its count zero and no local's, freed in compiled code
    where each object slot holds a real object, whose reference goes, or a
    compact block that stays (counted elsewhere too, or a live local's) or
-   is of a raw layout, made after the mark, and goes with it, as CPython's
+   is of a raw layout and goes with it, as CPython's
    dealloc would take it: 1 where it was, 0 where le_compact_free_dropped
    must walk it, -1 on an error. A block in two slots goes to C. */
 static int
@@ -5706,8 +5706,8 @@ inline_free(PsycoObject *po, vinfo_t *block, le_layout_t *l, vinfo_t *vmark,
         }
         if (i < nlive)
             continue; /* a live local's: freed as that goes */
-        /* only this slot refers to it: it goes, where of a raw layout,
-           still compact, and made after the mark */
+        /* only this slot refers to it: it goes, where of a raw layout and
+           still compact, now where made after the mark */
         x = psyco_get_field_offset(po, child[n - 1], COMPACT_dword,
                                    COMPACT_HEAD);
         if (x == NULL)
@@ -5732,9 +5732,13 @@ inline_free(PsycoObject *po, vinfo_t *block, le_layout_t *l, vinfo_t *vmark,
             goto out;
         }
         cc = seq_after(po, meta[n - 1], vmark);
-        if (cc == CC_ERROR || !runtime_condition_t(po, cc)) {
-            r = cc == CC_ERROR ? -1 : 0;
+        if (cc == CC_ERROR)
             goto out;
+        if (!runtime_condition_t(po, cc)) {
+            /* an outer frame's, freed at its region's end: holding no
+               reference, it is not missed till then */
+            vinfo_decref(size[n - 1], po);
+            size[n - 1] = NULL;
         }
     }
     /* nothing runs from here: each child's count down by this block's
