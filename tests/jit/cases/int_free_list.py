@@ -55,7 +55,8 @@ def take_turns(items, box, values, n):
 
 
 def refcounts(n):
-    items = [0] * 4
+    # None first: a list of ints or floats only holds them raw
+    items = [None] * 4
     out = []
     for i in range(n):
         items[i % 4] = i + 5000000

@@ -43,7 +43,8 @@ def labels_of_ids(ids):
 
 
 def refcounts(n):
-    items = [0.0] * 4
+    # None first: a list of ints or floats only holds them raw
+    items = [None] * 4
     out = []
     for i in range(n):
         items[i % 4] = i * 0.5
