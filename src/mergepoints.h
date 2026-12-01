@@ -124,6 +124,10 @@ psyco_ge_in_report(co_report_t *mergepoints, global_entries_t *ge);
 
 EXTERNFN int
 psyco_mp_flags(co_report_t *mergepoints);
+/* the weight of an inlinable body (MP_FLAGS_INLINABLE): its instructions
+   that aren't light */
+EXTERNFN int
+psyco_inline_weight(co_report_t *mergepoints);
 /* a generator expression's flag, set once a type site in its fused code
    (psyfunc.c:psyco_call_genexpr) has seen more than MEGAMORPHIC_MAX
    types: from then on its consumers run it as a generator

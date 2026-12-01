@@ -973,10 +973,8 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     finfo->back_locals =
         psyco_locals_map(po, psyco_call_lasti(po->pr.co, po->pr.next_instr),
                          reg_pos, 0, finfo->func == NULL ? vfunc : NULL);
-    if (po->pr.is_inlining)
-        finfo[1].own_locals = psyco_locals_map(
-            po, psyco_call_lasti(po->pr.co, po->pr.next_instr), reg_pos, 1,
-            NULL);
+    psyco_inlined_maps(
+        po, finfo, psyco_call_lasti(po->pr.co, po->pr.next_instr), reg_pos);
     BEGIN_CODE
 
     /* add 16 byte aligned stack */
@@ -1106,10 +1104,8 @@ psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
     END_CODE
     finfo->back_locals = psyco_locals_map(
         po, psyco_call_lasti(po->pr.co, po->pr.next_instr), reg_pos, 0, NULL);
-    if (po->pr.is_inlining)
-        finfo[1].own_locals = psyco_locals_map(
-            po, psyco_call_lasti(po->pr.co, po->pr.next_instr), reg_pos, 1,
-            NULL);
+    psyco_inlined_maps(
+        po, finfo, psyco_call_lasti(po->pr.co, po->pr.next_instr), reg_pos);
     BEGIN_CODE
     /* aligned as psyco_call_psyco's, with the frame's word too */
     stack_correction =

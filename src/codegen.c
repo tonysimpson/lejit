@@ -485,13 +485,14 @@ psyco_note_call_site(PsycoObject *po, int lasti)
     if (lasti < 0)
         return;
     map = psyco_locals_map(po, lasti, NULL, 0, NULL);
-    if (po->pr.is_inlining) {
-        /* the slot keeps a record of the inlined frame, here with its place
-           and its parent's locals, read as a note's (frames.c:slot_locals) */
+    if (po->pr.inline_depth) {
+        /* the slot keeps a record of the inlined frames, here with the
+           innermost's place, each one's locals and the machine frame's,
+           read as a note's (frames.c:slot_locals) */
         stack_frame_info_t *rec = psyco_finfo(NULL, po);
         rec->own_lasti = lasti;
         rec->back_locals = map;
-        rec->own_locals = psyco_locals_map(po, lasti, NULL, 1, NULL);
+        psyco_inlined_maps(po, rec, lasti, NULL);
         po->pr.pending_map = map;
         BEGIN_CODE
         ABOUT_TO_CALL_SUBFUNCTION((long)rec);
@@ -505,6 +506,21 @@ psyco_note_call_site(PsycoObject *po, int lasti)
     BEGIN_CODE
     SAVE_IMMED_TO_EBP_BASE((i << 1) | 1, INITIAL_STACK_DEPTH);
     END_CODE
+}
+
+DEFINEFN
+void
+psyco_inlined_maps(PsycoObject *po, stack_frame_info_t *rec, int lasti,
+                   const long *reg_pos)
+{
+    stack_frame_info_t *last = finfo_last(rec);
+    int k;
+    for (k = po->pr.inline_depth; k >= 1; k--) {
+        /* level k's place: the innermost's, or where it calls level k+1 */
+        int at = k == po->pr.inline_depth ? lasti : (last - k)->back_lasti;
+        (last + 1 - k)->own_locals =
+            psyco_locals_map(po, at, reg_pos, k, NULL);
+    }
 }
 
 DEFINEFN
@@ -648,20 +664,21 @@ psyco_locals_map_reads(vinfo_t *vi, int level)
     return true;
 }
 
-/* the inlined frame's function where its parent holds it at run time
-   (Python/pycheader.h:LOC_INLINE_FUNC), else NULL */
+/* the function of inlined level 'level' where its parent holds it at run
+   time (Python/pycheader.h:LOC_INLINE_FUNC), else NULL */
 static vinfo_t *
-inlined_func_vinfo(PsycoObject *po)
+inlined_func_vinfo(PsycoObject *po, int level)
 {
-    vinfo_array_t *a;
+    vinfo_t **rec, **parent;
     long f;
-    if (!po->pr.is_inlining)
+    if (level == 0)
         return NULL;
-    a = LOC_INLINING->array;
-    f = CompileTime_Get(a->items[LOC_INLINE_FUNC]->source)->value;
-    if ((f & 1) == 0 || TOTAL_LOC_INLINE + (f >> 1) >= a->count)
+    rec = psyco_level_record(po, level);
+    parent = psyco_level_vlocals(po, level - 1);
+    f = CompileTime_Get(rec[LOC_INLINE_FUNC]->source)->value;
+    if ((f & 1) == 0 || (f >> 1) >= psyco_level_vlocals_count(po, level - 1))
         return NULL;
-    return a->items[TOTAL_LOC_INLINE + (f >> 1)];
+    return parent[f >> 1];
 }
 
 /* whether run-time 'vi' can be mapped without emitting anything */
@@ -682,28 +699,21 @@ lm_func_found(vinfo_t *vi, const long *reg_pos)
 
 DEFINEFN
 struct locals_map_s *
-psyco_locals_map(PsycoObject *po, int lasti, const long *reg_pos, int own,
+psyco_locals_map(PsycoObject *po, int lasti, const long *reg_pos, int level,
                  vinfo_t *func)
 {
-    PyCodeObject *co = po->pr.co;
-    vinfo_t **locals = LOC_LOCALS_PLUS;
+    PyCodeObject *co = psyco_level_code(po, level);
+    vinfo_t **locals = psyco_level_vlocals(po, level) + INDEX_LOC_LOCALS_PLUS;
     int i, n;
     /* kept between maps, as there is one per call site */
     static struct lm_build b = {NULL, 0, 0, 0};
     struct locals_map_s *map;
-    if (po->pr.is_inlining && !own) {
-        /* the call's slot is the inlined frame's parent's: map its locals */
-        vinfo_array_t *a = LOC_INLINING->array;
-        co = (PyCodeObject *)CompileTime_Get(a->items[LOC_INLINE_CO]->source)
-                 ->value;
-        locals = a->items + TOTAL_LOC_INLINE + INDEX_LOC_LOCALS_PLUS;
-    }
     n = le_code_nlocalsplus(co);
     b.count = b.room = 0;
     lm_room(&b, 2 * (n + 1));
     for (i = 0; i < n; i++) lm_value(po, &b, locals[i], reg_pos, 0);
-    if (own)
-        func = inlined_func_vinfo(po);
+    if (level != 0)
+        func = inlined_func_vinfo(po, level);
     if (func != NULL && !lm_func_found(func, reg_pos))
         func = NULL;
     if (func != NULL)
@@ -717,7 +727,7 @@ psyco_locals_map(PsycoObject *po, int lasti, const long *reg_pos, int own,
     /* the stack top after the pushes, which positions are read down from */
     map->below = po->stack_depth - INITIAL_STACK_DEPTH;
     map->word = -1;
-    if (!po->pr.is_inlining && LOC_CONTINUATION->array->count > 0)
+    if (!po->pr.inline_depth && LOC_CONTINUATION->array->count > 0)
         map->word = po->stack_depth -
                     getstack(LOC_CONTINUATION->array->items[0]->source);
     memcpy(map->items, b.items, b.count * sizeof(long));
@@ -726,10 +736,15 @@ psyco_locals_map(PsycoObject *po, int lasti, const long *reg_pos, int own,
 
 DEFINEFN
 void
-psyco_inline_exit(PsycoObject *po)
+psyco_inline_exit(PsycoObject *po, int levels)
 {
+    struct stack_frame_info_s *finfo =
+        levels > 0 ? psyco_finfo_inlined(po, levels) : NULL;
     BEGIN_CODE
-    RETURNED_FROM_SUBFUNCTION();
+    if (finfo != NULL)
+        ABOUT_TO_CALL_SUBFUNCTION((long)finfo);
+    else
+        RETURNED_FROM_SUBFUNCTION();
     END_CODE
 }
 

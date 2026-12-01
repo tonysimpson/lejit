@@ -897,23 +897,49 @@ psyco_save_inline_po(PsycoObject *po, vinfo_t *func, vinfo_t *cont)
 }
 
 /* whether the code being compiled may inline a call: not in blocks made
-   after one of its merge points reached its cap (vcompiler.c:mp_new_block).
+   after one of the machine frame's code's merge points reached its cap
+   (vcompiler.c:mp_new_block).
    One-way and read by the block's serial, so a replay decides the same
    (codemanager.h:psyco_block_serial). */
 static bool
 inline_into(PsycoObject *po)
 {
-    le_code_extra_t *x = le_code_extra_get(po->pr.co);
+    le_code_extra_t *x = le_code_extra_get(psyco_level_code(po, 0));
     return x == NULL || x->inline_end == 0 ||
            psyco_block_serial(po) + 1 < x->inline_end;
 }
 
+/* whether a call of code 'co', whose merge points are 'mps', may be
+   inlined in the frame being compiled: an inlinable body, at most
+   LE_INLINE_DEPTH frames deep, not in an inlined generator's body (which
+   runs at depth 1, psyco_gen_inline_next), and not code already on the
+   chain, which bounds recursion through cells and closures; the bodies
+   inlined in the machine frame weigh at most LE_INLINE_CHAIN_WEIGHT. */
+static bool
+inline_room(PsycoObject *po, PyCodeObject *co, co_report_t *mps)
+{
+    int k, weight;
+    if (!(psyco_mp_flags(mps) & MP_FLAGS_INLINABLE) ||
+        po->pr.inline_depth >= LE_INLINE_DEPTH ||
+        (po->pr.inline_depth && (po->pr.co->co_flags & LE_BODY_FLAGS)) ||
+        !inline_into(po))
+        return false;
+    weight = psyco_inline_weight(mps);
+    for (k = 0; k <= po->pr.inline_depth; k++) {
+        PyCodeObject *c = psyco_level_code(po, k);
+        if (c == co)
+            return false;
+        if (k > 0)
+            weight += psyco_inline_weight(psyco_get_merge_points(c));
+    }
+    return weight <= LE_INLINE_CHAIN_WEIGHT;
+}
+
 DEFINEFN
 PsycoObject *
-psyco_restore_inline_po(PsycoObject *po, vinfo_array_t **a)
+psyco_restore_inline_po(PsycoObject *po, vinfo_array_t **a, int depth)
 {
     int i, oldcount = po->vlocals.count;
-    bool was_inlining = po->pr.is_inlining;
     vinfo_t *v;
     vinfo_t **old;
     vinfo_array_t *array = *a;
@@ -948,15 +974,15 @@ psyco_restore_inline_po(PsycoObject *po, vinfo_array_t **a)
 
     pyc_data_build(po, psyco_get_merge_points(po->pr.co));
 
-    /* leaving an inlined frame restores its (never inlining) parent; on
-       entry the old locals were already moved out (psyco_save_inline_po) */
-    po->pr.is_inlining = false;
+    /* the restored frame's depth: leaving an inlined frame, its parent's;
+       on entry the old locals were already moved out
+       (psyco_save_inline_po) */
+    po->pr.inline_depth = depth;
     /* in CPython's order, as the end of a called frame (pycompiler.c:
        exit_function) */
     for (i = 0; i < oldcount; i++)
         vinfo_xdecref(
             old[LE_HAS_FRAME_CLEARED_LAST_FIRST ? oldcount - 1 - i : i], po);
-    po->pr.is_inlining = was_inlining;
     PyMem_Free(old);
     return po;
 }
@@ -972,8 +998,8 @@ load_tstate(PsycoObject *po)
     return le_tstate_load(po);
 }
 
-/* Py_LeaveRecursiveCall after a compiled call, and the inlined frame's
-   level psyco_enter_recursive_call added; 'through_c' as there */
+/* Py_LeaveRecursiveCall after a compiled call, and the inlined frames'
+   levels psyco_enter_recursive_call added; 'through_c' as there */
 DEFINEFN
 bool
 psyco_leave_recursive_call(PsycoObject *po, int through_c)
@@ -981,8 +1007,9 @@ psyco_leave_recursive_call(PsycoObject *po, int through_c)
     vinfo_t *vts = load_tstate(po), *vdepth;
     if (vts == NULL)
         return false;
-    if (po->pr.is_inlining) {
-        vdepth = add_to_depth(po, -LE_RECURSION_STEP, vts);
+    if (po->pr.inline_depth) {
+        vdepth =
+            add_to_depth(po, -LE_RECURSION_STEP * po->pr.inline_depth, vts);
         if (vdepth == NULL) {
             vinfo_decref(vts, po);
             return false;
@@ -1017,7 +1044,7 @@ psyco_recursion_levels_over(PsycoObject *po, int levels)
 static bool
 psyco_enter_recursive_call(PsycoObject *po, vinfo_t *vts, int through_c)
 {
-    int levels = po->pr.is_inlining ? 2 : 1;
+    int levels = 1 + po->pr.inline_depth;
     return through_c != LE_C_NONE
                ? enter_c_recursive_levels(po, vts, levels, through_c)
                : enter_recursive_levels(po, vts, levels);
@@ -1821,15 +1848,11 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
                 return NULL;
         }
     }
-    /* not into itself: inlined calls aren't counted in the recursion depth,
-       and a closure calling itself through its cell would
-       reach RecursionError at twice CPython's depth. Not a frame CPython
-       runs from C, whose level counts C too. Only where the instruction
-       has said what it does with the result (pr.inline_tail). */
+    /* Not a frame CPython runs from C, whose level counts C too. Only
+       where the instruction has said what it does with the result
+       (pr.inline_tail). */
     inlining = !generator && tail != 0 && through_c == LE_C_NONE &&
-               allow_inline && !po->pr.is_inlining && co != po->pr.co &&
-               (psyco_mp_flags(fncall.merge_points) & MP_FLAGS_INLINABLE) &&
-               inline_into(po);
+               allow_inline && inline_room(po, co, fncall.merge_points);
     /* an inlined body shares the caller's vinfo_t's, but a frame read of an
        inlined frame rebuilds a virtual tuple: forced, as before */
     if (inlining && !psyco_forking(po, arg_tuple->array)) {
@@ -1920,8 +1943,12 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         refused = direct_call_refused(po, vts, co);
         /* ceval tests eval_breaker as the callee's frame starts, and a
            direct call skips that test: with an event flagged it is the real
-           call instead, whose entry handles the event (LeCode_Run) */
-        if (!refused && !inlining && !BREAKER_SKIPS(le_op(le_code(co), 0))) {
+           call instead, whose entry handles the event (LeCode_Run). Frames
+           inlined in an inlined frame aren't tested: their group is, as
+           its outermost starts, so an event waits at most for the
+           group. */
+        if (!refused && (!inlining || !po->pr.inline_depth) &&
+            !BREAKER_SKIPS(le_op(le_code(co), 0))) {
             condition_code_t cc = le_eval_breaker_test_on(po, vts);
             if (cc == CC_ERROR)
                 entered = false;
@@ -1943,16 +1970,23 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
            frame's level is tested first, as its entry was. */
         if (untested && !refused && entered) {
             vinfo_t *zero = psyco_vi_Zero();
-            entered = ex_callee_store(po, zero) &&
-                      (inlining || ((!po->pr.is_inlining ||
-                                     enter_recursive_levels(po, vts, 1)) &&
-                                    count_recursive_call(po, vts)));
+            entered =
+                ex_callee_store(po, zero) &&
+                (inlining ||
+                 ((!po->pr.inline_depth ||
+                   enter_recursive_levels(po, vts, po->pr.inline_depth)) &&
+                  count_recursive_call(po, vts)));
             vinfo_decref(zero, po);
         }
         else
 #endif
-            if (!refused && entered && !inlining)
-            entered = psyco_enter_recursive_call(po, vts, through_c);
+            if (!refused && entered)
+            /* an inlined frame is only tested, as it enters: the calls it
+               makes count it (psyco_enter_recursive_call) */
+            entered =
+                inlining
+                    ? test_recursive_levels(po, vts, 1 + po->pr.inline_depth)
+                    : psyco_enter_recursive_call(po, vts, through_c);
         vinfo_decref(vts, po);
         if (refused || !entered) {
             array_delete(fncall.inputvinfos, po);
@@ -2121,7 +2155,8 @@ enter_maybe_untested(PsycoObject *po, vinfo_t *vts, int through_c,
 {
 #if LE_HAS_EX_CALL_SKIPS_RECURSION_TEST
     if (untested)
-        return (!po->pr.is_inlining || enter_recursive_levels(po, vts, 1)) &&
+        return (!po->pr.inline_depth ||
+                enter_recursive_levels(po, vts, po->pr.inline_depth)) &&
                count_recursive_call(po, vts);
 #else
     (void)untested;
@@ -2906,10 +2941,17 @@ coro_make(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co, vinfo_t *args,
                     psyco_leave_recursive_call(po, LE_C_NONE)
                 ? 0
                 : -1;
-    else if (r == 0 && po->pr.is_inlining)
-        r = enter_recursive_levels(po, vts, 1) && leave_recursive_call(po, vts)
+    else if (r == 0 && po->pr.inline_depth) {
+        /* the inlined frames' levels tested, as their entries were */
+        vinfo_t *vdepth = NULL;
+        r = enter_recursive_levels(po, vts, po->pr.inline_depth) &&
+                    (vdepth = add_to_depth(
+                         po, -LE_RECURSION_STEP * po->pr.inline_depth, vts)) !=
+                        NULL
                 ? 0
                 : -1;
+        vinfo_xdecref(vdepth, po);
+    }
 #else
     (void)untested;
 #endif
@@ -3203,7 +3245,7 @@ le_asend_end(PyThreadState *ts, PyObject *gen, PyObject *result,
 static bool
 resumed_with_tests(PsycoObject *po)
 {
-    return !po->pr.is_inlining &&
+    return !po->pr.inline_depth &&
            psyco_generator_mode(po) == GENEXPR_RESUMABLE;
 }
 
@@ -4270,7 +4312,7 @@ gen_inlinable(PsycoObject *po, vinfo_t *vgen)
     co_report_t *mps;
     PyTypeObject *tp;
     int pause;
-    if (po->pr.is_inlining || vgen->refcount != 1 || !inline_into(po) ||
+    if (po->pr.inline_depth || vgen->refcount != 1 || !inline_into(po) ||
         !pending_runnable(po, vgen))
         return 0;
     co = pending_code(vgen);
@@ -4438,8 +4480,8 @@ psyco_gen_inline_yield(PsycoObject *po, vinfo_t *value)
         words->items[k] = po->vlocals.items[k];
         po->vlocals.items[k] = NULL;
     }
-    psyco_inline_exit(po);
-    po = psyco_restore_inline_po(po, &parent->array);
+    psyco_inline_exit(po, 0);
+    po = psyco_restore_inline_po(po, &parent->array, 0);
     vinfo_decref(parent, po);
     vgen = for_iter_iterator(po);
     psyco_assert(PsycoInlineGen_Check(vgen) &&

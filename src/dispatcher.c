@@ -2327,9 +2327,8 @@ typedef struct {
 static vinfo_t *
 return_address_slot(PsycoObject *po)
 {
-    if (po->pr.is_inlining && LOC_INLINING != NULL)
-        return LOC_INLINING->array
-            ->items[TOTAL_LOC_INLINE + INDEX_LOC_CONTINUATION];
+    if (po->pr.inline_depth && LOC_INLINING != NULL)
+        return psyco_level_vlocals(po, 0)[INDEX_LOC_CONTINUATION];
     return LOC_CONTINUATION;
 }
 

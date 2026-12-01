@@ -1471,22 +1471,21 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
  * call to this function when inlining the return address is saved in a funny
  * place
  */
-#define STACK_DEPTH_SINCE_CALL()                                     \
-    (po->pr.is_inlining                                              \
-         ? (LOC_INLINING == NULL                                     \
-                ? (LOC_CONTINUATION == NULL                          \
-                       ? (extra_assert(!"no frame to align from"),   \
-                          (size_t)-1)                                \
-                       : ((po->stack_depth -                         \
-                           getstack(LOC_CONTINUATION->source)) +     \
-                          sizeof(long)))                             \
-                : ((po->stack_depth -                                \
-                    getstack(LOC_INLINING->array                     \
-                                 ->items[TOTAL_LOC_INLINE +          \
-                                         INDEX_LOC_CONTINUATION]     \
-                                 ->source)) +                        \
-                   sizeof(long)))                                    \
-         : ((po->stack_depth - getstack(LOC_CONTINUATION->source)) + \
+#define STACK_DEPTH_SINCE_CALL()                                           \
+    (po->pr.inline_depth                                                   \
+         ? (LOC_INLINING == NULL                                           \
+                ? (LOC_CONTINUATION == NULL                                \
+                       ? (extra_assert(!"no frame to align from"),         \
+                          (size_t)-1)                                      \
+                       : ((po->stack_depth -                               \
+                           getstack(LOC_CONTINUATION->source)) +           \
+                          sizeof(long)))                                   \
+                : ((po->stack_depth -                                      \
+                    getstack(                                              \
+                        psyco_level_vlocals(po, 0)[INDEX_LOC_CONTINUATION] \
+                            ->source)) +                                   \
+                   sizeof(long)))                                          \
+         : ((po->stack_depth - getstack(LOC_CONTINUATION->source)) +       \
             sizeof(long)))
 
 #define BEGIN_CALL(_num_args)                                            \
