@@ -28,6 +28,7 @@
 #include "codemanager.h"
 #include "dispatcher.h"
 #include "mergepoints.h"
+#include "psyfunc.h"
 #include "pycodegen.h"
 #include "v_mem_mov.h"
 #include <idispatcher.h>
@@ -984,14 +985,23 @@ cs_state(PsycoObject *po)
    again, so it joins a general block instead of starting one more. The
    count changes over time, but a respawn replay never passes a merge
    point: it starts from the snapshot of the block, taken after this
-   decision, and the generalisation emits no respawn point. 0 disables. */
+   decision, and the generalisation emits no respawn point. 0 disables.
+   A loop that steps a generator compiled into it has a copy for each place
+   the generator can pause at (psyfunc.c:psyco_gen_inline_yield), so its
+   cap is this many per place. */
 #ifndef MP_BLOCK_CAP
 #define MP_BLOCK_CAP 6
 #endif
+static int
+mp_cap(mergepoint_t *mp)
+{
+    return mp->places > 1 ? MP_BLOCK_CAP * mp->places : MP_BLOCK_CAP;
+}
+
 static bool
 mp_capped(mergepoint_t *mp)
 {
-    return MP_BLOCK_CAP > 0 && mp != NULL && mp->blocks >= MP_BLOCK_CAP;
+    return MP_BLOCK_CAP > 0 && mp != NULL && mp->blocks >= mp_cap(mp);
 }
 
 /* counts what kinds of virtual values the locals of a new block at 'mp'
@@ -1019,18 +1029,22 @@ mp_count_virtuals(PsycoObject *po, mergepoint_t *mp)
 static void
 mp_new_block(PsycoObject *po, mergepoint_t *mp)
 {
+    int places;
     if (mp == NULL)
         return;
+    places = psyco_gen_inline_places_here(po);
+    if (places > mp->places && mp->blocks < mp_cap(mp))
+        mp->places = places;
     mp->blocks++;
     /* only up to the cap, so every block that makes values real here sees
        the same counts */
-    if (mp->blocks <= MP_BLOCK_CAP)
+    if (mp->blocks <= mp_cap(mp))
         mp_count_virtuals(po, mp);
     /* blocks made from now on make dead virtual locals real here
        (dispatcher.c:psyco_make_dead_virtuals_real) */
-    if (mp->blocks == MP_BLOCK_CAP && mp->real_from == 0)
+    if (mp->blocks == mp_cap(mp) && mp->real_from == 0)
         mp->real_from = psyco_next_serial + 1;
-    if (mp->blocks == MP_BLOCK_CAP && !po->pr.inline_depth) {
+    if (mp->blocks == mp_cap(mp) && !po->pr.inline_depth) {
         /* a code object with a merge point at its cap compiles many copies
            of its code: blocks made from now on inline no calls, whose
            bodies would be copied too (psyfunc.c:psyco_call_pyfunc) */

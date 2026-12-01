@@ -197,12 +197,22 @@ typedef struct {
     char ex_method;         /* the call being compiled is an f(*a, **kw)
                                of a bound method, which CPython runs from C
                                (PyObject_Call) */
-    char inlgen_fresh;      /* a generator compiled into its consumer's
-                               loop (GENEXPR_INLINED) has not reached the
-                               loop head its yield's resumption jumps to in
-                               this step: coming to it again ends the step
-                               (pycompiler.c:inline_gen_round) */
-    int call_site; /* 1 + the CALL_* instruction being compiled, or 0 */
+    char inlgen_kept;       /* the step of a generator compiled into its
+                               consumer's loop being entered goes on from
+                               one that ran Python (psyfunc.c:
+                               gen_inline_resume) */
+    int inlgen_passed;      /* the loop heads a generator compiled into its
+                               consumer's loop (GENEXPR_INLINED) has passed
+                               in this step, by index (mergepoints.h:
+                               psyco_inline_pause_head): coming to one again
+                               ends the step (pycompiler.c:
+                               inline_gen_round); each inlined frame's
+                               parent's, saved while it runs */
+    int inlgen_passed_saved[LE_INLINE_DEPTH];
+    char inlgen_again; /* the yield from at the instruction being compiled
+                          again sent into a generator compiled in, which
+                          returned: it isn't a new pass of a loop head */
+    int call_site;     /* 1 + the CALL_* instruction being compiled, or 0 */
     struct locals_map_s *pending_map; /* noted for the C call being emitted,
                                          which gives it its return address */
     PyObject *changing_globals; /* names of globals detected to change: saved
@@ -243,7 +253,13 @@ typedef struct {
                           PsycoList_ForcePieces); set when unsure */
     char instances;    /* a virtual instance may be live (pobject.c:
                           PsycoInstance_MakeReal); set when unsure */
-    char inlgen_round; /* the EYield raised is inline_gen_round's */
+    char inlgen_round; /* the EYield raised is inline_gen_round's, which
+                          pauses the generator at 'inlgen_place': after a
+                          yield, or a loop head ('inlgen_at_loop') */
+    char inlgen_at_loop;
+    char inlgen_escape; /* and is made real at its next step
+                           (psyfunc.c:psyco_gen_inline_escape) */
+    int inlgen_place;
     /* the identity words of tuples passed to direct calls in this
        instruction, by stack depth (psyfunc.c:psyco_take_shared_tuples) */
     int shared_pending;

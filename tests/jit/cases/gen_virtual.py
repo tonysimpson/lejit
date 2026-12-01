@@ -86,7 +86,8 @@ def loops(n):
     for x in closure_gen(n):
         out.append(x)
     out.append(list(LOG))
-    return out, compiled(loops, two)
+    # two is compiled into this loop, so has no code of its own
+    return out, compiled(loops)
 
 
 def nexts(n):
@@ -129,7 +130,8 @@ def yield_from(n):
     out = []
     for x in delegating(n):
         out.append(x)
-    return out, compiled(delegating, inner_gen)
+    # where they are compiled into this loop, they have no code of their own
+    return out, compiled(yield_from)
 
 
 # how a run ends: StopIteration's value, an exception, PEP 479
