@@ -3600,11 +3600,6 @@ PsycoInstance_ReturnCompact(PsycoObject *po, vinfo_t *v)
 {
     vinfo_array_t *a;
     int r;
-    /* where the value reaches none, the caller is mostly given a real
-       object, by C code, a container or a store: made compact here, it
-       would be made twice */
-    if (!has_compact(v, 0, false))
-        return 0;
     a = array_new(1);
     vinfo_incref(v);
     a->items[0] = v;
@@ -3951,10 +3946,17 @@ compute_compact(PsycoObject *po, vinfo_t *v)
     PyTypeObject *tp = compact_type(v);
     vinfo_t *block = v->array->items[iCOMPACT_BLOCK], *r;
     long alone = LE_REAL_ALONE;
-    if (frame_other_compact(po, v, tp))
+    if (frame_other_compact(po, v, tp)) {
         r = psyco_generic_call(po, le_compact_real,
                                CfCommonNewRefPyObject | CfNoPython, "v",
                                block);
+        /* the block keeps its real object's reference for the locals that
+           may be it, until none is live (PsycoInstance_Flush) */
+        if (r != NULL && !other_compact_in(po->pr.exc, v, tp, 0) &&
+            !other_compact_in(po->pr.val, v, tp, 0) &&
+            !other_compact_in(po->pr.tb, v, tp, 0))
+            PsycoInstance_Dropped(po, v);
+    }
     else {
         if (frame_other_compact(po, v, NULL)) {
             /* only lists of raw items among the locals: none refers to a
