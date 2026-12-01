@@ -5782,11 +5782,12 @@ exit_function(PsycoObject *po)
         PsycoInstance_ReturnCompact(po, po->pr.val) < 0)
         return NULL;
     if (PycException_Is(po, &EReturn) && mode != GENEXPR_RESUMABLE &&
-        is_virtualtime(po->pr.val->source) &&
+        !is_runtime(po->pr.val->source) &&
         (pattern = psyco_vret_prepare(po, po->pr.val)) != 0) {
         /* returned virtual: no one has seen it, so it is made only where
            something needs the object (x64/iencoding.c); one holding a
-           compact instance keeps this frame's blocks for the caller */
+           compact instance keeps this frame's blocks for the caller. A
+           constant is returned as one too, for the caller to know. */
         if (pattern < 0)
             return NULL;
         retsource = CompileTime_New(pattern);
