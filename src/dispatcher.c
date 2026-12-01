@@ -2617,9 +2617,13 @@ psyco_forget_counters(PsycoObject *po)
         if (g == NULL || !PsycoInlineGen_Check(g) ||
             PsycoInlineGen_Place(g) < 0)
             continue;
-        n = psyco_gen_inline_nlocals(g);
-        for (j = 0; j < n; j++)
-            changed |= forget_counter(po, psyco_gen_inline_local(g, j));
+        /* and those of the generators its yield from steps */
+        for (; g != NULL && PsycoInlineGen_Check(g);
+             g = psyco_gen_inline_delegate(g)) {
+            n = psyco_gen_inline_nlocals(g);
+            for (j = 0; j < n; j++)
+                changed |= forget_counter(po, psyco_gen_inline_local(g, j));
+        }
     }
     return changed;
 }

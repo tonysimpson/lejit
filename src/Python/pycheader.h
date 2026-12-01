@@ -206,8 +206,13 @@ typedef struct {
                                in this step, by index (mergepoints.h:
                                psyco_inline_pause_head): coming to one again
                                ends the step (pycompiler.c:
-                               inline_gen_round) */
-    int call_site; /* 1 + the CALL_* instruction being compiled, or 0 */
+                               inline_gen_round); each inlined frame's
+                               parent's, saved while it runs */
+    int inlgen_passed_saved[LE_INLINE_DEPTH];
+    char inlgen_again; /* the yield from at the instruction being compiled
+                          again sent into a generator compiled in, which
+                          returned: it isn't a new pass of a loop head */
+    int call_site;     /* 1 + the CALL_* instruction being compiled, or 0 */
     struct locals_map_s *pending_map; /* noted for the C call being emitted,
                                          which gives it its return address */
     PyObject *changing_globals; /* names of globals detected to change: saved
@@ -252,6 +257,8 @@ typedef struct {
                           pauses the generator at 'inlgen_place': after a
                           yield, or a loop head ('inlgen_at_loop') */
     char inlgen_at_loop;
+    char inlgen_escape; /* and is made real at its next step
+                           (psyfunc.c:psyco_gen_inline_escape) */
     int inlgen_place;
     /* the identity words of tuples passed to direct calls in this
        instruction, by stack depth (psyfunc.c:psyco_take_shared_tuples) */

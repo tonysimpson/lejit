@@ -130,7 +130,8 @@ def yield_from(n):
     out = []
     for x in delegating(n):
         out.append(x)
-    return out, compiled(delegating, inner_gen)
+    # where they are compiled into this loop, they have no code of their own
+    return out, compiled(yield_from)
 
 
 # how a run ends: StopIteration's value, an exception, PEP 479

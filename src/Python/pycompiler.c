@@ -8446,6 +8446,36 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
             int depth = LE_HAS_GET_ITER_INDEX ? 3 : 2;
             vinfo_t *iter = NTOP(depth);
             PyTypeObject *tp;
+            if (psyco_generator_mode(po) == GENEXPR_INLINED) {
+                /* in a generator compiled into its consumer's loop */
+                int sent = psyco_knowntobe(TOP(), (long)Py_None)
+                               ? psyco_gen_inline_send(po, iter, &v)
+                               : 0;
+                array_release(array);
+                if (sent < 0)
+                    break;
+                if (sent == 2) {
+                    POP_DECREF(); /* the value sent */
+                    if (!LE_HAS_OPCODE_END_SEND)
+                        POP_DECREF(); /* the iterator */
+                    PUSH(v);
+                    JUMPTO(target);
+                    mp = psyco_next_merge_point(po->pr.merge_points,
+                                                next_instr);
+                    goto fine;
+                }
+                /* what it sends into isn't compiled in: it pauses as at
+                   the yield after, which comes back here with the value
+                   sent, and is made real there (psyfunc.c:
+                   psyco_gen_inline_next) */
+                po->pr.inlgen_place = psyco_gen_inline_yield_from_place(po);
+                po->pr.inlgen_at_loop = 0;
+                po->pr.inlgen_round = 1;
+                po->pr.inlgen_escape = 1;
+                PycException_Raise(po, vinfo_new(VirtualTime_New(&EYield)),
+                                   psyco_vi_None());
+                break;
+            }
             if (PsycoGenexpr_Check(iter)) {
                 int start = psyco_coro_start(po, iter);
                 if (start > 0) {
@@ -9511,6 +9541,8 @@ compile_functions_and_returns(PsycoObject *po, int opcode, int oparg,
             if (mode == GENEXPR_INLINED) {
                 POP(v);
                 PUSH(psyco_vi_None());
+                po->pr.inlgen_place = next_instr;
+                po->pr.inlgen_at_loop = 0;
                 PycException_Raise(po, vinfo_new(VirtualTime_New(&EYield)), v);
                 break;
             }
@@ -10467,10 +10499,15 @@ inline_gen_round(PsycoObject *po)
 {
     vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
     int place, k;
+    bool push;
+    if (po->pr.inlgen_again) {
+        po->pr.inlgen_again = 0;
+        return false;
+    }
     if (!po->pr.inline_depth || psyco_generator_mode(po) != GENEXPR_INLINED)
         return false;
-    k = psyco_inline_pause_head(po->pr.merge_points, po->pr.next_instr,
-                                &place);
+    k = psyco_inline_pause_head(po->pr.merge_points, po->pr.next_instr, &place,
+                                &push);
     if (k < 0)
         return false;
     if (!(po->pr.inlgen_passed & (1 << k))) {
@@ -10478,7 +10515,7 @@ inline_gen_round(PsycoObject *po)
         return false;
     }
     po->pr.inlgen_at_loop = place == po->pr.next_instr;
-    if (!po->pr.inlgen_at_loop)
+    if (!po->pr.inlgen_at_loop && push)
         PUSH(psyco_vi_None());
     po->pr.inlgen_place = place;
     po->pr.inlgen_round = 1;
@@ -10853,6 +10890,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             /* the parent's flag waits while the frame runs */
             po->pr.inline_saved |= po->pr.inline_ran_python << depth;
             po->pr.inline_ran_python = 0;
+            po->pr.inlgen_passed_saved[depth] = po->pr.inlgen_passed;
             po->pr.inlgen_passed = 0;
             if (po->pr.inlgen_kept) {
                 /* the step it goes on from ran Python, whose frame object
@@ -10902,7 +10940,10 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 /* paused at a loop head, it is stepped again at once: what
                    it ran goes on into that step (psyco_gen_inline_yield) */
                 bool at_loop = round && po->pr.inlgen_at_loop;
-                extra_assert(depth == 0);
+                /* made real at its next step, with every level out */
+                bool escape = po->pr.inlgen_escape;
+                bool ran;
+                po->pr.inlgen_escape = 0;
                 po->pr.inlgen_round = 0;
                 po->pr.val = NULL;
                 clear_pseudo_exception(po);
@@ -10912,11 +10953,39 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                     vinfo_decref(value, po);
                     value = NULL;
                 }
-                po = psyco_gen_inline_yield(po, value);
-                stack_a = po->vlocals.items + po->pr.stack_base;
-                po->pr.inlgen_passed = 0;
-                po->pr.inline_saved &= ~(1 << depth);
-                if (po->pr.inline_ran_python && !at_loop) {
+                for (;;) {
+                    ran = po->pr.inline_ran_python;
+                    po = psyco_gen_inline_yield(po, value);
+                    stack_a = po->vlocals.items + po->pr.stack_base;
+                    depth = po->pr.inline_depth;
+                    po->pr.inlgen_passed = po->pr.inlgen_passed_saved[depth];
+                    if (escape)
+                        psyco_gen_inline_escape(po,
+                                                psyco_gen_inline_stepped(po));
+                    else if (at_loop && ran)
+                        psyco_gen_inline_keep(po,
+                                              psyco_gen_inline_stepped(po));
+                    if (depth == 0)
+                        break;
+                    /* a generator compiled in too, at a yield from of the
+                       one that yielded: it pauses there, the value sent
+                       in place of what it sends, as ceval leaves it */
+                    po->pr.inline_ran_python =
+                        ((po->pr.inline_saved >> (depth - 1)) & 1) | ran;
+                    po->pr.inline_saved &= ~(1 << (depth - 1));
+                    if (ran && !at_loop &&
+                        !let_inline_frame_go(po, true, true))
+                        break;
+                    POP_DECREF();
+                    PUSH(psyco_vi_None());
+                    po->pr.inlgen_place =
+                        psyco_gen_inline_yield_from_place(po);
+                    po->pr.inlgen_at_loop = 0;
+                }
+                if (depth != 0)
+                    break;
+                po->pr.inline_saved &= ~1;
+                if (ran && !at_loop) {
                     po->pr.resume_pending = 1;
                     po->pr.inline_left = INLINE_LEFT_PAUSED;
                 }
@@ -10946,7 +11015,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             po = psyco_restore_inline_po(po, &v->array, depth);
             stack_a = po->vlocals.items + po->pr.stack_base;
             vinfo_decref(v, po);
-            po->pr.inlgen_passed = 0;
+            po->pr.inlgen_passed = po->pr.inlgen_passed_saved[depth];
             /* the parent's own flag, and what the frame ran, which may have
                asked for the parent's frame too */
             po->pr.inline_ran_python =
@@ -10957,7 +11026,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 cont = NULL;
             }
             if (gen)
-                psyco_gen_inline_ended(po);
+                psyco_gen_inline_ended(po, returned ? po->pr.val : NULL);
             if (!returned)
                 psyco_inline_exit(po, depth);
             /* the inlined frame went on interpreted, or ran Python that may
@@ -10977,10 +11046,12 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             if (gen && returned) {
                 /* the generator's return value, which FOR_ITER drops with
                    StopIteration's, goes after its frame, and FOR_ITER
-                   restarts to end the loop */
+                   restarts to end the loop; a yield from restarts to take
+                   it (psyfunc.c:psyco_gen_inline_ended) */
                 vinfo_decref(po->pr.val, po);
                 po->pr.val = NULL;
                 clear_pseudo_exception(po);
+                po->pr.inlgen_again = depth > 0;
                 continue;
             }
             if (PycException_Is(po, &EReturn)) {

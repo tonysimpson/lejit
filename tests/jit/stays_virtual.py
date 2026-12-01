@@ -1,12 +1,16 @@
 """Fails if warm code makes an instance real, or allocates anything, on
 each pass of a loop that should keep its instances virtual: a class call
-in an inlined __add__ (fast_class), and one in the loop itself (point).
-Counts the object allocator's allocations outside compiles
-(testing.c:le_allocs_begin), after the loops are warm.
+in an inlined __add__ (fast_class), and one in the loop itself (point);
+or a generator or its frame: one consumed by a for loop, its body with two
+yields and a loop of its own (for_generator), one summed (sum_generator),
+and one that yields from another where there is a SEND (yield_from).
+Counts the object
+allocator's allocations outside compiles (testing.c:le_allocs_begin),
+after the loops are warm.
 
     python3.X tests/jit/stays_virtual.py [-v]
 """
-import ctypes, importlib.machinery, os, sys
+import ctypes, dis, importlib.machinery, os, sys
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..')
 sys.path.insert(0, ROOT)
 import lejit
@@ -50,8 +54,61 @@ def point(n):
     return a
 
 
+def pairs(n):
+    i = 0
+    while i < n:
+        yield i
+        yield -i
+        i += 1
+
+
+def for_generator(n):
+    a = 0
+    for i in range(n):
+        for x in pairs(3):
+            a += x
+    return a
+
+
+def squares(n):
+    i = 0
+    while i < n:
+        yield i * i
+        i += 1
+
+
+def sum_generator(n):
+    a = 0
+    for i in range(n):
+        a += sum(squares(4))
+    return a
+
+
+def inner():
+    yield 1
+    yield 2
+
+
+def outer():
+    yield from inner()
+    yield from inner()
+
+
+def yield_from(n):
+    a = 0
+    for i in range(n):
+        for x in outer():
+            a += x
+    return a
+
+
+LOOPS = [fast_class, point, for_generator, sum_generator]
+# where YIELD_FROM sends and yields in one instruction, a generator with a
+# yield from is a generator of its own
+if 'SEND' in dis.opmap:
+    LOOPS.append(yield_from)
 failed = 0
-for loop in (fast_class, point):
+for loop in LOOPS:
     for _ in range(5):
         loop(1000)
     core.le_allocs_begin()

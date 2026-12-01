@@ -83,14 +83,19 @@ PsycoGenexpr_New(vinfo_t *vfunc, vinfo_t *params, vinfo_t *vglobals,
 EXTERNFN bool
 PsycoGenexpr_Check(vinfo_t *v);
 /* A generator compiled into the for loop that steps it
-   (psyfunc.c:psyco_gen_inline_next): its code (a fixed constant), where
-   it is (a fixed constant: where it paused, INLGEN_RUNNING while its code
-   is compiled into the loop, or INLGEN_ENDED), its function, how many
-   stack items it paused with under the value yielded (a fixed constant),
-   whether the step that paused it at a loop head ran Python (a fixed
-   constant, psyfunc.c:gen_inline_resume),
+   (psyfunc.c:psyco_gen_inline_next), or into the body of one such that
+   steps it by a yield from (psyco_gen_inline_send): its code (a fixed
+   constant), where it is (a fixed constant: where it paused,
+   INLGEN_RUNNING while its code is compiled into the loop, or
+   INLGEN_ENDED), its function, how many stack items it paused with under
+   the value yielded (a fixed constant), how its next step goes (a fixed
+   constant: INLGEN_KEPT where the step that paused it at a loop head ran
+   Python, psyfunc.c:gen_inline_resume; INLGEN_ESCAPES where it is made
+   real first, psyfunc.c:psyco_gen_inline_escape; else 0),
+   the value it returned to a yield from (psyfunc.c:psyco_gen_inline_ended),
    then, while it is paused, its frame's values, laid out by
-   psyfunc.c:inlgen_word. Only the loop's stack holds it. Made real
+   psyfunc.c:inlgen_word. Only the loop's stack, or the body's stack,
+   holds it. Made real
    paused, it is the generator CPython has paused there
    (psyfunc.c:psyco_gen_inline_compute). A pending generator becomes one
    in place. */
@@ -99,7 +104,10 @@ PsycoGenexpr_Check(vinfo_t *v);
 #define iINLGEN_FUNC (iOB_TYPE + 3)
 #define iINLGEN_DEPTH (iOB_TYPE + 4)
 #define iINLGEN_KEPT (iOB_TYPE + 5)
-#define iINLGEN_WORDS (iOB_TYPE + 6)
+#define iINLGEN_RESULT (iOB_TYPE + 6)
+#define iINLGEN_WORDS (iOB_TYPE + 7)
+#define INLGEN_KEPT 1
+#define INLGEN_ESCAPES 2
 #define INLGEN_RUNNING (-1)
 #define INLGEN_ENDED (-2)
 EXTERNFN void

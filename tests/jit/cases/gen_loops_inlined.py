@@ -6,7 +6,8 @@
 # die in when the generator ends, stops early or raises; the same for a
 # step that goes round its loop without yielding, and for generators with
 # several yields and with loops of their own, whose steps can end at a
-# loop head.
+# loop head, and for a generator's yield from of another, which is
+# compiled into the loop too.
 import inspect
 import sys
 
@@ -616,6 +617,90 @@ def several_traced(n):
     return out, seen
 
 
+def counted(n):
+    i = 0
+    while i < n:
+        yield i
+        i += 1
+    return n * 10
+
+
+def delegating(n):
+    r = yield from counted(n)
+    yield r
+    r = yield from counted(2)
+    yield r + 1
+
+
+def delegating_deep(n):
+    yield from delegating(n)
+    yield from [7, 8]
+    yield -1
+
+
+def returns_at_once():
+    return 5
+    yield
+
+
+def delegating_each(n):
+    for k in range(n):
+        r = yield from counted(k)
+        yield r
+        yield (yield from returns_at_once())
+
+
+def delegated(n):
+    return [[y for y in delegating(k)] for k in range(n)] + [
+        [y for y in delegating_deep(n)], [y for y in delegating_each(n)]]
+
+
+def delegating_raise(xs):
+    yield from raise_second(xs)
+
+
+def delegated_raises(n):
+    xs = list(range(n))
+    return [run(lambda: [y for y in delegating_raise(xs)])]
+
+
+def held_delegate(n):
+    a = Noted('outer')
+    yield from held_pairs(n)
+    b = Noted('after')
+    yield 99
+
+
+def delegated_finalisers(n):
+    out = []
+    for stop in list(range(-n, n)) + [99]:
+        LOG.clear()
+        for y in held_delegate(n):
+            if y == stop:
+                break
+        out.append((stop, list(LOG)))
+    LOG.clear()
+    for y in held_delegate(n):
+        pass
+    out.append(list(LOG))
+    return out
+
+
+def grab_delegate(n):
+    yield from grab_while(n)
+    yield len(FRAMES)
+
+
+def delegated_frames(n):
+    FRAMES.clear()
+    out = [y for y in grab_delegate(n)]
+    out.append((len(FRAMES), all(g is FRAMES[0] for g in FRAMES),
+                FRAMES[0].f_code.co_name, FRAMES[0].f_back is None,
+                sorted(FRAMES[0].f_locals)))
+    FRAMES.clear()
+    return out
+
+
 CASES = [
     ('loops', [(0,), (1,), (4,)], {}),
     ('raises', [(4,)], {}),
@@ -640,4 +725,8 @@ CASES = [
     ('several_raises', [(4,)], {}),
     ('several_frames', [(7,)], {}),
     ('several_traced', [(5,)], {}),
+    ('delegated', [(0,), (1,), (4,)], {}),
+    ('delegated_raises', [(4,)], {}),
+    ('delegated_finalisers', [(3,)], {}),
+    ('delegated_frames', [(7,)], {}),
 ]

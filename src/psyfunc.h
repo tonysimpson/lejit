@@ -93,7 +93,7 @@ psyco_gen_inline_next(PsycoObject *po, vinfo_t *vgen, vinfo_t **out);
 EXTERNFN PsycoObject *
 psyco_gen_inline_yield(PsycoObject *po, vinfo_t *value);
 EXTERNFN void
-psyco_gen_inline_ended(PsycoObject *po);
+psyco_gen_inline_ended(PsycoObject *po, vinfo_t *result);
 /* The generator compiled into a loop of the frame being compiled that
    has just paused becomes 'g', the generator made with its frame while
    its body ran (frames.c:psyco_inline_frame_left), a run-time pointer
@@ -105,6 +105,18 @@ EXTERNFN bool
 psyco_gen_inline_compute(PsycoObject *po, vinfo_t *vgen);
 EXTERNFN bool
 psyco_gen_inline_at_loop(vinfo_t *vgen);
+EXTERNFN vinfo_t *
+psyco_gen_inline_delegate(vinfo_t *vgen);
+EXTERNFN vinfo_t *
+psyco_gen_inline_stepped(PsycoObject *po);
+EXTERNFN void
+psyco_gen_inline_keep(PsycoObject *po, vinfo_t *vgen);
+EXTERNFN void
+psyco_gen_inline_escape(PsycoObject *po, vinfo_t *vgen);
+EXTERNFN int
+psyco_gen_inline_yield_from_place(PsycoObject *po);
+EXTERNFN int
+psyco_gen_inline_send(PsycoObject *po, vinfo_t *vgen, vinfo_t **out);
 EXTERNFN int
 psyco_gen_inline_nlocals(vinfo_t *vgen);
 EXTERNFN int
