@@ -178,6 +178,10 @@ psyco_int16_nonzero_in(PsycoObject *po, vinfo_t *vbase, long offset);
    'vbase' with 'value': CC_L if it is below */
 EXTERNFN condition_code_t
 psyco_int32_below_in(PsycoObject *po, vinfo_t *vbase, long offset, long value);
+/* adds 'delta' (-128 to 127) to the signed 32-bit int at 'offset' in the
+   run-time pointer 'vbase', in place: CC_L if the sum is below 0 */
+EXTERNFN condition_code_t
+psyco_int32_add_in(PsycoObject *po, vinfo_t *vbase, long offset, long delta);
 /* sets 'bits' in the 32-bit int at 'offset' in the run-time pointer
    'vbase' */
 EXTERNFN void
@@ -224,11 +228,12 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
                  Source argsources[], int argcount,
                  struct stack_frame_info_s *finfo, int through_c,
                  vinfo_t *vfunc, int hold);
-/* A return of 'retval', still virtual, unmade (x64/iencoding.c): its parts
-   loaded into their registers, each object part owned by the caller, and
-   its pattern given, to be returned in RAX; 0, with nothing emitted, if it
-   can't be so returned; -1 on an error. Where it holds no compact
-   instance, the frame's blocks are freed first (PsycoRegion_Free). */
+/* A return of 'retval', still virtual or a constant, unmade
+   (x64/iencoding.c): its parts loaded into their registers, each object
+   part owned by the caller, and its pattern given, to be returned in RAX;
+   0, with nothing emitted, if it can't be so returned; -1 on an error. Where
+   it holds no compact instance, the frame's blocks are freed first
+   (PsycoRegion_Free). */
 EXTERNFN long
 psyco_vret_prepare(PsycoObject *po, vinfo_t *retval);
 /* the object of a virtual return with 'pattern' and 'parts', taking the
