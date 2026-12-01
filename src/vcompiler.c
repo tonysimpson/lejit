@@ -150,6 +150,7 @@ vinfo_release(vinfo_t *vi, PsycoObject *po)
         case VirtualTime:
             if (po != NULL) {
                 int i;
+                PsycoInstance_Dropped(po, vi);
                 for (i = 0; i < HAVE_CCREG; i++)
                     if (vi == po->ccregs[i])
                         po->ccregs[i] = NULL;
