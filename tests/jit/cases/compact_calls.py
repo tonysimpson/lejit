@@ -2,7 +2,7 @@
 # and the caller and the callee read and write the one block. Whatever
 # looks from outside compiled code meanwhile finds the object CPython would
 # have made: C functions, containers, identity, frames and tracers.
-import ctypes, sys, threading
+import ctypes, sys, threading, weakref
 
 
 class P:
@@ -324,6 +324,20 @@ def stored_linked(n):
     return [linked(OptionParser) for i in range(n)]
 
 
+# a made real while b, of its class, is still compact: a dies at its del,
+# as in CPython
+def made_real_beside(n):
+    out = []
+    for i in range(n):
+        a = P(i, 0)
+        b = P(0, i)
+        d = {2: a, 1: b}
+        r = weakref.ref(a)
+        del a, d
+        out.append((r() is None, b.y))
+    return out
+
+
 CASES = [
     ('callee_writes', "[(20,)]", {}),
     ('callee_stores', "[(20,)]", {}),
@@ -334,6 +348,7 @@ CASES = [
     ('iterated_self', "[(20,)]", {}),
     ('made_real_linked', "[(5,)]", {}),
     ('stored_linked', "[(5,)]", {}),
+    ('made_real_beside', "[(5,)]", {}),
     ('cast_inside', "[(20,)]", {}),
     ('frame_sees', "[(20,)]", {}),
     ('tracer_sees', "[(10,)]", {}),

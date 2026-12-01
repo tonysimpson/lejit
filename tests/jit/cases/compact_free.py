@@ -232,6 +232,38 @@ def cycles(n):
     return sorted(LOG)
 
 
+class Lock:
+    def __init__(self):
+        self.locked = False
+
+    def acquire(self):
+        self.locked = True
+
+
+class OtherLock(Lock):
+    pass
+
+
+class Condition:
+    def __init__(self, lock):
+        self._lock = lock
+        self.acquire = lock.acquire
+        try:
+            self._release_save = lock._release_save
+        except AttributeError:
+            pass
+
+
+def given_to_init(n):
+    # __init__ makes the lock real; the instance made for it still holds
+    # the lock's block
+    out = []
+    for i in range(n):
+        out.append(Condition(Lock())._lock.locked)
+        out.append(Condition(OtherLock())._lock.locked)
+    return out
+
+
 CASES = [
     ('none_in_loop', "[(20,)]", {}),
     ('del_local', "[(20,)]", {}),
@@ -245,4 +277,5 @@ CASES = [
     ('calls', "[(20,)]", {}),
     ('kept_by_c', "[(20,)]", {}),
     ('cycles', "[(20,)]", {}),
+    ('given_to_init', "[(1,), (5,)]", {}),
 ]

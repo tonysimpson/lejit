@@ -3859,14 +3859,6 @@ frame_other_compact(PsycoObject *po, vinfo_t *v, PyTypeObject *tp)
            other_compact_in(po->pr.tb, v, tp, 0);
 }
 
-static condition_code_t
-compact_moved(PsycoObject *po, vinfo_t *obj);
-static int
-holds_links(PsycoObject *po, vinfo_array_t *a, vinfo_t *skip, int depth);
-
-/* made real (compact.c:le_compact_real); a known class stays known. Where
-   the frame holds another value that may be the same block, that one
-   reads the block again, so the block keeps its reference */
 /* Virtual tuple v made compact, a block of the layout of its length and
    item kinds, with every virtual instance, list or tuple it holds; real
    where its length has no layout. Items are kept as an instance's slots
@@ -3940,32 +3932,56 @@ PsycoCompact_Settle(PsycoObject *po, vinfo_t *v)
     return PsycoTuple_IsPlain(v) ? tuple_compact(po, v) : compute_vinfo(v, po);
 }
 
+/* whether the frame or 'args' (or NULL) does: the arguments of a call just
+   made, which the frame may hold outside its locals, such as the instance a
+   class call made for __init__ */
 static bool
-compute_compact(PsycoObject *po, vinfo_t *v)
+other_compact_with(PsycoObject *po, vinfo_array_t *args, vinfo_t *v,
+                   PyTypeObject *tp)
+{
+    return frame_other_compact(po, v, tp) ||
+           (args != NULL && other_compact(args, v, tp, 0));
+}
+
+static condition_code_t
+compact_moved(PsycoObject *po, vinfo_t *obj);
+static int
+holds_links(PsycoObject *po, vinfo_array_t *a, vinfo_t *skip, int depth);
+
+/* made real (compact.c:le_compact_real); a known class stays known. Where
+   the frame, or 'args' (other_compact_with), holds another value that may
+   be the same block, that one reads the block again, so the block keeps its
+   reference */
+static bool
+compact_real(PsycoObject *po, vinfo_t *v, vinfo_array_t *args)
 {
     PyTypeObject *tp = compact_type(v);
     vinfo_t *block = v->array->items[iCOMPACT_BLOCK], *r;
     long alone = LE_REAL_ALONE;
-    if (frame_other_compact(po, v, tp)) {
+    if (other_compact_with(po, args, v, tp)) {
         r = psyco_generic_call(po, le_compact_real,
                                CfCommonNewRefPyObject | CfNoPython, "v",
                                block);
         /* the block keeps its real object's reference for the locals that
-           may be it, until none is live (PsycoInstance_Flush) */
-        if (r != NULL && !other_compact_in(po->pr.exc, v, tp, 0) &&
+           may be it, until none is live (PsycoInstance_Flush), which looks
+           only at the locals */
+        if (r != NULL && (args == NULL || !other_compact(args, v, tp, 0)) &&
+            !other_compact_in(po->pr.exc, v, tp, 0) &&
             !other_compact_in(po->pr.val, v, tp, 0) &&
             !other_compact_in(po->pr.tb, v, tp, 0))
             PsycoInstance_Dropped(po, v);
     }
     else {
-        if (frame_other_compact(po, v, NULL)) {
-            /* only lists of raw items among the locals: none refers to a
-               block */
+        if (other_compact_with(po, args, v, NULL)) {
+            /* only lists of raw items among the locals and arguments: none
+               refers to a block */
             int links = other_compact_in(po->pr.exc, v, NULL, 0) ||
                                 other_compact_in(po->pr.val, v, NULL, 0) ||
                                 other_compact_in(po->pr.tb, v, NULL, 0)
                             ? 1
                             : holds_links(po, &po->vlocals, v, 0);
+            if (links == 0 && args != NULL)
+                links = holds_links(po, args, v, 0);
             if (links < 0)
                 return false;
             alone = links ? 0 : LE_REAL_BUT_RAW_LISTS;
@@ -3986,6 +4002,12 @@ compute_compact(PsycoObject *po, vinfo_t *v)
     }
     PsycoLong_IdsOwnerReal(po, &po->vlocals, v, 0);
     return true;
+}
+
+static bool
+compute_compact(PsycoObject *po, vinfo_t *v)
+{
+    return compact_real(po, v, NULL);
 }
 
 DEFINEFN
@@ -4299,7 +4321,8 @@ compact_moved(PsycoObject *po, vinfo_t *obj)
    __class__. Past this check its class is known again. One whose layout
    the callee changed has it run-time again. */
 static bool
-after_call_walk(PsycoObject *po, vinfo_array_t *a, int depth, bool *made)
+after_call_walk(PsycoObject *po, vinfo_array_t *a, int depth, bool *made,
+                vinfo_array_t *args)
 {
     int i;
     for (i = 0; i < a->count; i++) {
@@ -4309,7 +4332,7 @@ after_call_walk(PsycoObject *po, vinfo_array_t *a, int depth, bool *made)
             continue;
         if (!PsycoInstance_IsCompact(v)) {
             if (v->array != NullArray && depth < NESTED_WEIGHT_END &&
-                !after_call_walk(po, v->array, depth + 1, made))
+                !after_call_walk(po, v->array, depth + 1, made, args))
                 return false;
             continue;
         }
@@ -4322,7 +4345,7 @@ after_call_walk(PsycoObject *po, vinfo_array_t *a, int depth, bool *made)
         if (cc == CC_ERROR)
             return false;
         if (runtime_condition_f(po, cc)) {
-            if (!compute_vinfo(v, po))
+            if (!compact_real(po, v, args))
                 return false;
             forget_mutable_type(po, v, true);
             *made = true;
@@ -4337,8 +4360,8 @@ PsycoInstance_AfterCall(PsycoObject *po, vinfo_array_t *args)
 {
     bool made = false;
     int links;
-    if (!after_call_walk(po, &po->vlocals, 0, &made) ||
-        !after_call_walk(po, args, 0, &made))
+    if (!after_call_walk(po, &po->vlocals, 0, &made, args) ||
+        !after_call_walk(po, args, 0, &made, args))
         return false;
     if (!made)
         return true;
