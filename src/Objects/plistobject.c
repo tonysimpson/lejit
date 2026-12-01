@@ -147,6 +147,8 @@ vlist_compact(PsycoObject *po, vinfo_t *v, int kind, Py_ssize_t allocated,
     le_layout_t *layout = le_list_layouts[kind];
     vinfo_t *block;
     bool ok = PsycoRegion_MarkFor(po, v);
+    for (i = 0; ok && i < n && kind == LE_LIST_OBJECT; i++)
+        ok = PsycoCompact_Ready(po, v->array->items[VLIST_ITEMS + i]);
     for (i = 0; ok && i < n && kind == LE_LIST_OBJECT; i++) {
         vinfo_xdecref(words->items[i], po);
         words->items[i] =

@@ -401,10 +401,13 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
         vresult = run_time_call(po, c_function, vtarget, flags, count, argtags,
                                 args, totalstackspace);
         po->pr.pending_map = NULL;
-        if (marked != NULL && vresult != NULL) {
+        if (marked != NULL) {
+            /* on the error path too, which the compiler goes on with from
+               here: a mark left on would keep the block, once made real,
+               from being forgotten */
             PsycoInstance_Release(po, marked);
             marked = NULL;
-            if (!PsycoInstance_AfterCall(po, NullArray)) {
+            if (vresult != NULL && !PsycoInstance_AfterCall(po, NullArray)) {
                 if (vresult != VINFO_OK)
                     vinfo_decref(vresult, po);
                 vresult = NULL;
