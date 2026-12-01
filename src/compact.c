@@ -688,7 +688,7 @@ listed_by(le_compact_t *c, size_t i)
 }
 
 static void
-unlist(thread_blocks_t *t, le_compact_t *c, size_t i);
+unlist(thread_blocks_t *t, le_compact_t *c, size_t i, bool clear);
 
 /* the blocks compiled code freed (le_compact_pending), off their lists
    and kept for reuse: before anything else reads or moves the lists */
@@ -704,7 +704,7 @@ take_pending(void)
         c->slots[0] = 0;
         c->head = TOMB;
         if (t != NULL)
-            unlist(t, c, i);
+            unlist(t, c, i, true);
     }
 }
 
@@ -1224,38 +1224,39 @@ is_live(le_compact_t *c, long nlive, uintptr_t *live)
 }
 
 /* block c, freed, at i in t's list, leaves it, a hole in its place, and
-   is kept for reuse */
+   is kept for reuse, its slots cleared where 'clear' */
 static void
-unlist(thread_blocks_t *t, le_compact_t *c, size_t i)
+unlist(thread_blocks_t *t, le_compact_t *c, size_t i, bool clear)
 {
     size_t size = LE_COMPACT_COUNT(c);
     t->blocks[i] = HOLE;
     while (t->nblocks > 0 && t->blocks[t->nblocks - 1] == HOLE) t->nblocks--;
     if (size < FREE_SIZES) {
-        memset(c->slots, 0, (size - 2) * sizeof(uintptr_t));
+        if (clear)
+            memset(c->slots, 0, (size - 2) * sizeof(uintptr_t));
         c->meta = (uintptr_t)free_blocks[size];
         free_blocks[size] = c;
     }
 }
 
-/* block b, of layout l, freed: off its list, kept for reuse */
+/* block b of layout l, its slots cleared, freed: off its list (t's, most
+   likely), kept for reuse */
 static void
-tomb(le_compact_t *b, le_layout_t *l)
+tomb(thread_blocks_t *t, le_compact_t *b, le_layout_t *l)
 {
     size_t i = LE_COMPACT_INDEX(b->head);
-    thread_blocks_t *t = listed_by(b, i);
     b->head = TOMB;
     b->meta = (b->meta & ~LE_COUNT_MAX) | block_size(l);
+    if (!(i < t->nblocks && t->blocks[i] == GC_HIDE_POINTER(b)))
+        t = listed_by(b, i);
     if (t != NULL)
-        unlist(t, b, i);
+        unlist(t, b, i, false);
 }
 
 typedef struct {
     le_compact_t *c;
     Py_ssize_t s; /* the next slot to look at */
 } freeing_t;
-static freeing_t *freeing;
-static size_t freeing_cap;
 
 /* Block c of this thread, which nothing refers to, freed, with each block
    that only it referred to, made after 'mark', which no live local holds,
@@ -1268,76 +1269,87 @@ static void
 free_block(thread_blocks_t *t, le_compact_t *c, uintptr_t mark, long nlive,
            uintptr_t *live)
 {
-    size_t n = 0;
-    if (freeing_cap == 0) {
-        freeing = malloc(64 * sizeof(*freeing));
-        if (freeing == NULL)
-            return; /* out of memory: freed at its region's end */
-        freeing_cap = 64;
-    }
-    freeing[n].c = c;
-    freeing[n++].s = 0;
-    while (n > 0) {
-        le_compact_t *b = freeing[n - 1].c;
-        le_layout_t *l = (le_layout_t *)LE_COMPACT_POINTER(b->head);
-        Py_ssize_t s = freeing[n - 1].s;
-        uintptr_t w;
-        le_compact_t *child;
-        if (l == le_list_layout) {
+    freeing_t first[32], *stack = first, *more;
+    size_t n = 0, cap = 32;
+    le_compact_t *b = c, *child;
+    le_layout_t *l = (le_layout_t *)LE_COMPACT_POINTER(b->head);
+    Py_ssize_t s = 0, end;
+    uintptr_t *words, w;
+    bool list;
+    for (;;) {
+        list = l == le_list_layout;
+        if (list) {
+            words = ((le_compact_list_t *)b)->items;
+            end = ((le_compact_list_t *)b)->size;
+        }
+        else {
+            words = b->slots;
+            end = l->nslots;
+        }
+        for (; s < end; s++) {
+            w = words[s];
+            if (w == 0)
+                continue;
+            if (!list) {
+                words[s] = 0;
+                if (l->kinds[s] != LE_SLOT_OBJECT)
+                    continue;
+            }
+            if (!(w & LE_COMPACT_TAG)) {
+                early_ref((PyObject *)w);
+                continue;
+            }
+            child = (le_compact_t *)(w - LE_COMPACT_TAG);
+            if (LE_COMPACT_COUNT(child) != 1 ||
+                (child->head & LE_COMPACT_TAG) ||
+                LE_COMPACT_SEQ(child) <= mark || is_live(child, nlive, live)) {
+                le_compact_unlink(w);
+                continue;
+            }
+            child->meta--;
+            if (n == cap) {
+                more = malloc(cap * 2 * sizeof(*more));
+                if (more == NULL) {
+                    zero_push(child); /* out of memory: freed later */
+                    continue;
+                }
+                memcpy(more, stack, n * sizeof(*more));
+                if (stack != first)
+                    free(stack);
+                stack = more;
+                cap *= 2;
+            }
+            stack[n].c = b;
+            stack[n++].s = s + 1;
+            break;
+        }
+        if (s < end) {
+            /* into the child, as CPython's dealloc of this slot would */
+            b = child;
+            l = (le_layout_t *)LE_COMPACT_POINTER(b->head);
+            s = 0;
+            continue;
+        }
+        if (list) {
             le_compact_list_t *lb = (le_compact_list_t *)b;
-            if (s == lb->size) {
-                items_free(lb->items, lb->allocated);
-                lb->items = NULL;
-                lb->size = lb->allocated = 0;
-                tomb(b, l);
-                n--;
-                continue;
-            }
-            freeing[n - 1].s = s + 1;
-            w = lb->items[s];
-            goto word;
+            items_free(lb->items, lb->allocated);
+            lb->items = NULL;
+            lb->size = lb->allocated = 0;
         }
-        if (s == l->nslots) {
-            if (l->reserved) {
-                if (b->slots[s] != 0)
-                    early_ref((PyObject *)b->slots[s]);
-                b->slots[s] = 0;
-            }
-            tomb(b, l);
-            n--;
-            continue;
+        else if (l->reserved) {
+            if (b->slots[end] != 0)
+                early_ref((PyObject *)b->slots[end]);
+            b->slots[end] = 0;
         }
-        freeing[n - 1].s = s + 1;
-        w = b->slots[s];
-        b->slots[s] = 0;
-        if (l->kinds[s] != LE_SLOT_OBJECT || w == 0)
-            continue;
-    word:
-        if (!(w & LE_COMPACT_TAG)) {
-            early_ref((PyObject *)w);
-            continue;
-        }
-        child = (le_compact_t *)(w & ~(uintptr_t)LE_COMPACT_TAG);
-        if (LE_COMPACT_COUNT(child) != 1 || (child->head & LE_COMPACT_TAG) ||
-            LE_COMPACT_SEQ(child) <= mark || is_live(child, nlive, live)) {
-            le_compact_unlink(w);
-            continue;
-        }
-        child->meta--;
-        if (n == freeing_cap) {
-            freeing_t *more =
-                realloc(freeing, freeing_cap * 2 * sizeof(*freeing));
-            if (more == NULL) {
-                zero_push(
-                    child); /* out of memory: freed at its region's end */
-                continue;
-            }
-            freeing = more;
-            freeing_cap *= 2;
-        }
-        freeing[n].c = child;
-        freeing[n++].s = 0;
+        tomb(t, b, l);
+        if (n == 0)
+            break;
+        b = stack[--n].c;
+        s = stack[n].s;
+        l = (le_layout_t *)LE_COMPACT_POINTER(b->head);
     }
+    if (stack != first)
+        free(stack);
 }
 
 DEFINEFN void
