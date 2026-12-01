@@ -1220,22 +1220,24 @@ flow_successors(le_code_t c, int unit, int next[2])
 
 /* whether a for loop can compile the generator of code 'co' into its own
    body (psyfunc.c:psyco_gen_inline_next), each step running the code from
-   where it paused to a yield, or to a loop head: a plain generator with
-   no exception handler but PEP 479's around the whole body and throw()'s
-   into a yield from, nor a break or continue, nor a yield from where
-   there is no SEND, nor one of anything but a call (yield_from_of_call) (an
-   inlined frame keeps no blocks, and its exceptions go straight to its
-   caller), no heavier than a function LeJIT inlines, and with at most
-   INLINE_MAXIMUM_PLACES places it can pause at. An inlined frame has no merge
-   points (psyco_inline_merge_points), so a step that comes back to a loop head
-   it has passed ends there (pycompiler.c:inline_gen_round), and the consumer's
-   FOR_ITER, a merge point, is compiled again, which closes the loop. Where the
-   head is the one a yield's resumption jumps straight back to, the generator
-   is then paused at that yield, as a resumption leaves it at the head with the
-   same stack; at any other loop head it is paused at the head itself, a place
-   CPython has no generator paused at (psyfunc.c:psyco_gen_inline_ at_loop).
-   The heads go in 'report' (psyco_inline_pause_head). Every cycle must pass a
-   yield or a head: the walk checks it. */
+   where it paused to a yield, or to a loop head. It is a plain generator
+   with no exception handler but PEP 479's around the whole body and
+   throw()'s into a yield from (an inlined frame keeps no blocks, and its
+   exceptions go straight to its caller), no break or continue, and no
+   yield from but of a call (yield_from_of_call), and none where there is
+   no SEND; no heavier than a function LeJIT inlines, with at most
+   INLINE_MAXIMUM_PLACES places it can pause at.
+   An inlined frame has no merge points (psyco_inline_merge_points), so a
+   step that comes back to a loop head it has passed ends there
+   (pycompiler.c:inline_gen_round), and the consumer's FOR_ITER, a merge
+   point, is compiled again, which closes the loop. Where the head is the
+   one a yield's resumption jumps straight back to, the generator is then
+   paused at that yield, as a resumption leaves it at the head with the
+   same stack; at any other loop head it is paused at the head itself, a
+   place CPython has no generator paused at
+   (psyfunc.c:psyco_gen_inline_at_loop). The heads go in 'report'
+   (psyco_inline_pause_head). Every cycle must pass a yield or a head: the
+   walk checks it. */
 #define HEAD 4
 #define REACHED 8
 static int
