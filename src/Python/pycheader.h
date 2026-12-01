@@ -203,6 +203,9 @@ typedef struct {
                                called it lets its kept frame go
                                (pycompiler.c:let_inline_frame_go) */
     int inline_left_place;  /* where that frame returned (bytes), or -1 */
+    char return_tagged;     /* the frame's own slot holds its return tag
+                               (pycompiler.c:exit_function): a call on the
+                               way out leaves it, writing no note */
     char inline_saved;      /* inline_ran_python of each inlined frame's
                                parent, saved while it runs: level k's
                                parent's at bit k - 1 */

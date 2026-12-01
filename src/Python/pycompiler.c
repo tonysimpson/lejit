@@ -5712,7 +5712,7 @@ exit_function(PsycoObject *po)
     long i, n, last = -1, pattern = 0;
     Source retsource;
     long mode = psyco_generator_mode(po); /* before the locals go */
-    bool returning = PycException_Is(po, &EReturn), tagged = false;
+    bool returning = PycException_Is(po, &EReturn);
     /* the instruction the frame returns at */
     int place =
         le_place(le_code(po->pr.co), po->pr.next_instr & ~NEXT_INSTR_POP);
@@ -5739,7 +5739,7 @@ exit_function(PsycoObject *po)
             BEGIN_CODE
             ABOUT_TO_RETURN(place);
             END_CODE
-            tagged = true;
+            po->pr.return_tagged = 1;
             break;
         }
     n = po->vlocals.items + po->vlocals.count - locals_plus;
@@ -5826,7 +5826,7 @@ exit_function(PsycoObject *po)
         retsource = CompileTime_NewSk(&psyco_skZero); /*to return NULL */
     }
 
-    if (returning && !tagged) {
+    if (returning && !po->pr.return_tagged) {
         BEGIN_CODE
         ABOUT_TO_RETURN(place);
         END_CODE
