@@ -228,6 +228,44 @@ def returned_given(n):
     return out
 
 
+# a list the frame made, given to a callee that returns it, comes back to
+# a frame given no compact instance, which holds it across a call whose
+# callee makes it real: the block must stay for the caller to read
+def strip(f):
+    for x in f:
+        if x:
+            break
+    return f
+
+
+def built(i):
+    h = []
+    for k in range(i, i + 3):
+        h.append(k)
+    return strip(h)
+
+
+class Rep:
+    __slots__ = ('rep', 'lev')
+
+    def __init__(self, rep, lev):
+        for x in ():  # a loop, so not inlined
+            pass
+        self.rep = rep
+        self.lev = lev
+
+    @classmethod
+    def make(cls, i):
+        return cls(built(i), i)
+
+
+def returned_held(n):
+    out = []
+    for i in range(n):
+        out.append(Rep.make(i).rep[1])
+    return out
+
+
 class Stream:
     def __init__(self, n):
         self.n = n
@@ -345,6 +383,7 @@ CASES = [
     ('recursion', "[(0,), (1,), (30,)]", {}),
     ('identity', "[(20,)]", {}),
     ('returned_given', "[(20,)]", {}),
+    ('returned_held', "[(20,)]", {}),
     ('iterated_self', "[(20,)]", {}),
     ('made_real_linked', "[(5,)]", {}),
     ('stored_linked', "[(5,)]", {}),

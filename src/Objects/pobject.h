@@ -548,6 +548,14 @@ EXTERNFN void
 PsycoInstance_Release(PsycoObject *po, vinfo_array_t *blocks);
 EXTERNFN bool
 PsycoInstance_Given(PsycoObject *po);
+/* After a compiled call that isn't inlined, its result: each compact
+   instance it holds counted as one this frame made where the callee was
+   given none ('given'), or this frame was given none (it has a region), so
+   no other frame can hold its block. A callee returns a block it was given
+   as one it didn't make, and the frame, holding it across its next call,
+   must mark it held (PsycoInstance_Hold). */
+EXTERNFN void
+PsycoInstance_Returned(PsycoObject *po, vinfo_t *result, bool given);
 EXTERNFN bool
 PsycoInstance_AfterCall(PsycoObject *po, vinfo_array_t *args);
 /* Freeing blocks at once (compact.h: le_compact_free_dropped).
