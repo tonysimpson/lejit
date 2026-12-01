@@ -165,12 +165,14 @@ vlist_compact(PsycoObject *po, vinfo_t *v, int kind, Py_ssize_t allocated,
     return true;
 }
 
-/* whether v is an instance compiled code keeps out of CPython's heap */
+/* whether v is an instance or a tuple compiled code keeps out of
+   CPython's heap */
 static bool
 held_instance(vinfo_t *v)
 {
     int i;
-    if (PsycoInstance_IsVirtual(v) || PsycoInstance_IsCompact(v))
+    if (PsycoInstance_IsVirtual(v) || PsycoInstance_IsCompact(v) ||
+        PsycoTuple_IsPlain(v))
         return true;
     if (PsycoList_IsVirtual(v))
         for (i = vlist_length(v); i--;)
@@ -1470,16 +1472,29 @@ static PyCFunction cfunc_getsizeof;
 static int getsizeof_flags;
 
 /* sys.getsizeof(o) of a compact list: the size it has now, its block and
-   item array; VINFO_OK where o isn't one */
+   item array; of a compact tuple, its block's; VINFO_OK where o isn't
+   one */
 static vinfo_t *
 compact_sizeof(PsycoObject *po, vinfo_t *o)
 {
     PyTypeObject *tp;
+    le_layout_t *l;
     if (!PsycoInstance_IsCompact(o))
         return VINFO_OK;
     tp = Psyco_NeedType(po, o);
     if (tp == NULL)
         return NULL;
+    if (tp == &PyTuple_Type)
+        switch (PsycoCompact_Check(po, o, &l)) {
+            case 1:
+                return PsycoLong_FROM_WORD(vinfo_new(CompileTime_New(
+                    (long)(sizeof(le_compact_t) +
+                           (l->nslots + l->reserved) * sizeof(uintptr_t)))));
+            case -1:
+                return NULL;
+            default:
+                return VINFO_OK;
+        }
     if (tp != &PyList_Type)
         return VINFO_OK;
     switch (clist_live(po, o, NULL)) {

@@ -472,11 +472,10 @@ psyco_compute_virtual(PsycoObject *po, vinfo_t *vi)
     return made;
 }
 
-DEFINEFN
-bool
-psyco_limit_nested_weight_ex(PsycoObject *po, vinfo_array_t *array,
-                             int nw_index, signed char nw_end,
-                             bool (*spared)(vinfo_t *))
+static bool
+limit_nested_weight(PsycoObject *po, vinfo_array_t *array, int nw_index,
+                    signed char nw_end, bool (*spared)(vinfo_t *),
+                    bool (*settle)(PsycoObject *, vinfo_t *))
 {
     signed char nw;
     int i;
@@ -491,19 +490,38 @@ psyco_limit_nested_weight_ex(PsycoObject *po, vinfo_array_t *array,
                           : sv->nested_weight[nw_index];
                 if (nw <= 0) {
                     /* maximum reached, force out of virtual-time */
-                    if (!compute_vinfo(vi, po))
+                    if (!(settle != NULL ? settle(po, vi)
+                                         : compute_vinfo(vi, po)))
                         return false;
                     /* vi->array may be modified by compute_fn() */
                     continue;
                 }
             }
             if (vi->array != NullArray)
-                if (!psyco_limit_nested_weight_ex(po, vi->array, nw_index, nw,
-                                                  spared))
+                if (!limit_nested_weight(po, vi->array, nw_index, nw, spared,
+                                         settle))
                     return false;
         }
     }
     return true;
+}
+
+DEFINEFN
+bool
+psyco_limit_nested_weight_ex(PsycoObject *po, vinfo_array_t *array,
+                             int nw_index, signed char nw_end,
+                             bool (*spared)(vinfo_t *))
+{
+    return limit_nested_weight(po, array, nw_index, nw_end, spared, NULL);
+}
+
+DEFINEFN
+bool
+psyco_limit_nested_weight_settle(PsycoObject *po, vinfo_array_t *array,
+                                 int nw_index, signed char nw_end,
+                                 bool (*settle)(PsycoObject *, vinfo_t *))
+{
+    return limit_nested_weight(po, array, nw_index, nw_end, NULL, settle);
 }
 
 DEFINEFN

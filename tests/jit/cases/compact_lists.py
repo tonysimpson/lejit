@@ -133,6 +133,17 @@ def nested(n):
     return sum(l[2].x + l[0] for l in out), out
 
 
+def read_twice_returned(n):
+    # both reads of one item give the one object, made real once
+    out = []
+    for i in range(n):
+        out.append(Node(i, -i))
+        out.append((i, Node(i, i)))
+    a, b = out[1], out[1]
+    return (a is b, out[-1], out[-1], out[-1][1], out[-2] is out[-2], out[0],
+            out[0])
+
+
 def displays(n):
     t = 0
     for i in range(n):
@@ -502,6 +513,7 @@ CASES = [
     ('given_to_c', "[(1,), (20,)]", {}),
     ('grown_during_loop', "[(1,), (6,), (30,)]", {}),
     ('nested', "[(1,), (20,)]", {}),
+    ('read_twice_returned', "[(1,), (20,)]", {}),
     ('displays', "[(1,), (20,)]", {}),
     ('in_instance', "[(1,), (20,)]", {}),
     ('passed_to_callee', "[(0,), (20,)]", {}),

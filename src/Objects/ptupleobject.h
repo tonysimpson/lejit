@@ -51,6 +51,16 @@ PsycoTuple_LoadDefaults(vinfo_t *tuple);
 EXTERNFN vinfo_t *
 PsycoTuple_LengthPromoted(PsycoObject *po, vinfo_t *tuple);
 
+/* The items of compact tuple v, in a new virtual tuple *view: 1; 0 where
+   v isn't compact, or C code made it real, which v then is; -1 on an
+   error. The view is for reading the items, never an object of its own:
+   v is the tuple. v keeps it, read again from there, until the operation
+   reading it calls PsycoTuple_CompactDone (before it drops v). */
+EXTERNFN int
+PsycoTuple_CompactItems(PsycoObject *po, vinfo_t *v, vinfo_t **view);
+EXTERNFN void
+PsycoTuple_CompactDone(PsycoObject *po, vinfo_t *v);
+
 /* A virtual tuple passed to a separately compiled callee shares one
    identity word, a machine-stack word of the frame that made it, whose
    address 'vaddr' (run-time) becomes its last item: any frame that forces

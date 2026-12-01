@@ -241,6 +241,53 @@ def refused_resume(n):
             compiled(pairs))
 
 
+# Python's view of generators stepped from C, nested: their frames from
+# sys._getframe, with lines and locals, and a traceback through them, seen
+# from the innermost while each outer one is in the middle of its step.
+def frame_view():
+    f = sys._getframe(1)
+    out = []
+    while f is not None and f.f_code.co_name != 'faces_seen':
+        out.append((f.f_code.co_name, f.f_lineno,
+                    sorted(k for k in f.f_locals if k != 'self')))
+        f = f.f_back
+    return out
+
+
+def raised_through(k):
+    try:
+        list(failing(k))
+    except ValueError as e:
+        tb, lines = e.__traceback__, []
+        while tb is not None:
+            lines.append((tb.tb_frame.f_code.co_name, tb.tb_lineno))
+            tb = tb.tb_next
+        return lines
+
+
+def failing(k):
+    if k:
+        yield from list(failing(k - 1))
+    raise ValueError(k)
+
+
+def viewed(k, outer):
+    level = k * 10
+    if k:
+        yield list(viewed(k - 1, outer))
+    else:
+        yield frame_view()
+        yield [g.gi_running for g in outer]
+        yield raised_through(2)
+
+
+def faces_seen(n):
+    outer = []
+    g = viewed(3, outer)
+    outer.append(g)
+    return [list(g) for _ in range(1)] + [compiled(viewed)] * (n > 0)
+
+
 CASES = [
     ('recursion_depth', [()], {}),
     ('stack_limit', [()], {}),
@@ -249,4 +296,5 @@ CASES = [
     ('keyboard_interrupt', [()], {}),
     ('monitoring_between_resumes', [(10,)], {}),
     ('refused_resume', [(30,)], {}),
+    ('faces_seen', [(1,)], {}),
 ]
