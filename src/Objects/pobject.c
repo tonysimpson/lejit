@@ -891,8 +891,9 @@ helper:
      a virtual object too.
    Made real (compute_instance) as CPython made it: the allocation, then
    each value stored into the instance's own storage. No Python code runs
-   while one is virtual: every call that may run Python makes them real
-   first (PsycoInstance_MakeReal), so no frame read, collector, tracer or
+   while one is virtual: every call that may run Python makes them compact
+   (PsycoInstance_MakeCompact) or real (PsycoInstance_MakeReal) first, so
+   no frame read, collector, tracer or
    class change sees one. No map can give one (no direct_compute_fn): a
    frame read, a resume in ceval and a return make it real. */
 static source_virtual_t psyco_computed_instance;
@@ -916,10 +917,10 @@ static source_virtual_t psyco_computed_instance;
    Its slots are read and written in place, behind one test of the block's
    head, which is its layout until C code made the block real
    (compact_load, compact_store). Made real by compute_compact, with every
-   compact instance it reaches (compact.c:le_compact_real), before any
-   call to C that may run Python (PsycoInstance_MakeReal). A compiled
-   call that isn't inlined gives the callee the block, which it is
-   compiled for, and the caller holds it across (PsycoInstance_MakeCompact,
+   compact instance it reaches (compact.c:le_compact_real), when given to
+   C code. A compiled call that isn't inlined gives the callee the block,
+   which it is compiled for; across it, and across any other call that
+   may run Python, the caller holds it (PsycoInstance_MakeCompact,
    compact.h:le_compact_holds): a frame read meanwhile makes it real from
    the caller's map (direct_compute_compact). So only compiled code ever
    holds a block. */
@@ -1247,11 +1248,17 @@ load_guard(PyTypeObject *tp, PyObject *name, PyObject *kind, bool create)
     g->tp = tp;
     g->name = name;
     g->kind = kind;
+    /* complete before it is in the table: a later failure leaves it there */
+    g->capsule = PyCapsule_New(g, NULL, load_guard_dealloc);
+    if (g->capsule == NULL) {
+        PyMem_Free(g);
+        OUT_OF_MEMORY();
+    }
     for (i = load_guard_slot(tp, name, kind); load_guards[i] != NULL;
          i = (i + 1) & load_guards_mask);
     load_guards[i] = g;
     load_guards_count++;
-    g->capsule = shared_record(g, load_guard_dealloc);
+    psyco_owner_keep(g->capsule); /* the owner's is the only reference */
     return g;
 }
 

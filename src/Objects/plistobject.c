@@ -18,6 +18,7 @@
 #include "psliceobject.h"
 #include "../pycodegen.h"
 #include "../psyfunc.h"
+#include "../Python/pbltinmodule.h"
 #include "../initialize.h"
 
 /***************************************************************/
@@ -855,20 +856,12 @@ plist_extend(PsycoObject *po, vinfo_t *self, vinfo_t *x)
 {
     int fuse =
         Psyco_KnownType(self) == &PyList_Type ? psyco_genexpr_fuse(po, x) : 0;
-    vinfo_t *r;
     if (fuse < 0)
         return NULL;
     if (fuse == 0)
         return psyco_generic_call(po, cfunc_list_extend,
                                   CfCommonNewRefPyObject, "vv", self, x);
-    /* the fused code appends to the list itself, at run time */
-    if (!compute_vinfo(self, po))
-        return NULL;
-    r = psyco_call_genexpr(po, x, GENEXPR_LIST, self, NULL);
-    if (r == NULL)
-        return NULL;
-    vinfo_decref(r, po);
-    return psyco_vi_None();
+    return psyco_genexpr_into(po, x, GENEXPR_LIST, self);
 }
 
 INITIALIZATIONFN

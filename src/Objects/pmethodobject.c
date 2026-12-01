@@ -155,6 +155,35 @@ call_keywords(PsycoObject *po, PyMethodDef *ml, int flags, vinfo_t *vself,
                                            fmt, __VA_ARGS__),              \
                         func))
 
+/* the few metas for calls with keywords (Psyco_DefineKeywordsMeta) */
+#define KEYWORDS_METAS_MAX 8
+static struct {
+    PyCFunction meth;
+    keywords_meta_fn meta;
+} keywords_metas[KEYWORDS_METAS_MAX];
+static int nkeywords_metas;
+
+DEFINEFN void
+Psyco_DefineKeywordsMeta(PyCFunction meth, keywords_meta_fn meta)
+{
+    if (meth == NULL)
+        return; /* not found; Psyco_DefineModuleFn says why */
+    psyco_assert(nkeywords_metas < KEYWORDS_METAS_MAX);
+    keywords_metas[nkeywords_metas].meth = meth;
+    keywords_metas[nkeywords_metas].meta = meta;
+    nkeywords_metas++;
+}
+
+static keywords_meta_fn
+keywords_meta(PyCFunction meth)
+{
+    int i;
+    for (i = 0; i < nkeywords_metas; i++)
+        if (keywords_metas[i].meth == meth)
+            return keywords_metas[i].meta;
+    return NULL;
+}
+
 static vinfo_t *
 PsycoCFunction_Call(PsycoObject *po, vinfo_t *func, vinfo_t *args,
                     vinfo_t *kwargs)
@@ -200,8 +229,12 @@ PsycoCFunction_Call(PsycoObject *po, vinfo_t *func, vinfo_t *args,
                                       args, kwargs);
 
         if (!psyco_knowntobe(kwargs, (long)NULL)) {
+            keywords_meta_fn kwmeta = keywords_meta(ml->ml_meth);
             vinfo_t *r =
-                call_keywords(po, ml, flags, vself, args, kwargs, func);
+                kwmeta != NULL ? kwmeta(po, vself, args, kwargs) : NULL;
+            if (r != NULL || PycException_Occurred(po))
+                return r;
+            r = call_keywords(po, ml, flags, vself, args, kwargs, func);
             if (r != NULL || PycException_Occurred(po))
                 return r;
             goto use_proxy;

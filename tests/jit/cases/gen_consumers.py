@@ -292,6 +292,32 @@ def recursive(n):
     return out
 
 
+def paused():
+    yield 1
+
+
+def close_traced():
+    events = []
+
+    def tracer(frame, event, arg):
+        if frame.f_code is paused.__code__:
+            events.append(event)
+        return tracer
+    g = paused()
+    next(g)
+    sys.settrace(tracer)
+    try:
+        g.close()
+    finally:
+        sys.settrace(None)
+    return events
+
+
+# whether CPython's close of a paused generator is traced: some versions
+# close one paused in no try block without running it, tracer or not
+CLOSE_TRACED = bool(close_traced())
+
+
 CASES = [
     ('values', [(0,), (1,), (4,)], {}),
     ('mixed', [(0,), (2,), (5,)], {}),
@@ -301,8 +327,8 @@ CASES = [
     ('frames', [(3,)], {}),
     ('traced', [(3,)], {}),
     ('recursive', [(0,), (1,), (3,)], {}),
-    ('traced_zip', [(3,)], {'xfail': 'a generator compiled into its loop, '
-                            'made real by tracing and dropped paused, is '
-                            'closed with no trace events, as after a break '
-                            'in a for loop over it'}),
+    ('traced_zip', [(3,)],
+     {'xfail': 'a generator compiled into its loop, made real by tracing and '
+               'dropped paused, is closed with no trace events, as after a '
+               'break in a for loop over it'} if CLOSE_TRACED else {}),
 ]

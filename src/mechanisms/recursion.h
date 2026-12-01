@@ -484,7 +484,15 @@ static inline bool
 test_recursive_levels(PsycoObject *po, vinfo_t *vts, int levels)
 {
     condition_code_t cc;
-    vinfo_t *vcount = psyco_get_field(po, vts, TSTATE_depth), *v;
+    vinfo_t *v;
+#if LE_HAS_RECURSION_REMAINING || LE_HAS_PY_RECURSION_REMAINING
+    /* the room left, compared in place: less than 'levels' is past it */
+    _Static_assert(sizeof(((PyThreadState *)0)->LE_RECURSION_COUNT) == 4,
+                   "LeJIT: the recursion count is compared as a 32-bit int");
+    cc = psyco_int32_below_in(
+        po, vts, offsetof(PyThreadState, LE_RECURSION_COUNT), levels);
+#else
+    vinfo_t *vcount = psyco_get_field(po, vts, TSTATE_depth);
     if (vcount == NULL)
         return false;
     v = integer_add_i(po, vcount, levels * LE_RECURSION_STEP, true);
@@ -493,6 +501,7 @@ test_recursive_levels(PsycoObject *po, vinfo_t *vts, int levels)
         return false;
     cc = count_over(po, v);
     vinfo_decref(v, po);
+#endif
     if (cc == CC_ERROR)
         return false;
     if (!runtime_condition_f(po, cc))

@@ -5,12 +5,13 @@
  * scans the stack conservatively and never moves a block, so compiled code
  * needs no maps of where it keeps them.
  *
- * Only the thread running compiled code holds compact instances, and only
- * between calls that may run Python code, which make every one in reach
- * real first (Objects/pobject.c:PsycoInstance_MakeReal); a collection
- * happens inside an allocation or gc.collect(), on that thread, so its
- * stack, from the stack pointer to the top of the stack it runs on (a
- * stack segment's, on one), is the only root besides other blocks.
+ * Only compiled code holds compact instances. Across a call that may run
+ * Python it holds them, counted (le_compact_holds); otherwise only the
+ * thread running compiled code holds any. A collection happens inside an
+ * allocation or gc.collect(), on that thread, so its stack, from the stack
+ * pointer to the top of the stack it runs on (a stack segment's, on one),
+ * is the only root besides other blocks, unless a frame holds compact
+ * instances across a call (collection_unsafe).
  *
  * A block holds references to real objects: its own real object once it
  * is made real, until compiled code holds no compact instance
@@ -26,6 +27,7 @@
 #include "Objects/pobject.h"
 #include "Objects/ptypeobject.h"
 #include "segments.h"
+#include "Python/frames.h"
 #include <gc.h>
 #include <gc_mark.h>
 #include <pthread.h>
@@ -39,8 +41,8 @@ static char *scanned_top = NULL; /* the stack top the collector scans */
 
 /* Dead references wait for gc.collect() or the gc functions that list
    objects, or until there are this many, when a pending call drops them:
-   it sets the eval breaker, which compiled code answers by making its
-   compact instances real (a call that may run Python) */
+   it sets the eval breaker, whose handler compiled code calls holding its
+   compact instances (a call that may run Python) */
 #define DROP_SOON 4096
 
 /* every block, hidden (GC_HIDE_POINTER) */
@@ -170,9 +172,9 @@ collection_event(GC_EventType event)
 
 /* gc.collect(), gc.get_objects(), gc.get_referrers() and gc.get_referents()
    collect the compact heap first, so that what only dead blocks held is
-   gone, as it is in CPython. No live block is in reach of them: they are
-   calls that may run Python code. They are wrapped once the program has
-   imported gc, as any program calling them has: importing it here would
+   gone, as it is in CPython. The listers first make real the live blocks
+   that compiled frames hold (before_lister). They are wrapped once the program
+   has imported gc, as any program calling them has: importing it here would
    run importlib's Python code, which LeJIT compiles, in every program. */
 static const char *const gc_listers[] = {"collect", "get_objects",
                                          "get_referrers", "get_referents"};
@@ -180,12 +182,24 @@ static const char *const gc_listers[] = {"collect", "get_objects",
 static PyMethodDef lister_defs[NLISTERS];
 static bool hooks_in = false;
 
+/* Before the functions that list objects (not gc.collect()), the compact
+   instances that compiled frames hold across the calls they are in are
+   made real, so that they are listed, and the real objects they refer to
+   have them as referrers, as in CPython. */
+static void
+before_lister(PyObject *original)
+{
+    if (strcmp(((PyCFunctionObject *)original)->m_ml->ml_name, "collect") != 0)
+        psyco_frames_compact_real();
+    le_compact_collect();
+}
+
 /* called as the original is, so that it sees its own arguments: it skips
    them, which a tuple made here would not be */
 static PyObject *
 lister_call(PyObject *original, PyObject *args, PyObject *kwargs)
 {
-    le_compact_collect();
+    before_lister(original);
     return PyObject_Call(original, args, kwargs);
 }
 
@@ -194,7 +208,7 @@ static PyObject *
 lister_fastcall(PyObject *original, PyObject *const *args, Py_ssize_t nargs,
                 PyObject *kwnames)
 {
-    le_compact_collect();
+    before_lister(original);
     return PyObject_Vectorcall(original, args, nargs, kwnames);
 }
 #endif
@@ -363,13 +377,31 @@ le_compact_collect_dead(void)
     dropping = false;
 }
 
+/* The collector's own frames lie where compiled code's frames were, and
+   any slot they leave unwritten still holds what that code put there:
+   often a block's address, which the collector would take for a root and
+   keep, with its real object and all that object keeps, until another
+   collection. This clears that part of the stack first. */
+#define STACK_CLEARED (16 * 1024)
+
+static __attribute__((noinline)) void
+clear_stack_below(void)
+{
+    char area[STACK_CLEARED];
+    memset(area, 0, sizeof(area));
+    /* the stores are kept, though nothing reads them */
+    __asm__ volatile("" : : "r"(area) : "memory");
+}
+
 DEFINEFN void
 le_compact_collect(void)
 {
     if (!heap_ready || dropping)
         return;
-    if (!collection_unsafe())
+    if (!collection_unsafe()) {
+        clear_stack_below();
         GC_gcollect();
+    }
     le_compact_collect_dead();
 }
 

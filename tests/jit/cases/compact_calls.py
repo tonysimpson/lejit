@@ -219,5 +219,8 @@ CASES = [
     ('cast_inside', "[(20,)]", {}),
     ('frame_sees', "[(20,)]", {}),
     ('tracer_sees', "[(10,)]", {}),
-    ('threads', "[(300,)]", {'objects': 'threads allocate as they are scheduled'}),
+    ('threads', "[(300,)]",
+     {'objects': 'threads allocate as they are scheduled',
+      'release_leaks': 'at this switch interval, what compiles during the '
+                       'rounds depends on the threads\' timing'}),
 ]
