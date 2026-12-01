@@ -3424,8 +3424,7 @@ has_compact(vinfo_t *v, int depth, bool virtuals)
     int i;
     if (v == NULL)
         return false;
-    if (PsycoInstance_IsCompact(v) ||
-        (virtuals && PsycoInstance_IsVirtual(v)))
+    if (PsycoInstance_IsCompact(v) || (virtuals && PsycoInstance_IsVirtual(v)))
         return true;
     if (depth < NESTED_WEIGHT_END)
         for (i = 0; i < v->array->count; i++)

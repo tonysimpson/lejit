@@ -519,9 +519,10 @@ PsycoInstance_MakeCompact(PsycoObject *po, vinfo_array_t *a);
    holds (compact.h), giving them; PsycoInstance_Release unmarks them
    after. A block another frame made, that frame holds across its own
    call. PsycoInstance_Given: the callee's frame, built, has made none of
-   the compact instances it is given; whether it is given any. PsycoInstance_AfterCall, after the
-   call: the compact instances the callee made real, made real here too,
-   with their classes forgotten; false on an error. */
+   the compact instances it is given; whether it is given any.
+   PsycoInstance_AfterCall, after the call: the compact instances the callee
+   made real, made real here too, with their classes forgotten; false on an
+   error. */
 EXTERNFN vinfo_array_t *
 PsycoInstance_Hold(PsycoObject *po, vinfo_array_t *args);
 EXTERNFN void

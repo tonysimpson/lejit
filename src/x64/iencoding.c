@@ -1605,7 +1605,7 @@ DEFINEVAR const reg_t psyco_vret_regs[LE_VRET_PARTS] = {
 /* last, after the value: the part holding the returning frame's mark,
    given with a compact instance (Objects/pobject.c:PsycoRegion_Adopt) */
 #define VR_MARK 4
-#define VR_OBJ 1     /* the part is an object; the caller owns it */
+#define VR_OBJ 1 /* the part is an object; the caller owns it */
 #define VR_NONNEG 2
 /* how many patterns a call site compiles before it makes the rest real */
 #define VR_SITE_PATTERNS 4
@@ -1860,9 +1860,8 @@ vr_intern(struct vr_walk *w)
         memcpy(sh->pflags, w->pflags, sizeof(sh->pflags));
         sh->made = vr_made(sh->items, &k, parts);
         sh->compact = w->compact;
-        sh->mark_part = k < w->count && w->items[k] == VR_MARK
-                            ? (int)w->items[k + 1]
-                            : -1;
+        sh->mark_part =
+            k < w->count && w->items[k] == VR_MARK ? (int)w->items[k + 1] : -1;
         vr_fast(sh);
         for (j = 0; j < LE_VRET_PARTS; j++) vinfo_xdecref(parts[j], NULL);
         pattern = vret_count;

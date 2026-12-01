@@ -666,7 +666,8 @@ le_compact_region_free(uintptr_t mark)
                 t->made[kept++] = t->made[i];
         t->nmade = kept;
     }
-    for (i = first; i < end; i++) GC_FREE(GC_REVEAL_POINTER(t->blocks[i].block));
+    for (i = first; i < end; i++)
+        GC_FREE(GC_REVEAL_POINTER(t->blocks[i].block));
     t->nblocks = first;
     while (region_nrefs > base) Py_DECREF(region_refs[--region_nrefs]);
 }
