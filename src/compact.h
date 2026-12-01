@@ -190,6 +190,7 @@ le_compact_pending_is_own(int (*func)(void *));
    reached, and the references they held dropped, as CPython's decrefs
    would at that instruction. */
 EXTERNVAR long le_compact_nzero;
+EXTERNVAR uintptr_t le_compact_zero_max;
 EXTERNFN void
 le_compact_link(uintptr_t w);
 EXTERNFN void

@@ -5466,12 +5466,40 @@ free_mark(PsycoObject *po)
     return m;
 }
 
+/* the word at 'address', read at run time */
+static vinfo_t *
+global_word(PsycoObject *po, void *address)
+{
+    vinfo_t *addr = vinfo_new(CompileTime_New((long)address));
+    vinfo_t *w = psyco_get_field_offset(po, addr, FMUT(DEF_ARRAY(long, 0)), 0);
+    vinfo_decref(addr, po);
+    return w;
+}
+
+/* the condition that block was made after the frame's mark */
+static condition_code_t
+made_after(PsycoObject *po, vinfo_t *block, vinfo_t *vmark)
+{
+    condition_code_t cc = CC_ERROR;
+    vinfo_t *meta, *seq;
+    meta = psyco_get_field_offset(po, block, FMUT(DEF_ARRAY(long, 0)),
+                                  offsetof(le_compact_t, meta));
+    if (meta == NULL)
+        return CC_ERROR;
+    seq = integer_urshift_i(po, meta, LE_COUNT_BITS);
+    if (seq != NULL)
+        cc = integer_cmp(po, seq, vmark, Py_GT | COMPARE_UNSIGNED);
+    vinfo_xdecref(seq, po);
+    vinfo_decref(meta, po);
+    return cc;
+}
+
 DEFINEFN
 bool
 PsycoInstance_Flush(PsycoObject *po)
 {
     vinfo_t *dropped[LE_DROPPED_MAX], *kept[LE_DROPPED_MAX];
-    vinfo_t *live_items[64], *vmark;
+    vinfo_t *live_items[64], *vmark = NULL;
     int k = po->pr.ndropped, nlive, i, j, n = 0;
     unsigned mine = po->pr.dropped_mine, kept_mine = 0;
     bool unlinked = po->pr.unlinked, deep = false, ok = true;
@@ -5500,17 +5528,42 @@ PsycoInstance_Flush(PsycoObject *po)
             kept_mine |= 1 << n;
         kept[n++] = dropped[i];
     }
+    vmark = free_mark(po);
     for (i = 0; i < n; i++) {
         cc = psyco_int16_nonzero_in(po, kept[i], offsetof(le_compact_t, meta));
         if (cc == CC_ERROR) {
             ok = false;
             goto done;
         }
-        if (runtime_condition_f(po, INVERT_CC(cc)))
-            goto free;
+        if (!runtime_condition_f(po, INVERT_CC(cc)))
+            continue;
+        /* one it didn't make goes only where made after the mark */
+        if (!((kept_mine >> i) & 1)) {
+            cc = made_after(po, kept[i], vmark);
+            if (cc == CC_ERROR) {
+                ok = false;
+                goto done;
+            }
+            if (!runtime_condition_t(po, cc))
+                continue;
+        }
+        goto free;
     }
-    if (unlinked) {
+    /* an unmarked frame owns no block: those listed are its callers' */
+    if (unlinked && !is_compiletime(vmark->source)) {
+        vinfo_t *top;
         cc = psyco_int32_nonzero_at(po, &le_compact_nzero);
+        if (cc == CC_ERROR) {
+            ok = false;
+            goto done;
+        }
+        if (runtime_condition_f(po, cc))
+            goto free;
+        top = global_word(po, &le_compact_zero_max);
+        cc = top == NULL
+                 ? CC_ERROR
+                 : integer_cmp(po, top, vmark, Py_GT | COMPARE_UNSIGNED);
+        vinfo_xdecref(top, po);
         if (cc == CC_ERROR) {
             ok = false;
             goto done;
@@ -5530,13 +5583,12 @@ free:
         vinfo_incref(live_items[i]);
         words->items[n + i] = live_items[i];
     }
-    vmark = free_mark(po);
     ok = psyco_generic_call(po, le_compact_free_dropped,
                             CfNoReturnValue | CfNoPython, "vlli", vmark,
                             (long)n, (long)nlive, words) != NULL;
-    vinfo_decref(vmark, po);
     array_delete(words, po);
 done:
+    vinfo_xdecref(vmark, po);
     for (i = 0; i < k; i++) block_release(po, dropped[i]);
     return ok;
 }

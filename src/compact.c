@@ -229,7 +229,7 @@ DEFINEVAR uintptr_t le_compact_zero_max = 0;
    freed: not scanned by the collector, so purged of what it or a region's
    free frees. The first zero_front were looked at by a frame that could
    not free them, made no later than le_compact_zero_max: a frame whose
-   mark is at least that skips them. le_compact_nzero counts them all. */
+   mark is at least that skips them. le_compact_nzero counts the others. */
 typedef struct {
     le_compact_t *block;
     thread_blocks_t *owner;
@@ -240,7 +240,7 @@ static size_t zero_n = 0, zero_front = 0, zero_cap = 0;
 static void
 zero_sync(void)
 {
-    le_compact_nzero = (long)zero_n;
+    le_compact_nzero = (long)(zero_n - zero_front);
 }
 
 static void
