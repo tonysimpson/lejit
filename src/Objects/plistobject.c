@@ -104,10 +104,6 @@ PsycoList_IsVirtual(vinfo_t *v)
 PSY_INLINE vinfo_t *
 PsycoList_NEW(int size);
 
-#define CLIST_word FMUT(DEF_ARRAY(long, 0))
-#define CLIST_SIZE offsetof(le_compact_list_t, size)
-#define CLIST_ALLOCATED offsetof(le_compact_list_t, allocated)
-#define CLIST_ITEMS offsetof(le_compact_list_t, items)
 /* the most items a virtual list made compact passes in one call */
 #define CLIST_WORDS_MAX 64
 
@@ -224,65 +220,6 @@ clist_past(PsycoObject *po, vinfo_t *v, vinfo_t *i)
     cc = integer_cmp(po, i, size, Py_GE | COMPARE_UNSIGNED);
     vinfo_decref(size, po);
     return cc;
-}
-
-static vinfo_t *
-clist_word(PsycoObject *po, vinfo_t *v, vinfo_t *i)
-{
-    vinfo_t *w, *items = clist_field(po, v, CLIST_ITEMS);
-    if (items == NULL)
-        return NULL;
-    w = psyco_get_field_array(po, items, CLIST_word, i);
-    vinfo_decref(items, po);
-    return w;
-}
-
-/* item i of compact list v, of layout l, in bounds: a new reference */
-static vinfo_t *
-clist_read(PsycoObject *po, vinfo_t *v, le_layout_t *l, vinfo_t *i)
-{
-    int kind = LE_LIST_KIND(l), repeated = LE_LIST_REPEATED(kind);
-    vinfo_t *w;
-    switch (repeated) {
-        case LE_SLOT_NONE:
-        case LE_SLOT_TRUE:
-        case LE_SLOT_FALSE:
-            return PsycoCompact_KindValue(po, v, repeated, NULL);
-    }
-#if ALL_CHECKS
-    /* checked builds: the item checked as compiled code reads it
-       (compact.h:le_verify_item) */
-    if (psyco_generic_call(po, le_verify_item, CfNoReturnValue | CfNoPython,
-                           "vvl", v->array->items[iCOMPACT_BLOCK], i,
-                           (long)"list item read") == NULL)
-        return NULL;
-#endif
-    if (repeated >= 0) {
-        kind = repeated;
-        w = clist_field(po, v, CLIST_ITEMS);
-    }
-    else
-        w = clist_word(po, v, i);
-    if (w == NULL)
-        return NULL;
-    /* an empty list's, compiled where the bounds are tested at run time,
-       is never read */
-    return PsycoCompact_KindValue(
-        po, v, kind == LE_LIST_EMPTY ? LE_LIST_OBJECT : kind, w);
-}
-
-static vinfo_t *
-clist_item(PsycoObject *po, vinfo_t *v, le_layout_t *l, vinfo_t *i)
-{
-    condition_code_t cc = clist_past(po, v, i);
-    if (cc == CC_ERROR)
-        return NULL;
-    if (runtime_condition_f(po, cc)) {
-        PycException_SetString(po, PyExc_IndexError, LE_MSG_LIST_INDEX_RANGE);
-        return NULL;
-    }
-    assert_nonneg(i);
-    return clist_read(po, v, l, i);
 }
 
 /* Before the list's check, what a store of v into a compact list writes:
@@ -487,15 +424,6 @@ PsycoList_Block(PsycoObject *po, vinfo_t *v, le_layout_t **pl)
     return PsycoCompact_Check(po, v, pl);
 }
 
-DEFINEFN vinfo_t *
-PsycoList_Size(PsycoObject *po, vinfo_t *v)
-{
-    vinfo_t *size = clist_field(po, v, CLIST_SIZE);
-    if (size != NULL)
-        assert_nonneg(size);
-    return size;
-}
-
 /* compact list v of layout l, a new compact list made by 'fn' of 'args'
    (the block's then made from what the format gives), of 'layout' */
 static vinfo_t *
@@ -608,7 +536,7 @@ PsycoList_Unpack(PsycoObject *po, vinfo_t *list, int n, vinfo_array_t *out)
     live = PsycoCompact_Check(po, list, &l);
     if (live <= 0)
         return live;
-    size = clist_field(po, list, CLIST_SIZE);
+    size = psyco_length(po, list, l);
     if (size == NULL)
         return -1;
     cc = integer_cmp_i(po, size, n, Py_NE);
@@ -619,7 +547,7 @@ PsycoList_Unpack(PsycoObject *po, vinfo_t *list, int n, vinfo_array_t *out)
         return 0; /* CPython's error, from the list made real */
     for (i = 0; i < n; i++) {
         vinfo_t *vi = vinfo_new(CompileTime_New(i));
-        out->items[i] = clist_read(po, list, l, vi);
+        out->items[i] = psyco_load_item(po, list, l, vi);
         vinfo_decref(vi, po);
         if (out->items[i] == NULL)
             return -1;
@@ -1105,13 +1033,9 @@ plist_item(PsycoObject *po, vinfo_t *a, vinfo_t *i)
         !PsycoList_Compact(po, a))
         return NULL;
     if (PsycoInstance_IsCompact(a)) {
-        le_layout_t *l;
-        switch (PsycoCompact_Check(po, a, &l)) {
-            case 1:
-                return clist_item(po, a, l, i);
-            case -1:
-                return NULL;
-        }
+        result = psyco_item(po, a, i, LE_MSG_LIST_INDEX_RANGE);
+        if (result != PSYCO_ITEM_REAL)
+            return result;
     }
     vlen = psyco_get_field(po, a, VAR_size);
     if (vlen == NULL)

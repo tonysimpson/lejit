@@ -1663,12 +1663,12 @@ static const char *const reduce_names[REDUCES] = {"sum", "min", "max", "any",
 /* the builtins themselves, which a compact list's iterator is given */
 static PyObject *reduce_fn[REDUCES];
 
-/* the condition that compact list x is empty */
+/* the condition that compact list x, of layout l, is empty */
 static condition_code_t
-list_empty(PsycoObject *po, vinfo_t *x)
+list_empty(PsycoObject *po, vinfo_t *x, le_layout_t *l)
 {
     condition_code_t cc;
-    vinfo_t *size = PsycoList_Size(po, x);
+    vinfo_t *size = psyco_length(po, x, l);
     if (size == NULL)
         return CC_ERROR;
     cc = integer_cmp_i(po, size, 0, Py_EQ);
@@ -1710,7 +1710,7 @@ list_reduce(PsycoObject *po, int which, vinfo_t *x)
             return w == NULL ? NULL : PsycoBool_FROM_WORD(w);
         case REDUCE_SUM:
             if (kind == LE_LIST_FLOAT) {
-                cc = list_empty(po, x);
+                cc = list_empty(po, x, l);
                 if (cc == CC_ERROR)
                     return NULL;
                 if (runtime_condition_f(po, cc))
@@ -1745,7 +1745,7 @@ list_reduce(PsycoObject *po, int which, vinfo_t *x)
         default:
             if (kind != LE_LIST_INT && kind != LE_LIST_FLOAT)
                 break;
-            cc = list_empty(po, x);
+            cc = list_empty(po, x, l);
             if (cc == CC_ERROR)
                 return NULL;
             if (runtime_condition_f(po, cc))

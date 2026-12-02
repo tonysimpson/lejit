@@ -562,8 +562,7 @@ PsycoInstance_Shared(vinfo_array_t *a);
    where pl isn't NULL), 0 where it has and v is now real, or -1 to promote or
    on an error. PsycoCompact_Layout: v's layout as last checked, promoted, with
    no check: 1, 0 where too many were seen there, -1 as above.
-   PsycoCompact_Slot: slot s of v, of layout l, set, read just after a
-   check, a new reference; NULL on an error. PsycoCompact_Settle: virtual
+   PsycoCompact_Settle: virtual
    v made compact where it is a tuple of a length a layout has (a tuple
    of length 1 to LE_LAYOUT_SLOTS_MAX), else real; false on an error.
    PsycoCompact_RawKind: the raw kind v is kept in, LE_SLOT_INT (a
@@ -588,8 +587,38 @@ PsycoInstance_Shared(vinfo_array_t *a);
    PsycoCompact_Link: that count, in compiled code, of compact block word
    w (tagged); false on an error. */
 #define iCOMPACT_BLOCK (iOB_TYPE + 3)
+/* a compact list's block's words (compact.h:le_compact_list_t) */
+#define CLIST_word FMUT(DEF_ARRAY(long, 0))
+#define CLIST_SIZE offsetof(le_compact_list_t, size)
+#define CLIST_ALLOCATED offsetof(le_compact_list_t, allocated)
+#define CLIST_ITEMS offsetof(le_compact_list_t, items)
 #define iCOMPACT_LAYOUT (iOB_TYPE + 4)
 #define iCOMPACT_LENDER (iOB_TYPE + 5)
+/* The storage engine in compiled code: the one way compiled code reads a
+   compact value's parts, whatever its type (compact.h:le_storage_t).
+   psyco_form: whether v is virtual, compact or real, as the compiler
+   knows it now. For a compact 'holder' of layout l, just after its check
+   (PsycoCompact_Check): psyco_load_slot, slot s of its fixed part, in its
+   kind (a raw int or float a virtual of its word), or COMPACT_UNSET
+   ((vinfo_t *)1) where it isn't set; psyco_length, how many items it has
+   (a tuple's slots, a list's variable part), a new reference;
+   psyco_load_item, item i of them, i in their bounds. psyco_item: the
+   check, the bounds (an IndexError of message 'range' outside them) and
+   item i, or PSYCO_ITEM_REAL where C code made the holder real, which it
+   now is, for the caller's real path. Each a new reference, NULL on an
+   error. */
+typedef enum { PSYCO_VIRTUAL, PSYCO_COMPACT, PSYCO_REAL } psyco_form_t;
+#define PSYCO_ITEM_REAL ((vinfo_t *)2)
+EXTERNFN psyco_form_t
+psyco_form(vinfo_t *v);
+EXTERNFN vinfo_t *
+psyco_load_slot(PsycoObject *po, vinfo_t *holder, le_layout_t *l, int s);
+EXTERNFN vinfo_t *
+psyco_length(PsycoObject *po, vinfo_t *holder, le_layout_t *l);
+EXTERNFN vinfo_t *
+psyco_load_item(PsycoObject *po, vinfo_t *holder, le_layout_t *l, vinfo_t *i);
+EXTERNFN vinfo_t *
+psyco_item(PsycoObject *po, vinfo_t *holder, vinfo_t *i, const char *range);
 /* PsycoCompact_New: a new compact instance of the run-time 'block'
    (taken) of 'layout', made by the frame, as PsycoCompact_Become leaves
    one */
@@ -602,8 +631,6 @@ EXTERNFN int
 PsycoCompact_Check(PsycoObject *po, vinfo_t *v, le_layout_t **pl);
 EXTERNFN int
 PsycoCompact_Layout(PsycoObject *po, vinfo_t *v, le_layout_t **pl);
-EXTERNFN vinfo_t *
-PsycoCompact_Slot(PsycoObject *po, vinfo_t *v, le_layout_t *l, int s);
 EXTERNFN bool
 PsycoCompact_Settle(PsycoObject *po, vinfo_t *v);
 /* PsycoCompact_Settle at a loop head, past the last place a replay can

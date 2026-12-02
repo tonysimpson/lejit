@@ -119,7 +119,10 @@ typedef struct {
     uintptr_t raw;
     int32_t id_taken;
     unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
-    bool objects; /* whether a slot of the fixed part is an object's */
+    bool objects;  /* whether a slot of the fixed part is an object's */
+    uint32_t refs; /* the fixed part's object slots, bit s for slot s */
+    bool var_refs; /* whether its variable part's words are objects' */
+    int32_t nset;  /* how many of the fixed part's slots are set */
     uint32_t next[LE_LAYOUT_SLOTS_MAX][LE_SLOT_KINDS];
     const le_storage_t *storage;
     const le_block_ops_t *ops;

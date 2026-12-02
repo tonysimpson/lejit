@@ -54,15 +54,12 @@ PsycoList_Unpack(PsycoObject *po, vinfo_t *list, int n, vinfo_array_t *out);
 /* Builtins on compact lists. PsycoList_Block: whether v, a virtual list
    made compact first, is a compact list C code hasn't made real: 1, *pl
    its layout; 0 where it isn't, or is now real; -1 on an error.
-   For such a v of layout l: PsycoList_Size, its size, a new reference;
-   PsycoList_Copy, list(v), a new compact list; PsycoList_Sorted,
-   sorted(v), a new compact list, where its items sort by their raw words,
-   else VINFO_OK; PsycoList_SortedReal, sorted(v) of any items, a new real
-   list, v left compact. NULL on an error. */
+   For such a v of layout l: PsycoList_Copy, list(v), a new compact list;
+   PsycoList_Sorted, sorted(v), a new compact list, where its items sort by
+   their raw words, else VINFO_OK; PsycoList_SortedReal, sorted(v) of any
+   items, a new real list, v left compact. NULL on an error. */
 EXTERNFN int
 PsycoList_Block(PsycoObject *po, vinfo_t *v, le_layout_t **pl);
-EXTERNFN vinfo_t *
-PsycoList_Size(PsycoObject *po, vinfo_t *v);
 EXTERNFN vinfo_t *
 PsycoList_Copy(PsycoObject *po, vinfo_t *v, le_layout_t *l);
 EXTERNFN vinfo_t *

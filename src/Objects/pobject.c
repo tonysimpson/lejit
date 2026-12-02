@@ -961,8 +961,6 @@ tuple_compact(PsycoObject *po, vinfo_t *v);
 #define COMPACT_REAL ((vinfo_t *)2)  /* made real: the real object's path */
 static vinfo_t *
 compact_load(PsycoObject *po, vinfo_t *obj, int s);
-static vinfo_t *
-slot_read(PsycoObject *po, vinfo_t *obj, le_layout_t *l, int s);
 static int
 compact_store(PsycoObject *po, vinfo_t *obj, PyObject *name, int s,
               vinfo_t *v);
@@ -4292,13 +4290,6 @@ PsycoCompact_Layout(PsycoObject *po, vinfo_t *v, le_layout_t **pl)
 
 DEFINEFN
 vinfo_t *
-PsycoCompact_Slot(PsycoObject *po, vinfo_t *v, le_layout_t *l, int s)
-{
-    return slot_read(po, v, l, s);
-}
-
-DEFINEFN
-vinfo_t *
 PsycoCompact_LenderOf(vinfo_t *holder)
 {
     vinfo_t *lender = holder->array->count > iCOMPACT_LENDER
@@ -4509,15 +4500,25 @@ compact_load(PsycoObject *po, vinfo_t *obj, int s)
         return COMPACT_REAL;
     if (s < 0 || s >= l->nslots)
         return COMPACT_UNSET;
-    return slot_read(po, obj, l, s);
+    return psyco_load_slot(po, obj, l, s);
 }
 
-/* slot s of compact instance obj, of layout l, read: its value, or
-   COMPACT_UNSET where it isn't set; NULL on an error */
-static vinfo_t *
-slot_read(PsycoObject *po, vinfo_t *obj, le_layout_t *l, int s)
+/*** The storage engine in compiled code (pobject.h:psyco_form) ***/
+
+DEFINEFN
+psyco_form_t
+psyco_form(vinfo_t *v)
 {
-    vinfo_t *block = obj->array->items[iCOMPACT_BLOCK], *w = NULL;
+    if (PsycoInstance_IsCompact(v))
+        return PSYCO_COMPACT;
+    return is_virtualtime(v->source) ? PSYCO_VIRTUAL : PSYCO_REAL;
+}
+
+DEFINEFN
+vinfo_t *
+psyco_load_slot(PsycoObject *po, vinfo_t *holder, le_layout_t *l, int s)
+{
+    vinfo_t *block = holder->array->items[iCOMPACT_BLOCK], *w = NULL;
     int kind = l->kinds[s];
 #if ALL_CHECKS
     if (kind != LE_SLOT_UNSET && !verify_slot(po, block, s, "slot read"))
@@ -4539,7 +4540,129 @@ slot_read(PsycoObject *po, vinfo_t *obj, le_layout_t *l, int s)
             if (w == NULL)
                 return NULL;
     }
-    return PsycoCompact_KindValue(po, obj, kind, w);
+    return PsycoCompact_KindValue(po, holder, kind, w);
+}
+
+/* a field of a compact list's block, a word */
+static vinfo_t *
+clist_field(PsycoObject *po, vinfo_t *holder, long offset)
+{
+    return psyco_get_field_offset(po, holder->array->items[iCOMPACT_BLOCK],
+                                  CLIST_word, offset);
+}
+
+DEFINEFN
+vinfo_t *
+psyco_length(PsycoObject *po, vinfo_t *holder, le_layout_t *l)
+{
+    vinfo_t *size;
+    if (l->storage->slots)
+        return vinfo_new(CompileTime_New(l->nslots));
+    size = clist_field(po, holder, CLIST_SIZE);
+    if (size != NULL)
+        assert_nonneg(size);
+    return size;
+}
+
+/* the one kind of every slot of layout l, or -1 where they differ */
+static int
+slots_kind(le_layout_t *l)
+{
+    int s;
+    for (s = 1; s < l->nslots; s++)
+        if (l->kinds[s] != l->kinds[0])
+            return -1;
+    return l->nslots > 0 ? l->kinds[0] : -1;
+}
+
+DEFINEFN
+vinfo_t *
+psyco_load_item(PsycoObject *po, vinfo_t *holder, le_layout_t *l, vinfo_t *i)
+{
+    vinfo_t *block = holder->array->items[iCOMPACT_BLOCK], *w, *items;
+    int kind, repeated;
+    if (l->storage->slots) {
+        /* a tuple: its fixed part */
+        if (is_compiletime(i->source))
+            return psyco_load_slot(po, holder, l,
+                                   (int)CompileTime_Get(i->source)->value);
+        kind = slots_kind(l);
+        switch (kind) {
+            case LE_SLOT_NONE:
+            case LE_SLOT_TRUE:
+            case LE_SLOT_FALSE:
+                return PsycoCompact_KindValue(po, holder, kind, NULL);
+            case LE_SLOT_OBJECT:
+            case LE_SLOT_INT:
+                w = psyco_get_field_array(
+                    po, block,
+                    FMUT(DEF_ARRAY(long, offsetof(le_compact_t, slots))), i);
+                return w == NULL ? NULL
+                                 : PsycoCompact_KindValue(po, holder, kind, w);
+        }
+        /* items of several kinds: each boxed as C code would */
+        return psyco_generic_call(po, le_compact_item,
+                                  CfCommonNewRefPyObject | CfNoPython, "vv",
+                                  block, i);
+    }
+    /* a list: its variable part */
+    kind = LE_LIST_KIND(l);
+    repeated = LE_LIST_REPEATED(kind);
+    switch (repeated) {
+        case LE_SLOT_NONE:
+        case LE_SLOT_TRUE:
+        case LE_SLOT_FALSE:
+            return PsycoCompact_KindValue(po, holder, repeated, NULL);
+    }
+#if ALL_CHECKS
+    /* checked builds: the item checked as compiled code reads it
+       (compact.h:le_verify_item) */
+    if (psyco_generic_call(po, le_verify_item, CfNoReturnValue | CfNoPython,
+                           "vvl", block, i, (long)"list item read") == NULL)
+        return NULL;
+#endif
+    if (repeated >= 0) {
+        kind = repeated;
+        w = clist_field(po, holder, CLIST_ITEMS);
+    }
+    else {
+        items = clist_field(po, holder, CLIST_ITEMS);
+        if (items == NULL)
+            return NULL;
+        w = psyco_get_field_array(po, items, CLIST_word, i);
+        vinfo_decref(items, po);
+    }
+    if (w == NULL)
+        return NULL;
+    /* an empty list's, compiled where the bounds are tested at run time,
+       is never read */
+    return PsycoCompact_KindValue(
+        po, holder, kind == LE_LIST_EMPTY ? LE_LIST_OBJECT : kind, w);
+}
+
+DEFINEFN
+vinfo_t *
+psyco_item(PsycoObject *po, vinfo_t *holder, vinfo_t *i, const char *range)
+{
+    le_layout_t *l;
+    condition_code_t cc;
+    vinfo_t *size;
+    int r = compact_check(po, holder, &l);
+    if (r <= 0)
+        return r < 0 ? NULL : PSYCO_ITEM_REAL;
+    size = psyco_length(po, holder, l);
+    if (size == NULL)
+        return NULL;
+    cc = integer_cmp(po, i, size, Py_GE | COMPARE_UNSIGNED);
+    vinfo_decref(size, po);
+    if (cc == CC_ERROR)
+        return NULL;
+    if (runtime_condition_f(po, cc)) {
+        PycException_SetString(po, PyExc_IndexError, range);
+        return NULL;
+    }
+    assert_nonneg(i);
+    return psyco_load_item(po, holder, l, i);
 }
 
 /* a compact slot no longer holds 'old', whose reference it held */
