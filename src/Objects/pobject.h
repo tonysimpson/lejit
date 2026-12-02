@@ -550,6 +550,23 @@ EXTERNFN bool
 PsycoInstance_Given(PsycoObject *po);
 EXTERNFN bool
 PsycoInstance_AfterCall(PsycoObject *po, vinfo_array_t *args);
+/* A C call that may run Python, given no compact instance, holds the
+   frame's without marking them (codegen.c:generic_call): a reader of the
+   frame's locals marks every block in its map held first
+   (PsycoInstance_DirectHold, from frames.c:slot_locals, which then notes
+   it in the frame's slot), and only after a call so noted does compiled
+   code unmark the blocks it made and take back the reader's count in
+   le_compact_link_holds (PsycoInstance_Unmark; false on an error) and run
+   PsycoInstance_AfterCall. PsycoInstance_HasCompact: whether v is or holds
+   a compact instance. PsycoInstance_DirectHold: every block v is or holds,
+   read from a frame's map with its stack at 'data', marked held; whether
+   there is one. */
+EXTERNFN bool
+PsycoInstance_Unmark(PsycoObject *po);
+EXTERNFN bool
+PsycoInstance_HasCompact(vinfo_t *v);
+EXTERNFN bool
+PsycoInstance_DirectHold(vinfo_t *v, char *data);
 /* Freeing blocks at once (compact.h: le_compact_free_dropped).
    PsycoInstance_Dropped: compact instance v's last reference in the
    compiler went, noted in pr.dropped where the frame could free it; as

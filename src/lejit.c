@@ -16,6 +16,7 @@ static void
 initialize_all_files(void)
 {
     psyco_processor_init();
+    le_signals_init();
     psyco_compiler_init();
     psyco_codegen_init();
     psyco_pycompiler_init();

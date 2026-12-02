@@ -10,6 +10,8 @@
 EXTERNFN void
 psyco_processor_init(void); /* x64/iprocessor.c */
 EXTERNFN void
+le_signals_init(void); /* segments.c */
+EXTERNFN void
 psyco_compiler_init(void); /* vcompiler.c */
 EXTERNFN void
 psyco_codegen_init(void); /* codegen.c */
