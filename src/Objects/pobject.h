@@ -606,7 +606,11 @@ PsycoInstance_Shared(vinfo_array_t *a);
    check, the bounds (an IndexError of message 'range' outside them) and
    item i, or PSYCO_ITEM_REAL where C code made the holder real, which it
    now is, for the caller's real path. Each a new reference, NULL on an
-   error. */
+   error. psyco_store_slot: v stored into slot s of the fixed part of
+   compact instance 'holder', of layout l, just after its check, in the
+   slot's kind, else as its own kind into an unset slot, else as an object
+   (each a move to the layout with the slot so), its old word let go;
+   false on an error. */
 typedef enum { PSYCO_VIRTUAL, PSYCO_COMPACT, PSYCO_REAL } psyco_form_t;
 #define PSYCO_ITEM_REAL ((vinfo_t *)2)
 EXTERNFN psyco_form_t
@@ -619,6 +623,9 @@ EXTERNFN vinfo_t *
 psyco_load_item(PsycoObject *po, vinfo_t *holder, le_layout_t *l, vinfo_t *i);
 EXTERNFN vinfo_t *
 psyco_item(PsycoObject *po, vinfo_t *holder, vinfo_t *i, const char *range);
+EXTERNFN bool
+psyco_store_slot(PsycoObject *po, vinfo_t *holder, le_layout_t *l, int s,
+                 vinfo_t *v);
 /* PsycoCompact_New: a new compact instance of the run-time 'block'
    (taken) of 'layout', made by the frame, as PsycoCompact_Become leaves
    one */

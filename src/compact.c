@@ -1156,6 +1156,20 @@ slot_value(int kind, uintptr_t w, le_fill_t *f)
     return value;
 }
 
+/* st's put of 'value' as part i of face 'obj': an instance's and a
+   tuple's called directly, so that they are inlined */
+static inline int
+face_put(const le_storage_t *st, PyObject *obj, Py_ssize_t i, PyObject *value)
+{
+    if (st == &instance_storage)
+        return le_instance_fill(obj, i, value);
+    if (st == &tuple_storage) {
+        PyTuple_SET_ITEM(obj, i, value);
+        return 0;
+    }
+    return st->put(obj, i, value);
+}
+
 /* The face of block b, of layout l, given b's parts: each slot that is
    one, in the order it was set, then each item, a repeat's value made once
    and given as many times, as CPython's list holds one object n times.
@@ -1182,7 +1196,7 @@ face_fill(le_compact_t *b, le_layout_t *l, PyObject *obj, le_fill_t *f)
                 do s++;
                 while (!LE_SLOT_SET(l, s));
             value = slot_value(l->kinds[s], b->slots[s], f);
-            r = value == NULL ? -1 : st->put(obj, s, value);
+            r = value == NULL ? -1 : face_put(st, obj, s, value);
         }
         if (nruns > 1 && run[1].times > 0) {
             PyObject *value =
@@ -1190,7 +1204,7 @@ face_fill(le_compact_t *b, le_layout_t *l, PyObject *obj, le_fill_t *f)
             r = value == NULL ? -1 : 0;
             for (i = 0; r == 0 && i < run[1].times; i++) {
                 Py_INCREF(value);
-                r = st->put(obj, i, value);
+                r = face_put(st, obj, i, value);
             }
             Py_XDECREF(value);
         }
@@ -1198,7 +1212,7 @@ face_fill(le_compact_t *b, le_layout_t *l, PyObject *obj, le_fill_t *f)
             for (i = 0; r == 0 && i < run[1].n; i++) {
                 PyObject *value =
                     slot_value(RUN_KIND(&run[1], i), run[1].words[i], f);
-                r = value == NULL ? -1 : st->put(obj, i, value);
+                r = value == NULL ? -1 : face_put(st, obj, i, value);
             }
         if (r == 0 && st->done != NULL)
             st->done(obj);
@@ -1213,7 +1227,7 @@ face_fill(le_compact_t *b, le_layout_t *l, PyObject *obj, le_fill_t *f)
                 filled_drop(run[1].words[i]);
     }
     var_release(b, l);
-    memset(b->slots, 0, l->nslots * sizeof(uintptr_t));
+    for (s = 0; s < l->nslots; s++) b->slots[s] = 0;
     return r;
 }
 
@@ -1453,6 +1467,13 @@ static void __attribute__((noinline))
 free_holding(le_compact_t *c, le_layout_t *l)
 {
     size_t i, base = early_nrefs;
+    if (l->ops == NULL && l->refs == 0 && !l->var_refs && !l->reserved) {
+        /* holding only its variable part's arrays (a list of raw items) */
+        LE_VERIFY(le_verify_free(c, "free"));
+        var_release(c, l);
+        block_release(c, block_size(l));
+        return;
+    }
     if (l->ops != NULL)
         early_ref((PyObject *)((uintptr_t)c | LE_COMPACT_TAG));
     else
@@ -1491,20 +1512,13 @@ le_compact_free(le_compact_t *c)
         return;
     }
     l = LAYOUT_OF(c);
-    if (l->raw != 0) {
-        /* holding nothing: no walk, nothing to let go */
-        LE_VERIFY(le_verify_free(c, "free"));
-        block_release(c, l->raw);
+    if (l->raw == 0) {
+        free_holding(c, l);
         return;
     }
-    if (l->refs == 0 && !l->var_refs && !l->reserved && l->ops == NULL) {
-        /* holding only its variable part's arrays (a list of raw items) */
-        LE_VERIFY(le_verify_free(c, "free"));
-        var_release(c, l);
-        block_release(c, block_size(l));
-        return;
-    }
-    free_holding(c, l);
+    /* holding nothing: no walk, nothing to let go */
+    LE_VERIFY(le_verify_free(c, "free"));
+    block_release(c, l->raw);
 }
 
 /*** Compact lists ***/

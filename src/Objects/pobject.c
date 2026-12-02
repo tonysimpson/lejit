@@ -4730,12 +4730,9 @@ static int
 compact_store_into(PsycoObject *po, vinfo_t *obj, PyObject *name, int s,
                    vinfo_t *v)
 {
-    vinfo_t *block = obj->array->items[iCOMPACT_BLOCK], *word, *old, *r;
-    bool compact = PsycoInstance_IsCompact(v), ok;
+    vinfo_t *r;
     le_layout_t *l;
-    int kind, vkind;
     int known = compact_check(po, obj, &l);
-    word = NULL;
     if (known < 0)
         return -1;
     if (known == 0 || s >= l->nslots) {
@@ -4747,6 +4744,18 @@ compact_store_into(PsycoObject *po, vinfo_t *obj, PyObject *name, int s,
                                (long)name, v);
         return r == NULL ? -1 : 0;
     }
+    return psyco_store_slot(po, obj, l, s, v) ? 0 : -1;
+}
+
+DEFINEFN
+bool
+psyco_store_slot(PsycoObject *po, vinfo_t *holder, le_layout_t *l, int s,
+                 vinfo_t *v)
+{
+    vinfo_t *block = holder->array->items[iCOMPACT_BLOCK];
+    vinfo_t *word = NULL, *old, *r;
+    bool compact = PsycoInstance_IsCompact(v), ok;
+    int kind, vkind;
     kind = l->kinds[s];
     vkind = compact ? LE_SLOT_OBJECT : slot_kind(po, v, &word);
     if (vkind != LE_SLOT_OBJECT && (kind == vkind || kind == LE_SLOT_UNSET)) {
@@ -4756,42 +4765,42 @@ compact_store_into(PsycoObject *po, vinfo_t *obj, PyObject *name, int s,
                 word == NULL || psyco_put_field_offset(po, block, COMPACT_word,
                                                        COMPACT_SLOT(s), word);
         else
-            ok = compact_transition(po, obj, l, s, vkind, word);
+            ok = compact_transition(po, holder, l, s, vkind, word);
         if (word != NULL)
             vinfo_decref(word, po);
-        return ok ? 0 : -1;
+        return ok;
     }
     if (vkind != LE_SLOT_OBJECT && word != NULL)
         vinfo_decref(word, po);
     if (!compact && !compute_vinfo(v, po))
-        return -1;
+        return false;
     word = compact ? integer_add_i(po, v->array->items[iCOMPACT_BLOCK],
                                    LE_COMPACT_TAG, true)
                    : (vinfo_incref(v), v);
     if (word == NULL)
-        return -1;
+        return false;
     if (!compact)
         consume_reference(po, word);
     else if (!PsycoCompact_Link(po, word)) {
         vinfo_decref(word, po);
-        return -1;
+        return false;
     }
     if (kind != LE_SLOT_OBJECT) {
         /* an unset or raw slot takes an object: its old word holds no
            reference */
-        ok = compact_transition(po, obj, l, s, LE_SLOT_OBJECT, word);
+        ok = compact_transition(po, holder, l, s, LE_SLOT_OBJECT, word);
         vinfo_decref(word, po);
-        return ok ? 0 : -1;
+        return ok;
     }
     /* the old word's block may be freed, and what it alone held */
     if (!PsycoCompact_OwnBorrowed(po, NULL)) {
         vinfo_decref(word, po);
-        return -1;
+        return false;
     }
     old = psyco_get_field_offset(po, block, COMPACT_word, COMPACT_SLOT(s));
     if (old == NULL) {
         vinfo_decref(word, po);
-        return -1;
+        return false;
     }
     ok =
         psyco_put_field_offset(po, block, COMPACT_word, COMPACT_SLOT(s), word);
@@ -4800,16 +4809,25 @@ compact_store_into(PsycoObject *po, vinfo_t *obj, PyObject *name, int s,
                                 CfNoReturnValue | CfNoPython, "v", old)
            : NULL;
     vinfo_decref(old, po);
-    return r == NULL ? -1 : 0;
+    return r != NULL;
+}
+
+/* le_instance_fill into obj's dict: kept apart, so that the common store
+   into managed values saves no registers */
+static int __attribute__((noinline))
+instance_fill_dict(PyObject *obj, Py_ssize_t s, PyObject *value)
+{
+    int r =
+        cimpl_instance_dict_set(obj, layout_name(Py_TYPE(obj), (int)s), value);
+    Py_DECREF(value);
+    return r;
 }
 
 DEFINEFN int
 le_instance_fill(PyObject *obj, Py_ssize_t s, PyObject *value)
 {
-    PyTypeObject *tp = Py_TYPE(obj);
-    int r;
 #if LE_MANAGED_VALUES
-    if (has_managed_values(tp)) {
+    if (has_managed_values(Py_TYPE(obj))) {
         PyObject **values = instance_values(obj);
         if (values != NULL) {
             values[s] = value;
@@ -4818,9 +4836,7 @@ le_instance_fill(PyObject *obj, Py_ssize_t s, PyObject *value)
         }
     }
 #endif
-    r = cimpl_instance_dict_set(obj, layout_name(tp, (int)s), value);
-    Py_DECREF(value);
-    return r;
+    return instance_fill_dict(obj, s, value);
 }
 
 /* The loop-head rule: what keeps growing from one pass to the next leaves
