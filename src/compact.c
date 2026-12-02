@@ -1555,6 +1555,20 @@ static PyObject *
 slot_value(int kind, uintptr_t w, to_fill_t **stack, Py_ssize_t *n,
            Py_ssize_t *cap);
 
+/* what an object word of block b, made real, held, which b lets go of: a
+   real object's reference, or a link to b itself, which its real object
+   now holds, so that a block that refers to itself can go once nothing
+   else does. A link to another block stays counted: a frame may hold that
+   one, read from the slot, and the count keeps it from being forgotten. */
+static void
+filled_drop(void *b, uintptr_t w)
+{
+    if (!(w & LE_COMPACT_TAG))
+        Py_DECREF((PyObject *)w);
+    else if (w - LE_COMPACT_TAG == (uintptr_t)b)
+        le_compact_unlink(w);
+}
+
 /* list_fill of a repeat list: its value made once, as CPython's list
    holds one object n times */
 static int
@@ -1585,8 +1599,8 @@ repeat_fill(le_compact_list_t *b, le_layout_t *l, PyListObject *obj,
     Py_DECREF(value);
     b->value = 0;
     b->size = 0;
-    if (kind == LE_SLOT_OBJECT && !(w & LE_COMPACT_TAG))
-        Py_DECREF((PyObject *)w);
+    if (kind == LE_SLOT_OBJECT)
+        filled_drop(b, w);
     return 0;
 }
 
@@ -1623,13 +1637,12 @@ list_fill(le_compact_list_t *b, le_layout_t *l, PyListObject *obj,
         }
         obj->ob_item[i] = value;
         ((PyVarObject *)obj)->ob_size = i + 1;
+        if (kind == LE_LIST_OBJECT && w - LE_COMPACT_TAG == (uintptr_t)b)
+            le_compact_unlink(w);
     }
     /* those not given, where one failed */
-    for (; i < size && kind == LE_LIST_OBJECT; i++) {
-        uintptr_t w = b->items[i];
-        if (!(w & LE_COMPACT_TAG))
-            Py_DECREF((PyObject *)w);
-    }
+    for (; i < size && kind == LE_LIST_OBJECT; i++)
+        filled_drop(b, b->items[i]);
     items_free(b->items, b->allocated, kind);
     b->items = NULL;
     b->size = b->allocated = 0;
@@ -1704,8 +1717,8 @@ tuple_fill(le_compact_t *b, le_layout_t *l, PyObject *obj, to_fill_t **stack,
     for (s = 0; s < l->nslots; s++) {
         uintptr_t w = b->slots[s];
         b->slots[s] = 0;
-        if (l->kinds[s] == LE_SLOT_OBJECT && !(w & LE_COMPACT_TAG))
-            Py_DECREF((PyObject *)w);
+        if (l->kinds[s] == LE_SLOT_OBJECT)
+            filled_drop(b, w);
     }
     return r;
 }
@@ -1795,9 +1808,8 @@ le_compact_real(le_compact_t *c)
         for (s = 0; s < l->nslots; s++) {
             uintptr_t w = b->slots[s];
             b->slots[s] = 0;
-            if (l->kinds[s] == LE_SLOT_OBJECT && w != 0 &&
-                !(w & LE_COMPACT_TAG))
-                Py_DECREF((PyObject *)w);
+            if (l->kinds[s] == LE_SLOT_OBJECT && w != 0)
+                filled_drop(b, w);
         }
     }
     if (stack != local)
