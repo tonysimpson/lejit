@@ -225,23 +225,16 @@ error:
     return -1;
 }
 
+/* a virtual range iterator from 'start' by 'step' for 'len' items, as
+   fast_range_iter makes; consumes 'start' and 'len' */
 static vinfo_t *
-prange_iter(PsycoObject *po, vinfo_t *v)
+rangeiter_virtual(PsycoObject *po, vinfo_t *start, vinfo_t *step,
+                  vinfo_t *len)
 {
-    vinfo_t *it, *len;
+    vinfo_t *it;
 #if LE_HAS_RANGE_ITER_INDEX
     vinfo_t *zero;
 #endif
-    vinfo_t **items;
-    if (v->source != VirtualTime_New(&psyco_computed_range))
-        return psyco_generic_call(po, range_iter, CfCommonNewRefPyObject, "v",
-                                  v);
-    items = v->array->items;
-    len = psyco_generic_call(po, cimpl_range_len, CfPure | CfReturnTypeLong,
-                             "vvv", items[iVRANGE_START], items[iVRANGE_STOP],
-                             items[iVRANGE_STEP]);
-    if (len == NULL)
-        return NULL;
     it = vinfo_new(VirtualTime_New(&psyco_computed_rangeiter));
     it->array = array_new(RANGEITER_TOTAL);
     it->array->items[iOB_TYPE] =
@@ -252,18 +245,72 @@ prange_iter(PsycoObject *po, vinfo_t *v)
     zero = psyco_vi_Zero();
     it->array->items[iRANGEITER_INDEX] = make_runtime_copy(po, zero);
     vinfo_decref(zero, po);
-    vinfo_incref(items[iVRANGE_START]);
-    it->array->items[iRANGEITER_START] = items[iVRANGE_START];
+    it->array->items[iRANGEITER_START] = start;
     it->array->items[iRANGEITER_LEN] = len;
 #else
-    it->array->items[iRANGEITER_START] =
-        make_runtime_copy(po, items[iVRANGE_START]);
+    it->array->items[iRANGEITER_START] = make_runtime_copy(po, start);
     it->array->items[iRANGEITER_LEN] = make_runtime_copy(po, len);
+    vinfo_decref(start, po);
     vinfo_decref(len, po);
 #endif
-    vinfo_incref(items[iVRANGE_STEP]);
-    it->array->items[iRANGEITER_STEP] = items[iVRANGE_STEP];
+    vinfo_incref(step);
+    it->array->items[iRANGEITER_STEP] = step;
     return it;
+}
+
+static vinfo_t *
+range_len(PsycoObject *po, vinfo_t **items)
+{
+    return psyco_generic_call(po, cimpl_range_len, CfPure | CfReturnTypeLong,
+                              "vvv", items[iVRANGE_START],
+                              items[iVRANGE_STOP], items[iVRANGE_STEP]);
+}
+
+static vinfo_t *
+prange_iter(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_t *len, **items;
+    if (v->source != VirtualTime_New(&psyco_computed_range))
+        return psyco_generic_call(po, range_iter, CfCommonNewRefPyObject, "v",
+                                  v);
+    items = v->array->items;
+    len = range_len(po, items);
+    if (len == NULL)
+        return NULL;
+    vinfo_incref(items[iVRANGE_START]);
+    return rangeiter_virtual(po, items[iVRANGE_START], items[iVRANGE_STEP],
+                             len);
+}
+
+DEFINEFN
+int
+PsycoRange_Reversed(PsycoObject *po, vinfo_t *v, vinfo_t **result)
+{
+    vinfo_t *len, *last, *span, *start, *step, **items;
+    if (v->source != VirtualTime_New(&psyco_computed_range))
+        return 0;
+    items = v->array->items;
+    /* range_reverse: from start + (len - 1) * step by -step; every word
+       is one digit, so none of it overflows */
+    len = range_len(po, items);
+    if (len == NULL)
+        return -1;
+    last = integer_add_i(po, len, -1, false);
+    span = last != NULL ? integer_mul(po, last, items[iVRANGE_STEP], false)
+                        : NULL;
+    vinfo_xdecref(last, po);
+    start = span != NULL ? integer_add(po, items[iVRANGE_START], span, false)
+                         : NULL;
+    vinfo_xdecref(span, po);
+    step = start != NULL ? integer_neg(po, items[iVRANGE_STEP], false) : NULL;
+    if (step == NULL) {
+        vinfo_xdecref(start, po);
+        vinfo_decref(len, po);
+        return -1;
+    }
+    *result = rangeiter_virtual(po, start, step, len);
+    vinfo_decref(step, po);
+    return 1;
 }
 
 /* rangeiter_next */
