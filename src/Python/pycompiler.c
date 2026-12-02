@@ -5694,7 +5694,6 @@ frame_cell_at(PsycoObject *po, vinfo_t **pp)
            le_code_local_is_cell(po->pr.co, (int)k) &&
            is_runtime((*pp)->source) && !has_rtref((*pp)->source);
 }
-#endif
 
 /* whether releasing v runs code: it is not a constant or a borrowed
    run-time value */
@@ -5704,6 +5703,7 @@ released_at_run_time(vinfo_t *v)
     return v != NULL && !is_compiletime(v->source) &&
            (!is_runtime(v->source) || has_rtref(v->source));
 }
+#endif
 
 static code_t *
 exit_function(PsycoObject *po)

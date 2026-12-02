@@ -2196,6 +2196,11 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         result = psyco_call_psyco(po, codebuf, sources, argcount, finfo,
                                   through_c, vfunc);
         PyMem_FREE(sources);
+        if (result != NULL && held &&
+            !PsycoInstance_AfterCall(po, arg_tuple->array)) {
+            vinfo_decref(result, po);
+            result = NULL;
+        }
         take_shared_tuples(po, shared, nshared);
     }
     vinfo_decref(vbuiltins, po);

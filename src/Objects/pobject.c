@@ -4073,6 +4073,52 @@ compact_moved(PsycoObject *po, vinfo_t *obj)
                                   CompileTime_Get(vl->source)->value);
 }
 
+/* After a call that may run Python, each compact instance in 'a' whose
+   block the callee, or C code it called, made real is made real here too,
+   its class forgotten (forget_mutable_type): the callee may have assigned
+   __class__. */
+static bool
+after_call_walk(PsycoObject *po, vinfo_array_t *a, int depth)
+{
+    int i;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *v = a->items[i];
+        condition_code_t cc;
+        if (v == NULL)
+            continue;
+        if (!PsycoInstance_IsCompact(v)) {
+            if (v->array != NullArray && depth < NESTED_WEIGHT_END &&
+                !after_call_walk(po, v->array, depth + 1))
+                return false;
+            continue;
+        }
+        if (compact_own_layout(v))
+            continue; /* its own code reads it through what it was made */
+        cc = compact_moved(po, v);
+        if (cc == CC_ERROR)
+            return false;
+        if (!runtime_condition_f(po, cc))
+            continue;
+        cc = compact_reread(po, v);
+        if (cc == CC_ERROR)
+            return false;
+        if (runtime_condition_f(po, cc)) {
+            if (!compact_real(po, v))
+                return false;
+            forget_mutable_type(po, v, true);
+        }
+    }
+    return true;
+}
+
+DEFINEFN
+bool
+PsycoInstance_AfterCall(PsycoObject *po, vinfo_array_t *args)
+{
+    return after_call_walk(po, &po->vlocals, 0) &&
+           (args == NULL || after_call_walk(po, args, 0));
+}
+
 /* obj's layout as last checked, promoted where it is run-time, unless
    too many have been seen there: 1 (*pl set, and its class known), 0
    where they have, or -1 to promote or on an error */

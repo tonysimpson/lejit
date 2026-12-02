@@ -529,6 +529,12 @@ PsycoInstance_MakeCompact(PsycoObject *po, vinfo_array_t *a);
 /* PsycoInstance_HasCompact: whether v is or holds a compact instance */
 EXTERNFN bool
 PsycoInstance_HasCompact(vinfo_t *v);
+/* PsycoInstance_AfterCall: after a call that may run Python, made with
+   compact instances in the frame and in 'args' (or NULL), each that the
+   call made real is made real in the frame, its class forgotten; false
+   on an error */
+EXTERNFN bool
+PsycoInstance_AfterCall(PsycoObject *po, vinfo_array_t *args);
 EXTERNFN int
 le_instance_fill(PyObject *obj, Py_ssize_t s, PyObject *value);
 /* At a return of v: every virtual instance in v made compact, as a

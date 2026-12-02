@@ -212,7 +212,7 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
     long raw_args[MAX_ARGUMENTS_COUNT], args[MAX_ARGUMENTS_COUNT];
     int count, i, j, totalstackspace = 0;
     vinfo_t *vresult;
-    bool has_refs = false;
+    bool has_refs = false, held_compact = false;
 
     extra_assert(c_function != NULL || vtarget != NULL);
     if (vtarget != NULL)
@@ -333,6 +333,7 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
             return NULL;
         if (!held)
             po->pr.instances = 0;
+        held_compact = held > 0;
     }
     vresult = VINFO_FRESH;
     if (flags & CfPure) {
@@ -400,6 +401,13 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
         vresult = run_time_call(po, c_function, vtarget, flags, count, argtags,
                                 args, totalstackspace);
         po->pr.pending_map = NULL;
+        /* on the error path too, which the compiler goes on with from
+           here */
+        if (held_compact && !PsycoInstance_AfterCall(po, NULL)) {
+            if (vresult != NULL && vresult != VINFO_OK)
+                vinfo_decref(vresult, po);
+            vresult = NULL;
+        }
         if (vresult == NULL && has_refs) {
             /* error - we should free the vinfo_ts we created */
             for (i = 0; i < count; i++) {
