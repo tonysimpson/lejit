@@ -251,9 +251,9 @@ seg_tstate(PsycoObject *po, code_t *code, reg_t r)
 
 /* the levels a yield from called on the segment in R11 (le_gen_seg_call_
    code), as the stepping code leaves the thread's state for its top: its
-   recursion count as the top's step leaves it, then (where 'resuming')
-   counting the levels again and with the innermost's exception state
-   linked, as a yield left them */
+   recursion count as the top's step leaves it, then (where 'resuming' and
+   the top's own slot says it is in a call) counting the levels again and
+   with the innermost's exception state linked, as a yield left them */
 static code_t *
 seg_levels_in(PsycoObject *po, code_t *code, bool resuming)
 {
@@ -262,6 +262,9 @@ seg_levels_in(PsycoObject *po, code_t *code, bool resuming)
              (long)offsetof(PyThreadState, LE_RECURSION_COUNT));
     MOV_O_R(REG_X64_R11, SEG(depth_in), REG_X64_RDX);
     if (resuming) {
+        MOV_R_O(REG_X64_RSI, REG_X64_R11, SEG(body_slot));
+        CMP_I8_A(-1, REG_X64_RSI);
+        BEGIN_SHORT_COND_JUMP(1, CC_E);
         MOV_R_O(REG_X64_RSI, REG_X64_R11, SEG(depth_extra));
         ADD_R_R(REG_X64_RDX, REG_X64_RSI);
         MOV_DO_R(REG_X64_RCX,
@@ -270,6 +273,7 @@ seg_levels_in(PsycoObject *po, code_t *code, bool resuming)
         MOV_R_O(REG_X64_RDX, REG_X64_R11, SEG(exc_inner));
         MOV_O_R(REG_X64_RCX, (long)offsetof(PyThreadState, exc_info),
                 REG_X64_RDX);
+        END_SHORT_JUMP(1);
     }
     return code;
 }
@@ -323,8 +327,12 @@ seg_switch_out(PsycoObject *po, code_t *code, bool yielding)
     MOV_FS_R(le_gen_seg_cur_at, REG_X64_R11);
     MOV_R_O(REG_X64_RSP, REG_X64_R10, SEG(consumer_sp));
     if (yielding) {
-        /* the levels below the top as they would be with each paused: the
-           top paused, uncounted, unlinked by the stepping code */
+        /* the levels below the top, where the top is in a call, as they
+           would be with each paused: the top paused, uncounted, unlinked
+           by the stepping code */
+        MOV_R_O(REG_X64_RDX, REG_X64_R10, SEG(body_slot));
+        CMP_I8_A(-1, REG_X64_RDX);
+        BEGIN_SHORT_COND_JUMP(1, CC_E);
         MOV_R_R(REG_X64_R11, REG_X64_R10);
         code = seg_tstate(po, code, REG_X64_RCX);
         MOV_R_R(REG_X64_R10, REG_X64_R11);
@@ -345,6 +353,7 @@ seg_switch_out(PsycoObject *po, code_t *code, bool yielding)
                  (long)offsetof(PyGenObject, gi_frame_state) -
                      (long)offsetof(PyGenObject, gi_origin_or_finalizer),
                  REG_X64_R8);
+        END_SHORT_JUMP(1);
     }
     RET_N(2 * sizeof(long));
     return code;
