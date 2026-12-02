@@ -4,8 +4,11 @@
 # int. Past the cap they are made real there. Their values stay what
 # CPython shows: in f_locals, in a traceback's frame, the same object
 # where two locals share one, and each released once when rebound.
-# A loop whose locals hold only ints keeps its computed ints virtual
-# past the cap instead; they too must show CPython's values.
+# Computed ints and bools stay virtual past the cap instead, in loops
+# holding objects too; they too must show CPython's values, read from
+# the frame in the loop, from a callee, after the loop and from a
+# traceback, and the objects beside them must be finalised in CPython's
+# order.
 import sys
 import weakref
 
@@ -153,6 +156,96 @@ def numeric_in_traceback(n):
     return out
 
 
+class Noisy:
+    def __init__(self, log, name):
+        self.log = log
+        self.name = name
+
+    def __del__(self):
+        self.log.append(self.name)
+
+
+def caller_locals():
+    loc = sys._getframe(1).f_locals
+    return loc.get('k'), loc.get('flag'), loc.get('big')
+
+
+def ints_beside_objects(n):
+    out = []
+    for i in range(n):
+        if i & 1:
+            chars = [i]
+            add = chars.append
+            add(i + 1)
+        if i & 2:
+            pair = (i, str(i))
+            out.append(pair[1])
+        if i & 4:
+            k = i * 3
+            out.append(k & 7)
+        if i & 8:
+            flag = i > 20
+            out.append(flag)
+        if i & 16:
+            big = i << 40
+            out.append(big & 1)
+        loc = sys._getframe().f_locals
+        out.append((loc.get('k'), loc.get('flag'), loc.get('big')))
+        out.append(caller_locals())
+    loc = sys._getframe().f_locals
+    out.append((loc.get('k'), loc.get('flag'), loc.get('big')))
+    return out
+
+
+def ints_beside_objects_traceback(n):
+    out = []
+    try:
+        for i in range(n):
+            if i & 1:
+                chars = [i]
+                add = chars.append
+                add(i)
+            if i & 2:
+                m = Obj().meth
+                out.append(m())
+            if i & 4:
+                k = i * 5
+                out.append(k & 3)
+            if i & 8:
+                flag = i % 3 == 0
+                out.append(flag)
+            if i == n - 3:
+                raise ValueError(i)
+    except ValueError as e:
+        loc = e.__traceback__.tb_frame.f_locals
+        out.append((loc.get('k'), loc.get('flag'), 'add' in loc))
+    return out
+
+
+def ints_beside_finalisers(n):
+    log = []
+    out = []
+    for i in range(n):
+        if i & 1:
+            a = Noisy(log, 'a%d' % i)
+            k = i * 7
+        if i & 2:
+            pair = (Noisy(log, 'p%d' % i), i)
+            out.append(pair[1])
+        if i & 4:
+            flag = i & 8 == 0
+            out.append(flag)
+        if i & 8:
+            chars = [i]
+            add = chars.append
+            add(i)
+        out.append(len(log))
+    del a, pair
+    out.append(sys._getframe().f_locals.get('k'))
+    out.append(list(log))
+    return out
+
+
 CASES = [
     ('shapes', [(64,)], {}),
     ('seen_by_frame', [(48,)], {}),
@@ -160,4 +253,7 @@ CASES = [
     ('released', [(48,)], {}),
     ('numeric', [(48,)], {}),
     ('numeric_in_traceback', [(48,)], {}),
+    ('ints_beside_objects', [(64,)], {}),
+    ('ints_beside_objects_traceback', [(48,)], {}),
+    ('ints_beside_finalisers', [(48,)], {}),
 ]
