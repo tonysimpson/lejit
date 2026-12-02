@@ -328,6 +328,19 @@ EXTERNFN uintptr_t
 le_compact_address(le_compact_t *c);
 EXTERNFN le_compact_t *
 le_compact_new(le_layout_t *layout);
+/* What compiled code reads to make a block as le_compact_new does where
+   one of its size is kept for reuse (x64/ipyencoding.c:psyco_compact_new):
+   the kept blocks by size in words, chained through 'meta', their slots
+   0; and this thread's list, at le_compact_mine_at() from the thread
+   pointer (NULL until it has made a block), whose blocks, count and room
+   are words LE_THREAD_BLOCKS, LE_THREAD_NBLOCKS and LE_THREAD_CAP. */
+#define LE_FREE_SIZES 128
+EXTERNVAR le_compact_t *le_compact_free_blocks[LE_FREE_SIZES];
+EXTERNFN long
+le_compact_mine_at(void);
+#define LE_THREAD_BLOCKS 0
+#define LE_THREAD_NBLOCKS 8
+#define LE_THREAD_CAP 16
 EXTERNFN PyObject *
 le_compact_real(le_compact_t *c);
 /* le_compact_real for a compact instance compiled code holds and now
