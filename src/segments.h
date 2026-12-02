@@ -9,8 +9,6 @@
    this thread its stack, once; le_signals_onstack fixes handlers
    installed since, at each collection (compact.c). */
 EXTERNFN void
-le_signals_init(void);
-EXTERNFN void
 le_signal_stack_init(void);
 EXTERNFN void
 le_signals_onstack(void);
@@ -27,6 +25,9 @@ EXTERNVAR long le_seg_c_sp_at, le_seg_low_at;
    runs (a test's way in: nothing else runs on such a segment yet) */
 EXTERNFN void
 le_segment_test_call(void (*fn)(void *), void *arg, char *base, char *top);
+/* whether 'p' is on one of those segments */
+EXTERNFN bool
+le_on_test_segment(char *p);
 #endif
 
 #if LE_STACK_SEGMENTS

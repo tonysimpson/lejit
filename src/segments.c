@@ -29,6 +29,7 @@
  */
 #include "segments.h"
 #include "compact.h"
+#include "initialize.h"
 #include "x64/ipatch.h"
 #include <pthread.h>
 #include <signal.h>
@@ -159,13 +160,12 @@ setsig_sets_onstack(void)
         struct sigaction before, after;
         bool on;
         if (sig == SIGKILL || sig == SIGSTOP ||
-            sigaction(sig, NULL, &before) != 0 ||
-            before.sa_handler != SIG_DFL)
+            sigaction(sig, NULL, &before) != 0 || before.sa_handler != SIG_DFL)
             continue;
         if (PyOS_setsig(sig, SIG_DFL) == SIG_ERR)
             continue;
-        on = sigaction(sig, NULL, &after) == 0 &&
-             (after.sa_flags & SA_ONSTACK);
+        on =
+            sigaction(sig, NULL, &after) == 0 && (after.sa_flags & SA_ONSTACK);
         sigaction(sig, &before, NULL);
         return on;
     }
@@ -197,10 +197,29 @@ thread_pointer(void)
 }
 
 #if ALL_CHECKS
+/* the segments le_segment_test_call runs on, innermost first */
+typedef struct test_segment_s {
+    char *base, *top;
+    struct test_segment_s *next;
+} test_segment_t;
+static _Thread_local test_segment_t *test_segments;
+
+DEFINEFN bool
+le_on_test_segment(char *p)
+{
+    test_segment_t *t;
+    for (t = test_segments; t != NULL; t = t->next)
+        if (p >= t->base && p < t->top)
+            return true;
+    return false;
+}
+
 DEFINEFN void
 le_segment_test_call(void (*fn)(void *), void *arg, char *base, char *top)
 {
+    test_segment_t here = {base, top, test_segments};
     uintptr_t c_sp = seg_c_sp, low = seg_low, sp;
+    test_segments = &here;
     __asm__("mov %%rsp, %0" : "=r"(sp));
     /* below le_switch_call's own frame */
     seg_c_sp = (sp - 64) & ~(uintptr_t)15;
@@ -210,6 +229,7 @@ le_segment_test_call(void (*fn)(void *), void *arg, char *base, char *top)
     le_compact_scan_range(base, top, false);
     seg_c_sp = c_sp;
     seg_low = low;
+    test_segments = here.next;
 }
 #endif
 

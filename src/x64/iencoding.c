@@ -731,6 +731,33 @@ psyco_float_fval(PsycoObject *po, vinfo_t *floatobj)
     return fval;
 }
 
+DEFINEFN code_t *
+psyco_c_stack_enter(code_t *code, reg_t scratch, int nwords)
+{
+    int k;
+    MOV_R_FS(scratch, le_seg_c_sp_at);
+    MOV_O_R(scratch, -8, REG_X64_RSP);
+    LEA_R_O(REG_X64_RSP, scratch, -16);
+    MOV_FS_I32(le_seg_c_sp_at, 0);
+    if (nwords > 0) {
+        MOV_R_O(scratch, REG_X64_RSP, 8);
+        if (nwords & 1)
+            SUB_R_I8(REG_X64_RSP, 8);
+        for (k = nwords; k--;) PUSH_O(scratch, k * (int)sizeof(long));
+    }
+    return code;
+}
+
+DEFINEFN code_t *
+psyco_c_stack_leave(code_t *code, reg_t scratch, int nwords)
+{
+    int above = (nwords + (nwords & 1)) * (int)sizeof(long);
+    LEA_R_O(scratch, REG_X64_RSP, 16 + above);
+    MOV_FS_R(le_seg_c_sp_at, scratch);
+    MOV_R_O(REG_X64_RSP, REG_X64_RSP, 8 + above);
+    return code;
+}
+
 static vinfo_t *
 run_time_result(PsycoObject *po, int flags)
 {
@@ -1053,7 +1080,7 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
         MOV_R_I(REG_TRANSIENT_2, (long)&le_compact_link_holds);
         INC_A(REG_TRANSIENT_2);
     }
-    CALL_I(codebuf->codestart);
+    CALL_I_HERE(codebuf->codestart);
     finfo->ret_addr = code;
     LE_RELOC_SLOT_END(&finfo->ret_addr);
     if (hold & CfHoldCompact) {
@@ -1177,10 +1204,10 @@ psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
     if (RSOURCE_REG_IS_NONE(sentry)) {
         MOV_R_O(REG_X64_RAX, REG_X64_RSP,
                 STACK_POS_OFFSET(RSOURCE_STACK(sentry)));
-        CALL_R(REG_X64_RAX);
+        CALL_R_HERE(REG_X64_RAX);
     }
     else {
-        CALL_R(getreg(sentry));
+        CALL_R_HERE(getreg(sentry));
     }
     finfo->ret_addr = code;
     LE_RELOC_SLOT_END(&finfo->ret_addr);
@@ -1429,7 +1456,7 @@ psyco_stack_low(PsycoObject *po)
 {
     BEGIN_CODE
     NEED_CC();
-    CMP_R_FS(REG_X64_RSP, le_stack_low_at);
+    CMP_R_FS(REG_X64_RSP, LE_SWITCHES_C(po) ? le_seg_low_at : le_stack_low_at);
     END_CODE
     return CC_uL;
 }
@@ -1443,7 +1470,11 @@ psyco_stack_pointer(PsycoObject *po)
     reg_t rg;
     BEGIN_CODE
     NEED_FREE_REG(rg);
-    MOV_R_R(rg, REG_X64_RSP);
+    /* on a segment, C runs on the thread's stack, from where it says */
+    if (LE_SWITCHES_C(po))
+        MOV_R_FS(rg, le_seg_c_sp_at);
+    else
+        MOV_R_R(rg, REG_X64_RSP);
     END_CODE
     return new_rtvinfo(po, rg, false, true);
 }
