@@ -3730,11 +3730,14 @@ fail:
    item kinds, with every virtual instance, list or tuple it holds; real
    where its length has no layout. Items are kept as an instance's slots
    are (slot_kind), but for a NaN, which is kept as an object
-   (PsycoCompact_RawKind): a tuple compares its items by identity first. */
+   (PsycoCompact_RawKind): a tuple compares its items by identity first,
+   as a dict compares its values. A shaped dict (keys not NULL) is made
+   compact the same way, its values from v's part 'first' on. */
 static bool
-tuple_compact(PsycoObject *po, vinfo_t *v)
+values_compact(PsycoObject *po, vinfo_t *v, int first, PyObject *keys,
+               long made)
 {
-    int s, n = v->array->count - iTUPLE_OB_ITEM;
+    int s, n = v->array->count - first;
     long mask = 0;
     unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
     vinfo_array_t *fields;
@@ -3744,7 +3747,7 @@ tuple_compact(PsycoObject *po, vinfo_t *v)
         return compute_vinfo(v, po);
     fields = array_new(n);
     for (s = 0; s < n; s++) {
-        vinfo_t *f = PsycoTuple_GET_ITEM(v, s), *w;
+        vinfo_t *f = v->array->items[first + s], *w;
         kinds[s] = (unsigned char)slot_kind(po, f, &w);
         if (kinds[s] == LE_SLOT_FLOAT) {
             /* the same word, or an object where it is a NaN */
@@ -3766,7 +3769,8 @@ tuple_compact(PsycoObject *po, vinfo_t *v)
     }
     if (!fields_blocks(po, fields, kinds, &mask))
         goto fail;
-    layout = le_layout(&PyTuple_Type, n, 0, kinds);
+    layout = keys != NULL ? le_layout_dict(keys, (uintptr_t)made, kinds)
+                          : le_layout(&PyTuple_Type, n, 0, kinds);
     if (layout == NULL)
         OUT_OF_MEMORY();
     block = compact_make(po, layout, mask, fields, NULL);
@@ -3778,6 +3782,22 @@ tuple_compact(PsycoObject *po, vinfo_t *v)
 fail:
     array_delete(fields, po);
     return false;
+}
+
+static bool
+tuple_compact(PsycoObject *po, vinfo_t *v)
+{
+    return values_compact(po, v, iTUPLE_OB_ITEM, NULL, 0);
+}
+
+/* shaped dict v made compact, as a tuple of its values is */
+static bool
+dict_compact(PsycoObject *po, vinfo_t *v)
+{
+    PyObject *keys;
+    long made;
+    int first = PsycoDict_ShapedParts(v, &keys, &made);
+    return values_compact(po, v, first, keys, made);
 }
 
 DEFINEFN
@@ -3979,8 +3999,8 @@ PsycoObject_Is(PsycoObject *po, vinfo_t *a, vinfo_t *b)
         return integer_cmp(po, a->array->items[iCOMPACT_BLOCK],
                            b->array->items[iCOMPACT_BLOCK], Py_EQ);
     /* a compact instance's class is a heap type, a compact list's list, a
-       compact tuple's tuple: None, or any other constant not of that
-       type, is never it */
+       compact tuple's tuple, a compact dict's dict: None, or any other
+       constant not of that type, is never it */
     if (is_compiletime(b->source)) {
         PyObject *o = (PyObject *)CompileTime_Get(b->source)->value;
         PyTypeObject *tp = compact_type(a);
@@ -3988,7 +4008,8 @@ PsycoObject_Is(PsycoObject *po, vinfo_t *a, vinfo_t *b)
             (tp != NULL ? Py_TYPE(o) != tp
                         : !(Py_TYPE(o)->tp_flags & Py_TPFLAGS_HEAPTYPE) &&
                               Py_TYPE(o) != &PyList_Type &&
-                              Py_TYPE(o) != &PyTuple_Type))
+                              Py_TYPE(o) != &PyTuple_Type &&
+                              Py_TYPE(o) != &PyDict_Type))
             return CC_ALWAYS_FALSE;
     }
     r = psyco_generic_call(po, cimpl_compact_is,
@@ -4022,8 +4043,7 @@ compact_walk(PsycoObject *po, vinfo_array_t *a, int depth, bool *held)
             continue;
         if (PsycoInstance_IsVirtual(v) && !instance_compact(po, v))
             return false;
-        /* a shaped dict has no compact form yet */
-        if (PsycoDict_IsShaped(v) && !compute_vinfo(v, po))
+        if (PsycoDict_IsShaped(v) && !dict_compact(po, v))
             return false;
         if (PsycoInstance_IsCompact(v))
             *held = true;
@@ -4342,6 +4362,8 @@ PsycoCompact_Ready(PsycoObject *po, vinfo_t *v)
         return PsycoList_Compact(po, v);
     if (PsycoTuple_IsPlain(v))
         return tuple_compact(po, v);
+    if (PsycoDict_IsShaped(v))
+        return dict_compact(po, v);
     return PsycoInstance_IsCompact(v) || compute_vinfo(v, po);
 }
 

@@ -1,8 +1,10 @@
 # Dict displays whose keys are exact str constants, made virtually:
 # constant-key reads, stores, 'in', get and setdefault while compiling,
 # and anything else on the real dict made with CPython's table and order.
-# A call that may run Python, which may read the frame, makes it real.
-import sys
+# Where it is stored or passed between compiled frames, it goes compact,
+# a block of its values; whatever reaches it from outside compiled code
+# finds the dict CPython would have made.
+import gc, sys
 
 
 def record(n):
@@ -171,7 +173,139 @@ def duplicate_keys(n):
     return out
 
 
+class Box:
+    def __init__(self, d):
+        self.d = d
+
+
+def _record(i):
+    return {'id': i, 'name': 'n%d' % (i & 3), 'score': i * 0.5, 'ok': True}
+
+
+def _total(r):
+    return r['id'] + r['score'] + len(r) + ('name' in r) + ('z' in r)
+
+
+def _bump(r):
+    r['id'] = r['id'] + 1
+    r['score'] = 'replaced'
+
+
+def _add_key(r):
+    r['new'] = len(r)
+
+
+def _show(r):
+    return repr(r), sorted(r), list(r.values())
+
+
+def compact_passed(n):
+    out = []
+    for i in range(n):
+        r = _record(i)
+        out.append(_total(r))
+        _bump(r)
+        out.append((r['id'], r['score'], r.get('ok'), r.get('nope', 9)))
+        _add_key(r)
+        out.append((len(r), list(r)))
+    return out
+
+
+def compact_stored(n):
+    out = []
+    rows = []
+    keep = Box(None)
+    for i in range(n):
+        keep.d = {'x': i, 'pt': Box(i)}
+        rows.append({'a': i, 'b': [i], 'c': None})
+        out.append(keep.d['x'] + keep.d['pt'].d + rows[-1]['a'])
+        keep.d['x'] = 'set'
+        out.append((keep.d['x'], keep.d.setdefault('x', 0)))
+    out.append([(r['a'], r['b'], r['c']) for r in rows])
+    out.append(rows)
+    keep.d['pt'] = i
+    out.append(_show(keep.d))
+    return out
+
+
+def compact_seen(n):
+    # C code, frames and the collector find the real dict, made once
+    out = list()
+    for i in range(n):
+        r = _record(i)
+        t = (r, i)
+        out.append(_peek())
+        out.append(_show(r))
+        out.append(t[0] is r)
+        out.append(r['id'])
+        r['id'] = -i
+        out.append((t[0]['id'], r == {'id': -i, 'name': r['name'],
+                                      'score': i * 0.5, 'ok': True}))
+        out.append(sys.getsizeof(r) > 0)
+        out.append(type(r).__name__)
+        out.append(len(gc.get_referents(r)))
+    return out
+
+
+def compact_cycle(n):
+    out = []
+    for i in range(n):
+        d = {'me': None, 'i': i}
+        d['me'] = d
+        b = Box(d)
+        out.append((b.d['me'] is d, b.d['me']['i']))
+        del d, b
+        out.append(gc.collect() >= 0)
+    return out
+
+
+def _freed(log):
+    d = {'one': Dies('one', log), 'two': Dies('two', log), 'n': 1}
+    keep = Box(d)
+    keep.d['one'] = Dies('one again', log)
+    return keep
+
+
+def compact_freed_in_order(n):
+    log = []
+    for i in range(n):
+        k = _freed(log)
+        log.append('held')
+        del k
+    return log
+
+
+def _gen(n):
+    for i in range(n):
+        d = {'i': i, 'sq': i * i}
+        yield d
+        d['i'] = 'after'
+
+
+def compact_yielded(n):
+    out = []
+    for d in _gen(n):
+        out.append((d['i'], d['sq'], len(d)))
+    return out
+
+
+def nan_value(n):
+    out = []
+    nan = float('nan')
+    for i in range(n):
+        d = Box({'v': nan, 'w': i * 1.5}).d
+        out.append((d['v'] is nan, d == {'v': nan, 'w': i * 1.5}))
+    return out
+
+
 CASES = [
+    ('compact_passed', [(6,)], {}),
+    ('compact_stored', [(5,)], {}),
+    ('compact_seen', [(4,)], {}),
+    ('compact_cycle', [(3,)], {}),
+    ('compact_freed_in_order', [(3,)], {}),
+    ('compact_yielded', [(5,)], {}),
+    ('nan_value', [(4,)], {}),
     ('record', [(50,)], {}),
     ('const_key_map', [(5,)], {}),
     ('grows', [(4,)], {}),
