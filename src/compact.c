@@ -1537,11 +1537,12 @@ le_compact_region_free(uintptr_t mark)
         else if (is_set_block(c))
             set_arrays_free(c);
 #if ALL_CHECKS
-        /* poisoned until the collector gives its memory again */
+        /* poisoned until the collector gives its memory again; 'meta'
+           is kept, as something still reads it */
         poison(
             c,
             2 + (c->head & LE_COMPACT_TAG ? 0 : block_size(LAYOUT_OF(c)) - 2));
-        c->head = c->meta = POISON;
+        c->head = POISON;
 #endif
         GC_FREE(c);
     }
