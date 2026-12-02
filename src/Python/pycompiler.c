@@ -8404,10 +8404,9 @@ compile_jumps(PsycoObject *po, int opcode, int oparg, int target,
         case POP_JUMP_IF_NONE:
         case POP_JUMP_IF_NOT_NONE: {
             vinfo_t *cond = NTOP(1);
-            condition_code_t cc =
-                PsycoInstance_IsVirtual(cond) || PsycoInstance_IsCompact(cond)
-                    ? CC_ALWAYS_FALSE
-                    : integer_cmp_i(po, cond, (long)Py_None, Py_EQ);
+            vinfo_t *none = psyco_vi_None();
+            condition_code_t cc = PsycoObject_Is(po, cond, none);
+            vinfo_decref(none, po);
             if (cc == CC_ERROR)
                 break;
             if (opcode == POP_JUMP_IF_NOT_NONE)

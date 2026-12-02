@@ -4134,6 +4134,73 @@ cimpl_same_double(double a, double b)
     return memcmp(&a, &b, sizeof(a)) == 0;
 }
 
+/* 'a is b' for a virtual value a and any other value b, where it is known
+   without making either real, as making them real would answer it: a
+   value of a known type is no value of another; a float is made a new
+   object; an int is made the object CPython shares for its value, or a new
+   one; a bool is made True or False. Sets *cc and returns true where it is
+   known. */
+static bool
+virtual_is(PsycoObject *po, vinfo_t *a, vinfo_t *b, condition_code_t *cc)
+{
+    PyTypeObject *ta, *tb;
+    vinfo_t *va;
+    PyObject *shared;
+    if (!is_virtualtime(a->source))
+        return false;
+    ta = Psyco_KnownType(a);
+    tb = psyco_known_NULL(b) ? NULL : Psyco_KnownType(b);
+    if (ta != NULL && tb != NULL && ta != tb) {
+        *cc = CC_ALWAYS_FALSE;
+        return true;
+    }
+    if (a->source == VirtualTime_New(&psyco_computed_float)) {
+        *cc = CC_ALWAYS_FALSE;
+        return true;
+    }
+    if (a->source != VirtualTime_New(&psyco_computed_long) &&
+        a->source != VirtualTime_New(&psyco_computed_bool))
+        return false;
+    va = a->array->items[iLONG_VALUE];
+    if (is_compiletime(va->source)) {
+        long value = CompileTime_Get(va->source)->value;
+        shared = a->source == VirtualTime_New(&psyco_computed_bool)
+                     ? (value ? Py_True : Py_False)
+                     : PsycoLong_Shared(value);
+        if (shared == NULL)
+            *cc = CC_ALWAYS_FALSE;
+        else if (is_compiletime(b->source))
+            *cc = CompileTime_Get(b->source)->value == (long)shared
+                      ? CC_ALWAYS_TRUE
+                      : CC_ALWAYS_FALSE;
+        else if (is_runtime(b->source))
+            *cc = integer_cmp_i(po, b, (long)shared, Py_EQ);
+        else
+            return false;
+        return true;
+    }
+    if (!is_compiletime(b->source) || psyco_known_NULL(b))
+        return false;
+    shared = (PyObject *)CompileTime_Get(b->source)->value;
+    if (a->source == VirtualTime_New(&psyco_computed_bool)) {
+        if (shared != Py_True && shared != Py_False)
+            return false;
+        *cc = integer_cmp_i(po, va, shared == Py_True, Py_EQ);
+        return true;
+    }
+    if (Py_TYPE(shared) != &PyLong_Type)
+        return false;
+    {
+        int overflow;
+        long value = PyLong_AsLongAndOverflow(shared, &overflow);
+        if (overflow || PsycoLong_Shared(value) != shared)
+            *cc = CC_ALWAYS_FALSE;
+        else
+            *cc = integer_cmp_i(po, va, value, Py_EQ);
+    }
+    return true;
+}
+
 DEFINEFN
 condition_code_t
 PsycoObject_Is(PsycoObject *po, vinfo_t *a, vinfo_t *b)
@@ -4155,6 +4222,10 @@ PsycoObject_Is(PsycoObject *po, vinfo_t *a, vinfo_t *b)
         vinfo_decref(r, po);
         return cc;
     }
+    if (a == b)
+        return CC_ALWAYS_TRUE;
+    if (virtual_is(po, a, b, &cc) || virtual_is(po, b, a, &cc))
+        return cc;
     if (!PsycoInstance_IsVirtual(a) && !PsycoInstance_IsCompact(a)) {
         vinfo_t *t = a;
         a = b;
