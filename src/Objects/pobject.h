@@ -574,7 +574,10 @@ PsycoInstance_Shared(vinfo_array_t *a);
    raw word w (consumed) of that kind, which `is` compares by value.
    PsycoCompact_Value: what a block's word w (never 0) holds: a real object,
    a new reference, or a compact block borrowed from the block word
-   'lender' (PsycoCompact_Lend). PsycoCompact_Word: the word a block stores
+   'lender' (PsycoCompact_Lend). PsycoCompact_LenderOf: the block word that
+   lends what is read from compact instance 'holder': its own lender where
+   it is borrowed, as only that keeps the holder alive, else its block
+   word. PsycoCompact_Word: the word a block stores
    for v, v made ready first (PsycoCompact_Ready); a
    compact block's is tagged, and the store counts it (PsycoCompact_Link),
    a real object's is v, whose reference the store then
@@ -611,6 +614,8 @@ EXTERNFN int
 PsycoCompact_RawKind(PsycoObject *po, vinfo_t *v, vinfo_t **pw);
 EXTERNFN vinfo_t *
 PsycoCompact_RawValue(vinfo_t *w, int kind);
+EXTERNFN vinfo_t *
+PsycoCompact_LenderOf(vinfo_t *holder);
 EXTERNFN vinfo_t *
 PsycoCompact_Value(PsycoObject *po, vinfo_t *w, vinfo_t *lender);
 EXTERNFN bool

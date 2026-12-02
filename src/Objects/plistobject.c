@@ -278,7 +278,7 @@ clist_read(PsycoObject *po, vinfo_t *v, le_layout_t *l, vinfo_t *i)
         return NULL;
     if (kind == LE_LIST_INT || kind == LE_LIST_FLOAT)
         return PsycoCompact_RawValue(w, kind);
-    r = PsycoCompact_Value(po, w, v->array->items[iCOMPACT_BLOCK]);
+    r = PsycoCompact_Value(po, w, PsycoCompact_LenderOf(v));
     vinfo_decref(w, po);
     return r;
 }
