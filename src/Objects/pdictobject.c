@@ -337,7 +337,9 @@ PsycoDict_ShapedDisplay(PsycoObject *po, vinfo_t **keys, vinfo_t **values,
     PyObject *empty = shape_of(no_names);
     vinfo_t *v;
     int i;
-    if (empty == NULL || n > SHAPED_MAX)
+    /* an empty display stays real: nothing measured gains from shaping
+       it, and it changes how code storing it into an instance compiles */
+    if (empty == NULL || n == 0 || n > SHAPED_MAX)
         return NULL;
     for (i = 0; i < n; i++)
         if (const_str(keys[i]) == NULL)
