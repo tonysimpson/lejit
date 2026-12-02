@@ -26,6 +26,13 @@ EXTERNFN PyObject *
 le_run_frameless(PyThreadState *tstate, PyObject *codebuf,
                  PyFunctionObject *func, PyObject *const *args,
                  Py_ssize_t nargs);
+#if LE_GEN_SEGMENTS
+/* the entry at its start of the paused record whose frame is 'f',
+   compiled for a segment (segments.h), or NULL; '*entry' the start's own
+   entry, which the caller has seen compiled */
+EXTERNFN code_t *
+le_gen_seg_entry(le_frame_t *f, code_t **entry);
+#endif
 #if ALL_CHECKS
 EXTERNFN PyObject *
 le_run_on_segment(PyThreadState *tstate, PyFunctionObject *func,

@@ -561,6 +561,9 @@ typedef struct le_owner_s {
    frames are interpreter frames: compiled calls switch to a stack segment
    when the stack is low (segments.c) */
 #define LE_STACK_SEGMENTS LE_HAS_INTERPRETER_FRAME
+/* plain generators compiled code steps run on stacks of their own
+   (segments.h:le_gen_seg_t), where a record is laid out as a generator */
+#define LE_GEN_SEGMENTS LE_HAS_INTERPRETER_FRAME
 /* a frame with more words (locals plus stack) resumes interpreted */
 #define LE_FRAME_WORDS_MAX 1024
 
@@ -620,6 +623,9 @@ typedef struct le_gen_layout_s {
     /* as 'blocks', for the entries that raise the exception a throw() or
        close() sets at a place; NULL until the code is first thrown into */
     CodeBufferObject **throws;
+    /* the entry at the start compiled for a segment (segments.h), NULL
+       until one is, Py_None where none can be */
+    CodeBufferObject *seg_start;
     code_t *entries[1];
 } le_gen_layout_t;
 /* the layout of 'co' (record 'x'), made if the code is a resumable

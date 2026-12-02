@@ -9592,6 +9592,66 @@ yield_resumable(PsycoObject *po, int at, bool after_await)
     PycException_Raise(po, vinfo_new(VirtualTime_New(&EReturn)), v);
 }
 
+#if LE_GEN_SEGMENTS
+/* A yield at 'at' of a plain generator's body compiled for its own segment
+   (segments.h): its frame is left paused there with nothing on its stack,
+   the value goes to the code stepping it, and the body goes on here with
+   what is sent next. A frame object made for the run, or a step asking
+   the body to store its words (nothing sent: segments.c:
+   le_gen_seg_spill), takes yield_resumable's way. 1 if done, 0 for
+   yield_resumable, -1 on an error. */
+static int
+yield_on_segment(PsycoObject *po, int at)
+{
+    vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
+    PyCodeObject *co = po->pr.co;
+    vinfo_t *v, *word, *sent;
+    condition_code_t cc;
+    int r;
+    if (!LE_SWITCHES_C(po) || po->pr.inline_depth ||
+        (co->co_flags & (CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR |
+                         CO_ITERABLE_COROUTINE)) != CO_GENERATOR)
+        return 0;
+    r = frame_record_state(po);
+    if (r != 1)
+        return r < 0 ? -1 : 0;
+    word = end_word(po);
+    if (word != NULL) {
+        vinfo_t *now =
+            vinfo_new(RunTime_NewStack(getstack(word->source), false, false));
+        r = runtime_NON_NULL_f(po, now);
+        if (r != 0)
+            return r < 0 ? -1 : 0;
+    }
+    v = TOP();
+    if (!compute_vinfo(v, po) || !gen_frame_pause(po, at, 0))
+        return -1;
+    /* the stepping code takes a reference: the stack's, where only it
+       holds the value */
+    if (v->refcount == 1 && is_runtime(v->source) && has_rtref(v->source))
+        v->source = remove_rtref(v->source);
+    else if (!psyco_incref_v(po, v))
+        return -1;
+    sent = psyco_gen_seg_yield(po, v);
+    if (sent == NULL)
+        return -1;
+    POP_DECREF();
+    cc = integer_cmp_i(po, sent, 0, Py_EQ);
+    if (cc == CC_ERROR) {
+        vinfo_decref(sent, po);
+        return -1;
+    }
+    if (runtime_condition_f(po, cc)) {
+        vinfo_decref(sent, po);
+        PUSH(psyco_vi_None());
+        return 0;
+    }
+    sent->source = add_rtref(sent->source);
+    PUSH(sent);
+    return 1;
+}
+#endif
+
 /* An await at 'at' that suspends in a coroutine's body run as a call
    (GENEXPR_DIRECT): the coroutine CPython would have made is made, its
    frame (the call's, if one was asked for) holding the locals and the
@@ -9778,6 +9838,13 @@ compile_functions_and_returns(PsycoObject *po, int opcode, int oparg,
             }
             v = TOP();
             if (mode == GENEXPR_RESUMABLE) {
+#if LE_GEN_SEGMENTS
+                int r = yield_on_segment(po, next_instr - LE_UNIT);
+                if (r > 0)
+                    goto fine;
+                if (r < 0)
+                    break;
+#endif
                 yield_resumable(po, next_instr - LE_UNIT, false);
                 break;
             }

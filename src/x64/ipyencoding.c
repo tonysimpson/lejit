@@ -942,9 +942,12 @@ inline_store_body(PsycoObject *po, code_t *code, inline_store_t *s,
     }
     MOV_R_R(REG_X64_RAX, REG_X64_RSI);
     INC_STORED(REG_X64_RSI);
-    extra_assert(store - (code + 2) >= -128);
-    WRITE_2(0xEB, (code_t)(store - (code + 2)));
-    le_trace_jump(code - 2, store);
+    if (store - (code + 2) >= -128) {
+        WRITE_2(0xEB, (code_t)(store - (code + 2)));
+        le_trace_jump(code - 2, store);
+    }
+    else /* the release's call switches stacks (iencoding.h:CALL_SWITCHING) */
+        JUMP_TO(store);
 probe:
     (void)decref;
 #if LE_HAS_DICT_KEYS_KIND

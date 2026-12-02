@@ -26,6 +26,7 @@
 #include "../mechanisms/frames.h"
 #include "../mechanisms/store_gc.h"
 #include "pyruntime.h"
+#include "../segments.h"
 
 PyAPI_FUNC(PyObject *)
     _PyErr_FormatFromCause(PyObject *exception, const char *format, ...);
@@ -381,6 +382,9 @@ record_face(le_gen_record_t *r, PyFunctionObject *func)
 {
     le_frame_t *f = le_record_frame(r);
     PyGenObject *gen;
+#if LE_GEN_SEGMENTS
+    le_gen_seg_spill((PyObject *)r);
+#endif
     if (r->gi_frame_state < FRAME_CLEARED) {
         LE_STAT(le_stat_gen_records[1]++);
         return face_of(r, frame_func(f), r->gi_frame_state);
@@ -505,6 +509,9 @@ record_close(le_gen_record_t *r)
 {
     le_frame_t *f = le_record_frame(r);
     PyObject *code;
+#if LE_GEN_SEGMENTS
+    le_gen_seg_spill((PyObject *)r);
+#endif
     if (r->gi_frame_state == FRAME_CREATED) {
         r->gi_frame_state = FRAME_CLEARED;
         le_frame_clear(f);

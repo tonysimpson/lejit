@@ -1868,6 +1868,21 @@ walked_find(stack_frame_info_t **own, FrameRuntime **in)
                 hi = mid - 1;
         }
     }
+#if LE_GEN_SEGMENTS
+    /* a walk through generators' segments goes down no one stack */
+    for (fr = frame_runs; fr != NULL; fr = fr->next) {
+        struct walked_calls_s *w = fr->walked;
+        size_t i;
+        if (w == NULL || w == &walked_once)
+            continue;
+        for (i = 1; i < w->n; i++)
+            if (w->calls[i].own == own && w->calls[i].seen) {
+                if (in != NULL)
+                    *in = fr;
+                return &w->calls[i];
+            }
+    }
+#endif
     return NULL;
 }
 
@@ -1917,6 +1932,13 @@ return_address(stack_frame_info_t **own, stack_frame_info_t *rec)
     walked_call_t *w = walked_call(own);
     bool barrier = w != NULL && w->ret != NULL;
     code_t *want = barrier ? psyco_return_barrier : rec->ret_addr;
+#if LE_GEN_SEGMENTS
+    le_gen_seg_t *seg = le_gen_seg_at(own);
+    if (seg != NULL) {
+        p = (code_t **)seg->consumer_sp;
+        return *p == want ? p : NULL;
+    }
+#endif
     if (in != NULL)
         below = in->ret_below;
     else if (note != NULL)
@@ -1976,6 +1998,22 @@ walked_watch(struct walked_calls_s *w, size_t k)
         return;
     if (slot_record(c->own) == NULL)
         return;
+#if LE_GEN_SEGMENTS
+    {
+        le_gen_seg_t *seg = le_gen_seg_at(c->own);
+        if (seg != NULL) {
+            q = (code_t **)seg->consumer_sp;
+            if (a == NULL && *q == rec->ret_addr) {
+                *q = psyco_return_barrier;
+                c->ret = rec->ret_addr;
+            }
+            c->seen = a != NULL || c->ret != NULL;
+            if (c->seen)
+                walked_seen++;
+            return;
+        }
+    }
+#endif
     /* every copy a move left in its frame, above its callee's slot, beside
        a kept frame's barrier: the call returns from one of them */
     lo = (code_t **)psyco_next_stack_frame(c->own) + 1;
@@ -2919,8 +2957,16 @@ code_t *
 psyco_activation_returned(long *sp)
 {
     FrameRuntime *walked;
-    code_t *ret = walked_returned((stack_frame_info_t **)(sp + 1), &walked);
-    activation_t *a = act_find((stack_frame_info_t **)(sp + 1));
+    stack_frame_info_t **own = (stack_frame_info_t **)(sp + 1);
+    code_t *ret;
+    activation_t *a;
+#if LE_GEN_SEGMENTS
+    /* a body on a generator's segment (psyco_next_stack_frame) */
+    if ((sp[1] & 3) == 2)
+        own = (stack_frame_info_t **)(sp[1] - 2);
+#endif
+    ret = walked_returned(own, &walked);
+    a = act_find(own);
     PyFrameObject *f;
     PyObject *t, *v, *tb, **keep;
     int gen, nkeep;
@@ -2950,7 +2996,7 @@ psyco_activation_returned(long *sp)
             f->f_back = activation_caller(a);
         PyErr_Clear();
         PyErr_Restore(t, v, tb);
-        a = act_find((stack_frame_info_t **)(sp + 1));
+        a = act_find(own);
     }
     /* left at the return it took, as ceval leaves it */
     if (!gen && !a->resumed && f->f_trace == NULL &&

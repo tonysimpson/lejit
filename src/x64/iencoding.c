@@ -1131,6 +1131,47 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     return vresult;
 }
 
+#if LE_GEN_SEGMENTS
+DEFINEFN vinfo_t *
+psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue)
+{
+    int i;
+    bool ccflags;
+    code_t *lea_end;
+    Source s = vvalue->source;
+    BEGIN_CODE
+    ccflags = HAS_CCREG(po);
+    if (ccflags)
+        PUSH_CC();
+    code = xmm_spill_args(po, code, &s, 1);
+    for (i = 0; i < REG_TOTAL; i++)
+        if (REG_NUMBER(po, i) != NULL) {
+            PUSH_R(i);
+            psyco_inc_stackdepth(po);
+        }
+    LOAD_REG_FROM(s, REG_X64_RAX);
+    /* lea r11, [rip + to the place after the jump]: within this code,
+       which moves only as a whole */
+    REX_ENCODING(true, REG_X64_R11, 0, 0);
+    WRITE_1(0x8D);
+    MODRM_ENCODING(0, REG_X64_R11, 5);
+    WRITE_32BIT(0);
+    lea_end = code;
+    MOV_R_I(REG_X64_R10, (long)le_gen_seg_yield_code);
+    JMP_R(REG_X64_R10);
+    *(int32_t *)(lea_end - 4) = (int32_t)(code - lea_end);
+    for (i = REG_TOTAL - 1; i >= 0; i--)
+        if (REG_NUMBER(po, i) != NULL) {
+            POP_R(i);
+            psyco_dec_stackdepth(po);
+        }
+    if (ccflags)
+        POP_CC();
+    END_CODE
+    return run_time_result(po, CfReturnTypePtr);
+}
+#endif
+
 /* the word at run-time source 'src' pushed */
 #define PUSH_SOURCE(src)                                               \
     do {                                                               \
@@ -1156,7 +1197,8 @@ psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
     int stack_correction;
     long reg_pos[REG_TOTAL];
     Source sentry = ventry->source, sframe = vframe->source;
-    extra_assert(is_runtime(sentry) && is_runtime(sframe));
+    extra_assert((is_runtime(sentry) || is_compiletime(sentry)) &&
+                 is_runtime(sframe));
 
     po->pr.class_unchecked = 1; /* the callee may assign __class__ */
     po->pr.python_call = 1;
@@ -1201,7 +1243,10 @@ psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
         CODE_ROOM_IN_BLOCK();
     }
     /* every register is saved and still holds what it did */
-    if (RSOURCE_REG_IS_NONE(sentry)) {
+    if (is_compiletime(sentry)) {
+        CALL_I_HERE(CompileTime_Get(sentry)->value);
+    }
+    else if (RSOURCE_REG_IS_NONE(sentry)) {
         MOV_R_O(REG_X64_RAX, REG_X64_RSP,
                 STACK_POS_OFFSET(RSOURCE_STACK(sentry)));
         CALL_R_HERE(REG_X64_RAX);

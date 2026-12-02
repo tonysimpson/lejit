@@ -730,6 +730,9 @@ heap_init(void)
     GC_set_on_collection_event(collection_event);
     GC_set_warn_proc(ignore_warning);
     GC_INIT();
+#if LE_GEN_SEGMENTS
+    le_gen_segs_roots();
+#endif
     /* the blocks kept for reuse, chained through 'meta' */
     GC_add_roots(free_blocks, free_blocks + FREE_SIZES);
     GC_add_roots(free_items, free_items + FREE_ITEMS);

@@ -435,7 +435,7 @@ resume_start(int lasti)
    set as it is entered at f_lasti; NULL if out of memory */
 static __attribute__((noinline)) CodeBufferObject *
 compile_resume(le_frame_t *f, le_code_extra_t *x, co_report_t *mergepoints,
-               int nstack, int thrown)
+               int nstack, int thrown, bool segment)
 {
     PyCodeObject *co = le_frame_code(f);
     PsycoObject *po;
@@ -463,6 +463,8 @@ compile_resume(le_frame_t *f, le_code_extra_t *x, co_report_t *mergepoints,
             co, le_frame_globals(f), le_frame_builtins(f), mergepoints,
             DEFAULT_RECURSION, start, nstack, blocks, nblocks, &unpushed);
         po->pr.thrown = thrown;
+        if (segment)
+            LOC_SEGMENT = vinfo_new(CompileTime_NewSk(sk_new(1, SkFlagFixed)));
         if (unpushed != NULL)
             codebuf = psyco_compile_code_dropping(po, PsycoObject_Ready(po),
                                                   unpushed);
@@ -528,6 +530,7 @@ le_gen_layout_clear(PyCodeObject *co, le_code_extra_t *x)
        is stepped without testing its own (psyfunc.c:gen_run_tests) */
     memset(t->entries, 0, n * sizeof(code_t *));
     memset(t->blocks, 0, n * sizeof(CodeBufferObject *));
+    t->seg_start = NULL;
     if (t->throws != NULL)
         memset(t->throws, 0, n * sizeof(CodeBufferObject *));
 }
@@ -567,7 +570,7 @@ gen_entry(le_frame_t *f, le_code_extra_t *x, le_gen_layout_t *t, int nstack,
        that has none */
     if (!le_frame_iterators_real(f, nstack))
         return NULL;
-    codebuf = compile_resume(f, x, x->merge_points, nstack, thrown);
+    codebuf = compile_resume(f, x, x->merge_points, nstack, thrown, false);
     if (codebuf == NULL)
         return NULL; /* out of memory */
     blocks[i] = codebuf;
@@ -577,6 +580,41 @@ gen_entry(le_frame_t *f, le_code_extra_t *x, le_gen_layout_t *t, int nstack,
     }
     return codebuf;
 }
+
+#if LE_GEN_SEGMENTS
+DEFINEFN code_t *
+le_gen_seg_entry(le_frame_t *f, code_t **entry)
+{
+    PyCodeObject *co = LE_FRAME_CODE(f);
+    le_code_extra_t *x = le_code_extra(co);
+    le_gen_layout_t *t;
+    CodeBufferObject *codebuf;
+    bool takes_iter;
+    int nstack;
+    *entry = NULL;
+    if (x == NULL || (t = x->layout) == NULL) {
+        PyErr_Clear();
+        return NULL;
+    }
+    /* the place the step moved off (psyfunc.c:gen_send), meanwhile */
+    LE_FRAME_PLACE(f) =
+        (_Py_CODEUNIT *)((char *)LE_FRAME_PLACE(f) - LE_GEN_RUN_STEP);
+    *entry = t->entries[le_gen_layout_index(f)];
+    if (t->seg_start == NULL && x->merge_points != NULL &&
+        t->globals == le_frame_globals(f) &&
+        t->builtins == le_frame_builtins(f) &&
+        le_gen_record_start_unit(co, &takes_iter) >= 0) {
+        nstack = takes_iter ? 1 + LE_HAS_GET_ITER_INDEX : 0;
+        codebuf = compile_resume(f, x, x->merge_points, nstack, 0, true);
+        t->seg_start = codebuf != NULL ? codebuf : (CodeBufferObject *)Py_None;
+    }
+    LE_FRAME_PLACE(f) =
+        (_Py_CODEUNIT *)((char *)LE_FRAME_PLACE(f) + LE_GEN_RUN_STEP);
+    if (t->seg_start == NULL || t->seg_start == (CodeBufferObject *)Py_None)
+        return NULL;
+    return t->seg_start->codestart;
+}
+#endif
 
 /* the value an async generator's yield in compiled code parked in its
    paused frame 'f' (pycompiler.c:yield_resumable), taken */
