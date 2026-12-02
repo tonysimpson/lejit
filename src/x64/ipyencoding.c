@@ -192,19 +192,17 @@ free_list_count_add(code_t *code, const le_free_list_t *fl, reg_t t, int by)
     return code;
 }
 
-/*   cmp qword [le_compact_pending], 0; jne SLOW
-     t = this thread's list (fs); test t, t; jz SLOW
-     RG = [kept + size]; test RG, RG; jz SLOW
-     rax = [t + count]; cmp [t + limit], rax; je SLOW
+/*   RG = [kept + size]; test RG, RG; jz SLOW
+     t = the list; rax = [t + count]; cmp [t + limit], rax; je SLOW
      [kept + size] = [RG + meta]; [t + count] = rax + 1
-     [[t + blocks] + 8 * rax] = ~RG; [RG + head] = layout | rax << index
+     [[t + blocks] + 8 * rax] = RG; [RG + head] = layout | rax << index
      [RG + meta] = 1 (the count, the maker's); jmp DONE
    SLOW: (live XMM saved) call le_compact_new(layout); RG = rax
    DONE: test RG, RG
    This is le_compact_new's path for a block of a layout with no ops when
-   one of its size is kept and no free of compiled code's waits to be
-   taken off a list. Checked builds always call le_compact_new, which
-   checks the block it reuses. */
+   one of its size is kept. A block reused so holds what it held when it
+   was freed: the caller writes every word. Checked builds always call
+   le_compact_new, which checks the block it reuses. */
 DEFINEFN vinfo_t *
 psyco_compact_new(PsycoObject *po, le_layout_t *layout)
 {
@@ -215,8 +213,7 @@ psyco_compact_new(PsycoObject *po, le_layout_t *layout)
     int xmm_live, xmm_area = 0;
     vinfo_t *v;
     reg_t rg, t = REG_TRANSIENT_1, kept = REG_TRANSIENT_2;
-    code_t *pending = NULL, *threadless = NULL, *empty = NULL, *full = NULL;
-    code_t *done = NULL;
+    code_t *empty = NULL, *full = NULL, *done = NULL;
     if (!is_respawning(po) && po->codelimit - po->code < 256)
         PsycoObject_EmergencyCodeRoom(po);
     BEGIN_CODE
@@ -231,35 +228,26 @@ psyco_compact_new(PsycoObject *po, le_layout_t *layout)
     NEED_FREE_REG(rg); /* callee-saved: the call keeps it */
     xmm_live = xmm_live_count(po);
     if (inline_path) {
-        MOV_R_I(t, (long)&le_compact_pending);
-        CMP_I8_A(0, t);
-        code = near_jump(code, CC_NE, &pending);
-        MOV_R_FS(t, le_compact_mine_at());
-        TEST_R_R(t, t);
-        code = near_jump(code, CC_E, &threadless);
         MOV_R_I(kept, (long)&le_compact_free_blocks[size]);
         MOV_R_A(rg, kept);
         TEST_R_R(rg, rg);
         code = short_jump(code, CC_E, &empty);
-        MOV_R_O8(REG_X64_RAX, t, LE_THREAD_NBLOCKS);
-        CMP_R_O8(REG_X64_RAX, t, LE_THREAD_LIMIT);
+        MOV_R_I(t, (long)&le_compact_blocks);
+        MOV_R_O8(REG_X64_RAX, t, offsetof(le_block_list_t, nblocks));
+        CMP_R_O8(REG_X64_RAX, t, offsetof(le_block_list_t, limit));
         code = short_jump(code, CC_E, &full);
         MOV_R_O8(REG_X64_RCX, rg, offsetof(le_compact_t, meta));
         MOV_A_R(kept, REG_X64_RCX);
         LEA_R_O(REG_X64_RCX, REG_X64_RAX, 1);
-        MOV_O_R(t, LE_THREAD_NBLOCKS, REG_X64_RCX);
-        MOV_R_A(t, t);
-        MOV_R_I(REG_X64_RCX, -1);
-        XOR_R_R(REG_X64_RCX, rg);
-        MOV_X8_R(t, 0, REG_X64_RAX, 8, REG_X64_RCX);
+        MOV_O_R(t, offsetof(le_block_list_t, nblocks), REG_X64_RCX);
+        MOV_R_A(t, t); /* blocks is the first word */
+        MOV_X8_R(t, 0, REG_X64_RAX, 8, rg);
         SHIFT_LEFT_BY(REG_X64_RAX, LE_INDEX_SHIFT);
         MOV_R_I(REG_X64_RCX, (long)layout);
         OR_R_R(REG_X64_RAX, REG_X64_RCX);
         MOV_A_R(rg, REG_X64_RAX);
         MOV_O_I32(rg, offsetof(le_compact_t, meta), 1);
         code = near_jump(code, CC_ALWAYS_TRUE, &done);
-        psyco_near_land(code, pending);
-        psyco_near_land(code, threadless);
         short_jump_land(code, empty);
         short_jump_land(code, full);
     }

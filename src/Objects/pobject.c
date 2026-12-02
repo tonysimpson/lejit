@@ -3459,7 +3459,8 @@ PsycoInstance_ReturnCompact(PsycoObject *po, vinfo_t *v)
    reference each, the rest raw words or nothing (NULL: 0, or a constant
    the layout holds). Where the layout keeps an address, 'reserved' is its
    placeholder, whose reference the block takes, or NULL until id() takes
-   one. NULL with an exception set. */
+   one. A block reused inline holds whatever it held: every word is
+   written. NULL with an exception set. */
 static vinfo_t *
 compact_make(PsycoObject *po, le_layout_t *layout, long compact_mask,
              vinfo_array_t *fields, vinfo_t *reserved)
@@ -3473,13 +3474,14 @@ compact_make(PsycoObject *po, le_layout_t *layout, long compact_mask,
         return NULL;
     }
     PsycoCompact_Owned(po, block);
-    if (reserved != NULL)
-        ok = psyco_put_field_offset(po, block, COMPACT_word,
-                                    COMPACT_SLOT(layout->nslots), reserved);
+    if (layout->reserved)
+        ok = psyco_put_field_offset(
+            po, block, COMPACT_word, COMPACT_SLOT(layout->nslots),
+            reserved != NULL ? reserved : psyco_vi_Zero());
     for (s = 0; ok && s < layout->nslots; s++) {
         vinfo_t *f = fields->items[s];
         if (f == NULL)
-            continue;
+            f = psyco_vi_Zero();
         if ((compact_mask >> s) & 1) {
             w = integer_add_i(po, f, LE_COMPACT_TAG, true);
             ok = w != NULL && PsycoCompact_Link(po, w) &&
@@ -3496,9 +3498,6 @@ compact_make(PsycoObject *po, le_layout_t *layout, long compact_mask,
             vinfo_decref(f, po);
             continue;
         }
-        if (is_compiletime(f->source) &&
-            CompileTime_Get(f->source)->value == 0)
-            continue; /* the slot is 0 already */
         ok = psyco_put_field_offset(po, block, COMPACT_word, COMPACT_SLOT(s),
                                     f);
     }
@@ -3579,20 +3578,25 @@ slot_kind(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
         if (o != NULL && PyLong_CheckExact(o)) {
             /* only an int CPython caches: boxing its word again gives
                this object back, where a constant stored twice is one
-               object in CPython */
+               object in CPython. A compile may run while a run-time
+               exception is set, which this keeps. */
             int overflow;
-            long x = PyLong_AsLongAndOverflow(o, &overflow);
+            PyObject *et, *ev, *tb;
+            long x;
+            bool cached = false;
+            PyErr_Fetch(&et, &ev, &tb);
+            x = PyLong_AsLongAndOverflow(o, &overflow);
             if (overflow == 0 && !(x == -1 && PyErr_Occurred())) {
                 PyObject *box = PyLong_FromLong(x);
-                bool cached = box == o;
+                cached = box == o;
                 Py_XDECREF(box);
-                PyErr_Clear();
-                if (cached) {
-                    *pw = vinfo_new(CompileTime_New(x));
-                    return LE_SLOT_INT;
-                }
             }
             PyErr_Clear();
+            PyErr_Restore(et, ev, tb);
+            if (cached) {
+                *pw = vinfo_new(CompileTime_New(x));
+                return LE_SLOT_INT;
+            }
         }
         /* a float constant is never cached, so it is kept as the object */
     }

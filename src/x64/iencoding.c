@@ -803,7 +803,7 @@ run_time_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
     po->stack_depth += total_output_array_size;
     /* every word of the arrays is written before it is read: an output
        array's by the callee, an input array's below */
-    STACK_MOVE(total_output_array_size);
+    STACK_CORRECTION(total_output_array_size);
     /* input arrays are filled now, before any argument register is set,
        their first words deepest; args[i] becomes the run-time source of
        the first. Empty items and the pad word are zeros, as nothing else

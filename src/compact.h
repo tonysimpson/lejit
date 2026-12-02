@@ -194,21 +194,14 @@ typedef struct {
 EXTERNVAR le_layout_t *le_list_layouts[LE_LIST_KINDS];
 
 #define LE_COMPACT_TAG 1
-/* A head that is a layout keeps the block's place in its thread's list in
-   bits 32 to 60 (compact.c:unlist), so a freed block leaves it at once. */
+/* A head that is a layout keeps the block's place in the list of blocks
+   (le_compact_blocks) in bits 32 to 60, so a freed block leaves it at
+   once. */
 /* Bits 61 and 62 are the cycle finder's while it looks, when no other
    code runs (compact.c:cycles_find). */
 #define LE_INDEX_SHIFT 32
 #define LE_INDEX_MASK ((((uintptr_t)1 << 29) - 1) << LE_INDEX_SHIFT)
 #define LE_COMPACT_INDEX(head) (((head) & LE_INDEX_MASK) >> LE_INDEX_SHIFT)
-/* the head's low half of a freed block, whose count bits hold its size
-   in words. Compiled code frees a block of raw slots by writing it there,
-   keeping the place above it, and putting the block on le_compact_pending
-   through its first slot; the next call into the heap takes it off the
-   list for reuse. */
-#define LE_COMPACT_TOMB ((uintptr_t)9)
-#define LE_IS_TOMB(head) ((uint32_t)(head) == LE_COMPACT_TOMB)
-EXTERNVAR void *le_compact_pending;
 /* What a block laid out by its own code does. refs: gives each reference
    the block holds to 'give', changing nothing, as the collector frees it
    (no Python may run). close: what CPython does as the object's last
@@ -283,17 +276,25 @@ le_compact_new(le_layout_t *layout);
 /* What compiled code reads to make a block as le_compact_new does where
    one of its size is kept for reuse (x64/ipyencoding.c:psyco_compact_new):
    the kept blocks by size in words, chained through 'meta', their slots
-   0; and this thread's list, at le_compact_mine_at() from the thread
-   pointer (NULL until it has made a block), whose blocks, count and the
-   count at which le_compact_new must be called are words LE_THREAD_BLOCKS,
-   LE_THREAD_NBLOCKS and LE_THREAD_LIMIT. */
+   anything; and the list of blocks not made real (le_compact_blocks).
+   The list is there so that the cycle finder finds every block: those
+   from 'young' on were made since the finder last looked, and 'at_whole'
+   were listed after it last looked at every block. A block freed or made
+   real leaves a hole (NULL), squeezed out when the finder looks or the
+   list is full. Blocks are made and freed only with the GIL held, so one
+   list serves every thread. */
 #define LE_FREE_SIZES 128
 EXTERNVAR le_compact_t *le_compact_free_blocks[LE_FREE_SIZES];
-EXTERNFN long
-le_compact_mine_at(void);
-#define LE_THREAD_BLOCKS 0
-#define LE_THREAD_NBLOCKS 8
-#define LE_THREAD_LIMIT 16
+typedef struct {
+    le_compact_t **blocks;
+    size_t nblocks;
+    size_t limit; /* where le_compact_new must be called */
+    size_t room;
+    size_t young;
+    size_t at_whole;
+    size_t holes;
+} le_block_list_t;
+EXTERNVAR le_block_list_t le_compact_blocks;
 EXTERNFN PyObject *
 le_compact_real(le_compact_t *c);
 EXTERNFN void
