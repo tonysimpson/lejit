@@ -228,8 +228,7 @@ error:
 /* a virtual range iterator from 'start' by 'step' for 'len' items, as
    fast_range_iter makes; consumes 'start' and 'len' */
 static vinfo_t *
-rangeiter_virtual(PsycoObject *po, vinfo_t *start, vinfo_t *step,
-                  vinfo_t *len)
+rangeiter_virtual(PsycoObject *po, vinfo_t *start, vinfo_t *step, vinfo_t *len)
 {
     vinfo_t *it;
 #if LE_HAS_RANGE_ITER_INDEX
@@ -262,8 +261,8 @@ static vinfo_t *
 range_len(PsycoObject *po, vinfo_t **items)
 {
     return psyco_generic_call(po, cimpl_range_len, CfPure | CfReturnTypeLong,
-                              "vvv", items[iVRANGE_START],
-                              items[iVRANGE_STOP], items[iVRANGE_STEP]);
+                              "vvv", items[iVRANGE_START], items[iVRANGE_STOP],
+                              items[iVRANGE_STEP]);
 }
 
 /* iter() of a real range whose start, step and length are each one digit

@@ -72,9 +72,8 @@ long_hash(PsycoObject *po, vinfo_t *w)
     if (cc == CC_ERROR)
         return NULL;
     if (!runtime_condition_t(po, cc))
-        return psyco_generic_call(po, le_long_hash,
-                                  CfPure | CfReturnTypeLong | CfNoPython, "v",
-                                  w);
+        return psyco_generic_call(
+            po, le_long_hash, CfPure | CfReturnTypeLong | CfNoPython, "v", w);
     cc = integer_cmp_i(po, w, -1, Py_EQ);
     if (cc == CC_ERROR)
         return NULL;
@@ -172,7 +171,8 @@ entry_store(PsycoObject *po, vinfo_t *table, vinfo_t *i, vinfo_t *hash,
         return false;
     ok = psyco_put_field_array(po, table, CSET_word, at, hash);
     next = ok ? integer_add_i(po, at, 1, false) : NULL;
-    ok = next != NULL && psyco_put_field_array(po, table, CSET_word, next, key);
+    ok =
+        next != NULL && psyco_put_field_array(po, table, CSET_word, next, key);
     vinfo_xdecref(next, po);
     vinfo_decref(at, po);
     return ok;
