@@ -544,10 +544,18 @@ le_gen_seg_begin(void *frame, PyObject *sent)
     s->owner = &r->gi_origin_or_finalizer;
     s->block = LE_GEN_BLOCK(r);
     s->in_use = 1;
+    s->depth_extra = 0;
     r->gi_origin_or_finalizer = (PyObject *)s;
     LE_STAT(le_stat_gen_segs[0]++);
     b.seg = s;
     return b;
+}
+
+DEFINEFN code_t *
+le_gen_seg_call_entry(void *frame)
+{
+    code_t *old, *entry = le_gen_seg_entry(frame, &old);
+    return entry != NULL ? entry : old;
 }
 
 DEFINEFN void
@@ -572,19 +580,24 @@ le_gen_seg_spill(PyObject *rec)
     LE_STAT(le_stat_gen_segs[1]++);
     PyErr_Fetch(&t, &v, &tb);
     ts = PyThreadState_GET();
-    r->gi_exc_state.previous_item = ts->exc_info;
-    ts->exc_info = &r->gi_exc_state;
-    r->gi_frame_state = FRAME_EXECUTING;
-    f->previous = le_frame_current(ts);
-    le_gen_frame_run(f);
-    result = le_gen_seg_resume_c(s, NULL);
-    ts->exc_info = r->gi_exc_state.previous_item;
-    r->gi_exc_state.previous_item = NULL;
-    f->previous = NULL;
-    if (result == NULL)
-        PyErr_WriteUnraisable(Py_None);
-    else
-        Py_DECREF(result);
+    /* once for each level a yield from called on the segment, innermost
+       first: each stores its words, and its caller yields, until the top
+       stores its own and ends */
+    do {
+        r->gi_exc_state.previous_item = ts->exc_info;
+        ts->exc_info = &r->gi_exc_state;
+        r->gi_frame_state = FRAME_EXECUTING;
+        f->previous = le_frame_current(ts);
+        le_gen_frame_run(f);
+        result = le_gen_seg_resume_c(s, NULL);
+        ts->exc_info = r->gi_exc_state.previous_item;
+        r->gi_exc_state.previous_item = NULL;
+        f->previous = NULL;
+        if (result == NULL)
+            PyErr_WriteUnraisable(Py_None);
+        else
+            Py_DECREF(result);
+    } while (r->gi_origin_or_finalizer == (PyObject *)s);
     PyErr_Restore(t, v, tb);
 }
 
@@ -618,7 +631,20 @@ le_gen_segs_paused(void (*mark)(PyCodeObject **cos, int ncos, code_t *at,
         /* the body's frame, in the word over its slot */
         le_frame_t *f = *(le_frame_t **)((char *)s + GEN_SEG_SIZE - 8);
         PyCodeObject *co = LE_FRAME_CODE(f);
+        stack_frame_info_t **slot = s->body_slot;
         mark(&co, 1, s->resume, arg);
+        /* and every level a yield from called on it, as its records say */
+        while (((long)*slot & 3) == 0 && *slot != NULL) {
+            stack_frame_info_t *fd, *last = finfo_last(*slot);
+            for (fd = *slot; fd <= last; fd++)
+                if (fd->co != NULL) {
+                    co = fd->co;
+                    mark(&co, 1, NULL, arg);
+                }
+            if (!finfo_is_call(*slot))
+                break;
+            slot = psyco_next_stack_frame(slot);
+        }
     }
 }
 

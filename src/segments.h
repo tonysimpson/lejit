@@ -61,16 +61,19 @@ typedef struct le_direct_entry_s {
 #endif
 
 #if LE_GEN_SEGMENTS
-/* Generators on their own stacks. A plain generator with no yield from
-   that compiled code makes and steps (a for loop, or a yield from's send,
-   not a step through C) runs its body on a segment of its own
+/* Generators on their own stacks. A plain generator that compiled code
+   makes and steps (a for loop, or a yield from's send, not a step through
+   C) runs its body on a segment of its own
    (le_gen_seg_t at its base, the body's frames below its top): a step
    switches to it, and a yield switches back, the body's machine frame
    kept where it is. The record's gi_origin_or_finalizer, which no plain
    generator uses, holds the segment while it has one. Anything else that
    needs the record's frame spills it first (le_gen_seg_spill): the body
    is resumed once to store its words as a yield that leaves its machine
-   frame does, and ends, its segment freed. */
+   frame does, and ends, its segment freed. A yield from in a body on a
+   segment calls the generator it makes on the same segment, while there
+   is room (le_gen_seg_call_code), so a chain of them pauses and resumes
+   as one. */
 typedef struct le_gen_seg_s {
     char *sp;             /* the body's stack pointer, paused */
     code_t *resume;       /* where the body goes on */
@@ -84,6 +87,12 @@ typedef struct le_gen_seg_s {
     void *block;      /* the record's block, kept reachable */
     struct le_gen_seg_s *next_free;
     long in_use;
+    /* while paused: the thread's exception state the innermost level
+       linked, and how much the levels below the top counted on the
+       recursion count; while it runs, the count as the top's step left it */
+    void *exc_inner;
+    long depth_extra;
+    long depth_in;
 } le_gen_seg_t;
 /* offsets from the thread pointer of the segment running now (or NULL)
    and of this thread's free list */
@@ -123,7 +132,14 @@ le_gen_segs_paused(void (*mark)(PyCodeObject **cos, int ncos, code_t *at,
    return goes to le_gen_seg_exit_code, which frees the segment and
    returns as the step's call. le_gen_seg_resume_c resumes from C. */
 EXTERNVAR code_t *le_gen_seg_start_code, *le_gen_seg_resume_code,
-    *le_gen_seg_yield_code, *le_gen_seg_exit_code;
+    *le_gen_seg_yield_code, *le_gen_seg_exit_code, *le_gen_seg_call_code;
+/* A yield from's first send, of a generator made there, from a body on a
+   segment: le_gen_seg_call_code is called as the generator's entry on its
+   frame, and calls on the same segment the entry le_gen_seg_call_entry
+   gives, compiled for one. A yield of the generator called pauses the
+   whole segment, as the top's yield does. */
+EXTERNFN code_t *
+le_gen_seg_call_entry(void *f);
 EXTERNVAR PyObject *(*le_gen_seg_resume_c)(le_gen_seg_t *seg, PyObject *sent);
 #if ALL_CHECKS
 /* segments begun, and spilled (lejit._core._stats) */

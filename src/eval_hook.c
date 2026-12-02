@@ -531,6 +531,7 @@ le_gen_layout_clear(PyCodeObject *co, le_code_extra_t *x)
     memset(t->entries, 0, n * sizeof(code_t *));
     memset(t->blocks, 0, n * sizeof(CodeBufferObject *));
     t->seg_start = NULL;
+    t->seg_entry = NULL;
     if (t->throws != NULL)
         memset(t->throws, 0, n * sizeof(CodeBufferObject *));
 }
@@ -607,6 +608,8 @@ le_gen_seg_entry(le_frame_t *f, code_t **entry)
         nstack = takes_iter ? 1 + LE_HAS_GET_ITER_INDEX : 0;
         codebuf = compile_resume(f, x, x->merge_points, nstack, 0, true);
         t->seg_start = codebuf != NULL ? codebuf : (CodeBufferObject *)Py_None;
+        if (codebuf != NULL)
+            t->seg_entry = codebuf->codestart;
     }
     LE_FRAME_PLACE(f) =
         (_Py_CODEUNIT *)((char *)LE_FRAME_PLACE(f) + LE_GEN_RUN_STEP);

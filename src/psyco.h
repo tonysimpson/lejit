@@ -626,6 +626,8 @@ typedef struct le_gen_layout_s {
     /* the entry at the start compiled for a segment (segments.h), NULL
        until one is, Py_None where none can be */
     CodeBufferObject *seg_start;
+    /* its code, or NULL */
+    code_t *seg_entry;
     code_t *entries[1];
 } le_gen_layout_t;
 /* the layout of 'co' (record 'x'), made if the code is a resumable

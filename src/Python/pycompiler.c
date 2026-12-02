@@ -9646,6 +9646,13 @@ yield_on_segment(PsycoObject *po, int at)
         PUSH(psyco_vi_None());
         return 0;
     }
+    /* running again, which for a level a yield from called on the segment
+       no step says (segments.h:le_gen_seg_call_code) */
+    if (!put_nth_i(po, psyco_frame_words_frame(po), FRAME_bytes,
+                   -(int)LE_GEN_STATE_GAP, FRAME_EXECUTING)) {
+        vinfo_decref(sent, po);
+        return -1;
+    }
     sent->source = add_rtref(sent->source);
     PUSH(sent);
     return 1;
