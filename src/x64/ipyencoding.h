@@ -441,6 +441,12 @@ psyco_global_load(PsycoObject *po, PyObject *globals, PyObject *name,
 EXTERNFN vinfo_t *
 psyco_float_from_double(PsycoObject *po, vinfo_t *fval);
 
+/* A new compact block of 'layout', its slots 0, in a register, made inline
+   where one of its size is kept for reuse, else by le_compact_new; the
+   flags are set by testing it, zero where le_compact_new failed. */
+EXTERNFN vinfo_t *
+psyco_compact_new(PsycoObject *po, le_layout_t *layout);
+
 /* Pushes the object in 'rg', whose refcount has reached 0, on CPython's
    free list 'fl' as _PyFloat_ExactDealloc and _PyLong_ExactDealloc do,
    testing first that it is of the list's exact type unless 'known', then

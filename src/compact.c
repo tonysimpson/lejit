@@ -66,8 +66,10 @@ typedef struct {
    the blocks it made real since le_compact_forget. A thread's lists stay
    after it ends, until a collection finds them empty. */
 typedef struct thread_blocks_s {
+    /* compiled code reads these three (compact.h:LE_THREAD_BLOCKS...) */
     GC_hidden_pointer *blocks; /* in the order made, so of seq */
     size_t nblocks, blocks_cap;
+    PyThreadState *tstate; /* the thread's when its list was made */
     listed_t *made;
     size_t nmade, made_cap;
     int gone; /* its thread has ended */
@@ -79,6 +81,18 @@ static thread_blocks_t *all_threads = NULL;
    looked up through __tls_get_addr */
 static _Thread_local thread_blocks_t *mine
     __attribute__((tls_model("initial-exec"))) = NULL;
+_Static_assert(offsetof(thread_blocks_t, blocks) == LE_THREAD_BLOCKS &&
+                   offsetof(thread_blocks_t, nblocks) == LE_THREAD_NBLOCKS &&
+                   offsetof(thread_blocks_t, blocks_cap) == LE_THREAD_CAP,
+               "compact.h's thread list words");
+
+DEFINEFN long
+le_compact_mine_at(void)
+{
+    char *tp;
+    __asm__("mov %%fs:0, %0" : "=r"(tp));
+    return (char *)&mine - tp;
+}
 static pthread_key_t gone_key;
 /* the references dead blocks held, to drop */
 static PyObject **dead_refs = NULL;
@@ -97,8 +111,8 @@ static size_t ndead = 0, dead_cap = 0;
    CPython's allocator reuses a freed object's memory at once: the next
    block made is the one freed last, still in cache. A collection gives
    them back to the collector. A generator's block is as big as its frame. */
-#define FREE_SIZES 128
-static le_compact_t *free_blocks[FREE_SIZES];
+#define FREE_SIZES LE_FREE_SIZES
+DEFINEVAR le_compact_t *le_compact_free_blocks[FREE_SIZES];
 /* and compact lists' item arrays of objects, by room (raw items' arrays,
    which the collector doesn't scan, go back to it) */
 #define FREE_ITEMS 64
@@ -545,7 +559,7 @@ collection_event(GC_EventType event)
         take_pending();
         scan_this_stack();
         /* the blocks kept for reuse go back to the collector */
-        memset(free_blocks, 0, sizeof(free_blocks));
+        memset(le_compact_free_blocks, 0, sizeof(le_compact_free_blocks));
         memset(free_items, 0, sizeof(free_items));
     }
     if (event != GC_EVENT_MARK_END)
@@ -608,6 +622,7 @@ this_thread(void)
         PyErr_NoMemory();
         return NULL;
     }
+    t->tstate = PyThreadState_GET();
     t->next = all_threads;
     all_threads = t;
     mine = t;
@@ -731,7 +746,7 @@ heap_init(void)
     GC_set_warn_proc(ignore_warning);
     GC_INIT();
     /* the blocks kept for reuse, chained through 'meta' */
-    GC_add_roots(free_blocks, free_blocks + FREE_SIZES);
+    GC_add_roots(le_compact_free_blocks, le_compact_free_blocks + FREE_SIZES);
     GC_add_roots(free_items, free_items + FREE_ITEMS);
     if (pthread_key_create(&gone_key, thread_gone) != 0)
         Py_FatalError("lejit: no thread key for the compact heap");
@@ -754,8 +769,11 @@ collection_unsafe(void)
     if (le_stack_on_segment())
         return true;
 #endif
+    /* one thread state, which this thread made its list with: a thread
+       that has since made another fails Next, as both exist */
     ts = PyInterpreterState_ThreadHead(PyInterpreterState_Main());
-    return ts != PyThreadState_GET() || PyThreadState_Next(ts) != NULL;
+    return mine == NULL || ts != mine->tstate ||
+           PyThreadState_Next(ts) != NULL;
 }
 
 static le_layout_t **layouts = NULL;
@@ -1036,9 +1054,9 @@ le_compact_new(le_layout_t *layout)
         t->blocks = b;
         t->blocks_cap = more;
     }
-    if (size < FREE_SIZES && (c = free_blocks[size]) != NULL) {
+    if (size < FREE_SIZES && (c = le_compact_free_blocks[size]) != NULL) {
         /* its slots were cleared as it was freed */
-        free_blocks[size] = (le_compact_t *)c->meta;
+        le_compact_free_blocks[size] = (le_compact_t *)c->meta;
         goto made;
     }
     size *= sizeof(uintptr_t);
@@ -1425,6 +1443,27 @@ region_close(thread_blocks_t *t, uintptr_t mark)
     }
 }
 
+/* block c, off its list and holding no reference, kept for reuse by
+   le_compact_new, its slots cleared, or given back to the collector */
+static void
+reuse_or_free(le_compact_t *c)
+{
+    size_t size;
+    if (c->head & LE_COMPACT_TAG) {
+        GC_FREE(c);
+        return;
+    }
+    size = block_size(LAYOUT_OF(c));
+    if (size >= FREE_SIZES) {
+        GC_FREE(c);
+        return;
+    }
+    c->head = TOMB;
+    memset(c->slots, 0, (size - 2) * sizeof(uintptr_t));
+    c->meta = (uintptr_t)le_compact_free_blocks[size];
+    le_compact_free_blocks[size] = c;
+}
+
 DEFINEFN void
 le_compact_region_free(uintptr_t mark)
 {
@@ -1510,7 +1549,7 @@ le_compact_region_free(uintptr_t mark)
                        LE_LIST_KIND(LAYOUT_OF(c)));
         else if (is_set_block(c))
             set_arrays_free(c);
-        GC_FREE(c);
+        reuse_or_free(c);
     }
     t->nblocks = first;
     while (region_nrefs > base) Py_DECREF(region_refs[--region_nrefs]);
@@ -1837,8 +1876,8 @@ unlist(thread_blocks_t *t, le_compact_t *c, size_t i, bool clear)
     if (size < FREE_SIZES) {
         if (clear)
             memset(c->slots, 0, (size - 2) * sizeof(uintptr_t));
-        c->meta = (uintptr_t)free_blocks[size];
-        free_blocks[size] = c;
+        c->meta = (uintptr_t)le_compact_free_blocks[size];
+        le_compact_free_blocks[size] = c;
     }
 }
 

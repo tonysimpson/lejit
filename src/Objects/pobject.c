@@ -3659,34 +3659,59 @@ PsycoInstance_ReturnCompact(PsycoObject *po, vinfo_t *v)
     return r;
 }
 
-/* A virtual instance's block, its slots filled from 'fields', borrowed:
-   the slots in 'compact_mask' are compact blocks, the other slots of kind
-   LE_SLOT_OBJECT real objects, the rest raw words or 0. Where the
-   layout keeps an address, 'reserved' is its placeholder, whose
-   reference the block takes once made, or NULL until id() takes one. */
-static le_compact_t *
-cimpl_compact_make(le_layout_t *layout, long compact_mask, uintptr_t *fields,
-                   PyObject *reserved)
+/* A new block of 'layout', its slots filled from 'fields', borrowed, in
+   compiled code: the slots in 'compact_mask' take compact blocks, tagged
+   and counted, the other slots of kind LE_SLOT_OBJECT real objects, a
+   reference each, the rest raw words or nothing (NULL: 0, or a constant
+   the layout holds). Where the layout keeps an address, 'reserved' is its
+   placeholder, whose reference the block takes, or NULL until id() takes
+   one. NULL with an exception set. */
+static vinfo_t *
+compact_make(PsycoObject *po, le_layout_t *layout, long compact_mask,
+             vinfo_array_t *fields, vinfo_t *reserved)
 {
-    le_compact_t *c = le_compact_new(layout);
+    vinfo_t *block = psyco_compact_new(po, layout), *w;
     long s;
-    if (c == NULL)
+    bool ok = true;
+    if (runtime_condition_f(po, CC_E)) {
+        vinfo_decref(block, po);
+        PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)), NULL);
         return NULL;
-    if (layout->reserved)
-        c->slots[layout->nslots] = (uintptr_t)reserved;
-    for (s = 0; s < layout->nslots; s++) {
-        uintptr_t w = fields[s];
-        if ((compact_mask >> s) & 1) {
-            w |= LE_COMPACT_TAG;
-            le_compact_count(w);
-            fields[s] = 0; /* not left on the stack, where the collector
-                              would take it for a holder of the block */
-        }
-        else if (layout->kinds[s] == LE_SLOT_OBJECT && w != 0)
-            Py_INCREF((PyObject *)w);
-        c->slots[s] = w;
     }
-    return c;
+    if (reserved != NULL)
+        ok = psyco_put_field_offset(po, block, COMPACT_word,
+                                    COMPACT_SLOT(layout->nslots), reserved);
+    for (s = 0; ok && s < layout->nslots; s++) {
+        vinfo_t *f = fields->items[s];
+        if (f == NULL)
+            continue;
+        if ((compact_mask >> s) & 1) {
+            w = integer_add_i(po, f, LE_COMPACT_TAG, true);
+            ok = w != NULL && PsycoCompact_Link(po, w) &&
+                 psyco_put_field_offset(po, block, COMPACT_word,
+                                        COMPACT_SLOT(s), w);
+            vinfo_xdecref(w, po);
+            continue;
+        }
+        if (layout->kinds[s] == LE_SLOT_OBJECT) {
+            vinfo_incref(f);
+            consume_reference(po, f);
+            ok = psyco_put_field_offset(po, block, COMPACT_word,
+                                        COMPACT_SLOT(s), f);
+            vinfo_decref(f, po);
+            continue;
+        }
+        if (is_compiletime(f->source) &&
+            CompileTime_Get(f->source)->value == 0)
+            continue; /* the slot is 0 already */
+        ok = psyco_put_field_offset(po, block, COMPACT_word, COMPACT_SLOT(s),
+                                    f);
+    }
+    if (!ok) {
+        vinfo_decref(block, po);
+        return NULL;
+    }
+    return block;
 }
 
 /* a virtual int or float read from a raw slot has one item more, known:
@@ -3877,10 +3902,8 @@ instance_compact(PsycoObject *po, vinfo_t *v)
     if (layout == NULL)
         OUT_OF_MEMORY();
     psyco_owner_pin((PyObject *)tp);
-    block = psyco_generic_call(po, cimpl_compact_make,
-                               CfReturnTypePtr | CfPyErrIfNull | CfNoPython,
-                               has_address ? "lliv" : "llil", (long)layout,
-                               mask, fields, has_address ? (long)address : 0L);
+    block =
+        compact_make(po, layout, mask, fields, has_address ? address : NULL);
     array_delete(fields, po);
     if (block == NULL)
         return false;
@@ -3988,9 +4011,7 @@ tuple_compact(PsycoObject *po, vinfo_t *v)
     layout = le_layout(&PyTuple_Type, n, 0, kinds);
     if (layout == NULL)
         OUT_OF_MEMORY();
-    block = psyco_generic_call(po, cimpl_compact_make,
-                               CfReturnTypePtr | CfPyErrIfNull | CfNoPython,
-                               "llil", (long)layout, mask, fields, 0L);
+    block = compact_make(po, layout, mask, fields, NULL);
     array_delete(fields, po);
     if (block == NULL)
         return false;
