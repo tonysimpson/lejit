@@ -375,10 +375,106 @@ pgen_send(PsycoObject *po, vinfo_t *self, vinfo_t *arg)
                               self, arg);
 }
 
+/*** Dict iterators ***/
+
+/* Objects/dictobject.c's dictiterobject, which CPython keeps private
+   (checked by dictiter_layout_matches) */
+typedef struct {
+    PyObject_HEAD PyDictObject *di_dict;
+    Py_ssize_t di_used;
+    Py_ssize_t di_pos;
+    PyObject *di_result;
+    Py_ssize_t len;
+} le_dictiter_t;
+
+/* what cimpl_dictiter_next gives where the step may run Python */
+static PyObject *dictiter_loud;
+
+/* A dict iterator's step compares nothing and calls no slot, so it runs
+   no Python unless it drops a last reference: the dict's, as it ends, or,
+   when it reuses its items tuple, the key's or value's in it. There
+   dictiter_loud (a new reference), else the step itself. */
+static PyObject *
+cimpl_dictiter_next(PyObject *it)
+{
+    le_dictiter_t *di = (le_dictiter_t *)it;
+    PyObject *result = di->di_result;
+    if (di->di_dict != NULL && Py_REFCNT(di->di_dict) == 1)
+        goto loud;
+    if (result != NULL && Py_REFCNT(result) == 1 &&
+        ((PyTuple_GET_ITEM(result, 0) != NULL &&
+          Py_REFCNT(PyTuple_GET_ITEM(result, 0)) == 1) ||
+         (PyTuple_GET_ITEM(result, 1) != NULL &&
+          Py_REFCNT(PyTuple_GET_ITEM(result, 1)) == 1)))
+        goto loud;
+    return Py_TYPE(it)->tp_iternext(it);
+loud:
+    Py_INCREF(dictiter_loud);
+    return dictiter_loud;
+}
+
+/* the dict iterators' tp_iternext: no hold where the step runs no Python */
+static vinfo_t *
+pdictiter_next(PsycoObject *po, vinfo_t *iter)
+{
+    condition_code_t cc;
+    vinfo_t *r = psyco_generic_call(po, cimpl_dictiter_next,
+                                    CfCommonIterNext | CfNoPython | CfNoBlock,
+                                    "v", iter);
+    if (r == NULL)
+        return NULL;
+    cc = integer_cmp_i(po, r, (long)dictiter_loud, Py_EQ);
+    if (cc == CC_ERROR) {
+        vinfo_decref(r, po);
+        return NULL;
+    }
+    if (!runtime_condition_f(po, cc))
+        return r;
+    vinfo_decref(r, po);
+    return psyco_generic_call(po, Psyco_KnownType(iter)->tp_iternext,
+                              CfCommonIterNext, "v", iter);
+}
+
+static bool
+dictiter_layout_matches(void)
+{
+    PyObject *d = PyDict_New(), *view = NULL, *it = NULL;
+    bool ok = false;
+    if (d == NULL || PyDict_SetItem(d, Py_None, Py_None) < 0)
+        goto done;
+    view = PyObject_CallMethod(d, "items", NULL);
+    it = view == NULL ? NULL : PyObject_GetIter(view);
+    if (it == NULL)
+        goto done;
+    ok = Py_TYPE(it) == &PyDictIterItem_Type &&
+         PyDictIterItem_Type.tp_basicsize == sizeof(le_dictiter_t) &&
+         ((le_dictiter_t *)it)->di_dict == (PyDictObject *)d &&
+         ((le_dictiter_t *)it)->di_pos == 0 &&
+         ((le_dictiter_t *)it)->len == 1 &&
+         PyTuple_CheckExact(((le_dictiter_t *)it)->di_result) &&
+         PyTuple_GET_SIZE(((le_dictiter_t *)it)->di_result) == 2 &&
+         PyDictIterKey_Type.tp_basicsize == sizeof(le_dictiter_t) &&
+         PyDictIterValue_Type.tp_basicsize == sizeof(le_dictiter_t);
+done:
+    Py_XDECREF(it);
+    Py_XDECREF(view);
+    Py_XDECREF(d);
+    PyErr_Clear();
+    return ok;
+}
+
 INITIALIZATIONFN
 void
 psy_iterobject_init(void)
 {
+    if (dictiter_layout_matches()) {
+        dictiter_loud =
+            PyObject_CallObject((PyObject *)&PyBaseObject_Type, NULL);
+        psyco_assert(dictiter_loud != NULL);
+        Psyco_DefineMeta(PyDictIterKey_Type.tp_iternext, &pdictiter_next);
+        Psyco_DefineMeta(PyDictIterValue_Type.tp_iternext, &pdictiter_next);
+        Psyco_DefineMeta(PyDictIterItem_Type.tp_iternext, &pdictiter_next);
+    }
     Psyco_DefineMeta(PySeqIter_Type.tp_iternext, &piter_iternext);
     Psyco_DefineMeta(PyListIter_Type.tp_iternext, &piter_iternext);
     Psyco_DefineMeta(PyTupleIter_Type.tp_iternext, &piter_iternext);

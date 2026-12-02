@@ -202,6 +202,7 @@ promoted_classes.classes_die_at_loop_heads         3.14                         
 promoted_classes.classes_die_through_slots         3.14                               not looked at yet
 promoted_classes.collected_while_running           3.13,3.14                          not looked at yet
 qualified_type_errors.repeated_keyword             3.15,3.16                          not looked at yet
+quiet_set_dict_calls.colliding_entries             3.12,3.14,3.15                     a Python __eq__ reads the caller's locals, which makes its instance real
 recursion.c_stack_limit                            3.12                               not looked at yet
 recursion.overflow_handled_twice                   3.15,3.16                          not looked at yet
 released_code.generator_stepped_across_sweeps      3.9,3.10                           not looked at yet

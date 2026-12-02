@@ -1229,6 +1229,13 @@ cannot_block_init(void)
     add_no_python(PyTuple_Type.tp_as_sequence->sq_length, NO_PYTHON);
     add_no_python(PyUnicode_Type.tp_as_sequence->sq_length, NO_PYTHON);
     add_no_python(PyDict_Type.tp_as_mapping->mp_length, NO_PYTHON);
+    add_no_python(method_of(&PyDict_Type, "keys"), NO_PYTHON);
+    add_no_python(method_of(&PyDict_Type, "values"), NO_PYTHON);
+    add_no_python(method_of(&PyDict_Type, "items"), NO_PYTHON);
+    add_no_python(PyDict_Type.tp_iter, NO_PYTHON);
+    add_no_python(PyDictKeys_Type.tp_iter, NO_PYTHON);
+    add_no_python(PyDictValues_Type.tp_iter, NO_PYTHON);
+    add_no_python(PyDictItems_Type.tp_iter, NO_PYTHON);
     for (m = str_methods; *m != NULL; m++)
         add_no_python(method_of(&PyUnicode_Type, *m), NO_PYTHON_EXACT_ARGS);
 }

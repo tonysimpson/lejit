@@ -119,6 +119,131 @@ key_drop(PsycoObject *po, vinfo_t *key, vinfo_t *hash, vinfo_t *owner)
     vinfo_xdecref(owner, po);
 }
 
+/*** Real sets ***/
+
+/* Whether hash() and == of an object of type tp, against another of such
+   a type, are CPython's own C: such a key's lookup and add run no Python */
+static bool
+quiet_type(PyTypeObject *tp)
+{
+    return tp == &PyUnicode_Type || tp == &PyLong_Type || tp == &PyBool_Type ||
+           tp == &PyFloat_Type;
+}
+
+/* A key known at compile time not to be one */
+static bool
+loud_key(vinfo_t *key)
+{
+    PyTypeObject *tp = Psyco_KnownType(key);
+    return tp != NULL && !quiet_type(tp);
+}
+
+#define SET_QUIET_LOUD 2
+
+/* setobject.c's probe of set so for key: 1 found, 0 not, -1 on an error;
+   SET_QUIET_LOUD where an entry of key's hash it meets is not key and
+   not of a quiet_type(), since its == may run Python */
+static int
+quiet_find(PySetObject *so, PyObject *key, Py_hash_t hash)
+{
+    setentry *table = so->table;
+    size_t mask = (size_t)so->mask, perturb = (size_t)hash;
+    size_t i = (size_t)hash & mask;
+    for (;;) {
+        setentry *e = &table[i];
+        int probes = i + 9 <= mask ? 9 : 0;
+        do {
+            if (e->key == NULL)
+                return 0;
+            if (e->hash == hash) {
+                int eq;
+                if (e->key == key)
+                    return 1;
+                if (!quiet_type(Py_TYPE(e->key)))
+                    return SET_QUIET_LOUD;
+                eq = PyObject_RichCompareBool(e->key, key, Py_EQ);
+                if (eq != 0)
+                    return eq;
+            }
+            e++;
+        } while (probes--);
+        perturb >>= 5;
+        i = (i * 5 + 1 + perturb) & mask;
+    }
+}
+
+/* key in so, as set_contains, where that runs no Python, else
+   SET_QUIET_LOUD */
+static int
+cimpl_set_contains_quiet(PySetObject *so, PyObject *key)
+{
+    Py_hash_t hash;
+    if (!quiet_type(Py_TYPE(key)))
+        return SET_QUIET_LOUD;
+    hash = PyObject_Hash(key);
+    if (hash == -1)
+        return -1;
+    return quiet_find(so, key, hash);
+}
+
+/* so.add(key), 0 or -1 on an error, where that runs no Python, else
+   SET_QUIET_LOUD */
+static int
+cimpl_set_add_quiet(PyObject *so, PyObject *key)
+{
+    int found;
+    if (!quiet_type(Py_TYPE(key)))
+        return SET_QUIET_LOUD;
+    found = cimpl_set_contains_quiet((PySetObject *)so, key);
+    if (found != 0)
+        return found == 1 ? 0 : found;
+    return PySet_Add(so, key);
+}
+
+/* r, a quiet helper's result, or NULL with *loud set on the branch where
+   it is SET_QUIET_LOUD; NULL with *loud false on an error */
+static vinfo_t *
+unless_loud(PsycoObject *po, vinfo_t *r, bool *loud)
+{
+    condition_code_t cc;
+    *loud = false;
+    if (r == NULL)
+        return NULL;
+    cc = integer_cmp_i(po, r, SET_QUIET_LOUD, Py_EQ);
+    if (cc == CC_ERROR) {
+        vinfo_decref(r, po);
+        return NULL;
+    }
+    if (runtime_condition_f(po, cc)) {
+        vinfo_decref(r, po);
+        *loud = true;
+        return NULL;
+    }
+    return r;
+}
+
+/* PySet_Add(set, v) on a real set, which a quiet key makes with no hold */
+static bool
+real_set_add(PsycoObject *po, vinfo_t *set, vinfo_t *v)
+{
+    if (!loud_key(v)) {
+        bool loud;
+        vinfo_t *r =
+            unless_loud(po,
+                        psyco_generic_call(po, cimpl_set_add_quiet,
+                                           CfReturnTypeInt | CfPyErrIfMinus1 |
+                                               CfNoPython | CfNoBlock,
+                                           "vv", set, v),
+                        &loud);
+        if (!loud) {
+            vinfo_xdecref(r, po);
+            return r != NULL;
+        }
+    }
+    return psyco_generic_call(po, PySet_Add, CfCommonIntZeroOk, "vv", set,
+                              v) != NULL;
+}
+
 static PyCFunction cfunc_set_add;
 
 DEFINEFN
@@ -149,15 +274,14 @@ PsycoSet_Add(PsycoObject *po, vinfo_t *set, vinfo_t *v)
             key_drop(po, key, hash, owner);
         }
     }
-    return psyco_generic_call(po, PySet_Add, CfCommonIntZeroOk, "vv", set,
-                              v) != NULL;
+    return real_set_add(po, set, v);
 }
 
 /* s.add(x) */
 static vinfo_t *
 pset_add(PsycoObject *po, vinfo_t *self, vinfo_t *x)
 {
-    if (PsycoInstance_IsCompact(self))
+    if (PsycoInstance_IsCompact(self) || !loud_key(x))
         return PsycoSet_Add(po, self, x) ? psyco_vi_None() : NULL;
     return psyco_generic_call(po, cfunc_set_add, CfCommonNewRefPyObject, "vv",
                               self, x);
@@ -264,6 +388,21 @@ pset_contains(PsycoObject *po, vinfo_t *a, vinfo_t *el)
                     return NULL;
             }
             key_drop(po, key, hash, owner);
+        }
+    }
+    if (!loud_key(el)) {
+        bool loud;
+        vinfo_t *r =
+            unless_loud(po,
+                        psyco_generic_call(po, cimpl_set_contains_quiet,
+                                           CfReturnTypeInt | CfPyErrIfMinus1 |
+                                               CfNoPython | CfNoBlock,
+                                           "vv", a, el),
+                        &loud);
+        if (!loud) {
+            if (r != NULL)
+                assert_nonneg(r);
+            return r;
         }
     }
     return psyco_generic_call(po, PySet_Type.tp_as_sequence->sq_contains,
@@ -566,11 +705,11 @@ psy_setobject_init(void)
 {
     PySequenceMethods *m = PySet_Type.tp_as_sequence;
     le_compact_set_init();
+    Psyco_DefineMeta(m->sq_contains, pset_contains);
+    cfunc_set_add = Psyco_DefineMethodFn(&PySet_Type, "add", METH_O, pset_add);
     if (le_set_layouts[0] == NULL)
         return;
     Psyco_DefineMeta(m->sq_length, pset_len);
-    Psyco_DefineMeta(m->sq_contains, pset_contains);
-    cfunc_set_add = Psyco_DefineMethodFn(&PySet_Type, "add", METH_O, pset_add);
     setiter_known = setiter_layout_matches();
     if (setiter_known) {
         Psyco_DefineMeta(PySet_Type.tp_iter, pset_iter);

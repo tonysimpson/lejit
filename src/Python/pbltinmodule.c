@@ -304,6 +304,9 @@ builtin_next(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
             return NULL;
         if (tp == &PyGen_Type)
             return psyco_gen_next(po, ARG(0));
+        if (tp == &PyDictIterKey_Type || tp == &PyDictIterValue_Type ||
+            tp == &PyDictIterItem_Type)
+            return PsycoIter_Next(po, ARG(0));
     }
     return PsycoCFunction_CallFast(po, cfunc_builtin_next, METH_FASTCALL, self,
                                    vargs);
