@@ -25,6 +25,7 @@
 #include "Objects/pboolobject.h"
 #include "Objects/pfloatobject.h"
 #include "Objects/plongobject.h"
+#include "Objects/pdictobject.h"
 #include "codemanager.h"
 #include "dispatcher.h"
 #include "mergepoints.h"
@@ -148,6 +149,7 @@ vinfo_release(vinfo_t *vi, PsycoObject *po)
             break;
 
         case VirtualTime:
+            PsycoDict_Released(vi);
             if (po != NULL) {
                 int i;
                 for (i = 0; i < HAVE_CCREG; i++)

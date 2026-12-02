@@ -1,0 +1,188 @@
+# Dict displays whose keys are exact str constants, made virtually:
+# constant-key reads, stores, 'in', get and setdefault while compiling,
+# and anything else on the real dict made with CPython's table and order.
+# A call that may run Python, which may read the frame, makes it real.
+import sys
+
+
+def record(n):
+    out = 0
+    for i in range(n):
+        d = {'x': i, 'y': i + 1}
+        out += d['x'] * d['y'] + len(d)
+    return out
+
+
+def const_key_map(n):
+    out = []
+    for i in range(n):
+        d = {'a': i, 'b': 'two', 'c': None, 'd': i * 2.5}
+        out.append((d['a'], d.get('b'), d.get('z'), d.get('z', 7),
+                    'c' in d, 'z' in d, len(d), bool(d)))
+    return out
+
+
+def grows(n):
+    out = []
+    for i in range(n):
+        d = {}
+        d['p'] = i
+        d['q'] = i + 1
+        d['p'] = 'again'
+        d.setdefault('r', [])
+        d.setdefault('p', 'not set')
+        out.append((list(d), list(d.values()), d))
+    return out
+
+
+def escapes(n):
+    out = []
+    for i in range(n):
+        d = {'k%d' % 0: i}
+        e = {'one': i, 'two': [i]}
+        e['three'] = d
+        out.append(e)
+        out.append(repr(e))
+    return out
+
+
+def many_keys(n):
+    # past sixteen keys, and a run-time key: a real dict of CPython's size
+    out = []
+    for i in range(n):
+        d = {'a0': i, 'a1': i, 'a2': i, 'a3': i, 'a4': i, 'a5': i}
+        for k in list('bcdefghijklmnopqrstu'):
+            d[k] = i
+        out.append((len(d), sys.getsizeof(d), list(d)[-3:]))
+        f = {'a0': 0, 'a1': 1, 'a2': 2, 'a3': 3, 'a4': 4, 'a5': 5, 'a6': 6}
+        out.append(sys.getsizeof(f))
+        g = {}
+        for k in ['x0', 'x1', 'x2', 'x3', 'x4', 'x5', 'x6']:
+            g[k] = 1
+        g['y'] = 2
+        out.append(sys.getsizeof(g))
+    return out
+
+
+def run_time_keys(n):
+    out = []
+    keys = ['x', 'y', 'w']
+    for i in range(n):
+        d = {'x': i, 'y': 2}
+        k = keys[i % 3]
+        out.append((d.get(k), k in d))
+        try:
+            out.append(d[k])
+        except KeyError as e:
+            out.append(('KeyError', e.args))
+        d[k] = 'set'
+        out.append(sorted(d.items()))
+    return out
+
+
+def missing(n):
+    out = []
+    for i in range(n):
+        d = {'x': i}
+        try:
+            d['nope']
+        except KeyError as e:
+            out.append(e.args)
+        del d['x']
+        out.append(d)
+    return out
+
+
+def _kw(**kw):
+    return kw.get('a', 0) + kw.get('b', 0) + len(kw)
+
+
+def _kw_keep(**kw):
+    kw['extra'] = 1
+    return kw
+
+
+def kwargs_callee(n):
+    out = 0
+    keep = None
+    for i in range(n):
+        out += _kw(a=i, b=2)
+        out += _kw()
+        keep = _kw_keep(z=i, a=1)
+    return out, keep, list(keep)
+
+
+class Dies:
+    def __init__(self, name, log):
+        self.name = name
+        self.log = log
+
+    def __del__(self):
+        self.log.append(self.name)
+
+
+def freed_in_order(n):
+    log = []
+    for i in range(n):
+        d = {'one': Dies('one', log), 'two': Dies('two', log)}
+        d['three'] = Dies('three', log)
+        d['one'] = Dies('one again', log)
+        del d
+    return log
+
+
+def _peek():
+    return sorted(sys._getframe(1).f_locals)
+
+
+def seen_by_frame_reads(n):
+    out = list()
+    for i in range(n):
+        d = {'x': i}
+        out.append(_peek())
+        out.append(d)
+    return out
+
+
+def aliased(n):
+    out = []
+    for i in range(n):
+        d = {'x': i}
+        e = d
+        e['y'] = 1
+        out.append((d is e, d, len(d)))
+    return out
+
+
+def merged(n):
+    out = []
+    for i in range(n):
+        d = {'x': i}
+        if i % 2:
+            d['y'] = 1
+        out.append(d.get('y', 0) + d['x'])
+    return out
+
+
+def duplicate_keys(n):
+    out = []
+    for i in range(n):
+        out.append(list({'a': 1, 'b': 2, 'a': i}.items()))
+    return out
+
+
+CASES = [
+    ('record', [(50,)], {}),
+    ('const_key_map', [(5,)], {}),
+    ('grows', [(4,)], {}),
+    ('escapes', [(4,)], {}),
+    ('many_keys', [(3,)], {}),
+    ('run_time_keys', [(6,)], {}),
+    ('missing', [(3,)], {}),
+    ('kwargs_callee', [(10,)], {}),
+    ('freed_in_order', [(3,)], {}),
+    ('aliased', [(3,)], {}),
+    ('seen_by_frame_reads', [(3,)], {}),
+    ('merged', [(6,)], {}),
+    ('duplicate_keys', [(3,)], {}),
+]

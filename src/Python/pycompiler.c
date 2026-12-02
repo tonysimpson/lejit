@@ -7943,6 +7943,22 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
                 goto fine;
             }
 #endif
+            {
+                vinfo_t *keys[PsycoDict_SHAPED_MAX];
+                vinfo_t *values[PsycoDict_SHAPED_MAX];
+                for (i = 0; i < oparg && i < PsycoDict_SHAPED_MAX; i++) {
+                    keys[i] = NTOP(2 * (oparg - i));
+                    values[i] = NTOP(2 * (oparg - i) - 1);
+                }
+                map = oparg <= PsycoDict_SHAPED_MAX
+                          ? PsycoDict_ShapedDisplay(po, keys, values, oparg)
+                          : NULL;
+                if (map != NULL) {
+                    POP_DECREF_N(2 * oparg);
+                    PUSH(map);
+                    goto fine;
+                }
+            }
             map = _PsycoDict_NewPresized(po, (Py_ssize_t)oparg);
             if (map == NULL) {
                 break;
@@ -8334,6 +8350,22 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
                     po, PyExc_SystemError,
                     "bad BUILD_CONST_KEY_MAP keys argument");
                 break;
+            }
+            if (oparg <= PsycoDict_SHAPED_MAX) {
+                vinfo_t *kv[PsycoDict_SHAPED_MAX];
+                vinfo_t *values[PsycoDict_SHAPED_MAX];
+                for (i = 0; i < oparg; i++) {
+                    kv[i] = vinfo_new(
+                        CompileTime_New((long)PyTuple_GET_ITEM(keys, i)));
+                    values[i] = NTOP(oparg + 1 - i);
+                }
+                v = PsycoDict_ShapedDisplay(po, kv, values, oparg);
+                for (i = 0; i < oparg; i++) vinfo_decref(kv[i], po);
+                if (v != NULL) {
+                    for (i = oparg + 1; i--;) POP_DECREF();
+                    PUSH(v);
+                    goto fine;
+                }
             }
             v = _PsycoDict_NewPresized(po, oparg);
             if (v == NULL)
