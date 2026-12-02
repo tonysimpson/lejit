@@ -4059,6 +4059,14 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
         goto error;
     vinfo_decref(v, po);
 #if LE_HAS_INTERPRETER_FRAME
+#if LE_GEN_SEGMENTS
+    /* a body on its segment puts its state as it resumes
+       (pycompiler.c:yield_on_segment), and has its frame's link and place
+       written only where something reads them: a spill
+       (segments.c:le_gen_seg_spill) */
+    if (on_seg)
+        goto placed;
+#endif
     if (!gen_put_i(po, vobj, L->state, FRAME_EXECUTING))
         goto error_nov;
     v = gen_current_frame(po, vts);
@@ -4076,6 +4084,13 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     if (v == NULL || !psyco_put_field(po, vobj, L->place, v))
         goto error;
     vinfo_decref(v, po);
+#if LE_GEN_SEGMENTS
+placed:
+    /* and its stack as its start left it, the same at each yield
+       (pycompiler.c:gen_frame_pause) */
+    if (on_seg && !LE_HAS_RUNNING_STACK_HIDDEN)
+        goto stacked;
+#endif
 #if LE_HAS_FRAME_STACKREFS
     v = integer_add_i(po, vobj,
                       L->frame_ofs + offsetof(le_frame_t, localsplus) +
@@ -4088,6 +4103,9 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     if (!gen_put_i(po, vobj, L->stack,
                    LE_HAS_RUNNING_STACK_HIDDEN ? -1 : le_code_nlocalsplus(co)))
         goto error_nov;
+#endif
+#if LE_GEN_SEGMENTS
+stacked:
 #endif
 #else
     /* linked to the thread's innermost frame, as gen_send_ex links it,
@@ -4265,7 +4283,11 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     if (!gen_put_i(po, vobj, L->exc_previous, 0))
         goto error_nov;
 #if LE_HAS_INTERPRETER_FRAME
-    if (!gen_put_i(po, vobj, L->previous, 0))
+    if (
+#if LE_GEN_SEGMENTS
+        !on_seg &&
+#endif
+        !gen_put_i(po, vobj, L->previous, 0))
         goto error_nov;
 #else
     /* unlinked, as gen_send_ex unlinks it, and no longer running, as

@@ -1662,10 +1662,10 @@ gen_frame_place(PsycoObject *po, int place)
 /* the frame left as ceval's YIELD_VALUE at 'at' leaves it, with
    'nstack' items under the value and, where frames have them, the
    compile's blocks (mechanisms/frames.h:le_gen_frame_pause), its words
-   stored after */
+   stored after; its place left unwritten unless 'placed' */
 #if LE_HAS_INTERPRETER_FRAME
 static bool
-gen_frame_pause(PsycoObject *po, int at, int nstack)
+gen_frame_pause(PsycoObject *po, int at, int nstack, bool placed)
 {
     PyCodeObject *co = po->pr.co;
     vinfo_t *frame = psyco_frame_words_frame(po), *v;
@@ -1676,8 +1676,14 @@ gen_frame_pause(PsycoObject *po, int at, int nstack)
 #else
     state = FRAME_SUSPENDED;
 #endif
-    if (!gen_frame_place(po, le_lasti_of(at) + LE_HAS_FRAME_INSTR_PTR))
+    if (placed &&
+        !gen_frame_place(po, le_lasti_of(at) + LE_HAS_FRAME_INSTR_PTR))
         return false;
+    /* unplaced, on a segment: an empty stack, as the step that runs the
+       body leaves it (psyfunc.c:gen_send) */
+    if (!placed && nstack == 0 && !LE_HAS_RUNNING_STACK_HIDDEN)
+        return put_nth_i(po, frame, FRAME_bytes, -(int)LE_GEN_STATE_GAP,
+                         state);
 #if LE_HAS_FRAME_STACKREFS
     v = integer_add_i(
         po, frame,
@@ -1697,11 +1703,11 @@ gen_frame_pause(PsycoObject *po, int at, int nstack)
 }
 #else
 static bool
-gen_frame_pause(PsycoObject *po, int at, int nstack)
+gen_frame_pause(PsycoObject *po, int at, int nstack, bool placed)
 {
     vinfo_t *frame = psyco_frame_words_frame(po);
     int i, k;
-    if (!gen_frame_place(po, le_lasti_of(at)))
+    if (placed && !gen_frame_place(po, le_lasti_of(at)))
         return false;
 #if LE_HAS_FRAME_STATE
     if (!put_nth_i(po, frame, FRAME_stackdepth, 0, nstack))
@@ -9549,7 +9555,7 @@ yield_resumable(PsycoObject *po, int at, bool after_await)
             !psyco_knowntobe(v, 0) && !compute_vinfo(v, po))
             return;
     }
-    if (!gen_take_written(po) || !gen_frame_pause(po, at, nstack))
+    if (!gen_take_written(po) || !gen_frame_pause(po, at, nstack, true))
         return;
     for (i = 0; i < nlocals + nstack; i++) {
         vinfo_t **slot =
@@ -9624,7 +9630,9 @@ yield_on_segment(PsycoObject *po, int at)
             return r < 0 ? -1 : 0;
     }
     v = TOP();
-    if (!compute_vinfo(v, po) || !gen_frame_pause(po, at, 0))
+    /* the place only a spill reads, which leaves the segment as above
+       (segments.c:le_gen_seg_spill) */
+    if (!compute_vinfo(v, po) || !gen_frame_pause(po, at, 0, false))
         return -1;
     /* the stepping code takes a reference: the stack's, where only it
        holds the value */

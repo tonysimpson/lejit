@@ -252,8 +252,9 @@ seg_tstate(PsycoObject *po, code_t *code, reg_t r)
 /* the levels a yield from called on the segment in R11 (le_gen_seg_call_
    code), as the stepping code leaves the thread's state for its top: its
    recursion count as the top's step leaves it, then (where 'resuming' and
-   the top's own slot says it is in a call) counting the levels again and
-   with the innermost's exception state linked, as a yield left them */
+   the top's own slot says it is in a call) counting the levels again,
+   with the innermost's exception state linked and the top running, as a
+   yield left them */
 static code_t *
 seg_levels_in(PsycoObject *po, code_t *code, bool resuming)
 {
@@ -273,6 +274,12 @@ seg_levels_in(PsycoObject *po, code_t *code, bool resuming)
         MOV_R_O(REG_X64_RDX, REG_X64_R11, SEG(exc_inner));
         MOV_O_R(REG_X64_RCX, (long)offsetof(PyThreadState, exc_info),
                 REG_X64_RDX);
+        MOV_R_O(REG_X64_RDX, REG_X64_R11, SEG(owner));
+        MOV_R_IABS(REG_X64_RSI, FRAME_EXECUTING);
+        MOV_BO_R(REG_X64_RDX,
+                 (long)offsetof(PyGenObject, gi_frame_state) -
+                     (long)offsetof(PyGenObject, gi_origin_or_finalizer),
+                 REG_X64_RSI);
         END_SHORT_JUMP(1);
     }
     return code;
