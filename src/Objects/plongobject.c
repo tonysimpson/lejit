@@ -427,6 +427,15 @@ is_cached_int(long value)
     return same;
 }
 
+DEFINEFN
+PyObject *
+PsycoLong_Shared(long value)
+{
+    if (value < -small_int_low || value >= small_int_count - small_int_low)
+        return NULL;
+    return small_ints[value + small_int_low];
+}
+
 static void
 find_small_ints(void)
 {
