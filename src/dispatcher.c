@@ -2258,18 +2258,21 @@ psyco_forget_dead_vars(PsycoObject *po, mergepoint_t *mp, bool unfix)
     }
 }
 
-/* whether a dead local's virtual value is made real at merge point 'mp'
-   past its cap: not a float, which a numeric loop would box on every pass;
-   nor a resumed generator's frame word, which is no object to make but
-   one its frame still holds. An int or bool with a run-time value only
-   where the blocks here held virtual objects (vcompiler.c:mp_new_block):
-   there they split loop heads as much as the objects do (re's parser),
-   while a numeric loop would box its int temporaries on every pass. Nor
-   an id int, which would make its object real; nor a compact instance,
-   which is no virtual object: it is one block, the same in every state,
-   made real only where C code reaches it. */
+/* whether a dead local's virtual value is made real at a merge point past
+   its cap. Not a float, nor an int or a bool with a run-time value: each
+   is one word, which a frame read (f_locals, a traceback:
+   frames.c:slot_locals) builds the object from through the call's map,
+   as CPython shows it, and nothing can see when CPython frees one, while
+   boxing it would cost an allocation on every pass. Where some states
+   hold such a local as a virtual number and others as an object, the two
+   forms take a block each. An int or bool with a known value is a
+   constant once real, which costs nothing. Nor a resumed generator's
+   frame word, which is no object to make but one its frame still holds;
+   nor an id int, which would make its object real; nor a compact
+   instance, which is no virtual object: it is one block, the same in
+   every state, made real only where C code reaches it. */
 static bool
-made_real_when_dead(vinfo_t *vi, mergepoint_t *mp)
+made_real_when_dead(vinfo_t *vi)
 {
     source_virtual_t *sv;
     if (vi == NULL || !is_virtualtime(vi->source) ||
@@ -2280,10 +2283,7 @@ made_real_when_dead(vinfo_t *vi, mergepoint_t *mp)
     sv = VirtualTime_Get(vi->source);
     if (sv == &psyco_computed_long || sv == &psyco_computed_bool) {
         vinfo_t *value = vinfo_getitem(vi, iLONG_VALUE);
-        if (value != NULL && is_compiletime(value->source))
-            return true;
-        return mp->virtual_objects > 0 &&
-               4 * mp->virtual_objects >= mp->virtual_numbers;
+        return value != NULL && is_compiletime(value->source);
     }
     return sv != &psyco_computed_float && sv != &psyco_computed_id;
 }
@@ -2313,7 +2313,7 @@ psyco_make_dead_virtuals_real(PsycoObject *po, mergepoint_t *mp)
     for (i = 0; i < limit; i++) {
         bool either;
         vinfo_t *vi = LOC_LOCALS_PLUS[psyco_dead_local(dead[i], &either)];
-        if (!made_real_when_dead(vi, mp))
+        if (!made_real_when_dead(vi))
             continue;
         if (PsycoInstance_IsVirtual(vi)) {
             vinfo_array_t *a = array_new(1);
