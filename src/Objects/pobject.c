@@ -26,6 +26,7 @@
 #include "../pycodegen.h"
 #include "../codemanager.h"
 #include "pboolobject.h"
+#include "pdictobject.h"
 #include "pfloatobject.h"
 #include "pfuncobject.h"
 #include "plistobject.h"
@@ -3329,7 +3330,8 @@ instances_walk(PsycoObject *po, vinfo_array_t *a, int depth, int *made,
             *kept = true;
             continue;
         }
-        if (PsycoInstance_IsVirtual(v) || PsycoInstance_IsCompact(v)) {
+        if (PsycoInstance_IsVirtual(v) || PsycoInstance_IsCompact(v) ||
+            PsycoDict_IsShaped(v)) {
             if (!compute_vinfo(v, po))
                 return false;
             (*made)++;
@@ -4285,6 +4287,9 @@ compact_walk(PsycoObject *po, vinfo_array_t *a, int depth, bool *held)
         if (v == NULL)
             continue;
         if (PsycoInstance_IsVirtual(v) && !instance_compact(po, v))
+            return false;
+        /* a shaped dict has no compact form yet */
+        if (PsycoDict_IsShaped(v) && !compute_vinfo(v, po))
             return false;
         if (PsycoInstance_IsCompact(v))
             *held = true;

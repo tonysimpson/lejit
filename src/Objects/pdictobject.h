@@ -21,6 +21,22 @@ EXTERNFN vinfo_t *
 PsycoDict_PendingKeywords(PyObject *names, vinfo_t **values);
 EXTERNFN PyObject *
 PsycoDict_PendingNames(vinfo_t *v, vinfo_t ***values);
+/* Shaped dicts (pdictobject.c): virtual dicts of exact str keys known
+   while compiling. ShapedDisplay: the dict of a display of n pairs, or
+   NULL where a key isn't an exact str constant.
+   Released: called as a virtual value goes, so a shaped dict's values are
+   dropped in entry order. */
+#define PsycoDict_SHAPED_MAX 16 /* keys, as an instance layout's slots */
+EXTERNFN vinfo_t *
+PsycoDict_ShapedDisplay(PsycoObject *po, vinfo_t **keys, vinfo_t **values,
+                        int n);
+EXTERNFN void
+PsycoDict_Released(vinfo_t *v);
+/* whether v is a shaped dict: made real, as a virtual instance is made
+   compact or real, before anything that may run Python (pobject.c) */
+EXTERNFN bool
+PsycoDict_IsShaped(vinfo_t *v);
+
 /* PendingEmpty: pending keywords with no names, an empty dict not made
    yet. MergeEmpty: DICT_MERGE of 'update' into 'd' (a dict, or such
    pending keywords) at compile time, 1 when 'update' is an empty exact

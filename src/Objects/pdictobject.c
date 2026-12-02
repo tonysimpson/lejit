@@ -5,8 +5,10 @@
 /* LE_GC_IS_TRACKED */
 #include "../mechanisms/store_gc.h"
 #include "../psyfunc.h"
+#include "../pycodegen.h"
 #include "../Python/pbltinmodule.h"
 #include "../initialize.h"
+#include <dlfcn.h>
 
 /* ma_used is read as its low 32 bits (psyco.h's layouts) */
 #define DICT_ma_used FMUT(DEF_FIELD(PyDictObject, ma_used, OB_type))
@@ -55,66 +57,323 @@ PsycoDict_SetItemC(PsycoObject *po, vinfo_t *vdict, PyObject *key,
                               vdict, (long)key, vvalue) != NULL;
 }
 
-/* Pending keywords: a call's keyword arguments, names constant, as the
-   dict CPython would make of them, made only if something needs it. The
-   binder reads them (psyfunc.c:_PsycoEval_EvalCodeWithName), a vectorcall
-   passes them with the names (pabstract.c:psyco_vectorcall); anything
-   else forces them, which builds the dict CPython's tp_call gets.
-   A call site makes one and passes it to its call alone, so it is never a
-   local, and no frame sees it. An empty one is also the dict of
-   f(*a, **k), on the value stack from its BUILD_MAP to its call, where
-   nothing runs code. Layout: [iOB_TYPE],
-   [iDICT_MA_USED] the count, [iPENDING_NAMES] the names, a tuple constant,
-   then the values. */
+/* A dict made virtually, its keys known while compiling, as the parts
+   [iOB_TYPE] dict, [iDICT_MA_USED] the count, [iDICT_KEYS] the keys in
+   insertion order, a tuple constant, [iDICT_MADE] how many of them CPython
+   made the dict with at once (a display, a call's keywords given to C),
+   then the values in the keys' order. Made real (dict_face) as CPython
+   made it: presized for those keys, then the others inserted, so its
+   table, its allocations and its entries' positions are CPython's.
+
+   Two kinds share it:
+   - pending keywords: a call's keyword arguments, names constant, made
+     only if something needs them. The binder reads them
+     (psyfunc.c:_PsycoEval_EvalCodeWithName), a vectorcall passes them
+     with the names (pabstract.c:psyco_vectorcall); anything else forces
+     them, which builds the dict CPython's tp_call gets. A call site makes
+     one and passes it to its call alone, so it is never a local, and no
+     frame sees it. An empty one is also the dict of f(*a, **k), on the
+     value stack from its BUILD_MAP to its call, where nothing runs code.
+   - shaped dicts: a display whose keys are exact str constants. Its keys tuple
+   is its shape, one object per sequence of keys (shape_of), kept for good, so
+   paths that made the same keys share a block. A read, a store, 'in', get and
+   setdefault with a constant key are done while compiling; anything else makes
+   it real, as for a virtual list. */
 static source_virtual_t psyco_pending_keywords;
-#define iPENDING_NAMES FIELDS_TOTAL(DICT_ma_used)
-#define iPENDING_VALUES (iPENDING_NAMES + 1)
+static source_virtual_t psyco_shaped_dict;
+#define iDICT_KEYS FIELDS_TOTAL(DICT_ma_used)
+#define iDICT_MADE (iDICT_KEYS + 1)
+#define iDICT_VALUES (iDICT_KEYS + 2)
+#define iPENDING_NAMES iDICT_KEYS
+#define iPENDING_VALUES iDICT_VALUES
+#define SHAPED_MAX PsycoDict_SHAPED_MAX
+
+static PyObject *
+dict_keys_of(vinfo_t *v)
+{
+    return (PyObject *)CompileTime_Get(v->array->items[iDICT_KEYS]->source)
+        ->value;
+}
+
+/* How CPython presizes a dict of str keys made at once: _PyDict_NewPresized
+   where its table is the one CPython's displays get (presized_ok); else
+   _PyDict_FromItems where exported; else none, which allocates once more
+   for more than five keys but gives the same table. */
+typedef PyObject *(*from_items_fn)(PyObject *const *, Py_ssize_t,
+                                   PyObject *const *, Py_ssize_t, Py_ssize_t);
+static from_items_fn dict_from_items;
+static PyObject *(*dict_new_presized)(Py_ssize_t);
+
+/* an empty dict with the table CPython would have made at once for the
+   first 'made' (more than five) of 'keys'; where only _PyDict_FromItems
+   gives it, those keys are already in, mapped to None */
+static PyObject *
+cimpl_dict_made(PyObject *keys, long made)
+{
+    PyObject *nones[SHAPED_MAX];
+    Py_ssize_t i;
+    if (dict_new_presized != NULL)
+        return dict_new_presized(made);
+    if (dict_from_items == NULL)
+        return PyDict_New();
+    for (i = 0; i < made; i++) nones[i] = Py_None;
+    return dict_from_items(&PyTuple_GET_ITEM(keys, 0), 1, nones, 1, made);
+}
+
+/* whether _PyDict_NewPresized gives a dict of str keys the table a
+   display of them gets */
+static bool
+presized_ok(PyObject *(*presized)(Py_ssize_t))
+{
+    PyObject *code, *display = NULL, *made = NULL, *key;
+    Py_ssize_t i, n = 7;
+    bool ok = false;
+    code = Py_CompileString(
+        "{'a': 0, 'b': 0, 'c': 0, 'd': 0, 'e': 0, "
+        "'f': 0, 'g': 0}",
+        "<lejit>", Py_eval_input);
+    if (code != NULL)
+        display =
+            PyEval_EvalCode(code, PyEval_GetBuiltins(), PyEval_GetBuiltins());
+    if (display != NULL && (made = presized(n)) != NULL) {
+        for (i = 0; i < n; i++) {
+            key = PyUnicode_FromOrdinal('a' + (int)i);
+            if (key == NULL || PyDict_SetItem(made, key, Py_None) < 0) {
+                Py_XDECREF(key);
+                break;
+            }
+            Py_DECREF(key);
+        }
+        if (i == n) {
+            PyObject *a = PyObject_CallMethod(made, "__sizeof__", NULL);
+            PyObject *b = PyObject_CallMethod(display, "__sizeof__", NULL);
+            ok = a != NULL && b != NULL &&
+                 PyObject_RichCompareBool(a, b, Py_EQ) == 1;
+            Py_XDECREF(a);
+            Py_XDECREF(b);
+        }
+    }
+    Py_XDECREF(code);
+    Py_XDECREF(display);
+    Py_XDECREF(made);
+    PyErr_Clear();
+    return ok;
+}
 
 static bool
-compute_pending_keywords(PsycoObject *po, vinfo_t *v)
+dict_face(PsycoObject *po, vinfo_t *v)
 {
-    PyObject *names =
-        (PyObject *)CompileTime_Get(v->array->items[iPENDING_NAMES]->source)
-            ->value;
+    PyObject *names = dict_keys_of(v);
+    long made = CompileTime_Get(v->array->items[iDICT_MADE]->source)->value;
     int i, n = (int)PyTuple_GET_SIZE(names);
     vinfo_t *d;
-#if LE_HAS_PYDICT_NEWPRESIZED
-    if (n > 5)
-        d = psyco_generic_call(po, _PyDict_NewPresized, CfCommonNewRefPyObject,
-                               "l", (long)n);
-    else
-#endif
+    /* up to five keys, CPython's table is the one inserting them gives */
+    if (made <= 5)
         d = psyco_generic_call(po, PyDict_New, CfCommonNewRefPyObject, "");
+    else
+        d = psyco_generic_call(po, cimpl_dict_made, CfCommonNewRefPyObject,
+                               "ll", (long)names, made);
     if (d == NULL)
         return false;
     for (i = 0; i < n; i++)
         if (!PsycoDict_SetItemC(po, d, PyTuple_GET_ITEM(names, i),
-                                v->array->items[iPENDING_VALUES + i])) {
+                                v->array->items[iDICT_VALUES + i])) {
             vinfo_decref(d, po);
             return false;
         }
-    /* only the type stays known: the rest was the call's */
+    /* only the type stays known: the rest was virtual */
     vinfo_array_shrink(po, v, iOB_TYPE + 1);
     vinfo_move(po, v, d);
     return true;
+}
+
+static vinfo_t *
+dict_virtual(source_virtual_t *sv, PyObject *keys, long made, vinfo_t **values,
+             int flags)
+{
+    int i, n = (int)PyTuple_GET_SIZE(keys);
+    vinfo_t *v = vinfo_new(VirtualTime_New(sv));
+    v->array = array_new(iDICT_VALUES + n);
+    v->array->items[iOB_TYPE] = vinfo_new(CompileTime_New((long)&PyDict_Type));
+    v->array->items[iDICT_MA_USED] =
+        vinfo_new(CompileTime_NewSk(sk_new(n, flags)));
+    /* a code constant, which the code object holds, or a shape */
+    v->array->items[iDICT_KEYS] =
+        vinfo_new(CompileTime_NewSk(sk_new((long)keys, flags)));
+    v->array->items[iDICT_MADE] =
+        vinfo_new(CompileTime_NewSk(sk_new(made, flags)));
+    for (i = 0; i < n; i++) {
+        vinfo_incref(values[i]);
+        v->array->items[iDICT_VALUES + i] = values[i];
+    }
+    return v;
 }
 
 DEFINEFN
 vinfo_t *
 PsycoDict_PendingKeywords(PyObject *names, vinfo_t **values)
 {
-    int i, n = (int)PyTuple_GET_SIZE(names);
-    vinfo_t *v = vinfo_new(VirtualTime_New(&psyco_pending_keywords));
-    v->array = array_new(iPENDING_VALUES + n);
-    v->array->items[iOB_TYPE] = vinfo_new(CompileTime_New((long)&PyDict_Type));
-    v->array->items[iDICT_MA_USED] = vinfo_new(CompileTime_New(n));
-    /* the code's constant, which the code object holds */
-    v->array->items[iPENDING_NAMES] = vinfo_new(CompileTime_New((long)names));
-    for (i = 0; i < n; i++) {
-        vinfo_incref(values[i]);
-        v->array->items[iPENDING_VALUES + i] = values[i];
+    return dict_virtual(&psyco_pending_keywords, names,
+                        PyTuple_GET_SIZE(names), values, 0);
+}
+
+static PyObject *no_names;
+static PyObject *shapes; /* tuple of keys -> itself, kept for good */
+
+/* the shape of these keys (a tuple of exact str, none equal), borrowed;
+   NULL where it can't be made */
+static PyObject *
+shape_of(PyObject *keys)
+{
+    PyObject *shape = PyDict_SetDefault(shapes, keys, keys);
+    if (shape == NULL)
+        PyErr_Clear();
+    return shape;
+}
+
+DEFINEFN
+bool
+PsycoDict_IsShaped(vinfo_t *v)
+{
+    return v->source == VirtualTime_New(&psyco_shaped_dict);
+}
+#define is_shaped PsycoDict_IsShaped
+
+/* the exact str constant k is, or NULL */
+static PyObject *
+const_str(vinfo_t *k)
+{
+    PyObject *o;
+    if (!is_compiletime(k->source))
+        return NULL;
+    o = (PyObject *)CompileTime_Get(k->source)->value;
+    return o != NULL && PyUnicode_CheckExact(o) ? o : NULL;
+}
+
+/* the entry of exact str 'key' in shaped dict v, or -1 */
+static int
+shaped_find(vinfo_t *v, PyObject *key)
+{
+    PyObject *keys = dict_keys_of(v);
+    Py_ssize_t i;
+    for (i = 0; i < PyTuple_GET_SIZE(keys); i++) {
+        PyObject *k = PyTuple_GET_ITEM(keys, i);
+        if (k == key || le_unicode_eq(k, key))
+            return (int)i;
     }
+    return -1;
+}
+
+/* d[key] = value into shaped dict v, as CPython's insert: false where
+   the dict can't take it shaped (the caller then makes it real) */
+static bool
+shaped_store(PsycoObject *po, vinfo_t *v, PyObject *key, vinfo_t *value)
+{
+    PyObject *keys, *grown, *shape;
+    Py_ssize_t i, n;
+    int e;
+    if (vinfo_would_be_recursive(v, value))
+        return false;
+    e = shaped_find(v, key);
+    if (e < 0) {
+        keys = dict_keys_of(v);
+        n = PyTuple_GET_SIZE(keys);
+        if (n >= SHAPED_MAX)
+            return false;
+        if ((grown = PyTuple_New(n + 1)) == NULL) {
+            PyErr_Clear();
+            return false;
+        }
+        for (i = 0; i < n; i++) {
+            Py_INCREF(PyTuple_GET_ITEM(keys, i));
+            PyTuple_SET_ITEM(grown, i, PyTuple_GET_ITEM(keys, i));
+        }
+        Py_INCREF(key);
+        PyTuple_SET_ITEM(grown, n, key);
+        shape = shape_of(grown);
+        Py_DECREF(grown);
+        if (shape == NULL)
+            return false;
+        e = (int)n;
+        vinfo_array_grow(v, iDICT_VALUES + e + 1);
+        vinfo_setitem(
+            po, v, iDICT_KEYS,
+            vinfo_new(CompileTime_NewSk(sk_new((long)shape, SkFlagFixed))));
+        vinfo_setitem(
+            po, v, iDICT_MA_USED,
+            vinfo_new(CompileTime_NewSk(sk_new((long)n + 1, SkFlagFixed))));
+    }
+    need_reference(po, value);
+    vinfo_incref(value);
+    vinfo_setitem(po, v, iDICT_VALUES + e, value);
+    return true;
+}
+
+/* Shaped dict v given a key: its entry (>= 0), or -1 where the key is a
+   constant it doesn't hold, or -2 where v was made real (the key isn't
+   an exact str constant), or -3 on an error */
+static int
+shaped_entry(PsycoObject *po, vinfo_t *v, vinfo_t *key)
+{
+    PyObject *k = const_str(key);
+    if (k == NULL)
+        return compute_vinfo(v, po) ? -2 : -3;
+    return shaped_find(v, k);
+}
+
+static vinfo_t *
+shaped_value(vinfo_t *v, int e)
+{
+    vinfo_t *r = v->array->items[iDICT_VALUES + e];
+    vinfo_incref(r);
+    return r;
+}
+
+DEFINEFN
+vinfo_t *
+PsycoDict_ShapedDisplay(PsycoObject *po, vinfo_t **keys, vinfo_t **values,
+                        int n)
+{
+    PyObject *empty = shape_of(no_names);
+    vinfo_t *v;
+    int i;
+    /* an empty display stays real: nothing measured gains from shaping
+       it, and it changes how code storing it into an instance compiles */
+    if (empty == NULL || n == 0 || n > SHAPED_MAX)
+        return NULL;
+    for (i = 0; i < n; i++)
+        if (const_str(keys[i]) == NULL)
+            return NULL;
+    v = dict_virtual(&psyco_shaped_dict, empty, 0, NULL, SkFlagFixed);
+    for (i = 0; i < n; i++)
+        if (!shaped_store(po, v, const_str(keys[i]), values[i])) {
+            vinfo_decref(v, po);
+            return NULL;
+        }
+    /* a key given twice: CPython presized for more keys than it holds */
+    if (PyTuple_GET_SIZE(dict_keys_of(v)) != n) {
+        vinfo_decref(v, po);
+        return NULL;
+    }
+    /* like a virtual instance, no Python sees it (pobject.c's walks) */
+    po->pr.instances = 1;
+    vinfo_setitem(po, v, iDICT_MADE,
+                  vinfo_new(CompileTime_NewSk(sk_new(n, SkFlagFixed))));
     return v;
+}
+
+DEFINEFN
+void
+PsycoDict_Released(vinfo_t *v)
+{
+    int i, j;
+    if (!is_shaped(v) || v->array->count <= iDICT_VALUES)
+        return;
+    for (i = iDICT_VALUES, j = v->array->count - 1; i < j; i++, j--) {
+        vinfo_t *a = v->array->items[i];
+        v->array->items[i] = v->array->items[j];
+        v->array->items[j] = a;
+    }
 }
 
 DEFINEFN
@@ -128,8 +387,6 @@ PsycoDict_PendingNames(vinfo_t *v, vinfo_t ***values)
     return (PyObject *)CompileTime_Get(v->array->items[iPENDING_NAMES]->source)
         ->value;
 }
-
-static PyObject *no_names;
 
 DEFINEFN
 vinfo_t *
@@ -391,6 +648,26 @@ dict_setdefault(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
     vinfo_t *key;
     vinfo_t *return_value;
     nargs = PsycoTuple_Load(vargs);
+    if ((nargs == 1 || nargs == 2) && is_shaped(self)) {
+        PyObject *k;
+        int e = shaped_entry(po, self, PsycoTuple_GET_ITEM(vargs, 0));
+        if (e == -3)
+            return NULL;
+        if (e >= 0)
+            return shaped_value(self, e);
+        if (e == -1) {
+            k = const_str(PsycoTuple_GET_ITEM(vargs, 0));
+            default_value =
+                nargs == 2 ? PsycoTuple_GET_ITEM(vargs, 1) : psyco_vi_None();
+            if (nargs == 2)
+                vinfo_incref(default_value);
+            if (shaped_store(po, self, k, default_value))
+                return default_value;
+            vinfo_decref(default_value, po);
+            if (!compute_vinfo(self, po))
+                return NULL;
+        }
+    }
     if (nargs < 1 || nargs > 2) {
         return PsycoCFunction_CallFast(po, cfunc_dict_setdefault,
                                        METH_FASTCALL, self, vargs);
@@ -885,7 +1162,8 @@ bool
 PsycoDict_StrKey(vinfo_t *mp, vinfo_t *key)
 {
     PyTypeObject *tk = Psyco_KnownType(key);
-    return dict_get_fn != NULL && Psyco_KnownType(mp) == &PyDict_Type &&
+    return dict_get_fn != NULL && !is_shaped(mp) &&
+           Psyco_KnownType(mp) == &PyDict_Type &&
            (tk == NULL || tk == &PyUnicode_Type);
 }
 
@@ -955,6 +1233,16 @@ PsycoDict_StrForget(PsycoObject *po)
 static vinfo_t *
 pdict_subscript(PsycoObject *po, vinfo_t *mp, vinfo_t *key)
 {
+    if (is_shaped(mp)) {
+        int e = shaped_entry(po, mp, key);
+        if (e >= 0)
+            return shaped_value(mp, e);
+        if (e == -3)
+            return NULL;
+        /* a miss: the KeyError of the real dict */
+        if (e == -1 && !compute_vinfo(mp, po))
+            return NULL;
+    }
     if (!PsycoDict_StrKey(mp, key))
         return psyco_generic_call(po, dict_subscript_fn,
                                   CfCommonNewRefPyObject, "vv", mp, key);
@@ -964,6 +1252,13 @@ pdict_subscript(PsycoObject *po, vinfo_t *mp, vinfo_t *key)
 static vinfo_t *
 pdict_contains(PsycoObject *po, vinfo_t *mp, vinfo_t *key)
 {
+    if (is_shaped(mp)) {
+        int e = shaped_entry(po, mp, key);
+        if (e == -3)
+            return NULL;
+        if (e != -2)
+            return vinfo_new(CompileTime_New(e >= 0));
+    }
     if (!PsycoDict_StrKey(mp, key))
         return psyco_generic_call(po, PyDict_Contains, CfCommonIntBoolOrError,
                                   "vv", mp, key);
@@ -983,6 +1278,13 @@ pdict_contains(PsycoObject *po, vinfo_t *mp, vinfo_t *key)
 static vinfo_t *
 pdict_ass_sub(PsycoObject *po, vinfo_t *mp, vinfo_t *key, vinfo_t *value)
 {
+    if (is_shaped(mp)) {
+        PyObject *k = const_str(key);
+        if (value != NULL && k != NULL && shaped_store(po, mp, k, value))
+            return VINFO_OK;
+        if (!compute_vinfo(mp, po))
+            return NULL;
+    }
     if (value == NULL)
         return psyco_generic_call(po, dict_ass_sub_fn, CfCommonIntZeroOk,
                                   "vvl", mp, key, (long)NULL);
@@ -999,6 +1301,20 @@ pdict_get(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
 {
     int n = PsycoTuple_Load(vargs);
     vinfo_t *key = n == 1 || n == 2 ? PsycoTuple_GET_ITEM(vargs, 0) : NULL;
+    if (key != NULL && is_shaped(self)) {
+        int e = shaped_entry(po, self, key);
+        if (e == -3)
+            return NULL;
+        if (e >= 0)
+            return shaped_value(self, e);
+        if (e == -1) {
+            if (n == 1)
+                return psyco_vi_None();
+            key = PsycoTuple_GET_ITEM(vargs, 1);
+            vinfo_incref(key);
+            return key;
+        }
+    }
     if (key != NULL && not_built(key) && dict_get_fn != NULL &&
         Psyco_KnownType(self) == &PyDict_Type) {
         bool need;
@@ -1089,8 +1405,14 @@ psy_dictobject_init(void)
     cfunc_dict_update = Psyco_DefineMethodFn(
         &PyDict_Type, "update", METH_VARARGS | METH_KEYWORDS, &pdict_update);
     /* a dict is mutable: made real before any call it would go into */
-    INIT_SVIRTUAL_NOCALL(psyco_pending_keywords, compute_pending_keywords,
-                         NW_VLISTS);
+    INIT_SVIRTUAL_NOCALL(psyco_pending_keywords, dict_face, NW_VLISTS);
+    INIT_SVIRTUAL_NOCALL(psyco_shaped_dict, dict_face, NW_VLISTS);
     no_names = PyTuple_New(0);
+    shapes = PyDict_New();
+    dict_from_items = (from_items_fn)dlsym(RTLD_DEFAULT, "_PyDict_FromItems");
+    dict_new_presized = (PyObject * (*)(Py_ssize_t))
+        dlsym(RTLD_DEFAULT, "_PyDict_NewPresized");
+    if (dict_new_presized != NULL && !presized_ok(dict_new_presized))
+        dict_new_presized = NULL;
     define_str_probes();
 }
