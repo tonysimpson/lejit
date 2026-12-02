@@ -266,13 +266,75 @@ range_len(PsycoObject *po, vinfo_t **items)
                               items[iVRANGE_STOP], items[iVRANGE_STEP]);
 }
 
+/* whether range r's start, step and length are each one digit */
+static int
+cimpl_range_words(PyObject *r)
+{
+    PyObject *f[3];
+    int i, overflow;
+    f[0] = ((rangeobject *)r)->start;
+    f[1] = ((rangeobject *)r)->step;
+    f[2] = ((rangeobject *)r)->length;
+    for (i = 0; i < 3; i++) {
+        long v = PyLong_AsLongAndOverflow(f[i], &overflow);
+        if (overflow || v < -(long)PyLong_MASK || v > (long)PyLong_MASK)
+            return 0;
+    }
+    return 1;
+}
+
+/* iter() of a real range whose start, step and length are each one digit
+   (so range_iter's fast iterator): a virtual iterator of those words;
+   VINFO_OK where they aren't. One test of all three first, so the
+   reads after it never fail at run time and only one path is the C's. */
+static vinfo_t *
+real_range_iter(PsycoObject *po, vinfo_t *v)
+{
+    const defield_t fields[3] = {RANGE_start, RANGE_step, RANGE_length};
+    vinfo_t *w[3] = {NULL, NULL, NULL}, *r = VINFO_OK, *fast;
+    condition_code_t cc;
+    int i, k;
+    fast = psyco_generic_call(po, cimpl_range_words,
+                              CfReturnTypeInt | CfNoPython, "v", v);
+    if (fast == NULL)
+        return NULL;
+    cc = integer_NON_NULL(po, fast);
+    if (cc == CC_ERROR)
+        return NULL;
+    if (!runtime_condition_t(po, cc))
+        return VINFO_OK;
+    for (i = 0; i < 3; i++) {
+        vinfo_t *f = psyco_get_const(po, v, fields[i]);
+        if (f == NULL) {
+            r = NULL;
+            goto done;
+        }
+        k = PsycoLong_MediumValue(po, f, &w[i]);
+        if (k <= 0) {
+            if (k < 0)
+                r = NULL;
+            goto done;
+        }
+    }
+    vinfo_incref(w[0]);
+    vinfo_incref(w[2]);
+    r = rangeiter_virtual(po, w[0], w[1], w[2]);
+done:
+    for (i = 0; i < 3; i++) vinfo_xdecref(w[i], po);
+    return r;
+}
+
 static vinfo_t *
 prange_iter(PsycoObject *po, vinfo_t *v)
 {
     vinfo_t *len, **items;
-    if (v->source != VirtualTime_New(&psyco_computed_range))
+    if (v->source != VirtualTime_New(&psyco_computed_range)) {
+        vinfo_t *r = real_range_iter(po, v);
+        if (r != VINFO_OK)
+            return r;
         return psyco_generic_call(po, range_iter, CfCommonNewRefPyObject, "v",
                                   v);
+    }
     items = v->array->items;
     len = range_len(po, items);
     if (len == NULL)

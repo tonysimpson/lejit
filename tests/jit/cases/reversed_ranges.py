@@ -87,3 +87,35 @@ CASES = [
     ('not_a_range', "[(3,)]", {}),
     ('shadowed', "[(4,)]", {}),
 ]
+
+
+# iter() of a range made elsewhere: a loop over its words where start, step
+# and length are one digit, else CPython's iterators
+def held(r):
+    out = []
+    for i in r:
+        out.append(i)
+    it = iter(r)
+    return out, type(it).__name__, next(it, None), list(it)
+
+
+def held_twice(r, n):
+    total = 0
+    for k in range(n):
+        for i in r:
+            total += i - k
+    return total
+
+
+def held_in_generator(r):
+    return sum(x * 2 for x in r), len(set(x % 3 for x in r))
+
+
+CASES += [
+    ('held', "[(range(5),), (range(0),), (range(-3, 30, 4),), "
+     "(range(10, -10, -3),), (range(2**40, 2**40 + 3),), "
+     "(range(0, 2**31, 2**30),), (range(1, 2**31 + 1, 2**30),), "
+     "(range(5, 2**40, 2**29),)]", {}),
+    ('held_twice', "[(range(4), 3), (range(2**35, 2**35 + 2), 2)]", {}),
+    ('held_in_generator', "[(range(10),), (range(-5, 5),), (range(0),)]", {}),
+]
