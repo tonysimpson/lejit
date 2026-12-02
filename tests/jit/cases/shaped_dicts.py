@@ -178,24 +178,42 @@ class Box:
         self.d = d
 
 
+# each helper below has a loop, so that it isn't inlined: the dicts it is
+# given or returns cross a compiled call compact
+def _through(d):
+    for _ in range(1):
+        pass
+    return d
+
+
 def _record(i):
+    for _ in range(1):
+        pass
     return {'id': i, 'name': 'n%d' % (i & 3), 'score': i * 0.5, 'ok': True}
 
 
 def _total(r):
+    for _ in range(1):
+        pass
     return r['id'] + r['score'] + len(r) + ('name' in r) + ('z' in r)
 
 
 def _bump(r):
+    for _ in range(1):
+        pass
     r['id'] = r['id'] + 1
     r['score'] = 'replaced'
 
 
 def _add_key(r):
+    for _ in range(1):
+        pass
     r['new'] = len(r)
 
 
 def _show(r):
+    for _ in range(1):
+        pass
     return repr(r), sorted(r), list(r.values())
 
 
@@ -216,7 +234,7 @@ def compact_stored(n):
     rows = []
     keep = Box(None)
     for i in range(n):
-        keep.d = {'x': i, 'pt': Box(i)}
+        keep.d = _through({'x': i, 'pt': Box(i)})
         rows.append({'a': i, 'b': [i], 'c': None})
         out.append(keep.d['x'] + keep.d['pt'].d + rows[-1]['a'])
         keep.d['x'] = 'set'
@@ -250,7 +268,7 @@ def compact_seen(n):
 def compact_cycle(n):
     out = []
     for i in range(n):
-        d = {'me': None, 'i': i}
+        d = _through({'me': None, 'i': i})
         d['me'] = d
         b = Box(d)
         out.append((b.d['me'] is d, b.d['me']['i']))
@@ -260,6 +278,8 @@ def compact_cycle(n):
 
 
 def _freed(log):
+    for _ in range(1):
+        pass
     d = {'one': Dies('one', log), 'two': Dies('two', log), 'n': 1}
     keep = Box(d)
     keep.d['one'] = Dies('one again', log)
@@ -290,6 +310,8 @@ def compact_yielded(n):
 
 
 def _grow(r, i):
+    for _ in range(1):
+        pass
     r['k%d' % 0] = i
     r['added'] = i
     r.setdefault('kept', [i])
@@ -324,15 +346,14 @@ def compact_run_time_keys(n):
     out = []
     keys = ['x', 'y', 'w', 'x' * 2, Name('y'), 3, ''.join(['y'])]
     for i in range(n):
-        b = Box({'x': [i], 'y': ['y'], 'xx': None})
-        d = b.d
+        d = _through({'x': [i], 'y': ['y'], 'xx': None})
         for k in keys:
             out.append((d.get(k), d.get(k, 'dflt'), k in d))
             try:
                 out.append(d[k])
             except KeyError as e:
                 out.append(('KeyError', e.args))
-        c = Box({'p': 1, 'q': 2.5}).d
+        c = _through({'p': 1, 'q': 2.5})
         out.append((c.get(keys[i % 3]), keys[i % 3] in c))
     return out
 
@@ -341,7 +362,7 @@ def nan_value(n):
     out = []
     nan = float('nan')
     for i in range(n):
-        d = Box({'v': nan, 'w': i * 1.5}).d
+        d = _through({'v': nan, 'w': i * 1.5})
         out.append((d['v'] is nan, d == {'v': nan, 'w': i * 1.5}))
     return out
 
