@@ -1537,14 +1537,13 @@ le_compact_region_free(uintptr_t mark)
         else if (is_set_block(c))
             set_arrays_free(c);
 #if ALL_CHECKS
-        /* kept, poisoned, until nothing refers to it */
+        /* poisoned until the collector gives its memory again */
         poison(
             c,
             2 + (c->head & LE_COMPACT_TAG ? 0 : block_size(LAYOUT_OF(c)) - 2));
         c->head = c->meta = POISON;
-#else
-        GC_FREE(c);
 #endif
+        GC_FREE(c);
     }
     t->nblocks = first;
     while (region_nrefs > base) Py_DECREF(region_refs[--region_nrefs]);
@@ -3220,9 +3219,11 @@ is_object(PyObject *o)
         return false;
     tp = Py_TYPE(o);
     if (tp == NULL || ((uintptr_t)tp & 7) != 0 ||
-        (uintptr_t)tp >= ((uintptr_t)1 << 48) || Py_TYPE(tp) == NULL)
+        (uintptr_t)tp >= ((uintptr_t)1 << 48))
         return false;
-    return PyType_FastSubclass(Py_TYPE(tp), Py_TPFLAGS_TYPE_SUBCLASS);
+    /* a static type C code never readied may have no type of its own */
+    return Py_TYPE(tp) == NULL ||
+           PyType_FastSubclass(Py_TYPE(tp), Py_TPFLAGS_TYPE_SUBCLASS);
 }
 
 static void
