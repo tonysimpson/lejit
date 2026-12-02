@@ -328,7 +328,9 @@ segment_run(void *arg)
     r->result = psyco_processor_run(r->codebuf, (long *)r->args, r->finfo);
 }
 
-/* the entries compiled for a segment, by code object */
+/* the entries compiled for a segment, by code object, each with the
+   count of code objects swept when it was compiled: a sweep since may
+   have freed it */
 static PyObject *segment_entries = NULL;
 
 DEFINEFN PyObject *
@@ -359,7 +361,11 @@ le_run_on_segment(PyThreadState *tstate, PyFunctionObject *func,
     if (segment_entries == NULL && (segment_entries = PyDict_New()) == NULL)
         return NULL;
     entry = PyDict_GetItem(segment_entries, (PyObject *)co);
-    if (entry == NULL) {
+    if (entry != NULL &&
+        PyLong_AsLong(PyTuple_GET_ITEM(entry, 1)) == le_stat_sweeps[1])
+        entry = PyTuple_GET_ITEM(entry, 0);
+    else {
+        PyObject *kept;
         entry = (PyObject *)compile_segment_entry(co, x, func->func_globals,
                                                   builtins, mergepoints);
         if (entry == NULL || entry == Py_None) {
@@ -367,8 +373,13 @@ le_run_on_segment(PyThreadState *tstate, PyFunctionObject *func,
                 PyErr_SetString(PyExc_ValueError, "no compiled entry");
             return NULL;
         }
-        if (PyDict_SetItem(segment_entries, (PyObject *)co, entry) < 0)
+        kept = Py_BuildValue("(Ol)", entry, le_stat_sweeps[1]);
+        if (kept == NULL ||
+            PyDict_SetItem(segment_entries, (PyObject *)co, kept) < 0) {
+            Py_XDECREF(kept);
             return NULL;
+        }
+        Py_DECREF(kept);
     }
     seg = mmap(NULL, size + page, PROT_READ | PROT_WRITE,
                MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_STACK, -1, 0);
