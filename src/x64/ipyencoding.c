@@ -207,8 +207,7 @@ DEFINEFN vinfo_t *
 psyco_compact_new(PsycoObject *po, le_layout_t *layout)
 {
     size_t size = 2 + (size_t)(layout->nslots + layout->reserved);
-    bool inline_path =
-        !ALL_CHECKS && layout->ops == NULL && size < LE_FREE_SIZES;
+    bool inline_path = !ALL_CHECKS && size < LE_FREE_SIZES;
     char xmm_call = po->xmm_call;
     int xmm_live, xmm_area = 0;
     vinfo_t *v;
@@ -1046,9 +1045,12 @@ inline_store_body(PsycoObject *po, code_t *code, inline_store_t *s,
     }
     MOV_R_R(REG_X64_RAX, REG_X64_RSI);
     INC_STORED(REG_X64_RSI);
-    extra_assert(store - (code + 2) >= -128);
-    WRITE_2(0xEB, (code_t)(store - (code + 2)));
-    le_trace_jump(code - 2, store);
+    if (store - (code + 2) >= -128) {
+        WRITE_2(0xEB, (code_t)(store - (code + 2)));
+        le_trace_jump(code - 2, store);
+    }
+    else /* the release's call switches stacks (iencoding.h:CALL_SWITCHING) */
+        JUMP_TO(store);
 probe:
     (void)decref;
 #if LE_HAS_DICT_KEYS_KIND

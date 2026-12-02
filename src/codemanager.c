@@ -1,4 +1,5 @@
 #include "codemanager.h"
+#include "segments.h"
 #include "compact.h"
 #include "Python/pyruntime.h"
 #include "mergepoints.h"
@@ -1979,6 +1980,9 @@ sweep(void)
     }
     if (psyco_frames_running(sweep_running, NULL, false) < 0)
         return;
+#if LE_GEN_SEGMENTS
+    le_gen_segs_paused(sweep_running, NULL);
+#endif
     for (x = le_code_extras; x != NULL; x = x->next)
         if (x->cold == SWEEP_COLD && sweep_may_release(x))
             ncand++;

@@ -14,6 +14,7 @@
 #include "iencoding.h"
 #include "ipyencoding.h"
 #include "../initialize.h"
+#include "../mechanisms/recursion.h"
 
 typedef PyObject *(*glue_run_code_fn)(code_t *code_target, long *stack_end,
                                       long *initial_stack,
@@ -212,6 +213,230 @@ c_stack_give(code_t *code)
     POP_R(REG_X64_RSP);
     return code;
 }
+
+#if LE_GEN_SEGMENTS
+DEFINEVAR code_t *le_gen_seg_start_code, *le_gen_seg_resume_code,
+    *le_gen_seg_yield_code, *le_gen_seg_exit_code, *le_gen_seg_call_code;
+DEFINEVAR PyObject *(*le_gen_seg_resume_c)(le_gen_seg_t *seg, PyObject *sent);
+#define SEG(field) ((long)offsetof(le_gen_seg_t, field))
+
+/* the thread's state in 'r', on the thread's stack; changes RCX, RDX,
+   RSI, RDI, R8 to R10 too, and keeps RAX and R11 */
+static code_t *
+seg_tstate(PsycoObject *po, code_t *code, reg_t r)
+{
+#if LE_HAS_THREAD_LOCAL_TSTATE
+    long offset;
+    if (le_tstate_thread_offset(&offset)) {
+        MOV_R_FS(r, offset);
+        return code;
+    }
+    PUSH_R(REG_X64_RAX);
+    PUSH_R(REG_X64_R11);
+    PUSH_R(REG_X64_RBP);
+    MOV_R_R(REG_X64_RBP, REG_X64_RSP);
+    AND_R_I8(REG_X64_RSP, -16);
+    CALL_I(PyThreadState_Get);
+    MOV_R_R(REG_X64_RSP, REG_X64_RBP);
+    POP_R(REG_X64_RBP);
+    MOV_R_R(r, REG_X64_RAX);
+    POP_R(REG_X64_R11);
+    POP_R(REG_X64_RAX);
+#else
+    MOV_R_IABS(r, (long)le_tstate_current_address());
+    MOV_R_A(r, r);
+#endif
+    return code;
+}
+
+/* the levels a yield from called on the segment in R11 (le_gen_seg_call_
+   code), as the stepping code leaves the thread's state for its top: its
+   recursion count as the top's step leaves it, then (where 'resuming' and
+   the top's own slot says it is in a call) counting the levels again,
+   with the innermost's exception state linked and the top running, as a
+   yield left them */
+static code_t *
+seg_levels_in(PsycoObject *po, code_t *code, bool resuming)
+{
+    code = seg_tstate(po, code, REG_X64_RCX);
+    MOV_DR_O(REG_X64_RDX, REG_X64_RCX,
+             (long)offsetof(PyThreadState, LE_RECURSION_COUNT));
+    MOV_O_R(REG_X64_R11, SEG(depth_in), REG_X64_RDX);
+    if (resuming) {
+        MOV_R_O(REG_X64_RSI, REG_X64_R11, SEG(body_slot));
+        CMP_I8_A(-1, REG_X64_RSI);
+        BEGIN_SHORT_COND_JUMP(1, CC_E);
+        MOV_R_O(REG_X64_RSI, REG_X64_R11, SEG(depth_extra));
+        ADD_R_R(REG_X64_RDX, REG_X64_RSI);
+        MOV_DO_R(REG_X64_RCX,
+                 (long)offsetof(PyThreadState, LE_RECURSION_COUNT),
+                 REG_X64_RDX);
+        MOV_R_O(REG_X64_RDX, REG_X64_R11, SEG(exc_inner));
+        MOV_O_R(REG_X64_RCX, (long)offsetof(PyThreadState, exc_info),
+                REG_X64_RDX);
+        MOV_R_O(REG_X64_RDX, REG_X64_R11, SEG(owner));
+        MOV_R_IABS(REG_X64_RSI, FRAME_EXECUTING);
+        MOV_BO_R(REG_X64_RDX,
+                 (long)offsetof(PyGenObject, gi_frame_state) -
+                     (long)offsetof(PyGenObject, gi_origin_or_finalizer),
+                 REG_X64_RSI);
+        END_SHORT_JUMP(1);
+    }
+    return code;
+}
+
+/* the switch to the segment in R11, the value sent in RAX, from the
+   stepping code's call (RSP at its return address, the callee's slot three
+   words above, which is tagged to say the callee's frame is on the
+   segment: psyco_next_stack_frame). Changes R10. */
+static code_t *
+seg_switch_in(PsycoObject *po, code_t *code, bool resuming)
+{
+    code = seg_levels_in(po, code, resuming);
+    MOV_O_R(REG_X64_R11, SEG(consumer_sp), REG_X64_RSP);
+    MOV_R_O(REG_X64_R10, REG_X64_R11, SEG(body_slot));
+    ADD_R_I8(REG_X64_R10, 2);
+    MOV_O_R(REG_X64_RSP, 3 * sizeof(long), REG_X64_R10);
+    /* C calls on the stepping code's stack: the thread's */
+    MOV_R_FS(REG_X64_R10, le_seg_c_sp_at);
+    MOV_O_R(REG_X64_R11, SEG(saved_c_sp), REG_X64_R10);
+    TEST_R_R(REG_X64_R10, REG_X64_R10);
+    BEGIN_SHORT_COND_JUMP(0, CC_NE);
+    MOV_R_R(REG_X64_R10, REG_X64_RSP);
+    AND_R_I8(REG_X64_R10, -16);
+    MOV_FS_R(le_seg_c_sp_at, REG_X64_R10);
+    END_SHORT_JUMP(0);
+    MOV_R_FS(REG_X64_R10, le_seg_low_at);
+    MOV_O_R(REG_X64_R11, SEG(saved_low), REG_X64_R10);
+    MOV_R_O(REG_X64_R10, REG_X64_R11, SEG(low));
+    MOV_FS_R(le_seg_low_at, REG_X64_R10);
+    MOV_R_FS(REG_X64_R10, le_gen_seg_cur_at);
+    MOV_O_R(REG_X64_R11, SEG(saved_cur), REG_X64_R10);
+    MOV_FS_R(le_gen_seg_cur_at, REG_X64_R11);
+    MOV_R_O(REG_X64_RSP, REG_X64_R11, SEG(sp));
+    /* none while it runs (segments.c:gen_segs_push) */
+    MOV_O_I(REG_X64_R11, SEG(sp), 0);
+    MOV_R_O(REG_X64_R10, REG_X64_R11, SEG(resume));
+    JMP_R(REG_X64_R10);
+    return code;
+}
+
+/* back from the segment in R10 to the stepping code, returning RAX from
+   its call. Changes R11. */
+static code_t *
+seg_switch_out(PsycoObject *po, code_t *code, bool yielding)
+{
+    MOV_R_O(REG_X64_R11, REG_X64_R10, SEG(saved_c_sp));
+    MOV_FS_R(le_seg_c_sp_at, REG_X64_R11);
+    MOV_R_O(REG_X64_R11, REG_X64_R10, SEG(saved_low));
+    MOV_FS_R(le_seg_low_at, REG_X64_R11);
+    MOV_R_O(REG_X64_R11, REG_X64_R10, SEG(saved_cur));
+    MOV_FS_R(le_gen_seg_cur_at, REG_X64_R11);
+    MOV_R_O(REG_X64_RSP, REG_X64_R10, SEG(consumer_sp));
+    if (yielding) {
+        /* the levels below the top, where the top is in a call, as they
+           would be with each paused: the top paused, uncounted, unlinked
+           by the stepping code */
+        MOV_R_O(REG_X64_RDX, REG_X64_R10, SEG(body_slot));
+        CMP_I8_A(-1, REG_X64_RDX);
+        BEGIN_SHORT_COND_JUMP(1, CC_E);
+        MOV_R_R(REG_X64_R11, REG_X64_R10);
+        code = seg_tstate(po, code, REG_X64_RCX);
+        MOV_R_R(REG_X64_R10, REG_X64_R11);
+        MOV_R_O(REG_X64_RDX, REG_X64_RCX,
+                (long)offsetof(PyThreadState, exc_info));
+        MOV_O_R(REG_X64_R10, SEG(exc_inner), REG_X64_RDX);
+        MOV_DR_O(REG_X64_RDX, REG_X64_RCX,
+                 (long)offsetof(PyThreadState, LE_RECURSION_COUNT));
+        MOV_R_O(REG_X64_RSI, REG_X64_R10, SEG(depth_in));
+        MOV_DO_R(REG_X64_RCX,
+                 (long)offsetof(PyThreadState, LE_RECURSION_COUNT),
+                 REG_X64_RSI);
+        SUB_R_R(REG_X64_RDX, REG_X64_RSI);
+        MOV_O_R(REG_X64_R10, SEG(depth_extra), REG_X64_RDX);
+        MOV_R_O(REG_X64_RDX, REG_X64_R10, SEG(owner));
+        MOV_R_IABS(REG_X64_R8, FRAME_SUSPENDED);
+        MOV_BO_R(REG_X64_RDX,
+                 (long)offsetof(PyGenObject, gi_frame_state) -
+                     (long)offsetof(PyGenObject, gi_origin_or_finalizer),
+                 REG_X64_R8);
+        END_SHORT_JUMP(1);
+    }
+    RET_N(2 * sizeof(long));
+    return code;
+}
+
+static void
+write_gen_seg_glue(PsycoObject *po)
+{
+    BEGIN_CODE
+    le_gen_seg_resume_code = code;
+    MOV_R_O(REG_X64_R11, REG_X64_RSP, sizeof(long));
+    MOV_R_O(REG_X64_RAX, REG_X64_RSP, 2 * sizeof(long));
+    code = seg_switch_in(po, code, true);
+
+    le_gen_seg_start_code = code;
+    MOV_R_O(REG_X64_RDI, REG_X64_RSP, sizeof(long));
+    MOV_R_O(REG_X64_RSI, REG_X64_RSP, 2 * sizeof(long));
+    code = c_stack_take(code);
+    CALL_I(le_gen_seg_begin);
+    code = c_stack_give(code);
+    TEST_R_R(REG_X64_RAX, REG_X64_RAX);
+    BEGIN_SHORT_COND_JUMP(0, CC_NE);
+    JMP_R(REG_X64_RDX); /* the start's own entry, as if called */
+    END_SHORT_JUMP(0);
+    MOV_R_R(REG_X64_R11, REG_X64_RAX);
+    MOV_R_O(REG_X64_RAX, REG_X64_RSP, 2 * sizeof(long));
+    code = seg_switch_in(po, code, false);
+
+    le_gen_seg_call_code = code;
+    MOV_R_O(REG_X64_RDI, REG_X64_RSP, sizeof(long));
+    code = c_stack_take(code);
+    CALL_I(le_gen_seg_call_entry);
+    code = c_stack_give(code);
+    JMP_R(REG_X64_RAX);
+
+    le_gen_seg_yield_code = code;
+    MOV_R_FS(REG_X64_R10, le_gen_seg_cur_at);
+    MOV_O_R(REG_X64_R10, SEG(resume), REG_X64_R11);
+    MOV_O_R(REG_X64_R10, SEG(sp), REG_X64_RSP);
+    code = seg_switch_out(po, code, true);
+
+    le_gen_seg_exit_code = code;
+    MOV_R_FS(REG_X64_R10, le_gen_seg_cur_at);
+    MOV_R_O(REG_X64_R11, REG_X64_R10, SEG(owner));
+    MOV_O_I32(REG_X64_R11, 0, 0);
+    MOV_O_I32(REG_X64_R10, SEG(in_use), 0);
+    MOV_R_FS(REG_X64_R11, le_gen_seg_free_at);
+    MOV_O_R(REG_X64_R10, SEG(next_free), REG_X64_R11);
+    MOV_FS_R(le_gen_seg_free_at, REG_X64_R10);
+    code = seg_switch_out(po, code, false);
+
+    /* from C: the callee-saved registers kept, the call laid out as the
+       stepping code's */
+    le_gen_seg_resume_c = (PyObject * (*)(le_gen_seg_t *, PyObject *)) code;
+    PUSH_R(REG_X64_RBX);
+    PUSH_R(REG_X64_RBP);
+    PUSH_R(REG_X64_R12);
+    PUSH_R(REG_X64_R13);
+    PUSH_R(REG_X64_R14);
+    PUSH_R(REG_X64_R15);
+    PUSH_I8(-1);
+    PUSH_R(REG_X64_RSI);
+    PUSH_R(REG_X64_RDI);
+    CALL_I_HERE(le_gen_seg_resume_code);
+    ADD_R_I8(REG_X64_RSP, sizeof(long));
+    POP_R(REG_X64_R15);
+    POP_R(REG_X64_R14);
+    POP_R(REG_X64_R13);
+    POP_R(REG_X64_R12);
+    POP_R(REG_X64_RBP);
+    POP_R(REG_X64_RBX);
+    RET();
+    END_CODE
+}
+#undef SEG
+#endif
 
 static void
 write_stub_trampoline(PsycoObject *po, bool respawn)
@@ -467,9 +692,14 @@ psyco_next_stack_frame(struct stack_frame_info_s **finfo)
 {
     /* Hack to pick directly from the machine stack the stored
        "stack_frame_info_t*" pointers */
-    return (
-        struct stack_frame_info_s **)(((char *)finfo) -
-                                      finfo_last(*finfo)->link_stack_depth);
+    long *callee =
+        (long *)((char *)finfo - finfo_last(*finfo)->link_stack_depth);
+#if LE_GEN_SEGMENTS
+    /* the callee's frame runs on a generator's segment */
+    if ((*callee & 3) == 2)
+        return (struct stack_frame_info_s **)(*callee - 2);
+#endif
+    return (struct stack_frame_info_s **)callee;
 }
 
 INITIALIZATIONFN
@@ -492,6 +722,9 @@ psyco_processor_init(void)
     write_stub_trampoline(po, true);
     psyco_return_barrier = po->code;
     write_return_barrier(po);
+#if LE_GEN_SEGMENTS
+    write_gen_seg_glue(po);
+#endif
     CLOSE_CODE("glue", start, po->code);
     PsycoObject_Delete(po);
     psyco_dealloc_rax_glue = new_aligned_call(NULL, true);

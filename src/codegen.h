@@ -232,15 +232,25 @@ psyco_vret_prepare(PsycoObject *po, vinfo_t *retval);
    parts' references (psyco_vret_box_glue); NULL for pattern 0 */
 EXTERNFN PyObject *
 psyco_vret_box(long pattern, long *parts);
-/* As psyco_call_psyco, to the compiled code at 'ventry' (run time), with
-   'vframe' (run time) in the word above the callee's own slot, where the
-   record says to find it (Python/frames.h:on_gen_frame). The callee's
-   result as it is, with no reference and not checked; the depth is left
-   to the caller. */
+/* As psyco_call_psyco, to the compiled code at 'ventry' (run time or a
+   constant), with 'vframe' (run time) in the word above the callee's own
+   slot, where the record says to find it (Python/frames.h:on_gen_frame).
+   The callee's result as it is, with no reference and not checked; the
+   depth is left to the caller. */
 EXTERNFN vinfo_t *
 psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
                           Source argsources[], int argcount, vinfo_t *vframe,
                           struct stack_frame_info_s *finfo);
+
+#if LE_GEN_SEGMENTS
+/* A generator's yield on its segment (segments.h): every register kept,
+   the switch to the code stepping it, with 'vvalue' (run time, or a
+   constant), and back when it is stepped again. What was sent then, not
+   counted: NULL where the step asks the body to store its words instead
+   (segments.c:le_gen_seg_spill). */
+EXTERNFN vinfo_t *
+psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue);
+#endif
 
 PSY_INLINE int
 get_arguments_count(vinfo_array_t *vlocals)

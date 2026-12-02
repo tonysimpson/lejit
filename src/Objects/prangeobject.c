@@ -7,9 +7,11 @@
  * read of a real field computes the object first. range(...) makes one only
  * when every argument is an exact int that is one digit at run time
  * (PsycoLong_MediumValue) and the step is non-zero; anything else is the
- * real call. GET_ITER on a virtual range gives a virtual range iterator
- * with rangeiterobject's layout (all words: index, start, step and len with
- * index mutable, or start, step and len with start and len mutable), and
+ * real call. GET_ITER on a virtual range, or on a real one whose start,
+ * step and length are one digit, and reversed() of a virtual range, give a
+ * virtual range iterator with rangeiterobject's layout (all words: index,
+ * start, step and len with index mutable, or start, step and len with
+ * start and len mutable), and
  * the iternext meta works on virtual and real fast iterators alike. The long
  * iterator (longrangeiterobject, a different type) is never specialised.
  */
@@ -225,23 +227,15 @@ error:
     return -1;
 }
 
+/* a virtual range iterator from 'start' by 'step' for 'len' items, as
+   fast_range_iter makes; consumes 'start' and 'len' */
 static vinfo_t *
-prange_iter(PsycoObject *po, vinfo_t *v)
+rangeiter_virtual(PsycoObject *po, vinfo_t *start, vinfo_t *step, vinfo_t *len)
 {
-    vinfo_t *it, *len;
+    vinfo_t *it;
 #if LE_HAS_RANGE_ITER_INDEX
     vinfo_t *zero;
 #endif
-    vinfo_t **items;
-    if (v->source != VirtualTime_New(&psyco_computed_range))
-        return psyco_generic_call(po, range_iter, CfCommonNewRefPyObject, "v",
-                                  v);
-    items = v->array->items;
-    len = psyco_generic_call(po, cimpl_range_len, CfPure | CfReturnTypeLong,
-                             "vvv", items[iVRANGE_START], items[iVRANGE_STOP],
-                             items[iVRANGE_STEP]);
-    if (len == NULL)
-        return NULL;
     it = vinfo_new(VirtualTime_New(&psyco_computed_rangeiter));
     it->array = array_new(RANGEITER_TOTAL);
     it->array->items[iOB_TYPE] =
@@ -252,18 +246,111 @@ prange_iter(PsycoObject *po, vinfo_t *v)
     zero = psyco_vi_Zero();
     it->array->items[iRANGEITER_INDEX] = make_runtime_copy(po, zero);
     vinfo_decref(zero, po);
-    vinfo_incref(items[iVRANGE_START]);
-    it->array->items[iRANGEITER_START] = items[iVRANGE_START];
+    it->array->items[iRANGEITER_START] = start;
     it->array->items[iRANGEITER_LEN] = len;
 #else
-    it->array->items[iRANGEITER_START] =
-        make_runtime_copy(po, items[iVRANGE_START]);
+    it->array->items[iRANGEITER_START] = make_runtime_copy(po, start);
     it->array->items[iRANGEITER_LEN] = make_runtime_copy(po, len);
+    vinfo_decref(start, po);
     vinfo_decref(len, po);
 #endif
-    vinfo_incref(items[iVRANGE_STEP]);
-    it->array->items[iRANGEITER_STEP] = items[iVRANGE_STEP];
+    vinfo_incref(step);
+    it->array->items[iRANGEITER_STEP] = step;
     return it;
+}
+
+static vinfo_t *
+range_len(PsycoObject *po, vinfo_t **items)
+{
+    return psyco_generic_call(po, cimpl_range_len, CfPure | CfReturnTypeLong,
+                              "vvv", items[iVRANGE_START], items[iVRANGE_STOP],
+                              items[iVRANGE_STEP]);
+}
+
+/* iter() of a real range whose start, step and length are each one digit
+   (so range_iter's fast iterator): a virtual iterator of those words;
+   VINFO_OK where they aren't. One test of all three first, so the
+   reads after it never fail at run time and only one path is the C's. */
+static vinfo_t *
+real_range_iter(PsycoObject *po, vinfo_t *v)
+{
+    const defield_t fields[3] = {RANGE_start, RANGE_step, RANGE_length};
+    vinfo_t *w[3] = {NULL, NULL, NULL}, *f[3], *r = VINFO_OK;
+    condition_code_t cc;
+    int i, k;
+    for (i = 0; i < 3; i++)
+        if ((f[i] = psyco_get_const(po, v, fields[i])) == NULL)
+            return NULL;
+    cc = PsycoLong_AllOneDigit(po, f, 3);
+    if (cc == CC_ERROR)
+        return NULL;
+    if (!runtime_condition_t(po, cc))
+        return VINFO_OK;
+    for (i = 0; i < 3; i++) {
+        k = PsycoLong_MediumValue(po, f[i], &w[i]);
+        if (k <= 0) {
+            if (k < 0)
+                r = NULL;
+            goto done;
+        }
+    }
+    vinfo_incref(w[0]);
+    vinfo_incref(w[2]);
+    r = rangeiter_virtual(po, w[0], w[1], w[2]);
+done:
+    for (i = 0; i < 3; i++) vinfo_xdecref(w[i], po);
+    return r;
+}
+
+static vinfo_t *
+prange_iter(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_t *len, **items;
+    if (v->source != VirtualTime_New(&psyco_computed_range)) {
+        vinfo_t *r = real_range_iter(po, v);
+        if (r != VINFO_OK)
+            return r;
+        return psyco_generic_call(po, range_iter, CfCommonNewRefPyObject, "v",
+                                  v);
+    }
+    items = v->array->items;
+    len = range_len(po, items);
+    if (len == NULL)
+        return NULL;
+    vinfo_incref(items[iVRANGE_START]);
+    return rangeiter_virtual(po, items[iVRANGE_START], items[iVRANGE_STEP],
+                             len);
+}
+
+DEFINEFN
+int
+PsycoRange_Reversed(PsycoObject *po, vinfo_t *v, vinfo_t **result)
+{
+    vinfo_t *len, *last, *span, *start, *step, **items;
+    if (v->source != VirtualTime_New(&psyco_computed_range))
+        return 0;
+    items = v->array->items;
+    /* range_reverse: from start + (len - 1) * step by -step; every word
+       is one digit, so none of it overflows */
+    len = range_len(po, items);
+    if (len == NULL)
+        return -1;
+    last = integer_add_i(po, len, -1, false);
+    span = last != NULL ? integer_mul(po, last, items[iVRANGE_STEP], false)
+                        : NULL;
+    vinfo_xdecref(last, po);
+    start = span != NULL ? integer_add(po, items[iVRANGE_START], span, false)
+                         : NULL;
+    vinfo_xdecref(span, po);
+    step = start != NULL ? integer_neg(po, items[iVRANGE_STEP], false) : NULL;
+    if (step == NULL) {
+        vinfo_xdecref(start, po);
+        vinfo_decref(len, po);
+        return -1;
+    }
+    *result = rangeiter_virtual(po, start, step, len);
+    vinfo_decref(step, po);
+    return 1;
 }
 
 /* rangeiter_next */

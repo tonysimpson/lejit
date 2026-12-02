@@ -1662,10 +1662,10 @@ gen_frame_place(PsycoObject *po, int place)
 /* the frame left as ceval's YIELD_VALUE at 'at' leaves it, with
    'nstack' items under the value and, where frames have them, the
    compile's blocks (mechanisms/frames.h:le_gen_frame_pause), its words
-   stored after */
+   stored after; its place left unwritten unless 'placed' */
 #if LE_HAS_INTERPRETER_FRAME
 static bool
-gen_frame_pause(PsycoObject *po, int at, int nstack)
+gen_frame_pause(PsycoObject *po, int at, int nstack, bool placed)
 {
     PyCodeObject *co = po->pr.co;
     vinfo_t *frame = psyco_frame_words_frame(po), *v;
@@ -1676,8 +1676,14 @@ gen_frame_pause(PsycoObject *po, int at, int nstack)
 #else
     state = FRAME_SUSPENDED;
 #endif
-    if (!gen_frame_place(po, le_lasti_of(at) + LE_HAS_FRAME_INSTR_PTR))
+    if (placed &&
+        !gen_frame_place(po, le_lasti_of(at) + LE_HAS_FRAME_INSTR_PTR))
         return false;
+    /* unplaced, on a segment: an empty stack, as the step that runs the
+       body leaves it (psyfunc.c:gen_send) */
+    if (!placed && nstack == 0 && !LE_HAS_RUNNING_STACK_HIDDEN)
+        return put_nth_i(po, frame, FRAME_bytes, -(int)LE_GEN_STATE_GAP,
+                         state);
 #if LE_HAS_FRAME_STACKREFS
     v = integer_add_i(
         po, frame,
@@ -1697,11 +1703,11 @@ gen_frame_pause(PsycoObject *po, int at, int nstack)
 }
 #else
 static bool
-gen_frame_pause(PsycoObject *po, int at, int nstack)
+gen_frame_pause(PsycoObject *po, int at, int nstack, bool placed)
 {
     vinfo_t *frame = psyco_frame_words_frame(po);
     int i, k;
-    if (!gen_frame_place(po, le_lasti_of(at)))
+    if (placed && !gen_frame_place(po, le_lasti_of(at)))
         return false;
 #if LE_HAS_FRAME_STATE
     if (!put_nth_i(po, frame, FRAME_stackdepth, 0, nstack))
@@ -9592,7 +9598,7 @@ yield_resumable(PsycoObject *po, int at, bool after_await)
             !psyco_knowntobe(v, 0) && !compute_vinfo(v, po))
             return;
     }
-    if (!gen_take_written(po) || !gen_frame_pause(po, at, nstack))
+    if (!gen_take_written(po) || !gen_frame_pause(po, at, nstack, true))
         return;
     for (i = 0; i < nlocals + nstack; i++) {
         vinfo_t **slot =
@@ -9634,6 +9640,75 @@ yield_resumable(PsycoObject *po, int at, bool after_await)
     po->pr.iblock = 0;
     PycException_Raise(po, vinfo_new(VirtualTime_New(&EReturn)), v);
 }
+
+#if LE_GEN_SEGMENTS
+/* A yield at 'at' of a plain generator's body compiled for its own segment
+   (segments.h): its frame is left paused there with nothing on its stack,
+   the value goes to the code stepping it, and the body goes on here with
+   what is sent next. A frame object made for the run, or a step asking
+   the body to store its words (nothing sent: segments.c:
+   le_gen_seg_spill), takes yield_resumable's way. 1 if done, 0 for
+   yield_resumable, -1 on an error. */
+static int
+yield_on_segment(PsycoObject *po, int at)
+{
+    vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
+    PyCodeObject *co = po->pr.co;
+    vinfo_t *v, *word, *sent;
+    condition_code_t cc;
+    int r;
+    if (!LE_SWITCHES_C(po) || po->pr.inline_depth ||
+        (co->co_flags & (CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR |
+                         CO_ITERABLE_COROUTINE)) != CO_GENERATOR)
+        return 0;
+    r = frame_record_state(po);
+    if (r != 1)
+        return r < 0 ? -1 : 0;
+    word = end_word(po);
+    if (word != NULL) {
+        vinfo_t *now =
+            vinfo_new(RunTime_NewStack(getstack(word->source), false, false));
+        r = runtime_NON_NULL_f(po, now);
+        if (r != 0)
+            return r < 0 ? -1 : 0;
+    }
+    v = TOP();
+    /* the place only a spill reads, which leaves the segment as above
+       (segments.c:le_gen_seg_spill) */
+    if (!compute_vinfo(v, po) || !gen_frame_pause(po, at, 0, false))
+        return -1;
+    /* the stepping code takes a reference: the stack's, where only it
+       holds the value */
+    if (v->refcount == 1 && is_runtime(v->source) && has_rtref(v->source))
+        v->source = remove_rtref(v->source);
+    else if (!psyco_incref_v(po, v))
+        return -1;
+    sent = psyco_gen_seg_yield(po, v);
+    if (sent == NULL)
+        return -1;
+    POP_DECREF();
+    cc = integer_cmp_i(po, sent, 0, Py_EQ);
+    if (cc == CC_ERROR) {
+        vinfo_decref(sent, po);
+        return -1;
+    }
+    if (runtime_condition_f(po, cc)) {
+        vinfo_decref(sent, po);
+        PUSH(psyco_vi_None());
+        return 0;
+    }
+    /* running again, which for a level a yield from called on the segment
+       no step says (segments.h:le_gen_seg_call_code) */
+    if (!put_nth_i(po, psyco_frame_words_frame(po), FRAME_bytes,
+                   -(int)LE_GEN_STATE_GAP, FRAME_EXECUTING)) {
+        vinfo_decref(sent, po);
+        return -1;
+    }
+    sent->source = add_rtref(sent->source);
+    PUSH(sent);
+    return 1;
+}
+#endif
 
 /* An await at 'at' that suspends in a coroutine's body run as a call
    (GENEXPR_DIRECT): the coroutine CPython would have made is made, its
@@ -9821,6 +9896,13 @@ compile_functions_and_returns(PsycoObject *po, int opcode, int oparg,
             }
             v = TOP();
             if (mode == GENEXPR_RESUMABLE) {
+#if LE_GEN_SEGMENTS
+                int r = yield_on_segment(po, next_instr - LE_UNIT);
+                if (r > 0)
+                    goto fine;
+                if (r < 0)
+                    break;
+#endif
                 yield_resumable(po, next_instr - LE_UNIT, false);
                 break;
             }

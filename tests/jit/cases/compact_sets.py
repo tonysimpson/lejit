@@ -197,6 +197,16 @@ def in_list(n):
     return [list(s) for s in sets]
 
 
+def from_generators(n):
+    # set() of a generator: its loop compiled, each item added inline
+    cols = range(n)
+    vec = [(i * 5) % (n or 1) for i in cols]
+    a = len(set(vec[i] + i for i in cols))
+    b = set(vec[i] - i for i in cols)
+    c = {(i * 37) % 11 - 1 for i in range(3 * n)}
+    return a, list(b), list(c), len(c)
+
+
 def sizes(n):
     s = set()
     for i in range(n):
@@ -224,4 +234,5 @@ CASES = [
     ('in_instance', "[(1,), (20,)]", {}),
     ('in_list', "[(1,), (10,)]", {}),
     ('sizes', "[(1,), (20,)]", {}),
+    ('from_generators', "[(0,), (1,), (8,), (40,)]", {}),
 ]

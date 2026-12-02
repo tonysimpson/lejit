@@ -2461,6 +2461,15 @@ le_set_add(le_compact_set_t *c, uintptr_t key, Py_hash_t hash, uintptr_t owner)
     return set_add(c, key, hash, owner);
 }
 
+/* the resize set_add makes once an entry compiled code stored fills the
+   table past its limit */
+DEFINEFN int
+le_set_grow(le_compact_set_t *c)
+{
+    LE_VERIFY(le_verify_block((le_compact_t *)c, "set grow"));
+    return set_resize(c, c->used > 50000 ? c->used * 2 : c->used * 4, true);
+}
+
 DEFINEFN int
 le_set_lookup(le_compact_set_t *c, uintptr_t key, Py_hash_t hash)
 {
