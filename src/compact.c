@@ -2710,6 +2710,11 @@ set_fill(le_compact_set_t *b, PySetObject *so, to_fill_t **stack,
         so->fill++;
         so->used++;
     }
+    /* each owner's link goes once every block is made: the real set
+       holds only the ints */
+    for (i = 0; b->owners != NULL && i < size; i++)
+        if (b->owners[i] != 0)
+            filled_drop(b, b->owners[i]);
     set_arrays_free((le_compact_t *)b);
     return r;
 }
