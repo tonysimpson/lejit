@@ -3470,6 +3470,28 @@ PsycoInstance_ReturnCompact(PsycoObject *po, vinfo_t *v)
     return r;
 }
 
+/* the count word of an object, read as compiled code reads it
+   (x64/ipyencoding.h:INC_OB_REFCNT), never cached */
+#define OB_refcnt_word                                \
+    FMUT(FIELD_BUILD(CPY_OFFSET(PyObject, ob_refcnt), \
+                     FIELD_OF(PyObject, ob_refcnt), FIELD_RESERVED_INDEX, 0))
+
+DEFINEFN
+condition_code_t
+PsycoObject_OnlyHolder(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_t *count;
+    condition_code_t cc;
+    if (!is_runtime(v->source) || !has_rtref(v->source))
+        return CC_ALWAYS_FALSE;
+    count = psyco_get_field_offset(po, v, OB_refcnt_word, 0);
+    if (count == NULL)
+        return CC_ERROR;
+    cc = integer_cmp_i(po, count, 1, Py_EQ);
+    vinfo_decref(count, po);
+    return cc;
+}
+
 /* A new block of 'layout', its slots filled from 'fields', borrowed, in
    compiled code: the slots in 'compact_mask' take compact blocks, tagged
    and counted, the other slots of kind LE_SLOT_OBJECT real objects, a

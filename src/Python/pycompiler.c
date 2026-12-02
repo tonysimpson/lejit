@@ -8272,6 +8272,11 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
                     if (i >= 0)
                         break;
                 }
+                /* a tuple made by C code and dropped here gives its
+                   items' references to the stack */
+                if (is_runtime(v->source) &&
+                    PsycoTuple_TakeApart(po, v, oparg) < 0)
+                    break;
                 /* copy the tuple items into the stack */
                 POP(v);
                 for (i = oparg; i--;) {
