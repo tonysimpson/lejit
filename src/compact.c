@@ -2187,6 +2187,7 @@ le_compact_as_tuple(le_compact_t *c)
     Py_ssize_t i, n;
     PyObject *t, *item;
     le_run_t run[2], r = {0};
+    bool objects;
     if (c->head & LE_COMPACT_TAG)
         n = le_compact_length(c);
     else {
@@ -2194,11 +2195,18 @@ le_compact_as_tuple(le_compact_t *c)
         r = run[0];
         n = r.times > 0 ? r.times : r.n;
     }
+    objects = r.kinds == NULL && r.kind == LE_SLOT_OBJECT && r.times == 0;
     t = PyTuple_New(n);
     for (i = 0; t != NULL && i < n; i++) {
         /* an allocation may run a finaliser that makes c real */
-        item =
-            c->head & LE_COMPACT_TAG ? le_compact_item(c, i) : run_item(&r, i);
+        if (c->head & LE_COMPACT_TAG)
+            item = le_compact_item(c, i);
+        else if (objects && !(r.words[i] & LE_COMPACT_TAG)) {
+            item = (PyObject *)r.words[i];
+            Py_INCREF(item);
+        }
+        else
+            item = run_item(&r, i);
         if (item == NULL)
             Py_CLEAR(t);
         else
