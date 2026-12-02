@@ -111,9 +111,10 @@ enum {
    going does, and how it is made real. A compact dict's layout
    (le_layout_dict) has 'tp' &PyDict_Type, 'keys' its keys in entry
    order, a tuple of exact str kept for good, slot i entry i's value, all
-   set, and 'order' how many of its keys CPython made the dict with at
-   once (a display's), which sizes its face's table; 'keys' is NULL in
-   every other layout. */
+   set, the slots past them unset: room for keys added while compact.
+   'order' is how many of its keys CPython made the dict with at once (a
+   display's), which sizes its face's table. 'keys' is NULL in every other
+   layout. */
 typedef struct le_block_ops_s le_block_ops_t;
 typedef struct le_storage_s le_storage_t;
 typedef struct {
@@ -294,14 +295,16 @@ le_layout(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
 EXTERNFN le_layout_t *
 le_layout_store(le_layout_t *l, Py_ssize_t s, int kind);
 /* le_layout_dict: the layout of compact dicts of 'keys' (borrowed, kept
-   for good by the caller), 'made' of them made at once, their values of
-   'kinds'; NULL with a MemoryError. le_dict_presized (Objects/
+   for good by the caller), 'made' of them made at once, in blocks of
+   'room' slots of 'kinds' (unset past the keys); NULL with a
+   MemoryError. le_dict_presized (Objects/
    pdictobject.c): an empty dict with the table CPython gives one made at
    once with the first 'made' of 'keys', a new reference; where only
    _PyDict_FromItems gives it, those keys are in it already, mapped to
    None. */
 EXTERNFN le_layout_t *
-le_layout_dict(PyObject *keys, uintptr_t made, const unsigned char *kinds);
+le_layout_dict(PyObject *keys, uintptr_t made, const unsigned char *kinds,
+               Py_ssize_t room);
 EXTERNFN PyObject *
 le_dict_presized(PyObject *keys, long made);
 /* le_layout_reserved: the layout like 'l' with a reserved address; NULL

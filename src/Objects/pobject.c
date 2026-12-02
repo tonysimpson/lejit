@@ -3732,10 +3732,11 @@ fail:
    are (slot_kind), but for a NaN, which is kept as an object
    (PsycoCompact_RawKind): a tuple compares its items by identity first,
    as a dict compares its values. A shaped dict (keys not NULL) is made
-   compact the same way, its values from v's part 'first' on. */
+   compact the same way, its values from v's part 'first' on, in a block
+   with room for 'room' keys. */
 static bool
 values_compact(PsycoObject *po, vinfo_t *v, int first, PyObject *keys,
-               long made)
+               long made, int room)
 {
     int s, n = v->array->count - first;
     long mask = 0;
@@ -3745,7 +3746,10 @@ values_compact(PsycoObject *po, vinfo_t *v, int first, PyObject *keys,
     le_layout_t *layout;
     if (n < 1 || n > LE_LAYOUT_SLOTS_MAX)
         return compute_vinfo(v, po);
-    fields = array_new(n);
+    if (room < n)
+        room = n;
+    fields = array_new(room);
+    for (s = n; s < room; s++) kinds[s] = LE_SLOT_UNSET;
     for (s = 0; s < n; s++) {
         vinfo_t *f = v->array->items[first + s], *w;
         kinds[s] = (unsigned char)slot_kind(po, f, &w);
@@ -3769,7 +3773,7 @@ values_compact(PsycoObject *po, vinfo_t *v, int first, PyObject *keys,
     }
     if (!fields_blocks(po, fields, kinds, &mask))
         goto fail;
-    layout = keys != NULL ? le_layout_dict(keys, (uintptr_t)made, kinds)
+    layout = keys != NULL ? le_layout_dict(keys, (uintptr_t)made, kinds, room)
                           : le_layout(&PyTuple_Type, n, 0, kinds);
     if (layout == NULL)
         OUT_OF_MEMORY();
@@ -3787,17 +3791,25 @@ fail:
 static bool
 tuple_compact(PsycoObject *po, vinfo_t *v)
 {
-    return values_compact(po, v, iTUPLE_OB_ITEM, NULL, 0);
+    return values_compact(po, v, iTUPLE_OB_ITEM, NULL, 0, 0);
 }
 
-/* shaped dict v made compact, as a tuple of its values is */
+/* Shaped dict v made compact, as a tuple of its values is, with room for
+   as many keys as CPython's table for the keys it was made with takes
+   before it grows (USABLE_FRACTION of the size _PyDict_NewPresized gives,
+   at least 8 slots), at most a layout's slots: a key added past them
+   makes it real. */
 static bool
 dict_compact(PsycoObject *po, vinfo_t *v)
 {
     PyObject *keys;
-    long made;
+    long made, size = 8;
     int first = PsycoDict_ShapedParts(v, &keys, &made);
-    return values_compact(po, v, first, keys, made);
+    while (size < (made * 3 + 1) / 2) size *= 2;
+    return values_compact(
+        po, v, first, keys, made,
+        (int)(2 * size / 3 < LE_LAYOUT_SLOTS_MAX ? 2 * size / 3
+                                                 : LE_LAYOUT_SLOTS_MAX));
 }
 
 DEFINEFN
@@ -4587,6 +4599,8 @@ vinfo_t *
 psyco_length(PsycoObject *po, vinfo_t *holder, le_layout_t *l)
 {
     vinfo_t *size;
+    if (l->keys != NULL)
+        return vinfo_new(CompileTime_New(PyTuple_GET_SIZE(l->keys)));
     if (l->storage->slots)
         return vinfo_new(CompileTime_New(l->nslots));
     size = clist_field(po, holder, CLIST_SIZE);

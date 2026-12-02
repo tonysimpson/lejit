@@ -827,10 +827,10 @@ le_layout(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
 }
 
 DEFINEFN le_layout_t *
-le_layout_dict(PyObject *keys, uintptr_t made, const unsigned char *kinds)
+le_layout_dict(PyObject *keys, uintptr_t made, const unsigned char *kinds,
+               Py_ssize_t room)
 {
-    return layout_of(&PyDict_Type, PyTuple_GET_SIZE(keys), made, kinds, 0,
-                     keys);
+    return layout_of(&PyDict_Type, room, made, kinds, 0, keys);
 }
 
 /* the order of a block of layout l once its unset slot s is set, last */
@@ -863,7 +863,8 @@ le_layout_store(le_layout_t *l, Py_ssize_t s, int kind)
     le_layout_t *next;
     if (l->next[s][kind] != 0)
         return (le_layout_t *)(uintptr_t)l->next[s][kind];
-    if (!LE_SLOT_SET(l, s))
+    /* a dict's slots are its entries' order */
+    if (!LE_SLOT_SET(l, s) && l->keys == NULL)
         order = order_after(l, s);
     memcpy(kinds, l->kinds, sizeof(kinds));
     kinds[s] = (unsigned char)kind;
@@ -2202,7 +2203,7 @@ compact_dict_fill(le_compact_t *c, le_layout_t *l, PyObject *face,
                   le_fill_t *f)
 {
     Py_ssize_t s;
-    for (s = 0; s < l->nslots; s++) {
+    for (s = 0; s < PyTuple_GET_SIZE(l->keys); s++) {
         PyObject *value = slot_value(l->kinds[s], c->slots[s], f);
         int r = value == NULL ? -1
                               : PyDict_SetItem(

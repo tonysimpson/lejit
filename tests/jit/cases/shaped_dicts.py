@@ -289,6 +289,30 @@ def compact_yielded(n):
     return out
 
 
+def _grow(r, i):
+    r['k%d' % 0] = i
+    r['added'] = i
+    r.setdefault('kept', [i])
+    r.setdefault('added', 'not set')
+    return r['added'] + len(r)
+
+
+def compact_grows(n):
+    # keys added in callees while compact, past its block's room too
+    out = []
+    for i in range(n):
+        r = {'a': i, 'b': None}
+        out.append(_grow(r, i))
+        out.append((list(r), sys.getsizeof(r)))
+        s = {'a': 1, 'b': 2, 'c': 3, 'd': 4, 'e': 5, 'f': 6}
+        _add_key(s)
+        _add_key(Box(s).d)
+        for k in 'ghijklmnopq':
+            s[k] = i
+        out.append((len(s), list(s)[-3:], s.get('new'), sys.getsizeof(s)))
+    return out
+
+
 def nan_value(n):
     out = []
     nan = float('nan')
@@ -306,6 +330,7 @@ CASES = [
     ('compact_freed_in_order', [(3,)], {}),
     ('compact_yielded', [(5,)], {}),
     ('nan_value', [(4,)], {}),
+    ('compact_grows', [(4,)], {}),
     ('record', [(50,)], {}),
     ('const_key_map', [(5,)], {}),
     ('grows', [(4,)], {}),

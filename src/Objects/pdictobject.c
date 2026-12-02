@@ -273,13 +273,34 @@ shaped_find(vinfo_t *v, PyObject *key)
     return -1;
 }
 
+/* the shape of 'keys' then 'key', borrowed; NULL where it can't be made */
+static PyObject *
+shape_with(PyObject *keys, PyObject *key)
+{
+    Py_ssize_t i, n = PyTuple_GET_SIZE(keys);
+    PyObject *grown = PyTuple_New(n + 1), *shape;
+    if (grown == NULL) {
+        PyErr_Clear();
+        return NULL;
+    }
+    for (i = 0; i < n; i++) {
+        Py_INCREF(PyTuple_GET_ITEM(keys, i));
+        PyTuple_SET_ITEM(grown, i, PyTuple_GET_ITEM(keys, i));
+    }
+    Py_INCREF(key);
+    PyTuple_SET_ITEM(grown, n, key);
+    shape = shape_of(grown);
+    Py_DECREF(grown);
+    return shape;
+}
+
 /* d[key] = value into shaped dict v, as CPython's insert: false where
    the dict can't take it shaped (the caller then makes it real) */
 static bool
 shaped_store(PsycoObject *po, vinfo_t *v, PyObject *key, vinfo_t *value)
 {
-    PyObject *keys, *grown, *shape;
-    Py_ssize_t i, n;
+    PyObject *keys, *shape;
+    Py_ssize_t n;
     int e;
     if (vinfo_would_be_recursive(v, value))
         return false;
@@ -287,21 +308,7 @@ shaped_store(PsycoObject *po, vinfo_t *v, PyObject *key, vinfo_t *value)
     if (e < 0) {
         keys = dict_keys_of(v);
         n = PyTuple_GET_SIZE(keys);
-        if (n >= SHAPED_MAX)
-            return false;
-        if ((grown = PyTuple_New(n + 1)) == NULL) {
-            PyErr_Clear();
-            return false;
-        }
-        for (i = 0; i < n; i++) {
-            Py_INCREF(PyTuple_GET_ITEM(keys, i));
-            PyTuple_SET_ITEM(grown, i, PyTuple_GET_ITEM(keys, i));
-        }
-        Py_INCREF(key);
-        PyTuple_SET_ITEM(grown, n, key);
-        shape = shape_of(grown);
-        Py_DECREF(grown);
-        if (shape == NULL)
+        if (n >= SHAPED_MAX || (shape = shape_with(keys, key)) == NULL)
             return false;
         e = (int)n;
         vinfo_array_grow(v, iDICT_VALUES + e + 1);
@@ -368,6 +375,36 @@ compact_entry(PsycoObject *po, vinfo_t *v, vinfo_t *key, le_layout_t **pl,
     }
     *pe = -1;
     return 1;
+}
+
+/* d[key] = value for compact dict v of layout l, just checked, which
+   doesn't hold exact str constant 'key': the key added, value stored in
+   the slot after the last key's, as CPython appends an entry; false where
+   the block has no room for it (the caller then makes v real), or on an
+   error, *error set */
+static bool
+compact_add(PsycoObject *po, vinfo_t *v, le_layout_t *l, vinfo_t *key,
+            vinfo_t *value, bool *error)
+{
+    Py_ssize_t n = PyTuple_GET_SIZE(l->keys);
+    PyObject *shape;
+    le_layout_t *grown;
+    *error = false;
+    if (n >= l->nslots || vinfo_would_be_recursive(v, value) ||
+        (shape = shape_with(l->keys, const_str(key))) == NULL)
+        return false;
+    grown = le_layout_dict(shape, l->order, l->kinds, l->nslots);
+    if (grown == NULL) {
+        PyErr_Clear();
+        return false;
+    }
+    /* the store into its unset slot moves the block to the layout with it
+       set */
+    if (!psyco_store_slot(po, v, grown, (int)n, value)) {
+        *error = true;
+        return false;
+    }
+    return true;
 }
 
 DEFINEFN
@@ -684,7 +721,7 @@ dict_length(PsycoObject *po, vinfo_t *mp)
         if (r < 0)
             return NULL;
         if (r > 0)
-            return vinfo_new(CompileTime_New(l->nslots));
+            return psyco_length(po, mp, l);
     }
     return psyco_get_field(po, mp, DICT_ma_used);
 }
@@ -697,14 +734,30 @@ dict_setdefault(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
     vinfo_t *key;
     vinfo_t *return_value;
     nargs = PsycoTuple_Load(vargs);
-    if (nargs == 1 || nargs == 2) {
+    if ((nargs == 1 || nargs == 2) && PsycoInstance_IsCompact(self)) {
         le_layout_t *l;
-        int e,
-            r = compact_entry(po, self, PsycoTuple_GET_ITEM(vargs, 0), &l, &e);
+        bool error;
+        int e, r;
+        if (nargs == 2 &&
+            !PsycoCompact_Ready(po, PsycoTuple_GET_ITEM(vargs, 1)))
+            return NULL;
+        r = compact_entry(po, self, PsycoTuple_GET_ITEM(vargs, 0), &l, &e);
         if (r < 0)
             return NULL;
         if (r > 0 && e >= 0)
             return psyco_load_slot(po, self, l, e);
+        if (r > 0) {
+            default_value =
+                nargs == 2 ? PsycoTuple_GET_ITEM(vargs, 1) : psyco_vi_None();
+            if (nargs == 2)
+                vinfo_incref(default_value);
+            if (compact_add(po, self, l, PsycoTuple_GET_ITEM(vargs, 0),
+                            default_value, &error))
+                return default_value;
+            vinfo_decref(default_value, po);
+            if (error)
+                return NULL;
+        }
     }
     if ((nargs == 1 || nargs == 2) && is_shaped(self)) {
         PyObject *k;
@@ -1349,9 +1402,9 @@ pdict_contains(PsycoObject *po, vinfo_t *mp, vinfo_t *key)
 static vinfo_t *
 pdict_ass_sub(PsycoObject *po, vinfo_t *mp, vinfo_t *key, vinfo_t *value)
 {
-    /* a key the compact dict holds: its slot stored, the value made ready
-       for a block first, as that may make values real; a new key makes
-       the dict real, as its block has no room */
+    /* into a compact dict: the slot of a key it holds stored, or a new
+       key added where its block has room, the value made ready for a
+       block first, as that may make values real */
     if (value != NULL && PsycoInstance_IsCompact(mp) && const_str(key)) {
         le_layout_t *l;
         int e, r;
@@ -1362,6 +1415,13 @@ pdict_ass_sub(PsycoObject *po, vinfo_t *mp, vinfo_t *key, vinfo_t *value)
             return NULL;
         if (r > 0 && e >= 0)
             return psyco_store_slot(po, mp, l, e, value) ? VINFO_OK : NULL;
+        if (r > 0) {
+            bool error;
+            if (compact_add(po, mp, l, key, value, &error))
+                return VINFO_OK;
+            if (error)
+                return NULL;
+        }
     }
     if (is_shaped(mp)) {
         PyObject *k = const_str(key);
