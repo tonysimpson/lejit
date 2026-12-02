@@ -50,6 +50,13 @@ PsycoTuple_LoadDefaults(vinfo_t *tuple);
    in 'po') */
 EXTERNFN vinfo_t *
 PsycoTuple_LengthPromoted(PsycoObject *po, vinfo_t *tuple);
+/* Run-time tuple t, of n items loaded in its array, about to be dropped
+   by an instruction that keeps its items (unpacking), taken apart where
+   nothing else holds it (PsycoObject_OnlyHolder): each item's reference
+   is taken from it, its slot emptied, so that dropping it frees only the
+   tuple. 1 where taken apart, 0 where not, -1 on an error. */
+EXTERNFN int
+PsycoTuple_TakeApart(PsycoObject *po, vinfo_t *t, int n);
 
 /* The items of compact tuple v, in a new virtual tuple *view: 1; 0 where
    v isn't compact, or C code made it real, which v then is; -1 on an

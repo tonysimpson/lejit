@@ -518,6 +518,18 @@ cimpl_float_bool(double v)
 }
 
 DEFINEFN vinfo_t *
+PsycoFloat_TakeFresh(PsycoObject *po, vinfo_t *x)
+{
+    vinfo_t *fval, *r;
+    if (!is_runtime(x->source) || !has_rtref(x->source) || x->refcount != 1)
+        return x;
+    fval = psyco_float_fval(po, x);
+    r = PsycoFloat_FromDouble(fval);
+    vinfo_decref(x, po);
+    return r;
+}
+
+DEFINEFN vinfo_t *
 PsycoFloat_AsDouble(PsycoObject *po, vinfo_t *op)
 {
     PyTypeObject *tp_op, *tp_res;

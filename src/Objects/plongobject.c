@@ -809,8 +809,11 @@ long_true_divide(PsycoObject *po, vinfo_t *v, vinfo_t *w)
         return x;
     x = psyco_generic_call(po, PyLong_Type.tp_as_number->nb_true_divide,
                            CfCommonCheckNotImplemented, "vv", v, w);
-    if (x != NULL && !IS_NOTIMPLEMENTED(x))
+    if (x != NULL && !IS_NOTIMPLEMENTED(x)) {
+        /* CPython's int division always makes a new float */
         Psyco_AssertType(po, x, &PyFloat_Type);
+        x = PsycoFloat_TakeFresh(po, x);
+    }
     return x;
 }
 
