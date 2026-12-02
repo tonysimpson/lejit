@@ -1631,6 +1631,11 @@ slot_value(int kind, uintptr_t w, to_fill_t **stack, Py_ssize_t *n,
         case LE_SLOT_INT:
             return PyLong_FromLong((long)w);
         case LE_SLOT_FLOAT:
+            if (le_float_word_const(w)) {
+                value = (PyObject *)(w - LE_FLOAT_CONST_TAG);
+                Py_INCREF(value);
+                return value;
+            }
             memcpy(&d, &w, sizeof(d));
             return PyFloat_FromDouble(d);
         case LE_SLOT_NONE:
@@ -2448,9 +2453,7 @@ raw_word(le_compact_list_t *c, int repeated, Py_ssize_t i)
 static inline double
 word_double(uintptr_t w)
 {
-    double d;
-    memcpy(&d, &w, sizeof(d));
-    return d;
+    return le_float_word(w);
 }
 
 DEFINEFN long
@@ -2481,16 +2484,17 @@ le_list_minmax_ints(le_compact_list_t *c, long is_min)
     return best;
 }
 
-DEFINEFN double
+DEFINEFN uintptr_t
 le_list_minmax_floats(le_compact_list_t *c, long is_min)
 {
     int repeated = LE_LIST_REPEATED(LE_LIST_KIND(LAYOUT_OF(c)));
-    double best = word_double(raw_word(c, repeated, 0));
+    uintptr_t best = raw_word(c, repeated, 0);
     Py_ssize_t i;
     for (i = 1; i < c->size; i++) {
-        double x = word_double(raw_word(c, repeated, i));
-        if (is_min ? x < best : x > best)
-            best = x;
+        uintptr_t w = raw_word(c, repeated, i);
+        double x = word_double(w);
+        if (is_min ? x < word_double(best) : x > word_double(best))
+            best = w;
     }
     return best;
 }

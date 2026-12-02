@@ -268,8 +268,10 @@ clist_read(PsycoObject *po, vinfo_t *v, le_layout_t *l, vinfo_t *i)
         w = clist_word(po, v, i);
     if (w == NULL)
         return NULL;
-    if (kind == LE_LIST_INT || kind == LE_LIST_FLOAT)
+    if (kind == LE_LIST_INT)
         return PsycoCompact_RawValue(w, kind);
+    if (kind == LE_LIST_FLOAT)
+        return PsycoCompact_FloatValue(po, w);
     r = PsycoCompact_Value(po, w);
     vinfo_decref(w, po);
     return r;

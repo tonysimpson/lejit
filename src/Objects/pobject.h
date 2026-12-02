@@ -640,7 +640,8 @@ PsycoInstance_Shared(vinfo_array_t *a);
    v made compact where it is a tuple of a length a layout has (a tuple
    of length 1 to LE_LAYOUT_SLOTS_MAX), else real; false on an error.
    PsycoCompact_RawKind: the raw kind v is kept in, LE_SLOT_INT (a
-   virtual int, or a real one of one digit) or LE_SLOT_FLOAT, its word a new
+   virtual int, or a real one of one digit) or LE_SLOT_FLOAT (a float
+   constant's word tagged, compact.h:LE_FLOAT_CONST_TAG), its word a new
    reference in *pw, or LE_SLOT_OBJECT (*pw NULL) for any other value, a NaN
    included: a NaN is found by identity in a container, which only an object
    keeps; -1 on an error. PsycoCompact_RawValue: the virtual int or float of
@@ -689,6 +690,11 @@ EXTERNFN int
 PsycoCompact_RawKind(PsycoObject *po, vinfo_t *v, vinfo_t **pw);
 EXTERNFN vinfo_t *
 PsycoCompact_RawValue(vinfo_t *w, int kind);
+/* the value of a raw float list's word w (consumed): a float constant
+   where w is one (compact.h:LE_FLOAT_CONST_TAG), else its double, as
+   PsycoCompact_RawValue; NULL on an error */
+EXTERNFN vinfo_t *
+PsycoCompact_FloatValue(PsycoObject *po, vinfo_t *w);
 EXTERNFN vinfo_t *
 PsycoCompact_Value(PsycoObject *po, vinfo_t *w);
 EXTERNFN bool
