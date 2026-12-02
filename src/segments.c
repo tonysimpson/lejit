@@ -448,21 +448,36 @@ le_call_as_direct(void *fn, long a, long b, long c, long d)
 #include <gc.h>
 #include <gc_mark.h>
 
-/* A generator's segment: its header at its base, its body's frames below
-   its top. A direct call compiled for a segment tests the stack pointer
-   against the low mark (seg_low), leaving GEN_SEG_ROOM below it for the
-   callee's frame; below the mark the call goes through C, on the thread's
-   stack. Segments are carved from chunks mapped once, and kept on a free
-   list per thread. */
-#define GEN_SEG_SIZE 4096
+/* A generator's segment: its header at its top, its body's frames below
+   that, so that its memory is taken only as deep as its frames go. A
+   direct call compiled for a segment tests the stack pointer against the
+   low mark (seg_low), leaving GEN_SEG_ROOM below it for the callee's
+   frame; below the mark the call goes through C, on the thread's stack.
+   Segments are carved from chunks mapped once, aligned to their size, and
+   kept on a free list per thread. */
+#define GEN_SEG_SIZE 16384
 #define GEN_SEG_ROOM 2048
 #define GEN_SEG_CHUNK (1L << 20)
+#define GEN_SEG_HEAD ((sizeof(le_gen_seg_t) + 15) & ~(size_t)15)
+
+/* the header of the segment at 'base', and the base of 's' */
+static inline le_gen_seg_t *
+seg_header(char *base)
+{
+    return (le_gen_seg_t *)(base + GEN_SEG_SIZE - GEN_SEG_HEAD);
+}
+static inline char *
+seg_base(le_gen_seg_t *s)
+{
+    return (char *)s + GEN_SEG_HEAD - GEN_SEG_SIZE;
+}
 
 static _Thread_local le_gen_seg_t *gen_seg_cur
     __attribute__((tls_model("initial-exec")));
 static _Thread_local le_gen_seg_t *gen_seg_free
     __attribute__((tls_model("initial-exec")));
 DEFINEVAR long le_gen_seg_cur_at, le_gen_seg_free_at;
+DEFINEVAR int le_gen_seg_spilling;
 #if ALL_CHECKS
 DEFINEVAR long le_stat_gen_segs[2];
 #endif
@@ -490,15 +505,18 @@ gen_seg_take(void)
             seg_chunks = grown;
             seg_chunks_room = room;
         }
-        chunk = mmap(NULL, GEN_SEG_CHUNK, PROT_READ | PROT_WRITE,
-                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        chunk =
+            mmap(NULL, GEN_SEG_CHUNK + GEN_SEG_SIZE, PROT_READ | PROT_WRITE,
+                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
         if (chunk == MAP_FAILED)
             return NULL;
+        chunk = (char *)(((uintptr_t)chunk + GEN_SEG_SIZE - 1) &
+                         -(uintptr_t)GEN_SEG_SIZE);
         seg_chunks[seg_nchunks++] = chunk;
         seg_next = chunk;
         seg_end = chunk + GEN_SEG_CHUNK;
     }
-    s = (le_gen_seg_t *)seg_next;
+    s = seg_header(seg_next);
     seg_next += GEN_SEG_SIZE;
     return s;
 }
@@ -531,7 +549,7 @@ le_gen_seg_begin(void *frame, PyObject *sent)
        (x64/iencoding.c:psyco_call_psyco_on_frame): the frame, the body's
        slot, the value sent and the frame, and the return, into the end's
        glue */
-    top = (long *)((char *)s + GEN_SEG_SIZE);
+    top = (long *)s;
     top[-1] = (long)f;
     top[-2] = -1;
     top[-3] = (long)sent;
@@ -539,7 +557,7 @@ le_gen_seg_begin(void *frame, PyObject *sent)
     top[-5] = (long)le_gen_seg_exit_code;
     s->sp = (char *)&top[-5];
     s->resume = entry;
-    s->low = (uintptr_t)s + sizeof(le_gen_seg_t) + GEN_SEG_ROOM;
+    s->low = (uintptr_t)seg_base(s) + GEN_SEG_ROOM;
     s->body_slot = &top[-2];
     s->owner = &r->gi_origin_or_finalizer;
     s->block = LE_GEN_BLOCK(r);
@@ -580,6 +598,7 @@ le_gen_seg_spill(PyObject *rec)
     LE_STAT(le_stat_gen_segs[1]++);
     PyErr_Fetch(&t, &v, &tb);
     ts = PyThreadState_GET();
+    le_gen_seg_spilling++;
     /* once for each level a yield from called on the segment, innermost
        first: each stores its words, and its caller yields, until the top
        stores its own and ends */
@@ -598,18 +617,19 @@ le_gen_seg_spill(PyObject *rec)
         else
             Py_DECREF(result);
     } while (r->gi_origin_or_finalizer == (PyObject *)s);
+    le_gen_seg_spilling--;
     PyErr_Restore(t, v, tb);
 }
 
 DEFINEFN le_gen_seg_t *
 le_gen_seg_at(void *slot)
 {
-    le_gen_seg_t *s =
-        (le_gen_seg_t *)((uintptr_t)slot & -(uintptr_t)GEN_SEG_SIZE);
+    char *base = (char *)((uintptr_t)slot & -(uintptr_t)GEN_SEG_SIZE);
     for (size_t c = 0; c < seg_nchunks; c++)
-        if ((char *)s >= seg_chunks[c] &&
-            (char *)s < seg_chunks[c] + GEN_SEG_CHUNK)
+        if (base >= seg_chunks[c] && base < seg_chunks[c] + GEN_SEG_CHUNK) {
+            le_gen_seg_t *s = seg_header(base);
             return s->in_use && (void *)s->body_slot == slot ? s : NULL;
+        }
     return NULL;
 }
 
@@ -618,7 +638,7 @@ le_gen_seg_at(void *slot)
     for (size_t _c = 0; _c < seg_nchunks; _c++)                              \
         for (char *_p = seg_chunks[_c]; _p < seg_chunks[_c] + GEN_SEG_CHUNK; \
              _p += GEN_SEG_SIZE)                                             \
-            if ((s = (le_gen_seg_t *)_p)->in_use)
+            if ((s = seg_header(_p))->in_use)
 
 DEFINEFN void
 le_gen_segs_paused(void (*mark)(PyCodeObject **cos, int ncos, code_t *at,
@@ -629,7 +649,7 @@ le_gen_segs_paused(void (*mark)(PyCodeObject **cos, int ncos, code_t *at,
     GEN_SEGS_EACH(s)
     {
         /* the body's frame, in the word over its slot */
-        le_frame_t *f = *(le_frame_t **)((char *)s + GEN_SEG_SIZE - 8);
+        le_frame_t *f = ((le_frame_t **)s)[-1];
         PyCodeObject *co = LE_FRAME_CODE(f);
         stack_frame_info_t **slot = s->body_slot;
         mark(&co, 1, s->resume, arg);
@@ -658,7 +678,10 @@ gen_segs_push(void)
     le_gen_seg_t *s;
     if (gen_segs_push_before != NULL)
         gen_segs_push_before();
-    GEN_SEGS_EACH(s) GC_push_all_eager((char *)s, (char *)s + GEN_SEG_SIZE);
+    /* a paused one's words from its stack pointer, a running one's all */
+    GEN_SEGS_EACH(s)
+    GC_push_all_eager(s->sp != NULL ? s->sp : seg_base(s),
+                      (char *)s + GEN_SEG_HEAD);
 }
 
 DEFINEFN void

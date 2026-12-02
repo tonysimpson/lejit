@@ -75,7 +75,8 @@ typedef struct le_direct_entry_s {
    is room (le_gen_seg_call_code), so a chain of them pauses and resumes
    as one. */
 typedef struct le_gen_seg_s {
-    char *sp;             /* the body's stack pointer, paused */
+    char *sp;             /* the body's stack pointer, paused; NULL while
+                             it runs */
     code_t *resume;       /* where the body goes on */
     char *consumer_sp;    /* the stepping code's, while it runs */
     uintptr_t saved_c_sp; /* the thread's words it replaced */
@@ -141,6 +142,8 @@ EXTERNVAR code_t *le_gen_seg_start_code, *le_gen_seg_resume_code,
 EXTERNFN code_t *
 le_gen_seg_call_entry(void *f);
 EXTERNVAR PyObject *(*le_gen_seg_resume_c)(le_gen_seg_t *seg, PyObject *sent);
+/* non-zero while le_gen_seg_spill resumes a segment */
+EXTERNVAR int le_gen_seg_spilling;
 #if ALL_CHECKS
 /* segments begun, and spilled (lejit._core._stats) */
 EXTERNVAR long le_stat_gen_segs[2];

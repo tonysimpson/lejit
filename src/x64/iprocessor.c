@@ -303,6 +303,8 @@ seg_switch_in(PsycoObject *po, code_t *code, bool resuming)
     MOV_O_R(REG_X64_R11, SEG(saved_cur), REG_X64_R10);
     MOV_FS_R(le_gen_seg_cur_at, REG_X64_R11);
     MOV_R_O(REG_X64_RSP, REG_X64_R11, SEG(sp));
+    /* none while it runs (segments.c:gen_segs_push) */
+    MOV_O_I(REG_X64_R11, SEG(sp), 0);
     MOV_R_O(REG_X64_R10, REG_X64_R11, SEG(resume));
     JMP_R(REG_X64_R10);
     return code;

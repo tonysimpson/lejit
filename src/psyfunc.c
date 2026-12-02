@@ -4315,11 +4315,18 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     }
     vinfo_decref(vobj, po);
 #if LE_GEN_SEGMENTS
-    /* the yield from's own yield comes next and only pauses: a spill
-       (segments.c:le_gen_seg_spill) has it store its words, where going on
-       in ceval for tracing would run the generator on */
-    if (native)
-        po->pr.python_call = 0;
+    /* in a spill (segments.c:le_gen_seg_spill), the yield from's own
+       yield comes next and only stores its words, where going on in ceval
+       for tracing would run the generator on */
+    if (native) {
+        condition_code_t cc = psyco_int32_nonzero_at(po, &le_gen_seg_spilling);
+        if (cc == CC_ERROR) {
+            vinfo_decref(vresult, po);
+            return NULL;
+        }
+        if (runtime_condition_f(po, cc))
+            po->pr.python_call = 0;
+    }
 #endif
     if (out != NULL) {
         out->items[0] = vresult;
