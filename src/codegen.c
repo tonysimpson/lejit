@@ -22,7 +22,7 @@
 #include "initialize.h"
 
 static void
-psyco_note_call_site(PsycoObject *po, int lasti);
+psyco_note_call_site(PsycoObject *po, int lasti, bool store);
 
 static vinfo_t *
 integer_lshift_i(PsycoObject *po, vinfo_t *v1, long counter);
@@ -392,12 +392,16 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
         if (!(flags & CfNoPython)) {
             po->pr.class_unchecked = 1; /* it may assign __class__ */
             po->pr.python_call = 1;
-            if (!po->pr.return_tagged)
-                psyco_note_call_site(
-                    po, po->pr.call_site
-                            ? po->pr.call_site - 1
-                            : po->pr.next_instr & ~NEXT_INSTR_POP);
         }
+        /* a call that runs no Python is noted only where a collection
+           can run in it, and with no store: its return address finds it */
+        if ((!(flags & CfNoPython) || LE_GC_IN_ALLOCATION) &&
+            !po->pr.return_tagged)
+            psyco_note_call_site(po,
+                                 po->pr.call_site
+                                     ? po->pr.call_site - 1
+                                     : po->pr.next_instr & ~NEXT_INSTR_POP,
+                                 !(flags & CfNoPython));
         vresult = run_time_call(po, c_function, vtarget, flags, count, argtags,
                                 args, totalstackspace);
         po->pr.pending_map = NULL;
@@ -523,35 +527,53 @@ psyco_release_notes(int *notes, int n)
     }
 }
 
+/* the map of the C call about to be emitted, at 'lasti', stored in the
+   frame's slot where 'store' */
 static void
-psyco_note_call_site(PsycoObject *po, int lasti)
+psyco_note_call_site(PsycoObject *po, int lasti, bool store)
 {
     struct locals_map_s *map;
     long i;
     if (lasti < 0)
         return;
     map = psyco_locals_map(po, lasti, NULL, 0, NULL);
+    po->pr.pending_map = map;
     if (po->pr.inline_depth) {
-        /* the slot keeps a record of the inlined frames, here with the
-           innermost's place, each one's locals and the machine frame's,
-           read as a note's (frames.c:slot_locals) */
+        /* a record of the inlined frames, here with the innermost's
+           place, each one's locals and the machine frame's, read as a
+           note's (frames.c:slot_locals); the slot keeps it */
         stack_frame_info_t *rec = psyco_finfo(NULL, po);
         rec->own_lasti = lasti;
         rec->back_locals = map;
         psyco_inlined_maps(po, rec, lasti, NULL);
-        po->pr.pending_map = map;
-        BEGIN_CODE
-        ABOUT_TO_CALL_SUBFUNCTION((long)rec);
-        END_CODE
-        return;
+        map->inlined = rec;
+        if (store) {
+            BEGIN_CODE
+            ABOUT_TO_CALL_SUBFUNCTION((long)rec);
+            END_CODE
+            return;
+        }
     }
-    map->ret_below = psyco_ret_below(po);
+    else
+        map->ret_below = psyco_ret_below(po);
     i = note_index();
     psyco_locals_maps[i] = map;
-    po->pr.pending_map = map;
-    BEGIN_CODE
-    SAVE_IMMED_TO_EBP_BASE((i << 1) | 1, INITIAL_STACK_DEPTH);
-    END_CODE
+    if (store) {
+        BEGIN_CODE
+        SAVE_IMMED_TO_EBP_BASE((i << 1) | 1, INITIAL_STACK_DEPTH);
+        END_CODE
+    }
+}
+
+DEFINEFN
+struct locals_map_s *
+psyco_note_at(code_t *ip)
+{
+    long i;
+    for (i = 0; i < le_notes_made; i++)
+        if (psyco_locals_maps[i] != NULL && psyco_locals_maps[i]->retaddr == ip)
+            return psyco_locals_maps[i];
+    return NULL;
 }
 
 DEFINEFN
@@ -666,17 +688,24 @@ lm_value(PsycoObject *po, struct lm_build *b, vinfo_t *vi, const long *reg_pos,
                 }
                 if (reg_pos != NULL) {
                     pos = reg_pos[rg];
+                    if (pos == RUNTIME_STACK_NONE) {
+                        w[0] = LM_NONE;
+                        b->count++;
+                        return;
+                    }
                 }
                 else if (callee_saved_reg_table[rg]) {
                     /* the C callee keeps it: frames.c finds where */
-                    w[0] = LM_WORD(LM_REG, rg);
+                    w[0] = LM_WORD(LM_REG, rg) |
+                           (has_rtref(vi->source) ? LM_OWNED : 0);
                     b->count++;
                     return;
                 }
                 else
                     pos = lm_spill(po, vi, rg);
             }
-            w[0] = LM_WORD(LM_STACK, pos);
+            w[0] = LM_WORD(LM_STACK, pos) |
+                   (has_rtref(vi->source) ? LM_OWNED : 0);
             b->count++;
             return;
         }
@@ -750,13 +779,24 @@ psyco_locals_map(PsycoObject *po, int lasti, const long *reg_pos, int level,
 {
     PyCodeObject *co = psyco_level_code(po, level);
     vinfo_t **locals = psyco_level_vlocals(po, level) + INDEX_LOC_LOCALS_PLUS;
-    int i, n;
+    int count = psyco_level_vlocals_count(po, level) - INDEX_LOC_LOCALS_PLUS;
+    int i, n, stack_base, nextra, nstack;
     /* kept between maps, as there is one per call site */
     static struct lm_build b = {NULL, 0, 0, 0};
     struct locals_map_s *map;
     n = le_code_nlocalsplus(co);
+    /* the value stack is the last co_stacksize words, its items up to the
+       first NULL (pycompiler.c:pyc_data_build); the compiler's own words
+       are between it and the locals */
+    stack_base = count - co->co_stacksize;
+    if (stack_base < n)
+        stack_base = n;
+    nextra = stack_base - n;
+    for (nstack = 0; stack_base + nstack < count; nstack++)
+        if (locals[stack_base + nstack] == NULL)
+            break;
     b.count = b.room = 0;
-    lm_room(&b, 2 * (n + 1));
+    lm_room(&b, 2 * (n + 1 + nextra + nstack));
     for (i = 0; i < n; i++) lm_value(po, &b, locals[i], reg_pos, 0);
     if (level != 0)
         func = inlined_func_vinfo(po, level);
@@ -764,12 +804,17 @@ psyco_locals_map(PsycoObject *po, int lasti, const long *reg_pos, int level,
         func = NULL;
     if (func != NULL)
         lm_value(po, &b, func, reg_pos, 0);
+    for (i = n; i < stack_base + nstack; i++)
+        lm_value(po, &b, locals[i], reg_pos, 0);
     extra_assert(b.count <= b.room);
     map = psyco_owner_alloc(offsetof(struct locals_map_s, items) +
                             b.count * sizeof(long));
     map->lasti = lasti;
     map->nvalues = n;
     map->func = func != NULL;
+    map->nextra = nextra;
+    map->nstack = nstack;
+    map->inlined = NULL;
     /* the stack top after the pushes, which positions are read down from */
     map->below = po->stack_depth - INITIAL_STACK_DEPTH;
     map->word = -1;

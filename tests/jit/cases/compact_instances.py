@@ -298,6 +298,19 @@ def referrers_held(n):
     return len(holders), objs >= n, walk(node)[:2]
 
 
+def nodes_listed():
+    return sum(1 for o in gc.get_objects() if type(o) is Node)
+
+
+def stack_held_listed(n):
+    """gc.get_objects from a call made while compact instances are held
+    only on the value stack, as items of a tuple being built"""
+    node = None
+    for i in range(n):
+        node = Node(i, node)
+    return (Node(-1, None), nodes_listed())[1] - n, walk(node)
+
+
 def collected(n):
     held = Held()
     w = weakref.ref(held)
@@ -844,6 +857,7 @@ CASES = [
     ('held_frame_read', "[(3,), (10,)]", {}),
     ('held_unread', "[(10,)]", {}),
     ('referrers_held', "[(10,)]", {}),
+    ('stack_held_listed', "[(3,), (10,)]", {}),
     ('collected', "[(10,)]", {}),
     ('collected_in_loop', "[(30,)]", {}),
     ('referrers', "[(10,)]", {}),

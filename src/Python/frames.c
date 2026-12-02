@@ -963,10 +963,10 @@ slot_registers(stack_frame_info_t **slot, long regs[REG_TOTAL],
 static vinfo_t *
 lm_vinfo(long **p, const long *regs, long below)
 {
-    long w = *(*p)++, payload = w >> LM_KIND_BITS;
+    long w = *(*p)++, payload = LM_PAYLOAD(w);
     vinfo_t *vi;
     int i;
-    switch (w & ((1 << LM_KIND_BITS) - 1)) {
+    switch (LM_KIND(w)) {
         case LM_STACK:
             return vinfo_new(RunTime_NewStack(
                 (int)(below + INITIAL_STACK_DEPTH - payload), false, false));
@@ -1003,58 +1003,71 @@ slot_at_call(stack_frame_info_t **slot, struct locals_map_s *map,
     return slot_registers(slot, regs, &ip) && ip == map->retaddr;
 }
 
+/* The map of the call that the compiled frame whose slot is 'slot' is
+   in, or NULL if none says: a compiled call's, from its record; a C
+   call's, from its note or record where the call's return address is
+   the map's, else the map found from that address (psyco_note_at), with
+   the callee-saved registers it called with in regs (*pregs set). In
+   *inlined, the record of the frames inlined in the slot's frame at
+   that call, with each one's own_locals, or NULL. */
+static struct locals_map_s *
+slot_call_map(stack_frame_info_t **slot, long regs[REG_TOTAL],
+              const long **pregs, stack_frame_info_t **inlined)
+{
+    stack_frame_info_t *rec = slot_record(slot);
+    struct locals_map_s *map = slot_note_map(slot);
+    code_t *ip;
+    *pregs = NULL;
+    *inlined = NULL;
+    if (rec != NULL && finfo_is_call(rec)) {
+        *inlined = rec;
+        return rec->back_locals;
+    }
+    if (map == NULL && rec != NULL)
+        map = rec->back_locals;
+    if (map != NULL && map->retaddr == NULL)
+        return NULL;
+    if (!slot_registers(slot, regs, &ip))
+        return NULL;
+    *pregs = regs;
+    if (map == NULL || map->retaddr != ip)
+        map = psyco_note_at(ip);
+    if (map != NULL)
+        *inlined = map->inlined;
+    return map;
+}
+
 /* The locals of the compiled frame of code 'co' whose stack slot is
    'slot', as new references in values[n_locals_plus(co)], NULL where
    unknown (unbound, dead, or a virtual value not computable here). False
-   if the slot doesn't say: the frame is between calls that may run
-   Python. Read while the frame is in that call. With 'own', the frame is
-   inlined at that level in the frame whose slot it is, and its entry in
-   the slot's record says. */
+   if the slot doesn't say: the frame is between calls. Read while the
+   frame is in that call. With 'own', the frame is inlined at that level
+   in the frame whose slot it is, and its entry in the record of the
+   frames inlined at the call says. */
 static bool
 slot_locals(stack_frame_info_t **slot, PyCodeObject *co, PyObject **values,
             int own)
 {
-    stack_frame_info_t *rec = slot_record(slot);
-    struct locals_map_s *map = slot_note_map(slot);
+    stack_frame_info_t *inl;
+    struct locals_map_s *map;
     PyObject *t, *val, *tb;
-    long *p, regs[REG_TOTAL], *pregs = NULL;
+    long *p, regs[REG_TOTAL];
+    const long *pregs;
     char *data;
     int i, n = n_locals_plus(co);
+    map = slot_call_map(slot, regs, &pregs, &inl);
+    if (map == NULL)
+        return false;
     if (own) {
         stack_frame_info_t *in;
-        if (rec == NULL || finfo_inlined_count(rec) < own)
+        if (inl == NULL || finfo_inlined_count(inl) < own)
             return false;
-        in = finfo_last(rec) + 1 - own;
+        in = finfo_last(inl) + 1 - own;
+        if (in->co != co || in->own_locals == NULL)
+            return false;
         map = in->own_locals;
-        if (in->co != co || map == NULL || map->nvalues != n)
-            return false;
-        /* at a call through C, as for the machine frame's (below) */
-        if (!finfo_is_call(rec) && rec->back_locals->retaddr != NULL) {
-            if (!slot_at_call(slot, rec->back_locals, regs))
-                return false;
-            pregs = regs;
-        }
     }
-    else if (map != NULL) {
-        /* a note is for the call the frame is in only if that call returns
-           where the note's did */
-        if (map->nvalues != n || !slot_at_call(slot, map, regs))
-            return false;
-        pregs = regs;
-    }
-    else if (rec != NULL) {
-        map = rec->back_locals;
-        if (map == NULL || map->nvalues != n)
-            return false;
-        /* an inlined frame's call through C, which may have left the
-           parent's locals in callee-saved registers, as for a note */
-        if (map->retaddr != NULL) {
-            if (!slot_at_call(slot, map, regs))
-                return false;
-            pregs = regs;
-        }
-    }
-    else
+    if (map->nvalues != n)
         return false;
     data = (char *)slot - map->below;
     p = map->items;
@@ -1073,6 +1086,164 @@ slot_locals(stack_frame_info_t **slot, PyCodeObject *co, PyObject **values,
     }
     PyErr_Restore(t, val, tb);
     return true;
+}
+
+/* What psyco_frame_visit has found in one machine frame: each run-time
+   word once, by where it is ('key': its address, or minus one less the
+   register), owned if any map says so. */
+typedef struct {
+    long key;
+    void *value;
+    int form, owned;
+} frame_value_t;
+typedef struct {
+    frame_value_t *v;
+    int n, size;
+    bool failed; /* out of memory: some are missing */
+} frame_values_t;
+
+static void
+fv_add(frame_values_t *fv, long key, void *value, int form, int owned)
+{
+    int i;
+    if (value == NULL)
+        return;
+    for (i = 0; i < fv->n; i++)
+        if (fv->v[i].key == key) {
+            fv->v[i].owned |= owned;
+            return;
+        }
+    if (le_grow(&fv->v, &fv->size, fv->n + 1, 32, sizeof *fv->v) < 0) {
+        fv->failed = true;
+        return;
+    }
+    fv->v[fv->n].key = key;
+    fv->v[fv->n].value = value;
+    fv->v[fv->n].form = form;
+    fv->v[fv->n++].owned = owned;
+}
+
+/* the run-time word 'w' of a map of the frame whose slot is 'slot': its
+   value in *value and where it is in *key; false if not run-time or not
+   found */
+static bool
+lm_word(long w, stack_frame_info_t **slot, const long *regs, long *key,
+        void **value)
+{
+    long payload = LM_PAYLOAD(w);
+    switch (LM_KIND(w)) {
+        case LM_STACK:
+            *key = (long)((char *)slot + INITIAL_STACK_DEPTH - payload);
+            *value = *(void **)*key;
+            return true;
+        case LM_REG:
+            if (regs == NULL || payload < 0 || payload >= REG_TOTAL)
+                return false;
+            *key = -1 - payload;
+            *value = (void *)regs[payload];
+            return true;
+        default:
+            return false;
+    }
+}
+
+/* adds the value at p to 'fv', a Python value where 'object'; the
+   word after it */
+static long *
+lm_collect(long *p, stack_frame_info_t **slot, const long *regs, bool object,
+           frame_values_t *fv)
+{
+    long w = *p++, key;
+    void *value;
+    source_virtual_t *sv;
+    int i, n;
+    switch (LM_KIND(w)) {
+        case LM_CONST:
+            return p + 1;
+        case LM_VIRTUAL:
+            n = (int)LM_PAYLOAD(w);
+            sv = (source_virtual_t *)*p++;
+            for (i = 0; i < n; i++) {
+                if (sv != &psyco_compact_instance)
+                    p = lm_collect(p, slot, regs, false, fv);
+                else if (i == iCOMPACT_BLOCK &&
+                         lm_word(*p, slot, regs, &key, &value))
+                    fv_add(fv, key, value, LE_FORM_COMPACT,
+                           (*p++ & LM_OWNED) != 0);
+                else
+                    p = lm_collect(p, slot, regs, false, NULL);
+            }
+            return p;
+        default:
+            if (fv != NULL && (object || (w & LM_OWNED)) &&
+                lm_word(w, slot, regs, &key, &value))
+                fv_add(fv, key, value, LE_FORM_REAL, (w & LM_OWNED) != 0);
+            return p;
+    }
+}
+
+/* adds every value of 'map' to 'fv' */
+static void
+map_collect(struct locals_map_s *map, stack_frame_info_t **slot,
+            const long *regs, frame_values_t *fv)
+{
+    long *p = map->items;
+    int i, n = map->nvalues + map->func + map->nextra + map->nstack;
+    for (i = 0; i < n; i++) {
+        /* the compiler's own words may be raw: only owned ones are */
+        bool object = i < map->nvalues + map->func ||
+                      i >= map->nvalues + map->func + map->nextra;
+        p = lm_collect(p, slot, regs, object, fv);
+    }
+}
+
+DEFINEFN int
+psyco_frame_visit(stack_frame_info_t **slot, struct locals_map_s *map,
+                  stack_frame_info_t *inlined, const long *regs,
+                  le_frame_visit_t visit, void *arg)
+{
+    frame_values_t fv = {NULL, 0, 0, false};
+    int i, r = 0;
+    map_collect(map, slot, regs, &fv);
+    if (inlined != NULL) {
+        int k, levels = finfo_inlined_count(inlined);
+        for (k = 1; k <= levels; k++) {
+            struct locals_map_s *own = (finfo_last(inlined) + 1 - k)->own_locals;
+            if (own != NULL)
+                map_collect(own, slot, regs, &fv);
+        }
+    }
+    for (i = 0; i < fv.n && r == 0; i++)
+        r = visit(fv.v[i].value, fv.v[i].form, fv.v[i].owned, arg);
+    PyMem_Free(fv.v);
+    return r;
+}
+
+DEFINEFN int
+psyco_frames_visit(le_frame_visit_t visit, void *arg)
+{
+    runs_out_t w;
+    FrameRuntime *fr;
+    runs_out_start(&w);
+    while ((fr = runs_out_next(&w)) != NULL) {
+        stack_frame_info_t **slot;
+        if (fr->resumed)
+            continue;
+        for (slot = *fr->psy_frames_start; slot != NULL;
+             slot = run_slot_next(slot)) {
+            long regs[REG_TOTAL];
+            const long *pregs;
+            stack_frame_info_t *inl;
+            struct locals_map_s *map = slot_call_map(slot, regs, &pregs, &inl);
+            int r;
+            if (map == NULL)
+                continue;
+            r = psyco_frame_visit(slot, map, inl, pregs, visit, arg);
+            if (r != 0)
+                return r;
+        }
+    }
+    return 0;
 }
 
 /* a generator's, coroutine's or async generator's frame keeps its own
@@ -4354,37 +4525,15 @@ psyco_innermost_frame(PyCodeObject *co, PyObject *globals, PyObject **word,
     return f;
 }
 
-/* A visited compiled frame's locals, read and dropped: reading them makes
-   real the compact instances it holds across the call it is in
-   (Objects/pobject.c:direct_compute_compact) */
-static PyObject *
-visit_read_locals(const visited_frame_t *v, void *unused)
+/* a block a compiled frame holds, made real */
+static int
+visit_compact_real(void *value, int form, int owned, void *unused)
 {
-    PyCodeObject *co = (PyCodeObject *)v->code;
-    stack_frame_info_t **slot = NULL;
-    PyObject **values;
-    int own = 0, i, n;
-    if (co == NULL)
-        return NULL;
-    if (v->frame == NULL && v->run == NULL)
-        slot = visited_locals_slot(v, &own);
-    else {
-        /* a run's own frame: a real frame or a frameless run's */
-        FrameRuntime *fr =
-            v->run != NULL ? v->run : psyco_frame_start_get(v->frame);
-        if (fr != NULL && fr->psy_code == co && !fr->resumed)
-            slot = *fr->psy_frames_start;
-    }
-    if (slot == NULL)
-        return NULL;
-    n = n_locals_plus(co);
-    values = PyMem_Malloc(n * sizeof(PyObject *) + 1);
-    if (values == NULL)
-        return NULL;
-    if (slot_locals(slot, co, values, own))
-        for (i = 0; i < n; i++) Py_XDECREF(values[i]);
-    PyMem_Free(values);
-    return NULL;
+    (void)owned;
+    (void)unused;
+    if (form == LE_FORM_COMPACT)
+        Py_XDECREF(le_compact_real((le_compact_t *)value));
+    return 0;
 }
 
 DEFINEFN void
@@ -4392,7 +4541,8 @@ psyco_frames_compact_real(void)
 {
     PyObject *t, *val, *tb;
     PyErr_Fetch(&t, &val, &tb);
-    pvisitframes(visit_read_locals, NULL);
+    psyco_frames_visit(visit_compact_real, NULL);
+    PyErr_Clear();
     PyErr_Restore(t, val, tb);
 }
 
