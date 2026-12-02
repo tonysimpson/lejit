@@ -198,21 +198,12 @@ PsycoList_AsTuple(PsycoObject *po, vinfo_t *v)
 {
     if (PsycoInstance_IsCompact(v))
         return psyco_generic_call(
-            po, le_list_as_tuple,
+            po, le_compact_as_tuple,
             CfCommonNewRefPyObject | CfNoPython | CfNoBlock, "v",
             v->array->items[iCOMPACT_BLOCK]);
     return psyco_generic_call(po, PyList_AsTuple,
                               CfCommonNewRefPyObject | CfNoPython | CfNoBlock,
                               "v", v);
-}
-
-/* whether compact list v is still compact on this path: 1 (*pl its
-   layout); 0 where C code made it real, v then the real list; -1 on an
-   error */
-static int
-clist_live(PsycoObject *po, vinfo_t *v, le_layout_t **pl)
-{
-    return PsycoCompact_Check(po, v, pl);
 }
 
 static vinfo_t *
@@ -472,20 +463,11 @@ cimpl_clist_contains(le_compact_list_t *c, PyObject *el)
     int cmp = 0;
     for (i = 0; cmp == 0; i++) {
         PyObject *item;
-        if (c->head & LE_COMPACT_TAG) {
-            PyObject *l = (PyObject *)LE_COMPACT_POINTER(c->head);
-            if (i >= PyList_GET_SIZE(l))
-                break;
-            item = PyList_GET_ITEM(l, i);
-            Py_INCREF(item);
-        }
-        else {
-            if (i >= c->size)
-                break;
-            item = le_list_item(c, i);
-            if (item == NULL)
-                return -1;
-        }
+        if (i >= le_compact_length((le_compact_t *)c))
+            break;
+        item = le_compact_item((le_compact_t *)c, i);
+        if (item == NULL)
+            return -1;
         /* list_contains changed its order with tuplecontains */
 #if LE_HAS_CONTAINS_ITEM_FIRST
         cmp = PyObject_RichCompareBool(item, el, Py_EQ);
@@ -505,7 +487,7 @@ PsycoList_Block(PsycoObject *po, vinfo_t *v, le_layout_t **pl)
         return -1;
     if (!PsycoInstance_IsCompact(v) || Psyco_KnownType(v) != &PyList_Type)
         return 0;
-    return clist_live(po, v, pl);
+    return PsycoCompact_Check(po, v, pl);
 }
 
 DEFINEFN vinfo_t *
@@ -560,7 +542,7 @@ sorts_raw(le_layout_t *l)
 static PyObject *
 cimpl_sorted_real(le_compact_list_t *c)
 {
-    PyObject *t = le_list_as_tuple(c), *r;
+    PyObject *t = le_compact_as_tuple((le_compact_t *)c), *r;
     if (t == NULL)
         return NULL;
     r = PySequence_List(t);
@@ -626,7 +608,7 @@ PsycoList_Unpack(PsycoObject *po, vinfo_t *list, int n, vinfo_array_t *out)
     }
     if (!PsycoInstance_IsCompact(list))
         return 0;
-    live = clist_live(po, list, &l);
+    live = PsycoCompact_Check(po, list, &l);
     if (live <= 0)
         return live;
     size = clist_field(po, list, CLIST_SIZE);
@@ -1127,7 +1109,7 @@ plist_item(PsycoObject *po, vinfo_t *a, vinfo_t *i)
         return NULL;
     if (PsycoInstance_IsCompact(a)) {
         le_layout_t *l;
-        switch (clist_live(po, a, &l)) {
+        switch (PsycoCompact_Check(po, a, &l)) {
             case 1:
                 return clist_item(po, a, l, i);
             case -1:
@@ -1198,7 +1180,7 @@ plist_ass_item(PsycoObject *po, vinfo_t *a, vinfo_t *i, vinfo_t *v)
         vinfo_t *word = store_prepare(po, v, &kind);
         if (word == NULL)
             return NULL;
-        switch (clist_live(po, a, &l)) {
+        switch (PsycoCompact_Check(po, a, &l)) {
             case 1:
                 return clist_ass_item(po, a, l, i, v, kind, word);
             case -1:
@@ -1348,7 +1330,7 @@ PsycoList_Append(PsycoObject *po, vinfo_t *v, vinfo_t *vitem)
         vinfo_t *word = store_prepare(po, vitem, &kind);
         if (word == NULL)
             return false;
-        switch (clist_live(po, v, &l)) {
+        switch (PsycoCompact_Check(po, v, &l)) {
             case 1:
                 return clist_append(po, v, l, vitem, kind, word);
             case -1:
@@ -1423,7 +1405,7 @@ plist_subscript(PsycoObject *po, vinfo_t *o, vinfo_t *key)
             case -1:
                 return NULL;
             case 1:
-                switch (clist_live(po, o, &l)) {
+                switch (PsycoCompact_Check(po, o, &l)) {
                     case 1:
                         r = clist_slice(po, o, l, i, j);
                         break;
@@ -1520,7 +1502,7 @@ static vinfo_t *
 list_length(PsycoObject *po, vinfo_t *a)
 {
     if (PsycoInstance_IsCompact(a)) {
-        switch (clist_live(po, a, NULL)) {
+        switch (PsycoCompact_Check(po, a, NULL)) {
             case 1: {
                 vinfo_t *size = clist_field(po, a, CLIST_SIZE);
                 if (size != NULL)
@@ -1539,7 +1521,7 @@ static vinfo_t *
 list_contains(PsycoObject *po, vinfo_t *a, vinfo_t *el)
 {
     if (PsycoInstance_IsCompact(a)) {
-        switch (clist_live(po, a, NULL)) {
+        switch (PsycoCompact_Check(po, a, NULL)) {
             case 1:
                 return psyco_generic_call(po, cimpl_clist_contains,
                                           CfCommonIntBoolOrError, "vv",
@@ -1644,7 +1626,7 @@ compact_sizeof(PsycoObject *po, vinfo_t *o)
         }
     if (tp != &PyList_Type && tp != &PySet_Type && tp != &PyFrozenSet_Type)
         return VINFO_OK;
-    switch (clist_live(po, o, NULL)) {
+    switch (PsycoCompact_Check(po, o, NULL)) {
         case 1: {
             vinfo_t *size =
                 psyco_generic_call(po,

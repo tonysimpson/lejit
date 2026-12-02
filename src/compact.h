@@ -85,30 +85,32 @@ enum {
 
 /* A layout, made once for each class, number of slots, order and slot
    kinds, and kept for good, below 2 GB, so that its address fits in the
-   head's low half and in an instruction's 32 bits: the slots are the
-   class's (Objects/pobject.c:layout_slot), 'order' the order they were set
-   in, as CPython's instance dict keeps it: 0 for slot order, else the
-   slots packed 4 bits each, first set first; 'kinds' each slot's
-   LE_SLOT_... A store into an unset slot, or of another kind, gives the
-   block another layout (le_layout_store), found again from 'next', by
-   slot and kind stored (0 until first asked for); other blocks keep
-   theirs. 'container' says whether they are lists, sets (or frozensets)
-   or neither. 'reserved' is 1 where id() took the instance's address while it
-   was virtual, or its class's 'id_taken' was set as it was made: the word
-   after its slots then holds the placeholder at that address (idslots.c),
-   with its reference, until it is made real there, or 0 until id() takes
-   one (le_compact_address). 'id_taken' is 1 in every layout of a class
-   once id() was taken of one of its blocks made with none: compiled code
-   tests it as it makes a block. A
-   compact tuple's layout has 'tp' &PyTuple_Type and a slot for each item,
-   in order (Objects/pobject.c:tuple_compact); made real, it is a tuple of
-   those items. 'raw' is a block's size in words where no slot holds an
-   object and it is neither a list nor reserved, else 0: compiled code
-   frees such a block with nothing to walk. A block of a layout with 'ops'
-   (le_layout_words) is laid out by its own code, not in slots: its kinds
-   are unset and its slots only words, and 'ops' says what it holds, what
-   its last reference going does, and how it is made real. */
+   head's low half and in an instruction's 32 bits. It is the one
+   description of its blocks (le_storage_t): a fixed part of 'nslots'
+   words, each of the kind 'kinds' gives it (LE_SLOT_...), and, for some
+   types, a variable part of items in an array of its own. An instance's
+   slots are its class's (Objects/pobject.c:layout_slot), 'order' the
+   order they were set in, as CPython's instance dict keeps it: 0 for slot
+   order, else the slots packed 4 bits each, first set first. A store into
+   an unset slot, or of another kind, gives the block another layout
+   (le_layout_store), found again from 'next', by slot and kind stored (0
+   until first asked for); other blocks keep theirs. 'reserved' is 1 where
+   id() took the instance's address while it was virtual, or its class's
+   'id_taken' was set as it was made: the word after its slots then holds
+   the placeholder at that address (idslots.c), with its reference, until
+   it is made real there, or 0 until id() takes one (le_compact_address).
+   'id_taken' is 1 in every layout of a class once id() was taken of one
+   of its blocks made with none: compiled code tests it as it makes a
+   block. A compact tuple's layout has 'tp' &PyTuple_Type and a slot for
+   each item, in order (Objects/pobject.c:tuple_compact). 'raw' is a
+   block's size in words where it holds no reference (no object slot, no
+   variable part, not reserved), else 0: compiled code frees such a block
+   with nothing to walk. A block of a layout with 'ops' (le_layout_words)
+   is laid out by its own code, not in slots: its kinds are unset and its
+   slots only words, and 'ops' says what it holds, what its last reference
+   going does, and how it is made real. */
 typedef struct le_block_ops_s le_block_ops_t;
+typedef struct le_storage_s le_storage_t;
 typedef struct {
     PyTypeObject *tp;
     Py_ssize_t nslots;
@@ -117,14 +119,49 @@ typedef struct {
     uintptr_t raw;
     int32_t id_taken;
     unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
-    unsigned char container; /* LE_CONTAINER_... */
     uint32_t next[LE_LAYOUT_SLOTS_MAX][LE_SLOT_KINDS];
+    const le_storage_t *storage;
     const le_block_ops_t *ops;
 } le_layout_t;
 
-/* what a layout's blocks are, as the walks that free them need to know
-   at once */
-enum { LE_CONTAINER_NONE, LE_CONTAINER_LIST, LE_CONTAINER_SET };
+/* A run of a block's words: n from 'words', word i of kind kinds[i], or
+   every one of kind 'kind' where 'kinds' is NULL. 'times' is how many
+   items the one word of a repeat stands for, else 0. 'sparse': a word 0
+   is no part (a set's owners). */
+typedef struct {
+    uintptr_t *words;
+    const unsigned char *kinds;
+    Py_ssize_t n;
+    Py_ssize_t times;
+    int kind;
+    bool sparse;
+} le_run_t;
+
+/* The storage engine (compact.c): what a type's blocks are, beyond what
+   their layout says, for the walks shared by every layout: links for the
+   cycle finder, freeing in CPython's order, checks, and the real object
+   (the face). 'slots': the fixed part's slots are the object's parts
+   (instances, tuples), not the engine's own words (a list's size, a
+   set's table). 'backwards': CPython's dealloc lets go of the parts last
+   to first. items: the variable part as a run, or n 0. release: its
+   arrays given back, the block left with none. face: the real object of
+   block c, empty, with room for its parts; NULL with an exception. put:
+   'value', a reference, taken, given to the face as part i (a slot, or
+   an item); 0, or -1 with an exception. done: after every part is put.
+   fill: where the type fills its face its own way (a set: its table),
+   in place of put. check: what checked builds check beyond the words. */
+typedef struct le_fill_s le_fill_t;
+struct le_storage_s {
+    bool slots;
+    bool backwards;
+    void (*items)(le_compact_t *c, le_layout_t *l, le_run_t *run);
+    void (*release)(le_compact_t *c, le_layout_t *l);
+    PyObject *(*face)(le_compact_t *c, le_layout_t *l);
+    int (*put)(PyObject *face, Py_ssize_t i, PyObject *value);
+    void (*done)(PyObject *face);
+    int (*fill)(le_compact_t *c, PyObject *face, le_fill_t *f);
+    void (*check)(le_compact_t *c, le_layout_t *l, const char *op);
+};
 
 /* A compact list: a block of one of le_list_layouts, with its own item
    array, so the block never moves as it grows. Its layout's 'order' is
@@ -312,10 +349,7 @@ le_compact_collect(void);
    le_list_grown: the room that rule gives a list of 'size' items in
    'allocated' for 'newsize'. le_list_widen: list c's items made those of
    layout 'to', of a wider kind; 0, or -1 with a MemoryError.
-   le_list_item: item i of c, a new reference: a raw item boxed, a compact
-   one made real; NULL with an exception. le_list_as_tuple: PyList_AsTuple
-   of c, its items as le_list_item gives them, or of its real list where
-   C code made it real. le_compact_list_init sets
+   le_compact_list_init sets
    le_list_layouts, at start-up. le_list_sizeof: what sys.getsizeof gives
    for a compact list, the block and its item array. */
 EXTERNFN void
@@ -333,10 +367,6 @@ EXTERNFN Py_ssize_t
 le_list_grown(Py_ssize_t size, Py_ssize_t allocated, Py_ssize_t newsize);
 EXTERNFN int
 le_list_widen(le_compact_list_t *c, le_layout_t *to);
-EXTERNFN PyObject *
-le_list_item(le_compact_list_t *c, Py_ssize_t i);
-EXTERNFN PyObject *
-le_list_as_tuple(le_compact_list_t *c);
 EXTERNFN Py_ssize_t
 le_list_sizeof(le_compact_list_t *c);
 /* Builtins on compact lists, which run no Python but where they call
@@ -405,10 +435,17 @@ EXTERNFN le_compact_set_t *
 le_set_copy(le_compact_set_t *c, le_layout_t *layout);
 EXTERNFN Py_ssize_t
 le_set_sizeof(le_compact_set_t *c);
-/* le_tuple_item: item i of compact tuple c, a new reference: a raw value
-   boxed, a compact item made real; NULL with an exception */
+/* Items of a compact tuple or list c, read through its real object where
+   C code made it real. le_compact_length: how many it has.
+   le_compact_item: item i of them, a new reference: a raw item boxed, a
+   compact one made real; NULL with an exception. le_compact_as_tuple: a
+   new tuple of them, as PyList_AsTuple gives; NULL with an exception. */
+EXTERNFN Py_ssize_t
+le_compact_length(le_compact_t *c);
 EXTERNFN PyObject *
-le_tuple_item(le_compact_t *c, Py_ssize_t i);
+le_compact_item(le_compact_t *c, Py_ssize_t i);
+EXTERNFN PyObject *
+le_compact_as_tuple(le_compact_t *c);
 /* whether func is one of the compact heap's pending calls */
 EXTERNFN bool
 le_compact_pending_is_own(int (*func)(void *));

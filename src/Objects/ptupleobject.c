@@ -388,7 +388,7 @@ PsycoTuple_CompactDone(PsycoObject *po, vinfo_t *v)
 
 /* item i of compact tuple a, of layout l, checked, i in its bounds and
    run-time: read in place where every item is an object, else boxed by
-   le_tuple_item */
+   le_compact_item */
 static vinfo_t *
 ctuple_item(PsycoObject *po, vinfo_t *a, le_layout_t *l, vinfo_t *i)
 {
@@ -396,7 +396,7 @@ ctuple_item(PsycoObject *po, vinfo_t *a, le_layout_t *l, vinfo_t *i)
     int s;
     for (s = 0; s < l->nslots && l->kinds[s] == LE_SLOT_OBJECT; s++);
     if (s < l->nslots)
-        return psyco_generic_call(po, le_tuple_item,
+        return psyco_generic_call(po, le_compact_item,
                                   CfCommonNewRefPyObject | CfNoPython, "vv",
                                   block, i);
     w = psyco_get_field_array(po, block, CTUPLE_item, i);
