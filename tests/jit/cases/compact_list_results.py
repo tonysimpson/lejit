@@ -186,6 +186,101 @@ def pieces_forced(n):
     return [getattr(x, 'k', x) for x in b], same, alive, len(c)
 
 
+def unpack_pair(k):
+    return k, Node(k)
+
+
+def unpack_triple(k):
+    return k, k / 3, (k, k)
+
+
+def unpacked_returns(n):
+    t = 0
+    nodes = []
+    for k in range(n):
+        a, b = unpack_pair(k)
+        x, y, z = unpack_triple(k)
+        t += a + b.k + x + int(y) + z[0]
+        if k % 7 == 0:
+            nodes.append(b)
+    return t, [b.k for b in nodes]
+
+
+def unpacked_counts(n):
+    keep = Node(-1)
+
+    def pair(k):
+        return keep, k
+
+    before = sys.getrefcount(keep)
+    for k in range(n):
+        a, b = pair(k)
+    after = sys.getrefcount(keep)
+    return after - before, a is keep
+
+
+def unpacked_weakref(n):
+    del Noisy.log[:]
+
+    def pair(k):
+        return Noisy(k), Noisy(-k)
+
+    refs = []
+    for k in range(1, n + 1):
+        a, b = pair(k)
+        refs.append(weakref.ref(b))
+        a = b = None
+    return list(Noisy.log), [r() is None for r in refs]
+
+
+def unpacked_kept_tuple(n):
+    def pair(k):
+        return (k, Node(k))
+
+    out = []
+    for k in range(n):
+        t = pair(k)
+        a, b = t
+        out.append((t[0], a, b is t[1]))
+    return out
+
+
+def taken(pairs, i):
+    t = pairs[i]
+    pairs[i] = None
+    return t
+
+
+def taken_far(pairs, i, depth):
+    if depth > 0:
+        return taken_far(pairs, i, depth - 1)
+    t = pairs[i]
+    pairs[i] = None
+    return t
+
+
+def taken_apart(n):
+    # a compact tuple only the frame holds, unpacked: its items are the
+    # frame's, and the tuple is gone
+    keep = Node(-1)
+    del Noisy.log[:]
+    pairs = [(i, Node(i), i / 2, keep, Noisy(i)) for i in range(n)]
+    before = sys.getrefcount(keep)
+    t = 0
+    refs = []
+    for i in range(n):
+        a, b, c, d, e = taken(pairs, i)
+        refs.append(weakref.ref(b))
+        t += a + b.k + c + (d is keep)
+        e = None
+        x, y, z, w, v = taken_far([(i, Node(i), 0.5, keep, Noisy(-i))], 0, 1)
+        t += x + y.k + z
+    after = sys.getrefcount(keep)
+    b = y = None
+    gc.collect()
+    return t, after - before, [r() is None for r in refs], list(Noisy.log)
+
+
 CASES = [
     ('ranged', "[(0,), (1,), (9,)]", {}),
     ('ranged_in_loop', "[(0,), (5,), (30,)]", {}),
@@ -203,4 +298,9 @@ CASES = [
     ('repeated_and_sorted', "[(0,), (1,), (9,)]", {}),
     ('pieces_forced', "[(0,), (1,), (6,)]", {}),
     ('ids_of_items', "[(1,), (6,)]", {}),
+    ('unpacked_returns', "[(0,), (1,), (30,)]", {}),
+    ('unpacked_counts', "[(1,), (20,)]", {}),
+    ('unpacked_weakref', "[(1,), (6,)]", {}),
+    ('unpacked_kept_tuple', "[(1,), (5,)]", {}),
+    ('taken_apart', "[(1,), (6,)]", {}),
 ]

@@ -643,6 +643,14 @@ psyco_store_slot(PsycoObject *po, vinfo_t *holder, le_layout_t *l, int s,
 EXTERNFN vinfo_t *
 psyco_store_item(PsycoObject *po, vinfo_t *holder, vinfo_t *i, vinfo_t *v,
                  const char *range);
+/* Compact tuple v, of n items, about to be dropped by an instruction that
+   keeps its items (unpacking), taken apart where the frame alone holds it
+   (its own count, and a count of one at run time): each item into 'out',
+   with the reference the block held, and the block freed without letting
+   go of them, so that dropping v does nothing more. 1 where taken apart,
+   0 where not, -1 on an error. */
+EXTERNFN int
+PsycoCompact_TakeApart(PsycoObject *po, vinfo_t *v, int n, vinfo_array_t *out);
 /* PsycoCompact_New: a new compact instance of the run-time 'block'
    (taken) of 'layout', made by the frame, as PsycoCompact_Become leaves
    one */

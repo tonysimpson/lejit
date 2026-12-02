@@ -311,6 +311,10 @@ le_compact_type_own(PyTypeObject *tp);
    that was its last, it is freed now (le_compact_free) */
 EXTERNFN void
 le_compact_drop(le_compact_t *c);
+/* le_compact_release: block c, of a count of one, its words taken by
+   compiled code, freed without letting go of them */
+EXTERNFN void
+le_compact_release(le_compact_t *c);
 EXTERNFN uintptr_t
 le_compact_address(le_compact_t *c);
 EXTERNFN le_compact_t *

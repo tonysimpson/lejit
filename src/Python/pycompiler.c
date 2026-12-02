@@ -8207,9 +8207,23 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
                 break;
 
             if (vtp == &PyTuple_Type) {
-                /* a compact tuple's items, read from its block */
+                /* a compact tuple's items, read from its block, taken
+                   from it where it is dropped here */
                 vinfo_t *view;
-                int known = PsycoTuple_CompactItems(po, v, &view);
+                vinfo_array_t *taken = array_new(oparg);
+                int known = PsycoCompact_TakeApart(po, v, oparg, taken);
+                if (known != 0) {
+                    if (known < 0) {
+                        array_delete(taken, po);
+                        break;
+                    }
+                    POP_DECREF();
+                    for (i = oparg; i--;) PUSH(taken->items[i]);
+                    array_release(taken);
+                    goto fine;
+                }
+                array_delete(taken, po);
+                known = PsycoTuple_CompactItems(po, v, &view);
                 if (known < 0)
                     break;
                 if (known > 0) {

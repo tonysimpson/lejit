@@ -1301,6 +1301,14 @@ block_release(le_compact_t *c, size_t size)
 #endif
 }
 
+DEFINEFN void
+le_compact_release(le_compact_t *c)
+{
+    LE_VERIFY(le_verify_block(c, "take apart"));
+    c->meta = 0;
+    block_release(c, block_size(LAYOUT_OF(c)));
+}
+
 /* block c, made real, at count zero: back to CPython's allocator */
 static inline void
 real_block_release(le_compact_t *c)
