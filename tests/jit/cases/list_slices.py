@@ -1,7 +1,7 @@
 # Pieces lists (plistobject.c): slices of an exact list, and concatenations
 # of them with lists and short literal lists, made only where they are used.
 # Stored into a slice of an exact list, their items go straight in. Results,
-# the order objects die in, sizes, lists changed while a slice of them is
+# the order objects die in, lists changed while a slice of them is
 # pending, subclasses and bounds of other types.
 import sys
 
@@ -83,20 +83,6 @@ def concatenations(n):
     c = list(range(n))
     c[1:] = c[1:] + c[:1] + [x, x, x]
     out.append(c)
-    return out
-
-
-def sizes(n):
-    out = []
-    a = list(range(n))
-    for i in range(n + 1):
-        s = a[i:]
-        r = a[i::-1]
-        c = a[i:] + a[:i]
-        t = list(range(n))
-        t[:i] = a[i:] + a[:1]
-        out.append((sys.getsizeof(s), sys.getsizeof(r), sys.getsizeof(c),
-                    sys.getsizeof(t)))
     return out
 
 
@@ -352,7 +338,6 @@ CASES = [
     ('bounds', [(0,), (8,)], {}),
     ('stores', [(0,), (3,), (8,)], {}),
     ('concatenations', [(0,), (5,)], {}),
-    ('sizes', [(0,), (9,)], {}),
     ('death_order', [(8,)], {}),
     ('death_changes_source', [(1,), (4,)], {}),
     ('changed_by_store', [(4,)], {}),

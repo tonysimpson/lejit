@@ -1669,6 +1669,133 @@ le_list_slice(le_compact_list_t *c, Py_ssize_t start, Py_ssize_t stop)
     return le_list_new(l, n, n, c->items + start);
 }
 
+DEFINEFN le_compact_list_t *
+le_list_slice_step(le_compact_list_t *c, Py_ssize_t start, Py_ssize_t stop,
+                   Py_ssize_t step)
+{
+    LE_VERIFY(le_verify_block((le_compact_t *)c, "list slice"));
+    le_layout_t *l = LAYOUT_OF(c);
+    le_compact_list_t *r;
+    Py_ssize_t n = PySlice_AdjustIndices(c->size, &start, &stop, step), i;
+    if (LE_LIST_REPEATED(LE_LIST_KIND(l)) >= 0)
+        return le_list_repeat(l, n, c->value);
+    if (step == 1)
+        return le_list_new(l, n, n, c->items + start);
+    r = le_list_new(l, 0, n, NULL);
+    if (r == NULL)
+        return NULL;
+    for (i = 0; i < n; i++, start += step) {
+        uintptr_t w = c->items[start];
+        if (LE_LIST_KIND(l) == LE_LIST_OBJECT)
+            word_ref(w);
+        r->items[i] = w;
+    }
+    r->size = n;
+    return r;
+}
+
+DEFINEFN le_compact_list_t *
+le_list_range(le_layout_t *layout, long start, long stop, long step)
+{
+    le_compact_list_t *r;
+    Py_ssize_t n, i;
+    if (step > 0 && start < stop)
+        n = (Py_ssize_t)(1UL + (stop - 1UL - start) / step);
+    else if (step < 0 && start > stop)
+        n = (Py_ssize_t)(1UL + (start - 1UL - stop) / (0UL - step));
+    else
+        n = 0;
+    r = le_list_new(layout, 0, n, NULL);
+    if (r == NULL)
+        return NULL;
+    for (i = 0; i < n; i++, start += step) r->items[i] = (uintptr_t)start;
+    r->size = n;
+    return r;
+}
+
+DEFINEFN int
+le_list_ass_slice(le_compact_list_t *c, Py_ssize_t lo, Py_ssize_t hi,
+                  le_compact_list_t *v)
+{
+    LE_VERIFY(le_verify_block((le_compact_t *)c, "list slice store"));
+    int kind = LE_LIST_KIND(LAYOUT_OF(c)), from;
+    Py_ssize_t n = 0, old, i, size = c->size;
+    uintptr_t local[8], *in = local, *out = NULL;
+    if (v != NULL) {
+        LE_VERIFY(le_verify_block((le_compact_t *)v, "list slice store"));
+        from = LE_LIST_KIND(LAYOUT_OF(v));
+        n = v->size;
+    }
+    PySlice_AdjustIndices(size, &lo, &hi, 1);
+    if (hi < lo)
+        hi = lo;
+    old = hi - lo;
+    /* the new items, with their references, before anything changes: v
+       may be c */
+    if (n > 8 && (in = malloc(n * sizeof(uintptr_t))) == NULL) {
+        PyErr_NoMemory();
+        return -1;
+    }
+    for (i = 0; i < n; i++) {
+        uintptr_t w = v->items[i];
+        if (kind == LE_LIST_OBJECT && from != LE_LIST_OBJECT) {
+            PyObject *o = slot_value(from, w, NULL);
+            if (o == NULL) {
+                while (i > 0) Py_DECREF((PyObject *)in[--i]);
+                if (in != local)
+                    free(in);
+                return -1;
+            }
+            w = (uintptr_t)o;
+        }
+        else if (kind == LE_LIST_OBJECT)
+            word_ref(w);
+        in[i] = w;
+    }
+    if (kind == LE_LIST_OBJECT && old > 0) {
+        out = malloc(old * sizeof(uintptr_t));
+        if (out == NULL) {
+            PyErr_NoMemory();
+            goto fail;
+        }
+        memcpy(out, c->items + lo, old * sizeof(uintptr_t));
+    }
+    if (n > old && le_list_resize(c, size + n - old) < 0)
+        goto fail;
+    if (n != old && hi < size)
+        memmove(c->items + lo + n, c->items + hi,
+                (size - hi) * sizeof(uintptr_t));
+    if (n > 0)
+        memcpy(c->items + lo, in, n * sizeof(uintptr_t));
+    c->size = size + n - old;
+    if (in != local)
+        free(in);
+    /* list_ass_slice lets go of the old items last first */
+    if (out != NULL) {
+        for (i = old; i-- > 0;) {
+            uintptr_t w = out[i];
+            if (w & LE_COMPACT_TAG)
+                le_compact_unlink(w);
+            else
+                Py_DECREF((PyObject *)w);
+        }
+        free(out);
+    }
+    return 0;
+fail:
+    if (kind == LE_LIST_OBJECT)
+        for (i = n; i-- > 0;) {
+            if (in[i] & LE_COMPACT_TAG)
+                le_compact_unlink(in[i]);
+            else
+                Py_DECREF((PyObject *)in[i]);
+        }
+    if (in != local)
+        free(in);
+    free(out);
+    return -1;
+}
+
 DEFINEFN int
 le_list_widen(le_compact_list_t *c, le_layout_t *to)
 {

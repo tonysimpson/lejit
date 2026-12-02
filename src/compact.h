@@ -366,6 +366,20 @@ EXTERNFN le_compact_list_t *
 le_list_repeat(le_layout_t *layout, Py_ssize_t n, uintptr_t value);
 EXTERNFN le_compact_list_t *
 le_list_slice(le_compact_list_t *c, Py_ssize_t start, Py_ssize_t stop);
+/* le_list_slice_step: c[start:stop:step], as list_subscript makes it,
+   of c's layout; le_list_range: list(range(start, stop, step)) of
+   'layout', raw ints; NULL with a MemoryError. le_list_ass_slice:
+   c[lo:hi] = v's items (v NULL: deleted), as list_ass_slice does, v's
+   kind c's, empty, or raw where c's are objects (boxed); 0, or -1 with
+   an exception. */
+EXTERNFN le_compact_list_t *
+le_list_slice_step(le_compact_list_t *c, Py_ssize_t start, Py_ssize_t stop,
+                   Py_ssize_t step);
+EXTERNFN le_compact_list_t *
+le_list_range(le_layout_t *layout, long start, long stop, long step);
+EXTERNFN int
+le_list_ass_slice(le_compact_list_t *c, Py_ssize_t lo, Py_ssize_t hi,
+                  le_compact_list_t *v);
 EXTERNFN int
 le_list_resize(le_compact_list_t *c, Py_ssize_t newsize);
 EXTERNFN Py_ssize_t

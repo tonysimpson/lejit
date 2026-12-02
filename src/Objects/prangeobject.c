@@ -225,6 +225,18 @@ error:
     return -1;
 }
 
+DEFINEFN
+bool
+PsycoRange_Words(vinfo_t *v, vinfo_t **words)
+{
+    if (v->source != VirtualTime_New(&psyco_computed_range))
+        return false;
+    words[0] = v->array->items[iVRANGE_START];
+    words[1] = v->array->items[iVRANGE_STOP];
+    words[2] = v->array->items[iVRANGE_STEP];
+    return true;
+}
+
 static vinfo_t *
 prange_iter(PsycoObject *po, vinfo_t *v)
 {

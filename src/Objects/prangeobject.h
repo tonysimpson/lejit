@@ -11,4 +11,9 @@
 EXTERNFN int
 PsycoRange_New(PsycoObject *po, vinfo_t **args, int n, vinfo_t **result);
 
+/* whether v is a virtual range: its start, stop and step, one-digit int
+   words, borrowed, in words[0..2] */
+EXTERNFN bool
+PsycoRange_Words(vinfo_t *v, vinfo_t **words);
+
 #endif /* _PSY_RANGEOBJECT_H */
