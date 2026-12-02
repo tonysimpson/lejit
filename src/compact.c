@@ -104,8 +104,8 @@ static le_compact_t *free_blocks[FREE_SIZES];
 #define FREE_ITEMS 64
 static uintptr_t *free_items[FREE_ITEMS];
 #if ALL_CHECKS
-/* the word every freed block's slots hold, and a block freed with its
-   region its head too: untagged, and neither a layout nor an object */
+/* the word every block on a free list holds in its slots: untagged, and
+   neither a layout nor an object */
 #define POISON ((uintptr_t)0xDEADDEADDEADDEA0)
 static void
 poison(le_compact_t *c, size_t size);
@@ -1536,13 +1536,6 @@ le_compact_region_free(uintptr_t mark)
                        LE_LIST_KIND(LAYOUT_OF(c)));
         else if (is_set_block(c))
             set_arrays_free(c);
-#if ALL_CHECKS
-        /* poisoned until the collector gives its memory again */
-        poison(
-            c,
-            2 + (c->head & LE_COMPACT_TAG ? 0 : block_size(LAYOUT_OF(c)) - 2));
-        c->head = c->meta = POISON;
-#endif
         GC_FREE(c);
     }
     t->nblocks = first;
@@ -3241,9 +3234,7 @@ describe(const char *what, le_compact_t *c)
             (unsigned long)(c->meta >> LE_COUNT_BITS),
             (unsigned long)(c->meta & LE_COUNT_MAX));
     a = LE_COMPACT_POINTER(head);
-    if (head == POISON)
-        fprintf(stderr, "    freed with its region\n");
-    else if (LE_IS_TOMB(head))
+    if (LE_IS_TOMB(head))
         fprintf(stderr, "    freed (a tomb)\n");
     else if (head & LE_COMPACT_TAG) {
         if (a == 0)
@@ -3303,8 +3294,6 @@ not_live(le_compact_t *c)
         (uintptr_t)c >= ((uintptr_t)1 << 48))
         return "not a block's address";
     head = c->head;
-    if (head == POISON)
-        return "freed with its region";
     if (LE_IS_TOMB(head))
         return "freed";
     a = LE_COMPACT_POINTER(head);
@@ -3508,15 +3497,16 @@ le_verify_unlink(uintptr_t w, const char *op)
         fail(op, b, NULL, "count goes below 0");
 }
 
-/* A block freed with its region has its meta poisoned, and the collector
-   zeroes it once given back; a live block's seq is never 0. */
+/* GC_free clears every word of a block but its first, so a block given
+   back to the collector (as its region frees it) has seq 0, which a live
+   one never has, until the collector gives the memory again */
 DEFINEFN uintptr_t
 le_verify_meta(le_compact_t *c)
 {
     uintptr_t meta = c->meta;
-    if (meta == POISON || (meta >> LE_COUNT_BITS) == 0)
-        fail("count or seq read", c, NULL, "block %s",
-             meta == POISON ? "freed with its region" : "freed");
+    if ((meta >> LE_COUNT_BITS) == 0)
+        fail("count or seq read", c, NULL,
+             "block given back to the collector");
     return meta;
 }
 
