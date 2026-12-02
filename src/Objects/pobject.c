@@ -6166,6 +6166,11 @@ seq_after(PsycoObject *po, vinfo_t *meta, vinfo_t *vmark)
 static vinfo_t *
 meta_of(PsycoObject *po, vinfo_t *block)
 {
+#if ALL_CHECKS
+    if (psyco_generic_call(po, le_verify_meta, CfNoReturnValue | CfNoPython,
+                           "v", block) == NULL)
+        return NULL;
+#endif
     return psyco_get_field_offset(po, block, FMUT(DEF_ARRAY(long, 0)),
                                   offsetof(le_compact_t, meta));
 }
@@ -6474,6 +6479,14 @@ PsycoInstance_Flush(PsycoObject *po)
     }
     vmark = free_mark(po);
     for (i = 0; i < n; i++) {
+#if ALL_CHECKS
+        if (psyco_generic_call(po, le_verify_meta,
+                               CfNoReturnValue | CfNoPython, "v",
+                               kept[i]) == NULL) {
+            ok = false;
+            goto done;
+        }
+#endif
         cc = psyco_int16_nonzero_in(po, kept[i], offsetof(le_compact_t, meta));
         if (cc == CC_ERROR) {
             ok = false;

@@ -15,9 +15,7 @@ one Python, but is named at the end, to be taken off the list.
 A case file has CASES = [(function_name, calls, options), ...]; calls is a
 list of argument tuples, or a Python expression for one. Options:
 'xfail': reason, 'interpreted': reason (must not compile), 'leaks': reason
-(no leak check), 'release_leaks': reason (no leak check in a release
-build, which can't run the rounds again when code compiled during them),
-'warmup': (rounds, reason), 'clear_type_cache': reason (the
+(no leak check), 'warmup': (rounds, reason), 'clear_type_cache': reason (the
 leak check empties CPython's type cache around the rounds, and runs the
 calls once more before them, as emptying it can make compiled code compile
 again),
@@ -270,8 +268,7 @@ def main():
                     problem = 'compiled, but expected to be interpreted'
             elif not release and got[-1] != 'compiled: yes':
                 problem = got[-1]
-            elif (leak_lejit - leak_ref > LEAK_SLACK and not opts.get('leaks') and
-                  not (release and opts.get('release_leaks'))):
+            elif leak_lejit - leak_ref > LEAK_SLACK and not opts.get('leaks'):
                 problem = 'leaks: %d more blocks after 100 extra rounds (%d without LeJIT)' % (
                     leak_lejit, leak_ref)
                 problem += '; blocks every 10 rounds, then collected: ' + rounds
