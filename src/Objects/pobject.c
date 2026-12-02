@@ -6083,6 +6083,10 @@ pend(PsycoObject *po, vinfo_t *block)
 static bool
 raw_free(PsycoObject *po, vinfo_t *block, le_layout_t *l)
 {
+    if (!ALL_CHECKS && 2 + l->nslots + l->reserved < LE_FREE_SIZES) {
+        psyco_compact_free_raw(po, block, l);
+        return true;
+    }
     psyco_int32_or_in(po, block, offsetof(le_compact_t, meta),
                       2 + (long)l->nslots);
     return pend(po, block);

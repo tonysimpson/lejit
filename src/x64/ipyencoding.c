@@ -288,6 +288,78 @@ psyco_compact_new(PsycoObject *po, le_layout_t *layout)
     return v;
 }
 
+/*   t = this thread's list (fs); test t, t; jz PEND
+     rax = index in [RG + head]; cmp [t + count], rax; jbe PEND
+     w = [t + blocks]; cmp [w + 8 * rax], ~RG; jne PEND
+     [w + 8 * rax] = hole; [t + count] = rax where it was the last
+     [RG + head] = tomb; its slots 0; [RG + meta] = [kept + size];
+     [kept + size] = RG; jmp DONE
+   PEND: [RG + meta] |= size; head's low half = tomb;
+     [RG + slot 0] = le_compact_pending; le_compact_pending = RG
+   DONE:
+   Block RG of 'layout', its count 0, its references dropped or passed
+   on by the caller, freed: kept for
+   reuse at once where it is on this thread's list, as compact.c's unlist
+   does but taking off only the last hole; else put on
+   le_compact_pending for C to take off its list. */
+DEFINEFN void
+psyco_compact_free_raw(PsycoObject *po, vinfo_t *block, le_layout_t *layout)
+{
+    size_t size = 2 + (size_t)(layout->nslots + layout->reserved), s;
+    reg_t rg, t = REG_TRANSIENT_1, w = REG_TRANSIENT_2;
+    code_t *threadless, *beyond, *elsewhere, *inner, *done;
+    extra_assert(size < LE_FREE_SIZES);
+    if (!is_respawning(po) && po->codelimit - po->code < 256 + 8 * (long)size)
+        PsycoObject_EmergencyCodeRoom(po);
+    BEGIN_CODE
+    NEED_CC();
+    NEED_REGISTER(REG_X64_RAX);
+    NEED_REGISTER(REG_X64_RCX);
+    RTVINFO_IN_REG(block);
+    rg = RUNTIME_REG(block);
+    MOV_R_FS(t, le_compact_mine_at());
+    TEST_R_R(t, t);
+    code = near_jump(code, CC_E, &threadless);
+    MOV_R_A(REG_X64_RAX, rg);
+    SHIFT_RIGHT_BY(REG_X64_RAX, LE_INDEX_SHIFT);
+    MOV_R_I(REG_X64_RCX, (long)(LE_INDEX_MASK >> LE_INDEX_SHIFT));
+    AND_R_R(REG_X64_RAX, REG_X64_RCX);
+    CMP_R_O8(REG_X64_RAX, t, LE_THREAD_NBLOCKS);
+    code = near_jump(code, CC_uLE, &beyond);
+    MOV_R_O8(w, t, LE_THREAD_BLOCKS);
+    MOV_R_I(REG_X64_RCX, -1);
+    XOR_R_R(REG_X64_RCX, rg);
+    CMP_R_X8(REG_X64_RCX, w, 0, REG_X64_RAX, 8);
+    code = near_jump(code, CC_NE, &elsewhere);
+    MOV_R_I(REG_X64_RCX, -1);
+    MOV_X8_R(w, 0, REG_X64_RAX, 8, REG_X64_RCX);
+    LEA_R_O(REG_X64_RCX, REG_X64_RAX, 1);
+    CMP_R_O8(REG_X64_RCX, t, LE_THREAD_NBLOCKS);
+    code = short_jump(code, CC_NE, &inner);
+    MOV_O_R(t, LE_THREAD_NBLOCKS, REG_X64_RAX);
+    short_jump_land(code, inner);
+    MOV_O_I32(rg, offsetof(le_compact_t, head), (long)LE_COMPACT_TOMB);
+    for (s = 0; s < size - 2; s++)
+        MOV_O_I32(rg, offsetof(le_compact_t, slots) + 8 * s, 0);
+    MOV_R_I(w, (long)&le_compact_free_blocks[size]);
+    MOV_R_A(REG_X64_RCX, w);
+    MOV_O_R(rg, offsetof(le_compact_t, meta), REG_X64_RCX);
+    MOV_A_R(w, rg);
+    code = near_jump(code, CC_ALWAYS_TRUE, &done);
+    psyco_near_land(code, threadless);
+    psyco_near_land(code, beyond);
+    psyco_near_land(code, elsewhere);
+    OR_O_I8(rg, offsetof(le_compact_t, meta), (long)size);
+    MOV_R_I(REG_X64_RCX, (long)LE_COMPACT_TOMB);
+    MOV_DO_R(rg, offsetof(le_compact_t, head), REG_X64_RCX);
+    MOV_R_I(w, (long)&le_compact_pending);
+    MOV_R_A(REG_X64_RCX, w);
+    MOV_O_R(rg, offsetof(le_compact_t, slots), REG_X64_RCX);
+    MOV_A_R(w, rg);
+    psyco_near_land(code, done);
+    END_CODE
+}
+
 /*   [type unknown] cmp [RG + ob_type], type; jne GENERIC
      [ints]         cmp qword [RG + lv_tag], 16; jae GENERIC   (not compact)
      [ref tracer]   cmp qword [tracer], 0; jne GENERIC
