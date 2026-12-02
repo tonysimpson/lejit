@@ -2197,8 +2197,8 @@ le_compact_as_tuple(le_compact_t *c)
     t = PyTuple_New(n);
     for (i = 0; t != NULL && i < n; i++) {
         /* an allocation may run a finaliser that makes c real */
-        item = c->head & LE_COMPACT_TAG ? le_compact_item(c, i)
-                                        : run_item(&r, i);
+        item =
+            c->head & LE_COMPACT_TAG ? le_compact_item(c, i) : run_item(&r, i);
         if (item == NULL)
             Py_CLEAR(t);
         else

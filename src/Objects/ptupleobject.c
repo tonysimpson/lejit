@@ -392,7 +392,7 @@ PsycoTuple_CompactDone(PsycoObject *po, vinfo_t *v)
 static vinfo_t *
 ctuple_item(PsycoObject *po, vinfo_t *a, le_layout_t *l, vinfo_t *i)
 {
-    vinfo_t *block = a->array->items[iCOMPACT_BLOCK], *w, *v;
+    vinfo_t *block = a->array->items[iCOMPACT_BLOCK], *w;
     int s;
     for (s = 0; s < l->nslots && l->kinds[s] == LE_SLOT_OBJECT; s++);
     if (s < l->nslots)
@@ -402,9 +402,7 @@ ctuple_item(PsycoObject *po, vinfo_t *a, le_layout_t *l, vinfo_t *i)
     w = psyco_get_field_array(po, block, CTUPLE_item, i);
     if (w == NULL)
         return NULL;
-    v = PsycoCompact_Value(po, w, PsycoCompact_LenderOf(a));
-    vinfo_decref(w, po);
-    return v;
+    return PsycoCompact_KindValue(po, a, LE_SLOT_OBJECT, w);
 }
 
 /* whether t's items can be had at compile time, without making it real */

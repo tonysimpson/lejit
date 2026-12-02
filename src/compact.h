@@ -144,12 +144,12 @@ typedef struct {
    (the face). 'slots': the fixed part's slots are the object's parts
    (instances, tuples), not the engine's own words (a list's size, a
    set's table). 'backwards': CPython's dealloc lets go of the parts last
-   to first. 'var': what its variable part is (LE_VAR_...). face: the real object of
-   block c, empty, with room for its parts; NULL with an exception. put:
-   'value', a reference, taken, given to the face as part i (a slot, or
-   an item); 0, or -1 with an exception. done: after every part is put.
-   fill: where the type fills its face its own way (a set: its table),
-   in place of put. check: what checked builds check beyond the words. */
+   to first. 'var': what its variable part is (LE_VAR_...). face: the real
+   object of block c, empty, with room for its parts; NULL with an exception.
+   put: 'value', a reference, taken, given to the face as part i (a slot, or an
+   item); 0, or -1 with an exception. done: after every part is put. fill:
+   where the type fills its face its own way (a set: its table), in place of
+   put. check: what checked builds check beyond the words. */
 /* A variable part: none; a list's items (le_compact_list_t), in an
    array or a repeat's one value; a set's owners (le_compact_set_t). */
 enum { LE_VAR_NONE, LE_VAR_ITEMS, LE_VAR_OWNERS };

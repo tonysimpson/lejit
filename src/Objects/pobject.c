@@ -4452,6 +4452,30 @@ PsycoCompact_RawValue(vinfo_t *w, int kind)
                      iFLOAT_OB_FVAL + 1);
 }
 
+DEFINEFN
+vinfo_t *
+PsycoCompact_KindValue(PsycoObject *po, vinfo_t *holder, int kind, vinfo_t *w)
+{
+    vinfo_t *v;
+    switch (kind) {
+        case LE_SLOT_NONE:
+            vinfo_xdecref(w, po);
+            return psyco_vi_None();
+        case LE_SLOT_TRUE:
+            vinfo_xdecref(w, po);
+            return psyco_vi_Py_True();
+        case LE_SLOT_FALSE:
+            vinfo_xdecref(w, po);
+            return psyco_vi_Py_False();
+        case LE_SLOT_INT:
+        case LE_SLOT_FLOAT:
+            return PsycoCompact_RawValue(w, kind);
+    }
+    v = compact_value(po, w, PsycoCompact_LenderOf(holder));
+    vinfo_decref(w, po);
+    return v;
+}
+
 #if ALL_CHECKS
 /* in checked builds, compiled code checks slot s of 'block' as it reads
    or has stored it (compact.h:le_verify_slot), and a word's block as it
@@ -4493,38 +4517,29 @@ compact_load(PsycoObject *po, vinfo_t *obj, int s)
 static vinfo_t *
 slot_read(PsycoObject *po, vinfo_t *obj, le_layout_t *l, int s)
 {
-    vinfo_t *block = obj->array->items[iCOMPACT_BLOCK], *w, *v;
+    vinfo_t *block = obj->array->items[iCOMPACT_BLOCK], *w = NULL;
+    int kind = l->kinds[s];
 #if ALL_CHECKS
-    if (l->kinds[s] != LE_SLOT_UNSET &&
-        !verify_slot(po, block, s, "slot read"))
+    if (kind != LE_SLOT_UNSET && !verify_slot(po, block, s, "slot read"))
         return NULL;
 #endif
-    switch (l->kinds[s]) {
+    switch (kind) {
         case LE_SLOT_UNSET:
             return COMPACT_UNSET;
         case LE_SLOT_NONE:
-            return psyco_vi_None();
         case LE_SLOT_TRUE:
-            return psyco_vi_Py_True();
         case LE_SLOT_FALSE:
-            return psyco_vi_Py_False();
-        case LE_SLOT_INT:
-            w = psyco_get_field_offset(po, block, COMPACT_word,
-                                       COMPACT_SLOT(s));
-            return w == NULL ? NULL
-                             : raw_value(w, &psyco_computed_long, &PyLong_Type,
-                                         iLONG_VALUE + 1);
+            break;
         case LE_SLOT_FLOAT:
             w = psyco_double_in(po, block, COMPACT_SLOT(s));
-            return raw_value(w, &psyco_computed_float, &PyFloat_Type,
-                             iFLOAT_OB_FVAL + 1);
+            break;
+        default:
+            w = psyco_get_field_offset(po, block, COMPACT_word,
+                                       COMPACT_SLOT(s));
+            if (w == NULL)
+                return NULL;
     }
-    w = psyco_get_field_offset(po, block, COMPACT_word, COMPACT_SLOT(s));
-    if (w == NULL)
-        return NULL;
-    v = compact_value(po, w, PsycoCompact_LenderOf(obj));
-    vinfo_decref(w, po);
-    return v;
+    return PsycoCompact_KindValue(po, obj, kind, w);
 }
 
 /* a compact slot no longer holds 'old', whose reference it held */

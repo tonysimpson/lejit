@@ -242,14 +242,12 @@ static vinfo_t *
 clist_read(PsycoObject *po, vinfo_t *v, le_layout_t *l, vinfo_t *i)
 {
     int kind = LE_LIST_KIND(l), repeated = LE_LIST_REPEATED(kind);
-    vinfo_t *w, *r;
+    vinfo_t *w;
     switch (repeated) {
         case LE_SLOT_NONE:
-            return psyco_vi_None();
         case LE_SLOT_TRUE:
-            return psyco_vi_Py_True();
         case LE_SLOT_FALSE:
-            return psyco_vi_Py_False();
+            return PsycoCompact_KindValue(po, v, repeated, NULL);
     }
 #if ALL_CHECKS
     /* checked builds: the item checked as compiled code reads it
@@ -267,11 +265,10 @@ clist_read(PsycoObject *po, vinfo_t *v, le_layout_t *l, vinfo_t *i)
         w = clist_word(po, v, i);
     if (w == NULL)
         return NULL;
-    if (kind == LE_LIST_INT || kind == LE_LIST_FLOAT)
-        return PsycoCompact_RawValue(w, kind);
-    r = PsycoCompact_Value(po, w, PsycoCompact_LenderOf(v));
-    vinfo_decref(w, po);
-    return r;
+    /* an empty list's, compiled where the bounds are tested at run time,
+       is never read */
+    return PsycoCompact_KindValue(
+        po, v, kind == LE_LIST_EMPTY ? LE_LIST_OBJECT : kind, w);
 }
 
 static vinfo_t *

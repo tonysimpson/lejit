@@ -614,6 +614,13 @@ EXTERNFN int
 PsycoCompact_RawKind(PsycoObject *po, vinfo_t *v, vinfo_t **pw);
 EXTERNFN vinfo_t *
 PsycoCompact_RawValue(vinfo_t *w, int kind);
+/* the value of word w of kind 'kind' (LE_SLOT_..., set) read from compact
+   'holder', w consumed (may be NULL for None, True and False, which use
+   none):
+   that constant, a raw int's or float's virtual, or an object word's
+   value, lent by the holder's lender (PsycoCompact_Value) */
+EXTERNFN vinfo_t *
+PsycoCompact_KindValue(PsycoObject *po, vinfo_t *holder, int kind, vinfo_t *w);
 EXTERNFN vinfo_t *
 PsycoCompact_LenderOf(vinfo_t *holder);
 EXTERNFN vinfo_t *
