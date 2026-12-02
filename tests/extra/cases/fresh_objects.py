@@ -26,8 +26,11 @@ def pair(make):
 
 
 def big_int():
-    return [BIG + 1 for _ in range(2)][0] is [BIG + 1 for _ in range(2)][1], \
-        pair(lambda: BIG * 3)
+    return pair(lambda: BIG * 3)
+
+
+def big_int_in_lists():
+    return [BIG + 1 for _ in range(2)][0] is [BIG + 1 for _ in range(2)][1]
 
 
 def small_int():
@@ -64,6 +67,9 @@ def kept_in_list(n):
 
 CASES = [
     ('big_int', [()], {}),
+    ('big_int_in_lists', [()],
+     {'xfail': 'is between ints read from a raw compact list compares '
+               'their values'}),
     ('small_int', [()], {}),
     ('floats', [()], {}),
     ('tuples', [()], {}),

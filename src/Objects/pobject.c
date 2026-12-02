@@ -2710,9 +2710,11 @@ slot_store(PsycoObject *po, vinfo_t *obj, long offset, vinfo_t *v)
    -1 (an error, or a promotion). Keys only grow: ones that lack it now are
    read where the code runs, as their count of names, promoted, so that
    the code is compiled for the keys as they are then; [iINST_KEYS] holds
-   that count. Where instances have a dict, the type replaces its keys
-   with a grown copy, or drops them, as a store grows them, so the keys
-   themselves are read and promoted first ([iINST_KEYS_AT]). */
+   that count. Past a few keys or counts at one site the answer is 0, so
+   the instance is made real there rather than compiled for each. Where
+   instances have a dict, the type replaces its keys with a grown copy, or
+   drops them, as a store grows them, so the keys themselves are read and
+   promoted first ([iINST_KEYS_AT]). */
 static int
 class_keys_have(PsycoObject *po, vinfo_t *o, PyObject *name)
 {
@@ -2736,7 +2738,9 @@ class_keys_have(PsycoObject *po, vinfo_t *o, PyObject *name)
             o->array->items[iINST_KEYS_AT] = vk;
         }
         if (!is_compiletime(vk->source)) {
-            PycException_Promote(po, vk, &psyco_nonfixed_promotion);
+            if (is_megamorphic(vk->source))
+                return 0;
+            PycException_Promote(po, vk, &psyco_nonfixed_promotion_mega);
             return -1;
         }
         keys = (le_dictkeys_t *)CompileTime_Get(vk->source)->value;
@@ -2754,7 +2758,9 @@ class_keys_have(PsycoObject *po, vinfo_t *o, PyObject *name)
         o->array->items[iINST_KEYS] = vn;
     }
     if (!is_compiletime(vn->source)) {
-        PycException_Promote(po, vn, &psyco_nonfixed_promotion);
+        if (is_megamorphic(vn->source))
+            return 0;
+        PycException_Promote(po, vn, &psyco_nonfixed_promotion_mega);
         return -1;
     }
     n = CompileTime_Get(vn->source)->value;
