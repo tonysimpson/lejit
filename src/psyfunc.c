@@ -3026,9 +3026,18 @@ gen_block_inline(PsycoObject *po, PyCodeObject *co, long start, long nstack,
         long ofs = (long)(i * sizeof(uintptr_t));
         if (w[i] == 0 || ofs == at[1] || ofs == at[2] || ofs == at[3])
             continue;
-        v = vinfo_new(CompileTime_New((long)w[i]));
-        ok = psyco_put_field_offset(po, vblock, BLOCK_word, ofs, v);
-        vinfo_decref(v, po);
+        v = NULL;
+        if (w[i] >= (uintptr_t)w && w[i] < (uintptr_t)(w + n))
+            /* a pointer into the record itself (its frame's stack's) */
+            v = integer_add_i(po, vblock,
+                              (long)offsetof(le_compact_t, slots) +
+                                  (long)(w[i] - (uintptr_t)w),
+                              false);
+        else
+            v = vinfo_new(CompileTime_New((long)w[i]));
+        ok = v != NULL &&
+             psyco_put_field_offset(po, vblock, BLOCK_word, ofs, v);
+        vinfo_xdecref(v, po);
     }
     PyMem_Free(w);
     if (ok && code_ref) {

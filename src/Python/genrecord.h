@@ -32,8 +32,9 @@ le_gen_block_new(PyObject *func, long start, long nstack, le_layout_t *layout);
    all but the frame's function, globals and builtins, which are 0, and
    whose offsets in the record are at[1], at[2] and at[3]. The frame's
    code is at at[0], as the code's word without the reference the frame
-   holds, which it takes where '*code_ref'. Freed with PyMem_Free; NULL
-   with an exception. */
+   holds, which it takes where '*code_ref'. A word that points into the
+   words themselves stands for that place in the record. Freed with
+   PyMem_Free; NULL with an exception. */
 EXTERNFN uintptr_t *
 le_gen_record_template(PyCodeObject *co, long start, long nstack,
                        size_t *nwords, long at[4], bool *code_ref);
