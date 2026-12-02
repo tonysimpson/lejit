@@ -304,6 +304,11 @@ typedef qword_t stackitem_t;
 #define LE_CODESTATS 0
 #endif
 
+/* define to 1 to count where values are made real (realsites.h) */
+#ifndef LE_REALSITES
+#define LE_REALSITES 0
+#endif
+
 /* define to 1 for extra assert()'s */
 #ifndef ALL_CHECKS
 #define ALL_CHECKS 0

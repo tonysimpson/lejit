@@ -37,6 +37,7 @@
 #include "../initialize.h"
 #include "../idslots.h"
 #include "../compact.h"
+#include "../realsites.h"
 
 /* Before a run-time value's type is promoted: if it was forgotten and
    vi->type_hint holds it, a guard against it, which leaves the type known
@@ -4037,9 +4038,15 @@ compact_real(PsycoObject *po, vinfo_t *v, vinfo_array_t *args)
     vinfo_t *block = v->array->items[iCOMPACT_BLOCK], *r;
     long alone = LE_REAL_ALONE;
     if (other_compact_with(po, args, v, tp)) {
+#if LE_REALSITES
+        r = psyco_generic_call(po, le_compact_real_compiled,
+                               CfCommonNewRefPyObject | CfNoPython, "v",
+                               block);
+#else
         r = psyco_generic_call(po, le_compact_real,
                                CfCommonNewRefPyObject | CfNoPython, "v",
                                block);
+#endif
         /* the block keeps its real object's reference for the locals that
            may be it, until none is live (PsycoInstance_Flush), which looks
            only at the locals */

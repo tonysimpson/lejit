@@ -30,6 +30,7 @@
 #include "dispatcher.h"
 #include "mergepoints.h"
 #include "psyfunc.h"
+#include "realsites.h"
 #include "pycodegen.h"
 #include "v_mem_mov.h"
 #include <idispatcher.h>
@@ -468,7 +469,11 @@ psyco_compute_virtual(PsycoObject *po, vinfo_t *vi)
     char instances = po->pr.instances;
     bool made;
     po->pr.instances = 0;
+#if LE_REALSITES
+    made = psyco_realsite_compute(po, vi);
+#else
     made = VirtualTime_Get(vi->source)->compute_fn(po, vi);
+#endif
     po->pr.instances = instances;
     extra_assert(!made || !is_virtualtime(vi->source));
     return made;
@@ -577,6 +582,16 @@ direct_xobj_vinfo(vinfo_t *vi, char *data)
             case VirtualTime:
                 if (VirtualTime_Get(vi->source)->direct_compute_fn == NULL)
                     Py_FatalError("Psyco: value not directly computable");
+#if LE_REALSITES
+                /* a compact one is counted by compact.c:le_compact_real */
+                if (VirtualTime_Get(vi->source) != &psyco_compact_instance) {
+                    o = VirtualTime_Get(vi->source)
+                            ->direct_compute_fn(vi, data);
+                    if (o != NULL)
+                        le_realsite_runtime(o, "virtual", 0);
+                    return o;
+                }
+#endif
                 return VirtualTime_Get(vi->source)
                     ->direct_compute_fn(vi, data);
         }

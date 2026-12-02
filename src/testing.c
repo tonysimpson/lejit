@@ -16,6 +16,7 @@
 #include "psyco.h"
 #include "psyfunc.h"
 #include "testing.h"
+#include "realsites.h"
 #include <sched.h>
 
 /* counters for tests and measurements, e.g. that a loop is not compiled
@@ -601,6 +602,10 @@ DEFINEVAR PyMethodDef le_testing_methods[] = {
 #if LE_CODESTATS
     {"_codestats", le_codestats, METH_NOARGS, "Code size per instruction."},
     {"_promostats", le_promostats, METH_NOARGS, "Promotion sites."},
+#endif
+#if LE_REALSITES
+    {"_realsites", le_realsites, METH_NOARGS,
+     "Where values were made real, and how often."},
 #endif
 #if ALL_CHECKS
     {"_fail_after", le_fail_after, METH_VARARGS,
