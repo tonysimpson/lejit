@@ -386,6 +386,10 @@ GC_CALLBACK_ABORTS = 'test_functools test_json test_pickle test_pickletools'
 # recurse to the limit and abort, plain too, when a collection that frees an
 # earlier test's _pyio file comes there.
 GC_FINALIZER_ABORTS = 'test.test_io.Py*.test_recursive_repr'
+# The same abort from LeJIT's callback, in tests that recurse to the limit:
+# whether a collection starts there depends on test order and memory layout
+GC_CALLBACK_TEST_ABORTS = \
+    'test.test_exceptions.ExceptionTests.test_recursion_error_cleanup'
 GC_CALLBACK_PROBE = r'''
 import gc, sys
 gc.callbacks.append(lambda phase, info: None)
@@ -487,7 +491,7 @@ def run(mode, name, seed):
             tempfile.TemporaryFile() as errf:
         skip = [t for ts in SKIPPED.values() for t in ts.split()]
         if gc_callback_aborts():
-            skip += GC_FINALIZER_ABORTS.split()
+            skip += GC_FINALIZER_ABORTS.split() + GC_CALLBACK_TEST_ABORTS.split()
         env = dict(os.environ)
         env.setdefault('PYTHONHASHSEED', str(int(rank(seed, name), 16) % (1 << 32)))
         p = subprocess.Popen([sys.executable, '-c', CHILD, mode, name, ROOT,
