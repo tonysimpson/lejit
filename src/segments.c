@@ -37,6 +37,11 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+/* the kernel's number for it, where the headers are older (manylinux) */
+#ifndef AT_MINSIGSTKSZ
+#define AT_MINSIGSTKSZ 51
+#endif
+
 /* Calls fn(arg) with the stack pointer at 'top', returning to the caller's
    stack after. rbp keeps the caller's stack pointer, and the unwind
    information says so, so that debuggers and libunwind walk from the
@@ -110,8 +115,10 @@ le_signal_stack_init(void)
     pthread_once(&altstack_key_once, altstack_key_make);
     if (altstack_key == (pthread_key_t)-1)
         return;
-    /* faulthandler's size */
-    ss.ss_size = SIGSTKSZ + getauxval(AT_MINSIGSTKSZ);
+    /* faulthandler's size: the kernel's minimum for this processor where
+       it says (0 before Linux 5.14) */
+    ss.ss_size = getauxval(AT_MINSIGSTKSZ);
+    ss.ss_size = ss.ss_size != 0 ? SIGSTKSZ + ss.ss_size : SIGSTKSZ * 2;
     ss.ss_sp = malloc(ss.ss_size);
     ss.ss_flags = 0;
     if (ss.ss_sp == NULL)

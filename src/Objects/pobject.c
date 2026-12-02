@@ -2758,12 +2758,18 @@ class_keys_have(PsycoObject *po, vinfo_t *o, PyObject *name)
         return -1;
     }
     n = CompileTime_Get(vn->source)->value;
-    for (i = 0; i < n; i++) {
+    /* keys promoted where the code ran may since have been replaced and
+       freed: a replay takes the answer from the log, never from them */
+    have = false;
+    for (i = 0; i < n && !is_respawning(po); i++) {
         PyObject *key = *le_dict_key_slot(keys, i);
-        if (key == name || le_unicode_eq(key, name))
-            return 1;
+        if (key == name || le_unicode_eq(key, name)) {
+            have = true;
+            break;
+        }
     }
-    return 0;
+    LE_LOG_READ(po, have, 0);
+    return have;
 }
 
 /* The layout of a class's virtual instances: the slot of each attribute
