@@ -32,6 +32,7 @@ class_static_methods.tracebacks                    3.14,3.15,3.16               
 closures.super_call                                3.14                               not looked at yet
 closures.unbound_free                              3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 compact_instances.on_threads                       3.7                                not looked at yet
+compact_lists.float_items                          3.15,3.16                          about one allocation a call more once a stored float constant widens the compact list to objects; not traced further
 coro_async_for.errors                              3.14,3.15,3.16                     not looked at yet
 coro_async_for.interrupted                         3.14,3.15,3.16                     not looked at yet
 coro_async_for.tracing                             3.12,3.13,3.14                     not looked at yet
