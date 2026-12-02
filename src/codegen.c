@@ -214,7 +214,8 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
     int count, i, j, totalstackspace = 0;
     vinfo_t *vresult;
     vinfo_array_t *marked = NULL;
-    bool has_refs = false;
+    bool has_refs = false, args_compact = false, lazy = false;
+    int note_lasti = -1;
 
     extra_assert(c_function != NULL || vtarget != NULL);
     if (vtarget != NULL)
@@ -269,6 +270,8 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
             case 'v':
                 /* Compute all values first */
                 vi = (vinfo_t *)arg;
+                if (po->pr.instances && PsycoInstance_HasCompact(vi))
+                    args_compact = true;
                 if (!compute_vinfo(vi, po))
                     return NULL;
                 if (!is_compiletime(vi->source)) {
@@ -307,10 +310,15 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
                 break;
             case 'i': {
                 vinfo_array_t *array = (vinfo_array_t *)arg;
-                for (i = 0; i < array->count; i++)
-                    if (array->items[i] != NULL &&
-                        !compute_vinfo(array->items[i], po))
+                for (i = 0; i < array->count; i++) {
+                    if (array->items[i] == NULL)
+                        continue;
+                    if (po->pr.instances &&
+                        PsycoInstance_HasCompact(array->items[i]))
+                        args_compact = true;
+                    if (!compute_vinfo(array->items[i], po))
                         return NULL;
+                }
                 flags &= ~CfPure;
                 totalstackspace += INPUT_ARRAY_BYTES(array->count);
                 break;
@@ -331,12 +339,24 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
        across a compiled call (PsycoInstance_MakeCompact): no real object
        refers to one, so the call can reach them only through the frame's
        locals map (pobject.c:direct_compute_compact), which makes them
-       real, and the frame takes that up after the call. */
+       real, and the frame takes that up after the call.
+       Where the call has a note of the machine frame's locals, the frame
+       holds them unmarked: what reads them marks them first, and notes it
+       for the test after the call (frames.c:slot_locals). Elsewhere, and
+       where an argument made real may have made real a block the frame
+       holds too (compact.c:le_compact_real), they are marked now. */
+    if (!(flags & CfNoPython) && !po->pr.return_tagged)
+        note_lasti = po->pr.call_site ? po->pr.call_site - 1
+                                      : po->pr.next_instr & ~NEXT_INSTR_POP;
     if (po->pr.instances && !(flags & CfNoPython)) {
         int held = PsycoInstance_MakeCompact(po, &po->vlocals);
         if (held < 0)
             return NULL;
-        if (held) {
+        lazy =
+            held && !args_compact && note_lasti >= 0 && !po->pr.inline_depth;
+        if (lazy)
+            flags |= CfHoldCompact;
+        else if (held) {
             int links = PsycoInstance_HoldsLinks(po, NullArray);
             if (links < 0)
                 return NULL;
@@ -400,14 +420,29 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
             po->pr.class_unchecked = 1; /* it may assign __class__ */
             po->pr.python_call = 1;
             if (!po->pr.return_tagged)
-                psyco_note_call_site(
-                    po, po->pr.call_site
-                            ? po->pr.call_site - 1
-                            : po->pr.next_instr & ~NEXT_INSTR_POP);
+                psyco_note_call_site(po, note_lasti);
+            if (lazy)
+                po->pr.pending_map->lazy = 1;
         }
         vresult = run_time_call(po, c_function, vtarget, flags, count, argtags,
                                 args, totalstackspace);
         po->pr.pending_map = NULL;
+        if (lazy) {
+            /* on the error path too, as below */
+            if (runtime_condition_f(po, psyco_note_looked(po))) {
+                if (!PsycoInstance_Unmark(po)) {
+                    if (vresult != NULL && vresult != VINFO_OK)
+                        vinfo_decref(vresult, po);
+                    vresult = NULL;
+                }
+                else if (vresult != NULL &&
+                         !PsycoInstance_AfterCall(po, NullArray)) {
+                    if (vresult != VINFO_OK)
+                        vinfo_decref(vresult, po);
+                    vresult = NULL;
+                }
+            }
+        }
         if (marked != NULL) {
             /* on the error path too, which the compiler goes on with from
                here: a mark left on would keep the block, once made real,
@@ -780,6 +815,7 @@ psyco_locals_map(PsycoObject *po, int lasti, const long *reg_pos, int level,
     /* the stack top after the pushes, which positions are read down from */
     map->below = po->stack_depth - INITIAL_STACK_DEPTH;
     map->word = -1;
+    map->lazy = 0;
     if (!po->pr.inline_depth && LOC_CONTINUATION->array->count > 0)
         map->word = po->stack_depth -
                     getstack(LOC_CONTINUATION->array->items[0]->source);

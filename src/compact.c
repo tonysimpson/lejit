@@ -144,6 +144,17 @@ stack_top(void)
     return thread_hi;
 }
 
+#if ALL_CHECKS
+DEFINEFN void
+le_compact_scan_range(char *lo, char *hi, bool on)
+{
+    if (on)
+        GC_add_roots(lo, hi);
+    else
+        GC_remove_roots(lo, hi);
+}
+#endif
+
 /* the collector scans this thread's stack */
 static void
 scan_this_stack(void)
@@ -531,6 +542,7 @@ collection_event(GC_EventType event)
     thread_blocks_t **link, *t;
     size_t i, kept;
     if (event == GC_EVENT_MARK_START) {
+        le_signals_onstack();
         take_pending();
         scan_this_stack();
         /* the blocks kept for reuse go back to the collector */

@@ -10,6 +10,7 @@
 #include "../codemanager.h"
 #include "../dispatcher.h"
 #include "../processor.h"
+#include "../segments.h"
 #include "iencoding.h"
 #include "ipyencoding.h"
 #include "../initialize.h"
@@ -183,6 +184,35 @@ pop_vret_parts(code_t *code)
     return code;
 }
 
+/* The stack a slow path's C call runs on, aligned, from compiled code at
+   any alignment: the thread's own where that code runs on a segment
+   (iencoding.h:LE_SWITCHES_C), else this one. Changes RAX and R10. */
+static code_t *
+c_stack_take(code_t *code)
+{
+    MOV_R_R(REG_X64_RAX, REG_X64_RSP);
+    MOV_R_FS(REG_X64_R10, le_seg_c_sp_at);
+    TEST_R_R(REG_X64_R10, REG_X64_R10);
+    BEGIN_SHORT_COND_JUMP(0, CC_E);
+    MOV_R_R(REG_X64_RSP, REG_X64_R10);
+    END_SHORT_JUMP(0);
+    AND_R_I8(REG_X64_RSP, -16);
+    PUSH_R(REG_X64_RAX); /* the stack pointer to go back to */
+    PUSH_R(REG_X64_R10);
+    MOV_FS_I32(le_seg_c_sp_at, 0);
+    return code;
+}
+
+/* back from c_stack_take's stack, after the call; changes R10 */
+static code_t *
+c_stack_give(code_t *code)
+{
+    POP_R(REG_X64_R10);
+    MOV_FS_R(le_seg_c_sp_at, REG_X64_R10);
+    POP_R(REG_X64_RSP);
+    return code;
+}
+
 static void
 write_stub_trampoline(PsycoObject *po, bool respawn)
 {
@@ -196,18 +226,14 @@ write_stub_trampoline(PsycoObject *po, bool respawn)
     else
         MOV_R_R(REG_X64_RDX, REG_X64_RAX);
     MOV_R_R(REG_X64_RDI, REG_X64_R11); /* the record */
-    MOV_R_R(REG_X64_RAX, REG_X64_RSP);
-    AND_R_I8(REG_X64_RSP, -16);
-    PUSH_R(REG_X64_RAX); /* the unaligned RSP */
-    SUB_R_I8(REG_X64_RSP, 8);
+    code = c_stack_take(code);
     code = save_tracked_xmm(code);
     if (respawn)
         CALL_I(psyco_respawn_enter);
     else
         CALL_I(psyco_stub_enter);
     code = restore_tracked_xmm(code);
-    ADD_R_I8(REG_X64_RSP, 8);
-    POP_R(REG_X64_RSP);
+    code = c_stack_give(code);
     MOV_R_R(REG_X64_R11, REG_X64_RAX);
     code = pop_vret_parts(code);
     POP_R(REG_X64_RAX);
@@ -339,13 +365,9 @@ write_return_barrier(PsycoObject *po)
     PUSH_R(REG_X64_RAX);
     code = push_vret_parts(code);
     LEA_R_O(REG_X64_RDI, REG_X64_RSP, LE_VRET_PARTS * 8);
-    MOV_R_R(REG_X64_RAX, REG_X64_RSP);
-    AND_R_I8(REG_X64_RSP, -16);
-    PUSH_R(REG_X64_RAX); /* the unaligned RSP */
-    SUB_R_I8(REG_X64_RSP, 8);
+    code = c_stack_take(code);
     CALL_I(psyco_activation_returned);
-    ADD_R_I8(REG_X64_RSP, 8);
-    POP_R(REG_X64_RSP);
+    code = c_stack_give(code);
     MOV_R_R(REG_X64_R11, REG_X64_RAX);
     code = pop_vret_parts(code);
     POP_R(REG_X64_RAX);

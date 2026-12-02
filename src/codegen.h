@@ -174,6 +174,10 @@ psyco_int32_nonzero_in(PsycoObject *po, vinfo_t *vbase, long offset);
 /* the same for the 16-bit int there */
 EXTERNFN condition_code_t
 psyco_int16_nonzero_in(PsycoObject *po, vinfo_t *vbase, long offset);
+/* whether the note in the frame's own slot has LE_NOTE_LOOKED
+   (frames.h) */
+EXTERNFN condition_code_t
+psyco_note_looked(PsycoObject *po);
 /* compares the signed 32-bit int at 'offset' in the run-time pointer
    'vbase' with 'value': CC_L if it is below */
 EXTERNFN condition_code_t
