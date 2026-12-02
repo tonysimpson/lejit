@@ -74,12 +74,11 @@ PsycoDict_SetItemC(PsycoObject *po, vinfo_t *vdict, PyObject *key,
      one and passes it to its call alone, so it is never a local, and no
      frame sees it. An empty one is also the dict of f(*a, **k), on the
      value stack from its BUILD_MAP to its call, where nothing runs code.
-   - shaped dicts: a display or a callee's **kwargs whose keys are exact
-     str constants. Its keys tuple is its shape, one object per sequence
-     of keys (shape_of), kept for good, so paths that made the same keys
-     share a block. A read, a store, 'in', get and setdefault with a
-     constant key are done while compiling; anything else makes it real,
-     as for a virtual list. */
+   - shaped dicts: a display whose keys are exact str constants. Its keys tuple
+   is its shape, one object per sequence of keys (shape_of), kept for good, so
+   paths that made the same keys share a block. A read, a store, 'in', get and
+   setdefault with a constant key are done while compiling; anything else makes
+   it real, as for a virtual list. */
 static source_virtual_t psyco_pending_keywords;
 static source_virtual_t psyco_shaped_dict;
 #define iDICT_KEYS FIELDS_TOTAL(DICT_ma_used)
@@ -234,11 +233,13 @@ shape_of(PyObject *keys)
     return shape;
 }
 
-static bool
-is_shaped(vinfo_t *v)
+DEFINEFN
+bool
+PsycoDict_IsShaped(vinfo_t *v)
 {
     return v->source == VirtualTime_New(&psyco_shaped_dict);
 }
+#define is_shaped PsycoDict_IsShaped
 
 /* the exact str constant k is, or NULL */
 static PyObject *
@@ -332,34 +333,6 @@ shaped_value(vinfo_t *v, int e)
 
 DEFINEFN
 vinfo_t *
-PsycoDict_Shaped(PyObject *const *keys, vinfo_t **values, int n)
-{
-    PyObject *t, *shape;
-    int i;
-    if (n > SHAPED_MAX)
-        return NULL;
-    if ((t = PyTuple_New(n)) == NULL) {
-        PyErr_Clear();
-        return NULL;
-    }
-    for (i = 0; i < n; i++) {
-        if (!PyUnicode_CheckExact(keys[i])) {
-            Py_DECREF(t);
-            return NULL;
-        }
-        Py_INCREF(keys[i]);
-        PyTuple_SET_ITEM(t, i, keys[i]);
-    }
-    shape = shape_of(t);
-    Py_DECREF(t);
-    if (shape == NULL)
-        return NULL;
-    /* a callee's **kwargs: made empty, then each name inserted */
-    return dict_virtual(&psyco_shaped_dict, shape, 0, values, SkFlagFixed);
-}
-
-DEFINEFN
-vinfo_t *
 PsycoDict_ShapedDisplay(PsycoObject *po, vinfo_t **keys, vinfo_t **values,
                         int n)
 {
@@ -382,6 +355,8 @@ PsycoDict_ShapedDisplay(PsycoObject *po, vinfo_t **keys, vinfo_t **values,
         vinfo_decref(v, po);
         return NULL;
     }
+    /* like a virtual instance, no Python sees it (pobject.c's walks) */
+    po->pr.instances = 1;
     vinfo_setitem(po, v, iDICT_MADE,
                   vinfo_new(CompileTime_NewSk(sk_new(n, SkFlagFixed))));
     return v;

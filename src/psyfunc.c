@@ -520,15 +520,6 @@ _PsycoEval_EvalCodeWithName(PsycoObject *po, PyObject *_co,
             d = kwdict;
         }
         else {
-            PyObject *names[LE_MAX_KEYWORDS_LEFT];
-            vinfo_t *values[LE_MAX_KEYWORDS_LEFT];
-            for (i = 0; i < nleft; i++) {
-                names[i] = PyTuple_GET_ITEM(kwnames, left[i]);
-                values[i] = kwargs[left[i]];
-            }
-            d = PsycoDict_Shaped(names, values, (int)nleft);
-        }
-        if (d == NULL) {
             d = psyco_generic_call(po, PyDict_New, CfCommonNewRefPyObject, "");
             if (d == NULL) {
                 return -2;

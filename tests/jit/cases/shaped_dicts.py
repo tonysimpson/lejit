@@ -1,7 +1,7 @@
-# Dicts whose keys are exact str constants, made virtually (displays, a
-# callee's **kwargs): constant-key reads, stores, 'in', get and
-# setdefault while compiling, and anything else on the real dict made
-# with CPython's table and order.
+# Dict displays whose keys are exact str constants, made virtually:
+# constant-key reads, stores, 'in', get and setdefault while compiling,
+# and anything else on the real dict made with CPython's table and order.
+# A call that may run Python, which may read the frame, makes it real.
 import sys
 
 
@@ -131,6 +131,19 @@ def freed_in_order(n):
     return log
 
 
+def _peek():
+    return sorted(sys._getframe(1).f_locals)
+
+
+def seen_by_frame_reads(n):
+    out = list()
+    for i in range(n):
+        d = {'x': i}
+        out.append(_peek())
+        out.append(d)
+    return out
+
+
 def aliased(n):
     out = []
     for i in range(n):
@@ -169,6 +182,7 @@ CASES = [
     ('kwargs_callee', [(10,)], {}),
     ('freed_in_order', [(3,)], {}),
     ('aliased', [(3,)], {}),
+    ('seen_by_frame_reads', [(3,)], {}),
     ('merged', [(6,)], {}),
     ('duplicate_keys', [(3,)], {}),
 ]
