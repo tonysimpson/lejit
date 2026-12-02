@@ -30,6 +30,7 @@
 #include "segments.h"
 #include "Python/frames.h"
 #include "idslots.h"
+#include "realsites.h"
 #include <gc.h>
 #include <gc_mark.h>
 #include <pthread.h>
@@ -1675,15 +1676,28 @@ le_compact_real(le_compact_t *c)
 {
     to_fill_t local[FILL_LOCAL], *stack = local;
     Py_ssize_t n = 0, cap = FILL_LOCAL, s;
-    PyObject *r = real_of(c, &stack, &n, &cap);
+    PyObject *r;
+#if LE_REALSITES
+    int quiet = le_realsite_quiet, fresh = !(c->head & LE_COMPACT_TAG);
+    le_realsite_quiet = 0;
+#endif
+    r = real_of(c, &stack, &n, &cap);
     if (r == NULL)
         goto fail;
+#if LE_REALSITES
+    if (fresh && !quiet)
+        le_realsite_runtime(r, "compact", 0);
+#endif
     Py_INCREF(r);
     while (n > 0) {
         le_compact_t *b = stack[--n].c;
         le_layout_t *l = stack[n].layout;
         PyObject *obj = (PyObject *)LE_COMPACT_POINTER(b->head);
         Py_ssize_t i, nset = 0;
+#if LE_REALSITES
+        if (b != c)
+            le_realsite_runtime(obj, "compact", 1);
+#endif
         if (l->tp == &PyList_Type) {
             if (list_fill((le_compact_list_t *)b, l, (PyListObject *)obj,
                           &stack, &n, &cap) < 0) {
@@ -1748,12 +1762,25 @@ fail:
     return NULL;
 }
 
+#if LE_REALSITES
+DEFINEFN PyObject *
+le_compact_real_compiled(void *c)
+{
+    le_realsite_quiet = 1;
+    return le_compact_real((le_compact_t *)c);
+}
+#endif
+
 DEFINEFN PyObject *
 le_compact_real_own(le_compact_t *c, long alone)
 {
     size_t first = mine != NULL ? mine->nmade : 0, i, kept = first;
     bool unread = alone && le_compact_holds == 0;
-    PyObject *r = le_compact_real(c);
+    PyObject *r;
+#if LE_REALSITES
+    le_realsite_quiet = 1;
+#endif
+    r = le_compact_real(c);
     if (r == NULL)
         return NULL;
     if (unread && mine != NULL) {

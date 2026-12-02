@@ -20,6 +20,7 @@
 #include "Objects/plistobject.h"
 #include "Objects/pobject.h"
 #include "initialize.h"
+#include "realsites.h"
 
 static void
 psyco_note_call_site(PsycoObject *po, int lasti);
@@ -237,6 +238,9 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
         !PsycoList_ForcePieces(po, NULL))
         return NULL;
 
+#if LE_REALSITES
+    psyco_realsite_c_function = c_function;
+#endif
     for (count = 0; arguments[count]; count++) {
         long arg;
         char tag;
@@ -319,6 +323,9 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
         args[count] = arg;
         argtags[count] = tag;
     }
+#if LE_REALSITES
+    psyco_realsite_c_function = NULL;
+#endif
     /* The arguments are made real above, with what they reach. The
        frame's other instances stay compact across the call, held, as
        across a compiled call (PsycoInstance_MakeCompact): no real object
