@@ -383,7 +383,8 @@ record_face(le_gen_record_t *r, PyFunctionObject *func)
     le_frame_t *f = le_record_frame(r);
     PyGenObject *gen;
 #if LE_GEN_SEGMENTS
-    le_gen_seg_spill((PyObject *)r);
+    if (r->gi_origin_or_finalizer != NULL) /* it may hold a segment */
+        le_gen_seg_spill((PyObject *)r);
 #endif
     if (r->gi_frame_state < FRAME_CLEARED) {
         LE_STAT(le_stat_gen_records[1]++);
@@ -510,7 +511,8 @@ record_close(le_gen_record_t *r)
     le_frame_t *f = le_record_frame(r);
     PyObject *code;
 #if LE_GEN_SEGMENTS
-    le_gen_seg_spill((PyObject *)r);
+    if (r->gi_origin_or_finalizer != NULL) /* it may hold a segment */
+        le_gen_seg_spill((PyObject *)r);
 #endif
     if (r->gi_frame_state == FRAME_CREATED) {
         r->gi_frame_state = FRAME_CLEARED;
