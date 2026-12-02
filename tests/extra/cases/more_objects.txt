@@ -25,6 +25,7 @@ gen_doubles.arith                                  3.7,3.8,3.9,3.10             
 gen_doubles.as_float                               3.7,3.8,3.9,3.10                   not looked at yet
 gen_doubles.int_float                              3.8,3.9,3.10                       not looked at yet
 gen_doubles.math1                                  3.7,3.8,3.9,3.10                   not looked at yet
+gen_resumes.threads                                3.7,3.8,3.9,3.10                   a repeat list of a raw int, yielded through next(), boxes the int again where the generator's frame already holds one
 generated_opcodes2.cell_deletes                    3.10                               not looked at yet
 generated_opcodes2.from_imports                    3.7,3.8,3.9,3.10                   not looked at yet
 generated_opcodes2.imports                         3.7,3.8,3.9,3.10                   not looked at yet
