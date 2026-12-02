@@ -233,6 +233,9 @@ struct locals_map_s {
        frame the record is for, known only at run time (the callee's, or
        for an own map the inlined frame's) */
     int func;
+    /* a note's: the frame holds its compact blocks across the call unmarked,
+       and tests LE_NOTE_LOOKED after it (codegen.c:generic_call) */
+    int lazy;
     long items[1];
 };
 
@@ -293,10 +296,14 @@ psyco_inlined_maps(PsycoObject *po, stack_frame_info_t *rec, int lasti,
 EXTERNVAR struct locals_map_s **psyco_locals_maps;
 EXTERNFN bool
 psyco_locals_map_reads(vinfo_t *vi, int level);
+/* Set in a note by a reader of the frame's locals that marked its compact
+   blocks held (frames.c:slot_locals); compiled code tests it after the
+   call (codegen.c:generic_call). The next note clears it. */
+#define LE_NOTE_LOOKED ((long)1 << 62)
 PSY_INLINE struct locals_map_s *
 psyco_note_map(long note)
 {
-    return psyco_locals_maps[note >> 1];
+    return psyco_locals_maps[(note & ~LE_NOTE_LOOKED) >> 1];
 }
 
 PSY_INLINE stack_frame_info_t *

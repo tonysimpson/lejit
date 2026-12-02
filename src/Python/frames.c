@@ -65,6 +65,7 @@
 #include "genrecord.h"
 #include "../Objects/pfuncobject.h"
 #include "../Objects/pobject.h"
+#include "../compact.h"
 #include "../codemanager.h"
 #include "../vcompiler.h"
 #include "pyver.h"
@@ -1019,6 +1020,8 @@ slot_locals(stack_frame_info_t **slot, PyCodeObject *co, PyObject **values,
     PyObject *t, *val, *tb;
     long *p, regs[REG_TOTAL], *pregs = NULL;
     char *data;
+    vinfo_t **vis;
+    bool note = false, looked = false;
     int i, n = n_locals_plus(co);
     if (own) {
         stack_frame_info_t *in;
@@ -1041,6 +1044,7 @@ slot_locals(stack_frame_info_t **slot, PyCodeObject *co, PyObject **values,
         if (map->nvalues != n || !slot_at_call(slot, map, regs))
             return false;
         pregs = regs;
+        note = true;
     }
     else if (rec != NULL) {
         map = rec->back_locals;
@@ -1057,10 +1061,26 @@ slot_locals(stack_frame_info_t **slot, PyCodeObject *co, PyObject **values,
     else
         return false;
     data = (char *)slot - map->below;
+    vis = PyMem_Malloc((n + 1) * sizeof(*vis));
+    if (vis == NULL)
+        return false;
     p = map->items;
+    for (i = 0; i < n; i++) {
+        vis[i] = lm_vinfo(&p, pregs, map->below);
+        looked |= PsycoInstance_DirectHold(vis[i], data);
+    }
+    /* every block marked before any is made real, so that making one real
+       can't forget another the frame holds; one the frame holds only on its
+       value stack, which the map doesn't give, is kept as a slot refers to
+       it (compact.c:le_compact_forget). The frame's code takes up after its
+       call those made real, and the count (codegen.c:generic_call). */
+    if (looked && note && map->lazy && ((long)*slot & LE_NOTE_LOOKED) == 0) {
+        *slot = (stack_frame_info_t *)((long)*slot | LE_NOTE_LOOKED);
+        le_compact_link_holds++;
+    }
     PyErr_Fetch(&t, &val, &tb);
     for (i = 0; i < n; i++) {
-        vinfo_t *vi = lm_vinfo(&p, pregs, map->below);
+        vinfo_t *vi = vis[i];
         values[i] = NULL;
         if (vi == NULL)
             continue;
@@ -1072,6 +1092,7 @@ slot_locals(stack_frame_info_t **slot, PyCodeObject *co, PyObject **values,
             Py_CLEAR(values[i]);
     }
     PyErr_Restore(t, val, tb);
+    PyMem_Free(vis);
     return true;
 }
 

@@ -4359,6 +4359,51 @@ PsycoInstance_Release(PsycoObject *po, vinfo_array_t *blocks)
     array_delete(blocks, po);
 }
 
+static void
+cimpl_link_holds_dec(void)
+{
+    le_compact_link_holds--;
+}
+
+DEFINEFN
+bool
+PsycoInstance_Unmark(PsycoObject *po)
+{
+    PsycoInstance_Release(po, hold_blocks(po, NullArray, true));
+    return psyco_generic_call(po, cimpl_link_holds_dec,
+                              CfNoPython | CfNoReturnValue, "") != NULL;
+}
+
+DEFINEFN
+bool
+PsycoInstance_HasCompact(vinfo_t *v)
+{
+    return other_compact_in(v, NULL, NULL, 0);
+}
+
+DEFINEFN
+bool
+PsycoInstance_DirectHold(vinfo_t *v, char *data)
+{
+    bool any = false;
+    int i;
+    if (v == NULL)
+        return false;
+    if (PsycoInstance_IsCompact(v)) {
+        le_compact_t *c = (le_compact_t *)direct_read_vinfo(
+            v->array->items[iCOMPACT_BLOCK], data);
+        if (c == NULL)
+            return false;
+        c->head |= LE_COMPACT_HELD;
+        return true;
+    }
+    if (!is_virtualtime(v->source))
+        return false;
+    for (i = 0; i < v->array->count; i++)
+        any |= PsycoInstance_DirectHold(v->array->items[i], data);
+    return any;
+}
+
 static bool
 given_walk(PsycoObject *po, vinfo_array_t *a, int depth)
 {
