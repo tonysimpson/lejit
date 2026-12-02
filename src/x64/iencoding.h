@@ -671,6 +671,30 @@ psyco_write_far_jump(code_t *code, code_t *target);
         WRITE_1(0x25);               \
         WRITE_32BIT(_fs_o);          \
     } while (0)
+/* stores at 'o' from the thread pointer */
+/* @asm: mov qword ptr fs:[0{o:d32}], {r} */
+#define MOV_FS_R(o, r)               \
+    do {                             \
+        long _fs_o = (o);            \
+        WRITE_1(0x64);               \
+        REX_ENCODING(true, r, 0, 0); \
+        WRITE_1(0x89);               \
+        MODRM_ENCODING(0, r, 4);     \
+        WRITE_1(0x25);               \
+        WRITE_32BIT(_fs_o);          \
+    } while (0)
+/* @asm: mov qword ptr fs:[0{o:d32}], {i:i32} */
+#define MOV_FS_I32(o, i)    \
+    do {                    \
+        long _fs_o = (o);   \
+        WRITE_1(0x64);      \
+        WRITE_1(0x48);      \
+        WRITE_1(0xC7);      \
+        WRITE_1(0x04);      \
+        WRITE_1(0x25);      \
+        WRITE_32BIT(_fs_o); \
+        WRITE_32BIT(i);     \
+    } while (0)
 /* @asm: xor {r}, qword ptr [rip{o:d32}] */
 #define XOR_R_RIP(r, o)                            \
     do {                                           \
@@ -890,14 +914,14 @@ psyco_clobber_xmm(code_t *code);
 #define CALL_END_HERE() (po->call_end = code)
 #endif
 /* @asm: call {r} */
-#define CALL_R(r)                                          \
+#define CALL_R_HERE(r)                                     \
     do {                                                   \
         extra_assert(psyco_xmm_may_call(po));              \
         le_trace_call_reg((code_t *)(code), r);            \
         DIRECT_ENCODING(false, 1, 0xFF, 0, 0, 0xD0, 0, r); \
         CLOBBER_XMM_AFTER_CALL();                          \
     } while (0)
-#define CALL_I(i)                                          \
+#define CALL_I_HERE(i)                                     \
     do {                                                   \
         long jump_amount;                                  \
         extra_assert(psyco_xmm_may_call(po));              \
@@ -914,9 +938,40 @@ psyco_clobber_xmm(code_t *code);
             MOV_R_I(REG_TRANSIENT_1, i);                   \
             if (code - _call_mov == 10)                    \
                 le_reloc_note(code - 8, LE_RELOC_WORD, 0); \
-            CALL_R(REG_TRANSIENT_1);                       \
+            CALL_R_HERE(REG_TRANSIENT_1);                  \
         }                                                  \
     } while (0)
+/* Code compiled for a stack segment (pycheader.h: INDEX_LOC_SEGMENT)
+   makes each C call on the thread's own stack: the stack pointer moves
+   below the word segments.h:le_seg_c_sp_at names, which is 0 while the
+   call runs, and the 'nwords' stack arguments are copied there. The call
+   and its return stay a pair, as the return-address predictor needs.
+   Changes R10 or R11, whichever the call's target isn't in. Calls of
+   compiled code don't switch (CALL_I_HERE, CALL_R_HERE). */
+#define LE_SWITCHES_C(po)                       \
+    ((po)->vlocals.count > INDEX_LOC_SEGMENT && \
+     (po)->vlocals.items[INDEX_LOC_SEGMENT] != NULL)
+EXTERNFN code_t *
+psyco_c_stack_enter(code_t *code, reg_t scratch, int nwords);
+EXTERNFN code_t *
+psyco_c_stack_leave(code_t *code, reg_t scratch, int nwords);
+#define CALL_SWITCHING(target_reg, nwords, call)                         \
+    do {                                                                 \
+        if (LE_SWITCHES_C(po)) {                                         \
+            reg_t _cs_scratch =                                          \
+                (target_reg) == REG_X64_R11 ? REG_X64_R10 : REG_X64_R11; \
+            code = psyco_c_stack_enter(code, _cs_scratch, nwords);       \
+            call;                                                        \
+            CALL_END_HERE();                                             \
+            code = psyco_c_stack_leave(code, _cs_scratch, nwords);       \
+        }                                                                \
+        else                                                             \
+            call;                                                        \
+    } while (0)
+#define CALL_R_N(r, nwords) CALL_SWITCHING(r, nwords, CALL_R_HERE(r))
+#define CALL_I_N(i, nwords) CALL_SWITCHING(REG_NONE, nwords, CALL_I_HERE(i))
+#define CALL_R(r) CALL_R_N(r, 0)
+#define CALL_I(i) CALL_I_N(i, 0)
 /* @asm: add qword ptr [{rm}], {i:i8} */
 #define ADD_A_I8(rm, i)                               \
     INDIRECT_ENCODING(true, 1, 0x83, 0, 0, 0, 0, rm); \
@@ -1536,7 +1591,7 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
 #define END_CALL_R(r)                                                    \
     do {                                                                 \
         extra_assert(_last_arg_index == 0); /* every argument was set */ \
-        CALL_R(r);                                                       \
+        CALL_R_N(r, _args_depth / (int)sizeof(long));                    \
         STACK_CORRECTION(_initial_stack_depth - po->stack_depth);        \
         po->stack_depth = _initial_stack_depth;                          \
         (void)_last_arg_index; /* read only by extra_assert */           \
@@ -1546,8 +1601,9 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
 #define END_CALL_I(immed)                                                \
     do {                                                                 \
         extra_assert(_last_arg_index == 0); /* every argument was set */ \
-        CALL_I(immed);                                                   \
-        CALL_END_HERE();                                                 \
+        CALL_I_N(immed, _args_depth / (int)sizeof(long));                \
+        if (!LE_SWITCHES_C(po))                                          \
+            CALL_END_HERE();                                             \
         STACK_CORRECTION(_initial_stack_depth - po->stack_depth);        \
         po->stack_depth = _initial_stack_depth;                          \
         (void)_last_arg_index; /* read only by extra_assert */           \
@@ -1569,10 +1625,11 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
     do {                                                                 \
         extra_assert(_last_arg_index == 0); /* every argument was set */ \
         if ((immed) != NULL)                                             \
-            CALL_I(immed);                                               \
+            CALL_I_N(immed, _args_depth / (int)sizeof(long));            \
         else                                                             \
-            CALL_R(r);                                                   \
-        po->call_end = code;                                             \
+            CALL_R_N(r, _args_depth / (int)sizeof(long));                \
+        if (!LE_SWITCHES_C(po))                                          \
+            po->call_end = code;                                         \
         STACK_CORRECTION(_initial_stack_depth - po->stack_depth);        \
         po->stack_depth = _initial_stack_depth;                          \
         (void)_last_arg_index; /* read only by extra_assert */           \

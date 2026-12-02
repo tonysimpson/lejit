@@ -42,7 +42,13 @@
 /* a frame given no compact instance: its mark
    (Objects/pobject.c:PsycoRegion_New), else NULL */
 #define INDEX_LOC_REGION 4
-#define INDEX_LOC_LOCALS_PLUS 5 /* start of local variables + stack */
+/* a known 1 where the frame's machine frame runs on a stack segment,
+   where each C call is made on the thread's own stack (x64/iencoding.h:
+   LE_SWITCHES_C), else NULL: code compiled for each never joins the
+   other's. A callee's frame, inlined or called directly, takes its
+   caller's (psyfunc.c:fncall_bind). */
+#define INDEX_LOC_SEGMENT 5
+#define INDEX_LOC_LOCALS_PLUS 6 /* start of local variables + stack */
 
 /* LOC_INLINING's array, while a frame is inlined: the parent's code
    object, position and code serial (psyfunc.c:psyco_save_inline_po), the
@@ -150,6 +156,7 @@
 #define LOC_INLINING (po->vlocals.items[INDEX_LOC_INLINING])
 #define LOC_BUILTINS (po->vlocals.items[INDEX_LOC_BUILTINS])
 #define LOC_REGION (po->vlocals.items[INDEX_LOC_REGION])
+#define LOC_SEGMENT (po->vlocals.items[INDEX_LOC_SEGMENT])
 #define LOC_LOCALS_PLUS (po->vlocals.items + INDEX_LOC_LOCALS_PLUS)
 
 /* a try or loop block of the code being compiled */

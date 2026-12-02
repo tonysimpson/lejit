@@ -581,6 +581,7 @@ run_register(FrameRuntime *fr, le_frame_t *f, le_frame_t *back,
     }
     if (fr->next == NULL && !runs_listed) {
         runs_list();
+        le_signal_stack_init();
 #if LE_STACK_SEGMENTS
         le_stack_init();
 #endif
@@ -900,8 +901,16 @@ runs_unwind(stack_frame_info_t **roots[], stack_frame_info_t **inners[], int n,
             if (steps > 4096 || unw_step(&c) <= 0)
                 return i;
         }
-        if (unw_get_reg(&c, UNW_X86_64_RSP, &sp) < 0 ||
-            sp >= (unw_word_t)inners[i] || (unw_word_t)inners[i] - sp > 65536)
+        if (unw_get_reg(&c, UNW_X86_64_RSP, &sp) < 0)
+            return i;
+        /* a call from a stack segment ran on the thread's stack, and the
+           word above its return says where on the segment it was made
+           (x64/iencoding.c:psyco_c_stack_enter) */
+        if ((sp >= (unw_word_t)inners[i] ||
+             (unw_word_t)inners[i] - sp > 65536) &&
+            psyco_in_code_regions((void *)ip))
+            sp = ((unw_word_t *)sp)[1];
+        if (sp >= (unw_word_t)inners[i] || (unw_word_t)inners[i] - sp > 65536)
             return i;
         ips[i] = (code_t *)ip;
         if (i == n - 1) {

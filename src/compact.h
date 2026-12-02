@@ -238,6 +238,12 @@ EXTERNVAR long le_compact_link_holds;
 EXTERNVAR uintptr_t le_compact_seq;
 EXTERNFN void
 le_compact_region_free(uintptr_t mark);
+#if ALL_CHECKS
+/* the collector scans [lo, hi) as roots from now on ('on'), or no more:
+   a stack segment while a test runs compiled code on it */
+EXTERNFN void
+le_compact_scan_range(char *lo, char *hi, bool on);
+#endif
 
 EXTERNFN le_layout_t *
 le_layout(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
