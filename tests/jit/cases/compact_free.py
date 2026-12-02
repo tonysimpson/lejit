@@ -267,6 +267,25 @@ def item_outlives_its_list(n):
     return total
 
 
+def found_in(c):
+    return [('a', 1), ('t', (c, 2))]
+
+
+def found(key, whole):
+    # the list goes with its iterator, popped before the return, while the
+    # inner tuple read through an item of it is still a local's
+    for k, v in found_in(key):
+        if k == 't':
+            if whole:
+                return v
+            break
+    return k
+
+
+def item_of_item_outlives_its_list(n):
+    return [(found(i, True), found(i, False)) for i in range(n)]
+
+
 class Raw:
     pass
 
@@ -370,6 +389,7 @@ CASES = [
     ('kept_by_c', "[(20,)]", {}),
     ('cycles', "[(20,)]", {}),
     ('item_outlives_its_list', "[(20,)]", {}),
+    ('item_of_item_outlives_its_list', "[(20,)]", {}),
     ('returned_as_given', "[(50,)]", {}),
     ('cycles_counted', "[(50,)]", {}),
     ('cycle_counted_exactly', "[()]", {}),

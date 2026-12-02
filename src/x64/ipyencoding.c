@@ -192,19 +192,17 @@ free_list_count_add(code_t *code, const le_free_list_t *fl, reg_t t, int by)
     return code;
 }
 
-/*   cmp qword [le_compact_pending], 0; jne SLOW
-     t = this thread's list (fs); test t, t; jz SLOW
-     RG = [kept + size]; test RG, RG; jz SLOW
-     rax = [t + count]; cmp [t + room], rax; je SLOW
+/*   RG = [kept + size]; test RG, RG; jz SLOW
+     t = the list; rax = [t + count]; cmp [t + limit], rax; je SLOW
      [kept + size] = [RG + meta]; [t + count] = rax + 1
-     [[t + blocks] + 8 * rax] = ~RG; [RG + head] = layout | rax << index
-     [RG + meta] = ++le_compact_seq << count bits; jmp DONE
+     [[t + blocks] + 8 * rax] = RG; [RG + head] = layout | rax << index
+     [RG + meta] = 1 (the count, the maker's); jmp DONE
    SLOW: (live XMM saved) call le_compact_new(layout); RG = rax
    DONE: test RG, RG
    This is le_compact_new's path for a block of a layout with no ops when
-   one of its size is kept and no free of compiled code's waits to be
-   taken off a list. Checked builds always call le_compact_new, which
-   checks the block it reuses. */
+   one of its size is kept. A block reused so holds what it held when it
+   was freed: the caller writes every word. Checked builds always call
+   le_compact_new, which checks the block it reuses. */
 DEFINEFN vinfo_t *
 psyco_compact_new(PsycoObject *po, le_layout_t *layout)
 {
@@ -215,8 +213,7 @@ psyco_compact_new(PsycoObject *po, le_layout_t *layout)
     int xmm_live, xmm_area = 0;
     vinfo_t *v;
     reg_t rg, t = REG_TRANSIENT_1, kept = REG_TRANSIENT_2;
-    code_t *pending = NULL, *threadless = NULL, *empty = NULL, *full = NULL;
-    code_t *done = NULL;
+    code_t *empty = NULL, *full = NULL, *done = NULL;
     if (!is_respawning(po) && po->codelimit - po->code < 256)
         PsycoObject_EmergencyCodeRoom(po);
     BEGIN_CODE
@@ -231,40 +228,26 @@ psyco_compact_new(PsycoObject *po, le_layout_t *layout)
     NEED_FREE_REG(rg); /* callee-saved: the call keeps it */
     xmm_live = xmm_live_count(po);
     if (inline_path) {
-        MOV_R_I(t, (long)&le_compact_pending);
-        CMP_I8_A(0, t);
-        code = near_jump(code, CC_NE, &pending);
-        MOV_R_FS(t, le_compact_mine_at());
-        TEST_R_R(t, t);
-        code = near_jump(code, CC_E, &threadless);
         MOV_R_I(kept, (long)&le_compact_free_blocks[size]);
         MOV_R_A(rg, kept);
         TEST_R_R(rg, rg);
         code = short_jump(code, CC_E, &empty);
-        MOV_R_O8(REG_X64_RAX, t, LE_THREAD_NBLOCKS);
-        CMP_R_O8(REG_X64_RAX, t, LE_THREAD_CAP);
+        MOV_R_I(t, (long)&le_compact_blocks);
+        MOV_R_O8(REG_X64_RAX, t, offsetof(le_block_list_t, nblocks));
+        CMP_R_O8(REG_X64_RAX, t, offsetof(le_block_list_t, limit));
         code = short_jump(code, CC_E, &full);
         MOV_R_O8(REG_X64_RCX, rg, offsetof(le_compact_t, meta));
         MOV_A_R(kept, REG_X64_RCX);
         LEA_R_O(REG_X64_RCX, REG_X64_RAX, 1);
-        MOV_O_R(t, LE_THREAD_NBLOCKS, REG_X64_RCX);
-        MOV_R_A(t, t);
-        MOV_R_I(REG_X64_RCX, -1);
-        XOR_R_R(REG_X64_RCX, rg);
-        MOV_X8_R(t, 0, REG_X64_RAX, 8, REG_X64_RCX);
+        MOV_O_R(t, offsetof(le_block_list_t, nblocks), REG_X64_RCX);
+        MOV_R_A(t, t); /* blocks is the first word */
+        MOV_X8_R(t, 0, REG_X64_RAX, 8, rg);
         SHIFT_LEFT_BY(REG_X64_RAX, LE_INDEX_SHIFT);
         MOV_R_I(REG_X64_RCX, (long)layout);
         OR_R_R(REG_X64_RAX, REG_X64_RCX);
         MOV_A_R(rg, REG_X64_RAX);
-        MOV_R_I(t, (long)&le_compact_seq);
-        MOV_R_A(REG_X64_RAX, t);
-        ADD_R_I8(REG_X64_RAX, 1);
-        MOV_A_R(t, REG_X64_RAX);
-        SHIFT_LEFT_BY(REG_X64_RAX, LE_COUNT_BITS);
-        MOV_O_R(rg, offsetof(le_compact_t, meta), REG_X64_RAX);
+        MOV_O_I32(rg, offsetof(le_compact_t, meta), 1);
         code = near_jump(code, CC_ALWAYS_TRUE, &done);
-        psyco_near_land(code, pending);
-        psyco_near_land(code, threadless);
         short_jump_land(code, empty);
         short_jump_land(code, full);
     }
@@ -286,78 +269,6 @@ psyco_compact_new(PsycoObject *po, le_layout_t *layout)
     v = vinfo_new(RunTime_New(rg, false, false));
     REG_NUMBER(po, rg) = v;
     return v;
-}
-
-/*   t = this thread's list (fs); test t, t; jz PEND
-     rax = index in [RG + head]; cmp [t + count], rax; jbe PEND
-     w = [t + blocks]; cmp [w + 8 * rax], ~RG; jne PEND
-     [w + 8 * rax] = hole; [t + count] = rax where it was the last
-     [RG + head] = tomb; its slots 0; [RG + meta] = [kept + size];
-     [kept + size] = RG; jmp DONE
-   PEND: [RG + meta] |= size; head's low half = tomb;
-     [RG + slot 0] = le_compact_pending; le_compact_pending = RG
-   DONE:
-   Block RG of 'layout', its count 0, its references dropped or passed
-   on by the caller, freed: kept for
-   reuse at once where it is on this thread's list, as compact.c's unlist
-   does but taking off only the last hole; else put on
-   le_compact_pending for C to take off its list. */
-DEFINEFN void
-psyco_compact_free_raw(PsycoObject *po, vinfo_t *block, le_layout_t *layout)
-{
-    size_t size = 2 + (size_t)(layout->nslots + layout->reserved), s;
-    reg_t rg, t = REG_TRANSIENT_1, w = REG_TRANSIENT_2;
-    code_t *threadless, *beyond, *elsewhere, *inner, *done;
-    extra_assert(size < LE_FREE_SIZES);
-    if (!is_respawning(po) && po->codelimit - po->code < 256 + 8 * (long)size)
-        PsycoObject_EmergencyCodeRoom(po);
-    BEGIN_CODE
-    NEED_CC();
-    NEED_REGISTER(REG_X64_RAX);
-    NEED_REGISTER(REG_X64_RCX);
-    RTVINFO_IN_REG(block);
-    rg = RUNTIME_REG(block);
-    MOV_R_FS(t, le_compact_mine_at());
-    TEST_R_R(t, t);
-    code = near_jump(code, CC_E, &threadless);
-    MOV_R_A(REG_X64_RAX, rg);
-    SHIFT_RIGHT_BY(REG_X64_RAX, LE_INDEX_SHIFT);
-    MOV_R_I(REG_X64_RCX, (long)(LE_INDEX_MASK >> LE_INDEX_SHIFT));
-    AND_R_R(REG_X64_RAX, REG_X64_RCX);
-    CMP_R_O8(REG_X64_RAX, t, LE_THREAD_NBLOCKS);
-    code = near_jump(code, CC_uLE, &beyond);
-    MOV_R_O8(w, t, LE_THREAD_BLOCKS);
-    MOV_R_I(REG_X64_RCX, -1);
-    XOR_R_R(REG_X64_RCX, rg);
-    CMP_R_X8(REG_X64_RCX, w, 0, REG_X64_RAX, 8);
-    code = near_jump(code, CC_NE, &elsewhere);
-    MOV_R_I(REG_X64_RCX, -1);
-    MOV_X8_R(w, 0, REG_X64_RAX, 8, REG_X64_RCX);
-    LEA_R_O(REG_X64_RCX, REG_X64_RAX, 1);
-    CMP_R_O8(REG_X64_RCX, t, LE_THREAD_NBLOCKS);
-    code = short_jump(code, CC_NE, &inner);
-    MOV_O_R(t, LE_THREAD_NBLOCKS, REG_X64_RAX);
-    short_jump_land(code, inner);
-    MOV_O_I32(rg, offsetof(le_compact_t, head), (long)LE_COMPACT_TOMB);
-    for (s = 0; s < size - 2; s++)
-        MOV_O_I32(rg, offsetof(le_compact_t, slots) + 8 * s, 0);
-    MOV_R_I(w, (long)&le_compact_free_blocks[size]);
-    MOV_R_A(REG_X64_RCX, w);
-    MOV_O_R(rg, offsetof(le_compact_t, meta), REG_X64_RCX);
-    MOV_A_R(w, rg);
-    code = near_jump(code, CC_ALWAYS_TRUE, &done);
-    psyco_near_land(code, threadless);
-    psyco_near_land(code, beyond);
-    psyco_near_land(code, elsewhere);
-    OR_O_I8(rg, offsetof(le_compact_t, meta), (long)size);
-    MOV_R_I(REG_X64_RCX, (long)LE_COMPACT_TOMB);
-    MOV_DO_R(rg, offsetof(le_compact_t, head), REG_X64_RCX);
-    MOV_R_I(w, (long)&le_compact_pending);
-    MOV_R_A(REG_X64_RCX, w);
-    MOV_O_R(rg, offsetof(le_compact_t, slots), REG_X64_RCX);
-    MOV_A_R(w, rg);
-    psyco_near_land(code, done);
-    END_CODE
 }
 
 /*   [type unknown] cmp [RG + ob_type], type; jne GENERIC
@@ -728,6 +639,30 @@ decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg,
 #if LE_HAS_IMMORTAL_OBJECTS
     END_JUMP_OF(1);
 #endif
+    return code;
+}
+
+DEFINEFN
+code_t *
+block_decref_calling(code_t *code, PsycoObject *po, reg_t rg)
+{
+    char xmm_call = po->xmm_call;
+    int xmm_area = 0;
+    extra_assert(offsetof(le_compact_t, meta) == BLOCK_META_OFFSET);
+    NEED_CC_REG(rg);
+    SUB_O8_I8(rg, BLOCK_META_OFFSET, 1);
+    BEGIN_COND_JUMP_OF(0, CC_NE, true);
+    if (xmm_live_count(po) > 0) {
+        code = xmm_save_live(po, code, &xmm_area);
+        po->xmm_call = XMM_CALL_KEPT;
+    }
+    BEGIN_CALL(1);
+    CALL_SET_ARG_FROM_REG(rg, 0);
+    END_CALL_I(le_compact_free);
+    if (xmm_area > 0)
+        code = xmm_restore_live(po, code, xmm_area);
+    po->xmm_call = xmm_call;
+    END_JUMP_OF(0);
     return code;
 }
 

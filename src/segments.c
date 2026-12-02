@@ -231,9 +231,7 @@ le_segment_test_call(void (*fn)(void *), void *arg, char *base, char *top)
     /* below le_switch_call's own frame */
     seg_c_sp = (sp - 64) & ~(uintptr_t)15;
     seg_low = (uintptr_t)base + 16384;
-    le_compact_scan_range(base, top, true);
     le_switch_call(arg, fn, top);
-    le_compact_scan_range(base, top, false);
     seg_c_sp = c_sp;
     seg_low = low;
     test_segments = here.next;

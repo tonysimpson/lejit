@@ -191,24 +191,6 @@ if not FALLBACK and \
     with open(stamp, 'w') as f:
         f.write(config)
 processor_dir = os.path.join('./src', PROCESSOR or '')
-# The Boehm-Demers-Weiser collector, for the compact heap (src/compact.c):
-# a release, unchanged, built as a static library linked into the module.
-# Without threads (only the thread running compiled code holds compact
-# objects), without reading GC_* environment variables, and taking its
-# memory with mmap, never sbrk, which the C library's malloc uses.
-BDWGC = os.path.join('vendor', 'bdwgc')
-bdwgc_lib = ('lejit_bdwgc', {
-    'sources': [os.path.join(BDWGC, 'extra', 'gc.c')],
-    'include_dirs': [os.path.join(BDWGC, 'include')],
-    'macros': [('NO_EXECUTE_PERMISSION', None), ('USE_MMAP', None),
-               ('USE_MUNMAP', None), ('NO_GETENV', None),
-               ('GC_DISABLE_INCREMENTAL', None), ('NO_DEBUGGING', None),
-               ('DONT_USE_ATEXIT', None), ('ALL_INTERIOR_POINTERS', None),
-               # its larger clearing of the stack assumes the one thread
-               # it was started on
-               ('ALWAYS_SMALL_CLEAR_STACK', None)],
-    'cflags': ['-O2', '-fvisibility=hidden', '-w'],
-})
 HERE = os.path.dirname(os.path.abspath(__file__))
 # the files of tools/features lejit.runtime_features runs: check.py and the
 # detectors it calls
@@ -232,9 +214,6 @@ class build_ext_generated(build_ext):
         self.compile_commands = None
 
     def run(self):
-        # the static libraries first: build_ext alone doesn't build them
-        if self.distribution.has_c_libraries():
-            self.run_command('build_clib')
         # "file.h" looks next to the includer first: an old copy there
         # would win over the fresh one
         old = glob.glob(os.path.join(HERE, 'src', '**', '*_gen.h'), recursive=True)
@@ -321,10 +300,8 @@ else:
                                extra_compile_args = extra_compile_args,
                                extra_link_args = extra_link_args,
                                define_macros = macros,
-                               include_dirs = [processor_dir,
-                                               os.path.join(BDWGC, 'include')],
+                               include_dirs = [processor_dir],
                                libraries = ['ffi', 'unwind'],
         )],
-        libraries=[bdwgc_lib],
         cmdclass={'build_ext': build_ext_generated},
     )

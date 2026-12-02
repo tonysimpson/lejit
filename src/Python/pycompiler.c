@@ -5456,6 +5456,11 @@ compute_and_raise_exception(PsycoObject *po)
            compute and raise the exception now. */
         char args[4];
         args[3] = 0;
+        /* given to C: real first, so each reference given is an object's */
+        if ((po->pr.tb != NULL && !compute_vinfo(po->pr.tb, po)) ||
+            (po->pr.val != NULL && !compute_vinfo(po->pr.val, po)) ||
+            !compute_vinfo(po->pr.exc, po))
+            return false;
         if (po->pr.tb == NULL)
             args[2] = 'l';
         else {
@@ -5694,7 +5699,6 @@ frame_cell_at(PsycoObject *po, vinfo_t **pp)
            le_code_local_is_cell(po->pr.co, (int)k) &&
            is_runtime((*pp)->source) && !has_rtref((*pp)->source);
 }
-#endif
 
 /* whether releasing v runs code: it is not a constant or a borrowed
    run-time value */
@@ -5704,6 +5708,7 @@ released_at_run_time(vinfo_t *v)
     return v != NULL && !is_compiletime(v->source) &&
            (!is_runtime(v->source) || has_rtref(v->source));
 }
+#endif
 
 static code_t *
 exit_function(PsycoObject *po)
@@ -5724,6 +5729,10 @@ exit_function(PsycoObject *po)
     if (!end_flush(po))
         return NULL;
     if (mode == GENEXPR_RESUMABLE && !gen_locals_end(po))
+        return NULL;
+    /* a block read from another goes when its own last holder does, not
+       its holder's */
+    if (po->pr.instances && !PsycoCompact_OwnBorrowed(po, NULL))
         return NULL;
     /* clear the locals, first to last as frame_dealloc does (finalisers run
        in that order), then the stack; where FRAME_CLEARED_LAST_FIRST, the
@@ -5770,14 +5779,6 @@ exit_function(PsycoObject *po)
                                (long)(pp - locals_plus), *pp) == NULL)
             return NULL;
 #endif
-        /* blocks dropped by the locals already gone go before a release
-           that may run Python, as CPython's would have; not where the value
-           returned or raised may hold one, which Flush doesn't see */
-        if (po->pr.ndropped && released_at_run_time(*pp) &&
-            !PsycoInstance_HasCompact(po->pr.val) &&
-            !PsycoInstance_HasCompact(po->pr.exc) &&
-            !PsycoInstance_HasCompact(po->pr.tb) && !PsycoInstance_Flush(po))
-            return NULL;
         if (*pp != NULL) {
             vinfo_decref(*pp, po);
             *pp = NULL;
@@ -5794,9 +5795,9 @@ exit_function(PsycoObject *po)
         !is_runtime(po->pr.val->source) &&
         (pattern = psyco_vret_prepare(po, po->pr.val)) != 0) {
         /* returned virtual: no one has seen it, so it is made only where
-           something needs the object (x64/iencoding.c); one holding a
-           compact instance keeps this frame's blocks for the caller. A
-           constant is returned as one too, for the caller to know. */
+           something needs the object (x64/iencoding.c); a compact
+           instance's block goes with its count. A constant is returned as
+           one too, for the caller to know. */
         if (pattern < 0)
             return NULL;
         retsource = CompileTime_New(pattern);
@@ -5813,9 +5814,6 @@ exit_function(PsycoObject *po)
             array_delete(retval->array, po);
             retval->array = NullArray;
         }
-        /* the blocks made under this frame are dead */
-        if (!PsycoRegion_Free(po))
-            return NULL;
         retsource = retval->source;
     }
     else {
@@ -5828,8 +5826,6 @@ exit_function(PsycoObject *po)
         if (mode != 0 && mode != GENEXPR_RESUMABLE &&
             !psyco_generic_call(po, cimpl_generator_stop, CfNoReturnValue, "l",
                                 (long)(mode == GENEXPR_DIRECT)))
-            return NULL;
-        if (!PsycoRegion_Free(po))
             return NULL;
         clear_pseudo_exception(po);
         sk_incref(&psyco_skZero);
@@ -6895,6 +6891,9 @@ compile_locals_and_stack(PsycoObject *po, int opcode, int oparg, int target,
             vinfo_t *v;
             v = NTOP(1);
             cell = GETLOCAL(le_code_deref_slot(co, oparg));
+            /* a cell is a real object: what it holds is real */
+            if (!compute_vinfo(v, po))
+                break;
             oldobj = psyco_get_field(po, cell, CELL_ob_ref);
             if (oldobj == NULL) {
                 break;
@@ -11162,9 +11161,6 @@ psyco_pycompiler_mainloop(PsycoObject *po)
         fine:
             extra_assert(!PycException_Occurred(po));
             psyco_take_shared_tuples(po);
-            /* the blocks whose last local and link went in it go now */
-            if (!PsycoInstance_Flush(po))
-                break;
             /* any instruction's Python, not only a call's, may have asked
                for the inlined frame */
             if (po->pr.inline_depth && po->pr.python_call)
@@ -11233,7 +11229,6 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                         PsycoCompact_SettleAtHead))
                     break;
                 psyco_forget_dead_vars(po, mp, true);
-                PsycoInstance_ForgetDropped(po);
                 code1 = psyco_compile(po, mp, true);
                 if (code1 != NULL)
                     goto finished;
@@ -11347,7 +11342,6 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             bool gen = psyco_generator_mode(po) == GENEXPR_INLINED;
             bool ran_python;
             int left_place;
-            vinfo_t *region;
             if (PycException_Is(po, &EYield)) {
                 /* it yielded: its frame is kept in the loop's generator,
                    and FOR_ITER is compiled again, finding the value
@@ -11428,10 +11422,11 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                its locals go, as CPython pops the frame first */
             if (returned)
                 psyco_inline_exit(po, depth);
+            /* its locals go in order, each block with its own last holder
+               (exit_function) */
+            if (po->pr.instances && !PsycoCompact_OwnBorrowed(po, NULL))
+                break;
             LOC_INLINING = NULL;
-            /* its blocks, freed once its locals have gone */
-            region = LOC_REGION;
-            LOC_REGION = NULL;
             /* the continuation's values go after the frame's locals, as
                type_call drops its instance after __init__'s frame */
             v->array->items[LOC_INLINE_CONT] = NULL;
@@ -11457,9 +11452,6 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             }
             if (gen)
                 psyco_gen_inline_ended(po, returned ? po->pr.val : NULL);
-            if (region != NULL &&
-                !PsycoRegion_Leave(po, region, returned ? po->pr.val : NULL))
-                break;
             if (!returned)
                 psyco_inline_exit(po, depth);
             /* the inlined frame went on interpreted, or ran Python that may
