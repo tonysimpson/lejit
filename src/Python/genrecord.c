@@ -163,6 +163,51 @@ le_gen_block_new(PyObject *func, long start, long nstack, le_layout_t *layout)
     return c;
 }
 
+DEFINEFN uintptr_t *
+le_gen_record_template(PyCodeObject *co, long start, long nstack,
+                       size_t *nwords, long at[4], bool *code_ref)
+{
+    size_t n = (record_size(co) + sizeof(uintptr_t) - 1) / sizeof(uintptr_t);
+    uintptr_t *w = PyMem_Calloc(n, sizeof(uintptr_t));
+    PyFunctionObject func;
+    Py_ssize_t refs = Py_REFCNT(co);
+    le_gen_record_t *r = (le_gen_record_t *)w;
+    le_frame_t *f;
+    long i;
+    if (w == NULL) {
+        PyErr_NoMemory();
+        return NULL;
+    }
+    /* a function of no globals or builtins, whose own words are cleared
+       below */
+    memset(&func, 0, sizeof func);
+    Py_SET_TYPE((PyObject *)&func, &PyFunction_Type);
+    Py_SET_REFCNT((PyObject *)&func, 1 << 20);
+    func.func_code = (PyObject *)co;
+    ((PyObject *)r)->ob_type = &le_gen_record_type;
+    ((PyObject *)r)->ob_refcnt = RECORD_REFS;
+    r->gi_frame_state = FRAME_CREATED;
+    f = le_record_frame(r);
+    le_frame_init_gen(f, &func, (int)start, LE_FRAME_OWNED_BY_RECORD);
+    for (i = 0; i < nstack; i++)
+        le_frame_word_put(f, co->co_nlocalsplus + i, NULL);
+    le_gen_frame_set_depth(f, (int)nstack);
+    *code_ref = Py_REFCNT(co) != refs;
+    if (*code_ref)
+        Py_DECREF(co);
+    at[0] = (long)((char *)&f->LE_FRAME_CODE_WORD - (char *)r);
+#if LE_HAS_FRAME_STACKREFS || LE_HAS_FRAME_FUNCOBJ
+    at[1] = (long)((char *)&f->f_funcobj - (char *)r);
+#else
+    at[1] = (long)((char *)&f->f_func - (char *)r);
+#endif
+    at[2] = (long)((char *)&f->f_globals - (char *)r);
+    at[3] = (long)((char *)&f->f_builtins - (char *)r);
+    for (i = 1; i < 4; i++) memset((char *)r + at[i], 0, sizeof(uintptr_t));
+    *nwords = n;
+    return w;
+}
+
 /* the instructions before RETURN_GENERATOR: MAKE_CELL, COPY_FREE_VARS */
 DEFINEFN int
 le_gen_record_start(PyObject *rec, PyObject *func)

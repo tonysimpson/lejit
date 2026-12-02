@@ -209,8 +209,7 @@ DEFINEFN vinfo_t *
 psyco_compact_new(PsycoObject *po, le_layout_t *layout)
 {
     size_t size = 2 + (size_t)(layout->nslots + layout->reserved);
-    bool inline_path =
-        !ALL_CHECKS && layout->ops == NULL && size < LE_FREE_SIZES;
+    bool inline_path = !ALL_CHECKS && size < LE_FREE_SIZES;
     char xmm_call = po->xmm_call;
     int xmm_live, xmm_area = 0;
     vinfo_t *v;
@@ -231,16 +230,17 @@ psyco_compact_new(PsycoObject *po, le_layout_t *layout)
     NEED_FREE_REG(rg); /* callee-saved: the call keeps it */
     xmm_live = xmm_live_count(po);
     if (inline_path) {
+        /* none kept first: the miss a size never freed here makes */
+        MOV_R_I(kept, (long)&le_compact_free_blocks[size]);
+        MOV_R_A(rg, kept);
+        TEST_R_R(rg, rg);
+        code = near_jump(code, CC_E, &empty);
         MOV_R_I(t, (long)&le_compact_pending);
         CMP_I8_A(0, t);
         code = near_jump(code, CC_NE, &pending);
         MOV_R_FS(t, le_compact_mine_at());
         TEST_R_R(t, t);
         code = near_jump(code, CC_E, &threadless);
-        MOV_R_I(kept, (long)&le_compact_free_blocks[size]);
-        MOV_R_A(rg, kept);
-        TEST_R_R(rg, rg);
-        code = short_jump(code, CC_E, &empty);
         MOV_R_O8(REG_X64_RAX, t, LE_THREAD_NBLOCKS);
         CMP_R_O8(REG_X64_RAX, t, LE_THREAD_CAP);
         code = short_jump(code, CC_E, &full);
@@ -258,9 +258,9 @@ psyco_compact_new(PsycoObject *po, le_layout_t *layout)
         MOV_A_R(rg, REG_X64_RAX);
         MOV_O_I32(rg, offsetof(le_compact_t, meta), 1);
         code = near_jump(code, CC_ALWAYS_TRUE, &done);
+        psyco_near_land(code, empty);
         psyco_near_land(code, pending);
         psyco_near_land(code, threadless);
-        short_jump_land(code, empty);
         short_jump_land(code, full);
     }
     if (xmm_live > 0) {

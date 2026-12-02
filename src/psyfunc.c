@@ -2986,6 +2986,256 @@ record_frees_put(PsycoObject *po, vinfo_t *vwords, vinfo_t *vfunc,
     return r;
 }
 
+#if LE_HAS_INTERPRETER_FRAME && !ALL_CHECKS
+#define BLOCK_word FMUT(DEF_ARRAY(long, offsetof(le_compact_t, slots)))
+/* le_gen_block_new's block for the function 'vfunc' of code 'co', its
+   globals 'vglobals' and builtins 'vbuiltins', made inline: the block
+   from the reuse lists where one is kept (psyco_compact_new), its words
+   stored as the C would leave them (genrecord.c:le_gen_record_template).
+   NULL with a Python exception raised, or with 'po' untouched and no
+   exception where the words can't be had, for the call instead. */
+static vinfo_t *
+gen_block_inline(PsycoObject *po, PyCodeObject *co, long start, long nstack,
+                 le_layout_t *layout, vinfo_t *vfunc, vinfo_t *vglobals,
+                 vinfo_t *vbuiltins, bool *called)
+{
+    size_t n, i;
+    long at[4];
+    bool code_ref, ok = true;
+    uintptr_t *w =
+        le_gen_record_template(co, start, nstack, &n, at, &code_ref);
+    vinfo_t *vblock, *v, *fields[4];
+    *called = w == NULL;
+    if (w == NULL) {
+        PyErr_Clear();
+        return NULL;
+    }
+    if (!compute_vinfo(vfunc, po) || !compute_vinfo(vglobals, po) ||
+        !compute_vinfo(vbuiltins, po)) {
+        PyMem_Free(w);
+        return NULL;
+    }
+    vblock = psyco_compact_new(po, layout);
+    if (runtime_condition_f(po, CC_E)) {
+        PyMem_Free(w);
+        vinfo_decref(vblock, po);
+        PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)), NULL);
+        return NULL;
+    }
+    for (i = 0; ok && i < n; i++) {
+        long ofs = (long)(i * sizeof(uintptr_t));
+        if (w[i] == 0 || ofs == at[1] || ofs == at[2] || ofs == at[3])
+            continue;
+        v = vinfo_new(CompileTime_New((long)w[i]));
+        ok = psyco_put_field_offset(po, vblock, BLOCK_word, ofs, v);
+        vinfo_decref(v, po);
+    }
+    PyMem_Free(w);
+    if (ok && code_ref) {
+        v = vinfo_new(CompileTime_New((long)co));
+        ok = psyco_incref_v(po, v);
+        vinfo_decref(v, po);
+    }
+    /* the frame's function, a reference it holds */
+    fields[1] = NULL;
+    if (ok && psyco_incref_v(po, vfunc)) {
+#if LE_HAS_FRAME_STACKREFS
+        fields[1] = psyco_stackref_from_steal(po, vfunc);
+#else
+        fields[1] = vfunc;
+        vinfo_incref(vfunc);
+#endif
+    }
+    fields[2] = vglobals;
+    fields[3] = vbuiltins;
+    ok = fields[1] != NULL;
+    for (i = 1; ok && i < 4; i++)
+        ok = psyco_put_field_offset(po, vblock, BLOCK_word, at[i], fields[i]);
+    vinfo_xdecref(fields[1], po);
+    if (!ok) {
+        vinfo_decref(vblock, po);
+        return NULL;
+    }
+    return vblock;
+}
+#endif
+
+#if LE_HAS_INTERPRETER_FRAME && !ALL_CHECKS
+#define REC_head FMUT(DEF_ARRAY(long, -(long)offsetof(le_compact_t, slots)))
+#define REC_frame_obj \
+    FMUT(DEF_FIELD_IN(LE_GEN_FRAME_OFS, le_frame_t, frame_obj, GEN_code))
+#define REC_owner \
+    FMUT(DEF_FIELD_IN(LE_GEN_FRAME_OFS, le_frame_t, owner, GEN_code))
+#if LE_HAS_FRAME_STACKREFS || LE_HAS_FRAME_FUNCOBJ
+#define REC_func \
+    FMUT(DEF_FIELD_IN(LE_GEN_FRAME_OFS, le_frame_t, f_funcobj, GEN_code))
+#else
+#define REC_func \
+    FMUT(DEF_FIELD_IN(LE_GEN_FRAME_OFS, le_frame_t, f_func, GEN_code))
+#endif
+#define REC_exc_value \
+    FMUT(DEF_FIELD(PyGenObject, gi_exc_state.exc_value, GEN_code))
+#if LE_HAS_FRAME_STACKREFS
+#define WORD_NULL ((long)PyStackRef_NULL.bits)
+#else
+#define WORD_NULL 0L
+#endif
+
+/* the reference a frame's word 'w', just taken from it, held let go as
+   frames.c's word_clear lets it go: a record's block dropped, anything
+   else decref'd; nothing for NULL or, where words are _PyStackRefs, a
+   tagged word, which holds none */
+static bool
+record_word_drop(PsycoObject *po, vinfo_t *w)
+{
+    condition_code_t cc;
+    vinfo_t *vt;
+    int r;
+#if LE_HAS_FRAME_STACKREFS
+    vinfo_t *vtag = vinfo_new(CompileTime_New(Py_TAG_BITS));
+    vt = integer_and(po, w, vtag);
+    vinfo_decref(vtag, po);
+    if (vt == NULL)
+        return false;
+    cc = integer_non_null(po, vt);
+    vinfo_decref(vt, po);
+#else
+    cc = integer_cmp_i(po, w, 0, Py_EQ);
+#endif
+    if ((r = gen_test(po, cc)) != 0)
+        return r > 0;
+    vt = psyco_get_field(po, w, OB_type);
+    if (vt == NULL)
+        return false;
+    r = gen_test(po, integer_cmp_i(po, vt, (long)&le_gen_record_type, Py_EQ));
+    vinfo_decref(vt, po);
+    if (r < 0)
+        return false;
+    if (r > 0) {
+        vinfo_t *vb =
+            integer_add_i(po, w, -(long)offsetof(le_compact_t, slots), false);
+        vinfo_t *v = vb == NULL ? NULL
+                                : psyco_generic_call(po, le_compact_drop,
+                                                     CfNoReturnValue, "v", vb);
+        vinfo_xdecref(vb, po);
+        if (v == NULL)
+            return false;
+        vinfo_decref(v, po);
+        return true;
+    }
+    psyco_decref_rt(po, w);
+    return true;
+}
+
+/* The end of a step of the record 'vobj' of code 'co' whose body
+   returned 'vresult', run as le_gen_step_send_status runs it
+   (genrecord.c:record_finish): where nothing but the frame's words and
+   function need letting go, the record is marked ended and those let go
+   inline, with 0 for the status and 'vresult' in 'out'. 1 for that, 0 for
+   the C call instead, -1 on error. */
+static int
+record_end_inline(PsycoObject *po, const struct gen_layout *L, vinfo_t *vts,
+                  vinfo_t *vobj, vinfo_t *vresult, PyCodeObject *co,
+                  vinfo_array_t *out, vinfo_t **status)
+{
+    int k, r, n = le_code_nlocalsplus(co);
+    vinfo_t *v, *vexpect;
+    condition_code_t cc;
+    if ((r = gen_test(po, integer_cmp_i(po, vresult, 0, Py_EQ))) != 0)
+        return r < 0 ? -1 : 0;
+    /* no face, run only here, not paused, with nothing of its own but
+       its words and an empty stack */
+    v = psyco_get_field(po, vobj, REC_head);
+    if (v == NULL)
+        return -1;
+    vexpect = vinfo_new(CompileTime_New(LE_COMPACT_TAG));
+    {
+        vinfo_t *vt = integer_and(po, v, vexpect);
+        vinfo_decref(vexpect, po);
+        vinfo_decref(v, po);
+        if (vt == NULL)
+            return -1;
+        cc = integer_non_null(po, vt);
+        vinfo_decref(vt, po);
+    }
+    if ((r = gen_test(po, cc)) != 0 ||
+        (r = gen_field_test_i(po, vobj, REC_owner, LE_FRAME_OWNED_BY_RECORD,
+                              Py_NE)) != 0 ||
+        (r = gen_field_test_i(po, vobj, L->state, FRAME_EXECUTING, Py_LT)) !=
+            0 ||
+        (r = gen_field_test_i(po, vobj, REC_frame_obj, 0, Py_NE)) != 0 ||
+        (r = gen_field_test_i(po, vobj, L->locals, 0, Py_NE)) != 0 ||
+        (r = gen_field_test_i(po, vobj, REC_exc_value, 0, Py_NE)) != 0)
+        return r < 0 ? -1 : 0;
+#if LE_HAS_FRAME_STACKREFS
+    v = psyco_get_field(po, vobj, L->stack);
+    vexpect = integer_add_i(po, vobj,
+                            L->frame_ofs + offsetof(le_frame_t, localsplus) +
+                                n * sizeof(_PyStackRef),
+                            false);
+    cc = v == NULL || vexpect == NULL ? CC_ERROR
+                                      : integer_cmp(po, v, vexpect, Py_NE);
+    vinfo_xdecref(v, po);
+    vinfo_xdecref(vexpect, po);
+    r = gen_test(po, cc);
+#else
+    r = gen_field_test_i(po, vobj, L->stack,
+                         LE_HAS_RUNNING_STACK_HIDDEN ? -1 : n, Py_NE);
+#endif
+    if (r != 0)
+        return r < 0 ? -1 : 0;
+
+    /* ended: unlinked, then its words and function let go in the order
+       CPython lets them go (genrecord.c:le_frame_clear) */
+    v = psyco_get_field(po, vobj, L->exc_previous);
+    if (v == NULL || !psyco_put_field(po, vts, TSTATE_exc_info, v)) {
+        vinfo_xdecref(v, po);
+        return -1;
+    }
+    vinfo_decref(v, po);
+    if (!gen_put_i(po, vobj, L->exc_previous, 0) ||
+        !gen_put_i(po, vobj, L->previous, 0) ||
+        !gen_put_i(po, vobj, L->state, FRAME_CLEARED))
+        return -1;
+#if !LE_HAS_FRAME_STACKREFS
+    if (LE_HAS_RUNNING_STACK_HIDDEN && !gen_put_i(po, vobj, L->stack, n))
+        return -1;
+#endif
+    for (k = 0; k < n; k++) {
+        int i = LE_HAS_FRAME_CLEARED_LAST_FIRST ? n - 1 - k : k;
+        bool ok;
+        v = psyco_get_nth_field(po, vobj, REC_words, i);
+        if (v == NULL)
+            return -1;
+        {
+            vinfo_t *vnull = vinfo_new(CompileTime_New(WORD_NULL));
+            ok = psyco_put_nth_field(po, vobj, REC_words, i, vnull) &&
+                 record_word_drop(po, v);
+            vinfo_decref(vnull, po);
+        }
+        vinfo_decref(v, po);
+        if (!ok)
+            return -1;
+    }
+    v = psyco_get_field(po, vobj, REC_func);
+    if (v == NULL)
+        return -1;
+    {
+        vinfo_t *vnull = vinfo_new(CompileTime_New(WORD_NULL));
+        bool ok = psyco_put_field(po, vobj, REC_func, vnull) &&
+                  record_word_drop(po, v);
+        vinfo_decref(vnull, po);
+        vinfo_decref(v, po);
+        if (!ok)
+            return -1;
+    }
+    vresult->source = add_rtref(vresult->source);
+    out->items[0] = vresult;
+    *status = psyco_vi_Zero();
+    return 1;
+}
+#endif
+
 /* The first step of the pending generator 'vgen' of code 'co'
    (vgen_startable), whose table is 't': if its start has an entry and nothing
    would stop a direct step (gen_run_tests), it becomes a virtual generator,
@@ -3014,7 +3264,6 @@ vgen_start(PsycoObject *po, vinfo_t *vgen, PyCodeObject *co,
     vt = vinfo_new(CompileTime_New((long)t));
     r = gen_run_tests(po, co, vt, vts, NULL, &record_layout, vglobals, vb,
                       false, true);
-    vinfo_decref(vb, po);
     if (r == 0) {
         /* the start's entry */
 #if LE_HAS_INTERPRETER_FRAME
@@ -3028,8 +3277,10 @@ vgen_start(PsycoObject *po, vinfo_t *vgen, PyCodeObject *co,
     else
         r = r < 0 ? -1 : 0;
     vinfo_decref(vt, po);
-    if (r <= 0)
+    if (r <= 0) {
+        vinfo_decref(vb, po);
         return r;
+    }
 
     /* the iterator the body would take before RETURN_GENERATOR; then
        the record, which the virtual generator holds in place of its
@@ -3039,9 +3290,21 @@ vgen_start(PsycoObject *po, vinfo_t *vgen, PyCodeObject *co,
         if (viter == NULL)
             goto error;
     }
-    vblock = psyco_generic_call(po, le_gen_block_new,
-                                CfReturnTypePtr | CfPyErrIfNull, "vlll", vfunc,
-                                start, nstack, (long)layout);
+#if LE_HAS_INTERPRETER_FRAME && !ALL_CHECKS
+    {
+        bool called;
+        vblock = gen_block_inline(po, co, start, nstack, layout, vfunc,
+                                  vglobals, vb, &called);
+        if (called)
+#endif
+            vblock = psyco_generic_call(
+                po, le_gen_block_new, CfReturnTypePtr | CfPyErrIfNull, "vlll",
+                vfunc, start, nstack, (long)layout);
+#if LE_HAS_INTERPRETER_FRAME && !ALL_CHECKS
+    }
+#endif
+    vinfo_decref(vb, po);
+    vb = NULL;
     if (vblock == NULL)
         goto error;
     vrec = integer_add_i(po, vblock, offsetof(le_compact_t, slots), true);
@@ -3093,6 +3356,7 @@ vgen_start(PsycoObject *po, vinfo_t *vgen, PyCodeObject *co,
     return 1;
 
 error:
+    vinfo_xdecref(vb, po);
     vinfo_xdecref(viter, po);
     vinfo_decref(*ventry, po);
     *ventry = NULL;
@@ -4217,6 +4481,16 @@ stacked:
                                    vts, vobj, vresult, va, out);
             vinfo_decref(va, po);
         }
+#if LE_HAS_INTERPRETER_FRAME && !ALL_CHECKS
+        else if (out != NULL && L == &record_layout &&
+                 (r = record_end_inline(po, L, vts, vobj, vresult, co, out,
+                                        &v)) != 0) {
+            if (r < 0)
+                v = NULL;
+            else
+                vresult = NULL; /* now out's */
+        }
+#endif
         else if (out != NULL)
             v = psyco_generic_call(po, le_gen_step_send_status,
                                    CfReturnTypeInt | CfPyErrIfNeg, "vvvA", vts,
@@ -4229,7 +4503,7 @@ stacked:
             v = psyco_generic_call(po, le_gen_step_end, CfCommonIterNext,
                                    "vvv", vts, vobj, vresult);
         vinfo_decref(vts, po);
-        vinfo_decref(vresult, po);
+        vinfo_xdecref(vresult, po);
         vinfo_decref(vbase, po);
         vinfo_decref(vobj, po);
         return v;

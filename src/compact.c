@@ -1752,7 +1752,7 @@ le_compact_free(le_compact_t *c)
     if (c->head & LE_COMPACT_TAG)
         real_gone(c);
     else if (LAYOUT_OF(c)->ops != NULL)
-        early_ref((PyObject *)((uintptr_t)c | LE_COMPACT_TAG));
+        close_own(t, c, LAYOUT_OF(c)); /* first of all, as if taken */
     else
         free_block(t, c);
     /* in the order taken; a nested free takes its own, above */
