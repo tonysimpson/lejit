@@ -42,10 +42,9 @@ psyco_innermost_frame(PyCodeObject *co, PyObject *globals, PyObject **word,
    reference, or NULL. */
 EXTERNFN PyFrameObject *
 psyco_inline_frame_kept(PyCodeObject *co, PyObject *globals);
-/* the compact instances that this thread's compiled frames hold across
-   the calls they are in, made real through their locals maps, as a read
-   of each frame's locals does: for the gc functions that list objects
-   (compact.c) */
+/* the compact blocks that this thread's compiled frames hold across the
+   calls they are in, locals and value stack, made real through their
+   maps: for the gc functions that list objects (compact.c) */
 EXTERNFN void
 psyco_frames_compact_real(void);
 /* the function of the innermost compiled frame, if it is of code 'co' and
@@ -206,20 +205,35 @@ psyco_frame_popped_from(PyObject *o, PyCodeObject *co, le_frame_t *caller);
 EXTERNFN PyObject *
 psyco_resume_run(struct resume_s *st, long lasti, long nstack);
 
-/* Where a compiled frame's locals (co_nlocals, then cells and frees)
-   are during a call it makes that may run Python: in its slot, as a note
-   ((index in psyco_locals_maps << 1) | 1) for a C call, or as the
-   callee's record's back_locals for a compiled one. A note stays after
-   its call (no store to clear it): its return address tells. Each value
-   is one word, LM_WORD(kind, payload): (LM_STACK, stack position), at
-   data + below + INITIAL_STACK_DEPTH - position, where data is the slot's
-   address minus 'below' (frames.c:slot_locals); (LM_REG, register) for a
-   callee-saved register at a C call; or LM_NONE. Or two: LM_CONST, then
-   the value. Or LM_WORD(LM_VIRTUAL, n), then its source_virtual_t *, then
-   its n items. */
+/* A map of a compiled frame at a call it makes: where each value the
+   compiler knows it holds is. At a C call that may run Python the frame
+   notes it in its slot ((index in psyco_locals_maps << 1) | 1); at a C
+   call that runs no Python, where a collection can run inside an
+   allocation (LE_GC_IN_ALLOCATION), it is found from the call's return
+   address instead (psyco_note_at), with no store; at a compiled call it is
+   the callee's record's back_locals. A note stays after its call (no store
+   to clear it): its return address tells. The values are the locals
+   (co_nlocals, then cells and frees: 'nvalues'), the function if 'func',
+   then the compiler's other words of the level ('nextra') and its value
+   stack ('nstack'). Each is one word, LM_WORD(kind, payload): (LM_STACK,
+   stack position), at data + below + INITIAL_STACK_DEPTH - position,
+   where data is the slot's address minus 'below' (frames.c:slot_locals);
+   (LM_REG, register) for a callee-saved register at a C call; or LM_NONE.
+   LM_OWNED is set on a run-time word whose reference the frame owns.
+   Or two: LM_CONST, then the value. Or LM_WORD(LM_VIRTUAL, n), then its
+   source_virtual_t *, then its n items; a compact value is a virtual of
+   psyco_compact_instance, whose block is its item iCOMPACT_BLOCK. */
 enum { LM_NONE, LM_STACK, LM_REG, LM_CONST, LM_VIRTUAL };
 #define LM_KIND_BITS 3
-#define LM_WORD(kind, payload) (((long)(payload) << LM_KIND_BITS) | (kind))
+#define LM_OWNED (1L << LM_KIND_BITS)
+#define LM_SHIFT (LM_KIND_BITS + 1)
+#define LM_WORD(kind, payload) (((long)(payload) << LM_SHIFT) | (kind))
+#define LM_KIND(w) ((int)((w) & ((1 << LM_KIND_BITS) - 1)))
+#define LM_PAYLOAD(w) ((w) >> LM_SHIFT)
+/* a cyclic collection can run inside any allocation of a gc object,
+   where CPython doesn't leave it for the eval breaker */
+#define LE_GC_IN_ALLOCATION \
+    (!LE_HAS_TSTATE_EVAL_BREAKER && !LE_HAS_EVAL_BREAKER_GC)
 struct locals_map_s {
     code_t *retaddr; /* a C call's return address, to tell a stale note */
     int lasti;       /* the call's instruction */
@@ -233,6 +247,10 @@ struct locals_map_s {
        frame the record is for, known only at run time (the callee's, or
        for an own map the inlined frame's) */
     int func;
+    int nextra, nstack;
+    /* at a C call from inlined frames, the record of them with each
+       one's own_locals, which the slot holds where the call noted it */
+    struct stack_frame_info_s *inlined;
     /* a note's: the frame holds its compact blocks across the call unmarked,
        and tests LE_NOTE_LOOKED after it (codegen.c:generic_call) */
     int lazy;
@@ -294,6 +312,9 @@ EXTERNFN void
 psyco_inlined_maps(PsycoObject *po, stack_frame_info_t *rec, int lasti,
                    const long *reg_pos);
 EXTERNVAR struct locals_map_s **psyco_locals_maps;
+/* the map of the C call that returns to 'ip', or NULL */
+EXTERNFN struct locals_map_s *
+psyco_note_at(code_t *ip);
 EXTERNFN bool
 psyco_locals_map_reads(vinfo_t *vi, int level);
 /* Set in a note by a reader of the frame's locals that marked its compact
@@ -344,6 +365,29 @@ finfo_level(stack_frame_info_t *rec, int entry)
 
 EXTERNFN stack_frame_info_t *
 psyco_finfo(PsycoObject *caller, PsycoObject *callee);
+
+/* The one way to read what a compiled frame holds, for gc and the
+   cycle finder: each value its maps give, once, through 'visit', which
+   stops the read where it gives nonzero. 'value' is a real object
+   (LE_FORM_REAL) or a compact block (LE_FORM_COMPACT); 'owned' says
+   whether the frame owns a reference to it. A borrowed real value is
+   given only where the map says it is a Python value (a local or a value
+   stack item), never a part of a virtual, which may be a raw word. A
+   constant is the code's, never given. */
+#define LE_FORM_REAL 0
+#define LE_FORM_COMPACT 1
+typedef int (*le_frame_visit_t)(void *value, int form, int owned, void *arg);
+/* the machine frame whose slot is 'slot', at the call whose map is 'map',
+   with the frames inlined in it as the record 'inlined' gives them (or
+   NULL), and the callee-saved registers 'regs' it called C with (or
+   NULL) */
+EXTERNFN int
+psyco_frame_visit(stack_frame_info_t **slot, struct locals_map_s *map,
+                  stack_frame_info_t *inlined, const long *regs,
+                  le_frame_visit_t visit, void *arg);
+/* every compiled frame of this thread in the call it is in */
+EXTERNFN int
+psyco_frames_visit(le_frame_visit_t visit, void *arg);
 /* the record of po's inlined levels 'levels' to 1, innermost first */
 EXTERNFN stack_frame_info_t *
 psyco_finfo_inlined(PsycoObject *po, int levels);

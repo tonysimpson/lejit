@@ -973,10 +973,10 @@ slot_registers(stack_frame_info_t **slot, long regs[REG_TOTAL],
 static vinfo_t *
 lm_vinfo(long **p, const long *regs, long below)
 {
-    long w = *(*p)++, payload = w >> LM_KIND_BITS;
+    long w = *(*p)++, payload = LM_PAYLOAD(w);
     vinfo_t *vi;
     int i;
-    switch (w & ((1 << LM_KIND_BITS) - 1)) {
+    switch (LM_KIND(w)) {
         case LM_STACK:
             return vinfo_new(RunTime_NewStack(
                 (int)(below + INITIAL_STACK_DEPTH - payload), false, false));
@@ -1013,61 +1013,75 @@ slot_at_call(stack_frame_info_t **slot, struct locals_map_s *map,
     return slot_registers(slot, regs, &ip) && ip == map->retaddr;
 }
 
+/* The map of the call that the compiled frame whose slot is 'slot' is
+   in, or NULL if none says: a compiled call's, from its record; a C
+   call's, from its note or record where the call's return address is
+   the map's, else the map found from that address (psyco_note_at), with
+   the callee-saved registers it called with in regs (*pregs set). In
+   *inlined, the record of the frames inlined in the slot's frame at
+   that call, with each one's own_locals, or NULL. */
+static struct locals_map_s *
+slot_call_map(stack_frame_info_t **slot, long regs[REG_TOTAL],
+              const long **pregs, stack_frame_info_t **inlined)
+{
+    stack_frame_info_t *rec = slot_record(slot);
+    struct locals_map_s *map = slot_note_map(slot);
+    code_t *ip;
+    *pregs = NULL;
+    *inlined = NULL;
+    if (rec != NULL && finfo_is_call(rec)) {
+        *inlined = rec;
+        return rec->back_locals;
+    }
+    if (map == NULL && rec != NULL)
+        map = rec->back_locals;
+    if (map != NULL && map->retaddr == NULL)
+        return NULL;
+    if (!slot_registers(slot, regs, &ip))
+        return NULL;
+    *pregs = regs;
+    if (map == NULL || map->retaddr != ip)
+        map = psyco_note_at(ip);
+    if (map != NULL)
+        *inlined = map->inlined;
+    return map;
+}
+
 /* The locals of the compiled frame of code 'co' whose stack slot is
    'slot', as new references in values[n_locals_plus(co)], NULL where
    unknown (unbound, dead, or a virtual value not computable here). False
-   if the slot doesn't say: the frame is between calls that may run
-   Python. Read while the frame is in that call. With 'own', the frame is
-   inlined at that level in the frame whose slot it is, and its entry in
-   the slot's record says. */
+   if the slot doesn't say: the frame is between calls. Read while the
+   frame is in that call. With 'own', the frame is inlined at that level
+   in the frame whose slot it is, and its entry in the record of the
+   frames inlined at the call says. */
 static bool
 slot_locals(stack_frame_info_t **slot, PyCodeObject *co, PyObject **values,
             int own)
 {
-    stack_frame_info_t *rec = slot_record(slot);
-    struct locals_map_s *map = slot_note_map(slot);
+    stack_frame_info_t *inl;
+    struct locals_map_s *map;
     PyObject *t, *val, *tb;
-    long *p, regs[REG_TOTAL], *pregs = NULL;
+    long *p, regs[REG_TOTAL];
+    const long *pregs;
     char *data;
     vinfo_t **vis;
     bool note = false, looked = false;
     int i, n = n_locals_plus(co);
+    map = slot_call_map(slot, regs, &pregs, &inl);
+    if (map == NULL)
+        return false;
     if (own) {
         stack_frame_info_t *in;
-        if (rec == NULL || finfo_inlined_count(rec) < own)
+        if (inl == NULL || finfo_inlined_count(inl) < own)
             return false;
-        in = finfo_last(rec) + 1 - own;
+        in = finfo_last(inl) + 1 - own;
+        if (in->co != co || in->own_locals == NULL)
+            return false;
         map = in->own_locals;
-        if (in->co != co || map == NULL || map->nvalues != n)
-            return false;
-        /* at a call through C, as for the machine frame's (below) */
-        if (!finfo_is_call(rec) && rec->back_locals->retaddr != NULL) {
-            if (!slot_at_call(slot, rec->back_locals, regs))
-                return false;
-            pregs = regs;
-        }
     }
-    else if (map != NULL) {
-        /* a note is for the call the frame is in only if that call returns
-           where the note's did */
-        if (map->nvalues != n || !slot_at_call(slot, map, regs))
-            return false;
-        pregs = regs;
-        note = true;
-    }
-    else if (rec != NULL) {
-        map = rec->back_locals;
-        if (map == NULL || map->nvalues != n)
-            return false;
-        /* an inlined frame's call through C, which may have left the
-           parent's locals in callee-saved registers, as for a note */
-        if (map->retaddr != NULL) {
-            if (!slot_at_call(slot, map, regs))
-                return false;
-            pregs = regs;
-        }
-    }
-    else
+    /* a note in the slot, for the call the frame is in */
+    note = !own && slot_note_map(slot) == map;
+    if (map->nvalues != n)
         return false;
     data = (char *)slot - map->below;
     vis = PyMem_Malloc((n + 1) * sizeof(*vis));
@@ -1080,8 +1094,8 @@ slot_locals(stack_frame_info_t **slot, PyCodeObject *co, PyObject **values,
     }
     /* every block marked before any is made real, so that making one real
        can't forget another the frame holds; one the frame holds only on its
-       value stack, which the map doesn't give, is kept as a slot refers to
-       it (compact.c:le_compact_forget). The frame's code takes up after its
+       value stack, which this read doesn't give, is kept as a slot refers
+       to it (compact.c:le_compact_forget). The frame's code takes up after its
        call those made real, and the count (codegen.c:generic_call). */
     if (looked && note && map->lazy && ((long)*slot & LE_NOTE_LOOKED) == 0) {
         *slot = (stack_frame_info_t *)((long)*slot | LE_NOTE_LOOKED);
@@ -1103,6 +1117,190 @@ slot_locals(stack_frame_info_t **slot, PyCodeObject *co, PyObject **values,
     PyErr_Restore(t, val, tb);
     PyMem_Free(vis);
     return true;
+}
+
+/* What psyco_frame_visit has found in one machine frame: each run-time
+   word once, by where it is ('key': its address, or minus one less the
+   register), owned if any map says so. */
+typedef struct {
+    long key;
+    void *value;
+    int form, owned;
+} frame_value_t;
+typedef struct {
+    frame_value_t *v;
+    int n, size;
+    bool failed; /* out of memory: some are missing */
+} frame_values_t;
+
+static void
+fv_add(frame_values_t *fv, long key, void *value, int form, int owned)
+{
+    int i;
+    if (value == NULL)
+        return;
+    for (i = 0; i < fv->n; i++)
+        if (fv->v[i].key == key) {
+            fv->v[i].owned |= owned;
+            return;
+        }
+    if (le_grow(&fv->v, &fv->size, fv->n + 1, 32, sizeof *fv->v) < 0) {
+        fv->failed = true;
+        return;
+    }
+    fv->v[fv->n].key = key;
+    fv->v[fv->n].value = value;
+    fv->v[fv->n].form = form;
+    fv->v[fv->n++].owned = owned;
+}
+
+/* the run-time word 'w' of a map of the frame whose slot is 'slot': its
+   value in *value and where it is in *key; false if not run-time or not
+   found */
+static bool
+lm_word(long w, stack_frame_info_t **slot, const long *regs, long *key,
+        void **value)
+{
+    long payload = LM_PAYLOAD(w);
+    switch (LM_KIND(w)) {
+        case LM_STACK:
+            *key = (long)((char *)slot + INITIAL_STACK_DEPTH - payload);
+            *value = *(void **)*key;
+            return true;
+        case LM_REG:
+            if (regs == NULL || payload < 0 || payload >= REG_TOTAL)
+                return false;
+            *key = -1 - payload;
+            *value = (void *)regs[payload];
+            return true;
+        default:
+            return false;
+    }
+}
+
+/* adds the value at p to 'fv', a Python value where 'object'; the
+   word after it */
+static long *
+lm_collect(long *p, stack_frame_info_t **slot, const long *regs, bool object,
+           frame_values_t *fv)
+{
+    long w = *p++, key;
+    void *value;
+    source_virtual_t *sv;
+    int i, n;
+    switch (LM_KIND(w)) {
+        case LM_CONST:
+            return p + 1;
+        case LM_VIRTUAL:
+            n = (int)LM_PAYLOAD(w);
+            sv = (source_virtual_t *)*p++;
+            for (i = 0; i < n; i++) {
+                if (sv != &psyco_compact_instance)
+                    p = lm_collect(p, slot, regs, false, fv);
+                else if (i == iCOMPACT_BLOCK &&
+                         lm_word(*p, slot, regs, &key, &value))
+                    fv_add(fv, key, value, LE_FORM_COMPACT,
+                           (*p++ & LM_OWNED) != 0);
+                else
+                    p = lm_collect(p, slot, regs, false, NULL);
+            }
+            return p;
+        default:
+            if (fv != NULL && (object || (w & LM_OWNED)) &&
+                lm_word(w, slot, regs, &key, &value))
+                fv_add(fv, key, value, LE_FORM_REAL, (w & LM_OWNED) != 0);
+            return p;
+    }
+}
+
+/* adds every value of 'map' to 'fv' */
+static void
+map_collect(struct locals_map_s *map, stack_frame_info_t **slot,
+            const long *regs, frame_values_t *fv)
+{
+    long *p = map->items;
+    int i, n = map->nvalues + map->func + map->nextra + map->nstack;
+    for (i = 0; i < n; i++) {
+        /* the compiler's own words may be raw: only owned ones are */
+        bool object = i < map->nvalues + map->func ||
+                      i >= map->nvalues + map->func + map->nextra;
+        p = lm_collect(p, slot, regs, object, fv);
+    }
+}
+
+DEFINEFN int
+psyco_frame_visit(stack_frame_info_t **slot, struct locals_map_s *map,
+                  stack_frame_info_t *inlined, const long *regs,
+                  le_frame_visit_t visit, void *arg)
+{
+    frame_values_t fv = {NULL, 0, 0, false};
+    int i, r = 0;
+    map_collect(map, slot, regs, &fv);
+    if (inlined != NULL) {
+        int k, levels = finfo_inlined_count(inlined);
+        for (k = 1; k <= levels; k++) {
+            struct locals_map_s *own =
+                (finfo_last(inlined) + 1 - k)->own_locals;
+            if (own != NULL)
+                map_collect(own, slot, regs, &fv);
+        }
+    }
+    for (i = 0; i < fv.n && r == 0; i++)
+        r = visit(fv.v[i].value, fv.v[i].form, fv.v[i].owned, arg);
+    PyMem_Free(fv.v);
+    return r;
+}
+
+/* calls 'each' with every compiled frame of this thread in the call it
+   is in, its slot, map, record of inlined frames and registers, until
+   one gives nonzero, which it gives */
+static int
+frames_each(int (*each)(stack_frame_info_t **, struct locals_map_s *,
+                        stack_frame_info_t *, const long *, void *),
+            void *arg)
+{
+    runs_out_t w;
+    FrameRuntime *fr;
+    runs_out_start(&w);
+    while ((fr = runs_out_next(&w)) != NULL) {
+        stack_frame_info_t **slot;
+        if (fr->resumed)
+            continue;
+        for (slot = *fr->psy_frames_start; slot != NULL;
+             slot = run_slot_next(slot)) {
+            long regs[REG_TOTAL];
+            const long *pregs;
+            stack_frame_info_t *inl;
+            struct locals_map_s *map = slot_call_map(slot, regs, &pregs, &inl);
+            int r;
+            if (map == NULL)
+                continue;
+            r = each(slot, map, inl, pregs, arg);
+            if (r != 0)
+                return r;
+        }
+    }
+    return 0;
+}
+
+typedef struct {
+    le_frame_visit_t visit;
+    void *arg;
+} frames_visit_t;
+
+static int
+frame_visit_each(stack_frame_info_t **slot, struct locals_map_s *map,
+                 stack_frame_info_t *inl, const long *regs, void *arg)
+{
+    frames_visit_t *v = arg;
+    return psyco_frame_visit(slot, map, inl, regs, v->visit, v->arg);
+}
+
+DEFINEFN int
+psyco_frames_visit(le_frame_visit_t visit, void *arg)
+{
+    frames_visit_t v = {visit, arg};
+    return frames_each(frame_visit_each, &v);
 }
 
 /* a generator's, coroutine's or async generator's frame keeps its own
@@ -1163,6 +1361,118 @@ stand_for_call(PyFrameObject *f, stack_frame_info_t **own, PyObject **word)
     stand_in_word(f, word != NULL ? word : slot_word(own, le_pyframe_code(f)));
 }
 
+#ifdef PyFrameLocalsProxy_Check
+/* PEP 667's frame-locals proxy reads the live frame, so reading through it
+   keeps nothing alive. A read through it (view_begin, view_end) writes
+   the locals into the frame object's words as any read does, and the
+   words are put back as they were when the outermost such read ends: the
+   next read reads the compiled frame again. A word changed since, by a
+   later write that isn't this read's, is left. A frame written through
+   the proxy keeps its words (view_keep): they are then the frame's. */
+typedef struct {
+    PyFrameObject *frame;
+    PyObject **before; /* the words before the first write, owned */
+    PyObject **after;  /* those the last write left, borrowed */
+    int n;
+    bool kept;
+} view_read_t;
+static view_read_t *view_reads;
+static int view_nreads, view_size, view_depth;
+
+static void
+view_begin(void)
+{
+    view_depth++;
+}
+
+static view_read_t *
+view_read_of(PyFrameObject *f)
+{
+    int i;
+    for (i = 0; i < view_nreads; i++)
+        if (view_reads[i].frame == f)
+            return &view_reads[i];
+    return NULL;
+}
+
+/* f's words are about to be written by a read through the proxy: what
+   they hold now is kept to be put back, if this read hasn't already */
+static view_read_t *
+view_save(PyFrameObject *f, int n)
+{
+    view_read_t *r;
+    le_frame_t *frame = le_frame_of(f);
+    int i;
+    if (view_depth == 0)
+        return NULL;
+    if ((r = view_read_of(f)) != NULL)
+        return r->kept ? NULL : r;
+    if (view_nreads == view_size) {
+        int size = view_size * 2 + 4;
+        view_read_t *more =
+            PyMem_Realloc(view_reads, size * sizeof(view_read_t));
+        if (more == NULL)
+            return NULL;
+        view_reads = more;
+        view_size = size;
+    }
+    r = &view_reads[view_nreads];
+    r->before = PyMem_Malloc(2 * n * sizeof(PyObject *) + 1);
+    if (r->before == NULL)
+        return NULL;
+    r->after = r->before + n;
+    for (i = 0; i < n; i++) {
+        r->before[i] = LE_FRAME_WORD(frame, i);
+        Py_XINCREF(r->before[i]);
+    }
+    Py_INCREF(f);
+    r->frame = f;
+    r->n = n;
+    r->kept = false;
+    view_nreads++;
+    return r;
+}
+
+/* the read through the proxy now running writes into f's locals */
+static void
+view_keep(PyFrameObject *f)
+{
+    view_read_t *r = view_read_of(f);
+    if (r != NULL)
+        r->kept = true;
+}
+
+static void
+view_end(void)
+{
+    view_read_t *reads = view_reads;
+    int i, k, n = view_nreads;
+    if (--view_depth > 0)
+        return;
+    view_reads = NULL;
+    view_nreads = view_size = 0;
+    /* every word put back before any goes, as that may run Python */
+    for (i = 0; i < n; i++) {
+        view_read_t *r = &reads[i];
+        le_frame_t *frame = le_frame_of(r->frame);
+        if (r->kept)
+            continue;
+        for (k = 0; k < r->n; k++)
+            if (LE_FRAME_WORD(frame, k) == r->after[k]) {
+                PyObject *now = le_frame_word_take(frame, k);
+                le_frame_word_put(frame, k, r->before[k]);
+                r->before[k] = now;
+            }
+    }
+    for (i = 0; i < n; i++) {
+        for (k = 0; k < reads[i].n; k++) Py_XDECREF(reads[i].before[k]);
+        PyMem_Free(reads[i].before);
+        Py_DECREF(reads[i].frame);
+    }
+    PyMem_Free(reads);
+}
+#endif
+
 /* f's locals now, from the compiled frame whose slot is 'slot', if it
    says (slot_locals): an unknown cell or free variable is left as it is */
 static void
@@ -1173,10 +1483,18 @@ locals_from_slot(PyFrameObject *f, stack_frame_info_t **slot, int own)
     if (values == NULL)
         return;
     if (slot_locals(slot, le_pyframe_code(f), values, own)) {
+#ifdef PyFrameLocalsProxy_Check
+        view_read_t *r = view_save(f, n);
+#endif
         for (i = le_code_nlocals(le_pyframe_code(f)); i < n; i++)
             if (values[i] == NULL)
                 values[i] = LE_LOCAL_UNKNOWN;
         psyco_frame_write_locals(f, 0, values, n);
+#ifdef PyFrameLocalsProxy_Check
+        if (r != NULL)
+            for (i = 0; i < n; i++)
+                r->after[i] = LE_FRAME_WORD(le_frame_of(f), i);
+#endif
         for (i = 0; i < n; i++)
             if (values[i] != LE_LOCAL_UNKNOWN)
                 Py_XDECREF(values[i]);
@@ -3831,7 +4149,8 @@ view_sync(PyFrameObject *f, int what)
 
 #ifdef PyFrameLocalsProxy_Check
 /* PEP 667's frame-locals proxy reads and writes the frame object's locals
-   directly. Each use brings them up to date first. A write makes them the
+   directly. Each use brings them up to date first, and puts them back
+   after unless it wrote (view_begin, view_end). A write makes them the
    compiled frame's (exposed): they are left to the proxy from then on, and
    the compiled frame goes on in ceval with them at its next resume test,
    which follows the instruction (pycompiler.c:resume_if_tracing). A frame
@@ -3844,6 +4163,8 @@ expose(PyFrameObject *f, int write)
     if (exposed != NULL && *exposed)
         return;
     view_sync(f, VIEW_LOCALS);
+    if (write)
+        view_keep(f);
     if (write && exposed != NULL) {
         *exposed = 1;
         psyco_frames_exposed++;
@@ -4084,8 +4405,16 @@ static PyGetSetDef *locals_cpython;
 static PyObject *
 frame_get_locals(PyFrameObject *frame, void *closure)
 {
+    PyObject *locals;
+#ifdef PyFrameLocalsProxy_Check
+    view_begin();
+#endif
     view_sync(frame, VIEW_LOCALS);
-    return locals_cpython->get((PyObject *)frame, locals_cpython->closure);
+    locals = locals_cpython->get((PyObject *)frame, locals_cpython->closure);
+#ifdef PyFrameLocalsProxy_Check
+    view_end();
+#endif
+    return locals;
 }
 
 static PyGetSetDef locals_getset = {NULL, (getter)frame_get_locals};
@@ -4384,45 +4713,55 @@ psyco_innermost_frame(PyCodeObject *co, PyObject *globals, PyObject **word,
     return f;
 }
 
-/* A visited compiled frame's locals, read and dropped: reading them makes
-   real the compact instances it holds across the call it is in
-   (Objects/pobject.c:direct_compute_compact) */
-static PyObject *
-visit_read_locals(const visited_frame_t *v, void *unused)
+/* a block a compiled frame holds, marked held (*looked set), or made
+   real */
+static int
+visit_compact_hold(void *value, int form, int owned, void *looked)
 {
-    PyCodeObject *co = (PyCodeObject *)v->code;
-    stack_frame_info_t **slot = NULL;
-    PyObject **values;
-    int own = 0, i, n;
-    if (co == NULL)
-        return NULL;
-    if (v->frame == NULL && v->run == NULL)
-        slot = visited_locals_slot(v, &own);
-    else {
-        /* a run's own frame: a real frame or a frameless run's */
-        FrameRuntime *fr =
-            v->run != NULL ? v->run : psyco_frame_start_get(v->frame);
-        if (fr != NULL && fr->psy_code == co && !fr->resumed)
-            slot = *fr->psy_frames_start;
+    (void)owned;
+    if (form == LE_FORM_COMPACT) {
+        ((le_compact_t *)value)->head |= LE_COMPACT_HELD;
+        *(bool *)looked = true;
     }
-    if (slot == NULL)
-        return NULL;
-    n = n_locals_plus(co);
-    values = PyMem_Malloc(n * sizeof(PyObject *) + 1);
-    if (values == NULL)
-        return NULL;
-    if (slot_locals(slot, co, values, own))
-        for (i = 0; i < n; i++) Py_XDECREF(values[i]);
-    PyMem_Free(values);
-    return NULL;
+    return 0;
 }
 
+static int
+visit_compact_real(void *value, int form, int owned, void *unused)
+{
+    (void)owned;
+    (void)unused;
+    if (form == LE_FORM_COMPACT)
+        Py_XDECREF(le_compact_real((le_compact_t *)value));
+    return 0;
+}
+
+/* a frame's blocks marked held, as slot_locals marks them, and the note
+   of a frame that holds them unmarked told so */
+static int
+frame_hold_each(stack_frame_info_t **slot, struct locals_map_s *map,
+                stack_frame_info_t *inl, const long *regs, void *unused)
+{
+    bool looked = false;
+    psyco_frame_visit(slot, map, inl, regs, visit_compact_hold, &looked);
+    if (looked && map->lazy && slot_note_map(slot) == map &&
+        ((long)*slot & LE_NOTE_LOOKED) == 0) {
+        *slot = (stack_frame_info_t *)((long)*slot | LE_NOTE_LOOKED);
+        le_compact_link_holds++;
+    }
+    return 0;
+}
+
+/* Every block marked before any is made real, so that making one real
+   can't forget another a frame holds (compact.c:le_compact_forget). */
 DEFINEFN void
 psyco_frames_compact_real(void)
 {
     PyObject *t, *val, *tb;
     PyErr_Fetch(&t, &val, &tb);
-    pvisitframes(visit_read_locals, NULL);
+    frames_each(frame_hold_each, NULL);
+    psyco_frames_visit(visit_compact_real, NULL);
+    PyErr_Clear();
     PyErr_Restore(t, val, tb);
 }
 
@@ -5446,62 +5785,67 @@ static struct {
     objobjargproc mp_ass_subscript;
 } proxy_slots;
 
+/* each exposes its frames ('exposes') and runs CPython's ('call') as one
+   read (view_begin, view_end) */
+#define PROXY_CALL(type, exposes, call) \
+    do {                                \
+        type result;                    \
+        view_begin();                   \
+        exposes;                        \
+        result = call;                  \
+        view_end();                     \
+        return result;                  \
+    } while (0)
+
 static PyObject *
 proxy_repr(PyObject *self)
 {
-    expose_proxy(self, 0);
-    return proxy_slots.tp_repr(self);
+    PROXY_CALL(PyObject *, expose_proxy(self, 0), proxy_slots.tp_repr(self));
 }
 static PyObject *
 proxy_richcompare(PyObject *self, PyObject *other, int op)
 {
-    expose_proxy(self, 0);
-    expose_proxy(other, 0);
-    return proxy_slots.tp_richcompare(self, other, op);
+    PROXY_CALL(PyObject *, (expose_proxy(self, 0), expose_proxy(other, 0)),
+               proxy_slots.tp_richcompare(self, other, op));
 }
 static PyObject *
 proxy_iter(PyObject *self)
 {
-    expose_proxy(self, 0);
-    return proxy_slots.tp_iter(self);
+    PROXY_CALL(PyObject *, expose_proxy(self, 0), proxy_slots.tp_iter(self));
 }
 static PyObject *
 proxy_or(PyObject *a, PyObject *b)
 {
-    expose_proxy(a, 0);
-    expose_proxy(b, 0);
-    return proxy_slots.nb_or(a, b);
+    PROXY_CALL(PyObject *, (expose_proxy(a, 0), expose_proxy(b, 0)),
+               proxy_slots.nb_or(a, b));
 }
 static PyObject *
 proxy_inplace_or(PyObject *a, PyObject *b)
 {
-    expose_proxy(a, 1);
-    expose_proxy(b, 0);
-    return proxy_slots.nb_inplace_or(a, b);
+    PROXY_CALL(PyObject *, (expose_proxy(a, 1), expose_proxy(b, 0)),
+               proxy_slots.nb_inplace_or(a, b));
 }
 static int
 proxy_contains(PyObject *self, PyObject *key)
 {
-    expose_proxy(self, 0);
-    return proxy_slots.sq_contains(self, key);
+    PROXY_CALL(int, expose_proxy(self, 0), proxy_slots.sq_contains(self, key));
 }
 static Py_ssize_t
 proxy_length(PyObject *self)
 {
-    expose_proxy(self, 0);
-    return proxy_slots.mp_length(self);
+    PROXY_CALL(Py_ssize_t, expose_proxy(self, 0), proxy_slots.mp_length(self));
 }
 static PyObject *
 proxy_subscript(PyObject *self, PyObject *key)
 {
-    expose_proxy(self, 0);
-    return proxy_slots.mp_subscript(self, key);
+    PROXY_CALL(PyObject *, expose_proxy(self, 0),
+               proxy_slots.mp_subscript(self, key));
 }
 static int
 proxy_ass_subscript(PyObject *self, PyObject *key, PyObject *v)
 {
-    expose_proxy(self, 1);
-    return proxy_slots.mp_ass_subscript(self, key, v);
+    PROXY_CALL(int, expose_proxy(self, 1),
+               proxy_slots.mp_ass_subscript(self, key, v));
 }
 
 /* the methods: one wrapper per entry, for METH_O, METH_NOARGS and plain
@@ -5510,18 +5854,18 @@ proxy_ass_subscript(PyObject *self, PyObject *key, PyObject *v)
 #define PROXY_METHODS 16
 static PyCFunction proxy_methods[PROXY_METHODS];
 static int proxy_writes[PROXY_METHODS];
-#define PROXY_METHOD(i)                                                       \
-    static PyObject *proxy_meth_##i(PyObject *self, PyObject *arg)            \
-    {                                                                         \
-        expose_proxy(self, proxy_writes[i]);                                  \
-        return proxy_methods[i](self, arg);                                   \
-    }                                                                         \
-    static PyObject *proxy_fast_##i(PyObject *self, PyObject *const *args,    \
-                                    Py_ssize_t n)                             \
-    {                                                                         \
-        expose_proxy(self, proxy_writes[i]);                                  \
-        return ((_PyCFunctionFast)(void (*)(void))proxy_methods[i])(self,     \
-                                                                    args, n); \
+#define PROXY_METHOD(i)                                                    \
+    static PyObject *proxy_meth_##i(PyObject *self, PyObject *arg)         \
+    {                                                                      \
+        PROXY_CALL(PyObject *, expose_proxy(self, proxy_writes[i]),        \
+                   proxy_methods[i](self, arg));                           \
+    }                                                                      \
+    static PyObject *proxy_fast_##i(PyObject *self, PyObject *const *args, \
+                                    Py_ssize_t n)                          \
+    {                                                                      \
+        PROXY_CALL(PyObject *, expose_proxy(self, proxy_writes[i]),        \
+                   ((_PyCFunctionFast)(void (*)(void))proxy_methods[i])(   \
+                       self, args, n));                                    \
     }
 /* clang-format off */
 PROXY_METHOD(0)  PROXY_METHOD(1)  PROXY_METHOD(2)  PROXY_METHOD(3)

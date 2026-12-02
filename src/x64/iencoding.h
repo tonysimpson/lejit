@@ -1629,7 +1629,7 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
         else                                                             \
             CALL_R_N(r, _args_depth / (int)sizeof(long));                \
         if (!LE_SWITCHES_C(po))                                          \
-            po->call_end = code;                                         \
+            CALL_END_HERE();                                             \
         STACK_CORRECTION(_initial_stack_depth - po->stack_depth);        \
         po->stack_depth = _initial_stack_depth;                          \
         (void)_last_arg_index; /* read only by extra_assert */           \
