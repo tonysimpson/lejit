@@ -1111,5 +1111,6 @@ psy_typeobject_init(void)
     slot_sq_length = t->tp_as_sequence->sq_length;
     if (slot_sq_length != NULL)
         Psyco_DefineMeta(slot_sq_length, pslot_sq_length);
-    Py_DECREF(t);
+    /* t is held for good: a class is in reference cycles, which freeing
+       it would leave to the user's next gc.collect() */
 }
