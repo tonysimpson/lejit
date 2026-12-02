@@ -539,6 +539,25 @@ def as_tuple(n):
     return t == tuple(out), t is not out, u, v, w, [x.x for x in w]
 
 
+def as_tuple_tracked(n):
+    # tuple() of a compact list is tracked by the collector as CPython's
+    # PyList_AsTuple leaves it: from 3.14 only when an item's type is tracked;
+    # the collector is off meanwhile, since a collection untracks it anyway
+    on = gc.isenabled()
+    gc.disable()
+    try:
+        out = []
+        for i in range(n):
+            out.append((gc.is_tracked(tuple([i, 2])),
+                        gc.is_tracked(tuple([i * 1.5])),
+                        gc.is_tracked(tuple([Node(i, i)])),
+                        gc.is_tracked(tuple([[i]]))))
+        return out
+    finally:
+        if on:
+            gc.enable()
+
+
 def into_consumers(n):
     # a compact list given to generators run inside sum(), set(), sorted()
     out = [Node(i, -i) for i in range(n)]
@@ -719,6 +738,7 @@ CASES = [
     ('appended_walked', "[(0,), (1,), (3,), (4,), (5,), (50,)]", {}),
     ('made_real_read_again', "[(1,), (20,)]", {}),
     ('as_tuple', "[(0,), (1,), (20,)]", {}),
+    ('as_tuple_tracked', "[(1,), (20,)]", {}),
     ('into_consumers', "[(0,), (1,), (20,)]", {}),
     ('comprehension', "[(0,), (3,), (20,)]", {}),
     ('indexed', "[(1,), (5,), (30,)]", {}),

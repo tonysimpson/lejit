@@ -2450,6 +2450,9 @@ le_list_as_tuple(le_compact_list_t *c)
     PyObject *t, *r;
     Py_ssize_t i;
     bool object;
+#if LE_HAS_TUPLE_UNTRACKED_AT_BUILD
+    bool tracked = false;
+#endif
     if (c->head & LE_COMPACT_TAG) {
         r = le_compact_real((le_compact_t *)c);
         if (r == NULL)
@@ -2470,9 +2473,19 @@ le_list_as_tuple(le_compact_list_t *c)
             item = le_list_item(c, i);
         if (item == NULL)
             Py_CLEAR(t);
-        else
+        else {
             PyTuple_SET_ITEM(t, i, item);
+#if LE_HAS_TUPLE_UNTRACKED_AT_BUILD
+            tracked |= PyType_IS_GC(Py_TYPE(item));
+#endif
+        }
     }
+#if LE_HAS_TUPLE_UNTRACKED_AT_BUILD
+    /* PyList_AsTuple leaves a tuple of no item the collector tracks
+       untracked */
+    if (t != NULL && c->size > 0 && !tracked)
+        PyObject_GC_UnTrack(t);
+#endif
     return t;
 }
 
