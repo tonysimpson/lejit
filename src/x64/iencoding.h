@@ -984,6 +984,10 @@ psyco_c_stack_leave(code_t *code, reg_t scratch, int nwords);
 #define ADD_O_I8(rm, o, i)                                       \
     OFFSET_ENCODING(false, true, 1, 0x83, 0, 0, 0, 0, 0, rm, o); \
     WRITE_8BIT(i)
+/* @asm: sub qword ptr [{rm}{o:d8}], {i:i8} */
+#define SUB_O8_I8(rm, o, i)                                      \
+    OFFSET_ENCODING(false, true, 1, 0x83, 0, 0, 0, 8, 5, rm, o); \
+    WRITE_8BIT(i)
 /* @asm: or qword ptr [{rm}{o}], {i:i8} */
 #define OR_O_I8(rm, o, i)                                        \
     OFFSET_ENCODING(false, true, 1, 0x83, 0, 0, 0, 0, 1, rm, o); \

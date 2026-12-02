@@ -38,12 +38,8 @@ PsycoSet_New(PsycoObject *po)
         return psyco_generic_call(po, PySet_New, CfCommonNewRefPyObject, "l",
                                   0L);
     v = vinfo_new(VirtualTime_New(&psyco_compact_instance));
-    v->array = array_new(iCOMPACT_MINE + 1);
+    v->array = array_new(iCOMPACT_LENDER + 1);
     v->array->items[iOB_TYPE] = vinfo_new(CompileTime_New((long)&PySet_Type));
-    if (!PsycoRegion_MarkFor(po, v)) {
-        vinfo_decref(v, po);
-        return NULL;
-    }
     block = psyco_generic_call(
         po, le_set_new,
         CfReturnTypePtr | CfPyErrIfNull | CfNoPython | CfNoBlock, "l",
@@ -295,13 +291,9 @@ PsycoSet_Frozen(PsycoObject *po, vinfo_t *v)
     if (cc == CC_ERROR || runtime_condition_f(po, cc))
         return NULL;
     r = vinfo_new(VirtualTime_New(&psyco_compact_instance));
-    r->array = array_new(iCOMPACT_MINE + 1);
+    r->array = array_new(iCOMPACT_LENDER + 1);
     r->array->items[iOB_TYPE] =
         vinfo_new(CompileTime_New((long)&PyFrozenSet_Type));
-    if (!PsycoRegion_MarkFor(po, r)) {
-        vinfo_decref(r, po);
-        return NULL;
-    }
     block = psyco_generic_call(
         po, le_set_copy,
         CfReturnTypePtr | CfPyErrIfNull | CfNoPython | CfNoBlock, "vl",
@@ -482,7 +474,7 @@ cset_key_at(PsycoObject *po, vinfo_t *set, vinfo_t *i)
         vinfo_decref(ow, po);
         return PsycoCompact_RawValue(key, LE_SLOT_INT);
     }
-    owner = PsycoCompact_Value(po, ow);
+    owner = PsycoCompact_Value(po, ow, set->array->items[iCOMPACT_BLOCK]);
     vinfo_decref(ow, po);
     if (owner == NULL) {
         vinfo_decref(key, po);

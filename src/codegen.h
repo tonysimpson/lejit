@@ -157,10 +157,6 @@ psyco_leave_recursive_call(PsycoObject *po, int through_c);
    (mechanisms/recursion.h:recursion_levels_over); nothing is counted */
 EXTERNFN condition_code_t
 psyco_recursion_levels_over(PsycoObject *po, int levels);
-/* zeroes the stack word and callee-saved register run-time 'vi' is kept
-   in, if any, as it dies */
-EXTERNFN void
-psyco_stack_word_clear(PsycoObject *po, vinfo_t *vi);
 /* tests the 32-bit int at 'address' at run time: CC_NE if it isn't 0 */
 EXTERNFN condition_code_t
 psyco_int32_nonzero_at(PsycoObject *po, void *address);
@@ -174,10 +170,6 @@ psyco_int32_nonzero_in(PsycoObject *po, vinfo_t *vbase, long offset);
 /* the same for the 16-bit int there */
 EXTERNFN condition_code_t
 psyco_int16_nonzero_in(PsycoObject *po, vinfo_t *vbase, long offset);
-/* whether the note in the frame's own slot has LE_NOTE_LOOKED
-   (frames.h) */
-EXTERNFN condition_code_t
-psyco_note_looked(PsycoObject *po);
 /* compares the signed 32-bit int at 'offset' in the run-time pointer
    'vbase' with 'value': CC_L if it is below */
 EXTERNFN condition_code_t
@@ -223,21 +215,17 @@ psyco_cannot_block(void *c_function);
 EXTERNFN int
 psyco_runs_no_python(void *c_function, const char *arguments, va_list vargs);
 /* 'through_c' as psyco_leave_recursive_call's; 'vfunc' is the function
-   called, or NULL (Python/frames.h:psyco_locals_map); 'hold' is
-   CfHoldCompact where the caller holds compact instances across the call
-   (compact.h:le_compact_holds), with CfHoldLinks where they may refer to
-   other blocks */
+   called, or NULL (Python/frames.h:psyco_locals_map) */
 EXTERNFN vinfo_t *
 psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
                  Source argsources[], int argcount,
                  struct stack_frame_info_s *finfo, int through_c,
-                 vinfo_t *vfunc, int hold);
+                 vinfo_t *vfunc);
 /* A return of 'retval', still virtual or a constant, unmade
    (x64/iencoding.c): its parts loaded into their registers, each object
    part owned by the caller, and its pattern given, to be returned in RAX;
-   0, with nothing emitted, if it can't be so returned; -1 on an error. Where
-   it holds no compact instance, the frame's blocks are freed first
-   (PsycoRegion_Free). */
+   0, with nothing emitted, if it can't be so returned; -1 on an error. A
+   compact instance's block goes with the count the frame owned. */
 EXTERNFN long
 psyco_vret_prepare(PsycoObject *po, vinfo_t *retval);
 /* the object of a virtual return with 'pattern' and 'parts', taking the

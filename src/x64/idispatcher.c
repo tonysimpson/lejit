@@ -141,7 +141,16 @@ data_transfer_ref(vinfo_t *a, RunTimeSource bsource, struct dmove_s *dm)
                executed as well. */
             RTVINFO_IN_REG(a);
             rg = RUNTIME_REG(a);
-            INC_OB_REFCNT_CC(rg);
+            if (Psyco_KnownType(a) == &le_block_type) {
+                bool save_cc = HAS_CCREG(po);
+                if (save_cc)
+                    PUSH_CC();
+                ADD_O8_I8(rg, BLOCK_META_OFFSET, 1);
+                if (save_cc)
+                    POP_CC();
+            }
+            else
+                INC_OB_REFCNT_CC(rg);
         }
     }
     /* 'a' must no longer own a reference at this point.

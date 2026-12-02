@@ -5,27 +5,21 @@
 /* A compact instance (compact.c): an instance of a plain class kept in
    LeJIT's own heap instead of CPython's. 'head' is its layout, or, once
    made real, the real object with the low bit set, which the block holds a
-   reference to until it is forgotten (the low bit alone). Each slot holds
-   its value in the form its layout gives it (LE_SLOT_...). A real object
-   never refers to a compact one, so the heap is reachable only from
-   compiled code's registers and stack and from other compact instances.
-   The head also has LE_COMPACT_HELD while the frame that made it holds it
-   across a compiled call, and for good once a frame that didn't make it
-   has (Objects/pobject.c:PsycoInstance_Hold), kept
-   when it is made real: that, or a slot referring to it, keeps it, once
-   made real, from being forgotten while a frame is in such a call
-   (le_compact_forget). The flag is in the head's high half, so its low
-   half is the layout itself: compiled code compares it with the layout it
-   expects. 'meta' is le_compact_seq as it was made, shifted up
-   LE_COUNT_BITS, and how many slots of blocks refer to it, sticky at
-   LE_COUNT_MAX. Locals aren't counted: the compiler knows which hold it. */
+   reference to until it is freed. Each slot holds its value in the form
+   its layout gives it (LE_SLOT_...). A real object never refers to a
+   compact one, so the heap is reachable only from compiled code's
+   registers and stack, from LeJIT's own C, and from other compact
+   instances. 'meta' is the block's count: every reference to it, from a
+   slot or item of another block, a compiled frame that owns one
+   (Objects/pobject.c, the block's word as a run-time value of
+   le_block_type) or C code holding it, as an object's reference count is.
+   At zero it is freed (le_compact_free), in the order CPython's deallocs
+   would take it apart. */
 typedef struct {
     uintptr_t head;
     uintptr_t meta;
     uintptr_t slots[];
 } le_compact_t;
-#define LE_COUNT_BITS 16
-#define LE_COUNT_MAX (((uintptr_t)1 << LE_COUNT_BITS) - 1)
 #if ALL_CHECKS
 /* checked builds: 'meta' of block c, aborting where c was freed */
 EXTERNFN uintptr_t
@@ -34,8 +28,8 @@ le_verify_meta(le_compact_t *c);
 #else
 #define LE_COMPACT_META(c) ((c)->meta)
 #endif
-#define LE_COMPACT_COUNT(c) (LE_COMPACT_META(c) & LE_COUNT_MAX)
-#define LE_COMPACT_SEQ(c) (LE_COMPACT_META(c) >> LE_COUNT_BITS)
+#define LE_COMPACT_COUNT(c) LE_COMPACT_META(c)
+
 
 /* Checked builds (ALL_CHECKS) check a block at each place C code and
    compiled code touch it, and abort, naming the block, its layout and the
@@ -201,12 +195,6 @@ typedef struct {
 EXTERNVAR le_layout_t *le_list_layouts[LE_LIST_KINDS];
 
 #define LE_COMPACT_TAG 1
-#define LE_COMPACT_HELD ((uintptr_t)1 << 61)
-/* a block of a layout with ops (le_layout_words), made real or not: its
-   own code reads it after it is made real, so it keeps its real object's
-   reference until its count is zero and no local holds it */
-#define LE_COMPACT_OWN ((uintptr_t)1 << 62)
-#define LE_COMPACT_FLAGS (LE_COMPACT_HELD | LE_COMPACT_OWN)
 /* A head that is a layout keeps the block's place in its thread's list in
    bits 32 to 60 (compact.c:unlist), so a freed block leaves it at once. */
 #define LE_INDEX_SHIFT 32
@@ -253,34 +241,11 @@ struct le_block_ops_s {
    compact instances, dropping the references they held (gc.collect() and
    the gc functions that list objects call it first);
    le_compact_collect_dead, those found dead by the last collection only.
-   le_compact_forget: the blocks made real drop their real objects, where
-   the frame calling it holds no compact instance, but those marked held,
-   and, while a frame is in a compiled call holding compact instances that
-   may refer to others (le_compact_link_holds), those that a slot refers
-   to. */
-/* How many frames, of every thread, are in a compiled call holding
-   compact instances across it, counted by compiled code around the call
-   (x64/iencoding.c:psyco_call_psyco). While any are, a collection that
-   might not see one of their stacks doesn't happen. */
-EXTERNVAR long le_compact_holds;
-/* Of those, how many may read a block through another's slot after the
-   call: all but frames that hold only lists of raw items they made
-   (pobject.c:PsycoInstance_HoldsLinks). */
-EXTERNVAR long le_compact_link_holds;
-
-/* How many blocks were ever made: each block's number is this once it
-   is made. A frame given no compact instance owns every block its thread
-   makes after its mark, this number read before its first: real objects
-   never refer to compact ones, and a frame can link a block only into
-   blocks it made or was given. So where it returns anything but a compact
-   instance, or leaves by an exception, they are dead, and
-   le_compact_region_free(mark) frees them, dropping what they held, as a
-   decref of their objects would at that return. A frame returning a
-   compact instance gives its mark with it instead
-   (pobject.c:PsycoRegion_Adopt). */
-EXTERNVAR uintptr_t le_compact_seq;
+   le_compact_free: block c, its count zero, freed, with each block only
+   it held, as CPython's deallocs would take them apart: a made-real one's
+   real object let go. It may run Python, as a decref may. */
 EXTERNFN void
-le_compact_region_free(uintptr_t mark);
+le_compact_free(le_compact_t *c);
 #if ALL_CHECKS
 /* the collector scans [lo, hi) as roots from now on ('on'), or no more:
    a stack segment while a test runs compiled code on it */
@@ -313,17 +278,10 @@ le_compact_made_real(le_compact_t *c, PyObject *r);
 /* whether the blocks of type tp are of such layouts */
 EXTERNFN bool
 le_compact_type_own(PyTypeObject *tp);
-/* le_compact_drop: a word that held block c of such a layout, counted,
-   let go of it by C code where no compiled local can hold it: where that
-   was its last, it is closed and freed now, or its real object let go */
+/* le_compact_drop: a reference C code held to block c let go: where
+   that was its last, it is freed now (le_compact_free) */
 EXTERNFN void
 le_compact_drop(le_compact_t *c);
-/* le_compact_close_dropped: block c of such a layout, which compiled code
-   made, at count zero, that no local of the frame holds any more: closed
-   and freed now, or its real object let go, as le_compact_free_dropped
-   would */
-EXTERNFN void
-le_compact_close_dropped(le_compact_t *c);
 EXTERNFN uintptr_t
 le_compact_address(le_compact_t *c);
 EXTERNFN le_compact_t *
@@ -343,18 +301,6 @@ le_compact_mine_at(void);
 #define LE_THREAD_CAP 16
 EXTERNFN PyObject *
 le_compact_real(le_compact_t *c);
-/* le_compact_real for a compact instance compiled code holds and now
-   holds as the real object instead, where the frame holds no other value
-   that may be the same block: where it is neither held nor linked, nothing
-   can read it again, and it is forgotten at once, its reference given.
-   Where the frame holds no other compact instance at all ('alone'
-   LE_REAL_ALONE) and no frame holds any across a call, neither can any
-   block made real with it, and those are forgotten too; where it holds
-   only lists of raw items it made (LE_REAL_BUT_RAW_LISTS), which refer to
-   no block, those that aren't lists are. */
-enum { LE_REAL_ALONE = 1, LE_REAL_BUT_RAW_LISTS = 2 };
-EXTERNFN PyObject *
-le_compact_real_own(le_compact_t *c, long alone);
 EXTERNFN void
 le_compact_collect(void);
 
@@ -468,8 +414,6 @@ le_set_sizeof(le_compact_set_t *c);
 EXTERNFN PyObject *
 le_tuple_item(le_compact_t *c, Py_ssize_t i);
 EXTERNFN void
-le_compact_forget(void);
-EXTERNFN void
 le_compact_collect_dead(void);
 EXTERNFN bool
 le_compact_pending_is_own(int (*func)(void *));
@@ -477,20 +421,7 @@ le_compact_pending_is_own(int (*func)(void *));
 /* Counts. Anything that stores a word into a block's slot calls
    le_compact_link(new) and le_compact_unlink(old): each is a slot word, a
    block tagged (counted) or anything else (ignored). A block whose count
-   unlink takes to zero is listed, le_compact_nzero counting the list; the
-   next le_compact_free_dropped frees it where no local holds it.
-
-   le_compact_free_dropped is called by compiled code after an instruction
-   where locals holding blocks went (Objects/pobject.c:PsycoInstance_Flush),
-   or the list may have grown. 'words' holds 'ndropped' blocks whose last
-   local went, tagged where the frame didn't make them, then 'nlive', the
-   blocks its locals still hold. Each block dropped or listed that no slot
-   and no live local refers to, and that the frame made or that was made
-   after 'mark' (no caller holds it), is freed, with each block it alone
-   reached, and the references they held dropped, as CPython's decrefs
-   would at that instruction. */
-EXTERNVAR long le_compact_nzero;
-EXTERNVAR uintptr_t le_compact_zero_max;
+   unlink takes to zero is freed then (le_compact_free). */
 EXTERNFN void
 le_compact_link(uintptr_t w);
 /* le_compact_link of a block's word w, tagged */
@@ -499,13 +430,9 @@ le_compact_count(uintptr_t w)
 {
     le_compact_t *c = (le_compact_t *)(w - LE_COMPACT_TAG);
     LE_VERIFY(le_verify_word(w, "link"));
-    if (LE_COMPACT_COUNT(c) != LE_COUNT_MAX)
-        c->meta++;
+    c->meta++;
 }
 EXTERNFN void
 le_compact_unlink(uintptr_t w);
-EXTERNFN void
-le_compact_free_dropped(uintptr_t mark, long ndropped, long nlive,
-                        uintptr_t *words);
 
 #endif /* LE_COMPACT_H */
