@@ -3759,7 +3759,7 @@ boxes_without_gc(vinfo_t *v)
 
 /* The kind of slot (LE_SLOT_...) value v is stored in, with the word that
    stores it, a new reference in *pw, for LE_SLOT_INT and LE_SLOT_FLOAT:
-   a virtual int's word, a constant int that fits one, or a float's
+   a virtual int's word, a constant int CPython caches, or a float's
    double, read from a run-time float (as the float's own slot is). Any
    other value is LE_SLOT_OBJECT, *pw NULL. */
 static int
@@ -3797,21 +3797,24 @@ slot_kind(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
         if (o == Py_False)
             return LE_SLOT_FALSE;
         if (o != NULL && PyLong_CheckExact(o)) {
+            /* only an int CPython caches: boxing its word again gives
+               this object back, where a constant stored twice is one
+               object in CPython */
             int overflow;
             long x = PyLong_AsLongAndOverflow(o, &overflow);
             if (overflow == 0 && !(x == -1 && PyErr_Occurred())) {
-                *pw = vinfo_new(CompileTime_New(x));
-                return LE_SLOT_INT;
+                PyObject *box = PyLong_FromLong(x);
+                bool cached = box == o;
+                Py_XDECREF(box);
+                PyErr_Clear();
+                if (cached) {
+                    *pw = vinfo_new(CompileTime_New(x));
+                    return LE_SLOT_INT;
+                }
             }
             PyErr_Clear();
         }
-        if (o != NULL && PyFloat_CheckExact(o)) {
-            double d = PyFloat_AS_DOUBLE(o);
-            long bits;
-            memcpy(&bits, &d, sizeof(bits));
-            *pw = vinfo_new(CompileTime_New(bits));
-            return LE_SLOT_FLOAT;
-        }
+        /* a float constant is never cached, so it is kept as the object */
     }
     return LE_SLOT_OBJECT;
 }
