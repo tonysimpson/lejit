@@ -49,6 +49,11 @@ PsycoList_Compact(PsycoObject *po, vinfo_t *v);
    from its block, without a real list */
 EXTERNFN vinfo_t *
 PsycoList_AsTuple(PsycoObject *po, vinfo_t *v);
+/* list(range(start, stop, step)) of a virtual range's three words (as
+   PsycoRange_Words gives them): a new compact list of raw ints; VINFO_OK
+   where lists aren't made compact, NULL on an error */
+EXTERNFN vinfo_t *
+PsycoList_FromRange(PsycoObject *po, vinfo_t **words);
 EXTERNFN int
 PsycoList_Unpack(PsycoObject *po, vinfo_t *list, int n, vinfo_array_t *out);
 /* Builtins on compact lists. PsycoList_Block: whether v, a virtual list

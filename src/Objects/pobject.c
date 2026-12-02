@@ -4273,7 +4273,19 @@ compact_tagged(PsycoObject *po, vinfo_t *w)
    block word 'lender' (PsycoCompact_Lend), which is made real if C code
    made its block real. */
 static vinfo_t *
+compact_value_of(PsycoObject *po, vinfo_t *w, vinfo_t *lender, bool taken);
+
+static vinfo_t *
 compact_value(PsycoObject *po, vinfo_t *w, vinfo_t *lender)
+{
+    return compact_value_of(po, w, lender, false);
+}
+
+/* the same where the frame takes the slot's reference from a block it
+   frees without letting go of its words (PsycoCompact_TakeApart): a real
+   object's or a block's reference becomes the frame's, uncounted again */
+static vinfo_t *
+compact_value_of(PsycoObject *po, vinfo_t *w, vinfo_t *lender, bool taken)
 {
     vinfo_t *block, *head, *v;
     condition_code_t cc = compact_tagged(po, w);
@@ -4281,7 +4293,10 @@ compact_value(PsycoObject *po, vinfo_t *w, vinfo_t *lender)
         return NULL;
     if (!runtime_condition_f(po, cc)) {
         vinfo_incref(w);
-        own_reference(po, w);
+        if (taken)
+            w->source = add_rtref(w->source);
+        else
+            own_reference(po, w);
         return w;
     }
     block = integer_add_i(po, w, -LE_COMPACT_TAG, true);
@@ -4315,6 +4330,14 @@ compact_value(PsycoObject *po, vinfo_t *w, vinfo_t *lender)
         if (v == NULL)
             return NULL;
         own_reference(po, v);
+        /* the slot's link to the block, which holds the real object, let
+           go once the frame holds the object */
+        if (taken &&
+            psyco_generic_call(po, le_compact_unlink,
+                               CfNoReturnValue | CfNoPython, "v", w) == NULL) {
+            vinfo_decref(v, po);
+            return NULL;
+        }
         return v;
     }
     /* the head's low half is the layout */
@@ -4323,7 +4346,10 @@ compact_value(PsycoObject *po, vinfo_t *w, vinfo_t *lender)
     block_word(block);
     v->array->items[iCOMPACT_BLOCK] = block;
     v->array->items[iCOMPACT_LAYOUT] = head;
-    PsycoCompact_Lend(v, lender);
+    if (taken)
+        PsycoCompact_Owned(po, block);
+    else
+        PsycoCompact_Lend(v, lender);
     v->array->items[iOB_TYPE] =
         psyco_get_field_offset(po, head, LAYOUT_word, LAYOUT_TP);
     if (v->array->items[iOB_TYPE] == NULL) {
@@ -5113,6 +5139,77 @@ psyco_store_item(PsycoObject *po, vinfo_t *holder, vinfo_t *i, vinfo_t *v,
     }
     assert_nonneg(i);
     return item_store(po, holder, l, i, v, kind, word) ? VINFO_OK : NULL;
+}
+
+#define COMPACT_META offsetof(le_compact_t, meta)
+
+DEFINEFN
+int
+PsycoCompact_TakeApart(PsycoObject *po, vinfo_t *v, int n, vinfo_array_t *out)
+{
+    vinfo_t *block, *meta, *w;
+    le_layout_t *l;
+    condition_code_t cc;
+    int s, r;
+    if (!PsycoInstance_IsCompact(v) || v->refcount != 1)
+        return 0;
+    block = v->array->items[iCOMPACT_BLOCK];
+    if (!is_runtime(block->source) || !has_rtref(block->source))
+        return 0;
+    r = compact_check(po, v, &l);
+    if (r <= 0)
+        return r;
+    if (!l->storage->slots || l->ops != NULL || l->reserved || l->nslots != n)
+        return 0;
+    for (s = 0; s < n; s++)
+        if (l->kinds[s] == LE_SLOT_UNSET)
+            return 0;
+    meta = psyco_get_field_offset(po, block, COMPACT_word, COMPACT_META);
+    if (meta == NULL)
+        return -1;
+    cc = integer_cmp_i(po, meta, 1, Py_EQ);
+    vinfo_decref(meta, po);
+    if (cc == CC_ERROR)
+        return -1;
+    if (!runtime_condition_t(po, cc))
+        return 0;
+    for (s = 0; s < n; s++) {
+        int kind = l->kinds[s];
+        vinfo_t *item;
+        switch (kind) {
+            case LE_SLOT_NONE:
+            case LE_SLOT_TRUE:
+            case LE_SLOT_FALSE:
+                item = PsycoCompact_KindValue(po, v, kind, NULL);
+                break;
+            case LE_SLOT_FLOAT:
+                w = psyco_double_in(po, block, COMPACT_SLOT(s));
+                item = w == NULL ? NULL : PsycoCompact_RawValue(w, kind);
+                break;
+            case LE_SLOT_INT:
+                w = psyco_get_field_offset(po, block, COMPACT_word,
+                                           COMPACT_SLOT(s));
+                item = w == NULL ? NULL : PsycoCompact_RawValue(w, kind);
+                break;
+            default:
+                w = psyco_get_field_offset(po, block, COMPACT_word,
+                                           COMPACT_SLOT(s));
+                item = w == NULL ? NULL : compact_value_of(po, w, NULL, true);
+                vinfo_xdecref(w, po);
+        }
+        if (item == NULL)
+            return -1;
+        out->items[s] = item;
+    }
+    /* the block's words are the frame's now: it goes back to the heap as
+       it is, and the tuple, which nothing else holds, is dropped with no
+       count */
+    if (psyco_generic_call(po, le_compact_release,
+                           CfNoReturnValue | CfNoPython | CfNoBlock, "v",
+                           block) == NULL)
+        return -1;
+    block->source = remove_rtref(block->source);
+    return 1;
 }
 
 /* le_instance_fill into obj's dict: kept apart, so that the common store

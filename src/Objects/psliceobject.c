@@ -205,15 +205,16 @@ PsycoSlice_Unpack(PsycoObject *po, vinfo_t *slice, vinfo_t **pstart,
 }
 
 /* the same, only for bounds that are None or exact ints, and also for a
-   step that is the constant -1, with PySlice_Unpack's bounds for a negative
-   step when they are None; *pstep is 1 or -1 */
+   step that is a constant int other than 0, with PySlice_Unpack's bounds
+   for a negative step when they are None */
 DEFINEFN
 int
 PsycoSlice_UnpackStep(PsycoObject *po, vinfo_t *slice, vinfo_t **pstart,
-                      vinfo_t **pstop, int *pstep)
+                      vinfo_t **pstop, long *pstep)
 {
     vinfo_t *step;
     PyObject *o;
+    long value;
     int k, overflow;
     if (slice->source != VirtualTime_New(&psyco_computed_slice))
         return 0;
@@ -229,10 +230,23 @@ PsycoSlice_UnpackStep(PsycoObject *po, vinfo_t *slice, vinfo_t **pstart,
     if (!is_compiletime(step->source))
         return 0;
     o = (PyObject *)CompileTime_Get(step->source)->value;
-    if (!PyLong_CheckExact(o) ||
-        PyLong_AsLongAndOverflow(o, &overflow) != -1 || overflow)
+    if (!PyLong_CheckExact(o))
         return 0;
-    *pstep = -1;
+    value = PyLong_AsLongAndOverflow(o, &overflow);
+    /* PySlice_Unpack's bounds on a step are past these */
+    if (overflow || value == 0 || value > INT_MAX || value < -INT_MAX)
+        return 0;
+    *pstep = value;
+    if (value > 0) {
+        k = slice_index(po, slice->array->items[iSLICE_START], 0, pstart);
+        if (k <= 0)
+            return k;
+        k = slice_index(po, slice->array->items[iSLICE_STOP], PY_SSIZE_T_MAX,
+                        pstop);
+        if (k <= 0)
+            vinfo_decref(*pstart, po);
+        return k;
+    }
     k = slice_index(po, slice->array->items[iSLICE_START], PY_SSIZE_T_MAX,
                     pstart);
     if (k <= 0)
