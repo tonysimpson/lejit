@@ -36,6 +36,13 @@ would show that function, they show the frame that called the C. Python's own
 views of frames (tracebacks, `sys._getframe`, `inspect`) see it as CPython
 does.
 
+LeJIT gives each thread that runs compiled code an alternate signal stack,
+and installs every signal handler with `SA_ONSTACK`: those set before
+`lejit.start()`, those `signal.signal` sets, and any others it finds at each of
+its collections. C code that calls `sigaction` while LeJIT runs should pass
+`SA_ONSTACK` too: until LeJIT's next collection, a signal its handler takes can
+crash the process (Go asks the same of C code in Go programs).
+
 The package is `lejit/` (its API, in Python, is `lejit/__init__.py`) over the
 compiled module `lejit._core`, built from the C sources in `src/`. On a Python
 LeJIT can't run on (not CPython, not x86-64 Linux, a free-threaded build, or
