@@ -4813,6 +4813,23 @@ PsycoCompact_RawKind(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
         return r < 0 ? -1 : r == 1 ? LE_SLOT_INT : LE_SLOT_OBJECT;
     }
     kind = slot_kind(po, v, pw);
+    if (kind == LE_SLOT_CONST) {
+        /* a float constant's tagged address (LE_FLOAT_CONST_TAG), the
+           constant kept for good, as the words may outlive the code */
+        static PyObject *kept = NULL;
+        PyObject *o = (PyObject *)CompileTime_Get((*pw)->source)->value;
+        vinfo_decref(*pw, po);
+        *pw = NULL;
+        if (!PyFloat_CheckExact(o))
+            return LE_SLOT_OBJECT;
+        if (kept == NULL && (kept = PySet_New(NULL)) == NULL)
+            OUT_OF_MEMORY();
+        if (PySet_Add(kept, o) < 0)
+            OUT_OF_MEMORY();
+        *pw = vinfo_new(
+            CompileTime_New((long)(LE_FLOAT_CONST_TAG + (uintptr_t)o)));
+        return LE_SLOT_FLOAT;
+    }
     if (kind == LE_SLOT_FLOAT) {
         vinfo_t *w = *pw;
         bool nan;
@@ -4844,6 +4861,39 @@ PsycoCompact_RawKind(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
         return LE_SLOT_OBJECT;
     }
     return kind;
+}
+
+DEFINEFN
+vinfo_t *
+PsycoCompact_FloatValue(PsycoObject *po, vinfo_t *w)
+{
+    condition_code_t cc;
+    vinfo_t *top = integer_rshift_i(po, w, LE_FLOAT_CONST_SHIFT), *o;
+    if (top == NULL) {
+        vinfo_decref(w, po);
+        return NULL;
+    }
+    cc = integer_cmp_i(po, top, LE_FLOAT_CONST_TOP, Py_EQ);
+    vinfo_decref(top, po);
+    if (cc == CC_ERROR) {
+        vinfo_decref(w, po);
+        return NULL;
+    }
+    if (!runtime_condition_f(po, cc))
+        return PsycoCompact_RawValue(w, LE_SLOT_FLOAT);
+    o = integer_add_i(po, w, -(long)LE_FLOAT_CONST_TAG, true);
+    vinfo_decref(w, po);
+    if (o == NULL)
+        return NULL;
+    if (is_compiletime(o->source)) {
+        long k = CompileTime_Get(o->source)->value;
+        vinfo_decref(o, po);
+        return vinfo_new(
+            CompileTime_NewSk(sk_new(k, SkFlagPyObj | SkFlagBorrowed)));
+    }
+    own_reference(po, o);
+    Psyco_AssertType(po, o, &PyFloat_Type);
+    return o;
 }
 
 DEFINEFN

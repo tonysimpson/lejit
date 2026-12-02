@@ -1640,10 +1640,10 @@ cimpl_list_sum_floats(le_compact_list_t *c)
 #if LE_HAS_SUM_COMPENSATED
     double lo = 0.0;
 #endif
-    memcpy(&x, &items[0], sizeof(x));
+    x = le_float_word(items[0]);
     hi = psyco_addsd(0.0, x);
     for (i = 1; i < c->size; i++) {
-        memcpy(&x, &items[repeated >= 0 ? 0 : i], sizeof(x));
+        x = le_float_word(items[repeated >= 0 ? 0 : i]);
 #if LE_HAS_SUM_COMPENSATED
         lo = cimpl_cs_lo(hi, lo, x);
         hi = cimpl_cs_hi(hi, x);
@@ -1750,17 +1750,16 @@ list_reduce(PsycoObject *po, int which, vinfo_t *x)
                 return NULL;
             if (runtime_condition_f(po, cc))
                 break; /* CPython's error */
-            w = psyco_generic_call(
-                po,
-                kind == LE_LIST_INT ? (void *)le_list_minmax_ints
-                                    : (void *)le_list_minmax_floats,
-                (kind == LE_LIST_INT ? CfReturnTypeLong : CfReturnTypeDouble) |
-                    CfNoPython | CfNoBlock,
-                "vl", block, (long)(which == REDUCE_MIN));
+            w = psyco_generic_call(po,
+                                   kind == LE_LIST_INT
+                                       ? (void *)le_list_minmax_ints
+                                       : (void *)le_list_minmax_floats,
+                                   CfReturnTypeLong | CfNoPython | CfNoBlock,
+                                   "vl", block, (long)(which == REDUCE_MIN));
             if (w == NULL)
                 return NULL;
             return kind == LE_LIST_INT ? PsycoLong_FROM_LONG(po, w)
-                                       : PsycoFloat_FROM_DOUBLE(w);
+                                       : PsycoCompact_FloatValue(po, w);
     }
     r = psyco_generic_call(po, le_list_call_with, CfCommonNewRefPyObject,
                            "lvl", (long)reduce_fn[which], block, 0L);

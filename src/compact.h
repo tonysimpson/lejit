@@ -121,6 +121,30 @@ typedef struct {
     };
 } le_compact_list_t;
 
+/* A raw float list's item, or its repeated value, is a double, never a
+   NaN, or a float constant: the object's address plus LE_FLOAT_CONST_TAG,
+   the bits of a NaN no stored double has, so that the list keeps the
+   constant's identity, as CPython's holds the one object. Such constants
+   are kept for good (Objects/pobject.c:PsycoCompact_RawKind). */
+#define LE_FLOAT_CONST_TAG ((uintptr_t)0x7FF8 << 48)
+#define LE_FLOAT_CONST_SHIFT 51
+#define LE_FLOAT_CONST_TOP 0xFFF /* a tagged word shifted right, signed */
+static inline bool
+le_float_word_const(uintptr_t w)
+{
+    return ((intptr_t)w >> LE_FLOAT_CONST_SHIFT) == LE_FLOAT_CONST_TOP;
+}
+/* the value of such a word */
+static inline double
+le_float_word(uintptr_t w)
+{
+    double d;
+    if (le_float_word_const(w))
+        return PyFloat_AS_DOUBLE((PyObject *)(w - LE_FLOAT_CONST_TAG));
+    memcpy(&d, &w, sizeof(d));
+    return d;
+}
+
 enum {
     LE_LIST_OBJECT = LE_SLOT_OBJECT,
     LE_LIST_INT = LE_SLOT_INT,
@@ -352,7 +376,8 @@ le_list_sizeof(le_compact_list_t *c);
    'fn'. Of raw items or a repeat of a raw value (LE_LIST_REPEATED):
    le_list_sum_ints: sum() of ints, True and False, or LONG_MIN where it
    doesn't fit a long less LONG_MIN; le_list_minmax_ints and _floats:
-   min() ('is_min') or max() of at least one int or float;
+   min() ('is_min') or max() of at least one int or float (for floats,
+   the word of the first item found, as CPython returns that object);
    le_list_truth: all() ('all') or any(). le_list_sort: list.sort() of
    ints or floats, in place (any other kind is left); 0, or -1 with a
    MemoryError. le_list_sorted: sorted(c) of those or a repeat, a new
@@ -370,7 +395,7 @@ EXTERNFN PyObject *
 le_list_sum_wide(le_compact_list_t *c);
 EXTERNFN long
 le_list_minmax_ints(le_compact_list_t *c, long is_min);
-EXTERNFN double
+EXTERNFN uintptr_t
 le_list_minmax_floats(le_compact_list_t *c, long is_min);
 EXTERNFN long
 le_list_truth(le_compact_list_t *c, long all);
