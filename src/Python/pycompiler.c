@@ -5456,6 +5456,11 @@ compute_and_raise_exception(PsycoObject *po)
            compute and raise the exception now. */
         char args[4];
         args[3] = 0;
+        /* given to C: real first, so each reference given is an object's */
+        if ((po->pr.tb != NULL && !compute_vinfo(po->pr.tb, po)) ||
+            (po->pr.val != NULL && !compute_vinfo(po->pr.val, po)) ||
+            !compute_vinfo(po->pr.exc, po))
+            return false;
         if (po->pr.tb == NULL)
             args[2] = 'l';
         else {
@@ -6886,6 +6891,9 @@ compile_locals_and_stack(PsycoObject *po, int opcode, int oparg, int target,
             vinfo_t *v;
             v = NTOP(1);
             cell = GETLOCAL(le_code_deref_slot(co, oparg));
+            /* a cell is a real object: what it holds is real */
+            if (!compute_vinfo(v, po))
+                break;
             oldobj = psyco_get_field(po, cell, CELL_ob_ref);
             if (oldobj == NULL) {
                 break;

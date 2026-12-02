@@ -610,7 +610,15 @@ PsycoInstance_Shared(vinfo_array_t *a);
    compact instance 'holder', of layout l, just after its check, in the
    slot's kind, else as its own kind into an unset slot, else as an object
    (each a move to the layout with the slot so), its old word let go;
-   false on an error. */
+   false on an error. psyco_store_item: item i of compact list 'holder' =
+   v, or v appended where i is NULL, the variable part grown by CPython's
+   rule: v made ready (PsycoCompact_Ready) before the check, as that may
+   run code; then the check and the bounds (an IndexError of message
+   'range' outside them), the list widened to v's kind where its items
+   are of another, and the old item let go. VINFO_OK, PSYCO_ITEM_REAL
+   where C code made the holder real, which it now is, for the caller's
+   real path, or NULL on an error. Each store takes v's reference as
+   consume_reference does: the frame's own where this is v's last use. */
 typedef enum { PSYCO_VIRTUAL, PSYCO_COMPACT, PSYCO_REAL } psyco_form_t;
 #define PSYCO_ITEM_REAL ((vinfo_t *)2)
 EXTERNFN psyco_form_t
@@ -626,6 +634,9 @@ psyco_item(PsycoObject *po, vinfo_t *holder, vinfo_t *i, const char *range);
 EXTERNFN bool
 psyco_store_slot(PsycoObject *po, vinfo_t *holder, le_layout_t *l, int s,
                  vinfo_t *v);
+EXTERNFN vinfo_t *
+psyco_store_item(PsycoObject *po, vinfo_t *holder, vinfo_t *i, vinfo_t *v,
+                 const char *range);
 /* PsycoCompact_New: a new compact instance of the run-time 'block'
    (taken) of 'layout', made by the frame, as PsycoCompact_Become leaves
    one */

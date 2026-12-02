@@ -3999,7 +3999,7 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     if (out != NULL && vsent == varg && varg->refcount == 2 &&
         has_rtref(varg->source))
         varg->source = remove_rtref(varg->source);
-    else if (!psyco_incref_v(po, vsent))
+    else if (!compute_vinfo(vsent, po) || !psyco_incref_v(po, vsent))
         goto error_nov;
     v = make_runtime_copy(po, vsent);
     vinfo_decref(vsent, po);
