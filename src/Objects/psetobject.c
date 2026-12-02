@@ -130,15 +130,41 @@ quiet_type(PyTypeObject *tp)
            tp == &PyFloat_Type;
 }
 
-/* A key known at compile time not to be one */
-static bool
-loud_key(vinfo_t *key)
+/* 1 where key is of a quiet_type() on this path: known so at compile
+   time, else tested as a str or an int; 0 where not; -1 on an error */
+static int
+quiet_key(PsycoObject *po, vinfo_t *key)
 {
     PyTypeObject *tp = Psyco_KnownType(key);
-    return tp != NULL && !quiet_type(tp);
+    vinfo_t *vtp;
+    condition_code_t cc;
+    if (tp != NULL)
+        return quiet_type(tp);
+    vtp = psyco_get_const(po, key, OB_type);
+    if (vtp == NULL)
+        return -1;
+    cc = integer_cmp_i(po, vtp, (long)&PyUnicode_Type, Py_EQ);
+    if (cc == CC_ERROR)
+        return -1;
+    if (runtime_condition_t(po, cc))
+        return 1;
+    cc = integer_cmp_i(po, vtp, (long)&PyLong_Type, Py_EQ);
+    if (cc == CC_ERROR)
+        return -1;
+    return runtime_condition_t(po, cc);
 }
 
 #define SET_QUIET_LOUD 2
+
+/* setobject.c's unicode_eq */
+static int
+str_equal(PyObject *a, PyObject *b)
+{
+    Py_ssize_t len = PyUnicode_GET_LENGTH(a);
+    int kind = PyUnicode_KIND(a);
+    return len == PyUnicode_GET_LENGTH(b) && kind == PyUnicode_KIND(b) &&
+           memcmp(PyUnicode_DATA(a), PyUnicode_DATA(b), len * kind) == 0;
+}
 
 /* setobject.c's probe of set so for key: 1 found, 0 not, -1 on an error;
    SET_QUIET_LOUD where an entry of key's hash it meets is not key and
@@ -161,7 +187,10 @@ quiet_find(PySetObject *so, PyObject *key, Py_hash_t hash)
                     return 1;
                 if (!quiet_type(Py_TYPE(e->key)))
                     return SET_QUIET_LOUD;
-                eq = PyObject_RichCompareBool(e->key, key, Py_EQ);
+                if (PyUnicode_CheckExact(key) && PyUnicode_CheckExact(e->key))
+                    eq = str_equal(e->key, key);
+                else
+                    eq = PyObject_RichCompareBool(e->key, key, Py_EQ);
                 if (eq != 0)
                     return eq;
             }
@@ -180,9 +209,12 @@ cimpl_set_contains_quiet(PySetObject *so, PyObject *key)
     Py_hash_t hash;
     if (!quiet_type(Py_TYPE(key)))
         return SET_QUIET_LOUD;
-    hash = PyObject_Hash(key);
-    if (hash == -1)
-        return -1;
+    if (!PyUnicode_CheckExact(key) ||
+        (hash = ((PyASCIIObject *)key)->hash) == -1) {
+        hash = PyObject_Hash(key);
+        if (hash == -1)
+            return -1;
+    }
     return quiet_find(so, key, hash);
 }
 
@@ -226,7 +258,10 @@ unless_loud(PsycoObject *po, vinfo_t *r, bool *loud)
 static bool
 real_set_add(PsycoObject *po, vinfo_t *set, vinfo_t *v)
 {
-    if (!loud_key(v)) {
+    int quiet = quiet_key(po, v);
+    if (quiet < 0)
+        return false;
+    if (quiet) {
         bool loud;
         vinfo_t *r =
             unless_loud(po,
@@ -243,8 +278,6 @@ real_set_add(PsycoObject *po, vinfo_t *set, vinfo_t *v)
     return psyco_generic_call(po, PySet_Add, CfCommonIntZeroOk, "vv", set,
                               v) != NULL;
 }
-
-static PyCFunction cfunc_set_add;
 
 DEFINEFN
 bool
@@ -281,10 +314,7 @@ PsycoSet_Add(PsycoObject *po, vinfo_t *set, vinfo_t *v)
 static vinfo_t *
 pset_add(PsycoObject *po, vinfo_t *self, vinfo_t *x)
 {
-    if (PsycoInstance_IsCompact(self) || !loud_key(x))
-        return PsycoSet_Add(po, self, x) ? psyco_vi_None() : NULL;
-    return psyco_generic_call(po, cfunc_set_add, CfCommonNewRefPyObject, "vv",
-                              self, x);
+    return PsycoSet_Add(po, self, x) ? psyco_vi_None() : NULL;
 }
 
 /* setobject.c's sq_length */
@@ -390,7 +420,10 @@ pset_contains(PsycoObject *po, vinfo_t *a, vinfo_t *el)
             key_drop(po, key, hash, owner);
         }
     }
-    if (!loud_key(el)) {
+    int quiet = quiet_key(po, el);
+    if (quiet < 0)
+        return NULL;
+    if (quiet) {
         bool loud;
         vinfo_t *r =
             unless_loud(po,
@@ -706,7 +739,7 @@ psy_setobject_init(void)
     PySequenceMethods *m = PySet_Type.tp_as_sequence;
     le_compact_set_init();
     Psyco_DefineMeta(m->sq_contains, pset_contains);
-    cfunc_set_add = Psyco_DefineMethodFn(&PySet_Type, "add", METH_O, pset_add);
+    Psyco_DefineMethodFn(&PySet_Type, "add", METH_O, pset_add);
     if (le_set_layouts[0] == NULL)
         return;
     Psyco_DefineMeta(m->sq_length, pset_len);
