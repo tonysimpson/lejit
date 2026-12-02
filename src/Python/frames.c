@@ -3853,59 +3853,6 @@ expose(PyFrameObject *f, int write)
     }
 }
 
-/* PEP 667's proxy reads a frame's locals live, so CPython's frame object
-   holds them only as the frame does. A use of the frame's locals writes
-   the compiled frame's into its frame object (view_sync); once the use is
-   done its words go back to what they held before, or a local would
-   outlive its last use in the compiled code. A use that exposed the frame
-   leaves them to the proxy. */
-typedef struct {
-    PyFrameObject *f; /* NULL: nothing kept */
-    le_frame_t *frame;
-    PyObject **words;
-    int n;
-} locals_use_t;
-
-static void
-locals_use_begin(locals_use_t *u, PyFrameObject *f)
-{
-    int *exposed = exposed_flag(f), i;
-    u->f = NULL;
-    if (exposed == NULL || *exposed)
-        return;
-    u->n = n_locals_plus(le_pyframe_code(f));
-    u->words = PyMem_Malloc(u->n * sizeof(PyObject *) + 1);
-    if (u->words == NULL)
-        return; /* the locals stay written */
-    u->f = f;
-    u->frame = le_frame_of(f);
-    for (i = 0; i < u->n; i++)
-        u->words[i] = Py_XNewRef(LE_FRAME_WORD(u->frame, i));
-}
-
-static void
-locals_use_end(locals_use_t *u)
-{
-    int *exposed, i;
-    bool back;
-    PyObject *t, *v, *tb;
-    if (u->f == NULL)
-        return;
-    exposed = exposed_flag(u->f);
-    /* not where the frame has ended or moved meanwhile */
-    back = exposed != NULL && !*exposed && le_frame_of(u->f) == u->frame;
-    /* what was written going may run code */
-    PyErr_Fetch(&t, &v, &tb);
-    for (i = 0; i < u->n; i++)
-        if (back)
-            le_frame_word_set(u->frame, i, u->words[i]);
-        else
-            Py_XDECREF(u->words[i]);
-    PyMem_Free(u->words);
-    u->f = NULL;
-    PyErr_Restore(t, v, tb);
-}
-
 /* the compiled frame for code 'co' that a resume would go on with
    (psyco_resume_begin) is exposed */
 static int
@@ -4137,17 +4084,8 @@ static PyGetSetDef *locals_cpython;
 static PyObject *
 frame_get_locals(PyFrameObject *frame, void *closure)
 {
-    PyObject *r;
-#ifdef PyFrameLocalsProxy_Check
-    locals_use_t u;
-    locals_use_begin(&u, frame);
-#endif
     view_sync(frame, VIEW_LOCALS);
-    r = locals_cpython->get((PyObject *)frame, locals_cpython->closure);
-#ifdef PyFrameLocalsProxy_Check
-    locals_use_end(&u);
-#endif
-    return r;
+    return locals_cpython->get((PyObject *)frame, locals_cpython->closure);
 }
 
 static PyGetSetDef locals_getset = {NULL, (getter)frame_get_locals};
@@ -5491,13 +5429,10 @@ get_referents_init(void)
    and writes the frame object's locals. Its methods' functions are read
    from their PyMethodDef at each call, so they are replaced there. */
 static void
-expose_proxy(locals_use_t *u, PyObject *o, int write)
+expose_proxy(PyObject *o, int write)
 {
-    u->f = NULL;
-    if (PyFrameLocalsProxy_Check(o)) {
-        locals_use_begin(u, ((PyFrameLocalsProxyObject *)o)->frame);
+    if (PyFrameLocalsProxy_Check(o))
         expose(((PyFrameLocalsProxyObject *)o)->frame, write);
-    }
 }
 
 static struct {
@@ -5514,98 +5449,59 @@ static struct {
 static PyObject *
 proxy_repr(PyObject *self)
 {
-    locals_use_t u;
-    PyObject *r;
-    expose_proxy(&u, self, 0);
-    r = proxy_slots.tp_repr(self);
-    locals_use_end(&u);
-    return r;
+    expose_proxy(self, 0);
+    return proxy_slots.tp_repr(self);
 }
 static PyObject *
 proxy_richcompare(PyObject *self, PyObject *other, int op)
 {
-    locals_use_t u, uo;
-    PyObject *r;
-    expose_proxy(&u, self, 0);
-    expose_proxy(&uo, other, 0);
-    r = proxy_slots.tp_richcompare(self, other, op);
-    locals_use_end(&uo);
-    locals_use_end(&u);
-    return r;
+    expose_proxy(self, 0);
+    expose_proxy(other, 0);
+    return proxy_slots.tp_richcompare(self, other, op);
 }
 static PyObject *
 proxy_iter(PyObject *self)
 {
-    locals_use_t u;
-    PyObject *r;
-    expose_proxy(&u, self, 0);
-    r = proxy_slots.tp_iter(self);
-    locals_use_end(&u);
-    return r;
+    expose_proxy(self, 0);
+    return proxy_slots.tp_iter(self);
 }
 static PyObject *
 proxy_or(PyObject *a, PyObject *b)
 {
-    locals_use_t ua, ub;
-    PyObject *r;
-    expose_proxy(&ua, a, 0);
-    expose_proxy(&ub, b, 0);
-    r = proxy_slots.nb_or(a, b);
-    locals_use_end(&ub);
-    locals_use_end(&ua);
-    return r;
+    expose_proxy(a, 0);
+    expose_proxy(b, 0);
+    return proxy_slots.nb_or(a, b);
 }
 static PyObject *
 proxy_inplace_or(PyObject *a, PyObject *b)
 {
-    locals_use_t ua, ub;
-    PyObject *r;
-    expose_proxy(&ua, a, 1);
-    expose_proxy(&ub, b, 0);
-    r = proxy_slots.nb_inplace_or(a, b);
-    locals_use_end(&ub);
-    locals_use_end(&ua);
-    return r;
+    expose_proxy(a, 1);
+    expose_proxy(b, 0);
+    return proxy_slots.nb_inplace_or(a, b);
 }
 static int
 proxy_contains(PyObject *self, PyObject *key)
 {
-    locals_use_t u;
-    int r;
-    expose_proxy(&u, self, 0);
-    r = proxy_slots.sq_contains(self, key);
-    locals_use_end(&u);
-    return r;
+    expose_proxy(self, 0);
+    return proxy_slots.sq_contains(self, key);
 }
 static Py_ssize_t
 proxy_length(PyObject *self)
 {
-    locals_use_t u;
-    Py_ssize_t r;
-    expose_proxy(&u, self, 0);
-    r = proxy_slots.mp_length(self);
-    locals_use_end(&u);
-    return r;
+    expose_proxy(self, 0);
+    return proxy_slots.mp_length(self);
 }
 static PyObject *
 proxy_subscript(PyObject *self, PyObject *key)
 {
-    locals_use_t u;
-    PyObject *r;
-    expose_proxy(&u, self, 0);
-    r = proxy_slots.mp_subscript(self, key);
-    locals_use_end(&u);
-    return r;
+    expose_proxy(self, 0);
+    return proxy_slots.mp_subscript(self, key);
 }
 static int
 proxy_ass_subscript(PyObject *self, PyObject *key, PyObject *v)
 {
-    locals_use_t u;
-    int r;
-    expose_proxy(&u, self, 1);
-    r = proxy_slots.mp_ass_subscript(self, key, v);
-    locals_use_end(&u);
-    return r;
+    expose_proxy(self, 1);
+    return proxy_slots.mp_ass_subscript(self, key, v);
 }
 
 /* the methods: one wrapper per entry, for METH_O, METH_NOARGS and plain
@@ -5614,26 +5510,18 @@ proxy_ass_subscript(PyObject *self, PyObject *key, PyObject *v)
 #define PROXY_METHODS 16
 static PyCFunction proxy_methods[PROXY_METHODS];
 static int proxy_writes[PROXY_METHODS];
-#define PROXY_METHOD(i)                                                      \
-    static PyObject *proxy_meth_##i(PyObject *self, PyObject *arg)           \
-    {                                                                        \
-        locals_use_t u;                                                      \
-        PyObject *r;                                                         \
-        expose_proxy(&u, self, proxy_writes[i]);                             \
-        r = proxy_methods[i](self, arg);                                     \
-        locals_use_end(&u);                                                  \
-        return r;                                                            \
-    }                                                                        \
-    static PyObject *proxy_fast_##i(PyObject *self, PyObject *const *args,   \
-                                    Py_ssize_t n)                            \
-    {                                                                        \
-        locals_use_t u;                                                      \
-        PyObject *r;                                                         \
-        expose_proxy(&u, self, proxy_writes[i]);                             \
-        r = ((_PyCFunctionFast)(void (*)(void))proxy_methods[i])(self, args, \
-                                                                 n);         \
-        locals_use_end(&u);                                                  \
-        return r;                                                            \
+#define PROXY_METHOD(i)                                                       \
+    static PyObject *proxy_meth_##i(PyObject *self, PyObject *arg)            \
+    {                                                                         \
+        expose_proxy(self, proxy_writes[i]);                                  \
+        return proxy_methods[i](self, arg);                                   \
+    }                                                                         \
+    static PyObject *proxy_fast_##i(PyObject *self, PyObject *const *args,    \
+                                    Py_ssize_t n)                             \
+    {                                                                         \
+        expose_proxy(self, proxy_writes[i]);                                  \
+        return ((_PyCFunctionFast)(void (*)(void))proxy_methods[i])(self,     \
+                                                                    args, n); \
     }
 /* clang-format off */
 PROXY_METHOD(0)  PROXY_METHOD(1)  PROXY_METHOD(2)  PROXY_METHOD(3)

@@ -5771,9 +5771,12 @@ exit_function(PsycoObject *po)
             return NULL;
 #endif
         /* blocks dropped by the locals already gone go before a release
-           that may run Python, as CPython's would have */
+           that may run Python, as CPython's would have; not where the value
+           returned or raised may hold one, which Flush doesn't see */
         if (po->pr.ndropped && released_at_run_time(*pp) &&
-            !PsycoInstance_Flush(po))
+            !PsycoInstance_HasCompact(po->pr.val) &&
+            !PsycoInstance_HasCompact(po->pr.exc) &&
+            !PsycoInstance_HasCompact(po->pr.tb) && !PsycoInstance_Flush(po))
             return NULL;
         if (*pp != NULL) {
             vinfo_decref(*pp, po);

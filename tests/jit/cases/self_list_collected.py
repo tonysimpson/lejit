@@ -1,6 +1,8 @@
 # From the differential fuzzer. A list made compact that comes to hold
 # itself and is made real: once rebound, gc.collect() finds it, as
-# CPython's does, the next time round the loop.
+# CPython's does, the next time round the loop. (The fuzzer's list held
+# tuples, which CPython before 3.14 untracks at a collection, and LeJIT's,
+# compact then, it doesn't.)
 import gc, sys, weakref, threading
 LOG = []
 KEEP = []
@@ -69,7 +71,7 @@ def body(n):
     o2 = None
     g0 = iter(())
     for i in range(n):
-        l1 = [(len(d1), (s1 + 'z')[-4:]) for j in range(2)]
+        l1 = [len(d1) for j in range(2)]
         T.append(('gc#13', gc.collect()))
         l1.append(l1)
         del l1[:-4]
