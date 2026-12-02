@@ -302,7 +302,9 @@ def returned_as_given(n):
 
 def cycles_counted(n):
     # dead cycles of compact blocks are made real for gc.collect(), which
-    # counts them as CPython's does
+    # counts them as CPython's does; the first collection keeps an automatic
+    # one out of the loop, which would take some of them in a plain run
+    gc.collect()
     for i in range(n):
         l = []
         t = (l,)
