@@ -2467,7 +2467,7 @@ DEFINEFN int
 le_set_grow(le_compact_set_t *c)
 {
     LE_VERIFY(le_verify_block((le_compact_t *)c, "set grow"));
-    return set_resize(c, c->used > 50000 ? c->used * 2 : c->used * 4, true);
+    return set_resize(c, c->used > 50000 ? c->used * 2 : c->used * 4);
 }
 
 DEFINEFN int
