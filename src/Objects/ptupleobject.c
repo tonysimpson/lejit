@@ -402,7 +402,7 @@ ctuple_item(PsycoObject *po, vinfo_t *a, le_layout_t *l, vinfo_t *i)
     w = psyco_get_field_array(po, block, CTUPLE_item, i);
     if (w == NULL)
         return NULL;
-    v = PsycoCompact_Value(po, w, block);
+    v = PsycoCompact_Value(po, w, PsycoCompact_LenderOf(a));
     vinfo_decref(w, po);
     return v;
 }

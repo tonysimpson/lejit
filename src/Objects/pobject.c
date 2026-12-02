@@ -962,7 +962,7 @@ tuple_compact(PsycoObject *po, vinfo_t *v);
 static vinfo_t *
 compact_load(PsycoObject *po, vinfo_t *obj, int s);
 static vinfo_t *
-slot_read(PsycoObject *po, vinfo_t *block, le_layout_t *l, int s);
+slot_read(PsycoObject *po, vinfo_t *obj, le_layout_t *l, int s);
 static int
 compact_store(PsycoObject *po, vinfo_t *obj, PyObject *name, int s,
               vinfo_t *v);
@@ -4290,7 +4290,17 @@ DEFINEFN
 vinfo_t *
 PsycoCompact_Slot(PsycoObject *po, vinfo_t *v, le_layout_t *l, int s)
 {
-    return slot_read(po, v->array->items[iCOMPACT_BLOCK], l, s);
+    return slot_read(po, v, l, s);
+}
+
+DEFINEFN
+vinfo_t *
+PsycoCompact_LenderOf(vinfo_t *holder)
+{
+    vinfo_t *lender = holder->array->count > iCOMPACT_LENDER
+                          ? holder->array->items[iCOMPACT_LENDER]
+                          : NULL;
+    return lender != NULL ? lender : holder->array->items[iCOMPACT_BLOCK];
 }
 
 DEFINEFN
@@ -4471,15 +4481,15 @@ compact_load(PsycoObject *po, vinfo_t *obj, int s)
         return COMPACT_REAL;
     if (s < 0 || s >= l->nslots)
         return COMPACT_UNSET;
-    return slot_read(po, obj->array->items[iCOMPACT_BLOCK], l, s);
+    return slot_read(po, obj, l, s);
 }
 
-/* slot s of 'block', of layout l, read: its value, or COMPACT_UNSET where
-   it isn't set; NULL on an error */
+/* slot s of compact instance obj, of layout l, read: its value, or
+   COMPACT_UNSET where it isn't set; NULL on an error */
 static vinfo_t *
-slot_read(PsycoObject *po, vinfo_t *block, le_layout_t *l, int s)
+slot_read(PsycoObject *po, vinfo_t *obj, le_layout_t *l, int s)
 {
-    vinfo_t *w, *v;
+    vinfo_t *block = obj->array->items[iCOMPACT_BLOCK], *w, *v;
 #if ALL_CHECKS
     if (l->kinds[s] != LE_SLOT_UNSET &&
         !verify_slot(po, block, s, "slot read"))
@@ -4508,7 +4518,7 @@ slot_read(PsycoObject *po, vinfo_t *block, le_layout_t *l, int s)
     w = psyco_get_field_offset(po, block, COMPACT_word, COMPACT_SLOT(s));
     if (w == NULL)
         return NULL;
-    v = compact_value(po, w, block);
+    v = compact_value(po, w, PsycoCompact_LenderOf(obj));
     vinfo_decref(w, po);
     return v;
 }

@@ -474,7 +474,7 @@ cset_key_at(PsycoObject *po, vinfo_t *set, vinfo_t *i)
         vinfo_decref(ow, po);
         return PsycoCompact_RawValue(key, LE_SLOT_INT);
     }
-    owner = PsycoCompact_Value(po, ow, set->array->items[iCOMPACT_BLOCK]);
+    owner = PsycoCompact_Value(po, ow, PsycoCompact_LenderOf(set));
     vinfo_decref(ow, po);
     if (owner == NULL) {
         vinfo_decref(key, po);
