@@ -335,6 +335,41 @@ PsycoTuple_LengthPromoted(PsycoObject *po, vinfo_t *tuple)
     return PsycoTuple_New((int)size, items);
 }
 
+/* a tuple's item, as a word, at the offset given */
+#define TUPLE_item_word FMUT(DEF_ARRAY(long, offsetof(PyTupleObject, ob_item)))
+
+DEFINEFN
+int
+PsycoTuple_TakeApart(PsycoObject *po, vinfo_t *t, int n)
+{
+    condition_code_t cc;
+    vinfo_t *zero;
+    int i;
+    if (n <= 0 || t->refcount != 1)
+        return 0;
+    cc = PsycoObject_OnlyHolder(po, t);
+    if (cc == CC_ERROR)
+        return -1;
+    if (!runtime_condition_t(po, cc))
+        return 0;
+    zero = psyco_vi_Zero();
+    for (i = 0; i < n; i++) {
+        vinfo_t *w = PsycoTuple_GET_ITEM(t, i);
+        /* an item known as a constant, or owned already, keeps the
+           tuple's reference, which tuple_dealloc drops */
+        if (!is_runtime(w->source) || has_rtref(w->source))
+            continue;
+        if (!psyco_put_field_offset(po, t, TUPLE_item_word,
+                                    i * (long)sizeof(PyObject *), zero)) {
+            vinfo_decref(zero, po);
+            return -1;
+        }
+        w->source = add_rtref(w->source);
+    }
+    vinfo_decref(zero, po);
+    return 1;
+}
+
 /*** Compact tuples ***/
 
 /* a compact tuple's items, as words, from index 0 */

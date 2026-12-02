@@ -542,6 +542,12 @@ le_instance_fill(PyObject *obj, Py_ssize_t s, PyObject *value);
    caller is given the blocks; 1, 0 or -1 likewise. */
 EXTERNFN int
 PsycoInstance_ReturnCompact(PsycoObject *po, vinfo_t *v);
+/* Moving back's test: whether run-time v, whose reference the frame
+   owns, has no other holder at run time, its count 1. An immortal
+   object's count never is. CC_ALWAYS_FALSE where the frame doesn't own
+   v; CC_ERROR on an error. */
+EXTERNFN condition_code_t
+PsycoObject_OnlyHolder(PsycoObject *po, vinfo_t *v);
 
 /* whether the values in 'a' hold a compact or virtual instance: an
    inlined frame given one shares its caller's region */
