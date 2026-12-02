@@ -26,8 +26,16 @@ typedef struct {
 } le_compact_t;
 #define LE_COUNT_BITS 16
 #define LE_COUNT_MAX (((uintptr_t)1 << LE_COUNT_BITS) - 1)
-#define LE_COMPACT_COUNT(c) ((c)->meta & LE_COUNT_MAX)
-#define LE_COMPACT_SEQ(c) ((c)->meta >> LE_COUNT_BITS)
+#if ALL_CHECKS
+/* checked builds: 'meta' of block c, aborting where c was freed */
+EXTERNFN uintptr_t
+le_verify_meta(le_compact_t *c);
+#define LE_COMPACT_META(c) le_verify_meta(c)
+#else
+#define LE_COMPACT_META(c) ((c)->meta)
+#endif
+#define LE_COMPACT_COUNT(c) (LE_COMPACT_META(c) & LE_COUNT_MAX)
+#define LE_COMPACT_SEQ(c) (LE_COMPACT_META(c) >> LE_COUNT_BITS)
 
 /* Checked builds (ALL_CHECKS) check a block at each place C code and
    compiled code touch it, and abort, naming the block, its layout and the

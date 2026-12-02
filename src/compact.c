@@ -1537,12 +1537,11 @@ le_compact_region_free(uintptr_t mark)
         else if (is_set_block(c))
             set_arrays_free(c);
 #if ALL_CHECKS
-        /* poisoned until the collector gives its memory again; 'meta'
-           is kept, as something still reads it */
+        /* poisoned until the collector gives its memory again */
         poison(
             c,
             2 + (c->head & LE_COMPACT_TAG ? 0 : block_size(LAYOUT_OF(c)) - 2));
-        c->head = POISON;
+        c->head = c->meta = POISON;
 #endif
         GC_FREE(c);
     }
@@ -3239,8 +3238,8 @@ describe(const char *what, le_compact_t *c)
     head = c->head;
     fprintf(stderr, ", head %#lx, meta %#lx (seq %lu, count %lu)\n",
             (unsigned long)head, (unsigned long)c->meta,
-            (unsigned long)LE_COMPACT_SEQ(c),
-            (unsigned long)LE_COMPACT_COUNT(c));
+            (unsigned long)(c->meta >> LE_COUNT_BITS),
+            (unsigned long)(c->meta & LE_COUNT_MAX));
     a = LE_COMPACT_POINTER(head);
     if (head == POISON)
         fprintf(stderr, "    freed with its region\n");
@@ -3507,6 +3506,18 @@ le_verify_unlink(uintptr_t w, const char *op)
         fail(op, b, NULL, "block %s", why);
     if (LE_COMPACT_COUNT(b) == 0)
         fail(op, b, NULL, "count goes below 0");
+}
+
+/* A block freed with its region has its meta poisoned, and the collector
+   zeroes it once given back; a live block's seq is never 0. */
+DEFINEFN uintptr_t
+le_verify_meta(le_compact_t *c)
+{
+    uintptr_t meta = c->meta;
+    if (meta == POISON || (meta >> LE_COUNT_BITS) == 0)
+        fail("count or seq read", c, NULL, "block %s",
+             meta == POISON ? "freed with its region" : "freed");
+    return meta;
 }
 
 DEFINEFN void
