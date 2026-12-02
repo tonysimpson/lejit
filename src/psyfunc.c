@@ -1666,15 +1666,15 @@ tuple_spared(vinfo_t *v)
     return PsycoTuple_IsPlain(v) || PsycoTuple_IsShared(v);
 }
 
-/* virtual and compact instances, and virtual lists, stay so into an
-   inlined body, which shares the caller's vinfo_t's and runs no Python
-   while the instances are; a call that isn't inlined makes the lists its
-   arguments' instances hold compact or real with them */
+/* virtual and compact instances, virtual lists and shaped dicts stay so
+   into an inlined body, which shares the caller's vinfo_t's and runs no
+   Python while the instances are; a call that isn't inlined makes the
+   lists and dicts its arguments are or hold compact or real with them */
 static bool
 instance_spared(vinfo_t *v)
 {
     return PsycoInstance_IsVirtual(v) || PsycoInstance_IsCompact(v) ||
-           PsycoList_IsVirtual(v);
+           PsycoList_IsVirtual(v) || PsycoDict_IsShaped(v);
 }
 
 static bool

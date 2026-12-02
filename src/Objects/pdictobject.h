@@ -36,6 +36,11 @@ PsycoDict_Released(vinfo_t *v);
    compact or real, before anything that may run Python (pobject.c) */
 EXTERNFN bool
 PsycoDict_IsShaped(vinfo_t *v);
+/* shaped dict v's keys, its shape (borrowed, kept for good), and how
+   many of them CPython made it with at once (*made); its values are
+   v->array->items from the index returned, one for each key */
+EXTERNFN int
+PsycoDict_ShapedParts(vinfo_t *v, PyObject **keys, long *made);
 
 /* PendingEmpty: pending keywords with no names, an empty dict not made
    yet. MergeEmpty: DICT_MERGE of 'update' into 'd' (a dict, or such

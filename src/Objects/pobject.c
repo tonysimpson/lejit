@@ -3773,11 +3773,15 @@ fail:
    item kinds, with every virtual instance, list or tuple it holds; real
    where its length has no layout. Items are kept as an instance's slots
    are (slot_kind), but for a NaN, which is kept as an object
-   (PsycoCompact_RawKind): a tuple compares its items by identity first. */
+   (PsycoCompact_RawKind): a tuple compares its items by identity first,
+   as a dict compares its values. A shaped dict (keys not NULL) is made
+   compact the same way, its values from v's part 'first' on, in a block
+   with room for 'room' keys. */
 static bool
-tuple_compact(PsycoObject *po, vinfo_t *v)
+values_compact(PsycoObject *po, vinfo_t *v, int first, PyObject *keys,
+               long made, int room)
 {
-    int s, n = v->array->count - iTUPLE_OB_ITEM;
+    int s, n = v->array->count - first;
     long mask = 0;
     unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
     PyObject *consts[LE_LAYOUT_SLOTS_MAX] = {NULL};
@@ -3786,9 +3790,12 @@ tuple_compact(PsycoObject *po, vinfo_t *v)
     le_layout_t *layout;
     if (n < 1 || n > LE_LAYOUT_SLOTS_MAX)
         return compute_vinfo(v, po);
-    fields = array_new(n);
+    if (room < n)
+        room = n;
+    fields = array_new(room);
+    for (s = n; s < room; s++) kinds[s] = LE_SLOT_UNSET;
     for (s = 0; s < n; s++) {
-        vinfo_t *f = PsycoTuple_GET_ITEM(v, s), *w;
+        vinfo_t *f = v->array->items[first + s], *w;
         kinds[s] = (unsigned char)slot_kind(po, f, &w);
         if (kinds[s] == LE_SLOT_FLOAT) {
             /* the same word, or an object where it is a NaN */
@@ -3812,7 +3819,9 @@ tuple_compact(PsycoObject *po, vinfo_t *v)
     }
     if (!fields_blocks(po, fields, kinds, &mask))
         goto fail;
-    layout = le_layout(&PyTuple_Type, n, 0, kinds, consts);
+    layout = keys != NULL ? le_layout_dict(keys, (uintptr_t)made, kinds,
+                                           consts, room)
+                          : le_layout(&PyTuple_Type, n, 0, kinds, consts);
     if (layout == NULL)
         OUT_OF_MEMORY();
     block = compact_make(po, layout, mask, fields, NULL);
@@ -3824,6 +3833,30 @@ tuple_compact(PsycoObject *po, vinfo_t *v)
 fail:
     array_delete(fields, po);
     return false;
+}
+
+static bool
+tuple_compact(PsycoObject *po, vinfo_t *v)
+{
+    return values_compact(po, v, iTUPLE_OB_ITEM, NULL, 0, 0);
+}
+
+/* Shaped dict v made compact, as a tuple of its values is, with room for
+   as many keys as CPython's table for the keys it was made with takes
+   before it grows (USABLE_FRACTION of the size _PyDict_NewPresized gives,
+   at least 8 slots), at most a layout's slots: a key added past them
+   makes it real. */
+static bool
+dict_compact(PsycoObject *po, vinfo_t *v)
+{
+    PyObject *keys;
+    long made, size = 8;
+    int first = PsycoDict_ShapedParts(v, &keys, &made);
+    while (size < (made * 3 + 1) / 2) size *= 2;
+    return values_compact(
+        po, v, first, keys, made,
+        (int)(2 * size / 3 < LE_LAYOUT_SLOTS_MAX ? 2 * size / 3
+                                                 : LE_LAYOUT_SLOTS_MAX));
 }
 
 DEFINEFN
@@ -4031,8 +4064,8 @@ PsycoObject_Is(PsycoObject *po, vinfo_t *a, vinfo_t *b)
         return integer_cmp(po, a->array->items[iCOMPACT_BLOCK],
                            b->array->items[iCOMPACT_BLOCK], Py_EQ);
     /* a compact instance's class is a heap type, a compact list's list, a
-       compact tuple's tuple: None, or any other constant not of that
-       type, is never it */
+       compact tuple's tuple, a compact dict's dict: None, or any other
+       constant not of that type, is never it */
     if (is_compiletime(b->source)) {
         PyObject *o = (PyObject *)CompileTime_Get(b->source)->value;
         PyTypeObject *tp = compact_type(a);
@@ -4040,7 +4073,8 @@ PsycoObject_Is(PsycoObject *po, vinfo_t *a, vinfo_t *b)
             (tp != NULL ? Py_TYPE(o) != tp
                         : !(Py_TYPE(o)->tp_flags & Py_TPFLAGS_HEAPTYPE) &&
                               Py_TYPE(o) != &PyList_Type &&
-                              Py_TYPE(o) != &PyTuple_Type))
+                              Py_TYPE(o) != &PyTuple_Type &&
+                              Py_TYPE(o) != &PyDict_Type))
             return CC_ALWAYS_FALSE;
     }
     r = psyco_generic_call(po, cimpl_compact_is,
@@ -4074,8 +4108,7 @@ compact_walk(PsycoObject *po, vinfo_array_t *a, int depth, bool *held)
             continue;
         if (PsycoInstance_IsVirtual(v) && !instance_compact(po, v))
             return false;
-        /* a shaped dict has no compact form yet */
-        if (PsycoDict_IsShaped(v) && !compute_vinfo(v, po))
+        if (PsycoDict_IsShaped(v) && !dict_compact(po, v))
             return false;
         if (PsycoInstance_IsCompact(v))
             *held = true;
@@ -4420,6 +4453,8 @@ PsycoCompact_Ready(PsycoObject *po, vinfo_t *v)
         return PsycoList_Compact(po, v);
     if (PsycoTuple_IsPlain(v))
         return tuple_compact(po, v);
+    if (PsycoDict_IsShaped(v))
+        return dict_compact(po, v);
     return PsycoInstance_IsCompact(v) || compute_vinfo(v, po);
 }
 
@@ -4696,6 +4731,8 @@ vinfo_t *
 psyco_length(PsycoObject *po, vinfo_t *holder, le_layout_t *l)
 {
     vinfo_t *size;
+    if (l->keys != NULL)
+        return vinfo_new(CompileTime_New(PyTuple_GET_SIZE(l->keys)));
     if (l->storage->slots)
         return vinfo_new(CompileTime_New(l->nslots));
     size = clist_field(po, holder, CLIST_SIZE);
@@ -4708,11 +4745,12 @@ psyco_length(PsycoObject *po, vinfo_t *holder, le_layout_t *l)
 static int
 slots_kind(le_layout_t *l)
 {
-    int s;
-    for (s = 1; s < l->nslots; s++)
+    /* a dict's: its keys' slots */
+    Py_ssize_t s, n = l->keys != NULL ? PyTuple_GET_SIZE(l->keys) : l->nslots;
+    for (s = 1; s < n; s++)
         if (l->kinds[s] != l->kinds[0])
             return -1;
-    return l->nslots > 0 ? l->kinds[0] : -1;
+    return n > 0 ? l->kinds[0] : -1;
 }
 
 DEFINEFN
@@ -4722,7 +4760,8 @@ psyco_load_item(PsycoObject *po, vinfo_t *holder, le_layout_t *l, vinfo_t *i)
     vinfo_t *block = holder->array->items[iCOMPACT_BLOCK], *w, *items;
     int kind, repeated;
     if (l->storage->slots) {
-        /* a tuple: its fixed part */
+        /* a tuple: its fixed part; a dict's values, i one of its
+           entries */
         if (is_compiletime(i->source))
             return psyco_load_slot(po, holder, l,
                                    (int)CompileTime_Get(i->source)->value);
