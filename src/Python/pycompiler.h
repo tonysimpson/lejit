@@ -461,8 +461,6 @@ pyc_data_release(pyc_data_t *pyc)
     vinfo_xdecref(pyc->val, NULL);
     vinfo_xdecref(pyc->exc, NULL);
     vinfo_xdecref(pyc->tb, NULL);
-    while (pyc->ndropped > 0)
-        vinfo_decref(pyc->dropped[--pyc->ndropped], NULL);
     Py_XDECREF(pyc->changing_globals);
 }
 PSY_INLINE void
@@ -472,8 +470,6 @@ pyc_data_duplicate(pyc_data_t *target, pyc_data_t *source)
     target->exc = NULL;
     target->val = NULL;
     target->tb = NULL;
-    target->ndropped = 0;
-    target->unlinked = 0;
     Py_XINCREF(target->changing_globals);
 }
 

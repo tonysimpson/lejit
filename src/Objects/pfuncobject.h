@@ -137,10 +137,10 @@ PsycoVgen_Check(vinfo_t *v);
 /* A record a frame's word held (pycompiler.c:records_held), stepped by
    the yield from that resumed: PsycoGenBlock_FromHeld makes the run-time
    record v the compact instance of its block, of 'layout', the word's
-   count its local's now, its record kept at iGENBLOCK_RECORD;
+   count the frame's now, its record kept at iGENBLOCK_RECORD;
    PsycoGenBlock_Check says whether v is one. PsycoGen_Record: the record
    of a virtual generator or of such a block, borrowed, else NULL. */
-#define iGENBLOCK_RECORD (iCOMPACT_MINE + 1)
+#define iGENBLOCK_RECORD (iCOMPACT_LENDER + 1)
 EXTERNFN bool
 PsycoGenBlock_Check(vinfo_t *v);
 EXTERNFN bool

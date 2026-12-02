@@ -167,6 +167,13 @@ dealloc_testing_margin(code_t *code, PsycoObject *po, destructor fn,
 /***************************************************************/
 /***   generic reference counting functions                  ***/
 
+/* compact block RG's count down, and the block freed at zero
+   (compact.h:le_compact_free), for a block word (Objects/pobject.h:
+   le_block_type) */
+EXTERNFN code_t *
+block_decref_calling(code_t *code, PsycoObject *po, reg_t rg);
+#define BLOCK_META_OFFSET 8
+
 /* emit Py_INCREF(v) for run-time v */
 PSY_INLINE void
 psyco_incref_rt(PsycoObject *po, vinfo_t *v)
@@ -175,7 +182,12 @@ psyco_incref_rt(PsycoObject *po, vinfo_t *v)
     BEGIN_CODE
     RTVINFO_IN_REG(v);
     rg = RUNTIME_REG(v);
-    INC_OB_REFCNT(rg);
+    if (Psyco_KnownType(v) == &le_block_type) {
+        NEED_CC_REG(rg);
+        ADD_O8_I8(rg, BLOCK_META_OFFSET, 1);
+    }
+    else
+        INC_OB_REFCNT(rg);
     END_CODE
 }
 
@@ -212,7 +224,9 @@ psyco_decref_rt(PsycoObject *po, vinfo_t *v)
     BEGIN_CODE
     RTVINFO_IN_REG(v);
     rg = RUNTIME_REG(v);
-    if (tp != NULL)
+    if (tp == &le_block_type)
+        code = block_decref_calling(code, po, rg);
+    else if (tp != NULL)
         DEC_OB_REFCNT_T(rg, tp);
     else
         DEC_OB_REFCNT(rg);
@@ -236,8 +250,11 @@ psyco_xdecref_rt(PsycoObject *po, vinfo_t *v)
     rg = RUNTIME_REG(v);
     NEED_CC_REG(rg);
     TEST_R_R(rg, rg);
-    BEGIN_COND_JUMP_OF(1, CC_E, decref_dealloc_long(po, tp));
-    if (tp != NULL)
+    BEGIN_COND_JUMP_OF(1, CC_E,
+                       tp == &le_block_type || decref_dealloc_long(po, tp));
+    if (tp == &le_block_type)
+        code = block_decref_calling(code, po, rg);
+    else if (tp != NULL)
         DEC_OB_REFCNT_T(rg, tp);
     else
         DEC_OB_REFCNT(rg);
@@ -440,6 +457,12 @@ psyco_global_load(PsycoObject *po, PyObject *globals, PyObject *name,
    psyco_long_from_word's. */
 EXTERNFN vinfo_t *
 psyco_float_from_double(PsycoObject *po, vinfo_t *fval);
+
+/* A new compact block of 'layout', its slots 0, in a register, made inline
+   where one of its size is kept for reuse, else by le_compact_new; the
+   flags are set by testing it, zero where le_compact_new failed. */
+EXTERNFN vinfo_t *
+psyco_compact_new(PsycoObject *po, le_layout_t *layout);
 
 /* Pushes the object in 'rg', whose refcount has reached 0, on CPython's
    free list 'fl' as _PyFloat_ExactDealloc and _PyLong_ExactDealloc do,

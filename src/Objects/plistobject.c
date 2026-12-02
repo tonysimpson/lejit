@@ -146,7 +146,7 @@ vlist_compact(PsycoObject *po, vinfo_t *v, int kind, Py_ssize_t allocated,
     int i, n = vlist_length(v);
     le_layout_t *layout = le_list_layouts[kind];
     vinfo_t *block;
-    bool ok = PsycoRegion_MarkFor(po, v);
+    bool ok = true;
     for (i = 0; ok && i < n && kind == LE_LIST_OBJECT; i++)
         ok = PsycoCompact_Ready(po, v->array->items[VLIST_ITEMS + i]);
     for (i = 0; ok && i < n && kind == LE_LIST_OBJECT; i++) {
@@ -260,6 +260,14 @@ clist_read(PsycoObject *po, vinfo_t *v, le_layout_t *l, vinfo_t *i)
         case LE_SLOT_FALSE:
             return psyco_vi_Py_False();
     }
+#if ALL_CHECKS
+    /* checked builds: the item checked as compiled code reads it
+       (compact.h:le_verify_item) */
+    if (psyco_generic_call(po, le_verify_item, CfNoReturnValue | CfNoPython,
+                           "vvl", v->array->items[iCOMPACT_BLOCK], i,
+                           (long)"list item read") == NULL)
+        return NULL;
+#endif
     if (repeated >= 0) {
         kind = repeated;
         w = clist_field(po, v, CLIST_ITEMS);
@@ -270,7 +278,7 @@ clist_read(PsycoObject *po, vinfo_t *v, le_layout_t *l, vinfo_t *i)
         return NULL;
     if (kind == LE_LIST_INT || kind == LE_LIST_FLOAT)
         return PsycoCompact_RawValue(w, kind);
-    r = PsycoCompact_Value(po, w);
+    r = PsycoCompact_Value(po, w, PsycoCompact_LenderOf(v));
     vinfo_decref(w, po);
     return r;
 }
@@ -374,6 +382,12 @@ clist_ass_item(PsycoObject *po, vinfo_t *list, le_layout_t *l, vinfo_t *i,
     word = store_word(po, list, &l, v, kind, word);
     if (word == NULL)
         return NULL;
+    /* the old item may be freed, with what it alone held */
+    if (LE_LIST_KIND(l) == LE_LIST_OBJECT &&
+        !PsycoCompact_OwnBorrowed(po, NULL)) {
+        vinfo_decref(word, po);
+        return NULL;
+    }
     items = clist_field(po, list, CLIST_ITEMS);
     old = items == NULL || LE_LIST_KIND(l) != LE_LIST_OBJECT
               ? NULL
@@ -384,9 +398,13 @@ clist_ass_item(PsycoObject *po, vinfo_t *list, le_layout_t *l, vinfo_t *i,
     ok = ok && (old == NULL || psyco_generic_call(po, cimpl_item_relink,
                                                   CfNoReturnValue | CfNoPython,
                                                   "vv", word, old) != NULL);
-    if (old != NULL)
-        po->pr.unlinked = 1;
-    PsycoCompact_WordRelease(po, word);
+#if ALL_CHECKS
+    ok = ok &&
+         psyco_generic_call(po, le_verify_item, CfNoReturnValue | CfNoPython,
+                            "vvl", list->array->items[iCOMPACT_BLOCK], i,
+                            (long)"list item store") != NULL;
+#endif
+    vinfo_decref(word, po);
     vinfo_xdecref(old, po);
     return ok ? VINFO_OK : NULL;
 }
@@ -440,7 +458,7 @@ clist_append(PsycoObject *po, vinfo_t *list, le_layout_t *l, vinfo_t *v,
     vinfo_xdecref(items, po);
     vinfo_decref(more, po);
     vinfo_decref(size, po);
-    PsycoCompact_WordRelease(po, word);
+    vinfo_decref(word, po);
     return ok;
 }
 
@@ -506,8 +524,6 @@ clist_made(PsycoObject *po, le_layout_t *layout, void *fn, const char *fmt,
            vinfo_t *a, vinfo_t *b, vinfo_t *c)
 {
     vinfo_t *r, *block;
-    if (!PsycoRegion_MarkFor(po, NULL))
-        return NULL;
     block = psyco_generic_call(
         po, fn, CfReturnTypePtr | CfPyErrIfNull | CfNoPython | CfNoBlock, fmt,
         a, b, c);
@@ -579,8 +595,6 @@ clist_slice(PsycoObject *po, vinfo_t *list, le_layout_t *l, vinfo_t *i,
             vinfo_t *j)
 {
     vinfo_t *r, *block;
-    if (!PsycoRegion_MarkFor(po, NULL))
-        return NULL;
     block = psyco_generic_call(
         po, le_list_slice,
         CfReturnTypePtr | CfPyErrIfNull | CfNoPython | CfNoBlock, "vvv",
@@ -1573,10 +1587,6 @@ plist_repeat(PsycoObject *po, vinfo_t *a, vinfo_t *n)
         if (kind == LE_SLOT_OBJECT &&
             (word = PsycoCompact_Word(po, v)) == NULL)
             return NULL;
-    }
-    if (!PsycoRegion_MarkFor(po, NULL)) {
-        vinfo_xdecref(word, po);
-        return NULL;
     }
     if (word == NULL)
         word = psyco_vi_Zero();

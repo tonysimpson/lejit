@@ -342,7 +342,7 @@ PsycoTuple_LengthPromoted(PsycoObject *po, vinfo_t *tuple)
 /* While an operation reads a compact tuple's items, they are kept in its
    own array, so that they are in the frame's state: a promotion of one,
    of its type say, restarts the instruction with them, known. */
-#define iCTUPLE_VIEW (iCOMPACT_MINE + 1)
+#define iCTUPLE_VIEW (iCOMPACT_LENDER + 1)
 
 DEFINEFN
 int
@@ -402,7 +402,7 @@ ctuple_item(PsycoObject *po, vinfo_t *a, le_layout_t *l, vinfo_t *i)
     w = psyco_get_field_array(po, block, CTUPLE_item, i);
     if (w == NULL)
         return NULL;
-    v = PsycoCompact_Value(po, w);
+    v = PsycoCompact_Value(po, w, PsycoCompact_LenderOf(a));
     vinfo_decref(w, po);
     return v;
 }
