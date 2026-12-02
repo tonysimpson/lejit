@@ -7,9 +7,11 @@
  * read of a real field computes the object first. range(...) makes one only
  * when every argument is an exact int that is one digit at run time
  * (PsycoLong_MediumValue) and the step is non-zero; anything else is the
- * real call. GET_ITER on a virtual range gives a virtual range iterator
- * with rangeiterobject's layout (all words: index, start, step and len with
- * index mutable, or start, step and len with start and len mutable), and
+ * real call. GET_ITER on a virtual range, or on a real one whose start,
+ * step and length are one digit, and reversed() of a virtual range, give a
+ * virtual range iterator with rangeiterobject's layout (all words: index,
+ * start, step and len with index mutable, or start, step and len with
+ * start and len mutable), and
  * the iternext meta works on virtual and real fast iterators alike. The long
  * iterator (longrangeiterobject, a different type) is never specialised.
  */
