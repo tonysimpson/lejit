@@ -29,6 +29,41 @@ typedef struct {
 #define LE_COMPACT_COUNT(c) ((c)->meta & LE_COUNT_MAX)
 #define LE_COMPACT_SEQ(c) ((c)->meta >> LE_COUNT_BITS)
 
+/* Checked builds (ALL_CHECKS) check a block at each place C code and
+   compiled code touch it, and abort, naming the block, its layout and the
+   operation, where it breaks a rule: it is live (neither freed nor on a
+   free list, whose words are poisoned); its head is a layout or a real
+   object, and forgotten only where nothing reads it; each slot's word is
+   of its kind (an object slot a real object or a live block); a count
+   never goes below zero, and a block is freed only at zero.
+   le_verify_block: block c, whole. le_verify_word: w, a word of an object
+   slot or item, set. le_verify_slot: slot s of block c, which compiled
+   code reads or has stored; le_verify_item, item i of list block c, the
+   same. le_verify_unlink: the block of tagged word w
+   loses a count. le_verify_free: block c, freed where its count is zero.
+   le_verify_heap: every block listed, and each count at least the slots
+   that refer to its block. 'op' names the operation. Nothing in a release
+   build. */
+#if ALL_CHECKS
+EXTERNFN void
+le_verify_block(le_compact_t *c, const char *op);
+EXTERNFN void
+le_verify_word(uintptr_t w, const char *op);
+EXTERNFN void
+le_verify_slot(le_compact_t *c, long s, const char *op);
+EXTERNFN void
+le_verify_item(le_compact_t *c, long i, const char *op);
+EXTERNFN void
+le_verify_unlink(uintptr_t w, const char *op);
+EXTERNFN void
+le_verify_free(le_compact_t *c, const char *op);
+EXTERNFN void
+le_verify_heap(const char *op);
+#define LE_VERIFY(call) (call)
+#else
+#define LE_VERIFY(call) ((void)0)
+#endif
+
 /* What a slot holds. LE_SLOT_UNSET: nothing, its word 0. LE_SLOT_OBJECT:
    a real object, which the block holds a reference to, or another compact
    instance with the low bit set. LE_SLOT_INT: a C long, the int's value.
@@ -442,6 +477,7 @@ static inline void
 le_compact_count(uintptr_t w)
 {
     le_compact_t *c = (le_compact_t *)(w - LE_COMPACT_TAG);
+    LE_VERIFY(le_verify_word(w, "link"));
     if (LE_COMPACT_COUNT(c) != LE_COUNT_MAX)
         c->meta++;
 }

@@ -260,6 +260,14 @@ clist_read(PsycoObject *po, vinfo_t *v, le_layout_t *l, vinfo_t *i)
         case LE_SLOT_FALSE:
             return psyco_vi_Py_False();
     }
+#if ALL_CHECKS
+    /* checked builds: the item checked as compiled code reads it
+       (compact.h:le_verify_item) */
+    if (psyco_generic_call(po, le_verify_item, CfNoReturnValue | CfNoPython,
+                           "vvl", v->array->items[iCOMPACT_BLOCK], i,
+                           (long)"list item read") == NULL)
+        return NULL;
+#endif
     if (repeated >= 0) {
         kind = repeated;
         w = clist_field(po, v, CLIST_ITEMS);
@@ -386,6 +394,12 @@ clist_ass_item(PsycoObject *po, vinfo_t *list, le_layout_t *l, vinfo_t *i,
                                                   "vv", word, old) != NULL);
     if (old != NULL)
         po->pr.unlinked = 1;
+#if ALL_CHECKS
+    ok = ok &&
+         psyco_generic_call(po, le_verify_item, CfNoReturnValue | CfNoPython,
+                            "vvl", list->array->items[iCOMPACT_BLOCK], i,
+                            (long)"list item store") != NULL;
+#endif
     PsycoCompact_WordRelease(po, word);
     vinfo_xdecref(old, po);
     return ok ? VINFO_OK : NULL;
