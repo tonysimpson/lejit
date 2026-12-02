@@ -58,6 +58,10 @@ PsycoLong_IsId(vinfo_t *v)
     return v->source == VirtualTime_New(&psyco_computed_id);
 }
 
+/* the int object PyLong_FromLong gives for 'value' every time it is
+   asked (borrowed), or NULL where it gives a new one each time */
+EXTERNFN PyObject *
+PsycoLong_Shared(long value);
 EXTERNFN vinfo_t *
 PsycoLong_Id(vinfo_t *address, vinfo_t *owner);
 EXTERNFN void

@@ -814,12 +814,6 @@ call_with_inline_frame(PsycoObject *po, struct fncall_arg_s *fncall,
     v->array->items[LOC_INLINE_FUNC] = fixed_item(inline_func_item(po, vfunc));
     v->array->items[LOC_INLINE_CONT] = inline_cont_new(cont, step);
     fncall_store_arguments(fncall, v->array->items + TOTAL_LOC_INLINE);
-    /* given no compact or virtual instance, it frees the blocks made under
-       it as it leaves (Objects/pobject.c:PsycoRegion_Leave) */
-    if (!(fncall->co->co_flags & LE_BODY_FLAGS) &&
-        !PsycoInstance_Shared(fncall->inputvinfos))
-        v->array->items[TOTAL_LOC_INLINE + INDEX_LOC_REGION] =
-            PsycoRegion_New();
     array_release(fncall->inputvinfos);
     PycException_Raise(po, vinfo_new(VirtualTime_New(&EInline)), v);
     return NULL;
@@ -2156,26 +2150,19 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
            and this frame's own stay compact across the call: one block
            each, which both read and write. The arguments may hold one
            that no local does yet (the instance a class call makes). */
-        int held = PsycoInstance_MakeCompact(po, &po->vlocals), links = 0;
-        bool given = false;
-        vinfo_array_t *marked;
+        int held = PsycoInstance_MakeCompact(po, &po->vlocals);
         if (held >= 0) {
             int in_args = PsycoInstance_MakeCompact(po, arg_tuple->array);
             held = in_args < 0 ? -1 : held | in_args;
-            given = in_args > 0;
         }
-        if (held > 0)
-            links = PsycoInstance_HoldsLinks(po, arg_tuple->array);
-        if (links < 0)
-            held = -1;
-        if (held < 0) {
+        /* before the arguments' sources are taken (psyco_build_frame): the
+           callee borrows them, so what this frame borrows is owned first */
+        if (held < 0 || !PsycoCompact_OwnBorrowed(po, fncall.inputvinfos)) {
             psyco_leave_recursive_call(po, through_c);
             array_delete(fncall.inputvinfos, po);
             vinfo_decref(vbuiltins, po);
             return NULL;
         }
-        /* before the arguments' sources are taken (psyco_build_frame) */
-        marked = held ? PsycoInstance_Hold(po, arg_tuple->array) : NULL;
         Psyco_ForgetClasses(po);
         if (!share_tuples(po, fncall.inputvinfos, own, shared, &nshared)) {
             /* no frame has seen the words */
@@ -2183,8 +2170,6 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
                 PsycoTuple_Unshare(po, shared[nshared].v, NULL);
                 vinfo_decref(shared[nshared].v, po);
             }
-            if (marked != NULL)
-                PsycoInstance_Release(po, marked);
             psyco_leave_recursive_call(po, through_c);
             array_delete(fncall.inputvinfos, po);
             vinfo_decref(vbuiltins, po);
@@ -2192,8 +2177,6 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         }
         mypo = psyco_build_frame(po, &fncall, recursion, &sources);
         if (mypo == NULL) {
-            if (marked != NULL)
-                PsycoInstance_Release(po, marked);
             psyco_leave_recursive_call(po, through_c);
             goto pyerr;
         }
@@ -2202,33 +2185,22 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         if (vfunc != NULL && is_compiletime(vfunc->source))
             finfo->func =
                 (PyFunctionObject *)CompileTime_Get(vfunc->source)->value;
-        /* a frame given no compact instance frees the blocks made under
-           it as it returns (compact.h:le_compact_seq) */
         if (held)
             mypo->pr.instances = 1;
-        if (!(held && PsycoInstance_Given(mypo)) &&
-            !(co->co_flags & LE_BODY_FLAGS))
-            mypo->vlocals.items[INDEX_LOC_REGION] = PsycoRegion_New();
 
         /* compile the function (this frees mypo) */
         codebuf = compile_callee(mypo, co);
 
         /* get the run-time argument sources and push them on the stack
            and write the actual CALL */
-        result = psyco_call_psyco(
-            po, codebuf, sources, argcount, finfo, through_c, vfunc,
-            held ? CfHoldCompact | (links ? CfHoldLinks : 0) : 0);
+        result = psyco_call_psyco(po, codebuf, sources, argcount, finfo,
+                                  through_c, vfunc);
         PyMem_FREE(sources);
-        if (marked != NULL)
-            PsycoInstance_Release(po, marked);
         if (result != NULL && held &&
             !PsycoInstance_AfterCall(po, arg_tuple->array)) {
             vinfo_decref(result, po);
             result = NULL;
         }
-        /* the callee may have unlinked the blocks it was given */
-        if (given)
-            po->pr.unlinked = 1;
         take_shared_tuples(po, shared, nshared);
     }
     vinfo_decref(vbuiltins, po);
@@ -2466,7 +2438,7 @@ psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
                     (PyFunctionObject *)CompileTime_Get(vfunc->source)->value;
             codebuf = compile_callee(mypo, co);
             result = psyco_call_psyco(po, codebuf, sources, argcount, finfo,
-                                      through_c, vfunc, 0);
+                                      through_c, vfunc);
             PyMem_FREE(sources);
         }
     }
@@ -3067,8 +3039,6 @@ vgen_start(PsycoObject *po, vinfo_t *vgen, PyCodeObject *co,
         if (viter == NULL)
             goto error;
     }
-    if (!PsycoRegion_MarkFor(po, NULL))
-        goto error;
     vblock = psyco_generic_call(po, le_gen_block_new,
                                 CfReturnTypePtr | CfPyErrIfNull, "vlll", vfunc,
                                 start, nstack, (long)layout);

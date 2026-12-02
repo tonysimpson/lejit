@@ -5,24 +5,17 @@
  * scans the stack conservatively and never moves a block, so compiled code
  * needs no maps of where it keeps them.
  *
- * Only compiled code holds compact instances. Across a call that may run
- * Python it holds them, counted (le_compact_holds); otherwise only the
- * thread running compiled code holds any. A collection happens inside an
- * allocation or gc.collect(), on that thread, so its stack, from the stack
- * pointer to the top of the stack it runs on (a stack segment's, on one),
- * is the only root besides other blocks, unless a frame holds compact
- * instances across a call (collection_unsafe).
- *
- * A block holds references to real objects: its own real object once it
- * is made real, until compiled code holds no compact instance
- * (le_compact_forget), and its real slots. Most blocks die as the frame
- * that owns them returns, which frees them (le_compact_region_free). Every
- * block is listed, hidden from the collector, on its thread's list; when a
- * collection's marking ends, the blocks it didn't mark leave the lists and
- * their references are kept to be dropped where Python code may run: in
- * le_compact_collect, or in a pending call once many wait. A collector
- * that frees only what it doesn't reach never visits the dead blocks
- * itself.
+ * Only compiled code and LeJIT's own C hold compact instances, and each
+ * holder counts its reference in the block's count (compact.h), as an
+ * object's reference count is kept. A block is freed as its count reaches
+ * zero (le_compact_free). The collector finds only the blocks the counts
+ * can't free, cycles: when a collection's marking ends, the blocks it
+ * didn't mark whose counts other unmarked blocks explain are dead, and
+ * their references are kept to be dropped where Python code may run, in
+ * le_compact_collect, or in a pending call once many wait. One whose
+ * count something else holds (a frame on another thread's stack, C code)
+ * is kept, with all it reaches. Every block is listed, hidden from the
+ * collector, on its thread's list, so that the collection finds them.
  */
 #include "compact.h"
 #include "Objects/pobject.h"
@@ -35,15 +28,12 @@
 #include <pthread.h>
 #include <sys/mman.h>
 
-DEFINEVAR long le_compact_holds = 0;
-DEFINEVAR long le_compact_link_holds = 0;
-
 static bool heap_ready = false;
 static bool dropping = false;    /* in drop_dead */
 static bool drop_asked = false;  /* the pending call is queued */
 static char *scanned_top = NULL; /* the stack top the collector scans */
 /* where the collector's scan of the stack ends instead of its top, while
-   gc.collect() or a lister collects and no frame holds blocks */
+   gc.collect() or a lister collects: the counts keep every live block */
 static char *scan_end = NULL;
 
 /* Dead references wait for gc.collect() or the gc functions that list
@@ -52,24 +42,13 @@ static char *scan_end = NULL;
    compact instances (a call that may run Python) */
 #define DROP_SOON 4096
 
-DEFINEVAR uintptr_t le_compact_seq = 0;
-
-/* a block made real, hidden (GC_HIDE_POINTER), and le_compact_seq once
-   it was made real */
-typedef struct {
-    GC_hidden_pointer block;
-    uintptr_t seq;
-} listed_t;
-
-/* Each thread lists the blocks it made, oldest first, so that a frame's
-   region is the end of its thread's list (le_compact_region_free), and
-   the blocks it made real since le_compact_forget. A thread's lists stay
-   after it ends, until a collection finds them empty. */
+/* Each thread lists the blocks it made, so that a collection finds the
+   dead ones. A thread's list stays after it ends, until a collection finds
+   it empty. */
 typedef struct thread_blocks_s {
-    GC_hidden_pointer *blocks; /* in the order made, so of seq */
+    /* compiled code reads these three (compact.h:LE_THREAD_BLOCKS...) */
+    GC_hidden_pointer *blocks;
     size_t nblocks, blocks_cap;
-    listed_t *made;
-    size_t nmade, made_cap;
     int gone; /* its thread has ended */
     struct thread_blocks_s *next;
 } thread_blocks_t;
@@ -79,6 +58,18 @@ static thread_blocks_t *all_threads = NULL;
    looked up through __tls_get_addr */
 static _Thread_local thread_blocks_t *mine
     __attribute__((tls_model("initial-exec"))) = NULL;
+_Static_assert(offsetof(thread_blocks_t, blocks) == LE_THREAD_BLOCKS &&
+                   offsetof(thread_blocks_t, nblocks) == LE_THREAD_NBLOCKS &&
+                   offsetof(thread_blocks_t, blocks_cap) == LE_THREAD_CAP,
+               "compact.h's thread list words");
+
+DEFINEFN long
+le_compact_mine_at(void)
+{
+    char *tp;
+    __asm__("mov %%fs:0, %0" : "=r"(tp));
+    return (char *)&mine - tp;
+}
 static pthread_key_t gone_key;
 /* the references dead blocks held, to drop */
 static PyObject **dead_refs = NULL;
@@ -97,12 +88,21 @@ static size_t ndead = 0, dead_cap = 0;
    CPython's allocator reuses a freed object's memory at once: the next
    block made is the one freed last, still in cache. A collection gives
    them back to the collector. A generator's block is as big as its frame. */
-#define FREE_SIZES 128
-static le_compact_t *free_blocks[FREE_SIZES];
+#define FREE_SIZES LE_FREE_SIZES
+DEFINEVAR le_compact_t *le_compact_free_blocks[FREE_SIZES];
 /* and compact lists' item arrays of objects, by room (raw items' arrays,
    which the collector doesn't scan, go back to it) */
 #define FREE_ITEMS 64
 static uintptr_t *free_items[FREE_ITEMS];
+#if ALL_CHECKS
+/* the word every block on a free list holds in its slots: untagged, and
+   neither a layout nor an object */
+#define POISON ((uintptr_t)0xDEADDEADDEADDEA0)
+static void
+poison(le_compact_t *c, size_t size);
+static void
+reused(le_compact_t *c, size_t size);
+#endif
 
 static void
 items_free(uintptr_t *items, Py_ssize_t allocated, int kind)
@@ -233,18 +233,6 @@ set_arrays_free(le_compact_t *c)
     b->mask = 0;
 }
 
-/* set block c's owners unlinked, in table order, and its arrays freed */
-static void
-set_drop(le_compact_t *c)
-{
-    le_compact_set_t *b = (le_compact_set_t *)c;
-    size_t i;
-    for (i = 0; b->owners != NULL && i <= b->mask; i++)
-        if (b->owners[i] != 0)
-            le_compact_unlink(b->owners[i]);
-    set_arrays_free(c);
-}
-
 /* how many references list block c holds: its items', where they are
    objects, or a repeat's value's; the first is then *first */
 static inline Py_ssize_t
@@ -306,85 +294,15 @@ block_refs(le_compact_t *c, void (*give)(PyObject *))
 
 /*** Counts (compact.h) ***/
 
-DEFINEVAR long le_compact_nzero = 0;
-DEFINEVAR uintptr_t le_compact_zero_max = 0;
-
-/* the blocks whose count went to zero, each with its thread, and not yet
-   freed: not scanned by the collector, so purged of what it or a region's
-   free frees. The first zero_front were looked at by a frame that could
-   not free them, made no later than le_compact_zero_max: a frame whose
-   mark is at least that skips them. le_compact_nzero counts the others. */
-typedef struct {
-    le_compact_t *block;
-    thread_blocks_t *owner;
-} zero_t;
-static zero_t *zero_list = NULL;
-static size_t zero_n = 0, zero_front = 0, zero_cap = 0;
-
-static void
-zero_sync(void)
-{
-    le_compact_nzero = (long)(zero_n - zero_front);
-}
-
-static void
-zero_push(le_compact_t *c)
-{
-    if (zero_n == zero_cap) {
-        size_t more = zero_cap * 2 + 64;
-        zero_t *z = realloc(zero_list, more * sizeof(*z));
-        if (z == NULL)
-            return; /* out of memory: freed at its region's end */
-        zero_list = z;
-        zero_cap = more;
-    }
-    zero_list[zero_n].block = c;
-    zero_list[zero_n++].owner = mine;
-    zero_sync();
-}
-
-static void
-zero_remove_at(size_t i)
-{
-    if (i < zero_front) {
-        zero_list[i] = zero_list[--zero_front];
-        i = zero_front;
-    }
-    zero_list[i] = zero_list[--zero_n];
-    zero_sync();
-}
-
-/* entry i, at or after zero_front, joins the entries looked at */
-static void
-zero_park(size_t i)
-{
-    zero_t kept = zero_list[i];
-    uintptr_t seq = LE_COMPACT_SEQ(kept.block);
-    zero_list[i] = zero_list[zero_front];
-    zero_list[zero_front++] = kept;
-    if (seq > le_compact_zero_max)
-        le_compact_zero_max = seq;
-    zero_sync();
-}
-
-/* every entry is to be looked at again */
-static void
-zero_unpark(void)
-{
-    zero_front = 0;
-    le_compact_zero_max = 0;
-    zero_sync();
-}
-
 DEFINEFN void
 le_compact_link(uintptr_t w)
 {
     le_compact_t *c;
     if (!(w & LE_COMPACT_TAG))
         return;
+    LE_VERIFY(le_verify_word(w, "link"));
     c = (le_compact_t *)(w & ~(uintptr_t)LE_COMPACT_TAG);
-    if (LE_COMPACT_COUNT(c) != LE_COUNT_MAX)
-        c->meta++;
+    c->meta++;
 }
 
 DEFINEFN void
@@ -393,20 +311,52 @@ le_compact_unlink(uintptr_t w)
     le_compact_t *c;
     if (!(w & LE_COMPACT_TAG))
         return;
+    LE_VERIFY(le_verify_unlink(w, "unlink"));
     c = (le_compact_t *)(w & ~(uintptr_t)LE_COMPACT_TAG);
-    if (LE_COMPACT_COUNT(c) == LE_COUNT_MAX)
-        return; /* sticky: freed at its region's end or by the collector */
-    c->meta--;
-    if (LE_COMPACT_COUNT(c) == 0 && !(c->head & LE_COMPACT_TAG))
-        zero_push(c);
+    if (--c->meta == 0)
+        le_compact_free(c);
+}
+
+DEFINEFN void
+le_compact_drop(le_compact_t *c)
+{
+    le_compact_unlink((uintptr_t)c | LE_COMPACT_TAG);
 }
 
 static void
 thread_free(thread_blocks_t *t)
 {
     free(t->blocks);
-    free(t->made);
     free(t);
+}
+
+/* each link block c holds, given to 'see': a slot's, an item's or an
+   owner's word, tagged where it is one */
+static void
+block_links(le_compact_t *c, void (*see)(uintptr_t, void *), void *arg)
+{
+    le_layout_t *l;
+    Py_ssize_t s;
+    if (c->head & LE_COMPACT_TAG)
+        return;
+    l = LAYOUT_OF(c);
+    if (l->ops != NULL)
+        return;
+    if (l->container == LE_CONTAINER_LIST) {
+        uintptr_t *w;
+        Py_ssize_t n = list_refs(c, &w);
+        for (s = 0; s < n; s++) see(w[s], arg);
+    }
+    else if (l->container == LE_CONTAINER_SET) {
+        le_compact_set_t *b = (le_compact_set_t *)c;
+        size_t i;
+        for (i = 0; b->owners != NULL && i <= b->mask; i++)
+            see(b->owners[i], arg);
+    }
+    else
+        for (s = 0; s < l->nslots; s++)
+            if (l->kinds[s] == LE_SLOT_OBJECT)
+                see(c->slots[s], arg);
 }
 
 /* While gc.collect() or a gc lister collects (keep_cycles), the dead
@@ -478,7 +428,7 @@ find_cycles(void)
                 continue;
             child = (le_compact_t *)(words[s] - LE_COMPACT_TAG);
             count = LE_COMPACT_COUNT(child);
-            if (!dead_compact(child) || count == 0 || count == LE_COUNT_MAX)
+            if (!dead_compact(child) || count == 0)
                 continue;
             child->meta--;
             if (count == 1)
@@ -526,6 +476,99 @@ find_cycles(void)
     }
 }
 
+/* a dead block's link to a block that lives on, its count dropped with
+   the dead references, where Python may run */
+static void
+dead_link(uintptr_t w, void *unused)
+{
+    (void)unused;
+    if ((w & LE_COMPACT_TAG) && GC_is_marked((void *)(w - LE_COMPACT_TAG)))
+        dead_ref((PyObject *)w);
+}
+
+/* the block of word w, and its arrays, kept by this collection with all
+   it reaches (pushed on 'kept') */
+static void
+keep_push(uintptr_t w, void *arg)
+{
+    le_compact_t ***stack = arg;
+    le_compact_t *c;
+    if (!(w & LE_COMPACT_TAG))
+        return;
+    c = (le_compact_t *)(w - LE_COMPACT_TAG);
+    if (GC_is_marked(c))
+        return;
+    GC_set_mark_bit(c);
+    if (is_list_block(c) && list_array(c) &&
+        ((le_compact_list_t *)c)->items != NULL)
+        GC_set_mark_bit(((le_compact_list_t *)c)->items);
+    if (is_set_block(c)) {
+        le_compact_set_t *b = (le_compact_set_t *)c;
+        if (b->table != NULL)
+            GC_set_mark_bit(b->table);
+        if (b->owners != NULL)
+            GC_set_mark_bit(b->owners);
+    }
+    *(*stack)++ = c;
+}
+
+/* a link from one unmarked block to another taken off the count it has
+   ('by' -1), or put back (+1) */
+static void
+count_by(uintptr_t w, void *by)
+{
+    le_compact_t *c;
+    if (!(w & LE_COMPACT_TAG))
+        return;
+    c = (le_compact_t *)(w - LE_COMPACT_TAG);
+    if (!GC_is_marked(c))
+        c->meta += (uintptr_t)(long)by;
+}
+
+/* Trial deletion over the blocks the marking didn't reach: one whose
+   count the links from the others don't explain is held by something the
+   collector doesn't scan (another thread's stack, C code's memory, a
+   frame below a stack segment), so it is kept, marked, with every block
+   it reaches. */
+static void
+keep_counted(void)
+{
+    thread_blocks_t *t;
+    le_compact_t **unmarked, **stack, **top;
+    size_t n = 0, i, k;
+    for (t = all_threads; t != NULL; t = t->next) n += t->nblocks;
+    if (n == 0)
+        return;
+    unmarked = malloc(2 * n * sizeof(*unmarked));
+    if (unmarked == NULL)
+        return; /* out of memory: may free one held, as before counts */
+    stack = unmarked + n;
+    n = 0;
+    for (t = all_threads; t != NULL; t = t->next)
+        for (i = 0; i < t->nblocks; i++) {
+            le_compact_t *c = (le_compact_t *)GC_REVEAL_POINTER(t->blocks[i]);
+            if (t->blocks[i] != HOLE && !LE_IS_TOMB(c->head) &&
+                !GC_is_marked(c))
+                unmarked[n++] = c;
+        }
+    for (i = 0; i < n; i++) block_links(unmarked[i], count_by, (void *)-1L);
+    for (i = k = 0; i < n; i++)
+        if (unmarked[i]->meta != 0 && unmarked[i]->head != LE_COMPACT_TAG)
+            stack[k++] = unmarked[i];
+    /* the counts as they were, before any mark changes */
+    for (i = 0; i < n; i++) block_links(unmarked[i], count_by, (void *)1L);
+    top = stack;
+    for (i = 0; i < k; i++)
+        keep_push((uintptr_t)stack[i] | LE_COMPACT_TAG, &top);
+    /* keep_push wrote over the roots it was given, from the bottom: walk
+       what it pushed */
+    while (top > stack) {
+        le_compact_t *c = *--top;
+        block_links(c, keep_push, &top);
+    }
+    free(unmarked);
+}
+
 /* As a collection starts marking, it scans this thread's stack; when it
    has marked what is alive (the allocation lock held), the blocks it
    didn't mark leave the lists, their references kept to be dropped, before
@@ -545,11 +588,12 @@ collection_event(GC_EventType event)
         take_pending();
         scan_this_stack();
         /* the blocks kept for reuse go back to the collector */
-        memset(free_blocks, 0, sizeof(free_blocks));
+        memset(le_compact_free_blocks, 0, sizeof(le_compact_free_blocks));
         memset(free_items, 0, sizeof(free_items));
     }
     if (event != GC_EVENT_MARK_END)
         return;
+    keep_counted();
     if (keep_cycles)
         find_cycles();
     for (link = &all_threads; (t = *link) != NULL;) {
@@ -561,28 +605,19 @@ collection_event(GC_EventType event)
                 set_index(c, kept);
                 t->blocks[kept++] = t->blocks[i];
             }
-            else
+            else {
                 block_refs(c, dead_ref);
+                block_links(c, dead_link, NULL);
+            }
         }
         t->nblocks = kept;
-        /* a dead block's real object is dropped with it, not forgotten */
-        for (i = kept = 0; i < t->nmade; i++)
-            if (GC_is_marked(GC_REVEAL_POINTER(t->made[i].block)))
-                t->made[kept++] = t->made[i];
-        t->nmade = kept;
-        if (t->nblocks == 0 && t->nmade == 0 &&
-            __atomic_load_n(&t->gone, __ATOMIC_ACQUIRE)) {
+        if (t->nblocks == 0 && __atomic_load_n(&t->gone, __ATOMIC_ACQUIRE)) {
             *link = t->next;
             thread_free(t);
         }
         else
             link = &t->next;
     }
-    for (i = 0; i < zero_n;)
-        if (GC_is_marked(zero_list[i].block))
-            i++;
-        else
-            zero_remove_at(i);
     if (ndead >= DROP_SOON && !drop_asked &&
         Py_AddPendingCall(drop_pending, NULL) == 0)
         drop_asked = true;
@@ -734,31 +769,12 @@ heap_init(void)
     le_gen_segs_roots();
 #endif
     /* the blocks kept for reuse, chained through 'meta' */
-    GC_add_roots(free_blocks, free_blocks + FREE_SIZES);
+    GC_add_roots(le_compact_free_blocks, le_compact_free_blocks + FREE_SIZES);
     GC_add_roots(free_items, free_items + FREE_ITEMS);
     if (pthread_key_create(&gone_key, thread_gone) != 0)
         Py_FatalError("lejit: no thread key for the compact heap");
     heap_ready = true;
     Py_AddPendingCall(hooks_pending, NULL);
-}
-
-/* Whether a collection now could miss a live block: the stack scanned is
-   this thread's from where it runs, but a frame in a compiled call holds
-   its blocks across it (le_compact_holds), and that frame may be on
-   another thread, which released the GIL, or on this thread's stack below
-   the stack segment it runs on now. The heap then grows instead. */
-static bool
-collection_unsafe(void)
-{
-    PyThreadState *ts;
-    if (le_compact_holds == 0)
-        return false;
-#if LE_STACK_SEGMENTS
-    if (le_stack_on_segment())
-        return true;
-#endif
-    ts = PyInterpreterState_ThreadHead(PyInterpreterState_Main());
-    return ts != PyThreadState_GET() || PyThreadState_Next(ts) != NULL;
 }
 
 static le_layout_t **layouts = NULL;
@@ -767,6 +783,12 @@ static size_t nlayouts = 0;
 static char *layout_next = NULL, *layout_end = NULL;
 #define LAYOUT_CHUNK (64 * 1024)
 #define LAYOUT_SIZE ((sizeof(le_layout_t) + 15) & ~(size_t)15)
+#if ALL_CHECKS
+/* the chunks made, for the checks to know a layout */
+#define CHUNKS_MAX 4096
+static char *chunks[CHUNKS_MAX];
+static size_t nchunks = 0;
+#endif
 
 static le_layout_t *
 layout_alloc(void)
@@ -777,6 +799,11 @@ layout_alloc(void)
                            MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
         if (chunk == MAP_FAILED)
             return NULL;
+#if ALL_CHECKS
+        if (nchunks == CHUNKS_MAX)
+            return NULL;
+        chunks[nchunks++] = chunk;
+#endif
         layout_next = chunk;
         layout_end = layout_next + LAYOUT_CHUNK / LAYOUT_SIZE * LAYOUT_SIZE;
     }
@@ -840,14 +867,7 @@ layout_of(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
 static inline void *
 heap_alloc(size_t size)
 {
-    void *p;
-    if (collection_unsafe()) {
-        GC_disable();
-        p = GC_MALLOC(size);
-        GC_enable();
-    }
-    else
-        p = GC_MALLOC(size);
+    void *p = GC_MALLOC(size);
     if (p == NULL)
         PyErr_NoMemory();
     return p;
@@ -1039,28 +1059,25 @@ le_compact_new(le_layout_t *layout)
         t->blocks = b;
         t->blocks_cap = more;
     }
-    if (size < FREE_SIZES && (c = free_blocks[size]) != NULL) {
+    if (size < FREE_SIZES && (c = le_compact_free_blocks[size]) != NULL) {
         /* its slots were cleared as it was freed */
-        free_blocks[size] = (le_compact_t *)c->meta;
+        le_compact_free_blocks[size] = (le_compact_t *)c->meta;
+#if ALL_CHECKS
+        reused(c, size);
+#endif
         goto made;
     }
     size *= sizeof(uintptr_t);
-    if (collection_unsafe()) {
-        GC_disable();
-        c = (le_compact_t *)GC_MALLOC(size);
-        GC_enable();
-    }
-    else
-        c = (le_compact_t *)GC_MALLOC(size);
+    c = (le_compact_t *)GC_MALLOC(size);
     if (c == NULL) {
         PyErr_NoMemory();
         return NULL;
     }
 made:
-    c->head = (uintptr_t)layout | ((uintptr_t)t->nblocks << LE_INDEX_SHIFT) |
-              (layout->ops != NULL ? LE_COMPACT_OWN : 0);
+    c->head = (uintptr_t)layout | ((uintptr_t)t->nblocks << LE_INDEX_SHIFT);
     t->blocks[t->nblocks++] = GC_HIDE_POINTER(c);
-    c->meta = ++le_compact_seq << LE_COUNT_BITS;
+    /* its maker's reference */
+    c->meta = 1;
     return c;
 }
 
@@ -1109,7 +1126,6 @@ cycles_real(void)
     if (drop == NULL)
         return; /* out of memory: freed by the next collection */
     GC_disable();
-    le_compact_holds++;
     for (i = 0; i < n; i++) {
         le_compact_t *c = (le_compact_t *)GC_REVEAL_POINTER(cycles[i]);
         if (!(c->head & LE_COMPACT_TAG)) {
@@ -1127,7 +1143,6 @@ cycles_real(void)
         if (drop[i] != NULL)
             c->head = LE_COMPACT_TAG;
     }
-    le_compact_holds--;
     GC_enable();
     for (i = 0; i < n; i++) Py_XDECREF(drop[i]);
     free(drop);
@@ -1144,11 +1159,11 @@ collect_own_frames(void)
     scan_end = NULL;
 }
 
-/* With no frame holding blocks across a call (le_compact_holds), as at a
-   call of gc.collect() that holds none, nothing on the stack refers to a
-   live block: the words compiled code and the C between left there are
-   stale, and a block they name is dead. The registers compiled code left
-   are cleared too, saved by this frame where the scan doesn't reach. */
+/* Every live block is counted (keep_counted), so nothing on the stack
+   need keep one: the words compiled code and the C between left there are
+   stale, and a block they name may be dead. The registers compiled code
+   left are cleared too, saved by this frame where the scan doesn't
+   reach. */
 static __attribute__((noinline)) void
 collect_unrooted(void)
 {
@@ -1169,16 +1184,12 @@ le_compact_collect(void)
 {
     if (!heap_ready || dropping)
         return;
-    if (!collection_unsafe()) {
-        clear_stack_below();
-        keep_cycles = true;
-        if (le_compact_holds == 0)
-            collect_unrooted();
-        else
-            GC_gcollect();
-        keep_cycles = false;
-        cycles_real();
-    }
+    LE_VERIFY(le_verify_heap("gc.collect()"));
+    clear_stack_below();
+    keep_cycles = true;
+    collect_unrooted();
+    keep_cycles = false;
+    cycles_real();
     le_compact_collect_dead();
 }
 
@@ -1189,21 +1200,6 @@ typedef struct {
 } to_fill_t;
 #define FILL_LOCAL 8
 
-/* more room in t's list of blocks made real; -1 with a MemoryError */
-static int
-made_room(thread_blocks_t *t)
-{
-    size_t more = t->made_cap * 2 + 256;
-    listed_t *m = realloc(t->made, more * sizeof(*m));
-    if (m == NULL) {
-        PyErr_NoMemory();
-        return -1;
-    }
-    t->made = m;
-    t->made_cap = more;
-    return 0;
-}
-
 /* the real object of block c, made if it isn't yet, borrowed; NULL with
    an exception */
 static PyObject *
@@ -1211,7 +1207,6 @@ real_of(le_compact_t *c, to_fill_t **stack, Py_ssize_t *n, Py_ssize_t *cap)
 {
     PyObject *r;
     le_layout_t *layout;
-    thread_blocks_t *t;
     if ((c->head & LE_COMPACT_TAG) && LE_COMPACT_POINTER(c->head) == 0) {
         PyErr_SetString(PyExc_SystemError,
                         "lejit: a compact object used after it was forgotten");
@@ -1219,11 +1214,6 @@ real_of(le_compact_t *c, to_fill_t **stack, Py_ssize_t *n, Py_ssize_t *cap)
     }
     if (c->head & LE_COMPACT_TAG)
         return (PyObject *)LE_COMPACT_POINTER(c->head);
-    t = this_thread();
-    if (t == NULL)
-        return NULL;
-    if (t->nmade == t->made_cap && made_room(t) < 0)
-        return NULL;
     if (*n == *cap) {
         /* the first FILL_LOCAL are le_compact_real's own */
         Py_ssize_t more = *cap * 2 + 16;
@@ -1263,9 +1253,7 @@ real_of(le_compact_t *c, to_fill_t **stack, Py_ssize_t *n, Py_ssize_t *cap)
         return NULL;
     /* the block keeps this reference: compact instances that refer to it
        find the real object through it */
-    c->head = (uintptr_t)r | LE_COMPACT_TAG | (c->head & LE_COMPACT_FLAGS);
-    t->made[t->nmade].block = GC_HIDE_POINTER(c);
-    t->made[t->nmade++].seq = le_compact_seq;
+    c->head = (uintptr_t)r | LE_COMPACT_TAG;
     if (layout->ops != NULL)
         return r; /* nothing left to fill */
     (*stack)[*n].c = c;
@@ -1277,251 +1265,42 @@ real_of(le_compact_t *c, to_fill_t **stack, Py_ssize_t *n, Py_ssize_t *cap)
 DEFINEFN int
 le_compact_made_real(le_compact_t *c, PyObject *r)
 {
-    thread_blocks_t *t = this_thread();
-    if (t == NULL || (t->nmade == t->made_cap && made_room(t) < 0)) {
-        Py_DECREF(r);
-        return -1;
-    }
-    c->head = (uintptr_t)r | LE_COMPACT_TAG | (c->head & LE_COMPACT_FLAGS);
-    t->made[t->nmade].block = GC_HIDE_POINTER(c);
-    t->made[t->nmade++].seq = le_compact_seq;
+    c->head = (uintptr_t)r | LE_COMPACT_TAG;
     return 0;
 }
 
-/* Where compiled code has made every compact instance it holds real
-   (Objects/pobject.c:PsycoInstance_MakeReal), a block made real can be
-   read again only by a frame that holds it across a compiled call, or
-   through another block, and only while a frame is in such a call: the
-   ones marked held or linked (compact.h) are then kept. Each other drops
-   its real object, which then lives as long as it would in CPython, not until
-   the collector finds the block dead. No block alive points to these (the
-   heap is reached only from compiled code, and the blocks that frames hold
-   and that blocks refer to are kept): when they are a good part of the heap,
-   they are freed now, taken off the list of blocks in one pass. */
-
-DEFINEFN void
-le_compact_forget(void)
-{
-    /* a block another refers to may be read through that one while a
-       frame in a compiled call holds one that may refer to it */
-    bool linked_too = le_compact_link_holds == 0;
-    thread_blocks_t *t = mine;
-    GC_hidden_pointer *drop;
-    size_t i, kept = 0, n = 0;
-    bool free_now;
-    if (t == NULL || t->nmade == 0)
-        return;
-    take_pending();
-    drop = malloc(t->nmade * sizeof(*drop));
-    if (drop == NULL)
-        return; /* out of memory: forgotten later */
-    for (i = 0; i < t->nmade; i++) {
-        le_compact_t *c = (le_compact_t *)GC_REVEAL_POINTER(t->made[i].block);
-        if ((c->head & ~(uintptr_t)LE_COMPACT_FLAGS) == LE_COMPACT_TAG)
-            continue; /* its reference went with it (le_compact_real_own) */
-        if ((c->head & (LE_COMPACT_HELD | LE_COMPACT_OWN)) ||
-            (!linked_too && LE_COMPACT_COUNT(c) != 0))
-            t->made[kept++] = t->made[i];
-        else
-            drop[n++] = t->made[i].block;
-    }
-    /* taken first: dropping a real object may run code that makes more */
-    t->nmade = kept;
-    free_now = n >= 1024 && n >= t->nblocks / 4;
-    if (free_now) {
-        /* marked, taken off the list, then freed, before any code runs:
-           the collector would free them too, as nothing reaches them */
-        for (i = 0; i < n; i++)
-            ((le_compact_t *)GC_REVEAL_POINTER(drop[i]))->head |= FREED;
-        for (i = kept = 0; i < t->nblocks; i++) {
-            le_compact_t *c = (le_compact_t *)GC_REVEAL_POINTER(t->blocks[i]);
-            if (t->blocks[i] != HOLE && (c->head & FREED) != FREED) {
-                set_index(c, kept);
-                t->blocks[kept++] = t->blocks[i];
-            }
-        }
-        t->nblocks = kept;
-        for (i = 0; i < zero_n;)
-            if ((zero_list[i].block->head & FREED) == FREED)
-                zero_remove_at(i);
-            else
-                i++;
-    }
-    for (i = 0; i < n; i++) {
-        le_compact_t *c = (le_compact_t *)GC_REVEAL_POINTER(drop[i]);
-        uintptr_t r = LE_COMPACT_POINTER(c->head);
-        if (free_now)
-            GC_FREE(c);
-        else
-            c->head = LE_COMPACT_TAG;
-        drop[i] = (GC_hidden_pointer)r; /* the real objects, to drop */
-    }
-    for (i = 0; i < n; i++) Py_DECREF((PyObject *)drop[i]);
-    free(drop);
-}
-
-static PyObject **region_refs;
-static size_t region_nrefs, region_cap;
+/* the links of the blocks made real, which each let go of once all are
+   made: a block that went to zero then is freed, its real object kept by
+   the real objects that refer to it */
+static uintptr_t *filled_links;
+static int filled_nlinks, filled_cap;
 
 static void
-region_ref(PyObject *o)
+filled_let_go(int base)
 {
-    region_refs[region_nrefs++] = o;
-}
-
-/* The blocks this thread made after 'mark' are dead (compact.h): taken
-   off the lists, then freed, before any code runs, then their references
-   dropped. */
-/* where t's blocks newer than 'mark' start: the list is in seq order,
-   holes aside */
-static size_t
-region_start(thread_blocks_t *t, uintptr_t mark)
-{
-    size_t lo = 0, hi = t->nblocks;
-    while (lo < hi) {
-        size_t mid = lo + (hi - lo) / 2, j = mid;
-        while (j < hi && t->blocks[j] == HOLE) j++;
-        if (j == hi || LE_COMPACT_SEQ((le_compact_t *)GC_REVEAL_POINTER(
-                           t->blocks[j])) > mark)
-            hi = mid;
-        else
-            lo = j + 1;
-    }
-    return lo;
-}
-
-static void
-tomb(thread_blocks_t *t, le_compact_t *b, le_layout_t *l);
-static void
-close_own(thread_blocks_t *t, le_compact_t *c, le_layout_t *l);
-
-/* The blocks laid out by their own code that this thread made after
-   'mark' closed, oldest first, as a holder's last reference going closes
-   what it holds before itself, each then freed. Closing may run code,
-   which may make blocks or free others: the list is read again each
-   time. */
-static void
-region_close(thread_blocks_t *t, uintptr_t mark)
-{
-    size_t i;
-    for (i = region_start(t, mark); i < t->nblocks; i++) {
-        le_compact_t *c = (le_compact_t *)GC_REVEAL_POINTER(t->blocks[i]);
-        le_layout_t *l;
-        if (t->blocks[i] == HOLE)
-            continue;
-        if (c->head & LE_COMPACT_TAG) {
-            /* made real: nothing reads it again */
-            PyObject *o = (PyObject *)LE_COMPACT_POINTER(c->head);
-            if ((c->head & LE_COMPACT_OWN) && o != NULL &&
-                !(c->head & (LE_COMPACT_HELD | FREED))) {
-                c->head = LE_COMPACT_TAG;
-                Py_DECREF(o);
-            }
-            continue;
-        }
-        l = LAYOUT_OF(c);
-        if (l->ops == NULL)
-            continue;
-        close_own(t, c, l);
-        if (le_compact_pending != NULL)
-            take_pending();
-    }
-}
-
-DEFINEFN void
-le_compact_region_free(uintptr_t mark)
-{
-    thread_blocks_t *t = mine;
-    size_t i, end, first, n = 0, base;
-    bool made_real = false;
-    if (t == NULL)
-        return;
-    if (le_compact_pending != NULL)
-        take_pending();
-    end = t->nblocks;
-    first = region_start(t, mark);
-    if (first == end)
-        return;
-    region_close(t, mark);
-    end = t->nblocks;
-    first = region_start(t, mark);
-    if (first == end)
-        return;
-    for (i = 0; i < zero_n;)
-        if (zero_list[i].owner == t &&
-            LE_COMPACT_SEQ(zero_list[i].block) > mark)
-            zero_remove_at(i);
-        else
-            i++;
-    for (i = first; i < end; i++) {
-        le_compact_t *c = (le_compact_t *)GC_REVEAL_POINTER(t->blocks[i]);
-        if (t->blocks[i] == HOLE)
-            continue;
-        if (c->head & LE_COMPACT_TAG) {
-            n++;
-            made_real = true;
-        }
-        else {
-            if (is_list_block(c)) {
-                uintptr_t *w;
-                n += list_refs(c, &w);
-            }
-            else {
-                le_layout_t *l = (le_layout_t *)LE_COMPACT_POINTER(c->head);
-                n += l->nslots + l->reserved;
-            }
-        }
-    }
-    /* shared with the frees that dropping these references runs: each
-       takes its own part above 'base' */
-    base = region_nrefs;
-    if (base + n > region_cap) {
-        size_t more = (base + n) * 2 + 256;
-        PyObject **r = realloc(region_refs, more * sizeof(*r));
-        if (r == NULL)
-            return; /* out of memory: the collector finds them */
-        region_refs = r;
-        region_cap = more;
-    }
-    for (i = first; i < end; i++) {
-        le_compact_t *c = (le_compact_t *)GC_REVEAL_POINTER(t->blocks[i]);
-        if (t->blocks[i] == HOLE)
-            continue;
-        block_refs(c, region_ref);
-        if (c->head & LE_COMPACT_TAG)
-            c->head |= FREED;
-    }
-    /* a block made real may still be listed as made, after every block
-       made real before the region began */
-    if (made_real) {
-        size_t from, kept;
-        for (from = t->nmade; from > 0 && t->made[from - 1].seq > mark;
-             from--);
-        for (i = kept = from; i < t->nmade; i++)
-            if (!(((le_compact_t *)GC_REVEAL_POINTER(t->made[i].block))->head &
-                  FREED))
-                t->made[kept++] = t->made[i];
-        t->nmade = kept;
-    }
-    for (i = first; i < end; i++) {
-        le_compact_t *c = (le_compact_t *)GC_REVEAL_POINTER(t->blocks[i]);
-        if (t->blocks[i] == HOLE)
-            continue;
-        if (is_list_block(c) && list_array(c))
-            items_free(((le_compact_list_t *)c)->items,
-                       ((le_compact_list_t *)c)->allocated,
-                       LE_LIST_KIND(LAYOUT_OF(c)));
-        else if (is_set_block(c))
-            set_arrays_free(c);
-        GC_FREE(c);
-    }
-    t->nblocks = first;
-    while (region_nrefs > base) Py_DECREF(region_refs[--region_nrefs]);
+    while (filled_nlinks > base)
+        le_compact_unlink(filled_links[--filled_nlinks]);
 }
 
 static PyObject *
 slot_value(int kind, uintptr_t w, to_fill_t **stack, Py_ssize_t *n,
            Py_ssize_t *cap);
+
+/* what an object word of block b, made real, held, which b lets go of: a
+   real object's reference, which its real object holds too, or a link,
+   let go once every block is made (filled_links) */
+static void
+filled_drop(void *b, uintptr_t w)
+{
+    (void)b;
+    if (!(w & LE_COMPACT_TAG))
+        Py_DECREF((PyObject *)w);
+    else if (filled_nlinks < filled_cap ||
+             le_grow(&filled_links, &filled_cap, filled_nlinks + 1, 64,
+                     sizeof(*filled_links)) == 0)
+        filled_links[filled_nlinks++] = w;
+    /* out of memory: the block stays, counted, till the collector */
+}
 
 /* list_fill of a repeat list: its value made once, as CPython's list
    holds one object n times */
@@ -1553,8 +1332,8 @@ repeat_fill(le_compact_list_t *b, le_layout_t *l, PyListObject *obj,
     Py_DECREF(value);
     b->value = 0;
     b->size = 0;
-    if (kind == LE_SLOT_OBJECT && !(w & LE_COMPACT_TAG))
-        Py_DECREF((PyObject *)w);
+    if (kind == LE_SLOT_OBJECT)
+        filled_drop(b, w);
     return 0;
 }
 
@@ -1591,13 +1370,12 @@ list_fill(le_compact_list_t *b, le_layout_t *l, PyListObject *obj,
         }
         obj->ob_item[i] = value;
         ((PyVarObject *)obj)->ob_size = i + 1;
+        if (kind == LE_LIST_OBJECT && (w & LE_COMPACT_TAG))
+            filled_drop(b, w);
     }
     /* those not given, where one failed */
-    for (; i < size && kind == LE_LIST_OBJECT; i++) {
-        uintptr_t w = b->items[i];
-        if (!(w & LE_COMPACT_TAG))
-            Py_DECREF((PyObject *)w);
-    }
+    for (; i < size && kind == LE_LIST_OBJECT; i++)
+        filled_drop(b, b->items[i]);
     items_free(b->items, b->allocated, kind);
     b->items = NULL;
     b->size = b->allocated = 0;
@@ -1672,8 +1450,8 @@ tuple_fill(le_compact_t *b, le_layout_t *l, PyObject *obj, to_fill_t **stack,
     for (s = 0; s < l->nslots; s++) {
         uintptr_t w = b->slots[s];
         b->slots[s] = 0;
-        if (l->kinds[s] == LE_SLOT_OBJECT && !(w & LE_COMPACT_TAG))
-            Py_DECREF((PyObject *)w);
+        if (l->kinds[s] == LE_SLOT_OBJECT)
+            filled_drop(b, w);
     }
     return r;
 }
@@ -1688,8 +1466,10 @@ set_fill(le_compact_set_t *b, PySetObject *so, to_fill_t **stack,
 DEFINEFN PyObject *
 le_compact_real(le_compact_t *c)
 {
+    LE_VERIFY(le_verify_block(c, "make real"));
     to_fill_t local[FILL_LOCAL], *stack = local;
     Py_ssize_t n = 0, cap = FILL_LOCAL, s;
+    int base = filled_nlinks;
     PyObject *r = real_of(c, &stack, &n, &cap);
     if (r == NULL)
         goto fail;
@@ -1749,55 +1529,19 @@ le_compact_real(le_compact_t *c)
         for (s = 0; s < l->nslots; s++) {
             uintptr_t w = b->slots[s];
             b->slots[s] = 0;
-            if (l->kinds[s] == LE_SLOT_OBJECT && w != 0 &&
-                !(w & LE_COMPACT_TAG))
-                Py_DECREF((PyObject *)w);
+            if (l->kinds[s] == LE_SLOT_OBJECT && w != 0)
+                filled_drop(b, w);
         }
     }
     if (stack != local)
         free(stack);
+    filled_let_go(base);
     return r;
 fail:
     if (stack != local)
         free(stack);
+    filled_let_go(base);
     return NULL;
-}
-
-DEFINEFN PyObject *
-le_compact_real_own(le_compact_t *c, long alone)
-{
-    size_t first = mine != NULL ? mine->nmade : 0, i, kept = first;
-    bool unread = alone && le_compact_holds == 0;
-    PyObject *r = le_compact_real(c);
-    if (r == NULL)
-        return NULL;
-    if (unread && mine != NULL) {
-        /* nor any block made real with it: the objects that refer to
-           theirs keep them alive, so dropping these references frees
-           nothing. A list may be one the frame still holds. */
-        for (i = first; i < mine->nmade; i++) {
-            le_compact_t *b =
-                (le_compact_t *)GC_REVEAL_POINTER(mine->made[i].block);
-            PyObject *o = (PyObject *)LE_COMPACT_POINTER(b->head);
-            if (b == c)
-                continue;
-            if (alone == LE_REAL_BUT_RAW_LISTS && PyList_CheckExact(o)) {
-                mine->made[kept++] = mine->made[i];
-                continue;
-            }
-            b->head = LE_COMPACT_TAG;
-            Py_DECREF(o);
-        }
-        mine->nmade = kept;
-    }
-    /* nothing else can read the block: its real object's reference goes
-       with it */
-    if (unread ||
-        ((c->head & LE_COMPACT_HELD) == 0 && LE_COMPACT_COUNT(c) == 0)) {
-        c->head = LE_COMPACT_TAG;
-        Py_DECREF(r);
-    }
-    return r;
 }
 
 /*** Freeing early ***/
@@ -1819,29 +1563,22 @@ early_ref(PyObject *o)
     early_refs[early_nrefs++] = o;
 }
 
-static bool
-is_live(le_compact_t *c, long nlive, uintptr_t *live)
-{
-    long i;
-    for (i = 0; i < nlive; i++)
-        if (live[i] == (uintptr_t)c)
-            return true;
-    return false;
-}
-
 /* block c, freed, at i in t's list, leaves it, a hole in its place, and
    is kept for reuse, its slots cleared where 'clear' */
 static void
 unlist(thread_blocks_t *t, le_compact_t *c, size_t i, bool clear)
 {
-    size_t size = LE_COMPACT_COUNT(c);
+    size_t size = c->meta; /* a tomb's: its size */
     t->blocks[i] = HOLE;
     while (t->nblocks > 0 && t->blocks[t->nblocks - 1] == HOLE) t->nblocks--;
+#if ALL_CHECKS
+    poison(c, size);
+#endif
     if (size < FREE_SIZES) {
-        if (clear)
+        if (clear && !ALL_CHECKS)
             memset(c->slots, 0, (size - 2) * sizeof(uintptr_t));
-        c->meta = (uintptr_t)free_blocks[size];
-        free_blocks[size] = c;
+        c->meta = (uintptr_t)le_compact_free_blocks[size];
+        le_compact_free_blocks[size] = c;
     }
 }
 
@@ -1852,8 +1589,8 @@ tomb(thread_blocks_t *t, le_compact_t *b, le_layout_t *l)
 {
     size_t i = LE_COMPACT_INDEX(b->head);
     b->head = TOMB;
-    b->meta = (b->meta & ~LE_COUNT_MAX) | block_size(l);
-    if (!(i < t->nblocks && t->blocks[i] == GC_HIDE_POINTER(b)))
+    b->meta = block_size(l);
+    if (t == NULL || !(i < t->nblocks && t->blocks[i] == GC_HIDE_POINTER(b)))
         t = listed_by(b, i);
     if (t != NULL)
         unlist(t, b, i, false);
@@ -1864,17 +1601,26 @@ typedef struct {
     Py_ssize_t s; /* the next slot to look at */
 } freeing_t;
 
-/* Block c of this thread, which nothing refers to, freed, with each block
-   that only it referred to, made after 'mark', which no live local holds,
-   in the order CPython's deallocs would take them: each slot in turn, a
-   list's and a tuple's items last to first, a block's before the slot
-   after it. The references they held are kept to
-   drop; a block they leave at zero that may not go is listed (zero_push),
-   but for one a live local holds, noted again as that goes. A freed
-   block's head is a tomb, its count its size in words. */
+/* block b, made real, at count zero: its real object let go of later
+   (early_ref), the block left to the collector */
 static void
-free_block(thread_blocks_t *t, le_compact_t *c, uintptr_t mark, long nlive,
-           uintptr_t *live)
+real_gone(le_compact_t *b)
+{
+    PyObject *o = (PyObject *)LE_COMPACT_POINTER(b->head);
+    b->head = LE_COMPACT_TAG;
+    if (o != NULL)
+        early_ref(o);
+}
+
+/* Block c of this thread, at count zero, freed, with each block it alone
+   held, in the order CPython's deallocs would take them: each slot in
+   turn, a list's and a tuple's items last to first, a set's owners in
+   table order, a block's before the slot after it. The references they
+   held are kept to drop (early_ref), as is a block laid out by its own
+   code, closed as its last reference goes. A freed block's head is a
+   tomb, its count its size in words. */
+static void
+free_block(thread_blocks_t *t, le_compact_t *c)
 {
     freeing_t first[32], *stack = first, *more;
     size_t n = 0, cap = 32;
@@ -1883,6 +1629,7 @@ free_block(thread_blocks_t *t, le_compact_t *c, uintptr_t mark, long nlive,
     Py_ssize_t s = 0, end, at;
     uintptr_t *words, w;
     bool list, backwards;
+    LE_VERIFY(le_verify_free(c, "free"));
     for (;;) {
         if (l->ops != NULL) {
             /* closed as its last reference goes, then freed */
@@ -1899,10 +1646,10 @@ free_block(thread_blocks_t *t, le_compact_t *c, uintptr_t mark, long nlive,
         if (list)
             end = list_refs(b, &words);
         else if (l->container == LE_CONTAINER_SET) {
-            /* its owners go with the blocks left at zero, after this */
-            set_drop(b);
-            words = NULL;
-            end = 0;
+            le_compact_set_t *sb = (le_compact_set_t *)b;
+            words = sb->owners;
+            end = words != NULL ? (Py_ssize_t)sb->mask + 1 : 0;
+            list = true; /* every word an object's */
         }
         else {
             words = b->slots;
@@ -1923,22 +1670,17 @@ free_block(thread_blocks_t *t, le_compact_t *c, uintptr_t mark, long nlive,
                 continue;
             }
             child = (le_compact_t *)(w - LE_COMPACT_TAG);
-            if (LE_COMPACT_COUNT(child) != 1 ||
-                (child->head & LE_COMPACT_TAG) ||
-                LE_COMPACT_SEQ(child) <= mark) {
-                le_compact_unlink(w);
+            LE_VERIFY(le_verify_unlink(w, "free of what a block held"));
+            if (--child->meta != 0)
+                continue;
+            if (child->head & LE_COMPACT_TAG) {
+                real_gone(child);
                 continue;
             }
-            if (is_live(child, nlive, live)) {
-                /* noted again as that local goes */
-                child->meta--;
-                continue;
-            }
-            child->meta--;
             if (n == cap) {
                 more = malloc(cap * 2 * sizeof(*more));
                 if (more == NULL) {
-                    zero_push(child); /* out of memory: freed later */
+                    child->meta = 1; /* out of memory: the collector's */
                     continue;
                 }
                 memcpy(more, stack, n * sizeof(*more));
@@ -1954,17 +1696,20 @@ free_block(thread_blocks_t *t, le_compact_t *c, uintptr_t mark, long nlive,
         if (s < end) {
             /* into the child, as CPython's dealloc of this slot would */
             b = child;
+            LE_VERIFY(le_verify_free(b, "free of what it alone held"));
             l = (le_layout_t *)LE_COMPACT_POINTER(b->head);
             s = 0;
             continue;
         }
-        if (list) {
+        if (is_list_block(b)) {
             le_compact_list_t *lb = (le_compact_list_t *)b;
             if (list_array(b))
                 items_free(lb->items, lb->allocated, LE_LIST_KIND(l));
             lb->items = NULL;
             lb->size = lb->allocated = 0;
         }
+        else if (l->container == LE_CONTAINER_SET)
+            set_arrays_free(b);
         else if (l->reserved) {
             if (b->slots[end] != 0)
                 early_ref((PyObject *)b->slots[end]);
@@ -1981,18 +1726,6 @@ free_block(thread_blocks_t *t, le_compact_t *c, uintptr_t mark, long nlive,
         free(stack);
 }
 
-/* block c of thread t, laid out by its own code, which free_block found
-   dead: closed, then freed, unless code its close ran made it real */
-static void
-close_early(thread_blocks_t *t, le_compact_t *c)
-{
-    le_layout_t *l;
-    if (c->head & LE_COMPACT_TAG)
-        return;
-    l = LAYOUT_OF(c);
-    close_own(t, c, l);
-}
-
 /* block c of t, of layout l with its own close: closed, then, unless code
    its close ran made it real, freed with its slots cleared, as le_compact_new
    gives every block */
@@ -2000,114 +1733,38 @@ static void
 close_own(thread_blocks_t *t, le_compact_t *c, le_layout_t *l)
 {
     l->ops->close(c);
-    if (c->head & LE_COMPACT_TAG)
+    if (c->head & LE_COMPACT_TAG) {
+        /* made real as it closed: its real object lives on alone */
+        real_gone(c);
         return;
+    }
     memset(c->slots, 0, (block_size(l) - 2) * sizeof(uintptr_t));
     tomb(t, c, l);
 }
 
 DEFINEFN void
-le_compact_drop(le_compact_t *c)
+le_compact_free(le_compact_t *c)
 {
     thread_blocks_t *t = mine;
-    if (LE_COMPACT_COUNT(c) == LE_COUNT_MAX)
-        return; /* sticky: freed at its region's end or by the collector */
-    c->meta--;
-    if (LE_COMPACT_COUNT(c) != 0)
-        return;
-    if (c->head & LE_COMPACT_TAG) {
-        PyObject *o = (PyObject *)LE_COMPACT_POINTER(c->head);
-        if (o != NULL && !(c->head & (LE_COMPACT_HELD | FREED))) {
-            c->head = LE_COMPACT_TAG;
-            Py_DECREF(o);
-        }
-        return;
-    }
-    if (t == NULL || (c->head & LE_COMPACT_HELD)) {
-        zero_push(c);
-        return;
-    }
-    close_early(t, c);
-}
-
-DEFINEFN void
-le_compact_close_dropped(le_compact_t *c)
-{
-    thread_blocks_t *t = mine;
-    if (c->head & LE_COMPACT_TAG) {
-        PyObject *o = (PyObject *)LE_COMPACT_POINTER(c->head);
-        if (o != NULL && !(c->head & (LE_COMPACT_HELD | FREED))) {
-            c->head = LE_COMPACT_TAG;
-            Py_DECREF(o);
-        }
-        return;
-    }
-    if (t != NULL)
-        close_own(t, c, LAYOUT_OF(c));
-}
-
-DEFINEFN void
-le_compact_free_dropped(uintptr_t mark, long ndropped, long nlive,
-                        uintptr_t *words)
-{
-    thread_blocks_t *t = mine;
-    uintptr_t *live = words + ndropped;
-    size_t i, end, base = early_nrefs;
-    long d;
-    if (t == NULL)
-        return;
-    for (d = 0; d < ndropped; d++) {
-        uintptr_t w = words[d];
-        le_compact_t *c = (le_compact_t *)(w & ~(uintptr_t)LE_COMPACT_TAG);
-        if (LE_COMPACT_COUNT(c) != 0)
-            continue;
-        /* one the frame didn't make: a caller may hold it */
-        if ((w & LE_COMPACT_TAG) && LE_COMPACT_SEQ(c) <= mark)
-            continue;
-        if (is_live(c, nlive, live))
-            continue;
-        /* made real: nothing reads the block again, so its reference to
-           the real object goes, as le_compact_real_own's does */
-        if (c->head & LE_COMPACT_TAG) {
-            PyObject *o = (PyObject *)LE_COMPACT_POINTER(c->head);
-            if (o != NULL && !(c->head & (LE_COMPACT_HELD | FREED))) {
-                c->head = LE_COMPACT_TAG;
-                early_ref(o);
-            }
-            continue;
-        }
-        /* closed now where nothing is queued before it: the order the
-           queue would take */
-        if (d == ndropped - 1 && early_nrefs == base &&
-            LAYOUT_OF(c)->ops != NULL) {
-            close_own(t, c, LAYOUT_OF(c));
-            continue;
-        }
-        free_block(t, c, mark, nlive, live);
-    }
-    /* what the frees above unlinked too, and the blocks slot stores did:
-       a live one is looked at again as its last local goes; another
-       thread's, or one older than the mark, stays for its own frame */
-    if (mark < le_compact_zero_max)
-        zero_unpark();
-    for (i = zero_front; i < zero_n;) {
-        le_compact_t *c = zero_list[i].block;
-        if ((c->head & LE_COMPACT_TAG) || LE_COMPACT_COUNT(c) != 0)
-            zero_remove_at(i);
-        else if (zero_list[i].owner != t || LE_COMPACT_SEQ(c) <= mark)
-            zero_park(i++);
-        else {
-            zero_remove_at(i);
-            if (!is_live(c, nlive, live))
-                free_block(t, c, mark, nlive, live);
-        }
-    }
-    /* in the order taken: each may free more, above 'end' */
-    end = early_nrefs;
-    for (i = base; i < end; i++) {
+    size_t i, base = early_nrefs;
+    if (le_compact_pending != NULL)
+        take_pending();
+    if (c->head & LE_COMPACT_TAG)
+        real_gone(c);
+    else if (LAYOUT_OF(c)->ops != NULL)
+        early_ref((PyObject *)((uintptr_t)c | LE_COMPACT_TAG));
+    else
+        free_block(t, c);
+    /* in the order taken; a nested free takes its own, above */
+    for (i = base; i < early_nrefs; i++) {
         uintptr_t o = (uintptr_t)early_refs[i];
-        if (o & LE_COMPACT_TAG)
-            close_early(t, (le_compact_t *)(o - LE_COMPACT_TAG));
+        if (o & LE_COMPACT_TAG) {
+            le_compact_t *b = (le_compact_t *)(o - LE_COMPACT_TAG);
+            if (b->head & LE_COMPACT_TAG)
+                real_gone(b);
+            else
+                close_own(t, b, LAYOUT_OF(b));
+        }
         else
             Py_DECREF((PyObject *)o);
     }
@@ -2194,13 +1851,7 @@ items_alloc(Py_ssize_t allocated, int kind)
     if (kind == LE_LIST_OBJECT)
         return (uintptr_t *)heap_alloc(allocated * sizeof(uintptr_t));
     size = allocated * sizeof(uintptr_t);
-    if (collection_unsafe()) {
-        GC_disable();
-        p = GC_MALLOC_ATOMIC(size);
-        GC_enable();
-    }
-    else
-        p = GC_MALLOC_ATOMIC(size);
+    p = GC_MALLOC_ATOMIC(size);
     if (p == NULL)
         PyErr_NoMemory();
     return (uintptr_t *)p;
@@ -2244,6 +1895,7 @@ le_list_new(le_layout_t *layout, Py_ssize_t size, Py_ssize_t allocated,
 DEFINEFN int
 le_list_resize(le_compact_list_t *c, Py_ssize_t newsize)
 {
+    LE_VERIFY(le_verify_block((le_compact_t *)c, "list resize"));
     Py_ssize_t allocated = le_list_grown(c->size, c->allocated, newsize);
     uintptr_t *items;
     if (allocated == c->allocated)
@@ -2294,6 +1946,7 @@ le_list_repeat(le_layout_t *layout, Py_ssize_t n, uintptr_t value)
 DEFINEFN le_compact_list_t *
 le_list_slice(le_compact_list_t *c, Py_ssize_t start, Py_ssize_t stop)
 {
+    LE_VERIFY(le_verify_block((le_compact_t *)c, "list slice"));
     le_layout_t *l = LAYOUT_OF(c);
     Py_ssize_t n = PySlice_AdjustIndices(c->size, &start, &stop, 1);
     if (LE_LIST_REPEATED(LE_LIST_KIND(l)) >= 0)
@@ -2304,6 +1957,7 @@ le_list_slice(le_compact_list_t *c, Py_ssize_t start, Py_ssize_t stop)
 DEFINEFN int
 le_list_widen(le_compact_list_t *c, le_layout_t *to)
 {
+    LE_VERIFY(le_verify_block((le_compact_t *)c, "list widen"));
     int from = LE_LIST_KIND(LAYOUT_OF(c)), repeated = LE_LIST_REPEATED(from);
     int kind = LE_LIST_KIND(to);
     Py_ssize_t i;
@@ -2357,13 +2011,14 @@ le_list_widen(le_compact_list_t *c, le_layout_t *to)
         GC_FREE(c->items);
         c->items = items;
     }
-    c->head = (uintptr_t)to | (c->head & (LE_COMPACT_FLAGS | LE_INDEX_MASK));
+    c->head = (uintptr_t)to | (c->head & LE_INDEX_MASK);
     return 0;
 }
 
 DEFINEFN PyObject *
 le_list_item(le_compact_list_t *c, Py_ssize_t i)
 {
+    LE_VERIFY(le_verify_item((le_compact_t *)c, (long)i, "list item"));
     int kind = LE_LIST_KIND(LAYOUT_OF(c)), repeated = LE_LIST_REPEATED(kind);
     uintptr_t w = repeated >= 0 ? c->value : c->items[i];
     if (repeated >= 0)
@@ -2376,6 +2031,7 @@ le_list_item(le_compact_list_t *c, Py_ssize_t i)
 DEFINEFN PyObject *
 le_list_as_tuple(le_compact_list_t *c)
 {
+    LE_VERIFY(le_verify_word((uintptr_t)c | LE_COMPACT_TAG, "list as tuple"));
     PyObject *t, *r;
     Py_ssize_t i;
     bool object;
@@ -2442,6 +2098,7 @@ word_double(uintptr_t w)
 DEFINEFN long
 le_list_sum_ints(le_compact_list_t *c)
 {
+    LE_VERIFY(le_verify_block((le_compact_t *)c, "list sum"));
     int repeated = LE_LIST_REPEATED(LE_LIST_KIND(LAYOUT_OF(c)));
     long total = 0;
     Py_ssize_t i;
@@ -2456,6 +2113,7 @@ le_list_sum_ints(le_compact_list_t *c)
 DEFINEFN long
 le_list_minmax_ints(le_compact_list_t *c, long is_min)
 {
+    LE_VERIFY(le_verify_block((le_compact_t *)c, "list min/max"));
     int repeated = LE_LIST_REPEATED(LE_LIST_KIND(LAYOUT_OF(c)));
     long best = (long)raw_word(c, repeated, 0);
     Py_ssize_t i;
@@ -2470,6 +2128,7 @@ le_list_minmax_ints(le_compact_list_t *c, long is_min)
 DEFINEFN double
 le_list_minmax_floats(le_compact_list_t *c, long is_min)
 {
+    LE_VERIFY(le_verify_block((le_compact_t *)c, "list min/max"));
     int repeated = LE_LIST_REPEATED(LE_LIST_KIND(LAYOUT_OF(c)));
     double best = word_double(raw_word(c, repeated, 0));
     Py_ssize_t i;
@@ -2484,6 +2143,7 @@ le_list_minmax_floats(le_compact_list_t *c, long is_min)
 DEFINEFN long
 le_list_truth(le_compact_list_t *c, long all)
 {
+    LE_VERIFY(le_verify_block((le_compact_t *)c, "list all/any"));
     int kind = LE_LIST_KIND(LAYOUT_OF(c)), repeated = LE_LIST_REPEATED(kind);
     Py_ssize_t i;
     if (repeated >= 0)
@@ -2544,6 +2204,7 @@ float_less(uintptr_t a, uintptr_t b)
 DEFINEFN int
 le_list_sort(le_compact_list_t *c)
 {
+    LE_VERIFY(le_verify_block((le_compact_t *)c, "list sort"));
     int kind = LE_LIST_KIND(LAYOUT_OF(c));
     uintptr_t *tmp;
     if ((kind != LE_LIST_INT && kind != LE_LIST_FLOAT) || c->size < 2)
@@ -2564,6 +2225,7 @@ le_list_sort(le_compact_list_t *c)
 DEFINEFN le_compact_list_t *
 le_list_sorted(le_compact_list_t *c)
 {
+    LE_VERIFY(le_verify_block((le_compact_t *)c, "list sorted"));
     le_layout_t *l = LAYOUT_OF(c);
     le_compact_list_t *r;
     if (LE_LIST_REPEATED(LE_LIST_KIND(l)) >= 0)
@@ -2580,6 +2242,8 @@ le_list_sorted(le_compact_list_t *c)
 DEFINEFN le_compact_list_t *
 le_list_concat(le_compact_list_t *a, le_compact_list_t *b, le_layout_t *to)
 {
+    LE_VERIFY(le_verify_block((le_compact_t *)a, "list concat"));
+    LE_VERIFY(le_verify_block((le_compact_t *)b, "list concat"));
     le_compact_list_t *r;
     Py_ssize_t n;
     if (a->size > PY_SSIZE_T_MAX - b->size) {
@@ -2609,6 +2273,7 @@ le_list_concat(le_compact_list_t *a, le_compact_list_t *b, le_layout_t *to)
 DEFINEFN le_compact_list_t *
 le_list_mul(le_compact_list_t *c, Py_ssize_t n)
 {
+    LE_VERIFY(le_verify_block((le_compact_t *)c, "list repeat"));
     le_layout_t *l = LAYOUT_OF(c);
     le_compact_list_t *r;
     Py_ssize_t size = c->size, i;
@@ -2690,6 +2355,7 @@ static PyTypeObject block_iter_type = {
 DEFINEFN PyObject *
 le_list_iter(le_compact_list_t *c)
 {
+    LE_VERIFY(le_verify_block((le_compact_t *)c, "list iter"));
     block_iter_t *it;
     if (block_iter_type.tp_iternext == NULL) {
         block_iter_type.tp_flags = Py_TPFLAGS_DEFAULT;
@@ -2714,6 +2380,7 @@ static block_iter_t *spare_iter = NULL;
 DEFINEFN PyObject *
 le_list_call_with(PyObject *fn, le_compact_list_t *c, PyObject *arg)
 {
+    LE_VERIFY(le_verify_block((le_compact_t *)c, "list call"));
     block_iter_t *it = spare_iter;
     PyObject *r;
     if (it != NULL) {
@@ -2735,6 +2402,7 @@ le_list_call_with(PyObject *fn, le_compact_list_t *c, PyObject *arg)
 DEFINEFN PyObject *
 le_list_sum_wide(le_compact_list_t *c)
 {
+    LE_VERIFY(le_verify_block((le_compact_t *)c, "list sum"));
     int repeated = LE_LIST_REPEATED(LE_LIST_KIND(LAYOUT_OF(c)));
     __int128 total = 0;
     unsigned __int128 magnitude;
@@ -2770,6 +2438,7 @@ le_list_sum_wide(le_compact_list_t *c)
 DEFINEFN PyObject *
 le_tuple_item(le_compact_t *c, Py_ssize_t i)
 {
+    LE_VERIFY(le_verify_block(c, "tuple item"));
     le_layout_t *l = (le_layout_t *)LE_COMPACT_POINTER(c->head);
     uintptr_t w = c->slots[i];
     if (l->kinds[i] == LE_SLOT_OBJECT && (w & LE_COMPACT_TAG))
@@ -2818,11 +2487,6 @@ set_table_alloc(size_t n, bool heap)
     }
     if (!heap)
         t = malloc(n * sizeof(*t));
-    else if (collection_unsafe()) {
-        GC_disable();
-        t = GC_MALLOC_ATOMIC(n * sizeof(*t));
-        GC_enable();
-    }
     else
         t = GC_MALLOC_ATOMIC(n * sizeof(*t));
     if (t == NULL) {
@@ -2928,12 +2592,14 @@ le_set_new(le_layout_t *layout)
 DEFINEFN int
 le_set_add(le_compact_set_t *c, uintptr_t key, Py_hash_t hash, uintptr_t owner)
 {
+    LE_VERIFY(le_verify_block((le_compact_t *)c, "set add"));
     return set_add(c, key, hash, owner, true);
 }
 
 DEFINEFN int
 le_set_lookup(le_compact_set_t *c, uintptr_t key, Py_hash_t hash)
 {
+    LE_VERIFY(le_verify_block((le_compact_t *)c, "set lookup"));
     return c->table[set_find(c->table, c->mask, key, hash)].hash != -1;
 }
 
@@ -2952,6 +2618,7 @@ le_long_hash(long v)
 DEFINEFN Py_ssize_t
 le_set_next(le_compact_set_t *c, Py_ssize_t i)
 {
+    LE_VERIFY(le_verify_block((le_compact_t *)c, "set next"));
     for (; (size_t)i <= c->mask; i++)
         if (c->table[i].hash != -1)
             return i;
@@ -2964,6 +2631,7 @@ le_set_next(le_compact_set_t *c, Py_ssize_t i)
 DEFINEFN le_compact_set_t *
 le_set_copy(le_compact_set_t *c, le_layout_t *layout)
 {
+    LE_VERIFY(le_verify_block((le_compact_t *)c, "set copy"));
     le_compact_set_t *r = le_set_new(layout);
     size_t i, j;
     if (r == NULL)
@@ -3042,6 +2710,11 @@ set_fill(le_compact_set_t *b, PySetObject *so, to_fill_t **stack,
         so->fill++;
         so->used++;
     }
+    /* each owner's link goes once every block is made: the real set
+       holds only the ints */
+    for (i = 0; b->owners != NULL && i < size; i++)
+        if (b->owners[i] != 0)
+            filled_drop(b, b->owners[i]);
     set_arrays_free((le_compact_t *)b);
     return r;
 }
@@ -3101,3 +2774,430 @@ le_compact_set_init(void)
         memset(le_set_layouts, 0, sizeof(le_set_layouts));
     }
 }
+
+/*** Checks of blocks, in checked builds (compact.h:le_verify_block) ***/
+
+#if ALL_CHECKS
+
+/* the slots of block c, of 'size' words, poisoned as it is freed */
+static void
+poison(le_compact_t *c, size_t size)
+{
+    size_t i;
+    for (i = 2; i < size; i++) ((uintptr_t *)c)[i] = POISON;
+}
+
+static void __attribute__((noreturn))
+fail(const char *op, le_compact_t *c, le_compact_t *other, const char *why,
+     ...);
+
+/* block c, of 'size' words, off its free list: still a tomb, its slots
+   still poisoned, then cleared as le_compact_new gives every block */
+static void
+reused(le_compact_t *c, size_t size)
+{
+    size_t i;
+    if (!LE_IS_TOMB(c->head))
+        fail("reuse", c, NULL, "a block on a free list was written");
+    for (i = 2; i < size; i++)
+        if (((uintptr_t *)c)[i] != POISON)
+            fail("reuse", c, NULL,
+                 "word %lu of a freed block was written: %#lx",
+                 (unsigned long)i, (unsigned long)((uintptr_t *)c)[i]);
+    memset(c->slots, 0, (size - 2) * sizeof(uintptr_t));
+}
+
+static const char *const kind_names[LE_SLOT_KINDS] = {
+    "object", "int", "float", "None", "True", "False", "unset"};
+
+static bool
+is_layout(uintptr_t a)
+{
+    size_t i;
+    for (i = 0; i < nchunks; i++)
+        if (a >= (uintptr_t)chunks[i] &&
+            a < (uintptr_t)chunks[i] + LAYOUT_CHUNK)
+            return (a - (uintptr_t)chunks[i]) % LAYOUT_SIZE == 0 &&
+                   (i != nchunks - 1 || a < (uintptr_t)layout_next);
+    return false;
+}
+
+/* whether o looks like a live object: aligned, counted and of a type */
+static bool
+is_object(PyObject *o)
+{
+    PyTypeObject *tp;
+    if (o == NULL || ((uintptr_t)o & 7) != 0 ||
+        (uintptr_t)o >= ((uintptr_t)1 << 48) || Py_REFCNT(o) <= 0)
+        return false;
+    tp = Py_TYPE(o);
+    if (tp == NULL || ((uintptr_t)tp & 7) != 0 ||
+        (uintptr_t)tp >= ((uintptr_t)1 << 48))
+        return false;
+    /* a static type C code never readied may have no type of its own */
+    return Py_TYPE(tp) == NULL ||
+           PyType_FastSubclass(Py_TYPE(tp), Py_TPFLAGS_TYPE_SUBCLASS);
+}
+
+static void
+describe(const char *what, le_compact_t *c)
+{
+    uintptr_t head, a;
+    fprintf(stderr, "  %s: block %p", what, (void *)c);
+    if (c == NULL || ((uintptr_t)c & 15) != 0) {
+        fprintf(stderr, " (not a block's address)\n");
+        return;
+    }
+    head = c->head;
+    fprintf(stderr, ", head %#lx, count %lu\n", (unsigned long)head,
+            (unsigned long)c->meta);
+    a = LE_COMPACT_POINTER(head);
+    if (LE_IS_TOMB(head))
+        fprintf(stderr, "    freed (a tomb)\n");
+    else if (head & LE_COMPACT_TAG) {
+        if (a == 0)
+            fprintf(stderr, "    made real, then forgotten\n");
+        else if (is_object((PyObject *)a))
+            fprintf(stderr, "    made real: a %s at %#lx%s\n",
+                    Py_TYPE((PyObject *)a)->tp_name, (unsigned long)a,
+                    head & FREED ? ", freed with its region" : "");
+        else
+            fprintf(stderr, "    made real: no object at %#lx\n",
+                    (unsigned long)a);
+    }
+    else if (is_layout(a)) {
+        le_layout_t *l = (le_layout_t *)a;
+        Py_ssize_t s;
+        fprintf(stderr, "    layout %p: %s, %ld slots%s%s%s:", (void *)l,
+                l->tp->tp_name, (long)l->nslots,
+                l->ops != NULL ? ", its own words" : "",
+                l->container == LE_CONTAINER_LIST  ? ", a list"
+                : l->container == LE_CONTAINER_SET ? ", a set"
+                                                   : "",
+                l->reserved ? ", reserved" : "");
+        for (s = 0; s < l->nslots && l->ops == NULL &&
+                    l->container == LE_CONTAINER_NONE;
+             s++)
+            fprintf(stderr, " %s=%#lx", kind_names[l->kinds[s]],
+                    (unsigned long)c->slots[s]);
+        fprintf(stderr, "\n");
+    }
+    else
+        fprintf(stderr, "    head is neither a layout nor an object\n");
+}
+
+static void __attribute__((noreturn))
+fail(const char *op, le_compact_t *c, le_compact_t *other, const char *why,
+     ...)
+{
+    va_list args;
+    fprintf(stderr, "lejit: compact block check failed at %s: ", op);
+    va_start(args, why);
+    vfprintf(stderr, why, args);
+    va_end(args);
+    fprintf(stderr, "\n");
+    describe("block", c);
+    if (other != NULL)
+        describe("it refers to", other);
+    fflush(stderr);
+    Py_FatalError("lejit: compact block check failed");
+}
+
+/* why block c can't be read now, or NULL */
+static const char *
+not_live(le_compact_t *c)
+{
+    uintptr_t head, a;
+    if (c == NULL || ((uintptr_t)c & 15) != 0 ||
+        (uintptr_t)c >= ((uintptr_t)1 << 48))
+        return "not a block's address";
+    head = c->head;
+    if (LE_IS_TOMB(head))
+        return "freed";
+    a = LE_COMPACT_POINTER(head);
+    if (head & LE_COMPACT_TAG) {
+        if (head & FREED)
+            return "made real and freed with its region";
+        if (a == 0)
+            return "forgotten";
+        if (!is_object((PyObject *)a))
+            return "made real, its object dead";
+        return NULL;
+    }
+    if (!is_layout(a))
+        return "its head is neither a layout nor an object";
+    if (head & ~(LE_INDEX_MASK | (uintptr_t)0xFFFFFFFF))
+        return "stray bits in its head";
+    return NULL;
+}
+
+/* the block of tagged word w, which a slot or item of c holds */
+static void
+check_target(uintptr_t w, le_compact_t *c, const char *op)
+{
+    le_compact_t *b = (le_compact_t *)(w - LE_COMPACT_TAG);
+    const char *why = not_live(b);
+    if (why != NULL)
+        fail(op, c, b, "refers to a block %s", why);
+    if (LE_COMPACT_COUNT(b) == 0)
+        fail(op, c, b, "refers to a block whose count is 0");
+}
+
+/* word w of an object slot or item of c, or of a repeat's value */
+static void
+check_object_word(uintptr_t w, le_compact_t *c, const char *op,
+                  const char *where, Py_ssize_t i)
+{
+    if (w == 0)
+        fail(op, c, NULL, "%s %ld holds no object", where, (long)i);
+    if (w & LE_COMPACT_TAG)
+        check_target(w, c, op);
+    else if (!is_object((PyObject *)w))
+        fail(op, c, NULL, "%s %ld holds %#lx, no live object", where, (long)i,
+             (unsigned long)w);
+}
+
+static void
+check_slot(le_compact_t *c, le_layout_t *l, Py_ssize_t s, const char *op)
+{
+    uintptr_t w = c->slots[s];
+    switch (l->kinds[s]) {
+        case LE_SLOT_OBJECT:
+            check_object_word(w, c, op, "object slot", s);
+            break;
+        case LE_SLOT_INT:
+        case LE_SLOT_FLOAT:
+            if (w == POISON)
+                fail(op, c, NULL, "slot %ld is poisoned", (long)s);
+            break;
+        default:
+            if (w != 0)
+                fail(op, c, NULL, "slot %ld, %s, holds %#lx", (long)s,
+                     kind_names[l->kinds[s]], (unsigned long)w);
+    }
+}
+
+static void
+check_list(le_compact_list_t *b, le_layout_t *l, const char *op)
+{
+    le_compact_t *c = (le_compact_t *)b;
+    int kind = LE_LIST_KIND(l), repeated = LE_LIST_REPEATED(kind);
+    Py_ssize_t i;
+    if (kind < 0 || kind >= LE_LIST_KINDS)
+        fail(op, c, NULL, "list of kind %d", kind);
+    if (b->size < 0)
+        fail(op, c, NULL, "list of size %ld", (long)b->size);
+    if (repeated >= 0) {
+        if (repeated == LE_SLOT_OBJECT && b->size > 0)
+            check_object_word(b->value, c, op, "repeat's value", 0);
+        return;
+    }
+    if (b->allocated < b->size || (b->allocated > 0) != (b->items != NULL))
+        fail(op, c, NULL, "list of size %ld has room %ld, items %p",
+             (long)b->size, (long)b->allocated, (void *)b->items);
+    if (kind == LE_LIST_EMPTY && b->size != 0)
+        fail(op, c, NULL, "empty list of size %ld", (long)b->size);
+    if (kind == LE_LIST_OBJECT)
+        for (i = 0; i < b->size; i++)
+            check_object_word(b->items[i], c, op, "item", i);
+}
+
+static void
+check_set(le_compact_set_t *b, const char *op)
+{
+    le_compact_t *c = (le_compact_t *)b;
+    size_t i;
+    if (b->table == NULL ? b->used != 0 || b->owners != NULL
+                         : b->used < 0 || (size_t)b->used > b->mask)
+        fail(op, c, NULL, "set of %ld keys in a table of %lu", (long)b->used,
+             (unsigned long)(b->table == NULL ? 0 : b->mask + 1));
+    for (i = 0; b->owners != NULL && i <= b->mask; i++)
+        if (b->owners[i] != 0) {
+            if (!(b->owners[i] & LE_COMPACT_TAG))
+                fail(op, c, NULL, "owner %lu untagged: %#lx", (unsigned long)i,
+                     (unsigned long)b->owners[i]);
+            check_target(b->owners[i], c, op);
+        }
+}
+
+DEFINEFN void
+le_verify_block(le_compact_t *c, const char *op)
+{
+    const char *why = not_live(c);
+    le_layout_t *l;
+    Py_ssize_t s;
+    if (why != NULL)
+        fail(op, c, NULL, "block %s", why);
+    if (c->head & LE_COMPACT_TAG)
+        return; /* its slots are its real object's */
+    l = LAYOUT_OF(c);
+    if (l->ops != NULL)
+        return;
+    if (l->container == LE_CONTAINER_LIST)
+        check_list((le_compact_list_t *)c, l, op);
+    else if (l->container == LE_CONTAINER_SET)
+        check_set((le_compact_set_t *)c, op);
+    else {
+        for (s = 0; s < l->nslots; s++) check_slot(c, l, s, op);
+        if (l->reserved && c->slots[s] != 0 &&
+            !is_object((PyObject *)c->slots[s]))
+            fail(op, c, NULL, "its reserved word holds %#lx",
+                 (unsigned long)c->slots[s]);
+    }
+}
+
+DEFINEFN void
+le_verify_word(uintptr_t w, const char *op)
+{
+    le_compact_t *b;
+    const char *why;
+    if (!(w & LE_COMPACT_TAG))
+        return;
+    b = (le_compact_t *)(w - LE_COMPACT_TAG);
+    why = not_live(b);
+    if (why != NULL)
+        fail(op, b, NULL, "block %s", why);
+}
+
+DEFINEFN void
+le_verify_slot(le_compact_t *c, long s, const char *op)
+{
+    const char *why = not_live(c);
+    le_layout_t *l;
+    if (why != NULL)
+        fail(op, c, NULL, "block %s", why);
+    if (c->head & LE_COMPACT_TAG)
+        fail(op, c, NULL, "slot %ld of a block made real", s);
+    l = LAYOUT_OF(c);
+    if (l->ops != NULL || l->container != LE_CONTAINER_NONE || s < 0 ||
+        s >= l->nslots)
+        fail(op, c, NULL, "no slot %ld in its layout", s);
+    check_slot(c, l, s, op);
+}
+
+DEFINEFN void
+le_verify_item(le_compact_t *c, long i, const char *op)
+{
+    const char *why = not_live(c);
+    le_compact_list_t *b = (le_compact_list_t *)c;
+    le_layout_t *l;
+    int kind;
+    if (why != NULL)
+        fail(op, c, NULL, "block %s", why);
+    if (c->head & LE_COMPACT_TAG)
+        fail(op, c, NULL, "item %ld of a block made real", i);
+    l = LAYOUT_OF(c);
+    if (l->container != LE_CONTAINER_LIST)
+        fail(op, c, NULL, "item %ld of a block not a list", i);
+    if (i < 0 || i >= b->size)
+        fail(op, c, NULL, "item %ld of a list of %ld", i, (long)b->size);
+    kind = LE_LIST_KIND(l);
+    if (LE_LIST_REPEATED(kind) == LE_SLOT_OBJECT)
+        check_object_word(b->value, c, op, "repeat's value", 0);
+    else if (kind == LE_LIST_OBJECT)
+        check_object_word(b->items[i], c, op, "item", i);
+}
+
+DEFINEFN void
+le_verify_unlink(uintptr_t w, const char *op)
+{
+    le_compact_t *b;
+    const char *why;
+    if (!(w & LE_COMPACT_TAG))
+        return;
+    b = (le_compact_t *)(w - LE_COMPACT_TAG);
+    why = not_live(b);
+    /* a block made real and forgotten still counts the slots that refer
+       to it */
+    if (why != NULL && !(b->head == LE_COMPACT_TAG))
+        fail(op, b, NULL, "block %s", why);
+    if (LE_COMPACT_COUNT(b) == 0)
+        fail(op, b, NULL, "count goes below 0");
+}
+
+/* a block's count, read where it must be live */
+DEFINEFN uintptr_t
+le_verify_meta(le_compact_t *c)
+{
+    const char *why = not_live(c);
+    if (why != NULL)
+        fail("count read", c, NULL, "block %s", why);
+    return c->meta;
+}
+
+DEFINEFN void
+le_verify_free(le_compact_t *c, const char *op)
+{
+    const char *why = not_live(c);
+    if (why != NULL)
+        fail(op, c, NULL, "block %s", why);
+    if (LE_COMPACT_COUNT(c) != 0)
+        fail(op, c, NULL, "freed with count %lu",
+             (unsigned long)LE_COMPACT_COUNT(c));
+}
+
+/* the blocks found referred to by slots, and how many times, in an open
+   table */
+typedef struct {
+    le_compact_t *block;
+    uintptr_t refs;
+} refs_entry_t;
+static refs_entry_t *refs_table = NULL;
+static size_t refs_mask = 0;
+
+static void
+refs_count(uintptr_t w)
+{
+    le_compact_t *b;
+    size_t i;
+    if (!(w & LE_COMPACT_TAG))
+        return;
+    b = (le_compact_t *)(w - LE_COMPACT_TAG);
+    for (i = ((uintptr_t)b >> 4) & refs_mask; refs_table[i].block != NULL;
+         i = (i + 1) & refs_mask)
+        if (refs_table[i].block == b)
+            break;
+    refs_table[i].block = b;
+    refs_table[i].refs++;
+}
+
+static void
+refs_see(uintptr_t w, void *unused)
+{
+    (void)unused;
+    refs_count(w);
+}
+
+DEFINEFN void
+le_verify_heap(const char *op)
+{
+    thread_blocks_t *t;
+    size_t i, n = 0, size;
+    for (t = all_threads; t != NULL; t = t->next) n += t->nblocks;
+    for (size = 64; size < n * 4; size *= 2);
+    refs_table = calloc(size, sizeof(*refs_table));
+    if (refs_table == NULL)
+        return;
+    refs_mask = size - 1;
+    for (t = all_threads; t != NULL; t = t->next)
+        for (i = 0; i < t->nblocks; i++) {
+            le_compact_t *c = (le_compact_t *)GC_REVEAL_POINTER(t->blocks[i]);
+            if (t->blocks[i] == HOLE || LE_IS_TOMB(c->head))
+                continue;
+            /* one made real and forgotten waits for the collector */
+            if (c->head != LE_COMPACT_TAG)
+                le_verify_block(c, op);
+            block_links(c, refs_see, NULL);
+        }
+    for (i = 0; i <= refs_mask; i++) {
+        le_compact_t *b = refs_table[i].block;
+        if (b != NULL && LE_COMPACT_COUNT(b) < refs_table[i].refs)
+            fail(op, b, NULL, "count %lu, but %lu slots refer to it",
+                 (unsigned long)LE_COMPACT_COUNT(b),
+                 (unsigned long)refs_table[i].refs);
+    }
+    free(refs_table);
+    refs_table = NULL;
+}
+
+#endif /* ALL_CHECKS */

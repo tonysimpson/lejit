@@ -872,15 +872,9 @@ le_gen_record_take(PyObject *rec)
     PyObject *gen = le_gen_record_real(rec);
     if (gen == NULL)
         return NULL;
-    /* the word's link goes with it; where it was the last, nothing reads
-       the block again, and its reference to the face goes too */
-    if (LE_COMPACT_COUNT(c) != LE_COUNT_MAX && LE_COMPACT_COUNT(c) != 0)
-        c->meta--;
-    if (LE_COMPACT_COUNT(c) == 0 && !(c->head & LE_COMPACT_HELD) &&
-        (PyObject *)LE_COMPACT_POINTER(c->head) == gen) {
-        c->head = LE_COMPACT_TAG;
-        Py_DECREF(gen);
-    }
+    /* the word's link goes with it; where it was the last, the block is
+       freed, and its reference to the face goes too */
+    le_compact_drop(c);
     return gen;
 }
 

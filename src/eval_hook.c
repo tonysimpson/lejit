@@ -2561,7 +2561,9 @@ le_entry_install(void)
         for (way = LE_C_CONSUMER; way < LE_C_WAYS; way++)
             if (lejit_step > 0 && plain_step[way] > lejit_step)
                 le_c_step_charge[way] = plain_step[way] - lejit_step;
-        Py_DECREF(probes);
+        /* probes is held for good: its functions and class are in
+           reference cycles, which freeing it would leave to the user's
+           next gc.collect() */
     }
 #endif
     return 0;

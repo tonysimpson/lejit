@@ -249,7 +249,8 @@ static _Thread_local uintptr_t stack_low
 /* the stack the thread is on: its own, or a segment */
 static _Thread_local char *stack_lo, *stack_hi;
 /* how many calls on segments this thread is in */
-static _Thread_local int segment_depth;
+static _Thread_local int segment_depth
+    __attribute__((tls_model("initial-exec")));
 /* this thread's free segment, or NULL */
 static _Thread_local char *spare_segment;
 #if LE_HAS_C_STACK_SOFT_LIMIT

@@ -150,7 +150,6 @@ vinfo_release(vinfo_t *vi, PsycoObject *po)
         case VirtualTime:
             if (po != NULL) {
                 int i;
-                PsycoInstance_Dropped(po, vi);
                 for (i = 0; i < HAVE_CCREG; i++)
                     if (vi == po->ccregs[i])
                         po->ccregs[i] = NULL;
@@ -356,8 +355,7 @@ psyco_assert_coherent1(PsycoObject *po, bool full)
 {
     union {
         vinfo_array_t a;
-        char room[offsetof(vinfo_array_t, items) +
-                  (3 + LE_DROPPED_MAX) * sizeof(vinfo_t *)];
+        char room[offsetof(vinfo_array_t, items) + 3 * sizeof(vinfo_t *)];
     } extra_refs;
     vinfo_array_t *debug_extra_refs = &extra_refs.a;
     int found[REG_TOTAL + HAVE_CCREG];
@@ -370,9 +368,6 @@ psyco_assert_coherent1(PsycoObject *po, bool full)
     debug_extra_refs->items[1] =
         po->pr.val; /* but this is for debugging only */
     debug_extra_refs->items[2] = po->pr.tb; /* run-time after END_FINALLY */
-    /* the blocks noted to free (Objects/pobject.c:PsycoInstance_Dropped) */
-    for (i = 0; i < po->pr.ndropped; i++)
-        debug_extra_refs->items[debug_extra_refs->count++] = po->pr.dropped[i];
     coherent_array(&po->vlocals, po, found, true);
     coherent_array(debug_extra_refs, po, found, true);
     if (full) {
@@ -1082,6 +1077,9 @@ psyco_compile(PsycoObject *po, mergepoint_t *mp, bool continue_compilation)
 {
     vcompatible_t *cmp;
     XMM_FVAL_FORGET(po);
+    /* no state a merge point keeps borrows a block */
+    if (mp != NULL && po->pr.instances)
+        PsycoCompact_OwnBorrowed(po, NULL);
     cmp = mp == NULL ? NULL : psyco_compatible(po, &mp->entries);
 
     if (cmp != NULL && cmp->diff == NullArray) /* exact match, jump there */
@@ -1217,6 +1215,8 @@ psyco_compile_code(PsycoObject *po, mergepoint_t *mp)
     bool compile_now;
     vcompatible_t *cmp;
 
+    if (mp != NULL && po->pr.instances)
+        PsycoCompact_OwnBorrowed(po, NULL);
     cmp = mp == NULL ? NULL : psyco_compatible(po, &mp->entries);
 
     if (cmp != NULL && cmp->diff == NullArray) /* exact match */
@@ -1395,9 +1395,6 @@ PsycoObject_FromCode(PyCodeObject *co, PyObject *globals, PyObject *builtins,
     po->pr.auto_recursion = AUTO_RECURSION(recursion);
 
     frame_globals(po, globals, builtins);
-    /* called from C, so given no compact instance */
-    if (!(co->co_flags & LE_BODY_FLAGS))
-        LOC_REGION = PsycoRegion_New();
 
     /* keyword-only arguments follow the positional ones in the frame, filled
        in by CPython (only frame entries get here with any: psyfunc.c) */

@@ -2459,11 +2459,12 @@ owners_scan_init(void)
     PyErr_Clear();
     c = PyObject_CallFunction((PyObject *)&PyType_Type, "s()N", "C",
                               PyDict_New());
+    /* c is held for good, as a class freed is left for the user's next
+       gc.collect() */
     if (c != NULL)
         python_class_dealloc = ((PyTypeObject *)c)->tp_dealloc;
     else
         PyErr_Clear(); /* then no class gets a group */
-    Py_XDECREF(c);
 }
 
 DEFINEVAR unsigned long psyco_next_serial = 0;

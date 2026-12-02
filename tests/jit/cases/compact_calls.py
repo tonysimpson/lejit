@@ -393,6 +393,6 @@ CASES = [
     ('tracer_sees', "[(10,)]", {}),
     ('threads', "[(300,)]",
      {'objects': 'threads allocate as they are scheduled',
-      'release_leaks': 'at this switch interval, what compiles during the '
-                       'rounds depends on the threads\' timing'}),
+      'leaks': 'at this switch interval, thread switches still find new '
+               'places to compile code after every repeat of the rounds'}),
 ]

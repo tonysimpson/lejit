@@ -984,6 +984,10 @@ psyco_c_stack_leave(code_t *code, reg_t scratch, int nwords);
 #define ADD_O_I8(rm, o, i)                                       \
     OFFSET_ENCODING(false, true, 1, 0x83, 0, 0, 0, 0, 0, rm, o); \
     WRITE_8BIT(i)
+/* @asm: sub qword ptr [{rm}{o:d8}], {i:i8} */
+#define SUB_O8_I8(rm, o, i)                                      \
+    OFFSET_ENCODING(false, true, 1, 0x83, 0, 0, 0, 8, 5, rm, o); \
+    WRITE_8BIT(i)
 /* @asm: or qword ptr [{rm}{o}], {i:i8} */
 #define OR_O_I8(rm, o, i)                                        \
     OFFSET_ENCODING(false, true, 1, 0x83, 0, 0, 0, 0, 1, rm, o); \
@@ -1629,7 +1633,7 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
         else                                                             \
             CALL_R_N(r, _args_depth / (int)sizeof(long));                \
         if (!LE_SWITCHES_C(po))                                          \
-            po->call_end = code;                                         \
+            CALL_END_HERE();                                             \
         STACK_CORRECTION(_initial_stack_depth - po->stack_depth);        \
         po->stack_depth = _initial_stack_depth;                          \
         (void)_last_arg_index; /* read only by extra_assert */           \
