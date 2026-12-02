@@ -29,17 +29,20 @@ static bool heap_ready = false;
 
 /* Each thread lists the blocks it made, so that the cycle finder finds
    them: those from 'young' on were made since the finder last looked at
-   this list. A thread's list stays after it ends, until the finder finds
-   it empty. */
+   this list, and 'at_whole' were listed after it last looked at every
+   block. A block freed or made real leaves a hole, squeezed out when the
+   finder looks or the list is full. A thread's list stays after it ends, until
+   the finder finds it empty. */
 typedef struct thread_blocks_s {
     /* compiled code reads these three (compact.h:LE_THREAD_BLOCKS...) */
     GC_hidden_pointer *blocks;
     size_t nblocks;
-    size_t
-        limit; /* where le_compact_new must be called: room or young_limit */
+    size_t limit; /* where le_compact_new is called (limit_set) */
     size_t room;
     size_t young;
-    int gone; /* its thread has ended */
+    size_t at_whole;
+    size_t holes; /* entries of blocks freed or made real (HOLE) */
+    int gone;     /* its thread has ended */
     struct thread_blocks_s *next;
 } thread_blocks_t;
 
@@ -67,8 +70,7 @@ static pthread_key_t gone_key;
 /* the head of a block freed early (le_compact_free_dropped), kept for
    reuse */
 #define TOMB LE_COMPACT_TOMB
-/* a thread's list's entry for a block freed or made real: skipped, and
-   dropped when the list is squeezed (list_squeeze) */
+/* a thread's list's entry for a block freed or made real */
 #define HOLE GC_HIDE_POINTER(NULL)
 
 /* Blocks freed early, kept for le_compact_new by size in words, as
@@ -247,16 +249,18 @@ block_links(le_compact_t *c, void (*see)(uintptr_t, void *), void *arg)
 #define LOOKED ((uintptr_t)1 << 61)
 #define HELD ((uintptr_t)1 << 62)
 
-/* blocks made on a thread since the finder last looked before it is asked
-   to look at them, as CPython's collector looks at its youngest objects
-   once 2000 are made (700 before 3.13) */
-#define YOUNG_MAX 2000
+/* The finder looks at every block once a thread's list has grown by half
+   since it last did, and by this many at least, as Boehm's collector ran
+   once its heap grew by half: cycles of blocks alone run no finaliser, so
+   only memory needs them found sooner. What only a cycle of blocks holds
+   that has a finaliser is a real object, whose making counts towards
+   CPython's own collections, after which the finder looks at the blocks
+   made since it last looked (cycle_clock). */
+#define GROWN_MIN 2000
 
 static bool finding = false;      /* in cycles_find */
 static bool cycles_asked = false; /* cycles_pending is queued */
 static bool whole_asked = false;  /* and is to look at every block */
-/* the blocks listed after the finder last looked at every block */
-static size_t listed_at_whole = 0;
 
 static void
 set_index(le_compact_t *c, size_t i);
@@ -331,18 +335,27 @@ static void
 list_squeeze(thread_blocks_t *t, bool whole)
 {
     size_t old = whole ? squeeze(t, 0, t->young, 0) : t->young;
-    t->nblocks = squeeze(t, t->young, t->nblocks, old);
+    size_t end = squeeze(t, t->young, t->nblocks, old);
+    t->holes -= t->nblocks - end;
+    t->nblocks = end;
     t->young = old;
 }
 
-/* where le_compact_new is next called for t: once YOUNG_MAX more are made,
-   or its list is full; never below its count */
+/* how many more blocks t lists before the finder looks at every block */
+static size_t
+growth(thread_blocks_t *t)
+{
+    return t->at_whole / 2 > GROWN_MIN ? t->at_whole / 2 : GROWN_MIN;
+}
+
+/* where le_compact_new is next called for t: once its list has grown, or
+   is full; above its count but where it is full */
 static void
 limit_set(thread_blocks_t *t)
 {
-    size_t at = t->young + YOUNG_MAX;
+    size_t at = t->at_whole + growth(t) + t->holes;
     if (at <= t->nblocks)
-        at = t->nblocks + YOUNG_MAX;
+        at = t->nblocks + growth(t);
     t->limit = at < t->room ? at : t->room;
 }
 
@@ -379,7 +392,7 @@ cycles_find(bool whole)
     thread_blocks_t *t, **link;
     le_compact_t **looked;
     held_t held;
-    size_t n = 0, i, ngarbage = 0, listed = 0;
+    size_t n = 0, i, ngarbage = 0;
     if (!heap_ready || finding)
         return;
     finding = true;
@@ -433,8 +446,9 @@ cycles_find(bool whole)
     for (link = &all_threads; (t = *link) != NULL;) {
         list_squeeze(t, whole);
         t->young = t->nblocks;
+        if (whole)
+            t->at_whole = t->nblocks;
         limit_set(t);
-        listed += t->nblocks;
         if (t->nblocks == 0 && __atomic_load_n(&t->gone, __ATOMIC_ACQUIRE)) {
             *link = t->next;
             thread_free(t);
@@ -442,8 +456,6 @@ cycles_find(bool whole)
         else
             link = &t->next;
     }
-    if (whole)
-        listed_at_whole = listed;
     finding = false;
 }
 
@@ -489,16 +501,10 @@ clock_young(void)
     PyErr_Clear(); /* out of memory: made at the next run */
 }
 
-/* The finder looks at the young blocks, or at every block where it was
-   asked to or the blocks listed grew by half since it last did, as
-   CPython's collector looks at its oldest objects once those made since
-   it last did are a quarter of them. */
 static int
 cycles_pending(void *unused)
 {
     PyObject *t, *v, *tb;
-    thread_blocks_t *th;
-    size_t listed = 0;
     bool whole = whole_asked;
     (void)unused;
     cycles_asked = whole_asked = false;
@@ -506,9 +512,6 @@ cycles_pending(void *unused)
         return 0;
     PyErr_Fetch(&t, &v, &tb);
     hooks_pending(NULL);
-    for (th = all_threads; th != NULL; th = th->next) listed += th->nblocks;
-    if (listed > listed_at_whole + listed_at_whole / 2 + YOUNG_MAX)
-        whole = true;
     cycles_find(whole);
     clock_young();
     PyErr_Clear();
@@ -651,9 +654,11 @@ block_size(le_layout_t *l)
 static void
 heap_init(void)
 {
+    /* LeJIT frees every block itself: the collector never runs, not even
+       once as it starts */
+    GC_set_dont_precollect(1);
     GC_set_warn_proc(ignore_warning);
     GC_INIT();
-    /* LeJIT frees every block itself: the collector never runs */
     GC_disable();
     if (pthread_key_create(&gone_key, thread_gone) != 0)
         Py_FatalError("lejit: no thread key for the compact heap");
@@ -906,7 +911,11 @@ static void
 list_hole(thread_blocks_t *t, size_t i)
 {
     t->blocks[i] = HOLE;
-    while (t->nblocks > 0 && t->blocks[t->nblocks - 1] == HOLE) t->nblocks--;
+    t->holes++;
+    while (t->nblocks > 0 && t->blocks[t->nblocks - 1] == HOLE) {
+        t->nblocks--;
+        t->holes--;
+    }
     if (t->young > t->nblocks)
         t->young = t->nblocks;
 }
@@ -940,27 +949,26 @@ take_pending(void)
     }
 }
 
-/* t's list at its limit: the finder asked to look at its young blocks
-   where YOUNG_MAX were made since it last did, and the list squeezed, and
-   grown where it stays over half full, where it is full; 0, or -1 with a
-   MemoryError */
+/* t's list at its limit: the finder asked to look at every block where
+   the blocks listed grew by half since it last did, and, where the list is
+   full, its holes squeezed out where they are half of it, else the list
+   grown; 0, or -1 with a MemoryError */
 static int
 list_limit(thread_blocks_t *t)
 {
-    if (t->nblocks - t->young >= YOUNG_MAX)
-        cycles_ask(false);
-    if (t->nblocks == t->room) {
+    if (t->nblocks - t->holes >= t->at_whole + growth(t))
+        cycles_ask(true);
+    if (t->nblocks == t->room && t->holes >= t->room / 2)
         list_squeeze(t, true);
-        if (t->nblocks >= t->room / 2) {
-            size_t more = t->room * 2 + 1024;
-            GC_hidden_pointer *b = realloc(t->blocks, more * sizeof(*b));
-            if (b == NULL) {
-                PyErr_NoMemory();
-                return -1;
-            }
-            t->blocks = b;
-            t->room = more;
+    if (t->nblocks == t->room) {
+        size_t more = t->room * 2 + 1024;
+        GC_hidden_pointer *b = realloc(t->blocks, more * sizeof(*b));
+        if (b == NULL) {
+            PyErr_NoMemory();
+            return -1;
         }
+        t->blocks = b;
+        t->room = more;
     }
     limit_set(t);
     return 0;
