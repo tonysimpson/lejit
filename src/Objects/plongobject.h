@@ -93,6 +93,10 @@ PsycoLong_Word(PsycoObject *po, vinfo_t *v, vinfo_t **pw);
    on error */
 EXTERNFN condition_code_t
 PsycoLong_SizeWithin(PsycoObject *po, vinfo_t *v, long n);
+/* the run-time condition that each of the n real ints in v is one digit
+   at most, tested at once */
+EXTERNFN condition_code_t
+PsycoLong_AllOneDigit(PsycoObject *po, vinfo_t **v, int n);
 EXTERNFN vinfo_t *
 PsycoNumber_AsSsize_t(PsycoObject *po, vinfo_t *v, PyObject *err);
 /* PyLong_AsDouble's meta: a new reference to the double, NULL on error */

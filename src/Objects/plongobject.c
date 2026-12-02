@@ -317,6 +317,81 @@ PsycoLong_SizeWithin(PsycoObject *po, vinfo_t *v, long n)
 #endif
 }
 
+DEFINEFN condition_code_t
+PsycoLong_AllOneDigit(PsycoObject *po, vinfo_t **v, int n)
+{
+    vinfo_t *any = NULL, *size, *t;
+    condition_code_t cc;
+    int i;
+#if LE_HAS_LONG_VALUE
+    /* each lv_tag below 2 << 3, so all of them or'd */
+    for (i = 0; i < n; i++) {
+        size = psyco_get_const(po, v[i], LONG_lv_tag);
+        if (size == NULL)
+            goto error;
+        if (any == NULL) {
+            vinfo_incref(size);
+            any = size;
+            continue;
+        }
+        t = integer_or(po, any, size);
+        vinfo_decref(any, po);
+        if ((any = t) == NULL)
+            return CC_ERROR;
+    }
+    cc = integer_cmp_i(po, any, 2 << 3, Py_LT | COMPARE_UNSIGNED);
+#else
+    /* each ob_size + 1 in 0..2: all of them or'd are at most 3, and none
+       is 3 (the same + 1 has bit 2 set) */
+    vinfo_t *any_next = NULL, *a, *next, *four;
+    for (i = 0; i < n; i++) {
+        size = psyco_get_const(po, v[i], LONG_ob_size);
+        a = size == NULL ? NULL : integer_add_i(po, size, 1, false);
+        next = a == NULL ? NULL : integer_add_i(po, a, 1, false);
+        if (next == NULL) {
+            vinfo_xdecref(a, po);
+            goto error_next;
+        }
+        if (any == NULL) {
+            any = a;
+            any_next = next;
+            continue;
+        }
+        t = integer_or(po, any, a);
+        vinfo_decref(a, po);
+        vinfo_decref(any, po);
+        any = t;
+        t = integer_or(po, any_next, next);
+        vinfo_decref(next, po);
+        vinfo_decref(any_next, po);
+        any_next = t;
+        if (any == NULL || any_next == NULL)
+            goto error_next;
+    }
+    four = vinfo_new(CompileTime_New(4));
+    t = integer_and(po, any_next, four);
+    vinfo_decref(four, po);
+    vinfo_decref(any_next, po);
+    if (t == NULL)
+        goto error;
+    size = integer_or(po, any, t);
+    vinfo_decref(t, po);
+    vinfo_decref(any, po);
+    if ((any = size) == NULL)
+        return CC_ERROR;
+    cc = integer_cmp_i(po, any, 4, Py_LT | COMPARE_UNSIGNED);
+#endif
+    vinfo_decref(any, po);
+    return cc;
+#if !LE_HAS_LONG_VALUE
+error_next:
+    vinfo_xdecref(any_next, po);
+#endif
+error:
+    vinfo_xdecref(any, po);
+    return CC_ERROR;
+}
+
 /* PyNumber_AsSsize_t: an int whose type is known (or a subclass) inline
    when virtual or one digit, which always fits, and an int constant at
    compile time; anything else, and a constant that doesn't fit, is the
