@@ -119,6 +119,7 @@ typedef struct {
     uintptr_t raw;
     int32_t id_taken;
     unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
+    bool objects; /* whether a slot of the fixed part is an object's */
     uint32_t next[LE_LAYOUT_SLOTS_MAX][LE_SLOT_KINDS];
     const le_storage_t *storage;
     const le_block_ops_t *ops;
@@ -143,19 +144,20 @@ typedef struct {
    (the face). 'slots': the fixed part's slots are the object's parts
    (instances, tuples), not the engine's own words (a list's size, a
    set's table). 'backwards': CPython's dealloc lets go of the parts last
-   to first. items: the variable part as a run, or n 0. release: its
-   arrays given back, the block left with none. face: the real object of
+   to first. 'var': what its variable part is (LE_VAR_...). face: the real object of
    block c, empty, with room for its parts; NULL with an exception. put:
    'value', a reference, taken, given to the face as part i (a slot, or
    an item); 0, or -1 with an exception. done: after every part is put.
    fill: where the type fills its face its own way (a set: its table),
    in place of put. check: what checked builds check beyond the words. */
+/* A variable part: none; a list's items (le_compact_list_t), in an
+   array or a repeat's one value; a set's owners (le_compact_set_t). */
+enum { LE_VAR_NONE, LE_VAR_ITEMS, LE_VAR_OWNERS };
 typedef struct le_fill_s le_fill_t;
 struct le_storage_s {
     bool slots;
     bool backwards;
-    void (*items)(le_compact_t *c, le_layout_t *l, le_run_t *run);
-    void (*release)(le_compact_t *c, le_layout_t *l);
+    unsigned char var;
     PyObject *(*face)(le_compact_t *c, le_layout_t *l);
     int (*put)(PyObject *face, Py_ssize_t i, PyObject *value);
     void (*done)(PyObject *face);
