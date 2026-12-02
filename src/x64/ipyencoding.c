@@ -195,7 +195,7 @@ free_list_count_add(code_t *code, const le_free_list_t *fl, reg_t t, int by)
 /*   cmp qword [le_compact_pending], 0; jne SLOW
      t = this thread's list (fs); test t, t; jz SLOW
      RG = [kept + size]; test RG, RG; jz SLOW
-     rax = [t + count]; cmp [t + room], rax; je SLOW
+     rax = [t + count]; cmp [t + limit], rax; je SLOW
      [kept + size] = [RG + meta]; [t + count] = rax + 1
      [[t + blocks] + 8 * rax] = ~RG; [RG + head] = layout | rax << index
      [RG + meta] = 1 (the count, the maker's); jmp DONE
@@ -242,7 +242,7 @@ psyco_compact_new(PsycoObject *po, le_layout_t *layout)
         TEST_R_R(rg, rg);
         code = short_jump(code, CC_E, &empty);
         MOV_R_O8(REG_X64_RAX, t, LE_THREAD_NBLOCKS);
-        CMP_R_O8(REG_X64_RAX, t, LE_THREAD_CAP);
+        CMP_R_O8(REG_X64_RAX, t, LE_THREAD_LIMIT);
         code = short_jump(code, CC_E, &full);
         MOV_R_O8(REG_X64_RCX, rg, offsetof(le_compact_t, meta));
         MOV_A_R(kept, REG_X64_RCX);

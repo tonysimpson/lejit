@@ -196,6 +196,8 @@ EXTERNVAR le_layout_t *le_list_layouts[LE_LIST_KINDS];
 #define LE_COMPACT_TAG 1
 /* A head that is a layout keeps the block's place in its thread's list in
    bits 32 to 60 (compact.c:unlist), so a freed block leaves it at once. */
+/* Bits 61 and 62 are the cycle finder's while it looks, when no other
+   code runs (compact.c:cycles_find). */
 #define LE_INDEX_SHIFT 32
 #define LE_INDEX_MASK ((((uintptr_t)1 << 29) - 1) << LE_INDEX_SHIFT)
 #define LE_COMPACT_INDEX(head) (((head) & LE_INDEX_MASK) >> LE_INDEX_SHIFT)
@@ -236,21 +238,14 @@ struct le_block_ops_s {
    MemoryError. le_compact_new: a block of that layout, its slot words 0;
    NULL with a MemoryError. le_compact_real: the real object of a
    compact instance, made with every compact instance it reaches, a new
-   reference; NULL with an exception. le_compact_collect: frees the dead
-   compact instances, dropping the references they held (gc.collect() and
-   the gc functions that list objects call it first);
-   le_compact_collect_dead, those found dead by the last collection only.
+   reference; NULL with an exception. le_compact_collect: the cycles of
+   blocks nothing else holds made real, for CPython's collector to free
+   (gc.collect() and the gc functions that list objects call it first).
    le_compact_free: block c, its count zero, freed, with each block only
    it held, as CPython's deallocs would take them apart: a made-real one's
    real object let go. It may run Python, as a decref may. */
 EXTERNFN void
 le_compact_free(le_compact_t *c);
-#if ALL_CHECKS
-/* the collector scans [lo, hi) as roots from now on ('on'), or no more:
-   a stack segment while a test runs compiled code on it */
-EXTERNFN void
-le_compact_scan_range(char *lo, char *hi, bool on);
-#endif
 
 EXTERNFN le_layout_t *
 le_layout(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
@@ -289,15 +284,16 @@ le_compact_new(le_layout_t *layout);
    one of its size is kept for reuse (x64/ipyencoding.c:psyco_compact_new):
    the kept blocks by size in words, chained through 'meta', their slots
    0; and this thread's list, at le_compact_mine_at() from the thread
-   pointer (NULL until it has made a block), whose blocks, count and room
-   are words LE_THREAD_BLOCKS, LE_THREAD_NBLOCKS and LE_THREAD_CAP. */
+   pointer (NULL until it has made a block), whose blocks, count and the
+   count at which le_compact_new must be called are words LE_THREAD_BLOCKS,
+   LE_THREAD_NBLOCKS and LE_THREAD_LIMIT. */
 #define LE_FREE_SIZES 128
 EXTERNVAR le_compact_t *le_compact_free_blocks[LE_FREE_SIZES];
 EXTERNFN long
 le_compact_mine_at(void);
 #define LE_THREAD_BLOCKS 0
 #define LE_THREAD_NBLOCKS 8
-#define LE_THREAD_CAP 16
+#define LE_THREAD_LIMIT 16
 EXTERNFN PyObject *
 le_compact_real(le_compact_t *c);
 EXTERNFN void
@@ -412,8 +408,7 @@ le_set_sizeof(le_compact_set_t *c);
    boxed, a compact item made real; NULL with an exception */
 EXTERNFN PyObject *
 le_tuple_item(le_compact_t *c, Py_ssize_t i);
-EXTERNFN void
-le_compact_collect_dead(void);
+/* whether func is one of the compact heap's pending calls */
 EXTERNFN bool
 le_compact_pending_is_own(int (*func)(void *));
 
