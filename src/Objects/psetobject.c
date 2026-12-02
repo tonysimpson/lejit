@@ -52,6 +52,38 @@ PsycoSet_New(PsycoObject *po)
     return v;
 }
 
+/* le_long_hash of raw int w: the value itself below the hash modulus,
+   but -1, which is -2; C past it */
+static vinfo_t *
+long_hash(PsycoObject *po, vinfo_t *w)
+{
+    const long below = (long)_PyHASH_MODULUS - 1;
+    vinfo_t *shifted;
+    condition_code_t cc;
+    if (is_compiletime(w->source))
+        return vinfo_new(
+            CompileTime_New(le_long_hash(CompileTime_Get(w->source)->value)));
+    /* -below < w < below */
+    shifted = integer_add_i(po, w, below - 1, false);
+    if (shifted == NULL)
+        return NULL;
+    cc = integer_cmp_i(po, shifted, 2 * (below - 1), Py_LE | COMPARE_UNSIGNED);
+    vinfo_decref(shifted, po);
+    if (cc == CC_ERROR)
+        return NULL;
+    if (!runtime_condition_t(po, cc))
+        return psyco_generic_call(po, le_long_hash,
+                                  CfPure | CfReturnTypeLong | CfNoPython, "v",
+                                  w);
+    cc = integer_cmp_i(po, w, -1, Py_EQ);
+    if (cc == CC_ERROR)
+        return NULL;
+    if (runtime_condition_f(po, cc))
+        return vinfo_new(CompileTime_New(-2));
+    vinfo_incref(w);
+    return w;
+}
+
 /* What a compact set keeps for v: 1, its key's word in *pkey, its hash in
    *phash and its owner's word (a block, tagged) in *powner, or NULL where
    it has none (or isn't asked for: 'owned' false), each a new reference;
@@ -94,12 +126,7 @@ set_key(PsycoObject *po, vinfo_t *v, bool owned, vinfo_t **pkey,
     if (kind != LE_SLOT_INT)
         return 0;
     *pkey = w;
-    if (is_compiletime(w->source))
-        *phash = vinfo_new(
-            CompileTime_New(le_long_hash(CompileTime_Get(w->source)->value)));
-    else
-        *phash = psyco_generic_call(
-            po, le_long_hash, CfPure | CfReturnTypeLong | CfNoPython, "v", w);
+    *phash = long_hash(po, w);
     if (*phash == NULL) {
         vinfo_decref(w, po);
         return -1;
@@ -113,6 +140,110 @@ key_drop(PsycoObject *po, vinfo_t *key, vinfo_t *hash, vinfo_t *owner)
     vinfo_decref(key, po);
     vinfo_decref(hash, po);
     vinfo_xdecref(owner, po);
+}
+
+/* word 'k' of entry i of table 'table': 0 its hash, 1 its key */
+static vinfo_t *
+entry_word(PsycoObject *po, vinfo_t *table, vinfo_t *i, int k)
+{
+    vinfo_t *at = integer_add(po, i, i, false), *w;
+    if (at == NULL)
+        return NULL;
+    if (k != 0) {
+        vinfo_t *next = integer_add_i(po, at, k, false);
+        vinfo_decref(at, po);
+        if (next == NULL)
+            return NULL;
+        at = next;
+    }
+    w = psyco_get_field_array(po, table, CSET_word, at);
+    vinfo_decref(at, po);
+    return w;
+}
+
+/* entry i of table 'table' set to hash and key */
+static bool
+entry_store(PsycoObject *po, vinfo_t *table, vinfo_t *i, vinfo_t *hash,
+            vinfo_t *key)
+{
+    vinfo_t *at = integer_add(po, i, i, false), *next;
+    bool ok;
+    if (at == NULL)
+        return false;
+    ok = psyco_put_field_array(po, table, CSET_word, at, hash);
+    next = ok ? integer_add_i(po, at, 1, false) : NULL;
+    ok = next != NULL && psyco_put_field_array(po, table, CSET_word, next, key);
+    vinfo_xdecref(next, po);
+    vinfo_decref(at, po);
+    return ok;
+}
+
+/* set_add on checked compact set 'set', with no owner: where the first
+   entry the hash finds is empty, stored there inline, and the table grown
+   in C once it is full by set_add's rule; anything else in C */
+static bool
+cset_add(PsycoObject *po, vinfo_t *set, vinfo_t *key, vinfo_t *hash)
+{
+    vinfo_t *block = set->array->items[iCOMPACT_BLOCK];
+    vinfo_t *mask, *table = NULL, *i, *w, *used = NULL, *more = NULL;
+    vinfo_t *five = NULL, *three = NULL, *limit = NULL, *r;
+    condition_code_t cc;
+    bool ok = false;
+    mask = cset_field(po, set, CSET_MASK);
+    if (mask == NULL)
+        return false;
+    i = integer_and(po, hash, mask);
+    if (i == NULL)
+        goto done;
+    table = cset_field(po, set, CSET_TABLE);
+    w = table == NULL ? NULL : entry_word(po, table, i, 0);
+    cc = w == NULL ? CC_ERROR : integer_cmp_i(po, w, -1, Py_EQ);
+    vinfo_xdecref(w, po);
+    if (cc == CC_ERROR)
+        goto done;
+    if (!runtime_condition_t(po, cc)) {
+        r = psyco_generic_call(po, le_set_add,
+                               CfCommonIntZeroOk | CfNoPython | CfNoBlock,
+                               "vvvl", block, key, hash, 0L);
+        ok = r != NULL;
+        goto done;
+    }
+    if (!entry_store(po, table, i, hash, key))
+        goto done;
+    used = cset_field(po, set, CSET_USED);
+    more = used == NULL ? NULL : integer_add_i(po, used, 1, false);
+    if (more == NULL ||
+        !psyco_put_field_offset(po, block, CSET_word, CSET_USED, more))
+        goto done;
+    /* grown where used * 5 >= mask * 3 */
+    five = vinfo_new(CompileTime_New(5));
+    three = vinfo_new(CompileTime_New(3));
+    r = integer_mul(po, more, five, false);
+    limit = integer_mul(po, mask, three, false);
+    cc = r == NULL || limit == NULL
+             ? CC_ERROR
+             : integer_cmp(po, r, limit, Py_GE | COMPARE_UNSIGNED);
+    vinfo_xdecref(r, po);
+    if (cc == CC_ERROR)
+        goto done;
+    if (runtime_condition_f(po, cc)) {
+        r = psyco_generic_call(po, le_set_grow,
+                               CfCommonIntZeroOk | CfNoPython | CfNoBlock, "v",
+                               block);
+        ok = r != NULL;
+    }
+    else
+        ok = true;
+done:
+    vinfo_xdecref(limit, po);
+    vinfo_xdecref(three, po);
+    vinfo_xdecref(five, po);
+    vinfo_xdecref(more, po);
+    vinfo_xdecref(used, po);
+    vinfo_xdecref(table, po);
+    vinfo_xdecref(i, po);
+    vinfo_decref(mask, po);
+    return ok;
 }
 
 static PyCFunction cfunc_set_add;
@@ -130,6 +261,11 @@ PsycoSet_Add(PsycoObject *po, vinfo_t *set, vinfo_t *v)
         if (k > 0) {
             switch (PsycoCompact_Check(po, set, NULL)) {
                 case 1:
+                    if (owner == NULL) {
+                        bool ok = cset_add(po, set, key, hash);
+                        key_drop(po, key, hash, owner);
+                        return ok;
+                    }
                     r = psyco_generic_call(
                         po, le_set_add,
                         CfCommonIntZeroOk | CfNoPython | CfNoBlock,
@@ -177,25 +313,6 @@ pset_len(PsycoObject *po, vinfo_t *a)
     }
     return psyco_get_field_offset(po, a, FMUT(DEF_ARRAY(Py_ssize_t, 0)),
                                   offsetof(PySetObject, used));
-}
-
-/* word 'k' of entry i of table 'table': 0 its hash, 1 its key */
-static vinfo_t *
-entry_word(PsycoObject *po, vinfo_t *table, vinfo_t *i, int k)
-{
-    vinfo_t *at = integer_add(po, i, i, false), *w;
-    if (at == NULL)
-        return NULL;
-    if (k != 0) {
-        vinfo_t *next = integer_add_i(po, at, k, false);
-        vinfo_decref(at, po);
-        if (next == NULL)
-            return NULL;
-        at = next;
-    }
-    w = psyco_get_field_array(po, table, CSET_word, at);
-    vinfo_decref(at, po);
-    return w;
 }
 
 /* whether checked compact set 'set' holds key: the first entry its hash

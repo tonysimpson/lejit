@@ -399,6 +399,8 @@ EXTERNFN int
 le_set_add(le_compact_set_t *c, uintptr_t key, Py_hash_t hash,
            uintptr_t owner);
 EXTERNFN int
+le_set_grow(le_compact_set_t *c);
+EXTERNFN int
 le_set_lookup(le_compact_set_t *c, uintptr_t key, Py_hash_t hash);
 EXTERNFN Py_hash_t
 le_long_hash(long v);
