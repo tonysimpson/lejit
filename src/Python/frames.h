@@ -42,10 +42,9 @@ psyco_innermost_frame(PyCodeObject *co, PyObject *globals, PyObject **word,
    reference, or NULL. */
 EXTERNFN PyFrameObject *
 psyco_inline_frame_kept(PyCodeObject *co, PyObject *globals);
-/* the compact instances that this thread's compiled frames hold across
-   the calls they are in, made real through their locals maps, as a read
-   of each frame's locals does: for the gc functions that list objects
-   (compact.c) */
+/* the compact blocks that this thread's compiled frames hold across the
+   calls they are in, locals and value stack, made real through their
+   maps: for the gc functions that list objects (compact.c) */
 EXTERNFN void
 psyco_frames_compact_real(void);
 /* the function of the innermost compiled frame, if it is of code 'co' and
@@ -252,6 +251,9 @@ struct locals_map_s {
     /* at a C call from inlined frames, the record of them with each
        one's own_locals, which the slot holds where the call noted it */
     struct stack_frame_info_s *inlined;
+    /* a note's: the frame holds its compact blocks across the call unmarked,
+       and tests LE_NOTE_LOOKED after it (codegen.c:generic_call) */
+    int lazy;
     long items[1];
 };
 
@@ -315,10 +317,14 @@ EXTERNFN struct locals_map_s *
 psyco_note_at(code_t *ip);
 EXTERNFN bool
 psyco_locals_map_reads(vinfo_t *vi, int level);
+/* Set in a note by a reader of the frame's locals that marked its compact
+   blocks held (frames.c:slot_locals); compiled code tests it after the
+   call (codegen.c:generic_call). The next note clears it. */
+#define LE_NOTE_LOOKED ((long)1 << 62)
 PSY_INLINE struct locals_map_s *
 psyco_note_map(long note)
 {
-    return psyco_locals_maps[note >> 1];
+    return psyco_locals_maps[(note & ~LE_NOTE_LOOKED) >> 1];
 }
 
 PSY_INLINE stack_frame_info_t *

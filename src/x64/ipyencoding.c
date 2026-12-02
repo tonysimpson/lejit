@@ -1,4 +1,5 @@
 #include "ipyencoding.h"
+#include "../segments.h"
 #include "../pycodegen.h"
 #include "../codemanager.h"
 /* LE_GC_UNTRACKED_TEST */
@@ -353,6 +354,11 @@ dealloc_testing_margin(code_t *code, PsycoObject *po, destructor fn,
     code_t *traced, *by_flag = NULL, *low = NULL, *no_chain = NULL,
                     *chained = NULL, *untracked = NULL;
     extra_assert(fn == NULL || margin);
+    if (LE_SWITCHES_C(po)) {
+        /* the margin is the thread stack's, where _Py_Dealloc measures it */
+        CALL_I(_Py_Dealloc);
+        return code;
+    }
     MOV_R_I(ts, (long)tracer);
     CMP_I8_A(0, ts);
     code = short_jump(code, CC_NE, &traced);
@@ -691,25 +697,30 @@ site_slot(const site_consts_t *k, long value)
     } while (0)
 /* a call to the glue 'fn' from code that starts at 'start'; with XMM
    values live, to its copy that keeps them */
-#define CALL_GLUE(fn, start)                             \
-    do {                                                 \
-        code_t *_glue = (fn);                            \
-        char _xmm_call = po->xmm_call;                   \
-        if (psyco_xmm_live(po)) {                        \
-            _glue = psyco_glue_keeping_xmm(_glue);       \
-            po->xmm_call = XMM_CALL_KEPT;                \
-        }                                                \
-        if (LE_RIP_NEAR(start, _glue)) {                 \
-            le_trace_call((code_t *)code, _glue);        \
-            WRITE_1(0xE8);                               \
-            WRITE_32BIT((long)_glue - ((long)code + 4)); \
-            le_reloc_note(code - 4, LE_RELOC_JUMP, 4);   \
-        }                                                \
-        else {                                           \
-            MOV_R_IABS(REG_TRANSIENT_1, (long)_glue);    \
-            CALL_R(REG_TRANSIENT_1);                     \
-        }                                                \
-        po->xmm_call = _xmm_call;                        \
+#define CALL_GLUE(fn, start)                                  \
+    do {                                                      \
+        code_t *_glue = (fn);                                 \
+        char _xmm_call = po->xmm_call;                        \
+        if (psyco_xmm_live(po)) {                             \
+            _glue = psyco_glue_keeping_xmm(_glue);            \
+            po->xmm_call = XMM_CALL_KEPT;                     \
+        }                                                     \
+        bool _switch = LE_SWITCHES_C(po);                     \
+        if (_switch)                                          \
+            code = psyco_c_stack_enter(code, REG_X64_R11, 0); \
+        if (LE_RIP_NEAR(start, _glue)) {                      \
+            le_trace_call((code_t *)code, _glue);             \
+            WRITE_1(0xE8);                                    \
+            WRITE_32BIT((long)_glue - ((long)code + 4));      \
+            le_reloc_note(code - 4, LE_RELOC_JUMP, 4);        \
+        }                                                     \
+        else {                                                \
+            MOV_R_IABS(REG_TRANSIENT_1, (long)_glue);         \
+            CALL_R_HERE(REG_TRANSIENT_1);                     \
+        }                                                     \
+        if (_switch)                                          \
+            code = psyco_c_stack_leave(code, REG_X64_R11, 0); \
+        po->xmm_call = _xmm_call;                             \
     } while (0)
 static void
 load_operand(PsycoObject *po, code_t **pcode, Source src, reg_t rg,

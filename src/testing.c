@@ -5,6 +5,7 @@
 #include "Python/genrecord.h"
 #include "Python/frames.h"
 #include "eval_hook.h"
+#include "segments.h"
 #include "Python/pyruntime.h"
 #include "Python/pycompiler.h"
 #include "Objects/pmethodobject.h"
@@ -558,6 +559,42 @@ le_run_frameless_test(PyObject *self, PyObject *const *args, Py_ssize_t n)
     }
     return le_run_frameless(PyThreadState_GET(), entry, func, args + 1, n - 1);
 }
+
+/* the stack a C call runs on now: True if on the thread's own (not a
+   stack segment le_run_on_segment made) */
+static PyObject *
+le_c_on_thread_stack(PyObject *self, PyObject *unused)
+{
+    char here;
+    return PyBool_FromLong(!le_on_test_segment(&here));
+}
+
+/* f(*args) as _run_frameless runs it, from code compiled for a stack
+   segment, on a fresh one of 256 KiB */
+#define TEST_SEGMENT_SIZE (256 * 1024)
+static PyObject *
+le_run_on_segment_test(PyObject *self, PyObject *const *args, Py_ssize_t n)
+{
+    PyFunctionObject *func;
+    PyCodeObject *co;
+    allocs_asked++;
+    if (n < 1 || !PyFunction_Check(args[0])) {
+        PyErr_SetString(PyExc_TypeError, "_run_on_segment() needs a function");
+        return NULL;
+    }
+    func = (PyFunctionObject *)args[0];
+    co = (PyCodeObject *)func->func_code;
+    if (co->co_argcount + co->co_kwonlyargcount != n - 1 ||
+        (co->co_flags & (CO_VARARGS | CO_VARKEYWORDS | CO_GENERATOR |
+                         CO_COROUTINE | CO_ASYNC_GENERATOR)) != 0 ||
+        le_code_ncells(co) != 0 || le_code_nfrees(co) != 0) {
+        PyErr_SetString(PyExc_ValueError,
+                        "_run_on_segment() can't run this call");
+        return NULL;
+    }
+    return le_run_on_segment(PyThreadState_GET(), func, args + 1, n - 1,
+                             TEST_SEGMENT_SIZE);
+}
 #endif
 
 DEFINEVAR PyMethodDef le_testing_methods[] = {
@@ -573,6 +610,10 @@ DEFINEVAR PyMethodDef le_testing_methods[] = {
      "Let the GIL go at each allocation a compile makes."},
     {"_run_frameless", (PyCFunction)(void (*)(void))le_run_frameless_test,
      METH_FASTCALL, "f(*args), run with no real frame."},
+    {"_run_on_segment", (PyCFunction)(void (*)(void))le_run_on_segment_test,
+     METH_FASTCALL, "f(*args), compiled for a stack segment and run on one."},
+    {"_c_on_thread_stack", le_c_on_thread_stack, METH_NOARGS,
+     "True if C runs on the thread's own stack here."},
     {"_code_info", le_code_info, METH_O,
      "'not seen', 'unsupported', 'no entry point' or 'compiled'."},
     {"_dead_locals", le_dead_locals, METH_O,

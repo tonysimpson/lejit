@@ -11,6 +11,9 @@
 #include "Python/pycompiler.h"
 #include "Objects/punicodeobject.h"
 #include "x64/ipatch.h"
+#include "segments.h"
+#include <sys/mman.h>
+#include <unistd.h>
 #include <Python.h>
 /* how CPython's frames, tracing flag and recursion count are reached */
 #include "mechanisms/frames.h"
@@ -284,6 +287,124 @@ compile_entry(PyCodeObject *co, le_code_extra_t *x, PyObject *globals,
     LE_OWNER_LEAVE();
     return codebuf;
 }
+
+#if ALL_CHECKS
+/* A test's way onto a stack segment: f(*args) as le_run_frameless runs
+   it, from code compiled for a segment, on a fresh one of 'size' bytes
+   (segments.h:le_segment_test_call). Its C calls run on this stack. */
+static __attribute__((noinline)) CodeBufferObject *
+compile_segment_entry(PyCodeObject *co, le_code_extra_t *x, PyObject *globals,
+                      PyObject *builtins, co_report_t *mergepoints)
+{
+    PsycoObject *po;
+    CodeBufferObject *volatile codebuf = NULL;
+    le_compile_guard_t g;
+    LE_OWNER_ENTER(&x->owner);
+    LE_COMPILE_BEGIN(LE_ENTER_CALL);
+    psyco_guard_push(&g);
+    if (sigsetjmp(g.env, 0) == 0) {
+        po = PsycoObject_FromCode(co, globals, builtins, mergepoints,
+                                  DEFAULT_RECURSION);
+        LOC_SEGMENT = vinfo_new(CompileTime_NewSk(sk_new(1, SkFlagFixed)));
+        codebuf = psyco_compile_code(po, PsycoObject_Ready(po));
+    }
+    psyco_guard_pop(&g);
+    LE_COMPILE_END(LE_ENTER_CALL);
+    LE_OWNER_LEAVE();
+    return codebuf;
+}
+
+typedef struct {
+    CodeBufferObject *codebuf;
+    PyObject *const *args;
+    stack_frame_info_t ***finfo;
+    PyObject *result;
+} segment_run_t;
+
+static void
+segment_run(void *arg)
+{
+    segment_run_t *r = arg;
+    r->result = psyco_processor_run(r->codebuf, (long *)r->args, r->finfo);
+}
+
+/* the entries compiled for a segment, by code object, each with the
+   count of code objects swept when it was compiled: a sweep since may
+   have freed it */
+static PyObject *segment_entries = NULL;
+
+DEFINEFN PyObject *
+le_run_on_segment(PyThreadState *tstate, PyFunctionObject *func,
+                  PyObject *const *args, Py_ssize_t nargs, size_t size)
+{
+    PyCodeObject *co = (PyCodeObject *)func->func_code;
+    PyObject *builtins = psy_get_builtins(func->func_globals);
+    stack_frame_info_t *no_frames = (stack_frame_info_t *)-1;
+    stack_frame_info_t **finfo = &no_frames;
+    le_code_extra_t *x;
+    co_report_t *mergepoints;
+    PyObject *entry;
+    segment_run_t r;
+    FrameRuntime fr;
+    long page = sysconf(_SC_PAGESIZE);
+    char *seg;
+    Py_ssize_t i;
+    if (builtins == NULL || (x = le_code_extra(co)) == NULL)
+        return NULL;
+    mergepoints = x->merge_points;
+    if (mergepoints == NULL)
+        mergepoints = psyco_analyse_code(co, x);
+    if (mergepoints == NULL) {
+        PyErr_SetString(PyExc_ValueError, "can't compile this code");
+        return NULL;
+    }
+    if (segment_entries == NULL && (segment_entries = PyDict_New()) == NULL)
+        return NULL;
+    entry = PyDict_GetItem(segment_entries, (PyObject *)co);
+    if (entry != NULL &&
+        PyLong_AsLong(PyTuple_GET_ITEM(entry, 1)) == le_stat_sweeps[1])
+        entry = PyTuple_GET_ITEM(entry, 0);
+    else {
+        PyObject *kept;
+        entry = (PyObject *)compile_segment_entry(co, x, func->func_globals,
+                                                  builtins, mergepoints);
+        if (entry == NULL || entry == Py_None) {
+            if (!PyErr_Occurred())
+                PyErr_SetString(PyExc_ValueError, "no compiled entry");
+            return NULL;
+        }
+        kept = Py_BuildValue("(Ol)", entry, le_stat_sweeps[1]);
+        if (kept == NULL ||
+            PyDict_SetItem(segment_entries, (PyObject *)co, kept) < 0) {
+            Py_XDECREF(kept);
+            return NULL;
+        }
+        Py_DECREF(kept);
+    }
+    seg = mmap(NULL, size + page, PROT_READ | PROT_WRITE,
+               MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_STACK, -1, 0);
+    if (seg == MAP_FAILED)
+        return PyErr_NoMemory();
+    mprotect(seg, page, PROT_NONE); /* a guard page below */
+    if (le_recursion_enter(tstate)) {
+        munmap(seg, size + page);
+        return NULL;
+    }
+    Py_INCREF(func);
+    for (i = 0; i < nargs; i++) Py_XINCREF(args[i]);
+    psyco_frame_start_register_frameless(&fr, tstate, func, &finfo);
+    r.codebuf = (CodeBufferObject *)entry;
+    r.args = args;
+    r.finfo = &finfo;
+    le_segment_test_call(segment_run, &r, seg + page, seg + page + size);
+    psyco_frame_run_returned(&fr);
+    run_leave(tstate, &fr);
+    for (i = 0; i < nargs; i++) Py_XDECREF(args[i]);
+    Py_DECREF(func);
+    munmap(seg, size + page);
+    return r.result;
+}
+#endif
 
 /* every step of a generator or coroutine made from C comes through the
    hook: a face's runs compiled (face_step), any other goes on interpreted
