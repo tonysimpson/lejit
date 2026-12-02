@@ -700,7 +700,7 @@ heap_init(void)
 
 /* what each type's blocks are (le_storage_t), below */
 static const le_storage_t instance_storage, tuple_storage, list_storage,
-    set_storage;
+    set_storage, dict_storage;
 
 static const le_storage_t *
 storage_of(PyTypeObject *tp)
@@ -711,6 +711,8 @@ storage_of(PyTypeObject *tp)
         return &list_storage;
     if (tp == &PySet_Type || tp == &PyFrozenSet_Type)
         return &set_storage;
+    if (tp == &PyDict_Type)
+        return &dict_storage;
     return &instance_storage;
 }
 
@@ -752,7 +754,7 @@ layout_alloc(void)
 static le_layout_t *
 layout_of(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
           const unsigned char *kinds, PyObject *const *consts,
-          uintptr_t reserved)
+          uintptr_t reserved, PyObject *keys)
 {
     size_t i;
     Py_ssize_t s;
@@ -763,7 +765,8 @@ layout_of(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
         if (l->tp != tp)
             continue;
         if (l->nslots == nslots && l->order == order &&
-            l->reserved == reserved && memcmp(l->kinds, kinds, nslots) == 0) {
+            l->reserved == reserved && l->keys == keys &&
+            memcmp(l->kinds, kinds, nslots) == 0) {
             for (s = 0; s < nslots; s++)
                 if (kinds[s] == LE_SLOT_CONST && l->consts[s] != consts[s])
                     break;
@@ -815,6 +818,7 @@ layout_of(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
         Py_XINCREF(l->consts[s]);
     }
     l->ops = NULL;
+    l->keys = keys;
     layouts[nlayouts++] = l;
     return l;
 }
@@ -834,7 +838,17 @@ le_layout(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
           const unsigned char *kinds, PyObject *const *consts)
 {
     static PyObject *const none[LE_LAYOUT_SLOTS_MAX];
-    return layout_of(tp, nslots, order, kinds, consts ? consts : none, 0);
+    return layout_of(tp, nslots, order, kinds, consts ? consts : none, 0,
+                     NULL);
+}
+
+DEFINEFN le_layout_t *
+le_layout_dict(PyObject *keys, uintptr_t made, const unsigned char *kinds,
+               PyObject *const *consts, Py_ssize_t room)
+{
+    static PyObject *const none[LE_LAYOUT_SLOTS_MAX];
+    return layout_of(&PyDict_Type, room, made, kinds, consts ? consts : none,
+                     0, keys);
 }
 
 /* the order of a block of layout l once its unset slot s is set, last */
@@ -868,13 +882,15 @@ le_layout_store(le_layout_t *l, Py_ssize_t s, int kind, PyObject *konst)
     le_layout_t *next = (le_layout_t *)(uintptr_t)l->next[s][kind];
     if (next != NULL && (kind != LE_SLOT_CONST || next->consts[s] == konst))
         return next;
-    if (!LE_SLOT_SET(l, s))
+    /* a dict's slots are its entries' order */
+    if (!LE_SLOT_SET(l, s) && l->keys == NULL)
         order = order_after(l, s);
     memcpy(kinds, l->kinds, sizeof(kinds));
     memcpy(consts, l->consts, sizeof(consts));
     kinds[s] = (unsigned char)kind;
     consts[s] = konst;
-    next = layout_of(l->tp, l->nslots, order, kinds, consts, l->reserved);
+    next = layout_of(l->tp, l->nslots, order, kinds, consts, l->reserved,
+                     l->keys);
     if (next != NULL)
         l->next[s][kind] = (uint32_t)(uintptr_t)next;
     return next;
@@ -883,7 +899,8 @@ le_layout_store(le_layout_t *l, Py_ssize_t s, int kind, PyObject *konst)
 DEFINEFN le_layout_t *
 le_layout_reserved(le_layout_t *l)
 {
-    return layout_of(l->tp, l->nslots, l->order, l->kinds, l->consts, 1);
+    return layout_of(l->tp, l->nslots, l->order, l->kinds, l->consts, 1,
+                     l->keys);
 }
 
 /* the types of the layouts with ops (le_compact_type_own) */
@@ -919,7 +936,7 @@ le_layout_words(PyTypeObject *tp, Py_ssize_t nwords, const le_block_ops_t *ops)
         }
         own_types[i] = tp;
     }
-    l = layout_of(tp, 0, 0, none, NULL, 0);
+    l = layout_of(tp, 0, 0, none, NULL, 0, NULL);
     if (l == NULL)
         return NULL;
     /* a layout of no slots, given its words: none is ever unset or stored */
@@ -1209,7 +1226,7 @@ face_fill(le_compact_t *b, le_layout_t *l, PyObject *obj, le_fill_t *f)
     Py_ssize_t i, s, nset = st->slots ? l->nset : 0;
     uint32_t left;
     if (st->fill != NULL)
-        r = st->fill(b, obj, f);
+        r = st->fill(b, l, obj, f);
     else {
         for (i = 0, s = -1; r == 0 && i < nset; i++) {
             PyObject *value;
@@ -1344,6 +1361,14 @@ block_release(le_compact_t *c, size_t size)
     c->meta = (uintptr_t)le_compact_free_blocks[size];
     le_compact_free_blocks[size] = c;
 #endif
+}
+
+DEFINEFN void
+le_compact_release(le_compact_t *c)
+{
+    LE_VERIFY(le_verify_block(c, "take apart"));
+    c->meta = 0;
+    block_release(c, block_size(LAYOUT_OF(c)));
 }
 
 /* block c, made real, at count zero: back to CPython's allocator */
@@ -1712,6 +1737,133 @@ le_list_slice(le_compact_list_t *c, Py_ssize_t start, Py_ssize_t stop)
     if (LE_LIST_REPEATED(LE_LIST_KIND(l)) >= 0)
         return le_list_repeat(l, n, c->value);
     return le_list_new(l, n, n, c->items + start);
+}
+
+DEFINEFN le_compact_list_t *
+le_list_slice_step(le_compact_list_t *c, Py_ssize_t start, Py_ssize_t stop,
+                   Py_ssize_t step)
+{
+    LE_VERIFY(le_verify_block((le_compact_t *)c, "list slice"));
+    le_layout_t *l = LAYOUT_OF(c);
+    le_compact_list_t *r;
+    Py_ssize_t n = PySlice_AdjustIndices(c->size, &start, &stop, step), i;
+    if (LE_LIST_REPEATED(LE_LIST_KIND(l)) >= 0)
+        return le_list_repeat(l, n, c->value);
+    if (step == 1)
+        return le_list_new(l, n, n, c->items + start);
+    r = le_list_new(l, 0, n, NULL);
+    if (r == NULL)
+        return NULL;
+    for (i = 0; i < n; i++, start += step) {
+        uintptr_t w = c->items[start];
+        if (LE_LIST_KIND(l) == LE_LIST_OBJECT)
+            word_ref(w);
+        r->items[i] = w;
+    }
+    r->size = n;
+    return r;
+}
+
+DEFINEFN le_compact_list_t *
+le_list_range(le_layout_t *layout, long start, long stop, long step)
+{
+    le_compact_list_t *r;
+    Py_ssize_t n, i;
+    if (step > 0 && start < stop)
+        n = (Py_ssize_t)(1UL + (stop - 1UL - start) / step);
+    else if (step < 0 && start > stop)
+        n = (Py_ssize_t)(1UL + (start - 1UL - stop) / (0UL - step));
+    else
+        n = 0;
+    r = le_list_new(layout, 0, n, NULL);
+    if (r == NULL)
+        return NULL;
+    for (i = 0; i < n; i++, start += step) r->items[i] = (uintptr_t)start;
+    r->size = n;
+    return r;
+}
+
+DEFINEFN int
+le_list_ass_slice(le_compact_list_t *c, Py_ssize_t lo, Py_ssize_t hi,
+                  le_compact_list_t *v)
+{
+    LE_VERIFY(le_verify_block((le_compact_t *)c, "list slice store"));
+    int kind = LE_LIST_KIND(LAYOUT_OF(c)), from;
+    Py_ssize_t n = 0, old, i, size = c->size;
+    uintptr_t local[8], *in = local, *out = NULL;
+    if (v != NULL) {
+        LE_VERIFY(le_verify_block((le_compact_t *)v, "list slice store"));
+        from = LE_LIST_KIND(LAYOUT_OF(v));
+        n = v->size;
+    }
+    PySlice_AdjustIndices(size, &lo, &hi, 1);
+    if (hi < lo)
+        hi = lo;
+    old = hi - lo;
+    /* the new items, with their references, before anything changes: v
+       may be c */
+    if (n > 8 && (in = malloc(n * sizeof(uintptr_t))) == NULL) {
+        PyErr_NoMemory();
+        return -1;
+    }
+    for (i = 0; i < n; i++) {
+        uintptr_t w = v->items[i];
+        if (kind == LE_LIST_OBJECT && from != LE_LIST_OBJECT) {
+            PyObject *o = slot_value(from, w, NULL);
+            if (o == NULL) {
+                while (i > 0) Py_DECREF((PyObject *)in[--i]);
+                if (in != local)
+                    free(in);
+                return -1;
+            }
+            w = (uintptr_t)o;
+        }
+        else if (kind == LE_LIST_OBJECT)
+            word_ref(w);
+        in[i] = w;
+    }
+    if (kind == LE_LIST_OBJECT && old > 0) {
+        out = malloc(old * sizeof(uintptr_t));
+        if (out == NULL) {
+            PyErr_NoMemory();
+            goto fail;
+        }
+        memcpy(out, c->items + lo, old * sizeof(uintptr_t));
+    }
+    if (n > old && le_list_resize(c, size + n - old) < 0)
+        goto fail;
+    if (n != old && hi < size)
+        memmove(c->items + lo + n, c->items + hi,
+                (size - hi) * sizeof(uintptr_t));
+    if (n > 0)
+        memcpy(c->items + lo, in, n * sizeof(uintptr_t));
+    c->size = size + n - old;
+    if (in != local)
+        free(in);
+    /* list_ass_slice lets go of the old items last first */
+    if (out != NULL) {
+        for (i = old; i-- > 0;) {
+            uintptr_t w = out[i];
+            if (w & LE_COMPACT_TAG)
+                le_compact_unlink(w);
+            else
+                Py_DECREF((PyObject *)w);
+        }
+        free(out);
+    }
+    return 0;
+fail:
+    if (kind == LE_LIST_OBJECT)
+        for (i = n; i-- > 0;) {
+            if (in[i] & LE_COMPACT_TAG)
+                le_compact_unlink(in[i]);
+            else
+                Py_DECREF((PyObject *)in[i]);
+        }
+    if (in != local)
+        free(in);
+    free(out);
+    return -1;
 }
 
 DEFINEFN int
@@ -2220,6 +2372,39 @@ static const le_storage_t instance_storage = {
     .put = le_instance_fill,
 };
 
+/* A compact dict's face: the dict CPython makes of the same display,
+   presized as it was, its values inserted in entry order, so its table and
+   its entries' places are CPython's */
+static PyObject *
+compact_dict_face(le_compact_t *c, le_layout_t *l)
+{
+    (void)c;
+    return le_dict_presized(l->keys, (long)l->order);
+}
+
+static int
+compact_dict_fill(le_compact_t *c, le_layout_t *l, PyObject *face,
+                  le_fill_t *f)
+{
+    Py_ssize_t s;
+    for (s = 0; s < PyTuple_GET_SIZE(l->keys); s++) {
+        PyObject *value = slot_value(l->kinds[s], c->slots[s], f);
+        int r = value == NULL ? -1
+                              : PyDict_SetItem(
+                                    face, PyTuple_GET_ITEM(l->keys, s), value);
+        Py_XDECREF(value);
+        if (r < 0)
+            return -1;
+    }
+    return 0;
+}
+
+static const le_storage_t dict_storage = {
+    .slots = true,
+    .face = compact_dict_face,
+    .fill = compact_dict_fill,
+};
+
 /* the items of tuple or list block c, of layout l, not made real: a
    tuple's slots, a list's items */
 static inline void
@@ -2575,10 +2760,11 @@ le_set_sizeof(le_compact_set_t *c)
    at the address its key is; the real set holds only the ints. 0, or -1
    with an exception. */
 static int
-set_fill(le_compact_t *c, PyObject *face, le_fill_t *f)
+set_fill(le_compact_t *c, le_layout_t *l, PyObject *face, le_fill_t *f)
 {
     le_compact_set_t *b = (le_compact_set_t *)c;
     PySetObject *so = (PySetObject *)face;
+    (void)l;
     size_t i, size = b->mask + 1;
     if (size > PySet_MINSIZE) {
         setentry *t = PyMem_New(setentry, size);

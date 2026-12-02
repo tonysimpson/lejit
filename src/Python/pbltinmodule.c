@@ -2107,6 +2107,13 @@ ptype_call(PsycoObject *po, vinfo_t *vtype, vinfo_t *varg, vinfo_t *vkw)
     if (m != 0 && psyco_knowntobe(vkw, 0) && PsycoTuple_Load(varg) == 1 &&
         (t == (PyObject *)&PyList_Type || t == (PyObject *)&PyTuple_Type ||
          t == (PyObject *)&PySet_Type || t == (PyObject *)&PyFrozenSet_Type)) {
+        vinfo_t *words[3];
+        if (t == (PyObject *)&PyList_Type &&
+            PsycoRange_Words(PsycoTuple_GET_ITEM(varg, 0), words)) {
+            x = PsycoList_FromRange(po, words);
+            if (x != VINFO_OK)
+                return x;
+        }
         x = list_made(po, (PyTypeObject *)t, PsycoTuple_GET_ITEM(varg, 0));
         if (x != VINFO_OK)
             return x;
