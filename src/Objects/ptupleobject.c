@@ -335,14 +335,47 @@ PsycoTuple_LengthPromoted(PsycoObject *po, vinfo_t *tuple)
     return PsycoTuple_New((int)size, items);
 }
 
+/* a tuple's item, as a word, at the offset given */
+#define TUPLE_item_word FMUT(DEF_ARRAY(long, offsetof(PyTupleObject, ob_item)))
+
+DEFINEFN
+int
+PsycoTuple_TakeApart(PsycoObject *po, vinfo_t *t, int n)
+{
+    condition_code_t cc;
+    vinfo_t *zero;
+    int i;
+    if (n <= 0 || t->refcount != 1)
+        return 0;
+    cc = PsycoObject_OnlyHolder(po, t);
+    if (cc == CC_ERROR)
+        return -1;
+    if (!runtime_condition_t(po, cc))
+        return 0;
+    zero = psyco_vi_Zero();
+    for (i = 0; i < n; i++) {
+        vinfo_t *w = PsycoTuple_GET_ITEM(t, i);
+        /* an item known as a constant, or owned already, keeps the
+           tuple's reference, which tuple_dealloc drops */
+        if (!is_runtime(w->source) || has_rtref(w->source))
+            continue;
+        if (!psyco_put_field_offset(po, t, TUPLE_item_word,
+                                    i * (long)sizeof(PyObject *), zero)) {
+            vinfo_decref(zero, po);
+            return -1;
+        }
+        w->source = add_rtref(w->source);
+    }
+    vinfo_decref(zero, po);
+    return 1;
+}
+
 /*** Compact tuples ***/
 
-/* a compact tuple's items, as words, from index 0 */
-#define CTUPLE_item FMUT(DEF_ARRAY(long, offsetof(le_compact_t, slots)))
 /* While an operation reads a compact tuple's items, they are kept in its
    own array, so that they are in the frame's state: a promotion of one,
    of its type say, restarts the instruction with them, known. */
-#define iCTUPLE_VIEW (iCOMPACT_MINE + 1)
+#define iCTUPLE_VIEW (iCOMPACT_LENDER + 1)
 
 DEFINEFN
 int
@@ -365,7 +398,7 @@ PsycoTuple_CompactItems(PsycoObject *po, vinfo_t *v, vinfo_t **view)
         return r;
     t = PsycoTuple_New((int)l->nslots, NULL);
     for (i = 0; i < l->nslots; i++) {
-        vinfo_t *item = PsycoCompact_Slot(po, v, l, i);
+        vinfo_t *item = psyco_load_slot(po, v, l, i);
         if (item == NULL) {
             vinfo_decref(t, po);
             return -1;
@@ -384,27 +417,6 @@ PsycoTuple_CompactDone(PsycoObject *po, vinfo_t *v)
 {
     if (PsycoInstance_IsCompact(v) && vinfo_getitem(v, iCTUPLE_VIEW) != NULL)
         vinfo_setitem(po, v, iCTUPLE_VIEW, NULL);
-}
-
-/* item i of compact tuple a, of layout l, checked, i in its bounds and
-   run-time: read in place where every item is an object, else boxed by
-   le_tuple_item */
-static vinfo_t *
-ctuple_item(PsycoObject *po, vinfo_t *a, le_layout_t *l, vinfo_t *i)
-{
-    vinfo_t *block = a->array->items[iCOMPACT_BLOCK], *w, *v;
-    int s;
-    for (s = 0; s < l->nslots && l->kinds[s] == LE_SLOT_OBJECT; s++);
-    if (s < l->nslots)
-        return psyco_generic_call(po, le_tuple_item,
-                                  CfCommonNewRefPyObject | CfNoPython, "vv",
-                                  block, i);
-    w = psyco_get_field_array(po, block, CTUPLE_item, i);
-    if (w == NULL)
-        return NULL;
-    v = PsycoCompact_Value(po, w);
-    vinfo_decref(w, po);
-    return v;
 }
 
 /* whether t's items can be had at compile time, without making it real */
@@ -627,25 +639,9 @@ tupleitem(PsycoObject *po, vinfo_t *a, vinfo_t *i)
         holds_instance(a) && !PsycoCompact_Settle(po, a))
         return NULL;
     if (PsycoInstance_IsCompact(a)) {
-        le_layout_t *l;
-        int live = PsycoCompact_Check(po, a, &l);
-        if (live < 0)
-            return NULL;
-        if (live > 0) {
-            cc = integer_cmp_i(po, i, l->nslots, Py_GE | COMPARE_UNSIGNED);
-            if (cc == CC_ERROR)
-                return NULL;
-            if (runtime_condition_f(po, cc)) {
-                PycException_SetString(po, PyExc_IndexError,
-                                       LE_MSG_TUPLE_INDEX_RANGE);
-                return NULL;
-            }
-            if (is_compiletime(i->source))
-                return PsycoCompact_Slot(
-                    po, a, l, (int)CompileTime_Get(i->source)->value);
-            assert_nonneg(i);
-            return ctuple_item(po, a, l, i);
-        }
+        vinfo_t *item = psyco_item(po, a, i, LE_MSG_TUPLE_INDEX_RANGE);
+        if (item != PSYCO_ITEM_REAL)
+            return item;
     }
     size = psyco_get_field(po, a, FIX_size);
     if (size == NULL) {

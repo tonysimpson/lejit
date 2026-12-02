@@ -62,6 +62,13 @@ PsycoFloat_AS_DOUBLE(PsycoObject *po, vinfo_t *v)
     return psyco_get_const(po, v, FLOAT_ob_fval);
 }
 
+/* Run-time float x (consumed), a new reference a C function made for
+   this result alone (as PyFloat_FromDouble does), as a virtual float of
+   its double; the object is freed at once. x itself where the frame
+   doesn't own it alone. */
+EXTERNFN vinfo_t *
+PsycoFloat_TakeFresh(PsycoObject *po, vinfo_t *x);
+
 /* PyFloat_AsDouble's meta (pfloatobject.c): a new reference
    to the double, NULL on error */
 EXTERNFN vinfo_t *

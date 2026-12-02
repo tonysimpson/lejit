@@ -984,6 +984,10 @@ psyco_c_stack_leave(code_t *code, reg_t scratch, int nwords);
 #define ADD_O_I8(rm, o, i)                                       \
     OFFSET_ENCODING(false, true, 1, 0x83, 0, 0, 0, 0, 0, rm, o); \
     WRITE_8BIT(i)
+/* @asm: sub qword ptr [{rm}{o:d8}], {i:i8} */
+#define SUB_O8_I8(rm, o, i)                                      \
+    OFFSET_ENCODING(false, true, 1, 0x83, 0, 0, 0, 8, 5, rm, o); \
+    WRITE_8BIT(i)
 /* @asm: or qword ptr [{rm}{o}], {i:i8} */
 #define OR_O_I8(rm, o, i)                                        \
     OFFSET_ENCODING(false, true, 1, 0x83, 0, 0, 0, 0, 1, rm, o); \
@@ -2078,8 +2082,8 @@ le_patch_rel32(code_t *end, code_t *target)
 
 /* correct the stack pointer. With a condition live in the flags this must
    not touch them, so it is a LEA, as in Psyco. The words it grows by are
-   left as they are: for space written before anything can read it */
-#define STACK_MOVE(stack_correction)                                 \
+   left as they are. */
+#define STACK_CORRECTION(stack_correction)                           \
     do {                                                             \
         long _sc = (stack_correction); /* > 0 grows the stack */     \
         if (_sc != 0 && HAS_CCREG(po)) {                             \
@@ -2101,20 +2105,6 @@ le_patch_rel32(code_t *end, code_t *target)
                 ADD_R_I32(REG_X64_RSP, -_sc);                        \
             }                                                        \
         }                                                            \
-    } while (0)
-/* STACK_MOVE, but up to STACK_ZEROED bytes of growth are pushed zeros
-   (flags kept too): what lies below the stack pointer is often a block's
-   address, left by a call, which the compact heap's collector, scanning
-   the stack, would take for a holder */
-#define STACK_ZEROED 128
-#define STACK_CORRECTION(stack_correction)                        \
-    do {                                                          \
-        long _scz = (stack_correction); /* > 0 grows the stack */ \
-        if (_scz > 0 && _scz <= STACK_ZEROED && _scz % 8 == 0) {  \
-            for (; _scz > 0; _scz -= 8) PUSH_I8(0);               \
-        }                                                         \
-        else                                                      \
-            STACK_MOVE(_scz);                                     \
     } while (0)
 
 /* convenience macros */

@@ -5,27 +5,21 @@
 /* A compact instance (compact.c): an instance of a plain class kept in
    LeJIT's own heap instead of CPython's. 'head' is its layout, or, once
    made real, the real object with the low bit set, which the block holds a
-   reference to until it is forgotten (the low bit alone). Each slot holds
-   its value in the form its layout gives it (LE_SLOT_...). A real object
-   never refers to a compact one, so the heap is reachable only from
-   compiled code's registers and stack and from other compact instances.
-   The head also has LE_COMPACT_HELD while the frame that made it holds it
-   across a compiled call, and for good once a frame that didn't make it
-   has (Objects/pobject.c:PsycoInstance_Hold), kept
-   when it is made real: that, or a slot referring to it, keeps it, once
-   made real, from being forgotten while a frame is in such a call
-   (le_compact_forget). The flag is in the head's high half, so its low
-   half is the layout itself: compiled code compares it with the layout it
-   expects. 'meta' is le_compact_seq as it was made, shifted up
-   LE_COUNT_BITS, and how many slots of blocks refer to it, sticky at
-   LE_COUNT_MAX. Locals aren't counted: the compiler knows which hold it. */
+   reference to until it is freed. Each slot holds its value in the form
+   its layout gives it (LE_SLOT_...). A real object never refers to a
+   compact one, so the heap is reachable only from compiled code's
+   registers and stack, from LeJIT's own C, and from other compact
+   instances. 'meta' is the block's count: every reference to it, from a
+   slot or item of another block, a compiled frame that owns one
+   (Objects/pobject.c, the block's word as a run-time value of
+   le_block_type) or C code holding it, as an object's reference count is.
+   At zero it is freed (le_compact_free), in the order CPython's deallocs
+   would take it apart. */
 typedef struct {
     uintptr_t head;
     uintptr_t meta;
     uintptr_t slots[];
 } le_compact_t;
-#define LE_COUNT_BITS 16
-#define LE_COUNT_MAX (((uintptr_t)1 << LE_COUNT_BITS) - 1)
 #if ALL_CHECKS
 /* checked builds: 'meta' of block c, aborting where c was freed */
 EXTERNFN uintptr_t
@@ -34,8 +28,7 @@ le_verify_meta(le_compact_t *c);
 #else
 #define LE_COMPACT_META(c) ((c)->meta)
 #endif
-#define LE_COMPACT_COUNT(c) (LE_COMPACT_META(c) & LE_COUNT_MAX)
-#define LE_COMPACT_SEQ(c) (LE_COMPACT_META(c) >> LE_COUNT_BITS)
+#define LE_COMPACT_COUNT(c) LE_COMPACT_META(c)
 
 /* Checked builds (ALL_CHECKS) check a block at each place C code and
    compiled code touch it, and abort, naming the block, its layout and the
@@ -92,30 +85,32 @@ enum {
 
 /* A layout, made once for each class, number of slots, order and slot
    kinds, and kept for good, below 2 GB, so that its address fits in the
-   head's low half and in an instruction's 32 bits: the slots are the
-   class's (Objects/pobject.c:layout_slot), 'order' the order they were set
-   in, as CPython's instance dict keeps it: 0 for slot order, else the
-   slots packed 4 bits each, first set first; 'kinds' each slot's
-   LE_SLOT_... A store into an unset slot, or of another kind, gives the
-   block another layout (le_layout_store), found again from 'next', by
-   slot and kind stored (0 until first asked for); other blocks keep
-   theirs. 'container' says whether they are lists, sets (or frozensets)
-   or neither. 'reserved' is 1 where id() took the instance's address while it
-   was virtual, or its class's 'id_taken' was set as it was made: the word
-   after its slots then holds the placeholder at that address (idslots.c),
-   with its reference, until it is made real there, or 0 until id() takes
-   one (le_compact_address). 'id_taken' is 1 in every layout of a class
-   once id() was taken of one of its blocks made with none: compiled code
-   tests it as it makes a block. A
-   compact tuple's layout has 'tp' &PyTuple_Type and a slot for each item,
-   in order (Objects/pobject.c:tuple_compact); made real, it is a tuple of
-   those items. 'raw' is a block's size in words where no slot holds an
-   object and it is neither a list nor reserved, else 0: compiled code
-   frees such a block with nothing to walk. A block of a layout with 'ops'
-   (le_layout_words) is laid out by its own code, not in slots: its kinds
-   are unset and its slots only words, and 'ops' says what it holds, what
-   its last reference going does, and how it is made real. */
+   head's low half and in an instruction's 32 bits. It is the one
+   description of its blocks (le_storage_t): a fixed part of 'nslots'
+   words, each of the kind 'kinds' gives it (LE_SLOT_...), and, for some
+   types, a variable part of items in an array of its own. An instance's
+   slots are its class's (Objects/pobject.c:layout_slot), 'order' the
+   order they were set in, as CPython's instance dict keeps it: 0 for slot
+   order, else the slots packed 4 bits each, first set first. A store into
+   an unset slot, or of another kind, gives the block another layout
+   (le_layout_store), found again from 'next', by slot and kind stored (0
+   until first asked for); other blocks keep theirs. 'reserved' is 1 where
+   id() took the instance's address while it was virtual, or its class's
+   'id_taken' was set as it was made: the word after its slots then holds
+   the placeholder at that address (idslots.c), with its reference, until
+   it is made real there, or 0 until id() takes one (le_compact_address).
+   'id_taken' is 1 in every layout of a class once id() was taken of one
+   of its blocks made with none: compiled code tests it as it makes a
+   block. A compact tuple's layout has 'tp' &PyTuple_Type and a slot for
+   each item, in order (Objects/pobject.c:tuple_compact). 'raw' is a
+   block's size in words where it holds no reference (no object slot, no
+   variable part, not reserved), else 0: compiled code frees such a block
+   with nothing to walk. A block of a layout with 'ops' (le_layout_words)
+   is laid out by its own code, not in slots: its kinds are unset and its
+   slots only words, and 'ops' says what it holds, what its last reference
+   going does, and how it is made real. */
 typedef struct le_block_ops_s le_block_ops_t;
+typedef struct le_storage_s le_storage_t;
 typedef struct {
     PyTypeObject *tp;
     Py_ssize_t nslots;
@@ -124,14 +119,54 @@ typedef struct {
     uintptr_t raw;
     int32_t id_taken;
     unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
-    unsigned char container; /* LE_CONTAINER_... */
+    bool objects;  /* whether a slot of the fixed part is an object's */
+    uint32_t refs; /* the fixed part's object slots, bit s for slot s */
+    bool var_refs; /* whether its variable part's words are objects' */
+    int32_t nset;  /* how many of the fixed part's slots are set */
     uint32_t next[LE_LAYOUT_SLOTS_MAX][LE_SLOT_KINDS];
+    const le_storage_t *storage;
     const le_block_ops_t *ops;
 } le_layout_t;
 
-/* what a layout's blocks are, as the walks that free them need to know
-   at once */
-enum { LE_CONTAINER_NONE, LE_CONTAINER_LIST, LE_CONTAINER_SET };
+/* A run of a block's words: n from 'words', word i of kind kinds[i], or
+   every one of kind 'kind' where 'kinds' is NULL. 'times' is how many
+   items the one word of a repeat stands for, else 0. 'sparse': a word 0
+   is no part (a set's owners). */
+typedef struct {
+    uintptr_t *words;
+    const unsigned char *kinds;
+    Py_ssize_t n;
+    Py_ssize_t times;
+    int kind;
+    bool sparse;
+} le_run_t;
+
+/* The storage engine (compact.c): what a type's blocks are, beyond what
+   their layout says, for the walks shared by every layout: links for the
+   cycle finder, freeing in CPython's order, checks, and the real object
+   (the face). 'slots': the fixed part's slots are the object's parts
+   (instances, tuples), not the engine's own words (a list's size, a
+   set's table). 'backwards': CPython's dealloc lets go of the parts last
+   to first. 'var': what its variable part is (LE_VAR_...). face: the real
+   object of block c, empty, with room for its parts; NULL with an exception.
+   put: 'value', a reference, taken, given to the face as part i (a slot, or an
+   item); 0, or -1 with an exception. done: after every part is put. fill:
+   where the type fills its face its own way (a set: its table), in place of
+   put. check: what checked builds check beyond the words. */
+/* A variable part: none; a list's items (le_compact_list_t), in an
+   array or a repeat's one value; a set's owners (le_compact_set_t). */
+enum { LE_VAR_NONE, LE_VAR_ITEMS, LE_VAR_OWNERS };
+typedef struct le_fill_s le_fill_t;
+struct le_storage_s {
+    bool slots;
+    bool backwards;
+    unsigned char var;
+    PyObject *(*face)(le_compact_t *c, le_layout_t *l);
+    int (*put)(PyObject *face, Py_ssize_t i, PyObject *value);
+    void (*done)(PyObject *face);
+    int (*fill)(le_compact_t *c, PyObject *face, le_fill_t *f);
+    void (*check)(le_compact_t *c, le_layout_t *l, const char *op);
+};
 
 /* A compact list: a block of one of le_list_layouts, with its own item
    array, so the block never moves as it grows. Its layout's 'order' is
@@ -201,25 +236,14 @@ typedef struct {
 EXTERNVAR le_layout_t *le_list_layouts[LE_LIST_KINDS];
 
 #define LE_COMPACT_TAG 1
-#define LE_COMPACT_HELD ((uintptr_t)1 << 61)
-/* a block of a layout with ops (le_layout_words), made real or not: its
-   own code reads it after it is made real, so it keeps its real object's
-   reference until its count is zero and no local holds it */
-#define LE_COMPACT_OWN ((uintptr_t)1 << 62)
-#define LE_COMPACT_FLAGS (LE_COMPACT_HELD | LE_COMPACT_OWN)
-/* A head that is a layout keeps the block's place in its thread's list in
-   bits 32 to 60 (compact.c:unlist), so a freed block leaves it at once. */
+/* A head that is a layout keeps the block's place in the list of blocks
+   (le_compact_blocks) in bits 32 to 60, so a freed block leaves it at
+   once. */
+/* Bits 61 and 62 are the cycle finder's while it looks, when no other
+   code runs (compact.c:cycles_find). */
 #define LE_INDEX_SHIFT 32
 #define LE_INDEX_MASK ((((uintptr_t)1 << 29) - 1) << LE_INDEX_SHIFT)
 #define LE_COMPACT_INDEX(head) (((head) & LE_INDEX_MASK) >> LE_INDEX_SHIFT)
-/* the head's low half of a freed block, whose count bits hold its size
-   in words. Compiled code frees a block of raw slots by writing it there,
-   keeping the place above it, and putting the block on le_compact_pending
-   through its first slot; the next call into the heap takes it off the
-   list for reuse. */
-#define LE_COMPACT_TOMB ((uintptr_t)9)
-#define LE_IS_TOMB(head) ((uint32_t)(head) == LE_COMPACT_TOMB)
-EXTERNVAR void *le_compact_pending;
 /* What a block laid out by its own code does. refs: gives each reference
    the block holds to 'give', changing nothing, as the collector frees it
    (no Python may run). close: what CPython does as the object's last
@@ -249,44 +273,14 @@ struct le_block_ops_s {
    MemoryError. le_compact_new: a block of that layout, its slot words 0;
    NULL with a MemoryError. le_compact_real: the real object of a
    compact instance, made with every compact instance it reaches, a new
-   reference; NULL with an exception. le_compact_collect: frees the dead
-   compact instances, dropping the references they held (gc.collect() and
-   the gc functions that list objects call it first);
-   le_compact_collect_dead, those found dead by the last collection only.
-   le_compact_forget: the blocks made real drop their real objects, where
-   the frame calling it holds no compact instance, but those marked held,
-   and, while a frame is in a compiled call holding compact instances that
-   may refer to others (le_compact_link_holds), those that a slot refers
-   to. */
-/* How many frames, of every thread, are in a compiled call holding
-   compact instances across it, counted by compiled code around the call
-   (x64/iencoding.c:psyco_call_psyco). While any are, a collection that
-   might not see one of their stacks doesn't happen. */
-EXTERNVAR long le_compact_holds;
-/* Of those, how many may read a block through another's slot after the
-   call: all but frames that hold only lists of raw items they made
-   (pobject.c:PsycoInstance_HoldsLinks). */
-EXTERNVAR long le_compact_link_holds;
-
-/* How many blocks were ever made: each block's number is this once it
-   is made. A frame given no compact instance owns every block its thread
-   makes after its mark, this number read before its first: real objects
-   never refer to compact ones, and a frame can link a block only into
-   blocks it made or was given. So where it returns anything but a compact
-   instance, or leaves by an exception, they are dead, and
-   le_compact_region_free(mark) frees them, dropping what they held, as a
-   decref of their objects would at that return. A frame returning a
-   compact instance gives its mark with it instead
-   (pobject.c:PsycoRegion_Adopt). */
-EXTERNVAR uintptr_t le_compact_seq;
+   reference; NULL with an exception. le_compact_collect: the cycles of
+   blocks nothing else holds made real, for CPython's collector to free
+   (gc.collect() and the gc functions that list objects call it first).
+   le_compact_free: block c, its count zero, freed, with each block only
+   it held, as CPython's deallocs would take them apart: a made-real one's
+   real object let go. It may run Python, as a decref may. */
 EXTERNFN void
-le_compact_region_free(uintptr_t mark);
-#if ALL_CHECKS
-/* the collector scans [lo, hi) as roots from now on ('on'), or no more:
-   a stack segment while a test runs compiled code on it */
-EXTERNFN void
-le_compact_scan_range(char *lo, char *hi, bool on);
-#endif
+le_compact_free(le_compact_t *c);
 
 EXTERNFN le_layout_t *
 le_layout(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
@@ -313,17 +307,10 @@ le_compact_made_real(le_compact_t *c, PyObject *r);
 /* whether the blocks of type tp are of such layouts */
 EXTERNFN bool
 le_compact_type_own(PyTypeObject *tp);
-/* le_compact_drop: a word that held block c of such a layout, counted,
-   let go of it by C code where no compiled local can hold it: where that
-   was its last, it is closed and freed now, or its real object let go */
+/* le_compact_drop: a reference C code held to block c let go: where
+   that was its last, it is freed now (le_compact_free) */
 EXTERNFN void
 le_compact_drop(le_compact_t *c);
-/* le_compact_close_dropped: block c of such a layout, which compiled code
-   made, at count zero, that no local of the frame holds any more: closed
-   and freed now, or its real object let go, as le_compact_free_dropped
-   would */
-EXTERNFN void
-le_compact_close_dropped(le_compact_t *c);
 EXTERNFN uintptr_t
 le_compact_address(le_compact_t *c);
 EXTERNFN le_compact_t *
@@ -331,30 +318,27 @@ le_compact_new(le_layout_t *layout);
 /* What compiled code reads to make a block as le_compact_new does where
    one of its size is kept for reuse (x64/ipyencoding.c:psyco_compact_new):
    the kept blocks by size in words, chained through 'meta', their slots
-   0; and this thread's list, at le_compact_mine_at() from the thread
-   pointer (NULL until it has made a block), whose blocks, count and room
-   are words LE_THREAD_BLOCKS, LE_THREAD_NBLOCKS and LE_THREAD_CAP. */
+   anything; and the list of blocks not made real (le_compact_blocks).
+   The list is there so that the cycle finder finds every block: those
+   from 'young' on were made since the finder last looked, and 'at_whole'
+   were listed after it last looked at every block. A block freed or made
+   real leaves a hole (NULL), squeezed out when the finder looks or the
+   list is full. Blocks are made and freed only with the GIL held, so one
+   list serves every thread. */
 #define LE_FREE_SIZES 128
 EXTERNVAR le_compact_t *le_compact_free_blocks[LE_FREE_SIZES];
-EXTERNFN long
-le_compact_mine_at(void);
-#define LE_THREAD_BLOCKS 0
-#define LE_THREAD_NBLOCKS 8
-#define LE_THREAD_CAP 16
+typedef struct {
+    le_compact_t **blocks;
+    size_t nblocks;
+    size_t limit; /* where le_compact_new must be called */
+    size_t room;
+    size_t young;
+    size_t at_whole;
+    size_t holes;
+} le_block_list_t;
+EXTERNVAR le_block_list_t le_compact_blocks;
 EXTERNFN PyObject *
 le_compact_real(le_compact_t *c);
-/* le_compact_real for a compact instance compiled code holds and now
-   holds as the real object instead, where the frame holds no other value
-   that may be the same block: where it is neither held nor linked, nothing
-   can read it again, and it is forgotten at once, its reference given.
-   Where the frame holds no other compact instance at all ('alone'
-   LE_REAL_ALONE) and no frame holds any across a call, neither can any
-   block made real with it, and those are forgotten too; where it holds
-   only lists of raw items it made (LE_REAL_BUT_RAW_LISTS), which refer to
-   no block, those that aren't lists are. */
-enum { LE_REAL_ALONE = 1, LE_REAL_BUT_RAW_LISTS = 2 };
-EXTERNFN PyObject *
-le_compact_real_own(le_compact_t *c, long alone);
 EXTERNFN void
 le_compact_collect(void);
 
@@ -370,10 +354,7 @@ le_compact_collect(void);
    le_list_grown: the room that rule gives a list of 'size' items in
    'allocated' for 'newsize'. le_list_widen: list c's items made those of
    layout 'to', of a wider kind; 0, or -1 with a MemoryError.
-   le_list_item: item i of c, a new reference: a raw item boxed, a compact
-   one made real; NULL with an exception. le_list_as_tuple: PyList_AsTuple
-   of c, its items as le_list_item gives them, or of its real list where
-   C code made it real. le_compact_list_init sets
+   le_compact_list_init sets
    le_list_layouts, at start-up. le_list_sizeof: what sys.getsizeof gives
    for a compact list, the block and its item array. */
 EXTERNFN void
@@ -391,10 +372,6 @@ EXTERNFN Py_ssize_t
 le_list_grown(Py_ssize_t size, Py_ssize_t allocated, Py_ssize_t newsize);
 EXTERNFN int
 le_list_widen(le_compact_list_t *c, le_layout_t *to);
-EXTERNFN PyObject *
-le_list_item(le_compact_list_t *c, Py_ssize_t i);
-EXTERNFN PyObject *
-le_list_as_tuple(le_compact_list_t *c);
 EXTERNFN Py_ssize_t
 le_list_sizeof(le_compact_list_t *c);
 /* Builtins on compact lists, which run no Python but where they call
@@ -454,6 +431,8 @@ EXTERNFN int
 le_set_add(le_compact_set_t *c, uintptr_t key, Py_hash_t hash,
            uintptr_t owner);
 EXTERNFN int
+le_set_grow(le_compact_set_t *c);
+EXTERNFN int
 le_set_lookup(le_compact_set_t *c, uintptr_t key, Py_hash_t hash);
 EXTERNFN Py_hash_t
 le_long_hash(long v);
@@ -463,34 +442,25 @@ EXTERNFN le_compact_set_t *
 le_set_copy(le_compact_set_t *c, le_layout_t *layout);
 EXTERNFN Py_ssize_t
 le_set_sizeof(le_compact_set_t *c);
-/* le_tuple_item: item i of compact tuple c, a new reference: a raw value
-   boxed, a compact item made real; NULL with an exception */
+/* Items of a compact tuple or list c, read through its real object where
+   C code made it real. le_compact_length: how many it has.
+   le_compact_item: item i of them, a new reference: a raw item boxed, a
+   compact one made real; NULL with an exception. le_compact_as_tuple: a
+   new tuple of them, as PyList_AsTuple gives; NULL with an exception. */
+EXTERNFN Py_ssize_t
+le_compact_length(le_compact_t *c);
 EXTERNFN PyObject *
-le_tuple_item(le_compact_t *c, Py_ssize_t i);
-EXTERNFN void
-le_compact_forget(void);
-EXTERNFN void
-le_compact_collect_dead(void);
+le_compact_item(le_compact_t *c, Py_ssize_t i);
+EXTERNFN PyObject *
+le_compact_as_tuple(le_compact_t *c);
+/* whether func is one of the compact heap's pending calls */
 EXTERNFN bool
 le_compact_pending_is_own(int (*func)(void *));
 
 /* Counts. Anything that stores a word into a block's slot calls
    le_compact_link(new) and le_compact_unlink(old): each is a slot word, a
    block tagged (counted) or anything else (ignored). A block whose count
-   unlink takes to zero is listed, le_compact_nzero counting the list; the
-   next le_compact_free_dropped frees it where no local holds it.
-
-   le_compact_free_dropped is called by compiled code after an instruction
-   where locals holding blocks went (Objects/pobject.c:PsycoInstance_Flush),
-   or the list may have grown. 'words' holds 'ndropped' blocks whose last
-   local went, tagged where the frame didn't make them, then 'nlive', the
-   blocks its locals still hold. Each block dropped or listed that no slot
-   and no live local refers to, and that the frame made or that was made
-   after 'mark' (no caller holds it), is freed, with each block it alone
-   reached, and the references they held dropped, as CPython's decrefs
-   would at that instruction. */
-EXTERNVAR long le_compact_nzero;
-EXTERNVAR uintptr_t le_compact_zero_max;
+   unlink takes to zero is freed then (le_compact_free). */
 EXTERNFN void
 le_compact_link(uintptr_t w);
 /* le_compact_link of a block's word w, tagged */
@@ -499,13 +469,9 @@ le_compact_count(uintptr_t w)
 {
     le_compact_t *c = (le_compact_t *)(w - LE_COMPACT_TAG);
     LE_VERIFY(le_verify_word(w, "link"));
-    if (LE_COMPACT_COUNT(c) != LE_COUNT_MAX)
-        c->meta++;
+    c->meta++;
 }
 EXTERNFN void
 le_compact_unlink(uintptr_t w);
-EXTERNFN void
-le_compact_free_dropped(uintptr_t mark, long ndropped, long nlive,
-                        uintptr_t *words);
 
 #endif /* LE_COMPACT_H */

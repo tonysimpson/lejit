@@ -390,22 +390,14 @@ PsycoGen_Record(vinfo_t *v)
 DEFINEFN bool
 PsycoGenBlock_FromHeld(PsycoObject *po, vinfo_t *v, le_layout_t *layout)
 {
-    vinfo_t *rec, *w, *block;
-    bool ok;
+    vinfo_t *rec, *block;
     if (PsycoGenBlock_Check(v))
         return true;
-    /* the record keeps the run-time value, which owns nothing */
+    /* the record keeps the run-time value, which owns nothing: the
+       word's count is the block's word's now */
     rec = vinfo_new(remove_rtref(v->source));
     RTVINFO_MOVE(rec->source, rec);
-    w = integer_add_i(
-        po, rec, -(long)offsetof(le_compact_t, slots) + LE_COMPACT_TAG, true);
-    if (w == NULL) {
-        vinfo_decref(rec, po);
-        return false;
-    }
-    ok = PsycoCompact_Unlink(po, w);
-    block = ok ? integer_add_i(po, w, -LE_COMPACT_TAG, true) : NULL;
-    vinfo_decref(w, po);
+    block = integer_add_i(po, rec, -(long)offsetof(le_compact_t, slots), true);
     if (block == NULL) {
         vinfo_decref(rec, po);
         return false;

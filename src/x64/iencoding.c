@@ -799,20 +799,11 @@ run_time_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
     BEGIN_CODE
     NEED_CC();
     code = psyco_xmm_store(po, code);
-    /* no argument is in the transient registers yet */
-    if (flags & CfHoldCompact) {
-        MOV_R_I(REG_TRANSIENT_1, (long)&le_compact_holds);
-        INC_A(REG_TRANSIENT_1);
-    }
-    if (flags & CfHoldLinks) {
-        MOV_R_I(REG_TRANSIENT_1, (long)&le_compact_link_holds);
-        INC_A(REG_TRANSIENT_1);
-    }
     stackbase = po->stack_depth;
     po->stack_depth += total_output_array_size;
     /* every word of the arrays is written before it is read: an output
        array's by the callee, an input array's below */
-    STACK_MOVE(total_output_array_size);
+    STACK_CORRECTION(total_output_array_size);
     /* input arrays are filled now, before any argument register is set,
        their first words deepest; args[i] becomes the run-time source of
        the first. Empty items and the pad word are zeros, as nothing else
@@ -930,15 +921,6 @@ run_time_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
             MOV_R_R(REG_TRANSIENT_2, getreg(s));
     }
     END_CALL_I_OR_R(c_function, REG_TRANSIENT_2);
-    /* before the result is tested, so on every path out */
-    if (flags & CfHoldCompact) {
-        MOV_R_I(REG_TRANSIENT_2, (long)&le_compact_holds);
-        DEC_A(REG_TRANSIENT_2);
-    }
-    if (flags & CfHoldLinks) {
-        MOV_R_I(REG_TRANSIENT_2, (long)&le_compact_link_holds);
-        DEC_A(REG_TRANSIENT_2);
-    }
     END_CODE
     psyco_xmm_forget(po);
     if (po->pr.pending_map != NULL) {
@@ -993,7 +975,7 @@ vinfo_t *
 psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
                  Source argsources[], int argcount,
                  struct stack_frame_info_s *finfo, int through_c,
-                 vinfo_t *vfunc, int hold)
+                 vinfo_t *vfunc)
 {
     /* this is a simplified version of psyco_generic_call() which
         assumes Psyco's calling convention instead of the C's. */
@@ -1070,27 +1052,9 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     }
     po->stack_depth += stack_correction;
 
-    /* the flags are pushed (PUSH_CC) or dead, and the transient register
-       and RAX are free on both sides of the call */
-    if (hold & CfHoldCompact) {
-        MOV_R_I(REG_TRANSIENT_2, (long)&le_compact_holds);
-        INC_A(REG_TRANSIENT_2);
-    }
-    if (hold & CfHoldLinks) {
-        MOV_R_I(REG_TRANSIENT_2, (long)&le_compact_link_holds);
-        INC_A(REG_TRANSIENT_2);
-    }
     CALL_I_HERE(codebuf->codestart);
     finfo->ret_addr = code;
     LE_RELOC_SLOT_END(&finfo->ret_addr);
-    if (hold & CfHoldCompact) {
-        MOV_R_I(REG_TRANSIENT_2, (long)&le_compact_holds);
-        DEC_A(REG_TRANSIENT_2);
-    }
-    if (hold & CfHoldLinks) {
-        MOV_R_I(REG_TRANSIENT_2, (long)&le_compact_link_holds);
-        DEC_A(REG_TRANSIENT_2);
-    }
     /* psyco callees remove args :| */
     po->stack_depth = initial_stack_depth;
     RETURNED_FROM_SUBFUNCTION();
@@ -1131,6 +1095,47 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     return vresult;
 }
 
+#if LE_GEN_SEGMENTS
+DEFINEFN vinfo_t *
+psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue)
+{
+    int i;
+    bool ccflags;
+    code_t *lea_end;
+    Source s = vvalue->source;
+    BEGIN_CODE
+    ccflags = HAS_CCREG(po);
+    if (ccflags)
+        PUSH_CC();
+    code = xmm_spill_args(po, code, &s, 1);
+    for (i = 0; i < REG_TOTAL; i++)
+        if (REG_NUMBER(po, i) != NULL) {
+            PUSH_R(i);
+            psyco_inc_stackdepth(po);
+        }
+    LOAD_REG_FROM(s, REG_X64_RAX);
+    /* lea r11, [rip + to the place after the jump]: within this code,
+       which moves only as a whole */
+    REX_ENCODING(true, REG_X64_R11, 0, 0);
+    WRITE_1(0x8D);
+    MODRM_ENCODING(0, REG_X64_R11, 5);
+    WRITE_32BIT(0);
+    lea_end = code;
+    MOV_R_I(REG_X64_R10, (long)le_gen_seg_yield_code);
+    JMP_R(REG_X64_R10);
+    *(int32_t *)(lea_end - 4) = (int32_t)(code - lea_end);
+    for (i = REG_TOTAL - 1; i >= 0; i--)
+        if (REG_NUMBER(po, i) != NULL) {
+            POP_R(i);
+            psyco_dec_stackdepth(po);
+        }
+    if (ccflags)
+        POP_CC();
+    END_CODE
+    return run_time_result(po, CfReturnTypePtr);
+}
+#endif
+
 /* the word at run-time source 'src' pushed */
 #define PUSH_SOURCE(src)                                               \
     do {                                                               \
@@ -1156,7 +1161,8 @@ psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
     int stack_correction;
     long reg_pos[REG_TOTAL];
     Source sentry = ventry->source, sframe = vframe->source;
-    extra_assert(is_runtime(sentry) && is_runtime(sframe));
+    extra_assert((is_runtime(sentry) || is_compiletime(sentry)) &&
+                 is_runtime(sframe));
 
     po->pr.class_unchecked = 1; /* the callee may assign __class__ */
     po->pr.python_call = 1;
@@ -1201,7 +1207,10 @@ psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
         CODE_ROOM_IN_BLOCK();
     }
     /* every register is saved and still holds what it did */
-    if (RSOURCE_REG_IS_NONE(sentry)) {
+    if (is_compiletime(sentry)) {
+        CALL_I_HERE(CompileTime_Get(sentry)->value);
+    }
+    else if (RSOURCE_REG_IS_NONE(sentry)) {
         MOV_R_O(REG_X64_RAX, REG_X64_RSP,
                 STACK_POS_OFFSET(RSOURCE_STACK(sentry)));
         CALL_R_HERE(REG_X64_RAX);
@@ -1561,8 +1570,7 @@ psyco_rebind_local(PsycoObject *po, vinfo_t **slot, vinfo_t *v)
     END_CODE
     vinfo_xdecref(*slot, po);
     *slot = v;
-    /* an old part kept past the release (a compact block noted to free,
-       pobject.c:PsycoInstance_Dropped) moves to a register; the others
+    /* an old part kept past the release moves to a register; the others
        go as the release would have let them */
     for (i = 0; i < r.n; i++)
         if (r.old[i] != NULL && r.old[i]->refcount == 1) {
@@ -1582,21 +1590,6 @@ psyco_rebind_local(PsycoObject *po, vinfo_t **slot, vinfo_t *v)
     }
     END_CODE
     for (i = 0; i < r.n; i++) vinfo_xdecref(r.old[i], po);
-}
-
-DEFINEFN
-void
-psyco_stack_word_clear(PsycoObject *po, vinfo_t *vi)
-{
-    long at = RUNTIME_STACK(vi);
-    reg_t rg = RUNTIME_REG(vi);
-    BEGIN_CODE
-    if (at != RUNTIME_STACK_NONE && at <= po->stack_depth)
-        SAVE_IMMED_TO_EBP_BASE(0, at);
-    /* a C function called later saves it in its frame */
-    if (rg != REG_NONE && !REG_IS_XMM(rg) && callee_saved_reg_table[rg])
-        MOV_R_I(rg, 0);
-    END_CODE
 }
 
 DEFINEFN
@@ -1706,18 +1699,6 @@ psyco_double_in(PsycoObject *po, vinfo_t *vbase, long offset)
 
 DEFINEFN
 condition_code_t
-psyco_note_looked(PsycoObject *po)
-{
-    BEGIN_CODE
-    NEED_CC();
-    TEST_I8_BO(REG_X64_RSP, STACK_POS_OFFSET(INITIAL_STACK_DEPTH) + 7,
-               (int)(LE_NOTE_LOOKED >> 56));
-    END_CODE
-    return CC_NE;
-}
-
-DEFINEFN
-condition_code_t
 psyco_int16_nonzero_in(PsycoObject *po, vinfo_t *vbase, long offset)
 {
     BEGIN_CODE
@@ -1780,11 +1761,11 @@ DEFINEVAR const reg_t psyco_vret_regs[LE_VRET_PARTS] = {
 #define VR_CONST 1   /* value, and the constant's SkFlag... */
 #define VR_PART 2    /* part number, VR_OBJ | VR_NONNEG */
 #define VR_VIRTUAL 3 /* source_virtual_t, item count */
-/* last, after the value: the part holding the returning frame's mark,
-   given with a compact instance (Objects/pobject.c:PsycoRegion_Adopt) */
-#define VR_MARK 4
-#define VR_OBJ 1 /* the part is an object; the caller owns it */
+#define VR_OBJ 1     /* the part is an object; the caller owns it */
 #define VR_NONNEG 2
+/* with VR_OBJ: the part is a compact block's word, whose count the
+   caller owns (compact.h:le_block_type) */
+#define VR_BLOCK 4
 /* how many patterns a call site compiles before it makes the rest real */
 #define VR_SITE_PATTERNS 4
 
@@ -1798,8 +1779,7 @@ typedef struct {
        tuple its items, each a part number or ~ a static object */
     int fast, nfast;
     long fastitems[LE_VRET_PARTS];
-    bool compact;  /* it holds a compact instance */
-    int mark_part; /* VR_MARK's part, or -1 */
+    bool compact; /* it holds a compact instance */
 } vret_shape_t;
 #define VRF_NONE 0
 #define VRF_LONG 1 /* fastitems[0] the part holding the value */
@@ -1954,6 +1934,19 @@ vr_walk(struct vr_walk *w, vinfo_t *vi, bool obj, int level)
                 long mask = sv->pyobject_mask;
                 bool o = i < LONG_BIT - 1 ? (mask >> i) & 1 : mask < 0;
                 vinfo_t *item = vi->array->items[i];
+                if (compact && i == iCOMPACT_BLOCK) {
+                    if (!is_runtime(item->source))
+                        return false;
+                    if (!vr_part(
+                            w, item,
+                            VR_OBJ | VR_BLOCK |
+                                (is_rtnonneg(item->source) ? VR_NONNEG : 0)))
+                        return false;
+                    continue;
+                }
+                /* a borrowed block is owned before it is returned */
+                if (compact && i == iCOMPACT_LENDER && item != NULL)
+                    return false;
                 /* a compact instance's known class, a heap type: the
                    callee's code keeps it alive while it returns it, and
                    the caller's code its own reference */
@@ -2084,8 +2077,6 @@ vr_intern(struct vr_walk *w)
         memcpy(sh->pflags, w->pflags, sizeof(sh->pflags));
         sh->made = vr_made(sh->items, &k, parts);
         sh->compact = w->compact;
-        sh->mark_part =
-            k < w->count && w->items[k] == VR_MARK ? (int)w->items[k + 1] : -1;
         vr_fast(sh);
         for (j = 0; j < LE_VRET_PARTS; j++) vinfo_xdecref(parts[j], NULL);
         pattern = vret_count;
@@ -2114,26 +2105,9 @@ psyco_vret_prepare(PsycoObject *po, vinfo_t *retval)
     }
     else if (!vr_walk(&w, retval, true, 0) || w.nvirtuals == 0)
         return 0;
-    if (w.compact) {
-        /* the blocks made under this frame live on in the caller's
-           region, which takes this frame's mark */
-        vinfo_t *mark = PsycoRegion_Mark(po);
-        if (mark != NULL) {
-            int k = w.nparts;
-            if (k == LE_VRET_PARTS)
-                return 0;
-            w.parts[k] = mark;
-            w.pflags[k] = 0;
-            w.nparts++;
-            if (!vr_add(&w, VR_MARK, k, 0))
-                return 0;
-        }
-    }
     pattern = vr_intern(&w);
     if (pattern == 0)
         return 0;
-    if (!w.compact && !PsycoRegion_Free(po))
-        return -1;
     BEGIN_CODE
     if (psyco_xmm_live(po))
         XMM_SPILL();
@@ -2209,11 +2183,10 @@ psyco_vret_box(long pattern, long *parts)
     }
     o = direct_xobj_vinfo(sh->made, (char *)(parts - 1));
     for (j = 0; j < sh->nparts; j++)
-        if (sh->pflags[j] & VR_OBJ)
+        if (sh->pflags[j] & VR_BLOCK)
+            le_compact_drop((le_compact_t *)parts[j]);
+        else if (sh->pflags[j] & VR_OBJ)
             Py_DECREF((PyObject *)parts[j]);
-    /* C gets the real object: the returning frame's blocks are dead */
-    if (sh->mark_part >= 0)
-        le_compact_region_free((uintptr_t)parts[sh->mark_part]);
     return o;
 }
 
@@ -2240,6 +2213,8 @@ vr_received_value(PsycoObject *po, const long *items, int *k, vinfo_t **parts)
                 END_CODE
                 parts[value] = new_rtvinfo(po, rg, (extra & VR_OBJ) != 0,
                                            (extra & VR_NONNEG) != 0);
+                if (extra & VR_BLOCK)
+                    PsycoCompact_Owned(po, parts[value]);
             }
             else
                 vinfo_incref(parts[value]);
@@ -2309,14 +2284,6 @@ vret_received(PsycoObject *po, int through_c)
         vresult = vr_received_value(po, sh->items, &i, parts);
         if (sh->compact)
             po->pr.instances = 1;
-        if (sh->mark_part >= 0) {
-            reg_t rg;
-            BEGIN_CODE
-            NEED_FREE_REG(rg);
-            MOV_R_R(rg, psyco_vret_regs[sh->mark_part]);
-            END_CODE
-            PsycoRegion_Adopt(po, new_rtvinfo(po, rg, false, true));
-        }
     }
     if (!psyco_leave_recursive_call(po, through_c)) {
         vinfo_decref(vresult, po);

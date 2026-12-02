@@ -1065,7 +1065,6 @@ slot_locals(stack_frame_info_t **slot, PyCodeObject *co, PyObject **values,
     const long *pregs;
     char *data;
     vinfo_t **vis;
-    bool note = false, looked = false;
     int i, n = n_locals_plus(co);
     map = slot_call_map(slot, regs, &pregs, &inl);
     if (map == NULL)
@@ -1079,8 +1078,6 @@ slot_locals(stack_frame_info_t **slot, PyCodeObject *co, PyObject **values,
             return false;
         map = in->own_locals;
     }
-    /* a note in the slot, for the call the frame is in */
-    note = !own && slot_note_map(slot) == map;
     if (map->nvalues != n)
         return false;
     data = (char *)slot - map->below;
@@ -1088,19 +1085,7 @@ slot_locals(stack_frame_info_t **slot, PyCodeObject *co, PyObject **values,
     if (vis == NULL)
         return false;
     p = map->items;
-    for (i = 0; i < n; i++) {
-        vis[i] = lm_vinfo(&p, pregs, map->below);
-        looked |= PsycoInstance_DirectHold(vis[i], data);
-    }
-    /* every block marked before any is made real, so that making one real
-       can't forget another the frame holds; one the frame holds only on its
-       value stack, which this read doesn't give, is kept as a slot refers
-       to it (compact.c:le_compact_forget). The frame's code takes up after its
-       call those made real, and the count (codegen.c:generic_call). */
-    if (looked && note && map->lazy && ((long)*slot & LE_NOTE_LOOKED) == 0) {
-        *slot = (stack_frame_info_t *)((long)*slot | LE_NOTE_LOOKED);
-        le_compact_link_holds++;
-    }
+    for (i = 0; i < n; i++) vis[i] = lm_vinfo(&p, pregs, map->below);
     PyErr_Fetch(&t, &val, &tb);
     for (i = 0; i < n; i++) {
         vinfo_t *vi = vis[i];
@@ -1988,6 +1973,21 @@ walked_find(stack_frame_info_t **own, FrameRuntime **in)
                 hi = mid - 1;
         }
     }
+#if LE_GEN_SEGMENTS
+    /* a walk through generators' segments goes down no one stack */
+    for (fr = frame_runs; fr != NULL; fr = fr->next) {
+        struct walked_calls_s *w = fr->walked;
+        size_t i;
+        if (w == NULL || w == &walked_once)
+            continue;
+        for (i = 1; i < w->n; i++)
+            if (w->calls[i].own == own && w->calls[i].seen) {
+                if (in != NULL)
+                    *in = fr;
+                return &w->calls[i];
+            }
+    }
+#endif
     return NULL;
 }
 
@@ -2037,6 +2037,13 @@ return_address(stack_frame_info_t **own, stack_frame_info_t *rec)
     walked_call_t *w = walked_call(own);
     bool barrier = w != NULL && w->ret != NULL;
     code_t *want = barrier ? psyco_return_barrier : rec->ret_addr;
+#if LE_GEN_SEGMENTS
+    le_gen_seg_t *seg = le_gen_seg_at(own);
+    if (seg != NULL) {
+        p = (code_t **)seg->consumer_sp;
+        return *p == want ? p : NULL;
+    }
+#endif
     if (in != NULL)
         below = in->ret_below;
     else if (note != NULL)
@@ -2096,6 +2103,22 @@ walked_watch(struct walked_calls_s *w, size_t k)
         return;
     if (slot_record(c->own) == NULL)
         return;
+#if LE_GEN_SEGMENTS
+    {
+        le_gen_seg_t *seg = le_gen_seg_at(c->own);
+        if (seg != NULL) {
+            q = (code_t **)seg->consumer_sp;
+            if (a == NULL && *q == rec->ret_addr) {
+                *q = psyco_return_barrier;
+                c->ret = rec->ret_addr;
+            }
+            c->seen = a != NULL || c->ret != NULL;
+            if (c->seen)
+                walked_seen++;
+            return;
+        }
+    }
+#endif
     /* every copy a move left in its frame, above its callee's slot, beside
        a kept frame's barrier: the call returns from one of them */
     lo = (code_t **)psyco_next_stack_frame(c->own) + 1;
@@ -3039,8 +3062,16 @@ code_t *
 psyco_activation_returned(long *sp)
 {
     FrameRuntime *walked;
-    code_t *ret = walked_returned((stack_frame_info_t **)(sp + 1), &walked);
-    activation_t *a = act_find((stack_frame_info_t **)(sp + 1));
+    stack_frame_info_t **own = (stack_frame_info_t **)(sp + 1);
+    code_t *ret;
+    activation_t *a;
+#if LE_GEN_SEGMENTS
+    /* a body on a generator's segment (psyco_next_stack_frame) */
+    if ((sp[1] & 3) == 2)
+        own = (stack_frame_info_t **)(sp[1] - 2);
+#endif
+    ret = walked_returned(own, &walked);
+    a = act_find(own);
     PyFrameObject *f;
     PyObject *t, *v, *tb, **keep;
     int gen, nkeep;
@@ -3070,7 +3101,7 @@ psyco_activation_returned(long *sp)
             f->f_back = activation_caller(a);
         PyErr_Clear();
         PyErr_Restore(t, v, tb);
-        a = act_find((stack_frame_info_t **)(sp + 1));
+        a = act_find(own);
     }
     /* left at the return it took, as ceval leaves it */
     if (!gen && !a->resumed && f->f_trace == NULL &&
@@ -4713,19 +4744,8 @@ psyco_innermost_frame(PyCodeObject *co, PyObject *globals, PyObject **word,
     return f;
 }
 
-/* a block a compiled frame holds, marked held (*looked set), or made
-   real */
-static int
-visit_compact_hold(void *value, int form, int owned, void *looked)
-{
-    (void)owned;
-    if (form == LE_FORM_COMPACT) {
-        ((le_compact_t *)value)->head |= LE_COMPACT_HELD;
-        *(bool *)looked = true;
-    }
-    return 0;
-}
-
+/* a block a compiled frame holds made real; the frame's code finds it
+   so at its next head check */
 static int
 visit_compact_real(void *value, int form, int owned, void *unused)
 {
@@ -4736,30 +4756,11 @@ visit_compact_real(void *value, int form, int owned, void *unused)
     return 0;
 }
 
-/* a frame's blocks marked held, as slot_locals marks them, and the note
-   of a frame that holds them unmarked told so */
-static int
-frame_hold_each(stack_frame_info_t **slot, struct locals_map_s *map,
-                stack_frame_info_t *inl, const long *regs, void *unused)
-{
-    bool looked = false;
-    psyco_frame_visit(slot, map, inl, regs, visit_compact_hold, &looked);
-    if (looked && map->lazy && slot_note_map(slot) == map &&
-        ((long)*slot & LE_NOTE_LOOKED) == 0) {
-        *slot = (stack_frame_info_t *)((long)*slot | LE_NOTE_LOOKED);
-        le_compact_link_holds++;
-    }
-    return 0;
-}
-
-/* Every block marked before any is made real, so that making one real
-   can't forget another a frame holds (compact.c:le_compact_forget). */
 DEFINEFN void
 psyco_frames_compact_real(void)
 {
     PyObject *t, *val, *tb;
     PyErr_Fetch(&t, &val, &tb);
-    frames_each(frame_hold_each, NULL);
     psyco_frames_visit(visit_compact_real, NULL);
     PyErr_Clear();
     PyErr_Restore(t, val, tb);

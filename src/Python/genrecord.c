@@ -26,6 +26,7 @@
 #include "../mechanisms/frames.h"
 #include "../mechanisms/store_gc.h"
 #include "pyruntime.h"
+#include "../segments.h"
 
 PyAPI_FUNC(PyObject *)
     _PyErr_FormatFromCause(PyObject *exception, const char *format, ...);
@@ -160,6 +161,51 @@ le_gen_block_new(PyObject *func, long start, long nstack, le_layout_t *layout)
         le_frame_word_put(le_record_frame(r), co->co_nlocalsplus + i, NULL);
     le_gen_frame_set_depth(le_record_frame(r), (int)nstack);
     return c;
+}
+
+DEFINEFN uintptr_t *
+le_gen_record_template(PyCodeObject *co, long start, long nstack,
+                       size_t *nwords, long at[4], bool *code_ref)
+{
+    size_t n = (record_size(co) + sizeof(uintptr_t) - 1) / sizeof(uintptr_t);
+    uintptr_t *w = PyMem_Calloc(n, sizeof(uintptr_t));
+    PyFunctionObject func;
+    Py_ssize_t refs = Py_REFCNT(co);
+    le_gen_record_t *r = (le_gen_record_t *)w;
+    le_frame_t *f;
+    long i;
+    if (w == NULL) {
+        PyErr_NoMemory();
+        return NULL;
+    }
+    /* a function of no globals or builtins, whose own words are cleared
+       below */
+    memset(&func, 0, sizeof func);
+    Py_SET_TYPE((PyObject *)&func, &PyFunction_Type);
+    Py_SET_REFCNT((PyObject *)&func, 1 << 20);
+    func.func_code = (PyObject *)co;
+    ((PyObject *)r)->ob_type = &le_gen_record_type;
+    ((PyObject *)r)->ob_refcnt = RECORD_REFS;
+    r->gi_frame_state = FRAME_CREATED;
+    f = le_record_frame(r);
+    le_frame_init_gen(f, &func, (int)start, LE_FRAME_OWNED_BY_RECORD);
+    for (i = 0; i < nstack; i++)
+        le_frame_word_put(f, co->co_nlocalsplus + i, NULL);
+    le_gen_frame_set_depth(f, (int)nstack);
+    *code_ref = Py_REFCNT(co) != refs;
+    if (*code_ref)
+        Py_DECREF(co);
+    at[0] = (long)((char *)&f->LE_FRAME_CODE_WORD - (char *)r);
+#if LE_HAS_FRAME_STACKREFS || LE_HAS_FRAME_FUNCOBJ
+    at[1] = (long)((char *)&f->f_funcobj - (char *)r);
+#else
+    at[1] = (long)((char *)&f->f_func - (char *)r);
+#endif
+    at[2] = (long)((char *)&f->f_globals - (char *)r);
+    at[3] = (long)((char *)&f->f_builtins - (char *)r);
+    for (i = 1; i < 4; i++) memset((char *)r + at[i], 0, sizeof(uintptr_t));
+    *nwords = n;
+    return w;
 }
 
 /* the instructions before RETURN_GENERATOR: MAKE_CELL, COPY_FREE_VARS */
@@ -381,6 +427,10 @@ record_face(le_gen_record_t *r, PyFunctionObject *func)
 {
     le_frame_t *f = le_record_frame(r);
     PyGenObject *gen;
+#if LE_GEN_SEGMENTS
+    if (r->gi_origin_or_finalizer != NULL) /* it may hold a segment */
+        le_gen_seg_spill((PyObject *)r);
+#endif
     if (r->gi_frame_state < FRAME_CLEARED) {
         LE_STAT(le_stat_gen_records[1]++);
         return face_of(r, frame_func(f), r->gi_frame_state);
@@ -505,6 +555,10 @@ record_close(le_gen_record_t *r)
 {
     le_frame_t *f = le_record_frame(r);
     PyObject *code;
+#if LE_GEN_SEGMENTS
+    if (r->gi_origin_or_finalizer != NULL) /* it may hold a segment */
+        le_gen_seg_spill((PyObject *)r);
+#endif
     if (r->gi_frame_state == FRAME_CREATED) {
         r->gi_frame_state = FRAME_CLEARED;
         le_frame_clear(f);
@@ -863,15 +917,9 @@ le_gen_record_take(PyObject *rec)
     PyObject *gen = le_gen_record_real(rec);
     if (gen == NULL)
         return NULL;
-    /* the word's link goes with it; where it was the last, nothing reads
-       the block again, and its reference to the face goes too */
-    if (LE_COMPACT_COUNT(c) != LE_COUNT_MAX && LE_COMPACT_COUNT(c) != 0)
-        c->meta--;
-    if (LE_COMPACT_COUNT(c) == 0 && !(c->head & LE_COMPACT_HELD) &&
-        (PyObject *)LE_COMPACT_POINTER(c->head) == gen) {
-        c->head = LE_COMPACT_TAG;
-        Py_DECREF(gen);
-    }
+    /* the word's link goes with it; where it was the last, the block is
+       freed, and its reference to the face goes too */
+    le_compact_drop(c);
     return gen;
 }
 

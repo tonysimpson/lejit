@@ -26,6 +26,19 @@ le_gen_block_layout(PyCodeObject *co);
    a compact instance. NULL with an exception. */
 EXTERNFN le_compact_t *
 le_gen_block_new(PyObject *func, long start, long nstack, le_layout_t *layout);
+#if LE_HAS_INTERPRETER_FRAME
+/* The words le_gen_block_new puts in a new record of the code 'co' (the
+   block's slots), '*nwords' of them, for the compiler to store inline:
+   all but the frame's function, globals and builtins, which are 0, and
+   whose offsets in the record are at[1], at[2] and at[3]. The frame's
+   code is at at[0], as the code's word without the reference the frame
+   holds, which it takes where '*code_ref'. A word that points into the
+   words themselves stands for that place in the record. Freed with
+   PyMem_Free; NULL with an exception. */
+EXTERNFN uintptr_t *
+le_gen_record_template(PyCodeObject *co, long start, long nstack,
+                       size_t *nwords, long at[4], bool *code_ref);
+#endif
 /* frame 'f' cleared as CPython clears a frame that ends, but its code,
    which the caller lets go: a frame object that outlives it takes it;
    else its locals go, then its function (a record's frame, as a
