@@ -1361,6 +1361,118 @@ stand_for_call(PyFrameObject *f, stack_frame_info_t **own, PyObject **word)
     stand_in_word(f, word != NULL ? word : slot_word(own, le_pyframe_code(f)));
 }
 
+#ifdef PyFrameLocalsProxy_Check
+/* PEP 667's frame-locals proxy reads the live frame, so reading through it
+   keeps nothing alive. A read through it (view_begin, view_end) writes
+   the locals into the frame object's words as any read does, and the
+   words are put back as they were when the outermost such read ends: the
+   next read reads the compiled frame again. A word changed since, by a
+   later write that isn't this read's, is left. A frame written through
+   the proxy keeps its words (view_keep): they are then the frame's. */
+typedef struct {
+    PyFrameObject *frame;
+    PyObject **before; /* the words before the first write, owned */
+    PyObject **after;  /* those the last write left, borrowed */
+    int n;
+    bool kept;
+} view_read_t;
+static view_read_t *view_reads;
+static int view_nreads, view_size, view_depth;
+
+static void
+view_begin(void)
+{
+    view_depth++;
+}
+
+static view_read_t *
+view_read_of(PyFrameObject *f)
+{
+    int i;
+    for (i = 0; i < view_nreads; i++)
+        if (view_reads[i].frame == f)
+            return &view_reads[i];
+    return NULL;
+}
+
+/* f's words are about to be written by a read through the proxy: what
+   they hold now is kept to be put back, if this read hasn't already */
+static view_read_t *
+view_save(PyFrameObject *f, int n)
+{
+    view_read_t *r;
+    le_frame_t *frame = le_frame_of(f);
+    int i;
+    if (view_depth == 0)
+        return NULL;
+    if ((r = view_read_of(f)) != NULL)
+        return r->kept ? NULL : r;
+    if (view_nreads == view_size) {
+        int size = view_size * 2 + 4;
+        view_read_t *more =
+            PyMem_Realloc(view_reads, size * sizeof(view_read_t));
+        if (more == NULL)
+            return NULL;
+        view_reads = more;
+        view_size = size;
+    }
+    r = &view_reads[view_nreads];
+    r->before = PyMem_Malloc(2 * n * sizeof(PyObject *) + 1);
+    if (r->before == NULL)
+        return NULL;
+    r->after = r->before + n;
+    for (i = 0; i < n; i++) {
+        r->before[i] = LE_FRAME_WORD(frame, i);
+        Py_XINCREF(r->before[i]);
+    }
+    Py_INCREF(f);
+    r->frame = f;
+    r->n = n;
+    r->kept = false;
+    view_nreads++;
+    return r;
+}
+
+/* the read through the proxy now running writes into f's locals */
+static void
+view_keep(PyFrameObject *f)
+{
+    view_read_t *r = view_read_of(f);
+    if (r != NULL)
+        r->kept = true;
+}
+
+static void
+view_end(void)
+{
+    view_read_t *reads = view_reads;
+    int i, k, n = view_nreads;
+    if (--view_depth > 0)
+        return;
+    view_reads = NULL;
+    view_nreads = view_size = 0;
+    /* every word put back before any goes, as that may run Python */
+    for (i = 0; i < n; i++) {
+        view_read_t *r = &reads[i];
+        le_frame_t *frame = le_frame_of(r->frame);
+        if (r->kept)
+            continue;
+        for (k = 0; k < r->n; k++)
+            if (LE_FRAME_WORD(frame, k) == r->after[k]) {
+                PyObject *now = le_frame_word_take(frame, k);
+                le_frame_word_put(frame, k, r->before[k]);
+                r->before[k] = now;
+            }
+    }
+    for (i = 0; i < n; i++) {
+        for (k = 0; k < reads[i].n; k++) Py_XDECREF(reads[i].before[k]);
+        PyMem_Free(reads[i].before);
+        Py_DECREF(reads[i].frame);
+    }
+    PyMem_Free(reads);
+}
+#endif
+
 /* f's locals now, from the compiled frame whose slot is 'slot', if it
    says (slot_locals): an unknown cell or free variable is left as it is */
 static void
@@ -1371,10 +1483,18 @@ locals_from_slot(PyFrameObject *f, stack_frame_info_t **slot, int own)
     if (values == NULL)
         return;
     if (slot_locals(slot, le_pyframe_code(f), values, own)) {
+#ifdef PyFrameLocalsProxy_Check
+        view_read_t *r = view_save(f, n);
+#endif
         for (i = le_code_nlocals(le_pyframe_code(f)); i < n; i++)
             if (values[i] == NULL)
                 values[i] = LE_LOCAL_UNKNOWN;
         psyco_frame_write_locals(f, 0, values, n);
+#ifdef PyFrameLocalsProxy_Check
+        if (r != NULL)
+            for (i = 0; i < n; i++)
+                r->after[i] = LE_FRAME_WORD(le_frame_of(f), i);
+#endif
         for (i = 0; i < n; i++)
             if (values[i] != LE_LOCAL_UNKNOWN)
                 Py_XDECREF(values[i]);
@@ -4029,7 +4149,8 @@ view_sync(PyFrameObject *f, int what)
 
 #ifdef PyFrameLocalsProxy_Check
 /* PEP 667's frame-locals proxy reads and writes the frame object's locals
-   directly. Each use brings them up to date first. A write makes them the
+   directly. Each use brings them up to date first, and puts them back
+   after unless it wrote (view_begin, view_end). A write makes them the
    compiled frame's (exposed): they are left to the proxy from then on, and
    the compiled frame goes on in ceval with them at its next resume test,
    which follows the instruction (pycompiler.c:resume_if_tracing). A frame
@@ -4042,6 +4163,8 @@ expose(PyFrameObject *f, int write)
     if (exposed != NULL && *exposed)
         return;
     view_sync(f, VIEW_LOCALS);
+    if (write)
+        view_keep(f);
     if (write && exposed != NULL) {
         *exposed = 1;
         psyco_frames_exposed++;
@@ -4282,8 +4405,16 @@ static PyGetSetDef *locals_cpython;
 static PyObject *
 frame_get_locals(PyFrameObject *frame, void *closure)
 {
+    PyObject *locals;
+#ifdef PyFrameLocalsProxy_Check
+    view_begin();
+#endif
     view_sync(frame, VIEW_LOCALS);
-    return locals_cpython->get((PyObject *)frame, locals_cpython->closure);
+    locals = locals_cpython->get((PyObject *)frame, locals_cpython->closure);
+#ifdef PyFrameLocalsProxy_Check
+    view_end();
+#endif
+    return locals;
 }
 
 static PyGetSetDef locals_getset = {NULL, (getter)frame_get_locals};
@@ -5654,62 +5785,67 @@ static struct {
     objobjargproc mp_ass_subscript;
 } proxy_slots;
 
+/* each exposes its frames ('exposes') and runs CPython's ('call') as one
+   read (view_begin, view_end) */
+#define PROXY_CALL(type, exposes, call) \
+    do {                                \
+        type result;                    \
+        view_begin();                   \
+        exposes;                        \
+        result = call;                  \
+        view_end();                     \
+        return result;                  \
+    } while (0)
+
 static PyObject *
 proxy_repr(PyObject *self)
 {
-    expose_proxy(self, 0);
-    return proxy_slots.tp_repr(self);
+    PROXY_CALL(PyObject *, expose_proxy(self, 0), proxy_slots.tp_repr(self));
 }
 static PyObject *
 proxy_richcompare(PyObject *self, PyObject *other, int op)
 {
-    expose_proxy(self, 0);
-    expose_proxy(other, 0);
-    return proxy_slots.tp_richcompare(self, other, op);
+    PROXY_CALL(PyObject *, (expose_proxy(self, 0), expose_proxy(other, 0)),
+               proxy_slots.tp_richcompare(self, other, op));
 }
 static PyObject *
 proxy_iter(PyObject *self)
 {
-    expose_proxy(self, 0);
-    return proxy_slots.tp_iter(self);
+    PROXY_CALL(PyObject *, expose_proxy(self, 0), proxy_slots.tp_iter(self));
 }
 static PyObject *
 proxy_or(PyObject *a, PyObject *b)
 {
-    expose_proxy(a, 0);
-    expose_proxy(b, 0);
-    return proxy_slots.nb_or(a, b);
+    PROXY_CALL(PyObject *, (expose_proxy(a, 0), expose_proxy(b, 0)),
+               proxy_slots.nb_or(a, b));
 }
 static PyObject *
 proxy_inplace_or(PyObject *a, PyObject *b)
 {
-    expose_proxy(a, 1);
-    expose_proxy(b, 0);
-    return proxy_slots.nb_inplace_or(a, b);
+    PROXY_CALL(PyObject *, (expose_proxy(a, 1), expose_proxy(b, 0)),
+               proxy_slots.nb_inplace_or(a, b));
 }
 static int
 proxy_contains(PyObject *self, PyObject *key)
 {
-    expose_proxy(self, 0);
-    return proxy_slots.sq_contains(self, key);
+    PROXY_CALL(int, expose_proxy(self, 0), proxy_slots.sq_contains(self, key));
 }
 static Py_ssize_t
 proxy_length(PyObject *self)
 {
-    expose_proxy(self, 0);
-    return proxy_slots.mp_length(self);
+    PROXY_CALL(Py_ssize_t, expose_proxy(self, 0), proxy_slots.mp_length(self));
 }
 static PyObject *
 proxy_subscript(PyObject *self, PyObject *key)
 {
-    expose_proxy(self, 0);
-    return proxy_slots.mp_subscript(self, key);
+    PROXY_CALL(PyObject *, expose_proxy(self, 0),
+               proxy_slots.mp_subscript(self, key));
 }
 static int
 proxy_ass_subscript(PyObject *self, PyObject *key, PyObject *v)
 {
-    expose_proxy(self, 1);
-    return proxy_slots.mp_ass_subscript(self, key, v);
+    PROXY_CALL(int, expose_proxy(self, 1),
+               proxy_slots.mp_ass_subscript(self, key, v));
 }
 
 /* the methods: one wrapper per entry, for METH_O, METH_NOARGS and plain
@@ -5718,18 +5854,18 @@ proxy_ass_subscript(PyObject *self, PyObject *key, PyObject *v)
 #define PROXY_METHODS 16
 static PyCFunction proxy_methods[PROXY_METHODS];
 static int proxy_writes[PROXY_METHODS];
-#define PROXY_METHOD(i)                                                       \
-    static PyObject *proxy_meth_##i(PyObject *self, PyObject *arg)            \
-    {                                                                         \
-        expose_proxy(self, proxy_writes[i]);                                  \
-        return proxy_methods[i](self, arg);                                   \
-    }                                                                         \
-    static PyObject *proxy_fast_##i(PyObject *self, PyObject *const *args,    \
-                                    Py_ssize_t n)                             \
-    {                                                                         \
-        expose_proxy(self, proxy_writes[i]);                                  \
-        return ((_PyCFunctionFast)(void (*)(void))proxy_methods[i])(self,     \
-                                                                    args, n); \
+#define PROXY_METHOD(i)                                                    \
+    static PyObject *proxy_meth_##i(PyObject *self, PyObject *arg)         \
+    {                                                                      \
+        PROXY_CALL(PyObject *, expose_proxy(self, proxy_writes[i]),        \
+                   proxy_methods[i](self, arg));                           \
+    }                                                                      \
+    static PyObject *proxy_fast_##i(PyObject *self, PyObject *const *args, \
+                                    Py_ssize_t n)                          \
+    {                                                                      \
+        PROXY_CALL(PyObject *, expose_proxy(self, proxy_writes[i]),        \
+                   ((_PyCFunctionFast)(void (*)(void))proxy_methods[i])(   \
+                       self, args, n));                                    \
     }
 /* clang-format off */
 PROXY_METHOD(0)  PROXY_METHOD(1)  PROXY_METHOD(2)  PROXY_METHOD(3)
