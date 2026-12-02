@@ -3819,9 +3819,9 @@ values_compact(PsycoObject *po, vinfo_t *v, int first, PyObject *keys,
     }
     if (!fields_blocks(po, fields, kinds, &mask))
         goto fail;
-    layout = keys != NULL ? le_layout_dict(keys, (uintptr_t)made, kinds,
-                                           consts, room)
-                          : le_layout(&PyTuple_Type, n, 0, kinds, consts);
+    layout = keys != NULL
+                 ? le_layout_dict(keys, (uintptr_t)made, kinds, consts, room)
+                 : le_layout(&PyTuple_Type, n, 0, kinds, consts);
     if (layout == NULL)
         OUT_OF_MEMORY();
     block = compact_make(po, layout, mask, fields, NULL);
