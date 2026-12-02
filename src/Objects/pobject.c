@@ -4613,11 +4613,12 @@ psyco_length(PsycoObject *po, vinfo_t *holder, le_layout_t *l)
 static int
 slots_kind(le_layout_t *l)
 {
-    int s;
-    for (s = 1; s < l->nslots; s++)
+    /* a dict's: its keys' slots */
+    Py_ssize_t s, n = l->keys != NULL ? PyTuple_GET_SIZE(l->keys) : l->nslots;
+    for (s = 1; s < n; s++)
         if (l->kinds[s] != l->kinds[0])
             return -1;
-    return l->nslots > 0 ? l->kinds[0] : -1;
+    return n > 0 ? l->kinds[0] : -1;
 }
 
 DEFINEFN
@@ -4627,7 +4628,8 @@ psyco_load_item(PsycoObject *po, vinfo_t *holder, le_layout_t *l, vinfo_t *i)
     vinfo_t *block = holder->array->items[iCOMPACT_BLOCK], *w, *items;
     int kind, repeated;
     if (l->storage->slots) {
-        /* a tuple: its fixed part */
+        /* a tuple: its fixed part; a dict's values, i one of its
+           entries */
         if (is_compiletime(i->source))
             return psyco_load_slot(po, holder, l,
                                    (int)CompileTime_Get(i->source)->value);

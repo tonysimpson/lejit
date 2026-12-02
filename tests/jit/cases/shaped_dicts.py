@@ -313,6 +313,30 @@ def compact_grows(n):
     return out
 
 
+class Name(str):
+    def __eq__(self, other):
+        return str.__eq__(self, other)
+
+    __hash__ = str.__hash__
+
+
+def compact_run_time_keys(n):
+    out = []
+    keys = ['x', 'y', 'w', 'x' * 2, Name('y'), 3, ''.join(['y'])]
+    for i in range(n):
+        b = Box({'x': [i], 'y': ['y'], 'xx': None})
+        d = b.d
+        for k in keys:
+            out.append((d.get(k), d.get(k, 'dflt'), k in d))
+            try:
+                out.append(d[k])
+            except KeyError as e:
+                out.append(('KeyError', e.args))
+        c = Box({'p': 1, 'q': 2.5}).d
+        out.append((c.get(keys[i % 3]), keys[i % 3] in c))
+    return out
+
+
 def nan_value(n):
     out = []
     nan = float('nan')
@@ -331,6 +355,7 @@ CASES = [
     ('compact_yielded', [(5,)], {}),
     ('nan_value', [(4,)], {}),
     ('compact_grows', [(4,)], {}),
+    ('compact_run_time_keys', [(3,)], {}),
     ('record', [(50,)], {}),
     ('const_key_map', [(5,)], {}),
     ('grows', [(4,)], {}),
