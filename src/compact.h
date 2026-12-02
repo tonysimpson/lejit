@@ -26,8 +26,51 @@ typedef struct {
 } le_compact_t;
 #define LE_COUNT_BITS 16
 #define LE_COUNT_MAX (((uintptr_t)1 << LE_COUNT_BITS) - 1)
-#define LE_COMPACT_COUNT(c) ((c)->meta & LE_COUNT_MAX)
-#define LE_COMPACT_SEQ(c) ((c)->meta >> LE_COUNT_BITS)
+#if ALL_CHECKS
+/* checked builds: 'meta' of block c, aborting where c was freed */
+EXTERNFN uintptr_t
+le_verify_meta(le_compact_t *c);
+#define LE_COMPACT_META(c) le_verify_meta(c)
+#else
+#define LE_COMPACT_META(c) ((c)->meta)
+#endif
+#define LE_COMPACT_COUNT(c) (LE_COMPACT_META(c) & LE_COUNT_MAX)
+#define LE_COMPACT_SEQ(c) (LE_COMPACT_META(c) >> LE_COUNT_BITS)
+
+/* Checked builds (ALL_CHECKS) check a block at each place C code and
+   compiled code touch it, and abort, naming the block, its layout and the
+   operation, where it breaks a rule: it is live (neither freed nor on a
+   free list, whose words are poisoned); its head is a layout or a real
+   object, and forgotten only where nothing reads it; each slot's word is
+   of its kind (an object slot a real object or a live block); a count
+   never goes below zero, and a block is freed only at zero.
+   le_verify_block: block c, whole. le_verify_word: w, a word of an object
+   slot or item, set. le_verify_slot: slot s of block c, which compiled
+   code reads or has stored; le_verify_item, item i of list block c, the
+   same. le_verify_unlink: the block of tagged word w
+   loses a count. le_verify_free: block c, freed where its count is zero.
+   le_verify_heap: every block listed, and each count at least the slots
+   that refer to its block. 'op' names the operation. Nothing in a release
+   build. */
+#if ALL_CHECKS
+EXTERNFN void
+le_verify_block(le_compact_t *c, const char *op);
+EXTERNFN void
+le_verify_word(uintptr_t w, const char *op);
+EXTERNFN void
+le_verify_slot(le_compact_t *c, long s, const char *op);
+EXTERNFN void
+le_verify_item(le_compact_t *c, long i, const char *op);
+EXTERNFN void
+le_verify_unlink(uintptr_t w, const char *op);
+EXTERNFN void
+le_verify_free(le_compact_t *c, const char *op);
+EXTERNFN void
+le_verify_heap(const char *op);
+#define LE_VERIFY(call) (call)
+#else
+#define LE_VERIFY(call) ((void)0)
+#endif
 
 /* What a slot holds. LE_SLOT_UNSET: nothing, its word 0. LE_SLOT_OBJECT:
    a real object, which the block holds a reference to, or another compact
@@ -285,6 +328,19 @@ EXTERNFN uintptr_t
 le_compact_address(le_compact_t *c);
 EXTERNFN le_compact_t *
 le_compact_new(le_layout_t *layout);
+/* What compiled code reads to make a block as le_compact_new does where
+   one of its size is kept for reuse (x64/ipyencoding.c:psyco_compact_new):
+   the kept blocks by size in words, chained through 'meta', their slots
+   0; and this thread's list, at le_compact_mine_at() from the thread
+   pointer (NULL until it has made a block), whose blocks, count and room
+   are words LE_THREAD_BLOCKS, LE_THREAD_NBLOCKS and LE_THREAD_CAP. */
+#define LE_FREE_SIZES 128
+EXTERNVAR le_compact_t *le_compact_free_blocks[LE_FREE_SIZES];
+EXTERNFN long
+le_compact_mine_at(void);
+#define LE_THREAD_BLOCKS 0
+#define LE_THREAD_NBLOCKS 8
+#define LE_THREAD_CAP 16
 EXTERNFN PyObject *
 le_compact_real(le_compact_t *c);
 /* le_compact_real for a compact instance compiled code holds and now
@@ -442,6 +498,7 @@ static inline void
 le_compact_count(uintptr_t w)
 {
     le_compact_t *c = (le_compact_t *)(w - LE_COMPACT_TAG);
+    LE_VERIFY(le_verify_word(w, "link"));
     if (LE_COMPACT_COUNT(c) != LE_COUNT_MAX)
         c->meta++;
 }
