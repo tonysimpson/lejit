@@ -2406,7 +2406,7 @@ le_list_widen(le_compact_list_t *c, le_layout_t *to)
 DEFINEFN PyObject *
 le_list_item(le_compact_list_t *c, Py_ssize_t i)
 {
-    LE_VERIFY(le_verify_block((le_compact_t *)c, "list item"));
+    LE_VERIFY(le_verify_item((le_compact_t *)c, (long)i, "list item"));
     int kind = LE_LIST_KIND(LAYOUT_OF(c)), repeated = LE_LIST_REPEATED(kind);
     uintptr_t w = repeated >= 0 ? c->value : c->items[i];
     if (repeated >= 0)
