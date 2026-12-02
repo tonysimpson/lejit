@@ -751,9 +751,11 @@ layout_alloc(void)
 
 static le_layout_t *
 layout_of(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
-          const unsigned char *kinds, uintptr_t reserved)
+          const unsigned char *kinds, PyObject *const *consts,
+          uintptr_t reserved)
 {
     size_t i;
+    Py_ssize_t s;
     le_layout_t *l, **more;
     int32_t id_taken = 0;
     for (i = 0; i < nlayouts; i++) {
@@ -761,8 +763,13 @@ layout_of(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
         if (l->tp != tp)
             continue;
         if (l->nslots == nslots && l->order == order &&
-            l->reserved == reserved && memcmp(l->kinds, kinds, nslots) == 0)
-            return l;
+            l->reserved == reserved && memcmp(l->kinds, kinds, nslots) == 0) {
+            for (s = 0; s < nslots; s++)
+                if (kinds[s] == LE_SLOT_CONST && l->consts[s] != consts[s])
+                    break;
+            if (s == nslots)
+                return l;
+        }
         id_taken |= l->id_taken;
     }
     more = realloc(layouts, (nlayouts + 1) * sizeof(*layouts));
@@ -801,6 +808,12 @@ layout_of(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
                  ? 2 + (uintptr_t)nslots
                  : 0;
     memset(l->next, 0, sizeof(l->next));
+    for (s = 0; s < LE_LAYOUT_SLOTS_MAX; s++) {
+        /* held for good, as the layout is */
+        l->consts[s] =
+            s < nslots && kinds[s] == LE_SLOT_CONST ? consts[s] : NULL;
+        Py_XINCREF(l->consts[s]);
+    }
     l->ops = NULL;
     layouts[nlayouts++] = l;
     return l;
@@ -818,9 +831,10 @@ words_alloc(size_t n)
 
 DEFINEFN le_layout_t *
 le_layout(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
-          const unsigned char *kinds)
+          const unsigned char *kinds, PyObject *const *consts)
 {
-    return layout_of(tp, nslots, order, kinds, 0);
+    static PyObject *const none[LE_LAYOUT_SLOTS_MAX];
+    return layout_of(tp, nslots, order, kinds, consts ? consts : none, 0);
 }
 
 /* the order of a block of layout l once its unset slot s is set, last */
@@ -846,18 +860,21 @@ order_after(le_layout_t *l, Py_ssize_t s)
 }
 
 DEFINEFN le_layout_t *
-le_layout_store(le_layout_t *l, Py_ssize_t s, int kind)
+le_layout_store(le_layout_t *l, Py_ssize_t s, int kind, PyObject *konst)
 {
     unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
+    PyObject *consts[LE_LAYOUT_SLOTS_MAX];
     uintptr_t order = l->order;
-    le_layout_t *next;
-    if (l->next[s][kind] != 0)
-        return (le_layout_t *)(uintptr_t)l->next[s][kind];
+    le_layout_t *next = (le_layout_t *)(uintptr_t)l->next[s][kind];
+    if (next != NULL && (kind != LE_SLOT_CONST || next->consts[s] == konst))
+        return next;
     if (!LE_SLOT_SET(l, s))
         order = order_after(l, s);
     memcpy(kinds, l->kinds, sizeof(kinds));
+    memcpy(consts, l->consts, sizeof(consts));
     kinds[s] = (unsigned char)kind;
-    next = layout_of(l->tp, l->nslots, order, kinds, l->reserved);
+    consts[s] = konst;
+    next = layout_of(l->tp, l->nslots, order, kinds, consts, l->reserved);
     if (next != NULL)
         l->next[s][kind] = (uint32_t)(uintptr_t)next;
     return next;
@@ -866,7 +883,7 @@ le_layout_store(le_layout_t *l, Py_ssize_t s, int kind)
 DEFINEFN le_layout_t *
 le_layout_reserved(le_layout_t *l)
 {
-    return layout_of(l->tp, l->nslots, l->order, l->kinds, 1);
+    return layout_of(l->tp, l->nslots, l->order, l->kinds, l->consts, 1);
 }
 
 /* the types of the layouts with ops (le_compact_type_own) */
@@ -902,7 +919,7 @@ le_layout_words(PyTypeObject *tp, Py_ssize_t nwords, const le_block_ops_t *ops)
         }
         own_types[i] = tp;
     }
-    l = layout_of(tp, 0, 0, none, 0);
+    l = layout_of(tp, 0, 0, none, NULL, 0);
     if (l == NULL)
         return NULL;
     /* a layout of no slots, given its words: none is ever unset or stored */
@@ -1134,6 +1151,11 @@ slot_value(int kind, uintptr_t w, le_fill_t *f)
         case LE_SLOT_INT:
             return PyLong_FromLong((long)w);
         case LE_SLOT_FLOAT:
+            if (le_float_word_const(w)) {
+                value = (PyObject *)(w - LE_FLOAT_CONST_TAG);
+                Py_INCREF(value);
+                return value;
+            }
             memcpy(&d, &w, sizeof(d));
             return PyFloat_FromDouble(d);
         case LE_SLOT_NONE:
@@ -1593,7 +1615,7 @@ le_compact_list_init(void)
     if (!rule_matches(1) && !rule_matches(2))
         return;
     for (kind = 0; kind < LE_LIST_KINDS; kind++) {
-        le_list_layouts[kind] = le_layout(&PyList_Type, 3, kind, words);
+        le_list_layouts[kind] = le_layout(&PyList_Type, 3, kind, words, NULL);
         if (le_list_layouts[kind] == NULL) {
             PyErr_Clear();
             memset(le_list_layouts, 0, sizeof(le_list_layouts));
@@ -1826,9 +1848,7 @@ raw_word(le_compact_list_t *c, int repeated, Py_ssize_t i)
 static inline double
 word_double(uintptr_t w)
 {
-    double d;
-    memcpy(&d, &w, sizeof(d));
-    return d;
+    return le_float_word(w);
 }
 
 DEFINEFN long
@@ -1861,17 +1881,18 @@ le_list_minmax_ints(le_compact_list_t *c, long is_min)
     return best;
 }
 
-DEFINEFN double
+DEFINEFN uintptr_t
 le_list_minmax_floats(le_compact_list_t *c, long is_min)
 {
     LE_VERIFY(le_verify_block((le_compact_t *)c, "list min/max"));
     int repeated = LE_LIST_REPEATED(LE_LIST_KIND(LAYOUT_OF(c)));
-    double best = word_double(raw_word(c, repeated, 0));
+    uintptr_t best = raw_word(c, repeated, 0);
     Py_ssize_t i;
     for (i = 1; i < c->size; i++) {
-        double x = word_double(raw_word(c, repeated, i));
-        if (is_min ? x < best : x > best)
-            best = x;
+        uintptr_t w = raw_word(c, repeated, i);
+        double x = word_double(w);
+        if (is_min ? x < word_double(best) : x > word_double(best))
+            best = w;
     }
     return best;
 }
@@ -2308,6 +2329,12 @@ le_compact_as_tuple(le_compact_t *c)
                 return as_tuple_done(t);
             case LE_SLOT_FLOAT:
                 for (; i < n; i++) {
+                    if (le_float_word_const(r.words[i])) {
+                        /* a float constant, kept as the one object */
+                        to[i] = (PyObject *)(r.words[i] - LE_FLOAT_CONST_TAG);
+                        Py_INCREF(to[i]);
+                        continue;
+                    }
                     memcpy(&d, &r.words[i], sizeof(d));
                     if ((to[i] = PyFloat_FromDouble(d)) == NULL) {
                         Py_DECREF(t);
@@ -2651,8 +2678,8 @@ le_compact_set_init(void)
                                            LE_SLOT_INT, LE_SLOT_INT};
     if (!set_rule_matches())
         return;
-    le_set_layouts[0] = le_layout(&PySet_Type, 4, 0, words);
-    le_set_layouts[1] = le_layout(&PyFrozenSet_Type, 4, 0, words);
+    le_set_layouts[0] = le_layout(&PySet_Type, 4, 0, words, NULL);
+    le_set_layouts[1] = le_layout(&PyFrozenSet_Type, 4, 0, words, NULL);
     if (le_set_layouts[0] == NULL || le_set_layouts[1] == NULL) {
         PyErr_Clear();
         memset(le_set_layouts, 0, sizeof(le_set_layouts));
@@ -2717,7 +2744,7 @@ quarantine_drain(void)
 }
 
 static const char *const kind_names[LE_SLOT_KINDS] = {
-    "object", "int", "float", "None", "True", "False", "unset"};
+    "object", "int", "float", "None", "True", "False", "constant", "unset"};
 
 static bool
 is_layout(uintptr_t a)

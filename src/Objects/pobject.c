@@ -3578,8 +3578,9 @@ boxes_without_gc(vinfo_t *v)
 /* The kind of slot (LE_SLOT_...) value v is stored in, with the word that
    stores it, a new reference in *pw, for LE_SLOT_INT and LE_SLOT_FLOAT:
    a virtual int's word, a constant int CPython caches, or a float's
-   double, read from a run-time float (as the float's own slot is). Any
-   other value is LE_SLOT_OBJECT, *pw NULL. */
+   double, read from a run-time float (as the float's own slot is); for
+   LE_SLOT_CONST, any other constant int or float, the object's address.
+   Any other value is LE_SLOT_OBJECT, *pw NULL. */
 static int
 slot_kind(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
 {
@@ -3637,7 +3638,11 @@ slot_kind(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
                 return LE_SLOT_INT;
             }
         }
-        /* a float constant is never cached, so it is kept as the object */
+        if (o != NULL && (PyLong_CheckExact(o) || PyFloat_CheckExact(o))) {
+            /* the object itself, as boxing its value would make another */
+            *pw = vinfo_new(CompileTime_New((long)o));
+            return LE_SLOT_CONST;
+        }
     }
     return LE_SLOT_OBJECT;
 }
@@ -3679,6 +3684,7 @@ instance_compact(PsycoObject *po, vinfo_t *v)
     int s, nset = instance_nslots(v), n = nset;
     long mask = 0;
     unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
+    PyObject *consts[LE_LAYOUT_SLOTS_MAX] = {NULL};
     vinfo_array_t *fields;
     vinfo_t *block, *address = v->array->items[iINST_ADDRESS];
     le_layout_t *layout;
@@ -3707,6 +3713,8 @@ instance_compact(PsycoObject *po, vinfo_t *v)
         }
         f = INST_SLOT(v, s);
         kinds[s] = (unsigned char)slot_kind(po, f, &w);
+        if (kinds[s] == LE_SLOT_CONST)
+            consts[s] = (PyObject *)CompileTime_Get(w->source)->value;
         if (kinds[s] != LE_SLOT_OBJECT) {
             fields->items[s] = w; /* NULL for a constant */
             continue;
@@ -3720,7 +3728,7 @@ instance_compact(PsycoObject *po, vinfo_t *v)
         goto fail;
     layout = le_layout(
         tp, n, CompileTime_Get(v->array->items[iINST_ORDER]->source)->value,
-        kinds);
+        kinds, consts);
     if (layout == NULL)
         OUT_OF_MEMORY();
     /* a word for the address where id() was taken, of this instance or
@@ -3772,6 +3780,7 @@ tuple_compact(PsycoObject *po, vinfo_t *v)
     int s, n = v->array->count - iTUPLE_OB_ITEM;
     long mask = 0;
     unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
+    PyObject *consts[LE_LAYOUT_SLOTS_MAX] = {NULL};
     vinfo_array_t *fields;
     vinfo_t *block;
     le_layout_t *layout;
@@ -3790,6 +3799,8 @@ tuple_compact(PsycoObject *po, vinfo_t *v)
                 goto fail;
             kinds[s] = (unsigned char)kind;
         }
+        if (kinds[s] == LE_SLOT_CONST)
+            consts[s] = (PyObject *)CompileTime_Get(w->source)->value;
         if (kinds[s] != LE_SLOT_OBJECT) {
             fields->items[s] = w; /* NULL for a constant */
             continue;
@@ -3801,7 +3812,7 @@ tuple_compact(PsycoObject *po, vinfo_t *v)
     }
     if (!fields_blocks(po, fields, kinds, &mask))
         goto fail;
-    layout = le_layout(&PyTuple_Type, n, 0, kinds);
+    layout = le_layout(&PyTuple_Type, n, 0, kinds, consts);
     if (layout == NULL)
         OUT_OF_MEMORY();
     block = compact_make(po, layout, mask, fields, NULL);
@@ -4449,6 +4460,23 @@ PsycoCompact_RawKind(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
         return r < 0 ? -1 : r == 1 ? LE_SLOT_INT : LE_SLOT_OBJECT;
     }
     kind = slot_kind(po, v, pw);
+    if (kind == LE_SLOT_CONST) {
+        /* a float constant's tagged address (LE_FLOAT_CONST_TAG), the
+           constant kept for good, as the words may outlive the code */
+        static PyObject *kept = NULL;
+        PyObject *o = (PyObject *)CompileTime_Get((*pw)->source)->value;
+        vinfo_decref(*pw, po);
+        *pw = NULL;
+        if (!PyFloat_CheckExact(o))
+            return LE_SLOT_OBJECT;
+        if (kept == NULL && (kept = PySet_New(NULL)) == NULL)
+            OUT_OF_MEMORY();
+        if (PySet_Add(kept, o) < 0)
+            OUT_OF_MEMORY();
+        *pw = vinfo_new(
+            CompileTime_New((long)(LE_FLOAT_CONST_TAG + (uintptr_t)o)));
+        return LE_SLOT_FLOAT;
+    }
     if (kind == LE_SLOT_FLOAT) {
         vinfo_t *w = *pw;
         bool nan;
@@ -4480,6 +4508,39 @@ PsycoCompact_RawKind(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
         return LE_SLOT_OBJECT;
     }
     return kind;
+}
+
+DEFINEFN
+vinfo_t *
+PsycoCompact_FloatValue(PsycoObject *po, vinfo_t *w)
+{
+    condition_code_t cc;
+    vinfo_t *top = integer_rshift_i(po, w, LE_FLOAT_CONST_SHIFT), *o;
+    if (top == NULL) {
+        vinfo_decref(w, po);
+        return NULL;
+    }
+    cc = integer_cmp_i(po, top, LE_FLOAT_CONST_TOP, Py_EQ);
+    vinfo_decref(top, po);
+    if (cc == CC_ERROR) {
+        vinfo_decref(w, po);
+        return NULL;
+    }
+    if (!runtime_condition_f(po, cc))
+        return PsycoCompact_RawValue(w, LE_SLOT_FLOAT);
+    o = integer_add_i(po, w, -(long)LE_FLOAT_CONST_TAG, true);
+    vinfo_decref(w, po);
+    if (o == NULL)
+        return NULL;
+    if (is_compiletime(o->source)) {
+        long k = CompileTime_Get(o->source)->value;
+        vinfo_decref(o, po);
+        return vinfo_new(
+            CompileTime_NewSk(sk_new(k, SkFlagPyObj | SkFlagBorrowed)));
+    }
+    own_reference(po, o);
+    Psyco_AssertType(po, o, &PyFloat_Type);
+    return o;
 }
 
 DEFINEFN
@@ -4581,6 +4642,9 @@ psyco_load_slot(PsycoObject *po, vinfo_t *holder, le_layout_t *l, int s)
         case LE_SLOT_TRUE:
         case LE_SLOT_FALSE:
             break;
+        case LE_SLOT_CONST:
+            return vinfo_new(CompileTime_NewSk(
+                sk_new((long)l->consts[s], SkFlagPyObj | SkFlagBorrowed)));
         case LE_SLOT_FLOAT:
             w = psyco_double_in(po, block, COMPACT_SLOT(s));
             break;
@@ -4684,6 +4748,10 @@ psyco_load_item(PsycoObject *po, vinfo_t *holder, le_layout_t *l, vinfo_t *i)
     }
     if (w == NULL)
         return NULL;
+    /* a raw float list's word may be a float constant
+       (compact.h:LE_FLOAT_CONST_TAG) */
+    if (kind == LE_LIST_FLOAT)
+        return PsycoCompact_FloatValue(po, w);
     /* an empty list's, compiled where the bounds are tested at run time,
        is never read */
     return PsycoCompact_KindValue(
@@ -4733,7 +4801,11 @@ compact_transition(PsycoObject *po, vinfo_t *obj, le_layout_t *l, int s,
                    int kind, vinfo_t *word)
 {
     vinfo_t *block = obj->array->items[iCOMPACT_BLOCK], *r;
-    le_layout_t *next = le_layout_store(l, s, kind);
+    le_layout_t *next =
+        le_layout_store(l, s, kind,
+                        kind == LE_SLOT_CONST
+                            ? (PyObject *)CompileTime_Get(word->source)->value
+                            : NULL);
     bool ok;
     if (next == NULL)
         OUT_OF_MEMORY();
@@ -4808,9 +4880,15 @@ psyco_store_slot(PsycoObject *po, vinfo_t *holder, le_layout_t *l, int s,
     int kind, vkind;
     kind = l->kinds[s];
     vkind = compact ? LE_SLOT_OBJECT : slot_kind(po, v, &word);
-    if (vkind != LE_SLOT_OBJECT && (kind == vkind || kind == LE_SLOT_UNSET)) {
-        /* raw, or a constant: no word */
-        if (kind == vkind)
+    if (vkind != LE_SLOT_OBJECT && kind != LE_SLOT_OBJECT &&
+        (kind == vkind || kind == LE_SLOT_UNSET || kind == LE_SLOT_CONST ||
+         vkind == LE_SLOT_CONST)) {
+        /* raw, None, True, False or a constant, where the slot holds no
+           reference: a constant's slot takes any of those, and a constant
+           goes into any of them, keeping its identity */
+        if (kind == vkind &&
+            (kind != LE_SLOT_CONST ||
+             l->consts[s] == (PyObject *)CompileTime_Get(word->source)->value))
             ok =
                 word == NULL || psyco_put_field_offset(po, block, COMPACT_word,
                                                        COMPACT_SLOT(s), word);

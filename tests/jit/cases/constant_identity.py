@@ -37,7 +37,29 @@ def repeated(n):
     return id(l[0]) == id(l[-1]), id(m[0]) == id(m[-1])
 
 
+
+
+class P:
+    def __init__(self, x, y):
+        self.x = x
+        self.y = y
+
+
+def slot_changes(n):
+    # a constant's slot then takes a raw value, and a raw slot a constant
+    out = []
+    ps = [P(2.3, -10), P(1.5 * n, 7)]
+    for i in range(n):
+        p = ps[i % 2]
+        out.append((p.y is ps[0].y, p.x + p.y))
+        p.x = 2.3 if i % 3 else p.x * 0.5
+        p.y = -10 if i % 4 else i
+        out.append((p.x, p.y, p.x is ps[0].x))
+    return out
+
+
 CASES = [
     ('containers', [(4,)], {}),
     ('repeated', [(5,)], {}),
+    ('slot_changes', [(9,)], {}),
 ]
