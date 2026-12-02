@@ -95,32 +95,29 @@ dict_keys_of(vinfo_t *v)
         ->value;
 }
 
-/* How CPython presizes a dict of str keys made at once: _PyDict_FromItems
-   where exported; else _PyDict_NewPresized where its table is the one
-   CPython's displays get (presized_ok); else none, which allocates once
-   more for more than five keys but gives the same table. */
+/* How CPython presizes a dict of str keys made at once: _PyDict_NewPresized
+   where its table is the one CPython's displays get (presized_ok); else
+   _PyDict_FromItems where exported; else none, which allocates once more
+   for more than five keys but gives the same table. */
 typedef PyObject *(*from_items_fn)(PyObject *const *, Py_ssize_t,
                                    PyObject *const *, Py_ssize_t, Py_ssize_t);
 static from_items_fn dict_from_items;
 static PyObject *(*dict_new_presized)(Py_ssize_t);
 
-/* a dict CPython would have made at once with the first 'made' of 'keys',
-   each mapped to None for now */
+/* an empty dict with the table CPython would have made at once for the
+   first 'made' (more than five) of 'keys'; where only _PyDict_FromItems
+   gives it, those keys are already in, mapped to None */
 static PyObject *
 cimpl_dict_made(PyObject *keys, long made)
 {
-    PyObject *nones[SHAPED_MAX], *d;
+    PyObject *nones[SHAPED_MAX];
     Py_ssize_t i;
-    if (made > 5 && dict_from_items != NULL) {
-        for (i = 0; i < made; i++) nones[i] = Py_None;
-        return dict_from_items(&PyTuple_GET_ITEM(keys, 0), 1, nones, 1, made);
-    }
-    d = made > 5 && dict_new_presized != NULL ? dict_new_presized(made)
-                                              : PyDict_New();
-    for (i = 0; d != NULL && i < made; i++)
-        if (PyDict_SetItem(d, PyTuple_GET_ITEM(keys, i), Py_None) < 0)
-            Py_CLEAR(d);
-    return d;
+    if (dict_new_presized != NULL)
+        return dict_new_presized(made);
+    if (dict_from_items == NULL)
+        return PyDict_New();
+    for (i = 0; i < made; i++) nones[i] = Py_None;
+    return dict_from_items(&PyTuple_GET_ITEM(keys, 0), 1, nones, 1, made);
 }
 
 /* whether _PyDict_NewPresized gives a dict of str keys the table a
@@ -170,7 +167,8 @@ dict_face(PsycoObject *po, vinfo_t *v)
     long made = CompileTime_Get(v->array->items[iDICT_MADE]->source)->value;
     int i, n = (int)PyTuple_GET_SIZE(names);
     vinfo_t *d;
-    if (made == 0)
+    /* up to five keys, CPython's table is the one inserting them gives */
+    if (made <= 5)
         d = psyco_generic_call(po, PyDict_New, CfCommonNewRefPyObject, "");
     else
         d = psyco_generic_call(po, cimpl_dict_made, CfCommonNewRefPyObject,
