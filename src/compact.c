@@ -2909,6 +2909,12 @@ check_part(le_compact_t *c, le_run_t *r, Py_ssize_t i, const char *op)
             if (w == POISON)
                 fail(op, c, NULL, "%s %ld is poisoned", where, (long)i);
             break;
+        case LE_SLOT_CONST:
+            /* the layout's constant's address, or 0 where none was stored */
+            if (w == POISON || (w & LE_COMPACT_TAG))
+                fail(op, c, NULL, "%s %ld, constant, holds %#lx", where,
+                     (long)i, (unsigned long)w);
+            break;
         default:
             if (w != 0)
                 fail(op, c, NULL, "%s %ld, %s, holds %#lx", where, (long)i,
