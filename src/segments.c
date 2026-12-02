@@ -110,8 +110,12 @@ le_signal_stack_init(void)
     pthread_once(&altstack_key_once, altstack_key_make);
     if (altstack_key == (pthread_key_t)-1)
         return;
-    /* faulthandler's size */
+    /* faulthandler's size; older C libraries name no AT_MINSIGSTKSZ */
+#ifdef AT_MINSIGSTKSZ
     ss.ss_size = SIGSTKSZ + getauxval(AT_MINSIGSTKSZ);
+#else
+    ss.ss_size = SIGSTKSZ * 2;
+#endif
     ss.ss_sp = malloc(ss.ss_size);
     ss.ss_flags = 0;
     if (ss.ss_sp == NULL)
