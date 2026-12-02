@@ -355,8 +355,7 @@ psyco_assert_coherent1(PsycoObject *po, bool full)
 {
     union {
         vinfo_array_t a;
-        char room[offsetof(vinfo_array_t, items) +
-                  3 * sizeof(vinfo_t *)];
+        char room[offsetof(vinfo_array_t, items) + 3 * sizeof(vinfo_t *)];
     } extra_refs;
     vinfo_array_t *debug_extra_refs = &extra_refs.a;
     int found[REG_TOTAL + HAVE_CCREG];

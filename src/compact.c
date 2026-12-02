@@ -536,8 +536,7 @@ keep_counted(void)
     thread_blocks_t *t;
     le_compact_t **unmarked, **stack, **top;
     size_t n = 0, i, k;
-    for (t = all_threads; t != NULL; t = t->next)
-        n += t->nblocks;
+    for (t = all_threads; t != NULL; t = t->next) n += t->nblocks;
     if (n == 0)
         return;
     unmarked = malloc(2 * n * sizeof(*unmarked));
@@ -552,14 +551,12 @@ keep_counted(void)
                 !GC_is_marked(c))
                 unmarked[n++] = c;
         }
-    for (i = 0; i < n; i++)
-        block_links(unmarked[i], count_by, (void *)-1L);
+    for (i = 0; i < n; i++) block_links(unmarked[i], count_by, (void *)-1L);
     for (i = k = 0; i < n; i++)
         if (unmarked[i]->meta != 0 && unmarked[i]->head != LE_COMPACT_TAG)
             stack[k++] = unmarked[i];
     /* the counts as they were, before any mark changes */
-    for (i = 0; i < n; i++)
-        block_links(unmarked[i], count_by, (void *)1L);
+    for (i = 0; i < n; i++) block_links(unmarked[i], count_by, (void *)1L);
     top = stack;
     for (i = 0; i < k; i++)
         keep_push((uintptr_t)stack[i] | LE_COMPACT_TAG, &top);
@@ -614,8 +611,7 @@ collection_event(GC_EventType event)
             }
         }
         t->nblocks = kept;
-        if (t->nblocks == 0 &&
-            __atomic_load_n(&t->gone, __ATOMIC_ACQUIRE)) {
+        if (t->nblocks == 0 && __atomic_load_n(&t->gone, __ATOMIC_ACQUIRE)) {
             *link = t->next;
             thread_free(t);
         }
@@ -1279,7 +1275,8 @@ static int filled_nlinks, filled_cap;
 static void
 filled_let_go(int base)
 {
-    while (filled_nlinks > base) le_compact_unlink(filled_links[--filled_nlinks]);
+    while (filled_nlinks > base)
+        le_compact_unlink(filled_links[--filled_nlinks]);
 }
 
 static PyObject *
@@ -3191,8 +3188,7 @@ le_verify_heap(const char *op)
         }
     for (i = 0; i <= refs_mask; i++) {
         le_compact_t *b = refs_table[i].block;
-        if (b != NULL &&
-            LE_COMPACT_COUNT(b) < refs_table[i].refs)
+        if (b != NULL && LE_COMPACT_COUNT(b) < refs_table[i].refs)
             fail(op, b, NULL, "count %lu, but %lu slots refer to it",
                  (unsigned long)LE_COMPACT_COUNT(b),
                  (unsigned long)refs_table[i].refs);

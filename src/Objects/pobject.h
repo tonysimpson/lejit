@@ -550,12 +550,12 @@ PsycoInstance_Shared(vinfo_array_t *a);
    parts: they are read only past a read of its size, or by
    ptupleobject.c, which knows compact tuples.
    PsycoCompact_Become: virtual v becomes the compact one of the run-time
-   'block' (taken), of 'layout', whose reference the frame owns. PsycoCompact_Check: before an
-   access to compact v's block, the check that C code hasn't made it real,
-   as for an instance's slot: 1 (*pl its layout, where pl isn't NULL), 0
-   where it has and v is now real, or -1 to promote or on an error.
-   PsycoCompact_Layout: v's layout as last checked, promoted, with no
-   check: 1, 0 where too many were seen there, -1 as above.
+   'block' (taken), of 'layout', whose reference the frame owns.
+   PsycoCompact_Check: before an access to compact v's block, the check that C
+   code hasn't made it real, as for an instance's slot: 1 (*pl its layout,
+   where pl isn't NULL), 0 where it has and v is now real, or -1 to promote or
+   on an error. PsycoCompact_Layout: v's layout as last checked, promoted, with
+   no check: 1, 0 where too many were seen there, -1 as above.
    PsycoCompact_Slot: slot s of v, of layout l, set, read just after a
    check, a new reference; NULL on an error. PsycoCompact_Settle: virtual
    v made compact where it is a tuple of a length a layout has (a tuple

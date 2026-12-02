@@ -1716,7 +1716,7 @@ DEFINEVAR const reg_t psyco_vret_regs[LE_VRET_PARTS] = {
 #define VR_CONST 1   /* value, and the constant's SkFlag... */
 #define VR_PART 2    /* part number, VR_OBJ | VR_NONNEG */
 #define VR_VIRTUAL 3 /* source_virtual_t, item count */
-#define VR_OBJ 1 /* the part is an object; the caller owns it */
+#define VR_OBJ 1     /* the part is an object; the caller owns it */
 #define VR_NONNEG 2
 /* with VR_OBJ: the part is a compact block's word, whose count the
    caller owns (compact.h:le_block_type) */
@@ -1892,10 +1892,10 @@ vr_walk(struct vr_walk *w, vinfo_t *vi, bool obj, int level)
                 if (compact && i == iCOMPACT_BLOCK) {
                     if (!is_runtime(item->source))
                         return false;
-                    if (!vr_part(w, item,
-                                 VR_OBJ | VR_BLOCK |
-                                     (is_rtnonneg(item->source) ? VR_NONNEG
-                                                                : 0)))
+                    if (!vr_part(
+                            w, item,
+                            VR_OBJ | VR_BLOCK |
+                                (is_rtnonneg(item->source) ? VR_NONNEG : 0)))
                         return false;
                     continue;
                 }

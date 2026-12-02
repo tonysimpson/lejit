@@ -383,7 +383,8 @@ clist_ass_item(PsycoObject *po, vinfo_t *list, le_layout_t *l, vinfo_t *i,
     if (word == NULL)
         return NULL;
     /* the old item may be freed, with what it alone held */
-    if (LE_LIST_KIND(l) == LE_LIST_OBJECT && !PsycoCompact_OwnBorrowed(po, NULL)) {
+    if (LE_LIST_KIND(l) == LE_LIST_OBJECT &&
+        !PsycoCompact_OwnBorrowed(po, NULL)) {
         vinfo_decref(word, po);
         return NULL;
     }

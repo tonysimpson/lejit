@@ -3410,8 +3410,8 @@ compact_type(vinfo_t *v)
                : NULL;
 }
 
- /* whether v holds a compact instance, or a virtual one, which may become
-   a block of the region of the frame that made it ('virtuals') */
+/* whether v holds a compact instance, or a virtual one, which may become
+  a block of the region of the frame that made it ('virtuals') */
 static bool
 has_compact(vinfo_t *v, int depth, bool virtuals)
 {
@@ -5551,4 +5551,3 @@ PsycoCompact_Link(PsycoObject *po, vinfo_t *w)
     vinfo_decref(c, po);
     return ok;
 }
-

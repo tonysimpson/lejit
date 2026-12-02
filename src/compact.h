@@ -30,7 +30,6 @@ le_verify_meta(le_compact_t *c);
 #endif
 #define LE_COMPACT_COUNT(c) LE_COMPACT_META(c)
 
-
 /* Checked builds (ALL_CHECKS) check a block at each place C code and
    compiled code touch it, and abort, naming the block, its layout and the
    operation, where it breaks a rule: it is live (neither freed nor on a
