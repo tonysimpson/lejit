@@ -398,7 +398,7 @@ PsycoTuple_CompactItems(PsycoObject *po, vinfo_t *v, vinfo_t **view)
         return r;
     t = PsycoTuple_New((int)l->nslots, NULL);
     for (i = 0; i < l->nslots; i++) {
-        vinfo_t *item = psyco_load_slot(po, v, l, i);
+        vinfo_t *item = PsycoBlock_GetSlot(po, v, l, i);
         if (item == NULL) {
             vinfo_decref(t, po);
             return -1;

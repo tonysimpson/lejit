@@ -10,7 +10,7 @@
  * Only compiled code and LeJIT's own C hold compact instances, and each
  * holder counts its reference in the block's count (compact.h), as an
  * object's reference count is kept. A block is freed as its count reaches
- * zero (le_compact_free). Cycles of blocks are found as CPython finds its
+ * zero (le_block_dealloc). Cycles of blocks are found as CPython finds its
  * own, by trial deletion (cycles_find), and made real, so that CPython's
  * collector frees them, running finalisers and weakref callbacks as it
  * does for its own cycles and counting them in gc.collect()'s result.
@@ -37,7 +37,7 @@ _Static_assert(offsetof(le_block_list_t, blocks) == 0,
 /* the list's entry for a block freed or made real */
 #define HOLE NULL
 
-/* Blocks freed, kept for le_compact_new by size in words, as CPython's
+/* Blocks freed, kept for LeBlock_New by size in words, as CPython's
    own free lists keep objects: the next block made is the one freed last,
    still in cache. */
 #define FREE_SIZES LE_FREE_SIZES
@@ -150,7 +150,7 @@ DEFINEVAR le_layout_t *le_list_layouts[LE_LIST_KINDS];
 /*** Counts (compact.h) ***/
 
 DEFINEFN void
-le_compact_link(uintptr_t w)
+Le_INCREF(uintptr_t w)
 {
     le_compact_t *c;
     if (!(w & LE_COMPACT_TAG))
@@ -161,7 +161,7 @@ le_compact_link(uintptr_t w)
 }
 
 DEFINEFN void
-le_compact_unlink(uintptr_t w)
+Le_DECREF(uintptr_t w)
 {
     le_compact_t *c;
     if (!(w & LE_COMPACT_TAG))
@@ -169,13 +169,13 @@ le_compact_unlink(uintptr_t w)
     LE_VERIFY(le_verify_unlink(w, "unlink"));
     c = (le_compact_t *)(w & ~(uintptr_t)LE_COMPACT_TAG);
     if (--c->meta == 0)
-        le_compact_free(c);
+        le_block_dealloc(c);
 }
 
 DEFINEFN void
 le_compact_drop(le_compact_t *c)
 {
-    le_compact_unlink((uintptr_t)c | LE_COMPACT_TAG);
+    Le_DECREF((uintptr_t)c | LE_COMPACT_TAG);
 }
 
 /*** The storage engine (compact.h:le_storage_t) ***/
@@ -287,7 +287,7 @@ static inline void
 word_ref(uintptr_t w)
 {
     if (w & LE_COMPACT_TAG)
-        le_compact_link(w);
+        Le_INCREF(w);
     else
         Py_INCREF((PyObject *)w);
 }
@@ -431,7 +431,7 @@ growth(void)
     return listed.at_whole / 2 > GROWN_MIN ? listed.at_whole / 2 : GROWN_MIN;
 }
 
-/* where le_compact_new is next called: once the list has grown, or is
+/* where LeBlock_New is next called: once the list has grown, or is
    full; above its count but where it is full */
 static void
 limit_set(void)
@@ -1028,7 +1028,7 @@ list_limit(void)
 }
 
 DEFINEFN le_compact_t *
-le_compact_new(le_layout_t *layout)
+LeBlock_New(le_layout_t *layout)
 {
     le_compact_t *c;
     size_t size = block_size(layout);
@@ -1136,8 +1136,7 @@ static int filled_nlinks, filled_cap;
 static void
 filled_let_go(int base)
 {
-    while (filled_nlinks > base)
-        le_compact_unlink(filled_links[--filled_nlinks]);
+    while (filled_nlinks > base) Le_DECREF(filled_links[--filled_nlinks]);
 }
 
 /* what an object word of a block made real held, which the block lets go
@@ -1531,7 +1530,7 @@ close_own(le_compact_t *c, le_layout_t *l)
     block_release(c, block_size(l));
 }
 
-/* le_compact_free of block c, of layout l, which holds something: what
+/* le_block_dealloc of block c, of layout l, which holds something: what
    it alone held freed with it, then the references kept let go */
 static void __attribute__((noinline))
 free_holding(le_compact_t *c, le_layout_t *l)
@@ -1564,7 +1563,7 @@ free_holding(le_compact_t *c, le_layout_t *l)
     early_nrefs = base;
 }
 
-/* le_compact_free of block c, made real: its real object let go */
+/* le_block_dealloc of block c, made real: its real object let go */
 static void __attribute__((noinline))
 free_made_real(le_compact_t *c)
 {
@@ -1574,7 +1573,7 @@ free_made_real(le_compact_t *c)
 }
 
 DEFINEFN void
-le_compact_free(le_compact_t *c)
+le_block_dealloc(le_compact_t *c)
 {
     le_layout_t *l;
     if (c->head & LE_COMPACT_TAG) {
@@ -1668,7 +1667,7 @@ le_list_new(le_layout_t *layout, Py_ssize_t size, Py_ssize_t allocated,
     items = items_alloc(allocated);
     if (items == NULL && allocated > 0)
         return NULL;
-    c = (le_compact_list_t *)le_compact_new(layout);
+    c = (le_compact_list_t *)LeBlock_New(layout);
     if (c == NULL) {
         array_give(items, allocated);
         return NULL;
@@ -1714,7 +1713,7 @@ le_list_repeat(le_layout_t *layout, Py_ssize_t n, uintptr_t value)
     }
     if (!heap_ready)
         heap_init();
-    c = (le_compact_list_t *)le_compact_new(layout);
+    c = (le_compact_list_t *)LeBlock_New(layout);
     if (c == NULL)
         return NULL;
     c->allocated = 0;
@@ -1845,7 +1844,7 @@ le_list_ass_slice(le_compact_list_t *c, Py_ssize_t lo, Py_ssize_t hi,
         for (i = old; i-- > 0;) {
             uintptr_t w = out[i];
             if (w & LE_COMPACT_TAG)
-                le_compact_unlink(w);
+                Le_DECREF(w);
             else
                 Py_DECREF((PyObject *)w);
         }
@@ -1856,7 +1855,7 @@ fail:
     if (kind == LE_LIST_OBJECT)
         for (i = n; i-- > 0;) {
             if (in[i] & LE_COMPACT_TAG)
-                le_compact_unlink(in[i]);
+                Le_DECREF(in[i]);
             else
                 Py_DECREF((PyObject *)in[i]);
         }
@@ -1886,7 +1885,7 @@ le_list_widen(le_compact_list_t *c, le_layout_t *to)
             if (!(w & LE_COMPACT_TAG))
                 value = (PyObject *)w; /* the repeat's reference, given */
             else
-                for (i = 1; i < c->size; i++) le_compact_link(w);
+                for (i = 1; i < c->size; i++) Le_INCREF(w);
         }
         else if (c->size > 0 && kind == LE_LIST_OBJECT) {
             value = slot_value(repeated, w, NULL);
@@ -2636,7 +2635,7 @@ set_add(le_compact_set_t *c, uintptr_t key, Py_hash_t hash, uintptr_t owner)
     c->table[i].key = key;
     if (owner != 0) {
         c->owners[i] = owner;
-        le_compact_link(owner);
+        Le_INCREF(owner);
     }
     c->used++;
     if ((size_t)c->used * 5 < mask * 3)
@@ -2654,7 +2653,7 @@ le_set_new(le_layout_t *layout)
     table = set_table_alloc(LE_SET_MINSIZE);
     if (table == NULL)
         return NULL;
-    c = (le_compact_set_t *)le_compact_new(layout);
+    c = (le_compact_set_t *)LeBlock_New(layout);
     if (c == NULL) {
         array_give(table, SET_TABLE_WORDS(LE_SET_MINSIZE - 1));
         return NULL;
@@ -2740,7 +2739,7 @@ le_set_copy(le_compact_set_t *c, le_layout_t *layout)
         r->table[j] = c->table[i];
         if (c->owners != NULL && c->owners[i] != 0) {
             r->owners[j] = c->owners[i];
-            le_compact_link(c->owners[i]);
+            Le_INCREF(c->owners[i]);
         }
     }
     r->used = c->used;

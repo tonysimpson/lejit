@@ -605,19 +605,19 @@ PsycoInstance_Shared(vinfo_array_t *a);
    compact value's parts, whatever its type (compact.h:le_storage_t).
    psyco_form: whether v is virtual, compact or real, as the compiler
    knows it now. For a compact 'holder' of layout l, just after its check
-   (PsycoCompact_Check): psyco_load_slot, slot s of its fixed part, in its
+   (PsycoCompact_Check): PsycoBlock_GetSlot, slot s of its fixed part, in its
    kind (a raw int or float a virtual of its word), or COMPACT_UNSET
-   ((vinfo_t *)1) where it isn't set; psyco_length, how many items it has
+   ((vinfo_t *)1) where it isn't set; PsycoBlock_Size, how many items it has
    (a tuple's slots, a list's variable part), a new reference;
-   psyco_load_item, item i of them, i in their bounds. psyco_item: the
+   PsycoBlock_GetItem, item i of them, i in their bounds. psyco_item: the
    check, the bounds (an IndexError of message 'range' outside them) and
    item i, or PSYCO_ITEM_REAL where C code made the holder real, which it
    now is, for the caller's real path. Each a new reference, NULL on an
-   error. psyco_store_slot: v stored into slot s of the fixed part of
+   error. PsycoBlock_SetSlot: v stored into slot s of the fixed part of
    compact instance 'holder', of layout l, just after its check, in the
    slot's kind, else as its own kind into an unset slot, else as an object
    (each a move to the layout with the slot so), its old word let go;
-   false on an error. psyco_store_item: item i of compact list 'holder' =
+   false on an error. PsycoBlock_SetItem: item i of compact list 'holder' =
    v, or v appended where i is NULL, the variable part grown by CPython's
    rule: v made ready (PsycoCompact_Ready) before the check, as that may
    run code; then the check and the bounds (an IndexError of message
@@ -631,19 +631,20 @@ typedef enum { PSYCO_VIRTUAL, PSYCO_COMPACT, PSYCO_REAL } psyco_form_t;
 EXTERNFN psyco_form_t
 psyco_form(vinfo_t *v);
 EXTERNFN vinfo_t *
-psyco_load_slot(PsycoObject *po, vinfo_t *holder, le_layout_t *l, int s);
+PsycoBlock_GetSlot(PsycoObject *po, vinfo_t *holder, le_layout_t *l, int s);
 EXTERNFN vinfo_t *
-psyco_length(PsycoObject *po, vinfo_t *holder, le_layout_t *l);
+PsycoBlock_Size(PsycoObject *po, vinfo_t *holder, le_layout_t *l);
 EXTERNFN vinfo_t *
-psyco_load_item(PsycoObject *po, vinfo_t *holder, le_layout_t *l, vinfo_t *i);
+PsycoBlock_GetItem(PsycoObject *po, vinfo_t *holder, le_layout_t *l,
+                   vinfo_t *i);
 EXTERNFN vinfo_t *
 psyco_item(PsycoObject *po, vinfo_t *holder, vinfo_t *i, const char *range);
 EXTERNFN bool
-psyco_store_slot(PsycoObject *po, vinfo_t *holder, le_layout_t *l, int s,
-                 vinfo_t *v);
+PsycoBlock_SetSlot(PsycoObject *po, vinfo_t *holder, le_layout_t *l, int s,
+                   vinfo_t *v);
 EXTERNFN vinfo_t *
-psyco_store_item(PsycoObject *po, vinfo_t *holder, vinfo_t *i, vinfo_t *v,
-                 const char *range);
+PsycoBlock_SetItem(PsycoObject *po, vinfo_t *holder, vinfo_t *i, vinfo_t *v,
+                   const char *range);
 /* Compact tuple v, of n items, about to be dropped by an instruction that
    keeps its items (unpacking), taken apart where the frame alone holds it
    (its own count, and a count of one at run time): each item into 'out',

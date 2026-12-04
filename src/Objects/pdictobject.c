@@ -461,7 +461,7 @@ compact_value_rt(PsycoObject *po, vinfo_t *v, le_layout_t *l, vinfo_t *e)
         return compute_vinfo(v, po) ? PSYCO_ITEM_REAL : NULL;
     }
     assert_nonneg(e);
-    r = psyco_load_item(po, v, l, e);
+    r = PsycoBlock_GetItem(po, v, l, e);
     vinfo_decref(e, po);
     return r;
 }
@@ -489,7 +489,7 @@ compact_add(PsycoObject *po, vinfo_t *v, le_layout_t *l, vinfo_t *key,
     }
     /* the store into its unset slot moves the block to the layout with it
        set */
-    if (!psyco_store_slot(po, v, grown, (int)n, value)) {
+    if (!PsycoBlock_SetSlot(po, v, grown, (int)n, value)) {
         *error = true;
         return false;
     }
@@ -810,7 +810,7 @@ dict_length(PsycoObject *po, vinfo_t *mp)
         if (r < 0)
             return NULL;
         if (r > 0)
-            return psyco_length(po, mp, l);
+            return PsycoBlock_Size(po, mp, l);
     }
     return psyco_get_field(po, mp, DICT_ma_used);
 }
@@ -834,7 +834,7 @@ dict_setdefault(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
         if (r < 0)
             return NULL;
         if (r > 0 && e >= 0)
-            return psyco_load_slot(po, self, l, e);
+            return PsycoBlock_GetSlot(po, self, l, e);
         if (r > 0) {
             default_value =
                 nargs == 2 ? PsycoTuple_GET_ITEM(vargs, 1) : psyco_vi_None();
@@ -1440,7 +1440,7 @@ pdict_subscript(PsycoObject *po, vinfo_t *mp, vinfo_t *key)
         return NULL;
     /* a miss: the KeyError of the real dict */
     if (r > 0 && e >= 0)
-        return psyco_load_slot(po, mp, l, e);
+        return PsycoBlock_GetSlot(po, mp, l, e);
     r = compact_entry_rt(po, mp, key, &l, &ve);
     if (r < 0)
         return NULL;
@@ -1518,7 +1518,7 @@ pdict_ass_sub(PsycoObject *po, vinfo_t *mp, vinfo_t *key, vinfo_t *value)
         if (r < 0)
             return NULL;
         if (r > 0 && e >= 0)
-            return psyco_store_slot(po, mp, l, e, value) ? VINFO_OK : NULL;
+            return PsycoBlock_SetSlot(po, mp, l, e, value) ? VINFO_OK : NULL;
         if (r > 0) {
             bool error;
             if (compact_add(po, mp, l, key, value, &error))
@@ -1557,7 +1557,7 @@ pdict_get(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
         if (r < 0)
             return NULL;
         if (r > 0 && e >= 0)
-            return psyco_load_slot(po, self, l, e);
+            return PsycoBlock_GetSlot(po, self, l, e);
         if (r > 0) {
             if (n == 1)
                 return psyco_vi_None();

@@ -168,7 +168,7 @@ dealloc_testing_margin(code_t *code, PsycoObject *po, destructor fn,
 /***   generic reference counting functions                  ***/
 
 /* compact block RG's count down, and the block freed at zero
-   (compact.h:le_compact_free), for a block word (Objects/pobject.h:
+   (compact.h:le_block_dealloc), for a block word (Objects/pobject.h:
    le_block_type) */
 EXTERNFN code_t *
 block_decref_calling(code_t *code, PsycoObject *po, reg_t rg);
@@ -459,8 +459,8 @@ EXTERNFN vinfo_t *
 psyco_float_from_double(PsycoObject *po, vinfo_t *fval);
 
 /* A new compact block of 'layout', its slots 0, in a register, made inline
-   where one of its size is kept for reuse, else by le_compact_new; the
-   flags are set by testing it, zero where le_compact_new failed. */
+   where one of its size is kept for reuse, else by LeBlock_New; the
+   flags are set by testing it, zero where LeBlock_New failed. */
 EXTERNFN vinfo_t *
 psyco_compact_new(PsycoObject *po, le_layout_t *layout);
 
