@@ -212,12 +212,6 @@ SKIPPED = {
         'test.test_pdb.test_* '
         'test.test_doctest.test_pdb_set_trace* '
         'test.test_doctest.test_doctest.test_pdb_set_trace*',
-    "compiled code's direct and inlined calls skip CPython's recursion "
-    'depth count, so the limit trips somewhere else':
-        'test.test_sys.SysModuleTest.test_recursionlimit_recovery '
-        'test.test_sys.SysModuleTest.test_setrecursionlimit_to_depth '
-        'test.test_exceptions.ExceptionTests.test_recursion_in_except_handler '
-        'test.test_tomllib.test_misc.TestMiscellaneous.test_inline_*_recursion_limit',
     'compiled code holds what it specialised on':
         'test.test_weakref.ReferencesTestCase.test_callback_in_cycle_resurrection '
         'test.test_weakref.WeakMethodTestCase.test_callback_when_method_dead '
@@ -438,6 +432,11 @@ def gc_callback_aborts():
 CHILD = r'''
 import sys, unittest, io, json, fnmatch, faulthandler, hashlib
 faulthandler.enable(all_threads=True)
+for name in ('_testinternalcapi', '_testcapi'):
+    try:
+        __import__(name)            # so that LeJIT finds their depth readers
+    except ImportError:
+        pass
 if sys.argv[1] == 'lejit':
     sys.path.insert(0, sys.argv[3]); import lejit; lejit.start()
 mod = __import__('test.' + sys.argv[2], fromlist=['x'])

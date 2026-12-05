@@ -17,6 +17,7 @@
 /* le_tstate_load */
 #include "../mechanisms/tstate.h"
 #include "../Python/frames.h"
+#include "../Python/settings.h"
 #include "../Modules/pcffi.h"
 #include "../Modules/pctypes.h"
 #include "../initialize.h"
@@ -227,6 +228,11 @@ PsycoCFunction_Call(PsycoObject *po, vinfo_t *func, vinfo_t *args,
             return psyco_generic_call(po, le_warn_with_frames,
                                       CfCommonNewRefPyObject, "vvv", func,
                                       args, kwargs);
+
+        /* one that reads ceval's count is called as CPython calls it,
+           where calling a C function counts a level there */
+        if (le_reads_depth((void *)ml->ml_meth))
+            goto use_proxy;
 
         if (!psyco_knowntobe(kwargs, (long)NULL)) {
             keywords_meta_fn kwmeta = keywords_meta(ml->ml_meth);
