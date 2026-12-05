@@ -1535,6 +1535,7 @@ piece_free(le_piece_t *p, le_piece_t *pins_to)
     edges_changed = true;
 #endif
     le_current_piece = p;
+    le_record_thaws_forget(); /* its records go */
     for (i = 0; i < p->nbufs; i++)
         if (p->bufs[i]->ge != NULL)
             codebuf_unlist(p->bufs[i]);
@@ -2691,6 +2692,7 @@ code_collect(bool full)
     memset(&dropped, 0, sizeof(dropped));
     LE_STAT(le_stat_marks[0]++);
     le_marks++;
+    le_record_thaws_forget();
     if (full)
         for (x = le_code_extras; x != NULL; x = x->next)
             if (x->cold < UINT_MAX)

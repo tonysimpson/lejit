@@ -92,10 +92,61 @@
 /***************************************************************/
 /*** Reading records (frames.h:le_call_record_t)               ***/
 
+/* Thawing decompresses a record's whole state, and a walk reads the same
+   records again and again (each level's globals, function, place and
+   locals): the thawed states of recent records are kept, each until
+   another record takes its place while no reader holds it, or the code
+   collection runs (le_record_thaws_forget). */
+#define THAWS 256
+static struct {
+    le_call_record_t *r; /* NULL once its code is freed */
+    vinfo_array_t *a;
+    int users;
+} thaws[THAWS];
+
 DEFINEFN vinfo_array_t *
 le_record_thaw(le_call_record_t *r)
 {
-    return psyco_thaw(r->frozen);
+    int k = (int)(((uintptr_t)r >> 4) % THAWS);
+    if (thaws[k].r == r && thaws[k].a != NULL) {
+        thaws[k].users++;
+        return thaws[k].a;
+    }
+    if (thaws[k].users > 0)
+        return psyco_thaw(r->frozen);
+    if (thaws[k].a != NULL)
+        array_delete(thaws[k].a, NULL);
+    thaws[k].r = r;
+    thaws[k].a = psyco_thaw(r->frozen);
+    thaws[k].users = 1;
+    return thaws[k].a;
+}
+
+DEFINEFN void
+le_record_thaw_done(le_call_record_t *r, vinfo_array_t *a)
+{
+    int k = (int)(((uintptr_t)r >> 4) % THAWS);
+    if (thaws[k].a != a) {
+        array_delete(a, NULL);
+        return;
+    }
+    if (--thaws[k].users == 0 && thaws[k].r == NULL) {
+        array_delete(a, NULL);
+        thaws[k].a = NULL;
+    }
+}
+
+DEFINEFN void
+le_record_thaws_forget(void)
+{
+    int k;
+    for (k = 0; k < THAWS; k++) {
+        thaws[k].r = NULL;
+        if (thaws[k].users == 0 && thaws[k].a != NULL) {
+            array_delete(thaws[k].a, NULL);
+            thaws[k].a = NULL;
+        }
+    }
 }
 
 DEFINEFN vinfo_t **
@@ -131,7 +182,7 @@ le_record_callee(le_call_record_t *r, char *base)
         return NULL;
     a = le_record_thaw(r);
     o = le_record_value(r, a->items[a->count - 1], base);
-    array_delete(a, NULL);
+    le_record_thaw_done(r, a);
     return o;
 }
 
@@ -185,7 +236,7 @@ le_record_local(le_call_record_t *r, int level, int i, char *base)
     PyObject *o = INDEX_LOC_LOCALS_PLUS + i < n
                       ? le_record_value(r, vl[INDEX_LOC_LOCALS_PLUS + i], base)
                       : NULL;
-    array_delete(a, NULL);
+    le_record_thaw_done(r, a);
     return o;
 }
 
@@ -196,7 +247,7 @@ le_record_globals(le_call_record_t *r, int level, char *base)
     int n;
     vinfo_t **vl = le_record_level_vlocals(r, a, level, &n);
     PyObject *o = le_record_value(r, vl[INDEX_LOC_GLOBALS], base);
-    array_delete(a, NULL);
+    le_record_thaw_done(r, a);
     return o;
 }
 
@@ -225,7 +276,7 @@ le_record_function(le_call_record_t *r, int level, char *base)
         o = (PyObject *)f;
         Py_INCREF(o);
     }
-    array_delete(a, NULL);
+    le_record_thaw_done(r, a);
     return o;
 }
 
@@ -250,7 +301,7 @@ record_gen_frame(le_call_record_t *r, int level, char *base)
         acc != NULL && is_runtime(acc->source) &&
         getstack(acc->source) != RUNTIME_STACK_NONE)
         f = (le_frame_t *)direct_read_vinfo(acc, le_record_data(r, base));
-    array_delete(a, NULL);
+    le_record_thaw_done(r, a);
     return f;
 }
 
@@ -1513,7 +1564,7 @@ record_values(le_call_record_t *r, char *base, frame_values_t *fv)
             record_collect(vl[i], data, i < nl || i >= stack_base, fv);
         }
     }
-    array_delete(a, NULL);
+    le_record_thaw_done(r, a);
 }
 
 DEFINEFN int
@@ -1680,7 +1731,7 @@ record_locals(le_call_record_t *r, int level, char *base, PyCodeObject *co,
             !PyCell_Check(values[i]))
             Py_CLEAR(values[i]);
     }
-    array_delete(a, NULL);
+    le_record_thaw_done(r, a);
     return true;
 }
 

@@ -264,6 +264,10 @@ psyco_promotion_touch_free(void *site, long key);
 
 EXTERNFN void
 le_records_untrack(le_code_extra_t *x);
+/* forgets the call records' thawed states Python/frames.c keeps: records
+   may be freed */
+EXTERNFN void
+le_record_thaws_forget(void);
 /* lejit._core._stats(): scans run and the code objects they found dead;
    marks run, the pieces they freed and its bytes, and the code objects
    whose code went cold, and the pieces freed unused in warm code; pieces

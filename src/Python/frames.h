@@ -391,6 +391,9 @@ le_record_data(le_call_record_t *r, char *base)
    cells, frees and stack from INDEX_LOC_LOCALS_PLUS (count in *n) */
 EXTERNFN vinfo_array_t *
 le_record_thaw(le_call_record_t *r);
+/* the end of a reader's use of le_record_thaw's state */
+EXTERNFN void
+le_record_thaw_done(le_call_record_t *r, vinfo_array_t *a);
 EXTERNFN vinfo_t **
 le_record_level_vlocals(le_call_record_t *r, vinfo_array_t *thawed, int level,
                         int *n);
