@@ -172,12 +172,21 @@ class Late:
 
 
 def make_late(n):
+    """each block made where it is stored into the one before"""
     head = Late(0, None)
     tail = head
     for i in range(1, n):
         node = Late(i, None)
         tail.next = node
         tail = node
+    return head
+
+
+def make_late_back(n):
+    """each block made at the loop head, as the list grows"""
+    head = None
+    for i in range(n):
+        head = Late(i, head)
     return head
 
 
@@ -199,9 +208,11 @@ def made_after_widening(n):
     the wider layout after it, so they needn't be moved when read"""
     for _ in range(5):
         walk_late(widen_late(make_late(n), 1))
+        walk_late(widen_late(make_late_back(n), 1))
     walk_late(widen_late(make_late(1), 'wide'))
     before = block_moves()
     walked = [walk_late(make_late(n)) for _ in range(3)]
+    walked += [walk_late(make_late_back(n)) for _ in range(3)]
     return walked, block_moves() - before < n
 
 CASES = [

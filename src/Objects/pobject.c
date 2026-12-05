@@ -3789,8 +3789,8 @@ fields_blocks(PsycoObject *po, vinfo_array_t *fields, unsigned char *kinds,
 /* Code compiled for layout *pl, its class's current one then, tests at
    run time whether a widening has deprecated it since: on that branch,
    compiled where it is first taken, *pl is the class's current layout.
-   1 on that branch, 0 on the other, -1 on an error. Not tested where a
-   replay can't reach (a loop head's compaction): code there goes on
+   1 on that branch, 0 on the other, -1 on an error. Not tested past the
+   last place a replay can stop before a merge point: code there goes on
    making blocks of *pl, which reads move. */
 static int
 layout_deprecated(PsycoObject *po, le_layout_t **pl)
