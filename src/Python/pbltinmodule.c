@@ -202,10 +202,16 @@ builtin_id(PsycoObject *po, vinfo_t *self, vinfo_t *v)
     vinfo_t *id;
     /* whether a hook may see the call */
     bool audited = LE_HAS_AUDIT_HOOKS;
+    /* a virtual value is made compact, real where it can't be: a block's
+       id is the address its real object will have (compact.c:
+       le_compact_address) */
+    if (is_virtualtime(v->source) && !PsycoInstance_IsCompact(v) &&
+        !PsycoCompact_Ready(po, v))
+        return NULL;
 #if LE_HAS_AUDIT_HOOKS
-    /* a virtual or compact instance's is the address it will have, where
-       no hook would see it; where one would, the audit makes it real */
-    if (PsycoInstance_IsVirtual(v) || PsycoInstance_IsCompact(v)) {
+    /* a compact instance's is the address it will have, where no hook
+       would see it; where one would, the audit makes it real */
+    if (PsycoInstance_IsCompact(v)) {
         condition_code_t cc;
         vinfo_t *hooked = psyco_generic_call(po, le_audit_hooked,
                                              CfReturnTypeInt | CfNoPython, "l",
@@ -219,19 +225,11 @@ builtin_id(PsycoObject *po, vinfo_t *self, vinfo_t *v)
         audited = runtime_condition_f(po, cc);
     }
 #endif
-    if (PsycoInstance_IsVirtual(v) && !audited) {
-        vinfo_t *address = PsycoInstance_Address(po, v);
-        if (address == NULL)
-            return NULL;
-        /* unless no slot was free and it was made real */
-        if (PsycoInstance_IsVirtual(v))
-            return PsycoLong_Id(address, v);
-    }
     if (PsycoInstance_IsCompact(v) && !audited) {
         vinfo_t *address = PsycoInstance_CompactAddress(po, v);
         if (address == NULL)
             return NULL;
-        /* unless its block had none reserved and it was made real */
+        /* unless its block had no twin and it was made real */
         id = PsycoInstance_IsCompact(v) ? PsycoLong_Id(address, v) : NULL;
         vinfo_decref(address, po);
         if (id != NULL)
