@@ -546,7 +546,7 @@ def local_resume_events(n):
     return out, events
 
 
-# one generator code with two globals, around the sweeps that release
+# one generator code with two globals, around the collections that free
 # compiled code: a paused chain made with the first, then the code run
 # with the second, then the chain resumed; each sees its own
 LEAF_SRC = '''
