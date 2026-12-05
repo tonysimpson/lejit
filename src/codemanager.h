@@ -167,9 +167,10 @@ EXTERNFN bool
 le_piece_continue_shared(vinfo_array_t *a);
 /* Touch stubs (codemanager.c). The stub a piece's code jumps to, which
    compiles a new piece and patches the jump to it (a respawn's, a coding
-   pause's), is that jump's touch stub too: at each mark the jump goes back
-   to the stub, which, entered again, only patches it back. A piece whose
-   jumps in stayed on their stubs for LE_TOUCH_MARKS marks while its code
+   pause's), is that jump's touch stub too: at each mark run as code grows
+   (le_collect_due), not at full collections, the jump goes back to the
+   stub, which, entered again, only patches it back. A piece whose jumps
+   in stayed on their stubs for LE_TOUCH_MARKS such marks while its code
    object's code ran (le_code_extra_t.entered), and that nothing else
    reaches, is freed, and its stubs compile again when entered. A coding
    pause's stub is not one: it keeps no state once it compiled.
@@ -191,7 +192,7 @@ EXTERNFN code_t *
 le_touch_enter(le_piece_t *p, void *record);
 EXTERNFN void
 le_touch_add(code_t *jump);
-/* A promotion's cases are touched the same way: at each mark, a case of a
+/* A promotion's cases are touched the same way: at those marks, a case of a
    site of a piece that lives leaves the site's cache
    (dispatcher.c:psyco_promotion_arm), so that its next run asks
    do_promotion, which puts it back (le_case_touch, true if it was armed);
@@ -199,8 +200,9 @@ le_touch_add(code_t *jump);
    (dispatcher.c:psyco_promotion_touch_free). */
 EXTERNFN bool
 le_case_touch(void *site, long key);
-/* marks run. A piece is freed unused only after LE_TOUCH_MARKS marks in
-   a row at which its code object's code had run since the one before and
+/* marks run. A piece is freed unused only after LE_TOUCH_MARKS marks
+   run as code grows in a row, at which its code object's code had run
+   since the one before and
    its jumps in still went to their stubs: 4, doubled for its site each
    time the site's piece was freed so, as the cold limit is */
 EXTERNVAR unsigned long le_marks;
@@ -244,7 +246,8 @@ EXTERNVAR bool le_collect_due;
 EXTERNFN void
 le_collect_due_run(void);
 #if ALL_CHECKS
-/* the scan and the mark, now, if no compile runs: lejit._core._collect() */
+/* the scan and the mark, now, if no compile runs, as code growing runs
+   them: lejit._core._collect() */
 EXTERNFN bool
 le_collect_now(void);
 #endif

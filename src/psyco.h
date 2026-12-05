@@ -636,9 +636,10 @@ typedef struct le_code_extra_s {
                                   entered (through the hook, or frameless
                                   from C) or found running (codemanager.c) */
     unsigned char releases;    /* times its code was freed for coldness */
-    char entered;              /* its code ran since the last mark: entered as
-                                  'cold' says, found running, or a touch
-                                  stub of its code used (codemanager.c) */
+    char entered;              /* its code ran since the last mark run as
+                                  code grew: entered as 'cold' says, found
+                                  running, or a touch stub of its code
+                                  used (codemanager.c) */
     char frameless;            /* the entry point may be run with no frame,
                                   by a call from C (eval_hook.c) */
     char unsupported;          /* the code is never compiled: no report */

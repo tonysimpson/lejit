@@ -234,6 +234,14 @@ def freed_unused():
     return lejit._core._stats()['marks'][4]
 
 
+def growth_mark():
+    # the mark code growing runs, which alone frees unused code in warm
+    # code (codemanager.c); a checked build runs it now
+    lejit = sys.modules.get('lejit')
+    if lejit is not None and hasattr(lejit._core, '_collect'):
+        lejit._core._collect()
+
+
 BRANCH_SRC = """
 def step(xs, kind):
     t = 0
@@ -260,23 +268,40 @@ def unused_branch_freed_in_warm_code():
     before = freed_unused()
     for _ in range(7):
         out += list(map(ns['step'], [xs], ['b']))
-        gc.collect()
+        growth_mark()
     out.append(before is None or freed_unused() > before)
     out += list(map(ns['step'], [xs + [None]], ['a']))
     return out
 
 
-def nothing_freed_between_collections():
-    # collections with nothing run between them free nothing: the code
-    # didn't run, so its unused branches tell nothing
+def nothing_freed_between_marks():
+    # marks with nothing run between them free nothing: the code didn't
+    # run, so its unused branches tell nothing
     ns = {}
     exec(BRANCH_SRC, ns)
     xs = list(range(30))
     out = list(map(ns['step'], [xs + [None]], ['a']))
     out += list(map(ns['step'], [xs], ['b']))
     before = freed_unused()
-    collect(4)
+    for _ in range(6):
+        growth_mark()
     out.append(before is None or freed_unused() == before)
+    return out
+
+
+def full_collections_free_nothing_unused():
+    # full collections free only dead code, however often they run while
+    # warm code leaves branches unused
+    ns = {}
+    exec(BRANCH_SRC, ns)
+    xs = list(range(30))
+    out = list(map(ns['step'], [xs + [None]], ['a']))
+    before = freed_unused()
+    for _ in range(10):
+        out += list(map(ns['step'], [xs], ['b']))
+        gc.collect()
+    out.append(before is None or freed_unused() == before)
+    out += list(map(ns['step'], [xs + [None]], ['a']))
     return out
 
 
@@ -298,6 +323,8 @@ CASES = [
      {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
     ('unused_branch_freed_in_warm_code', [()],
      {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
-    ('nothing_freed_between_collections', [()],
+    ('nothing_freed_between_marks', [()],
+     {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
+    ('full_collections_free_nothing_unused', [()],
      {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
 ]

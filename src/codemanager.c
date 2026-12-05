@@ -1263,6 +1263,7 @@ le_edge_add(le_piece_t *from, le_piece_t *to, int is_case)
     e->to = to;
     e->n = 1;
     e->is_case = is_case;
+    e->unused = 0;
 }
 
 DEFINEFN void
@@ -2442,6 +2443,8 @@ touch_free_unused(void)
             p->site = NULL;
         }
     }
+    for (p = all_pieces; p != NULL; p = p->all_next)
+        for (i = 0; i < p->nedges; i++) p->edges[i].unused = 0;
 }
 
 /* every jump into a piece not an entry, from code that stays, goes to its
@@ -2506,10 +2509,14 @@ mark(le_piece_t **stack, bool skip_cold)
 }
 
 /* the scan if 'scan', then the mark; 'full' at a full collection, which
-   ages code */
+   ages code. Only the other marks, run as code grows, arm touch stubs and
+   free what they stood in for unused: full collections can come close
+   together, in a program calling gc.collect() often, and would free warm
+   code over and over. */
 static void
 code_collect(bool full, bool scan)
 {
+    bool touch = !full;
     PyCodeObject **dead_co = NULL;
     le_code_extra_t **dead = NULL;
     le_piece_t **cases = NULL, **stack = NULL, *p, *next, dropped;
@@ -2586,7 +2593,8 @@ code_collect(bool full, bool scan)
     stack = PyMem_Malloc((nall + 1) * sizeof(*stack));
     if (stack == NULL)
         goto done; /* nothing is freed */
-    touch_count_unused();
+    if (touch)
+        touch_count_unused();
     /* code that code which stays reaches or holds stays warm, as its entry
        does: a mark without the entries of code gone cold tells */
     ncold = 0;
@@ -2620,7 +2628,8 @@ code_collect(bool full, bool scan)
     }
     mark(stack, false);
     PyMem_Free(stack);
-    touch_free_unused();
+    if (touch)
+        touch_free_unused();
     for (p = all_pieces; p != NULL; p = p->all_next)
         if (!p->marked)
             piece_drop_edges(p);
@@ -2639,7 +2648,8 @@ done:
     PyMem_Free(dead_co);
     for (p = all_pieces; p != NULL; p = p->all_next)
         p->marked = p->running = 0;
-    touch_arm();
+    if (touch)
+        touch_arm();
     PyMem_Free(running_codes.items);
     memset(&running_codes, 0, sizeof(running_codes));
 #if ALL_CHECKS
