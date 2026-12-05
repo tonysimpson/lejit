@@ -723,6 +723,17 @@ EXTERNFN void
 PsycoCompact_Lend(vinfo_t *v, vinfo_t *lender);
 EXTERNFN bool
 PsycoCompact_OwnBorrowed(PsycoObject *po, vinfo_array_t *extra);
+/* PsycoCompact_AnyBorrowed: whether the frame holds a compact instance
+   borrowed from a lender, as PsycoCompact_OwnBorrowed would own.
+   PsycoCompact_RawBlock: compact v's block word where its layout, as last
+   checked, holds no reference (compact.h:le_layout_t 'raw'), else NULL:
+   its free runs no Python. psyco_raw_block_word: the block word being
+   released with such a value (vcompiler.c:vinfo_release), else NULL. */
+EXTERNFN bool
+PsycoCompact_AnyBorrowed(PsycoObject *po);
+EXTERNFN vinfo_t *
+PsycoCompact_RawBlock(vinfo_t *v);
+EXTERNVAR vinfo_t *psyco_raw_block_word;
 
 /* the condition that a is b, without making a virtual or compact instance
    real; CC_ERROR on an error */

@@ -5797,8 +5797,11 @@ exit_function(PsycoObject *po)
             return NULL;
 #endif
         if (*pp != NULL) {
-            vinfo_decref(*pp, po);
+            /* gone from the frame before it is dropped, as a free that
+               runs Python reads the frame (psyco_note_free) */
+            vinfo_t *v = *pp;
             *pp = NULL;
+            vinfo_decref(v, po);
         }
     }
 

@@ -766,6 +766,12 @@ psyco_call_record_nop(PsycoObject *po, code_t *code)
 {
     long distance = (code_t *)po->call_record - (code + CALL_RECORD_NOP_SIZE);
     po->call_record = NULL;
+    /* the map's call is this one, the first its record follows */
+    if (po->pr.pending_map != NULL) {
+        po->pr.pending_map->retaddr = code;
+        LE_RELOC_SLOT_END(&po->pr.pending_map->retaddr);
+        po->pr.pending_map = NULL;
+    }
     WRITE_1(0x0F); /* nopl disp32(%rip) */
     WRITE_1(0x1F);
     WRITE_1(0x05);
@@ -1598,6 +1604,7 @@ void
 psyco_rebind_local(PsycoObject *po, vinfo_t **slot, vinfo_t *v)
 {
     struct rebind_s r;
+    vinfo_t *old_value;
     int i;
     r.n = 0;
     rebind_pairs(&r, *slot, v);
@@ -1616,8 +1623,11 @@ psyco_rebind_local(PsycoObject *po, vinfo_t **slot, vinfo_t *v)
         vinfo_decref(old, po);
     }
     END_CODE
-    vinfo_xdecref(*slot, po);
+    /* as ceval, the local is the new value before the old is dropped: a
+       finaliser the drop runs sees the new one */
+    old_value = *slot;
     *slot = v;
+    vinfo_xdecref(old_value, po);
     /* an old part kept past the release moves to a register; the others
        go as the release would have let them */
     for (i = 0; i < r.n; i++)
