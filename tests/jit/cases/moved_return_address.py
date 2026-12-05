@@ -4,6 +4,10 @@
 # of them constants is entered with one, and goes on in one of those
 # blocks, which keeps the return address two words further down and
 # leaves the word it came from unused. Each call's frame is its own.
+# The caller's frame base, in the word above the return address, moves
+# with it: a walk of the stack (a collection's look for running code)
+# from a call made in such a block goes on to the caller.
+import gc
 import sys
 
 
@@ -42,6 +46,38 @@ def frames_distinct(n):
     return frames[0] is frames[1], totals
 
 
+class Pos:
+    def __init__(s, cells):
+        s.cells = cells
+
+    def clone(s):
+        return Pos(s.cells[:])
+
+
+def step(prev, width, order, out, first=False):
+    # the recursive call, with the default a constant, goes on in the
+    # block compiled for the first, which pushed two more words
+    if first:
+        pos = prev.clone()
+    else:
+        pos = prev
+    moves = pos.cells[:width]
+    if len(moves) == 0:
+        gc.collect()
+        return len(out)
+    for move in moves:
+        r = step(Pos(pos.cells[1:]), width, order, out)
+        if r == 1:
+            return 1
+    return -1
+
+
+def collected_in_moved(loops):
+    return [step(Pos(list(range(3))), 1, -1, [], first=True)
+            for i in range(loops)]
+
+
 CASES = [
     ('frames_distinct', [(3,)], {}),
+    ('collected_in_moved', [(3,)], {}),
 ]
