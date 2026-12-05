@@ -2,6 +2,7 @@
 #include "Python/pycompiler.h"
 #include "Objects/pmethodobject.h"
 #include "Objects/pobject.h"
+#include "arenas.h"
 #include "codemanager.h"
 #include "dispatcher.h"
 #include "mergepoints.h"
@@ -21,6 +22,7 @@ initialize_all_files(void)
     psyco_codegen_init();
     psyco_pycompiler_init();
     psyco_frames_init();
+    le_settings_init();
     psyco_bltinmodule_init();
     psy_object_init();
     psy_bytesobject_init();
@@ -41,6 +43,7 @@ initialize_all_files(void)
     psy_unicodeobject_init();
     psyco_initmath();
     codemanager_init();
+    le_arenas_init(); /* after codemanager_init, which tells tracemalloc */
     psycofunction_init();
 }
 

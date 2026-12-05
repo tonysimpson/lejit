@@ -190,6 +190,12 @@ def COROUTINE_WRAPPER():
 
 
 @probe
+def EVAL_FRAME_SETTER():
+    """libpython exports _PyInterpreterState_SetEvalFrameFunc (ctypes)"""
+    return _exported('_PyInterpreterState_SetEvalFrameFunc')
+
+
+@probe
 def ITER_SEND():
     """libpython exports PyIter_Send (ctypes)"""
     return _exported('PyIter_Send')

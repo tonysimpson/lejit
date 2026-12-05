@@ -482,7 +482,7 @@ compact_add(PsycoObject *po, vinfo_t *v, le_layout_t *l, vinfo_t *key,
     if (n >= l->nslots || vinfo_would_be_recursive(v, value) ||
         (shape = shape_with(l->keys, const_str(key))) == NULL)
         return false;
-    grown = le_layout_dict(shape, l->order, l->kinds, l->consts, l->nslots);
+    grown = le_layout_dict(shape, l->order, l->kinds, l->nslots);
     if (grown == NULL) {
         PyErr_Clear();
         return false;

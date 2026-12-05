@@ -14,6 +14,7 @@
 #include "../Python/frames.h"
 #include "../Python/pyruntime.h"
 #include "../Python/pycompiler.h"
+#include "../Python/threadstate.h"
 #include "../cf_flags.h"
 #include "../codegen.h"
 #include "../codemanager.h"
@@ -888,7 +889,7 @@ run_time_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
         STACK_CORRECTION(pad);
         po->stack_depth += pad;
     }
-    BEGIN_CALL(arg_count - double_arg_count);
+    BEGIN_CALL_STORING(arg_count - double_arg_count, !(flags & CfNoPython));
     /* SysV numbers integer and floating-point arguments separately: an
        integer argument's register is chosen by its position among the
        integer arguments only (int_arg_i), not by its overall position */
@@ -1492,6 +1493,17 @@ make_runtime_copy(PsycoObject *po, vinfo_t *v)
     LOAD_REG_FROM(v->source, rg);
     END_CODE
     return new_rtvinfo(po, rg, false, is_nonneg(v->source));
+}
+
+DEFINEFN
+condition_code_t
+psyco_call_threshold(PsycoObject *po)
+{
+    BEGIN_CODE
+    NEED_CC();
+    CMP_R_FS(REG_X64_RSP, le_thread_soft_limit_at);
+    END_CODE
+    return CC_uL;
 }
 
 #if LE_STACK_SEGMENTS

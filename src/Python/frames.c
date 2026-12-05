@@ -83,6 +83,7 @@
 #include "../processor.h"
 #include "../mechanisms/recursion.h"
 #include "../segments.h"
+#include "settings.h"
 #include "../initialize.h"
 /* after Python.h, for _GNU_SOURCE: ucontext_t's REG_* */
 #define UNW_LOCAL_ONLY
@@ -932,17 +933,18 @@ runs_unwind(stack_frame_info_t **roots[], stack_frame_info_t **inners[], int n,
             }
             return n;
         }
-        /* above the slot: R15, R14, R13, R12, RBX, RBP, a copy of the
-           return address, [pad,] the return address */
-        ret = saved + 8;
+        /* above the slot: the saved current_frame, R15, R14, R13, R12,
+           RBX, RBP, a copy of the return address, [pad,] the return
+           address */
+        ret = saved + 9;
         if (*ret == LE_GLUE_PAD)
             ret++;
-        uc.uc_mcontext.gregs[REG_R15] = saved[1];
-        uc.uc_mcontext.gregs[REG_R14] = saved[2];
-        uc.uc_mcontext.gregs[REG_R13] = saved[3];
-        uc.uc_mcontext.gregs[REG_R12] = saved[4];
-        uc.uc_mcontext.gregs[REG_RBX] = saved[5];
-        uc.uc_mcontext.gregs[REG_RBP] = saved[6];
+        uc.uc_mcontext.gregs[REG_R15] = saved[2];
+        uc.uc_mcontext.gregs[REG_R14] = saved[3];
+        uc.uc_mcontext.gregs[REG_R13] = saved[4];
+        uc.uc_mcontext.gregs[REG_R12] = saved[5];
+        uc.uc_mcontext.gregs[REG_RBX] = saved[6];
+        uc.uc_mcontext.gregs[REG_RBP] = saved[7];
         uc.uc_mcontext.gregs[REG_RIP] = *ret;
         uc.uc_mcontext.gregs[REG_RSP] = (long)(ret + 1);
         if (unw_init_local2(&c, &uc, 0) < 0)
@@ -4203,6 +4205,7 @@ expose(PyFrameObject *f, int write)
 #if LE_HAS_MONITORING
         le_quiet_version = (uint64_t)-1; /* compiled code's test fails */
 #endif
+        le_settings_changed();
     }
 }
 

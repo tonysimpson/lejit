@@ -27,6 +27,7 @@
 
 #include "../Python/pycheader.h"
 #include "../psyco.h"
+#include "../Python/threadstate.h"
 
 /* everything before args, including finfo which is the last thing before args
  */
@@ -1599,7 +1600,19 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
         psyco_inc_stackdepth(po);         \
     } while (0)
 
-#define BEGIN_CALL(_num_args)                                                \
+/* Before a call to C that can run Python: the frame base into the
+   thread's current_frame (Python/threadstate.h). Changes R10, which then
+   holds the base. */
+#define STORE_CURRENT_FRAME()                           \
+    do {                                                \
+        LOAD_FRAME_BASE(REG_TRANSIENT_1);               \
+        MOV_FS_R(le_current_frame_at, REG_TRANSIENT_1); \
+    } while (0)
+
+#define BEGIN_CALL(_num_args) BEGIN_CALL_STORING(_num_args, false)
+/* with 'store', the frame base also goes into the thread's current_frame
+   (STORE_CURRENT_FRAME), from the register it is pushed from */
+#define BEGIN_CALL_STORING(_num_args, store)                                 \
     do {                                                                     \
         int _last_arg_index = (_num_args); /* args are set last first */     \
         int _initial_stack_depth = po->stack_depth;                          \
@@ -1620,8 +1633,14 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
             16;                                                              \
         STACK_CORRECTION(_stack_correction);                                 \
         po->stack_depth += _stack_correction;                                \
-        if (_base)                                                           \
-            PUSH_FRAME_BASE();                                               \
+        if (store)                                                           \
+            STORE_CURRENT_FRAME();                                           \
+        if (_base) {                                                         \
+            if (!(store))                                                    \
+                LOAD_FRAME_BASE(REG_TRANSIENT_1);                            \
+            PUSH_R(REG_TRANSIENT_1);                                         \
+            psyco_inc_stackdepth(po);                                        \
+        }                                                                    \
         do {                                                                 \
     } while (0)
 #define _CHECK_IS_NEXT_ARG(index)                                             \

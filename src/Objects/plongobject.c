@@ -30,10 +30,9 @@
 #include "../pycodegen.h"
 #include "../initialize.h"
 
-/* id ints (psyco_computed_id): id() of a virtual or compact instance,
-   which stays so (Objects/pobject.c:PsycoInstance_Address,
-   PsycoInstance_CompactAddress), as the address it will have once real
-   and the instance, its owner. It is a pointer into
+/* id ints (psyco_computed_id): id() of a compact instance, which stays
+   so (Objects/pobject.c:PsycoInstance_CompactAddress), as the address it
+   will have once real and the instance, its owner. It is a pointer into
    the owner. Compared, it is its address, and makes nothing real. An
    operation between it and a plain int that gives a run-time word is a
    pointer into the same owner (id_binop); any other operation on it, and

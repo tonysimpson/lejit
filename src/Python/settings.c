@@ -1,0 +1,219 @@
+/*
+ * The settings compiled calls depend on (settings.h).
+ *
+ * Every way a setting is turned on is replaced at its C entry
+ * (x64/ipatch.h), with a function that runs the original and then
+ * le_settings_changed: the C API's setters where they are exported, and
+ * the C functions behind sys's and sys.monitoring's setters, found through
+ * the functions' method definitions, so that callers holding them from
+ * before LeJIT was imported are caught too. LeJIT's own (lejit.stop, a
+ * frame's locals written) call le_settings_changed themselves. Where an
+ * eval hook is installed by storing it into the interpreter, with no
+ * setter to replace, compiled calls compare it themselves
+ * (psyfunc.c:call_checked).
+ */
+#include "settings.h"
+#include "threadstate.h"
+#include "pyruntime.h"
+#include "../vcompiler.h"
+#include "../codegen.h"
+#include "../codemanager.h"
+#include "../dispatcher.h"
+#include "../mechanisms/tracing.h"
+#include "../x64/ipatch.h"
+#include "../initialize.h"
+#include <dlfcn.h>
+
+DEFINEVAR uint64_t le_settings_version = 1;
+
+DEFINEFN void
+le_settings_changed(void)
+{
+    le_thread_state *ts;
+    le_settings_version++;
+    le_thread_state_get()->c_stack_soft_limit = UINTPTR_MAX;
+    for (ts = le_thread_state_next(NULL); ts != NULL;
+         ts = le_thread_state_next(ts))
+        ts->c_stack_soft_limit = UINTPTR_MAX;
+}
+
+/* Whether compiled code may call compiled code directly in thread 'ts',
+   as far as anything but the callee's own sys.monitoring tools goes, which
+   each call still tests (psyfunc.c:call_refused). A setting turned off
+   needs no setter of LeJIT's: while one is on, every call asks. */
+static bool
+settings_quiet(PyThreadState *ts)
+{
+    if (le_interp_eval_frame() != le_eval_hook())
+        return false;
+#if LE_HAS_MONITORING
+    if (le_monitoring_on(ts))
+        return false;
+#else
+    if (le_tracing_now(ts, NULL))
+        return false;
+#endif
+#ifdef PyFrameLocalsProxy_Check
+    if (psyco_frames_exposed)
+        return false;
+#endif
+    if (ts->coroutine_origin_tracking_depth != 0)
+        return false;
+#if LE_HAS_COROUTINE_WRAPPER
+    if (ts->coroutine_wrapper != NULL)
+        return false;
+#endif
+    return true;
+}
+
+DEFINEFN int
+le_call_guard(void)
+{
+    le_thread_state *ts = le_thread_state_get();
+    bool changed = ts->settings_seen != le_settings_version;
+    PyThreadState *tstate = PyThreadState_GET();
+    ts->settings_seen = le_settings_version;
+    /* a thread not listed under its state is one no setter reaches */
+    if (ts->tstate != tstate || !settings_quiet(tstate)) {
+        ts->c_stack_soft_limit = UINTPTR_MAX;
+        return 1;
+    }
+    ts->c_stack_soft_limit = ts->c_stack_low;
+    return changed || (uintptr_t)__builtin_frame_address(0) < ts->c_stack_low;
+}
+
+/***************************************************************/
+/***   The setters replaced                                  ***/
+
+/* Setters take at most four arguments, all words: (self, arg) for a
+   METH_O, (self, args, nargs[, kwnames]) for a METH_FASTCALL, or a C
+   setter's. One replacement each, which knows its original by its
+   number. */
+typedef long (*setter_fn)(long, long, long, long);
+#define SETTERS_MAX 24
+static setter_fn originals[SETTERS_MAX];
+static void *replaced[SETTERS_MAX];
+static int nreplaced;
+
+static long
+setter_ran(int i, long a, long b, long c, long d)
+{
+    long r = originals[i](a, b, c, d);
+    le_settings_changed();
+    return r;
+}
+
+#define SETTER(i)                                          \
+    static long setter_##i(long a, long b, long c, long d) \
+    {                                                      \
+        return setter_ran(i, a, b, c, d);                  \
+    }
+SETTER(0)
+SETTER(1)
+SETTER(2)
+SETTER(3)
+SETTER(4)
+SETTER(5)
+SETTER(6)
+SETTER(7)
+SETTER(8)
+SETTER(9)
+SETTER(10)
+SETTER(11)
+SETTER(12)
+SETTER(13)
+SETTER(14)
+SETTER(15)
+SETTER(16)
+SETTER(17)
+SETTER(18)
+SETTER(19)
+SETTER(20)
+SETTER(21)
+SETTER(22)
+SETTER(23)
+#undef SETTER
+static setter_fn const setters[SETTERS_MAX] = {
+    setter_0,  setter_1,  setter_2,  setter_3,  setter_4,  setter_5,
+    setter_6,  setter_7,  setter_8,  setter_9,  setter_10, setter_11,
+    setter_12, setter_13, setter_14, setter_15, setter_16, setter_17,
+    setter_18, setter_19, setter_20, setter_21, setter_22, setter_23};
+
+/* the C function at 'fn' replaced, unless it is already. Only setters
+   that can turn a setting on are: one turned off is seen by the next
+   call's le_call_guard, as every call asks while one is on. */
+static void
+replace(void *fn)
+{
+    void *original;
+    int i;
+    if (fn == NULL)
+        return;
+    for (i = 0; i < nreplaced; i++)
+        if (replaced[i] == fn)
+            return;
+    if (nreplaced == SETTERS_MAX)
+        Py_FatalError("LeJIT: more setters than SETTERS_MAX");
+    original = le_patch_entry(fn, (void *)setters[nreplaced]);
+    if (original == NULL)
+        return; /* left as it is: a setting it changes isn't seen */
+    originals[nreplaced] = (setter_fn)original;
+    replaced[nreplaced] = fn;
+    nreplaced++;
+}
+
+/* the C function behind the builtin 'name' of 'module', if it has it */
+static void
+replace_method(PyObject *module, const char *name)
+{
+    PyObject *f = PyObject_GetAttrString(module, name);
+    if (f == NULL) {
+        PyErr_Clear();
+        return;
+    }
+    if (PyCFunction_Check(f))
+        replace((void *)((PyCFunctionObject *)f)->m_ml->ml_meth);
+    Py_DECREF(f);
+}
+
+DEFINEFN void
+le_settings_init(void)
+{
+    static const char *const c_setters[] = {
+        "PyEval_SetTrace",
+        "PyEval_SetProfile",
+        "_PyEval_SetTrace",
+        "_PyEval_SetProfile",
+        "PyEval_SetTraceAllThreads",
+        "PyEval_SetProfileAllThreads",
+        "_PyEval_SetCoroutineOriginTrackingDepth",
+        "_PyEval_SetCoroutineWrapper",
+        "_PyInterpreterState_SetEvalFrameFunc",
+        NULL};
+    static const char *const sys_setters[] = {
+        "settrace",
+        "setprofile",
+        "_settraceallthreads",
+        "_setprofileallthreads",
+        "set_coroutine_origin_tracking_depth",
+        "set_coroutine_wrapper",
+        NULL};
+    const char *const *name;
+    PyObject *sys, *monitoring;
+    for (name = c_setters; *name != NULL; name++)
+        replace(dlsym(RTLD_DEFAULT, *name));
+    sys = PyImport_ImportModule("sys");
+    if (sys == NULL) {
+        PyErr_Print();
+        return;
+    }
+    for (name = sys_setters; *name != NULL; name++) replace_method(sys, *name);
+    monitoring = PyObject_GetAttrString(sys, "monitoring");
+    if (monitoring == NULL)
+        PyErr_Clear();
+    else {
+        replace_method(monitoring, "set_events");
+        Py_DECREF(monitoring);
+    }
+    Py_DECREF(sys);
+}

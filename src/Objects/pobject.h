@@ -481,8 +481,7 @@ Psyco_TemplateGuard(PsycoObject *po, PyTypeObject *tp, psyco_template_t *t);
    point past its cap, whether its attributes known not set became ones
    that may be. PsycoInstance_MakeReal makes every one that may be live
    real, before a call that may run Python where no locals map can give
-   them (a generator's). PsycoInstance_Address: the
-   address one will have once real, run-time and borrowed, or NULL. */
+   them (a generator's). */
 EXTERNFN bool
 PsycoInstance_IsVirtual(vinfo_t *v);
 EXTERNFN bool
@@ -494,8 +493,6 @@ EXTERNFN bool
 PsycoInstance_Widen(PsycoObject *po, vinfo_t *v);
 EXTERNFN bool
 PsycoInstance_MakeReal(PsycoObject *po);
-EXTERNFN vinfo_t *
-PsycoInstance_Address(PsycoObject *po, vinfo_t *v);
 
 /* Compact instances (compact.h; pobject.c:psyco_compact_instance).
    PsycoInstance_IsCompact: whether v is one. PsycoInstance_LoopHead, at a
@@ -511,9 +508,9 @@ PsycoInstance_IsCompact(vinfo_t *v);
    class is then promoted as any object's), -1 to promote or on an error */
 EXTERNFN int
 PsycoInstance_CompactType(PsycoObject *po, vinfo_t *v, PyTypeObject **tp);
-/* the address compact instance v has, or will have once real, a new
-   reference; where its block has none reserved, v made real and given
-   back, a new reference; NULL on an error */
+/* the address compact instance v has, or will have once real, its id (in
+   its twin, arenas.h), a new reference; where it has no twin, v made real
+   and given back, a new reference; NULL on an error */
 EXTERNFN vinfo_t *
 PsycoInstance_CompactAddress(PsycoObject *po, vinfo_t *v);
 EXTERNFN bool
@@ -675,16 +672,17 @@ EXTERNFN int
 PsycoCompact_RawKind(PsycoObject *po, vinfo_t *v, vinfo_t **pw);
 EXTERNFN vinfo_t *
 PsycoCompact_RawValue(vinfo_t *w, int kind);
-/* the value of a raw float list's word w (consumed): a float constant
-   where w is one (compact.h:LE_FLOAT_CONST_TAG), else its double, as
+/* the value of a raw float list's word w (consumed): a float
+   constant where w is one (compact.h:LE_FLOAT_CONST_TAG), else its double, as
    PsycoCompact_RawValue; NULL on an error */
 EXTERNFN vinfo_t *
 PsycoCompact_FloatValue(PsycoObject *po, vinfo_t *w);
 /* the value of word w of kind 'kind' (LE_SLOT_..., set) read from compact
    'holder', w consumed (may be NULL for None, True and False, which use
    none):
-   that constant, a raw int's or float's virtual, or an object word's
-   value, lent by the holder's lender (PsycoCompact_Value) */
+   that constant, a raw int's, float's or bool's virtual, or an object word's
+   value, lent by the holder's lender (PsycoCompact_Value), a link's
+   (LE_SLOT_LINK) with no tag test */
 EXTERNFN vinfo_t *
 PsycoCompact_KindValue(PsycoObject *po, vinfo_t *holder, int kind, vinfo_t *w);
 EXTERNFN vinfo_t *
