@@ -137,6 +137,29 @@ def cast_finds_compact(n):
     return out
 
 
+class Stamp:
+    def __init__(self, value, kind):
+        if kind == 0:
+            self.value = value
+        elif kind == 1:
+            self.value = str(value)
+        else:
+            self.value = None
+
+    def __repr__(self):
+        return '<Stamp at %#x>' % id(self)
+
+
+# the block moves to a wider layout as its attribute is stored
+def id_after_store(n):
+    out = []
+    for i in range(n):
+        stamp = Stamp(i, 1)
+        shown = '<Stamp at %#x>' % id(stamp)
+        out.append(stamp.__repr__() == shown)
+    return out
+
+
 CASES = [
     ('kept_then_real', "[(1,), (30,)]", {}),
     ('taken_after_stored', "[(1,), (30,)]", {}),
@@ -146,4 +169,5 @@ CASES = [
     ('dies_as_named', "[(1,), (10,)]", {}),
     ('set_holds_nothing', "[(1,), (10,)]", {}),
     ('cast_finds_compact', "[(1,), (10,)]", {}),
+    ('id_after_store', "[(1,), (10,)]", {}),
 ]

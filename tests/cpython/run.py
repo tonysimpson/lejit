@@ -513,6 +513,11 @@ def run(mode, name, seed):
             skip += GC_FINALIZER_ABORTS.split() + GC_CALLBACK_TEST_ABORTS.split()
         env = dict(os.environ)
         env.setdefault('PYTHONHASHSEED', str(int(rank(seed, name), 16) % (1 << 32)))
+        # glibc reserves 64 MB of address space for each thread's malloc
+        # arena, up to eight per core: a test starting 50 threads then
+        # nearly fills MEMORY_LIMIT plain, and can't start them all with
+        # LeJIT's own memory on top
+        env.setdefault('MALLOC_ARENA_MAX', '4')
         p = subprocess.Popen([sys.executable, '-c', CHILD, mode, name, ROOT,
                               str(seed)] + skip,
                              stdout=subprocess.PIPE, stderr=errf,
