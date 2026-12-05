@@ -862,6 +862,9 @@ le_class_format(PyTypeObject *tp, PyObject *keys, Py_ssize_t s)
     return k->formats[s];
 }
 
+static size_t
+layout_twin(le_layout_t *l, size_t *presize);
+
 static le_layout_t *
 layout_of(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
           const unsigned char *kinds, PyObject *keys)
@@ -925,6 +928,9 @@ layout_of(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
     l->keys = keys;
     l->formats = k;
     l->deprecated = layout_behind(l);
+    /* now, not with its class: a block moved to it (le_block_move) keeps
+       its id */
+    layout_twin(l, &l->presize);
     layouts[nlayouts++] = l;
     return l;
 }
@@ -1094,6 +1100,7 @@ le_layout_words(PyTypeObject *tp, Py_ssize_t nwords, const le_block_ops_t *ops)
     l->nslots = nwords;
     l->raw = 0;
     l->ops = ops;
+    l->presize = 0;
     return l;
 }
 
@@ -1120,12 +1127,10 @@ layout_twin(le_layout_t *l, size_t *presize)
 DEFINEFN le_block_class_t *
 le_layout_class(le_layout_t *l)
 {
-    size_t presize, twin;
     if (l->cls != NULL)
         return l->cls;
-    twin = layout_twin(l, &presize);
-    l->presize = presize;
-    l->cls = le_block_class(block_size(l) * sizeof(uintptr_t), twin);
+    l->cls = le_block_class(block_size(l) * sizeof(uintptr_t),
+                            layout_twin(l, &l->presize));
     return l->cls;
 }
 
