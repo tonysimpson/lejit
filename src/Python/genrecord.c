@@ -614,19 +614,24 @@ record_seg_close(le_gen_record_t *r, le_gen_seg_t *s)
              PyErr_ExceptionMatches(PyExc_StopIteration))
         PyErr_Clear();
     if (PyErr_Occurred()) {
+#if LE_HAS_GEN_CLOSE_ERROR_MESSAGE
+        /* the generator's repr, as CPython's gen_repr writes it, at the
+           record's own address: its block's id is gone as it closes */
+        PyErr_FormatUnraisable(
+            "Exception ignored while closing generator "
+            "<generator object %S at %p>",
+            func->func_qualname, (void *)r);
+#else
+        /* written with a generator, a new one of the same function */
         PyObject *et, *ev, *etb, *gen;
         PyErr_Fetch(&et, &ev, &etb);
         gen = ended_face(func);
         if (gen == NULL)
             PyErr_Clear();
         PyErr_Restore(et, ev, etb);
-#if LE_HAS_GEN_CLOSE_ERROR_MESSAGE
-        PyErr_FormatUnraisable("Exception ignored while closing generator %R",
-                               gen != NULL ? gen : Py_None);
-#else
         PyErr_WriteUnraisable(gen != NULL ? gen : Py_None);
-#endif
         Py_XDECREF(gen);
+#endif
     }
     if (!ended) {
         le_gen_seg_spill((PyObject *)r);

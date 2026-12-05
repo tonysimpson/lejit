@@ -638,8 +638,15 @@ le_gen_seg_throw(PyObject *rec, le_gen_seg_t *s, int *ended)
     Py_DECREF(co);
     if (s->call == le_gen_seg_finished) {
         /* off its segment: ended, or paused on its frame */
-        result = le_gen_step_end(ts, rec, result);
-        *ended = !LE_GEN_PAUSED(r->gi_frame_state);
+        int paused;
+        if (le_gen_record_face(rec) != NULL ||
+            le_gen_record_ran_in_ceval(rec)) {
+            result = le_gen_step_end(ts, rec, result);
+            *ended = !LE_GEN_PAUSED(r->gi_frame_state);
+            return result;
+        }
+        result = le_gen_record_finish(ts, rec, result, &paused);
+        *ended = !paused;
         return result;
     }
     /* paused again, as a step's yield leaves it */

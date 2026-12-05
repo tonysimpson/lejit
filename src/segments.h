@@ -141,9 +141,10 @@ le_gen_seg_paused(PyObject *rec);
 /* The exception set raised in the body of 'rec', paused on its segment
    's', at its yield, as a throw() does: what it yields next, a new
    reference, with '*ended' 0, its body paused on its segment or on its
-   frame; or with '*ended' 1, as it ends, its record finished as a step's
-   end finishes it (psyco.h:le_gen_step_end): NULL with an exception,
-   StopIteration for a return. */
+   frame; or with '*ended' 1, as it ends, its record finished: what it
+   returned, or NULL with an exception (a record with a face, or run on
+   by ceval, as a step's end finishes it: psyco.h:le_gen_step_end, a
+   return as StopIteration). */
 EXTERNFN PyObject *
 le_gen_seg_throw(PyObject *rec, le_gen_seg_t *s, int *ended);
 /* the segment whose body's own slot is 'slot', or NULL. The body's call
