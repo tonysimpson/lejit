@@ -24,8 +24,11 @@
  * not in use while its twin is live. Free places are a stack of their
  * blocks' addresses, outside the arenas, so that nothing in an arena is
  * written for a place that isn't in use, and each arena counts the live
- * twins on each of its twin pages: a page that has none is given back to
- * the kernel (madvise). Block pages are kept.
+ * twins on each of its twin pages. A page that comes to hold none is
+ * queued, and once GIVE_BACK_BATCH pages are, those that still hold none
+ * are given back to the kernel (madvise) together: a page emptied is often
+ * filled again soon, and giving it back each time costs a system call and
+ * a page fault. Block pages are kept.
  *
  * The hook is not put in where tracemalloc traces at start-up (a
  * tracemalloc.stop() would put back the allocator it found, without this
@@ -36,9 +39,7 @@
  * twins may outlive anything.
  *
  * sys.getallocatedblocks counts pymalloc's blocks, and an object in a twin
- * isn't one: each holds a one-byte block from the allocator under the hook
- * instead, taken when the object is made in the twin and freed when it is
- * freed, so the count is CPython's.
+ * isn't one, so it counts fewer than CPython would.
  *
  * The hook finds an arena from any address in it through a two-level
  * table by ARENA_SIZE (an arena bigger than one, for a block that doesn't
@@ -57,6 +58,11 @@
 #define LEAF_COUNT ((size_t)1 << (TOP_SHIFT - ARENA_SHIFT))
 #define PAGE_SHIFT 12
 #define PAGE ((size_t)1 << PAGE_SHIFT)
+/* a twin page's count's top bit: the page is queued to be given back */
+#define PAGE_QUEUED ((uint16_t)0x8000)
+/* the empty twin pages queued before they are given back, at most 2 MB
+   held: fewer gave more page faults on the async benchmarks */
+#define GIVE_BACK_BATCH 512
 /* the biggest allocation pymalloc takes, and so the hook */
 #define SMALL_MAX 512
 /* the biggest block an instance's layout can have */
@@ -69,7 +75,7 @@ typedef struct le_arena_s {
     size_t n;    /* places it has room for */
     size_t cut;  /* places cut from it so far */
     uint64_t *live, *gone;
-    uint16_t *pages; /* live twins on each twin page */
+    uint16_t *pages; /* live twins on each twin page, and PAGE_QUEUED */
 } le_arena_t;
 
 #define ARENA_OF(p) ((le_arena_t *)((uintptr_t)(p) & ~(ARENA_SIZE - 1)))
@@ -337,29 +343,6 @@ static handover_t handover = {NULL, 0, SIZE_MAX, false};
 #define HANDOVER_OUTER_MAX 4
 static handover_t handover_outer[HANDOVER_OUTER_MAX];
 static int handover_nouter = 0;
-/* the one-byte blocks objects in twins hold for sys.getallocatedblocks */
-static void **counted;
-static size_t ncounted, counted_room;
-
-static void
-count_push(void)
-{
-    void *b = under.malloc(under.ctx, 1);
-    if (b == NULL)
-        return;
-    if (ncounted == counted_room) {
-        size_t n = counted_room ? 2 * counted_room : 64;
-        void **c = PyMem_RawRealloc(counted, n * sizeof(void *));
-        if (c == NULL) {
-            under.free(under.ctx, b);
-            return;
-        }
-        counted = c;
-        counted_room = n;
-    }
-    counted[ncounted++] = b;
-}
-
 DEFINEFN bool
 le_twin_arm(le_compact_t *c, size_t size)
 {
@@ -401,30 +384,81 @@ le_twin_handed(void *p)
            (char *)p == a->twins + handover.index * a->cls->tsize;
 }
 
-/* twin i of arena a holds an object now: its pages hold one more, and
-   the object holds a counted block where pymalloc would have held it */
+#if ALL_CHECKS
+/* objects in twins, for tests/jit's leak check (testing.c) */
+DEFINEVAR long le_twins_live = 0;
+#endif
+
+/* twin i of arena a holds an object now: its pages hold one more */
 static void
 twin_held(le_arena_t *a, size_t i)
 {
     size_t t = a->cls->tsize, p;
     bit_put(a->live, i, true);
     for (p = i * t / PAGE; p <= (i * t + t - 1) / PAGE; p++) a->pages[p]++;
-    count_push();
+#if ALL_CHECKS
+    le_twins_live++;
+#endif
+}
+
+/* the twin pages queued to be given back, each its address */
+static char *queued[GIVE_BACK_BATCH];
+static size_t nqueued = 0;
+
+static int
+address_order(const void *x, const void *y)
+{
+    char *p = *(char *const *)x, *q = *(char *const *)y;
+    return p < q ? -1 : p > q;
+}
+
+/* the queued pages that still hold no object given back, runs of
+   neighbours in one call */
+static void
+queued_give_back(void)
+{
+    size_t i, run = 0;
+    char *start = NULL;
+    qsort(queued, nqueued, sizeof(char *), address_order);
+    for (i = 0; i < nqueued; i++) {
+        le_arena_t *a = arena_at(queued[i]);
+        uint16_t *count = &a->pages[(queued[i] - a->twins) / PAGE];
+        bool empty = *count == PAGE_QUEUED;
+        *count &= ~PAGE_QUEUED;
+        if (!empty)
+            continue;
+        if (start != NULL && start + run * PAGE == queued[i]) {
+            run++;
+            continue;
+        }
+        if (start != NULL)
+            madvise(start, run * PAGE, MADV_DONTNEED);
+        start = queued[i];
+        run = 1;
+    }
+    if (start != NULL)
+        madvise(start, run * PAGE, MADV_DONTNEED);
+    nqueued = 0;
 }
 
 /* twin i of arena a, whose object is freed: its pages hold one fewer,
-   given back where they hold none, and the place free again where its
-   block side is unused */
+   queued where they hold none, and the place free again where its block
+   side is unused */
 static void
 twin_freed(le_arena_t *a, size_t i)
 {
     size_t t = a->cls->tsize, p;
-    if (ncounted > 0)
-        under.free(under.ctx, counted[--ncounted]);
+#if ALL_CHECKS
+    le_twins_live--;
+#endif
     bit_put(a->live, i, false);
     for (p = i * t / PAGE; p <= (i * t + t - 1) / PAGE; p++)
-        if (--a->pages[p] == 0)
-            madvise(a->twins + p * PAGE, PAGE, MADV_DONTNEED);
+        if (--a->pages[p] == 0) {
+            a->pages[p] = PAGE_QUEUED;
+            queued[nqueued++] = a->twins + p * PAGE;
+            if (nqueued == GIVE_BACK_BATCH)
+                queued_give_back();
+        }
     if (bit_get(a->gone, i)) {
         bit_put(a->gone, i, false);
         *a->cls->free++ = (le_compact_t *)(a->blocks + i * a->cls->stride);
@@ -484,8 +518,7 @@ small_malloc(size_t size)
 
 /* The main interpreter. Another may have an allocator and a GIL of its
    own, so its allocations, which may come at the same time as the main
-   one's, go to the allocator under the hook, as do the counted blocks it
-   would take from its own. */
+   one's, go to the allocator under the hook. */
 static PyInterpreterState *main_interp;
 #if LE_HAS_THREAD_LOCAL_TSTATE
 static long tstate_offset = -1;

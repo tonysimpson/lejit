@@ -273,7 +273,8 @@ SKIPPED = {
     'counts them':
         'test.test_descr.ClassPropertiesAndMethods.test_slots '
         'test.test_gc.GCTests.test_get_objects_arguments '
-        'test.test_gc.GCTests.test_heap_size '
+        'test.test_gc.GCTests.test_heap_size',
+    "LeJIT's allocator doesn't count its objects in sys.getallocatedblocks":
         'test.test_sys.SysModuleTest.test_getallocatedblocks',
     'compiling allocates objects the gc tracks, so automatic collections '
     'come at other moments, and the test expects none between two lines':
