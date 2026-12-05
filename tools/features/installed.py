@@ -181,6 +181,15 @@ def signals_pending(h):
     return _field(h, '_ceval_runtime_state', 'signals_pending')
 
 
+def pending_finishing(h):
+    """headers: struct _pending_calls has finishing"""
+    h.need_internal()
+    path, fields = h.struct('_pending_calls')
+    if fields is None:
+        return False, 'the headers, every one: _pending_calls'
+    return 'finishing' in fields, '%s:_pending_calls.finishing' % path
+
+
 def eval_frame_handle_pending(h):
     """headers: eval_breaker is a field of the interpreter's struct
     _ceval_state (where it is, ceval handles it in a function of its own),
@@ -392,6 +401,7 @@ HEADER_DETECTORS = {
     'GENERATOR_RETURN_KIND': internal(features.generator_return_kind),
     'LAST_PROFILED_FRAME': features.last_profiled_frame,
     'SIGNALS_PENDING': signals_pending,
+    'PENDING_FINISHING': pending_finishing,
     'EVAL_FRAME_HANDLE_PENDING': eval_frame_handle_pending,
     'INTERP_RECURSION_LIMIT': interp_recursion_limit,
     'FRAME_STATE': frame_state,

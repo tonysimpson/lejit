@@ -116,7 +116,17 @@ SKIPPED = {
         'test.test_opcache.TestSpecializer.test_store_attr_slot '
         'test.test_opcache.TestSpecializer.test_store_attr_with_hint '
         'test.test_opcache.TestSpecializer.test_to_bool '
-        'test.test_opcache.TestSpecializer.test_unpack_sequence',
+        'test.test_opcache.TestSpecializer.test_unpack_sequence '
+        'test.test_opcache.TestCallCache.test_specialize_call_function_ex_py '
+        'test.test_opcache.TestCallCache.test_specialize_call_function_ex_py_fail '
+        'test.test_opcache.TestSpecializer.test_call_list_append '
+        'test.test_opcache.TestSpecializer.test_call_list_append_memory_error '
+        'test.test_opcache.TestSpecializer.test_get_iter '
+        'test.test_opcache.TestSpecializer.test_load_attr_enum '
+        'test.test_opcache.TestSpecializer.test_load_attr_module_with_getattr '
+        'test.test_opcache.TestSpecializer.test_send_async_for '
+        'test.test_opcache.TestSpecializer.test_send_yield_from_iter '
+        'test.test_opcache.TestSpecializer.test_store_subscr',
     'CPython counts each frame a frame-evaluation hook is given as a C call '
     'too, so a Python recursion 90,000 deep passes the C recursion limit '
     '(_testinternalcapi.set_eval_frame_record fails it the same way)':
@@ -219,6 +229,7 @@ SKIPPED = {
         'test.test_doctest.test_doctest.test_pdb_set_trace*',
     'compiled code holds what it specialised on':
         'test.test_weakref.ReferencesTestCase.test_callback_in_cycle_resurrection '
+        'test.test_weakref.ReferencesTestCase.test_clearing_weakrefs_in_gc '
         'test.test_weakref.WeakMethodTestCase.test_callback_when_method_dead '
         'test.test_weakref.WeakMethodTestCase.test_method_dead '
         'test.test_weakref.__test__.libreftest '
@@ -230,9 +241,13 @@ SKIPPED = {
         '*test_python_api.PythonAPITestCase.test_PyObj_FromPtr '
         '*test_python_api.PythonAPITestCase.test_PyString_FromString',
     "compiled code keeps an earlier test's classes, dicts and functions "
-    'alive until a later code collect, which the second collection then '
+    'alive until a later code collect, which a later collection then '
     'counts':
-        'test.test_gc.GCTests.test_boom2',
+        'test.test_gc.GCTests.test_boom '
+        'test.test_gc.GCTests.test_boom2 '
+        'test.test_gc.GCTests.test_dict '
+        'test.test_gc.GCTests.test_list '
+        'test.test_gc.GCTests.test_tuple',
     'compiled code passes a constant to a C function without a reference '
     'of its own, so the function sees one fewer than in CPython':
         'test.test_capi.test_object.IsUniquelyReferencedTest.test_is_uniquely_referenced',

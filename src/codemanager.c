@@ -2813,7 +2813,7 @@ collect_ask(bool full)
         return;
     /* some versions set an error when the call can't be added */
     PyErr_Fetch(&t, &v, &tb);
-    if (Py_AddPendingCall(collect_pending, NULL) == 0)
+    if (le_pending_call_add(collect_pending, NULL) == 0)
         collect_asked = true;
     else
         PyErr_Clear(); /* a full queue: asked again later */

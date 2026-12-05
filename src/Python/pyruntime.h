@@ -59,6 +59,12 @@ extern PyFrameObject *
 le_pyframe_new_by_cpython(PyThreadState *ts, PyCodeObject *co,
                           PyObject *globals);
 
+/* Py_AddPendingCall, but -1 with nothing printed where CPython refuses
+   new calls at shutdown, printing an error, before Py_IsFinalizing is
+   true */
+extern int
+le_pending_call_add(int (*func)(void *), void *arg);
+
 /* ceval's eval_breaker: the handler compiled code calls when it is set,
    the same where no event flagged may raise, the test at a frame's entry, and
    where it is when that is fixed for the process */
