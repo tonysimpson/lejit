@@ -161,8 +161,10 @@ le_tracing_test(PsycoObject *po, vinfo_t *vts, PyCodeObject *co)
 extern void *
 le_eval_hook(void);
 
+/* the compare of the interpreter's eval_frame with LeJIT's hook: true
+   where another is installed, as on an error */
 static inline bool
-le_direct_call_refused(PsycoObject *po, vinfo_t *vts, PyCodeObject *co)
+le_hook_replaced(PsycoObject *po, vinfo_t *vts)
 {
     condition_code_t cc;
     vinfo_t *vhook, *vmine, *vinterp = psyco_get_field(po, vts, TSTATE_interp);
@@ -177,7 +179,14 @@ le_direct_call_refused(PsycoObject *po, vinfo_t *vts, PyCodeObject *co)
     cc = integer_cmp(po, vhook, vmine, Py_NE);
     vinfo_decref(vmine, po);
     vinfo_decref(vhook, po);
-    if (cc == CC_ERROR || runtime_condition_f(po, cc))
+    return cc == CC_ERROR || runtime_condition_f(po, cc);
+}
+
+static inline bool
+le_direct_call_refused(PsycoObject *po, vinfo_t *vts, PyCodeObject *co)
+{
+    condition_code_t cc;
+    if (le_hook_replaced(po, vts))
         return true;
     cc = le_tracing_test(po, vts, co);
     if (cc == CC_ERROR)

@@ -83,6 +83,7 @@
 #include "../processor.h"
 #include "../mechanisms/recursion.h"
 #include "../segments.h"
+#include "settings.h"
 #include "../initialize.h"
 /* after Python.h, for _GNU_SOURCE: ucontext_t's REG_* */
 #define UNW_LOCAL_ONLY
@@ -142,7 +143,7 @@ finfo_inlined(stack_frame_info_t *p, PsycoObject *po, int level)
 }
 
 /* held by the code that passes it, so it lives as long as that code's
-   owner (codemanager.h). Each entry says where the frame out of it is,
+   piece (codemanager.h). Each entry says where the frame out of it is,
    for f_lineno: the innermost compiled frame's own place isn't known.
    A call's record: the callee's entry, then one for each frame inlined in
    'caller', innermost first. With 'caller' NULL, the record of the frames
@@ -219,7 +220,7 @@ psyco_finfo_gen(PsycoObject *caller, PyCodeObject *co)
    innermost first */
 static _Thread_local FrameRuntime *frame_runs LE_FAST_TLS;
 
-/* Every thread's frame_runs, for the owner scan (psyco_frames_running):
+/* Every thread's frame_runs, for the mark (psyco_frames_running):
    its address is in a capsule in the thread state's dict, which goes when
    the thread state is cleared, before the thread ends. */
 static _Thread_local char runs_listed LE_FAST_TLS;
@@ -904,12 +905,13 @@ runs_unwind(stack_frame_info_t **roots[], stack_frame_info_t **inners[], int n,
         if (unw_get_reg(&c, UNW_X86_64_RSP, &sp) < 0)
             return i;
         /* a call from a stack segment ran on the thread's stack, and the
-           word above its return says where on the segment it was made
-           (x64/iencoding.c:psyco_c_stack_enter) */
+           word above its return (at sp, as the call returns) is the frame
+           base of the frame that made it, on the segment, just below its
+           slot (x64/iencoding.c:psyco_c_stack_enter) */
         if ((sp >= (unw_word_t)inners[i] ||
              (unw_word_t)inners[i] - sp > 65536) &&
             psyco_in_code_regions((void *)ip))
-            sp = ((unw_word_t *)sp)[1];
+            sp = *(unw_word_t *)sp;
         if (sp >= (unw_word_t)inners[i] || (unw_word_t)inners[i] - sp > 65536)
             return i;
         ips[i] = (code_t *)ip;
@@ -931,17 +933,18 @@ runs_unwind(stack_frame_info_t **roots[], stack_frame_info_t **inners[], int n,
             }
             return n;
         }
-        /* above the slot: R15, R14, R13, R12, RBX, RBP, a copy of the
-           return address, [pad,] the return address */
-        ret = saved + 8;
+        /* above the slot: the saved current_frame, R15, R14, R13, R12,
+           RBX, RBP, a copy of the return address, [pad,] the return
+           address */
+        ret = saved + 9;
         if (*ret == LE_GLUE_PAD)
             ret++;
-        uc.uc_mcontext.gregs[REG_R15] = saved[1];
-        uc.uc_mcontext.gregs[REG_R14] = saved[2];
-        uc.uc_mcontext.gregs[REG_R13] = saved[3];
-        uc.uc_mcontext.gregs[REG_R12] = saved[4];
-        uc.uc_mcontext.gregs[REG_RBX] = saved[5];
-        uc.uc_mcontext.gregs[REG_RBP] = saved[6];
+        uc.uc_mcontext.gregs[REG_R15] = saved[2];
+        uc.uc_mcontext.gregs[REG_R14] = saved[3];
+        uc.uc_mcontext.gregs[REG_R13] = saved[4];
+        uc.uc_mcontext.gregs[REG_R12] = saved[5];
+        uc.uc_mcontext.gregs[REG_RBX] = saved[6];
+        uc.uc_mcontext.gregs[REG_RBP] = saved[7];
         uc.uc_mcontext.gregs[REG_RIP] = *ret;
         uc.uc_mcontext.gregs[REG_RSP] = (long)(ret + 1);
         if (unw_init_local2(&c, &uc, 0) < 0)
@@ -4202,6 +4205,7 @@ expose(PyFrameObject *f, int write)
 #if LE_HAS_MONITORING
         le_quiet_version = (uint64_t)-1; /* compiled code's test fails */
 #endif
+        le_settings_changed();
     }
 }
 

@@ -13,6 +13,7 @@
    (psyco.h). psyco_code_close ends the extent 'end' is in at 'end',
    giving back the rest; psyco_code_continue ends the one '*pcode' is in
    with a jump to a new one, which '*pcode' and '*plimit' then describe.
+   An open extent's limit leaves RECORDS_ROOM for psyco_code_record.
    psyco_code_take gives 'n' bytes at once, for stub pools
    (dispatcher.c:stub_pool_reserve). What is written is held by the piece
    current when its extent was opened (taken). */
@@ -24,6 +25,15 @@ EXTERNFN void
 psyco_code_continue(code_t **pcode, code_t **plimit);
 EXTERNFN code_t *
 psyco_code_take(size_t n);
+/* 'size' bytes (at most RECORDS_ROOM) in the extent 'code' is in, for a
+   call record (frames.h), zeroed: written down from the extent's end,
+   with '*limit', the writer's, kept GUARANTEED_MINIMUM and RECORDS_ROOM
+   below them. Taken between blocks, at 'code', which is under the limit,
+   so the next block stays clear of them. Held with the code and freed
+   with it. NULL if 'code' is in no open extent. */
+EXTERNFN void *
+psyco_code_record(code_t *code, code_t **limit, size_t size);
+#define RECORDS_ROOM 256
 /* the extents open now: a new block is compiled at once only while fewer
    than OPEN_EXTENTS_MAX are, and starts with a coding pause otherwise
    (vcompiler.c:psyco_compile_code) */
@@ -144,6 +154,10 @@ le_piece_add_keys(vinfo_array_t *a);
    object if 'is_object') at the promotion site 'site' in the piece 'from' */
 EXTERNFN void
 le_piece_set_case(long key, bool is_object, void *site, le_piece_t *from);
+/* the case of 'site' for 'key', dropped from it: a case of the current
+   piece, the site's, which the mark frees once nothing else reaches it */
+EXTERNFN void
+le_case_drop(void *site, long key);
 /* if the current piece was compiled for promoted values none of which,
    nor anything only it holds that looks short-lived, is in 'a': a new
    piece of the same code object, holding every object 'a' has, becomes
@@ -305,7 +319,7 @@ le_untraced_begin(void);
 EXTERNFN void
 le_untraced_end(void);
 /* told the object allocator under tracemalloc's place changed, while it
-   doesn't trace (idslots.c's hook put in) */
+   doesn't trace (arenas.c's hook put in) */
 EXTERNFN void
 le_untraced_object_allocator_changed(void);
 /* 1 if tracemalloc traces, 0 if not, -1 if that can't be told; may call

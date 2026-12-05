@@ -293,6 +293,28 @@ struct stack_frame_info_s {
     long ret_below;
 };
 
+/* The record of a call site from compiled code that can be walked over:
+   written into the code's extent (codemanager.c:psyco_code_record) and
+   freed with it, found from the call's return address
+   (psyco_call_record_at). What a reader of the frame making the call
+   needs: its code, its instruction, its values, and the frames inlined
+   in it. */
+struct le_call_record_s {
+    PyCodeObject *co; /* the machine frame's code */
+    int lasti;        /* its instruction at the call */
+    /* its values then: a compiled call's back_locals, a C call's note */
+    struct locals_map_s *locals;
+    /* the frames inlined in it at the call, innermost first, each with
+       its own_locals, or NULL; a compiled call's record, whose first
+       entry is the callee's */
+    stack_frame_info_t *inlined;
+};
+/* a record for the next call po writes (PsycoObject.call_record), taken
+   between blocks; none while respawning, whose code is written over */
+EXTERNFN void
+psyco_call_record_new(PsycoObject *po, struct locals_map_s *locals,
+                      stack_frame_info_t *inlined);
+
 /* the map of the locals now of po's inlined level 'level', with lasti:
    0 is the machine frame, whose slot the call uses. A local only in a
    register is found there (LM_REG), or with reg_pos at the position its

@@ -257,7 +257,9 @@ get_arguments_count(vinfo_array_t *vlocals)
 {
     int retpos = getstack(vlocals->items[INDEX_LOC_CONTINUATION]->source);
     extra_assert(retpos != RunTime_StackNone);
-    return (retpos - (INITIAL_STACK_DEPTH + sizeof(long))) / sizeof(long);
+    /* the words above the return address: the frame base, the
+       arguments and the frame's own slot */
+    return (retpos - (INITIAL_STACK_DEPTH + 2 * sizeof(long))) / sizeof(long);
 }
 
 /* Emit the code to mark the presence of an inlined frame: the machine
@@ -354,6 +356,10 @@ integer_cmp_i(PsycoObject *po, vinfo_t *v1, long value2, int py_op);
 /* make a run-time copy of a vinfo_t */
 EXTERNFN vinfo_t *
 make_runtime_copy(PsycoObject *po, vinfo_t *v);
+/* CC_uL if the stack pointer is below this thread's call threshold
+   (Python/threadstate.h:c_stack_soft_limit) */
+EXTERNFN condition_code_t
+psyco_call_threshold(PsycoObject *po);
 #if LE_STACK_SEGMENTS
 /* CC_uL if the stack is below this thread's low mark (segments.c), and a
    Python call should be made on a segment */
@@ -406,6 +412,7 @@ typedef struct c_promotion_s {
 #define PFlagStaticType 4 /* with PFlagPyObj|PFlagMegamorphic */
 #define PFlagInterpret 8  /* with PFlagPyObj|PFlagMegamorphic */
 #define PFlagFused 16     /* with PFlagPyObj */
+#define PFlagLayout 32    /* with PFlagMegamorphic */
 
 /* The pseudo-exceptions meaning 'promote me' but against no particular
    fixed_switch_t. The second one has the SkFlagPyObj flag. */
@@ -436,6 +443,13 @@ EXTERNVAR c_promotion_t psyco_interp_pyobj_promotion;
    values the generator expression stops being fused (mergepoints.h:
    psyco_fuse_stopped), so calls after this one run it as a generator. */
 EXTERNVAR c_promotion_t psyco_fused_pyobj_promotion;
+
+/* A compact block's layout (compact.h:le_layout_t), as
+   psyco_nonfixed_promotion_mega, but a deprecated layout's version is not
+   counted towards MEGAMORPHIC_MAX, and is dropped from the site as a
+   current layout's is added: the site's case for a layout is replaced as
+   its class widens, not added to. */
+EXTERNVAR c_promotion_t psyco_layout_promotion;
 
 #define MEGAMORPHIC_MAX 5
 

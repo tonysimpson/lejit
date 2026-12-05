@@ -16,8 +16,8 @@
  * constant whose class can be assigned, which is checked.
  *
  * Code buffers, machine code, stub records and the references constants
- * held belong to the owner whose code is compiled (codemanager.h), and are
- * released when its code object dies; a buffer is returned borrowed.
+ * held belong to the piece whose code is compiled (codemanager.h), and are
+ * released when the mark frees it; a buffer is returned borrowed.
  */
 #include "vcompiler.h"
 #include "Python/pycompiler.h"
@@ -102,12 +102,12 @@ void
 sk_release(source_known_t *sk)
 {
     /* Code may hold the object's address, or that of anything reached from
-       it, so the owner the constant was made under holds it until its code
-       dies (sk_new). Another owner's code can have used it only if the
+       it, so the piece the constant was made under holds it until its code
+       dies (sk_new). Another piece's code can have used it only if the
        constant came to it as a callee's argument, and a callee holds every
-       constant it was given (psyfunc.c:compile_callee). The owner, not the
-       source_known_t, holds it so that every reference an owner has is in
-       its set, where the cycle scan sees it (codemanager.c). */
+       constant it was given (psyfunc.c:compile_callee). The piece, not the
+       source_known_t, holds it so that every reference a piece has is in
+       its set, where the scan sees it (codemanager.c). */
     sk_delete(sk);
 }
 
@@ -1448,7 +1448,8 @@ PsycoObject_FromCode(PyCodeObject *co, PyObject *globals, PyObject *builtins,
     pyc_data_build(po, merge_points);
 
     /* set up the CALL return address */
-    po->stack_depth += sizeof(long);
+    /* the caller's frame base, then the return address */
+    po->stack_depth += 2 * sizeof(long);
     rsrc = RunTime_NewStack(po->stack_depth, false, false);
     LOC_CONTINUATION = vinfo_new(rsrc);
     return po;
@@ -1514,7 +1515,8 @@ PsycoObject_FromGenFrame(PyCodeObject *co, PyObject *globals,
     }
     po->pr.iblock = nblocks;
 #endif
-    po->stack_depth += sizeof(long);
+    /* the caller's frame base, then the return address */
+    po->stack_depth += 2 * sizeof(long);
     LOC_CONTINUATION =
         vinfo_new(RunTime_NewStack(po->stack_depth, false, false));
     return po;

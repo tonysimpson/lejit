@@ -20,7 +20,7 @@
  * recursion depth used up) becomes a residual call of the function object,
  * as does a call made while a trace or profile function is set, or while
  * an eval hook other than LeJIT's is installed (tested at run time:
- * direct_call_refused).
+ * call_refused).
  */
 #include "psyfunc.h"
 #include "Objects/pdictobject.h"
@@ -40,6 +40,7 @@
 #include "pycodegen.h"
 #include "vcompiler.h"
 #include "segments.h"
+#include "Python/settings.h"
 /* le_tracing_test */
 #include "mechanisms/tracing.h"
 /* le_tstate_load and the recursion count */
@@ -296,8 +297,8 @@ keyword_hash_bits(PyCodeObject *co)
    code: every out[] is then None, and the real call follows; -1 on an error.
    No code runs: the keys are exact str. */
 static int
-cimpl_bind_dict(PyObject *func, PyCodeObject *co, long npos, PyObject *d,
-                long own, unsigned long bits, PyObject **out)
+bind_dict(PyObject *func, PyCodeObject *co, long npos, PyObject *d, long own,
+          unsigned long bits, PyObject **out)
 {
     Py_ssize_t base, nleft = keyword_params_left(co, npos, &base);
     Py_ssize_t i, j, pos = 0, total_args = base + nleft;
@@ -403,6 +404,22 @@ fail:
         out[nleft] = Py_None;
     }
     return r;
+}
+
+/* bind_dict's constants, in one block its compiled caller's owner holds,
+   so that the call takes no stack arguments, which would sit where the
+   caller's frame base goes (x64/iencoding.h:FRAME_BASE_OFFSET) */
+typedef struct {
+    PyCodeObject *co;
+    long npos, own;
+    unsigned long bits;
+} bind_dict_consts_t;
+
+static int
+cimpl_bind_dict(PyObject *func, const bind_dict_consts_t *k, PyObject *d,
+                PyObject **out)
+{
+    return bind_dict(func, k->co, k->npos, d, k->own, k->bits, out);
 }
 
 /* the arguments' part of ceval.c:_PyEval_EvalCodeWithName: -1 where it
@@ -742,7 +759,8 @@ psyco_build_frame(PsycoObject *caller, struct fncall_arg_s *fncall,
     fncall_finish_store(fncall, po);
 
     /* set up the CALL return address */
-    po->stack_depth += sizeof(long);
+    /* the caller's frame base, then the return address */
+    po->stack_depth += 2 * sizeof(long);
     LOC_CONTINUATION =
         vinfo_new(RunTime_NewStack(po->stack_depth, false, false));
     return po;
@@ -1281,6 +1299,63 @@ direct_call_refused(PsycoObject *po, vinfo_t *vts, PyCodeObject *co)
     return le_direct_call_refused(po, vts, co);
 }
 
+/* A compiled call's settings, and where compiled calls move to stack
+   segments its low stack, are tested by one compare of the stack pointer
+   with the thread's threshold (Python/threadstate.h:c_stack_soft_limit).
+   Only below it does the call ask le_call_guard (Python/settings.h), on a
+   rare path compiled when first taken: 1 where the call makes its exact
+   tests (direct_call_refused and the like, and psyco_stack_low), 0 where
+   it goes on direct, -1 with an exception set in 'po'. Code compiled for
+   a generator's own stack (LE_SWITCHES_C), whose stack pointer is not on
+   the thread's stack, always makes the exact tests. Where an eval hook
+   can be installed with no setter LeJIT can replace, so that no threshold
+   is tripped, each call also compares the interpreter's eval_frame on
+   thread state 'vts' itself, and makes the exact tests where it is
+   another's. */
+static int
+call_checked(PsycoObject *po, vinfo_t *vts)
+{
+    condition_code_t cc;
+    vinfo_t *v;
+    if (LE_SWITCHES_C(po))
+        return 1;
+#if !LE_HAS_EVAL_FRAME_SETTER
+    if (le_hook_replaced(po, vts))
+        return 1;
+#else
+    (void)vts;
+#endif
+    if (!runtime_condition_f(po, psyco_call_threshold(po)))
+        return 0;
+    v = psyco_generic_call(po, le_call_guard,
+                           CfReturnTypeInt | CfNoBlock | CfNoPython, "");
+    if (v == NULL)
+        return -1;
+    cc = integer_non_null(po, v);
+    vinfo_decref(v, po);
+    if (cc == CC_ERROR)
+        return -1;
+    return runtime_condition_f(po, cc);
+}
+
+/* Whether a compiled call of code 'co', or an inlined frame of it, must
+   be the real call instead (call_checked, then direct_call_refused where
+   it says to): 1 or 0, -1 with an exception set in 'po'. A callee's own
+   sys.monitoring tools are the callee's, not a setting, and are tested
+   at every call (le_code_tools_on). */
+static int
+call_refused(PsycoObject *po, vinfo_t *vts, PyCodeObject *co)
+{
+    int checked = call_checked(po, vts);
+    if (checked != 0)
+        return checked < 0 ? -1 : direct_call_refused(po, vts, co);
+#if LE_HAS_MONITORING
+    return le_code_tools_on(po, co);
+#else
+    return 0;
+#endif
+}
+
 DEFINEFN
 int
 psyco_tracing_on(PsycoObject *po)
@@ -1640,6 +1715,7 @@ bind_dict_keywords(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co, int npos,
     bool varkw = (co->co_flags & CO_VARKEYWORDS) != 0;
     vinfo_array_t *out;
     vinfo_t *status;
+    bind_dict_consts_t *k;
     int r;
     *names = PyTuple_New(nleft);
     if (*names == NULL)
@@ -1650,9 +1726,14 @@ bind_dict_keywords(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co, int npos,
         PyTuple_SET_ITEM(*names, i, name);
     }
     out = array_new(nleft + varkw);
-    status = psyco_generic_call(
-        po, cimpl_bind_dict, CfReturnTypeInt | CfPyErrIfNeg, "vllvllA", vfunc,
-        (long)co, (long)npos, kw, (long)own, (long)keyword_hash_bits(co), out);
+    k = le_piece_alloc(sizeof *k);
+    k->co = co;
+    k->npos = npos;
+    k->own = own;
+    k->bits = keyword_hash_bits(co);
+    status =
+        psyco_generic_call(po, cimpl_bind_dict, CfReturnTypeInt | CfPyErrIfNeg,
+                           "vlvA", vfunc, (long)k, kw, out);
     r = status == NULL ? -1 : runtime_NON_NULL_t(po, status);
     if (r <= 0) {
         array_delete(out, po);
@@ -2051,16 +2132,31 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         for (i = 0; i < nfrees; i++) need_reference(po, freebuf[i]);
     }
     /* a traced call, or one under another eval hook, goes through the
-       hook (direct_call_refused) */
+       hook (call_refused) */
     {
         bool refused, entered = true;
+        int checked;
         vinfo_t *vts = load_tstate(po);
         if (vts == NULL) {
             array_delete(fncall.inputvinfos, po);
             vinfo_decref(vbuiltins, po);
             return NULL;
         }
-        refused = direct_call_refused(po, vts, co);
+        checked = call_checked(po, vts);
+        if (checked < 0)
+            refused = true, entered = false;
+        else if (checked)
+            refused = direct_call_refused(po, vts, co);
+        else
+#if LE_HAS_MONITORING
+        {
+            int on = le_code_tools_on(po, co);
+            refused = on != 0;
+            entered = on >= 0;
+        }
+#else
+            refused = false;
+#endif
         /* ceval tests eval_breaker as the callee's frame starts, and a
            direct call skips that test: with an event flagged that can't
            raise (a GC run, a GIL drop) it is handled here, holding this
@@ -2090,7 +2186,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         }
 #if LE_STACK_SEGMENTS
         /* with the stack low, the real call instead, on a segment */
-        if (!refused && entered && !inlining)
+        if (checked > 0 && !refused && entered && !inlining)
             refused = runtime_condition_f(po, psyco_stack_low(po));
 #endif
         /* count the call's depth, as ceval does on entering a frame, so that
@@ -2827,8 +2923,8 @@ gen_run_tests(PsycoObject *po, PyCodeObject *co, vinfo_t *vt, vinfo_t *vts,
 #endif
     }
     else {
-        if (le_direct_call_refused(po, vts, co))
-            return 1;
+        if ((r = call_refused(po, vts, co)) != 0)
+            return r;
         if ((r = gen_breaker_test(po, vts, starting)) != 0)
             return r;
 #if !LE_HAS_INTERPRETER_FRAME
@@ -3400,7 +3496,13 @@ coro_make(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co, vinfo_t *args,
     vts = load_tstate(po);
     if (vts == NULL)
         return -1;
-    r = direct_call_refused(po, vts, co) ? 1 : coro_watched(po, vts);
+    r = call_checked(po, vts);
+    if (r > 0)
+        r = direct_call_refused(po, vts, co) ? 1 : coro_watched(po, vts);
+#if LE_HAS_MONITORING
+    else if (r == 0)
+        r = le_code_tools_on(po, co);
+#endif
 #if LE_HAS_INTERPRETER_FRAME
     if (r == 0 && !untested)
         r = psyco_enter_recursive_call(po, vts, LE_C_NONE) &&
@@ -3942,7 +4044,9 @@ chain_paused(PsycoObject *po, vinfo_t *vts, vinfo_t *vobj, PyCodeObject *co,
         return 1;
     if ((r = gen_test(
              po, psyco_int32_nonzero_at(po, &psyco_gen_chain_marks))) != 0 ||
-        (r = gen_test(po, le_tracing_test(po, vts, co))) != 0)
+        ((r = call_checked(po, vts)) > 0 &&
+         (r = gen_test(po, le_tracing_test(po, vts, co))) != 0) ||
+        r < 0)
         return r;
 #if LE_HAS_MONITORING
     /* every level's code is co: a tool of its own (chain_traced) */
@@ -4856,10 +4960,10 @@ psyco_genexpr_fuse(PsycoObject *po, vinfo_t *v)
     vts = load_tstate(po);
     if (vts == NULL)
         return -1;
-    on = direct_call_refused(po, vts, pending_code(v));
+    on = call_refused(po, vts, pending_code(v));
     vinfo_decref(vts, po);
     if (on)
-        return 0;
+        return on < 0 ? -1 : 0;
     on = fuse_stopped(po, v);
     return on < 0 ? -1 : !on;
 }
@@ -5277,10 +5381,10 @@ psyco_gen_inline_next(PsycoObject *po, vinfo_t *vgen, vinfo_t **out)
     vts = load_tstate(po);
     if (vts == NULL)
         return -1;
-    r = direct_call_refused(po, vts, pending_code(vgen));
+    r = call_refused(po, vts, pending_code(vgen));
     vinfo_decref(vts, po);
     if (r)
-        return 0;
+        return r < 0 ? -1 : 0;
     r = fuse_stopped(po, vgen);
     if (r != 0)
         return r < 0 ? -1 : 0;
@@ -5567,10 +5671,10 @@ psyco_gen_inline_send(PsycoObject *po, vinfo_t *vgen, vinfo_t **out)
     vts = load_tstate(po);
     if (vts == NULL)
         return -1;
-    r = direct_call_refused(po, vts, pending_code(vgen));
+    r = call_refused(po, vts, pending_code(vgen));
     vinfo_decref(vts, po);
     if (r)
-        return 0;
+        return r < 0 ? -1 : 0;
     r = fuse_stopped(po, vgen);
     if (r != 0)
         return r < 0 ? -1 : 0;
@@ -5912,9 +6016,16 @@ psyco_coro_start(PsycoObject *po, vinfo_t *v)
     vts = load_tstate(po);
     if (vts == NULL)
         return -1;
-    on = tracing_on(po, vts, pending_code(v));
-    if (!on)
-        on = coro_watched(po, vts);
+    on = call_checked(po, vts);
+    if (on > 0) {
+        on = tracing_on(po, vts, pending_code(v));
+        if (!on)
+            on = coro_watched(po, vts);
+    }
+#if LE_HAS_MONITORING
+    else if (on == 0)
+        on = le_code_tools_on(po, pending_code(v));
+#endif
     vinfo_decref(vts, po);
     if (on != 0)
         return on < 0 ? -1 : 0;

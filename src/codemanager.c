@@ -46,6 +46,9 @@ static int nfree = 0, freecap = 0;
 typedef struct {
     code_t *start, *end;
     le_piece_t *piece;
+    /* the call records written down from 'end' (psyco_code_record): the
+       lowest, or 'end' while there are none */
+    code_t *records;
 } open_extent_t;
 static open_extent_t *open_ext = NULL;
 static int nopen = 0, opencap = 0;
@@ -392,8 +395,9 @@ open_extent(code_t **limit)
     open_ext[nopen].start = start;
     open_ext[nopen].end = end;
     open_ext[nopen].piece = le_current_piece;
+    open_ext[nopen].records = end;
     nopen++;
-    *limit = end - GUARANTEED_MINIMUM;
+    *limit = end - GUARANTEED_MINIMUM - RECORDS_ROOM;
     return start;
 }
 
@@ -427,18 +431,23 @@ psyco_code_close(code_t *code)
                 free_insert(x.start, x.end);
                 return;
             }
+            if (code > x.records)
+                Py_FatalError("psyco: code written over its call records");
             /* checked builds fill the padding, which must stay in the extent
              */
-            if (x.end - code >= 16)
+            if (x.records - code >= 16)
                 ALIGN_NO_FILL();
 #if ALL_CHECKS || LE_CODESTATS
             psyco_stat_code_bytes += code - x.start;
 #endif
-            if (x.end - code < EXTENT_MIN)
-                code = x.end; /* full */
-            else
-                free_insert(code, x.end);
+            if (x.records - code < EXTENT_MIN) {
+                piece_add_extent(x.piece, x.start, x.end); /* full */
+                return;
+            }
+            free_insert(code, x.records);
             piece_add_extent(x.piece, x.start, code);
+            if (x.records < x.end)
+                piece_add_extent(x.piece, x.records, x.end);
             return;
         }
     }
@@ -458,6 +467,29 @@ psyco_code_continue(code_t **pcode, code_t **plimit)
     le_trace_end_simple_code(code);
     psyco_code_close(code);
     *pcode = insn_code_label(next);
+}
+
+DEFINEFN void *
+psyco_code_record(code_t *code, code_t **limit, size_t size)
+{
+    int i;
+    size = (size + 15) & ~(size_t)15; /* pieces move by 16 bytes */
+    for (i = nopen; i--;) {
+        open_extent_t *x = &open_ext[i];
+        if (x->start <= code && code <= x->end) {
+            /* the next block, starting at 'code', may write
+               GUARANTEED_MINIMUM bytes; with 'code' under the limit,
+               RECORDS_ROOM is left for this record */
+            if (x->records - size < code + GUARANTEED_MINIMUM)
+                return NULL;
+            x->records -= size;
+            if (*limit > x->records - RECORDS_ROOM - GUARANTEED_MINIMUM)
+                *limit = x->records - RECORDS_ROOM - GUARANTEED_MINIMUM;
+            memset(x->records, 0, size);
+            return x->records;
+        }
+    }
+    return NULL;
 }
 
 DEFINEFN code_t *
@@ -2437,10 +2469,14 @@ le_collect_due_run(void)
     PyErr_Restore(t, v, tb);
 }
 
+/* the gc callback collected at the start of this full collection */
+static bool collected_in_gc = false;
+
 static int
 collect_clock_traverse(PyObject *self, visitproc visit, void *arg)
 {
-    collect_ask(true);
+    if (!collected_in_gc)
+        collect_ask(true);
     return 0;
 }
 
@@ -2479,10 +2515,14 @@ collect_gc_callback(PyObject *self, PyObject *args)
         gen = PyDict_Check(info) ? PyDict_GetItemString(info, "generation")
                                  : NULL;
         if (records_since_scan > 0 && gen != NULL && PyLong_Check(gen) &&
-            PyLong_AsLong(gen) == 2 && collect_allowed())
-            code_collect(false);
+            PyLong_AsLong(gen) == 2 && collect_allowed()) {
+            code_collect(true);
+            collected_in_gc = true;
+        }
+        Py_RETURN_NONE;
     }
-    else if (records_since_scan == 0 && scan_listed_last()) {
+    collected_in_gc = false;
+    if (records_since_scan == 0 && scan_listed_last()) {
         /* the last one, so that removing it skips no other callback */
         Py_ssize_t n = PyList_GET_SIZE(gc_callbacks);
         if (PyList_SetSlice(gc_callbacks, n - 1, n, NULL) < 0)
@@ -2681,6 +2721,21 @@ le_piece_set_case(long key, bool is_object, void *site, le_piece_t *from)
     p->site_from = from;
     if (is_object && looks_short_lived((PyObject *)key))
         piece_add_key(p, (PyObject *)key);
+}
+
+DEFINEFN void
+le_case_drop(void *site, long key)
+{
+    le_piece_t *from = le_current_piece, *p;
+    int i;
+    for (i = 0; from != NULL && i < from->nedges; i++) {
+        p = from->edges[i].to;
+        if (from->edges[i].is_case && p->site == site && p->site_key == key) {
+            p->site = NULL;
+            le_edge_drop(from, p, 1);
+            return;
+        }
+    }
 }
 
 /* whether the piece 'k', compiled for promoted values, may be the only

@@ -51,6 +51,7 @@
 #include "blockalloc.h"
 #include "codegen.h"
 #include "codemanager.h"
+#include "compact.h"
 #include "mergepoints.h"
 #include "psyco.h"
 #include "psyfunc.h"
@@ -1448,7 +1449,7 @@ stub_pool_reserve(size_t n)
 #define CONST_CHUNK_MAX 512
 #define CONST_CACHE_SIZE 256
 static struct {
-    le_piece_t *owner;
+    le_piece_t *piece;
     code_t *slot;
 } const_cache[CONST_CACHE_SIZE];
 
@@ -1493,11 +1494,11 @@ psyco_const_slot(code_t *at, long value)
     code_t *slot = const_cache[i].slot;
     if (!const_slot_allowed(at))
         return NULL;
-    if (const_cache[i].owner != o || slot < o->consts_end - o->const_chunk ||
+    if (const_cache[i].piece != o || slot < o->consts_end - o->const_chunk ||
         slot >= o->consts || *(long *)slot != value) {
         slot = const_slot_new(value);
         LE_RELOC_SLOT(slot); /* it may be the address of code */
-        const_cache[i].owner = o;
+        const_cache[i].piece = o;
         const_cache[i].slot = slot;
     }
     return LE_RIP_NEAR(at, slot) ? slot : NULL;
@@ -1508,8 +1509,8 @@ psyco_const_forget(le_piece_t *o)
 {
     int i;
     for (i = 0; i < CONST_CACHE_SIZE; i++)
-        if (const_cache[i].owner == o)
-            const_cache[i].owner = NULL;
+        if (const_cache[i].piece == o)
+            const_cache[i].piece = NULL;
 }
 
 DEFINEFN code_t *
@@ -3331,9 +3332,15 @@ static int quick_lookup_counter = 0;
         }                                                         \
     } while (0)
 
+/* whether 'key', a value of site fs, is a deprecated layout's */
+#define DEPRECATED_LAYOUT(fs, key)                  \
+    (((fs)->pflags & PFlagLayout) && (key) != -1 && \
+     ((le_layout_t *)(key))->deprecated)
+
 /* the values compiled at the site, freed or not; the megamorphic version
    (marker -1) is not one: at a static-type site it is made for the first
-   heap type, and counting it would leave room for one static type fewer */
+   heap type, and counting it would leave room for one static type fewer.
+   Nor is a deprecated layout's. */
 PSY_INLINE int
 lookup_count_previous_values(rt_promotion_t *fs, rt_local_buf_t **megabuf)
 {
@@ -3342,7 +3349,7 @@ lookup_count_previous_values(rt_promotion_t *fs, rt_local_buf_t **megabuf)
     while (buf) {
         if (buf->key == -1) /* use (PyObject*)(-1) as a marker */
             *megabuf = buf;
-        else
+        else if (!DEPRECATED_LAYOUT(fs, buf->key))
             result++;
         buf = buf->next;
     }
@@ -3689,6 +3696,26 @@ promotion_cache_forget(rt_promotion_t *fs, long key)
         promotion_chain_end(fs);
 }
 
+/* the versions of deprecated layouts at layout site fs dropped, as a
+   current layout's is added in their place: nothing enters them again (a
+   block of one moves first, compact.h:le_block_move) */
+static void
+promotion_drop_deprecated(rt_promotion_t *fs)
+{
+    rt_local_buf_t **p = &fs->local_chained_list;
+    while (*p != NULL) {
+        long key = (*p)->key;
+        if (DEPRECATED_LAYOUT(fs, key)) {
+            *p = (*p)->next;
+            LE_RELOC_SLOT(p);
+            promotion_cache_forget(fs, key);
+            le_case_drop(fs, key);
+        }
+        else
+            p = &(*p)->next;
+    }
+}
+
 /* a value the site's inline cache doesn't hold: its code, compiled now if
    the list has none, unless the site's flags (PFlag...) send it to the
    megamorphic version. At a static-type site a value that is not a static
@@ -3705,6 +3732,9 @@ do_promotion(rt_promotion_t *fs, long key)
     psyco_cs_promo_miss(fs->cs_site);
 #endif
     QUICK_LOOKUP_PROMOTION_VALUE(fs, key, result);
+    if (result == NULL && (pflags & PFlagLayout) &&
+        !DEPRECATED_LAYOUT(fs, key))
+        promotion_drop_deprecated(fs);
     if (result == NULL) {
         rt_local_buf_t *megabuf = NULL;
         bool past_max =
@@ -3785,6 +3815,7 @@ psyco_finish_promotion(PsycoObject *po, vinfo_t *fix, int pflags)
         case PFlagPyObj | PFlagMegamorphic | PFlagStaticType:
         case PFlagPyObj | PFlagMegamorphic | PFlagInterpret:
         case PFlagPyObj | PFlagFused:
+        case PFlagMegamorphic | PFlagLayout:
             break;
         default:
             psyco_fatal_msg("bad pflags");

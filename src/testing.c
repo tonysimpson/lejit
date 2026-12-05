@@ -2,6 +2,7 @@
    counters and what it made of a code object. Only checked builds
    (LEJIT_DEV_TRACE=1) have them, and the code size counts only codestats
    builds (LEJIT_DEV_CODESTATS=1). lejit.c adds them to the module. */
+#include "arenas.h"
 #include "Python/genrecord.h"
 #include "Python/frames.h"
 #include "eval_hook.h"
@@ -387,7 +388,9 @@ le_unreadied_iter(long n, int typed)
 }
 
 /* For tests/jit: counts the object allocator's allocations (PyObject_Malloc,
-   _Calloc, and _Realloc of NULL) made outside compiles, from
+   _Calloc, and _Realloc of NULL) made outside compiles, but for objects
+   made in a block's twin (arenas.c), which are LeJIT's own memory, as
+   the block's is, from
    le_allocs_begin to le_allocs_end. They are plain C functions, called
    through ctypes, so a run without LeJIT counts the same way without
    importing lejit. */
@@ -398,8 +401,9 @@ static bool allocs_on = false;
 static void *
 allocs_malloc(void *ctx, size_t size)
 {
-    allocs_made += le_compile_depth == 0;
-    return allocs_under.malloc(allocs_under.ctx, size);
+    void *p = allocs_under.malloc(allocs_under.ctx, size);
+    allocs_made += le_compile_depth == 0 && !le_is_twin(p);
+    return p;
 }
 
 static void *

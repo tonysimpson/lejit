@@ -240,17 +240,17 @@ le_segment_test_call(void (*fn)(void *), void *arg, char *base, char *top)
 
 #if LE_STACK_SEGMENTS
 #include "Python/frames.h"
+#include "Python/threadstate.h"
 #include "Python/pyruntime.h"
 #include "dispatcher.h"
 #include "mechanisms/recursion.h"
 
 #define SEGMENT_SIZE (8L << 20)
 
-/* Read by compiled code at every direct call: in the static TLS block
-   (initial-exec), at one offset from every thread's thread pointer.
-   0 until le_stack_init: no stack pointer is below it. */
-static _Thread_local uintptr_t stack_low
-    __attribute__((tls_model("initial-exec")));
+/* The low mark is the thread's c_stack_low (threadstate.h), which its
+   calls' threshold follows: 0 until le_stack_init, so no stack pointer is
+   below it. */
+#define stack_low (le_thread_state_here.c_stack_low)
 /* the stack the thread is on: its own, or a segment */
 static _Thread_local char *stack_lo, *stack_hi;
 /* how many calls on segments this thread is in */
@@ -302,7 +302,7 @@ le_stack_init(void)
         pthread_attr_getguardsize(&attr, &guard) == 0 && size > guard) {
         stack_lo = (char *)addr + guard;
         stack_hi = (char *)addr + size;
-        stack_low = (uintptr_t)stack_lo + (size - guard) / 2;
+        le_thread_stack_low_set((uintptr_t)stack_lo + (size - guard) / 2);
     }
     pthread_attr_destroy(&attr);
 }
@@ -393,7 +393,7 @@ call_on_segment(segment_call_t *call)
     base = s + sysconf(_SC_PAGESIZE);
     stack_lo = base;
     stack_hi = s + SEGMENT_SIZE;
-    stack_low = (uintptr_t)base + (stack_hi - base) / 2;
+    le_thread_stack_low_set((uintptr_t)base + (stack_hi - base) / 2);
 #if LE_HAS_C_STACK_SOFT_LIMIT
     le_c_stack_limits_set(ts, (uintptr_t)base, (uintptr_t)stack_hi, room,
                           saved);
@@ -404,7 +404,7 @@ call_on_segment(segment_call_t *call)
 #if LE_HAS_C_STACK_SOFT_LIMIT
     le_c_stack_limits_put_back(ts, saved);
 #endif
-    stack_low = low;
+    le_thread_stack_low_set(low);
     stack_lo = lo;
     stack_hi = hi;
     segment_give(s);
@@ -550,19 +550,22 @@ le_gen_seg_begin(void *frame, PyObject *sent)
     if (entry == NULL || (s = gen_seg_take()) == NULL)
         return b;
     /* as the stepping code's call of the entry leaves the stack
-       (x64/iencoding.c:psyco_call_psyco_on_frame): the frame, the body's
-       slot, the value sent and the frame, and the return, into the end's
-       glue */
+       (x64/iencoding.c:psyco_call_psyco_on_frame), aligned as it: a pad
+       word, the frame, the body's slot, the value sent and the frame, the
+       stepping code's frame base, stored at each switch to the segment
+       (LE_GEN_SEG_BASE_AT), and the return, into the end's glue */
     top = (long *)s;
-    top[-1] = (long)f;
-    top[-2] = -1;
-    top[-3] = (long)sent;
-    top[-4] = (long)f;
-    top[-5] = (long)le_gen_seg_exit_code;
-    s->sp = (char *)&top[-5];
+    top[-1] = 0;
+    top[-2] = (long)f;
+    top[-3] = -1;
+    top[-4] = (long)sent;
+    top[-5] = (long)f;
+    top[-6] = 0;
+    top[-7] = (long)le_gen_seg_exit_code;
+    s->sp = (char *)&top[-7];
     s->resume = entry;
     s->low = (uintptr_t)seg_base(s) + GEN_SEG_ROOM;
-    s->body_slot = &top[-2];
+    s->body_slot = &top[-3];
     s->owner = &r->gi_origin_or_finalizer;
     s->block = LE_GEN_BLOCK(r);
     s->in_use = 1;
@@ -612,6 +615,7 @@ le_gen_seg_spill(PyObject *rec)
         r->gi_frame_state = FRAME_EXECUTING;
         f->previous = le_frame_current(ts);
         le_gen_frame_run(f);
+        le_thread_state_enter();
         result = le_gen_seg_resume_c(s, NULL);
         ts->exc_info = r->gi_exc_state.previous_item;
         r->gi_exc_state.previous_item = NULL;
@@ -653,7 +657,7 @@ le_gen_segs_paused(void (*mark)(PyCodeObject **cos, int ncos, code_t *at,
     GEN_SEGS_EACH(s)
     {
         /* the body's frame, in the word over its slot */
-        le_frame_t *f = ((le_frame_t **)s)[-1];
+        le_frame_t *f = ((le_frame_t **)s->body_slot)[1];
         PyCodeObject *co = LE_FRAME_CODE(f);
         stack_frame_info_t **slot = s->body_slot;
         mark(&co, 1, s->resume, arg);

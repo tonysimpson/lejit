@@ -19,6 +19,11 @@ struct stack_frame_info_s;
 EXTERNFN PyObject *
 psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[],
                     struct stack_frame_info_s ***finfo);
+/* the record of the call that returns to 'ip' (frames.h), found from
+   the no-op after it (x64/iencoding.h:CALL_RECORD_HERE), or NULL if it
+   has none */
+EXTERNFN le_call_record_t *
+psyco_call_record_at(code_t *ip);
 /* what the finfo slot of the last run held as its code returned, read
    before anything can run more */
 EXTERNVAR long psyco_run_end_word;
@@ -31,7 +36,7 @@ le_function_gate_new(void *frameless, void ***original);
 
 #define RUN_ARGC(codebuf)                                                 \
     ((int)((get_stack_depth(&((CodeBufferObject *)(codebuf))->snapshot) - \
-            INITIAL_STACK_DEPTH - sizeof(long)) /                         \
+            INITIAL_STACK_DEPTH - 2 * sizeof(long)) /                     \
            sizeof(long)))
 
 /* check for signed integer multiplication overflow */
