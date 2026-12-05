@@ -92,9 +92,9 @@ le_call_guard(void)
     /* this frame is below the caller's, which compared its stack pointer
        less up to LE_INLINE_DEPTH levels (x64/iencoding.c:
        psyco_call_threshold) */
-    return changed || (uintptr_t)__builtin_frame_address(0) <
-                          ts->c_stack_soft_limit +
-                              LE_INLINE_DEPTH * LE_LEVEL_STACK;
+    return changed ||
+           (uintptr_t)__builtin_frame_address(0) <
+               ts->c_stack_soft_limit + LE_INLINE_DEPTH * LE_LEVEL_STACK;
 }
 
 /***************************************************************/

@@ -841,33 +841,46 @@ entry_inner_slot(const run_entry_t *e)
     return slot;
 }
 
-DEFINEFN int
-psyco_levels_uncounted(void)
+/* the levels of the run whose entry is 'e' that ceval's count lacks */
+static int
+run_levels(run_entry_t *e)
 {
-    le_thread_state *t = le_thread_state_get();
-    run_entry_t e;
     stack_frame_info_t **slot, **next, *rec;
     le_call_record_t *r;
     int n = 0;
-    if (t->current_frame == t->counted_frame ||
-        !entry_at(t->entry, t->current_frame, &e) || e.fr == NULL ||
-        e.fr->resumed || e.fr->root == &psyco_no_frames)
+    if (e->fr == NULL || e->fr->resumed || e->fr->root == &psyco_no_frames)
         return 0;
     /* each frame making a compiled call: its inlined frames and the
        callee */
-    for (slot = e.fr->root; (next = run_slot_next(slot)) != NULL;
-         slot = next)
+    for (slot = e->fr->root; (next = run_slot_next(slot)) != NULL; slot = next)
         n += 1 + finfo_inlined_count(*slot);
     /* the innermost's inlined frames at its C call, as its record says,
        or as the record of them its slot holds */
-    if (e.call != NULL &&
-        (r = psyco_call_record_at((code_t *)e.call[0])) != NULL &&
-        r->locals->retaddr == (code_t *)e.call[0]) {
+    if (e->call != NULL &&
+        (r = psyco_call_record_at((code_t *)e->call[0])) != NULL &&
+        r->locals->retaddr == (code_t *)e->call[0]) {
         if (r->inlined != NULL)
             n += finfo_inlined_count(r->inlined);
     }
     else if ((rec = slot_record(slot)) != NULL)
         n += finfo_inlined_count(rec);
+    return n;
+}
+
+DEFINEFN int
+psyco_levels_uncounted(void)
+{
+    le_thread_state *t = le_thread_state_get();
+    uintptr_t g = t->entry, cf = t->current_frame;
+    run_entry_t e;
+    int n = 0;
+    /* each run out to the one whose C call the count was brought up to
+       date in, which counted it all */
+    while (cf != t->counted_frame && entry_at(g, cf, &e)) {
+        n += run_levels(&e);
+        g = GLUE_WORD(e.glue, LE_GLUE_ENTRY_AT);
+        cf = GLUE_WORD(e.glue, LE_GLUE_CF_AT);
+    }
     return n;
 }
 

@@ -1276,9 +1276,12 @@ direct_call_refused(PsycoObject *po, vinfo_t *vts, PyCodeObject *co)
     return le_direct_call_refused(po, vts, co);
 }
 
-/* A compiled call's settings, and where compiled calls move to stack
-   segments its low stack, are tested by one compare of the stack pointer
-   with the thread's threshold (Python/threadstate.h:c_stack_soft_limit).
+/* A compiled call's settings, its level's room under the recursion limit
+   (mechanisms/recursion.h:le_depth_t), and where compiled calls move to
+   stack segments its low stack, are tested by one compare of the stack
+   pointer with the thread's threshold (Python/threadstate.h:
+   c_stack_soft_limit), less LE_LEVEL_STACK for each frame inlined in the
+   caller (an inlined frame's entry makes the same compare).
    Only below it does the call ask le_call_guard (Python/settings.h), on a
    rare path compiled when first taken: 1 where the call makes its exact
    tests (direct_call_refused and the like, and psyco_stack_low), 0 where
@@ -2397,8 +2400,7 @@ static bool
 enter_maybe_untested(PsycoObject *po, vinfo_t *vts, int through_c,
                      bool untested)
 {
-    return (untested || depth_tested(po)) &&
-           c_level_enter(po, vts, through_c);
+    return (untested || depth_tested(po)) && c_level_enter(po, vts, through_c);
 }
 
 /* whether the call that made a pending generator counted its frame

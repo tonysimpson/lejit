@@ -576,6 +576,18 @@ le_gen_seg_begin(void *frame, PyObject *sent)
     return b;
 }
 
+DEFINEFN bool
+le_gen_seg_depth_low(uintptr_t at, uintptr_t *low)
+{
+    le_gen_seg_t *on;
+    for (on = gen_seg_cur; on != NULL; on = on->saved_cur)
+        if (at >= (uintptr_t)seg_base(on) && at < (uintptr_t)on) {
+            *low = on->depth_low;
+            return true;
+        }
+    return false;
+}
+
 DEFINEFN code_t *
 le_gen_seg_call_entry(void *frame)
 {

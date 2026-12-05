@@ -82,7 +82,10 @@ typedef struct le_gen_seg_s {
     uintptr_t saved_c_sp; /* the thread's words it replaced */
     uintptr_t saved_low;
     struct le_gen_seg_s *saved_cur;
-    uintptr_t low;    /* the segment's low mark */
+    uintptr_t low; /* the segment's low mark */
+    /* while it runs, where on it a new Python level could first pass the
+       recursion limit (Python/threadstate.h:depth_low); 0 for nowhere */
+    uintptr_t depth_low;
     void *body_slot;  /* the body's own frame's slot */
     PyObject **owner; /* the record's word that names it */
     void *block;      /* the record's block, kept reachable */
@@ -98,6 +101,11 @@ typedef struct le_gen_seg_s {
 /* where, from the segment, the frame base of the code stepping it is
    kept while the body runs: above the body's return address */
 #define LE_GEN_SEG_BASE_AT (-6 * (long)sizeof(long))
+
+/* where 'at' is on a generator's segment that is running, *low set to the
+   segment's depth_low; false where it isn't */
+EXTERNFN bool
+le_gen_seg_depth_low(uintptr_t at, uintptr_t *low);
 /* offsets from the thread pointer of the segment running now (or NULL)
    and of this thread's free list */
 EXTERNVAR long le_gen_seg_cur_at, le_gen_seg_free_at;

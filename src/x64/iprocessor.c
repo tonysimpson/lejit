@@ -324,7 +324,6 @@ seg_levels_in(PsycoObject *po, code_t *code, bool resuming)
    LE_LEVEL_STACK each, more than the words the segment's top holds above
    the body's frame (seg_switch_in) */
 #define SEG_DEPTH_MARGIN ((LE_INLINE_DEPTH + 1) * LE_LEVEL_STACK)
-_Static_assert(SEG_DEPTH_MARGIN < 128, "LeJIT: an 8-bit immediate");
 
 /* the switch to the segment in R11, the value sent in RAX, from the
    stepping code's call (RSP at its return address, its frame base above
@@ -355,27 +354,29 @@ seg_switch_in(PsycoObject *po, code_t *code, bool resuming)
     MOV_O_R(REG_X64_R11, SEG(saved_low), REG_X64_R10);
     MOV_R_O(REG_X64_R10, REG_X64_R11, SEG(low));
     /* The low mark also carries the recursion limit's (threadstate.h:
-       depth_low): the stepping code's room above its mark, from the
-       thread's depth_low where it runs on the thread's stack, or the
-       segment's low mark it runs on, is placed below the top of this
-       one, less the levels inlined in the stepping frame might take
-       (seg_depth_low). None where the mark is 0. */
-    MOV_R_O(REG_X64_RSI, REG_X64_R11, SEG(saved_low));
+       depth_low): the stepping code's room above its mark, the thread's
+       depth_low where it runs on the thread's stack, or that of the
+       segment it runs on, is placed below the top of this one, less what
+       the levels inlined in the stepping frame might take
+       (SEG_DEPTH_MARGIN). None where there is no mark. */
+    MOV_R_FS(REG_X64_RSI, le_thread_depth_low_at);
     MOV_R_O(REG_X64_RDX, REG_X64_R11, SEG(saved_c_sp));
     TEST_R_R(REG_X64_RDX, REG_X64_RDX);
-    BEGIN_SHORT_COND_JUMP(2, CC_NE);
-    MOV_R_FS(REG_X64_RSI, le_thread_depth_low_at);
+    BEGIN_SHORT_COND_JUMP(2, CC_E);
+    MOV_R_FS(REG_X64_RDX, le_gen_seg_cur_at);
+    MOV_R_O(REG_X64_RSI, REG_X64_RDX, SEG(depth_low));
     END_SHORT_JUMP(2);
     TEST_R_R(REG_X64_RSI, REG_X64_RSI);
     BEGIN_SHORT_COND_JUMP(3, CC_E);
     ADD_R_R(REG_X64_RSI, REG_X64_R11);
     SUB_R_R(REG_X64_RSI, REG_X64_RSP);
-    ADD_R_I8(REG_X64_RSI, SEG_DEPTH_MARGIN);
+    ADD_R_I32(REG_X64_RSI, SEG_DEPTH_MARGIN);
     CMP_R_R(REG_X64_RSI, REG_X64_R10);
     BEGIN_SHORT_COND_JUMP(4, CC_uGE);
     MOV_R_R(REG_X64_R10, REG_X64_RSI);
     END_SHORT_JUMP(4);
     END_SHORT_JUMP(3);
+    MOV_O_R(REG_X64_R11, SEG(depth_low), REG_X64_RSI);
     MOV_FS_R(le_seg_low_at, REG_X64_R10);
     MOV_R_FS(REG_X64_R10, le_gen_seg_cur_at);
     MOV_O_R(REG_X64_R11, SEG(saved_cur), REG_X64_R10);

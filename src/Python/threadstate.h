@@ -44,8 +44,9 @@ typedef struct le_thread_state_s {
        moves it by as many levels (mechanisms/recursion.h:
        le_depth_limit_seen) */
     int depth_limit;
-    /* the current_frame whose compiled levels ceval's count holds
-       (le_depth_enter), or 0 */
+    /* the current_frame at which ceval's count was last brought up to
+       date, while that holds (mechanisms/recursion.h:le_depth_count): it
+       holds every compiled level out from there */
     uintptr_t counted_frame;
     /* the settings version (settings.h) this thread last saw */
     uint64_t settings_seen;
@@ -59,13 +60,15 @@ EXTERNVAR long le_current_frame_at, le_thread_entry_at,
     le_thread_soft_limit_at, le_thread_depth_low_at;
 
 /* The stack each Python level is taken to need below its entry from C
-   for depth_low: no compiled level takes less. A compiled call's frame
-   base is at least this far below its caller's (a return address, the
-   frame base, the callee's slot and the caller's own, 16-byte aligned),
+   for depth_low: no compiled level takes less. A compiled call is padded
+   to put its callee's frame base at least this far below its caller's,
    and an inlined frame, which takes none, is placed this much below the
    level it is inlined in; a call from a frame with inlined levels is made
-   at least that far below them (x64/iencoding.c:psyco_call_psyco). */
-#define LE_LEVEL_STACK 16
+   at least that far below them (x64/iencoding.c:level_stack_correction).
+   Near what most small compiled levels take: where levels take much more,
+   they reach depth_low long before the limit, and each time a real call
+   places it again. */
+#define LE_LEVEL_STACK 64
 
 EXTERNVAR _Thread_local le_thread_state le_thread_state_here
     __attribute__((tls_model("initial-exec")));

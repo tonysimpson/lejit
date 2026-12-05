@@ -1444,7 +1444,7 @@ LeEval_EvalFrame(PyThreadState *tstate, le_frame_t *frame, int throwflag)
 {
     le_depth_t d;
     PyObject *result;
-    le_depth_count(tstate, &d);
+    le_depth_count(tstate, &d, false);
     result = eval_frame(tstate, frame, throwflag);
     le_depth_uncount(tstate, &d);
     return result;
@@ -1521,7 +1521,7 @@ LeEval_EvalFrame(PyFrameObject *frame, int throwflag)
     PyThreadState *tstate = PyThreadState_GET();
     le_depth_t d;
     PyObject *result;
-    le_depth_count(tstate, &d);
+    le_depth_count(tstate, &d, false);
     result = eval_frame(frame, throwflag);
     le_depth_uncount(tstate, &d);
     return result;
@@ -2166,9 +2166,8 @@ chain_inner_ended(PyThreadState *ts, PyGenObject **lv, int k, PyObject *result,
 DEFINEFN void
 le_gen_chain_count_back(PyThreadState *ts, long count)
 {
-    le_depth_levels_add(ts,
-                        (int)((count - ts->LE_RECURSION_COUNT) /
-                              LE_RECURSION_STEP));
+    le_depth_levels_add(
+        ts, (int)((count - ts->LE_RECURSION_COUNT) / LE_RECURSION_STEP));
 }
 
 DEFINEFN int
