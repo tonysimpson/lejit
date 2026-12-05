@@ -633,6 +633,9 @@ typedef struct le_code_extra_s {
                                   compiled */
     struct le_code_extra_s *prev, *next; /* in le_code_extras */
     struct le_gen_layout_s *layout;      /* le_gen_layout_t, or NULL */
+    /* its return contexts (returns.h), or NULL until it first returns;
+       kept while the code object lives, its compiled code or not */
+    struct le_returns_s *returns;
 } le_code_extra_t;
 /* A resumable generator code's layout: what every step of one of its
    generators goes through, a record compiled code holds or a face (a real

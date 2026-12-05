@@ -312,10 +312,13 @@ struct le_call_record_s {
     stack_frame_info_t *inlined;
 };
 /* a record for the next call po writes (PsycoObject.call_record), taken
-   between blocks; none while respawning, whose code is written over */
+   between blocks; none while respawning, whose code is written over. With
+   'slots', the call's return slots follow it (returns.h), and it is
+   always made, in a new extent if this one has no room. The records of
+   C entries and of the return barrier have no code (co NULL). */
 EXTERNFN void
 psyco_call_record_new(PsycoObject *po, struct locals_map_s *locals,
-                      stack_frame_info_t *inlined);
+                      stack_frame_info_t *inlined, bool slots);
 
 /* the map of the locals now of po's inlined level 'level', with lasti:
    0 is the machine frame, whose slot the call uses. A local only in a

@@ -1,3 +1,4 @@
+#include "returns.h"
 #include "Python/frames.h"
 #include "Python/pycompiler.h"
 #include "Objects/pmethodobject.h"
@@ -183,6 +184,7 @@ le_code_extra_free(le_code_extra_t *x)
         PyMem_Free(x->layout->throws);
     }
     PyMem_Free(x->layout);
+    le_returns_free(x->returns);
     le_pieces_release(x);
     Py_XDECREF(x->entry_point);
     x->entry_point = NULL;

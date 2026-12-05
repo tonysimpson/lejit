@@ -37,12 +37,18 @@ typedef struct le_thread_state_s {
     uint64_t settings_seen;
     /* the thread state it is listed under, or NULL while it isn't */
     PyThreadState *tstate;
+    /* what compiled code run from C returned when its value was a shape
+       (returns.h): the context, the object word of an object context, and
+       the parts */
+    long returned[2 + 6];
 } le_thread_state;
 
 /* the offsets from the thread pointer of this thread's current_frame,
    entry and c_stack_soft_limit, the same for every thread */
 EXTERNVAR long le_current_frame_at, le_thread_entry_at,
     le_thread_soft_limit_at;
+/* the offset from the thread pointer of this thread's 'returned' */
+EXTERNVAR long le_returned_at;
 
 EXTERNVAR _Thread_local le_thread_state le_thread_state_here
     __attribute__((tls_model("initial-exec")));

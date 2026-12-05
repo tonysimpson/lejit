@@ -1,4 +1,6 @@
 #include "ipyencoding.h"
+#include "../Python/frames.h"
+#include "../returns.h"
 #include "../segments.h"
 #include "../compact.h"
 #include "../arenas.h"
@@ -31,7 +33,8 @@
 #endif
 
 DEFINEFN void
-function_return(PsycoObject *po, Source retval, int nframelocal, long retpos)
+function_return(PsycoObject *po, Source retval, int nframelocal, long retpos,
+                int context)
 {
     int post_return_stack_depth = 0;
     int pre_return_stack_correction = 0;
@@ -58,10 +61,22 @@ function_return(PsycoObject *po, Source retval, int nframelocal, long retpos)
     STACK_CORRECTION(pre_return_stack_correction);
     po->stack_depth += pre_return_stack_correction;
     post_return_stack_depth = po->stack_depth - return_depth;
+    if (context > 0) {
+        /* through slot 'context' of the call's record, found from the
+           return address through the no-op after the call, written over
+           the return address, which stays in R10 (returns.h) */
+        MOV_R_A(REG_X64_R10, REG_X64_RSP);
+        MOVSX_QR_DO(REG_X64_R11, REG_X64_R10, 3);
+        ADD_R_R(REG_X64_R11, REG_X64_R10);
+        MOV_R_O(REG_X64_R11, REG_X64_R11,
+                CALL_RECORD_NOP_SIZE + (long)sizeof(le_call_record_t) +
+                    (context - 1) * (long)sizeof(code_t *));
+        MOV_A_R(REG_X64_RSP, REG_X64_R11);
+    }
     if (post_return_stack_depth >= 0x8000) {
-        POP_R(REG_TRANSIENT_1);
+        POP_R(REG_TRANSIENT_2);
         STACK_CORRECTION(-post_return_stack_depth);
-        PUSH_R(REG_TRANSIENT_1);
+        PUSH_R(REG_TRANSIENT_2);
         po->stack_depth = return_depth;
         RET();
     }
