@@ -1923,6 +1923,7 @@ static struct {
 static bool running_unknown;
 static le_addrmap_t running_codes; /* code object -> 1 */
 
+#if LE_GEN_SEGMENTS
 static void
 running_mark_all(PyCodeObject *co)
 {
@@ -1938,6 +1939,7 @@ running_mark_all(PyCodeObject *co)
     else
         amap_put(&running_codes, co, (void *)1);
 }
+#endif
 
 /* the pieces that hold 'at' and the byte before it (a call at the end of
    an extent returns to the next one) are running, and their code objects
@@ -1970,6 +1972,7 @@ found_return(code_t *at, void *unused)
     return running_at(at) || in_regions(at) ? 0 : -1;
 }
 
+#if LE_GEN_SEGMENTS
 /* A paused generator goes on at 'at', in a piece, which only then is a
    root for it; where 'at' is not known, or not found, every piece of
    those code objects is. Code found paused is not cold. */
@@ -1986,6 +1989,7 @@ found_paused(PyCodeObject **cos, int ncos, code_t *at, void *unused)
         return;
     for (k = 0; k < ncos; k++) running_mark_all(cos[k]);
 }
+#endif
 
 /* every code object with a record and code is a node, so that one only
    garbage reaches is found to be garbage too */
