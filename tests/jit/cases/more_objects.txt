@@ -135,9 +135,9 @@ genexpr_loops.many_kinds                           3.11,3.12,3.13,3.14,3.15,3.16
 genexpr_loops.strings                              3.15                               compiled loops make a str or bytes iterator where 3.15's GET_ITER keeps an index
 globals_cache.builtins_subclass                    3.13,3.14,3.15,3.16                not looked at yet
 globals_cache.deleted_global                       3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
-globals_cache.exec_namespaces                      3.7,3.13,3.14,3.15,3.16            not looked at yet (3.7: dead code is freed at the next mark, not each round, so what it held isn't taken again from CPython's free lists)
+globals_cache.exec_namespaces                      3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 dead code is freed at the next mark, not as it dies each round, so what it held isn't taken again from CPython's free lists (marking each round makes as many as CPython)
 globals_cache.missing_global_name                  3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
-globals_cache.reused_addresses                     3.7,3.14,3.15,3.16                 not looked at yet (3.7: dead code is freed at the next mark, not each round, so what it held isn't taken again from CPython's free lists)
+globals_cache.reused_addresses                     3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 dead code is freed at the next mark, not as it dies each round, so what it held isn't taken again from CPython's free lists (marking each round makes as many as CPython)
 globals_cache.store_then_respawn                   3.15,3.16                          not looked at yet
 globals_cache.unknown_in_both                      3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet (3.10: seen on CI's image, not on pyenv's)
 hook_resumes.stack_charged                         3.8,3.9,3.10,3.11,3.12,3.13        not looked at yet
