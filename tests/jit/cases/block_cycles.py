@@ -123,6 +123,55 @@ def held_by_frame(n):
     return v
 
 
+# a generator dropped while paused closes as its last reference goes,
+# running finalisers; the finder run meanwhile, from gc.collect() or as
+# the pending call a collection queues, must see the closing generator as
+# held, as CPython holds an object while its finaliser runs
+class CollectsAtDel:
+    def __init__(s, v, threshold):
+        s.v = v
+        s.threshold = threshold
+
+    def __del__(s):
+        if s.threshold:
+            # each allocation a collection, which queues the finder for
+            # the next eval breaker check: here, the entry of a function
+            # called from C
+            old = gc.get_threshold()
+            gc.set_threshold(s.threshold)
+            try:
+                for i in range(3):
+                    list(map(note_del, [s.v] * 3, range(3)))
+            finally:
+                gc.set_threshold(*old)
+        else:
+            gc.collect()
+        LOG.append(('del', s.v))
+
+
+def note_del(v, i):
+    return [v, i]
+
+
+def holding(n, v, threshold):
+    x = CollectsAtDel(v, threshold)
+    if n:
+        yield from holding(n - 1, v, threshold)
+    else:
+        yield 1
+        yield x.v
+
+
+def closed_while_finding(n, threshold):
+    del LOG[:]
+    for i in range(n):
+        for x in holding(2, i, threshold):
+            if x == 1:
+                break
+        LOG.append('broken')
+    return LOG[:]
+
+
 CASES = [
     ('counted', "[(1,), (5,)]", {}),
     ('rings_counted', "[(1,), (4,)]", {}),
@@ -130,4 +179,5 @@ CASES = [
     ('old_cycle_dies', "[(3,)]", {}),
     ('without_collect', "[(2000,)]", {}),
     ('held_by_frame', "[(4,)]", {}),
+    ('closed_while_finding', "[(3, 0), (3, 1)]", {}),
 ]

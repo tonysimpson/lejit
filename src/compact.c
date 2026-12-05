@@ -1550,6 +1550,17 @@ early_ref(PyObject *o)
     early_refs[early_nrefs++] = o;
 }
 
+/* block c, at count zero and laid out by its own code, closed once the
+   free has let go of what it holds before it (close_own). Its count is 1
+   until then, as CPython holds an object while its finaliser runs: Python
+   run meanwhile, the cycle finder's included, sees it held, not dead. */
+static inline void
+close_later(le_compact_t *c)
+{
+    c->meta = 1;
+    early_ref((PyObject *)((uintptr_t)c | LE_COMPACT_TAG));
+}
+
 /* block c, not made real, of 'size' words, its count zero and what it
    held let go: off the list, and back to its arena */
 static inline void
@@ -1655,7 +1666,7 @@ free_block(le_compact_t *c)
     for (;;) {
         if (l->ops != NULL) {
             /* closed as its last reference goes, then freed */
-            early_ref((PyObject *)((uintptr_t)b | LE_COMPACT_TAG));
+            close_later(b);
             goto next;
         }
         child = NULL;
@@ -1722,6 +1733,10 @@ static void
 close_own(le_compact_t *c, le_layout_t *l)
 {
     l->ops->close(c);
+    LE_VERIFY(c->meta == 1
+                  ? (void)0
+                  : Py_FatalError("lejit: a block taken as it closed"));
+    c->meta = 0;
     if (c->head & LE_COMPACT_TAG) {
         /* made real as it closed: its real object lives on alone */
         real_gone(c);
@@ -1744,7 +1759,7 @@ free_holding(le_compact_t *c, le_layout_t *l)
         return;
     }
     if (l->ops != NULL)
-        early_ref((PyObject *)((uintptr_t)c | LE_COMPACT_TAG));
+        close_later(c);
     else
         free_block(c);
     /* in the order taken; a nested free takes its own, above */
