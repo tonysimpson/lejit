@@ -1046,13 +1046,17 @@ mp_capped(mergepoint_t *mp)
 static void
 mp_new_block(PsycoObject *po, mergepoint_t *mp)
 {
-    int places;
+    int places, i;
     if (mp == NULL)
         return;
     places = psyco_gen_inline_places_here(po);
     if (places > mp->places && mp->blocks < mp_cap(mp))
         mp->places = places;
     mp->blocks++;
+    for (i = 0; i < le_code_nlocals(po->pr.co) && i < 64; i++)
+        if (LOC_LOCALS_PLUS[i] != NULL &&
+            PsycoInstance_IsCompact(LOC_LOCALS_PLUS[i]))
+            mp->compact_locals |= (uint64_t)1 << i;
     /* blocks made from now on make dead virtual locals real here
        (dispatcher.c:psyco_make_dead_virtuals_real) */
     if (mp->blocks == mp_cap(mp) && mp->real_from == 0)
@@ -1075,7 +1079,7 @@ psyco_compile(PsycoObject *po, mergepoint_t *mp, bool continue_compilation)
     /* no state a merge point keeps borrows a block */
     if (mp != NULL && po->pr.instances)
         PsycoCompact_OwnBorrowed(po, NULL);
-    cmp = mp == NULL ? NULL : psyco_compatible(po, &mp->entries);
+    cmp = mp == NULL ? NULL : psyco_compatible(po, mp);
 
     if (cmp != NULL && cmp->diff == NullArray) /* exact match, jump there */
     {
@@ -1164,7 +1168,7 @@ psyco_compile_cond(PsycoObject *po, mergepoint_t *mp,
     vcompatible_t *cmp;
     psyco_resolved_cc(po2, condition);
     psyco_resolved_cc(po, INVERT_CC(condition));
-    cmp = mp == NULL ? NULL : psyco_compatible(po2, &mp->entries);
+    cmp = mp == NULL ? NULL : psyco_compatible(po2, mp);
 
     extra_assert((int)condition < CC_TOTAL);
 
@@ -1220,7 +1224,7 @@ psyco_compile_code(PsycoObject *po, mergepoint_t *mp)
         CLOSE_CODE("block", codebuf->codestart, code1);
         return codebuf;
     }
-    cmp = mp == NULL ? NULL : psyco_compatible(po, &mp->entries);
+    cmp = mp == NULL ? NULL : psyco_compatible(po, mp);
 
     if (cmp != NULL && cmp->diff == NullArray) /* exact match */
         return psyco_unify_code(po, cmp);

@@ -155,7 +155,7 @@ typedef struct {
     vinfo_array_t *diff;        /* array of differences */
 } vcompatible_t;
 EXTERNFN vcompatible_t *
-psyco_compatible(PsycoObject *po, global_entries_t *pattern);
+psyco_compatible(PsycoObject *po, mergepoint_t *mp);
 /* set while a promotion's continuation is compared at its own instruction:
    no known fact is dropped there (dispatcher.c, compatible_unused_fact) */
 EXTERNVAR bool psyco_compatible_keep_facts;

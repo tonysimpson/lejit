@@ -2015,14 +2015,44 @@ compatible_diff(vinfo_array_t **result, vinfo_t *a)
    in 'b' may still be resolved against them (fz_compatible_array). */
 static vinfo_array_t *compatible_real_forms = NullArray;
 
+/* the state and merge point psyco_compatible compares */
+static PsycoObject *compatible_po;
+static mergepoint_t *compatible_mp;
+
+/* whether a block compiled at the merge point has a local that holds 'a'
+   as a compact block: that path has its own version there, which a state
+   that differs from it elsewhere doesn't join a real version to replace,
+   as a real object reached only now and then (the None ending a list)
+   would make the block real on every pass */
+static bool
+compatible_has_compact_form(vinfo_t *a)
+{
+    PsycoObject *po = compatible_po;
+    int i;
+    if (po == NULL || compatible_mp == NULL)
+        return false;
+    for (i = 0; i < le_code_nlocals(po->pr.co) && i < 64; i++)
+        if (LOC_LOCALS_PLUS[i] == a &&
+            (compatible_mp->compact_locals & ((uint64_t)1 << i)))
+            return true;
+    return false;
+}
+
 static bool
 compact_joins_real(vinfo_t *a, Source bsource, int bcount,
                    vinfo_array_t **result, int recdepth)
 {
     vinfo_t *real, *tp = a->array->items[iOB_TYPE];
     int n;
-    if ((bsource & (RunTime_NoRef | RunTime_NonNeg)) != 0)
-        return false; /* compact_real gives a new reference */
+    /* compact_real gives a new reference, to an object; not where 'b'
+       may be NULL, a local that may be unbound, as a dead one is at a
+       loop head (mergepoints.c:_bound_pass), nor where the block's local
+       has a compact version here: the block would be made real on every
+       pass to join it */
+    if ((bsource & (RunTime_NoRef | RunTime_NonNeg | RunTime_MaybeNull)) !=
+            0 ||
+        compatible_has_compact_form(a))
+        return false;
     compatible_diff(result, a);
     if (bcount == 0)
         return true;
@@ -2957,33 +2987,59 @@ psyco_forget_signs(PsycoObject *po)
     return forget_signs(&po->vlocals);
 }
 
-/* whether local i of block snapshot 'b' is a compact block whose layout
-   is the constant 'layout' */
+/* whether local i of block snapshot 'b' is a compact block whose part
+   'part' (its layout or class) isn't the constant 'value' */
 static bool
-snapshot_keeps_layout(vinfo_array_t *b, int i, long layout)
+snapshot_differs(vinfo_array_t *b, int i, int part, long value)
 {
     vinfo_t *v = INDEX_LOC_LOCALS_PLUS + i < b->count
                      ? b->items[INDEX_LOC_LOCALS_PLUS + i]
                      : NULL;
-    vinfo_t *vl;
-    if (v == NULL || !PsycoInstance_IsCompact(v) ||
-        v->array->count <= iCOMPACT_LAYOUT)
+    vinfo_t *w;
+    if (v == NULL || !PsycoInstance_IsCompact(v))
         return false;
-    vl = v->array->items[iCOMPACT_LAYOUT];
-    return vl != NULL && is_compiletime(vl->source) &&
-           CompileTime_Get(vl->source)->value == layout;
+    w = v->array->count > part ? v->array->items[part] : NULL;
+    return w == NULL || !is_compiletime(w->source) ||
+           CompileTime_Get(w->source)->value != value;
+}
+
+/* part 'part' of compact local i, a constant, made run-time where a block
+   in 'snapshots' (unfrozen as needed) has the local as a compact block
+   without it */
+static bool
+forget_unshared(PsycoObject *po, global_entries_t *ge,
+                vinfo_array_t **snapshots, int i, int part)
+{
+    vinfo_t *w = LOC_LOCALS_PLUS[i]->array->items[part];
+    long value;
+    int k;
+    if (w == NULL || !is_compiletime(w->source))
+        return false;
+    value = CompileTime_Get(w->source)->value;
+    for (k = 0; k < ge_count(ge); k++) {
+        FrozenPsycoObject *fpo = &ge_blocks(ge)[k]->snapshot;
+        if (snapshots[k] == NULL) {
+            snapshots[k] = array_new(fz_top_array_count(fpo));
+            fz_unfreeze(snapshots[k], fpo);
+        }
+        if (snapshot_differs(snapshots[k], i, part, value)) {
+            psyco_unfix(po, w);
+            return true;
+        }
+    }
+    return false;
 }
 
 /* At a loop head's later block (vcompiler.c:psyco_compile): a local that
-   is a compact block of a constant layout keeps it only where every block
-   compiled there has it so, as a local the loop doesn't change has;
-   elsewhere it becomes run-time, with the class it gives, as a block
-   read from a slot has them, so that the blocks later passes read join
-   this block instead of starting
-   one of their own (or joining a real object, made real each pass,
-   compact_joins_real). Its next slot access checks it again. Not a block
-   laid out by its own code, which reads it through what it was made.
-   Returns whether anything changed. */
+   is a compact block of a constant layout makes it run-time where a block
+   compiled there has the local as a compact block of another or a
+   run-time layout, as a block read from a slot has, and its class too,
+   by the same rule: so that the blocks later
+   passes read match that block instead of starting one of their own (or
+   joining a real object, made real each pass, compact_joins_real). A
+   local the loop doesn't change keeps them. Its next slot access checks
+   it again. Not a block laid out by its own code, which reads it through
+   what it was made. Returns whether anything changed. */
 DEFINEFN
 bool
 psyco_forget_layouts(PsycoObject *po, global_entries_t *ge)
@@ -2998,39 +3054,22 @@ psyco_forget_layouts(PsycoObject *po, global_entries_t *ge)
     if (psyco_compatible_keep_facts)
         return false;
     for (i = 0; i < n; i++) {
-        vinfo_t *v = LOC_LOCALS_PLUS[i], *vl, *tp;
-        long layout;
+        vinfo_t *v = LOC_LOCALS_PLUS[i], *tp;
         if (v == NULL || !PsycoInstance_IsCompact(v) ||
             v->array->count <= iCOMPACT_LAYOUT)
             continue;
-        vl = v->array->items[iCOMPACT_LAYOUT];
         tp = v->array->items[iOB_TYPE];
-        if (vl == NULL || !is_compiletime(vl->source) ||
-            (tp != NULL && is_compiletime(tp->source) &&
-             le_compact_type_own(
-                 (PyTypeObject *)CompileTime_Get(tp->source)->value)))
+        if (tp != NULL && is_compiletime(tp->source) &&
+            le_compact_type_own(
+                (PyTypeObject *)CompileTime_Get(tp->source)->value))
             continue;
-        layout = CompileTime_Get(vl->source)->value;
         if (snapshots == NULL) {
             snapshots = PyMem_Calloc(nblocks + 1, sizeof(*snapshots));
             if (snapshots == NULL)
                 OUT_OF_MEMORY();
         }
-        for (k = 0; k < nblocks; k++) {
-            FrozenPsycoObject *fpo = &ge_blocks(ge)[k]->snapshot;
-            if (snapshots[k] == NULL) {
-                snapshots[k] = array_new(fz_top_array_count(fpo));
-                fz_unfreeze(snapshots[k], fpo);
-            }
-            if (!snapshot_keeps_layout(snapshots[k], i, layout))
-                break;
-        }
-        if (k < nblocks) {
-            psyco_unfix(po, vl);
-            if (tp != NULL && is_compiletime(tp->source))
-                psyco_unfix(po, tp);
-            changed = true;
-        }
+        changed |= forget_unshared(po, ge, snapshots, i, iCOMPACT_LAYOUT);
+        changed |= forget_unshared(po, ge, snapshots, i, iOB_TYPE);
     }
     if (snapshots != NULL) {
         for (k = 0; k < nblocks; k++)
@@ -3301,8 +3340,9 @@ summary_rejects(fz_summary_t *a, CodeBufferObject *codebuf)
 
 DEFINEFN
 vcompatible_t *
-psyco_compatible(PsycoObject *po, global_entries_t *patterns)
+psyco_compatible(PsycoObject *po, mergepoint_t *mp)
 {
+    global_entries_t *patterns = &mp->entries;
     static vcompatible_t
         result; /* argh, a global variable -- well, the rest of
                    the implementation is not re-entrant anyway */
@@ -3315,6 +3355,8 @@ psyco_compatible(PsycoObject *po, global_entries_t *patterns)
     psyco_park_offer(NULL, NULL); /* the state may change from here */
     for (i = 0; i < le_code_nlocals(po->pr.co); i++) canonical_int(po, i);
     compatible_drop_unused = !psyco_compatible_keep_facts;
+    compatible_po = po;
+    compatible_mp = mp;
     /* facts stamped since the last merge point are in use. 0 (all kept)
        at a call's entry, where the caller's facts about the arguments are
        what the callee specialises on, and in a respawned branch, which
