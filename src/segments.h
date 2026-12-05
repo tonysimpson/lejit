@@ -111,6 +111,18 @@ typedef struct le_gen_seg_s {
 #define LE_GEN_SEG_STAGGERS 32
 #define LE_GEN_SEG_STAGGER(base) \
     ((((uintptr_t)(base) / LE_GEN_SEG_SIZE) % LE_GEN_SEG_STAGGERS) * 64)
+/* The stack depth (po->stack_depth) a body's frame may reach on any
+   segment: from its entry, under the words le_gen_seg_begin puts above it
+   and the header at its largest stagger, less room for what the glue and a
+   yield push below the frame. Nothing guards a segment's end: the
+   compiler bounds the frame. At the start of each instruction where the
+   frame could take more than LE_GEN_SEG_FRAME_MAX in it, the body goes on
+   in ceval (pycompiler.c:seg_frame_bounded); the rest of the room is for
+   the values one instruction makes and holds besides. */
+#define LE_GEN_SEG_ROOM                        \
+    (LE_GEN_SEG_SIZE - (long)LE_GEN_SEG_HEAD - \
+     (LE_GEN_SEG_STAGGERS - 1) * 64 - 7 * (long)sizeof(long) - 512)
+#define LE_GEN_SEG_FRAME_MAX (LE_GEN_SEG_ROOM - 1024)
 /* the offset from the thread pointer of this thread's free list */
 EXTERNVAR long le_gen_seg_free_at;
 /* How a step resumes a body at a yield: context 0 sends a value (an

@@ -181,10 +181,6 @@ typedef enum {
     } while (0)
 #define insn_code_label(code) ((code_t *)(code))
 
-#define CHECK_STACK_SPACE() \
-    do { /* nothing */      \
-    } while (0)
-
 /*****************************************************************/
 /***   Production of code (common instruction encodings)       ***/
 
