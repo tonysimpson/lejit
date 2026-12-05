@@ -1786,6 +1786,13 @@ psyco_record(le_addrmap_t *map, void *key)
     return &r->value;
 }
 
+DEFINEFN PyObject *
+psyco_record_find(le_addrmap_t *map, void *key)
+{
+    record_t *r = amap_get(map, key);
+    return r != NULL ? r->value : NULL;
+}
+
 /*** Finding what code is garbage, and freeing it ***/
 
 /* One way of freeing code: mark the pieces the roots reach through edges,

@@ -160,6 +160,7 @@ typedef struct {
     uintptr_t order;
     uintptr_t raw;
     le_block_class_t *cls;
+    size_t presize; /* how far into its twin its real object starts */
     unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
     bool deprecated; /* its class's formats are wider now */
     bool objects;    /* whether a slot of the fixed part holds a reference */
@@ -422,6 +423,13 @@ EXTERNFN int
 le_compact_id_real(uintptr_t id);
 EXTERNFN le_compact_t *
 LeBlock_New(le_layout_t *layout);
+/* LeBlock_Take: the block at the place of real object o, which is in the
+   twin of a place of layout's class (arenas.h:le_twin_block), born as
+   LeBlock_New's are, the place now the block's: the caller fills its
+   words, then frees o at once; NULL, with no exception set, where o isn't
+   in such a twin or there is no memory. */
+EXTERNFN le_compact_t *
+LeBlock_Take(le_layout_t *layout, PyObject *o);
 /* What compiled code reads to make a block as LeBlock_New does where
    one of its class is free (x64/ipyencoding.c:psyco_compact_new): the
    class's free blocks (arenas.h), and the list of blocks not made real

@@ -1097,7 +1097,8 @@ le_layout_class(le_layout_t *l)
     if (l->cls != NULL)
         return l->cls;
     twin = layout_twin(l, &presize);
-    l->cls = le_block_class(block_size(l) * sizeof(uintptr_t), twin, presize);
+    l->presize = presize;
+    l->cls = le_block_class(block_size(l) * sizeof(uintptr_t), twin);
     return l->cls;
 }
 
@@ -1106,7 +1107,7 @@ le_compact_address(le_compact_t *c)
 {
     if (c->head & LE_COMPACT_TAG)
         return LE_COMPACT_POINTER(c->head);
-    return le_twin_of(c);
+    return le_twin_of(c, LAYOUT_OF(c)->presize);
 }
 
 /* the block whose id is 'id', where one is alive and not real, else
@@ -1116,12 +1117,13 @@ le_compact_address(le_compact_t *c)
 static le_compact_t *
 id_block(uintptr_t id)
 {
-    le_compact_t *c = le_twin_block(id);
+    le_compact_t *c = le_place_block(id);
     size_t i;
     if (c == NULL || (c->head & LE_COMPACT_TAG))
         return NULL;
     i = LE_COMPACT_INDEX(c->head);
-    if (i >= listed.nblocks || listed.blocks[i] != c)
+    if (i >= listed.nblocks || listed.blocks[i] != c ||
+        le_compact_address(c) != id)
         return NULL;
     return c;
 }
@@ -1200,11 +1202,23 @@ list_limit(void)
     return 0;
 }
 
+/* block c, of layout l, its words anything, born: its slot words 0, in
+   the list, of a count of one */
+static le_compact_t *
+block_born(le_compact_t *c, le_layout_t *layout)
+{
+    memset(c->slots, 0, (block_size(layout) - 2) * sizeof(uintptr_t));
+    c->head =
+        (uintptr_t)layout | ((uintptr_t)listed.nblocks << LE_INDEX_SHIFT);
+    listed.blocks[listed.nblocks++] = c;
+    c->meta = 1;
+    return c;
+}
+
 DEFINEFN le_compact_t *
 LeBlock_New(le_layout_t *layout)
 {
     le_compact_t *c;
-    size_t size = block_size(layout);
     if (!heap_ready)
         heap_init();
     if (listed.nblocks == listed.limit && list_limit() < 0)
@@ -1212,13 +1226,25 @@ LeBlock_New(le_layout_t *layout)
     if (le_layout_class(layout) == NULL ||
         (c = le_arena_block(layout->cls)) == NULL)
         return NULL;
-    memset(c->slots, 0, (size - 2) * sizeof(uintptr_t));
-    c->head =
-        (uintptr_t)layout | ((uintptr_t)listed.nblocks << LE_INDEX_SHIFT);
-    listed.blocks[listed.nblocks++] = c;
     /* its maker's reference */
-    c->meta = 1;
-    return c;
+    return block_born(c, layout);
+}
+
+DEFINEFN le_compact_t *
+LeBlock_Take(le_layout_t *layout, PyObject *o)
+{
+    le_compact_t *c;
+    if (!heap_ready)
+        heap_init();
+    if ((listed.nblocks == listed.limit && list_limit() < 0) ||
+        le_layout_class(layout) == NULL) {
+        PyErr_Clear();
+        return NULL;
+    }
+    c = le_twin_block((char *)o - layout->presize,
+                      block_size(layout) * sizeof(uintptr_t),
+                      layout->cls->tsize);
+    return c != NULL ? block_born(c, layout) : NULL;
 }
 
 DEFINEFN void
@@ -1290,7 +1316,7 @@ face_at_twin(le_compact_t *c, le_layout_t *l)
         return l->storage->face(c, l);
     r = l->storage->face(c, l);
     if (le_twin_disarm() || r == NULL) {
-        extra_assert(r == NULL || (uintptr_t)r == le_twin_of(c));
+        extra_assert(r == NULL || (uintptr_t)r == le_twin_of(c, presize));
         return r;
     }
     extra_assert(l->storage->movable);
