@@ -51,6 +51,16 @@ EXTERNFN bool
 le_twin_arm(le_compact_t *c, size_t size);
 EXTERNFN bool
 le_twin_disarm(void);
+/* le_twin_block: the block of the place whose twin is 'twin', where its
+   twin holds a real object while its block side is unused, and the place
+   has room for a block of bsize bytes whose real object takes tsize, the
+   block side then in use; else NULL. The caller frees the twin's object
+   at once (PyObject_Free), which leaves the place to the block. Its class
+   may be another than the block's layout's: a class's real objects can
+   grow or shrink (CPython's class keys), and a block is freed to the
+   class of its place. */
+EXTERNFN le_compact_t *
+le_twin_block(void *twin, size_t bsize, size_t tsize);
 /* whether p is the twin an armed le_twin_arm gave */
 EXTERNFN bool
 le_twin_handed(void *p);

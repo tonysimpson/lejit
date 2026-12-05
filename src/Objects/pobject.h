@@ -658,6 +658,12 @@ PsycoBlock_SetItem(PsycoObject *po, vinfo_t *holder, vinfo_t *i, vinfo_t *v,
    compact tuple. A new reference; NULL on an error. */
 EXTERNFN vinfo_t *
 psyco_take_back(PsycoObject *po, vinfo_t *v);
+/* le_slot_take_back: the word at 'offset' in block 'block', a real object
+   made compact in its place first where compiled code alone holds it
+   (its holder's reference its only one): the block's word, tagged, at
+   the same id */
+EXTERNFN uintptr_t
+le_slot_take_back(char *block, long offset);
 /* PsycoCompact_New: a new compact instance of the run-time 'block'
    (taken) of 'layout', made by the frame, as PsycoCompact_Become leaves
    one */

@@ -4768,6 +4768,32 @@ psyco_slot_of(PsycoObject *po, vinfo_t *holder, le_layout_t *l, vinfo_t *key)
     return vinfo_new(CompileTime_New(s >= 0 && s < n ? s : -1));
 }
 
+/* What object slot s of compact instance 'holder' holds, its word w
+   (consumed): a real object found there is made compact in its place where
+   compiled code alone holds it (le_slot_take_back), so a structure compiled
+   code walks becomes blocks as it is walked */
+static vinfo_t *
+slot_taken_back(PsycoObject *po, vinfo_t *holder, vinfo_t *block, int s,
+                vinfo_t *w)
+{
+    vinfo_t *v;
+    bool tagged = true;
+    condition_code_t cc = compact_tagged(po, w);
+    if (cc == CC_ERROR) {
+        vinfo_decref(w, po);
+        return NULL;
+    }
+    if (!runtime_condition_f(po, cc)) {
+        vinfo_t *read = w;
+        w = psyco_slot_take_back(po, block, COMPACT_SLOT(s), read);
+        vinfo_decref(read, po);
+        tagged = false;
+    }
+    v = compact_value_of(po, w, PsycoCompact_LenderOf(holder), false, tagged);
+    vinfo_decref(w, po);
+    return v;
+}
+
 DEFINEFN
 vinfo_t *
 PsycoBlock_GetSlot(PsycoObject *po, vinfo_t *holder, le_layout_t *l, int s)
@@ -4794,6 +4820,9 @@ PsycoBlock_GetSlot(PsycoObject *po, vinfo_t *holder, le_layout_t *l, int s)
             if (w == NULL)
                 return NULL;
     }
+    if (kind == LE_SLOT_OBJECT && le_twins_on &&
+        (l->tp->tp_flags & Py_TPFLAGS_HEAPTYPE))
+        return slot_taken_back(po, holder, block, s, w);
     return PsycoCompact_KindValue(po, holder, kind, w);
 }
 
@@ -5398,6 +5427,236 @@ psyco_take_back(PsycoObject *po, vinfo_t *v)
 unchanged:
     vinfo_incref(v);
     return v;
+}
+
+/*** Real to compact (plans' section 6) ***/
+
+/* the slot of attribute 'name' (an exact str) of a real instance of tp
+   in its class's layout, or -1, with no name added and nothing made */
+static int
+taken_slot(PyTypeObject *tp, PyObject *name)
+{
+    PyObject *names;
+    Py_ssize_t i;
+    if (has_managed_values(tp)) {
+        i = class_keys_index(class_keys(tp), name);
+        return i < LE_LAYOUT_SLOTS_MAX ? (int)i : -1;
+    }
+    names = psyco_record_find(&own_layouts, tp);
+    for (i = 0; names != NULL && i < PyList_GET_SIZE(names) &&
+                i < LE_LAYOUT_SLOTS_MAX;
+         i++) {
+        PyObject *f = PyList_GET_ITEM(names, i);
+        if (f == name || le_unicode_eq(f, name))
+            return (int)i;
+    }
+    return -1;
+}
+
+/* the slots of the class's layout real instance o of tp has (borrowed),
+   in the order it set them, into slots and values: how many, or -1 where
+   one has none, or its dict is held by more than o */
+static int
+taken_attributes(PyObject *o, PyTypeObject *tp, int *slots, PyObject **values)
+{
+    PyObject **dictptr = NULL, *name, *value;
+    Py_ssize_t pos = 0;
+    int n = 0;
+#if LE_MANAGED_VALUES
+    PyObject **vals = has_managed_values(tp) ? instance_values(o) : NULL;
+    if (vals != NULL) {
+        int k, size;
+        uint8_t *order;
+#if LE_HAS_INLINE_VALUES
+        uint8_t *head = (uint8_t *)vals - LE_VALUES_ARRAY;
+        PyObject *dict = *(PyObject **)((char *)o + LE_MANAGED_DICT_OFFSET);
+        if (dict != NULL && Py_REFCNT(dict) != 1)
+            return -1;
+        size = head[LE_VALUES_SIZE];
+        order = (uint8_t *)(vals + head[LE_VALUES_CAPACITY]);
+#else
+        size = ((uint8_t *)vals)[-2];
+        order = (uint8_t *)vals - 3;
+#endif
+        for (k = 0; k < size; k++) {
+#if LE_HAS_INLINE_VALUES
+            int ix = order[k];
+#else
+            int ix = order[-k];
+#endif
+            if (vals[ix] == NULL)
+                continue;
+            if (ix >= LE_LAYOUT_SLOTS_MAX)
+                return -1;
+            slots[n] = ix;
+            values[n++] = vals[ix];
+        }
+        return n;
+    }
+#endif
+#ifdef Py_TPFLAGS_MANAGED_DICT
+    if (tp->tp_flags & Py_TPFLAGS_MANAGED_DICT)
+        dictptr = (PyObject **)((char *)o + LE_MANAGED_DICT_OFFSET);
+    else
+#endif
+        if (tp->tp_dictoffset > 0)
+        dictptr = (PyObject **)((char *)o + tp->tp_dictoffset);
+    if (dictptr == NULL || *dictptr == NULL)
+        return 0;
+    if (!PyDict_CheckExact(*dictptr) || Py_REFCNT(*dictptr) != 1)
+        return -1;
+    while (PyDict_Next(*dictptr, &pos, &name, &value)) {
+        if (n == LE_LAYOUT_SLOTS_MAX || !PyUnicode_CheckExact(name) ||
+            (slots[n] = taken_slot(tp, name)) < 0)
+            return -1;
+        values[n++] = value;
+    }
+    return n;
+}
+
+/* the format a real value is stored in by itself, as slot_kind keeps one:
+   an int only where CPython caches it, so that boxing its word again
+   gives the same object */
+static int
+real_kind(PyObject *v)
+{
+    if (v == Py_None)
+        return LE_SLOT_NONE;
+    if (v == Py_True)
+        return LE_SLOT_TRUE;
+    if (v == Py_False)
+        return LE_SLOT_FALSE;
+    if (PyFloat_CheckExact(v))
+        return LE_SLOT_FLOAT;
+    if (PyLong_CheckExact(v)) {
+        int overflow;
+        long x = PyLong_AsLongAndOverflow(v, &overflow);
+        if (overflow == 0 && x >= -5 && x <= 256) {
+            PyObject *box = PyLong_FromLong(x);
+            Py_XDECREF(box);
+            if (box == v)
+                return LE_SLOT_INT;
+        }
+        PyErr_Clear();
+    }
+    return LE_SLOT_OBJECT;
+}
+
+/* real value v's word in a slot of format 'kind', which holds it: a new
+   reference for an object */
+static uintptr_t
+real_word(int kind, PyObject *v)
+{
+    double d;
+    uintptr_t w = 0;
+    switch (kind) {
+        case LE_SLOT_OBJECT:
+            Py_INCREF(v);
+            return (uintptr_t)v;
+        case LE_SLOT_INT:
+            return (uintptr_t)PyLong_AsLong(v);
+        case LE_SLOT_FLOAT:
+            d = PyFloat_AS_DOUBLE(v);
+            memcpy(&w, &d, sizeof(w));
+            return w;
+        case LE_SLOT_BOOL:
+            return v == Py_True;
+    }
+    return 0;
+}
+
+/* the classes of instances made compact here: blocks keep no reference
+   to their class, so each is kept alive once, for good */
+static PyTypeObject **taken_types = NULL;
+static size_t ntaken_types = 0;
+
+static bool
+taken_type_kept(PyTypeObject *tp)
+{
+    size_t i;
+    PyTypeObject **more;
+    for (i = 0; i < ntaken_types; i++)
+        if (taken_types[i] == tp)
+            return true;
+    more = PyMem_RawRealloc(taken_types, (ntaken_types + 1) * sizeof(*more));
+    if (more == NULL)
+        return false;
+    taken_types = more;
+    Py_INCREF(tp);
+    taken_types[ntaken_types++] = tp;
+    return true;
+}
+
+/* Real instance o made compact: the block at its twin's place (the same
+   id), of its class's formats, its attributes copied in, and o freed, its
+   memory given back; NULL, o unchanged, where compiled code can't take
+   it: held by more than one reference (its holder's), weakly referenced,
+   of a class that isn't a plain one, an attribute with no slot (where
+   LeJIT keeps the class's names, one it hasn't seen), a dict held by more
+   than o, or not in LeJIT's arenas. No
+   Python runs. */
+static le_compact_t *
+instance_take(PyObject *o)
+{
+    PyTypeObject *tp = Py_TYPE(o);
+    int slots[LE_LAYOUT_SLOTS_MAX], n, i, nslots;
+    PyObject *values[LE_LAYOUT_SLOTS_MAX];
+    unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
+    uintptr_t order = 0;
+    bool ascending = true;
+    le_layout_t *layout;
+    le_compact_t *c;
+    if (Py_REFCNT(o) != 1 || !PsycoInstance_TemplateOk(tp) ||
+        (tp->tp_weaklistoffset != 0 &&
+         *(PyObject **)((char *)o + tp->tp_weaklistoffset) != NULL))
+        return NULL;
+    n = taken_attributes(o, tp, slots, values);
+    if (n < 0)
+        return NULL;
+    if (has_managed_values(tp))
+        nslots = (int)class_keys(tp)->dk_nentries;
+    else {
+        PyObject *names = psyco_record_find(&own_layouts, tp);
+        nslots = names != NULL ? (int)PyList_GET_SIZE(names) : 0;
+    }
+    if (nslots > LE_LAYOUT_SLOTS_MAX)
+        nslots = LE_LAYOUT_SLOTS_MAX;
+    memset(kinds, LE_SLOT_UNSET, sizeof(kinds));
+    for (i = 0; i < n; i++) {
+        int s = slots[i];
+        if (kinds[s] != LE_SLOT_UNSET)
+            return NULL;
+        if (s >= nslots)
+            nslots = s + 1;
+        kinds[s] = (unsigned char)le_format_join(le_class_format(tp, NULL, s),
+                                                 real_kind(values[i]));
+        order |= (uintptr_t)s << (4 * i);
+        ascending &= i == 0 || s > slots[i - 1];
+    }
+    layout = le_layout(tp, nslots, ascending ? 0 : order, kinds);
+    if (layout == NULL) {
+        PyErr_Clear();
+        return NULL;
+    }
+    if (!taken_type_kept(tp) || (c = LeBlock_Take(layout, o)) == NULL)
+        return NULL;
+    for (i = 0; i < n; i++)
+        c->slots[slots[i]] = real_word(kinds[slots[i]], values[i]);
+    /* its dealloc lets go of what the block now holds a reference of its
+       own to, and gives its memory back, the place staying the block's */
+    Py_DECREF(o);
+    return c;
+}
+
+DEFINEFN uintptr_t
+le_slot_take_back(char *block, long offset)
+{
+    uintptr_t *slot = (uintptr_t *)(block + offset);
+    le_compact_t *c;
+    if (!(*slot & LE_COMPACT_TAG) &&
+        (c = instance_take((PyObject *)*slot)) != NULL)
+        *slot = (uintptr_t)c | LE_COMPACT_TAG;
+    return *slot;
 }
 
 /* le_instance_fill into obj's dict: kept apart, so that the common store

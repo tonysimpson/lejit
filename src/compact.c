@@ -1181,11 +1181,23 @@ list_limit(void)
     return 0;
 }
 
+/* block c, of layout l, its words anything, born: its slot words 0, in
+   the list, of a count of one */
+static le_compact_t *
+block_born(le_compact_t *c, le_layout_t *layout)
+{
+    memset(c->slots, 0, (block_size(layout) - 2) * sizeof(uintptr_t));
+    c->head =
+        (uintptr_t)layout | ((uintptr_t)listed.nblocks << LE_INDEX_SHIFT);
+    listed.blocks[listed.nblocks++] = c;
+    c->meta = 1;
+    return c;
+}
+
 DEFINEFN le_compact_t *
 LeBlock_New(le_layout_t *layout)
 {
     le_compact_t *c;
-    size_t size = block_size(layout);
     if (!heap_ready)
         heap_init();
     if (listed.nblocks == listed.limit && list_limit() < 0)
@@ -1193,13 +1205,25 @@ LeBlock_New(le_layout_t *layout)
     if (le_layout_class(layout) == NULL ||
         (c = le_arena_block(layout->cls)) == NULL)
         return NULL;
-    memset(c->slots, 0, (size - 2) * sizeof(uintptr_t));
-    c->head =
-        (uintptr_t)layout | ((uintptr_t)listed.nblocks << LE_INDEX_SHIFT);
-    listed.blocks[listed.nblocks++] = c;
     /* its maker's reference */
-    c->meta = 1;
-    return c;
+    return block_born(c, layout);
+}
+
+DEFINEFN le_compact_t *
+LeBlock_Take(le_layout_t *layout, PyObject *o)
+{
+    le_compact_t *c;
+    if (!heap_ready)
+        heap_init();
+    if ((listed.nblocks == listed.limit && list_limit() < 0) ||
+        le_layout_class(layout) == NULL) {
+        PyErr_Clear();
+        return NULL;
+    }
+    c = le_twin_block((char *)o - layout->presize,
+                      block_size(layout) * sizeof(uintptr_t),
+                      layout->cls->tsize);
+    return c != NULL ? block_born(c, layout) : NULL;
 }
 
 DEFINEFN void

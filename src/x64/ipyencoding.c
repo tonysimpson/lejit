@@ -429,6 +429,67 @@ psyco_float_from_double(PsycoObject *po, vinfo_t *fval)
     return v;
 }
 
+_Static_assert(Py_TPFLAGS_HEAPTYPE == 1 << 9,
+               "the heap type flag is bit 1 of tp_flags' second byte");
+
+/*   RG = the word (a real object); t = [RG + ob_type]
+     test byte [t + tp_flags + 1], 2 (a heap type); jz DONE
+     cmp dword [RG + ob_refcnt], 1; jne DONE
+     (live XMM saved) call le_slot_take_back(block, offset); RG = rax
+   DONE:
+   Hand-allocated like psyco_float_from_double, so the compiler's state is
+   the same on both paths. */
+DEFINEFN vinfo_t *
+psyco_slot_take_back(PsycoObject *po, vinfo_t *block, long offset, vinfo_t *w)
+{
+    char xmm_call = po->xmm_call;
+    int xmm_live, xmm_area = 0;
+    vinfo_t *v;
+    reg_t rg, t = REG_TRANSIENT_1;
+    code_t *plain, *shared;
+    extra_assert(is_runtime(w->source) && is_runtime(block->source));
+    if (!is_respawning(po) && po->codelimit - po->code < 256)
+        PsycoObject_EmergencyCodeRoom(po);
+    BEGIN_CODE
+    NEED_CC();
+    NEED_REGISTER(REG_X64_RAX);
+    NEED_REGISTER(REG_X64_RCX);
+    NEED_REGISTER(REG_X64_RDX);
+    NEED_REGISTER(REG_X64_RSI);
+    NEED_REGISTER(REG_X64_RDI);
+    NEED_REGISTER(REG_X64_R8);
+    NEED_REGISTER(REG_X64_R9);
+    NEED_FREE_REG(rg); /* callee-saved: the call keeps it */
+    xmm_live = xmm_live_count(po);
+    if (RUNTIME_REG_IS_NONE(w))
+        LOAD_REG_FROM_RT(w->source, rg);
+    else
+        MOV_R_R(rg, RUNTIME_REG(w));
+    MOV_R_O(t, rg, offsetof(PyObject, ob_type));
+    TEST_I8_BO(t, offsetof(PyTypeObject, tp_flags) + 1, 2);
+    code = short_jump(code, CC_E, &plain);
+    CMP_I8_DO(1, rg, 0);
+    code = short_jump(code, CC_NE, &shared);
+    if (xmm_live > 0) {
+        code = xmm_save_live(po, code, &xmm_area);
+        po->xmm_call = XMM_CALL_KEPT;
+    }
+    BEGIN_CALL(2);
+    CALL_SET_ARG_IMMED(offset, 1);
+    CALL_SET_ARG_FROM_RT(block->source, 0);
+    END_CALL_I(le_slot_take_back);
+    if (xmm_area > 0)
+        code = xmm_restore_live(po, code, xmm_area);
+    po->xmm_call = xmm_call;
+    MOV_R_R(rg, REG_X64_RAX);
+    short_jump_land(code, plain);
+    short_jump_land(code, shared);
+    END_CODE
+    v = vinfo_new(RunTime_New(rg, false, false));
+    REG_NUMBER(po, rg) = v;
+    return v;
+}
+
 #if LE_HAS_DEALLOC_DEFERS_TO_TRASHCAN
 _Static_assert(Py_TPFLAGS_HAVE_GC >> 8 < 256 &&
                    (Py_TPFLAGS_HAVE_GC & 255) == 0,

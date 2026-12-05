@@ -427,6 +427,21 @@ twin_index(le_arena_t *a, void *p)
     return (uint32_t)((char *)p - a->twins) / (uint32_t)a->cls->tsize;
 }
 
+DEFINEFN le_compact_t *
+le_twin_block(void *twin, size_t bsize, size_t tsize)
+{
+    le_arena_t *a = twin_arena(twin);
+    size_t i;
+    if (a == NULL || a->cls->stride < bsize || a->cls->tsize < tsize ||
+        (size_t)((char *)twin - a->twins) % a->cls->tsize != 0)
+        return NULL;
+    i = twin_index(a, twin);
+    if (!bit_get(a->live, i) || !bit_get(a->gone, i))
+        return NULL;
+    bit_put(a->gone, i, false);
+    return (le_compact_t *)(a->blocks + i * a->cls->stride);
+}
+
 /* memory for a small allocation of 'size' bytes, in the twin of a free
    place of its class; NULL where there is none */
 static void *

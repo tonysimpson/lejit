@@ -211,6 +211,10 @@ typedef struct {
 } le_addrmap_t;
 EXTERNFN PyObject **
 psyco_record(le_addrmap_t *map, void *key);
+/* the value of the record for 'key', borrowed, or NULL where there is
+   none; no code is made to rely on it */
+EXTERNFN PyObject *
+psyco_record_find(le_addrmap_t *map, void *key);
 
 /* Compile guards. Each way into the compiler (eval_hook.c, the stub
    functions) pushes one; running out of memory under it (OUT_OF_MEMORY)

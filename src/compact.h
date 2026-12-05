@@ -417,6 +417,13 @@ EXTERNFN uintptr_t
 le_compact_address(le_compact_t *c);
 EXTERNFN le_compact_t *
 LeBlock_New(le_layout_t *layout);
+/* LeBlock_Take: the block at the place of real object o, which is in the
+   twin of a place of layout's class (arenas.h:le_twin_block), born as
+   LeBlock_New's are, the place now the block's: the caller fills its
+   words, then frees o at once; NULL, with no exception set, where o isn't
+   in such a twin or there is no memory. */
+EXTERNFN le_compact_t *
+LeBlock_Take(le_layout_t *layout, PyObject *o);
 /* What compiled code reads to make a block as LeBlock_New does where
    one of its class is free (x64/ipyencoding.c:psyco_compact_new): the
    class's free blocks (arenas.h), and the list of blocks not made real
