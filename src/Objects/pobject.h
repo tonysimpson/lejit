@@ -493,6 +493,12 @@ EXTERNFN bool
 PsycoInstance_Widen(PsycoObject *po, vinfo_t *v);
 EXTERNFN bool
 PsycoInstance_MakeReal(PsycoObject *po);
+/* PsycoInstance_Released: virtual instance v dying, its fields put in
+   the order its parts are let go of, last to first, so that they go in
+   slot order, as a compact block's do (compact.c:free_block), and its
+   home after them */
+EXTERNFN void
+PsycoInstance_Released(vinfo_t *v);
 
 /* Compact instances (compact.h; pobject.c:psyco_compact_instance).
    PsycoInstance_IsCompact: whether v is one. PsycoInstance_LoopHead, at a
@@ -655,7 +661,12 @@ PsycoBlock_SetItem(PsycoObject *po, vinfo_t *holder, vinfo_t *i, vinfo_t *v,
    one at run time), a virtual of its parts, each with the reference v held,
    and v's memory freed without letting go of them; else v unchanged. Taken
    back: a real tuple whose length and items the compiler knows, and a
-   compact tuple. A new reference; NULL on an error. */
+   compact tuple. A compact instance of a heap class need not die here: it
+   becomes a virtual instance in place, its block kept as its home, which
+   it is written back into as it becomes compact again, so its id never
+   changes, and which is freed after its fields where it dies virtual; a
+   block found held elsewhere is not tested again on that path. A new
+   reference; NULL on an error. */
 EXTERNFN vinfo_t *
 psyco_take_back(PsycoObject *po, vinfo_t *v);
 /* PsycoCompact_New: a new compact instance of the run-time 'block'
