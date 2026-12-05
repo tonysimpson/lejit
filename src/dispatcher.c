@@ -3846,8 +3846,11 @@ psyco_promotion_touch_free(void *site, long key)
     rt_local_buf_t **p;
     for (p = &fs->local_chained_list; *p != NULL; p = &(*p)->next)
         if ((*p)->key == key) {
+            /* counted as a dead value's is, so that a site whose values
+               keep changing still goes megamorphic */
             *p = (*p)->next;
             LE_RELOC_SLOT(p);
+            fs->forgotten++;
             promotion_cache_forget(fs, key);
             break;
         }

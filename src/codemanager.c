@@ -1939,7 +1939,7 @@ found_running(PyCodeObject **cos, int ncos, code_t *at, void *unused)
     for (k = 0; k < ncos; k++) {
         le_code_extra_t *x = le_code_extra_get(cos[k]);
         if (x != NULL)
-            x->cold = 0;
+            LE_CODE_ENTERED(x);
     }
     if (at != NULL) {
         before = pindex_find(at - 1);
@@ -2253,6 +2253,17 @@ touch_find(le_piece_t *p, void *record)
     return NULL;
 }
 
+/* the jump from 'p''s code into the piece 'to' a stub compiled, or NULL */
+static le_touch_t *
+touch_to(le_piece_t *p, le_piece_t *to)
+{
+    int i;
+    for (i = 0; i < p->ntouches; i++)
+        if (p->touches[i].to == to)
+            return &p->touches[i];
+    return NULL;
+}
+
 /* where the rel32 ending at 'end' goes */
 static code_t *
 rel32_target(code_t *end)
@@ -2270,6 +2281,8 @@ le_touch_enter(le_piece_t *p, void *record)
         !t->armed)
         return NULL;
     t->armed = 0;
+    if (p->x != NULL)
+        p->x->entered = 1;
     le_patch_rel32(t->jump, t->target);
     return t->target;
 }
@@ -2293,6 +2306,15 @@ le_touch_add(code_t *jump)
         t->record = le_stub_record;
         t->jump = jump;
         t->stub = rel32_target(jump);
+        /* code compiled again after its piece was freed unused is armed
+           as late as that piece's own jump in was */
+        if (from->from != NULL) {
+            le_touch_t *in = touch_to(from->from, from);
+            if (in != NULL && in->frees > 0) {
+                t->frees = in->frees;
+                t->arm_at = le_marks + LE_TOUCH_WAIT(t->frees);
+            }
+        }
     }
     t->to = to;
     t->armed = 0;
@@ -2310,14 +2332,25 @@ le_case_touch(void *site, long key)
                 return false;
             p->armed = 0;
             from->narmed--;
+            if (from->x != NULL)
+                from->x->entered = 1;
             return true;
         }
     }
     return false;
 }
 
-/* the edges' jumps that touch stubs stand in for, untouched since the
-   last mark */
+/* the piece's code object ran since the last mark, while the touch
+   stubs into the piece weren't used: so they stand in for unused code in
+   warm code, not for a pause with nothing run */
+static bool
+touch_ran_around(le_piece_t *p)
+{
+    return p->x != NULL && p->x->entered;
+}
+
+/* the edges' jumps that touch stubs stand in for, untouched since they
+   were armed while their code ran */
 static void
 touch_count_unused(void)
 {
@@ -2328,10 +2361,10 @@ touch_count_unused(void)
         for (i = 0; i < p->nedges; i++) p->edges[i].unused = 0;
     for (p = all_pieces; p != NULL; p = p->all_next) {
         for (i = 0; i < p->ntouches; i++)
-            if (p->touches[i].armed &&
+            if (p->touches[i].armed && touch_ran_around(p->touches[i].to) &&
                 (e = edge_find(p, p->touches[i].to, 0)) != NULL)
                 e->unused++;
-        if (p->armed && p->site != NULL &&
+        if (p->armed && p->site != NULL && touch_ran_around(p) &&
             (e = edge_find(p->site_from, p, 1)) != NULL)
             e->unused++;
     }
@@ -2348,7 +2381,7 @@ touch_free_unused(void)
         if (p->marked)
             for (i = 0; i < p->ntouches; i++) {
                 le_touch_t *t = &p->touches[i];
-                if (t->armed && !t->to->marked) {
+                if (t->armed && !t->to->marked && touch_ran_around(t->to)) {
                     le_edge_drop(p, t->to, 0);
                     LE_STAT(le_stat_marks[4]++);
                     t->to = NULL;
@@ -2358,7 +2391,7 @@ touch_free_unused(void)
                     t->arm_at = le_marks + LE_TOUCH_WAIT(t->frees);
                 }
             }
-        if (!p->marked && p->armed && p->site != NULL &&
+        if (!p->marked && p->armed && p->site != NULL && touch_ran_around(p) &&
             p->site_from->marked) {
             psyco_promotion_touch_free(p->site, p->site_key);
             le_edge_drop(p->site_from, p, 1);
@@ -2375,6 +2408,8 @@ touch_arm(void)
 {
     le_piece_t *p;
     int i;
+    le_code_extra_t *x;
+    for (x = le_code_extras; x != NULL; x = x->next) x->entered = 0;
     for (p = all_pieces; p != NULL; p = p->all_next) p->narmed = 0;
     for (p = all_pieces; p != NULL; p = p->all_next) {
         for (i = 0; i < p->ntouches; i++) {

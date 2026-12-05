@@ -635,6 +635,9 @@ typedef struct le_code_extra_s {
                                   entered (through the hook, or frameless
                                   from C) or found running (codemanager.c) */
     unsigned char releases;    /* times its code was freed for coldness */
+    char entered;              /* its code ran since the last mark: entered as
+                                  'cold' says, found running, or a touch
+                                  stub of its code used (codemanager.c) */
     char frameless;            /* the entry point may be run with no frame,
                                   by a call from C (eval_hook.c) */
     char unsupported;          /* the code is never compiled: no report */
@@ -643,6 +646,8 @@ typedef struct le_code_extra_s {
     struct le_code_extra_s *prev, *next; /* in le_code_extras */
     struct le_gen_layout_s *layout;      /* le_gen_layout_t, or NULL */
 } le_code_extra_t;
+/* 'x''s code was entered: not cold, and entered since the last mark */
+#define LE_CODE_ENTERED(x) ((x)->cold = 0, (x)->entered = 1)
 /* A resumable generator code's layout: what every step of one of its
    generators goes through, a record compiled code holds or a face (a real
    generator LeJIT runs), whether compiled code steps it

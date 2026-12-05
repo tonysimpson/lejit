@@ -250,7 +250,7 @@ def step(xs, kind):
 
 def unused_branch_freed_in_warm_code():
     # the branches a warm function compiled on its first run and then
-    # doesn't take are freed by the second mark after, while it runs on;
+    # doesn't take are freed by the second mark after that it runs before;
     # taken again, they compile afresh
     ns = {}
     exec(BRANCH_SRC, ns)
@@ -262,6 +262,20 @@ def unused_branch_freed_in_warm_code():
         gc.collect()
     out.append(before is None or freed_unused() > before)
     out += list(map(ns['step'], [xs + [None]], ['a']))
+    return out
+
+
+def nothing_freed_between_collections():
+    # collections with nothing run between them free nothing: the code
+    # didn't run, so its unused branches tell nothing
+    ns = {}
+    exec(BRANCH_SRC, ns)
+    xs = list(range(30))
+    out = list(map(ns['step'], [xs + [None]], ['a']))
+    out += list(map(ns['step'], [xs], ['b']))
+    before = freed_unused()
+    collect(4)
+    out.append(before is None or freed_unused() == before)
     return out
 
 
@@ -282,5 +296,7 @@ CASES = [
     ('cold_function_freed', [()],
      {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
     ('unused_branch_freed_in_warm_code', [()],
+     {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
+    ('nothing_freed_between_collections', [()],
      {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
 ]

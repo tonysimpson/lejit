@@ -169,8 +169,9 @@ le_piece_continue_shared(vinfo_array_t *a);
    compiles a new piece and patches the jump to it (a respawn's, a coding
    pause's), is that jump's touch stub too: at each mark the jump goes back
    to the stub, which, entered again, only patches it back. A piece whose
-   jumps in still go to their stubs at the next mark, and that nothing else
-   reaches, is freed, and its stubs compile again when entered.
+   jumps in still go to their stubs at a later mark, though its code
+   object's code ran in between (le_code_extra_t.entered), and that nothing
+   else reaches, is freed, and its stubs compile again when entered.
    LE_STUB_ENTER/LEAVE bracket the run of a stub of the piece 'p', whose
    record (what its function is given) is 'record'; le_touch_enter, first,
    gives the code to go on at if the stub stood in for a jump, else NULL.
@@ -193,7 +194,7 @@ le_touch_add(code_t *jump);
    site of a piece that lives leaves the site's cache
    (dispatcher.c:psyco_promotion_arm), so that its next run asks
    do_promotion, which puts it back (le_case_touch, true if it was armed);
-   one not run by the next mark is forgotten
+   one not run by a later mark that its code ran before is forgotten
    (dispatcher.c:psyco_promotion_touch_free). */
 EXTERNFN bool
 le_case_touch(void *site, long key);
