@@ -285,8 +285,9 @@ run_time_result_check(PsycoObject *po, int flags)
             CMP_I_R((long)Py_NotImplemented, REG_FUNCTIONS_RETURN);
             END_CODE
             if (runtime_condition_f(po, CC_E)) {
+                /* never freed, so no free that may run Python */
                 BEGIN_CODE
-                DEC_OB_REFCNT(REG_FUNCTIONS_RETURN);
+                DEC_KNOWN_OB_REFCNT_NZ(Py_NotImplemented);
                 END_CODE
                 return psyco_vi_NotImplemented();
             }
