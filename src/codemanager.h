@@ -145,6 +145,10 @@ le_pieces_release(le_code_extra_t *x);
 EXTERNFN void
 le_pieces_unroot(le_code_extra_t *x);
 
+/* whether 'o' may die while code specialised on it lives
+   (codemanager.c:looks_short_lived) */
+EXTERNFN bool
+le_looks_short_lived(PyObject *o);
 /* the current piece's promoted values are the short-lived objects in 'a'
    (codemanager.c:looks_short_lived), which it holds: a callee compiled
    for them */
