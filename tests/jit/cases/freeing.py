@@ -64,21 +64,12 @@ MANY = ''.join('def h%d(a):\n    return a + %d\n' % (i, i) for i in range(600))
 
 
 def scan_soon():
-    # the owner scan runs once enough records have been counted since the
-    # last (codemanager.c), so make records until it has run
+    # the scan runs at full collections and once enough code is written
+    # (codemanager.c); a checked build runs it now
     import sys
     lejit = sys.modules.get('lejit')
-    if lejit is None:
-        return
-    start = lejit._core._stats()['owner_scans'][0]
-    for k in range(40):
-        ns = {}
-        exec(MANY, ns)
-        for i in range(600):
-            ns['h%d' % i](1)
-        ns.clear()  # freed now: no cycle left for a later collection
-        if lejit._core._stats()['owner_scans'][0] > start:
-            return
+    if lejit is not None and hasattr(lejit._core, '_collect'):
+        lejit._core._collect()
 
 
 def own_namespace_calls():

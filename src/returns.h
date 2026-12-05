@@ -54,12 +54,15 @@ typedef struct le_returns_s {
 typedef struct le_return_slots_s {
     code_t *slot[LE_RETURN_SLOTS]; /* context k's at slot[k - 1] */
     le_returns_t *callee;          /* the callee's contexts */
-    le_owner_t *owner;             /* the caller's code's */
+    /* the piece holding the call and this record; the code each slot
+       holds is in a piece begun from it, which it reaches */
+    le_piece_t *piece;
     /* the respawn at the call that compiles a version */
     CodeBufferObject *respawn_from;
     int respawn_cnt;
-    int versions;   /* compiled, context 0's included */
-    code_t *merged; /* the merged version, once compiled */
+    int versions;             /* compiled, context 0's included */
+    code_t *merged;           /* the merged version, once compiled */
+    le_piece_t *merged_piece; /* and its piece */
     /* the frame base's offset from the stack pointer where the callee
        returns, or -1 where the code calls C on another stack */
     long landing_base;

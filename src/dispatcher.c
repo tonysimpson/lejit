@@ -26,7 +26,7 @@
  *    compiles a specialised continuation, kept in a move-to-front list and
  *    in the site's polymorphic inline cache (idispatcher.h), with a
  *    megamorphic cut-off after MEGAMORPHIC_MAX values. A promoted value is
- *    held until the code's owner dies; a static-type site only
+ *    held until the code's piece is freed; a static-type site only
  *    specialises on static types and sends anything else to the
  *    megamorphic version.
  *  - Parked states: the state a coding pause or a promotion site compiles
@@ -1020,7 +1020,7 @@ respawn_flatten(vinfo_array_t *a, int depth, respawn_item_t *out, int n)
     return n;
 }
 
-/* a point's own copy lives as long as its owner; the replay's is freed */
+/* a point's own copy lives as long as its piece; the replay's is freed */
 static void
 respawn_check_fill(struct respawn_check_s *c, PsycoObject *po, bool owned)
 {
@@ -1030,7 +1030,7 @@ respawn_check_fill(struct respawn_check_s *c, PsycoObject *po, bool owned)
     c->stack_depth = po->stack_depth;
     c->count = respawn_flatten(&po->vlocals, 0, NULL, 0);
     if (owned)
-        c->items = psyco_owner_alloc(c->count * sizeof(respawn_item_t) + 1);
+        c->items = le_piece_alloc(c->count * sizeof(respawn_item_t) + 1);
     else
         c->items = PyMem_Malloc(c->count * sizeof(respawn_item_t) + 1);
     if (c->items == NULL)
@@ -1215,7 +1215,7 @@ respawn_compile(respawn_t *rs, long respawn_value)
     psyco_assert(codebuf->snapshot.fz_respawned_from == rs->respawn_from);
 
     /* the stub is never entered again; it and its record stay, unused, until
-       the owner dies */
+       its piece is freed */
     return codebuf->codestart;
 }
 
@@ -1261,7 +1261,7 @@ psyco_respawn_detected(PsycoObject *po)
     }
     /* restart at the beginning of the buffer, overriding the code written
        so far. What the overwritten code made (constants, frame records) is
-       held by the owner like the rest: a replay only wastes it. */
+       held by the piece like the rest: a replay only wastes it. */
     le_reloc_forget(0, (code_t *)codebuf->codestart, po->code);
     po->code = (code_t *)codebuf->codestart;
     INIT_CODE_EMISSION(po->code);
@@ -1315,7 +1315,7 @@ psyco_log_read(PsycoObject *po, void *var, size_t size)
         po->log_next = &b->log;
         while (*po->log_next != NULL) po->log_next = &(*po->log_next)->next;
     }
-    e = psyco_owner_alloc(sizeof(*e) + size);
+    e = le_piece_alloc(sizeof(*e) + size);
     e->next = NULL;
 #if ALL_CHECKS
     e->size = size;
@@ -1326,18 +1326,24 @@ psyco_log_read(PsycoObject *po, void *var, size_t size)
     po->log_next = &e->next;
 }
 
-/* Stubs (idispatcher.h): records on the heap (psyco_owner_alloc), code
-   packed into pool chunks of executable memory, taken owned at once
+/* Stubs (idispatcher.h): records on the heap (le_piece_alloc), code
+   packed into pool chunks of executable memory, taken at once
    (psyco_code_take) so that no extent stays open. Both belong to the
-   owner whose code was being compiled and are freed with it. The stub
-   enters the compiler as that owner. A respawn's record is in the pool
-   instead, after its stub (pooled_respawn_t, below), and each chunk
-   starts with its owner. */
+   piece whose code was being compiled and are freed with it; what its
+   last chunk has left when its compile ends goes back
+   (codemanager.c:piece_end). The stub compiles a new piece of the same
+   code object, from that piece (le_piece_begin), whose code its jump is
+   then patched to; a promotion's stub makes its own (do_promotion). A
+   respawn's record is in the pool instead, after its stub
+   (pooled_respawn_t, below), and each chunk starts with its piece. */
 #define STUB_POOL_MIN 128
 #define STUB_POOL_MAX 512
 
+typedef struct rt_promotion_s rt_promotion_t;
+static code_t *
+do_promotion(rt_promotion_t *fs, long key);
 typedef struct {
-    le_owner_t *owner;
+    le_piece_t *piece;
     code_t *(*fn)(void *closure, long value);
     /* the closure follows, 8-aligned */
 } stub_record_t;
@@ -1350,16 +1356,18 @@ psyco_stub_enter(void *record, long value)
 {
     stub_record_t *r = (stub_record_t *)record;
     code_t *result;
-    LE_OWNER_ENTER(r->owner);
+    LE_PIECE_ENTER(r->piece == NULL || r->fn == (void *)do_promotion
+                       ? r->piece
+                       : le_piece_begin(r->piece->x, r->piece));
     result = r->fn(r + 1, value);
-    LE_OWNER_LEAVE();
+    LE_PIECE_LEAVE();
     return result;
 }
 
 DEFINEFN void
 psyco_stub_set_release(void *closure, void (*fn)(void *))
 {
-    le_owner_t *o = (((stub_record_t *)closure) - 1)->owner;
+    le_piece_t *o = (((stub_record_t *)closure) - 1)->piece;
     if (o == NULL)
         return; /* kept for good */
     if (le_grow(&o->releases, &o->releasescap, o->nreleases + 1, 4,
@@ -1371,7 +1379,7 @@ psyco_stub_set_release(void *closure, void (*fn)(void *))
 }
 
 DEFINEFN void
-psyco_owner_release_records(le_owner_t *o)
+psyco_piece_release_records(le_piece_t *o)
 {
     int i;
     for (i = 0; i < o->nreleases; i++)
@@ -1384,8 +1392,8 @@ psyco_owner_release_records(le_owner_t *o)
 static void *
 write_stub(void *fn, size_t size, code_t **at)
 {
-    stub_record_t *r = psyco_owner_alloc(sizeof(stub_record_t) + size);
-    r->owner = psyco_owner;
+    stub_record_t *r = le_piece_alloc(sizeof(stub_record_t) + size);
+    r->piece = le_current_piece;
     r->fn = (code_t * (*)(void *, long)) fn;
     *at = psyco_write_stub(*at, r);
     return r + 1;
@@ -1398,28 +1406,30 @@ psyco_new_stub_at(void *fn, size_t size, code_t **at)
 }
 
 /* The stub pool also holds promotion chains. stub_pool_reserve makes room
-   for 'n' bytes at the owner's stub_pool; the caller moves it past what it
-   wrote. Each owner has its own, in chunks growing from STUB_POOL_MIN to
-   STUB_POOL_MAX: the unused end of an owner's last chunk is lost while it
-   lives, so small chunks waste less, and an owner with few stubs takes
-   little. */
-static le_owner_t stubs_for_good; /* while no owner is current */
-#define POOL_OWNER (psyco_owner != NULL ? psyco_owner : &stubs_for_good)
+   for 'n' bytes at the piece's stub_pool; the caller moves it past what it
+   wrote. Each piece has its own, in chunks growing from STUB_POOL_MIN to
+   STUB_POOL_MAX while its compile runs, and of the size asked for after
+   (a promotion chain growing). */
+static le_piece_t stubs_for_good; /* while no piece is current */
+#define POOL_OWNER \
+    (le_current_piece != NULL ? le_current_piece : &stubs_for_good)
 
 static code_t *
 stub_pool_reserve(size_t n)
 {
-    le_owner_t *o = POOL_OWNER;
+    le_piece_t *o = POOL_OWNER;
     if ((size_t)(o->stub_pool_end - o->stub_pool) < n) {
-        size_t size = o->stub_chunk == 0              ? STUB_POOL_MIN
+        size_t size = !o->open                        ? 0
+                      : o->stub_chunk == 0            ? STUB_POOL_MIN
                       : o->stub_chunk < STUB_POOL_MAX ? 2 * o->stub_chunk
                                                       : STUB_POOL_MAX;
         code_t *chunk;
-        while (size < n + sizeof(le_owner_t *)) size *= 2;
+        if (size < n + sizeof(le_piece_t *))
+            size = n + sizeof(le_piece_t *);
         o->stub_chunk = size;
         chunk = psyco_code_take(size);
-        *(le_owner_t **)chunk = psyco_owner;
-        o->stub_pool = chunk + sizeof(le_owner_t *);
+        *(le_piece_t **)chunk = le_current_piece;
+        o->stub_pool = chunk + sizeof(le_piece_t *);
         o->stub_pool_end = chunk + size;
         LE_RELOC_SLOT_END(&o->stub_pool);
         LE_RELOC_SLOT_END(&o->stub_pool_end);
@@ -1431,10 +1441,10 @@ stub_pool_reserve(size_t n)
    are 8-byte slots packed together in chunks of executable memory of their
    own, so that the data cache lines code reads them from hold only
    constants, not stubs. Chunks grow from CONST_CHUNK_MIN to
-   CONST_CHUNK_MAX, belong to the owner whose code was being compiled and
+   CONST_CHUNK_MAX, belong to the piece whose code was being compiled and
    are freed with it. A shared slot is never changed, so code emitted
    later reuses one that still holds its value: the cache remembers the
-   last slot per value, valid while it is in its owner's current chunk. A
+   last slot per value, valid while it is in its piece's current chunk. A
    promotion's slot is its own, and the dispatcher rewrites it
    (idispatcher.h:ipromotion_update_entry). Code being written into the
    stub pool takes no slot. */
@@ -1442,14 +1452,14 @@ stub_pool_reserve(size_t n)
 #define CONST_CHUNK_MAX 512
 #define CONST_CACHE_SIZE 256
 static struct {
-    le_owner_t *owner;
+    le_piece_t *piece;
     code_t *slot;
 } const_cache[CONST_CACHE_SIZE];
 
 static code_t *
 const_slot_new(long value)
 {
-    le_owner_t *o = POOL_OWNER;
+    le_piece_t *o = POOL_OWNER;
     code_t *slot;
     if (o->consts == o->consts_end) {
         size_t size = o->const_chunk == 0                ? CONST_CHUNK_MIN
@@ -1473,7 +1483,7 @@ const_slot_new(long value)
 static bool
 const_slot_allowed(code_t *at)
 {
-    le_owner_t *o = POOL_OWNER;
+    le_piece_t *o = POOL_OWNER;
     return psyco_in_code_regions(at) && /* else written aside */
            !(o->stub_pool_end - o->stub_chunk <= at && at <= o->stub_pool_end);
 }
@@ -1481,29 +1491,29 @@ const_slot_allowed(code_t *at)
 DEFINEFN code_t *
 psyco_const_slot(code_t *at, long value)
 {
-    le_owner_t *o = POOL_OWNER;
+    le_piece_t *o = POOL_OWNER;
     unsigned long h = (unsigned long)value * 0x9E3779B97F4A7C15UL;
     int i = (int)(h >> 56) & (CONST_CACHE_SIZE - 1);
     code_t *slot = const_cache[i].slot;
     if (!const_slot_allowed(at))
         return NULL;
-    if (const_cache[i].owner != o || slot < o->consts_end - o->const_chunk ||
+    if (const_cache[i].piece != o || slot < o->consts_end - o->const_chunk ||
         slot >= o->consts || *(long *)slot != value) {
         slot = const_slot_new(value);
         LE_RELOC_SLOT(slot); /* it may be the address of code */
-        const_cache[i].owner = o;
+        const_cache[i].piece = o;
         const_cache[i].slot = slot;
     }
     return LE_RIP_NEAR(at, slot) ? slot : NULL;
 }
 
 DEFINEFN void
-psyco_const_forget(le_owner_t *o)
+psyco_const_forget(le_piece_t *o)
 {
     int i;
     for (i = 0; i < CONST_CACHE_SIZE; i++)
-        if (const_cache[i].owner == o)
-            const_cache[i].owner = NULL;
+        if (const_cache[i].piece == o)
+            const_cache[i].piece = NULL;
 }
 
 DEFINEFN code_t *
@@ -1526,12 +1536,12 @@ psyco_new_stub(void *fn, size_t size, code_t **stub)
 /* A respawn's record in the stub pool, unaligned, after its stub. Of a
    respawn_t it keeps what can't be found again: the jump to repoint, as
    an offset from the record, the count, and the base as its index in the
-   owner's blocks; the owner is at the start of the record's chunk, and
+   piece's blocks; the piece is at the start of the record's chunk, and
    the function is do_respawn. A respawn whose fields don't fit, or made
-   while no owner is current, has a heap record (psyco_new_stub). */
+   while no piece is current, has a heap record (psyco_new_stub). */
 typedef struct {
     int32_t jmp;    /* write_jmp - record */
-    uint32_t from;  /* respawn_from == owner->bufs[from] */
+    uint32_t from;  /* respawn_from == piece->bufs[from] */
     uint16_t cnt;   /* respawn_cnt */
     uint16_t chunk; /* record - the chunk's start */
 #if ALL_CHECKS
@@ -1539,12 +1549,12 @@ typedef struct {
 #endif
 } __attribute__((packed)) pooled_respawn_t;
 
-/* the index of 'b' in the owner's blocks, or -1. A respawn's base is
+/* the index of 'b' in the piece's blocks, or -1. A respawn's base is
    nearly always the block made last, or the one the last search found. */
 static long
-owner_buf_index(le_owner_t *o, CodeBufferObject *b)
+piece_buf_index(le_piece_t *o, CodeBufferObject *b)
 {
-    static le_owner_t *last_o = NULL;
+    static le_piece_t *last_o = NULL;
     static int last_i = 0;
     int i;
     if (last_o == o && last_i < o->nbufs && o->bufs[last_i] == b)
@@ -1562,20 +1572,20 @@ DEFINEFN code_t *
 psyco_respawn_enter(code_t *record)
 {
     pooled_respawn_t r;
-    le_owner_t *o;
+    le_piece_t *o;
     respawn_t rs;
     code_t *result;
     memcpy(&r, record, sizeof(r));
-    o = *(le_owner_t **)(record - r.chunk);
+    o = *(le_piece_t **)(record - r.chunk);
     rs.write_jmp = record + r.jmp;
     rs.respawn_cnt = r.cnt;
     rs.respawn_from = o->bufs[r.from];
 #if ALL_CHECKS
     rs.check = *r.check;
 #endif
-    LE_OWNER_ENTER(o);
+    LE_PIECE_ENTER(le_piece_begin(o->x, o));
     result = do_respawn(&rs, 0);
-    LE_OWNER_LEAVE();
+    LE_PIECE_LEAVE();
     return result;
 }
 
@@ -1584,13 +1594,13 @@ psyco_respawn_enter(code_t *record)
 static code_t *
 new_pooled_respawn(PsycoObject *po, code_t **stub)
 {
-    le_owner_t *o = psyco_owner;
+    le_piece_t *o = le_current_piece;
     pooled_respawn_t r;
     code_t *record;
     long from;
     if (o == NULL || po->respawn_cnt < 0 || po->respawn_cnt > 0xFFFF)
         return NULL;
-    from = owner_buf_index(o, po->respawn_proxy);
+    from = piece_buf_index(o, po->respawn_proxy);
     if (from < 0)
         return NULL;
     *stub = stub_pool_reserve(RESPAWN_STUB_SIZE + sizeof(pooled_respawn_t));
@@ -1630,7 +1640,7 @@ psyco_prepare_respawn_ex(PsycoObject *po, condition_code_t jmpcondition,
         if (record != NULL) {
             int32_t jmp;
 #if ALL_CHECKS
-            struct respawn_check_s *c = psyco_owner_alloc(sizeof(*c));
+            struct respawn_check_s *c = le_piece_alloc(sizeof(*c));
             respawn_check_fill(c, po, true);
             memcpy(record + offsetof(pooled_respawn_t, check), &c, sizeof(c));
 #endif
@@ -1715,30 +1725,48 @@ psyco_return_slots_init(PsycoObject *po, le_return_slots_t *slots,
     for (k = 0; k < LE_RETURN_SLOTS; k++)
         slots->slot[k] = le_return_slot_stubs[k];
     slots->callee = returns;
-    slots->owner = psyco_owner;
+    slots->piece = le_current_piece;
     slots->respawn_from = po->respawn_proxy;
     slots->respawn_cnt = po->respawn_cnt;
     slots->versions = 1; /* context 0's, now or once its stub is reached */
     slots->merged = NULL;
+    slots->merged_piece = NULL;
     slots->landing_base = landing_base;
 #if ALL_CHECKS
-    slots->check = psyco_owner_alloc(sizeof(struct respawn_check_s));
+    slots->check = le_piece_alloc(sizeof(struct respawn_check_s));
     respawn_check_fill(slots->check, po, true);
 #endif
 }
 
-/* the version for 'value' at the call of 'slots', compiled */
+/* A new piece for code a slot of 'slots' goes to, current until
+   LE_PIECE_LEAVE: begun from the piece holding the call, whose record
+   then reaches it (le_piece_begin's edge) */
+#define SLOT_PIECE_ENTER(slots)           \
+    LE_PIECE_ENTER((slots)->piece == NULL \
+                       ? NULL             \
+                       : le_piece_begin((slots)->piece->x, (slots)->piece))
+
+/* the version for 'value' at the call of 'slots', compiled in a piece of
+   its own, which goes in '*piece' */
 static code_t *
-return_version(le_return_slots_t *slots, long value)
+return_version(le_return_slots_t *slots, long value, le_piece_t **piece)
 {
     respawn_t rs;
+    code_t *r;
     rs.write_jmp = NULL;
     rs.respawn_cnt = slots->respawn_cnt;
     rs.respawn_from = slots->respawn_from;
 #if ALL_CHECKS
     rs.check = *slots->check;
 #endif
-    return respawn_guarded(&rs, value);
+    {
+        SLOT_PIECE_ENTER(slots);
+        if (piece != NULL)
+            *piece = le_current_piece;
+        r = respawn_guarded(&rs, value);
+        LE_PIECE_LEAVE();
+    }
+    return r;
 }
 
 /* the callee's object context, or -1 if it has none */
@@ -1752,15 +1780,19 @@ returns_object_at(le_returns_t *t)
     return -1;
 }
 
-/* context k's conversion to the merged version */
+/* context k's conversion to the merged version, in a piece of its own
+   that jumps into the merged version's */
 static code_t *
 return_conversion(le_return_slots_t *slots, int k)
 {
     code_t *r;
+    SLOT_PIECE_ENTER(slots);
     LE_COMPILE_BEGIN(LE_ENTER_RESPAWN);
     r = le_return_conversion_new(slots->callee->shapes[k], slots->merged,
                                  slots->landing_base);
+    le_edge_add(le_current_piece, slots->merged_piece, 0);
     LE_COMPILE_END(LE_ENTER_RESPAWN);
+    LE_PIECE_LEAVE();
     return psyco_code_moved(r);
 }
 
@@ -1768,15 +1800,20 @@ return_conversion(le_return_slots_t *slots, int k)
    on through a conversion that makes its value real, into the version
    compiled for an object, which is context 0's if that is the object
    (the call's own code after it, at its return address). The old
-   versions are reached no more. */
+   versions are reached no more; their pieces stay with the call's. */
 static code_t *
 return_merge(le_return_slots_t *slots, code_t *retaddr, int k)
 {
     le_returns_t *t = slots->callee;
     int j, object = returns_object_at(t);
     if (slots->merged == NULL) {
-        slots->merged =
-            object == 0 ? retaddr : return_version(slots, LE_RETURN_MERGED);
+        if (object == 0) {
+            slots->merged = retaddr;
+            slots->merged_piece = slots->piece;
+        }
+        else
+            slots->merged =
+                return_version(slots, LE_RETURN_MERGED, &slots->merged_piece);
         for (j = 1; j < t->count && j <= LE_RETURN_SLOTS; j++)
             if (j != object && j != k &&
                 slots->slot[j - 1] != le_return_slot_stubs[j - 1])
@@ -1794,17 +1831,15 @@ le_return_slot_enter(code_t *retaddr, long k)
     psyco_assert(rec != NULL && k >= 1 && k <= LE_RETURN_SLOTS);
     slots = LE_RETURN_SLOTS_OF(rec);
     psyco_assert(k < slots->callee->count);
-    LE_OWNER_ENTER(slots->owner);
     if (slots->merged == NULL && (slots->versions < LE_RETURN_VERSIONS ||
                                   slots->callee->shapes[k] == NULL)) {
-        r = slots->slot[k - 1] = return_version(slots, k);
+        r = slots->slot[k - 1] = return_version(slots, k, NULL);
         slots->versions++;
     }
     else if (slots->callee->shapes[k] == NULL)
         r = slots->slot[k - 1] = slots->merged; /* compiled for an object */
     else
         r = return_merge(slots, retaddr, (int)k);
-    LE_OWNER_LEAVE();
     return r;
 }
 
@@ -3355,18 +3390,18 @@ typedef struct rt_local_buf_s {
     long key;
 } rt_local_buf_t;
 
-typedef struct { /* produced at compile time and read by the dispatcher */
+struct rt_promotion_s { /* produced at compile time, read by the dispatcher */
     INTERNAL_PROMOTION_FIELDS
 
     parked_state_t state; /* before promotion, and the variable to promote */
 
     rt_local_buf_t *local_chained_list;
-    int forgotten;        /* values whose groups were freed (codemanager.h) */
+    int forgotten;        /* values whose code was freed (codemanager.c) */
     unsigned char pflags; /* PFlag..., which do_promotion switches on */
 #if LE_CODESTATS
     int cs_site; /* pycompiler.c, psyco_cs_promo_site */
 #endif
-} rt_promotion_t;
+};
 
 /* this macro might be redefined below */
 #define QUICK_LOOKUP_PROMOTION_VALUE(fs, value, result) \
@@ -3473,7 +3508,7 @@ do_promotion_internal(rt_promotion_t *fs, long key, long flags)
 {
     code_t *r;
     le_compile_guard_t g;
-    le_owner_t *volatile group = NULL;
+    le_piece_t *site_piece = le_current_piece;
 #if LE_CODESTATS
     psyco_cs_promo_begin(fs->cs_site, key, (flags & SkFlagPyObj) != 0);
 #endif
@@ -3493,16 +3528,16 @@ do_promotion_internal(rt_promotion_t *fs, long key, long flags)
         }
         psyco_guard_retry(&g); /* the parked state is still whole */
     }
-    /* an object that may die soon: what its code holds is held by a
-       group of its own, which a retry goes on with */
-    if ((flags & SkFlagPyObj) && group == NULL)
-        group = psyco_group_new((PyObject *)key, fs);
+    /* the value's code is a piece of its own, a case of the site */
     {
-        LE_OWNER_ENTER(group != NULL ? group : psyco_owner);
+        LE_PIECE_ENTER(site_piece == NULL
+                           ? NULL
+                           : le_piece_begin(site_piece->x, site_piece));
+        le_piece_set_case(key, (flags & SkFlagPyObj) != 0, fs, site_piece);
         if (flags & SkFlagPyObj)
             Py_INCREF((PyObject *)key);
         r = do_promotion_internal_body(fs, key, sk_new(key, flags));
-        LE_OWNER_LEAVE();
+        LE_PIECE_LEAVE();
     }
     psyco_guard_pop(&g);
 done:
@@ -3550,7 +3585,7 @@ do_promotion_internal_body(rt_promotion_t *fs, long key, source_known_t *sk)
 
         po->code = insn_code_label(LE_CS_PROMO_COUNTER(result));
         /* a constant holds no run-time reference, so the one the value held
-           is dropped on entry; the owner holds the object (sk_new) */
+           is dropped on entry; the piece holds the object (sk_new) */
         if (owned)
             psyco_decref_c(po, (PyObject *)key);
         psyco_compatible_keep_facts = true;
@@ -3585,7 +3620,14 @@ detected_megamorphic_pyobj_site(rt_promotion_t *fs, bool interpret)
     psyco_guard_push(&g);
     if (sigsetjmp(g.env, 0) != 0)
         psyco_guard_retry(&g);
-    r = detected_megamorphic_body(fs, interpret);
+    {
+        le_piece_t *site_piece = le_current_piece;
+        LE_PIECE_ENTER(site_piece == NULL
+                           ? NULL
+                           : le_piece_begin(site_piece->x, site_piece));
+        r = detected_megamorphic_body(fs, interpret);
+        LE_PIECE_LEAVE();
+    }
     psyco_guard_pop(&g);
     LE_COMPILE_END(LE_ENTER_PROMOTION);
     r = psyco_code_moved(r);
@@ -3810,6 +3852,7 @@ promotion_drop_deprecated(rt_promotion_t *fs)
             *p = (*p)->next;
             LE_RELOC_SLOT(p);
             promotion_cache_forget(fs, key);
+            le_case_drop(fs, key);
         }
         else
             p = &(*p)->next;
@@ -3887,7 +3930,7 @@ psyco_promotion_forget(void *site, long key)
         }
 }
 
-/* the site's state, when its owner dies */
+/* the site's state, when its piece is freed */
 static void
 promotion_release(void *closure)
 {
@@ -4013,7 +4056,7 @@ psyco_unfix(PsycoObject *po, vinfo_t *vi)
 
     /* release 'vi->source' and move 'newvi->source' into it. SkFlagPyObj
        stays: the object is never released (code holds its address and
-       the owner holds the object while the code lives), and the
+       the piece holds the object while the code lives), and the
        source_known_t may be shared with a snapshot or a callee's frame,
        whose constant it still is */
     sk = CompileTime_Get(vi->source);

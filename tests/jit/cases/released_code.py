@@ -1,22 +1,23 @@
-# Compiled code not entered for a few sweeps is released while its code
-# object lives, and compiled afresh at the next call (codemanager.c, the
-# sweep, run at full collections). Code that a running frame is in, or
-# that code which stays calls directly, stays; code objects that only call
-# each other go together. A released generator's frame resumes as before.
+# Compiled code not entered for a few full collections goes cold while its
+# code object lives: it is compiled afresh at the next call, and the mark
+# frees what nothing reaches (codemanager.c). Code that a running frame is
+# in, or that code which stays calls directly, stays; code objects that
+# only call each other go together. A released generator's frame resumes
+# as before.
 import gc
 import sys
 
 
-def sweeps():
+def went_cold():
     lejit = sys.modules.get('lejit')
     if lejit is None or not hasattr(lejit._core, '_stats'):
         return None
-    return lejit._core._stats()['sweeps'][1]
+    return lejit._core._stats()['marks'][3]
 
 
 def released_since(before):
-    # True if code was released (or LeJIT isn't there to release any)
-    after = sweeps()
+    # True if code went cold (or LeJIT isn't there to release any)
+    after = went_cold()
     return before is None or after > before
 
 
@@ -73,7 +74,7 @@ def called_again_after_release():
     # fresh code objects, so that each call sees them released once
     ns = {}
     exec(SRC, ns)
-    before = sweeps()
+    before = went_cold()
     a = [ns['add_up'](k) for k in range(5, 50, 5)]
     collect()
     b = [ns['add_up'](k) for k in range(5, 50, 5)]
@@ -83,7 +84,7 @@ def called_again_after_release():
 def cold_recursion_goes_together():
     ns = {}
     exec(SRC, ns)
-    before = sweeps()
+    before = went_cold()
     a = [ns['even'](k) for k in range(30)]
     collect()
     b = [ns['odd'](k) for k in range(30)]
@@ -91,7 +92,8 @@ def cold_recursion_goes_together():
 
 
 def running_frame_stays():
-    # this frame runs through every sweep; its loop goes on in its code
+    # this frame runs through every collection; its loop goes on in its
+    # code
     t = 0
     for k in range(6):
         gc.collect()
@@ -115,16 +117,16 @@ def compiled(f):
     return lejit._core._code_info(f.__code__) == 'compiled'
 
 
-def ran_through_sweeps_stays():
+def ran_through_collections_stays():
     # entered once through the hook (map), then running through more
-    # sweeps than make code cold: just returned, it isn't cold
+    # full collections than make code cold: just returned, it isn't cold
     t = list(map(long_loop, [6]))
     gc.collect()
     return t, compiled(long_loop)
 
 
 def direct_callee_stays():
-    # caller's code calls leaf's directly and runs between the sweeps
+    # caller's code calls leaf's directly and runs between the collections
     t = 0
     for k in range(10):
         t += caller(k + 5)
@@ -139,8 +141,8 @@ def paused_generator_resumes():
     return first, list(it)
 
 
-def generator_stepped_across_sweeps():
-    # stepped from this frame's compiled code while the sweeps run
+def generator_stepped_across_collections():
+    # stepped from this frame's compiled code while the collections run
     t = []
     for x in counter(12):
         if x % 4 == 0:
@@ -150,11 +152,78 @@ def generator_stepped_across_sweeps():
 
 
 def released_and_compiled_again_repeatedly():
-    # after a few releases the code stays compiled
+    # each time code goes cold it waits twice as long before it can again
     out = []
     for _ in range(6):
         out.append(add_up(30) + caller(7) + even(9))
         collect(6)
+    return out
+
+
+def pieces_freed():
+    lejit = sys.modules.get('lejit')
+    if lejit is None or not hasattr(lejit._core, '_stats'):
+        return None
+    return lejit._core._stats()['marks'][1]
+
+
+def freed_since(before):
+    return before is None or pieces_freed() > before
+
+
+WARM_SRC = """
+def total(objs):
+    t = 0
+    for o in objs:
+        t += o.v
+    return t
+"""
+
+DEAD_VALUE = """
+class C:
+    v = 1
+objs = [C() for i in range(50)]
+"""
+
+
+def dead_value_freed_in_warm_code():
+    # the code a warm function compiled for a class goes when the class
+    # dies, while the function's other code stays; entered through map,
+    # so that its code is its own, not inlined in this function's
+    warm = {}
+    exec(WARM_SRC, warm)
+    out = []
+    for k in range(3):
+        ns = {}
+        exec(DEAD_VALUE, ns)
+        out += list(map(warm['total'], [ns['objs']]))
+        before = pieces_freed()
+        ns.clear()
+        # the class dies in the first; the mark runs as a pending call
+        # after a full collection, by the end of the second
+        collect(2)
+        out.append(freed_since(before))
+    return out
+
+
+COLD_SRC = """
+def once(n):
+    t = 0
+    for i in range(n):
+        t += i
+    return t
+"""
+
+
+def cold_function_freed():
+    # a function not called for a few full collections goes cold, and its
+    # code is freed; called again, it compiles afresh
+    ns = {}
+    exec(COLD_SRC, ns)
+    out = [ns['once'](40)]
+    cold, freed = went_cold(), pieces_freed()
+    collect(5)
+    out += [released_since(cold), freed_since(freed), ns['once'](40)]
     return out
 
 
@@ -165,9 +234,13 @@ CASES = [
     ('cold_recursion_goes_together', [()],
      {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
     ('running_frame_stays', [()], {}),
-    ('ran_through_sweeps_stays', [()], {}),
+    ('ran_through_collections_stays', [()], {}),
     ('direct_callee_stays', [()], {}),
     ('paused_generator_resumes', [()], {}),
-    ('generator_stepped_across_sweeps', [()], {}),
+    ('generator_stepped_across_collections', [()], {}),
     ('released_and_compiled_again_repeatedly', [()], {}),
+    ('dead_value_freed_in_warm_code', [()],
+     {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
+    ('cold_function_freed', [()],
+     {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
 ]

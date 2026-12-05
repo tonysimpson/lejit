@@ -163,6 +163,63 @@ def kept_frames(n):
     return out, len(frames)
 
 
+SLOTS_SRC = """
+def five(i):
+    for _ in range(1):
+        pass
+    k = i % 6
+    if k == 0:
+        return i * 3
+    if k == 1:
+        return i * 0.25
+    if k == 2:
+        return i % 4 == 0
+    if k == 3:
+        return (i, -i)
+    if k == 4:
+        return [i]
+    return None
+
+def caller(n):
+    out = []
+    for i in range(n):
+        out.append(five(i))
+    return out
+"""
+
+
+def collect(n=8):
+    import gc
+    for _ in range(n):
+        gc.collect()
+
+
+def slots_across_collections():
+    # code compiled for each return kind, merged too, kept through the
+    # mark while the caller stays, then freed with its code objects
+    ns = {}
+    exec(SLOTS_SRC, ns)
+    a = ns['caller'](30)
+    collect()
+    b = ns['caller'](30)
+    collect(2)
+    c = list(map(ns['caller'], [30]))[0]
+    ns.clear()
+    collect()
+    return a == b == c, a
+
+
+def slots_in_running_frame():
+    # a frame in a loop whose calls return each kind runs through
+    # collections, the code for each kind reached only from its record
+    out = []
+    for k in range(4):
+        collect(3)
+        for i in range(12):
+            out.append(five(i))
+    return out
+
+
 CASES = [
     ('forwards', [(3,), (13,)], {}),
     ('backwards', [(13,)], {}),
@@ -173,4 +230,9 @@ CASES = [
     ('from_c', [(14,)], {}),
     ('kept_frames', [(10,)], {}),
     ('nones', [(2,), (10,)], {}),
+    ('slots_across_collections', [()],
+     {'compiles_each_call': 'compiles fresh code objects on every call',
+      'interpreted': 'calls exec',
+      'objects': 'each call compiles fresh code, which makes objects'}),
+    ('slots_in_running_frame', [()], {}),
 ]

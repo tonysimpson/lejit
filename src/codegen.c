@@ -477,7 +477,7 @@ psyco_inline_enter(PsycoObject *po)
    frame (frames.c:pvisitframes); a direct call to compiled code needs no
    note. An inlined frame's slot holds its record. */
 /* every map a note names, by index: (index << 1) | 1 fits the 32-bit
-   immediate of one store. The map belongs to the owner of the code making
+   immediate of one store. The map belongs to the piece of the code making
    the call, which keeps the index and gives it back when it dies; only a
    frame running that code reads its notes, so no live note names a reused
    index. */
@@ -490,7 +490,7 @@ static long
 note_index(void)
 {
     long i;
-    le_owner_t *o = psyco_owner;
+    le_piece_t *o = le_current_piece;
     if (o != NULL && le_grow(&o->notes, &o->notescap, o->nnotes + 1, 8,
                              sizeof *o->notes) < 0)
         OUT_OF_MEMORY();
@@ -526,16 +526,17 @@ psyco_release_notes(int *notes, int n)
     }
 }
 
-/* the map of the C call about to be emitted, at 'lasti', stored in the
-   frame's slot where 'store' */
-static void
-psyco_note_call_site(PsycoObject *po, int lasti, bool store)
+/* the map of the C call about to be emitted, at 'lasti'; where 'store',
+   the word the frame's slot is to hold for it, which the caller stores,
+   else 0. reg_pos as psyco_locals_map's. Nothing is emitted. */
+static long
+note_call_site(PsycoObject *po, int lasti, bool store, const long *reg_pos)
 {
     struct locals_map_s *map;
     long i;
     if (lasti < 0)
-        return;
-    map = psyco_locals_map(po, lasti, NULL, 0, NULL);
+        return 0;
+    map = psyco_locals_map(po, lasti, reg_pos, 0, NULL);
     po->pr.pending_map = map;
     if (po->pr.inline_depth) {
         /* a record of the inlined frames, here with the innermost's
@@ -544,15 +545,11 @@ psyco_note_call_site(PsycoObject *po, int lasti, bool store)
         stack_frame_info_t *rec = psyco_finfo(NULL, po);
         rec->own_lasti = lasti;
         rec->back_locals = map;
-        psyco_inlined_maps(po, rec, lasti, NULL);
+        psyco_inlined_maps(po, rec, lasti, reg_pos);
         map->inlined = rec;
         psyco_call_record_new(po, map, rec, false);
-        if (store) {
-            BEGIN_CODE
-            ABOUT_TO_CALL_SUBFUNCTION((long)rec);
-            END_CODE
-            return;
-        }
+        if (store)
+            return (long)rec;
     }
     else {
         map->ret_below = psyco_ret_below(po);
@@ -560,9 +557,18 @@ psyco_note_call_site(PsycoObject *po, int lasti, bool store)
     }
     i = note_index();
     psyco_locals_maps[i] = map;
-    if (store) {
+    return store ? (i << 1) | 1 : 0;
+}
+
+/* the map of the C call about to be emitted, at 'lasti', stored in the
+   frame's slot where 'store' */
+static void
+psyco_note_call_site(PsycoObject *po, int lasti, bool store)
+{
+    long word = note_call_site(po, lasti, store, NULL);
+    if (word != 0) {
         BEGIN_CODE
-        SAVE_IMMED_TO_EBP_BASE((i << 1) | 1, INITIAL_STACK_DEPTH);
+        SAVE_IMMED_TO_EBP_BASE(word, INITIAL_STACK_DEPTH);
         END_CODE
     }
 }
@@ -575,6 +581,29 @@ psyco_note_at(code_t *ip)
     return r != NULL && r->locals != NULL && r->locals->retaddr == ip
                ? r->locals
                : NULL;
+}
+
+/* whether the map being built leaves compact values out (psyco_note_free) */
+static bool lm_no_blocks = false;
+
+DEFINEFN
+long
+psyco_note_free(PsycoObject *po, const long *reg_pos)
+{
+    long word;
+    if (po->pr.return_tagged)
+        return 0;
+    /* a reader would make a compact value real, and one made real lets
+       go of what it links to: what the frame borrows from it would be
+       freed under the frame, which owns nothing more at a free */
+    lm_no_blocks = PsycoCompact_AnyBorrowed(po);
+    word =
+        note_call_site(po,
+                       po->pr.call_site ? po->pr.call_site - 1
+                                        : po->pr.next_instr & ~NEXT_INSTR_POP,
+                       true, reg_pos);
+    lm_no_blocks = false;
+    return word;
 }
 
 DEFINEFN
@@ -679,7 +708,8 @@ lm_virtual(PsycoObject *po, struct lm_build *b, vinfo_t *vi,
         lm_value(po, b, psyco_frame_words_frame(po), reg_pos, level + 1);
         return;
     }
-    if (sv->direct_compute_fn == NULL || level > 3) {
+    if (sv->direct_compute_fn == NULL || level > 3 ||
+        (lm_no_blocks && sv == &psyco_compact_instance)) {
         w[0] = LM_NONE;
         b->count++;
         return;
@@ -697,7 +727,9 @@ lm_value(PsycoObject *po, struct lm_build *b, vinfo_t *vi, const long *reg_pos,
          int level)
 {
     long *w = b->items + b->count;
-    if (vi == NULL) {
+    /* none, or one being released, which a free it runs may find still
+       in the frame */
+    if (vi == NULL || vi->refcount == 0) {
         w[0] = LM_NONE;
         b->count++;
         return;
@@ -707,8 +739,10 @@ lm_value(PsycoObject *po, struct lm_build *b, vinfo_t *vi, const long *reg_pos,
             long pos = getstack(vi->source);
             if (pos == RUNTIME_STACK_NONE) {
                 reg_t rg = getreg(vi->source);
-                /* a call stores XMM values first (psyco_xmm_store) */
-                extra_assert(rg == REG_NONE || !REG_IS_XMM(rg));
+                /* a call stores XMM values first (psyco_xmm_store),
+                   or gives where it saved them */
+                extra_assert(rg == REG_NONE || !REG_IS_XMM(rg) ||
+                             reg_pos != NULL);
                 if (rg == REG_NONE) {
                     w[0] = LM_NONE;
                     b->count++;
@@ -740,7 +774,7 @@ lm_value(PsycoObject *po, struct lm_build *b, vinfo_t *vi, const long *reg_pos,
         case CompileTime: {
             source_known_t *sk = CompileTime_Get(vi->source);
             if (sk->refcount1_flags & SkFlagPyObj)
-                psyco_owner_pin((PyObject *)sk->value);
+                le_piece_pin((PyObject *)sk->value);
             w[0] = LM_CONST;
             w[1] = sk->value;
             b->count += 2;
@@ -835,8 +869,8 @@ psyco_locals_map(PsycoObject *po, int lasti, const long *reg_pos, int level,
     for (i = n; i < stack_base + nstack; i++)
         lm_value(po, &b, locals[i], reg_pos, 0);
     extra_assert(b.count <= b.room);
-    map = psyco_owner_alloc(offsetof(struct locals_map_s, items) +
-                            b.count * sizeof(long));
+    map = le_piece_alloc(offsetof(struct locals_map_s, items) +
+                         b.count * sizeof(long));
     map->lasti = lasti;
     map->nvalues = n;
     map->func = func != NULL;

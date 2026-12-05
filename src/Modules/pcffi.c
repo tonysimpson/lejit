@@ -516,7 +516,7 @@ direct_call(PsycoObject *po, signature_t *sig, vinfo_t *vargs)
     }
     tags[n] = 0;
     /* the types the code compares with and boxes into */
-    psyco_owner_pin((PyObject *)sig->fct);
+    le_piece_pin((PyObject *)sig->fct);
 
     r = NULL;
     vts = le_gil_release_call(po);

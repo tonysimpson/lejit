@@ -486,7 +486,7 @@ DEFINEVAR int le_gen_seg_spilling;
 DEFINEVAR long le_stat_gen_segs[2];
 #endif
 
-/* every chunk, for the collector's roots and the sweep */
+/* every chunk, for the collector's roots and the mark */
 static char **seg_chunks = NULL;
 static size_t seg_nchunks = 0, seg_chunks_room = 0;
 static char *seg_next = NULL, *seg_end = NULL;
