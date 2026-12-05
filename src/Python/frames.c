@@ -7744,9 +7744,12 @@ le_handoff_returned(long *sp, long *saved, long k)
         if (lm_word(h.map->owned[i], h.own, &key, &value))
             Py_XDECREF((PyObject *)value);
     }
-    /* no walk goes into the calls the frame made */
+    /* no walk goes into the calls the frame made: one from ceval's calls
+       starts at the frame's own return address, with its caller's frame
+       base above it, as at a call the frame's caller makes */
     *h.own = (stack_frame_info_t *)-1;
-    le_thread_state_get()->current_frame = 0;
+    le_thread_state_get()->current_frame =
+        (uintptr_t)((char *)h.own - h.ret_below + sizeof(long));
     if (j <= d) {
         PyErr_NoMemory();
         for (i = 0; i < 3; i++) Py_XDECREF(exc[i]);
