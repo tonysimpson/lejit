@@ -20,21 +20,16 @@
 #include <errno.h>
 #include "../Objects/pfloatobject.h"
 
-static PyObject *
-cimpl_floor_to_int(double x)
-{
-    return PyLong_FromDouble(floor(x));
-}
-static PyObject *
-cimpl_ceil_to_int(double x)
-{
-    return PyLong_FromDouble(ceil(x));
-}
-
 /* ceil, floor: a float becomes an int; anything else (an int, or a type
    with __floor__/__ceil__) goes to the real function */
 #define PMATH_TO_INT(func)                                                    \
     static PyCFunction fallback_##func;                                       \
+                                                                              \
+    static PyObject *cimpl_##func##_to_int(double x)                          \
+    {                                                                         \
+        return PyLong_FromDouble(func(x));                                    \
+    }                                                                         \
+                                                                              \
     static vinfo_t *pmath_##func(PsycoObject *po, vinfo_t *vself, vinfo_t *v) \
     {                                                                         \
         vinfo_t *a;                                                           \
@@ -93,59 +88,19 @@ cimpl_domain_error(double x, const char *fmt)
     }
 }
 
-/* the functions whose domain error names the argument, where it does */
-#ifdef LE_MSG_MATH_DOMAIN_ERROR_ACOS
-#define DOMAIN_acos LE_MSG_MATH_DOMAIN_ERROR_ACOS
-#else
-#define DOMAIN_acos NULL
-#endif
-#ifdef LE_MSG_MATH_DOMAIN_ERROR_ASIN
-#define DOMAIN_asin LE_MSG_MATH_DOMAIN_ERROR_ASIN
-#else
-#define DOMAIN_asin NULL
-#endif
-#ifdef LE_MSG_MATH_DOMAIN_ERROR_COS
-#define DOMAIN_cos LE_MSG_MATH_DOMAIN_ERROR_COS
-#else
-#define DOMAIN_cos NULL
-#endif
-#ifdef LE_MSG_MATH_DOMAIN_ERROR_SIN
-#define DOMAIN_sin LE_MSG_MATH_DOMAIN_ERROR_SIN
-#else
-#define DOMAIN_sin NULL
-#endif
-#ifdef LE_MSG_MATH_DOMAIN_ERROR_SQRT
-#define DOMAIN_sqrt LE_MSG_MATH_DOMAIN_ERROR_SQRT
-#else
-#define DOMAIN_sqrt NULL
-#endif
-#ifdef LE_MSG_MATH_DOMAIN_ERROR_TAN
-#define DOMAIN_tan LE_MSG_MATH_DOMAIN_ERROR_TAN
-#else
-#define DOMAIN_tan NULL
-#endif
-#define DOMAIN_atan NULL
-#define DOMAIN_cosh NULL
-#define DOMAIN_exp NULL
-#define DOMAIN_fabs NULL
-#define DOMAIN_sinh NULL
-#define DOMAIN_tanh NULL
-
 /* A one-argument function on doubles: math_1's code in a helper, and the
    meta that calls it. An infinite result from a finite argument is an
    OverflowError for the functions that can overflow (cosh, exp, sinh),
-   and a domain error for the others. cfunc_math_<func> is the C
-   function, set by the registration. */
-#define MATH_1(func, can_overflow)                                         \
-    static PyCFunction cfunc_math_##func;                                  \
-                                                                           \
+   and a domain error for the others: domain_msg is its format, naming
+   the argument, or NULL for the plain message. */
+#define MATH_1(func, can_overflow, domain_msg)                             \
     static int cimpl_math_##func(double x, double *_r)                     \
     {                                                                      \
         double r;                                                          \
         errno = 0;                                                         \
         r = func(x);                                                       \
         if (isnan(r) && !isnan(x)) {                                       \
-            cimpl_domain_error(x, DOMAIN_##func);                          \
+            cimpl_domain_error(x, domain_msg);                             \
             return -1;                                                     \
         }                                                                  \
         if (isinf(r) && isfinite(x)) {                                     \
@@ -153,7 +108,7 @@ cimpl_domain_error(double x, const char *fmt)
                 PyErr_SetString(PyExc_OverflowError,                       \
                                 LE_MSG_MATH_RANGE_ERROR);                  \
             else                                                           \
-                cimpl_domain_error(x, DOMAIN_##func);                      \
+                cimpl_domain_error(x, domain_msg);                         \
             return -1;                                                     \
         }                                                                  \
         if (isfinite(r) && errno && cimpl_is_error(r))                     \
@@ -187,18 +142,18 @@ cimpl_domain_error(double x, const char *fmt)
         return r;                                                          \
     }
 
-MATH_1(acos, 0)
-MATH_1(asin, 0)
-MATH_1(atan, 0)
-MATH_1(cos, 0)
-MATH_1(cosh, 1)
-MATH_1(exp, 1)
-MATH_1(fabs, 0)
-MATH_1(sin, 0)
-MATH_1(sinh, 1)
-MATH_1(sqrt, 0)
-MATH_1(tan, 0)
-MATH_1(tanh, 0)
+MATH_1(acos, 0, LE_MSG_MATH_DOMAIN_ERROR_ACOS)
+MATH_1(asin, 0, LE_MSG_MATH_DOMAIN_ERROR_ASIN)
+MATH_1(atan, 0, NULL)
+MATH_1(cos, 0, LE_MSG_MATH_DOMAIN_ERROR_COS)
+MATH_1(cosh, 1, NULL)
+MATH_1(exp, 1, NULL)
+MATH_1(fabs, 0, NULL)
+MATH_1(sin, 0, LE_MSG_MATH_DOMAIN_ERROR_SIN)
+MATH_1(sinh, 1, NULL)
+MATH_1(sqrt, 0, LE_MSG_MATH_DOMAIN_ERROR_SQRT)
+MATH_1(tan, 0, LE_MSG_MATH_DOMAIN_ERROR_TAN)
+MATH_1(tanh, 0, NULL)
 
 INITIALIZATIONFN
 void
@@ -208,18 +163,18 @@ psyco_initmath(void)
 
     fallback_ceil = Psyco_DefineModuleFn(md, "ceil", METH_O, pmath_ceil);
     fallback_floor = Psyco_DefineModuleFn(md, "floor", METH_O, pmath_floor);
-    cfunc_math_acos = Psyco_DefineModuleFn(md, "acos", METH_O, &math_acos);
-    cfunc_math_asin = Psyco_DefineModuleFn(md, "asin", METH_O, &math_asin);
-    cfunc_math_atan = Psyco_DefineModuleFn(md, "atan", METH_O, &math_atan);
-    cfunc_math_cos = Psyco_DefineModuleFn(md, "cos", METH_O, &math_cos);
-    cfunc_math_cosh = Psyco_DefineModuleFn(md, "cosh", METH_O, &math_cosh);
-    cfunc_math_exp = Psyco_DefineModuleFn(md, "exp", METH_O, &math_exp);
-    cfunc_math_fabs = Psyco_DefineModuleFn(md, "fabs", METH_O, &math_fabs);
-    cfunc_math_sin = Psyco_DefineModuleFn(md, "sin", METH_O, &math_sin);
-    cfunc_math_sinh = Psyco_DefineModuleFn(md, "sinh", METH_O, &math_sinh);
-    cfunc_math_sqrt = Psyco_DefineModuleFn(md, "sqrt", METH_O, &math_sqrt);
-    cfunc_math_tan = Psyco_DefineModuleFn(md, "tan", METH_O, &math_tan);
-    cfunc_math_tanh = Psyco_DefineModuleFn(md, "tanh", METH_O, &math_tanh);
+    Psyco_DefineModuleFn(md, "acos", METH_O, &math_acos);
+    Psyco_DefineModuleFn(md, "asin", METH_O, &math_asin);
+    Psyco_DefineModuleFn(md, "atan", METH_O, &math_atan);
+    Psyco_DefineModuleFn(md, "cos", METH_O, &math_cos);
+    Psyco_DefineModuleFn(md, "cosh", METH_O, &math_cosh);
+    Psyco_DefineModuleFn(md, "exp", METH_O, &math_exp);
+    Psyco_DefineModuleFn(md, "fabs", METH_O, &math_fabs);
+    Psyco_DefineModuleFn(md, "sin", METH_O, &math_sin);
+    Psyco_DefineModuleFn(md, "sinh", METH_O, &math_sinh);
+    Psyco_DefineModuleFn(md, "sqrt", METH_O, &math_sqrt);
+    Psyco_DefineModuleFn(md, "tan", METH_O, &math_tan);
+    Psyco_DefineModuleFn(md, "tanh", METH_O, &math_tanh);
 
     Py_XDECREF(md);
 }
