@@ -24,8 +24,11 @@
  * not in use while its twin is live. Free places are a stack of their
  * blocks' addresses, outside the arenas, so that nothing in an arena is
  * written for a place that isn't in use, and each arena counts the live
- * twins on each of its twin pages: a page that has none is given back to
- * the kernel (madvise). Block pages are kept.
+ * twins on each of its twin pages. A page that comes to hold none is
+ * queued, and once GIVE_BACK_BATCH pages are, those that still hold none
+ * are given back to the kernel (madvise) together: a page emptied is often
+ * filled again soon, and giving it back each time costs a system call and
+ * a page fault. Block pages are kept.
  *
  * The hook is not put in where tracemalloc traces at start-up (a
  * tracemalloc.stop() would put back the allocator it found, without this
@@ -55,6 +58,12 @@
 #define LEAF_COUNT ((size_t)1 << (TOP_SHIFT - ARENA_SHIFT))
 #define PAGE_SHIFT 12
 #define PAGE ((size_t)1 << PAGE_SHIFT)
+/* a twin page's count's top bit: the page is queued to be given back */
+#define PAGE_QUEUED ((uint16_t)0x8000)
+/* the empty twin pages queued before they are given back */
+#ifndef GIVE_BACK_BATCH
+#define GIVE_BACK_BATCH 128
+#endif
 /* the biggest allocation pymalloc takes, and so the hook */
 #define SMALL_MAX 512
 /* the biggest block an instance's layout can have */
@@ -67,7 +76,7 @@ typedef struct le_arena_s {
     size_t n;    /* places it has room for */
     size_t cut;  /* places cut from it so far */
     uint64_t *live, *gone;
-    uint16_t *pages; /* live twins on each twin page */
+    uint16_t *pages; /* live twins on each twin page, and PAGE_QUEUED */
 } le_arena_t;
 
 #define ARENA_OF(p) ((le_arena_t *)((uintptr_t)(p) & ~(ARENA_SIZE - 1)))
@@ -393,9 +402,49 @@ twin_held(le_arena_t *a, size_t i)
 #endif
 }
 
+/* the twin pages queued to be given back, each its address */
+static char *queued[GIVE_BACK_BATCH];
+static size_t nqueued = 0;
+
+static int
+address_order(const void *x, const void *y)
+{
+    char *p = *(char *const *)x, *q = *(char *const *)y;
+    return p < q ? -1 : p > q;
+}
+
+/* the queued pages that still hold no object given back, runs of
+   neighbours in one call */
+static void
+queued_give_back(void)
+{
+    size_t i, run = 0;
+    char *start = NULL;
+    qsort(queued, nqueued, sizeof(char *), address_order);
+    for (i = 0; i < nqueued; i++) {
+        le_arena_t *a = arena_at(queued[i]);
+        uint16_t *count = &a->pages[(queued[i] - a->twins) / PAGE];
+        bool empty = *count == PAGE_QUEUED;
+        *count &= ~PAGE_QUEUED;
+        if (!empty)
+            continue;
+        if (start != NULL && start + run * PAGE == queued[i]) {
+            run++;
+            continue;
+        }
+        if (start != NULL)
+            madvise(start, run * PAGE, MADV_DONTNEED);
+        start = queued[i];
+        run = 1;
+    }
+    if (start != NULL)
+        madvise(start, run * PAGE, MADV_DONTNEED);
+    nqueued = 0;
+}
+
 /* twin i of arena a, whose object is freed: its pages hold one fewer,
-   given back where they hold none, and the place free again where its
-   block side is unused */
+   queued where they hold none, and the place free again where its block
+   side is unused */
 static void
 twin_freed(le_arena_t *a, size_t i)
 {
@@ -405,8 +454,12 @@ twin_freed(le_arena_t *a, size_t i)
 #endif
     bit_put(a->live, i, false);
     for (p = i * t / PAGE; p <= (i * t + t - 1) / PAGE; p++)
-        if (--a->pages[p] == 0)
-            madvise(a->twins + p * PAGE, PAGE, MADV_DONTNEED);
+        if (--a->pages[p] == 0) {
+            a->pages[p] = PAGE_QUEUED;
+            queued[nqueued++] = a->twins + p * PAGE;
+            if (nqueued == GIVE_BACK_BATCH)
+                queued_give_back();
+        }
     if (bit_get(a->gone, i)) {
         bit_put(a->gone, i, false);
         *a->cls->free++ = (le_compact_t *)(a->blocks + i * a->cls->stride);
