@@ -2229,14 +2229,15 @@ edges_check(void)
 /* A jump from a piece's code that its stub patched to the code it
    compiled, in the piece 'to' (codemanager.h, "Touch stubs") */
 typedef struct le_touch_s {
-    void *record;         /* the stub's, which finds it */
-    code_t *jump;         /* the end of the jump's rel32 */
-    code_t *stub;         /* where it went before it was patched */
-    code_t *target;       /* where it went when armed */
-    le_piece_t *to;       /* NULL once freed */
-    unsigned long arm_at; /* le_marks from which it may be armed */
-    unsigned char frees;  /* times 'to' was freed unused */
-    char armed;           /* it goes to its stub, untouched since */
+    void *record;        /* the stub's, which finds it */
+    code_t *jump;        /* the end of the jump's rel32 */
+    code_t *stub;        /* where it went before it was patched */
+    code_t *target;      /* where it went when armed */
+    le_piece_t *to;      /* NULL once freed */
+    unsigned int idle;   /* marks in a row it stayed armed while 'to''s
+                            code ran */
+    unsigned char frees; /* times 'to' was freed unused */
+    char armed;          /* it goes to its stub, untouched since */
 } le_touch_t;
 
 DEFINEVAR le_piece_t *le_stub_piece = NULL;
@@ -2281,6 +2282,7 @@ le_touch_enter(le_piece_t *p, void *record)
         !t->armed)
         return NULL;
     t->armed = 0;
+    t->idle = 0;
     if (p->x != NULL)
         p->x->entered = 1;
     le_patch_rel32(t->jump, t->target);
@@ -2310,10 +2312,8 @@ le_touch_add(code_t *jump)
            as late as that piece's own jump in was */
         if (from->from != NULL) {
             le_touch_t *in = touch_to(from->from, from);
-            if (in != NULL && in->frees > 0) {
+            if (in != NULL)
                 t->frees = in->frees;
-                t->arm_at = le_marks + LE_TOUCH_WAIT(t->frees);
-            }
         }
     }
     t->to = to;
@@ -2331,6 +2331,7 @@ le_case_touch(void *site, long key)
             if (!p->armed)
                 return false;
             p->armed = 0;
+            p->touch_idle = 0;
             from->narmed--;
             if (from->x != NULL)
                 from->x->entered = 1;
@@ -2360,11 +2361,16 @@ touch_count_unused(void)
     for (p = all_pieces; p != NULL; p = p->all_next)
         for (i = 0; i < p->nedges; i++) p->edges[i].unused = 0;
     for (p = all_pieces; p != NULL; p = p->all_next) {
-        for (i = 0; i < p->ntouches; i++)
-            if (p->touches[i].armed && touch_ran_around(p->touches[i].to) &&
-                (e = edge_find(p, p->touches[i].to, 0)) != NULL)
+        for (i = 0; i < p->ntouches; i++) {
+            le_touch_t *t = &p->touches[i];
+            if (t->armed && touch_ran_around(t->to) &&
+                ++t->idle >= LE_TOUCH_MARKS(t->frees) &&
+                (e = edge_find(p, t->to, 0)) != NULL)
                 e->unused++;
+        }
         if (p->armed && p->site != NULL && touch_ran_around(p) &&
+            ++p->touch_idle >=
+                LE_TOUCH_MARKS(psyco_promotion_touch_frees(p->site)) &&
             (e = edge_find(p->site_from, p, 1)) != NULL)
             e->unused++;
     }
@@ -2381,17 +2387,17 @@ touch_free_unused(void)
         if (p->marked)
             for (i = 0; i < p->ntouches; i++) {
                 le_touch_t *t = &p->touches[i];
-                if (t->armed && !t->to->marked && touch_ran_around(t->to)) {
+                if (t->armed && !t->to->marked) {
                     le_edge_drop(p, t->to, 0);
                     LE_STAT(le_stat_marks[4]++);
                     t->to = NULL;
                     t->armed = 0;
+                    t->idle = 0;
                     if (t->frees < UCHAR_MAX)
                         t->frees++;
-                    t->arm_at = le_marks + LE_TOUCH_WAIT(t->frees);
                 }
             }
-        if (!p->marked && p->armed && p->site != NULL && touch_ran_around(p) &&
+        if (!p->marked && p->armed && p->site != NULL &&
             p->site_from->marked) {
             psyco_promotion_touch_free(p->site, p->site_key);
             le_edge_drop(p->site_from, p, 1);
@@ -2414,8 +2420,7 @@ touch_arm(void)
     for (p = all_pieces; p != NULL; p = p->all_next) {
         for (i = 0; i < p->ntouches; i++) {
             le_touch_t *t = &p->touches[i];
-            if (t->to == NULL || t->armed || t->to->entry ||
-                le_marks < t->arm_at)
+            if (t->to == NULL || t->armed || t->to->entry)
                 continue;
             t->target = rel32_target(t->jump);
             le_patch_rel32(t->jump, t->stub);

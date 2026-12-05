@@ -169,9 +169,10 @@ le_piece_continue_shared(vinfo_array_t *a);
    compiles a new piece and patches the jump to it (a respawn's, a coding
    pause's), is that jump's touch stub too: at each mark the jump goes back
    to the stub, which, entered again, only patches it back. A piece whose
-   jumps in still go to their stubs at a later mark, though its code
-   object's code ran in between (le_code_extra_t.entered), and that nothing
-   else reaches, is freed, and its stubs compile again when entered.
+   jumps in stayed on their stubs for LE_TOUCH_MARKS marks while its code
+   object's code ran (le_code_extra_t.entered), and that nothing else
+   reaches, is freed, and its stubs compile again when entered. A coding
+   pause's stub is not one: it keeps no state once it compiled.
    LE_STUB_ENTER/LEAVE bracket the run of a stub of the piece 'p', whose
    record (what its function is given) is 'record'; le_touch_enter, first,
    gives the code to go on at if the stub stood in for a jump, else NULL.
@@ -194,14 +195,19 @@ le_touch_add(code_t *jump);
    site of a piece that lives leaves the site's cache
    (dispatcher.c:psyco_promotion_arm), so that its next run asks
    do_promotion, which puts it back (le_case_touch, true if it was armed);
-   one not run by a later mark that its code ran before is forgotten
+   one left unused so (LE_TOUCH_MARKS) is forgotten
    (dispatcher.c:psyco_promotion_touch_free). */
 EXTERNFN bool
 le_case_touch(void *site, long key);
-/* marks run, for how long a site waits to be armed again: twice as long
-   each time its code was freed unused */
+/* marks run. A piece is freed unused only after LE_TOUCH_MARKS marks in
+   a row at which its code object's code had run since the one before and
+   its jumps in still went to their stubs: 4, doubled for its site each
+   time the site's piece was freed so, as the cold limit is */
 EXTERNVAR unsigned long le_marks;
-#define LE_TOUCH_WAIT(frees) (1UL << ((frees) < 20 ? (frees) : 20))
+#define LE_TOUCH_MARKS(frees) (4UL << ((frees) < 20 ? (frees) : 20))
+/* dispatcher.c: the times a case of the site was freed unused */
+EXTERNFN int
+psyco_promotion_touch_frees(void *site);
 
 /* frames.c: calls 'mark' for every compiled frame running on any thread,
    with its code object and those of the frames inlined in it, and where

@@ -250,14 +250,15 @@ def step(xs, kind):
 
 def unused_branch_freed_in_warm_code():
     # the branches a warm function compiled on its first run and then
-    # doesn't take are freed by the second mark after that it runs before;
-    # taken again, they compile afresh
+    # doesn't take are freed once it ran without them between four marks
+    # in a row after the one that armed them; taken again, they compile
+    # afresh
     ns = {}
     exec(BRANCH_SRC, ns)
     xs = list(range(30))
     out = list(map(ns['step'], [xs + [None]], ['a']))
     before = freed_unused()
-    for _ in range(3):
+    for _ in range(7):
         out += list(map(ns['step'], [xs], ['b']))
         gc.collect()
     out.append(before is None or freed_unused() > before)

@@ -592,6 +592,7 @@ struct le_piece_s {
     char running; /* a frame runs its code, found by the mark running */
     char alive;   /* found alive by the scan (codemanager.c) */
     char armed;   /* a case gone from its site's cache until next used */
+    unsigned int touch_idle; /* marks it stayed armed so (codemanager.c) */
 #if ALL_CHECKS
     struct le_reloc_s *relocs; /* the relocations in its code */
     int nrelocs, relocscap;

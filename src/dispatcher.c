@@ -3270,10 +3270,10 @@ struct rt_promotion_s { /* produced at compile time, read by the dispatcher */
 
     rt_local_buf_t *local_chained_list;
     int forgotten; /* values whose code was freed (codemanager.c) */
-    /* le_marks from which its cases may be armed again, and the times
-       one was freed unused (codemanager.h, "Touch stubs") */
-    unsigned long touch_arm_at;
+    /* the times one of its cases was freed unused, and the last mark that
+       counted one (codemanager.h, "Touch stubs") */
     unsigned char touch_frees;
+    unsigned long touch_freed_at;
     unsigned char pflags; /* PFlag..., which do_promotion switches on */
 #if LE_CODESTATS
     int cs_site; /* pycompiler.c, psyco_cs_promo_site */
@@ -3832,8 +3832,7 @@ psyco_promotion_arm(void *site, long key)
 {
     rt_promotion_t *fs = (rt_promotion_t *)site;
     /* past a fallback, a value the cache misses never asks do_promotion */
-    if (fs->fallback != NULL || le_marks < fs->touch_arm_at ||
-        promotion_case_code(fs, key) == NULL)
+    if (fs->fallback != NULL || promotion_case_code(fs, key) == NULL)
         return false;
     promotion_cache_forget(fs, key);
     return true;
@@ -3855,11 +3854,17 @@ psyco_promotion_touch_free(void *site, long key)
             break;
         }
     /* once for the cases one mark frees */
-    if (fs->touch_arm_at <= le_marks) {
+    if (fs->touch_freed_at != le_marks) {
         if (fs->touch_frees < UCHAR_MAX)
             fs->touch_frees++;
-        fs->touch_arm_at = le_marks + LE_TOUCH_WAIT(fs->touch_frees);
+        fs->touch_freed_at = le_marks;
     }
+}
+
+DEFINEFN int
+psyco_promotion_touch_frees(void *site)
+{
+    return ((rt_promotion_t *)site)->touch_frees;
 }
 
 /* the site's state, when its piece is freed */
