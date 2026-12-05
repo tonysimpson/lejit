@@ -2649,8 +2649,16 @@ code_collect(bool full)
         nall++;
     }
     running_unknown = false;
-    if (pindex_build() < 0 || le_frames_running(found_return, NULL) < 0)
+    /* where the walk fails every piece is a root, which is safe but frees
+       nothing: a walk bug would show only as memory growth */
+    if (pindex_build() < 0)
         running_unknown = true;
+    else if (le_frames_running(found_return, NULL) < 0) {
+#if ALL_CHECKS
+        psyco_fatal_msg("the frame walk failed: which code runs is unknown");
+#endif
+        running_unknown = true;
+    }
     le_gen_segs_paused(found_paused, NULL);
     /* the scan */
     n = scan_find(&dead_co, &cases, &nc);
