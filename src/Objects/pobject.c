@@ -4343,7 +4343,7 @@ compact_value(PsycoObject *po, vinfo_t *w, vinfo_t *lender)
 }
 
 /* the same where the frame takes the slot's reference from a block it
-   frees without letting go of its words (PsycoCompact_TakeApart): a real
+   frees without letting go of its words (psyco_take_back): a real
    object's or a block's reference becomes the frame's, uncounted again;
    and where the word is a link's (LE_SLOT_LINK), a block, with no test */
 static vinfo_t *
@@ -5186,36 +5186,63 @@ PsycoBlock_SetItem(PsycoObject *po, vinfo_t *holder, vinfo_t *i, vinfo_t *v,
 
 #define COMPACT_META offsetof(le_compact_t, meta)
 
-DEFINEFN
-int
-PsycoCompact_TakeApart(PsycoObject *po, vinfo_t *v, int n, vinfo_array_t *out)
+/* Moving back (psyco_take_back). The size of tuple v where the compiler
+   knows it and has its items, else -1. */
+static int
+tuple_known_size(vinfo_t *v)
 {
-    vinfo_t *block, *meta, *w;
-    le_layout_t *l;
-    condition_code_t cc;
-    int s, r;
-    if (!PsycoInstance_IsCompact(v) || v->refcount != 1)
-        return 0;
-    block = v->array->items[iCOMPACT_BLOCK];
-    if (!is_runtime(block->source) || !has_rtref(block->source))
-        return 0;
-    r = compact_check(po, v, &l);
-    if (r <= 0)
-        return r;
-    if (!l->storage->slots || l->ops != NULL || l->nslots != n)
-        return 0;
-    for (s = 0; s < n; s++)
-        if (l->kinds[s] == LE_SLOT_UNSET)
-            return 0;
-    meta = psyco_get_field_offset(po, block, COMPACT_word, COMPACT_META);
-    if (meta == NULL)
+    vinfo_t *size = vinfo_getitem(v, iFIX_SIZE);
+    int i, n;
+    if (size == NULL || !is_compiletime(size->source))
         return -1;
-    cc = integer_cmp_i(po, meta, 1, Py_EQ);
-    vinfo_decref(meta, po);
-    if (cc == CC_ERROR)
+    n = (int)CompileTime_Get(size->source)->value;
+    if (n <= 0 || v->array->count < iTUPLE_OB_ITEM + n)
         return -1;
-    if (!runtime_condition_t(po, cc))
-        return 0;
+    for (i = 0; i < n; i++)
+        if (PsycoTuple_GET_ITEM(v, i) == NULL)
+            return -1;
+    return n;
+}
+
+/* a tuple's item, as a word, at the offset given */
+#define TUPLE_item_word FMUT(DEF_ARRAY(long, offsetof(PyTupleObject, ob_item)))
+
+/* real tuple t of n items, which the frame alone holds: each item's
+   reference taken from it, its slot emptied, and the tuple freed, so
+   that it frees only itself; a virtual tuple of the items */
+static vinfo_t *
+real_tuple_back(PsycoObject *po, vinfo_t *t, int n)
+{
+    vinfo_t *zero = psyco_vi_Zero();
+    int i;
+    for (i = 0; i < n; i++) {
+        vinfo_t *w = PsycoTuple_GET_ITEM(t, i);
+        /* an item known as a constant, or owned already, keeps the
+           tuple's reference, which tuple_dealloc drops */
+        if (!is_runtime(w->source) || has_rtref(w->source))
+            continue;
+        if (!psyco_put_field_offset(po, t, TUPLE_item_word,
+                                    i * (long)sizeof(PyObject *), zero)) {
+            vinfo_decref(zero, po);
+            return NULL;
+        }
+        w->source = add_rtref(w->source);
+    }
+    vinfo_decref(zero, po);
+    psyco_decref_rt(po, t);
+    t->source = remove_rtref(t->source);
+    return PsycoTuple_New(n, &PsycoTuple_GET_ITEM(t, 0));
+}
+
+/* compact tuple v of layout l, which the frame alone holds: each item
+   with the reference the block held, and the block freed without letting
+   go of them; a virtual tuple of the items */
+static vinfo_t *
+compact_tuple_back(PsycoObject *po, vinfo_t *v, le_layout_t *l)
+{
+    vinfo_t *block = v->array->items[iCOMPACT_BLOCK], *w, *t;
+    int s, n = (int)l->nslots;
+    t = PsycoTuple_New(n, NULL);
     for (s = 0; s < n; s++) {
         int kind = l->kinds[s];
         vinfo_t *item;
@@ -5244,19 +5271,74 @@ PsycoCompact_TakeApart(PsycoObject *po, vinfo_t *v, int n, vinfo_array_t *out)
                                                     kind == LE_SLOT_LINK);
                 vinfo_xdecref(w, po);
         }
-        if (item == NULL)
-            return -1;
-        out->items[s] = item;
+        if (item == NULL) {
+            vinfo_decref(t, po);
+            return NULL;
+        }
+        PsycoTuple_SET_ITEM(t, s, item);
     }
     /* the block's words are the frame's now: it goes back to the heap as
-       it is, and the tuple, which nothing else holds, is dropped with no
-       count */
+       it is, and v, which nothing else holds, is dropped with no count */
     if (psyco_generic_call(po, le_compact_release,
                            CfNoReturnValue | CfNoPython | CfNoBlock, "v",
-                           block) == NULL)
-        return -1;
+                           block) == NULL) {
+        vinfo_decref(t, po);
+        return NULL;
+    }
     block->source = remove_rtref(block->source);
-    return 1;
+    return t;
+}
+
+DEFINEFN
+vinfo_t *
+psyco_take_back(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_t *block, *meta, *r;
+    le_layout_t *l;
+    condition_code_t cc;
+    int s, n;
+    if (v->refcount != 1)
+        goto unchanged;
+    if (is_runtime(v->source)) {
+        /* a real tuple of known items */
+        if (Psyco_KnownType(v) != &PyTuple_Type ||
+            (n = tuple_known_size(v)) < 0)
+            goto unchanged;
+        cc = PsycoObject_OnlyHolder(po, v);
+        if (cc == CC_ERROR)
+            return NULL;
+        if (!runtime_condition_t(po, cc))
+            goto unchanged;
+        return real_tuple_back(po, v, n);
+    }
+    if (!PsycoInstance_IsCompact(v) || Psyco_KnownType(v) != &PyTuple_Type)
+        goto unchanged;
+    block = v->array->items[iCOMPACT_BLOCK];
+    if (!is_runtime(block->source) || !has_rtref(block->source))
+        goto unchanged;
+    s = compact_check(po, v, &l);
+    if (s < 0)
+        return NULL;
+    if (s == 0 || !l->storage->slots || l->ops != NULL)
+        goto unchanged;
+    for (s = 0; s < l->nslots; s++)
+        if (l->kinds[s] == LE_SLOT_UNSET)
+            goto unchanged;
+    meta = psyco_get_field_offset(po, block, COMPACT_word, COMPACT_META);
+    if (meta == NULL)
+        return NULL;
+    cc = integer_cmp_i(po, meta, 1, Py_EQ);
+    vinfo_decref(meta, po);
+    if (cc == CC_ERROR)
+        return NULL;
+    if (!runtime_condition_t(po, cc))
+        goto unchanged;
+    r = compact_tuple_back(po, v, l);
+    return r;
+
+unchanged:
+    vinfo_incref(v);
+    return v;
 }
 
 /* le_instance_fill into obj's dict: kept apart, so that the common store
