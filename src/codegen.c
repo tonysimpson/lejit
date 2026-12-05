@@ -953,10 +953,53 @@ record_spill(PsycoObject *po, vinfo_array_t *a)
     }
 }
 
-/* a frozen run-time value's place is its offset up from the record's
-   data (frames.h:le_record_data) plus this, as offset 0 is
-   RUNTIME_STACK_NONE */
-#define RECORD_SKEW ((int)sizeof(long))
+/* a frozen run-time value's place is its offset up from the stack
+   pointer at the record plus this: offset 0 would be RUNTIME_STACK_NONE,
+   and the registers a call pushes after its record are below that stack
+   pointer (frames.h:le_record_data) */
+#define RECORD_SKEW 1024
+
+/* the generator's words still in its frame among the values frozen: each
+   is read from the frame (pycompiler.c:direct_compute_frame_word), which
+   is its one item while the record is frozen */
+typedef struct {
+    vinfo_t **v;
+    int n, size;
+} record_words_t;
+
+static void
+record_words_drop(PsycoObject *po, record_words_t *w)
+{
+    int i;
+    for (i = 0; i < w->n; i++) {
+        array_delete(w->v[i]->array, po);
+        w->v[i]->array = NullArray;
+    }
+    w->n = 0;
+}
+
+static void
+record_frame_words(PsycoObject *po, vinfo_array_t *a, record_words_t *w)
+{
+    int i;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *vi = a->items[i];
+        if (vi == NULL)
+            continue;
+        if (vi->array != NullArray) {
+            record_frame_words(po, vi->array, w);
+            continue;
+        }
+        if (!is_virtualtime(vi->source) || psyco_frame_word_index(vi) < 0)
+            continue;
+        if (le_grow(&w->v, &w->size, w->n + 1, 16, sizeof *w->v) < 0)
+            OUT_OF_MEMORY();
+        w->v[w->n++] = vi;
+        vi->array = array_new(1);
+        vi->array->items[0] = psyco_frame_words_frame(po);
+        vinfo_incref(vi->array->items[0]);
+    }
+}
 
 static void
 record_move_sources(record_freeze_t *f, vinfo_array_t *a)
@@ -1001,11 +1044,16 @@ static void
 record_freeze(PsycoObject *po, const long *reg_pos, bool freeze)
 {
     static record_freeze_t f = {NULL, 0, 0, 0, NULL};
+    static record_words_t words = {NULL, 0, 0};
     int i;
+    words.n = 0;
+    record_frame_words(po, &po->vlocals, &words);
     if (reg_pos == NULL)
         record_spill(po, &po->vlocals);
-    if (!freeze)
+    if (!freeze) {
+        record_words_drop(po, &words);
         return;
+    }
     f.n = 0;
     f.depth = po->stack_depth;
     f.reg_pos = reg_pos;
@@ -1018,6 +1066,7 @@ record_freeze(PsycoObject *po, const long *reg_pos, bool freeze)
         f.moved[i].vi->source = f.moved[i].was;
         f.moved[i].vi->tmp = f.moved[i].tmp;
     }
+    record_words_drop(po, &words);
 }
 
 /* level 'k' of po (0 the machine frame) as a record's level, at 'lasti',
@@ -1097,11 +1146,9 @@ psyco_call_record_new(PsycoObject *po, struct locals_map_s *locals,
         record_level(po, &r->frame[newest - k], k, at_k, map);
     }
     r->frozen = psyco_freeze_end(po->code);
-    r->below =
-        RECORD_SKEW +
-        (int)(po->stack_depth -
-              getstack(
-                  psyco_level_vlocals(po, 0)[INDEX_LOC_CONTINUATION]->source));
+    /* the stack pointer is f.depth's (record_freeze), and the frame base
+       is above it */
+    r->below = RECORD_SKEW + (int)FRAME_BASE_OFFSET();
     po->call_record = r;
 }
 
