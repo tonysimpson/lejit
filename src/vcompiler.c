@@ -867,6 +867,7 @@ do_resume_coding_body(coding_pause_t *cp)
     vinfo_t *unused;
     PsycoObject *po = psyco_unpark(&cp->state, &unused);
     code_t *target;
+    le_stub_frame_made(po);
     psyco_park_offer(&cp->state, po);
     target = (cp->resume_fn)(po, cp + 1);
     psyco_park_offer(NULL, NULL);

@@ -1105,11 +1105,12 @@ record_level(PsycoObject *po, le_record_frame_t *l, int k, int lasti,
 }
 
 /* the record of po's frame now, as a call's (psyco_call_record_new); in
-   the code with room for return slots before it if 'slots', or in the
-   piece if 'in_piece' (a compile stub's); NULL while respawning */
+   the code with room for return slots before it if 'slots', or on the
+   heap if 'on_heap' (a compile stub's, psyco_stub_record); NULL while
+   respawning */
 static le_call_record_t *
 record_build(PsycoObject *po, struct locals_map_s *locals,
-             stack_frame_info_t *inlined, bool slots, bool in_piece, int lasti,
+             stack_frame_info_t *inlined, bool slots, bool on_heap, int lasti,
              const long *reg_pos)
 {
     le_call_record_t *r;
@@ -1125,8 +1126,14 @@ record_build(PsycoObject *po, struct locals_map_s *locals,
     }
     if (count > 0)
         record_freeze(po, reg_pos, true);
-    if (in_piece)
-        at = le_piece_alloc(size);
+    if (on_heap) {
+        /* the frozen form's block is kept in the word before it */
+        at = PyMem_Malloc(sizeof(void *) + size);
+        if (at == NULL)
+            OUT_OF_MEMORY();
+        *(void **)at = NULL;
+        at += sizeof(void *);
+    }
     else {
         at = psyco_code_record(po->code, &po->codelimit, size);
         /* nothing is emitted: a call on a path taken only at run time is
@@ -1164,7 +1171,8 @@ record_build(PsycoObject *po, struct locals_map_s *locals,
                           ->value);
         record_level(po, &r->frame[newest - k], k, at_k, map);
     }
-    r->frozen = psyco_freeze_end(po->code);
+    r->frozen = on_heap ? psyco_freeze_end_heap((void **)r - 1)
+                        : psyco_freeze_end(po->code);
     r->callee = po->call_callee != NULL;
     /* the stack pointer is f.depth's (record_freeze), and the frame base
        is above it */
@@ -1203,6 +1211,14 @@ psyco_stub_record(PsycoObject *po)
     return record_build(po, NULL, NULL, false, true,
                         psyco_call_lasti(po->pr.co, po->pr.next_instr),
                         reg_pos);
+}
+
+DEFINEFN void
+psyco_stub_record_free(le_call_record_t *r)
+{
+    void **at = (void **)r - 1;
+    PyMem_Free(*at);
+    PyMem_Free(at);
 }
 
 DEFINEFN

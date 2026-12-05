@@ -335,13 +335,21 @@ glue_of(code_t *ret)
 /* the record of the call whose return address is at 'slot': a call's,
    or at a call to the compiler a stub makes, the record above the frame
    base (x64/iprocessor.c:write_stub_trampoline), NULL if it has none */
-static le_call_record_t *
-slot_call_record(char **slot)
+static bool
+compile_call(char **slot)
 {
     int k;
     for (k = 0; k < LE_COMPILE_CALLS; k++)
         if ((code_t *)slot[0] == le_compile_returns[k])
-            return (le_call_record_t *)slot[2];
+            return true;
+    return false;
+}
+
+static le_call_record_t *
+slot_call_record(char **slot)
+{
+    if (compile_call(slot))
+        return (le_call_record_t *)slot[2];
     return psyco_call_record_at(le_handoff_original((code_t **)slot));
 }
 
@@ -439,12 +447,12 @@ walk_compiled_at(le_walk_t *w, char **slot)
         w->slot = slot;
         w->rec = slot_call_record(slot);
         w->base = slot[1];
-        if (w->base == NULL) {
-            /* a stub's call to the compiler in code compiled for no
-               frame */
-            w->state = WALK_DONE;
-            return false;
-        }
+#if ALL_CHECKS
+        if (le_stub_replaying && w->rec == NULL && compile_call(slot))
+            psyco_fatal_msg(
+                "a walk while a respawn replays, before its "
+                "frame has a record");
+#endif
         w->level = 0;
         w->state = WALK_COMPILED;
         if (walk_debug)

@@ -591,11 +591,12 @@ DEFINEVAR const reg_t le_stub_saved_regs[LE_STUB_SAVED_REGS] = {
 DEFINEVAR code_t *le_compile_returns[LE_COMPILE_CALLS];
 
 /* The stubs' trampoline: the stub's record in R11, whose first word is
-   the record of the frame that jumped to it (psyco_stub_record) or NULL.
-   Compiling can run a collection, which walks: the call to the compiler
-   looks like a compiled call, its frame base above its return address
-   and that record above it, in the thread's current_frame, and every
-   register is where the record says. */
+   the frame base offset where the code jumped to it. Compiling can run a
+   collection, which walks: the call to the compiler looks like a
+   compiled call, its frame base above its return address and a word
+   above that for the record of its frame, which the compile puts there
+   once it has the frame's state (dispatcher.c:le_stub_frame_made), in the
+   thread's current_frame; every register is where that record says. */
 static void
 write_stub_trampoline(PsycoObject *po, bool respawn)
 {
@@ -604,18 +605,13 @@ write_stub_trampoline(PsycoObject *po, bool respawn)
     for (i = 0; i < LE_STUB_SAVED_REGS; i++) PUSH_R(le_stub_saved_regs[i]);
     SUB_R_I8(REG_X64_RSP, LE_STUB_XMM_AREA);
     for (i = 0; i < 7; i++) MOVSD_O_XMM(REG_X64_RSP, 8 * i, 8 + i);
-    /* the record in RCX, and the frame base in RDX: the stack pointer at
-       the jump plus the record's 'below' less the skew */
-    MOV_R_A(REG_X64_RCX, REG_X64_R11);
-    MOV_R_I(REG_X64_RDX, 0);
-    TEST_R_R(REG_X64_RCX, REG_X64_RCX);
-    BEGIN_SHORT_COND_JUMP(0, CC_E);
-    MOVSX_QR_DO(REG_X64_RDX, REG_X64_RCX, offsetof(le_call_record_t, below));
+    /* no record yet in RCX, and the frame base in RDX: the stack pointer
+       at the jump plus the offset */
+    MOV_R_I(REG_X64_RCX, 0);
+    MOVSX_QR_DO(REG_X64_RDX, REG_X64_R11, 0);
     ADD_R_R(REG_X64_RDX, REG_X64_RSP);
     LEA_R_O(REG_X64_RDX, REG_X64_RDX,
-            LE_STUB_SAVED_REGS * (long)sizeof(long) + LE_STUB_XMM_AREA -
-                LE_RECORD_SKEW);
-    END_SHORT_JUMP(0);
+            LE_STUB_SAVED_REGS * (long)sizeof(long) + LE_STUB_XMM_AREA);
     MOV_R_R(REG_X64_RDI, REG_X64_R11); /* the stub's record */
     code = c_stack_take(code);
     PUSH_R(REG_X64_RCX);

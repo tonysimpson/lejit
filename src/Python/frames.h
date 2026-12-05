@@ -454,10 +454,14 @@ le_walk_next(le_walk_t *w);
 #define LE_WALK_RUN_OWN(w) ((w)->glue != NULL)
 
 /* the record of po's frame where it jumps to a compile stub, the
-   registers as the stub trampoline keeps them (x64/iprocessor.c); NULL
-   while respawning or outside any code */
+   registers as the stub trampoline keeps them (x64/iprocessor.c), made on
+   the heap when the stub is entered and freed with
+   psyco_stub_record_free when its compile ends; NULL while respawning or
+   outside any code */
 EXTERNFN le_call_record_t *
 psyco_stub_record(PsycoObject *po);
+EXTERNFN void
+psyco_stub_record_free(le_call_record_t *r);
 /* what a record's 'below' adds to its frame base offset (codegen.c) */
 #define LE_RECORD_SKEW 1024
 /* The registers the stub trampoline keeps, pushed in this order where the
@@ -469,7 +473,7 @@ EXTERNVAR const reg_t le_stub_saved_regs[LE_STUB_SAVED_REGS];
 #define LE_STUB_XMM_AREA 64
 /* the return addresses of the calls to the compiler the stubs make, at
    which a walk finds the frame base above and the record of the frame
-   compiled above that (or NULL) */
+   above that, or NULL before the compile has the frame's state */
 #define LE_COMPILE_CALLS 3
 EXTERNVAR code_t *le_compile_returns[LE_COMPILE_CALLS];
 /* a record for the next call po writes (PsycoObject.call_record), taken
