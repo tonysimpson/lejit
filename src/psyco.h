@@ -572,7 +572,6 @@ struct le_piece_s {
     int ntouches, touchescap;
     int narmed;       /* cases of its promotion sites armed (below) */
     int nin;          /* edges into it from other pieces */
-    int nin_left;     /* codemanager.c:le_pieces_release's */
     le_piece_t *from; /* the piece whose state it was compiled from */
     /* the promoted values (held in pins) it was compiled for, which only
        short-lived objects are (codemanager.c:looks_short_lived): its own

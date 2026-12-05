@@ -113,5 +113,7 @@ CASES = [
     ('many_values', "[(3,), (4,)]", {}),
     ('varargs', "[(3,), (4,)]", {}),
     ('errors', "[(2,), (3,)]", {}),
-    ('no_residual_calls', "[(3,)]", {'compiles_each_call': 'compiles a fresh code object', 'checked': 'reads lejit._core._stats'}),
+    ('no_residual_calls', "[(3,)]", {'compiles_each_call': 'compiles a fresh code object', 'checked': 'reads lejit._core._stats',
+                                     'leaks': "on 3.15: code in a dead cycle is freed by gc.collect()'s closing mark, after "
+                                              "CPython emptied its free lists, where some 800 blocks it held stay"}),
 ]
