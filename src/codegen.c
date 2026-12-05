@@ -526,6 +526,13 @@ psyco_release_notes(int *notes, int n)
     }
 }
 
+/* while a C call's map is made: whether the call can run Python, so
+   that a frame walk reads its values, each from a stack slot: one in a
+   callee-saved register is stored first. Else a walk can only come from a
+   collection, which needs the objects the frame holds as far as they are
+   known: such a value is not given. */
+static bool lm_spills;
+
 /* the map of the C call about to be emitted, at 'lasti'; where 'store',
    the word the frame's slot is to hold for it, which the caller stores,
    else 0. reg_pos as psyco_locals_map's. Nothing is emitted. */
@@ -536,6 +543,7 @@ note_call_site(PsycoObject *po, int lasti, bool store, const long *reg_pos)
     long i;
     if (lasti < 0)
         return 0;
+    lm_spills = store;
     map = psyco_locals_map(po, lasti, reg_pos, 0, NULL);
     po->pr.pending_map = map;
     if (po->pr.inline_depth) {
@@ -677,9 +685,12 @@ static void
 lm_value(PsycoObject *po, struct lm_build *b, vinfo_t *vi, const long *reg_pos,
          int level);
 
-/* the position of run-time 'vi', held only in caller-saved register
-   'rg', where it is stored now: the call will move it (RAX, from a call
-   just made) */
+static __attribute__((noinline)) long
+lm_spill(PsycoObject *po, vinfo_t *vi, reg_t rg);
+
+/* the position of run-time 'vi', held only in register 'rg', where it is
+   stored now: a caller-saved one the call will move (RAX, from a call
+   just made), or a callee-saved one (lm_spills) */
 static __attribute__((noinline)) long
 lm_spill(PsycoObject *po, vinfo_t *vi, reg_t rg)
 {
@@ -756,10 +767,8 @@ lm_value(PsycoObject *po, struct lm_build *b, vinfo_t *vi, const long *reg_pos,
                         return;
                     }
                 }
-                else if (callee_saved_reg_table[rg]) {
-                    /* the C callee keeps it: frames.c finds where */
-                    w[0] = LM_WORD(LM_REG, rg) |
-                           (has_rtref(vi->source) ? LM_OWNED : 0);
+                else if (callee_saved_reg_table[rg] && !lm_spills) {
+                    w[0] = LM_NONE;
                     b->count++;
                     return;
                 }
@@ -818,7 +827,8 @@ inlined_func_vinfo(PsycoObject *po, int level)
     return parent[f >> 1];
 }
 
-/* whether run-time 'vi' can be mapped without emitting anything */
+/* whether run-time 'vi' can be mapped without emitting anything but a
+   spill (lm_spills) */
 static bool
 lm_func_found(vinfo_t *vi, const long *reg_pos)
 {
@@ -831,7 +841,7 @@ lm_func_found(vinfo_t *vi, const long *reg_pos)
     if (rg == REG_NONE || REG_IS_XMM(rg))
         return false;
     return reg_pos != NULL ? reg_pos[rg] != RUNTIME_STACK_NONE
-                           : callee_saved_reg_table[rg];
+                           : callee_saved_reg_table[rg] && lm_spills;
 }
 
 DEFINEFN

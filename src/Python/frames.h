@@ -218,12 +218,14 @@ psyco_resume_run(struct resume_s *st, long lasti, long nstack);
    stack ('nstack'). Each is one word, LM_WORD(kind, payload): (LM_STACK,
    stack position), at data + below + INITIAL_STACK_DEPTH - position,
    where data is the slot's address minus 'below' (frames.c:slot_locals);
-   (LM_REG, register) for a callee-saved register at a C call; or LM_NONE.
+   or LM_NONE. At a C call that can run Python a value in a callee-saved
+   register is stored in a stack slot first; at one that can't, it is
+   LM_NONE.
    LM_OWNED is set on a run-time word whose reference the frame owns.
    Or two: LM_CONST, then the value. Or LM_WORD(LM_VIRTUAL, n), then its
    source_virtual_t *, then its n items; a compact value is a virtual of
    psyco_compact_instance, whose block is its item iCOMPACT_BLOCK. */
-enum { LM_NONE, LM_STACK, LM_REG, LM_CONST, LM_VIRTUAL };
+enum { LM_NONE, LM_STACK, LM_CONST, LM_VIRTUAL };
 #define LM_KIND_BITS 3
 #define LM_OWNED (1L << LM_KIND_BITS)
 #define LM_SHIFT (LM_KIND_BITS + 1)
@@ -320,11 +322,11 @@ psyco_call_record_new(PsycoObject *po, struct locals_map_s *locals,
 
 /* the map of the locals now of po's inlined level 'level', with lasti:
    0 is the machine frame, whose slot the call uses. A local only in a
-   register is found there (LM_REG), or with reg_pos at the position its
-   register is pushed at for this call (psyco_call_psyco). Nothing is
-   emitted. After the locals, the function of the frame called, if known
-   only at run time: 'func', or for an inlined level its own
-   (LOC_INLINE_FUNC). */
+   register is found with reg_pos at the position its register is pushed
+   at for this call (psyco_call_psyco); with none, at a C call, as the
+   map's words say (above), stored now if need be. After the locals, the
+   function of the frame called, if known only at run time: 'func', or for an
+   inlined level its own (LOC_INLINE_FUNC). */
 EXTERNFN struct locals_map_s *
 psyco_locals_map(PsycoObject *po, int lasti, const long *reg_pos, int level,
                  vinfo_t *func);
@@ -405,12 +407,11 @@ psyco_finfo(PsycoObject *caller, PsycoObject *callee);
 typedef int (*le_frame_visit_t)(void *value, int form, int owned, void *arg);
 /* the machine frame whose slot is 'slot', at the call whose map is 'map',
    with the frames inlined in it as the record 'inlined' gives them (or
-   NULL), and the callee-saved registers 'regs' it called C with (or
    NULL) */
 EXTERNFN int
 psyco_frame_visit(stack_frame_info_t **slot, struct locals_map_s *map,
-                  stack_frame_info_t *inlined, const long *regs,
-                  le_frame_visit_t visit, void *arg);
+                  stack_frame_info_t *inlined, le_frame_visit_t visit,
+                  void *arg);
 /* every compiled frame of this thread in the call it is in */
 EXTERNFN int
 psyco_frames_visit(le_frame_visit_t visit, void *arg);
@@ -422,13 +423,17 @@ psyco_finfo_inlined(PsycoObject *po, int levels);
 EXTERNFN stack_frame_info_t *
 psyco_finfo_gen(PsycoObject *caller, PyCodeObject *co);
 
-/* A run of compiled code from C: on its C stack, linked into this
-   thread's list from start to return (frames.c:frame_runs). Either the
-   real frame LeCode_Run runs, or, with 'frame' NULL, a frameless run
-   (eval_hook.c:le_run_frameless), whose own frame has a view only when
-   asked for (frames.c:keep_root). */
-typedef struct frame_runtime_s *FrameRuntime_list_t;
+/* A run of compiled code from C: on its C stack, found from its thread's
+   chain of entry glues while its code runs (frames.c:entry_at).
+   Either the real frame LeCode_Run runs, or, with 'frame' NULL, a
+   frameless run (eval_hook.c:le_run_frameless), whose own frame has a
+   view only when asked for (frames.c:keep_root). */
 typedef struct frame_runtime_s {
+    /* the slot of the run's own compiled frame, which the entry glue
+       writes (x64/iprocessor.c); until then psyco_no_frames, the end
+       mark alone */
+    stack_frame_info_t **root;
+    struct le_thread_state_s *thread; /* the OS thread's it runs on */
     le_frame_t *frame; /* LeCode_Run's caller holds it; NULL: frameless */
     /* a frameless run's: the thread's current frame as it started, or
        NULL; its frames come just inside that one's */
@@ -446,7 +451,6 @@ typedef struct frame_runtime_s {
     int popped;
     /* run on a generator's frame (psyco_frame_start_register_gen) */
     int on_gen;
-    stack_frame_info_t ***psy_frames_start;
     PyCodeObject *psy_code;
     PyObject *psy_globals;
     PyObject **entry_locals; /* see psyco_frame_write_locals, or NULL */
@@ -459,11 +463,9 @@ typedef struct frame_runtime_s {
     PyObject **word; /* the run's end word (frames.c:psyco_frame_stands),
                         or NULL if not found yet */
     int end_place;   /* where its own frame returned (bytes), or -1 */
-    struct frame_runtime_s *next; /* the next outer one */
     /* the next run of any thread whose frame hashes alike (frames.c:
        psyco_frame_start_get), unless on_gen */
     struct frame_runtime_s *same_hash;
-    FrameRuntime_list_t *list; /* its thread's frame_runs, unless on_gen */
 } FrameRuntime;
 
 /* The locals of a resumable generator's frame 'f' that its compiled run
@@ -492,19 +494,16 @@ psyco_resume_run_coro(struct resume_s *st, long lasti, long nstack, long level,
                       PyFunctionObject *func);
 
 EXTERNFN void
-psyco_frame_start_register(FrameRuntime *fr, le_frame_t *f,
-                           stack_frame_info_t ***psy_frames_start);
+psyco_frame_start_register(FrameRuntime *fr, le_frame_t *f);
 /* the same for a run on the generator's frame 'f' (eval_hook.c:face_run,
    chain_run), which starts at every step from C: not hashed, it is found
    by a scan of this thread's runs (frames.c:gen_run_of) */
 EXTERNFN void
-psyco_frame_start_register_gen(FrameRuntime *fr, le_frame_t *f,
-                               stack_frame_info_t ***psy_frames_start);
+psyco_frame_start_register_gen(FrameRuntime *fr, le_frame_t *f);
 /* the same for a frameless run of func's code */
 EXTERNFN void
 psyco_frame_start_register_frameless(FrameRuntime *fr, PyThreadState *ts,
-                                     PyFunctionObject *func,
-                                     stack_frame_info_t ***psy_frames_start);
+                                     PyFunctionObject *func);
 /* the frameless run's own frame's frame object, made now if need be; a
    new reference */
 EXTERNFN PyFrameObject *
