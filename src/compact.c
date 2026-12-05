@@ -1120,6 +1120,27 @@ le_compact_address(le_compact_t *c)
     return le_twin_of(c);
 }
 
+/* A live block not made real is listed at the index its head keeps; a
+   freed one's head is stale or poisoned, and its index, if in the list,
+   is another block's or a hole. */
+DEFINEFN int
+le_compact_id_real(uintptr_t id)
+{
+    le_compact_t *c = le_twin_block(id);
+    size_t i;
+    PyObject *r;
+    if (c == NULL || (c->head & LE_COMPACT_TAG))
+        return 0;
+    i = LE_COMPACT_INDEX(c->head);
+    if (i >= listed.nblocks || listed.blocks[i] != c)
+        return 0;
+    r = le_compact_real(c);
+    if (r == NULL)
+        return -1;
+    Py_DECREF(r);
+    return 0;
+}
+
 static void
 set_index(le_compact_t *c, size_t i)
 {

@@ -416,6 +416,11 @@ EXTERNFN void
 le_compact_release(le_compact_t *c);
 EXTERNFN uintptr_t
 le_compact_address(le_compact_t *c);
+/* le_compact_id_real: the block whose id is 'id', where one is alive and
+   not real, made real, so that C code reading the address finds its
+   object; 0, or -1 with an exception */
+EXTERNFN int
+le_compact_id_real(uintptr_t id);
 EXTERNFN le_compact_t *
 LeBlock_New(le_layout_t *layout);
 /* What compiled code reads to make a block as LeBlock_New does where

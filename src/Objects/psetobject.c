@@ -96,18 +96,7 @@ set_key(PsycoObject *po, vinfo_t *v, bool owned, vinfo_t **pkey,
     vinfo_t *w;
     int kind;
     *powner = NULL;
-    if (PsycoLong_IsId(v) &&
-        is_virtualtime(v->array->items[iID_OWNER]->source)) {
-        vinfo_t *owner = v->array->items[iID_OWNER];
-        if (owned) {
-            vinfo_t *ow = PsycoCompact_Word(po, owner);
-            if (ow == NULL)
-                return -1;
-            if (PsycoInstance_IsCompact(owner))
-                *powner = ow;
-            else
-                vinfo_decref(ow, po);
-        }
+    if (PsycoLong_IsId(v)) {
         /* an address, below the hash modulus: its own hash */
         w = v->array->items[iLONG_VALUE];
         vinfo_incref(w);
@@ -561,7 +550,7 @@ setiter_stop(PsycoObject *po)
 static vinfo_t *
 cset_key_at(PsycoObject *po, vinfo_t *set, vinfo_t *i)
 {
-    vinfo_t *table, *key, *owners, *ow, *owner, *r;
+    vinfo_t *table, *key, *owners, *ow, *r;
     condition_code_t cc;
     table = cset_field(po, set, CSET_TABLE);
     key = table == NULL ? NULL : entry_word(po, table, i, 1);
@@ -591,14 +580,8 @@ cset_key_at(PsycoObject *po, vinfo_t *set, vinfo_t *i)
         vinfo_decref(ow, po);
         return PsycoCompact_RawValue(key, LE_SLOT_INT);
     }
-    owner = PsycoCompact_Value(po, ow, PsycoCompact_LenderOf(set));
     vinfo_decref(ow, po);
-    if (owner == NULL) {
-        vinfo_decref(key, po);
-        return NULL;
-    }
-    r = PsycoLong_Id(key, owner);
-    vinfo_decref(owner, po);
+    r = PsycoLong_Id(key);
     vinfo_decref(key, po);
     return r;
 }

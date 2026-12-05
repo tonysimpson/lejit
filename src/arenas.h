@@ -46,6 +46,10 @@ EXTERNFN bool
 le_twin_arm(le_compact_t *c, size_t size);
 EXTERNFN bool
 le_twin_disarm(void);
+/* le_twin_block: the block, live or not, whose id is 'id', or NULL where
+   no block's is */
+EXTERNFN le_compact_t *
+le_twin_block(uintptr_t id);
 /* whether p is the memory of a twin */
 EXTERNFN bool
 le_is_twin(void *p);
