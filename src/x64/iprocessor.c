@@ -187,28 +187,26 @@ psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[],
          finfo_pushed + frame_base + return_address) &
         1) {
         return le_return_from_c(
-            codebuf,
+            fr->psy_code,
             glue_run_code_unaligned(codebuf->codestart, initial_stack + argc,
                                     initial_stack, fr));
     }
     else {
         return le_return_from_c(
-            codebuf,
+            fr->psy_code,
             glue_run_code_aligned(codebuf->codestart, initial_stack + argc,
                                   initial_stack, fr));
     }
 }
 
 DEFINEFN PyObject *
-le_return_from_c(CodeBufferObject *codebuf, PyObject *r)
+le_return_from_c(PyCodeObject *co, PyObject *r)
 {
     long *kept = le_thread_state_get()->returned;
-    PyCodeObject *co;
     le_returns_t *t;
     long k;
     if (r != (PyObject *)1)
         return r;
-    co = codebuf->snapshot.fz_pyc_data->co;
     t = le_code_extra_get(co)->returns;
     k = kept[0];
     psyco_assert(t != NULL && k < t->count);

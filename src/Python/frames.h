@@ -351,9 +351,13 @@ psyco_locals_map(PsycoObject *po, int lasti, const long *reg_pos, int level,
    ceval goes on if the call hands the frame over: after the call
    instruction being compiled where this is its own call
    (pr.main_call), or before the instruction an eval_breaker test is
-   for (pr.breaker_at) */
+   for (pr.breaker_at). 'map' is level 0's; with frames inlined, 'rec'
+   is the call's record, whose entries' own_locals say how each level
+   goes on, every one out from the innermost after its call of the next,
+   or none does. */
 EXTERNFN void
-psyco_resume_mark(PsycoObject *po, struct locals_map_s *map);
+psyco_resume_mark(PsycoObject *po, struct locals_map_s *map,
+                  struct stack_frame_info_s *rec);
 /* whether the frame being compiled, at level 0, can be handed to ceval
    at a call (codegen.c) */
 EXTERNFN bool

@@ -1971,7 +1971,12 @@ running_at(code_t *at)
 static int
 found_return(code_t *at, void *unused)
 {
+#if ALL_CHECKS
     return running_at(at) || in_regions(at) ? 0 : -1;
+#else
+    (void)running_at(at);
+    return 0;
+#endif
 }
 
 #if LE_GEN_SEGMENTS

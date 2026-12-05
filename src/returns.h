@@ -107,10 +107,11 @@ le_return_conversion_new(le_return_shape_t *shape, code_t *merged,
    references; NULL with an exception set (x64/iencoding.c) */
 EXTERNFN PyObject *
 le_return_box(le_return_shape_t *shape, long *parts);
-/* the object compiled code run from C returned (x64/iprocessor.c): 'r'
-   as the glue gave it, which is 1 for a shape, with its context and
-   parts kept in the thread's state */
+/* the object compiled code of 'co' run from C returned
+   (x64/iprocessor.c): 'r' as the glue gave it, which is 1 for a shape,
+   with its context and parts kept in the thread's state. The code's
+   buffer can't say: an entry may be a unification's, with no snapshot. */
 EXTERNFN PyObject *
-le_return_from_c(CodeBufferObject *codebuf, PyObject *r);
+le_return_from_c(PyCodeObject *co, PyObject *r);
 
 #endif /* _RETURNS_H */
