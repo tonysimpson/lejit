@@ -172,6 +172,26 @@ def closed_while_finding(n, threshold):
     return LOG[:]
 
 
+HOLD = []
+
+
+def with_real_garbage(n):
+    # a cycle already real and dead when gc.collect() starts is counted by
+    # it, though making the compact ones real allocates, which may start
+    # one of CPython's own collections
+    gc.collect()
+    was = gc.get_threshold()
+    gc.set_threshold(1)
+    try:
+        rings = [ring(20) for i in range(n)]
+        HOLD.append(ring(20))
+        del HOLD[:]
+        rings = None
+        return gc.collect()
+    finally:
+        gc.set_threshold(*was)
+
+
 CASES = [
     ('counted', "[(1,), (5,)]", {}),
     ('rings_counted', "[(1,), (4,)]", {}),
@@ -180,4 +200,5 @@ CASES = [
     ('without_collect', "[(2000,)]", {}),
     ('held_by_frame', "[(4,)]", {}),
     ('closed_while_finding', "[(3, 0), (3, 1)]", {}),
+    ('with_real_garbage', "[(5,), (5,)]", {}),
 ]

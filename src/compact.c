@@ -575,17 +575,41 @@ static const char *const gc_listers[] = {"collect", "get_objects",
 #define NLISTERS 4
 static PyMethodDef lister_defs[NLISTERS];
 static bool hooks_in = false;
+/* gc's own isenabled, disable and enable, held for good */
+static const char *const gc_switch_names[] = {"isenabled", "disable",
+                                              "enable"};
+static PyObject *gc_switch[3];
+
+/* the truth of what gc's switch 'which' returns, -1 if it raised */
+static int
+gc_switch_call(int which)
+{
+    PyObject *r = PyObject_CallObject(gc_switch[which], NULL);
+    int truth = r != NULL ? PyObject_IsTrue(r) : -1;
+    Py_XDECREF(r);
+    if (truth < 0)
+        PyErr_Clear();
+    return truth;
+}
 
 /* Before the functions that list objects (not gc.collect()), the compact
    instances that compiled frames hold across the calls they are in are
    made real, so that they are listed, and the real objects they refer to
-   have them as referrers, as in CPython. */
+   have them as referrers, as in CPython. No collection starts while blocks
+   are made real here: one would free garbage that was real already, before
+   the lister runs, so gc.collect() would count less than CPython's, and
+   gc.get_objects() would not list it. */
 static void
 before_lister(PyObject *original)
 {
+    int enabled = gc_switch_call(0);
+    if (enabled > 0)
+        gc_switch_call(1);
     if (strcmp(((PyCFunctionObject *)original)->m_ml->ml_name, "collect") != 0)
         psyco_frames_compact_real();
     le_compact_collect();
+    if (enabled > 0)
+        gc_switch_call(2);
 }
 
 /* called as the original is, so that it sees its own arguments: it skips
@@ -619,6 +643,10 @@ hooks_pending(void *unused)
         gc = PyImport_GetModule(name);
     if (gc == NULL)
         goto done;
+    for (i = 0; i < 3; i++)
+        if (gc_switch[i] == NULL && (gc_switch[i] = PyObject_GetAttrString(
+                                         gc, gc_switch_names[i])) == NULL)
+            goto done;
     for (i = 0; i < NLISTERS; i++) {
         PyObject *original = PyObject_GetAttrString(gc, gc_listers[i]);
         PyObject *wrapper;

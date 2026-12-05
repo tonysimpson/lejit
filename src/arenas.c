@@ -322,12 +322,21 @@ static PyMemAllocatorEx under;
 /* the twin the next allocation of 'size' bytes is given, while a real
    object is made in it (SIZE_MAX, which PyObject_Malloc never asks the
    allocator for, otherwise) */
-static struct {
+typedef struct {
     le_arena_t *arena;
     size_t index;
     size_t size;
     bool taken;
-} handover = {NULL, 0, SIZE_MAX, false};
+} handover_t;
+static handover_t handover = {NULL, 0, SIZE_MAX, false};
+/* The handovers armed around this one, last innermost. A twin's object
+   is made before any Python can run, but a collection that allocation
+   starts can run Python (a gc callback, a finaliser) that makes another
+   block real while the outer handover is still armed. Collections don't
+   nest, so two deep is the most seen. */
+#define HANDOVER_OUTER_MAX 4
+static handover_t handover_outer[HANDOVER_OUTER_MAX];
+static int handover_nouter = 0;
 /* the one-byte blocks objects in twins hold for sys.getallocatedblocks */
 static void **counted;
 static size_t ncounted, counted_room;
@@ -357,7 +366,12 @@ le_twin_arm(le_compact_t *c, size_t size)
     le_arena_t *a = ARENA_OF(c);
     if (!le_twins_on || a->twins == NULL || size == 0)
         return false;
-    extra_assert(handover.size == SIZE_MAX && size <= a->cls->tsize);
+    extra_assert(size <= a->cls->tsize);
+    if (handover.size != SIZE_MAX) {
+        if (handover_nouter == HANDOVER_OUTER_MAX)
+            return false;
+        handover_outer[handover_nouter++] = handover;
+    }
     handover.arena = a;
     handover.index = block_index(a, c);
     handover.size = size;
@@ -369,6 +383,10 @@ DEFINEFN bool
 le_twin_disarm(void)
 {
     bool taken = handover.taken;
+    if (handover_nouter > 0) {
+        handover = handover_outer[--handover_nouter];
+        return taken;
+    }
     handover.arena = NULL;
     handover.size = SIZE_MAX;
     handover.taken = false;
