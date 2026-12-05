@@ -805,11 +805,7 @@ pbuiltin_sorted(PsycoObject *po, vinfo_t *vself, vinfo_t *vargs)
     if (PsycoTuple_Load(vargs) == 1)
         switch (PsycoList_Block(po, PsycoTuple_GET_ITEM(vargs, 0), &l)) {
             case 1:
-                r = PsycoList_Sorted(po, PsycoTuple_GET_ITEM(vargs, 0), l);
-                if (r == VINFO_OK)
-                    r = PsycoList_SortedReal(po,
-                                             PsycoTuple_GET_ITEM(vargs, 0));
-                return r;
+                return PsycoList_Sorted(po, PsycoTuple_GET_ITEM(vargs, 0), l);
             case -1:
                 return NULL;
         }

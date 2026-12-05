@@ -2390,25 +2390,195 @@ float_less(uintptr_t a, uintptr_t b)
     return word_double(a) < word_double(b);
 }
 
-DEFINEFN int
-le_list_sort(le_compact_list_t *c)
+/* What a value is for sorting without running Python: an int that fits a
+   C long, True or False; a float, never a NaN; an exact str; None; or
+   anything else. */
+enum { SORT_INT, SORT_FLOAT, SORT_STR, SORT_NONE, SORT_OTHER };
+
+/* what the word w of slot format 'kind' is for sorting, its value in *pv
+   (an int's, or a float's bits) */
+static int
+sort_class(int kind, uintptr_t w, uintptr_t *pv)
 {
-    LE_VERIFY(le_verify_block((le_compact_t *)c, "list sort"));
+    PyObject *o = (PyObject *)w;
+    double d;
+    int overflow;
+    switch (kind) {
+        case LE_SLOT_INT:
+        case LE_SLOT_BOOL:
+            *pv = w;
+            return SORT_INT;
+        case LE_SLOT_TRUE:
+        case LE_SLOT_FALSE:
+            *pv = kind == LE_SLOT_TRUE;
+            return SORT_INT;
+        case LE_SLOT_FLOAT:
+            d = le_float_word(w);
+            memcpy(pv, &d, sizeof(d));
+            return isnan(d) ? SORT_OTHER : SORT_FLOAT;
+        case LE_SLOT_NONE:
+            return SORT_NONE;
+        case LE_SLOT_OBJECT:
+            break;
+        default:
+            return SORT_OTHER;
+    }
+    if (w & LE_COMPACT_TAG)
+        return SORT_OTHER;
+    if (o == Py_None)
+        return SORT_NONE;
+    if (PyUnicode_CheckExact(o))
+        return SORT_STR;
+    if (PyLong_CheckExact(o) || PyBool_Check(o)) {
+        *pv = (uintptr_t)PyLong_AsLongAndOverflow(o, &overflow);
+        return overflow ? SORT_OTHER : SORT_INT;
+    }
+    if (PyFloat_CheckExact(o)) {
+        d = PyFloat_AS_DOUBLE(o);
+        memcpy(pv, &d, sizeof(d));
+        return isnan(d) ? SORT_OTHER : SORT_FLOAT;
+    }
+    return SORT_OTHER;
+}
+
+/* a against b, two values of one sort class: -1, 0 or 1 */
+static int
+sort_cmp(int ka, uintptr_t a, int kb, uintptr_t b)
+{
+    uintptr_t va, vb;
+    double x, y;
+    switch (sort_class(ka, a, &va)) {
+        case SORT_INT:
+            sort_class(kb, b, &vb);
+            return ((long)va > (long)vb) - ((long)va < (long)vb);
+        case SORT_FLOAT:
+            sort_class(kb, b, &vb);
+            memcpy(&x, &va, sizeof(x));
+            memcpy(&y, &vb, sizeof(y));
+            return (x > y) - (x < y);
+        case SORT_STR:
+            return PyUnicode_Compare((PyObject *)a, (PyObject *)b);
+    }
+    return 0; /* None and None */
+}
+
+/* tuple blocks a and b, tagged, as tuple's < compares them: the first
+   items that differ, else the lengths */
+static bool
+tuple_less(uintptr_t a, uintptr_t b)
+{
+    le_compact_t *x = (le_compact_t *)(a - LE_COMPACT_TAG);
+    le_compact_t *y = (le_compact_t *)(b - LE_COMPACT_TAG);
+    le_layout_t *lx = LAYOUT_OF(x), *ly = LAYOUT_OF(y);
+    Py_ssize_t s, n = lx->nslots < ly->nslots ? lx->nslots : ly->nslots;
+    for (s = 0; s < n; s++) {
+        int r = sort_cmp(lx->kinds[s], x->slots[s], ly->kinds[s], y->slots[s]);
+        if (r != 0)
+            return r < 0;
+    }
+    return lx->nslots < ly->nslots;
+}
+
+static bool
+str_less(uintptr_t a, uintptr_t b)
+{
+    return PyUnicode_Compare((PyObject *)a, (PyObject *)b) < 0;
+}
+
+/* How list c of objects sorts with no Python run and no exception
+   possible, as CPython's sort would leave it: str_less where every item
+   is an exact str; tuple_less where every item is a tuple block not made
+   real, of items that are, at each index, all ints that fit a C long,
+   True or False, all floats, all exact strs, or all None, raw or real;
+   NULL otherwise. Any two of them
+   then compare, so that any stable sort orders them as CPython's does. */
+static bool (*objects_less(le_compact_list_t *c))(uintptr_t, uintptr_t)
+{
+    unsigned char column[LE_LAYOUT_SLOTS_MAX];
+    Py_ssize_t i, s;
+    if (c->size == 0)
+        return str_less;
+    if (!(c->items[0] & LE_COMPACT_TAG)) {
+        for (i = 0; i < c->size; i++)
+            if ((c->items[i] & LE_COMPACT_TAG) ||
+                !PyUnicode_CheckExact((PyObject *)c->items[i]))
+                return NULL;
+        return str_less;
+    }
+    memset(column, SORT_OTHER, sizeof(column));
+    for (i = 0; i < c->size; i++) {
+        uintptr_t w = c->items[i];
+        le_compact_t *b = (le_compact_t *)(w - LE_COMPACT_TAG);
+        le_layout_t *l;
+        if (!(w & LE_COMPACT_TAG) || (b->head & LE_COMPACT_TAG))
+            return NULL;
+        l = LAYOUT_OF(b);
+        if (l->tp != &PyTuple_Type)
+            return NULL;
+        for (s = 0; s < l->nslots; s++) {
+            uintptr_t value;
+            int k = sort_class(l->kinds[s], b->slots[s], &value);
+            if (k == SORT_OTHER || (column[s] != SORT_OTHER && column[s] != k))
+                return NULL;
+            column[s] = k;
+        }
+    }
+    return tuple_less;
+}
+
+/* a stable sort of list c's words by 'less', where the items are raw or
+   objects_less gives it: 0, 1 where they aren't, or -1 with a
+   MemoryError */
+static int
+words_sorted(le_compact_list_t *c)
+{
     int kind = LE_LIST_KIND(LAYOUT_OF(c));
+    bool (*less)(uintptr_t, uintptr_t);
     uintptr_t *tmp;
-    if ((kind != LE_LIST_INT && kind != LE_LIST_FLOAT) || c->size < 2)
+    if (kind == LE_LIST_INT)
+        less = int_less;
+    else if (kind == LE_LIST_FLOAT)
+        less = float_less;
+    else if (kind == LE_LIST_OBJECT)
+        less = objects_less(c);
+    else
+        return LE_LIST_REPEATED(kind) == LE_SLOT_OBJECT && c->size > 1;
+    if (less == NULL)
+        return 1;
+    if (c->size < 2)
         return 0;
     tmp = PyMem_Malloc(c->size * sizeof(uintptr_t));
     if (tmp == NULL) {
         PyErr_NoMemory();
         return -1;
     }
-    if (kind == LE_LIST_INT)
+    if (less == int_less)
         words_sort(c->items, tmp, c->size, int_less);
-    else
+    else if (less == float_less)
         words_sort(c->items, tmp, c->size, float_less);
+    else if (less == str_less)
+        words_sort(c->items, tmp, c->size, str_less);
+    else
+        words_sort(c->items, tmp, c->size, tuple_less);
     PyMem_Free(tmp);
     return 0;
+}
+
+DEFINEFN int
+le_list_sort(le_compact_list_t *c)
+{
+    LE_VERIFY(le_verify_block((le_compact_t *)c, "list sort"));
+    int r = words_sorted(c);
+    PyObject *real;
+    if (r != 1)
+        return r;
+    /* comparisons that may run Python: CPython's sort of the real list */
+    real = le_compact_real((le_compact_t *)c);
+    if (real == NULL)
+        return -1;
+    r = PyList_Sort(real);
+    Py_DECREF(real);
+    return r;
 }
 
 DEFINEFN le_compact_list_t *
@@ -2417,13 +2587,42 @@ le_list_sorted(le_compact_list_t *c)
     LE_VERIFY(le_verify_block((le_compact_t *)c, "list sorted"));
     le_layout_t *l = LAYOUT_OF(c);
     le_compact_list_t *r;
-    if (LE_LIST_REPEATED(LE_LIST_KIND(l)) >= 0)
-        return le_list_repeat(l, c->size, c->value);
     /* list(x) of a list, as PySequence_List makes it: one resize */
-    r = le_list_new(l, c->size, le_list_grown(0, 0, c->size), c->items);
-    if (r != NULL && le_list_sort(r) < 0)
+    if (LE_LIST_REPEATED(LE_LIST_KIND(l)) >= 0)
+        r = le_list_repeat(l, c->size, c->value);
+    else
+        r = le_list_new(l, c->size, le_list_grown(0, 0, c->size), c->items);
+    if (r != NULL && le_list_sort(r) < 0) {
+        le_compact_drop((le_compact_t *)r);
         return NULL;
+    }
     return r;
+}
+
+DEFINEFN int
+le_list_remove_int(le_compact_list_t *c, PyObject *v)
+{
+    LE_VERIFY(le_verify_block((le_compact_t *)c, "list remove"));
+    static PyObject *remove;
+    PyObject *real, *r;
+    int overflow;
+    long x = PyLong_AsLongAndOverflow(v, &overflow);
+    Py_ssize_t i;
+    if (LE_LIST_KIND(LAYOUT_OF(c)) == LE_LIST_INT && !overflow)
+        for (i = 0; i < c->size; i++)
+            if ((long)c->items[i] == x)
+                return le_list_ass_slice(c, i, i + 1, NULL);
+    /* none equal, or not raw ints: CPython's remove of the real list */
+    if (remove == NULL &&
+        (remove = PyUnicode_InternFromString("remove")) == NULL)
+        return -1;
+    real = le_compact_real((le_compact_t *)c);
+    if (real == NULL)
+        return -1;
+    r = PyObject_CallMethodObjArgs(real, remove, v, NULL);
+    Py_DECREF(real);
+    Py_XDECREF(r);
+    return r == NULL ? -1 : 0;
 }
 
 /* the words of a, then of b, both of one array kind, or one of them
@@ -2953,6 +3152,30 @@ le_set_grow(le_compact_set_t *c)
 {
     LE_VERIFY(le_verify_block((le_compact_t *)c, "set grow"));
     return set_resize(c, c->used > 50000 ? c->used * 2 : c->used * 4);
+}
+
+DEFINEFN int
+le_set_clear(le_compact_set_t *c)
+{
+    LE_VERIFY(le_verify_block((le_compact_t *)c, "set clear"));
+    le_set_entry_t *table = c->table;
+    size_t i;
+    if (c->mask != LE_SET_MINSIZE - 1) {
+        table = set_table_alloc(LE_SET_MINSIZE);
+        if (table == NULL)
+            return -1;
+        array_give(c->table, SET_TABLE_WORDS(c->mask));
+        c->table = table;
+        c->mask = LE_SET_MINSIZE - 1;
+    }
+    else
+        for (i = 0; i < LE_SET_MINSIZE; i++) table[i].hash = -1;
+    if (c->ids != NULL) {
+        array_give(c->ids, c->mask + 1);
+        c->ids = NULL;
+    }
+    c->used = 0;
+    return 0;
 }
 
 DEFINEFN int

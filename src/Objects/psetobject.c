@@ -279,6 +279,28 @@ pset_add(PsycoObject *po, vinfo_t *self, vinfo_t *x)
                               self, x);
 }
 
+static PyCFunction cfunc_set_clear;
+
+/* s.clear() of a compact set, in its block */
+static vinfo_t *
+pset_clear(PsycoObject *po, vinfo_t *self, vinfo_t *noarg)
+{
+    if (PsycoInstance_IsCompact(self))
+        switch (PsycoCompact_Check(po, self, NULL)) {
+            case 1:
+                if (psyco_generic_call(
+                        po, le_set_clear,
+                        CfCommonIntZeroOk | CfNoPython | CfNoBlock, "v",
+                        self->array->items[iCOMPACT_BLOCK]) == NULL)
+                    return NULL;
+                return psyco_vi_None();
+            case -1:
+                return NULL;
+        }
+    return psyco_generic_call(po, cfunc_set_clear, CfCommonNewRefPyObject,
+                              "vl", self, 0L);
+}
+
 /* setobject.c's sq_length */
 static vinfo_t *
 pset_len(PsycoObject *po, vinfo_t *a)
@@ -656,6 +678,8 @@ psy_setobject_init(void)
     Psyco_DefineMeta(m->sq_length, pset_len);
     Psyco_DefineMeta(m->sq_contains, pset_contains);
     cfunc_set_add = Psyco_DefineMethodFn(&PySet_Type, "add", METH_O, pset_add);
+    cfunc_set_clear =
+        Psyco_DefineMethodFn(&PySet_Type, "clear", METH_NOARGS, pset_clear);
     setiter_known = setiter_layout_matches();
     if (setiter_known) {
         Psyco_DefineMeta(PySet_Type.tp_iter, pset_iter);

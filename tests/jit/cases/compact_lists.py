@@ -670,6 +670,162 @@ def sorted_lists(n):
     return a, b, c, [o.k for o in d], e, xs, fs, sorted(fs) is fs
 
 
+def sorted_objects(n):
+    # sorted in the block where no comparison can run Python, else as the
+    # real list: tuples alike at each index, of different lengths, ints
+    # against bools, -0.0 against 0.0, strs, None, and tuples or items
+    # that differ in kind, call __lt__, hold a NaN, or can't be compared
+    out = []
+    ts, ss, ws, ms, os, ns, bad = [], [], [], [], [], [], []
+    for i in range(n):
+        k = (i * 7) % 5
+        ts.append((k, i % 2 == 0, -0.0 if i % 3 else 0.0, str(k), None,
+                   2 ** 40 - i, 2 ** 70 * (i % 2), i))
+        ss.append(str((i * 13) % 11))
+        ws.append((k,) if i % 2 else (k, i))
+        ms.append((k, 'x') if i % 4 else (k, 1.5))
+        os.append((k % 2, Ordered(-i)))
+        ns.append((k % 2, float('nan') if i == 1 else 0.5 * i))
+        bad.append((k, 'x' if i % 2 else 1))
+    a = sorted(ts)
+    ts.sort()
+    out.append((a == ts, [t[-1] for t in a], [t[2] for t in ts][:3]))
+    big = [(2 ** 70 - i % 3, i) for i in range(n)]
+    big.sort()
+    out.append([t[1] for t in big])
+    b = sorted(ss)
+    ss.sort()
+    out.append((b, ss == b))
+    ws.sort()
+    out.append(ws)
+    try:
+        ms.sort()
+        out.append(ms)
+    except TypeError as e:
+        out.append(str(e))
+    os.sort()
+    out.append([(t[0], t[1].k) for t in os])
+    out.append(sorted(ns))
+    try:
+        out.append(sorted(bad))
+    except TypeError as e:
+        out.append(str(e))
+    try:
+        bad.sort()
+    except TypeError as e:
+        out.append((str(e), len(bad)))
+    a.append(None)
+    return out, len(a), a[0] is ts[0] if n else None
+
+
+def removed(n):
+    # remove() of raw ints in the block: found, not found, a bool, a big
+    # int, a float and an instance, which take CPython's own
+    out = []
+    xs, os = [], []
+    for i in range(n):
+        xs.append(i % 4)
+        os.append(Ordered(i))
+    for x in (2, True, 0, 5, 2 ** 70, 1.0, 3):
+        try:
+            xs.remove(x)
+            out.append(len(xs))
+        except ValueError as e:
+            out.append(str(e))
+    if n:
+        os.remove(os[-1])
+    try:
+        os.remove(Ordered(-1))
+    except (ValueError, AttributeError) as e:
+        out.append(str(e))
+    xs.append(-1)
+    return out, xs, len(os)
+
+
+def star_args(*args, **kw):
+    return args, sorted(kw.items())
+
+
+def star_called(n):
+    # f(*xs) of a compact list: a tuple made from its block, the list left
+    # as it was
+    xs, os = [], []
+    for i in range(n):
+        xs.append(i * 3)
+        os.append(Ordered(i))
+    out = [star_args(*xs), star_args(*xs, k=1), max(*xs) if n > 1 else None,
+           [o.k for o in star_args(*os)[0]], star_args(*xs[:0])]
+    a = star_args(*os)[0]
+    xs.append(-1)
+    return out, xs[-1], a[0] is os[0] if n else None, len(os)
+
+
+def extended(n):
+    # xs.extend(ys) of two compact lists in the block, widened where their
+    # items differ, itself included; a real list into one and one into a
+    # real list are CPython's own
+    xs, fs, os = [], [], []
+    for i in range(n):
+        xs.append(i)
+        fs.append(i * 0.5)
+        os.append(Ordered(i))
+    a = xs[:]
+    a.extend(xs)
+    b = xs[:]
+    b.extend(fs)
+    c = os[:]
+    c.extend(xs)
+    d = xs[:0]
+    d.extend(os)
+    e = xs[:]
+    e.extend(e)
+    f = [None, 'x']
+    f.extend(xs)
+    g = xs[:]
+    g.extend(list('ab'))
+    xs.extend([])
+    return a, b, [getattr(o, 'k', o) for o in c], [o.k for o in d], e, f, g, xs
+
+
+class Index:
+    def __init__(self, i):
+        self.i = i
+
+    def __index__(self):
+        return self.i
+
+
+class Wrapped:
+    def __init__(self, items):
+        self.items = items
+
+    def __getitem__(self, index):
+        return self.items[index]
+
+
+def sliced_by_object(n):
+    # xs[s] of a real slice object s, read from it: compact lists, and
+    # real ones, of bounds that are None, negative, past the ends, bools,
+    # or objects with __index__, of a step or none
+    out = []
+    os = []
+    for i in range(n):
+        os.append(Ordered(i))
+    real = list(range(n))
+    w, r = Wrapped(os), Wrapped(real)
+    for s in (slice(1, 3), slice(None, -1), slice(-2, None), slice(5, 100),
+              slice(True, None), slice(Index(1), Index(3)), slice(None),
+              slice(None, None, 2), slice(3, 1), slice(1, 2, None)):
+        a, b = w[s], r[s]
+        out.append(([o.k for o in a], b))
+        a.append(None)
+    try:
+        w[slice('a', 2)]
+    except TypeError as e:
+        out.append(str(e))
+    return out, len(os)
+
+
 def built_from(n):
     xs, os = [], []
     for i in range(n):
@@ -787,6 +943,11 @@ CASES = [
     ('reduced', "[(0,), (1,), (20,)]", {}),
     ('reduced_edges', "[(0,), (1,), (5,)]", {}),
     ('sorted_lists', "[(0,), (1,), (40,)]", {}),
+    ('sorted_objects', "[(0,), (1,), (2,), (7,), (20,)]", {}),
+    ('removed', "[(0,), (1,), (3,), (20,)]", {}),
+    ('star_called', "[(0,), (1,), (2,), (20,)]", {}),
+    ('extended', "[(0,), (1,), (3,), (20,)]", {}),
+    ('sliced_by_object', "[(0,), (1,), (3,), (20,)]", {}),
     ('built_from', "[(0,), (1,), (20,)]", {}),
     ('joined', "[(0,), (1,), (20,)]", {}),
     ('concatenated', "[(0,), (1,), (20,)]", {}),
