@@ -1279,6 +1279,7 @@ static void
 le_gil_release(PyThreadState *ts)
 {
     struct _gil_runtime_state *gil = LE_GIL(ts);
+    le_thread_gil_released();
 #if LE_HAS_TSTATE_ATTACH
     if (ts->critical_section != 0) {
         PyEval_SaveThread();
@@ -1393,10 +1394,12 @@ le_gil_take(PyThreadState *ts)
 #if LE_HAS_TSTATE_ATTACH
     ts->state = _Py_THREAD_ATTACHED;
 #endif
+    le_thread_gil_taken();
     return;
 cpython:
     errno = err;
     PyEval_RestoreThread(ts);
+    le_thread_gil_taken();
 }
 #endif
 
@@ -1404,7 +1407,15 @@ static void
 le_gil_release_cpython(PyThreadState *ts)
 {
     (void)ts;
+    le_thread_gil_released();
     PyEval_SaveThread();
+}
+
+static void
+le_gil_take_cpython(PyThreadState *ts)
+{
+    PyEval_RestoreThread(ts);
+    le_thread_gil_taken();
 }
 
 /* the functions compiled code calls to release the GIL and take it back,
@@ -1424,7 +1435,7 @@ le_gil_calls(void **release, void **take)
     }
 #endif
     *release = (void *)le_gil_release_cpython;
-    *take = (void *)PyEval_RestoreThread;
+    *take = (void *)le_gil_take_cpython;
 }
 
 /* le_float_free_list, le_int_free_list. The description is read from the
