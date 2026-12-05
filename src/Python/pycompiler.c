@@ -2911,10 +2911,7 @@ load_cached(PsycoObject *po, PyObject *globals, PyObject *builtins,
     long shape = 0, offset = 0;
     char form = GLOBAL_TAGS;
     bool varying, uncounted = false;
-    struct {
-        PyObject *value;
-        long varying; /* loaded at run time: no watcher counts */
-    } seen;
+    PyObject *seen;
 
     *result = NULL;
     if (module != NULL && (key = PyTuple_Pack(2, module, name)) == NULL)
@@ -2947,20 +2944,23 @@ load_cached(PsycoObject *po, PyObject *globals, PyObject *builtins,
                 (le_dict_counter((PyDictObject *)globals) == NULL ||
                  le_dict_counter((PyDictObject *)builtins) == NULL);
 #endif
-    seen.value = value;
-    seen.varying = uncounted || (value != NULL && le_looks_short_lived(value));
+    seen = value;
+    varying = uncounted || (value != NULL && le_looks_short_lived(value));
 
     /* A respawn replays compilation from the block's snapshot with the
        dicts as they are then, so the site decides from the log. Every
        form of the guard changes the compiler's state in the same way, and
        a replay's guard is trashed, so a replay that now finds another
-       value only needs a form that shows any value: the entry form. */
+       value only needs a form that shows any value: the entry form.
+       Whether a value looks short-lived changes with its qualified name
+       or its module, which the dicts' tags don't see. */
     LE_LOG_READ(po, seen, globals_witness(globals, builtins));
-    if (seen.varying)
+    LE_LOG_READ(po, varying, 0);
+    if (varying)
         return load_global_varying(po, globals, builtins, module, name, NULL,
                                    result);
-    if (seen.value != value || uncounted) {
-        value = seen.value;
+    if (seen != value || uncounted) {
+        value = seen;
         form = GLOBAL_ENTRY;
         shape = -1;
         offset = 0;
