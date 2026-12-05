@@ -1317,6 +1317,12 @@ psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent)
     BEGIN_CODE
     if (s != SOURCE_DUMMY)
         LOAD_REG_FROM(s, REG_X64_RAX);
+    /* the segment's header, at a fixed place above the body's return
+       address (segments.h), where it goes on and its stack pointer
+       stored there, and the switch out with the header in R10 */
+    LEA_R_O(REG_X64_R10, REG_X64_RSP,
+            STACK_POS_OFFSET(getstack(LOC_CONTINUATION->source)) -
+                LE_GEN_SEG_RETURN_AT);
     /* lea r11, [rip + to the place after the jump]: within this code,
        which moves only as a whole */
     REX_ENCODING(true, REG_X64_R11, 0, 0);
@@ -1324,8 +1330,10 @@ psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent)
     MODRM_ENCODING(0, REG_X64_R11, 5);
     WRITE_32BIT(0);
     lea_end = code;
-    MOV_R_I(REG_X64_R10, (long)le_gen_seg_yield_codes[k]);
-    JMP_R(REG_X64_R10);
+    MOV_O_R(REG_X64_R10, offsetof(le_gen_seg_t, call), REG_X64_R11);
+    MOV_O_R(REG_X64_R10, offsetof(le_gen_seg_t, sp), REG_X64_RSP);
+    MOV_R_I(REG_X64_R11, (long)le_gen_seg_yield_codes[k]);
+    JMP_R(REG_X64_R11);
     *(int32_t *)(lea_end - 4) = (int32_t)(code - lea_end);
     CALL_RECORD_HERE();
     END_CODE

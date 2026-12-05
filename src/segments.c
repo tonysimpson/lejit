@@ -475,12 +475,8 @@ le_call_as_direct(void *fn, long a, long b, long c, long d)
 static inline le_gen_seg_t *
 seg_header(char *base)
 {
-    return (le_gen_seg_t *)(base + GEN_SEG_SIZE - GEN_SEG_HEAD);
-}
-static inline char *
-seg_base(le_gen_seg_t *s)
-{
-    return (char *)s + GEN_SEG_HEAD - GEN_SEG_SIZE;
+    return (le_gen_seg_t *)(base + GEN_SEG_SIZE - GEN_SEG_HEAD -
+                            LE_GEN_SEG_STAGGER(base));
 }
 
 static _Thread_local le_gen_seg_t *gen_seg_free

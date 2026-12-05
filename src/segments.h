@@ -99,10 +99,18 @@ typedef struct le_gen_seg_s {
 /* where, from the segment, the frame base of the code stepping it is
    kept while the body runs: above the body's return address */
 #define LE_GEN_SEG_BASE_AT (-6 * (long)sizeof(long))
-/* Segments are aligned to their size, with the header at the top: code
-   on one finds it from its stack pointer */
+/* and the body's return address, where its stack pointer is at its entry */
+#define LE_GEN_SEG_RETURN_AT (-7 * (long)sizeof(long))
+/* Segments are aligned to their size, with the header near the top: code
+   on one finds it from its stack pointer. Each segment's header and frame
+   sit LE_GEN_SEG_STAGGER bytes below its top, a cache line for each of 32
+   segments in turn, so that a chain's levels don't all fall in the same
+   cache sets. */
 #define LE_GEN_SEG_SIZE 16384
 #define LE_GEN_SEG_HEAD ((sizeof(le_gen_seg_t) + 15) & ~(size_t)15)
+#define LE_GEN_SEG_STAGGERS 32
+#define LE_GEN_SEG_STAGGER(base) \
+    ((((uintptr_t)(base) / LE_GEN_SEG_SIZE) % LE_GEN_SEG_STAGGERS) * 64)
 /* the offset from the thread pointer of this thread's free list */
 EXTERNVAR long le_gen_seg_free_at;
 /* How a step resumes a body at a yield: context 0 sends a value (an
