@@ -204,9 +204,36 @@ PsycoSlice_Unpack(PsycoObject *po, vinfo_t *slice, vinfo_t **pstart,
     return k;
 }
 
+/* PsycoSlice_Unpack of a real slice, whose fields never change, read
+   from it: a step that is None, bounds that are None or ints */
+static int
+real_unpack(PsycoObject *po, vinfo_t *slice, vinfo_t **pstart, vinfo_t **pstop)
+{
+    vinfo_t *start, *stop, *step = psyco_get_field(po, slice, SLICE_step);
+    PyTypeObject *tp = step == NULL ? NULL : Psyco_NeedType(po, step);
+    int k = tp == NULL ? -1 : tp == Py_None->ob_type;
+    vinfo_xdecref(step, po);
+    if (k <= 0)
+        return k;
+    start = psyco_get_field(po, slice, SLICE_start);
+    if (start == NULL)
+        return -1;
+    k = slice_index(po, start, 0, pstart);
+    vinfo_decref(start, po);
+    if (k <= 0)
+        return k;
+    stop = psyco_get_field(po, slice, SLICE_stop);
+    k = stop == NULL ? -1 : slice_index(po, stop, PY_SSIZE_T_MAX, pstop);
+    vinfo_xdecref(stop, po);
+    if (k <= 0)
+        vinfo_decref(*pstart, po);
+    return k;
+}
+
 /* the same, only for bounds that are None or exact ints, and also for a
    step that is a constant int other than 0, with PySlice_Unpack's bounds
-   for a negative step when they are None */
+   for a negative step when they are None; for a real slice, a step that is
+   None and bounds that are None or ints (real_unpack) */
 DEFINEFN
 int
 PsycoSlice_UnpackStep(PsycoObject *po, vinfo_t *slice, vinfo_t **pstart,
@@ -216,6 +243,12 @@ PsycoSlice_UnpackStep(PsycoObject *po, vinfo_t *slice, vinfo_t **pstart,
     PyObject *o;
     long value;
     int k, overflow;
+    if (is_runtime(slice->source)) {
+        *pstep = 1;
+        return Psyco_KnownType(slice) == &PySlice_Type
+                   ? real_unpack(po, slice, pstart, pstop)
+                   : 0;
+    }
     if (slice->source != VirtualTime_New(&psyco_computed_slice))
         return 0;
     for (k = iSLICE_START; k <= iSLICE_STOP; k++)

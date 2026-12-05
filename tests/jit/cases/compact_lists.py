@@ -783,6 +783,45 @@ def extended(n):
     return a, b, [getattr(o, 'k', o) for o in c], [o.k for o in d], e, f, g, xs
 
 
+class Index:
+    def __init__(self, i):
+        self.i = i
+
+    def __index__(self):
+        return self.i
+
+
+class Wrapped:
+    def __init__(self, items):
+        self.items = items
+
+    def __getitem__(self, index):
+        return self.items[index]
+
+
+def sliced_by_object(n):
+    # xs[s] of a real slice object s, read from it: compact lists, and
+    # real ones, of bounds that are None, negative, past the ends, bools,
+    # or objects with __index__, of a step or none
+    out = []
+    os = []
+    for i in range(n):
+        os.append(Ordered(i))
+    real = list(range(n))
+    w, r = Wrapped(os), Wrapped(real)
+    for s in (slice(1, 3), slice(None, -1), slice(-2, None), slice(5, 100),
+              slice(True, None), slice(Index(1), Index(3)), slice(None),
+              slice(None, None, 2), slice(3, 1), slice(1, 2, None)):
+        a, b = w[s], r[s]
+        out.append(([o.k for o in a], b))
+        a.append(None)
+    try:
+        w[slice('a', 2)]
+    except TypeError as e:
+        out.append(str(e))
+    return out, len(os)
+
+
 def built_from(n):
     xs, os = [], []
     for i in range(n):
@@ -904,6 +943,7 @@ CASES = [
     ('removed', "[(0,), (1,), (3,), (20,)]", {}),
     ('star_called', "[(0,), (1,), (2,), (20,)]", {}),
     ('extended', "[(0,), (1,), (3,), (20,)]", {}),
+    ('sliced_by_object', "[(0,), (1,), (3,), (20,)]", {}),
     ('built_from', "[(0,), (1,), (20,)]", {}),
     ('joined', "[(0,), (1,), (20,)]", {}),
     ('concatenated', "[(0,), (1,), (20,)]", {}),
