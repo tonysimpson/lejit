@@ -1212,8 +1212,19 @@ psyco_compile_code(PsycoObject *po, mergepoint_t *mp)
     bool compile_now;
     vcompatible_t *cmp;
 
-    if (mp != NULL && po->pr.instances)
-        PsycoCompact_OwnBorrowed(po, NULL);
+    /* What the frame borrows is owned first, as psyco_compile does, by code
+       in the new buffer, the only code of this block that runs */
+    if (mp != NULL && PsycoCompact_Borrows(po)) {
+        compile_now = psyco_code_open_count() < OPEN_EXTENTS_MAX;
+        codebuf = psyco_new_code_buffer(po, NULL, &po->codelimit);
+        po->code = insn_code_label(codebuf->codestart);
+        code1 = compile_now
+                    ? psyco_compile(po, mp, false)
+                    : psyco_coding_pause(po, CC_ALWAYS_TRUE,
+                                         &psyco_resume_compile, NULL, 0);
+        CLOSE_CODE("block", codebuf->codestart, code1);
+        return codebuf;
+    }
     cmp = mp == NULL ? NULL : psyco_compatible(po, &mp->entries);
 
     if (cmp != NULL && cmp->diff == NullArray) /* exact match */
