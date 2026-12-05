@@ -15,10 +15,11 @@
    its return address, through the no-op after the call, writes slot k
    over the return address and returns. A slot starts at a stub that
    compiles the caller's code after the call for that context when it is
-   first used (a respawn at the call), and then holds that code. After
-   LE_RETURN_VERSIONS versions at a call, each slot but the object's
-   points at a conversion that makes the value real and goes on in the
-   version compiled for an object (the merged version).
+   first used (a respawn at the call), and then holds that code, but
+   for the times a touch stub stands in for it (codemanager.h, "Touch
+   stubs"). After LE_RETURN_VERSIONS versions at a call, each slot but
+   the object's points at a conversion that makes the value real and
+   goes on in the version compiled for an object (the merged version).
 
    An error, with the exception set, returns as context LE_RETURN_ERROR,
    which no callee numbers: its slot's version is the caller's exception
