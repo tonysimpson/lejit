@@ -2851,7 +2851,8 @@ own_layout(PyTypeObject *tp)
     return *rec;
 }
 
-/* the slot of the exact str 'name', or -1 */
+/* the slot of the exact str 'name', or -1; nothing is made, so that a
+   real instance being taken into a block can be asked about */
 static int
 layout_find(PyTypeObject *tp, PyObject *name)
 {
@@ -2861,8 +2862,8 @@ layout_find(PyTypeObject *tp, PyObject *name)
         i = class_keys_index(class_keys(tp), name);
         return i < INST_SLOTS_MAX ? (int)i : -1;
     }
-    names = own_layout(tp);
-    for (i = 0; i < PyList_GET_SIZE(names); i++) {
+    names = psyco_record_find(&own_layouts, tp);
+    for (i = 0; names != NULL && i < PyList_GET_SIZE(names); i++) {
         PyObject *f = PyList_GET_ITEM(names, i);
         if (f == name || le_unicode_eq(f, name))
             return (int)i;
@@ -5611,29 +5612,7 @@ unchanged:
     return v;
 }
 
-/*** Real to compact (plans' section 6) ***/
-
-/* the slot of attribute 'name' (an exact str) of a real instance of tp
-   in its class's layout, or -1, with no name added and nothing made */
-static int
-taken_slot(PyTypeObject *tp, PyObject *name)
-{
-    PyObject *names;
-    Py_ssize_t i;
-    if (has_managed_values(tp)) {
-        i = class_keys_index(class_keys(tp), name);
-        return i < LE_LAYOUT_SLOTS_MAX ? (int)i : -1;
-    }
-    names = psyco_record_find(&own_layouts, tp);
-    for (i = 0; names != NULL && i < PyList_GET_SIZE(names) &&
-                i < LE_LAYOUT_SLOTS_MAX;
-         i++) {
-        PyObject *f = PyList_GET_ITEM(names, i);
-        if (f == name || le_unicode_eq(f, name))
-            return (int)i;
-    }
-    return -1;
-}
+/*** Real to compact ***/
 
 /* the slots of the class's layout real instance o of tp has (borrowed),
    in the order it set them, into slots and values: how many, or -1 where
@@ -5689,7 +5668,8 @@ taken_attributes(PyObject *o, PyTypeObject *tp, int *slots, PyObject **values)
         return -1;
     while (PyDict_Next(*dictptr, &pos, &name, &value)) {
         if (n == LE_LAYOUT_SLOTS_MAX || !PyUnicode_CheckExact(name) ||
-            (slots[n] = taken_slot(tp, name)) < 0)
+            (slots[n] = layout_find(tp, name)) < 0 ||
+            slots[n] >= LE_LAYOUT_SLOTS_MAX)
             return -1;
         values[n++] = value;
     }

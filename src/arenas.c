@@ -391,8 +391,7 @@ twin_held(le_arena_t *a, size_t i)
     size_t t = a->cls->tsize, p;
     bit_put(a->live, i, true);
     for (p = i * t / PAGE; p <= (i * t + t - 1) / PAGE; p++) a->pages[p]++;
-    if (t <= SMALL_MAX)
-        count_push();
+    count_push();
 }
 
 /* twin i of arena a, whose object is freed: its pages hold one fewer,
@@ -402,7 +401,7 @@ static void
 twin_freed(le_arena_t *a, size_t i)
 {
     size_t t = a->cls->tsize, p;
-    if (t <= SMALL_MAX && ncounted > 0)
+    if (ncounted > 0)
         under.free(under.ctx, counted[--ncounted]);
     bit_put(a->live, i, false);
     for (p = i * t / PAGE; p <= (i * t + t - 1) / PAGE; p++)
