@@ -15,7 +15,7 @@
    with a jump to a new one, which '*pcode' and '*plimit' then describe.
    An open extent's limit leaves RECORDS_ROOM for psyco_code_record.
    psyco_code_take gives 'n' bytes at once, for stub pools
-   (dispatcher.c:stub_pool_reserve). What is written is held by the owner
+   (dispatcher.c:stub_pool_reserve). What is written is held by the piece
    current when its extent was opened (taken). */
 EXTERNFN code_t *
 psyco_code_open(code_t **limit);
@@ -65,7 +65,7 @@ psyco_codestats_buffer(const char *kind, code_t *start, code_t *end);
    block is registered at a merge point. It is made at the start
    of a new extent (psyco_new_code_buffer) or where the code being written
    has got to (psyco_proxy_code_buffer, a proxy), and lives as long as its
-   owner (codemanager.c, "Blocks"), or a parked state that reads its
+   piece (codemanager.c, "Blocks"), or a parked state that reads its
    snapshot (dispatcher.h). */
 struct CodeBufferObject_s {
     PyObject_HEAD void *codestart;
@@ -73,6 +73,7 @@ struct CodeBufferObject_s {
     unsigned long serial;       /* order of creation: psyco_block_serial() */
     global_entries_t *ge;       /* the list it is registered in, or NULL */
     struct le_log_entry_s *log; /* its compile's reads (LE_LOG_READ) */
+    le_piece_t *piece;          /* the piece it was made in */
     /* of the snapshot, if 'ge' (dispatcher.h); last, and as large as its
        type says: none in a CodeBuffer_Type, 'head' in a
        CodeBufferShort_Type, 'full' in a CodeBufferSummary_Type */
@@ -82,109 +83,194 @@ struct CodeBufferObject_s {
     } summary;
 };
 
-/* The owner whose code is being compiled: the record of the code object
-   whose merge points the blocks are registered at (an inlined callee's
-   code belongs to its caller). What a compile allocates is held by it and
-   released with that code object (psyco_owner_release); NULL while
-   nothing is compiled, and what is made then is kept for good. Entering a
-   compile sets it with LE_OWNER_ENTER, and LE_OWNER_LEAVE restores it. */
-EXTERNVAR le_owner_t *psyco_owner;
-#define LE_OWNER_ENTER(o)                     \
-    le_owner_t *_le_prev_owner = psyco_owner; \
-    psyco_owner = (o)
-#define LE_OWNER_LEAVE() (psyco_owner = _le_prev_owner)
+/* Pieces (psyco.h, le_piece_t). Every compile makes one, held by the
+   record of the code object it compiles (an inlined callee's code belongs
+   to its caller's piece): a function's first compile or a generator's
+   entry (an entry piece), a stop and resume, a respawn, a promotion's case,
+   a callee compiled for a direct call, and code going on from a merge
+   point whose state holds none of the promoted values the piece was
+   compiled for. The piece current while code is compiled holds what the
+   compile makes; NULL while nothing is compiled, and what is made then
+   belongs to one permanent piece, never freed.
+   LE_PIECE_ENTER makes 'p' current; LE_PIECE_LEAVE restores the one before
+   and ends the compile of every piece begun since (le_piece_begin). */
+EXTERNVAR le_piece_t *le_current_piece;
+EXTERNFN int
+le_pieces_open_count(void);
+EXTERNFN void
+le_pieces_end(int count);
+#define LE_PIECE_ENTER(p)                          \
+    int _le_prev_open = le_pieces_open_count();    \
+    le_piece_t *_le_prev_piece = le_current_piece; \
+    le_current_piece = (p)
+#define LE_PIECE_LEAVE() \
+    (le_pieces_end(_le_prev_open), le_current_piece = _le_prev_piece)
 
-/* the owner of 'co''s compiled code; NULL with an exception set */
-EXTERNFN le_owner_t *
-psyco_code_owner(PyCodeObject *co);
-/* give the current owner a reference, which it drops with its code
+/* a new piece of 'x''s code, its compile begun. 'from': the piece whose
+   state it is compiled from, or NULL: it relies on that piece (an edge to
+   it) and is compiled for its promoted values too, which it holds. Out
+   of memory with no compile guard, 'from' itself. */
+EXTERNFN le_piece_t *
+le_piece_begin(le_code_extra_t *x, le_piece_t *from);
+/* 'to' is reached from 'from''s code (one more of the same edge); an edge
+   of a case (psyco.h, le_edge_t) if 'is_case'. Nothing for the permanent
+   piece (NULL) or an edge to itself. */
+EXTERNFN void
+le_edge_add(le_piece_t *from, le_piece_t *to, int is_case);
+/* one of those edges is gone: the jump was patched elsewhere */
+EXTERNFN void
+le_edge_drop(le_piece_t *from, le_piece_t *to, int is_case);
+/* the current piece's code jumps into the block 'b' */
+EXTERNFN void
+le_piece_depend(CodeBufferObject *b);
+/* the piece a block was made in, NULL for the permanent one */
+#define le_piece_of(b) ((b)->piece)
+
+/* give the current piece a reference, which it drops when it is freed
    (stolen: a constant's when its source_known_t is made, vcompiler.h:sk_new)
  */
 EXTERNFN void
-psyco_owner_keep(PyObject *o);
+le_piece_keep(PyObject *o);
 /* the same with a new reference: what the code relies on staying alive */
 EXTERNFN void
-psyco_owner_pin(PyObject *o);
-/* memory for a record the code uses, freed with the owner (zeroed) */
+le_piece_pin(PyObject *o);
+/* memory for a record the code uses, freed with the piece (zeroed) */
 EXTERNFN void *
-psyco_owner_alloc(size_t size);
-/* release everything 'o' holds; its code object is dead. The reference
-   to the code's entry point is released with it; its report, in which
-   blocks stay listed, is the caller's to free. */
+le_piece_alloc(size_t size);
+/* 'x''s code object died: its pieces that no other piece reaches are
+   freed, the rest belong to no code object until the mark frees them */
 EXTERNFN void
-psyco_owner_release(le_owner_t *o, co_report_t *mergepoints,
-                    PyObject *entry_point);
+le_pieces_release(le_code_extra_t *x);
+/* the pieces of 'x' are no longer roots: its code went cold */
+EXTERNFN void
+le_pieces_unroot(le_code_extra_t *x);
 
-/* A group is a child owner: the code a promotion site compiles for one
-   value that can die, and everything that compile and the code it leads
-   to hold. Its code is reached only through its site, through blocks it
-   registered (a compile that jumps into one depends on it,
-   psyco_owner_depend), and from a frame running its code object, so the
-   owner scan frees it once its key, or a key of a group above it, is
-   found dead, no frame of its code object runs, and nothing alive
-   depends on it: the site forgets the value but still counts it
-   (dispatcher.c:psyco_promotion_forget). It lives at most as long as its
-   code object. */
-typedef struct le_group_s {
-    le_owner_t owner;         /* first: a group is its owner */
-    struct le_group_s *next;  /* in its code object's list */
-    PyObject *key;            /* the promoted value, held in owner.pins */
-    void *site;               /* the promotion site, in its parent's code;
-                                 NULL for a callee's (psyfunc.c) */
-    struct le_group_s **deps; /* other groups its code jumps into */
-    int ndeps, depscap;
-    char held; /* code that is no group's jumps into it */
-    char dead; /* being freed by the owner scan */
-} le_group_t;
-/* a new group under the current owner, for 'key' (held by the caller) at
-   'site'; NULL if no owner is current or 'key' looks as if it lives as
-   long as its module */
-EXTERNFN le_owner_t *
-psyco_group_new(PyObject *key, void *site);
-/* the current owner becomes a new group under it for each object in 'a'
-   that looks short-lived and that it doesn't hold, each group under the
-   last and holding its object; restored by the caller's LE_OWNER_LEAVE */
+/* the current piece's promoted values are the short-lived objects in 'a'
+   (codemanager.c:looks_short_lived), which it holds: a callee compiled
+   for them */
 EXTERNFN void
-psyco_owner_enter_groups(vinfo_array_t *a);
-/* the current owner's code jumps into 'b' */
+le_piece_add_keys(vinfo_array_t *a);
+/* a promotion's case: the current piece, begun for the value 'key' (an
+   object if 'is_object') at the promotion site 'site' in the piece 'from' */
 EXTERNFN void
-psyco_owner_depend(CodeBufferObject *b);
-/* the code object's owner above the current owner, if that is a group
-   and the code object's owner holds every constant 'a' has; else NULL.
-   With it, the type hints in 'a' that owner doesn't hold are dropped. */
-EXTERNFN le_owner_t *
-psyco_owner_root_holding(vinfo_array_t *a);
-/* frames.c: calls 'mark' for every compiled frame running on any thread,
-   with its code object and those of the frames inlined in it, and where
-   its code goes on: the return address of the call it is in, or NULL
-   where that isn't known or 'where' is false; -1 if it can't tell which
-   frames run */
+le_piece_set_case(long key, bool is_object, void *site, le_piece_t *from);
+/* the case of 'site' for 'key', dropped from it: a case of the current
+   piece, the site's, which the mark frees once nothing else reaches it */
+EXTERNFN void
+le_case_drop(void *site, long key);
+/* if the current piece was compiled for promoted values none of which,
+   nor anything only it holds that looks short-lived, is in 'a': a new
+   piece of the same code object, holding every object 'a' has, becomes
+   current (the type hints that would keep a value are dropped), and
+   true. Code going on from a merge point there is shared by every value. */
+EXTERNFN bool
+le_piece_continue_shared(vinfo_array_t *a);
+/* Touch stubs (codemanager.c). The stub a piece's code jumps to, which
+   compiles a new piece and patches the jump to it (a respawn's, a coding
+   pause's), is that jump's touch stub too: at each mark run as code grows
+   (le_collect_due), not at full collections, the jump goes back to the
+   stub, which, entered again, only patches it back. A piece whose jumps
+   in stayed on their stubs for LE_TOUCH_MARKS such marks while its code
+   object's code ran (le_code_extra_t.entered), and that nothing else
+   reaches, is freed, and its stubs compile again when entered. A coding
+   pause's stub is not one: it keeps no state once it compiled.
+   LE_STUB_ENTER/LEAVE bracket the run of a stub of the piece 'p', whose
+   record (what its function is given) is 'record'; le_touch_enter, first,
+   gives the code to go on at if the stub stood in for a jump, else NULL.
+   le_touch_add is told of the jump ending at 'jump' that the stub running
+   now is about to patch to code of the current piece. */
+EXTERNVAR le_piece_t *le_stub_piece;
+EXTERNVAR void *le_stub_record;
+#define LE_STUB_ENTER(p, record)                    \
+    le_piece_t *_le_was_stub_piece = le_stub_piece; \
+    void *_le_was_stub_record = le_stub_record;     \
+    le_stub_piece = (p);                            \
+    le_stub_record = (record)
+#define LE_STUB_LEAVE() \
+    (le_stub_piece = _le_was_stub_piece, le_stub_record = _le_was_stub_record)
+EXTERNFN code_t *
+le_touch_enter(le_piece_t *p, void *record);
+EXTERNFN void
+le_touch_add(code_t *jump);
+/* A call's return slot (returns.h) is touched as a jump is: its record
+   is the slot's address, in the piece 'from' holding the call, its stub
+   'stub' the slot's stub, which le_touch_add_slot is told is about to be
+   replaced in the slot by code of the piece 'to'. le_touch_known: the
+   record's stub compiled before, its code freed since or not;
+   le_touch_forget: the jump or slot is no longer touched, and goes to
+   its code again if it was armed. */
+EXTERNFN void
+le_touch_add_slot(le_piece_t *from, code_t **slot, code_t *stub,
+                  le_piece_t *to);
+EXTERNFN bool
+le_touch_known(le_piece_t *p, void *record);
+EXTERNFN void
+le_touch_forget(le_piece_t *p, void *record);
+/* A promotion's cases are touched the same way: at those marks, a case of a
+   site of a piece that lives leaves the site's cache
+   (dispatcher.c:psyco_promotion_arm), so that its next run asks
+   do_promotion, which puts it back (le_case_touch, true if it was armed);
+   one left unused so (LE_TOUCH_MARKS) is forgotten
+   (dispatcher.c:psyco_promotion_touch_free). */
+EXTERNFN bool
+le_case_touch(void *site, long key);
+/* marks run. A piece is freed unused only after LE_TOUCH_MARKS marks
+   run as code grows in a row, at which its code object's code had run
+   since the one before and
+   its jumps in still went to their stubs: 4, doubled for its site each
+   time the site's piece was freed so, as the cold limit is */
+EXTERNVAR unsigned long le_marks;
+#define LE_TOUCH_MARKS(frees) (4UL << ((frees) < 20 ? (frees) : 20))
+/* dispatcher.c: the times a case of the site was freed unused */
 EXTERNFN int
-psyco_frames_running(void (*mark)(PyCodeObject **cos, int ncos, code_t *at,
-                                  void *arg),
-                     void *arg, bool where);
+psyco_promotion_touch_frees(void *site);
+
+/* frames.c: calls 'found' with where each compiled frame running on any
+   thread goes on, the return address of the call it is in, found by the
+   walk of the stack; 'found' returns -1 for an address that isn't code,
+   and so does this, as where the walk can't tell which frames run */
+EXTERNFN int
+le_frames_running(int (*found)(code_t *at, void *arg), void *arg);
 /* dispatcher.c: the site forgets the code it compiled for 'key', if any */
 EXTERNFN void
 psyco_promotion_forget(void *site, long key);
+/* dispatcher.c: the site's case for 'key' leaves its cache until next
+   run, if the site may be armed now; false if it isn't */
+EXTERNFN bool
+psyco_promotion_arm(void *site, long key);
+/* dispatcher.c: the site forgets the code for 'key', freed unused */
+EXTERNFN void
+psyco_promotion_touch_free(void *site, long key);
 
 EXTERNFN void
-psyco_owner_untrack(le_code_extra_t *x);
-/* scans run, owners they freed, records counted: lejit._core._stats() */
+le_records_untrack(le_code_extra_t *x);
+/* lejit._core._stats(): scans run and the code objects they found dead;
+   marks run, the pieces they freed and its bytes, and the code objects
+   whose code went cold, and the pieces freed unused in warm code; pieces
+   made */
 #if ALL_CHECKS
-EXTERNVAR long psyco_stat_owner_scans;
-EXTERNVAR long psyco_stat_owners_collected;
-EXTERNVAR long psyco_stat_groups_made;
-EXTERNVAR long psyco_stat_groups_freed;
-/* sweeps run, the code objects whose code they released, its bytes */
-EXTERNVAR long le_stat_sweeps[3];
+EXTERNVAR long le_stat_scans[2];
+EXTERNVAR long le_stat_marks[5];
+EXTERNVAR long le_stat_pieces_made;
 #endif
-EXTERNVAR long le_owners_counted;
+EXTERNVAR long le_records_counted, le_pieces_live;
+/* enough code written since the last collection that the next frame's
+   entry collects: le_collect_due_run */
+EXTERNVAR bool le_collect_due;
+EXTERNFN void
+le_collect_due_run(void);
+#if ALL_CHECKS
+/* the scan and the mark, now, if no compile runs, as code growing runs
+   them: lejit._core._collect() */
+EXTERNFN bool
+le_collect_now(void);
+#endif
 
 /* A map from addresses, for the caches that record what a compile saw at
    an address and must see the same in a replay. psyco_record gives the
    slot of the record for 'key', NULL in a new one, for the caller to fill
-   with a reference the record then holds. The current owner holds the
-   record, which dies, and leaves the map, when the last owner relying on
+   with a reference the record then holds. The current piece holds the
+   record, which dies, and leaves the map, when the last piece relying on
    it dies: the value is alive while some code relies on it, and the key
    object is too if the code holds it, so no address it records is ever
    reused under it. */
@@ -194,12 +280,16 @@ typedef struct {
 } le_addrmap_t;
 EXTERNFN PyObject **
 psyco_record(le_addrmap_t *map, void *key);
+/* the value of the record for 'key', borrowed, or NULL where there is
+   none; no code is made to rely on it */
+EXTERNFN PyObject *
+psyco_record_find(le_addrmap_t *map, void *key);
 
 /* Compile guards. Each way into the compiler (eval_hook.c, the stub
    functions) pushes one; running out of memory under it (OUT_OF_MEMORY)
    drops what the compile registered, so that no half-written block can be
    matched, and returns to its sigsetjmp. The machine code and records
-   already made stay with their owners, unused; Python references the
+   already made stay with their pieces, unused; Python references the
    compile held are lost. Run-time error state is kept, or becomes a
    MemoryError if the compile replaced it. The caller then runs the
    interpreter instead (psyco_guard_pop), or compiles again from a state
@@ -211,8 +301,8 @@ psyco_record(le_addrmap_t *map, void *key);
 typedef struct le_compile_guard_s {
     sigjmp_buf env;
     struct le_compile_guard_s *prev;
-    le_owner_t *owner;
-    int depth, nopen, njournal, tries;
+    le_piece_t *piece;
+    int depth, nopen, npieces, njournal, tries;
     PyObject *exc_type, *exc_value, *exc_tb;
 #if ALL_CHECKS
     const char *respawn_file; /* dispatcher.h:LE_RESPAWN_SITE's, restored */
@@ -266,11 +356,11 @@ sk_mark_used(PsycoObject *po, source_known_t *sk)
    code_buffers and code_buffers_freed */
 EXTERNVAR long psyco_stat_code_buffers;
 EXTERNVAR long psyco_stat_code_buffers_freed;
-/* references held for good, given while no owner was current */
+/* references held for good, given while no piece was current */
 EXTERNVAR long psyco_stat_kept_for_good;
-/* bytes of code not freed yet */
-EXTERNVAR long psyco_stat_code_bytes_live;
 #endif
+/* bytes of code not freed yet */
+EXTERNVAR long le_code_bytes_live;
 #if ALL_CHECKS || LE_CODESTATS
 /* bytes of code emitted, proxies included */
 EXTERNVAR long psyco_stat_code_bytes;
@@ -278,7 +368,7 @@ EXTERNVAR long psyco_stat_code_bytes;
 
 /* LE_COMPILE_BEGIN/END bracket each way in from run time, by how the
    compiler was entered; le_compile_depth counts the compiles open, during
-   which no owner scan runs, and the outermost keeps the compiler's
+   which no scan or mark runs, and the outermost keeps the compiler's
    allocations out of tracemalloc (le_untraced_begin). Checked builds time
    the outermost (lejit._core._stats()), so a compile nested in another
    isn't counted twice; codestats builds keep its kind. A normal build reads

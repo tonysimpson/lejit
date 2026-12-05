@@ -493,6 +493,12 @@ EXTERNFN bool
 PsycoInstance_Widen(PsycoObject *po, vinfo_t *v);
 EXTERNFN bool
 PsycoInstance_MakeReal(PsycoObject *po);
+/* PsycoInstance_Released: virtual instance v dying, its fields put in
+   the order its parts are let go of, last to first, so that they go in
+   slot order, as a compact block's do (compact.c:free_block), and its
+   home after them */
+EXTERNFN void
+PsycoInstance_Released(vinfo_t *v);
 
 /* Compact instances (compact.h; pobject.c:psyco_compact_instance).
    PsycoInstance_IsCompact: whether v is one. PsycoInstance_LoopHead, at a
@@ -539,12 +545,6 @@ le_instance_fill(PyObject *obj, Py_ssize_t s, PyObject *value);
    caller is given the blocks; 1, 0 or -1 likewise. */
 EXTERNFN int
 PsycoInstance_ReturnCompact(PsycoObject *po, vinfo_t *v);
-/* Moving back's test: whether run-time v, whose reference the frame
-   owns, has no other holder at run time, its count 1. An immortal
-   object's count never is. CC_ALWAYS_FALSE where the frame doesn't own
-   v; CC_ERROR on an error. */
-EXTERNFN condition_code_t
-PsycoObject_OnlyHolder(PsycoObject *po, vinfo_t *v);
 
 /* whether the values in 'a' hold a compact or virtual instance: an
    inlined frame given one shares its caller's region */
@@ -623,6 +623,19 @@ PsycoInstance_Shared(vinfo_array_t *a);
    where C code made the holder real, which it now is, for the caller's
    real path, or NULL on an error. Each store takes v's reference as
    consume_reference does: the frame's own where this is v's last use. */
+/* psyco_slot_of: the slot of attribute name or dict key 'key' in 'holder'
+   from the keys of its layout l (a compact dict's), or its class's (a
+   compact instance's), l as just checked, or, with l NULL, of virtual
+   holder's (a shaped dict's keys, a virtual instance's class's): a
+   compile-time int where key is a constant, an exact str, -1 where the
+   layout has no slot for it; for a dict's key known only at run time, the
+   lookup at run time (le_shape_find). NULL on an error. le_shape_find: the
+   entry of 'key' in a dict's keys 'keys', -1 where they have none, or -2
+   where key is no exact str, which only CPython's own lookup may compare. */
+EXTERNFN vinfo_t *
+psyco_slot_of(PsycoObject *po, vinfo_t *holder, le_layout_t *l, vinfo_t *key);
+EXTERNFN long
+le_shape_find(PyObject *keys, PyObject *key);
 typedef enum { PSYCO_VIRTUAL, PSYCO_COMPACT, PSYCO_REAL } psyco_form_t;
 #define PSYCO_ITEM_REAL ((vinfo_t *)2)
 EXTERNFN psyco_form_t
@@ -642,14 +655,26 @@ PsycoBlock_SetSlot(PsycoObject *po, vinfo_t *holder, le_layout_t *l, int s,
 EXTERNFN vinfo_t *
 PsycoBlock_SetItem(PsycoObject *po, vinfo_t *holder, vinfo_t *i, vinfo_t *v,
                    const char *range);
-/* Compact tuple v, of n items, about to be dropped by an instruction that
-   keeps its items (unpacking), taken apart where the frame alone holds it
-   (its own count, and a count of one at run time): each item into 'out',
-   with the reference the block held, and the block freed without letting
-   go of them, so that dropping v does nothing more. 1 where taken apart,
-   0 where not, -1 on an error. */
-EXTERNFN int
-PsycoCompact_TakeApart(PsycoObject *po, vinfo_t *v, int n, vinfo_array_t *out);
+/* psyco_take_back: moving back (plans' section 6) of v, which the caller
+   knows dies at this instruction, or that nothing outside compiled code has
+   seen: where the frame alone holds it (its own reference, and a count of
+   one at run time), a virtual of its parts, each with the reference v held,
+   and v's memory freed without letting go of them; else v unchanged. Taken
+   back: a real tuple whose length and items the compiler knows, and a
+   compact tuple. A compact instance of a heap class need not die here: it
+   becomes a virtual instance in place, its block kept as its home, which
+   it is written back into as it becomes compact again, so its id never
+   changes, and which is freed after its fields where it dies virtual; a
+   block found held elsewhere is not tested again on that path. A new
+   reference; NULL on an error. */
+EXTERNFN vinfo_t *
+psyco_take_back(PsycoObject *po, vinfo_t *v);
+/* le_slot_take_back: the word at 'offset' in block 'block', a real object
+   made compact in its place first where compiled code alone holds it
+   (its holder's reference its only one): the block's word, tagged, at
+   the same id */
+EXTERNFN uintptr_t
+le_slot_take_back(char *block, long offset);
 /* PsycoCompact_New: a new compact instance of the run-time 'block'
    (taken) of 'layout', made by the frame, as PsycoCompact_Become leaves
    one */
@@ -715,6 +740,21 @@ EXTERNFN void
 PsycoCompact_Lend(vinfo_t *v, vinfo_t *lender);
 EXTERNFN bool
 PsycoCompact_OwnBorrowed(PsycoObject *po, vinfo_array_t *extra);
+/* PsycoCompact_AnyBorrowed: whether the frame holds a compact instance
+   borrowed from a lender, as PsycoCompact_OwnBorrowed would own.
+   PsycoCompact_RawBlock: compact v's block word where its layout, as last
+   checked, holds no reference (compact.h:le_layout_t 'raw'), else NULL:
+   its free runs no Python. psyco_raw_block_word: the block word being
+   released with such a value (vcompiler.c:vinfo_release), else NULL. */
+EXTERNFN bool
+PsycoCompact_AnyBorrowed(PsycoObject *po);
+EXTERNFN vinfo_t *
+PsycoCompact_RawBlock(vinfo_t *v);
+EXTERNVAR vinfo_t *psyco_raw_block_word;
+/* whether the frame holds a compact instance borrowed from a lender, which
+   PsycoCompact_OwnBorrowed would own */
+EXTERNFN bool
+PsycoCompact_Borrows(PsycoObject *po);
 
 /* the condition that a is b, without making a virtual or compact instance
    real; CC_ERROR on an error */

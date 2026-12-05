@@ -58,11 +58,14 @@ _Static_assert(_Py_IMMORTAL_INITIAL_REFCNT == 0xC0000000,
 #define LE_SUB_OB_REFCNT(rg) SUB_DA_I8(rg, 1)
 #else
 /* as Py_INCREF: the count's low 32 bits go up by one, unless they are all
-   ones (an immortal), which the carry puts back */
-#define INC_OB_REFCNT_internal(rg) \
-    do {                           \
-        ADD_DA_I8(rg, 1);          \
-        SBB_DA_I8(rg, 0);          \
+   ones (an immortal), whose count is never written, so a page of them
+   stays shared after fork */
+#define INC_OB_REFCNT_internal(rg)      \
+    do {                                \
+        CMP_I8_DA(-1, rg);              \
+        BEGIN_SHORT_COND_JUMP(8, CC_E); \
+        ADD_DA_I8(rg, 1);               \
+        END_SHORT_JUMP(8);              \
     } while (0)
 /* a mortal's count, whose high 32 bits are 0 */
 #define LE_SUB_OB_REFCNT(rg) SUB_A_I8(rg, 1)
@@ -105,14 +108,14 @@ _Static_assert(_Py_IMMORTAL_INITIAL_REFCNT == 0xC0000000,
         END_SHORT_JUMP(9);              \
     } while (0)
 #else
-#define INC_OB_REFCNT_internal(rg)                             \
-    do {                                                       \
-        if (CPY_OFFSET(PyObject, ob_refcnt) == 0) {            \
-            ADD_A_I8(rg, 1);                                   \
-        }                                                      \
-        else {                                                 \
-            ADD_O8_I8(rg, CPY_OFFSET(PyObject, ob_refcnt), 1); \
-        }                                                      \
+#define INC_OB_REFCNT_internal(rg)                        \
+    do {                                                  \
+        if (LE_OFS_PyObject__ob_refcnt == 0) {            \
+            ADD_A_I8(rg, 1);                              \
+        }                                                 \
+        else {                                            \
+            ADD_O8_I8(rg, LE_OFS_PyObject__ob_refcnt, 1); \
+        }                                                 \
     } while (0)
 
 /* Py_INCREF() for a compile-time-known 'pyobj' */
@@ -169,9 +172,10 @@ dealloc_testing_margin(code_t *code, PsycoObject *po, destructor fn,
 
 /* compact block RG's count down, and the block freed at zero
    (compact.h:le_block_dealloc), for a block word (Objects/pobject.h:
-   le_block_type) */
+   le_block_type); 'raw': its layout holds no reference, so the free runs
+   no Python */
 EXTERNFN code_t *
-block_decref_calling(code_t *code, PsycoObject *po, reg_t rg);
+block_decref_calling(code_t *code, PsycoObject *po, reg_t rg, bool raw);
 #define BLOCK_META_OFFSET 8
 
 /* emit Py_INCREF(v) for run-time v */
@@ -205,11 +209,17 @@ psyco_incref_nv(PsycoObject *po, vinfo_t *v)
 }
 
 /* a dealloc can run a __del__, except these types' */
+PSY_INLINE bool
+psyco_dealloc_may_run_python(PyTypeObject *tp)
+{
+    return !(tp == &PyUnicode_Type || tp == &PyBool_Type ||
+             tp == &PyFloat_Type || tp == &PyLong_Type ||
+             tp == Py_None->ob_type || tp == &PyRange_Type);
+}
 PSY_INLINE void
 decref_may_run_python(PsycoObject *po, PyTypeObject *tp)
 {
-    if (!(tp == &PyUnicode_Type || tp == &PyBool_Type || tp == &PyFloat_Type ||
-          tp == &PyLong_Type || tp == Py_None->ob_type || tp == &PyRange_Type))
+    if (psyco_dealloc_may_run_python(tp))
         po->pr.class_unchecked = 1;
 }
 
@@ -225,7 +235,7 @@ psyco_decref_rt(PsycoObject *po, vinfo_t *v)
     RTVINFO_IN_REG(v);
     rg = RUNTIME_REG(v);
     if (tp == &le_block_type)
-        code = block_decref_calling(code, po, rg);
+        code = block_decref_calling(code, po, rg, v == psyco_raw_block_word);
     else if (tp != NULL)
         DEC_OB_REFCNT_T(rg, tp);
     else
@@ -253,7 +263,7 @@ psyco_xdecref_rt(PsycoObject *po, vinfo_t *v)
     BEGIN_COND_JUMP_OF(1, CC_E,
                        tp == &le_block_type || decref_dealloc_long(po, tp));
     if (tp == &le_block_type)
-        code = block_decref_calling(code, po, rg);
+        code = block_decref_calling(code, po, rg, v == psyco_raw_block_word);
     else if (tp != NULL)
         DEC_OB_REFCNT_T(rg, tp);
     else
@@ -289,10 +299,10 @@ EXTERNFN bool
 decref_create_new_lastref(PsycoObject *po, vinfo_t *w);
 
 /* called by psyco_emit_header() */
-#define INITIALIZE_FRAME_LOCALS(nframelocal)                      \
-    do {                                                          \
-        STACK_CORRECTION(sizeof(long) * ((nframelocal) - 1));     \
-        PUSH_IMMED(0); /* the end word (pycompiler.c:end_word) */ \
+#define INITIALIZE_FRAME_LOCALS(nframelocal)                  \
+    do {                                                      \
+        STACK_CORRECTION(sizeof(long) * ((nframelocal) - 1)); \
+        PUSH_IMMED(0); /* the frame_obj word (codegen.h) */   \
     } while (0)
 
 /* The inline attribute store into a split instance dict, or into a
@@ -463,6 +473,12 @@ psyco_float_from_double(PsycoObject *po, vinfo_t *fval);
    flags are set by testing it, zero where LeBlock_New failed. */
 EXTERNFN vinfo_t *
 psyco_compact_new(PsycoObject *po, le_layout_t *layout);
+/* the word w of a compact instance's object slot at 'offset' in 'block',
+   read as a real object: tested inline, then made compact in its place
+   where compiled code alone holds it (pobject.h:le_slot_take_back); the
+   slot's word after, a new run-time value */
+EXTERNFN vinfo_t *
+psyco_slot_take_back(PsycoObject *po, vinfo_t *block, long offset, vinfo_t *w);
 
 /* Pushes the object in 'rg', whose refcount has reached 0, on CPython's
    free list 'fl' as _PyFloat_ExactDealloc and _PyLong_ExactDealloc do,
@@ -517,6 +533,7 @@ psyco_stackref_from_steal(PsycoObject *po, vinfo_t *v);
 #endif
 
 EXTERNFN void
-function_return(PsycoObject *po, Source retval, int nframelocal, long retpos);
+function_return(PsycoObject *po, Source retval, int nframelocal, long retpos,
+                int context);
 
 #endif /* _IPYENCODING_H */

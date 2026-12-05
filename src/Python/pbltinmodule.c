@@ -13,6 +13,9 @@
 #include "../mergepoints.h"
 #include "../initialize.h"
 #include "../compact.h"
+#include "../codegen.h"
+#include "../dispatcher.h"
+#include "../mechanisms/recursion.h"
 
 #if LE_HAS_SUM_COMPENSATED
 static bool
@@ -230,7 +233,7 @@ builtin_id(PsycoObject *po, vinfo_t *self, vinfo_t *v)
         if (address == NULL)
             return NULL;
         /* unless its block had no twin and it was made real */
-        id = PsycoInstance_IsCompact(v) ? PsycoLong_Id(address, v) : NULL;
+        id = PsycoInstance_IsCompact(v) ? PsycoLong_Id(address) : NULL;
         vinfo_decref(address, po);
         if (id != NULL)
             return id;
@@ -1006,6 +1009,20 @@ isinstance_of_instance(PsycoObject *po, vinfo_t *vobj, vinfo_t *vcls)
     return NULL;
 }
 
+/* PyObject_IsInstance where its tests of the recursion limit could fail:
+   with ceval's count brought up to date, as they read it */
+static int
+cimpl_isinstance_counted(PyObject *obj, PyObject *cls)
+{
+    PyThreadState *ts = PyThreadState_GET();
+    le_depth_t d;
+    int r;
+    le_depth_count(ts, &d, true);
+    r = PyObject_IsInstance(obj, cls);
+    le_depth_uncount(ts, &d);
+    return r;
+}
+
 /* Objects/abstract.c:PyObject_IsInstance's meta, by hand: the answer at
    compile time when isinstance_known_v gives one (never for a heap type)
    and CPython's tests of the recursion limit would pass, else the real
@@ -1037,7 +1054,9 @@ PsycoObject_IsInstance(PsycoObject *po, vinfo_t *vobj, vinfo_t *vcls)
         if (cc == CC_ERROR)
             return NULL;
         if (runtime_condition_f(po, cc))
-            r = -1;
+            return psyco_generic_call(po, cimpl_isinstance_counted,
+                                      CfCommonIntBoolOrError, "vv", vobj,
+                                      vcls);
     }
     if (r == 1)
         return psyco_vi_One();
@@ -2029,8 +2048,10 @@ ptype_call(PsycoObject *po, vinfo_t *vtype, vinfo_t *varg, vinfo_t *vkw)
     PyObject *t;
     PyTypeObject *tp;
     vinfo_t *v, *x;
-    int fuse;
-    int m = psyco_atcompiletime_static_type(po, vtype, &t);
+    int fuse, m;
+    /* a class's call makes calls of its own: none is the instruction's */
+    po->pr.main_call = 0;
+    m = psyco_atcompiletime_static_type(po, vtype, &t);
     if (m < 0)
         return NULL;
     /* super(): also when the callee isn't known, if this code has the
@@ -2164,7 +2185,7 @@ void
 psyco_bltinmodule_init(void)
 {
     /* a meta is registered only if the builtin's ml_flags match the meta's
-       (either fastcall convention for DEFFAST's), otherwise
+       (either fastcall convention for Psyco_DefineModuleFast's), otherwise
        lejit._core._unregistered_metas() lists it. A METH_FASTCALL meta takes a
        tuple (pmethodobject.h). No meta for iter(): PsycoObject_GetIter gives
        lists a virtual seq-iterator, right for a for loop but the wrong type
@@ -2198,12 +2219,8 @@ psyco_bltinmodule_init(void)
         Psyco_DefineModuleFn(md, "pow", POW_FLAGS, &builtin_pow);
     cfunc_builtin_setattr =
         Psyco_DefineModuleFn(md, "setattr", METH_FASTCALL, &builtin_setattr);
-#define DEFMETA(name, flags) \
-    cimpl_##name = Psyco_DefineModuleFn(md, #name, flags, &pbuiltin_##name)
-    DEFMETA(globals, METH_NOARGS);
-#define DEFFAST(name) \
-    cimpl_##name =    \
-        Psyco_DefineModuleFast(md, #name, &name##_flags, &pbuiltin_##name)
+    cimpl_globals =
+        Psyco_DefineModuleFn(md, "globals", METH_NOARGS, &pbuiltin_globals);
     min_max_flags = METH_VARARGS | METH_KEYWORDS;
     min = Psyco_GetModuleObject(md, "min", &PyCFunction_Type);
     if (min != NULL && (PyCFunction_GET_FLAGS(min) & METH_FASTCALL)) {
@@ -2213,8 +2230,10 @@ psyco_bltinmodule_init(void)
             Psyco_DefineModuleFn(md, "max", min_max_flags, &pbuiltin_max_fast);
     }
     else {
-        DEFMETA(min, METH_VARARGS | METH_KEYWORDS);
-        DEFMETA(max, METH_VARARGS | METH_KEYWORDS);
+        cimpl_min =
+            Psyco_DefineModuleFn(md, "min", min_max_flags, &pbuiltin_min);
+        cimpl_max =
+            Psyco_DefineModuleFn(md, "max", min_max_flags, &pbuiltin_max);
     }
     Py_XDECREF(min);
     Psyco_DefineKeywordsMeta(cimpl_min, pbuiltin_min_kw);
@@ -2222,9 +2241,11 @@ psyco_bltinmodule_init(void)
     minmax_none = PyObject_CallObject((PyObject *)&PyBaseObject_Type, NULL);
     if (minmax_none == NULL)
         Py_FatalError("lejit: no marker for min() and max()");
-    DEFFAST(round);
-    DEFFAST(sum);
-    DEFFAST(sorted);
+    cimpl_round =
+        Psyco_DefineModuleFast(md, "round", &round_flags, &pbuiltin_round);
+    cimpl_sum = Psyco_DefineModuleFast(md, "sum", &sum_flags, &pbuiltin_sum);
+    cimpl_sorted =
+        Psyco_DefineModuleFast(md, "sorted", &sorted_flags, &pbuiltin_sorted);
     sort = PyDict_GetItemString(le_type_dict(&PySet_Type), "update");
     if (sort != NULL && Py_TYPE(sort) == &PyMethodDescr_Type) {
         set_update_flags = ((PyMethodDescrObject *)sort)->d_method->ml_flags;
@@ -2239,8 +2260,8 @@ psyco_bltinmodule_init(void)
         ((PyMethodDescrObject *)sort)->d_method->ml_flags ==
             (METH_FASTCALL | METH_KEYWORDS))
         list_sort_fn = ((PyMethodDescrObject *)sort)->d_method->ml_meth;
-    DEFMETA(any, METH_O);
-    DEFMETA(all, METH_O);
+    cimpl_any = Psyco_DefineModuleFn(md, "any", METH_O, &pbuiltin_any);
+    cimpl_all = Psyco_DefineModuleFn(md, "all", METH_O, &pbuiltin_all);
     for (i = 0; i < REDUCES; i++) {
         reduce_fn[i] = PyObject_GetAttrString(md, reduce_names[i]);
         if (reduce_fn[i] == NULL)
@@ -2252,7 +2273,5 @@ psyco_bltinmodule_init(void)
     object_class_descr = _PyType_Lookup(&PyBaseObject_Type, str___class__);
     str___instancecheck__ = PyUnicode_InternFromString("__instancecheck__");
     type_instancecheck = _PyType_Lookup(&PyType_Type, str___instancecheck__);
-#undef DEFMETA
-#undef DEFFAST
     Py_XDECREF(md);
 }

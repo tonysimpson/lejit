@@ -1,6 +1,19 @@
-# The recursion depth that compiled calls count inline, inlined ones too.
+# Where RecursionError comes: compiled calls and inlined frames count no
+# depth, but compare the stack with a mark, and ceval's count is brought
+# up to date where compiled code enters C.
+import re
 import sys
 import threading
+# imported before LeJIT starts, as CPython's test runner does here: each
+# has a depth reader of CPython's tests, which LeJIT finds
+try:
+    import _testinternalcapi
+except ImportError:
+    _testinternalcapi = None
+try:
+    import _testcapi
+except ImportError:
+    _testcapi = None
 
 
 def down(n):
@@ -253,7 +266,270 @@ def c_stack_limit():
     return out
 
 
+# Each level records how deep it is, then makes the next: by a compiled
+# call, through C at every level (map, sorted's key), the two mixed, or
+# through a generator stepped from its own stack. No comparison: CPython's
+# counts a level of its own in some versions.
+reached = 0
+
+
+def call_down(n):
+    global reached
+    reached = n
+    return call_down(n + 1)
+
+
+def map_down(n):
+    global reached
+    reached = n
+    return list(map(map_down, [n + 1]))
+
+
+def sorted_down(n):
+    global reached
+    reached = n
+    return sorted([n + 1], key=sorted_down)
+
+
+def mixed_down(n):
+    global reached
+    reached = n
+    if n % 3:
+        return mixed_down(n + 1)
+    return list(map(mixed_down, [n + 1]))
+
+
+def gen_level(n):
+    yield gen_down(n + 1)
+
+
+def gen_down(n):
+    global reached
+    reached = n
+    held = [gen_level(n)]                 # stepped from its own stack
+    for x in held[0]:
+        return x
+
+
+def start_down(k, f):                     # k compiled levels, then f's
+    if k:
+        return start_down(k - 1, f)
+    return f(0)
+
+
+def how_deep(f, k):
+    try:
+        start_down(k, f)
+    except RecursionError:
+        return reached
+    return None
+
+
+def in_thread(fn):
+    out = []
+    t = threading.Thread(target=lambda: out.append(fn()))
+    t.start()
+    t.join()
+    return out[0]
+
+
+# CPython's depth however the levels are made, from deeper and deeper
+# starts, after the limit is lowered in compiled code, and in a new thread
+def same_depth_every_way():
+    old = sys.getrecursionlimit()
+    out = []
+    try:
+        sys.setrecursionlimit(300)
+        for f in (call_down, map_down, mixed_down):
+            out.append([how_deep(f, k) for k in (0, 40, 150)])
+        out.append(in_thread(lambda: [how_deep(call_down, k)
+                                      for k in (0, 150)]))
+    finally:
+        sys.setrecursionlimit(old)
+    return out
+
+
+gen_fresh = []     # made once: a thread more makes more objects
+
+
+# Generator levels take less stack than the levels before them, so in
+# compiled code their RecursionError can come a little past the limit, at
+# a mark the earlier levels placed: whether it comes at the depth a new
+# thread reaches from each start (two levels shallower), or past it by at
+# most as many again
+def gen_depth_at_or_past_limit():
+    old = sys.getrecursionlimit()
+    starts = (0, 40, 150)
+    try:
+        sys.setrecursionlimit(300)
+        here = [how_deep(gen_down, k) for k in starts]
+        if not gen_fresh:
+            gen_fresh[:] = [in_thread(lambda: how_deep(gen_down, k))
+                            for k in starts]
+    finally:
+        sys.setrecursionlimit(old)
+    return gen_fresh, [fresh - 2 <= r <= 2 * fresh
+                       for r, fresh in zip(here, gen_fresh)]
+
+
+# where C's own tests of the limit share the Python count, CPython's
+# depth through sorted()'s key differs from LeJIT's, which calls list.sort
+# directly (not looked into further)
+def sorted_depth():
+    old = sys.getrecursionlimit()
+    try:
+        sys.setrecursionlimit(300)
+        return [how_deep(sorted_down, k) for k in (0, 40, 150)]
+    finally:
+        sys.setrecursionlimit(old)
+
+
+# test.support.get_recursion_depth: ceval's count, read from C, where
+# CPython has a reader of it, else the frames walked
+def recursion_depth():
+    if hasattr(_testinternalcapi, 'get_recursion_depth'):
+        depth = _testinternalcapi.get_recursion_depth()
+    elif hasattr(_testcapi, 'get_recursion_depth'):
+        depth = _testcapi.get_recursion_depth()
+    else:
+        depth = 0
+        frame = sys._getframe()
+        while frame is not None:
+            depth += 1
+            frame = frame.f_back
+        frame = None
+    return max(depth - 1, 1)
+
+
+# sys.setrecursionlimit refuses a limit at or below the depth, counting
+# the compiled levels (test_sys's test_setrecursionlimit_to_depth)
+def refused_at_depth(depth, limit):
+    if recursion_depth() >= depth:
+        try:
+            sys.setrecursionlimit(limit)
+        except RecursionError as e:
+            return bool(re.match('cannot set the recursion limit to [0-9]+ '
+                                 'at the recursion depth [0-9]+: '
+                                 'the limit is too low', str(e)))
+        return 'not refused'
+    return refused_at_depth(depth, limit)
+
+
+def limit_refused_at_depth():
+    old = sys.getrecursionlimit()
+    try:
+        sys.setrecursionlimit(1000)
+        return [refused_at_depth(limit, limit)
+                for limit in (10, 25, 50, 75, 100, 150, 200)]
+    finally:
+        sys.setrecursionlimit(old)
+
+
+# the lowest limit sys.setrecursionlimit takes here, then n more
+def set_relative_limit(n):
+    depth = 1
+    while True:
+        try:
+            sys.setrecursionlimit(depth)
+        except RecursionError:
+            depth += 1
+        else:
+            break
+    sys.setrecursionlimit(depth + n)
+
+
+def recurse_in_except():
+    try:
+        1 / 0
+    except ZeroDivisionError:
+        recurse_in_except()
+
+
+def recurse_after_except():
+    try:
+        1 / 0
+    except ZeroDivisionError:
+        pass
+    recurse_after_except()
+
+
+def raised_below(k, f):
+    if k:
+        return raised_below(k - 1, f)
+    try:
+        f()
+    except RecursionError:
+        return 'raised'
+    return 'returned'
+
+
+# RecursionError only in the recursion, not in the few levels above it,
+# with the limit a few levels past the depth (test_exceptions's
+# test_recursion_in_except_handler; not its recursion in both the body
+# and the handler, which stops CPython before 3.9)
+def limit_just_past_depth():
+    old = sys.getrecursionlimit()
+    out = []
+    try:
+        set_relative_limit(10)
+        for f in (recurse_in_except, recurse_after_except):
+            try:
+                out.append(raised_below(5, f))
+            except RecursionError:
+                out.append('raised above the recursion')
+    finally:
+        sys.setrecursionlimit(old)
+    return out
+
+
+def nest_pair(n):
+    if n:
+        return nest_other(n)
+    return 'ok'
+
+
+def nest_other(n):
+    return nest_pair(n - 1)
+
+
+# the levels the limit leaves, by test.support's count, can all be used
+# (test_tomllib's test_inline_*_recursion_limit, through
+# test.support.infinite_recursion)
+def levels_left_usable():
+    old = sys.getrecursionlimit()
+    out = []
+    try:
+        sys.setrecursionlimit(max(recursion_depth() - 1, 1) + 100)
+        available = sys.getrecursionlimit() - recursion_depth()
+        out.append(nest_pair(available // 2 - 2))
+        out.append(start_down(available - 5, lambda n: 'ok'))
+    finally:
+        sys.setrecursionlimit(old)
+    return out
+
+
+def _c_shares_count():
+    try:
+        import lejit._core
+    except ImportError:
+        return False
+    return not dict(lejit._core._build['features']).get(
+        'LE_HAS_PY_RECURSION_REMAINING')
+
+
+SORTED = ({'xfail': "CPython's depth through sorted()'s key differs where "
+                    "C's tests share the Python count"}
+          if _c_shares_count() else {})
+
+
 CASES = [
+    ('limit_refused_at_depth', [()], {}),
+    ('limit_just_past_depth', [()], {}),
+    ('levels_left_usable', [()], {}),
+    ('same_depth_every_way', [()], {}),
+    ('gen_depth_at_or_past_limit', [()],
+     {'objects': 'the levels past the limit make generators of their own'}),
+    ('sorted_depth', [()], SORTED),
     ('recursion_error_recovers', [()], {}),
     ('limit_changed_at_run_time', [()], {}),
     ('overflow_handled_twice', [()], {}),

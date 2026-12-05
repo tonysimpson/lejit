@@ -178,6 +178,8 @@ def more_objects_known():
 
 
 def load_cases(filt):
+    # a case's options may ask the LeJIT built here (lejit._core._build)
+    sys.path.insert(0, ROOT)
     sys.path.insert(0, CASES)
     for path in sorted(glob.glob(os.path.join(CASES, '*.py'))):
         modname = os.path.basename(path)[:-3]

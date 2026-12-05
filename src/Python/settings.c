@@ -1,5 +1,7 @@
 /*
- * The settings compiled calls depend on (settings.h).
+ * The settings compiled calls depend on (settings.h), and the recursion
+ * limit, which moves each thread's depth_low (mechanisms/recursion.h:
+ * le_depth_limit_seen).
  *
  * Every way a setting is turned on is replaced at its C entry
  * (x64/ipatch.h), with a function that runs the original and then
@@ -7,7 +9,9 @@
  * the C functions behind sys's and sys.monitoring's setters, found through
  * the functions' method definitions, so that callers holding them from
  * before LeJIT was imported are caught too. LeJIT's own (lejit.stop, a
- * frame's locals written) call le_settings_changed themselves. Where an
+ * frame's locals written) call le_settings_changed themselves. The C
+ * functions that read ceval's recursion count are replaced the same way,
+ * to run with it brought up to date. Where an
  * eval hook is installed by storing it into the interpreter, with no
  * setter to replace, compiled calls compare it themselves
  * (psyfunc.c:call_checked).
@@ -21,11 +25,36 @@
 #include "../dispatcher.h"
 #include "frames.h"
 #include "../mechanisms/tracing.h"
+#include "../mechanisms/recursion.h"
 #include "../x64/ipatch.h"
 #include "../initialize.h"
 #include <dlfcn.h>
 
 DEFINEVAR uint64_t le_settings_version = 1;
+
+/* whether a tool that sees running frames is on for thread 'ts':
+   tracing, profiling or sys.monitoring, whose events only ceval gives a
+   compiled frame already running */
+static bool
+tools_on(PyThreadState *ts)
+{
+#if LE_HAS_MONITORING
+    return le_monitoring_on(ts);
+#else
+    return ts->c_tracefunc != NULL || ts->c_profilefunc != NULL;
+#endif
+}
+
+/* the compiled frames running in thread 't' go on in ceval, as each
+   call they wait in returns, if a tool is on for it: they would
+   otherwise run on unseen, not all of them reaching a call that asks */
+static void
+hand_off_if_tools_on(le_thread_state *t)
+{
+    t->handoff_seen = le_settings_version;
+    if (t->tstate != NULL && tools_on(t->tstate))
+        le_hand_off_thread(t);
+}
 
 DEFINEFN void
 le_settings_changed(void)
@@ -34,8 +63,23 @@ le_settings_changed(void)
     le_settings_version++;
     le_thread_state_get()->c_stack_soft_limit = UINTPTR_MAX;
     for (ts = le_thread_state_next(NULL); ts != NULL;
-         ts = le_thread_state_next(ts))
+         ts = le_thread_state_next(ts)) {
         ts->c_stack_soft_limit = UINTPTR_MAX;
+        hand_off_if_tools_on(ts);
+    }
+}
+
+DEFINEFN int
+le_eval_breaker_run(void)
+{
+    le_thread_state *ts = le_thread_state_get();
+    int r = le_eval_breaker_handler();
+    /* another thread can change a setting only while this one waits
+       for the GIL, or the world is stopped, which happen here */
+    if (r == 0 && ts->handoff_seen != le_settings_version &&
+        ts->tstate == PyThreadState_GET())
+        hand_off_if_tools_on(ts);
+    return r;
 }
 
 /* Whether compiled code may call compiled code directly in thread 'ts',
@@ -75,14 +119,29 @@ le_call_guard(void)
     le_thread_state *ts = le_thread_state_get();
     bool changed = ts->settings_seen != le_settings_version;
     PyThreadState *tstate = PyThreadState_GET();
+    uintptr_t sp;
     ts->settings_seen = le_settings_version;
+    le_depth_limit_seen(tstate);
     /* a thread not listed under its state is one no setter reaches */
     if (ts->tstate != tstate || !settings_quiet(tstate)) {
         ts->c_stack_soft_limit = UINTPTR_MAX;
         return 1;
     }
-    ts->c_stack_soft_limit = ts->c_stack_low;
-    return changed || (uintptr_t)__builtin_frame_address(0) < ts->c_stack_low;
+    if (ts->c_stack_soft_limit == UINTPTR_MAX)
+        ts->c_stack_soft_limit = le_thread_threshold(ts);
+    if (changed)
+        return 1;
+    /* this frame is below the caller's, which compared its stack pointer
+       less up to LE_INLINE_DEPTH levels (x64/iencoding.c:
+       psyco_call_threshold): below c_stack_low the call is checked; below
+       depth_low the mark moves on, or at the limit the call is checked,
+       and its real call raises RecursionError (mechanisms/recursion.h:
+       le_depth_move_on) */
+    sp = (uintptr_t)__builtin_frame_address(0);
+    if (sp < ts->c_stack_low + LE_INLINE_DEPTH * LE_LEVEL_STACK)
+        return 1;
+    return sp < ts->depth_low + LE_INLINE_DEPTH * LE_LEVEL_STACK &&
+           !le_depth_move_on(tstate, sp);
 }
 
 /***************************************************************/
@@ -91,18 +150,35 @@ le_call_guard(void)
 /* Setters take at most four arguments, all words: (self, arg) for a
    METH_O, (self, args, nargs[, kwnames]) for a METH_FASTCALL, or a C
    setter's. One replacement each, which knows its original by its
-   number. */
+   number. The same replacement serves C functions that read ceval's
+   recursion count (sys.setrecursionlimit's test of the depth): those run
+   with the count brought up to date (mechanisms/recursion.h:
+   le_depth_count), as it lacks the compiled levels anywhere but near the
+   limit. */
 typedef long (*setter_fn)(long, long, long, long);
 #define SETTERS_MAX 24
+#define REPLACED_SETS 1  /* turns a setting on */
+#define REPLACED_READS 2 /* reads ceval's recursion count */
 static setter_fn originals[SETTERS_MAX];
 static void *replaced[SETTERS_MAX];
+static int replaced_how[SETTERS_MAX];
 static int nreplaced;
 
 static long
 setter_ran(int i, long a, long b, long c, long d)
 {
-    long r = originals[i](a, b, c, d);
-    le_settings_changed();
+    long r;
+    if (replaced_how[i] & REPLACED_READS) {
+        PyThreadState *ts = PyThreadState_GET();
+        le_depth_t depth;
+        le_depth_count(ts, &depth, true);
+        r = originals[i](a, b, c, d);
+        le_depth_uncount(ts, &depth);
+    }
+    else
+        r = originals[i](a, b, c, d);
+    if (replaced_how[i] & REPLACED_SETS)
+        le_settings_changed();
     return r;
 }
 
@@ -142,11 +218,21 @@ static setter_fn const setters[SETTERS_MAX] = {
     setter_12, setter_13, setter_14, setter_15, setter_16, setter_17,
     setter_18, setter_19, setter_20, setter_21, setter_22, setter_23};
 
-/* the C function at 'fn' replaced, unless it is already. Only setters
-   that can turn a setting on are: one turned off is seen by the next
-   call's le_call_guard, as every call asks while one is on. */
+DEFINEFN bool
+le_reads_depth(void *fn)
+{
+    int i;
+    for (i = 0; i < nreplaced; i++)
+        if (replaced[i] == fn)
+            return (replaced_how[i] & REPLACED_READS) != 0;
+    return false;
+}
+
+/* the C function at 'fn' replaced, unless it is already, as 'how' says.
+   Only setters that can turn a setting on are: one turned off is seen by
+   the next call's le_call_guard, as every call asks while one is on. */
 static void
-replace(void *fn)
+replace(void *fn, int how)
 {
     void *original;
     int i;
@@ -162,12 +248,13 @@ replace(void *fn)
         return; /* left as it is: a setting it changes isn't seen */
     originals[nreplaced] = (setter_fn)original;
     replaced[nreplaced] = fn;
+    replaced_how[nreplaced] = how;
     nreplaced++;
 }
 
 /* the C function behind the builtin 'name' of 'module', if it has it */
 static void
-replace_method(PyObject *module, const char *name)
+replace_method(PyObject *module, const char *name, int how)
 {
     PyObject *f = PyObject_GetAttrString(module, name);
     if (f == NULL) {
@@ -175,7 +262,7 @@ replace_method(PyObject *module, const char *name)
         return;
     }
     if (PyCFunction_Check(f))
-        replace((void *)((PyCFunctionObject *)f)->m_ml->ml_meth);
+        replace((void *)((PyCFunctionObject *)f)->m_ml->ml_meth, how);
     Py_DECREF(f);
 }
 
@@ -192,6 +279,7 @@ le_settings_init(void)
         "_PyEval_SetCoroutineOriginTrackingDepth",
         "_PyEval_SetCoroutineWrapper",
         "_PyInterpreterState_SetEvalFrameFunc",
+        "Py_SetRecursionLimit",
         NULL};
     static const char *const sys_setters[] = {
         "settrace",
@@ -201,22 +289,40 @@ le_settings_init(void)
         "set_coroutine_origin_tracking_depth",
         "set_coroutine_wrapper",
         NULL};
+    static const char *const test_modules[] = {"_testinternalcapi",
+                                               "_testcapi", NULL};
     const char *const *name;
-    PyObject *sys, *monitoring;
+    PyObject *sys, *monitoring, *capi, *name_obj;
     for (name = c_setters; *name != NULL; name++)
-        replace(dlsym(RTLD_DEFAULT, *name));
+        replace(dlsym(RTLD_DEFAULT, *name), REPLACED_SETS);
     sys = PyImport_ImportModule("sys");
     if (sys == NULL) {
         PyErr_Print();
         return;
     }
-    for (name = sys_setters; *name != NULL; name++) replace_method(sys, *name);
+    for (name = sys_setters; *name != NULL; name++)
+        replace_method(sys, *name, REPLACED_SETS);
+    /* it refuses a limit at or below the depth */
+    replace_method(sys, "setrecursionlimit", REPLACED_SETS | REPLACED_READS);
     monitoring = PyObject_GetAttrString(sys, "monitoring");
     if (monitoring == NULL)
         PyErr_Clear();
     else {
-        replace_method(monitoring, "set_events");
+        replace_method(monitoring, "set_events", REPLACED_SETS);
         Py_DECREF(monitoring);
     }
     Py_DECREF(sys);
+    /* CPython's tests read the depth through their get_recursion_depth;
+       replaced only if imported before LeJIT starts, as LeJIT doesn't
+       import a module for tests itself */
+    for (name = test_modules; *name != NULL; name++) {
+        name_obj = PyUnicode_FromString(*name);
+        capi = name_obj == NULL ? NULL : PyImport_GetModule(name_obj);
+        Py_XDECREF(name_obj);
+        if (capi != NULL) {
+            replace_method(capi, "get_recursion_depth", REPLACED_READS);
+            Py_DECREF(capi);
+        }
+        PyErr_Clear();
+    }
 }

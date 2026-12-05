@@ -7,19 +7,25 @@
 
 #include "../psyco.h"
 
-typedef struct {
-    /* the frame base (the address of its return address) of the
-       innermost compiled frame that called C that can run Python, stored
-       by compiled code before each such call; an entry from C into
-       compiled code saves it and puts it back on the way out. It is
-       stale while compiled-to-compiled calls and calls that run no
-       Python run, when only this thread can read it. */
+typedef struct le_thread_state_s {
+    /* where the frame base of the innermost compiled frame that called
+       C that can run Python is, just above that call's return address
+       (x64/iencoding.h:STORE_CURRENT_FRAME), stored by compiled code at
+       each such call, and at a call to C that runs none where a frame
+       walk can come from a collection; 0 where the innermost compiled
+       frame is in no known call (a stub, a hand-off's return). An entry
+       from C into compiled code saves it and puts it back on the way out.
+       It is stale while compiled-to-compiled calls and other calls run,
+       when only this thread can read it, and nothing walks. */
     uintptr_t current_frame;
+    /* the frame base of the innermost glue that entered compiled code from
+       C and has not returned (processor.h:LE_GLUE_ENTRY_AT), or 0 */
+    uintptr_t entry;
     /* Each compiled call compares the stack pointer with this; below it,
-       the call asks le_call_guard (settings.h) what to do. It is
-       c_stack_low, or UINTPTR_MAX, which no stack pointer passes, while a
-       changed setting is waiting to be seen, the settings need every call
-       checked, or the thread isn't listed. */
+       the call asks le_call_guard (settings.h) what to do. It is the
+       higher of c_stack_low and depth_low, or UINTPTR_MAX, which no stack
+       pointer passes, while a changed setting is waiting to be seen, the
+       settings need every call checked, or the thread isn't listed. */
     uintptr_t c_stack_soft_limit;
     /* where c_stack_soft_limit is while nothing is waiting: below it a
        call goes the checked way. Half way down the stack the thread is on
@@ -27,15 +33,59 @@ typedef struct {
        stack's lowest usable byte plus twice CPython's margin, as CPython
        3.14's soft limit; 0 where the bounds aren't known */
     uintptr_t c_stack_low;
+    /* Where a new Python level could first pass the recursion limit
+       (mechanisms/recursion.h, depth section), as if every level below
+       took LE_LEVEL_STACK bytes: placed by the innermost entry from C
+       into compiled code, from the levels the limit leaves it, and moved
+       on, never past c_stack_low, by a compiled call below it that counts
+       the real depth and finds room. 0 while no entry has placed it. */
+    uintptr_t depth_low;
+    /* the recursion limit depth_low was placed for: one changed since
+       moves it by as many levels (mechanisms/recursion.h:
+       le_depth_limit_seen) */
+    int depth_limit;
+    /* the current_frame at which ceval's count was last brought up to
+       date, while that holds (mechanisms/recursion.h:le_depth_count): it
+       holds every compiled level out from there */
+    uintptr_t counted_frame;
     /* the settings version (settings.h) this thread last saw */
     uint64_t settings_seen;
+    /* and the last for which its running frames were handed to ceval
+       if a tool was on (settings.c:le_eval_breaker_run) */
+    uint64_t handoff_seen;
     /* the thread state it is listed under, or NULL while it isn't */
     PyThreadState *tstate;
+    /* what compiled code run from C returned when its value was a shape
+       (returns.h): the context, the object word of an object context, and
+       the parts */
+    long returned[2 + 6];
+    /* while compiled code has released the GIL around a direct call of C
+       (mechanisms/gil.h), the call that released it as current_frame
+       found it: its return address and the frame base above it, which
+       the calls made until the GIL is taken back overwrite, then the
+       entry it was made under; [1] is 0 otherwise (le_thread_walk_from).
+       An entry from C in between keeps it (x64/iprocessor.c:
+       psyco_processor_run). */
+    uintptr_t released_call[3];
 } le_thread_state;
 
-/* the offsets from the thread pointer of this thread's current_frame and
-   c_stack_soft_limit, the same for every thread */
-EXTERNVAR long le_current_frame_at, le_thread_soft_limit_at;
+/* the offsets from the thread pointer of this thread's current_frame,
+   entry, c_stack_soft_limit and depth_low, the same for every thread */
+EXTERNVAR long le_current_frame_at, le_thread_entry_at,
+    le_thread_soft_limit_at, le_thread_depth_low_at;
+/* the offset from the thread pointer of this thread's 'returned' */
+EXTERNVAR long le_returned_at;
+
+/* The stack each Python level is taken to need below its entry from C
+   for depth_low: no compiled level takes less. A compiled call is padded
+   to put its callee's frame base at least this far below its caller's,
+   and an inlined frame, which takes none, is placed this much below the
+   level it is inlined in; a call from a frame with inlined levels is made
+   at least that far below them (x64/iencoding.c:level_stack_correction).
+   Near what most small compiled levels take: where levels take much more,
+   they reach depth_low long before the limit, and each time the call
+   that reaches it counts the real depth and moves it on. */
+#define LE_LEVEL_STACK 64
 
 EXTERNVAR _Thread_local le_thread_state le_thread_state_here
     __attribute__((tls_model("initial-exec")));
@@ -47,14 +97,47 @@ le_thread_state_get(void)
     return &le_thread_state_here;
 }
 
-/* c_stack_low of this thread's set to 'low', and c_stack_soft_limit with
-   it unless that is waiting at UINTPTR_MAX */
+/* the current_frame a walk of thread 't' from another goes by: its
+   released call's copy while compiled code's calls run without the GIL */
+static inline uintptr_t
+le_thread_walk_from(le_thread_state *t)
+{
+    return t->released_call[1] != 0 && t->released_call[2] == t->entry
+               ? (uintptr_t)&t->released_call[1]
+               : t->current_frame;
+}
+
+/* where 'ts''s calls are checked while nothing is waiting */
+static inline uintptr_t
+le_thread_threshold(le_thread_state *ts)
+{
+    return ts->c_stack_low > ts->depth_low ? ts->c_stack_low : ts->depth_low;
+}
+
+/* c_stack_soft_limit of this thread's moved to le_thread_threshold, unless
+   it is waiting at UINTPTR_MAX */
+static inline void
+le_thread_threshold_moved(void)
+{
+    if (le_thread_state_here.c_stack_soft_limit != UINTPTR_MAX)
+        le_thread_state_here.c_stack_soft_limit =
+            le_thread_threshold(&le_thread_state_here);
+}
+
+/* c_stack_low of this thread's set to 'low' */
 static inline void
 le_thread_stack_low_set(uintptr_t low)
 {
     le_thread_state_here.c_stack_low = low;
-    if (le_thread_state_here.c_stack_soft_limit != UINTPTR_MAX)
-        le_thread_state_here.c_stack_soft_limit = low;
+    le_thread_threshold_moved();
+}
+
+/* depth_low of this thread's set to 'low' */
+static inline void
+le_thread_depth_low_set(uintptr_t low)
+{
+    le_thread_state_here.depth_low = low;
+    le_thread_threshold_moved();
 }
 
 /* lists this thread's under 'tstate', its current thread state */

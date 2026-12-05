@@ -392,7 +392,7 @@ cimpl_ternary_op(PyObject *v, PyObject *w, PyObject *z, const int op_slot,
 }
 
 /* cimpl_ternary_op_rest's constants, in one block its compiled caller's
-   owner holds, so that the call takes no stack arguments, which would sit
+   piece holds, so that the call takes no stack arguments, which would sit
    where the caller's frame base goes (x64/iencoding.h:FRAME_BASE_OFFSET) */
 typedef struct {
     int op_slot;
@@ -414,7 +414,7 @@ ternary_rest_call(PsycoObject *po, vinfo_t *v, vinfo_t *w, vinfo_t *z,
                   int op_slot, const char *op_name, PyNumberMethods *mz,
                   ternaryfunc slotv, ternaryfunc slotw)
 {
-    ternary_rest_t *k = psyco_owner_alloc(sizeof *k);
+    ternary_rest_t *k = le_piece_alloc(sizeof *k);
     k->op_slot = op_slot;
     k->op_name = op_name;
     k->mz = mz;
@@ -2167,7 +2167,7 @@ iter_result(PsycoObject *po, PyTypeObject *tp, vinfo_t *r)
     vinfo_t *checked;
     if (Psyco_KnownType(r) == &PyGen_Type)
         return r;
-    psyco_owner_pin((PyObject *)tp);
+    le_piece_pin((PyObject *)tp);
     checked = psyco_generic_call(po, cimpl_iter_result,
                                  CfCommonNewRefPyObject | CfNoPython, "lv",
                                  (long)tp, r);

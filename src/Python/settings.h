@@ -25,8 +25,26 @@ le_settings_changed(void);
    direct. Checked where this thread hasn't seen the settings version yet,
    or while the settings need every call checked, which leaves the
    threshold where no stack pointer passes it; else the threshold goes
-   back to c_stack_low, and the call is checked only if it is below that. */
+   back to threadstate.h:le_thread_threshold, and the call is checked only
+   if it is below c_stack_low, or below depth_low with no room left under
+   the recursion limit; below depth_low with room, the mark moves on
+   (mechanisms/recursion.h:le_depth_move_on). It walks the thread's
+   frames, so its call sets current_frame (CfWalks). */
 EXTERNFN int
 le_call_guard(void);
+
+/* whether 'fn' is a C function that reads ceval's recursion count
+   (sys.setrecursionlimit's test of the depth), replaced to run with the
+   count brought up to date */
+EXTERNFN bool
+le_reads_depth(void *fn);
+
+/* ceval's eval_breaker handler (pyruntime.c:le_eval_breaker_handler)
+   for compiled code, which also compares the settings version: a
+   setting changed by another thread meanwhile hands this thread's
+   compiled frames to ceval if a tool is on. 0, or -1 with an
+   exception set. */
+EXTERNFN int
+le_eval_breaker_run(void);
 
 #endif /* LE_SETTINGS_H */

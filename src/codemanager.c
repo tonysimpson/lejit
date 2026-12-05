@@ -8,13 +8,18 @@
 #include "mechanisms/exc.h"
 #include <ipyencoding.h>
 
-/* A record is counted once its owner holds a reference (psyco_owner_keep):
-   the count since the last scan decides when the scan that frees owners
-   whose code objects are reachable only from garbage runs (codemanager.c,
-   cycles through code objects); one that holds none can't keep anything
-   alive. */
+/* a record is counted once a piece of its holds a reference
+   (le_piece_keep), for the scan (codemanager.c, "Finding what code is
+   garbage") */
 static void
-psyco_owner_track(le_code_extra_t *x);
+le_records_track(le_code_extra_t *x);
+/* one more thing the scan can find dead: a record or a promoted value */
+static void
+scan_count_one(void);
+static void
+code_written_add(long n);
+static bool
+untraced_now(void);
 
 /*** Executable memory ***/
 
@@ -23,19 +28,18 @@ psyco_owner_track(le_code_extra_t *x);
    - free: in free_ext, sorted by address and coalesced; unaddressable
      under AddressSanitizer (LE_POISON), since only LeJIT's C code is checked,
      not the code it emits;
-   - open: being written (psyco_code_open), in open_ext with the owner
+   - open: being written (psyco_code_open), in open_ext with the piece
      that was current when it was opened. Its writer has a limit
      GUARANTEED_MINIMUM before its end (psyco.h);
-   - owned: closed, the part written held by that owner (o->extents), and
-     free again when the owner is released (psyco_owner_release), the
-     pages wholly free then given back to the system; with no owner, kept
-     for good.
+   - held: closed, the part written held by that piece (p->extents), and
+     free again when the piece is freed, the pages wholly free then given
+     back to the system; with no piece current, kept for good.
    An open extent is the whole free extent it was taken from, up to
    EXTENT_MAX, and closing it (psyco_code_close) frees what wasn't written,
    so while nothing is freed code is laid out one block after another, as
    by a bump allocator. psyco_code_continue closes one with a jump to a new
    one; psyco_code_take hands out an owned piece at once, for stub pools.
-   An abandoned compile's open extents go to their owners whole, unused
+   An abandoned compile's open extents go to their pieces whole, unused
    (psyco_guard_abandon). */
 typedef struct {
     code_t *start, *end;
@@ -46,10 +50,13 @@ static int nfree = 0, freecap = 0;
 
 typedef struct {
     code_t *start, *end;
-    le_owner_t *owner;
+    le_piece_t *piece;
     /* the call records written down from 'end' (psyco_code_record): the
        lowest, or 'end' while there are none */
     code_t *records;
+    /* the jump psyco_code_continue wrote into it, from 'jump' to
+       'jump_end', or NULL */
+    code_t *jump, *jump_end;
 } open_extent_t;
 static open_extent_t *open_ext = NULL;
 static int nopen = 0, opencap = 0;
@@ -344,16 +351,26 @@ take_extent(size_t want, size_t need, code_t **end)
 }
 
 #if ALL_CHECKS
+/* code was written, patched or freed since edges_check last ran: a
+   program calling gc.collect() often marks far more often than that */
+static bool edges_changed = true;
 static void
-made_add(le_owner_t *o, code_t *start, code_t *end);
+made_add(le_piece_t *o, code_t *start, code_t *end);
+static void
+made_cut(le_piece_t *o, code_t *start, code_t *end);
 #else
 #define made_add(o, start, end) ((void)0)
+#define made_cut(o, start, end) ((void)0)
 #endif
 
 static void
-owner_add_extent(le_owner_t *o, code_t *start, code_t *end)
+piece_add_extent(le_piece_t *o, code_t *start, code_t *end)
 {
-    LE_STAT(psyco_stat_code_bytes_live += end - start);
+    le_code_bytes_live += end - start;
+    code_written_add(end - start);
+#if ALL_CHECKS
+    edges_changed = true;
+#endif
     if (o == NULL)
         return; /* kept for good */
     if (o->nextents > 0 && o->extents[o->nextents - 1].end == start) {
@@ -361,8 +378,8 @@ owner_add_extent(le_owner_t *o, code_t *start, code_t *end)
         made_add(o, start, end);
         return;
     }
-    if (le_grow(&o->extents, &o->extentscap, o->nextents + 1,
-                o->parent ? 1 : 4, sizeof *o->extents) < 0)
+    if (le_grow(&o->extents, &o->extentscap, o->nextents + 1, 2,
+                sizeof *o->extents) < 0)
         return; /* out of memory: kept for good, as an abandoned
                    compile must not run out again */
     o->extents[o->nextents].start = start;
@@ -391,7 +408,8 @@ open_extent(code_t **limit)
         OUT_OF_MEMORY();
     open_ext[nopen].start = start;
     open_ext[nopen].end = end;
-    open_ext[nopen].owner = psyco_owner;
+    open_ext[nopen].piece = le_current_piece;
+    open_ext[nopen].jump = open_ext[nopen].jump_end = NULL;
     open_ext[nopen].records = end;
     nopen++;
     *limit = end - GUARANTEED_MINIMUM - RECORDS_ROOM;
@@ -422,9 +440,15 @@ psyco_code_close(code_t *code)
                     (nopen - i - 1) * sizeof(open_extent_t));
             nopen--;
             /* nothing written: a jump to a new extent at the last END_CODE
-               left this one empty, and an empty extent kept by its owner
-               would be freed again inside free memory */
+               left this one empty, and an empty extent kept by its piece
+               would be freed again inside free memory. The jump in follows
+               code that ends in a jump or return, so it never runs: it goes,
+               lest it lead into the next code to take this memory. */
             if (code == x.start) {
+                if (x.jump != NULL) {
+                    le_reloc_forget(0, x.jump, x.jump_end);
+                    memset(x.jump, 0xCC, x.jump_end - x.jump); /* INT 3 */
+                }
                 free_insert(x.start, x.end);
                 return;
             }
@@ -438,13 +462,13 @@ psyco_code_close(code_t *code)
             psyco_stat_code_bytes += code - x.start;
 #endif
             if (x.records - code < EXTENT_MIN) {
-                owner_add_extent(x.owner, x.start, x.end); /* full */
+                piece_add_extent(x.piece, x.start, x.end); /* full */
                 return;
             }
             free_insert(code, x.records);
-            owner_add_extent(x.owner, x.start, code);
+            piece_add_extent(x.piece, x.start, code);
             if (x.records < x.end)
-                owner_add_extent(x.owner, x.records, x.end);
+                piece_add_extent(x.piece, x.records, x.end);
             return;
         }
     }
@@ -455,13 +479,17 @@ DEFINEFN void
 psyco_code_continue(code_t **pcode, code_t **plimit)
 {
     code_t *code = *pcode;
-    code_t *next;
+    code_t *next, *jump = code;
+    open_extent_t *x;
     if (code - *plimit > GUARANTEED_MINIMUM - MAXIMUM_SIZE_OF_FAR_JUMP)
         Py_FatalError("psyco: code buffer overflowing");
     next = open_extent(plimit);
+    x = &open_ext[nopen - 1];
     le_trace_begin_simple_code(code);
     JUMP_TO(next);
     le_trace_end_simple_code(code);
+    x->jump = jump;
+    x->jump_end = code;
     psyco_code_close(code);
     *pcode = insn_code_label(next);
 }
@@ -497,24 +525,24 @@ psyco_code_take(size_t n)
         n = end - start;
     else
         free_insert(start + n, end);
-    owner_add_extent(psyco_owner, start, start + n);
+    piece_add_extent(le_current_piece, start, start + n);
     return start;
 }
 
 #if ALL_CHECKS
 /*** Moving the code a compile made ***/
 
-/* The pieces of owned code the outermost compile running made, with where
-   each went ('to', the same if it stayed), and the relocations noted
-   meanwhile (psyco.h). A piece moves by a multiple of 16 bytes, so that
+/* The runs of code the outermost compile running made, each in a piece,
+   with where each went ('to', the same if it stayed), and the relocations
+   noted meanwhile (psyco.h). A run moves by a multiple of 16 bytes, so that
    its alignment stays, within its region, so that what it reached stays
    in reach (moved_room). One with no room there, or whose RIP-relative
    data would be out of reach, stays. The old copy is filled with INT 3, so
    that a jump or call to it traps, and freed when the next compile ends. */
-/* bytes moved, bytes that stayed, relocations the owners keep */
+/* bytes moved, bytes that stayed, relocations the pieces keep */
 DEFINEVAR long psyco_stat_code_moved[3] = {0, 0, 0};
 typedef struct {
-    le_owner_t *owner; /* NULL: its owner died */
+    le_piece_t *piece; /* NULL: given back unused */
     code_t *start, *end, *to;
     int gap; /* bytes before 'to' that go with it */
 } made_t;
@@ -537,13 +565,13 @@ struct le_reloc_s {
 };
 
 static void
-made_add(le_owner_t *o, code_t *start, code_t *end)
+made_add(le_piece_t *o, code_t *start, code_t *end)
 {
     if (le_compile_depth == 0 || start == end)
         return;
     if (le_grow(&made, &madecap, nmade + 1, 16, sizeof *made) < 0)
         return; /* stays where it is */
-    made[nmade].owner = o;
+    made[nmade].piece = o;
     made[nmade].start = start;
     made[nmade].end = end;
     made[nmade].to = start;
@@ -551,35 +579,19 @@ made_add(le_owner_t *o, code_t *start, code_t *end)
     nmade++;
 }
 
-static bool
-in_owner(const le_owner_t *o, code_t *p)
-{
-    void **b;
-    int k;
-    for (k = 0; k < o->nextents; k++)
-        if (o->extents[k].start <= p && p < o->extents[k].end)
-            return true;
-    for (b = o->blocks; b != NULL; b = *b)
-        if ((code_t *)(b + 2) <= p && p < (code_t *)(b + 2) + (size_t)b[1])
-            return true;
-    return false;
-}
-
-/* 'o' died, and what it held ('dead''s code and records) is about to be
-   freed: its pieces stay, and the notes in what it held are dropped, since
-   that memory may be anything's by the time the compile ends */
+/* [start, end), at the end of a run 'o' made, was given back unused */
 static void
-made_forget(le_owner_t *o, const le_owner_t *dead)
+made_cut(le_piece_t *o, code_t *start, code_t *end)
 {
-    long i;
+    int i;
     for (i = 0; i < nmade; i++)
-        if (made[i].owner == o)
-            made[i].owner = NULL;
-    if (le_compile_depth == 0)
-        return;
-    for (i = 0; i < nnotes; i++)
-        if (notes[i].at != NULL && in_owner(dead, notes[i].at))
-            notes[i].at = NULL;
+        if (made[i].piece == o && made[i].start <= start &&
+            start < made[i].end) {
+            made[i].end = start;
+            if (made[i].end == made[i].start)
+                made[i].piece = NULL;
+            return;
+        }
 }
 
 DEFINEFN void
@@ -641,7 +653,7 @@ made_find(code_t *p)
         else
             hi = mid;
     }
-    if (lo < nmade && made[lo].start <= p && made[lo].owner != NULL)
+    if (lo < nmade && made[lo].start <= p && made[lo].piece != NULL)
         return &made[lo];
     return NULL;
 }
@@ -769,6 +781,7 @@ le_patch_check(void *at, size_t size)
 {
     code_t *p = (code_t *)at;
     int k;
+    edges_changed = true;
     if (!in_regions(p) || !in_regions(p + size - 1))
         Py_FatalError("psyco: patching outside code");
     for (k = 0; k < nold; k++)
@@ -875,7 +888,7 @@ note_check(const note_t *x)
 }
 
 static void
-piece_stay(made_t *m)
+made_stay(made_t *m)
 {
     if (m->to != m->start) {
         free_insert(m->to - m->gap, m->to + (m->end - m->start));
@@ -887,7 +900,7 @@ piece_stay(made_t *m)
 /* the extent of 'o' holding [start, end) is now at 'to', with the 'gap'
    bytes before it */
 static void
-owner_extent_moved(le_owner_t *o, code_t *start, code_t *end, code_t *to,
+piece_extent_moved(le_piece_t *o, code_t *start, code_t *end, code_t *to,
                    int gap)
 {
     int k;
@@ -908,11 +921,11 @@ owner_extent_moved(le_owner_t *o, code_t *start, code_t *end, code_t *to,
             return;
         }
     }
-    Py_FatalError("psyco: moved code not in its owner's extents");
+    Py_FatalError("psyco: moved code not in its piece's extents");
 }
 
 static void
-owner_add_reloc(le_owner_t *o, code_t *at, int kind, int end)
+piece_add_reloc(le_piece_t *o, code_t *at, int kind, int end)
 {
     if (le_grow(&o->relocs, &o->relocscap, o->nrelocs + 1, 16,
                 sizeof *o->relocs) < 0)
@@ -940,15 +953,15 @@ psyco_code_move_made(void)
     /* the last note at each place; a jump or distance no longer as noted
        was overwritten, and a place outside executable memory is a scratch
        copy */
-    /* the pieces of owners still alive, which do not overlap */
+    /* the runs still held, which do not overlap */
     for (k = j = 0; k < nmade; k++)
-        if (made[k].owner != NULL)
+        if (made[k].piece != NULL)
             made[j++] = made[k];
     nmade = (int)j;
     qsort(made, nmade, sizeof(made_t), made_cmp);
     for (k = 1; k < nmade; k++)
         if (made[k - 1].end > made[k].start)
-            Py_FatalError("psyco: pieces of code made overlap");
+            Py_FatalError("psyco: runs of code made overlap");
     qsort(notes, nnotes, sizeof(note_t), note_cmp);
     for (i = j = 0; i < nnotes; i++) {
         note_t *x = &notes[i];
@@ -988,7 +1001,7 @@ psyco_code_move_made(void)
     for (k = 0; k < nmade; k++) {
         made_t *m = &made[k];
         size_t size = m->end - m->start;
-        if (m->owner != NULL)
+        if (m->piece != NULL)
             m->to = moved_room(m->start, size, &m->gap);
     }
     /* each distance must still reach */
@@ -1004,25 +1017,25 @@ psyco_code_move_made(void)
             if (!FITS_IN_32BITS(moved(t) - (at + x->end))) {
                 made_t *a = made_find(x->at), *b = made_find(t);
                 if (a != NULL && a->to != a->start)
-                    piece_stay(a), again = true;
+                    made_stay(a), again = true;
                 if (b != NULL && b->to != b->start)
-                    piece_stay(b), again = true;
+                    made_stay(b), again = true;
             }
         }
     } while (again);
-    /* room in the owners' extents: a piece may split one in three */
+    /* room in the pieces' extents: a run may split one in three */
     for (k = 0; k < nmade; k++) {
         made_t *m = &made[k];
-        le_owner_t *o = m->owner;
+        le_piece_t *o = m->piece;
         int need = o == NULL ? 0 : o->nextents, l;
         if (m->to == m->start)
             continue;
         for (l = 0; l < nmade; l++)
-            if (made[l].owner == o && made[l].to != made[l].start)
+            if (made[l].piece == o && made[l].to != made[l].start)
                 need += 2;
         if (le_grow(&o->extents, &o->extentscap, need, need,
                     sizeof *o->extents) < 0)
-            piece_stay(m);
+            made_stay(m);
     }
     ncopies = 0;
     for (k = 0; k < nmade; k++)
@@ -1081,18 +1094,18 @@ psyco_code_move_made(void)
             }
         }
         if (m != NULL)
-            owner_add_reloc(m->owner, at, x->kind, x->end);
+            piece_add_reloc(m->piece, at, x->kind, x->end);
     }
     for (k = 0; k < nmade; k++) {
         made_t *m = &made[k];
         if (m->to == m->start) {
-            if (m->owner != NULL)
+            if (m->piece != NULL)
                 psyco_stat_code_moved[1] += m->end - m->start;
             continue;
         }
         LE_STAT(psyco_stat_code_moved[0] += m->end - m->start);
-        owner_extent_moved(m->owner, m->start, m->end, m->to, m->gap);
-        LE_STAT(psyco_stat_code_bytes_live += m->gap);
+        piece_extent_moved(m->piece, m->start, m->end, m->to, m->gap);
+        le_code_bytes_live += m->gap;
         memset(m->start, 0xCC, m->end - m->start); /* INT 3 */
         old_add(m->start, m->end);
     }
@@ -1105,24 +1118,52 @@ psyco_code_move_made(void)
 }
 #endif
 
-/*** Owners ***/
+/*** Pieces ***/
 
-DEFINEVAR le_owner_t *psyco_owner = NULL;
+DEFINEVAR le_piece_t *le_current_piece = NULL;
 #if ALL_CHECKS
-DEFINEVAR long psyco_stat_code_bytes_live = 0;
 DEFINEVAR long psyco_stat_kept_for_good = 0;
+DEFINEVAR long le_stat_pieces_made = 0;
 #endif
+DEFINEVAR long le_code_bytes_live = 0;
+DEFINEVAR long le_pieces_live = 0;
 
-DEFINEFN le_owner_t *
-psyco_code_owner(PyCodeObject *co)
+/* every piece, newest first */
+static le_piece_t *all_pieces = NULL;
+
+/* the pieces whose compile runs, innermost last */
+static le_piece_t **open_pieces = NULL;
+static int nopen_pieces = 0, open_piecescap = 0;
+
+static void
+x_list_add(le_code_extra_t *x, le_piece_t *p)
 {
-    le_code_extra_t *x = le_code_extra(co);
-    return x == NULL ? NULL : &x->owner;
+    p->x = x;
+    p->x_prev = NULL;
+    p->x_next = x->pieces;
+    if (x->pieces != NULL)
+        x->pieces->x_prev = p;
+    x->pieces = p;
+}
+
+static void
+x_list_remove(le_piece_t *p)
+{
+    if (p->x == NULL)
+        return;
+    if (p->x_prev != NULL)
+        p->x_prev->x_next = p->x_next;
+    else
+        p->x->pieces = p->x_next;
+    if (p->x_next != NULL)
+        p->x_next->x_prev = p->x_prev;
+    p->x = NULL;
+    p->x_next = p->x_prev = NULL;
 }
 
 /* open addressing on the address; a hole is NULL */
 static size_t
-pin_slot(le_owner_t *o, PyObject *p)
+pin_slot(le_piece_t *o, PyObject *p)
 {
     size_t i = ((size_t)p >> 4) & o->pinmask;
     while (o->pins[i] != NULL && o->pins[i] != p) i = (i + 1) & o->pinmask;
@@ -1131,7 +1172,7 @@ pin_slot(le_owner_t *o, PyObject *p)
 
 /* false, with the table unchanged, if there is no memory */
 static bool
-pins_grow(le_owner_t *o)
+pins_grow(le_piece_t *o)
 {
     size_t i, n = o->pins == NULL ? 0 : o->pinmask + 1;
     PyObject **old = o->pins;
@@ -1148,47 +1189,61 @@ pins_grow(le_owner_t *o)
     return true;
 }
 
-DEFINEFN void
-psyco_owner_keep(PyObject *p)
+static bool
+piece_holds(le_piece_t *o, PyObject *p)
 {
-    le_owner_t *o = psyco_owner;
+    return o->pins != NULL && o->pins[pin_slot(o, p)] == p;
+}
+
+/* 'o' takes the reference 'p'; false if it holds it already, the
+   reference then dropped */
+static bool
+piece_keep(le_piece_t *o, PyObject *p)
+{
     size_t i;
-    if (p == NULL)
-        return;
-    if (o == NULL) {
-        LE_STAT(psyco_stat_kept_for_good++);
-        return;
-    }
     if ((o->pins == NULL || 2 * (o->npins + 1) > o->pinmask + 1) &&
         !pins_grow(o))
         OUT_OF_MEMORY();
     i = pin_slot(o, p);
     if (o->pins[i] == p) {
         Py_DECREF(p); /* it holds another */
-        return;
+        return false;
     }
     o->pins[i] = p;
-    if (o->npins++ == 0 && o->parent == NULL)
-        psyco_owner_track(
-            (le_code_extra_t *)((char *)o - offsetof(le_code_extra_t, owner)));
+    o->npins++;
+    if (o->x != NULL)
+        le_records_track(o->x);
+    return true;
 }
 
 DEFINEFN void
-psyco_owner_pin(PyObject *p)
+le_piece_keep(PyObject *p)
+{
+    if (p == NULL)
+        return;
+    if (le_current_piece == NULL) {
+        LE_STAT(psyco_stat_kept_for_good++);
+        return;
+    }
+    piece_keep(le_current_piece, p);
+}
+
+DEFINEFN void
+le_piece_pin(PyObject *p)
 {
     Py_XINCREF(p);
-    psyco_owner_keep(p);
+    le_piece_keep(p);
 }
 
 /* each block is a list link, its size in checked builds, then the record
  */
 #define BLOCK_HEAD (ALL_CHECKS ? 2 : 1)
 DEFINEFN void *
-psyco_owner_alloc(size_t size)
+le_piece_alloc(size_t size)
 {
-    le_owner_t *o = psyco_owner;
+    le_piece_t *o = le_current_piece;
     void **p = PyMem_Malloc(BLOCK_HEAD * sizeof(void *) + size);
-    if (p == NULL || LE_FAIL(LE_FAIL_OWNER))
+    if (p == NULL || LE_FAIL(LE_FAIL_PIECE))
         OUT_OF_MEMORY();
     memset(p + BLOCK_HEAD, 0, size);
 #if ALL_CHECKS
@@ -1201,29 +1256,172 @@ psyco_owner_alloc(size_t size)
     return p + BLOCK_HEAD;
 }
 
-static void
-codebuf_unlist(CodeBufferObject *b);
-#if ALL_CHECKS
-static void
-made_forget(le_owner_t *o, const le_owner_t *dead);
-#endif
-static void
-amap_remove(le_addrmap_t *m, void *key);
-
-static le_owner_t *
-owner_root(le_owner_t *o)
+static le_edge_t *
+edge_find(le_piece_t *from, le_piece_t *to, int is_case)
 {
-    while (o->parent != NULL) o = o->parent;
-    return o;
+    int i;
+    for (i = from->nedges; i--;)
+        if (from->edges[i].to == to && from->edges[i].is_case == is_case)
+            return &from->edges[i];
+    return NULL;
 }
 
-/* the groups' blocks: block -> group (psyco_owner_depend) */
-static le_addrmap_t group_blocks;
+DEFINEFN void
+le_edge_add(le_piece_t *from, le_piece_t *to, int is_case)
+{
+    le_edge_t *e;
+    if (from == NULL || to == NULL || from == to)
+        return;
+    to->nin++;
+    if ((e = edge_find(from, to, is_case)) != NULL) {
+        e->n++;
+        return;
+    }
+    if (le_grow(&from->edges, &from->edgescap, from->nedges + 1, 2,
+                sizeof *from->edges) < 0)
+        OUT_OF_MEMORY();
+    e = &from->edges[from->nedges++];
+    e->to = to;
+    e->n = 1;
+    e->is_case = is_case;
+    e->unused = 0;
+}
+
+DEFINEFN void
+le_edge_drop(le_piece_t *from, le_piece_t *to, int is_case)
+{
+    le_edge_t *e;
+    if (from == NULL || to == NULL || from == to ||
+        (e = edge_find(from, to, is_case)) == NULL)
+        return;
+    to->nin--;
+    if (--e->n == 0)
+        *e = from->edges[--from->nedges];
+}
+
+DEFINEFN void
+le_piece_depend(CodeBufferObject *b)
+{
+    le_edge_add(le_current_piece, b->piece, 0);
+}
+
+static void
+piece_add_key(le_piece_t *p, PyObject *key)
+{
+    int i;
+    for (i = 0; i < p->nkeys; i++)
+        if (p->keys[i] == key)
+            return;
+    if (PyMem_Resize(p->keys, PyObject *, p->nkeys + 1) == NULL)
+        OUT_OF_MEMORY();
+    Py_INCREF(key);
+    piece_keep(p, key);
+    p->keys[p->nkeys++] = key;
+    scan_count_one();
+}
+
+static le_piece_t *
+piece_begin(le_code_extra_t *x, le_piece_t *from)
+{
+    le_piece_t *p = PyMem_Calloc(1, sizeof(le_piece_t));
+    int i;
+    if (p == NULL || le_grow(&open_pieces, &open_piecescap, nopen_pieces + 1,
+                             8, sizeof *open_pieces) < 0) {
+        PyMem_Free(p);
+        OUT_OF_MEMORY();
+    }
+    p->all_next = all_pieces;
+    if (all_pieces != NULL)
+        all_pieces->all_prev = p;
+    all_pieces = p;
+    if (x != NULL)
+        x_list_add(x, p);
+    p->open = 1;
+    open_pieces[nopen_pieces++] = p;
+    le_pieces_live++;
+    LE_STAT(le_stat_pieces_made++);
+    if (from != NULL) {
+        p->from = from;
+        le_edge_add(from, p, 0);
+        le_edge_add(p, from, 0);
+        for (i = 0; i < from->nkeys; i++) piece_add_key(p, from->keys[i]);
+    }
+    return p;
+}
+
+DEFINEFN le_piece_t *
+le_piece_begin(le_code_extra_t *x, le_piece_t *from)
+{
+    le_compile_guard_t g;
+    le_piece_t *volatile p = NULL;
+    if (psyco_compile_guard != NULL || from == NULL)
+        return piece_begin(x, from);
+    /* begun before its compile: kept out of tracemalloc as the compile's
+       allocations are; with no compile to give up, the code goes in
+       'from' */
+    le_untraced_begin();
+    psyco_guard_push(&g);
+    if (sigsetjmp(g.env, 0) == 0)
+        p = piece_begin(x, from);
+    psyco_guard_pop(&g);
+    le_untraced_end();
+    return p != NULL ? p : from;
+}
+
+DEFINEFN int
+le_pieces_open_count(void)
+{
+    return nopen_pieces;
+}
+
+static void
+piece_free(le_piece_t *p, le_piece_t *pins_to);
+static void
+piece_drop_edges(le_piece_t *p);
+static void
+piece_give_back(le_piece_t *p, code_t *start, code_t *end);
+
+/* 'p''s compile ended: the unused ends of its stub and constant chunks go
+   back, and a piece that holds nothing goes */
+static void
+piece_end(le_piece_t *p)
+{
+    p->open = 0;
+    if (p->stub_pool != NULL && p->stub_pool < p->stub_pool_end)
+        piece_give_back(p, p->stub_pool, p->stub_pool_end);
+    p->stub_pool = p->stub_pool_end = NULL;
+    p->stub_chunk = 0;
+    if (p->consts != NULL && p->consts < p->consts_end)
+        piece_give_back(p, p->consts, p->consts_end);
+    psyco_const_forget(p);
+    p->consts = p->consts_end = NULL;
+    p->const_chunk = 0;
+    if (p->nextents == 0 && p->nbufs == 0 && p->blocks == NULL &&
+        p->nreleases == 0 && p->nnotes == 0 && p->npins == (size_t)p->nkeys &&
+        p->nin == (p->from != NULL) && p->nedges == (p->from != NULL)) {
+        if (p->from != NULL)
+            le_edge_drop(p->from, p, 0);
+        piece_drop_edges(p);
+        piece_free(p, NULL);
+    }
+}
+
+DEFINEFN void
+le_pieces_end(int count)
+{
+    bool outside = le_compile_depth == 0 && nopen_pieces > count;
+    /* ended after their compile: kept out of tracemalloc as it was */
+    if (outside)
+        le_untraced_begin();
+    while (nopen_pieces > count) piece_end(open_pieces[--nopen_pieces]);
+    if (outside)
+        le_untraced_end();
+}
 
 /* moves the references 'from' holds into 'to'; those 'to' has no room for
    are kept for good, so that freeing never fails */
 static void
-pins_take(le_owner_t *to, le_owner_t *from)
+pins_take(le_piece_t *to, le_piece_t *from)
 {
     size_t j, i;
     for (j = 0; from->pins != NULL && j <= from->pinmask; j++) {
@@ -1251,7 +1449,7 @@ pins_take(le_owner_t *to, le_owner_t *from)
 }
 
 static void
-pins_drop(le_owner_t *o)
+pins_drop(le_piece_t *o)
 {
     PyObject **pins = o->pins;
     size_t j, mask = o->pinmask;
@@ -1263,88 +1461,201 @@ pins_drop(le_owner_t *o)
     }
 }
 
-/* releases everything 'o' holds but its references, which it keeps: a
-   dealloc may run any code, so they are dropped last. A block listed in
-   'mergepoints' stays listed, since the report dies with it. */
 static void
-owner_free(le_owner_t *o, co_report_t *mergepoints, PyObject *entry_point)
+codebuf_unlist(CodeBufferObject *b);
+static void
+free_code(code_t *s, code_t *e);
+#if ALL_CHECKS
+DEFINEVAR long le_stat_marks[5];
+#endif
+
+/* the edges from 'p' go, before it or the pieces they reach are freed */
+static void
+piece_drop_edges(le_piece_t *p)
 {
-    le_owner_t dead;
     int i;
-    LE_OWNER_ENTER(o);
-    /* a block compiled in an inlined frame is listed at the callee's join
-       point; the callee is held until here (psyfunc.c) */
-    for (i = 0; i < o->nbufs; i++) {
-        CodeBufferObject *b = o->bufs[i];
-        if (o->parent != NULL)
-            amap_remove(&group_blocks, b);
-        if (b->ge != NULL && !psyco_ge_in_report(mergepoints, b->ge))
-            codebuf_unlist(b);
-    }
-    /* what the records, buffers and snapshots release comes back here */
-    psyco_owner_release_records(o);
-    psyco_const_forget(o);
-    Py_XDECREF(entry_point);
-    for (i = 0; i < o->nbufs; i++) Py_DECREF(o->bufs[i]);
-    LE_OWNER_LEAVE();
-    dead = *o;
-    memset(o, 0, sizeof(*o));
-    o->pins = dead.pins;
-    o->npins = dead.npins;
-    o->pinmask = dead.pinmask;
-    for (i = 0; i < dead.nextents; i++) {
-        code_t *s = dead.extents[i].start, *e = dead.extents[i].end;
-#if ALL_CHECKS
-        memset(s, 0xCC, e - s); /* INT 3: a stale jump traps */
-#endif
-        LE_STAT(psyco_stat_code_bytes_live -= e - s);
-        if (free_insert(s, e))
-            free_release_pages(s, e);
-    }
-#if ALL_CHECKS
-    made_forget(o, &dead);
-    PyMem_Free(dead.relocs);
-#endif
-    PyMem_Free(dead.extents);
-    PyMem_Free(dead.bufs);
-    psyco_release_notes(dead.notes, dead.nnotes);
-    PyMem_Free(dead.notes);
-    while (dead.blocks != NULL) {
-        void *next = *(void **)dead.blocks;
-        PyMem_Free(dead.blocks);
-        dead.blocks = next;
-    }
+    for (i = 0; i < p->nedges; i++) p->edges[i].to->nin -= p->edges[i].n;
+    p->nedges = 0;
 }
 
-/* frees 'g', its references moved into 'pins_to'; 'forget': its site
-   lives on */
+/* frees 'p' with everything it holds (its edges dropped first); its references
+   go into 'pins_to', or are dropped last if that is NULL, as a dealloc may run
+   any code. No other piece that lives has an edge to it, and no compile runs.
+ */
 static void
-group_free(le_group_t *g, co_report_t *mergepoints, le_owner_t *pins_to,
-           bool forget)
+piece_free(le_piece_t *p, le_piece_t *pins_to)
 {
-    if (forget && g->site != NULL)
-        psyco_promotion_forget(g->site, (long)g->key);
-    owner_free(&g->owner, mergepoints, NULL);
-    pins_take(pins_to, &g->owner);
-    PyMem_Free(g->deps);
-    le_owners_counted--;
-    LE_STAT(psyco_stat_groups_freed++);
-    PyMem_Free(g);
+    le_piece_t *was = le_current_piece;
+    int i;
+#if ALL_CHECKS
+    edges_changed = true;
+#endif
+    le_current_piece = p;
+    for (i = 0; i < p->nbufs; i++)
+        if (p->bufs[i]->ge != NULL)
+            codebuf_unlist(p->bufs[i]);
+    /* what the records, buffers and snapshots release comes back here */
+    psyco_piece_release_records(p);
+    psyco_const_forget(p);
+    for (i = 0; i < p->nbufs; i++) {
+        p->bufs[i]->piece = NULL;
+        Py_DECREF(p->bufs[i]);
+    }
+    le_current_piece = was;
+    for (i = 0; i < p->nextents; i++) {
+        LE_STAT(le_stat_marks[2] += p->extents[i].end - p->extents[i].start);
+        free_code(p->extents[i].start, p->extents[i].end);
+    }
+    LE_STAT(le_stat_marks[1]++);
+    x_list_remove(p);
+    if (p->all_prev != NULL)
+        p->all_prev->all_next = p->all_next;
+    else
+        all_pieces = p->all_next;
+    if (p->all_next != NULL)
+        p->all_next->all_prev = p->all_prev;
+    le_pieces_live--;
+#if ALL_CHECKS
+    PyMem_Free(p->relocs);
+#endif
+    PyMem_Free(p->extents);
+    PyMem_Free(p->bufs);
+    PyMem_Free(p->edges);
+    PyMem_Free(p->touches);
+    PyMem_Free(p->keys);
+    psyco_release_notes(p->notes, p->nnotes);
+    PyMem_Free(p->notes);
+    while (p->blocks != NULL) {
+        void *next = *(void **)p->blocks;
+        PyMem_Free(p->blocks);
+        p->blocks = next;
+    }
+    if (pins_to != NULL)
+        pins_take(pins_to, p);
+    else
+        pins_drop(p);
+    PyMem_Free(p);
 }
 
 DEFINEFN void
-psyco_owner_release(le_owner_t *o, co_report_t *mergepoints,
-                    PyObject *entry_point)
+le_pieces_unroot(le_code_extra_t *x)
 {
-    /* its groups first, the newest first, so that a group is freed
-       before the group its site is in; their sites go too */
-    while (o->groups != NULL) {
-        le_group_t *g = o->groups;
-        o->groups = g->next;
-        group_free(g, mergepoints, o, false);
+    le_piece_t *p;
+    for (p = x->pieces; p != NULL; p = p->x_next) p->entry = 0;
+}
+
+/* where freed pieces' references go while a mark runs, dropped at its end
+ */
+static le_piece_t *pins_sink = NULL;
+
+DEFINEFN void
+le_pieces_release(le_code_extra_t *x)
+{
+    le_piece_t *p, *next, dropped;
+    int i;
+    bool any;
+    /* a compile may be using what they hold: the mark frees them */
+    if (le_compile_depth != 0 || x->pieces == NULL) {
+        while (x->pieces != NULL) {
+            x->pieces->entry = 0;
+            x_list_remove(x->pieces);
+        }
+        return;
     }
-    owner_free(o, mergepoints, entry_point);
-    pins_drop(o); /* last, since a dealloc may run any code */
+    /* No frame runs its code (a frame holds its code object), and code that
+       calls or inlines it holds it too, so only its own pieces and pieces
+       no root reaches have edges to them. Those with an edge from another
+       piece, and what they reach, stay. */
+    for (p = x->pieces; p != NULL; p = p->x_next) {
+        p->marked = 0;
+        p->nin_left = p->nin;
+    }
+    for (p = x->pieces; p != NULL; p = p->x_next)
+        for (i = 0; i < p->nedges; i++)
+            if (p->edges[i].to->x == x)
+                p->edges[i].to->nin_left -= p->edges[i].n;
+    do {
+        any = false;
+        for (p = x->pieces; p != NULL; p = p->x_next)
+            if (!p->marked && p->nin_left > 0) {
+                p->marked = 1;
+                any = true;
+                for (i = 0; i < p->nedges; i++)
+                    if (p->edges[i].to->x == x)
+                        p->edges[i].to->nin_left = 1;
+            }
+    } while (any);
+    memset(&dropped, 0, sizeof(dropped));
+    for (p = x->pieces; p != NULL; p = next) {
+        next = p->x_next;
+        p->entry = 0;
+        if (p->marked) {
+            p->marked = 0;
+            x_list_remove(p);
+        }
+    }
+    /* the rest goes; its references last */
+    for (p = x->pieces; p != NULL; p = p->x_next) piece_drop_edges(p);
+    while (x->pieces != NULL)
+        piece_free(x->pieces, pins_sink != NULL ? pins_sink : &dropped);
+    pins_drop(&dropped);
+}
+
+#if ALL_CHECKS
+/* 'p' is in one of 'o''s extents */
+static bool
+piece_holds_code(le_piece_t *o, code_t *p)
+{
+    int k;
+    for (k = 0; k < o->nextents; k++)
+        if (o->extents[k].start <= p && p < o->extents[k].end)
+            return true;
+    return false;
+}
+#endif
+
+static void
+free_code(code_t *s, code_t *e)
+{
+#if ALL_CHECKS
+    memset(s, 0xCC, e - s); /* INT 3: a stale jump traps */
+#endif
+    le_code_bytes_live -= e - s;
+    if (free_insert(s, e))
+        free_release_pages(s, e);
+}
+
+/* less than this left unused at the end of a chunk stays with its piece,
+   so that the free list doesn't fill with holes too small to use */
+#define GIVE_BACK_MIN 64
+
+/* [start, end), in one of 'p''s extents and never written, goes back */
+static void
+piece_give_back(le_piece_t *p, code_t *start, code_t *end)
+{
+    int k;
+    if (end - start < GIVE_BACK_MIN)
+        return;
+    for (k = 0; k < p->nextents; k++) {
+        code_t *xstart = p->extents[k].start, *xend = p->extents[k].end;
+        if (xstart <= start && end <= xend) {
+            if (end < xend) {
+                if (le_grow(&p->extents, &p->extentscap, p->nextents + 1, 2,
+                            sizeof *p->extents) < 0)
+                    return;
+                p->extents[p->nextents].start = end;
+                p->extents[p->nextents++].end = xend;
+            }
+            if (xstart < start)
+                p->extents[k].end = start;
+            else
+                p->extents[k] = p->extents[--p->nextents];
+            made_cut(p, start, end);
+            le_code_bytes_live -= end - start;
+            free_insert(start, end);
+            return;
+        }
+    }
 }
 
 /*** Records per address ***/
@@ -1439,8 +1750,8 @@ typedef struct {
     PyObject *value;
 } record_t;
 
-/* a GC type for its tp_traverse, which the owner scan follows; never
-   tracked, since only owners hold records */
+/* a GC type for its tp_traverse, which the scan follows; never tracked,
+   since only pieces hold records */
 static void
 record_dealloc(record_t *r)
 {
@@ -1469,7 +1780,7 @@ psyco_record(le_addrmap_t *map, void *key)
 {
     record_t *r = amap_get(map, key);
     if (r != NULL) {
-        psyco_owner_pin((PyObject *)r);
+        le_piece_pin((PyObject *)r);
         return &r->value;
     }
     if (amap_reserve(map) < 0)
@@ -1481,72 +1792,151 @@ psyco_record(le_addrmap_t *map, void *key)
     r->key = key;
     r->value = NULL;
     amap_put(map, key, r);
-    psyco_owner_keep((PyObject *)r);
+    le_piece_keep((PyObject *)r);
     return &r->value;
 }
 
-/*** Cycles through code objects ***/
+DEFINEFN PyObject *
+psyco_record_find(le_addrmap_t *map, void *key)
+{
+    record_t *r = amap_get(map, key);
+    return r != NULL ? r->value : NULL;
+}
 
-/* Code objects aren't tracked by CPython's GC, so it can't see that an
-   owner's references belong to its code object: a cycle through one, such
-   as a function whose code holds a cached global that leads back to it
-   (an exec'd namespace, a namedtuple class), looks alive for good. This
-   scan finds such owners by trial deletion over what owners reach. Each
-   object reached (one with a tp_traverse, or a code object with a record,
-   its references being its owner's set) has the references the others
-   hold subtracted from its count; one with a reference left is held from
-   elsewhere, so it and all it reaches are alive. A code object not found
-   alive that way is garbage: no frame runs it (a frame holds its code), no
+/*** Finding what code is garbage, and freeing it ***/
+
+/* One way of freeing code: mark the pieces the roots reach through edges,
+   and free the rest. The roots are the entry pieces of every code object
+   that is alive and warm, every piece a frame runs in (found_return), found
+   by the walk of every thread's stack, every piece a paused generator
+   goes on in (found_paused), and every piece of a code object a paused
+   generator runs that can't be placed. So what
+   drops a root or an edge is all that differs between the ways code
+   becomes garbage:
+   - a code object dies: its pieces no other piece reaches go at once
+     (le_pieces_release), the rest belong to no code object;
+   - a code object goes cold: not entered through the hook
+     (eval_hook.c:le_code_to_run, face_step) nor found running for its
+     limit of full collections, it is compiled afresh at its next call
+     and its entry pieces are no longer roots, though warm callers' edges
+     still keep what they call. The limit starts at COLD_MIN and doubles
+     each time, so code that keeps coming back is freed less often;
+   - a promoted value dies: its site forgets it, dropping the case's edge.
+
+   Code objects aren't tracked by CPython's GC, so it can't see that the
+   references compiled code holds belong to its code object: a cycle
+   through one, such as a function whose code holds a cached global that
+   leads back to it (an exec'd namespace, a namedtuple class), looks alive
+   for good. The scan finds those code objects, and the promoted values
+   that died, by trial deletion over what pieces reach. Each object reached
+   (one with a tp_traverse, a code object with a record, whose references
+   are its pieces that weren't compiled for a promoted value, or a piece,
+   whose references are what it holds and its edges other than a case's)
+   has the references the others hold subtracted from its count; one with
+   a reference left is held from elsewhere, so it and all it reaches are
+   alive, as is every piece a frame runs in. A code object not found alive
+   that way is garbage: no frame runs it (a frame holds its code), and no
    live caller's code jumps into it (a caller holds what it calls or
-   inlines), and every reference its code relies on is in its owner's set
-   (constants, sk_new; records, psyco_record). Its record is taken off it
-   and freed with its owner, so that a finaliser calling it compiles it
-   again; CPython's GC then frees the rest of the cycle. What the scan
-   doesn't follow (module objects and their dicts, where it stops to stay
-   small, or a reference held outside an owner's set) only makes more look
-   alive.
-   Records are counted when their owner first holds a reference
-   (psyco_owner_keep): one that holds none can't keep anything alive. Once
-   half as many have been counted since the last scan as there are (and at
-   least 512, more than a short program makes), the scan is asked for as
-   a pending call (Py_AddPendingCall), so it runs between bytecodes, in the
-   main interpreter and never during a compile; its cost per record stays
-   the same and dead records are at most about half the live. It also runs
-   at a full collection (gc.collect()) if a record was counted since the
-   last: a gc.callbacks entry, listed only once the program has imported
-   gc (as any program calling gc.collect() has), and only while there are
-   such records, acts on generation 2 only. Importing gc for it would run
-   importlib's Python code, which LeJIT compiles, in every program.
-   A group (codemanager.h) is a node too, held by nothing; one of a dead
-   code object dies with it. Otherwise it is alive if an alive group
-   (of any code object) depends on it or is under it, if code that is no
-   group's jumps into it, if a frame runs in its code on any thread, or may
-   (frames.c:psyco_frames_running, mark_running), or if every key from it up to
-   its code object is alive. That is decided after the rest, until no more
-   groups come alive; the dead ones of live code objects are freed, each
-   before the one its site is in, and their references dropped last.
-   Groups are counted with the records. */
+   inlines). Its record is taken off it and freed, so that a finaliser
+   calling it compiles it again; CPython's GC then frees the rest of the
+   cycle. What the scan doesn't follow (module objects and their dicts,
+   where it stops to stay small, or a reference held outside a piece) only
+   makes more look alive. A piece compiled for promoted values is alive
+   then too if its code object is and every one of those values is; those
+   that are not alive have their cases forgotten. The scan only decides;
+   the mark frees.
+
+   It all runs as a pending call (Py_AddPendingCall), between bytecodes in
+   the main interpreter and never during a compile, at each full
+   collection, told by an object of LeJIT's own that the collector tracks:
+   once it is old, only a full collection traverses it, and its traverse
+   asks for the call. Unlike a gc.callbacks entry, it costs nothing at the
+   other collections and needs no import of gc. It is asked for too once
+   the code written since the last run is at least the larger of the code
+   live after it and CODE_WRITTEN_MIN, so that code stays under about twice
+   its live size and short programs never run it for memory. The scan
+   runs only if a record or a promoted value was counted since the last
+   one: a value held by garbage is found dead only after the collection
+   that frees that garbage, so is freed a collection later than CPython
+   would, and scanning at every collection would show that each time the
+   value is promoted again. And it all runs at the start of a full
+   collection by gc.collect(), so that 'del f; gc.collect()' frees what
+   CPython would, if a record or a value was counted since the last scan:
+   a gc.callbacks entry, listed only once the program has imported gc (as
+   any program calling gc.collect() has), and only while there are such
+   records. Importing gc for it would run importlib's Python code, which
+   LeJIT compiles, in every program. Records are counted when a piece of
+   theirs first holds a reference (le_piece_keep): one that holds none
+   can't keep anything alive. */
+#define COLD_MIN 4
+#define COLD_RELEASES_MAX 20
+#define CODE_WRITTEN_MIN (8L * 1024 * 1024)
 
 #if ALL_CHECKS
-DEFINEVAR long psyco_stat_owner_scans = 0;
-DEFINEVAR long psyco_stat_owners_collected = 0;
-DEFINEVAR long psyco_stat_groups_made = 0;
-DEFINEVAR long psyco_stat_groups_freed = 0;
+DEFINEVAR long le_stat_scans[2];
 #endif
-
-DEFINEVAR long le_owners_counted = 0;
-static long extras_since_scan = 0; /* records counted since the last scan */
-#define SCAN_MIN 512               /* records counted before the first scan */
-static long scan_after = SCAN_MIN; /* more after a scan too big */
-static bool scan_asked = false;    /* the pending call is queued */
+DEFINEVAR long le_records_counted = 0;
+/* records and promoted values counted since the last scan */
+static long records_since_scan = 0;
 static PyObject *gc_callbacks = NULL, *scan_callback = NULL;
+static long code_written = 0;    /* bytes, since the last mark */
+static long code_live_after = 0; /* bytes, after the last mark */
+static bool collect_asked = false, collect_full_asked = false;
+
+/* every piece's extents, sorted, while a mark runs */
+typedef struct {
+    code_t *start, *end;
+    le_piece_t *piece;
+} piece_extent_t;
+static piece_extent_t *pindex = NULL;
+static int npindex = 0, pindexcap = 0;
+
+static int
+pindex_cmp(const void *a, const void *b)
+{
+    const piece_extent_t *x = a, *y = b;
+    return x->start < y->start ? -1 : x->start > y->start;
+}
+
+static int
+pindex_build(void)
+{
+    le_piece_t *p;
+    int k;
+    npindex = 0;
+    for (p = all_pieces; p != NULL; p = p->all_next)
+        for (k = 0; k < p->nextents; k++) {
+            if (le_grow(&pindex, &pindexcap, npindex + 1, 256,
+                        sizeof *pindex) < 0)
+                return -1;
+            pindex[npindex].start = p->extents[k].start;
+            pindex[npindex].end = p->extents[k].end;
+            pindex[npindex++].piece = p;
+        }
+    qsort(pindex, npindex, sizeof *pindex, pindex_cmp);
+    return 0;
+}
+
+/* the piece whose code is at 'p', or NULL */
+static le_piece_t *
+pindex_find(code_t *p)
+{
+    int lo = 0, hi = npindex;
+    while (lo < hi) {
+        int mid = (lo + hi) / 2;
+        if (pindex[mid].end <= p)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo < npindex && pindex[lo].start <= p ? pindex[lo].piece : NULL;
+}
 
 #define SCAN_MAX_NODES ((size_t)1 << 20)
-enum { NODE_GC, NODE_CODE, NODE_PRUNED, NODE_GROUP };
+enum { NODE_GC, NODE_CODE, NODE_PRUNED, NODE_PIECE };
 typedef struct {
-    PyObject *o; /* a group's le_group_t */
+    void *o; /* a piece's le_piece_t */
     Py_ssize_t refs;
-    size_t root; /* a group's: its code object's node */
     char kind, alive;
 } node_t;
 
@@ -1554,45 +1944,104 @@ static struct {
     node_t *nodes;
     size_t n;
     int cap;
-    le_addrmap_t index; /* object -> node number + 1 */
+    le_addrmap_t index; /* object or piece -> node number + 1 */
     size_t *stack;
     size_t nstack;
     int stackcap;
-    le_addrmap_t running; /* code objects a frame runs somewhere: -> 1 */
-    le_addrmap_t placed;  /* groups a frame runs in: -> 1 */
-    bool failed, unknown; /* unknown: which frames run is not known */
+    bool failed;
 } scan;
 
-/* every code object with a record is a node, so that one only garbage
-   reaches is found to be garbage too, whatever its owner holds */
+/* where frames run: which is not known, and the code objects run where
+   the piece is not known */
+static bool running_unknown;
+static le_addrmap_t running_codes; /* code object -> 1 */
+
+static void
+running_mark_all(PyCodeObject *co)
+{
+    le_code_extra_t *x = le_code_extra_get(co);
+    le_piece_t *p;
+    if (x == NULL)
+        return;
+    for (p = x->pieces; p != NULL; p = p->x_next) p->running = 1;
+    if (amap_get(&running_codes, co) != NULL)
+        return;
+    if (amap_reserve(&running_codes) < 0)
+        running_unknown = true;
+    else
+        amap_put(&running_codes, co, (void *)1);
+}
+
+/* the pieces that hold 'at' and the byte before it (a call at the end of
+   an extent returns to the next one) are running, and their code objects
+   not cold; false if neither is a piece */
+static bool
+running_at(code_t *at)
+{
+    le_piece_t *p[2];
+    bool any = false;
+    int k;
+    p[0] = pindex_find(at - 1);
+    p[1] = pindex_find(at);
+    for (k = 0; k < 2; k++)
+        if (p[k] != NULL) {
+            p[k]->running = 1;
+            if (p[k]->x != NULL)
+                LE_CODE_ENTERED(p[k]->x);
+            any = true;
+        }
+    return any;
+}
+
+/* A compiled frame on a thread's stack goes on at 'at', the return
+   address of the call it is in: the piece there is a root. One in no
+   piece is in code made with no compile running, which is never freed;
+   one in no code at all says the walk went wrong. */
+static int
+found_return(code_t *at, void *unused)
+{
+    return running_at(at) || psyco_in_code_regions(at) ? 0 : -1;
+}
+
+/* A paused generator goes on at 'at', in a piece, which only then is a
+   root for it; where 'at' is not known, or not found, every piece of
+   those code objects is. Code found paused is not cold. */
+static void
+found_paused(PyCodeObject **cos, int ncos, code_t *at, void *unused)
+{
+    int k;
+    for (k = 0; k < ncos; k++) {
+        le_code_extra_t *x = le_code_extra_get(cos[k]);
+        if (x != NULL)
+            x->cold = 0;
+    }
+    if (at != NULL && running_at(at))
+        return;
+    for (k = 0; k < ncos; k++) running_mark_all(cos[k]);
+}
+
+/* every code object with a record and code is a node, so that one only
+   garbage reaches is found to be garbage too */
 static bool
 has_record(PyObject *o)
 {
     return le_code_extra_get((PyCodeObject *)o) != NULL;
 }
 
-static le_owner_t *
-node_owner(size_t i)
-{
-    node_t *nd = &scan.nodes[i];
-    if (nd->kind == NODE_GROUP)
-        return &((le_group_t *)nd->o)->owner;
-    return &le_code_extra_get((PyCodeObject *)nd->o)->owner;
-}
-
 /* the node of 'o', made if it is one; -1 if it isn't or the scan failed */
 static long
-scan_node(PyObject *o, char kind)
+scan_node(void *o, char kind)
 {
     size_t i = (size_t)amap_get(&scan.index, o);
     if (i != 0)
         return i - 1;
     if (kind == NODE_GC || kind == NODE_CODE) {
-        if (PyCode_Check(o) && has_record(o))
+        PyObject *ob = o;
+        if (PyCode_Check(ob) && has_record(ob))
             kind = NODE_CODE;
         /* a type never readied has no type (LE_TYPE_CHECK) */
-        else if (Py_TYPE(o) != NULL && PyObject_IS_GC(o) &&
-                 Py_TYPE(o)->tp_traverse != NULL)
+        else if (Py_TYPE(ob) != NULL && PyObject_IS_GC(ob) &&
+                 Py_TYPE(ob)->tp_traverse != NULL)
             kind = NODE_GC;
         else
             return -1;
@@ -1608,28 +2057,40 @@ scan_node(PyObject *o, char kind)
     }
     amap_put(&scan.index, o, (void *)(scan.n + 1));
     scan.nodes[scan.n].o = o;
-    /* nothing but its code object's list refers to a group */
-    scan.nodes[scan.n].refs = kind == NODE_GROUP ? 0 : Py_REFCNT(o);
-    scan.nodes[scan.n].root = 0;
+    /* nothing but pieces and code objects refers to a piece */
+    scan.nodes[scan.n].refs =
+        kind == NODE_PIECE ? 0 : Py_REFCNT((PyObject *)o);
     scan.nodes[scan.n].kind = kind;
     scan.nodes[scan.n].alive = false;
     return scan.n++;
 }
 
-/* calls 'visit' on every reference node 'i' holds that the scan follows */
+/* calls 'visit' on every object node 'i' holds that the scan follows, and
+   'visit_piece' on every piece */
 static void
-scan_edges(size_t i, visitproc visit)
+scan_edges(size_t i, visitproc visit, void (*visit_piece)(le_piece_t *))
 {
     node_t *nd = &scan.nodes[i];
-    if (nd->kind == NODE_CODE || nd->kind == NODE_GROUP) {
-        le_owner_t *o = node_owner(i);
+    if (nd->kind == NODE_CODE) {
+        le_code_extra_t *x = le_code_extra_get((PyCodeObject *)nd->o);
+        le_piece_t *p;
+        for (p = x->pieces; p != NULL; p = p->x_next)
+            if (p->nkeys == 0)
+                visit_piece(p);
+    }
+    else if (nd->kind == NODE_PIECE) {
+        le_piece_t *p = nd->o;
         size_t j;
-        for (j = 0; o->pins != NULL && j <= o->pinmask; j++)
-            if (o->pins[j] != NULL)
-                visit(o->pins[j], NULL);
+        int k;
+        for (j = 0; p->pins != NULL && j <= p->pinmask; j++)
+            if (p->pins[j] != NULL)
+                visit(p->pins[j], NULL);
+        for (k = 0; k < p->nedges; k++)
+            if (!p->edges[k].is_case)
+                visit_piece(p->edges[k].to);
     }
     else if (nd->kind == NODE_GC)
-        Py_TYPE(nd->o)->tp_traverse(nd->o, visit, NULL);
+        Py_TYPE((PyObject *)nd->o)->tp_traverse(nd->o, visit, NULL);
 }
 
 static int
@@ -1639,6 +2100,11 @@ visit_count(PyObject *o, void *unused)
     if (i >= 0)
         scan.nodes[i].refs--;
     return 0;
+}
+
+static void
+visit_piece_none(le_piece_t *p)
+{
 }
 
 static void
@@ -1664,105 +2130,55 @@ visit_alive(PyObject *o, void *unused)
     return 0;
 }
 
-/* everything alive reaches is alive. A group alive keeps the groups its
-   code jumps into, and the one its site is in. */
+static void
+visit_piece_alive(le_piece_t *p)
+{
+    visit_alive((PyObject *)p, NULL);
+}
+
+/* everything alive reaches is alive */
 static void
 propagate(void)
 {
-    while (scan.nstack > 0 && !scan.failed) {
-        size_t i = scan.stack[--scan.nstack];
-        scan_edges(i, visit_alive);
-        if (scan.nodes[i].kind == NODE_GROUP) {
-            le_group_t *g = (le_group_t *)scan.nodes[i].o;
-            int j;
-            if (g->owner.parent->parent != NULL)
-                visit_alive((PyObject *)g->owner.parent, NULL);
-            for (j = 0; j < g->ndeps; j++)
-                visit_alive((PyObject *)g->deps[j], NULL);
-        }
-    }
-}
-
-static void
-map_mark(le_addrmap_t *m, void *key)
-{
-    if (amap_get(m, key) != NULL)
-        return;
-    if (amap_reserve(m) < 0)
-        scan.unknown = true;
-    else
-        amap_put(m, key, (void *)1);
+    while (scan.nstack > 0 && !scan.failed)
+        scan_edges(scan.stack[--scan.nstack], visit_alive, visit_piece_alive);
 }
 
 static bool
-owner_holds_code(le_owner_t *o, code_t *p)
+node_alive(void *o)
 {
-    int k;
-    for (k = 0; k < o->nextents; k++)
-        if (o->extents[k].start <= p && p < o->extents[k].end)
-            return true;
-    return false;
+    size_t k = (size_t)amap_get(&scan.index, o);
+    /* what the scan doesn't follow counts as alive */
+    return k == 0 || scan.nodes[k - 1].alive;
 }
 
-/* A compiled frame runs code of its code object, or of a frame inlined in
-   it: where it goes on, 'at', is in that code object's own code or in one
-   of its groups, which only then is kept for it. Where 'at' is not known,
-   or not found, every group of those code objects is. */
-static void
-mark_running(PyCodeObject **cos, int ncos, code_t *at, void *unused)
-{
-    int k;
-    if (at != NULL) {
-        /* the call ends at 'at': its last byte is before it */
-        code_t *p = at - 1;
-        for (k = 0; k < ncos; k++) {
-            le_code_extra_t *x = le_code_extra_get(cos[k]);
-            le_group_t *g;
-            if (x == NULL)
-                continue;
-            if (owner_holds_code(&x->owner, p))
-                return;
-            for (g = x->owner.groups; g != NULL; g = g->next)
-                if (owner_holds_code(&g->owner, p)) {
-                    map_mark(&scan.placed, g);
-                    return;
-                }
-        }
-    }
-    for (k = 0; k < ncos; k++) map_mark(&scan.running, cos[k]);
-}
-
-/* can the group's code be reached? Its site is reached while every key
-   from it up is alive; a frame may be in it (mark_running). */
+/* a piece compiled for promoted values, which is alive if its code object
+   is and every one of them is */
 static bool
-group_reached(size_t i)
+keys_alive(le_piece_t *p)
 {
-    le_group_t *g = (le_group_t *)scan.nodes[i].o;
-    le_owner_t *p;
-    if (g->held || scan.unknown || amap_get(&scan.placed, g) != NULL ||
-        amap_get(&scan.running, scan.nodes[scan.nodes[i].root].o) != NULL)
-        return true;
-    for (p = &g->owner; p->parent != NULL; p = p->parent) {
-        size_t k = (size_t)amap_get(&scan.index, ((le_group_t *)p)->key);
-        if (k != 0 && !scan.nodes[k - 1].alive)
+    int k;
+    if (p->x == NULL || !node_alive(le_code_extra_code(p->x)))
+        return false;
+    for (k = 0; k < p->nkeys; k++)
+        if (!node_alive(p->keys[k]))
             return false;
-        /* a key the scan doesn't follow counts as alive */
-    }
     return true;
 }
 
-/* the garbage code objects, as new references, in *out, and the dead
-   groups of the others in *groups; their count (and *ngroups), or -1 if
-   the scan didn't finish */
+/* the garbage code objects, as new references, in *out, and the pieces of
+   promotion cases found dead in *cases; their count (and *ncases), or -1
+   if the scan didn't finish */
 static long
-scan_find(PyCodeObject ***out, le_group_t ***groups, long *ngroups)
+scan_find(PyCodeObject ***out, le_piece_t ***cases, long *ncases)
 {
     le_code_extra_t *x;
+    le_piece_t *p;
     PyObject *modules = le_modules_dict();
     Py_ssize_t pos = 0;
     PyObject *k, *m;
     size_t i;
-    long n = 0, ng = 0;
+    long n = 0, nc = 0;
     bool changed;
     while (modules != NULL && PyDict_Check(modules) &&
            PyDict_Next(modules, &pos, &k, &m))
@@ -1771,33 +2187,25 @@ scan_find(PyCodeObject ***out, le_group_t ***groups, long *ngroups)
             if (PyModule_GetDict(m) != NULL)
                 scan_node(PyModule_GetDict(m), NODE_PRUNED);
         }
-    /* every code object whose code holds something */
     for (x = le_code_extras; x != NULL; x = x->next)
-        if (x->owner.npins > 0 || x->owner.groups != NULL)
-            scan_node((PyObject *)le_code_extra_code(x), NODE_CODE);
-    for (i = 0; i < scan.n && !scan.failed; i++) {
-        scan_edges(i, visit_count);
-        if (scan.nodes[i].kind == NODE_CODE) {
-            le_group_t *g;
-            for (g = node_owner(i)->groups; g != NULL; g = g->next) {
-                long j = scan_node((PyObject *)g, NODE_GROUP);
-                if (j >= 0)
-                    scan.nodes[j].root = i;
-            }
-        }
-    }
+        if (x->pieces != NULL)
+            scan_node(le_code_extra_code(x), NODE_CODE);
+    for (p = all_pieces; p != NULL; p = p->all_next) scan_node(p, NODE_PIECE);
     for (i = 0; i < scan.n && !scan.failed; i++)
-        if (scan.nodes[i].refs > 0 || scan.nodes[i].kind == NODE_PRUNED)
+        scan_edges(i, visit_count, visit_piece_none);
+    for (i = 0; i < scan.n && !scan.failed; i++)
+        if (scan.nodes[i].refs > 0 || scan.nodes[i].kind == NODE_PRUNED ||
+            (scan.nodes[i].kind == NODE_PIECE &&
+             (running_unknown || ((le_piece_t *)scan.nodes[i].o)->running)))
             push_alive(i);
     propagate();
-    /* then the groups reached, until no more are */
-    if (scan.n > 0 && psyco_frames_running(mark_running, NULL, true) < 0)
-        scan.unknown = true;
+    /* then the pieces whose promoted values are alive, until no more are */
     do {
         changed = false;
         for (i = 0; i < scan.n && !scan.failed; i++)
-            if (scan.nodes[i].kind == NODE_GROUP && !scan.nodes[i].alive &&
-                scan.nodes[scan.nodes[i].root].alive && group_reached(i)) {
+            if (scan.nodes[i].kind == NODE_PIECE && !scan.nodes[i].alive &&
+                ((le_piece_t *)scan.nodes[i].o)->nkeys > 0 &&
+                keys_alive(scan.nodes[i].o)) {
                 push_alive(i);
                 propagate();
                 changed = true;
@@ -1809,351 +2217,632 @@ scan_find(PyCodeObject ***out, le_group_t ***groups, long *ngroups)
         if (!scan.nodes[i].alive) {
             if (scan.nodes[i].kind == NODE_CODE)
                 n++;
-            else if (scan.nodes[i].kind == NODE_GROUP &&
-                     scan.nodes[scan.nodes[i].root].alive)
-                ng++;
+            else if (scan.nodes[i].kind == NODE_PIECE &&
+                     ((le_piece_t *)scan.nodes[i].o)->site != NULL)
+                nc++;
         }
     if ((n > 0 && (*out = PyMem_Malloc(n * sizeof(PyCodeObject *))) == NULL) ||
-        (ng > 0 &&
-         (*groups = PyMem_Malloc(ng * sizeof(le_group_t *))) == NULL))
+        (nc > 0 && (*cases = PyMem_Malloc(nc * sizeof(le_piece_t *))) == NULL))
         return -1;
-    n = ng = 0;
-    /* a code object's groups are nodes in its list's order, the newest
-       first: a group before the group its site is in */
+    n = nc = 0;
     for (i = 0; i < scan.n; i++)
         if (!scan.nodes[i].alive) {
             if (scan.nodes[i].kind == NODE_CODE) {
                 Py_INCREF(scan.nodes[i].o);
-                (*out)[n++] = (PyCodeObject *)scan.nodes[i].o;
+                (*out)[n++] = scan.nodes[i].o;
             }
-            else if (scan.nodes[i].kind == NODE_GROUP &&
-                     scan.nodes[scan.nodes[i].root].alive)
-                (*groups)[ng++] = (le_group_t *)scan.nodes[i].o;
+            else if (scan.nodes[i].kind == NODE_PIECE &&
+                     ((le_piece_t *)scan.nodes[i].o)->site != NULL)
+                (*cases)[nc++] = scan.nodes[i].o;
         }
-    *ngroups = ng;
+    *ncases = nc;
     return n;
 }
 
-/* takes the dead groups off their code objects' lists */
 static void
-groups_unlist(le_group_t **dead, long n)
+scan_clear(void)
 {
-    long i;
-    for (i = 0; i < n; i++) dead[i]->dead = 1;
-    for (i = 0; i < n; i++) {
-        le_group_t **p = &owner_root(&dead[i]->owner)->groups;
-        while (*p != NULL)
-            if ((*p)->dead)
-                *p = (*p)->next;
-            else
-                p = &(*p)->next;
-    }
-}
-
-static void
-owners_scan(void)
-{
-    PyCodeObject **dead_co = NULL;
-    le_code_extra_t **dead = NULL;
-    le_group_t **dead_groups = NULL;
-    co_report_t **reports = NULL;
-    le_owner_t dropped;
-    long i, ng = 0, n = scan_find(&dead_co, &dead_groups, &ng);
     PyMem_Free(scan.nodes);
     PyMem_Free(scan.stack);
     PyMem_Free(scan.index.items);
-    PyMem_Free(scan.running.items);
-    PyMem_Free(scan.placed.items);
     memset(&scan, 0, sizeof(scan));
-    LE_STAT(psyco_stat_owner_scans++);
+}
+
+#if ALL_CHECKS
+/* every jump a piece's code makes into another piece is one of its edges
+   (le_reloc_note's notes, which the piece keeps) */
+static void
+edges_check(void)
+{
+    le_piece_t *p;
+    int r;
+    if (!edges_changed || pindex_build() < 0)
+        return;
+    edges_changed = false;
+    for (p = all_pieces; p != NULL; p = p->all_next)
+        for (r = 0; r < p->nrelocs; r++) {
+            struct le_reloc_s *x = &p->relocs[r];
+            dword_t v;
+            code_t *t;
+            le_piece_t *q;
+            /* a note in code a patch rewrote since is out of date */
+            if (x->kind != LE_RELOC_JUMP || !piece_holds_code(p, x->at) ||
+                x->end != 4 ||
+                !(x->at[-1] == 0xE8 || x->at[-1] == 0xE9 ||
+                  (x->at[-2] == 0x0F && (x->at[-1] & 0xF0) == 0x80)))
+                continue;
+            memcpy(&v, x->at, sizeof(v));
+            t = x->at + x->end + v;
+            while (pindex_find(t) == NULL && in_regions(t) && t[0] == 0xFF &&
+                   t[1] == 0x25 && *(dword_t *)(t + 2) == 0)
+                t = *(code_t **)(t + 6);
+            q = pindex_find(t);
+            if (q != NULL && q != p && edge_find(p, q, 0) == NULL &&
+                edge_find(p, q, 1) == NULL) {
+                char msg[160];
+                PyOS_snprintf(msg, sizeof msg,
+                              "psyco: the jump at %p goes into another "
+                              "piece's code at %p, with no edge to it",
+                              (void *)x->at, (void *)t);
+                Py_FatalError(msg);
+            }
+        }
+}
+#endif
+
+/*** Touch stubs ***/
+
+/* A jump from a piece's code that its stub patched to the code it
+   compiled, in the piece 'to' (codemanager.h, "Touch stubs") */
+typedef struct le_touch_s {
+    void *record;        /* the stub's, which finds it */
+    code_t *jump;        /* the end of the jump's rel32, or the slot */
+    code_t *stub;        /* where it went before it was patched */
+    code_t *target;      /* where it went when armed */
+    le_piece_t *to;      /* NULL once freed */
+    unsigned int idle;   /* marks in a row it stayed armed while 'to''s
+                            code ran */
+    unsigned char frees; /* times 'to' was freed unused */
+    char armed;          /* it goes to its stub, untouched since */
+    char slot;           /* 'jump' is a word holding the address */
+} le_touch_t;
+
+DEFINEVAR le_piece_t *le_stub_piece = NULL;
+DEFINEVAR void *le_stub_record = NULL;
+DEFINEVAR unsigned long le_marks = 0;
+
+static le_touch_t *
+touch_find(le_piece_t *p, void *record)
+{
+    int i;
+    for (i = 0; i < p->ntouches; i++)
+        if (p->touches[i].record == record)
+            return &p->touches[i];
+    return NULL;
+}
+
+/* the jump from 'p''s code into the piece 'to' a stub compiled, or NULL */
+static le_touch_t *
+touch_to(le_piece_t *p, le_piece_t *to)
+{
+    int i;
+    for (i = 0; i < p->ntouches; i++)
+        if (p->touches[i].to == to)
+            return &p->touches[i];
+    return NULL;
+}
+
+/* where the rel32 ending at 'end' goes */
+static code_t *
+rel32_target(code_t *end)
+{
+    dword_t v;
+    memcpy(&v, end - 4, sizeof(v));
+    return end + v;
+}
+
+/* where the touch's jump or slot goes */
+static code_t *
+touch_target(le_touch_t *t)
+{
+    return t->slot ? *(code_t **)t->jump : rel32_target(t->jump);
+}
+
+/* the touch's jump or slot goes to 'to' */
+static void
+touch_point(le_touch_t *t, code_t *to)
+{
+    if (t->slot)
+        *(code_t **)t->jump = to;
+    else
+        le_patch_rel32(t->jump, to);
+}
+
+DEFINEFN code_t *
+le_touch_enter(le_piece_t *p, void *record)
+{
+    le_touch_t *t;
+    if (p == NULL || p->ntouches == 0 || (t = touch_find(p, record)) == NULL ||
+        !t->armed)
+        return NULL;
+    t->armed = 0;
+    t->idle = 0;
+    if (p->x != NULL)
+        p->x->entered = 1;
+    touch_point(t, t->target);
+    return t->target;
+}
+
+/* the jump or slot at 'jump' of 'from''s code, found by 'record', about
+   to go from 'stub' to code of the piece 'to', compiled from 'from' */
+static void
+touch_add(le_piece_t *from, le_piece_t *to, void *record, code_t *jump,
+          code_t *stub, bool slot)
+{
+    le_touch_t *t;
+    if (from == NULL || to == NULL || from == to || to->from != from ||
+        record == NULL)
+        return;
+    t = touch_find(from, record);
+    if (t == NULL) {
+        /* with no memory, the jump just isn't armed */
+        if (le_grow(&from->touches, &from->touchescap, from->ntouches + 1, 4,
+                    sizeof *from->touches) < 0)
+            return;
+        t = &from->touches[from->ntouches++];
+        memset(t, 0, sizeof(*t));
+        t->record = record;
+        t->jump = jump;
+        t->stub = stub;
+        t->slot = slot;
+        /* code compiled again after its piece was freed unused is armed
+           as late as that piece's own jump in was */
+        if (from->from != NULL) {
+            le_touch_t *in = touch_to(from->from, from);
+            if (in != NULL)
+                t->frees = in->frees;
+        }
+    }
+    t->to = to;
+    t->armed = 0;
+}
+
+DEFINEFN void
+le_touch_add(code_t *jump)
+{
+    touch_add(le_stub_piece, le_current_piece, le_stub_record, jump,
+              rel32_target(jump), false);
+}
+
+DEFINEFN void
+le_touch_add_slot(le_piece_t *from, code_t **slot, code_t *stub,
+                  le_piece_t *to)
+{
+    touch_add(from, to, slot, (code_t *)slot, stub, true);
+}
+
+DEFINEFN bool
+le_touch_known(le_piece_t *p, void *record)
+{
+    return p != NULL && p->ntouches > 0 && touch_find(p, record) != NULL;
+}
+
+DEFINEFN void
+le_touch_forget(le_piece_t *p, void *record)
+{
+    le_touch_t *t;
+    if (p == NULL || p->ntouches == 0 || (t = touch_find(p, record)) == NULL)
+        return;
+    if (t->armed)
+        touch_point(t, t->target);
+    t->armed = 0;
+    t->to = NULL;
+}
+
+DEFINEFN bool
+le_case_touch(void *site, long key)
+{
+    le_piece_t *from = le_current_piece, *p;
+    int i;
+    for (i = 0; from != NULL && i < from->nedges; i++) {
+        p = from->edges[i].to;
+        if (from->edges[i].is_case && p->site == site && p->site_key == key) {
+            if (!p->armed)
+                return false;
+            p->armed = 0;
+            p->touch_idle = 0;
+            from->narmed--;
+            if (from->x != NULL)
+                from->x->entered = 1;
+            return true;
+        }
+    }
+    return false;
+}
+
+/* the piece's code object ran since the last mark, while the touch
+   stubs into the piece weren't used: so they stand in for unused code in
+   warm code, not for a pause with nothing run */
+static bool
+touch_ran_around(le_piece_t *p)
+{
+    return p->x != NULL && p->x->entered;
+}
+
+/* the edges' jumps that touch stubs stand in for, untouched since they
+   were armed while their code ran */
+static void
+touch_count_unused(void)
+{
+    le_piece_t *p;
+    le_edge_t *e;
+    int i;
+    for (p = all_pieces; p != NULL; p = p->all_next)
+        for (i = 0; i < p->nedges; i++) p->edges[i].unused = 0;
+    for (p = all_pieces; p != NULL; p = p->all_next) {
+        for (i = 0; i < p->ntouches; i++) {
+            le_touch_t *t = &p->touches[i];
+            if (t->armed && touch_ran_around(t->to) &&
+                ++t->idle >= LE_TOUCH_MARKS(t->frees) &&
+                (e = edge_find(p, t->to, 0)) != NULL)
+                e->unused++;
+        }
+        if (p->armed && p->site != NULL && touch_ran_around(p) &&
+            ++p->touch_idle >=
+                LE_TOUCH_MARKS(psyco_promotion_touch_frees(p->site)) &&
+            (e = edge_find(p->site_from, p, 1)) != NULL)
+            e->unused++;
+    }
+}
+
+/* the mark left unmarked pieces only touch stubs reach from pieces it
+   marked: their jumps stay on the stubs, which compile again */
+static void
+touch_free_unused(void)
+{
+    le_piece_t *p;
+    int i;
+    for (p = all_pieces; p != NULL; p = p->all_next) {
+        if (p->marked)
+            for (i = 0; i < p->ntouches; i++) {
+                le_touch_t *t = &p->touches[i];
+                if (t->armed && !t->to->marked) {
+                    le_edge_drop(p, t->to, 0);
+                    LE_STAT(le_stat_marks[4]++);
+                    t->to = NULL;
+                    t->armed = 0;
+                    t->idle = 0;
+                    if (t->frees < UCHAR_MAX)
+                        t->frees++;
+                }
+            }
+        if (!p->marked && p->armed && p->site != NULL &&
+            p->site_from->marked) {
+            psyco_promotion_touch_free(p->site, p->site_key);
+            le_edge_drop(p->site_from, p, 1);
+            LE_STAT(le_stat_marks[4]++);
+            p->site = NULL;
+        }
+    }
+    for (p = all_pieces; p != NULL; p = p->all_next)
+        for (i = 0; i < p->nedges; i++) p->edges[i].unused = 0;
+}
+
+/* every jump into a piece not an entry, from code that stays, goes to its
+   touch stub, and every case leaves its site's cache */
+static void
+touch_arm(void)
+{
+    le_piece_t *p;
+    int i;
+    le_code_extra_t *x;
+    for (x = le_code_extras; x != NULL; x = x->next) x->entered = 0;
+    for (p = all_pieces; p != NULL; p = p->all_next) p->narmed = 0;
+    for (p = all_pieces; p != NULL; p = p->all_next) {
+        for (i = 0; i < p->ntouches; i++) {
+            le_touch_t *t = &p->touches[i];
+            if (t->to == NULL || t->armed || t->to->entry)
+                continue;
+            t->target = touch_target(t);
+            touch_point(t, t->stub);
+            t->armed = 1;
+        }
+        if (p->site != NULL && !p->entry &&
+            (p->armed || psyco_promotion_arm(p->site, p->site_key))) {
+            p->armed = 1;
+            p->site_from->narmed++;
+        }
+    }
+}
+
+static bool
+cold_limit_reached(le_code_extra_t *x)
+{
+    return x->cold >= (unsigned int)COLD_MIN << x->releases &&
+           x->pieces != NULL && x->entry_point != Py_None;
+}
+
+/* marks what the roots reach: running pieces, and entry pieces but those
+   of code gone cold if 'skip_cold'; 'stack' has room for every piece. An
+   edge whose every jump a touch stub stands in for isn't followed. */
+static void
+mark(le_piece_t **stack, bool skip_cold)
+{
+    le_piece_t *p;
+    long n = 0;
+    int k;
+    for (p = all_pieces; p != NULL; p = p->all_next)
+        if (running_unknown || p->running ||
+            (p->entry &&
+             !(skip_cold && p->x != NULL && cold_limit_reached(p->x)))) {
+            p->marked = 1;
+            stack[n++] = p;
+        }
+    while (n > 0) {
+        p = stack[--n];
+        for (k = 0; k < p->nedges; k++)
+            if (p->edges[k].n > p->edges[k].unused &&
+                !p->edges[k].to->marked) {
+                p->edges[k].to->marked = 1;
+                stack[n++] = p->edges[k].to;
+            }
+    }
+}
+
+/* the scan if 'scan', then the mark; 'full' at a full collection, which
+   ages code. Only the other marks, run as code grows, arm touch stubs and
+   free what they stood in for unused: full collections can come close
+   together, in a program calling gc.collect() often, and would free warm
+   code over and over. */
+static void
+code_collect(bool full, bool scan)
+{
+    bool touch = !full;
+    PyCodeObject **dead_co = NULL;
+    le_code_extra_t **dead = NULL;
+    le_piece_t **cases = NULL, **stack = NULL, *p, *next, dropped;
+    co_report_t **reports = NULL;
+    PyObject **entries = NULL;
+    le_code_extra_t *x;
+    long i, n, nc = 0, ncold = 0, nall = 0;
+    /* its own allocations aren't the program's, as a compile's aren't */
+    bool own_untraced = !untraced_now();
+    le_untraced_begin();
+    memset(&dropped, 0, sizeof(dropped));
+    LE_STAT(le_stat_marks[0]++);
+    le_marks++;
+    if (full)
+        for (x = le_code_extras; x != NULL; x = x->next)
+            if (x->cold < UINT_MAX)
+                x->cold++;
+    for (p = all_pieces; p != NULL; p = p->all_next) {
+        p->marked = p->running = 0;
+        nall++;
+    }
+    running_unknown = false;
+    if (pindex_build() < 0 || le_frames_running(found_return, NULL) < 0)
+        running_unknown = true;
+    le_gen_segs_paused(found_paused, NULL);
+    /* the scan */
+    n = 0;
+    if (scan) {
+        n = scan_find(&dead_co, &cases, &nc);
+        scan_clear();
+        LE_STAT(le_stat_scans[0]++);
+        records_since_scan = 0;
+    }
     if (n < 0) {
         PyMem_Free(dead_co);
-        PyMem_Free(dead_groups);
-        n = ng = 0;
-        scan_after = 2 * (scan_after > le_owners_counted ? scan_after
-                                                         : le_owners_counted);
+        PyMem_Free(cases);
+        cases = NULL;
+        n = nc = 0;
     }
-    else
-        scan_after = le_owners_counted / 2 > SCAN_MIN ? le_owners_counted / 2
-                                                      : SCAN_MIN;
-    /* the dead groups go first, each before the group its site is in;
-       their references are dropped last */
-    memset(&dropped, 0, sizeof(dropped));
-    if (ng > 0) {
-        groups_unlist(dead_groups, ng);
-        for (i = 0; i < ng; i++)
-            group_free(dead_groups[i], NULL, &dropped, true);
+    pins_sink = &dropped;
+    /* dead values' cases are forgotten */
+    for (i = 0; i < nc; i++) {
+        psyco_promotion_forget(cases[i]->site, cases[i]->site_key);
+        le_edge_drop(cases[i]->site_from, cases[i], 1);
+        cases[i]->site = NULL;
     }
-    PyMem_Free(dead_groups);
-    if (n > 0)
-        dead = PyMem_Malloc(n * sizeof(le_code_extra_t *));
-    if (n > 0 && dead != NULL &&
-        (reports = PyMem_Malloc(n * sizeof(co_report_t *))) == NULL) {
-        PyMem_Free(dead);
-        dead = NULL;
-    }
-    if (dead == NULL) {
+    PyMem_Free(cases);
+    /* the code objects that went cold, which no frame runs */
+    if (full)
+        for (x = le_code_extras; x != NULL; x = x->next)
+            if (cold_limit_reached(x))
+                ncold++;
+    /* each one's report and entry point, and each dead one's */
+    if (n + ncold > 0 &&
+        ((reports = PyMem_Malloc(n * sizeof(*reports) + 1)) == NULL ||
+         (entries = PyMem_Malloc(ncold * sizeof(*entries) + 1)) == NULL ||
+         (n > 0 && (dead = PyMem_Malloc(n * sizeof(*dead))) == NULL))) {
         for (i = 0; i < n; i++)
             Py_DECREF(dead_co[i]); /* found again by the next scan */
+        PyMem_Free(reports);
+        PyMem_Free(entries);
+        reports = NULL;
+        entries = NULL;
         n = 0;
+        full = false;
     }
-    /* all records are taken off their code objects before any reference is
-       dropped, so that code a finaliser runs is compiled afresh */
+    /* all records are taken off their code objects before any is freed */
     for (i = 0; i < n; i++) dead[i] = le_code_extra_detach(dead_co[i]);
-    /* a block of one may be listed in another's report, so every report
-       lives until all are released */
     for (i = 0; i < n; i++) reports[i] = le_code_extra_free(dead[i]);
+    LE_STAT(le_stat_scans[1] += n);
+    /* the pieces left were counted in 'nall' or fewer */
+    stack = PyMem_Malloc((nall + 1) * sizeof(*stack));
+    if (stack == NULL)
+        goto done; /* nothing is freed */
+    if (touch)
+        touch_count_unused();
+    /* code that code which stays reaches or holds stays warm, as its entry
+       does: a mark without the entries of code gone cold tells */
+    ncold = 0;
+    if (full && entries != NULL) {
+        mark(stack, true);
+        for (p = all_pieces; p != NULL; p = p->all_next)
+            if (p->marked && p->pins != NULL) {
+                size_t j;
+                for (j = 0; j <= p->pinmask; j++)
+                    if (p->pins[j] != NULL && PyCode_Check(p->pins[j]) &&
+                        (x = le_code_extra_get((PyCodeObject *)p->pins[j])) !=
+                            NULL &&
+                        cold_limit_reached(x))
+                        x->cold = 0;
+            }
+        for (x = le_code_extras; x != NULL; x = x->next)
+            if (cold_limit_reached(x)) {
+                for (p = x->pieces; p != NULL && !p->marked; p = p->x_next);
+                if (p != NULL) {
+                    x->cold = 0;
+                    continue;
+                }
+                le_code_extra_reset(x, &entries[ncold]);
+                le_records_untrack(x);
+                if (x->releases < COLD_RELEASES_MAX)
+                    x->releases++;
+                LE_STAT(le_stat_marks[3]++);
+                ncold++;
+            }
+        for (p = all_pieces; p != NULL; p = p->all_next) p->marked = 0;
+    }
+    mark(stack, false);
+    PyMem_Free(stack);
+    if (touch)
+        touch_free_unused();
+    for (p = all_pieces; p != NULL; p = p->all_next)
+        if (!p->marked)
+            piece_drop_edges(p);
+    for (p = all_pieces; p != NULL; p = next) {
+        next = p->all_next;
+        if (!p->marked)
+            piece_free(p, &dropped);
+    }
+done:
     for (i = 0; i < n; i++) psyco_report_free(reports[i]);
-    PyMem_Free(reports);
-    LE_STAT(psyco_stat_owners_collected += n);
-    PyMem_Free(dead);
+    for (i = 0; i < ncold; i++) Py_XDECREF(entries[i]);
     for (i = 0; i < n; i++) Py_DECREF(dead_co[i]);
-    PyMem_Free(dead_co);
-    pins_drop(&dropped);
-}
-
-/*** The sweep: compiled code not used lately is released ***/
-
-/* After every full collection, the compiled code of each code object that
-   no frame has entered through the hook (eval_hook.c:le_code_to_run,
-   face_step) or was found running in for SWEEP_COLD sweeps is
-   released with everything its owner and groups hold, as if the code
-   object had died, unless code that stays may jump into it: code that
-   stays keeps the code of every code object it pins (compiled code holds
-   the code objects whose code it calls or inlines) and of every group it
-   depends on, so cold code objects that pin each other go together. The
-   next call compiles afresh. Code released SWEEP_RELEASES times stays.
-   A full collection is told by an object of LeJIT's own that the
-   collector tracks: once it is old, only a full collection traverses it,
-   and its traverse asks for the sweep as a pending call, which runs
-   between bytecodes in the main interpreter, as the owner scan's does
-   (owners_pending). Unlike a gc.callbacks entry, it costs nothing at the
-   other collections and needs no import of gc. */
-#define SWEEP_COLD 4
-#define SWEEP_RELEASES 3
-
-#if ALL_CHECKS
-DEFINEVAR long le_stat_sweeps[3]; /* sweeps run, code released, its bytes */
-#endif
-
-/* has code the sweep may release once it is cold */
-static bool
-sweep_may_release(le_code_extra_t *x)
-{
-    return x->owner.nbufs > 0 && x->entry_point != Py_None &&
-           x->releases < SWEEP_RELEASES && x != le_gen_interpreted_x;
-}
-
-static void
-sweep_running(PyCodeObject **cos, int ncos, code_t *at, void *unused)
-{
-    int k;
-    for (k = 0; k < ncos; k++) {
-        le_code_extra_t *x = le_code_extra_get(cos[k]);
-        if (x != NULL)
-            x->cold = 0;
-    }
-}
-
-/* 'x' stays; so does 'y', onto 'stack', if it was to go */
-static void
-sweep_keep_one(le_code_extra_t *y, le_code_extra_t **stack, size_t *n)
-{
-    if (y != NULL && y->swept) {
-        y->swept = 0;
-        stack[(*n)++] = y;
-    }
-}
-
-static void
-sweep_keep_pins(le_owner_t *o, le_code_extra_t **stack, size_t *n)
-{
-    size_t j;
-    for (j = 0; o->pins != NULL && j <= o->pinmask; j++)
-        if (o->pins[j] != NULL && PyCode_Check(o->pins[j]))
-            sweep_keep_one(le_code_extra_get((PyCodeObject *)o->pins[j]),
-                           stack, n);
-}
-
-static void
-sweep_keep(le_code_extra_t *x, le_code_extra_t **stack, size_t *n)
-{
-    le_group_t *g;
-    int i;
-    sweep_keep_pins(&x->owner, stack, n);
-    for (g = x->owner.groups; g != NULL; g = g->next) {
-        sweep_keep_pins(&g->owner, stack, n);
-        for (i = 0; i < g->ndeps; i++) {
-            le_owner_t *root = &g->deps[i]->owner;
-            while (root->parent != NULL) root = root->parent;
-            sweep_keep_one(
-                (le_code_extra_t *)((char *)root -
-                                    offsetof(le_code_extra_t, owner)),
-                stack, n);
-        }
-    }
-}
-
-static bool sweep_asked = false; /* the pending call is queued */
-
-static void
-sweep(void)
-{
-    le_code_extra_t *x, **cand;
-    co_report_t **reports;
-    PyObject **entries;
-    le_owner_t dropped;
-    size_t n = 0, ncand = 0, nstack = 0, i, k;
-    LE_STAT(le_stat_sweeps[0]++);
-    for (x = le_code_extras; x != NULL; x = x->next) {
-        if (x->cold < SWEEP_COLD)
-            x->cold++;
-        n++;
-    }
-    if (psyco_frames_running(sweep_running, NULL, false) < 0)
-        return;
-#if LE_GEN_SEGMENTS
-    le_gen_segs_paused(sweep_running, NULL);
-#endif
-    for (x = le_code_extras; x != NULL; x = x->next)
-        if (x->cold == SWEEP_COLD && sweep_may_release(x))
-            ncand++;
-    if (ncand == 0)
-        return;
-    ncand = 0;
-    /* the candidates, then a stack of those found to stay */
-    cand = PyMem_Malloc(2 * n * sizeof(*cand));
-    if (cand == NULL)
-        return;
-    for (x = le_code_extras; x != NULL; x = x->next) {
-        if (x->cold < SWEEP_COLD || !sweep_may_release(x))
-            continue;
-        x->swept = 1;
-        cand[ncand++] = x;
-    }
-    if (ncand == 0) {
-        PyMem_Free(cand);
-        return;
-    }
-    for (x = le_code_extras; x != NULL; x = x->next)
-        if (!x->swept)
-            sweep_keep(x, cand + n, &nstack);
-    while (nstack > 0) sweep_keep(cand[n + --nstack], cand + n, &nstack);
-    for (i = k = 0; i < ncand; i++)
-        if (cand[i]->swept)
-            cand[k++] = cand[i];
-    ncand = k;
-    /* each one's report and entry point */
-    reports = ncand > 0 ? PyMem_Malloc(ncand * (sizeof(co_report_t *) +
-                                                sizeof(PyObject *)))
-                        : NULL;
-    if (reports == NULL) {
-        for (i = 0; i < ncand; i++) cand[i]->swept = 0;
-        PyMem_Free(cand);
-        return;
-    }
-    /* as owners_scan frees records: all are emptied before any is
-       released, so that code a dealloc runs compiles afresh, and every
-       report lives until all are released; their references are dropped
-       last */
-    entries = (PyObject **)(reports + ncand);
-    for (i = 0; i < ncand; i++)
-        le_code_extra_reset(cand[i], &reports[i], &entries[i]);
-    memset(&dropped, 0, sizeof(dropped));
-    for (i = 0; i < ncand; i++) {
-        le_owner_t *o = &cand[i]->owner;
-        LE_STAT(le_stat_sweeps[1]++);
-#if ALL_CHECKS
-        {
-            le_group_t *g;
-            int e;
-            for (e = 0; e < o->nextents; e++)
-                le_stat_sweeps[2] += o->extents[e].end - o->extents[e].start;
-            for (g = o->groups; g != NULL; g = g->next)
-                for (e = 0; e < g->owner.nextents; e++)
-                    le_stat_sweeps[2] +=
-                        g->owner.extents[e].end - g->owner.extents[e].start;
-        }
-#endif
-        while (o->groups != NULL) {
-            le_group_t *g = o->groups;
-            o->groups = g->next;
-            group_free(g, reports[i], o, false);
-        }
-        owner_free(o, reports[i], entries[i]);
-        pins_take(&dropped, o);
-        psyco_owner_untrack(cand[i]);
-        cand[i]->swept = 0;
-        cand[i]->releases++;
-    }
-    for (i = 0; i < ncand; i++) psyco_report_free(reports[i]);
     PyMem_Free(reports);
-    PyMem_Free(cand);
-    pins_drop(&dropped);
+    PyMem_Free(entries);
+    PyMem_Free(dead);
+    PyMem_Free(dead_co);
+    for (p = all_pieces; p != NULL; p = p->all_next)
+        p->marked = p->running = 0;
+    if (touch)
+        touch_arm();
+    PyMem_Free(running_codes.items);
+    memset(&running_codes, 0, sizeof(running_codes));
+#if ALL_CHECKS
+    edges_check();
+#endif
+    code_live_after = le_code_bytes_live;
+    code_written = 0;
+    le_collect_due = false;
+    pins_sink = NULL;
+    if (own_untraced)
+        le_untraced_end();
+    pins_drop(&dropped); /* last, since a dealloc may run any code */
 }
+
+/* nothing is being compiled, in the main interpreter */
+static bool
+collect_allowed(void)
+{
+    return PyThreadState_GET()->interp == PyInterpreterState_Main() &&
+           le_current_piece == NULL && le_compile_depth == 0 && nopen == 0 &&
+           psyco_compile_guard == NULL && !le_is_finalizing();
+}
+
+#if ALL_CHECKS
+DEFINEFN bool
+le_collect_now(void)
+{
+    if (!collect_allowed())
+        return false;
+    code_collect(false, true);
+    return true;
+}
+#endif
 
 static int
-sweep_pending(void *arg)
+collect_pending(void *arg)
 {
     PyObject *t, *v, *tb;
-    sweep_asked = false;
-    if (PyThreadState_GET()->interp != PyInterpreterState_Main() ||
-        psyco_owner != NULL || le_compile_depth != 0 || nopen != 0 ||
-        psyco_compile_guard != NULL || le_is_finalizing())
+    bool full = collect_full_asked;
+    collect_asked = collect_full_asked = false;
+    if (!collect_allowed())
         return 0;
     PyErr_Fetch(&t, &v, &tb);
-    sweep();
+    code_collect(full, records_since_scan > 0);
     PyErr_Restore(t, v, tb);
     return 0;
 }
 
-static int
-sweep_clock_traverse(PyObject *self, visitproc visit, void *arg)
+/* asks for code_collect as a pending call */
+static void
+collect_ask(bool full)
 {
     PyObject *t, *v, *tb;
-    if (sweep_asked || le_is_finalizing())
-        return 0;
+    if (full)
+        collect_full_asked = true;
+    if (collect_asked || le_is_finalizing())
+        return;
     /* some versions set an error when the call can't be added */
     PyErr_Fetch(&t, &v, &tb);
-    if (Py_AddPendingCall(sweep_pending, NULL) == 0)
-        sweep_asked = true;
+    if (Py_AddPendingCall(collect_pending, NULL) == 0)
+        collect_asked = true;
     else
-        PyErr_Clear();
+        PyErr_Clear(); /* a full queue: asked again later */
     PyErr_Restore(t, v, tb);
-    return 0;
 }
 
-static PyTypeObject SweepClock_Type = {
-    PyVarObject_HEAD_INIT(NULL, 0).tp_name = "lejit._core.sweep_clock",
-    .tp_basicsize = sizeof(PyObject),
-    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC,
-    .tp_traverse = sweep_clock_traverse,
-};
+/* 'n' more bytes of code written: code is written only by compiles, so
+   the next frame's entry is soon enough to collect, and as safe as a
+   pending call, without making compiled code take its eval breaker path
+   in a new place each time, which compiles that path */
+static void
+code_written_add(long n)
+{
+    code_written += n;
+    if (code_written >= code_live_after && code_written >= CODE_WRITTEN_MIN)
+        le_collect_due = true;
+}
 
-static int
-owners_pending(void *arg)
+DEFINEVAR bool le_collect_due = false;
+
+DEFINEFN void
+le_collect_due_run(void)
 {
     PyObject *t, *v, *tb;
-    scan_asked = false;
-    /* pending calls run in whatever interpreter the main thread is in; one
-       skipped is asked for again by the next record counted */
-    if (PyThreadState_GET()->interp != PyInterpreterState_Main() ||
-        psyco_owner != NULL || le_compile_depth != 0 || nopen != 0 ||
-        psyco_compile_guard != NULL || le_is_finalizing())
-        return 0;
-    extras_since_scan = 0;
+    if (!collect_allowed())
+        return;
     PyErr_Fetch(&t, &v, &tb);
-    owners_scan();
+    code_collect(false, records_since_scan > 0);
     PyErr_Restore(t, v, tb);
+}
+
+/* the gc callback collected at the start of this full collection */
+static bool collected_in_gc = false;
+
+static int
+collect_clock_traverse(PyObject *self, visitproc visit, void *arg)
+{
+    if (!collected_in_gc)
+        collect_ask(true);
     return 0;
 }
+
+static PyTypeObject CollectClock_Type = {
+    PyVarObject_HEAD_INIT(NULL, 0).tp_name = "lejit._core.collect_clock",
+    .tp_basicsize = sizeof(PyObject),
+    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC,
+    .tp_traverse = collect_clock_traverse,
+};
 
 /* whether func is one of LeJIT's own pending calls */
 DEFINEFN bool
 le_pending_is_own(int (*func)(void *))
 {
-    return func == sweep_pending || func == owners_pending ||
-           le_compact_pending_is_own(func);
+    return func == collect_pending || le_compact_pending_is_own(func);
 }
 
 static bool
@@ -2164,7 +2853,7 @@ scan_listed_last(void)
 }
 
 static PyObject *
-owners_gc_callback(PyObject *self, PyObject *args)
+collect_gc_callback(PyObject *self, PyObject *args)
 {
     const char *phase;
     PyObject *info, *gen;
@@ -2176,15 +2865,15 @@ owners_gc_callback(PyObject *self, PyObject *args)
     if (strcmp(phase, "start") == 0) {
         gen = PyDict_Check(info) ? PyDict_GetItemString(info, "generation")
                                  : NULL;
-        if (extras_since_scan > 0 && gen != NULL && PyLong_Check(gen) &&
-            PyLong_AsLong(gen) == 2 && psyco_owner == NULL &&
-            le_compile_depth == 0 && nopen == 0 &&
-            psyco_compile_guard == NULL && !le_is_finalizing()) {
-            extras_since_scan = 0;
-            owners_scan();
+        if (records_since_scan > 0 && gen != NULL && PyLong_Check(gen) &&
+            PyLong_AsLong(gen) == 2 && collect_allowed()) {
+            code_collect(true, true);
+            collected_in_gc = true;
         }
+        Py_RETURN_NONE;
     }
-    else if (extras_since_scan == 0 && scan_listed_last()) {
+    collected_in_gc = false;
+    if (records_since_scan == 0 && scan_listed_last()) {
         /* the last one, so that removing it skips no other callback */
         Py_ssize_t n = PyList_GET_SIZE(gc_callbacks);
         if (PyList_SetSlice(gc_callbacks, n - 1, n, NULL) < 0)
@@ -2193,8 +2882,8 @@ owners_gc_callback(PyObject *self, PyObject *args)
     Py_RETURN_NONE;
 }
 
-static PyMethodDef owners_gc_callback_def = {
-    "le_owner_scan", owners_gc_callback, METH_VARARGS, NULL};
+static PyMethodDef collect_gc_callback_def = {
+    "le_code_scan", collect_gc_callback, METH_VARARGS, NULL};
 
 /* lists the callback if gc has been imported */
 static void
@@ -2209,8 +2898,8 @@ scan_callback_list(void)
             goto done;
         gc_callbacks = PyObject_GetAttrString(gc, "callbacks");
         if (gc_callbacks == NULL || !PyList_Check(gc_callbacks) ||
-            (scan_callback = PyCFunction_New(&owners_gc_callback_def, NULL)) ==
-                NULL) {
+            (scan_callback =
+                 PyCFunction_New(&collect_gc_callback_def, NULL)) == NULL) {
             Py_CLEAR(gc_callbacks);
             goto done;
         }
@@ -2223,26 +2912,30 @@ done:
     PyErr_Restore(t, v, tb);
 }
 
-/* one more record or group counted */
 static void
-owners_count_one(void)
-{
-    le_owners_counted++;
-    extras_since_scan++;
-    if (scan_callback == NULL || !scan_listed_last())
-        scan_callback_list();
-    if (extras_since_scan >= scan_after && !scan_asked &&
-        Py_AddPendingCall(owners_pending, NULL) == 0)
-        scan_asked = true; /* a full queue: asked again by the next record */
-}
-
-static void
-psyco_owner_track(le_code_extra_t *x)
+le_records_track(le_code_extra_t *x)
 {
     if (x->counted)
         return;
     x->counted = 1;
-    owners_count_one();
+    le_records_counted++;
+    scan_count_one();
+}
+
+static void
+scan_count_one(void)
+{
+    records_since_scan++;
+    if (scan_callback == NULL || !scan_listed_last())
+        scan_callback_list();
+}
+
+DEFINEFN void
+le_records_untrack(le_code_extra_t *x)
+{
+    if (x->counted)
+        le_records_counted--;
+    x->counted = 0;
 }
 
 /* the dealloc of a class made by Python code (a class statement or
@@ -2330,161 +3023,152 @@ looks_short_lived(PyObject *o)
                          ((PyHeapTypeObject *)tp)->ht_qualname, o);
 }
 
-DEFINEFN le_owner_t *
-psyco_group_new(PyObject *key, void *site)
+/* an object constant the piece holds a reference to (sk_new), not a
+   static type */
+static PyObject *
+held_object(source_known_t *sk)
 {
-    le_owner_t *root;
-    le_group_t *g;
-    if (psyco_owner == NULL || !looks_short_lived(key))
+    PyObject *p = (PyObject *)sk->value;
+    if ((sk->refcount1_flags & (SkFlagPyObj | SkFlagBorrowed)) !=
+            SkFlagPyObj ||
+        p == NULL ||
+        (LE_TYPE_CHECK(p) &&
+         !(((PyTypeObject *)p)->tp_flags & Py_TPFLAGS_HEAPTYPE)))
         return NULL;
-    g = PyMem_Calloc(1, sizeof(le_group_t));
-    if (g == NULL)
-        OUT_OF_MEMORY();
-    root = owner_root(psyco_owner);
-    g->owner.parent = psyco_owner;
-    g->key = key;
-    g->site = site;
-    g->next = root->groups;
-    root->groups = g;
-    LE_STAT(psyco_stat_groups_made++);
-    owners_count_one();
-    return &g->owner;
+    return p;
 }
 
-static bool
-holds(le_owner_t *o, source_known_t *sk);
-
-/* the current owner, or a group it is under, holds 'sk' */
-static bool
-chain_holds(source_known_t *sk)
-{
-    le_owner_t *o;
-    for (o = psyco_owner; o != NULL; o = o->parent)
-        if (holds(o, sk))
-            return true;
-    return false;
-}
-
-/* a new group, which holds its key and becomes the current owner, for
-   'sk' if it is an object that looks short-lived and isn't held yet */
 static void
-enter_group_for(source_known_t *sk)
+add_keys(le_piece_t *piece, source_known_t *sk)
 {
-    le_owner_t *g;
-    if (chain_holds(sk) ||
-        (g = psyco_group_new((PyObject *)sk->value, NULL)) == NULL)
-        return;
-    psyco_owner = g;
-    psyco_owner_pin((PyObject *)sk->value);
+    PyObject *p = held_object(sk);
+    if (p != NULL && looks_short_lived(p))
+        piece_add_key(piece, p);
 }
 
 DEFINEFN void
-psyco_owner_enter_groups(vinfo_array_t *a)
+le_piece_add_keys(vinfo_array_t *a)
 {
     int i;
+    if (le_current_piece == NULL)
+        return;
     for (i = 0; i < a->count; i++) {
         vinfo_t *v = a->items[i];
         if (v == NULL)
             continue;
         if (is_compiletime(v->source))
-            enter_group_for(CompileTime_Get(v->source));
+            add_keys(le_current_piece, CompileTime_Get(v->source));
         if (v->type_hint != NULL)
-            enter_group_for(v->type_hint);
+            add_keys(le_current_piece, v->type_hint);
         if (v->array != NullArray)
-            psyco_owner_enter_groups(v->array);
+            le_piece_add_keys(v->array);
     }
 }
 
-static bool
-holds(le_owner_t *o, source_known_t *sk)
+DEFINEFN void
+le_piece_set_case(long key, bool is_object, void *site, le_piece_t *from)
 {
-    PyObject *p = (PyObject *)sk->value;
-    return (sk->refcount1_flags & (SkFlagPyObj | SkFlagBorrowed)) !=
-               SkFlagPyObj ||
-           (LE_TYPE_CHECK(p) &&
-            !(((PyTypeObject *)p)->tp_flags & Py_TPFLAGS_HEAPTYPE)) ||
-           (o->pins != NULL && o->pins[pin_slot(o, p)] == p);
+    le_piece_t *p = le_current_piece;
+    if (p == NULL || from == NULL)
+        return;
+    le_edge_drop(from, p, 0);
+    le_edge_add(from, p, 1);
+    p->site = site;
+    p->site_key = key;
+    p->site_from = from;
+    if (is_object && looks_short_lived((PyObject *)key))
+        piece_add_key(p, (PyObject *)key);
 }
 
-/* 'o' holds every constant in 'a'; with 'drop', the type hints it doesn't
-   hold are dropped (they are only hints) */
+DEFINEFN void
+le_case_drop(void *site, long key)
+{
+    le_piece_t *from = le_current_piece, *p;
+    int i;
+    for (i = 0; from != NULL && i < from->nedges; i++) {
+        p = from->edges[i].to;
+        if (from->edges[i].is_case && p->site == site && p->site_key == key) {
+            p->site = NULL;
+            le_edge_drop(from, p, 1);
+            return;
+        }
+    }
+}
+
+/* whether the piece 'k', compiled for promoted values, may be the only
+   one to keep 'p' alive: one of those values, or something it holds that
+   looks short-lived */
 static bool
-holds_all(le_owner_t *o, vinfo_array_t *a, bool drop)
+held_for_values(le_piece_t *k, PyObject *p)
+{
+    int i;
+    for (i = 0; i < k->nkeys; i++)
+        if (k->keys[i] == p)
+            return true;
+    return piece_holds(k, p) && looks_short_lived(p);
+}
+
+/* every object constant in 'a' is one 'shared' can hold; with 'shared',
+   it holds them, and the type hints that 'k' may be the only one to keep
+   are dropped (they are only hints) */
+static bool
+shared_holds_all(le_piece_t *k, vinfo_array_t *a, le_piece_t *shared)
 {
     int i;
     for (i = a->count; i--;) {
         vinfo_t *v = a->items[i];
+        PyObject *p;
         if (v == NULL)
             continue;
-        if (!drop && is_compiletime(v->source) &&
-            !holds(o, CompileTime_Get(v->source)))
-            return false;
-        if (drop && v->type_hint != NULL && !holds(o, v->type_hint)) {
-            sk_decref(v->type_hint);
-            v->type_hint = NULL;
+        if (is_compiletime(v->source) &&
+            (p = held_object(CompileTime_Get(v->source))) != NULL) {
+            if (shared == NULL && held_for_values(k, p))
+                return false;
+            if (shared != NULL) {
+                Py_INCREF(p);
+                piece_keep(shared, p);
+            }
         }
-        if (v->array != NullArray && !holds_all(o, v->array, drop))
+        if (shared != NULL && v->type_hint != NULL &&
+            (p = held_object(v->type_hint)) != NULL) {
+            if (held_for_values(k, p)) {
+                sk_decref(v->type_hint);
+                v->type_hint = NULL;
+            }
+            else {
+                Py_INCREF(p);
+                piece_keep(shared, p);
+            }
+        }
+        if (v->array != NullArray && !shared_holds_all(k, v->array, shared))
             return false;
     }
     return true;
 }
 
-DEFINEFN le_owner_t *
-psyco_owner_root_holding(vinfo_array_t *a)
+DEFINEFN bool
+le_piece_continue_shared(vinfo_array_t *a)
 {
-    le_owner_t *root;
-    if (psyco_owner == NULL || psyco_owner->parent == NULL)
-        return NULL;
-    root = owner_root(psyco_owner);
-    if (!holds_all(root, a, false))
-        return NULL;
-    holds_all(root, a, true);
-    return root;
-}
-
-DEFINEFN void
-psyco_owner_depend(CodeBufferObject *b)
-{
-    le_owner_t *o = psyco_owner, *p;
-    le_group_t *g, *from;
-    int i;
-    if (group_blocks.n == 0 || (g = amap_get(&group_blocks, b)) == NULL)
-        return;
-    for (p = o; p != NULL; p = p->parent)
-        if (p == &g->owner)
-            return; /* its own, or one of a group it is under */
-    if (o == NULL || o->parent == NULL) {
-        g->held = 1;
-        return;
-    }
-    from = (le_group_t *)o;
-    for (i = 0; i < from->ndeps; i++)
-        if (from->deps[i] == g)
-            return;
-    if (le_grow(&from->deps, &from->depscap, from->ndeps + 1, 2,
-                sizeof *from->deps) < 0)
-        OUT_OF_MEMORY();
-    from->deps[from->ndeps++] = g;
-}
-
-DEFINEFN void
-psyco_owner_untrack(le_code_extra_t *x)
-{
-    if (x->counted)
-        le_owners_counted--;
-    x->counted = 0;
+    le_piece_t *k = le_current_piece, *shared;
+    if (k == NULL || k->nkeys == 0 || !shared_holds_all(k, a, NULL))
+        return false;
+    shared = le_piece_begin(k->x, NULL);
+    le_edge_add(k, shared, 0);
+    shared_holds_all(k, a, shared);
+    le_current_piece = shared;
+    return true;
 }
 
 static void
-owners_scan_init(void)
+collect_init(void)
 {
     PyObject *c;
     if (PyType_Ready(&Record_Type) < 0)
         PyErr_Clear();
     /* held for good */
-    if (PyType_Ready(&SweepClock_Type) == 0) {
+    if (PyType_Ready(&CollectClock_Type) == 0) {
         PyObject *clock =
-            (PyObject *)PyObject_GC_New(PyObject, &SweepClock_Type);
+            (PyObject *)PyObject_GC_New(PyObject, &CollectClock_Type);
         if (clock != NULL)
             PyObject_GC_Track(clock);
     }
@@ -2496,7 +3180,7 @@ owners_scan_init(void)
     if (c != NULL)
         python_class_dealloc = ((PyTypeObject *)c)->tp_dealloc;
     else
-        PyErr_Clear(); /* then no class gets a group */
+        PyErr_Clear(); /* then no class is a promoted value kept apart */
 }
 
 DEFINEVAR unsigned long psyco_next_serial = 0;
@@ -2566,6 +3250,12 @@ typedef struct {
 static untraced_domain_t untraced_domains[3] = {
     {PYMEM_DOMAIN_RAW}, {PYMEM_DOMAIN_MEM}, {PYMEM_DOMAIN_OBJ}};
 static bool have_under = false, untraced = false;
+
+static bool
+untraced_now(void)
+{
+    return untraced;
+}
 
 /* tracemalloc's domain for PyMem and PyObject blocks */
 #define LE_TRACEMALLOC_DOMAIN 0
@@ -2742,7 +3432,8 @@ psyco_guard_push(le_compile_guard_t *g)
 {
     PyThreadState *ts = PyThreadState_GET();
     g->prev = psyco_compile_guard;
-    g->owner = psyco_owner;
+    g->piece = le_current_piece;
+    g->npieces = nopen_pieces;
     g->depth = le_compile_depth;
     g->nopen = nopen;
     g->njournal = njournal;
@@ -2793,9 +3484,22 @@ psyco_guard_abandon(void)
     }
     while (nopen > g->nopen) {
         open_extent_t x = open_ext[--nopen];
-        owner_add_extent(x.owner, x.start, x.end);
+        piece_add_extent(x.piece, x.start, x.end);
     }
-    psyco_owner = g->owner;
+    /* the pieces it began hold nothing that is used; no edge leads to
+       them, so the next mark frees them */
+    while (nopen_pieces > g->npieces) {
+        le_piece_t *p = open_pieces[--nopen_pieces];
+        if (p->from != NULL)
+            le_edge_drop(p->from, p, 0);
+        if (p->site_from != NULL) {
+            le_edge_drop(p->site_from, p, 1);
+            p->site = NULL;
+        }
+        p->entry = 0;
+        p->open = 0;
+    }
+    le_current_piece = g->piece;
     le_compile_depth = g->depth;
 #if ALL_CHECKS
     /* the jump skipped LE_RESPAWN_SITE's restore: the next point recorded
@@ -2817,24 +3521,19 @@ psyco_guard_abandon(void)
 
 /*** Blocks ***/
 
-/* A block (CodeBufferObject) is held by its owner, which takes the new
+/* A block (CodeBufferObject) is held by its piece, which takes the new
    reference: it is returned borrowed. A registered one is held by its
-   list too, which it leaves when its compile is abandoned or its owner is
+   list too, which it leaves when its compile is abandoned or its piece is
    released while the list lives on. */
 static void
-owner_add_buffer(le_owner_t *o, CodeBufferObject *b)
+piece_add_buffer(le_piece_t *o, CodeBufferObject *b)
 {
+    b->piece = o;
     if (o == NULL)
         return; /* kept for good */
-    if (le_grow(&o->bufs, &o->bufscap, o->nbufs + 1, o->parent ? 2 : 8,
-                sizeof *o->bufs) < 0)
+    if (le_grow(&o->bufs, &o->bufscap, o->nbufs + 1, 4, sizeof *o->bufs) < 0)
         OUT_OF_MEMORY();
     o->bufs[o->nbufs++] = b;
-    if (o->parent != NULL) {
-        if (amap_reserve(&group_blocks) < 0)
-            OUT_OF_MEMORY();
-        amap_put(&group_blocks, b, o);
-    }
 }
 
 static void
@@ -2896,7 +3595,7 @@ codebuf_new(PsycoObject *po, global_entries_t *ge, code_t *codestart,
         po->respawn_cnt = 0;
         po->respawn_proxy = b;
     }
-    owner_add_buffer(psyco_owner, b);
+    piece_add_buffer(le_current_piece, b);
     return b;
 }
 
@@ -2958,7 +3657,7 @@ codemanager_init(void)
     PyType_Ready(&CodeBuffer_Type);
     PyType_Ready(&CodeBufferShort_Type);
     PyType_Ready(&CodeBufferSummary_Type);
-    owners_scan_init();
+    collect_init();
     /* started as Python started, tracemalloc may trace with its module
        not imported */
     {

@@ -245,7 +245,7 @@ typedef struct {
 #define SkFlagFixed 0x01
 
 /* value is a PyObject*, and the reference given with it goes to the
-   owner current when the source_known_t is made (codemanager.h), which
+   piece current when the source_known_t is made (codemanager.h), which
    holds it while its code lives: the source_known_t borrows it */
 #define SkFlagPyObj 0x02
 
@@ -275,13 +275,13 @@ sk_decref(source_known_t *sk)
 BLOCKALLOC_INTERFACE(sk, source_known_t)
 
 EXTERNFN void
-psyco_owner_keep(PyObject *o); /* codemanager.h */
+le_piece_keep(PyObject *o); /* codemanager.h */
 PSY_INLINE source_known_t *
 sk_new(long v, long flags)
 {
     source_known_t *sk = psyco_llalloc_sk();
     if ((flags & (SkFlagPyObj | SkFlagBorrowed)) == SkFlagPyObj)
-        psyco_owner_keep((PyObject *)v);
+        le_piece_keep((PyObject *)v);
     sk->refcount1_flags = flags;
     sk->value = v;
     sk->used = 0;
@@ -602,13 +602,17 @@ PSY_INLINE void
 vinfo_setitem(PsycoObject *po, vinfo_t *vi, int index, vinfo_t *newitem)
 {
     /* consumes a reference to 'newitem' */
+    vinfo_t *old;
     if (newitem != NULL) {
         extra_assert(
             !(is_compiletime(vi->source) && !is_compiletime(newitem->source)));
     }
     vinfo_array_grow(vi, index + 1);
-    vinfo_xdecref(vi->array->items[index], po);
+    /* replaced before it is dropped: what the drop emits (a free that
+       may run Python, with its map) reads the array as it is now */
+    old = vi->array->items[index];
     vi->array->items[index] = newitem;
+    vinfo_xdecref(old, po);
 }
 EXTERNFN bool
 vinfo_would_be_recursive(vinfo_t *vi, vinfo_t *newitem);
@@ -637,7 +641,14 @@ PSY_INLINE void
 deallocate_array(vinfo_array_t *array, PsycoObject *po)
 {
     int i = array->count;
-    while (i--) vinfo_xdecref(array->items[i], po);
+    /* a release can emit code that walks the frame's values
+       (pobject.c:PsycoCompact_AnyBorrowed), through this array while it
+       is still reached: it sees no item freed already */
+    while (i--) {
+        vinfo_t *v = array->items[i];
+        array->items[i] = NULL;
+        vinfo_xdecref(v, po);
+    }
 }
 PSY_INLINE void
 array_delete(vinfo_array_t *array, PsycoObject *po)
@@ -732,11 +743,6 @@ psyco_internal_putfld(PsycoObject *po, int findex, defield_t df, vinfo_t *vi,
 #define DEF_ITEMS(cstruct, cfield)                                       \
     FIELD_BUILD(offsetof(cstruct, cfield), FIELD_OF(cstruct, cfield)[0], \
                 FIELD_RESERVED_INDEX, FIELD_ARRAY)
-
-/* the offset of a CPython field that hand-written emitted code reads,
-   from psyco.h's LE_OFS_ macros, whose asserts check the width that code
-   relies on; a field not listed there doesn't compile */
-#define CPY_OFFSET(cstruct, cfield) LE_OFS_##cstruct##__##cfield
 
 /* items of the C type 'ctype' in memory at offset 'baseofs', for memory
    that is not a field */

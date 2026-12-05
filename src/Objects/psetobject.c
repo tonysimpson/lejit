@@ -19,7 +19,7 @@
 #define CSET_USED offsetof(le_compact_set_t, used)
 #define CSET_MASK offsetof(le_compact_set_t, mask)
 #define CSET_TABLE offsetof(le_compact_set_t, table)
-#define CSET_OWNERS offsetof(le_compact_set_t, owners)
+#define CSET_IDS offsetof(le_compact_set_t, ids)
 
 static vinfo_t *
 cset_field(PsycoObject *po, vinfo_t *set, long offset)
@@ -83,31 +83,17 @@ long_hash(PsycoObject *po, vinfo_t *w)
     return w;
 }
 
-/* What a compact set keeps for v: 1, its key's word in *pkey, its hash in
-   *phash and its owner's word (a block, tagged) in *powner, or NULL where
-   it has none (or isn't asked for: 'owned' false), each a new reference;
-   0 where v is not an int the set can keep so; -1 on an error. An id
-   int's owner is made compact here, before the set is checked: that runs
-   no code, but making a set real may. */
+/* What a compact set keeps for v: 1, its key's word in *pkey and its hash
+   in *phash, each a new reference, and in *pid whether v is an id int; 0
+   where v is not an int the set can keep so; -1 on an error. */
 static int
-set_key(PsycoObject *po, vinfo_t *v, bool owned, vinfo_t **pkey,
-        vinfo_t **phash, vinfo_t **powner)
+set_key(PsycoObject *po, vinfo_t *v, vinfo_t **pkey, vinfo_t **phash,
+        bool *pid)
 {
     vinfo_t *w;
     int kind;
-    *powner = NULL;
-    if (PsycoLong_IsId(v) &&
-        is_virtualtime(v->array->items[iID_OWNER]->source)) {
-        vinfo_t *owner = v->array->items[iID_OWNER];
-        if (owned) {
-            vinfo_t *ow = PsycoCompact_Word(po, owner);
-            if (ow == NULL)
-                return -1;
-            if (PsycoInstance_IsCompact(owner))
-                *powner = ow;
-            else
-                vinfo_decref(ow, po);
-        }
+    *pid = PsycoLong_IsId(v);
+    if (*pid) {
         /* an address, below the hash modulus: its own hash */
         w = v->array->items[iLONG_VALUE];
         vinfo_incref(w);
@@ -134,11 +120,10 @@ set_key(PsycoObject *po, vinfo_t *v, bool owned, vinfo_t **pkey,
 }
 
 static void
-key_drop(PsycoObject *po, vinfo_t *key, vinfo_t *hash, vinfo_t *owner)
+key_drop(PsycoObject *po, vinfo_t *key, vinfo_t *hash)
 {
     vinfo_decref(key, po);
     vinfo_decref(hash, po);
-    vinfo_xdecref(owner, po);
 }
 
 /* word 'k' of entry i of table 'table': 0 its hash, 1 its key */
@@ -178,9 +163,9 @@ entry_store(PsycoObject *po, vinfo_t *table, vinfo_t *i, vinfo_t *hash,
     return ok;
 }
 
-/* set_add on checked compact set 'set', with no owner: where the first
-   entry the hash finds is empty, stored there inline, and the table grown
-   in C once it is full by set_add's rule; anything else in C */
+/* set_add on checked compact set 'set', of a key that is no id: where the
+   first entry the hash finds is empty, stored there inline, and the table
+   grown in C once it is full by set_add's rule; anything else in C */
 static bool
 cset_add(PsycoObject *po, vinfo_t *set, vinfo_t *key, vinfo_t *hash)
 {
@@ -252,33 +237,32 @@ DEFINEFN
 bool
 PsycoSet_Add(PsycoObject *po, vinfo_t *set, vinfo_t *v)
 {
-    vinfo_t *key, *hash, *owner, *r;
+    vinfo_t *key, *hash, *r;
+    bool id;
     int k;
     if (PsycoInstance_IsCompact(set)) {
-        k = set_key(po, v, true, &key, &hash, &owner);
+        k = set_key(po, v, &key, &hash, &id);
         if (k < 0)
             return false;
         if (k > 0) {
             switch (PsycoCompact_Check(po, set, NULL)) {
                 case 1:
-                    if (owner == NULL) {
+                    if (!id) {
                         bool ok = cset_add(po, set, key, hash);
-                        key_drop(po, key, hash, owner);
+                        key_drop(po, key, hash);
                         return ok;
                     }
                     r = psyco_generic_call(
                         po, le_set_add,
-                        CfCommonIntZeroOk | CfNoPython | CfNoBlock,
-                        owner != NULL ? "vvvv" : "vvvl",
-                        set->array->items[iCOMPACT_BLOCK], key, hash,
-                        owner != NULL ? (long)owner : 0L);
-                    key_drop(po, key, hash, owner);
+                        CfCommonIntZeroOk | CfNoPython | CfNoBlock, "vvvl",
+                        set->array->items[iCOMPACT_BLOCK], key, hash, 1L);
+                    key_drop(po, key, hash);
                     return r != NULL;
                 case -1:
-                    key_drop(po, key, hash, owner);
+                    key_drop(po, key, hash);
                     return false;
             }
-            key_drop(po, key, hash, owner);
+            key_drop(po, key, hash);
         }
     }
     return psyco_generic_call(po, PySet_Add, CfCommonIntZeroOk, "vv", set,
@@ -362,21 +346,22 @@ static vinfo_t *
 pset_contains(PsycoObject *po, vinfo_t *a, vinfo_t *el)
 {
     if (PsycoInstance_IsCompact(a)) {
-        vinfo_t *key, *hash, *owner, *r;
-        int k = set_key(po, el, false, &key, &hash, &owner);
+        vinfo_t *key, *hash, *r;
+        bool id;
+        int k = set_key(po, el, &key, &hash, &id);
         if (k < 0)
             return NULL;
         if (k > 0) {
             switch (PsycoCompact_Check(po, a, NULL)) {
                 case 1:
                     r = cset_lookup(po, a, key, hash);
-                    key_drop(po, key, hash, owner);
+                    key_drop(po, key, hash);
                     return r;
                 case -1:
-                    key_drop(po, key, hash, owner);
+                    key_drop(po, key, hash);
                     return NULL;
             }
-            key_drop(po, key, hash, owner);
+            key_drop(po, key, hash);
         }
     }
     return psyco_generic_call(po, PySet_Type.tp_as_sequence->sq_contains,
@@ -556,49 +541,40 @@ setiter_stop(PsycoObject *po)
     return NULL;
 }
 
-/* the key at index i of checked compact set 'set', a new reference: the
-   id int of its owner where it has one, else the int */
+/* the key at index i of checked compact set 'set', a new reference: an
+   id int where it is marked one, else the int */
 static vinfo_t *
 cset_key_at(PsycoObject *po, vinfo_t *set, vinfo_t *i)
 {
-    vinfo_t *table, *key, *owners, *ow, *owner, *r;
+    vinfo_t *table, *key, *ids, *mark, *r;
     condition_code_t cc;
     table = cset_field(po, set, CSET_TABLE);
     key = table == NULL ? NULL : entry_word(po, table, i, 1);
     vinfo_xdecref(table, po);
     if (key == NULL)
         return NULL;
-    owners = cset_field(po, set, CSET_OWNERS);
-    cc = owners == NULL ? CC_ERROR : integer_non_null(po, owners);
+    ids = cset_field(po, set, CSET_IDS);
+    cc = ids == NULL ? CC_ERROR : integer_non_null(po, ids);
     if (cc == CC_ERROR) {
-        vinfo_xdecref(owners, po);
+        vinfo_xdecref(ids, po);
         vinfo_decref(key, po);
         return NULL;
     }
     if (!runtime_condition_f(po, cc)) {
-        vinfo_decref(owners, po);
+        vinfo_decref(ids, po);
         return PsycoCompact_RawValue(key, LE_SLOT_INT);
     }
-    ow = psyco_get_field_array(po, owners, CSET_word, i);
-    vinfo_decref(owners, po);
-    cc = ow == NULL ? CC_ERROR : integer_non_null(po, ow);
+    mark = psyco_get_field_array(po, ids, CSET_word, i);
+    vinfo_decref(ids, po);
+    cc = mark == NULL ? CC_ERROR : integer_non_null(po, mark);
+    vinfo_xdecref(mark, po);
     if (cc == CC_ERROR) {
-        vinfo_xdecref(ow, po);
         vinfo_decref(key, po);
         return NULL;
     }
-    if (!runtime_condition_t(po, cc)) {
-        vinfo_decref(ow, po);
+    if (!runtime_condition_t(po, cc))
         return PsycoCompact_RawValue(key, LE_SLOT_INT);
-    }
-    owner = PsycoCompact_Value(po, ow, PsycoCompact_LenderOf(set));
-    vinfo_decref(ow, po);
-    if (owner == NULL) {
-        vinfo_decref(key, po);
-        return NULL;
-    }
-    r = PsycoLong_Id(key, owner);
-    vinfo_decref(owner, po);
+    r = PsycoLong_Id(key);
     vinfo_decref(key, po);
     return r;
 }

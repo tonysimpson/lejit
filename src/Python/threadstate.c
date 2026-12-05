@@ -6,15 +6,34 @@
  * is cleared, before the thread ends, which takes the thread off the list.
  */
 #include "threadstate.h"
+#include "pyruntime.h"
 #include <pthread.h>
 
 /* a thread's calls ask le_call_guard until it is listed, where setters
    reach it */
 DEFINEVAR _Thread_local le_thread_state le_thread_state_here __attribute__((
     tls_model("initial-exec"))) = {.c_stack_soft_limit = UINTPTR_MAX};
-DEFINEVAR long le_current_frame_at, le_thread_soft_limit_at;
+DEFINEVAR long le_current_frame_at, le_thread_entry_at,
+    le_thread_soft_limit_at, le_thread_depth_low_at;
+DEFINEVAR long le_returned_at;
 
 static PyObject *listed_key;
+
+/* pyruntime.h */
+void
+le_thread_gil_released(void)
+{
+    uintptr_t *cf = (uintptr_t *)le_thread_state_here.current_frame;
+    le_thread_state_here.released_call[0] = cf[-1];
+    le_thread_state_here.released_call[1] = cf[0];
+    le_thread_state_here.released_call[2] = le_thread_state_here.entry;
+}
+
+void
+le_thread_gil_taken(void)
+{
+    le_thread_state_here.released_call[1] = 0;
+}
 
 static void __attribute__((constructor))
 current_frame_find(void)
@@ -22,8 +41,11 @@ current_frame_find(void)
     char *tp;
     __asm__("mov %%fs:0, %0" : "=r"(tp));
     le_current_frame_at = (char *)&le_thread_state_here.current_frame - tp;
+    le_thread_entry_at = (char *)&le_thread_state_here.entry - tp;
+    le_returned_at = (char *)le_thread_state_here.returned - tp;
     le_thread_soft_limit_at =
         (char *)&le_thread_state_here.c_stack_soft_limit - tp;
+    le_thread_depth_low_at = (char *)&le_thread_state_here.depth_low - tp;
 }
 
 #if !LE_STACK_SEGMENTS

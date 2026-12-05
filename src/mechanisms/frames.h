@@ -405,6 +405,10 @@ le_frame_gen(le_frame_t *f)
 typedef PyGenObject le_gen_record_t;
 #define LE_FRAME_OWNED_BY_RECORD FRAME_OWNED_BY_FRAME_OBJECT
 extern PyTypeObject le_gen_record_type; /* Python/genrecord.c */
+/* the word of a plain generator's record that names its segment
+   (segments.h): one no plain generator uses */
+#define LE_GEN_SEG_HOLDER PyGenObject
+#define LE_GEN_SEG_FIELD gi_origin_or_finalizer
 /* how far a generator's state is before its frame */
 #define LE_GEN_STATE_GAP \
     (offsetof(PyGenObject, gi_iframe) - offsetof(PyGenObject, gi_frame_state))
@@ -1123,6 +1127,11 @@ le_gen_frame_paused(le_frame_t *f)
    generator of its own. */
 typedef PyGenObject le_gen_record_t;
 extern PyTypeObject le_gen_record_type; /* Python/genrecord.c */
+/* the word of a plain generator's record that names its segment
+   (segments.h): a coroutine's origin, past a generator's own fields,
+   which a record has, sized as the largest of the three kinds */
+#define LE_GEN_SEG_HOLDER PyCoroObject
+#define LE_GEN_SEG_FIELD cr_origin
 static inline le_frame_t *
 le_record_frame(le_gen_record_t *r)
 {
@@ -1334,7 +1343,7 @@ le_frame_push_room(PyThreadState *ts, int size)
    take_ownership). The frame object keeps the f_back it has, which
    take_ownership would replace. The caller holds a reference to f. */
 static inline PyObject *
-le_pyframe_run_to_end(PyThreadState *ts, PyFrameObject *f)
+le_pyframe_run_to_end(PyThreadState *ts, PyFrameObject *f, int throwflag)
 {
     le_frame_t *frame = f->f_frame;
     PyFrameObject *back = f->f_back;
@@ -1358,7 +1367,7 @@ le_pyframe_run_to_end(PyThreadState *ts, PyFrameObject *f)
     if (le_frame_current(ts) == frame)
         le_frame_set_current(ts, frame->previous);
     f->f_back = NULL;
-    r = _PyEval_EvalFrameDefault(ts, frame, 0);
+    r = _PyEval_EvalFrameDefault(ts, frame, throwflag);
     if (back != NULL)
         Py_XSETREF(f->f_back, back);
     return r;
@@ -1533,4 +1542,10 @@ le_gen_frame_leave(PyThreadState *ts, le_frame_t *f, PyObject *result,
     return result;
 }
 #endif
+/* the record's word that names its segment, or NULL */
+static inline PyObject **
+le_gen_seg_word(le_gen_record_t *r)
+{
+    return &((LE_GEN_SEG_HOLDER *)r)->LE_GEN_SEG_FIELD;
+}
 #endif /* LE_MECHANISMS_FRAMES_H */

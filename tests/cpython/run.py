@@ -66,7 +66,8 @@ SKIPPED = {
         'ctypes.test.test_refcounts.AnotherLeak.test_callback '
         'test.test_ctypes.test_refcounts.AnotherLeak.test_callback '
         'test.test_os.FileTests.test_rename '
-        'test.test_os.test_os.FileTests.test_rename',
+        'test.test_os.test_os.FileTests.test_rename '
+        'test.test_socket.GeneralModuleTests.testRefCountGetNameInfo',
     "CPython doesn't specialise Python calls, __getitem__ and properties "
     'while a frame-evaluation hook is installed (specialize.c, '
     'SPEC_FAIL_CALL_PEP_523)':
@@ -135,7 +136,8 @@ SKIPPED = {
     'with a frame-evaluation hook installed, a Python call holds its '
     'arguments in the caller too, so sys.getrefcount counts one more '
     '(_testinternalcapi.set_eval_frame_record fails it the same way)':
-        'test.test_capi.test_object.CAPITest.test_is_unique_temporary',
+        'test.test_capi.test_object.CAPITest.test_is_unique_temporary '
+        'test.test_list.ListTest.test_list_overwrite_local',
     'with a frame-evaluation hook installed, _remote_debugging sees only '
     "the thread's innermost frame "
     '(_testinternalcapi.set_eval_frame_record fails it the same way)':
@@ -183,7 +185,9 @@ SKIPPED = {
         'test.test_warnings.CWarnTests.test_stacklevel_import '
         'test.test_builtin.TestType.test_new_type '
         'test.test_builtin.TestType.test_type_name '
-        'test.test_external_inspection.TestGetStackTrace.test_self_trace',
+        'test.test_external_inspection.TestGetStackTrace.test_self_trace '
+        'test.test_external_inspection.TestSelfStackTrace.'
+        'test_recursive_coroutine_stack_is_not_truncated',
     "a compiled frame's line, frame object or f_back isn't always what "
     'CPython gives':
         'test.test_frame.ClearTest.test_clear_executing '
@@ -208,9 +212,6 @@ SKIPPED = {
         'test.test_pdb.test_* '
         'test.test_doctest.test_pdb_set_trace* '
         'test.test_doctest.test_doctest.test_pdb_set_trace*',
-    "compiled code's direct and inlined calls skip CPython's recursion "
-    'depth count, so the limit trips somewhere else':
-        'test.test_sys.SysModuleTest.test_recursionlimit_recovery',
     'compiled code holds what it specialised on':
         'test.test_weakref.ReferencesTestCase.test_callback_in_cycle_resurrection '
         'test.test_weakref.WeakMethodTestCase.test_callback_when_method_dead '
@@ -286,10 +287,23 @@ SKIPPED = {
     "fail every allocation from some point (support.nomemtest, "
     "_testcapi.set_nomemory), where a compile can't recover":
         'test.test_bytes.*.test_resize_error '
+        'test.test_bytes.*.test_take_bytes_error '
+        'test.test_capi.test_bytes.*.test_resize_error '
+        'test.test_capi.test_bytes.*.test_grow_error '
         'test.test_capi.test_unicode.*.test_memory_error '
         'test.test_str.*.test_replace_oom '
         'test.test_memoryio.*.test_memory_error '
+        'test.test_io.test_memoryio.*.test_memory_error '
+        'test.test_dict.*.test_copy_empty_no_memory '
         'test.test_pyexpat.*.test_error_path_no_crash',
+    "LeJIT's own dict watcher takes the first free id, 3, which these "
+    'expect unassigned; clearing it stops the counts compiled code reads':
+        'test.test_capi.test_watchers.TestDictWatchers.'
+        'test_*_unassigned_watcher_id',
+    "LeJIT's eval-frame hook needs every frame, so it doesn't let CPython "
+    'specialise instructions that would push frames without it':
+        'test.test_capi.test_misc.Test_Pep523AllowSpecialization.'
+        'test_is_specialization_enabled_default',
     'a pool of processes started from threads, which hung here once in a '
     'child that runs without LeJIT':
         'test.test_importlib.test_threaded_import.ThreadedImportTests.'
@@ -422,6 +436,11 @@ def gc_callback_aborts():
 CHILD = r'''
 import sys, unittest, io, json, fnmatch, faulthandler, hashlib
 faulthandler.enable(all_threads=True)
+for name in ('_testinternalcapi', '_testcapi'):
+    try:
+        __import__(name)            # so that LeJIT finds their depth readers
+    except ImportError:
+        pass
 if sys.argv[1] == 'lejit':
     sys.path.insert(0, sys.argv[3]); import lejit; lejit.start()
 mod = __import__('test.' + sys.argv[2], fromlist=['x'])
@@ -494,6 +513,11 @@ def run(mode, name, seed):
             skip += GC_FINALIZER_ABORTS.split() + GC_CALLBACK_TEST_ABORTS.split()
         env = dict(os.environ)
         env.setdefault('PYTHONHASHSEED', str(int(rank(seed, name), 16) % (1 << 32)))
+        # glibc reserves 64 MB of address space for each thread's malloc
+        # arena, up to eight per core: a test starting 50 threads then
+        # nearly fills MEMORY_LIMIT plain, and can't start them all with
+        # LeJIT's own memory on top
+        env.setdefault('MALLOC_ARENA_MAX', '4')
         p = subprocess.Popen([sys.executable, '-c', CHILD, mode, name, ROOT,
                               str(seed)] + skip,
                              stdout=subprocess.PIPE, stderr=errf,

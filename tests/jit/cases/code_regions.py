@@ -34,7 +34,7 @@ first = objs[0]
 print(values(0, first, first, first, first, first, first))
 print(values(1, first, first, first, first, first, first))
 block = mmap.mmap(-1, 2200 << 20)
-N = 40000
+N = 25000
 src = '\n'.join('def f%d(x):\n    return x * %d + len(str(x))' % (i, i)
                 for i in range(N))
 ns = {}

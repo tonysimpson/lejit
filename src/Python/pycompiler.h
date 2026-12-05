@@ -91,6 +91,10 @@ EXTERNVAR source_virtual_t EBreak;    /* 'break' statement */
 EXTERNVAR source_virtual_t EContinue; /* 'continue' statement */
 EXTERNVAR source_virtual_t EInline; /* inline a frame inside a parent frame */
 EXTERNVAR source_virtual_t EYield;  /* psyfunc.c:psyco_gen_inline_yield */
+/* the block ends where it is, its code jumping to a stub that compiles
+   the rest when reached (returns.h: a call whose callee has no return
+   context yet) */
+EXTERNVAR source_virtual_t EStop;
 
 /* Check whether a pseudo-exception is currently set */
 PSY_INLINE bool
@@ -161,6 +165,7 @@ PycException_IsPython(PsycoObject *po)
     if (is_virtualtime(src)) {
         return !(src == VirtualTime_New(&EReturn) ||
                  src == VirtualTime_New(&EYield) ||
+                 src == VirtualTime_New(&EStop) ||
                  src == VirtualTime_New(&EBreak) ||
                  src == VirtualTime_New(&EContinue) ||
                  psyco_vsource_is_promotion(src));
@@ -277,6 +282,10 @@ psyco_pyobj_atcompiletime_by(PsycoObject *po, vinfo_t *vi,
    nor while a finally block holds a pseudo-exception's 3-tuple */
 EXTERNFN bool
 psyco_can_go_interpreted(PsycoObject *po);
+/* the 3-tuple a finally block entered by EReturn, EBreak or EContinue has
+   on the stack where ceval has other items */
+EXTERNFN bool
+is_pseudo_exception_tuple(vinfo_t *v);
 /* the frame object kept for a generator compiled into the loop of the
    frame being compiled, which has just paused at its yield having run
    Python, goes, or is that generator's from then on: as at the end of an

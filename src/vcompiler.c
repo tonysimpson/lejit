@@ -16,8 +16,8 @@
  * constant whose class can be assigned, which is checked.
  *
  * Code buffers, machine code, stub records and the references constants
- * held belong to the owner whose code is compiled (codemanager.h), and are
- * released when its code object dies; a buffer is returned borrowed.
+ * held belong to the piece whose code is compiled (codemanager.h), and are
+ * released when the mark frees it; a buffer is returned borrowed.
  */
 #include "vcompiler.h"
 #include "Python/pycompiler.h"
@@ -30,7 +30,6 @@
 #include "dispatcher.h"
 #include "mergepoints.h"
 #include "psyfunc.h"
-#include "realsites.h"
 #include "pycodegen.h"
 #include "v_mem_mov.h"
 #include <idispatcher.h>
@@ -102,12 +101,12 @@ void
 sk_release(source_known_t *sk)
 {
     /* Code may hold the object's address, or that of anything reached from
-       it, so the owner the constant was made under holds it until its code
-       dies (sk_new). Another owner's code can have used it only if the
+       it, so the piece the constant was made under holds it until its code
+       dies (sk_new). Another piece's code can have used it only if the
        constant came to it as a callee's argument, and a callee holds every
-       constant it was given (psyfunc.c:compile_callee). The owner, not the
-       source_known_t, holds it so that every reference an owner has is in
-       its set, where the cycle scan sees it (codemanager.c). */
+       constant it was given (psyfunc.c:compile_callee). The piece, not the
+       source_known_t, holds it so that every reference a piece has is in
+       its set, where the scan sees it (codemanager.c). */
     sk_delete(sk);
 }
 
@@ -151,6 +150,7 @@ vinfo_release(vinfo_t *vi, PsycoObject *po)
 
         case VirtualTime:
             PsycoDict_Released(vi);
+            PsycoInstance_Released(vi);
             if (po != NULL) {
                 int i;
                 for (i = 0; i < HAVE_CCREG; i++)
@@ -163,8 +163,19 @@ vinfo_release(vinfo_t *vi, PsycoObject *po)
     /* must be after the switch because psyco_decref_rt() did use the
        array to extract any available type information to speed up Py_DECREF().
      */
-    if (vi->array != NullArray)
-        array_delete(vi->array, po);
+    if (vi->array != NullArray) {
+        /* a compact value's block freed with it, where its layout holds
+           no reference, is freed with a plain call (psyco_decref_rt) */
+        vinfo_t *raw = po != NULL ? PsycoCompact_RawBlock(vi) : NULL;
+        if (raw != NULL) {
+            vinfo_t *outer = psyco_raw_block_word;
+            psyco_raw_block_word = raw;
+            array_delete(vi->array, po);
+            psyco_raw_block_word = outer;
+        }
+        else
+            array_delete(vi->array, po);
+    }
     if (vi->type_hint != NULL)
         sk_decref(vi->type_hint);
 
@@ -464,11 +475,7 @@ psyco_compute_virtual(PsycoObject *po, vinfo_t *vi)
     char instances = po->pr.instances;
     bool made;
     po->pr.instances = 0;
-#if LE_REALSITES
-    made = psyco_realsite_compute(po, vi);
-#else
     made = VirtualTime_Get(vi->source)->compute_fn(po, vi);
-#endif
     po->pr.instances = instances;
     extra_assert(!made || !is_virtualtime(vi->source));
     return made;
@@ -577,16 +584,6 @@ direct_xobj_vinfo(vinfo_t *vi, char *data)
             case VirtualTime:
                 if (VirtualTime_Get(vi->source)->direct_compute_fn == NULL)
                     Py_FatalError("Psyco: value not directly computable");
-#if LE_REALSITES
-                /* a compact one is counted by compact.c:le_compact_real */
-                if (VirtualTime_Get(vi->source) != &psyco_compact_instance) {
-                    o = VirtualTime_Get(vi->source)
-                            ->direct_compute_fn(vi, data);
-                    if (o != NULL)
-                        le_realsite_runtime(o, "virtual", 0);
-                    return o;
-                }
-#endif
                 return VirtualTime_Get(vi->source)
                     ->direct_compute_fn(vi, data);
         }
@@ -933,17 +930,24 @@ psyco_coding_pause(PsycoObject *po, condition_code_t jmpcondition,
     return end;
 }
 
-/* for psyco_coding_pause(): a resume function that simply resumes compilation.
- */
+/* for psyco_coding_pause(): a resume function that simply resumes
+   compilation. The pause's jump, in the stub's piece, is patched to the
+   code: where that is code compiled before, of another piece (an exact
+   match), the stub's piece has an edge to it as any jump into it has. */
 static code_t *
 psyco_resume_compile(PsycoObject *po, void *extra)
 {
     mergepoint_t *mp =
         psyco_exact_merge_point(po->pr.merge_points, po->pr.next_instr);
+    CodeBufferObject *b;
     /* check that we are not compiling recursively, or at least not too deeply
      */
     extra_assert(psyco_code_open_count() < OPEN_EXTENTS_MAX);
-    return (code_t *)psyco_compile_code(po, mp)->codestart;
+    b = psyco_compile_code(po, mp);
+    if (le_stub_piece != NULL && b->piece != NULL &&
+        b->piece != le_current_piece && b->piece != le_stub_piece)
+        le_edge_add(le_stub_piece, b->piece, 0);
+    return (code_t *)b->codestart;
 }
 
 #if LE_CODESTATS
@@ -1095,18 +1099,13 @@ psyco_compile(PsycoObject *po, mergepoint_t *mp, bool continue_compilation)
                                       &psyco_resume_compile, NULL, 0);
         }
 
-        /* Code compiled for a promoted value goes on under its code
-           object's owner from a merge point whose state that owner holds
-           all of, in an extent of its own, so that it doesn't keep the
-           value's code alive: other values' code jumps in here too. The
-           owner stays until the promotion's compile ends. */
-        if (mp != NULL) {
-            le_owner_t *root = psyco_owner_root_holding(&po->vlocals);
-            if (root != NULL) {
-                psyco_owner = root;
-                psyco_code_continue(&po->code, &po->codelimit);
-            }
-        }
+        /* Code compiled for promoted values goes on in a piece of its
+           own from a merge point whose state holds none of them, so that
+           it doesn't keep the values' code alive: other values' code jumps
+           in here too. That piece stays current until the compile that
+           began the first ends. */
+        if (mp != NULL && le_piece_continue_shared(&po->vlocals))
+            psyco_code_continue(&po->code, &po->codelimit);
 
         /* Enough space left, continue in the same buffer. */
         {
@@ -1206,8 +1205,19 @@ psyco_compile_code(PsycoObject *po, mergepoint_t *mp)
     bool compile_now;
     vcompatible_t *cmp;
 
-    if (mp != NULL && po->pr.instances)
-        PsycoCompact_OwnBorrowed(po, NULL);
+    /* What the frame borrows is owned first, as psyco_compile does, by code
+       in the new buffer, the only code of this block that runs */
+    if (mp != NULL && PsycoCompact_Borrows(po)) {
+        compile_now = psyco_code_open_count() < OPEN_EXTENTS_MAX;
+        codebuf = psyco_new_code_buffer(po, NULL, &po->codelimit);
+        po->code = insn_code_label(codebuf->codestart);
+        code1 = compile_now
+                    ? psyco_compile(po, mp, false)
+                    : psyco_coding_pause(po, CC_ALWAYS_TRUE,
+                                         &psyco_resume_compile, NULL, 0);
+        CLOSE_CODE("block", codebuf->codestart, code1);
+        return codebuf;
+    }
     cmp = mp == NULL ? NULL : psyco_compatible(po, &mp->entries);
 
     if (cmp != NULL && cmp->diff == NullArray) /* exact match */

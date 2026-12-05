@@ -17,7 +17,6 @@
 #include "psyco.h"
 #include "psyfunc.h"
 #include "testing.h"
-#include "realsites.h"
 #include <sched.h>
 
 /* counters for tests and measurements, e.g. that a loop is not compiled
@@ -74,7 +73,7 @@ static const le_stat_t le_stat_table[] = {
     {"load_repairs", 0, {&psyco_stat_load_repairs}},
     {"fact_drops", 0, {&psyco_stat_fact_drops}},
     /* machine code not freed yet, and references never to be dropped */
-    {"code_live", 2, {&psyco_stat_code_bytes_live, &psyco_stat_kept_for_good}},
+    {"code_live", 2, {&le_code_bytes_live, &psyco_stat_kept_for_good}},
     /* virtual generators' records (Python/genrecord.c) */
     {"gen_records",
      6,
@@ -83,14 +82,12 @@ static const le_stat_t le_stat_table[] = {
       &le_stat_gen_records[4], &le_stat_gen_records[5]},
      {"made", "escaped", "dropped_paused", "running", "ended",
       "closed_unrun"}},
-#if LE_GEN_SEGMENTS
-    /* generators started on segments of their own, and spilled off them
-       (segments.c) */
+    /* generators started on segments of their own, spilled off them, and
+       thrown into on them (segments.c) */
     {"gen_segments",
-     2,
-     {&le_stat_gen_segs[0], &le_stat_gen_segs[1]},
-     {"started", "spilled"}},
-#endif
+     3,
+     {&le_stat_gen_segs[0], &le_stat_gen_segs[1], &le_stat_gen_segs[2]},
+     {"started", "spilled", "thrown"}},
     /* exceptions thrown into faces, raised compiled (eval_hook.c) */
     {"gen_throws", 0, {&le_stat_gen_throws}},
     /* code moved after its compile, code that stayed, and relocations kept
@@ -112,19 +109,18 @@ static const le_stat_t le_stat_table[] = {
     {"frame_objects", 0, {&le_stat_frame_objects}},
     /* failed guards of cached globals (pycompiler.c:do_changed_global) */
     {"global_fails", 0, {&psyco_stat_global_fails}},
-    /* cycle scans run, the owners they freed, and the records counted now
-       (codemanager.c) */
-    {"owner_scans",
+    /* scans run and the code objects they found dead; marks run, the
+       pieces they freed, its bytes, the code objects whose code went
+       cold, and the pieces freed unused in warm code; pieces made and
+       live; records counted (codemanager.c) */
+    {"scans", 2, {&le_stat_scans[0], &le_stat_scans[1]}},
+    {"marks",
+     5,
+     {&le_stat_marks[0], &le_stat_marks[1], &le_stat_marks[2],
+      &le_stat_marks[3], &le_stat_marks[4]}},
+    {"pieces",
      3,
-     {&psyco_stat_owner_scans, &psyco_stat_owners_collected,
-      &le_owners_counted}},
-    /* sweeps run, the code objects whose compiled code they released, and
-       its bytes (codemanager.c) */
-    {"sweeps",
-     3,
-     {&le_stat_sweeps[0], &le_stat_sweeps[1], &le_stat_sweeps[2]}},
-    /* promotion groups made and freed (codemanager.h, le_group_t) */
-    {"groups", 2, {&psyco_stat_groups_made, &psyco_stat_groups_freed}},
+     {&le_stat_pieces_made, &le_pieces_live, &le_records_counted}},
 #if LE_CODESTATS
     {"load_guards",
      8,
@@ -325,7 +321,7 @@ static PyObject *
 le_fail_after(PyObject *self, PyObject *args)
 {
     static const char *names[LE_FAIL_SITES] = {
-        "psycoobject", "array",    "codebuf", "owner",
+        "psycoobject", "array",    "codebuf", "piece",
         "traceback",   "freelist", "pins"};
     const char *site;
     long n, left;
@@ -390,9 +386,9 @@ le_unreadied_iter(long n, int typed)
 }
 
 /* For tests/jit: counts the object allocator's allocations (PyObject_Malloc,
-   _Calloc, and _Realloc of NULL) made outside compiles, but for objects
-   made in a block's twin (arenas.c), which are LeJIT's own memory, as
-   the block's is, from
+   _Calloc, and _Realloc of NULL) made outside compiles, but for a block's
+   real object made in its twin (arenas.c:le_twin_arm), whose place the
+   block already had, from
    le_allocs_begin to le_allocs_end. They are plain C functions, called
    through ctypes, so a run without LeJIT counts the same way without
    importing lejit. */
@@ -404,7 +400,7 @@ static void *
 allocs_malloc(void *ctx, size_t size)
 {
     void *p = allocs_under.malloc(allocs_under.ctx, size);
-    allocs_made += le_compile_depth == 0 && !le_is_twin(p);
+    allocs_made += le_compile_depth == 0 && !le_twin_handed(p);
     return p;
 }
 
@@ -610,19 +606,26 @@ le_run_on_segment_test(PyObject *self, PyObject *const *args, Py_ssize_t n)
 }
 #endif
 
+#if ALL_CHECKS
+static PyObject *
+le_collect(PyObject *self, PyObject *unused)
+{
+    allocs_asked++;
+    return PyBool_FromLong(le_collect_now());
+}
+#endif
+
 DEFINEVAR PyMethodDef le_testing_methods[] = {
 #if LE_CODESTATS
     {"_codestats", le_codestats, METH_NOARGS, "Code size per instruction."},
     {"_promostats", le_promostats, METH_NOARGS, "Promotion sites."},
 #endif
-#if LE_REALSITES
-    {"_realsites", le_realsites, METH_NOARGS,
-     "Where values were made real, and how often."},
-#endif
 #if ALL_CHECKS
     {"_fail_after", le_fail_after, METH_VARARGS,
      "Make the n-th allocation at a site fail."},
     {"_stats", le_stats, METH_NOARGS, "Internal counters."},
+    {"_collect", le_collect, METH_NOARGS,
+     "Find garbage code and free it now; False if a compile runs."},
     {"_yield_while_compiling", le_yield_while_compiling, METH_O,
      "Let the GIL go at each allocation a compile makes."},
     {"_run_frameless", (PyCFunction)(void (*)(void))le_run_frameless_test,
