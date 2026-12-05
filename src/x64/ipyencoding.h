@@ -470,6 +470,12 @@ psyco_float_from_double(PsycoObject *po, vinfo_t *fval);
    flags are set by testing it, zero where LeBlock_New failed. */
 EXTERNFN vinfo_t *
 psyco_compact_new(PsycoObject *po, le_layout_t *layout);
+/* the word w of a compact instance's object slot at 'offset' in 'block',
+   read as a real object: tested inline, then made compact in its place
+   where compiled code alone holds it (pobject.h:le_slot_take_back); the
+   slot's word after, a new run-time value */
+EXTERNFN vinfo_t *
+psyco_slot_take_back(PsycoObject *po, vinfo_t *block, long offset, vinfo_t *w);
 
 /* Pushes the object in 'rg', whose refcount has reached 0, on CPython's
    free list 'fl' as _PyFloat_ExactDealloc and _PyLong_ExactDealloc do,

@@ -625,5 +625,7 @@ CASES = [
     ('getframe_deep', "[()]", {}),
     ('getframe_returned', "[()]", {}),
     ('trim_arity_case', "[()]", {}),
-    ('replaced_functions', "[()]", {}),
+    ('replaced_functions', "[()]",
+     {'clear_type_cache': "inspect's signature parser looks visit_ names up "
+                          'that it makes afresh'}),
 ]
