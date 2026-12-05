@@ -54,6 +54,7 @@
 /* le_recursion_suspend and le_recursion_resume */
 #include "../mechanisms/recursion.h"
 #include "../pycodegen.h"
+#include "../returns.h"
 
 #include "../Objects/pabstract.h"
 #include "../Objects/pdictobject.h"
@@ -5856,8 +5857,17 @@ exit_function(PsycoObject *po)
                                 (long)(mode == GENEXPR_DIRECT)))
             return NULL;
         clear_pseudo_exception(po);
-        sk_incref(&psyco_skZero);
-        retsource = CompileTime_NewSk(&psyco_skZero); /*to return NULL */
+        if (mode != GENEXPR_RESUMABLE) {
+            /* in its own context, which the caller's exception path
+               takes */
+            context = LE_RETURN_ERROR;
+            retsource = SOURCE_DUMMY;
+        }
+        else {
+            /* NULL to the code stepping it */
+            sk_incref(&psyco_skZero);
+            retsource = CompileTime_NewSk(&psyco_skZero);
+        }
     }
 
     if (returning && !po->pr.return_tagged) {
@@ -9707,7 +9717,6 @@ yield_on_segment(PsycoObject *po, int at)
     vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
     PyCodeObject *co = po->pr.co;
     vinfo_t *v, *word, *sent;
-    condition_code_t cc;
     int r;
     if (!LE_SWITCHES_C(po) || po->pr.inline_depth ||
         (co->co_flags & (CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR |
@@ -9727,30 +9736,19 @@ yield_on_segment(PsycoObject *po, int at)
     v = TOP();
     /* the place only a spill reads, which leaves the segment as above
        (segments.c:le_gen_seg_spill) */
-    if (!compute_vinfo(v, po) || !gen_frame_pause(po, at, 0, false))
+    if (!gen_frame_pause(po, at, 0, false))
         return -1;
-    /* the stepping code takes a reference: the stack's, where only it
-       holds the value */
-    if (v->refcount == 1 && is_runtime(v->source) && has_rtref(v->source))
-        v->source = remove_rtref(v->source);
-    else if (!psyco_incref_v(po, v))
-        return -1;
-    sent = psyco_gen_seg_yield(po, v);
-    if (sent == NULL)
+    /* the value goes as a return does, the stepping code owning it */
+    r = psyco_gen_seg_yield(po, v, &sent);
+    if (r < 0)
         return -1;
     POP_DECREF();
-    cc = integer_cmp_i(po, sent, 0, Py_EQ);
-    if (cc == CC_ERROR) {
-        vinfo_decref(sent, po);
-        return -1;
-    }
-    if (runtime_condition_f(po, cc)) {
-        vinfo_decref(sent, po);
+    if (r == 0) {
         PUSH(psyco_vi_None());
         return 0;
     }
-    /* running again, which for a level a yield from called on the segment
-       no step says (segments.h:le_gen_seg_call_code) */
+    /* running again: the step leaves the state to the body
+       (psyfunc.c:gen_send) */
     if (!put_nth_i(po, psyco_frame_words_frame(po), FRAME_bytes,
                    -(int)LE_GEN_STATE_GAP, FRAME_EXECUTING)) {
         vinfo_decref(sent, po);

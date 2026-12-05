@@ -728,6 +728,13 @@ psyco_build_frame(PsycoObject *caller, struct fncall_arg_s *fncall,
     po->vlocals.count = fncall->po_size;
     INIT_PROCESSOR_PSYCOOBJECT(po);
     po->pr.auto_recursion = AUTO_RECURSION(recursion);
+    /* a call from code on a generator's segment runs on the thread's
+       stack (x64/iencoding.c:compiled_call_switch): only frames inlined in
+       that code are compiled for the segment */
+    if (fncall->inputvinfos->items[INDEX_LOC_SEGMENT] != NULL) {
+        vinfo_decref(fncall->inputvinfos->items[INDEX_LOC_SEGMENT], caller);
+        fncall->inputvinfos->items[INDEX_LOC_SEGMENT] = NULL;
+    }
 
     /* duplicate the inputvinfos. If two arguments share some common part, they
        will also share it in the copy. */
@@ -1310,9 +1317,9 @@ direct_call_refused(PsycoObject *po, vinfo_t *vts, PyCodeObject *co)
    Only below it does the call ask le_call_guard (Python/settings.h), on a
    rare path compiled when first taken: 1 where the call makes its exact
    tests (direct_call_refused and the like, and psyco_stack_low), 0 where
-   it goes on direct, -1 with an exception set in 'po'. Code compiled for
-   a generator's own stack (LE_SWITCHES_C), whose stack pointer is not on
-   the thread's stack, always makes the exact tests. Where an eval hook
+   it goes on direct, -1 with an exception set in 'po'. From code on a
+   generator's own stack the compare is of the thread's stack pointer,
+   where the call runs (x64/iencoding.c:call_stack_compare). Where an eval hook
    can be installed with no setter LeJIT can replace, so that no threshold
    is tripped, each call also compares the interpreter's eval_frame on
    thread state 'vts' itself, and makes the exact tests where it is
@@ -1322,8 +1329,6 @@ call_checked(PsycoObject *po, vinfo_t *vts)
 {
     condition_code_t cc;
     vinfo_t *v;
-    if (LE_SWITCHES_C(po))
-        return 1;
 #if !LE_HAS_EVAL_FRAME_SETTER
     if (le_hook_replaced(po, vts))
         return 1;
@@ -2660,9 +2665,6 @@ typedef __typeof__(*((PyThreadState *)0)->cframe) le_gen_cframe_t;
 #define LAYOUT_globals FMUT(DEF_FIELD(le_gen_layout_t, globals, NO_PREV_FIELD))
 #define LAYOUT_builtins \
     FMUT(DEF_FIELD(le_gen_layout_t, builtins, NO_PREV_FIELD))
-/* the start's entry compiled for a segment, or NULL */
-#define LAYOUT_seg_entry \
-    FMUT(DEF_FIELD(le_gen_layout_t, seg_entry, NO_PREV_FIELD))
 /* by le_gen_layout_index less one: the place's unit */
 #define LAYOUT_entries       \
     FMUT(DEF_ARRAY(code_t *, \
@@ -4144,16 +4146,15 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     stack_frame_info_t *finfo;
     Source sources[2];
     bool sends_any;
-    int r, startable = 1;
+    int r, startable = 1, context;
     bool held = false, starting = false;
 #if LE_STACK_SEGMENTS
     bool as_direct = false;
 #endif
 #if LE_GEN_SEGMENTS
     /* a step, not through C, of a plain generator, which runs on its own
-       segment; the record's segment, where it runs on one; a yield from's
-       call of the generator on the caller's segment */
-    bool seg_step = false, on_seg = false, native = false;
+       segment; the record's segment, where it runs on one */
+    bool seg_step = false, on_seg = false;
     vinfo_t *vseg;
 #endif
     if (!PsycoInstance_MakeReal(po))
@@ -4261,10 +4262,6 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
         through_c == LE_C_NONE && chain == NULL && vasend == NULL &&
         (co->co_flags & (CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR |
                          CO_ITERABLE_COROUTINE)) == CO_GENERATOR;
-    /* a yield from's first send from a body on a segment calls the
-       generator on the same segment */
-    native = seg_step && out != NULL && LE_SWITCHES_C(po) &&
-             PsycoGenexpr_Check(vgen);
     if (L == &record_layout && !PsycoGenexpr_Check(vgen) &&
         (co->co_flags & CO_GENERATOR)) {
         vinfo_t *vrec = PsycoVgen_Check(vgen) ? PsycoGen_Record(vgen) : vobj;
@@ -4321,39 +4318,19 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
         if (vbase == NULL)
             r = -1;
     }
+#if LE_STACK_SEGMENTS
+    /* with the stack low, the step through C instead, on a segment. A
+       step that switches to a segment needs no room. */
+    if (r == 1 && chain == NULL && through_c == LE_C_NONE &&
 #if LE_GEN_SEGMENTS
-    /* code on a segment calls only code compiled for one: a step of a
-       body not on a segment of its own, whose entries are compiled for
-       the thread's stack, goes through C */
-    if (r == 1 && LE_SWITCHES_C(po) && !on_seg && !(starting && seg_step)) {
+        !on_seg && !(starting && seg_step) &&
+#endif
+        runtime_condition_f(po, psyco_stack_low(po))) {
         vinfo_decref(vts, po);
         vinfo_xdecref(ventry, po);
         vinfo_xdecref(vbase, po);
+        as_direct = true;
         goto generic;
-    }
-#endif
-#if LE_STACK_SEGMENTS
-    /* with the stack low, the step through C instead, on a segment; a
-       yield from's call on the segment starts the generator on a segment
-       of its own instead. A step that switches to a segment needs no
-       room. */
-    if (r == 1 && chain == NULL && through_c == LE_C_NONE &&
-#if LE_GEN_SEGMENTS
-        !on_seg && (native || !(starting && seg_step)) &&
-#endif
-        runtime_condition_f(po, psyco_stack_low(po))) {
-#if LE_GEN_SEGMENTS
-        if (native)
-            native = false;
-        else
-#endif
-        {
-            vinfo_decref(vts, po);
-            vinfo_xdecref(ventry, po);
-            vinfo_xdecref(vbase, po);
-            as_direct = true;
-            goto generic;
-        }
     }
 #endif
     /* a record paused at a yield from that steps another record: the
@@ -4368,13 +4345,6 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
         if (r != 0) {
             vinfo_xdecref(ventry, po);
             vinfo_xdecref(vbase, po);
-#if LE_GEN_SEGMENTS
-            /* a chain's levels' entries are for the thread's stack */
-            if (r > 0 && LE_SWITCHES_C(po)) {
-                vinfo_decref(vts, po);
-                goto generic;
-            }
-#endif
 #if LE_HAS_SEND_GEN_SKIPS_RECURSION_TEST
             /* the levels below the top resume untested, as SEND_GEN
                resumes them (step_enter): the top's own test is here,
@@ -4539,31 +4509,23 @@ stacked:
         }
         sources[1] = vseg->source;
     }
-    else if (native) {
-        /* the start's entry for a segment, once it is compiled */
-        vinfo_t *vt = vinfo_new(CompileTime_New((long)t));
-        vinfo_t *ve = psyco_get_field(po, vt, LAYOUT_seg_entry);
-        vinfo_decref(vt, po);
-        r = ve == NULL ? -1 : gen_test(po, integer_cmp_i(po, ve, 0, Py_EQ));
-        if (r < 0) {
-            vinfo_xdecref(ve, po);
-            goto error_nov;
-        }
-        vinfo_decref(ventry, po);
-        if (r == 0)
-            ventry = ve;
-        else {
-            vinfo_decref(ve, po);
-            ventry = vinfo_new(CompileTime_New((long)le_gen_seg_call_code));
-        }
-    }
     else if (starting && seg_step) {
         /* started on a new segment (segments.c:le_gen_seg_begin) */
         vinfo_decref(ventry, po);
         ventry = vinfo_new(CompileTime_New((long)le_gen_seg_start_code));
     }
 #endif
-    vresult = psyco_call_psyco_on_frame(po, ventry, sources, 2, vf, finfo);
+    /* a body on a segment yields in its code's return contexts, through
+       the call's slots: context 0 is an object (le_returns_of), what a
+       body's end returns too; any other is a yield's */
+    vresult = psyco_call_psyco_on_frame(
+        po, ventry, sources, 2, vf, finfo,
+#if LE_GEN_SEGMENTS
+        on_seg || (starting && seg_step) ? le_returns_of(co) : NULL,
+#else
+        NULL,
+#endif
+        &context);
 #if LE_GEN_SEGMENTS
     vinfo_xdecref(vseg, po);
 #endif
@@ -4579,19 +4541,23 @@ stacked:
         goto error_nov;
 
     /* paused at a yield, compiled: what gen_send_ex2 does then */
+    if (context != 0)
+        r = 0;
+    else {
 #if LE_HAS_INTERPRETER_FRAME
-    r = gen_field_test_i(po, vobj, L->state, FRAME_EXECUTING, Py_GE);
-    if (r == 0) {
-        vprevious = psyco_get_field(po, vobj, L->exc_previous);
-        r = vprevious == NULL
-                ? -1
-                : gen_test(po, integer_cmp_i(po, vprevious, 0, Py_EQ));
-    }
+        r = gen_field_test_i(po, vobj, L->state, FRAME_EXECUTING, Py_GE);
+        if (r == 0) {
+            vprevious = psyco_get_field(po, vobj, L->exc_previous);
+            r = vprevious == NULL
+                    ? -1
+                    : gen_test(po, integer_cmp_i(po, vprevious, 0, Py_EQ));
+        }
 #elif LE_HAS_FRAME_STATE
-    r = gen_field_test_i(po, vbase, FO_state, FRAME_SUSPENDED, Py_NE);
+        r = gen_field_test_i(po, vbase, FO_state, FRAME_SUSPENDED, Py_NE);
 #else
-    r = gen_field_test_i(po, vbase, FO_stacktop, 0, Py_EQ);
+        r = gen_field_test_i(po, vbase, FO_stacktop, 0, Py_EQ);
 #endif
+    }
     if (r != 0)
         vinfo_xdecref(vprevious, po);
     if (r < 0)
@@ -4697,7 +4663,8 @@ stacked:
         vinfo_decref(vobj, po);
         return v;
     }
-    vresult->source = add_rtref(vresult->source);
+    if (context == 0)
+        vresult->source = add_rtref(vresult->source);
     if (vts != NULL) {
         /* the rest of the chain's step */
         if (out != NULL)
@@ -4717,20 +4684,6 @@ stacked:
         return v;
     }
     vinfo_decref(vobj, po);
-#if LE_GEN_SEGMENTS
-    /* in a spill (segments.c:le_gen_seg_spill), the yield from's own
-       yield comes next and only stores its words, where going on in ceval
-       for tracing would run the generator on */
-    if (native) {
-        condition_code_t cc = psyco_int32_nonzero_at(po, &le_gen_seg_spilling);
-        if (cc == CC_ERROR) {
-            vinfo_decref(vresult, po);
-            return NULL;
-        }
-        if (runtime_condition_f(po, cc))
-            po->pr.python_call = 0;
-    }
-#endif
     if (out != NULL) {
         out->items[0] = vresult;
         return psyco_vi_One();

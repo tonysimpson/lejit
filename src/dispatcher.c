@@ -1789,6 +1789,7 @@ return_conversion(le_return_slots_t *slots, int k)
     SLOT_PIECE_ENTER(slots);
     LE_COMPILE_BEGIN(LE_ENTER_RESPAWN);
     r = le_return_conversion_new(slots->callee->shapes[k], slots->merged,
+                                 &slots->slot[LE_RETURN_ERROR - 1],
                                  slots->landing_base);
     le_edge_add(le_current_piece, slots->merged_piece, 0);
     LE_COMPILE_END(LE_ENTER_RESPAWN);
@@ -1814,7 +1815,7 @@ return_merge(le_return_slots_t *slots, code_t *retaddr, int k)
         else
             slots->merged =
                 return_version(slots, LE_RETURN_MERGED, &slots->merged_piece);
-        for (j = 1; j < t->count && j <= LE_RETURN_SLOTS; j++)
+        for (j = 1; j < t->count; j++)
             if (j != object && j != k &&
                 slots->slot[j - 1] != le_return_slot_stubs[j - 1])
                 slots->slot[j - 1] = return_conversion(slots, j);
@@ -1830,6 +1831,9 @@ le_return_slot_enter(code_t *retaddr, long k)
     code_t *r;
     psyco_assert(rec != NULL && k >= 1 && k <= LE_RETURN_SLOTS);
     slots = LE_RETURN_SLOTS_OF(rec);
+    /* the exception path, never merged */
+    if (k == LE_RETURN_ERROR)
+        return slots->slot[k - 1] = return_version(slots, k, NULL);
     psyco_assert(k < slots->callee->count);
     if (slots->merged == NULL && (slots->versions < LE_RETURN_VERSIONS ||
                                   slots->callee->shapes[k] == NULL)) {

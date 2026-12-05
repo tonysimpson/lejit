@@ -20,11 +20,15 @@
    points at a conversion that makes the value real and goes on in the
    version compiled for an object (the merged version).
 
-   An error returns 0 in RAX with a plain 'ret': the code after the call
-   for context 0 tests RAX, and a shape returned as context 0 puts 1
-   there. Code that runs between a callee's return and its caller's code
-   (stubs, the return barrier) keeps RAX, the part registers and R10,
-   where a slot return leaves the return address it replaced. */
+   An error, with the exception set, returns as context LE_RETURN_ERROR,
+   which no callee numbers: its slot's version is the caller's exception
+   path, so no code tests a compiled callee's result. A generator's step
+   run on its frame still returns an object, or NULL for an error, with a
+   plain 'ret'. A shape returned as context 0 puts 1 in RAX, which only C
+   entries read (le_return_from_c). Code that runs between a callee's
+   return and its caller's code (stubs, the return barrier) keeps RAX, the
+   part registers and R10, where a slot return leaves the return address
+   it replaced. */
 #ifndef _RETURNS_H
 #define _RETURNS_H
 
@@ -33,7 +37,9 @@
 /* kinds a callee numbers before the rest return as objects, the object
    context included */
 #define LE_RETURN_CONTEXTS 5
-#define LE_RETURN_SLOTS (LE_RETURN_CONTEXTS - 1)
+/* an error's context, after the numbered ones */
+#define LE_RETURN_ERROR LE_RETURN_CONTEXTS
+#define LE_RETURN_SLOTS LE_RETURN_ERROR
 /* versions a call site compiles before it merges */
 #define LE_RETURN_VERSIONS 4
 /* a respawn value at a call: the merged version, an object in RAX */
@@ -91,11 +97,12 @@ EXTERNFN code_t *
 le_return_slot_enter(code_t *retaddr, long k);
 
 /* new code that makes a value of 'shape' real, as it returned, and goes
-   on at 'merged' with it in RAX (x64/iprocessor.c); 'landing_base' as in
-   le_return_slots_t */
+   on at 'merged' with it in RAX, or, if that fails, at the address in
+   '*error_slot', the call's error slot (x64/iprocessor.c); 'landing_base'
+   as in le_return_slots_t */
 EXTERNFN code_t *
 le_return_conversion_new(le_return_shape_t *shape, code_t *merged,
-                         long landing_base);
+                         code_t **error_slot, long landing_base);
 /* the object a shape returned with 'parts' stands for, taking the parts'
    references; NULL with an exception set (x64/iencoding.c) */
 EXTERNFN PyObject *

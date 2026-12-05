@@ -249,20 +249,25 @@ psyco_respawn_jump(PsycoObject *po);
    constant), with 'vframe' (run time) in the word above the callee's own
    slot, where the record says to find it (Python/frames.h:on_gen_frame).
    The callee's result as it is, with no reference and not checked; the
-   depth is left to the caller. */
+   depth is left to the caller. With 'returns', the callee's return
+   contexts, the call has return slots (returns.h) and '*context' says
+   which this code is compiled for: other than 0, the value received in
+   it, as psyco_call_psyco gives it. */
 EXTERNFN vinfo_t *
 psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
                           Source argsources[], int argcount, vinfo_t *vframe,
-                          struct stack_frame_info_s *finfo);
+                          struct stack_frame_info_s *finfo,
+                          struct le_returns_s *returns, int *context);
 
 #if LE_GEN_SEGMENTS
 /* A generator's yield on its segment (segments.h): every register kept,
-   the switch to the code stepping it, with 'vvalue' (run time, or a
-   constant), and back when it is stepped again. What was sent then, not
-   counted: NULL where the step asks the body to store its words instead
-   (segments.c:le_gen_seg_spill). */
-EXTERNFN vinfo_t *
-psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue);
+   the switch to the code stepping it, with 'vvalue' in its return context
+   (returns.h), with a reference of its own, through the step's slots, and
+   back when it is stepped again. 1 with what was sent then in '*sent',
+   not counted; 0 where the step asks the body to store its words instead
+   (segments.c:le_gen_seg_spill); -1 with an exception set in 'po'. */
+EXTERNFN int
+psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent);
 #endif
 
 PSY_INLINE int

@@ -3,7 +3,9 @@
 # sites; more than a call site compiles before it merges, after which the
 # old ones go on through conversions; a value of each kind returned to C,
 # to the code that releases a kept frame, and from a callee that raises
-# after it has numbered some. Each callee has a loop, so it is called, not
+# after it has numbered some. An error returns in a context of its own:
+# raised before any return, after a merge, to C, through a kept frame and
+# out of a generator compiled into its consumer. Each callee has a loop, so it is called, not
 # inlined.
 import sys
 
@@ -220,6 +222,112 @@ def slots_in_running_frame():
     return out
 
 
+def six(i):
+    for _ in range(1):
+        pass
+    k = i % 7
+    if k == 6:
+        raise ValueError(i)
+    return five(k)
+
+
+def errors_merged(n):
+    # errors at a call site before and after its versions merge
+    out = []
+    for i in range(n):
+        try:
+            out.append(six(i))
+        except ValueError as e:
+            out.append(('error', e.args))
+    return out
+
+
+def fails_first(i):
+    for _ in range(1):
+        pass
+    if i < 3:
+        raise IndexError(i)
+    return i * 2
+
+
+def errors_before_returns(n):
+    # the callee raises before it has numbered any context
+    out = []
+    for i in range(n):
+        try:
+            out.append(fails_first(i))
+        except IndexError as e:
+            out.append(('error', e.args))
+    return out
+
+
+def errors_to_c(n):
+    out = []
+    for i in range(n):
+        try:
+            out.append(list(map(six, range(i))))
+        except ValueError as e:
+            out.append(('error', e.args))
+    return out
+
+
+def kept_raising(i, frames):
+    for _ in range(1):
+        pass
+    frames.append(sys._getframe())
+    if i % 3 == 2:
+        raise KeyError(i)
+    return i * 0.5 if i % 3 else i
+
+
+def errors_kept_frames(n):
+    frames = []
+    out = []
+    for i in range(n):
+        try:
+            out.append(kept_raising(i, frames))
+        except KeyError as e:
+            out.append(('error', e.args, e.__traceback__.tb_next.tb_frame
+                        is frames[-1]))
+    return out, len(frames)
+
+
+def gen_raising(n, bad):
+    return list(x // (x - bad) for x in range(n))
+
+
+def errors_fused(n):
+    out = []
+    for bad in range(-1, n + 1):
+        try:
+            out.append(gen_raising(n, bad))
+        except ZeroDivisionError as e:
+            out.append(('error', str(e)))
+    return out
+
+
+def deep_raise(d):
+    for _ in range(1):
+        pass
+    if d == 0:
+        raise RuntimeError('bottom')
+    return deep_raise(d - 1) + 1
+
+
+def errors_deep(n):
+    out = []
+    for d in range(n):
+        try:
+            out.append(deep_raise(d))
+        except RuntimeError as e:
+            tb, depth = e.__traceback__, 0
+            while tb is not None:
+                depth += 1
+                tb = tb.tb_next
+            out.append(('error', depth))
+    return out
+
+
 CASES = [
     ('forwards', [(3,), (13,)], {}),
     ('backwards', [(13,)], {}),
@@ -235,4 +343,10 @@ CASES = [
       'interpreted': 'calls exec',
       'objects': 'each call compiles fresh code, which makes objects'}),
     ('slots_in_running_frame', [()], {}),
+    ('errors_merged', [(8,), (30,)], {}),
+    ('errors_before_returns', [(8,)], {}),
+    ('errors_to_c', [(9,)], {}),
+    ('errors_kept_frames', [(9,)], {}),
+    ('errors_fused', [(5,)], {}),
+    ('errors_deep', [(6,)], {}),
 ]
