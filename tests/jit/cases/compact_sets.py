@@ -214,6 +214,25 @@ def sizes(n):
     return sys.getsizeof(s) > 0, len(s)
 
 
+def cleared(n):
+    # clear() in the block: the order after it is a new set's, grown or
+    # not, with ids among the keys
+    p = Node(1, 2)
+    s = set()
+    for i in range(n):
+        s.add(i * 8)
+    s.add(id(p))
+    s.clear()
+    out = [len(s), list(s)]
+    for i in range(n, 0, -1):
+        s.add(i * 9)
+    out.append(list(s))
+    s.clear()
+    s.clear()
+    s.add(3)
+    return out, list(s), p.x
+
+
 CASES = [
     ('added_tested', "[(0,), (1,), (5,), (40,)]", {}),
     ('hashes_and_order', "[(1,), (30,)]", {}),
@@ -234,5 +253,6 @@ CASES = [
     ('in_instance', "[(1,), (20,)]", {}),
     ('in_list', "[(1,), (10,)]", {}),
     ('sizes', "[(1,), (20,)]", {}),
+    ('cleared', "[(0,), (3,), (40,)]", {}),
     ('from_generators', "[(0,), (1,), (8,), (40,)]", {}),
 ]

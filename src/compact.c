@@ -3138,6 +3138,30 @@ le_set_grow(le_compact_set_t *c)
 }
 
 DEFINEFN int
+le_set_clear(le_compact_set_t *c)
+{
+    LE_VERIFY(le_verify_block((le_compact_t *)c, "set clear"));
+    le_set_entry_t *table = c->table;
+    size_t i;
+    if (c->mask != LE_SET_MINSIZE - 1) {
+        table = set_table_alloc(LE_SET_MINSIZE);
+        if (table == NULL)
+            return -1;
+        array_give(c->table, SET_TABLE_WORDS(c->mask));
+        c->table = table;
+        c->mask = LE_SET_MINSIZE - 1;
+    }
+    else
+        for (i = 0; i < LE_SET_MINSIZE; i++) table[i].hash = -1;
+    if (c->ids != NULL) {
+        array_give(c->ids, c->mask + 1);
+        c->ids = NULL;
+    }
+    c->used = 0;
+    return 0;
+}
+
+DEFINEFN int
 le_set_lookup(le_compact_set_t *c, uintptr_t key, Py_hash_t hash)
 {
     LE_VERIFY(le_verify_block((le_compact_t *)c, "set lookup"));

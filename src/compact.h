@@ -569,6 +569,10 @@ EXTERNFN int
 le_set_grow(le_compact_set_t *c);
 EXTERNFN int
 le_set_lookup(le_compact_set_t *c, uintptr_t key, Py_hash_t hash);
+/* le_set_clear: set.clear() of c, its table the empty one a new set has,
+   as set_clear_internal leaves CPython's; 0, or -1 with a MemoryError */
+EXTERNFN int
+le_set_clear(le_compact_set_t *c);
 EXTERNFN Py_hash_t
 le_long_hash(long v);
 EXTERNFN Py_ssize_t
