@@ -534,12 +534,15 @@ typedef struct le_call_record_s le_call_record_t;     /* def in frames.h */
 struct le_code_extra_s;
 typedef struct le_piece_s le_piece_t;
 /* an edge to 'to', 'n' times; a case's (the code a promotion site compiled
-   for a value) holds its piece only while that value lives */
+   for a value) holds its piece only while that value lives. 'unused': of
+   the 'n', those a touch stub stands in for while a mark runs */
 typedef struct {
     le_piece_t *to;
     int n;
     int is_case;
+    int unused;
 } le_edge_t;
+struct le_touch_s; /* codemanager.c */
 struct le_piece_s {
     struct {
         code_t *start, *end;
@@ -563,6 +566,11 @@ struct le_piece_s {
     int nnotes, notescap;        /* indices, reused once it dies */
     le_edge_t *edges;            /* the pieces its code jumps or calls into */
     int nedges, edgescap;
+    /* the jumps from its code patched by its stubs to code compiled since,
+       each a touch stub's (codemanager.c, "Touch stubs") */
+    struct le_touch_s *touches;
+    int ntouches, touchescap;
+    int narmed;       /* cases of its promotion sites armed (below) */
     int nin;          /* edges into it from other pieces */
     int nin_left;     /* codemanager.c:le_pieces_release's */
     le_piece_t *from; /* the piece whose state it was compiled from */
@@ -583,6 +591,7 @@ struct le_piece_s {
     char marked;  /* reached by the mark running */
     char running; /* a frame runs its code, found by the mark running */
     char alive;   /* found alive by the scan (codemanager.c) */
+    char armed;   /* a case gone from its site's cache until next used */
 #if ALL_CHECKS
     struct le_reloc_s *relocs; /* the relocations in its code */
     int nrelocs, relocscap;

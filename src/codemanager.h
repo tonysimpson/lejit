@@ -165,6 +165,43 @@ le_case_drop(void *site, long key);
    true. Code going on from a merge point there is shared by every value. */
 EXTERNFN bool
 le_piece_continue_shared(vinfo_array_t *a);
+/* Touch stubs (codemanager.c). The stub a piece's code jumps to, which
+   compiles a new piece and patches the jump to it (a respawn's, a coding
+   pause's), is that jump's touch stub too: at each mark the jump goes back
+   to the stub, which, entered again, only patches it back. A piece whose
+   jumps in still go to their stubs at the next mark, and that nothing else
+   reaches, is freed, and its stubs compile again when entered.
+   LE_STUB_ENTER/LEAVE bracket the run of a stub of the piece 'p', whose
+   record (what its function is given) is 'record'; le_touch_enter, first,
+   gives the code to go on at if the stub stood in for a jump, else NULL.
+   le_touch_add is told of the jump ending at 'jump' that the stub running
+   now is about to patch to code of the current piece. */
+EXTERNVAR le_piece_t *le_stub_piece;
+EXTERNVAR void *le_stub_record;
+#define LE_STUB_ENTER(p, record)                    \
+    le_piece_t *_le_was_stub_piece = le_stub_piece; \
+    void *_le_was_stub_record = le_stub_record;     \
+    le_stub_piece = (p);                            \
+    le_stub_record = (record)
+#define LE_STUB_LEAVE() \
+    (le_stub_piece = _le_was_stub_piece, le_stub_record = _le_was_stub_record)
+EXTERNFN code_t *
+le_touch_enter(le_piece_t *p, void *record);
+EXTERNFN void
+le_touch_add(code_t *jump);
+/* A promotion's cases are touched the same way: at each mark, a case of a
+   site of a piece that lives leaves the site's cache
+   (dispatcher.c:psyco_promotion_arm), so that its next run asks
+   do_promotion, which puts it back (le_case_touch, true if it was armed);
+   one not run by the next mark is forgotten
+   (dispatcher.c:psyco_promotion_touch_free). */
+EXTERNFN bool
+le_case_touch(void *site, long key);
+/* marks run, for how long a site waits to be armed again: twice as long
+   each time its code was freed unused */
+EXTERNVAR unsigned long le_marks;
+#define LE_TOUCH_WAIT(frees) (1UL << ((frees) < 20 ? (frees) : 20))
+
 /* frames.c: calls 'mark' for every compiled frame running on any thread,
    with its code object and those of the frames inlined in it, and where
    its code goes on: the return address of the call it is in, or NULL
@@ -177,15 +214,23 @@ psyco_frames_running(void (*mark)(PyCodeObject **cos, int ncos, code_t *at,
 /* dispatcher.c: the site forgets the code it compiled for 'key', if any */
 EXTERNFN void
 psyco_promotion_forget(void *site, long key);
+/* dispatcher.c: the site's case for 'key' leaves its cache until next
+   run, if the site may be armed now; false if it isn't */
+EXTERNFN bool
+psyco_promotion_arm(void *site, long key);
+/* dispatcher.c: the site forgets the code for 'key', freed unused */
+EXTERNFN void
+psyco_promotion_touch_free(void *site, long key);
 
 EXTERNFN void
 le_records_untrack(le_code_extra_t *x);
 /* lejit._core._stats(): scans run and the code objects they found dead;
    marks run, the pieces they freed and its bytes, and the code objects
-   whose code went cold; pieces made */
+   whose code went cold, and the pieces freed unused in warm code; pieces
+   made */
 #if ALL_CHECKS
 EXTERNVAR long le_stat_scans[2];
-EXTERNVAR long le_stat_marks[4];
+EXTERNVAR long le_stat_marks[5];
 EXTERNVAR long le_stat_pieces_made;
 #endif
 EXTERNVAR long le_records_counted, le_pieces_live;

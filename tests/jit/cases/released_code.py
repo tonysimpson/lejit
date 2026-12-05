@@ -227,6 +227,44 @@ def cold_function_freed():
     return out
 
 
+def freed_unused():
+    lejit = sys.modules.get('lejit')
+    if lejit is None or not hasattr(lejit._core, '_stats'):
+        return None
+    return lejit._core._stats()['marks'][4]
+
+
+BRANCH_SRC = """
+def step(xs, kind):
+    t = 0
+    for x in xs:
+        if x is None:
+            t += 1000
+        elif kind == 'a':
+            t += x * 2
+        else:
+            t += x
+    return t
+"""
+
+
+def unused_branch_freed_in_warm_code():
+    # the branches a warm function compiled on its first run and then
+    # doesn't take are freed by the second mark after, while it runs on;
+    # taken again, they compile afresh
+    ns = {}
+    exec(BRANCH_SRC, ns)
+    xs = list(range(30))
+    out = list(map(ns['step'], [xs + [None]], ['a']))
+    before = freed_unused()
+    for _ in range(3):
+        out += list(map(ns['step'], [xs], ['b']))
+        gc.collect()
+    out.append(before is None or freed_unused() > before)
+    out += list(map(ns['step'], [xs + [None]], ['a']))
+    return out
+
+
 FRESH = 'compiles fresh code objects on every call'
 CASES = [
     ('called_again_after_release', [()],
@@ -242,5 +280,7 @@ CASES = [
     ('dead_value_freed_in_warm_code', [()],
      {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
     ('cold_function_freed', [()],
+     {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
+    ('unused_branch_freed_in_warm_code', [()],
      {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
 ]

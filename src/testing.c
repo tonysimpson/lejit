@@ -113,13 +113,14 @@ static const le_stat_t le_stat_table[] = {
     /* failed guards of cached globals (pycompiler.c:do_changed_global) */
     {"global_fails", 0, {&psyco_stat_global_fails}},
     /* scans run and the code objects they found dead; marks run, the
-       pieces they freed, its bytes, and the code objects whose code went
-       cold; pieces made and live; records counted (codemanager.c) */
+       pieces they freed, its bytes, the code objects whose code went
+       cold, and the pieces freed unused in warm code; pieces made and
+       live; records counted (codemanager.c) */
     {"scans", 2, {&le_stat_scans[0], &le_stat_scans[1]}},
     {"marks",
-     4,
+     5,
      {&le_stat_marks[0], &le_stat_marks[1], &le_stat_marks[2],
-      &le_stat_marks[3]}},
+      &le_stat_marks[3], &le_stat_marks[4]}},
     {"pieces",
      3,
      {&le_stat_pieces_made, &le_pieces_live, &le_records_counted}},

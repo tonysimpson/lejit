@@ -1208,10 +1208,12 @@ do_respawn_body(respawn_t *rs, long rax)
     psyco_assert(codebuf->snapshot.fz_respawned_from == rs->respawn_from);
 
     /* fix the jump to point to 'codebuf->codestart' */
+    le_touch_add((code_t *)rs->write_jmp);
     change_cond_jump_target(rs->write_jmp, (code_t *)codebuf->codestart);
 
-    /* the stub is never entered again; it and its record stay, unused, until
-       its piece is freed */
+    /* the stub and its record stay until its piece is freed: the stub is
+       entered again as the jump's touch stub, and compiles again once
+       this code is freed */
     return codebuf->codestart;
 }
 
@@ -1346,18 +1348,26 @@ typedef struct {
 
 /* 'value' is RSI as the stub left it: a promotion's run-time value (the
    stub copies it there). Respawn and pause functions take only the closure;
-   under SysV the extra argument is harmless. */
+   under SysV the extra argument is harmless. A stub standing in for its
+   jump as a touch stub (codemanager.h) only patches it back. */
 DEFINEFN code_t *
 psyco_stub_enter(void *record, long value, long rax)
 {
     stub_record_t *r = (stub_record_t *)record;
     code_t *result;
+    if (r->fn != (void *)do_promotion &&
+        (result = le_touch_enter(r->piece, r)) != NULL)
+        return result;
     psyco_stub_rax = rax;
-    LE_PIECE_ENTER(r->piece == NULL || r->fn == (void *)do_promotion
-                       ? r->piece
-                       : le_piece_begin(r->piece->x, r->piece));
-    result = r->fn(r + 1, value);
-    LE_PIECE_LEAVE();
+    {
+        LE_STUB_ENTER(r->piece, r);
+        LE_PIECE_ENTER(r->piece == NULL || r->fn == (void *)do_promotion
+                           ? r->piece
+                           : le_piece_begin(r->piece->x, r->piece));
+        result = r->fn(r + 1, value);
+        LE_PIECE_LEAVE();
+        LE_STUB_LEAVE();
+    }
     return result;
 }
 
@@ -1574,6 +1584,8 @@ psyco_respawn_enter(code_t *record, long rax)
     code_t *result;
     memcpy(&r, record, sizeof(r));
     o = *(le_piece_t **)(record - r.chunk);
+    if ((result = le_touch_enter(o, record)) != NULL)
+        return result;
     rs.write_jmp = record + r.jmp;
     rs.respawn_cnt = r.cnt;
     rs.respawn_from = o->bufs[r.from];
@@ -1581,9 +1593,13 @@ psyco_respawn_enter(code_t *record, long rax)
     rs.check = *r.check;
 #endif
     psyco_stub_rax = rax;
-    LE_PIECE_ENTER(le_piece_begin(o->x, o));
-    result = do_respawn(&rs, 0);
-    LE_PIECE_LEAVE();
+    {
+        LE_STUB_ENTER(o, record);
+        LE_PIECE_ENTER(le_piece_begin(o->x, o));
+        result = do_respawn(&rs, 0);
+        LE_PIECE_LEAVE();
+        LE_STUB_LEAVE();
+    }
     return result;
 }
 
@@ -3253,7 +3269,11 @@ struct rt_promotion_s { /* produced at compile time, read by the dispatcher */
     parked_state_t state; /* before promotion, and the variable to promote */
 
     rt_local_buf_t *local_chained_list;
-    int forgotten;        /* values whose code was freed (codemanager.c) */
+    int forgotten; /* values whose code was freed (codemanager.c) */
+    /* le_marks from which its cases may be armed again, and the times
+       one was freed unused (codemanager.h, "Touch stubs") */
+    unsigned long touch_arm_at;
+    unsigned char touch_frees;
     unsigned char pflags; /* PFlag..., which do_promotion switches on */
 #if LE_CODESTATS
     int cs_site; /* pycompiler.c, psyco_cs_promo_site */
@@ -3536,6 +3556,17 @@ detected_megamorphic_body(rt_promotion_t *fs, bool interpret)
     return result;
 }
 
+/* the code compiled at the site for 'key', or NULL */
+static code_t *
+promotion_case_code(rt_promotion_t *fs, long key)
+{
+    rt_local_buf_t *buf;
+    for (buf = fs->local_chained_list; buf != NULL; buf = buf->next)
+        if (buf->key == key)
+            return (code_t *)(buf + 1);
+    return NULL;
+}
+
 /* The polymorphic inline cache (idispatcher.h). */
 #define CHAIN_ENTRY(fs, i) ((fs)->chain + (i) * PROMOTION_ENTRY_SIZE)
 #define CHAIN_COUNT(fs) ((fs)->ncached > 0 ? (fs)->ncached - 1 : 0)
@@ -3605,6 +3636,9 @@ promotion_mega_target(rt_promotion_t *fs)
 static void
 promotion_cache_add(rt_promotion_t *fs, long value, code_t *target)
 {
+    /* back in the cache: no longer armed */
+    if (le_current_piece != NULL && le_current_piece->narmed > 0)
+        le_case_touch(fs, value);
     if (fs->ncached == 0) {
         ipromotion_update_entry(fs->jump_if_equal_code, value, target);
         fs->ncached = 1;
@@ -3731,6 +3765,12 @@ do_promotion(rt_promotion_t *fs, long key)
 #if LE_CODESTATS
     psyco_cs_promo_miss(fs->cs_site);
 #endif
+    if (le_current_piece != NULL && le_current_piece->narmed > 0 &&
+        le_case_touch(fs, key) &&
+        (result = promotion_case_code(fs, key)) != NULL) {
+        promotion_cache_add(fs, key, result);
+        return result;
+    }
     QUICK_LOOKUP_PROMOTION_VALUE(fs, key, result);
     if (result == NULL && (pflags & PFlagLayout) &&
         !DEPRECATED_LAYOUT(fs, key))
@@ -3785,6 +3825,38 @@ psyco_promotion_forget(void *site, long key)
             promotion_cache_forget(fs, key);
             return;
         }
+}
+
+DEFINEFN bool
+psyco_promotion_arm(void *site, long key)
+{
+    rt_promotion_t *fs = (rt_promotion_t *)site;
+    /* past a fallback, a value the cache misses never asks do_promotion */
+    if (fs->fallback != NULL || le_marks < fs->touch_arm_at ||
+        promotion_case_code(fs, key) == NULL)
+        return false;
+    promotion_cache_forget(fs, key);
+    return true;
+}
+
+DEFINEFN void
+psyco_promotion_touch_free(void *site, long key)
+{
+    rt_promotion_t *fs = (rt_promotion_t *)site;
+    rt_local_buf_t **p;
+    for (p = &fs->local_chained_list; *p != NULL; p = &(*p)->next)
+        if ((*p)->key == key) {
+            *p = (*p)->next;
+            LE_RELOC_SLOT(p);
+            promotion_cache_forget(fs, key);
+            break;
+        }
+    /* once for the cases one mark frees */
+    if (fs->touch_arm_at <= le_marks) {
+        if (fs->touch_frees < UCHAR_MAX)
+            fs->touch_frees++;
+        fs->touch_arm_at = le_marks + LE_TOUCH_WAIT(fs->touch_frees);
+    }
 }
 
 /* the site's state, when its piece is freed */

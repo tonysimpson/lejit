@@ -1438,7 +1438,7 @@ codebuf_unlist(CodeBufferObject *b);
 static void
 free_code(code_t *s, code_t *e);
 #if ALL_CHECKS
-DEFINEVAR long le_stat_marks[4];
+DEFINEVAR long le_stat_marks[5];
 #endif
 
 /* the edges from 'p' go, before it or the pieces they reach are freed */
@@ -1490,6 +1490,7 @@ piece_free(le_piece_t *p, le_piece_t *pins_to)
     PyMem_Free(p->extents);
     PyMem_Free(p->bufs);
     PyMem_Free(p->edges);
+    PyMem_Free(p->touches);
     PyMem_Free(p->keys);
     psyco_release_notes(p->notes, p->nnotes);
     PyMem_Free(p->notes);
@@ -2223,6 +2224,176 @@ edges_check(void)
 }
 #endif
 
+/*** Touch stubs ***/
+
+/* A jump from a piece's code that its stub patched to the code it
+   compiled, in the piece 'to' (codemanager.h, "Touch stubs") */
+typedef struct le_touch_s {
+    void *record;         /* the stub's, which finds it */
+    code_t *jump;         /* the end of the jump's rel32 */
+    code_t *stub;         /* where it went before it was patched */
+    code_t *target;       /* where it went when armed */
+    le_piece_t *to;       /* NULL once freed */
+    unsigned long arm_at; /* le_marks from which it may be armed */
+    unsigned char frees;  /* times 'to' was freed unused */
+    char armed;           /* it goes to its stub, untouched since */
+} le_touch_t;
+
+DEFINEVAR le_piece_t *le_stub_piece = NULL;
+DEFINEVAR void *le_stub_record = NULL;
+DEFINEVAR unsigned long le_marks = 0;
+
+static le_touch_t *
+touch_find(le_piece_t *p, void *record)
+{
+    int i;
+    for (i = 0; i < p->ntouches; i++)
+        if (p->touches[i].record == record)
+            return &p->touches[i];
+    return NULL;
+}
+
+/* where the rel32 ending at 'end' goes */
+static code_t *
+rel32_target(code_t *end)
+{
+    dword_t v;
+    memcpy(&v, end - 4, sizeof(v));
+    return end + v;
+}
+
+DEFINEFN code_t *
+le_touch_enter(le_piece_t *p, void *record)
+{
+    le_touch_t *t;
+    if (p == NULL || p->ntouches == 0 || (t = touch_find(p, record)) == NULL ||
+        !t->armed)
+        return NULL;
+    t->armed = 0;
+    le_patch_rel32(t->jump, t->target);
+    return t->target;
+}
+
+DEFINEFN void
+le_touch_add(code_t *jump)
+{
+    le_piece_t *from = le_stub_piece, *to = le_current_piece;
+    le_touch_t *t;
+    if (from == NULL || to == NULL || from == to || to->from != from ||
+        le_stub_record == NULL)
+        return;
+    t = touch_find(from, le_stub_record);
+    if (t == NULL) {
+        /* with no memory, the jump just isn't armed */
+        if (le_grow(&from->touches, &from->touchescap, from->ntouches + 1, 4,
+                    sizeof *from->touches) < 0)
+            return;
+        t = &from->touches[from->ntouches++];
+        memset(t, 0, sizeof(*t));
+        t->record = le_stub_record;
+        t->jump = jump;
+        t->stub = rel32_target(jump);
+    }
+    t->to = to;
+    t->armed = 0;
+}
+
+DEFINEFN bool
+le_case_touch(void *site, long key)
+{
+    le_piece_t *from = le_current_piece, *p;
+    int i;
+    for (i = 0; from != NULL && i < from->nedges; i++) {
+        p = from->edges[i].to;
+        if (from->edges[i].is_case && p->site == site && p->site_key == key) {
+            if (!p->armed)
+                return false;
+            p->armed = 0;
+            from->narmed--;
+            return true;
+        }
+    }
+    return false;
+}
+
+/* the edges' jumps that touch stubs stand in for, untouched since the
+   last mark */
+static void
+touch_count_unused(void)
+{
+    le_piece_t *p;
+    le_edge_t *e;
+    int i;
+    for (p = all_pieces; p != NULL; p = p->all_next)
+        for (i = 0; i < p->nedges; i++) p->edges[i].unused = 0;
+    for (p = all_pieces; p != NULL; p = p->all_next) {
+        for (i = 0; i < p->ntouches; i++)
+            if (p->touches[i].armed &&
+                (e = edge_find(p, p->touches[i].to, 0)) != NULL)
+                e->unused++;
+        if (p->armed && p->site != NULL &&
+            (e = edge_find(p->site_from, p, 1)) != NULL)
+            e->unused++;
+    }
+}
+
+/* the mark left unmarked pieces only touch stubs reach from pieces it
+   marked: their jumps stay on the stubs, which compile again */
+static void
+touch_free_unused(void)
+{
+    le_piece_t *p;
+    int i;
+    for (p = all_pieces; p != NULL; p = p->all_next) {
+        if (p->marked)
+            for (i = 0; i < p->ntouches; i++) {
+                le_touch_t *t = &p->touches[i];
+                if (t->armed && !t->to->marked) {
+                    le_edge_drop(p, t->to, 0);
+                    LE_STAT(le_stat_marks[4]++);
+                    t->to = NULL;
+                    t->armed = 0;
+                    if (t->frees < UCHAR_MAX)
+                        t->frees++;
+                    t->arm_at = le_marks + LE_TOUCH_WAIT(t->frees);
+                }
+            }
+        if (!p->marked && p->armed && p->site != NULL &&
+            p->site_from->marked) {
+            psyco_promotion_touch_free(p->site, p->site_key);
+            le_edge_drop(p->site_from, p, 1);
+            LE_STAT(le_stat_marks[4]++);
+            p->site = NULL;
+        }
+    }
+}
+
+/* every jump into a piece not an entry, from code that stays, goes to its
+   touch stub, and every case leaves its site's cache */
+static void
+touch_arm(void)
+{
+    le_piece_t *p;
+    int i;
+    for (p = all_pieces; p != NULL; p = p->all_next) p->narmed = 0;
+    for (p = all_pieces; p != NULL; p = p->all_next) {
+        for (i = 0; i < p->ntouches; i++) {
+            le_touch_t *t = &p->touches[i];
+            if (t->to == NULL || t->armed || t->to->entry ||
+                le_marks < t->arm_at)
+                continue;
+            t->target = rel32_target(t->jump);
+            le_patch_rel32(t->jump, t->stub);
+            t->armed = 1;
+        }
+        if (p->site != NULL && !p->entry &&
+            (p->armed || psyco_promotion_arm(p->site, p->site_key))) {
+            p->armed = 1;
+            p->site_from->narmed++;
+        }
+    }
+}
+
 static bool
 cold_limit_reached(le_code_extra_t *x)
 {
@@ -2231,7 +2402,8 @@ cold_limit_reached(le_code_extra_t *x)
 }
 
 /* marks what the roots reach: running pieces, and entry pieces but those
-   of code gone cold if 'skip_cold'; 'stack' has room for every piece */
+   of code gone cold if 'skip_cold'; 'stack' has room for every piece. An
+   edge whose every jump a touch stub stands in for isn't followed. */
 static void
 mark(le_piece_t **stack, bool skip_cold)
 {
@@ -2248,7 +2420,8 @@ mark(le_piece_t **stack, bool skip_cold)
     while (n > 0) {
         p = stack[--n];
         for (k = 0; k < p->nedges; k++)
-            if (!p->edges[k].to->marked) {
+            if (p->edges[k].n > p->edges[k].unused &&
+                !p->edges[k].to->marked) {
                 p->edges[k].to->marked = 1;
                 stack[n++] = p->edges[k].to;
             }
@@ -2268,6 +2441,7 @@ code_collect(bool full)
     long i, n, nc = 0, ncold = 0, nall = 0;
     memset(&dropped, 0, sizeof(dropped));
     LE_STAT(le_stat_marks[0]++);
+    le_marks++;
     if (full)
         for (x = le_code_extras; x != NULL; x = x->next)
             if (x->cold < UINT_MAX)
@@ -2329,6 +2503,7 @@ code_collect(bool full)
     stack = PyMem_Malloc((nall + 1) * sizeof(*stack));
     if (stack == NULL)
         goto done; /* nothing is freed */
+    touch_count_unused();
     /* code that code which stays reaches or holds stays warm, as its entry
        does: a mark without the entries of code gone cold tells */
     ncold = 0;
@@ -2362,6 +2537,7 @@ code_collect(bool full)
     }
     mark(stack, false);
     PyMem_Free(stack);
+    touch_free_unused();
     for (p = all_pieces; p != NULL; p = p->all_next)
         if (!p->marked)
             piece_drop_edges(p);
@@ -2380,6 +2556,7 @@ done:
     PyMem_Free(dead_co);
     for (p = all_pieces; p != NULL; p = p->all_next)
         p->marked = p->running = 0;
+    touch_arm();
     PyMem_Free(running_codes.items);
     memset(&running_codes, 0, sizeof(running_codes));
 #if ALL_CHECKS
