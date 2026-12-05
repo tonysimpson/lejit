@@ -552,9 +552,8 @@ le_gen_seg_begin(void *frame, PyObject *sent)
     /* as the stepping code's call of the entry leaves the stack
        (x64/iencoding.c:psyco_call_psyco_on_frame), aligned as it: in its
        pad word, the entry, where the start stub finds it; the frame, the
-       body's slot, the value sent and the frame, the stepping code's frame
-       base, stored at each switch to the segment (LE_GEN_SEG_BASE_AT), and
-       the return, into the end's glue */
+       body's slot, the value sent and the frame, a frame base, and the
+       return, into the end's glue */
     top = (long *)s;
     top[-1] = (long)entry;
     top[-2] = (long)f;
@@ -565,7 +564,7 @@ le_gen_seg_begin(void *frame, PyObject *sent)
     top[-7] = (long)le_gen_seg_exit_code;
     s->sp = (char *)&top[-7];
     s->call = le_gen_seg_start;
-    s->body_slot = &top[-3];
+    s->body_slot = (char *)&top[-3] + 2;
     s->owner = le_gen_seg_word(r);
     s->block = LE_GEN_BLOCK(r);
     *s->owner = (PyObject *)s;
@@ -713,8 +712,10 @@ le_gen_seg_at(void *slot)
     for (size_t c = 0; c < seg_nchunks; c++)
         if (base >= seg_chunks[c] && base < seg_chunks[c] + GEN_SEG_CHUNK) {
             le_gen_seg_t *s = seg_header(base);
-            return LE_GEN_SEG_HELD(s) && (void *)s->body_slot == slot ? s
-                                                                      : NULL;
+            return LE_GEN_SEG_HELD(s) &&
+                           (char *)s->body_slot - 2 == (char *)slot
+                       ? s
+                       : NULL;
         }
     return NULL;
 }
@@ -735,9 +736,10 @@ le_gen_segs_paused(void (*mark)(PyCodeObject **cos, int ncos, code_t *at,
     GEN_SEGS_EACH(s)
     {
         /* the body's frame, in the word over its slot */
-        le_frame_t *f = ((le_frame_t **)s->body_slot)[1];
+        stack_frame_info_t **slot =
+            (stack_frame_info_t **)((char *)s->body_slot - 2);
+        le_frame_t *f = ((le_frame_t **)slot)[1];
         PyCodeObject *co = le_frame_code(f);
-        stack_frame_info_t **slot = s->body_slot;
         mark(&co, 1, s->call, arg);
         /* and every level a yield from called on it, as its records say */
         while (((long)*slot & 3) == 0 && *slot != NULL) {

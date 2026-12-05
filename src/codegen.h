@@ -264,6 +264,13 @@ psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
                           Source argsources[], int argcount, vinfo_t *vframe,
                           struct stack_frame_info_s *finfo,
                           struct le_returns_s *returns, int *context);
+/* The same, resuming the body paused on the segment 'argsources[1]' with
+   the value sent 'argsources[0]', an object (segments.h): the call is
+   made here, to the segment's call address, with no glue. */
+EXTERNFN vinfo_t *
+psyco_gen_seg_resume(PsycoObject *po, Source argsources[2], vinfo_t *vframe,
+                     struct stack_frame_info_s *finfo,
+                     struct le_returns_s *returns, int *context);
 
 /* A generator's yield on its segment (segments.h): every register kept,
    the switch to the code stepping it, with 'vvalue' in its return context

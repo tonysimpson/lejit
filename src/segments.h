@@ -73,21 +73,25 @@ typedef struct le_direct_entry_s {
    step of another generator included, runs on the thread's stack
    (x64/iencoding.h:LE_SWITCHES_C), so a segment holds only the body's
    own frame.
-   A segment is a call address and a stack pointer: a step calls the
-   address on the segment, as a compiled call is made, and the body's
-   yield stores where it goes on and returns. The address after a yield
-   is followed by its record (frames.h:le_call_record_t), as a call's
-   return address is, whose slots take the other ways a step can resume
-   it (LE_GEN_SEG_SPILL, and the error slot: x64/iencoding.c:
-   psyco_gen_seg_yield). Every other call address is a stub: a body begun
-   but not yet run is at le_gen_seg_start, a body that runs at
-   le_gen_seg_running, and a segment whose body has ended, free again, at
-   le_gen_seg_finished. */
+   A segment is a call address and a stack pointer. A step resumes the
+   body as a call, made where the step is compiled
+   (x64/iencoding.c:psyco_gen_seg_resume): it notes where its return
+   address goes, sets the call address to le_gen_seg_running, and calls
+   the address it held, the segment in R11; the body takes its own stack
+   pointer, and its yield stores where it goes on and its stack pointer,
+   takes the step's back and returns in the value's context, as a callee
+   returns (psyco_gen_seg_yield). The address after a yield is followed
+   by its record (frames.h:le_call_record_t), as a call's return address
+   is, whose slots take the other ways a step can resume it, from C
+   (LE_GEN_SEG_SPILL, and the error slot). Every other call address is a
+   stub: a body begun but not yet run is at le_gen_seg_start, a body that
+   runs at le_gen_seg_running, and a segment whose body has ended, free
+   again, at le_gen_seg_finished. */
 typedef struct le_gen_seg_s {
     char *sp;          /* the body's stack pointer, paused */
     code_t *call;      /* the call address */
-    char *consumer_sp; /* the stepping code's, while it runs */
-    void *body_slot;   /* the body's own frame's slot */
+    char *consumer_sp; /* where the running step's return address is */
+    void *body_slot;   /* the body's own frame's slot, tagged with 2 */
     PyObject **owner;  /* the record's word that names it */
     void *block;       /* the record's block, kept reachable */
     struct le_gen_seg_s *next_free;
@@ -96,10 +100,8 @@ typedef struct le_gen_seg_s {
    is zero, as mapped */
 #define LE_GEN_SEG_HELD(s) \
     ((s)->call != NULL && (s)->call != le_gen_seg_finished)
-/* where, from the segment, the frame base of the code stepping it is
-   kept while the body runs: above the body's return address */
-#define LE_GEN_SEG_BASE_AT (-6 * (long)sizeof(long))
-/* and the body's return address, where its stack pointer is at its entry */
+/* where, from the segment, the body's return address is, where its stack
+   pointer is at its entry */
 #define LE_GEN_SEG_RETURN_AT (-7 * (long)sizeof(long))
 /* Segments are aligned to their size, with the header near the top: code
    on one finds it from its stack pointer. Each segment's header and frame
@@ -126,10 +128,11 @@ typedef struct le_gen_seg_s {
 /* the offset from the thread pointer of this thread's free list */
 EXTERNVAR long le_gen_seg_free_at;
 /* How a step resumes a body at a yield: context 0 sends a value (an
-   object, in RAX), at the call address itself; context 1, through slot 1
-   of the yield's record, asks it to store its words and end
-   (le_gen_seg_spill); LE_RETURN_ERROR, through the error slot, raises
-   the exception set at the yield (le_gen_seg_throw). */
+   object, in RAX), at the call address itself, with the segment in R11;
+   context 1, through slot 1 of the yield's record, asks it to store its
+   words and end (le_gen_seg_spill); LE_RETURN_ERROR, through the error
+   slot, raises the exception set at the yield (le_gen_seg_throw). A slot
+   is jumped to with the stack pointer already the body's. */
 #define LE_GEN_SEG_SPILL 1
 /* The stubs a call address can be, which say the body's state. The start
    stub goes on at the body's entry, kept in the top word of the segment.
@@ -178,24 +181,18 @@ EXTERNFN void
 le_gen_segs_paused(void (*mark)(PyCodeObject **cos, int ncos, code_t *at,
                                 void *arg),
                    void *arg);
-/* The glue (x64/iprocessor.c). Each but the last is entered as compiled
-   code calls a generator's entry on its frame: le_gen_seg_start_code with
-   the frame and the value sent, starting the body on a new segment (or
-   calling the start's own entry where it can't); le_gen_seg_resume_code
-   with the segment and the value sent, the body's yield returning there
-   with the value yielded. le_gen_seg_yield_codes[k] is jumped to by a
-   yield in return context k of the body's code (returns.h), with the
-   value in RAX and the part registers and the place to go on at in R11,
-   and returns it in that context, through the step's slots. The body's
-   end returns an object, or 0 with an exception, to le_gen_seg_exit_code,
-   which frees the segment and returns as the step's call, in context 0,
-   or in LE_RETURN_ERROR for an error. le_gen_seg_spill_c resumes from C
-   in context LE_GEN_SEG_SPILL, and le_gen_seg_throw_c through the error
-   slot: each gives what the body yields or ends with, as an entry from C
-   does (returns.h:le_return_from_c, with the body's code). */
-EXTERNVAR code_t *le_gen_seg_start_code, *le_gen_seg_resume_code,
-    *le_gen_seg_exit_code;
-EXTERNVAR code_t *le_gen_seg_yield_codes[];
+/* The glue (x64/iprocessor.c). le_gen_seg_start_code is entered as
+   compiled code calls a generator's entry on its frame, with the frame
+   and the value sent, starting the body on a new segment (or calling the
+   start's own entry where it can't): the body's yield returns from that
+   call. The body's end returns an object, or 0 with an exception, to
+   le_gen_seg_exit_code, which frees the segment and returns as the
+   step's call, in context 0, or in LE_RETURN_ERROR for an error.
+   le_gen_seg_spill_c resumes from C in context LE_GEN_SEG_SPILL, and
+   le_gen_seg_throw_c through the error slot: each gives what the body
+   yields or ends with, as an entry from C does (returns.h:
+   le_return_from_c, with the body's code). */
+EXTERNVAR code_t *le_gen_seg_start_code, *le_gen_seg_exit_code;
 EXTERNVAR PyObject *(*le_gen_seg_spill_c)(le_gen_seg_t *seg);
 EXTERNVAR PyObject *(*le_gen_seg_throw_c)(le_gen_seg_t *seg);
 #if ALL_CHECKS
