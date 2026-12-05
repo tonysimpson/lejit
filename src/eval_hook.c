@@ -1037,6 +1037,9 @@ le_frameless_vectorcall(PyObject *callable, PyObject *const *args,
         le_ex_callee != NULL ||
 #endif
         func->func_globals != x->entry_globals ||
+        /* the handler sees the frame as Python's innermost, which a
+           frameless run has none of until its code runs */
+        le_eval_breaker_due_at_entry(tstate, co, 0) ||
         frameless_builtins(tstate, func) != x->entry_builtins)
         goto cpython;
     if (x->frameless != 2 || kwnames != NULL || n != co->co_argcount) {

@@ -66,6 +66,9 @@ extern int
 le_eval_breaker_handler(void);
 extern int
 le_eval_breaker_handle_quiet(void);
+/* whether le_eval_breaker_at_entry would run the handler */
+extern bool
+le_eval_breaker_due_at_entry(PyThreadState *ts, PyCodeObject *co, int pos);
 extern int
 le_eval_breaker_at_entry(PyThreadState *ts, PyCodeObject *co, int pos);
 #if !LE_HAS_TSTATE_EVAL_BREAKER
