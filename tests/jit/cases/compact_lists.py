@@ -738,6 +738,24 @@ def removed(n):
     return out, xs, len(os)
 
 
+def star_args(*args, **kw):
+    return args, sorted(kw.items())
+
+
+def star_called(n):
+    # f(*xs) of a compact list: a tuple made from its block, the list left
+    # as it was
+    xs, os = [], []
+    for i in range(n):
+        xs.append(i * 3)
+        os.append(Ordered(i))
+    out = [star_args(*xs), star_args(*xs, k=1), max(*xs) if n > 1 else None,
+           [o.k for o in star_args(*os)[0]], star_args(*xs[:0])]
+    a = star_args(*os)[0]
+    xs.append(-1)
+    return out, xs[-1], a[0] is os[0] if n else None, len(os)
+
+
 def built_from(n):
     xs, os = [], []
     for i in range(n):
@@ -857,6 +875,7 @@ CASES = [
     ('sorted_lists', "[(0,), (1,), (40,)]", {}),
     ('sorted_objects', "[(0,), (1,), (2,), (7,), (20,)]", {}),
     ('removed', "[(0,), (1,), (3,), (20,)]", {}),
+    ('star_called', "[(0,), (1,), (2,), (20,)]", {}),
     ('built_from', "[(0,), (1,), (20,)]", {}),
     ('joined', "[(0,), (1,), (20,)]", {}),
     ('concatenated', "[(0,), (1,), (20,)]", {}),

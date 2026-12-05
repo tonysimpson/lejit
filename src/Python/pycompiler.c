@@ -4833,12 +4833,26 @@ ex_call_owns_dict(PsycoObject *po)
         ;
 }
 
-/* psyco_ext_do_call_ex's call, once callargs' type 't' is known */
+/* psyco_ext_do_call_ex's call, once callargs' type 't' is known. A
+   compact list's items are made a tuple from its block, as
+   PySequence_Tuple would make it from the list, which stays compact. */
 static vinfo_t *
 ex_call(PsycoObject *po, vinfo_t *func, vinfo_t *callargs, vinfo_t *kwargs,
         PyTypeObject *t)
 {
-    vinfo_t *zero = NULL, *result, **kwvalues;
+    vinfo_t *zero = NULL, *result, **kwvalues, *items;
+    if (t == &PyList_Type)
+        switch (PsycoList_Block(po, callargs, NULL)) {
+            case 1:
+                items = PsycoList_AsTuple(po, callargs);
+                if (items == NULL)
+                    return NULL;
+                result = ex_call(po, func, items, kwargs, &PyTuple_Type);
+                vinfo_decref(items, po);
+                return result;
+            case -1:
+                return NULL;
+        }
     if (kwargs == NULL)
         kwargs = zero = psyco_vi_Zero();
     if (t == &PyTuple_Type && zero == NULL &&
