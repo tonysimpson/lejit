@@ -60,10 +60,9 @@
 #define PAGE ((size_t)1 << PAGE_SHIFT)
 /* a twin page's count's top bit: the page is queued to be given back */
 #define PAGE_QUEUED ((uint16_t)0x8000)
-/* the empty twin pages queued before they are given back */
-#ifndef GIVE_BACK_BATCH
-#define GIVE_BACK_BATCH 128
-#endif
+/* the empty twin pages queued before they are given back, at most 2 MB
+   held: fewer gave more page faults on the async benchmarks */
+#define GIVE_BACK_BATCH 512
 /* the biggest allocation pymalloc takes, and so the hook */
 #define SMALL_MAX 512
 /* the biggest block an instance's layout can have */
