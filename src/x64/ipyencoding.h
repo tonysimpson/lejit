@@ -169,9 +169,10 @@ dealloc_testing_margin(code_t *code, PsycoObject *po, destructor fn,
 
 /* compact block RG's count down, and the block freed at zero
    (compact.h:le_block_dealloc), for a block word (Objects/pobject.h:
-   le_block_type) */
+   le_block_type); 'raw': its layout holds no reference, so the free runs
+   no Python */
 EXTERNFN code_t *
-block_decref_calling(code_t *code, PsycoObject *po, reg_t rg);
+block_decref_calling(code_t *code, PsycoObject *po, reg_t rg, bool raw);
 #define BLOCK_META_OFFSET 8
 
 /* emit Py_INCREF(v) for run-time v */
@@ -205,11 +206,17 @@ psyco_incref_nv(PsycoObject *po, vinfo_t *v)
 }
 
 /* a dealloc can run a __del__, except these types' */
+PSY_INLINE bool
+psyco_dealloc_may_run_python(PyTypeObject *tp)
+{
+    return !(tp == &PyUnicode_Type || tp == &PyBool_Type ||
+             tp == &PyFloat_Type || tp == &PyLong_Type ||
+             tp == Py_None->ob_type || tp == &PyRange_Type);
+}
 PSY_INLINE void
 decref_may_run_python(PsycoObject *po, PyTypeObject *tp)
 {
-    if (!(tp == &PyUnicode_Type || tp == &PyBool_Type || tp == &PyFloat_Type ||
-          tp == &PyLong_Type || tp == Py_None->ob_type || tp == &PyRange_Type))
+    if (psyco_dealloc_may_run_python(tp))
         po->pr.class_unchecked = 1;
 }
 
@@ -225,7 +232,7 @@ psyco_decref_rt(PsycoObject *po, vinfo_t *v)
     RTVINFO_IN_REG(v);
     rg = RUNTIME_REG(v);
     if (tp == &le_block_type)
-        code = block_decref_calling(code, po, rg);
+        code = block_decref_calling(code, po, rg, v == psyco_raw_block_word);
     else if (tp != NULL)
         DEC_OB_REFCNT_T(rg, tp);
     else
@@ -253,7 +260,7 @@ psyco_xdecref_rt(PsycoObject *po, vinfo_t *v)
     BEGIN_COND_JUMP_OF(1, CC_E,
                        tp == &le_block_type || decref_dealloc_long(po, tp));
     if (tp == &le_block_type)
-        code = block_decref_calling(code, po, rg);
+        code = block_decref_calling(code, po, rg, v == psyco_raw_block_word);
     else if (tp != NULL)
         DEC_OB_REFCNT_T(rg, tp);
     else

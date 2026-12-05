@@ -334,6 +334,14 @@ EXTERNVAR struct locals_map_s **psyco_locals_maps;
 /* the map of the C call that returns to 'ip', or NULL */
 EXTERNFN struct locals_map_s *
 psyco_note_at(code_t *ip);
+/* The map and record (po->pr.pending_map, po->call_record) of a free
+   about to be emitted on a decref's zero path, a call that may run
+   Python, and the word the frame's slot is to hold for it, as a C
+   call's (0 for none: where the frame is returning, its finalisers
+   don't see it). Nothing is emitted, so the code can't move to another
+   buffer midway through the path. reg_pos as psyco_locals_map's. */
+EXTERNFN long
+psyco_note_free(PsycoObject *po, const long *reg_pos);
 EXTERNFN bool
 psyco_locals_map_reads(vinfo_t *vi, int level);
 PSY_INLINE struct locals_map_s *

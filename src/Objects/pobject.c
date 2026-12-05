@@ -6181,6 +6181,56 @@ own_walk(PsycoObject *po, vinfo_array_t *a, int depth)
     }
 }
 
+static bool
+any_borrowed(vinfo_array_t *a, int depth)
+{
+    int i;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *v = a->items[i];
+        /* one being released is no longer the frame's */
+        if (v == NULL || v->refcount == 0 || v->array == NullArray)
+            continue;
+        if (PsycoInstance_IsCompact(v) && v->array->count > iCOMPACT_LENDER &&
+            v->array->items[iCOMPACT_LENDER] != NULL)
+            return true;
+        if (depth < OWN_DEPTH && any_borrowed(v->array, depth + 1))
+            return true;
+    }
+    return false;
+}
+
+DEFINEFN
+bool
+PsycoCompact_AnyBorrowed(PsycoObject *po)
+{
+    vinfo_t *val = po->pr.val;
+    return any_borrowed(&po->vlocals, 0) ||
+           (val != NULL && val->array != NullArray &&
+            any_borrowed(val->array, 0)) ||
+           (val != NULL && PsycoInstance_IsCompact(val) &&
+            val->array->count > iCOMPACT_LENDER &&
+            val->array->items[iCOMPACT_LENDER] != NULL);
+}
+
+DEFINEVAR vinfo_t *psyco_raw_block_word = NULL;
+
+DEFINEFN
+vinfo_t *
+PsycoCompact_RawBlock(vinfo_t *v)
+{
+    vinfo_t *vl;
+    le_layout_t *l;
+    if (!PsycoInstance_IsCompact(v) || v->array->count <= iCOMPACT_LAYOUT)
+        return NULL;
+    vl = v->array->items[iCOMPACT_LAYOUT];
+    if (vl == NULL || !is_compiletime(vl->source))
+        return NULL;
+    l = (le_layout_t *)CompileTime_Get(vl->source)->value;
+    if (l == NULL || ((uintptr_t)l & LE_COMPACT_TAG) || l->raw == 0)
+        return NULL;
+    return v->array->items[iCOMPACT_BLOCK];
+}
+
 DEFINEFN
 bool
 PsycoCompact_OwnBorrowed(PsycoObject *po, vinfo_array_t *extra)

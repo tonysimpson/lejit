@@ -602,13 +602,17 @@ PSY_INLINE void
 vinfo_setitem(PsycoObject *po, vinfo_t *vi, int index, vinfo_t *newitem)
 {
     /* consumes a reference to 'newitem' */
+    vinfo_t *old;
     if (newitem != NULL) {
         extra_assert(
             !(is_compiletime(vi->source) && !is_compiletime(newitem->source)));
     }
     vinfo_array_grow(vi, index + 1);
-    vinfo_xdecref(vi->array->items[index], po);
+    /* replaced before it is dropped: what the drop emits (a free that
+       may run Python, with its map) reads the array as it is now */
+    old = vi->array->items[index];
     vi->array->items[index] = newitem;
+    vinfo_xdecref(old, po);
 }
 EXTERNFN bool
 vinfo_would_be_recursive(vinfo_t *vi, vinfo_t *newitem);
