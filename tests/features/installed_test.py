@@ -5,10 +5,10 @@ reading that release's source (cpython_src.py, cached).
 
     python3 tests/features/installed_test.py [--strict] [PYTHON...]
 
-Without PYTHONs it checks the supported interpreters, which must agree,
-and then the unsupported ones it finds, which are only reported. A wrong
-answer on a supported interpreter fails; so does an unanswered feature
-with --strict, which is what building with the installed detector needs.
+Without PYTHONs it checks every interpreter pyenv has installed (3.7 to
+CPython main are all supported). A wrong answer fails; so does an
+unanswered feature with --strict, which is what building with the
+installed detector needs.
 When both detectors answer everything, the headers they write must be the
 same but for their first line.
 """
@@ -21,13 +21,7 @@ import cpython_src  # noqa: E402
 import features  # noqa: E402
 import installed  # noqa: E402
 
-PYENV = os.path.expanduser('~/.pyenv/versions')
-SUPPORTED = [os.path.join(PYENV, v, 'bin', exe) for v, exe in (
-    ('3.7.17', 'python3.7'), ('3.8.20', 'python3.8'),
-    ('3.9.21', 'python3.9'), ('3.10.16', 'python3.10'))]
-UNSUPPORTED = [os.path.join(PYENV, v, 'bin', exe) for v, exe in (
-    ('3.11.11', 'python3.11'), ('3.12.9', 'python3.12'),
-    ('3.13.2', 'python3.13'))]
+from strings_test import installed_pythons  # noqa: E402
 
 
 def source_answers(src):
@@ -91,15 +85,12 @@ def check(python):
 def main(argv):
     strict = '--strict' in argv
     pythons = [a for a in argv if a != '--strict']
-    checks = [(p, True) for p in pythons] or (
-        [(p, True) for p in SUPPORTED]
-        + [(p, False) for p in UNSUPPORTED if os.path.exists(p)])
     rows, failed = [], 0
-    for python, supported in checks:
-        print('%s%s' % (python, '' if supported else ' (not supported: reported only)'))
+    for python in pythons or [p for _, p in installed_pythons()]:
+        print(python)
         row, wrong, unanswered = check(python)
-        rows.append(row + ('' if supported else '  not supported'))
-        if supported and (wrong or (strict and unanswered)):
+        rows.append(row)
+        if wrong or (strict and unanswered):
             failed += 1
     print('\n%-8s %5s %5s %11s %11s' % ('version', 'agree', 'wrong',
                                        'unanswered', 'source'))

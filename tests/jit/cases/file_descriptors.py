@@ -1,8 +1,7 @@
 # LeJIT opens no file descriptors while the program runs: a program that
 # counts or reuses its own sees the same ones as plainly. A collection
-# while compiled code runs has the owner scan unwind the C stack
-# (frames.c:runs_unwind), and libunwind opens a pipe the first time it
-# unwinds; the first call is the one that would see it.
+# while compiled code runs walks its frames; the first call is the one
+# that would see a descriptor opened for that.
 import gc
 import os
 

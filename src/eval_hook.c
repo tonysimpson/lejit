@@ -702,7 +702,7 @@ face_entry(le_frame_t *f, le_code_extra_t *x, int nstack, int thrown)
         PyErr_Clear(); /* out of memory */
         return NULL;
     }
-    x->cold = 0;
+    LE_CODE_ENTERED(x);
     t = le_gen_layout_of(co, x);
     if (t == NULL) {
         if (x->unresumable) {
@@ -778,7 +778,7 @@ face_step(PyThreadState *tstate, le_frame_t *f, int thrown, PyObject **result)
     else if (entry == (CodeBufferObject *)Py_None)
         entry = NULL;
     else
-        x->cold = 0;
+        LE_CODE_ENTERED(x);
     if (entry == NULL)
         return FACE_CEVAL;
     /* ceval's throw goes to the exception at once, with no pending
@@ -888,7 +888,7 @@ le_code_to_run(PyThreadState *tstate, PyCodeObject *co, PyObject *globals,
             }
             if (entry_point != Py_None && x->entry_globals == globals &&
                 x->entry_builtins == builtins) {
-                x->cold = 0;
+                LE_CODE_ENTERED(x);
                 return entry_point;
             }
         }
@@ -1045,7 +1045,7 @@ le_frameless_vectorcall(PyObject *callable, PyObject *const *args,
             goto cpython;
         args = bound;
     }
-    x->cold = 0; /* entered, as through the hook */
+    LE_CODE_ENTERED(x); /* entered, as through the hook */
     result = le_run_frameless(tstate, x->entry_point, func, args,
                               frameless_words(co));
     for (k = 0; k < nheld; k++) Py_DECREF(held[k]);
@@ -1463,9 +1463,9 @@ set_eval_frame(le_eval_frame_fn fn)
 
 /* ceval's own evaluation of a frame, past the hook (frames.c) */
 DEFINEFN PyObject *
-le_eval_frame_default(le_frame_t *f)
+le_eval_frame_default(le_frame_t *f, int throwflag)
 {
-    return _PyEval_EvalFrameDefault(PyThreadState_GET(), f, 0);
+    return _PyEval_EvalFrameDefault(PyThreadState_GET(), f, throwflag);
 }
 #else
 /* Entry by the PEP 523 frame-evaluation hook, which is given a
@@ -1539,9 +1539,9 @@ set_eval_frame(le_eval_frame_fn fn)
 }
 
 DEFINEFN PyObject *
-le_eval_frame_default(le_frame_t *f)
+le_eval_frame_default(le_frame_t *f, int throwflag)
 {
-    return _PyEval_EvalFrameDefault(f, 0);
+    return _PyEval_EvalFrameDefault(f, throwflag);
 }
 #endif
 
@@ -1800,7 +1800,7 @@ chain_entry(le_frame_t *f)
 {
     le_code_extra_t *x = le_code_extra_get(le_frame_code(f));
     if (x == NULL || x->layout == NULL || x->merge_points == NULL ||
-        (x->cold = 0) || le_frame_locals(f) != NULL)
+        (LE_CODE_ENTERED(x), 0) || le_frame_locals(f) != NULL)
         return NULL;
     return gen_entry(f, x, x->layout, le_frame_stack_depth(f), 0);
 }

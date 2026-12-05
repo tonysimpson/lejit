@@ -304,11 +304,6 @@ typedef qword_t stackitem_t;
 #define LE_CODESTATS 0
 #endif
 
-/* define to 1 to count where values are made real (realsites.h) */
-#ifndef LE_REALSITES
-#define LE_REALSITES 0
-#endif
-
 /* define to 1 for extra assert()'s */
 #ifndef ALL_CHECKS
 #define ALL_CHECKS 0
@@ -534,12 +529,15 @@ typedef struct le_call_record_s le_call_record_t;     /* def in frames.h */
 struct le_code_extra_s;
 typedef struct le_piece_s le_piece_t;
 /* an edge to 'to', 'n' times; a case's (the code a promotion site compiled
-   for a value) holds its piece only while that value lives */
+   for a value) holds its piece only while that value lives. 'unused': of
+   the 'n', those a touch stub stands in for while a mark runs */
 typedef struct {
     le_piece_t *to;
     int n;
     int is_case;
+    int unused;
 } le_edge_t;
+struct le_touch_s; /* codemanager.c */
 struct le_piece_s {
     struct {
         code_t *start, *end;
@@ -563,6 +561,11 @@ struct le_piece_s {
     int nnotes, notescap;        /* indices, reused once it dies */
     le_edge_t *edges;            /* the pieces its code jumps or calls into */
     int nedges, edgescap;
+    /* the jumps from its code patched by its stubs to code compiled since,
+       each a touch stub's (codemanager.c, "Touch stubs") */
+    struct le_touch_s *touches;
+    int ntouches, touchescap;
+    int narmed;       /* cases of its promotion sites armed (below) */
     int nin;          /* edges into it from other pieces */
     int nin_left;     /* codemanager.c:le_pieces_release's */
     le_piece_t *from; /* the piece whose state it was compiled from */
@@ -583,6 +586,8 @@ struct le_piece_s {
     char marked;  /* reached by the mark running */
     char running; /* a frame runs its code, found by the mark running */
     char alive;   /* found alive by the scan (codemanager.c) */
+    char armed;   /* a case gone from its site's cache until next used */
+    unsigned int touch_idle; /* marks it stayed armed so (codemanager.c) */
 #if ALL_CHECKS
     struct le_reloc_s *relocs; /* the relocations in its code */
     int nrelocs, relocscap;
@@ -623,6 +628,10 @@ typedef struct le_code_extra_s {
                                   entered (through the hook, or frameless
                                   from C) or found running (codemanager.c) */
     unsigned char releases;    /* times its code was freed for coldness */
+    char entered;              /* its code ran since the last mark run as
+                                  code grew: entered as 'cold' says, found
+                                  running, or a touch stub of its code
+                                  used (codemanager.c) */
     char frameless;            /* the entry point may be run with no frame,
                                   by a call from C (eval_hook.c) */
     char unsupported;          /* the code is never compiled: no report */
@@ -634,6 +643,8 @@ typedef struct le_code_extra_s {
        kept while the code object lives, its compiled code or not */
     struct le_returns_s *returns;
 } le_code_extra_t;
+/* 'x''s code was entered: not cold, and entered since the last mark */
+#define LE_CODE_ENTERED(x) ((x)->cold = 0, (x)->entered = 1)
 /* A resumable generator code's layout: what every step of one of its
    generators goes through, a record compiled code holds or a face (a real
    generator LeJIT runs), whether compiled code steps it

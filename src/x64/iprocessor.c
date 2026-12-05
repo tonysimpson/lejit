@@ -159,6 +159,18 @@ write_glue_run_code_fn(PsycoObject *po, bool aligned)
     END_CODE
 }
 
+static inline PyObject *
+run_glue(CodeBufferObject *codebuf, long initial_stack[],
+         struct frame_runtime_s *fr, bool aligned)
+{
+    int argc = RUN_ARGC(codebuf);
+    if (aligned)
+        return glue_run_code_aligned(codebuf->codestart, initial_stack + argc,
+                                     initial_stack, fr);
+    return glue_run_code_unaligned(codebuf->codestart, initial_stack + argc,
+                                   initial_stack, fr);
+}
+
 DEFINEFN
 PyObject *
 psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[],
@@ -172,6 +184,10 @@ psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[],
     int finfo_pushed = 1;
     int frame_base = 1;
     int return_address = 2; /* and its copy */
+    bool aligned;
+    le_thread_state *t;
+    uintptr_t released[3];
+    PyObject *result;
 #if ALL_CHECKS
     le_compile_thread_check("run compiled code");
 #endif
@@ -182,33 +198,31 @@ psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[],
      * we only need to know if an odd number of this is pushed to the stack
      * before the call.
      */
+    aligned = !((argc + regs_saved + current_frame_saved + run_pushed +
+                 entry_saved + finfo_pushed + frame_base + return_address) &
+                1);
     le_thread_state_enter();
-    if ((argc + regs_saved + current_frame_saved + run_pushed + entry_saved +
-         finfo_pushed + frame_base + return_address) &
-        1) {
-        return le_return_from_c(
-            codebuf,
-            glue_run_code_unaligned(codebuf->codestart, initial_stack + argc,
-                                    initial_stack, fr));
+    t = le_thread_state_get();
+    if (t->released_call[1] != 0) {
+        /* entered from C that compiled code called with the GIL released
+           (a ctypes callback): its copy is kept for after */
+        memcpy(released, t->released_call, sizeof(released));
+        result = run_glue(codebuf, initial_stack, fr, aligned);
+        memcpy(t->released_call, released, sizeof(released));
     }
-    else {
-        return le_return_from_c(
-            codebuf,
-            glue_run_code_aligned(codebuf->codestart, initial_stack + argc,
-                                  initial_stack, fr));
-    }
+    else
+        result = run_glue(codebuf, initial_stack, fr, aligned);
+    return le_return_from_c(fr->psy_code, result);
 }
 
 DEFINEFN PyObject *
-le_return_from_c(CodeBufferObject *codebuf, PyObject *r)
+le_return_from_c(PyCodeObject *co, PyObject *r)
 {
     long *kept = le_thread_state_get()->returned;
-    PyCodeObject *co;
     le_returns_t *t;
     long k;
     if (r != (PyObject *)1)
         return r;
-    co = codebuf->snapshot.fz_pyc_data->co;
     t = le_code_extra_get(co)->returns;
     k = kept[0];
     psyco_assert(t != NULL && k < t->count);
@@ -275,7 +289,7 @@ restore_tracked_xmm(code_t *code)
 static code_t *psyco_respawn_trampoline;
 
 /* the registers a callee's return leaves a shape's parts in (returns.h),
-   kept by the code a stub or the return barrier runs: the code after a
+   kept by the code a stub or the hand-off stub runs: the code after a
    call reads them once it is compiled */
 static code_t *
 push_return_parts(code_t *code)
@@ -816,69 +830,9 @@ psyco_aligned_call_glue(void *fn)
     return new_aligned_call(fn, false);
 }
 
-/* Where a compiled callee whose frame object was asked for returns: its
-   return address is replaced by this (frames.c:psyco_activation), so the
-   frame is let go when the call ends and costs nothing before. Entered by
-   the callee's return in any context (returns.h): context 0's ret comes
-   to its start, which is the no-op naming its record, whose slots come
-   to the entries after it. RSP is at the callee's own finfo slot, and
-   the value in RAX and the part registers (the caller pushed the
-   others). Calls psyco_activation_returned(RSP - 8) on an aligned stack
-   and goes on where the return address it gives back would have gone:
-   that address for context 0, else the slot of the record it names, with
-   the address in R10, as the callee's return leaves it. */
-DEFINEVAR code_t *psyco_return_barrier;
-
-typedef struct {
-    code_t *target, *ret;
-} barrier_return_t;
-
-static barrier_return_t
-barrier_returned(long *sp, long k)
-{
-    barrier_return_t r;
-    r.ret = psyco_activation_returned(sp);
-    r.target =
-        k == 0 ? r.ret
-               : LE_RETURN_SLOTS_OF(psyco_call_record_at(r.ret))->slot[k - 1];
-    return r;
-}
-
-static void
-write_return_barrier(PsycoObject *po)
-{
-    le_return_slots_t *slots;
-    code_t *common;
-    int k;
-    BEGIN_CODE
-    code = glue_call_record(po, code, &slots);
-    MOV_R_IABS(REG_X64_R11, 0);
-    common = code;
-    PUSH_R(REG_X64_R11);
-    PUSH_R(REG_X64_RAX);
-    code = push_return_parts(code);
-    LEA_R_O(REG_X64_RDI, REG_X64_RSP, (LE_RETURN_PARTS + 1) * 8);
-    MOV_R_R(REG_X64_RSI, REG_X64_R11);
-    code = c_stack_take(code);
-    CALL_I(barrier_returned);
-    code = c_stack_give(code);
-    MOV_R_R(REG_X64_R11, REG_X64_RAX);
-    MOV_R_R(REG_X64_R10, REG_X64_RDX);
-    code = pop_return_parts(code);
-    POP_R(REG_X64_RAX);
-    LEA_R_O(REG_X64_RSP, REG_X64_RSP, sizeof(long));
-    JMP_R(REG_X64_R11);
-    for (k = 1; k <= LE_RETURN_SLOTS; k++) {
-        slots->slot[k - 1] = code;
-        MOV_R_IABS(REG_X64_R11, k);
-        JUMP_TO(common);
-    }
-    END_CODE
-}
-
 /* Where a frame handed to ceval returns from the call it waits in
    (Python/frames.c:le_hand_off_thread): entered by the callee's return in
-   any context, as the return barrier is. Calls le_handoff_returned on an
+   any context. Calls le_handoff_returned on an
    aligned stack, which gives where to go on, with the registers and
    stack pointer it leaves in the words the stub pushed and R10 the
    return address replaced: in the frame, compiled, or where the frame
@@ -1012,8 +966,6 @@ psyco_processor_init(void)
     write_stub_trampoline(po, false);
     psyco_respawn_trampoline = po->code;
     write_stub_trampoline(po, true);
-    psyco_return_barrier = po->code;
-    write_return_barrier(po);
     le_handoff_stub = po->code;
     write_handoff_stub(po);
     write_gen_seg_glue(po);

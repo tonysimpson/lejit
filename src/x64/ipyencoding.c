@@ -40,22 +40,11 @@ function_return(PsycoObject *po, Source retval, int nframelocal, long retpos,
     int pre_return_stack_correction = 0;
     int return_depth = sizeof(long) + INITIAL_STACK_DEPTH;
     BEGIN_CODE
-    /* load the return value into EAX for regular functions, EBX for functions
-     * with a prologue */
-    if (retval != SOURCE_DUMMY) {
-        reg_t rg =
-            nframelocal > 0 ? REG_ANY_CALLEE_SAVED : REG_FUNCTIONS_RETURN;
-        LOAD_REG_FROM(retval, rg);
-    }
-
-    if (nframelocal > 0) {
-        /* psyco_emit_header() was used; first clear the stack only up to and
-         * not including the frame-local data */
-        int framelocpos = getstack(LOC_CONTINUATION->array->items[0]->source);
-        STACK_CORRECTION(framelocpos - po->stack_depth);
-        po->stack_depth = framelocpos;
-        MOV_R_R(REG_FUNCTIONS_RETURN, REG_ANY_CALLEE_SAVED);
-    }
+    /* the return value in RAX, which nothing below changes; a return
+       with none leaves RAX as it is */
+    if (retval != SOURCE_DUMMY)
+        LOAD_REG_FROM(retval, REG_FUNCTIONS_RETURN);
+    (void)nframelocal; /* the frame's header words go with the rest */
 
     pre_return_stack_correction = retpos - po->stack_depth;
     STACK_CORRECTION(pre_return_stack_correction);
@@ -209,9 +198,9 @@ free_list_count_add(code_t *code, const le_free_list_t *fl, reg_t t, int by)
     return code;
 }
 
-/*   RG = [class's free]; test RG, RG; jz SLOW
+/*   RG = [class's free]; cmp [class's free_base], RG; je SLOW
      t = the list; rax = [t + count]; cmp [t + limit], rax; je SLOW
-     [class's free] = [RG + meta]; [t + count] = rax + 1
+     RG -= 8; [class's free] = RG; RG = [RG]; [t + count] = rax + 1
      [[t + blocks] + 8 * rax] = RG; [RG + head] = layout | rax << index
      [RG + meta] = 1 (the count, the maker's); jmp DONE
    SLOW: (live XMM saved) call LeBlock_New(layout); RG = rax
@@ -247,17 +236,18 @@ psyco_compact_new(PsycoObject *po, le_layout_t *layout)
     xmm_live = xmm_live_count(po);
     if (inline_path) {
         _Static_assert(offsetof(le_block_class_t, free) == 0,
-                       "the class's free blocks are its first word");
+                       "the top of the class's free stack is its first word");
         MOV_R_I(kept, (long)&cls->free);
         MOV_R_A(rg, kept);
-        TEST_R_R(rg, rg);
+        CMP_R_O8(rg, kept, offsetof(le_block_class_t, free_base));
         code = short_jump(code, CC_E, &empty);
         MOV_R_I(t, (long)&le_compact_blocks);
         MOV_R_O8(REG_X64_RAX, t, offsetof(le_block_list_t, nblocks));
         CMP_R_O8(REG_X64_RAX, t, offsetof(le_block_list_t, limit));
         code = short_jump(code, CC_E, &full);
-        MOV_R_O8(REG_X64_RCX, rg, offsetof(le_compact_t, meta));
-        MOV_A_R(kept, REG_X64_RCX);
+        LEA_R_O(rg, rg, -(long)sizeof(le_compact_t *));
+        MOV_A_R(kept, rg);
+        MOV_R_A(rg, rg);
         LEA_R_O(REG_X64_RCX, REG_X64_RAX, 1);
         MOV_O_R(t, offsetof(le_block_list_t, nblocks), REG_X64_RCX);
         MOV_R_A(t, t); /* blocks is the first word */
@@ -422,6 +412,67 @@ psyco_float_from_double(PsycoObject *po, vinfo_t *fval)
     MOV_R_R(rg, REG_X64_RAX);
     psyco_near_land(code, done);
     TEST_R_R(rg, rg);
+    END_CODE
+    v = vinfo_new(RunTime_New(rg, false, false));
+    REG_NUMBER(po, rg) = v;
+    return v;
+}
+
+_Static_assert(Py_TPFLAGS_HEAPTYPE == 1 << 9,
+               "the heap type flag is bit 1 of tp_flags' second byte");
+
+/*   RG = the word (a real object); t = [RG + ob_type]
+     test byte [t + tp_flags + 1], 2 (a heap type); jz DONE
+     cmp dword [RG + ob_refcnt], 1; jne DONE
+     (live XMM saved) call le_slot_take_back(block, offset); RG = rax
+   DONE:
+   Hand-allocated like psyco_float_from_double, so the compiler's state is
+   the same on both paths. */
+DEFINEFN vinfo_t *
+psyco_slot_take_back(PsycoObject *po, vinfo_t *block, long offset, vinfo_t *w)
+{
+    char xmm_call = po->xmm_call;
+    int xmm_live, xmm_area = 0;
+    vinfo_t *v;
+    reg_t rg, t = REG_TRANSIENT_1;
+    code_t *plain, *shared;
+    extra_assert(is_runtime(w->source) && is_runtime(block->source));
+    if (!is_respawning(po) && po->codelimit - po->code < 256)
+        PsycoObject_EmergencyCodeRoom(po);
+    BEGIN_CODE
+    NEED_CC();
+    NEED_REGISTER(REG_X64_RAX);
+    NEED_REGISTER(REG_X64_RCX);
+    NEED_REGISTER(REG_X64_RDX);
+    NEED_REGISTER(REG_X64_RSI);
+    NEED_REGISTER(REG_X64_RDI);
+    NEED_REGISTER(REG_X64_R8);
+    NEED_REGISTER(REG_X64_R9);
+    NEED_FREE_REG(rg); /* callee-saved: the call keeps it */
+    xmm_live = xmm_live_count(po);
+    if (RUNTIME_REG_IS_NONE(w))
+        LOAD_REG_FROM_RT(w->source, rg);
+    else
+        MOV_R_R(rg, RUNTIME_REG(w));
+    MOV_R_O(t, rg, offsetof(PyObject, ob_type));
+    TEST_I8_BO(t, offsetof(PyTypeObject, tp_flags) + 1, 2);
+    code = short_jump(code, CC_E, &plain);
+    CMP_I8_DO(1, rg, 0);
+    code = short_jump(code, CC_NE, &shared);
+    if (xmm_live > 0) {
+        code = xmm_save_live(po, code, &xmm_area);
+        po->xmm_call = XMM_CALL_KEPT;
+    }
+    BEGIN_CALL(2);
+    CALL_SET_ARG_IMMED(offset, 1);
+    CALL_SET_ARG_FROM_RT(block->source, 0);
+    END_CALL_I(le_slot_take_back);
+    if (xmm_area > 0)
+        code = xmm_restore_live(po, code, xmm_area);
+    po->xmm_call = xmm_call;
+    MOV_R_R(rg, REG_X64_RAX);
+    short_jump_land(code, plain);
+    short_jump_land(code, shared);
     END_CODE
     v = vinfo_new(RunTime_New(rg, false, false));
     REG_NUMBER(po, rg) = v;
@@ -1102,8 +1153,11 @@ inline_store_body(PsycoObject *po, code_t *code, inline_store_t *s,
     MOV_R_X8(REG_X64_RAX, REG_X64_R8, values_at, REG_X64_R9, 8);
     TEST_R_R(REG_X64_RAX, REG_X64_RAX);
     if (s->fill) {
+        /* near: the fill path's release may switch stacks for its call
+           (CALL_GLUE), which leaves no bound under a short jump's reach */
         fill_jz = code;
-        WRITE_2(0x70 | CC_E, 0);
+        WRITE_2(0x0F, 0x80 | CC_E);
+        code += 4;
     }
     else {
         JCC_MISS(CC_E); /* an empty slot */
@@ -1130,9 +1184,8 @@ inline_store_body(PsycoObject *po, code_t *code, inline_store_t *s,
     code += 4;
     if (!s->fill)
         goto probe;
-    extra_assert(code - (fill_jz + 2) < 128);
-    fill_jz[1] = (code_t)(code - (fill_jz + 2));
-    le_trace_jump_cond(fill_jz, fill_jz + 2, code);
+    *(dword_t *)(fill_jz + 2) = REL32(fill_jz + 6, code);
+    le_trace_jump_cond(fill_jz, fill_jz + 6, code);
     if (IN_VALUES(s)) {
 #if LE_HAS_INLINE_VALUES
         /* the order's entries follow the values' 'capacity' words, and
@@ -2096,13 +2149,23 @@ psyco_global_absent_rearm(global_absent_patch_t *patch, PyObject *globals,
     if (at - code >= SIZE_OF_FAR_JUMP || end != patch->end) {
         le_patch_word(code, 0xE9); /* jmp rel32 */
         le_patch_rel32(code + SIZE_OF_FAR_JUMP, at);
+        code += SIZE_OF_FAR_JUMP;
     }
     else if (at - code >= 2) {
         le_patch_word(code, 0xEB); /* jmp rel8 */
         le_patch_word(code + 1, (code_t)(at - (code + 2)));
+        code += 2;
     }
-    else if (at != code)
+    else if (at != code) {
         le_patch_word(code, 0x90); /* nop */
+        code++;
+    }
+    /* what is left of the room is never run: the guard written before,
+       which the new one may overlap, would still read as jumps, parts of
+       whose targets it overwrote */
+    if (end != patch->end)
+        at = patch->end;
+    for (; code < at; code++) le_patch_word(code, 0xCC); /* INT 3 */
 }
 
 DEFINEFN

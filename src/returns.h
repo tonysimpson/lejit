@@ -15,10 +15,11 @@
    its return address, through the no-op after the call, writes slot k
    over the return address and returns. A slot starts at a stub that
    compiles the caller's code after the call for that context when it is
-   first used (a respawn at the call), and then holds that code. After
-   LE_RETURN_VERSIONS versions at a call, each slot but the object's
-   points at a conversion that makes the value real and goes on in the
-   version compiled for an object (the merged version).
+   first used (a respawn at the call), and then holds that code, but
+   for the times a touch stub stands in for it (codemanager.h, "Touch
+   stubs"). After LE_RETURN_VERSIONS versions at a call, each slot but
+   the object's points at a conversion that makes the value real and
+   goes on in the version compiled for an object (the merged version).
 
    An error, with the exception set, returns as context LE_RETURN_ERROR,
    which no callee numbers: its slot's version is the caller's exception
@@ -26,7 +27,7 @@
    returns its errors in that context too, wherever it runs. A shape returned
    as context 0 puts 1 in RAX, which only C entries read (le_return_from_c).
    Code that runs between a callee's return and its caller's code (stubs, the
-   return barrier) keeps RAX, the part registers and R10, where a slot return
+   hand-off stub) keeps RAX, the part registers and R10, where a slot return
    leaves the return address it replaced. */
 #ifndef _RETURNS_H
 #define _RETURNS_H
@@ -54,7 +55,7 @@ typedef struct le_returns_s {
 } le_returns_t;
 
 /* After the record of a call to compiled code (frames.h:le_call_record_t),
-   and of the calls from C and the return barrier, whose records have no
+   and of the calls from C and the hand-off stub, whose records have no
    code: where each context but 0 goes on, and what compiles there */
 typedef struct le_return_slots_s {
     code_t *slot[LE_RETURN_SLOTS]; /* context k's at slot[k - 1] */
@@ -106,10 +107,12 @@ le_return_conversion_new(le_return_shape_t *shape, code_t *merged,
    references; NULL with an exception set (x64/iencoding.c) */
 EXTERNFN PyObject *
 le_return_box(le_return_shape_t *shape, long *parts);
-/* the object compiled code run from C returned (x64/iprocessor.c): 'r'
-   as the glue gave it, which is 1 for a shape, with its context and
-   parts kept in the thread's state */
+/* the object compiled code for 'co' run from C returned
+   (x64/iprocessor.c): 'r' as the glue gave it, which is 1 for a shape,
+   with its context and parts kept in the thread's state. The run's code
+   buffer can't tell 'co': an entry that unifies with code already
+   compiled is a buffer of moves with no snapshot. */
 EXTERNFN PyObject *
-le_return_from_c(CodeBufferObject *codebuf, PyObject *r);
+le_return_from_c(PyCodeObject *co, PyObject *r);
 
 #endif /* _RETURNS_H */

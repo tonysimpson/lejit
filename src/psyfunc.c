@@ -1319,7 +1319,8 @@ call_checked(PsycoObject *po, vinfo_t *vts)
     if (!runtime_condition_f(po, psyco_call_threshold(po)))
         return 0;
     v = psyco_generic_call(po, le_call_guard,
-                           CfReturnTypeInt | CfNoBlock | CfNoPython, "");
+                           CfReturnTypeInt | CfNoBlock | CfNoPython | CfWalks,
+                           "");
     if (v == NULL)
         return -1;
     cc = integer_non_null(po, v);
@@ -2389,12 +2390,17 @@ pending_code(vinfo_t *vgen)
     return (PyCodeObject *)CompileTime_Get(vcode->source)->value;
 }
 
-/* the limit's test of a new level, as ceval's entry makes it, from
-   compiled code: ceval's count brought up to date in C */
+/* the limit's test of a new level from compiled code: the mark moved on
+   where there is room (mechanisms/recursion.h:le_depth_move_on), else
+   ceval's count brought up to date in C and tested as ceval's entry
+   tests it */
 static int
 cimpl_depth_test(void)
 {
-    return le_depth_test(PyThreadState_GET());
+    PyThreadState *ts = PyThreadState_GET();
+    if (le_depth_move_on(ts, (uintptr_t)__builtin_frame_address(0)))
+        return 0;
+    return le_depth_test(ts);
 }
 
 /* A new level's test of the recursion limit, where it has no real call

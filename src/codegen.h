@@ -420,6 +420,12 @@ intlog2(long value)
    needed (so far) in this case. */
 EXTERNFN void
 psyco_emit_header(PsycoObject *po, int nframelocal);
+/* The frame_obj word of the machine frame po's level is in, the first word
+   its header reserves, NULL at entry: the record of the frame objects
+   asked for while the frame runs (Python/frames.c, le_frame_rec_t). Every
+   machine frame has one (pycompiler.c); NULL before the header. */
+EXTERNFN vinfo_t *
+psyco_frame_obj_word(PsycoObject *po);
 
 /* write a return in return context 'context' (returns.h), clearing the
    stack as necessary, and releases 'po'. 'retval' goes in RAX unless it

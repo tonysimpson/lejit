@@ -206,6 +206,9 @@ typedef struct {
                                called it lets its kept frame go
                                (pycompiler.c:let_inline_frame_go) */
     int inline_left_place;  /* where that frame returned (bytes), or -1 */
+    char frame_obj_taken;   /* the frame's exit took ownership of its
+                               frame objects (pycompiler.c:frame_obj_exit),
+                               which it lets go once its locals have gone */
     char return_tagged;     /* the frame's own slot holds its return tag
                                (pycompiler.c:exit_function): a call on the
                                way out leaves it, writing no note */

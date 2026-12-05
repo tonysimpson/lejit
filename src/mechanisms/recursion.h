@@ -316,15 +316,25 @@ typedef struct {
 /***************************************************************/
 /***   Compiled levels, counted at entries from C              ***/
 
-/* Compiled calls and inlined frames count nothing. Each entry from C into
-   compiled code places a window: the thread's depth_low (threadstate.h),
-   where the levels the limit leaves would run out if each took
-   LE_LEVEL_STACK bytes of stack below the entry. A compiled call, or an
-   inlined frame's entry, whose level could pass the limit is below it,
-   and is made the real call instead (psyfunc.c:call_pyfunc), through an
-   entry like this one. The mark is kept until the entry returns, since
-   any level its code runs is below it; one placed deeper would let a
-   later path that takes less stack per level pass the limit unseen.
+/* Compiled calls and inlined frames count nothing. Each compares the
+   stack pointer with the thread's depth_low (threadstate.h): where the
+   levels the limit leaves would run out if each took LE_LEVEL_STACK bytes
+   of stack. A compiled call that passes it asks le_call_guard
+   (Python/settings.c), which counts the real depth (ceval's count and
+   the levels it lacks, frames.c:psyco_levels_uncounted): with room for
+   the callee, depth_low moves on by the levels left and the call goes on
+   direct (le_depth_move_on); at the limit, the call is the real one
+   through C, whose entry raises RecursionError as ceval does. The moved
+   mark is not put back as the call returns, for speed: a later run of
+   levels that take more stack meets it sooner and moves it on, and one
+   whose levels take less than those that moved it meets it late, so its
+   RecursionError comes past the limit, by as much as the levels' sizes
+   differ. It never goes past c_stack_low, so deep recursion still meets
+   the machine stack's own limit.
+
+   Each entry from C into compiled code places a mark of its own, for the
+   levels it leaves, and puts the one before it back as it returns: the
+   mark is only right for the stack the entry runs on.
 
    ceval's count is brought up to date only where it could matter: an
    entry from C (a frame ceval or compiled code runs, eval_hook.c) whose
@@ -336,7 +346,9 @@ typedef struct {
    limit, so the entry counts only its own level and places its mark as
    far below as the caller's was. Every level a frame ceval runs makes
    goes through the eval hook and takes stack, so is held to the same
-   mark. */
+   mark. The C functions that read the count (sys.setrecursionlimit's
+   test of the depth) run with it brought up to date wherever they are
+   called (Python/settings.c:setter_ran). */
 typedef struct {
     int levels;              /* added to the count */
     uintptr_t counted_frame; /* the thread's, before */
@@ -489,6 +501,28 @@ le_depth_leave(PyThreadState *ts, le_depth_t *d)
     le_thread_state_get()->depth_limit = d->depth_limit;
     le_thread_depth_low_set(d->depth_low);
     le_depth_limit_seen(ts);
+}
+
+/* Where a compiled level whose stack pointer is at or below 'sp' is to
+   make a call below depth_low: the real depth counted, and with room for
+   the callee, depth_low moved on to where a caller of a level past the
+   limit would be if each level took LE_LEVEL_STACK, never past
+   c_stack_low, and left there. False, with nothing moved, where the
+   callee would pass the limit. */
+static inline bool
+le_depth_move_on(PyThreadState *ts, uintptr_t sp)
+{
+    le_thread_state *t = le_thread_state_get();
+    long left = le_recursion_room(ts);
+    uintptr_t low, below;
+    if (t->current_frame != t->counted_frame)
+        left -= psyco_levels_uncounted();
+    if (left < 1)
+        return false;
+    below = (uintptr_t)(left - 1) * LE_LEVEL_STACK;
+    low = below < sp ? sp - below : 0;
+    le_thread_depth_low_set(low > t->c_stack_low ? low : t->c_stack_low);
+    return true;
 }
 
 /* the test ceval makes as a frame starts, from C that compiled code

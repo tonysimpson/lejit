@@ -1343,7 +1343,7 @@ le_frame_push_room(PyThreadState *ts, int size)
    take_ownership). The frame object keeps the f_back it has, which
    take_ownership would replace. The caller holds a reference to f. */
 static inline PyObject *
-le_pyframe_run_to_end(PyThreadState *ts, PyFrameObject *f)
+le_pyframe_run_to_end(PyThreadState *ts, PyFrameObject *f, int throwflag)
 {
     le_frame_t *frame = f->f_frame;
     PyFrameObject *back = f->f_back;
@@ -1367,7 +1367,7 @@ le_pyframe_run_to_end(PyThreadState *ts, PyFrameObject *f)
     if (le_frame_current(ts) == frame)
         le_frame_set_current(ts, frame->previous);
     f->f_back = NULL;
-    r = _PyEval_EvalFrameDefault(ts, frame, 0);
+    r = _PyEval_EvalFrameDefault(ts, frame, throwflag);
     if (back != NULL)
         Py_XSETREF(f->f_back, back);
     return r;

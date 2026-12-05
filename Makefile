@@ -70,8 +70,7 @@ features-installed-test:
 strings-test:
 	$(GEN_PY) tests/features/strings_test.py $(PY)
 
-# both, on every interpreter installed here (pyenv), and newer ones for
-# information
+# both, on every interpreter pyenv has installed here, 3.7 or later
 cross-check:
 	$(GEN_PY) tests/features/installed_test.py --strict
 	$(GEN_PY) tests/features/strings_test.py

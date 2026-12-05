@@ -45,8 +45,6 @@ def fallback_reason():
                                                            platform.machine())
     if sysconfig.get_config_var('Py_GIL_DISABLED'):
         return 'LeJIT runs only on CPython with the GIL, not a free-threaded build'
-    if sys.version_info >= (3, 16):
-        return 'LeJIT runs only on CPython 3.7 to 3.15, not %d.%d' % sys.version_info[:2]
     return None
 
 
@@ -61,10 +59,6 @@ LE_TRACE = ALL_CHECKS = int(os.environ.get('LEJIT_DEV_TRACE', 0))
 
 # LEJIT_DEV_CODESTATS=1: code size per instruction, lejit._core._codestats()
 LE_CODESTATS = int(os.environ.get('LEJIT_DEV_CODESTATS', 0))
-
-# LEJIT_DEV_REALSITES=1: count each place a virtual or compact value is
-# made real, each time it runs, lejit._core._realsites()
-LE_REALSITES = int(os.environ.get('LEJIT_DEV_REALSITES', 0))
 
 # LEJIT_DEV_CPYTHON_SRC=DIR, or fetch: detect the features in CPython's source
 # (the tree DIR, or the release fetched and cached once) instead of the
@@ -91,7 +85,6 @@ macros = [
     ('LE_TRACE', str(LE_TRACE)),
     ('ALL_CHECKS', str(ALL_CHECKS)),
     ('LE_CODESTATS', str(LE_CODESTATS)),
-    ('LE_REALSITES', str(LE_REALSITES)),
     ('LE_KEEPS_FRAME_POINTERS', str(int(cpython_keeps_frame_pointers()))),
 ]
 

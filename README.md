@@ -11,7 +11,7 @@ and passes CPython's own test suite.
 
 LeJIT is a research project. It keeps Psyco's design, with Psyco's
 "compile-time CPython" (the layer that mirrors CPython's C code) translated
-from CPython's own C source. One LeJIT source tree serves CPython 3.7 to 3.15:
+from CPython's own C source. One LeJIT source tree serves CPython 3.7 to CPython main:
 where they differ, the code follows the features the build detects in the
 installed CPython it is built for (`tools/features/installed.py`), never a
 version number. A second detector reads CPython's source

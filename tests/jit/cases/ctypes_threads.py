@@ -36,6 +36,22 @@ def threads_calling_c():
     return sorted(out.items()), [t.is_alive() for t in ts]
 
 
+def collected_while_in_c():
+    # collections walk the other threads' compiled frames while they call
+    # C with the GIL released, before and after the call itself
+    import gc
+    out = {}
+    ts = [threading.Thread(target=_adder, args=(500, out, k)) for k in (1, 2)]
+    for t in ts:
+        t.start()
+    while any(t.is_alive() for t in ts):
+        gc.collect(0)
+        time.sleep(0.0002)
+    for t in ts:
+        t.join(60)
+    return sorted(out.items())
+
+
 def _counter(stop, out):
     n = 0
     while not stop:
@@ -220,6 +236,7 @@ TIMED = {'objects': 'runs until a timer or another thread stops it'}
 
 CASES = [
     ('threads_calling_c', [()], {}),
+    ('collected_while_in_c', [()], {}),
     ('python_runs_while_c_sleeps', [()], TIMED),
     ('main_sleeps_in_c', [()], TIMED),
     ('signal_during_calls', [()],
