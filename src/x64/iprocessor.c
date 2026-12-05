@@ -320,7 +320,8 @@ c_stack_give(code_t *code)
 DEFINEVAR code_t *le_gen_seg_start_code, *le_gen_seg_resume_code,
     *le_gen_seg_exit_code;
 DEFINEVAR code_t *le_gen_seg_yield_codes[LE_RETURN_CONTEXTS];
-DEFINEVAR PyObject *(*le_gen_seg_resume_c)(le_gen_seg_t *seg, PyObject *sent);
+DEFINEVAR code_t *le_gen_seg_running;
+DEFINEVAR PyObject *(*le_gen_seg_spill_c)(le_gen_seg_t *seg);
 #define SEG(field) ((long)offsetof(le_gen_seg_t, field))
 
 /* the switch to the segment in R11, the value sent in RAX, from the
@@ -330,9 +331,11 @@ DEFINEVAR PyObject *(*le_gen_seg_resume_c)(le_gen_seg_t *seg, PyObject *sent);
    slot four words above, which is tagged to say the callee's frame is on
    the segment: psyco_next_stack_frame). The body's C calls and the calls
    it makes run below the stepping code's (iencoding.h:LE_SWITCHES_C).
-   Changes R10. */
+   The body is resumed in context 'k' (segments.h): at its call address,
+   or through slot k of the record after it; its call address is then
+   le_gen_seg_running. Changes R10, R11 and RCX. */
 static code_t *
-seg_switch_in(PsycoObject *po, code_t *code)
+seg_switch_in(PsycoObject *po, code_t *code, int k)
 {
     MOV_O_R(REG_X64_R11, SEG(consumer_sp), REG_X64_RSP);
     MOV_R_O(REG_X64_R10, REG_X64_RSP, sizeof(long));
@@ -343,14 +346,32 @@ seg_switch_in(PsycoObject *po, code_t *code)
     MOV_R_R(REG_X64_R10, REG_X64_RSP);
     AND_R_I8(REG_X64_R10, -16);
     MOV_FS_R(le_seg_c_sp_at, REG_X64_R10);
-    MOV_R_FS(REG_X64_R10, le_gen_seg_cur_at);
-    MOV_O_R(REG_X64_R11, SEG(saved_cur), REG_X64_R10);
-    MOV_FS_R(le_gen_seg_cur_at, REG_X64_R11);
     MOV_R_O(REG_X64_RSP, REG_X64_R11, SEG(sp));
-    /* none while it runs (segments.c:gen_segs_push) */
-    MOV_O_I(REG_X64_R11, SEG(sp), 0);
-    MOV_R_O(REG_X64_R10, REG_X64_R11, SEG(resume));
-    JMP_R(REG_X64_R10);
+    MOV_R_O(REG_X64_R10, REG_X64_R11, SEG(call));
+    MOV_R_I(REG_X64_RCX, (long)le_gen_seg_running);
+    MOV_O_R(REG_X64_R11, SEG(call), REG_X64_RCX);
+    if (k > 0) {
+        /* as a return through a slot: the call address stays in R10 */
+        MOVSX_QR_DO(REG_X64_R11, REG_X64_R10, 3);
+        ADD_R_R(REG_X64_R11, REG_X64_R10);
+        MOV_R_O(REG_X64_R11, REG_X64_R11,
+                CALL_RECORD_NOP_SIZE + (long)sizeof(le_call_record_t) +
+                    (k - 1) * (long)sizeof(code_t *));
+        JMP_R(REG_X64_R11);
+    }
+    else
+        JMP_R(REG_X64_R10);
+    return code;
+}
+
+/* the segment the stack pointer is on, in R10 */
+static code_t *
+seg_here(PsycoObject *po, code_t *code)
+{
+    MOV_R_R(REG_X64_R10, REG_X64_RSP);
+    SHIFT_RIGHT_BY(REG_X64_R10, __builtin_ctzl(LE_GEN_SEG_SIZE));
+    SHIFT_LEFT_BY(REG_X64_R10, __builtin_ctzl(LE_GEN_SEG_SIZE));
+    ADD_R_I32(REG_X64_R10, LE_GEN_SEG_SIZE - (long)LE_GEN_SEG_HEAD);
     return code;
 }
 
@@ -362,8 +383,6 @@ static code_t *
 seg_switch_out(PsycoObject *po, code_t *code, int k)
 {
     MOV_FS_I32(le_seg_c_sp_at, 0);
-    MOV_R_O(REG_X64_R11, REG_X64_R10, SEG(saved_cur));
-    MOV_FS_R(le_gen_seg_cur_at, REG_X64_R11);
     MOV_R_O(REG_X64_RSP, REG_X64_R10, SEG(consumer_sp));
     if (k > 0) {
         MOV_R_A(REG_X64_R10, REG_X64_RSP);
@@ -382,13 +401,23 @@ static void
 write_gen_seg_glue(PsycoObject *po)
 {
     le_return_slots_t *slots;
+    code_t *spill;
     int k;
     BEGIN_CODE
+    le_gen_seg_running = code;
+    WRITE_1(0x0F); /* ud2 */
+    WRITE_1(0x0B);
+
     /* the arguments are above the frame base */
     le_gen_seg_resume_code = code;
     MOV_R_O(REG_X64_R11, REG_X64_RSP, 2 * sizeof(long));
     MOV_R_O(REG_X64_RAX, REG_X64_RSP, 3 * sizeof(long));
-    code = seg_switch_in(po, code);
+    code = seg_switch_in(po, code, 0);
+
+    /* from C, to store its words (segments.c:le_gen_seg_spill) */
+    spill = code;
+    MOV_R_O(REG_X64_R11, REG_X64_RSP, 2 * sizeof(long));
+    code = seg_switch_in(po, code, LE_GEN_SEG_SPILL);
 
     le_gen_seg_start_code = code;
     MOV_R_O(REG_X64_RDI, REG_X64_RSP, 2 * sizeof(long));
@@ -402,18 +431,18 @@ write_gen_seg_glue(PsycoObject *po)
     END_SHORT_JUMP(0);
     MOV_R_R(REG_X64_R11, REG_X64_RAX);
     MOV_R_O(REG_X64_RAX, REG_X64_RSP, 3 * sizeof(long));
-    code = seg_switch_in(po, code);
+    code = seg_switch_in(po, code, 0);
 
     for (k = 0; k < LE_RETURN_CONTEXTS; k++) {
         le_gen_seg_yield_codes[k] = code;
-        MOV_R_FS(REG_X64_R10, le_gen_seg_cur_at);
-        MOV_O_R(REG_X64_R10, SEG(resume), REG_X64_R11);
+        code = seg_here(po, code);
+        MOV_O_R(REG_X64_R10, SEG(call), REG_X64_R11);
         MOV_O_R(REG_X64_R10, SEG(sp), REG_X64_RSP);
         code = seg_switch_out(po, code, k);
     }
 
     le_gen_seg_exit_code = code;
-    MOV_R_FS(REG_X64_R10, le_gen_seg_cur_at);
+    code = seg_here(po, code);
     MOV_R_O(REG_X64_R11, REG_X64_R10, SEG(owner));
     MOV_O_I32(REG_X64_R11, 0, 0);
     MOV_O_I32(REG_X64_R10, SEG(in_use), 0);
@@ -427,7 +456,7 @@ write_gen_seg_glue(PsycoObject *po)
        its return address's place, as the entry glue's
        (write_glue_run_code_fn) with no run, and the call as the stepping
        code's, with 'g' as its frame base */
-    le_gen_seg_resume_c = (PyObject * (*)(le_gen_seg_t *, PyObject *)) code;
+    le_gen_seg_spill_c = (PyObject * (*)(le_gen_seg_t *)) code;
     PUSH_R(REG_X64_RBX);
     PUSH_R(REG_X64_RBP);
     PUSH_R(REG_X64_R12);
@@ -446,7 +475,7 @@ write_gen_seg_glue(PsycoObject *po)
     PUSH_R(REG_X64_RDI);
     LEA_R_O(REG_X64_R11, REG_X64_RSP, 12 * sizeof(long));
     PUSH_R(REG_X64_R11);
-    CALL_I_HERE(le_gen_seg_resume_code);
+    CALL_I_HERE(spill);
     /* a body resumed from C only ends (segments.c:le_gen_seg_spill), in
        context 0: its other slots trap */
     code = glue_call_record(po, code, &slots);

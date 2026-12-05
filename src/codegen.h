@@ -262,12 +262,12 @@ psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
 #if LE_GEN_SEGMENTS
 /* A generator's yield on its segment (segments.h): every register kept,
    the switch to the code stepping it, with 'vvalue' in its return context
-   (returns.h), which takes its reference, through the step's slots, and
-   back when it is stepped again. What was sent then, not counted: NULL
-   where the step asks the body to store its words instead
-   (segments.c:le_gen_seg_spill). NULL with an exception set in 'po'. */
-EXTERNFN vinfo_t *
-psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue);
+   (returns.h), with a reference of its own, through the step's slots, and
+   back when it is stepped again. 1 with what was sent then in '*sent',
+   not counted; 0 where the step asks the body to store its words instead
+   (segments.c:le_gen_seg_spill); -1 with an exception set in 'po'. */
+EXTERNFN int
+psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent);
 #endif
 
 PSY_INLINE int

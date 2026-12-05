@@ -72,25 +72,41 @@ typedef struct le_direct_entry_s {
    frame does, and ends, its segment freed. Every call the body makes, a
    step of another generator included, runs on the thread's stack
    (x64/iencoding.h:LE_SWITCHES_C), so a segment holds only the body's
-   own frame. */
+   own frame.
+   A segment is a call address and a stack pointer: a step calls the
+   address on the segment, as a compiled call is made, and the body's
+   yield stores where it goes on and returns. The address after a yield
+   is followed by its record (frames.h:le_call_record_t), as a call's
+   return address is, whose slots take the other ways a step can resume
+   it (le_gen_seg_resumes). While the body runs, its call address is
+   le_gen_seg_running. */
 typedef struct le_gen_seg_s {
-    char *sp;          /* the body's stack pointer, paused; NULL while
-                          it runs */
-    code_t *resume;    /* where the body goes on */
+    char *sp;          /* the body's stack pointer, paused */
+    code_t *call;      /* the call address */
     char *consumer_sp; /* the stepping code's, while it runs */
-    struct le_gen_seg_s *saved_cur; /* the thread's word it replaced */
-    void *body_slot;                /* the body's own frame's slot */
-    PyObject **owner;               /* the record's word that names it */
-    void *block;                    /* the record's block, kept reachable */
+    void *body_slot;   /* the body's own frame's slot */
+    PyObject **owner;  /* the record's word that names it */
+    void *block;       /* the record's block, kept reachable */
     struct le_gen_seg_s *next_free;
     long in_use;
 } le_gen_seg_t;
 /* where, from the segment, the frame base of the code stepping it is
    kept while the body runs: above the body's return address */
 #define LE_GEN_SEG_BASE_AT (-6 * (long)sizeof(long))
-/* offsets from the thread pointer of the segment running now (or NULL)
-   and of this thread's free list */
-EXTERNVAR long le_gen_seg_cur_at, le_gen_seg_free_at;
+/* Segments are aligned to their size, with the header at the top: code
+   on one finds it from its stack pointer */
+#define LE_GEN_SEG_SIZE 16384
+#define LE_GEN_SEG_HEAD ((sizeof(le_gen_seg_t) + 15) & ~(size_t)15)
+/* the offset from the thread pointer of this thread's free list */
+EXTERNVAR long le_gen_seg_free_at;
+/* How a step resumes a body at a yield: context 0 sends a value (an
+   object, in RAX), at the call address itself; context 1, through slot 1
+   of the yield's record, asks it to store its words and end
+   (le_gen_seg_spill). */
+#define LE_GEN_SEG_SPILL 1
+/* the call address of a body that runs: never called, as the record's
+   state is tested before any step */
+EXTERNVAR code_t *le_gen_seg_running;
 /* the compiled entry of the record whose frame is 'f' at its start, run
    on a new segment: what the start's glue (iprocessor.c) asks for. The
    segment ready to be switched to, or NULL with the entry to call
@@ -127,11 +143,12 @@ le_gen_segs_paused(void (*mark)(PyCodeObject **cos, int ncos, code_t *at,
    and returns it in that context, through the step's slots. The body's
    end returns an object, or 0 with an exception, to le_gen_seg_exit_code,
    which frees the segment and returns as the step's call, in context 0.
-   le_gen_seg_resume_c resumes from C, where only an end comes back. */
+   le_gen_seg_spill_c resumes from C in context LE_GEN_SEG_SPILL, where
+   only an end comes back. */
 EXTERNVAR code_t *le_gen_seg_start_code, *le_gen_seg_resume_code,
     *le_gen_seg_exit_code;
 EXTERNVAR code_t *le_gen_seg_yield_codes[];
-EXTERNVAR PyObject *(*le_gen_seg_resume_c)(le_gen_seg_t *seg, PyObject *sent);
+EXTERNVAR PyObject *(*le_gen_seg_spill_c)(le_gen_seg_t *seg);
 #if ALL_CHECKS
 /* segments begun, and spilled (lejit._core._stats) */
 EXTERNVAR long le_stat_gen_segs[2];

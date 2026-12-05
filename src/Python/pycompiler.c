@@ -9692,7 +9692,6 @@ yield_on_segment(PsycoObject *po, int at)
     vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
     PyCodeObject *co = po->pr.co;
     vinfo_t *v, *word, *sent;
-    condition_code_t cc;
     int r;
     if (!LE_SWITCHES_C(po) || po->pr.inline_depth ||
         (co->co_flags & (CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR |
@@ -9715,17 +9714,11 @@ yield_on_segment(PsycoObject *po, int at)
     if (!gen_frame_pause(po, at, 0, false))
         return -1;
     /* the value goes as a return does, the stepping code owning it */
-    sent = psyco_gen_seg_yield(po, v);
-    if (sent == NULL)
+    r = psyco_gen_seg_yield(po, v, &sent);
+    if (r < 0)
         return -1;
     POP_DECREF();
-    cc = integer_cmp_i(po, sent, 0, Py_EQ);
-    if (cc == CC_ERROR) {
-        vinfo_decref(sent, po);
-        return -1;
-    }
-    if (runtime_condition_f(po, cc)) {
-        vinfo_decref(sent, po);
+    if (r == 0) {
         PUSH(psyco_vi_None());
         return 0;
     }

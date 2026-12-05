@@ -1239,18 +1239,24 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
 }
 
 #if LE_GEN_SEGMENTS
-DEFINEFN vinfo_t *
-psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue)
+/* the ways a step resumes a yield (segments.h): a value sent, an object;
+   and a request to store the words, which passes none */
+static le_returns_t gen_seg_resumes = {LE_GEN_SEG_SPILL + 1, {NULL, NULL}};
+
+DEFINEFN int
+psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent)
 {
-    int i, k;
+    int i, k, context = 0;
     bool ccflags;
     code_t *lea_end;
+    long reg_pos[REG_TOTAL];
+    le_return_slots_t *slots;
     Source s;
     /* the value in its return context, its parts in their registers,
        before any register is kept: making it may call */
     k = return_context(po, vvalue, &s, true);
     if (k < 0)
-        return NULL;
+        return -1;
     /* context 0 is an object, made there (le_returns_of) */
     extra_assert(k > 0 || s != SOURCE_DUMMY);
     BEGIN_CODE
@@ -1258,11 +1264,25 @@ psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue)
     if (ccflags)
         PUSH_CC();
     XMM_SPILL();
-    for (i = 0; i < REG_TOTAL; i++)
+    for (i = 0; i < REG_TOTAL; i++) {
+        reg_pos[i] = RUNTIME_STACK_NONE;
         if (REG_NUMBER(po, i) != NULL) {
             PUSH_R(i);
             psyco_inc_stackdepth(po);
+            reg_pos[i] = po->stack_depth;
         }
+    }
+    END_CODE
+    /* the call address is a return address: the yield's record follows
+       it, with the slots the other ways to resume go through */
+    psyco_call_record_new(
+        po,
+        psyco_locals_map(po, psyco_call_lasti(po->pr.co, po->pr.next_instr),
+                         reg_pos, 0, NULL),
+        NULL, true);
+    slots =
+        po->call_record != NULL ? LE_RETURN_SLOTS_OF(po->call_record) : NULL;
+    BEGIN_CODE
     if (s != SOURCE_DUMMY)
         LOAD_REG_FROM(s, REG_X64_RAX);
     /* lea r11, [rip + to the place after the jump]: within this code,
@@ -1275,6 +1295,15 @@ psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue)
     MOV_R_I(REG_X64_R10, (long)le_gen_seg_yield_codes[k]);
     JMP_R(REG_X64_R10);
     *(int32_t *)(lea_end - 4) = (int32_t)(code - lea_end);
+    CALL_RECORD_HERE();
+    END_CODE
+    if (detect_respawn(po))
+        context = (int)po->respawn_value;
+    else if (!is_respawning(po)) {
+        extra_assert(slots != NULL);
+        psyco_return_slots_init(po, slots, &gen_seg_resumes, -1);
+    }
+    BEGIN_CODE
     for (i = REG_TOTAL - 1; i >= 0; i--)
         if (REG_NUMBER(po, i) != NULL) {
             POP_R(i);
@@ -1283,7 +1312,10 @@ psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue)
     if (ccflags)
         POP_CC();
     END_CODE
-    return run_time_result(po, CfReturnTypePtr);
+    if (context == LE_GEN_SEG_SPILL)
+        return 0;
+    *sent = run_time_result(po, CfReturnTypePtr);
+    return 1;
 }
 #endif
 
