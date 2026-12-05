@@ -54,6 +54,7 @@
 /* le_recursion_suspend and le_recursion_resume */
 #include "../mechanisms/recursion.h"
 #include "../pycodegen.h"
+#include "../returns.h"
 
 #include "../Objects/pabstract.h"
 #include "../Objects/pdictobject.h"
@@ -5853,8 +5854,17 @@ exit_function(PsycoObject *po)
                                 (long)(mode == GENEXPR_DIRECT)))
             return NULL;
         clear_pseudo_exception(po);
-        sk_incref(&psyco_skZero);
-        retsource = CompileTime_NewSk(&psyco_skZero); /*to return NULL */
+        if (mode != GENEXPR_RESUMABLE) {
+            /* in its own context, which the caller's exception path
+               takes */
+            context = LE_RETURN_ERROR;
+            retsource = SOURCE_DUMMY;
+        }
+        else {
+            /* NULL to the code stepping it */
+            sk_incref(&psyco_skZero);
+            retsource = CompileTime_NewSk(&psyco_skZero);
+        }
     }
 
     if (returning && !po->pr.return_tagged) {

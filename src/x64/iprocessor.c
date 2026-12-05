@@ -75,7 +75,7 @@ static void
 write_glue_run_code_fn(PsycoObject *po, bool aligned)
 {
     le_return_slots_t *slots;
-    code_t *keep_parts;
+    code_t *keep_parts, *leave;
     int k;
     BEGIN_CODE
     if (!aligned) {
@@ -115,7 +115,8 @@ write_glue_run_code_fn(PsycoObject *po, bool aligned)
     CALL_R(REG_X64_RDI);
     /* C gets a real object (psyco_processor_run): a shape returned says so
        with 1 in RAX, its context and parts kept in the thread's state;
-       context 0's returns here, the others through the slots below */
+       context 0's returns here, the others through the slots below, an
+       error's with NULL */
     code = glue_call_record(po, code, &slots);
     CMP_I8_R(1, REG_X64_RAX);
     BEGIN_SHORT_COND_JUMP(2, CC_NE);
@@ -123,6 +124,7 @@ write_glue_run_code_fn(PsycoObject *po, bool aligned)
     keep_parts = code;
     code = parts_kept(code);
     END_SHORT_JUMP(2);
+    leave = code;
     MOV_R_O(REG_X64_R11, REG_X64_RSP, 0);
     MOV_R_IABS(REG_X64_R10, &psyco_run_end_word);
     MOV_A_R(REG_X64_R10, REG_X64_R11);
@@ -144,7 +146,10 @@ write_glue_run_code_fn(PsycoObject *po, bool aligned)
     ADD_R_I8(REG_X64_RSP, aligned ? 8 : 16);
     RET();
     /* context k's slot: an object in RAX, or a shape's parts */
-    for (k = 1; k <= LE_RETURN_SLOTS; k++) {
+    slots->slot[LE_RETURN_ERROR - 1] = code;
+    XOR_R_R(REG_X64_RAX, REG_X64_RAX);
+    JUMP_TO(leave);
+    for (k = 1; k < LE_RETURN_ERROR; k++) {
         slots->slot[k - 1] = code;
         MOV_FS_I32(le_returned_at, k);
         MOV_FS_R(le_returned_at + (long)sizeof(long), REG_X64_RAX);
@@ -653,11 +658,15 @@ write_return_box_glue(PsycoObject *po)
 
 DEFINEFN code_t *
 le_return_conversion_new(le_return_shape_t *shape, code_t *merged,
-                         long landing_base)
+                         code_t **error_slot, long landing_base)
 {
     PsycoObject *po = PsycoObject_New(0);
     code_t *start = po->code = psyco_code_open(&po->codelimit), *end;
     BEGIN_CODE
+    /* the return address, which the error slot's stub reads in R10 */
+    PUSH_R(REG_X64_R10);
+    if (landing_base >= 0)
+        landing_base += sizeof(long);
     /* the frame base above the glue's return address, as at a call, and
        in the thread's current_frame: the object made can start a
        collection */
@@ -670,7 +679,14 @@ le_return_conversion_new(le_return_shape_t *shape, code_t *merged,
     CALL_I_HERE(le_return_box_glue);
     if (landing_base >= 0)
         LEA_R_O(REG_X64_RSP, REG_X64_RSP, sizeof(long));
+    POP_R(REG_X64_R10);
+    TEST_R_R(REG_X64_RAX, REG_X64_RAX);
+    BEGIN_SHORT_COND_JUMP(0, CC_E);
     code = psyco_write_far_jump(code, merged);
+    END_SHORT_JUMP(0);
+    MOV_R_IABS(REG_X64_R11, (long)error_slot);
+    MOV_R_A(REG_X64_R11, REG_X64_R11);
+    JMP_R(REG_X64_R11);
     END_CODE
     end = po->code;
     CLOSE_CODE("return conversion", start, end);
