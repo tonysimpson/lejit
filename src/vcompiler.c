@@ -945,17 +945,24 @@ psyco_coding_pause(PsycoObject *po, condition_code_t jmpcondition,
     return end;
 }
 
-/* for psyco_coding_pause(): a resume function that simply resumes compilation.
- */
+/* for psyco_coding_pause(): a resume function that simply resumes
+   compilation. The pause's jump, in the stub's piece, is patched to the
+   code: where that is code compiled before, of another piece (an exact
+   match), the stub's piece has an edge to it as any jump into it has. */
 static code_t *
 psyco_resume_compile(PsycoObject *po, void *extra)
 {
     mergepoint_t *mp =
         psyco_exact_merge_point(po->pr.merge_points, po->pr.next_instr);
+    CodeBufferObject *b;
     /* check that we are not compiling recursively, or at least not too deeply
      */
     extra_assert(psyco_code_open_count() < OPEN_EXTENTS_MAX);
-    return (code_t *)psyco_compile_code(po, mp)->codestart;
+    b = psyco_compile_code(po, mp);
+    if (le_stub_piece != NULL && b->piece != NULL &&
+        b->piece != le_current_piece && b->piece != le_stub_piece)
+        le_edge_add(le_stub_piece, b->piece, 0);
+    return (code_t *)b->codestart;
 }
 
 #if LE_CODESTATS
