@@ -8,9 +8,11 @@
 #include "threadstate.h"
 #include <pthread.h>
 
-DEFINEVAR _Thread_local le_thread_state le_thread_state_here
-    __attribute__((tls_model("initial-exec")));
-DEFINEVAR long le_current_frame_at;
+/* a thread's calls ask le_call_guard until it is listed, where setters
+   reach it */
+DEFINEVAR _Thread_local le_thread_state le_thread_state_here __attribute__((
+    tls_model("initial-exec"))) = {.c_stack_soft_limit = UINTPTR_MAX};
+DEFINEVAR long le_current_frame_at, le_thread_soft_limit_at;
 
 static PyObject *listed_key;
 
@@ -20,8 +22,11 @@ current_frame_find(void)
     char *tp;
     __asm__("mov %%fs:0, %0" : "=r"(tp));
     le_current_frame_at = (char *)&le_thread_state_here.current_frame - tp;
+    le_thread_soft_limit_at =
+        (char *)&le_thread_state_here.c_stack_soft_limit - tp;
 }
 
+#if !LE_STACK_SEGMENTS
 /* CPython 3.14's soft limit (Python/ceval.c:_Py_InitializeRecursionLimits),
    its margin as CPython's on x86-64 */
 #define STACK_MARGIN_BYTES (2048 * sizeof(void *))
@@ -42,6 +47,7 @@ stack_soft_limit(void)
     pthread_attr_destroy(&attr);
     return soft;
 }
+#endif
 
 /* the thread state was cleared: on its own thread, this thread's is
    listed again at its next entry, under whatever state it has then */
@@ -59,8 +65,13 @@ le_thread_state_list(PyThreadState *tstate)
 {
     le_thread_state *ts = &le_thread_state_here;
     PyObject *t, *v, *tb, *d, *c = NULL;
-    if (ts->c_stack_soft_limit == 0)
-        ts->c_stack_soft_limit = stack_soft_limit();
+#if !LE_STACK_SEGMENTS
+    if (ts->c_stack_low == 0)
+        ts->c_stack_low = stack_soft_limit();
+#endif
+    /* a setting may have changed while it was listed under another state,
+       where no setter reached it: its next call asks */
+    ts->c_stack_soft_limit = UINTPTR_MAX;
     PyErr_Fetch(&t, &v, &tb);
     if (listed_key == NULL)
         listed_key = PyCapsule_New(&listed_key, NULL, NULL);

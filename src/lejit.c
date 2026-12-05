@@ -21,6 +21,7 @@ initialize_all_files(void)
     psyco_codegen_init();
     psyco_pycompiler_init();
     psyco_frames_init();
+    le_settings_init();
     psyco_bltinmodule_init();
     psy_object_init();
     psy_bytesobject_init();

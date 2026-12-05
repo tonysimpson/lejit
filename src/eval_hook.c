@@ -12,6 +12,7 @@
 #include "Objects/punicodeobject.h"
 #include "x64/ipatch.h"
 #include "segments.h"
+#include "Python/settings.h"
 #include <sys/mman.h>
 #include <unistd.h>
 #include <Python.h>
@@ -2586,8 +2587,10 @@ DEFINEFN int
 le_entry_remove(void)
 {
     le_eval_frame_fn now = get_eval_frame();
-    if (now == LeEval_EvalFrame)
+    if (now == LeEval_EvalFrame) {
         set_eval_frame(original_eval_frame);
+        le_settings_changed();
+    }
     else if (now != original_eval_frame)
         return -1;
 #if LE_ENTERS_FUNCTIONS_FRAMELESS
