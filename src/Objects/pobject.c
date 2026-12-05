@@ -5766,9 +5766,9 @@ taken_attributes(PyObject *o, PyTypeObject *tp, int *slots, PyObject **values)
     return n;
 }
 
-/* the format a real value is stored in by itself, as slot_kind keeps one:
-   an int only where CPython caches it, so that boxing its word again
-   gives the same object */
+/* the format a real value is stored in by itself: an int raw only where
+   CPython caches it, so that boxing its word again gives the same object,
+   and so never a float, which CPython doesn't cache */
 static int
 real_kind(PyObject *v)
 {
@@ -5778,8 +5778,6 @@ real_kind(PyObject *v)
         return LE_SLOT_TRUE;
     if (v == Py_False)
         return LE_SLOT_FALSE;
-    if (PyFloat_CheckExact(v))
-        return LE_SLOT_FLOAT;
     if (PyLong_CheckExact(v)) {
         int overflow;
         long x = PyLong_AsLongAndOverflow(v, &overflow);
@@ -5799,18 +5797,12 @@ real_kind(PyObject *v)
 static uintptr_t
 real_word(int kind, PyObject *v)
 {
-    double d;
-    uintptr_t w = 0;
     switch (kind) {
         case LE_SLOT_OBJECT:
             Py_INCREF(v);
             return (uintptr_t)v;
         case LE_SLOT_INT:
             return (uintptr_t)PyLong_AsLong(v);
-        case LE_SLOT_FLOAT:
-            d = PyFloat_AS_DOUBLE(v);
-            memcpy(&w, &d, sizeof(w));
-            return w;
         case LE_SLOT_BOOL:
             return v == Py_True;
     }
