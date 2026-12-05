@@ -6,6 +6,7 @@
  * is cleared, before the thread ends, which takes the thread off the list.
  */
 #include "threadstate.h"
+#include "pyruntime.h"
 #include <pthread.h>
 
 /* a thread's calls ask le_call_guard until it is listed, where setters
@@ -17,6 +18,22 @@ DEFINEVAR long le_current_frame_at, le_thread_entry_at,
 DEFINEVAR long le_returned_at;
 
 static PyObject *listed_key;
+
+/* pyruntime.h */
+void
+le_thread_gil_released(void)
+{
+    uintptr_t *cf = (uintptr_t *)le_thread_state_here.current_frame;
+    le_thread_state_here.released_call[0] = cf[-1];
+    le_thread_state_here.released_call[1] = cf[0];
+    le_thread_state_here.released_call[2] = le_thread_state_here.entry;
+}
+
+void
+le_thread_gil_taken(void)
+{
+    le_thread_state_here.released_call[1] = 0;
+}
 
 static void __attribute__((constructor))
 current_frame_find(void)

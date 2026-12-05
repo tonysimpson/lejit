@@ -266,7 +266,7 @@ entry_next(run_entry_t *e)
 static bool
 run_entry_first(le_thread_state *t, run_entry_t *e)
 {
-    if (!entry_at(t->entry, t->current_frame, e))
+    if (!entry_at(t->entry, le_thread_walk_from(t), e))
         return false;
     while (e->fr == NULL)
         if (!entry_next(e))
@@ -1888,7 +1888,7 @@ le_frames_running(int (*found)(code_t *at, void *arg), void *arg)
     size_t i;
     for (t = le_thread_state_next(NULL); t != NULL;
          t = le_thread_state_next(t))
-        for (any = entry_at(t->entry, t->current_frame, &e); any;
+        for (any = entry_at(t->entry, le_thread_walk_from(t), &e); any;
              any = entry_next(&e)) {
             code_t **at;
             if (e.call == NULL)
