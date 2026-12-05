@@ -43,6 +43,10 @@ le_arena_release(le_compact_t *c);
    (nothing armed) where c has none. le_twin_disarm: no allocation is
    given it any more; whether one was. */
 EXTERNVAR bool le_twins_on;
+#if ALL_CHECKS
+/* objects in twins now: sys.getallocatedblocks doesn't count them */
+EXTERNVAR long le_twins_live;
+#endif
 EXTERNFN void
 le_arenas_init(void);
 EXTERNFN uintptr_t

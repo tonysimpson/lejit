@@ -494,6 +494,14 @@ le_allocs_end(void)
     return allocs_made;
 }
 
+/* the objects in LeJIT's twins, which sys.getallocatedblocks doesn't
+   count, for tests/jit's leak check; 0 without LeJIT */
+LE_EXPORTED long
+le_twins_count(void)
+{
+    return le_twins_live;
+}
+
 /* the calls to lejit._core's test functions since le_allocs_begin */
 LE_EXPORTED long
 le_allocs_asked(void)

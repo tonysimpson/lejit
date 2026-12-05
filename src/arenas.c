@@ -36,9 +36,7 @@
  * twins may outlive anything.
  *
  * sys.getallocatedblocks counts pymalloc's blocks, and an object in a twin
- * isn't one: each holds a one-byte block from the allocator under the hook
- * instead, taken when the object is made in the twin and freed when it is
- * freed, so the count is CPython's.
+ * isn't one, so it counts fewer than CPython would.
  *
  * The hook finds an arena from any address in it through a two-level
  * table by ARENA_SIZE (an arena bigger than one, for a block that doesn't
@@ -337,29 +335,6 @@ static handover_t handover = {NULL, 0, SIZE_MAX, false};
 #define HANDOVER_OUTER_MAX 4
 static handover_t handover_outer[HANDOVER_OUTER_MAX];
 static int handover_nouter = 0;
-/* the one-byte blocks objects in twins hold for sys.getallocatedblocks */
-static void **counted;
-static size_t ncounted, counted_room;
-
-static void
-count_push(void)
-{
-    void *b = under.malloc(under.ctx, 1);
-    if (b == NULL)
-        return;
-    if (ncounted == counted_room) {
-        size_t n = counted_room ? 2 * counted_room : 64;
-        void **c = PyMem_RawRealloc(counted, n * sizeof(void *));
-        if (c == NULL) {
-            under.free(under.ctx, b);
-            return;
-        }
-        counted = c;
-        counted_room = n;
-    }
-    counted[ncounted++] = b;
-}
-
 DEFINEFN bool
 le_twin_arm(le_compact_t *c, size_t size)
 {
@@ -401,15 +376,21 @@ le_twin_handed(void *p)
            (char *)p == a->twins + handover.index * a->cls->tsize;
 }
 
-/* twin i of arena a holds an object now: its pages hold one more, and
-   the object holds a counted block where pymalloc would have held it */
+#if ALL_CHECKS
+/* objects in twins, for tests/jit's leak check (testing.c) */
+DEFINEVAR long le_twins_live = 0;
+#endif
+
+/* twin i of arena a holds an object now: its pages hold one more */
 static void
 twin_held(le_arena_t *a, size_t i)
 {
     size_t t = a->cls->tsize, p;
     bit_put(a->live, i, true);
     for (p = i * t / PAGE; p <= (i * t + t - 1) / PAGE; p++) a->pages[p]++;
-    count_push();
+#if ALL_CHECKS
+    le_twins_live++;
+#endif
 }
 
 /* twin i of arena a, whose object is freed: its pages hold one fewer,
@@ -419,8 +400,9 @@ static void
 twin_freed(le_arena_t *a, size_t i)
 {
     size_t t = a->cls->tsize, p;
-    if (ncounted > 0)
-        under.free(under.ctx, counted[--ncounted]);
+#if ALL_CHECKS
+    le_twins_live--;
+#endif
     bit_put(a->live, i, false);
     for (p = i * t / PAGE; p <= (i * t + t - 1) / PAGE; p++)
         if (--a->pages[p] == 0)
@@ -484,8 +466,7 @@ small_malloc(size_t size)
 
 /* The main interpreter. Another may have an allocator and a GIL of its
    own, so its allocations, which may come at the same time as the main
-   one's, go to the allocator under the hook, as do the counted blocks it
-   would take from its own. */
+   one's, go to the allocator under the hook. */
 static PyInterpreterState *main_interp;
 #if LE_HAS_THREAD_LOCAL_TSTATE
 static long tstate_offset = -1;
