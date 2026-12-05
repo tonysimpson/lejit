@@ -57,52 +57,49 @@ DEFINEVAR PyObject *le_ex_callee = NULL;
 
 static __attribute__((noinline)) PyObject *
 run_on_many_words(CodeBufferObject *codebuf, le_frame_t *f, int n,
-                  stack_frame_info_t ***finfo)
+                  FrameRuntime *fr)
 {
     PyObject *args[n];
     int k;
     for (k = 0; k < n; k++) args[k] = LE_FRAME_WORD(f, k);
-    return psyco_processor_run(codebuf, (long *)args, finfo);
+    return psyco_processor_run(codebuf, (long *)args, fr);
 }
 
 static inline PyObject *
-run_on_words(CodeBufferObject *codebuf, le_frame_t *f,
-             stack_frame_info_t ***finfo)
+run_on_words(CodeBufferObject *codebuf, le_frame_t *f, FrameRuntime *fr)
 {
     PyObject *args[LE_RUN_FEW_WORDS];
     int k, n = RUN_ARGC(codebuf);
     if (n > LE_RUN_FEW_WORDS)
-        return run_on_many_words(codebuf, f, n, finfo);
+        return run_on_many_words(codebuf, f, n, fr);
     for (k = 0; k < n; k++) args[k] = LE_FRAME_WORD(f, k);
-    return psyco_processor_run(codebuf, (long *)args, finfo);
+    return psyco_processor_run(codebuf, (long *)args, fr);
 }
 #else
-#define run_on_words(codebuf, f, finfo) \
-    psyco_processor_run(codebuf, (long *)le_frame_args(f), finfo)
+#define run_on_words(codebuf, f, fr) \
+    psyco_processor_run(codebuf, (long *)le_frame_args(f), fr)
 #endif
 
 /* A run of compiled code from C on the real frame 'f' starts, its chain
-   of compiled frames at 'finfo': as ceval, the frame is the current one
+   of compiled frames from fr->root: as ceval, the frame is the current one
    while its code runs, so that sys._getframe, frames made by calls from
    here (their f_back) and pvisitframes() see it, and it is executing, so
    that frame.clear() (traceback.clear_frames, unittest's assertRaises)
    refuses to clear it, since the compiled code borrows the cells and
    arguments in f_localsplus. The depth is counted already. */
 static inline void
-run_enter(PyThreadState *tstate, FrameRuntime *fr, le_frame_t *f,
-          stack_frame_info_t ***finfo)
+run_enter(PyThreadState *tstate, FrameRuntime *fr, le_frame_t *f)
 {
-    psyco_frame_start_register(fr, f, finfo);
+    psyco_frame_start_register(fr, f);
     le_frame_push(tstate, f);
     le_frame_set_executing(f, 1);
 }
 
 /* the same on a generator's frame */
 static inline void
-run_enter_gen(PyThreadState *tstate, FrameRuntime *fr, le_frame_t *f,
-              stack_frame_info_t ***finfo)
+run_enter_gen(PyThreadState *tstate, FrameRuntime *fr, le_frame_t *f)
 {
-    psyco_frame_start_register_gen(fr, f, finfo);
+    psyco_frame_start_register_gen(fr, f);
     le_frame_push(tstate, f);
     le_frame_set_executing(f, 1);
 }
@@ -139,8 +136,6 @@ LeCode_Run(PyThreadState *tstate, PyObject *codebuf, le_frame_t *f)
     /* the chain of compiled frames is empty until the code starts: a
        frame walk (frames.c:pvisitframes) from Python that the
        eval_breaker test below runs finds only its end mark */
-    stack_frame_info_t *no_frames = (stack_frame_info_t *)-1;
-    stack_frame_info_t **finfo = &no_frames;
     FrameRuntime fr;
     PyObject *result;
     bool popped;
@@ -156,7 +151,7 @@ LeCode_Run(PyThreadState *tstate, PyObject *codebuf, le_frame_t *f)
 #endif
         if (le_recursion_enter(tstate))
         return le_frame_finish(tstate, f, NULL, frame_done);
-    run_enter(tstate, &fr, f, &finfo);
+    run_enter(tstate, &fr, f);
     /* ceval's eval_breaker test at the start */
     if (le_frame_start(f) < 0 ||
         le_eval_breaker_at_entry(tstate, le_frame_code(f), 0) < 0) {
@@ -164,7 +159,7 @@ LeCode_Run(PyThreadState *tstate, PyObject *codebuf, le_frame_t *f)
         result = NULL;
     }
     else {
-        result = run_on_words((CodeBufferObject *)codebuf, f, &finfo);
+        result = run_on_words((CodeBufferObject *)codebuf, f, &fr);
         psyco_frame_run_returned(&fr);
     }
     /* ceval may have run it on to its end */
@@ -198,8 +193,6 @@ le_run_frameless(PyThreadState *tstate, PyObject *codebuf,
                  PyFunctionObject *func, PyObject *const *args,
                  Py_ssize_t nargs)
 {
-    stack_frame_info_t *no_frames = (stack_frame_info_t *)-1;
-    stack_frame_info_t **finfo = &no_frames;
     FrameRuntime fr;
     PyObject *result;
     Py_ssize_t i;
@@ -208,7 +201,7 @@ le_run_frameless(PyThreadState *tstate, PyObject *codebuf,
         return NULL;
     Py_INCREF(func);
     for (i = 0; i < nargs; i++) Py_XINCREF(args[i]);
-    psyco_frame_start_register_frameless(&fr, tstate, func, &finfo);
+    psyco_frame_start_register_frameless(&fr, tstate, func);
     if (le_eval_breaker_at_entry(tstate, (PyCodeObject *)func->func_code, 0) <
         0) {
         PyFrameObject *f = psyco_frameless_frame(&fr);
@@ -218,7 +211,7 @@ le_run_frameless(PyThreadState *tstate, PyObject *codebuf,
     }
     else {
         result = psyco_processor_run((CodeBufferObject *)codebuf, (long *)args,
-                                     &finfo);
+                                     &fr);
         psyco_frame_run_returned(&fr);
     }
     run_leave(tstate, &fr);
@@ -320,7 +313,7 @@ compile_segment_entry(PyCodeObject *co, le_code_extra_t *x, PyObject *globals,
 typedef struct {
     CodeBufferObject *codebuf;
     PyObject *const *args;
-    stack_frame_info_t ***finfo;
+    FrameRuntime *fr;
     PyObject *result;
 } segment_run_t;
 
@@ -328,7 +321,7 @@ static void
 segment_run(void *arg)
 {
     segment_run_t *r = arg;
-    r->result = psyco_processor_run(r->codebuf, (long *)r->args, r->finfo);
+    r->result = psyco_processor_run(r->codebuf, (long *)r->args, r->fr);
 }
 
 /* the entries compiled for a segment, by code object, each with the
@@ -342,8 +335,6 @@ le_run_on_segment(PyThreadState *tstate, PyFunctionObject *func,
 {
     PyCodeObject *co = (PyCodeObject *)func->func_code;
     PyObject *builtins = psy_get_builtins(func->func_globals);
-    stack_frame_info_t *no_frames = (stack_frame_info_t *)-1;
-    stack_frame_info_t **finfo = &no_frames;
     le_code_extra_t *x;
     co_report_t *mergepoints;
     PyObject *entry;
@@ -395,10 +386,10 @@ le_run_on_segment(PyThreadState *tstate, PyFunctionObject *func,
     }
     Py_INCREF(func);
     for (i = 0; i < nargs; i++) Py_XINCREF(args[i]);
-    psyco_frame_start_register_frameless(&fr, tstate, func, &finfo);
+    psyco_frame_start_register_frameless(&fr, tstate, func);
     r.codebuf = (CodeBufferObject *)entry;
     r.args = args;
-    r.finfo = &finfo;
+    r.fr = &fr;
     le_segment_test_call(segment_run, &r, seg + page, seg + page + size);
     psyco_frame_run_returned(&fr);
     run_leave(tstate, &fr);
@@ -655,8 +646,6 @@ static inline PyObject *
 face_run(PyThreadState *tstate, CodeBufferObject *codebuf, le_frame_t *f,
          PyObject *sent, int nstack, int thrown)
 {
-    stack_frame_info_t *no_frames = (stack_frame_info_t *)-1;
-    stack_frame_info_t **finfo = &no_frames;
     FrameRuntime fr;
     PyObject *result;
     bool popped;
@@ -671,11 +660,11 @@ face_run(PyThreadState *tstate, CodeBufferObject *codebuf, le_frame_t *f,
         return NULL;
 #endif
     }
-    run_enter_gen(tstate, &fr, f, &finfo);
+    run_enter_gen(tstate, &fr, f);
     args[0] = (long)f;
     args[1] = (long)sent;
     le_gen_frame_run(f);
-    result = psyco_processor_run(codebuf, args, &finfo);
+    result = psyco_processor_run(codebuf, args, &fr);
     if (result == psyco_async_gen_yielded && result != NULL) {
         /* an async generator's yield: its value as CPython's gives it */
         PyObject *v = agen_parked_take(f);
@@ -1796,8 +1785,6 @@ static int
 chain_run(PyThreadState *ts, PyGenObject *g, PyObject *sent, PyObject *out[])
 {
     le_frame_t *f = CHAIN_FRAME(g = chain_level(g));
-    stack_frame_info_t *no_frames = (stack_frame_info_t *)-1;
-    stack_frame_info_t **finfo = &no_frames;
     CodeBufferObject *codebuf = chain_entry(f);
     FrameRuntime fr;
     PyObject *result;
@@ -1823,12 +1810,12 @@ chain_run(PyThreadState *ts, PyGenObject *g, PyObject *sent, PyObject *out[])
 #if LE_HAS_INTERPRETER_FRAME
     g->gi_frame_state = FRAME_EXECUTING;
 #endif
-    run_enter_gen(ts, &fr, f, &finfo);
+    run_enter_gen(ts, &fr, f);
     le_gen_frame_run(f);
     args[0] = (long)f;
     Py_INCREF(sent);
     args[1] = (long)sent;
-    result = psyco_processor_run(codebuf, args, &finfo);
+    result = psyco_processor_run(codebuf, args, &fr);
     run_leave(ts, &fr);
     return step_send_status(ts, (PyObject *)g, result, out);
 }

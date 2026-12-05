@@ -44,8 +44,8 @@
 
 /* Calls fn(arg) with the stack pointer at 'top', returning to the caller's
    stack after. rbp keeps the caller's stack pointer, and the unwind
-   information says so, so that debuggers and libunwind walk from the
-   segment back to the caller. */
+   information says so, so that debuggers walk from the segment back to
+   the caller. */
 extern void
 le_switch_call(void *arg, void (*fn)(void *), void *top);
 /* global but hidden: link-time optimisation may compile its callers in

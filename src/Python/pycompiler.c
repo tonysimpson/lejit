@@ -1627,8 +1627,8 @@ gen_take_written(PsycoObject *po)
         if (local_is_runs(po, i))
             t->taken[t->ntaken++] = i;
     return psyco_generic_call(po, psyco_gen_take_written,
-                              CfNoReturnValue | CfNoPython, "vl", frame,
-                              (long)t) != NULL;
+                              CfNoReturnValue | CfNoPython | CfWalks, "vl",
+                              frame, (long)t) != NULL;
 }
 
 /* stores the constant 'value' in the field 'df' (item 'index' of it) of
@@ -6261,8 +6261,8 @@ let_inline_frame_go(PsycoObject *po, bool test, bool paused)
             return true;
     }
     v = psyco_generic_call(po, psyco_inline_frame_left,
-                           CfReturnTypePtr | CfNoPython, "lll", (long)paused,
-                           (long)po->pr.inline_depth + 1,
+                           CfReturnTypePtr | CfNoPython | CfWalks, "lll",
+                           (long)paused, (long)po->pr.inline_depth + 1,
                            paused ? -1L : (long)po->pr.inline_left_place);
     if (v == NULL)
         return false;
@@ -6303,7 +6303,8 @@ resume_if_tracing(PsycoObject *po, int next_instr, int *unwound)
         condition_code_t cc;
         vinfo_t *v = psyco_generic_call(
             po, psyco_frame_goes_interpreted,
-            CfReturnTypeInt | CfNoBlock | CfNoPython, "l", (long)po->pr.co);
+            CfReturnTypeInt | CfNoBlock | CfNoPython | CfWalks, "l",
+            (long)po->pr.co);
         if (v == NULL)
             return 0;
         cc = integer_non_null(po, v);
