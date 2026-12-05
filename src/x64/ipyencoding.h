@@ -58,11 +58,14 @@ _Static_assert(_Py_IMMORTAL_INITIAL_REFCNT == 0xC0000000,
 #define LE_SUB_OB_REFCNT(rg) SUB_DA_I8(rg, 1)
 #else
 /* as Py_INCREF: the count's low 32 bits go up by one, unless they are all
-   ones (an immortal), which the carry puts back */
-#define INC_OB_REFCNT_internal(rg) \
-    do {                           \
-        ADD_DA_I8(rg, 1);          \
-        SBB_DA_I8(rg, 0);          \
+   ones (an immortal), whose count is never written, so a page of them
+   stays shared after fork */
+#define INC_OB_REFCNT_internal(rg)      \
+    do {                                \
+        CMP_I8_DA(-1, rg);              \
+        BEGIN_SHORT_COND_JUMP(8, CC_E); \
+        ADD_DA_I8(rg, 1);               \
+        END_SHORT_JUMP(8);              \
     } while (0)
 /* a mortal's count, whose high 32 bits are 0 */
 #define LE_SUB_OB_REFCNT(rg) SUB_A_I8(rg, 1)
