@@ -4692,11 +4692,12 @@ linked:
     if (!gen_put_i(po, vbase, FO_back, 0))
         goto error_nov;
 #if !LE_HAS_FRAME_STATE
-    /* a body paused on its segment is left executing, as its frame is
-       whenever it runs; nothing can see its frame while it is paused
-       (pycompiler.c:yield_on_segment) */
-    if (!paused_on_seg && (!gen_put_i(po, vbase, FO_executing, 0) ||
-                           !gen_put_i(po, vobj, GEN_running, 0)))
+    /* a body paused on its segment leaves its frame executing, as it is
+       whenever the body runs; nothing can see that frame while it is
+       paused (pycompiler.c:yield_on_segment). The generator isn't running,
+       wherever it paused: a body that went on in ceval paused there. */
+    if ((!paused_on_seg && !gen_put_i(po, vbase, FO_executing, 0)) ||
+        !gen_put_i(po, vobj, GEN_running, 0))
         goto error_nov;
 #endif
 unlinked:
