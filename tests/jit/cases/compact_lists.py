@@ -670,6 +670,50 @@ def sorted_lists(n):
     return a, b, c, [o.k for o in d], e, xs, fs, sorted(fs) is fs
 
 
+def sorted_objects(n):
+    # sorted in the block where no comparison can run Python, else as the
+    # real list: tuples alike at each index, of different lengths, ints
+    # against bools, -0.0 against 0.0, strs, None, and tuples or items
+    # that differ in kind, call __lt__, hold a NaN, or can't be compared
+    out = []
+    ts, ss, ws, ms, os, ns, bad = [], [], [], [], [], [], []
+    for i in range(n):
+        k = (i * 7) % 5
+        ts.append((k, i % 2 == 0, -0.0 if i % 3 else 0.0, str(k), None, i))
+        ss.append(str((i * 13) % 11))
+        ws.append((k,) if i % 2 else (k, i))
+        ms.append((k, 'x') if i % 4 else (k, 1.5))
+        os.append((k % 2, Ordered(-i)))
+        ns.append((k % 2, float('nan') if i == 1 else 0.5 * i))
+        bad.append((k, 'x' if i % 2 else 1))
+    a = sorted(ts)
+    ts.sort()
+    out.append((a == ts, [t[5] for t in a], [t[2] for t in ts][:3]))
+    b = sorted(ss)
+    ss.sort()
+    out.append((b, ss == b))
+    ws.sort()
+    out.append(ws)
+    try:
+        ms.sort()
+        out.append(ms)
+    except TypeError as e:
+        out.append(str(e))
+    os.sort()
+    out.append([(t[0], t[1].k) for t in os])
+    out.append(sorted(ns))
+    try:
+        out.append(sorted(bad))
+    except TypeError as e:
+        out.append(str(e))
+    try:
+        bad.sort()
+    except TypeError as e:
+        out.append((str(e), len(bad)))
+    a.append(None)
+    return out, len(a), a[0] is ts[0] if n else None
+
+
 def built_from(n):
     xs, os = [], []
     for i in range(n):
@@ -787,6 +831,7 @@ CASES = [
     ('reduced', "[(0,), (1,), (20,)]", {}),
     ('reduced_edges', "[(0,), (1,), (5,)]", {}),
     ('sorted_lists', "[(0,), (1,), (40,)]", {}),
+    ('sorted_objects', "[(0,), (1,), (2,), (7,), (20,)]", {}),
     ('built_from', "[(0,), (1,), (20,)]", {}),
     ('joined', "[(0,), (1,), (20,)]", {}),
     ('concatenated', "[(0,), (1,), (20,)]", {}),

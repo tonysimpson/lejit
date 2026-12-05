@@ -502,15 +502,17 @@ le_list_widen(le_compact_list_t *c, le_layout_t *to);
 EXTERNFN Py_ssize_t
 le_list_sizeof(le_compact_list_t *c);
 /* Builtins on compact lists, which run no Python but where they call
-   'fn'. Of raw items or a repeat of a raw value (LE_LIST_REPEATED):
-   le_list_sum_ints: sum() of ints, True and False, or LONG_MIN where it
-   doesn't fit a long less LONG_MIN; le_list_minmax_ints and _floats:
-   min() ('is_min') or max() of at least one int or float (for floats,
+   'fn' or sort objects. Of raw items or a repeat of a raw value
+   (LE_LIST_REPEATED): le_list_sum_ints: sum() of ints, True and False, or
+   LONG_MIN where it doesn't fit a long less LONG_MIN; le_list_minmax_ints and
+   _floats: min() ('is_min') or max() of at least one int or float (for floats,
    the word of the first item found, as CPython returns that object);
    le_list_truth: all() ('all') or any(). le_list_sort: list.sort() of
-   ints or floats, in place (any other kind is left); 0, or -1 with a
-   MemoryError. le_list_sorted: sorted(c) of those or a repeat, a new
-   list of c's layout; NULL with a MemoryError. le_list_concat: a + b,
+   any items, in place: in the block where no comparison can run Python
+   (raw items; exact strs; tuples of ints, floats, strs or None, alike at
+   each index), else in the real list it makes; 0, or -1 with an
+   exception. le_list_sorted: sorted(c), a new list of c's layout, sorted
+   as le_list_sort sorts; NULL with an exception. le_list_concat: a + b,
    both of layout 'to' or empty, of layout 'to'; le_list_mul: c * n,
    of c's layout; NULL with a MemoryError. le_list_iter: a new
    iterator over c's items, as iter() of its real list would give them;

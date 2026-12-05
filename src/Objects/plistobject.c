@@ -287,8 +287,8 @@ PsycoList_Copy(PsycoObject *po, vinfo_t *v, le_layout_t *l)
     return r;
 }
 
-/* whether a list of layout l keeps raw words that sort by value (raw
-   ints or floats, a repeat of one value, or none) */
+/* whether sorting a list of layout l may run Python: where its items are
+   objects, le_list_sort finds at run time whether they compare in C */
 static bool
 sorts_raw(le_layout_t *l)
 {
@@ -296,39 +296,19 @@ sorts_raw(le_layout_t *l)
     return kind != LE_LIST_OBJECT && LE_LIST_REPEATED(kind) != LE_SLOT_OBJECT;
 }
 
-/* sorted(c): PySequence_List of its items, made as a tuple's are, which
-   gives the list the room sorted() would, then sorted in place */
-static PyObject *
-cimpl_sorted_real(le_compact_list_t *c)
-{
-    PyObject *t = le_compact_as_tuple((le_compact_t *)c), *r;
-    if (t == NULL)
-        return NULL;
-    r = PySequence_List(t);
-    Py_DECREF(t);
-    if (r != NULL && PyList_Sort(r) < 0)
-        Py_CLEAR(r);
-    return r;
-}
-
-DEFINEFN vinfo_t *
-PsycoList_SortedReal(PsycoObject *po, vinfo_t *v)
-{
-    vinfo_t *r =
-        psyco_generic_call(po, cimpl_sorted_real, CfCommonNewRefPyObject, "v",
-                           v->array->items[iCOMPACT_BLOCK]);
-    if (r != NULL)
-        Psyco_AssertType(po, r, &PyList_Type);
-    return r;
-}
-
 DEFINEFN vinfo_t *
 PsycoList_Sorted(PsycoObject *po, vinfo_t *v, le_layout_t *l)
 {
-    if (!sorts_raw(l))
-        return VINFO_OK;
-    return clist_made(po, l, le_list_sorted, "v",
-                      v->array->items[iCOMPACT_BLOCK], NULL, NULL);
+    vinfo_t *r, *block;
+    block = psyco_generic_call(po, le_list_sorted,
+                               CfReturnTypePtr | CfPyErrIfNull |
+                                   (sorts_raw(l) ? CfNoPython | CfNoBlock : 0),
+                               "v", v->array->items[iCOMPACT_BLOCK]);
+    if (block == NULL)
+        return NULL;
+    r = PsycoList_NEW(0);
+    PsycoCompact_Become(po, r, block, l);
+    return r;
 }
 
 static vinfo_t *
@@ -1593,8 +1573,8 @@ getsizeof_init(void)
 static PyCFunction cfunc_list_sort;
 static int list_sort_flags;
 
-/* l.sort() with no keywords: a compact list of raw items sorted in place,
-   as no comparison runs Python */
+/* l.sort() with no keywords: a compact list sorted in place where no
+   comparison can run Python, else as its real list (le_list_sort) */
 static vinfo_t *
 plist_sort(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
 {
@@ -1602,12 +1582,11 @@ plist_sort(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
     if (PsycoTuple_Load(vargs) == 0)
         switch (PsycoList_Block(po, self, &l)) {
             case 1:
-                if (!sorts_raw(l))
-                    break;
                 if (psyco_generic_call(
                         po, le_list_sort,
-                        CfCommonIntZeroOk | CfNoPython | CfNoBlock, "v",
-                        self->array->items[iCOMPACT_BLOCK]) == NULL)
+                        CfCommonIntZeroOk |
+                            (sorts_raw(l) ? CfNoPython | CfNoBlock : 0),
+                        "v", self->array->items[iCOMPACT_BLOCK]) == NULL)
                     return NULL;
                 return psyco_vi_None();
             case -1:
