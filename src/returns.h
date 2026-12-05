@@ -24,12 +24,11 @@
    An error, with the exception set, returns as context LE_RETURN_ERROR,
    which no callee numbers: its slot's version is the caller's exception
    path, so no code tests a compiled callee's result. A generator's step
-   run on its frame still returns an object, or NULL for an error, with a
-   plain 'ret'. A shape returned as context 0 puts 1 in RAX, which only C
-   entries read (le_return_from_c). Code that runs between a callee's
-   return and its caller's code (stubs, the return barrier) keeps RAX, the
-   part registers and R10, where a slot return leaves the return address
-   it replaced. */
+   returns its errors in that context too, wherever it runs. A shape returned
+   as context 0 puts 1 in RAX, which only C entries read (le_return_from_c).
+   Code that runs between a callee's return and its caller's code (stubs, the
+   hand-off stub) keeps RAX, the part registers and R10, where a slot return
+   leaves the return address it replaced. */
 #ifndef _RETURNS_H
 #define _RETURNS_H
 
@@ -56,7 +55,7 @@ typedef struct le_returns_s {
 } le_returns_t;
 
 /* After the record of a call to compiled code (frames.h:le_call_record_t),
-   and of the calls from C and the return barrier, whose records have no
+   and of the calls from C and the hand-off stub, whose records have no
    code: where each context but 0 goes on, and what compiles there */
 typedef struct le_return_slots_s {
     code_t *slot[LE_RETURN_SLOTS]; /* context k's at slot[k - 1] */

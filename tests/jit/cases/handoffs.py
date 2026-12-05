@@ -121,11 +121,12 @@ def chain():
 def inner(tracer, n):
     t = n
     start(tracer)
-    return chain(), t
+    return chain(), t, sys._getframe(1).f_lasti
 
 
 # frames inlined in a frame handed over are each a frame of ceval's, the
-# innermost run first, each the f_back of the next in
+# innermost run first, each the f_back of the next in, and each out from
+# it at its call
 def backs(n):
     for i in range(20):
         inner(None, n)
@@ -138,9 +139,48 @@ def backs(n):
     return r, events
 
 
+def run_traced(tracer, code):
+    sys.settrace(tracer)
+    try:
+        exec(code)
+    finally:
+        sys.settrace(None)
+
+
+def waits(tracer, args):
+    for _ in range(2):                # not inlined
+        pass
+    t = 1
+    run_traced(*args)                 # through C
+    return t
+
+
+def calls_waits(tracer, args):
+    return waits(tracer, args)
+
+
+# a frame handed over in the call it waits in, whose caller is handed over
+# at its return, is one frame object each time a tracer walks to it
+def kept_after(n):
+    seen = []
+
+    def tracer(frame, event, arg):
+        f = frame
+        while f is not None and f.f_code is not waits.__code__:
+            f = f.f_back
+        if f is not None:
+            seen.append(f)
+        return tracer
+    code = compile('\nx = %d\ny = 3\n' % n, '<kept_after>', 'exec')
+    r = calls_waits(tracer, (tracer, code))
+    return r, len(seen), len({id(f) for f in seen}), \
+        [f.f_lineno - waits.__code__.co_firstlineno for f in seen]
+
+
 CASES = [
     ('raise_caught', [(3,)], {}),
     ('raise_passed', [(3,)], {}),
     ('returned', [(3,)], {}),
     ('backs', [(3,)], {}),
+    ('kept_after', [(3,)], {}),
 ]

@@ -113,17 +113,23 @@ psyco_call_address(PsycoObject *po, vinfo_t *vtarget, int flags,
 #define LE_WORD_VARGS7(a, ...) LE_WORD_VARG(a), LE_WORD_VARGS6(__VA_ARGS__)
 #define LE_WORD_VARGS8(a, ...) LE_WORD_VARG(a), LE_WORD_VARGS7(__VA_ARGS__)
 #define LE_GC_FIXED(po, fn, fl, args) po, fn, fl, args
-#define LE_GC_VARGS(n, po, fn, fl, args, ...) \
-    po, fn, fl, args, LE_WORD_VARGS##n(__VA_ARGS__)
 #define LE_GC4(...) LE_GC_FIXED(__VA_ARGS__)
-#define LE_GC5(...) LE_GC_VARGS(1, __VA_ARGS__)
-#define LE_GC6(...) LE_GC_VARGS(2, __VA_ARGS__)
-#define LE_GC7(...) LE_GC_VARGS(3, __VA_ARGS__)
-#define LE_GC8(...) LE_GC_VARGS(4, __VA_ARGS__)
-#define LE_GC9(...) LE_GC_VARGS(5, __VA_ARGS__)
-#define LE_GC10(...) LE_GC_VARGS(6, __VA_ARGS__)
-#define LE_GC11(...) LE_GC_VARGS(7, __VA_ARGS__)
-#define LE_GC12(...) LE_GC_VARGS(8, __VA_ARGS__)
+#define LE_GC5(po, fn, fl, args, ...) \
+    po, fn, fl, args, LE_WORD_VARGS1(__VA_ARGS__)
+#define LE_GC6(po, fn, fl, args, ...) \
+    po, fn, fl, args, LE_WORD_VARGS2(__VA_ARGS__)
+#define LE_GC7(po, fn, fl, args, ...) \
+    po, fn, fl, args, LE_WORD_VARGS3(__VA_ARGS__)
+#define LE_GC8(po, fn, fl, args, ...) \
+    po, fn, fl, args, LE_WORD_VARGS4(__VA_ARGS__)
+#define LE_GC9(po, fn, fl, args, ...) \
+    po, fn, fl, args, LE_WORD_VARGS5(__VA_ARGS__)
+#define LE_GC10(po, fn, fl, args, ...) \
+    po, fn, fl, args, LE_WORD_VARGS6(__VA_ARGS__)
+#define LE_GC11(po, fn, fl, args, ...) \
+    po, fn, fl, args, LE_WORD_VARGS7(__VA_ARGS__)
+#define LE_GC12(po, fn, fl, args, ...) \
+    po, fn, fl, args, LE_WORD_VARGS8(__VA_ARGS__)
 #define LE_GC_PICK(_1, _2, _3, _4, _5, _6, _7, _8, _9, _10, _11, _12, N, ...) N
 #define psyco_generic_call(...)                                             \
     (psyco_generic_call)(LE_GC_PICK(__VA_ARGS__, LE_GC12, LE_GC11, LE_GC10, \
@@ -252,23 +258,23 @@ psyco_respawn_jump(PsycoObject *po);
    depth is left to the caller. With 'returns', the callee's return
    contexts, the call has return slots (returns.h) and '*context' says
    which this code is compiled for: other than 0, the value received in
-   it, as psyco_call_psyco gives it. */
+   it, as psyco_call_psyco gives it; for LE_RETURN_ERROR, NULL. */
 EXTERNFN vinfo_t *
 psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
                           Source argsources[], int argcount, vinfo_t *vframe,
                           struct stack_frame_info_s *finfo,
                           struct le_returns_s *returns, int *context);
 
-#if LE_GEN_SEGMENTS
 /* A generator's yield on its segment (segments.h): every register kept,
    the switch to the code stepping it, with 'vvalue' in its return context
    (returns.h), with a reference of its own, through the step's slots, and
    back when it is stepped again. 1 with what was sent then in '*sent',
    not counted; 0 where the step asks the body to store its words instead
-   (segments.c:le_gen_seg_spill); -1 with an exception set in 'po'. */
+   (segments.c:le_gen_seg_spill); 2 where it is resumed through the error
+   slot, to raise the exception set (segments.c:le_gen_seg_throw); -1 with
+   an exception set in 'po'. */
 EXTERNFN int
 psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent);
-#endif
 
 PSY_INLINE int
 get_arguments_count(vinfo_array_t *vlocals)
@@ -420,6 +426,12 @@ intlog2(long value)
    needed (so far) in this case. */
 EXTERNFN void
 psyco_emit_header(PsycoObject *po, int nframelocal);
+/* The frame_obj word of the machine frame po's level is in, the first word
+   its header reserves, NULL at entry: the record of the frame objects
+   asked for while the frame runs (Python/frames.c, le_frame_rec_t). Every
+   machine frame has one (pycompiler.c); NULL before the header. */
+EXTERNFN vinfo_t *
+psyco_frame_obj_word(PsycoObject *po);
 
 /* write a return in return context 'context' (returns.h), clearing the
    stack as necessary, and releases 'po'. 'retval' goes in RAX unless it

@@ -40,22 +40,11 @@ function_return(PsycoObject *po, Source retval, int nframelocal, long retpos,
     int pre_return_stack_correction = 0;
     int return_depth = sizeof(long) + INITIAL_STACK_DEPTH;
     BEGIN_CODE
-    /* load the return value into EAX for regular functions, EBX for functions
-     * with a prologue */
-    if (retval != SOURCE_DUMMY) {
-        reg_t rg =
-            nframelocal > 0 ? REG_ANY_CALLEE_SAVED : REG_FUNCTIONS_RETURN;
-        LOAD_REG_FROM(retval, rg);
-    }
-
-    if (nframelocal > 0) {
-        /* psyco_emit_header() was used; first clear the stack only up to and
-         * not including the frame-local data */
-        int framelocpos = getstack(LOC_CONTINUATION->array->items[0]->source);
-        STACK_CORRECTION(framelocpos - po->stack_depth);
-        po->stack_depth = framelocpos;
-        MOV_R_R(REG_FUNCTIONS_RETURN, REG_ANY_CALLEE_SAVED);
-    }
+    /* the return value in RAX, which nothing below changes; a return
+       with none leaves RAX as it is */
+    if (retval != SOURCE_DUMMY)
+        LOAD_REG_FROM(retval, REG_FUNCTIONS_RETURN);
+    (void)nframelocal; /* the frame's header words go with the rest */
 
     pre_return_stack_correction = retpos - po->stack_depth;
     STACK_CORRECTION(pre_return_stack_correction);
@@ -209,9 +198,9 @@ free_list_count_add(code_t *code, const le_free_list_t *fl, reg_t t, int by)
     return code;
 }
 
-/*   RG = [class's free]; test RG, RG; jz SLOW
+/*   RG = [class's free]; cmp [class's free_base], RG; je SLOW
      t = the list; rax = [t + count]; cmp [t + limit], rax; je SLOW
-     [class's free] = [RG + meta]; [t + count] = rax + 1
+     RG -= 8; [class's free] = RG; RG = [RG]; [t + count] = rax + 1
      [[t + blocks] + 8 * rax] = RG; [RG + head] = layout | rax << index
      [RG + meta] = 1 (the count, the maker's); jmp DONE
    SLOW: (live XMM saved) call LeBlock_New(layout); RG = rax
@@ -247,17 +236,18 @@ psyco_compact_new(PsycoObject *po, le_layout_t *layout)
     xmm_live = xmm_live_count(po);
     if (inline_path) {
         _Static_assert(offsetof(le_block_class_t, free) == 0,
-                       "the class's free blocks are its first word");
+                       "the top of the class's free stack is its first word");
         MOV_R_I(kept, (long)&cls->free);
         MOV_R_A(rg, kept);
-        TEST_R_R(rg, rg);
+        CMP_R_O8(rg, kept, offsetof(le_block_class_t, free_base));
         code = short_jump(code, CC_E, &empty);
         MOV_R_I(t, (long)&le_compact_blocks);
         MOV_R_O8(REG_X64_RAX, t, offsetof(le_block_list_t, nblocks));
         CMP_R_O8(REG_X64_RAX, t, offsetof(le_block_list_t, limit));
         code = short_jump(code, CC_E, &full);
-        MOV_R_O8(REG_X64_RCX, rg, offsetof(le_compact_t, meta));
-        MOV_A_R(kept, REG_X64_RCX);
+        LEA_R_O(rg, rg, -(long)sizeof(le_compact_t *));
+        MOV_A_R(kept, rg);
+        MOV_R_A(rg, rg);
         LEA_R_O(REG_X64_RCX, REG_X64_RAX, 1);
         MOV_O_R(t, offsetof(le_block_list_t, nblocks), REG_X64_RCX);
         MOV_R_A(t, t); /* blocks is the first word */
@@ -306,7 +296,7 @@ psyco_box_push(code_t *code, const le_free_list_t *fl, reg_t rg, bool known,
     code_t *other = NULL, *large = NULL, *traced = NULL, *full;
     if (!known) {
         MOV_R_I(w, (long)fl->type);
-        CMP_R_O8(w, rg, CPY_OFFSET(PyObject, ob_type));
+        CMP_R_O8(w, rg, LE_OFS_PyObject__ob_type);
         code = short_jump(code, CC_NE, &other);
     }
     if (fl->tag_at >= 0) {
@@ -398,9 +388,9 @@ psyco_float_from_double(PsycoObject *po, vinfo_t *fval)
     MOV_O_R(t, fl->head_at, w);
     code = free_list_count_add(code, fl, t, -1);
     MOV_O_I32(rg, 0, 1);
-    if (fl->link_at == CPY_OFFSET(PyObject, ob_type)) {
+    if (fl->link_at == LE_OFS_PyObject__ob_type) {
         MOV_R_I(w, (long)&PyFloat_Type);
-        MOV_O_R(rg, CPY_OFFSET(PyObject, ob_type), w);
+        MOV_O_R(rg, LE_OFS_PyObject__ob_type, w);
     }
     MOV_O_R(rg, offsetof(PyFloatObject, ob_fval), rv);
     code = near_jump(code, CC_ALWAYS_TRUE, &done);
@@ -422,6 +412,67 @@ psyco_float_from_double(PsycoObject *po, vinfo_t *fval)
     MOV_R_R(rg, REG_X64_RAX);
     psyco_near_land(code, done);
     TEST_R_R(rg, rg);
+    END_CODE
+    v = vinfo_new(RunTime_New(rg, false, false));
+    REG_NUMBER(po, rg) = v;
+    return v;
+}
+
+_Static_assert(Py_TPFLAGS_HEAPTYPE == 1 << 9,
+               "the heap type flag is bit 1 of tp_flags' second byte");
+
+/*   RG = the word (a real object); t = [RG + ob_type]
+     test byte [t + tp_flags + 1], 2 (a heap type); jz DONE
+     cmp dword [RG + ob_refcnt], 1; jne DONE
+     (live XMM saved) call le_slot_take_back(block, offset); RG = rax
+   DONE:
+   Hand-allocated like psyco_float_from_double, so the compiler's state is
+   the same on both paths. */
+DEFINEFN vinfo_t *
+psyco_slot_take_back(PsycoObject *po, vinfo_t *block, long offset, vinfo_t *w)
+{
+    char xmm_call = po->xmm_call;
+    int xmm_live, xmm_area = 0;
+    vinfo_t *v;
+    reg_t rg, t = REG_TRANSIENT_1;
+    code_t *plain, *shared;
+    extra_assert(is_runtime(w->source) && is_runtime(block->source));
+    if (!is_respawning(po) && po->codelimit - po->code < 256)
+        PsycoObject_EmergencyCodeRoom(po);
+    BEGIN_CODE
+    NEED_CC();
+    NEED_REGISTER(REG_X64_RAX);
+    NEED_REGISTER(REG_X64_RCX);
+    NEED_REGISTER(REG_X64_RDX);
+    NEED_REGISTER(REG_X64_RSI);
+    NEED_REGISTER(REG_X64_RDI);
+    NEED_REGISTER(REG_X64_R8);
+    NEED_REGISTER(REG_X64_R9);
+    NEED_FREE_REG(rg); /* callee-saved: the call keeps it */
+    xmm_live = xmm_live_count(po);
+    if (RUNTIME_REG_IS_NONE(w))
+        LOAD_REG_FROM_RT(w->source, rg);
+    else
+        MOV_R_R(rg, RUNTIME_REG(w));
+    MOV_R_O(t, rg, offsetof(PyObject, ob_type));
+    TEST_I8_BO(t, offsetof(PyTypeObject, tp_flags) + 1, 2);
+    code = short_jump(code, CC_E, &plain);
+    CMP_I8_DO(1, rg, 0);
+    code = short_jump(code, CC_NE, &shared);
+    if (xmm_live > 0) {
+        code = xmm_save_live(po, code, &xmm_area);
+        po->xmm_call = XMM_CALL_KEPT;
+    }
+    BEGIN_CALL(2);
+    CALL_SET_ARG_IMMED(offset, 1);
+    CALL_SET_ARG_FROM_RT(block->source, 0);
+    END_CALL_I(le_slot_take_back);
+    if (xmm_area > 0)
+        code = xmm_restore_live(po, code, xmm_area);
+    po->xmm_call = xmm_call;
+    MOV_R_R(rg, REG_X64_RAX);
+    short_jump_land(code, plain);
+    short_jump_land(code, shared);
     END_CODE
     v = vinfo_new(RunTime_New(rg, false, false));
     REG_NUMBER(po, rg) = v;
@@ -464,8 +515,8 @@ dealloc_testing_margin(code_t *code, PsycoObject *po, destructor fn,
     code = short_jump(code, CC_NE, &traced);
     if (fn == NULL) {
         /* without the test here, a type the GC tracks is _Py_Dealloc's */
-        MOV_R_O8(tp, REG_X64_RDI, CPY_OFFSET(PyObject, ob_type));
-        TEST_I8_BO(tp, CPY_OFFSET(PyTypeObject, tp_flags) + 1,
+        MOV_R_O8(tp, REG_X64_RDI, LE_OFS_PyObject__ob_type);
+        TEST_I8_BO(tp, LE_OFS_PyTypeObject__tp_flags + 1,
                    Py_TPFLAGS_HAVE_GC >> 8);
         code = short_jump(code, margin ? CC_E : CC_NE, &by_flag);
     }
@@ -478,7 +529,7 @@ dealloc_testing_margin(code_t *code, PsycoObject *po, destructor fn,
         CMP_R_R(ts, REG_X64_RSP);
         code = short_jump(code, CC_B, &low);
         if (fn == NULL) {
-            MOV_R_O8(tp, tp, CPY_OFFSET(PyTypeObject, tp_dealloc));
+            MOV_R_O8(tp, tp, LE_OFS_PyTypeObject__tp_dealloc);
             CALL_R(tp);
         }
         else
@@ -493,7 +544,7 @@ dealloc_testing_margin(code_t *code, PsycoObject *po, destructor fn,
     if (fn == NULL) {
         if (margin)
             short_jump_land(code, by_flag);
-        MOV_R_O8(tp, tp, CPY_OFFSET(PyTypeObject, tp_dealloc));
+        MOV_R_O8(tp, tp, LE_OFS_PyTypeObject__tp_dealloc);
         CALL_R(tp);
         code = short_jump(code, CC_ALWAYS_TRUE, &untracked);
     }
@@ -665,8 +716,8 @@ decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg,
     boxes_freed_inline(type, &floats, &ints);
     far = xmm_live > 0 || trash || floats != NULL || ints != NULL ||
           LE_SWITCHES_C(po) || (python && free_spills(po, rg) > 0);
-    extra_assert(CPY_OFFSET(PyObject, ob_type) < 128);
-    extra_assert(CPY_OFFSET(PyTypeObject, tp_dealloc) < 128);
+    extra_assert(LE_OFS_PyObject__ob_type < 128);
+    extra_assert(LE_OFS_PyTypeObject__tp_dealloc < 128);
 #if LE_HAS_IMMORTAL_OBJECTS
     /* as Py_DECREF, an immortal (its count's low 32 bits negative) is left
        alone */
@@ -708,9 +759,9 @@ decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg,
         MOV_R_I(REG_TRANSIENT_1, (long)_Py_Dealloc); /* keeps the flags */
         BEGIN_SHORT_COND_JUMP(2, CC_NE);
         if (fn == NULL) {
-            MOV_R_O8(REG_TRANSIENT_1, rg, CPY_OFFSET(PyObject, ob_type));
+            MOV_R_O8(REG_TRANSIENT_1, rg, LE_OFS_PyObject__ob_type);
             MOV_R_O8(REG_TRANSIENT_1, REG_TRANSIENT_1,
-                     CPY_OFFSET(PyTypeObject, tp_dealloc));
+                     LE_OFS_PyTypeObject__tp_dealloc);
         }
         else
             MOV_R_I(REG_TRANSIENT_1, (long)fn);
@@ -722,9 +773,9 @@ decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg,
         if (fn == NULL) {
         BEGIN_CALL_STORING(1, python);
         CALL_SET_ARG_FROM_REG(rg, 0);
-        MOV_R_O8(REG_TRANSIENT_1, rg, CPY_OFFSET(PyObject, ob_type));
+        MOV_R_O8(REG_TRANSIENT_1, rg, LE_OFS_PyObject__ob_type);
         MOV_R_O8(REG_TRANSIENT_1, REG_TRANSIENT_1,
-                 CPY_OFFSET(PyTypeObject, tp_dealloc));
+                 LE_OFS_PyTypeObject__tp_dealloc);
         END_CALL_R(REG_TRANSIENT_1);
     }
     else {
@@ -964,25 +1015,25 @@ load_operand(PsycoObject *po, code_t **pcode, Source src, reg_t rg,
 #if !LE_HAS_DICT_VERSION_TAG
 #define DICT_NEW_VERSION() ((void)0)
 #elif LE_HAS_DICT_WATCHER_BITS
-#define DICT_NEW_VERSION()                                             \
-    do {                                                               \
-        MOV_R_O(REG_TRANSIENT_1, REG_X64_RDX,                          \
-                offsetof(store_cache_t, version));                     \
-        MOV_R_A(REG_TRANSIENT_2, REG_TRANSIENT_1);                     \
-        ADD_R_I32(REG_TRANSIENT_2, LE_DICT_VERSION_STEP);              \
-        MOV_A_R(REG_TRANSIENT_1, REG_TRANSIENT_2);                     \
-        MOV_O_R(REG_X64_RCX, CPY_OFFSET(PyDictObject, ma_version_tag), \
-                REG_TRANSIENT_2);                                      \
+#define DICT_NEW_VERSION()                                        \
+    do {                                                          \
+        MOV_R_O(REG_TRANSIENT_1, REG_X64_RDX,                     \
+                offsetof(store_cache_t, version));                \
+        MOV_R_A(REG_TRANSIENT_2, REG_TRANSIENT_1);                \
+        ADD_R_I32(REG_TRANSIENT_2, LE_DICT_VERSION_STEP);         \
+        MOV_A_R(REG_TRANSIENT_1, REG_TRANSIENT_2);                \
+        MOV_O_R(REG_X64_RCX, LE_OFS_PyDictObject__ma_version_tag, \
+                REG_TRANSIENT_2);                                 \
     } while (0)
 #else
-#define DICT_NEW_VERSION()                                             \
-    do {                                                               \
-        MOV_R_O(REG_TRANSIENT_1, REG_X64_RDX,                          \
-                offsetof(store_cache_t, version));                     \
-        INC_A(REG_TRANSIENT_1);                                        \
-        MOV_R_A(REG_TRANSIENT_1, REG_TRANSIENT_1);                     \
-        MOV_O_R(REG_X64_RCX, CPY_OFFSET(PyDictObject, ma_version_tag), \
-                REG_TRANSIENT_1);                                      \
+#define DICT_NEW_VERSION()                                        \
+    do {                                                          \
+        MOV_R_O(REG_TRANSIENT_1, REG_X64_RDX,                     \
+                offsetof(store_cache_t, version));                \
+        INC_A(REG_TRANSIENT_1);                                   \
+        MOV_R_A(REG_TRANSIENT_1, REG_TRANSIENT_1);                \
+        MOV_O_R(REG_X64_RCX, LE_OFS_PyDictObject__ma_version_tag, \
+                REG_TRANSIENT_1);                                 \
     } while (0)
 #endif
 #if LE_HAS_DICT_KEYS_KIND
@@ -1061,7 +1112,7 @@ inline_store_body(PsycoObject *po, code_t *code, inline_store_t *s,
         MOV_R_O(REG_X64_RCX, REG_X64_RDI, s->dictoffset);
         TEST_R_R(REG_X64_RCX, REG_X64_RCX);
         JCC_MISS(CC_E); /* no dict yet */
-        MOV_R_O(REG_X64_R8, REG_X64_RCX, CPY_OFFSET(PyDictObject, ma_values));
+        MOV_R_O(REG_X64_R8, REG_X64_RCX, LE_OFS_PyDictObject__ma_values);
         TEST_R_R(REG_X64_R8, REG_X64_R8);
 #if LE_HAS_DICT_KEYS_KIND
         JCC_PROBE(CC_E); /* combined */
@@ -1069,11 +1120,11 @@ inline_store_body(PsycoObject *po, code_t *code, inline_store_t *s,
         JCC_MISS(CC_E); /* combined */
 #endif
 #if LE_HAS_DICT_WATCHER_BITS
-        TEST_I8_BO(REG_X64_RCX, CPY_OFFSET(PyDictObject, ma_version_tag),
+        TEST_I8_BO(REG_X64_RCX, LE_OFS_PyDictObject__ma_version_tag,
                    (signed char)LE_DICT_WATCHER_MASK);
         JCC_MISS(CC_NE); /* watched (le_dict_watched) */
 #endif
-        MOV_R_O(REG_X64_R9, REG_X64_RCX, CPY_OFFSET(PyDictObject, ma_keys));
+        MOV_R_O(REG_X64_R9, REG_X64_RCX, LE_OFS_PyDictObject__ma_keys);
         KEYS_SHAPE_LOAD(REG_X64_RAX, REG_X64_R9);
         CMP_R_A(REG_X64_RAX, REG_X64_RDX);
         JCC_MISS(CC_NE); /* keys of another shape */
@@ -1091,9 +1142,8 @@ inline_store_body(PsycoObject *po, code_t *code, inline_store_t *s,
         else {
             gc_ok = code;
             WRITE_2(0x70 | CC_NE, 0); /* the dict is tracked */
-            MOV_R_O(REG_TRANSIENT_1, REG_X64_RSI,
-                    CPY_OFFSET(PyObject, ob_type));
-            TEST_I8_BO(REG_TRANSIENT_1, CPY_OFFSET(PyTypeObject, tp_flags) + 1,
+            MOV_R_O(REG_TRANSIENT_1, REG_X64_RSI, LE_OFS_PyObject__ob_type);
+            TEST_I8_BO(REG_TRANSIENT_1, LE_OFS_PyTypeObject__tp_flags + 1,
                        Py_TPFLAGS_HAVE_GC >> 8);
             JCC_MISS(CC_NE);
             gc_ok[1] = (code_t)(code - (gc_ok + 2));
@@ -1161,9 +1211,9 @@ inline_store_body(PsycoObject *po, code_t *code, inline_store_t *s,
 #endif
     }
     else {
-        CMP_R_O8(REG_X64_R9, REG_X64_RCX, CPY_OFFSET(PyDictObject, ma_used));
+        CMP_R_O8(REG_X64_R9, REG_X64_RCX, LE_OFS_PyDictObject__ma_used);
         JCC_MISS(CC_NE); /* out of order: CPython converts the dict */
-        INC_O8(REG_X64_RCX, CPY_OFFSET(PyDictObject, ma_used));
+        INC_O8(REG_X64_RCX, LE_OFS_PyDictObject__ma_used);
     }
     MOV_R_R(REG_X64_RAX, REG_X64_RSI);
     INC_STORED(REG_X64_RSI);
@@ -1191,17 +1241,16 @@ probe:
             MOV_R_O(REG_X64_RCX, REG_X64_RDI, LE_MANAGED_DICT_OFFSET);
             TEST_R_R(REG_X64_RCX, REG_X64_RCX);
             JCC_STUB(CC_E);
-            MOV_R_O(REG_X64_R8, REG_X64_RCX,
-                    CPY_OFFSET(PyDictObject, ma_values));
+            MOV_R_O(REG_X64_R8, REG_X64_RCX, LE_OFS_PyDictObject__ma_values);
             TEST_R_R(REG_X64_R8, REG_X64_R8);
             JCC_STUB(CC_NE); /* split */
         }
 #if LE_HAS_DICT_WATCHER_BITS
-        TEST_I8_BO(REG_X64_RCX, CPY_OFFSET(PyDictObject, ma_version_tag),
+        TEST_I8_BO(REG_X64_RCX, LE_OFS_PyDictObject__ma_version_tag,
                    (signed char)LE_DICT_WATCHER_MASK);
         JCC_STUB(CC_NE); /* watched (le_dict_watched) */
 #endif
-        MOV_R_O(REG_X64_R9, REG_X64_RCX, CPY_OFFSET(PyDictObject, ma_keys));
+        MOV_R_O(REG_X64_R9, REG_X64_RCX, LE_OFS_PyDictObject__ma_keys);
         MOVZX_DR_BO(REG_X64_RAX, REG_X64_R9, offsetof(le_dictkeys_t, dk_kind));
         CMP_I8_R(DICT_KEYS_UNICODE, REG_X64_RAX);
         JCC_STUB(CC_NE); /* keys that hold hashes */
@@ -1230,8 +1279,7 @@ probe:
         CMP_R_R(REG_TRANSIENT_2, REG_X64_RDX);
         jfound = code;
         WRITE_2(0x70 | CC_E, 0);
-        CMP_R_O8(REG_TRANSIENT_1, REG_X64_RDX,
-                 CPY_OFFSET(PyASCIIObject, hash));
+        CMP_R_O8(REG_TRANSIENT_1, REG_X64_RDX, LE_OFS_PyASCIIObject__hash);
         JCC_STUB(CC_E); /* the same hash */
         jnext[1] = (code_t)(code - (jnext + 2));
         le_trace_jump_cond(jnext, jnext + 2, code);
@@ -1257,9 +1305,8 @@ probe:
                 code_t *tracked = code;
                 WRITE_2(0x70 | CC_NE, 0);
                 MOV_R_O(REG_TRANSIENT_1, REG_X64_RSI,
-                        CPY_OFFSET(PyObject, ob_type));
-                TEST_I8_BO(REG_TRANSIENT_1,
-                           CPY_OFFSET(PyTypeObject, tp_flags) + 1,
+                        LE_OFS_PyObject__ob_type);
+                TEST_I8_BO(REG_TRANSIENT_1, LE_OFS_PyTypeObject__tp_flags + 1,
                            Py_TPFLAGS_HAVE_GC >> 8);
                 JCC_STUB(CC_NE);
                 tracked[1] = (code_t)(code - (tracked + 2));
@@ -1541,12 +1588,12 @@ inline_load_body(PsycoObject *po, code_t *code, inline_load_t *s, reg_t rg,
         MOV_R_O(REG_X64_RSI, REG_X64_RCX, LE_MANAGED_DICT_OFFSET);
         TEST_R_R(REG_X64_RSI, REG_X64_RSI);
         NEAR_JCC(CC_E, jmiss, nmiss);
-        MOV_R_O(REG_X64_R8, REG_X64_RSI, CPY_OFFSET(PyDictObject, ma_values));
+        MOV_R_O(REG_X64_R8, REG_X64_RSI, LE_OFS_PyDictObject__ma_values);
         TEST_R_R(REG_X64_R8, REG_X64_R8);
         NEAR_JCC(CC_E, jdict, ndict); /* combined: the probe */
         /* split, on the class keys: their values, read as the object's */
         LOAD_ADDRESS(REG_X64_R9, s->keys);
-        CMP_R_O8(REG_X64_R9, REG_X64_RSI, CPY_OFFSET(PyDictObject, ma_keys));
+        CMP_R_O8(REG_X64_R9, REG_X64_RSI, LE_OFS_PyDictObject__ma_keys);
         NEAR_JCC(CC_NE, jmiss, nmiss);
         if (dict_values_at != values_at)
             LEA_R_O(REG_X64_R8, REG_X64_R8, dict_values_at - values_at);
@@ -1567,14 +1614,14 @@ inline_load_body(PsycoObject *po, code_t *code, inline_load_t *s, reg_t rg,
         MOV_R_O(REG_X64_RCX, ro, s->dictoffset);
         TEST_R_R(REG_X64_RCX, REG_X64_RCX);
         NEAR_JCC(CC_E, jnone, nnone); /* no dict yet */
-        MOV_R_O(REG_X64_R8, REG_X64_RCX, CPY_OFFSET(PyDictObject, ma_values));
+        MOV_R_O(REG_X64_R8, REG_X64_RCX, LE_OFS_PyDictObject__ma_values);
         TEST_R_R(REG_X64_R8, REG_X64_R8);
 #if LE_HAS_DICT_KEYS_KIND
         NEAR_JCC(CC_E, jdict, ndict); /* combined: the probe */
 #else
         NEAR_JCC(CC_E, jmiss, nmiss); /* combined */
 #endif
-        MOV_R_O(REG_X64_R9, REG_X64_RCX, CPY_OFFSET(PyDictObject, ma_keys));
+        MOV_R_O(REG_X64_R9, REG_X64_RCX, LE_OFS_PyDictObject__ma_keys);
         LOAD_ADDRESS(REG_X64_RDX, s->cache);
         KEYS_SHAPE_LOAD(REG_X64_RAX, REG_X64_R9);
         CMP_R_A(REG_X64_RAX, REG_X64_RDX);
@@ -1597,7 +1644,7 @@ inline_load_body(PsycoObject *po, code_t *code, inline_load_t *s, reg_t rg,
         MOV_R_O(REG_X64_RCX, ro, s->dictoffset);
         TEST_R_R(REG_X64_RCX, REG_X64_RCX);
         NEAR_JCC(CC_E, jnone, nnone); /* no dict yet */
-        MOV_R_O(REG_X64_R9, REG_X64_RCX, CPY_OFFSET(PyDictObject, ma_keys));
+        MOV_R_O(REG_X64_R9, REG_X64_RCX, LE_OFS_PyDictObject__ma_keys);
         MOV_R_O(REG_X64_R8, REG_X64_R9, offsetof(le_dictkeys_t, dk_size));
         CMP_I8_R(127, REG_X64_R8);
         NEAR_JCC(CC_uG, jmiss, nmiss); /* wider indices */
@@ -1648,7 +1695,7 @@ inline_load_body(PsycoObject *po, code_t *code, inline_load_t *s, reg_t rg,
         nnone = 0;
         if (!IN_VALUES(s))
             MOV_R_R(REG_X64_RSI, REG_X64_RCX);
-        MOV_R_O(REG_X64_R9, REG_X64_RSI, CPY_OFFSET(PyDictObject, ma_keys));
+        MOV_R_O(REG_X64_R9, REG_X64_RSI, LE_OFS_PyDictObject__ma_keys);
         MOVZX_DR_BO(REG_X64_RAX, REG_X64_R9, offsetof(le_dictkeys_t, dk_kind));
         CMP_I8_R(DICT_KEYS_UNICODE, REG_X64_RAX);
         NEAR_JCC(CC_NE, jmiss, nmiss); /* keys that hold hashes */
@@ -1677,8 +1724,7 @@ inline_load_body(PsycoObject *po, code_t *code, inline_load_t *s, reg_t rg,
         CMP_R_R(REG_TRANSIENT_2, REG_X64_RDX);
         jfound = code;
         WRITE_2(0x70 | CC_E, 0);
-        CMP_R_O8(REG_TRANSIENT_1, REG_X64_RDX,
-                 CPY_OFFSET(PyASCIIObject, hash));
+        CMP_R_O8(REG_TRANSIENT_1, REG_X64_RDX, LE_OFS_PyASCIIObject__hash);
         NEAR_JCC(CC_E, jmiss, nmiss); /* the same hash */
         jnext[1] = (code_t)(code - (jnext + 2));
         le_trace_jump_cond(jnext, jnext + 2, code);
@@ -1779,10 +1825,9 @@ psyco_type_guard(PsycoObject *po, PyTypeObject *tp, unsigned long *flags,
     NEED_CC();
     NEED_REGISTER(REG_X64_RAX);
     MOV_R_I(REG_TRANSIENT_1, (long)tp);
-    MOV_R_O(REG_TRANSIENT_2, REG_TRANSIENT_1,
-            CPY_OFFSET(PyTypeObject, tp_flags));
+    MOV_R_O(REG_TRANSIENT_2, REG_TRANSIENT_1, LE_OFS_PyTypeObject__tp_flags);
     MOV_DR_O(REG_TRANSIENT_1, REG_TRANSIENT_1,
-             CPY_OFFSET(PyTypeObject, tp_version_tag));
+             LE_OFS_PyTypeObject__tp_version_tag);
     off = (long)flags - ((long)code + 7);
     if (FITS_IN_32BITS(off) && FITS_IN_32BITS((long)tag - ((long)code + 14))) {
         XOR_R_RIP(REG_TRANSIENT_2, off);
@@ -1826,10 +1871,10 @@ psyco_type_guard(PsycoObject *po, PyTypeObject *tp, unsigned long *flags,
    which the guard's form was chosen knowing there is */
 #if LE_HAS_DICT_VERSION_TAG
 #define LE_DICT_TAG_ADDRESS(d) (&((PyDictObject *)(d))->ma_version_tag)
-#define LOAD_DICT_TAG(mov, r, d)                                 \
-    do {                                                         \
-        mov(r, (long)(d));                                       \
-        MOV_R_O(r, r, CPY_OFFSET(PyDictObject, ma_version_tag)); \
+#define LOAD_DICT_TAG(mov, r, d)                            \
+    do {                                                    \
+        mov(r, (long)(d));                                  \
+        MOV_R_O(r, r, LE_OFS_PyDictObject__ma_version_tag); \
     } while (0)
 #else
 #define LE_DICT_TAG_ADDRESS(d) le_dict_counter((PyDictObject *)(d))
@@ -1922,7 +1967,7 @@ global_absent_emit(code_t *code, code_t *done, PyObject *globals,
     MOV_R_IABS(REG_TRANSIENT_1, (long)globals);
     if (absent == NULL) {
         MOV_R_O(REG_TRANSIENT_1, REG_TRANSIENT_1,
-                CPY_OFFSET(PyDictObject, ma_version_tag));
+                LE_OFS_PyDictObject__ma_version_tag);
 #else
     if (absent == NULL) {
         LOAD_DICT_TAG(MOV_R_IABS, REG_TRANSIENT_1, globals);
@@ -1936,7 +1981,7 @@ global_absent_emit(code_t *code, code_t *done, PyObject *globals,
         MOV_R_IABS(REG_TRANSIENT_1, (long)globals);
 #endif
         MOV_R_O(REG_TRANSIENT_1, REG_TRANSIENT_1,
-                CPY_OFFSET(PyDictObject, ma_keys));
+                LE_OFS_PyDictObject__ma_keys);
         KEYS_SHAPE_CMP(absent->shape, REG_TRANSIENT_1);
         JNE_DONE();
     }
@@ -1956,7 +2001,7 @@ global_absent_emit(code_t *code, code_t *done, PyObject *globals,
         else if (i < absent->n && v >= 0) {
             MOV_R_O(REG_TRANSIENT_2, REG_TRANSIENT_1, absent->hash_at[i]);
             CMP_I32_DO(absent->hash[i], REG_TRANSIENT_2,
-                       CPY_OFFSET(PyASCIIObject, hash));
+                       LE_OFS_PyASCIIObject__hash);
             JNE_DONE();
         }
     }
@@ -2001,7 +2046,7 @@ psyco_global_guard(PsycoObject *po, PyObject *globals, PyObject *builtins,
         code_t *js[2];
         MOV_R_I(REG_TRANSIENT_1, (long)globals);
         MOV_R_O(REG_TRANSIENT_1, REG_TRANSIENT_1,
-                CPY_OFFSET(PyDictObject, ma_keys));
+                LE_OFS_PyDictObject__ma_keys);
         KEYS_SHAPE_CMP(shape, REG_TRANSIENT_1);
         entry->at_shape = (shape_imm_t *)code - 1;
         js[0] = code;
@@ -2028,7 +2073,7 @@ psyco_global_guard(PsycoObject *po, PyObject *globals, PyObject *builtins,
         MOV_R_I(REG_TRANSIENT_1, (long)globals);
         MOV_R_I(REG_TRANSIENT_2, (long)tags);
         MOV_R_O(REG_TRANSIENT_1, REG_TRANSIENT_1,
-                CPY_OFFSET(PyDictObject, ma_version_tag));
+                LE_OFS_PyDictObject__ma_version_tag);
 #else
         LOAD_DICT_TAG(MOV_R_I, REG_TRANSIENT_1, globals);
         MOV_R_I(REG_TRANSIENT_2, (long)tags);
@@ -2098,13 +2143,23 @@ psyco_global_absent_rearm(global_absent_patch_t *patch, PyObject *globals,
     if (at - code >= SIZE_OF_FAR_JUMP || end != patch->end) {
         le_patch_word(code, 0xE9); /* jmp rel32 */
         le_patch_rel32(code + SIZE_OF_FAR_JUMP, at);
+        code += SIZE_OF_FAR_JUMP;
     }
     else if (at - code >= 2) {
         le_patch_word(code, 0xEB); /* jmp rel8 */
         le_patch_word(code + 1, (code_t)(at - (code + 2)));
+        code += 2;
     }
-    else if (at != code)
+    else if (at != code) {
         le_patch_word(code, 0x90); /* nop */
+        code++;
+    }
+    /* what is left of the room is never run: the guard written before,
+       which the new one may overlap, would still read as jumps, parts of
+       whose targets it overwrote */
+    if (end != patch->end)
+        at = patch->end;
+    for (; code < at; code++) le_patch_word(code, 0xCC); /* INT 3 */
 }
 
 DEFINEFN
@@ -2133,8 +2188,7 @@ psyco_global_stale(PsycoObject *po, PyObject *globals, PyObject *name,
         PsycoObject_EmergencyCodeRoom(po);
     BEGIN_CODE
     MOV_R_I(REG_TRANSIENT_1, (long)globals);
-    MOV_R_O(REG_TRANSIENT_1, REG_TRANSIENT_1,
-            CPY_OFFSET(PyDictObject, ma_keys));
+    MOV_R_O(REG_TRANSIENT_1, REG_TRANSIENT_1, LE_OFS_PyDictObject__ma_keys);
     KEYS_SHAPE_CMP(shape, REG_TRANSIENT_1);
     check->at_shape = (shape_imm_t *)code - 1;
     FAR_COND_JUMP_TO(stub, CC_NE);
@@ -2200,8 +2254,7 @@ psyco_global_load(PsycoObject *po, PyObject *globals, PyObject *name,
     NEED_FREE_REG(rg); /* callee-saved: the miss call keeps it */
     start = code;
     MOV_R_I(REG_TRANSIENT_1, (long)globals);
-    MOV_R_O(REG_TRANSIENT_1, REG_TRANSIENT_1,
-            CPY_OFFSET(PyDictObject, ma_keys));
+    MOV_R_O(REG_TRANSIENT_1, REG_TRANSIENT_1, LE_OFS_PyDictObject__ma_keys);
     KEYS_SHAPE_CMP(shape, REG_TRANSIENT_1);
     entry->at_shape = (shape_imm_t *)code - 1;
     jmiss[0] = code;
@@ -2447,7 +2500,7 @@ psyco_long_size_times_digit(PsycoObject *po, vinfo_t *v, vinfo_t *size)
     }
     TEST_R_R(rg, rg);
     BEGIN_SHORT_COND_JUMP(0, CC_E);
-    MOV_DR_O(REG_TRANSIENT_1, base, CPY_OFFSET(PyLongObject, ob_digit));
+    MOV_DR_O(REG_TRANSIENT_1, base, LE_OFS_PyLongObject__ob_digit);
     IMUL_R_R(rg, REG_TRANSIENT_1);
     END_SHORT_JUMP(0);
     END_CODE

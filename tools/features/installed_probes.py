@@ -1430,6 +1430,34 @@ def GEN_CLOSE_UNRUN():
 
 
 @probe
+def GEN_CLOSE_ERROR_MESSAGE():
+    """the finaliser writes an error from close() with a message of its
+    own, which names the generator (run: sys.unraisablehook's err_msg)"""
+    seen = []
+
+    def g():
+        try:
+            yield 1
+        finally:
+            raise KeyError
+
+    old = getattr(sys, 'unraisablehook', None)
+    if old is None:
+        return False, 'run: no sys.unraisablehook'
+    sys.unraisablehook = lambda u: seen.append(u.err_msg)
+    try:
+        gen = g()
+        next(gen)
+        del gen
+    finally:
+        sys.unraisablehook = old
+    if not seen:
+        raise Unanswered('run: no error written')
+    named = seen[0] is not None and 'closing generator' in seen[0]
+    return named, 'run: err_msg %r' % (seen[0],)
+
+
+@probe
 def GEN_CLOSE_LOCALS_ONLY():
     """a generator closed at a yield in no try block still holds its
     function until it goes (run: a weak reference)"""

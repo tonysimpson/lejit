@@ -30,7 +30,6 @@
 #include "dispatcher.h"
 #include "mergepoints.h"
 #include "psyfunc.h"
-#include "realsites.h"
 #include "pycodegen.h"
 #include "v_mem_mov.h"
 #include <idispatcher.h>
@@ -151,6 +150,7 @@ vinfo_release(vinfo_t *vi, PsycoObject *po)
 
         case VirtualTime:
             PsycoDict_Released(vi);
+            PsycoInstance_Released(vi);
             if (po != NULL) {
                 int i;
                 for (i = 0; i < HAVE_CCREG; i++)
@@ -475,11 +475,7 @@ psyco_compute_virtual(PsycoObject *po, vinfo_t *vi)
     char instances = po->pr.instances;
     bool made;
     po->pr.instances = 0;
-#if LE_REALSITES
-    made = psyco_realsite_compute(po, vi);
-#else
     made = VirtualTime_Get(vi->source)->compute_fn(po, vi);
-#endif
     po->pr.instances = instances;
     extra_assert(!made || !is_virtualtime(vi->source));
     return made;
@@ -588,16 +584,6 @@ direct_xobj_vinfo(vinfo_t *vi, char *data)
             case VirtualTime:
                 if (VirtualTime_Get(vi->source)->direct_compute_fn == NULL)
                     Py_FatalError("Psyco: value not directly computable");
-#if LE_REALSITES
-                /* a compact one is counted by compact.c:le_compact_real */
-                if (VirtualTime_Get(vi->source) != &psyco_compact_instance) {
-                    o = VirtualTime_Get(vi->source)
-                            ->direct_compute_fn(vi, data);
-                    if (o != NULL)
-                        le_realsite_runtime(o, "virtual", 0);
-                    return o;
-                }
-#endif
                 return VirtualTime_Get(vi->source)
                     ->direct_compute_fn(vi, data);
         }
@@ -944,17 +930,24 @@ psyco_coding_pause(PsycoObject *po, condition_code_t jmpcondition,
     return end;
 }
 
-/* for psyco_coding_pause(): a resume function that simply resumes compilation.
- */
+/* for psyco_coding_pause(): a resume function that simply resumes
+   compilation. The pause's jump, in the stub's piece, is patched to the
+   code: where that is code compiled before, of another piece (an exact
+   match), the stub's piece has an edge to it as any jump into it has. */
 static code_t *
 psyco_resume_compile(PsycoObject *po, void *extra)
 {
     mergepoint_t *mp =
         psyco_exact_merge_point(po->pr.merge_points, po->pr.next_instr);
+    CodeBufferObject *b;
     /* check that we are not compiling recursively, or at least not too deeply
      */
     extra_assert(psyco_code_open_count() < OPEN_EXTENTS_MAX);
-    return (code_t *)psyco_compile_code(po, mp)->codestart;
+    b = psyco_compile_code(po, mp);
+    if (le_stub_piece != NULL && b->piece != NULL &&
+        b->piece != le_current_piece && b->piece != le_stub_piece)
+        le_edge_add(le_stub_piece, b->piece, 0);
+    return (code_t *)b->codestart;
 }
 
 #if LE_CODESTATS

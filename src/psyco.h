@@ -17,8 +17,8 @@
    tools/features/strings.py */
 #include "le_strings_gen.h"
 
-/* the offsets of the CPython fields that hand-written emitted code reads
-   (vcompiler.h:CPY_OFFSET), each checked at compile time for the width
+/* the offsets of the CPython fields that hand-written emitted code reads,
+   LE_OFS_<struct>__<field>, each checked at compile time for the width
    and kind that code reads, and private structs of CPython's */
 #include <stddef.h>
 
@@ -302,11 +302,6 @@ typedef qword_t stackitem_t;
 /* define to 1 to count code size per instruction */
 #ifndef LE_CODESTATS
 #define LE_CODESTATS 0
-#endif
-
-/* define to 1 to count where values are made real (realsites.h) */
-#ifndef LE_REALSITES
-#define LE_REALSITES 0
 #endif
 
 /* define to 1 for extra assert()'s */
@@ -606,9 +601,6 @@ struct le_piece_s {
    frames are interpreter frames: compiled calls switch to a stack segment
    when the stack is low (segments.c) */
 #define LE_STACK_SEGMENTS LE_HAS_INTERPRETER_FRAME
-/* plain generators compiled code steps run on stacks of their own
-   (segments.h:le_gen_seg_t), where a record is laid out as a generator */
-#define LE_GEN_SEGMENTS LE_HAS_INTERPRETER_FRAME
 /* a frame with more words (locals plus stack) resumes interpreted */
 #define LE_FRAME_WORDS_MAX 1024
 

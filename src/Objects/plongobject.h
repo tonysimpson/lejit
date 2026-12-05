@@ -42,14 +42,9 @@ PsycoLong_IsVirtual(vinfo_t *v)
            v->source == VirtualTime_New(&psyco_computed_bool);
 }
 
-/* An id int (plongobject.c "id ints"): id() of a virtual or compact
-   instance that stays so, a virtual int whose [iLONG_VALUE] is the address the
-   instance will have once real and [iID_OWNER] the instance.
-   PsycoLong_Id: a new one, of 'owner' at 'address' (both borrowed).
-   PsycoLong_IdsOwnerReal: once 'owner' is made real, the id ints of it in
-   'a' made plain ints, so none keeps it alive longer than CPython would;
-   one that alone holds it keeps it. */
-#define iID_OWNER LONG_TOTAL
+/* An id int (plongobject.c "id ints"): id() of a compact instance, a
+   virtual int whose [iLONG_VALUE] is the address the instance has once
+   real. PsycoLong_Id: a new one, of 'address' (borrowed). */
 EXTERNVAR source_virtual_t psyco_computed_id;
 
 PSY_INLINE bool
@@ -63,10 +58,7 @@ PsycoLong_IsId(vinfo_t *v)
 EXTERNFN PyObject *
 PsycoLong_Shared(long value);
 EXTERNFN vinfo_t *
-PsycoLong_Id(vinfo_t *address, vinfo_t *owner);
-EXTERNFN void
-PsycoLong_IdsOwnerReal(PsycoObject *po, vinfo_array_t *a, vinfo_t *owner,
-                       int depth);
+PsycoLong_Id(vinfo_t *address);
 
 /* !! consumes a reference to vlong. PsycoLong_FromLong() does not. */
 PSY_INLINE vinfo_t *

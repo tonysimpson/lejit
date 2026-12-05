@@ -641,7 +641,14 @@ PSY_INLINE void
 deallocate_array(vinfo_array_t *array, PsycoObject *po)
 {
     int i = array->count;
-    while (i--) vinfo_xdecref(array->items[i], po);
+    /* a release can emit code that walks the frame's values
+       (pobject.c:PsycoCompact_AnyBorrowed), through this array while it
+       is still reached: it sees no item freed already */
+    while (i--) {
+        vinfo_t *v = array->items[i];
+        array->items[i] = NULL;
+        vinfo_xdecref(v, po);
+    }
 }
 PSY_INLINE void
 array_delete(vinfo_array_t *array, PsycoObject *po)
@@ -736,11 +743,6 @@ psyco_internal_putfld(PsycoObject *po, int findex, defield_t df, vinfo_t *vi,
 #define DEF_ITEMS(cstruct, cfield)                                       \
     FIELD_BUILD(offsetof(cstruct, cfield), FIELD_OF(cstruct, cfield)[0], \
                 FIELD_RESERVED_INDEX, FIELD_ARRAY)
-
-/* the offset of a CPython field that hand-written emitted code reads,
-   from psyco.h's LE_OFS_ macros, whose asserts check the width that code
-   relies on; a field not listed there doesn't compile */
-#define CPY_OFFSET(cstruct, cfield) LE_OFS_##cstruct##__##cfield
 
 /* items of the C type 'ctype' in memory at offset 'baseofs', for memory
    that is not a field */

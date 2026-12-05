@@ -351,6 +351,9 @@ take_extent(size_t want, size_t need, code_t **end)
 }
 
 #if ALL_CHECKS
+/* code was written, patched or freed since edges_check last ran: a
+   program calling gc.collect() often marks far more often than that */
+static bool edges_changed = true;
 static void
 made_add(le_piece_t *o, code_t *start, code_t *end);
 static void
@@ -365,6 +368,9 @@ piece_add_extent(le_piece_t *o, code_t *start, code_t *end)
 {
     le_code_bytes_live += end - start;
     code_written_add(end - start);
+#if ALL_CHECKS
+    edges_changed = true;
+#endif
     if (o == NULL)
         return; /* kept for good */
     if (o->nextents > 0 && o->extents[o->nextents - 1].end == start) {
@@ -775,6 +781,7 @@ le_patch_check(void *at, size_t size)
 {
     code_t *p = (code_t *)at;
     int k;
+    edges_changed = true;
     if (!in_regions(p) || !in_regions(p + size - 1))
         Py_FatalError("psyco: patching outside code");
     for (k = 0; k < nold; k++)
@@ -1480,6 +1487,9 @@ piece_free(le_piece_t *p, le_piece_t *pins_to)
 {
     le_piece_t *was = le_current_piece;
     int i;
+#if ALL_CHECKS
+    edges_changed = true;
+#endif
     le_current_piece = p;
     for (i = 0; i < p->nbufs; i++)
         if (p->bufs[i]->ge != NULL)
@@ -1786,6 +1796,13 @@ psyco_record(le_addrmap_t *map, void *key)
     return &r->value;
 }
 
+DEFINEFN PyObject *
+psyco_record_find(le_addrmap_t *map, void *key)
+{
+    record_t *r = amap_get(map, key);
+    return r != NULL ? r->value : NULL;
+}
+
 /*** Finding what code is garbage, and freeing it ***/
 
 /* One way of freeing code: mark the pieces the roots reach through edges,
@@ -1939,7 +1956,6 @@ static struct {
 static bool running_unknown;
 static le_addrmap_t running_codes; /* code object -> 1 */
 
-#if LE_GEN_SEGMENTS
 static void
 running_mark_all(PyCodeObject *co)
 {
@@ -1955,7 +1971,6 @@ running_mark_all(PyCodeObject *co)
     else
         amap_put(&running_codes, co, (void *)1);
 }
-#endif
 
 /* the pieces that hold 'at' and the byte before it (a call at the end of
    an extent returns to the next one) are running, and their code objects
@@ -1988,7 +2003,6 @@ found_return(code_t *at, void *unused)
     return running_at(at) || psyco_in_code_regions(at) ? 0 : -1;
 }
 
-#if LE_GEN_SEGMENTS
 /* A paused generator goes on at 'at', in a piece, which only then is a
    root for it; where 'at' is not known, or not found, every piece of
    those code objects is. Code found paused is not cold. */
@@ -2005,7 +2019,6 @@ found_paused(PyCodeObject **cos, int ncos, code_t *at, void *unused)
         return;
     for (k = 0; k < ncos; k++) running_mark_all(cos[k]);
 }
-#endif
 
 /* every code object with a record and code is a node, so that one only
    garbage reaches is found to be garbage too */
@@ -2243,8 +2256,9 @@ edges_check(void)
 {
     le_piece_t *p;
     int r;
-    if (pindex_build() < 0)
+    if (!edges_changed || pindex_build() < 0)
         return;
+    edges_changed = false;
     for (p = all_pieces; p != NULL; p = p->all_next)
         for (r = 0; r < p->nrelocs; r++) {
             struct le_reloc_s *x = &p->relocs[r];
@@ -2608,9 +2622,7 @@ code_collect(bool full, bool scan)
     running_unknown = false;
     if (pindex_build() < 0 || le_frames_running(found_return, NULL) < 0)
         running_unknown = true;
-#if LE_GEN_SEGMENTS
     le_gen_segs_paused(found_paused, NULL);
-#endif
     /* the scan */
     n = 0;
     if (scan) {

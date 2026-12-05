@@ -1865,6 +1865,8 @@ FRAMES = [
                                       _finished_generator_unlinked)),
     ('GEN_CLOSE_UNRUN', D('closing a generator paused at a yield in no try block of its body\'s own (RESUME_OPARG_DEPTH1_MASK) clears it without running it (gen_close)',
                           lambda s: _body_has(s, 'Objects/genobject.c', 'gen_close', 'oparg & RESUME_OPARG_DEPTH1_MASK', missing=False))),
+    ('GEN_CLOSE_ERROR_MESSAGE', D('the finaliser writes an error from close() as "Exception ignored while closing generator ..." (_PyGen_Finalize or gen_finalize: PyErr_FormatUnraisable)',
+                                  lambda s: _first_body_has(s, [('Objects/genobject.c', '_PyGen_Finalize'), ('Objects/genobject.c', 'gen_finalize')], '"closing generator %R"'))),
     ('GEN_CLOSE_LOCALS_ONLY', D('that close releases only the frame\'s locals, and the rest of the frame when the generator goes (gen_close: _PyFrame_ClearLocals)',
                                 lambda s: _body_has(s, 'Objects/genobject.c', 'gen_close', '_PyFrame_ClearLocals', missing=False))),
     ('LASTI_IN_INSTRUCTIONS', lasti_in_instructions),
