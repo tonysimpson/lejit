@@ -18,3 +18,5 @@ Python-3.10.16.tgz  f2e22ed965a93cfeb642378ed6e6cdbc127682664b24123679f3d013fafe
 # the release's git tag.
 Python-3.14.10.tgz  9e4996c19ae5a3df31f10c37723661f71d3455d73bd005f79df7098e5cc13192
 Python-3.15.2.tgz  f74e1db0eabd651cd01e4e2a00201bd41866abe74869ab716f9bf33cbbaa0943
+# 3.16.0a2 (CPython main here), from pyenv's python-build definition.
+Python-3.16.0a2.tgz  5a57709402e8ea35e7d95481ba35ce02bda5a57a4eb139d4a312987f6a6dff32
