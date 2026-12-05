@@ -165,6 +165,66 @@ le_case_drop(void *site, long key);
    true. Code going on from a merge point there is shared by every value. */
 EXTERNFN bool
 le_piece_continue_shared(vinfo_array_t *a);
+/* Touch stubs (codemanager.c). The stub a piece's code jumps to, which
+   compiles a new piece and patches the jump to it (a respawn's, a coding
+   pause's), is that jump's touch stub too: at each mark run as code grows
+   (le_collect_due), not at full collections, the jump goes back to the
+   stub, which, entered again, only patches it back. A piece whose jumps
+   in stayed on their stubs for LE_TOUCH_MARKS such marks while its code
+   object's code ran (le_code_extra_t.entered), and that nothing else
+   reaches, is freed, and its stubs compile again when entered. A coding
+   pause's stub is not one: it keeps no state once it compiled.
+   LE_STUB_ENTER/LEAVE bracket the run of a stub of the piece 'p', whose
+   record (what its function is given) is 'record'; le_touch_enter, first,
+   gives the code to go on at if the stub stood in for a jump, else NULL.
+   le_touch_add is told of the jump ending at 'jump' that the stub running
+   now is about to patch to code of the current piece. */
+EXTERNVAR le_piece_t *le_stub_piece;
+EXTERNVAR void *le_stub_record;
+#define LE_STUB_ENTER(p, record)                    \
+    le_piece_t *_le_was_stub_piece = le_stub_piece; \
+    void *_le_was_stub_record = le_stub_record;     \
+    le_stub_piece = (p);                            \
+    le_stub_record = (record)
+#define LE_STUB_LEAVE() \
+    (le_stub_piece = _le_was_stub_piece, le_stub_record = _le_was_stub_record)
+EXTERNFN code_t *
+le_touch_enter(le_piece_t *p, void *record);
+EXTERNFN void
+le_touch_add(code_t *jump);
+/* A call's return slot (returns.h) is touched as a jump is: its record
+   is the slot's address, in the piece 'from' holding the call, its stub
+   'stub' the slot's stub, which le_touch_add_slot is told is about to be
+   replaced in the slot by code of the piece 'to'. le_touch_known: the
+   record's stub compiled before, its code freed since or not;
+   le_touch_forget: the jump or slot is no longer touched, and goes to
+   its code again if it was armed. */
+EXTERNFN void
+le_touch_add_slot(le_piece_t *from, code_t **slot, code_t *stub,
+                  le_piece_t *to);
+EXTERNFN bool
+le_touch_known(le_piece_t *p, void *record);
+EXTERNFN void
+le_touch_forget(le_piece_t *p, void *record);
+/* A promotion's cases are touched the same way: at those marks, a case of a
+   site of a piece that lives leaves the site's cache
+   (dispatcher.c:psyco_promotion_arm), so that its next run asks
+   do_promotion, which puts it back (le_case_touch, true if it was armed);
+   one left unused so (LE_TOUCH_MARKS) is forgotten
+   (dispatcher.c:psyco_promotion_touch_free). */
+EXTERNFN bool
+le_case_touch(void *site, long key);
+/* marks run. A piece is freed unused only after LE_TOUCH_MARKS marks
+   run as code grows in a row, at which its code object's code had run
+   since the one before and
+   its jumps in still went to their stubs: 4, doubled for its site each
+   time the site's piece was freed so, as the cold limit is */
+EXTERNVAR unsigned long le_marks;
+#define LE_TOUCH_MARKS(frees) (4UL << ((frees) < 20 ? (frees) : 20))
+/* dispatcher.c: the times a case of the site was freed unused */
+EXTERNFN int
+psyco_promotion_touch_frees(void *site);
+
 /* frames.c: calls 'found' with where each compiled frame running on any
    thread goes on, the return address of the call it is in, found by the
    walk of the stack; 'found' returns -1 for an address that isn't code,
@@ -174,15 +234,23 @@ le_frames_running(int (*found)(code_t *at, void *arg), void *arg);
 /* dispatcher.c: the site forgets the code it compiled for 'key', if any */
 EXTERNFN void
 psyco_promotion_forget(void *site, long key);
+/* dispatcher.c: the site's case for 'key' leaves its cache until next
+   run, if the site may be armed now; false if it isn't */
+EXTERNFN bool
+psyco_promotion_arm(void *site, long key);
+/* dispatcher.c: the site forgets the code for 'key', freed unused */
+EXTERNFN void
+psyco_promotion_touch_free(void *site, long key);
 
 EXTERNFN void
 le_records_untrack(le_code_extra_t *x);
 /* lejit._core._stats(): scans run and the code objects they found dead;
    marks run, the pieces they freed and its bytes, and the code objects
-   whose code went cold; pieces made */
+   whose code went cold, and the pieces freed unused in warm code; pieces
+   made */
 #if ALL_CHECKS
 EXTERNVAR long le_stat_scans[2];
-EXTERNVAR long le_stat_marks[4];
+EXTERNVAR long le_stat_marks[5];
 EXTERNVAR long le_stat_pieces_made;
 #endif
 EXTERNVAR long le_records_counted, le_pieces_live;
@@ -192,7 +260,8 @@ EXTERNVAR bool le_collect_due;
 EXTERNFN void
 le_collect_due_run(void);
 #if ALL_CHECKS
-/* the scan and the mark, now, if no compile runs: lejit._core._collect() */
+/* the scan and the mark, now, if no compile runs, as code growing runs
+   them: lejit._core._collect() */
 EXTERNFN bool
 le_collect_now(void);
 #endif
@@ -211,6 +280,10 @@ typedef struct {
 } le_addrmap_t;
 EXTERNFN PyObject **
 psyco_record(le_addrmap_t *map, void *key);
+/* the value of the record for 'key', borrowed, or NULL where there is
+   none; no code is made to rely on it */
+EXTERNFN PyObject *
+psyco_record_find(le_addrmap_t *map, void *key);
 
 /* Compile guards. Each way into the compiler (eval_hook.c, the stub
    functions) pushes one; running out of memory under it (OUT_OF_MEMORY)

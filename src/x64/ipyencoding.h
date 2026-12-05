@@ -58,11 +58,14 @@ _Static_assert(_Py_IMMORTAL_INITIAL_REFCNT == 0xC0000000,
 #define LE_SUB_OB_REFCNT(rg) SUB_DA_I8(rg, 1)
 #else
 /* as Py_INCREF: the count's low 32 bits go up by one, unless they are all
-   ones (an immortal), which the carry puts back */
-#define INC_OB_REFCNT_internal(rg) \
-    do {                           \
-        ADD_DA_I8(rg, 1);          \
-        SBB_DA_I8(rg, 0);          \
+   ones (an immortal), whose count is never written, so a page of them
+   stays shared after fork */
+#define INC_OB_REFCNT_internal(rg)      \
+    do {                                \
+        CMP_I8_DA(-1, rg);              \
+        BEGIN_SHORT_COND_JUMP(8, CC_E); \
+        ADD_DA_I8(rg, 1);               \
+        END_SHORT_JUMP(8);              \
     } while (0)
 /* a mortal's count, whose high 32 bits are 0 */
 #define LE_SUB_OB_REFCNT(rg) SUB_A_I8(rg, 1)
@@ -470,6 +473,12 @@ psyco_float_from_double(PsycoObject *po, vinfo_t *fval);
    flags are set by testing it, zero where LeBlock_New failed. */
 EXTERNFN vinfo_t *
 psyco_compact_new(PsycoObject *po, le_layout_t *layout);
+/* the word w of a compact instance's object slot at 'offset' in 'block',
+   read as a real object: tested inline, then made compact in its place
+   where compiled code alone holds it (pobject.h:le_slot_take_back); the
+   slot's word after, a new run-time value */
+EXTERNFN vinfo_t *
+psyco_slot_take_back(PsycoObject *po, vinfo_t *block, long offset, vinfo_t *w);
 
 /* Pushes the object in 'rg', whose refcount has reached 0, on CPython's
    free list 'fl' as _PyFloat_ExactDealloc and _PyLong_ExactDealloc do,

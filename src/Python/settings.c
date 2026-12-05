@@ -117,6 +117,7 @@ le_call_guard(void)
     le_thread_state *ts = le_thread_state_get();
     bool changed = ts->settings_seen != le_settings_version;
     PyThreadState *tstate = PyThreadState_GET();
+    uintptr_t sp;
     ts->settings_seen = le_settings_version;
     le_depth_limit_seen(tstate);
     /* a thread not listed under its state is one no setter reaches */
@@ -124,16 +125,21 @@ le_call_guard(void)
         ts->c_stack_soft_limit = UINTPTR_MAX;
         return 1;
     }
-    /* a call that found the threshold where it is now was below it */
-    if (ts->c_stack_soft_limit != UINTPTR_MAX)
+    if (ts->c_stack_soft_limit == UINTPTR_MAX)
+        ts->c_stack_soft_limit = le_thread_threshold(ts);
+    if (changed)
         return 1;
-    ts->c_stack_soft_limit = le_thread_threshold(ts);
     /* this frame is below the caller's, which compared its stack pointer
        less up to LE_INLINE_DEPTH levels (x64/iencoding.c:
-       psyco_call_threshold) */
-    return changed ||
-           (uintptr_t)__builtin_frame_address(0) <
-               ts->c_stack_soft_limit + LE_INLINE_DEPTH * LE_LEVEL_STACK;
+       psyco_call_threshold): below c_stack_low the call is checked; below
+       depth_low the mark moves on, or at the limit the call is checked,
+       and its real call raises RecursionError (mechanisms/recursion.h:
+       le_depth_move_on) */
+    sp = (uintptr_t)__builtin_frame_address(0);
+    if (sp < ts->c_stack_low + LE_INLINE_DEPTH * LE_LEVEL_STACK)
+        return 1;
+    return sp < ts->depth_low + LE_INLINE_DEPTH * LE_LEVEL_STACK &&
+           !le_depth_move_on(tstate, sp);
 }
 
 /***************************************************************/

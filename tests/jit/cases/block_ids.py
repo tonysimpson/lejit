@@ -1,7 +1,8 @@
 # id() of a value compiled code keeps out of CPython's heap is the address
 # its real object will have: the same before and after it becomes real,
 # for instances, tuples, lists and dicts, unique while it lives, and what
-# ctypes, the default repr and hash find there.
+# ctypes, the default repr and hash find there. The id holds nothing: the
+# value dies as its last name goes, the int id() gave still alive.
 import ctypes
 
 
@@ -63,10 +64,86 @@ def dying_at_once(n):
     return total
 
 
+LOG = []
+
+
+class Logged:
+    def __init__(self, name):
+        self.name = name
+
+    def __del__(self):
+        LOG.append('del ' + self.name)
+
+
+class Holder:
+    def __init__(self, held):
+        self.held = held
+
+
+def made_in(i, depth):
+    if depth > 0:
+        return made_in(i, depth - 1)
+    return Holder(Logged('called %d' % i))
+
+
+def dies_as_named(n):
+    for i in range(n):
+        held = made_in(i, 2)
+        a = id(held)
+        LOG.append('drop')
+        held = None
+        LOG.append('dropped')
+        here = Holder(Logged('here %d' % i))
+        b = id(here)
+        LOG.append('drop')
+        del here
+        LOG.append('dropped')
+    out = LOG[:]
+    del LOG[:]
+    return out
+
+
+def set_holds_nothing(n):
+    seen = set()
+    for i in range(n):
+        held = made_in(i, 1)
+        seen.add(id(held))
+        LOG.append('drop')
+        held = None
+        LOG.append('dropped')
+    out = LOG[:]
+    del LOG[:]
+    return out, len(seen) <= n
+
+
+def cast_finds_compact(n):
+    out = []
+    for i in range(n):
+        held = made_in(i, 1)
+        k = id(held)
+        seen = {k}
+        same = k == id(held) and k in seen and hash(k) == hash(id(held))
+        found = ctypes.cast(k, ctypes.py_object).value
+        out.append((same, found is held, found.held.name))
+        again = made_in(i, 1)
+        found = ctypes.cast(id(again) + 0, ctypes.py_object).value
+        out.append((found is again, found.held.name))
+        again = made_in(i, 1)
+        seen = {id(again)}
+        for k in seen:
+            found = ctypes.cast(k, ctypes.py_object).value
+        out.append((found is again, found.held.name))
+    del LOG[:]
+    return out
+
+
 CASES = [
     ('kept_then_real', "[(1,), (30,)]", {}),
     ('taken_after_stored', "[(1,), (30,)]", {}),
     ('found_by_ctypes', "[(1,), (10,)]", {}),
     ('repr_and_hash', "[(1,), (10,)]", {}),
     ('dying_at_once', "[(1,), (100,)]", {}),
+    ('dies_as_named', "[(1,), (10,)]", {}),
+    ('set_holds_nothing', "[(1,), (10,)]", {}),
+    ('cast_finds_compact', "[(1,), (10,)]", {}),
 ]

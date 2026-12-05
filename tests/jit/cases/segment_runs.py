@@ -193,12 +193,15 @@ def nested(k):
 class _Late:
     # stores to self in an __init__ fill the instance's next empty slot;
     # the second releases the first one's value, in a frame large enough
-    # that the release's code is long
+    # that the release's code is long: past a short jump's reach where the
+    # code lies out of a relative call's reach of the release's glue. No
+    # comprehension reads x, which would make it a cell before 3.12, and
+    # _run_on_segment runs no function with cells.
     def __init__(self, x):
-        p = [str(x + k) for k in range(3)]
-        q = [str(x * k) for k in range(3)]
-        r = [str(x - k) for k in range(3)]
-        t = [str(x ^ k) for k in range(3)]
+        p = [str(k) for k in range(x, x + 3)]
+        q = [str(k) for k in range(0, 3 * x, x or 1)]
+        r = [str(k) for k in range(x, x - 3, -1)]
+        t = [str(k) for k in (x ^ 0, x ^ 1, x ^ 2)]
         self.x = x
         self.y = [x]
         self.y = (x, str(x))

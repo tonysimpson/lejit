@@ -1943,13 +1943,13 @@ return_address(stack_frame_info_t **own, stack_frame_info_t *rec)
     else if (note != NULL)
         below = note->ret_below;
     p = (code_t **)((char *)own - below);
-    if (*p == want)
+    if (le_handoff_original(p) == want)
         return p;
     lo = return_search_end(own);
     if ((code_t **)own - lo > RET_SEARCH_MAX)
         lo = (code_t **)own - RET_SEARCH_MAX;
     for (q = (code_t **)own - 1; q >= lo; q--)
-        if (*q == want) {
+        if (le_handoff_original(q) == want) {
             if (found != NULL)
                 return NULL;
             found = q;
@@ -7452,6 +7452,7 @@ typedef struct {
     int nlocals, nstack;
     PyObject **values; /* the locals, then 'nstack' stack items */
     struct resume_s *st;
+    int call_units; /* a level out from the innermost: its call's units */
 } handoff_level_t;
 
 /* the place ceval goes on from in a level whose map is 'map' */
@@ -7725,6 +7726,18 @@ le_handoff_returned(long *sp, long *saved, long k)
             }
             OUT_OF_MEMORY();
         }
+#if LE_HAS_FRAME_INSTR_PTR
+        if (j < d) {
+            /* seen at its call, as CPython's frame is while the callee
+               runs, until it goes on after it */
+            le_code_t c = le_code(l->co);
+            int next = l->map->resume_at + LE_UNIT, p = next;
+            le_prev(c, &p);
+            while (le_op(c, p) == EXTENDED_ARG) p += LE_UNIT;
+            l->call_units = (next - p) / LE_UNIT;
+            LE_FRAME_PLACE(st->frame) -= l->call_units;
+        }
+#endif
     }
     /* each level's frame calls the next in, which ceval runs first: its
        result, or its exception, goes on in the level out */
@@ -7755,6 +7768,9 @@ le_handoff_returned(long *sp, long *saved, long k)
         }
         if (d > 0)
             le_frame_set_current(ts, j == 0 ? orig : lv[j - 1].st->frame);
+#if LE_HAS_FRAME_INSTR_PTR
+        LE_FRAME_PLACE(lv[j].st->frame) += lv[j].call_units;
+#endif
         result = resume_eval(lv[j].st);
     }
 returned:

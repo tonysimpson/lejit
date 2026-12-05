@@ -17,7 +17,6 @@
 #include "psyco.h"
 #include "psyfunc.h"
 #include "testing.h"
-#include "realsites.h"
 #include <sched.h>
 
 /* counters for tests and measurements, e.g. that a loop is not compiled
@@ -113,13 +112,14 @@ static const le_stat_t le_stat_table[] = {
     /* failed guards of cached globals (pycompiler.c:do_changed_global) */
     {"global_fails", 0, {&psyco_stat_global_fails}},
     /* scans run and the code objects they found dead; marks run, the
-       pieces they freed, its bytes, and the code objects whose code went
-       cold; pieces made and live; records counted (codemanager.c) */
+       pieces they freed, its bytes, the code objects whose code went
+       cold, and the pieces freed unused in warm code; pieces made and
+       live; records counted (codemanager.c) */
     {"scans", 2, {&le_stat_scans[0], &le_stat_scans[1]}},
     {"marks",
-     4,
+     5,
      {&le_stat_marks[0], &le_stat_marks[1], &le_stat_marks[2],
-      &le_stat_marks[3]}},
+      &le_stat_marks[3], &le_stat_marks[4]}},
     {"pieces",
      3,
      {&le_stat_pieces_made, &le_pieces_live, &le_records_counted}},
@@ -388,9 +388,9 @@ le_unreadied_iter(long n, int typed)
 }
 
 /* For tests/jit: counts the object allocator's allocations (PyObject_Malloc,
-   _Calloc, and _Realloc of NULL) made outside compiles, but for objects
-   made in a block's twin (arenas.c), which are LeJIT's own memory, as
-   the block's is, from
+   _Calloc, and _Realloc of NULL) made outside compiles, but for a block's
+   real object made in its twin (arenas.c:le_twin_arm), whose place the
+   block already had, from
    le_allocs_begin to le_allocs_end. They are plain C functions, called
    through ctypes, so a run without LeJIT counts the same way without
    importing lejit. */
@@ -402,7 +402,7 @@ static void *
 allocs_malloc(void *ctx, size_t size)
 {
     void *p = allocs_under.malloc(allocs_under.ctx, size);
-    allocs_made += le_compile_depth == 0 && !le_is_twin(p);
+    allocs_made += le_compile_depth == 0 && !le_twin_handed(p);
     return p;
 }
 
@@ -621,10 +621,6 @@ DEFINEVAR PyMethodDef le_testing_methods[] = {
 #if LE_CODESTATS
     {"_codestats", le_codestats, METH_NOARGS, "Code size per instruction."},
     {"_promostats", le_promostats, METH_NOARGS, "Promotion sites."},
-#endif
-#if LE_REALSITES
-    {"_realsites", le_realsites, METH_NOARGS,
-     "Where values were made real, and how often."},
 #endif
 #if ALL_CHECKS
     {"_fail_after", le_fail_after, METH_VARARGS,

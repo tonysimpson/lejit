@@ -30,99 +30,53 @@
 #include "../pycodegen.h"
 #include "../initialize.h"
 
-/* id ints (psyco_computed_id): id() of a compact instance, which stays
-   so (Objects/pobject.c:PsycoInstance_CompactAddress), as the address it
-   will have once real and the instance, its owner. It is a pointer into
-   the owner. Compared, it is its address, and makes nothing real. An
-   operation between it and a plain int that gives a run-time word is a
-   pointer into the same owner (id_binop); any other operation on it, and
-   any between two pointers, makes the owner real first and is on the
-   plain int. Computed, when it leaves compiled code, it makes the owner
-   real at that address, then boxes the address. Once the owner is real
-   it is the plain virtual int of its address. */
-/* whether any id int was made: until then no scan for them is needed */
-static bool ids_made = false;
-
+/* id ints (psyco_computed_id): id() of a compact instance, the address
+   its object has once real (Objects/pobject.c:
+   PsycoInstance_CompactAddress). It holds nothing: the instance dies as
+   CPython's object would. Compared or hashed, it is its address, and it
+   moves as itself through locals, compiled calls and compact sets.
+   Anything else, arithmetic included, is an escape: C code may read the
+   address, so the instance there, where still alive and compact, is made
+   real at run time (compact.c:le_compact_id_real) and the frame's compact
+   instances are tested again for it, after which it is a plain int. */
 static vinfo_t *
-id_new(vinfo_t *word, vinfo_t *owner) /* both references taken */
+id_new(vinfo_t *word) /* reference taken */
 {
     vinfo_t *v = vinfo_new(VirtualTime_New(&psyco_computed_id));
-    v->array = array_new(iID_OWNER + 1);
+    v->array = array_new(LONG_TOTAL);
     v->array->items[iOB_TYPE] =
         vinfo_new(CompileTime_New((long)(&PyLong_Type)));
     v->array->items[iLONG_VALUE] = word;
-    v->array->items[iID_OWNER] = owner;
-    ids_made = true;
     return v;
 }
 
 DEFINEFN vinfo_t *
-PsycoLong_Id(vinfo_t *address, vinfo_t *owner)
+PsycoLong_Id(vinfo_t *address)
 {
     vinfo_incref(address);
-    vinfo_incref(owner);
-    return id_new(address, owner);
+    return id_new(address);
 }
 
-/* id int v as the plain int of its address, its owner let go; the array
-   keeps its length, as a walk may be in it */
-static void
-id_plain(PsycoObject *po, vinfo_t *v)
-{
-    v->source = VirtualTime_New(&psyco_computed_long);
-    vinfo_setitem(po, v, iID_OWNER, NULL);
-}
-
-/* whether v is an id int whose owner is still virtual; one whose owner
-   isn't is made the plain int it is */
-static bool
-id_pointer(PsycoObject *po, vinfo_t *v)
-{
-    if (!PsycoLong_IsId(v))
-        return false;
-    if (is_virtualtime(v->array->items[iID_OWNER]->source))
-        return true;
-    id_plain(po, v);
-    return false;
-}
-
-/* v as a plain int: an id int's owner made real first */
+/* v as a plain int: an id int's instance, where alive, made real first.
+   Every virtual instance is made compact first, as for a call to C: one
+   taken back from its block keeps its fields in the frame, not in it. */
 static bool
 id_made_plain(PsycoObject *po, vinfo_t *v)
 {
-    vinfo_t *owner;
-    bool ok;
     if (!PsycoLong_IsId(v))
         return true;
-    owner = v->array->items[iID_OWNER];
-    vinfo_incref(owner);
-    ok = !is_virtualtime(owner->source) || compute_vinfo(owner, po);
-    /* making it real may have made v plain already */
-    if (ok && PsycoLong_IsId(v))
-        id_plain(po, v);
-    vinfo_decref(owner, po);
-    return ok;
-}
-
-DEFINEFN void
-PsycoLong_IdsOwnerReal(PsycoObject *po, vinfo_array_t *a, vinfo_t *owner,
-                       int depth)
-{
-    int i;
-    if (!ids_made)
-        return;
-    for (i = 0; i < a->count; i++) {
-        vinfo_t *v = a->items[i];
-        if (v == NULL)
-            continue;
-        if (PsycoLong_IsId(v) && v->array->items[iID_OWNER] == owner) {
-            /* the last holder keeps it: it is being made real */
-            if (owner->refcount > 1)
-                id_plain(po, v);
-        }
-        else if (v->array != NullArray && depth < NESTED_WEIGHT_END)
-            PsycoLong_IdsOwnerReal(po, v->array, owner, depth + 1);
-    }
+    if (po->pr.instances && (PsycoInstance_MakeCompact(po, &po->vlocals) < 0 ||
+                             !PsycoCompact_OwnBorrowed(po, NULL)))
+        return false;
+    if (psyco_generic_call(
+            po, le_compact_id_real,
+            CfNoReturnValue | CfReturnTypeInt | CfPyErrIfNeg | CfNoPython, "v",
+            v->array->items[iLONG_VALUE]) == NULL)
+        return false;
+    if (po->pr.instances && !PsycoInstance_AfterCall(po, NULL))
+        return false;
+    v->source = VirtualTime_New(&psyco_computed_long);
+    return true;
 }
 
 /* a new reference to a word with the sign of the int: a virtual int's
@@ -597,27 +551,24 @@ direct_compute_bool(vinfo_t *boolobj, char *data)
 
 DEFINEVAR source_virtual_t psyco_computed_bool;
 
-/* leaving compiled code: the owner made real at its address, then the
-   address boxed */
+/* leaving compiled code: an escape */
 static bool
 compute_id(PsycoObject *po, vinfo_t *v)
 {
     return id_made_plain(po, v) && compute_long(po, v);
 }
 
-/* from a map, as a frame read finds it while its frame is in a call:
-   its owner is compact there, made real at the address first */
+/* from a map, as a frame read finds it while its frame is in a call,
+   which tests the frame's compact instances again after it */
 static PyObject *
 direct_compute_id(vinfo_t *v, char *data)
 {
-    vinfo_t *owner = v->array->items[iID_OWNER];
-    if (owner != NULL && is_virtualtime(owner->source)) {
-        PyObject *o = direct_xobj_vinfo(owner, data);
-        if (o == NULL)
-            return NULL;
-        Py_DECREF(o);
-    }
-    return direct_compute_long(v, data);
+    long id = direct_read_vinfo(vinfo_getitem(v, iLONG_VALUE), data);
+    if (id == -1 && PyErr_Occurred())
+        return NULL;
+    if (le_compact_id_real((uintptr_t)id) < 0)
+        return NULL;
+    return PyLong_FromLong(id);
 }
 
 DEFINEVAR source_virtual_t psyco_computed_id;
@@ -903,7 +854,13 @@ static vinfo_t *
 plong_hash(PsycoObject *po, vinfo_t *v)
 {
     vinfo_t *a, *x;
-    int r = plong_medium_value(po, v, &a);
+    int r;
+    if (PsycoLong_IsId(v)) {
+        /* an address, below the hash modulus: its own hash */
+        vinfo_incref(v->array->items[iLONG_VALUE]);
+        return v->array->items[iLONG_VALUE];
+    }
+    r = plong_medium_value(po, v, &a);
     if (r < 0)
         return NULL;
     if (r == 0)
@@ -1235,48 +1192,14 @@ id_view(vinfo_t *v)
     return PsycoLong_FROM_WORD(v->array->items[iLONG_VALUE]);
 }
 
+/* arithmetic on an id int is an escape */
 static vinfo_t *
 id_binop(PsycoObject *po, vinfo_t *a, vinfo_t *b,
          vinfo_t *(*op)(PsycoObject *, vinfo_t *, vinfo_t *))
 {
-    bool pa = id_pointer(po, a), pb = id_pointer(po, b);
-    vinfo_t *pointer, *owner, *va, *vb, *r, *w = NULL;
-    if (!pa && !pb)
-        return op(po, a, b);
-    if (pa && pb) {
-        /* between two pointers: their objects made real */
-        if (!id_made_plain(po, a) || !id_made_plain(po, b))
-            return NULL;
-        return op(po, a, b);
-    }
-    pointer = pa ? a : b;
-    owner = pointer->array->items[iID_OWNER];
-    vinfo_incref(owner);
-    va = id_view(a);
-    vb = id_view(b);
-    r = op(po, va, vb);
-    vinfo_decref(vb, po);
-    vinfo_decref(va, po);
-    if (r != NULL && r->source == VirtualTime_New(&psyco_computed_long))
-        w = r->array->items[iLONG_VALUE];
-    if (r == NULL || IS_NOTIMPLEMENTED(r) || !is_virtualtime(owner->source) ||
-        (w != NULL && is_compiletime(w->source))) {
-        /* nothing made of the address */
-        vinfo_decref(owner, po);
-        return r;
-    }
-    if (w != NULL) {
-        vinfo_incref(w);
-        vinfo_decref(r, po);
-        return id_new(w, owner);
-    }
-    /* another kind of result, as the slot's: the object made real */
-    vinfo_decref(owner, po);
-    if (!id_made_plain(po, pointer)) {
-        vinfo_decref(r, po);
+    if (!id_made_plain(po, a) || !id_made_plain(po, b))
         return NULL;
-    }
-    return r;
+    return op(po, a, b);
 }
 
 #define ID_BINOP(name, op)                                        \
@@ -1300,7 +1223,7 @@ static vinfo_t *
 id_richcompare(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op)
 {
     vinfo_t *vv, *vw, *r;
-    if (!id_pointer(po, v) && !id_pointer(po, w))
+    if (!PsycoLong_IsId(v) && !PsycoLong_IsId(w))
         return plong_richcompare(po, v, w, op);
     vv = id_view(v);
     vw = id_view(w);
@@ -1344,6 +1267,5 @@ psy_longobject_init(void)
                   0);
     INIT_SVIRTUAL(psyco_computed_bool, compute_bool, direct_compute_bool, 0, 0,
                   0);
-    INIT_SVIRTUAL(psyco_computed_id, compute_id, direct_compute_id,
-                  1L << iID_OWNER, 0, 0);
+    INIT_SVIRTUAL(psyco_computed_id, compute_id, direct_compute_id, 0, 0, 0);
 }
