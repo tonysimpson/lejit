@@ -9812,11 +9812,10 @@ yield_on_segment(PsycoObject *po, int at)
             return r < 0 ? -1 : 0;
     }
     v = TOP();
-    /* the place only a spill reads, which leaves the segment as above
-       (segments.c:le_gen_seg_spill) */
-    if (!gen_frame_pause(po, at, 0, false))
-        return -1;
-    /* the value goes as a return does, the stepping code owning it */
+    /* the value goes as a return does, the stepping code owning it; the
+       frame's state and place are left as they are, its call address
+       saying it is paused, and a spill writes them as it leaves the
+       segment (segments.c:le_gen_seg_spill) */
     r = psyco_gen_seg_yield(po, v, &sent);
     if (r < 0)
         return -1;
@@ -9825,16 +9824,6 @@ yield_on_segment(PsycoObject *po, int at)
         PUSH(psyco_vi_None());
         return 0;
     }
-#if LE_HAS_INTERPRETER_FRAME
-    /* running again: the step leaves the state to the body
-       (psyfunc.c:gen_send) */
-    if (!put_nth_i(po, psyco_frame_words_frame(po), FRAME_bytes,
-                   -(int)LE_GEN_STATE_GAP, FRAME_EXECUTING)) {
-        if (r == 1)
-            vinfo_decref(sent, po);
-        return -1;
-    }
-#endif
     if (r == 2) {
         PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)), NULL);
         return -1;

@@ -963,7 +963,7 @@ psyco_clobber_xmm(code_t *code);
    as the return-address predictor needs.
    Changes R10 or R11, whichever the call's target isn't in. Calls of
    compiled code switch the same way where they are made
-   (x64/iencoding.c:compiled_call_switch), so that only the body's own
+   (x64/iencoding.c:switch_to_thread), so that only the body's own
    frame, and frames inlined in it, are on the segment. */
 #define LE_SWITCHES_C(po)                       \
     ((po)->vlocals.count > INDEX_LOC_SEGMENT && \

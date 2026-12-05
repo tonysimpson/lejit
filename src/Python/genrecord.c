@@ -650,8 +650,7 @@ record_close(le_gen_record_t *r)
     le_frame_t *f = le_record_frame(r);
     PyObject *code;
     le_gen_seg_t *s = le_gen_seg_paused((PyObject *)r);
-    if (s != NULL && r->gi_frame_state < FRAME_EXECUTING &&
-        record_seg_close(r, s))
+    if (s != NULL && record_seg_close(r, s))
         goto closed;
     if (*le_gen_seg_word(r) != NULL) /* it may hold a segment */
         le_gen_seg_spill((PyObject *)r);
@@ -1162,6 +1161,11 @@ block_close(le_compact_t *c)
 static bool
 record_running(le_gen_record_t *r)
 {
+    /* on its segment, its call address says: its frame is left as its
+       start left it */
+    le_gen_seg_t *s = (le_gen_seg_t *)*le_gen_seg_word(r);
+    if (s != NULL)
+        return s->call == le_gen_seg_running;
 #if LE_HAS_INTERPRETER_FRAME
     return r->gi_frame_state == FRAME_EXECUTING;
 #else

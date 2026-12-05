@@ -8,16 +8,20 @@
    the slot a real object is made in. A class is twins of one size,
    'tsize', with blocks 'stride' bytes apart, room for the largest block
    whose real object is of that size; 'tsize' is 0 for blocks with no twin.
-   'free' and 'free_base': the stack of places free for reuse, block
-   addresses, with room for every place, which compiled code pops
-   (x64/ipyencoding.c:psyco_compact_new); 'free' is the first field, its top.
- */
+   'free' and 'free_base': the stack of free places of the arena 'cur',
+   which places are taken from, block addresses, which compiled code pops
+   (x64/ipyencoding.c:psyco_compact_new); 'free' is the first field, its
+   top. 'partial': the class's other arenas with a free place, the one
+   given one last first. 'n' places an arena; an index is an offset times
+   its reciprocal (0 where n is 1), shifted down by 32. */
 struct le_block_class_s {
     le_compact_t **free;
     le_compact_t **free_base;
     size_t stride, tsize;
-    size_t places;          /* in all its arenas */
-    struct le_arena_s *cut; /* the arena new places are cut from */
+    size_t n;
+    uint64_t stride_recip, tsize_recip;
+    struct le_arena_s *cur;
+    struct le_arena_s *partial;
     le_block_class_t *next;
 };
 

@@ -2,15 +2,17 @@
  * LeJIT's own allocator, for blocks (compact.h) and, once LeJIT is
  * imported, for CPython's small objects too: arenas, each holding the
  * places of one class (arenas.h), a place being a block and its twin, the
- * slot its real object is made in. An arena is ARENA_SIZE bytes, aligned
- * to its size, so masking a block's address finds its header; its blocks
- * come after the header, 'stride' bytes apart, and after them, from a page
- * boundary, its twins, one per block, in memory mapped with MAP_NORESERVE,
- * which uses no memory until a page is written. Block i's id is its twin's
- * address plus its layout's presize, worked out, not stored: id() gives it
- * from the block's birth, and making the block real builds its real object
- * there (compact.c:face_at_twin), so the id is the object's address before
- * and after. Blocks never move.
+ * slot its real object is made in. An arena's twins are one CHUNK, its
+ * blocks, 'stride' bytes apart, as many CHUNKs as they need, each cut in
+ * turn from 2 MB regions of their own, twins from one, blocks from the
+ * other, shared by every class: real objects, which only use twins, are
+ * then close together, whatever their size, and away from blocks. Twins
+ * and blocks are mapped with MAP_NORESERVE, which uses no memory until a
+ * page is written. Block i's id is its twin's address plus its layout's
+ * presize, worked out, not stored: id() gives it from the block's birth,
+ * and making the block real builds its real object there
+ * (compact.c:face_at_twin), so the id is the object's address before and
+ * after. Blocks never move.
  *
  * The object allocator is hooked, at start-up: an allocation of up to
  * SMALL_MAX bytes (pymalloc's limit) is given the twin of a free place of
@@ -19,16 +21,22 @@
  * can later become a block at the same place, with the same id. Bigger
  * ones go to the allocator the hook found ('under'), as does a free of an
  * address not in a twin (objects made before the hook went in). A place is
- * free only when both its block and its twin are dead: 'live' has a bit for
- * each twin holding an object, 'gone' for each place whose block side is
- * not in use while its twin is live. Free places are a stack of their
- * blocks' addresses, outside the arenas, so that nothing in an arena is
- * written for a place that isn't in use, and each arena counts the live
- * twins on each of its twin pages. A page that comes to hold none is
- * queued, and once GIVE_BACK_BATCH pages are, those that still hold none
- * are given back to the kernel (madvise) together: a page emptied is often
- * filled again soon, and giving it back each time costs a system call and
- * a page fault. Block pages are kept.
+ * free only when both its block and its twin are dead: each place has two
+ * bits, side by side, LIVE where its twin holds an object, GONE where its
+ * block side is not in use while its twin is live.
+ *
+ * Each arena keeps its free places, a stack of their blocks' addresses,
+ * and a class takes places from one arena until it has none, then from
+ * the one last given a free place, as pymalloc does with its pools, so
+ * that objects made together are close together; a new arena's places are
+ * cut in address order. An arena's header (its bits, stack and page
+ * counts) is outside its twins and blocks, so that nothing there is
+ * written for a place that isn't in use. Each arena counts the live twins
+ * on each of its twin pages. A page that comes to hold none is queued,
+ * and once GIVE_BACK_BATCH pages are, those that still hold none are given
+ * back to the kernel (madvise) together: a page emptied is often filled
+ * again soon, and giving it back each time costs a system call and a page
+ * fault. Block pages are kept.
  *
  * The hook is not put in where tracemalloc traces at start-up (a
  * tracemalloc.stop() would put back the allocator it found, without this
@@ -41,21 +49,21 @@
  * sys.getallocatedblocks counts pymalloc's blocks, and an object in a twin
  * isn't one, so it counts fewer than CPython would.
  *
- * The hook finds an arena from any address in it through a two-level
- * table by ARENA_SIZE (an arena bigger than one, for a block that doesn't
- * fit, has an entry for each part). Arenas are kept for good, and their
- * free places reused.
+ * Any address in an arena's twins or blocks finds the arena through a
+ * two-level table by CHUNK. Arenas are kept for good, and their free
+ * places reused.
  */
 #include "arenas.h"
 #include "codemanager.h"
 #include "Python/pyruntime.h"
 #include <sys/mman.h>
 
-#define ARENA_SHIFT 18
-#define ARENA_SIZE ((size_t)1 << ARENA_SHIFT)
+#define CHUNK_SHIFT 16
+#define CHUNK ((size_t)1 << CHUNK_SHIFT)
+#define REGION ((size_t)2 << 20)
 #define ADDRESS_BITS 47
 #define TOP_SHIFT 33
-#define LEAF_COUNT ((size_t)1 << (TOP_SHIFT - ARENA_SHIFT))
+#define LEAF_COUNT ((size_t)1 << (TOP_SHIFT - CHUNK_SHIFT))
 #define PAGE_SHIFT 12
 #define PAGE ((size_t)1 << PAGE_SHIFT)
 /* a twin page's count's top bit: the page is queued to be given back */
@@ -72,13 +80,13 @@ typedef struct le_arena_s {
     le_block_class_t *cls;
     char *blocks;
     char *twins; /* NULL where the class has none */
-    size_t n;    /* places it has room for */
     size_t cut;  /* places cut from it so far */
-    uint64_t *live, *gone;
+    /* its free places, while it isn't its class's 'cur' */
+    le_compact_t **free, **free_base;
+    struct le_arena_s *partial; /* the next on its class's list */
+    uint64_t *bits;             /* LIVE and GONE of each place */
     uint16_t *pages; /* live twins on each twin page, and PAGE_QUEUED */
 } le_arena_t;
-
-#define ARENA_OF(p) ((le_arena_t *)((uintptr_t)(p) & ~(ARENA_SIZE - 1)))
 
 DEFINEVAR bool le_twins_on = false;
 
@@ -88,9 +96,9 @@ static le_block_class_t *small_classes[SMALL_MAX / 16 + 1];
 
 static le_arena_t **table[(size_t)1 << (ADDRESS_BITS - TOP_SHIFT)];
 
-/* the arena an address of one of its twins is in, else NULL */
+/* the arena an address of its twins or blocks is in, else NULL */
 static inline le_arena_t *
-arena_at(void *p)
+arena_at(const void *p)
 {
     uintptr_t a = (uintptr_t)p;
     le_arena_t **leaf;
@@ -99,14 +107,14 @@ arena_at(void *p)
     leaf = table[a >> TOP_SHIFT];
     if (leaf == NULL)
         return NULL;
-    return leaf[(a >> ARENA_SHIFT) & (LEAF_COUNT - 1)];
+    return leaf[(a >> CHUNK_SHIFT) & (LEAF_COUNT - 1)];
 }
 
 static bool
 table_set(char *start, size_t size, le_arena_t *a)
 {
     uintptr_t p;
-    for (p = (uintptr_t)start; p < (uintptr_t)start + size; p += ARENA_SIZE) {
+    for (p = (uintptr_t)start; p < (uintptr_t)start + size; p += CHUNK) {
         le_arena_t ***leaf;
         if (p >> ADDRESS_BITS)
             return false;
@@ -114,53 +122,47 @@ table_set(char *start, size_t size, le_arena_t *a)
         if (*leaf == NULL && (*leaf = PyMem_RawCalloc(
                                   LEAF_COUNT, sizeof(le_arena_t *))) == NULL)
             return false;
-        (*leaf)[(p >> ARENA_SHIFT) & (LEAF_COUNT - 1)] = a;
+        (*leaf)[(p >> CHUNK_SHIFT) & (LEAF_COUNT - 1)] = a;
     }
     return true;
 }
 
+#define LIVE 1
+#define GONE 2
+
 static inline bool
-bit_get(const uint64_t *bits, size_t i)
+bit_get(le_arena_t *a, size_t i, unsigned bit)
 {
-    return (bits[i / 64] >> (i % 64)) & 1;
+    return (a->bits[i / 32] >> (2 * (i % 32))) & bit;
 }
 
 static inline void
-bit_put(uint64_t *bits, size_t i, bool on)
+bits_on(le_arena_t *a, size_t i, unsigned bits)
 {
-    if (on)
-        bits[i / 64] |= (uint64_t)1 << (i % 64);
-    else
-        bits[i / 64] &= ~((uint64_t)1 << (i % 64));
+    a->bits[i / 32] |= (uint64_t)bits << (2 * (i % 32));
 }
 
-/* the twin pages of n twins of tsize bytes */
+static inline void
+bits_off(le_arena_t *a, size_t i, unsigned bits)
+{
+    a->bits[i / 32] &= ~((uint64_t)bits << (2 * (i % 32)));
+}
+
 static inline size_t
-twin_pages(size_t n, size_t tsize)
+chunks_round(size_t size)
 {
-    return (n * tsize + PAGE - 1) / PAGE;
+    return (size + CHUNK - 1) & ~(CHUNK - 1);
 }
 
-/* the header's bytes for n places of class k, a multiple of 16 */
-static size_t
-header_size(le_block_class_t *k, size_t n)
+/* the bytes of a class's twins in one arena, a whole number of CHUNKs */
+static inline size_t
+twins_size(le_block_class_t *k)
 {
-    return (sizeof(le_arena_t) + 2 * ((n + 63) / 64) * sizeof(uint64_t) +
-            twin_pages(n, k->tsize) * sizeof(uint16_t) + 15) &
-           ~(size_t)15;
-}
-
-/* where the twins of an arena of n places of class k start, from its
-   start; its size from its start is that plus n * tsize */
-static size_t
-twins_at(le_block_class_t *k, size_t n)
-{
-    size_t end = header_size(k, n) + n * k->stride;
-    return k->tsize ? (end + PAGE - 1) & ~(PAGE - 1) : end;
+    return chunks_round(k->n * k->tsize);
 }
 
 /* 'size' bytes of memory aligned to 'size', a power of two at least
-   ARENA_SIZE; NULL where there is none */
+   CHUNK; NULL where there is none */
 static char *
 aligned_map(size_t size)
 {
@@ -177,54 +179,74 @@ aligned_map(size_t size)
     return start;
 }
 
-/* a new arena of class k, which new places are cut from, with room on
-   the class's free stack for all its places; NULL where there is no
-   memory, with no exception set */
+/* where arenas' twins, or blocks, are cut from: the rest of a region */
+typedef struct {
+    char *at, *end;
+} space_t;
+static space_t twin_space, block_space;
+
+/* 'size' bytes, a whole number of CHUNKs, cut from s: from the rest of its
+   region, else from a new one (the rest of the old one never used); NULL
+   where there is no memory */
+static char *
+space_cut(space_t *s, size_t size)
+{
+    char *p;
+    if ((size_t)(s->end - s->at) < size) {
+        size_t region = REGION;
+        while (region < size) region *= 2;
+        if ((p = aligned_map(region)) == NULL)
+            return NULL;
+        /* a region's blocks are few and far apart: a huge page there
+           would be memory mostly unused */
+        if (s == &block_space)
+            madvise(p, region, MADV_NOHUGEPAGE);
+        s->at = p;
+        s->end = p + region;
+    }
+    p = s->at;
+    s->at += size;
+    return p;
+}
+
+/* a new arena of class k, which places are then taken from; NULL where
+   there is no memory, with no exception set (what was cut for it stays
+   unused) */
 static le_arena_t *
 arena_new(le_block_class_t *k)
 {
-    size_t per = k->stride + k->tsize, n, size = ARENA_SIZE;
-    size_t had = k->free - k->free_base;
-    le_compact_t **stack;
-    char *m;
-    le_arena_t *a;
-    n = (ARENA_SIZE - sizeof(le_arena_t)) / per;
-    while (n > 0 && twins_at(k, n) + n * k->tsize > ARENA_SIZE) n--;
-    if (n == 0) {
-        /* one place, in an arena of its own as big as it needs */
-        n = 1;
-        while (size < twins_at(k, 1) + k->tsize) size *= 2;
-    }
-    m = aligned_map(size);
-    if (m == NULL)
+    size_t n = k->n, words = (n + 31) / 32;
+    size_t npages = k->tsize ? twins_size(k) / PAGE : 0;
+    size_t bsize = chunks_round(n * k->stride);
+    le_arena_t *a = PyMem_RawCalloc(
+        1, sizeof(le_arena_t) + n * sizeof(le_compact_t *) +
+               words * sizeof(uint64_t) + npages * sizeof(uint16_t));
+    if (a == NULL)
         return NULL;
-    a = (le_arena_t *)m;
     a->cls = k;
-    a->n = n;
-    a->cut = 0;
-    a->live = (uint64_t *)(a + 1);
-    a->gone = a->live + (n + 63) / 64;
-    a->pages = (uint16_t *)(a->gone + (n + 63) / 64);
-    a->blocks = m + header_size(k, n);
-    a->twins = k->tsize ? m + twins_at(k, n) : NULL;
-    if (k->tsize && !table_set(m, size, a)) {
-        munmap(m, size);
+    a->free_base = a->free = (le_compact_t **)(a + 1);
+    a->bits = (uint64_t *)(a->free_base + n);
+    a->pages = (uint16_t *)(a->bits + words);
+    if ((k->tsize &&
+         ((a->twins = space_cut(&twin_space, twins_size(k))) == NULL ||
+          !table_set(a->twins, twins_size(k), a))) ||
+        (a->blocks = space_cut(&block_space, bsize)) == NULL ||
+        !table_set(a->blocks, bsize, a)) {
+        if (a->twins != NULL)
+            table_set(a->twins, twins_size(k), NULL);
+        if (a->blocks != NULL)
+            table_set(a->blocks, bsize, NULL);
+        PyMem_RawFree(a);
         return NULL;
     }
-    /* every place can be on the stack at once */
-    stack = PyMem_RawRealloc(k->free_base,
-                             (k->places + n) * sizeof(le_compact_t *));
-    if (stack == NULL) {
-        if (k->tsize)
-            table_set(m, size, NULL);
-        munmap(m, size);
-        return NULL;
-    }
-    k->free_base = stack;
-    k->free = stack + had;
-    k->places += n;
-    k->cut = a;
     return a;
+}
+
+/* ceil(2^32 / d), or 0 where an arena has one place or d is 0 */
+static uint64_t
+recip(size_t d, size_t n)
+{
+    return n == 1 || d == 0 ? 0 : (((uint64_t)1 << 32) + d - 1) / d;
 }
 
 /* the class of twins of tsize bytes and blocks 'stride' apart, both
@@ -241,6 +263,15 @@ class_find(size_t stride, size_t tsize)
         return NULL;
     k->stride = stride;
     k->tsize = tsize;
+    /* an index by reciprocal is exact for offsets under n * d where
+       n * d * d is at most 2^32; twins, at most a CHUNK, always are */
+    k->n = tsize ? CHUNK / tsize : CHUNK / stride;
+    if (k->n > ((uint64_t)1 << 32) / ((uint64_t)stride * stride))
+        k->n = ((uint64_t)1 << 32) / ((uint64_t)stride * stride);
+    if (k->n == 0)
+        k->n = 1;
+    k->stride_recip = recip(stride, k->n);
+    k->tsize_recip = recip(tsize, k->n);
     k->next = classes;
     classes = k;
     return k;
@@ -273,23 +304,72 @@ le_block_class(size_t bsize, size_t tsize)
 }
 
 static inline size_t
-block_index(le_arena_t *a, le_compact_t *c)
+index_of(size_t offset, uint64_t recip)
 {
-    return (uint32_t)((char *)c - a->blocks) / (uint32_t)a->cls->stride;
+    return (offset * recip) >> 32;
 }
 
-/* a free place of class k, its block's address; NULL where there is no
-   memory, with no exception set */
+static inline size_t
+block_index(le_arena_t *a, le_compact_t *c)
+{
+    return index_of((char *)c - a->blocks, a->cls->stride_recip);
+}
+
+static inline le_compact_t *
+block_at(le_arena_t *a, size_t i)
+{
+    return (le_compact_t *)(a->blocks + i * a->cls->stride);
+}
+
+/* a free place of class k when its arena 'cur' has none on its stack, its
+   block's address, k->cur then its arena; NULL where there is no memory,
+   with no exception set */
+static le_compact_t *
+place_take_more(le_block_class_t *k)
+{
+    le_arena_t *a = k->cur;
+    if (a != NULL) {
+        if (a->cut < k->n)
+            return block_at(a, a->cut++);
+        a->free = a->free_base; /* full, on no list */
+    }
+    if ((a = k->partial) != NULL)
+        k->partial = a->partial;
+    else if ((a = arena_new(k)) == NULL)
+        return NULL;
+    k->cur = a;
+    k->free = a->free;
+    k->free_base = a->free_base;
+    if (k->free != k->free_base)
+        return *--k->free;
+    return block_at(a, a->cut++);
+}
+
+/* a free place of class k, its block's address, k->cur its arena; NULL
+   where there is no memory, with no exception set */
 static inline le_compact_t *
 place_take(le_block_class_t *k)
 {
-    le_arena_t *a;
     if (k->free != k->free_base)
         return *--k->free;
-    a = k->cut;
-    if ((a == NULL || a->cut == a->n) && (a = arena_new(k)) == NULL)
-        return NULL;
-    return (le_compact_t *)(a->blocks + a->cut++ * k->stride);
+    return place_take_more(k);
+}
+
+/* block c's place, of arena a, free: on its arena's stack, the arena on
+   its class's list where it had none free */
+static inline void
+place_give(le_arena_t *a, le_compact_t *c)
+{
+    le_block_class_t *k = a->cls;
+    if (a == k->cur) {
+        *k->free++ = c;
+        return;
+    }
+    if (a->free == a->free_base) {
+        a->partial = k->partial;
+        k->partial = a;
+    }
+    *a->free++ = c;
 }
 
 DEFINEFN le_compact_t *
@@ -304,19 +384,19 @@ le_arena_block(le_block_class_t *k)
 DEFINEFN void
 le_arena_release(le_compact_t *c)
 {
-    le_arena_t *a = ARENA_OF(c);
-    if (a->twins != NULL && bit_get(a->live, block_index(a, c))) {
+    le_arena_t *a = arena_at(c);
+    if (a->twins != NULL && bit_get(a, block_index(a, c), LIVE)) {
         /* its place waits for its real object */
-        bit_put(a->gone, block_index(a, c), true);
+        bits_on(a, block_index(a, c), GONE);
         return;
     }
-    *a->cls->free++ = c;
+    place_give(a, c);
 }
 
 DEFINEFN uintptr_t
 le_twin_of(le_compact_t *c, size_t presize)
 {
-    le_arena_t *a = ARENA_OF(c);
+    le_arena_t *a = arena_at(c);
     if (a->twins == NULL)
         return 0;
     return (uintptr_t)(a->twins + block_index(a, c) * a->cls->tsize + presize);
@@ -346,7 +426,7 @@ static int handover_nouter = 0;
 DEFINEFN bool
 le_twin_arm(le_compact_t *c, size_t size)
 {
-    le_arena_t *a = ARENA_OF(c);
+    le_arena_t *a = arena_at(c);
     if (!le_twins_on || a->twins == NULL || size == 0)
         return false;
     extra_assert(size <= a->cls->tsize);
@@ -389,12 +469,13 @@ le_twin_handed(void *p)
 DEFINEVAR long le_twins_live = 0;
 #endif
 
-/* twin i of arena a holds an object now: its pages hold one more */
+/* twin i of arena a holds an object now, its place's bits 'bits' (LIVE,
+   and GONE where its block side is unused): its pages hold one more */
 static void
-twin_held(le_arena_t *a, size_t i)
+twin_held(le_arena_t *a, size_t i, unsigned bits)
 {
     size_t t = a->cls->tsize, p;
-    bit_put(a->live, i, true);
+    bits_on(a, i, bits);
     for (p = i * t / PAGE; p <= (i * t + t - 1) / PAGE; p++) a->pages[p]++;
 #if ALL_CHECKS
     le_twins_live++;
@@ -451,7 +532,8 @@ twin_freed(le_arena_t *a, size_t i)
 #if ALL_CHECKS
     le_twins_live--;
 #endif
-    bit_put(a->live, i, false);
+    bool gone = bit_get(a, i, GONE);
+    bits_off(a, i, LIVE | GONE);
     for (p = i * t / PAGE; p <= (i * t + t - 1) / PAGE; p++)
         if (--a->pages[p] == 0) {
             a->pages[p] = PAGE_QUEUED;
@@ -459,10 +541,8 @@ twin_freed(le_arena_t *a, size_t i)
             if (nqueued == GIVE_BACK_BATCH)
                 queued_give_back();
         }
-    if (bit_get(a->gone, i)) {
-        bit_put(a->gone, i, false);
-        *a->cls->free++ = (le_compact_t *)(a->blocks + i * a->cls->stride);
-    }
+    if (gone)
+        place_give(a, block_at(a, i));
 }
 
 /* the arena whose twins hold p, else NULL */
@@ -470,13 +550,16 @@ static inline le_arena_t *
 twin_arena(void *p)
 {
     le_arena_t *a = arena_at(p);
-    return a != NULL && (char *)p >= a->twins ? a : NULL;
+    return a != NULL && (uintptr_t)p - (uintptr_t)a->twins <
+                            a->cls->n * a->cls->tsize
+               ? a
+               : NULL;
 }
 
 static inline size_t
 twin_index(le_arena_t *a, void *p)
 {
-    return (uint32_t)((char *)p - a->twins) / (uint32_t)a->cls->tsize;
+    return index_of((char *)p - a->twins, a->cls->tsize_recip);
 }
 
 DEFINEFN le_compact_t *
@@ -484,14 +567,14 @@ le_twin_block(void *twin, size_t bsize, size_t tsize)
 {
     le_arena_t *a = twin_arena(twin);
     size_t i;
-    if (a == NULL || a->cls->stride < bsize || a->cls->tsize < tsize ||
-        (size_t)((char *)twin - a->twins) % a->cls->tsize != 0)
+    if (a == NULL || a->cls->stride < bsize || a->cls->tsize < tsize)
         return NULL;
     i = twin_index(a, twin);
-    if (!bit_get(a->live, i) || !bit_get(a->gone, i))
+    if ((char *)twin != a->twins + i * a->cls->tsize || !bit_get(a, i, LIVE) ||
+        !bit_get(a, i, GONE))
         return NULL;
-    bit_put(a->gone, i, false);
-    return (le_compact_t *)(a->blocks + i * a->cls->stride);
+    bits_off(a, i, GONE);
+    return block_at(a, i);
 }
 
 /* memory for a small allocation of 'size' bytes, in the twin of a free
@@ -509,10 +592,9 @@ small_malloc(size_t size)
         return NULL;
     if ((c = place_take(k)) == NULL)
         return NULL;
-    a = ARENA_OF(c);
+    a = k->cur;
     i = block_index(a, c);
-    bit_put(a->gone, i, true);
-    twin_held(a, i);
+    twin_held(a, i, LIVE | GONE);
     return a->twins + i * tsize;
 }
 
@@ -550,8 +632,7 @@ le_place_block(uintptr_t p)
     if (a == NULL)
         return NULL;
     i = twin_index(a, (void *)p);
-    return i < a->cut ? (le_compact_t *)(a->blocks + i * a->cls->stride)
-                      : NULL;
+    return i < a->cut ? block_at(a, i) : NULL;
 }
 
 /* The twin's size is what tp_alloc or _PyObject_GC_New asks for the
@@ -564,7 +645,7 @@ arenas_malloc(void *ctx, size_t size)
     if (size == handover.size && !handover.taken) {
         le_arena_t *a = handover.arena;
         handover.taken = true;
-        twin_held(a, handover.index);
+        twin_held(a, handover.index, LIVE);
         return a->twins + handover.index * a->cls->tsize;
     }
     if (size <= SMALL_MAX && in_main_interp() &&

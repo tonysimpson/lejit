@@ -337,9 +337,7 @@ c_stack_give(code_t *code)
     return code;
 }
 
-DEFINEVAR code_t *le_gen_seg_start_code, *le_gen_seg_resume_code,
-    *le_gen_seg_exit_code;
-DEFINEVAR code_t *le_gen_seg_yield_codes[LE_RETURN_CONTEXTS];
+DEFINEVAR code_t *le_gen_seg_start_code, *le_gen_seg_exit_code;
 DEFINEVAR code_t *le_gen_seg_start, *le_gen_seg_running, *le_gen_seg_finished;
 DEFINEVAR PyObject *(*le_gen_seg_spill_c)(le_gen_seg_t *seg);
 DEFINEVAR PyObject *(*le_gen_seg_throw_c)(le_gen_seg_t *seg);
@@ -358,33 +356,25 @@ slot_of_return(PsycoObject *po, code_t *code, int k)
     return code;
 }
 
-/* the switch to the segment in R11, the value sent in RAX, from the
-   stepping code's call on the thread's stack (RSP at its return address,
-   its frame base above it, which goes to the top of the segment, above
-   the body's return address: segments.c:le_gen_seg_begin; the callee's
-   slot four words above, which is tagged to say the callee's frame is on
-   the segment: psyco_next_stack_frame). The body's C calls and the calls
-   it makes run below the stepping code's (iencoding.h:LE_SWITCHES_C).
-   The body is resumed in context 'k' (segments.h): at its call address,
-   or through slot k of the record after it; its call address is then
-   le_gen_seg_running. Changes R10, R11 and RCX. */
+/* The switch to the segment in R11, the value sent in RAX, from a glue
+   entered as the stepping code's call (RSP at its return address, the
+   callee's slot four words above), as x64/iencoding.c:
+   psyco_gen_seg_resume makes it where it is compiled: the body resumed in
+   context 'k' (segments.h), at its call address, or through slot k of the
+   record after it, with its stack pointer. Changes R10, R11 and RCX. */
 static code_t *
 seg_switch_in(PsycoObject *po, code_t *code, int k)
 {
-    MOV_R_O(REG_X64_RCX, REG_X64_R11, SEG(call));
     MOV_O_R(REG_X64_R11, SEG(consumer_sp), REG_X64_RSP);
-    MOV_R_O(REG_X64_R10, REG_X64_RSP, sizeof(long));
-    MOV_O_R(REG_X64_R11, LE_GEN_SEG_BASE_AT, REG_X64_R10);
-    MOV_R_O(REG_X64_R10, REG_X64_R11, SEG(body_slot));
-    ADD_R_I8(REG_X64_R10, 2);
-    MOV_O_R(REG_X64_RSP, 4 * sizeof(long), REG_X64_R10);
     MOV_R_R(REG_X64_R10, REG_X64_RSP);
     AND_R_I8(REG_X64_R10, -16);
     MOV_FS_R(le_seg_c_sp_at, REG_X64_R10);
-    MOV_R_O(REG_X64_RSP, REG_X64_R11, SEG(sp));
-    MOV_R_R(REG_X64_R10, REG_X64_RCX);
+    MOV_R_O(REG_X64_R10, REG_X64_R11, SEG(body_slot));
+    MOV_O_R(REG_X64_RSP, 4 * sizeof(long), REG_X64_R10);
+    MOV_R_O(REG_X64_R10, REG_X64_R11, SEG(call));
     MOV_R_I(REG_X64_RCX, (long)le_gen_seg_running);
     MOV_O_R(REG_X64_R11, SEG(call), REG_X64_RCX);
+    MOV_R_O(REG_X64_RSP, REG_X64_R11, SEG(sp));
     if (k > 0) {
         /* as a return through a slot: the call address stays in R10 */
         code = slot_of_return(po, code, k);
@@ -537,14 +527,9 @@ write_gen_seg_glue(PsycoObject *po)
 
     /* on to the body's entry, in the top word */
     le_gen_seg_start = code;
+    MOV_R_O(REG_X64_RSP, REG_X64_R11, SEG(sp));
     MOV_R_O(REG_X64_R10, REG_X64_RSP, 6 * sizeof(long));
     JMP_R(REG_X64_R10);
-
-    /* the arguments are above the frame base */
-    le_gen_seg_resume_code = code;
-    MOV_R_O(REG_X64_R11, REG_X64_RSP, 2 * sizeof(long));
-    MOV_R_O(REG_X64_RAX, REG_X64_RSP, 3 * sizeof(long));
-    code = seg_switch_in(po, code, 0);
 
     /* from C, to store its words (segments.c:le_gen_seg_spill), or to
        raise the exception set (le_gen_seg_throw) */
@@ -568,25 +553,6 @@ write_gen_seg_glue(PsycoObject *po)
     MOV_R_R(REG_X64_R11, REG_X64_RAX);
     MOV_R_O(REG_X64_RAX, REG_X64_RSP, 3 * sizeof(long));
     code = seg_switch_in(po, code, 0);
-
-    /* the yield has stored where it goes on and its stack pointer in the
-       header, in R10 (x64/iencoding.c:psyco_gen_seg_yield) */
-    for (k = 0; k < LE_RETURN_CONTEXTS; k++) {
-        le_gen_seg_yield_codes[k] = code;
-#if ALL_CHECKS
-        /* the header of the segment it is on */
-        PUSH_R(REG_X64_R10);
-        code = seg_here(po, code);
-        POP_R(REG_X64_R11);
-        CMP_R_R(REG_X64_R11, REG_X64_R10);
-        MOV_R_R(REG_X64_R10, REG_X64_R11);
-        BEGIN_SHORT_COND_JUMP(0, CC_E);
-        WRITE_1(0x0F); /* ud2 */
-        WRITE_1(0x0B);
-        END_SHORT_JUMP(0);
-#endif
-        code = seg_switch_out(po, code, k);
-    }
     END_CODE
     BEGIN_CODE
     /* the body's return address: an end returns an object here, or an
