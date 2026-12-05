@@ -1,11 +1,13 @@
 /*
  * The compact heap: instances kept out of CPython's object layout
- * (compact.h), after Armin Rigo's compact objects in Psyco 1.5. Blocks,
- * item arrays and set tables come from CPython's own allocator
- * (PyMem_Malloc: pymalloc, with large ones from the C library), and every
- * one is freed by LeJIT. They are not objects, so they are taken from
- * the memory domain, not the object one: hooks on that one count and
- * place objects (testing.c, idslots.c).
+ * (compact.h), after Armin Rigo's compact objects in Psyco 1.5. Blocks
+ * come from LeJIT's own arenas (arenas.c), each with a twin, where its
+ * real object is made, so that id() is the same before and after. Item
+ * arrays and set tables come from CPython's own allocator (PyMem_Malloc:
+ * pymalloc, with large ones from the C library), and every one is freed by
+ * LeJIT. They are not objects, so they are taken from the memory domain,
+ * not the object one: hooks on that one count and place objects
+ * (testing.c, arenas.c).
  *
  * Only compiled code and LeJIT's own C hold compact instances, and each
  * holder counts its reference in the block's count (compact.h), as an
@@ -21,7 +23,9 @@
 #include "Objects/ptypeobject.h"
 #include "segments.h"
 #include "Python/frames.h"
-#include "idslots.h"
+#include "arenas.h"
+#include "Python/pyruntime.h"
+#include "mechanisms/store_gc.h"
 #include "realsites.h"
 #include <sys/mman.h>
 
@@ -37,34 +41,18 @@ _Static_assert(offsetof(le_block_list_t, blocks) == 0,
 /* the list's entry for a block freed or made real */
 #define HOLE NULL
 
-/* Blocks freed, kept for LeBlock_New by size in words, as CPython's
-   own free lists keep objects: the next block made is the one freed last,
-   still in cache. */
-#define FREE_SIZES LE_FREE_SIZES
-DEFINEVAR le_compact_t *le_compact_free_blocks[FREE_SIZES];
 #if ALL_CHECKS
 /* the word every freed block holds in its slots, and its head: untagged,
    and neither a layout nor an object. Checked builds reuse no block: each
    one freed is kept, poisoned, so that a late use is caught, and given
-   back to CPython's allocator at gc.collect() or once many are kept, its
-   poison checked first (quarantine). */
+   back to its arena at gc.collect() or once many are kept, its poison
+   checked first (quarantine). */
 #define POISON ((uintptr_t)0xDEADDEADDEADDEA0)
 static void
 quarantine(le_compact_t *c, size_t size);
 static void
 quarantine_drain(void);
 #endif
-
-/* memory of CPython's allocator for a block of 'size' words,
-   aligned to 16 bytes (pymalloc's size classes are 16 bytes apart from
-   3.8, 8 before: a size rounded to 16 keeps every block of its pool so
-   aligned); NULL where there is none */
-static inline le_compact_t *
-block_alloc(size_t size)
-{
-    return (le_compact_t *)PyMem_Malloc((size * sizeof(uintptr_t) + 15) &
-                                        ~(size_t)15);
-}
 
 /* Arrays of fewer than FREE_WORDS words (list items, set tables and
    owners) freed, kept for reuse by size, chained through their first
@@ -105,18 +93,12 @@ array_give(void *p, size_t n)
         PyMem_Free(p);
 }
 
-/* the blocks and arrays kept for reuse given back to CPython's allocator,
-   as CPython empties its own free lists at a full collection */
+/* the arrays kept for reuse given back to CPython's allocator, as
+   CPython empties its own free lists at a full collection */
 static void
 free_lists_release(void)
 {
     size_t i;
-    for (i = 0; i < FREE_SIZES; i++)
-        while (le_compact_free_blocks[i] != NULL) {
-            le_compact_t *c = le_compact_free_blocks[i];
-            le_compact_free_blocks[i] = (le_compact_t *)c->meta;
-            PyMem_Free(c);
-        }
     for (i = 0; i < FREE_WORDS; i++)
         while (free_arrays[i] != NULL) {
             void *p = free_arrays[i];
@@ -687,7 +669,7 @@ done:
 static size_t
 block_size(le_layout_t *l)
 {
-    return 2 + (size_t)(l->nslots + l->reserved);
+    return 2 + (size_t)l->nslots;
 }
 
 /* at the first block made: the finder's clock started */
@@ -755,20 +737,20 @@ layout_alloc(void)
    a compact dict's keys; 'widened' counts the times one widened from a
    set format, 'bailed' is set past LE_WIDENINGS_MAX. Kept for good, as
    layouts are. */
-typedef struct le_class_s {
+typedef struct le_formats_s {
     PyTypeObject *tp;
     PyObject *keys;
     unsigned char formats[LE_LAYOUT_SLOTS_MAX];
     int widened;
     bool bailed;
-} le_class_t;
-static le_class_t **classes = NULL;
+} le_formats_t;
+static le_formats_t **classes = NULL;
 static size_t nclasses = 0;
 
 /* whether tp's layouts have a class: not tuples, lists and sets (a
    tuple never changes, and lists and sets widen their own items) */
 static bool
-has_class(PyTypeObject *tp)
+has_formats(PyTypeObject *tp)
 {
     return tp != &PyTuple_Type && tp != &PyList_Type && tp != &PySet_Type &&
            tp != &PyFrozenSet_Type;
@@ -776,11 +758,11 @@ has_class(PyTypeObject *tp)
 
 /* the class of layouts of tp and keys, made where 'make'; NULL where
    there is none, or with no memory to make it */
-static le_class_t *
-class_of(PyTypeObject *tp, PyObject *keys, bool make)
+static le_formats_t *
+formats_of(PyTypeObject *tp, PyObject *keys, bool make)
 {
     size_t i;
-    le_class_t *k, **more;
+    le_formats_t *k, **more;
     for (i = 0; i < nclasses; i++)
         if (classes[i]->tp == tp && classes[i]->keys == keys)
             return classes[i];
@@ -809,10 +791,10 @@ static bool
 layout_behind(le_layout_t *l)
 {
     Py_ssize_t s;
-    if (l->cls == NULL)
+    if (l->formats == NULL)
         return false;
     for (s = 0; s < l->nslots; s++)
-        if (LE_SLOT_SET(l, s) && l->kinds[s] != l->cls->formats[s])
+        if (LE_SLOT_SET(l, s) && l->kinds[s] != l->formats->formats[s])
             return true;
     return false;
 }
@@ -821,7 +803,7 @@ layout_behind(le_layout_t *l)
    that is behind it then is deprecated. Past LE_WIDENINGS_MAX widenings
    every set format is any object, and stays so. */
 static void
-class_widen(le_class_t *k, Py_ssize_t n, const unsigned char *kinds)
+formats_widen(le_formats_t *k, Py_ssize_t n, const unsigned char *kinds)
 {
     Py_ssize_t s;
     size_t i;
@@ -848,15 +830,15 @@ class_widen(le_class_t *k, Py_ssize_t n, const unsigned char *kinds)
                 k->formats[s] = LE_SLOT_OBJECT;
     }
     for (i = 0; i < nlayouts; i++)
-        if (layouts[i]->cls == k && !layouts[i]->deprecated)
+        if (layouts[i]->formats == k && !layouts[i]->deprecated)
             layouts[i]->deprecated = layout_behind(layouts[i]);
 }
 
 DEFINEFN int
 le_class_format(PyTypeObject *tp, PyObject *keys, Py_ssize_t s)
 {
-    le_class_t *k = class_of(tp, keys, false);
-    if (k == NULL || !has_class(tp))
+    le_formats_t *k = formats_of(tp, keys, false);
+    if (k == NULL || !has_formats(tp))
         return LE_SLOT_UNSET;
     if (k->bailed)
         return LE_SLOT_OBJECT;
@@ -865,30 +847,27 @@ le_class_format(PyTypeObject *tp, PyObject *keys, Py_ssize_t s)
 
 static le_layout_t *
 layout_of(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
-          const unsigned char *kinds, uintptr_t reserved, PyObject *keys)
+          const unsigned char *kinds, PyObject *keys)
 {
     size_t i;
     Py_ssize_t s;
     le_layout_t *l, **more;
-    le_class_t *k = NULL;
-    int32_t id_taken = 0;
-    if (has_class(tp)) {
-        k = class_of(tp, keys, true);
+    le_formats_t *k = NULL;
+    if (has_formats(tp)) {
+        k = formats_of(tp, keys, true);
         if (k == NULL) {
             PyErr_NoMemory();
             return NULL;
         }
-        class_widen(k, nslots, kinds);
+        formats_widen(k, nslots, kinds);
     }
     for (i = 0; i < nlayouts; i++) {
         l = layouts[i];
         if (l->tp != tp)
             continue;
-        if (l->nslots == nslots && l->order == order &&
-            l->reserved == reserved && l->keys == keys && l->ops == NULL &&
-            memcmp(l->kinds, kinds, nslots) == 0)
+        if (l->nslots == nslots && l->order == order && l->keys == keys &&
+            l->ops == NULL && memcmp(l->kinds, kinds, nslots) == 0)
             return l;
-        id_taken |= l->id_taken;
     }
     more = realloc(layouts, (nlayouts + 1) * sizeof(*layouts));
     if (more == NULL) {
@@ -904,8 +883,7 @@ layout_of(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
     l->tp = tp;
     l->nslots = nslots;
     l->order = order;
-    l->reserved = reserved;
-    l->id_taken = id_taken;
+    l->cls = NULL;
     l->storage = storage_of(tp);
     memset(l->kinds, LE_SLOT_UNSET, sizeof(l->kinds));
     memcpy(l->kinds, kinds, nslots);
@@ -923,14 +901,13 @@ layout_of(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
                   (l->storage->var == LE_VAR_ITEMS &&
                    (LE_LIST_KIND(l) == LE_LIST_OBJECT ||
                     LE_LIST_REPEATED(LE_LIST_KIND(l)) == LE_SLOT_OBJECT));
-    l->raw = l->storage->var == LE_VAR_NONE && !reserved && nslots > 0 &&
-                     !l->objects
+    l->raw = l->storage->var == LE_VAR_NONE && nslots > 0 && !l->objects
                  ? 2 + (uintptr_t)nslots
                  : 0;
     memset(l->next, 0, sizeof(l->next));
     l->ops = NULL;
     l->keys = keys;
-    l->cls = k;
+    l->formats = k;
     l->deprecated = layout_behind(l);
     layouts[nlayouts++] = l;
     return l;
@@ -950,14 +927,14 @@ DEFINEFN le_layout_t *
 le_layout(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
           const unsigned char *kinds)
 {
-    return layout_of(tp, nslots, order, kinds, 0, NULL);
+    return layout_of(tp, nslots, order, kinds, NULL);
 }
 
 DEFINEFN le_layout_t *
 le_layout_dict(PyObject *keys, uintptr_t made, const unsigned char *kinds,
                Py_ssize_t room)
 {
-    return layout_of(&PyDict_Type, room, made, kinds, 0, keys);
+    return layout_of(&PyDict_Type, room, made, kinds, keys);
 }
 
 /* the order of a block of layout l once its unset slot s is set, last */
@@ -995,7 +972,7 @@ le_layout_store(le_layout_t *l, Py_ssize_t s, int kind)
         order = order_after(l, s);
     memcpy(kinds, l->kinds, sizeof(kinds));
     kinds[s] = (unsigned char)kind;
-    next = layout_of(l->tp, l->nslots, order, kinds, l->reserved, l->keys);
+    next = layout_of(l->tp, l->nslots, order, kinds, l->keys);
     if (next != NULL)
         l->next[s][kind] = (uint32_t)(uintptr_t)next;
     return next;
@@ -1011,8 +988,8 @@ le_layout_current(le_layout_t *l)
     memcpy(kinds, l->kinds, sizeof(kinds));
     for (s = 0; s < l->nslots; s++)
         if (LE_SLOT_SET(l, s))
-            kinds[s] = l->cls->formats[s];
-    return layout_of(l->tp, l->nslots, l->order, kinds, l->reserved, l->keys);
+            kinds[s] = l->formats->formats[s];
+    return layout_of(l->tp, l->nslots, l->order, kinds, l->keys);
 }
 
 static PyObject *
@@ -1061,12 +1038,6 @@ le_block_move(le_compact_t *c, le_layout_t *to)
     return 0;
 }
 
-DEFINEFN le_layout_t *
-le_layout_reserved(le_layout_t *l)
-{
-    return layout_of(l->tp, l->nslots, l->order, l->kinds, 1, l->keys);
-}
-
 /* the types of the layouts with ops (le_compact_type_own) */
 #define OWN_TYPES_MAX 4
 static PyTypeObject *own_types[OWN_TYPES_MAX];
@@ -1100,7 +1071,7 @@ le_layout_words(PyTypeObject *tp, Py_ssize_t nwords, const le_block_ops_t *ops)
         }
         own_types[i] = tp;
     }
-    l = layout_of(tp, 0, 0, none, 0, NULL);
+    l = layout_of(tp, 0, 0, none, NULL);
     if (l == NULL)
         return NULL;
     /* a layout of no slots, given its words: none is ever unset or stored */
@@ -1110,25 +1081,43 @@ le_layout_words(PyTypeObject *tp, Py_ssize_t nwords, const le_block_ops_t *ops)
     return l;
 }
 
+/* The size of the twin of a block of layout l, what the allocation of its
+   real object asks PyObject_Malloc for, and in *presize how far into it
+   the object starts; 0 for none. An instance is made by tp_alloc; the
+   rest as CPython makes them, or, where that takes one from a free list,
+   by _PyObject_GC_New or _PyObject_GC_NewVar (twin_move). A block laid out
+   by its own code (a generator's) has none, nor an empty tuple, which
+   CPython has one of. */
+static size_t
+layout_twin(le_layout_t *l, size_t *presize)
+{
+    *presize = 0;
+    if (!le_twins_on || l->ops != NULL)
+        return 0;
+    if (l->storage == &instance_storage)
+        return le_instance_alloc_size(l->tp, presize);
+    if (l->storage == &tuple_storage)
+        return l->nslots > 0 ? le_gc_alloc_size(l->tp, l->nslots, presize) : 0;
+    return le_gc_alloc_size(l->tp, 0, presize);
+}
+
+DEFINEFN le_block_class_t *
+le_layout_class(le_layout_t *l)
+{
+    size_t presize, twin;
+    if (l->cls != NULL)
+        return l->cls;
+    twin = layout_twin(l, &presize);
+    l->cls = le_block_class(block_size(l) * sizeof(uintptr_t), twin, presize);
+    return l->cls;
+}
+
 DEFINEFN uintptr_t
 le_compact_address(le_compact_t *c)
 {
-    le_layout_t *l;
-    size_t i;
     if (c->head & LE_COMPACT_TAG)
         return LE_COMPACT_POINTER(c->head);
-    l = (le_layout_t *)LE_COMPACT_POINTER(c->head);
-    if (l->reserved) {
-        if (c->slots[l->nslots] == 0)
-            c->slots[l->nslots] = (uintptr_t)le_slot_reserve(l->tp);
-        return c->slots[l->nslots];
-    }
-    /* the class's blocks made from now on keep a word for it */
-    if (l->storage == &instance_storage)
-        for (i = 0; i < nlayouts; i++)
-            if (layouts[i]->tp == l->tp)
-                layouts[i]->id_taken = 1;
-    return 0;
+    return le_twin_of(c);
 }
 
 static void
@@ -1200,12 +1189,9 @@ LeBlock_New(le_layout_t *layout)
         heap_init();
     if (listed.nblocks == listed.limit && list_limit() < 0)
         return NULL;
-    if (size < FREE_SIZES && (c = le_compact_free_blocks[size]) != NULL)
-        le_compact_free_blocks[size] = (le_compact_t *)c->meta;
-    else if ((c = block_alloc(size)) == NULL) {
-        PyErr_NoMemory();
+    if (le_layout_class(layout) == NULL ||
+        (c = le_arena_block(layout->cls)) == NULL)
         return NULL;
-    }
     memset(c->slots, 0, (size - 2) * sizeof(uintptr_t));
     c->head =
         (uintptr_t)layout | ((uintptr_t)listed.nblocks << LE_INDEX_SHIFT);
@@ -1237,6 +1223,60 @@ struct le_fill_s {
     Py_ssize_t n, cap;
 };
 
+/* Face r, just made, moved into block c's twin: a new object there, of
+   the same size, given r's fields, and r freed, tracked by the collector
+   where r was; r itself where there is no memory for the new one */
+static PyObject *
+twin_move(le_compact_t *c, PyObject *r)
+{
+    PyTypeObject *tp = Py_TYPE(r);
+    bool tracked = LE_GC_IS_TRACKED(r);
+    size_t head = tp->tp_itemsize ? sizeof(PyVarObject) : sizeof(PyObject);
+    size_t size =
+        (size_t)_PyObject_VAR_SIZE(tp, tp->tp_itemsize ? Py_SIZE(r) : 0);
+    PyObject *t;
+    size_t presize, twin = layout_twin(LAYOUT_OF(c), &presize);
+    if (tracked)
+        PyObject_GC_UnTrack(r);
+    le_twin_arm(c, twin);
+    t = tp->tp_itemsize ? (PyObject *)_PyObject_GC_NewVar(tp, Py_SIZE(r))
+                        : _PyObject_GC_New(tp);
+    if (!le_twin_disarm()) {
+        /* not given the twin: no memory, or not of the twin's size */
+        extra_assert(t == NULL);
+        if (t != NULL)
+            PyObject_GC_Del(t);
+        PyErr_Clear();
+        if (tracked)
+            PyObject_GC_Track(r);
+        return r;
+    }
+    memcpy((char *)t + head, (char *)r + head, size - head);
+    if (tracked)
+        PyObject_GC_Track(t);
+    PyObject_GC_Del(r);
+    return t;
+}
+
+/* The face of block c, of layout l, made in its twin, where it has one
+   (arenas.h): CPython's own allocation is given the twin, or, where
+   CPython takes the object from a free list, it is moved there */
+static PyObject *
+face_at_twin(le_compact_t *c, le_layout_t *l)
+{
+    PyObject *r;
+    size_t presize;
+    if (!le_twin_arm(c, layout_twin(l, &presize)))
+        return l->storage->face(c, l);
+    r = l->storage->face(c, l);
+    if (le_twin_disarm() || r == NULL) {
+        extra_assert(r == NULL || (uintptr_t)r == le_twin_of(c));
+        return r;
+    }
+    extra_assert(l->storage->movable);
+    return l->storage->movable ? twin_move(c, r) : r;
+}
+
 /* the real object of block c, made if it isn't yet, borrowed; NULL with
    an exception */
 static PyObject *
@@ -1267,8 +1307,7 @@ real_of(le_compact_t *c, le_fill_t *f)
         f->cap = more;
     }
     layout = (le_layout_t *)LE_COMPACT_POINTER(c->head);
-    r = layout->ops != NULL ? layout->ops->real(c)
-                            : layout->storage->face(c, layout);
+    r = layout->ops != NULL ? layout->ops->real(c) : face_at_twin(c, layout);
     if (r == NULL)
         return NULL;
     list_leave(c);
@@ -1512,8 +1551,7 @@ early_ref(PyObject *o)
 }
 
 /* block c, not made real, of 'size' words, its count zero and what it
-   held let go: off the list, and kept for reuse, or back to CPython's
-   allocator where it is too big to keep */
+   held let go: off the list, and back to its arena */
 static inline void
 block_release(le_compact_t *c, size_t size)
 {
@@ -1521,12 +1559,8 @@ block_release(le_compact_t *c, size_t size)
 #if ALL_CHECKS
     quarantine(c, size);
 #else
-    if (size >= FREE_SIZES) {
-        PyMem_Free(c);
-        return;
-    }
-    c->meta = (uintptr_t)le_compact_free_blocks[size];
-    le_compact_free_blocks[size] = c;
+    (void)size;
+    le_arena_release(c);
 #endif
 }
 
@@ -1538,14 +1572,14 @@ le_compact_release(le_compact_t *c)
     block_release(c, block_size(LAYOUT_OF(c)));
 }
 
-/* block c, made real, at count zero: back to CPython's allocator */
+/* block c, made real, at count zero: back to its arena */
 static inline void
 real_block_release(le_compact_t *c)
 {
 #if ALL_CHECKS
     quarantine(c, 2);
 #else
-    PyMem_Free(c);
+    le_arena_release(c);
 #endif
 }
 
@@ -1669,8 +1703,6 @@ free_block(le_compact_t *c)
             continue;
         }
         var_release(b, l);
-        if (l->reserved && b->slots[l->nslots] != 0)
-            early_ref((PyObject *)b->slots[l->nslots]);
         block_release(b, block_size(l));
     next:
         if (n == 0)
@@ -1704,7 +1736,7 @@ static void __attribute__((noinline))
 free_holding(le_compact_t *c, le_layout_t *l)
 {
     size_t i, base = early_nrefs;
-    if (l->ops == NULL && l->refs == 0 && !l->var_refs && !l->reserved) {
+    if (l->ops == NULL && l->refs == 0 && !l->var_refs) {
         /* holding only its variable part's arrays (a list of raw items) */
         LE_VERIFY(le_verify_free(c, "free"));
         var_release(c, l);
@@ -2129,6 +2161,7 @@ list_check(le_compact_t *c, le_layout_t *l, const char *op);
 #endif
 
 static const le_storage_t list_storage = {
+    .movable = true,
     .backwards = true,
     .var = LE_VAR_ITEMS,
     .face = list_face,
@@ -2510,6 +2543,7 @@ tuple_done(PyObject *face)
 #endif
 
 static const le_storage_t tuple_storage = {
+    .movable = true,
     .slots = true,
     .backwards = true,
     .face = tuple_face,
@@ -2519,18 +2553,11 @@ static const le_storage_t tuple_storage = {
 #endif
 };
 
-/* an instance made at its address where one is reserved, the
-   placeholder's reference taken */
 static PyObject *
 instance_face(le_compact_t *c, le_layout_t *l)
 {
-    PyObject *reserved;
-    if (!l->reserved)
-        return psyco_object_new_checked(l->tp);
-    reserved = (PyObject *)c->slots[l->nslots];
-    c->slots[l->nslots] = 0;
-    return reserved != NULL ? le_slot_made_at(l->tp, reserved)
-                            : psyco_object_new_checked(l->tp);
+    (void)c;
+    return psyco_object_new_checked(l->tp);
 }
 
 static const le_storage_t instance_storage = {
@@ -2567,6 +2594,7 @@ compact_dict_fill(le_compact_t *c, le_layout_t *l, PyObject *face,
 }
 
 static const le_storage_t dict_storage = {
+    .movable = true,
     .slots = true,
     .face = compact_dict_face,
     .fill = compact_dict_fill,
@@ -3091,7 +3119,7 @@ quarantine_drain(void)
                 fail("reuse", c, NULL,
                      "word %lu of a freed block was written: %#lx",
                      (unsigned long)i, (unsigned long)((uintptr_t *)c)[i]);
-        PyMem_Free(c);
+        le_arena_release(c);
     }
     nkept = 0;
 }
@@ -3158,10 +3186,9 @@ describe(const char *what, le_compact_t *c)
     else if (is_layout(a)) {
         le_layout_t *l = (le_layout_t *)a;
         Py_ssize_t s;
-        fprintf(stderr, "    layout %p: %s, %ld slots%s%s:", (void *)l,
+        fprintf(stderr, "    layout %p: %s, %ld slots%s:", (void *)l,
                 l->tp->tp_name, (long)l->nslots,
-                l->ops != NULL ? ", its own words" : "",
-                l->reserved ? ", reserved" : "");
+                l->ops != NULL ? ", its own words" : "");
         for (s = 0; s < l->nslots && l->ops == NULL; s++)
             fprintf(stderr, " %s=%#lx", kind_names[l->kinds[s]],
                     (unsigned long)c->slots[s]);
@@ -3330,10 +3357,6 @@ le_verify_block(le_compact_t *c, const char *op)
     nruns = block_runs(c, l, run);
     for (k = 0; k < nruns; k++)
         for (i = 0; i < run[k].n; i++) check_part(c, &run[k], i, op);
-    if (l->reserved && c->slots[l->nslots] != 0 &&
-        !is_object((PyObject *)c->slots[l->nslots]))
-        fail(op, c, NULL, "its reserved word holds %#lx",
-             (unsigned long)c->slots[l->nslots]);
 }
 
 DEFINEFN void

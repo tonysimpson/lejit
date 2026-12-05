@@ -141,6 +141,22 @@ def bailed(n):
     return out
 
 
+def nan_signs(n):
+    """NaNs of both signs kept in float slots of blocks made in a loop keep
+    their sign, as constants keep their identity"""
+    import math
+    nan = float('nan')
+    head = None
+    for i in range(n):
+        head = Pair(nan * (1.0 if i % 2 else -1.0), 0.25, head)
+    out = []
+    node = head
+    while node is not None:
+        out.append((math.copysign(1.0, node.a), node.b is head.b))
+        node = node.next
+    return out
+
+
 CASES = [
     ('int_then_str', "[(10,), (30,)]", {}),
     ('stored_after', "[(12,)]", {}),
@@ -148,4 +164,5 @@ CASES = [
     ('flags', "[(9,)]", {}),
     ('none_then_link', "[(6,)]", {}),
     ('bailed', "[(25,)]", {}),
+    ('nan_signs', "[(6,)]", {}),
 ]

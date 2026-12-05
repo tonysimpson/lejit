@@ -27,6 +27,7 @@
 
 #include "../Python/pycheader.h"
 #include "../psyco.h"
+#include "../Python/threadstate.h"
 
 /* everything before args, including finfo which is the last thing before args
  */
@@ -1566,6 +1567,16 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
                    sizeof(long)))                                          \
          : ((po->stack_depth - getstack(LOC_CONTINUATION->source)) +       \
             sizeof(long)))
+
+/* Before a call to C that can run Python: this machine frame's base (the
+   address of its return address) into the thread's current_frame
+   (Python/threadstate.h). Changes R10. */
+#define STORE_CURRENT_FRAME()                                         \
+    do {                                                              \
+        LEA_R_O(REG_TRANSIENT_1, REG_X64_RSP,                         \
+                (long)STACK_DEPTH_SINCE_CALL() - (long)sizeof(long)); \
+        MOV_FS_R(le_current_frame_at, REG_TRANSIENT_1);               \
+    } while (0)
 
 #define BEGIN_CALL(_num_args)                                            \
     do {                                                                 \

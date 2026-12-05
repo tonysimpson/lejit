@@ -1,6 +1,7 @@
 #include "ipyencoding.h"
 #include "../segments.h"
 #include "../compact.h"
+#include "../arenas.h"
 #include "../pycodegen.h"
 #include "../codemanager.h"
 /* LE_GC_UNTRACKED_TEST */
@@ -192,27 +193,29 @@ free_list_count_add(code_t *code, const le_free_list_t *fl, reg_t t, int by)
     return code;
 }
 
-/*   RG = [kept + size]; test RG, RG; jz SLOW
+/*   RG = [class's free]; test RG, RG; jz SLOW
      t = the list; rax = [t + count]; cmp [t + limit], rax; je SLOW
-     [kept + size] = [RG + meta]; [t + count] = rax + 1
+     [class's free] = [RG + meta]; [t + count] = rax + 1
      [[t + blocks] + 8 * rax] = RG; [RG + head] = layout | rax << index
      [RG + meta] = 1 (the count, the maker's); jmp DONE
    SLOW: (live XMM saved) call LeBlock_New(layout); RG = rax
    DONE: test RG, RG
    This is LeBlock_New's path for a block of a layout with no ops when
-   one of its size is kept. A block reused so holds what it held when it
-   was freed: the caller writes every word. Checked builds always call
+   one of its class is free (arenas.h). A block reused so holds what it held
+   when it was freed: the caller writes every word. Checked builds always call
    LeBlock_New, which checks the block it reuses. */
 DEFINEFN vinfo_t *
 psyco_compact_new(PsycoObject *po, le_layout_t *layout)
 {
-    size_t size = 2 + (size_t)(layout->nslots + layout->reserved);
-    bool inline_path = !ALL_CHECKS && size < LE_FREE_SIZES;
+    le_block_class_t *cls = le_layout_class(layout);
+    bool inline_path = !ALL_CHECKS && cls != NULL;
     char xmm_call = po->xmm_call;
     int xmm_live, xmm_area = 0;
     vinfo_t *v;
     reg_t rg, t = REG_TRANSIENT_1, kept = REG_TRANSIENT_2;
     code_t *empty = NULL, *full = NULL, *done = NULL;
+    if (cls == NULL)
+        PyErr_Clear(); /* no memory: LeBlock_New's call raises it */
     if (!is_respawning(po) && po->codelimit - po->code < 256)
         PsycoObject_EmergencyCodeRoom(po);
     BEGIN_CODE
@@ -227,7 +230,9 @@ psyco_compact_new(PsycoObject *po, le_layout_t *layout)
     NEED_FREE_REG(rg); /* callee-saved: the call keeps it */
     xmm_live = xmm_live_count(po);
     if (inline_path) {
-        MOV_R_I(kept, (long)&le_compact_free_blocks[size]);
+        _Static_assert(offsetof(le_block_class_t, free) == 0,
+                       "the class's free blocks are its first word");
+        MOV_R_I(kept, (long)&cls->free);
         MOV_R_A(rg, kept);
         TEST_R_R(rg, rg);
         code = short_jump(code, CC_E, &empty);
@@ -585,6 +590,7 @@ decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg,
         code = xmm_save_live(po, code, &xmm_area);
         po->xmm_call = XMM_CALL_KEPT;
     }
+    STORE_CURRENT_FRAME(); /* a finaliser may run */
 #if LE_HAS_DEALLOC_DEFERS_TO_TRASHCAN
     if (trash) {
         BEGIN_CALL(1);
@@ -655,6 +661,7 @@ block_decref_calling(code_t *code, PsycoObject *po, reg_t rg)
         code = xmm_save_live(po, code, &xmm_area);
         po->xmm_call = XMM_CALL_KEPT;
     }
+    STORE_CURRENT_FRAME(); /* a finaliser may run */
     BEGIN_CALL(1);
     CALL_SET_ARG_FROM_REG(rg, 0);
     END_CALL_I(le_block_dealloc);
@@ -799,7 +806,7 @@ site_slot(const site_consts_t *k, long value)
             MOV_R_IABS(rg, _la);                                          \
     } while (0)
 /* a call to the glue 'fn' from code that starts at 'start'; with XMM
-   values live, to its copy that keeps them */
+   values live, to its copy that keeps them. Each glue can run Python. */
 #define CALL_GLUE(fn, start)                                  \
     do {                                                      \
         code_t *_glue = (fn);                                 \
@@ -809,6 +816,7 @@ site_slot(const site_consts_t *k, long value)
             po->xmm_call = XMM_CALL_KEPT;                     \
         }                                                     \
         bool _switch = LE_SWITCHES_C(po);                     \
+        STORE_CURRENT_FRAME();                                \
         if (_switch)                                          \
             code = psyco_c_stack_enter(code, REG_X64_R11, 0); \
         if (LE_RIP_NEAR(start, _glue)) {                      \

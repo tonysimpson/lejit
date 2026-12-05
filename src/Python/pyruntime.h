@@ -139,6 +139,11 @@ le_int_free_list(void);
 extern void
 le_gil_calls(void **release, void **take);
 
+/* what _PyObject_GC_NewVar(tp, nitems) asks PyObject_Malloc for, and in
+ *presize how far into it the object starts */
+extern size_t
+le_gc_alloc_size(PyTypeObject *tp, Py_ssize_t nitems, size_t *presize);
+
 /* what tp_alloc(tp, 0) asks PyObject_Malloc for, for a GC type with no
    items, and in *presize how far into it the object starts */
 extern size_t

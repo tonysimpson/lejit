@@ -132,17 +132,12 @@ le_format_join(int a, int b)
    from 'next', by slot and format stored; 0 until first asked for); other
    blocks keep theirs.
 
-   'reserved' is 1 where
-   id() took the instance's address while it was virtual, or its class's
-   'id_taken' was set as it was made: the word after its slots then holds
-   the placeholder at that address (idslots.c), with its reference, until
-   it is made real there, or 0 until id() takes one (le_compact_address).
-   'id_taken' is 1 in every layout of a class once id() was taken of one
-   of its blocks made with none: compiled code tests it as it makes a
-   block. A compact tuple's layout has 'tp' &PyTuple_Type and a slot for
+   'cls' is the class of arena its blocks are cut from (arenas.h), set
+   as one is first made (le_layout_class). A compact tuple's layout has
+   'tp' &PyTuple_Type and a slot for
    each item, in order (Objects/pobject.c:tuple_compact). 'raw' is a
    block's size in words where it holds no reference (no object slot, no
-   variable part, not reserved), else 0: compiled code frees such a block
+   variable part), else 0: compiled code frees such a block
    with nothing to walk. A block of a layout with 'ops' (le_layout_words)
    is laid out by its own code, not in slots: its formats are unset and
    its slots only words, and 'ops' says what it holds, what its last
@@ -156,13 +151,13 @@ le_format_join(int a, int b)
 #define LE_WIDENINGS_MAX 8
 typedef struct le_block_ops_s le_block_ops_t;
 typedef struct le_storage_s le_storage_t;
+typedef struct le_block_class_s le_block_class_t;
 typedef struct {
     PyTypeObject *tp;
     Py_ssize_t nslots;
     uintptr_t order;
-    uintptr_t reserved;
     uintptr_t raw;
-    int32_t id_taken;
+    le_block_class_t *cls;
     unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
     bool deprecated; /* its class's formats are wider now */
     bool objects;    /* whether a slot of the fixed part holds a reference */
@@ -173,7 +168,7 @@ typedef struct {
     const le_storage_t *storage;
     const le_block_ops_t *ops;
     PyObject *keys;
-    struct le_class_s *cls; /* its class's formats, or NULL */
+    struct le_formats_s *formats; /* its class's formats, or NULL */
 } le_layout_t;
 
 /* A run of a block's words: n from 'words', word i of kind kinds[i], or
@@ -195,12 +190,14 @@ typedef struct {
    (the face). 'slots': the fixed part's slots are the object's parts
    (instances, tuples), not the engine's own words (a list's size, a
    set's table). 'backwards': CPython's dealloc lets go of the parts last
-   to first. 'var': what its variable part is (LE_VAR_...). face: the real
-   object of block c, empty, with room for its parts; NULL with an exception.
-   put: 'value', a reference, taken, given to the face as part i (a slot, or an
-   item); 0, or -1 with an exception. done: after every part is put. fill:
-   where the type fills its face its own way (a set: its table), in place of
-   put. check: what checked builds check beyond the words. */
+   to first. 'movable': a face that isn't in its block's twin, as CPython
+   took it from a free list, may be moved there as it is made (no part of
+   it points into it). 'var': what its variable part is (LE_VAR_...). face: the
+   real object of block c, empty, with room for its parts; NULL with an
+   exception. put: 'value', a reference, taken, given to the face as part i (a
+   slot, or an item); 0, or -1 with an exception. done: after every part is
+   put. fill: where the type fills its face its own way (a set: its table), in
+   place of put. check: what checked builds check beyond the words. */
 /* A variable part: none; a list's items (le_compact_list_t), in an
    array or a repeat's one value; a set's owners (le_compact_set_t). */
 enum { LE_VAR_NONE, LE_VAR_ITEMS, LE_VAR_OWNERS };
@@ -208,6 +205,7 @@ typedef struct le_fill_s le_fill_t;
 struct le_storage_s {
     bool slots;
     bool backwards;
+    bool movable;
     unsigned char var;
     PyObject *(*face)(le_compact_t *c, le_layout_t *l);
     int (*put)(PyObject *face, Py_ssize_t i, PyObject *value);
@@ -387,13 +385,12 @@ le_layout_dict(PyObject *keys, uintptr_t made, const unsigned char *kinds,
                Py_ssize_t room);
 EXTERNFN PyObject *
 le_dict_presized(PyObject *keys, long made);
-/* le_layout_reserved: the layout like 'l' with a reserved address; NULL
-   with a MemoryError. le_compact_address: the address block c's object
-   has, or will have once real, taken now where its layout keeps one and
-   none was taken yet; or 0 where it keeps none (its class's blocks made
-   from now on do) or no slot is free. */
-EXTERNFN le_layout_t *
-le_layout_reserved(le_layout_t *l);
+/* le_compact_address: block c's id, the address its object has, or will
+   have once real, in its twin (arenas.h); 0 where it has none.
+   le_layout_class: layout l's 'cls', found where it isn't yet; NULL with a
+   MemoryError. */
+EXTERNFN le_block_class_t *
+le_layout_class(le_layout_t *l);
 /* le_layout_words: the layout of tp's blocks of 'nwords' words after the
    head and meta, laid out as 'ops' says; NULL with a MemoryError.
    le_compact_made_real: block c, of such a layout, now forwards to its
@@ -420,17 +417,15 @@ le_compact_address(le_compact_t *c);
 EXTERNFN le_compact_t *
 LeBlock_New(le_layout_t *layout);
 /* What compiled code reads to make a block as LeBlock_New does where
-   one of its size is kept for reuse (x64/ipyencoding.c:psyco_compact_new):
-   the kept blocks by size in words, chained through 'meta', their slots
-   anything; and the list of blocks not made real (le_compact_blocks).
+   one of its class is free (x64/ipyencoding.c:psyco_compact_new): the
+   class's free blocks (arenas.h), and the list of blocks not made real
+   (le_compact_blocks).
    The list is there so that the cycle finder finds every block: those
    from 'young' on were made since the finder last looked, and 'at_whole'
    were listed after it last looked at every block. A block freed or made
    real leaves a hole (NULL), squeezed out when the finder looks or the
    list is full. Blocks are made and freed only with the GIL held, so one
    list serves every thread. */
-#define LE_FREE_SIZES 128
-EXTERNVAR le_compact_t *le_compact_free_blocks[LE_FREE_SIZES];
 typedef struct {
     le_compact_t **blocks;
     size_t nblocks;

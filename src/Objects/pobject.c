@@ -35,8 +35,8 @@
 #include "punicodeobject.h"
 #include "../segments.h"
 #include "../initialize.h"
-#include "../idslots.h"
 #include "../compact.h"
+#include "../arenas.h"
 #include "../realsites.h"
 
 /* Before a run-time value's type is promoted: if it was forgotten and
@@ -892,8 +892,6 @@ helper:
    (PsycoInstance_TemplateOk) made by a class call, kept virtual while it
    stays in compiled code. Its parts:
    - [iOB_TYPE] the class;
-   - [iINST_ADDRESS] the address it will have once real, once id() has
-     asked for it (PsycoInstance_Address), else the fixed 0;
    - [iINST_KEYS] the class keys' count of names, or NULL
      (class_keys_have);
    - [iINST_KEYS_AT] the class keys as the type holds them where the code
@@ -914,11 +912,10 @@ helper:
    class change sees one. No map can give one (no direct_compute_fn): a
    frame read and a resume in ceval make it real, a return compact. */
 static source_virtual_t psyco_computed_instance;
-#define iINST_ADDRESS (iOB_TYPE + 1)
-#define iINST_KEYS (iOB_TYPE + 2)
-#define iINST_KEYS_AT (iOB_TYPE + 3)
-#define iINST_ORDER (iOB_TYPE + 4)
-#define iINST_SLOTS (iOB_TYPE + 5)
+#define iINST_KEYS (iOB_TYPE + 1)
+#define iINST_KEYS_AT (iOB_TYPE + 2)
+#define iINST_ORDER (iOB_TYPE + 3)
+#define iINST_SLOTS (iOB_TYPE + 4)
 #define INST_SLOTS_MAX 16 /* the order packs a slot in 4 bits */
 #define INST_SLOT(v, s) ((v)->array->items[iINST_SLOTS + (s)])
 #define NW_INSTANCES 4
@@ -3206,7 +3203,6 @@ PsycoInstance_New(PsycoObject *po, PyTypeObject *tp, psyco_template_t *t,
     Py_INCREF(tp);
     v->array->items[iOB_TYPE] = vinfo_new(
         CompileTime_NewSk(sk_new((long)tp, SkFlagPyObj | SkFlagFixed)));
-    v->array->items[iINST_ADDRESS] = psyco_vi_Zero();
     v->array->items[iINST_ORDER] =
         vinfo_new(CompileTime_NewSk(sk_new(0, SkFlagFixed)));
     po->pr.instances = 1;
@@ -3229,42 +3225,6 @@ instance_store_made(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp,
                               (long)name, v) != NULL;
 }
 
-/* while the loop-head rules run (PsycoInstance_LoopHead,
-   PsycoCompact_SettleAtHead) */
-static bool at_loop_head = false;
-
-/* the reserved address, while the instance stays virtual; where no slot is
-   free (on that path), or none can be taken, the instance made real */
-DEFINEFN
-vinfo_t *
-PsycoInstance_Address(PsycoObject *po, vinfo_t *v)
-{
-    vinfo_t *a = v->array->items[iINST_ADDRESS];
-    condition_code_t cc;
-    if (is_runtime(a->source))
-        return a;
-    if (le_slots_ready()) {
-        PyTypeObject *tp = instance_type(v);
-        psyco_owner_pin((PyObject *)tp);
-        a = psyco_generic_call(po, le_slot_reserve,
-                               CfReturnTypePtr | CfNoPython, "l", (long)tp);
-        if (a == NULL)
-            return NULL;
-        cc = integer_non_null(po, a);
-        if (cc == CC_ERROR) {
-            vinfo_decref(a, po);
-            return NULL;
-        }
-        if (runtime_condition_t(po, cc)) {
-            a->source = add_rtref(a->source);
-            vinfo_setitem(po, v, iINST_ADDRESS, a);
-            return a;
-        }
-        vinfo_decref(a, po);
-    }
-    return compute_vinfo(v, po) ? v : NULL;
-}
-
 /* the store of a value that may be NULL: none then */
 static int
 cimpl_instance_store_present(PyObject *obj, PyObject *name, PyObject *value)
@@ -3272,8 +3232,8 @@ cimpl_instance_store_present(PyObject *obj, PyObject *name, PyObject *value)
     return value != NULL ? cimpl_instance_dict_set(obj, name, value) : 0;
 }
 
-/* made real: the allocation type_call made, at the address id() gave if
-   it was asked, then the attributes in the order they were set; it then
+/* made real: the allocation type_call made, then the attributes in the
+   order they were set; it then
    has the class as its known type, as a promoted one (forgotten after a
    call that may assign __class__) */
 static bool
@@ -3281,23 +3241,11 @@ compute_instance(PsycoObject *po, vinfo_t *v)
 {
     PyTypeObject *tp = instance_type(v);
     int slots[INST_SLOTS_MAX], i, n = instance_order(v, slots);
-    vinfo_t *address = v->array->items[iINST_ADDRESS];
     vinfo_t *newobj;
-    bool has_id = is_runtime(address->source);
     psyco_owner_pin((PyObject *)tp);
-    if (has_id) {
-        /* the call takes the placeholder's reference; its id ints hold
-           the address as a word */
-        extra_assert(has_rtref(address->source));
-        address->source = remove_rtref(address->source);
-        newobj = psyco_generic_call(po, le_slot_made_at,
-                                    CfCommonNewRefPyObject | CfNoPython, "lv",
-                                    (long)tp, address);
-    }
-    else
-        newobj = psyco_generic_call(po, psyco_object_new_checked,
-                                    CfCommonNewRefPyObject | CfNoPython, "l",
-                                    (long)tp);
+    newobj =
+        psyco_generic_call(po, psyco_object_new_checked,
+                           CfCommonNewRefPyObject | CfNoPython, "l", (long)tp);
     if (newobj == NULL)
         return false;
     for (i = 0; i < n; i++) {
@@ -3320,8 +3268,6 @@ compute_instance(PsycoObject *po, vinfo_t *v)
     Py_INCREF(tp);
     vinfo_setitem(po, v, iOB_TYPE,
                   vinfo_new(CompileTime_NewSk(sk_new((long)tp, SkFlagPyObj))));
-    if (has_id)
-        PsycoLong_IdsOwnerReal(po, &po->vlocals, v, 0);
     return true;
 }
 
@@ -3498,16 +3444,11 @@ PsycoObject_OnlyHolder(PsycoObject *po, vinfo_t *v)
    compiled code: the slots in 'compact_mask' take compact blocks, tagged
    and counted, the other slots of kind LE_SLOT_OBJECT real objects, a
    reference each, the rest raw words or nothing (NULL: 0, for None, True
-   and False). Where the layout keeps an address, 'reserved' is its
-   placeholder, whose reference the block takes, or NULL until id() takes
-   one. A block reused inline holds whatever it held: every word is
+   and False). A block reused inline holds whatever it held: every word is
    written. NULL with an exception set. */
 static vinfo_t *
-nan_untagged(PsycoObject *po, vinfo_t *w);
-
-static vinfo_t *
 compact_make(PsycoObject *po, le_layout_t *layout, long compact_mask,
-             vinfo_array_t *fields, vinfo_t *reserved)
+             vinfo_array_t *fields)
 {
     vinfo_t *block = psyco_compact_new(po, layout), *w;
     long s;
@@ -3518,10 +3459,6 @@ compact_make(PsycoObject *po, le_layout_t *layout, long compact_mask,
         return NULL;
     }
     PsycoCompact_Owned(po, block);
-    if (layout->reserved)
-        ok = psyco_put_field_offset(
-            po, block, COMPACT_word, COMPACT_SLOT(layout->nslots),
-            reserved != NULL ? reserved : psyco_vi_Zero());
     for (s = 0; ok && s < layout->nslots; s++) {
         vinfo_t *f = fields->items[s];
         if (f == NULL)
@@ -3544,21 +3481,6 @@ compact_make(PsycoObject *po, le_layout_t *layout, long compact_mask,
         }
         ok = psyco_put_field_offset(po, block, COMPACT_word, COMPACT_SLOT(s),
                                     f);
-    }
-    /* at a loop head, where no NaN was tested: a raw double's word made
-       one no tagged constant has, in place */
-    for (s = 0; ok && at_loop_head && s < layout->nslots; s++) {
-        vinfo_t *f = fields->items[s], *bits;
-        if (layout->kinds[s] != LE_SLOT_FLOAT || f == NULL ||
-            !is_runtime(f->source))
-            continue;
-        bits =
-            psyco_get_field_offset(po, block, COMPACT_word, COMPACT_SLOT(s));
-        w = bits == NULL ? NULL : nan_untagged(po, bits);
-        vinfo_xdecref(bits, po);
-        ok = w != NULL && psyco_put_field_offset(po, block, COMPACT_word,
-                                                 COMPACT_SLOT(s), w);
-        vinfo_xdecref(w, po);
     }
     if (!ok) {
         vinfo_decref(block, po);
@@ -3610,47 +3532,15 @@ float_const_word(PyObject *o)
         CompileTime_New((long)(LE_FLOAT_CONST_TAG + (uintptr_t)o)));
 }
 
-/* run-time word w, a double's bits, as a new reference, with no run-time
-   condition: w, or, where its bits are those of a tagged constant (a
-   positive quiet NaN), the NaN with its sign bit set; NULL on an error */
-static vinfo_t *
-nan_untagged(PsycoObject *po, vinfo_t *w)
-{
-    vinfo_t *top = integer_rshift_i(po, w, LE_FLOAT_CONST_SHIFT), *one, *sign,
-            *r;
-    condition_code_t cc;
-    if (top == NULL)
-        return NULL;
-    cc = integer_cmp_i(po, top, LE_FLOAT_CONST_TOP, Py_EQ);
-    vinfo_decref(top, po);
-    if (cc == CC_ERROR)
-        return NULL;
-    one = psyco_vinfo_condition(po, cc);
-    if (one == NULL)
-        return NULL;
-    top = vinfo_new(CompileTime_New(63));
-    sign = integer_lshift(po, one, top);
-    vinfo_decref(top, po);
-    vinfo_decref(one, po);
-    if (sign == NULL)
-        return NULL;
-    r = integer_or(po, w, sign);
-    vinfo_decref(sign, po);
-    return r;
-}
-
 /* The format (LE_SLOT_...) value v is stored in, by itself, with the word
    that stores it, a new reference in *pw, for LE_SLOT_INT, _FLOAT and
    _BOOL: a virtual int's word, a constant int CPython caches, a float's
-   double, read from a run-time float (as the float's own slot is), a float
-   constant tagged (float_const_word), or a virtual bool's word. None, True
-   and False are formats of their own, with no word. Any other value is
-   LE_SLOT_OBJECT, *pw NULL: no other constant is a format, so a constant
-   int CPython doesn't cache is kept as its object, and a NaN, tested at
-   run time where it isn't known, is kept as an object, as a raw word of
-   its bits could be taken for a tagged constant (at a loop head, where
-   nothing may be tested, compact_make folds it: nan_untagged). -1 on an
-   error. */
+   double, read from a run-time float (as the float's own slot is), or a
+   virtual bool's word. None, True and False are formats of their own,
+   with no word. Any other value is LE_SLOT_OBJECT, *pw NULL: no other
+   constant is a format, so a constant int CPython doesn't cache, or a
+   float constant, is kept as its object, the one object CPython stores.
+   -1 on an error. */
 static int
 slot_kind(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
 {
@@ -3676,33 +3566,10 @@ slot_kind(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
     }
     if (v->source == VirtualTime_New(&psyco_computed_float) ||
         (is_runtime(v->source) && Psyco_KnownType(v) == &PyFloat_Type)) {
-        vinfo_t *w = PsycoFloat_AS_DOUBLE(po, v);
-        bool nan;
-        if (w == NULL)
+        *pw = PsycoFloat_AS_DOUBLE(po, v);
+        if (*pw == NULL)
             return LE_SLOT_OBJECT;
-        if (is_compiletime(w->source)) {
-            long bits = CompileTime_Get(w->source)->value;
-            double d;
-            memcpy(&d, &bits, sizeof(d));
-            nan = isnan(d);
-        }
-        else if (at_loop_head) {
-            /* where no run-time condition may be: compact_make folds a NaN
-               as it stores it (nan_untagged) */
-            vinfo_incref(w);
-            *pw = w;
-            return LE_SLOT_FLOAT;
-        }
-        else {
-            condition_code_t cc = psyco_float_cmp(po, Py_NE, w, w);
-            if (cc == CC_ERROR)
-                return -1;
-            nan = runtime_condition_f(po, cc);
-        }
-        if (nan)
-            return LE_SLOT_OBJECT;
-        vinfo_incref(w);
-        *pw = w;
+        vinfo_incref(*pw);
         return LE_SLOT_FLOAT;
     }
     if (is_compiletime(v->source)) {
@@ -3713,10 +3580,6 @@ slot_kind(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
             return LE_SLOT_TRUE;
         if (o == Py_False)
             return LE_SLOT_FALSE;
-        if (o != NULL && PyFloat_CheckExact(o)) {
-            *pw = float_const_word(o);
-            return LE_SLOT_FLOAT;
-        }
         if (o != NULL && PyLong_CheckExact(o)) {
             /* only an int CPython caches: boxing its word again gives
                this object back, where a constant stored twice is one
@@ -3822,9 +3685,8 @@ fields_blocks(PsycoObject *po, vinfo_array_t *fields, unsigned char *kinds,
     return true;
 }
 
-/* Virtual instance v made compact, with every virtual instance it holds;
-   one whose address id() took keeps it, its block holding the
-   placeholder. An int, a float, None, True or False is kept in its slot's
+/* Virtual instance v made compact, with every virtual instance it holds.
+   An int, a float, None, True or False is kept in its slot's
    own kind (slot_kind); other virtual values are made real, boxed, for
    now: a virtual value of another kind could be stored as its parts. */
 static bool
@@ -3835,9 +3697,8 @@ instance_compact(PsycoObject *po, vinfo_t *v)
     long mask = 0;
     unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
     vinfo_array_t *fields;
-    vinfo_t *block, *address = v->array->items[iINST_ADDRESS];
+    vinfo_t *block;
     le_layout_t *layout;
-    bool has_address = is_runtime(address->source);
     /* an instance with no attribute set yet, given to its __init__ where
        that isn't inlined, has a slot for each attribute the class has, for
        the callee to set in place. The class's layout grows as code runs:
@@ -3882,32 +3743,11 @@ instance_compact(PsycoObject *po, vinfo_t *v)
         kinds);
     if (layout == NULL)
         OUT_OF_MEMORY();
-    /* a word for the address where id() was taken, of this instance or
-       of another of its class: tested as it is made, but at a loop head,
-       where no run-time condition may be (no replay goes past it), as it
-       is now */
-    if (has_address || (at_loop_head && layout->id_taken))
-        layout = le_layout_reserved(layout);
-    else if (!at_loop_head) {
-        condition_code_t cc = psyco_int32_nonzero_at(po, &layout->id_taken);
-        if (cc == CC_ERROR) {
-            array_delete(fields, po);
-            return false;
-        }
-        if (runtime_condition_f(po, cc))
-            layout = le_layout_reserved(layout);
-    }
-    if (layout == NULL)
-        OUT_OF_MEMORY();
     psyco_owner_pin((PyObject *)tp);
-    block =
-        compact_make(po, layout, mask, fields, has_address ? address : NULL);
+    block = compact_make(po, layout, mask, fields);
     array_delete(fields, po);
     if (block == NULL)
         return false;
-    /* the block has the placeholder's reference; id ints keep the word */
-    if (has_address)
-        address->source = remove_rtref(address->source);
     vinfo_array_shrink(po, v, iOB_TYPE + 1);
     vinfo_setitem(po, v, iCOMPACT_BLOCK, block);
     vinfo_setitem(
@@ -3947,6 +3787,12 @@ values_compact(PsycoObject *po, vinfo_t *v, int first, PyObject *keys,
     for (s = 0; s < n; s++) {
         vinfo_t *f = v->array->items[first + s], *w;
         int kind = slot_kind(po, f, &w);
+        if (kind == LE_SLOT_FLOAT) {
+            /* the same word, or an object where it is a NaN: a tuple
+               compares its items by identity first */
+            vinfo_decref(w, po);
+            kind = PsycoCompact_RawKind(po, f, &w);
+        }
         if (kind < 0)
             goto fail;
         kinds[s] = (unsigned char)kind;
@@ -3967,7 +3813,7 @@ values_compact(PsycoObject *po, vinfo_t *v, int first, PyObject *keys,
                           : le_layout(&PyTuple_Type, n, 0, kinds);
     if (layout == NULL)
         OUT_OF_MEMORY();
-    block = compact_make(po, layout, mask, fields, NULL);
+    block = compact_make(po, layout, mask, fields);
     array_delete(fields, po);
     if (block == NULL)
         return false;
@@ -4056,7 +3902,7 @@ PsycoInstance_CompactAddress(PsycoObject *po, vinfo_t *v)
 {
     vinfo_t *a;
     condition_code_t cc;
-    if (!le_slots_ready()) {
+    if (!le_twins_on) {
         if (!compute_vinfo(v, po))
             return NULL;
         vinfo_incref(v);
@@ -4408,7 +4254,7 @@ compact_current(PsycoObject *po, vinfo_t *obj, le_layout_t **pl)
     /* a store may deprecate it after this compile: a replay reads what the
        compile read. Only a class's layouts are ever deprecated. */
     le_layout_t *to;
-    if ((*pl)->cls == NULL)
+    if ((*pl)->formats == NULL)
         return 1;
     to = (*pl)->deprecated ? le_layout_current(*pl) : *pl;
     if (to == NULL)
@@ -4704,8 +4550,39 @@ PsycoCompact_RawKind(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
             *pw = NULL;
         return r < 0 ? -1 : r == 1 ? LE_SLOT_INT : LE_SLOT_OBJECT;
     }
+    if (is_compiletime(v->source) &&
+        PyFloat_CheckExact((PyObject *)CompileTime_Get(v->source)->value)) {
+        *pw = float_const_word((PyObject *)CompileTime_Get(v->source)->value);
+        return LE_SLOT_FLOAT;
+    }
     kind = slot_kind(po, v, pw);
-    if (kind >= 0 && kind != LE_SLOT_INT && kind != LE_SLOT_FLOAT) {
+    if (kind == LE_SLOT_FLOAT) {
+        /* a NaN is kept as an object: it is found by identity in a
+           container, and its bits could be a tagged constant's */
+        vinfo_t *w = *pw;
+        bool nan;
+        if (is_compiletime(w->source)) {
+            long bits = CompileTime_Get(w->source)->value;
+            double d;
+            memcpy(&d, &bits, sizeof(d));
+            nan = isnan(d);
+        }
+        else {
+            condition_code_t cc = psyco_float_cmp(po, Py_NE, w, w);
+            if (cc == CC_ERROR) {
+                vinfo_decref(w, po);
+                *pw = NULL;
+                return -1;
+            }
+            nan = runtime_condition_f(po, cc);
+        }
+        if (nan) {
+            vinfo_decref(w, po);
+            *pw = NULL;
+            return LE_SLOT_OBJECT;
+        }
+    }
+    else if (kind >= 0 && kind != LE_SLOT_INT) {
         if (*pw != NULL)
             vinfo_decref(*pw, po);
         *pw = NULL;
@@ -4850,10 +4727,8 @@ PsycoBlock_GetSlot(PsycoObject *po, vinfo_t *holder, le_layout_t *l, int s)
         case LE_SLOT_FALSE:
             break;
         case LE_SLOT_FLOAT:
-            /* a double, or a float constant tagged */
-            w = psyco_get_field_offset(po, block, COMPACT_word,
-                                       COMPACT_SLOT(s));
-            return w == NULL ? NULL : PsycoCompact_FloatValue(po, w);
+            w = psyco_double_in(po, block, COMPACT_SLOT(s));
+            break;
         default:
             w = psyco_get_field_offset(po, block, COMPACT_word,
                                        COMPACT_SLOT(s));
@@ -5327,7 +5202,7 @@ PsycoCompact_TakeApart(PsycoObject *po, vinfo_t *v, int n, vinfo_array_t *out)
     r = compact_check(po, v, &l);
     if (r <= 0)
         return r;
-    if (!l->storage->slots || l->ops != NULL || l->reserved || l->nslots != n)
+    if (!l->storage->slots || l->ops != NULL || l->nslots != n)
         return 0;
     for (s = 0; s < n; s++)
         if (l->kinds[s] == LE_SLOT_UNSET)
@@ -5351,9 +5226,8 @@ PsycoCompact_TakeApart(PsycoObject *po, vinfo_t *v, int n, vinfo_array_t *out)
                 item = PsycoCompact_KindValue(po, v, kind, NULL);
                 break;
             case LE_SLOT_FLOAT:
-                w = psyco_get_field_offset(po, block, COMPACT_word,
-                                           COMPACT_SLOT(s));
-                item = w == NULL ? NULL : PsycoCompact_FloatValue(po, w);
+                w = psyco_double_in(po, block, COMPACT_SLOT(s));
+                item = w == NULL ? NULL : PsycoCompact_RawValue(w, kind);
                 break;
             case LE_SLOT_INT:
             case LE_SLOT_BOOL:
@@ -5455,24 +5329,16 @@ bool
 PsycoInstance_LoopHead(PsycoObject *po)
 {
     PyTypeObject *path[LOOP_HEAD_PATH];
-    bool ok;
     if (!po->pr.instances)
         return true;
-    at_loop_head = true;
-    ok = loop_head_walk(po, &po->vlocals, path, 0, 0);
-    at_loop_head = false;
-    return ok;
+    return loop_head_walk(po, &po->vlocals, path, 0, 0);
 }
 
 DEFINEFN
 bool
 PsycoCompact_SettleAtHead(PsycoObject *po, vinfo_t *v)
 {
-    bool ok;
-    at_loop_head = true;
-    ok = PsycoCompact_Settle(po, v);
-    at_loop_head = false;
-    return ok;
+    return PsycoCompact_Settle(po, v);
 }
 
 /*** Megamorphic attribute sites ***/
