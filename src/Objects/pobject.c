@@ -6165,20 +6165,45 @@ psyco_compact_own(PsycoObject *po, vinfo_t *v)
    parents' (LOC_INLINING) */
 #define OWN_DEPTH 32
 
-static void
-own_walk(PsycoObject *po, vinfo_array_t *a, int depth)
+/* the compact instances in 'a' borrowed from a lender, each owned where
+   'own', else only looked for: whether there is one */
+static bool
+own_walk(PsycoObject *po, vinfo_array_t *a, int depth, bool own)
 {
     int i;
+    bool found = false;
     for (i = 0; i < a->count; i++) {
         vinfo_t *v = a->items[i];
         if (v == NULL || v->array == NullArray)
             continue;
         if (PsycoInstance_IsCompact(v) && v->array->count > iCOMPACT_LENDER &&
-            v->array->items[iCOMPACT_LENDER] != NULL)
+            v->array->items[iCOMPACT_LENDER] != NULL) {
+            if (!own)
+                return true;
             psyco_compact_own(po, v);
-        if (depth < OWN_DEPTH)
-            own_walk(po, v->array, depth + 1);
+            found = true;
+        }
+        if (depth < OWN_DEPTH && own_walk(po, v->array, depth + 1, own)) {
+            if (!own)
+                return true;
+            found = true;
+        }
     }
+    return found;
+}
+
+static bool
+own_frame(PsycoObject *po, bool own)
+{
+    bool found = own_walk(po, &po->vlocals, 0, own);
+    if (po->pr.val != NULL && (own || !found)) {
+        vinfo_array_t *one = array_new(1);
+        vinfo_incref(po->pr.val);
+        one->items[0] = po->pr.val;
+        found |= own_walk(po, one, 0, own);
+        array_delete(one, po);
+    }
+    return found;
 }
 
 DEFINEFN
@@ -6186,16 +6211,16 @@ bool
 PsycoCompact_OwnBorrowed(PsycoObject *po, vinfo_array_t *extra)
 {
     if (extra != NULL)
-        own_walk(po, extra, 0);
-    own_walk(po, &po->vlocals, 0);
-    if (po->pr.val != NULL) {
-        vinfo_array_t *one = array_new(1);
-        vinfo_incref(po->pr.val);
-        one->items[0] = po->pr.val;
-        own_walk(po, one, 0);
-        array_delete(one, po);
-    }
+        own_walk(po, extra, 0, true);
+    own_frame(po, true);
     return true;
+}
+
+DEFINEFN
+bool
+PsycoCompact_Borrows(PsycoObject *po)
+{
+    return po->pr.instances && own_frame(po, false);
 }
 
 DEFINEFN

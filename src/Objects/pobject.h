@@ -715,6 +715,10 @@ EXTERNFN void
 PsycoCompact_Lend(vinfo_t *v, vinfo_t *lender);
 EXTERNFN bool
 PsycoCompact_OwnBorrowed(PsycoObject *po, vinfo_array_t *extra);
+/* whether the frame holds a compact instance borrowed from a lender, which
+   PsycoCompact_OwnBorrowed would own */
+EXTERNFN bool
+PsycoCompact_Borrows(PsycoObject *po);
 
 /* the condition that a is b, without making a virtual or compact instance
    real; CC_ERROR on an error */
