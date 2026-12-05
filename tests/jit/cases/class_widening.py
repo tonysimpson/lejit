@@ -3,6 +3,7 @@
 # False, None then an instance. Blocks made before a widening move to the
 # wider layout when compiled code next checks them; their values stay as
 # they were.
+import sys
 
 
 class Pair:
@@ -157,6 +158,63 @@ def nan_signs(n):
     return out
 
 
+def block_moves():
+    lejit = sys.modules.get('lejit')
+    if lejit is None:
+        return 0
+    return lejit._core._stats()['block_moves']
+
+
+class Late:
+    def __init__(self, a, nxt):
+        self.a = a
+        self.next = nxt
+
+
+def make_late(n):
+    """each block made where it is stored into the one before"""
+    head = Late(0, None)
+    tail = head
+    for i in range(1, n):
+        node = Late(i, None)
+        tail.next = node
+        tail = node
+    return head
+
+
+def make_late_back(n):
+    """each block made at the loop head, as the list grows"""
+    head = None
+    for i in range(n):
+        head = Late(i, head)
+    return head
+
+
+def walk_late(head):
+    s = 0
+    while head is not None:
+        s += 1
+        head = head.next
+    return s
+
+
+def widen_late(head, a):
+    head.a = a
+    return head
+
+
+def made_after_widening(n):
+    """code compiled to make blocks before their class widens makes them in
+    the wider layout after it, so they needn't be moved when read"""
+    for _ in range(5):
+        walk_late(widen_late(make_late(n), 1))
+        walk_late(widen_late(make_late_back(n), 1))
+    walk_late(widen_late(make_late(1), 'wide'))
+    before = block_moves()
+    walked = [walk_late(make_late(n)) for _ in range(3)]
+    walked += [walk_late(make_late_back(n)) for _ in range(3)]
+    return walked, block_moves() - before < n
+
 CASES = [
     ('int_then_str', "[(10,), (30,)]", {}),
     ('stored_after', "[(12,)]", {}),
@@ -165,4 +223,6 @@ CASES = [
     ('none_then_link', "[(6,)]", {}),
     ('bailed', "[(25,)]", {}),
     ('nan_signs', "[(6,)]", {}),
+    ('made_after_widening', "[(20,)]",
+     {'checked': 'reads lejit._core._stats'}),
 ]

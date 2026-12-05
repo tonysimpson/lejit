@@ -168,9 +168,36 @@ def collected(n):
     return s, gc.collect() >= 0
 
 
+def made_real(n):
+    """Nodes made by C, each holding a float and a big int CPython made"""
+    store, floats, ints = [], [], []
+    for i in range(n):
+        node = Node.__new__(Node)
+        vars(node).update(v=float(i) + 0.5, next=None, big=10 ** 20 + i)
+        floats.append(node.v)
+        ints.append(node.big)
+        store.append(node)
+    return store, floats, ints
+
+
+def float_identity(n):
+    """a float attribute is the same object after its holder is made
+    compact, as an int CPython doesn't cache is"""
+    store, floats, ints = made_real(n)
+    holders = [Holder() for _ in range(n)]
+    for i in range(n):
+        holders[i].head = store.pop()
+    out = []
+    for i in range(n):
+        got = holders[i].head
+        out.append((got.v is floats[n - 1 - i], got.big is ints[n - 1 - i],
+                    id(got.v) == id(floats[n - 1 - i]), got.v))
+    return out
+
 CASES = [
     ('walked_again', "[(1,), (5,), (40,)]", {}),
     ('values_kept', "[(1,), (5,)]", {}),
+    ('float_identity', "[(1,), (5,)]", {}),
     ('shared_stays_real', "[(2,), (6,)]", {}),
     ('weakly_held', "[(1,), (6,)]", {}),
     ('dict_held_elsewhere', "[(2,), (6,)]", {}),

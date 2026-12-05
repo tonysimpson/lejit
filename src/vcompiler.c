@@ -867,6 +867,8 @@ do_resume_coding_body(coding_pause_t *cp)
     vinfo_t *unused;
     PsycoObject *po = psyco_unpark(&cp->state, &unused);
     code_t *target;
+    /* compiling goes on from the pause's own place */
+    po->pr.no_replay = 0;
     psyco_park_offer(&cp->state, po);
     target = (cp->resume_fn)(po, cp + 1);
     psyco_park_offer(NULL, NULL);

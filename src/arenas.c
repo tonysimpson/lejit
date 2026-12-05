@@ -429,10 +429,9 @@ le_twin_arm(le_compact_t *c, size_t size)
     le_arena_t *a = arena_at(c);
     if (!le_twins_on || a->twins == NULL || size == 0)
         return false;
-    extra_assert(size <= a->cls->tsize);
+    psyco_assert(size <= a->cls->tsize);
     if (handover.size != SIZE_MAX) {
-        if (handover_nouter == HANDOVER_OUTER_MAX)
-            return false;
+        psyco_assert(handover_nouter < HANDOVER_OUTER_MAX);
         handover_outer[handover_nouter++] = handover;
     }
     handover.arena = a;

@@ -3073,19 +3073,6 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
                 return false;
         }
     }
-    if (is_respawning(po))
-        guard = &respawn_guard;
-    else {
-        guard = store_guard(tp, name, kind, true);
-        if (guard == NULL)
-            OUT_OF_MEMORY();
-        if (kind == SLOT_KIND(descr))
-            /* held, so that its address names it while a guard of that
-               kind can be repaired */
-            le_piece_pin(descr);
-        /* the guard takes the state store_kind saw */
-        store_guard_set(guard, tp);
-    }
     /* a virtual instance takes the value where its dict would */
     if (PsycoInstance_IsVirtual(obj)) {
         slot = v != NULL && kind == (void *)cimpl_instance_dict_set
@@ -3134,6 +3121,21 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
           (PsycoInstance_IsCompact(v) || boxes_without_gc(v))) &&
         !compute_vinfo(v, po))
         return false;
+    /* chosen after what may be a respawn point above, so that the branch
+       a respawn compiles has the real guard */
+    if (is_respawning(po))
+        guard = &respawn_guard;
+    else {
+        guard = store_guard(tp, name, kind, true);
+        if (guard == NULL)
+            OUT_OF_MEMORY();
+        if (kind == SLOT_KIND(descr))
+            /* held, so that its address names it while a guard of that
+               kind can be repaired */
+            le_piece_pin(descr);
+        /* the guard takes the state store_kind saw */
+        store_guard_set(guard, tp);
+    }
     cc = type_changed(po, tp, guard);
     if (cc == CC_ERROR)
         return false;
@@ -3786,6 +3788,63 @@ fields_blocks(PsycoObject *po, vinfo_array_t *fields, unsigned char *kinds,
     return true;
 }
 
+/* Code compiled for layout *pl, its class's current one then, tests at
+   run time whether a widening has deprecated it since: on that branch,
+   compiled where it is first taken, *pl is the class's current layout.
+   1 on that branch, 0 on the other, -1 on an error. Not tested past the
+   last place a replay can stop before a merge point: code there goes on
+   making blocks of *pl, which reads move. */
+static int
+layout_deprecated(PsycoObject *po, le_layout_t **pl)
+{
+    vinfo_t *vl, *flag;
+    condition_code_t cc;
+    le_layout_t *to;
+    if ((*pl)->formats == NULL || po->pr.no_replay)
+        return 0;
+    vl = vinfo_new(CompileTime_New((long)*pl));
+    flag = psyco_get_field_offset(po, vl, FMUT(DEF_ARRAY(unsigned char, 0)),
+                                  offsetof(le_layout_t, deprecated));
+    vinfo_decref(vl, po);
+    if (flag == NULL)
+        return -1;
+    cc = integer_cmp_i(po, flag, 0, Py_NE);
+    vinfo_decref(flag, po);
+    if (cc == CC_ERROR)
+        return -1;
+    if (!runtime_condition_f(po, cc))
+        return 0;
+    to = le_layout_current(*pl);
+    if (to == NULL)
+        OUT_OF_MEMORY();
+    LE_LOG_READ(po, to, 0);
+    *pl = to;
+    return 1;
+}
+
+/* A maker's layout *pl, of 'kinds', its words 'fields' (fields_blocks):
+   where a widening has deprecated it, the class's current one, each
+   word widened to it, so that code compiled before a widening makes no
+   block of a deprecated layout. false on an error. */
+static bool
+fields_current(PsycoObject *po, le_layout_t **pl, vinfo_array_t *fields,
+               unsigned char *kinds, vinfo_array_t *values, int first)
+{
+    int s, r = layout_deprecated(po, pl);
+    if (r <= 0)
+        return r == 0;
+    for (s = 0; s < (*pl)->nslots; s++) {
+        int to = (*pl)->kinds[s];
+        if (to == kinds[s])
+            continue;
+        if (!word_widen(po, values->items[first + s], kinds[s], to,
+                        &fields->items[s]))
+            return false;
+        kinds[s] = (unsigned char)to;
+    }
+    return true;
+}
+
 /* Virtual instance v made compact, with every virtual instance it holds.
    An int, a float, None, True or False is kept in its slot's
    own kind (slot_kind); other virtual values are made real, boxed, for
@@ -3849,6 +3908,8 @@ instance_compact(PsycoObject *po, vinfo_t *v)
         kinds);
     if (layout == NULL)
         OUT_OF_MEMORY();
+    if (!fields_current(po, &layout, fields, kinds, v->array, iINST_SLOTS))
+        goto fail;
     le_piece_pin((PyObject *)tp);
     if (home != NULL) {
         /* written back into its home, which held nothing: its head, kept
@@ -3935,6 +3996,8 @@ values_compact(PsycoObject *po, vinfo_t *v, int first, PyObject *keys,
                           : le_layout(&PyTuple_Type, n, 0, kinds);
     if (layout == NULL)
         OUT_OF_MEMORY();
+    if (!fields_current(po, &layout, fields, kinds, v->array, first))
+        goto fail;
     block = compact_make(po, layout, mask, fields);
     array_delete(fields, po);
     if (block == NULL)
@@ -5117,7 +5180,8 @@ PsycoBlock_SetSlot(PsycoObject *po, vinfo_t *holder, le_layout_t *l, int s,
     vinfo_t *block = holder->array->items[iCOMPACT_BLOCK];
     vinfo_t *word = NULL, *old = NULL, *r;
     bool compact = PsycoInstance_IsCompact(v), ok;
-    int kind = l->kinds[s], vkind, to;
+    int kind = l->kinds[s], vkind, to, moved;
+    le_layout_t *next = NULL;
     if (compact) {
         vkind = LE_SLOT_LINK;
         word = integer_add_i(po, v->array->items[iCOMPACT_BLOCK],
@@ -5139,9 +5203,47 @@ PsycoBlock_SetSlot(PsycoObject *po, vinfo_t *holder, le_layout_t *l, int s,
     /* the slot's own format where it holds v; else, as a store widens the
        class (compact.h:le_layout_t), the class's widened to hold v */
     to = le_format_join(kind, vkind);
-    if (to != kind)
+    if (to != kind) {
         to = le_format_join(
             le_format_join(class_format(po, l->tp, l->keys, s), kind), vkind);
+        /* the layout is known here, so the new one is a constant */
+        next = le_layout_store(l, s, to);
+        if (next == NULL)
+            OUT_OF_MEMORY();
+        moved = layout_deprecated(po, &next);
+        if (moved < 0) {
+            vinfo_xdecref(word, po);
+            return false;
+        }
+        if (moved) {
+            /* widened since this was compiled: the block moved to its
+               class's current layout first where it is behind, and the
+               store made in the current formats */
+            le_layout_t *now = le_layout_current(l);
+            if (now == NULL)
+                OUT_OF_MEMORY();
+            LE_LOG_READ(po, now, 0);
+            if (now != l) {
+                if (psyco_generic_call(po, le_block_move,
+                                       CfCommonIntZeroOk | CfNoPython, "vl",
+                                       block, (long)now) == NULL) {
+                    vinfo_xdecref(word, po);
+                    return false;
+                }
+                l = now;
+                kind = l->kinds[s];
+                vinfo_setitem(po, holder, iCOMPACT_LAYOUT,
+                              vinfo_new(CompileTime_NewSk(
+                                  sk_new((long)l, SkFlagFixed))));
+            }
+            to = le_format_join(
+                le_format_join(class_format(po, l->tp, l->keys, s), kind),
+                vkind);
+            next = to != kind ? le_layout_store(l, s, to) : NULL;
+            if (to != kind && next == NULL)
+                OUT_OF_MEMORY();
+        }
+    }
     if (!word_widen(po, v, vkind, to, &word)) {
         vinfo_xdecref(word, po);
         return false;
@@ -5166,10 +5268,6 @@ PsycoBlock_SetSlot(PsycoObject *po, vinfo_t *holder, le_layout_t *l, int s,
                                                 COMPACT_SLOT(s), word);
     vinfo_xdecref(word, po);
     if (ok && to != kind) {
-        /* the layout is known here, so the new one is a constant */
-        le_layout_t *next = le_layout_store(l, s, to);
-        if (next == NULL)
-            OUT_OF_MEMORY();
         r = vinfo_new(CompileTime_New((long)next));
         ok = psyco_put_field_offset(po, block, COMPACT_dword, COMPACT_HEAD, r);
         vinfo_decref(r, po);
@@ -5670,9 +5768,9 @@ taken_attributes(PyObject *o, PyTypeObject *tp, int *slots, PyObject **values)
     return n;
 }
 
-/* the format a real value is stored in by itself, as slot_kind keeps one:
-   an int only where CPython caches it, so that boxing its word again
-   gives the same object */
+/* the format a real value is stored in by itself: an int raw only where
+   CPython caches it, so that boxing its word again gives the same object,
+   and so never a float, which CPython doesn't cache */
 static int
 real_kind(PyObject *v)
 {
@@ -5682,8 +5780,6 @@ real_kind(PyObject *v)
         return LE_SLOT_TRUE;
     if (v == Py_False)
         return LE_SLOT_FALSE;
-    if (PyFloat_CheckExact(v))
-        return LE_SLOT_FLOAT;
     if (PyLong_CheckExact(v)) {
         int overflow;
         long x = PyLong_AsLongAndOverflow(v, &overflow);
@@ -5703,18 +5799,12 @@ real_kind(PyObject *v)
 static uintptr_t
 real_word(int kind, PyObject *v)
 {
-    double d;
-    uintptr_t w = 0;
     switch (kind) {
         case LE_SLOT_OBJECT:
             Py_INCREF(v);
             return (uintptr_t)v;
         case LE_SLOT_INT:
             return (uintptr_t)PyLong_AsLong(v);
-        case LE_SLOT_FLOAT:
-            d = PyFloat_AS_DOUBLE(v);
-            memcpy(&w, &d, sizeof(w));
-            return w;
         case LE_SLOT_BOOL:
             return v == Py_True;
     }

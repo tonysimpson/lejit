@@ -11417,20 +11417,22 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             /* mark merge points via a call to psyco_compile() */
             if (mp->bytecode_position == next_instr) {
                 SAVE_NEXT_INSTR(next_instr);
-                /* the last place a replay can stop in this block */
                 if (!psyco_make_dead_virtuals_real(po, mp))
                     break;
-                extra_assert(!is_respawning(po));
                 /* what grows each pass goes compact (the loop-head
                    rule; a tuple nested too deep), then simplify the
-                   po->vlocals array */
+                   po->vlocals array: the last place a replay can stop
+                   in this block, as both decide from the state alone */
                 if (!PsycoInstance_LoopHead(po) ||
                     !psyco_limit_nested_weight_settle(
                         po, &po->vlocals, NWI_NORMAL, NESTED_WEIGHT_END,
                         PsycoCompact_SettleAtHead))
                     break;
+                extra_assert(!is_respawning(po));
+                po->pr.no_replay = 1;
                 psyco_forget_dead_vars(po, mp, true);
                 code1 = psyco_compile(po, mp, true);
+                po->pr.no_replay = 0;
                 if (code1 != NULL)
                     goto finished;
                 mp++;
