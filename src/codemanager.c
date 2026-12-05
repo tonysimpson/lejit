@@ -168,14 +168,11 @@ static extent_t *regions = NULL, *islands = NULL; /* island: start is free */
 static int nregions = 0, nislands = 0;
 static le_addrmap_t far_jumps; /* target -> its latest far jump */
 
-/* a new region, near 'near' if there is room there (NULL: anywhere) */
+/* the region mapped at 'p' is LeJIT's */
 static void
-map_region(code_t *near)
+region_add(char *p)
 {
-    char *p = (char *)near;
     extent_t *r;
-    if (psyco_allocate_executable_buffer(REGION_SIZE, &p) < REGION_SIZE)
-        OUT_OF_MEMORY();
     r = PyMem_Realloc(regions, (nregions + 1) * sizeof(extent_t));
     if (r == NULL)
         OUT_OF_MEMORY();
@@ -191,6 +188,16 @@ map_region(code_t *near)
     LE_LSAN_ROOT(p, REGION_SIZE);
     if (!free_insert((code_t *)p, (code_t *)p + REGION_SIZE - ISLAND_SIZE))
         OUT_OF_MEMORY();
+}
+
+/* a new region, anywhere */
+static void
+map_region(void)
+{
+    char *p = NULL;
+    if (psyco_allocate_executable_buffer(REGION_SIZE, &p) < REGION_SIZE)
+        OUT_OF_MEMORY();
+    region_add(p);
 }
 
 DEFINEFN bool
@@ -243,6 +250,33 @@ island_find(code_t *from)
     return -1;
 }
 
+/* how far, in regions, a new region's place is looked for either side
+   of a jump: its island stays in the jump's reach */
+#define REACH_REGIONS 48
+
+/* a new region whose island is in reach of a jump ending at 'from': the
+   address asked for is only a hint, taken if nothing is mapped there, so
+   places either side of 'from' are tried in turn. Nothing if none is
+   free. */
+static void
+map_region_in_reach(code_t *from)
+{
+    uintptr_t base = (uintptr_t)from & ~(uintptr_t)(REGION_SIZE - 1);
+    int k;
+    for (k = 0; k < 2 * REACH_REGIONS; k++) {
+        long step = k % 2 == 0 ? k / 2 + 1 : -(k / 2 + 1);
+        char *p = (char *)(base + step * (intptr_t)REGION_SIZE);
+        if (psyco_allocate_executable_buffer(REGION_SIZE, &p) < REGION_SIZE)
+            return;
+        if (REACHES(from, (code_t *)p + REGION_SIZE - ISLAND_SIZE,
+                    (code_t *)p + REGION_SIZE)) {
+            region_add(p);
+            return;
+        }
+        psyco_unmap_reserve(p, REGION_SIZE);
+    }
+}
+
 DEFINEFN code_t *
 psyco_code_far_jump(code_t *end, code_t *target)
 {
@@ -258,8 +292,8 @@ psyco_code_far_jump(code_t *end, code_t *target)
     if (j != NULL && FITS_IN_32BITS(j - end))
         return j;
     if ((i = island_find(end)) < 0) {
-        /* none in reach has room: a new region just after this one */
-        map_region(regions[r].end);
+        /* none in reach has room: a new region in reach */
+        map_region_in_reach(end);
         if ((i = island_find(end)) < 0)
             OUT_OF_MEMORY();
     }
@@ -334,7 +368,7 @@ take_extent(size_t want, size_t need, code_t **end)
     if (i < 0 && need < want)
         i = free_find(need);
     if (i < 0) {
-        map_region(NULL);
+        map_region();
         i = free_find(need);
         psyco_assert(i >= 0);
     }

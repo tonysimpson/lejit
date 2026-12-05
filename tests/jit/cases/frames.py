@@ -169,7 +169,9 @@ CASES = [
     ('audited_names', [(2,)], {}),
     ('call_back_chain', "[()]", {}),
     ('call_caller_globals', "[()]", {}),
-    ('make_namedtuple', "[()]", {'compiles_each_call': 'makes a namedtuple'}),
+    ('make_namedtuple', "[()]", {'compiles_each_call': 'makes a namedtuple',
+                                 'leaks': "the namedtuples' code is freed by gc.collect()'s closing mark, after "
+                                          "CPython emptied its free lists, where some 80 dicts it held stay"}),
     ('too_deep', "[()]", {}),
     ('finaliser_caller', "[()]", {}),
     ('traceback_frames', "[([1],)]", {}),
