@@ -376,7 +376,7 @@ PsycoList_Unpack(PsycoObject *po, vinfo_t *list, int n, vinfo_array_t *out)
     live = PsycoCompact_Check(po, list, &l);
     if (live <= 0)
         return live;
-    size = psyco_length(po, list, l);
+    size = PsycoBlock_Size(po, list, l);
     if (size == NULL)
         return -1;
     cc = integer_cmp_i(po, size, n, Py_NE);
@@ -387,7 +387,7 @@ PsycoList_Unpack(PsycoObject *po, vinfo_t *list, int n, vinfo_array_t *out)
         return 0; /* CPython's error, from the list made real */
     for (i = 0; i < n; i++) {
         vinfo_t *vi = vinfo_new(CompileTime_New(i));
-        out->items[i] = psyco_load_item(po, list, l, vi);
+        out->items[i] = PsycoBlock_GetItem(po, list, l, vi);
         vinfo_decref(vi, po);
         if (out->items[i] == NULL)
             return -1;
@@ -1003,7 +1003,7 @@ plist_ass_item(PsycoObject *po, vinfo_t *a, vinfo_t *i, vinfo_t *v)
         return NULL;
     if (PsycoInstance_IsCompact(a)) {
         vinfo_t *r =
-            psyco_store_item(po, a, i, v, LE_MSG_LIST_ASSIGN_INDEX_RANGE);
+            PsycoBlock_SetItem(po, a, i, v, LE_MSG_LIST_ASSIGN_INDEX_RANGE);
         if (r != PSYCO_ITEM_REAL)
             return r;
     }
@@ -1142,7 +1142,7 @@ PsycoList_Append(PsycoObject *po, vinfo_t *v, vinfo_t *vitem)
     if (PsycoList_IsVirtual(v) && !vlist_settle(po, v, vitem))
         return false;
     if (PsycoInstance_IsCompact(v)) {
-        vinfo_t *r = psyco_store_item(po, v, NULL, vitem, NULL);
+        vinfo_t *r = PsycoBlock_SetItem(po, v, NULL, vitem, NULL);
         if (r != PSYCO_ITEM_REAL)
             return r != NULL;
     }
@@ -1416,7 +1416,7 @@ list_length(PsycoObject *po, vinfo_t *a)
     if (PsycoInstance_IsCompact(a)) {
         switch (PsycoCompact_Check(po, a, &l)) {
             case 1:
-                return psyco_length(po, a, l);
+                return PsycoBlock_Size(po, a, l);
             case -1:
                 return NULL;
         }

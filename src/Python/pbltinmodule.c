@@ -1668,7 +1668,7 @@ static condition_code_t
 list_empty(PsycoObject *po, vinfo_t *x, le_layout_t *l)
 {
     condition_code_t cc;
-    vinfo_t *size = psyco_length(po, x, l);
+    vinfo_t *size = PsycoBlock_Size(po, x, l);
     if (size == NULL)
         return CC_ERROR;
     cc = integer_cmp_i(po, size, 0, Py_EQ);

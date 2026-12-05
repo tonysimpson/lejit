@@ -147,7 +147,7 @@ DEFINEFN le_compact_t *
 le_gen_block_new(PyObject *func, long start, long nstack, le_layout_t *layout)
 {
     PyCodeObject *co = (PyCodeObject *)((PyFunctionObject *)func)->func_code;
-    le_compact_t *c = le_compact_new(layout);
+    le_compact_t *c = LeBlock_New(layout);
     le_gen_record_t *r;
     long i;
     if (c == NULL)
@@ -663,7 +663,7 @@ le_gen_block_new(PyObject *func, long start, long nstack, le_layout_t *layout)
     le_frame_set_builtins(f, fn->func_builtins);
 #endif
     PyObject_GC_UnTrack(f);
-    c = le_compact_new(layout);
+    c = LeBlock_New(layout);
     if (c == NULL) {
         Py_DECREF(f);
         return NULL;

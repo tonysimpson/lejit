@@ -197,12 +197,12 @@ free_list_count_add(code_t *code, const le_free_list_t *fl, reg_t t, int by)
      [kept + size] = [RG + meta]; [t + count] = rax + 1
      [[t + blocks] + 8 * rax] = RG; [RG + head] = layout | rax << index
      [RG + meta] = 1 (the count, the maker's); jmp DONE
-   SLOW: (live XMM saved) call le_compact_new(layout); RG = rax
+   SLOW: (live XMM saved) call LeBlock_New(layout); RG = rax
    DONE: test RG, RG
-   This is le_compact_new's path for a block of a layout with no ops when
+   This is LeBlock_New's path for a block of a layout with no ops when
    one of its size is kept. A block reused so holds what it held when it
    was freed: the caller writes every word. Checked builds always call
-   le_compact_new, which checks the block it reuses. */
+   LeBlock_New, which checks the block it reuses. */
 DEFINEFN vinfo_t *
 psyco_compact_new(PsycoObject *po, le_layout_t *layout)
 {
@@ -256,7 +256,7 @@ psyco_compact_new(PsycoObject *po, le_layout_t *layout)
     }
     BEGIN_CALL(1);
     CALL_SET_ARG_IMMED((long)layout, 0);
-    END_CALL_I(le_compact_new);
+    END_CALL_I(LeBlock_New);
     if (xmm_area > 0)
         code = xmm_restore_live(po, code, xmm_area);
     po->xmm_call = xmm_call;
@@ -657,7 +657,7 @@ block_decref_calling(code_t *code, PsycoObject *po, reg_t rg)
     }
     BEGIN_CALL(1);
     CALL_SET_ARG_FROM_REG(rg, 0);
-    END_CALL_I(le_compact_free);
+    END_CALL_I(le_block_dealloc);
     if (xmm_area > 0)
         code = xmm_restore_live(po, code, xmm_area);
     po->xmm_call = xmm_call;

@@ -13,7 +13,7 @@
    slot or item of another block, a compiled frame that owns one
    (Objects/pobject.c, the block's word as a run-time value of
    le_block_type) or C code holding it, as an object's reference count is.
-   At zero it is freed (le_compact_free), in the order CPython's deallocs
+   At zero it is freed (le_block_dealloc), in the order CPython's deallocs
    would take it apart. */
 typedef struct {
     uintptr_t head;
@@ -308,17 +308,17 @@ struct le_block_ops_s {
    the layout a block of layout l has once a value of kind 'kind' (the
    constant 'konst' for LE_SLOT_CONST) is stored in its slot s, set last
    in the order where it was unset; NULL with a
-   MemoryError. le_compact_new: a block of that layout, its slot words 0;
+   MemoryError. LeBlock_New: a block of that layout, its slot words 0;
    NULL with a MemoryError. le_compact_real: the real object of a
    compact instance, made with every compact instance it reaches, a new
    reference; NULL with an exception. le_compact_collect: the cycles of
    blocks nothing else holds made real, for CPython's collector to free
    (gc.collect() and the gc functions that list objects call it first).
-   le_compact_free: block c, its count zero, freed, with each block only
+   le_block_dealloc: block c, its count zero, freed, with each block only
    it held, as CPython's deallocs would take them apart: a made-real one's
    real object let go. It may run Python, as a decref may. */
 EXTERNFN void
-le_compact_free(le_compact_t *c);
+le_block_dealloc(le_compact_t *c);
 
 EXTERNFN le_layout_t *
 le_layout(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
@@ -360,7 +360,7 @@ le_compact_made_real(le_compact_t *c, PyObject *r);
 EXTERNFN bool
 le_compact_type_own(PyTypeObject *tp);
 /* le_compact_drop: a reference C code held to block c let go: where
-   that was its last, it is freed now (le_compact_free) */
+   that was its last, it is freed now (le_block_dealloc) */
 EXTERNFN void
 le_compact_drop(le_compact_t *c);
 /* le_compact_release: block c, of a count of one, its words taken by
@@ -370,8 +370,8 @@ le_compact_release(le_compact_t *c);
 EXTERNFN uintptr_t
 le_compact_address(le_compact_t *c);
 EXTERNFN le_compact_t *
-le_compact_new(le_layout_t *layout);
-/* What compiled code reads to make a block as le_compact_new does where
+LeBlock_New(le_layout_t *layout);
+/* What compiled code reads to make a block as LeBlock_New does where
    one of its size is kept for reuse (x64/ipyencoding.c:psyco_compact_new):
    the kept blocks by size in words, chained through 'meta', their slots
    anything; and the list of blocks not made real (le_compact_blocks).
@@ -386,7 +386,7 @@ EXTERNVAR le_compact_t *le_compact_free_blocks[LE_FREE_SIZES];
 typedef struct {
     le_compact_t **blocks;
     size_t nblocks;
-    size_t limit; /* where le_compact_new must be called */
+    size_t limit; /* where LeBlock_New must be called */
     size_t room;
     size_t young;
     size_t at_whole;
@@ -529,12 +529,12 @@ EXTERNFN bool
 le_compact_pending_is_own(int (*func)(void *));
 
 /* Counts. Anything that stores a word into a block's slot calls
-   le_compact_link(new) and le_compact_unlink(old): each is a slot word, a
+   Le_INCREF(new) and Le_DECREF(old): each is a slot word, a
    block tagged (counted) or anything else (ignored). A block whose count
-   unlink takes to zero is freed then (le_compact_free). */
+   unlink takes to zero is freed then (le_block_dealloc). */
 EXTERNFN void
-le_compact_link(uintptr_t w);
-/* le_compact_link of a block's word w, tagged */
+Le_INCREF(uintptr_t w);
+/* Le_INCREF of a block's word w, tagged */
 static inline void
 le_compact_count(uintptr_t w)
 {
@@ -543,6 +543,6 @@ le_compact_count(uintptr_t w)
     c->meta++;
 }
 EXTERNFN void
-le_compact_unlink(uintptr_t w);
+Le_DECREF(uintptr_t w);
 
 #endif /* LE_COMPACT_H */

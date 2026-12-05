@@ -4366,8 +4366,8 @@ compact_value_of(PsycoObject *po, vinfo_t *w, vinfo_t *lender, bool taken)
         /* the slot's link to the block, which holds the real object, let
            go once the frame holds the object */
         if (taken &&
-            psyco_generic_call(po, le_compact_unlink,
-                               CfNoReturnValue | CfNoPython, "v", w) == NULL) {
+            psyco_generic_call(po, Le_DECREF, CfNoReturnValue | CfNoPython,
+                               "v", w) == NULL) {
             vinfo_decref(v, po);
             return NULL;
         }
@@ -4672,7 +4672,7 @@ compact_load(PsycoObject *po, vinfo_t *obj, int s)
         return COMPACT_REAL;
     if (s < 0 || s >= l->nslots)
         return COMPACT_UNSET;
-    return psyco_load_slot(po, obj, l, s);
+    return PsycoBlock_GetSlot(po, obj, l, s);
 }
 
 /*** The storage engine in compiled code (pobject.h:psyco_form) ***/
@@ -4688,7 +4688,7 @@ psyco_form(vinfo_t *v)
 
 DEFINEFN
 vinfo_t *
-psyco_load_slot(PsycoObject *po, vinfo_t *holder, le_layout_t *l, int s)
+PsycoBlock_GetSlot(PsycoObject *po, vinfo_t *holder, le_layout_t *l, int s)
 {
     vinfo_t *block = holder->array->items[iCOMPACT_BLOCK], *w = NULL;
     int kind = l->kinds[s];
@@ -4728,7 +4728,7 @@ clist_field(PsycoObject *po, vinfo_t *holder, long offset)
 
 DEFINEFN
 vinfo_t *
-psyco_length(PsycoObject *po, vinfo_t *holder, le_layout_t *l)
+PsycoBlock_Size(PsycoObject *po, vinfo_t *holder, le_layout_t *l)
 {
     vinfo_t *size;
     if (l->keys != NULL)
@@ -4755,7 +4755,8 @@ slots_kind(le_layout_t *l)
 
 DEFINEFN
 vinfo_t *
-psyco_load_item(PsycoObject *po, vinfo_t *holder, le_layout_t *l, vinfo_t *i)
+PsycoBlock_GetItem(PsycoObject *po, vinfo_t *holder, le_layout_t *l,
+                   vinfo_t *i)
 {
     vinfo_t *block = holder->array->items[iCOMPACT_BLOCK], *w, *items;
     int kind, repeated;
@@ -4763,8 +4764,8 @@ psyco_load_item(PsycoObject *po, vinfo_t *holder, le_layout_t *l, vinfo_t *i)
         /* a tuple: its fixed part; a dict's values, i one of its
            entries */
         if (is_compiletime(i->source))
-            return psyco_load_slot(po, holder, l,
-                                   (int)CompileTime_Get(i->source)->value);
+            return PsycoBlock_GetSlot(po, holder, l,
+                                      (int)CompileTime_Get(i->source)->value);
         kind = slots_kind(l);
         switch (kind) {
             case LE_SLOT_NONE:
@@ -4833,7 +4834,7 @@ psyco_item(PsycoObject *po, vinfo_t *holder, vinfo_t *i, const char *range)
     int r = compact_check(po, holder, &l);
     if (r <= 0)
         return r < 0 ? NULL : PSYCO_ITEM_REAL;
-    size = psyco_length(po, holder, l);
+    size = PsycoBlock_Size(po, holder, l);
     if (size == NULL)
         return NULL;
     cc = integer_cmp(po, i, size, Py_GE | COMPARE_UNSIGNED);
@@ -4845,7 +4846,7 @@ psyco_item(PsycoObject *po, vinfo_t *holder, vinfo_t *i, const char *range)
         return NULL;
     }
     assert_nonneg(i);
-    return psyco_load_item(po, holder, l, i);
+    return PsycoBlock_GetItem(po, holder, l, i);
 }
 
 /* a compact slot no longer holds 'old', whose reference it held */
@@ -4853,7 +4854,7 @@ static void
 cimpl_compact_drop(uintptr_t old)
 {
     if (old & LE_COMPACT_TAG)
-        le_compact_unlink(old);
+        Le_DECREF(old);
     else
         Py_DECREF((PyObject *)old);
 }
@@ -4931,13 +4932,13 @@ compact_store_into(PsycoObject *po, vinfo_t *obj, PyObject *name, int s,
                                (long)name, v);
         return r == NULL ? -1 : 0;
     }
-    return psyco_store_slot(po, obj, l, s, v) ? 0 : -1;
+    return PsycoBlock_SetSlot(po, obj, l, s, v) ? 0 : -1;
 }
 
 DEFINEFN
 bool
-psyco_store_slot(PsycoObject *po, vinfo_t *holder, le_layout_t *l, int s,
-                 vinfo_t *v)
+PsycoBlock_SetSlot(PsycoObject *po, vinfo_t *holder, le_layout_t *l, int s,
+                   vinfo_t *v)
 {
     vinfo_t *block = holder->array->items[iCOMPACT_BLOCK];
     vinfo_t *word = NULL, *old, *r;
@@ -5145,8 +5146,8 @@ item_append(PsycoObject *po, vinfo_t *holder, le_layout_t *l, vinfo_t *v,
 
 DEFINEFN
 vinfo_t *
-psyco_store_item(PsycoObject *po, vinfo_t *holder, vinfo_t *i, vinfo_t *v,
-                 const char *range)
+PsycoBlock_SetItem(PsycoObject *po, vinfo_t *holder, vinfo_t *i, vinfo_t *v,
+                   const char *range)
 {
     le_layout_t *l;
     condition_code_t cc;
@@ -5163,7 +5164,7 @@ psyco_store_item(PsycoObject *po, vinfo_t *holder, vinfo_t *i, vinfo_t *v,
     }
     if (i == NULL)
         return item_append(po, holder, l, v, kind, word) ? VINFO_OK : NULL;
-    size = psyco_length(po, holder, l);
+    size = PsycoBlock_Size(po, holder, l);
     cc = size == NULL ? CC_ERROR
                       : integer_cmp(po, i, size, Py_GE | COMPARE_UNSIGNED);
     vinfo_xdecref(size, po);
