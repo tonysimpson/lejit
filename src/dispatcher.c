@@ -458,10 +458,9 @@ fz_release(FrozenPsycoObject *fpo)
 /* The frozen form of a call's values (Python/frames.h:le_record_t): as a
    snapshot's, in the current piece's memory, its constants held until
    the piece is freed */
-/* Records are frozen, read and released while the dispatcher may be part
-   way through its own use of cmpinternal (a free emitted while it
-   unifies, a collection while it compiles): each of these runs on a
-   cmpinternal of its own, and puts the dispatcher's back. */
+/* Records are frozen and read while the dispatcher may be part way
+   through its own use of cmpinternal (a free emitted while it unifies):
+   each runs on a cmpinternal of its own, and puts the dispatcher's back. */
 static vcompat_internal_t record_internal = {NULL, NULL};
 /* the dispatcher's, while a record's runs: put back too if the compile
    is abandoned meanwhile (out of memory) */
@@ -484,16 +483,6 @@ record_internal_leave(void)
     record_internal_in = false;
 }
 
-static void
-frozen_release(void *frozen)
-{
-    record_internal_enter();
-    cmpinternal.buf_opc = (signed char *)frozen;
-    cmpinternal.buf_args = (Source *)frozen;
-    fz_parse(fz_getopc(), true);
-    record_internal_leave();
-}
-
 static int frozen_arg_size, frozen_opc_size;
 
 DEFINEFN void
@@ -512,6 +501,43 @@ psyco_freeze_begin(vinfo_array_t *aa)
     record_internal_leave();
 }
 
+/* the constant at 'slot', a frozen record's, replaced by a copy of its
+   own in 'piece': read only, with a count that never falls to zero, so
+   that the record holds no reference the compiler counts (a respawn's
+   replay sees the same counts: set_ct_value) */
+static void
+record_constant_own(Source *slot, le_piece_t *piece)
+{
+    source_known_t *sk = CompileTime_Get(*slot);
+    source_known_t *own = le_piece_arena_alloc(piece, sizeof(*own));
+    own->refcount1_flags =
+        (sk->refcount1_flags & SkFlagMask) + (1L << 40) * SkFlagEnd;
+    own->value = sk->value;
+    own->used = sk->used;
+    *slot = CompileTime_NewSk(own);
+    sk_decref(sk); /* fz_compress's */
+}
+
+static void
+record_constants_own(int length, le_piece_t *piece)
+{
+    while (length--) {
+        int opc = *cmpinternal.buf_opc++;
+        if (opc == FZ_OPC_HINT) {
+            record_constant_own(--cmpinternal.buf_args, piece);
+            opc = *cmpinternal.buf_opc++;
+        }
+        if (opc == FZ_OPC_EXT)
+            opc = (int)*--cmpinternal.buf_args;
+        if (opc >= 0) {
+            Source *slot = --cmpinternal.buf_args;
+            record_constants_own(opc, piece);
+            if (is_compiletime(*slot))
+                record_constant_own(slot, piece);
+        }
+    }
+}
+
 DEFINEFN Source *
 psyco_freeze_end(code_t *code)
 {
@@ -520,7 +546,16 @@ psyco_freeze_end(code_t *code)
         le_piece_arena_alloc(piece, frozen_arg_size + frozen_opc_size);
     memcpy(dest, record_internal.buf_begin, frozen_arg_size);
     memcpy(dest + frozen_arg_size, record_internal.buf_opc, frozen_opc_size);
-    le_piece_on_free_in(piece, frozen_release, dest + frozen_arg_size);
+    record_internal_enter();
+    cmpinternal.buf_opc = (signed char *)(dest + frozen_arg_size);
+    cmpinternal.buf_args = (Source *)(dest + frozen_arg_size);
+    {
+        int count = *cmpinternal.buf_opc++;
+        if (count == FZ_OPC_EXT)
+            count = (int)*--cmpinternal.buf_args;
+        record_constants_own(count, piece);
+    }
+    record_internal_leave();
     return (Source *)(dest + frozen_arg_size);
 }
 

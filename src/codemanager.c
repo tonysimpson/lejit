@@ -1290,12 +1290,7 @@ le_piece_arena_alloc(le_piece_t *o, size_t size)
 DEFINEFN void
 le_piece_on_free(void (*fn)(void *), void *closure)
 {
-    le_piece_on_free_in(le_current_piece, fn, closure);
-}
-
-DEFINEFN void
-le_piece_on_free_in(le_piece_t *o, void (*fn)(void *), void *closure)
-{
+    le_piece_t *o = le_current_piece;
     if (o == NULL)
         return;
     if (le_grow(&o->releases, &o->releasescap, o->nreleases + 1, 8,

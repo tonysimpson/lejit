@@ -2151,8 +2151,7 @@ static bool
 chain_view(le_frame_t *f)
 {
     PyFrameObject *fo = le_frame_object_made(f);
-    return fo != NULL &&
-           (!le_frame_is_executing(fo) || live_level(fo) != NULL);
+    return fo != NULL && live_level(fo) != NULL;
 }
 
 /* where the level is now, as pvisitframes finds it: the record of the
@@ -2204,34 +2203,39 @@ static int nhandoffs = 0, handoffs_size = 0;
 /* if not NULL, only frames of this code are handed over */
 static PyCodeObject *handoff_only = NULL;
 
-/* The walk of every thread's compiled frames by the stack alone: from the
-   innermost call to C of each entry glue's compiled code (entry_at), each
-   frame's return address, with its caller's frame base just above it,
-   until the frame base is the glue's own. A return address a hand-off
-   replaced is the stub's; the address it stands for is kept with the
-   hand-off, and is given from there. */
+/* Every return address of every thread's compiled frames, by the frame
+   base rule from current_frame, each glue's part from the current_frame
+   it saved (Walks). A return address a hand-off replaced is the
+   stub's; the address it stands for is given. While a compile stub runs
+   the compiler, current_frame is 0 with compiled code under it, whose
+   frames are not found: -1. */
 DEFINEFN int
 le_frames_running(int (*found)(code_t *at, void *arg), void *arg)
 {
     le_thread_state *t;
-    run_entry_t e;
-    bool any;
     size_t i;
     for (t = le_thread_state_next(NULL); t != NULL;
-         t = le_thread_state_next(t))
-        for (any = entry_at(t->entry, le_thread_walk_from(t), &e); any;
-             any = entry_next(&e)) {
-            code_t **at;
-            if (e.call == NULL)
-                return -1; /* its compiled code is in no known call */
-            for (at = (code_t **)e.call; at != (code_t **)e.glue;
-                 at = (code_t **)at[1]) {
-                if (at == NULL)
+         t = le_thread_state_next(t)) {
+        uintptr_t cf = le_thread_walk_from(t), entry = t->entry;
+        char **slot;
+        for (;;) {
+            if (cf == 0) {
+                if (entry != 0)
                     return -1;
-                if (*at != le_handoff_stub && found(*at, arg) < 0)
-                    return -1;
+                break;
             }
+            slot = slot_out((char **)cf - 1);
+            while (glue_of((code_t *)slot[0]) < 0) {
+                if (found(le_handoff_original((code_t **)slot), arg) < 0)
+                    return -1;
+                if (slot[1] == NULL)
+                    return -1;
+                slot = slot_out((char **)slot[1]);
+            }
+            entry = GLUE_WORD((long *)slot[1], LE_GLUE_ENTRY_AT);
+            cf = GLUE_WORD((long *)slot[1], LE_GLUE_CF_AT);
         }
+    }
     /* the calls whose frames are handed to ceval as they return */
     for (i = 0; i < (size_t)nhandoffs; i++)
         if (found(handoffs[i].ret, arg) < 0)
