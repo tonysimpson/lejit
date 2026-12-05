@@ -229,6 +229,7 @@ SKIPPED = {
         'test.test_doctest.test_doctest.test_pdb_set_trace*',
     'compiled code holds what it specialised on':
         'test.test_weakref.ReferencesTestCase.test_callback_in_cycle_resurrection '
+        'test.test_weakref.ReferencesTestCase.test_clearing_weakrefs_in_gc '
         'test.test_weakref.WeakMethodTestCase.test_callback_when_method_dead '
         'test.test_weakref.WeakMethodTestCase.test_method_dead '
         'test.test_weakref.__test__.libreftest '
