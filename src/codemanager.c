@@ -1554,7 +1554,6 @@ le_pieces_release(le_code_extra_t *x)
     }
 }
 
-#if ALL_CHECKS
 /* 'p' is in one of 'o''s extents */
 static bool
 piece_holds_code(le_piece_t *o, code_t *p)
@@ -1565,7 +1564,6 @@ piece_holds_code(le_piece_t *o, code_t *p)
             return true;
     return false;
 }
-#endif
 
 #if ALL_CHECKS
 DEFINEFN void
@@ -2360,14 +2358,15 @@ le_touch_enter(le_piece_t *p, void *record)
 }
 
 /* the jump or slot at 'jump' of 'from''s code, found by 'record', about
-   to go from 'stub' to code of the piece 'to', compiled from 'from' */
+   to go from 'stub' to code of the piece 'to', compiled from 'from'; to
+   'target', if given, which must be 'to''s code */
 static void
 touch_add(le_piece_t *from, le_piece_t *to, void *record, code_t *jump,
-          code_t *stub, bool slot)
+          code_t *stub, code_t *target, bool slot)
 {
     le_touch_t *t;
     if (from == NULL || to == NULL || from == to || to->from != from ||
-        record == NULL)
+        record == NULL || (target != NULL && !piece_holds_code(to, target)))
         return;
     t = touch_find(from, record);
     if (t == NULL) {
@@ -2394,17 +2393,17 @@ touch_add(le_piece_t *from, le_piece_t *to, void *record, code_t *jump,
 }
 
 DEFINEFN void
-le_touch_add(code_t *jump)
+le_touch_add(code_t *jump, code_t *target)
 {
     touch_add(le_stub_piece, le_current_piece, le_stub_record, jump,
-              rel32_target(jump), false);
+              rel32_target(jump), target, false);
 }
 
 DEFINEFN void
 le_touch_add_slot(le_piece_t *from, code_t **slot, code_t *stub,
                   le_piece_t *to)
 {
-    touch_add(from, to, slot, (code_t *)slot, stub, true);
+    touch_add(from, to, slot, (code_t *)slot, stub, NULL, true);
 }
 
 DEFINEFN bool

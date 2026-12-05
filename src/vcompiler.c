@@ -871,15 +871,18 @@ do_resume_coding_body(coding_pause_t *cp)
     target = (cp->resume_fn)(po, cp + 1);
     psyco_park_offer(NULL, NULL);
 
-    /* then fix the jump to point to 'target' */
+    /* then fix the jump to point to 'target'. The state stays parked
+       with the stub's piece: the stub is the jump's touch stub, and
+       compiles again once the code is freed unused. A stub kept for good
+       is never entered again. */
+    le_touch_add((code_t *)cp->jump_to_fix, target);
     change_cond_jump_target(cp->jump_to_fix, target);
-
-    /* the only way in was that jump: the stub is never entered again */
-    psyco_park_release(&cp->state);
+    if (le_stub_piece == NULL)
+        psyco_park_release(&cp->state);
     return target;
 }
 
-/* a pause never reached when its owner dies */
+/* the pause's piece is freed */
 static void
 coding_pause_release(void *closure)
 {
@@ -892,8 +895,9 @@ coding_pause_release(void *closure)
    (parked, dispatcher.h). 'jmpcondition' may not be CC_ALWAYS_FALSE.
    The (possibly conditional) jump to the stub is written at 'po->code';
    the end of the jump is returned.
-   When the execution reaches the stub, 'resume_fn' is called, the original
-   jump is repointed to the newly compiled code and the record is freed. */
+   When the execution reaches the stub, 'resume_fn' is called and the
+   original jump is repointed to the newly compiled code; the record stays
+   with the stub's piece. */
 static code_t *
 psyco_coding_pause(PsycoObject *po, condition_code_t jmpcondition,
                    resume_fn_t resume_fn, void *extra, size_t extrasize)

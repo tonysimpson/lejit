@@ -176,13 +176,13 @@ le_piece_continue_shared(vinfo_array_t *a);
    entered again, only patches it back. A piece whose jumps
    in stayed on their stubs for LE_TOUCH_MARKS such marks while its code
    object's code ran (le_code_extra_t.entered), and that nothing else
-   reaches, is freed, and its stubs compile again when entered. A coding
-   pause's stub is not one: it keeps no state once it compiled.
+   reaches, is freed, and its stubs compile again when entered.
    LE_STUB_ENTER/LEAVE bracket the run of a stub of the piece 'p', whose
    record (what its function is given) is 'record'; le_touch_enter, first,
    gives the code to go on at if the stub stood in for a jump, else NULL.
    le_touch_add is told of the jump ending at 'jump' that the stub running
-   now is about to patch to code of the current piece. */
+   now is about to patch to 'target': touched if that is code of the
+   current piece. */
 EXTERNVAR le_piece_t *le_stub_piece;
 EXTERNVAR void *le_stub_record;
 #define LE_STUB_ENTER(p, record)                    \
@@ -195,7 +195,7 @@ EXTERNVAR void *le_stub_record;
 EXTERNFN code_t *
 le_touch_enter(le_piece_t *p, void *record);
 EXTERNFN void
-le_touch_add(code_t *jump);
+le_touch_add(code_t *jump, code_t *target);
 /* A call's return slot (returns.h) is touched as a jump is: its record
    is the slot's address, in the piece 'from' holding the call, its stub
    'stub' the slot's stub, which le_touch_add_slot is told is about to be

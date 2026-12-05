@@ -306,6 +306,35 @@ def unused_return_context_freed():
     return out
 
 
+PAUSE_SRC = """
+def step(xs):
+    t = 0
+    for x in xs:
+        if x >= 0:
+            t += x
+        else:
+            t -= x * 1000
+    return t
+"""
+
+
+def unused_paused_branch_freed():
+    # the branch a jump reaches through a coding pause, compiled when first
+    # taken, is freed as a respawn's is once unused; taken again, the
+    # pause compiles it afresh
+    ns = {}
+    exec(PAUSE_SRC, ns)
+    xs = list(range(30))
+    out = list(map(ns['step'], [[-3] + xs]))
+    before = freed_unused()
+    for _ in range(7):
+        out += list(map(ns['step'], [xs]))
+        growth_mark()
+    out.append(before is None or freed_unused() > before)
+    out += list(map(ns['step'], [[-3] + xs]))
+    return out
+
+
 def nothing_freed_between_marks():
     # marks with nothing run between them free nothing: the code didn't
     # run, so its unused branches tell nothing
@@ -417,6 +446,8 @@ CASES = [
     ('unused_branch_freed_in_warm_code', [()],
      {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
     ('unused_return_context_freed', [()],
+     {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
+    ('unused_paused_branch_freed', [()],
      {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
     ('nothing_freed_between_marks', [()],
      {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),

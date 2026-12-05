@@ -1135,7 +1135,7 @@ respawn_guarded(respawn_t *rs, long respawn_value)
     r = respawn_compile(rs, respawn_value);
     if (rs->write_jmp != NULL) {
         /* fix the jump to point to the new code */
-        le_touch_add((code_t *)rs->write_jmp);
+        le_touch_add((code_t *)rs->write_jmp, r);
         change_cond_jump_target(rs->write_jmp, r);
     }
     psyco_guard_pop(&g);
