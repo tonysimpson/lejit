@@ -7,6 +7,7 @@
  */
 #include "../Python/frames.h"
 #include "../Python/pyruntime.h"
+#include "../Python/threadstate.h"
 #include "../codemanager.h"
 #include "../dispatcher.h"
 #include "../processor.h"
@@ -27,8 +28,10 @@ static glue_run_code_fn glue_run_code_unaligned;
 DEFINEVAR long psyco_run_end_word = -1;
 
 /* The layout above the finfo slot is fixed, for frames.c:runs_unwind:
-   the saved R15, R14, R13, R12, RBX and RBP, a copy of the return address,
-   LE_GLUE_PAD if the stack needed aligning, then the return address.
+   the thread's current_frame as it was (Python/threadstate.h), put back
+   on the way out, the saved R15, R14, R13, R12, RBX and RBP, a copy of
+   the return address, LE_GLUE_PAD if the stack needed aligning, then the
+   return address.
    Where LE_KEEPS_FRAME_POINTERS, RBP stays the glue's frame pointer while
    compiled code runs, which never changes it, so frame-pointer unwinders
    go from compiled code to the copy and on into the C that called it;
@@ -51,6 +54,8 @@ write_glue_run_code_fn(PsycoObject *po, bool aligned)
     PUSH_R(REG_X64_R13);
     PUSH_R(REG_X64_R14);
     PUSH_R(REG_X64_R15);
+    MOV_R_FS(REG_X64_R11, le_current_frame_at);
+    PUSH_R(REG_X64_R11);
     PUSH_I8(-1); /* finfo */
     MOV_A_R(REG_X64_RCX, REG_X64_RSP);
     BEGIN_SHORT_JUMP(0);
@@ -70,6 +75,8 @@ write_glue_run_code_fn(PsycoObject *po, bool aligned)
     MOV_R_IABS(REG_X64_R10, &psyco_run_end_word);
     MOV_A_R(REG_X64_R10, REG_X64_R11);
     ADD_R_I8(REG_X64_RSP, sizeof(long));
+    POP_R(REG_X64_R10);
+    MOV_FS_R(le_current_frame_at, REG_X64_R10);
     POP_R(REG_X64_R15);
     POP_R(REG_X64_R14);
     POP_R(REG_X64_R13);
@@ -88,6 +95,7 @@ psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[],
 {
     int argc = RUN_ARGC(codebuf);
     int regs_saved = 6;
+    int current_frame_saved = 1;
     int finfo_pushed = 1;
     int return_address = 2; /* and its copy */
 #if ALL_CHECKS
@@ -100,7 +108,10 @@ psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[],
      * we only need to know if an odd number of this is pushed to the stack
      * before the call.
      */
-    if ((argc + regs_saved + finfo_pushed + return_address) & 1) {
+    le_thread_state_enter();
+    if ((argc + regs_saved + current_frame_saved + finfo_pushed +
+         return_address) &
+        1) {
         return glue_run_code_unaligned(
             codebuf->codestart, initial_stack + argc, initial_stack, finfo);
     }
@@ -412,8 +423,9 @@ write_gen_seg_glue(PsycoObject *po)
     MOV_FS_R(le_gen_seg_free_at, REG_X64_R10);
     code = seg_switch_out(po, code, false);
 
-    /* from C: the callee-saved registers kept, the call laid out as the
-       stepping code's */
+    /* from C: the callee-saved registers kept, and the thread's
+       current_frame (Python/threadstate.h) with a word that keeps the
+       stack aligned, the call laid out as the stepping code's */
     le_gen_seg_resume_c = (PyObject * (*)(le_gen_seg_t *, PyObject *)) code;
     PUSH_R(REG_X64_RBX);
     PUSH_R(REG_X64_RBP);
@@ -421,10 +433,16 @@ write_gen_seg_glue(PsycoObject *po)
     PUSH_R(REG_X64_R13);
     PUSH_R(REG_X64_R14);
     PUSH_R(REG_X64_R15);
+    PUSH_I8(0);
+    MOV_R_FS(REG_X64_R11, le_current_frame_at);
+    PUSH_R(REG_X64_R11);
     PUSH_I8(-1);
     PUSH_R(REG_X64_RSI);
     PUSH_R(REG_X64_RDI);
     CALL_I_HERE(le_gen_seg_resume_code);
+    ADD_R_I8(REG_X64_RSP, sizeof(long));
+    POP_R(REG_X64_R10);
+    MOV_FS_R(le_current_frame_at, REG_X64_R10);
     ADD_R_I8(REG_X64_RSP, sizeof(long));
     POP_R(REG_X64_R15);
     POP_R(REG_X64_R14);

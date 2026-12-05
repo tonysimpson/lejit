@@ -585,6 +585,7 @@ decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg,
         code = xmm_save_live(po, code, &xmm_area);
         po->xmm_call = XMM_CALL_KEPT;
     }
+    STORE_CURRENT_FRAME(); /* a finaliser may run */
 #if LE_HAS_DEALLOC_DEFERS_TO_TRASHCAN
     if (trash) {
         BEGIN_CALL(1);
@@ -655,6 +656,7 @@ block_decref_calling(code_t *code, PsycoObject *po, reg_t rg)
         code = xmm_save_live(po, code, &xmm_area);
         po->xmm_call = XMM_CALL_KEPT;
     }
+    STORE_CURRENT_FRAME(); /* a finaliser may run */
     BEGIN_CALL(1);
     CALL_SET_ARG_FROM_REG(rg, 0);
     END_CALL_I(le_block_dealloc);
@@ -799,7 +801,7 @@ site_slot(const site_consts_t *k, long value)
             MOV_R_IABS(rg, _la);                                          \
     } while (0)
 /* a call to the glue 'fn' from code that starts at 'start'; with XMM
-   values live, to its copy that keeps them */
+   values live, to its copy that keeps them. Each glue can run Python. */
 #define CALL_GLUE(fn, start)                                  \
     do {                                                      \
         code_t *_glue = (fn);                                 \
@@ -809,6 +811,7 @@ site_slot(const site_consts_t *k, long value)
             po->xmm_call = XMM_CALL_KEPT;                     \
         }                                                     \
         bool _switch = LE_SWITCHES_C(po);                     \
+        STORE_CURRENT_FRAME();                                \
         if (_switch)                                          \
             code = psyco_c_stack_enter(code, REG_X64_R11, 0); \
         if (LE_RIP_NEAR(start, _glue)) {                      \

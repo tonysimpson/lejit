@@ -1,0 +1,109 @@
+/*
+ * LeJIT's state for each thread (threadstate.h). Each thread's is listed
+ * by a capsule in its thread state's dict, under a key no one else has,
+ * as a thread first enters compiled code (so threads that existed before
+ * LeJIT was imported are listed too). The dict goes when the thread state
+ * is cleared, before the thread ends, which takes the thread off the list.
+ */
+#include "threadstate.h"
+#include <pthread.h>
+
+DEFINEVAR _Thread_local le_thread_state le_thread_state_here
+    __attribute__((tls_model("initial-exec")));
+DEFINEVAR long le_current_frame_at;
+
+static PyObject *listed_key;
+
+static void __attribute__((constructor))
+current_frame_find(void)
+{
+    char *tp;
+    __asm__("mov %%fs:0, %0" : "=r"(tp));
+    le_current_frame_at = (char *)&le_thread_state_here.current_frame - tp;
+}
+
+/* CPython 3.14's soft limit (Python/ceval.c:_Py_InitializeRecursionLimits),
+   its margin as CPython's on x86-64 */
+#define STACK_MARGIN_BYTES (2048 * sizeof(void *))
+
+static uintptr_t
+stack_soft_limit(void)
+{
+    pthread_attr_t attr;
+    void *addr;
+    size_t size, guard;
+    uintptr_t soft = 0;
+    if (pthread_getattr_np(pthread_self(), &attr) != 0)
+        return 0;
+    if (pthread_attr_getstack(&attr, &addr, &size) == 0 &&
+        pthread_attr_getguardsize(&attr, &guard) == 0 &&
+        size > guard + 2 * STACK_MARGIN_BYTES)
+        soft = (uintptr_t)addr + guard + 2 * STACK_MARGIN_BYTES;
+    pthread_attr_destroy(&attr);
+    return soft;
+}
+
+/* the thread state was cleared: on its own thread, this thread's is
+   listed again at its next entry, under whatever state it has then */
+static void
+listed_ended(PyObject *capsule)
+{
+    le_thread_state *ts = PyCapsule_GetPointer(capsule, NULL);
+    if (ts == &le_thread_state_here &&
+        ts->tstate == PyCapsule_GetContext(capsule))
+        ts->tstate = NULL;
+}
+
+DEFINEFN void
+le_thread_state_list(PyThreadState *tstate)
+{
+    le_thread_state *ts = &le_thread_state_here;
+    PyObject *t, *v, *tb, *d, *c = NULL;
+    if (ts->c_stack_soft_limit == 0)
+        ts->c_stack_soft_limit = stack_soft_limit();
+    PyErr_Fetch(&t, &v, &tb);
+    if (listed_key == NULL)
+        listed_key = PyCapsule_New(&listed_key, NULL, NULL);
+    d = PyThreadState_GetDict();
+    if (listed_key != NULL && d != NULL &&
+        (c = PyCapsule_New(ts, NULL, listed_ended)) != NULL &&
+        PyCapsule_SetContext(c, tstate) == 0 &&
+        PyDict_SetItem(d, listed_key, c) == 0)
+        ts->tstate = tstate;
+    else
+        PyErr_Clear(); /* not listed: tried again at the next entry */
+    Py_XDECREF(c);
+    PyErr_Restore(t, v, tb);
+}
+
+DEFINEFN le_thread_state *
+le_thread_state_of(PyThreadState *tstate)
+{
+    PyObject *c;
+    le_thread_state *ts;
+    if (listed_key == NULL || tstate->dict == NULL)
+        return NULL;
+    c = PyDict_GetItem(tstate->dict, listed_key);
+    if (c == NULL)
+        return NULL;
+    ts = PyCapsule_GetPointer(c, NULL);
+    return ts->tstate == tstate ? ts : NULL;
+}
+
+DEFINEFN le_thread_state *
+le_thread_state_next(le_thread_state *ts)
+{
+    PyThreadState *t;
+    if (ts == NULL)
+        t = PyInterpreterState_ThreadHead(PyInterpreterState_Main());
+    else if (ts->tstate == NULL)
+        return NULL;
+    else
+        t = PyThreadState_Next(ts->tstate);
+    for (; t != NULL; t = PyThreadState_Next(t)) {
+        le_thread_state *found = le_thread_state_of(t);
+        if (found != NULL)
+            return found;
+    }
+    return NULL;
+}
