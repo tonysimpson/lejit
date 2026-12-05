@@ -6587,7 +6587,8 @@ resume_begin_at(stack_frame_info_t **slot, FrameRuntime *run, PyCodeObject *co,
              (*st->slot)->co == co &&
              (g = gen_kept_frame(st->slot, -1)) != NULL) {
         /* the generator's own frame, which ceval goes on with as it
-           resumes it: it is linked and has its builtins already. A
+           resumes it: it has its builtins already, and is linked unless
+           its body runs on its segment (resume_eval links it). A
            record's is made a generator's first. */
         if (le_frame_is_record(le_frame_of(g)) &&
             le_gen_record_escape_running(le_frame_of(g)) == NULL) {
@@ -6897,6 +6898,9 @@ resume_eval(struct resume_s *st)
     int marked;
     PyObject *result;
     PyFrameObject *kept_back;
+#if !LE_HAS_INTERPRETER_FRAME
+    bool linked;
+#endif
     hook_t trace = {ts->c_tracefunc, ts->c_traceobj};
     hook_t profile = {ts->c_profilefunc, ts->c_profileobj};
     /* ceval gives a frame it throws into a 'call' event too */
@@ -6923,6 +6927,16 @@ resume_eval(struct resume_s *st)
     }
     else
         kept_back = NULL;
+#if !LE_HAS_INTERPRETER_FRAME
+    /* a generator's body stepped on its segment runs unlinked
+       (psyfunc.c:gen_send): linked for ceval's run, as gen_send_ex links
+       it, and unlinked after */
+    linked = f != NULL && st->gen && f->f_back == NULL && cur != NULL;
+    if (linked) {
+        Py_INCREF(cur);
+        f->f_back = cur;
+    }
+#endif
 #if LE_HAS_EVAL_FRAME_POPS
     (void)marked;
     /* the events of a frame that runs past RESUME, if the code gives
@@ -6965,6 +6979,10 @@ resume_eval(struct resume_s *st)
         f->f_back = kept_back;
         Py_XDECREF(b);
     }
+#if !LE_HAS_INTERPRETER_FRAME
+    if (linked)
+        Py_CLEAR(f->f_back);
+#endif
     if (fr != NULL)
         fr->resumed = 0;
     /* not put back if the frame never started (RecursionError) */
