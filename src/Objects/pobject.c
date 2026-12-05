@@ -3073,19 +3073,6 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
                 return false;
         }
     }
-    if (is_respawning(po))
-        guard = &respawn_guard;
-    else {
-        guard = store_guard(tp, name, kind, true);
-        if (guard == NULL)
-            OUT_OF_MEMORY();
-        if (kind == SLOT_KIND(descr))
-            /* held, so that its address names it while a guard of that
-               kind can be repaired */
-            le_piece_pin(descr);
-        /* the guard takes the state store_kind saw */
-        store_guard_set(guard, tp);
-    }
     /* a virtual instance takes the value where its dict would */
     if (PsycoInstance_IsVirtual(obj)) {
         slot = v != NULL && kind == (void *)cimpl_instance_dict_set
@@ -3134,6 +3121,21 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
           (PsycoInstance_IsCompact(v) || boxes_without_gc(v))) &&
         !compute_vinfo(v, po))
         return false;
+    /* chosen after what may be a respawn point above, so that the branch
+       a respawn compiles has the real guard */
+    if (is_respawning(po))
+        guard = &respawn_guard;
+    else {
+        guard = store_guard(tp, name, kind, true);
+        if (guard == NULL)
+            OUT_OF_MEMORY();
+        if (kind == SLOT_KIND(descr))
+            /* held, so that its address names it while a guard of that
+               kind can be repaired */
+            le_piece_pin(descr);
+        /* the guard takes the state store_kind saw */
+        store_guard_set(guard, tp);
+    }
     cc = type_changed(po, tp, guard);
     if (cc == CC_ERROR)
         return false;
