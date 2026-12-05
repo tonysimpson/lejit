@@ -209,7 +209,8 @@ le_code_extra_reset(le_code_extra_t *x, PyObject **entry_point)
     le_pieces_unroot(x);
     x->unsupported = 0;
     x->entry_globals = x->entry_builtins = NULL;
-    x->serial = ++next_serial;
+    /* the serial stays: the code object lives, and code compiled for it
+       that is still reached replays with it */
     x->cold = 0;
     x->frameless = 0;
 }
