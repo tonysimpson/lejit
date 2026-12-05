@@ -88,7 +88,7 @@ fired = site == 'plain' or lejit._core._fail_after(site, 0) == 0
 print(r, fired)
 ''' % ROOT
 
-SITES = ['psycoobject', 'array', 'codebuf', 'owner']
+SITES = ['psycoobject', 'array', 'codebuf', 'piece']
 _cache = {}
 
 

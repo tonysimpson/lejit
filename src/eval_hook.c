@@ -275,17 +275,18 @@ compile_entry(PyCodeObject *co, le_code_extra_t *x, PyObject *globals,
     PsycoObject *po;
     CodeBufferObject *volatile codebuf = NULL;
     le_compile_guard_t g;
-    LE_OWNER_ENTER(&x->owner);
     LE_COMPILE_BEGIN(LE_ENTER_CALL);
     psyco_guard_push(&g);
     if (sigsetjmp(g.env, 0) == 0) {
+        LE_PIECE_ENTER(le_piece_begin(x, NULL));
+        le_current_piece->entry = 1;
         po = PsycoObject_FromCode(co, globals, builtins, mergepoints,
                                   DEFAULT_RECURSION);
         codebuf = psyco_compile_code(po, PsycoObject_Ready(po));
+        LE_PIECE_LEAVE();
     }
     psyco_guard_pop(&g);
     LE_COMPILE_END(LE_ENTER_CALL);
-    LE_OWNER_LEAVE();
     return codebuf;
 }
 
@@ -300,18 +301,19 @@ compile_segment_entry(PyCodeObject *co, le_code_extra_t *x, PyObject *globals,
     PsycoObject *po;
     CodeBufferObject *volatile codebuf = NULL;
     le_compile_guard_t g;
-    LE_OWNER_ENTER(&x->owner);
     LE_COMPILE_BEGIN(LE_ENTER_CALL);
     psyco_guard_push(&g);
     if (sigsetjmp(g.env, 0) == 0) {
+        LE_PIECE_ENTER(le_piece_begin(x, NULL));
+        le_current_piece->entry = 1;
         po = PsycoObject_FromCode(co, globals, builtins, mergepoints,
                                   DEFAULT_RECURSION);
         LOC_SEGMENT = vinfo_new(CompileTime_NewSk(sk_new(1, SkFlagFixed)));
         codebuf = psyco_compile_code(po, PsycoObject_Ready(po));
+        LE_PIECE_LEAVE();
     }
     psyco_guard_pop(&g);
     LE_COMPILE_END(LE_ENTER_CALL);
-    LE_OWNER_LEAVE();
     return codebuf;
 }
 
@@ -330,8 +332,8 @@ segment_run(void *arg)
 }
 
 /* the entries compiled for a segment, by code object, each with the
-   count of code objects swept when it was compiled: a sweep since may
-   have freed it */
+   count of pieces freed when it was compiled: a mark since may have
+   freed it */
 static PyObject *segment_entries = NULL;
 
 DEFINEFN PyObject *
@@ -363,7 +365,7 @@ le_run_on_segment(PyThreadState *tstate, PyFunctionObject *func,
         return NULL;
     entry = PyDict_GetItem(segment_entries, (PyObject *)co);
     if (entry != NULL &&
-        PyLong_AsLong(PyTuple_GET_ITEM(entry, 1)) == le_stat_sweeps[1])
+        PyLong_AsLong(PyTuple_GET_ITEM(entry, 1)) == le_stat_marks[1])
         entry = PyTuple_GET_ITEM(entry, 0);
     else {
         PyObject *kept;
@@ -374,7 +376,7 @@ le_run_on_segment(PyThreadState *tstate, PyFunctionObject *func,
                 PyErr_SetString(PyExc_ValueError, "no compiled entry");
             return NULL;
         }
-        kept = Py_BuildValue("(Ol)", entry, le_stat_sweeps[1]);
+        kept = Py_BuildValue("(Ol)", entry, le_stat_marks[1]);
         if (kept == NULL ||
             PyDict_SetItem(segment_entries, (PyObject *)co, kept) < 0) {
             Py_XDECREF(kept);
@@ -454,10 +456,11 @@ compile_resume(le_frame_t *f, le_code_extra_t *x, co_report_t *mergepoints,
         blocks[3 * i + 2] = f->f_blockstack[i].b_level;
     }
 #endif
-    LE_OWNER_ENTER(&x->owner);
     LE_COMPILE_BEGIN(LE_ENTER_CALL);
     psyco_guard_push(&g);
     if (sigsetjmp(g.env, 0) == 0) {
+        LE_PIECE_ENTER(le_piece_begin(x, NULL));
+        le_current_piece->entry = 1;
         int start = thrown ? lasti_offset(lasti) : resume_start(lasti);
         vinfo_t *unpushed;
         po = PsycoObject_FromGenFrame(
@@ -472,10 +475,10 @@ compile_resume(le_frame_t *f, le_code_extra_t *x, co_report_t *mergepoints,
         else
             codebuf = psyco_compile_code(
                 po, start == 0 && !thrown ? PsycoObject_Ready(po) : NULL);
+        LE_PIECE_LEAVE();
     }
     psyco_guard_pop(&g);
     LE_COMPILE_END(LE_ENTER_CALL);
-    LE_OWNER_LEAVE();
     return codebuf;
 }
 
@@ -493,8 +496,8 @@ le_gen_layout_of(PyCodeObject *co, le_code_extra_t *x)
     co_report_t *mergepoints;
     le_gen_layout_t *t;
     long n;
-    /* the sweep keeps the table, emptied, for the compiled code that
-       reads it, and drops the merge points */
+    /* code going cold keeps the table, emptied, for the compiled code
+       that reads it, and drops the merge points */
     if (x->layout != NULL && x->merge_points != NULL)
         return x->layout;
     if (x->unresumable || !(co->co_flags & LE_GENERATOR_FLAGS) ||
@@ -856,6 +859,8 @@ le_code_to_run(PyThreadState *tstate, PyCodeObject *co, PyObject *globals,
        code is invisible to them */
     if (le_tracing_now(tstate, co))
         return NULL;
+    if (le_collect_due)
+        le_collect_due_run();
     /* function frames, whose f_locals is NULL at entry, and module code
        (or exec's) whose locals mapping is its globals, an exact dict: its
        names are compiled as globals. Class bodies, and exec or eval with

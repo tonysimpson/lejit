@@ -16,8 +16,8 @@
  * constant whose class can be assigned, which is checked.
  *
  * Code buffers, machine code, stub records and the references constants
- * held belong to the owner whose code is compiled (codemanager.h), and are
- * released when its code object dies; a buffer is returned borrowed.
+ * held belong to the piece whose code is compiled (codemanager.h), and are
+ * released when the mark frees it; a buffer is returned borrowed.
  */
 #include "vcompiler.h"
 #include "Python/pycompiler.h"
@@ -102,12 +102,12 @@ void
 sk_release(source_known_t *sk)
 {
     /* Code may hold the object's address, or that of anything reached from
-       it, so the owner the constant was made under holds it until its code
-       dies (sk_new). Another owner's code can have used it only if the
+       it, so the piece the constant was made under holds it until its code
+       dies (sk_new). Another piece's code can have used it only if the
        constant came to it as a callee's argument, and a callee holds every
-       constant it was given (psyfunc.c:compile_callee). The owner, not the
-       source_known_t, holds it so that every reference an owner has is in
-       its set, where the cycle scan sees it (codemanager.c). */
+       constant it was given (psyfunc.c:compile_callee). The piece, not the
+       source_known_t, holds it so that every reference a piece has is in
+       its set, where the scan sees it (codemanager.c). */
     sk_delete(sk);
 }
 
@@ -1095,18 +1095,13 @@ psyco_compile(PsycoObject *po, mergepoint_t *mp, bool continue_compilation)
                                       &psyco_resume_compile, NULL, 0);
         }
 
-        /* Code compiled for a promoted value goes on under its code
-           object's owner from a merge point whose state that owner holds
-           all of, in an extent of its own, so that it doesn't keep the
-           value's code alive: other values' code jumps in here too. The
-           owner stays until the promotion's compile ends. */
-        if (mp != NULL) {
-            le_owner_t *root = psyco_owner_root_holding(&po->vlocals);
-            if (root != NULL) {
-                psyco_owner = root;
-                psyco_code_continue(&po->code, &po->codelimit);
-            }
-        }
+        /* Code compiled for promoted values goes on in a piece of its
+           own from a merge point whose state holds none of them, so that
+           it doesn't keep the values' code alive: other values' code jumps
+           in here too. That piece stays current until the compile that
+           began the first ends. */
+        if (mp != NULL && le_piece_continue_shared(&po->vlocals))
+            psyco_code_continue(&po->code, &po->codelimit);
 
         /* Enough space left, continue in the same buffer. */
         {

@@ -118,7 +118,7 @@ while True:
                 pass
         gc.collect()
     buffers = lejit._core._stats()['code_buffers'] if checked else 0
-    sweeps = lejit._core._stats()['sweeps'] if checked else None
+    marks = lejit._core._stats()['marks'] if checked else None
     blocks = [0] * 10
     if counting:
         # a dict the last collection emptied (a base's subclasses, when
@@ -151,9 +151,9 @@ while True:
 out.append('leak: %d %d' % (leak, repeats))
 # what the last rounds did, shown when the case fails the leak check:
 # blocks every 10 rounds, then after the collection at their end, and the
-# sweeps that ran from their start (codemanager.c: sweeps, code objects
-# released, bytes) and the change in code buffers; a leak grows steadily,
-# a compile or a release during them shows as one step
+# marks that ran from their start (codemanager.c: marks, pieces freed,
+# bytes) and the change in code buffers; a leak grows steadily, a compile
+# or a free during them shows as one step
 # (no comprehension: LeJIT would compile it)
 rounds = ''
 for b in blocks:
@@ -161,9 +161,9 @@ for b in blocks:
 rounds += '%d' % leak
 if checked:
     stats = lejit._core._stats()
-    rounds += '; sweeps %d %d %d; code buffers %+d' % (
-        stats['sweeps'][0] - sweeps[0], stats['sweeps'][1] - sweeps[1],
-        stats['sweeps'][2] - sweeps[2], stats['code_buffers'] - buffers)
+    rounds += '; marks %d %d %d; code buffers %+d' % (
+        stats['marks'][0] - marks[0], stats['marks'][1] - marks[1],
+        stats['marks'][2] - marks[2], stats['code_buffers'] - buffers)
     del stats
 left = []
 if counting:

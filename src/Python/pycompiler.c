@@ -1621,7 +1621,7 @@ gen_take_written(PsycoObject *po)
         return false;
     if (!runtime_condition_f(po, cc))
         return true;
-    t = psyco_owner_alloc(offsetof(le_gen_taken_t, taken) + n * sizeof(int));
+    t = le_piece_alloc(offsetof(le_gen_taken_t, taken) + n * sizeof(int));
     t->ntaken = 0;
     for (i = 0; i < nlocals; i++)
         if (local_is_runs(po, i))
@@ -2785,13 +2785,13 @@ load_global_varying(PsycoObject *po, PyObject *globals, PyObject *builtins,
     if (is_respawning(po))
         vg = &respawn_vg;
     else {
-        vg = psyco_owner_alloc(sizeof(varying_global_t));
+        vg = le_piece_alloc(sizeof(varying_global_t));
         vg->globals = globals;
         vg->builtins = builtins;
         vg->module = module;
-        psyco_owner_pin(module != NULL ? module : builtins);
+        le_piece_pin(module != NULL ? module : builtins);
         vg->name = name;
-        psyco_owner_pin(name);
+        le_piece_pin(name);
         if (vgp != NULL)
             *vgp = vg;
     }
@@ -2962,7 +2962,7 @@ load_cached(PsycoObject *po, PyObject *globals, PyObject *builtins,
     if (is_respawning(po))
         guard = &respawn_guard;
     else {
-        guard = psyco_owner_alloc(sizeof(global_guard_t));
+        guard = le_piece_alloc(sizeof(global_guard_t));
     }
     if (module != NULL)
         memset(&tags, 0, sizeof(tags));
@@ -3004,13 +3004,13 @@ load_cached(PsycoObject *po, PyObject *globals, PyObject *builtins,
         cg->resume = po->code;
         LE_RELOC_SLOT(&cg->resume);
         cg->name = name;
-        psyco_owner_pin(name);
+        le_piece_pin(name);
         cg->value = value;
-        psyco_owner_pin(value);
+        le_piece_pin(value);
         cg->globals = globals;
         cg->builtins = builtins;
         cg->module = module;
-        psyco_owner_pin(module != NULL ? module : builtins);
+        le_piece_pin(module != NULL ? module : builtins);
         cg->guard = guard;
         cg->form = form;
     }
@@ -3050,7 +3050,7 @@ psyco_module_attr_cached(PsycoObject *po, PyObject *module, PyObject *name,
     *result = NULL;
     if (dict == NULL || !PyDict_CheckExact(dict))
         return true;
-    psyco_owner_pin(module); /* the run-time load names it */
+    le_piece_pin(module); /* the run-time load names it */
     return load_cached(po, dict, NULL, module, name, result);
 }
 
@@ -10765,7 +10765,7 @@ compile_imports(PsycoObject *po, int opcode, int oparg, int target,
             u = NTOP(2);
 #if LE_HAS_LAZY_IMPORT_NAME_LINKABLE
             if (!(co->co_flags & CO_OPTIMIZED) && !LE_IMPORT_EAGER(oparg)) {
-                lazy_import_t *k = psyco_owner_alloc(sizeof *k);
+                lazy_import_t *k = le_piece_alloc(sizeof *k);
                 k->name = w;
                 k->co = co;
                 k->lasti =
