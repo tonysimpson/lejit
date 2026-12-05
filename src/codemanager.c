@@ -1253,6 +1253,20 @@ le_piece_alloc(size_t size)
     return p + BLOCK_HEAD;
 }
 
+DEFINEFN void
+le_piece_on_free(void (*fn)(void *), void *closure)
+{
+    le_piece_t *o = le_current_piece;
+    if (o == NULL)
+        return;
+    if (le_grow(&o->releases, &o->releasescap, o->nreleases + 1, 8,
+                sizeof *o->releases) < 0)
+        OUT_OF_MEMORY();
+    o->releases[o->nreleases].fn = fn;
+    o->releases[o->nreleases].closure = closure;
+    o->nreleases++;
+}
+
 static le_edge_t *
 edge_find(le_piece_t *from, le_piece_t *to, int is_case)
 {
@@ -1521,6 +1535,9 @@ piece_free(le_piece_t *p, le_piece_t *pins_to)
     PyMem_Free(p->keys);
     psyco_release_notes(p->notes, p->nnotes);
     PyMem_Free(p->notes);
+    for (i = 0; i < p->nreleases; i++)
+        p->releases[i].fn(p->releases[i].closure);
+    PyMem_Free(p->releases);
     while (p->blocks != NULL) {
         void *next = *(void **)p->blocks;
         PyMem_Free(p->blocks);

@@ -34,10 +34,11 @@ DEFINEVAR long psyco_run_end_word = -1;
 static code_t *
 glue_call_record(PsycoObject *po, code_t *code, le_return_slots_t **slots)
 {
-    le_call_record_t *r = psyco_code_record(
-        code, &po->codelimit,
-        sizeof(le_call_record_t) + sizeof(le_return_slots_t));
-    psyco_assert(r != NULL);
+    char *at = psyco_code_record(
+        code, &po->codelimit, LE_RECORD_SIZE(1) + sizeof(le_return_slots_t));
+    le_call_record_t *r;
+    psyco_assert(at != NULL);
+    r = (le_call_record_t *)(at + sizeof(le_return_slots_t));
     po->call_record = r;
     code = psyco_call_record_nop(po, code);
     *slots = LE_RETURN_SLOTS_OF(r);
@@ -351,7 +352,7 @@ slot_of_return(PsycoObject *po, code_t *code, int k)
     MOVSX_QR_DO(REG_X64_R11, REG_X64_R10, 3);
     ADD_R_R(REG_X64_R11, REG_X64_R10);
     MOV_R_O(REG_X64_R11, REG_X64_R11,
-            CALL_RECORD_NOP_SIZE + (long)sizeof(le_call_record_t) +
+            CALL_RECORD_NOP_SIZE - (long)sizeof(le_return_slots_t) +
                 (k - 1) * (long)sizeof(code_t *));
     return code;
 }

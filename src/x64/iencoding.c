@@ -1157,7 +1157,9 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     psyco_inlined_maps(
         po, finfo, psyco_call_lasti(po->pr.co, po->pr.next_instr), reg_pos);
     psyco_resume_mark(po, finfo->back_locals, finfo, reg_pos);
-    psyco_call_record_new(po, finfo->back_locals, finfo, true);
+    psyco_call_record_new(po, finfo->back_locals, finfo, true,
+                          psyco_call_lasti(po->pr.co, po->pr.next_instr),
+                          reg_pos);
     slots =
         po->call_record != NULL ? LE_RETURN_SLOTS_OF(po->call_record) : NULL;
     BEGIN_CODE
@@ -1315,7 +1317,7 @@ psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent)
         po,
         psyco_locals_map(po, psyco_call_lasti(po->pr.co, po->pr.next_instr),
                          reg_pos, 0, NULL),
-        NULL, true);
+        NULL, true, psyco_call_lasti(po->pr.co, po->pr.next_instr), reg_pos);
     slots =
         po->call_record != NULL ? LE_RETURN_SLOTS_OF(po->call_record) : NULL;
     BEGIN_CODE
@@ -1417,7 +1419,9 @@ psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
         po, psyco_call_lasti(po->pr.co, po->pr.next_instr), reg_pos, 0, NULL);
     psyco_inlined_maps(
         po, finfo, psyco_call_lasti(po->pr.co, po->pr.next_instr), reg_pos);
-    psyco_call_record_new(po, finfo->back_locals, finfo, returns != NULL);
+    psyco_call_record_new(po, finfo->back_locals, finfo, returns != NULL,
+                          psyco_call_lasti(po->pr.co, po->pr.next_instr),
+                          reg_pos);
     slots = returns != NULL && po->call_record != NULL
                 ? LE_RETURN_SLOTS_OF(po->call_record)
                 : NULL;

@@ -33,7 +33,7 @@ psyco_code_take(size_t n);
    with it. NULL if 'code' is in no open extent. */
 EXTERNFN void *
 psyco_code_record(code_t *code, code_t **limit, size_t size);
-#define RECORDS_ROOM 256
+#define RECORDS_ROOM 512
 /* the extents open now: a new block is compiled at once only while fewer
    than OPEN_EXTENTS_MAX are, and starts with a coding pause otherwise
    (vcompiler.c:psyco_compile_code) */
@@ -137,6 +137,10 @@ le_piece_pin(PyObject *o);
 /* memory for a record the code uses, freed with the piece (zeroed) */
 EXTERNFN void *
 le_piece_alloc(size_t size);
+/* fn(closure) is called as the current piece is freed, before its
+   records are */
+EXTERNFN void
+le_piece_on_free(void (*fn)(void *), void *closure);
 /* 'x''s code object died: its pieces that no other piece reaches are
    freed, the rest belong to no code object until the mark frees them */
 EXTERNFN void

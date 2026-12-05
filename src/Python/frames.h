@@ -314,12 +314,40 @@ struct stack_frame_info_s {
     long ret_below;
 };
 
-/* The record of a call site from compiled code that can be walked over:
-   written into the code's extent (codemanager.c:psyco_code_record) and
-   freed with it, found from the call's return address
-   (psyco_call_record_at). What a reader of the frame making the call
-   needs: its code, its instruction, its values, and the frames inlined
-   in it. */
+/* One level of a record: the fields of CPython's frame, by their names,
+   for the frame the call is in or one inlined in it. Its values (f_globals,
+   f_funcobj, localsplus) are in the record's frozen vinfo_ts. */
+typedef struct {
+    PyCodeObject *f_code; /* NULL in the records of glues and stubs */
+    /* its instruction (bytes, as psyco_call_lasti gives it): where ceval
+       goes on if it takes the frame over (le_handoff_returned) */
+    int f_lasti;
+    /* how many of its stack values ceval keeps there */
+    int stacktop;
+    /* LE_TAKEOVER_AFTER: ceval goes on after f_lasti's instruction with
+       the call's result pushed; LE_TAKEOVER_AGAIN: at the eval breaker's
+       check, ceval runs that instruction again with the whole stack;
+       LE_TAKEOVER_NONE: ceval can't take over here, the call being inside
+       an instruction it can't pick up half-way */
+    int takeover;
+#if !LE_HAS_EXCEPTION_TABLE
+    /* its block stack, as (type, handler, level) triples */
+    int nblocks;
+    int *blocks;
+#endif
+} le_record_frame_t;
+enum { LE_TAKEOVER_NONE, LE_TAKEOVER_AFTER, LE_TAKEOVER_AGAIN };
+
+/* The record of a call site from compiled code that can run Python (or
+   walk, or collect): written into the code's extent
+   (codemanager.c:psyco_code_record) and freed with it, found from the
+   call's return address (psyco_call_record_at). 'count' levels shaped as
+   CPython's frames, newest first: frame[i]'s caller is frame[i + 1], the
+   last one's whatever the walk finds next. 'frozen' is the compiler's
+   vinfo_ts at the call (dispatcher.c:psyco_freeze), the innermost
+   level's vlocals with the others' inside them, each run-time value at
+   its offset from the frame base less 'below' (le_record_data). A record
+   with return slots has them just before it (returns.h). */
 struct le_call_record_s {
     PyCodeObject *co; /* the machine frame's code */
     int lasti;        /* its instruction at the call */
@@ -329,7 +357,57 @@ struct le_call_record_s {
        its own_locals, or NULL; a compiled call's record, whose first
        entry is the callee's */
     stack_frame_info_t *inlined;
+    int count;
+    int below;
+    Source *frozen;
+    le_record_frame_t frame[1];
 };
+#define LE_RECORD_SIZE(count) \
+    (offsetof(le_call_record_t, frame) + (count) * sizeof(le_record_frame_t))
+
+/* Records are read only through these, named after CPython's frame API.
+   'level' counts out from the newest, 0. */
+PSY_INLINE PyCodeObject *
+le_record_code(le_call_record_t *r, int level)
+{
+    return r->frame[level].f_code;
+}
+PSY_INLINE int
+le_record_lasti(le_call_record_t *r, int level)
+{
+    return r->frame[level].f_lasti;
+}
+/* the memory a record's frozen run-time values are read against, for the
+   frame whose frame base is 'base' */
+PSY_INLINE char *
+le_record_data(le_call_record_t *r, char *base)
+{
+    return base - r->below;
+}
+/* The record's values, thawed (a new array, for array_delete), and level
+   'level''s vlocals in it: f_globals at INDEX_LOC_GLOBALS, its locals,
+   cells, frees and stack from INDEX_LOC_LOCALS_PLUS (count in *n) */
+EXTERNFN vinfo_array_t *
+le_record_thaw(le_call_record_t *r);
+EXTERNFN vinfo_t **
+le_record_level_vlocals(le_call_record_t *r, vinfo_array_t *thawed, int level,
+                        int *n);
+/* the value of vinfo 'vi' of a thawed record in the frame whose frame base
+   is 'base', a new reference, or NULL where it isn't known (no exception):
+   unbound, or a virtual value not computable here */
+EXTERNFN PyObject *
+le_record_value(le_call_record_t *r, vinfo_t *vi, char *base);
+/* the 'i'th of level 'level''s localsplus (locals, cells, frees, stack),
+   as le_record_value */
+EXTERNFN PyObject *
+le_record_local(le_call_record_t *r, int level, int i, char *base);
+/* level 'level''s function, as le_record_value; NULL where the compiler
+   didn't know it */
+EXTERNFN PyObject *
+le_record_function(le_call_record_t *r, int level, char *base);
+EXTERNFN PyObject *
+le_record_globals(le_call_record_t *r, int level, char *base);
+
 /* a record for the next call po writes (PsycoObject.call_record), taken
    between blocks; none while respawning, whose code is written over. With
    'slots', the call's return slots follow it (returns.h), and it is
@@ -337,7 +415,8 @@ struct le_call_record_s {
    C entries and of the hand-off stub have no code (co NULL). */
 EXTERNFN void
 psyco_call_record_new(PsycoObject *po, struct locals_map_s *locals,
-                      stack_frame_info_t *inlined, bool slots);
+                      stack_frame_info_t *inlined, bool slots, int lasti,
+                      const long *reg_pos);
 
 /* the map of the locals now of po's inlined level 'level', with lasti:
    0 is the machine frame, whose slot the call uses. A local only in a

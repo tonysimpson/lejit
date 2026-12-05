@@ -844,13 +844,13 @@ note_call_site(PsycoObject *po, int lasti, bool store, const long *reg_pos)
             if (map->resume == LM_RESUME_NONE)
                 po->pr.resume_marked = 0;
         }
-        psyco_call_record_new(po, map, rec, false);
+        psyco_call_record_new(po, map, rec, false, lasti, reg_pos);
         if (store)
             return (long)rec;
     }
     else {
         map->ret_below = psyco_ret_below(po);
-        psyco_call_record_new(po, map, NULL, false);
+        psyco_call_record_new(po, map, NULL, false, lasti, reg_pos);
     }
     i = note_index();
     psyco_locals_maps[i] = map;
@@ -904,30 +904,188 @@ psyco_note_free(PsycoObject *po, const long *reg_pos)
     return word;
 }
 
+static __attribute__((noinline)) long
+lm_spill(PsycoObject *po, vinfo_t *vi, reg_t rg);
+
+/* The frozen form of po's vlocals for a record (frames.h:le_call_record_t):
+   each run-time value's source is, for the freeze only, its offset from
+   the stack pointer now ('depth' less its position), where it is: a
+   register's where the call pushed it (reg_pos, as psyco_locals_map's)
+   or stored now, its own slot otherwise; with none, no place at all. */
+typedef struct {
+    vinfo_t *vi;
+    Source was;
+} record_moved_t;
+typedef struct {
+    record_moved_t *moved;
+    int n, size;
+    long depth;
+    const long *reg_pos;
+} record_freeze_t;
+
+/* each value held only in a register is stored in its slot first, where
+   the call pushes no registers itself */
+static void
+record_spill(PsycoObject *po, vinfo_array_t *a)
+{
+    int i;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *vi = a->items[i];
+        reg_t rg;
+        if (vi == NULL || vi->refcount == 0 || is_compiletime(vi->source))
+            continue;
+        if (is_virtualtime(vi->source)) {
+            record_spill(po, vi->array);
+            continue;
+        }
+        rg = getreg(vi->source);
+        if (getstack(vi->source) == RUNTIME_STACK_NONE && rg != REG_NONE &&
+            !REG_IS_XMM(rg))
+            lm_spill(po, vi, rg);
+    }
+}
+
+static void
+record_move_sources(record_freeze_t *f, vinfo_array_t *a)
+{
+    int i;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *vi = a->items[i];
+        Source src;
+        long pos;
+        if (vi == NULL || vi->tmp == (vinfo_t *)&f->moved ||
+            is_compiletime(vi->source))
+            continue;
+        if (le_grow(&f->moved, &f->size, f->n + 1, 64, sizeof *f->moved) < 0)
+            OUT_OF_MEMORY();
+        f->moved[f->n].vi = vi;
+        f->moved[f->n].was = vi->source;
+        f->n++;
+        vi->tmp = (vinfo_t *)&f->moved;
+        if (is_virtualtime(vi->source)) {
+            record_move_sources(f, vi->array);
+            continue;
+        }
+        src = vi->source;
+        pos = getstack(src);
+        if (vi->refcount == 0)
+            pos = RUNTIME_STACK_NONE;
+        else if (pos == RUNTIME_STACK_NONE && getreg(src) != REG_NONE &&
+                 f->reg_pos != NULL)
+            pos = f->reg_pos[getreg(src)];
+        vi->source = pos == RUNTIME_STACK_NONE
+                         ? RunTime_NewStack(RUNTIME_STACK_NONE, false, false)
+                         : RunTime_NewStack((int)(f->depth - pos),
+                                            has_rtref(src), is_rtnonneg(src));
+    }
+}
+
+/* with 'freeze' false, only what the freeze stores is stored, so that a
+   respawn emits the same code */
+static Source *
+record_freeze(PsycoObject *po, const long *reg_pos, bool freeze)
+{
+    static record_freeze_t f = {NULL, 0, 0, 0, NULL};
+    Source *frozen;
+    int i;
+    if (reg_pos == NULL)
+        record_spill(po, &po->vlocals);
+    if (!freeze)
+        return NULL;
+    f.n = 0;
+    f.depth = po->stack_depth;
+    f.reg_pos = reg_pos;
+    record_move_sources(&f, &po->vlocals);
+    frozen = psyco_freeze(&po->vlocals);
+    for (i = 0; i < f.n; i++) {
+        f.moved[i].vi->source = f.moved[i].was;
+        f.moved[i].vi->tmp = NULL;
+    }
+    return frozen;
+}
+
+/* level 'k' of po (0 the machine frame) as a record's level, at 'lasti',
+   ceval's way on from its map 'map' */
+static void
+record_level(PsycoObject *po, le_record_frame_t *l, int k, int lasti,
+             struct locals_map_s *map)
+{
+    l->f_code = psyco_level_code(po, k);
+    l->f_lasti = lasti;
+    l->takeover = LE_TAKEOVER_NONE;
+    if (map == NULL)
+        return;
+    l->stacktop = map->resume_kept;
+    l->takeover = map->resume == LM_RESUME_AFTER    ? LE_TAKEOVER_AFTER
+                  : map->resume == LM_RESUME_BEFORE ? LE_TAKEOVER_AGAIN
+                                                    : LE_TAKEOVER_NONE;
+    if (l->takeover != LE_TAKEOVER_NONE)
+        l->f_lasti = map->resume_at;
+#if !LE_HAS_EXCEPTION_TABLE
+    l->nblocks = map->nblocks;
+    l->blocks = map->blocks;
+#endif
+}
+
 DEFINEFN
 void
 psyco_call_record_new(PsycoObject *po, struct locals_map_s *locals,
-                      stack_frame_info_t *inlined, bool slots)
+                      stack_frame_info_t *inlined, bool slots, int lasti,
+                      const long *reg_pos)
 {
     le_call_record_t *r;
-    size_t size = sizeof *r + (slots ? sizeof(le_return_slots_t) : 0);
+    char *at;
+    int k, d = po->pr.inline_depth;
+    int count = po->pr.co != NULL ? d + 1 : 0;
+    size_t size = LE_RECORD_SIZE(count > 0 ? count : 1) +
+                  (slots ? sizeof(le_return_slots_t) : 0);
     po->call_record = NULL;
-    if (is_respawning(po))
+    if (is_respawning(po)) {
+        if (count > 0)
+            record_freeze(po, reg_pos, false);
         return;
-    r = psyco_code_record(po->code, &po->codelimit, size);
-    if (r == NULL && slots) {
-        /* a callee's return finds its slots here: a new extent has room */
-        psyco_code_continue(&po->code, &po->codelimit);
-        r = psyco_code_record(po->code, &po->codelimit, size);
-        psyco_assert(r != NULL);
     }
-    if (r == NULL)
-        return;
+    at = psyco_code_record(po->code, &po->codelimit, size);
+    if (at == NULL) {
+        /* a walk and a callee's return find it here: a new extent has
+           room */
+        psyco_code_continue(&po->code, &po->codelimit);
+        at = psyco_code_record(po->code, &po->codelimit, size);
+        psyco_assert(at != NULL);
+    }
+    r = (le_call_record_t *)(at + (slots ? sizeof(le_return_slots_t) : 0));
     r->co = psyco_level_code(po, 0);
     r->lasti =
         inlined != NULL ? finfo_last(inlined)->back_lasti : locals->lasti;
     r->locals = locals;
     r->inlined = inlined;
+    r->count = count;
+    if (count == 0)
+        return;
+    /* newest first: level d at 'lasti', each out from it where it calls
+       the next in */
+    for (k = d; k >= 0; k--) {
+        struct locals_map_s *map =
+            k == 0 ? locals
+            : inlined != NULL && finfo_inlined_count(inlined) >= k
+                ? (finfo_last(inlined) + 1 - k)->own_locals
+                : NULL;
+        int at_k =
+            k == d
+                ? lasti
+                : psyco_call_lasti(
+                      psyco_level_code(po, k),
+                      (int)CompileTime_Get(
+                          psyco_level_record(po, k + 1)[LOC_INLINE_NEXT_INSTR]
+                              ->source)
+                          ->value);
+        record_level(po, &r->frame[d - k], k, at_k, map);
+    }
+    r->frozen = record_freeze(po, reg_pos, true);
+    r->below =
+        (int)(po->stack_depth -
+              getstack(
+                  psyco_level_vlocals(po, 0)[INDEX_LOC_CONTINUATION]->source));
     po->call_record = r;
 }
 

@@ -77,8 +77,8 @@ typedef struct le_return_slots_s {
 #endif
 } le_return_slots_t;
 
-/* the slots of the record at 'r' */
-#define LE_RETURN_SLOTS_OF(r) ((le_return_slots_t *)((r) + 1))
+/* the slots of the record at 'r', just before it */
+#define LE_RETURN_SLOTS_OF(r) ((le_return_slots_t *)(r) - 1)
 
 /* the code object's contexts, made on first use */
 EXTERNFN le_returns_t *

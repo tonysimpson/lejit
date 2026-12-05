@@ -58,6 +58,14 @@ fpo_build(FrozenPsycoObject *fpo, PsycoObject *po);
 EXTERNFN void
 fpo_release(FrozenPsycoObject *fpo);
 
+/* 'aa' frozen as a snapshot's vlocals are, in the current piece's memory
+   and freed with it, and a new array thawed from that (Python/frames.h:
+   le_record_t) */
+EXTERNFN Source *
+psyco_freeze(vinfo_array_t *aa);
+EXTERNFN vinfo_array_t *
+psyco_thaw(Source *frozen);
+
 /* build a 'live' PsycoObject from frozen snapshot */
 EXTERNFN PsycoObject *
 fpo_unfreeze(FrozenPsycoObject *fpo);

@@ -90,6 +90,123 @@
 #include <ipatch.h>
 
 /***************************************************************/
+/*** Reading records (frames.h:le_call_record_t)               ***/
+
+DEFINEFN vinfo_array_t *
+le_record_thaw(le_call_record_t *r)
+{
+    return psyco_thaw(r->frozen);
+}
+
+DEFINEFN vinfo_t **
+le_record_level_vlocals(le_call_record_t *r, vinfo_array_t *thawed, int level,
+                        int *n)
+{
+    vinfo_t **items = thawed->items;
+    int k, count = thawed->count;
+    (void)r;
+    for (k = 0; k < level; k++) {
+        vinfo_array_t *a = items[INDEX_LOC_INLINING]->array;
+        items = a->items + TOTAL_LOC_INLINE;
+        count = a->count - TOTAL_LOC_INLINE;
+    }
+    *n = count;
+    return items;
+}
+
+/* whether 'vi' can be read in a frame: each run-time part has a place,
+   and each virtual one a compute function, a few levels deep */
+static bool
+record_readable(vinfo_t *vi, int depth)
+{
+    int i;
+    if (vi == NULL)
+        return true;
+    switch (gettime(vi->source)) {
+        case RunTime:
+            return getstack(vi->source) != RUNTIME_STACK_NONE;
+        case CompileTime:
+            return true;
+        default:
+            if (VirtualTime_Get(vi->source)->direct_compute_fn == NULL ||
+                depth > 3)
+                return false;
+            for (i = 0; i < vi->array->count; i++)
+                if (!record_readable(vi->array->items[i], depth + 1))
+                    return false;
+            return true;
+    }
+}
+
+DEFINEFN PyObject *
+le_record_value(le_call_record_t *r, vinfo_t *vi, char *base)
+{
+    PyObject *t, *v, *tb, *o;
+    if (vi == NULL || !record_readable(vi, 0))
+        return NULL;
+    PyErr_Fetch(&t, &v, &tb);
+    /* Psyco's: the object a frozen vinfo_t stands for in a frame's
+       memory, built if it is virtual; 'x' as in Py_XINCREF, it may be
+       NULL */
+    o = direct_xobj_vinfo(vi, le_record_data(r, base));
+    if (o == NULL)
+        PyErr_Clear();
+    PyErr_Restore(t, v, tb);
+    return o;
+}
+
+DEFINEFN PyObject *
+le_record_local(le_call_record_t *r, int level, int i, char *base)
+{
+    vinfo_array_t *a = le_record_thaw(r);
+    int n;
+    vinfo_t **vl = le_record_level_vlocals(r, a, level, &n);
+    PyObject *o = INDEX_LOC_LOCALS_PLUS + i < n
+                      ? le_record_value(r, vl[INDEX_LOC_LOCALS_PLUS + i], base)
+                      : NULL;
+    array_delete(a, NULL);
+    return o;
+}
+
+DEFINEFN PyObject *
+le_record_globals(le_call_record_t *r, int level, char *base)
+{
+    vinfo_array_t *a = le_record_thaw(r);
+    int n;
+    vinfo_t **vl = le_record_level_vlocals(r, a, level, &n);
+    PyObject *o = le_record_value(r, vl[INDEX_LOC_GLOBALS], base);
+    array_delete(a, NULL);
+    return o;
+}
+
+DEFINEFN PyObject *
+le_record_function(le_call_record_t *r, int level, char *base)
+{
+    vinfo_array_t *a;
+    vinfo_t **vl, **rec;
+    PyObject *o = NULL;
+    long f;
+    int n;
+    if (level >= r->count - 1)
+        return NULL;
+    a = le_record_thaw(r);
+    vl = le_record_level_vlocals(r, a, level, &n);
+    rec = vl[INDEX_LOC_INLINING]->array->items;
+    f = CompileTime_Get(rec[LOC_INLINE_FUNC]->source)->value;
+    if (f & 1) {
+        vinfo_t **parent = le_record_level_vlocals(r, a, level + 1, &n);
+        if ((f >> 1) < n)
+            o = le_record_value(r, parent[f >> 1], base);
+    }
+    else if (f != 0) {
+        o = (PyObject *)f;
+        Py_INCREF(o);
+    }
+    array_delete(a, NULL);
+    return o;
+}
+
+/***************************************************************/
 
 DEFINEFN
 int
