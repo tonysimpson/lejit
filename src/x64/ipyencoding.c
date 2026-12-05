@@ -1,6 +1,7 @@
 #include "ipyencoding.h"
 #include "../segments.h"
 #include "../compact.h"
+#include "../arenas.h"
 #include "../pycodegen.h"
 #include "../codemanager.h"
 /* LE_GC_UNTRACKED_TEST */
@@ -192,27 +193,29 @@ free_list_count_add(code_t *code, const le_free_list_t *fl, reg_t t, int by)
     return code;
 }
 
-/*   RG = [kept + size]; test RG, RG; jz SLOW
+/*   RG = [class's free]; test RG, RG; jz SLOW
      t = the list; rax = [t + count]; cmp [t + limit], rax; je SLOW
-     [kept + size] = [RG + meta]; [t + count] = rax + 1
+     [class's free] = [RG + meta]; [t + count] = rax + 1
      [[t + blocks] + 8 * rax] = RG; [RG + head] = layout | rax << index
      [RG + meta] = 1 (the count, the maker's); jmp DONE
    SLOW: (live XMM saved) call LeBlock_New(layout); RG = rax
    DONE: test RG, RG
    This is LeBlock_New's path for a block of a layout with no ops when
-   one of its size is kept. A block reused so holds what it held when it
-   was freed: the caller writes every word. Checked builds always call
+   one of its class is free (arenas.h). A block reused so holds what it held
+   when it was freed: the caller writes every word. Checked builds always call
    LeBlock_New, which checks the block it reuses. */
 DEFINEFN vinfo_t *
 psyco_compact_new(PsycoObject *po, le_layout_t *layout)
 {
-    size_t size = 2 + (size_t)(layout->nslots + layout->reserved);
-    bool inline_path = !ALL_CHECKS && size < LE_FREE_SIZES;
+    le_block_class_t *cls = le_layout_class(layout);
+    bool inline_path = !ALL_CHECKS && cls != NULL;
     char xmm_call = po->xmm_call;
     int xmm_live, xmm_area = 0;
     vinfo_t *v;
     reg_t rg, t = REG_TRANSIENT_1, kept = REG_TRANSIENT_2;
     code_t *empty = NULL, *full = NULL, *done = NULL;
+    if (cls == NULL)
+        PyErr_Clear(); /* no memory: LeBlock_New's call raises it */
     if (!is_respawning(po) && po->codelimit - po->code < 256)
         PsycoObject_EmergencyCodeRoom(po);
     BEGIN_CODE
@@ -227,7 +230,9 @@ psyco_compact_new(PsycoObject *po, le_layout_t *layout)
     NEED_FREE_REG(rg); /* callee-saved: the call keeps it */
     xmm_live = xmm_live_count(po);
     if (inline_path) {
-        MOV_R_I(kept, (long)&le_compact_free_blocks[size]);
+        _Static_assert(offsetof(le_block_class_t, free) == 0,
+                       "the class's free blocks are its first word");
+        MOV_R_I(kept, (long)&cls->free);
         MOV_R_A(rg, kept);
         TEST_R_R(rg, rg);
         code = short_jump(code, CC_E, &empty);
@@ -561,7 +566,8 @@ decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg,
     bool far;
     code_t *float_pushed = NULL, *int_pushed = NULL;
     boxes_freed_inline(type, &floats, &ints);
-    far = xmm_live > 0 || trash || floats != NULL || ints != NULL;
+    far = xmm_live > 0 || trash || floats != NULL || ints != NULL ||
+          LE_SWITCHES_C(po);
     extra_assert(CPY_OFFSET(PyObject, ob_type) < 128);
     extra_assert(CPY_OFFSET(PyTypeObject, tp_dealloc) < 128);
 #if LE_HAS_IMMORTAL_OBJECTS
@@ -574,8 +580,9 @@ decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg,
 #else
     DEC_OB_REFCNT_NZ(rg);
 #endif
-    /* NE is the not zero flag; saving XMM registers, the trashcan's test or
-       a box's push makes the path too long for an 8-bit jump */
+    /* NE is the not zero flag; saving XMM registers, the trashcan's test,
+       a box's push or the switch to the thread's stack makes the path too
+       long for an 8-bit jump */
     BEGIN_COND_JUMP_OF(0, CC_NE, far);
     if (floats != NULL)
         code = psyco_box_push(code, floats, rg, type != NULL, &float_pushed);
@@ -587,7 +594,7 @@ decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg,
     }
 #if LE_HAS_DEALLOC_DEFERS_TO_TRASHCAN
     if (trash) {
-        BEGIN_CALL(1);
+        BEGIN_CALL_STORING(1, true); /* a finaliser may run */
         CALL_SET_ARG_FROM_REG(rg, 0);
         code = dealloc_testing_margin(code, po, fn, tracer);
         END_CALLS();
@@ -596,7 +603,7 @@ decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg,
 #endif
 #if LE_HAS_DEALLOC_HOOKS
         if (tracer != NULL) {
-        BEGIN_CALL(1);
+        BEGIN_CALL_STORING(1, true); /* a finaliser may run */
         CALL_SET_ARG_FROM_REG(rg, 0);
         MOV_R_I(REG_TRANSIENT_1, (long)tracer);
         CMP_I8_A(0, REG_TRANSIENT_1);
@@ -615,7 +622,7 @@ decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg,
     else
 #endif
         if (fn == NULL) {
-        BEGIN_CALL(1);
+        BEGIN_CALL_STORING(1, true); /* a finaliser may run */
         CALL_SET_ARG_FROM_REG(rg, 0);
         MOV_R_O8(REG_TRANSIENT_1, rg, CPY_OFFSET(PyObject, ob_type));
         MOV_R_O8(REG_TRANSIENT_1, REG_TRANSIENT_1,
@@ -623,7 +630,7 @@ decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg,
         END_CALL_R(REG_TRANSIENT_1);
     }
     else {
-        BEGIN_CALL(1);
+        BEGIN_CALL_STORING(1, true); /* a finaliser may run */
         CALL_SET_ARG_FROM_REG(rg, 0);
         END_CALL_I(fn);
     }
@@ -655,7 +662,7 @@ block_decref_calling(code_t *code, PsycoObject *po, reg_t rg)
         code = xmm_save_live(po, code, &xmm_area);
         po->xmm_call = XMM_CALL_KEPT;
     }
-    BEGIN_CALL(1);
+    BEGIN_CALL_STORING(1, true); /* a finaliser may run */
     CALL_SET_ARG_FROM_REG(rg, 0);
     END_CALL_I(le_block_dealloc);
     if (xmm_area > 0)
@@ -798,32 +805,41 @@ site_slot(const site_consts_t *k, long value)
         else                                                              \
             MOV_R_IABS(rg, _la);                                          \
     } while (0)
-/* a call to the glue 'fn' from code that starts at 'start'; with XMM
-   values live, to its copy that keeps them */
-#define CALL_GLUE(fn, start)                                  \
-    do {                                                      \
-        code_t *_glue = (fn);                                 \
-        char _xmm_call = po->xmm_call;                        \
-        if (psyco_xmm_live(po)) {                             \
-            _glue = psyco_glue_keeping_xmm(_glue);            \
-            po->xmm_call = XMM_CALL_KEPT;                     \
-        }                                                     \
-        bool _switch = LE_SWITCHES_C(po);                     \
-        if (_switch)                                          \
-            code = psyco_c_stack_enter(code, REG_X64_R11, 0); \
-        if (LE_RIP_NEAR(start, _glue)) {                      \
-            le_trace_call((code_t *)code, _glue);             \
-            WRITE_1(0xE8);                                    \
-            WRITE_32BIT((long)_glue - ((long)code + 4));      \
-            le_reloc_note(code - 4, LE_RELOC_JUMP, 4);        \
-        }                                                     \
-        else {                                                \
-            MOV_R_IABS(REG_TRANSIENT_1, (long)_glue);         \
-            CALL_R_HERE(REG_TRANSIENT_1);                     \
-        }                                                     \
-        if (_switch)                                          \
-            code = psyco_c_stack_leave(code, REG_X64_R11, 0); \
-        po->xmm_call = _xmm_call;                             \
+/* a call to the glue 'fn' from code that starts at 'start', with the
+   frame base above its return address and in the thread's current_frame;
+   with XMM values live, to its copy that keeps them. Each glue can run
+   Python. */
+#define CALL_GLUE(fn, start)                                 \
+    do {                                                     \
+        code_t *_glue = (fn);                                \
+        char _xmm_call = po->xmm_call;                       \
+        if (psyco_xmm_live(po)) {                            \
+            _glue = psyco_glue_keeping_xmm(_glue);           \
+            po->xmm_call = XMM_CALL_KEPT;                    \
+        }                                                    \
+        bool _switch = LE_SWITCHES_C(po);                    \
+        STORE_CURRENT_FRAME();                               \
+        if (_switch)                                         \
+            code = psyco_c_stack_enter(code, REG_X64_R11, 0, \
+                                       FRAME_BASE_OFFSET()); \
+        else                                                 \
+            PUSH_R(REG_TRANSIENT_1);                         \
+        if (LE_RIP_NEAR(start, _glue)) {                     \
+            le_trace_call((code_t *)code, _glue);            \
+            WRITE_1(0xE8);                                   \
+            WRITE_32BIT((long)_glue - ((long)code + 4));     \
+            le_reloc_note(code - 4, LE_RELOC_JUMP, 4);       \
+        }                                                    \
+        else {                                               \
+            MOV_R_IABS(REG_TRANSIENT_1, (long)_glue);        \
+            CALL_R_HERE(REG_TRANSIENT_1);                    \
+        }                                                    \
+        if (_switch)                                         \
+            code = psyco_c_stack_leave(code, REG_X64_R11, 0, \
+                                       FRAME_BASE_OFFSET()); \
+        else                                                 \
+            LEA_R_O(REG_X64_RSP, REG_X64_RSP, sizeof(long)); \
+        po->xmm_call = _xmm_call;                            \
     } while (0)
 static void
 load_operand(PsycoObject *po, code_t **pcode, Source src, reg_t rg,

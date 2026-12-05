@@ -1959,6 +1959,8 @@ ABSTRACT = [
                      lambda s: _declared(s, 'PyObject_Vectorcall'))),
     ('COROUTINE_WRAPPER', D('a thread state has a coroutine wrapper (sys.set_coroutine_wrapper), which ceval calls on each new coroutine',
                              lambda s: _field(s, '_ts', 'coroutine_wrapper'))),
+    ('EVAL_FRAME_SETTER', D('_PyInterpreterState_SetEvalFrameFunc sets the eval hook, so a setter can be replaced to see it change',
+                            lambda s: _declared(s, '_PyInterpreterState_SetEvalFrameFunc'))),
     ('ITER_SEND', D('PyIter_Send sends a value into an iterator, telling a yield from a return',
                     lambda s: _declared(s, 'PyIter_Send'))),
     ('FUNCTION_STR', D('_PyObject_FunctionStr names a function in error messages',

@@ -1453,7 +1453,8 @@ PsycoObject_FromCode(PyCodeObject *co, PyObject *globals, PyObject *builtins,
     pyc_data_build(po, merge_points);
 
     /* set up the CALL return address */
-    po->stack_depth += sizeof(long);
+    /* the caller's frame base, then the return address */
+    po->stack_depth += 2 * sizeof(long);
     rsrc = RunTime_NewStack(po->stack_depth, false, false);
     LOC_CONTINUATION = vinfo_new(rsrc);
     return po;
@@ -1519,7 +1520,8 @@ PsycoObject_FromGenFrame(PyCodeObject *co, PyObject *globals,
     }
     po->pr.iblock = nblocks;
 #endif
-    po->stack_depth += sizeof(long);
+    /* the caller's frame base, then the return address */
+    po->stack_depth += 2 * sizeof(long);
     LOC_CONTINUATION =
         vinfo_new(RunTime_NewStack(po->stack_depth, false, false));
     return po;

@@ -189,6 +189,7 @@ DEFINEVAR c_promotion_t psyco_nonfixed_pyobj_promotion_mega;
 DEFINEVAR c_promotion_t psyco_static_type_promotion;
 DEFINEVAR c_promotion_t psyco_interp_pyobj_promotion;
 DEFINEVAR c_promotion_t psyco_fused_pyobj_promotion;
+DEFINEVAR c_promotion_t psyco_layout_promotion;
 
 DEFINEFN
 bool
@@ -408,6 +409,7 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
         vresult = run_time_call(po, c_function, vtarget, flags, count, argtags,
                                 args, totalstackspace);
         po->pr.pending_map = NULL;
+        po->call_record = NULL;
         /* on the error path too, which the compiler goes on with from
            here */
         if (held_compact && !PsycoInstance_AfterCall(po, NULL)) {
@@ -543,6 +545,7 @@ psyco_note_call_site(PsycoObject *po, int lasti, bool store)
         rec->back_locals = map;
         psyco_inlined_maps(po, rec, lasti, NULL);
         map->inlined = rec;
+        psyco_call_record_new(po, map, rec);
         if (store) {
             BEGIN_CODE
             ABOUT_TO_CALL_SUBFUNCTION((long)rec);
@@ -550,8 +553,10 @@ psyco_note_call_site(PsycoObject *po, int lasti, bool store)
             return;
         }
     }
-    else
+    else {
         map->ret_below = psyco_ret_below(po);
+        psyco_call_record_new(po, map, NULL);
+    }
     i = note_index();
     psyco_locals_maps[i] = map;
     if (store) {
@@ -565,12 +570,28 @@ DEFINEFN
 struct locals_map_s *
 psyco_note_at(code_t *ip)
 {
-    long i;
-    for (i = 0; i < le_notes_made; i++)
-        if (psyco_locals_maps[i] != NULL &&
-            psyco_locals_maps[i]->retaddr == ip)
-            return psyco_locals_maps[i];
-    return NULL;
+    le_call_record_t *r = psyco_call_record_at(ip);
+    return r != NULL && r->locals->retaddr == ip ? r->locals : NULL;
+}
+
+DEFINEFN
+void
+psyco_call_record_new(PsycoObject *po, struct locals_map_s *locals,
+                      stack_frame_info_t *inlined)
+{
+    le_call_record_t *r;
+    po->call_record = NULL;
+    if (is_respawning(po))
+        return;
+    r = psyco_code_record(po->code, &po->codelimit, sizeof *r);
+    if (r == NULL)
+        return;
+    r->co = psyco_level_code(po, 0);
+    r->lasti =
+        inlined != NULL ? finfo_last(inlined)->back_lasti : locals->lasti;
+    r->locals = locals;
+    r->inlined = inlined;
+    po->call_record = r;
 }
 
 DEFINEFN
@@ -1497,4 +1518,7 @@ psyco_codegen_init(void)
 
     psyco_fused_pyobj_promotion.header.compute_fn = &computed_promotion;
     psyco_fused_pyobj_promotion.pflags = PFlagPyObj | PFlagFused;
+
+    psyco_layout_promotion.header.compute_fn = &computed_promotion;
+    psyco_layout_promotion.pflags = PFlagMegamorphic | PFlagLayout;
 }

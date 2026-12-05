@@ -482,7 +482,7 @@ compact_add(PsycoObject *po, vinfo_t *v, le_layout_t *l, vinfo_t *key,
     if (n >= l->nslots || vinfo_would_be_recursive(v, value) ||
         (shape = shape_with(l->keys, const_str(key))) == NULL)
         return false;
-    grown = le_layout_dict(shape, l->order, l->kinds, l->consts, l->nslots);
+    grown = le_layout_dict(shape, l->order, l->kinds, l->nslots);
     if (grown == NULL) {
         PyErr_Clear();
         return false;
@@ -1205,10 +1205,12 @@ cimpl_dictkey_getitem(PyDictObject *mp, PyObject *root, Py_ssize_t start,
 }
 
 /* d.get(k) (dflt None) and d.get(k, dflt); 'record': the get of a fused
-   pair */
-static PyObject *
-cimpl_dictkey_get(PyDictObject *mp, PyObject *root, Py_ssize_t start,
-                  Py_ssize_t len, long map, PyObject *dflt, long record)
+   pair. Compiled code calls one of the two below, which take no stack
+   arguments: they would sit where the caller's frame base goes
+   (x64/iencoding.h:FRAME_BASE_OFFSET). */
+static inline PyObject *
+dictkey_get(PyDictObject *mp, PyObject *root, Py_ssize_t start, Py_ssize_t len,
+            long map, PyObject *dflt, long record)
 {
     PyObject *value;
     Py_ssize_t ix;
@@ -1225,6 +1227,20 @@ cimpl_dictkey_get(PyDictObject *mp, PyObject *root, Py_ssize_t start,
     return value;
 }
 
+static PyObject *
+cimpl_dictkey_get(PyDictObject *mp, PyObject *root, Py_ssize_t start,
+                  Py_ssize_t len, long map, PyObject *dflt)
+{
+    return dictkey_get(mp, root, start, len, map, dflt, 0);
+}
+
+static PyObject *
+cimpl_dictkey_get_record(PyDictObject *mp, PyObject *root, Py_ssize_t start,
+                         Py_ssize_t len, long map, PyObject *dflt)
+{
+    return dictkey_get(mp, root, start, len, map, dflt, 1);
+}
+
 /* 1 or 0, or 2: the key is needed */
 static int
 cimpl_dictkey_contains(PyDictObject *mp, PyObject *root, Py_ssize_t start,
@@ -1237,10 +1253,10 @@ cimpl_dictkey_contains(PyDictObject *mp, PyObject *root, Py_ssize_t start,
 
 /* 0 stored over the key found, or 1: the key is needed (to insert it, or
    to store into a dict a watcher watches); 'fused': the store of a fused
-   pair */
-static int
-cimpl_dictkey_setitem(PyDictObject *mp, PyObject *root, Py_ssize_t start,
-                      Py_ssize_t len, long map, PyObject *value, long fused)
+   pair. Compiled code calls one of the two below, as dictkey_get's. */
+static inline int
+dictkey_setitem(PyDictObject *mp, PyObject *root, Py_ssize_t start,
+                Py_ssize_t len, long map, PyObject *value, long fused)
 {
     PyObject *old;
     Py_ssize_t ix;
@@ -1259,6 +1275,20 @@ cimpl_dictkey_setitem(PyDictObject *mp, PyObject *root, Py_ssize_t start,
     if (ix < 0)
         return 1;
     return store_found(mp, NULL, ix, value);
+}
+
+static int
+cimpl_dictkey_setitem(PyDictObject *mp, PyObject *root, Py_ssize_t start,
+                      Py_ssize_t len, long map, PyObject *value)
+{
+    return dictkey_setitem(mp, root, start, len, map, value, 0);
+}
+
+static int
+cimpl_dictkey_setitem_fused(PyDictObject *mp, PyObject *root, Py_ssize_t start,
+                            Py_ssize_t len, long map, PyObject *value)
+{
+    return dictkey_setitem(mp, root, start, len, map, value, 1);
 }
 
 /* r, a helper's result, or NULL with *need set on the branch where it is
@@ -1311,8 +1341,9 @@ key_get(PsycoObject *po, vinfo_t *mp, vinfo_t *k, vinfo_t *dflt, bool record,
     if (dflt == NULL)
         dflt = none = psyco_vi_None();
     r = psyco_generic_call(
-        po, cimpl_dictkey_get, CfCommonNewRefPyObjectNoError | PROBE_FLAGS,
-        "vvvvlvl", mp, root, start, len, map, dflt, (long)record);
+        po, record ? cimpl_dictkey_get_record : cimpl_dictkey_get,
+        CfCommonNewRefPyObjectNoError | PROBE_FLAGS, "vvvvlv", mp, root, start,
+        len, map, dflt);
     vinfo_xdecref(none, po);
     return unless_needed(po, r, (long)&key_needed, need);
 }
@@ -1341,9 +1372,10 @@ key_setitem(PsycoObject *po, vinfo_t *mp, vinfo_t *k, vinfo_t *value,
     /* the old value's decref may run any code */
     r = unless_needed(
         po,
-        psyco_generic_call(po, cimpl_dictkey_setitem,
-                           CfReturnTypeInt | CfNotNegative, "vvvvlvl", mp,
-                           root, start, len, map, value, (long)fused),
+        psyco_generic_call(
+            po, fused ? cimpl_dictkey_setitem_fused : cimpl_dictkey_setitem,
+            CfReturnTypeInt | CfNotNegative, "vvvvlv", mp, root, start, len,
+            map, value),
         1, need);
     vinfo_xdecref(r, po);
     return r != NULL;
