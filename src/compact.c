@@ -2390,57 +2390,72 @@ float_less(uintptr_t a, uintptr_t b)
     return word_double(a) < word_double(b);
 }
 
-/* What a value is for sorting without running Python: an int, True or
-   False; a float, never a NaN; an exact str; None; or anything else. */
+/* What a value is for sorting without running Python: an int that fits a
+   C long, True or False; a float, never a NaN; an exact str; None; or
+   anything else. */
 enum { SORT_INT, SORT_FLOAT, SORT_STR, SORT_NONE, SORT_OTHER };
 
-/* what the word w of slot format 'kind' is for sorting */
+/* what the word w of slot format 'kind' is for sorting, its value in *pv
+   (an int's, or a float's bits) */
 static int
-sort_class(int kind, uintptr_t w)
+sort_class(int kind, uintptr_t w, uintptr_t *pv)
 {
+    PyObject *o = (PyObject *)w;
+    double d;
+    int overflow;
     switch (kind) {
         case LE_SLOT_INT:
         case LE_SLOT_BOOL:
+            *pv = w;
+            return SORT_INT;
         case LE_SLOT_TRUE:
         case LE_SLOT_FALSE:
+            *pv = kind == LE_SLOT_TRUE;
             return SORT_INT;
         case LE_SLOT_FLOAT:
-            return isnan(le_float_word(w)) ? SORT_OTHER : SORT_FLOAT;
+            d = le_float_word(w);
+            memcpy(pv, &d, sizeof(d));
+            return isnan(d) ? SORT_OTHER : SORT_FLOAT;
         case LE_SLOT_NONE:
             return SORT_NONE;
         case LE_SLOT_OBJECT:
-        case LE_SLOT_LINK:
-            if (!(w & LE_COMPACT_TAG) && PyUnicode_CheckExact((PyObject *)w))
-                return SORT_STR;
+            break;
+        default:
+            return SORT_OTHER;
+    }
+    if (w & LE_COMPACT_TAG)
+        return SORT_OTHER;
+    if (o == Py_None)
+        return SORT_NONE;
+    if (PyUnicode_CheckExact(o))
+        return SORT_STR;
+    if (PyLong_CheckExact(o) || PyBool_Check(o)) {
+        *pv = (uintptr_t)PyLong_AsLongAndOverflow(o, &overflow);
+        return overflow ? SORT_OTHER : SORT_INT;
+    }
+    if (PyFloat_CheckExact(o)) {
+        d = PyFloat_AS_DOUBLE(o);
+        memcpy(pv, &d, sizeof(d));
+        return isnan(d) ? SORT_OTHER : SORT_FLOAT;
     }
     return SORT_OTHER;
-}
-
-static long
-sort_int(int kind, uintptr_t w)
-{
-    switch (kind) {
-        case LE_SLOT_TRUE:
-            return 1;
-        case LE_SLOT_FALSE:
-            return 0;
-    }
-    return (long)w;
 }
 
 /* a against b, two values of one sort class: -1, 0 or 1 */
 static int
 sort_cmp(int ka, uintptr_t a, int kb, uintptr_t b)
 {
-    switch (sort_class(ka, a)) {
-        case SORT_INT: {
-            long x = sort_int(ka, a), y = sort_int(kb, b);
+    uintptr_t va, vb;
+    double x, y;
+    switch (sort_class(ka, a, &va)) {
+        case SORT_INT:
+            sort_class(kb, b, &vb);
+            return ((long)va > (long)vb) - ((long)va < (long)vb);
+        case SORT_FLOAT:
+            sort_class(kb, b, &vb);
+            memcpy(&x, &va, sizeof(x));
+            memcpy(&y, &vb, sizeof(y));
             return (x > y) - (x < y);
-        }
-        case SORT_FLOAT: {
-            double x = le_float_word(a), y = le_float_word(b);
-            return (x > y) - (x < y);
-        }
         case SORT_STR:
             return PyUnicode_Compare((PyObject *)a, (PyObject *)b);
     }
@@ -2473,8 +2488,9 @@ str_less(uintptr_t a, uintptr_t b)
 /* How list c of objects sorts with no Python run and no exception
    possible, as CPython's sort would leave it: str_less where every item
    is an exact str; tuple_less where every item is a tuple block not made
-   real, of items that are, at each index, all ints, True or False, all
-   floats, all exact str, or all None; NULL otherwise. Any two of them
+   real, of items that are, at each index, all ints that fit a C long,
+   True or False, all floats, all exact strs, or all None, raw or real;
+   NULL otherwise. Any two of them
    then compare, so that any stable sort orders them as CPython's does. */
 static bool (*objects_less(le_compact_list_t *c))(uintptr_t, uintptr_t)
 {
@@ -2500,7 +2516,8 @@ static bool (*objects_less(le_compact_list_t *c))(uintptr_t, uintptr_t)
         if (l->tp != &PyTuple_Type)
             return NULL;
         for (s = 0; s < l->nslots; s++) {
-            int k = sort_class(l->kinds[s], b->slots[s]);
+            uintptr_t value;
+            int k = sort_class(l->kinds[s], b->slots[s], &value);
             if (k == SORT_OTHER || (column[s] != SORT_OTHER && column[s] != k))
                 return NULL;
             column[s] = k;

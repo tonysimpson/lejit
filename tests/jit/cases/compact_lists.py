@@ -679,7 +679,8 @@ def sorted_objects(n):
     ts, ss, ws, ms, os, ns, bad = [], [], [], [], [], [], []
     for i in range(n):
         k = (i * 7) % 5
-        ts.append((k, i % 2 == 0, -0.0 if i % 3 else 0.0, str(k), None, i))
+        ts.append((k, i % 2 == 0, -0.0 if i % 3 else 0.0, str(k), None,
+                   2 ** 40 - i, 2 ** 70 * (i % 2), i))
         ss.append(str((i * 13) % 11))
         ws.append((k,) if i % 2 else (k, i))
         ms.append((k, 'x') if i % 4 else (k, 1.5))
@@ -688,7 +689,10 @@ def sorted_objects(n):
         bad.append((k, 'x' if i % 2 else 1))
     a = sorted(ts)
     ts.sort()
-    out.append((a == ts, [t[5] for t in a], [t[2] for t in ts][:3]))
+    out.append((a == ts, [t[-1] for t in a], [t[2] for t in ts][:3]))
+    big = [(2 ** 70 - i % 3, i) for i in range(n)]
+    big.sort()
+    out.append([t[1] for t in big])
     b = sorted(ss)
     ss.sort()
     out.append((b, ss == b))
