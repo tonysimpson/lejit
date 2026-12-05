@@ -47,6 +47,7 @@
  */
 #include "arenas.h"
 #include "codemanager.h"
+#include "Python/pyruntime.h"
 #include <sys/mman.h>
 
 #define ARENA_SHIFT 18
@@ -464,6 +465,33 @@ small_malloc(size_t size)
     return a->twins + i * tsize;
 }
 
+/* The main interpreter. Another may have an allocator and a GIL of its
+   own, so its allocations, which may come at the same time as the main
+   one's, go to the allocator under the hook, as do the counted blocks it
+   would take from its own. */
+static PyInterpreterState *main_interp;
+#if LE_HAS_THREAD_LOCAL_TSTATE
+static long tstate_offset = -1;
+#endif
+
+static inline bool
+in_main_interp(void)
+{
+    PyThreadState *ts;
+#if LE_HAS_THREAD_LOCAL_TSTATE
+    if (tstate_offset >= 0) {
+        char *tp;
+        __asm__("mov %%fs:0, %0" : "=r"(tp));
+        ts = *(PyThreadState **)(tp + tstate_offset);
+    }
+    else
+        ts = PyThreadState_GET();
+#else
+    ts = *(PyThreadState **)le_tstate_current_address();
+#endif
+    return ts != NULL && ts->interp == main_interp;
+}
+
 /* The twin's size is what tp_alloc or _PyObject_GC_New asks for the
    object (compact.c:layout_class); no Python runs between the arming and
    that allocation, the first of the size (a collection comes after it). */
@@ -477,7 +505,8 @@ arenas_malloc(void *ctx, size_t size)
         twin_held(a, handover.index);
         return a->twins + handover.index * a->cls->tsize;
     }
-    if (size <= SMALL_MAX && (p = small_malloc(size)) != NULL)
+    if (size <= SMALL_MAX && in_main_interp() &&
+        (p = small_malloc(size)) != NULL)
         return p;
     return under.malloc(under.ctx, size);
 }
@@ -486,7 +515,7 @@ static void *
 arenas_calloc(void *ctx, size_t nelem, size_t elsize)
 {
     void *p;
-    if (elsize != 0 && nelem <= SMALL_MAX / elsize &&
+    if (elsize != 0 && nelem <= SMALL_MAX / elsize && in_main_interp() &&
         (p = small_malloc(nelem * elsize)) != NULL) {
         memset(p, 0, nelem * elsize);
         return p;
@@ -529,8 +558,16 @@ le_arenas_init(void)
 {
     PyMemAllocatorEx hook = {NULL, arenas_malloc, arenas_calloc,
                              arenas_realloc, arenas_free};
+    long offset;
     if (le_tracemalloc_tracing() != 0)
         return;
+    main_interp = PyInterpreterState_Main();
+#if LE_HAS_THREAD_LOCAL_TSTATE
+    if (le_tstate_thread_offset(&offset))
+        tstate_offset = offset;
+#else
+    (void)offset;
+#endif
     PyMem_GetAllocator(PYMEM_DOMAIN_OBJ, &under);
     PyMem_SetAllocator(PYMEM_DOMAIN_OBJ, &hook);
     le_untraced_object_allocator_changed();
