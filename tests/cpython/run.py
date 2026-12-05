@@ -290,12 +290,19 @@ SKIPPED = {
     "fail every allocation from some point (support.nomemtest, "
     "_testcapi.set_nomemory), where a compile can't recover":
         'test.test_bytes.*.test_resize_error '
+        'test.test_bytes.*.test_take_bytes_error '
+        'test.test_capi.test_bytes.*.test_resize_error '
+        'test.test_capi.test_bytes.*.test_grow_error '
         'test.test_capi.test_unicode.*.test_memory_error '
         'test.test_str.*.test_replace_oom '
         'test.test_memoryio.*.test_memory_error '
         'test.test_io.test_memoryio.*.test_memory_error '
         'test.test_dict.*.test_copy_empty_no_memory '
         'test.test_pyexpat.*.test_error_path_no_crash',
+    "LeJIT's own dict watcher takes the first free id, 3, which these "
+    'expect unassigned; clearing it stops the counts compiled code reads':
+        'test.test_capi.test_watchers.TestDictWatchers.'
+        'test_*_unassigned_watcher_id',
     'a pool of processes started from threads, which hung here once in a '
     'child that runs without LeJIT':
         'test.test_importlib.test_threaded_import.ThreadedImportTests.'
