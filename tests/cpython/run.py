@@ -135,7 +135,8 @@ SKIPPED = {
     'with a frame-evaluation hook installed, a Python call holds its '
     'arguments in the caller too, so sys.getrefcount counts one more '
     '(_testinternalcapi.set_eval_frame_record fails it the same way)':
-        'test.test_capi.test_object.CAPITest.test_is_unique_temporary',
+        'test.test_capi.test_object.CAPITest.test_is_unique_temporary '
+        'test.test_list.ListTest.test_list_overwrite_local',
     'with a frame-evaluation hook installed, _remote_debugging sees only '
     "the thread's innermost frame "
     '(_testinternalcapi.set_eval_frame_record fails it the same way)':
@@ -183,7 +184,9 @@ SKIPPED = {
         'test.test_warnings.CWarnTests.test_stacklevel_import '
         'test.test_builtin.TestType.test_new_type '
         'test.test_builtin.TestType.test_type_name '
-        'test.test_external_inspection.TestGetStackTrace.test_self_trace',
+        'test.test_external_inspection.TestGetStackTrace.test_self_trace '
+        'test.test_external_inspection.TestSelfStackTrace.'
+        'test_recursive_coroutine_stack_is_not_truncated',
     "a compiled frame's line, frame object or f_back isn't always what "
     'CPython gives':
         'test.test_frame.ClearTest.test_clear_executing '
@@ -289,6 +292,8 @@ SKIPPED = {
         'test.test_capi.test_unicode.*.test_memory_error '
         'test.test_str.*.test_replace_oom '
         'test.test_memoryio.*.test_memory_error '
+        'test.test_io.test_memoryio.*.test_memory_error '
+        'test.test_dict.*.test_copy_empty_no_memory '
         'test.test_pyexpat.*.test_error_path_no_crash',
     'a pool of processes started from threads, which hung here once in a '
     'child that runs without LeJIT':
