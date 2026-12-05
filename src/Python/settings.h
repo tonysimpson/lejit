@@ -26,7 +26,10 @@ le_settings_changed(void);
    or while the settings need every call checked, which leaves the
    threshold where no stack pointer passes it; else the threshold goes
    back to threadstate.h:le_thread_threshold, and the call is checked only
-   if it is below that. */
+   if it is below c_stack_low, or below depth_low with no room left under
+   the recursion limit; below depth_low with room, the mark moves on
+   (mechanisms/recursion.h:le_depth_move_on). It walks the thread's
+   frames, so its call sets current_frame (CfWalks). */
 EXTERNFN int
 le_call_guard(void);
 

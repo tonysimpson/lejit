@@ -212,6 +212,21 @@ def _down_enum(n):
     return _down_enum(n + 1)
 
 
+def _c_shares_count():
+    try:
+        import lejit._core
+    except ImportError:
+        return False
+    return not dict(lejit._core._build['features']).get(
+        'LE_HAS_PY_RECURSION_REMAINING')
+
+
+# Where C's tests of the limit share the Python count, which lacks compiled
+# levels, LeJIT's own test can come first: there only the message's start
+# is asked
+MESSAGE_START = _c_shares_count()
+
+
 def recursion_limit():
     # CPython's tests of the recursion limit in isinstance: one for each
     # tuple, two for a metaclass's __instancecheck__ (the checker, and the
@@ -227,7 +242,9 @@ def recursion_limit():
                 try:
                     f(0)
                 except RecursionError as e:
-                    out.append(str(e))
+                    out.append(str(e) if not MESSAGE_START else
+                               str(e).startswith(
+                                   'maximum recursion depth exceeded'))
     finally:
         sys.setrecursionlimit(old)
     return out
