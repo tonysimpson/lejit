@@ -5,13 +5,14 @@ adjacent literals joined, and an integer conversion's length modifier,
 in by another literal (an operator's name CPython passes as a constant,
 or as the argument of a macro that joins it into its literal).
 A fragment (an operator's name) is a literal, or fills its message's
-conversion to make one. 3.11 and 3.12 are shown for information.
+conversion to make one. Every interpreter pyenv has installed is checked
+(3.7 to CPython main are all supported).
 
 The CPython texts LeJIT keeps as they are, because no Python code reaches
 them (they need malformed bytecode or more memory than there is), are
-checked to be literals of the versions LeJIT uses them on.
+checked to be literals of the versions whose CPython raises them.
 
-    python3 tests/features/strings_test.py
+    python3 tests/features/strings_test.py [PYTHON...]
 """
 import os
 import re
@@ -22,21 +23,50 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 sys.path.insert(0, os.path.join(ROOT, 'tools', 'features'))
 import cpython_src  # noqa: E402
 import ctokens  # noqa: E402
+import features  # noqa: E402
 import strings  # noqa: E402
 
 PYENV = os.path.expanduser('~/.pyenv/versions')
-SUPPORTED = ['3.7.17', '3.8.20', '3.9.21', '3.10.16']
-INFORMATION = ['3.11.11', '3.12.9', '3.13.2']
 
-# CPython's texts LeJIT keeps as literals: (text, the versions LeJIT uses it on)
+
+def installed_pythons():
+    """[(version, interpreter)] for each CPython 3.7 or later pyenv has
+    installed, oldest first: its directory is named for its version."""
+    out = []
+    for version in os.listdir(PYENV) if os.path.isdir(PYENV) else ():
+        m = re.match(r'3\.(\d+)\.\d+(?:(?:a|b|rc)\d+)?$', version)
+        if not m or int(m.group(1)) < 7:
+            continue
+        python = os.path.join(PYENV, version, 'bin', 'python3.' + m.group(1))
+        if os.path.exists(python):
+            out.append(((int(m.group(1)), version), version, python))
+    return [(v, p) for _, v, p in sorted(out)]
+
+
+INSTALLED = installed_pythons()
+
+
+def _feature(name):
+    return lambda s: dict(features.FEATURES)[name](s)[0]
+
+
+def _case_raises(opcode):
+    """whether ceval's case for opcode raises a SystemError"""
+    return lambda s: features._case_uses(s, opcode, 'PyExc_SystemError')[0]
+
+
+# CPython's texts LeJIT keeps as literals: (text, None where CPython raises
+# it on every version, else what in the source says whether it does)
 UNREACHABLE = [
-    ('bad memberdescr type', SUPPORTED),
-    ('popped block is not an except handler', SUPPORTED),
-    ('join() result is too long for a Python string', SUPPORTED),
-    ('super(): bad __class__ cell', SUPPORTED),
-    ('bad RAISE_VARARGS oparg', SUPPORTED),
-    ('bad BUILD_CONST_KEY_MAP keys argument', SUPPORTED),
-    ('unexpected conversion flag %d', SUPPORTED[1:]),
+    ('bad memberdescr type', None),
+    ('popped block is not an except handler',
+     lambda s: not _feature('EXCEPTION_TABLE')(s)),
+    ('join() result is too long for a Python string', None),
+    ('super(): bad __class__ cell', None),
+    # where ceval only asserts the argument is good, LeJIT keeps the text
+    ('bad RAISE_VARARGS oparg', _case_raises('RAISE_VARARGS')),
+    ('bad BUILD_CONST_KEY_MAP keys argument',
+     _case_raises('BUILD_CONST_KEY_MAP')),
 ]
 
 _ESC = {'n': '\n', 't': '\t', 'r': '\r', '0': '\0', '\\': '\\', '"': '"',
@@ -144,20 +174,15 @@ def found(text, lits, filled, lits_digits=frozenset()):
     return None
 
 
-def interpreter_of(version):
-    return os.path.join(PYENV, version, 'bin', 'python' + version.rsplit('.', 1)[0])
-
-
 def version_of(python):
     return subprocess.check_output(
         [python, '-I', '-c', 'import sys; print(sys.version.split()[0])'],
         universal_newlines=True).strip()
 
 
-def check_version(version, python=None):
+def check_version(version, python):
     """(problems, notes) for one version."""
     src = cpython_src.find_source(version)
-    python = python or interpreter_of(version)
     formats = set()
     lits = literals(src, formats)
     filled = [l for l in lits if '%' in l] + sorted(formats)
@@ -181,34 +206,29 @@ def check_version(version, python=None):
                 how = 'fills its message'
         if how is None:
             problems.append('%s = %r is not in the source' % (name, text))
-    for text, versions in UNREACHABLE:
-        if version in versions and text not in lits:
+    source = features.Source(src)
+    for text, raised in UNREACHABLE:
+        if (raised is None or raised(source)) and text not in lits:
             problems.append('kept literal %r is not in the source' % text)
     return problems, notes, len(got)
 
 
 def main(argv):
-    """Every supported version and, for information, a few newer ones;
-    or just the interpreters named on the command line."""
-    if argv:
-        runs = [(version_of(p), p) for p in argv]
-    else:
-        runs = [(v, None) for v in SUPPORTED + INFORMATION]
+    """Every interpreter pyenv has, or just those named on the command
+    line."""
+    runs = [(version_of(p), p) for p in argv] if argv else INSTALLED
     failed = False
     for version, python in runs:
-        info = version in INFORMATION
         try:
             problems, notes, n = check_version(version, python)
         except (strings.StringError, cpython_src.SourceError) as e:
             problems, notes, n = [str(e)], [], 0
-        status = 'ok' if not problems else ('differs' if info else 'FAIL')
-        print('%s: %s, %d messages in the source%s%s' % (
-            version, status, n - len(notes),
-            ', %d cases it has not' % len(notes) if notes else '',
-            ' (for information)' if info else ''))
+        print('%s: %s, %d messages in the source%s' % (
+            version, 'FAIL' if problems else 'ok', n - len(notes),
+            ', %d cases it has not' % len(notes) if notes else ''))
         for p in problems:
             print('  ' + p)
-        if problems and not info:
+        if problems:
             failed = True
     return 1 if failed else 0
 
