@@ -1874,16 +1874,16 @@ word_digits(char *end, long x)
    shared empty str; one part is never given). An int of more than a word
    is made with PyObject_Str first. */
 static PyObject *
-cimpl_build_parts(long tags, long a0, long a1, long a2, long a3, long a4,
-                  long a5)
+cimpl_build_parts(long tags, const long *parts)
 {
-    long a[PARTS_MAX] = {a0, a1, a2, a3, a4, a5};
+    long a[PARTS_MAX];
     PyObject *made[PARTS_MAX] = {NULL}, *res = NULL, *s;
     char digits[PARTS_MAX][24];
     int tag[PARTS_MAX], lens[PARTS_MAX], i, j, n = tags & 15, overflow;
     Py_ssize_t sz = 0, pos = 0;
     Py_UCS4 maxchar = 0;
     for (i = 0; i < n; i++) {
+        a[i] = parts[i];
         tag[i] = (tags >> (4 + 2 * i)) & 3;
         if (tag[i] == PART_INT) {
             long x = PyLong_AsLongAndOverflow((PyObject *)a[i], &overflow);
@@ -1946,11 +1946,13 @@ int
 PsycoUnicode_BuildParts(PsycoObject *po, vinfo_t **items, int n,
                         vinfo_t **result)
 {
-    vinfo_t *a[PARTS_MAX], *zero, *r;
+    vinfo_array_t *a;
+    vinfo_t *r;
     long tags = n;
     int i, any = 0;
     if (n < 2 || n > PARTS_MAX)
         return 0;
+    a = array_new(n);
     for (i = 0; i < n; i++) {
         vinfo_t *x = items[i];
         int tag = PART_STR;
@@ -1963,17 +1965,19 @@ PsycoUnicode_BuildParts(PsycoObject *po, vinfo_t **items, int n,
             }
             any = 1;
         }
-        a[i] = x;
+        a->items[i] = x;
         tags |= (long)tag << (4 + 2 * i);
     }
+    /* the parts go as one array: a collection inside the call can walk
+       the frame, so it takes no stack arguments (x64/iencoding.c) */
+    r = !any ? NULL
+             : psyco_generic_call(
+                   po, cimpl_build_parts,
+                   CfCommonNewRefPyObject | CfNoPython | CfNoBlock, "li", tags,
+                   a);
+    array_release(a);
     if (!any)
         return 0;
-    zero = psyco_vi_Zero();
-    for (; i < PARTS_MAX; i++) a[i] = zero;
-    r = psyco_generic_call(
-        po, cimpl_build_parts, CfCommonNewRefPyObject | CfNoPython | CfNoBlock,
-        "lvvvvvv", tags, a[0], a[1], a[2], a[3], a[4], a[5]);
-    vinfo_decref(zero, po);
     if (r == NULL)
         return -1;
     Psyco_AssertType(po, r, &PyUnicode_Type);

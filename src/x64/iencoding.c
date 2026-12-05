@@ -952,9 +952,11 @@ run_time_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
         }
     }
     extra_assert(double_arg_count <= arg_count);
-    /* a call that can be walked over has the frame base above its return
+    /* a call that can be walked over (one that may run Python, walk, or
+       collect inside an allocation) has the frame base above its return
        address, where stack arguments would go */
-    extra_assert((flags & CfNoPython) ||
+    extra_assert(((flags & CfNoPython) && !(flags & CfWalks) &&
+                  po->pr.pending_map == NULL) ||
                  arg_count - double_arg_count <= argument_reg_table_len);
     extra_assert(double_arg_count <= 8); /* xmm0-xmm7 */
     /* the padding that aligns the call stays after it, as an unused slot,

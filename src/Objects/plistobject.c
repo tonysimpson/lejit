@@ -572,17 +572,6 @@ cimpl_gathered_ass_slice(PyObject *self, Py_ssize_t lo, Py_ssize_t hi)
     return 0;
 }
 
-/* the same for one piece, a slice of src */
-static int
-cimpl_ass_slice_from(PyObject *self, Py_ssize_t lo, Py_ssize_t hi,
-                     PyObject *src, Py_ssize_t start, Py_ssize_t stop,
-                     long step)
-{
-    if (cimpl_gather(src, start, stop, step) < 0)
-        return -1;
-    return cimpl_gathered_ass_slice(self, lo, hi);
-}
-
 /* list_subscript's case for a step of -1 */
 static PyObject *
 cimpl_list_slice_back(PyObject *self, Py_ssize_t start, Py_ssize_t stop)
@@ -888,12 +877,19 @@ pieces_ass_slice(PsycoObject *po, vinfo_t *o, vinfo_t *i, vinfo_t *j,
         return NULL;
     /* making the items runs no Python code */
     po->pr.pieces = 0;
+    /* in two calls, as a collection inside one can walk the frame, so
+       neither takes stack arguments (x64/iencoding.c) */
     if (pieces_count(value) == 1 && piece_step(value, 0) != 0)
         r = psyco_generic_call(
-            po, cimpl_ass_slice_from,
-            CfCommonIntZeroOk | CfNoPython | CfNoBlock, "vvvvvvl", o, i, j,
-            PIECE(value, 0, PIECE_SRC), PIECE(value, 0, PIECE_START),
-            PIECE(value, 0, PIECE_STOP), piece_step(value, 0));
+                po, cimpl_gather, CfCommonIntZeroOk | CfNoPython | CfNoBlock,
+                "vvvl", PIECE(value, 0, PIECE_SRC),
+                PIECE(value, 0, PIECE_START), PIECE(value, 0, PIECE_STOP),
+                piece_step(value, 0)) == NULL
+                ? NULL
+                : psyco_generic_call(
+                      po, cimpl_gathered_ass_slice,
+                      CfCommonIntZeroOk | CfNoPython | CfNoBlock, "vvv", o, i,
+                      j);
     else if (!pieces_items_ready(po, value) || !pieces_gather(po, value))
         r = NULL;
     else
