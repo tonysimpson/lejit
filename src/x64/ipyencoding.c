@@ -818,12 +818,14 @@ site_slot(const site_consts_t *k, long value)
             po->xmm_call = XMM_CALL_KEPT;                    \
         }                                                    \
         bool _switch = LE_SWITCHES_C(po);                    \
-        STORE_CURRENT_FRAME();                               \
         if (_switch)                                         \
             code = psyco_c_stack_enter(code, REG_X64_R11, 0, \
                                        FRAME_BASE_OFFSET()); \
-        else                                                 \
+        else {                                               \
+            LOAD_FRAME_BASE(REG_TRANSIENT_1);                \
             PUSH_R(REG_TRANSIENT_1);                         \
+            STORE_CURRENT_FRAME();                           \
+        }                                                    \
         if (LE_RIP_NEAR(start, _glue)) {                     \
             le_trace_call((code_t *)code, _glue);            \
             WRITE_1(0xE8);                                   \

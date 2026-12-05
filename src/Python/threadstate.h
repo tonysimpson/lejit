@@ -7,13 +7,16 @@
 
 #include "../psyco.h"
 
-typedef struct {
-    /* the frame base (the address of its return address) of the
-       innermost compiled frame that called C that can run Python, stored
-       by compiled code before each such call; an entry from C into
-       compiled code saves it and puts it back on the way out. It is
-       stale while compiled-to-compiled calls and calls that run no
-       Python run, when only this thread can read it. */
+typedef struct le_thread_state_s {
+    /* where the frame base of the innermost compiled frame that called
+       C that can run Python is, just above that call's return address
+       (x64/iencoding.h:STORE_CURRENT_FRAME), stored by compiled code at
+       each such call, at a call to C that runs none where a frame walk
+       can come from a collection, and at a stub; 0 while no compiled code
+       runs. An entry from C into compiled code saves it and puts it back
+       on the way out. It is stale while compiled-to-compiled calls and
+       other calls run, when only this thread can read it, and nothing
+       walks. */
     uintptr_t current_frame;
     /* Each compiled call compares the stack pointer with this; below it,
        the call asks le_call_guard (settings.h) what to do. It is

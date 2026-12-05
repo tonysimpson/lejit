@@ -157,8 +157,8 @@ psyco_owner_root_holding(vinfo_array_t *a);
 /* frames.c: calls 'mark' for every compiled frame running on any thread,
    with its code object and those of the frames inlined in it, and where
    its code goes on: the return address of the call it is in, or NULL
-   where that isn't known or 'where' is false; -1 if it can't tell which
-   frames run */
+   where that isn't known or 'where' is false; 0 (-1 would say it can't
+   tell which frames run) */
 EXTERNFN int
 psyco_frames_running(void (*mark)(PyCodeObject **cos, int ncos, code_t *at,
                                   void *arg),

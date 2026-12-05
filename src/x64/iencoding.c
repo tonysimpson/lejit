@@ -742,6 +742,8 @@ psyco_c_stack_enter(code_t *code, reg_t scratch, int nwords, long base)
     LEA_R_O(scratch, scratch, base);
     MOV_A_R(REG_X64_RSP, scratch);
     MOV_FS_I32(le_seg_c_sp_at, 0);
+    if (nwords == 0)
+        STORE_CURRENT_FRAME();
     if (nwords > 0) {
         if (nwords & 1)
             SUB_R_I8(REG_X64_RSP, 8);
@@ -889,7 +891,11 @@ run_time_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
         STACK_CORRECTION(pad);
         po->stack_depth += pad;
     }
-    BEGIN_CALL_STORING(arg_count - double_arg_count, !(flags & CfNoPython));
+    /* a call that runs no Python is noted where a collection can run in
+       it, whose finalisers can walk the frames: the thread's
+       current_frame is set for it too */
+    BEGIN_CALL_STORING(arg_count - double_arg_count,
+                       !(flags & CfNoPython) || po->pr.pending_map != NULL);
     /* SysV numbers integer and floating-point arguments separately: an
        integer argument's register is chosen by its position among the
        integer arguments only (int_arg_i), not by its overall position */
@@ -2290,11 +2296,14 @@ vret_received(PsycoObject *po, int through_c)
     for (k = 0;; k++) {
         if (k == VR_SITE_PATTERNS || p < 0) {
             BEGIN_CODE
-            /* the frame base above the glue's return address; the glue
-               aligns the stack itself, and R10 holds nothing it needs */
+            /* the frame base above the glue's return address, and in the
+               thread's current_frame: the object made can start a
+               collection; the glue aligns the stack itself, and R10
+               holds nothing it needs */
             if (!LE_SWITCHES_C(po)) {
                 LOAD_FRAME_BASE(REG_TRANSIENT_1);
                 PUSH_R(REG_TRANSIENT_1);
+                STORE_CURRENT_FRAME();
             }
             CALL_I(psyco_vret_box_glue);
             if (!LE_SWITCHES_C(po))

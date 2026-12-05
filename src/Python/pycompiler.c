@@ -2856,7 +2856,7 @@ load_global_rearmed(PsycoObject *po, changed_global_t *cg, vinfo_t **result)
     if (x != NULL &&
         !global_entry_find(cg->globals, cg->name, x, &shape, &offset))
         shape = -1;
-    sg = psyco_new_stub(&do_stale_global, sizeof(stale_global_t), &stub);
+    sg = psyco_new_stub(po, &do_stale_global, sizeof(stale_global_t), &stub);
     sg->guard = &cg->guard->entry;
     sg->globals = cg->globals;
     sg->name = cg->name;

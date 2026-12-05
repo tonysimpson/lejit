@@ -19,7 +19,7 @@
 
 typedef PyObject *(*glue_run_code_fn)(code_t *code_target, long *stack_end,
                                       long *initial_stack,
-                                      struct stack_frame_info_s ***finfo);
+                                      struct frame_runtime_s *fr);
 
 static glue_run_code_fn glue_run_code_aligned;
 
@@ -27,15 +27,21 @@ static glue_run_code_fn glue_run_code_unaligned;
 
 DEFINEVAR long psyco_run_end_word = -1;
 
-/* The layout above the finfo slot is fixed, for frames.c:runs_unwind:
-   the thread's current_frame as it was (Python/threadstate.h), put back
-   on the way out, the saved R15, R14, R13, R12, RBX and RBP, a copy of
-   the return address, LE_GLUE_PAD if the stack needed aligning, then the
-   return address.
+/* The layout below 'g', the frame base the glue pushes for the code it
+   calls, is fixed, for frame walks (frames.c, LE_GLUE_*): the saved R15,
+   R14, R13, R12, RBX and RBP, the thread's current_frame as it was
+   (Python/threadstate.h), put back on the way out, the run's
+   FrameRuntime, then the run's root slot, whose address the glue writes
+   into the run's 'root'. At 'g' is a copy of the return address, then
+   LE_GLUE_PAD if the stack needed aligning, then the return address.
    Where LE_KEEPS_FRAME_POINTERS, RBP stays the glue's frame pointer while
    compiled code runs, which never changes it, so frame-pointer unwinders
    go from compiled code to the copy and on into the C that called it;
    elsewhere compiled code allocates RBP, and the layout stays the same. */
+DEFINEVAR code_t *psyco_glue_returns[LE_GLUES];
+DEFINEVAR struct stack_frame_info_s *psyco_no_frames =
+    (struct stack_frame_info_s *)-1;
+
 static void
 write_glue_run_code_fn(PsycoObject *po, bool aligned)
 {
@@ -56,7 +62,8 @@ write_glue_run_code_fn(PsycoObject *po, bool aligned)
     PUSH_R(REG_X64_R15);
     MOV_R_FS(REG_X64_R11, le_current_frame_at);
     PUSH_R(REG_X64_R11);
-    PUSH_I8(-1); /* finfo */
+    PUSH_R(REG_X64_RCX); /* the run */
+    PUSH_I8(-1);         /* its root slot */
     MOV_A_R(REG_X64_RCX, REG_X64_RSP);
     BEGIN_SHORT_JUMP(0);
     BEGIN_REVERSE_SHORT_JUMP(1);
@@ -70,6 +77,7 @@ write_glue_run_code_fn(PsycoObject *po, bool aligned)
     LEA_R_O(REG_X64_R11, REG_X64_RBP, sizeof(long));
     PUSH_R(REG_X64_R11);
     CALL_R(REG_X64_RDI);
+    psyco_glue_returns[aligned] = code;
     /* C gets a real object: a virtual return is made one here */
     CMP_I32_R(LE_VRET_LIMIT, REG_X64_RAX);
     BEGIN_SHORT_COND_JUMP(2, CC_uGE);
@@ -78,7 +86,11 @@ write_glue_run_code_fn(PsycoObject *po, bool aligned)
     MOV_R_O(REG_X64_R11, REG_X64_RSP, 0);
     MOV_R_IABS(REG_X64_R10, &psyco_run_end_word);
     MOV_A_R(REG_X64_R10, REG_X64_R11);
-    ADD_R_I8(REG_X64_RSP, sizeof(long));
+    /* the run's code is off the stack */
+    MOV_R_O(REG_X64_R11, REG_X64_RSP, sizeof(long));
+    MOV_R_IABS(REG_X64_R10, &psyco_no_frames);
+    MOV_A_R(REG_X64_R11, REG_X64_R10);
+    ADD_R_I8(REG_X64_RSP, 2 * sizeof(long));
     POP_R(REG_X64_R10);
     MOV_FS_R(le_current_frame_at, REG_X64_R10);
     POP_R(REG_X64_R15);
@@ -95,11 +107,12 @@ write_glue_run_code_fn(PsycoObject *po, bool aligned)
 DEFINEFN
 PyObject *
 psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[],
-                    struct stack_frame_info_s ***finfo)
+                    struct frame_runtime_s *fr)
 {
     int argc = RUN_ARGC(codebuf);
     int regs_saved = 6;
     int current_frame_saved = 1;
+    int run_pushed = 1;
     int finfo_pushed = 1;
     int frame_base = 1;
     int return_address = 2; /* and its copy */
@@ -114,15 +127,15 @@ psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[],
      * before the call.
      */
     le_thread_state_enter();
-    if ((argc + regs_saved + current_frame_saved + finfo_pushed + frame_base +
-         return_address) &
+    if ((argc + regs_saved + current_frame_saved + run_pushed + finfo_pushed +
+         frame_base + return_address) &
         1) {
         return glue_run_code_unaligned(
-            codebuf->codestart, initial_stack + argc, initial_stack, finfo);
+            codebuf->codestart, initial_stack + argc, initial_stack, fr);
     }
     else {
         return glue_run_code_aligned(codebuf->codestart, initial_stack + argc,
-                                     initial_stack, finfo);
+                                     initial_stack, fr);
     }
 }
 
@@ -434,9 +447,12 @@ write_gen_seg_glue(PsycoObject *po)
     code = seg_switch_out(po, code, false);
 
     /* from C: the callee-saved registers kept, and the thread's
-       current_frame (Python/threadstate.h), the call laid out as the
-       stepping code's, with its frame base */
+       current_frame (Python/threadstate.h), laid out below 'g' as the
+       entry glue's (write_glue_run_code_fn) with no run, and the call as
+       the stepping code's, with 'g' as its frame base: the pad word that
+       aligns the stack */
     le_gen_seg_resume_c = (PyObject * (*)(le_gen_seg_t *, PyObject *)) code;
+    PUSH_I8(0);
     PUSH_R(REG_X64_RBX);
     PUSH_R(REG_X64_RBP);
     PUSH_R(REG_X64_R12);
@@ -445,14 +461,15 @@ write_gen_seg_glue(PsycoObject *po)
     PUSH_R(REG_X64_R15);
     MOV_R_FS(REG_X64_R11, le_current_frame_at);
     PUSH_R(REG_X64_R11);
+    PUSH_I8(0); /* no run */
     PUSH_I8(-1);
     PUSH_R(REG_X64_RSI);
     PUSH_R(REG_X64_RDI);
-    /* the frame base: the address of this glue's return address */
-    LEA_R_O(REG_X64_R11, REG_X64_RSP, 10 * sizeof(long));
+    LEA_R_O(REG_X64_R11, REG_X64_RSP, 11 * sizeof(long));
     PUSH_R(REG_X64_R11);
     CALL_I_HERE(le_gen_seg_resume_code);
-    ADD_R_I8(REG_X64_RSP, sizeof(long));
+    psyco_glue_returns[LE_GLUE_SEG] = code;
+    ADD_R_I8(REG_X64_RSP, 2 * sizeof(long));
     POP_R(REG_X64_R10);
     MOV_FS_R(le_current_frame_at, REG_X64_R10);
     POP_R(REG_X64_R15);
@@ -461,6 +478,7 @@ write_gen_seg_glue(PsycoObject *po)
     POP_R(REG_X64_R12);
     POP_R(REG_X64_RBP);
     POP_R(REG_X64_RBX);
+    ADD_R_I8(REG_X64_RSP, sizeof(long));
     RET();
     END_CODE
 }
@@ -480,12 +498,20 @@ write_stub_trampoline(PsycoObject *po, bool respawn)
     else
         MOV_R_R(REG_X64_RDX, REG_X64_RAX);
     MOV_R_R(REG_X64_RDI, REG_X64_R11); /* the record */
+    MOV_R_R(REG_X64_RCX, REG_X64_R10); /* the stub's frame base */
     code = c_stack_take(code);
     code = save_tracked_xmm(code);
+    /* the frame base above the call's return address and in the
+       thread's current_frame, as at a call to C that can run Python:
+       compiling can run a collection */
+    SUB_R_I8(REG_X64_RSP, sizeof(long));
+    PUSH_R(REG_X64_RCX);
+    STORE_CURRENT_FRAME();
     if (respawn)
         CALL_I(psyco_respawn_enter);
     else
         CALL_I(psyco_stub_enter);
+    ADD_R_I8(REG_X64_RSP, 2 * sizeof(long));
     code = restore_tracked_xmm(code);
     code = c_stack_give(code);
     MOV_R_R(REG_X64_R11, REG_X64_RAX);
@@ -656,8 +682,9 @@ write_vret_box_glue(PsycoObject *po)
 }
 
 DEFINEFN code_t *
-psyco_write_stub(code_t *code, void *record)
+psyco_write_stub(code_t *code, void *record, long base)
 {
+    LEA_R_O(REG_X64_R10, REG_X64_RSP, base);
     MOV_R_IABS(REG_X64_R11, (long)record);
     JUMP_TO(psyco_stub_trampoline);
     return code;
@@ -709,8 +736,9 @@ le_function_gate_new(void *frameless, void ***original)
 #endif
 
 DEFINEFN code_t *
-psyco_write_respawn_stub(code_t *code)
+psyco_write_respawn_stub(code_t *code, long base)
 {
+    LEA_R_O(REG_X64_R10, REG_X64_RSP, base);
     LEA_R_RIP(REG_X64_R11, SIZE_OF_FAR_JUMP); /* the record, after the jump */
     JUMP_TO(psyco_respawn_trampoline);
     return code;
