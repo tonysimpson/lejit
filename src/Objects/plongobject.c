@@ -33,9 +33,9 @@
 /* id ints (psyco_computed_id): id() of a compact instance, the address
    its object has once real (Objects/pobject.c:
    PsycoInstance_CompactAddress). It holds nothing: the instance dies as
-   CPython's object would. Compared, it is its address. An operation
-   between it and a plain int that gives a run-time word is another id
-   int (id_binop). Anything else is an escape: C code may read the
+   CPython's object would. Compared or hashed, it is its address, and it
+   moves as itself through locals, compiled calls and compact sets.
+   Anything else, arithmetic included, is an escape: C code may read the
    address, so the instance there, where still alive and compact, is made
    real at run time (compact.c:le_compact_id_real) and the frame's compact
    instances are tested again for it, after which it is a plain int. */
@@ -854,7 +854,13 @@ static vinfo_t *
 plong_hash(PsycoObject *po, vinfo_t *v)
 {
     vinfo_t *a, *x;
-    int r = plong_medium_value(po, v, &a);
+    int r;
+    if (PsycoLong_IsId(v)) {
+        /* an address, below the hash modulus: its own hash */
+        vinfo_incref(v->array->items[iLONG_VALUE]);
+        return v->array->items[iLONG_VALUE];
+    }
+    r = plong_medium_value(po, v, &a);
     if (r < 0)
         return NULL;
     if (r == 0)
@@ -1186,42 +1192,14 @@ id_view(vinfo_t *v)
     return PsycoLong_FROM_WORD(v->array->items[iLONG_VALUE]);
 }
 
+/* arithmetic on an id int is an escape */
 static vinfo_t *
 id_binop(PsycoObject *po, vinfo_t *a, vinfo_t *b,
          vinfo_t *(*op)(PsycoObject *, vinfo_t *, vinfo_t *))
 {
-    bool pa = PsycoLong_IsId(a), pb = PsycoLong_IsId(b);
-    vinfo_t *va, *vb, *r, *w = NULL;
-    if (!pa && !pb)
-        return op(po, a, b);
-    if (pa && pb) {
-        /* between two ids: an escape */
-        if (!id_made_plain(po, a) || !id_made_plain(po, b))
-            return NULL;
-        return op(po, a, b);
-    }
-    va = id_view(a);
-    vb = id_view(b);
-    r = op(po, va, vb);
-    vinfo_decref(vb, po);
-    vinfo_decref(va, po);
-    if (r != NULL && r->source == VirtualTime_New(&psyco_computed_long))
-        w = r->array->items[iLONG_VALUE];
-    if (r == NULL || IS_NOTIMPLEMENTED(r) ||
-        (w != NULL && is_compiletime(w->source)))
-        /* nothing made of the address */
-        return r;
-    if (w != NULL) {
-        vinfo_incref(w);
-        vinfo_decref(r, po);
-        return id_new(w);
-    }
-    /* another kind of result, as the slot's: an escape */
-    if (!id_made_plain(po, pa ? a : b)) {
-        vinfo_decref(r, po);
+    if (!id_made_plain(po, a) || !id_made_plain(po, b))
         return NULL;
-    }
-    return r;
+    return op(po, a, b);
 }
 
 #define ID_BINOP(name, op)                                        \
