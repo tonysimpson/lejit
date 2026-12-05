@@ -216,11 +216,18 @@ psyco_dealloc_may_run_python(PyTypeObject *tp)
              tp == &PyFloat_Type || tp == &PyLong_Type ||
              tp == Py_None->ob_type || tp == &PyRange_Type);
 }
+/* A free that may run Python is a call that may: what the frame borrows
+   is owned first, as before a call (codegen.c:generic_call), so that a
+   __del__ reading the frame's locals can make any of them real. A raw
+   block's free runs none. */
 PSY_INLINE void
-decref_may_run_python(PsycoObject *po, PyTypeObject *tp)
+decref_may_run_python(PsycoObject *po, vinfo_t *v, PyTypeObject *tp)
 {
-    if (psyco_dealloc_may_run_python(tp))
-        po->pr.class_unchecked = 1;
+    if (!psyco_dealloc_may_run_python(tp))
+        return;
+    po->pr.class_unchecked = 1;
+    if (v != psyco_raw_block_word && PsycoCompact_AnyBorrowed(po))
+        PsycoCompact_OwnBorrowed(po, NULL);
 }
 
 /* emit Py_DECREF(v) for run-time v. Used by vcompiler.c when releasing a
@@ -230,7 +237,7 @@ psyco_decref_rt(PsycoObject *po, vinfo_t *v)
 {
     PyTypeObject *tp = Psyco_KnownType(v);
     reg_t rg;
-    decref_may_run_python(po, tp);
+    decref_may_run_python(po, v, tp);
     BEGIN_CODE
     RTVINFO_IN_REG(v);
     rg = RUNTIME_REG(v);
@@ -254,7 +261,7 @@ psyco_xdecref_rt(PsycoObject *po, vinfo_t *v)
 {
     PyTypeObject *tp = Psyco_KnownType(v);
     reg_t rg;
-    decref_may_run_python(po, tp);
+    decref_may_run_python(po, v, tp);
     BEGIN_CODE
     RTVINFO_IN_REG(v);
     rg = RUNTIME_REG(v);

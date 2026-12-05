@@ -880,9 +880,6 @@ psyco_note_at(code_t *ip)
                : NULL;
 }
 
-/* whether the map being built leaves compact values out (psyco_note_free) */
-static bool lm_no_blocks = false;
-
 DEFINEFN
 long
 psyco_note_free(PsycoObject *po, const long *reg_pos)
@@ -891,10 +888,10 @@ psyco_note_free(PsycoObject *po, const long *reg_pos)
     char main_call;
     if (po->pr.return_tagged)
         return 0;
-    /* a reader would make a compact value real, and one made real lets
-       go of what it links to: what the frame borrows from it would be
-       freed under the frame, which owns nothing more at a free */
-    lm_no_blocks = PsycoCompact_AnyBorrowed(po);
+    /* what the frame borrowed is owned before the decref
+       (x64/ipyencoding.h:decref_may_run_python): a reader making a block
+       real lets go of what it links to */
+    extra_assert(!PsycoCompact_AnyBorrowed(po));
     /* a free's call is no instruction's own */
     main_call = po->pr.main_call;
     po->pr.main_call = 0;
@@ -903,7 +900,6 @@ psyco_note_free(PsycoObject *po, const long *reg_pos)
                        po->pr.call_site ? po->pr.call_site - 1
                                         : po->pr.next_instr & ~NEXT_INSTR_POP,
                        true, reg_pos);
-    lm_no_blocks = false;
     po->pr.main_call = main_call;
     return word;
 }
@@ -1013,8 +1009,7 @@ lm_virtual(PsycoObject *po, struct lm_build *b, vinfo_t *vi,
         lm_value(po, b, psyco_frame_words_frame(po), reg_pos, level + 1);
         return;
     }
-    if (sv->direct_compute_fn == NULL || level > 3 ||
-        (lm_no_blocks && sv == &psyco_compact_instance)) {
+    if (sv->direct_compute_fn == NULL || level > 3) {
         w[0] = LM_NONE;
         b->count++;
         return;
