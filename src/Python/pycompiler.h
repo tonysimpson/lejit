@@ -282,6 +282,10 @@ psyco_pyobj_atcompiletime_by(PsycoObject *po, vinfo_t *vi,
    nor while a finally block holds a pseudo-exception's 3-tuple */
 EXTERNFN bool
 psyco_can_go_interpreted(PsycoObject *po);
+/* the 3-tuple a finally block entered by EReturn, EBreak or EContinue has
+   on the stack where ceval has other items */
+EXTERNFN bool
+is_pseudo_exception_tuple(vinfo_t *v);
 /* the frame object kept for a generator compiled into the loop of the
    frame being compiled, which has just paused at its yield having run
    Python, goes, or is that generator's from then on: as at the end of an

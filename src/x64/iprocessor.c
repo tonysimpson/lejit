@@ -159,6 +159,18 @@ write_glue_run_code_fn(PsycoObject *po, bool aligned)
     END_CODE
 }
 
+static inline PyObject *
+run_glue(CodeBufferObject *codebuf, long initial_stack[],
+         struct frame_runtime_s *fr, bool aligned)
+{
+    int argc = RUN_ARGC(codebuf);
+    if (aligned)
+        return glue_run_code_aligned(codebuf->codestart, initial_stack + argc,
+                                     initial_stack, fr);
+    return glue_run_code_unaligned(codebuf->codestart, initial_stack + argc,
+                                   initial_stack, fr);
+}
+
 DEFINEFN
 PyObject *
 psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[],
@@ -172,6 +184,10 @@ psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[],
     int finfo_pushed = 1;
     int frame_base = 1;
     int return_address = 2; /* and its copy */
+    bool aligned;
+    le_thread_state *t;
+    uintptr_t released[3];
+    PyObject *result;
 #if ALL_CHECKS
     le_compile_thread_check("run compiled code");
 #endif
@@ -182,33 +198,31 @@ psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[],
      * we only need to know if an odd number of this is pushed to the stack
      * before the call.
      */
+    aligned = !((argc + regs_saved + current_frame_saved + run_pushed +
+                 entry_saved + finfo_pushed + frame_base + return_address) &
+                1);
     le_thread_state_enter();
-    if ((argc + regs_saved + current_frame_saved + run_pushed + entry_saved +
-         finfo_pushed + frame_base + return_address) &
-        1) {
-        return le_return_from_c(
-            codebuf,
-            glue_run_code_unaligned(codebuf->codestart, initial_stack + argc,
-                                    initial_stack, fr));
+    t = le_thread_state_get();
+    if (t->released_call[1] != 0) {
+        /* entered from C that compiled code called with the GIL released
+           (a ctypes callback): its copy is kept for after */
+        memcpy(released, t->released_call, sizeof(released));
+        result = run_glue(codebuf, initial_stack, fr, aligned);
+        memcpy(t->released_call, released, sizeof(released));
     }
-    else {
-        return le_return_from_c(
-            codebuf,
-            glue_run_code_aligned(codebuf->codestart, initial_stack + argc,
-                                  initial_stack, fr));
-    }
+    else
+        result = run_glue(codebuf, initial_stack, fr, aligned);
+    return le_return_from_c(fr->psy_code, result);
 }
 
 DEFINEFN PyObject *
-le_return_from_c(CodeBufferObject *codebuf, PyObject *r)
+le_return_from_c(PyCodeObject *co, PyObject *r)
 {
     long *kept = le_thread_state_get()->returned;
-    PyCodeObject *co;
     le_returns_t *t;
     long k;
     if (r != (PyObject *)1)
         return r;
-    co = codebuf->snapshot.fz_pyc_data->co;
     t = le_code_extra_get(co)->returns;
     k = kept[0];
     psyco_assert(t != NULL && k < t->count);

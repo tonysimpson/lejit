@@ -10,7 +10,7 @@
 
 /* ceval evaluating a frame itself, past the hook */
 EXTERNFN PyObject *
-le_eval_frame_default(le_frame_t *f);
+le_eval_frame_default(le_frame_t *f, int throwflag);
 #if LE_HAS_EVAL_FRAME_POPS
 /* ceval instruments the code of frame 'f' for sys.monitoring now; -1 with
    an exception set if it can't */

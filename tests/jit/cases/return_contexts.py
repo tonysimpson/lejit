@@ -5,8 +5,9 @@
 # to the code that releases a kept frame, and from a callee that raises
 # after it has numbered some. An error returns in a context of its own:
 # raised before any return, after a merge, to C, through a kept frame and
-# out of a generator compiled into its consumer. Each callee has a loop, so it is called, not
-# inlined.
+# out of a generator compiled into its consumer; a shape returned to C by
+# an entry that unifies with code compiled for a call. Each callee has a
+# loop, so it is called, not inlined.
 import sys
 
 
@@ -328,6 +329,26 @@ def errors_deep(n):
     return out
 
 
+def pair_kw(a, b=None, **kw):
+    for _ in range(1):
+        pass
+    return (a, b)
+
+
+def forwards_kw(a, b, **kw):
+    for _ in range(1):
+        pass
+    return pair_kw(a, b, **kw)
+
+
+def unified_entry(n):
+    # pair_kw is compiled first for the call in forwards_kw, which owns
+    # the dict it binds to kw; the entry from C then matches that code,
+    # with code of its own that takes a reference to the dict
+    return (list(map(forwards_kw, range(n), range(n))),
+            list(map(pair_kw, range(n), range(n))))
+
+
 CASES = [
     ('forwards', [(3,), (13,)], {}),
     ('backwards', [(13,)], {}),
@@ -349,4 +370,5 @@ CASES = [
     ('errors_kept_frames', [(9,)], {}),
     ('errors_fused', [(5,)], {}),
     ('errors_deep', [(6,)], {}),
+    ('unified_entry', [(4,)], {}),
 ]

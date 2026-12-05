@@ -217,6 +217,21 @@ def _show(r):
     return repr(r), sorted(r), list(r.values())
 
 
+# a compact dict whose keys are names of dict methods: its methods are
+# still the class's
+def _items_of(d):
+    for _ in range(1):
+        pass
+    return sorted((d or {}).items()), list(d.keys())
+
+
+def compact_method_names(n):
+    out = []
+    for i in range(n):
+        out.append(_items_of({'items': [i], 'keys': i, 'y': 0}))
+    return out
+
+
 def compact_passed(n):
     out = []
     for i in range(n):
@@ -368,6 +383,7 @@ def nan_value(n):
 
 
 CASES = [
+    ('compact_method_names', [(6,)], {}),
     ('compact_passed', [(6,)], {}),
     ('compact_stored', [(5,)], {}),
     ('compact_seen', [(4,)], {}),

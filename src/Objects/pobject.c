@@ -1990,6 +1990,9 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
         if (r < 0)
             goto error;
         v = COMPACT_REAL;
+        /* a compact dict's slots hold its keys, never its attributes */
+        if (r > 0 && l->keys != NULL)
+            goto class_attribute;
         if (r > 0) {
             v = psyco_slot_of(po, obj, l, vname);
             if (v == NULL)
