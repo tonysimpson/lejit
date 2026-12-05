@@ -6240,6 +6240,23 @@ capi_err_resourcewarning(PyObject *source, Py_ssize_t level,
     return r;
 }
 
+#if !LE_HAS_INTERPRETER_FRAME
+/* CPython's unraisable writer, where it has one with a message, takes an
+   error's traceback, when it has none, from tstate->frame: a generator
+   compiled code drops, closed by its finaliser, is written from the
+   innermost frame Python sees */
+static void (*err_writeunraisablemsg_cpython)(const char *, PyObject *);
+
+static void
+capi_err_writeunraisablemsg(const char *err_msg, PyObject *obj)
+{
+    linked_t l = {NULL, NULL, NULL};
+    bool compiled = capi_warn_begin(&l);
+    err_writeunraisablemsg_cpython(err_msg, obj);
+    capi_warn_end(&l, compiled);
+}
+#endif
+
 /* whether 'name' is ours now */
 static bool
 capi_replace(const char *name, void *ours, void *cpython, bool jump)
@@ -6296,6 +6313,10 @@ capi_init(void)
         REPLACE_JUMP("PyErr_ResourceWarning", capi_err_resourcewarning,
                      err_resourcewarning_cpython);
     }
+#if !LE_HAS_INTERPRETER_FRAME
+    REPLACE("_PyErr_WriteUnraisableMsg", capi_err_writeunraisablemsg,
+            err_writeunraisablemsg_cpython);
+#endif
 #undef REPLACE
 #undef REPLACE_JUMP
 #if LE_HAS_FRAME_FUNCOBJ
