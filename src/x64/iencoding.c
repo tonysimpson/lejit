@@ -28,6 +28,8 @@
 #include "../Objects/pfloatobject.h"
 #include "../Objects/plongobject.h"
 #include "../Objects/ptupleobject.h"
+#include "../Objects/pboolobject.h"
+#include "../returns.h"
 
 /* RBP is allocated only where CPython's C doesn't keep it as the frame
    pointer (LE_KEEPS_FRAME_POINTERS, from setup.py) */
@@ -1000,12 +1002,14 @@ xmm_spill_args(PsycoObject *po, code_t *code, Source argsources[],
 }
 
 static vinfo_t *
-vret_received(PsycoObject *po, int through_c);
+return_received(PsycoObject *po, le_returns_t *t, int k);
+static void
+return_stop(PsycoObject *po);
 
 DEFINEFN
 vinfo_t *
 psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
-                 Source argsources[], int argcount,
+                 le_returns_t *returns, Source argsources[], int argcount,
                  struct stack_frame_info_s *finfo, int through_c,
                  vinfo_t *vfunc)
 {
@@ -1017,6 +1021,8 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     int stack_correction;
     long reg_pos[REG_TOTAL];
     vinfo_t *vresult;
+    le_return_slots_t *slots;
+    int context = 0;
 
     po->pr.class_unchecked = 1; /* the callee may assign __class__ */
     po->pr.python_call = 1;
@@ -1044,7 +1050,9 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
                          reg_pos, 0, finfo->func == NULL ? vfunc : NULL);
     psyco_inlined_maps(
         po, finfo, psyco_call_lasti(po->pr.co, po->pr.next_instr), reg_pos);
-    psyco_call_record_new(po, finfo->back_locals, finfo);
+    psyco_call_record_new(po, finfo->back_locals, finfo, true);
+    slots =
+        po->call_record != NULL ? LE_RETURN_SLOTS_OF(po->call_record) : NULL;
     BEGIN_CODE
 
     /* add 16 byte aligned stack: the callee's slot, the arguments and
@@ -1092,6 +1100,19 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     LE_RELOC_SLOT_END(&finfo->ret_addr);
     /* psyco callees remove args :| */
     po->stack_depth = initial_stack_depth;
+    END_CODE
+
+    /* The callee returns here with a plain ret in context 0; a slot's
+       version, compiled by a respawn from here, starts here too, with
+       the context in respawn_value (returns.h) */
+    if (detect_respawn(po))
+        context = (int)po->respawn_value;
+    else if (!is_respawning(po)) {
+        extra_assert(slots != NULL);
+        psyco_return_slots_init(po, slots, returns,
+                                LE_SWITCHES_C(po) ? -1 : FRAME_BASE_OFFSET());
+    }
+    BEGIN_CODE
     RETURNED_FROM_SUBFUNCTION();
     ADD_R_I8(REG_X64_RSP, sizeof(long));
     psyco_dec_stackdepth(po);
@@ -1109,24 +1130,34 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
 
     if (ccflags)
         POP_CC();
+    END_CODE
 
-    END_CODE
-    /* RAX below LE_VRET_LIMIT is an error or a virtual return, whose parts
-       are still in their registers */
-    BEGIN_CODE
-    NEED_CC();
-    CMP_I32_R(LE_VRET_LIMIT, REG_X64_RAX);
-    END_CODE
-    if (runtime_condition_f(po, CC_uL))
-        return vret_received(po, through_c);
+    if (context == 0 || context == LE_RETURN_MERGED) {
+        /* an error returns 0 with a plain ret */
+        BEGIN_CODE
+        NEED_CC();
+        TEST_R_R(REG_X64_RAX, REG_X64_RAX);
+        END_CODE
+        if (runtime_condition_f(po, CC_E)) {
+            if (psyco_leave_recursive_call(po, through_c))
+                PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)),
+                                   NULL);
+            return NULL;
+        }
+    }
+    /* with no context numbered yet, the code for context 0 waits for one,
+       its stub's respawn coming back here */
+    if (context == 0 && !detect_respawn(po) && returns->count == 0) {
+        return_stop(po);
+        return NULL;
+    }
     /* leave the depth counted by the caller (psyco_call_pyfunc), with the
-       result in a register */
-    vresult = run_time_result(po, CfReturnTypePtr);
+       result received */
+    vresult = return_received(po, returns, context);
     if (!psyco_leave_recursive_call(po, through_c)) {
         vinfo_decref(vresult, po);
         return NULL;
     }
-    vresult->source = add_rtref(vresult->source);
     return vresult;
 }
 
@@ -1220,7 +1251,7 @@ psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
         po, psyco_call_lasti(po->pr.co, po->pr.next_instr), reg_pos, 0, NULL);
     psyco_inlined_maps(
         po, finfo, psyco_call_lasti(po->pr.co, po->pr.next_instr), reg_pos);
-    psyco_call_record_new(po, finfo->back_locals, finfo);
+    psyco_call_record_new(po, finfo->back_locals, finfo, false);
     BEGIN_CODE
     /* aligned as psyco_call_psyco's, with the frame's word too */
     stack_correction =
@@ -1786,19 +1817,17 @@ psyco_int32_below_in(PsycoObject *po, vinfo_t *vbase, long offset, long value)
 }
 
 /*****************************************************************/
-/***   Virtual returns                                         ***/
+/***   Return contexts                                         ***/
 
-/* A separately compiled callee whose return value is still virtual returns
-   it unmade: nothing has seen it, so nothing can tell. Its shape (what each
-   virtual is made of, down to its run-time words) is interned here as a
-   pattern, a number below LE_VRET_LIMIT returned in RAX, and its run-time
-   words, the parts, go in psyco_vret_regs. The caller compiles the code
-   after the call per pattern seen there (vret_received), and C callers get
-   the object made (psyco_vret_box). A virtual met twice in one value is
-   refused, as making it once is what shows its identity. Patterns are never
-   freed: a shape holds no object but static ones, so none outlives what it
-   names. */
-DEFINEVAR const reg_t psyco_vret_regs[LE_VRET_PARTS] = {
+/* A shape (returns.h) is what a returned value is made of, down to its
+   run-time words, the parts, which go in le_return_regs: a callee that
+   returns a value still virtual returns it unmade, as nothing has seen it,
+   and the caller's code after the call is compiled for its shape. A
+   virtual met twice in one value is refused, as making it once is what
+   shows its identity. A shape names no object but static ones, a compact
+   instance's class and lasting constants, which the code returning it
+   and each caller's code compiled for it hold. */
+DEFINEVAR const reg_t le_return_regs[LE_RETURN_PARTS] = {
     REG_X64_RDX, REG_X64_RCX, REG_X64_RSI,
     REG_X64_RDI, REG_X64_R8,  REG_X64_R9};
 
@@ -1814,43 +1843,37 @@ DEFINEVAR const reg_t psyco_vret_regs[LE_VRET_PARTS] = {
 /* with VR_OBJ: the part is a compact block's word, whose count the
    caller owns (compact.h:le_block_type) */
 #define VR_BLOCK 4
-/* how many patterns a call site compiles before it makes the rest real */
-#define VR_SITE_PATTERNS 4
 
-typedef struct {
+struct le_return_shape_s {
     int nitems; /* the items are triples, as VR_... */
     int nparts;
     long *items;
-    vinfo_t *made; /* the value with its parts on a stack (psyco_vret_box) */
-    unsigned char pflags[LE_VRET_PARTS];
-    /* a shape psyco_vret_box makes without 'made': VRF_..., and for a
+    vinfo_t *made; /* the value with its parts on a stack (le_return_box) */
+    unsigned char pflags[LE_RETURN_PARTS];
+    /* a shape le_return_box makes without 'made': VRF_..., and for a
        tuple its items, each a part number or ~ a static object */
     int fast, nfast;
-    long fastitems[LE_VRET_PARTS];
+    long fastitems[LE_RETURN_PARTS];
     bool compact; /* it holds a compact instance */
-} vret_shape_t;
+};
 #define VRF_NONE 0
 #define VRF_LONG 1 /* fastitems[0] the part holding the value */
 #define VRF_BOOL 2
 #define VRF_FLOAT 3
 #define VRF_TUPLE 4
 
-static vret_shape_t *vret_shapes[LE_VRET_LIMIT];
-static int vret_count = 1; /* 0 is an error */
-static PyObject *vret_index = NULL;
-
 struct vr_walk {
     long items[3 * VR_NODES];
     int count;
-    vinfo_t *parts[LE_VRET_PARTS];
-    unsigned char pflags[LE_VRET_PARTS];
+    vinfo_t *parts[LE_RETURN_PARTS];
+    unsigned char pflags[LE_RETURN_PARTS];
     int nparts;
     vinfo_t *virtuals[VR_NODES];
     int nvirtuals;
     bool compact;
 };
 
-/* an object a pattern may name: one that lives for good */
+/* an object a shape may name: one that lives for good */
 static bool
 vr_static_object(PyObject *o)
 {
@@ -1862,14 +1885,14 @@ vr_static_object(PyObject *o)
     return false;
 }
 
-/* A constant tuple returned as a pattern of its own, which a compiled
+/* A constant tuple returned as a shape of its own, which a compiled
    caller then knows, instead of reading and counting its items at run
    time: one whose items are numbers, objects that live for good or such
    tuples, none of whose lives anything can see (no weak reference, no
-   finaliser), so that the pattern naming it can outlive it. The code that
-   returns it holds it, as does each caller's code compiled for it, so the
-   object a pattern names is alive wherever the pattern is met. Other
-   constants cost the caller little as objects, and a pattern would only
+   finaliser). The code that returns it holds it, as does each caller's
+   code compiled for it. An object that lives for good, such as None, is
+   returned as a shape too (psyco_return_context); other constants cost
+   the caller little as objects, and a context of their own would only
    compile a second copy of the code after the call. */
 static bool
 vr_lasting_constant(PyObject *o, int level)
@@ -1906,7 +1929,7 @@ vr_part(struct vr_walk *w, vinfo_t *vi, unsigned char flags)
         if (w->parts[j] == vi)
             break;
     if (j == w->nparts) {
-        if (j == LE_VRET_PARTS)
+        if (j == LE_RETURN_PARTS)
             return false;
         w->parts[j] = vi;
         w->pflags[j] = flags;
@@ -1917,13 +1940,13 @@ vr_part(struct vr_walk *w, vinfo_t *vi, unsigned char flags)
     return vr_add(w, VR_PART, j, flags);
 }
 
-/* a known value of an int or float, as a part of its own, so that returns
-   differing only in the numbers they know share a pattern */
+/* a known value of an int, bool or float, as a part of its own, so that
+   returns differing only in the numbers they know share a shape */
 static bool
 vr_known_number(struct vr_walk *w, vinfo_t *vi)
 {
     int j = w->nparts;
-    if (j == LE_VRET_PARTS)
+    if (j == LE_RETURN_PARTS)
         return false;
     w->parts[j] = vi;
     w->pflags[j] = 0;
@@ -2006,7 +2029,9 @@ vr_walk(struct vr_walk *w, vinfo_t *vi, bool obj, int level)
                     continue;
                 }
                 if (item != NULL && is_compiletime(item->source) &&
-                    ((sv == &psyco_computed_long && i == iLONG_VALUE) ||
+                    (((sv == &psyco_computed_long ||
+                       sv == &psyco_computed_bool) &&
+                      i == iLONG_VALUE) ||
                      (sv == &psyco_computed_float && i == iFLOAT_OB_FVAL))) {
                     if (!vr_known_number(w, item))
                         return false;
@@ -2024,7 +2049,7 @@ vr_walk(struct vr_walk *w, vinfo_t *vi, bool obj, int level)
    int, bool or float from its value's part, a tuple of parts and static
    objects */
 static void
-vr_fast(vret_shape_t *sh)
+vr_fast(le_return_shape_t *sh)
 {
     const long *it = sh->items;
     source_virtual_t *sv = (source_virtual_t *)it[1];
@@ -2048,7 +2073,7 @@ vr_fast(vret_shape_t *sh)
             sh->fastitems[0] = f[1];
         return;
     }
-    if (sv != &psyco_computed_tuple || n - iTUPLE_OB_ITEM > LE_VRET_PARTS)
+    if (sv != &psyco_computed_tuple || n - iTUPLE_OB_ITEM > LE_RETURN_PARTS)
         return;
     for (i = iTUPLE_OB_ITEM; i < n; i++) {
         const long *f = it + 3 * (i + 1);
@@ -2064,7 +2089,7 @@ vr_fast(vret_shape_t *sh)
 }
 
 /* the value of 'items' from '*k' on, with its parts on a stack, for
-   direct_compute (psyco_vret_box): part j at 8 * (j + 1) */
+   direct_compute (le_return_box): part j at 8 * (j + 1) */
 static vinfo_t *
 vr_made(const long *items, int *k, vinfo_t **parts)
 {
@@ -2093,118 +2118,208 @@ vr_made(const long *items, int *k, vinfo_t **parts)
     }
 }
 
-/* the pattern of the walked shape, interned; 0 if the table is full */
-static long
-vr_intern(struct vr_walk *w)
+static le_return_shape_t *
+shape_new(struct vr_walk *w)
 {
-    PyObject *key, *found, *et, *ev, *etb;
-    vret_shape_t *sh;
-    vinfo_t *parts[LE_VRET_PARTS] = {NULL};
-    long pattern = 0;
+    le_return_shape_t *sh = PyMem_Malloc(sizeof(le_return_shape_t));
+    vinfo_t *parts[LE_RETURN_PARTS] = {NULL};
     int k = 0, j;
-    PyErr_Fetch(&et, &ev, &etb);
-    if (vret_index == NULL && (vret_index = PyDict_New()) == NULL)
+    if (sh == NULL ||
+        (sh->items = PyMem_Malloc(w->count * sizeof(long))) == NULL)
         OUT_OF_MEMORY();
-    key = PyBytes_FromStringAndSize((char *)w->items, w->count * sizeof(long));
-    if (key == NULL)
-        OUT_OF_MEMORY();
-    found = PyDict_GetItem(vret_index, key);
-    if (found != NULL)
-        pattern = PyLong_AsLong(found);
-    else if (vret_count < LE_VRET_LIMIT) {
-        PyObject *num = PyLong_FromLong(vret_count);
-        sh = PyMem_Malloc(sizeof(vret_shape_t));
-        if (sh == NULL || num == NULL ||
-            (sh->items = PyMem_Malloc(w->count * sizeof(long))) == NULL ||
-            PyDict_SetItem(vret_index, key, num) < 0)
-            OUT_OF_MEMORY();
-        Py_DECREF(num);
-        sh->nitems = w->count;
-        sh->nparts = w->nparts;
-        memcpy(sh->items, w->items, w->count * sizeof(long));
-        memcpy(sh->pflags, w->pflags, sizeof(sh->pflags));
-        sh->made = vr_made(sh->items, &k, parts);
-        sh->compact = w->compact;
-        vr_fast(sh);
-        for (j = 0; j < LE_VRET_PARTS; j++) vinfo_xdecref(parts[j], NULL);
-        pattern = vret_count;
-        vret_shapes[vret_count++] = sh;
-    }
-    Py_DECREF(key);
-    PyErr_Restore(et, ev, etb);
-    return pattern;
+    sh->nitems = w->count;
+    sh->nparts = w->nparts;
+    memcpy(sh->items, w->items, w->count * sizeof(long));
+    memcpy(sh->pflags, w->pflags, sizeof(sh->pflags));
+    sh->made = vr_made(sh->items, &k, parts);
+    sh->compact = w->compact;
+    vr_fast(sh);
+    for (j = 0; j < LE_RETURN_PARTS; j++) vinfo_xdecref(parts[j], NULL);
+    return sh;
 }
 
-DEFINEFN
-long
-psyco_vret_prepare(PsycoObject *po, vinfo_t *retval)
+DEFINEFN le_returns_t *
+le_returns_of(PyCodeObject *co)
 {
+    le_code_extra_t *x = le_code_extra_get(co);
+    psyco_assert(x != NULL); /* made with the merge points */
+    if (x->returns == NULL &&
+        (x->returns = PyMem_Calloc(1, sizeof(le_returns_t))) == NULL)
+        OUT_OF_MEMORY();
+    return x->returns;
+}
+
+DEFINEFN void
+le_returns_free(le_returns_t *t)
+{
+    int k;
+    if (t == NULL)
+        return;
+    for (k = 0; k < t->count; k++) {
+        le_return_shape_t *sh = t->shapes[k];
+        if (sh == NULL)
+            continue;
+        vinfo_decref(sh->made, NULL);
+        PyMem_Free(sh->items);
+        PyMem_Free(sh);
+    }
+    PyMem_Free(t);
+}
+
+DEFINEFN int
+le_returns_object(le_returns_t *t)
+{
+    int k;
+    for (k = 0; k < t->count; k++)
+        if (t->shapes[k] == NULL)
+            return k;
+    psyco_assert(t->count < LE_RETURN_CONTEXTS);
+    t->shapes[t->count] = NULL;
+    return t->count++;
+}
+
+/* the context of the walked shape, numbered if it is new and there is
+   room for it beside the object's; -1 if not */
+static int
+returns_shape(le_returns_t *t, struct vr_walk *w)
+{
+    int k;
+    bool object = false;
+    for (k = 0; k < t->count; k++) {
+        le_return_shape_t *sh = t->shapes[k];
+        if (sh == NULL)
+            object = true;
+        else if (sh->nitems == w->count &&
+                 memcmp(sh->items, w->items, w->count * sizeof(long)) == 0)
+            return k;
+    }
+    if (t->count >= LE_RETURN_CONTEXTS - (object ? 0 : 1))
+        return -1;
+    t->shapes[t->count] = shape_new(w);
+    return t->count++;
+}
+
+/* a constant bool, or an int CPython shares, as a virtual whose word is a
+   part: True and False are one context, and the small ints another */
+static vinfo_t *
+constant_as_virtual(vinfo_t *retval)
+{
+    PyObject *o = (PyObject *)CompileTime_Get(retval->source)->value;
+    if (PyBool_Check(o))
+        return PsycoBool_FROM_WORD(vinfo_new(CompileTime_New(o == Py_True)));
+    if (PyLong_CheckExact(o)) {
+        int overflow;
+        long value = PyLong_AsLongAndOverflow(o, &overflow);
+        if (!overflow && PsycoLong_Shared(value) == o)
+            return PsycoLong_FROM_WORD(vinfo_new(CompileTime_New(value)));
+    }
+    return NULL;
+}
+
+/* a word of a returned virtual that is a condition, made a run-time 0 or
+   1, which a part can be */
+static bool
+settle_conditions(PsycoObject *po, vinfo_t *vi, int level)
+{
+    int i;
+    if (vi == NULL || !is_virtualtime(vi->source))
+        return true;
+    if (psyco_vsource_cc(vi->source) != CC_ALWAYS_FALSE)
+        return compute_vinfo(vi, po);
+    if (level >= VR_DEPTH)
+        return true;
+    for (i = 0; i < vi->array->count; i++)
+        if (!settle_conditions(po, vi->array->items[i], level + 1))
+            return false;
+    return true;
+}
+
+DEFINEFN int
+psyco_return_context(PsycoObject *po, vinfo_t *retval, Source *retsource)
+{
+    le_returns_t *t = le_returns_of(po->pr.co);
     struct vr_walk w;
-    long pattern;
-    int j;
+    vinfo_t *v = retval, *made = NULL;
+    int k = -1, j;
     w.count = w.nparts = w.nvirtuals = 0;
     w.compact = false;
     if (is_compiletime(retval->source)) {
-        /* an object, which each caller's code compiled for it holds */
         long value = CompileTime_Get(retval->source)->value;
-        if (!vr_lasting_constant((PyObject *)value, 0) ||
-            !vr_add(&w, VR_CONST, value, SkFlagPyObj))
-            return 0;
+        made = constant_as_virtual(retval);
+        if (made != NULL)
+            v = made;
+        else if ((vr_static_object((PyObject *)value) ||
+                  vr_lasting_constant((PyObject *)value, 0)) &&
+                 vr_add(&w, VR_CONST, value, SkFlagPyObj))
+            k = returns_shape(t, &w);
     }
-    else if (!vr_walk(&w, retval, true, 0) || w.nvirtuals == 0)
-        return 0;
-    pattern = vr_intern(&w);
-    if (pattern == 0)
-        return 0;
+    if (is_virtualtime(v->source)) {
+        if (!settle_conditions(po, v, 0)) {
+            vinfo_xdecref(made, po);
+            return -1;
+        }
+        if (vr_walk(&w, v, true, 0) && w.nvirtuals > 0)
+            k = returns_shape(t, &w);
+    }
+    if (k < 0) {
+        /* an object, a new reference */
+        vinfo_xdecref(made, po);
+        if (!compute_vinfo(retval, po))
+            return -1;
+        consume_reference(po, retval);
+        if (retval->array->count > 0) {
+            array_delete(retval->array, po);
+            retval->array = NullArray;
+        }
+        *retsource = retval->source;
+        return le_returns_object(t);
+    }
     BEGIN_CODE
     if (psyco_xmm_live(po))
         XMM_SPILL();
     END_CODE
     /* the caller owns each object part */
     for (j = 0; j < w.nparts; j++) {
-        vinfo_t *v = w.parts[j];
+        vinfo_t *p = w.parts[j];
         if (!(w.pflags[j] & VR_OBJ))
             continue;
-        if (is_compiletime(v->source)) {
-            PyObject *o = (PyObject *)CompileTime_Get(v->source)->value;
+        if (is_compiletime(p->source)) {
+            PyObject *o = (PyObject *)CompileTime_Get(p->source)->value;
             BEGIN_CODE
             INC_KNOWN_OB_REFCNT(o);
             END_CODE
         }
         else
-            need_reference(po, v);
+            need_reference(po, p);
     }
-    /* what a run-time part's known fields hold goes now, as a real
-       return's does (pycompiler.c:exit_function) */
+    /* what a run-time part's known fields hold goes now, as an object's
+       does */
     for (j = 0; j < w.nparts; j++) {
-        vinfo_t *v = w.parts[j];
-        if (v->array->count > 0) {
-            array_delete(v->array, po);
-            v->array = NullArray;
+        vinfo_t *p = w.parts[j];
+        if (p->array->count > 0) {
+            array_delete(p->array, po);
+            p->array = NullArray;
         }
     }
     BEGIN_CODE
-    for (j = 0; j < w.nparts; j++) {
-        vinfo_t *v = w.parts[j];
-        LOAD_REG_FROM(v->source, psyco_vret_regs[j]);
-    }
+    for (j = 0; j < w.nparts; j++)
+        LOAD_REG_FROM(w.parts[j]->source, le_return_regs[j]);
     END_CODE
     for (j = 0; j < w.nparts; j++)
         if (is_runtime(w.parts[j]->source))
             w.parts[j]->source = remove_rtref(w.parts[j]->source);
-    return pattern;
+    vinfo_xdecref(made, po);
+    /* not 0, which says an error, where the caller tests it */
+    *retsource = k == 0 ? CompileTime_New(1) : SOURCE_DUMMY;
+    return k;
 }
 
 DEFINEFN
 PyObject *
-psyco_vret_box(long pattern, long *parts)
+le_return_box(le_return_shape_t *sh, long *parts)
 {
-    vret_shape_t *sh;
     PyObject *o;
     int j;
-    if (pattern == 0)
-        return NULL;
-    sh = vret_shapes[pattern];
     switch (sh->fast) {
         case VRF_LONG:
             return PyLong_FromLong(parts[sh->fastitems[0]]);
@@ -2216,7 +2331,7 @@ psyco_vret_box(long pattern, long *parts)
             return PyFloat_FromDouble(d);
         }
         case VRF_TUPLE: {
-            PyObject *items[LE_VRET_PARTS];
+            PyObject *items[LE_RETURN_PARTS];
             unsigned seen = 0; /* the parts given: a part may be two items */
             for (j = 0; j < sh->nfast; j++) {
                 long x = sh->fastitems[j];
@@ -2257,7 +2372,7 @@ vr_received_value(PsycoObject *po, const long *items, int *k, vinfo_t **parts)
                 reg_t rg;
                 BEGIN_CODE
                 NEED_FREE_REG(rg);
-                MOV_R_R(rg, psyco_vret_regs[value]);
+                MOV_R_R(rg, le_return_regs[value]);
                 END_CODE
                 parts[value] = new_rtvinfo(po, rg, (extra & VR_OBJ) != 0,
                                            (extra & VR_NONNEG) != 0);
@@ -2278,72 +2393,35 @@ vr_received_value(PsycoObject *po, const long *items, int *k, vinfo_t **parts)
     }
 }
 
-/* the call's result, RAX below LE_VRET_LIMIT: compiled per value seen
-   there, a chain of tests each a respawn, then the object made */
+/* the value of context 'k' of the callee's contexts 't' (an object for
+   LE_RETURN_MERGED), taken from the registers its return left it in */
 static vinfo_t *
-vret_received(PsycoObject *po, int through_c)
+return_received(PsycoObject *po, le_returns_t *t, int k)
 {
-    long p = po->respawn_value;
-    vinfo_t *vresult;
-    condition_code_t cc;
-    int k;
-    for (k = 0;; k++) {
-        if (k == VR_SITE_PATTERNS || p < 0) {
-            BEGIN_CODE
-            /* the frame base above the glue's return address; the glue
-               aligns the stack itself, and R10 holds nothing it needs */
-            if (!LE_SWITCHES_C(po)) {
-                LOAD_FRAME_BASE(REG_TRANSIENT_1);
-                PUSH_R(REG_TRANSIENT_1);
-            }
-            CALL_I(psyco_vret_box_glue);
-            if (!LE_SWITCHES_C(po))
-                LEA_R_O(REG_X64_RSP, REG_X64_RSP, sizeof(long));
-            END_CODE
-            vresult = run_time_result(po, CfReturnTypePtr);
-            if (!psyco_leave_recursive_call(po, through_c)) {
-                vinfo_decref(vresult, po);
-                return NULL;
-            }
-            cc = integer_non_null(po, vresult);
-            if (cc == CC_ERROR || !runtime_condition_t(po, cc)) {
-                vinfo_decref(vresult, po);
-                if (cc != CC_ERROR)
-                    PycException_Raise(
-                        po, vinfo_new(VirtualTime_New(&ERtPython)), NULL);
-                return NULL;
-            }
-            vresult->source = add_rtref(vresult->source);
-            return vresult;
-        }
-        BEGIN_CODE
-        NEED_CC();
-        if (p == 0)
-            TEST_R_R(REG_X64_RAX, REG_X64_RAX);
-        else
-            CMP_I32_R(p, REG_X64_RAX);
-        END_CODE
-        if (!runtime_condition_f(po, CC_NE))
-            break;
-        p = po->respawn_value;
+    le_return_shape_t *sh =
+        k != LE_RETURN_MERGED && k < t->count ? t->shapes[k] : NULL;
+    vinfo_t *parts[LE_RETURN_PARTS] = {NULL};
+    vinfo_t *v;
+    int i = 0;
+    psyco_assert(k == LE_RETURN_MERGED || k < t->count);
+    if (sh == NULL) {
+        v = run_time_result(po, CfReturnTypePtr);
+        v->source = add_rtref(v->source);
+        return v;
     }
-    if (p == 0) {
-        if (psyco_leave_recursive_call(po, through_c))
-            PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)),
-                               NULL);
-        return NULL;
-    }
-    {
-        vret_shape_t *sh = vret_shapes[p];
-        vinfo_t *parts[LE_VRET_PARTS] = {NULL};
-        int i = 0;
-        vresult = vr_received_value(po, sh->items, &i, parts);
-        if (sh->compact)
-            po->pr.instances = 1;
-    }
-    if (!psyco_leave_recursive_call(po, through_c)) {
-        vinfo_decref(vresult, po);
-        return NULL;
-    }
-    return vresult;
+    v = vr_received_value(po, sh->items, &i, parts);
+    if (sh->compact)
+        po->pr.instances = 1;
+    return v;
+}
+
+/* the stub a call site's code after the call ends at while its callee
+   has numbered no context: the block ends there, and the stub compiles
+   the code for context 0 once a return reaches it (the respawn at
+   detect_respawn in psyco_call_psyco) */
+static void
+return_stop(PsycoObject *po)
+{
+    psyco_respawn_jump(po);
+    PycException_Raise(po, vinfo_new(VirtualTime_New(&EStop)), NULL);
 }

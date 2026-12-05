@@ -517,6 +517,7 @@ psyco_stackref_from_steal(PsycoObject *po, vinfo_t *v);
 #endif
 
 EXTERNFN void
-function_return(PsycoObject *po, Source retval, int nframelocal, long retpos);
+function_return(PsycoObject *po, Source retval, int nframelocal, long retpos,
+                int context);
 
 #endif /* _IPYENCODING_H */

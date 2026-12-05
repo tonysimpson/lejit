@@ -1,3 +1,4 @@
+#include "returns.h"
 #include "Python/frames.h"
 #include "Python/pycompiler.h"
 #include "Objects/pmethodobject.h"
@@ -183,6 +184,7 @@ le_code_extra_free(le_code_extra_t *x)
         PyMem_Free(x->layout->throws);
     }
     PyMem_Free(x->layout);
+    le_returns_free(x->returns);
     psyco_owner_release(&x->owner, x->merge_points, x->entry_point);
     psyco_owner_untrack(x); /* after: releasing can keep into the owner */
     if (x->prev != NULL)

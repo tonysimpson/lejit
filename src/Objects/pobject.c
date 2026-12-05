@@ -949,8 +949,8 @@ static source_virtual_t psyco_computed_instance;
    it, and across any other call that may run Python, the caller's count
    keeps it (PsycoInstance_MakeCompact): a frame read meanwhile makes it
    real from the caller's map (direct_compute_compact). A
-   compiled callee returns it as it is (x64/iencoding.c:psyco_vret_prepare). So
-   only compiled code ever holds a block. A compact list is held the same
+   compiled callee returns it as it is (x64/iencoding.c:psyco_return_context).
+   So only compiled code ever holds a block. A compact list is held the same
    way (pobject.h:PsycoCompact_Become), with the type list. */
 DEFINEVAR source_virtual_t psyco_compact_instance;
 static bool
