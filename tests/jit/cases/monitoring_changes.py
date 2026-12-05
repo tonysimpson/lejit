@@ -227,6 +227,84 @@ def local_events_on_generator(n):
     return t, resumes
 
 
+def other_step(i):
+    return i + 2
+
+
+def set_local(tool, code, events):
+    sys.monitoring.set_local_events(tool, code, events)
+
+
+def local_events_on_and_off(n):
+    # events of a callee's own, set from a callee while the loop runs, then
+    # turned off, then set on another callee from another thread: each
+    # call is seen while its code has them, and only then
+    if not hasattr(sys, 'monitoring'):
+        return None
+    mon = sys.monitoring
+    tool = mon.DEBUGGER_ID
+    at = [0]
+    starts = []
+    mon.use_tool_id(tool, 'test')
+    mon.register_callback(tool, mon.events.PY_START,
+                          lambda c, off: starts.append((c.co_name, at[0])))
+    t = 0
+    try:
+        for i in range(n):
+            at[0] = i
+            if i == n // 4:
+                set_local(tool, step.__code__, mon.events.PY_START)
+            elif i == n // 2:
+                set_local(tool, step.__code__, 0)
+            elif i == 3 * n // 4:
+                th = threading.Thread(
+                    target=set_local,
+                    args=(tool, other_step.__code__, mon.events.PY_START))
+                th.start()
+                th.join()
+            t = step(t)
+            t = other_step(t)
+    finally:
+        mon.set_local_events(tool, step.__code__, 0)
+        mon.set_local_events(tool, other_step.__code__, 0)
+        mon.free_tool_id(tool)
+    return t, starts
+
+
+def counted(n):
+    for i in range(n):
+        yield i
+
+
+def delegating(n):
+    yield from counted(n)
+
+
+def local_events_on_inner(n):
+    # events set on the code of a generator a yield from steps, while the
+    # outer is stepped from compiled code: its resumes are seen from then on
+    if not hasattr(sys, 'monitoring'):
+        return None
+    mon = sys.monitoring
+    tool = mon.DEBUGGER_ID
+    code = counted.__code__
+    resumes = []
+    mon.use_tool_id(tool, 'test')
+    mon.register_callback(tool, mon.events.PY_RESUME,
+                          lambda c, off: resumes.append(c.co_name))
+    g = delegating(n)
+    t = 0
+    try:
+        for i in range(n):
+            if i == n // 2:
+                set_local(tool, code, mon.events.PY_RESUME)
+            t += next(g)
+    finally:
+        mon.set_local_events(tool, code, 0)
+        mon.free_tool_id(tool)
+    return t, resumes
+
+
 CASES = [
     ('thread_turns_on_monitoring', "[(40,)]", {}),
     ('thread_traces_all', "[(40,)]", {}),
@@ -236,4 +314,6 @@ CASES = [
     ('callee_sets_local_events', "[(20,)]", {}),
     ('local_events_on_callee', "[(20,)]", {}),
     ('local_events_on_generator', "[(20,)]", {}),
+    ('local_events_on_and_off', "[(20,)]", {}),
+    ('local_events_on_inner', "[(20,)]", {}),
 ]
