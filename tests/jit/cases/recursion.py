@@ -314,6 +314,14 @@ def how_deep(f, k):
     return None
 
 
+def in_thread(fn):
+    out = []
+    t = threading.Thread(target=lambda: out.append(fn()))
+    t.start()
+    t.join()
+    return out[0]
+
+
 # CPython's depth however the levels are made, from deeper and deeper
 # starts, after the limit is lowered in compiled code, and in a new thread
 def same_depth_every_way():
@@ -321,16 +329,36 @@ def same_depth_every_way():
     out = []
     try:
         sys.setrecursionlimit(300)
-        for f in (call_down, map_down, mixed_down, gen_down):
+        for f in (call_down, map_down, mixed_down):
             out.append([how_deep(f, k) for k in (0, 40, 150)])
-        t = threading.Thread(
-            target=lambda: out.append([how_deep(call_down, k)
-                                       for k in (0, 150)]))
-        t.start()
-        t.join()
+        out.append(in_thread(lambda: [how_deep(call_down, k)
+                                      for k in (0, 150)]))
     finally:
         sys.setrecursionlimit(old)
     return out
+
+
+gen_fresh = []     # made once: a thread more makes more objects
+
+
+# Generator levels take less stack than the levels before them, so in
+# compiled code their RecursionError can come a little past the limit, at
+# a mark the earlier levels placed: whether it comes at the depth a new
+# thread reaches from each start (two levels shallower), or past it by at
+# most as many again
+def gen_depth_at_or_past_limit():
+    old = sys.getrecursionlimit()
+    starts = (0, 40, 150)
+    try:
+        sys.setrecursionlimit(300)
+        here = [how_deep(gen_down, k) for k in starts]
+        if not gen_fresh:
+            gen_fresh[:] = [in_thread(lambda: how_deep(gen_down, k))
+                            for k in starts]
+    finally:
+        sys.setrecursionlimit(old)
+    return gen_fresh, [fresh - 2 <= r <= 2 * fresh
+                       for r, fresh in zip(here, gen_fresh)]
 
 
 # where C's own tests of the limit share the Python count, CPython's
@@ -361,6 +389,8 @@ SORTED = ({'xfail': "CPython's depth through sorted()'s key differs where "
 
 CASES = [
     ('same_depth_every_way', [()], {}),
+    ('gen_depth_at_or_past_limit', [()],
+     {'objects': 'the levels past the limit make generators of their own'}),
     ('sorted_depth', [()], SORTED),
     ('recursion_error_recovers', [()], {}),
     ('limit_changed_at_run_time', [()], {}),

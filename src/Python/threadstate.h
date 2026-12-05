@@ -34,11 +34,11 @@ typedef struct le_thread_state_s {
        3.14's soft limit; 0 where the bounds aren't known */
     uintptr_t c_stack_low;
     /* Where a new Python level could first pass the recursion limit
-       (mechanisms/recursion.h:le_depth_enter): placed by the innermost
-       entry from C into compiled code, from the levels the limit leaves
-       it, as if every level below took LE_LEVEL_STACK bytes; below it a
-       compiled call is the real one, through C, whose entry places it
-       again. 0 while no entry has placed it. */
+       (mechanisms/recursion.h, depth section), as if every level below
+       took LE_LEVEL_STACK bytes: placed by the innermost entry from C
+       into compiled code, from the levels the limit leaves it, and moved
+       on, never past c_stack_low, by a compiled call below it that counts
+       the real depth and finds room. 0 while no entry has placed it. */
     uintptr_t depth_low;
     /* the recursion limit depth_low was placed for: one changed since
        moves it by as many levels (mechanisms/recursion.h:
@@ -83,8 +83,8 @@ EXTERNVAR long le_returned_at;
    level it is inlined in; a call from a frame with inlined levels is made
    at least that far below them (x64/iencoding.c:level_stack_correction).
    Near what most small compiled levels take: where levels take much more,
-   they reach depth_low long before the limit, and each time a real call
-   places it again. */
+   they reach depth_low long before the limit, and each time the call
+   that reaches it counts the real depth and moves it on. */
 #define LE_LEVEL_STACK 64
 
 EXTERNVAR _Thread_local le_thread_state le_thread_state_here
