@@ -1290,14 +1290,24 @@ direct_call_refused(PsycoObject *po, vinfo_t *vts, PyCodeObject *co)
    tests (direct_call_refused and the like, and psyco_stack_low), 0 where
    it goes on direct, -1 with an exception set in 'po'. Code compiled for
    a generator's own stack (LE_SWITCHES_C), whose stack pointer is not on
-   the thread's stack, always makes the exact tests. */
+   the thread's stack, always makes the exact tests. Where an eval hook
+   can be installed with no setter LeJIT can replace, so that no threshold
+   is tripped, each call also compares the interpreter's eval_frame on
+   thread state 'vts' itself, and makes the exact tests where it is
+   another's. */
 static int
-call_checked(PsycoObject *po)
+call_checked(PsycoObject *po, vinfo_t *vts)
 {
     condition_code_t cc;
     vinfo_t *v;
     if (LE_SWITCHES_C(po))
         return 1;
+#if !LE_HAS_EVAL_FRAME_SETTER
+    if (le_hook_replaced(po, vts))
+        return 1;
+#else
+    (void)vts;
+#endif
     if (!runtime_condition_f(po, psyco_call_threshold(po)))
         return 0;
     v = psyco_generic_call(po, le_call_guard,
@@ -1319,7 +1329,7 @@ call_checked(PsycoObject *po)
 static int
 call_refused(PsycoObject *po, vinfo_t *vts, PyCodeObject *co)
 {
-    int checked = call_checked(po);
+    int checked = call_checked(po, vts);
     if (checked != 0)
         return checked < 0 ? -1 : direct_call_refused(po, vts, co);
 #if LE_HAS_MONITORING
@@ -2104,7 +2114,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
             vinfo_decref(vbuiltins, po);
             return NULL;
         }
-        checked = call_checked(po);
+        checked = call_checked(po, vts);
         if (checked < 0)
             refused = true, entered = false;
         else if (checked)
@@ -3458,7 +3468,7 @@ coro_make(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co, vinfo_t *args,
     vts = load_tstate(po);
     if (vts == NULL)
         return -1;
-    r = call_checked(po);
+    r = call_checked(po, vts);
     if (r > 0)
         r = direct_call_refused(po, vts, co) ? 1 : coro_watched(po, vts);
 #if LE_HAS_MONITORING
@@ -4006,7 +4016,7 @@ chain_paused(PsycoObject *po, vinfo_t *vts, vinfo_t *vobj, PyCodeObject *co,
         return 1;
     if ((r = gen_test(
              po, psyco_int32_nonzero_at(po, &psyco_gen_chain_marks))) != 0 ||
-        ((r = call_checked(po)) > 0 &&
+        ((r = call_checked(po, vts)) > 0 &&
          (r = gen_test(po, le_tracing_test(po, vts, co))) != 0) ||
         r < 0)
         return r;
@@ -5978,7 +5988,7 @@ psyco_coro_start(PsycoObject *po, vinfo_t *v)
     vts = load_tstate(po);
     if (vts == NULL)
         return -1;
-    on = call_checked(po);
+    on = call_checked(po, vts);
     if (on > 0) {
         on = tracing_on(po, vts, pending_code(v));
         if (!on)

@@ -7,10 +7,10 @@
  * the C functions behind sys's and sys.monitoring's setters, found through
  * the functions' method definitions, so that callers holding them from
  * before LeJIT was imported are caught too. LeJIT's own (lejit.stop, a
- * frame's locals written) call le_settings_changed themselves. Not caught:
- * an eval hook stored into the interpreter without
- * _PyInterpreterState_SetEvalFrameFunc, which before 3.9 is the only way
- * to set one.
+ * frame's locals written) call le_settings_changed themselves. Where an
+ * eval hook is installed by storing it into the interpreter, with no
+ * setter to replace, compiled calls compare it themselves
+ * (psyfunc.c:call_checked).
  */
 #include "settings.h"
 #include "threadstate.h"
