@@ -38,7 +38,6 @@ coro_async_for.tracing                             3.12,3.13,3.14               
 coro_async_for.with_asyncio                        3.14,3.15,3.16                     not looked at yet
 coro_async_with.handler_lasti                      3.14,3.15,3.16                     not looked at yet
 coro_iterable.with_asyncio                         3.12                               not looked at yet
-coro_keywords.recursion                            3.7                                near the limit, a compiled call whose level could pass it is made the real call, which builds the **kw dict
 coro_starts.origins                                3.14                               not looked at yet
 coro_starts.threads                                3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet (varies with thread timing)
 coro_starts.thrown                                 3.12                               not looked at yet

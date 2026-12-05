@@ -611,10 +611,12 @@ struct owned_walk {
     int n, size;
     long *words;
     int nwords, wsize;
+    const long *reg_pos; /* as psyco_locals_map's */
 };
 
 /* adds the references the frame owns in 'vi' and its fields to 'w';
-   false if one isn't on the stack, or is a compact block's */
+   false if one isn't on the stack (where a call pushed its register,
+   with reg_pos), or is a compact block's */
 static bool
 owned_walk(struct owned_walk *w, vinfo_t *vi)
 {
@@ -632,6 +634,9 @@ owned_walk(struct owned_walk *w, vinfo_t *vi)
         return false;
     if (is_runtime(vi->source) && has_rtref(vi->source)) {
         long pos = getstack(vi->source);
+        if (pos == RUNTIME_STACK_NONE && w->reg_pos != NULL &&
+            getreg(vi->source) != REG_NONE)
+            pos = w->reg_pos[getreg(vi->source)];
         if (pos == RUNTIME_STACK_NONE ||
             le_grow(&w->words, &w->wsize, w->nwords + 1, 32,
                     sizeof *w->words) < 0)
@@ -648,9 +653,9 @@ owned_walk(struct owned_walk *w, vinfo_t *vi)
 /* every reference the frame being compiled owns, into 'map'; false if
    one can't be found from the map */
 static bool
-resume_owned(PsycoObject *po, struct locals_map_s *map)
+resume_owned(PsycoObject *po, struct locals_map_s *map, const long *reg_pos)
 {
-    struct owned_walk w = {NULL, 0, 0, NULL, 0, 0};
+    struct owned_walk w = {NULL, 0, 0, NULL, 0, 0, reg_pos};
     int i;
     bool ok = true;
     for (i = 0; i < po->vlocals.count && ok; i++)
@@ -780,7 +785,7 @@ resume_innermost(PsycoObject *po, struct locals_map_s *map)
 
 DEFINEFN void
 psyco_resume_mark(PsycoObject *po, struct locals_map_s *map,
-                  stack_frame_info_t *rec)
+                  stack_frame_info_t *rec, const long *reg_pos)
 {
     int k, d = po->pr.inline_depth;
     bool breaker = po->pr.breaker_at != 0;
@@ -794,7 +799,7 @@ psyco_resume_mark(PsycoObject *po, struct locals_map_s *map,
         if (!resume_level_after(
                 po, k, k == 0 ? map : (finfo_last(rec) + 1 - k)->own_locals))
             break;
-    if (k >= 0 || !resume_owned(po, map)) {
+    if (k >= 0 || !resume_owned(po, map, reg_pos)) {
         for (k = 0; k <= d; k++)
             (k == 0 ? map : (finfo_last(rec) + 1 - k)->own_locals)->resume =
                 LM_RESUME_NONE;
@@ -818,7 +823,7 @@ note_call_site(PsycoObject *po, int lasti, bool store, const long *reg_pos)
     map = psyco_locals_map(po, lasti, reg_pos, 0, NULL);
     po->pr.pending_map = map;
     if (store && !po->pr.inline_depth) {
-        psyco_resume_mark(po, map, NULL);
+        psyco_resume_mark(po, map, NULL, reg_pos);
         /* a later call is the instruction's last */
         if (map->resume == LM_RESUME_NONE)
             po->pr.resume_marked = 0;
@@ -833,7 +838,7 @@ note_call_site(PsycoObject *po, int lasti, bool store, const long *reg_pos)
         psyco_inlined_maps(po, rec, lasti, reg_pos);
         map->inlined = rec;
         if (store) {
-            psyco_resume_mark(po, map, rec);
+            psyco_resume_mark(po, map, rec, reg_pos);
             if (map->resume == LM_RESUME_NONE)
                 po->pr.resume_marked = 0;
         }
