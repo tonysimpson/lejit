@@ -346,7 +346,9 @@ typedef struct {
    limit, so the entry counts only its own level and places its mark as
    far below as the caller's was. Every level a frame ceval runs makes
    goes through the eval hook and takes stack, so is held to the same
-   mark. */
+   mark. The C functions that read the count (sys.setrecursionlimit's
+   test of the depth) run with it brought up to date wherever they are
+   called (Python/settings.c:setter_ran). */
 typedef struct {
     int levels;              /* added to the count */
     uintptr_t counted_frame; /* the thread's, before */
