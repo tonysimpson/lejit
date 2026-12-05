@@ -13,6 +13,7 @@
 /* PyLazyImport_Type */
 #include "../Python/pycinternal.h"
 #include "../Python/pyruntime.h"
+#include "../Python/frames.h"
 #include "../mechanisms/tstate.h"
 
 /* Emitted code's view of the shape of dict keys (pobject.h:le_dict_shape):
@@ -540,6 +541,84 @@ boxes_freed_inline(PyTypeObject *type, const le_free_list_t **floats,
     *ints = type == NULL || type == &PyLong_Type ? le_int_free_list() : NULL;
 }
 
+/* A free on a decref's zero path. One that may run Python is a call that
+   may: the values held only in registers are pushed, so the frame's map
+   finds every value in a slot, and the call has a record (frames.h:
+   psyco_note_free) and stores the frame base as the thread's current
+   frame. One that may not is a plain call. Either leaves the compiler's
+   state as it was, as the path is taken only at run time. */
+typedef struct {
+    int npushed;
+    reg_t pushed[REG_TOTAL];
+    struct locals_map_s *outer_map;
+    le_call_record_t *outer_record;
+} free_site_t;
+
+/* the GP registers free_begin pushes: those holding a value with no
+   slot, but 'rg', the value freed */
+static int
+free_spills(PsycoObject *po, reg_t rg)
+{
+    reg_t r;
+    int n = 0;
+    for (r = 0; r < REG_X64_XMM8; r++) {
+        vinfo_t *vi = REG_NUMBER(po, r);
+        n += r != rg && vi != NULL && RUNTIME_STACK(vi) == RUNTIME_STACK_NONE;
+    }
+    return n;
+}
+
+/* after xmm_save_live, whose 'xmm_area' bytes hold the XMM values */
+static code_t *
+free_begin(PsycoObject *po, code_t *code, reg_t rg, bool python, int xmm_area,
+           free_site_t *fs)
+{
+    long reg_pos[REG_TOTAL], word;
+    reg_t r;
+    int n = 0;
+    fs->npushed = 0;
+    fs->outer_map = po->pr.pending_map;
+    fs->outer_record = po->call_record;
+    po->pr.pending_map = NULL;
+    po->call_record = NULL;
+    if (!python)
+        return code;
+    for (r = 0; r < REG_TOTAL; r++) {
+        reg_pos[r] = RUNTIME_STACK_NONE;
+        /* xmm_save_live's area, from its low end up */
+        if (REG_IS_XMM(r) && REG_NUMBER(po, r) != NULL && xmm_area > 0)
+            reg_pos[r] = po->stack_depth - 8 * n++;
+    }
+    for (r = 0; r < REG_X64_XMM8; r++) {
+        vinfo_t *vi = REG_NUMBER(po, r);
+        if (vi == NULL || r == rg || RUNTIME_STACK(vi) != RUNTIME_STACK_NONE)
+            continue;
+        PUSH_R(r);
+        psyco_inc_stackdepth(po);
+        reg_pos[r] = po->stack_depth;
+        fs->pushed[fs->npushed++] = r;
+    }
+    /* the record goes below the code (psyco_code_record) */
+    po->code = code;
+    word = psyco_note_free(po, reg_pos);
+    if (word != 0)
+        SAVE_IMMED_TO_EBP_BASE(word, INITIAL_STACK_DEPTH);
+    return code;
+}
+
+static code_t *
+free_end(PsycoObject *po, code_t *code, free_site_t *fs)
+{
+    while (fs->npushed > 0) {
+        reg_t r = fs->pushed[--fs->npushed];
+        POP_R(r);
+        psyco_dec_stackdepth(po);
+    }
+    po->pr.pending_map = fs->outer_map;
+    po->call_record = fs->outer_record;
+    return code;
+}
+
 DEFINEFN
 bool
 decref_dealloc_long(PsycoObject *po, PyTypeObject *type)
@@ -549,7 +628,9 @@ decref_dealloc_long(PsycoObject *po, PyTypeObject *type)
     const le_free_list_t *floats, *ints;
     boxes_freed_inline(type, &floats, &ints);
     return xmm_live_count(po) > 0 || dealloc_choice(type, &fn, &tracer) ||
-           floats != NULL || ints != NULL;
+           floats != NULL || ints != NULL ||
+           (psyco_dealloc_may_run_python(type) &&
+            free_spills(po, REG_NONE) > 0);
 }
 
 DEFINEFN
@@ -563,11 +644,12 @@ decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg,
     char xmm_call = po->xmm_call;
     int xmm_live = xmm_live_count(po), xmm_area = 0;
     const le_free_list_t *floats, *ints;
-    bool far;
+    bool far, python = psyco_dealloc_may_run_python(type);
+    free_site_t fs;
     code_t *float_pushed = NULL, *int_pushed = NULL;
     boxes_freed_inline(type, &floats, &ints);
     far = xmm_live > 0 || trash || floats != NULL || ints != NULL ||
-          LE_SWITCHES_C(po);
+          LE_SWITCHES_C(po) || (python && free_spills(po, rg) > 0);
     extra_assert(CPY_OFFSET(PyObject, ob_type) < 128);
     extra_assert(CPY_OFFSET(PyTypeObject, tp_dealloc) < 128);
 #if LE_HAS_IMMORTAL_OBJECTS
@@ -592,9 +674,10 @@ decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg,
         code = xmm_save_live(po, code, &xmm_area);
         po->xmm_call = XMM_CALL_KEPT;
     }
+    code = free_begin(po, code, rg, python, xmm_area, &fs);
 #if LE_HAS_DEALLOC_DEFERS_TO_TRASHCAN
     if (trash) {
-        BEGIN_CALL_STORING(1, true); /* a finaliser may run */
+        BEGIN_CALL_STORING(1, python);
         CALL_SET_ARG_FROM_REG(rg, 0);
         code = dealloc_testing_margin(code, po, fn, tracer);
         END_CALLS();
@@ -603,7 +686,7 @@ decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg,
 #endif
 #if LE_HAS_DEALLOC_HOOKS
         if (tracer != NULL) {
-        BEGIN_CALL_STORING(1, true); /* a finaliser may run */
+        BEGIN_CALL_STORING(1, python);
         CALL_SET_ARG_FROM_REG(rg, 0);
         MOV_R_I(REG_TRANSIENT_1, (long)tracer);
         CMP_I8_A(0, REG_TRANSIENT_1);
@@ -622,7 +705,7 @@ decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg,
     else
 #endif
         if (fn == NULL) {
-        BEGIN_CALL_STORING(1, true); /* a finaliser may run */
+        BEGIN_CALL_STORING(1, python);
         CALL_SET_ARG_FROM_REG(rg, 0);
         MOV_R_O8(REG_TRANSIENT_1, rg, CPY_OFFSET(PyObject, ob_type));
         MOV_R_O8(REG_TRANSIENT_1, REG_TRANSIENT_1,
@@ -630,10 +713,11 @@ decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg,
         END_CALL_R(REG_TRANSIENT_1);
     }
     else {
-        BEGIN_CALL_STORING(1, true); /* a finaliser may run */
+        BEGIN_CALL_STORING(1, python);
         CALL_SET_ARG_FROM_REG(rg, 0);
         END_CALL_I(fn);
     }
+    code = free_end(po, code, &fs);
     if (xmm_area > 0)
         code = xmm_restore_live(po, code, xmm_area);
     po->xmm_call = xmm_call;
@@ -650,10 +734,11 @@ decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg,
 
 DEFINEFN
 code_t *
-block_decref_calling(code_t *code, PsycoObject *po, reg_t rg)
+block_decref_calling(code_t *code, PsycoObject *po, reg_t rg, bool raw)
 {
     char xmm_call = po->xmm_call;
     int xmm_area = 0;
+    free_site_t fs;
     extra_assert(offsetof(le_compact_t, meta) == BLOCK_META_OFFSET);
     NEED_CC_REG(rg);
     SUB_O8_I8(rg, BLOCK_META_OFFSET, 1);
@@ -662,9 +747,11 @@ block_decref_calling(code_t *code, PsycoObject *po, reg_t rg)
         code = xmm_save_live(po, code, &xmm_area);
         po->xmm_call = XMM_CALL_KEPT;
     }
-    BEGIN_CALL_STORING(1, true); /* a finaliser may run */
+    code = free_begin(po, code, rg, !raw, xmm_area, &fs);
+    BEGIN_CALL_STORING(1, !raw);
     CALL_SET_ARG_FROM_REG(rg, 0);
     END_CALL_I(le_block_dealloc);
+    code = free_end(po, code, &fs);
     if (xmm_area > 0)
         code = xmm_restore_live(po, code, xmm_area);
     po->xmm_call = xmm_call;

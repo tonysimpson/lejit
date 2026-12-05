@@ -19,6 +19,7 @@
 #include "../codegen.h"
 #include "../codemanager.h"
 #include "../dispatcher.h"
+#include "frames.h"
 #include "../mechanisms/tracing.h"
 #include "../x64/ipatch.h"
 #include "../initialize.h"
@@ -50,7 +51,9 @@ settings_quiet(PyThreadState *ts)
     if (le_monitoring_on(ts))
         return false;
 #else
-    if (le_tracing_now(ts, NULL))
+    /* the thread's functions, not use_tracing, which CPython sets only in
+       the current C frame where it keeps one per frame */
+    if (ts->c_tracefunc != NULL || ts->c_profilefunc != NULL)
         return false;
 #endif
 #ifdef PyFrameLocalsProxy_Check

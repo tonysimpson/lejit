@@ -155,7 +155,7 @@ le_trace_unify(PsycoObject *po, CodeBufferObject *match)
    would call junk. A weak reference's callback runs in any interpreter.
    The record lives inside the reference, which the GC doesn't track; LeJIT
    holds one reference to it while it is attached (or being freed), and
-   its owner releases the compiled code (codemanager.c). It is visible
+   its pieces hold the compiled code (codemanager.c). It is visible
    only to weakref.getweakrefs on the code object. */
 DEFINEVAR PyCodeObject *le_gen_interpreted = NULL;
 DEFINEVAR le_code_extra_t *le_gen_interpreted_x = NULL;
@@ -183,8 +183,10 @@ le_code_extra_free(le_code_extra_t *x)
         PyMem_Free(x->layout->throws);
     }
     PyMem_Free(x->layout);
-    psyco_owner_release(&x->owner, x->merge_points, x->entry_point);
-    psyco_owner_untrack(x); /* after: releasing can keep into the owner */
+    le_pieces_release(x);
+    Py_XDECREF(x->entry_point);
+    x->entry_point = NULL;
+    le_records_untrack(x);
     if (x->prev != NULL)
         x->prev->next = x->next;
     else
@@ -196,17 +198,15 @@ le_code_extra_free(le_code_extra_t *x)
 }
 
 DEFINEFN void
-le_code_extra_reset(le_code_extra_t *x, co_report_t **mergepoints,
-                    PyObject **entry_point)
+le_code_extra_reset(le_code_extra_t *x, PyObject **entry_point)
 {
     if (x == le_gen_interpreted_x)
         le_gen_interpreted = NULL;
     x->unresumable = 0;
     le_gen_layout_clear(le_code_extra_code(x), x);
-    *mergepoints = x->merge_points;
     *entry_point = x->entry_point;
-    x->merge_points = NULL;
     x->entry_point = NULL;
+    le_pieces_unroot(x);
     x->unsupported = 0;
     x->entry_globals = x->entry_builtins = NULL;
     x->serial = ++next_serial;
@@ -335,10 +335,21 @@ le_sys_dict(void)
     return sys_dict;
 }
 
+/* every full collection reads it: its key is made once */
 DEFINEFN PyObject *
 le_modules_dict(void)
 {
-    PyObject *m = sys_dict != NULL ? le_dict_item(sys_dict, "modules") : NULL;
+    static PyObject *key = NULL;
+    PyObject *t, *v, *tb, *m = NULL;
+    if (sys_dict == NULL)
+        return NULL;
+    PyErr_Fetch(&t, &v, &tb);
+    if (key == NULL)
+        key = PyUnicode_InternFromString("modules");
+    if (key != NULL)
+        m = PyDict_GetItemWithError(sys_dict, key);
+    PyErr_Clear();
+    PyErr_Restore(t, v, tb);
     return m != NULL && PyDict_Check(m) ? m : NULL;
 }
 

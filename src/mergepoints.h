@@ -120,10 +120,6 @@ psyco_inline_places(co_report_t *mergepoints);
 EXTERNFN mergepoint_t *
 psyco_exact_merge_point(co_report_t *mergepoints, int position);
 
-/* whether 'ge' is one of this report's lists (codemanager.c) */
-EXTERNFN bool
-psyco_ge_in_report(co_report_t *mergepoints, global_entries_t *ge);
-
 #define MP_FLAGS_HAS_EXCEPT 1     /* the code block has an 'except' clause */
 #define MP_FLAGS_HAS_FINALLY 2    /* the code block has a 'finally' clause */
 #define MP_FLAGS_INLINABLE 4      /* function could be inlined             */

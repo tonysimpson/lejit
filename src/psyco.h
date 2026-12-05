@@ -481,7 +481,7 @@ typedef unsigned char code_t;
    'end' 1 the end of a piece of code. A checked build moves the code each
    outermost compile wrote as it ends, patching from the notes
    (codemanager.c:psyco_code_move_made), so that a place not noted traps
-   in tests; the owner then keeps the relocations in its code. */
+   in tests; the piece then keeps the relocations in its code. */
 enum { LE_RELOC_JUMP, LE_RELOC_DATA, LE_RELOC_WORD };
 #if ALL_CHECKS
 /* notes 'at' once written */
@@ -526,10 +526,21 @@ typedef struct mergepoint_s mergepoint_t; /* defined in mergepoint.h */
 typedef struct stack_frame_info_s stack_frame_info_t; /* def in pycompiler.h */
 typedef struct le_call_record_s le_call_record_t;     /* def in frames.h */
 
-/* Everything the compiled code of one code object holds (codemanager.c),
-   released with that code object, or with a group of it (codemanager.h,
-   le_group_t). */
-typedef struct le_owner_s {
+/* A piece: what one compile makes (codemanager.c): its machine code, its
+   blocks, stubs and constant slots, the records and references its code
+   relies on, and the pieces its code can jump or call into (its edges).
+   A piece lives while a root reaches it through edges; the mark frees the
+   rest. */
+struct le_code_extra_s;
+typedef struct le_piece_s le_piece_t;
+/* an edge to 'to', 'n' times; a case's (the code a promotion site compiled
+   for a value) holds its piece only while that value lives */
+typedef struct {
+    le_piece_t *to;
+    int n;
+    int is_case;
+} le_edge_t;
+struct le_piece_s {
     struct {
         code_t *start, *end;
     } *extents; /* its machine code */
@@ -543,22 +554,40 @@ typedef struct le_owner_s {
         void *closure;
     } *releases;
     int nreleases, releasescap; /* its records holding something */
-    void *blocks;               /* records freed with the owner */
+    void *blocks;               /* records freed with the piece */
     code_t *stub_pool, *stub_pool_end;
     size_t stub_chunk;           /* the size of stub_pool's chunk */
     code_t *consts, *consts_end; /* its constant slots (dispatcher.c) */
     size_t const_chunk;          /* the size of consts' chunk */
     int *notes;                  /* its call sites' psyco_locals_maps */
     int nnotes, notescap;        /* indices, reused once it dies */
-    struct le_owner_s *parent;   /* a group's: the owner of its site;
-                                    NULL for a code object's own */
-    struct le_group_s *groups;   /* a code object's: its groups, newest
-                                    first */
+    le_edge_t *edges;            /* the pieces its code jumps or calls into */
+    int nedges, edgescap;
+    int nin;          /* edges into it from other pieces */
+    int nin_left;     /* codemanager.c:le_pieces_release's */
+    le_piece_t *from; /* the piece whose state it was compiled from */
+    /* the promoted values (held in pins) it was compiled for, which only
+       short-lived objects are (codemanager.c:looks_short_lived): its own
+       and those of the piece it was compiled from */
+    PyObject **keys;
+    int nkeys;
+    void *site;            /* the promotion site whose case it is, or NULL */
+    long site_key;         /* the value it was compiled for there */
+    le_piece_t *site_from; /* the piece the site is in */
+    /* its code object's record, NULL once that died */
+    struct le_code_extra_s *x;
+    le_piece_t *x_next, *x_prev;     /* in x's list */
+    le_piece_t *all_next, *all_prev; /* in the list of every piece */
+    char entry;   /* an entry of its code object: a root while that is warm */
+    char open;    /* its compile runs */
+    char marked;  /* reached by the mark running */
+    char running; /* a frame runs its code, found by the mark running */
+    char alive;   /* found alive by the scan (codemanager.c) */
 #if ALL_CHECKS
     struct le_reloc_s *relocs; /* the relocations in its code */
     int nrelocs, relocscap;
 #endif
-} le_owner_t;
+};
 
 /* What LeJIT keeps per code object, on its weak references (lejit.c): found by
    identity, not by value as a dict keyed by code objects would be (equal
@@ -591,13 +620,12 @@ typedef struct le_code_extra_s {
                                   the compiled code owns it */
     long serial;               /* never reused, unlike the code object's
                                   address (psyfunc.c:psyco_save_inline_po) */
-    le_owner_t owner;          /* what its compiled code holds */
-    char counted;              /* in the owner scan's count (codemanager.c) */
-    unsigned char cold;        /* sweeps since its code was last entered
-                                  (through the hook, or frameless from C)
-                                  or found running (codemanager.c) */
-    unsigned char releases;    /* times the sweep released its code */
-    char swept;                /* being released by the sweep */
+    le_piece_t *pieces;        /* its compiled code (codemanager.c) */
+    char counted;              /* in the scan's count (codemanager.c) */
+    unsigned int cold;         /* full collections since its code was last
+                                  entered (through the hook, or frameless
+                                  from C) or found running (codemanager.c) */
+    unsigned char releases;    /* times its code was freed for coldness */
     char frameless;            /* the entry point may be run with no frame,
                                   by a call from C (eval_hook.c) */
     char unsupported;          /* the code is never compiled: no report */
@@ -619,7 +647,7 @@ typedef struct le_code_extra_s {
    compiled yet. */
 typedef struct le_gen_layout_s {
     PyObject *globals, *builtins; /* borrowed, as entry_globals */
-    /* each entry's block, borrowed from the record's owner, NULL where
+    /* each entry's block, borrowed from its entry piece, NULL where
        none is compiled yet and Py_None where the place resumes in ceval;
        allocated apart from the entries, so that a small code's table
        stays in the object allocator's arenas: compiled code reading one
@@ -771,12 +799,12 @@ le_code_extra_code(le_code_extra_t *x)
         (code_record_t *)((char *)x - offsetof(code_record_t, x));
     return (PyCodeObject *)r->wr.wr_object;
 }
-/* 'x' as a new record, but for its owner, which the caller releases with
-   the report and entry point given back, and its generator layout,
-   which compiled code may still hold: emptied. Its code object lives. */
+/* 'x' as a new record, but for its pieces, which are no longer roots,
+   its report, which the pieces that stay compile with, and its generator
+   layout, which compiled code may still hold: emptied. The caller drops
+   the entry point given back. Its code object lives. */
 EXTERNFN void
-le_code_extra_reset(le_code_extra_t *x, co_report_t **mergepoints,
-                    PyObject **entry_point);
+le_code_extra_reset(le_code_extra_t *x, PyObject **entry_point);
 /* the code last found not resumable, and its record, which outlives it
    (eval_hook.c:face_entry) */
 EXTERNVAR PyCodeObject *le_gen_interpreted;
@@ -830,7 +858,7 @@ enum {
     LE_FAIL_PSYCOOBJECT,
     LE_FAIL_ARRAY,
     LE_FAIL_CODEBUF,
-    LE_FAIL_OWNER,
+    LE_FAIL_PIECE,
     LE_FAIL_TRACEBACK,
     LE_FAIL_FREELIST,
     LE_FAIL_PINS,

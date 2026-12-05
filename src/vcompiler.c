@@ -16,8 +16,8 @@
  * constant whose class can be assigned, which is checked.
  *
  * Code buffers, machine code, stub records and the references constants
- * held belong to the owner whose code is compiled (codemanager.h), and are
- * released when its code object dies; a buffer is returned borrowed.
+ * held belong to the piece whose code is compiled (codemanager.h), and are
+ * released when the mark frees it; a buffer is returned borrowed.
  */
 #include "vcompiler.h"
 #include "Python/pycompiler.h"
@@ -102,12 +102,12 @@ void
 sk_release(source_known_t *sk)
 {
     /* Code may hold the object's address, or that of anything reached from
-       it, so the owner the constant was made under holds it until its code
-       dies (sk_new). Another owner's code can have used it only if the
+       it, so the piece the constant was made under holds it until its code
+       dies (sk_new). Another piece's code can have used it only if the
        constant came to it as a callee's argument, and a callee holds every
-       constant it was given (psyfunc.c:compile_callee). The owner, not the
-       source_known_t, holds it so that every reference an owner has is in
-       its set, where the cycle scan sees it (codemanager.c). */
+       constant it was given (psyfunc.c:compile_callee). The piece, not the
+       source_known_t, holds it so that every reference a piece has is in
+       its set, where the scan sees it (codemanager.c). */
     sk_delete(sk);
 }
 
@@ -163,8 +163,19 @@ vinfo_release(vinfo_t *vi, PsycoObject *po)
     /* must be after the switch because psyco_decref_rt() did use the
        array to extract any available type information to speed up Py_DECREF().
      */
-    if (vi->array != NullArray)
-        array_delete(vi->array, po);
+    if (vi->array != NullArray) {
+        /* a compact value's block freed with it, where its layout holds
+           no reference, is freed with a plain call (psyco_decref_rt) */
+        vinfo_t *raw = po != NULL ? PsycoCompact_RawBlock(vi) : NULL;
+        if (raw != NULL) {
+            vinfo_t *outer = psyco_raw_block_word;
+            psyco_raw_block_word = raw;
+            array_delete(vi->array, po);
+            psyco_raw_block_word = outer;
+        }
+        else
+            array_delete(vi->array, po);
+    }
     if (vi->type_hint != NULL)
         sk_decref(vi->type_hint);
 
@@ -1095,18 +1106,13 @@ psyco_compile(PsycoObject *po, mergepoint_t *mp, bool continue_compilation)
                                       &psyco_resume_compile, NULL, 0);
         }
 
-        /* Code compiled for a promoted value goes on under its code
-           object's owner from a merge point whose state that owner holds
-           all of, in an extent of its own, so that it doesn't keep the
-           value's code alive: other values' code jumps in here too. The
-           owner stays until the promotion's compile ends. */
-        if (mp != NULL) {
-            le_owner_t *root = psyco_owner_root_holding(&po->vlocals);
-            if (root != NULL) {
-                psyco_owner = root;
-                psyco_code_continue(&po->code, &po->codelimit);
-            }
-        }
+        /* Code compiled for promoted values goes on in a piece of its
+           own from a merge point whose state holds none of them, so that
+           it doesn't keep the values' code alive: other values' code jumps
+           in here too. That piece stays current until the compile that
+           began the first ends. */
+        if (mp != NULL && le_piece_continue_shared(&po->vlocals))
+            psyco_code_continue(&po->code, &po->codelimit);
 
         /* Enough space left, continue in the same buffer. */
         {
@@ -1206,8 +1212,19 @@ psyco_compile_code(PsycoObject *po, mergepoint_t *mp)
     bool compile_now;
     vcompatible_t *cmp;
 
-    if (mp != NULL && po->pr.instances)
-        PsycoCompact_OwnBorrowed(po, NULL);
+    /* What the frame borrows is owned first, as psyco_compile does, by code
+       in the new buffer, the only code of this block that runs */
+    if (mp != NULL && PsycoCompact_Borrows(po)) {
+        compile_now = psyco_code_open_count() < OPEN_EXTENTS_MAX;
+        codebuf = psyco_new_code_buffer(po, NULL, &po->codelimit);
+        po->code = insn_code_label(codebuf->codestart);
+        code1 = compile_now
+                    ? psyco_compile(po, mp, false)
+                    : psyco_coding_pause(po, CC_ALWAYS_TRUE,
+                                         &psyco_resume_compile, NULL, 0);
+        CLOSE_CODE("block", codebuf->codestart, code1);
+        return codebuf;
+    }
     cmp = mp == NULL ? NULL : psyco_compatible(po, &mp->entries);
 
     if (cmp != NULL && cmp->diff == NullArray) /* exact match */

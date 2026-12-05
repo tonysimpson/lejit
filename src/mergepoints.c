@@ -80,8 +80,12 @@ psyco_report_free(co_report_t *whole)
         return;
     report = whole->report;
     for (i = 0; i < report->mergepoint_count; i++) {
-        psyco_ge_changed(&report->mergepoints[i].entries);
-        ge_free(&report->mergepoints[i].entries);
+        global_entries_t *ge = &report->mergepoints[i].entries;
+        int k;
+        psyco_ge_changed(ge);
+        /* a block's piece may live on */
+        for (k = 0; k < ge->nblocks; k++) ge->blocks[k]->ge = NULL;
+        ge_free(ge);
     }
     PyMem_Free(report);
 }
@@ -1981,20 +1985,6 @@ psyco_exact_merge_point(co_report_t *mergepoints, int position)
         return mp;
     }
     return NULL;
-}
-
-/* whether 'ge' is one of this report's lists (codemanager.c) */
-DEFINEFN bool
-psyco_ge_in_report(co_report_t *mergepoints, global_entries_t *ge)
-{
-    report_t *report;
-    if (mergepoints == NULL)
-        return false;
-    report = mergepoints->report;
-    if (ge >= &report->mergepoints[0].entries &&
-        ge <= &report->mergepoints[report->mergepoint_count].entries)
-        return true;
-    return false;
 }
 
 DEFINEFN int

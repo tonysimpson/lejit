@@ -140,7 +140,7 @@ finfo_inlined(stack_frame_info_t *p, PsycoObject *po, int level)
 }
 
 /* held by the code that passes it, so it lives as long as that code's
-   owner (codemanager.h). Each entry says where the frame out of it is,
+   piece (codemanager.h). Each entry says where the frame out of it is,
    for f_lineno: the innermost compiled frame's own place isn't known.
    A call's record: the callee's entry, then one for each frame inlined in
    'caller', innermost first. With 'caller' NULL, the record of the frames
@@ -156,7 +156,7 @@ psyco_finfo(PsycoObject *caller, PsycoObject *callee)
     if (caller == NULL)
         return psyco_finfo_inlined(callee, callee->pr.inline_depth);
     n = caller->pr.inline_depth + 1;
-    p = psyco_owner_alloc(n * sizeof(stack_frame_info_t));
+    p = le_piece_alloc(n * sizeof(stack_frame_info_t));
     memset(p, 0, n * sizeof(stack_frame_info_t));
     p->link_stack_depth = 1 - n;
     p->ret_below = psyco_ret_below(caller);
@@ -179,7 +179,7 @@ psyco_finfo_inlined(PsycoObject *po, int levels)
 {
     stack_frame_info_t *p;
     int k;
-    p = psyco_owner_alloc(levels * sizeof(stack_frame_info_t));
+    p = le_piece_alloc(levels * sizeof(stack_frame_info_t));
     memset(p, 0, levels * sizeof(stack_frame_info_t));
     p->ret_below = psyco_ret_below(po);
     for (k = 0; k < levels; k++) finfo_inlined(p + k, po, levels - k);
@@ -194,7 +194,7 @@ psyco_finfo_gen(PsycoObject *caller, PyCodeObject *co)
 {
     stack_frame_info_t *p;
     int k, n = caller->pr.inline_depth + 1;
-    p = psyco_owner_alloc(n * sizeof(stack_frame_info_t));
+    p = le_piece_alloc(n * sizeof(stack_frame_info_t));
     memset(p, 0, n * sizeof(stack_frame_info_t));
     p->link_stack_depth = 1 - n;
     p->nargs = -1;

@@ -1621,7 +1621,7 @@ gen_take_written(PsycoObject *po)
         return false;
     if (!runtime_condition_f(po, cc))
         return true;
-    t = psyco_owner_alloc(offsetof(le_gen_taken_t, taken) + n * sizeof(int));
+    t = le_piece_alloc(offsetof(le_gen_taken_t, taken) + n * sizeof(int));
     t->ntaken = 0;
     for (i = 0; i < nlocals; i++)
         if (local_is_runs(po, i))
@@ -2785,13 +2785,13 @@ load_global_varying(PsycoObject *po, PyObject *globals, PyObject *builtins,
     if (is_respawning(po))
         vg = &respawn_vg;
     else {
-        vg = psyco_owner_alloc(sizeof(varying_global_t));
+        vg = le_piece_alloc(sizeof(varying_global_t));
         vg->globals = globals;
         vg->builtins = builtins;
         vg->module = module;
-        psyco_owner_pin(module != NULL ? module : builtins);
+        le_piece_pin(module != NULL ? module : builtins);
         vg->name = name;
-        psyco_owner_pin(name);
+        le_piece_pin(name);
         if (vgp != NULL)
             *vgp = vg;
     }
@@ -2962,7 +2962,7 @@ load_cached(PsycoObject *po, PyObject *globals, PyObject *builtins,
     if (is_respawning(po))
         guard = &respawn_guard;
     else {
-        guard = psyco_owner_alloc(sizeof(global_guard_t));
+        guard = le_piece_alloc(sizeof(global_guard_t));
     }
     if (module != NULL)
         memset(&tags, 0, sizeof(tags));
@@ -3004,13 +3004,13 @@ load_cached(PsycoObject *po, PyObject *globals, PyObject *builtins,
         cg->resume = po->code;
         LE_RELOC_SLOT(&cg->resume);
         cg->name = name;
-        psyco_owner_pin(name);
+        le_piece_pin(name);
         cg->value = value;
-        psyco_owner_pin(value);
+        le_piece_pin(value);
         cg->globals = globals;
         cg->builtins = builtins;
         cg->module = module;
-        psyco_owner_pin(module != NULL ? module : builtins);
+        le_piece_pin(module != NULL ? module : builtins);
         cg->guard = guard;
         cg->form = form;
     }
@@ -3050,7 +3050,7 @@ psyco_module_attr_cached(PsycoObject *po, PyObject *module, PyObject *name,
     *result = NULL;
     if (dict == NULL || !PyDict_CheckExact(dict))
         return true;
-    psyco_owner_pin(module); /* the run-time load names it */
+    le_piece_pin(module); /* the run-time load names it */
     return load_cached(po, dict, NULL, module, name, result);
 }
 
@@ -5797,8 +5797,11 @@ exit_function(PsycoObject *po)
             return NULL;
 #endif
         if (*pp != NULL) {
-            vinfo_decref(*pp, po);
+            /* gone from the frame before it is dropped, as a free that
+               runs Python reads the frame (psyco_note_free) */
+            vinfo_t *v = *pp;
             *pp = NULL;
+            vinfo_decref(v, po);
         }
     }
 
@@ -8241,22 +8244,18 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
                 break;
 
             if (vtp == &PyTuple_Type) {
-                /* a compact tuple's items, read from its block, taken
-                   from it where it is dropped here */
                 vinfo_t *view;
-                vinfo_array_t *taken = array_new(oparg);
-                int known = PsycoCompact_TakeApart(po, v, oparg, taken);
-                if (known != 0) {
-                    if (known < 0) {
-                        array_delete(taken, po);
+                int known;
+                /* a compact tuple dropped here, taken back where the
+                   frame alone holds it */
+                if (PsycoInstance_IsCompact(v)) {
+                    x = psyco_take_back(po, v);
+                    if (x == NULL)
                         break;
-                    }
                     POP_DECREF();
-                    for (i = oparg; i--;) PUSH(taken->items[i]);
-                    array_release(taken);
-                    goto fine;
+                    PUSH(x);
+                    v = x;
                 }
-                array_delete(taken, po);
                 known = PsycoTuple_CompactItems(po, v, &view);
                 if (known < 0)
                     break;
@@ -8304,11 +8303,18 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
                     if (i >= 0)
                         break;
                 }
-                /* a tuple made by C code and dropped here gives its
-                   items' references to the stack */
-                if (is_runtime(v->source) &&
-                    PsycoTuple_TakeApart(po, v, oparg) < 0)
-                    break;
+                /* a tuple made by C code and dropped here, taken back
+                   where the frame alone holds it */
+                if (is_runtime(v->source)) {
+                    vinfo_setitem(po, v, iFIX_SIZE,
+                                  vinfo_new(CompileTime_New(oparg)));
+                    x = psyco_take_back(po, v);
+                    if (x == NULL)
+                        break;
+                    POP_DECREF();
+                    PUSH(x);
+                    v = x;
+                }
                 /* copy the tuple items into the stack */
                 POP(v);
                 for (i = oparg; i--;) {
@@ -10766,7 +10772,7 @@ compile_imports(PsycoObject *po, int opcode, int oparg, int target,
             u = NTOP(2);
 #if LE_HAS_LAZY_IMPORT_NAME_LINKABLE
             if (!(co->co_flags & CO_OPTIMIZED) && !LE_IMPORT_EAGER(oparg)) {
-                lazy_import_t *k = psyco_owner_alloc(sizeof *k);
+                lazy_import_t *k = le_piece_alloc(sizeof *k);
                 k->name = w;
                 k->co = co;
                 k->lasti =

@@ -1,7 +1,8 @@
 # Compact instances freed as their counts reach zero, in CPython's order:
 # a function's locals at its return, a list's items as it goes, an
 # instance a list and a local both hold, and generators closed between
-# finalisers.
+# finalisers, and a value borrowed from an instance kept by the block it
+# reaches.
 import gc
 
 LOG = []
@@ -122,10 +123,38 @@ def borrowed_kept(n):
     return run(borrowed_kept_body, n)
 
 
+class Holder:
+    pass
+
+
+# not inlined, as h may be unbound
+def holding(v, flag):
+    if flag:
+        h = Holder()
+    h.items = [v]
+    return h
+
+
+# the list read from h is borrowed from it; the jump of 'or' leaves it
+# for a block compiled later, which must count it before h goes
+def borrowed_after_pause_body(flag):
+    for v in [1, 2]:
+        if flag == 'never':
+            items = []
+        h = holding(v, flag)
+        items = h.items or []
+    return items[0]
+
+
+def borrowed_after_pause(flag):
+    return run(borrowed_after_pause_body, flag)
+
+
 CASES = [
     ('list_rebound', "[(1,), (2,)]", {}),
     ('slotted_locals', "[(1,), (3,)]", {}),
     ('held_twice', "[(1,), (2,)]", {}),
     ('gen_closed', "[(1,), (2,), (3,)]", {}),
     ('borrowed_kept', "[(1,), (3,)]", {}),
+    ('borrowed_after_pause', "[('x',), ('y',)]", {}),
 ]
