@@ -641,7 +641,14 @@ PSY_INLINE void
 deallocate_array(vinfo_array_t *array, PsycoObject *po)
 {
     int i = array->count;
-    while (i--) vinfo_xdecref(array->items[i], po);
+    /* a release can emit code that walks the frame's values
+       (pobject.c:PsycoCompact_AnyBorrowed), through this array while it
+       is still reached: it sees no item freed already */
+    while (i--) {
+        vinfo_t *v = array->items[i];
+        array->items[i] = NULL;
+        vinfo_xdecref(v, po);
+    }
 }
 PSY_INLINE void
 array_delete(vinfo_array_t *array, PsycoObject *po)
