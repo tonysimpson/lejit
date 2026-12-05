@@ -3442,9 +3442,12 @@ PsycoInstance_ReturnCompact(PsycoObject *po, vinfo_t *v)
     FMUT(FIELD_BUILD(CPY_OFFSET(PyObject, ob_refcnt), \
                      FIELD_OF(PyObject, ob_refcnt), FIELD_RESERVED_INDEX, 0))
 
-DEFINEFN
-condition_code_t
-PsycoObject_OnlyHolder(PsycoObject *po, vinfo_t *v)
+/* Moving back's test: whether run-time v, whose reference the frame
+   owns, has no other holder at run time, its count 1. An immortal
+   object's count never is. CC_ALWAYS_FALSE where the frame doesn't own
+   v; CC_ERROR on an error. */
+static condition_code_t
+only_holder(PsycoObject *po, vinfo_t *v)
 {
     vinfo_t *count;
     condition_code_t cc;
@@ -5360,7 +5363,7 @@ psyco_take_back(PsycoObject *po, vinfo_t *v)
         if (Psyco_KnownType(v) != &PyTuple_Type ||
             (n = tuple_known_size(v)) < 0)
             goto unchanged;
-        cc = PsycoObject_OnlyHolder(po, v);
+        cc = only_holder(po, v);
         if (cc == CC_ERROR)
             return NULL;
         if (!runtime_condition_t(po, cc))
