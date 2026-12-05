@@ -8240,22 +8240,18 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
                 break;
 
             if (vtp == &PyTuple_Type) {
-                /* a compact tuple's items, read from its block, taken
-                   from it where it is dropped here */
                 vinfo_t *view;
-                vinfo_array_t *taken = array_new(oparg);
-                int known = PsycoCompact_TakeApart(po, v, oparg, taken);
-                if (known != 0) {
-                    if (known < 0) {
-                        array_delete(taken, po);
+                int known;
+                /* a compact tuple dropped here, taken back where the
+                   frame alone holds it */
+                if (PsycoInstance_IsCompact(v)) {
+                    x = psyco_take_back(po, v);
+                    if (x == NULL)
                         break;
-                    }
                     POP_DECREF();
-                    for (i = oparg; i--;) PUSH(taken->items[i]);
-                    array_release(taken);
-                    goto fine;
+                    PUSH(x);
+                    v = x;
                 }
-                array_delete(taken, po);
                 known = PsycoTuple_CompactItems(po, v, &view);
                 if (known < 0)
                     break;
@@ -8303,11 +8299,18 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
                     if (i >= 0)
                         break;
                 }
-                /* a tuple made by C code and dropped here gives its
-                   items' references to the stack */
-                if (is_runtime(v->source) &&
-                    PsycoTuple_TakeApart(po, v, oparg) < 0)
-                    break;
+                /* a tuple made by C code and dropped here, taken back
+                   where the frame alone holds it */
+                if (is_runtime(v->source)) {
+                    vinfo_setitem(po, v, iFIX_SIZE,
+                                  vinfo_new(CompileTime_New(oparg)));
+                    x = psyco_take_back(po, v);
+                    if (x == NULL)
+                        break;
+                    POP_DECREF();
+                    PUSH(x);
+                    v = x;
+                }
                 /* copy the tuple items into the stack */
                 POP(v);
                 for (i = oparg; i--;) {

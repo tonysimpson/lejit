@@ -8,30 +8,41 @@
 #include "vcompiler.h"
 #include <ipyencoding.h>
 
-/* Psyco's reference calls, on all three forms of a value. A compact
-   value's reference is its block word's (Objects/pobject.h:
-   le_block_type), so each call counts the block and leaves it compact.
+/* Psyco's reference calls, on all three forms of a value, none changing
+   it. A compact value's reference is its block word's (Objects/pobject.h:
+   le_block_type), so each call counts the block and leaves it compact. Any
+   other virtual has no reference of its own: its parts have theirs, and the
+   calls work on its run-time object parts (source_virtual_t's
+   pyobject_mask), as it moves with them.
    psyco_compact_block: compact v's block word, or NULL where v isn't
    compact. psyco_compact_own: borrowed compact v owned, its block counted
-   up and its lender let go. */
+   up and its lender let go. psyco_virtual_own: virtual v's parts owned, at
+   any depth: need_reference on each, or psyco_compact_own where v is
+   compact. */
 EXTERNFN vinfo_t *
 psyco_compact_block(vinfo_t *v);
 EXTERNFN void
 psyco_compact_own(PsycoObject *po, vinfo_t *v);
+EXTERNFN void
+psyco_virtual_own(PsycoObject *po, vinfo_t *v);
 
-/* emit Py_INCREF(v): a compact value's block counted up; any other
-   virtual made real first */
+/* emit Py_INCREF(v): a compact value's block counted up. A word in memory
+   holds a compact or a real value: the caller makes any other virtual one
+   of them first. */
 PSY_INLINE bool
 psyco_incref_v(PsycoObject *po, vinfo_t *v)
 {
     vinfo_t *block;
-    if (is_virtualtime(v->source) &&
-        (block = psyco_compact_block(v)) != NULL) {
-        psyco_incref_rt(po, block);
-        return true;
+    if (is_virtualtime(v->source)) {
+        block = psyco_compact_block(v);
+        extra_assert(block != NULL);
+        if (block == NULL && !compute_vinfo(v, po))
+            return false;
+        if (block != NULL) {
+            psyco_incref_rt(po, block);
+            return true;
+        }
     }
-    if (!compute_vinfo(v, po))
-        return false;
     psyco_incref_nv(po, v);
     return true;
 }
@@ -100,15 +111,21 @@ eat_reference(vinfo_t *vi)
     return false;
 }
 
-/* force a reference to be consumed */
+/* force a reference to be consumed: a virtual's, other than a compact
+   one's, moves with its parts, each owned */
 PSY_INLINE void
 consume_reference(PsycoObject *po, vinfo_t *vi)
 {
-    if (!eat_reference(vi))
+    if (eat_reference(vi))
+        return;
+    if (is_virtualtime(vi->source) && psyco_compact_block(vi) == NULL)
+        psyco_virtual_own(po, vi);
+    else
         psyco_incref_v(po, vi);
 }
 
-/* make sure we have a reference on 'vi': a compact value's block owned */
+/* make sure we have a reference on 'vi': a compact value's block owned,
+   any other virtual's run-time parts */
 PSY_INLINE void
 need_reference(PsycoObject *po, vinfo_t *vi)
 {
@@ -118,7 +135,7 @@ need_reference(PsycoObject *po, vinfo_t *vi)
         psyco_incref_rt(po, vi);
     }
     else if (is_virtualtime(vi->source))
-        psyco_compact_own(po, vi);
+        psyco_virtual_own(po, vi);
 }
 
 #endif /* _PYCODEGEN_H */
