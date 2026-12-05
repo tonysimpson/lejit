@@ -857,6 +857,8 @@ run_time_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
         STACK_CORRECTION(pad);
         po->stack_depth += pad;
     }
+    if (!(flags & CfNoPython))
+        STORE_CURRENT_FRAME();
     BEGIN_CALL(arg_count - double_arg_count);
     /* SysV numbers integer and floating-point arguments separately: an
        integer argument's register is chosen by its position among the

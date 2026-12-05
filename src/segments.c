@@ -240,6 +240,7 @@ le_segment_test_call(void (*fn)(void *), void *arg, char *base, char *top)
 
 #if LE_STACK_SEGMENTS
 #include "Python/frames.h"
+#include "Python/threadstate.h"
 #include "Python/pyruntime.h"
 #include "dispatcher.h"
 #include "mechanisms/recursion.h"
@@ -612,6 +613,7 @@ le_gen_seg_spill(PyObject *rec)
         r->gi_frame_state = FRAME_EXECUTING;
         f->previous = le_frame_current(ts);
         le_gen_frame_run(f);
+        le_thread_state_enter();
         result = le_gen_seg_resume_c(s, NULL);
         ts->exc_info = r->gi_exc_state.previous_item;
         r->gi_exc_state.previous_item = NULL;
