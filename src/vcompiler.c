@@ -151,6 +151,7 @@ vinfo_release(vinfo_t *vi, PsycoObject *po)
 
         case VirtualTime:
             PsycoDict_Released(vi);
+            PsycoInstance_Released(vi);
             if (po != NULL) {
                 int i;
                 for (i = 0; i < HAVE_CCREG; i++)
