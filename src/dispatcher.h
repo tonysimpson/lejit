@@ -292,7 +292,7 @@ psyco_make_dead_virtuals_real(PsycoObject *po, mergepoint_t *mp);
    For the conversion we might have to emit some code.
    If po->code == NULL or there is not enough room between code and
    po->codelimit, a new code buffer is created. The new or target code
-   buffer is returned in 'target', borrowed (its owner holds it).
+   buffer is returned in 'target', borrowed (its piece holds it).
    If po->code != NULL, the return value points at the end of the
    code that has been written there; otherwise, the return value is
    undefined (but not NULL).
@@ -475,12 +475,12 @@ EXTERNVAR int psyco_respawn_line;
 #define runtime_NON_NULL_t(po, v) LE_RESPAWN_SITE(runtime_NON_NULL_t(po, v))
 #endif
 
-/* for codemanager.c, as an owner is freed: its release records run, and
+/* for codemanager.c, as a piece is freed: its release records run, and
    its constant slots die */
 EXTERNFN void
-psyco_owner_release_records(le_owner_t *o);
+psyco_piece_release_records(le_piece_t *o);
 EXTERNFN void
-psyco_const_forget(le_owner_t *o);
+psyco_const_forget(le_piece_t *o);
 /* a compile was abandoned (codemanager.h, compile guards) */
 EXTERNFN void
 psyco_compile_abandoned(void);

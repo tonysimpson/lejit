@@ -2138,7 +2138,7 @@ iter_result(PsycoObject *po, PyTypeObject *tp, vinfo_t *r)
     vinfo_t *checked;
     if (Psyco_KnownType(r) == &PyGen_Type)
         return r;
-    psyco_owner_pin((PyObject *)tp);
+    le_piece_pin((PyObject *)tp);
     checked = psyco_generic_call(po, cimpl_iter_result,
                                  CfCommonNewRefPyObject | CfNoPython, "lv",
                                  (long)tp, r);

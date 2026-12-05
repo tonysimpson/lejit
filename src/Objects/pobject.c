@@ -1134,7 +1134,7 @@ enable_version_tag(PyTypeObject *tp)
 /* The guards and caches that attribute sites share, found by (type,
    name, ...) at compile time and from the C helpers their failures call.
    Each lives in a capsule that every owner whose code points at it holds
-   (psyco_owner_pin), and leaves its table when the last such owner dies:
+   (le_piece_pin), and leaves its table when the last such owner dies:
    the sites also hold the type, so its address isn't reused while the
    entry is found. Classes made per call or reloaded would otherwise leave
    theirs for good. */
@@ -1144,7 +1144,7 @@ shared_record(void *p, PyCapsule_Destructor d)
     PyObject *c = PyCapsule_New(p, NULL, d);
     if (c == NULL)
         OUT_OF_MEMORY();
-    psyco_owner_keep(c); /* the owner's is the only reference */
+    le_piece_keep(c); /* the owner's is the only reference */
     return c;
 }
 
@@ -1176,7 +1176,7 @@ dict_record(PyObject *dict, PyObject *key, size_t size, bool create,
     if (g != NULL) {
         c = PyLong_AsVoidPtr(g);
         if (create)
-            psyco_owner_pin(c);
+            le_piece_pin(c);
         return PyCapsule_GetPointer(c, NULL);
     }
     if (!create)
@@ -1252,7 +1252,7 @@ load_guard(PyTypeObject *tp, PyObject *name, PyObject *kind, bool create)
              i = (i + 1) & load_guards_mask)
             if (g->tp == tp && g->name == name && g->kind == kind) {
                 if (create)
-                    psyco_owner_pin(g->capsule);
+                    le_piece_pin(g->capsule);
                 return g;
             }
     if (!create)
@@ -1290,7 +1290,7 @@ load_guard(PyTypeObject *tp, PyObject *name, PyObject *kind, bool create)
          i = (i + 1) & load_guards_mask);
     load_guards[i] = g;
     load_guards_count++;
-    psyco_owner_keep(g->capsule); /* the owner's is the only reference */
+    le_piece_keep(g->capsule); /* the owner's is the only reference */
     return g;
 }
 
@@ -1365,7 +1365,7 @@ Psyco_TypeNameChanged(PsycoObject *po, PyTypeObject *tp)
     if (key == NULL || PyDict_SetItem(names, key, name) < 0)
         OUT_OF_MEMORY();
     Py_DECREF(key);
-    psyco_owner_pin((PyObject *)tp); /* the code reads it by its address */
+    le_piece_pin((PyObject *)tp); /* the code reads it by its address */
     vtp = vinfo_new(CompileTime_New((long)tp));
     vname = psyco_get_field(po, vtp, TYPE_tp_name);
     vinfo_decref(vtp, po);
@@ -1527,7 +1527,7 @@ Psyco_TemplateGuard(PsycoObject *po, PyTypeObject *tp, psyco_template_t *t)
         g->guard.flags = 0;
         g->guard.tag = 0;
     }
-    psyco_owner_pin((PyObject *)tp); /* the repair is passed its address */
+    le_piece_pin((PyObject *)tp); /* the repair is passed its address */
     cc = type_changed(po, tp, &g->guard);
     if (cc == CC_ERROR)
         return -1;
@@ -1676,7 +1676,7 @@ PsycoObject_SuperMethod(PsycoObject *po, vinfo_t *vclass, vinfo_t *self,
     if (!PyType_IsSubtype(tp, (PyTypeObject *)cls) || descr == NULL ||
         !PyFunction_Check(descr))
         return 0;
-    psyco_owner_pin(descr); /* the compiled code calls it */
+    le_piece_pin(descr); /* the compiled code calls it */
     *f = descr;
     return 1;
 }
@@ -1926,7 +1926,7 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
     if (descr == LOAD_GENERIC)
         goto generic;
     if (descr != NULL)
-        psyco_owner_pin(descr); /* held while the compiled code lives */
+        le_piece_pin(descr); /* held while the compiled code lives */
     if (descr != NULL && Py_TYPE(descr) == &PyProperty_Type) {
         /* a data descriptor: a call of the getter it had, a Python
            function, while it still has it (property.__init__ can change
@@ -2143,7 +2143,7 @@ class_getattr(PsycoObject *po, vinfo_t *vcls, vinfo_t *vname)
     }
     if (descr == LOAD_GENERIC)
         goto generic;
-    psyco_owner_pin(descr); /* held while the compiled code lives */
+    le_piece_pin(descr); /* held while the compiled code lives */
     dtp = Py_TYPE(descr);
     if (dtp->tp_flags & Py_TPFLAGS_HEAPTYPE) {
         cc = heap_descr_slot(po, descr, TYPE_tp_descr_get);
@@ -2737,7 +2737,7 @@ class_keys_have(PsycoObject *po, vinfo_t *o, PyObject *name)
         vinfo_t *vk = o->array->items[iINST_KEYS_AT];
         if (vk == NULL) {
             vinfo_t *vt = vinfo_new(CompileTime_New((long)tp));
-            psyco_owner_pin((PyObject *)tp);
+            le_piece_pin((PyObject *)tp);
             vk = psyco_get_field(po, vt, HEAPTYPE_ht_cached_keys);
             vinfo_decref(vt, po);
             if (vk == NULL)
@@ -2757,7 +2757,7 @@ class_keys_have(PsycoObject *po, vinfo_t *o, PyObject *name)
     vn = o->array->items[iINST_KEYS];
     if (vn == NULL) {
         vinfo_t *vk = vinfo_new(CompileTime_New((long)keys));
-        psyco_owner_pin((PyObject *)tp);
+        le_piece_pin((PyObject *)tp);
         vn = psyco_get_field(po, vk, KEYS_dk_nentries);
         vinfo_decref(vk, po);
         if (vn == NULL)
@@ -3020,7 +3020,7 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
         if (kind == SLOT_KIND(descr))
             /* held, so that its address names it while a guard of that
                kind can be repaired */
-            psyco_owner_pin(descr);
+            le_piece_pin(descr);
         /* the guard takes the state store_kind saw */
         store_guard_set(guard, tp);
     }
@@ -3243,7 +3243,7 @@ PsycoInstance_Address(PsycoObject *po, vinfo_t *v)
         return a;
     if (le_slots_ready()) {
         PyTypeObject *tp = instance_type(v);
-        psyco_owner_pin((PyObject *)tp);
+        le_piece_pin((PyObject *)tp);
         a = psyco_generic_call(po, le_slot_reserve,
                                CfReturnTypePtr | CfNoPython, "l", (long)tp);
         if (a == NULL)
@@ -3282,7 +3282,7 @@ compute_instance(PsycoObject *po, vinfo_t *v)
     vinfo_t *address = v->array->items[iINST_ADDRESS];
     vinfo_t *newobj;
     bool has_id = is_runtime(address->source);
-    psyco_owner_pin((PyObject *)tp);
+    le_piece_pin((PyObject *)tp);
     if (has_id) {
         /* the call takes the placeholder's reference; its id ints hold
            the address as a word */
@@ -3748,7 +3748,7 @@ instance_compact(PsycoObject *po, vinfo_t *v)
     }
     if (layout == NULL)
         OUT_OF_MEMORY();
-    psyco_owner_pin((PyObject *)tp);
+    le_piece_pin((PyObject *)tp);
     block =
         compact_make(po, layout, mask, fields, has_address ? address : NULL);
     array_delete(fields, po);

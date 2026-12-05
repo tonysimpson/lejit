@@ -147,9 +147,9 @@ EXTERNFN code_t *
 psyco_stub_enter(void *record, long value, long rax); /* dispatcher.c */
 /* dispatcher.c: a stub that calls 'fn' with a new closure of 'size' bytes;
    returns the closure and sets *stub to the code to jump to. The record
-   lives as long as the current owner (codemanager.h); one that holds
+   lives as long as the current piece (codemanager.h); one that holds
    something gets a release function (psyco_stub_set_release), called with
-   the closure when the owner dies, which must do nothing for what the stub
+   the closure when the piece dies, which must do nothing for what the stub
    has used up by then. psyco_new_stub_at writes the stub at *at instead of
    in the pool, and advances *at past it. */
 EXTERNFN void *
@@ -184,7 +184,7 @@ ipromotion_write_miss(code_t *code, int rg, void *record)
    do_promotion(fs, value) (31 bytes in all, 37 with no slot in reach).
    The value is always in a register here; the trampoline leaves RSI
    alone. The record holds the rt_promotion_t, whose head is ipromotion_s,
-   and lives as long as its owner: the site is entered again for every
+   and lives as long as its piece: the site is entered again for every
    value the cache doesn't hold. */
 PSY_INLINE void *
 ipromotion_finish(PsycoObject *po, vinfo_t *fix, void *do_promotion,

@@ -273,7 +273,7 @@ psyco_inline_exit(PsycoObject *po, int levels);
    keeps it elsewhere (a unification may move it, as any stack value) */
 EXTERNFN long
 psyco_ret_below(PsycoObject *po);
-/* give back the psyco_locals_maps indices of a dead owner's call sites */
+/* give back the psyco_locals_maps indices of a freed piece's call sites */
 EXTERNFN void
 psyco_release_notes(int *notes, int n);
 /* indices made, and free for reuse */

@@ -474,7 +474,7 @@ psyco_inline_enter(PsycoObject *po)
    frame (frames.c:pvisitframes); a direct call to compiled code needs no
    note. An inlined frame's slot holds its record. */
 /* every map a note names, by index: (index << 1) | 1 fits the 32-bit
-   immediate of one store. The map belongs to the owner of the code making
+   immediate of one store. The map belongs to the piece of the code making
    the call, which keeps the index and gives it back when it dies; only a
    frame running that code reads its notes, so no live note names a reused
    index. */
@@ -487,7 +487,7 @@ static long
 note_index(void)
 {
     long i;
-    le_owner_t *o = psyco_owner;
+    le_piece_t *o = le_current_piece;
     if (o != NULL && le_grow(&o->notes, &o->notescap, o->nnotes + 1, 8,
                              sizeof *o->notes) < 0)
         OUT_OF_MEMORY();
@@ -709,7 +709,7 @@ lm_value(PsycoObject *po, struct lm_build *b, vinfo_t *vi, const long *reg_pos,
         case CompileTime: {
             source_known_t *sk = CompileTime_Get(vi->source);
             if (sk->refcount1_flags & SkFlagPyObj)
-                psyco_owner_pin((PyObject *)sk->value);
+                le_piece_pin((PyObject *)sk->value);
             w[0] = LM_CONST;
             w[1] = sk->value;
             b->count += 2;
@@ -804,8 +804,8 @@ psyco_locals_map(PsycoObject *po, int lasti, const long *reg_pos, int level,
     for (i = n; i < stack_base + nstack; i++)
         lm_value(po, &b, locals[i], reg_pos, 0);
     extra_assert(b.count <= b.room);
-    map = psyco_owner_alloc(offsetof(struct locals_map_s, items) +
-                            b.count * sizeof(long));
+    map = le_piece_alloc(offsetof(struct locals_map_s, items) +
+                         b.count * sizeof(long));
     map->lasti = lasti;
     map->nvalues = n;
     map->func = func != NULL;

@@ -1471,7 +1471,7 @@ static void
 pin_constant(source_known_t *sk)
 {
     if ((sk->refcount1_flags & (SkFlagPyObj | SkFlagBorrowed)) == SkFlagPyObj)
-        psyco_owner_pin((PyObject *)sk->value);
+        le_piece_pin((PyObject *)sk->value);
 }
 
 /* the callee's owner holds every constant object it is given, and every
@@ -1506,7 +1506,7 @@ pin_unowned_object(vinfo_t *v)
     if (is_compiletime(v->source)) {
         source_known_t *sk = CompileTime_Get(v->source);
         if ((sk->refcount1_flags & SkFlagPyObj) == 0 && sk->value != 0)
-            psyco_owner_pin((PyObject *)sk->value);
+            le_piece_pin((PyObject *)sk->value);
     }
     else if (is_virtualtime(v->source)) {
         long mask = VirtualTime_Get(v->source)->pyobject_mask;
@@ -1527,27 +1527,32 @@ pin_local_constants(PsycoObject *po, PyCodeObject *co)
     for (i = le_code_nlocals(co); i--;) pin_unowned_object(LOC_LOCALS_PLUS[i]);
 }
 
-/* Compile a direct call's callee, as its own owner (codemanager.h). The
-   caller's code jumps into it, so the caller holds the callee's code
-   object, which holds the compiled code. Code for an argument that may die
-   soon (a class made per call) goes in a group of the callee's, which the
-   caller's code keeps while it lives. */
+/* Compile a direct call's callee, as a piece of its code object
+   (codemanager.h). The caller's code calls into it, an edge, and the
+   caller holds the callee's code object. Arguments that may die soon (a
+   class made per call) are the piece's promoted values, so that the
+   callee's code object doesn't keep them. */
 static CodeBufferObject *
 compile_callee(PsycoObject *mypo, PyCodeObject *co)
 {
     CodeBufferObject *codebuf;
-    le_owner_t *callee = psyco_code_owner(co);
-    psyco_assert(callee != NULL); /* made with the merge points */
-    psyco_owner_pin((PyObject *)co);
+    le_code_extra_t *x = le_code_extra_get(co);
+    psyco_assert(x != NULL); /* made with the merge points */
+    le_piece_pin((PyObject *)co);
     {
-        LE_OWNER_ENTER(callee);
-        psyco_owner_enter_groups(&mypo->vlocals);
+        LE_PIECE_ENTER(le_piece_begin(x, NULL));
+        le_edge_add(_le_prev_piece, le_current_piece, 0);
+        le_piece_add_keys(&mypo->vlocals);
         pin_constants(&mypo->vlocals);
         pin_local_constants(mypo, co);
         codebuf = psyco_compile_code(mypo, PsycoObject_Ready(mypo));
-        LE_OWNER_LEAVE();
+        /* an exact match: the code compiled before for this state */
+        if (codebuf->piece != le_current_piece) {
+            le_edge_drop(_le_prev_piece, le_current_piece, 0);
+            le_edge_add(_le_prev_piece, codebuf->piece, 0);
+        }
+        LE_PIECE_LEAVE();
     }
-    psyco_owner_depend(codebuf);
     return codebuf;
 }
 
@@ -2129,7 +2134,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     if (inlining) {
         /* inlining call: the inlined frame names the callee's code until
            this owner dies */
-        psyco_owner_pin((PyObject *)co);
+        le_piece_pin((PyObject *)co);
         /* its arguments may hold a virtual instance that a walk of the
            locals since (a binding's call) didn't reach */
         if (may_inline)
@@ -3945,7 +3950,7 @@ chain_paused(PsycoObject *po, vinfo_t *vts, vinfo_t *vobj, PyCodeObject *co,
     vw = psyco_get_field_offset(po, v, FMUT(DEF_ARRAY(long, 0)), 0);
     vinfo_decref(v, po);
     if (co != po->pr.co && !is_respawning(po))
-        psyco_owner_pin((PyObject *)co);
+        le_piece_pin((PyObject *)co);
     return runtime_NON_NULL_f(po, vw);
 #else
     return 0;
@@ -5183,7 +5188,7 @@ gen_inline_start(PsycoObject *po, vinfo_t *vgen)
     fncall_store_arguments(&fncall, v->array->items + TOTAL_LOC_INLINE);
     array_release(fncall.inputvinfos);
     /* the inlined frame names its code */
-    psyco_owner_pin((PyObject *)co);
+    le_piece_pin((PyObject *)co);
     PsycoInlineGen_FromPending(po, vgen, fncall.po_size);
     PycException_Raise(po, vinfo_new(VirtualTime_New(&EInline)), v);
     return -1;

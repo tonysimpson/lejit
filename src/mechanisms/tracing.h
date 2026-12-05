@@ -43,7 +43,7 @@ le_code_tools_on(PsycoObject *po, PyCodeObject *co)
     int on;
     /* the compiled code holds its own code; a callee's is held for it */
     if (co != po->pr.co && !is_respawning(po))
-        psyco_owner_pin((PyObject *)co);
+        le_piece_pin((PyObject *)co);
     vk = vinfo_new(CompileTime_New((long)&co->_co_monitoring));
     va = psyco_get_field_offset(po, vk, FMUT(DEF_ARRAY(long, 0)), 0);
     vinfo_decref(vk, po);
