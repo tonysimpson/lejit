@@ -230,8 +230,10 @@ PsycoCFunction_Call(PsycoObject *po, vinfo_t *func, vinfo_t *args,
 
         if (!psyco_knowntobe(kwargs, (long)NULL)) {
             keywords_meta_fn kwmeta = keywords_meta(ml->ml_meth);
-            vinfo_t *r =
-                kwmeta != NULL ? kwmeta(po, vself, args, kwargs) : NULL;
+            vinfo_t *r;
+            if (kwmeta != NULL)
+                po->pr.main_call = 0;
+            r = kwmeta != NULL ? kwmeta(po, vself, args, kwargs) : NULL;
             if (r != NULL || PycException_Occurred(po))
                 return r;
             r = call_keywords(po, ml, flags, vself, args, kwargs, func);
@@ -252,6 +254,10 @@ PsycoCFunction_Call(PsycoObject *po, vinfo_t *func, vinfo_t *args,
         }
 
         meta = Psyco_Lookup(ml->ml_meth);
+        /* LeJIT's own version of the function may make calls of its own:
+           none is the instruction's */
+        if (meta != NULL)
+            po->pr.main_call = 0;
         switch (flags) {
             case METH_O:
                 tuplesize = PsycoTuple_Load(args);

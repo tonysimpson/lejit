@@ -209,15 +209,12 @@ EXTERNVAR unsigned long le_marks;
 EXTERNFN int
 psyco_promotion_touch_frees(void *site);
 
-/* frames.c: calls 'mark' for every compiled frame running on any thread,
-   with its code object and those of the frames inlined in it, and where
-   its code goes on: the return address of the call it is in, or NULL
-   where that isn't known or 'where' is false; -1 if it can't tell which
-   frames run */
+/* frames.c: calls 'found' with where each compiled frame running on any
+   thread goes on, the return address of the call it is in, found by the
+   walk of the stack; 'found' returns -1 for an address that isn't code,
+   and so does this, as where the walk can't tell which frames run */
 EXTERNFN int
-psyco_frames_running(void (*mark)(PyCodeObject **cos, int ncos, code_t *at,
-                                  void *arg),
-                     void *arg, bool where);
+le_frames_running(int (*found)(code_t *at, void *arg), void *arg);
 /* dispatcher.c: the site forgets the code it compiled for 'key', if any */
 EXTERNFN void
 psyco_promotion_forget(void *site, long key);

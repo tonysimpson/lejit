@@ -13,8 +13,13 @@
    garbage") */
 static void
 le_records_track(le_code_extra_t *x);
+/* one more thing the scan can find dead: a record or a promoted value */
+static void
+scan_count_one(void);
 static void
 code_written_add(long n);
+static bool
+untraced_now(void);
 
 /*** Executable memory ***/
 
@@ -1290,6 +1295,7 @@ piece_add_key(le_piece_t *p, PyObject *key)
     Py_INCREF(key);
     piece_keep(p, key);
     p->keys[p->nkeys++] = key;
+    scan_count_one();
 }
 
 static le_piece_t *
@@ -1769,8 +1775,10 @@ psyco_record(le_addrmap_t *map, void *key)
 
 /* One way of freeing code: mark the pieces the roots reach through edges,
    and free the rest. The roots are the entry pieces of every code object
-   that is alive and warm, every piece a frame runs in (found_running), and
-   every piece of a code object a frame runs that can't be placed. So what
+   that is alive and warm, every piece a frame runs in (found_return), found
+   by the walk of every thread's stack, every piece a paused generator
+   goes on in (found_paused), and every piece of a code object a paused
+   generator runs that can't be placed. So what
    drops a root or an edge is all that differs between the ways code
    becomes garbage:
    - a code object dies: its pieces no other piece reaches go at once
@@ -1814,15 +1822,20 @@ psyco_record(le_addrmap_t *map, void *key)
    other collections and needs no import of gc. It is asked for too once
    the code written since the last run is at least the larger of the code
    live after it and CODE_WRITTEN_MIN, so that code stays under about twice
-   its live size and short programs never run it for memory. And it runs
-   at the start of a full collection by gc.collect(), so that
-   'del f; gc.collect()' frees what CPython would, if a record was counted
-   since the last scan: a gc.callbacks entry, listed only once the program
-   has imported gc (as any program calling gc.collect() has), and only
-   while there are such records. Importing gc for it would run importlib's
-   Python code, which LeJIT compiles, in every program. Records are counted
-   when a piece of theirs first holds a reference (le_piece_keep): one that
-   holds none can't keep anything alive. */
+   its live size and short programs never run it for memory. The scan
+   runs only if a record or a promoted value was counted since the last
+   one: a value held by garbage is found dead only after the collection
+   that frees that garbage, so is freed a collection later than CPython
+   would, and scanning at every collection would show that each time the
+   value is promoted again. And it all runs at the start of a full
+   collection by gc.collect(), so that 'del f; gc.collect()' frees what
+   CPython would, if a record or a value was counted since the last scan:
+   a gc.callbacks entry, listed only once the program has imported gc (as
+   any program calling gc.collect() has), and only while there are such
+   records. Importing gc for it would run importlib's Python code, which
+   LeJIT compiles, in every program. Records are counted when a piece of
+   theirs first holds a reference (le_piece_keep): one that holds none
+   can't keep anything alive. */
 #define COLD_MIN 4
 #define COLD_RELEASES_MAX 20
 #define CODE_WRITTEN_MIN (8L * 1024 * 1024)
@@ -1831,7 +1844,8 @@ psyco_record(le_addrmap_t *map, void *key)
 DEFINEVAR long le_stat_scans[2];
 #endif
 DEFINEVAR long le_records_counted = 0;
-static long records_since_scan = 0; /* records counted since the last scan */
+/* records and promoted values counted since the last scan */
+static long records_since_scan = 0;
 static PyObject *gc_callbacks = NULL, *scan_callback = NULL;
 static long code_written = 0;    /* bytes, since the last mark */
 static long code_live_after = 0; /* bytes, after the last mark */
@@ -1910,6 +1924,7 @@ static struct {
 static bool running_unknown;
 static le_addrmap_t running_codes; /* code object -> 1 */
 
+#if LE_GEN_SEGMENTS
 static void
 running_mark_all(PyCodeObject *co)
 {
@@ -1925,35 +1940,57 @@ running_mark_all(PyCodeObject *co)
     else
         amap_put(&running_codes, co, (void *)1);
 }
+#endif
 
-/* A compiled frame runs code of its code object, or of a frame inlined in
-   it: where it goes on, 'at' (a return address, or the place a paused
-   generator goes on), is in a piece, which only then is a root for it.
-   Where 'at' is not known, or not found, every piece of those code
-   objects is. Code found running is not cold. */
-static void
-found_running(PyCodeObject **cos, int ncos, code_t *at, void *unused)
+/* the pieces that hold 'at' and the byte before it (a call at the end of
+   an extent returns to the next one) are running, and their code objects
+   not cold; false if neither is a piece */
+static bool
+running_at(code_t *at)
 {
-    le_piece_t *before = NULL, *after = NULL;
+    le_piece_t *p[2];
+    bool any = false;
+    int k;
+    p[0] = pindex_find(at - 1);
+    p[1] = pindex_find(at);
+    for (k = 0; k < 2; k++)
+        if (p[k] != NULL) {
+            p[k]->running = 1;
+            if (p[k]->x != NULL)
+                LE_CODE_ENTERED(p[k]->x);
+            any = true;
+        }
+    return any;
+}
+
+/* A compiled frame on a thread's stack goes on at 'at', the return
+   address of the call it is in: the piece there is a root. One in no
+   piece is in code made with no compile running, which is never freed;
+   one in no code at all says the walk went wrong. */
+static int
+found_return(code_t *at, void *unused)
+{
+    return running_at(at) || in_regions(at) ? 0 : -1;
+}
+
+#if LE_GEN_SEGMENTS
+/* A paused generator goes on at 'at', in a piece, which only then is a
+   root for it; where 'at' is not known, or not found, every piece of
+   those code objects is. Code found paused is not cold. */
+static void
+found_paused(PyCodeObject **cos, int ncos, code_t *at, void *unused)
+{
     int k;
     for (k = 0; k < ncos; k++) {
         le_code_extra_t *x = le_code_extra_get(cos[k]);
         if (x != NULL)
-            LE_CODE_ENTERED(x);
+            x->cold = 0;
     }
-    if (at != NULL) {
-        before = pindex_find(at - 1);
-        after = pindex_find(at);
-    }
-    if (before != NULL || after != NULL) {
-        if (before != NULL)
-            before->running = 1;
-        if (after != NULL)
-            after->running = 1;
+    if (at != NULL && running_at(at))
         return;
-    }
     for (k = 0; k < ncos; k++) running_mark_all(cos[k]);
 }
+#endif
 
 /* every code object with a record and code is a node, so that one only
    garbage reaches is found to be garbage too */
@@ -2468,9 +2505,10 @@ mark(le_piece_t **stack, bool skip_cold)
     }
 }
 
-/* the scan, then the mark; 'full' at a full collection, which ages code */
+/* the scan if 'scan', then the mark; 'full' at a full collection, which
+   ages code */
 static void
-code_collect(bool full)
+code_collect(bool full, bool scan)
 {
     PyCodeObject **dead_co = NULL;
     le_code_extra_t **dead = NULL;
@@ -2479,6 +2517,9 @@ code_collect(bool full)
     PyObject **entries = NULL;
     le_code_extra_t *x;
     long i, n, nc = 0, ncold = 0, nall = 0;
+    /* its own allocations aren't the program's, as a compile's aren't */
+    bool own_untraced = !untraced_now();
+    le_untraced_begin();
     memset(&dropped, 0, sizeof(dropped));
     LE_STAT(le_stat_marks[0]++);
     le_marks++;
@@ -2491,17 +2532,19 @@ code_collect(bool full)
         nall++;
     }
     running_unknown = false;
-    if (pindex_build() < 0 ||
-        psyco_frames_running(found_running, NULL, true) < 0)
+    if (pindex_build() < 0 || le_frames_running(found_return, NULL) < 0)
         running_unknown = true;
 #if LE_GEN_SEGMENTS
-    le_gen_segs_paused(found_running, NULL);
+    le_gen_segs_paused(found_paused, NULL);
 #endif
     /* the scan */
-    n = scan_find(&dead_co, &cases, &nc);
-    scan_clear();
-    LE_STAT(le_stat_scans[0]++);
-    records_since_scan = 0;
+    n = 0;
+    if (scan) {
+        n = scan_find(&dead_co, &cases, &nc);
+        scan_clear();
+        LE_STAT(le_stat_scans[0]++);
+        records_since_scan = 0;
+    }
     if (n < 0) {
         PyMem_Free(dead_co);
         PyMem_Free(cases);
@@ -2606,6 +2649,8 @@ done:
     code_written = 0;
     le_collect_due = false;
     pins_sink = NULL;
+    if (own_untraced)
+        le_untraced_end();
     pins_drop(&dropped); /* last, since a dealloc may run any code */
 }
 
@@ -2624,7 +2669,7 @@ le_collect_now(void)
 {
     if (!collect_allowed())
         return false;
-    code_collect(false);
+    code_collect(false, true);
     return true;
 }
 #endif
@@ -2638,7 +2683,7 @@ collect_pending(void *arg)
     if (!collect_allowed())
         return 0;
     PyErr_Fetch(&t, &v, &tb);
-    code_collect(full);
+    code_collect(full, records_since_scan > 0);
     PyErr_Restore(t, v, tb);
     return 0;
 }
@@ -2682,7 +2727,7 @@ le_collect_due_run(void)
     if (!collect_allowed())
         return;
     PyErr_Fetch(&t, &v, &tb);
-    code_collect(false);
+    code_collect(false, records_since_scan > 0);
     PyErr_Restore(t, v, tb);
 }
 
@@ -2733,7 +2778,7 @@ collect_gc_callback(PyObject *self, PyObject *args)
                                  : NULL;
         if (records_since_scan > 0 && gen != NULL && PyLong_Check(gen) &&
             PyLong_AsLong(gen) == 2 && collect_allowed()) {
-            code_collect(true);
+            code_collect(true, true);
             collected_in_gc = true;
         }
         Py_RETURN_NONE;
@@ -2785,6 +2830,12 @@ le_records_track(le_code_extra_t *x)
         return;
     x->counted = 1;
     le_records_counted++;
+    scan_count_one();
+}
+
+static void
+scan_count_one(void)
+{
     records_since_scan++;
     if (scan_callback == NULL || !scan_listed_last())
         scan_callback_list();
@@ -3110,6 +3161,12 @@ typedef struct {
 static untraced_domain_t untraced_domains[3] = {
     {PYMEM_DOMAIN_RAW}, {PYMEM_DOMAIN_MEM}, {PYMEM_DOMAIN_OBJ}};
 static bool have_under = false, untraced = false;
+
+static bool
+untraced_now(void)
+{
+    return untraced;
+}
 
 /* tracemalloc's domain for PyMem and PyObject blocks */
 #define LE_TRACEMALLOC_DOMAIN 0

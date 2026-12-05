@@ -14,11 +14,13 @@
 #include "codegen.h"
 #include <iencoding.h>
 #include "Python/frames.h"
+#include "returns.h"
 #include "Python/pycompiler.h"
 #include "codemanager.h"
 #include "pycodegen.h"
 #include "Objects/plistobject.h"
 #include "Objects/pobject.h"
+#include "Objects/pfuncobject.h"
 #include "initialize.h"
 #include "realsites.h"
 
@@ -51,13 +53,13 @@ psyco_emit_header(PsycoObject *po, int nframelocal)
 
 DEFINEFN
 code_t *
-psyco_finish_return(PsycoObject *po, Source retval)
+psyco_finish_return(PsycoObject *po, Source retval, int context)
 {
     code_t *code;
     int nframelocal = LOC_CONTINUATION->array->count;
     int retpos = getstack(LOC_CONTINUATION->source);
     extra_assert(retpos != RunTime_StackNone);
-    function_return(po, retval, nframelocal, retpos);
+    function_return(po, retval, nframelocal, retpos, context);
     code = po->code;
     PsycoObject_Delete(po);
     return code;
@@ -205,6 +207,19 @@ psyco_vsource_is_promotion(VirtualTimeSource source)
     8 /* as the psyco_generic_call macro (codegen.h) \
        */
 
+/* a virtual argument made real: the calls that makes are not the
+   instruction's own (psyco_resume_mark) */
+static bool
+compute_arg(vinfo_t *vi, PsycoObject *po)
+{
+    char main_call = po->pr.main_call;
+    bool ok;
+    po->pr.main_call = 0;
+    ok = compute_vinfo(vi, po);
+    po->pr.main_call = main_call;
+    return ok;
+}
+
 DEFINEFN
 static vinfo_t *
 generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
@@ -255,7 +270,7 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
                 break;
             case 'd':
                 vi = (vinfo_t *)arg;
-                if (!compute_vinfo(vi, po))
+                if (!compute_arg(vi, po))
                     return NULL;
                 if (!is_compiletime(vi->source)) {
                     flags &= ~CfPure;
@@ -269,7 +284,7 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
             case 'v':
                 /* Compute all values first */
                 vi = (vinfo_t *)arg;
-                if (!compute_vinfo(vi, po))
+                if (!compute_arg(vi, po))
                     return NULL;
                 if (!is_compiletime(vi->source)) {
                     flags &= ~CfPure;
@@ -525,17 +540,214 @@ psyco_release_notes(int *notes, int n)
     }
 }
 
-/* the map of the C call about to be emitted, at 'lasti', stored in the
-   frame's slot where 'store' */
+/* while a C call's map is made: whether the call can run Python, so
+   that a frame walk reads its values, each from a stack slot: one in a
+   callee-saved register is stored first. Else a walk can only come from a
+   collection, which needs the objects the frame holds as far as they are
+   known: such a value is not given. */
+static bool lm_spills;
+
+/* a frame the hand-off can give ceval: not a generator's body, which
+   runs on the generator's frame or segment, nor one with a generator
+   compiled into its loop, which only compiled code can make real */
+DEFINEFN bool
+psyco_resumable(PsycoObject *po)
+{
+    vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
+    int i, nstack = po->pr.stack_level;
+    if ((po->pr.co->co_flags & LE_BODY_FLAGS) || !psyco_can_go_interpreted(po))
+        return false;
+    for (i = 0; i < nstack; i++)
+        if (stack_a[i] != NULL &&
+            (PsycoInlineGen_Check(stack_a[i]) ||
+             PsycoGenexpr_Check(stack_a[i]) || PsycoVgen_Check(stack_a[i]) ||
+             PsycoGenBlock_Check(stack_a[i])))
+            return false;
+    return true;
+}
+
+/* the frame's blocks into 'map', for ceval to go on with */
 static void
-psyco_note_call_site(PsycoObject *po, int lasti, bool store)
+resume_blocks(PsycoObject *po, struct locals_map_s *map)
+{
+#if !LE_HAS_EXCEPTION_TABLE
+    int i;
+    map->nblocks = po->pr.iblock;
+    if (map->nblocks == 0)
+        return;
+    map->blocks = le_piece_alloc(3 * map->nblocks * sizeof(int));
+    for (i = 0; i < map->nblocks; i++) {
+        map->blocks[3 * i] = po->pr.blockstack[i].b_type;
+        map->blocks[3 * i + 1] = po->pr.blockstack[i].b_handler;
+        map->blocks[3 * i + 2] = po->pr.blockstack[i].b_level;
+    }
+#else
+    (void)po;
+    (void)map;
+#endif
+}
+
+struct owned_walk {
+    vinfo_t **seen;
+    int n, size;
+    long *words;
+    int nwords, wsize;
+};
+
+/* adds the references the frame owns in 'vi' and its fields to 'w';
+   false if one isn't on the stack, or is a compact block's */
+static bool
+owned_walk(struct owned_walk *w, vinfo_t *vi)
+{
+    int i;
+    if (vi == NULL)
+        return true;
+    for (i = 0; i < w->n; i++)
+        if (w->seen[i] == vi)
+            return true;
+    if (le_grow(&w->seen, &w->size, w->n + 1, 32, sizeof *w->seen) < 0)
+        return false;
+    w->seen[w->n++] = vi;
+    if (is_virtualtime(vi->source) &&
+        VirtualTime_Get(vi->source) == &psyco_compact_instance)
+        return false;
+    if (is_runtime(vi->source) && has_rtref(vi->source)) {
+        long pos = getstack(vi->source);
+        if (pos == RUNTIME_STACK_NONE ||
+            le_grow(&w->words, &w->wsize, w->nwords + 1, 32,
+                    sizeof *w->words) < 0)
+            return false;
+        w->words[w->nwords++] = LM_WORD(LM_STACK, pos) | LM_OWNED;
+    }
+    if (vi->array != NULL)
+        for (i = 0; i < vi->array->count; i++)
+            if (!owned_walk(w, vi->array->items[i]))
+                return false;
+    return true;
+}
+
+/* every reference the frame being compiled owns, into 'map'; false if
+   one can't be found from the map */
+static bool
+resume_owned(PsycoObject *po, struct locals_map_s *map)
+{
+    struct owned_walk w = {NULL, 0, 0, NULL, 0, 0};
+    int i;
+    bool ok = true;
+    for (i = 0; i < po->vlocals.count && ok; i++)
+        ok = owned_walk(&w, po->vlocals.items[i]);
+    if (ok && w.nwords > 0) {
+        map->owned = le_piece_alloc(w.nwords * sizeof(long));
+        memcpy(map->owned, w.words, w.nwords * sizeof(long));
+        map->nowned = w.nwords;
+    }
+    PyMem_Free(w.seen);
+    PyMem_Free(w.words);
+    return ok;
+}
+
+/* whether the map's words from '*p' give 'vi', as far as ceval needs */
+static bool
+lm_gives(long **p, vinfo_t *vi)
+{
+    long w = *(*p)++;
+    int i, n;
+    bool ok = true;
+    switch (LM_KIND(w)) {
+        case LM_STACK:
+            return true;
+        case LM_CONST:
+            (*p)++;
+            return true;
+        case LM_VIRTUAL:
+            (*p)++;
+            n = (int)(w >> LM_SHIFT);
+            for (i = 0; i < n; i++)
+                if (!lm_gives(p, vi != NULL && vi->array != NULL &&
+                                         i < vi->array->count
+                                     ? vi->array->items[i]
+                                     : NULL))
+                    ok = false;
+            return ok;
+        default:
+            return vi == NULL || vi->refcount == 0;
+    }
+}
+
+/* whether 'map', of level 0, gives every local and the first 'kept'
+   stack items that the frame has */
+static bool
+lm_gives_all(PsycoObject *po, struct locals_map_s *map, int kept)
+{
+    vinfo_t **locals = po->vlocals.items + INDEX_LOC_LOCALS_PLUS;
+    int count = po->vlocals.count - INDEX_LOC_LOCALS_PLUS;
+    int stack_base = count - po->pr.co->co_stacksize;
+    long *p = map->items;
+    int i, n = (int)map->nvalues;
+    if (stack_base < n)
+        stack_base = n;
+    for (i = 0; i < n; i++)
+        if (!lm_gives(&p, locals[i]))
+            return false;
+    if (map->func)
+        lm_gives(&p, NULL);
+    for (i = n; i < stack_base; i++) lm_gives(&p, locals[i]);
+    for (i = 0; i < kept; i++)
+        if (locals[stack_base + i] == NULL ||
+            !lm_gives(&p, locals[stack_base + i]))
+            return false;
+    return true;
+}
+
+DEFINEFN void
+psyco_resume_mark(PsycoObject *po, struct locals_map_s *map)
+{
+    if (po->pr.breaker_at) {
+        if (po->pr.inline_depth == 0 && psyco_resumable(po)) {
+            if (!lm_gives_all(po, map, map->nstack) || !resume_owned(po, map))
+                return;
+            map->resume = LM_RESUME_BEFORE;
+            map->resume_at = po->pr.breaker_at - 1;
+            map->resume_kept = map->nstack;
+            resume_blocks(po, map);
+        }
+        return;
+    }
+    if (po->pr.main_call != po->pr.inline_depth + 1)
+        return;
+    po->pr.main_call = 0;
+    if (po->pr.inline_depth == 0 && po->pr.main_call_kept >= 0 &&
+        po->pr.main_call_kept <= map->nstack && psyco_resumable(po) &&
+        lm_gives_all(po, map, po->pr.main_call_kept) &&
+        resume_owned(po, map)) {
+        po->pr.resume_marked = 1;
+        map->resume = LM_RESUME_AFTER;
+        map->resume_kept = po->pr.main_call_kept;
+        map->resume_at =
+            psyco_call_lasti(po->pr.co, po->pr.next_instr & ~NEXT_INSTR_POP);
+        resume_blocks(po, map);
+    }
+}
+
+/* the map of the C call about to be emitted, at 'lasti'; where 'store',
+   the word the frame's slot is to hold for it, which the caller stores,
+   else 0. reg_pos as psyco_locals_map's. Nothing is emitted. */
+static long
+note_call_site(PsycoObject *po, int lasti, bool store, const long *reg_pos)
 {
     struct locals_map_s *map;
     long i;
     if (lasti < 0)
-        return;
-    map = psyco_locals_map(po, lasti, NULL, 0, NULL);
+        return 0;
+    lm_spills = store;
+    map = psyco_locals_map(po, lasti, reg_pos, 0, NULL);
     po->pr.pending_map = map;
+    if (store) {
+        psyco_resume_mark(po, map);
+        /* a later call is the instruction's last */
+        if (map->resume == LM_RESUME_NONE)
+            po->pr.resume_marked = 0;
+    }
     if (po->pr.inline_depth) {
         /* a record of the inlined frames, here with the innermost's
            place, each one's locals and the machine frame's, read as a
@@ -543,25 +755,30 @@ psyco_note_call_site(PsycoObject *po, int lasti, bool store)
         stack_frame_info_t *rec = psyco_finfo(NULL, po);
         rec->own_lasti = lasti;
         rec->back_locals = map;
-        psyco_inlined_maps(po, rec, lasti, NULL);
+        psyco_inlined_maps(po, rec, lasti, reg_pos);
         map->inlined = rec;
-        psyco_call_record_new(po, map, rec);
-        if (store) {
-            BEGIN_CODE
-            ABOUT_TO_CALL_SUBFUNCTION((long)rec);
-            END_CODE
-            return;
-        }
+        psyco_call_record_new(po, map, rec, false);
+        if (store)
+            return (long)rec;
     }
     else {
         map->ret_below = psyco_ret_below(po);
-        psyco_call_record_new(po, map, NULL);
+        psyco_call_record_new(po, map, NULL, false);
     }
     i = note_index();
     psyco_locals_maps[i] = map;
-    if (store) {
+    return store ? (i << 1) | 1 : 0;
+}
+
+/* the map of the C call about to be emitted, at 'lasti', stored in the
+   frame's slot where 'store' */
+static void
+psyco_note_call_site(PsycoObject *po, int lasti, bool store)
+{
+    long word = note_call_site(po, lasti, store, NULL);
+    if (word != 0) {
         BEGIN_CODE
-        SAVE_IMMED_TO_EBP_BASE((i << 1) | 1, INITIAL_STACK_DEPTH);
+        SAVE_IMMED_TO_EBP_BASE(word, INITIAL_STACK_DEPTH);
         END_CODE
     }
 }
@@ -571,19 +788,56 @@ struct locals_map_s *
 psyco_note_at(code_t *ip)
 {
     le_call_record_t *r = psyco_call_record_at(ip);
-    return r != NULL && r->locals->retaddr == ip ? r->locals : NULL;
+    return r != NULL && r->locals != NULL && r->locals->retaddr == ip
+               ? r->locals
+               : NULL;
+}
+
+/* whether the map being built leaves compact values out (psyco_note_free) */
+static bool lm_no_blocks = false;
+
+DEFINEFN
+long
+psyco_note_free(PsycoObject *po, const long *reg_pos)
+{
+    long word;
+    char main_call;
+    if (po->pr.return_tagged)
+        return 0;
+    /* a reader would make a compact value real, and one made real lets
+       go of what it links to: what the frame borrows from it would be
+       freed under the frame, which owns nothing more at a free */
+    lm_no_blocks = PsycoCompact_AnyBorrowed(po);
+    /* a free's call is no instruction's own */
+    main_call = po->pr.main_call;
+    po->pr.main_call = 0;
+    word =
+        note_call_site(po,
+                       po->pr.call_site ? po->pr.call_site - 1
+                                        : po->pr.next_instr & ~NEXT_INSTR_POP,
+                       true, reg_pos);
+    lm_no_blocks = false;
+    po->pr.main_call = main_call;
+    return word;
 }
 
 DEFINEFN
 void
 psyco_call_record_new(PsycoObject *po, struct locals_map_s *locals,
-                      stack_frame_info_t *inlined)
+                      stack_frame_info_t *inlined, bool slots)
 {
     le_call_record_t *r;
+    size_t size = sizeof *r + (slots ? sizeof(le_return_slots_t) : 0);
     po->call_record = NULL;
     if (is_respawning(po))
         return;
-    r = psyco_code_record(po->code, &po->codelimit, sizeof *r);
+    r = psyco_code_record(po->code, &po->codelimit, size);
+    if (r == NULL && slots) {
+        /* a callee's return finds its slots here: a new extent has room */
+        psyco_code_continue(&po->code, &po->codelimit);
+        r = psyco_code_record(po->code, &po->codelimit, size);
+        psyco_assert(r != NULL);
+    }
     if (r == NULL)
         return;
     r->co = psyco_level_code(po, 0);
@@ -638,9 +892,12 @@ static void
 lm_value(PsycoObject *po, struct lm_build *b, vinfo_t *vi, const long *reg_pos,
          int level);
 
-/* the position of run-time 'vi', held only in caller-saved register
-   'rg', where it is stored now: the call will move it (RAX, from a call
-   just made) */
+static __attribute__((noinline)) long
+lm_spill(PsycoObject *po, vinfo_t *vi, reg_t rg);
+
+/* the position of run-time 'vi', held only in register 'rg', where it is
+   stored now: a caller-saved one the call will move (RAX, from a call
+   just made), or a callee-saved one (lm_spills) */
 static __attribute__((noinline)) long
 lm_spill(PsycoObject *po, vinfo_t *vi, reg_t rg)
 {
@@ -669,7 +926,8 @@ lm_virtual(PsycoObject *po, struct lm_build *b, vinfo_t *vi,
         lm_value(po, b, psyco_frame_words_frame(po), reg_pos, level + 1);
         return;
     }
-    if (sv->direct_compute_fn == NULL || level > 3) {
+    if (sv->direct_compute_fn == NULL || level > 3 ||
+        (lm_no_blocks && sv == &psyco_compact_instance)) {
         w[0] = LM_NONE;
         b->count++;
         return;
@@ -687,7 +945,9 @@ lm_value(PsycoObject *po, struct lm_build *b, vinfo_t *vi, const long *reg_pos,
          int level)
 {
     long *w = b->items + b->count;
-    if (vi == NULL) {
+    /* none, or one being released, which a free it runs may find still
+       in the frame */
+    if (vi == NULL || vi->refcount == 0) {
         w[0] = LM_NONE;
         b->count++;
         return;
@@ -697,8 +957,10 @@ lm_value(PsycoObject *po, struct lm_build *b, vinfo_t *vi, const long *reg_pos,
             long pos = getstack(vi->source);
             if (pos == RUNTIME_STACK_NONE) {
                 reg_t rg = getreg(vi->source);
-                /* a call stores XMM values first (psyco_xmm_store) */
-                extra_assert(rg == REG_NONE || !REG_IS_XMM(rg));
+                /* a call stores XMM values first (psyco_xmm_store),
+                   or gives where it saved them */
+                extra_assert(rg == REG_NONE || !REG_IS_XMM(rg) ||
+                             reg_pos != NULL);
                 if (rg == REG_NONE) {
                     w[0] = LM_NONE;
                     b->count++;
@@ -712,10 +974,8 @@ lm_value(PsycoObject *po, struct lm_build *b, vinfo_t *vi, const long *reg_pos,
                         return;
                     }
                 }
-                else if (callee_saved_reg_table[rg]) {
-                    /* the C callee keeps it: frames.c finds where */
-                    w[0] = LM_WORD(LM_REG, rg) |
-                           (has_rtref(vi->source) ? LM_OWNED : 0);
+                else if (callee_saved_reg_table[rg] && !lm_spills) {
+                    w[0] = LM_NONE;
                     b->count++;
                     return;
                 }
@@ -774,7 +1034,8 @@ inlined_func_vinfo(PsycoObject *po, int level)
     return parent[f >> 1];
 }
 
-/* whether run-time 'vi' can be mapped without emitting anything */
+/* whether run-time 'vi' can be mapped without emitting anything but a
+   spill (lm_spills) */
 static bool
 lm_func_found(vinfo_t *vi, const long *reg_pos)
 {
@@ -787,7 +1048,7 @@ lm_func_found(vinfo_t *vi, const long *reg_pos)
     if (rg == REG_NONE || REG_IS_XMM(rg))
         return false;
     return reg_pos != NULL ? reg_pos[rg] != RUNTIME_STACK_NONE
-                           : callee_saved_reg_table[rg];
+                           : callee_saved_reg_table[rg] && lm_spills;
 }
 
 DEFINEFN
@@ -833,6 +1094,12 @@ psyco_locals_map(PsycoObject *po, int lasti, const long *reg_pos, int level,
     map->nextra = nextra;
     map->nstack = nstack;
     map->inlined = NULL;
+    map->resume = LM_RESUME_NONE;
+    map->resume_kept = map->resume_at = 0;
+    map->nblocks = 0;
+    map->blocks = NULL;
+    map->nowned = 0;
+    map->owned = NULL;
     /* the stack top after the pushes, which positions are read down from */
     map->below = po->stack_depth - INITIAL_STACK_DEPTH;
     map->word = -1;

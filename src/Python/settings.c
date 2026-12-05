@@ -1,5 +1,7 @@
 /*
- * The settings compiled calls depend on (settings.h).
+ * The settings compiled calls depend on (settings.h), and the recursion
+ * limit, which moves each thread's depth_low (mechanisms/recursion.h:
+ * le_depth_limit_seen).
  *
  * Every way a setting is turned on is replaced at its C entry
  * (x64/ipatch.h), with a function that runs the original and then
@@ -21,11 +23,36 @@
 #include "../dispatcher.h"
 #include "frames.h"
 #include "../mechanisms/tracing.h"
+#include "../mechanisms/recursion.h"
 #include "../x64/ipatch.h"
 #include "../initialize.h"
 #include <dlfcn.h>
 
 DEFINEVAR uint64_t le_settings_version = 1;
+
+/* whether a tool that sees running frames is on for thread 'ts':
+   tracing, profiling or sys.monitoring, whose events only ceval gives a
+   compiled frame already running */
+static bool
+tools_on(PyThreadState *ts)
+{
+#if LE_HAS_MONITORING
+    return le_monitoring_on(ts);
+#else
+    return ts->c_tracefunc != NULL || ts->c_profilefunc != NULL;
+#endif
+}
+
+/* the compiled frames running in thread 't' go on in ceval, as each
+   call they wait in returns, if a tool is on for it: they would
+   otherwise run on unseen, not all of them reaching a call that asks */
+static void
+hand_off_if_tools_on(le_thread_state *t)
+{
+    t->handoff_seen = le_settings_version;
+    if (t->tstate != NULL && tools_on(t->tstate))
+        le_hand_off_thread(t);
+}
 
 DEFINEFN void
 le_settings_changed(void)
@@ -34,8 +61,23 @@ le_settings_changed(void)
     le_settings_version++;
     le_thread_state_get()->c_stack_soft_limit = UINTPTR_MAX;
     for (ts = le_thread_state_next(NULL); ts != NULL;
-         ts = le_thread_state_next(ts))
+         ts = le_thread_state_next(ts)) {
         ts->c_stack_soft_limit = UINTPTR_MAX;
+        hand_off_if_tools_on(ts);
+    }
+}
+
+DEFINEFN int
+le_eval_breaker_run(void)
+{
+    le_thread_state *ts = le_thread_state_get();
+    int r = le_eval_breaker_handler();
+    /* another thread can change a setting only while this one waits
+       for the GIL, or the world is stopped, which happen here */
+    if (r == 0 && ts->handoff_seen != le_settings_version &&
+        ts->tstate == PyThreadState_GET())
+        hand_off_if_tools_on(ts);
+    return r;
 }
 
 /* Whether compiled code may call compiled code directly in thread 'ts',
@@ -76,13 +118,22 @@ le_call_guard(void)
     bool changed = ts->settings_seen != le_settings_version;
     PyThreadState *tstate = PyThreadState_GET();
     ts->settings_seen = le_settings_version;
+    le_depth_limit_seen(tstate);
     /* a thread not listed under its state is one no setter reaches */
     if (ts->tstate != tstate || !settings_quiet(tstate)) {
         ts->c_stack_soft_limit = UINTPTR_MAX;
         return 1;
     }
-    ts->c_stack_soft_limit = ts->c_stack_low;
-    return changed || (uintptr_t)__builtin_frame_address(0) < ts->c_stack_low;
+    /* a call that found the threshold where it is now was below it */
+    if (ts->c_stack_soft_limit != UINTPTR_MAX)
+        return 1;
+    ts->c_stack_soft_limit = le_thread_threshold(ts);
+    /* this frame is below the caller's, which compared its stack pointer
+       less up to LE_INLINE_DEPTH levels (x64/iencoding.c:
+       psyco_call_threshold) */
+    return changed ||
+           (uintptr_t)__builtin_frame_address(0) <
+               ts->c_stack_soft_limit + LE_INLINE_DEPTH * LE_LEVEL_STACK;
 }
 
 /***************************************************************/
@@ -192,6 +243,7 @@ le_settings_init(void)
         "_PyEval_SetCoroutineOriginTrackingDepth",
         "_PyEval_SetCoroutineWrapper",
         "_PyInterpreterState_SetEvalFrameFunc",
+        "Py_SetRecursionLimit",
         NULL};
     static const char *const sys_setters[] = {
         "settrace",
@@ -200,6 +252,7 @@ le_settings_init(void)
         "_setprofileallthreads",
         "set_coroutine_origin_tracking_depth",
         "set_coroutine_wrapper",
+        "setrecursionlimit",
         NULL};
     const char *const *name;
     PyObject *sys, *monitoring;

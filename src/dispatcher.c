@@ -42,6 +42,8 @@
  * the static result in psyco_compatible).
  */
 #include "dispatcher.h"
+#include "returns.h"
+#include "Python/frames.h"
 #include "Objects/pobject.h"
 #include "Objects/pboolobject.h"
 #include "Objects/pfloatobject.h"
@@ -1112,20 +1114,16 @@ respawn_check(respawn_t *rs, PsycoObject *po)
 }
 #endif
 
-/* RAX as compiled code left it at the stub that is entering the compiler:
-   after a call, 0 or a virtual return's pattern (psyco_call_psyco). Read
-   at once, before anything can run that may enter another stub. */
-static long psyco_stub_rax;
-
 static code_t *
-do_respawn_body(respawn_t *rs, long rax);
-/* a stub function: 'value' (RSI) is used only by promotions */
+respawn_compile(respawn_t *rs, long respawn_value);
+/* Compiles the branch the respawn 'rs' stands for, starting at its point
+   with 'respawn_value' there (a return context at a call, returns.h; -1
+   elsewhere), and returns it, moved */
 static code_t *
-do_respawn(respawn_t *rs, long value)
+respawn_guarded(respawn_t *rs, long respawn_value)
 {
     code_t *r;
     le_compile_guard_t g;
-    long rax = psyco_stub_rax;
 #if LE_CODESTATS
     long t0 = le_now_ns();
     psyco_cs_load_respawn = false;
@@ -1134,7 +1132,12 @@ do_respawn(respawn_t *rs, long value)
     psyco_guard_push(&g);
     if (sigsetjmp(g.env, 0) != 0)
         psyco_guard_retry(&g); /* the replay starts from the snapshot again */
-    r = do_respawn_body(rs, rax);
+    r = respawn_compile(rs, respawn_value);
+    if (rs->write_jmp != NULL) {
+        /* fix the jump to point to the new code */
+        le_touch_add((code_t *)rs->write_jmp);
+        change_cond_jump_target(rs->write_jmp, r);
+    }
     psyco_guard_pop(&g);
     LE_COMPILE_END(LE_ENTER_RESPAWN);
     r = psyco_code_moved(r);
@@ -1147,8 +1150,15 @@ do_respawn(respawn_t *rs, long value)
     return r;
 }
 
+/* a stub function: 'value' (RSI) is used only by promotions */
 static code_t *
-do_respawn_body(respawn_t *rs, long rax)
+do_respawn(respawn_t *rs, long value)
+{
+    return respawn_guarded(rs, -1);
+}
+
+static code_t *
+respawn_compile(respawn_t *rs, long respawn_value)
 {
     /* called when entering a not-compiled branch requiring a respawn */
     code_t *code;
@@ -1186,8 +1196,7 @@ do_respawn_body(respawn_t *rs, long rax)
     codebuf->snapshot.fz_stuff.respawning = rs;
     codebuf->snapshot.fz_respawned_cnt = rs->respawn_cnt;
     codebuf->snapshot.fz_respawned_from = firstcodebuf;
-    codebuf->snapshot.fz_respawn_value =
-        rax >= 0 && rax < LE_VRET_LIMIT ? rax : -1;
+    codebuf->snapshot.fz_respawn_value = (short)respawn_value;
     po->code = insn_code_label(codebuf->codestart);
     /* respawn by restarting the Python compiler at the beginning of the
        instruction where it left. It will probably re-emit a few machine
@@ -1206,10 +1215,6 @@ do_respawn_body(respawn_t *rs, long rax)
 #endif
     /* make sure detect_respawn() succeeded */
     psyco_assert(codebuf->snapshot.fz_respawned_from == rs->respawn_from);
-
-    /* fix the jump to point to 'codebuf->codestart' */
-    le_touch_add((code_t *)rs->write_jmp);
-    change_cond_jump_target(rs->write_jmp, (code_t *)codebuf->codestart);
 
     /* the stub and its record stay until its piece is freed: the stub is
        entered again as the jump's touch stub, and compiles again once
@@ -1351,14 +1356,13 @@ typedef struct {
    under SysV the extra argument is harmless. A stub standing in for its
    jump as a touch stub (codemanager.h) only patches it back. */
 DEFINEFN code_t *
-psyco_stub_enter(void *record, long value, long rax)
+psyco_stub_enter(void *record, long value)
 {
     stub_record_t *r = (stub_record_t *)record;
     code_t *result;
     if (r->fn != (void *)do_promotion &&
         (result = le_touch_enter(r->piece, r)) != NULL)
         return result;
-    psyco_stub_rax = rax;
     {
         LE_STUB_ENTER(r->piece, r);
         LE_PIECE_ENTER(r->piece == NULL || r->fn == (void *)do_promotion
@@ -1576,7 +1580,7 @@ piece_buf_index(le_piece_t *o, CodeBufferObject *b)
 }
 
 DEFINEFN code_t *
-psyco_respawn_enter(code_t *record, long rax)
+psyco_respawn_enter(code_t *record)
 {
     pooled_respawn_t r;
     le_piece_t *o;
@@ -1592,7 +1596,6 @@ psyco_respawn_enter(code_t *record, long rax)
 #if ALL_CHECKS
     rs.check = *r.check;
 #endif
-    psyco_stub_rax = rax;
     {
         LE_STUB_ENTER(o, record);
         LE_PIECE_ENTER(le_piece_begin(o->x, o));
@@ -1640,7 +1643,8 @@ psyco_prepare_respawn_ex(PsycoObject *po, condition_code_t jmpcondition,
         code_t *stub, *record = NULL;
         void *write_jmp;
 
-        extra_assert((int)jmpcondition < CC_TOTAL);
+        extra_assert((int)jmpcondition < CC_TOTAL ||
+                     jmpcondition == CC_ALWAYS_TRUE);
         extra_assert(po->respawn_proxy != NULL);
 
         if (fn == &do_respawn && extrasize == 0)
@@ -1714,6 +1718,150 @@ psyco_prepare_respawn(PsycoObject *po, condition_code_t jmpcondition)
     }
     psyco_prepare_respawn_ex(po, jmpcondition, &do_respawn, 0);
     return false;
+}
+
+DEFINEFN void
+psyco_respawn_jump(PsycoObject *po)
+{
+    psyco_prepare_respawn_ex(po, CC_ALWAYS_TRUE, &do_respawn, 0);
+    /* a byte after the jump keeps its end inside the block, where moving
+       the block finds it */
+    BEGIN_CODE
+    *code++ = 0xCC; /* INT 3 */
+    END_CODE
+}
+
+/*****************************************************************/
+/***   Return slots (returns.h)                                ***/
+
+DEFINEFN void
+psyco_return_slots_init(PsycoObject *po, le_return_slots_t *slots,
+                        le_returns_t *returns, long landing_base)
+{
+    int k;
+    for (k = 0; k < LE_RETURN_SLOTS; k++)
+        slots->slot[k] = le_return_slot_stubs[k];
+    slots->callee = returns;
+    slots->piece = le_current_piece;
+    slots->respawn_from = po->respawn_proxy;
+    slots->respawn_cnt = po->respawn_cnt;
+    slots->versions = 1; /* context 0's, now or once its stub is reached */
+    slots->merged = NULL;
+    slots->merged_piece = NULL;
+    slots->landing_base = landing_base;
+#if ALL_CHECKS
+    slots->check = le_piece_alloc(sizeof(struct respawn_check_s));
+    respawn_check_fill(slots->check, po, true);
+#endif
+}
+
+/* A new piece for code a slot of 'slots' goes to, current until
+   LE_PIECE_LEAVE: begun from the piece holding the call, whose record
+   then reaches it (le_piece_begin's edge) */
+#define SLOT_PIECE_ENTER(slots)           \
+    LE_PIECE_ENTER((slots)->piece == NULL \
+                       ? NULL             \
+                       : le_piece_begin((slots)->piece->x, (slots)->piece))
+
+/* the version for 'value' at the call of 'slots', compiled in a piece of
+   its own, which goes in '*piece' */
+static code_t *
+return_version(le_return_slots_t *slots, long value, le_piece_t **piece)
+{
+    respawn_t rs;
+    code_t *r;
+    rs.write_jmp = NULL;
+    rs.respawn_cnt = slots->respawn_cnt;
+    rs.respawn_from = slots->respawn_from;
+#if ALL_CHECKS
+    rs.check = *slots->check;
+#endif
+    {
+        SLOT_PIECE_ENTER(slots);
+        if (piece != NULL)
+            *piece = le_current_piece;
+        r = respawn_guarded(&rs, value);
+        LE_PIECE_LEAVE();
+    }
+    return r;
+}
+
+/* the callee's object context, or -1 if it has none */
+static int
+returns_object_at(le_returns_t *t)
+{
+    int k;
+    for (k = 0; k < t->count; k++)
+        if (t->shapes[k] == NULL)
+            return k;
+    return -1;
+}
+
+/* context k's conversion to the merged version, in a piece of its own
+   that jumps into the merged version's */
+static code_t *
+return_conversion(le_return_slots_t *slots, int k)
+{
+    code_t *r;
+    SLOT_PIECE_ENTER(slots);
+    LE_COMPILE_BEGIN(LE_ENTER_RESPAWN);
+    r = le_return_conversion_new(slots->callee->shapes[k], slots->merged,
+                                 &slots->slot[LE_RETURN_ERROR - 1],
+                                 slots->landing_base);
+    le_edge_add(le_current_piece, slots->merged_piece, 0);
+    LE_COMPILE_END(LE_ENTER_RESPAWN);
+    LE_PIECE_LEAVE();
+    return psyco_code_moved(r);
+}
+
+/* A call site's versions are merged: each context but the object's goes
+   on through a conversion that makes its value real, into the version
+   compiled for an object, which is context 0's if that is the object
+   (the call's own code after it, at its return address). The old
+   versions are reached no more; their pieces stay with the call's. */
+static code_t *
+return_merge(le_return_slots_t *slots, code_t *retaddr, int k)
+{
+    le_returns_t *t = slots->callee;
+    int j, object = returns_object_at(t);
+    if (slots->merged == NULL) {
+        if (object == 0) {
+            slots->merged = retaddr;
+            slots->merged_piece = slots->piece;
+        }
+        else
+            slots->merged =
+                return_version(slots, LE_RETURN_MERGED, &slots->merged_piece);
+        for (j = 1; j < t->count; j++)
+            if (j != object && j != k &&
+                slots->slot[j - 1] != le_return_slot_stubs[j - 1])
+                slots->slot[j - 1] = return_conversion(slots, j);
+    }
+    return slots->slot[k - 1] = return_conversion(slots, k);
+}
+
+DEFINEFN code_t *
+le_return_slot_enter(code_t *retaddr, long k)
+{
+    le_call_record_t *rec = psyco_call_record_at(retaddr);
+    le_return_slots_t *slots;
+    code_t *r;
+    psyco_assert(rec != NULL && k >= 1 && k <= LE_RETURN_SLOTS);
+    slots = LE_RETURN_SLOTS_OF(rec);
+    /* the exception path, never merged */
+    if (k == LE_RETURN_ERROR)
+        return slots->slot[k - 1] = return_version(slots, k, NULL);
+    psyco_assert(k < slots->callee->count);
+    if (slots->merged == NULL && (slots->versions < LE_RETURN_VERSIONS ||
+                                  slots->callee->shapes[k] == NULL)) {
+        r = slots->slot[k - 1] = return_version(slots, k, NULL);
+        slots->versions++;
+    }
+    else if (slots->callee->shapes[k] == NULL)
+        r = slots->slot[k - 1] = slots->merged; /* compiled for an object */
+    else
+        r = return_merge(slots, retaddr, (int)k);
+    return r;
 }
 
 DEFINEFN

@@ -91,13 +91,11 @@ typedef enum {
 
 #define REG_ANY_CALLEE_SAVED REG_X64_RBX /* saved by C functions */
 #define REG_FUNCTIONS_RETURN REG_X64_RAX
-/* A separately compiled callee may return a value still virtual
-   (codegen.h:psyco_vret_prepare): RAX below LE_VRET_LIMIT is then 0 for
-   an error or the value's pattern, and its parts are in these registers,
-   which compiled code never allocates */
-#define LE_VRET_LIMIT 4096
-#define LE_VRET_PARTS 6
-EXTERNVAR const reg_t psyco_vret_regs[LE_VRET_PARTS];
+/* A separately compiled callee may return a value still virtual, as a
+   shape (returns.h, codegen.h:psyco_return_context): its parts are in
+   these registers, which compiled code never allocates */
+#define LE_RETURN_PARTS 6
+EXTERNVAR const reg_t le_return_regs[LE_RETURN_PARTS];
 #define REG_TRANSIENT_1 REG_X64_R10
 #define REG_TRANSIENT_2 REG_X64_R11
 
@@ -624,6 +622,9 @@ psyco_write_far_jump(code_t *code, code_t *target);
 /* @asm: mov {r:d}, dword ptr [{rm}{o}] */
 #define MOV_DR_O(r, rm, o) \
     OFFSET_ENCODING(false, false, 1, 0x8B, 0, 0, 0, 0, r, rm, o)
+/* @asm: movsxd {r}, dword ptr [{rm}{o}] */
+#define MOVSX_QR_DO(r, rm, o) \
+    OFFSET_ENCODING(false, true, 1, 0x63, 0, 0, 0, 0, r, rm, o)
 /* @asm: movzx {r:d}, word ptr [{rm}{o}] */
 #define MOVZX_DR_WO(r, rm, o) \
     OFFSET_ENCODING(false, false, 2, 0x0F, 0xB7, 0, 0, 0, r, rm, o)
@@ -960,11 +961,14 @@ psyco_clobber_xmm(code_t *code);
    below the word segments.h:le_seg_c_sp_at names, which is 0 while the
    call runs: the frame base is stored at its top, above the call's
    return address where the call has no stack arguments, and the 'nwords'
-   stack arguments are copied below it. After the call the stack pointer
+   stack arguments are copied below it; with none, the thread's
+   current_frame is set (STORE_CURRENT_FRAME). After the call the stack pointer
    comes back from the frame base. The call and its return stay a pair,
    as the return-address predictor needs.
    Changes R10 or R11, whichever the call's target isn't in. Calls of
-   compiled code don't switch (CALL_I_HERE, CALL_R_HERE). */
+   compiled code switch the same way where they are made
+   (x64/iencoding.c:compiled_call_switch), so that only the body's own
+   frame, and frames inlined in it, are on the segment. */
 #define LE_SWITCHES_C(po)                       \
     ((po)->vlocals.count > INDEX_LOC_SEGMENT && \
      (po)->vlocals.items[INDEX_LOC_SEGMENT] != NULL)
@@ -1600,18 +1604,16 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
         psyco_inc_stackdepth(po);         \
     } while (0)
 
-/* Before a call to C that can run Python: the frame base into the
-   thread's current_frame (Python/threadstate.h). Changes R10, which then
-   holds the base. */
-#define STORE_CURRENT_FRAME()                           \
-    do {                                                \
-        LOAD_FRAME_BASE(REG_TRANSIENT_1);               \
-        MOV_FS_R(le_current_frame_at, REG_TRANSIENT_1); \
-    } while (0)
+/* After the frame base is pushed for a call to C that can run Python, or
+   that a frame walk can reach otherwise: its address into the thread's
+   current_frame (Python/threadstate.h), so that a walk finds the call's
+   return address just below it */
+#define STORE_CURRENT_FRAME() MOV_FS_R(le_current_frame_at, REG_X64_RSP)
 
 #define BEGIN_CALL(_num_args) BEGIN_CALL_STORING(_num_args, false)
-/* with 'store', the frame base also goes into the thread's current_frame
-   (STORE_CURRENT_FRAME), from the register it is pushed from */
+/* with 'store', the thread's current_frame is set too
+   (STORE_CURRENT_FRAME); a call that switches stacks sets it there
+   (psyco_c_stack_enter) */
 #define BEGIN_CALL_STORING(_num_args, store)                                 \
     do {                                                                     \
         int _last_arg_index = (_num_args); /* args are set last first */     \
@@ -1633,13 +1635,10 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
             16;                                                              \
         STACK_CORRECTION(_stack_correction);                                 \
         po->stack_depth += _stack_correction;                                \
-        if (store)                                                           \
-            STORE_CURRENT_FRAME();                                           \
         if (_base) {                                                         \
-            if (!(store))                                                    \
-                LOAD_FRAME_BASE(REG_TRANSIENT_1);                            \
-            PUSH_R(REG_TRANSIENT_1);                                         \
-            psyco_inc_stackdepth(po);                                        \
+            PUSH_FRAME_BASE();                                               \
+            if (store)                                                       \
+                STORE_CURRENT_FRAME();                                       \
         }                                                                    \
         do {                                                                 \
     } while (0)

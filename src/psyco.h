@@ -646,6 +646,9 @@ typedef struct le_code_extra_s {
                                   compiled */
     struct le_code_extra_s *prev, *next; /* in le_code_extras */
     struct le_gen_layout_s *layout;      /* le_gen_layout_t, or NULL */
+    /* its return contexts (returns.h), or NULL until it first returns;
+       kept while the code object lives, its compiled code or not */
+    struct le_returns_s *returns;
 } le_code_extra_t;
 /* 'x''s code was entered: not cold, and entered since the last mark */
 #define LE_CODE_ENTERED(x) ((x)->cold = 0, (x)->entered = 1)
@@ -675,8 +678,6 @@ typedef struct le_gen_layout_s {
     /* the entry at the start compiled for a segment (segments.h), NULL
        until one is, Py_None where none can be */
     CodeBufferObject *seg_start;
-    /* its code, or NULL */
-    code_t *seg_entry;
     code_t *entries[1];
 } le_gen_layout_t;
 /* the layout of 'co' (record 'x'), made if the code is a resumable
@@ -729,6 +730,10 @@ le_gen_chain_next(PyThreadState *ts, PyObject *top, PyObject *sent);
    where they differ; 'form' 1 for send(), 0 for next(). */
 EXTERNFN PyObject *
 le_gen_chain_enter(PyThreadState *ts, PyObject *top);
+/* the thread's recursion count put back to 'count', from before
+   le_gen_chain_enter counted the levels above the innermost */
+EXTERNFN void
+le_gen_chain_count_back(PyThreadState *ts, long count);
 EXTERNFN int
 le_gen_chain_end_status(PyThreadState *ts, PyObject *top, PyObject *inner,
                         PyObject *result, PyObject *one, PyObject *out[]);

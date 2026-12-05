@@ -255,6 +255,18 @@ typedef struct {
     le_block_t blockstack[LE_MAXBLOCKS]; /* for try and loop blocks */
 
     /* fields after 'blockstack' are not saved in a FrozenPsycoObject */
+    /* the instruction being compiled is a call whose callable is called
+       at this level + 1, whose first call that may run Python is the
+       call itself, leaving its result on the first 'main_call_kept' stack
+       items (codegen.c:psyco_resume_mark); 0 where there is none */
+    char main_call;
+    int main_call_kept;
+    int main_call_pops; /* and the items it takes above them */
+    /* 1 + the instruction an eval_breaker test is before, or 0 */
+    int breaker_at;
+    char resume_marked; /* the call of the instruction being compiled can
+                          hand the frame to ceval (codegen.c:
+                          psyco_resume_mark) */
     int stack_base;  /* number of items before the stack in LOC_LOCALS_PLUS */
     int stack_level; /* see note below */
     int inline_tail; /* the tail (LE_CONT_TAIL) of the instruction being

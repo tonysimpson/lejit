@@ -147,14 +147,14 @@ enum le_through_c {
     LE_C_EX_METHOD,
     LE_C_WAYS
 };
-/* Py_LeaveRecursiveCall after a compiled call (psyfunc.c), and where
-   'through_c' isn't LE_C_NONE the C count too, for a frame CPython runs
-   from C; false with an exception set */
+/* after a compiled call (psyfunc.c): where 'through_c' isn't LE_C_NONE,
+   the C count it took for a frame CPython runs from C given back; false
+   with an exception set */
 EXTERNFN bool
-psyco_leave_recursive_call(PsycoObject *po, int through_c);
+psyco_c_level_leave(PsycoObject *po, int through_c);
 /* the condition under which 'levels' Py_EnterRecursiveCall tests, each
-   inside the last, made by C called here could fail
-   (mechanisms/recursion.h:recursion_levels_over); nothing is counted */
+   inside the last, made by C called here could pass the recursion
+   limit (psyco_depth_low); nothing is counted */
 EXTERNFN condition_code_t
 psyco_recursion_levels_over(PsycoObject *po, int levels);
 /* tests the 32-bit int at 'address' at run time: CC_NE if it isn't 0 */
@@ -198,7 +198,7 @@ psyco_double_in(PsycoObject *po, vinfo_t *vbase, long offset);
 /* ceval's eval_breaker test at a loop head or after a call (psyfunc.c);
    false with an exception set */
 EXTERNFN bool
-psyco_check_eval_breaker(PsycoObject *po);
+psyco_check_eval_breaker(PsycoObject *po, int at);
 /* whether a C function is one after which a call needs no eval_breaker
    test (psyfunc.c) */
 EXTERNFN bool
@@ -214,42 +214,60 @@ psyco_cannot_block(void *c_function);
 #define NO_PYTHON_EXACT_ARGS 3
 EXTERNFN int
 psyco_runs_no_python(void *c_function, const char *arguments, va_list vargs);
-/* 'through_c' as psyco_leave_recursive_call's; 'vfunc' is the function
-   called, or NULL (Python/frames.h:psyco_locals_map) */
+struct le_returns_s;
+struct le_return_slots_s;
+/* A call of the compiled code at 'codebuf', whose code object's return
+   contexts are 'returns' (returns.h). 'through_c' as
+   psyco_c_level_leave's; 'vfunc' is the function called, or NULL
+   (Python/frames.h:psyco_locals_map) */
 EXTERNFN vinfo_t *
 psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
-                 Source argsources[], int argcount,
-                 struct stack_frame_info_s *finfo, int through_c,
+                 struct le_returns_s *returns, Source argsources[],
+                 int argcount, struct stack_frame_info_s *finfo, int through_c,
                  vinfo_t *vfunc);
-/* A return of 'retval', still virtual or a constant, unmade
-   (x64/iencoding.c): its parts loaded into their registers, each object
-   part owned by the caller, and its pattern given, to be returned in RAX;
-   0, with nothing emitted, if it can't be so returned; -1 on an error. A
-   compact instance's block goes with the count the frame owned. */
-EXTERNFN long
-psyco_vret_prepare(PsycoObject *po, vinfo_t *retval);
-/* the object of a virtual return with 'pattern' and 'parts', taking the
-   parts' references (psyco_vret_box_glue); NULL for pattern 0 */
-EXTERNFN PyObject *
-psyco_vret_box(long pattern, long *parts);
+/* A return of 'retval' (x64/iencoding.c): its context in the code
+   object's table (returns.h), numbered if new, and what goes in RAX in
+   *retsource. A shape's parts are loaded into their registers, each
+   object part owned by the caller, and a compact instance's block goes
+   with the count the frame owned; an object is computed and its
+   reference given. -1 on an error. */
+EXTERNFN int
+psyco_return_context(PsycoObject *po, vinfo_t *retval, Source *retsource);
+/* fills the slots after a compiled call's record (returns.h) as the call
+   is compiled: each at its first stub, the respawn at the call, and
+   'landing_base', the frame base's offset from the stack pointer where
+   the callee returns, or -1 where the code calls C on another stack
+   (dispatcher.c) */
+EXTERNFN void
+psyco_return_slots_init(PsycoObject *po, struct le_return_slots_s *slots,
+                        struct le_returns_s *returns, long landing_base);
+/* a respawn's stub reached by an unconditional jump written here; the
+   code that follows is never reached (dispatcher.c) */
+EXTERNFN void
+psyco_respawn_jump(PsycoObject *po);
 /* As psyco_call_psyco, to the compiled code at 'ventry' (run time or a
    constant), with 'vframe' (run time) in the word above the callee's own
    slot, where the record says to find it (Python/frames.h:on_gen_frame).
    The callee's result as it is, with no reference and not checked; the
-   depth is left to the caller. */
+   depth is left to the caller. With 'returns', the callee's return
+   contexts, the call has return slots (returns.h) and '*context' says
+   which this code is compiled for: other than 0, the value received in
+   it, as psyco_call_psyco gives it. */
 EXTERNFN vinfo_t *
 psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
                           Source argsources[], int argcount, vinfo_t *vframe,
-                          struct stack_frame_info_s *finfo);
+                          struct stack_frame_info_s *finfo,
+                          struct le_returns_s *returns, int *context);
 
 #if LE_GEN_SEGMENTS
 /* A generator's yield on its segment (segments.h): every register kept,
-   the switch to the code stepping it, with 'vvalue' (run time, or a
-   constant), and back when it is stepped again. What was sent then, not
-   counted: NULL where the step asks the body to store its words instead
-   (segments.c:le_gen_seg_spill). */
-EXTERNFN vinfo_t *
-psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue);
+   the switch to the code stepping it, with 'vvalue' in its return context
+   (returns.h), with a reference of its own, through the step's slots, and
+   back when it is stepped again. 1 with what was sent then in '*sent',
+   not counted; 0 where the step asks the body to store its words instead
+   (segments.c:le_gen_seg_spill); -1 with an exception set in 'po'. */
+EXTERNFN int
+psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent);
 #endif
 
 PSY_INLINE int
@@ -356,10 +374,19 @@ integer_cmp_i(PsycoObject *po, vinfo_t *v1, long value2, int py_op);
 /* make a run-time copy of a vinfo_t */
 EXTERNFN vinfo_t *
 make_runtime_copy(PsycoObject *po, vinfo_t *v);
-/* CC_uL if the stack pointer is below this thread's call threshold
+/* CC_uL if the stack pointer, less LE_LEVEL_STACK for each of po's
+   inlined levels, is below this thread's call threshold
    (Python/threadstate.h:c_stack_soft_limit) */
 EXTERNFN condition_code_t
 psyco_call_threshold(PsycoObject *po);
+/* CC_uL if 'levels' new Python levels inside po's innermost could pass
+   the recursion limit: the stack pointer, less LE_LEVEL_STACK for each of
+   po's inlined levels and one less than 'levels', below this thread's
+   depth_low (Python/threadstate.h), or for code compiled for a
+   generator's segment, its low mark, which carries it
+   (x64/iprocessor.c:seg_switch_in). */
+EXTERNFN condition_code_t
+psyco_depth_low(PsycoObject *po, int levels);
 #if LE_STACK_SEGMENTS
 /* CC_uL if the stack is below this thread's low mark (segments.c), and a
    Python call should be made on a segment */
@@ -394,10 +421,11 @@ intlog2(long value)
 EXTERNFN void
 psyco_emit_header(PsycoObject *po, int nframelocal);
 
-/* write a return, clearing the stack as necessary, and releases 'po'.
-   'retval' may not be virtual-time in the current implementation. */
+/* write a return in return context 'context' (returns.h), clearing the
+   stack as necessary, and releases 'po'. 'retval' goes in RAX unless it
+   is SOURCE_DUMMY; it may not be virtual-time. */
 EXTERNFN code_t *
-psyco_finish_return(PsycoObject *po, Source retval);
+psyco_finish_return(PsycoObject *po, Source retval, int context);
 
 /*****************************************************************/
 /***   run-time switches                                       ***/

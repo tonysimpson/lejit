@@ -163,8 +163,19 @@ vinfo_release(vinfo_t *vi, PsycoObject *po)
     /* must be after the switch because psyco_decref_rt() did use the
        array to extract any available type information to speed up Py_DECREF().
      */
-    if (vi->array != NullArray)
-        array_delete(vi->array, po);
+    if (vi->array != NullArray) {
+        /* a compact value's block freed with it, where its layout holds
+           no reference, is freed with a plain call (psyco_decref_rt) */
+        vinfo_t *raw = po != NULL ? PsycoCompact_RawBlock(vi) : NULL;
+        if (raw != NULL) {
+            vinfo_t *outer = psyco_raw_block_word;
+            psyco_raw_block_word = raw;
+            array_delete(vi->array, po);
+            psyco_raw_block_word = outer;
+        }
+        else
+            array_delete(vi->array, po);
+    }
     if (vi->type_hint != NULL)
         sk_decref(vi->type_hint);
 
@@ -1201,8 +1212,19 @@ psyco_compile_code(PsycoObject *po, mergepoint_t *mp)
     bool compile_now;
     vcompatible_t *cmp;
 
-    if (mp != NULL && po->pr.instances)
-        PsycoCompact_OwnBorrowed(po, NULL);
+    /* What the frame borrows is owned first, as psyco_compile does, by code
+       in the new buffer, the only code of this block that runs */
+    if (mp != NULL && PsycoCompact_Borrows(po)) {
+        compile_now = psyco_code_open_count() < OPEN_EXTENTS_MAX;
+        codebuf = psyco_new_code_buffer(po, NULL, &po->codelimit);
+        po->code = insn_code_label(codebuf->codestart);
+        code1 = compile_now
+                    ? psyco_compile(po, mp, false)
+                    : psyco_coding_pause(po, CC_ALWAYS_TRUE,
+                                         &psyco_resume_compile, NULL, 0);
+        CLOSE_CODE("block", codebuf->codestart, code1);
+        return codebuf;
+    }
     cmp = mp == NULL ? NULL : psyco_compatible(po, &mp->entries);
 
     if (cmp != NULL && cmp->diff == NullArray) /* exact match */
