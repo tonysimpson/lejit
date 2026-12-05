@@ -233,7 +233,7 @@ builtin_id(PsycoObject *po, vinfo_t *self, vinfo_t *v)
         if (address == NULL)
             return NULL;
         /* unless its block had no twin and it was made real */
-        id = PsycoInstance_IsCompact(v) ? PsycoLong_Id(address, v) : NULL;
+        id = PsycoInstance_IsCompact(v) ? PsycoLong_Id(address) : NULL;
         vinfo_decref(address, po);
         if (id != NULL)
             return id;

@@ -335,6 +335,20 @@ le_is_twin(void *p)
     return twin_arena(p) != NULL;
 }
 
+DEFINEFN le_compact_t *
+le_twin_block(uintptr_t id)
+{
+    le_arena_t *a = twin_arena((void *)id);
+    size_t at, i;
+    if (a == NULL || id < (uintptr_t)a->twins + a->cls->presize)
+        return NULL;
+    at = id - (uintptr_t)a->twins - a->cls->presize;
+    i = at / a->cls->tsize;
+    if (at % a->cls->tsize != 0 || i >= a->cut)
+        return NULL;
+    return (le_compact_t *)(a->blocks + i * a->cls->bsize);
+}
+
 /* The twin's size is what tp_alloc or _PyObject_GC_New asks for the
    object (compact.c:layout_class); no Python runs between the arming and
    that allocation, the first of the size (a collection comes after it). */

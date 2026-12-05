@@ -175,15 +175,13 @@ typedef struct {
 
 /* A run of a block's words: n from 'words', word i of kind kinds[i], or
    every one of kind 'kind' where 'kinds' is NULL. 'times' is how many
-   items the one word of a repeat stands for, else 0. 'sparse': a word 0
-   is no part (a set's owners). */
+   items the one word of a repeat stands for, else 0. */
 typedef struct {
     uintptr_t *words;
     const unsigned char *kinds;
     Py_ssize_t n;
     Py_ssize_t times;
     int kind;
-    bool sparse;
 } le_run_t;
 
 /* The storage engine (compact.c): what a type's blocks are, beyond what
@@ -201,8 +199,9 @@ typedef struct {
    put. fill: where the type fills its face its own way (a set: its table), in
    place of put. check: what checked builds check beyond the words. */
 /* A variable part: none; a list's items (le_compact_list_t), in an
-   array or a repeat's one value; a set's owners (le_compact_set_t). */
-enum { LE_VAR_NONE, LE_VAR_ITEMS, LE_VAR_OWNERS };
+   array or a repeat's one value; a set's table (le_compact_set_t), which
+   holds no reference. */
+enum { LE_VAR_NONE, LE_VAR_ITEMS, LE_VAR_TABLE };
 typedef struct le_fill_s le_fill_t;
 struct le_storage_s {
     bool slots;
@@ -280,10 +279,10 @@ enum {
    one the real set has: 'mask' + 1 entries, 'used' of them set. Its keys
    are ints, each kept as its C long, with its hash; an empty entry's
    hash is -1, which no int has. Where a key is the id() of a compact
-   instance, 'owners' (NULL until one is) holds that block, tagged and
-   counted, at the key's index, so that the instance stays compact while
-   the set holds its id, and is made real at that address first where the
-   set is. The table isn't scanned by the collector; 'owners' is. */
+   instance, 'ids' (NULL until one is) is 1 at the key's index, so that
+   reading it gives an id int, and making the set real makes the instance
+   at that address real first, where still alive. Neither holds a
+   reference, and neither is scanned by the collector. */
 typedef struct {
     Py_hash_t hash;
     uintptr_t key;
@@ -294,7 +293,7 @@ typedef struct {
     Py_ssize_t used;
     size_t mask;
     le_set_entry_t *table;
-    uintptr_t *owners;
+    uintptr_t *ids;
 } le_compact_set_t;
 #define LE_SET_MINSIZE 8
 
@@ -416,6 +415,11 @@ EXTERNFN void
 le_compact_release(le_compact_t *c);
 EXTERNFN uintptr_t
 le_compact_address(le_compact_t *c);
+/* le_compact_id_real: the block whose id is 'id', where one is alive and
+   not real, made real, so that C code reading the address finds its
+   object; 0, or -1 with an exception */
+EXTERNFN int
+le_compact_id_real(uintptr_t id);
 EXTERNFN le_compact_t *
 LeBlock_New(le_layout_t *layout);
 /* What compiled code reads to make a block as LeBlock_New does where
@@ -531,8 +535,8 @@ le_list_call_with(PyObject *fn, le_compact_list_t *c, PyObject *arg);
 /* The layouts of compact sets ([0]) and frozensets ([1]), NULL where sets
    are not made compact (CPython's table order wasn't recognised at
    start-up). le_set_new: an empty one of 'layout'; NULL with a
-   MemoryError. le_set_add: key (its hash 'hash') added, with 'owner' (a
-   block tagged, counted here, or 0); 0, or -1 with a MemoryError.
+   MemoryError. le_set_add: key (its hash 'hash') added, marked an id
+   where 'id' is 1; 0, or -1 with a MemoryError.
    le_set_lookup: whether c holds key. le_long_hash: hash() of the int
    of value v. le_set_next: the index of c's first set entry from i, or
    -1. le_set_copy: a new set of 'layout' with c's keys, in its order (as
@@ -544,8 +548,7 @@ le_compact_set_init(void);
 EXTERNFN le_compact_set_t *
 le_set_new(le_layout_t *layout);
 EXTERNFN int
-le_set_add(le_compact_set_t *c, uintptr_t key, Py_hash_t hash,
-           uintptr_t owner);
+le_set_add(le_compact_set_t *c, uintptr_t key, Py_hash_t hash, uintptr_t id);
 EXTERNFN int
 le_set_grow(le_compact_set_t *c);
 EXTERNFN int

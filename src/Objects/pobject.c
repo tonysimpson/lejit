@@ -4008,7 +4008,6 @@ compact_real(PsycoObject *po, vinfo_t *v)
             po, v, iOB_TYPE,
             vinfo_new(CompileTime_NewSk(sk_new((long)tp, SkFlagPyObj))));
     }
-    PsycoLong_IdsOwnerReal(po, &po->vlocals, v, 0);
     return true;
 }
 

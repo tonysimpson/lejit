@@ -17,7 +17,7 @@ of CPython's heap, even where the eval breaker's handler runs
 (compact_tree), with large ints and floats kept unboxed in their slots
 (compact_tree, compact_floats), and one returned compact by the function
 that built it (returned_tree); or instances whose id() is taken, compared
-and offset (id_compare), and a tree of them, which stays compact
+and hashed (id_compare), and a tree of them, which stays compact
 (id_compact_tree); a list built and walked on each pass of an outer loop,
 whose loop heads reach their cap so that calls past it aren't inlined
 (rebuilt_walk); a tree walked as its children are unlinked
@@ -280,8 +280,8 @@ def id_compare(n):
     for i in range(n):
         p = Point(i, 2)
         q = Point(i, 3)
-        r = id(p) + 16
-        if id(p) != id(q) and r - 16 == id(p):
+        r = id(p)
+        if id(p) != id(q) and r == id(p) and hash(r) == hash(id(p)):
             a += p.x
     return a
 
