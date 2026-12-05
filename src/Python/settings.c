@@ -27,6 +27,30 @@
 
 DEFINEVAR uint64_t le_settings_version = 1;
 
+/* whether a tool that sees running frames is on for thread 'ts':
+   tracing, profiling or sys.monitoring, whose events only ceval gives a
+   compiled frame already running */
+static bool
+tools_on(PyThreadState *ts)
+{
+#if LE_HAS_MONITORING
+    return le_monitoring_on(ts);
+#else
+    return ts->c_tracefunc != NULL || ts->c_profilefunc != NULL;
+#endif
+}
+
+/* the compiled frames running in thread 't' go on in ceval, as each
+   call they wait in returns, if a tool is on for it: they would
+   otherwise run on unseen, not all of them reaching a call that asks */
+static void
+hand_off_if_tools_on(le_thread_state *t)
+{
+    t->handoff_seen = le_settings_version;
+    if (t->tstate != NULL && tools_on(t->tstate))
+        le_hand_off_thread(t);
+}
+
 DEFINEFN void
 le_settings_changed(void)
 {
@@ -34,8 +58,23 @@ le_settings_changed(void)
     le_settings_version++;
     le_thread_state_get()->c_stack_soft_limit = UINTPTR_MAX;
     for (ts = le_thread_state_next(NULL); ts != NULL;
-         ts = le_thread_state_next(ts))
+         ts = le_thread_state_next(ts)) {
         ts->c_stack_soft_limit = UINTPTR_MAX;
+        hand_off_if_tools_on(ts);
+    }
+}
+
+DEFINEFN int
+le_eval_breaker_run(void)
+{
+    le_thread_state *ts = le_thread_state_get();
+    int r = le_eval_breaker_handler();
+    /* another thread can change a setting only while this one waits
+       for the GIL, or the world is stopped, which happen here */
+    if (r == 0 && ts->handoff_seen != le_settings_version &&
+        ts->tstate == PyThreadState_GET())
+        hand_off_if_tools_on(ts);
+    return r;
 }
 
 /* Whether compiled code may call compiled code directly in thread 'ts',

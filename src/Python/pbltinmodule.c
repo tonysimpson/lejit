@@ -2029,8 +2029,10 @@ ptype_call(PsycoObject *po, vinfo_t *vtype, vinfo_t *varg, vinfo_t *vkw)
     PyObject *t;
     PyTypeObject *tp;
     vinfo_t *v, *x;
-    int fuse;
-    int m = psyco_atcompiletime_static_type(po, vtype, &t);
+    int fuse, m;
+    /* a class's call makes calls of its own: none is the instruction's */
+    po->pr.main_call = 0;
+    m = psyco_atcompiletime_static_type(po, vtype, &t);
     if (m < 0)
         return NULL;
     /* super(): also when the callee isn't known, if this code has the

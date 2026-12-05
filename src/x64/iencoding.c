@@ -1061,6 +1061,7 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     finfo->back_locals =
         psyco_locals_map(po, psyco_call_lasti(po->pr.co, po->pr.next_instr),
                          reg_pos, 0, finfo->func == NULL ? vfunc : NULL);
+    psyco_resume_mark(po, finfo->back_locals);
     psyco_inlined_maps(
         po, finfo, psyco_call_lasti(po->pr.co, po->pr.next_instr), reg_pos);
     psyco_call_record_new(po, finfo->back_locals, finfo, true);
