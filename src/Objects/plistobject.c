@@ -1524,9 +1524,9 @@ compact_sizeof(PsycoObject *po, vinfo_t *o)
     if (tp == &PyTuple_Type)
         switch (PsycoCompact_Check(po, o, &l)) {
             case 1:
-                return PsycoLong_FROM_WORD(vinfo_new(CompileTime_New(
-                    (long)(sizeof(le_compact_t) +
-                           (l->nslots + l->reserved) * sizeof(uintptr_t)))));
+                return PsycoLong_FROM_WORD(vinfo_new(
+                    CompileTime_New((long)(sizeof(le_compact_t) +
+                                           l->nslots * sizeof(uintptr_t)))));
             case -1:
                 return NULL;
             default:

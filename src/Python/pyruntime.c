@@ -1651,6 +1651,20 @@ le_int_free_list(void)
 }
 #endif
 
+/* what _PyObject_GC_NewVar(tp, nitems) (or _PyObject_GC_New(tp), for no
+   items) asks PyObject_Malloc for, and in *presize how far into that
+   memory the object starts */
+size_t
+le_gc_alloc_size(PyTypeObject *tp, Py_ssize_t nitems, size_t *presize)
+{
+#ifdef Py_TPFLAGS_MANAGED_DICT
+    *presize = _PyType_PreHeaderSize(tp);
+#else
+    *presize = sizeof(PyGC_Head);
+#endif
+    return *presize + _PyObject_VAR_SIZE(tp, nitems);
+}
+
 /* what tp_alloc(tp, 0) asks PyObject_Malloc for, as PyType_GenericAlloc
    works it out for a GC type with no items, and in *presize how far into
    that memory the object starts */
