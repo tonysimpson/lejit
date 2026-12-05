@@ -1527,7 +1527,8 @@ le_pieces_release(le_code_extra_t *x)
     pins_drop(&dropped);
 }
 
-/* the piece holding code at 'p' among 'o''s extents */
+#if ALL_CHECKS
+/* 'p' is in one of 'o''s extents */
 static bool
 piece_holds_code(le_piece_t *o, code_t *p)
 {
@@ -1537,6 +1538,7 @@ piece_holds_code(le_piece_t *o, code_t *p)
             return true;
     return false;
 }
+#endif
 
 static void
 free_code(code_t *s, code_t *e)
