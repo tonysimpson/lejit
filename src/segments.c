@@ -10,9 +10,11 @@
  * nothing that walks frames needs to know about segments.
  *
  * The mark is half way down the thread's stack and each segment, leaving
- * room for the C code that compiled code calls. A thread keeps one free
- * segment for the next call; others are unmapped when their call returns,
- * and the kept one when the thread ends.
+ * room for the C code that compiled code calls; where CPython checks C
+ * calls by the stack pointer, half way down the room a segment's limits
+ * give (below), as compiled calls on it take from that room too. A thread
+ * keeps one free segment for the next call; others are unmapped when their
+ * call returns, and the kept one when the thread ends.
  *
  * A call compiled code makes through CPython where CPython would make it
  * with no C stack (a callee taking **kwargs, f(*args), a property's
@@ -242,6 +244,8 @@ le_segment_test_call(void (*fn)(void *), void *arg, char *base, char *top)
 #include "mechanisms/recursion.h"
 
 #define SEGMENT_SIZE (8L << 20)
+/* the least of a segment compiled calls run on before the next */
+#define SEGMENT_RUN_MIN (64L << 10)
 
 /* The low mark is the thread's c_stack_low (threadstate.h), which its
    calls' threshold follows: 0 until le_stack_init, so no stack pointer is
@@ -389,10 +393,19 @@ call_on_segment(segment_call_t *call)
     base = s + sysconf(_SC_PAGESIZE);
     stack_lo = base;
     stack_hi = s + SEGMENT_SIZE;
-    le_thread_stack_low_set((uintptr_t)base + (stack_hi - base) / 2);
 #if LE_HAS_C_STACK_SOFT_LIMIT
+    /* compiled calls on the segment take from the room too, so the next
+       segment is taken where they have used half of it, or
+       SEGMENT_RUN_MIN where it is less, so that a room C has nearly used
+       up doesn't take a segment for every few levels */
+    le_thread_stack_low_set((uintptr_t)stack_hi -
+                            (room / 2 > SEGMENT_SIZE / 2  ? SEGMENT_SIZE / 2
+                             : room / 2 < SEGMENT_RUN_MIN ? SEGMENT_RUN_MIN
+                                                          : room / 2));
     le_c_stack_limits_set(ts, (uintptr_t)base, (uintptr_t)stack_hi, room,
                           saved);
+#else
+    le_thread_stack_low_set((uintptr_t)base + (stack_hi - base) / 2);
 #endif
     segment_depth++;
     le_switch_call(call, segment_run, stack_hi);
