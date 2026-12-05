@@ -6539,6 +6539,10 @@ struct resume_s {
     int keep_locals;
     /* 'f' is the generator's frame the call runs its body on */
     int gen;
+    /* ceval goes on with exception 'exc' (PyErr_Fetch's), raised where
+       the frame is, as generator.throw() resumes a frame */
+    int throwflag;
+    PyObject *exc[3];
     FrameRuntime *root; /* the frameless run whose own frame 'f' is, or NULL */
 #if !LE_HAS_EXCEPTION_TABLE
     int iblock;
@@ -6660,6 +6664,7 @@ resume_begin_at(stack_frame_info_t **slot, FrameRuntime *run, PyCodeObject *co,
     st->stood = c;
     st->keep_locals = 0;
     st->gen = 0;
+    st->throwflag = 0;
     st->inline_key = NULL;
     st->root = NULL;
     st->slot = slot;
@@ -6987,6 +6992,8 @@ psyco_resume_run(struct resume_s *st, long lasti, long nstack)
                 Py_XDECREF(v);
             }
             Py_XDECREF(st->stood);
+            if (st->throwflag)
+                for (i = 0; i < 3; i++) Py_XDECREF(st->exc[i]);
             PyMem_Free(st);
             return NULL;
         }
@@ -7035,7 +7042,8 @@ psyco_resume_run(struct resume_s *st, long lasti, long nstack)
         hidden_frames = &hidden;
     if (fr != NULL)
         fr->resumed = 1;
-    if (!LE_HAS_OPCODE_RESUME && !ts->tracing) {
+    /* ceval gives a frame it throws into a 'call' event too */
+    if ((!LE_HAS_OPCODE_RESUME || st->throwflag) && !ts->tracing) {
         if (trace.func != NULL) {
             ts->c_tracefunc = skip_call_trace;
             ts->c_traceobj = (PyObject *)&trace;
@@ -7064,9 +7072,11 @@ psyco_resume_run(struct resume_s *st, long lasti, long nstack)
        none yet; without them it still runs */
     if (le_code_instrument(frame) < 0)
         PyErr_Clear();
+    if (st->throwflag)
+        PyErr_Restore(st->exc[0], st->exc[1], st->exc[2]);
     /* ceval clears and pops a frame of the thread's */
-    result = f == NULL ? _PyEval_EvalFrameDefault(ts, frame, 0)
-                       : le_pyframe_run_to_end(ts, f);
+    result = f == NULL ? _PyEval_EvalFrameDefault(ts, frame, st->throwflag)
+                       : le_pyframe_run_to_end(ts, f, st->throwflag);
     /* the real frame is gone: LeCode_Run returns the result as it is */
     if (fr != NULL && fr->frame != NULL) {
         run_unhash(fr);
@@ -7074,19 +7084,23 @@ psyco_resume_run(struct resume_s *st, long lasti, long nstack)
         fr->popped = 1;
     }
 #elif LE_HAS_INTERPRETER_FRAME
+    if (st->throwflag)
+        PyErr_Restore(st->exc[0], st->exc[1], st->exc[2]);
     if (f == NULL) {
         (void)marked;
-        result = le_eval_frame_default(frame);
+        result = le_eval_frame_default(frame, st->throwflag);
         thread_frame_end(frame);
     }
     else {
         marked = le_pyframe_eval_begin(ts, f);
-        result = le_eval_frame_default(frame);
+        result = le_eval_frame_default(frame, st->throwflag);
         le_pyframe_eval_end(f, marked);
     }
 #else
+    if (st->throwflag)
+        PyErr_Restore(st->exc[0], st->exc[1], st->exc[2]);
     marked = le_pyframe_eval_begin(ts, f);
-    result = le_eval_frame_default(frame);
+    result = le_eval_frame_default(frame, st->throwflag);
     le_pyframe_eval_end(f, marked);
 #endif
     if (kept_back != NULL) {
@@ -7647,11 +7661,12 @@ le_handoff_returned(long *sp, long *saved, long k)
     long *rax = &saved[LE_RETURN_PARTS];
     PyCodeObject *co;
     PyObject *globals, *result = NULL, **word = NULL, **values;
-    PyObject *values_here[HANDOFF_VALUES];
+    PyObject *values_here[HANDOFF_VALUES], *exc[3] = {NULL, NULL, NULL};
     PyFunctionObject *func;
     struct resume_s *st;
     struct locals_map_s *map;
     int nlocals, nstack, i, lasti;
+    bool raised;
     if (hp == NULL)
         psyco_fatal_msg("a hand-off's call returned unknown");
     h = *hp;
@@ -7662,13 +7677,17 @@ le_handoff_returned(long *sp, long *saved, long k)
     r.target =
         k == 0 ? h.ret
                : LE_RETURN_SLOTS_OF(psyco_call_record_at(h.ret))->slot[k - 1];
-    /* an error goes on compiled, which handles it: a compiled callee's
-       in its error context, a C function's as 0 (or -1 from the eval
-       breaker's handler) */
-    if (k == LE_RETURN_ERROR ||
-        (map->resume == LM_RESUME_AFTER ? k == 0 && *rax == 0
-                                        : (int)*rax != 0))
-        return r;
+    /* an error, a compiled callee's in its error context, a C
+       function's as 0 (or -1 from the eval breaker's handler), is
+       raised in the frame by ceval, as CPython's call raises it there */
+    raised = k == LE_RETURN_ERROR ||
+             (map->resume == LM_RESUME_AFTER ? k == 0 && *rax == 0
+                                             : (int)*rax != 0);
+    if (raised) {
+        if (!PyErr_Occurred())
+            return r;
+        PyErr_Fetch(&exc[0], &exc[1], &exc[2]);
+    }
     if (h.slot != NULL) {
         co = (*h.slot)->co;
         globals = (*h.slot)->globals != NULL ? (*h.slot)->globals
@@ -7682,7 +7701,7 @@ le_handoff_returned(long *sp, long *saved, long k)
                                     : h.run->func;
     }
     nlocals = le_code_nlocalsplus(co);
-    nstack = map->resume_kept + (map->resume == LM_RESUME_AFTER);
+    nstack = map->resume_kept + (map->resume == LM_RESUME_AFTER && !raised);
     /* no allocation but ceval's own, where the frame is small */
     values = nlocals + nstack <= HANDOFF_VALUES
                  ? values_here
@@ -7691,9 +7710,11 @@ le_handoff_returned(long *sp, long *saved, long k)
         !handoff_values(map, h.own, values, nlocals, map->resume_kept)) {
         if (values != values_here)
             PyMem_Free(values);
-        return r;
+        if (raised)
+            PyErr_Restore(exc[0], exc[1], exc[2]);
+        return r; /* the frame goes on compiled */
     }
-    if (map->resume == LM_RESUME_AFTER) {
+    if (map->resume == LM_RESUME_AFTER && !raised) {
         /* a compiled callee's return is in its context k, which may be a
            shape: a call from C has no slots, and returns an object */
         le_call_record_t *rec =
@@ -7725,7 +7746,9 @@ le_handoff_returned(long *sp, long *saved, long k)
     /* no walk goes into the calls the frame made */
     *h.own = (stack_frame_info_t *)-1;
     le_thread_state_get()->current_frame = 0;
-    if (st == NULL || (map->resume == LM_RESUME_AFTER && result == NULL)) {
+    if (st == NULL ||
+        (map->resume == LM_RESUME_AFTER && !raised && result == NULL)) {
+        for (i = 0; i < 3; i++) Py_XDECREF(exc[i]);
         for (i = 0; i < nlocals + nstack; i++) Py_XDECREF(values[i]);
         if (values != values_here)
             PyMem_Free(values);
@@ -7751,6 +7774,8 @@ le_handoff_returned(long *sp, long *saved, long k)
         if (values != values_here)
             PyMem_Free(values);
         st->nvalues = nlocals + nstack;
+        st->throwflag = raised;
+        memcpy(st->exc, exc, sizeof exc);
 #if !LE_HAS_EXCEPTION_TABLE
         for (i = 0; i < map->nblocks; i++)
             psyco_resume_block(st, map->blocks[3 * i], map->blocks[3 * i + 1],

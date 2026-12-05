@@ -1445,9 +1445,9 @@ set_eval_frame(le_eval_frame_fn fn)
 
 /* ceval's own evaluation of a frame, past the hook (frames.c) */
 DEFINEFN PyObject *
-le_eval_frame_default(le_frame_t *f)
+le_eval_frame_default(le_frame_t *f, int throwflag)
 {
-    return _PyEval_EvalFrameDefault(PyThreadState_GET(), f, 0);
+    return _PyEval_EvalFrameDefault(PyThreadState_GET(), f, throwflag);
 }
 #else
 /* Entry by the PEP 523 frame-evaluation hook, which is given a
@@ -1506,9 +1506,9 @@ set_eval_frame(le_eval_frame_fn fn)
 }
 
 DEFINEFN PyObject *
-le_eval_frame_default(le_frame_t *f)
+le_eval_frame_default(le_frame_t *f, int throwflag)
 {
-    return _PyEval_EvalFrameDefault(f, 0);
+    return _PyEval_EvalFrameDefault(f, throwflag);
 }
 #endif
 

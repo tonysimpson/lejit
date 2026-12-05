@@ -1,0 +1,116 @@
+# A compiled frame running when a tool turns on goes on in ceval from the
+# call it waits in (frames.c:le_hand_off_thread), so the tool sees its
+# events from there on as CPython gives them: when the call returns, and
+# when it raises, as the frame's own 'exception' event and its handler.
+import sys
+
+
+def watch(*fns):
+    """a tracer recording (event, name, line) for frames of 'fns'"""
+    codes = {f.__code__ for f in fns}
+    events = []
+
+    def tracer(frame, event, arg):
+        co = frame.f_code
+        if co in codes:
+            events.append((event, co.co_name,
+                           frame.f_lineno - co.co_firstlineno))
+        return tracer
+    return events, tracer
+
+
+def start(tracer):
+    """traces the caller, and new frames, from now"""
+    for _ in range(2):                # not inlined
+        pass
+    if tracer is not None:
+        sys._getframe(1).f_trace = tracer
+        sys.settrace(tracer)
+
+
+def start_and_raise(tracer):
+    for _ in range(2):                # not inlined
+        pass
+    if tracer is not None:
+        sys._getframe(1).f_trace = tracer
+        sys.settrace(tracer)
+        raise ValueError(tracer)
+
+
+def caught(tracer, n):
+    t = 0
+    for i in range(n):
+        t += i
+    try:
+        start_and_raise(tracer)
+    except ValueError:
+        t += 1
+    t += 2
+    return t
+
+
+def raise_caught(n):
+    for i in range(20):
+        caught(None, n)
+    events, tracer = watch(caught)
+    try:
+        r = caught(tracer, n)
+    finally:
+        sys.settrace(None)
+    return r, events
+
+
+def passed(tracer, n):
+    t = [n]
+    start_and_raise(tracer)
+    return t
+
+
+def frames_of(tb):
+    out = []
+    while tb is not None:
+        co = tb.tb_frame.f_code
+        out.append((co.co_name, tb.tb_lineno - co.co_firstlineno))
+        tb = tb.tb_next
+    return out
+
+
+# the exception passes through the frame: one traceback entry for it,
+# made by ceval, with its 'exception' and 'return' events
+def raise_passed(n):
+    for i in range(20):
+        passed(None, n)
+    events, tracer = watch(passed)
+    try:
+        passed(tracer, n)
+    except ValueError as e:
+        r = frames_of(e.__traceback__)[1:]
+        e.__traceback__ = None
+    finally:
+        sys.settrace(None)
+    return r, events
+
+
+def returns(tracer, n):
+    t = n
+    start(tracer)
+    t += 1
+    return t
+
+
+def returned(n):
+    for i in range(20):
+        returns(None, n)
+    events, tracer = watch(returns)
+    try:
+        r = returns(tracer, n)
+    finally:
+        sys.settrace(None)
+    return r, events
+
+
+CASES = [
+    ('raise_caught', [(3,)], {}),
+    ('raise_passed', [(3,)], {}),
+    ('returned', [(3,)], {}),
+]
