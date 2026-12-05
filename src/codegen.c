@@ -989,17 +989,17 @@ record_move_sources(record_freeze_t *f, vinfo_array_t *a)
 }
 
 /* with 'freeze' false, only what the freeze stores is stored, so that a
-   respawn emits the same code */
-static Source *
+   respawn emits the same code; else the frozen form is made, to be put in
+   place by psyco_freeze_end */
+static void
 record_freeze(PsycoObject *po, const long *reg_pos, bool freeze)
 {
     static record_freeze_t f = {NULL, 0, 0, 0, NULL};
-    Source *frozen;
     int i;
     if (reg_pos == NULL)
         record_spill(po, &po->vlocals);
     if (!freeze)
-        return NULL;
+        return;
     f.n = 0;
     f.depth = po->stack_depth;
     f.reg_pos = reg_pos;
@@ -1007,12 +1007,11 @@ record_freeze(PsycoObject *po, const long *reg_pos, bool freeze)
     /* the freeze marks each vinfo_t's 'tmp'; a call being built links
        its arguments' copies there (psyfunc.c:fix_run_time_args) */
     for (i = 0; i < f.n; i++) f.moved[i].vi->tmp = NULL;
-    frozen = psyco_freeze(&po->vlocals, po->code);
+    psyco_freeze_begin(&po->vlocals);
     for (i = 0; i < f.n; i++) {
         f.moved[i].vi->source = f.moved[i].was;
         f.moved[i].vi->tmp = f.moved[i].tmp;
     }
-    return frozen;
 }
 
 /* level 'k' of po (0 the machine frame) as a record's level, at 'lasti',
@@ -1056,6 +1055,8 @@ psyco_call_record_new(PsycoObject *po, struct locals_map_s *locals,
             record_freeze(po, reg_pos, false);
         return;
     }
+    if (count > 0)
+        record_freeze(po, reg_pos, true);
     at = psyco_code_record(po->code, &po->codelimit, size);
     /* nothing is emitted: a call on a path taken only at run time is made
        inside its block */
@@ -1089,7 +1090,7 @@ psyco_call_record_new(PsycoObject *po, struct locals_map_s *locals,
                           ->value);
         record_level(po, &r->frame[newest - k], k, at_k, map);
     }
-    r->frozen = record_freeze(po, reg_pos, true);
+    r->frozen = psyco_freeze_end(po->code);
     r->below =
         (int)(po->stack_depth -
               getstack(

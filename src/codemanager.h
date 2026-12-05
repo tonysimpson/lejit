@@ -146,6 +146,9 @@ le_piece_on_free(void (*fn)(void *), void *closure);
 /* the same for piece 'o' */
 EXTERNFN void *
 le_piece_alloc_in(le_piece_t *o, size_t size);
+/* the same, zeroed, carved with others from a block of the piece's */
+EXTERNFN void *
+le_piece_arena_alloc(le_piece_t *o, size_t size);
 EXTERNFN void
 le_piece_on_free_in(le_piece_t *o, void (*fn)(void *), void *closure);
 /* the piece that gets the open extent 'code' is in, whose records go

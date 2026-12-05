@@ -1268,6 +1268,25 @@ le_piece_alloc_in(le_piece_t *o, size_t size)
     return p + BLOCK_HEAD;
 }
 
+/* the blocks small records are carved from, freed with the piece */
+#define ARENA_BLOCK 4096
+
+DEFINEFN void *
+le_piece_arena_alloc(le_piece_t *o, size_t size)
+{
+    char *p;
+    size = (size + 7) & ~(size_t)7;
+    if (o == NULL || size > ARENA_BLOCK / 4)
+        return le_piece_alloc_in(o, size);
+    if ((size_t)(o->arena_end - o->arena) < size) {
+        o->arena = le_piece_alloc_in(o, ARENA_BLOCK);
+        o->arena_end = o->arena + ARENA_BLOCK;
+    }
+    p = o->arena;
+    o->arena += size;
+    return p;
+}
+
 DEFINEFN void
 le_piece_on_free(void (*fn)(void *), void *closure)
 {

@@ -463,60 +463,72 @@ fz_release(FrozenPsycoObject *fpo)
    unifies, a collection while it compiles): each of these runs on a
    cmpinternal of its own, and puts the dispatcher's back. */
 static vcompat_internal_t record_internal = {NULL, NULL};
+/* the dispatcher's, while a record's runs: put back too if the compile
+   is abandoned meanwhile (out of memory) */
+static vcompat_internal_t dispatcher_internal;
+static bool record_internal_in = false;
 
-static vcompat_internal_t
+static void
 record_internal_enter(void)
 {
-    vcompat_internal_t saved = cmpinternal;
+    dispatcher_internal = cmpinternal;
     cmpinternal = record_internal;
-    return saved;
+    record_internal_in = true;
 }
 
 static void
-record_internal_leave(vcompat_internal_t saved)
+record_internal_leave(void)
 {
     record_internal = cmpinternal;
-    cmpinternal = saved;
+    cmpinternal = dispatcher_internal;
+    record_internal_in = false;
 }
 
 static void
 frozen_release(void *frozen)
 {
-    vcompat_internal_t saved = record_internal_enter();
+    record_internal_enter();
     cmpinternal.buf_opc = (signed char *)frozen;
     cmpinternal.buf_args = (Source *)frozen;
     fz_parse(fz_getopc(), true);
-    record_internal_leave(saved);
+    record_internal_leave();
 }
 
-DEFINEFN Source *
-psyco_freeze(vinfo_array_t *aa, code_t *code)
+static int frozen_arg_size, frozen_opc_size;
+
+DEFINEFN void
+psyco_freeze_begin(vinfo_array_t *aa)
 {
-    le_piece_t *piece = psyco_code_piece(code);
-    int opc_size, arg_size;
-    signed char *nbuf;
-    vcompat_internal_t saved = record_internal_enter();
+    record_internal_enter();
     cmpinternal.buf_opc = cmpinternal.buf_end;
     cmpinternal.buf_args = (Source *)cmpinternal.buf_begin;
     cmpinternal.tmp_counter = fz_mark_base;
     fz_compress(aa, NULL);
     fz_mark_base = cmpinternal.tmp_counter;
     fz_putopc(aa->count);
-    opc_size = cmpinternal.buf_end - cmpinternal.buf_opc;
-    arg_size = ((signed char *)cmpinternal.buf_args) - cmpinternal.buf_begin;
-    nbuf = le_piece_alloc_in(piece, arg_size + opc_size);
-    memcpy(nbuf, cmpinternal.buf_begin, arg_size);
-    memcpy(nbuf + arg_size, cmpinternal.buf_opc, opc_size);
-    record_internal_leave(saved);
-    le_piece_on_free_in(piece, frozen_release, nbuf + arg_size);
-    return (Source *)(nbuf + arg_size);
+    frozen_opc_size = cmpinternal.buf_end - cmpinternal.buf_opc;
+    frozen_arg_size =
+        ((signed char *)cmpinternal.buf_args) - cmpinternal.buf_begin;
+    record_internal_leave();
+}
+
+DEFINEFN Source *
+psyco_freeze_end(code_t *code)
+{
+    le_piece_t *piece = psyco_code_piece(code);
+    char *dest =
+        le_piece_arena_alloc(piece, frozen_arg_size + frozen_opc_size);
+    memcpy(dest, record_internal.buf_begin, frozen_arg_size);
+    memcpy(dest + frozen_arg_size, record_internal.buf_opc, frozen_opc_size);
+    le_piece_on_free_in(piece, frozen_release, dest + frozen_arg_size);
+    return (Source *)(dest + frozen_arg_size);
 }
 
 DEFINEFN vinfo_array_t *
 psyco_thaw(Source *frozen)
 {
     vinfo_array_t *aa;
-    vcompat_internal_t saved = record_internal_enter();
+    record_internal_enter();
     cmpinternal.buf_opc = (signed char *)frozen;
     cmpinternal.buf_args = frozen;
     cmpinternal.tmp_counter = 0;
@@ -525,7 +537,7 @@ psyco_thaw(Source *frozen)
     aa = array_new(fz_getopc());
     fz_uncompress(aa);
     extra_assert(cmpinternal.vcilink == &cmpinternal.sentinel);
-    record_internal_leave(saved);
+    record_internal_leave();
     return aa;
 }
 
@@ -2057,6 +2069,8 @@ static int compatible_drops;
 DEFINEFN void
 psyco_compile_abandoned(void)
 {
+    if (record_internal_in)
+        record_internal_leave();
     compatible_rt_parent = false;
     compatible_drop_unused = psyco_compatible_keep_facts = false;
 }

@@ -58,12 +58,15 @@ fpo_build(FrozenPsycoObject *fpo, PsycoObject *po);
 EXTERNFN void
 fpo_release(FrozenPsycoObject *fpo);
 
-/* 'aa' frozen as a snapshot's vlocals are, in the memory of the piece
-   that gets the code at 'code' (codemanager.h:psyco_code_piece) and freed
-   with it; and a new array thawed from that (Python/frames.h:
-   le_call_record_t) */
+/* 'aa' frozen as a snapshot's vlocals are: psyco_freeze_begin makes it,
+   and psyco_freeze_end puts it in the memory of the piece that gets the
+   code at 'code' (codemanager.h:psyco_code_piece), its constants held
+   until that piece is freed; it is read as an array thawed from it
+   (Python/frames.h:le_call_record_t) */
+EXTERNFN void
+psyco_freeze_begin(vinfo_array_t *aa);
 EXTERNFN Source *
-psyco_freeze(vinfo_array_t *aa, code_t *code);
+psyco_freeze_end(code_t *code);
 EXTERNFN vinfo_array_t *
 psyco_thaw(Source *frozen);
 
