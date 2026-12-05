@@ -51,6 +51,15 @@ psyco_emit_header(PsycoObject *po, int nframelocal)
             po->stack_depth - sizeof(long) * j, false, false));
 }
 
+DEFINEFN vinfo_t *
+psyco_frame_obj_word(PsycoObject *po)
+{
+    vinfo_t *cont = po->pr.inline_depth
+                        ? psyco_level_vlocals(po, 0)[INDEX_LOC_CONTINUATION]
+                        : LOC_CONTINUATION;
+    return cont->array->count == 0 ? NULL : cont->array->items[0];
+}
+
 DEFINEFN
 code_t *
 psyco_finish_return(PsycoObject *po, Source retval, int context)
@@ -1181,9 +1190,9 @@ psyco_locals_map(PsycoObject *po, int lasti, const long *reg_pos, int level,
     /* the stack top after the pushes, which positions are read down from */
     map->below = po->stack_depth - INITIAL_STACK_DEPTH;
     map->word = -1;
-    if (!po->pr.inline_depth && LOC_CONTINUATION->array->count > 0)
-        map->word = po->stack_depth -
-                    getstack(LOC_CONTINUATION->array->items[0]->source);
+    if (psyco_frame_obj_word(po) != NULL)
+        map->word =
+            po->stack_depth - getstack(psyco_frame_obj_word(po)->source);
     memcpy(map->items, b.items, b.count * sizeof(long));
     return map;
 }

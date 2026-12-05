@@ -2201,8 +2201,8 @@ le_patch_rel32(code_t *end, code_t *target)
     SAVE_IMM8_TO_EBP_BASE(-1, INITIAL_STACK_DEPTH)
 /* the frame's own slot on the way out of a return at bytecode place
    'place' (bytes): what its locals' finalisers run no longer counts it
-   (frames.c:pvisitframes), and a frame object that outlives the call is
-   left at that place (frames.c:psyco_activation_returned). An odd word
+   (frames.c:pvisitframes), and the real frame LeCode_Run runs is left at
+   that place (frames.c:psyco_frame_run_returned). An odd word
    below -1. */
 #define FINFO_RETURNING_AT(place) (-3 - 2 * (long)(place))
 #define FINFO_IS_RETURNING(word) ((word) < -1 && ((word) & 1) != 0)

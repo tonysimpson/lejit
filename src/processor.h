@@ -68,10 +68,6 @@ EXTERNVAR code_t *psyco_dealloc_rax_glue;
 EXTERNFN code_t *
 psyco_glue_keeping_xmm(code_t *glue);
 
-/* the return address given to a compiled callee whose frame object is
-   kept (x64/iprocessor.c, frames.c:psyco_activation) */
-EXTERNVAR code_t *psyco_return_barrier;
-
 /* find the next stack frame
    ("next" = more recent in time = towards innermost frames) */
 EXTERNFN struct stack_frame_info_s **
