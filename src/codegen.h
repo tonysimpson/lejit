@@ -241,12 +241,12 @@ EXTERNFN int
 psyco_return_context(PsycoObject *po, vinfo_t *retval, Source *retsource);
 /* fills the slots after a compiled call's record (returns.h) as the call
    is compiled: each at its first stub, the respawn at the call, and
-   'landing_base', the frame base's offset from the stack pointer where
-   the callee returns, or -1 where the code calls C on another stack
+   'landing_base' and 'landing_calls_c' as in le_return_slots_t
    (dispatcher.c) */
 EXTERNFN void
 psyco_return_slots_init(PsycoObject *po, struct le_return_slots_s *slots,
-                        struct le_returns_s *returns, long landing_base);
+                        struct le_returns_s *returns, long landing_base,
+                        bool landing_calls_c);
 /* a respawn's stub reached by an unconditional jump written here; the
    code that follows is never reached (dispatcher.c) */
 EXTERNFN void

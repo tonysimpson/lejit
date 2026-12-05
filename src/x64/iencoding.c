@@ -828,6 +828,24 @@ switch_tag(code_t *code, long slot_ofs, int slot_at)
         }                                                                \
     } while (0)
 
+/* the bytes left above a call's words on the thread's stack after a
+   callee that switch_to_thread's call reached popped 'npopped' of its
+   'nwords' */
+static long
+switched_left(int nwords, int npopped)
+{
+    return (nwords - npopped + (nwords & 1)) * (long)sizeof(long);
+}
+
+/* where such a callee returns, the frame base is in the word at the
+   thread's stack's top: its place, as le_return_slots_t.landing_base
+   gives it */
+static long
+switched_landing(int nwords, int npopped)
+{
+    return -switched_left(nwords, npopped);
+}
+
 /* back on the segment after that call, whose callee popped 'npopped' of
    the words: the segment's stack pointer as if it had popped them there.
    Changes R11 only, so that a slot's return keeps its registers
@@ -835,7 +853,7 @@ switch_tag(code_t *code, long slot_ofs, int slot_at)
 static code_t *
 compiled_call_back(code_t *code, int nwords, int npopped, long base, long pad)
 {
-    long left = (nwords - npopped + (nwords & 1)) * (long)sizeof(long);
+    long left = switched_left(nwords, npopped);
     LEA_R_O(REG_X64_R11, REG_X64_RSP, 16 + left + pad);
     MOV_FS_R(le_seg_c_sp_at, REG_X64_R11);
     MOV_R_O(REG_X64_RSP, REG_X64_RSP, left);
@@ -1278,8 +1296,11 @@ call:
         context = (int)po->respawn_value;
     else if (!is_respawning(po)) {
         extra_assert(slots != NULL);
-        psyco_return_slots_init(po, slots, returns,
-                                LE_SWITCHES_C(po) ? -1 : FRAME_BASE_OFFSET());
+        psyco_return_slots_init(
+            po, slots, returns,
+            switched ? switched_landing(argcount + 2, argcount + 1)
+                     : FRAME_BASE_OFFSET(),
+            !switched);
     }
     BEGIN_CODE
     if (switched)
@@ -1412,7 +1433,8 @@ psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent)
         context = (int)po->respawn_value;
     else if (!is_respawning(po)) {
         extra_assert(slots != NULL);
-        psyco_return_slots_init(po, slots, &gen_seg_resumes, -1);
+        psyco_return_slots_init(po, slots, &gen_seg_resumes,
+                                FRAME_BASE_OFFSET(), false);
     }
     BEGIN_CODE
     for (i = REG_TOTAL - 1; i >= 0; i--)
@@ -1595,8 +1617,11 @@ call:
             *context = (int)po->respawn_value;
         else if (!is_respawning(po)) {
             extra_assert(slots != NULL);
-            psyco_return_slots_init(po, slots, returns,
-                                    switched ? -1 : FRAME_BASE_OFFSET());
+            psyco_return_slots_init(
+                po, slots, returns,
+                switched ? switched_landing(argcount + 3, argcount + 1)
+                         : FRAME_BASE_OFFSET(),
+                !switched);
         }
     }
     BEGIN_CODE

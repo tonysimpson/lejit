@@ -2432,9 +2432,7 @@ static PyCodeObject *handoff_only = NULL;
 /* Every return address of every thread's compiled frames, by the frame
    base rule from current_frame, each glue's part from the current_frame
    it saved (Walks). A return address a hand-off replaced is the
-   stub's; the address it stands for is given. While a compile stub runs
-   the compiler, current_frame is 0 with compiled code under it, whose
-   frames are not found: -1. */
+   stub's; the address it stands for is given. -1 if a walk fails. */
 DEFINEFN int
 le_frames_running(int (*found)(code_t *at, void *arg), void *arg)
 {

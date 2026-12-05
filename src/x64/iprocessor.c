@@ -639,7 +639,10 @@ write_stub_trampoline(PsycoObject *po, bool respawn)
    the return address it replaced in R10, the value in RAX and the part
    registers; le_return_slot_enter compiles the code for the context and
    puts it in the slot, and it goes on there with every register as it
-   came. */
+   came. Compiling can run a collection, which walks: the call to the
+   compiler looks like a compiled call, as the stub trampoline's does,
+   with the frame base where the slots' landing_base says and the call's
+   record above it. */
 DEFINEVAR code_t *le_return_slot_stubs[LE_RETURN_SLOTS];
 
 static void
@@ -647,18 +650,37 @@ write_return_slot_stubs(PsycoObject *po)
 {
     code_t *common;
     int k;
+    long landed = (1 + LE_RETURN_PARTS) * (long)sizeof(long);
     BEGIN_CODE
     common = code;
     PUSH_R(REG_X64_RAX);
     code = push_return_parts(code);
     MOV_R_R(REG_X64_RDI, REG_X64_R10);
     MOV_R_R(REG_X64_RSI, REG_X64_R11);
-    /* compiling can run a collection, which walks: as in the stub
-       trampoline */
-    MOV_FS_I32(le_current_frame_at, 0);
+    /* the record in RCX and the frame base in RDX, from the stack pointer
+       where the callee returned in R8 */
+    MOVSX_QR_DO(REG_X64_RCX, REG_X64_R10, 3);
+    ADD_R_R(REG_X64_RCX, REG_X64_R10);
+    MOV_R_O(REG_X64_RDX, REG_X64_RCX,
+            CALL_RECORD_NOP_SIZE - (long)sizeof(le_return_slots_t) +
+                (long)offsetof(le_return_slots_t, landing_base));
+    LEA_R_O(REG_X64_RCX, REG_X64_RCX, CALL_RECORD_NOP_SIZE);
+    LEA_R_O(REG_X64_R8, REG_X64_RSP, landed);
+    TEST_R_R(REG_X64_RDX, REG_X64_RDX);
+    BEGIN_SHORT_COND_JUMP(0, CC_NS);
+    SUB_R_R(REG_X64_R8, REG_X64_RDX);
+    MOV_R_A(REG_X64_R8, REG_X64_R8);
+    XOR_R_R(REG_X64_RDX, REG_X64_RDX);
+    END_SHORT_JUMP(0);
+    ADD_R_R(REG_X64_RDX, REG_X64_R8);
     code = c_stack_take(code);
     code = save_tracked_xmm(code);
+    PUSH_R(REG_X64_RCX);
+    PUSH_R(REG_X64_RDX);
+    STORE_CURRENT_FRAME();
     CALL_I(le_return_slot_enter);
+    le_compile_returns[2] = code;
+    ADD_R_I8(REG_X64_RSP, 2 * sizeof(long));
     code = restore_tracked_xmm(code);
     code = c_stack_give(code);
     MOV_R_R(REG_X64_R11, REG_X64_RAX);
