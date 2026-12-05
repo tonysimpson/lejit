@@ -14,6 +14,7 @@
 #include "../Python/frames.h"
 #include "../Python/pyruntime.h"
 #include "../Python/pycompiler.h"
+#include "../Python/threadstate.h"
 #include "../cf_flags.h"
 #include "../codegen.h"
 #include "../codemanager.h"
@@ -1458,6 +1459,17 @@ make_runtime_copy(PsycoObject *po, vinfo_t *v)
     LOAD_REG_FROM(v->source, rg);
     END_CODE
     return new_rtvinfo(po, rg, false, is_nonneg(v->source));
+}
+
+DEFINEFN
+condition_code_t
+psyco_call_threshold(PsycoObject *po)
+{
+    BEGIN_CODE
+    NEED_CC();
+    CMP_R_FS(REG_X64_RSP, le_thread_soft_limit_at);
+    END_CODE
+    return CC_uL;
 }
 
 #if LE_STACK_SEGMENTS

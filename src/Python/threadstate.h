@@ -15,17 +15,27 @@ typedef struct {
        stale while compiled-to-compiled calls and calls that run no
        Python run, when only this thread can read it. */
     uintptr_t current_frame;
-    /* a stack pointer below this is near the end of the thread's stack:
-       as CPython 3.14's, the stack's lowest usable byte plus twice
-       CPython's margin; 0 where the bounds aren't known */
+    /* Each compiled call compares the stack pointer with this; below it,
+       the call asks le_call_guard (settings.h) what to do. It is
+       c_stack_low, or UINTPTR_MAX, which no stack pointer passes, while a
+       changed setting is waiting to be seen, the settings need every call
+       checked, or the thread isn't listed. */
     uintptr_t c_stack_soft_limit;
+    /* where c_stack_soft_limit is while nothing is waiting: below it a
+       call goes the checked way. Half way down the stack the thread is on
+       where compiled calls move to stack segments (segments.c), else the
+       stack's lowest usable byte plus twice CPython's margin, as CPython
+       3.14's soft limit; 0 where the bounds aren't known */
+    uintptr_t c_stack_low;
+    /* the settings version (settings.h) this thread last saw */
+    uint64_t settings_seen;
     /* the thread state it is listed under, or NULL while it isn't */
     PyThreadState *tstate;
 } le_thread_state;
 
-/* the offset from the thread pointer of this thread's current_frame,
-   the same for every thread */
-EXTERNVAR long le_current_frame_at;
+/* the offsets from the thread pointer of this thread's current_frame and
+   c_stack_soft_limit, the same for every thread */
+EXTERNVAR long le_current_frame_at, le_thread_soft_limit_at;
 
 EXTERNVAR _Thread_local le_thread_state le_thread_state_here
     __attribute__((tls_model("initial-exec")));
@@ -35,6 +45,16 @@ static inline le_thread_state *
 le_thread_state_get(void)
 {
     return &le_thread_state_here;
+}
+
+/* c_stack_low of this thread's set to 'low', and c_stack_soft_limit with
+   it unless that is waiting at UINTPTR_MAX */
+static inline void
+le_thread_stack_low_set(uintptr_t low)
+{
+    le_thread_state_here.c_stack_low = low;
+    if (le_thread_state_here.c_stack_soft_limit != UINTPTR_MAX)
+        le_thread_state_here.c_stack_soft_limit = low;
 }
 
 /* lists this thread's under 'tstate', its current thread state */

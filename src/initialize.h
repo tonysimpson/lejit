@@ -20,6 +20,8 @@ psyco_pycompiler_init(void); /* Python/pycompiler.c */
 EXTERNFN void
 psyco_frames_init(void); /* Python/frames.c */
 EXTERNFN void
+le_settings_init(void); /* Python/settings.c */
+EXTERNFN void
 psyco_bltinmodule_init(void); /* Python/pbltinmodule.c */
 EXTERNFN void
 psy_object_init(void); /* Objects/pobject.c */

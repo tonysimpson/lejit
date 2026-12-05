@@ -247,11 +247,10 @@ le_segment_test_call(void (*fn)(void *), void *arg, char *base, char *top)
 
 #define SEGMENT_SIZE (8L << 20)
 
-/* Read by compiled code at every direct call: in the static TLS block
-   (initial-exec), at one offset from every thread's thread pointer.
-   0 until le_stack_init: no stack pointer is below it. */
-static _Thread_local uintptr_t stack_low
-    __attribute__((tls_model("initial-exec")));
+/* The low mark is the thread's c_stack_low (threadstate.h), which its
+   calls' threshold follows: 0 until le_stack_init, so no stack pointer is
+   below it. */
+#define stack_low (le_thread_state_here.c_stack_low)
 /* the stack the thread is on: its own, or a segment */
 static _Thread_local char *stack_lo, *stack_hi;
 /* how many calls on segments this thread is in */
@@ -303,7 +302,7 @@ le_stack_init(void)
         pthread_attr_getguardsize(&attr, &guard) == 0 && size > guard) {
         stack_lo = (char *)addr + guard;
         stack_hi = (char *)addr + size;
-        stack_low = (uintptr_t)stack_lo + (size - guard) / 2;
+        le_thread_stack_low_set((uintptr_t)stack_lo + (size - guard) / 2);
     }
     pthread_attr_destroy(&attr);
 }
@@ -394,7 +393,7 @@ call_on_segment(segment_call_t *call)
     base = s + sysconf(_SC_PAGESIZE);
     stack_lo = base;
     stack_hi = s + SEGMENT_SIZE;
-    stack_low = (uintptr_t)base + (stack_hi - base) / 2;
+    le_thread_stack_low_set((uintptr_t)base + (stack_hi - base) / 2);
 #if LE_HAS_C_STACK_SOFT_LIMIT
     le_c_stack_limits_set(ts, (uintptr_t)base, (uintptr_t)stack_hi, room,
                           saved);
@@ -405,7 +404,7 @@ call_on_segment(segment_call_t *call)
 #if LE_HAS_C_STACK_SOFT_LIMIT
     le_c_stack_limits_put_back(ts, saved);
 #endif
-    stack_low = low;
+    le_thread_stack_low_set(low);
     stack_lo = lo;
     stack_hi = hi;
     segment_give(s);

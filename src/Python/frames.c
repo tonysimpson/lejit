@@ -83,6 +83,7 @@
 #include "../processor.h"
 #include "../mechanisms/recursion.h"
 #include "../segments.h"
+#include "settings.h"
 #include "../initialize.h"
 /* after Python.h, for _GNU_SOURCE: ucontext_t's REG_* */
 #define UNW_LOCAL_ONLY
@@ -4203,6 +4204,7 @@ expose(PyFrameObject *f, int write)
 #if LE_HAS_MONITORING
         le_quiet_version = (uint64_t)-1; /* compiled code's test fails */
 #endif
+        le_settings_changed();
     }
 }
 
