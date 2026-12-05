@@ -1145,18 +1145,12 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
         POP_CC();
     END_CODE
 
-    if (context == 0 || context == LE_RETURN_MERGED) {
-        /* an error returns 0 with a plain ret */
-        BEGIN_CODE
-        NEED_CC();
-        TEST_R_R(REG_X64_RAX, REG_X64_RAX);
-        END_CODE
-        if (runtime_condition_f(po, CC_E)) {
-            if (psyco_leave_recursive_call(po, through_c))
-                PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)),
-                                   NULL);
-            return NULL;
-        }
+    if (context == LE_RETURN_ERROR) {
+        /* the exception path, the version for an error's slot */
+        if (psyco_leave_recursive_call(po, through_c))
+            PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)),
+                               NULL);
+        return NULL;
     }
     /* with no context numbered yet, the code for context 0 waits for one,
        its stub's respawn coming back here */
@@ -2326,7 +2320,7 @@ psyco_return_context(PsycoObject *po, vinfo_t *retval, Source *retsource)
         if (is_runtime(w.parts[j]->source))
             w.parts[j]->source = remove_rtref(w.parts[j]->source);
     vinfo_xdecref(made, po);
-    /* not 0, which says an error, where the caller tests it */
+    /* where a C entry reads it (le_return_from_c) */
     *retsource = k == 0 ? CompileTime_New(1) : SOURCE_DUMMY;
     return k;
 }
