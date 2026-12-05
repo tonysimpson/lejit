@@ -13,9 +13,6 @@
    garbage") */
 static void
 le_records_track(le_code_extra_t *x);
-/* one more thing the scan can find dead: a record or a promoted value */
-static void
-scan_count_one(void);
 static void
 code_written_add(long n);
 static bool
@@ -1317,7 +1314,6 @@ piece_add_key(le_piece_t *p, PyObject *key)
     Py_INCREF(key);
     piece_keep(p, key);
     p->keys[p->nkeys++] = key;
-    scan_count_one();
 }
 
 static le_piece_t *
@@ -1871,20 +1867,15 @@ psyco_record_find(le_addrmap_t *map, void *key)
    other collections and needs no import of gc. It is asked for too once
    the code written since the last run is at least the larger of the code
    live after it and CODE_WRITTEN_MIN, so that code stays under about twice
-   its live size and short programs never run it for memory. The scan
-   runs only if a record or a promoted value was counted since the last
-   one: a value held by garbage is found dead only after the collection
-   that frees that garbage, so is freed a collection later than CPython
-   would, and scanning at every collection would show that each time the
-   value is promoted again. And it all runs at the start of a full
-   collection by gc.collect(), so that 'del f; gc.collect()' frees what
-   CPython would, if a record or a value was counted since the last scan:
-   a gc.callbacks entry, listed only once the program has imported gc (as
-   any program calling gc.collect() has), and only while there are such
-   records. Importing gc for it would run importlib's Python code, which
-   LeJIT compiles, in every program. Records are counted when a piece of
-   theirs first holds a reference (le_piece_keep): one that holds none
-   can't keep anything alive. */
+   its live size and short programs never run it for memory. And it all
+   runs at the start of a full collection by gc.collect(), so that
+   'del f; gc.collect()' frees what CPython would: gc.collect() is wrapped
+   (compact.c:le_gc_hooks_ask) once a record is counted and the program
+   has imported gc, as any program calling gc.collect() has. Importing gc
+   for it would run importlib's Python code, which LeJIT compiles, in
+   every program. Records are counted when a piece of theirs first holds
+   a reference (le_piece_keep): one that holds none can't keep anything
+   alive. */
 #define COLD_MIN 4
 #define COLD_RELEASES_MAX 20
 #define CODE_WRITTEN_MIN (8L * 1024 * 1024)
@@ -1893,9 +1884,6 @@ psyco_record_find(le_addrmap_t *map, void *key)
 DEFINEVAR long le_stat_scans[2];
 #endif
 DEFINEVAR long le_records_counted = 0;
-/* records and promoted values counted since the last scan */
-static long records_since_scan = 0;
-static PyObject *gc_callbacks = NULL, *scan_callback = NULL;
 static long code_written = 0;    /* bytes, since the last mark */
 static long code_live_after = 0; /* bytes, after the last mark */
 static bool collect_asked = false, collect_full_asked = false;
@@ -2630,13 +2618,13 @@ mark(le_piece_t **stack, bool skip_cold)
     }
 }
 
-/* the scan if 'scan', then the mark; 'full' at a full collection, which
-   ages code. Only the other marks, run as code grows, arm touch stubs and
+/* the scan, then the mark; 'full' at a full collection, which ages
+   code. Only the other marks, run as code grows, arm touch stubs and
    free what they stood in for unused: full collections can come close
    together, in a program calling gc.collect() often, and would free warm
    code over and over. */
 static void
-code_collect(bool full, bool scan)
+code_collect(bool full)
 {
     bool touch = !full;
     PyCodeObject **dead_co = NULL;
@@ -2665,13 +2653,9 @@ code_collect(bool full, bool scan)
         running_unknown = true;
     le_gen_segs_paused(found_paused, NULL);
     /* the scan */
-    n = 0;
-    if (scan) {
-        n = scan_find(&dead_co, &cases, &nc);
-        scan_clear();
-        LE_STAT(le_stat_scans[0]++);
-        records_since_scan = 0;
-    }
+    n = scan_find(&dead_co, &cases, &nc);
+    scan_clear();
+    LE_STAT(le_stat_scans[0]++);
     if (n < 0) {
         PyMem_Free(dead_co);
         PyMem_Free(cases);
@@ -2799,7 +2783,7 @@ le_collect_now(void)
 {
     if (!collect_allowed())
         return false;
-    code_collect(false, true);
+    code_collect(false);
     return true;
 }
 #endif
@@ -2813,7 +2797,7 @@ collect_pending(void *arg)
     if (!collect_allowed())
         return 0;
     PyErr_Fetch(&t, &v, &tb);
-    code_collect(full, records_since_scan > 0);
+    code_collect(full);
     PyErr_Restore(t, v, tb);
     return 0;
 }
@@ -2857,11 +2841,11 @@ le_collect_due_run(void)
     if (!collect_allowed())
         return;
     PyErr_Fetch(&t, &v, &tb);
-    code_collect(false, records_since_scan > 0);
+    code_collect(false);
     PyErr_Restore(t, v, tb);
 }
 
-/* the gc callback collected at the start of this full collection */
+/* gc.collect() collected at its start (le_collect_at_gc_collect) */
 static bool collected_in_gc = false;
 
 static int
@@ -2886,71 +2870,17 @@ le_pending_is_own(int (*func)(void *))
     return func == collect_pending || le_compact_pending_is_own(func);
 }
 
-static bool
-scan_listed_last(void)
-{
-    Py_ssize_t n = PyList_GET_SIZE(gc_callbacks);
-    return n > 0 && PyList_GET_ITEM(gc_callbacks, n - 1) == scan_callback;
-}
-
-static PyObject *
-collect_gc_callback(PyObject *self, PyObject *args)
-{
-    const char *phase;
-    PyObject *info, *gen;
-    if (!PyArg_ParseTuple(args, "sO", &phase, &info))
-        return NULL;
-    /* gc.callbacks are shared by every interpreter */
-    if (PyThreadState_GET()->interp != PyInterpreterState_Main())
-        Py_RETURN_NONE;
-    if (strcmp(phase, "start") == 0) {
-        gen = PyDict_Check(info) ? PyDict_GetItemString(info, "generation")
-                                 : NULL;
-        if (records_since_scan > 0 && gen != NULL && PyLong_Check(gen) &&
-            PyLong_AsLong(gen) == 2 && collect_allowed()) {
-            code_collect(true, true);
-            collected_in_gc = true;
-        }
-        Py_RETURN_NONE;
-    }
-    collected_in_gc = false;
-    if (records_since_scan == 0 && scan_listed_last()) {
-        /* the last one, so that removing it skips no other callback */
-        Py_ssize_t n = PyList_GET_SIZE(gc_callbacks);
-        if (PyList_SetSlice(gc_callbacks, n - 1, n, NULL) < 0)
-            PyErr_Clear();
-    }
-    Py_RETURN_NONE;
-}
-
-static PyMethodDef collect_gc_callback_def = {
-    "le_code_scan", collect_gc_callback, METH_VARARGS, NULL};
-
-/* lists the callback if gc has been imported */
-static void
-scan_callback_list(void)
+DEFINEFN void
+le_collect_at_gc_collect(bool starting)
 {
     PyObject *t, *v, *tb;
+    collected_in_gc = false;
+    if (!starting || !collect_allowed())
+        return;
     PyErr_Fetch(&t, &v, &tb);
-    if (scan_callback == NULL) {
-        PyObject *modules = le_modules_dict();
-        PyObject *gc = modules != NULL ? le_dict_item(modules, "gc") : NULL;
-        if (gc == NULL || !PyModule_Check(gc))
-            goto done;
-        gc_callbacks = PyObject_GetAttrString(gc, "callbacks");
-        if (gc_callbacks == NULL || !PyList_Check(gc_callbacks) ||
-            (scan_callback =
-                 PyCFunction_New(&collect_gc_callback_def, NULL)) == NULL) {
-            Py_CLEAR(gc_callbacks);
-            goto done;
-        }
-    }
-    if (!scan_listed_last() &&
-        PySequence_Contains(gc_callbacks, scan_callback) == 0)
-        PyList_Append(gc_callbacks, scan_callback);
-done:
-    PyErr_Clear(); /* out of memory: listed with a later record */
+    code_collect(true);
     PyErr_Restore(t, v, tb);
+    collected_in_gc = true;
 }
 
 static void
@@ -2960,15 +2890,7 @@ le_records_track(le_code_extra_t *x)
         return;
     x->counted = 1;
     le_records_counted++;
-    scan_count_one();
-}
-
-static void
-scan_count_one(void)
-{
-    records_since_scan++;
-    if (scan_callback == NULL || !scan_listed_last())
-        scan_callback_list();
+    le_gc_hooks_ask();
 }
 
 DEFINEFN void

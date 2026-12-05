@@ -454,6 +454,10 @@ EXTERNFN PyObject *
 le_compact_real(le_compact_t *c);
 EXTERNFN void
 le_compact_collect(void);
+/* le_gc_hooks_ask: gc's collect and listers wrapped soon, if the program
+   has imported gc and they aren't yet */
+EXTERNFN void
+le_gc_hooks_ask(void);
 
 /* le_list_new: a compact list of 'layout', of 'size' items, room for
    'allocated', its items taken from 'words' (borrowed: real objects get a

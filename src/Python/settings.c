@@ -31,6 +31,9 @@
 #include <dlfcn.h>
 
 DEFINEVAR uint64_t le_settings_version = 1;
+/* a setter couldn't be replaced: a setting it turns on would go unseen,
+   so every compiled call is checked, for good */
+static bool setter_unseen = false;
 
 /* whether a tool that sees running frames is on for thread 'ts':
    tracing, profiling or sys.monitoring, whose events only ceval gives a
@@ -123,7 +126,7 @@ le_call_guard(void)
     ts->settings_seen = le_settings_version;
     le_depth_limit_seen(tstate);
     /* a thread not listed under its state is one no setter reaches */
-    if (ts->tstate != tstate || !settings_quiet(tstate)) {
+    if (setter_unseen || ts->tstate != tstate || !settings_quiet(tstate)) {
         ts->c_stack_soft_limit = UINTPTR_MAX;
         return 1;
     }
@@ -228,11 +231,12 @@ le_reads_depth(void *fn)
     return false;
 }
 
-/* the C function at 'fn' replaced, unless it is already, as 'how' says.
-   Only setters that can turn a setting on are: one turned off is seen by
-   the next call's le_call_guard, as every call asks while one is on. */
+/* the C function 'name' at 'fn' replaced, unless it is already, as 'how'
+   says. Only setters that can turn a setting on are: one turned off is
+   seen by the next call's le_call_guard, as every call asks while one is
+   on. */
 static void
-replace(void *fn, int how)
+replace(void *fn, const char *name, int how)
 {
     void *original;
     int i;
@@ -244,8 +248,20 @@ replace(void *fn, int how)
     if (nreplaced == SETTERS_MAX)
         Py_FatalError("LeJIT: more setters than SETTERS_MAX");
     original = le_patch_entry(fn, (void *)setters[nreplaced]);
-    if (original == NULL)
-        return; /* left as it is: a setting it changes isn't seen */
+    if (original == NULL) {
+        if (how & REPLACED_SETS) {
+#if ALL_CHECKS
+            char msg[160];
+            snprintf(msg, sizeof msg,
+                     "%s can't be replaced: a setting it turns on would "
+                     "go unseen",
+                     name);
+            psyco_fatal_msg(msg);
+#endif
+            setter_unseen = true;
+        }
+        return;
+    }
     originals[nreplaced] = (setter_fn)original;
     replaced[nreplaced] = fn;
     replaced_how[nreplaced] = how;
@@ -262,7 +278,7 @@ replace_method(PyObject *module, const char *name, int how)
         return;
     }
     if (PyCFunction_Check(f))
-        replace((void *)((PyCFunctionObject *)f)->m_ml->ml_meth, how);
+        replace((void *)((PyCFunctionObject *)f)->m_ml->ml_meth, name, how);
     Py_DECREF(f);
 }
 
@@ -294,7 +310,7 @@ le_settings_init(void)
     const char *const *name;
     PyObject *sys, *monitoring, *capi, *name_obj;
     for (name = c_setters; *name != NULL; name++)
-        replace(dlsym(RTLD_DEFAULT, *name), REPLACED_SETS);
+        replace(dlsym(RTLD_DEFAULT, *name), *name, REPLACED_SETS);
     sys = PyImport_ImportModule("sys");
     if (sys == NULL) {
         PyErr_Print();

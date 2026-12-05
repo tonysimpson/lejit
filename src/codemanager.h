@@ -263,6 +263,11 @@ EXTERNVAR long le_records_counted, le_pieces_live;
 EXTERNVAR bool le_collect_due;
 EXTERNFN void
 le_collect_due_run(void);
+/* gc.collect() of every generation 'starting' (true) or done (false): at
+   its start, the scan and the mark run, so that what died since the last
+   one is freed by this collection, as in CPython */
+EXTERNFN void
+le_collect_at_gc_collect(bool starting);
 #if ALL_CHECKS
 /* the scan and the mark, now, if no compile runs, as code growing runs
    them: lejit._core._collect() */

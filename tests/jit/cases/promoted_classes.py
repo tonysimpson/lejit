@@ -148,6 +148,20 @@ def collected_while_running(n):
     return sum(r() is None for r in refs)
 
 
+def died_after_a_scan():
+    # a class still alive at one full collection, which scans, and then
+    # dropped while nothing new is compiled, dies at the next one
+    C = make(0)
+    seen = []
+    r = weakref.ref(C, lambda r: seen.append(True))
+    t = by_attribute([C(1), C(2)])
+    gc.collect()
+    alive = r() is not None
+    del C
+    gc.collect()
+    return t, alive, seen
+
+
 def code_made():
     lejit = sys.modules.get('lejit')
     if lejit is None:
@@ -179,5 +193,6 @@ CASES = [
     ('classes_die_through_slots', [()], {}),
     ('classes_die_after_inlined_maker', [()], {}),
     ('collected_while_running', [(20,)], {}),
+    ('died_after_a_scan', [()], {}),
     ('megamorphic_stays', [()], {'checked': 'reads lejit._core._stats'}),
 ]
