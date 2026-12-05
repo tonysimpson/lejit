@@ -749,6 +749,15 @@ _find_merge_points(PyCodeObject *co, const le_instr_t *decoded, int ndecoded,
         /* BREAKER_SKIPS is asked of the opcode as CPython wrote it, as
            ceval asks it: decoding must not change the answer */
         extra_assert(!BREAKER_SKIPS(in.raw) == !BREAKER_SKIPS(opcode));
+#if LE_HAS_OPCODE_YIELD_FROM
+        /* a plain generator's body paused on its segment in a yield from
+           comes back to it with the value sent, as ceval runs it again
+           (pycompiler.c:YIELD_FROM) */
+        if (opcode == YIELD_FROM &&
+            (co->co_flags & (CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR |
+                             CO_ITERABLE_COROUTINE)) == CO_GENERATOR)
+            MP_HERE();
+#endif
         switch (opcode) {
             /* a handler can be entered from anywhere in the block; ceval
                goes on from it at its loop top, which tests eval_breaker */

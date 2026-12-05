@@ -601,9 +601,6 @@ struct le_piece_s {
    frames are interpreter frames: compiled calls switch to a stack segment
    when the stack is low (segments.c) */
 #define LE_STACK_SEGMENTS LE_HAS_INTERPRETER_FRAME
-/* plain generators compiled code steps run on stacks of their own
-   (segments.h:le_gen_seg_t), where a record is laid out as a generator */
-#define LE_GEN_SEGMENTS LE_HAS_INTERPRETER_FRAME
 /* a frame with more words (locals plus stack) resumes interpreted */
 #define LE_FRAME_WORDS_MAX 1024
 

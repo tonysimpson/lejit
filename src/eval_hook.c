@@ -577,11 +577,10 @@ gen_entry(le_frame_t *f, le_code_extra_t *x, le_gen_layout_t *t, int nstack,
     return codebuf;
 }
 
-#if LE_GEN_SEGMENTS
 DEFINEFN code_t *
 le_gen_seg_entry(le_frame_t *f, code_t **entry)
 {
-    PyCodeObject *co = LE_FRAME_CODE(f);
+    PyCodeObject *co = le_frame_code(f);
     le_code_extra_t *x = le_code_extra(co);
     le_gen_layout_t *t;
     CodeBufferObject *codebuf;
@@ -592,9 +591,11 @@ le_gen_seg_entry(le_frame_t *f, code_t **entry)
         PyErr_Clear();
         return NULL;
     }
+#if LE_HAS_INTERPRETER_FRAME
     /* the place the step moved off (psyfunc.c:gen_send), meanwhile */
     LE_FRAME_PLACE(f) =
         (_Py_CODEUNIT *)((char *)LE_FRAME_PLACE(f) - LE_GEN_RUN_STEP);
+#endif
     *entry = t->entries[le_gen_layout_index(f)];
     if (t->seg_start == NULL && x->merge_points != NULL &&
         t->globals == le_frame_globals(f) &&
@@ -604,13 +605,14 @@ le_gen_seg_entry(le_frame_t *f, code_t **entry)
         codebuf = compile_resume(f, x, x->merge_points, nstack, 0, true);
         t->seg_start = codebuf != NULL ? codebuf : (CodeBufferObject *)Py_None;
     }
+#if LE_HAS_INTERPRETER_FRAME
     LE_FRAME_PLACE(f) =
         (_Py_CODEUNIT *)((char *)LE_FRAME_PLACE(f) + LE_GEN_RUN_STEP);
+#endif
     if (t->seg_start == NULL || t->seg_start == (CodeBufferObject *)Py_None)
         return NULL;
     return t->seg_start->codestart;
 }
-#endif
 
 /* the value an async generator's yield in compiled code parked in its
    paused frame 'f' (pycompiler.c:yield_resumable), taken */
@@ -1812,8 +1814,15 @@ chain_entry(le_frame_t *f)
 static int
 chain_run(PyThreadState *ts, PyGenObject *g, PyObject *sent, PyObject *out[])
 {
-    le_frame_t *f = CHAIN_FRAME(g = chain_level(g));
-    CodeBufferObject *codebuf = chain_entry(f);
+    le_frame_t *f;
+    CodeBufferObject *codebuf;
+    g = chain_level(g);
+    /* a level paused on its segment keeps its words there */
+    if (Py_TYPE(g) == &le_gen_record_type &&
+        *le_gen_seg_word((le_gen_record_t *)g) != NULL)
+        le_gen_seg_spill((PyObject *)g);
+    f = CHAIN_FRAME(g);
+    codebuf = chain_entry(f);
     FrameRuntime fr;
     le_depth_t depth;
     PyObject *result;

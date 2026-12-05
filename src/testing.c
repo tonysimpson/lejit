@@ -82,14 +82,12 @@ static const le_stat_t le_stat_table[] = {
       &le_stat_gen_records[4], &le_stat_gen_records[5]},
      {"made", "escaped", "dropped_paused", "running", "ended",
       "closed_unrun"}},
-#if LE_GEN_SEGMENTS
-    /* generators started on segments of their own, and spilled off them
-       (segments.c) */
+    /* generators started on segments of their own, spilled off them, and
+       thrown into on them (segments.c) */
     {"gen_segments",
-     2,
-     {&le_stat_gen_segs[0], &le_stat_gen_segs[1]},
-     {"started", "spilled"}},
-#endif
+     3,
+     {&le_stat_gen_segs[0], &le_stat_gen_segs[1], &le_stat_gen_segs[2]},
+     {"started", "spilled", "thrown"}},
     /* exceptions thrown into faces, raised compiled (eval_hook.c) */
     {"gen_throws", 0, {&le_stat_gen_throws}},
     /* code moved after its compile, code that stayed, and relocations kept

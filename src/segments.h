@@ -59,14 +59,14 @@ typedef struct le_direct_entry_s {
 } le_direct_entry_t;
 #endif
 
-#if LE_GEN_SEGMENTS
 /* Generators on their own stacks. A plain generator that compiled code
    makes and steps (a for loop, or a yield from's send, not a step through
    C) runs its body on a segment of its own
    (le_gen_seg_t at its base, the body's frames below its top): a step
    switches to it, and a yield switches back, the body's machine frame
-   kept where it is. The record's gi_origin_or_finalizer, which no plain
-   generator uses, holds the segment while it has one. Anything else that
+   kept where it is. A word of the record that no plain generator uses
+   (mechanisms/frames.h:le_gen_seg_word) holds the segment while it has
+   one. Anything else that
    needs the record's frame spills it first (le_gen_seg_spill): the body
    is resumed once to store its words as a yield that leaves its machine
    frame does, and ends, its segment freed. Every call the body makes, a
@@ -78,8 +78,11 @@ typedef struct le_direct_entry_s {
    yield stores where it goes on and returns. The address after a yield
    is followed by its record (frames.h:le_call_record_t), as a call's
    return address is, whose slots take the other ways a step can resume
-   it (le_gen_seg_resumes). While the body runs, its call address is
-   le_gen_seg_running. */
+   it (LE_GEN_SEG_SPILL, and the error slot: x64/iencoding.c:
+   psyco_gen_seg_yield). Every other call address is a stub: a body begun
+   but not yet run is at le_gen_seg_start, a body that runs at
+   le_gen_seg_running, and a segment whose body has ended, free again, at
+   le_gen_seg_finished. */
 typedef struct le_gen_seg_s {
     char *sp;          /* the body's stack pointer, paused */
     code_t *call;      /* the call address */
@@ -88,8 +91,11 @@ typedef struct le_gen_seg_s {
     PyObject **owner;  /* the record's word that names it */
     void *block;       /* the record's block, kept reachable */
     struct le_gen_seg_s *next_free;
-    long in_use;
 } le_gen_seg_t;
+/* whether 's' holds a body, begun and not ended: a segment never used
+   is zero, as mapped */
+#define LE_GEN_SEG_HELD(s) \
+    ((s)->call != NULL && (s)->call != le_gen_seg_finished)
 /* where, from the segment, the frame base of the code stepping it is
    kept while the body runs: above the body's return address */
 #define LE_GEN_SEG_BASE_AT (-6 * (long)sizeof(long))
@@ -102,11 +108,18 @@ EXTERNVAR long le_gen_seg_free_at;
 /* How a step resumes a body at a yield: context 0 sends a value (an
    object, in RAX), at the call address itself; context 1, through slot 1
    of the yield's record, asks it to store its words and end
-   (le_gen_seg_spill). */
+   (le_gen_seg_spill); LE_RETURN_ERROR, through the error slot, raises
+   the exception set at the yield (le_gen_seg_throw). */
 #define LE_GEN_SEG_SPILL 1
-/* the call address of a body that runs: never called, as the record's
-   state is tested before any step */
-EXTERNVAR code_t *le_gen_seg_running;
+/* The stubs a call address can be, which say the body's state. The start
+   stub goes on at the body's entry, kept in the top word of the segment.
+   The running and finished stubs are never called: a step first tests
+   for the running stub (psyfunc.c:gen_send), as it links the record's
+   exception state before it calls, which a body that runs still uses; a
+   body that has ended has no segment, its record stepped on its frame.
+   The finished stub marks the segment free, and tells the code that
+   stepped the body that it ended. */
+EXTERNVAR code_t *le_gen_seg_start, *le_gen_seg_running, *le_gen_seg_finished;
 /* the compiled entry of the record whose frame is 'f' at its start, run
    on a new segment: what the start's glue (iprocessor.c) asks for. The
    segment ready to be switched to, or NULL with the entry to call
@@ -121,6 +134,19 @@ le_gen_seg_begin(void *f, PyObject *sent);
    its words in its frame and its segment freed */
 EXTERNFN void
 le_gen_seg_spill(PyObject *rec);
+/* the segment of the record 'rec' paused on one, or NULL (on none, or
+   running) */
+EXTERNFN le_gen_seg_t *
+le_gen_seg_paused(PyObject *rec);
+/* The exception set raised in the body of 'rec', paused on its segment
+   's', at its yield, as a throw() does: what it yields next, a new
+   reference, with '*ended' 0, its body paused on its segment or on its
+   frame; or with '*ended' 1, as it ends, its record finished: what it
+   returned, or NULL with an exception (a record with a face, or run on
+   by ceval, as a step's end finishes it: psyco.h:le_gen_step_end, a
+   return as StopIteration). */
+EXTERNFN PyObject *
+le_gen_seg_throw(PyObject *rec, le_gen_seg_t *s, int *ended);
 /* the segment whose body's own slot is 'slot', or NULL. The body's call
    returns, as far as frame walks go, where it went on the segment: to its
    stepping code, at 'consumer_sp' */
@@ -142,17 +168,19 @@ le_gen_segs_paused(void (*mark)(PyCodeObject **cos, int ncos, code_t *at,
    value in RAX and the part registers and the place to go on at in R11,
    and returns it in that context, through the step's slots. The body's
    end returns an object, or 0 with an exception, to le_gen_seg_exit_code,
-   which frees the segment and returns as the step's call, in context 0.
-   le_gen_seg_spill_c resumes from C in context LE_GEN_SEG_SPILL, where
-   only an end comes back. */
+   which frees the segment and returns as the step's call, in context 0,
+   or in LE_RETURN_ERROR for an error. le_gen_seg_spill_c resumes from C
+   in context LE_GEN_SEG_SPILL, and le_gen_seg_throw_c through the error
+   slot: each gives what the body yields or ends with, as an entry from C
+   does (returns.h:le_return_from_c, with the body's code). */
 EXTERNVAR code_t *le_gen_seg_start_code, *le_gen_seg_resume_code,
     *le_gen_seg_exit_code;
 EXTERNVAR code_t *le_gen_seg_yield_codes[];
 EXTERNVAR PyObject *(*le_gen_seg_spill_c)(le_gen_seg_t *seg);
+EXTERNVAR PyObject *(*le_gen_seg_throw_c)(le_gen_seg_t *seg);
 #if ALL_CHECKS
-/* segments begun, and spilled (lejit._core._stats) */
-EXTERNVAR long le_stat_gen_segs[2];
-#endif
+/* segments begun, spilled, and thrown into (lejit._core._stats) */
+EXTERNVAR long le_stat_gen_segs[3];
 #endif
 
 #endif /* LE_SEGMENTS_H */

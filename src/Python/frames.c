@@ -1931,13 +1931,11 @@ return_address(stack_frame_info_t **own, stack_frame_info_t *rec)
     struct locals_map_s *note = slot_note_map(own);
     code_t **p, **lo, **q, **found = NULL;
     code_t *want = rec->ret_addr;
-#if LE_GEN_SEGMENTS
     le_gen_seg_t *seg = le_gen_seg_at(own);
     if (seg != NULL) {
         p = (code_t **)seg->consumer_sp;
         return *p == want ? p : NULL;
     }
-#endif
     if (in != NULL)
         below = in->ret_below;
     else if (note != NULL)
@@ -2927,16 +2925,48 @@ innermost_kept(PyCodeObject *co)
     return lv == NULL ? NULL : lv->frame;
 }
 
-/* the frame object of the innermost compiled frame, a compiled callee or
-   a frameless run's own frame of code 'co' in 'globals', made now and
+/* the own slot of a generator's body on its segment, resumed from C (a
+   glue with no run, which walks skip), if it is the innermost compiled
+   frame, in a C call, and its frame_obj word is 'word'; else NULL */
+static stack_frame_info_t **
+seg_body_own(le_frame_rec_t **word)
+{
+    le_thread_state *t = le_thread_state_get();
+    run_entry_t e;
+    le_call_record_t *r;
+    stack_frame_info_t **own;
+    code_t *ret;
+    if (!entry_at(t->entry, le_thread_walk_from(t), &e) || e.fr != NULL ||
+        e.call == NULL)
+        return NULL;
+    ret = le_handoff_original((code_t **)e.call);
+    if ((r = psyco_call_record_at(ret)) == NULL || r->locals == NULL ||
+        r->locals->retaddr != ret || r->locals->word < 0)
+        return NULL;
+    own = (stack_frame_info_t **)(e.call[1] + (r->inlined != NULL
+                                                   ? r->inlined->ret_below
+                                                   : r->locals->ret_below));
+    if (le_gen_seg_at(own) == NULL ||
+        (le_frame_rec_t **)((char *)own - r->locals->below +
+                            r->locals->word) != word)
+        return NULL;
+    return own;
+}
+
+/* the frame object of the innermost compiled frame, a compiled callee, a
+   frameless run's own frame or a body on its segment resumed from C
+   (seg_body_own), of code 'co' in 'globals', made now and
    held until the frame ends by its record, in its frame_obj word 'word'
    if given (a new reference); else NULL */
 static PyFrameObject *
 innermost_view(PyCodeObject *co, PyObject *globals, le_frame_rec_t **word)
 {
     FrameRuntime *run;
-    stack_frame_info_t **slot = innermost_slot(&run);
-    stack_frame_info_t *rec;
+    stack_frame_info_t **slot, *rec, **own;
+    if ((own = seg_body_own(word)) != NULL)
+        return keep_level(own, 0, word, (PyObject *)co, globals, NULL, -1,
+                          NULL);
+    slot = innermost_slot(&run);
     if (slot == NULL)
         return run != NULL && run_frameless(run) && !run->resumed &&
                        run->psy_code == co
@@ -4746,6 +4776,23 @@ le_with_frames_linked(int (*fn)(void *), void *arg)
         frames_linked(&l, LINK_ALL);
     r = fn(arg);
     if (compiled)
+        frames_unlinked(&l);
+    Py_XDECREF(l.top);
+    return r;
+}
+
+/* the same, for C that reads the innermost frame from the thread, called
+   where compiled code may run a frame the thread does not name (a frame
+   ceval handed to the eval hook): the innermost frame Python sees */
+int
+le_with_frames_current(int (*fn)(void *), void *arg)
+{
+    linked_t l = {NULL, NULL, NULL};
+    int r;
+    if (nruns > 0)
+        frames_linked(&l, LINK_ALL);
+    r = fn(arg);
+    if (nruns > 0)
         frames_unlinked(&l);
     Py_XDECREF(l.top);
     return r;
@@ -7310,11 +7357,8 @@ handoff_run_frames(run_entry_t *e)
             next = psyco_next_stack_frame(own);
             /* a compiled call, the frames inlined in the caller in the
                record after the callee's entry */
-            if (!rec->on_gen_frame && gen_frame_at(own) == NULL
-#if LE_GEN_SEGMENTS
-                && le_gen_seg_at(next) == NULL
-#endif
-            ) {
+            if (!rec->on_gen_frame && gen_frame_at(own) == NULL &&
+                le_gen_seg_at(next) == NULL) {
                 /* the callee in a C call keeps its return address where
                    that call's map says: a note in its slot may be old */
                 code_t **at;

@@ -1270,9 +1270,9 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     return vresult;
 }
 
-#if LE_GEN_SEGMENTS
 /* the ways a step resumes a yield (segments.h): a value sent, an object;
-   and a request to store the words, which passes none */
+   and a request to store the words, which passes none. The error slot
+   raises the exception set. */
 static le_returns_t gen_seg_resumes = {LE_GEN_SEG_SPILL + 1, {NULL, NULL}};
 
 DEFINEFN int
@@ -1346,10 +1346,11 @@ psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent)
     END_CODE
     if (context == LE_GEN_SEG_SPILL)
         return 0;
+    if (context == LE_RETURN_ERROR)
+        return 2;
     *sent = run_time_result(po, CfReturnTypePtr);
     return 1;
 }
-#endif
 
 /* the word at run-time source 'src' pushed */
 #define PUSH_SOURCE(src)                                               \
@@ -1487,6 +1488,9 @@ psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
     if (ccflags)
         POP_CC();
     END_CODE
+    /* an error ends the step: NULL, with the exception set */
+    if (*context == LE_RETURN_ERROR)
+        return vinfo_new(CompileTime_New(0));
     if (*context != 0)
         return return_received(po, returns, *context);
     return run_time_result(po, CfReturnTypePtr);

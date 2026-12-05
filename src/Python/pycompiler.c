@@ -5864,17 +5864,10 @@ exit_function(PsycoObject *po)
                                 (long)(mode == GENEXPR_DIRECT)))
             return NULL;
         clear_pseudo_exception(po);
-        if (mode != GENEXPR_RESUMABLE) {
-            /* in its own context, which the caller's exception path
-               takes */
-            context = LE_RETURN_ERROR;
-            retsource = SOURCE_DUMMY;
-        }
-        else {
-            /* NULL to the code stepping it */
-            sk_incref(&psyco_skZero);
-            retsource = CompileTime_NewSk(&psyco_skZero);
-        }
+        /* in its own context, which the caller's exception path takes:
+           a generator's step's, its end */
+        context = LE_RETURN_ERROR;
+        retsource = SOURCE_DUMMY;
     }
 
     if (returning && !po->pr.return_tagged) {
@@ -8602,6 +8595,8 @@ start_directly(PsycoObject *po, int depth, bool drop);
 #if LE_HAS_OPCODE_YIELD_FROM
 static void
 yield_resumable(PsycoObject *po, int at, bool after_await);
+static int
+yield_on_segment(PsycoObject *po, int at);
 static void
 yield_direct(PsycoObject *po, int at);
 #endif
@@ -8947,10 +8942,23 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
             goto fine;
 
         pause_at_yield_from:
-            if (psyco_generator_mode(po) == GENEXPR_DIRECT)
+            if (psyco_generator_mode(po) == GENEXPR_DIRECT) {
                 yield_direct(po, next_instr - 2 * LE_UNIT);
-            else
-                yield_resumable(po, next_instr - 2 * LE_UNIT, true);
+                break;
+            }
+            /* on its segment, the value sent comes back to the YIELD_FROM,
+               a merge point (mergepoints.c), as ceval runs it again */
+            {
+                int at = next_instr - LE_UNIT,
+                    r = yield_on_segment(po, at - LE_UNIT);
+                if (r < 0)
+                    break;
+                if (r > 0) {
+                    JUMPTO(at);
+                    JUMPED();
+                }
+            }
+            yield_resumable(po, next_instr - 2 * LE_UNIT, true);
             break;
         }
 #endif
@@ -9712,14 +9720,15 @@ yield_resumable(PsycoObject *po, int at, bool after_await)
     PycException_Raise(po, vinfo_new(VirtualTime_New(&EReturn)), v);
 }
 
-#if LE_GEN_SEGMENTS
 /* A yield at 'at' of a plain generator's body compiled for its own segment
    (segments.h): its frame is left paused there with nothing on its stack,
    the value goes to the code stepping it, and the body goes on here with
    what is sent next. A frame object made for the run, or a step asking
    the body to store its words (nothing sent: segments.c:
-   le_gen_seg_spill), takes yield_resumable's way. 1 if done, 0 for
-   yield_resumable, -1 on an error. */
+   le_gen_seg_spill), takes yield_resumable's way. A step through the
+   error slot (segments.c:le_gen_seg_throw) raises the exception set at
+   the yield, as ceval's throw raises it there. 1 if done, 0 for
+   yield_resumable, -1 on an error or with the exception raised. */
 static int
 yield_on_segment(PsycoObject *po, int at)
 {
@@ -9756,18 +9765,24 @@ yield_on_segment(PsycoObject *po, int at)
         PUSH(psyco_vi_None());
         return 0;
     }
+#if LE_HAS_INTERPRETER_FRAME
     /* running again: the step leaves the state to the body
        (psyfunc.c:gen_send) */
     if (!put_nth_i(po, psyco_frame_words_frame(po), FRAME_bytes,
                    -(int)LE_GEN_STATE_GAP, FRAME_EXECUTING)) {
-        vinfo_decref(sent, po);
+        if (r == 1)
+            vinfo_decref(sent, po);
+        return -1;
+    }
+#endif
+    if (r == 2) {
+        PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)), NULL);
         return -1;
     }
     sent->source = add_rtref(sent->source);
     PUSH(sent);
     return 1;
 }
-#endif
 
 /* An await at 'at' that suspends in a coroutine's body run as a call
    (GENEXPR_DIRECT): the coroutine CPython would have made is made, its
@@ -9955,13 +9970,11 @@ compile_functions_and_returns(PsycoObject *po, int opcode, int oparg,
             }
             v = TOP();
             if (mode == GENEXPR_RESUMABLE) {
-#if LE_GEN_SEGMENTS
                 int r = yield_on_segment(po, next_instr - LE_UNIT);
                 if (r > 0)
                     goto fine;
                 if (r < 0)
                     break;
-#endif
                 yield_resumable(po, next_instr - LE_UNIT, false);
                 break;
             }

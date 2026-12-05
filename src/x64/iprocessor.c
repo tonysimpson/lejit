@@ -335,13 +335,26 @@ c_stack_give(code_t *code)
     return code;
 }
 
-#if LE_GEN_SEGMENTS
 DEFINEVAR code_t *le_gen_seg_start_code, *le_gen_seg_resume_code,
     *le_gen_seg_exit_code;
 DEFINEVAR code_t *le_gen_seg_yield_codes[LE_RETURN_CONTEXTS];
-DEFINEVAR code_t *le_gen_seg_running;
+DEFINEVAR code_t *le_gen_seg_start, *le_gen_seg_running, *le_gen_seg_finished;
 DEFINEVAR PyObject *(*le_gen_seg_spill_c)(le_gen_seg_t *seg);
+DEFINEVAR PyObject *(*le_gen_seg_throw_c)(le_gen_seg_t *seg);
 #define SEG(field) ((long)offsetof(le_gen_seg_t, field))
+
+/* the address of slot k of the record after the return address in R10,
+   in R11 */
+static code_t *
+slot_of_return(PsycoObject *po, code_t *code, int k)
+{
+    MOVSX_QR_DO(REG_X64_R11, REG_X64_R10, 3);
+    ADD_R_R(REG_X64_R11, REG_X64_R10);
+    MOV_R_O(REG_X64_R11, REG_X64_R11,
+            CALL_RECORD_NOP_SIZE + (long)sizeof(le_call_record_t) +
+                (k - 1) * (long)sizeof(code_t *));
+    return code;
+}
 
 /* the switch to the segment in R11, the value sent in RAX, from the
    stepping code's call on the thread's stack (RSP at its return address,
@@ -356,6 +369,7 @@ DEFINEVAR PyObject *(*le_gen_seg_spill_c)(le_gen_seg_t *seg);
 static code_t *
 seg_switch_in(PsycoObject *po, code_t *code, int k)
 {
+    MOV_R_O(REG_X64_RCX, REG_X64_R11, SEG(call));
     MOV_O_R(REG_X64_R11, SEG(consumer_sp), REG_X64_RSP);
     MOV_R_O(REG_X64_R10, REG_X64_RSP, sizeof(long));
     MOV_O_R(REG_X64_R11, LE_GEN_SEG_BASE_AT, REG_X64_R10);
@@ -366,16 +380,12 @@ seg_switch_in(PsycoObject *po, code_t *code, int k)
     AND_R_I8(REG_X64_R10, -16);
     MOV_FS_R(le_seg_c_sp_at, REG_X64_R10);
     MOV_R_O(REG_X64_RSP, REG_X64_R11, SEG(sp));
-    MOV_R_O(REG_X64_R10, REG_X64_R11, SEG(call));
+    MOV_R_R(REG_X64_R10, REG_X64_RCX);
     MOV_R_I(REG_X64_RCX, (long)le_gen_seg_running);
     MOV_O_R(REG_X64_R11, SEG(call), REG_X64_RCX);
     if (k > 0) {
         /* as a return through a slot: the call address stays in R10 */
-        MOVSX_QR_DO(REG_X64_R11, REG_X64_R10, 3);
-        ADD_R_R(REG_X64_R11, REG_X64_R10);
-        MOV_R_O(REG_X64_R11, REG_X64_R11,
-                CALL_RECORD_NOP_SIZE + (long)sizeof(le_call_record_t) +
-                    (k - 1) * (long)sizeof(code_t *));
+        code = slot_of_return(po, code, k);
         JMP_R(REG_X64_R11);
     }
     else
@@ -394,25 +404,107 @@ seg_here(PsycoObject *po, code_t *code)
     return code;
 }
 
+/* the return of the stepping code's call (RSP at its return address) in
+   context 'k' (returns.h), as x64/ipyencoding.c:function_return does:
+   RAX and the part registers kept. Changes R10 and R11. */
+static code_t *
+step_return(PsycoObject *po, code_t *code, int k)
+{
+    if (k > 0) {
+        MOV_R_A(REG_X64_R10, REG_X64_RSP);
+        code = slot_of_return(po, code, k);
+        MOV_A_R(REG_X64_RSP, REG_X64_R11);
+    }
+    RET_N(3 * sizeof(long)); /* the two arguments and the frame base */
+    return code;
+}
+
 /* back from the segment in R10 to the stepping code on the thread's
-   stack, returning from its call in context 'k' (returns.h), as
-   x64/ipyencoding.c:function_return does: RAX and the part registers
-   kept. Changes R10 and R11. */
+   stack, returning from its call in context 'k' */
 static code_t *
 seg_switch_out(PsycoObject *po, code_t *code, int k)
 {
     MOV_FS_I32(le_seg_c_sp_at, 0);
     MOV_R_O(REG_X64_RSP, REG_X64_R10, SEG(consumer_sp));
-    if (k > 0) {
-        MOV_R_A(REG_X64_R10, REG_X64_RSP);
-        MOVSX_QR_DO(REG_X64_R11, REG_X64_R10, 3);
-        ADD_R_R(REG_X64_R11, REG_X64_R10);
-        MOV_R_O(REG_X64_R11, REG_X64_R11,
-                CALL_RECORD_NOP_SIZE + (long)sizeof(le_call_record_t) +
-                    (k - 1) * (long)sizeof(code_t *));
-        MOV_A_R(REG_X64_RSP, REG_X64_R11);
+    return step_return(po, code, k);
+}
+
+/* the body on the segment in R10 has ended: its record no longer names
+   it, and it is free, at the finished stub. Changes R11. */
+static code_t *
+seg_free(PsycoObject *po, code_t *code)
+{
+    MOV_R_O(REG_X64_R11, REG_X64_R10, SEG(owner));
+    MOV_O_I32(REG_X64_R11, 0, 0);
+    MOV_R_I(REG_X64_R11, (long)le_gen_seg_finished);
+    MOV_O_R(REG_X64_R10, SEG(call), REG_X64_R11);
+    MOV_R_FS(REG_X64_R11, le_gen_seg_free_at);
+    MOV_O_R(REG_X64_R10, SEG(next_free), REG_X64_R11);
+    MOV_FS_R(le_gen_seg_free_at, REG_X64_R10);
+    return code;
+}
+
+/* From C: the callee-saved registers kept, and the thread's current_frame
+   and entry (Python/threadstate.h), laid out below 'g', its return
+   address's place, as the entry glue's (write_glue_run_code_fn) with no
+   run, and the call as the stepping code's, with 'g' as its frame base:
+   the body on the segment in RDI resumed at 'in'. What it yields or ends
+   with comes back as an entry from C gives it: an object, NULL for an
+   error, or 1 for a shape, kept in the thread's state. */
+static code_t *
+write_resume_from_c(PsycoObject *po, code_t *code, code_t *in)
+{
+    le_return_slots_t *slots;
+    code_t *keep_parts, *leave;
+    int k;
+    PUSH_R(REG_X64_RBX);
+    PUSH_R(REG_X64_RBP);
+    PUSH_R(REG_X64_R12);
+    PUSH_R(REG_X64_R13);
+    PUSH_R(REG_X64_R14);
+    PUSH_R(REG_X64_R15);
+    MOV_R_FS(REG_X64_R11, le_current_frame_at);
+    PUSH_R(REG_X64_R11);
+    PUSH_I8(0); /* no run */
+    MOV_R_FS(REG_X64_R11, le_thread_entry_at);
+    PUSH_R(REG_X64_R11);
+    LEA_R_O(REG_X64_R11, REG_X64_RSP, 9 * sizeof(long));
+    MOV_FS_R(le_thread_entry_at, REG_X64_R11);
+    PUSH_I8(-1);
+    PUSH_R(REG_X64_RSI);
+    PUSH_R(REG_X64_RDI);
+    LEA_R_O(REG_X64_R11, REG_X64_RSP, 12 * sizeof(long));
+    PUSH_R(REG_X64_R11);
+    CALL_I_HERE(in);
+    code = glue_call_record(po, code, &slots);
+    BEGIN_SHORT_JUMP(0);
+    keep_parts = code;
+    code = parts_kept(code);
+    END_SHORT_JUMP(0);
+    leave = code;
+    ADD_R_I8(REG_X64_RSP, sizeof(long));
+    POP_R(REG_X64_R10);
+    MOV_FS_R(le_thread_entry_at, REG_X64_R10);
+    ADD_R_I8(REG_X64_RSP, sizeof(long));
+    POP_R(REG_X64_R10);
+    MOV_FS_R(le_current_frame_at, REG_X64_R10);
+    POP_R(REG_X64_R15);
+    POP_R(REG_X64_R14);
+    POP_R(REG_X64_R13);
+    POP_R(REG_X64_R12);
+    POP_R(REG_X64_RBP);
+    POP_R(REG_X64_RBX);
+    RET();
+    slots->slot[LE_RETURN_ERROR - 1] = code;
+    XOR_R_R(REG_X64_RAX, REG_X64_RAX);
+    JUMP_TO(leave);
+    for (k = 1; k < LE_RETURN_ERROR; k++) {
+        slots->slot[k - 1] = code;
+        MOV_FS_I32(le_returned_at, k);
+        MOV_FS_R(le_returned_at + (long)sizeof(long), REG_X64_RAX);
+        MOV_R_IABS(REG_X64_RAX, 1);
+        JUMP_TO(keep_parts);
     }
-    RET_N(3 * sizeof(long)); /* the two arguments and the frame base */
     return code;
 }
 
@@ -420,12 +512,21 @@ static void
 write_gen_seg_glue(PsycoObject *po)
 {
     le_return_slots_t *slots;
-    code_t *spill;
+    code_t *spill, *thrown;
     int k;
     BEGIN_CODE
+    /* never called (segments.h) */
+    le_gen_seg_finished = code;
+    WRITE_1(0x0F); /* ud2 */
+    WRITE_1(0x0B);
     le_gen_seg_running = code;
     WRITE_1(0x0F); /* ud2 */
     WRITE_1(0x0B);
+
+    /* on to the body's entry, in the top word */
+    le_gen_seg_start = code;
+    MOV_R_O(REG_X64_R10, REG_X64_RSP, 6 * sizeof(long));
+    JMP_R(REG_X64_R10);
 
     /* the arguments are above the frame base */
     le_gen_seg_resume_code = code;
@@ -433,10 +534,14 @@ write_gen_seg_glue(PsycoObject *po)
     MOV_R_O(REG_X64_RAX, REG_X64_RSP, 3 * sizeof(long));
     code = seg_switch_in(po, code, 0);
 
-    /* from C, to store its words (segments.c:le_gen_seg_spill) */
+    /* from C, to store its words (segments.c:le_gen_seg_spill), or to
+       raise the exception set (le_gen_seg_throw) */
     spill = code;
     MOV_R_O(REG_X64_R11, REG_X64_RSP, 2 * sizeof(long));
     code = seg_switch_in(po, code, LE_GEN_SEG_SPILL);
+    thrown = code;
+    MOV_R_O(REG_X64_R11, REG_X64_RSP, 2 * sizeof(long));
+    code = seg_switch_in(po, code, LE_RETURN_ERROR);
 
     le_gen_seg_start_code = code;
     MOV_R_O(REG_X64_RDI, REG_X64_RSP, 2 * sizeof(long));
@@ -459,69 +564,36 @@ write_gen_seg_glue(PsycoObject *po)
         MOV_O_R(REG_X64_R10, SEG(sp), REG_X64_RSP);
         code = seg_switch_out(po, code, k);
     }
-
+    END_CODE
+    BEGIN_CODE
+    /* the body's return address: an end returns an object here, or an
+       error through the record's slot */
     le_gen_seg_exit_code = code;
-    code = seg_here(po, code);
-    MOV_R_O(REG_X64_R11, REG_X64_R10, SEG(owner));
-    MOV_O_I32(REG_X64_R11, 0, 0);
-    MOV_O_I32(REG_X64_R10, SEG(in_use), 0);
-    MOV_R_FS(REG_X64_R11, le_gen_seg_free_at);
-    MOV_O_R(REG_X64_R10, SEG(next_free), REG_X64_R11);
-    MOV_FS_R(le_gen_seg_free_at, REG_X64_R10);
-    code = seg_switch_out(po, code, 0);
-
-    /* from C: the callee-saved registers kept, and the thread's
-       current_frame and entry (Python/threadstate.h), laid out below 'g',
-       its return address's place, as the entry glue's
-       (write_glue_run_code_fn) with no run, and the call as the stepping
-       code's, with 'g' as its frame base */
-    le_gen_seg_spill_c = (PyObject * (*)(le_gen_seg_t *)) code;
-    PUSH_R(REG_X64_RBX);
-    PUSH_R(REG_X64_RBP);
-    PUSH_R(REG_X64_R12);
-    PUSH_R(REG_X64_R13);
-    PUSH_R(REG_X64_R14);
-    PUSH_R(REG_X64_R15);
-    MOV_R_FS(REG_X64_R11, le_current_frame_at);
-    PUSH_R(REG_X64_R11);
-    PUSH_I8(0); /* no run */
-    MOV_R_FS(REG_X64_R11, le_thread_entry_at);
-    PUSH_R(REG_X64_R11);
-    LEA_R_O(REG_X64_R11, REG_X64_RSP, 9 * sizeof(long));
-    MOV_FS_R(le_thread_entry_at, REG_X64_R11);
-    PUSH_I8(-1);
-    PUSH_R(REG_X64_RSI);
-    PUSH_R(REG_X64_RDI);
-    LEA_R_O(REG_X64_R11, REG_X64_RSP, 12 * sizeof(long));
-    PUSH_R(REG_X64_R11);
-    CALL_I_HERE(spill);
-    /* a body resumed from C only ends (segments.c:le_gen_seg_spill), in
-       context 0: its other slots trap */
     code = glue_call_record(po, code, &slots);
-    BEGIN_SHORT_JUMP(1);
-    for (k = 1; k <= LE_RETURN_SLOTS; k++) {
+    code = seg_here(po, code);
+    code = seg_free(po, code);
+    code = seg_switch_out(po, code, 0);
+    slots->slot[LE_RETURN_ERROR - 1] = code;
+    code = seg_here(po, code);
+    code = seg_free(po, code);
+    code = seg_switch_out(po, code, LE_RETURN_ERROR);
+    for (k = 1; k < LE_RETURN_ERROR; k++) {
         slots->slot[k - 1] = code;
-        WRITE_1(0x0F); /* ud2 */
+        WRITE_1(0x0F); /* ud2: an end returns an object */
         WRITE_1(0x0B);
     }
-    END_SHORT_JUMP(1);
-    ADD_R_I8(REG_X64_RSP, sizeof(long));
-    POP_R(REG_X64_R10);
-    MOV_FS_R(le_thread_entry_at, REG_X64_R10);
-    ADD_R_I8(REG_X64_RSP, sizeof(long));
-    POP_R(REG_X64_R10);
-    MOV_FS_R(le_current_frame_at, REG_X64_R10);
-    POP_R(REG_X64_R15);
-    POP_R(REG_X64_R14);
-    POP_R(REG_X64_R13);
-    POP_R(REG_X64_R12);
-    POP_R(REG_X64_RBP);
-    POP_R(REG_X64_RBX);
-    RET();
+
+    END_CODE
+    BEGIN_CODE
+    le_gen_seg_spill_c = (PyObject * (*)(le_gen_seg_t *)) code;
+    code = write_resume_from_c(po, code, spill);
+    END_CODE
+    BEGIN_CODE
+    le_gen_seg_throw_c = (PyObject * (*)(le_gen_seg_t *)) code;
+    code = write_resume_from_c(po, code, thrown);
     END_CODE
 }
 #undef SEG
-#endif
 
 static void
 write_stub_trampoline(PsycoObject *po, bool respawn)
@@ -867,12 +939,10 @@ psyco_next_stack_frame(struct stack_frame_info_s **finfo)
        "stack_frame_info_t*" pointers */
     long *callee =
         (long *)((char *)finfo - finfo_last(*finfo)->link_stack_depth);
-#if LE_GEN_SEGMENTS
     /* the callee's frame runs on another stack, a generator's segment or
        the thread's, where its slot is: in a generator body that calls on
        the thread's stack a generator it steps, twice */
     while ((*callee & 3) == 2) callee = (long *)(*callee - 2);
-#endif
     return (struct stack_frame_info_s **)callee;
 }
 
@@ -897,9 +967,7 @@ psyco_processor_init(void)
     write_stub_trampoline(po, true);
     le_handoff_stub = po->code;
     write_handoff_stub(po);
-#if LE_GEN_SEGMENTS
     write_gen_seg_glue(po);
-#endif
     CLOSE_CODE("glue", start, po->code);
     PsycoObject_Delete(po);
     psyco_dealloc_rax_glue = new_aligned_call(NULL, true);

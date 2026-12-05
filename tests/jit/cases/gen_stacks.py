@@ -6,7 +6,13 @@
 # stacks, a recursion limit reached from a body, tracing turned on in a
 # body's callee, and a yield from tree whose levels each run on their own
 # stack. A yield passes its value as a return does, in its kind (an int,
-# a float, a tuple, a bool), while the body keeps what it still holds.
+# a float, a tuple, a bool), while the body keeps what it still holds. A
+# body left paused by a break is closed on its stack, GeneratorExit raised
+# at its yield: its finally blocks, a return or another yield in its
+# handler, an error from it written as unraisable; one paused in a yield
+# from closes its inner first. A body that raises ends its step with the
+# exception, StopIteration turned into RuntimeError.
+import re
 import sys
 
 
@@ -154,10 +160,122 @@ def values(n):
     return [consume(kinds(n)) for _ in range(3)]
 
 
+LOG = []
+
+
+def fin(n):
+    try:
+        for i in range(n):
+            yield i
+    finally:
+        LOG.append(('fin', sys.exc_info()[0].__name__))
+
+
+def catch_return(n):
+    try:
+        for i in range(n):
+            yield i * 2.5
+    except GeneratorExit:
+        LOG.append('caught')
+        return 'returned'
+
+
+def ignores(n):
+    for i in range(n):
+        try:
+            yield (i, i + 1)
+        except GeneratorExit:
+            LOG.append(('ignored', i))
+
+
+def raises_in_finally(n):
+    try:
+        for i in range(n):
+            yield i
+    finally:
+        raise KeyError(n)
+
+
+def stops_in_finally(n):
+    try:
+        for i in range(n):
+            yield i
+    finally:
+        raise StopIteration
+
+
+def nested(n):
+    for i in range(n):
+        try:
+            try:
+                yield i > 1
+            finally:
+                LOG.append(('inner', i))
+        except GeneratorExit:
+            LOG.append(('outer', i))
+            raise
+
+
+def delegating(n):
+    try:
+        yield from fin(n)
+    finally:
+        LOG.append('delegating')
+
+
+def until(make, n, stop):
+    out = []
+    for x in make(n):
+        if len(out) == stop:
+            break
+        out.append(x)
+    return out
+
+
+def unraisable(u):
+    msg = u.err_msg and re.sub(r' at 0x[0-9a-f]+', '', u.err_msg)
+    out = [msg, type(u.exc_value).__name__, str(u.exc_value)]
+    if u.exc_value.__context__ is not None:
+        out.append(type(u.exc_value.__context__).__name__)
+    out.append(tb_names(u.exc_value))
+    LOG.append(tuple(out))
+
+
+def closed(n):
+    out = []
+    old = sys.unraisablehook
+    sys.unraisablehook = unraisable
+    try:
+        for make in (fin, catch_return, ignores, raises_in_finally,
+                     stops_in_finally, nested, delegating):
+            del LOG[:]
+            out.append((until(make, n, 2), list(LOG)))
+    finally:
+        sys.unraisablehook = old
+    return out
+
+
+def ends_raising(n):
+    out = []
+    for make in (Raising, stops):
+        try:
+            out.append(consume(make()))
+        except (ValueError, RuntimeError) as e:
+            out.append((type(e).__name__, str(e), tb_names(e)))
+    return out
+
+
+def stops():
+    yield 1
+    raise StopIteration
+
+
 CASES = [
     ('values', [(4,)], {}),
     ('calls', [(5,)], {}),
     ('raises', [(3,)], {}),
     ('too_deep', [(100000,)], {}),
     ('traced', [(3,)], {}),
+    ('closed', [(5,)] * 3, {}),
+    ('ends_raising', [(3,)] * 3, {}),
 ]
