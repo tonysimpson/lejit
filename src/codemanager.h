@@ -192,6 +192,20 @@ EXTERNFN code_t *
 le_touch_enter(le_piece_t *p, void *record);
 EXTERNFN void
 le_touch_add(code_t *jump);
+/* A call's return slot (returns.h) is touched as a jump is: its record
+   is the slot's address, in the piece 'from' holding the call, its stub
+   'stub' the slot's stub, which le_touch_add_slot is told is about to be
+   replaced in the slot by code of the piece 'to'. le_touch_known: the
+   record's stub compiled before, its code freed since or not;
+   le_touch_forget: the jump or slot is no longer touched, and goes to
+   its code again if it was armed. */
+EXTERNFN void
+le_touch_add_slot(le_piece_t *from, code_t **slot, code_t *stub,
+                  le_piece_t *to);
+EXTERNFN bool
+le_touch_known(le_piece_t *p, void *record);
+EXTERNFN void
+le_touch_forget(le_piece_t *p, void *record);
 /* A promotion's cases are touched the same way: at those marks, a case of a
    site of a piece that lives leaves the site's cache
    (dispatcher.c:psyco_promotion_arm), so that its next run asks

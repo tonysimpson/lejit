@@ -2273,7 +2273,7 @@ edges_check(void)
    compiled, in the piece 'to' (codemanager.h, "Touch stubs") */
 typedef struct le_touch_s {
     void *record;        /* the stub's, which finds it */
-    code_t *jump;        /* the end of the jump's rel32 */
+    code_t *jump;        /* the end of the jump's rel32, or the slot */
     code_t *stub;        /* where it went before it was patched */
     code_t *target;      /* where it went when armed */
     le_piece_t *to;      /* NULL once freed */
@@ -2281,6 +2281,7 @@ typedef struct le_touch_s {
                             code ran */
     unsigned char frees; /* times 'to' was freed unused */
     char armed;          /* it goes to its stub, untouched since */
+    char slot;           /* 'jump' is a word holding the address */
 } le_touch_t;
 
 DEFINEVAR le_piece_t *le_stub_piece = NULL;
@@ -2317,6 +2318,23 @@ rel32_target(code_t *end)
     return end + v;
 }
 
+/* where the touch's jump or slot goes */
+static code_t *
+touch_target(le_touch_t *t)
+{
+    return t->slot ? *(code_t **)t->jump : rel32_target(t->jump);
+}
+
+/* the touch's jump or slot goes to 'to' */
+static void
+touch_point(le_touch_t *t, code_t *to)
+{
+    if (t->slot)
+        *(code_t **)t->jump = to;
+    else
+        le_patch_rel32(t->jump, to);
+}
+
 DEFINEFN code_t *
 le_touch_enter(le_piece_t *p, void *record)
 {
@@ -2328,19 +2346,21 @@ le_touch_enter(le_piece_t *p, void *record)
     t->idle = 0;
     if (p->x != NULL)
         p->x->entered = 1;
-    le_patch_rel32(t->jump, t->target);
+    touch_point(t, t->target);
     return t->target;
 }
 
-DEFINEFN void
-le_touch_add(code_t *jump)
+/* the jump or slot at 'jump' of 'from''s code, found by 'record', about
+   to go from 'stub' to code of the piece 'to', compiled from 'from' */
+static void
+touch_add(le_piece_t *from, le_piece_t *to, void *record, code_t *jump,
+          code_t *stub, bool slot)
 {
-    le_piece_t *from = le_stub_piece, *to = le_current_piece;
     le_touch_t *t;
     if (from == NULL || to == NULL || from == to || to->from != from ||
-        le_stub_record == NULL)
+        record == NULL)
         return;
-    t = touch_find(from, le_stub_record);
+    t = touch_find(from, record);
     if (t == NULL) {
         /* with no memory, the jump just isn't armed */
         if (le_grow(&from->touches, &from->touchescap, from->ntouches + 1, 4,
@@ -2348,9 +2368,10 @@ le_touch_add(code_t *jump)
             return;
         t = &from->touches[from->ntouches++];
         memset(t, 0, sizeof(*t));
-        t->record = le_stub_record;
+        t->record = record;
         t->jump = jump;
-        t->stub = rel32_target(jump);
+        t->stub = stub;
+        t->slot = slot;
         /* code compiled again after its piece was freed unused is armed
            as late as that piece's own jump in was */
         if (from->from != NULL) {
@@ -2361,6 +2382,38 @@ le_touch_add(code_t *jump)
     }
     t->to = to;
     t->armed = 0;
+}
+
+DEFINEFN void
+le_touch_add(code_t *jump)
+{
+    touch_add(le_stub_piece, le_current_piece, le_stub_record, jump,
+              rel32_target(jump), false);
+}
+
+DEFINEFN void
+le_touch_add_slot(le_piece_t *from, code_t **slot, code_t *stub,
+                  le_piece_t *to)
+{
+    touch_add(from, to, slot, (code_t *)slot, stub, true);
+}
+
+DEFINEFN bool
+le_touch_known(le_piece_t *p, void *record)
+{
+    return p != NULL && p->ntouches > 0 && touch_find(p, record) != NULL;
+}
+
+DEFINEFN void
+le_touch_forget(le_piece_t *p, void *record)
+{
+    le_touch_t *t;
+    if (p == NULL || p->ntouches == 0 || (t = touch_find(p, record)) == NULL)
+        return;
+    if (t->armed)
+        touch_point(t, t->target);
+    t->armed = 0;
+    t->to = NULL;
 }
 
 DEFINEFN bool
@@ -2467,8 +2520,8 @@ touch_arm(void)
             le_touch_t *t = &p->touches[i];
             if (t->to == NULL || t->armed || t->to->entry)
                 continue;
-            t->target = rel32_target(t->jump);
-            le_patch_rel32(t->jump, t->stub);
+            t->target = touch_target(t);
+            touch_point(t, t->stub);
             t->armed = 1;
         }
         if (p->site != NULL && !p->entry &&

@@ -274,6 +274,38 @@ def unused_branch_freed_in_warm_code():
     return out
 
 
+RETURN_SRC = """
+def kind(i):
+    for _ in range(1):
+        pass
+    if i < 0:
+        return i * 0.5
+    return i + 1
+def calls(xs):
+    out = []
+    for x in xs:
+        out.append(kind(x))
+    return out
+"""
+
+
+def unused_return_context_freed():
+    # the code after a call for a kind of value the callee returned once
+    # and then no more is freed, as an unused branch is; returned again,
+    # it compiles afresh
+    ns = {}
+    exec(RETURN_SRC, ns)
+    xs = list(range(30))
+    out = ns['calls']([-3] + xs)
+    before = freed_unused()
+    for _ in range(7):
+        out += ns['calls'](xs)
+        growth_mark()
+    out.append(before is None or freed_unused() > before)
+    out += ns['calls']([-3] + xs)
+    return out
+
+
 def nothing_freed_between_marks():
     # marks with nothing run between them free nothing: the code didn't
     # run, so its unused branches tell nothing
@@ -322,6 +354,8 @@ CASES = [
     ('cold_function_freed', [()],
      {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
     ('unused_branch_freed_in_warm_code', [()],
+     {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
+    ('unused_return_context_freed', [()],
      {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
     ('nothing_freed_between_marks', [()],
      {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),

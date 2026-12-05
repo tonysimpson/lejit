@@ -1825,6 +1825,9 @@ return_merge(le_return_slots_t *slots, code_t *retaddr, int k)
     le_returns_t *t = slots->callee;
     int j, object = returns_object_at(t);
     if (slots->merged == NULL) {
+        /* the versions are reached no more through touch stubs */
+        for (j = 1; j < LE_RETURN_ERROR; j++)
+            le_touch_forget(slots->piece, &slots->slot[j - 1]);
         if (object == 0) {
             slots->merged = retaddr;
             slots->merged_piece = slots->piece;
@@ -1840,6 +1843,22 @@ return_merge(le_return_slots_t *slots, code_t *retaddr, int k)
     return slots->slot[k - 1] = return_conversion(slots, k);
 }
 
+/* the version for context 'k' in its slot, which a touch stub stands
+   in for (codemanager.h); a version compiled again after it was freed
+   unused counts once */
+static code_t *
+return_slot_version(le_return_slots_t *slots, long k)
+{
+    code_t **slot = &slots->slot[k - 1];
+    le_piece_t *piece = NULL;
+    bool again = le_touch_known(slots->piece, slot);
+    *slot = return_version(slots, k, &piece);
+    le_touch_add_slot(slots->piece, slot, le_return_slot_stubs[k - 1], piece);
+    if (!again && k != LE_RETURN_ERROR)
+        slots->versions++;
+    return *slot;
+}
+
 DEFINEFN code_t *
 le_return_slot_enter(code_t *retaddr, long k)
 {
@@ -1848,15 +1867,15 @@ le_return_slot_enter(code_t *retaddr, long k)
     code_t *r;
     psyco_assert(rec != NULL && k >= 1 && k <= LE_RETURN_SLOTS);
     slots = LE_RETURN_SLOTS_OF(rec);
+    if ((r = le_touch_enter(slots->piece, &slots->slot[k - 1])) != NULL)
+        return r;
     /* the exception path, never merged */
     if (k == LE_RETURN_ERROR)
-        return slots->slot[k - 1] = return_version(slots, k, NULL);
+        return return_slot_version(slots, k);
     psyco_assert(k < slots->callee->count);
     if (slots->merged == NULL && (slots->versions < LE_RETURN_VERSIONS ||
-                                  slots->callee->shapes[k] == NULL)) {
-        r = slots->slot[k - 1] = return_version(slots, k, NULL);
-        slots->versions++;
-    }
+                                  slots->callee->shapes[k] == NULL))
+        r = return_slot_version(slots, k);
     else if (slots->callee->shapes[k] == NULL)
         r = slots->slot[k - 1] = slots->merged; /* compiled for an object */
     else
