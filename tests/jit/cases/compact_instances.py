@@ -614,6 +614,32 @@ def float_values(n):
     return out
 
 
+def nan_slots_made_real(n):
+    """a NaN in a float slot made real: its bits are a NaN's, whatever
+    they look like"""
+    values = [float('nan'), -0.0, 0.0, float('inf'), -float('inf'), 1e308,
+              5e-324]
+    head = None
+    for i in range(n):
+        head = Slots(values[i % 7] * 1.0, i, values[(i + 3) % 7] + 0.0, head)
+    t = 0
+    node = head
+    while node is not None:
+        t += node.b
+        node = node.next
+    return t, head
+
+
+def nan_slots_check(n):
+    t, head = nan_slots_made_real(n)
+    out = [t]
+    while head is not None:
+        d = head.__dict__
+        out.append((repr(d['a']), repr(d['c'])))
+        head = d['next']
+    return out
+
+
 def widened(n):
     """a store of another kind gives a block another layout: the block
     stays compact, others keep theirs"""
@@ -876,6 +902,7 @@ CASES = [
     ('init_with_branch', "[(1,), (3,), (200,)]", {}),
     ('raw_kinds', "[(1,), (10,)]", {}),
     ('float_values', "[(14,)]", {}),
+    ('nan_slots_check', "[(14,)]", {}),
     ('widened', "[(3,), (20,)]", {}),
     ('aliased', "[(10,)]", {}),
     ('callee_widens', "[(10,)]", {}),
