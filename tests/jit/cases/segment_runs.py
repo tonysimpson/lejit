@@ -190,6 +190,31 @@ def nested(k):
     return run(_again, k)
 
 
+class _Late:
+    # stores to self in an __init__ fill the instance's next empty slot;
+    # the second releases the first one's value, in a frame large enough
+    # that the release's code is long
+    def __init__(self, x):
+        p = [str(x + k) for k in range(3)]
+        q = [str(x * k) for k in range(3)]
+        r = [str(x - k) for k in range(3)]
+        t = [str(x ^ k) for k in range(3)]
+        self.x = x
+        self.y = [x]
+        self.y = (x, str(x))
+        self.seen = off_segment()
+        self.rest = (p, q, r, t)
+
+
+def fills(n):
+    out = []
+    for i in range(n):
+        a = _Late.__new__(_Late)
+        run(_Late.__init__, a, i)
+        out.append((a.x, a.y, a.seen))
+    return out
+
+
 CASES = [
     ('c_calls', [(20,)], {'checked': 'needs lejit._core._run_on_segment'}),
     ('instances', [(50,)], {'checked': 'needs lejit._core._run_on_segment'}),
@@ -199,6 +224,7 @@ CASES = [
     ('signals', [(2,)], {'checked': 'needs lejit._core._run_on_segment',
                          'objects': 'what the handler makes depends on timing'}),
     ('nested', [(4,)], {'checked': 'needs lejit._core._run_on_segment'}),
+    ('fills', [(12,)], {'checked': 'needs lejit._core._run_on_segment'}),
     ('onstack', [(50,)], {'leaks': 'ctypes caches what it loads',
                           'objects': 'ctypes, only under LeJIT'}),
 ]

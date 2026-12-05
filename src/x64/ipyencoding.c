@@ -1102,8 +1102,11 @@ inline_store_body(PsycoObject *po, code_t *code, inline_store_t *s,
     MOV_R_X8(REG_X64_RAX, REG_X64_R8, values_at, REG_X64_R9, 8);
     TEST_R_R(REG_X64_RAX, REG_X64_RAX);
     if (s->fill) {
+        /* near: the fill path's release may switch stacks for its call
+           (CALL_GLUE), which leaves no bound under a short jump's reach */
         fill_jz = code;
-        WRITE_2(0x70 | CC_E, 0);
+        WRITE_2(0x0F, 0x80 | CC_E);
+        code += 4;
     }
     else {
         JCC_MISS(CC_E); /* an empty slot */
@@ -1130,9 +1133,8 @@ inline_store_body(PsycoObject *po, code_t *code, inline_store_t *s,
     code += 4;
     if (!s->fill)
         goto probe;
-    extra_assert(code - (fill_jz + 2) < 128);
-    fill_jz[1] = (code_t)(code - (fill_jz + 2));
-    le_trace_jump_cond(fill_jz, fill_jz + 2, code);
+    *(dword_t *)(fill_jz + 2) = REL32(fill_jz + 6, code);
+    le_trace_jump_cond(fill_jz, fill_jz + 6, code);
     if (IN_VALUES(s)) {
 #if LE_HAS_INLINE_VALUES
         /* the order's entries follow the values' 'capacity' words, and

@@ -66,7 +66,8 @@ SKIPPED = {
         'ctypes.test.test_refcounts.AnotherLeak.test_callback '
         'test.test_ctypes.test_refcounts.AnotherLeak.test_callback '
         'test.test_os.FileTests.test_rename '
-        'test.test_os.test_os.FileTests.test_rename',
+        'test.test_os.test_os.FileTests.test_rename '
+        'test.test_socket.GeneralModuleTests.testRefCountGetNameInfo',
     "CPython doesn't specialise Python calls, __getitem__ and properties "
     'while a frame-evaluation hook is installed (specialize.c, '
     'SPEC_FAIL_CALL_PEP_523)':

@@ -54,6 +54,9 @@ typedef struct {
     /* the call records written down from 'end' (psyco_code_record): the
        lowest, or 'end' while there are none */
     code_t *records;
+    /* the jump psyco_code_continue wrote into it, from 'jump' to
+       'jump_end', or NULL */
+    code_t *jump, *jump_end;
 } open_extent_t;
 static open_extent_t *open_ext = NULL;
 static int nopen = 0, opencap = 0;
@@ -400,6 +403,7 @@ open_extent(code_t **limit)
     open_ext[nopen].start = start;
     open_ext[nopen].end = end;
     open_ext[nopen].piece = le_current_piece;
+    open_ext[nopen].jump = open_ext[nopen].jump_end = NULL;
     open_ext[nopen].records = end;
     nopen++;
     *limit = end - GUARANTEED_MINIMUM - RECORDS_ROOM;
@@ -431,8 +435,14 @@ psyco_code_close(code_t *code)
             nopen--;
             /* nothing written: a jump to a new extent at the last END_CODE
                left this one empty, and an empty extent kept by its piece
-               would be freed again inside free memory */
+               would be freed again inside free memory. The jump in follows
+               code that ends in a jump or return, so it never runs: it goes,
+               lest it lead into the next code to take this memory. */
             if (code == x.start) {
+                if (x.jump != NULL) {
+                    le_reloc_forget(0, x.jump, x.jump_end);
+                    memset(x.jump, 0xCC, x.jump_end - x.jump); /* INT 3 */
+                }
                 free_insert(x.start, x.end);
                 return;
             }
@@ -463,13 +473,17 @@ DEFINEFN void
 psyco_code_continue(code_t **pcode, code_t **plimit)
 {
     code_t *code = *pcode;
-    code_t *next;
+    code_t *next, *jump = code;
+    open_extent_t *x;
     if (code - *plimit > GUARANTEED_MINIMUM - MAXIMUM_SIZE_OF_FAR_JUMP)
         Py_FatalError("psyco: code buffer overflowing");
     next = open_extent(plimit);
+    x = &open_ext[nopen - 1];
     le_trace_begin_simple_code(code);
     JUMP_TO(next);
     le_trace_end_simple_code(code);
+    x->jump = jump;
+    x->jump_end = code;
     psyco_code_close(code);
     *pcode = insn_code_label(next);
 }
