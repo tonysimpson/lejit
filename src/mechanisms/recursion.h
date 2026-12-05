@@ -614,18 +614,21 @@ add_to_count(PsycoObject *po, vinfo_t *vts, defield_t df, long delta)
 /* Where compiled code runs a frame that CPython runs from C (a generator
    consumed by sum() or stepped by next()), it also takes ceval's entry's
    C check, which a direct call (Python to Python, no C stack in CPython)
-   doesn't. Inline: the C count less the units ceval's entry takes, below
+   doesn't. Inline: the C count less the units that way takes, below
    0, or the stack pointer at or below the thread's soft limit raised by
    the charge for that way through C, tests whether the check could fail;
    only then is it made in C, by le_recursion_enter's own C part. */
 #define LE_C_RECURSION_CHECKED 1
 #if LE_HAS_C_RECURSION_REMAINING
-#define LE_C_RECURSION_UNITS 2
+/* the units a level run 'through_c' takes: ceval's entry's two, and for
+   send() one more, which the method descriptor's call takes for itself
+   (Py_EnterRecursiveCall's test) before the entry */
+#define LE_C_RECURSION_UNITS(through_c) (2 + ((through_c) == LE_C_SEND))
 #define TSTATE_c_count \
     FMUT(DEF_FIELD(PyThreadState, c_recursion_remaining, NO_PREV_FIELD))
 /* gives back what compiled code took for a level run 'through_c' */
 #define LE_C_STEP_GIVE(ts, through_c) \
-    ((ts)->c_recursion_remaining += LE_C_RECURSION_UNITS)
+    ((ts)->c_recursion_remaining += LE_C_RECURSION_UNITS(through_c))
 #else
 #define LE_C_STEP_GIVE(ts, through_c) \
     (LE_C_SOFT_LIMIT(ts) -= le_c_step_charge[through_c])
@@ -639,9 +642,16 @@ cimpl_c_recursion_enter(long through_c)
     PyThreadState *ts = PyThreadState_GET();
 #if LE_HAS_C_RECURSION_REMAINING
     LE_C_STEP_GIVE(ts, through_c);
+    if (through_c == LE_C_SEND &&
+        (ts->c_recursion_remaining > 0
+             ? (ts->c_recursion_remaining--, 0)
+             : Py_EnterRecursiveCall(" while calling a Python object")))
+        return -1;
     LE_C_RECURSION_TAKE(ts);
     if (LE_C_RECURSION_ENTER(ts)) {
         LE_C_RECURSION_GIVE(ts);
+        if (through_c == LE_C_SEND)
+            LE_C_RECURSION_LEAVE(ts);
         return -1;
     }
 #else
@@ -686,7 +696,8 @@ c_recursion_low(PsycoObject *po, vinfo_t *vts, int through_c)
 {
     condition_code_t cc;
 #if LE_HAS_C_RECURSION_REMAINING
-    vinfo_t *vcount = add_to_c_limit(po, vts, -LE_C_RECURSION_UNITS);
+    vinfo_t *vcount =
+        add_to_c_limit(po, vts, -LE_C_RECURSION_UNITS(through_c));
     if (vcount == NULL)
         return CC_ERROR;
     cc = integer_cmp_i(po, vcount, 0, Py_LT);
@@ -713,7 +724,7 @@ static inline bool
 c_recursion_give(PsycoObject *po, vinfo_t *vts, int through_c)
 {
 #if LE_HAS_C_RECURSION_REMAINING
-    vinfo_t *v = add_to_c_limit(po, vts, LE_C_RECURSION_UNITS);
+    vinfo_t *v = add_to_c_limit(po, vts, LE_C_RECURSION_UNITS(through_c));
 #else
     vinfo_t *v = add_to_c_limit(po, vts, -le_c_step_charge[through_c]);
 #endif
