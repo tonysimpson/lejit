@@ -1334,16 +1334,14 @@ fv_add(frame_values_t *fv, long key, void *value, int form, int owned)
     fv->v[fv->n++].owned = owned;
 }
 
-/* the run-time word 'w' of a map of the frame whose slot is 'slot': its
-   value in *value and where it is in *key; false if not run-time or not
-   found */
+/* the value of the run-time word 'w' of a map in the frame whose slot is
+   'slot' in *value and where it is in *key; false if not run-time */
 static bool
 lm_word(long w, stack_frame_info_t **slot, long *key, void **value)
 {
-    long payload = LM_PAYLOAD(w);
     switch (LM_KIND(w)) {
         case LM_STACK:
-            *key = (long)((char *)slot + INITIAL_STACK_DEPTH - payload);
+            *key = (long)((char *)slot + INITIAL_STACK_DEPTH - LM_PAYLOAD(w));
             *value = *(void **)*key;
             return true;
         default:
@@ -1351,125 +1349,93 @@ lm_word(long w, stack_frame_info_t **slot, long *key, void **value)
     }
 }
 
-/* adds the value at p to 'fv', a Python value where 'object'; the
-   word after it */
-static long *
-lm_collect(long *p, stack_frame_info_t **slot, bool object, frame_values_t *fv)
-{
-    long w = *p++, key;
-    void *value;
-    source_virtual_t *sv;
-    int i, n;
-    switch (LM_KIND(w)) {
-        case LM_CONST:
-            return p + 1;
-        case LM_VIRTUAL:
-            n = (int)LM_PAYLOAD(w);
-            sv = (source_virtual_t *)*p++;
-            for (i = 0; i < n; i++) {
-                if (sv != &psyco_compact_instance)
-                    p = lm_collect(p, slot, false, fv);
-                else if (i == iCOMPACT_BLOCK &&
-                         lm_word(*p, slot, &key, &value))
-                    fv_add(fv, key, value, LE_FORM_COMPACT,
-                           (*p++ & LM_OWNED) != 0);
-                else
-                    p = lm_collect(p, slot, false, NULL);
-            }
-            return p;
-        default:
-            if (fv != NULL && (object || (w & LM_OWNED)) &&
-                lm_word(w, slot, &key, &value))
-                fv_add(fv, key, value, LE_FORM_REAL, (w & LM_OWNED) != 0);
-            return p;
-    }
-}
-
-/* adds every value of 'map' to 'fv' */
+/* adds the run-time words of 'vi', in the frame whose record's data is
+   at 'data', to 'fv': a Python value where 'object' or owned */
 static void
-map_collect(struct locals_map_s *map, stack_frame_info_t **slot,
-            frame_values_t *fv)
+record_collect(vinfo_t *vi, char *data, bool object, frame_values_t *fv)
 {
-    long *p = map->items;
-    int i, n = map->nvalues + map->func + map->nextra + map->nstack;
-    for (i = 0; i < n; i++) {
-        /* the compiler's own words may be raw: only owned ones are */
-        bool object = i < map->nvalues + map->func ||
-                      i >= map->nvalues + map->func + map->nextra;
-        p = lm_collect(p, slot, object, fv);
+    int i;
+    if (vi == NULL)
+        return;
+    switch (gettime(vi->source)) {
+        case RunTime:
+            if (getstack(vi->source) != RUNTIME_STACK_NONE &&
+                (object || !(vi->source & RunTime_NoRef))) {
+                char *at = data + getstack(vi->source);
+                fv_add(fv, (long)at, *(void **)at, LE_FORM_REAL,
+                       !(vi->source & RunTime_NoRef));
+            }
+            return;
+        case VirtualTime:
+            if (vi->array == NULL)
+                return;
+            if (VirtualTime_Get(vi->source) == &psyco_compact_instance) {
+                vinfo_t *b = iCOMPACT_BLOCK < vi->array->count
+                                 ? vi->array->items[iCOMPACT_BLOCK]
+                                 : NULL;
+                if (b != NULL && is_runtime(b->source) &&
+                    getstack(b->source) != RUNTIME_STACK_NONE) {
+                    char *at = data + getstack(b->source);
+                    fv_add(fv, (long)at, *(void **)at, LE_FORM_COMPACT,
+                           !(b->source & RunTime_NoRef));
+                }
+                return;
+            }
+            for (i = 0; i < vi->array->count; i++)
+                record_collect(vi->array->items[i], data, false, fv);
+            return;
+        default:
+            return;
     }
 }
 
-DEFINEFN int
-psyco_frame_visit(stack_frame_info_t **slot, struct locals_map_s *map,
-                  stack_frame_info_t *inlined, le_frame_visit_t visit,
-                  void *arg)
+/* adds every value of every level of the record 'r' of the machine frame
+   whose frame base is 'base' to 'fv': each level's locals, the
+   compiler's own words between them and its value stack (only those it
+   owns: the rest may be raw), and its value stack up to its first
+   unset item */
+static void
+record_values(le_call_record_t *r, char *base, frame_values_t *fv)
 {
-    frame_values_t fv = {NULL, 0, 0, false};
-    int i, r = 0;
-    map_collect(map, slot, &fv);
-    if (inlined != NULL) {
-        int k, levels = finfo_inlined_count(inlined);
-        for (k = 1; k <= levels; k++) {
-            struct locals_map_s *own =
-                (finfo_last(inlined) + 1 - k)->own_locals;
-            if (own != NULL)
-                map_collect(own, slot, &fv);
+    vinfo_array_t *a = le_record_thaw(r);
+    char *data = le_record_data(r, base);
+    int k, i;
+    for (k = 0; k < r->count; k++) {
+        PyCodeObject *co = le_record_code(r, k);
+        int n, nl = le_code_nlocalsplus(co), stack_base;
+        vinfo_t **vl = le_record_level_vlocals(r, a, k, &n);
+        vl += INDEX_LOC_LOCALS_PLUS;
+        n -= INDEX_LOC_LOCALS_PLUS;
+        stack_base = n - co->co_stacksize;
+        if (stack_base < nl)
+            stack_base = nl;
+        for (i = 0; i < n; i++) {
+            if (i >= stack_base && vl[i] == NULL)
+                break;
+            record_collect(vl[i], data, i < nl || i >= stack_base, fv);
         }
     }
-    for (i = 0; i < fv.n && r == 0; i++)
-        r = visit(fv.v[i].value, fv.v[i].form, fv.v[i].owned, arg);
-    PyMem_Free(fv.v);
-    return r;
-}
-
-/* calls 'each' with every compiled frame of this thread in the call it
-   is in, its slot, map, record of inlined frames and registers, until
-   one gives nonzero, which it gives */
-static int
-frames_each(int (*each)(stack_frame_info_t **, struct locals_map_s *,
-                        stack_frame_info_t *, void *),
-            void *arg)
-{
-    runs_out_t w;
-    FrameRuntime *fr;
-    runs_out_start(&w);
-    while ((fr = runs_out_next(&w)) != NULL) {
-        stack_frame_info_t **slot;
-        if (fr->resumed)
-            continue;
-        for (slot = fr->root; slot != NULL; slot = run_slot_next(slot)) {
-            stack_frame_info_t *inl;
-            struct locals_map_s *map = slot_call_map(slot, &inl);
-            int r;
-            if (map == NULL)
-                continue;
-            r = each(slot, map, inl, arg);
-            if (r != 0)
-                return r;
-        }
-    }
-    return 0;
-}
-
-typedef struct {
-    le_frame_visit_t visit;
-    void *arg;
-} frames_visit_t;
-
-static int
-frame_visit_each(stack_frame_info_t **slot, struct locals_map_s *map,
-                 stack_frame_info_t *inl, void *arg)
-{
-    frames_visit_t *v = arg;
-    return psyco_frame_visit(slot, map, inl, v->visit, v->arg);
+    array_delete(a, NULL);
 }
 
 DEFINEFN int
 psyco_frames_visit(le_frame_visit_t visit, void *arg)
 {
-    frames_visit_t v = {visit, arg};
-    return frames_each(frame_visit_each, &v);
+    le_walk_t w;
+    bool more;
+    int r = 0;
+    for (more = le_walk_first(&w, PyThreadState_Get(), le_thread_state_get());
+         more && r == 0; more = le_walk_next(&w)) {
+        frame_values_t fv = {NULL, 0, 0, false};
+        int i;
+        if (w.rec == NULL || w.level != 0)
+            continue;
+        record_values(w.rec, w.base, &fv);
+        for (i = 0; i < fv.n && r == 0; i++)
+            r = visit(fv.v[i].value, fv.v[i].form, fv.v[i].owned, arg);
+        PyMem_Free(fv.v);
+    }
+    return r;
 }
 
 /* a generator's, coroutine's or async generator's frame keeps its own

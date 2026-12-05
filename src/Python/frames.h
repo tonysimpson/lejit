@@ -554,13 +554,6 @@ psyco_finfo(PsycoObject *caller, PsycoObject *callee);
 #define LE_FORM_REAL 0
 #define LE_FORM_COMPACT 1
 typedef int (*le_frame_visit_t)(void *value, int form, int owned, void *arg);
-/* the machine frame whose slot is 'slot', at the call whose map is 'map',
-   with the frames inlined in it as the record 'inlined' gives them (or
-   NULL) */
-EXTERNFN int
-psyco_frame_visit(stack_frame_info_t **slot, struct locals_map_s *map,
-                  stack_frame_info_t *inlined, le_frame_visit_t visit,
-                  void *arg);
 /* every compiled frame of this thread in the call it is in */
 EXTERNFN int
 psyco_frames_visit(le_frame_visit_t visit, void *arg);

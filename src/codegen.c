@@ -940,18 +940,23 @@ record_spill(PsycoObject *po, vinfo_array_t *a)
     for (i = 0; i < a->count; i++) {
         vinfo_t *vi = a->items[i];
         reg_t rg;
-        if (vi == NULL || vi->refcount == 0 || is_compiletime(vi->source))
+        if (vi == NULL || vi->refcount == 0)
             continue;
-        if (is_virtualtime(vi->source)) {
+        if (vi->array != NullArray)
             record_spill(po, vi->array);
+        if (!is_runtime(vi->source))
             continue;
-        }
         rg = getreg(vi->source);
         if (getstack(vi->source) == RUNTIME_STACK_NONE && rg != REG_NONE &&
             !REG_IS_XMM(rg))
             lm_spill(po, vi, rg);
     }
 }
+
+/* a frozen run-time value's place is its offset up from the record's
+   data (frames.h:le_record_data) plus this, as offset 0 is
+   RUNTIME_STACK_NONE */
+#define RECORD_SKEW ((int)sizeof(long))
 
 static void
 record_move_sources(record_freeze_t *f, vinfo_array_t *a)
@@ -981,10 +986,11 @@ record_move_sources(record_freeze_t *f, vinfo_array_t *a)
         else if (pos == RUNTIME_STACK_NONE && getreg(src) != REG_NONE &&
                  f->reg_pos != NULL)
             pos = f->reg_pos[getreg(src)];
-        vi->source = pos == RUNTIME_STACK_NONE
-                         ? RunTime_NewStack(RUNTIME_STACK_NONE, false, false)
-                         : RunTime_NewStack((int)(f->depth - pos),
-                                            has_rtref(src), is_rtnonneg(src));
+        vi->source =
+            pos == RUNTIME_STACK_NONE
+                ? RunTime_NewStack(RUNTIME_STACK_NONE, false, false)
+                : RunTime_NewStack((int)(f->depth - pos + RECORD_SKEW),
+                                   has_rtref(src), is_rtnonneg(src));
     }
 }
 
@@ -1092,6 +1098,7 @@ psyco_call_record_new(PsycoObject *po, struct locals_map_s *locals,
     }
     r->frozen = psyco_freeze_end(po->code);
     r->below =
+        RECORD_SKEW +
         (int)(po->stack_depth -
               getstack(
                   psyco_level_vlocals(po, 0)[INDEX_LOC_CONTINUATION]->source));
