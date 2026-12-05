@@ -1814,8 +1814,15 @@ chain_entry(le_frame_t *f)
 static int
 chain_run(PyThreadState *ts, PyGenObject *g, PyObject *sent, PyObject *out[])
 {
-    le_frame_t *f = CHAIN_FRAME(g = chain_level(g));
-    CodeBufferObject *codebuf = chain_entry(f);
+    le_frame_t *f;
+    CodeBufferObject *codebuf;
+    g = chain_level(g);
+    /* a level paused on its segment keeps its words there */
+    if (Py_TYPE(g) == &le_gen_record_type &&
+        *le_gen_seg_word((le_gen_record_t *)g) != NULL)
+        le_gen_seg_spill((PyObject *)g);
+    f = CHAIN_FRAME(g);
+    codebuf = chain_entry(f);
     FrameRuntime fr;
     le_depth_t depth;
     PyObject *result;

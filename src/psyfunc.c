@@ -2785,6 +2785,20 @@ gen_field_test_i(PsycoObject *po, vinfo_t *vi, defield_t df, long value,
     return gen_test(po, cc);
 }
 
+#if !LE_HAS_INTERPRETER_FRAME
+/* whether the generator's frame object 'vbase' ended its step not paused,
+   as gen_send_ex tells: 1, 0, or -1 on an error */
+static int
+gen_frame_ended(PsycoObject *po, vinfo_t *vbase)
+{
+#if LE_HAS_FRAME_STATE
+    return gen_field_test_i(po, vbase, FO_state, FRAME_SUSPENDED, Py_NE);
+#else
+    return gen_field_test_i(po, vbase, FO_stacktop, 0, Py_EQ);
+#endif
+}
+#endif
+
 /* stores the constant 'value' in the field 'df' of 'vi' */
 static bool
 gen_put_i(PsycoObject *po, vinfo_t *vi, defield_t df, long value)
@@ -4523,6 +4537,13 @@ stacked:
                 : gen_test(po, integer_cmp_i(po, v, (long)le_gen_seg_finished,
                                              Py_EQ));
         vinfo_xdecref(v, po);
+#if !LE_HAS_INTERPRETER_FRAME
+        /* or it left its segment paused in its frame, as a step off it
+           pauses (pycompiler.c:yield_resumable), and its record may have
+           had its face made there */
+        if (r > 0)
+            r = gen_frame_ended(po, vbase);
+#endif
     }
     else {
 #if LE_HAS_INTERPRETER_FRAME
@@ -4533,10 +4554,8 @@ stacked:
                     ? -1
                     : gen_test(po, integer_cmp_i(po, vprevious, 0, Py_EQ));
         }
-#elif LE_HAS_FRAME_STATE
-        r = gen_field_test_i(po, vbase, FO_state, FRAME_SUSPENDED, Py_NE);
 #else
-        r = gen_field_test_i(po, vbase, FO_stacktop, 0, Py_EQ);
+        r = gen_frame_ended(po, vbase);
 #endif
     }
     vinfo_xdecref(vseg, po);

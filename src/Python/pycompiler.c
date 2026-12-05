@@ -8588,6 +8588,8 @@ start_directly(PsycoObject *po, int depth, bool drop);
 #if LE_HAS_OPCODE_YIELD_FROM
 static void
 yield_resumable(PsycoObject *po, int at, bool after_await);
+static int
+yield_on_segment(PsycoObject *po, int at);
 static void
 yield_direct(PsycoObject *po, int at);
 #endif
@@ -8933,10 +8935,23 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
             goto fine;
 
         pause_at_yield_from:
-            if (psyco_generator_mode(po) == GENEXPR_DIRECT)
+            if (psyco_generator_mode(po) == GENEXPR_DIRECT) {
                 yield_direct(po, next_instr - 2 * LE_UNIT);
-            else
-                yield_resumable(po, next_instr - 2 * LE_UNIT, true);
+                break;
+            }
+            /* on its segment, the value sent comes back to the YIELD_FROM,
+               a merge point (mergepoints.c), as ceval runs it again */
+            {
+                int at = next_instr - LE_UNIT,
+                    r = yield_on_segment(po, at - LE_UNIT);
+                if (r < 0)
+                    break;
+                if (r > 0) {
+                    JUMPTO(at);
+                    JUMPED();
+                }
+            }
+            yield_resumable(po, next_instr - 2 * LE_UNIT, true);
             break;
         }
 #endif

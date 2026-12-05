@@ -963,18 +963,20 @@ unraisable_write(void *gen)
    (segments.c:le_gen_seg_throw), an exception other than that or
    StopIteration, or a yield, written as unraisable with a generator of
    it, and a body that yields let go without running, as CPython's dealloc
-   lets it go. A body pauses on its segment only at a plain yield, never
-   in a yield from. 0 where CPython's close does more, which its face
-   does: a tool watching, frame locals made, or the recursion limit
-   reached. */
+   lets it go. 0 where CPython's close does more, which its face does: at
+   a yield from, whose inner it closes first; a tool watching, frame
+   locals made, or the recursion limit reached. */
 static int
 record_seg_close(le_gen_record_t *r, le_gen_seg_t *s)
 {
     PyFrameObject *f = r->gi_frame;
     PyThreadState *ts = PyThreadState_GET();
+    le_call_record_t *yield = psyco_call_record_at(s->call);
     PyObject *t, *v, *tb, *result;
     int ended;
-    if (le_tracing_now(ts, le_frame_code(f)) || le_frame_locals(f) != NULL)
+    if (yield == NULL || le_tracing_now(ts, le_frame_code(f)) ||
+        le_frame_locals(f) != NULL ||
+        le_instr(le_code(le_frame_code(f)), yield->lasti).op == YIELD_FROM)
         return 0;
     PyErr_Fetch(&t, &v, &tb);
     if (le_recursion_enter(ts)) {
