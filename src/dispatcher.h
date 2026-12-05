@@ -155,7 +155,7 @@ typedef struct {
     vinfo_array_t *diff;        /* array of differences */
 } vcompatible_t;
 EXTERNFN vcompatible_t *
-psyco_compatible(PsycoObject *po, global_entries_t *pattern);
+psyco_compatible(PsycoObject *po, mergepoint_t *mp);
 /* set while a promotion's continuation is compared at its own instruction:
    no known fact is dropped there (dispatcher.c, compatible_unused_fact) */
 EXTERNVAR bool psyco_compatible_keep_facts;
@@ -163,6 +163,9 @@ EXTERNVAR bool psyco_compatible_keep_facts;
 /* merge-point matches that dropped unused facts
    (lejit._core._stats()['fact_drops']) */
 EXTERNVAR long psyco_stat_fact_drops;
+/* compact instances' layouts promoted (Objects/pobject.c:compact_layout;
+   lejit._core._stats()['layout_promotions']) */
+EXTERNVAR long psyco_stat_layout_promotions;
 #endif
 /* What psyco_compatible() can reject a snapshot by without reading it:
    for the first 63 vlocals, two bits each of what the item must be in a
@@ -210,6 +213,11 @@ psyco_unpromote_large_ints(PsycoObject *po);
    whether anything changed */
 EXTERNFN bool
 psyco_forget_signs(PsycoObject *po);
+/* at a loop head's later block, a compact local's constant layout that a
+   block compiled there doesn't share becomes run-time; whether anything
+   changed */
+EXTERNFN bool
+psyco_forget_layouts(PsycoObject *po, global_entries_t *ge);
 #if LE_CODESTATS
 EXTERNVAR int psyco_cs_align_rejects;
 #endif
@@ -348,7 +356,8 @@ psyco_forking(PsycoObject *po, vinfo_array_t *array)
 EXTERNFN code_t *
 psyco_finish_promotion(PsycoObject *po, vinfo_t *fix, int pflags);
 
-/* Un-Promotion from non-fixed compile-time into run-time.
+/* Un-Promotion from non-fixed compile-time into run-time, or a compact
+   block made real to join a real object (dispatcher.c:compact_joins_real).
    Note: this does not release 'po'. Un-promoting is easy and
    don't require encoding calls to the dispatcher.
 */

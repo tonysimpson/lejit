@@ -1963,6 +1963,7 @@ DEFINEVAR bool psyco_compatible_keep_facts = false;
 
 #if ALL_CHECKS
 DEFINEVAR long psyco_stat_fact_drops = 0;
+DEFINEVAR long psyco_stat_layout_promotions = 0;
 #endif
 static bool compatible_drop_unused = false;
 static unsigned long compatible_serial;
@@ -2004,6 +2005,91 @@ compatible_diff(vinfo_array_t **result, vinfo_t *a)
     (*result)->items[ocount] = a;
 }
 
+/* A compact block in 'a' where 'b' has a real object joins it, made real
+   by psyco_unfix (Objects/pobject.c:compact_real): only a change of form,
+   its id the same, so a local that is a block on one path and a real
+   object on another shares one version, and the compact path pays one
+   allocation where the forms meet. 'b's parts are compared with the
+   parts the real object will have: its class, where the block's is
+   known. Those are made here and kept until the compare ends, as a link
+   in 'b' may still be resolved against them (fz_compatible_array). */
+static vinfo_array_t *compatible_real_forms = NullArray;
+
+/* the state and merge point psyco_compatible compares */
+static PsycoObject *compatible_po;
+static mergepoint_t *compatible_mp;
+
+/* whether a block compiled at the merge point has a local that holds 'a'
+   as a compact block: that path has its own version there, which a state
+   that differs from it elsewhere doesn't join a real version to replace,
+   as a real object reached only now and then (the None ending a list)
+   would make the block real on every pass */
+static bool
+compatible_has_compact_form(vinfo_t *a)
+{
+    PsycoObject *po = compatible_po;
+    int i;
+    if (po == NULL || compatible_mp == NULL)
+        return false;
+    for (i = 0; i < le_code_nlocals(po->pr.co) && i < 64; i++)
+        if (LOC_LOCALS_PLUS[i] == a &&
+            (compatible_mp->compact_locals & ((uint64_t)1 << i)))
+            return true;
+    return false;
+}
+
+static bool
+compact_joins_real(vinfo_t *a, Source bsource, int bcount,
+                   vinfo_array_t **result, int recdepth)
+{
+    vinfo_t *real, *tp = a->array->items[iOB_TYPE];
+    int n;
+    /* compact_real gives a new reference, to an object; not where 'b'
+       may be NULL, a local that may be unbound, as a dead one is at a
+       loop head (mergepoints.c:_bound_pass), nor where the block's local
+       has a compact version here: the block would be made real on every
+       pass to join it */
+    if ((bsource & (RunTime_NoRef | RunTime_NonNeg | RunTime_MaybeNull)) !=
+            0 ||
+        compatible_has_compact_form(a))
+        return false;
+    compatible_diff(result, a);
+    if (bcount == 0)
+        return true;
+    real = vinfo_new(bsource);
+    if (tp != NULL && is_compiletime(tp->source)) {
+        sk_incref(CompileTime_Get(tp->source));
+        real->array = array_new(iOB_TYPE + 1);
+        real->array->items[iOB_TYPE] = vinfo_new(tp->source);
+    }
+    n = compatible_real_forms->count;
+    compatible_real_forms = array_grow1(compatible_real_forms, n + 1);
+    compatible_real_forms->items[n] = real;
+    compatible_rt_parent = true;
+    return compatible_array(real->array, bcount, result, real->array,
+                            recdepth + 1, false);
+}
+
+/* the parts compact_joins_real made let go; false if the compare put one
+   of them in its differences, which psyco_unfix can't make run-time */
+static bool
+real_forms_release(vinfo_array_t *diff)
+{
+    bool ok = true;
+    int i, j;
+    for (i = compatible_real_forms->count; i--;) {
+        vinfo_t *real = compatible_real_forms->items[i];
+        for (j = 0; j < diff->count; j++)
+            if (real->array != NullArray &&
+                diff->items[j] == real->array->items[iOB_TYPE])
+                ok = false;
+        vinfo_decref(real, NULL);
+    }
+    array_release(compatible_real_forms);
+    compatible_real_forms = NullArray;
+    return ok;
+}
+
 /* 'vint_value': 'a' is the value word of a virtual int or bool */
 static bool
 compatible_vinfo(vinfo_t *a, Source bsource, int bcount,
@@ -2042,6 +2128,9 @@ compatible_vinfo(vinfo_t *a, Source bsource, int bcount,
     diff = ((long)a->source) ^ ((long)bsource);
     if (diff != 0) {
         if ((diff & TimeMask) != 0) {
+            if (PsycoInstance_IsCompact(a) && is_runtime(bsource))
+                return compact_joins_real(a, bsource, bcount, result,
+                                          recdepth);
             /* a virtual int's value, known here and run-time in 'b': the same
                family, so a partial match like two different constants;
                otherwise counters that are still 0 on some paths start
@@ -2352,6 +2441,11 @@ fz_compatible_array(vinfo_array_t *aa, FrozenPsycoObject *fpo,
     fz_load_fpo_stack(fpo);
     compatible_rt_parent = false;
     ok = compatible_array(aa, fz_getopc(), &result->diff, aa, 0, false);
+    if (compatible_real_forms != NullArray &&
+        !real_forms_release(result->diff) && ok) {
+        fz_restore_invariant(fpo);
+        ok = false;
+    }
 
     /* free the linked list (it should already be free if 'ok') */
     while (cmpinternal.vcilink != &cmpinternal.sentinel) {
@@ -2893,6 +2987,99 @@ psyco_forget_signs(PsycoObject *po)
     return forget_signs(&po->vlocals);
 }
 
+/* whether local i of block snapshot 'b' is a compact block whose part
+   'part' (its layout or class) isn't the constant 'value' */
+static bool
+snapshot_differs(vinfo_array_t *b, int i, int part, long value)
+{
+    vinfo_t *v = INDEX_LOC_LOCALS_PLUS + i < b->count
+                     ? b->items[INDEX_LOC_LOCALS_PLUS + i]
+                     : NULL;
+    vinfo_t *w;
+    if (v == NULL || !PsycoInstance_IsCompact(v))
+        return false;
+    w = v->array->count > part ? v->array->items[part] : NULL;
+    return w == NULL || !is_compiletime(w->source) ||
+           CompileTime_Get(w->source)->value != value;
+}
+
+/* part 'part' of compact local i, a constant, made run-time where a block
+   in 'snapshots' (unfrozen as needed) has the local as a compact block
+   without it */
+static bool
+forget_unshared(PsycoObject *po, global_entries_t *ge,
+                vinfo_array_t **snapshots, int i, int part)
+{
+    vinfo_t *w = LOC_LOCALS_PLUS[i]->array->items[part];
+    long value;
+    int k;
+    if (w == NULL || !is_compiletime(w->source))
+        return false;
+    value = CompileTime_Get(w->source)->value;
+    for (k = 0; k < ge_count(ge); k++) {
+        FrozenPsycoObject *fpo = &ge_blocks(ge)[k]->snapshot;
+        if (snapshots[k] == NULL) {
+            snapshots[k] = array_new(fz_top_array_count(fpo));
+            fz_unfreeze(snapshots[k], fpo);
+        }
+        if (snapshot_differs(snapshots[k], i, part, value)) {
+            psyco_unfix(po, w);
+            return true;
+        }
+    }
+    return false;
+}
+
+/* At a loop head's later block (vcompiler.c:psyco_compile): a local that
+   is a compact block of a constant layout makes it run-time where a block
+   compiled there has the local as a compact block of another or a
+   run-time layout, as a block read from a slot has, and its class too,
+   by the same rule: so that the blocks later
+   passes read match that block instead of starting one of their own (or
+   joining a real object, made real each pass, compact_joins_real). A
+   local the loop doesn't change keeps them. Its next slot access checks
+   it again. Not a block laid out by its own code, which reads it through
+   what it was made. Returns whether anything changed. */
+DEFINEFN
+bool
+psyco_forget_layouts(PsycoObject *po, global_entries_t *ge)
+{
+    int n = le_code_nlocals(po->pr.co), nblocks = ge_count(ge);
+    vinfo_array_t **snapshots = NULL;
+    bool changed = false;
+    int i, k;
+    /* not in a promotion's compare at its own instruction: the layout
+       promoted there would be forgotten again, and the state would jump
+       back into the block that promoted it, forever */
+    if (psyco_compatible_keep_facts)
+        return false;
+    for (i = 0; i < n; i++) {
+        vinfo_t *v = LOC_LOCALS_PLUS[i], *tp;
+        if (v == NULL || !PsycoInstance_IsCompact(v) ||
+            v->array->count <= iCOMPACT_LAYOUT)
+            continue;
+        tp = v->array->items[iOB_TYPE];
+        if (tp != NULL && is_compiletime(tp->source) &&
+            le_compact_type_own(
+                (PyTypeObject *)CompileTime_Get(tp->source)->value))
+            continue;
+        if (snapshots == NULL) {
+            snapshots = PyMem_Calloc(nblocks + 1, sizeof(*snapshots));
+            if (snapshots == NULL)
+                OUT_OF_MEMORY();
+        }
+        changed |= forget_unshared(po, ge, snapshots, i, iCOMPACT_LAYOUT);
+        changed |= forget_unshared(po, ge, snapshots, i, iOB_TYPE);
+    }
+    if (snapshots != NULL) {
+        for (k = 0; k < nblocks; k++)
+            if (snapshots[k] != NULL)
+                array_delete(snapshots[k], NULL);
+        PyMem_Free(snapshots);
+    }
+    return changed;
+}
+
 /* The cap's generalisation (vcompiler.c:mp_capped), in the
    locals only.
    - The value of each virtual int or bool becomes run-time
@@ -3026,8 +3213,10 @@ DEFINEVAR int psyco_cs_align_rejects = 0;
 /* The summary (dispatcher.h) holds only what compatible_array rejects on
    at the top level whatever else it finds: against a snapshot's run-time
    item that is neither megamorphic nor maybe-NULL, only a run-time one
-   passes (a constant joins only those); against a constant only a
-   constant, and against a virtual only a virtual; NULL, a megamorphic or
+   passes (a constant joins only those), or a compact block, which is
+   summarised as one, since it joins a real object made real
+   (compact_joins_real); against a constant only a constant, and against
+   a virtual only a virtual; NULL, a megamorphic or
    maybe-NULL item and anything past the first 64 accept anything. A
    shared item is compared as the item it is shared with, so the same
    holds for links. In the live state
@@ -3078,7 +3267,7 @@ summary_classes(vinfo_array_t *aa, int first, bool snapshot, unsigned long *c1,
             continue;
         if (is_compiletime(a->source))
             b1 |= 1UL << i;
-        else if (is_virtualtime(a->source)) {
+        else if (is_virtualtime(a->source) && !PsycoInstance_IsCompact(a)) {
             b1 |= 1UL << i;
             b0 |= 1UL << i;
         }
@@ -3151,8 +3340,9 @@ summary_rejects(fz_summary_t *a, CodeBufferObject *codebuf)
 
 DEFINEFN
 vcompatible_t *
-psyco_compatible(PsycoObject *po, global_entries_t *patterns)
+psyco_compatible(PsycoObject *po, mergepoint_t *mp)
 {
+    global_entries_t *patterns = &mp->entries;
     static vcompatible_t
         result; /* argh, a global variable -- well, the rest of
                    the implementation is not re-entrant anyway */
@@ -3165,6 +3355,8 @@ psyco_compatible(PsycoObject *po, global_entries_t *patterns)
     psyco_park_offer(NULL, NULL); /* the state may change from here */
     for (i = 0; i < le_code_nlocals(po->pr.co); i++) canonical_int(po, i);
     compatible_drop_unused = !psyco_compatible_keep_facts;
+    compatible_po = po;
+    compatible_mp = mp;
     /* facts stamped since the last merge point are in use. 0 (all kept)
        at a call's entry, where the caller's facts about the arguments are
        what the callee specialises on, and in a respawned branch, which
@@ -4133,6 +4325,14 @@ psyco_unfix(PsycoObject *po, vinfo_t *vi)
     /* Convert 'vi' from compile-time to run-time variable. */
     vinfo_t *newvi;
     source_known_t *sk;
+    if (PsycoInstance_IsCompact(vi)) {
+        /* a block joining a real object (compact_joins_real); what the
+           merge point keeps borrows nothing (vcompiler.c:psyco_compile),
+           so making it real can't fail */
+        bool ok = compute_vinfo(vi, po);
+        psyco_assert(ok);
+        return;
+    }
     CHKTIME(vi->source, CompileTime);
 
     /* forget all sub-items of the compile-time 'vi',

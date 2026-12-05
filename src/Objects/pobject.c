@@ -4331,6 +4331,7 @@ compact_layout(PsycoObject *po, vinfo_t *obj, le_layout_t **pl)
     if (is_runtime(vl->source)) {
         if (is_megamorphic(vl->source))
             return 0;
+        LE_STAT(psyco_stat_layout_promotions++);
         PycException_Promote(po, vl, &psyco_layout_promotion);
         return -1;
     }
