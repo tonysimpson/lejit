@@ -423,7 +423,7 @@ cycles_ask(bool whole)
         return;
     /* some versions set an error when the call can't be added */
     PyErr_Fetch(&t, &v, &tb);
-    if (Py_AddPendingCall(cycles_pending, NULL) == 0)
+    if (le_pending_call_add(cycles_pending, NULL) == 0)
         cycles_asked = true;
     else
         PyErr_Clear();
@@ -1405,7 +1405,7 @@ le_gc_hooks_ask(void)
         return;
     /* some versions set an error when the call can't be added */
     PyErr_Fetch(&t, &v, &tb);
-    if (Py_AddPendingCall(hooks_pending, NULL) == 0)
+    if (le_pending_call_add(hooks_pending, NULL) == 0)
         hooks_asked = true;
     else
         PyErr_Clear(); /* a full queue: asked again later */
