@@ -61,6 +61,10 @@ le_twin_disarm(void);
    class of its place. */
 EXTERNFN le_compact_t *
 le_twin_block(void *twin, size_t bsize, size_t tsize);
+/* le_place_block: the block of the place whose twin p is in, live or
+   not, or NULL where p is in none */
+EXTERNFN le_compact_t *
+le_place_block(uintptr_t p);
 /* whether p is the twin an armed le_twin_arm gave */
 EXTERNFN bool
 le_twin_handed(void *p);

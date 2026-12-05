@@ -138,6 +138,14 @@ le_int_free_list(void);
    (mechanisms/gil.h) */
 extern void
 le_gil_calls(void **release, void **take);
+/* the GIL released by compiled code's call of the first, which
+   current_frame finds: a copy of the call kept for walks from other
+   threads (threadstate.h:released_call), as the call returns before the
+   GIL is taken back; and taken back by this thread (threadstate.c) */
+extern void
+le_thread_gil_released(void);
+extern void
+le_thread_gil_taken(void);
 
 /* what _PyObject_GC_NewVar(tp, nitems) asks PyObject_Malloc for, and in
  *presize how far into it the object starts */

@@ -19,10 +19,10 @@ jobs:
         python: ["3.7.17", "3.8.20", "3.9.21", "3.10.16"]
     steps:
       - uses: actions/checkout@v4
-      - name: Install libffi and libunwind
+      - name: Install libffi
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends libffi-dev libunwind-dev
+          apt-get install -y --no-install-recommends libffi-dev
       - name: make extra-test
         run: make -k extra-test PY=python
 
@@ -42,10 +42,10 @@ jobs:
       CPPFLAGS: -DLE_SMALL_EXTENTS
     steps:
       - uses: actions/checkout@v4
-      - name: Install libffi, libunwind, setuptools and cffi
+      - name: Install libffi, setuptools and cffi
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends libffi-dev libunwind-dev
+          apt-get install -y --no-install-recommends libffi-dev
           # the 3.12 images and later have no setuptools
           python -c 'import setuptools' 2>/dev/null || pip install setuptools
           # for tests/jit's cffi cases, which are skipped without it

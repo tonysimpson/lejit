@@ -17,9 +17,11 @@ le_gil_release_call(PsycoObject *po)
     if (vts == NULL)
         return NULL;
     le_gil_calls(&release, &take);
+    /* current_frame is set for it, which it copies for walks from
+       other threads while the GIL is released */
     if (psyco_generic_call(po, release,
-                           CfNoReturnValue | CfNoPython | CfNoBlock, "v",
-                           vts) == NULL) {
+                           CfNoReturnValue | CfNoPython | CfNoBlock | CfWalks,
+                           "v", vts) == NULL) {
         vinfo_decref(vts, po);
         return NULL;
     }

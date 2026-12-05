@@ -59,6 +59,14 @@ typedef struct le_thread_state_s {
        (returns.h): the context, the object word of an object context, and
        the parts */
     long returned[2 + 6];
+    /* while compiled code has released the GIL around a direct call of C
+       (mechanisms/gil.h), the call that released it as current_frame
+       found it: its return address and the frame base above it, which
+       the calls made until the GIL is taken back overwrite, then the
+       entry it was made under; [1] is 0 otherwise (le_thread_walk_from).
+       An entry from C in between keeps it (x64/iprocessor.c:
+       psyco_processor_run). */
+    uintptr_t released_call[3];
 } le_thread_state;
 
 /* the offsets from the thread pointer of this thread's current_frame,
@@ -87,6 +95,16 @@ static inline le_thread_state *
 le_thread_state_get(void)
 {
     return &le_thread_state_here;
+}
+
+/* the current_frame a walk of thread 't' from another goes by: its
+   released call's copy while compiled code's calls run without the GIL */
+static inline uintptr_t
+le_thread_walk_from(le_thread_state *t)
+{
+    return t->released_call[1] != 0 && t->released_call[2] == t->entry
+               ? (uintptr_t)&t->released_call[1]
+               : t->current_frame;
 }
 
 /* where 'ts''s calls are checked while nothing is waiting */

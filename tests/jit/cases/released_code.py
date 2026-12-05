@@ -227,6 +227,116 @@ def cold_function_freed():
     return out
 
 
+def freed_unused():
+    lejit = sys.modules.get('lejit')
+    if lejit is None or not hasattr(lejit._core, '_stats'):
+        return None
+    return lejit._core._stats()['marks'][4]
+
+
+def growth_mark():
+    # the mark code growing runs, which alone frees unused code in warm
+    # code (codemanager.c); a checked build runs it now
+    lejit = sys.modules.get('lejit')
+    if lejit is not None and hasattr(lejit._core, '_collect'):
+        lejit._core._collect()
+
+
+BRANCH_SRC = """
+def step(xs, kind):
+    t = 0
+    for x in xs:
+        if x is None:
+            t += 1000
+        elif kind == 'a':
+            t += x * 2
+        else:
+            t += x
+    return t
+"""
+
+
+def unused_branch_freed_in_warm_code():
+    # the branches a warm function compiled on its first run and then
+    # doesn't take are freed once it ran without them between four marks
+    # in a row after the one that armed them; taken again, they compile
+    # afresh
+    ns = {}
+    exec(BRANCH_SRC, ns)
+    xs = list(range(30))
+    out = list(map(ns['step'], [xs + [None]], ['a']))
+    before = freed_unused()
+    for _ in range(7):
+        out += list(map(ns['step'], [xs], ['b']))
+        growth_mark()
+    out.append(before is None or freed_unused() > before)
+    out += list(map(ns['step'], [xs + [None]], ['a']))
+    return out
+
+
+RETURN_SRC = """
+def kind(i):
+    for _ in range(1):
+        pass
+    if i < 0:
+        return i * 0.5
+    return i + 1
+def calls(xs):
+    out = []
+    for x in xs:
+        out.append(kind(x))
+    return out
+"""
+
+
+def unused_return_context_freed():
+    # the code after a call for a kind of value the callee returned once
+    # and then no more is freed, as an unused branch is; returned again,
+    # it compiles afresh
+    ns = {}
+    exec(RETURN_SRC, ns)
+    xs = list(range(30))
+    out = ns['calls']([-3] + xs)
+    before = freed_unused()
+    for _ in range(7):
+        out += ns['calls'](xs)
+        growth_mark()
+    out.append(before is None or freed_unused() > before)
+    out += ns['calls']([-3] + xs)
+    return out
+
+
+def nothing_freed_between_marks():
+    # marks with nothing run between them free nothing: the code didn't
+    # run, so its unused branches tell nothing
+    ns = {}
+    exec(BRANCH_SRC, ns)
+    xs = list(range(30))
+    out = list(map(ns['step'], [xs + [None]], ['a']))
+    out += list(map(ns['step'], [xs], ['b']))
+    before = freed_unused()
+    for _ in range(6):
+        growth_mark()
+    out.append(before is None or freed_unused() == before)
+    return out
+
+
+def full_collections_free_nothing_unused():
+    # full collections free only dead code, however often they run while
+    # warm code leaves branches unused
+    ns = {}
+    exec(BRANCH_SRC, ns)
+    xs = list(range(30))
+    out = list(map(ns['step'], [xs + [None]], ['a']))
+    before = freed_unused()
+    for _ in range(10):
+        out += list(map(ns['step'], [xs], ['b']))
+        gc.collect()
+    out.append(before is None or freed_unused() == before)
+    out += list(map(ns['step'], [xs + [None]], ['a']))
+    return out
+
+
 FRESH = 'compiles fresh code objects on every call'
 CASES = [
     ('called_again_after_release', [()],
@@ -242,5 +352,13 @@ CASES = [
     ('dead_value_freed_in_warm_code', [()],
      {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
     ('cold_function_freed', [()],
+     {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
+    ('unused_branch_freed_in_warm_code', [()],
+     {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
+    ('unused_return_context_freed', [()],
+     {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
+    ('nothing_freed_between_marks', [()],
+     {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
+    ('full_collections_free_nothing_unused', [()],
      {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
 ]
