@@ -393,13 +393,19 @@ seg_switch_in(PsycoObject *po, code_t *code, int k)
     return code;
 }
 
-/* the segment the stack pointer is on, in R10 */
+/* the segment the stack pointer is on, in R10 (segments.h:
+   LE_GEN_SEG_STAGGER). Changes R11. */
 static code_t *
 seg_here(PsycoObject *po, code_t *code)
 {
+    int size_bits = __builtin_ctzl(LE_GEN_SEG_SIZE);
     MOV_R_R(REG_X64_R10, REG_X64_RSP);
-    SHIFT_RIGHT_BY(REG_X64_R10, __builtin_ctzl(LE_GEN_SEG_SIZE));
-    SHIFT_LEFT_BY(REG_X64_R10, __builtin_ctzl(LE_GEN_SEG_SIZE));
+    SHIFT_RIGHT_BY(REG_X64_R10, size_bits);
+    MOV_R_R(REG_X64_R11, REG_X64_R10);
+    AND_R_I8(REG_X64_R11, LE_GEN_SEG_STAGGERS - 1);
+    SHIFT_LEFT_BY(REG_X64_R10, size_bits);
+    SHIFT_LEFT_BY(REG_X64_R11, 6);
+    SUB_R_R(REG_X64_R10, REG_X64_R11);
     ADD_R_I32(REG_X64_R10, LE_GEN_SEG_SIZE - (long)LE_GEN_SEG_HEAD);
     return code;
 }
@@ -557,11 +563,22 @@ write_gen_seg_glue(PsycoObject *po)
     MOV_R_O(REG_X64_RAX, REG_X64_RSP, 3 * sizeof(long));
     code = seg_switch_in(po, code, 0);
 
+    /* the yield has stored where it goes on and its stack pointer in the
+       header, in R10 (x64/iencoding.c:psyco_gen_seg_yield) */
     for (k = 0; k < LE_RETURN_CONTEXTS; k++) {
         le_gen_seg_yield_codes[k] = code;
+#if ALL_CHECKS
+        /* the header of the segment it is on */
+        PUSH_R(REG_X64_R10);
         code = seg_here(po, code);
-        MOV_O_R(REG_X64_R10, SEG(call), REG_X64_R11);
-        MOV_O_R(REG_X64_R10, SEG(sp), REG_X64_RSP);
+        POP_R(REG_X64_R11);
+        CMP_R_R(REG_X64_R11, REG_X64_R10);
+        MOV_R_R(REG_X64_R10, REG_X64_R11);
+        BEGIN_SHORT_COND_JUMP(0, CC_E);
+        WRITE_1(0x0F); /* ud2 */
+        WRITE_1(0x0B);
+        END_SHORT_JUMP(0);
+#endif
         code = seg_switch_out(po, code, k);
     }
     END_CODE
