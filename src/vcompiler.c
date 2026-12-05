@@ -1135,12 +1135,14 @@ psyco_compile(PsycoObject *po, mergepoint_t *mp, bool continue_compilation)
 
         /* a second block at this merge point: large int constants become
            run-time objects first, and at a loop head so do counters'
-           values, which a pass changes, and signs are forgotten. Replay-safe
+           values, which a pass changes, and compact locals' layouts that
+           a block there doesn't share, and signs are forgotten. Replay-safe
            for the same reasons as the cap. */
         if (mp != NULL && mp->blocks > 0 &&
             (psyco_unpromote_large_ints(po) ||
              (mp->loop_head &&
-              (psyco_forget_counters(po) || psyco_forget_signs(po)))))
+              (psyco_forget_counters(po) || psyco_forget_signs(po) ||
+               psyco_forget_layouts(po, &mp->entries)))))
             return psyco_compile(po, mp, continue_compilation);
 
         if (mp_capped(mp) && psyco_forget_values(po, &mp->entries))

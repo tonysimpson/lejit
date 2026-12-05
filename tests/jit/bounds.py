@@ -308,6 +308,36 @@ def join_carried(n, real):
 JOIN_REAL = [JoinNode(1000)]
 
 
+def join_opaque(o):
+    # a compiled call that isn't inlined: o goes compact across it
+    for _ in range(2):
+        pass
+    return o
+
+
+# a block local the loop doesn't assign keeps the layout it was made with
+# round the loop head, so its reads in the loop promote no layout
+def join_unchanged(n):
+    p = JoinNode(5)
+    join_opaque(p)
+    t = 0
+    for i in range(n):
+        t += p.v
+    return t
+
+
+def check_unchanged_layout():
+    before = lejit._core._stats()['layout_promotions']
+    for _ in range(2):
+        join_unchanged(40)
+    got = lejit._core._stats()['layout_promotions'] - before
+    ok = got == 0
+    if not ok or VERBOSE:
+        print('%-4s unchanged block local: %d layout promotions'
+              % ('ok' if ok else 'FAIL', got))
+    return 0 if ok else 1
+
+
 def check_joins():
     def most(fn):
         for _ in range(2):
@@ -326,7 +356,7 @@ def check_joins():
 def main():
     failed = (check_dead_locals() + check_inlinable() +
               check_metas_registered() + check_fastcall_direct() +
-              check_joins())
+              check_joins() + check_unchanged_layout())
     for name, fn, warm, more, allow in CHECKS:
         for args in warm:
             fn(*args)
@@ -339,7 +369,7 @@ def main():
         if bad or VERBOSE:
             print('%-4s %s: %d new code buffers after warm-up (allowed %d)'
                   % ('FAIL' if bad else 'ok', name, grew, allow))
-    print('%d compile-bound checks, %d failed' % (len(CHECKS) + 5, failed))
+    print('%d compile-bound checks, %d failed' % (len(CHECKS) + 6, failed))
     return 1 if failed else 0
 
 

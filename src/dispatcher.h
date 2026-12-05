@@ -163,6 +163,9 @@ EXTERNVAR bool psyco_compatible_keep_facts;
 /* merge-point matches that dropped unused facts
    (lejit._core._stats()['fact_drops']) */
 EXTERNVAR long psyco_stat_fact_drops;
+/* compact instances' layouts promoted (Objects/pobject.c:compact_layout;
+   lejit._core._stats()['layout_promotions']) */
+EXTERNVAR long psyco_stat_layout_promotions;
 #endif
 /* What psyco_compatible() can reject a snapshot by without reading it:
    for the first 63 vlocals, two bits each of what the item must be in a
@@ -210,6 +213,11 @@ psyco_unpromote_large_ints(PsycoObject *po);
    whether anything changed */
 EXTERNFN bool
 psyco_forget_signs(PsycoObject *po);
+/* at a loop head's later block, a compact local's constant layout that a
+   block compiled there doesn't share becomes run-time; whether anything
+   changed */
+EXTERNFN bool
+psyco_forget_layouts(PsycoObject *po, global_entries_t *ge);
 #if LE_CODESTATS
 EXTERNVAR int psyco_cs_align_rejects;
 #endif

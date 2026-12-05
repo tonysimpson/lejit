@@ -1963,6 +1963,7 @@ DEFINEVAR bool psyco_compatible_keep_facts = false;
 
 #if ALL_CHECKS
 DEFINEVAR long psyco_stat_fact_drops = 0;
+DEFINEVAR long psyco_stat_layout_promotions = 0;
 #endif
 static bool compatible_drop_unused = false;
 static unsigned long compatible_serial;
@@ -2954,6 +2955,90 @@ bool
 psyco_forget_signs(PsycoObject *po)
 {
     return forget_signs(&po->vlocals);
+}
+
+/* whether local i of block snapshot 'b' is a compact block whose layout
+   is the constant 'layout' */
+static bool
+snapshot_keeps_layout(vinfo_array_t *b, int i, long layout)
+{
+    vinfo_t *v = INDEX_LOC_LOCALS_PLUS + i < b->count
+                     ? b->items[INDEX_LOC_LOCALS_PLUS + i]
+                     : NULL;
+    vinfo_t *vl;
+    if (v == NULL || !PsycoInstance_IsCompact(v) ||
+        v->array->count <= iCOMPACT_LAYOUT)
+        return false;
+    vl = v->array->items[iCOMPACT_LAYOUT];
+    return vl != NULL && is_compiletime(vl->source) &&
+           CompileTime_Get(vl->source)->value == layout;
+}
+
+/* At a loop head's later block (vcompiler.c:psyco_compile): a local that
+   is a compact block of a constant layout keeps it only where every block
+   compiled there has it so, as a local the loop doesn't change has;
+   elsewhere it becomes run-time, with the class it gives, as a block
+   read from a slot has them, so that the blocks later passes read join
+   this block instead of starting
+   one of their own (or joining a real object, made real each pass,
+   compact_joins_real). Its next slot access checks it again. Not a block
+   laid out by its own code, which reads it through what it was made.
+   Returns whether anything changed. */
+DEFINEFN
+bool
+psyco_forget_layouts(PsycoObject *po, global_entries_t *ge)
+{
+    int n = le_code_nlocals(po->pr.co), nblocks = ge_count(ge);
+    vinfo_array_t **snapshots = NULL;
+    bool changed = false;
+    int i, k;
+    /* not in a promotion's compare at its own instruction: the layout
+       promoted there would be forgotten again, and the state would jump
+       back into the block that promoted it, forever */
+    if (psyco_compatible_keep_facts)
+        return false;
+    for (i = 0; i < n; i++) {
+        vinfo_t *v = LOC_LOCALS_PLUS[i], *vl, *tp;
+        long layout;
+        if (v == NULL || !PsycoInstance_IsCompact(v) ||
+            v->array->count <= iCOMPACT_LAYOUT)
+            continue;
+        vl = v->array->items[iCOMPACT_LAYOUT];
+        tp = v->array->items[iOB_TYPE];
+        if (vl == NULL || !is_compiletime(vl->source) ||
+            (tp != NULL && is_compiletime(tp->source) &&
+             le_compact_type_own(
+                 (PyTypeObject *)CompileTime_Get(tp->source)->value)))
+            continue;
+        layout = CompileTime_Get(vl->source)->value;
+        if (snapshots == NULL) {
+            snapshots = PyMem_Calloc(nblocks + 1, sizeof(*snapshots));
+            if (snapshots == NULL)
+                OUT_OF_MEMORY();
+        }
+        for (k = 0; k < nblocks; k++) {
+            FrozenPsycoObject *fpo = &ge_blocks(ge)[k]->snapshot;
+            if (snapshots[k] == NULL) {
+                snapshots[k] = array_new(fz_top_array_count(fpo));
+                fz_unfreeze(snapshots[k], fpo);
+            }
+            if (!snapshot_keeps_layout(snapshots[k], i, layout))
+                break;
+        }
+        if (k < nblocks) {
+            psyco_unfix(po, vl);
+            if (tp != NULL && is_compiletime(tp->source))
+                psyco_unfix(po, tp);
+            changed = true;
+        }
+    }
+    if (snapshots != NULL) {
+        for (k = 0; k < nblocks; k++)
+            if (snapshots[k] != NULL)
+                array_delete(snapshots[k], NULL);
+        PyMem_Free(snapshots);
+    }
+    return changed;
 }
 
 /* The cap's generalisation (vcompiler.c:mp_capped), in the

@@ -73,6 +73,7 @@ static const le_stat_t le_stat_table[] = {
     {"load_type_changes", 0, {&psyco_stat_load_type_changes}},
     {"load_repairs", 0, {&psyco_stat_load_repairs}},
     {"fact_drops", 0, {&psyco_stat_fact_drops}},
+    {"layout_promotions", 0, {&psyco_stat_layout_promotions}},
     /* machine code not freed yet, and references never to be dropped */
     {"code_live", 2, {&le_code_bytes_live, &psyco_stat_kept_for_good}},
     /* virtual generators' records (Python/genrecord.c) */
