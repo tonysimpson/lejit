@@ -584,28 +584,57 @@ write_gen_seg_glue(PsycoObject *po)
 }
 #undef SEG
 
+DEFINEVAR const reg_t le_stub_saved_regs[LE_STUB_SAVED_REGS] = {
+    REG_X64_RAX, REG_X64_RCX, REG_X64_RDX, REG_X64_RBX, REG_X64_RBP,
+    REG_X64_RSI, REG_X64_RDI, REG_X64_R8,  REG_X64_R9,  REG_X64_R12,
+    REG_X64_R13, REG_X64_R14, REG_X64_R15};
+DEFINEVAR code_t *le_compile_returns[LE_COMPILE_CALLS];
+
+/* The stubs' trampoline: the stub's record in R11, whose first word is
+   the record of the frame that jumped to it (psyco_stub_record) or NULL.
+   Compiling can run a collection, which walks: the call to the compiler
+   looks like a compiled call, its frame base above its return address
+   and that record above it, in the thread's current_frame, and every
+   register is where the record says. */
 static void
 write_stub_trampoline(PsycoObject *po, bool respawn)
 {
+    int i;
     BEGIN_CODE
-    PUSH_R(REG_X64_RAX);
-    code = push_return_parts(code);
-    MOV_R_R(REG_X64_RDI, REG_X64_R11); /* the record */
-    /* the thread's current_frame says the innermost compiled frame is in
-       no known call (Python/frames.c:entry_at): compiling can run a
-       collection, which walks */
-    MOV_FS_I32(le_current_frame_at, 0);
+    for (i = 0; i < LE_STUB_SAVED_REGS; i++) PUSH_R(le_stub_saved_regs[i]);
+    SUB_R_I8(REG_X64_RSP, LE_STUB_XMM_AREA);
+    for (i = 0; i < 7; i++) MOVSD_O_XMM(REG_X64_RSP, 8 * i, 8 + i);
+    /* the record in RCX, and the frame base in RDX: the stack pointer at
+       the jump plus the record's 'below' less the skew */
+    MOV_R_A(REG_X64_RCX, REG_X64_R11);
+    MOV_R_I(REG_X64_RDX, 0);
+    TEST_R_R(REG_X64_RCX, REG_X64_RCX);
+    BEGIN_SHORT_COND_JUMP(0, CC_E);
+    MOVSX_QR_DO(REG_X64_RDX, REG_X64_RCX, offsetof(le_call_record_t, below));
+    ADD_R_R(REG_X64_RDX, REG_X64_RSP);
+    LEA_R_O(REG_X64_RDX, REG_X64_RDX,
+            LE_STUB_SAVED_REGS * (long)sizeof(long) + LE_STUB_XMM_AREA -
+                LE_RECORD_SKEW);
+    END_SHORT_JUMP(0);
+    MOV_R_R(REG_X64_RDI, REG_X64_R11); /* the stub's record */
     code = c_stack_take(code);
-    code = save_tracked_xmm(code);
+    PUSH_R(REG_X64_RCX);
+    PUSH_R(REG_X64_RDX);
+    STORE_CURRENT_FRAME();
     if (respawn)
         CALL_I(psyco_respawn_enter);
     else
         CALL_I(psyco_stub_enter);
-    code = restore_tracked_xmm(code);
+    le_compile_returns[respawn] = code;
+    ADD_R_I8(REG_X64_RSP, 2 * sizeof(long));
     code = c_stack_give(code);
+#if ALL_CHECKS
+    code = psyco_clobber_xmm(code); /* as the C code may */
+#endif
+    for (i = 0; i < 7; i++) MOVSD_XMM_O(8 + i, REG_X64_RSP, 8 * i);
+    ADD_R_I8(REG_X64_RSP, LE_STUB_XMM_AREA);
     MOV_R_R(REG_X64_R11, REG_X64_RAX);
-    code = pop_return_parts(code);
-    POP_R(REG_X64_RAX);
+    for (i = LE_STUB_SAVED_REGS; i--;) POP_R(le_stub_saved_regs[i]);
     JMP_R(REG_X64_R11);
     END_CODE
 }

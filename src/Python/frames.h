@@ -453,6 +453,25 @@ le_walk_next(le_walk_t *w);
 /* whether the walk gives a run's own frame, which a glue entered */
 #define LE_WALK_RUN_OWN(w) ((w)->glue != NULL)
 
+/* the record of po's frame where it jumps to a compile stub, the
+   registers as the stub trampoline keeps them (x64/iprocessor.c); NULL
+   while respawning or outside any code */
+EXTERNFN le_call_record_t *
+psyco_stub_record(PsycoObject *po);
+/* what a record's 'below' adds to its frame base offset (codegen.c) */
+#define LE_RECORD_SKEW 1024
+/* The registers the stub trampoline keeps, pushed in this order where the
+   compiled code jumped to its stub, then the tracked XMM registers in an
+   area below them, XMM8 lowest (x64/iprocessor.c:write_stub_trampoline):
+   a compile stub's record says where its values are by them. */
+#define LE_STUB_SAVED_REGS 13
+EXTERNVAR const reg_t le_stub_saved_regs[LE_STUB_SAVED_REGS];
+#define LE_STUB_XMM_AREA 64
+/* the return addresses of the calls to the compiler the stubs make, at
+   which a walk finds the frame base above and the record of the frame
+   compiled above that (or NULL) */
+#define LE_COMPILE_CALLS 3
+EXTERNVAR code_t *le_compile_returns[LE_COMPILE_CALLS];
 /* a record for the next call po writes (PsycoObject.call_record), taken
    between blocks; none while respawning, whose code is written over. With
    'slots', the call's return slots follow it (returns.h), and it is

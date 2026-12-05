@@ -332,6 +332,19 @@ glue_of(code_t *ret)
     return -1;
 }
 
+/* the record of the call whose return address is at 'slot': a call's,
+   or at a call to the compiler a stub makes, the record above the frame
+   base (x64/iprocessor.c:write_stub_trampoline), NULL if it has none */
+static le_call_record_t *
+slot_call_record(char **slot)
+{
+    int k;
+    for (k = 0; k < LE_COMPILE_CALLS; k++)
+        if ((code_t *)slot[0] == le_compile_returns[k])
+            return (le_call_record_t *)slot[2];
+    return psyco_call_record_at(le_handoff_original((code_t **)slot));
+}
+
 /* the slot holding the return address of the frame whose own return
    address is in 'slot', after a body on a generator's segment: its
    return address is the segment's exit (segments.h), and the code
@@ -424,8 +437,14 @@ walk_compiled_at(le_walk_t *w, char **slot)
     slot = slot_out(slot);
     if (glue_of((code_t *)slot[0]) < 0) {
         w->slot = slot;
-        w->rec = psyco_call_record_at(le_handoff_original((code_t **)slot));
+        w->rec = slot_call_record(slot);
         w->base = slot[1];
+        if (w->base == NULL) {
+            /* a stub's call to the compiler in code compiled for no
+               frame */
+            w->state = WALK_DONE;
+            return false;
+        }
         w->level = 0;
         w->state = WALK_COMPILED;
         if (walk_debug)
@@ -539,8 +558,7 @@ base_call(char *base, le_call_record_t **rec)
             char **slot = slot_out((char **)cf - 1);
             while (glue_of((code_t *)slot[0]) < 0 && slot[1] != NULL) {
                 if (slot[1] == base) {
-                    *rec = psyco_call_record_at(
-                        le_handoff_original((code_t **)slot));
+                    *rec = slot_call_record(slot);
                     return slot;
                 }
                 slot = slot_out((char **)slot[1]);
@@ -2974,9 +2992,7 @@ visited_function(const visited_frame_t *v)
     if (visited_kept(v) == 0) {
         char **slot = slot_out((char **)v->base);
         le_call_record_t *caller =
-            slot == (char **)v->base
-                ? psyco_call_record_at(le_handoff_original((code_t **)slot))
-                : NULL;
+            slot == (char **)v->base ? slot_call_record(slot) : NULL;
         f = caller != NULL ? le_record_callee(caller, slot[1]) : NULL;
         if (f == NULL)
             f = le_record_function(v->rec, v->level, v->base);

@@ -957,7 +957,7 @@ record_spill(PsycoObject *po, vinfo_array_t *a)
    pointer at the record plus this: offset 0 would be RUNTIME_STACK_NONE,
    and the registers a call pushes after its record are below that stack
    pointer (frames.h:le_record_data) */
-#define RECORD_SKEW 1024
+#define RECORD_SKEW LE_RECORD_SKEW
 
 /* the generator's words still in its frame among the values frozen: each
    is read from the frame (pycompiler.c:direct_compute_frame_word), which
@@ -1104,11 +1104,13 @@ record_level(PsycoObject *po, le_record_frame_t *l, int k, int lasti,
 #endif
 }
 
-DEFINEFN
-void
-psyco_call_record_new(PsycoObject *po, struct locals_map_s *locals,
-                      stack_frame_info_t *inlined, bool slots, int lasti,
-                      const long *reg_pos)
+/* the record of po's frame now, as a call's (psyco_call_record_new); in
+   the code with room for return slots before it if 'slots', or in the
+   piece if 'in_piece' (a compile stub's); NULL while respawning */
+static le_call_record_t *
+record_build(PsycoObject *po, struct locals_map_s *locals,
+             stack_frame_info_t *inlined, bool slots, bool in_piece, int lasti,
+             const long *reg_pos)
 {
     le_call_record_t *r;
     char *at;
@@ -1116,29 +1118,33 @@ psyco_call_record_new(PsycoObject *po, struct locals_map_s *locals,
     int count = po->pr.co != NULL ? newest + 1 : 0;
     size_t size = LE_RECORD_SIZE(count > 0 ? count : 1) +
                   (slots ? sizeof(le_return_slots_t) : 0);
-    po->call_record = NULL;
     if (is_respawning(po)) {
         if (count > 0)
             record_freeze(po, reg_pos, false);
-        return;
+        return NULL;
     }
     if (count > 0)
         record_freeze(po, reg_pos, true);
-    at = psyco_code_record(po->code, &po->codelimit, size);
-    /* nothing is emitted: a call on a path taken only at run time is made
-       inside its block */
-    if (at == NULL)
-        psyco_fatal_msg("no room for a call's record");
+    if (in_piece)
+        at = le_piece_alloc(size);
+    else {
+        at = psyco_code_record(po->code, &po->codelimit, size);
+        /* nothing is emitted: a call on a path taken only at run time is
+           made inside its block */
+        if (at == NULL)
+            psyco_fatal_msg("no room for a call's record");
+    }
     r = (le_call_record_t *)(at + (slots ? sizeof(le_return_slots_t) : 0));
     r->co = psyco_level_code(po, 0);
-    r->lasti =
-        inlined != NULL ? finfo_last(inlined)->back_lasti : locals->lasti;
+    r->lasti = inlined != NULL  ? finfo_last(inlined)->back_lasti
+               : locals != NULL ? locals->lasti
+                                : lasti;
     r->locals = locals;
     r->inlined = inlined;
     r->count = count;
     r->callee = false;
     if (count == 0)
-        return;
+        return r;
     /* newest first: level d at 'lasti', each out from it where it calls
        the next in */
     for (k = newest; k >= 0; k--) {
@@ -1163,7 +1169,40 @@ psyco_call_record_new(PsycoObject *po, struct locals_map_s *locals,
     /* the stack pointer is f.depth's (record_freeze), and the frame base
        is above it */
     r->below = RECORD_SKEW + (int)FRAME_BASE_OFFSET();
-    po->call_record = r;
+    return r;
+}
+
+DEFINEFN
+void
+psyco_call_record_new(PsycoObject *po, struct locals_map_s *locals,
+                      stack_frame_info_t *inlined, bool slots, int lasti,
+                      const long *reg_pos)
+{
+    po->call_record = NULL;
+    po->call_record =
+        record_build(po, locals, inlined, slots, false, lasti, reg_pos);
+}
+
+DEFINEFN le_call_record_t *
+psyco_stub_record(PsycoObject *po)
+{
+    long reg_pos[REG_TOTAL];
+    long depth = po->stack_depth;
+    int i;
+    if (po->pr.co == NULL)
+        return NULL;
+    for (i = 0; i < REG_TOTAL; i++) reg_pos[i] = RUNTIME_STACK_NONE;
+    /* where the stub trampoline keeps them (x64/iprocessor.c) */
+    for (i = 0; i < LE_STUB_SAVED_REGS; i++) {
+        depth += sizeof(long);
+        reg_pos[le_stub_saved_regs[i]] = depth;
+    }
+    depth += LE_STUB_XMM_AREA;
+    for (i = REG_X64_XMM8; i <= REG_X64_XMM14; i++)
+        reg_pos[i] = depth - (i - REG_X64_XMM8) * (long)sizeof(long);
+    return record_build(po, NULL, NULL, false, true,
+                        psyco_call_lasti(po->pr.co, po->pr.next_instr),
+                        reg_pos);
 }
 
 DEFINEFN

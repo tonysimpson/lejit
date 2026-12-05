@@ -145,17 +145,19 @@ EXTERNFN code_t *
 psyco_write_stub(code_t *code, void *record);
 EXTERNFN code_t *
 psyco_stub_enter(void *record, long value); /* dispatcher.c */
-/* dispatcher.c: a stub that calls 'fn' with a new closure of 'size' bytes;
-   returns the closure and sets *stub to the code to jump to. The record
+/* dispatcher.c: a stub that calls 'fn' with a new closure of 'size' bytes,
+   where po jumps to it, which walks see as a call in po's frame
+   (psyco_stub_record); returns the closure and sets *stub to the code to
+   jump to. The record
    lives as long as the current piece (codemanager.h); one that holds
    something gets a release function (psyco_stub_set_release), called with
    the closure when the piece dies, which must do nothing for what the stub
    has used up by then. psyco_new_stub_at writes the stub at *at instead of
    in the pool, and advances *at past it. */
 EXTERNFN void *
-psyco_new_stub(void *fn, size_t size, code_t **stub);
+psyco_new_stub(PsycoObject *po, void *fn, size_t size, code_t **stub);
 EXTERNFN void *
-psyco_new_stub_at(void *fn, size_t size, code_t **at);
+psyco_new_stub_at(PsycoObject *po, void *fn, size_t size, code_t **at);
 EXTERNFN void
 psyco_stub_set_release(void *closure, void (*fn)(void *));
 
@@ -206,7 +208,7 @@ ipromotion_finish(PsycoObject *po, vinfo_t *fix, void *do_promotion,
     end_jump = code;
     ipromotion_update_entry(start_jump, 0, end_jump); /* jump to end of jump */
     MOV_R_R(REG_X64_RSI, getreg(fix->source));
-    fs = (struct ipromotion_s *)psyco_new_stub_at(do_promotion, block_size,
+    fs = (struct ipromotion_s *)psyco_new_stub_at(po, do_promotion, block_size,
                                                   &code);
     END_CODE
     fs->jump_if_equal_code = start_jump;
