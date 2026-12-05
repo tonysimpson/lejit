@@ -1,6 +1,7 @@
 #include "ipyencoding.h"
 #include "../segments.h"
 #include "../compact.h"
+#include "../arenas.h"
 #include "../pycodegen.h"
 #include "../codemanager.h"
 /* LE_GC_UNTRACKED_TEST */
@@ -192,27 +193,29 @@ free_list_count_add(code_t *code, const le_free_list_t *fl, reg_t t, int by)
     return code;
 }
 
-/*   RG = [kept + size]; test RG, RG; jz SLOW
+/*   RG = [class's free]; test RG, RG; jz SLOW
      t = the list; rax = [t + count]; cmp [t + limit], rax; je SLOW
-     [kept + size] = [RG + meta]; [t + count] = rax + 1
+     [class's free] = [RG + meta]; [t + count] = rax + 1
      [[t + blocks] + 8 * rax] = RG; [RG + head] = layout | rax << index
      [RG + meta] = 1 (the count, the maker's); jmp DONE
    SLOW: (live XMM saved) call LeBlock_New(layout); RG = rax
    DONE: test RG, RG
    This is LeBlock_New's path for a block of a layout with no ops when
-   one of its size is kept. A block reused so holds what it held when it
-   was freed: the caller writes every word. Checked builds always call
+   one of its class is free (arenas.h). A block reused so holds what it held
+   when it was freed: the caller writes every word. Checked builds always call
    LeBlock_New, which checks the block it reuses. */
 DEFINEFN vinfo_t *
 psyco_compact_new(PsycoObject *po, le_layout_t *layout)
 {
-    size_t size = 2 + (size_t)(layout->nslots + layout->reserved);
-    bool inline_path = !ALL_CHECKS && size < LE_FREE_SIZES;
+    le_block_class_t *cls = le_layout_class(layout);
+    bool inline_path = !ALL_CHECKS && cls != NULL;
     char xmm_call = po->xmm_call;
     int xmm_live, xmm_area = 0;
     vinfo_t *v;
     reg_t rg, t = REG_TRANSIENT_1, kept = REG_TRANSIENT_2;
     code_t *empty = NULL, *full = NULL, *done = NULL;
+    if (cls == NULL)
+        PyErr_Clear(); /* no memory: LeBlock_New's call raises it */
     if (!is_respawning(po) && po->codelimit - po->code < 256)
         PsycoObject_EmergencyCodeRoom(po);
     BEGIN_CODE
@@ -227,7 +230,9 @@ psyco_compact_new(PsycoObject *po, le_layout_t *layout)
     NEED_FREE_REG(rg); /* callee-saved: the call keeps it */
     xmm_live = xmm_live_count(po);
     if (inline_path) {
-        MOV_R_I(kept, (long)&le_compact_free_blocks[size]);
+        _Static_assert(offsetof(le_block_class_t, free) == 0,
+                       "the class's free blocks are its first word");
+        MOV_R_I(kept, (long)&cls->free);
         MOV_R_A(rg, kept);
         TEST_R_R(rg, rg);
         code = short_jump(code, CC_E, &empty);
