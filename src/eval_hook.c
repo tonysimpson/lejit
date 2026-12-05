@@ -1446,6 +1446,8 @@ LeEval_EvalFrame(PyThreadState *tstate, le_frame_t *frame, int throwflag)
 {
     le_depth_t d;
     PyObject *result;
+    /* a thread is listed when LeJIT first sees it: its first frame */
+    le_thread_state_enter();
     le_depth_count(tstate, &d, false);
     result = eval_frame(tstate, frame, throwflag);
     le_depth_uncount(tstate, &d);
@@ -1523,6 +1525,8 @@ LeEval_EvalFrame(PyFrameObject *frame, int throwflag)
     PyThreadState *tstate = PyThreadState_GET();
     le_depth_t d;
     PyObject *result;
+    /* a thread is listed when LeJIT first sees it: its first frame */
+    le_thread_state_enter();
     le_depth_count(tstate, &d, false);
     result = eval_frame(frame, throwflag);
     le_depth_uncount(tstate, &d);

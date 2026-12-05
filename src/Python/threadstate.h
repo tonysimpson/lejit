@@ -144,9 +144,11 @@ le_thread_depth_low_set(uintptr_t low)
 EXTERNFN void
 le_thread_state_list(PyThreadState *tstate);
 
-/* At each entry from C into compiled code: this thread's is listed under
-   its current thread state, which a thread that ran no compiled code
-   yet, or was given a new thread state since, isn't. */
+/* Wherever LeJIT first sees a thread, at each frame its eval hook runs
+   and each entry from C into compiled code (a thread whose first Python
+   is a compiled function called from C): this thread's is listed under
+   its current thread state, which a new thread, or one given a new
+   thread state since, isn't. */
 static inline void
 le_thread_state_enter(void)
 {
@@ -155,8 +157,8 @@ le_thread_state_enter(void)
         le_thread_state_list(tstate);
 }
 
-/* the one of the thread whose state is 'tstate', or NULL if that thread
-   has run no compiled code */
+/* the one of the thread whose state is 'tstate', or NULL if LeJIT hasn't
+   seen that thread run Python */
 EXTERNFN le_thread_state *
 le_thread_state_of(PyThreadState *tstate);
 
