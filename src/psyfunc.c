@@ -4152,7 +4152,7 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
 #endif
     /* a step, not through C, of a plain generator, which runs on its own
        segment; the record's segment, where it runs on one */
-    bool seg_step = false, on_seg = false;
+    bool seg_step = false, on_seg = false, paused_on_seg = false;
     vinfo_t *vseg = NULL;
     if (!PsycoInstance_MakeReal(po))
         return NULL;
@@ -4598,6 +4598,7 @@ linked:
         if (r == 0)
             r = gen_frame_ended(po, vbase);
 #endif
+        paused_on_seg = r == 2;
         if (r == 2)
             r = 0;
     }
@@ -4690,9 +4691,14 @@ linked:
     if (!gen_put_i(po, vbase, FO_back, 0))
         goto error_nov;
 #if !LE_HAS_FRAME_STATE
-    if (!gen_put_i(po, vbase, FO_executing, 0) ||
-        !gen_put_i(po, vobj, GEN_running, 0))
+    /* a body paused on its segment is left executing, as its frame is
+       whenever it runs; nothing can see its frame while it is paused
+       (pycompiler.c:yield_on_segment) */
+    if (!paused_on_seg && (!gen_put_i(po, vbase, FO_executing, 0) ||
+                           !gen_put_i(po, vobj, GEN_running, 0)))
         goto error_nov;
+#else
+    (void)paused_on_seg;
 #endif
 unlinked:
 #endif
