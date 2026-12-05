@@ -2107,6 +2107,7 @@ psyco_global_absent_rearm(global_absent_patch_t *patch, PyObject *globals,
     long n;
     if (!psyco_global_absent(globals, name, &a))
         ap = NULL;
+    le_relocs_forget(patch->start, patch->end);
     n = global_absent_emit(scratch, NULL, globals, builtins, ap, gtag, tag,
                            false) -
         scratch;

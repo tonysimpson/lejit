@@ -1614,6 +1614,23 @@ piece_holds_code(le_piece_t *o, code_t *p)
 }
 #endif
 
+#if ALL_CHECKS
+DEFINEFN void
+le_relocs_forget(code_t *start, code_t *end)
+{
+    le_piece_t *p;
+    int r, n;
+    for (p = all_pieces; p != NULL; p = p->all_next)
+        if (piece_holds_code(p, start)) {
+            for (r = n = 0; r < p->nrelocs; r++)
+                if (p->relocs[r].at < start || end <= p->relocs[r].at)
+                    p->relocs[n++] = p->relocs[r];
+            p->nrelocs = n;
+            return;
+        }
+}
+#endif
+
 static void
 free_code(code_t *s, code_t *e)
 {
