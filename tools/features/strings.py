@@ -106,19 +106,20 @@ ENTRIES = []
 
 
 def msg(name, what, exc, code, args=(), text=False, ints=None, requires=None,
-        shapes=None):
+        or_null=False, shapes=None):
     """A message. `code` runs in the target with args (a list, one value per
     argument) and must raise `exc` (or warn it, for a Warning). text: the
     message is set as it is (PyErr_SetString), not as a format. ints: the
     integers of the first and second run, if the defaults won't do.
     requires: an expression the target evaluates; false means the
-    interpreter has no such case and the name is left undefined. shapes:
-    [(suffix, args, code)] when the message's arguments differ between
-    versions; exactly one shape must fit, and its name has the suffix."""
+    interpreter has no such case and the name is left undefined (defined as
+    NULL with or_null). shapes: [(suffix, args, code)] when the message's
+    arguments differ between versions; exactly one shape must fit, and its
+    name has the suffix."""
     if shapes is None:
         shapes = [('', list(args), code)]
     ENTRIES.append({'name': name, 'what': what, 'exc': exc, 'text': text,
-                    'ints': ints, 'requires': requires,
+                    'ints': ints, 'requires': requires, 'or_null': or_null,
                     'shapes': [{'suffix': s, 'args': a, 'code': c}
                                for s, a, c in shapes]})
 
@@ -149,7 +150,7 @@ for _f, _x in [('sqrt', '-(args[0] + 0.5)'), ('acos', 'args[0] + 1.5'),
     msg('MATH_DOMAIN_ERROR_' + _f.upper(),
         'math.%s given an argument outside its domain' % _f, 'ValueError',
         'import math\nx = %s\nshown[0] = repr(x)\nmath.%s(x)' % (_x, _f),
-        [D()], requires=_MATH_NAMES)
+        [D()], requires=_MATH_NAMES, or_null=True)
 msg('MATH_RANGE_ERROR', "a math function's result too large for a float",
     'OverflowError', 'import math; math.exp(1000.0)', text=True)
 
@@ -1007,9 +1008,12 @@ def build(python, version):
              ' edit. */' % version,
              '#ifndef LE_STRINGS_GEN_H', '#define LE_STRINGS_GEN_H', '']
     for name in sorted(found):
-        what = entry_of(name)['what'].replace('*/', '* /')
+        e = entry_of(name)
+        what = e['what'].replace('*/', '* /')
         if found[name] is None:
             lines.append('/* %s: this interpreter has no such case */' % what)
+            if e.get('or_null'):
+                lines.append('#define LE_MSG_%s NULL' % name)
             continue
         lines += ['/* %s */' % what,
                   '#define LE_MSG_%s %s' % (name, c_string(found[name]))]

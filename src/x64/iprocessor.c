@@ -695,16 +695,15 @@ write_aligned_call(PsycoObject *po, void *fn, bool dealloc_rax, bool keep_xmm)
             CMP_I8_A(0, REG_X64_RAX);
             MOV_R_I(REG_X64_RAX, (long)_Py_Dealloc); /* keeps the flags */
             BEGIN_SHORT_COND_JUMP(0, CC_NE);
-            MOV_R_O8(REG_X64_RAX, REG_X64_RDI, CPY_OFFSET(PyObject, ob_type));
+            MOV_R_O8(REG_X64_RAX, REG_X64_RDI, LE_OFS_PyObject__ob_type);
             MOV_R_O8(REG_X64_RAX, REG_X64_RAX,
-                     CPY_OFFSET(PyTypeObject, tp_dealloc));
+                     LE_OFS_PyTypeObject__tp_dealloc);
             END_SHORT_JUMP(0);
             CALL_R(REG_X64_RAX);
         }
 #else
-        MOV_R_O8(REG_X64_RAX, REG_X64_RDI, CPY_OFFSET(PyObject, ob_type));
-        MOV_R_O8(REG_X64_RAX, REG_X64_RAX,
-                 CPY_OFFSET(PyTypeObject, tp_dealloc));
+        MOV_R_O8(REG_X64_RAX, REG_X64_RDI, LE_OFS_PyObject__ob_type);
+        MOV_R_O8(REG_X64_RAX, REG_X64_RAX, LE_OFS_PyTypeObject__tp_dealloc);
         CALL_R(REG_X64_RAX);
 #endif
     }
@@ -838,7 +837,7 @@ le_function_gate_new(void *frameless, void ***original)
     code = psyco_write_far_jump(code, NULL);
     *original = (void **)(code - sizeof(void *));
     gate = code;
-    MOV_R_O(REG_X64_RAX, REG_X64_RDI, CPY_OFFSET(PyFunctionObject, func_code));
+    MOV_R_O(REG_X64_RAX, REG_X64_RDI, LE_OFS_PyFunctionObject__func_code);
     MOV_R_O(REG_X64_RAX, REG_X64_RAX, offsetof(PyCodeObject, co_weakreflist));
     TEST_R_R(REG_X64_RAX, REG_X64_RAX);
     FAR_COND_JUMP_TO(start, CC_E);

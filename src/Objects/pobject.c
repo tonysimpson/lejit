@@ -3505,8 +3505,8 @@ PsycoInstance_ReturnCompact(PsycoObject *po, vinfo_t *v)
 
 /* the count word of an object, read as compiled code reads it
    (x64/ipyencoding.h:INC_OB_REFCNT), never cached */
-#define OB_refcnt_word                                \
-    FMUT(FIELD_BUILD(CPY_OFFSET(PyObject, ob_refcnt), \
+#define OB_refcnt_word                           \
+    FMUT(FIELD_BUILD(LE_OFS_PyObject__ob_refcnt, \
                      FIELD_OF(PyObject, ob_refcnt), FIELD_RESERVED_INDEX, 0))
 
 /* Moving back's test: whether run-time v, whose reference the frame

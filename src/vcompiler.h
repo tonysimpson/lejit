@@ -737,11 +737,6 @@ psyco_internal_putfld(PsycoObject *po, int findex, defield_t df, vinfo_t *vi,
     FIELD_BUILD(offsetof(cstruct, cfield), FIELD_OF(cstruct, cfield)[0], \
                 FIELD_RESERVED_INDEX, FIELD_ARRAY)
 
-/* the offset of a CPython field that hand-written emitted code reads,
-   from psyco.h's LE_OFS_ macros, whose asserts check the width that code
-   relies on; a field not listed there doesn't compile */
-#define CPY_OFFSET(cstruct, cfield) LE_OFS_##cstruct##__##cfield
-
 /* items of the C type 'ctype' in memory at offset 'baseofs', for memory
    that is not a field */
 #define DEF_ARRAY(ctype, baseofs) \

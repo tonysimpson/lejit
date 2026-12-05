@@ -113,17 +113,23 @@ psyco_call_address(PsycoObject *po, vinfo_t *vtarget, int flags,
 #define LE_WORD_VARGS7(a, ...) LE_WORD_VARG(a), LE_WORD_VARGS6(__VA_ARGS__)
 #define LE_WORD_VARGS8(a, ...) LE_WORD_VARG(a), LE_WORD_VARGS7(__VA_ARGS__)
 #define LE_GC_FIXED(po, fn, fl, args) po, fn, fl, args
-#define LE_GC_VARGS(n, po, fn, fl, args, ...) \
-    po, fn, fl, args, LE_WORD_VARGS##n(__VA_ARGS__)
 #define LE_GC4(...) LE_GC_FIXED(__VA_ARGS__)
-#define LE_GC5(...) LE_GC_VARGS(1, __VA_ARGS__)
-#define LE_GC6(...) LE_GC_VARGS(2, __VA_ARGS__)
-#define LE_GC7(...) LE_GC_VARGS(3, __VA_ARGS__)
-#define LE_GC8(...) LE_GC_VARGS(4, __VA_ARGS__)
-#define LE_GC9(...) LE_GC_VARGS(5, __VA_ARGS__)
-#define LE_GC10(...) LE_GC_VARGS(6, __VA_ARGS__)
-#define LE_GC11(...) LE_GC_VARGS(7, __VA_ARGS__)
-#define LE_GC12(...) LE_GC_VARGS(8, __VA_ARGS__)
+#define LE_GC5(po, fn, fl, args, ...) \
+    po, fn, fl, args, LE_WORD_VARGS1(__VA_ARGS__)
+#define LE_GC6(po, fn, fl, args, ...) \
+    po, fn, fl, args, LE_WORD_VARGS2(__VA_ARGS__)
+#define LE_GC7(po, fn, fl, args, ...) \
+    po, fn, fl, args, LE_WORD_VARGS3(__VA_ARGS__)
+#define LE_GC8(po, fn, fl, args, ...) \
+    po, fn, fl, args, LE_WORD_VARGS4(__VA_ARGS__)
+#define LE_GC9(po, fn, fl, args, ...) \
+    po, fn, fl, args, LE_WORD_VARGS5(__VA_ARGS__)
+#define LE_GC10(po, fn, fl, args, ...) \
+    po, fn, fl, args, LE_WORD_VARGS6(__VA_ARGS__)
+#define LE_GC11(po, fn, fl, args, ...) \
+    po, fn, fl, args, LE_WORD_VARGS7(__VA_ARGS__)
+#define LE_GC12(po, fn, fl, args, ...) \
+    po, fn, fl, args, LE_WORD_VARGS8(__VA_ARGS__)
 #define LE_GC_PICK(_1, _2, _3, _4, _5, _6, _7, _8, _9, _10, _11, _12, N, ...) N
 #define psyco_generic_call(...)                                             \
     (psyco_generic_call)(LE_GC_PICK(__VA_ARGS__, LE_GC12, LE_GC11, LE_GC10, \
