@@ -17,8 +17,8 @@
    tools/features/strings.py */
 #include "le_strings_gen.h"
 
-/* the offsets of the CPython fields that hand-written emitted code reads
-   (vcompiler.h:CPY_OFFSET), each checked at compile time for the width
+/* the offsets of the CPython fields that hand-written emitted code reads,
+   LE_OFS_<struct>__<field>, each checked at compile time for the width
    and kind that code reads, and private structs of CPython's */
 #include <stddef.h>
 
