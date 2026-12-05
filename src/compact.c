@@ -1108,7 +1108,8 @@ le_layout_class(le_layout_t *l)
     if (l->cls != NULL)
         return l->cls;
     twin = layout_twin(l, &presize);
-    l->cls = le_block_class(block_size(l) * sizeof(uintptr_t), twin, presize);
+    l->presize = presize;
+    l->cls = le_block_class(block_size(l) * sizeof(uintptr_t), twin);
     return l->cls;
 }
 
@@ -1117,7 +1118,7 @@ le_compact_address(le_compact_t *c)
 {
     if (c->head & LE_COMPACT_TAG)
         return LE_COMPACT_POINTER(c->head);
-    return le_twin_of(c);
+    return le_twin_of(c, LAYOUT_OF(c)->presize);
 }
 
 static void
@@ -1270,7 +1271,7 @@ face_at_twin(le_compact_t *c, le_layout_t *l)
         return l->storage->face(c, l);
     r = l->storage->face(c, l);
     if (le_twin_disarm() || r == NULL) {
-        extra_assert(r == NULL || (uintptr_t)r == le_twin_of(c));
+        extra_assert(r == NULL || (uintptr_t)r == le_twin_of(c, presize));
         return r;
     }
     extra_assert(l->storage->movable);

@@ -388,9 +388,9 @@ le_unreadied_iter(long n, int typed)
 }
 
 /* For tests/jit: counts the object allocator's allocations (PyObject_Malloc,
-   _Calloc, and _Realloc of NULL) made outside compiles, but for objects
-   made in a block's twin (arenas.c), which are LeJIT's own memory, as
-   the block's is, from
+   _Calloc, and _Realloc of NULL) made outside compiles, but for a block's
+   real object made in its twin (arenas.c:le_twin_arm), whose place the
+   block already had, from
    le_allocs_begin to le_allocs_end. They are plain C functions, called
    through ctypes, so a run without LeJIT counts the same way without
    importing lejit. */
@@ -402,7 +402,7 @@ static void *
 allocs_malloc(void *ctx, size_t size)
 {
     void *p = allocs_under.malloc(allocs_under.ctx, size);
-    allocs_made += le_compile_depth == 0 && !le_is_twin(p);
+    allocs_made += le_compile_depth == 0 && !le_twin_handed(p);
     return p;
 }
 

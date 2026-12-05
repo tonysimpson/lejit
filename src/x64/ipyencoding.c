@@ -209,9 +209,9 @@ free_list_count_add(code_t *code, const le_free_list_t *fl, reg_t t, int by)
     return code;
 }
 
-/*   RG = [class's free]; test RG, RG; jz SLOW
+/*   RG = [class's free]; cmp [class's free_base], RG; je SLOW
      t = the list; rax = [t + count]; cmp [t + limit], rax; je SLOW
-     [class's free] = [RG + meta]; [t + count] = rax + 1
+     RG -= 8; [class's free] = RG; RG = [RG]; [t + count] = rax + 1
      [[t + blocks] + 8 * rax] = RG; [RG + head] = layout | rax << index
      [RG + meta] = 1 (the count, the maker's); jmp DONE
    SLOW: (live XMM saved) call LeBlock_New(layout); RG = rax
@@ -247,17 +247,18 @@ psyco_compact_new(PsycoObject *po, le_layout_t *layout)
     xmm_live = xmm_live_count(po);
     if (inline_path) {
         _Static_assert(offsetof(le_block_class_t, free) == 0,
-                       "the class's free blocks are its first word");
+                       "the top of the class's free stack is its first word");
         MOV_R_I(kept, (long)&cls->free);
         MOV_R_A(rg, kept);
-        TEST_R_R(rg, rg);
+        CMP_R_O8(rg, kept, offsetof(le_block_class_t, free_base));
         code = short_jump(code, CC_E, &empty);
         MOV_R_I(t, (long)&le_compact_blocks);
         MOV_R_O8(REG_X64_RAX, t, offsetof(le_block_list_t, nblocks));
         CMP_R_O8(REG_X64_RAX, t, offsetof(le_block_list_t, limit));
         code = short_jump(code, CC_E, &full);
-        MOV_R_O8(REG_X64_RCX, rg, offsetof(le_compact_t, meta));
-        MOV_A_R(kept, REG_X64_RCX);
+        LEA_R_O(rg, rg, -(long)sizeof(le_compact_t *));
+        MOV_A_R(kept, rg);
+        MOV_R_A(rg, rg);
         LEA_R_O(REG_X64_RCX, REG_X64_RAX, 1);
         MOV_O_R(t, offsetof(le_block_list_t, nblocks), REG_X64_RCX);
         MOV_R_A(t, t); /* blocks is the first word */

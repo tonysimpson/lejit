@@ -1,27 +1,39 @@
 /*
- * LeJIT's own allocator for blocks (compact.h), not CPython's: arenas,
- * each holding the blocks of one class (arenas.h), blocks of one size with
- * twins of one size. An arena is ARENA_SIZE bytes, aligned to its size, so
- * masking a block's address finds its header; its blocks come after the
- * header, and after them its twins, one per block, in memory mapped with
- * MAP_NORESERVE, which uses no memory until a page is written. Block i's
- * id is its twin's address plus the class's presize, worked out, not
- * stored: id() gives it from the block's birth, and making the block real
- * builds its real object there (compact.c:face_at_twin), so the id is
- * the object's address before and after. Blocks never move.
+ * LeJIT's own allocator, for blocks (compact.h) and, once LeJIT is
+ * imported, for CPython's small objects too: arenas, each holding the
+ * places of one class (arenas.h), a place being a block and its twin, the
+ * slot its real object is made in. An arena is ARENA_SIZE bytes, aligned
+ * to its size, so masking a block's address finds its header; its blocks
+ * come after the header, 'stride' bytes apart, and after them, from a page
+ * boundary, its twins, one per block, in memory mapped with MAP_NORESERVE,
+ * which uses no memory until a page is written. Block i's id is its twin's
+ * address plus its layout's presize, worked out, not stored: id() gives it
+ * from the block's birth, and making the block real builds its real object
+ * there (compact.c:face_at_twin), so the id is the object's address before
+ * and after. Blocks never move.
  *
- * CPython frees the real object with PyObject_Free, so the object
- * allocator is hooked: an address in a twin comes back to its arena. A
- * block's place is taken again only when both the block and its real
- * object are dead: 'live' has a bit for each twin holding an object,
- * 'gone' for each block freed while its twin still held one. The hook is
- * put in at start-up, unless tracemalloc traces then (a tracemalloc.stop()
- * would put back the allocator it found, without this hook, and a twin's
- * object would be freed by pymalloc); objects are then made where CPython
- * makes them and id() of a block makes it real. Started after it,
- * tracemalloc is above it and sees an object's allocation in its twin and
- * its free as any other. It is never taken out, as objects in twins may
- * outlive anything.
+ * The object allocator is hooked, at start-up: an allocation of up to
+ * SMALL_MAX bytes (pymalloc's limit) is given the twin of a free place of
+ * the class of its size, rounded up to 16, whose stride is room for the
+ * largest block a real object of that size can have, so that the object
+ * can later become a block at the same place, with the same id. Bigger
+ * ones go to the allocator the hook found ('under'), as does a free of an
+ * address not in a twin (objects made before the hook went in). A place is
+ * free only when both its block and its twin are dead: 'live' has a bit for
+ * each twin holding an object, 'gone' for each place whose block side is
+ * not in use while its twin is live. Free places are a stack of their
+ * blocks' addresses, outside the arenas, so that nothing in an arena is
+ * written for a place that isn't in use, and each arena counts the live
+ * twins on each of its twin pages: a page that has none is given back to
+ * the kernel (madvise). Block pages are kept.
+ *
+ * The hook is not put in where tracemalloc traces at start-up (a
+ * tracemalloc.stop() would put back the allocator it found, without this
+ * hook, and a twin's object would be freed by pymalloc); objects are then
+ * made where CPython makes them and id() of a block makes it real. Started
+ * after it, tracemalloc is above it and sees an object's allocation in its
+ * twin and its free as any other. It is never taken out, as objects in
+ * twins may outlive anything.
  *
  * sys.getallocatedblocks counts pymalloc's blocks, and an object in a twin
  * isn't one: each holds a one-byte block from the allocator under the hook
@@ -31,7 +43,7 @@
  * The hook finds an arena from any address in it through a two-level
  * table by ARENA_SIZE (an arena bigger than one, for a block that doesn't
  * fit, has an entry for each part). Arenas are kept for good, and their
- * free blocks reused.
+ * free places reused.
  */
 #include "arenas.h"
 #include "codemanager.h"
@@ -42,14 +54,21 @@
 #define ADDRESS_BITS 47
 #define TOP_SHIFT 33
 #define LEAF_COUNT ((size_t)1 << (TOP_SHIFT - ARENA_SHIFT))
+#define PAGE_SHIFT 12
+#define PAGE ((size_t)1 << PAGE_SHIFT)
+/* the biggest allocation pymalloc takes, and so the hook */
+#define SMALL_MAX 512
+/* the biggest block an instance's layout can have */
+#define INSTANCE_BLOCK_MAX ((2 + LE_LAYOUT_SLOTS_MAX) * sizeof(uintptr_t))
 
 typedef struct le_arena_s {
     le_block_class_t *cls;
     char *blocks;
     char *twins; /* NULL where the class has none */
-    size_t n;    /* blocks it has room for */
-    size_t cut;  /* blocks cut from it so far */
+    size_t n;    /* places it has room for */
+    size_t cut;  /* places cut from it so far */
     uint64_t *live, *gone;
+    uint16_t *pages; /* live twins on each twin page */
 } le_arena_t;
 
 #define ARENA_OF(p) ((le_arena_t *)((uintptr_t)(p) & ~(ARENA_SIZE - 1)))
@@ -57,6 +76,8 @@ typedef struct le_arena_s {
 DEFINEVAR bool le_twins_on = false;
 
 static le_block_class_t *classes = NULL;
+/* the class of each small allocation size, by its size / 16 */
+static le_block_class_t *small_classes[SMALL_MAX / 16 + 1];
 
 static le_arena_t **table[(size_t)1 << (ADDRESS_BITS - TOP_SHIFT)];
 
@@ -106,12 +127,29 @@ bit_put(uint64_t *bits, size_t i, bool on)
         bits[i / 64] &= ~((uint64_t)1 << (i % 64));
 }
 
-/* the header's bytes for n blocks, a multiple of 16 */
-static size_t
-header_size(size_t n)
+/* the twin pages of n twins of tsize bytes */
+static inline size_t
+twin_pages(size_t n, size_t tsize)
 {
-    return (sizeof(le_arena_t) + 2 * ((n + 63) / 64) * sizeof(uint64_t) + 15) &
+    return (n * tsize + PAGE - 1) / PAGE;
+}
+
+/* the header's bytes for n places of class k, a multiple of 16 */
+static size_t
+header_size(le_block_class_t *k, size_t n)
+{
+    return (sizeof(le_arena_t) + 2 * ((n + 63) / 64) * sizeof(uint64_t) +
+            twin_pages(n, k->tsize) * sizeof(uint16_t) + 15) &
            ~(size_t)15;
+}
+
+/* where the twins of an arena of n places of class k start, from its
+   start; its size from its start is that plus n * tsize */
+static size_t
+twins_at(le_block_class_t *k, size_t n)
+{
+    size_t end = header_size(k, n) + n * k->stride;
+    return k->tsize ? (end + PAGE - 1) & ~(PAGE - 1) : end;
 }
 
 /* 'size' bytes of memory aligned to 'size', a power of two at least
@@ -132,119 +170,149 @@ aligned_map(size_t size)
     return start;
 }
 
-/* a new arena of class k, which new blocks are cut from; NULL with a
-   MemoryError */
+/* a new arena of class k, which new places are cut from, with room on
+   the class's free stack for all its places; NULL where there is no
+   memory, with no exception set */
 static le_arena_t *
 arena_new(le_block_class_t *k)
 {
-    size_t per = k->bsize + k->tsize, n, size = ARENA_SIZE;
+    size_t per = k->stride + k->tsize, n, size = ARENA_SIZE;
+    size_t had = k->free - k->free_base;
+    le_compact_t **stack;
     char *m;
     le_arena_t *a;
     n = (ARENA_SIZE - sizeof(le_arena_t)) / per;
-    while (n > 0 && header_size(n) + n * per > ARENA_SIZE) n--;
+    while (n > 0 && twins_at(k, n) + n * k->tsize > ARENA_SIZE) n--;
     if (n == 0) {
-        /* one block, in an arena of its own as big as it needs */
+        /* one place, in an arena of its own as big as it needs */
         n = 1;
-        while (size < header_size(1) + per) size *= 2;
+        while (size < twins_at(k, 1) + k->tsize) size *= 2;
     }
     m = aligned_map(size);
-    if (m == NULL) {
-        PyErr_NoMemory();
+    if (m == NULL)
         return NULL;
-    }
     a = (le_arena_t *)m;
     a->cls = k;
     a->n = n;
     a->cut = 0;
     a->live = (uint64_t *)(a + 1);
     a->gone = a->live + (n + 63) / 64;
-    a->blocks = m + header_size(n);
-    a->twins = k->tsize ? a->blocks + n * k->bsize : NULL;
+    a->pages = (uint16_t *)(a->gone + (n + 63) / 64);
+    a->blocks = m + header_size(k, n);
+    a->twins = k->tsize ? m + twins_at(k, n) : NULL;
     if (k->tsize && !table_set(m, size, a)) {
         munmap(m, size);
-        PyErr_NoMemory();
         return NULL;
     }
+    /* every place can be on the stack at once */
+    stack = PyMem_RawRealloc(k->free_base,
+                             (k->places + n) * sizeof(le_compact_t *));
+    if (stack == NULL) {
+        if (k->tsize)
+            table_set(m, size, NULL);
+        munmap(m, size);
+        return NULL;
+    }
+    k->free_base = stack;
+    k->free = stack + had;
+    k->places += n;
     k->cut = a;
     return a;
 }
 
-DEFINEFN le_block_class_t *
-le_block_class(size_t bsize, size_t tsize, size_t presize)
+/* the class of twins of tsize bytes and blocks 'stride' apart, both
+   multiples of 16; NULL where there is no memory, with no exception set */
+static le_block_class_t *
+class_find(size_t stride, size_t tsize)
 {
     le_block_class_t *k;
-    bsize = (bsize + 15) & ~(size_t)15;
-    tsize = (tsize + 15) & ~(size_t)15;
-    if (tsize == 0)
-        presize = 0;
     for (k = classes; k != NULL; k = k->next)
-        if (k->bsize == bsize && k->tsize == tsize && k->presize == presize)
+        if (k->stride == stride && k->tsize == tsize)
             return k;
     k = PyMem_RawCalloc(1, sizeof(*k));
-    if (k == NULL) {
-        PyErr_NoMemory();
+    if (k == NULL)
         return NULL;
-    }
-    k->bsize = bsize;
+    k->stride = stride;
     k->tsize = tsize;
-    k->presize = presize;
     k->next = classes;
     classes = k;
     return k;
 }
 
-DEFINEFN le_compact_t *
-le_arena_block(le_block_class_t *k)
+/* the stride of the class of twins of tsize bytes (a multiple of 16) that
+   holds a block of bsize bytes: room for the largest block a real object
+   of that size can have (an instance's, with every slot; any other's
+   block is smaller than its real object), as CPython's objects of that
+   size go there */
+static size_t
+stride_for(size_t bsize, size_t tsize)
 {
-    le_compact_t *c = k->free;
-    le_arena_t *a;
-    if (c != NULL) {
-        k->free = (le_compact_t *)c->meta;
-        return c;
-    }
-    a = k->cut;
-    if ((a == NULL || a->cut == a->n) && (a = arena_new(k)) == NULL)
-        return NULL;
-    return (le_compact_t *)(a->blocks + a->cut++ * k->bsize);
+    size_t stride = tsize > INSTANCE_BLOCK_MAX ? tsize : INSTANCE_BLOCK_MAX;
+    if (tsize == 0 || bsize > stride)
+        stride = bsize;
+    return (stride + 15) & ~(size_t)15;
+}
+
+DEFINEFN le_block_class_t *
+le_block_class(size_t bsize, size_t tsize)
+{
+    le_block_class_t *k;
+    bsize = (bsize + 15) & ~(size_t)15;
+    tsize = (tsize + 15) & ~(size_t)15;
+    k = class_find(stride_for(bsize, tsize), tsize);
+    if (k == NULL)
+        PyErr_NoMemory();
+    return k;
 }
 
 static inline size_t
 block_index(le_arena_t *a, le_compact_t *c)
 {
-    return (size_t)((char *)c - a->blocks) / a->cls->bsize;
+    return (uint32_t)((char *)c - a->blocks) / (uint32_t)a->cls->stride;
 }
 
-static inline void
-block_push(le_block_class_t *k, le_compact_t *c)
+/* a free place of class k, its block's address; NULL where there is no
+   memory, with no exception set */
+static inline le_compact_t *
+place_take(le_block_class_t *k)
 {
-    c->meta = (uintptr_t)k->free;
-    k->free = c;
+    le_arena_t *a;
+    if (k->free != k->free_base)
+        return *--k->free;
+    a = k->cut;
+    if ((a == NULL || a->cut == a->n) && (a = arena_new(k)) == NULL)
+        return NULL;
+    return (le_compact_t *)(a->blocks + a->cut++ * k->stride);
+}
+
+DEFINEFN le_compact_t *
+le_arena_block(le_block_class_t *k)
+{
+    le_compact_t *c = place_take(k);
+    if (c == NULL)
+        PyErr_NoMemory();
+    return c;
 }
 
 DEFINEFN void
 le_arena_release(le_compact_t *c)
 {
     le_arena_t *a = ARENA_OF(c);
-    size_t i;
-    if (a->twins != NULL) {
-        i = block_index(a, c);
-        if (bit_get(a->live, i)) {
-            /* its place waits for its real object */
-            bit_put(a->gone, i, true);
-            return;
-        }
+    if (a->twins != NULL && bit_get(a->live, block_index(a, c))) {
+        /* its place waits for its real object */
+        bit_put(a->gone, block_index(a, c), true);
+        return;
     }
-    block_push(a->cls, c);
+    *a->cls->free++ = c;
 }
 
 DEFINEFN uintptr_t
-le_twin_of(le_compact_t *c)
+le_twin_of(le_compact_t *c, size_t presize)
 {
     le_arena_t *a = ARENA_OF(c);
     if (a->twins == NULL)
         return 0;
-    return (uintptr_t)(a->twins + block_index(a, c) * a->cls->tsize +
-                       a->cls->presize);
+    return (uintptr_t)(a->twins + block_index(a, c) * a->cls->tsize + presize);
 }
 
 /*** The object allocator's hook ***/
@@ -306,18 +374,42 @@ le_twin_disarm(void)
     return taken;
 }
 
-/* the twin of arena a at p, whose object is freed: the block's place
-   free again where the block is gone */
-static void
-twin_freed(le_arena_t *a, char *p)
+DEFINEFN bool
+le_twin_handed(void *p)
 {
-    size_t i = (size_t)(p - a->twins) / a->cls->tsize;
-    if (ncounted > 0)
+    le_arena_t *a = handover.arena;
+    return handover.taken &&
+           (char *)p == a->twins + handover.index * a->cls->tsize;
+}
+
+/* twin i of arena a holds an object now: its pages hold one more, and
+   the object holds a counted block where pymalloc would have held it */
+static void
+twin_held(le_arena_t *a, size_t i)
+{
+    size_t t = a->cls->tsize, p;
+    bit_put(a->live, i, true);
+    for (p = i * t / PAGE; p <= (i * t + t - 1) / PAGE; p++) a->pages[p]++;
+    if (t <= SMALL_MAX)
+        count_push();
+}
+
+/* twin i of arena a, whose object is freed: its pages hold one fewer,
+   given back where they hold none, and the place free again where its
+   block side is unused */
+static void
+twin_freed(le_arena_t *a, size_t i)
+{
+    size_t t = a->cls->tsize, p;
+    if (t <= SMALL_MAX && ncounted > 0)
         under.free(under.ctx, counted[--ncounted]);
     bit_put(a->live, i, false);
+    for (p = i * t / PAGE; p <= (i * t + t - 1) / PAGE; p++)
+        if (--a->pages[p] == 0)
+            madvise(a->twins + p * PAGE, PAGE, MADV_DONTNEED);
     if (bit_get(a->gone, i)) {
         bit_put(a->gone, i, false);
-        block_push(a->cls, (le_compact_t *)(a->blocks + i * a->cls->bsize));
+        *a->cls->free++ = (le_compact_t *)(a->blocks + i * a->cls->stride);
     }
 }
 
@@ -329,10 +421,32 @@ twin_arena(void *p)
     return a != NULL && (char *)p >= a->twins ? a : NULL;
 }
 
-DEFINEFN bool
-le_is_twin(void *p)
+static inline size_t
+twin_index(le_arena_t *a, void *p)
 {
-    return twin_arena(p) != NULL;
+    return (uint32_t)((char *)p - a->twins) / (uint32_t)a->cls->tsize;
+}
+
+/* memory for a small allocation of 'size' bytes, in the twin of a free
+   place of its class; NULL where there is none */
+static void *
+small_malloc(size_t size)
+{
+    size_t tsize = size ? (size + 15) & ~(size_t)15 : 16;
+    le_block_class_t *k = small_classes[tsize / 16];
+    le_compact_t *c;
+    le_arena_t *a;
+    size_t i;
+    if (k == NULL && (k = small_classes[tsize / 16] =
+                          class_find(stride_for(0, tsize), tsize)) == NULL)
+        return NULL;
+    if ((c = place_take(k)) == NULL)
+        return NULL;
+    a = ARENA_OF(c);
+    i = block_index(a, c);
+    bit_put(a->gone, i, true);
+    twin_held(a, i);
+    return a->twins + i * tsize;
 }
 
 /* The twin's size is what tp_alloc or _PyObject_GC_New asks for the
@@ -341,19 +455,27 @@ le_is_twin(void *p)
 static void *
 arenas_malloc(void *ctx, size_t size)
 {
+    void *p;
     if (size == handover.size && !handover.taken) {
         le_arena_t *a = handover.arena;
         handover.taken = true;
-        bit_put(a->live, handover.index, true);
-        count_push();
+        twin_held(a, handover.index);
         return a->twins + handover.index * a->cls->tsize;
     }
+    if (size <= SMALL_MAX && (p = small_malloc(size)) != NULL)
+        return p;
     return under.malloc(under.ctx, size);
 }
 
 static void *
 arenas_calloc(void *ctx, size_t nelem, size_t elsize)
 {
+    void *p;
+    if (elsize != 0 && nelem <= SMALL_MAX / elsize &&
+        (p = small_malloc(nelem * elsize)) != NULL) {
+        memset(p, 0, nelem * elsize);
+        return p;
+    }
     return under.calloc(under.ctx, nelem, elsize);
 }
 
@@ -363,11 +485,14 @@ arenas_realloc(void *ctx, void *ptr, size_t size)
     le_arena_t *a = ptr != NULL ? twin_arena(ptr) : NULL;
     if (a != NULL) {
         size_t had = a->cls->tsize;
-        void *moved = under.malloc(under.ctx, size);
+        void *moved;
+        if (size != 0 && ((size + 15) & ~(size_t)15) == had)
+            return ptr;
+        moved = arenas_malloc(ctx, size);
         if (moved == NULL)
             return NULL;
         memcpy(moved, ptr, had < size ? had : size);
-        twin_freed(a, ptr);
+        twin_freed(a, twin_index(a, ptr));
         return moved;
     }
     return under.realloc(under.ctx, ptr, size);
@@ -378,7 +503,7 @@ arenas_free(void *ctx, void *ptr)
 {
     le_arena_t *a = twin_arena(ptr);
     if (a != NULL) {
-        twin_freed(a, ptr);
+        twin_freed(a, twin_index(a, ptr));
         return;
     }
     under.free(under.ctx, ptr);

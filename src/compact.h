@@ -158,6 +158,7 @@ typedef struct {
     uintptr_t order;
     uintptr_t raw;
     le_block_class_t *cls;
+    size_t presize; /* how far into its twin its real object starts */
     unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
     bool deprecated; /* its class's formats are wider now */
     bool objects;    /* whether a slot of the fixed part holds a reference */
