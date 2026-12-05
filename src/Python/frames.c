@@ -5,8 +5,8 @@
  * is replaced by le_getframe, which counts compiled frames and emulates
  * them. Each real frame LeCode_Run runs has a record on LeCode_Run's C
  * stack (FrameRuntime), which its entry glue keeps, found by its frame
- * (psyco_frame_start_get) or by a walk of the stack from the thread's
- * current_frame out to the glue (entry_at). A compiled callee's frame object
+ * (psyco_frame_start_get) or from the thread's chain of entry glues
+ * (entry_at). A compiled callee's frame object
  * is kept from when it is first asked for until its call returns, which a
  * replaced return address tells (kept_frame, psyco_activation_returned): one
  * object for the call's life, as CPython's, so f_trace and identity stay and
@@ -218,78 +218,54 @@ static _Thread_local int nruns LE_FAST_TLS;
 /* this thread's first run started */
 static _Thread_local char runs_started LE_FAST_TLS;
 
-/* Runs found from the stack. From a thread's current_frame
-   (threadstate.h), the address of the frame base above the return
-   address of the C call the innermost compiled frame is in, a walk goes
-   out through the machine frames of compiled code by the frame base rule:
-   at the return address 's' of a call a frame makes, the frame's base,
-   the address of its own return address, is at s + 1, and so on out, to
-   the return address into an entry glue (processor.h:psyco_glue_returns),
-   whose frame base has below it the glue's run and the current_frame from
-   before the glue. A run's compiled code is on the stack from its glue's
-   start to its end, while its root slot is not psyco_no_frames; one being
-   started or ended is found by its frame alone. */
+/* Runs found from the stack. Each glue that enters compiled code from C
+   keeps, below its frame base (processor.h:LE_GLUE_*), its run, the
+   thread's entry and current_frame from before it (threadstate.h): from
+   the thread's entry, the innermost glue, the glues go out one by one.
+   The innermost compiled frame of each is in a C call, whose return
+   address is just below where the thread's current_frame (or the one the
+   next glue in saved) says, unless that is still the one from before the
+   glue: its code has made no such call. A run's compiled code is on the
+   stack from its glue's start to its return, while its root slot is not
+   psyco_no_frames; one being started or ended is found by its frame
+   alone. */
 typedef struct {
     FrameRuntime *fr; /* NULL: a glue resuming a generator's segment */
     long *call;       /* where the innermost compiled frame's C call's
-                         return address is */
+                         return address is, or NULL */
     long *glue;       /* the glue's frame base */
 } run_entry_t;
 
-static bool
-glue_return(code_t *ra)
-{
-    return ra == psyco_glue_returns[0] || ra == psyco_glue_returns[1] ||
-           ra == psyco_glue_returns[LE_GLUE_SEG];
-}
+#define GLUE_WORD(g, at) ((g)[(at) / (long)sizeof(long)])
 
-/* from where the return address of a call a compiled frame makes is, the
-   same for its caller's call (or the glue's), or NULL */
-static long *
-call_out(long *s)
-{
-    long *r = (long *)s[1];
-#if LE_GEN_SEGMENTS
-    /* a body on its generator's segment: its call returns, as far as
-       walks go, where its stepping code called it */
-    if (r != NULL && (code_t *)r[0] == le_gen_seg_exit_code)
-        return (long *)((le_gen_seg_t *)(r + 7))->consumer_sp;
-#endif
-    return r;
-}
-
-/* the entry whose compiled code a thread's current_frame 'cf' (or one a
-   glue saved) is in; false if none */
+/* the entry of the glue whose frame base is 'g' (none if 0), with 'cf'
+   the current_frame inside it; false if none */
 static bool
-entry_at(uintptr_t cf, run_entry_t *e)
+entry_at(uintptr_t g, uintptr_t cf, run_entry_t *e)
 {
-    long *s;
-    if (cf == 0)
+    if (g == 0)
         return false;
-    e->call = (long *)cf - 1;
-    for (s = call_out(e->call); s != NULL; s = call_out(s))
-        if (glue_return((code_t *)s[0])) {
-            e->glue = (long *)s[1];
-            e->fr =
-                (FrameRuntime *)e->glue[LE_GLUE_RUN_AT / (long)sizeof(long)];
-            return true;
-        }
-    return false;
+    e->glue = (long *)g;
+    e->fr = (FrameRuntime *)GLUE_WORD(e->glue, LE_GLUE_RUN_AT);
+    e->call = cf == 0 || cf == (uintptr_t)GLUE_WORD(e->glue, LE_GLUE_CF_AT)
+                  ? NULL
+                  : (long *)cf - 1;
+    return true;
 }
 
-/* the next entry out from 'e', which entry_at found; false if none */
+/* the next entry out from 'e'; false if none */
 static bool
 entry_next(run_entry_t *e)
 {
-    return entry_at(e->glue[LE_GLUE_CF_AT / (long)sizeof(long)], e);
+    return entry_at(GLUE_WORD(e->glue, LE_GLUE_ENTRY_AT),
+                    GLUE_WORD(e->glue, LE_GLUE_CF_AT), e);
 }
 
-/* the first run's entry out from current_frame 'cf', skipping those of
-   no run */
+/* the innermost run's entry of thread 't'; false if none */
 static bool
-run_entry_at(uintptr_t cf, run_entry_t *e)
+run_entry_first(le_thread_state *t, run_entry_t *e)
 {
-    if (!entry_at(cf, e))
+    if (!entry_at(t->entry, t->current_frame, e))
         return false;
     while (e->fr == NULL)
         if (!entry_next(e))
@@ -304,27 +280,19 @@ run_entry_next(run_entry_t *e)
     return entry_next(e) && (e->fr != NULL || run_entry_next(e));
 }
 
-/* the current_frame a run's glue saved: the run's root slot is just
-   below its glue's run word */
-#define RUN_SAVED_CF(fr) \
-    ((uintptr_t *)(fr)   \
-         ->root)[(LE_GLUE_CF_AT - LE_GLUE_RUN_AT) / (long)sizeof(long) + 1]
-
 /* each run 'e.fr' on the stack of each thread 't' that ran compiled
    code */
-#define FOR_EACH_RUN(t, e, found)                               \
-    for (t = le_thread_state_next(NULL); t != NULL;             \
-         t = le_thread_state_next(t))                           \
-        for (found = run_entry_at(t->current_frame, &e); found; \
-             found = run_entry_next(&e))
+#define FOR_EACH_RUN(t, e, found)                   \
+    for (t = le_thread_state_next(NULL); t != NULL; \
+         t = le_thread_state_next(t))               \
+        for (found = run_entry_first(t, &e); found; found = run_entry_next(&e))
 
 /* this thread's innermost run with compiled code on the stack, or NULL */
 static FrameRuntime *
 runs_first(void)
 {
     run_entry_t e;
-    return run_entry_at(le_thread_state_get()->current_frame, &e) ? e.fr
-                                                                  : NULL;
+    return run_entry_first(le_thread_state_get(), &e) ? e.fr : NULL;
 }
 
 /* the next run out from 'fr' on its thread, or NULL; from a run not
@@ -333,9 +301,12 @@ static FrameRuntime *
 run_next(FrameRuntime *fr)
 {
     run_entry_t e;
+    long *g;
     if (fr->root == &psyco_no_frames)
         return fr->thread == le_thread_state_get() ? runs_first() : NULL;
-    return run_entry_at(RUN_SAVED_CF(fr), &e) ? e.fr : NULL;
+    g = (long *)fr->root - LE_GLUE_ROOT_AT / (long)sizeof(long);
+    e.glue = g;
+    return run_entry_next(&e) ? e.fr : NULL;
 }
 
 /* A run's slots go from its root slot in, one for each frame making a
@@ -426,7 +397,7 @@ psyco_frames_running(void (*mark)(PyCodeObject **cos, int ncos, code_t *at,
         }
         /* the innermost, in a call to C */
         mark(cos, frame_codes(co, slot_record(f1), cos),
-             where ? (code_t *)e.call[0] : NULL, arg);
+             where && e.call != NULL ? (code_t *)e.call[0] : NULL, arg);
     }
     return 0;
 }
@@ -702,6 +673,9 @@ static void
 walked_end(struct walked_calls_s *w);
 static void
 root_ended(FrameRuntime *fr);
+/* a run's walk after its first, which is not kept: most runs that walk at
+   all walk once */
+static struct walked_calls_s walked_once;
 
 DEFINEFN FrameRuntime *
 psyco_frame_start_get(le_frame_t *f)
@@ -854,9 +828,11 @@ psyco_gen_take_written(le_frame_t *f, const le_gen_taken_t *t)
 static stack_frame_info_t **
 entry_inner_slot(const run_entry_t *e)
 {
-    le_call_record_t *r = psyco_call_record_at((code_t *)e->call[0]);
+    le_call_record_t *r;
     stack_frame_info_t **slot;
-    if (r == NULL || r->locals->retaddr != (code_t *)e->call[0])
+    if (e->call == NULL ||
+        (r = psyco_call_record_at((code_t *)e->call[0])) == NULL ||
+        r->locals->retaddr != (code_t *)e->call[0])
         return run_inner_slot(e->fr->root);
     slot = (stack_frame_info_t **)(e->call[1] + (r->inlined != NULL
                                                      ? r->inlined->ret_below
@@ -873,9 +849,9 @@ slot_c_call(stack_frame_info_t **slot)
 {
     run_entry_t e;
     bool found;
-    for (found = run_entry_at(le_thread_state_get()->current_frame, &e); found;
+    for (found = run_entry_first(le_thread_state_get(), &e); found;
          found = run_entry_next(&e))
-        if (!e.fr->resumed && entry_inner_slot(&e) == slot)
+        if (e.call != NULL && !e.fr->resumed && entry_inner_slot(&e) == slot)
             return (code_t *)e.call[0];
     return NULL;
 }
@@ -1808,10 +1784,6 @@ struct walked_calls_s {
 
 /* the seen calls but the roots in this thread's walks */
 static _Thread_local long walked_seen LE_FAST_TLS;
-
-/* a run's walk after its first, which is not kept: most runs that walk at
-   all walk once */
-static struct walked_calls_s walked_once;
 
 static void
 walked_forget(struct walked_calls_s *w)
@@ -2939,19 +2911,12 @@ activation_caller(activation_t *a);
 static PyFrameObject *
 walked_caller(FrameRuntime *fr, stack_frame_info_t **own, bool *found);
 
-DEFINEFN
-code_t *
-psyco_activation_returned(long *sp)
+static code_t *
+activation_returned(stack_frame_info_t **own)
 {
     FrameRuntime *walked;
-    stack_frame_info_t **own = (stack_frame_info_t **)(sp + 1);
     code_t *ret;
     activation_t *a;
-#if LE_GEN_SEGMENTS
-    /* a body on a generator's segment (psyco_next_stack_frame) */
-    if ((sp[1] & 3) == 2)
-        own = (stack_frame_info_t **)(sp[1] - 2);
-#endif
     ret = walked_returned(own, &walked);
     a = act_find(own);
     PyFrameObject *f;
@@ -3017,6 +2982,20 @@ psyco_activation_returned(long *sp)
     Py_DECREF(f);
     PyErr_Restore(t, v, tb);
     return ret;
+}
+
+DEFINEFN code_t *
+psyco_activation_returned(long *sp)
+{
+    stack_frame_info_t **own = (stack_frame_info_t **)(sp + 1);
+#if LE_GEN_SEGMENTS
+    /* a body on a generator's segment (psyco_next_stack_frame) */
+    if ((sp[1] & 3) == 2)
+        own = (stack_frame_info_t **)(sp[1] - 2);
+#endif
+    /* the caller is in no known call (entry_at) */
+    le_thread_state_get()->current_frame = 0;
+    return activation_returned(own);
 }
 
 static stack_frame_info_t **

@@ -20,16 +20,17 @@ struct frame_runtime_s;
 EXTERNFN PyObject *
 psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[],
                     struct frame_runtime_s *fr);
-/* Where the glues that enter compiled code from C (x64/iprocessor.c)
-   return to: the entry glue's two, by alignment, and the one that resumes
-   a generator's segment from C. Their frame base 'g' has below it, at
-   these offsets, the thread's current_frame as it was before the glue and
-   the run (a FrameRuntime, or NULL from the resuming glue). */
-#define LE_GLUE_SEG 2
-#define LE_GLUES 3
+/* The glues that enter compiled code from C (x64/iprocessor.c): the
+   entry glue, and the one that resumes a generator's segment from C.
+   Their frame base 'g', the thread's entry
+   (Python/threadstate.h) while their code runs, has below it, at these
+   offsets, the thread's current_frame as it was before the glue, the run
+   (a FrameRuntime, or NULL from the resuming glue), the thread's entry as
+   it was, and the run's root slot. */
 #define LE_GLUE_CF_AT (-7 * (long)sizeof(long))
 #define LE_GLUE_RUN_AT (-8 * (long)sizeof(long))
-EXTERNVAR code_t *psyco_glue_returns[LE_GLUES];
+#define LE_GLUE_ENTRY_AT (-9 * (long)sizeof(long))
+#define LE_GLUE_ROOT_AT (-10 * (long)sizeof(long))
 /* a run's root slot until its glue starts it: the end mark, -1 */
 EXTERNVAR struct stack_frame_info_s *psyco_no_frames;
 /* the record of the call that returns to 'ip' (frames.h), found from

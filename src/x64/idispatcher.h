@@ -64,14 +64,13 @@ psyco_promotion_slot(code_t *at);
 #define PROMOTION_CHAIN_SIZE(n) \
     ((n) * PROMOTION_ENTRY_SIZE + PROMOTION_MISS_SIZE_MAX)
 
-#define INTERNAL_PROMOTION_FIELDS                                      \
-    code_t *jump_if_equal_code; /* the inline entry */                 \
-    code_t *chain;              /* NULL until the second value */      \
-    unsigned char reg;          /* the register compared */            \
-    unsigned char ncached;      /* values inline and in the chain */   \
-    unsigned char chaincap;     /* entries the chain has room for */   \
-    int base; /* the frame base, from the stack pointer at the site */ \
-    code_t *fallback; /* NULL, or where the chain ends */
+#define INTERNAL_PROMOTION_FIELDS                                    \
+    code_t *jump_if_equal_code; /* the inline entry */               \
+    code_t *chain;              /* NULL until the second value */    \
+    unsigned char reg;          /* the register compared */          \
+    unsigned char ncached;      /* values inline and in the chain */ \
+    unsigned char chaincap;     /* entries the chain has room for */ \
+    code_t *fallback;           /* NULL, or where the chain ends */
 
 struct ipromotion_s {
     INTERNAL_PROMOTION_FIELDS
@@ -137,16 +136,13 @@ ipromotion_write_entry(code_t *code, int rg, long value, code_t *target)
 /***************************************************************/
 /***   Stubs                                                 ***/
 
-/* A stub is up to 23 bytes: 'lea r10, [rsp+base]; mov r11, record;
-   jmp psyco_stub_trampoline'
+/* A stub is 15 bytes: 'mov r11, record; jmp psyco_stub_trampoline'
    (iprocessor.c). The record's first word is the C function to run,
    code_t *fn(void *closure), with the closure just after it.
-   psyco_write_stub writes one at 'code' and returns its end; the stub
-   first loads the frame base, at 'base' from the stack pointer, into R10,
-   for frame walks. */
-#define STUB_SIZE_MAX 23
+   psyco_write_stub writes one at 'code' and returns its end. */
+#define STUB_SIZE_MAX 15
 EXTERNFN code_t *
-psyco_write_stub(code_t *code, void *record, long base);
+psyco_write_stub(code_t *code, void *record);
 EXTERNFN code_t *
 psyco_stub_enter(void *record, long value, long rax); /* dispatcher.c */
 /* dispatcher.c: a stub that calls 'fn' with a new closure of 'size' bytes;
@@ -157,39 +153,35 @@ psyco_stub_enter(void *record, long value, long rax); /* dispatcher.c */
    has used up by then. psyco_new_stub_at writes the stub at *at instead of
    in the pool, and advances *at past it. */
 EXTERNFN void *
-psyco_new_stub(PsycoObject *po, void *fn, size_t size, code_t **stub);
+psyco_new_stub(void *fn, size_t size, code_t **stub);
 EXTERNFN void *
-psyco_new_stub_at(PsycoObject *po, void *fn, size_t size, code_t **at);
+psyco_new_stub_at(void *fn, size_t size, code_t **at);
 EXTERNFN void
 psyco_stub_set_release(void *closure, void (*fn)(void *));
 
-/* A respawn's stub is 'lea r10, [rsp+base]; lea r11, [rip+5];
-   jmp psyco_respawn_trampoline'
+/* A respawn's stub is 'lea r11, [rip+5]; jmp psyco_respawn_trampoline'
    (iprocessor.c), with its record just after it, which psyco_respawn_enter
    (dispatcher.c) is given; not a 'call', which would leave the CPU's
    return-address predictor a call it never returns from.
    psyco_write_respawn_stub writes one at 'code' and returns its end, the
-   record's address. It loads the frame base into R10 first, as a stub
-   does. */
-#define RESPAWN_STUB_SIZE 20
+   record's address. */
+#define RESPAWN_STUB_SIZE 12
 EXTERNFN code_t *
-psyco_write_respawn_stub(code_t *code, long base);
+psyco_write_respawn_stub(code_t *code);
 EXTERNFN code_t *
 psyco_respawn_enter(code_t *record, long rax); /* dispatcher.c */
 
-/* write the miss path 'mov rsi, reg; lea r10, [rsp+base]; mov r11,
-   record; jmp trampoline' */
+/* write the miss path 'mov rsi, reg; mov r11, record; jmp trampoline' */
 PSY_INLINE code_t *
-ipromotion_write_miss(code_t *code, int rg, void *record, long base)
+ipromotion_write_miss(code_t *code, int rg, void *record)
 {
     MOV_R_R(REG_X64_RSI, rg);
-    return psyco_write_stub(code, record, base);
+    return psyco_write_stub(code, record);
 }
 
 /* A promotion site: the inline cache, then on a miss
-   'mov rsi, reg; lea r10, [rsp+base]; mov r11, record;
-   jmp psyco_stub_trampoline', which calls do_promotion(fs, value) (36 to
-   39 bytes in all, 6 more with no slot in reach).
+   'mov rsi, reg; mov r11, record; jmp psyco_stub_trampoline', which calls
+   do_promotion(fs, value) (31 bytes in all, 37 with no slot in reach).
    The value is always in a register here; the trampoline leaves RSI
    alone. The record holds the rt_promotion_t, whose head is ipromotion_s,
    and lives as long as its owner: the site is entered again for every
@@ -214,14 +206,13 @@ ipromotion_finish(PsycoObject *po, vinfo_t *fix, void *do_promotion,
     end_jump = code;
     ipromotion_update_entry(start_jump, 0, end_jump); /* jump to end of jump */
     MOV_R_R(REG_X64_RSI, getreg(fix->source));
-    fs = (struct ipromotion_s *)psyco_new_stub_at(po, do_promotion, block_size,
+    fs = (struct ipromotion_s *)psyco_new_stub_at(do_promotion, block_size,
                                                   &code);
     END_CODE
     fs->jump_if_equal_code = start_jump;
     LE_RELOC_SLOT(&fs->jump_if_equal_code);
     fs->chain = NULL;
     fs->reg = getreg(fix->source);
-    fs->base = FRAME_BASE_OFFSET();
     fs->ncached = 0;
     fs->chaincap = 0;
     fs->fallback = NULL;

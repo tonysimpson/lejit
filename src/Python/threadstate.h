@@ -11,13 +11,16 @@ typedef struct le_thread_state_s {
     /* where the frame base of the innermost compiled frame that called
        C that can run Python is, just above that call's return address
        (x64/iencoding.h:STORE_CURRENT_FRAME), stored by compiled code at
-       each such call, at a call to C that runs none where a frame walk
-       can come from a collection, and at a stub; 0 while no compiled code
-       runs. An entry from C into compiled code saves it and puts it back
-       on the way out. It is stale while compiled-to-compiled calls and
-       other calls run, when only this thread can read it, and nothing
-       walks. */
+       each such call, and at a call to C that runs none where a frame
+       walk can come from a collection; 0 where the innermost compiled
+       frame is in no known call (a stub, a kept frame's return). An entry
+       from C into compiled code saves it and puts it back on the way out.
+       It is stale while compiled-to-compiled calls and other calls run,
+       when only this thread can read it, and nothing walks. */
     uintptr_t current_frame;
+    /* the frame base of the innermost glue that entered compiled code from
+       C and has not returned (processor.h:LE_GLUE_ENTRY_AT), or 0 */
+    uintptr_t entry;
     /* Each compiled call compares the stack pointer with this; below it,
        the call asks le_call_guard (settings.h) what to do. It is
        c_stack_low, or UINTPTR_MAX, which no stack pointer passes, while a
@@ -36,9 +39,10 @@ typedef struct le_thread_state_s {
     PyThreadState *tstate;
 } le_thread_state;
 
-/* the offsets from the thread pointer of this thread's current_frame and
-   c_stack_soft_limit, the same for every thread */
-EXTERNVAR long le_current_frame_at, le_thread_soft_limit_at;
+/* the offsets from the thread pointer of this thread's current_frame,
+   entry and c_stack_soft_limit, the same for every thread */
+EXTERNVAR long le_current_frame_at, le_thread_entry_at,
+    le_thread_soft_limit_at;
 
 EXTERNVAR _Thread_local le_thread_state le_thread_state_here
     __attribute__((tls_model("initial-exec")));

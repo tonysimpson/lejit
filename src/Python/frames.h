@@ -412,8 +412,8 @@ psyco_finfo_inlined(PsycoObject *po, int levels);
 EXTERNFN stack_frame_info_t *
 psyco_finfo_gen(PsycoObject *caller, PyCodeObject *co);
 
-/* A run of compiled code from C: on its C stack, found by a walk of the
-   stack from its entry glue while its code runs (frames.c:entry_at).
+/* A run of compiled code from C: on its C stack, found from its thread's
+   chain of entry glues while its code runs (frames.c:entry_at).
    Either the real frame LeCode_Run runs, or, with 'frame' NULL, a
    frameless run (eval_hook.c:le_run_frameless), whose own frame has a
    view only when asked for (frames.c:keep_root). */

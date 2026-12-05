@@ -1379,19 +1379,19 @@ psyco_owner_release_records(le_owner_t *o)
 }
 
 static void *
-write_stub(PsycoObject *po, void *fn, size_t size, code_t **at)
+write_stub(void *fn, size_t size, code_t **at)
 {
     stub_record_t *r = psyco_owner_alloc(sizeof(stub_record_t) + size);
     r->owner = psyco_owner;
     r->fn = (code_t * (*)(void *, long)) fn;
-    *at = psyco_write_stub(*at, r, FRAME_BASE_OFFSET());
+    *at = psyco_write_stub(*at, r);
     return r + 1;
 }
 
 DEFINEFN void *
-psyco_new_stub_at(PsycoObject *po, void *fn, size_t size, code_t **at)
+psyco_new_stub_at(void *fn, size_t size, code_t **at)
 {
-    return write_stub(po, fn, size, at);
+    return write_stub(fn, size, at);
 }
 
 /* The stub pool also holds promotion chains. stub_pool_reserve makes room
@@ -1514,10 +1514,10 @@ psyco_promotion_slot(code_t *at)
 }
 
 DEFINEFN void *
-psyco_new_stub(PsycoObject *po, void *fn, size_t size, code_t **stub)
+psyco_new_stub(void *fn, size_t size, code_t **stub)
 {
     *stub = stub_pool_reserve(STUB_SIZE_MAX);
-    return write_stub(po, fn, size, &POOL_OWNER->stub_pool);
+    return write_stub(fn, size, &POOL_OWNER->stub_pool);
 }
 
 /* A respawn's record in the stub pool, unaligned, after its stub. Of a
@@ -1592,7 +1592,7 @@ new_pooled_respawn(PsycoObject *po, code_t **stub)
     if (from < 0)
         return NULL;
     *stub = stub_pool_reserve(RESPAWN_STUB_SIZE + sizeof(pooled_respawn_t));
-    record = psyco_write_respawn_stub(*stub, FRAME_BASE_OFFSET());
+    record = psyco_write_respawn_stub(*stub);
     memset(&r, 0, sizeof(r));
     r.from = (uint32_t)from;
     r.cnt = (uint16_t)po->respawn_cnt;
@@ -1644,8 +1644,8 @@ psyco_prepare_respawn_ex(PsycoObject *po, condition_code_t jmpcondition,
         }
 
         /* the stub calls 'fn' with the closure, followed by a respawn_t */
-        closure = (char *)psyco_new_stub(po, fn, extrasize + sizeof(respawn_t),
-                                         &stub);
+        closure =
+            (char *)psyco_new_stub(fn, extrasize + sizeof(respawn_t), &stub);
         rs = (respawn_t *)(closure + extrasize);
         /* fill in the respawn_t structure */
         rs->respawn_cnt = po->respawn_cnt;
@@ -3530,8 +3530,7 @@ promotion_chain_end(rt_promotion_t *fs)
     if (fs->fallback != NULL)
         ipromotion_write_jump(end, fs->fallback);
     else
-        ipromotion_write_miss(end, fs->reg, ((stub_record_t *)fs) - 1,
-                              fs->base);
+        ipromotion_write_miss(end, fs->reg, ((stub_record_t *)fs) - 1);
 }
 
 /* a chain with room for 'n' entries, holding the current ones */

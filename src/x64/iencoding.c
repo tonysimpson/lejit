@@ -893,9 +893,10 @@ run_time_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
     }
     /* a call that runs no Python is noted where a collection can run in
        it, whose finalisers can walk the frames: the thread's
-       current_frame is set for it too */
+       current_frame is set for it too, as for one that walks */
     BEGIN_CALL_STORING(arg_count - double_arg_count,
-                       !(flags & CfNoPython) || po->pr.pending_map != NULL);
+                       !(flags & CfNoPython) || (flags & CfWalks) ||
+                           po->pr.pending_map != NULL);
     /* SysV numbers integer and floating-point arguments separately: an
        integer argument's register is chosen by its position among the
        integer arguments only (int_arg_i), not by its overall position */
