@@ -3106,7 +3106,8 @@ record_frees_put(PsycoObject *po, vinfo_t *vwords, vinfo_t *vfunc,
 /* le_gen_block_new's block for the function 'vfunc' of code 'co', its
    globals 'vglobals' and builtins 'vbuiltins', made inline: the block
    from the reuse lists where one is kept (psyco_compact_new), its words
-   stored as the C would leave them (genrecord.c:le_gen_record_template).
+   stored as the C would leave them (genrecord.c:le_gen_record_template),
+   zeros too: a reused block holds what it held when it was freed.
    NULL with a Python exception raised, or with 'po' untouched and no
    exception where the words can't be had, for the call instead. */
 static vinfo_t *
@@ -3139,7 +3140,7 @@ gen_block_inline(PsycoObject *po, PyCodeObject *co, long start, long nstack,
     }
     for (i = 0; ok && i < n; i++) {
         long ofs = (long)(i * sizeof(uintptr_t));
-        if (w[i] == 0 || ofs == at[1] || ofs == at[2] || ofs == at[3])
+        if (ofs == at[1] || ofs == at[2] || ofs == at[3])
             continue;
         v = NULL;
         if (w[i] >= (uintptr_t)w && w[i] < (uintptr_t)(w + n))
