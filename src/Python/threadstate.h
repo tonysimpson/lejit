@@ -22,10 +22,10 @@ typedef struct le_thread_state_s {
        C and has not returned (processor.h:LE_GLUE_ENTRY_AT), or 0 */
     uintptr_t entry;
     /* Each compiled call compares the stack pointer with this; below it,
-       the call asks le_call_guard (settings.h) what to do. It is
-       c_stack_low, or UINTPTR_MAX, which no stack pointer passes, while a
-       changed setting is waiting to be seen, the settings need every call
-       checked, or the thread isn't listed. */
+       the call asks le_call_guard (settings.h) what to do. It is the
+       higher of c_stack_low and depth_low, or UINTPTR_MAX, which no stack
+       pointer passes, while a changed setting is waiting to be seen, the
+       settings need every call checked, or the thread isn't listed. */
     uintptr_t c_stack_soft_limit;
     /* where c_stack_soft_limit is while nothing is waiting: below it a
        call goes the checked way. Half way down the stack the thread is on
@@ -33,6 +33,21 @@ typedef struct le_thread_state_s {
        stack's lowest usable byte plus twice CPython's margin, as CPython
        3.14's soft limit; 0 where the bounds aren't known */
     uintptr_t c_stack_low;
+    /* Where a new Python level could first pass the recursion limit
+       (mechanisms/recursion.h:le_depth_enter): placed by the innermost
+       entry from C into compiled code, from the levels the limit leaves
+       it, as if every level below took LE_LEVEL_STACK bytes; below it a
+       compiled call is the real one, through C, whose entry places it
+       again. 0 while no entry has placed it. */
+    uintptr_t depth_low;
+    /* the recursion limit depth_low was placed for: one changed since
+       moves it by as many levels (mechanisms/recursion.h:
+       le_depth_limit_seen) */
+    int depth_limit;
+    /* the current_frame at which ceval's count was last brought up to
+       date, while that holds (mechanisms/recursion.h:le_depth_count): it
+       holds every compiled level out from there */
+    uintptr_t counted_frame;
     /* the settings version (settings.h) this thread last saw */
     uint64_t settings_seen;
     /* and the last for which its running frames were handed to ceval
@@ -47,11 +62,22 @@ typedef struct le_thread_state_s {
 } le_thread_state;
 
 /* the offsets from the thread pointer of this thread's current_frame,
-   entry and c_stack_soft_limit, the same for every thread */
+   entry, c_stack_soft_limit and depth_low, the same for every thread */
 EXTERNVAR long le_current_frame_at, le_thread_entry_at,
-    le_thread_soft_limit_at;
+    le_thread_soft_limit_at, le_thread_depth_low_at;
 /* the offset from the thread pointer of this thread's 'returned' */
 EXTERNVAR long le_returned_at;
+
+/* The stack each Python level is taken to need below its entry from C
+   for depth_low: no compiled level takes less. A compiled call is padded
+   to put its callee's frame base at least this far below its caller's,
+   and an inlined frame, which takes none, is placed this much below the
+   level it is inlined in; a call from a frame with inlined levels is made
+   at least that far below them (x64/iencoding.c:level_stack_correction).
+   Near what most small compiled levels take: where levels take much more,
+   they reach depth_low long before the limit, and each time a real call
+   places it again. */
+#define LE_LEVEL_STACK 64
 
 EXTERNVAR _Thread_local le_thread_state le_thread_state_here
     __attribute__((tls_model("initial-exec")));
@@ -63,14 +89,37 @@ le_thread_state_get(void)
     return &le_thread_state_here;
 }
 
-/* c_stack_low of this thread's set to 'low', and c_stack_soft_limit with
-   it unless that is waiting at UINTPTR_MAX */
+/* where 'ts''s calls are checked while nothing is waiting */
+static inline uintptr_t
+le_thread_threshold(le_thread_state *ts)
+{
+    return ts->c_stack_low > ts->depth_low ? ts->c_stack_low : ts->depth_low;
+}
+
+/* c_stack_soft_limit of this thread's moved to le_thread_threshold, unless
+   it is waiting at UINTPTR_MAX */
+static inline void
+le_thread_threshold_moved(void)
+{
+    if (le_thread_state_here.c_stack_soft_limit != UINTPTR_MAX)
+        le_thread_state_here.c_stack_soft_limit =
+            le_thread_threshold(&le_thread_state_here);
+}
+
+/* c_stack_low of this thread's set to 'low' */
 static inline void
 le_thread_stack_low_set(uintptr_t low)
 {
     le_thread_state_here.c_stack_low = low;
-    if (le_thread_state_here.c_stack_soft_limit != UINTPTR_MAX)
-        le_thread_state_here.c_stack_soft_limit = low;
+    le_thread_threshold_moved();
+}
+
+/* depth_low of this thread's set to 'low' */
+static inline void
+le_thread_depth_low_set(uintptr_t low)
+{
+    le_thread_state_here.depth_low = low;
+    le_thread_threshold_moved();
 }
 
 /* lists this thread's under 'tstate', its current thread state */

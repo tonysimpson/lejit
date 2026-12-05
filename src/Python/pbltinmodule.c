@@ -13,6 +13,9 @@
 #include "../mergepoints.h"
 #include "../initialize.h"
 #include "../compact.h"
+#include "../codegen.h"
+#include "../dispatcher.h"
+#include "../mechanisms/recursion.h"
 
 #if LE_HAS_SUM_COMPENSATED
 static bool
@@ -1006,6 +1009,20 @@ isinstance_of_instance(PsycoObject *po, vinfo_t *vobj, vinfo_t *vcls)
     return NULL;
 }
 
+/* PyObject_IsInstance where its tests of the recursion limit could fail:
+   with ceval's count brought up to date, as they read it */
+static int
+cimpl_isinstance_counted(PyObject *obj, PyObject *cls)
+{
+    PyThreadState *ts = PyThreadState_GET();
+    le_depth_t d;
+    int r;
+    le_depth_count(ts, &d, true);
+    r = PyObject_IsInstance(obj, cls);
+    le_depth_uncount(ts, &d);
+    return r;
+}
+
 /* Objects/abstract.c:PyObject_IsInstance's meta, by hand: the answer at
    compile time when isinstance_known_v gives one (never for a heap type)
    and CPython's tests of the recursion limit would pass, else the real
@@ -1037,7 +1054,9 @@ PsycoObject_IsInstance(PsycoObject *po, vinfo_t *vobj, vinfo_t *vcls)
         if (cc == CC_ERROR)
             return NULL;
         if (runtime_condition_f(po, cc))
-            r = -1;
+            return psyco_generic_call(po, cimpl_isinstance_counted,
+                                      CfCommonIntBoolOrError, "vv", vobj,
+                                      vcls);
     }
     if (r == 1)
         return psyco_vi_One();
