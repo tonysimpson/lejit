@@ -9696,7 +9696,6 @@ yield_resumable(PsycoObject *po, int at, bool after_await)
     PycException_Raise(po, vinfo_new(VirtualTime_New(&EReturn)), v);
 }
 
-#if LE_GEN_SEGMENTS
 /* A yield at 'at' of a plain generator's body compiled for its own segment
    (segments.h): its frame is left paused there with nothing on its stack,
    the value goes to the code stepping it, and the body goes on here with
@@ -9760,7 +9759,6 @@ yield_on_segment(PsycoObject *po, int at)
     PUSH(sent);
     return 1;
 }
-#endif
 
 /* An await at 'at' that suspends in a coroutine's body run as a call
    (GENEXPR_DIRECT): the coroutine CPython would have made is made, its
@@ -9948,13 +9946,11 @@ compile_functions_and_returns(PsycoObject *po, int opcode, int oparg,
             }
             v = TOP();
             if (mode == GENEXPR_RESUMABLE) {
-#if LE_GEN_SEGMENTS
                 int r = yield_on_segment(po, next_instr - LE_UNIT);
                 if (r > 0)
                     goto fine;
                 if (r < 0)
                     break;
-#endif
                 yield_resumable(po, next_instr - LE_UNIT, false);
                 break;
             }

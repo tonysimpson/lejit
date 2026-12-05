@@ -1270,7 +1270,6 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     return vresult;
 }
 
-#if LE_GEN_SEGMENTS
 /* the ways a step resumes a yield (segments.h): a value sent, an object;
    and a request to store the words, which passes none. The error slot
    raises the exception set. */
@@ -1352,7 +1351,6 @@ psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent)
     *sent = run_time_result(po, CfReturnTypePtr);
     return 1;
 }
-#endif
 
 /* the word at run-time source 'src' pushed */
 #define PUSH_SOURCE(src)                                               \

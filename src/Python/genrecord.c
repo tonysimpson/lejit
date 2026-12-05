@@ -451,10 +451,8 @@ static PyObject *
 record_face(le_gen_record_t *r, PyFunctionObject *func)
 {
     le_frame_t *f = le_record_frame(r);
-#if LE_GEN_SEGMENTS
     if (*le_gen_seg_word(r) != NULL) /* it may hold a segment */
         le_gen_seg_spill((PyObject *)r);
-#endif
     if (r->gi_frame_state < FRAME_CLEARED) {
         LE_STAT(le_stat_gen_records[1]++);
         return face_of(r, frame_func(f), r->gi_frame_state);
@@ -562,7 +560,6 @@ le_gen_record_escape_running(le_frame_t *f)
     return r;
 }
 
-#if LE_GEN_SEGMENTS
 /* The record 'r' paused on its segment 's' closed there as CPython's
    close and finaliser close it: GeneratorExit raised at its yield
    (segments.c:le_gen_seg_throw), an exception other than that or
@@ -642,7 +639,6 @@ record_seg_close(le_gen_record_t *r, le_gen_seg_t *s)
     PyErr_Restore(t, v, tb);
     return 1;
 }
-#endif
 
 /* Closed as its last reference goes, as CPython drops a generator in the
    same state. Not started, its close only marks it ended, so its frame is
@@ -653,14 +649,12 @@ record_close(le_gen_record_t *r)
 {
     le_frame_t *f = le_record_frame(r);
     PyObject *code;
-#if LE_GEN_SEGMENTS
     le_gen_seg_t *s = le_gen_seg_paused((PyObject *)r);
     if (s != NULL && r->gi_frame_state < FRAME_EXECUTING &&
         record_seg_close(r, s))
         goto closed;
     if (*le_gen_seg_word(r) != NULL) /* it may hold a segment */
         le_gen_seg_spill((PyObject *)r);
-#endif
     if (r->gi_frame_state == FRAME_CREATED) {
         r->gi_frame_state = FRAME_CLEARED;
         le_frame_clear(f);
@@ -692,9 +686,7 @@ record_close(le_gen_record_t *r)
         if (gen != NULL)
             return;
     }
-#if LE_GEN_SEGMENTS
 closed:
-#endif
     Py_CLEAR(r->gi_exc_state.exc_value);
     code = frame_code_take(f);
     Py_XDECREF(code);
@@ -887,10 +879,8 @@ static PyObject *
 record_face(le_gen_record_t *r, PyFunctionObject *func)
 {
     (void)func;
-#if LE_GEN_SEGMENTS
     if (*le_gen_seg_word(r) != NULL) /* it may hold a segment */
         le_gen_seg_spill((PyObject *)r);
-#endif
     LE_STAT(le_stat_gen_records[r->gi_frame == NULL ? 4 : 1]++);
     return face_of(r);
 }
@@ -938,7 +928,6 @@ record_frame_drop(le_gen_record_t *r)
     Py_DECREF(f);
 }
 
-#if LE_GEN_SEGMENTS
 /* a generator of the record 'r' that has ended, for an error's message: a
    new reference, or NULL with an exception */
 static PyObject *
@@ -1023,7 +1012,6 @@ record_seg_close(le_gen_record_t *r, le_gen_seg_t *s)
     PyErr_Restore(t, v, tb);
     return 1;
 }
-#endif
 
 /* Closed as its last reference goes, as CPython drops a generator in the
    same state. Not started, its close only unwinds it at once, so its frame
@@ -1033,7 +1021,6 @@ static void
 record_close(le_gen_record_t *r)
 {
     PyFrameObject *f = r->gi_frame;
-#if LE_GEN_SEGMENTS
     le_gen_seg_t *s = le_gen_seg_paused((PyObject *)r);
     if (s != NULL && record_seg_close(r, s))
         f = NULL;
@@ -1041,7 +1028,6 @@ record_close(le_gen_record_t *r)
         le_gen_seg_spill((PyObject *)r);
         f = r->gi_frame;
     }
-#endif
     if (f != NULL && f->f_lasti >= 0) {
         PyObject *t, *v, *tb, *gen;
         PyErr_Fetch(&t, &v, &tb);

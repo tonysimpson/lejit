@@ -59,7 +59,6 @@ typedef struct le_direct_entry_s {
 } le_direct_entry_t;
 #endif
 
-#if LE_GEN_SEGMENTS
 /* Generators on their own stacks. A plain generator that compiled code
    makes and steps (a for loop, or a yield from's send, not a step through
    C) runs its body on a segment of its own
@@ -182,7 +181,6 @@ EXTERNVAR PyObject *(*le_gen_seg_throw_c)(le_gen_seg_t *seg);
 #if ALL_CHECKS
 /* segments begun, spilled, and thrown into (lejit._core._stats) */
 EXTERNVAR long le_stat_gen_segs[3];
-#endif
 #endif
 
 #endif /* LE_SEGMENTS_H */

@@ -1828,7 +1828,6 @@ walked_find(stack_frame_info_t **own, FrameRuntime **in)
                 hi = mid - 1;
         }
     }
-#if LE_GEN_SEGMENTS
     /* a walk through generators' segments goes down no one stack */
     for (fr = runs_first(); fr != NULL; fr = run_next(fr)) {
         struct walked_calls_s *w = fr->walked;
@@ -1842,7 +1841,6 @@ walked_find(stack_frame_info_t **own, FrameRuntime **in)
                 return &w->calls[i];
             }
     }
-#endif
     return NULL;
 }
 
@@ -1964,13 +1962,11 @@ return_address(stack_frame_info_t **own, stack_frame_info_t *rec)
     walked_call_t *w = walked_call(own);
     bool barrier = w != NULL && w->ret != NULL;
     code_t *want = barrier ? psyco_return_barrier : rec->ret_addr;
-#if LE_GEN_SEGMENTS
     le_gen_seg_t *seg = le_gen_seg_at(own);
     if (seg != NULL) {
         p = (code_t **)seg->consumer_sp;
         return *p == want ? p : NULL;
     }
-#endif
     if (in != NULL)
         below = in->ret_below;
     else if (note != NULL)
@@ -2030,7 +2026,6 @@ walked_watch(struct walked_calls_s *w, size_t k)
         return;
     if (slot_record(c->own) == NULL)
         return;
-#if LE_GEN_SEGMENTS
     {
         le_gen_seg_t *seg = le_gen_seg_at(c->own);
         if (seg != NULL) {
@@ -2045,7 +2040,6 @@ walked_watch(struct walked_calls_s *w, size_t k)
             return;
         }
     }
-#endif
     /* every copy a move left in its frame, above its callee's slot, beside
        a kept frame's barrier: the call returns from one of them */
     lo = (code_t **)psyco_next_stack_frame(c->own) + 1;
@@ -3052,11 +3046,9 @@ DEFINEFN code_t *
 psyco_activation_returned(long *sp)
 {
     stack_frame_info_t **own = (stack_frame_info_t **)(sp + 1);
-#if LE_GEN_SEGMENTS
     /* a body on a generator's segment (psyco_next_stack_frame) */
     while (((long)*own & 3) == 2)
         own = (stack_frame_info_t **)((long)*own - 2);
-#endif
     /* the caller is in no known call (entry_at) */
     le_thread_state_get()->current_frame = 0;
     return activation_returned(own);
@@ -7567,11 +7559,7 @@ handoff_run_frames(run_entry_t *e)
             next = psyco_next_stack_frame(own);
             /* a compiled call, with no frame inlined in the caller */
             if (rec == finfo_last(rec) && !rec->on_gen_frame &&
-                gen_frame_at(own) == NULL
-#if LE_GEN_SEGMENTS
-                && le_gen_seg_at(next) == NULL
-#endif
-            ) {
+                gen_frame_at(own) == NULL && le_gen_seg_at(next) == NULL) {
                 /* the callee in a C call keeps its return address where
                    that call's map says: a note in its slot may be old */
                 code_t **at;

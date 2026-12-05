@@ -2673,13 +2673,11 @@ struct gen_layout {
 /* a record's word that names the record its yield from steps, or its
    chain's top while a chain's step runs it (eval_hook.c) */
 #define GEN_chain FMUT(DEF_FIELD(PyGenObject, gi_weakreflist, NO_PREV_FIELD))
-#if LE_GEN_SEGMENTS
 /* a plain generator's record's segment, or NULL (segments.h) */
 #define GEN_seg \
     FMUT(DEF_FIELD(LE_GEN_SEG_HOLDER, LE_GEN_SEG_FIELD, NO_PREV_FIELD))
 /* a segment's call address */
 #define SEG_call FMUT(DEF_FIELD(le_gen_seg_t, call, NO_PREV_FIELD))
-#endif
 static struct gen_layout gen_layout, record_layout;
 #if LE_HAS_INTERPRETER_FRAME
 /* a record's words, as its frame's */
@@ -4137,12 +4135,10 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
 #if LE_STACK_SEGMENTS
     bool as_direct = false;
 #endif
-#if LE_GEN_SEGMENTS
     /* a step, not through C, of a plain generator, which runs on its own
        segment; the record's segment, where it runs on one */
     bool seg_step = false, on_seg = false;
     vinfo_t *vseg = NULL;
-#endif
     if (!PsycoInstance_MakeReal(po))
         return NULL;
     if (chain == NULL && vasend == NULL && !PsycoGenexpr_Check(vgen)) {
@@ -4243,7 +4239,6 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
         vobj = PsycoGen_Record(vgen);
     }
 
-#if LE_GEN_SEGMENTS
     seg_step =
         through_c == LE_C_NONE && chain == NULL && vasend == NULL &&
         (co->co_flags & (CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR |
@@ -4291,7 +4286,6 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
         vseg = NULL;
         on_seg = r;
     }
-#endif
     vts = le_tstate_load(po);
     if (vts == NULL)
         return NULL;
@@ -4307,15 +4301,9 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
             vobj = PsycoGen_Record(vgen);
         r = gen_step_tests(po, L, vobj, co, t, vts, sends_any && may_be_new,
                            held && (chain != NULL || resumed_with_tests(po)),
-                           &vbase,
-#if LE_GEN_SEGMENTS
-                           on_seg ? NULL :
-#endif
-                                  &ventry);
-#if LE_GEN_SEGMENTS
+                           &vbase, on_seg ? NULL : &ventry);
         if (r == 1 && on_seg) /* switched to, where the body paused */
             ventry = vinfo_new(CompileTime_New((long)le_gen_seg_resume_code));
-#endif
     }
     if (r == 1 && vbase == NULL) {
         /* a new virtual generator's: its record's frame */
@@ -4326,10 +4314,8 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
 #if LE_STACK_SEGMENTS
     /* with the stack low, the step through C instead, on a segment. A
        step that switches to a segment needs no room. */
-    if (r == 1 && chain == NULL && through_c == LE_C_NONE &&
-#if LE_GEN_SEGMENTS
-        !on_seg && !(starting && seg_step) &&
-#endif
+    if (r == 1 && chain == NULL && through_c == LE_C_NONE && !on_seg &&
+        !(starting && seg_step) &&
         runtime_condition_f(po, psyco_stack_low(po))) {
         vinfo_decref(vts, po);
         vinfo_xdecref(ventry, po);
@@ -4405,14 +4391,12 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
         goto error;
     vinfo_decref(v, po);
 #if LE_HAS_INTERPRETER_FRAME
-#if LE_GEN_SEGMENTS
     /* a body on its segment puts its state as it resumes
        (pycompiler.c:yield_on_segment), and has its frame's link and place
        written only where something reads them: a spill
        (segments.c:le_gen_seg_spill) */
     if (on_seg)
         goto placed;
-#endif
     if (!gen_put_i(po, vobj, L->state, FRAME_EXECUTING))
         goto error_nov;
     v = gen_current_frame(po, vts);
@@ -4430,13 +4414,11 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     if (v == NULL || !psyco_put_field(po, vobj, L->place, v))
         goto error;
     vinfo_decref(v, po);
-#if LE_GEN_SEGMENTS
 placed:
     /* and its stack as its start left it, the same at each yield
        (pycompiler.c:gen_frame_pause) */
     if (on_seg && !LE_HAS_RUNNING_STACK_HIDDEN)
         goto stacked;
-#endif
 #if LE_HAS_FRAME_STACKREFS
     v = integer_add_i(po, vobj,
                       L->frame_ofs + offsetof(le_frame_t, localsplus) +
@@ -4450,9 +4432,7 @@ placed:
                    LE_HAS_RUNNING_STACK_HIDDEN ? -1 : le_code_nlocalsplus(co)))
         goto error_nov;
 #endif
-#if LE_GEN_SEGMENTS
 stacked:
-#endif
 #else
     /* linked to the thread's innermost frame, as gen_send_ex links it,
        and running as ceval's prologue leaves it (le_gen_frame_run) */
@@ -4503,7 +4483,6 @@ stacked:
     sources[1] = vf->source;
     finfo = psyco_finfo_gen(po, co);
     finfo_last(finfo)->through_c = through_c != LE_C_NONE;
-#if LE_GEN_SEGMENTS
     if (on_seg) {
         /* the segment in place of the frame */
         vseg = psyco_get_field(po, vobj, GEN_seg);
@@ -4516,7 +4495,6 @@ stacked:
         vinfo_decref(ventry, po);
         ventry = vinfo_new(CompileTime_New((long)le_gen_seg_start_code));
     }
-#endif
     /* a body on a segment yields in its code's return contexts, through
        the call's slots: context 0 is an object (le_returns_of), what a
        body's end returns too; any other is a yield's. An error ends the
@@ -4537,7 +4515,6 @@ stacked:
         r = 1;
     else if (context != 0)
         r = 0;
-#if LE_GEN_SEGMENTS
     else if (on_seg) {
         /* ended: its segment is free, at the finished stub */
         v = psyco_get_field(po, vseg, SEG_call);
@@ -4547,7 +4524,6 @@ stacked:
                                              Py_EQ));
         vinfo_xdecref(v, po);
     }
-#endif
     else {
 #if LE_HAS_INTERPRETER_FRAME
         r = gen_field_test_i(po, vobj, L->state, FRAME_EXECUTING, Py_GE);
@@ -4563,10 +4539,8 @@ stacked:
         r = gen_field_test_i(po, vbase, FO_stacktop, 0, Py_EQ);
 #endif
     }
-#if LE_GEN_SEGMENTS
     vinfo_xdecref(vseg, po);
     vseg = NULL;
-#endif
     if (r != 0)
         vinfo_xdecref(vprevious, po);
     if (r < 0)
@@ -4639,11 +4613,7 @@ stacked:
     if (!gen_put_i(po, vobj, L->exc_previous, 0))
         goto error_nov;
 #if LE_HAS_INTERPRETER_FRAME
-    if (
-#if LE_GEN_SEGMENTS
-        !on_seg &&
-#endif
-        !gen_put_i(po, vobj, L->previous, 0))
+    if (!on_seg && !gen_put_i(po, vobj, L->previous, 0))
         goto error_nov;
 #else
     /* unlinked, as gen_send_ex unlinks it, and no longer running, as
@@ -4702,9 +4672,7 @@ stacked:
 error:
     vinfo_xdecref(v, po);
 error_nov:
-#if LE_GEN_SEGMENTS
     vinfo_xdecref(vseg, po);
-#endif
     vinfo_xdecref(vsent, po);
     vinfo_xdecref(vf, po);
     vinfo_xdecref(ventry, po);

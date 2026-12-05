@@ -259,7 +259,6 @@ psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
                           struct stack_frame_info_s *finfo,
                           struct le_returns_s *returns, int *context);
 
-#if LE_GEN_SEGMENTS
 /* A generator's yield on its segment (segments.h): every register kept,
    the switch to the code stepping it, with 'vvalue' in its return context
    (returns.h), with a reference of its own, through the step's slots, and
@@ -270,7 +269,6 @@ psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
    an exception set in 'po'. */
 EXTERNFN int
 psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent);
-#endif
 
 PSY_INLINE int
 get_arguments_count(vinfo_array_t *vlocals)

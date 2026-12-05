@@ -443,7 +443,6 @@ le_call_as_direct(void *fn, long a, long b, long c, long d)
 }
 #endif /* LE_STACK_SEGMENTS */
 
-#if LE_GEN_SEGMENTS
 #include "processor.h"
 #include "Python/genrecord.h"
 #include "Python/threadstate.h"
@@ -746,13 +745,9 @@ le_gen_segs_paused(void (*mark)(PyCodeObject **cos, int ncos, code_t *at,
     }
 }
 
-#endif /* LE_GEN_SEGMENTS */
-
 static void __attribute__((constructor))
 seg_words_find(void)
 {
     le_seg_c_sp_at = (char *)&seg_c_sp - thread_pointer();
-#if LE_GEN_SEGMENTS
     le_gen_seg_free_at = (char *)&gen_seg_free - thread_pointer();
-#endif
 }

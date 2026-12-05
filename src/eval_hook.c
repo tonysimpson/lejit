@@ -577,7 +577,6 @@ gen_entry(le_frame_t *f, le_code_extra_t *x, le_gen_layout_t *t, int nstack,
     return codebuf;
 }
 
-#if LE_GEN_SEGMENTS
 DEFINEFN code_t *
 le_gen_seg_entry(le_frame_t *f, code_t **entry)
 {
@@ -614,7 +613,6 @@ le_gen_seg_entry(le_frame_t *f, code_t **entry)
         return NULL;
     return t->seg_start->codestart;
 }
-#endif
 
 /* the value an async generator's yield in compiled code parked in its
    paused frame 'f' (pycompiler.c:yield_resumable), taken */

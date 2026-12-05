@@ -321,7 +321,6 @@ c_stack_give(code_t *code)
     return code;
 }
 
-#if LE_GEN_SEGMENTS
 DEFINEVAR code_t *le_gen_seg_start_code, *le_gen_seg_resume_code,
     *le_gen_seg_exit_code;
 DEFINEVAR code_t *le_gen_seg_yield_codes[LE_RETURN_CONTEXTS];
@@ -581,7 +580,6 @@ write_gen_seg_glue(PsycoObject *po)
     END_CODE
 }
 #undef SEG
-#endif
 
 static void
 write_stub_trampoline(PsycoObject *po, bool respawn)
@@ -988,12 +986,10 @@ psyco_next_stack_frame(struct stack_frame_info_s **finfo)
        "stack_frame_info_t*" pointers */
     long *callee =
         (long *)((char *)finfo - finfo_last(*finfo)->link_stack_depth);
-#if LE_GEN_SEGMENTS
     /* the callee's frame runs on another stack, a generator's segment or
        the thread's, where its slot is: in a generator body that calls on
        the thread's stack a generator it steps, twice */
     while ((*callee & 3) == 2) callee = (long *)(*callee - 2);
-#endif
     return (struct stack_frame_info_s **)callee;
 }
 
@@ -1020,9 +1016,7 @@ psyco_processor_init(void)
     write_return_barrier(po);
     le_handoff_stub = po->code;
     write_handoff_stub(po);
-#if LE_GEN_SEGMENTS
     write_gen_seg_glue(po);
-#endif
     CLOSE_CODE("glue", start, po->code);
     PsycoObject_Delete(po);
     psyco_dealloc_rax_glue = new_aligned_call(NULL, true);
