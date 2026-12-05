@@ -263,14 +263,7 @@ const_str(vinfo_t *k)
 static int
 shaped_find(vinfo_t *v, PyObject *key)
 {
-    PyObject *keys = dict_keys_of(v);
-    Py_ssize_t i;
-    for (i = 0; i < PyTuple_GET_SIZE(keys); i++) {
-        PyObject *k = PyTuple_GET_ITEM(keys, i);
-        if (k == key || le_unicode_eq(k, key))
-            return (int)i;
-    }
-    return -1;
+    return (int)le_shape_find(dict_keys_of(v), key);
 }
 
 /* the shape of 'keys' then 'key', borrowed; NULL where it can't be made */
@@ -331,10 +324,16 @@ shaped_store(PsycoObject *po, vinfo_t *v, PyObject *key, vinfo_t *value)
 static int
 shaped_entry(PsycoObject *po, vinfo_t *v, vinfo_t *key)
 {
-    PyObject *k = const_str(key);
-    if (k == NULL)
+    vinfo_t *e;
+    int r;
+    if (const_str(key) == NULL)
         return compute_vinfo(v, po) ? -2 : -3;
-    return shaped_find(v, k);
+    e = psyco_slot_of(po, v, NULL, key);
+    if (e == NULL)
+        return -3;
+    r = (int)CompileTime_Get(e->source)->value;
+    vinfo_decref(e, po);
+    return r;
 }
 
 static vinfo_t *
@@ -356,48 +355,20 @@ static int
 compact_entry(PsycoObject *po, vinfo_t *v, vinfo_t *key, le_layout_t **pl,
               int *pe)
 {
-    PyObject *k = const_str(key), *keys;
-    Py_ssize_t i;
+    vinfo_t *e;
     int r;
-    if (k == NULL || !PsycoInstance_IsCompact(v) ||
+    if (const_str(key) == NULL || !PsycoInstance_IsCompact(v) ||
         Psyco_KnownType(v) != &PyDict_Type)
         return 0;
     r = PsycoCompact_Check(po, v, pl);
     if (r <= 0)
         return r;
-    keys = (*pl)->keys;
-    for (i = 0; i < PyTuple_GET_SIZE(keys); i++) {
-        PyObject *ki = PyTuple_GET_ITEM(keys, i);
-        if (ki == k || le_unicode_eq(ki, k)) {
-            *pe = (int)i;
-            return 1;
-        }
-    }
-    *pe = -1;
+    e = psyco_slot_of(po, v, *pl, key);
+    if (e == NULL)
+        return -1;
+    *pe = (int)CompileTime_Get(e->source)->value;
+    vinfo_decref(e, po);
     return 1;
-}
-
-/* the entry of 'key' in shape 'keys', or -1 where it has none; -2 where
-   'key' is no exact str, which only CPython's own lookup may compare */
-static long
-cimpl_shape_find(PyObject *keys, PyObject *key)
-{
-    Py_ssize_t i, n = PyTuple_GET_SIZE(keys);
-    if (!PyUnicode_CheckExact(key))
-        return -2;
-    for (i = 0; i < n; i++)
-        if (PyTuple_GET_ITEM(keys, i) == key)
-            return (long)i;
-#ifdef PyUnicode_READY
-    if (PyUnicode_READY(key) < 0) {
-        PyErr_Clear();
-        return -2;
-    }
-#endif
-    for (i = 0; i < n; i++)
-        if (le_unicode_eq(PyTuple_GET_ITEM(keys, i), key))
-            return (long)i;
-    return -1;
 }
 
 /* Compact dict v given a key known only at run time: 1 where it is an
@@ -427,8 +398,7 @@ compact_entry_rt(PsycoObject *po, vinfo_t *v, vinfo_t *key, le_layout_t **pl,
             return 0;
     if (kind == LE_SLOT_FLOAT)
         return 0;
-    e = psyco_generic_call(po, cimpl_shape_find, CfReturnTypeLong | CfNoPython,
-                           "lv", (long)(*pl)->keys, key);
+    e = psyco_slot_of(po, v, *pl, key);
     if (e == NULL)
         return -1;
     cc = integer_cmp_i(po, e, -2, Py_EQ);

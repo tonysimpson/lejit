@@ -623,6 +623,19 @@ PsycoInstance_Shared(vinfo_array_t *a);
    where C code made the holder real, which it now is, for the caller's
    real path, or NULL on an error. Each store takes v's reference as
    consume_reference does: the frame's own where this is v's last use. */
+/* psyco_slot_of: the slot of attribute name or dict key 'key' in 'holder'
+   from the keys of its layout l (a compact dict's), or its class's (a
+   compact instance's), l as just checked, or, with l NULL, of virtual
+   holder's (a shaped dict's keys, a virtual instance's class's): a
+   compile-time int where key is a constant, an exact str, -1 where the
+   layout has no slot for it; for a dict's key known only at run time, the
+   lookup at run time (le_shape_find). NULL on an error. le_shape_find: the
+   entry of 'key' in a dict's keys 'keys', -1 where they have none, or -2
+   where key is no exact str, which only CPython's own lookup may compare. */
+EXTERNFN vinfo_t *
+psyco_slot_of(PsycoObject *po, vinfo_t *holder, le_layout_t *l, vinfo_t *key);
+EXTERNFN long
+le_shape_find(PyObject *keys, PyObject *key);
 typedef enum { PSYCO_VIRTUAL, PSYCO_COMPACT, PSYCO_REAL } psyco_form_t;
 #define PSYCO_ITEM_REAL ((vinfo_t *)2)
 EXTERNFN psyco_form_t
