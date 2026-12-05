@@ -2249,8 +2249,24 @@ scan_clear(void)
 }
 
 #if ALL_CHECKS
+/* whether 'p' is in a free extent */
+static bool
+in_free(code_t *p)
+{
+    int lo = 0, hi = nfree;
+    while (lo < hi) {
+        int mid = (lo + hi) / 2;
+        if (free_ext[mid].end <= p)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo < nfree && free_ext[lo].start <= p;
+}
+
 /* every jump a piece's code makes into another piece is one of its edges
-   (le_reloc_note's notes, which the piece keeps) */
+   (le_reloc_note's notes, which the piece keeps), and none goes into code
+   freed since: its piece had no edge to keep it alive */
 static void
 edges_check(void)
 {
@@ -2277,6 +2293,14 @@ edges_check(void)
                    t[1] == 0x25 && *(dword_t *)(t + 2) == 0)
                 t = *(code_t **)(t + 6);
             q = pindex_find(t);
+            if (q == NULL && in_free(t)) {
+                char msg[160];
+                PyOS_snprintf(msg, sizeof msg,
+                              "psyco: the jump at %p goes into freed code "
+                              "at %p",
+                              (void *)x->at, (void *)t);
+                Py_FatalError(msg);
+            }
             if (q != NULL && q != p && edge_find(p, q, 0) == NULL &&
                 edge_find(p, q, 1) == NULL) {
                 char msg[160];
