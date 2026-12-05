@@ -849,8 +849,6 @@ le_code_to_run(PyThreadState *tstate, PyCodeObject *co, PyObject *globals,
        code is invisible to them */
     if (le_tracing_now(tstate, co))
         return NULL;
-    if (le_collect_due)
-        le_collect_due_run();
     /* function frames, whose f_locals is NULL at entry, and module code
        (or exec's) whose locals mapping is its globals, an exact dict: its
        names are compiled as globals. Class bodies, and exec or eval with

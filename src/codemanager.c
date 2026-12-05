@@ -2716,7 +2716,6 @@ done:
 #endif
     code_live_after = le_code_bytes_live;
     code_written = 0;
-    le_collect_due = false;
     if (own_untraced)
         le_untraced_end();
     pins_drop(&dropped); /* last, since a dealloc may run any code */
@@ -2774,29 +2773,13 @@ collect_ask(bool full)
     PyErr_Restore(t, v, tb);
 }
 
-/* 'n' more bytes of code written: code is written only by compiles, so
-   the next frame's entry is soon enough to collect, and as safe as a
-   pending call, without making compiled code take its eval breaker path
-   in a new place each time, which compiles that path */
+/* 'n' more bytes of code written */
 static void
 code_written_add(long n)
 {
     code_written += n;
     if (code_written >= code_live_after && code_written >= CODE_WRITTEN_MIN)
-        le_collect_due = true;
-}
-
-DEFINEVAR bool le_collect_due = false;
-
-DEFINEFN void
-le_collect_due_run(void)
-{
-    PyObject *t, *v, *tb;
-    if (!collect_allowed())
-        return;
-    PyErr_Fetch(&t, &v, &tb);
-    code_collect(false, true);
-    PyErr_Restore(t, v, tb);
+        collect_ask(false);
 }
 
 /* gc.collect() collected at its start (le_collect_at_gc_collect) */

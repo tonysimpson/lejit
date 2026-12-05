@@ -368,6 +368,36 @@ def dead_code_freed_by_the_mark():
     return out
 
 
+def _grow_source(functions, lines):
+    src = ''
+    for f in range(functions):
+        src += 'def g%d(t):\n' % f
+        src += ''.join('    t = t * 3 + %d if t < %d else t - %d\n'
+                       % (i, 1000 + i, i) for i in range(lines))
+        src += '    return t\n'
+    src += 'def grows(n, stats):\n'
+    src += '    m = stats()["marks"][0] if stats else 0\n'
+    src += '    t = 0\n'
+    src += '    for k in range(n):\n'
+    src += ''.join('        t = g%d(t)\n' % f for f in range(functions))
+    src += '    return t, stats is None or stats()["marks"][0] > m\n'
+    return src
+
+
+_grown = {}
+
+
+def growth_marks_in_a_long_loop():
+    # a loop that keeps compiling, through stubs, the callees it calls
+    # directly, and enters no frame: the mark code growth asks for runs in
+    # it (over 8 MB of code, compiled by the first call only)
+    lejit = sys.modules.get('lejit')
+    stats = getattr(lejit._core, '_stats', None) if lejit else None
+    if not _grown:
+        exec(_grow_source(36, 2000), _grown)
+    return list(map(_grown['grows'], [2], [stats]))
+
+
 FRESH = 'compiles fresh code objects on every call'
 CASES = [
     ('called_again_after_release', [()],
@@ -394,4 +424,6 @@ CASES = [
      {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
     ('dead_code_freed_by_the_mark', [()],
      {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
+    ('growth_marks_in_a_long_loop', [()],
+     {'interpreted': 'calls exec'}),
 ]

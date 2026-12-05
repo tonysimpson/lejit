@@ -171,9 +171,9 @@ EXTERNFN bool
 le_piece_continue_shared(vinfo_array_t *a);
 /* Touch stubs (codemanager.c). The stub a piece's code jumps to, which
    compiles a new piece and patches the jump to it (a respawn's, a coding
-   pause's), is that jump's touch stub too: at each mark run as code grows
-   (le_collect_due), not at full collections, the jump goes back to the
-   stub, which, entered again, only patches it back. A piece whose jumps
+   pause's), is that jump's touch stub too: at each mark run as code grows,
+   not at full collections, the jump goes back to the stub, which,
+   entered again, only patches it back. A piece whose jumps
    in stayed on their stubs for LE_TOUCH_MARKS such marks while its code
    object's code ran (le_code_extra_t.entered), and that nothing else
    reaches, is freed, and its stubs compile again when entered. A coding
@@ -258,11 +258,6 @@ EXTERNVAR long le_stat_marks[5];
 EXTERNVAR long le_stat_pieces_made;
 #endif
 EXTERNVAR long le_records_counted, le_pieces_live;
-/* enough code written since the last collection that the next frame's
-   entry collects: le_collect_due_run */
-EXTERNVAR bool le_collect_due;
-EXTERNFN void
-le_collect_due_run(void);
 /* gc.collect() of every generation 'starting' (true) or done (false): at
    its start, the scan and the mark run, so that what died since the last
    one is freed by this collection, as in CPython; at its end, the mark
