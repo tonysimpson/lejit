@@ -300,6 +300,10 @@ SKIPPED = {
     'expect unassigned; clearing it stops the counts compiled code reads':
         'test.test_capi.test_watchers.TestDictWatchers.'
         'test_*_unassigned_watcher_id',
+    "LeJIT's eval-frame hook needs every frame, so it doesn't let CPython "
+    'specialise instructions that would push frames without it':
+        'test.test_capi.test_misc.Test_Pep523AllowSpecialization.'
+        'test_is_specialization_enabled_default',
     'a pool of processes started from threads, which hung here once in a '
     'child that runs without LeJIT':
         'test.test_importlib.test_threaded_import.ThreadedImportTests.'
