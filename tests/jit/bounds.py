@@ -100,6 +100,36 @@ def zero_items(start):
                      tuple(k >> i & 1 for i in range(10, 20)))
 
 
+# A class whose slots widen one by one (an int slot given a str): its
+# blocks share one layout, widened in place, and a read site's case for
+# the old layout is replaced, not added to, so no site goes megamorphic and
+# the versions stop once every slot has widened.
+class Wide7:
+    def __init__(self, i, nxt):
+        self.a = self.b = self.c = self.d = self.e = self.f = self.g = i
+        self.next = nxt
+
+
+def widening7(k):
+    head = None
+    for i in range(20):
+        head = Wide7(i, head)
+        if k == 1: head.a = 'a'
+        elif k == 2: head.b = 'b'
+        elif k == 3: head.c = 'c'
+        elif k == 4: head.d = 'd'
+        elif k == 5: head.e = 'e'
+        elif k == 6: head.f = 'f'
+        elif k == 7: head.g = 'g'
+    t = 0
+    n = head
+    while n is not None:
+        t += (hash(n.a) + hash(n.b) + hash(n.c) + hash(n.d) + hash(n.e) +
+              hash(n.f) + hash(n.g))
+        n = n.next
+    return t
+
+
 CHECKS = [
     # name, function, warm-up arguments, then arguments that must add at
     # most 'allow' code buffers in total. New argument values may compile a
@@ -108,6 +138,8 @@ CHECKS = [
     ('while/continue', while_continue, [(100,)], [(1000,), (10000,)], 50),
     ('merge-point cap', counter_orders, [], [(1,), (2,), (3,)], 150),
     ('zero items', zero_items, [(0,)], [(1,), (2,), (3,)], 20),
+    ('class widening', widening7, [(k,) for k in range(8)] * 2,
+     [(k,) for k in range(8)] * 2, 10),
 ]
 
 

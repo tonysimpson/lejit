@@ -410,6 +410,7 @@ typedef struct c_promotion_s {
 #define PFlagStaticType 4 /* with PFlagPyObj|PFlagMegamorphic */
 #define PFlagInterpret 8  /* with PFlagPyObj|PFlagMegamorphic */
 #define PFlagFused 16     /* with PFlagPyObj */
+#define PFlagLayout 32    /* with PFlagMegamorphic */
 
 /* The pseudo-exceptions meaning 'promote me' but against no particular
    fixed_switch_t. The second one has the SkFlagPyObj flag. */
@@ -440,6 +441,13 @@ EXTERNVAR c_promotion_t psyco_interp_pyobj_promotion;
    values the generator expression stops being fused (mergepoints.h:
    psyco_fuse_stopped), so calls after this one run it as a generator. */
 EXTERNVAR c_promotion_t psyco_fused_pyobj_promotion;
+
+/* A compact block's layout (compact.h:le_layout_t), as
+   psyco_nonfixed_promotion_mega, but a deprecated layout's version is not
+   counted towards MEGAMORPHIC_MAX, and is dropped from the site as a
+   current layout's is added: the site's case for a layout is replaced as
+   its class widens, not added to. */
+EXTERNVAR c_promotion_t psyco_layout_promotion;
 
 #define MEGAMORPHIC_MAX 5
 

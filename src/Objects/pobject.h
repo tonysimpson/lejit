@@ -672,16 +672,17 @@ EXTERNFN int
 PsycoCompact_RawKind(PsycoObject *po, vinfo_t *v, vinfo_t **pw);
 EXTERNFN vinfo_t *
 PsycoCompact_RawValue(vinfo_t *w, int kind);
-/* the value of a raw float list's word w (consumed): a float constant
-   where w is one (compact.h:LE_FLOAT_CONST_TAG), else its double, as
+/* the value of a raw float list's word w (consumed): a float
+   constant where w is one (compact.h:LE_FLOAT_CONST_TAG), else its double, as
    PsycoCompact_RawValue; NULL on an error */
 EXTERNFN vinfo_t *
 PsycoCompact_FloatValue(PsycoObject *po, vinfo_t *w);
 /* the value of word w of kind 'kind' (LE_SLOT_..., set) read from compact
    'holder', w consumed (may be NULL for None, True and False, which use
    none):
-   that constant, a raw int's or float's virtual, or an object word's
-   value, lent by the holder's lender (PsycoCompact_Value) */
+   that constant, a raw int's, float's or bool's virtual, or an object word's
+   value, lent by the holder's lender (PsycoCompact_Value), a link's
+   (LE_SLOT_LINK) with no tag test */
 EXTERNFN vinfo_t *
 PsycoCompact_KindValue(PsycoObject *po, vinfo_t *holder, int kind, vinfo_t *w);
 EXTERNFN vinfo_t *

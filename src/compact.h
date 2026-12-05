@@ -65,14 +65,18 @@ le_verify_heap(const char *op);
 #define LE_VERIFY(call) ((void)0)
 #endif
 
-/* What a slot holds. LE_SLOT_UNSET: nothing, its word 0. LE_SLOT_OBJECT:
-   a real object, which the block holds a reference to, or another compact
-   instance with the low bit set. LE_SLOT_INT: a C long, the int's value.
-   LE_SLOT_FLOAT: a double. LE_SLOT_NONE, _TRUE and _FALSE: that object,
-   its word unused. LE_SLOT_CONST: the object the layout's 'consts' has for
-   the slot, which the layout holds; the word is its address, with no
-   reference. Only LE_SLOT_OBJECT holds a reference. A virtual value of any
-   other kind is boxed, LE_SLOT_OBJECT. Lists never have LE_SLOT_CONST. */
+/* A slot's format: what its word holds. Every slot has a word, whatever
+   its format, so that a block widened to another format (le_block_move)
+   keeps its size and place. LE_SLOT_UNSET: nothing, its word 0.
+   LE_SLOT_OBJECT: a real object, which the block holds a reference to, or
+   a block with the low bit set. LE_SLOT_LINK: always a block with the low
+   bit set, counted, so that a read needs no test. LE_SLOT_INT: a C long,
+   the int's value. LE_SLOT_FLOAT: a double, or a float constant tagged
+   (LE_FLOAT_CONST_TAG). LE_SLOT_BOOL: 0 or 1. LE_SLOT_NONE, _TRUE and
+   _FALSE: that object, the word unused. Only LE_SLOT_OBJECT and _LINK
+   hold a reference (LE_SLOT_HOLDS). A virtual value of another kind is
+   boxed, LE_SLOT_OBJECT. Formats only widen (le_format_join): unset, then
+   one raw format, then a link, then any object. */
 enum {
     LE_SLOT_OBJECT,
     LE_SLOT_INT,
@@ -80,40 +84,71 @@ enum {
     LE_SLOT_NONE,
     LE_SLOT_TRUE,
     LE_SLOT_FALSE,
-    LE_SLOT_CONST,
+    LE_SLOT_BOOL,
+    LE_SLOT_LINK,
     LE_SLOT_UNSET,
     LE_SLOT_KINDS
 };
+#define LE_SLOT_HOLDS(kind) \
+    ((kind) == LE_SLOT_OBJECT || (kind) == LE_SLOT_LINK)
+/* the narrowest format that holds what formats a and b hold: True and
+   False widen to a raw bool, any other two different formats to any
+   object */
+static inline int
+le_format_join(int a, int b)
+{
+    if (a == b || b == LE_SLOT_UNSET)
+        return a;
+    if (a == LE_SLOT_UNSET)
+        return b;
+    if ((a == LE_SLOT_TRUE || a == LE_SLOT_FALSE || a == LE_SLOT_BOOL) &&
+        (b == LE_SLOT_TRUE || b == LE_SLOT_FALSE || b == LE_SLOT_BOOL))
+        return LE_SLOT_BOOL;
+    return LE_SLOT_OBJECT;
+}
 #define LE_LAYOUT_SLOTS_MAX 16 /* the order packs a slot in 4 bits */
 
 /* A layout, made once for each class, number of slots, order and slot
-   kinds, and kept for good, below 2 GB, so that its address fits in the
+   formats, and kept for good, below 2 GB, so that its address fits in the
    head's low half and in an instruction's 32 bits. It is the one
    description of its blocks (le_storage_t): a fixed part of 'nslots'
-   words, each of the kind 'kinds' gives it (LE_SLOT_...), and, for some
+   words, each of the format 'kinds' gives it (LE_SLOT_...), and, for some
    types, a variable part of items in an array of its own. An instance's
    slots are its class's (Objects/pobject.c:layout_slot), 'order' the
    order they were set in, as CPython's instance dict keeps it: 0 for slot
-   order, else the slots packed 4 bits each, first set first. A store into
-   an unset slot, or of another kind, gives the block another layout
-   (le_layout_store), found again from 'next', by slot and kind stored (0
-   until first asked for; for LE_SLOT_CONST, the last constant asked for);
-   other blocks keep theirs. 'cls' is the class of arena its blocks are
-   cut from (arenas.h), set as one is first made (le_layout_class). A
-   compact tuple's layout has 'tp' &PyTuple_Type and a slot for
+   order, else the slots packed 4 bits each, first set first.
+
+   The formats are the class's (one per class, or per keys for a compact
+   dict; tuples, lists and sets have none): each slot's is the widest any
+   block of the class has stored, so a class's blocks share one layout
+   for each set of slots set. A store of a value its slot's format can't
+   hold widens the class's format (le_layout_store), and every layout of
+   the class with a narrower format set is then 'deprecated': its blocks
+   stay as they are until compiled code that checks one moves it to the
+   class's current layout (le_layout_current, le_block_move), in place, as
+   every format has a word. A class whose formats widened more than
+   LE_WIDENINGS_MAX times takes any object in every slot from then on.
+   A store into an unset slot gives the block another layout (found again
+   from 'next', by slot and format stored; 0 until first asked for); other
+   blocks keep theirs.
+
+   'cls' is the class of arena its blocks are cut from (arenas.h), set
+   as one is first made (le_layout_class). A compact tuple's layout has
+   'tp' &PyTuple_Type and a slot for
    each item, in order (Objects/pobject.c:tuple_compact). 'raw' is a
    block's size in words where it holds no reference (no object slot, no
    variable part), else 0: compiled code frees such a block
    with nothing to walk. A block of a layout with 'ops' (le_layout_words)
-   is laid out by its own code, not in slots: its kinds are unset and its
-   slots only words, and 'ops' says what it holds, what its last reference
-   going does, and how it is made real. A compact dict's layout
+   is laid out by its own code, not in slots: its formats are unset and
+   its slots only words, and 'ops' says what it holds, what its last
+   reference going does, and how it is made real. A compact dict's layout
    (le_layout_dict) has 'tp' &PyDict_Type, 'keys' its keys in entry
    order, a tuple of exact str kept for good, slot i entry i's value, all
    set, the slots past them unset: room for keys added while compact.
    'order' is how many of its keys CPython made the dict with at once (a
    display's), which sizes its face's table. 'keys' is NULL in every other
    layout. */
+#define LE_WIDENINGS_MAX 8
 typedef struct le_block_ops_s le_block_ops_t;
 typedef struct le_storage_s le_storage_t;
 typedef struct le_block_class_s le_block_class_t;
@@ -124,15 +159,16 @@ typedef struct {
     uintptr_t raw;
     le_block_class_t *cls;
     unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
-    bool objects;  /* whether a slot of the fixed part is an object's */
-    uint32_t refs; /* the fixed part's object slots, bit s for slot s */
-    bool var_refs; /* whether its variable part's words are objects' */
-    int32_t nset;  /* how many of the fixed part's slots are set */
-    PyObject *consts[LE_LAYOUT_SLOTS_MAX]; /* LE_SLOT_CONST's, else NULL */
+    bool deprecated; /* its class's formats are wider now */
+    bool objects;    /* whether a slot of the fixed part holds a reference */
+    uint32_t refs;   /* the fixed part's object slots, bit s for slot s */
+    bool var_refs;   /* whether its variable part's words are objects' */
+    int32_t nset;    /* how many of the fixed part's slots are set */
     uint32_t next[LE_LAYOUT_SLOTS_MAX][LE_SLOT_KINDS];
     const le_storage_t *storage;
     const le_block_ops_t *ops;
     PyObject *keys;
+    struct le_formats_s *formats; /* its class's formats, or NULL */
 } le_layout_t;
 
 /* A run of a block's words: n from 'words', word i of kind kinds[i], or
@@ -301,13 +337,20 @@ struct le_block_ops_s {
 #define LE_SLOT_SET(l, s) ((l)->kinds[s] != LE_SLOT_UNSET)
 
 /* le_layout: the layout of tp with nslots slots set in 'order', of
-   'kinds' (nslots of them) and, where 'consts' isn't NULL, the constants
-   of their LE_SLOT_CONST slots; NULL with a MemoryError. le_layout_store:
-   the layout a block of layout l has once a value of kind 'kind' (the
-   constant 'konst' for LE_SLOT_CONST) is stored in its slot s, set last
-   in the order where it was unset; NULL with a
-   MemoryError. LeBlock_New: a block of that layout, its slot words 0;
-   NULL with a MemoryError. le_compact_real: the real object of a
+   formats 'kinds' (nslots of them); NULL with a MemoryError. Making one
+   widens its class's formats to hold it. le_class_format: the format
+   tp's class (with 'keys' for a compact dict) has for slot s, which a
+   block made now stores in: unset where none of its blocks set it, any
+   object where it widened too often. le_layout_store: the layout a block
+   of layout l has once slot s is of format 'kind' (wider than its own,
+   or the first where it was unset, set last in the order), the class's
+   formats widened to it; NULL with a MemoryError. le_layout_current: the
+   layout a block of deprecated layout l moves to, of the class's formats
+   now; NULL with a MemoryError. le_block_move: block c, of a layout
+   'to' widens, moved to 'to' in place, its words widened (raw values
+   boxed); 0, or -1 with a MemoryError, c unchanged. LeBlock_New: a block
+   of that layout, its slot words 0; NULL with a MemoryError.
+   le_compact_real: the real object of a
    compact instance, made with every compact instance it reaches, a new
    reference; NULL with an exception. le_compact_collect: the cycles of
    blocks nothing else holds made real, for CPython's collector to free
@@ -320,13 +363,18 @@ le_block_dealloc(le_compact_t *c);
 
 EXTERNFN le_layout_t *
 le_layout(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
-          const unsigned char *kinds, PyObject *const *consts);
+          const unsigned char *kinds);
+EXTERNFN int
+le_class_format(PyTypeObject *tp, PyObject *keys, Py_ssize_t s);
 EXTERNFN le_layout_t *
-le_layout_store(le_layout_t *l, Py_ssize_t s, int kind, PyObject *konst);
+le_layout_store(le_layout_t *l, Py_ssize_t s, int kind);
+EXTERNFN le_layout_t *
+le_layout_current(le_layout_t *l);
+EXTERNFN int
+le_block_move(le_compact_t *c, le_layout_t *to);
 /* le_layout_dict: the layout of compact dicts of 'keys' (borrowed, kept
    for good by the caller), 'made' of them made at once, in blocks of
-   'room' slots of 'kinds' (unset past the keys) and, where 'consts' isn't
-   NULL, the constants of their LE_SLOT_CONST slots; NULL with a
+   'room' slots of 'kinds' (unset past the keys); NULL with a
    MemoryError. le_dict_presized (Objects/
    pdictobject.c): an empty dict with the table CPython gives one made at
    once with the first 'made' of 'keys', a new reference; where only
@@ -334,7 +382,7 @@ le_layout_store(le_layout_t *l, Py_ssize_t s, int kind, PyObject *konst);
    None. */
 EXTERNFN le_layout_t *
 le_layout_dict(PyObject *keys, uintptr_t made, const unsigned char *kinds,
-               PyObject *const *consts, Py_ssize_t room);
+               Py_ssize_t room);
 EXTERNFN PyObject *
 le_dict_presized(PyObject *keys, long made);
 /* le_compact_address: block c's id, the address its object has, or will
