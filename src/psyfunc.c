@@ -2985,8 +2985,7 @@ gen_run_tests(PsycoObject *po, PyCodeObject *co, vinfo_t *vt, vinfo_t *vts,
    would do other than run the entry: the generator running or finished,
    or not started when the value sent may not be None, frame locals made,
    gen_run_tests, no entry compiled yet), -1 on error. 'resumed' as for
-   gen_run_tests. With 'ventry' NULL, for a body paused on its segment,
-   its state is not tested. */
+   gen_run_tests. */
 static int
 gen_step_tests(PsycoObject *po, const struct gen_layout *L, vinfo_t *vgen,
                PyCodeObject *co, le_gen_layout_t *t, vinfo_t *vts,
@@ -2995,13 +2994,10 @@ gen_step_tests(PsycoObject *po, const struct gen_layout *L, vinfo_t *vgen,
     vinfo_t *vt, *vindex, *vb;
     int r;
 #if LE_HAS_INTERPRETER_FRAME
-    /* a body on its segment has started, and its call address says
-       whether it runs (gen_send) */
-    if (ventry != NULL &&
-        ((r = gen_field_test_i(po, vgen, L->state, FRAME_EXECUTING, Py_GE)) !=
-             0 ||
-         (sends_any && (r = gen_field_test_i(po, vgen, L->state, FRAME_CREATED,
-                                             Py_EQ)) != 0)))
+    if ((r = gen_field_test_i(po, vgen, L->state, FRAME_EXECUTING, Py_GE)) !=
+            0 ||
+        (sends_any && (r = gen_field_test_i(po, vgen, L->state, FRAME_CREATED,
+                                            Py_EQ)) != 0))
         return r < 0 ? -1 : 0;
     vb = gen_frame_base(po, vgen);
 #else
@@ -3036,9 +3032,7 @@ gen_step_tests(PsycoObject *po, const struct gen_layout *L, vinfo_t *vgen,
     }
     vt = vinfo_new(CompileTime_New((long)t));
     r = gen_run_tests(po, co, vt, vts, vb, L, NULL, NULL, resumed, false);
-    if (r == 0 && ventry == NULL)
-        r = 1; /* a body on its segment goes on where it is */
-    else if (r == 0) {
+    if (r == 0) {
         /* the entry at the frame's place */
         vindex = gen_direct_index(po, co, vb);
         r = vindex == NULL ? -1 : gen_entry_at(po, vt, vindex, ventry);
@@ -4315,6 +4309,27 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
         r = sends_any ? 0 : vgen_start(po, vgen, co, t, vts, &ventry);
         starting = true;
     }
+    else if (on_seg) {
+        /* a resume is a call, with a call's one test: the threshold,
+           which a changed setting trips too, and the callee's own
+           sys.monitoring tools, which every compiled call still tests;
+           where a held record's step is made with its holder's resume, the
+           tools only */
+        if (PsycoVgen_Check(vgen))
+            vobj = PsycoGen_Record(vgen);
+        if (held && resumed_with_tests(po)) {
+#if LE_HAS_MONITORING
+            r = co != po->pr.co ? le_code_tools_on(po, co) : 0;
+#else
+            r = 0;
+#endif
+        }
+        else
+            r = call_refused(po, vts, co);
+        r = r < 0 ? -1 : r == 0;
+        if (r == 1 && (vbase = gen_frame_base(po, vobj)) == NULL)
+            r = -1;
+    }
     else {
         /* a record has had its first step: it was made for it */
         bool may_be_new = !held && !PsycoVgen_Check(vgen);
@@ -4322,7 +4337,7 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
             vobj = PsycoGen_Record(vgen);
         r = gen_step_tests(po, L, vobj, co, t, vts, sends_any && may_be_new,
                            held && (chain != NULL || resumed_with_tests(po)),
-                           &vbase, on_seg ? NULL : &ventry);
+                           &vbase, &ventry);
     }
     if (r == 1 && vbase == NULL) {
         /* a new virtual generator's: its record's frame */
@@ -4346,7 +4361,8 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     /* a record paused at a yield from that steps another record: the
        chain is stepped at its innermost (eval_hook.c) */
     if (r == 1 && chain == NULL && L == &record_layout && vasend == NULL &&
-        !PsycoGenexpr_Check(vgen) && (co->co_flags & CO_GENERATOR)) {
+        !on_seg && !PsycoGenexpr_Check(vgen) &&
+        (co->co_flags & CO_GENERATOR)) {
         if (PsycoVgen_Check(vgen))
             vobj = PsycoGen_Record(vgen);
         v = psyco_get_field(po, vobj, GEN_chain);
@@ -4382,10 +4398,10 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
        that made it, whose frame runs to RETURN_GENERATOR. */
     if (r == 1)
         r = step_enter(po, vts, through_c,
-                       chain != NULL
-                           ? LE_HAS_SEND_GEN_SKIPS_RECURSION_TEST
-                           : !starting && step_skips_recursion_test(
-                                              out, through_c, vasend));
+                       chain != NULL ? LE_HAS_SEND_GEN_SKIPS_RECURSION_TEST
+                       : on_seg      ? true
+                                     : !starting && step_skips_recursion_test(
+                                                   out, through_c, vasend));
     if (r <= 0) {
         vinfo_decref(vts, po);
         vinfo_xdecref(ventry, po);
@@ -4436,7 +4452,7 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
 placed:
     /* and its stack as its start left it, the same at each yield
        (pycompiler.c:gen_frame_pause) */
-    if (on_seg && !LE_HAS_RUNNING_STACK_HIDDEN)
+    if (on_seg)
         goto stacked;
 #if LE_HAS_FRAME_STACKREFS
     v = integer_add_i(po, vobj,
@@ -4454,7 +4470,12 @@ placed:
 stacked:
 #else
     /* linked to the thread's innermost frame, as gen_send_ex links it,
-       and running as ceval's prologue leaves it (le_gen_frame_run) */
+       and running as ceval's prologue leaves it (le_gen_frame_run); a body
+       on its segment leaves its frame as its start left it, its call
+       address saying whether it runs, and a spill writes it
+       (segments.c:le_gen_seg_spill) */
+    if (on_seg)
+        goto linked;
     v = psyco_get_field(po, vts, TSTATE_frame);
     if (v == NULL || !psyco_incref_v(po, v) ||
         !psyco_put_field(po, vbase, FO_back, v))
@@ -4470,6 +4491,7 @@ stacked:
         !gen_put_i(po, vbase, FO_executing, 1))
         goto error_nov;
 #endif
+linked:
 #endif
 
     /* the value sent, as gen_send_ex2 sends it, and the frame. yield
@@ -4554,8 +4576,18 @@ stacked:
 #endif
     }
     else {
+        r = 0;
+        if (starting && seg_step) {
+            /* paused on the segment it started on, whose call address
+               says so: its frame is left as its start left it */
+            v = psyco_get_field(po, vobj, GEN_seg);
+            r = v == NULL ? -1 : gen_test(po, integer_cmp_i(po, v, 0, Py_NE));
+            vinfo_xdecref(v, po);
+            r = r < 0 ? -1 : r > 0 ? 2 : 0;
+        }
 #if LE_HAS_INTERPRETER_FRAME
-        r = gen_field_test_i(po, vobj, L->state, FRAME_EXECUTING, Py_GE);
+        if (r == 0)
+            r = gen_field_test_i(po, vobj, L->state, FRAME_EXECUTING, Py_GE);
         if (r == 0) {
             vprevious = psyco_get_field(po, vobj, L->exc_previous);
             r = vprevious == NULL
@@ -4563,8 +4595,11 @@ stacked:
                     : gen_test(po, integer_cmp_i(po, vprevious, 0, Py_EQ));
         }
 #else
-        r = gen_frame_ended(po, vbase);
+        if (r == 0)
+            r = gen_frame_ended(po, vbase);
 #endif
+        if (r == 2)
+            r = 0;
     }
     vinfo_xdecref(vseg, po);
     vseg = NULL;
@@ -4645,6 +4680,8 @@ stacked:
 #else
     /* unlinked, as gen_send_ex unlinks it, and no longer running, as
        ceval's epilogue and gen_send_ex leave it (le_gen_frame_end) */
+    if (on_seg)
+        goto unlinked;
     v = psyco_get_field(po, vbase, FO_back);
     if (v == NULL)
         goto error_nov;
@@ -4657,6 +4694,7 @@ stacked:
         !gen_put_i(po, vobj, GEN_running, 0))
         goto error_nov;
 #endif
+unlinked:
 #endif
     vinfo_decref(vbase, po);
     if (vasend != NULL) {
