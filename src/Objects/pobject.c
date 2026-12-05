@@ -6299,6 +6299,26 @@ psyco_compact_own(PsycoObject *po, vinfo_t *v)
     }
 }
 
+DEFINEFN
+void
+psyco_virtual_own(PsycoObject *po, vinfo_t *v)
+{
+    long mask = VirtualTime_Get(v->source)->pyobject_mask;
+    int i, n = v->array->count;
+    if (PsycoInstance_IsCompact(v)) {
+        psyco_compact_own(po, v);
+        return;
+    }
+    /* a shared tuple's last item is its identity word's address */
+    if (PsycoTuple_IsShared(v))
+        n--;
+    for (i = 0; i < n; i++) {
+        vinfo_t *part = v->array->items[i];
+        if (part != NULL && (i < LONG_BIT - 1 ? (mask >> i) & 1 : mask < 0))
+            need_reference(po, part);
+    }
+}
+
 /* how deep own_walk looks into values, and into an inlined frame's
    parents' (LOC_INLINING) */
 #define OWN_DEPTH 32
