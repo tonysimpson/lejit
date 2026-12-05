@@ -25,7 +25,8 @@ le_settings_changed(void);
    direct. Checked where this thread hasn't seen the settings version yet,
    or while the settings need every call checked, which leaves the
    threshold where no stack pointer passes it; else the threshold goes
-   back to c_stack_low, and the call is checked only if it is below that. */
+   back to threadstate.h:le_thread_threshold, and the call is checked only
+   if it is below that. */
 EXTERNFN int
 le_call_guard(void);
 
