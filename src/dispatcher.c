@@ -509,17 +509,47 @@ psyco_freeze_begin(vinfo_array_t *aa)
    (piece NULL) the next of a block counted for them */
 static source_known_t *constants_next;
 
+/* A record's copies, one per distinct constant: the open table of those
+   made so far for the record now frozen, by value, flags and use */
+static source_known_t **constants_seen;
+static size_t constants_mask;
+
+static void
+constants_seen_begin(long n)
+{
+    size_t size = 16;
+    while (size < 2 * (size_t)n) size *= 2;
+    if (size > constants_mask + 1 || constants_seen == NULL) {
+        PyMem_Free(constants_seen);
+        constants_seen = PyMem_Malloc(size * sizeof(*constants_seen));
+        if (constants_seen == NULL)
+            OUT_OF_MEMORY();
+        constants_mask = size - 1;
+    }
+    memset(constants_seen, 0, (constants_mask + 1) * sizeof(*constants_seen));
+}
+
 static void
 record_constant_own(Source *slot, le_piece_t *piece)
 {
     source_known_t *sk = CompileTime_Get(*slot);
-    source_known_t *own = piece != NULL
-                              ? le_piece_arena_alloc(piece, sizeof(*own))
-                              : constants_next++;
-    own->refcount1_flags =
-        (sk->refcount1_flags & SkFlagMask) + (1L << 40) * SkFlagEnd;
-    own->value = sk->value;
-    own->used = sk->used;
+    long flags = sk->refcount1_flags & SkFlagMask;
+    size_t k =
+        ((size_t)sk->value * 0x9E3779B97F4A7C15UL >> 7) & constants_mask;
+    source_known_t *own;
+    while ((own = constants_seen[k]) != NULL &&
+           (own->value != sk->value ||
+            (own->refcount1_flags & SkFlagMask) != flags ||
+            own->used != sk->used))
+        k = (k + 1) & constants_mask;
+    if (own == NULL) {
+        own = piece != NULL ? le_piece_arena_alloc(piece, sizeof(*own))
+                            : constants_next++;
+        own->refcount1_flags = flags + (1L << 40) * SkFlagEnd;
+        own->value = sk->value;
+        own->used = sk->used;
+        constants_seen[k] = own;
+    }
     *slot = CompileTime_NewSk(own);
     sk_decref(sk); /* fz_compress's */
 }
@@ -593,6 +623,7 @@ psyco_freeze_end_heap(void **block)
         OUT_OF_MEMORY();
     *block = dest;
     constants_next = (source_known_t *)dest;
+    constants_seen_begin(n);
     dest += n * sizeof(source_known_t);
     memcpy(dest, record_internal.buf_begin, frozen_arg_size);
     memcpy(dest + frozen_arg_size, record_internal.buf_opc, frozen_opc_size);
@@ -616,10 +647,17 @@ psyco_freeze_end(code_t *code)
     memcpy(dest, record_internal.buf_begin, frozen_arg_size);
     memcpy(dest + frozen_arg_size, record_internal.buf_opc, frozen_opc_size);
     record_internal_enter();
-    cmpinternal.buf_opc = (signed char *)(dest + frozen_arg_size);
-    cmpinternal.buf_args = (Source *)(dest + frozen_arg_size);
     {
-        int count = *cmpinternal.buf_opc++;
+        int count;
+        cmpinternal.buf_opc = (signed char *)(dest + frozen_arg_size);
+        cmpinternal.buf_args = (Source *)(dest + frozen_arg_size);
+        count = *cmpinternal.buf_opc++;
+        if (count == FZ_OPC_EXT)
+            count = (int)*--cmpinternal.buf_args;
+        constants_seen_begin(record_constants_count(count));
+        cmpinternal.buf_opc = (signed char *)(dest + frozen_arg_size);
+        cmpinternal.buf_args = (Source *)(dest + frozen_arg_size);
+        count = *cmpinternal.buf_opc++;
         if (count == FZ_OPC_EXT)
             count = (int)*--cmpinternal.buf_args;
         record_constants_own(count, piece);
