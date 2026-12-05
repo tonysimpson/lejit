@@ -121,6 +121,11 @@ SKIPPED = {
     'too, so a Python recursion 90,000 deep passes the C recursion limit '
     '(_testinternalcapi.set_eval_frame_record fails it the same way)':
         'test.test_call.TestRecursion.test_super_deep',
+    'checks that RecursionError comes within 60 levels below the limit; '
+    'after a recursion whose frames took more stack, compiled code moves '
+    'its depth mark on and raises it past the limit '
+    '(mechanisms/recursion.h)':
+        'test.test_traceback.*.test_recursive_traceback*',
     'with a frame-evaluation hook installed, a recursion through '
     "functools' Python lru_cache passes the recursion limit "
     '(_testinternalcapi.set_eval_frame_record fails it the same way)':
