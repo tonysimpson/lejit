@@ -108,14 +108,14 @@ _Static_assert(_Py_IMMORTAL_INITIAL_REFCNT == 0xC0000000,
         END_SHORT_JUMP(9);              \
     } while (0)
 #else
-#define INC_OB_REFCNT_internal(rg)                             \
-    do {                                                       \
-        if (CPY_OFFSET(PyObject, ob_refcnt) == 0) {            \
-            ADD_A_I8(rg, 1);                                   \
-        }                                                      \
-        else {                                                 \
-            ADD_O8_I8(rg, CPY_OFFSET(PyObject, ob_refcnt), 1); \
-        }                                                      \
+#define INC_OB_REFCNT_internal(rg)                        \
+    do {                                                  \
+        if (LE_OFS_PyObject__ob_refcnt == 0) {            \
+            ADD_A_I8(rg, 1);                              \
+        }                                                 \
+        else {                                            \
+            ADD_O8_I8(rg, LE_OFS_PyObject__ob_refcnt, 1); \
+        }                                                 \
     } while (0)
 
 /* Py_INCREF() for a compile-time-known 'pyobj' */

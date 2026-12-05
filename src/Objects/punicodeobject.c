@@ -992,18 +992,18 @@ done:
     return r;
 }
 
-#define STRIP_META(NAME, TYPE)                                                \
-    static vinfo_t *p##NAME(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)   \
-    {                                                                         \
-        vinfo_t *r = strip_view(po, self, vargs, TYPE);                       \
-        return r != VIEW_NOT_ONE                                              \
-                   ? r                                                        \
-                   : PsycoCFunction_CallFast(po, cfunc_##NAME, METH_FASTCALL, \
-                                             self, vargs);                    \
+#define STRIP_META(meta, cfunc, TYPE)                                        \
+    static vinfo_t *meta(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)     \
+    {                                                                        \
+        vinfo_t *r = strip_view(po, self, vargs, TYPE);                      \
+        return r != VIEW_NOT_ONE                                             \
+                   ? r                                                       \
+                   : PsycoCFunction_CallFast(po, cfunc, METH_FASTCALL, self, \
+                                             vargs);                         \
     }
-STRIP_META(unicode_lstrip, 0)
-STRIP_META(unicode_rstrip, 1)
-STRIP_META(unicode_strip, 2)
+STRIP_META(punicode_lstrip, cfunc_unicode_lstrip, 0)
+STRIP_META(punicode_rstrip, cfunc_unicode_rstrip, 1)
+STRIP_META(punicode_strip, cfunc_unicode_strip, 2)
 #undef STRIP_META
 
 static PyCFunction cfunc_unicode_partition, cfunc_unicode_rpartition;
