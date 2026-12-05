@@ -756,6 +756,33 @@ def star_called(n):
     return out, xs[-1], a[0] is os[0] if n else None, len(os)
 
 
+def extended(n):
+    # xs.extend(ys) of two compact lists in the block, widened where their
+    # items differ, itself included; a real list into one and one into a
+    # real list are CPython's own
+    xs, fs, os = [], [], []
+    for i in range(n):
+        xs.append(i)
+        fs.append(i * 0.5)
+        os.append(Ordered(i))
+    a = xs[:]
+    a.extend(xs)
+    b = xs[:]
+    b.extend(fs)
+    c = os[:]
+    c.extend(xs)
+    d = xs[:0]
+    d.extend(os)
+    e = xs[:]
+    e.extend(e)
+    f = [None, 'x']
+    f.extend(xs)
+    g = xs[:]
+    g.extend(list('ab'))
+    xs.extend([])
+    return a, b, [getattr(o, 'k', o) for o in c], [o.k for o in d], e, f, g, xs
+
+
 def built_from(n):
     xs, os = [], []
     for i in range(n):
@@ -876,6 +903,7 @@ CASES = [
     ('sorted_objects', "[(0,), (1,), (2,), (7,), (20,)]", {}),
     ('removed', "[(0,), (1,), (3,), (20,)]", {}),
     ('star_called', "[(0,), (1,), (2,), (20,)]", {}),
+    ('extended', "[(0,), (1,), (3,), (20,)]", {}),
     ('built_from', "[(0,), (1,), (20,)]", {}),
     ('joined', "[(0,), (1,), (20,)]", {}),
     ('concatenated', "[(0,), (1,), (20,)]", {}),

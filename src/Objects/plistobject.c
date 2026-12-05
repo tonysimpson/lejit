@@ -1631,18 +1631,29 @@ static PyCFunction cfunc_list_extend;
 
 /* l.extend(x): a pending generator only the call holds runs fused
    (psyfunc.c:psyco_call_genexpr), each value appended to the list, as
-   list_extend appends what it iterates */
+   list_extend appends what it iterates; a list x into a compact l is
+   l[len(l):] = x, which list_extend's resize and copy are, both compact */
 static vinfo_t *
 plist_extend(PsycoObject *po, vinfo_t *self, vinfo_t *x)
 {
+    vinfo_t *end;
+    int done;
     int fuse =
         Psyco_KnownType(self) == &PyList_Type ? psyco_genexpr_fuse(po, x) : 0;
     if (fuse < 0)
         return NULL;
-    if (fuse == 0)
-        return psyco_generic_call(po, cfunc_list_extend,
-                                  CfCommonNewRefPyObject, "vv", self, x);
-    return psyco_genexpr_into(po, x, GENEXPR_LIST, self);
+    if (fuse > 0)
+        return psyco_genexpr_into(po, x, GENEXPR_LIST, self);
+    if (Psyco_KnownType(self) == &PyList_Type &&
+        Psyco_KnownType(x) == &PyList_Type) {
+        end = vinfo_new(CompileTime_New(PY_SSIZE_T_MAX));
+        done = clist_ass_slice(po, self, end, end, x);
+        vinfo_decref(end, po);
+        if (done != 0)
+            return done > 0 ? psyco_vi_None() : NULL;
+    }
+    return psyco_generic_call(po, cfunc_list_extend, CfCommonNewRefPyObject,
+                              "vv", self, x);
 }
 
 INITIALIZATIONFN
