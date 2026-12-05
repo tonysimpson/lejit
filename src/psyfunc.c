@@ -2676,7 +2676,7 @@ struct gen_layout {
 #if LE_GEN_SEGMENTS
 /* a plain generator's record's segment, or NULL (segments.h) */
 #define GEN_seg \
-    FMUT(DEF_FIELD(PyGenObject, gi_origin_or_finalizer, NO_PREV_FIELD))
+    FMUT(DEF_FIELD(LE_GEN_SEG_HOLDER, LE_GEN_SEG_FIELD, NO_PREV_FIELD))
 /* a segment's call address */
 #define SEG_call FMUT(DEF_FIELD(le_gen_seg_t, call, NO_PREV_FIELD))
 #endif

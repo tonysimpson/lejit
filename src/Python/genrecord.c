@@ -452,7 +452,7 @@ record_face(le_gen_record_t *r, PyFunctionObject *func)
 {
     le_frame_t *f = le_record_frame(r);
 #if LE_GEN_SEGMENTS
-    if (r->gi_origin_or_finalizer != NULL) /* it may hold a segment */
+    if (*le_gen_seg_word(r) != NULL) /* it may hold a segment */
         le_gen_seg_spill((PyObject *)r);
 #endif
     if (r->gi_frame_state < FRAME_CLEARED) {
@@ -658,7 +658,7 @@ record_close(le_gen_record_t *r)
     if (s != NULL && r->gi_frame_state < FRAME_EXECUTING &&
         record_seg_close(r, s))
         goto closed;
-    if (r->gi_origin_or_finalizer != NULL) /* it may hold a segment */
+    if (*le_gen_seg_word(r) != NULL) /* it may hold a segment */
         le_gen_seg_spill((PyObject *)r);
 #endif
     if (r->gi_frame_state == FRAME_CREATED) {
@@ -887,6 +887,10 @@ static PyObject *
 record_face(le_gen_record_t *r, PyFunctionObject *func)
 {
     (void)func;
+#if LE_GEN_SEGMENTS
+    if (*le_gen_seg_word(r) != NULL) /* it may hold a segment */
+        le_gen_seg_spill((PyObject *)r);
+#endif
     LE_STAT(le_stat_gen_records[r->gi_frame == NULL ? 4 : 1]++);
     return face_of(r);
 }
@@ -915,13 +919,129 @@ le_gen_record_after_ceval(PyObject *rec)
     return 0;
 }
 
+/* the record's frame let go, as a generator's dealloc lets it go: its
+   words, those of its stack too, then the rest, as frame_dealloc frees */
+static void
+record_frame_drop(le_gen_record_t *r)
+{
+    PyFrameObject *f = r->gi_frame;
+    int k, n = le_code_nlocalsplus(le_frame_code(f));
+    if (f->f_lasti >= 0)
+        n += le_frame_stack_depth(f);
+    f->f_gen = NULL;
+    r->gi_frame = NULL;
+    for (k = 0; k < n; k++) word_clear(le_frame_word_take(f, k));
+    if (f->f_lasti >= 0)
+        le_frame_set_stack_depth(f, 0);
+    if (Py_REFCNT(f) > 1 && !LE_GC_IS_TRACKED(f))
+        PyObject_GC_Track(f);
+    Py_DECREF(f);
+}
+
+#if LE_GEN_SEGMENTS
+/* a generator of the record 'r' that has ended, for an error's message: a
+   new reference, or NULL with an exception */
+static PyObject *
+ended_face(le_gen_record_t *r)
+{
+    PyGenObject *gen = PyObject_GC_New(PyGenObject, &PyGen_Type);
+    if (gen == NULL)
+        return NULL;
+    memset((char *)gen + sizeof(PyObject), 0,
+           sizeof(PyGenObject) - sizeof(PyObject));
+    Py_INCREF(r->gi_code);
+    gen->gi_code = r->gi_code;
+    Py_INCREF(r->gi_name);
+    gen->gi_name = r->gi_name;
+    Py_INCREF(r->gi_qualname);
+    gen->gi_qualname = r->gi_qualname;
+    PyObject_GC_Track(gen);
+    return (PyObject *)gen;
+}
+
+/* the exception set written as unraisable with the generator 'gen', as
+   from the frame Python sees as the innermost, which CPython's writer
+   reads from the thread */
+static int
+unraisable_write(void *gen)
+{
+    PyErr_WriteUnraisable(gen);
+    return 0;
+}
+
+/* The record 'r' paused on its segment 's' closed there as CPython's
+   close and finaliser close it: GeneratorExit raised at its yield
+   (segments.c:le_gen_seg_throw), an exception other than that or
+   StopIteration, or a yield, written as unraisable with a generator of
+   it, and a body that yields let go without running, as CPython's dealloc
+   lets it go. A body pauses on its segment only at a plain yield, never
+   in a yield from. 0 where CPython's close does more, which its face
+   does: a tool watching, frame locals made, or the recursion limit
+   reached. */
+static int
+record_seg_close(le_gen_record_t *r, le_gen_seg_t *s)
+{
+    PyFrameObject *f = r->gi_frame;
+    PyThreadState *ts = PyThreadState_GET();
+    PyObject *t, *v, *tb, *result;
+    int ended;
+    if (le_tracing_now(ts, le_frame_code(f)) || le_frame_locals(f) != NULL)
+        return 0;
+    PyErr_Fetch(&t, &v, &tb);
+    if (le_recursion_enter(ts)) {
+        PyErr_Clear();
+        PyErr_Restore(t, v, tb);
+        return 0;
+    }
+    LE_STAT(le_stat_gen_records[2]++);
+    PyErr_SetNone(PyExc_GeneratorExit);
+    result = le_gen_seg_throw((PyObject *)r, s, &ended);
+    le_recursion_leave(ts);
+    if (result != NULL) {
+        Py_DECREF(result);
+        if (!ended)
+            PyErr_SetString(PyExc_RuntimeError,
+                            "generator ignored GeneratorExit");
+    }
+    else if (PyErr_ExceptionMatches(PyExc_GeneratorExit) ||
+             PyErr_ExceptionMatches(PyExc_StopIteration))
+        PyErr_Clear();
+    if (PyErr_Occurred()) {
+        PyObject *et, *ev, *etb, *gen;
+        PyErr_Fetch(&et, &ev, &etb);
+        gen = ended_face(r);
+        if (gen == NULL)
+            PyErr_Clear();
+        PyErr_Restore(et, ev, etb);
+        le_with_frames_current(unraisable_write, gen != NULL ? gen : Py_None);
+        Py_XDECREF(gen);
+    }
+    if (!ended) {
+        le_gen_seg_spill((PyObject *)r);
+        record_frame_drop(r);
+    }
+    PyErr_Restore(t, v, tb);
+    return 1;
+}
+#endif
+
 /* Closed as its last reference goes, as CPython drops a generator in the
    same state. Not started, its close only unwinds it at once, so its frame
-   goes here; paused, its face is made and dropped, which closes it. */
+   goes here; paused, its face is made and dropped, which closes it, or on
+   its segment, it is closed there. */
 static void
 record_close(le_gen_record_t *r)
 {
     PyFrameObject *f = r->gi_frame;
+#if LE_GEN_SEGMENTS
+    le_gen_seg_t *s = le_gen_seg_paused((PyObject *)r);
+    if (s != NULL && record_seg_close(r, s))
+        f = NULL;
+    else if (*le_gen_seg_word(r) != NULL) { /* it may hold a segment */
+        le_gen_seg_spill((PyObject *)r);
+        f = r->gi_frame;
+    }
+#endif
     if (f != NULL && f->f_lasti >= 0) {
         PyObject *t, *v, *tb, *gen;
         PyErr_Fetch(&t, &v, &tb);
@@ -935,16 +1055,8 @@ record_close(le_gen_record_t *r)
         if (gen != NULL)
             return;
     }
-    if (f != NULL) {
-        /* never run: its words, then the rest, as frame_dealloc frees */
-        int k, n = le_code_nlocalsplus(le_frame_code(f));
-        f->f_gen = NULL;
-        r->gi_frame = NULL;
-        for (k = 0; k < n; k++) word_clear(le_frame_word_take(f, k));
-        if (Py_REFCNT(f) > 1 && !LE_GC_IS_TRACKED(f))
-            PyObject_GC_Track(f);
-        Py_DECREF(f);
-    }
+    if (f != NULL)
+        record_frame_drop(r); /* never run */
     Py_CLEAR(r->gi_code);
     Py_CLEAR(r->gi_name);
     Py_CLEAR(r->gi_qualname);

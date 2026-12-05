@@ -159,6 +159,10 @@ extern int psyco_frames_exposed;
    (frames.c), for signal handlers, which are given the current frame */
 extern int
 le_with_frames_linked(int (*fn)(void *), void *arg);
+/* and for C that reads the innermost frame from the thread, whatever runs
+   it */
+extern int
+le_with_frames_current(int (*fn)(void *), void *arg);
 /* whether a pending call is one LeJIT queued itself (codemanager.c) */
 extern bool
 le_pending_is_own(int (*func)(void *));

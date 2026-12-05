@@ -581,7 +581,7 @@ gen_entry(le_frame_t *f, le_code_extra_t *x, le_gen_layout_t *t, int nstack,
 DEFINEFN code_t *
 le_gen_seg_entry(le_frame_t *f, code_t **entry)
 {
-    PyCodeObject *co = LE_FRAME_CODE(f);
+    PyCodeObject *co = le_frame_code(f);
     le_code_extra_t *x = le_code_extra(co);
     le_gen_layout_t *t;
     CodeBufferObject *codebuf;
@@ -592,9 +592,11 @@ le_gen_seg_entry(le_frame_t *f, code_t **entry)
         PyErr_Clear();
         return NULL;
     }
+#if LE_HAS_INTERPRETER_FRAME
     /* the place the step moved off (psyfunc.c:gen_send), meanwhile */
     LE_FRAME_PLACE(f) =
         (_Py_CODEUNIT *)((char *)LE_FRAME_PLACE(f) - LE_GEN_RUN_STEP);
+#endif
     *entry = t->entries[le_gen_layout_index(f)];
     if (t->seg_start == NULL && x->merge_points != NULL &&
         t->globals == le_frame_globals(f) &&
@@ -604,8 +606,10 @@ le_gen_seg_entry(le_frame_t *f, code_t **entry)
         codebuf = compile_resume(f, x, x->merge_points, nstack, 0, true);
         t->seg_start = codebuf != NULL ? codebuf : (CodeBufferObject *)Py_None;
     }
+#if LE_HAS_INTERPRETER_FRAME
     LE_FRAME_PLACE(f) =
         (_Py_CODEUNIT *)((char *)LE_FRAME_PLACE(f) + LE_GEN_RUN_STEP);
+#endif
     if (t->seg_start == NULL || t->seg_start == (CodeBufferObject *)Py_None)
         return NULL;
     return t->seg_start->codestart;

@@ -9742,6 +9742,7 @@ yield_on_segment(PsycoObject *po, int at)
         PUSH(psyco_vi_None());
         return 0;
     }
+#if LE_HAS_INTERPRETER_FRAME
     /* running again: the step leaves the state to the body
        (psyfunc.c:gen_send) */
     if (!put_nth_i(po, psyco_frame_words_frame(po), FRAME_bytes,
@@ -9750,6 +9751,7 @@ yield_on_segment(PsycoObject *po, int at)
             vinfo_decref(sent, po);
         return -1;
     }
+#endif
     if (r == 2) {
         PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)), NULL);
         return -1;

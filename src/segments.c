@@ -444,6 +444,7 @@ le_call_as_direct(void *fn, long a, long b, long c, long d)
 #endif /* LE_STACK_SEGMENTS */
 
 #if LE_GEN_SEGMENTS
+#include "processor.h"
 #include "Python/genrecord.h"
 #include "Python/threadstate.h"
 #include "eval_hook.h"
@@ -534,7 +535,7 @@ le_gen_seg_begin(void *frame, PyObject *sent)
     code_t *entry = NULL;
     le_gen_seg_t *s;
     long *top;
-    if (gen_seg_code(LE_FRAME_CODE(f)))
+    if (gen_seg_code(le_frame_code(f)))
         entry = le_gen_seg_entry(f, &b.entry);
     else
         le_gen_seg_entry(f, &b.entry);
@@ -557,9 +558,9 @@ le_gen_seg_begin(void *frame, PyObject *sent)
     s->sp = (char *)&top[-7];
     s->call = le_gen_seg_start;
     s->body_slot = &top[-3];
-    s->owner = &r->gi_origin_or_finalizer;
+    s->owner = le_gen_seg_word(r);
     s->block = LE_GEN_BLOCK(r);
-    r->gi_origin_or_finalizer = (PyObject *)s;
+    *s->owner = (PyObject *)s;
     LE_STAT(le_stat_gen_segs[0]++);
     b.seg = s;
     return b;
@@ -570,11 +571,47 @@ le_gen_seg_paused(PyObject *rec)
 {
     le_gen_record_t *r = (le_gen_record_t *)rec;
     le_frame_t *f = le_record_frame(r);
-    le_gen_seg_t *s = (le_gen_seg_t *)r->gi_origin_or_finalizer;
-    if (s == NULL || s->call == le_gen_seg_running ||
-        LE_FRAME_CODE(f) == NULL || !gen_seg_code(LE_FRAME_CODE(f)))
+    le_gen_seg_t *s = (le_gen_seg_t *)*le_gen_seg_word(r);
+    if (s == NULL || f == NULL || le_frame_code(f) == NULL ||
+        !gen_seg_code(le_frame_code(f)) || s->call == le_gen_seg_running)
         return NULL;
     return s;
+}
+
+/* the record's run begins, as a step begins it (psyfunc.c:gen_send) */
+static void
+seg_run_begin(PyThreadState *ts, le_gen_record_t *r, le_frame_t *f)
+{
+    r->gi_exc_state.previous_item = ts->exc_info;
+    ts->exc_info = &r->gi_exc_state;
+#if LE_HAS_INTERPRETER_FRAME
+    r->gi_frame_state = FRAME_EXECUTING;
+    f->previous = le_frame_current(ts);
+#else
+    Py_XINCREF(ts->frame);
+    f->f_back = ts->frame;
+#if !LE_HAS_FRAME_STATE
+    r->gi_running = 1;
+#endif
+#endif
+    le_gen_frame_run(f);
+}
+
+/* and pauses, as a step leaves it at a yield */
+static void
+seg_run_paused(PyThreadState *ts, le_gen_record_t *r, le_frame_t *f)
+{
+    ts->exc_info = r->gi_exc_state.previous_item;
+    r->gi_exc_state.previous_item = NULL;
+#if LE_HAS_INTERPRETER_FRAME
+    f->previous = NULL;
+#else
+    Py_CLEAR(f->f_back);
+#if !LE_HAS_FRAME_STATE
+    f->f_executing = 0;
+    r->gi_running = 0;
+#endif
+#endif
 }
 
 /* the run as a step starts it (psyfunc.c:gen_send): the body of 'r' on
@@ -583,12 +620,7 @@ static PyObject *
 seg_resume_c(PyThreadState *ts, le_gen_record_t *r, le_gen_seg_t *s,
              PyObject *(*resume)(le_gen_seg_t *seg))
 {
-    le_frame_t *f = le_record_frame(r);
-    r->gi_exc_state.previous_item = ts->exc_info;
-    ts->exc_info = &r->gi_exc_state;
-    r->gi_frame_state = FRAME_EXECUTING;
-    f->previous = le_frame_current(ts);
-    le_gen_frame_run(f);
+    seg_run_begin(ts, r, le_record_frame(r));
     le_thread_state_enter();
     return resume(s);
 }
@@ -608,9 +640,7 @@ le_gen_seg_spill(PyObject *rec)
     PyErr_Fetch(&t, &v, &tb);
     ts = PyThreadState_GET();
     result = seg_resume_c(ts, r, s, le_gen_seg_spill_c);
-    ts->exc_info = r->gi_exc_state.previous_item;
-    r->gi_exc_state.previous_item = NULL;
-    le_record_frame(r)->previous = NULL;
+    seg_run_paused(ts, r, le_record_frame(r));
     if (result == NULL)
         PyErr_WriteUnraisable(Py_None);
     else
@@ -622,7 +652,7 @@ DEFINEFN PyObject *
 le_gen_seg_throw(PyObject *rec, le_gen_seg_t *s, int *ended)
 {
     le_gen_record_t *r = (le_gen_record_t *)rec;
-    PyCodeObject *co = LE_FRAME_CODE(le_record_frame(r));
+    PyCodeObject *co = le_frame_code(le_record_frame(r));
     PyThreadState *ts = PyThreadState_GET();
     PyObject *result;
     LE_STAT(le_stat_gen_segs[2]++);
@@ -638,6 +668,7 @@ le_gen_seg_throw(PyObject *rec, le_gen_seg_t *s, int *ended)
     Py_DECREF(co);
     if (s->call == le_gen_seg_finished) {
         /* off its segment: ended, or paused on its frame */
+#if LE_HAS_INTERPRETER_FRAME
         int paused;
         if (le_gen_record_face(rec) != NULL ||
             le_gen_record_ran_in_ceval(rec)) {
@@ -647,12 +678,16 @@ le_gen_seg_throw(PyObject *rec, le_gen_seg_t *s, int *ended)
         }
         result = le_gen_record_finish(ts, rec, result, &paused);
         *ended = !paused;
+#else
+        /* finished as a generator's run: an ended one lets its frame go */
+        result = le_gen_step_end(ts, rec, result);
+        *ended = r->gi_frame == NULL;
+#endif
         return result;
     }
     /* paused again, as a step's yield leaves it */
     *ended = 0;
-    ts->exc_info = r->gi_exc_state.previous_item;
-    r->gi_exc_state.previous_item = NULL;
+    seg_run_paused(ts, r, le_record_frame(r));
     if (result == NULL) {
         /* the value it yielded could not be made */
         PyObject *t, *v, *tb;
@@ -693,7 +728,7 @@ le_gen_segs_paused(void (*mark)(PyCodeObject **cos, int ncos, code_t *at,
     {
         /* the body's frame, in the word over its slot */
         le_frame_t *f = ((le_frame_t **)s->body_slot)[1];
-        PyCodeObject *co = LE_FRAME_CODE(f);
+        PyCodeObject *co = le_frame_code(f);
         stack_frame_info_t **slot = s->body_slot;
         mark(&co, 1, s->call, arg);
         /* and every level a yield from called on it, as its records say */

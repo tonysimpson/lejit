@@ -4954,6 +4954,23 @@ le_with_frames_linked(int (*fn)(void *), void *arg)
     return r;
 }
 
+/* the same, for C that reads the innermost frame from the thread, called
+   where compiled code may run a frame the thread does not name (a frame
+   ceval handed to the eval hook): the innermost frame Python sees */
+int
+le_with_frames_current(int (*fn)(void *), void *arg)
+{
+    linked_t l = {NULL, NULL, NULL};
+    int r;
+    if (nruns > 0)
+        frames_linked(&l, LINK_ALL);
+    r = fn(arg);
+    if (nruns > 0)
+        frames_unlinked(&l);
+    Py_XDECREF(l.top);
+    return r;
+}
+
 /* _warnings.warn walks tstate->frame in C: it runs with the compiled
    frames over the current real frame emulated and current. */
 static PyObject *original_warn = NULL;

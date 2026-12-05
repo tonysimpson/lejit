@@ -65,8 +65,9 @@ typedef struct le_direct_entry_s {
    C) runs its body on a segment of its own
    (le_gen_seg_t at its base, the body's frames below its top): a step
    switches to it, and a yield switches back, the body's machine frame
-   kept where it is. The record's gi_origin_or_finalizer, which no plain
-   generator uses, holds the segment while it has one. Anything else that
+   kept where it is. A word of the record that no plain generator uses
+   (mechanisms/frames.h:le_gen_seg_word) holds the segment while it has
+   one. Anything else that
    needs the record's frame spills it first (le_gen_seg_spill): the body
    is resumed once to store its words as a yield that leaves its machine
    frame does, and ends, its segment freed. Every call the body makes, a
