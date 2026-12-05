@@ -71,12 +71,14 @@ le_verify_heap(const char *op);
    LE_SLOT_OBJECT: a real object, which the block holds a reference to, or
    a block with the low bit set. LE_SLOT_LINK: always a block with the low
    bit set, counted, so that a read needs no test. LE_SLOT_INT: a C long,
-   the int's value. LE_SLOT_FLOAT: a double, or a float constant tagged
-   (LE_FLOAT_CONST_TAG). LE_SLOT_BOOL: 0 or 1. LE_SLOT_NONE, _TRUE and
-   _FALSE: that object, the word unused. Only LE_SLOT_OBJECT and _LINK
-   hold a reference (LE_SLOT_HOLDS). A virtual value of another kind is
-   boxed, LE_SLOT_OBJECT. Formats only widen (le_format_join): unset, then
-   one raw format, then a link, then any object. */
+   the int's value. LE_SLOT_FLOAT: a double, or, in a list's items only, a
+   float constant tagged (LE_FLOAT_CONST_TAG): an instance's or a dict's slot
+   may hold a NaN, whose bits can look tagged. LE_SLOT_BOOL: 0 or 1.
+   LE_SLOT_NONE, _TRUE and _FALSE: that object, the word unused. Only
+   LE_SLOT_OBJECT and _LINK hold a reference (LE_SLOT_HOLDS). A virtual value
+   of another kind is boxed, LE_SLOT_OBJECT. Formats only widen
+   (le_format_join): unset, then one raw format, then a link, then any object.
+ */
 enum {
     LE_SLOT_OBJECT,
     LE_SLOT_INT,
