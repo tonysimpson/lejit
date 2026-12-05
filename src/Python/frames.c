@@ -1980,13 +1980,13 @@ return_address(stack_frame_info_t **own, stack_frame_info_t *rec)
     else if (note != NULL)
         below = note->ret_below;
     p = (code_t **)((char *)own - below);
-    if (*p == want)
+    if (le_handoff_original(p) == want)
         return p;
     lo = return_search_end(own);
     if ((code_t **)own - lo > RET_SEARCH_MAX)
         lo = (code_t **)own - RET_SEARCH_MAX;
     for (q = (code_t **)own - 1; q >= lo; q--)
-        if (*q == want) {
+        if (le_handoff_original(q) == want) {
             if (found != NULL)
                 return NULL;
             if (barrier)
@@ -1996,14 +1996,22 @@ return_address(stack_frame_info_t **own, stack_frame_info_t *rec)
     return found;
 }
 
+static handoff_t *
+handoff_at(code_t **at);
+
 /* A kept frame's barrier goes in the call's return address at 'ret': what
-   the call returns to, which a barrier innermost_slot put there keeps */
+   the call returns to, which a barrier innermost_slot put there keeps. A
+   hand-off's stub there is what the kept frame returns to, as where the
+   hand-off came after it (handoff_add_kept). */
 static code_t *
 barrier_taken(stack_frame_info_t **own, code_t **ret)
 {
     code_t *to = *ret;
     walked_call_t *w;
-    if (to == psyco_return_barrier) {
+    handoff_t *h;
+    if (to == le_handoff_stub && (h = handoff_at(ret)) != NULL)
+        h->at = NULL;
+    else if (to == psyco_return_barrier) {
         w = walked_call(own);
         if (w == NULL || w->ret == NULL)
             psyco_fatal_msg("a kept frame's call has an unknown barrier");
