@@ -520,6 +520,15 @@ psyco_frame_goes_interpreted(PyCodeObject *co);
 /* f's record if LeCode_Run runs it on this thread, else NULL */
 EXTERNFN FrameRuntime *
 psyco_frame_start_get(le_frame_t *f);
+/* The Python levels of this thread's innermost run that ceval's count
+   lacks: compiled calls and inlined frames count nothing, so every level
+   of the run but its own frame, which its entry counted, up to the frame
+   in the C call the thread's current_frame says, with the frames inlined
+   in it. 0 where that current_frame's levels are counted already
+   (threadstate.h:counted_frame), or the innermost run is in no known
+   call, or ceval runs its frame on. */
+EXTERNFN int
+psyco_levels_uncounted(void);
 #if LE_STACK_SEGMENTS
 /* the C stack that this thread's calls on its stack from 'lo' up to 'hi'
    take, of those CPython makes with none: compiled calls not through_c,

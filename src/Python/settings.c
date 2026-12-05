@@ -1,5 +1,7 @@
 /*
- * The settings compiled calls depend on (settings.h).
+ * The settings compiled calls depend on (settings.h), and the recursion
+ * limit, which moves each thread's depth_low (mechanisms/recursion.h:
+ * le_depth_limit_seen).
  *
  * Every way a setting is turned on is replaced at its C entry
  * (x64/ipatch.h), with a function that runs the original and then
@@ -21,6 +23,7 @@
 #include "../dispatcher.h"
 #include "frames.h"
 #include "../mechanisms/tracing.h"
+#include "../mechanisms/recursion.h"
 #include "../x64/ipatch.h"
 #include "../initialize.h"
 #include <dlfcn.h>
@@ -76,13 +79,22 @@ le_call_guard(void)
     bool changed = ts->settings_seen != le_settings_version;
     PyThreadState *tstate = PyThreadState_GET();
     ts->settings_seen = le_settings_version;
+    le_depth_limit_seen(tstate);
     /* a thread not listed under its state is one no setter reaches */
     if (ts->tstate != tstate || !settings_quiet(tstate)) {
         ts->c_stack_soft_limit = UINTPTR_MAX;
         return 1;
     }
-    ts->c_stack_soft_limit = ts->c_stack_low;
-    return changed || (uintptr_t)__builtin_frame_address(0) < ts->c_stack_low;
+    /* a call that found the threshold where it is now was below it */
+    if (ts->c_stack_soft_limit != UINTPTR_MAX)
+        return 1;
+    ts->c_stack_soft_limit = le_thread_threshold(ts);
+    /* this frame is below the caller's, which compared its stack pointer
+       less up to LE_INLINE_DEPTH levels (x64/iencoding.c:
+       psyco_call_threshold) */
+    return changed || (uintptr_t)__builtin_frame_address(0) <
+                          ts->c_stack_soft_limit +
+                              LE_INLINE_DEPTH * LE_LEVEL_STACK;
 }
 
 /***************************************************************/
@@ -192,6 +204,7 @@ le_settings_init(void)
         "_PyEval_SetCoroutineOriginTrackingDepth",
         "_PyEval_SetCoroutineWrapper",
         "_PyInterpreterState_SetEvalFrameFunc",
+        "Py_SetRecursionLimit",
         NULL};
     static const char *const sys_setters[] = {
         "settrace",
@@ -200,6 +213,7 @@ le_settings_init(void)
         "_setprofileallthreads",
         "set_coroutine_origin_tracking_depth",
         "set_coroutine_wrapper",
+        "setrecursionlimit",
         NULL};
     const char *const *name;
     PyObject *sys, *monitoring;

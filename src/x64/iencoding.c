@@ -1015,6 +1015,20 @@ xmm_spill_args(PsycoObject *po, code_t *code, Source argsources[],
 static vinfo_t *
 vret_received(PsycoObject *po, int through_c);
 
+/* 'correction' grown, by whole 16-byte steps, so that a compiled call
+   that pushes 'pushed' bytes after it puts the callee's frame base at
+   least LE_LEVEL_STACK below each of the caller's levels, its own and
+   the frames inlined in it (Python/threadstate.h) */
+static int
+level_stack_correction(PsycoObject *po, int correction, int pushed)
+{
+    long taken = (long)STACK_DEPTH_SINCE_CALL() + correction + pushed;
+    long need = ((long)po->pr.inline_depth + 1) * LE_LEVEL_STACK;
+    if (taken < need)
+        correction += (int)((need - taken + 15) & ~15L);
+    return correction;
+}
+
 DEFINEFN
 vinfo_t *
 psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
@@ -1068,6 +1082,8 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
                     STACK_DEPTH_SINCE_CALL() + INITIAL_STACK_DEPTH) %
                    16)) %
             16;
+        stack_correction = level_stack_correction(
+            po, stack_correction, (argcount + 2) * sizeof(long));
         STACK_CORRECTION(stack_correction);
         po->stack_depth += stack_correction;
     } while (0);
@@ -1132,10 +1148,10 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     END_CODE
     if (runtime_condition_f(po, CC_uL))
         return vret_received(po, through_c);
-    /* leave the depth counted by the caller (psyco_call_pyfunc), with the
+    /* the C count the caller took (psyco_call_pyfunc) given back, with the
        result in a register */
     vresult = run_time_result(po, CfReturnTypePtr);
-    if (!psyco_leave_recursive_call(po, through_c)) {
+    if (!psyco_c_level_leave(po, through_c)) {
         vinfo_decref(vresult, po);
         return NULL;
     }
@@ -1241,6 +1257,8 @@ psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
                 INITIAL_STACK_DEPTH) %
                16)) %
         16;
+    stack_correction = level_stack_correction(po, stack_correction,
+                                              (argcount + 3) * sizeof(long));
     STACK_CORRECTION(stack_correction);
     po->stack_depth += stack_correction;
     PUSH_SOURCE(sframe);
@@ -1508,15 +1526,41 @@ make_runtime_copy(PsycoObject *po, vinfo_t *v)
     return new_rtvinfo(po, rg, false, is_nonneg(v->source));
 }
 
+/* CC_uL if the stack pointer less 'below' bytes is below the thread's
+   word at 'at' */
+static condition_code_t
+sp_below(PsycoObject *po, long below, long at)
+{
+    BEGIN_CODE
+    NEED_CC();
+    if (below == 0)
+        CMP_R_FS(REG_X64_RSP, at);
+    else {
+        LEA_R_O(REG_TRANSIENT_1, REG_X64_RSP, -below);
+        CMP_R_FS(REG_TRANSIENT_1, at);
+    }
+    END_CODE
+    return CC_uL;
+}
+
 DEFINEFN
 condition_code_t
 psyco_call_threshold(PsycoObject *po)
 {
-    BEGIN_CODE
-    NEED_CC();
-    CMP_R_FS(REG_X64_RSP, le_thread_soft_limit_at);
-    END_CODE
-    return CC_uL;
+    return sp_below(po, (long)po->pr.inline_depth * LE_LEVEL_STACK,
+                    le_thread_soft_limit_at);
+}
+
+DEFINEFN
+condition_code_t
+psyco_depth_low(PsycoObject *po, int levels)
+{
+    long below = ((long)po->pr.inline_depth + 1 - levels) * LE_LEVEL_STACK;
+#if LE_GEN_SEGMENTS
+    if (LE_SWITCHES_C(po))
+        return sp_below(po, below, le_seg_low_at);
+#endif
+    return sp_below(po, below, le_thread_depth_low_at);
 }
 
 #if LE_STACK_SEGMENTS
@@ -2321,7 +2365,7 @@ vret_received(PsycoObject *po, int through_c)
                 LEA_R_O(REG_X64_RSP, REG_X64_RSP, sizeof(long));
             END_CODE
             vresult = run_time_result(po, CfReturnTypePtr);
-            if (!psyco_leave_recursive_call(po, through_c)) {
+            if (!psyco_c_level_leave(po, through_c)) {
                 vinfo_decref(vresult, po);
                 return NULL;
             }
@@ -2348,7 +2392,7 @@ vret_received(PsycoObject *po, int through_c)
         p = po->respawn_value;
     }
     if (p == 0) {
-        if (psyco_leave_recursive_call(po, through_c))
+        if (psyco_c_level_leave(po, through_c))
             PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)),
                                NULL);
         return NULL;
@@ -2361,7 +2405,7 @@ vret_received(PsycoObject *po, int through_c)
         if (sh->compact)
             po->pr.instances = 1;
     }
-    if (!psyco_leave_recursive_call(po, through_c)) {
+    if (!psyco_c_level_leave(po, through_c)) {
         vinfo_decref(vresult, po);
         return NULL;
     }

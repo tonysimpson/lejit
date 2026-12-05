@@ -841,6 +841,36 @@ entry_inner_slot(const run_entry_t *e)
     return slot;
 }
 
+DEFINEFN int
+psyco_levels_uncounted(void)
+{
+    le_thread_state *t = le_thread_state_get();
+    run_entry_t e;
+    stack_frame_info_t **slot, **next, *rec;
+    le_call_record_t *r;
+    int n = 0;
+    if (t->current_frame == t->counted_frame ||
+        !entry_at(t->entry, t->current_frame, &e) || e.fr == NULL ||
+        e.fr->resumed || e.fr->root == &psyco_no_frames)
+        return 0;
+    /* each frame making a compiled call: its inlined frames and the
+       callee */
+    for (slot = e.fr->root; (next = run_slot_next(slot)) != NULL;
+         slot = next)
+        n += 1 + finfo_inlined_count(*slot);
+    /* the innermost's inlined frames at its C call, as its record says,
+       or as the record of them its slot holds */
+    if (e.call != NULL &&
+        (r = psyco_call_record_at((code_t *)e.call[0])) != NULL &&
+        r->locals->retaddr == (code_t *)e.call[0]) {
+        if (r->inlined != NULL)
+            n += finfo_inlined_count(r->inlined);
+    }
+    else if ((rec = slot_record(slot)) != NULL)
+        n += finfo_inlined_count(rec);
+    return n;
+}
+
 /* the return address of the C call that the compiled frame whose slot is
    'slot' is in, if it is the innermost of one of this thread's runs on
    the stack; else NULL */
@@ -2746,9 +2776,8 @@ le_face_new(PyObject *func, PyObject *args)
         return le_function_tp_call()(func, args, NULL);
 #if LE_HAS_INTERPRETER_FRAME
     /* the depth CPython tests as the call's frame starts */
-    if (le_recursion_enter(ts))
+    if (le_depth_test(ts))
         return NULL;
-    le_recursion_leave(ts);
 #endif
     for (i = 0; i < n; i++) {
         words[i] = PyTuple_GET_ITEM(args, i);
@@ -2773,9 +2802,8 @@ le_face_of_call(PyThreadState *ts, le_frame_t *f, PyObject *done, bool *made)
         (start = le_gen_record_start_unit(co, &takes_iter)) < 0 || takes_iter)
         return NULL;
     *made = true;
-    if (le_recursion_enter(ts))
+    if (le_depth_test(ts))
         return le_frame_finish(ts, f, NULL, done);
-    le_recursion_leave(ts);
     for (i = 0; i < n; i++) words[i] = le_frame_word_take(f, i);
     gen = face_fill(func, start, words, n);
     return le_frame_finish(ts, f, gen, done);
