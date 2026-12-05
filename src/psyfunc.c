@@ -1017,52 +1017,29 @@ load_tstate(PsycoObject *po)
     return le_tstate_load(po);
 }
 
-/* Py_LeaveRecursiveCall after a compiled call, and the inlined frames'
-   levels psyco_enter_recursive_call added; 'through_c' as there */
+/* after a compiled call: where 'through_c' isn't LE_C_NONE, the C count
+   it took for a frame CPython runs from C (c_level_enter) given back */
 DEFINEFN
 bool
-psyco_leave_recursive_call(PsycoObject *po, int through_c)
+psyco_c_level_leave(PsycoObject *po, int through_c)
 {
-    vinfo_t *vts = load_tstate(po);
+    vinfo_t *vts;
+    bool ok;
+    if (through_c == LE_C_NONE || !LE_C_RECURSION_CHECKED)
+        return true;
+    vts = load_tstate(po);
     if (vts == NULL)
         return false;
-    if (po->pr.inline_depth &&
-        !add_to_depth(po, -LE_RECURSION_STEP * po->pr.inline_depth, vts)) {
-        vinfo_decref(vts, po);
-        return false;
-    }
-    if (through_c != LE_C_NONE)
-        return leave_c_recursive_call(po, vts, through_c);
-    return leave_recursive_call(po, vts);
+    ok = c_level_leave(po, vts, through_c);
+    vinfo_decref(vts, po);
+    return ok;
 }
 
 DEFINEFN
 condition_code_t
 psyco_recursion_levels_over(PsycoObject *po, int levels)
 {
-    condition_code_t cc;
-    vinfo_t *vts = load_tstate(po);
-    if (vts == NULL)
-        return CC_ERROR;
-    cc = recursion_levels_over(po, vts, levels);
-    vinfo_decref(vts, po);
-    return cc;
-}
-
-/* Py_EnterRecursiveCall before a compiled call, on a thread state the
-   caller has loaded. From an inlined frame, for that frame too while the
-   call runs: CPython counted it as it entered, and the test of the call's
-   level stands for its (a call through C from an inlined frame doesn't
-   count the frame). With 'through_c', where CPython enters the frame from
-   C (mechanisms/recursion.h:enter_c_recursive_levels). False with an
-   exception set in 'po'. */
-static bool
-psyco_enter_recursive_call(PsycoObject *po, vinfo_t *vts, int through_c)
-{
-    int levels = 1 + po->pr.inline_depth;
-    return through_c != LE_C_NONE
-               ? enter_c_recursive_levels(po, vts, levels, through_c)
-               : enter_recursive_levels(po, vts, levels);
+    return psyco_depth_low(po, levels);
 }
 
 /* ceval's test of eval_breaker before an instruction:
@@ -1073,15 +1050,19 @@ psyco_enter_recursive_call(PsycoObject *po, vinfo_t *vts, int through_c)
    runtime_condition_f respawn point, compiled when first taken. */
 DEFINEFN
 bool
-psyco_check_eval_breaker(PsycoObject *po)
+psyco_check_eval_breaker(PsycoObject *po, int at)
 {
+    bool ok;
     condition_code_t cc = le_eval_breaker_test(po);
     if (cc == CC_ERROR)
         return false;
-    if (runtime_condition_f(po, cc))
-        return psyco_generic_call(po, le_eval_breaker_handler,
-                                  CfCommonIntZeroOk, "") != NULL;
-    return true;
+    if (!runtime_condition_f(po, cc))
+        return true;
+    po->pr.breaker_at = at + 1;
+    ok = psyco_generic_call(po, le_eval_breaker_run, CfCommonIntZeroOk, "") !=
+         NULL;
+    po->pr.breaker_at = 0;
+    return ok;
 }
 
 /* The C functions after which a CALL_* needs no eval_breaker test
@@ -1307,15 +1288,19 @@ direct_call_refused(PsycoObject *po, vinfo_t *vts, PyCodeObject *co)
     return le_direct_call_refused(po, vts, co);
 }
 
-/* A compiled call's settings, and where compiled calls move to stack
-   segments its low stack, are tested by one compare of the stack pointer
-   with the thread's threshold (Python/threadstate.h:c_stack_soft_limit).
+/* A compiled call's settings, its level's room under the recursion limit
+   (mechanisms/recursion.h:le_depth_t), and where compiled calls move to
+   stack segments its low stack, are tested by one compare of the stack
+   pointer with the thread's threshold (Python/threadstate.h:
+   c_stack_soft_limit), less LE_LEVEL_STACK for each frame inlined in the
+   caller (an inlined frame's entry makes the same compare).
    Only below it does the call ask le_call_guard (Python/settings.h), on a
    rare path compiled when first taken: 1 where the call makes its exact
    tests (direct_call_refused and the like, and psyco_stack_low), 0 where
    it goes on direct, -1 with an exception set in 'po'. From code on a
    generator's own stack the compare is of the thread's stack pointer,
-   where the call runs (x64/iencoding.c:call_stack_compare). Where an eval hook
+   where the call runs (x64/iencoding.c:call_stack_compare). Where an eval
+   hook
    can be installed with no setter LeJIT can replace, so that no threshold
    is tripped, each call also compares the interpreter's eval_frame on
    thread state 'vts' itself, and makes the exact tests where it is
@@ -2178,9 +2163,14 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
             if (cc == CC_ERROR)
                 entered = false;
             else if (runtime_condition_f(po, cc)) {
-                vinfo_t *handled =
+                /* not the call the instruction is for */
+                char main_call = po->pr.main_call;
+                vinfo_t *handled;
+                po->pr.main_call = 0;
+                handled =
                     psyco_generic_call(po, le_eval_breaker_handle_quiet,
                                        CfReturnTypeInt | CfPyErrIfNeg, "");
+                po->pr.main_call = main_call;
                 cc =
                     handled == NULL ? CC_ERROR : integer_non_null(po, handled);
                 vinfo_xdecref(handled, po);
@@ -2195,33 +2185,25 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         if (checked > 0 && !refused && entered && !inlining)
             refused = runtime_condition_f(po, psyco_stack_low(po));
 #endif
-        /* count the call's depth, as ceval does on entering a frame, so that
-           deep recursion raises RecursionError instead of overflowing the C
-           stack; psyco_call_psyco leaves it after the call.
-           Emitted before the frame is built, so no argument source moves. */
+        /* a level that could pass the recursion limit is the real call
+           instead, whose entry counts it and tests the limit as ceval's
+           does (mechanisms/recursion.h:le_depth_t); one CPython counts
+           untested isn't tested */
+        if (checked > 0 && !refused && entered && !untested)
+            refused = runtime_condition_f(po, psyco_depth_low(po, 1));
 #if LE_HAS_EX_CALL_SKIPS_RECURSION_TEST
         /* the frame isn't entered through LeCode_Run, so no other frame
-           may take le_ex_callee's place. From an inlined frame, that
-           frame's level is tested first, as its entry was. */
+           may take le_ex_callee's place */
         if (untested && !refused && entered) {
             vinfo_t *zero = psyco_vi_Zero();
-            entered =
-                ex_callee_store(po, zero) &&
-                (inlining ||
-                 ((!po->pr.inline_depth ||
-                   enter_recursive_levels(po, vts, po->pr.inline_depth)) &&
-                  count_recursive_call(po, vts)));
+            entered = ex_callee_store(po, zero);
             vinfo_decref(zero, po);
         }
-        else
 #endif
-            if (!refused && entered)
-            /* an inlined frame is only tested, as it enters: the calls it
-               makes count it (psyco_enter_recursive_call) */
-            entered =
-                inlining
-                    ? test_recursive_levels(po, vts, 1 + po->pr.inline_depth)
-                    : psyco_enter_recursive_call(po, vts, through_c);
+        /* a frame CPython runs from C takes its C count, given back after
+           the call (psyco_call_psyco) */
+        if (!refused && entered && !inlining)
+            entered = c_level_enter(po, vts, through_c);
         vinfo_decref(vts, po);
         if (refused || !entered) {
             array_delete(fncall.inputvinfos, po);
@@ -2265,7 +2247,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         /* before the arguments' sources are taken (psyco_build_frame): the
            callee borrows them, so what this frame borrows is owned first */
         if (held < 0 || !PsycoCompact_OwnBorrowed(po, fncall.inputvinfos)) {
-            psyco_leave_recursive_call(po, through_c);
+            psyco_c_level_leave(po, through_c);
             array_delete(fncall.inputvinfos, po);
             vinfo_decref(vbuiltins, po);
             return NULL;
@@ -2277,14 +2259,14 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
                 PsycoTuple_Unshare(po, shared[nshared].v, NULL);
                 vinfo_decref(shared[nshared].v, po);
             }
-            psyco_leave_recursive_call(po, through_c);
+            psyco_c_level_leave(po, through_c);
             array_delete(fncall.inputvinfos, po);
             vinfo_decref(vbuiltins, po);
             return NULL;
         }
         mypo = psyco_build_frame(po, &fncall, recursion, &sources);
         if (mypo == NULL) {
-            psyco_leave_recursive_call(po, through_c);
+            psyco_c_level_leave(po, through_c);
             goto pyerr;
         }
         argcount = get_arguments_count(&mypo->vlocals);
@@ -2298,6 +2280,10 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         /* compile the function (this frees mypo) */
         codebuf = compile_callee(mypo, co);
 
+        /* a frame handed to ceval in a call sharing tuples would keep the
+           words' references (frames.c:le_hand_off_thread) */
+        if (nshared > 0 || po->pr.shared_pending > 0)
+            po->pr.main_call = 0;
         /* get the run-time argument sources and push them on the stack
            and write the actual CALL */
         result = psyco_call_psyco(po, codebuf, le_returns_of(co), sources,
@@ -2403,22 +2389,36 @@ pending_code(vinfo_t *vgen)
     return (PyCodeObject *)CompileTime_Get(vcode->source)->value;
 }
 
-/* psyco_enter_recursive_call, or where 'untested' the level counted
-   without the limit's test, an inlined frame's own level tested first, as
-   psyco_call_pyfunc counts an f(*a, **kw) call's */
+/* the limit's test of a new level, as ceval's entry makes it, from
+   compiled code: ceval's count brought up to date in C */
+static int
+cimpl_depth_test(void)
+{
+    return le_depth_test(PyThreadState_GET());
+}
+
+/* A new level's test of the recursion limit, where it has no real call
+   to be instead (psyco_call_pyfunc): made in C (cimpl_depth_test) only
+   where the level could pass the limit (psyco_depth_low). False with an
+   exception set in 'po'. */
+static bool
+depth_tested(PsycoObject *po)
+{
+    condition_code_t cc = psyco_depth_low(po, 1);
+    if (cc == CC_ERROR)
+        return false;
+    return !runtime_condition_f(po, cc) ||
+           psyco_generic_call(po, cimpl_depth_test, CfCommonIntZeroOk, "") !=
+               NULL;
+}
+
+/* a new level's test (depth_tested), unless 'untested', and where CPython
+   enters it from C, the way 'through_c', its C count */
 static bool
 enter_maybe_untested(PsycoObject *po, vinfo_t *vts, int through_c,
                      bool untested)
 {
-#if LE_HAS_EX_CALL_SKIPS_RECURSION_TEST
-    if (untested)
-        return (!po->pr.inline_depth ||
-                enter_recursive_levels(po, vts, po->pr.inline_depth)) &&
-               count_recursive_call(po, vts);
-#else
-    (void)untested;
-#endif
-    return psyco_enter_recursive_call(po, vts, through_c);
+    return (untested || depth_tested(po)) && c_level_enter(po, vts, through_c);
 }
 
 /* whether the call that made a pending generator counted its frame
@@ -2531,7 +2531,7 @@ psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
         Psyco_ForgetClasses(po);
         mypo = psyco_build_frame(po, &fncall, po->pr.auto_recursion, &sources);
         if (mypo == NULL) {
-            psyco_leave_recursive_call(po, through_c);
+            psyco_c_level_leave(po, through_c);
             psyco_virtualize_exception(po);
         }
         else {
@@ -2894,8 +2894,13 @@ gen_breaker_test(PsycoObject *po, vinfo_t *vts, bool starting)
         return gen_test(po, cc);
     if (!runtime_condition_f(po, cc))
         return 0;
-    handled = psyco_generic_call(po, le_eval_breaker_handle_quiet,
-                                 CfReturnTypeInt | CfPyErrIfNeg, "");
+    {
+        char main_call = po->pr.main_call;
+        po->pr.main_call = 0;
+        handled = psyco_generic_call(po, le_eval_breaker_handle_quiet,
+                                     CfReturnTypeInt | CfPyErrIfNeg, "");
+        po->pr.main_call = main_call;
+    }
     cc = handled == NULL ? CC_ERROR : integer_non_null(po, handled);
     vinfo_xdecref(handled, po);
     if (cc == CC_ERROR)
@@ -3490,7 +3495,7 @@ error:
    tracing or under another eval hook. Where a generator's call runs its
    frame in ceval, which counts it, the recursion limit is tested as for a
    direct call; not where the call counts it 'untested' (an f(*a, **kw)
-   call), but for an inlined frame's own level, as there. 1 with the
+   call). 1 with the
    coroutine in '*out', 0 for the real call, -1 with an exception. */
 static int
 coro_make(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co, vinfo_t *args,
@@ -3513,18 +3518,10 @@ coro_make(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co, vinfo_t *args,
         r = le_code_tools_on(po, co);
 #endif
 #if LE_HAS_INTERPRETER_FRAME
-    if (r == 0 && !untested)
-        r = psyco_enter_recursive_call(po, vts, LE_C_NONE) &&
-                    psyco_leave_recursive_call(po, LE_C_NONE)
-                ? 0
-                : -1;
-    else if (r == 0 && po->pr.inline_depth) {
-        /* the inlined frames' levels tested, as their entries were */
-        r = enter_recursive_levels(po, vts, po->pr.inline_depth) &&
-                    add_to_depth(po, -LE_RECURSION_STEP * po->pr.inline_depth,
-                                 vts)
-                ? 0
-                : -1;
+    /* a level that could pass the limit is the real call */
+    if (r == 0 && !untested) {
+        condition_code_t cc = psyco_depth_low(po, 1);
+        r = cc == CC_ERROR ? -1 : runtime_condition_f(po, cc);
     }
 #else
     (void)untested;
@@ -3968,7 +3965,9 @@ chain_one(const struct chain_step *chain)
 static bool
 chain_count_back(PsycoObject *po, vinfo_t *vts, const struct chain_step *chain)
 {
-    return psyco_put_field(po, vts, TSTATE_depth, chain->vcount);
+    return psyco_generic_call(po, le_gen_chain_count_back,
+                              CfNoReturnValue | CfNoPython | CfNoBlock, "vv",
+                              vts, chain->vcount) != NULL;
 }
 
 /* The innermost 'vobj' of 'chain' ended its run with 'vresult': its
@@ -4081,23 +4080,22 @@ step_skips_recursion_test(vinfo_array_t *out, int through_c, vinfo_t *vasend)
            through_c == LE_C_NONE && vasend == NULL;
 }
 
-/* the step's own level counted in 'vts', the way 'through_c', tested
-   unless 'untested': 1 if counted, 0 if a test would fail (nothing
-   counted), -1 with an exception set in 'po' */
+/* the step's own level, tested unless 'untested', and where CPython
+   steps it from C, the way 'through_c', its C count taken in 'vts': 1 if
+   so, 0 if the level could pass the limit or a C test could fail
+   (nothing taken: the step through C instead tests them), -1 with an
+   exception set in 'po' */
 static int
 step_enter(PsycoObject *po, vinfo_t *vts, int through_c, bool untested)
 {
-#if LE_HAS_SEND_GEN_SKIPS_RECURSION_TEST
-    if (untested)
-        return through_c != LE_C_NONE
-                   ? count_c_recursive_call_or_not(po, vts, through_c)
-                   : (count_recursive_call(po, vts) ? 1 : -1);
-#else
-    (void)untested;
-#endif
-    return through_c != LE_C_NONE
-               ? enter_c_recursive_call_or_not(po, vts, through_c)
-               : enter_recursive_call_or_not(po, vts);
+    if (!untested) {
+        condition_code_t cc = psyco_depth_low(po, 1);
+        if (cc == CC_ERROR)
+            return -1;
+        if (runtime_condition_f(po, cc))
+            return 0;
+    }
+    return c_level_enter_or_not(po, vts, through_c);
 }
 
 /* Compiled code's step of the generator 'vgen' (next(), a for loop, or
@@ -4357,7 +4355,7 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
                resumes them (step_enter): the top's own test is here,
                where its step makes one */
             if (r > 0 && !step_skips_recursion_test(out, through_c, NULL)) {
-                condition_code_t cc = call_count_over(po, vts);
+                condition_code_t cc = psyco_depth_low(po, 1);
                 r = cc == CC_ERROR ? -1 : runtime_condition_f(po, cc) ? 0 : 1;
                 if (r == 0) {
                     vinfo_decref(vts, po);
@@ -4531,9 +4529,7 @@ stacked:
     vf = NULL;
     vinfo_decref(ventry, po);
     ventry = NULL;
-    vinfo_incref(vts);
-    if (!(through_c != LE_C_NONE ? leave_c_recursive_call(po, vts, through_c)
-                                 : leave_recursive_call(po, vts)))
+    if (!c_level_leave(po, vts, through_c))
         goto error_nov;
 
     /* paused at a yield, compiled: what gen_send_ex2 does then */

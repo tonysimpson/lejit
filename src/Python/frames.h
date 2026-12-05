@@ -253,8 +253,25 @@ struct locals_map_s {
     /* at a C call from inlined frames, the record of them with each
        one's own_locals, which the slot holds where the call noted it */
     struct stack_frame_info_s *inlined;
+    /* how ceval goes on with the frame if the call hands it over
+       (frames.c:le_hand_off_thread): LM_RESUME_NONE where it can't; with
+       LM_RESUME_AFTER the call is the instruction's own, whose last unit
+       is at 'resume_at', and its result goes on the first 'resume_kept'
+       stack items; with
+       LM_RESUME_BEFORE ceval runs the instruction at 'resume_at' with the
+       whole stack, the call returning 0 or -1 on an error */
+    int resume, resume_kept, resume_at;
+    /* before 3.11, the frame's blocks then, as (type, handler, level)
+       triples, for ceval's block stack */
+    int nblocks;
+    int *blocks;
+    /* every reference the frame owns then, as LM_STACK words: those of
+       values that are fields of others too, which 'items' leaves out */
+    int nowned;
+    long *owned;
     long items[1];
 };
+enum { LM_RESUME_NONE, LM_RESUME_AFTER, LM_RESUME_BEFORE };
 
 /* what the glue from C into compiled code pushes to align the stack */
 #define LE_GLUE_PAD 0x4e49474cL
@@ -330,6 +347,17 @@ psyco_call_record_new(PsycoObject *po, struct locals_map_s *locals,
 EXTERNFN struct locals_map_s *
 psyco_locals_map(PsycoObject *po, int lasti, const long *reg_pos, int level,
                  vinfo_t *func);
+/* 'map', of a call that may run Python about to be emitted, says how
+   ceval goes on if the call hands the frame over: after the call
+   instruction being compiled where this is its own call
+   (pr.main_call), or before the instruction an eval_breaker test is
+   for (pr.breaker_at) */
+EXTERNFN void
+psyco_resume_mark(PsycoObject *po, struct locals_map_s *map);
+/* whether the frame being compiled, at level 0, can be handed to ceval
+   at a call (codegen.c) */
+EXTERNFN bool
+psyco_resumable(PsycoObject *po);
 /* each inlined level's own_locals in 'rec', a record of po's
    (frames.c:psyco_finfo), the innermost at 'lasti' */
 EXTERNFN void
@@ -523,6 +551,15 @@ psyco_frame_goes_interpreted(PyCodeObject *co);
 /* f's record if LeCode_Run runs it on this thread, else NULL */
 EXTERNFN FrameRuntime *
 psyco_frame_start_get(le_frame_t *f);
+/* The Python levels of this thread's runs that ceval's count lacks:
+   compiled calls and inlined frames count nothing, so every level of each
+   run but its own frame, which its entry counted, up to the frame in its
+   C call, with the frames inlined in it, from the innermost run out to
+   the one in whose C call the count was last brought up to date
+   (threadstate.h:counted_frame). A run in no known call, or whose frame
+   ceval runs on, has none. */
+EXTERNFN int
+psyco_levels_uncounted(void);
 #if LE_STACK_SEGMENTS
 /* the C stack that this thread's calls on its stack from 'lo' up to 'hi'
    take, of those CPython makes with none: compiled calls not through_c,
@@ -547,5 +584,33 @@ psyco_frame_write_locals(PyFrameObject *f, int start, PyObject **values,
 EXTERNVAR PyCFunction le_c_warn;
 EXTERNFN PyObject *
 le_warn_with_frames(PyObject *warn, PyObject *args, PyObject *kwds);
+
+/* Every compiled frame that waits in a call and can go on in ceval is
+   handed to ceval when the call returns (frames.c, "Handing a running
+   compiled frame to ceval"): this thread's, or every thread's. */
+struct le_thread_state_s;
+EXTERNFN void
+le_hand_off_thread(struct le_thread_state_s *t);
+EXTERNFN void
+le_hand_off_all(void);
+/* this thread's compiled frames of code 'co' only */
+EXTERNFN void
+le_hand_off_code(PyCodeObject *co);
+/* Called by le_handoff_stub: 'sp' is the stack pointer the call
+   returned with, 'k' its return context (returns.h), 'saved' the
+   registers the stub pushed: the parts, last first, RAX, then 'k', which
+   are set to the frame's result and the stack pointer to go on with. */
+typedef struct {
+    code_t *target; /* where to go on: in the frame, or where it returns */
+    long r10;       /* the return address it replaced */
+} le_handoff_return_t;
+EXTERNFN le_handoff_return_t
+le_handoff_returned(long *sp, long *saved, long k);
+/* where a call's return address is replaced by it (x64/iprocessor.c) */
+EXTERNVAR code_t *le_handoff_stub;
+/* the return address in the word at 'at', the original where the stub
+   replaced it */
+EXTERNFN code_t *
+le_handoff_original(code_t **at);
 
 #endif /* _FRAMES_H */

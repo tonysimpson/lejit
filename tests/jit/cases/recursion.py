@@ -1,4 +1,6 @@
-# The recursion depth that compiled calls count inline, inlined ones too.
+# Where RecursionError comes: compiled calls and inlined frames count no
+# depth, but compare the stack with a mark, and ceval's count is brought
+# up to date where compiled code enters C.
 import sys
 import threading
 
@@ -253,7 +255,113 @@ def c_stack_limit():
     return out
 
 
+# Each level records how deep it is, then makes the next: by a compiled
+# call, through C at every level (map, sorted's key), the two mixed, or
+# through a generator stepped from its own stack. No comparison: CPython's
+# counts a level of its own in some versions.
+reached = 0
+
+
+def call_down(n):
+    global reached
+    reached = n
+    return call_down(n + 1)
+
+
+def map_down(n):
+    global reached
+    reached = n
+    return list(map(map_down, [n + 1]))
+
+
+def sorted_down(n):
+    global reached
+    reached = n
+    return sorted([n + 1], key=sorted_down)
+
+
+def mixed_down(n):
+    global reached
+    reached = n
+    if n % 3:
+        return mixed_down(n + 1)
+    return list(map(mixed_down, [n + 1]))
+
+
+def gen_level(n):
+    yield gen_down(n + 1)
+
+
+def gen_down(n):
+    global reached
+    reached = n
+    held = [gen_level(n)]                 # stepped from its own stack
+    for x in held[0]:
+        return x
+
+
+def start_down(k, f):                     # k compiled levels, then f's
+    if k:
+        return start_down(k - 1, f)
+    return f(0)
+
+
+def how_deep(f, k):
+    try:
+        start_down(k, f)
+    except RecursionError:
+        return reached
+    return None
+
+
+# CPython's depth however the levels are made, from deeper and deeper
+# starts, after the limit is lowered in compiled code, and in a new thread
+def same_depth_every_way():
+    old = sys.getrecursionlimit()
+    out = []
+    try:
+        sys.setrecursionlimit(300)
+        for f in (call_down, map_down, mixed_down, gen_down):
+            out.append([how_deep(f, k) for k in (0, 40, 150)])
+        t = threading.Thread(
+            target=lambda: out.append([how_deep(call_down, k)
+                                       for k in (0, 150)]))
+        t.start()
+        t.join()
+    finally:
+        sys.setrecursionlimit(old)
+    return out
+
+
+# where C's own tests of the limit share the Python count, CPython's
+# depth through sorted()'s key differs from LeJIT's, which calls list.sort
+# directly (not looked into further)
+def sorted_depth():
+    old = sys.getrecursionlimit()
+    try:
+        sys.setrecursionlimit(300)
+        return [how_deep(sorted_down, k) for k in (0, 40, 150)]
+    finally:
+        sys.setrecursionlimit(old)
+
+
+def _c_shares_count():
+    try:
+        import lejit._core
+    except ImportError:
+        return False
+    return not dict(lejit._core._build['features']).get(
+        'LE_HAS_PY_RECURSION_REMAINING')
+
+
+SORTED = ({'xfail': "CPython's depth through sorted()'s key differs where "
+                    "C's tests share the Python count"}
+          if _c_shares_count() else {})
+
+
 CASES = [
+    ('same_depth_every_way', [()], {}),
+    ('sorted_depth', [()], SORTED),
     ('recursion_error_recovers', [()], {}),
     ('limit_changed_at_run_time', [()], {}),
     ('overflow_handled_twice', [()], {}),

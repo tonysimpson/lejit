@@ -715,6 +715,10 @@ le_gen_chain_next(PyThreadState *ts, PyObject *top, PyObject *sent);
    where they differ; 'form' 1 for send(), 0 for next(). */
 EXTERNFN PyObject *
 le_gen_chain_enter(PyThreadState *ts, PyObject *top);
+/* the thread's recursion count put back to 'count', from before
+   le_gen_chain_enter counted the levels above the innermost */
+EXTERNFN void
+le_gen_chain_count_back(PyThreadState *ts, long count);
 EXTERNFN int
 le_gen_chain_end_status(PyThreadState *ts, PyObject *top, PyObject *inner,
                         PyObject *result, PyObject *one, PyObject *out[]);

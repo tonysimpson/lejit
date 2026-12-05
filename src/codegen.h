@@ -147,14 +147,14 @@ enum le_through_c {
     LE_C_EX_METHOD,
     LE_C_WAYS
 };
-/* Py_LeaveRecursiveCall after a compiled call (psyfunc.c), and where
-   'through_c' isn't LE_C_NONE the C count too, for a frame CPython runs
-   from C; false with an exception set */
+/* after a compiled call (psyfunc.c): where 'through_c' isn't LE_C_NONE,
+   the C count it took for a frame CPython runs from C given back; false
+   with an exception set */
 EXTERNFN bool
-psyco_leave_recursive_call(PsycoObject *po, int through_c);
+psyco_c_level_leave(PsycoObject *po, int through_c);
 /* the condition under which 'levels' Py_EnterRecursiveCall tests, each
-   inside the last, made by C called here could fail
-   (mechanisms/recursion.h:recursion_levels_over); nothing is counted */
+   inside the last, made by C called here could pass the recursion
+   limit (psyco_depth_low); nothing is counted */
 EXTERNFN condition_code_t
 psyco_recursion_levels_over(PsycoObject *po, int levels);
 /* tests the 32-bit int at 'address' at run time: CC_NE if it isn't 0 */
@@ -198,7 +198,7 @@ psyco_double_in(PsycoObject *po, vinfo_t *vbase, long offset);
 /* ceval's eval_breaker test at a loop head or after a call (psyfunc.c);
    false with an exception set */
 EXTERNFN bool
-psyco_check_eval_breaker(PsycoObject *po);
+psyco_check_eval_breaker(PsycoObject *po, int at);
 /* whether a C function is one after which a call needs no eval_breaker
    test (psyfunc.c) */
 EXTERNFN bool
@@ -218,7 +218,7 @@ struct le_returns_s;
 struct le_return_slots_s;
 /* A call of the compiled code at 'codebuf', whose code object's return
    contexts are 'returns' (returns.h). 'through_c' as
-   psyco_leave_recursive_call's; 'vfunc' is the function called, or NULL
+   psyco_c_level_leave's; 'vfunc' is the function called, or NULL
    (Python/frames.h:psyco_locals_map) */
 EXTERNFN vinfo_t *
 psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
@@ -376,10 +376,19 @@ integer_cmp_i(PsycoObject *po, vinfo_t *v1, long value2, int py_op);
 /* make a run-time copy of a vinfo_t */
 EXTERNFN vinfo_t *
 make_runtime_copy(PsycoObject *po, vinfo_t *v);
-/* CC_uL if the stack pointer is below this thread's call threshold
+/* CC_uL if the stack pointer, less LE_LEVEL_STACK for each of po's
+   inlined levels, is below this thread's call threshold
    (Python/threadstate.h:c_stack_soft_limit) */
 EXTERNFN condition_code_t
 psyco_call_threshold(PsycoObject *po);
+/* CC_uL if 'levels' new Python levels inside po's innermost could pass
+   the recursion limit: the stack pointer, less LE_LEVEL_STACK for each of
+   po's inlined levels and one less than 'levels', below this thread's
+   depth_low (Python/threadstate.h), or for code compiled for a
+   generator's segment, its low mark, which carries it
+   (x64/iprocessor.c:seg_switch_in). */
+EXTERNFN condition_code_t
+psyco_depth_low(PsycoObject *po, int levels);
 #if LE_STACK_SEGMENTS
 /* CC_uL if the stack is below this thread's low mark (segments.c), and a
    Python call should be made on a segment */

@@ -878,6 +878,48 @@ write_return_barrier(PsycoObject *po)
     END_CODE
 }
 
+/* Where a frame handed to ceval returns from the call it waits in
+   (Python/frames.c:le_hand_off_thread): entered by the callee's return in
+   any context, as the return barrier is. Calls le_handoff_returned on an
+   aligned stack, which gives where to go on, with the registers and
+   stack pointer it leaves in the words the stub pushed and R10 the
+   return address replaced: in the frame, compiled, or where the frame
+   returns, ceval having run it. */
+DEFINEVAR code_t *le_handoff_stub;
+
+static void
+write_handoff_stub(PsycoObject *po)
+{
+    le_return_slots_t *slots;
+    code_t *common;
+    int k;
+    BEGIN_CODE
+    code = glue_call_record(po, code, &slots);
+    MOV_R_IABS(REG_X64_R11, 0);
+    common = code;
+    PUSH_R(REG_X64_R11);
+    PUSH_R(REG_X64_RAX);
+    code = push_return_parts(code);
+    LEA_R_O(REG_X64_RDI, REG_X64_RSP, (LE_RETURN_PARTS + 2) * 8);
+    MOV_R_R(REG_X64_RSI, REG_X64_RSP);
+    MOV_R_R(REG_X64_RDX, REG_X64_R11);
+    code = c_stack_take(code);
+    CALL_I(le_handoff_returned);
+    code = c_stack_give(code);
+    MOV_R_R(REG_X64_R11, REG_X64_RAX);
+    MOV_R_R(REG_X64_R10, REG_X64_RDX);
+    code = pop_return_parts(code);
+    POP_R(REG_X64_RAX);
+    POP_R(REG_X64_RSP);
+    JMP_R(REG_X64_R11);
+    for (k = 1; k <= LE_RETURN_SLOTS; k++) {
+        slots->slot[k - 1] = code;
+        MOV_R_IABS(REG_X64_R11, k);
+        JUMP_TO(common);
+    }
+    END_CODE
+}
+
 DEFINEFN code_t *
 psyco_write_stub(code_t *code, void *record)
 {
@@ -976,6 +1018,8 @@ psyco_processor_init(void)
     write_stub_trampoline(po, true);
     psyco_return_barrier = po->code;
     write_return_barrier(po);
+    le_handoff_stub = po->code;
+    write_handoff_stub(po);
 #if LE_GEN_SEGMENTS
     write_gen_seg_glue(po);
 #endif

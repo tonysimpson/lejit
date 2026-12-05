@@ -768,6 +768,16 @@ psyco_c_stack_leave(code_t *code, reg_t scratch, int nwords, long base)
     return code;
 }
 
+/* The bytes a call from code on a generator's segment leaves above its
+   callee on the thread's stack: the body's level and the frames inlined
+   in it take none of that stack, so they are given LE_LEVEL_STACK each
+   there, as calls on it are (level_stack_correction). */
+static long
+switch_pad(PsycoObject *po)
+{
+    return ((long)po->pr.inline_depth + 1) * LE_LEVEL_STACK;
+}
+
 /* A call of compiled code from code on a generator's segment
    (LE_SWITCHES_C) runs on the thread's stack, as a C call does
    (psyco_c_stack_enter): the 'nwords' words the call pushed, the callee's
@@ -775,9 +785,14 @@ psyco_c_stack_leave(code_t *code, reg_t scratch, int nwords, long base)
    segment's copy of the slot names the thread's, tagged with 2
    (psyco_next_stack_frame), so that a walk goes on to the callee. Changes
    R10 and R11. */
+/* The thread's stack is entered 'pad' bytes lower (switch_pad). */
 static code_t *
-compiled_call_switch(code_t *code, int nwords, int slot_at, long base)
+compiled_call_switch(code_t *code, int nwords, int slot_at, long base,
+                     long pad)
 {
+    MOV_R_FS(REG_X64_R11, le_seg_c_sp_at);
+    LEA_R_O(REG_X64_R11, REG_X64_R11, -pad);
+    MOV_FS_R(le_seg_c_sp_at, REG_X64_R11);
     code = psyco_c_stack_enter(code, REG_X64_R11, nwords, base);
     LEA_R_O(REG_X64_R10, REG_X64_RSP, slot_at * (long)sizeof(long) + 2);
     MOV_O_R(REG_X64_R11, slot_at * (long)sizeof(long) - base, REG_X64_R10);
@@ -789,25 +804,31 @@ compiled_call_switch(code_t *code, int nwords, int slot_at, long base)
    Changes R11 only, so that a slot's return keeps its registers
    (returns.h). */
 static code_t *
-compiled_call_back(code_t *code, int nwords, int npopped, long base)
+compiled_call_back(code_t *code, int nwords, int npopped, long base, long pad)
 {
     long left = (nwords - npopped + (nwords & 1)) * (long)sizeof(long);
-    LEA_R_O(REG_X64_R11, REG_X64_RSP, 16 + left);
+    LEA_R_O(REG_X64_R11, REG_X64_RSP, 16 + left + pad);
     MOV_FS_R(le_seg_c_sp_at, REG_X64_R11);
     MOV_R_O(REG_X64_RSP, REG_X64_RSP, left);
     LEA_R_O(REG_X64_RSP, REG_X64_RSP, npopped * (long)sizeof(long) - base);
     return code;
 }
 
-/* the stack pointer a call made here runs below compared with the
-   thread's word at 'limit_at': on a generator's segment, where the call
-   switches to the thread's stack (compiled_call_switch), that stack's.
-   Changes R10 there. */
+/* the stack pointer a call made here runs below, less 'below', compared
+   with the thread's word at 'limit_at': on a generator's segment, where
+   the call switches to the thread's stack (compiled_call_switch), that
+   stack's. Changes R10 where it isn't the stack pointer itself. */
 static code_t *
-call_stack_compare(PsycoObject *po, code_t *code, long limit_at)
+call_stack_compare(PsycoObject *po, code_t *code, long below, long limit_at)
 {
     if (LE_SWITCHES_C(po)) {
         MOV_R_FS(REG_TRANSIENT_1, le_seg_c_sp_at);
+        if (below != 0)
+            LEA_R_O(REG_TRANSIENT_1, REG_TRANSIENT_1, -below);
+        CMP_R_FS(REG_TRANSIENT_1, limit_at);
+    }
+    else if (below != 0) {
+        LEA_R_O(REG_TRANSIENT_1, REG_X64_RSP, -below);
         CMP_R_FS(REG_TRANSIENT_1, limit_at);
     }
     else
@@ -1072,6 +1093,20 @@ return_context(PsycoObject *po, vinfo_t *retval, Source *retsource,
 static void
 return_stop(PsycoObject *po);
 
+/* 'correction' grown, by whole 16-byte steps, so that a compiled call
+   that pushes 'pushed' bytes after it puts the callee's frame base at
+   least LE_LEVEL_STACK below each of the caller's levels, its own and
+   the frames inlined in it (Python/threadstate.h) */
+static int
+level_stack_correction(PsycoObject *po, int correction, int pushed)
+{
+    long taken = (long)STACK_DEPTH_SINCE_CALL() + correction + pushed;
+    long need = ((long)po->pr.inline_depth + 1) * LE_LEVEL_STACK;
+    if (taken < need && !LE_SWITCHES_C(po))
+        correction += (int)((need - taken + 15) & ~15L);
+    return correction;
+}
+
 DEFINEFN
 vinfo_t *
 psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
@@ -1116,6 +1151,7 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     finfo->back_locals =
         psyco_locals_map(po, psyco_call_lasti(po->pr.co, po->pr.next_instr),
                          reg_pos, 0, finfo->func == NULL ? vfunc : NULL);
+    psyco_resume_mark(po, finfo->back_locals);
     psyco_inlined_maps(
         po, finfo, psyco_call_lasti(po->pr.co, po->pr.next_instr), reg_pos);
     psyco_call_record_new(po, finfo->back_locals, finfo, true);
@@ -1131,6 +1167,8 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
                     STACK_DEPTH_SINCE_CALL() + INITIAL_STACK_DEPTH) %
                    16)) %
             16;
+        stack_correction = level_stack_correction(
+            po, stack_correction, (argcount + 2) * sizeof(long));
         STACK_CORRECTION(stack_correction);
         po->stack_depth += stack_correction;
     } while (0);
@@ -1168,7 +1206,7 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     switch_base = FRAME_BASE_OFFSET();
     if (switched)
         code = compiled_call_switch(code, argcount + 2, argcount + 1,
-                                    switch_base);
+                                    switch_base, switch_pad(po));
     CALL_I_HERE(codebuf->codestart);
     finfo->ret_addr = po->call_end;
     LE_RELOC_SLOT_END(&finfo->ret_addr);
@@ -1188,8 +1226,8 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     }
     BEGIN_CODE
     if (switched)
-        code =
-            compiled_call_back(code, argcount + 2, argcount + 1, switch_base);
+        code = compiled_call_back(code, argcount + 2, argcount + 1,
+                                  switch_base, switch_pad(po));
     RETURNED_FROM_SUBFUNCTION();
     ADD_R_I8(REG_X64_RSP, sizeof(long));
     psyco_dec_stackdepth(po);
@@ -1211,7 +1249,7 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
 
     if (context == LE_RETURN_ERROR) {
         /* the exception path, the version for an error's slot */
-        if (psyco_leave_recursive_call(po, through_c))
+        if (psyco_c_level_leave(po, through_c))
             PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)),
                                NULL);
         return NULL;
@@ -1225,7 +1263,7 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     /* leave the depth counted by the caller (psyco_call_pyfunc), with the
        result received */
     vresult = return_received(po, returns, context);
-    if (!psyco_leave_recursive_call(po, through_c)) {
+    if (!psyco_c_level_leave(po, through_c)) {
         vinfo_decref(vresult, po);
         return NULL;
     }
@@ -1381,6 +1419,8 @@ psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
                 INITIAL_STACK_DEPTH) %
                16)) %
         16;
+    stack_correction = level_stack_correction(po, stack_correction,
+                                              (argcount + 3) * sizeof(long));
     STACK_CORRECTION(stack_correction);
     po->stack_depth += stack_correction;
     PUSH_SOURCE(sframe);
@@ -1409,7 +1449,7 @@ psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
     switch_base = FRAME_BASE_OFFSET();
     if (switched)
         code = compiled_call_switch(code, argcount + 3, argcount + 1,
-                                    switch_base);
+                                    switch_base, switch_pad(po));
     if (is_compiletime(sentry)) {
         CALL_I_HERE(CompileTime_Get(sentry)->value);
     }
@@ -1433,8 +1473,8 @@ psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
     }
     BEGIN_CODE
     if (switched)
-        code =
-            compiled_call_back(code, argcount + 3, argcount + 1, switch_base);
+        code = compiled_call_back(code, argcount + 3, argcount + 1,
+                                  switch_base, switch_pad(po));
     RETURNED_FROM_SUBFUNCTION();
     ADD_R_I8(REG_X64_RSP, 2 * sizeof(long));
     po->stack_depth -= 2 * sizeof(long);
@@ -1676,15 +1716,33 @@ make_runtime_copy(PsycoObject *po, vinfo_t *v)
     return new_rtvinfo(po, rg, false, is_nonneg(v->source));
 }
 
+/* CC_uL if the stack pointer less 'below' bytes is below the thread's
+   word at 'at' */
+static condition_code_t
+sp_below(PsycoObject *po, long below, long at)
+{
+    BEGIN_CODE
+    NEED_CC();
+    code = call_stack_compare(po, code, below, at);
+    END_CODE
+    return CC_uL;
+}
+
 DEFINEFN
 condition_code_t
 psyco_call_threshold(PsycoObject *po)
 {
-    BEGIN_CODE
-    NEED_CC();
-    code = call_stack_compare(po, code, le_thread_soft_limit_at);
-    END_CODE
-    return CC_uL;
+    return sp_below(po, (long)po->pr.inline_depth * LE_LEVEL_STACK,
+                    le_thread_soft_limit_at);
+}
+
+DEFINEFN
+condition_code_t
+psyco_depth_low(PsycoObject *po, int levels)
+{
+    return sp_below(po,
+                    ((long)po->pr.inline_depth + 1 - levels) * LE_LEVEL_STACK,
+                    le_thread_depth_low_at);
 }
 
 #if LE_STACK_SEGMENTS
@@ -1694,7 +1752,7 @@ psyco_stack_low(PsycoObject *po)
 {
     BEGIN_CODE
     NEED_CC();
-    code = call_stack_compare(po, code, le_stack_low_at);
+    code = call_stack_compare(po, code, 0, le_stack_low_at);
     END_CODE
     return CC_uL;
 }
