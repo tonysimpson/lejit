@@ -121,7 +121,7 @@ le_gen_seg_spill(PyObject *rec);
 EXTERNFN le_gen_seg_t *
 le_gen_seg_at(void *slot);
 /* calls 'mark' with the code of each segment's body, and where it goes
-   on (as frames.c:psyco_frames_running) */
+   on, or NULL where that isn't known */
 EXTERNFN void
 le_gen_segs_paused(void (*mark)(PyCodeObject **cos, int ncos, code_t *at,
                                 void *arg),
