@@ -6395,6 +6395,47 @@ psyco_can_go_interpreted(PsycoObject *po)
     return true;
 }
 
+/* the values, compile-time ones apart, among the 'count' at 'items' and
+   all they hold, counted up to past 'most'. A word still the frame's is
+   left out: it stays there. */
+static long
+seg_values(vinfo_t **items, int count, long most)
+{
+    long n = 0;
+    int i;
+    for (i = 0; i < count && n <= most; i++) {
+        vinfo_t *v = items[i];
+        if (v == NULL || psyco_frame_word_index(v) >= 0)
+            continue;
+        if (!is_compiletime(v->source))
+            n++;
+        n += seg_values(v->array->items, v->array->count, most - n);
+    }
+    return n;
+}
+
+/* A body on its stack segment goes on in ceval from this instruction, as
+   it can, once the most its frame could take in it is more than
+   LE_GEN_SEG_FRAME_MAX (segments.h): the segment has no room to grow
+   into. That is taken to be a word more for every value in the frame, as
+   making them real for ceval (resume_in_ceval) can take, and another for
+   each value on Python's stack, as a call pushes its arguments. */
+static void
+seg_frame_bounded(PsycoObject *po)
+{
+    long most;
+    if (!LE_SWITCHES_C(po))
+        return;
+    extra_assert(po->stack_depth <= LE_GEN_SEG_ROOM);
+    most = (LE_GEN_SEG_FRAME_MAX - po->stack_depth) / (long)sizeof(long);
+    most -= seg_values(po->vlocals.items, po->vlocals.count, most);
+    if (most >= 0)
+        most -= seg_values(po->vlocals.items + po->pr.stack_base,
+                           STACK_LEVEL(), most);
+    if (most < 0 && psyco_can_go_interpreted(po))
+        po->pr.go_interpreted = 1;
+}
+
 /* What ceval needs to go on with the frame (frames.c:psyco_resume_begin):
    its locals, the first 'nstack' items of the stack and its blocks. NULL
    with an exception. */
@@ -11192,8 +11233,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             extra_assert(!PycException_Occurred(po));
             psyco_assert_coherent(po); /* this test is expensive */
 
-            /* are we potentially running out of stack space? */
-            CHECK_STACK_SPACE();
+            seg_frame_bounded(po);
 
             po->insn_serial++;
             /* save 'next_instr' and 'respawn_cnt' */

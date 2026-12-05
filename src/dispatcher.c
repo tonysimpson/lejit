@@ -1835,17 +1835,24 @@ return_merge(le_return_slots_t *slots, code_t *retaddr, int k)
         else
             slots->merged =
                 return_version(slots, LE_RETURN_MERGED, &slots->merged_piece);
+        LE_RELOC_SLOT(&slots->merged);
         for (j = 1; j < t->count; j++)
             if (j != object && j != k &&
-                slots->slot[j - 1] != le_return_slot_stubs[j - 1])
+                slots->slot[j - 1] != le_return_slot_stubs[j - 1]) {
                 slots->slot[j - 1] = return_conversion(slots, j);
+                LE_RELOC_SLOT(&slots->slot[j - 1]);
+            }
     }
-    return slots->slot[k - 1] = return_conversion(slots, k);
+    slots->slot[k - 1] = return_conversion(slots, k);
+    LE_RELOC_SLOT(&slots->slot[k - 1]);
+    return slots->slot[k - 1];
 }
 
 /* the version for context 'k' in its slot, which a touch stub stands
    in for (codemanager.h); a version compiled again after it was freed
-   unused counts once */
+   unused counts once. Every slot written is noted (psyco.h): a compile
+   entered from a finaliser while another runs writes code that the outer
+   one's end moves. */
 static code_t *
 return_slot_version(le_return_slots_t *slots, long k)
 {
@@ -1853,6 +1860,7 @@ return_slot_version(le_return_slots_t *slots, long k)
     le_piece_t *piece = NULL;
     bool again = le_touch_known(slots->piece, slot);
     *slot = return_version(slots, k, &piece);
+    LE_RELOC_SLOT(slot);
     le_touch_add_slot(slots->piece, slot, le_return_slot_stubs[k - 1], piece);
     if (!again && k != LE_RETURN_ERROR)
         slots->versions++;
@@ -1876,8 +1884,10 @@ le_return_slot_enter(code_t *retaddr, long k)
     if (slots->merged == NULL && (slots->versions < LE_RETURN_VERSIONS ||
                                   slots->callee->shapes[k] == NULL))
         r = return_slot_version(slots, k);
-    else if (slots->callee->shapes[k] == NULL)
+    else if (slots->callee->shapes[k] == NULL) {
         r = slots->slot[k - 1] = slots->merged; /* compiled for an object */
+        LE_RELOC_SLOT(&slots->slot[k - 1]);
+    }
     else
         r = return_merge(slots, retaddr, (int)k);
     return r;

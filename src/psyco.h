@@ -500,6 +500,10 @@ psyco_code_moved(code_t *p);
    and not an old copy of moved code (x64/iencoding.h:le_patch_rel32) */
 EXTERNFN void
 le_patch_check(void *at, size_t size);
+/* the code in [start, end) is written again at run time: the
+   relocations its piece kept there (le_reloc_note) are out of date */
+EXTERNFN void
+le_relocs_forget(code_t *start, code_t *end);
 #else
 #define le_reloc_note(at, kind, end) ((void)0)
 #define le_reloc_jump(end, value) (value)
@@ -507,6 +511,7 @@ le_patch_check(void *at, size_t size);
 #define le_reloc_forget(mark, start, end) ((void)(mark))
 #define psyco_code_moved(p) (p)
 #define le_patch_check(at, size) ((void)0)
+#define le_relocs_forget(start, end) ((void)0)
 #endif
 #define LE_RELOC_SLOT(p) le_reloc_note((void *)(p), LE_RELOC_WORD, 0)
 #define LE_RELOC_SLOT_END(p) le_reloc_note((void *)(p), LE_RELOC_WORD, 1)

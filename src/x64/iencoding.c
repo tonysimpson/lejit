@@ -1204,6 +1204,7 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     /* the slot, the arguments and the frame base */
     switched = LE_SWITCHES_C(po);
     switch_base = FRAME_BASE_OFFSET();
+    extra_assert(!switched || po->stack_depth <= LE_GEN_SEG_ROOM);
     if (switched)
         code = compiled_call_switch(code, argcount + 2, argcount + 1,
                                     switch_base, switch_pad(po));
@@ -1468,6 +1469,7 @@ call_on_frame(PsycoObject *po, vinfo_t *ventry, Source argsources[],
     /* the frame's word, the slot, the arguments and the frame base */
     switched = LE_SWITCHES_C(po);
     switch_base = FRAME_BASE_OFFSET();
+    extra_assert(!switched || po->stack_depth <= LE_GEN_SEG_ROOM);
     if (switched)
         code = compiled_call_switch(code, argcount + 3, argcount + 1,
                                     switch_base, switch_pad(po));
