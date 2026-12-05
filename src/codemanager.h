@@ -165,15 +165,12 @@ le_case_drop(void *site, long key);
    true. Code going on from a merge point there is shared by every value. */
 EXTERNFN bool
 le_piece_continue_shared(vinfo_array_t *a);
-/* frames.c: calls 'mark' for every compiled frame running on any thread,
-   with its code object and those of the frames inlined in it, and where
-   its code goes on: the return address of the call it is in, or NULL
-   where that isn't known or 'where' is false; 0 (-1 would say it can't
-   tell which frames run) */
+/* frames.c: calls 'found' with where each compiled frame running on any
+   thread goes on, the return address of the call it is in, found by the
+   walk of the stack; 'found' returns -1 for an address that isn't code,
+   and so does this, as where the walk can't tell which frames run */
 EXTERNFN int
-psyco_frames_running(void (*mark)(PyCodeObject **cos, int ncos, code_t *at,
-                                  void *arg),
-                     void *arg, bool where);
+le_frames_running(int (*found)(code_t *at, void *arg), void *arg);
 /* dispatcher.c: the site forgets the code it compiled for 'key', if any */
 EXTERNFN void
 psyco_promotion_forget(void *site, long key);
