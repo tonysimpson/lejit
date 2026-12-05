@@ -13,6 +13,7 @@
 #include "le_features_gen.h"
 
 #include "initialize.h"
+#include "Python/settings.h"
 
 static void
 initialize_all_files(void)
@@ -185,6 +186,9 @@ le_code_extra_free(le_code_extra_t *x)
     }
     PyMem_Free(x->layout);
     le_returns_free(x->returns);
+#if LE_HAS_MONITORING
+    le_own_tools_forget(x);
+#endif
     le_pieces_release(x);
     Py_XDECREF(x->entry_point);
     x->entry_point = NULL;
@@ -291,6 +295,10 @@ le_code_extra(PyCodeObject *co)
     if (le_code_extras != NULL)
         le_code_extras->prev = &r->x;
     le_code_extras = &r->x;
+#if LE_HAS_MONITORING
+    /* tools a code was given before LeJIT saw it */
+    le_own_tools_seen(co, &r->x);
+#endif
     return &r->x;
 }
 

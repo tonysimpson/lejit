@@ -642,6 +642,9 @@ typedef struct le_code_extra_s {
     char unsupported;          /* the code is never compiled: no report */
     char unresumable;          /* a generator's code whose body can't run
                                   compiled */
+    char own_tools;            /* its code has a sys.monitoring tool of its
+                                  own on, as last seen (Python/settings.h:
+                                  le_own_tools_seen) */
     struct le_code_extra_s *prev, *next; /* in le_code_extras */
     struct le_gen_layout_s *layout;      /* le_gen_layout_t, or NULL */
     /* its return contexts (returns.h), or NULL until it first returns;

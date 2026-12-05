@@ -33,6 +33,21 @@ le_settings_changed(void);
 EXTERNFN int
 le_call_guard(void);
 
+#if LE_HAS_MONITORING
+/* Code 'co', whose record is 'x', may have had a tool of its own turned
+   on or off (sys.monitoring.set_local_events), or is new to LeJIT:
+   'x->own_tools' made to say whether it has one, and the count of such
+   codes kept. While any has, every compiled call is checked (le_call_guard),
+   so that a direct call never skips a callee's own events; one turned on
+   trips every thread's threshold (le_settings_changed). */
+EXTERNFN void
+le_own_tools_seen(PyCodeObject *co, le_code_extra_t *x);
+
+/* record 'x' is being freed: its code no longer counted */
+EXTERNFN void
+le_own_tools_forget(le_code_extra_t *x);
+#endif
+
 /* whether 'fn' is a C function that reads ceval's recursion count
    (sys.setrecursionlimit's test of the depth), replaced to run with the
    count brought up to date */

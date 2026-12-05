@@ -85,17 +85,61 @@ le_eval_breaker_run(void)
     return r;
 }
 
-/* Whether compiled code may call compiled code directly in thread 'ts',
-   as far as anything but the callee's own sys.monitoring tools goes, which
-   each call still tests (psyfunc.c:call_refused). A setting turned off
-   needs no setter of LeJIT's: while one is on, every call asks. */
+#if LE_HAS_MONITORING
+/* the code objects whose record (le_code_extra_t) says they have a tool
+   of their own on */
+static long own_tools_codes = 0;
+
+DEFINEFN void
+le_own_tools_seen(PyCodeObject *co, le_code_extra_t *x)
+{
+    bool on = le_code_monitored(co) != 0;
+    if (on == (x->own_tools != 0))
+        return;
+    x->own_tools = on;
+    own_tools_codes += on ? 1 : -1;
+    if (on)
+        le_settings_changed();
+}
+
+DEFINEFN void
+le_own_tools_forget(le_code_extra_t *x)
+{
+    if (x->own_tools)
+        own_tools_codes--;
+    x->own_tools = 0;
+}
+
+/* code 'co' was given events of its own (set_local_events), in the
+   current interpreter. Where its record can't be made, every compiled
+   call is checked, for good. */
+static void
+local_events_set(PyObject *co)
+{
+    le_code_extra_t *x;
+    if (!PyCode_Check(co))
+        return;
+    x = le_code_extra((PyCodeObject *)co);
+    if (x == NULL) {
+        PyErr_Clear(); /* out of memory */
+        setter_unseen = true;
+        return;
+    }
+    le_own_tools_seen((PyCodeObject *)co, x);
+}
+#endif
+
+/* Whether compiled code may call compiled code directly in thread 'ts'. A
+   setting turned off needs no setter of LeJIT's: while one is on, every
+   call asks. */
 static bool
 settings_quiet(PyThreadState *ts)
 {
     if (le_interp_eval_frame() != le_eval_hook())
         return false;
 #if LE_HAS_MONITORING
-    if (le_monitoring_on(ts))
+    /* a code's own tools too: they are the callee's at a direct call */
+    if (le_monitoring_on(ts) || own_tools_codes != 0)
         return false;
 #else
     /* the thread's functions, not use_tracing, which CPython sets only in
@@ -162,6 +206,7 @@ typedef long (*setter_fn)(long, long, long, long);
 #define SETTERS_MAX 24
 #define REPLACED_SETS 1  /* turns a setting on */
 #define REPLACED_READS 2 /* reads ceval's recursion count */
+#define REPLACED_LOCAL 4 /* sys.monitoring.set_local_events */
 static setter_fn originals[SETTERS_MAX];
 static void *replaced[SETTERS_MAX];
 static int replaced_how[SETTERS_MAX];
@@ -180,6 +225,11 @@ setter_ran(int i, long a, long b, long c, long d)
     }
     else
         r = originals[i](a, b, c, d);
+#if LE_HAS_MONITORING
+    /* (module, args, nargs): the code object is the second argument */
+    if ((replaced_how[i] & REPLACED_LOCAL) && r != 0 && c == 3)
+        local_events_set(((PyObject *const *)b)[1]);
+#endif
     if (replaced_how[i] & REPLACED_SETS)
         le_settings_changed();
     return r;
@@ -325,6 +375,8 @@ le_settings_init(void)
         PyErr_Clear();
     else {
         replace_method(monitoring, "set_events", REPLACED_SETS);
+        replace_method(monitoring, "set_local_events",
+                       REPLACED_SETS | REPLACED_LOCAL);
         Py_DECREF(monitoring);
     }
     Py_DECREF(sys);
