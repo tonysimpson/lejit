@@ -14,6 +14,7 @@
 #include "codegen.h"
 #include <iencoding.h>
 #include "Python/frames.h"
+#include "returns.h"
 #include "Python/pycompiler.h"
 #include "codemanager.h"
 #include "pycodegen.h"
@@ -51,13 +52,13 @@ psyco_emit_header(PsycoObject *po, int nframelocal)
 
 DEFINEFN
 code_t *
-psyco_finish_return(PsycoObject *po, Source retval)
+psyco_finish_return(PsycoObject *po, Source retval, int context)
 {
     code_t *code;
     int nframelocal = LOC_CONTINUATION->array->count;
     int retpos = getstack(LOC_CONTINUATION->source);
     extra_assert(retpos != RunTime_StackNone);
-    function_return(po, retval, nframelocal, retpos);
+    function_return(po, retval, nframelocal, retpos, context);
     code = po->code;
     PsycoObject_Delete(po);
     return code;
@@ -554,13 +555,13 @@ note_call_site(PsycoObject *po, int lasti, bool store, const long *reg_pos)
         rec->back_locals = map;
         psyco_inlined_maps(po, rec, lasti, reg_pos);
         map->inlined = rec;
-        psyco_call_record_new(po, map, rec);
+        psyco_call_record_new(po, map, rec, false);
         if (store)
             return (long)rec;
     }
     else {
         map->ret_below = psyco_ret_below(po);
-        psyco_call_record_new(po, map, NULL);
+        psyco_call_record_new(po, map, NULL, false);
     }
     i = note_index();
     psyco_locals_maps[i] = map;
@@ -585,7 +586,9 @@ struct locals_map_s *
 psyco_note_at(code_t *ip)
 {
     le_call_record_t *r = psyco_call_record_at(ip);
-    return r != NULL && r->locals->retaddr == ip ? r->locals : NULL;
+    return r != NULL && r->locals != NULL && r->locals->retaddr == ip
+               ? r->locals
+               : NULL;
 }
 
 /* whether the map being built leaves compact values out (psyco_note_free) */
@@ -614,13 +617,20 @@ psyco_note_free(PsycoObject *po, const long *reg_pos)
 DEFINEFN
 void
 psyco_call_record_new(PsycoObject *po, struct locals_map_s *locals,
-                      stack_frame_info_t *inlined)
+                      stack_frame_info_t *inlined, bool slots)
 {
     le_call_record_t *r;
+    size_t size = sizeof *r + (slots ? sizeof(le_return_slots_t) : 0);
     po->call_record = NULL;
     if (is_respawning(po))
         return;
-    r = psyco_code_record(po->code, &po->codelimit, sizeof *r);
+    r = psyco_code_record(po->code, &po->codelimit, size);
+    if (r == NULL && slots) {
+        /* a callee's return finds its slots here: a new extent has room */
+        psyco_code_continue(&po->code, &po->codelimit);
+        r = psyco_code_record(po->code, &po->codelimit, size);
+        psyco_assert(r != NULL);
+    }
     if (r == NULL)
         return;
     r->co = psyco_level_code(po, 0);

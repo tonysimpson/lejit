@@ -91,6 +91,10 @@ EXTERNVAR source_virtual_t EBreak;    /* 'break' statement */
 EXTERNVAR source_virtual_t EContinue; /* 'continue' statement */
 EXTERNVAR source_virtual_t EInline; /* inline a frame inside a parent frame */
 EXTERNVAR source_virtual_t EYield;  /* psyfunc.c:psyco_gen_inline_yield */
+/* the block ends where it is, its code jumping to a stub that compiles
+   the rest when reached (returns.h: a call whose callee has no return
+   context yet) */
+EXTERNVAR source_virtual_t EStop;
 
 /* Check whether a pseudo-exception is currently set */
 PSY_INLINE bool
@@ -161,6 +165,7 @@ PycException_IsPython(PsycoObject *po)
     if (is_virtualtime(src)) {
         return !(src == VirtualTime_New(&EReturn) ||
                  src == VirtualTime_New(&EYield) ||
+                 src == VirtualTime_New(&EStop) ||
                  src == VirtualTime_New(&EBreak) ||
                  src == VirtualTime_New(&EContinue) ||
                  psyco_vsource_is_promotion(src));

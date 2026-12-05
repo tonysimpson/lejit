@@ -23,6 +23,7 @@
  * call_refused).
  */
 #include "psyfunc.h"
+#include "returns.h"
 #include "Objects/pdictobject.h"
 #include "Objects/pfuncobject.h"
 #include "Objects/plistobject.h"
@@ -2294,8 +2295,8 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
 
         /* get the run-time argument sources and push them on the stack
            and write the actual CALL */
-        result = psyco_call_psyco(po, codebuf, sources, argcount, finfo,
-                                  through_c, vfunc);
+        result = psyco_call_psyco(po, codebuf, le_returns_of(co), sources,
+                                  argcount, finfo, through_c, vfunc);
         PyMem_FREE(sources);
         if (result != NULL && held &&
             !PsycoInstance_AfterCall(po, arg_tuple->array)) {
@@ -2538,8 +2539,8 @@ psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
                 finfo->coro_func =
                     (PyFunctionObject *)CompileTime_Get(vfunc->source)->value;
             codebuf = compile_callee(mypo, co);
-            result = psyco_call_psyco(po, codebuf, sources, argcount, finfo,
-                                      through_c, vfunc);
+            result = psyco_call_psyco(po, codebuf, le_returns_of(co), sources,
+                                      argcount, finfo, through_c, vfunc);
             PyMem_FREE(sources);
         }
     }
