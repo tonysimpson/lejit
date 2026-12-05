@@ -103,9 +103,15 @@ le_record_level_vlocals(le_call_record_t *r, vinfo_array_t *thawed, int level,
                         int *n)
 {
     vinfo_t **items = thawed->items;
-    int k, count = thawed->count;
-    (void)r;
-    for (k = 0; k < level; k++) {
+    int k, count = thawed->count, depth = 0;
+    /* the levels newer than the record's, which ceval runs during its
+       call (vcompiler.h:call_in_ceval) */
+    while (items[INDEX_LOC_INLINING] != NULL) {
+        items = items[INDEX_LOC_INLINING]->array->items + TOTAL_LOC_INLINE;
+        depth++;
+    }
+    items = thawed->items;
+    for (k = 0; k < level + depth + 1 - r->count; k++) {
         vinfo_array_t *a = items[INDEX_LOC_INLINING]->array;
         items = a->items + TOTAL_LOC_INLINE;
         count = a->count - TOTAL_LOC_INLINE;
@@ -204,6 +210,222 @@ le_record_function(le_call_record_t *r, int level, char *base)
     }
     array_delete(a, NULL);
     return o;
+}
+
+/***************************************************************/
+/*** Walks (frames.h:le_walk_t)                                ***/
+
+#define GLUE_WORD(g, at) ((g)[(at) / (long)sizeof(long)])
+
+/* the header of the generator segment 'p' is on (segments.h) */
+static le_gen_seg_t *
+le_gen_seg_of(char *p)
+{
+    char *top = (char *)((uintptr_t)p & ~(uintptr_t)(LE_GEN_SEG_SIZE - 1)) +
+                LE_GEN_SEG_SIZE;
+    return (le_gen_seg_t *)(top - LE_GEN_SEG_HEAD -
+                            LE_GEN_SEG_STAGGER(top - LE_GEN_SEG_SIZE));
+}
+
+/* the glue whose call returns to 'ret', -1 if none (processor.h:
+   le_glue_returns) */
+static int
+glue_of(code_t *ret)
+{
+    int i;
+    for (i = 0; i < 4; i++)
+        if (ret == le_glue_returns[i])
+            return i;
+    return -1;
+}
+
+/* the slot holding the return address of the frame whose own return
+   address is in 'slot', after a body on a generator's segment: its
+   return address is the segment's exit (segments.h), and the code
+   stepping it is the return slot at its consumer's stack pointer */
+static char **
+slot_out(char **slot)
+{
+    while ((code_t *)*slot == le_gen_seg_exit_code) {
+        le_gen_seg_t *seg = le_gen_seg_of((char *)slot);
+        slot = (char **)seg->consumer_sp;
+    }
+    return slot;
+}
+
+/* the chain frame the glue at 'g' entered from, and whether the run it
+   started was that frame's, ran compiled */
+static le_frame_t *
+glue_chain(long *g, bool *consumed)
+{
+    FrameRuntime *fr = (FrameRuntime *)GLUE_WORD(g, LE_GLUE_RUN_AT);
+    *consumed = fr != NULL && fr->frame != NULL && !fr->resumed;
+    if (fr == NULL)
+        return NULL;
+    if (fr->frame != NULL)
+        return fr->resumed ? le_frame_back(fr->frame) : fr->frame;
+    return fr->back;
+}
+
+/* from compiled frames whose innermost return slot is 'slot' out, the
+   glue that entered them; NULL if none (a walk from no known call) */
+static long *
+glue_out(char **slot)
+{
+    while (slot != NULL) {
+        slot = slot_out(slot);
+        if (glue_of((code_t *)slot[0]) >= 0)
+            return (long *)slot[1];
+        slot = (char **)slot[1];
+    }
+    return NULL;
+}
+
+enum { WALK_CHAIN, WALK_COMPILED, WALK_DONE };
+static int walk_debug;
+/* the old walk visits a frameless run not yet started, which the new one
+   never sees: the check is off while one is made a frame */
+static int walk_check_skip;
+
+/* whether chain frame 'f' stands for compiled frames the walk finds from
+   current_frame: one linked into the chain for C that reads it */
+static bool
+chain_view(le_frame_t *f);
+
+/* 'f', or the first frame out from it that has started */
+static le_frame_t *
+chain_complete(le_frame_t *f)
+{
+    while (f != NULL && !le_frame_complete(f)) f = le_frame_back(f);
+    return f;
+}
+
+/* the chain part, up to the end the next glue out from the compiled part
+   'cf' recorded */
+static void
+walk_chain_from(le_walk_t *w, le_frame_t *f, char **cf)
+{
+    long *g = glue_out(cf);
+    bool consumed;
+    w->chain_next = chain_complete(f);
+    w->chain_end = g != NULL ? chain_complete(glue_chain(g, &consumed)) : NULL;
+    w->cf_after = cf;
+    w->state = WALK_CHAIN;
+}
+
+DEFINEFN bool
+le_walk_first(le_walk_t *w, PyThreadState *ts, le_thread_state *t)
+{
+    uintptr_t cf = t != NULL ? le_thread_walk_from(t) : 0;
+    walk_chain_from(w, le_frame_current(ts), cf != 0 ? (char **)cf - 1 : NULL);
+    return le_walk_next(w);
+}
+
+/* gives the compiled frame whose return slot is 'slot', at its record's
+   newest level, or goes on with the chain after the glue there */
+static bool
+walk_compiled_at(le_walk_t *w, char **slot)
+{
+    long *g;
+    bool consumed;
+    le_frame_t *chain;
+    uintptr_t cf;
+    slot = slot_out(slot);
+    if (glue_of((code_t *)slot[0]) < 0) {
+        w->slot = slot;
+        w->rec = psyco_call_record_at(le_handoff_original((code_t **)slot));
+        w->base = slot[1];
+        w->level = 0;
+        w->state = WALK_COMPILED;
+        if (walk_debug)
+            fprintf(stderr, "  at slot %p ret %p rec %p count %d co %s\n",
+                    (void *)slot, (void *)slot[0], (void *)w->rec,
+                    w->rec ? w->rec->count : -1,
+                    w->rec && w->rec->co
+                        ? PyUnicode_AsUTF8(w->rec->co->co_name)
+                        : "-");
+        if (w->rec == NULL || w->rec->count == 0)
+            return walk_compiled_at(w, (char **)w->base);
+        return true;
+    }
+    /* the glue: the chain again from its frame, the next compiled part
+       from the current_frame it saved */
+    g = (long *)slot[1];
+    if (walk_debug) {
+        FrameRuntime *fr = (FrameRuntime *)GLUE_WORD(g, LE_GLUE_RUN_AT);
+        fprintf(stderr,
+                "  glue %p fr %p frame %p back %p resumed %d popped %d\n",
+                (void *)g, (void *)fr, fr ? (void *)fr->frame : NULL,
+                fr ? (void *)fr->back : NULL, fr ? fr->resumed : -1,
+                fr ? fr->popped : -1);
+    }
+    chain = glue_chain(g, &consumed);
+    if (chain == NULL)
+        chain = w->chain_next;
+    else if (consumed)
+        chain = le_frame_back(chain);
+    cf = GLUE_WORD(g, LE_GLUE_CF_AT);
+    walk_chain_from(w, chain, cf != 0 ? (char **)cf - 1 : NULL);
+    return le_walk_next(w);
+}
+
+/* the frame given now: a run's own frame's glue and chain frame */
+static void
+walk_frame_found(le_walk_t *w)
+{
+    char **own = slot_out((char **)w->base);
+    w->glue = NULL;
+    w->frame = NULL;
+    if (w->level == w->rec->count - 1 && glue_of((code_t *)own[0]) >= 0) {
+        bool consumed;
+        le_frame_t *chain;
+        w->glue = (long *)own[1];
+        chain = glue_chain(w->glue, &consumed);
+        if (consumed)
+            w->frame = chain;
+    }
+}
+
+DEFINEFN bool
+le_walk_next(le_walk_t *w)
+{
+    switch (w->state) {
+        case WALK_CHAIN:
+            if (walk_debug && w->chain_next != NULL)
+                fprintf(stderr, "  chain %p end %p view %d\n",
+                        (void *)w->chain_next, (void *)w->chain_end,
+                        (int)chain_view(w->chain_next));
+            if (w->chain_next != NULL && w->chain_next != w->chain_end &&
+                !chain_view(w->chain_next)) {
+                w->frame = w->chain_next;
+                w->rec = NULL;
+                w->glue = NULL;
+                w->chain_next = chain_complete(le_frame_back(w->chain_next));
+                return true;
+            }
+            if (w->cf_after == NULL) {
+                w->state = WALK_DONE;
+                return false;
+            }
+            if (!walk_compiled_at(w, w->cf_after))
+                return false;
+            if (w->state == WALK_COMPILED)
+                walk_frame_found(w);
+            return true;
+        case WALK_COMPILED:
+            if (w->level + 1 < w->rec->count) {
+                w->level++;
+                walk_frame_found(w);
+                return true;
+            }
+            if (!walk_compiled_at(w, (char **)w->base))
+                return false;
+            if (w->state == WALK_COMPILED)
+                walk_frame_found(w);
+            return true;
+        default:
+            return false;
+    }
 }
 
 /***************************************************************/
@@ -353,8 +575,6 @@ typedef struct {
                          return address is, or NULL */
     long *glue;       /* the glue's frame base */
 } run_entry_t;
-
-#define GLUE_WORD(g, at) ((g)[(at) / (long)sizeof(long)])
 
 /* the entry of the glue whose frame base is 'g' (none if 0), with 'cf'
    the current_frame inside it; false if none */
@@ -1927,6 +2147,14 @@ live_level(PyFrameObject *f)
     return lv != NULL && !lv->resumed ? lv : NULL;
 }
 
+static bool
+chain_view(le_frame_t *f)
+{
+    PyFrameObject *fo = le_frame_object_made(f);
+    return fo != NULL &&
+           (!le_frame_is_executing(fo) || live_level(fo) != NULL);
+}
+
 /* where the level is now, as pvisitframes finds it: the record of the
    call it is in, or its note; -1 if neither says */
 static int
@@ -2492,7 +2720,9 @@ psyco_frameless_frame(FrameRuntime *fr)
     if (f == NULL)
         OUT_OF_MEMORY();
     PyErr_Fetch(&t, &v, &tb);
+    walk_check_skip++;
     f->f_back = linked_frame(1, NULL);
+    walk_check_skip--;
     PyErr_Clear();
     PyErr_Restore(t, v, tb);
     return f;
@@ -3540,9 +3770,113 @@ visit_run(FrameRuntime *fstart, le_frame_t *f, PyFrameObject *fo,
     return result;
 }
 
+#if ALL_CHECKS
+/* the old walk's frames' code objects, against the new walk's */
+typedef struct {
+    PyObject *codes[512];
+    int n;
+} walk_seen_t;
+
+static PyObject *
+walk_check_visit(const visited_frame_t *v, void *data)
+{
+    walk_seen_t *w = data;
+    if (w->n < 512)
+        w->codes[w->n] = v->code != NULL ? v->code
+                         : v->frame != NULL
+                             ? (PyObject *)le_frame_code(v->frame)
+                             : NULL;
+    w->n++;
+    return NULL;
+}
+
+static PyObject *
+pvisitframes_old(PyObject *(*callback)(const visited_frame_t *, void *),
+                 void *data);
+
+static void
+walk_check(void)
+{
+    static int checking = 0;
+    walk_seen_t old;
+    le_walk_t w;
+    int i = 0;
+    bool more;
+    if (checking || getenv("LEJIT_NO_WALK_CHECK") != NULL)
+        return;
+    if (walk_check_skip)
+        return;
+    /* compiling: the stubs leave current_frame 0 */
+    if (le_thread_state_get()->current_frame == 0 &&
+        le_thread_state_get()->entry != 0)
+        return;
+    checking = 1;
+    old.n = 0;
+    pvisitframes_old(walk_check_visit, &old);
+    for (more = le_walk_first(&w, PyThreadState_GET(), le_thread_state_get());
+         more; more = le_walk_next(&w), i++) {
+        PyObject *co = w.rec != NULL
+                           ? (PyObject *)le_record_code(w.rec, w.level)
+                           : (PyObject *)le_frame_code(w.frame);
+        if (i >= 512 && old.n > 512)
+            break;
+        if (i >= old.n || old.codes[i] != co)
+            break;
+    }
+    if (old.n > 512 ? i < 512 : (more || i != old.n)) {
+        int k;
+        fprintf(
+            stderr,
+            "walk check: old %d frames, new differs at %d; cf %p stub %p\n",
+            old.n, i, (void *)le_thread_state_get()->current_frame,
+            (void *)le_handoff_stub);
+        {
+            le_thread_state *t = le_thread_state_get();
+            fprintf(stderr, "  entry %lx released %lx %lx %lx\n",
+                    (long)t->entry, (long)t->released_call[0],
+                    (long)t->released_call[1], (long)t->released_call[2]);
+        }
+        for (k = 0; k < old.n && k < 512; k++)
+            fprintf(
+                stderr, "  old %d %s\n", k,
+                old.codes[k] != NULL
+                    ? PyUnicode_AsUTF8(((PyCodeObject *)old.codes[k])->co_name)
+                    : "?");
+        walk_debug = 1;
+        for (k = 0, more = le_walk_first(&w, PyThreadState_GET(),
+                                         le_thread_state_get());
+             more; more = le_walk_next(&w), k++) {
+            PyCodeObject *co = w.rec != NULL ? le_record_code(w.rec, w.level)
+                                             : le_frame_code(w.frame);
+            fprintf(stderr,
+                    "  new %d %s%s%s slot %p [%p] base %p lv %d/%d f %p\n", k,
+                    co != NULL ? PyUnicode_AsUTF8(co->co_name) : "?",
+                    w.rec != NULL ? " compiled" : "",
+                    w.glue != NULL ? " own" : "", (void *)w.slot,
+                    w.slot ? (void *)*w.slot : NULL, (void *)w.base, w.level,
+                    w.rec ? w.rec->count : 0, (void *)w.frame);
+            if (k > 600)
+                break;
+        }
+        psyco_fatal_msg("the new walk differs");
+    }
+    checking = 0;
+}
+#endif
+
 static PyObject *
 pvisitframes(PyObject *(*callback)(const visited_frame_t *, void *),
              void *data)
+{
+#if ALL_CHECKS
+    walk_check();
+#endif
+    return pvisitframes_old(callback, data);
+}
+
+static PyObject *
+pvisitframes_old(PyObject *(*callback)(const visited_frame_t *, void *),
+                 void *data)
 {
     /* Whenever we run Psyco-produced machine code, we mark the current
        Python frame as the starting point of a chained list of Psyco

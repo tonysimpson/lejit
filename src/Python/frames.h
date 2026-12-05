@@ -408,6 +408,38 @@ le_record_function(le_call_record_t *r, int level, char *base);
 EXTERNFN PyObject *
 le_record_globals(le_call_record_t *r, int level, char *base);
 
+/* A walk of one thread's frames, newest first (frames.c, "Walks"): from
+   CPython's chain head the chain frames newer than any compiled frame,
+   then the compiled frames from the thread's current_frame by the frame
+   base rule, each level of each record, to the glue that entered them
+   from C; then the chain again from the frame that glue recorded (past
+   it, where the glue ran it compiled), and so on. le_walk_next gives the
+   next frame: a chain frame ('rec' NULL, 'frame' it), or level 'level'
+   of record 'rec', whose machine frame's frame base is 'base'; at a
+   run's own frame (the outermost level of a glue's callee), 'glue' is the
+   glue's frame base and 'frame' the chain frame it ran compiled, if any,
+   else NULL. */
+typedef struct {
+    le_frame_t *frame;
+    le_call_record_t *rec;
+    int level;
+    char *base;
+    long *glue;
+    /* where the walk goes on */
+    le_frame_t *chain_next, *chain_end;
+    char **slot;     /* the return slot of the compiled frame now given */
+    char **cf_after; /* the compiled part after the chain part's end */
+    int state;
+} le_walk_t;
+/* the walk of thread 'ts' ('t' LeJIT's state for it, or NULL); false if
+   it has no frames */
+EXTERNFN bool
+le_walk_first(le_walk_t *w, PyThreadState *ts, struct le_thread_state_s *t);
+EXTERNFN bool
+le_walk_next(le_walk_t *w);
+/* whether the walk gives a run's own frame, which a glue entered */
+#define LE_WALK_RUN_OWN(w) ((w)->glue != NULL)
+
 /* a record for the next call po writes (PsycoObject.call_record), taken
    between blocks; none while respawning, whose code is written over. With
    'slots', the call's return slots follow it (returns.h), and it is
@@ -460,6 +492,10 @@ psyco_note_at(code_t *ip);
    buffer midway through the path. reg_pos as psyco_locals_map's. */
 EXTERNFN long
 psyco_note_free(PsycoObject *po, const long *reg_pos);
+/* the same for a call of a glue that can run Python on a path taken only
+   at run time (x64/ipyencoding.c:CALL_GLUE) */
+EXTERNFN long
+psyco_note_glue_call(PsycoObject *po, const long *reg_pos);
 EXTERNFN bool
 psyco_locals_map_reads(vinfo_t *vi, int level);
 PSY_INLINE struct locals_map_s *

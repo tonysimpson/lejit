@@ -1235,10 +1235,25 @@ le_piece_pin(PyObject *p)
 /* each block is a list link, its size in checked builds, then the record
  */
 #define BLOCK_HEAD (ALL_CHECKS ? 2 : 1)
+DEFINEFN le_piece_t *
+psyco_code_piece(code_t *code)
+{
+    int i;
+    for (i = nopen; i--;)
+        if (open_ext[i].start <= code && code <= open_ext[i].end)
+            return open_ext[i].piece;
+    return le_current_piece;
+}
+
 DEFINEFN void *
 le_piece_alloc(size_t size)
 {
-    le_piece_t *o = le_current_piece;
+    return le_piece_alloc_in(le_current_piece, size);
+}
+
+DEFINEFN void *
+le_piece_alloc_in(le_piece_t *o, size_t size)
+{
     void **p = PyMem_Malloc(BLOCK_HEAD * sizeof(void *) + size);
     if (p == NULL || LE_FAIL(LE_FAIL_PIECE))
         OUT_OF_MEMORY();
@@ -1256,7 +1271,12 @@ le_piece_alloc(size_t size)
 DEFINEFN void
 le_piece_on_free(void (*fn)(void *), void *closure)
 {
-    le_piece_t *o = le_current_piece;
+    le_piece_on_free_in(le_current_piece, fn, closure);
+}
+
+DEFINEFN void
+le_piece_on_free_in(le_piece_t *o, void (*fn)(void *), void *closure)
+{
     if (o == NULL)
         return;
     if (le_grow(&o->releases, &o->releasescap, o->nreleases + 1, 8,

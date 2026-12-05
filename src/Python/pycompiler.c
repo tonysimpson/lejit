@@ -6542,6 +6542,7 @@ resume_in_ceval(PsycoObject *po, int next_instr, int *unwound)
     }
 #endif
     /* a coroutine's body started by its await goes on as its coroutine */
+    po->call_in_ceval = 1;
     if (psyco_generator_mode(po) == GENEXPR_DIRECT)
         result = psyco_generic_call(
             po, psyco_resume_run_coro, CfCommonNewRefPyObject, "vlllv", st,
@@ -6552,6 +6553,7 @@ resume_in_ceval(PsycoObject *po, int next_instr, int *unwound)
         result = psyco_generic_call(
             po, psyco_resume_run, CfCommonNewRefPyObject, "vll", st,
             (long)(next_instr - sizeof(_Py_CODEUNIT)), (long)nstack);
+    po->call_in_ceval = 0;
     vinfo_decref(st, po);
     if (result == NULL && !PycException_Is(po, &ERtPython))
         return 0;

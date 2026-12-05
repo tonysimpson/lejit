@@ -114,6 +114,7 @@ write_glue_run_code_fn(PsycoObject *po, bool aligned)
     LEA_R_O(REG_X64_R11, REG_X64_RBP, sizeof(long));
     PUSH_R(REG_X64_R11);
     CALL_R(REG_X64_RDI);
+    le_glue_returns[aligned] = po->call_end;
     /* C gets a real object (psyco_processor_run): a shape returned says so
        with 1 in RAX, its context and parts kept in the thread's state;
        context 0's returns here, the others through the slots below, an
@@ -458,6 +459,9 @@ seg_free(PsycoObject *po, code_t *code)
    the body on the segment in RDI resumed at 'in'. What it yields or ends
    with comes back as an entry from C gives it: an object, NULL for an
    error, or 1 for a shape, kept in the thread's state. */
+DEFINEVAR code_t *le_glue_returns[4];
+static code_t *thrown_in;
+
 static code_t *
 write_resume_from_c(PsycoObject *po, code_t *code, code_t *in)
 {
@@ -483,6 +487,7 @@ write_resume_from_c(PsycoObject *po, code_t *code, code_t *in)
     LEA_R_O(REG_X64_R11, REG_X64_RSP, 12 * sizeof(long));
     PUSH_R(REG_X64_R11);
     CALL_I_HERE(in);
+    le_glue_returns[in == thrown_in ? 3 : 2] = po->call_end;
     code = glue_call_record(po, code, &slots);
     BEGIN_SHORT_JUMP(0);
     keep_parts = code;
@@ -546,7 +551,7 @@ write_gen_seg_glue(PsycoObject *po)
     spill = code;
     MOV_R_O(REG_X64_R11, REG_X64_RSP, 2 * sizeof(long));
     code = seg_switch_in(po, code, LE_GEN_SEG_SPILL);
-    thrown = code;
+    thrown = thrown_in = code;
     MOV_R_O(REG_X64_R11, REG_X64_RSP, 2 * sizeof(long));
     code = seg_switch_in(po, code, LE_RETURN_ERROR);
 

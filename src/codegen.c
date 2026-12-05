@@ -884,14 +884,21 @@ DEFINEFN
 long
 psyco_note_free(PsycoObject *po, const long *reg_pos)
 {
-    long word;
-    char main_call;
-    if (po->pr.return_tagged)
-        return 0;
     /* what the frame borrowed is owned before the decref
        (x64/ipyencoding.h:decref_may_run_python): a reader making a block
        real lets go of what it links to */
     extra_assert(!PsycoCompact_AnyBorrowed(po));
+    return psyco_note_glue_call(po, reg_pos);
+}
+
+DEFINEFN
+long
+psyco_note_glue_call(PsycoObject *po, const long *reg_pos)
+{
+    long word;
+    char main_call;
+    if (po->pr.return_tagged)
+        return 0;
     /* a free's call is no instruction's own */
     main_call = po->pr.main_call;
     po->pr.main_call = 0;
@@ -915,6 +922,7 @@ lm_spill(PsycoObject *po, vinfo_t *vi, reg_t rg);
 typedef struct {
     vinfo_t *vi;
     Source was;
+    vinfo_t *tmp;
 } record_moved_t;
 typedef struct {
     record_moved_t *moved;
@@ -953,19 +961,19 @@ record_move_sources(record_freeze_t *f, vinfo_array_t *a)
         vinfo_t *vi = a->items[i];
         Source src;
         long pos;
-        if (vi == NULL || vi->tmp == (vinfo_t *)&f->moved ||
-            is_compiletime(vi->source))
+        if (vi == NULL || vi->tmp == (vinfo_t *)&f->moved)
             continue;
         if (le_grow(&f->moved, &f->size, f->n + 1, 64, sizeof *f->moved) < 0)
             OUT_OF_MEMORY();
         f->moved[f->n].vi = vi;
         f->moved[f->n].was = vi->source;
+        f->moved[f->n].tmp = vi->tmp;
         f->n++;
         vi->tmp = (vinfo_t *)&f->moved;
-        if (is_virtualtime(vi->source)) {
+        if (vi->array != NullArray)
             record_move_sources(f, vi->array);
+        if (!is_runtime(vi->source))
             continue;
-        }
         src = vi->source;
         pos = getstack(src);
         if (vi->refcount == 0)
@@ -996,10 +1004,13 @@ record_freeze(PsycoObject *po, const long *reg_pos, bool freeze)
     f.depth = po->stack_depth;
     f.reg_pos = reg_pos;
     record_move_sources(&f, &po->vlocals);
-    frozen = psyco_freeze(&po->vlocals);
+    /* the freeze marks each vinfo_t's 'tmp'; a call being built links
+       its arguments' copies there (psyfunc.c:fix_run_time_args) */
+    for (i = 0; i < f.n; i++) f.moved[i].vi->tmp = NULL;
+    frozen = psyco_freeze(&po->vlocals, po->code);
     for (i = 0; i < f.n; i++) {
         f.moved[i].vi->source = f.moved[i].was;
-        f.moved[i].vi->tmp = NULL;
+        f.moved[i].vi->tmp = f.moved[i].tmp;
     }
     return frozen;
 }
@@ -1035,8 +1046,8 @@ psyco_call_record_new(PsycoObject *po, struct locals_map_s *locals,
 {
     le_call_record_t *r;
     char *at;
-    int k, d = po->pr.inline_depth;
-    int count = po->pr.co != NULL ? d + 1 : 0;
+    int k, d = po->pr.inline_depth, newest = d - po->call_in_ceval;
+    int count = po->pr.co != NULL ? newest + 1 : 0;
     size_t size = LE_RECORD_SIZE(count > 0 ? count : 1) +
                   (slots ? sizeof(le_return_slots_t) : 0);
     po->call_record = NULL;
@@ -1046,13 +1057,10 @@ psyco_call_record_new(PsycoObject *po, struct locals_map_s *locals,
         return;
     }
     at = psyco_code_record(po->code, &po->codelimit, size);
-    if (at == NULL) {
-        /* a walk and a callee's return find it here: a new extent has
-           room */
-        psyco_code_continue(&po->code, &po->codelimit);
-        at = psyco_code_record(po->code, &po->codelimit, size);
-        psyco_assert(at != NULL);
-    }
+    /* nothing is emitted: a call on a path taken only at run time is made
+       inside its block */
+    if (at == NULL)
+        psyco_fatal_msg("no room for a call's record");
     r = (le_call_record_t *)(at + (slots ? sizeof(le_return_slots_t) : 0));
     r->co = psyco_level_code(po, 0);
     r->lasti =
@@ -1064,7 +1072,7 @@ psyco_call_record_new(PsycoObject *po, struct locals_map_s *locals,
         return;
     /* newest first: level d at 'lasti', each out from it where it calls
        the next in */
-    for (k = d; k >= 0; k--) {
+    for (k = newest; k >= 0; k--) {
         struct locals_map_s *map =
             k == 0 ? locals
             : inlined != NULL && finfo_inlined_count(inlined) >= k
@@ -1079,7 +1087,7 @@ psyco_call_record_new(PsycoObject *po, struct locals_map_s *locals,
                           psyco_level_record(po, k + 1)[LOC_INLINE_NEXT_INSTR]
                               ->source)
                           ->value);
-        record_level(po, &r->frame[d - k], k, at_k, map);
+        record_level(po, &r->frame[newest - k], k, at_k, map);
     }
     r->frozen = record_freeze(po, reg_pos, true);
     r->below =
