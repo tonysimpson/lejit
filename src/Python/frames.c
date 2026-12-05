@@ -2985,8 +2985,8 @@ psyco_activation_returned(long *sp)
     stack_frame_info_t **own = (stack_frame_info_t **)(sp + 1);
 #if LE_GEN_SEGMENTS
     /* a body on a generator's segment (psyco_next_stack_frame) */
-    if ((sp[1] & 3) == 2)
-        own = (stack_frame_info_t **)(sp[1] - 2);
+    while (((long)*own & 3) == 2)
+        own = (stack_frame_info_t **)((long)*own - 2);
 #endif
     /* the caller is in no known call (entry_at) */
     le_thread_state_get()->current_frame = 0;
