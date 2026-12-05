@@ -172,32 +172,36 @@ def freed_since(before):
 
 
 WARM_SRC = """
-def promoted_attr(o):
-    return o.v + 1
+def total(objs):
+    t = 0
+    for o in objs:
+        t += o.v
+    return t
 """
 
 DEAD_VALUE = """
 class C:
     v = 1
-r = 0
-for i in range(50):
-    r += promoted_attr(C())
+objs = [C() for i in range(50)]
 """
 
 
 def dead_value_freed_in_warm_code():
     # the code a warm function compiled for a class goes when the class
-    # dies, while the function's other code stays
+    # dies, while the function's other code stays; entered through map,
+    # so that its code is its own, not inlined in this function's
     warm = {}
     exec(WARM_SRC, warm)
     out = []
-    for k in range(2):
-        ns = {'promoted_attr': warm['promoted_attr']}
+    for k in range(3):
+        ns = {}
         exec(DEAD_VALUE, ns)
-        out.append(ns['r'])
+        out += list(map(warm['total'], [ns['objs']]))
         before = pieces_freed()
         ns.clear()
-        gc.collect()
+        # the class dies in the first; the mark runs as a pending call
+        # after a full collection, by the end of the second
+        collect(2)
         out.append(freed_since(before))
     return out
 
