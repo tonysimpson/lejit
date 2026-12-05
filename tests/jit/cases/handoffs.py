@@ -121,11 +121,12 @@ def chain():
 def inner(tracer, n):
     t = n
     start(tracer)
-    return chain(), t
+    return chain(), t, sys._getframe(1).f_lasti
 
 
 # frames inlined in a frame handed over are each a frame of ceval's, the
-# innermost run first, each the f_back of the next in
+# innermost run first, each the f_back of the next in, and each out from
+# it at its call
 def backs(n):
     for i in range(20):
         inner(None, n)

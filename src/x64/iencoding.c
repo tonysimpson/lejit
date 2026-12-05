@@ -1153,7 +1153,7 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
                          reg_pos, 0, finfo->func == NULL ? vfunc : NULL);
     psyco_inlined_maps(
         po, finfo, psyco_call_lasti(po->pr.co, po->pr.next_instr), reg_pos);
-    psyco_resume_mark(po, finfo->back_locals, finfo);
+    psyco_resume_mark(po, finfo->back_locals, finfo, reg_pos);
     psyco_call_record_new(po, finfo->back_locals, finfo, true);
     slots =
         po->call_record != NULL ? LE_RETURN_SLOTS_OF(po->call_record) : NULL;

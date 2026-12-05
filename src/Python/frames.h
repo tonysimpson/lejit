@@ -354,10 +354,10 @@ psyco_locals_map(PsycoObject *po, int lasti, const long *reg_pos, int level,
    for (pr.breaker_at). 'map' is level 0's; with frames inlined, 'rec'
    is the call's record, whose entries' own_locals say how each level
    goes on, every one out from the innermost after its call of the next,
-   or none does. */
+   or none does. reg_pos as psyco_locals_map's. */
 EXTERNFN void
 psyco_resume_mark(PsycoObject *po, struct locals_map_s *map,
-                  struct stack_frame_info_s *rec);
+                  struct stack_frame_info_s *rec, const long *reg_pos);
 /* whether the frame being compiled, at level 0, can be handed to ceval
    at a call (codegen.c) */
 EXTERNFN bool
