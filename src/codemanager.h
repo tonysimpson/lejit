@@ -137,8 +137,8 @@ le_piece_pin(PyObject *o);
 /* memory for a record the code uses, freed with the piece (zeroed) */
 EXTERNFN void *
 le_piece_alloc(size_t size);
-/* 'x''s code object died: its pieces that no other piece reaches are
-   freed, the rest belong to no code object until the mark frees them */
+/* 'x''s code object died: its pieces belong to no code object and are
+   no longer roots, for the mark to free */
 EXTERNFN void
 le_pieces_release(le_code_extra_t *x);
 /* the pieces of 'x' are no longer roots: its code went cold */
@@ -265,7 +265,8 @@ EXTERNFN void
 le_collect_due_run(void);
 /* gc.collect() of every generation 'starting' (true) or done (false): at
    its start, the scan and the mark run, so that what died since the last
-   one is freed by this collection, as in CPython */
+   one is freed by this collection, as in CPython; at its end, the mark
+   again while a code object with code died since the last */
 EXTERNFN void
 le_collect_at_gc_collect(bool starting);
 #if ALL_CHECKS

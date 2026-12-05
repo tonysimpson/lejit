@@ -337,6 +337,37 @@ def full_collections_free_nothing_unused():
     return out
 
 
+def marks_run():
+    lejit = sys.modules.get('lejit')
+    if lejit is None or not hasattr(lejit._core, '_stats'):
+        return None
+    return lejit._core._stats()['marks'][0]
+
+
+DIES_SRC = """
+def dies(n):
+    t = 0
+    for i in range(n):
+        t += i
+    return t
+"""
+
+
+def dead_code_freed_by_the_mark():
+    # the mark is the one way code is freed: a code object that dies
+    # leaves its code to the next one
+    ns = {}
+    exec(DIES_SRC, ns)
+    out = list(map(ns['dies'], [20]))
+    before, marks = pieces_freed(), marks_run()
+    ns.clear()
+    out.append(before is None or marks_run() != marks or
+               pieces_freed() == before)
+    growth_mark()
+    out.append(before is None or pieces_freed() > before)
+    return out
+
+
 FRESH = 'compiles fresh code objects on every call'
 CASES = [
     ('called_again_after_release', [()],
@@ -360,5 +391,7 @@ CASES = [
     ('nothing_freed_between_marks', [()],
      {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
     ('full_collections_free_nothing_unused', [()],
+     {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
+    ('dead_code_freed_by_the_mark', [()],
      {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
 ]

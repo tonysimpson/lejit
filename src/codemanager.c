@@ -1540,61 +1540,18 @@ le_pieces_unroot(le_code_extra_t *x)
     for (p = x->pieces; p != NULL; p = p->x_next) p->entry = 0;
 }
 
-/* where freed pieces' references go while a mark runs, dropped at its end
- */
-static le_piece_t *pins_sink = NULL;
+/* a code object with code died since gc.collect() began */
+static bool released_in_gc = false;
 
 DEFINEFN void
 le_pieces_release(le_code_extra_t *x)
 {
-    le_piece_t *p, *next, dropped;
-    int i;
-    bool any;
-    /* a compile may be using what they hold: the mark frees them */
-    if (le_compile_depth != 0 || x->pieces == NULL) {
-        while (x->pieces != NULL) {
-            x->pieces->entry = 0;
-            x_list_remove(x->pieces);
-        }
-        return;
+    if (x->pieces != NULL)
+        released_in_gc = true;
+    while (x->pieces != NULL) {
+        x->pieces->entry = 0;
+        x_list_remove(x->pieces);
     }
-    /* No frame runs its code (a frame holds its code object), and code that
-       calls or inlines it holds it too, so only its own pieces and pieces
-       no root reaches have edges to them. Those with an edge from another
-       piece, and what they reach, stay. */
-    for (p = x->pieces; p != NULL; p = p->x_next) {
-        p->marked = 0;
-        p->nin_left = p->nin;
-    }
-    for (p = x->pieces; p != NULL; p = p->x_next)
-        for (i = 0; i < p->nedges; i++)
-            if (p->edges[i].to->x == x)
-                p->edges[i].to->nin_left -= p->edges[i].n;
-    do {
-        any = false;
-        for (p = x->pieces; p != NULL; p = p->x_next)
-            if (!p->marked && p->nin_left > 0) {
-                p->marked = 1;
-                any = true;
-                for (i = 0; i < p->nedges; i++)
-                    if (p->edges[i].to->x == x)
-                        p->edges[i].to->nin_left = 1;
-            }
-    } while (any);
-    memset(&dropped, 0, sizeof(dropped));
-    for (p = x->pieces; p != NULL; p = next) {
-        next = p->x_next;
-        p->entry = 0;
-        if (p->marked) {
-            p->marked = 0;
-            x_list_remove(p);
-        }
-    }
-    /* the rest goes; its references last */
-    for (p = x->pieces; p != NULL; p = p->x_next) piece_drop_edges(p);
-    while (x->pieces != NULL)
-        piece_free(x->pieces, pins_sink != NULL ? pins_sink : &dropped);
-    pins_drop(&dropped);
 }
 
 #if ALL_CHECKS
@@ -1826,8 +1783,8 @@ psyco_record_find(le_addrmap_t *map, void *key)
    generator runs that can't be placed. So what
    drops a root or an edge is all that differs between the ways code
    becomes garbage:
-   - a code object dies: its pieces no other piece reaches go at once
-     (le_pieces_release), the rest belong to no code object;
+   - a code object dies: its pieces belong to no code object and are no
+     longer roots (le_pieces_release);
    - a code object goes cold: not entered through the hook
      (eval_hook.c:le_code_to_run, face_step) nor found running for its
      limit of full collections, it is compiled afresh at its next call
@@ -2619,14 +2576,13 @@ mark(le_piece_t **stack, bool skip_cold)
 }
 
 /* the scan, then the mark; 'full' at a full collection, which ages
-   code. Only the other marks, run as code grows, arm touch stubs and
-   free what they stood in for unused: full collections can come close
+   code. Only marks run as code grows ('touch') arm touch stubs and free
+   what they stood in for unused: full collections can come close
    together, in a program calling gc.collect() often, and would free warm
    code over and over. */
 static void
-code_collect(bool full)
+code_collect(bool full, bool touch)
 {
-    bool touch = !full;
     PyCodeObject **dead_co = NULL;
     le_code_extra_t **dead = NULL;
     le_piece_t **cases = NULL, **stack = NULL, *p, *next, dropped;
@@ -2662,7 +2618,6 @@ code_collect(bool full)
         cases = NULL;
         n = nc = 0;
     }
-    pins_sink = &dropped;
     /* dead values' cases are forgotten */
     for (i = 0; i < nc; i++) {
         psyco_promotion_forget(cases[i]->site, cases[i]->site_key);
@@ -2762,7 +2717,6 @@ done:
     code_live_after = le_code_bytes_live;
     code_written = 0;
     le_collect_due = false;
-    pins_sink = NULL;
     if (own_untraced)
         le_untraced_end();
     pins_drop(&dropped); /* last, since a dealloc may run any code */
@@ -2783,7 +2737,7 @@ le_collect_now(void)
 {
     if (!collect_allowed())
         return false;
-    code_collect(false);
+    code_collect(false, true);
     return true;
 }
 #endif
@@ -2797,7 +2751,7 @@ collect_pending(void *arg)
     if (!collect_allowed())
         return 0;
     PyErr_Fetch(&t, &v, &tb);
-    code_collect(full);
+    code_collect(full, !full);
     PyErr_Restore(t, v, tb);
     return 0;
 }
@@ -2841,7 +2795,7 @@ le_collect_due_run(void)
     if (!collect_allowed())
         return;
     PyErr_Fetch(&t, &v, &tb);
-    code_collect(false);
+    code_collect(false, true);
     PyErr_Restore(t, v, tb);
 }
 
@@ -2870,17 +2824,25 @@ le_pending_is_own(int (*func)(void *))
     return func == collect_pending || le_compact_pending_is_own(func);
 }
 
+/* At the start, the scan and the mark; at the end, the mark again while
+   a code object with code died since the last, as one in a cycle that
+   compiled code isn't part of does (the scan, before, couldn't find it),
+   or one only code the mark freed held. */
 DEFINEFN void
 le_collect_at_gc_collect(bool starting)
 {
     PyObject *t, *v, *tb;
+    bool was_in_gc = collected_in_gc;
     collected_in_gc = false;
-    if (!starting || !collect_allowed())
+    if ((!starting && !(was_in_gc && released_in_gc)) || !collect_allowed())
         return;
     PyErr_Fetch(&t, &v, &tb);
-    code_collect(true);
+    do {
+        released_in_gc = false;
+        code_collect(starting, false);
+    } while (!starting && released_in_gc);
     PyErr_Restore(t, v, tb);
-    collected_in_gc = true;
+    collected_in_gc = starting;
 }
 
 static void
