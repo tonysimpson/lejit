@@ -61,7 +61,7 @@ def raise_caught(n):
 
 
 def passed(tracer, n):
-    t = [n]
+    t = n * 2
     start_and_raise(tracer)
     return t
 
@@ -109,8 +109,38 @@ def returned(n):
     return r, events
 
 
+def chain():
+    f = sys._getframe(1)
+    out = []
+    while f is not None and f.f_code.co_name != 'run_case':
+        out.append((f.f_code.co_name, f.f_lineno - f.f_code.co_firstlineno))
+        f = f.f_back
+    return out[:3]
+
+
+def inner(tracer, n):
+    t = n
+    start(tracer)
+    return chain(), t
+
+
+# frames inlined in a frame handed over are each a frame of ceval's, the
+# innermost run first, each the f_back of the next in
+def backs(n):
+    for i in range(20):
+        inner(None, n)
+    events, tracer = watch(inner, backs)
+    try:
+        r = inner(tracer, n)
+        r = r, chain()
+    finally:
+        sys.settrace(None)
+    return r, events
+
+
 CASES = [
     ('raise_caught', [(3,)], {}),
     ('raise_passed', [(3,)], {}),
     ('returned', [(3,)], {}),
+    ('backs', [(3,)], {}),
 ]

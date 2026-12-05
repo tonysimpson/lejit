@@ -6216,9 +6216,7 @@ dict_str_fusion(PsycoObject *po, int next_instr)
     return breaker_after_call(po, next_instr) ? 1 : -1;
 }
 
-/* the 3-tuple a finally block entered by EReturn, EBreak or EContinue has
-   on the stack where ceval has other items */
-static bool
+DEFINEFN bool
 is_pseudo_exception_tuple(vinfo_t *v)
 {
     vinfo_t *e;
@@ -6314,8 +6312,7 @@ resume_if_tracing(PsycoObject *po, int next_instr, int *unwound)
     /* a tool turned on hands the frame to ceval as the instruction's
        call returns, where it can (frames.c:le_hand_off_thread) */
     if (!psyco_can_go_interpreted(po) ||
-        (marked && !po->pr.proxy_write && !po->pr.inline_depth &&
-         !po->pr.resume_pending))
+        (marked && !po->pr.proxy_write && !po->pr.resume_pending))
         return 1;
     on = psyco_tracing_on(po);
     if (on <= 0)
