@@ -1296,11 +1296,15 @@ le_piece_begin(le_code_extra_t *x, le_piece_t *from)
     le_piece_t *volatile p = NULL;
     if (psyco_compile_guard != NULL || from == NULL)
         return piece_begin(x, from);
-    /* with no compile to give up, the code goes in 'from' */
+    /* begun before its compile: kept out of tracemalloc as the compile's
+       allocations are; with no compile to give up, the code goes in
+       'from' */
+    le_untraced_begin();
     psyco_guard_push(&g);
     if (sigsetjmp(g.env, 0) == 0)
         p = piece_begin(x, from);
     psyco_guard_pop(&g);
+    le_untraced_end();
     return p != NULL ? p : from;
 }
 
@@ -1345,7 +1349,13 @@ piece_end(le_piece_t *p)
 DEFINEFN void
 le_pieces_end(int count)
 {
+    bool outside = le_compile_depth == 0 && nopen_pieces > count;
+    /* ended after their compile: kept out of tracemalloc as it was */
+    if (outside)
+        le_untraced_begin();
     while (nopen_pieces > count) piece_end(open_pieces[--nopen_pieces]);
+    if (outside)
+        le_untraced_end();
 }
 
 /* moves the references 'from' holds into 'to'; those 'to' has no room for
