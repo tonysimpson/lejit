@@ -13,7 +13,7 @@ typedef struct le_thread_state_s {
        (x64/iencoding.h:STORE_CURRENT_FRAME), stored by compiled code at
        each such call, and at a call to C that runs none where a frame
        walk can come from a collection; 0 where the innermost compiled
-       frame is in no known call (a stub, a kept frame's return). An entry
+       frame is in no known call (a stub, a hand-off's return). An entry
        from C into compiled code saves it and puts it back on the way out.
        It is stale while compiled-to-compiled calls and other calls run,
        when only this thread can read it, and nothing walks. */
