@@ -351,57 +351,6 @@ run_inner_slot(stack_frame_info_t **slot)
     return slot;
 }
 
-/* the code objects of one compiled frame and the frames inlined in it */
-#define LE_FRAME_CODES_MAX 8
-
-/* the code objects of the compiled frame whose slot holds 'rec', a
-   record of a compiled call it makes or its inlined frame's own: those of
-   the frames inlined in it, after its own 'co' */
-static int
-frame_codes(PyCodeObject *co, stack_frame_info_t *rec, PyCodeObject **cos)
-{
-    stack_frame_info_t *fd, *last;
-    int n = 0;
-    cos[n++] = co;
-    if (rec == NULL)
-        return n;
-    last = finfo_last(rec);
-    for (fd = finfo_is_call(rec) ? rec + 1 : rec; fd <= last; fd++)
-        if (n < LE_FRAME_CODES_MAX)
-            cos[n++] = fd->co;
-    return n;
-}
-
-DEFINEFN int
-psyco_frames_running(void (*mark)(PyCodeObject **cos, int ncos, code_t *at,
-                                  void *arg),
-                     void *arg, bool where)
-{
-    le_thread_state *t;
-    run_entry_t e;
-    bool found;
-    FOR_EACH_RUN(t, e, found)
-    {
-        FrameRuntime *fr = e.fr;
-        stack_frame_info_t **f1, **next;
-        PyCodeObject *co = fr->psy_code, *cos[LE_FRAME_CODES_MAX];
-        if (fr->resumed) {
-            mark(&co, 1, NULL, arg);
-            continue;
-        }
-        /* each frame making a compiled call goes on where the call's
-           record says it returns */
-        for (f1 = fr->root; (next = run_slot_next(f1)) != NULL; f1 = next) {
-            mark(cos, frame_codes(co, *f1, cos), (*f1)->ret_addr, arg);
-            co = (*f1)->co;
-        }
-        /* the innermost, in a call to C */
-        mark(cos, frame_codes(co, slot_record(f1), cos),
-             where && e.call != NULL ? (code_t *)e.call[0] : NULL, arg);
-    }
-    return 0;
-}
-
 /* Every thread's runs by frame, for psyco_frame_start_get: a frame that
    isn't a run's is looked up too, often, as a traceback's are when a deep
    one has its locals written, and a search of this thread's list goes all
@@ -1901,6 +1850,52 @@ walked_call(stack_frame_info_t **own)
     return walked_find(own, NULL);
 }
 
+/* The walk of every thread's compiled frames by the stack alone: from the
+   innermost call to C of each entry glue's compiled code (entry_at), each
+   frame's return address, with its caller's frame base just above it,
+   until the frame base is the glue's own. A return address a kept frame's
+   barrier replaced is the barrier's; the address it stands for is kept
+   with the kept frame or the walk that put it there, and is given from
+   there. */
+DEFINEFN int
+le_frames_running(int (*found)(code_t *at, void *arg), void *arg)
+{
+    le_thread_state *t;
+    run_entry_t e;
+    bool any;
+    size_t i;
+    for (t = le_thread_state_next(NULL); t != NULL;
+         t = le_thread_state_next(t))
+        for (any = entry_at(t->entry, t->current_frame, &e); any;
+             any = entry_next(&e)) {
+            code_t **at;
+            if (e.call == NULL)
+                return -1; /* its compiled code is in no known call */
+            for (at = (code_t **)e.call; at != (code_t **)e.glue;
+                 at = (code_t **)at[1]) {
+                if (at == NULL)
+                    return -1;
+                if (*at != psyco_return_barrier && found(*at, arg) < 0)
+                    return -1;
+            }
+        }
+    for (i = 0; acts_count > 0 && i <= acts_mask; i++)
+        if (acts[i].own != NULL && acts[i].ret != NULL &&
+            acts[i].ret != psyco_return_barrier && found(acts[i].ret, arg) < 0)
+            return -1;
+    FOR_EACH_RUN(t, e, any)
+    {
+        struct walked_calls_s *w = e.fr->walked;
+        if (w == NULL)
+            continue;
+        for (i = 1; i < w->n; i++)
+            if (w->calls[i].seen && w->calls[i].ret != NULL &&
+                found(w->calls[i].ret, arg) < 0)
+                return -1;
+    }
+    return 0;
+}
+
 /* Where the return address of the compiled callee whose slot is 'own' may
    be: between the slot and the callee's own callee, or the next run of
    compiled code nearer here (or here), down from the slot. */
@@ -2915,7 +2910,7 @@ coro_realise(stack_frame_info_t **slot)
 }
 
 /* Realises the coroutine of every body started by its await that is
-   running now, in every thread (psyco_frames_running), before something
+   running now, in every thread, before something
    that could find it looks */
 DEFINEFN void
 psyco_coros_realise(void)
@@ -3031,8 +3026,8 @@ psyco_activation_returned(long *sp)
     stack_frame_info_t **own = (stack_frame_info_t **)(sp + 1);
 #if LE_GEN_SEGMENTS
     /* a body on a generator's segment (psyco_next_stack_frame) */
-    if ((sp[1] & 3) == 2)
-        own = (stack_frame_info_t **)(sp[1] - 2);
+    while (((long)*own & 3) == 2)
+        own = (stack_frame_info_t **)((long)*own - 2);
 #endif
     /* the caller is in no known call (entry_at) */
     le_thread_state_get()->current_frame = 0;

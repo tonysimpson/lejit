@@ -14,6 +14,7 @@ DEFINEVAR _Thread_local le_thread_state le_thread_state_here __attribute__((
     tls_model("initial-exec"))) = {.c_stack_soft_limit = UINTPTR_MAX};
 DEFINEVAR long le_current_frame_at, le_thread_entry_at,
     le_thread_soft_limit_at, le_thread_depth_low_at;
+DEFINEVAR long le_returned_at;
 
 static PyObject *listed_key;
 
@@ -24,6 +25,7 @@ current_frame_find(void)
     __asm__("mov %%fs:0, %0" : "=r"(tp));
     le_current_frame_at = (char *)&le_thread_state_here.current_frame - tp;
     le_thread_entry_at = (char *)&le_thread_state_here.entry - tp;
+    le_returned_at = (char *)le_thread_state_here.returned - tp;
     le_thread_soft_limit_at =
         (char *)&le_thread_state_here.c_stack_soft_limit - tp;
     le_thread_depth_low_at = (char *)&le_thread_state_here.depth_low - tp;

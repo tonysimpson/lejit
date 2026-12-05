@@ -13,12 +13,11 @@ le_signal_stack_init(void);
 EXTERNFN void
 le_signals_onstack(void);
 
-/* While compiled code runs on a segment, the offsets from the thread
-   pointer of: the stack pointer each C call it makes runs below, on the
+/* While compiled code runs on a segment, the offset from the thread
+   pointer of the stack pointer each call it makes runs below, on the
    thread's own stack (16-byte aligned; 0 off a segment, and while such a
-   call runs); and the segment's low mark, which a direct call compiled
-   for a segment compares the stack pointer with. */
-EXTERNVAR long le_seg_c_sp_at, le_seg_low_at;
+   call runs) */
+EXTERNVAR long le_seg_c_sp_at;
 #if ALL_CHECKS
 /* fn(arg) run with the stack pointer at 'top', the top of a segment whose
    lowest usable byte is 'base', as compiled code compiled for a segment
@@ -70,45 +69,44 @@ typedef struct le_direct_entry_s {
    generator uses, holds the segment while it has one. Anything else that
    needs the record's frame spills it first (le_gen_seg_spill): the body
    is resumed once to store its words as a yield that leaves its machine
-   frame does, and ends, its segment freed. A yield from in a body on a
-   segment calls the generator it makes on the same segment, while there
-   is room (le_gen_seg_call_code), so a chain of them pauses and resumes
-   as one. */
+   frame does, and ends, its segment freed. Every call the body makes, a
+   step of another generator included, runs on the thread's stack
+   (x64/iencoding.h:LE_SWITCHES_C), so a segment holds only the body's
+   own frame.
+   A segment is a call address and a stack pointer: a step calls the
+   address on the segment, as a compiled call is made, and the body's
+   yield stores where it goes on and returns. The address after a yield
+   is followed by its record (frames.h:le_call_record_t), as a call's
+   return address is, whose slots take the other ways a step can resume
+   it (le_gen_seg_resumes). While the body runs, its call address is
+   le_gen_seg_running. */
 typedef struct le_gen_seg_s {
-    char *sp;             /* the body's stack pointer, paused; NULL while
-                             it runs */
-    code_t *resume;       /* where the body goes on */
-    char *consumer_sp;    /* the stepping code's, while it runs */
-    uintptr_t saved_c_sp; /* the thread's words it replaced */
-    uintptr_t saved_low;
-    struct le_gen_seg_s *saved_cur;
-    uintptr_t low; /* the segment's low mark */
-    /* while it runs, where on it a new Python level could first pass the
-       recursion limit (Python/threadstate.h:depth_low); 0 for nowhere */
-    uintptr_t depth_low;
-    void *body_slot;  /* the body's own frame's slot */
-    PyObject **owner; /* the record's word that names it */
-    void *block;      /* the record's block, kept reachable */
+    char *sp;          /* the body's stack pointer, paused */
+    code_t *call;      /* the call address */
+    char *consumer_sp; /* the stepping code's, while it runs */
+    void *body_slot;   /* the body's own frame's slot */
+    PyObject **owner;  /* the record's word that names it */
+    void *block;       /* the record's block, kept reachable */
     struct le_gen_seg_s *next_free;
     long in_use;
-    /* while paused: the thread's exception state the innermost level
-       linked, and how much the levels below the top counted on the
-       recursion count; while it runs, the count as the top's step left it */
-    void *exc_inner;
-    long depth_extra;
-    long depth_in;
 } le_gen_seg_t;
 /* where, from the segment, the frame base of the code stepping it is
    kept while the body runs: above the body's return address */
 #define LE_GEN_SEG_BASE_AT (-6 * (long)sizeof(long))
-
-/* where 'at' is on a generator's segment that is running, *low set to the
-   segment's depth_low; false where it isn't */
-EXTERNFN bool
-le_gen_seg_depth_low(uintptr_t at, uintptr_t *low);
-/* offsets from the thread pointer of the segment running now (or NULL)
-   and of this thread's free list */
-EXTERNVAR long le_gen_seg_cur_at, le_gen_seg_free_at;
+/* Segments are aligned to their size, with the header at the top: code
+   on one finds it from its stack pointer */
+#define LE_GEN_SEG_SIZE 16384
+#define LE_GEN_SEG_HEAD ((sizeof(le_gen_seg_t) + 15) & ~(size_t)15)
+/* the offset from the thread pointer of this thread's free list */
+EXTERNVAR long le_gen_seg_free_at;
+/* How a step resumes a body at a yield: context 0 sends a value (an
+   object, in RAX), at the call address itself; context 1, through slot 1
+   of the yield's record, asks it to store its words and end
+   (le_gen_seg_spill). */
+#define LE_GEN_SEG_SPILL 1
+/* the call address of a body that runs: never called, as the record's
+   state is tested before any step */
+EXTERNVAR code_t *le_gen_seg_running;
 /* the compiled entry of the record whose frame is 'f' at its start, run
    on a new segment: what the start's glue (iprocessor.c) asks for. The
    segment ready to be switched to, or NULL with the entry to call
@@ -129,7 +127,7 @@ le_gen_seg_spill(PyObject *rec);
 EXTERNFN le_gen_seg_t *
 le_gen_seg_at(void *slot);
 /* calls 'mark' with the code of each segment's body, and where it goes
-   on (as frames.c:psyco_frames_running) */
+   on, or NULL where that isn't known */
 EXTERNFN void
 le_gen_segs_paused(void (*mark)(PyCodeObject **cos, int ncos, code_t *at,
                                 void *arg),
@@ -139,22 +137,18 @@ le_gen_segs_paused(void (*mark)(PyCodeObject **cos, int ncos, code_t *at,
    the frame and the value sent, starting the body on a new segment (or
    calling the start's own entry where it can't); le_gen_seg_resume_code
    with the segment and the value sent, the body's yield returning there
-   with the value yielded. le_gen_seg_yield_code is jumped to by a yield
-   with the value in RAX and the place to go on at in R11. The body's
-   return goes to le_gen_seg_exit_code, which frees the segment and
-   returns as the step's call. le_gen_seg_resume_c resumes from C. */
+   with the value yielded. le_gen_seg_yield_codes[k] is jumped to by a
+   yield in return context k of the body's code (returns.h), with the
+   value in RAX and the part registers and the place to go on at in R11,
+   and returns it in that context, through the step's slots. The body's
+   end returns an object, or 0 with an exception, to le_gen_seg_exit_code,
+   which frees the segment and returns as the step's call, in context 0.
+   le_gen_seg_spill_c resumes from C in context LE_GEN_SEG_SPILL, where
+   only an end comes back. */
 EXTERNVAR code_t *le_gen_seg_start_code, *le_gen_seg_resume_code,
-    *le_gen_seg_yield_code, *le_gen_seg_exit_code, *le_gen_seg_call_code;
-/* A yield from's first send, of a generator made there, from a body on a
-   segment: le_gen_seg_call_code is called as the generator's entry on its
-   frame, and calls on the same segment the entry le_gen_seg_call_entry
-   gives, compiled for one. A yield of the generator called pauses the
-   whole segment, as the top's yield does. */
-EXTERNFN code_t *
-le_gen_seg_call_entry(void *f);
-EXTERNVAR PyObject *(*le_gen_seg_resume_c)(le_gen_seg_t *seg, PyObject *sent);
-/* non-zero while le_gen_seg_spill resumes a segment */
-EXTERNVAR int le_gen_seg_spilling;
+    *le_gen_seg_exit_code;
+EXTERNVAR code_t *le_gen_seg_yield_codes[];
+EXTERNVAR PyObject *(*le_gen_seg_spill_c)(le_gen_seg_t *seg);
 #if ALL_CHECKS
 /* segments begun, and spilled (lejit._core._stats) */
 EXTERNVAR long le_stat_gen_segs[2];

@@ -54,6 +54,7 @@
 /* le_recursion_suspend and le_recursion_resume */
 #include "../mechanisms/recursion.h"
 #include "../pycodegen.h"
+#include "../returns.h"
 
 #include "../Objects/pabstract.h"
 #include "../Objects/pdictobject.h"
@@ -657,6 +658,7 @@ DEFINEVAR source_virtual_t EContinue; /* 'continue' statement */
 DEFINEVAR source_virtual_t EInline;   /* request to inline a function */
 DEFINEVAR source_virtual_t EYield;    /* yield of a generator compiled
                                          into its consumer's loop */
+DEFINEVAR source_virtual_t EStop;     /* pycompiler.h */
 
 /* consumes a reference on 'v': */
 static void
@@ -2298,6 +2300,7 @@ psyco_pycompiler_init(void)
     EBreak = psyco_vsource_not_important;
     EInline = psyco_vsource_not_important;
     EYield = psyco_vsource_not_important;
+    EStop = psyco_vsource_not_important;
     INIT_SVIRTUAL_NOCALL(pending_super, compute_pending_super, 1);
     INIT_SVIRTUAL_NOCALL(agen_wrapped, compute_agen_wrapped, 1);
     INIT_SVIRTUAL_NOCALL(psyco_virtual_asend, psyco_compute_asend, 1);
@@ -5732,8 +5735,10 @@ exit_function(PsycoObject *po)
 {
     vinfo_t **locals_plus;
     vinfo_t **pp;
-    long i, n, last = -1, pattern = 0;
+    long i, n, last = -1;
+    int context = 0;
     Source retsource;
+    bool own_retsource = false;
     long mode = psyco_generator_mode(po); /* before the locals go */
     bool returning = PycException_Is(po, &EReturn);
     /* the instruction the frame returns at */
@@ -5811,18 +5816,19 @@ exit_function(PsycoObject *po)
         is_virtualtime(po->pr.val->source) &&
         PsycoInstance_ReturnCompact(po, po->pr.val) < 0)
         return NULL;
-    if (PycException_Is(po, &EReturn) && mode != GENEXPR_RESUMABLE &&
-        !is_runtime(po->pr.val->source) &&
-        (pattern = psyco_vret_prepare(po, po->pr.val)) != 0) {
-        /* returned virtual: no one has seen it, so it is made only where
-           something needs the object (x64/iencoding.c); a compact
-           instance's block goes with its count. A constant is returned as
-           one too, for the caller to know. */
-        if (pattern < 0)
+    if (PycException_Is(po, &EReturn) && mode != GENEXPR_RESUMABLE) {
+        /* in its return context (returns.h): a virtual value is made only
+           where something needs the object, and a constant's caller
+           knows it */
+        context = psyco_return_context(po, po->pr.val, &retsource);
+        if (context < 0)
             return NULL;
-        retsource = CompileTime_New(pattern);
+        /* a shape's word in RAX, made here */
+        own_retsource =
+            retsource != SOURCE_DUMMY && retsource != po->pr.val->source;
     }
     else if (PycException_Is(po, &EReturn)) {
+        /* a generator's step returns an object to the code stepping it */
         /* load the return value */
         vinfo_t *retval = po->pr.val;
         extra_assert(retval != NULL);
@@ -5848,8 +5854,17 @@ exit_function(PsycoObject *po)
                                 (long)(mode == GENEXPR_DIRECT)))
             return NULL;
         clear_pseudo_exception(po);
-        sk_incref(&psyco_skZero);
-        retsource = CompileTime_NewSk(&psyco_skZero); /*to return NULL */
+        if (mode != GENEXPR_RESUMABLE) {
+            /* in its own context, which the caller's exception path
+               takes */
+            context = LE_RETURN_ERROR;
+            retsource = SOURCE_DUMMY;
+        }
+        else {
+            /* NULL to the code stepping it */
+            sk_incref(&psyco_skZero);
+            retsource = CompileTime_NewSk(&psyco_skZero);
+        }
     }
 
     if (returning && !po->pr.return_tagged) {
@@ -5857,10 +5872,10 @@ exit_function(PsycoObject *po)
         ABOUT_TO_RETURN(place);
         END_CODE
     }
-    if (pattern == 0)
-        return psyco_finish_return(po, retsource);
+    if (!own_retsource)
+        return psyco_finish_return(po, retsource, context);
     {
-        code_t *end = psyco_finish_return(po, retsource);
+        code_t *end = psyco_finish_return(po, retsource, context);
         sk_decref(CompileTime_Get(retsource));
         return end;
     }
@@ -9687,7 +9702,6 @@ yield_on_segment(PsycoObject *po, int at)
     vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
     PyCodeObject *co = po->pr.co;
     vinfo_t *v, *word, *sent;
-    condition_code_t cc;
     int r;
     if (!LE_SWITCHES_C(po) || po->pr.inline_depth ||
         (co->co_flags & (CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR |
@@ -9707,30 +9721,19 @@ yield_on_segment(PsycoObject *po, int at)
     v = TOP();
     /* the place only a spill reads, which leaves the segment as above
        (segments.c:le_gen_seg_spill) */
-    if (!compute_vinfo(v, po) || !gen_frame_pause(po, at, 0, false))
+    if (!gen_frame_pause(po, at, 0, false))
         return -1;
-    /* the stepping code takes a reference: the stack's, where only it
-       holds the value */
-    if (v->refcount == 1 && is_runtime(v->source) && has_rtref(v->source))
-        v->source = remove_rtref(v->source);
-    else if (!psyco_incref_v(po, v))
-        return -1;
-    sent = psyco_gen_seg_yield(po, v);
-    if (sent == NULL)
+    /* the value goes as a return does, the stepping code owning it */
+    r = psyco_gen_seg_yield(po, v, &sent);
+    if (r < 0)
         return -1;
     POP_DECREF();
-    cc = integer_cmp_i(po, sent, 0, Py_EQ);
-    if (cc == CC_ERROR) {
-        vinfo_decref(sent, po);
-        return -1;
-    }
-    if (runtime_condition_f(po, cc)) {
-        vinfo_decref(sent, po);
+    if (r == 0) {
         PUSH(psyco_vi_None());
         return 0;
     }
-    /* running again, which for a level a yield from called on the segment
-       no step says (segments.h:le_gen_seg_call_code) */
+    /* running again: the step leaves the state to the body
+       (psyfunc.c:gen_send) */
     if (!put_nth_i(po, psyco_frame_words_frame(po), FRAME_bytes,
                    -(int)LE_GEN_STATE_GAP, FRAME_EXECUTING)) {
         vinfo_decref(sent, po);
@@ -11377,6 +11380,14 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             assert_array_contains_nonct(&po->vlocals, promote_me);
             clear_pseudo_exception(po);
             code1 = psyco_finish_promotion(po, promote_me, promotion->pflags);
+            goto finished;
+        }
+
+        /* the code jumps to a stub that compiles the rest */
+        if (PycException_Is(po, &EStop)) {
+            clear_pseudo_exception(po);
+            code1 = po->code;
+            PsycoObject_Delete(po);
             goto finished;
         }
 

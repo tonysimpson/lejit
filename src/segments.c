@@ -191,9 +191,7 @@ le_signals_init(void)
    segment's low mark (segments.h) */
 static _Thread_local uintptr_t seg_c_sp
     __attribute__((tls_model("initial-exec")));
-static _Thread_local uintptr_t seg_low
-    __attribute__((tls_model("initial-exec")));
-DEFINEVAR long le_seg_c_sp_at, le_seg_low_at;
+DEFINEVAR long le_seg_c_sp_at;
 
 static char *
 thread_pointer(void)
@@ -225,15 +223,13 @@ DEFINEFN void
 le_segment_test_call(void (*fn)(void *), void *arg, char *base, char *top)
 {
     test_segment_t here = {base, top, test_segments};
-    uintptr_t c_sp = seg_c_sp, low = seg_low, sp;
+    uintptr_t c_sp = seg_c_sp, sp;
     test_segments = &here;
     __asm__("mov %%rsp, %0" : "=r"(sp));
     /* below le_switch_call's own frame */
     seg_c_sp = (sp - 64) & ~(uintptr_t)15;
-    seg_low = (uintptr_t)base + 16384;
     le_switch_call(arg, fn, top);
     seg_c_sp = c_sp;
-    seg_low = low;
     test_segments = here.next;
 }
 #endif
@@ -452,17 +448,13 @@ le_call_as_direct(void *fn, long a, long b, long c, long d)
 #include "eval_hook.h"
 #include "mechanisms/frames.h"
 
-/* A generator's segment: its header at its top, its body's frames below
-   that, so that its memory is taken only as deep as its frames go. A
-   direct call compiled for a segment tests the stack pointer against the
-   low mark (seg_low), leaving GEN_SEG_ROOM below it for the callee's
-   frame; below the mark the call goes through C, on the thread's stack.
+/* A generator's segment: its header at its top, its body's frame below
+   that, so that its memory is taken only as deep as the frame goes.
    Segments are carved from chunks mapped once, aligned to their size, and
    kept on a free list per thread. */
-#define GEN_SEG_SIZE 16384
-#define GEN_SEG_ROOM 2048
+#define GEN_SEG_SIZE LE_GEN_SEG_SIZE
 #define GEN_SEG_CHUNK (1L << 20)
-#define GEN_SEG_HEAD ((sizeof(le_gen_seg_t) + 15) & ~(size_t)15)
+#define GEN_SEG_HEAD LE_GEN_SEG_HEAD
 
 /* the header of the segment at 'base', and the base of 's' */
 static inline le_gen_seg_t *
@@ -476,12 +468,9 @@ seg_base(le_gen_seg_t *s)
     return (char *)s + GEN_SEG_HEAD - GEN_SEG_SIZE;
 }
 
-static _Thread_local le_gen_seg_t *gen_seg_cur
-    __attribute__((tls_model("initial-exec")));
 static _Thread_local le_gen_seg_t *gen_seg_free
     __attribute__((tls_model("initial-exec")));
-DEFINEVAR long le_gen_seg_cur_at, le_gen_seg_free_at;
-DEFINEVAR int le_gen_seg_spilling;
+DEFINEVAR long le_gen_seg_free_at;
 #if ALL_CHECKS
 DEFINEVAR long le_stat_gen_segs[2];
 #endif
@@ -563,36 +552,15 @@ le_gen_seg_begin(void *frame, PyObject *sent)
     top[-6] = 0;
     top[-7] = (long)le_gen_seg_exit_code;
     s->sp = (char *)&top[-7];
-    s->resume = entry;
-    s->low = (uintptr_t)seg_base(s) + GEN_SEG_ROOM;
+    s->call = entry;
     s->body_slot = &top[-3];
     s->owner = &r->gi_origin_or_finalizer;
     s->block = LE_GEN_BLOCK(r);
     s->in_use = 1;
-    s->depth_extra = 0;
     r->gi_origin_or_finalizer = (PyObject *)s;
     LE_STAT(le_stat_gen_segs[0]++);
     b.seg = s;
     return b;
-}
-
-DEFINEFN bool
-le_gen_seg_depth_low(uintptr_t at, uintptr_t *low)
-{
-    le_gen_seg_t *on;
-    for (on = gen_seg_cur; on != NULL; on = on->saved_cur)
-        if (at >= (uintptr_t)seg_base(on) && at < (uintptr_t)on) {
-            *low = on->depth_low;
-            return true;
-        }
-    return false;
-}
-
-DEFINEFN code_t *
-le_gen_seg_call_entry(void *frame)
-{
-    code_t *old, *entry = le_gen_seg_entry(frame, &old);
-    return entry != NULL ? entry : old;
 }
 
 DEFINEFN void
@@ -603,41 +571,30 @@ le_gen_seg_spill(PyObject *rec)
     le_gen_seg_t *s = (le_gen_seg_t *)r->gi_origin_or_finalizer;
     PyThreadState *ts;
     PyObject *t, *v, *tb, *result;
-    le_gen_seg_t *on;
-    if (s == NULL || r->gi_frame_state >= FRAME_EXECUTING ||
-        LE_FRAME_CODE(f) == NULL || !gen_seg_code(LE_FRAME_CODE(f)))
-        return;
     /* nor while it runs */
-    for (on = gen_seg_cur; on != NULL; on = on->saved_cur)
-        if (on == s)
-            return;
-    /* the run as a step starts it (psyfunc.c:gen_send), resumed with no
-       value: the body stores its words, as at a yield that leaves its
-       machine frame, and returns */
+    if (s == NULL || r->gi_frame_state >= FRAME_EXECUTING ||
+        s->call == le_gen_seg_running || LE_FRAME_CODE(f) == NULL ||
+        !gen_seg_code(LE_FRAME_CODE(f)))
+        return;
+    /* the run as a step starts it (psyfunc.c:gen_send), resumed to store
+       its words, as at a yield that leaves its machine frame, and end */
     LE_STAT(le_stat_gen_segs[1]++);
     PyErr_Fetch(&t, &v, &tb);
     ts = PyThreadState_GET();
-    le_gen_seg_spilling++;
-    /* once for each level a yield from called on the segment, innermost
-       first: each stores its words, and its caller yields, until the top
-       stores its own and ends */
-    do {
-        r->gi_exc_state.previous_item = ts->exc_info;
-        ts->exc_info = &r->gi_exc_state;
-        r->gi_frame_state = FRAME_EXECUTING;
-        f->previous = le_frame_current(ts);
-        le_gen_frame_run(f);
-        le_thread_state_enter();
-        result = le_gen_seg_resume_c(s, NULL);
-        ts->exc_info = r->gi_exc_state.previous_item;
-        r->gi_exc_state.previous_item = NULL;
-        f->previous = NULL;
-        if (result == NULL)
-            PyErr_WriteUnraisable(Py_None);
-        else
-            Py_DECREF(result);
-    } while (r->gi_origin_or_finalizer == (PyObject *)s);
-    le_gen_seg_spilling--;
+    r->gi_exc_state.previous_item = ts->exc_info;
+    ts->exc_info = &r->gi_exc_state;
+    r->gi_frame_state = FRAME_EXECUTING;
+    f->previous = le_frame_current(ts);
+    le_gen_frame_run(f);
+    le_thread_state_enter();
+    result = le_gen_seg_spill_c(s);
+    ts->exc_info = r->gi_exc_state.previous_item;
+    r->gi_exc_state.previous_item = NULL;
+    f->previous = NULL;
+    if (result == NULL)
+        PyErr_WriteUnraisable(Py_None);
+    else
+        Py_DECREF(result);
     PyErr_Restore(t, v, tb);
 }
 
@@ -672,7 +629,7 @@ le_gen_segs_paused(void (*mark)(PyCodeObject **cos, int ncos, code_t *at,
         le_frame_t *f = ((le_frame_t **)s->body_slot)[1];
         PyCodeObject *co = LE_FRAME_CODE(f);
         stack_frame_info_t **slot = s->body_slot;
-        mark(&co, 1, s->resume, arg);
+        mark(&co, 1, s->call, arg);
         /* and every level a yield from called on it, as its records say */
         while (((long)*slot & 3) == 0 && *slot != NULL) {
             stack_frame_info_t *fd, *last = finfo_last(*slot);
@@ -694,9 +651,7 @@ static void __attribute__((constructor))
 seg_words_find(void)
 {
     le_seg_c_sp_at = (char *)&seg_c_sp - thread_pointer();
-    le_seg_low_at = (char *)&seg_low - thread_pointer();
 #if LE_GEN_SEGMENTS
-    le_gen_seg_cur_at = (char *)&gen_seg_cur - thread_pointer();
     le_gen_seg_free_at = (char *)&gen_seg_free - thread_pointer();
 #endif
 }

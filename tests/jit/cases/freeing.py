@@ -414,13 +414,15 @@ def started_generators_free():
         ns.clear()
         return r
     vinfos = lambda: (lejit._core._stats().get('vinfos') or (0,))[0] if lejit else 0
-    # one loop, so that its own compile is in the first rounds, not counted
+    # one loop, so that its own compile is in the first rounds, not counted;
+    # read at one call in every round, as the code after a call compiles
+    # for the kind of value it returns when that is first returned there
+    counts = []
     for i in range(40):
-        if i == 10:
-            start = vinfos()
+        counts.append(vinfos())
         r = one()
     # one a compile before the fix
-    return r, vinfos() - start < 15
+    return r, counts[-1] - counts[10] < 15
 
 
 def _attr_callee(v):

@@ -52,12 +52,18 @@ typedef struct le_thread_state_s {
     uint64_t settings_seen;
     /* the thread state it is listed under, or NULL while it isn't */
     PyThreadState *tstate;
+    /* what compiled code run from C returned when its value was a shape
+       (returns.h): the context, the object word of an object context, and
+       the parts */
+    long returned[2 + 6];
 } le_thread_state;
 
 /* the offsets from the thread pointer of this thread's current_frame,
    entry, c_stack_soft_limit and depth_low, the same for every thread */
 EXTERNVAR long le_current_frame_at, le_thread_entry_at,
     le_thread_soft_limit_at, le_thread_depth_low_at;
+/* the offset from the thread pointer of this thread's 'returned' */
+EXTERNVAR long le_returned_at;
 
 /* The stack each Python level is taken to need below its entry from C
    for depth_low: no compiled level takes less. A compiled call is padded

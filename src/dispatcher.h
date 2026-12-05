@@ -29,8 +29,8 @@ struct FrozenPsycoObject_s {
     Source *fz_vlocals_opc; /* compact pseudo-code copy */
     PROCESSOR_FROZENOBJECT_FIELDS
     short fz_respawned_cnt;
-    /* a respawned block's: RAX below LE_VRET_LIMIT at its stub, else -1
-       (psyco_call_psyco) */
+    /* a respawned block's: the return context its point stands for
+       (returns.h), else -1 */
     short fz_respawn_value;
     int fz_next_instr; /* pr.next_instr, which fz_pyc_data leaves out */
     CodeBufferObject *fz_respawned_from;

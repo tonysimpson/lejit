@@ -3,7 +3,6 @@
 #include "../Python/pyruntime.h"
 #include "../Python/threadstate.h"
 #include "../Python/frames.h"
-#include "../segments.h"
 #if LE_HAS_PY_RECURSION_REMAINING
 /* A thread counts down the Python calls it may still make, in
    py_recursion_remaining, apart from the C calls (c_recursion_remaining,
@@ -329,7 +328,7 @@ typedef struct {
 
    ceval's count is brought up to date only where it could matter: an
    entry from C (a frame ceval or compiled code runs, eval_hook.c) whose
-   compiled caller made its C call below the mark of the stack it runs on
+   compiled caller made its C call below the thread's mark
    (le_depth_room_bytes) adds the levels it lacks
    (frames.c:psyco_levels_uncounted) for as long as the entry runs, then
    counts its own level as ceval's would, raising RecursionError as ceval
@@ -383,29 +382,21 @@ le_depth_limit_seen(PyThreadState *ts)
                     : t->depth_low - by);
 }
 
-/* what the frames inlined in a compiled frame making a C call, and a
-   level entered from that call, could take at LE_LEVEL_STACK each, more
-   than the stack below the call */
-#define LE_DEPTH_C_CALL_MARGIN ((LE_INLINE_DEPTH + 1) * LE_LEVEL_STACK)
+/* what a compiled frame making a C call, where it is a generator's body
+   on its own stack, the frames inlined in it, and a level entered from
+   that call could take at LE_LEVEL_STACK each, more than the stack below
+   the call */
+#define LE_DEPTH_C_CALL_MARGIN ((LE_INLINE_DEPTH + 2) * LE_LEVEL_STACK)
 
 /* the stack left where compiled code made the C call the thread's
-   current_frame 'cf' says, before the mark of the stack it is on
-   (Python/threadstate.h:depth_low, or that of the generator's segment
-   its frame base, the word at 'cf', is on: segments.h:
-   le_gen_seg_depth_low), less LE_DEPTH_C_CALL_MARGIN: 0 if none,
-   UINTPTR_MAX where there is no mark */
+   current_frame 'cf' says, on the thread's stack (a call from a
+   generator's own stack runs there too), before the thread's depth_low,
+   less LE_DEPTH_C_CALL_MARGIN: 0 if none, UINTPTR_MAX where there is no
+   mark */
 static inline uintptr_t
 le_depth_room_bytes(le_thread_state *t, uintptr_t cf)
 {
     uintptr_t low = t->depth_low;
-#if LE_GEN_SEGMENTS
-    uintptr_t base;
-    if (cf == 0)
-        return 0;
-    base = *(uintptr_t *)cf;
-    if (le_gen_seg_depth_low(base, &low))
-        cf = base;
-#endif
     if (cf == 0)
         return 0;
     if (low == 0)
