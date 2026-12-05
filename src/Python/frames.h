@@ -359,6 +359,8 @@ struct le_call_record_s {
     stack_frame_info_t *inlined;
     int count;
     int below;
+    /* a compiled call's: its callee's function follows the values */
+    bool callee;
     Source *frozen;
     le_record_frame_t frame[1];
 };
@@ -407,6 +409,10 @@ EXTERNFN PyObject *
 le_record_function(le_call_record_t *r, int level, char *base);
 EXTERNFN PyObject *
 le_record_globals(le_call_record_t *r, int level, char *base);
+/* the function a compiled call's record says it calls, as le_record_value,
+   or NULL */
+EXTERNFN PyObject *
+le_record_callee(le_call_record_t *r, char *base);
 
 /* A walk of one thread's frames, newest first (frames.c, "Walks"): from
    CPython's chain head the chain frames newer than any compiled frame,
@@ -430,6 +436,10 @@ typedef struct {
     char **slot;     /* the return slot of the compiled frame now given */
     char **cf_after; /* the compiled part after the chain part's end */
     int state;
+    /* started at a compiled frame (walk_at): the chain part before it,
+       which a glue that ran no chain frame goes on with, is unknown */
+    bool partial;
+    bool lost; /* stopped there */
 } le_walk_t;
 /* the walk of thread 'ts' ('t' LeJIT's state for it, or NULL); false if
    it has no frames */

@@ -906,6 +906,9 @@ struct PsycoObject_s {
     /* the next call runs po's own level in ceval, a frame of CPython's
        chain while it lasts: its record has only the levels out from it */
     char call_in_ceval;
+    /* the function the next compiled call calls, borrowed, for its record
+       (Python/frames.h:le_record_callee) */
+    vinfo_t *call_callee;
 
     /* compiler private variables for producing and optimizing code */
     PROCESSOR_PSYCOOBJECT_FIELDS /* processor state                       */

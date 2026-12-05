@@ -1045,28 +1045,40 @@ record_freeze(PsycoObject *po, const long *reg_pos, bool freeze)
 {
     static record_freeze_t f = {NULL, 0, 0, 0, NULL};
     static record_words_t words = {NULL, 0, 0};
+    vinfo_array_t *a = &po->vlocals;
     int i;
+    if (po->call_callee != NULL) {
+        /* the values, then the callee's function */
+        a = array_new(po->vlocals.count + 1);
+        memcpy(a->items, po->vlocals.items,
+               po->vlocals.count * sizeof(vinfo_t *));
+        a->items[po->vlocals.count] = po->call_callee;
+    }
     words.n = 0;
-    record_frame_words(po, &po->vlocals, &words);
+    record_frame_words(po, a, &words);
     if (reg_pos == NULL)
-        record_spill(po, &po->vlocals);
+        record_spill(po, a);
     if (!freeze) {
         record_words_drop(po, &words);
+        if (a != &po->vlocals)
+            PyMem_FREE(a); /* its items are vlocals' */
         return;
     }
     f.n = 0;
     f.depth = po->stack_depth;
     f.reg_pos = reg_pos;
-    record_move_sources(&f, &po->vlocals);
+    record_move_sources(&f, a);
     /* the freeze marks each vinfo_t's 'tmp'; a call being built links
        its arguments' copies there (psyfunc.c:fix_run_time_args) */
     for (i = 0; i < f.n; i++) f.moved[i].vi->tmp = NULL;
-    psyco_freeze_begin(&po->vlocals);
+    psyco_freeze_begin(a);
     for (i = 0; i < f.n; i++) {
         f.moved[i].vi->source = f.moved[i].was;
         f.moved[i].vi->tmp = f.moved[i].tmp;
     }
     record_words_drop(po, &words);
+    if (a != &po->vlocals)
+        PyMem_FREE(a); /* its items are vlocals' */
 }
 
 /* level 'k' of po (0 the machine frame) as a record's level, at 'lasti',
@@ -1124,6 +1136,7 @@ psyco_call_record_new(PsycoObject *po, struct locals_map_s *locals,
     r->locals = locals;
     r->inlined = inlined;
     r->count = count;
+    r->callee = false;
     if (count == 0)
         return;
     /* newest first: level d at 'lasti', each out from it where it calls
@@ -1146,6 +1159,7 @@ psyco_call_record_new(PsycoObject *po, struct locals_map_s *locals,
         record_level(po, &r->frame[newest - k], k, at_k, map);
     }
     r->frozen = psyco_freeze_end(po->code);
+    r->callee = po->call_callee != NULL;
     /* the stack pointer is f.depth's (record_freeze), and the frame base
        is above it */
     r->below = RECORD_SKEW + (int)FRAME_BASE_OFFSET();
