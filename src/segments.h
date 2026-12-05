@@ -13,12 +13,11 @@ le_signal_stack_init(void);
 EXTERNFN void
 le_signals_onstack(void);
 
-/* While compiled code runs on a segment, the offsets from the thread
-   pointer of: the stack pointer each C call it makes runs below, on the
+/* While compiled code runs on a segment, the offset from the thread
+   pointer of the stack pointer each call it makes runs below, on the
    thread's own stack (16-byte aligned; 0 off a segment, and while such a
-   call runs); and the segment's low mark, which a direct call compiled
-   for a segment compares the stack pointer with. */
-EXTERNVAR long le_seg_c_sp_at, le_seg_low_at;
+   call runs) */
+EXTERNVAR long le_seg_c_sp_at;
 #if ALL_CHECKS
 /* fn(arg) run with the stack pointer at 'top', the top of a segment whose
    lowest usable byte is 'base', as compiled code compiled for a segment
@@ -70,30 +69,21 @@ typedef struct le_direct_entry_s {
    generator uses, holds the segment while it has one. Anything else that
    needs the record's frame spills it first (le_gen_seg_spill): the body
    is resumed once to store its words as a yield that leaves its machine
-   frame does, and ends, its segment freed. A yield from in a body on a
-   segment calls the generator it makes on the same segment, while there
-   is room (le_gen_seg_call_code), so a chain of them pauses and resumes
-   as one. */
+   frame does, and ends, its segment freed. Every call the body makes, a
+   step of another generator included, runs on the thread's stack
+   (x64/iencoding.h:LE_SWITCHES_C), so a segment holds only the body's
+   own frame. */
 typedef struct le_gen_seg_s {
-    char *sp;             /* the body's stack pointer, paused; NULL while
-                             it runs */
-    code_t *resume;       /* where the body goes on */
-    char *consumer_sp;    /* the stepping code's, while it runs */
-    uintptr_t saved_c_sp; /* the thread's words it replaced */
-    uintptr_t saved_low;
-    struct le_gen_seg_s *saved_cur;
-    uintptr_t low;    /* the segment's low mark */
-    void *body_slot;  /* the body's own frame's slot */
-    PyObject **owner; /* the record's word that names it */
-    void *block;      /* the record's block, kept reachable */
+    char *sp;          /* the body's stack pointer, paused; NULL while
+                          it runs */
+    code_t *resume;    /* where the body goes on */
+    char *consumer_sp; /* the stepping code's, while it runs */
+    struct le_gen_seg_s *saved_cur; /* the thread's word it replaced */
+    void *body_slot;                /* the body's own frame's slot */
+    PyObject **owner;               /* the record's word that names it */
+    void *block;                    /* the record's block, kept reachable */
     struct le_gen_seg_s *next_free;
     long in_use;
-    /* while paused: the thread's exception state the innermost level
-       linked, and how much the levels below the top counted on the
-       recursion count; while it runs, the count as the top's step left it */
-    void *exc_inner;
-    long depth_extra;
-    long depth_in;
 } le_gen_seg_t;
 /* where, from the segment, the frame base of the code stepping it is
    kept while the body runs: above the body's return address */
@@ -136,17 +126,8 @@ le_gen_segs_paused(void (*mark)(PyCodeObject **cos, int ncos, code_t *at,
    return goes to le_gen_seg_exit_code, which frees the segment and
    returns as the step's call. le_gen_seg_resume_c resumes from C. */
 EXTERNVAR code_t *le_gen_seg_start_code, *le_gen_seg_resume_code,
-    *le_gen_seg_yield_code, *le_gen_seg_exit_code, *le_gen_seg_call_code;
-/* A yield from's first send, of a generator made there, from a body on a
-   segment: le_gen_seg_call_code is called as the generator's entry on its
-   frame, and calls on the same segment the entry le_gen_seg_call_entry
-   gives, compiled for one. A yield of the generator called pauses the
-   whole segment, as the top's yield does. */
-EXTERNFN code_t *
-le_gen_seg_call_entry(void *f);
+    *le_gen_seg_yield_code, *le_gen_seg_exit_code;
 EXTERNVAR PyObject *(*le_gen_seg_resume_c)(le_gen_seg_t *seg, PyObject *sent);
-/* non-zero while le_gen_seg_spill resumes a segment */
-EXTERNVAR int le_gen_seg_spilling;
 #if ALL_CHECKS
 /* segments begun, and spilled (lejit._core._stats) */
 EXTERNVAR long le_stat_gen_segs[2];

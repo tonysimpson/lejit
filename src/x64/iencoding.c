@@ -747,9 +747,12 @@ psyco_c_stack_enter(code_t *code, reg_t scratch, int nwords, long base)
     if (nwords == 0)
         STORE_CURRENT_FRAME();
     if (nwords > 0) {
-        if (nwords & 1)
+        if (nwords & 1) {
             SUB_R_I8(REG_X64_RSP, 8);
-        for (k = nwords; k--;) PUSH_O(scratch, k * (int)sizeof(long) - base);
+        }
+        for (k = nwords; k--;) {
+            PUSH_O(scratch, k * (int)sizeof(long) - base);
+        }
     }
     return code;
 }
@@ -762,6 +765,53 @@ psyco_c_stack_leave(code_t *code, reg_t scratch, int nwords, long base)
     MOV_FS_R(le_seg_c_sp_at, scratch);
     MOV_R_O(REG_X64_RSP, REG_X64_RSP, above);
     LEA_R_O(REG_X64_RSP, REG_X64_RSP, -base);
+    return code;
+}
+
+/* A call of compiled code from code on a generator's segment
+   (LE_SWITCHES_C) runs on the thread's stack, as a C call does
+   (psyco_c_stack_enter): the 'nwords' words the call pushed, the callee's
+   slot 'slot_at' words above the stack pointer, are copied there, and the
+   segment's copy of the slot names the thread's, tagged with 2
+   (psyco_next_stack_frame), so that a walk goes on to the callee. Changes
+   R10 and R11. */
+static code_t *
+compiled_call_switch(code_t *code, int nwords, int slot_at, long base)
+{
+    code = psyco_c_stack_enter(code, REG_X64_R11, nwords, base);
+    LEA_R_O(REG_X64_R10, REG_X64_RSP, slot_at * (long)sizeof(long) + 2);
+    MOV_O_R(REG_X64_R11, slot_at * (long)sizeof(long) - base, REG_X64_R10);
+    return code;
+}
+
+/* back on the segment after that call, whose callee popped 'npopped' of
+   the words: the segment's stack pointer as if it had popped them there.
+   Changes R11 only, so that a slot's return keeps its registers
+   (returns.h). */
+static code_t *
+compiled_call_back(code_t *code, int nwords, int npopped, long base)
+{
+    long left = (nwords - npopped + (nwords & 1)) * (long)sizeof(long);
+    LEA_R_O(REG_X64_R11, REG_X64_RSP, 16 + left);
+    MOV_FS_R(le_seg_c_sp_at, REG_X64_R11);
+    MOV_R_O(REG_X64_RSP, REG_X64_RSP, left);
+    LEA_R_O(REG_X64_RSP, REG_X64_RSP, npopped * (long)sizeof(long) - base);
+    return code;
+}
+
+/* the stack pointer a call made here runs below compared with the
+   thread's word at 'limit_at': on a generator's segment, where the call
+   switches to the thread's stack (compiled_call_switch), that stack's.
+   Changes R10 there. */
+static code_t *
+call_stack_compare(PsycoObject *po, code_t *code, long limit_at)
+{
+    if (LE_SWITCHES_C(po)) {
+        MOV_R_FS(REG_TRANSIENT_1, le_seg_c_sp_at);
+        CMP_R_FS(REG_TRANSIENT_1, limit_at);
+    }
+    else
+        CMP_R_FS(REG_X64_RSP, limit_at);
     return code;
 }
 
@@ -1036,6 +1086,8 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     vinfo_t *vresult;
     le_return_slots_t *slots;
     int context = 0;
+    bool switched;
+    long switch_base;
 
     po->pr.class_unchecked = 1; /* the callee may assign __class__ */
     po->pr.python_call = 1;
@@ -1108,6 +1160,12 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     PUSH_FRAME_BASE();
     po->stack_depth += stack_correction;
 
+    /* the slot, the arguments and the frame base */
+    switched = LE_SWITCHES_C(po);
+    switch_base = FRAME_BASE_OFFSET();
+    if (switched)
+        code = compiled_call_switch(code, argcount + 2, argcount + 1,
+                                    switch_base);
     CALL_I_HERE(codebuf->codestart);
     finfo->ret_addr = po->call_end;
     LE_RELOC_SLOT_END(&finfo->ret_addr);
@@ -1126,6 +1184,9 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
                                 LE_SWITCHES_C(po) ? -1 : FRAME_BASE_OFFSET());
     }
     BEGIN_CODE
+    if (switched)
+        code =
+            compiled_call_back(code, argcount + 2, argcount + 1, switch_base);
     RETURNED_FROM_SUBFUNCTION();
     ADD_R_I8(REG_X64_RSP, sizeof(long));
     psyco_dec_stackdepth(po);
@@ -1239,6 +1300,8 @@ psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
     int initial_stack_depth;
     int stack_correction;
     long reg_pos[REG_TOTAL];
+    bool switched;
+    long switch_base;
     Source sentry = ventry->source, sframe = vframe->source;
     extra_assert((is_runtime(sentry) || is_compiletime(sentry)) &&
                  is_runtime(sframe));
@@ -1288,21 +1351,32 @@ psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
     }
     PUSH_FRAME_BASE();
     /* every register is saved and still holds what it did */
+    if (!is_compiletime(sentry)) {
+        if (RSOURCE_REG_IS_NONE(sentry))
+            MOV_R_O(REG_X64_RAX, REG_X64_RSP,
+                    STACK_POS_OFFSET(RSOURCE_STACK(sentry)));
+        else
+            MOV_R_R(REG_X64_RAX, getreg(sentry));
+    }
+    /* the frame's word, the slot, the arguments and the frame base */
+    switched = LE_SWITCHES_C(po);
+    switch_base = FRAME_BASE_OFFSET();
+    if (switched)
+        code = compiled_call_switch(code, argcount + 3, argcount + 1,
+                                    switch_base);
     if (is_compiletime(sentry)) {
         CALL_I_HERE(CompileTime_Get(sentry)->value);
     }
-    else if (RSOURCE_REG_IS_NONE(sentry)) {
-        MOV_R_O(REG_X64_RAX, REG_X64_RSP,
-                STACK_POS_OFFSET(RSOURCE_STACK(sentry)));
-        CALL_R_HERE(REG_X64_RAX);
-    }
     else {
-        CALL_R_HERE(getreg(sentry));
+        CALL_R_HERE(REG_X64_RAX);
     }
     finfo->ret_addr = po->call_end;
     LE_RELOC_SLOT_END(&finfo->ret_addr);
     /* the callee removes its arguments */
     po->stack_depth = initial_stack_depth;
+    if (switched)
+        code =
+            compiled_call_back(code, argcount + 3, argcount + 1, switch_base);
     RETURNED_FROM_SUBFUNCTION();
     ADD_R_I8(REG_X64_RSP, 2 * sizeof(long));
     po->stack_depth -= 2 * sizeof(long);
@@ -1545,7 +1619,7 @@ psyco_call_threshold(PsycoObject *po)
 {
     BEGIN_CODE
     NEED_CC();
-    CMP_R_FS(REG_X64_RSP, le_thread_soft_limit_at);
+    code = call_stack_compare(po, code, le_thread_soft_limit_at);
     END_CODE
     return CC_uL;
 }
@@ -1557,7 +1631,7 @@ psyco_stack_low(PsycoObject *po)
 {
     BEGIN_CODE
     NEED_CC();
-    CMP_R_FS(REG_X64_RSP, LE_SWITCHES_C(po) ? le_seg_low_at : le_stack_low_at);
+    code = call_stack_compare(po, code, le_stack_low_at);
     END_CODE
     return CC_uL;
 }

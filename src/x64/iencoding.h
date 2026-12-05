@@ -966,7 +966,9 @@ psyco_clobber_xmm(code_t *code);
    comes back from the frame base. The call and its return stay a pair,
    as the return-address predictor needs.
    Changes R10 or R11, whichever the call's target isn't in. Calls of
-   compiled code don't switch (CALL_I_HERE, CALL_R_HERE). */
+   compiled code switch the same way where they are made
+   (x64/iencoding.c:compiled_call_switch), so that only the body's own
+   frame, and frames inlined in it, are on the segment. */
 #define LE_SWITCHES_C(po)                       \
     ((po)->vlocals.count > INDEX_LOC_SEGMENT && \
      (po)->vlocals.items[INDEX_LOC_SEGMENT] != NULL)
