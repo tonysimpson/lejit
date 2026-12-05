@@ -301,6 +301,8 @@ typedef struct {
                           PsycoList_ForcePieces); set when unsure */
     char instances;    /* a virtual instance may be live (pobject.c:
                           PsycoInstance_MakeReal); set when unsure */
+    char no_replay;    /* past the last place a replay can stop before a
+                          merge point: nothing may make a respawn point */
     char inlgen_round; /* the EYield raised is inline_gen_round's, which
                           pauses the generator at 'inlgen_place': after a
                           yield, or a loop head ('inlgen_at_loop') */

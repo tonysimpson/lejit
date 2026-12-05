@@ -1154,6 +1154,10 @@ word_widen(uintptr_t w, int from, int to, uintptr_t *out)
     return true;
 }
 
+#if ALL_CHECKS
+DEFINEVAR long le_stat_block_moves = 0;
+#endif
+
 DEFINEFN int
 le_block_move(le_compact_t *c, le_layout_t *to)
 {
@@ -1161,6 +1165,7 @@ le_block_move(le_compact_t *c, le_layout_t *to)
     uintptr_t words[LE_LAYOUT_SLOTS_MAX];
     Py_ssize_t s;
     LE_VERIFY(le_verify_block(c, "move"));
+    LE_STAT(le_stat_block_moves++);
     for (s = 0; s < from->nslots; s++) {
         if (word_widen(c->slots[s], from->kinds[s], to->kinds[s], &words[s]))
             continue;

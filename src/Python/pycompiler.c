@@ -11432,6 +11432,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 if (!psyco_make_dead_virtuals_real(po, mp))
                     break;
                 extra_assert(!is_respawning(po));
+                po->pr.no_replay = 1;
                 /* what grows each pass goes compact (the loop-head
                    rule; a tuple nested too deep), then simplify the
                    po->vlocals array */
@@ -11442,6 +11443,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                     break;
                 psyco_forget_dead_vars(po, mp, true);
                 code1 = psyco_compile(po, mp, true);
+                po->pr.no_replay = 0;
                 if (code1 != NULL)
                     goto finished;
                 mp++;
