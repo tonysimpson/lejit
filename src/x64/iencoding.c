@@ -1397,7 +1397,7 @@ psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent)
         MOVSX_QR_DO(REG_X64_R11, REG_X64_R10, 3);
         ADD_R_R(REG_X64_R11, REG_X64_R10);
         MOV_R_O(REG_X64_R11, REG_X64_R11,
-                CALL_RECORD_NOP_SIZE + (long)sizeof(le_call_record_t) +
+                CALL_RECORD_NOP_SIZE - (long)sizeof(le_return_slots_t) +
                     (k - 1) * (long)sizeof(code_t *));
         MOV_A_R(REG_X64_RSP, REG_X64_R11);
     }
