@@ -729,7 +729,7 @@ psyco_build_frame(PsycoObject *caller, struct fncall_arg_s *fncall,
     INIT_PROCESSOR_PSYCOOBJECT(po);
     po->pr.auto_recursion = AUTO_RECURSION(recursion);
     /* a call from code on a generator's segment runs on the thread's
-       stack (x64/iencoding.c:compiled_call_switch): only frames inlined in
+       stack (x64/iencoding.c:switch_to_thread): only frames inlined in
        that code are compiled for the segment */
     if (fncall->inputvinfos->items[INDEX_LOC_SEGMENT] != NULL) {
         vinfo_decref(fncall->inputvinfos->items[INDEX_LOC_SEGMENT], caller);
@@ -4599,6 +4599,7 @@ linked:
             r = gen_frame_ended(po, vbase);
 #endif
         paused_on_seg = r == 2;
+        (void)paused_on_seg; /* read on 3.7-3.9 only */
         if (r == 2)
             r = 0;
     }
@@ -4697,8 +4698,6 @@ linked:
     if (!paused_on_seg && (!gen_put_i(po, vbase, FO_executing, 0) ||
                            !gen_put_i(po, vobj, GEN_running, 0)))
         goto error_nov;
-#else
-    (void)paused_on_seg;
 #endif
 unlinked:
 #endif
