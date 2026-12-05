@@ -1073,15 +1073,19 @@ psyco_enter_recursive_call(PsycoObject *po, vinfo_t *vts, int through_c)
    runtime_condition_f respawn point, compiled when first taken. */
 DEFINEFN
 bool
-psyco_check_eval_breaker(PsycoObject *po)
+psyco_check_eval_breaker(PsycoObject *po, int at)
 {
+    bool ok;
     condition_code_t cc = le_eval_breaker_test(po);
     if (cc == CC_ERROR)
         return false;
-    if (runtime_condition_f(po, cc))
-        return psyco_generic_call(po, le_eval_breaker_handler,
-                                  CfCommonIntZeroOk, "") != NULL;
-    return true;
+    if (!runtime_condition_f(po, cc))
+        return true;
+    po->pr.breaker_at = at + 1;
+    ok = psyco_generic_call(po, le_eval_breaker_run, CfCommonIntZeroOk, "") !=
+         NULL;
+    po->pr.breaker_at = 0;
+    return ok;
 }
 
 /* The C functions after which a CALL_* needs no eval_breaker test
@@ -2178,9 +2182,14 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
             if (cc == CC_ERROR)
                 entered = false;
             else if (runtime_condition_f(po, cc)) {
-                vinfo_t *handled =
+                /* not the call the instruction is for */
+                char main_call = po->pr.main_call;
+                vinfo_t *handled;
+                po->pr.main_call = 0;
+                handled =
                     psyco_generic_call(po, le_eval_breaker_handle_quiet,
                                        CfReturnTypeInt | CfPyErrIfNeg, "");
+                po->pr.main_call = main_call;
                 cc =
                     handled == NULL ? CC_ERROR : integer_non_null(po, handled);
                 vinfo_xdecref(handled, po);
@@ -2298,6 +2307,10 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         /* compile the function (this frees mypo) */
         codebuf = compile_callee(mypo, co);
 
+        /* a frame handed to ceval in a call sharing tuples would keep the
+           words' references (frames.c:le_hand_off_thread) */
+        if (nshared > 0 || po->pr.shared_pending > 0)
+            po->pr.main_call = 0;
         /* get the run-time argument sources and push them on the stack
            and write the actual CALL */
         result = psyco_call_psyco(po, codebuf, le_returns_of(co), sources,
@@ -2892,8 +2905,13 @@ gen_breaker_test(PsycoObject *po, vinfo_t *vts, bool starting)
         return gen_test(po, cc);
     if (!runtime_condition_f(po, cc))
         return 0;
-    handled = psyco_generic_call(po, le_eval_breaker_handle_quiet,
-                                 CfReturnTypeInt | CfPyErrIfNeg, "");
+    {
+        char main_call = po->pr.main_call;
+        po->pr.main_call = 0;
+        handled = psyco_generic_call(po, le_eval_breaker_handle_quiet,
+                                     CfReturnTypeInt | CfPyErrIfNeg, "");
+        po->pr.main_call = main_call;
+    }
     cc = handled == NULL ? CC_ERROR : integer_non_null(po, handled);
     vinfo_xdecref(handled, po);
     if (cc == CC_ERROR)

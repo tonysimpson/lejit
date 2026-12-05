@@ -35,6 +35,9 @@ typedef struct le_thread_state_s {
     uintptr_t c_stack_low;
     /* the settings version (settings.h) this thread last saw */
     uint64_t settings_seen;
+    /* and the last for which its running frames were handed to ceval
+       if a tool was on (settings.c:le_eval_breaker_run) */
+    uint64_t handoff_seen;
     /* the thread state it is listed under, or NULL while it isn't */
     PyThreadState *tstate;
     /* what compiled code run from C returned when its value was a shape

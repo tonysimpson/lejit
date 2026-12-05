@@ -3099,6 +3099,7 @@ end_call_site(PsycoObject *po)
 {
     po->pr.call_site = 0;
     po->pr.inline_tail = 0;
+    po->pr.main_call = 0;
 }
 
 static vinfo_t *
@@ -4806,7 +4807,9 @@ ex_direct_call(PsycoObject *po, vinfo_t *func, vinfo_t *callargs,
 {
     vinfo_t *result;
     po->pr.ex_method = Psyco_KnownType(func) == &PyMethod_Type;
+    po->pr.main_call = po->pr.inline_depth + 1;
     result = PsycoObject_Call(po, func, callargs, kwargs);
+    po->pr.main_call = 0;
     po->pr.ex_method = 0;
     return result;
 }
@@ -6004,7 +6007,7 @@ breaker_after_call(PsycoObject *po, int next_instr)
     if (next_instr >= c.size || BREAKER_SKIPS(le_op(c, next_instr)) ||
         psyco_breaker_check_at(po->pr.merge_points, next_instr))
         return true;
-    return psyco_check_eval_breaker(po);
+    return psyco_check_eval_breaker(po, next_instr);
 }
 
 /* A subscript by a slice whose bounds are all constants is a constant
@@ -6306,7 +6309,13 @@ static int
 resume_if_tracing(PsycoObject *po, int next_instr, int *unwound)
 {
     int on;
-    if (!psyco_can_go_interpreted(po))
+    bool marked = po->pr.resume_marked;
+    po->pr.resume_marked = 0;
+    /* a tool turned on hands the frame to ceval as the instruction's
+       call returns, where it can (frames.c:le_hand_off_thread) */
+    if (!psyco_can_go_interpreted(po) ||
+        (marked && !po->pr.proxy_write && !po->pr.inline_depth &&
+         !po->pr.resume_pending))
         return 1;
     on = psyco_tracing_on(po);
     if (on <= 0)
@@ -9186,6 +9195,12 @@ compile_calls(PsycoObject *po, int opcode, int oparg, int target,
                returning into this instruction's end (call_ended) */
             pops = null + (ex ? call_ex_pops(oparg) : oparg + 1 + kw);
             po->pr.inline_tail = LE_INLINE_CONT_CALL | pops;
+            po->pr.main_call_kept = STACK_LEVEL() - pops;
+            po->pr.main_call_pops = pops;
+            po->pr.resume_marked = 0;
+            /* f(*a, **d) makes its arguments first (ex_direct_call) */
+            if (!ex)
+                po->pr.main_call = po->pr.inline_depth + 1;
             if (ex)
                 x = psyco_ext_do_call_ex(po, oparg, STACK_POINTER(),
                                          &stack_to_pop);
@@ -11208,7 +11223,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
 #endif
             if (psyco_breaker_check_at(po->pr.merge_points,
                                        po->pr.next_instr) &&
-                !psyco_check_eval_breaker(po)) {
+                !psyco_check_eval_breaker(po, po->pr.next_instr)) {
 #if LE_HAS_BREAKER_AFTER_BACK_JUMP
                 /* ceval has jumped when it tests, and reads the table at
                    the unit before the loop head: the jump itself may be in

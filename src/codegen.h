@@ -198,7 +198,7 @@ psyco_double_in(PsycoObject *po, vinfo_t *vbase, long offset);
 /* ceval's eval_breaker test at a loop head or after a call (psyfunc.c);
    false with an exception set */
 EXTERNFN bool
-psyco_check_eval_breaker(PsycoObject *po);
+psyco_check_eval_breaker(PsycoObject *po, int at);
 /* whether a C function is one after which a call needs no eval_breaker
    test (psyfunc.c) */
 EXTERNFN bool
