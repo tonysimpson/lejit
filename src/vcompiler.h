@@ -894,6 +894,9 @@ struct PsycoObject_s {
     /* assembly code */
     code_t *code;      /* where the emitted code goes                */
     code_t *codelimit; /* do not write code past this limit          */
+    /* the record of the next call written, which its no-op after it
+       names (x64/iencoding.h:CALL_RECORD_HERE), or NULL for none */
+    le_call_record_t *call_record;
 
     /* compiler private variables for producing and optimizing code */
     PROCESSOR_PSYCOOBJECT_FIELDS /* processor state                       */

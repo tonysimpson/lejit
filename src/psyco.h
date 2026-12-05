@@ -524,6 +524,7 @@ typedef struct CodeBufferObject_s CodeBufferObject; /* def in codemanager.h */
 typedef struct global_entries_s global_entries_t;   /* def in dispatcher.h */
 typedef struct mergepoint_s mergepoint_t; /* defined in mergepoint.h */
 typedef struct stack_frame_info_s stack_frame_info_t; /* def in pycompiler.h */
+typedef struct le_call_record_s le_call_record_t;     /* def in frames.h */
 
 /* Everything the compiled code of one code object holds (codemanager.c),
    released with that code object, or with a group of it (codemanager.h,

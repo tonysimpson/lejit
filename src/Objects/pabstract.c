@@ -391,6 +391,39 @@ cimpl_ternary_op(PyObject *v, PyObject *w, PyObject *z, const int op_slot,
                                  Py_TYPE(z)->tp_as_number, slotv, slotw);
 }
 
+/* cimpl_ternary_op_rest's constants, in one block its compiled caller's
+   owner holds, so that the call takes no stack arguments, which would sit
+   where the caller's frame base goes (x64/iencoding.h:FRAME_BASE_OFFSET) */
+typedef struct {
+    int op_slot;
+    const char *op_name;
+    PyNumberMethods *mz;
+    ternaryfunc slotv, slotw;
+} ternary_rest_t;
+
+static PyObject *
+cimpl_ternary_rest(PyObject *v, PyObject *w, PyObject *z,
+                   const ternary_rest_t *k)
+{
+    return cimpl_ternary_op_rest(v, w, z, k->op_slot, k->op_name, k->mz,
+                                 k->slotv, k->slotw);
+}
+
+static vinfo_t *
+ternary_rest_call(PsycoObject *po, vinfo_t *v, vinfo_t *w, vinfo_t *z,
+                  int op_slot, const char *op_name, PyNumberMethods *mz,
+                  ternaryfunc slotv, ternaryfunc slotw)
+{
+    ternary_rest_t *k = psyco_owner_alloc(sizeof *k);
+    k->op_slot = op_slot;
+    k->op_name = op_name;
+    k->mz = mz;
+    k->slotv = slotv;
+    k->slotw = slotw;
+    return psyco_generic_call(po, cimpl_ternary_rest, CfCommonNewRefPyObject,
+                              "vvvl", v, w, z, (long)k);
+}
+
 /* PyNumber_Add once binary_op1 has declined: m is v's tp_as_sequence */
 static PyObject *
 LeNumber_Add(PyObject *v, PyObject *w, PySequenceMethods *m)
@@ -1214,10 +1247,8 @@ ternary_op(PsycoObject *po, vinfo_t *v, vinfo_t *w, vinfo_t *z,
             case 1:
                 break;
             case 0:
-                return psyco_generic_call(
-                    po, cimpl_ternary_op_rest, CfCommonNewRefPyObject,
-                    "vvvlllll", v, w, z, (long)op_slot, (long)op_name,
-                    (long)mz, (long)slotv, (long)slotw);
+                return ternary_rest_call(po, v, w, z, op_slot, op_name, mz,
+                                         slotv, slotw);
             default:
                 return NULL;
         }
@@ -1235,9 +1266,7 @@ ternary_op(PsycoObject *po, vinfo_t *v, vinfo_t *w, vinfo_t *z,
     }
 
     /* the error, which depends on whether z is None */
-    return psyco_generic_call(
-        po, cimpl_ternary_op_rest, CfCommonNewRefPyObject, "vvvlllll", v, w, z,
-        (long)op_slot, (long)op_name, (long)NULL, (long)NULL, (long)NULL);
+    return ternary_rest_call(po, v, w, z, op_slot, op_name, NULL, NULL, NULL);
 }
 
 #define BINARY_FUNC(func, op, op_name)                              \

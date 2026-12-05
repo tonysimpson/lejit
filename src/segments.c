@@ -550,19 +550,22 @@ le_gen_seg_begin(void *frame, PyObject *sent)
     if (entry == NULL || (s = gen_seg_take()) == NULL)
         return b;
     /* as the stepping code's call of the entry leaves the stack
-       (x64/iencoding.c:psyco_call_psyco_on_frame): the frame, the body's
-       slot, the value sent and the frame, and the return, into the end's
-       glue */
+       (x64/iencoding.c:psyco_call_psyco_on_frame), aligned as it: a pad
+       word, the frame, the body's slot, the value sent and the frame, the
+       stepping code's frame base, stored at each switch to the segment
+       (LE_GEN_SEG_BASE_AT), and the return, into the end's glue */
     top = (long *)s;
-    top[-1] = (long)f;
-    top[-2] = -1;
-    top[-3] = (long)sent;
-    top[-4] = (long)f;
-    top[-5] = (long)le_gen_seg_exit_code;
-    s->sp = (char *)&top[-5];
+    top[-1] = 0;
+    top[-2] = (long)f;
+    top[-3] = -1;
+    top[-4] = (long)sent;
+    top[-5] = (long)f;
+    top[-6] = 0;
+    top[-7] = (long)le_gen_seg_exit_code;
+    s->sp = (char *)&top[-7];
     s->resume = entry;
     s->low = (uintptr_t)seg_base(s) + GEN_SEG_ROOM;
-    s->body_slot = &top[-2];
+    s->body_slot = &top[-3];
     s->owner = &r->gi_origin_or_finalizer;
     s->block = LE_GEN_BLOCK(r);
     s->in_use = 1;
@@ -654,7 +657,7 @@ le_gen_segs_paused(void (*mark)(PyCodeObject **cos, int ncos, code_t *at,
     GEN_SEGS_EACH(s)
     {
         /* the body's frame, in the word over its slot */
-        le_frame_t *f = ((le_frame_t **)s)[-1];
+        le_frame_t *f = ((le_frame_t **)s->body_slot)[1];
         PyCodeObject *co = LE_FRAME_CODE(f);
         stack_frame_info_t **slot = s->body_slot;
         mark(&co, 1, s->resume, arg);

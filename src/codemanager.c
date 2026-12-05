@@ -47,6 +47,9 @@ static int nfree = 0, freecap = 0;
 typedef struct {
     code_t *start, *end;
     le_owner_t *owner;
+    /* the call records written down from 'end' (psyco_code_record): the
+       lowest, or 'end' while there are none */
+    code_t *records;
 } open_extent_t;
 static open_extent_t *open_ext = NULL;
 static int nopen = 0, opencap = 0;
@@ -389,8 +392,9 @@ open_extent(code_t **limit)
     open_ext[nopen].start = start;
     open_ext[nopen].end = end;
     open_ext[nopen].owner = psyco_owner;
+    open_ext[nopen].records = end;
     nopen++;
-    *limit = end - GUARANTEED_MINIMUM;
+    *limit = end - GUARANTEED_MINIMUM - RECORDS_ROOM;
     return start;
 }
 
@@ -424,18 +428,23 @@ psyco_code_close(code_t *code)
                 free_insert(x.start, x.end);
                 return;
             }
+            if (code > x.records)
+                Py_FatalError("psyco: code written over its call records");
             /* checked builds fill the padding, which must stay in the extent
              */
-            if (x.end - code >= 16)
+            if (x.records - code >= 16)
                 ALIGN_NO_FILL();
 #if ALL_CHECKS || LE_CODESTATS
             psyco_stat_code_bytes += code - x.start;
 #endif
-            if (x.end - code < EXTENT_MIN)
-                code = x.end; /* full */
-            else
-                free_insert(code, x.end);
+            if (x.records - code < EXTENT_MIN) {
+                owner_add_extent(x.owner, x.start, x.end); /* full */
+                return;
+            }
+            free_insert(code, x.records);
             owner_add_extent(x.owner, x.start, code);
+            if (x.records < x.end)
+                owner_add_extent(x.owner, x.records, x.end);
             return;
         }
     }
@@ -455,6 +464,29 @@ psyco_code_continue(code_t **pcode, code_t **plimit)
     le_trace_end_simple_code(code);
     psyco_code_close(code);
     *pcode = insn_code_label(next);
+}
+
+DEFINEFN void *
+psyco_code_record(code_t *code, code_t **limit, size_t size)
+{
+    int i;
+    size = (size + 15) & ~(size_t)15; /* pieces move by 16 bytes */
+    for (i = nopen; i--;) {
+        open_extent_t *x = &open_ext[i];
+        if (x->start <= code && code <= x->end) {
+            /* the next block, starting at 'code', may write
+               GUARANTEED_MINIMUM bytes; with 'code' under the limit,
+               RECORDS_ROOM is left for this record */
+            if (x->records - size < code + GUARANTEED_MINIMUM)
+                return NULL;
+            x->records -= size;
+            if (*limit > x->records - RECORDS_ROOM - GUARANTEED_MINIMUM)
+                *limit = x->records - RECORDS_ROOM - GUARANTEED_MINIMUM;
+            memset(x->records, 0, size);
+            return x->records;
+        }
+    }
+    return NULL;
 }
 
 DEFINEFN code_t *

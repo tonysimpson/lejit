@@ -257,7 +257,9 @@ get_arguments_count(vinfo_array_t *vlocals)
 {
     int retpos = getstack(vlocals->items[INDEX_LOC_CONTINUATION]->source);
     extra_assert(retpos != RunTime_StackNone);
-    return (retpos - (INITIAL_STACK_DEPTH + sizeof(long))) / sizeof(long);
+    /* the words above the return address: the frame base, the
+       arguments and the frame's own slot */
+    return (retpos - (INITIAL_STACK_DEPTH + 2 * sizeof(long))) / sizeof(long);
 }
 
 /* Emit the code to mark the presence of an inlined frame: the machine

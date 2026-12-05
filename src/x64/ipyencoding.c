@@ -566,7 +566,8 @@ decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg,
     bool far;
     code_t *float_pushed = NULL, *int_pushed = NULL;
     boxes_freed_inline(type, &floats, &ints);
-    far = xmm_live > 0 || trash || floats != NULL || ints != NULL;
+    far = xmm_live > 0 || trash || floats != NULL || ints != NULL ||
+          LE_SWITCHES_C(po);
     extra_assert(CPY_OFFSET(PyObject, ob_type) < 128);
     extra_assert(CPY_OFFSET(PyTypeObject, tp_dealloc) < 128);
 #if LE_HAS_IMMORTAL_OBJECTS
@@ -579,8 +580,9 @@ decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg,
 #else
     DEC_OB_REFCNT_NZ(rg);
 #endif
-    /* NE is the not zero flag; saving XMM registers, the trashcan's test or
-       a box's push makes the path too long for an 8-bit jump */
+    /* NE is the not zero flag; saving XMM registers, the trashcan's test,
+       a box's push or the switch to the thread's stack makes the path too
+       long for an 8-bit jump */
     BEGIN_COND_JUMP_OF(0, CC_NE, far);
     if (floats != NULL)
         code = psyco_box_push(code, floats, rg, type != NULL, &float_pushed);
@@ -590,10 +592,9 @@ decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg,
         code = xmm_save_live(po, code, &xmm_area);
         po->xmm_call = XMM_CALL_KEPT;
     }
-    STORE_CURRENT_FRAME(); /* a finaliser may run */
 #if LE_HAS_DEALLOC_DEFERS_TO_TRASHCAN
     if (trash) {
-        BEGIN_CALL(1);
+        BEGIN_CALL_STORING(1, true); /* a finaliser may run */
         CALL_SET_ARG_FROM_REG(rg, 0);
         code = dealloc_testing_margin(code, po, fn, tracer);
         END_CALLS();
@@ -602,7 +603,7 @@ decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg,
 #endif
 #if LE_HAS_DEALLOC_HOOKS
         if (tracer != NULL) {
-        BEGIN_CALL(1);
+        BEGIN_CALL_STORING(1, true); /* a finaliser may run */
         CALL_SET_ARG_FROM_REG(rg, 0);
         MOV_R_I(REG_TRANSIENT_1, (long)tracer);
         CMP_I8_A(0, REG_TRANSIENT_1);
@@ -621,7 +622,7 @@ decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg,
     else
 #endif
         if (fn == NULL) {
-        BEGIN_CALL(1);
+        BEGIN_CALL_STORING(1, true); /* a finaliser may run */
         CALL_SET_ARG_FROM_REG(rg, 0);
         MOV_R_O8(REG_TRANSIENT_1, rg, CPY_OFFSET(PyObject, ob_type));
         MOV_R_O8(REG_TRANSIENT_1, REG_TRANSIENT_1,
@@ -629,7 +630,7 @@ decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg,
         END_CALL_R(REG_TRANSIENT_1);
     }
     else {
-        BEGIN_CALL(1);
+        BEGIN_CALL_STORING(1, true); /* a finaliser may run */
         CALL_SET_ARG_FROM_REG(rg, 0);
         END_CALL_I(fn);
     }
@@ -661,8 +662,7 @@ block_decref_calling(code_t *code, PsycoObject *po, reg_t rg)
         code = xmm_save_live(po, code, &xmm_area);
         po->xmm_call = XMM_CALL_KEPT;
     }
-    STORE_CURRENT_FRAME(); /* a finaliser may run */
-    BEGIN_CALL(1);
+    BEGIN_CALL_STORING(1, true); /* a finaliser may run */
     CALL_SET_ARG_FROM_REG(rg, 0);
     END_CALL_I(le_block_dealloc);
     if (xmm_area > 0)
@@ -805,33 +805,41 @@ site_slot(const site_consts_t *k, long value)
         else                                                              \
             MOV_R_IABS(rg, _la);                                          \
     } while (0)
-/* a call to the glue 'fn' from code that starts at 'start'; with XMM
-   values live, to its copy that keeps them. Each glue can run Python. */
-#define CALL_GLUE(fn, start)                                  \
-    do {                                                      \
-        code_t *_glue = (fn);                                 \
-        char _xmm_call = po->xmm_call;                        \
-        if (psyco_xmm_live(po)) {                             \
-            _glue = psyco_glue_keeping_xmm(_glue);            \
-            po->xmm_call = XMM_CALL_KEPT;                     \
-        }                                                     \
-        bool _switch = LE_SWITCHES_C(po);                     \
-        STORE_CURRENT_FRAME();                                \
-        if (_switch)                                          \
-            code = psyco_c_stack_enter(code, REG_X64_R11, 0); \
-        if (LE_RIP_NEAR(start, _glue)) {                      \
-            le_trace_call((code_t *)code, _glue);             \
-            WRITE_1(0xE8);                                    \
-            WRITE_32BIT((long)_glue - ((long)code + 4));      \
-            le_reloc_note(code - 4, LE_RELOC_JUMP, 4);        \
-        }                                                     \
-        else {                                                \
-            MOV_R_IABS(REG_TRANSIENT_1, (long)_glue);         \
-            CALL_R_HERE(REG_TRANSIENT_1);                     \
-        }                                                     \
-        if (_switch)                                          \
-            code = psyco_c_stack_leave(code, REG_X64_R11, 0); \
-        po->xmm_call = _xmm_call;                             \
+/* a call to the glue 'fn' from code that starts at 'start', with the
+   frame base above its return address and in the thread's current_frame;
+   with XMM values live, to its copy that keeps them. Each glue can run
+   Python. */
+#define CALL_GLUE(fn, start)                                 \
+    do {                                                     \
+        code_t *_glue = (fn);                                \
+        char _xmm_call = po->xmm_call;                       \
+        if (psyco_xmm_live(po)) {                            \
+            _glue = psyco_glue_keeping_xmm(_glue);           \
+            po->xmm_call = XMM_CALL_KEPT;                    \
+        }                                                    \
+        bool _switch = LE_SWITCHES_C(po);                    \
+        STORE_CURRENT_FRAME();                               \
+        if (_switch)                                         \
+            code = psyco_c_stack_enter(code, REG_X64_R11, 0, \
+                                       FRAME_BASE_OFFSET()); \
+        else                                                 \
+            PUSH_R(REG_TRANSIENT_1);                         \
+        if (LE_RIP_NEAR(start, _glue)) {                     \
+            le_trace_call((code_t *)code, _glue);            \
+            WRITE_1(0xE8);                                   \
+            WRITE_32BIT((long)_glue - ((long)code + 4));     \
+            le_reloc_note(code - 4, LE_RELOC_JUMP, 4);       \
+        }                                                    \
+        else {                                               \
+            MOV_R_IABS(REG_TRANSIENT_1, (long)_glue);        \
+            CALL_R_HERE(REG_TRANSIENT_1);                    \
+        }                                                    \
+        if (_switch)                                         \
+            code = psyco_c_stack_leave(code, REG_X64_R11, 0, \
+                                       FRAME_BASE_OFFSET()); \
+        else                                                 \
+            LEA_R_O(REG_X64_RSP, REG_X64_RSP, sizeof(long)); \
+        po->xmm_call = _xmm_call;                            \
     } while (0)
 static void
 load_operand(PsycoObject *po, code_t **pcode, Source src, reg_t rg,
