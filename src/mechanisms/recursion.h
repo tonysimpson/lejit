@@ -505,10 +505,14 @@ le_depth_leave(PyThreadState *ts, le_depth_t *d)
 
 /* Where a compiled level whose stack pointer is at or below 'sp' is to
    make a call below depth_low: the real depth counted, and with room for
-   the callee, depth_low moved on to where a caller of a level past the
-   limit would be if each level took LE_LEVEL_STACK, never past
-   c_stack_low, and left there. False, with nothing moved, where the
-   callee would pass the limit. */
+   the callee and a level below it, depth_low moved on to where the
+   caller of the level that takes the last of the room would be if each
+   level took LE_LEVEL_STACK, never past c_stack_low, and left there.
+   False, with nothing moved, where the callee would take the last level
+   or pass the limit, so that it is the real call: its entry brings
+   ceval's count up to date for as long as it runs, and the C it calls
+   that counts a level (a type's or a C function's call, before 3.12)
+   raises RecursionError there as under ceval. */
 static inline bool
 le_depth_move_on(PyThreadState *ts, uintptr_t sp)
 {
@@ -517,9 +521,9 @@ le_depth_move_on(PyThreadState *ts, uintptr_t sp)
     uintptr_t low, below;
     if (t->current_frame != t->counted_frame)
         left -= psyco_levels_uncounted();
-    if (left < 1)
+    if (left < 2)
         return false;
-    below = (uintptr_t)(left - 1) * LE_LEVEL_STACK;
+    below = (uintptr_t)(left - 2) * LE_LEVEL_STACK;
     low = below < sp ? sp - below : 0;
     le_thread_depth_low_set(low > t->c_stack_low ? low : t->c_stack_low);
     return true;
