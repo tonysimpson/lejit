@@ -95,6 +95,9 @@ typedef struct le_gen_seg_s {
     long depth_extra;
     long depth_in;
 } le_gen_seg_t;
+/* where, from the segment, the frame base of the code stepping it is
+   kept while the body runs: above the body's return address */
+#define LE_GEN_SEG_BASE_AT (-6 * (long)sizeof(long))
 /* offsets from the thread pointer of the segment running now (or NULL)
    and of this thread's free list */
 EXTERNVAR long le_gen_seg_cur_at, le_gen_seg_free_at;

@@ -798,32 +798,41 @@ site_slot(const site_consts_t *k, long value)
         else                                                              \
             MOV_R_IABS(rg, _la);                                          \
     } while (0)
-/* a call to the glue 'fn' from code that starts at 'start'; with XMM
-   values live, to its copy that keeps them */
-#define CALL_GLUE(fn, start)                                  \
-    do {                                                      \
-        code_t *_glue = (fn);                                 \
-        char _xmm_call = po->xmm_call;                        \
-        if (psyco_xmm_live(po)) {                             \
-            _glue = psyco_glue_keeping_xmm(_glue);            \
-            po->xmm_call = XMM_CALL_KEPT;                     \
-        }                                                     \
-        bool _switch = LE_SWITCHES_C(po);                     \
-        if (_switch)                                          \
-            code = psyco_c_stack_enter(code, REG_X64_R11, 0); \
-        if (LE_RIP_NEAR(start, _glue)) {                      \
-            le_trace_call((code_t *)code, _glue);             \
-            WRITE_1(0xE8);                                    \
-            WRITE_32BIT((long)_glue - ((long)code + 4));      \
-            le_reloc_note(code - 4, LE_RELOC_JUMP, 4);        \
-        }                                                     \
-        else {                                                \
-            MOV_R_IABS(REG_TRANSIENT_1, (long)_glue);         \
-            CALL_R_HERE(REG_TRANSIENT_1);                     \
-        }                                                     \
-        if (_switch)                                          \
-            code = psyco_c_stack_leave(code, REG_X64_R11, 0); \
-        po->xmm_call = _xmm_call;                             \
+/* a call to the glue 'fn' from code that starts at 'start', with the
+   frame base above its return address; with XMM values live, to its copy
+   that keeps them */
+#define CALL_GLUE(fn, start)                                 \
+    do {                                                     \
+        code_t *_glue = (fn);                                \
+        char _xmm_call = po->xmm_call;                       \
+        if (psyco_xmm_live(po)) {                            \
+            _glue = psyco_glue_keeping_xmm(_glue);           \
+            po->xmm_call = XMM_CALL_KEPT;                    \
+        }                                                    \
+        bool _switch = LE_SWITCHES_C(po);                    \
+        if (_switch)                                         \
+            code = psyco_c_stack_enter(code, REG_X64_R11, 0, \
+                                       FRAME_BASE_OFFSET()); \
+        else {                                               \
+            LOAD_FRAME_BASE(REG_TRANSIENT_1);                \
+            PUSH_R(REG_TRANSIENT_1);                         \
+        }                                                    \
+        if (LE_RIP_NEAR(start, _glue)) {                     \
+            le_trace_call((code_t *)code, _glue);            \
+            WRITE_1(0xE8);                                   \
+            WRITE_32BIT((long)_glue - ((long)code + 4));     \
+            le_reloc_note(code - 4, LE_RELOC_JUMP, 4);       \
+        }                                                    \
+        else {                                               \
+            MOV_R_IABS(REG_TRANSIENT_1, (long)_glue);        \
+            CALL_R_HERE(REG_TRANSIENT_1);                    \
+        }                                                    \
+        if (_switch)                                         \
+            code = psyco_c_stack_leave(code, REG_X64_R11, 0, \
+                                       FRAME_BASE_OFFSET()); \
+        else                                                 \
+            LEA_R_O(REG_X64_RSP, REG_X64_RSP, sizeof(long)); \
+        po->xmm_call = _xmm_call;                            \
     } while (0)
 static void
 load_operand(PsycoObject *po, code_t **pcode, Source src, reg_t rg,

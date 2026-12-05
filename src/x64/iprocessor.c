@@ -60,6 +60,10 @@ write_glue_run_code_fn(PsycoObject *po, bool aligned)
     END_SHORT_JUMP(0);
     CMP_R_R(REG_X64_RDX, REG_X64_RSI);
     END_REVERSE_SHORT_COND_JUMP(1, CC_NE);
+    /* the frame base above the return address, as compiled code's calls
+       leave it: here the copy of the glue's own return address */
+    LEA_R_O(REG_X64_R11, REG_X64_RBP, sizeof(long));
+    PUSH_R(REG_X64_R11);
     CALL_R(REG_X64_RDI);
     /* C gets a real object: a virtual return is made one here */
     CMP_I32_R(LE_VRET_LIMIT, REG_X64_RAX);
@@ -89,6 +93,7 @@ psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[],
     int argc = RUN_ARGC(codebuf);
     int regs_saved = 6;
     int finfo_pushed = 1;
+    int frame_base = 1;
     int return_address = 2; /* and its copy */
 #if ALL_CHECKS
     le_compile_thread_check("run compiled code");
@@ -100,7 +105,7 @@ psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[],
      * we only need to know if an odd number of this is pushed to the stack
      * before the call.
      */
-    if ((argc + regs_saved + finfo_pushed + return_address) & 1) {
+    if ((argc + regs_saved + finfo_pushed + frame_base + return_address) & 1) {
         return glue_run_code_unaligned(
             codebuf->codestart, initial_stack + argc, initial_stack, finfo);
     }
@@ -286,17 +291,21 @@ seg_levels_in(PsycoObject *po, code_t *code, bool resuming)
 }
 
 /* the switch to the segment in R11, the value sent in RAX, from the
-   stepping code's call (RSP at its return address, the callee's slot three
-   words above, which is tagged to say the callee's frame is on the
-   segment: psyco_next_stack_frame). Changes R10. */
+   stepping code's call (RSP at its return address, its frame base above
+   it, which goes to the top of the segment, above the body's return
+   address: segments.c:le_gen_seg_begin; the callee's slot four words
+   above, which is tagged to say the callee's frame is on the segment:
+   psyco_next_stack_frame). Changes R10. */
 static code_t *
 seg_switch_in(PsycoObject *po, code_t *code, bool resuming)
 {
     code = seg_levels_in(po, code, resuming);
     MOV_O_R(REG_X64_R11, SEG(consumer_sp), REG_X64_RSP);
+    MOV_R_O(REG_X64_R10, REG_X64_RSP, sizeof(long));
+    MOV_O_R(REG_X64_R11, LE_GEN_SEG_BASE_AT, REG_X64_R10);
     MOV_R_O(REG_X64_R10, REG_X64_R11, SEG(body_slot));
     ADD_R_I8(REG_X64_R10, 2);
-    MOV_O_R(REG_X64_RSP, 3 * sizeof(long), REG_X64_R10);
+    MOV_O_R(REG_X64_RSP, 4 * sizeof(long), REG_X64_R10);
     /* C calls on the stepping code's stack: the thread's */
     MOV_R_FS(REG_X64_R10, le_seg_c_sp_at);
     MOV_O_R(REG_X64_R11, SEG(saved_c_sp), REG_X64_R10);
@@ -362,7 +371,7 @@ seg_switch_out(PsycoObject *po, code_t *code, bool yielding)
                  REG_X64_R8);
         END_SHORT_JUMP(1);
     }
-    RET_N(2 * sizeof(long));
+    RET_N(3 * sizeof(long)); /* the two arguments and the frame base */
     return code;
 }
 
@@ -370,14 +379,15 @@ static void
 write_gen_seg_glue(PsycoObject *po)
 {
     BEGIN_CODE
+    /* the arguments are above the frame base */
     le_gen_seg_resume_code = code;
-    MOV_R_O(REG_X64_R11, REG_X64_RSP, sizeof(long));
-    MOV_R_O(REG_X64_RAX, REG_X64_RSP, 2 * sizeof(long));
+    MOV_R_O(REG_X64_R11, REG_X64_RSP, 2 * sizeof(long));
+    MOV_R_O(REG_X64_RAX, REG_X64_RSP, 3 * sizeof(long));
     code = seg_switch_in(po, code, true);
 
     le_gen_seg_start_code = code;
-    MOV_R_O(REG_X64_RDI, REG_X64_RSP, sizeof(long));
-    MOV_R_O(REG_X64_RSI, REG_X64_RSP, 2 * sizeof(long));
+    MOV_R_O(REG_X64_RDI, REG_X64_RSP, 2 * sizeof(long));
+    MOV_R_O(REG_X64_RSI, REG_X64_RSP, 3 * sizeof(long));
     code = c_stack_take(code);
     CALL_I(le_gen_seg_begin);
     code = c_stack_give(code);
@@ -386,11 +396,11 @@ write_gen_seg_glue(PsycoObject *po)
     JMP_R(REG_X64_RDX); /* the start's own entry, as if called */
     END_SHORT_JUMP(0);
     MOV_R_R(REG_X64_R11, REG_X64_RAX);
-    MOV_R_O(REG_X64_RAX, REG_X64_RSP, 2 * sizeof(long));
+    MOV_R_O(REG_X64_RAX, REG_X64_RSP, 3 * sizeof(long));
     code = seg_switch_in(po, code, false);
 
     le_gen_seg_call_code = code;
-    MOV_R_O(REG_X64_RDI, REG_X64_RSP, sizeof(long));
+    MOV_R_O(REG_X64_RDI, REG_X64_RSP, 2 * sizeof(long));
     code = c_stack_take(code);
     CALL_I(le_gen_seg_call_entry);
     code = c_stack_give(code);
@@ -421,11 +431,15 @@ write_gen_seg_glue(PsycoObject *po)
     PUSH_R(REG_X64_R13);
     PUSH_R(REG_X64_R14);
     PUSH_R(REG_X64_R15);
+    PUSH_R(REG_X64_R15); /* keeps the stack aligned at the call */
     PUSH_I8(-1);
     PUSH_R(REG_X64_RSI);
     PUSH_R(REG_X64_RDI);
+    /* the frame base: the address of this glue's return address */
+    LEA_R_O(REG_X64_R11, REG_X64_RSP, 10 * sizeof(long));
+    PUSH_R(REG_X64_R11);
     CALL_I_HERE(le_gen_seg_resume_code);
-    ADD_R_I8(REG_X64_RSP, sizeof(long));
+    ADD_R_I8(REG_X64_RSP, 2 * sizeof(long));
     POP_R(REG_X64_R15);
     POP_R(REG_X64_R14);
     POP_R(REG_X64_R13);

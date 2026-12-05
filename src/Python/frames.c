@@ -904,12 +904,13 @@ runs_unwind(stack_frame_info_t **roots[], stack_frame_info_t **inners[], int n,
         if (unw_get_reg(&c, UNW_X86_64_RSP, &sp) < 0)
             return i;
         /* a call from a stack segment ran on the thread's stack, and the
-           word above its return says where on the segment it was made
-           (x64/iencoding.c:psyco_c_stack_enter) */
+           word above its return (at sp, as the call returns) is the frame
+           base of the frame that made it, on the segment, just below its
+           slot (x64/iencoding.c:psyco_c_stack_enter) */
         if ((sp >= (unw_word_t)inners[i] ||
              (unw_word_t)inners[i] - sp > 65536) &&
             psyco_in_code_regions((void *)ip))
-            sp = ((unw_word_t *)sp)[1];
+            sp = *(unw_word_t *)sp;
         if (sp >= (unw_word_t)inners[i] || (unw_word_t)inners[i] - sp > 65536)
             return i;
         ips[i] = (code_t *)ip;

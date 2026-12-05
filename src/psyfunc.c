@@ -296,8 +296,8 @@ keyword_hash_bits(PyCodeObject *co)
    code: every out[] is then None, and the real call follows; -1 on an error.
    No code runs: the keys are exact str. */
 static int
-cimpl_bind_dict(PyObject *func, PyCodeObject *co, long npos, PyObject *d,
-                long own, unsigned long bits, PyObject **out)
+bind_dict(PyObject *func, PyCodeObject *co, long npos, PyObject *d, long own,
+          unsigned long bits, PyObject **out)
 {
     Py_ssize_t base, nleft = keyword_params_left(co, npos, &base);
     Py_ssize_t i, j, pos = 0, total_args = base + nleft;
@@ -403,6 +403,22 @@ fail:
         out[nleft] = Py_None;
     }
     return r;
+}
+
+/* bind_dict's constants, in one block its compiled caller's owner holds,
+   so that the call takes no stack arguments, which would sit where the
+   caller's frame base goes (x64/iencoding.h:FRAME_BASE_OFFSET) */
+typedef struct {
+    PyCodeObject *co;
+    long npos, own;
+    unsigned long bits;
+} bind_dict_consts_t;
+
+static int
+cimpl_bind_dict(PyObject *func, const bind_dict_consts_t *k, PyObject *d,
+                PyObject **out)
+{
+    return bind_dict(func, k->co, k->npos, d, k->own, k->bits, out);
 }
 
 /* the arguments' part of ceval.c:_PyEval_EvalCodeWithName: -1 where it
@@ -742,7 +758,8 @@ psyco_build_frame(PsycoObject *caller, struct fncall_arg_s *fncall,
     fncall_finish_store(fncall, po);
 
     /* set up the CALL return address */
-    po->stack_depth += sizeof(long);
+    /* the caller's frame base, then the return address */
+    po->stack_depth += 2 * sizeof(long);
     LOC_CONTINUATION =
         vinfo_new(RunTime_NewStack(po->stack_depth, false, false));
     return po;
@@ -1635,6 +1652,7 @@ bind_dict_keywords(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co, int npos,
     bool varkw = (co->co_flags & CO_VARKEYWORDS) != 0;
     vinfo_array_t *out;
     vinfo_t *status;
+    bind_dict_consts_t *k;
     int r;
     *names = PyTuple_New(nleft);
     if (*names == NULL)
@@ -1645,9 +1663,14 @@ bind_dict_keywords(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co, int npos,
         PyTuple_SET_ITEM(*names, i, name);
     }
     out = array_new(nleft + varkw);
-    status = psyco_generic_call(
-        po, cimpl_bind_dict, CfReturnTypeInt | CfPyErrIfNeg, "vllvllA", vfunc,
-        (long)co, (long)npos, kw, (long)own, (long)keyword_hash_bits(co), out);
+    k = psyco_owner_alloc(sizeof *k);
+    k->co = co;
+    k->npos = npos;
+    k->own = own;
+    k->bits = keyword_hash_bits(co);
+    status =
+        psyco_generic_call(po, cimpl_bind_dict, CfReturnTypeInt | CfPyErrIfNeg,
+                           "vlvA", vfunc, (long)k, kw, out);
     r = status == NULL ? -1 : runtime_NON_NULL_t(po, status);
     if (r <= 0) {
         array_delete(out, po);

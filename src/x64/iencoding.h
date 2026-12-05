@@ -895,23 +895,36 @@ psyco_write_far_jump(code_t *code, code_t *target);
    live across in their stack slots, as any C callee may, so that a value
    wrongly read from its register after the call shows in tests; code that
    saves them around a call does the same before loading them back.
-   po->call_end, the return address END_CALL_I records, is then taken
-   before that code */
+   po->call_end, the return address END_CALL_I records, is taken
+   before that code and the call's no-op */
+/* After a call whose record po->call_record is (frames.h), a 7-byte
+   no-op, nopl disp32(%rip), whose displacement reaches the record from
+   the no-op's end: a walk finds it from the return address
+   (psyco_call_record_at). */
+#define CALL_RECORD_NOP_SIZE 7
+EXTERNFN code_t *
+psyco_call_record_nop(PsycoObject *po, code_t *code);
+#define CALL_RECORD_HERE()                          \
+    do {                                            \
+        if (po->call_record != NULL)                \
+            code = psyco_call_record_nop(po, code); \
+    } while (0)
 #if ALL_CHECKS
 EXTERNFN code_t *
 psyco_clobber_xmm(code_t *code);
 #define CLOBBER_XMM_AFTER_CALL()                                   \
     do {                                                           \
         po->call_end = code;                                       \
+        CALL_RECORD_HERE();                                        \
         if (po->xmm_call == XMM_CALL_STORED && psyco_xmm_live(po)) \
             code = psyco_clobber_xmm(code);                        \
     } while (0)
-#define CALL_END_HERE() ((void)0)
 #else
 #define CLOBBER_XMM_AFTER_CALL() \
     do {                         \
+        po->call_end = code;     \
+        CALL_RECORD_HERE();      \
     } while (0)
-#define CALL_END_HERE() (po->call_end = code)
 #endif
 /* @asm: call {r} */
 #define CALL_R_HERE(r)                                     \
@@ -944,29 +957,32 @@ psyco_clobber_xmm(code_t *code);
 /* Code compiled for a stack segment (pycheader.h: INDEX_LOC_SEGMENT)
    makes each C call on the thread's own stack: the stack pointer moves
    below the word segments.h:le_seg_c_sp_at names, which is 0 while the
-   call runs, and the 'nwords' stack arguments are copied there. The call
-   and its return stay a pair, as the return-address predictor needs.
+   call runs: the frame base is stored at its top, above the call's
+   return address where the call has no stack arguments, and the 'nwords'
+   stack arguments are copied below it. After the call the stack pointer
+   comes back from the frame base. The call and its return stay a pair,
+   as the return-address predictor needs.
    Changes R10 or R11, whichever the call's target isn't in. Calls of
    compiled code don't switch (CALL_I_HERE, CALL_R_HERE). */
 #define LE_SWITCHES_C(po)                       \
     ((po)->vlocals.count > INDEX_LOC_SEGMENT && \
      (po)->vlocals.items[INDEX_LOC_SEGMENT] != NULL)
 EXTERNFN code_t *
-psyco_c_stack_enter(code_t *code, reg_t scratch, int nwords);
+psyco_c_stack_enter(code_t *code, reg_t scratch, int nwords, long base);
 EXTERNFN code_t *
-psyco_c_stack_leave(code_t *code, reg_t scratch, int nwords);
-#define CALL_SWITCHING(target_reg, nwords, call)                         \
-    do {                                                                 \
-        if (LE_SWITCHES_C(po)) {                                         \
-            reg_t _cs_scratch =                                          \
-                (target_reg) == REG_X64_R11 ? REG_X64_R10 : REG_X64_R11; \
-            code = psyco_c_stack_enter(code, _cs_scratch, nwords);       \
-            call;                                                        \
-            CALL_END_HERE();                                             \
-            code = psyco_c_stack_leave(code, _cs_scratch, nwords);       \
-        }                                                                \
-        else                                                             \
-            call;                                                        \
+psyco_c_stack_leave(code_t *code, reg_t scratch, int nwords, long base);
+#define CALL_SWITCHING(target_reg, nwords, call)                             \
+    do {                                                                     \
+        if (LE_SWITCHES_C(po)) {                                             \
+            reg_t _cs_scratch =                                              \
+                (target_reg) == REG_X64_R11 ? REG_X64_R10 : REG_X64_R11;     \
+            long _cs_base = FRAME_BASE_OFFSET();                             \
+            code = psyco_c_stack_enter(code, _cs_scratch, nwords, _cs_base); \
+            call;                                                            \
+            code = psyco_c_stack_leave(code, _cs_scratch, nwords, _cs_base); \
+        }                                                                    \
+        else                                                                 \
+            call;                                                            \
     } while (0)
 #define CALL_R_N(r, nwords) CALL_SWITCHING(r, nwords, CALL_R_HERE(r))
 #define CALL_I_N(i, nwords) CALL_SWITCHING(REG_NONE, nwords, CALL_I_HERE(i))
@@ -1567,23 +1583,46 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
          : ((po->stack_depth - getstack(LOC_CONTINUATION->source)) +       \
             sizeof(long)))
 
-#define BEGIN_CALL(_num_args)                                            \
-    do {                                                                 \
-        int _last_arg_index = (_num_args); /* args are set last first */ \
-        int _initial_stack_depth = po->stack_depth;                      \
-        /* align stack to 16 byte */                                     \
-        int _stack_correction = 0;                                       \
-        int _args_depth = 0;                                             \
-        if (_num_args > argument_reg_table_len) {                        \
-            _args_depth =                                                \
-                (((int)(_num_args) - (int)(argument_reg_table_len)) *    \
-                 (int)sizeof(long));                                     \
-        }                                                                \
-        _stack_correction =                                              \
-            (16 - ((STACK_DEPTH_SINCE_CALL() + _args_depth) % 16)) % 16; \
-        STACK_CORRECTION(_stack_correction);                             \
-        po->stack_depth += _stack_correction;                            \
-        do {                                                             \
+/* The frame base: the address of the frame's own return address (its
+   machine frame's, level 0), RSP + FRAME_BASE_OFFSET(). Every call from
+   compiled code that can be walked over has it in the word just above
+   its return address, so a walk goes from one frame to the next by the
+   stack alone (frames.h). */
+#define FRAME_BASE_OFFSET() \
+    ((long)STACK_DEPTH_SINCE_CALL() - (long)sizeof(long))
+#define LOAD_FRAME_BASE(r) LEA_R_O(r, REG_X64_RSP, FRAME_BASE_OFFSET())
+/* pushes the frame base, the last word before a call; changes R10 */
+#define PUSH_FRAME_BASE()                 \
+    do {                                  \
+        LOAD_FRAME_BASE(REG_TRANSIENT_1); \
+        PUSH_R(REG_TRANSIENT_1);          \
+        psyco_inc_stackdepth(po);         \
+    } while (0)
+
+#define BEGIN_CALL(_num_args)                                                \
+    do {                                                                     \
+        int _last_arg_index = (_num_args); /* args are set last first */     \
+        int _initial_stack_depth = po->stack_depth;                          \
+        /* align stack to 16 byte */                                         \
+        int _stack_correction = 0;                                           \
+        int _args_depth = 0;                                                 \
+        if (_num_args > argument_reg_table_len) {                            \
+            _args_depth =                                                    \
+                (((int)(_num_args) - (int)(argument_reg_table_len)) *        \
+                 (int)sizeof(long));                                         \
+        }                                                                    \
+        /* a call with no stack arguments has the frame base above its       \
+           return address; on a segment it goes on the thread's stack        \
+           (psyco_c_stack_enter) */                                          \
+        int _base = _args_depth == 0 && !LE_SWITCHES_C(po) ? 8 : 0;          \
+        _stack_correction =                                                  \
+            (16 - ((STACK_DEPTH_SINCE_CALL() + _args_depth + _base) % 16)) % \
+            16;                                                              \
+        STACK_CORRECTION(_stack_correction);                                 \
+        po->stack_depth += _stack_correction;                                \
+        if (_base)                                                           \
+            PUSH_FRAME_BASE();                                               \
+        do {                                                                 \
     } while (0)
 #define _CHECK_IS_NEXT_ARG(index)                                             \
     do {                                                                      \
@@ -1606,8 +1645,6 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
     do {                                                                 \
         extra_assert(_last_arg_index == 0); /* every argument was set */ \
         CALL_I_N(immed, _args_depth / (int)sizeof(long));                \
-        if (!LE_SWITCHES_C(po))                                          \
-            CALL_END_HERE();                                             \
         STACK_CORRECTION(_initial_stack_depth - po->stack_depth);        \
         po->stack_depth = _initial_stack_depth;                          \
         (void)_last_arg_index; /* read only by extra_assert */           \
@@ -1632,8 +1669,6 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
             CALL_I_N(immed, _args_depth / (int)sizeof(long));            \
         else                                                             \
             CALL_R_N(r, _args_depth / (int)sizeof(long));                \
-        if (!LE_SWITCHES_C(po))                                          \
-            CALL_END_HERE();                                             \
         STACK_CORRECTION(_initial_stack_depth - po->stack_depth);        \
         po->stack_depth = _initial_stack_depth;                          \
         (void)_last_arg_index; /* read only by extra_assert */           \

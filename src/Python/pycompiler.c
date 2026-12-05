@@ -1150,18 +1150,18 @@ cimpl_rt_traceback(PyCodeObject *code, PyObject *globals, int lasti,
     }
 }
 
-/* five of a compiled frame's locals, from 'start', into the frame of its
+/* four of a compiled frame's locals, from 'start', into the frame of its
    traceback entry: 'tb', or the raised exception's when NULL */
 static void
 cimpl_tb_locals(PyObject *tb, long start, PyObject *v0, PyObject *v1,
-                PyObject *v2, PyObject *v3, PyObject *v4)
+                PyObject *v2, PyObject *v3)
 {
-    PyObject *values[5] = {v0, v1, v2, v3, v4};
+    PyObject *values[4] = {v0, v1, v2, v3};
     if (tb == NULL)
         tb = le_exc_traceback(PyThreadState_GET());
     if (tb != NULL && PyTraceBack_Check(tb))
         psyco_frame_write_locals(((PyTracebackObject *)tb)->tb_frame,
-                                 (int)start, values, 5);
+                                 (int)start, values, 4);
 }
 
 static PyObject *
@@ -1805,16 +1805,17 @@ gen_locals_end(PsycoObject *po)
 /* as cimpl_tb_locals, for the exception set aside by cimpl_exc_hold */
 static void
 cimpl_held_tb_locals(PyObject **held, long start, PyObject *v0, PyObject *v1,
-                     PyObject *v2, PyObject *v3, PyObject *v4)
+                     PyObject *v2, PyObject *v3)
 {
-    cimpl_tb_locals(held != NULL ? held[2] : NULL, start, v0, v1, v2, v3, v4);
+    cimpl_tb_locals(held != NULL ? held[2] : NULL, start, v0, v1, v2, v3);
 }
 
-/* the frame's locals, five to a call of fn(target, start, ...), 'target'
-   passed by 'tag'. An unbound one is cleared there, so a del after the
-   raise, seen at a re-raise from END_FINALLY, releases what the frame
-   held; a cell or free variable's slot is left as it is. False if a
-   call couldn't be compiled. */
+/* the frame's locals, four to a call of fn(target, start, ...), 'target'
+   passed by 'tag': six arguments, all in registers, as a call that can
+   run code takes them (x64/iencoding.h:FRAME_BASE_OFFSET). An unbound one is
+   cleared there, so a del after the raise, seen at a re-raise from
+   END_FINALLY, releases what the frame held; a cell or free variable's slot is
+   left as it is. False if a call couldn't be compiled. */
 static bool
 locals_calls(PsycoObject *po, void *fn, char tag, long target)
 {
@@ -1822,12 +1823,12 @@ locals_calls(PsycoObject *po, void *fn, char tag, long target)
     int n = le_code_nlocalsplus(co);
     int i, j;
     bool ok;
-    for (i = 0; i < n; i += 5) {
-        char tags[8] = "?lvvvvv";
-        long args[5];
-        vinfo_t *peeked[5];
+    for (i = 0; i < n; i += 4) {
+        char tags[7] = "?lvvvv";
+        long args[4];
+        vinfo_t *peeked[4];
         tags[0] = tag;
-        for (j = 0; j < 5; j++) {
+        for (j = 0; j < 4; j++) {
             vinfo_t *v = i + j < n ? LOC_LOCALS_PLUS[i + j] : NULL;
             if (v == NULL || v->source == SOURCE_NOT_IMPORTANT) {
                 tags[2 + j] = 'l';
@@ -1840,9 +1841,8 @@ locals_calls(PsycoObject *po, void *fn, char tag, long target)
                 args[j] = (long)(peeked[j] = frame_word_peek(po, v));
         }
         ok = psyco_generic_call(po, fn, CfNoReturnValue, tags, target, (long)i,
-                                args[0], args[1], args[2], args[3],
-                                args[4]) != NULL;
-        for (j = 0; j < 5; j++) vinfo_xdecref(peeked[j], po);
+                                args[0], args[1], args[2], args[3]) != NULL;
+        for (j = 0; j < 4; j++) vinfo_xdecref(peeked[j], po);
         if (!ok)
             return false;
     }
@@ -1946,16 +1946,16 @@ caught_here(PsycoObject *po)
 #endif
 }
 
-/* five of the frame's locals, from 'start', into the frame its end word
+/* four of the frame's locals, from 'start', into the frame its end word
    holds, if any */
 static void
 cimpl_end_locals(PyObject **word, long start, PyObject *v0, PyObject *v1,
-                 PyObject *v2, PyObject *v3, PyObject *v4)
+                 PyObject *v2, PyObject *v3)
 {
-    PyObject *values[5] = {v0, v1, v2, v3, v4};
+    PyObject *values[4] = {v0, v1, v2, v3};
     if (*word != NULL)
         psyco_frame_write_locals((PyFrameObject *)*word, (int)start, values,
-                                 5);
+                                 4);
 }
 
 /* If the end word holds a frame something else holds too, it gets
@@ -5297,11 +5297,22 @@ cimpl_import_name(PyObject *globals, PyObject *builtins, PyObject *locals,
 /* module code's import that the lazy imports mode or __lazy_modules__ may
    make lazy (PEP 810), at place 'lasti' of code co: the proxy keeps where
    the running frame is */
+typedef struct {
+    PyObject *name;
+    PyCodeObject *co;
+    long lasti;
+} lazy_import_t;
+/* its constants in one block the code's owner holds, so that the call
+   takes no stack arguments, which would sit where the caller's frame base
+   goes (x64/iencoding.h:FRAME_BASE_OFFSET) */
 static PyObject *
-cimpl_lazy_import_name(PyObject *globals, PyObject *builtins, PyObject *name,
-                       PyObject *fromlist, PyObject *level, PyCodeObject *co,
-                       long lasti)
+cimpl_lazy_import_name(PyObject *globals, PyObject *builtins,
+                       const lazy_import_t *k, PyObject *fromlist,
+                       PyObject *level)
 {
+    PyObject *name = k->name;
+    PyCodeObject *co = k->co;
+    long lasti = k->lasti;
     PyThreadState *ts = PyThreadState_GET();
     le_frame_t *f = le_frame_current(ts);
     if (f != NULL && LE_FRAME_CODE(f) == co)
@@ -10754,11 +10765,14 @@ compile_imports(PsycoObject *po, int opcode, int oparg, int target,
             u = NTOP(2);
 #if LE_HAS_LAZY_IMPORT_NAME_LINKABLE
             if (!(co->co_flags & CO_OPTIMIZED) && !LE_IMPORT_EAGER(oparg)) {
+                lazy_import_t *k = psyco_owner_alloc(sizeof *k);
+                k->name = w;
+                k->co = co;
+                k->lasti =
+                    le_lasti_of(le_place(le_code(co), po->pr.next_instr));
                 x = psyco_generic_call(
                     po, cimpl_lazy_import_name, CfCommonNewRefPyObject,
-                    "vvlvvll", LOC_GLOBALS, LOC_BUILTINS, w, v, u, (long)co,
-                    (long)le_lasti_of(
-                        le_place(le_code(co), po->pr.next_instr)));
+                    "vvlvv", LOC_GLOBALS, LOC_BUILTINS, (long)k, v, u);
                 if (x == NULL)
                     break;
                 POP_DECREF();

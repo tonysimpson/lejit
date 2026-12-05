@@ -732,30 +732,55 @@ psyco_float_fval(PsycoObject *po, vinfo_t *floatobj)
 }
 
 DEFINEFN code_t *
-psyco_c_stack_enter(code_t *code, reg_t scratch, int nwords)
+psyco_c_stack_enter(code_t *code, reg_t scratch, int nwords, long base)
 {
     int k;
     MOV_R_FS(scratch, le_seg_c_sp_at);
-    MOV_O_R(scratch, -8, REG_X64_RSP);
-    LEA_R_O(REG_X64_RSP, scratch, -16);
+    LEA_R_O(scratch, scratch, -16);
+    XCHG_R_R(scratch, REG_X64_RSP);
+    LEA_R_O(scratch, scratch, base);
+    MOV_A_R(REG_X64_RSP, scratch);
     MOV_FS_I32(le_seg_c_sp_at, 0);
     if (nwords > 0) {
-        MOV_R_O(scratch, REG_X64_RSP, 8);
         if (nwords & 1)
             SUB_R_I8(REG_X64_RSP, 8);
-        for (k = nwords; k--;) PUSH_O(scratch, k * (int)sizeof(long));
+        for (k = nwords; k--;) PUSH_O(scratch, k * (int)sizeof(long) - base);
     }
     return code;
 }
 
 DEFINEFN code_t *
-psyco_c_stack_leave(code_t *code, reg_t scratch, int nwords)
+psyco_c_stack_leave(code_t *code, reg_t scratch, int nwords, long base)
 {
     int above = (nwords + (nwords & 1)) * (int)sizeof(long);
     LEA_R_O(scratch, REG_X64_RSP, 16 + above);
     MOV_FS_R(le_seg_c_sp_at, scratch);
-    MOV_R_O(REG_X64_RSP, REG_X64_RSP, 8 + above);
+    MOV_R_O(REG_X64_RSP, REG_X64_RSP, above);
+    LEA_R_O(REG_X64_RSP, REG_X64_RSP, -base);
     return code;
+}
+
+DEFINEFN code_t *
+psyco_call_record_nop(PsycoObject *po, code_t *code)
+{
+    long distance = (code_t *)po->call_record - (code + CALL_RECORD_NOP_SIZE);
+    po->call_record = NULL;
+    WRITE_1(0x0F); /* nopl disp32(%rip) */
+    WRITE_1(0x1F);
+    WRITE_1(0x05);
+    WRITE_32BIT(distance);
+    le_reloc_note(code - 4, LE_RELOC_DATA, 4);
+    return code;
+}
+
+DEFINEFN le_call_record_t *
+psyco_call_record_at(code_t *ip)
+{
+    int32_t distance;
+    if (ip[0] != 0x0F || ip[1] != 0x1F || ip[2] != 0x05)
+        return NULL;
+    memcpy(&distance, ip + 3, sizeof distance);
+    return (le_call_record_t *)(ip + CALL_RECORD_NOP_SIZE + distance);
 }
 
 static vinfo_t *
@@ -845,6 +870,10 @@ run_time_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
         }
     }
     extra_assert(double_arg_count <= arg_count);
+    /* a call that can be walked over has the frame base above its return
+       address, where stack arguments would go */
+    extra_assert((flags & CfNoPython) ||
+                 arg_count - double_arg_count <= argument_reg_table_len);
     extra_assert(double_arg_count <= 8); /* xmm0-xmm7 */
     /* the padding that aligns the call stays after it, as an unused slot,
        so the calls after it at the same depth need none; the next merge
@@ -853,7 +882,9 @@ run_time_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
        (decref_dealloc_calling), which must leave the depth as it was;
        this one is only reached from straight-line code. */
     if (arg_count - double_arg_count <= argument_reg_table_len) {
-        int pad = (16 - (STACK_DEPTH_SINCE_CALL() % 16)) % 16;
+        /* with room for the frame base BEGIN_CALL pushes */
+        int base = LE_SWITCHES_C(po) ? 0 : sizeof(long);
+        int pad = (16 - ((STACK_DEPTH_SINCE_CALL() + base) % 16)) % 16;
         STACK_CORRECTION(pad);
         po->stack_depth += pad;
     }
@@ -1012,13 +1043,15 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
                          reg_pos, 0, finfo->func == NULL ? vfunc : NULL);
     psyco_inlined_maps(
         po, finfo, psyco_call_lasti(po->pr.co, po->pr.next_instr), reg_pos);
+    psyco_call_record_new(po, finfo->back_locals, finfo);
     BEGIN_CODE
 
-    /* add 16 byte aligned stack */
+    /* add 16 byte aligned stack: the callee's slot, the arguments and
+       the frame base are pushed */
     do {
         stack_correction =
-            (16 - (((argcount * sizeof(long)) + STACK_DEPTH_SINCE_CALL() +
-                    INITIAL_STACK_DEPTH) %
+            (16 - ((((argcount + 1) * sizeof(long)) +
+                    STACK_DEPTH_SINCE_CALL() + INITIAL_STACK_DEPTH) %
                    16)) %
             16;
         STACK_CORRECTION(stack_correction);
@@ -1029,7 +1062,7 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     psyco_inc_stackdepth(po);
 
     ABOUT_TO_CALL_SUBFUNCTION(finfo);
-    finfo->nargs = argcount;
+    finfo->nargs = argcount + 1; /* and the frame base */
     /* offset in stack to this this finfo */
     finfo_last(finfo)->link_stack_depth =
         po->stack_depth - INITIAL_STACK_DEPTH;
@@ -1050,10 +1083,11 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
         psyco_inc_stackdepth(po);
         CODE_ROOM_IN_BLOCK();
     }
+    PUSH_FRAME_BASE();
     po->stack_depth += stack_correction;
 
     CALL_I_HERE(codebuf->codestart);
-    finfo->ret_addr = code;
+    finfo->ret_addr = po->call_end;
     LE_RELOC_SLOT_END(&finfo->ret_addr);
     /* psyco callees remove args :| */
     po->stack_depth = initial_stack_depth;
@@ -1185,10 +1219,11 @@ psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
         po, psyco_call_lasti(po->pr.co, po->pr.next_instr), reg_pos, 0, NULL);
     psyco_inlined_maps(
         po, finfo, psyco_call_lasti(po->pr.co, po->pr.next_instr), reg_pos);
+    psyco_call_record_new(po, finfo->back_locals, finfo);
     BEGIN_CODE
     /* aligned as psyco_call_psyco's, with the frame's word too */
     stack_correction =
-        (16 - ((((argcount + 1) * sizeof(long)) + STACK_DEPTH_SINCE_CALL() +
+        (16 - ((((argcount + 2) * sizeof(long)) + STACK_DEPTH_SINCE_CALL() +
                 INITIAL_STACK_DEPTH) %
                16)) %
         16;
@@ -1198,7 +1233,7 @@ psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
     PUSH_I8(-1); /* finfo */
     psyco_inc_stackdepth(po);
     ABOUT_TO_CALL_SUBFUNCTION(finfo);
-    finfo->nargs = argcount;
+    finfo->nargs = argcount + 1; /* and the frame base */
     finfo_last(finfo)->link_stack_depth =
         po->stack_depth - INITIAL_STACK_DEPTH;
     initial_stack_depth = po->stack_depth;
@@ -1206,6 +1241,7 @@ psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
         PUSH_SOURCE(argsources[i]);
         CODE_ROOM_IN_BLOCK();
     }
+    PUSH_FRAME_BASE();
     /* every register is saved and still holds what it did */
     if (is_compiletime(sentry)) {
         CALL_I_HERE(CompileTime_Get(sentry)->value);
@@ -1218,7 +1254,7 @@ psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
     else {
         CALL_R_HERE(getreg(sentry));
     }
-    finfo->ret_addr = code;
+    finfo->ret_addr = po->call_end;
     LE_RELOC_SLOT_END(&finfo->ret_addr);
     /* the callee removes its arguments */
     po->stack_depth = initial_stack_depth;
@@ -2242,7 +2278,15 @@ vret_received(PsycoObject *po, int through_c)
     for (k = 0;; k++) {
         if (k == VR_SITE_PATTERNS || p < 0) {
             BEGIN_CODE
+            /* the frame base above the glue's return address; the glue
+               aligns the stack itself, and R10 holds nothing it needs */
+            if (!LE_SWITCHES_C(po)) {
+                LOAD_FRAME_BASE(REG_TRANSIENT_1);
+                PUSH_R(REG_TRANSIENT_1);
+            }
             CALL_I(psyco_vret_box_glue);
+            if (!LE_SWITCHES_C(po))
+                LEA_R_O(REG_X64_RSP, REG_X64_RSP, sizeof(long));
             END_CODE
             vresult = run_time_result(po, CfReturnTypePtr);
             if (!psyco_leave_recursive_call(po, through_c)) {
