@@ -26,7 +26,6 @@
 #include "arenas.h"
 #include "Python/pyruntime.h"
 #include "mechanisms/store_gc.h"
-#include "realsites.h"
 #include <sys/mman.h>
 
 static bool heap_ready = false;
@@ -1532,15 +1531,6 @@ face_fill(le_compact_t *b, le_layout_t *l, PyObject *obj, le_fill_t *f)
     return r;
 }
 
-#if LE_REALSITES
-DEFINEFN PyObject *
-le_compact_real_compiled(void *c)
-{
-    le_realsite_quiet = 1;
-    return le_compact_real((le_compact_t *)c);
-}
-#endif
-
 /* Every block reached is made real in one pass, with no recursion: each is
    given its real object, which its head then forwards to, before its parts
    are filled, so a cycle ends at a block already made. */
@@ -1551,25 +1541,12 @@ le_compact_real(le_compact_t *c)
     to_fill_t local[FILL_LOCAL];
     le_fill_t f = {local, 0, FILL_LOCAL};
     int base = filled_nlinks;
-#if LE_REALSITES
-    int quiet = le_realsite_quiet, fresh = !(c->head & LE_COMPACT_TAG);
-    le_realsite_quiet = 0;
-#endif
     PyObject *r = real_of(c, &f);
-#if LE_REALSITES
-    if (r != NULL && fresh && !quiet)
-        le_realsite_runtime(r, "compact", 0);
-#endif
     if (r != NULL)
         Py_INCREF(r);
     while (r != NULL && f.n > 0) {
         le_compact_t *b = f.stack[--f.n].c;
         le_layout_t *l = f.stack[f.n].layout;
-#if LE_REALSITES
-        if (b != c)
-            le_realsite_runtime((PyObject *)LE_COMPACT_POINTER(b->head),
-                                "compact", 1);
-#endif
         if (face_fill(b, l, (PyObject *)LE_COMPACT_POINTER(b->head), &f) < 0)
             Py_CLEAR(r);
     }

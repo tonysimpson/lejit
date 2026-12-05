@@ -37,7 +37,6 @@
 #include "../initialize.h"
 #include "../compact.h"
 #include "../arenas.h"
-#include "../realsites.h"
 
 /* Before a run-time value's type is promoted: if it was forgotten and
    vi->type_hint holds it, a guard against it, which leaves the type known
@@ -3990,15 +3989,9 @@ compact_real(PsycoObject *po, vinfo_t *v)
     vinfo_t *r;
     if (!PsycoCompact_OwnBorrowed(po, NULL))
         return false;
-#if LE_REALSITES
-    r = psyco_generic_call(po, le_compact_real_compiled,
-                           CfCommonNewRefPyObject | CfNoPython, "v",
-                           v->array->items[iCOMPACT_BLOCK]);
-#else
     r = psyco_generic_call(po, le_compact_real,
                            CfCommonNewRefPyObject | CfNoPython, "v",
                            v->array->items[iCOMPACT_BLOCK]);
-#endif
     if (r == NULL)
         return false;
     vinfo_array_shrink(po, v, 0);
