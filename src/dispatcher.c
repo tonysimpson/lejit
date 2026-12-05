@@ -1968,6 +1968,61 @@ compatible_diff(vinfo_array_t **result, vinfo_t *a)
     (*result)->items[ocount] = a;
 }
 
+/* A compact block in 'a' where 'b' has a real object joins it, made real
+   by psyco_unfix (Objects/pobject.c:compact_real): only a change of form,
+   its id the same, so a local that is a block on one path and a real
+   object on another shares one version, and the compact path pays one
+   allocation where the forms meet. 'b's parts are compared with the
+   parts the real object will have: its class, where the block's is
+   known. Those are made here and kept until the compare ends, as a link
+   in 'b' may still be resolved against them (fz_compatible_array). */
+static vinfo_array_t *compatible_real_forms = NullArray;
+
+static bool
+compact_joins_real(vinfo_t *a, Source bsource, int bcount,
+                   vinfo_array_t **result, int recdepth)
+{
+    vinfo_t *real, *tp = a->array->items[iOB_TYPE];
+    int n;
+    if ((bsource & (RunTime_NoRef | RunTime_NonNeg)) != 0)
+        return false; /* compact_real gives a new reference */
+    compatible_diff(result, a);
+    if (bcount == 0)
+        return true;
+    real = vinfo_new(bsource);
+    if (tp != NULL && is_compiletime(tp->source)) {
+        sk_incref(CompileTime_Get(tp->source));
+        real->array = array_new(iOB_TYPE + 1);
+        real->array->items[iOB_TYPE] = vinfo_new(tp->source);
+    }
+    n = compatible_real_forms->count;
+    compatible_real_forms = array_grow1(compatible_real_forms, n + 1);
+    compatible_real_forms->items[n] = real;
+    compatible_rt_parent = true;
+    return compatible_array(real->array, bcount, result, real->array,
+                            recdepth + 1, false);
+}
+
+/* the parts compact_joins_real made let go; false if the compare put one
+   of them in its differences, which psyco_unfix can't make run-time */
+static bool
+real_forms_release(vinfo_array_t *diff)
+{
+    bool ok = true;
+    int i, j;
+    for (i = compatible_real_forms->count; i--;) {
+        vinfo_t *real = compatible_real_forms->items[i];
+        for (j = 0; j < diff->count; j++)
+            if (real->array != NullArray &&
+                diff->items[j] == real->array->items[iOB_TYPE])
+                ok = false;
+        vinfo_decref(real, NULL);
+    }
+    array_release(compatible_real_forms);
+    compatible_real_forms = NullArray;
+    return ok;
+}
+
 /* 'vint_value': 'a' is the value word of a virtual int or bool */
 static bool
 compatible_vinfo(vinfo_t *a, Source bsource, int bcount,
@@ -2006,6 +2061,9 @@ compatible_vinfo(vinfo_t *a, Source bsource, int bcount,
     diff = ((long)a->source) ^ ((long)bsource);
     if (diff != 0) {
         if ((diff & TimeMask) != 0) {
+            if (PsycoInstance_IsCompact(a) && is_runtime(bsource))
+                return compact_joins_real(a, bsource, bcount, result,
+                                          recdepth);
             /* a virtual int's value, known here and run-time in 'b': the same
                family, so a partial match like two different constants;
                otherwise counters that are still 0 on some paths start
@@ -2316,6 +2374,11 @@ fz_compatible_array(vinfo_array_t *aa, FrozenPsycoObject *fpo,
     fz_load_fpo_stack(fpo);
     compatible_rt_parent = false;
     ok = compatible_array(aa, fz_getopc(), &result->diff, aa, 0, false);
+    if (compatible_real_forms != NullArray &&
+        !real_forms_release(result->diff) && ok) {
+        fz_restore_invariant(fpo);
+        ok = false;
+    }
 
     /* free the linked list (it should already be free if 'ok') */
     while (cmpinternal.vcilink != &cmpinternal.sentinel) {
@@ -2990,8 +3053,10 @@ DEFINEVAR int psyco_cs_align_rejects = 0;
 /* The summary (dispatcher.h) holds only what compatible_array rejects on
    at the top level whatever else it finds: against a snapshot's run-time
    item that is neither megamorphic nor maybe-NULL, only a run-time one
-   passes (a constant joins only those); against a constant only a
-   constant, and against a virtual only a virtual; NULL, a megamorphic or
+   passes (a constant joins only those), or a compact block, which is
+   summarised as one, since it joins a real object made real
+   (compact_joins_real); against a constant only a constant, and against
+   a virtual only a virtual; NULL, a megamorphic or
    maybe-NULL item and anything past the first 64 accept anything. A
    shared item is compared as the item it is shared with, so the same
    holds for links. In the live state
@@ -3042,7 +3107,7 @@ summary_classes(vinfo_array_t *aa, int first, bool snapshot, unsigned long *c1,
             continue;
         if (is_compiletime(a->source))
             b1 |= 1UL << i;
-        else if (is_virtualtime(a->source)) {
+        else if (is_virtualtime(a->source) && !PsycoInstance_IsCompact(a)) {
             b1 |= 1UL << i;
             b0 |= 1UL << i;
         }
@@ -4033,6 +4098,14 @@ psyco_unfix(PsycoObject *po, vinfo_t *vi)
     /* Convert 'vi' from compile-time to run-time variable. */
     vinfo_t *newvi;
     source_known_t *sk;
+    if (PsycoInstance_IsCompact(vi)) {
+        /* a block joining a real object (compact_joins_real); what the
+           merge point keeps borrows nothing (vcompiler.c:psyco_compile),
+           so making it real can't fail */
+        bool ok = compute_vinfo(vi, po);
+        psyco_assert(ok);
+        return;
+    }
     CHKTIME(vi->source, CompileTime);
 
     /* forget all sub-items of the compile-time 'vi',

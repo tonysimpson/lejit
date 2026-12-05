@@ -348,7 +348,8 @@ psyco_forking(PsycoObject *po, vinfo_array_t *array)
 EXTERNFN code_t *
 psyco_finish_promotion(PsycoObject *po, vinfo_t *fix, int pflags);
 
-/* Un-Promotion from non-fixed compile-time into run-time.
+/* Un-Promotion from non-fixed compile-time into run-time, or a compact
+   block made real to join a real object (dispatcher.c:compact_joins_real).
    Note: this does not release 'po'. Un-promoting is easy and
    don't require encoding calls to the dispatcher.
 */

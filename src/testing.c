@@ -289,6 +289,46 @@ fail:
     return NULL;
 }
 
+/* for tests: {bytecode offset: blocks compiled there} at each merge point
+   that has any, or None if the code isn't compiled */
+static PyObject *
+le_merge_blocks(PyObject *self, PyObject *co)
+{
+    co_report_t *mps;
+    PyObject *result;
+    mergepoint_t *mp;
+    allocs_asked++;
+    if (!PyCode_Check(co)) {
+        PyErr_SetString(PyExc_TypeError,
+                        "_merge_blocks() needs a code object");
+        return NULL;
+    }
+    if (le_not_set_up("_merge_blocks"))
+        return NULL;
+    mps = psyco_get_merge_points((PyCodeObject *)co);
+    if (mps == NULL)
+        Py_RETURN_NONE;
+    result = PyDict_New();
+    if (result == NULL)
+        return NULL;
+    for (mp = psyco_first_merge_point(mps); mp->bytecode_position >= 0; mp++) {
+        PyObject *key, *n;
+        if (mp->blocks == 0)
+            continue;
+        key = PyLong_FromLong(mp->bytecode_position);
+        n = PyLong_FromLong(mp->blocks);
+        if (key == NULL || n == NULL || PyDict_SetItem(result, key, n) < 0) {
+            Py_XDECREF(key);
+            Py_XDECREF(n);
+            Py_DECREF(result);
+            return NULL;
+        }
+        Py_DECREF(key);
+        Py_DECREF(n);
+    }
+    return result;
+}
+
 /* for tests: would calls to this code be inlined? */
 static PyObject *
 le_inlinable(PyObject *self, PyObject *co)
@@ -644,6 +684,8 @@ DEFINEVAR PyMethodDef le_testing_methods[] = {
      "'not seen', 'unsupported', 'no entry point' or 'compiled'."},
     {"_dead_locals", le_dead_locals, METH_O,
      "{offset: [dead local names]} at each merge point, or None."},
+    {"_merge_blocks", le_merge_blocks, METH_O,
+     "{offset: blocks compiled} at each merge point with any, or None."},
     {"_inlinable", le_inlinable, METH_O,
      "True if calls to this code object are inlined."},
     {"_unregistered_metas", le_unregistered_metas, METH_NOARGS,

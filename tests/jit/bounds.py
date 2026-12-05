@@ -241,9 +241,92 @@ def check_fastcall_direct():
     return 0 if ok else 1
 
 
+# A local that is a compact block on one path and a real object on another
+# joins as real: no merge point compiles more blocks than where the local
+# has one form. The real object first, the block first, and carried round
+# the loop head.
+class JoinNode:
+    def __init__(self, v):
+        self.v = v
+
+
+def join_one_form(n, real):
+    keep = []
+    t = 0
+    for i in range(n):
+        keep.append(JoinNode(i))
+        if i & 1:
+            x = real
+        else:
+            x = real
+        t += x.v
+    return t
+
+
+def join_real_first(n, real):
+    keep = []
+    t = 0
+    for i in range(n):
+        keep.append(JoinNode(i))
+        if i & 1:
+            x = keep[-1]
+        else:
+            x = real
+        t += x.v
+    return t
+
+
+def join_compact_first(n, real):
+    keep = []
+    t = 0
+    for i in range(n):
+        keep.append(JoinNode(i))
+        if i % 3 != 2:
+            x = keep[-1]
+        else:
+            x = real
+        t += x.v
+    return t
+
+
+def join_carried(n, real):
+    keep = []
+    x = real
+    t = 0
+    for i in range(n):
+        t += x.v
+        keep.append(JoinNode(i))
+        if i % 3:
+            x = keep[-1]
+        else:
+            x = real
+    return t
+
+
+# made by the module's code, so a real object (one made in compiled code
+# and passed on would be a block), and read from a list, so not a constant
+JOIN_REAL = [JoinNode(1000)]
+
+
+def check_joins():
+    def most(fn):
+        for _ in range(2):
+            fn(40, JOIN_REAL[0])
+        return max(lejit._core._merge_blocks(fn.__code__).values())
+    allow = most(join_one_form)
+    got = [most(fn) for fn in (join_real_first, join_compact_first,
+                               join_carried)]
+    ok = max(got) <= allow
+    if not ok or VERBOSE:
+        print('%-4s compact joins real: most blocks at a merge point %r '
+              '(one form: %d)' % ('ok' if ok else 'FAIL', got, allow))
+    return 0 if ok else 1
+
+
 def main():
     failed = (check_dead_locals() + check_inlinable() +
-              check_metas_registered() + check_fastcall_direct())
+              check_metas_registered() + check_fastcall_direct() +
+              check_joins())
     for name, fn, warm, more, allow in CHECKS:
         for args in warm:
             fn(*args)
@@ -256,7 +339,7 @@ def main():
         if bad or VERBOSE:
             print('%-4s %s: %d new code buffers after warm-up (allowed %d)'
                   % ('FAIL' if bad else 'ok', name, grew, allow))
-    print('%d compile-bound checks, %d failed' % (len(CHECKS) + 4, failed))
+    print('%d compile-bound checks, %d failed' % (len(CHECKS) + 5, failed))
     return 1 if failed else 0
 
 
