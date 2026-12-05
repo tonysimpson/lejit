@@ -3030,12 +3030,16 @@ module_names(PyObject *module, PyObject *qualname, PyObject *o)
    function or a class made by Python code that its module doesn't name:
    one made inside a function ('<locals>' in its qualified name), by
    exec() or type(), or replaced; not one a module names, which lives as
-   long as it. Getting it wrong costs memory, never correctness. Only
-   dict lookups, so no Python code runs. */
+   long as it. And a bound method, which each attribute read makes afresh:
+   one a program keeps, in a module's global say, is a hook it may put
+   back. Getting it wrong costs memory, never correctness. Only dict
+   lookups, so no Python code runs. */
 static bool
 looks_short_lived(PyObject *o)
 {
     PyTypeObject *tp = (PyTypeObject *)o;
+    if (PyMethod_Check(o))
+        return true;
     if (PyFunction_Check(o)) {
         PyFunctionObject *f = (PyFunctionObject *)o;
         return !module_names(f->func_module, f->func_qualname, o);
@@ -3045,6 +3049,12 @@ looks_short_lived(PyObject *o)
         return false;
     return !module_names(PyDict_GetItemString(le_type_dict(tp), "__module__"),
                          ((PyHeapTypeObject *)tp)->ht_qualname, o);
+}
+
+DEFINEFN bool
+le_looks_short_lived(PyObject *o)
+{
+    return looks_short_lived(o);
 }
 
 /* an object constant the piece holds a reference to (sk_new), not a

@@ -2892,7 +2892,10 @@ globals_witness(PyObject *globals, PyObject *builtins)
    'globals', whose guard is always the entry form, which reads no tags:
    for a name the dict holds in no entry, one that never matches, so the
    first run makes it varying. A name varying in one is marked by itself,
-   in the other by (module, name).
+   in the other by (module, name). A value that may die while the code
+   lives (codemanager.h:le_looks_short_lived) is loaded at run time from
+   the start: the code would hold it as a constant after the program
+   rebinds the name and lets it go.
    Returns true with *result a new vinfo, or with *result NULL if it isn't
    cached here (the caller loads it at run time); false on error. */
 static bool
@@ -2945,7 +2948,7 @@ load_cached(PsycoObject *po, PyObject *globals, PyObject *builtins,
                  le_dict_counter((PyDictObject *)builtins) == NULL);
 #endif
     seen.value = value;
-    seen.varying = uncounted;
+    seen.varying = uncounted || (value != NULL && le_looks_short_lived(value));
 
     /* A respawn replays compilation from the block's snapshot with the
        dicts as they are then, so the site decides from the log. Every
@@ -2954,7 +2957,7 @@ load_cached(PsycoObject *po, PyObject *globals, PyObject *builtins,
        value only needs a form that shows any value: the entry form. */
     LE_LOG_READ(po, seen, globals_witness(globals, builtins));
     if (seen.varying)
-        return load_global_varying(po, globals, builtins, NULL, name, NULL,
+        return load_global_varying(po, globals, builtins, module, name, NULL,
                                    result);
     if (seen.value != value || uncounted) {
         value = seen.value;
