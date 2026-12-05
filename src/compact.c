@@ -26,6 +26,7 @@
 #include "arenas.h"
 #include "Python/pyruntime.h"
 #include "mechanisms/store_gc.h"
+#include "codemanager.h"
 #include <sys/mman.h>
 
 static bool heap_ready = false;
@@ -566,15 +567,20 @@ cycles_pending(void *unused)
    run the cycle finder over every block first, so that dead cycles of
    blocks are real, as their twins are in CPython: gc.collect() frees and
    counts them, the listers list them. The listers first make real the live
-   blocks that compiled frames hold (before_lister). They are wrapped once the
+   blocks that compiled frames hold (before_lister). gc.collect() of every
+   generation first frees the code that holds the last references to what
+   died (codemanager.h:le_collect_at_gc_collect). They are wrapped once the
    program has imported gc, as any program calling them has: importing it here
    would run importlib's Python code, which LeJIT compiles, in every program.
  */
 static const char *const gc_listers[] = {"collect", "get_objects",
                                          "get_referrers", "get_referents"};
 #define NLISTERS 4
+#define LISTER_COLLECT 0
 static PyMethodDef lister_defs[NLISTERS];
-static bool hooks_in = false;
+/* gc's own, held for good; each wrapper's self is gc, as theirs is */
+static PyObject *lister_originals[NLISTERS];
+static bool hooks_in = false, hooks_asked = false;
 /* gc's own isenabled, disable and enable, held for good */
 static const char *const gc_switch_names[] = {"isenabled", "disable",
                                               "enable"};
@@ -600,35 +606,139 @@ gc_switch_call(int which)
    the lister runs, so gc.collect() would count less than CPython's, and
    gc.get_objects() would not list it. */
 static void
-before_lister(PyObject *original)
+before_lister(int which, bool collect_all)
 {
     int enabled = gc_switch_call(0);
     if (enabled > 0)
         gc_switch_call(1);
-    if (strcmp(((PyCFunctionObject *)original)->m_ml->ml_name, "collect") != 0)
+    if (collect_all)
+        le_collect_at_gc_collect(true);
+    if (which != LISTER_COLLECT)
         psyco_frames_compact_real();
     le_compact_collect();
     if (enabled > 0)
         gc_switch_call(2);
 }
 
+/* whether lister 'which' is gc.collect() of every generation, its argument
+   'generation' (NULL if not given) 2: one it refuses collects nothing */
+static bool
+collects_all(int which, PyObject *generation)
+{
+    long g = 2;
+    if (which != LISTER_COLLECT)
+        return false;
+    if (generation != NULL && PyLong_Check(generation)) {
+        g = PyLong_AsLong(generation);
+        if (g == -1 && PyErr_Occurred())
+            PyErr_Clear();
+    }
+    return g == 2;
+}
+
 /* called as the original is, so that it sees its own arguments: it skips
    them, which a tuple made here would not be */
 static PyObject *
-lister_call(PyObject *original, PyObject *args, PyObject *kwargs)
+lister_call(int which, PyObject *args, PyObject *kwargs)
 {
-    before_lister(original);
-    return PyObject_Call(original, args, kwargs);
+    PyObject *r, *generation = NULL;
+    bool all;
+    if (PyTuple_GET_SIZE(args) > 0)
+        generation = PyTuple_GET_ITEM(args, 0);
+    else if (kwargs != NULL)
+        generation = PyDict_GetItemString(kwargs, "generation");
+    all = collects_all(which, generation);
+    before_lister(which, all);
+    r = PyObject_Call(lister_originals[which], args, kwargs);
+    if (all)
+        le_collect_at_gc_collect(false);
+    return r;
 }
+
+static PyObject *
+collect_call(PyObject *gc, PyObject *args, PyObject *kwargs)
+{
+    return lister_call(0, args, kwargs);
+}
+
+static PyObject *
+get_objects_call(PyObject *gc, PyObject *args, PyObject *kwargs)
+{
+    return lister_call(1, args, kwargs);
+}
+
+static PyObject *
+get_referrers_call(PyObject *gc, PyObject *args, PyObject *kwargs)
+{
+    return lister_call(2, args, kwargs);
+}
+
+static PyObject *
+get_referents_call(PyObject *gc, PyObject *args, PyObject *kwargs)
+{
+    return lister_call(3, args, kwargs);
+}
+
+typedef PyObject *(*lister_call_fn)(PyObject *, PyObject *, PyObject *);
+static const lister_call_fn lister_calls[NLISTERS] = {
+    collect_call, get_objects_call, get_referrers_call, get_referents_call};
 
 #if LE_HAS_VECTORCALL
 static PyObject *
-lister_fastcall(PyObject *original, PyObject *const *args, Py_ssize_t nargs,
+lister_fastcall(int which, PyObject *const *args, Py_ssize_t nargs,
                 PyObject *kwnames)
 {
-    before_lister(original);
-    return PyObject_Vectorcall(original, args, nargs, kwnames);
+    PyObject *r, *generation = NULL;
+    Py_ssize_t i;
+    bool all;
+    if (nargs > 0)
+        generation = args[0];
+    else if (kwnames != NULL)
+        for (i = 0; i < PyTuple_GET_SIZE(kwnames); i++)
+            if (PyUnicode_CompareWithASCIIString(PyTuple_GET_ITEM(kwnames, i),
+                                                 "generation") == 0)
+                generation = args[nargs + i];
+    all = collects_all(which, generation);
+    before_lister(which, all);
+    r = PyObject_Vectorcall(lister_originals[which], args, nargs, kwnames);
+    if (all)
+        le_collect_at_gc_collect(false);
+    return r;
 }
+
+static PyObject *
+collect_fastcall(PyObject *gc, PyObject *const *args, Py_ssize_t nargs,
+                 PyObject *kwnames)
+{
+    return lister_fastcall(0, args, nargs, kwnames);
+}
+
+static PyObject *
+get_objects_fastcall(PyObject *gc, PyObject *const *args, Py_ssize_t nargs,
+                     PyObject *kwnames)
+{
+    return lister_fastcall(1, args, nargs, kwnames);
+}
+
+static PyObject *
+get_referrers_fastcall(PyObject *gc, PyObject *const *args, Py_ssize_t nargs,
+                       PyObject *kwnames)
+{
+    return lister_fastcall(2, args, nargs, kwnames);
+}
+
+static PyObject *
+get_referents_fastcall(PyObject *gc, PyObject *const *args, Py_ssize_t nargs,
+                       PyObject *kwnames)
+{
+    return lister_fastcall(3, args, nargs, kwnames);
+}
+
+typedef PyObject *(*lister_fastcall_fn)(PyObject *, PyObject *const *,
+                                        Py_ssize_t, PyObject *);
+static const lister_fastcall_fn lister_fastcalls[NLISTERS] = {
+    collect_fastcall, get_objects_fastcall, get_referrers_fastcall,
+    get_referents_fastcall};
 #endif
 
 static int
@@ -636,7 +746,8 @@ hooks_pending(void *unused)
 {
     PyObject *gc = NULL, *name;
     int i;
-    if (hooks_in)
+    hooks_asked = false;
+    if (hooks_in || le_is_finalizing())
         return 0;
     name = PyUnicode_FromString("gc");
     if (name != NULL)
@@ -654,20 +765,24 @@ hooks_pending(void *unused)
             Py_XDECREF(original);
             goto done;
         }
+        /* wrapped already, at an earlier try that stopped part way */
+        if (((PyCFunctionObject *)original)->m_ml == &lister_defs[i]) {
+            Py_DECREF(original);
+            continue;
+        }
+        Py_XSETREF(lister_originals[i], original);
         lister_defs[i].ml_name = gc_listers[i];
-        lister_defs[i].ml_meth = (PyCFunction)(void (*)(void))lister_call;
+        lister_defs[i].ml_meth = (PyCFunction)(void (*)(void))lister_calls[i];
         lister_defs[i].ml_flags = METH_VARARGS | METH_KEYWORDS;
 #if LE_HAS_VECTORCALL
         if (((PyCFunctionObject *)original)->m_ml->ml_flags & METH_FASTCALL) {
             lister_defs[i].ml_meth =
-                (PyCFunction)(void (*)(void))lister_fastcall;
+                (PyCFunction)(void (*)(void))lister_fastcalls[i];
             lister_defs[i].ml_flags = METH_FASTCALL | METH_KEYWORDS;
         }
 #endif
         lister_defs[i].ml_doc = ((PyCFunctionObject *)original)->m_ml->ml_doc;
-        /* held for good: the wrapper's self */
-        wrapper = PyCFunction_NewEx(&lister_defs[i], original, name);
-        Py_DECREF(original);
+        wrapper = PyCFunction_NewEx(&lister_defs[i], gc, name);
         if (wrapper == NULL ||
             PyObject_SetAttrString(gc, gc_listers[i], wrapper) < 0) {
             Py_XDECREF(wrapper);
@@ -1277,6 +1392,24 @@ LeBlock_Take(le_layout_t *layout, PyObject *o)
                       block_size(layout) * sizeof(uintptr_t),
                       layout->cls->tsize);
     return c != NULL ? block_born(c, layout) : NULL;
+}
+
+DEFINEFN void
+le_gc_hooks_ask(void)
+{
+    PyObject *modules, *t, *v, *tb;
+    if (hooks_in || hooks_asked || le_is_finalizing())
+        return;
+    modules = le_modules_dict();
+    if (modules == NULL || le_dict_item(modules, "gc") == NULL)
+        return;
+    /* some versions set an error when the call can't be added */
+    PyErr_Fetch(&t, &v, &tb);
+    if (Py_AddPendingCall(hooks_pending, NULL) == 0)
+        hooks_asked = true;
+    else
+        PyErr_Clear(); /* a full queue: asked again later */
+    PyErr_Restore(t, v, tb);
 }
 
 DEFINEFN void
