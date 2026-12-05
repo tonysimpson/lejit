@@ -534,6 +534,12 @@ EXTERNFN int
 le_list_sort(le_compact_list_t *c);
 EXTERNFN le_compact_list_t *
 le_list_sorted(le_compact_list_t *c);
+/* le_list_remove_int: list.remove(v) of c, v an exact int or a bool,
+   where c holds raw ints: the first item equal to v deleted, as
+   list_ass_slice deletes it; else CPython's remove of the real list it
+   makes, which raises its ValueError; 0, or -1 with an exception */
+EXTERNFN int
+le_list_remove_int(le_compact_list_t *c, PyObject *v);
 EXTERNFN le_compact_list_t *
 le_list_concat(le_compact_list_t *a, le_compact_list_t *b, le_layout_t *to);
 EXTERNFN le_compact_list_t *

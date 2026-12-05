@@ -2582,6 +2582,32 @@ le_list_sorted(le_compact_list_t *c)
     return r;
 }
 
+DEFINEFN int
+le_list_remove_int(le_compact_list_t *c, PyObject *v)
+{
+    LE_VERIFY(le_verify_block((le_compact_t *)c, "list remove"));
+    static PyObject *remove;
+    PyObject *real, *r;
+    int overflow;
+    long x = PyLong_AsLongAndOverflow(v, &overflow);
+    Py_ssize_t i;
+    if (LE_LIST_KIND(LAYOUT_OF(c)) == LE_LIST_INT && !overflow)
+        for (i = 0; i < c->size; i++)
+            if ((long)c->items[i] == x)
+                return le_list_ass_slice(c, i, i + 1, NULL);
+    /* none equal, or not raw ints: CPython's remove of the real list */
+    if (remove == NULL &&
+        (remove = PyUnicode_InternFromString("remove")) == NULL)
+        return -1;
+    real = le_compact_real((le_compact_t *)c);
+    if (real == NULL)
+        return -1;
+    r = PyObject_CallMethodObjArgs(real, remove, v, NULL);
+    Py_DECREF(real);
+    Py_XDECREF(r);
+    return r == NULL ? -1 : 0;
+}
+
 /* the words of a, then of b, both of one array kind, or one of them
    empty: list_concat's list, of PyList_New's room */
 DEFINEFN le_compact_list_t *

@@ -714,6 +714,30 @@ def sorted_objects(n):
     return out, len(a), a[0] is ts[0] if n else None
 
 
+def removed(n):
+    # remove() of raw ints in the block: found, not found, a bool, a big
+    # int, a float and an instance, which take CPython's own
+    out = []
+    xs, os = [], []
+    for i in range(n):
+        xs.append(i % 4)
+        os.append(Ordered(i))
+    for x in (2, True, 0, 5, 2 ** 70, 1.0, 3):
+        try:
+            xs.remove(x)
+            out.append(len(xs))
+        except ValueError as e:
+            out.append(str(e))
+    if n:
+        os.remove(os[-1])
+    try:
+        os.remove(Ordered(-1))
+    except (ValueError, AttributeError) as e:
+        out.append(str(e))
+    xs.append(-1)
+    return out, xs, len(os)
+
+
 def built_from(n):
     xs, os = [], []
     for i in range(n):
@@ -832,6 +856,7 @@ CASES = [
     ('reduced_edges', "[(0,), (1,), (5,)]", {}),
     ('sorted_lists', "[(0,), (1,), (40,)]", {}),
     ('sorted_objects', "[(0,), (1,), (2,), (7,), (20,)]", {}),
+    ('removed', "[(0,), (1,), (3,), (20,)]", {}),
     ('built_from', "[(0,), (1,), (20,)]", {}),
     ('joined', "[(0,), (1,), (20,)]", {}),
     ('concatenated', "[(0,), (1,), (20,)]", {}),

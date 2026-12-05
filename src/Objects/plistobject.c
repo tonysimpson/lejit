@@ -1596,6 +1596,37 @@ plist_sort(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
                                    vargs);
 }
 
+static PyCFunction cfunc_list_remove;
+
+/* l.remove(x) of a compact list of raw ints, x an int or a bool, in the
+   block (compact.c:le_list_remove_int) */
+static vinfo_t *
+plist_remove(PsycoObject *po, vinfo_t *self, vinfo_t *x)
+{
+    le_layout_t *l;
+    PyTypeObject *tp;
+    switch (PsycoList_Block(po, self, &l)) {
+        case 1:
+            if (LE_LIST_KIND(l) != LE_LIST_INT)
+                break;
+            tp = Psyco_NeedType(po, x);
+            if (tp == NULL)
+                return NULL;
+            if (tp != &PyLong_Type && tp != &PyBool_Type)
+                break;
+            if (psyco_generic_call(po, le_list_remove_int,
+                                   CfCommonIntZeroOk | CfNoPython | CfNoBlock,
+                                   "vv", self->array->items[iCOMPACT_BLOCK],
+                                   x) == NULL)
+                return NULL;
+            return psyco_vi_None();
+        case -1:
+            return NULL;
+    }
+    return psyco_generic_call(po, cfunc_list_remove, CfCommonNewRefPyObject,
+                              "vv", self, x);
+}
+
 static PyCFunction cfunc_list_extend;
 
 /* l.extend(x): a pending generator only the call holds runs fused
@@ -1635,6 +1666,8 @@ psy_listobject_init(void)
         Psyco_DefineMethodFn(&PyList_Type, "extend", METH_O, plist_extend);
     cfunc_list_append =
         Psyco_DefineMethodFn(&PyList_Type, "append", METH_O, plist_append);
+    cfunc_list_remove =
+        Psyco_DefineMethodFn(&PyList_Type, "remove", METH_O, plist_remove);
     {
         PyObject *sort =
             PyDict_GetItemString(le_type_dict(&PyList_Type), "sort");
