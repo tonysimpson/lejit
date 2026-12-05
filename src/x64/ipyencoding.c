@@ -2160,13 +2160,23 @@ psyco_global_absent_rearm(global_absent_patch_t *patch, PyObject *globals,
     if (at - code >= SIZE_OF_FAR_JUMP || end != patch->end) {
         le_patch_word(code, 0xE9); /* jmp rel32 */
         le_patch_rel32(code + SIZE_OF_FAR_JUMP, at);
+        code += SIZE_OF_FAR_JUMP;
     }
     else if (at - code >= 2) {
         le_patch_word(code, 0xEB); /* jmp rel8 */
         le_patch_word(code + 1, (code_t)(at - (code + 2)));
+        code += 2;
     }
-    else if (at != code)
+    else if (at != code) {
         le_patch_word(code, 0x90); /* nop */
+        code++;
+    }
+    /* what is left of the room is never run: the guard written before,
+       which the new one may overlap, would still read as jumps, parts of
+       whose targets it overwrote */
+    if (end != patch->end)
+        at = patch->end;
+    for (; code < at; code++) le_patch_word(code, 0xCC); /* INT 3 */
 }
 
 DEFINEFN
