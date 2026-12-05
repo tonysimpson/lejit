@@ -4323,8 +4323,6 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
         r = gen_step_tests(po, L, vobj, co, t, vts, sends_any && may_be_new,
                            held && (chain != NULL || resumed_with_tests(po)),
                            &vbase, on_seg ? NULL : &ventry);
-        if (r == 1 && on_seg) /* switched to, where the body paused */
-            ventry = vinfo_new(CompileTime_New((long)le_gen_seg_resume_code));
     }
     if (r == 1 && vbase == NULL) {
         /* a new virtual generator's: its record's frame */
@@ -4496,7 +4494,7 @@ stacked:
     vinfo_incref(vf);
 #endif
     if (vsent == NULL || vf == NULL || !compute_vinfo(vf, po) ||
-        !compute_vinfo(ventry, po))
+        (!on_seg && !compute_vinfo(ventry, po)))
         goto error_nov;
     if (!is_runtime(vf->source))
         psyco_fatal_msg("generator frame not at run time");
@@ -4520,13 +4518,16 @@ stacked:
        the call's slots: context 0 is an object (le_returns_of), what a
        body's end returns too; any other is a yield's. An error ends the
        step in its own context. */
-    vresult = psyco_call_psyco_on_frame(po, ventry, sources, 2, vf, finfo,
-                                        le_returns_of(co), &context);
+    vresult =
+        on_seg ? psyco_gen_seg_resume(po, sources, vf, finfo,
+                                      le_returns_of(co), &context)
+               : psyco_call_psyco_on_frame(po, ventry, sources, 2, vf, finfo,
+                                           le_returns_of(co), &context);
     vinfo_decref(vsent, po);
     vsent = NULL;
     vinfo_decref(vf, po);
     vf = NULL;
-    vinfo_decref(ventry, po);
+    vinfo_xdecref(ventry, po);
     ventry = NULL;
     if (!c_level_leave(po, vts, through_c))
         goto error_nov;
