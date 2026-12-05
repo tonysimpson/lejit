@@ -5,7 +5,8 @@
 # tracebacks, frames walked from a callee through the bodies on their
 # stacks, a recursion limit reached from a body, tracing turned on in a
 # body's callee, and a yield from tree whose levels each run on their own
-# stack.
+# stack. A yield passes its value as a return does, in its kind (an int,
+# a float, a tuple, a bool), while the body keeps what it still holds.
 import sys
 
 
@@ -137,7 +138,24 @@ def traced(n):
     return out
 
 
+def kinds(n):
+    held = [n]
+    if n > 0:
+        yield from kinds(n - 1)
+    yield n * 2
+    yield 1.5 * n
+    yield (held, n + 1)
+    held.append(n)
+    yield n > 2
+    yield held
+
+
+def values(n):
+    return [consume(kinds(n)) for _ in range(3)]
+
+
 CASES = [
+    ('values', [(4,)], {}),
     ('calls', [(5,)], {}),
     ('raises', [(3,)], {}),
     ('too_deep', [(100000,)], {}),

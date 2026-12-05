@@ -1066,6 +1066,9 @@ xmm_spill_args(PsycoObject *po, code_t *code, Source argsources[],
 
 static vinfo_t *
 return_received(PsycoObject *po, le_returns_t *t, int k);
+static int
+return_context(PsycoObject *po, vinfo_t *retval, Source *retsource,
+               bool lives);
 static void
 return_stop(PsycoObject *po);
 
@@ -1239,21 +1242,29 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
 DEFINEFN vinfo_t *
 psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue)
 {
-    int i;
+    int i, k;
     bool ccflags;
     code_t *lea_end;
-    Source s = vvalue->source;
+    Source s;
+    /* the value in its return context, its parts in their registers,
+       before any register is kept: making it may call */
+    k = return_context(po, vvalue, &s, true);
+    if (k < 0)
+        return NULL;
+    /* context 0 is an object, made there (le_returns_of) */
+    extra_assert(k > 0 || s != SOURCE_DUMMY);
     BEGIN_CODE
     ccflags = HAS_CCREG(po);
     if (ccflags)
         PUSH_CC();
-    code = xmm_spill_args(po, code, &s, 1);
+    XMM_SPILL();
     for (i = 0; i < REG_TOTAL; i++)
         if (REG_NUMBER(po, i) != NULL) {
             PUSH_R(i);
             psyco_inc_stackdepth(po);
         }
-    LOAD_REG_FROM(s, REG_X64_RAX);
+    if (s != SOURCE_DUMMY)
+        LOAD_REG_FROM(s, REG_X64_RAX);
     /* lea r11, [rip + to the place after the jump]: within this code,
        which moves only as a whole */
     REX_ENCODING(true, REG_X64_R11, 0, 0);
@@ -1261,7 +1272,7 @@ psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue)
     MODRM_ENCODING(0, REG_X64_R11, 5);
     WRITE_32BIT(0);
     lea_end = code;
-    MOV_R_I(REG_X64_R10, (long)le_gen_seg_yield_code);
+    MOV_R_I(REG_X64_R10, (long)le_gen_seg_yield_codes[k]);
     JMP_R(REG_X64_R10);
     *(int32_t *)(lea_end - 4) = (int32_t)(code - lea_end);
     for (i = REG_TOTAL - 1; i >= 0; i--)
@@ -1293,7 +1304,8 @@ DEFINEFN
 vinfo_t *
 psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
                           Source argsources[], int argcount, vinfo_t *vframe,
-                          struct stack_frame_info_s *finfo)
+                          struct stack_frame_info_s *finfo,
+                          le_returns_t *returns, int *context)
 {
     int i;
     bool ccflags;
@@ -1302,6 +1314,7 @@ psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
     long reg_pos[REG_TOTAL];
     bool switched;
     long switch_base;
+    le_return_slots_t *slots;
     Source sentry = ventry->source, sframe = vframe->source;
     extra_assert((is_runtime(sentry) || is_compiletime(sentry)) &&
                  is_runtime(sframe));
@@ -1327,7 +1340,11 @@ psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
         po, psyco_call_lasti(po->pr.co, po->pr.next_instr), reg_pos, 0, NULL);
     psyco_inlined_maps(
         po, finfo, psyco_call_lasti(po->pr.co, po->pr.next_instr), reg_pos);
-    psyco_call_record_new(po, finfo->back_locals, finfo, false);
+    psyco_call_record_new(po, finfo->back_locals, finfo, returns != NULL);
+    slots = returns != NULL && po->call_record != NULL
+                ? LE_RETURN_SLOTS_OF(po->call_record)
+                : NULL;
+    *context = 0;
     BEGIN_CODE
     /* aligned as psyco_call_psyco's, with the frame's word too */
     stack_correction =
@@ -1374,6 +1391,18 @@ psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
     LE_RELOC_SLOT_END(&finfo->ret_addr);
     /* the callee removes its arguments */
     po->stack_depth = initial_stack_depth;
+    END_CODE
+    /* as after psyco_call_psyco's call, where a context is returned */
+    if (returns != NULL) {
+        if (detect_respawn(po))
+            *context = (int)po->respawn_value;
+        else if (!is_respawning(po)) {
+            extra_assert(slots != NULL);
+            psyco_return_slots_init(po, slots, returns,
+                                    switched ? -1 : FRAME_BASE_OFFSET());
+        }
+    }
+    BEGIN_CODE
     if (switched)
         code =
             compiled_call_back(code, argcount + 3, argcount + 1, switch_base);
@@ -1392,6 +1421,8 @@ psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
     if (ccflags)
         POP_CC();
     END_CODE
+    if (*context != 0)
+        return return_received(po, returns, *context);
     return run_time_result(po, CfReturnTypePtr);
 }
 #undef PUSH_SOURCE
@@ -2234,9 +2265,15 @@ le_returns_of(PyCodeObject *co)
 {
     le_code_extra_t *x = le_code_extra_get(co);
     psyco_assert(x != NULL); /* made with the merge points */
-    if (x->returns == NULL &&
-        (x->returns = PyMem_Calloc(1, sizeof(le_returns_t))) == NULL)
-        OUT_OF_MEMORY();
+    if (x->returns == NULL) {
+        if ((x->returns = PyMem_Calloc(1, sizeof(le_returns_t))) == NULL)
+            OUT_OF_MEMORY();
+        /* a generator's steps return objects in context 0, which its
+           yields on a segment share (pycompiler.c:yield_on_segment) */
+        if (co->co_flags & (CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR |
+                            CO_ITERABLE_COROUTINE))
+            le_returns_object(x->returns);
+    }
     return x->returns;
 }
 
@@ -2325,8 +2362,12 @@ settle_conditions(PsycoObject *po, vinfo_t *vi, int level)
     return true;
 }
 
-DEFINEFN int
-psyco_return_context(PsycoObject *po, vinfo_t *retval, Source *retsource)
+/* psyco_return_context, or with 'lives' a yield's (psyco_gen_seg_yield),
+   after which the frame goes on holding what it held: each object part
+   gets a reference of its own for the caller, and a value holding a
+   compact block goes as an object */
+static int
+return_context(PsycoObject *po, vinfo_t *retval, Source *retsource, bool lives)
 {
     le_returns_t *t = le_returns_of(po->pr.co);
     struct vr_walk w;
@@ -2349,8 +2390,13 @@ psyco_return_context(PsycoObject *po, vinfo_t *retval, Source *retsource)
             vinfo_xdecref(made, po);
             return -1;
         }
-        if (vr_walk(&w, v, true, 0) && w.nvirtuals > 0)
-            k = returns_shape(t, &w);
+        if (vr_walk(&w, v, true, 0) && w.nvirtuals > 0) {
+            bool blocks = w.compact;
+            for (j = 0; j < w.nparts; j++)
+                blocks = blocks || (w.pflags[j] & VR_BLOCK);
+            if (!lives || !blocks)
+                k = returns_shape(t, &w);
+        }
     }
     if (k < 0) {
         /* an object, a new reference */
@@ -2358,7 +2404,7 @@ psyco_return_context(PsycoObject *po, vinfo_t *retval, Source *retsource)
         if (!compute_vinfo(retval, po))
             return -1;
         consume_reference(po, retval);
-        if (retval->array->count > 0) {
+        if (!lives && retval->array->count > 0) {
             array_delete(retval->array, po);
             retval->array = NullArray;
         }
@@ -2380,12 +2426,14 @@ psyco_return_context(PsycoObject *po, vinfo_t *retval, Source *retsource)
             INC_KNOWN_OB_REFCNT(o);
             END_CODE
         }
+        else if (lives)
+            psyco_incref_rt(po, p);
         else
             need_reference(po, p);
     }
     /* what a run-time part's known fields hold goes now, as an object's
        does */
-    for (j = 0; j < w.nparts; j++) {
+    for (j = 0; j < w.nparts && !lives; j++) {
         vinfo_t *p = w.parts[j];
         if (p->array->count > 0) {
             array_delete(p->array, po);
@@ -2396,13 +2444,19 @@ psyco_return_context(PsycoObject *po, vinfo_t *retval, Source *retsource)
     for (j = 0; j < w.nparts; j++)
         LOAD_REG_FROM(w.parts[j]->source, le_return_regs[j]);
     END_CODE
-    for (j = 0; j < w.nparts; j++)
+    for (j = 0; j < w.nparts && !lives; j++)
         if (is_runtime(w.parts[j]->source))
             w.parts[j]->source = remove_rtref(w.parts[j]->source);
     vinfo_xdecref(made, po);
     /* not 0, which says an error, where the caller tests it */
     *retsource = k == 0 ? CompileTime_New(1) : SOURCE_DUMMY;
     return k;
+}
+
+DEFINEFN int
+psyco_return_context(PsycoObject *po, vinfo_t *retval, Source *retsource)
+{
+    return return_context(po, retval, retsource, false);
 }
 
 DEFINEFN

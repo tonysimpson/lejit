@@ -9712,14 +9712,9 @@ yield_on_segment(PsycoObject *po, int at)
     v = TOP();
     /* the place only a spill reads, which leaves the segment as above
        (segments.c:le_gen_seg_spill) */
-    if (!compute_vinfo(v, po) || !gen_frame_pause(po, at, 0, false))
+    if (!gen_frame_pause(po, at, 0, false))
         return -1;
-    /* the stepping code takes a reference: the stack's, where only it
-       holds the value */
-    if (v->refcount == 1 && is_runtime(v->source) && has_rtref(v->source))
-        v->source = remove_rtref(v->source);
-    else if (!psyco_incref_v(po, v))
-        return -1;
+    /* the value goes as a return does, the stepping code owning it */
     sent = psyco_gen_seg_yield(po, v);
     if (sent == NULL)
         return -1;

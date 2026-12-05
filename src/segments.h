@@ -121,12 +121,16 @@ le_gen_segs_paused(void (*mark)(PyCodeObject **cos, int ncos, code_t *at,
    the frame and the value sent, starting the body on a new segment (or
    calling the start's own entry where it can't); le_gen_seg_resume_code
    with the segment and the value sent, the body's yield returning there
-   with the value yielded. le_gen_seg_yield_code is jumped to by a yield
-   with the value in RAX and the place to go on at in R11. The body's
-   return goes to le_gen_seg_exit_code, which frees the segment and
-   returns as the step's call. le_gen_seg_resume_c resumes from C. */
+   with the value yielded. le_gen_seg_yield_codes[k] is jumped to by a
+   yield in return context k of the body's code (returns.h), with the
+   value in RAX and the part registers and the place to go on at in R11,
+   and returns it in that context, through the step's slots. The body's
+   end returns an object, or 0 with an exception, to le_gen_seg_exit_code,
+   which frees the segment and returns as the step's call, in context 0.
+   le_gen_seg_resume_c resumes from C, where only an end comes back. */
 EXTERNVAR code_t *le_gen_seg_start_code, *le_gen_seg_resume_code,
-    *le_gen_seg_yield_code, *le_gen_seg_exit_code;
+    *le_gen_seg_exit_code;
+EXTERNVAR code_t *le_gen_seg_yield_codes[];
 EXTERNVAR PyObject *(*le_gen_seg_resume_c)(le_gen_seg_t *seg, PyObject *sent);
 #if ALL_CHECKS
 /* segments begun, and spilled (lejit._core._stats) */

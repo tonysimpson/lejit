@@ -4128,7 +4128,7 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     stack_frame_info_t *finfo;
     Source sources[2];
     bool sends_any;
-    int r, startable = 1;
+    int r, startable = 1, context;
     bool held = false, starting = false;
 #if LE_STACK_SEGMENTS
     bool as_direct = false;
@@ -4497,7 +4497,17 @@ stacked:
         ventry = vinfo_new(CompileTime_New((long)le_gen_seg_start_code));
     }
 #endif
-    vresult = psyco_call_psyco_on_frame(po, ventry, sources, 2, vf, finfo);
+    /* a body on a segment yields in its code's return contexts, through
+       the call's slots: context 0 is an object (le_returns_of), what a
+       body's end returns too; any other is a yield's */
+    vresult = psyco_call_psyco_on_frame(
+        po, ventry, sources, 2, vf, finfo,
+#if LE_GEN_SEGMENTS
+        on_seg || (starting && seg_step) ? le_returns_of(co) : NULL,
+#else
+        NULL,
+#endif
+        &context);
 #if LE_GEN_SEGMENTS
     vinfo_xdecref(vseg, po);
 #endif
@@ -4513,19 +4523,23 @@ stacked:
         goto error_nov;
 
     /* paused at a yield, compiled: what gen_send_ex2 does then */
+    if (context != 0)
+        r = 0;
+    else {
 #if LE_HAS_INTERPRETER_FRAME
-    r = gen_field_test_i(po, vobj, L->state, FRAME_EXECUTING, Py_GE);
-    if (r == 0) {
-        vprevious = psyco_get_field(po, vobj, L->exc_previous);
-        r = vprevious == NULL
-                ? -1
-                : gen_test(po, integer_cmp_i(po, vprevious, 0, Py_EQ));
-    }
+        r = gen_field_test_i(po, vobj, L->state, FRAME_EXECUTING, Py_GE);
+        if (r == 0) {
+            vprevious = psyco_get_field(po, vobj, L->exc_previous);
+            r = vprevious == NULL
+                    ? -1
+                    : gen_test(po, integer_cmp_i(po, vprevious, 0, Py_EQ));
+        }
 #elif LE_HAS_FRAME_STATE
-    r = gen_field_test_i(po, vbase, FO_state, FRAME_SUSPENDED, Py_NE);
+        r = gen_field_test_i(po, vbase, FO_state, FRAME_SUSPENDED, Py_NE);
 #else
-    r = gen_field_test_i(po, vbase, FO_stacktop, 0, Py_EQ);
+        r = gen_field_test_i(po, vbase, FO_stacktop, 0, Py_EQ);
 #endif
+    }
     if (r != 0)
         vinfo_xdecref(vprevious, po);
     if (r < 0)
@@ -4631,7 +4645,8 @@ stacked:
         vinfo_decref(vobj, po);
         return v;
     }
-    vresult->source = add_rtref(vresult->source);
+    if (context == 0)
+        vresult->source = add_rtref(vresult->source);
     if (vts != NULL) {
         /* the rest of the chain's step */
         if (out != NULL)
