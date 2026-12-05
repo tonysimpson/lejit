@@ -1079,6 +1079,13 @@ psyco_compile(PsycoObject *po, mergepoint_t *mp, bool continue_compilation)
     /* no state a merge point keeps borrows a block */
     if (mp != NULL && po->pr.instances)
         PsycoCompact_OwnBorrowed(po, NULL);
+    /* at a loop head's later block, compact locals' layouts that a block
+       there doesn't share are forgotten before the compare: forgotten
+       after it, the state would leave a block of its own that only
+       forgets them, which a promotion of one of them here would match,
+       jumping back to the promotion forever */
+    if (mp != NULL && mp->loop_head && mp->blocks > 0)
+        psyco_forget_layouts(po, &mp->entries);
     cmp = mp == NULL ? NULL : psyco_compatible(po, mp);
 
     if (cmp != NULL && cmp->diff == NullArray) /* exact match, jump there */
@@ -1132,14 +1139,12 @@ psyco_compile(PsycoObject *po, mergepoint_t *mp, bool continue_compilation)
 
         /* a second block at this merge point: large int constants become
            run-time objects first, and at a loop head so do counters'
-           values, which a pass changes, and compact locals' layouts that
-           a block there doesn't share, and signs are forgotten. Replay-safe
+           values, which a pass changes, and signs are forgotten. Replay-safe
            for the same reasons as the cap. */
         if (mp != NULL && mp->blocks > 0 &&
             (psyco_unpromote_large_ints(po) ||
              (mp->loop_head &&
-              (psyco_forget_counters(po) || psyco_forget_signs(po) ||
-               psyco_forget_layouts(po, &mp->entries)))))
+              (psyco_forget_counters(po) || psyco_forget_signs(po)))))
             return psyco_compile(po, mp, continue_compilation);
 
         if (mp_capped(mp) && psyco_forget_values(po, &mp->entries))
