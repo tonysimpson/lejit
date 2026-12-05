@@ -25,8 +25,9 @@ def shown(f, name):
 class Spy:
     # a class with __del__ is never compact: it stays real
     def __del__(self):
-        f = sys._getframe(1).f_locals
-        SEEN.append(tuple(shown(f, k) for k in ('a', 'c', 'h', 'y')))
+        f = sys._getframe(1)
+        SEEN.append((f.f_code.co_name,) +
+                    tuple(shown(f.f_locals, k) for k in ('a', 'c', 'h', 'y')))
 
 
 # recursive past the inlining depth, so not inlined: what it is given goes
@@ -90,9 +91,30 @@ def virtual_at_free(n):
     return out, SEEN[:]
 
 
+def returning(i):
+    a = Box(i, Box(-i, None))
+    h = Box(a, None)
+    keep(h, 10)
+    s = Spy()
+    y = a.next
+    return y.v
+
+
+def freed_at_return(n):
+    # the frame is gone by its return's frees: its caller is seen
+    del SEEN[:]
+    out = []
+    for i in range(n):
+        c = Box(i * 10, None)
+        keep(c, 10)
+        out.append(returning(i))
+    return out, SEEN[:]
+
+
 CASES = [
     ('borrowed_at_free', "[(20,)]", {}),
     ('holder_dropped_at_free', "[(20,)]", {}),
+    ('freed_at_return', "[(20,)]", {}),
     ('virtual_at_free', "[(20,)]", {
         'xfail': "a free that runs Python leaves virtual instances out of "
                  "its locals map: it doesn't make them compact as a call "
