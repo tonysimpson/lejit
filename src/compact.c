@@ -1441,7 +1441,8 @@ struct le_fill_s {
 
 /* Face r, just made, moved into block c's twin: a new object there, of
    the same size, given r's fields, and r freed, tracked by the collector
-   where r was; r itself where there is no memory for the new one */
+   where r was. The twin's address is reserved, so its allocation can't
+   fail. */
 static PyObject *
 twin_move(le_compact_t *c, PyObject *r)
 {
@@ -1454,19 +1455,10 @@ twin_move(le_compact_t *c, PyObject *r)
     size_t presize, twin = layout_twin(LAYOUT_OF(c), &presize);
     if (tracked)
         PyObject_GC_UnTrack(r);
-    le_twin_arm(c, twin);
+    psyco_assert(le_twin_arm(c, twin));
     t = tp->tp_itemsize ? (PyObject *)_PyObject_GC_NewVar(tp, Py_SIZE(r))
                         : _PyObject_GC_New(tp);
-    if (!le_twin_disarm()) {
-        /* not given the twin: no memory, or not of the twin's size */
-        extra_assert(t == NULL);
-        if (t != NULL)
-            PyObject_GC_Del(t);
-        PyErr_Clear();
-        if (tracked)
-            PyObject_GC_Track(r);
-        return r;
-    }
+    psyco_assert(le_twin_disarm() && (uintptr_t)t == le_twin_of(c, presize));
     memcpy((char *)t + head, (char *)r + head, size - head);
     if (tracked)
         PyObject_GC_Track(t);
@@ -1476,21 +1468,26 @@ twin_move(le_compact_t *c, PyObject *r)
 
 /* The face of block c, of layout l, made in its twin, where it has one
    (arenas.h): CPython's own allocation is given the twin, or, where
-   CPython takes the object from a free list, it is moved there */
+   CPython takes the object from a free list, it is moved there. A face
+   anywhere else would make the id given out wrong, so that stops. */
 static PyObject *
 face_at_twin(le_compact_t *c, le_layout_t *l)
 {
     PyObject *r;
     size_t presize;
+    bool taken;
     if (!le_twin_arm(c, layout_twin(l, &presize)))
         return l->storage->face(c, l);
     r = l->storage->face(c, l);
-    if (le_twin_disarm() || r == NULL) {
-        extra_assert(r == NULL || (uintptr_t)r == le_twin_of(c, presize));
+    taken = le_twin_disarm();
+    if (r == NULL)
+        return NULL;
+    if (taken) {
+        psyco_assert((uintptr_t)r == le_twin_of(c, presize));
         return r;
     }
-    extra_assert(l->storage->movable);
-    return l->storage->movable ? twin_move(c, r) : r;
+    psyco_assert(l->storage->movable);
+    return twin_move(c, r);
 }
 
 /* the real object of block c, made if it isn't yet, borrowed; NULL with
