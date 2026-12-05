@@ -7574,6 +7574,7 @@ le_hand_off_all(void)
 static PyObject *
 handoff_builtins(PyObject *globals, PyFunctionObject *func)
 {
+    static PyObject *key;
     PyObject *b;
 #if LE_HAS_FRAME_BUILTINS_OF_FUNCTION
     if (func != NULL)
@@ -7581,7 +7582,10 @@ handoff_builtins(PyObject *globals, PyFunctionObject *func)
 #else
     (void)func;
 #endif
-    b = PyDict_GetItemString(globals, "__builtins__");
+    if (key == NULL &&
+        (key = PyUnicode_InternFromString("__builtins__")) == NULL)
+        PyErr_Clear();
+    b = key == NULL ? NULL : PyDict_GetItem(globals, key);
     if (b != NULL && PyModule_Check(b))
         b = PyModule_GetDict(b);
     return b != NULL ? b : PyEval_GetBuiltins();
@@ -7633,6 +7637,8 @@ handoff_values(struct locals_map_s *map, stack_frame_info_t **own,
     return ok;
 }
 
+#define HANDOFF_VALUES 64
+
 DEFINEFN le_handoff_return_t
 le_handoff_returned(long *sp, long *saved, long k)
 {
@@ -7641,6 +7647,7 @@ le_handoff_returned(long *sp, long *saved, long k)
     long *rax = &saved[LE_RETURN_PARTS];
     PyCodeObject *co;
     PyObject *globals, *result = NULL, **word = NULL, **values;
+    PyObject *values_here[HANDOFF_VALUES];
     PyFunctionObject *func;
     struct resume_s *st;
     struct locals_map_s *map;
@@ -7676,10 +7683,14 @@ le_handoff_returned(long *sp, long *saved, long k)
     }
     nlocals = le_code_nlocalsplus(co);
     nstack = map->resume_kept + (map->resume == LM_RESUME_AFTER);
-    values = PyMem_Malloc((nlocals + nstack + 1) * sizeof(PyObject *));
+    /* no allocation but ceval's own, where the frame is small */
+    values = nlocals + nstack <= HANDOFF_VALUES
+                 ? values_here
+                 : PyMem_Malloc((nlocals + nstack) * sizeof(PyObject *));
     if (values == NULL ||
         !handoff_values(map, h.own, values, nlocals, map->resume_kept)) {
-        PyMem_Free(values);
+        if (values != values_here)
+            PyMem_Free(values);
         return r;
     }
     if (map->resume == LM_RESUME_AFTER) {
@@ -7716,7 +7727,8 @@ le_handoff_returned(long *sp, long *saved, long k)
     le_thread_state_get()->current_frame = 0;
     if (st == NULL || (map->resume == LM_RESUME_AFTER && result == NULL)) {
         for (i = 0; i < nlocals + nstack; i++) Py_XDECREF(values[i]);
-        PyMem_Free(values);
+        if (values != values_here)
+            PyMem_Free(values);
         if (st != NULL) {
             Py_XDECREF(st->stood);
             Py_XDECREF(st->f);
@@ -7736,7 +7748,8 @@ le_handoff_returned(long *sp, long *saved, long k)
             }
         }
         memcpy(st->values, values, (nlocals + nstack) * sizeof(PyObject *));
-        PyMem_Free(values);
+        if (values != values_here)
+            PyMem_Free(values);
         st->nvalues = nlocals + nstack;
 #if !LE_HAS_EXCEPTION_TABLE
         for (i = 0; i < map->nblocks; i++)
