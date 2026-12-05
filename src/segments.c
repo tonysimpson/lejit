@@ -445,8 +445,10 @@ le_call_as_direct(void *fn, long a, long b, long c, long d)
 
 #if LE_GEN_SEGMENTS
 #include "Python/genrecord.h"
+#include "Python/threadstate.h"
 #include "eval_hook.h"
 #include "mechanisms/frames.h"
+#include "returns.h"
 
 /* A generator's segment: its header at its top, its body's frame below
    that, so that its memory is taken only as deep as the frame goes.
@@ -472,7 +474,7 @@ static _Thread_local le_gen_seg_t *gen_seg_free
     __attribute__((tls_model("initial-exec")));
 DEFINEVAR long le_gen_seg_free_at;
 #if ALL_CHECKS
-DEFINEVAR long le_stat_gen_segs[2];
+DEFINEVAR long le_stat_gen_segs[3];
 #endif
 
 /* every chunk, for the collector's roots and the mark */
@@ -539,12 +541,13 @@ le_gen_seg_begin(void *frame, PyObject *sent)
     if (entry == NULL || (s = gen_seg_take()) == NULL)
         return b;
     /* as the stepping code's call of the entry leaves the stack
-       (x64/iencoding.c:psyco_call_psyco_on_frame), aligned as it: a pad
-       word, the frame, the body's slot, the value sent and the frame, the
-       stepping code's frame base, stored at each switch to the segment
-       (LE_GEN_SEG_BASE_AT), and the return, into the end's glue */
+       (x64/iencoding.c:psyco_call_psyco_on_frame), aligned as it: in its
+       pad word, the entry, where the start stub finds it; the frame, the
+       body's slot, the value sent and the frame, the stepping code's frame
+       base, stored at each switch to the segment (LE_GEN_SEG_BASE_AT), and
+       the return, into the end's glue */
     top = (long *)s;
-    top[-1] = 0;
+    top[-1] = (long)entry;
     top[-2] = (long)f;
     top[-3] = -1;
     top[-4] = (long)sent;
@@ -552,50 +555,105 @@ le_gen_seg_begin(void *frame, PyObject *sent)
     top[-6] = 0;
     top[-7] = (long)le_gen_seg_exit_code;
     s->sp = (char *)&top[-7];
-    s->call = entry;
+    s->call = le_gen_seg_start;
     s->body_slot = &top[-3];
     s->owner = &r->gi_origin_or_finalizer;
     s->block = LE_GEN_BLOCK(r);
-    s->in_use = 1;
     r->gi_origin_or_finalizer = (PyObject *)s;
     LE_STAT(le_stat_gen_segs[0]++);
     b.seg = s;
     return b;
 }
 
-DEFINEFN void
-le_gen_seg_spill(PyObject *rec)
+DEFINEFN le_gen_seg_t *
+le_gen_seg_paused(PyObject *rec)
 {
     le_gen_record_t *r = (le_gen_record_t *)rec;
     le_frame_t *f = le_record_frame(r);
     le_gen_seg_t *s = (le_gen_seg_t *)r->gi_origin_or_finalizer;
-    PyThreadState *ts;
-    PyObject *t, *v, *tb, *result;
-    /* nor while it runs */
-    if (s == NULL || r->gi_frame_state >= FRAME_EXECUTING ||
-        s->call == le_gen_seg_running || LE_FRAME_CODE(f) == NULL ||
-        !gen_seg_code(LE_FRAME_CODE(f)))
-        return;
-    /* the run as a step starts it (psyfunc.c:gen_send), resumed to store
-       its words, as at a yield that leaves its machine frame, and end */
-    LE_STAT(le_stat_gen_segs[1]++);
-    PyErr_Fetch(&t, &v, &tb);
-    ts = PyThreadState_GET();
+    if (s == NULL || s->call == le_gen_seg_running ||
+        LE_FRAME_CODE(f) == NULL || !gen_seg_code(LE_FRAME_CODE(f)))
+        return NULL;
+    return s;
+}
+
+/* the run as a step starts it (psyfunc.c:gen_send): the body of 'r' on
+   its segment 's' resumed from C by 'resume' */
+static PyObject *
+seg_resume_c(PyThreadState *ts, le_gen_record_t *r, le_gen_seg_t *s,
+             PyObject *(*resume)(le_gen_seg_t *seg))
+{
+    le_frame_t *f = le_record_frame(r);
     r->gi_exc_state.previous_item = ts->exc_info;
     ts->exc_info = &r->gi_exc_state;
     r->gi_frame_state = FRAME_EXECUTING;
     f->previous = le_frame_current(ts);
     le_gen_frame_run(f);
     le_thread_state_enter();
-    result = le_gen_seg_spill_c(s);
+    return resume(s);
+}
+
+DEFINEFN void
+le_gen_seg_spill(PyObject *rec)
+{
+    le_gen_record_t *r = (le_gen_record_t *)rec;
+    le_gen_seg_t *s = le_gen_seg_paused(rec);
+    PyThreadState *ts;
+    PyObject *t, *v, *tb, *result;
+    if (s == NULL)
+        return;
+    /* resumed to store its words, as at a yield that leaves its machine
+       frame, and end */
+    LE_STAT(le_stat_gen_segs[1]++);
+    PyErr_Fetch(&t, &v, &tb);
+    ts = PyThreadState_GET();
+    result = seg_resume_c(ts, r, s, le_gen_seg_spill_c);
     ts->exc_info = r->gi_exc_state.previous_item;
     r->gi_exc_state.previous_item = NULL;
-    f->previous = NULL;
+    le_record_frame(r)->previous = NULL;
     if (result == NULL)
         PyErr_WriteUnraisable(Py_None);
     else
         Py_DECREF(result);
     PyErr_Restore(t, v, tb);
+}
+
+DEFINEFN PyObject *
+le_gen_seg_throw(PyObject *rec, le_gen_seg_t *s, int *ended)
+{
+    le_gen_record_t *r = (le_gen_record_t *)rec;
+    PyCodeObject *co = LE_FRAME_CODE(le_record_frame(r));
+    PyThreadState *ts = PyThreadState_GET();
+    PyObject *result;
+    LE_STAT(le_stat_gen_segs[2]++);
+    Py_INCREF(co); /* for its contexts, which its end may let go */
+    result = seg_resume_c(ts, r, s, le_gen_seg_throw_c);
+    if (result == (PyObject *)1) {
+        long *kept = le_thread_state_get()->returned;
+        le_returns_t *t = le_returns_of(co);
+        result = t->shapes[kept[0]] == NULL
+                     ? (PyObject *)kept[1]
+                     : le_return_box(t->shapes[kept[0]], kept + 2);
+    }
+    Py_DECREF(co);
+    if (s->call == le_gen_seg_finished) {
+        /* off its segment: ended, or paused on its frame */
+        result = le_gen_step_end(ts, rec, result);
+        *ended = !LE_GEN_PAUSED(r->gi_frame_state);
+        return result;
+    }
+    /* paused again, as a step's yield leaves it */
+    *ended = 0;
+    ts->exc_info = r->gi_exc_state.previous_item;
+    r->gi_exc_state.previous_item = NULL;
+    if (result == NULL) {
+        /* the value it yielded could not be made */
+        PyObject *t, *v, *tb;
+        PyErr_Fetch(&t, &v, &tb);
+        le_gen_seg_spill(rec);
+        PyErr_Restore(t, v, tb);
+    }
+    return result;
 }
 
 DEFINEFN le_gen_seg_t *
@@ -605,7 +663,8 @@ le_gen_seg_at(void *slot)
     for (size_t c = 0; c < seg_nchunks; c++)
         if (base >= seg_chunks[c] && base < seg_chunks[c] + GEN_SEG_CHUNK) {
             le_gen_seg_t *s = seg_header(base);
-            return s->in_use && (void *)s->body_slot == slot ? s : NULL;
+            return LE_GEN_SEG_HELD(s) && (void *)s->body_slot == slot ? s
+                                                                      : NULL;
         }
     return NULL;
 }
@@ -615,7 +674,7 @@ le_gen_seg_at(void *slot)
     for (size_t _c = 0; _c < seg_nchunks; _c++)                              \
         for (char *_p = seg_chunks[_c]; _p < seg_chunks[_c] + GEN_SEG_CHUNK; \
              _p += GEN_SEG_SIZE)                                             \
-            if ((s = seg_header(_p))->in_use)
+            if (LE_GEN_SEG_HELD(s = seg_header(_p)))
 
 DEFINEFN void
 le_gen_segs_paused(void (*mark)(PyCodeObject **cos, int ncos, code_t *at,

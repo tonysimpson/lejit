@@ -5854,17 +5854,10 @@ exit_function(PsycoObject *po)
                                 (long)(mode == GENEXPR_DIRECT)))
             return NULL;
         clear_pseudo_exception(po);
-        if (mode != GENEXPR_RESUMABLE) {
-            /* in its own context, which the caller's exception path
-               takes */
-            context = LE_RETURN_ERROR;
-            retsource = SOURCE_DUMMY;
-        }
-        else {
-            /* NULL to the code stepping it */
-            sk_incref(&psyco_skZero);
-            retsource = CompileTime_NewSk(&psyco_skZero);
-        }
+        /* in its own context, which the caller's exception path takes:
+           a generator's step's, its end */
+        context = LE_RETURN_ERROR;
+        retsource = SOURCE_DUMMY;
     }
 
     if (returning && !po->pr.return_tagged) {
@@ -9694,8 +9687,10 @@ yield_resumable(PsycoObject *po, int at, bool after_await)
    the value goes to the code stepping it, and the body goes on here with
    what is sent next. A frame object made for the run, or a step asking
    the body to store its words (nothing sent: segments.c:
-   le_gen_seg_spill), takes yield_resumable's way. 1 if done, 0 for
-   yield_resumable, -1 on an error. */
+   le_gen_seg_spill), takes yield_resumable's way. A step through the
+   error slot (segments.c:le_gen_seg_throw) raises the exception set at
+   the yield, as ceval's throw raises it there. 1 if done, 0 for
+   yield_resumable, -1 on an error or with the exception raised. */
 static int
 yield_on_segment(PsycoObject *po, int at)
 {
@@ -9736,7 +9731,12 @@ yield_on_segment(PsycoObject *po, int at)
        (psyfunc.c:gen_send) */
     if (!put_nth_i(po, psyco_frame_words_frame(po), FRAME_bytes,
                    -(int)LE_GEN_STATE_GAP, FRAME_EXECUTING)) {
-        vinfo_decref(sent, po);
+        if (r == 1)
+            vinfo_decref(sent, po);
+        return -1;
+    }
+    if (r == 2) {
+        PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)), NULL);
         return -1;
     }
     sent->source = add_rtref(sent->source);

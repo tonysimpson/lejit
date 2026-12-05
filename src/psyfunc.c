@@ -2677,6 +2677,8 @@ struct gen_layout {
 /* a plain generator's record's segment, or NULL (segments.h) */
 #define GEN_seg \
     FMUT(DEF_FIELD(PyGenObject, gi_origin_or_finalizer, NO_PREV_FIELD))
+/* a segment's call address */
+#define SEG_call FMUT(DEF_FIELD(le_gen_seg_t, call, NO_PREV_FIELD))
 #endif
 static struct gen_layout gen_layout, record_layout;
 #if LE_HAS_INTERPRETER_FRAME
@@ -2960,7 +2962,8 @@ gen_run_tests(PsycoObject *po, PyCodeObject *co, vinfo_t *vt, vinfo_t *vts,
    would do other than run the entry: the generator running or finished,
    or not started when the value sent may not be None, frame locals made,
    gen_run_tests, no entry compiled yet), -1 on error. 'resumed' as for
-   gen_run_tests. */
+   gen_run_tests. With 'ventry' NULL, for a body paused on its segment,
+   its state is not tested. */
 static int
 gen_step_tests(PsycoObject *po, const struct gen_layout *L, vinfo_t *vgen,
                PyCodeObject *co, le_gen_layout_t *t, vinfo_t *vts,
@@ -2969,10 +2972,13 @@ gen_step_tests(PsycoObject *po, const struct gen_layout *L, vinfo_t *vgen,
     vinfo_t *vt, *vindex, *vb;
     int r;
 #if LE_HAS_INTERPRETER_FRAME
-    if ((r = gen_field_test_i(po, vgen, L->state, FRAME_EXECUTING, Py_GE)) !=
-            0 ||
-        (sends_any && (r = gen_field_test_i(po, vgen, L->state, FRAME_CREATED,
-                                            Py_EQ)) != 0))
+    /* a body on its segment has started, and its call address says
+       whether it runs (gen_send) */
+    if (ventry != NULL &&
+        ((r = gen_field_test_i(po, vgen, L->state, FRAME_EXECUTING, Py_GE)) !=
+             0 ||
+         (sends_any && (r = gen_field_test_i(po, vgen, L->state, FRAME_CREATED,
+                                             Py_EQ)) != 0)))
         return r < 0 ? -1 : 0;
     vb = gen_frame_base(po, vgen);
 #else
@@ -4137,7 +4143,7 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     /* a step, not through C, of a plain generator, which runs on its own
        segment; the record's segment, where it runs on one */
     bool seg_step = false, on_seg = false;
-    vinfo_t *vseg;
+    vinfo_t *vseg = NULL;
 #endif
     if (!PsycoInstance_MakeReal(po))
         return NULL;
@@ -4265,7 +4271,26 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
             }
             r = 0;
         }
+        else if (r) {
+            /* its state is its call address: one that runs is stepped as
+               CPython steps it, which raises */
+            int running;
+            v = psyco_get_field(po, vseg, SEG_call);
+            running = v == NULL
+                          ? -1
+                          : gen_test(po, integer_cmp_i(
+                                             po, v, (long)le_gen_seg_running,
+                                             Py_EQ));
+            vinfo_xdecref(v, po);
+            if (running != 0) {
+                vinfo_decref(vseg, po);
+                if (running < 0)
+                    return NULL;
+                goto generic;
+            }
+        }
         vinfo_decref(vseg, po);
+        vseg = NULL;
         on_seg = r;
     }
 #endif
@@ -4481,14 +4506,11 @@ stacked:
     finfo = psyco_finfo_gen(po, co);
     finfo_last(finfo)->through_c = through_c != LE_C_NONE;
 #if LE_GEN_SEGMENTS
-    vseg = NULL;
     if (on_seg) {
         /* the segment in place of the frame */
         vseg = psyco_get_field(po, vobj, GEN_seg);
-        if (vseg == NULL || !compute_vinfo(vseg, po)) {
-            vinfo_xdecref(vseg, po);
+        if (vseg == NULL || !compute_vinfo(vseg, po))
             goto error_nov;
-        }
         sources[1] = vseg->source;
     }
     else if (starting && seg_step) {
@@ -4499,18 +4521,10 @@ stacked:
 #endif
     /* a body on a segment yields in its code's return contexts, through
        the call's slots: context 0 is an object (le_returns_of), what a
-       body's end returns too; any other is a yield's */
-    vresult = psyco_call_psyco_on_frame(
-        po, ventry, sources, 2, vf, finfo,
-#if LE_GEN_SEGMENTS
-        on_seg || (starting && seg_step) ? le_returns_of(co) : NULL,
-#else
-        NULL,
-#endif
-        &context);
-#if LE_GEN_SEGMENTS
-    vinfo_xdecref(vseg, po);
-#endif
+       body's end returns too; any other is a yield's. An error ends the
+       step in its own context. */
+    vresult = psyco_call_psyco_on_frame(po, ventry, sources, 2, vf, finfo,
+                                        le_returns_of(co), &context);
     vinfo_decref(vsent, po);
     vsent = NULL;
     vinfo_decref(vf, po);
@@ -4523,8 +4537,21 @@ stacked:
         goto error_nov;
 
     /* paused at a yield, compiled: what gen_send_ex2 does then */
-    if (context != 0)
+    if (context == LE_RETURN_ERROR)
+        r = 1;
+    else if (context != 0)
         r = 0;
+#if LE_GEN_SEGMENTS
+    else if (on_seg) {
+        /* ended: its segment is free, at the finished stub */
+        v = psyco_get_field(po, vseg, SEG_call);
+        r = v == NULL
+                ? -1
+                : gen_test(po, integer_cmp_i(po, v, (long)le_gen_seg_finished,
+                                             Py_EQ));
+        vinfo_xdecref(v, po);
+    }
+#endif
     else {
 #if LE_HAS_INTERPRETER_FRAME
         r = gen_field_test_i(po, vobj, L->state, FRAME_EXECUTING, Py_GE);
@@ -4540,6 +4567,10 @@ stacked:
         r = gen_field_test_i(po, vbase, FO_stacktop, 0, Py_EQ);
 #endif
     }
+#if LE_GEN_SEGMENTS
+    vinfo_xdecref(vseg, po);
+    vseg = NULL;
+#endif
     if (r != 0)
         vinfo_xdecref(vprevious, po);
     if (r < 0)
@@ -4675,6 +4706,9 @@ stacked:
 error:
     vinfo_xdecref(v, po);
 error_nov:
+#if LE_GEN_SEGMENTS
+    vinfo_xdecref(vseg, po);
+#endif
     vinfo_xdecref(vsent, po);
     vinfo_xdecref(vf, po);
     vinfo_xdecref(ventry, po);
