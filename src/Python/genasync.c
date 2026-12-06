@@ -7,10 +7,9 @@
    objects of CPython's names, stepping the generator by our switch where
    CPython calls gen_send and _gen_throw. No value is wrapped: after a step
    that yields, the yield's record says whether the body yielded the
-   value itself or an await in it paused (le_agen_running). CPython's
-   ag_running_async is stored here only where CPython leaves it set with
-   nothing running (ATHROW_BAD_ARGS_LEAVE_RUNNING); else publish writes it
-   from the same test after each step. */
+   value itself or an await in it paused (le_agen_running). A real one's
+   ag_running_async is what says it is running, as CPython's is, written
+   here where CPython's awaitables write it and nowhere else. */
 #include "../generators.h"
 #include "pycinternal.h"
 #include "pyruntime.h"
@@ -79,18 +78,27 @@ gen_finished(PyObject *gen)
     return w == NULL || LE_GEN_IS_FINISHED(w->call);
 }
 
-/* ag_running_async's test: the field is read only for where an athrow()
-   left it set, until publish writes it after the next step */
+#if LE_HAS_ASYNC_GEN_RUNNING_ASYNC
 static bool
 gen_running(PyObject *gen)
 {
-    le_gen_words_t *w = words_of(gen);
-#if LE_HAS_ATHROW_BAD_ARGS_LEAVE_RUNNING
-    if (((PyAsyncGenObject *)gen)->ag_running_async)
-        return true;
-#endif
-    return w != NULL && le_agen_running(w);
+    return ((PyAsyncGenObject *)gen)->ag_running_async;
 }
+
+static void
+not_running(PyObject *gen)
+{
+    ((PyAsyncGenObject *)gen)->ag_running_async = 0;
+}
+
+static void
+set_running(PyObject *gen)
+{
+    ((PyAsyncGenObject *)gen)->ag_running_async = 1;
+}
+#else
+#define not_running(gen) ((void)0)
+#endif
 
 /* CPython's gen_send: a send of 'arg' */
 static le_send_t
@@ -131,7 +139,8 @@ result_of(le_send_t r, PyObject *out)
 static bool
 value_yielded(PyObject *gen)
 {
-    return !gen_running(gen);
+    le_gen_words_t *w = words_of(gen);
+    return w == NULL || !le_agen_running(w);
 }
 
 /* CPython's async_gen_unwrap_value of the step's result */
@@ -143,8 +152,10 @@ unwrap(PyObject *gen, le_send_t r, PyObject *out)
             return out;
         _PyGen_SetStopIterationValue(out);
         Py_DECREF(out);
+        not_running(gen);
         return NULL;
     }
+    not_running(gen);
     result_of(r, out);
     if (!PyErr_Occurred())
         PyErr_SetNone(PyExc_StopAsyncIteration);
@@ -319,7 +330,13 @@ asend_send(le_agen_await_t *o, PyObject *arg)
         if (arg == NULL || arg == Py_None)
             arg = o->sendval;
         o->state = AW_ITER;
+#if LE_HAS_AGEN_AWAITABLE_CLAIMS_RUNNING
+        set_running(o->gen);
+#endif
     }
+#if LE_HAS_ASYNC_GEN_RUNNING_ASYNC && !LE_HAS_AGEN_AWAITABLE_CLAIMS_RUNNING
+    set_running(o->gen);
+#endif
     r = gen_send(o->gen, arg, &out);
     out = unwrap(o->gen, r, out);
     if (out == NULL)
@@ -378,9 +395,12 @@ athrow_send(le_agen_await_t *o, PyObject *arg)
         }
 #endif
         o->state = AW_ITER;
+#if LE_HAS_ASYNC_GEN_RUNNING_ASYNC
+        set_running(gen);
+#endif
         if (o->mode == AW_ACLOSE) {
             ((PyAsyncGenObject *)gen)->ag_closed = 1;
-            r = le_gen_throw(gen, words_of(gen), PyExc_GeneratorExit, NULL,
+            r = le_gen_throw(gen, words_of(gen), 0, PyExc_GeneratorExit, NULL,
                              NULL, &out);
             if (r == LE_SEND_NEXT && value_yielded(gen)) {
                 Py_DECREF(out);
@@ -390,14 +410,11 @@ athrow_send(le_agen_await_t *o, PyObject *arg)
         }
         else {
             PyObject *typ = o->typ, *val = o->val, *tb = o->tb;
-#if LE_HAS_ATHROW_BAD_ARGS_LEAVE_RUNNING
-            ((PyAsyncGenObject *)gen)->ag_running_async = 1;
-#endif
 #if !LE_HAS_ATHROW_ARGS_AT_CREATION
             if (!PyArg_UnpackTuple(o->args, "athrow", 1, 3, &typ, &val, &tb))
                 return NULL;
 #endif
-            r = le_gen_throw(gen, words_of(gen), typ, val, tb, &out);
+            r = le_gen_throw(gen, words_of(gen), 0, typ, val, tb, &out);
             out = unwrap(gen, r, out);
         }
         if (out == NULL)
@@ -421,13 +438,16 @@ athrow_send(le_agen_await_t *o, PyObject *arg)
     goto check_error;
 
 yield_close:
+    not_running(gen);
     o->state = AW_CLOSED;
     PyErr_SetString(PyExc_RuntimeError, ignored_msg);
     return NULL;
 
 check_error:
-    if (LE_HAS_ASYNC_GEN_RUNNING_ASYNC)
+    if (LE_HAS_ASYNC_GEN_RUNNING_ASYNC) {
+        not_running(gen);
         o->state = AW_CLOSED;
+    }
     if (PyErr_ExceptionMatches(PyExc_StopAsyncIteration) ||
         PyErr_ExceptionMatches(PyExc_GeneratorExit)) {
         o->state = AW_CLOSED;
@@ -477,6 +497,7 @@ aw_throw(PyObject *self, PyObject *const *args, Py_ssize_t nargs)
             return NULL;
         }
         o->state = AW_ITER;
+        set_running(gen);
     }
 #endif
     r = le_gen_throw_args(gen, words_of(gen), args, nargs, &out);
@@ -488,14 +509,17 @@ aw_throw(PyObject *self, PyObject *const *args, Py_ssize_t nargs)
         return out;
     }
     if (r == LE_SEND_NEXT && value_yielded(gen)) {
+        not_running(gen);
         o->state = AW_CLOSED;
         Py_DECREF(out);
         PyErr_SetString(PyExc_RuntimeError, ignored_msg);
         return NULL;
     }
     out = result_of(r, out);
-    if (out == NULL && LE_HAS_AGEN_THROW_CHECKS_RUNNING)
+    if (out == NULL && LE_HAS_AGEN_THROW_CHECKS_RUNNING) {
+        not_running(gen);
         o->state = AW_CLOSED;
+    }
     if (PyErr_ExceptionMatches(PyExc_StopAsyncIteration) ||
         PyErr_ExceptionMatches(PyExc_GeneratorExit)) {
         PyErr_Clear();

@@ -2084,17 +2084,6 @@ def agen_origin_or_finalizer(s):
     return False, 'every header: ag_origin_or_finalizer'
 
 
-def athrow_bad_args_leave_running(s):
-    """athrow()'s awaitable marks its async generator running before it
-    unpacks athrow()'s arguments at its first send, so arguments it can't
-    unpack leave the generator marked running (ag_running, and "already
-    running" from what each of its methods gives next)"""
-    path, fn = 'Objects/genobject.c', 'async_gen_athrow_send'
-    marks, where = _body_has(s, path, fn, 'ag_running_async = 1')
-    unpacks, _ = _body_has(s, path, fn, 'PyArg_UnpackTuple')
-    return marks and unpacks, where
-
-
 AWAITABLES = [
     ('GEN_CLOSE_RETURNS_VALUE', gen_close_returns_value),
     ('GEN_CLOSE_SEND_EX2', D('close() resumes the body through gen_send_ex2, so a body that returns while closing raises nothing, an async generator\'s included, where gen_send_ex made StopIteration or StopAsyncIteration of it',
@@ -2114,7 +2103,6 @@ AWAITABLES = [
                                  lambda s: _body_has(s, 'Objects/genobject.c', 'async_gen_athrow', 'PyExc_DeprecationWarning'))),
     ('ATHROW_ARGS_AT_CREATION', D('athrow() unpacks its arguments as it makes its awaitable, not at the awaitable\'s first send',
                                   lambda s: _body_has(s, 'Objects/genobject.c', 'async_gen_athrow_new', 'PyArg_UnpackTuple'))),
-    ('ATHROW_BAD_ARGS_LEAVE_RUNNING', athrow_bad_args_leave_running),
     ('AGEN_AWAITABLE_CLAIMS_RUNNING', D('what athrow() and aclose() give checks a value sent at its first send before whether its async generator is running or closed, and a send of its own after that which ends in an error closes it',
                                         lambda s: _body_has(s, 'Objects/genobject.c', 'async_gen_athrow_send', 'async_gen_try_claim_running'))),
     ('UNAWAITED_WARNING_SOURCE', D('the "coroutine ... was never awaited" warning CPython gives itself, where warnings._warn_unawaited_coroutine can\'t, names the coroutine in full and has it as its source; else its name is cut to 50 characters and there is no source',

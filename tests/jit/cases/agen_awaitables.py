@@ -7,7 +7,7 @@
 # finished one; ag_running as each step leaves it. Results are what CPython
 # shows on each version (the (type, exc, tb) forms' warnings, close()
 # throwing in on 3.13+, ...).
-import sys, warnings
+import inspect, sys, warnings
 
 
 class Pause:
@@ -282,6 +282,56 @@ def warned_by_cpython(n):
     return out
 
 
+class Ignores:
+    """an awaitable that catches GeneratorExit and yields again"""
+
+    def __init__(self, log):
+        self.log = log
+
+    def __await__(self):
+        try:
+            yield 'paused'
+        except GeneratorExit:
+            self.log.append('inner caught GeneratorExit')
+            yield 'again'
+        self.log.append('inner resumed')
+
+
+def throw_in(n):
+    # aclose() and athrow(GeneratorExit) throw GeneratorExit into what the
+    # body awaits without closing it (CPython's _gen_throw with
+    # close_on_genexit 0): an inner that catches it and yields again is
+    # left suspended, and the body goes on when it ends. A throw() that
+    # fails before it resumes the body leaves it in its await, not marked
+    # running, so that aclose() reaches it on every version.
+    out = []
+    for i in range(n):
+        async def ag():
+            try:
+                await Ignores(out)
+                yield 1
+            finally:
+                out.append('agen finally')
+
+        for how in ('aclose', 'athrow'):
+            a = ag()
+            nxt = a.__anext__()
+            out.append(step(lambda: nxt.send(None)))
+            inner = a.ag_await
+            out.append(step(lambda: nxt.throw()))
+            out.append(a.ag_running)
+            c = a.aclose() if how == 'aclose' else a.athrow(GeneratorExit)
+            out.append((how, step(lambda: c.send(None))))
+            out.append((inspect.getgeneratorstate(inner), a.ag_running))
+            out.append(step(lambda: c.send(None)))
+            out.append((inspect.getgeneratorstate(inner), a.ag_running))
+            out.append(step(lambda: c.send(None)))
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore')
+                a = nxt = c = inner = None
+    return out
+
+
 CASES = [
     ('values', [(2,)], {}),
     ('already_running', [(2,)], {}),
@@ -292,4 +342,5 @@ CASES = [
     ('athrow_bad_args', [(2,)], {}),
     ('athrow_order', [(2,)], {}),
     ('warned_by_cpython', [(2,)], {}),
+    ('throw_in', [(2,)], {}),
 ]
