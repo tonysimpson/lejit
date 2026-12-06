@@ -9,26 +9,31 @@
    general context), or a shape whose run-time words, its parts, travel
    in registers (x64/iencoding.c), so that nothing is made by returning.
 
-   Context 0 returns with a plain 'ret' to the code after the call.
-   Context k > 0 returns through slot k of the table that follows the
-   call's record (le_return_slots_t): the callee finds the record from
-   its return address, through the no-op after the call, writes slot k
-   over the return address and returns. A slot starts at a stub that
-   compiles the caller's code after the call for that context when it is
-   first used (a respawn at the call), and then holds that code, but
-   for the times a touch stub stands in for it (codemanager.h, "Touch
-   stubs"). After LE_RETURN_VERSIONS versions at a call, each slot but
-   the object's points at a conversion that makes the value real and
-   goes on in the version compiled for an object (the merged version).
+   Every return is a plain 'ret' to just after the call, with the
+   context's number in R10 (LE_SITE_ENTRY's comment). The caller's code
+   after the call is context 0's; any other goes through the call's
+   return site (le_return_site_t), a chain of compares that ends at a
+   stub, which compiles the caller's code after the call for that
+   context when it is first returned (a respawn at the call) and chains
+   one more compare to it, but for the times a touch stub stands in for
+   it (codemanager.h, "Touch stubs"). After LE_RETURN_VERSIONS versions
+   at a call, a context not seen goes on in the version compiled for an
+   object (the merged version): an object context through a compare, a
+   shape through the stub, which makes the value real each time.
 
    An error, with the exception set, returns as context LE_RETURN_ERROR,
-   which no callee numbers: its slot's version is the caller's exception
-   path, so no code tests a compiled callee's result. A generator's step
-   returns its errors in that context too, wherever it runs. A shape returned
-   as context 0 puts 1 in RAX, which only C entries read (le_return_from_c).
-   Code that runs between a callee's return and its caller's code (stubs, the
-   hand-off stub) keeps RAX, the part registers and R10, where a slot return
-   leaves the return address it replaced. */
+   which no callee numbers: its version is the caller's exception path,
+   so no code tests a compiled callee's result. A generator's step
+   returns its errors in that context too, wherever it runs, and a yield
+   returns to the stepping code as a return does. A shape returned as
+   context 0 puts 1 in RAX, which only C entries read
+   (le_return_from_c). Code that runs between a callee's return and its
+   caller's code (the stub, the hand-off stub) keeps RAX, the part
+   registers and R10.
+
+   A step resumes a yield through the yield's return slots
+   (le_return_slots_t): context k > 0 goes to slot k of the table before
+   the yield's record, which starts at a stub that compiles its code. */
 #ifndef _RETURNS_H
 #define _RETURNS_H
 
@@ -80,6 +85,72 @@ typedef struct le_return_slots_s {
 
 /* the slots of the record at 'r', just before it */
 #define LE_RETURN_SLOTS_OF(r) ((le_return_slots_t *)(r) - 1)
+
+/* The register a callee leaves its context number in, just before its
+   plain 'ret' (R10: no value travels in it, and nothing a caller keeps
+   is in it after a call). After the call the caller tests it for 0,
+   whose code follows the call, and goes for any other to the site's
+   chain of compares, which ends at its stub. */
+#define LE_SITE_ENTRY 10 /* cmp r10d, k; je version */
+/* entries in a chain: a version for each context but 0's up to
+   LE_RETURN_VERSIONS in all, the error's, and the object's once merged */
+#define LE_SITE_ENTRIES (LE_RETURN_VERSIONS + 1)
+#define LE_SITE_STUB 16 /* lea r11, [rip + site]; jmp le_return_site_glue */
+/* the stub, the entries and the jump to the stub after them */
+#define LE_SITE_CODE \
+    ((LE_SITE_STUB + LE_SITE_ENTRIES * LE_SITE_ENTRY + 5 + 7) & ~7)
+
+/* Before the record of a call to compiled code (frames.h:
+   le_call_record_t), its return site: where each context but 0 goes on,
+   and what compiles there. Its code is the stub, which gives the site to
+   le_return_site_enter through le_return_site_glue, and the chain. */
+typedef struct le_return_site_s {
+    le_returns_t *callee; /* the callee's contexts */
+    /* the piece holding the call and this record; each version is in a
+       piece begun from it, which it reaches */
+    le_piece_t *piece;
+    /* the respawn at the call that compiles a version */
+    CodeBufferObject *respawn_from;
+    int respawn_cnt;
+    int versions;                 /* compiled, context 0's included */
+    int entries;                  /* in the chain */
+    int context[LE_SITE_ENTRIES]; /* each entry's */
+    code_t *ret;                  /* the call's return address */
+    code_t *zero;                 /* context 0's code, after the test */
+    code_t *merged;               /* the merged version, once compiled */
+    le_piece_t *merged_piece;     /* and its piece */
+#if ALL_CHECKS
+    struct respawn_check_s *check;
+#endif
+    code_t code[LE_SITE_CODE];
+} le_return_site_t;
+
+/* the site of the record at 'r', just before it */
+#define LE_RETURN_SITE_OF(r) ((le_return_site_t *)(r) - 1)
+
+/* where a site's stub goes, entered with the site in R11, the context in
+   R10, the value in RAX and the part registers, and the frame base at
+   the stack pointer, where the caller pushed it last (x64/iprocessor.c) */
+EXTERNVAR code_t *le_return_site_glue;
+/* the code for context 'k' at 'site', compiled once and chained, or the
+   general context's; 'saved' the registers the glue pushed, the parts
+   last first and then RAX, which a value made an object goes in
+   (dispatcher.c) */
+EXTERNFN code_t *
+le_return_site_enter(le_return_site_t *site, long k, long *saved);
+/* a site's code (x64/iprocessor.c): its stub and an empty chain
+   written; entry 'i' written for context 'k' going to 'target', or
+   pointed at 'target'; the end of entry 'i''s jump; the stub */
+EXTERNFN void
+le_return_site_write(le_return_site_t *site);
+EXTERNFN void
+le_return_site_entry(le_return_site_t *site, int i, long k, code_t *target);
+EXTERNFN void
+le_return_site_point(le_return_site_t *site, int i, code_t *target);
+EXTERNFN code_t *
+le_return_site_jump(le_return_site_t *site, int i);
+EXTERNFN code_t *
+le_return_site_stub(le_return_site_t *site);
 
 /* the code object's contexts, made on first use */
 EXTERNFN le_returns_t *

@@ -222,6 +222,11 @@ le_touch_add(code_t *jump, code_t *target);
 EXTERNFN void
 le_touch_add_slot(le_piece_t *from, code_t **slot, code_t *stub,
                   le_piece_t *to);
+/* the same for a jump of a return site's chain, ending at 'jump', whose
+   record is 'record' */
+EXTERNFN void
+le_touch_add_jump(le_piece_t *from, void *record, code_t *jump, code_t *stub,
+                  le_piece_t *to);
 EXTERNFN bool
 le_touch_known(le_piece_t *p, void *record);
 EXTERNFN void

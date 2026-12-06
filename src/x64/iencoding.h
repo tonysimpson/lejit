@@ -2037,6 +2037,18 @@ le_patch_rel32(code_t *end, code_t *target)
         *(at) = (value);                                  \
     } while (0)
 
+/* a return's context 'k' in R10, just before its plain 'ret'
+   (returns.h) */
+#define RETURN_CONTEXT_SET(k)                   \
+    do {                                        \
+        if ((k) == 0) {                         \
+            XOR_R_R(REG_X64_R10, REG_X64_R10);  \
+        }                                       \
+        else {                                  \
+            MOV_R_IABS(REG_X64_R10, (long)(k)); \
+        }                                       \
+    } while (0)
+
 #define SIZE_OF_FAR_JUMP 5
 #define MAXIMUM_SIZE_OF_FAR_JUMP SIZE_OF_FAR_JUMP
 #define SIZE_OF_SHORT_CONDITIONAL_JUMP 2    /* Jcond rel8 */

@@ -2499,6 +2499,13 @@ le_touch_add_slot(le_piece_t *from, code_t **slot, code_t *stub,
     touch_add(from, to, slot, (code_t *)slot, stub, NULL, true);
 }
 
+DEFINEFN void
+le_touch_add_jump(le_piece_t *from, void *record, code_t *jump, code_t *stub,
+                  le_piece_t *to)
+{
+    touch_add(from, to, record, jump, stub, NULL, false);
+}
+
 DEFINEFN bool
 le_touch_known(le_piece_t *p, void *record)
 {

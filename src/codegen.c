@@ -863,7 +863,7 @@ resume_mark(PsycoObject *po, const long *reg_pos, resume_level_t *levels)
    'python', the call can run Python, and a hand-off is marked for it.
    reg_pos as record_build's. Nothing is emitted. */
 static bool
-call_record_new(PsycoObject *po, bool slots, bool resume, int lasti,
+call_record_new(PsycoObject *po, int returns, bool resume, int lasti,
                 const long *reg_pos);
 
 static void
@@ -873,7 +873,7 @@ note_call_site(PsycoObject *po, int lasti, bool python, const long *reg_pos)
         return;
     po->pr.call_noted = 1;
     /* a later call is the instruction's last */
-    if (!call_record_new(po, false, python, lasti, reg_pos) && python)
+    if (!call_record_new(po, 0, python, lasti, reg_pos) && python)
         po->pr.resume_marked = 0;
 }
 
@@ -1104,22 +1104,24 @@ record_level(PsycoObject *po, le_record_frame_t *rl, int k, int lasti,
 }
 
 /* the record of po's frame now, as a call's (psyco_call_record_new); in
-   the code with room for return slots before it if 'slots', or on the
+   the code with room before it for what 'returns' says, or on the
    heap if 'on_heap' (a compile stub's, psyco_stub_record); NULL while
    respawning. With 'levels', ceval's way on with each level if the call
    hands the frame over. A run-time value only in a register is found
    with reg_pos at the position its register is pushed at for this call
    (psyco_call_psyco); with none, stored now. */
 static le_call_record_t *
-record_build(PsycoObject *po, const resume_level_t *levels, bool slots,
+record_build(PsycoObject *po, const resume_level_t *levels, int returns,
              bool on_heap, int lasti, const long *reg_pos)
 {
     le_call_record_t *r;
     char *at;
     int k, d = po->pr.inline_depth, newest = d - po->call_in_ceval;
     int count = po->pr.co != NULL ? newest + 1 : 0;
-    size_t size = LE_RECORD_SIZE(count > 0 ? count : 1) +
-                  (slots ? sizeof(le_return_slots_t) : 0);
+    size_t before = returns == LE_RECORD_SLOTS  ? sizeof(le_return_slots_t)
+                    : returns == LE_RECORD_SITE ? sizeof(le_return_site_t)
+                                                : 0;
+    size_t size = LE_RECORD_SIZE(count > 0 ? count : 1) + before;
     static const resume_level_t none = {LE_TAKEOVER_NONE};
     if (is_respawning(po)) {
         if (count > 0)
@@ -1147,12 +1149,13 @@ record_build(PsycoObject *po, const resume_level_t *levels, bool slots,
         if (at == NULL)
             psyco_fatal_msg("no room for a call's record");
     }
-    r = (le_call_record_t *)(at + (slots ? sizeof(le_return_slots_t) : 0));
+    r = (le_call_record_t *)(at + before);
     r->co = psyco_level_code(po, 0);
     r->lasti = lasti;
     r->count = count;
     r->callee = false;
-    r->slots = slots;
+    r->slots = returns == LE_RECORD_SLOTS;
+    r->site = returns == LE_RECORD_SITE;
     r->coro = po->call_coro;
     if (count == 0)
         return r;
@@ -1185,7 +1188,7 @@ record_build(PsycoObject *po, const resume_level_t *levels, bool slots,
 /* as psyco_call_record_new; true if, with 'resume', ceval can go on with
    the machine frame's level if the call hands it over */
 static bool
-call_record_new(PsycoObject *po, bool slots, bool resume, int lasti,
+call_record_new(PsycoObject *po, int returns, bool resume, int lasti,
                 const long *reg_pos)
 {
     resume_level_t levels[LE_INLINE_DEPTH + 1];
@@ -1198,17 +1201,17 @@ call_record_new(PsycoObject *po, bool slots, bool resume, int lasti,
         resume_mark(po, reg_pos, levels);
     }
     po->call_record = NULL;
-    po->call_record =
-        record_build(po, resume ? levels : NULL, slots, false, lasti, reg_pos);
+    po->call_record = record_build(po, resume ? levels : NULL, returns, false,
+                                   lasti, reg_pos);
     return resume && levels[0].takeover != LE_TAKEOVER_NONE;
 }
 
 DEFINEFN
 void
-psyco_call_record_new(PsycoObject *po, bool slots, bool resume, int lasti,
+psyco_call_record_new(PsycoObject *po, int returns, bool resume, int lasti,
                       const long *reg_pos)
 {
-    call_record_new(po, slots, resume, lasti, reg_pos);
+    call_record_new(po, returns, resume, lasti, reg_pos);
 }
 
 DEFINEFN le_call_record_t *
@@ -1229,7 +1232,7 @@ psyco_stub_record(PsycoObject *po)
     depth += LE_STUB_XMM_AREA;
     for (i = REG_X64_XMM8; i <= REG_X64_XMM14; i++)
         reg_pos[i] = depth - (i - REG_X64_XMM8) * (long)sizeof(long);
-    return record_build(po, NULL, false, true,
+    return record_build(po, NULL, 0, true,
                         psyco_call_lasti(po->pr.co, po->pr.next_instr),
                         reg_pos);
 }

@@ -263,6 +263,7 @@ struct le_call_record_s {
     /* a compiled call's: its callee's function follows the values */
     bool callee;
     bool slots; /* it has return slots */
+    bool site;  /* it has a return site (returns.h) */
     /* a compiled call's callee is a coroutine's body started by its
        await (frames.c:psyco_coros_realise) */
     bool coro;
@@ -381,16 +382,17 @@ EXTERNVAR const reg_t le_stub_saved_regs[LE_STUB_SAVED_REGS];
    frame above that, or NULL before the compile has the frame's state: the
    compile stubs' and the respawns' calls to the compiler, and, where the
    word is the return address of the call that returned instead, a return
-   slot's call to the compiler and a return conversion's to make its
-   object (x64/iprocessor.c) */
+   slot's call to the compiler, a return conversion's to make its
+   object, and a return site's call to the compiler (x64/iprocessor.c) */
 #define LE_COMPILE_SLOT 2
 #define LE_COMPILE_BOX 3
-#define LE_COMPILE_CALLS 4
+#define LE_COMPILE_SITE 4
+#define LE_COMPILE_CALLS 5
 EXTERNVAR code_t *le_compile_returns[LE_COMPILE_CALLS];
 /* a record for the next call po writes (PsycoObject.call_record), taken
    between blocks; none while respawning, whose code is written over. With
-   'slots', the call's return slots follow it (returns.h), and it is
-   always made, in a new extent if this one has no room. The records of
+   'returns' LE_RECORD_SLOTS, the call's return slots are before it, with
+   LE_RECORD_SITE its return site (returns.h). The records of
    C entries and of the hand-off stub have no code (co NULL). With
    'resume', the call may run Python, and the record says how ceval goes
    on with each level if the call hands the frame over: after the call
@@ -399,8 +401,10 @@ EXTERNVAR code_t *le_compile_returns[LE_COMPILE_CALLS];
    and every level out from the innermost after its call of the next in;
    or none does. 'lasti' is the innermost level's place. 'reg_pos', where
    the call pushed each register (psyco_call_psyco), or NULL. */
+#define LE_RECORD_SLOTS 1
+#define LE_RECORD_SITE 2
 EXTERNFN void
-psyco_call_record_new(PsycoObject *po, bool slots, bool resume, int lasti,
+psyco_call_record_new(PsycoObject *po, int returns, bool resume, int lasti,
                       const long *reg_pos);
 /* whether the frame being compiled, at level 0, can be handed to ceval
    at a call (codegen.c) */
@@ -560,7 +564,7 @@ le_hand_off_code(PyCodeObject *co);
    are set to the frame's result and the stack pointer to go on with. */
 typedef struct {
     code_t *target; /* where to go on: in the frame, or where it returns */
-    long r10;       /* the return address it replaced */
+    long r10;       /* the context it goes on in (returns.h) */
 } le_handoff_return_t;
 EXTERNFN le_handoff_return_t
 le_handoff_returned(long *sp, long *saved, long k);

@@ -814,18 +814,9 @@ switched_left(int nwords)
     return (nwords + ((nwords & 1) ? 1 : 2)) * (long)sizeof(long);
 }
 
-/* where such a callee returns, the frame base is in the word at the
-   thread's stack's top: its place, as le_return_slots_t.landing_base
-   gives it */
-static long
-switched_landing(int nwords)
-{
-    return -switched_left(nwords);
-}
-
 /* back on the segment after that call: the segment's stack pointer as
    if the words were pushed there, for the caller to remove. Changes R11
-   only, so that a slot's return keeps its registers (returns.h). */
+   only, so that a return keeps its registers (returns.h). */
 static code_t *
 compiled_call_back(code_t *code, int nwords, long base)
 {
@@ -1106,6 +1097,18 @@ xmm_spill_args(PsycoObject *po, code_t *code, Source argsources[],
     return code;
 }
 
+/* after a call to compiled code: its return in context 0 goes on here,
+   any other to the chain of 'site' (returns.h), or, while respawning,
+   anywhere */
+static code_t *
+return_test(PsycoObject *po, code_t *code, le_return_site_t *site)
+{
+    code_t *chain = site != NULL ? site->code + LE_SITE_STUB : code;
+    TEST_R_R(REG_X64_R10, REG_X64_R10);
+    FAR_COND_JUMP_TO(chain, CC_NE);
+    return code;
+}
+
 static vinfo_t *
 return_received(PsycoObject *po, le_returns_t *t, int k);
 static int
@@ -1128,7 +1131,8 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     int stack_correction;
     long reg_pos[REG_TOTAL];
     vinfo_t *vresult;
-    le_return_slots_t *slots;
+    le_return_site_t *site;
+    code_t *ret, *zero;
     int context = 0;
     bool switched;
     long switch_base;
@@ -1158,12 +1162,11 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     }
     END_CODE
     po->call_callee = vfunc;
-    psyco_call_record_new(po, true, true,
+    psyco_call_record_new(po, LE_RECORD_SITE, true,
                           psyco_call_lasti(po->pr.co, po->pr.next_instr),
                           reg_pos);
     po->call_callee = NULL;
-    slots =
-        po->call_record != NULL ? LE_RETURN_SLOTS_OF(po->call_record) : NULL;
+    site = po->call_record != NULL ? LE_RETURN_SITE_OF(po->call_record) : NULL;
     BEGIN_CODE
 
     /* add 16 byte aligned stack: the arguments and the frame base are
@@ -1217,18 +1220,19 @@ call:
     CALL_I_HERE(codebuf->codestart);
     /* the callee returns with a plain ret: its arguments and the frame
        base are still pushed, and go below */
+    ret = po->call_end;
+    code = return_test(po, code, site);
+    zero = code;
     END_CODE
 
-    /* The callee returns here with a plain ret in context 0; a slot's
-       version, compiled by a respawn from here, starts here too, with
-       the context in respawn_value (returns.h) */
+    /* Context 0's code; a version for another, compiled by a respawn from
+       here, starts here too, with the context in respawn_value
+       (returns.h) */
     if (detect_respawn(po))
         context = (int)po->respawn_value;
     else if (!is_respawning(po)) {
-        extra_assert(slots != NULL);
-        psyco_return_slots_init(
-            po, slots, returns,
-            switched ? switched_landing(argcount + 1) : FRAME_BASE_OFFSET());
+        extra_assert(site != NULL);
+        psyco_return_site_init(po, site, returns, ret, zero);
     }
     BEGIN_CODE
     if (switched)
@@ -1250,7 +1254,7 @@ call:
     END_CODE
 
     if (context == LE_RETURN_ERROR) {
-        /* the exception path, the version for an error's slot */
+        /* the exception path, the error's version */
         if (psyco_c_level_leave(po, through_c))
             PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)),
                                NULL);
@@ -1310,7 +1314,7 @@ psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent)
     END_CODE
     /* the call address is a return address: the yield's record follows
        it, with the slots the other ways to resume go through */
-    psyco_call_record_new(po, true, false,
+    psyco_call_record_new(po, LE_RECORD_SLOTS, false,
                           psyco_call_lasti(po->pr.co, po->pr.next_instr),
                           reg_pos);
     slots =
@@ -1336,15 +1340,7 @@ psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent)
     MOV_O_R(REG_X64_R10, offsetof(le_gen_seg_t, sp), REG_X64_RSP);
     MOV_FS_I32(le_seg_c_sp_at, 0);
     MOV_R_O(REG_X64_RSP, REG_X64_R10, offsetof(le_gen_seg_t, consumer_sp));
-    if (k > 0) {
-        MOV_R_A(REG_X64_R10, REG_X64_RSP);
-        MOVSX_QR_DO(REG_X64_R11, REG_X64_R10, 3);
-        ADD_R_R(REG_X64_R11, REG_X64_R10);
-        MOV_R_O(REG_X64_R11, REG_X64_R11,
-                CALL_RECORD_NOP_SIZE - (long)sizeof(le_return_slots_t) +
-                    (k - 1) * (long)sizeof(code_t *));
-        MOV_A_R(REG_X64_RSP, REG_X64_R11);
-    }
+    RETURN_CONTEXT_SET(k);
     RET(); /* the stepping code removes its arguments */
     *(int32_t *)(lea_end - 4) = (int32_t)(code - lea_end);
     /* resumed by a call here, with the segment in R11: the body's stack
@@ -1402,7 +1398,8 @@ call_on_frame(PsycoObject *po, vinfo_t *ventry, Source argsources[],
     long reg_pos[REG_TOTAL];
     bool switched;
     long switch_base;
-    le_return_slots_t *slots;
+    le_return_site_t *site;
+    code_t *ret, *zero;
     Source sentry = ventry != NULL ? ventry->source : SOURCE_DUMMY;
     extra_assert(
         (ventry == NULL || is_runtime(sentry) || is_compiletime(sentry)) &&
@@ -1426,12 +1423,12 @@ call_on_frame(PsycoObject *po, vinfo_t *ventry, Source argsources[],
         }
     }
     END_CODE
-    psyco_call_record_new(po, returns != NULL, false,
+    psyco_call_record_new(po, returns != NULL ? LE_RECORD_SITE : 0, false,
                           psyco_call_lasti(po->pr.co, po->pr.next_instr),
                           reg_pos);
-    slots = returns != NULL && po->call_record != NULL
-                ? LE_RETURN_SLOTS_OF(po->call_record)
-                : NULL;
+    site = returns != NULL && po->call_record != NULL
+               ? LE_RETURN_SITE_OF(po->call_record)
+               : NULL;
     *context = 0;
     BEGIN_CODE
     /* aligned as psyco_call_psyco's */
@@ -1505,16 +1502,18 @@ call:
         CALL_R_HERE(REG_X64_RAX);
     }
     /* the arguments stay pushed until the callee has returned */
+    ret = po->call_end;
+    if (returns != NULL)
+        code = return_test(po, code, site);
+    zero = code;
     END_CODE
     /* as after psyco_call_psyco's call, where a context is returned */
     if (returns != NULL) {
         if (detect_respawn(po))
             *context = (int)po->respawn_value;
         else if (!is_respawning(po)) {
-            extra_assert(slots != NULL);
-            psyco_return_slots_init(po, slots, returns,
-                                    switched ? switched_landing(argcount + 1)
-                                             : FRAME_BASE_OFFSET());
+            extra_assert(site != NULL);
+            psyco_return_site_init(po, site, returns, ret, zero);
         }
     }
     BEGIN_CODE

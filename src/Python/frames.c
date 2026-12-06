@@ -347,7 +347,8 @@ static code_t *
 returned_call(char **slot)
 {
     return (code_t *)slot[0] == le_compile_returns[LE_COMPILE_SLOT] ||
-                   (code_t *)slot[0] == le_compile_returns[LE_COMPILE_BOX]
+                   (code_t *)slot[0] == le_compile_returns[LE_COMPILE_BOX] ||
+                   (code_t *)slot[0] == le_compile_returns[LE_COMPILE_SITE]
                ? (code_t *)slot[2]
                : NULL;
 }
@@ -6954,17 +6955,12 @@ handoff_owned(le_call_record_t *r, char *base, frame_values_t *fv)
     return ok;
 }
 
-/* the frame base above the stack pointer where the callee returns:
-   how that call's record says it lands, or above the return address of a
-   C call; NULL where it lands on another stack */
+/* the stack pointer the callee returns with, above the return address:
+   its caller removes its arguments */
 static long *
-handoff_landing(char **slot, le_call_record_t *r, char *base)
+handoff_landing(char **slot)
 {
-    long at;
-    if (!r->slots)
-        return (long *)(slot + 1);
-    at = LE_RETURN_SLOTS_OF(r)->landing_base;
-    return at >= 0 ? (long *)(base - at) : NULL;
+    return (long *)(slot + 1);
 }
 
 /* the frame the walk 'w' gives, its machine frame's own level, waits in
@@ -6984,7 +6980,7 @@ handoff_add(const le_walk_t *w)
     if (compile_call(w->slot) || r->count == 0 || *at == le_handoff_stub ||
         (run != NULL && run->resumed) ||
         (hidden_frames != NULL && is_hidden(w->base)) ||
-        (sp = handoff_landing(w->slot, r, w->base)) == NULL)
+        (sp = handoff_landing(w->slot)) == NULL)
         return;
     /* the levels out from the innermost wait in calls, and take over
        after them, if it can */
@@ -7260,9 +7256,13 @@ le_handoff_returned(long *sp, long *saved, long k)
     rec = h.rec;
     base = h.v.base;
     d = rec->count - 1;
+    /* a C function leaves no context */
+    if (!rec->site)
+        k = 0;
+    /* back in the frame, compiled: the return as it came */
     saved[LE_RETURN_PARTS + 1] = (long)sp;
-    r.r10 = (long)h.ret;
-    r.target = k == 0 ? h.ret : LE_RETURN_SLOTS_OF(rec)->slot[k - 1];
+    r.r10 = k;
+    r.target = h.ret;
     /* an error, a compiled callee's in its error context, a C
        function's as 0 (or -1 from the eval breaker's handler), is
        raised in the innermost frame by ceval, as CPython's call raises
@@ -7318,8 +7318,9 @@ le_handoff_returned(long *sp, long *saved, long k)
     if (lv[d].nstack > rec->frame[0].stacktop) {
         /* a compiled callee's return is in its context k, which may be a
            shape: a call from C has no slots, and returns an object */
-        le_returns_t *callee =
-            !rec->slots ? NULL : LE_RETURN_SLOTS_OF(rec)->callee;
+        le_returns_t *callee = rec->site    ? LE_RETURN_SITE_OF(rec)->callee
+                               : rec->slots ? LE_RETURN_SLOTS_OF(rec)->callee
+                                            : NULL;
         if (callee == NULL || k >= callee->count || callee->shapes[k] == NULL)
             result = (PyObject *)*rax;
         else {
@@ -7459,13 +7460,9 @@ returned:
     /* the frame returns as its own return would, its caller left to
        remove its arguments: an object in its code's object context, an
        error in the error context */
-    r.r10 = *(long *)base;
-    r.target = (code_t *)r.r10;
-    k = result == NULL ? LE_RETURN_ERROR
-                       : le_returns_object(le_returns_of(lv[0].co));
-    if (k > 0)
-        r.target =
-            LE_RETURN_SLOTS_OF(psyco_call_record_at(r.target))->slot[k - 1];
+    r.target = *(code_t **)base;
+    r.r10 = result == NULL ? LE_RETURN_ERROR
+                           : le_returns_object(le_returns_of(lv[0].co));
     saved[LE_RETURN_PARTS + 1] = (long)(base + sizeof(long));
     return r;
 }
