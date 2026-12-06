@@ -27,10 +27,6 @@ BANNED = {
     'sys.monitoring with a frame-evaluation hook installed '
     '(_testinternalcapi.set_eval_frame_record fails it the same way)':
         'test_monitoring',
-    "a collection inside a compile runs a finaliser, which can let another "
-    "thread compile or walk a frame a respawn hasn't recorded yet; the "
-    "compile's state is global, and a checked build stops":
-        'test_asyncio test_sqlite3',
 }
 
 # reason: tests skipped in both runs, by id as the report prints it (fnmatch
