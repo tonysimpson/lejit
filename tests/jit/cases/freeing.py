@@ -332,8 +332,8 @@ def f(a, b):
 def call_notes_reused():
     # a call that may run Python notes the frame's locals for f_locals
     # (codegen.c:psyco_note_call_site); the note's index must come back
-    # when the code dies, or code made and dropped in a loop (a reload)
-    # grows a table for good
+    # when the mark frees the dead code, or code made and dropped in a loop
+    # (a reload) grows a table for good
     import sys
     lejit = sys.modules.get('lejit')
 
@@ -342,6 +342,8 @@ def call_notes_reused():
         _exec(NOTES, ns)
         r = list(map(ns['f'], ([3, 1],), ((2, -5),)))
         ns.clear()
+        if lejit:
+            lejit._core._collect()
         return r
     for _ in range(20):
         one()
@@ -568,7 +570,9 @@ CASES = [
     ('call_notes_reused', [()], {'compiles_each_call': FRESH, 'checked': 'reads lejit._core._stats'}),
     ('made_functions_free', [()], {'compiles_each_call': FRESH, 'checked': 'reads lejit._core._stats'}),
     ('started_generators_free', [()], dict(
-        {'compiles_each_call': FRESH, 'checked': 'reads lejit._core._stats'},
+        {'compiles_each_call': FRESH, 'checked': 'reads lejit._core._stats',
+         'warmup': (60, 'dead code waits for the mark code growth asks for: '
+                    'the tables its code uses grow until the first few')},
         **({'skip': "under small extents the case's own loop compile pauses"
                     ' at an extent limit and keeps one more saved compiler'
                     ' state alive, whose vinfos fall inside the counted'

@@ -429,10 +429,9 @@ le_twin_arm(le_compact_t *c, size_t size)
     le_arena_t *a = arena_at(c);
     if (!le_twins_on || a->twins == NULL || size == 0)
         return false;
-    extra_assert(size <= a->cls->tsize);
+    psyco_assert(size <= a->cls->tsize);
     if (handover.size != SIZE_MAX) {
-        if (handover_nouter == HANDOVER_OUTER_MAX)
-            return false;
+        psyco_assert(handover_nouter < HANDOVER_OUTER_MAX);
         handover_outer[handover_nouter++] = handover;
     }
     handover.arena = a;
@@ -637,19 +636,21 @@ le_place_block(uintptr_t p)
 
 /* The twin's size is what tp_alloc or _PyObject_GC_New asks for the
    object (compact.c:layout_class); no Python runs between the arming and
-   that allocation, the first of the size (a collection comes after it). */
+   that allocation, the first of the size in the main interpreter (a
+   collection comes after it). Another interpreter, with a GIL of its own,
+   may ask for that size meanwhile: it never takes the twin. */
 static void *
 arenas_malloc(void *ctx, size_t size)
 {
     void *p;
-    if (size == handover.size && !handover.taken) {
+    bool main = in_main_interp();
+    if (main && size == handover.size && !handover.taken) {
         le_arena_t *a = handover.arena;
         handover.taken = true;
         twin_held(a, handover.index, LIVE);
         return a->twins + handover.index * a->cls->tsize;
     }
-    if (size <= SMALL_MAX && in_main_interp() &&
-        (p = small_malloc(size)) != NULL)
+    if (main && size <= SMALL_MAX && (p = small_malloc(size)) != NULL)
         return p;
     return under.malloc(under.ctx, size);
 }

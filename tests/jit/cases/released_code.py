@@ -306,6 +306,35 @@ def unused_return_context_freed():
     return out
 
 
+PAUSE_SRC = """
+def step(xs):
+    t = 0
+    for x in xs:
+        if x >= 0:
+            t += x
+        else:
+            t -= x * 1000
+    return t
+"""
+
+
+def unused_paused_branch_freed():
+    # the branch a jump reaches through a coding pause, compiled when first
+    # taken, is freed as a respawn's is once unused; taken again, the
+    # pause compiles it afresh
+    ns = {}
+    exec(PAUSE_SRC, ns)
+    xs = list(range(30))
+    out = list(map(ns['step'], [[-3] + xs]))
+    before = freed_unused()
+    for _ in range(7):
+        out += list(map(ns['step'], [xs]))
+        growth_mark()
+    out.append(before is None or freed_unused() > before)
+    out += list(map(ns['step'], [[-3] + xs]))
+    return out
+
+
 def nothing_freed_between_marks():
     # marks with nothing run between them free nothing: the code didn't
     # run, so its unused branches tell nothing
@@ -337,6 +366,67 @@ def full_collections_free_nothing_unused():
     return out
 
 
+def marks_run():
+    lejit = sys.modules.get('lejit')
+    if lejit is None or not hasattr(lejit._core, '_stats'):
+        return None
+    return lejit._core._stats()['marks'][0]
+
+
+DIES_SRC = """
+def dies(n):
+    t = 0
+    for i in range(n):
+        t += i
+    return t
+"""
+
+
+def dead_code_freed_by_the_mark():
+    # the mark is the one way code is freed: a code object that dies
+    # leaves its code to the next one
+    ns = {}
+    exec(DIES_SRC, ns)
+    out = list(map(ns['dies'], [20]))
+    before, marks = pieces_freed(), marks_run()
+    ns.clear()
+    out.append(before is None or marks_run() != marks or
+               pieces_freed() == before)
+    growth_mark()
+    out.append(before is None or pieces_freed() > before)
+    return out
+
+
+def _grow_source(functions, lines):
+    src = ''
+    for f in range(functions):
+        src += 'def g%d(t):\n' % f
+        src += ''.join('    t = t * 3 + %d if t < %d else t - %d\n'
+                       % (i, 1000 + i, i) for i in range(lines))
+        src += '    return t\n'
+    src += 'def grows(n, stats):\n'
+    src += '    m = stats()["marks"][0] if stats else 0\n'
+    src += '    t = 0\n'
+    src += '    for k in range(n):\n'
+    src += ''.join('        t = g%d(t)\n' % f for f in range(functions))
+    src += '    return t, stats is None or stats()["marks"][0] > m\n'
+    return src
+
+
+_grown = {}
+
+
+def growth_marks_in_a_long_loop():
+    # a loop that keeps compiling, through stubs, the callees it calls
+    # directly, and enters no frame: the mark code growth asks for runs in
+    # it (over 8 MB of code, compiled by the first call only)
+    lejit = sys.modules.get('lejit')
+    stats = getattr(lejit._core, '_stats', None) if lejit else None
+    if not _grown:
+        exec(_grow_source(36, 2000), _grown)
+    return list(map(_grown['grows'], [2], [stats]))
+
+
 FRESH = 'compiles fresh code objects on every call'
 CASES = [
     ('called_again_after_release', [()],
@@ -357,8 +447,14 @@ CASES = [
      {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
     ('unused_return_context_freed', [()],
      {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
+    ('unused_paused_branch_freed', [()],
+     {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
     ('nothing_freed_between_marks', [()],
      {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
     ('full_collections_free_nothing_unused', [()],
      {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
+    ('dead_code_freed_by_the_mark', [()],
+     {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
+    ('growth_marks_in_a_long_loop', [()],
+     {'interpreted': 'calls exec'}),
 ]

@@ -1344,6 +1344,13 @@ def signals_pending(s):
     return _field(s, '_ceval_runtime_state', 'signals_pending')
 
 
+def pending_finishing(s):
+    """the runtime refuses new pending calls, printing an error, once
+    finalisation has run the last ones, before Py_IsFinalizing is true
+    (struct _pending_calls has finishing)"""
+    return _field(s, '_pending_calls', 'finishing', missing=False)
+
+
 def eval_frame_handle_pending(s):
     """eval_breaker is in the interpreter's ceval state, and ceval handles
     it in the static eval_frame_handle_pending"""
@@ -1913,6 +1920,7 @@ STATE = [
     ('GENERATOR_RETURN_KIND', generator_return_kind),
     ('LAST_PROFILED_FRAME', last_profiled_frame),
     ('SIGNALS_PENDING', signals_pending),
+    ('PENDING_FINISHING', pending_finishing),
     ('EVAL_FRAME_HANDLE_PENDING', eval_frame_handle_pending),
     ('INTERP_RECURSION_LIMIT', interp_recursion_limit),
     ('RECURSION_REMAINING', recursion_remaining),

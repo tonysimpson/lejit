@@ -1332,20 +1332,14 @@ call_checked(PsycoObject *po, vinfo_t *vts)
 
 /* Whether a compiled call of code 'co', or an inlined frame of it, must
    be the real call instead (call_checked, then direct_call_refused where
-   it says to): 1 or 0, -1 with an exception set in 'po'. A callee's own
-   sys.monitoring tools are the callee's, not a setting, and are tested
-   at every call (le_code_tools_on). */
+   it says to): 1 or 0, -1 with an exception set in 'po'. */
 static int
 call_refused(PsycoObject *po, vinfo_t *vts, PyCodeObject *co)
 {
     int checked = call_checked(po, vts);
     if (checked != 0)
         return checked < 0 ? -1 : direct_call_refused(po, vts, co);
-#if LE_HAS_MONITORING
-    return le_code_tools_on(po, co);
-#else
     return 0;
-#endif
 }
 
 DEFINEFN
@@ -2140,15 +2134,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         else if (checked)
             refused = direct_call_refused(po, vts, co);
         else
-#if LE_HAS_MONITORING
-        {
-            int on = le_code_tools_on(po, co);
-            refused = on != 0;
-            entered = on >= 0;
-        }
-#else
             refused = false;
-#endif
         /* ceval tests eval_breaker as the callee's frame starts, and a
            direct call skips that test: with an event flagged that can't
            raise (a GC run, a GIL drop) it is handled here, holding this
@@ -2930,10 +2916,10 @@ gen_breaker_test(PsycoObject *po, vinfo_t *vts, bool starting)
    those the entries of the table 'vt' were compiled for: 'vg' and 'vb',
    or where those are NULL the fields of 'vgen' laid out as 'L'; as
    gen_test. Where 'resumed' (resumed_with_tests), of the first three only
-   the sys.monitoring tools of 'co' itself are tested, and only where 'co'
-   isn't the code being compiled. A record already made ('vgen' laid out
-   as a record) has its globals and builtins untested: vgen_start made it
-   only for the table's, which the table keeps
+   a call's threshold is compared, which a code given events of its own
+   trips, and only where 'co' isn't the code being compiled. A record already
+   made ('vgen' laid out as a record) has its globals and builtins untested:
+   vgen_start made it only for the table's, which the table keeps
    (eval_hook.c:le_gen_layout_clear), and a frame's never change.
    'starting' as for gen_breaker_test. */
 static int
@@ -2944,10 +2930,8 @@ gen_run_tests(PsycoObject *po, PyCodeObject *co, vinfo_t *vt, vinfo_t *vts,
     vinfo_t *tg, *tb;
     int r;
     if (resumed) {
-#if LE_HAS_MONITORING
-        if (co != po->pr.co && (r = le_code_tools_on(po, co)) != 0)
+        if (co != po->pr.co && (r = call_refused(po, vts, co)) != 0)
             return r;
-#endif
     }
     else {
         if ((r = call_refused(po, vts, co)) != 0)
@@ -3525,10 +3509,6 @@ coro_make(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co, vinfo_t *args,
     r = call_checked(po, vts);
     if (r > 0)
         r = direct_call_refused(po, vts, co) ? 1 : coro_watched(po, vts);
-#if LE_HAS_MONITORING
-    else if (r == 0)
-        r = le_code_tools_on(po, co);
-#endif
 #if LE_HAS_INTERPRETER_FRAME
     /* a level that could pass the limit is the real call */
     if (r == 0 && !untested) {
@@ -4310,19 +4290,12 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     }
     else if (on_seg) {
         /* a resume is a call, with a call's one test: the threshold,
-           which a changed setting trips too, and the callee's own
-           sys.monitoring tools, which every compiled call still tests;
-           where a held record's step is made with its holder's resume, the
-           tools only */
+           which a changed setting trips too; none where a held record of
+           the same code is stepped with its holder's resume */
         if (PsycoVgen_Check(vgen))
             vobj = PsycoGen_Record(vgen);
-        if (held && resumed_with_tests(po)) {
-#if LE_HAS_MONITORING
-            r = co != po->pr.co ? le_code_tools_on(po, co) : 0;
-#else
+        if (held && resumed_with_tests(po) && co == po->pr.co)
             r = 0;
-#endif
-        }
         else
             r = call_refused(po, vts, co);
         r = r < 0 ? -1 : r == 0;
@@ -6044,10 +6017,6 @@ psyco_coro_start(PsycoObject *po, vinfo_t *v)
         if (!on)
             on = coro_watched(po, vts);
     }
-#if LE_HAS_MONITORING
-    else if (on == 0)
-        on = le_code_tools_on(po, pending_code(v));
-#endif
     vinfo_decref(vts, po);
     if (on != 0)
         return on < 0 ? -1 : 0;

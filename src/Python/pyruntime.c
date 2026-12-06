@@ -1706,3 +1706,13 @@ le_instance_alloc_size(PyTypeObject *tp, size_t *presize)
 #endif
     return *presize + size;
 }
+
+int
+le_pending_call_add(int (*func)(void *), void *arg)
+{
+#if LE_HAS_PENDING_FINISHING
+    if (_PyRuntime.ceval.pending.finishing)
+        return -1;
+#endif
+    return Py_AddPendingCall(func, arg);
+}
