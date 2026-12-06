@@ -6512,8 +6512,8 @@ resume_if_tracing(PsycoObject *po, int next_instr, int *unwound)
 
 /* A yield from a generator's body on its tiny stack (generators.h): the
    value on top returned to the resumer, the resumer owning it, and, when
-   a resume calls the code after it, what was sent in its place; -1 with
-   the exception thrown in raised */
+   a resume calls the code after it, what was sent in its place, or the
+   exception thrown in, raised at the next instruction; -1 on an error */
 static int
 yield_body(PsycoObject *po)
 {
@@ -6524,8 +6524,10 @@ yield_body(PsycoObject *po)
         return -1;
     POP_DECREF();
     if (r == 2) {
-        PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)), NULL);
-        return -1;
+        /* raised where it resumes, as ceval's throw raises it: a word
+           there for the value, which the unwinding drops */
+        po->pr.thrown = 1;
+        sent = psyco_vi_None();
     }
     PUSH(sent);
     return 0;
@@ -11691,9 +11693,11 @@ psyco_pycompiler_mainloop(PsycoObject *po)
 
         /* At this point, we got a real pseudo-exception. */
 
-        if (thrown_in)
+        /* a body's frame is its own, whose entry is made as any other */
+        if (thrown_in && psyco_generator_mode(po) != GENEXPR_BODY)
             thrown_traceback(po, po->pr.next_instr);
-        else if (PycException_IsPython(po) && !reraised && !unwound) {
+        else if (PycException_IsPython(po) &&
+                 (thrown_in || (!reraised && !unwound))) {
             /* log traceback info for real Python exceptions */
             PsycoTraceBack_Here(po, po->pr.next_instr);
         }
