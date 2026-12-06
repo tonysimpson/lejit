@@ -540,6 +540,10 @@ EXTERNFN bool
 PsycoInstance_AfterCall(PsycoObject *po, vinfo_array_t *args);
 EXTERNFN int
 le_instance_fill(PyObject *obj, Py_ssize_t s, PyObject *value);
+/* whether le_instance_fill puts an instance of tp's attributes into a
+   dict, which CPython makes at the first, rather than into its values */
+EXTERNFN bool
+le_instance_fills_dict(PyTypeObject *tp);
 /* At a return of v: every virtual instance in v made compact, as a
    call's arguments are (PsycoInstance_MakeCompact), so that a compiled
    caller is given the blocks; 1, 0 or -1 likewise. */

@@ -5942,6 +5942,17 @@ instance_fill_dict(PyObject *obj, Py_ssize_t s, PyObject *value)
     return r;
 }
 
+DEFINEFN bool
+le_instance_fills_dict(PyTypeObject *tp)
+{
+#if LE_MANAGED_VALUES
+    return !has_managed_values(tp);
+#else
+    (void)tp;
+    return true;
+#endif
+}
+
 DEFINEFN int
 le_instance_fill(PyObject *obj, Py_ssize_t s, PyObject *value)
 {
