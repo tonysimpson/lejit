@@ -87,7 +87,12 @@ le_gen_state(code_t *call);
    is one), a free variable's cell from the function's closure, or
    nothing. The body's entry finds each in its word below the frame
    base (LE_GEN_LOCAL), owned. */
-enum { LE_GEN_SLOT_NONE, LE_GEN_SLOT_PARAM, LE_GEN_SLOT_CELL, LE_GEN_SLOT_FREE };
+enum {
+    LE_GEN_SLOT_NONE,
+    LE_GEN_SLOT_PARAM,
+    LE_GEN_SLOT_CELL,
+    LE_GEN_SLOT_FREE
+};
 static inline int
 le_gen_body_slot(PyCodeObject *co, int i)
 {

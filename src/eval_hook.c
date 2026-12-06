@@ -280,7 +280,8 @@ le_gen_body_compile(PyCodeObject *co, le_code_extra_t *x, PyObject *globals,
     CodeBufferObject *volatile codebuf = NULL;
     co_report_t *mergepoints = x->merge_points;
     le_compile_guard_t g;
-    if (mergepoints == NULL && (mergepoints = psyco_analyse_code(co, x)) == NULL) {
+    if (mergepoints == NULL &&
+        (mergepoints = psyco_analyse_code(co, x)) == NULL) {
         Py_INCREF(Py_None);
         return Py_None;
     }

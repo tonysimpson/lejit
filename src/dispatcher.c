@@ -1746,7 +1746,8 @@ stub_fit(code_t *result)
     return result;
 }
 
-static code_t *stub_enter(void *record, long value);
+static code_t *
+stub_enter(void *record, long value);
 
 DEFINEFN code_t *
 psyco_stub_enter(void *record, long value)
@@ -1988,7 +1989,8 @@ piece_buf_index(le_piece_t *o, CodeBufferObject *b)
     return -1;
 }
 
-static code_t *respawn_enter(code_t *record);
+static code_t *
+respawn_enter(code_t *record);
 
 DEFINEFN code_t *
 psyco_respawn_enter(code_t *record)
@@ -2264,7 +2266,8 @@ site_version(le_return_site_t *site, int i, long k)
     return r;
 }
 
-static code_t *site_enter(le_return_site_t *site, long k, long *saved);
+static code_t *
+site_enter(le_return_site_t *site, long k, long *saved);
 
 /* as stub_fit, the return-site glue's words from current_frame being the
    frame base, the return address, the saved XMM registers, the C stack

@@ -214,7 +214,8 @@ le_gen_body_stack_free(char *frame_base)
    call, each a real object or a block's tagged word */
 #define BLOCK_FUNC(c) ((PyFunctionObject *)(c)->slots[2])
 #define BLOCK_PARAMS(c) (&(c)->slots[3])
-#define BLOCK_OF(w) ((le_compact_t *)((char *)(w) - offsetof(le_compact_t, slots)))
+#define BLOCK_OF(w) \
+    ((le_compact_t *)((char *)(w) - offsetof(le_compact_t, slots)))
 
 /* a word a block holds let go: a real object's reference, or a block's
    count */
@@ -274,8 +275,8 @@ params_of(PyCodeObject *co)
 DEFINEFN le_layout_t *
 le_gen_layout(PyCodeObject *co)
 {
-    return le_layout_words(kind_types[le_gen_kind_of(co)],
-                           3 + params_of(co), &block_ops);
+    return le_layout_words(kind_types[le_gen_kind_of(co)], 3 + params_of(co),
+                           &block_ops);
 }
 
 /* whether the body of 'co' runs compiled on its tiny stack, for the
@@ -324,7 +325,8 @@ le_gen_create(PyFunctionObject *func, PyObject *const *args, Py_ssize_t nargs)
         return NULL;
     }
     psyco_assert(nargs == params_of(co));
-    if ((layout = le_gen_layout(co)) == NULL || (c = LeBlock_New(layout)) == NULL)
+    if ((layout = le_gen_layout(co)) == NULL ||
+        (c = LeBlock_New(layout)) == NULL)
         return NULL;
     c->meta = 0;
     w = LE_GEN_BLOCK_WORDS(c);
@@ -362,8 +364,8 @@ code_of(le_gen_words_t *w)
 #if LE_HAS_GEN_CODE_FIELD || !LE_HAS_INTERPRETER_FRAME
     return (PyCodeObject *)((PyGenObject *)g)->gi_code;
 #else
-    return LE_FRAME_CODE((le_frame_t *)((char *)g +
-                                        offsetof(PyGenObject, gi_iframe)));
+    return LE_FRAME_CODE(
+        (le_frame_t *)((char *)g + offsetof(PyGenObject, gi_iframe)));
 #endif
 }
 
@@ -575,7 +577,8 @@ step_c(le_gen_words_t *w, PyObject *sent, long k, PyObject **out)
     PyThreadState *ts = PyThreadState_GET();
     PyObject *r;
     le_thread_state_enter();
-    r = le_gen_step_glue(w, sent, k, psyco_complete_frame(le_frame_current(ts)),
+    r = le_gen_step_glue(w, sent, k,
+                         psyco_complete_frame(le_frame_current(ts)),
                          LE_GEN_RUNNING_STUB(kind_of(w)));
     if (r == (PyObject *)1)
         r = le_return_from_c(code_of(w), r);
@@ -660,8 +663,8 @@ le_gen_stack_fit(char **base_word, char **rsp_word, char **body_word)
         return;
     w = top->owner;
     old = (char *)(top + 1);
-    need = le_code_extra(code_of(w))->body_stack -
-           (long)sizeof(le_gen_top_t) + LE_GEN_STACK_UNCOUNTED;
+    need = le_code_extra(code_of(w))->body_stack - (long)sizeof(le_gen_top_t) +
+           LE_GEN_STACK_UNCOUNTED;
     if ((long)POOL_HEAD + need <= (long)top->size)
         return;
     stack = le_gen_stack_new(need);
