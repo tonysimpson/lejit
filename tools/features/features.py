@@ -2124,10 +2124,18 @@ AWAITABLES = [
 ]
 
 # the opcodes that some CPython lacks
+# what a real generator's steps leave to the code that runs them
+REAL_GENERATORS = [
+    ('GEN_SEND_RESTORES_EXC_INFO', D('the code that steps a generator unlinks its exception state from the thread\'s itself when the frame returns (gen_send_ex2, or gen_send_ex before it), so a step made in the eval hook must leave it linked',
+                                     lambda s: _first_body_has(s, [('Objects/genobject.c', 'gen_send_ex2'), ('Objects/genobject.c', 'gen_send_ex')], 'tstate->exc_info = gen->gi_exc_state.previous_item;'))),
+    ('GEN_SEND_CONVERTS_STOPITERATION', D('the code that steps a generator turns the StopIteration its body raised into RuntimeError (gen_send_ex2, or gen_send_ex before it), not the body\'s own handler',
+                                          lambda s: _first_body_has(s, [('Objects/genobject.c', 'gen_send_ex2'), ('Objects/genobject.c', 'gen_send_ex')], '"generator raised StopIteration"'))),
+]
+
 OPCODE_FEATURES = [('OPCODE_' + op, _opcode(op)) for op in OPCODES + CASE_OPCODES]
 
 FEATURES = (C_API + BYTECODE + FRAMES + TYPES + STATE + ABSTRACT + OBJECTS
-            + CEVAL + AWAITABLES + OPCODE_FEATURES)
+            + CEVAL + REAL_GENERATORS + AWAITABLES + OPCODE_FEATURES)
 
 
 def describe(detector):

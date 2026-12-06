@@ -57,6 +57,7 @@
  * compiled code had at the call, which PyFrame_LocalsToFast would write back.
  */
 #include "frames.h"
+#include "../generators.h"
 #include "pyruntime.h"
 #include "../eval_hook.h"
 #include "genrecord.h"
@@ -84,9 +85,7 @@
 #include "../initialize.h"
 #include "../returns.h"
 #include "../generators.h"
-/* genrebuild-b's, declared here until generators.h has it */
-EXTERNFN PyObject *
-le_gen_real_of_words(le_gen_words_t *w);
+#include "genreal.h"
 /* dlsym */
 #include <dlfcn.h>
 #include <ipatch.h>
@@ -3675,6 +3674,19 @@ method_replace(PyTypeObject *tp, const char *name, int flags, PyCFunction meth,
     return cpython;
 }
 
+DEFINEFN PyGetSetDef *
+le_getset_replace(PyTypeObject *tp, const char *name, PyGetSetDef *ours)
+{
+    return getset_replace(tp, name, ours);
+}
+
+DEFINEFN PyMethodDef *
+le_method_replace(PyTypeObject *tp, const char *name, int flags,
+                  PyCFunction meth, PyMethodDef *ours)
+{
+    return method_replace(tp, name, flags, meth, ours);
+}
+
 static PyObject *
 frame_get_back(PyFrameObject *frame, void *closure)
 {
@@ -6123,6 +6135,8 @@ psyco_frames_init(void)
 #if LE_HAS_INTERPRETER_FRAME && !LE_HAS_FRAME_INSTR_PTR
     gen_guard_init();
 #endif
+    if (le_gen_types_init() < 0)
+        PyErr_Print();
 #ifdef PyFrameLocalsProxy_Check
     frame_locals_proxy_init();
 #endif

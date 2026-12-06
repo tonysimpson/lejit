@@ -1473,6 +1473,37 @@ def GEN_CLOSE_LOCALS_ONLY():
     return alive, 'run: the function %s after close' % ('kept' if alive else 'released')
 
 
+def _specialised_names():
+    """the names of the interpreter's specialised instructions"""
+    import dis
+    for name in ('_specialized_opmap', '_specialized_instructions'):
+        names = getattr(dis, name, None)
+        if names:
+            return set(names)
+    return {n for v in getattr(dis, '_specializations', {}).values() for n in v}
+
+
+@probe
+def GEN_SEND_RESTORES_EXC_INFO():
+    """the interpreter has no instruction that steps a generator inline
+    (FOR_ITER_GEN), which needs it to unlink the generator's exception
+    state itself, so gen_send_ex2 does (run: dis)"""
+    inline = 'FOR_ITER_GEN' in _specialised_names()
+    return not inline, 'run: dis: %s' % ('FOR_ITER_GEN' if inline else 'no FOR_ITER_GEN')
+
+
+@probe
+def GEN_SEND_CONVERTS_STOPITERATION():
+    """a generator's body has no handler of its own that turns StopIteration
+    into RuntimeError (run: dis, INTRINSIC_STOPITERATION_ERROR)"""
+    import dis
+
+    def g():
+        yield
+    own = any('STOPITERATION' in i.argrepr for i in dis.get_instructions(g))
+    return not own, 'run: dis: %s' % ('the body converts it' if own else 'no handler in the body')
+
+
 @probe
 def GEN_CLOSE_RETURNS_VALUE():
     """close() of a generator whose body returns while closing returns the

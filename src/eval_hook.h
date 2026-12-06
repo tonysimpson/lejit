@@ -38,8 +38,8 @@ le_run_on_segment(PyThreadState *tstate, PyFunctionObject *func,
 #endif
 
 #if ALL_CHECKS
-/* exceptions thrown into a face (throw(), close()) that its compiled
-   entry raised (lejit._core._stats) */
+/* exceptions thrown into a paused generator of LeJIT's that its compiled
+   body was given (lejit._core._stats) */
 EXTERNVAR long le_stat_gen_throws;
 #endif
 
