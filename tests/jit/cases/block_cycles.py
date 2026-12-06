@@ -334,6 +334,64 @@ def saveall(n):
     return got, kept, vs
 
 
+ENABLED_SRC = """
+class R:
+    def __del__(self):
+        SEEN.append(gc.isenabled())
+r = R()
+def f():
+    return r
+"""
+
+
+def enabled_ns(seen):
+    ns = {'gc': gc, 'SEEN': seen}
+    exec(ENABLED_SRC, ns)
+    return ns
+
+
+def enabled_in_finaliser(n):
+    # a finaliser run while gc.collect() frees code and makes blocks real
+    # sees the collector enabled, as it is
+    seen = []
+    ns = enabled_ns(seen)
+    f = ns['f']
+    for i in range(n):
+        f()
+    del ns['r']
+    f = ns = None
+    gc.collect()
+    gc.collect()
+    return seen
+
+
+def enabled_in_thread(n):
+    # another thread reading gc.isenabled() while this one lists objects
+    import sys
+    import threading
+    seen = set()
+    stop = []
+
+    def watch():
+        while not stop:
+            seen.add(gc.isenabled())
+
+    old = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    t = threading.Thread(target=watch)
+    t.start()
+    try:
+        for i in range(n):
+            keep = [ring(5) for j in range(20)]
+            gc.get_objects()
+            keep = None
+    finally:
+        stop.append(1)
+        t.join()
+        sys.setswitchinterval(old)
+    return sorted(seen)
+
+
 CASES = [
     ('counted', "[(1,), (5,)]", {}),
     ('rings_counted', "[(1,), (4,)]", {}),
@@ -351,4 +409,7 @@ CASES = [
     ('weakref_in_cycle', "[(3,)]", {}),
     ('with_callbacks', "[(3,)]", {}),
     ('saveall', "[(3,)]", {}),
+    ('enabled_in_finaliser', "[(2000,)]", {}),
+    ('enabled_in_thread', "[(20,)]",
+     {'objects': 'threads allocate as they are scheduled'}),
 ]

@@ -355,6 +355,18 @@ function_without_code(PyFrameObject *f)
 }
 #endif
 
+#if !LE_HAS_TSTATE_EVAL_BREAKER && !LE_HAS_EVAL_BREAKER_GC
+int *
+le_gc_collecting(void)
+{
+#if LE_HAS_GC_STATE_IN_INTERP
+    return &PyThreadState_GET()->interp->gc.collecting;
+#else
+    return &_PyRuntime.gc.collecting;
+#endif
+}
+#endif
+
 #if LE_HAS_EVAL_FRAME_POPS
 /* the object the GC tracked last, or NULL: the youngest generation's
    last, which follows its GC header */

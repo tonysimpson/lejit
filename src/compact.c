@@ -921,22 +921,6 @@ static PyMethodDef lister_defs[NLISTERS];
 /* gc's own, held for good; each wrapper's self is gc, as theirs is */
 static PyObject *lister_originals[NLISTERS];
 static bool hooks_in = false, hooks_asked = false;
-/* gc's own isenabled, disable and enable, held for good */
-static const char *const gc_switch_names[] = {"isenabled", "disable",
-                                              "enable"};
-static PyObject *gc_switch[3];
-
-/* the truth of what gc's switch 'which' returns, -1 if it raised */
-static int
-gc_switch_call(int which)
-{
-    PyObject *r = PyObject_CallObject(gc_switch[which], NULL);
-    int truth = r != NULL ? PyObject_IsTrue(r) : -1;
-    Py_XDECREF(r);
-    if (truth < 0)
-        PyErr_Clear();
-    return truth;
-}
 
 /* Before the functions that list objects (not gc.collect()), the compact
    instances that compiled frames hold across the calls they are in are
@@ -944,20 +928,24 @@ gc_switch_call(int which)
    have them as referrers, as in CPython. No collection starts while blocks
    are made real here: one would free garbage that was real already, before
    the lister runs, so gc.collect() would count less than CPython's, and
-   gc.get_objects() would not list it. */
+   gc.get_objects() would not list it. Where an allocation can start one,
+   the collector's own flag says one runs meanwhile; gc.disable() would
+   show in gc.isenabled(). */
 static void
 before_lister(int which, bool collect_all)
 {
-    int enabled = gc_switch_call(0);
-    if (enabled > 0)
-        gc_switch_call(1);
+#if LE_GC_IN_ALLOCATION
+    int *collecting = le_gc_collecting(), was = *collecting;
+    *collecting = 1;
+#endif
     if (collect_all)
         le_collect_at_gc_collect(true);
     if (which != LISTER_COLLECT)
         psyco_frames_compact_real();
     le_compact_collect();
-    if (enabled > 0)
-        gc_switch_call(2);
+#if LE_GC_IN_ALLOCATION
+    *collecting = was;
+#endif
 }
 
 /* the generation gc.collect() is given as 'generation' (NULL if not
@@ -1152,10 +1140,6 @@ hooks_pending(void *unused)
         gc = PyImport_GetModule(name);
     if (gc == NULL)
         goto done;
-    for (i = 0; i < 3; i++)
-        if (gc_switch[i] == NULL && (gc_switch[i] = PyObject_GetAttrString(
-                                         gc, gc_switch_names[i])) == NULL)
-            goto done;
     for (i = 0; i < NLISTERS; i++) {
         PyObject *original = PyObject_GetAttrString(gc, gc_listers[i]);
         PyObject *wrapper;

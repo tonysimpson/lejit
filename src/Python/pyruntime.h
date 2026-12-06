@@ -49,6 +49,13 @@ extern PyObject *
 le_common_constant(int i);
 #endif
 
+#if !LE_HAS_TSTATE_EVAL_BREAKER && !LE_HAS_EVAL_BREAKER_GC
+/* the flag CPython's collector sets while it collects, which keeps the
+   collections an allocation would start from starting */
+extern int *
+le_gc_collecting(void);
+#endif
+
 #if LE_HAS_EVAL_FRAME_POPS
 /* the object the GC tracked last, or NULL */
 extern PyObject *

@@ -642,6 +642,12 @@ def gc_generation0(s):
     return _field(s, '_gc_runtime_state', 'generation0', missing=False)
 
 
+def gc_state_in_interp(s):
+    """the interpreter state holds the GC's state (struct _is's gc, with
+    the collecting flag its collector sets), not the runtime state"""
+    return _field(s, '_is', 'gc')
+
+
 def gc_head_two_words(fields):
     """PyGC_Head's fields are the words _gc_next and _gc_prev; _gc_next may
     be declared through _Py_ALIGNED_DEF(N, uintptr_t), which keeps its size
@@ -1930,6 +1936,7 @@ STATE = [
     ('GC_TRACKED_BY_NEXT', gc_tracked_by_next),
     ('GC_HEAD_INTERNAL', gc_head_internal),
     ('GC_GENERATION0', gc_generation0),
+    ('GC_STATE_IN_INTERP', gc_state_in_interp),
     ('MONITORING', monitoring),
     ('INTERP_MONITORING_VERSION', interp_monitoring_version),
     ('THREAD_LOCAL_TSTATE', thread_local_tstate),
