@@ -34,8 +34,9 @@ typedef struct le_thread_state_s {
        3.14's soft limit; 0 where the bounds aren't known */
     uintptr_t c_stack_low;
     /* Where a new Python level could first pass the recursion limit
-       (mechanisms/recursion.h, depth section), as if every level below
-       took LE_LEVEL_STACK bytes: placed by the innermost entry from C
+       (mechanisms/recursion.h, depth section), as if every machine frame
+       below were LeJIT's smallest (LE_FRAME_STACK, LE_FRAME_LEVELS):
+       placed by the innermost entry from C
        into compiled code, from the levels the limit leaves it, and moved
        on, never past c_stack_low, by a compiled call below it that counts
        the real depth and finds room. 0 while no entry has placed it. */
@@ -48,6 +49,15 @@ typedef struct le_thread_state_s {
        date, while that holds (mechanisms/recursion.h:le_depth_count): it
        holds every compiled level out from there */
     uintptr_t counted_frame;
+    /* What the last count of the levels ceval's count lacks for a moved
+       depth_low found (frames.c:psyco_levels_uncounted_since), so that the
+       next stops there: the frame base of the innermost compiled frame it
+       walked, the two words there (its return address and its caller's
+       frame base), the levels out from that frame, and the entry and
+       counted_frame it held for; walked_base is 0 for none, and each
+       entry from C clears it (mechanisms/recursion.h:le_depth_enter). */
+    uintptr_t walked_base, walked_words[2], walked_entry, walked_counted;
+    int walked_outer;
     /* the settings version (settings.h) this thread last saw */
     uint64_t settings_seen;
     /* and the last for which its running frames were handed to ceval
@@ -76,16 +86,22 @@ EXTERNVAR long le_current_frame_at, le_thread_entry_at,
 /* the offset from the thread pointer of this thread's 'returned' */
 EXTERNVAR long le_returned_at;
 
-/* The stack each Python level is taken to need below its entry from C
-   for depth_low: no compiled level takes less. A compiled call is padded
-   to put its callee's frame base at least this far below its caller's,
-   and an inlined frame, which takes none, is placed this much below the
-   level it is inlined in; a call from a frame with inlined levels is made
-   at least that far below them (x64/iencoding.c:level_stack_correction).
-   Near what most small compiled levels take: where levels take much more,
-   they reach depth_low long before the limit, and each time the call
-   that reaches it counts the real depth and moves it on. */
-#define LE_LEVEL_STACK 64
+/* depth_low is placed as if every compiled machine frame below took the
+   least any can, LE_FRAME_STACK bytes, and held the most Python levels
+   one can, LE_FRAME_LEVELS: the frame and the frames inlined in it, which
+   take no stack of their own. LE_FRAME_STACK is the frame's return
+   address, the frame base its caller pushes above it, and its frame_obj
+   word below it (codegen.h:psyco_emit_header), which a frame making a
+   compiled call has always reserved: so a frame's calls and inlined
+   frames compare stack pointers at or below its frame base, and its
+   callee's frame base is at least LE_FRAME_STACK below its own. A call
+   out of a generator's body, which runs on the thread's stack
+   (x64/iencoding.c:switch_to_thread), leaves more than that there above
+   its callee. Where frames take more, the levels reach depth_low before
+   the limit, and the call that reaches it counts the real depth and moves
+   it on (mechanisms/recursion.h:le_depth_move_on). */
+#define LE_FRAME_STACK 24
+#define LE_FRAME_LEVELS (LE_INLINE_DEPTH + 1)
 
 EXTERNVAR _Thread_local le_thread_state le_thread_state_here
     __attribute__((tls_model("initial-exec")));

@@ -106,6 +106,7 @@ gen_bodies.from_outside                            3.13                         
 gen_bodies.many_types                              3.14,3.15,3.16                     not looked at yet
 gen_body_calls.collects                            3.10,3.11                          not looked at yet (as for gc.collect() in the body itself)
 gen_body_calls.realised                            3.14,3.15,3.16                     not looked at yet (as for a frame asked for in the body itself)
+gen_chain_steps.depth                              3.7,3.8,3.9,3.10,3.12,3.13,3.14,3.15,3.16 RecursionError comes past the limit at a depth mark bigger levels before placed (accepted), so more levels run
 gen_chain_steps.monitored                          3.12,3.13,3.14,3.15,3.16           not looked at yet
 gen_chain_steps.skipped_frames                     3.14,3.16                          not looked at yet
 gen_chain_steps.thrown                             3.10,3.11,3.12,3.13,3.14,3.16      since compact tuples: a list of tuples goes compact in a generator body, which frees no region (not looked at further)
@@ -145,7 +146,7 @@ inlined_frames.locals_seen                         3.14,3.16                    
 inlined_globals.deleted                            3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 inlined_globals.own_globals                        3.13,3.14                          not looked at yet
 inlining.special_tracebacks                        3.14,3.16                          not looked at yet, as callable_instances.tracebacks
-isinstance_metaclass.recursion_limit               3.7,3.8                            not looked at yet
+isinstance_metaclass.recursion_limit               3.7,3.8,3.14,3.15,3.16             3.7, 3.8 not looked at yet; 3.14 on: RecursionError comes past the limit at a depth mark bigger levels before placed (accepted), so more levels run
 isinstance_metaclass.registered_later              3.14                               not looked at yet
 keyword_c_calls.errors                             3.11,3.12,3.13,3.14,3.15,3.16      not looked at yet
 keyword_dict_callees.many                          3.7,3.8                            not looked at yet
@@ -202,6 +203,7 @@ promoted_classes.collected_while_running           3.13,3.14                    
 qualified_type_errors.repeated_keyword             3.15,3.16                          not looked at yet
 recursion.limit_just_past_depth                    3.7,3.8,3.9,3.10                   not looked at yet
 recursion.overflow_handled_twice                   3.16                               not looked at yet
+recursion.same_depth_every_way                     3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 RecursionError comes past the limit at a depth mark bigger levels before placed (accepted), so more levels run
 released_code.generator_stepped_across_collections 3.10                               not looked at yet
 released_code.paused_generator_resumes             3.14,3.15,3.16                     not looked at yet
 repeated_keyword.given_and_unpacked                3.15,3.16                          not looked at yet

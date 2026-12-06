@@ -178,17 +178,16 @@ le_call_guard(void)
         ts->c_stack_soft_limit = le_thread_threshold(ts);
     if (changed)
         return 1;
-    /* this frame is below the caller's, which compared its stack pointer
-       less up to LE_INLINE_DEPTH levels (x64/iencoding.c:
-       psyco_call_threshold): below c_stack_low the call is checked; below
-       depth_low the mark moves on, or at the limit the call is checked,
-       and its real call raises RecursionError (mechanisms/recursion.h:
-       le_depth_move_on) */
-    sp = (uintptr_t)__builtin_frame_address(0);
-    if (sp < ts->c_stack_low + LE_INLINE_DEPTH * LE_LEVEL_STACK)
+    /* the call is just above the thread's current_frame (CfWalks), and
+       compared its stack pointer (x64/iencoding.c:psyco_call_threshold):
+       below c_stack_low the call is checked; below depth_low the mark
+       moves on, or at the limit the call is checked, and its real call
+       raises RecursionError (mechanisms/recursion.h:le_depth_move_on) */
+    sp = ts->current_frame;
+    if (sp < ts->c_stack_low)
         return 1;
-    return sp < ts->depth_low + LE_INLINE_DEPTH * LE_LEVEL_STACK &&
-           !le_depth_move_on(tstate, sp);
+    return sp < ts->depth_low &&
+           !le_depth_move_on(tstate, le_depth_caller_top(ts));
 }
 
 /***************************************************************/

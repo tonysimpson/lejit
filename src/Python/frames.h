@@ -511,6 +511,16 @@ psyco_frame_goes_interpreted(PyCodeObject *co);
    ceval runs on, has none. */
 EXTERNFN int
 psyco_levels_uncounted(void);
+/* The same, walked only as far as the innermost frame the last call of
+   this walked, if it is still the same there (its frame base, return
+   address and caller's frame base, under the same entry and
+   counted_frame), whose levels out from it it remembered; remembers them
+   for the next. A frame at that place with other levels out from it
+   would make the count wrong: only for placing depth_low
+   (mechanisms/recursion.h:le_depth_move_on), which takes the exact count
+   before it raises. */
+EXTERNFN int
+psyco_levels_uncounted_since(void);
 #if LE_STACK_SEGMENTS
 /* the C stack that this thread's calls on its stack from 'lo' up to 'hi'
    take, of those CPython makes with none: compiled calls not through_c,

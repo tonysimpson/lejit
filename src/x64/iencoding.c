@@ -769,32 +769,22 @@ psyco_c_stack_leave(code_t *code, reg_t scratch, int nwords, long base)
     return code;
 }
 
-/* The bytes a call from code on a generator's segment leaves above its
-   callee on the thread's stack: the body's level and the frames inlined
-   in it take none of that stack, so they are given LE_LEVEL_STACK each
-   there, as calls on it are (level_stack_correction). */
-static long
-switch_pad(PsycoObject *po)
-{
-    return ((long)po->pr.inline_depth + 1) * LE_LEVEL_STACK;
-}
-
 /* A call of compiled code from code on a generator's segment
    (LE_SWITCHES_C) runs on the thread's stack, as a C call does
    (psyco_c_stack_enter): its words are pushed there, not on the segment,
    whose stack pointer goes in R11. The word at the top of the thread's
-   stack, 'pad' bytes lower (switch_pad), holds the body's frame base,
+   stack holds the body's frame base,
    'fb_off' above the segment's stack pointer, which stays in R10, and the
    stack is aligned for the 'nwords' words the call pushes, with at least
    one word between them and that word: the callee returns with the stack
    pointer below it, never at it (le_return_slots_t.landing_base). The
    words are counted on the segment as if pushed there. */
 static code_t *
-switch_to_thread(code_t *code, int nwords, long fb_off, long pad)
+switch_to_thread(code_t *code, int nwords, long fb_off)
 {
     MOV_R_R(REG_X64_R11, REG_X64_RSP);
     MOV_R_FS(REG_X64_R10, le_seg_c_sp_at);
-    LEA_R_O(REG_X64_RSP, REG_X64_R10, -16 - pad);
+    LEA_R_O(REG_X64_RSP, REG_X64_R10, -16);
     LEA_R_O(REG_X64_R10, REG_X64_R11, fb_off);
     MOV_A_R(REG_X64_RSP, REG_X64_R10);
     MOV_FS_I32(le_seg_c_sp_at, 0);
@@ -838,10 +828,10 @@ switched_landing(int nwords, int npopped)
    Changes R11 only, so that a slot's return keeps its registers
    (returns.h). */
 static code_t *
-compiled_call_back(code_t *code, int nwords, int npopped, long base, long pad)
+compiled_call_back(code_t *code, int nwords, int npopped, long base)
 {
     long left = switched_left(nwords, npopped);
-    LEA_R_O(REG_X64_R11, REG_X64_RSP, 16 + left + pad);
+    LEA_R_O(REG_X64_R11, REG_X64_RSP, 16 + left);
     MOV_FS_R(le_seg_c_sp_at, REG_X64_R11);
     MOV_R_O(REG_X64_RSP, REG_X64_RSP, left);
     LEA_R_O(REG_X64_RSP, REG_X64_RSP, npopped * (long)sizeof(long) - base);
@@ -1125,20 +1115,6 @@ return_context(PsycoObject *po, vinfo_t *retval, Source *retsource,
 static void
 return_stop(PsycoObject *po);
 
-/* 'correction' grown, by whole 16-byte steps, so that a compiled call
-   that pushes 'pushed' bytes after it puts the callee's frame base at
-   least LE_LEVEL_STACK below each of the caller's levels, its own and
-   the frames inlined in it (Python/threadstate.h) */
-static int
-level_stack_correction(PsycoObject *po, int correction, int pushed)
-{
-    long taken = (long)STACK_DEPTH_SINCE_CALL() + correction + pushed;
-    long need = ((long)po->pr.inline_depth + 1) * LE_LEVEL_STACK;
-    if (taken < need && !LE_SWITCHES_C(po))
-        correction += (int)((need - taken + 15) & ~15L);
-    return correction;
-}
-
 DEFINEFN
 vinfo_t *
 psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
@@ -1199,15 +1175,12 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
                     STACK_DEPTH_SINCE_CALL() + INITIAL_STACK_DEPTH) %
                    16)) %
             16;
-        stack_correction = level_stack_correction(
-            po, stack_correction, (argcount + 1) * sizeof(long));
     } while (0);
     switched = LE_SWITCHES_C(po);
     if (switched) {
         /* the same words, on the thread's stack */
         long seg_depth = po->stack_depth;
-        code = switch_to_thread(code, argcount + 1, FRAME_BASE_OFFSET(),
-                                switch_pad(po));
+        code = switch_to_thread(code, argcount + 1, FRAME_BASE_OFFSET());
         for (i = 0; i < argcount; i++) {
             PUSH_SEG_SOURCE(argsources[i], seg_depth);
             CODE_ROOM_IN_BLOCK();
@@ -1262,8 +1235,8 @@ call:
     }
     BEGIN_CODE
     if (switched)
-        code = compiled_call_back(code, argcount + 1, argcount + 1,
-                                  switch_base, switch_pad(po));
+        code =
+            compiled_call_back(code, argcount + 1, argcount + 1, switch_base);
     /* remove stack correction */
     STACK_CORRECTION(-stack_correction);
     po->stack_depth -= stack_correction;
@@ -1471,14 +1444,11 @@ call_on_frame(PsycoObject *po, vinfo_t *ventry, Source argsources[],
                 INITIAL_STACK_DEPTH) %
                16)) %
         16;
-    stack_correction = level_stack_correction(po, stack_correction,
-                                              (argcount + 1) * sizeof(long));
     switched = LE_SWITCHES_C(po);
     if (switched) {
         /* the same words, on the thread's stack (psyco_call_psyco) */
         long seg_depth = po->stack_depth;
-        code = switch_to_thread(code, argcount + 1, FRAME_BASE_OFFSET(),
-                                switch_pad(po));
+        code = switch_to_thread(code, argcount + 1, FRAME_BASE_OFFSET());
         for (i = 0; i < argcount; i++) {
             PUSH_SEG_SOURCE(argsources[i], seg_depth);
             CODE_ROOM_IN_BLOCK();
@@ -1555,8 +1525,8 @@ call:
     }
     BEGIN_CODE
     if (switched)
-        code = compiled_call_back(code, argcount + 1, argcount + 1,
-                                  switch_base, switch_pad(po));
+        code =
+            compiled_call_back(code, argcount + 1, argcount + 1, switch_base);
     STACK_CORRECTION(-stack_correction);
     po->stack_depth -= stack_correction;
     for (i = REG_TOTAL - 1; i >= 0; i--) {
@@ -1829,17 +1799,15 @@ DEFINEFN
 condition_code_t
 psyco_call_threshold(PsycoObject *po)
 {
-    return sp_below(po, (long)po->pr.inline_depth * LE_LEVEL_STACK,
-                    le_thread_soft_limit_at);
+    return sp_below(po, 0, le_thread_soft_limit_at);
 }
 
 DEFINEFN
 condition_code_t
 psyco_depth_low(PsycoObject *po, int levels)
 {
-    return sp_below(po,
-                    ((long)po->pr.inline_depth + 1 - levels) * LE_LEVEL_STACK,
-                    le_thread_depth_low_at);
+    long frames = (levels - 1 + LE_FRAME_LEVELS - 1) / LE_FRAME_LEVELS;
+    return sp_below(po, frames * LE_FRAME_STACK, le_thread_depth_low_at);
 }
 
 #if LE_STACK_SEGMENTS

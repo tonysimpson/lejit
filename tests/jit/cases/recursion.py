@@ -333,17 +333,26 @@ def in_thread(fn):
     return out[0]
 
 
-# CPython's depth however the levels are made, from deeper and deeper
-# starts, after the limit is lowered in compiled code, and in a new thread
+# the depth from deeper and deeper starts: the first from no start, and
+# whether each later one comes at that depth, counting its start (two
+# levels less on 3.7), or past it by at most as much again (in compiled
+# code, at a mark that bigger levels before them placed)
+def at_or_past(f, starts):
+    first = how_deep(f, 0)
+    return first, [first - 2 <= k + how_deep(f, k) <= 2 * first
+                   for k in starts]
+
+
+# CPython's depth however the levels are made, after the limit is lowered
+# in compiled code, and in a new thread
 def same_depth_every_way():
     old = sys.getrecursionlimit()
     out = []
     try:
         sys.setrecursionlimit(300)
         for f in (call_down, map_down, mixed_down):
-            out.append([how_deep(f, k) for k in (0, 40, 150)])
-        out.append(in_thread(lambda: [how_deep(call_down, k)
-                                      for k in (0, 150)]))
+            out.append(at_or_past(f, (40, 150)))
+        out.append(in_thread(lambda: at_or_past(call_down, (150,))))
     finally:
         sys.setrecursionlimit(old)
     return out

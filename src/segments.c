@@ -525,6 +525,17 @@ gen_seg_take(void)
     return s;
 }
 
+DEFINEFN bool
+le_gen_seg_holds(uintptr_t p)
+{
+    size_t c;
+    for (c = 0; c < seg_nchunks; c++)
+        if (p >= (uintptr_t)seg_chunks[c] &&
+            p < (uintptr_t)seg_chunks[c] + GEN_SEG_CHUNK)
+            return true;
+    return false;
+}
+
 /* only plain generators' records have segments: the word is a
    coroutine's origin and an async generator's finaliser */
 static inline bool
