@@ -369,17 +369,16 @@ integer_cmp_i(PsycoObject *po, vinfo_t *v1, long value2, int py_op);
 /* make a run-time copy of a vinfo_t */
 EXTERNFN vinfo_t *
 make_runtime_copy(PsycoObject *po, vinfo_t *v);
-/* CC_uL if the stack pointer, less LE_LEVEL_STACK for each of po's
-   inlined levels, is below this thread's call threshold
+/* CC_uL if the stack pointer is below this thread's call threshold
    (Python/threadstate.h:c_stack_soft_limit) */
 EXTERNFN condition_code_t
 psyco_call_threshold(PsycoObject *po);
 /* CC_uL if 'levels' new Python levels inside po's innermost could pass
-   the recursion limit: the stack pointer, less LE_LEVEL_STACK for each of
-   po's inlined levels and one less than 'levels', below this thread's
-   depth_low (Python/threadstate.h), or for code compiled for a
-   generator's segment, its low mark, which carries it
-   (x64/iprocessor.c:seg_switch_in). */
+   the recursion limit: the stack pointer, less LE_FRAME_STACK for each
+   LE_FRAME_LEVELS of them past the first, below this thread's depth_low
+   (Python/threadstate.h). From code on a generator's segment, the
+   thread's stack pointer, where its calls run (x64/iencoding.c:
+   call_stack_compare). */
 EXTERNFN condition_code_t
 psyco_depth_low(PsycoObject *po, int levels);
 #if LE_STACK_SEGMENTS

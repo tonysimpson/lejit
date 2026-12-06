@@ -3,6 +3,7 @@
 #include "../Python/pyruntime.h"
 #include "../Python/threadstate.h"
 #include "../Python/frames.h"
+#include "../segments.h"
 #if LE_HAS_PY_RECURSION_REMAINING
 /* A thread counts down the Python calls it may still make, in
    py_recursion_remaining, apart from the C calls (c_recursion_remaining,
@@ -318,12 +319,13 @@ typedef struct {
 
 /* Compiled calls and inlined frames count nothing. Each compares the
    stack pointer with the thread's depth_low (threadstate.h): where the
-   levels the limit leaves would run out if each took LE_LEVEL_STACK bytes
-   of stack. A compiled call that passes it asks le_call_guard
+   levels the limit leaves would run out if every machine frame were
+   LeJIT's smallest, LE_FRAME_STACK bytes holding LE_FRAME_LEVELS levels.
+   A compiled call that passes it asks le_call_guard
    (Python/settings.c), which counts the real depth (ceval's count and
    the levels it lacks, frames.c:psyco_levels_uncounted): with room for
-   the callee, depth_low moves on by the levels left and the call goes on
-   direct (le_depth_move_on); at the limit, the call is the real one
+   the callee, depth_low is placed again for the levels left and the call
+   goes on direct (le_depth_move_on); at the limit, the call is the real one
    through C, whose entry raises RecursionError as ceval does. The moved
    mark is not put back as the call returns, for speed: a later run of
    levels that take more stack meets it sooner and moves it on, and one
@@ -339,12 +341,12 @@ typedef struct {
    ceval's count is brought up to date only where it could matter: an
    entry from C (a frame ceval or compiled code runs, eval_hook.c) whose
    compiled caller made its C call below the thread's mark
-   (le_depth_room_bytes) adds the levels it lacks
+   (le_depth_room_levels) adds the levels it lacks
    (frames.c:psyco_levels_uncounted) for as long as the entry runs, then
    counts its own level as ceval's would, raising RecursionError as ceval
    does, and places a new mark. Above the mark, no level can pass the
-   limit, so the entry counts only its own level and places its mark as
-   far below as the caller's was. Every level a frame ceval runs makes
+   limit, so the entry counts only its own level and places its mark for
+   the levels the caller's left it. Every level a frame ceval runs makes
    goes through the eval hook and takes stack, so is held to the same
    mark. The C functions that read the count (sys.setrecursionlimit's
    test of the depth) run with it brought up to date wherever they are
@@ -374,9 +376,25 @@ le_recursion_limit_now(PyThreadState *ts)
 #endif
 }
 
+/* The depth_low for 'left' more levels below a compiled frame whose
+   calls and inlined frames compare stack pointers at or below 'top' (or
+   below an entry from C at 'top'): the machine frames that many levels
+   need at the least, LE_FRAME_LEVELS to a frame, below the frame at
+   'top', each LE_FRAME_STACK below the last; above it, a frame holds no
+   level past them. With fewer than LE_FRAME_LEVELS left, just above
+   'top', so that the frame's own calls and inlined frames reach it. */
+static inline uintptr_t
+le_depth_low_for(uintptr_t top, long left)
+{
+    uintptr_t below =
+        left > 0 ? (uintptr_t)(left / LE_FRAME_LEVELS) * LE_FRAME_STACK : 0;
+    return below <= top ? top + 1 - below : 1;
+}
+
 /* this thread's depth_low moved by the levels the recursion limit of
-   'ts' changed by since it was placed: every level's room changes by as
-   many. A setter of the limit trips every thread's threshold
+   'ts' changed by since it was placed: by whole machine frames, down for
+   those a raised limit adds, up for those a lowered one could take away.
+   A setter of the limit trips every thread's threshold
    (Python/settings.c), so that le_call_guard calls this before a compiled
    call goes on. */
 static inline void
@@ -384,38 +402,44 @@ le_depth_limit_seen(PyThreadState *ts)
 {
     le_thread_state *t = le_thread_state_get();
     int limit = le_recursion_limit_now(ts);
-    long by = ((long)limit - t->depth_limit) * LE_LEVEL_STACK;
-    if (by == 0)
+    long levels = (long)limit - t->depth_limit;
+    uintptr_t by;
+    if (levels == 0)
         return;
     t->depth_limit = limit;
-    if (t->depth_low != 0)
-        le_thread_depth_low_set(
-            by >= 0 ? (t->depth_low > (uintptr_t)by ? t->depth_low - by : 0)
-                    : t->depth_low - by);
+    if (t->depth_low == 0)
+        return;
+    if (levels > 0) {
+        by = (uintptr_t)(levels / LE_FRAME_LEVELS) * LE_FRAME_STACK;
+        le_thread_depth_low_set(t->depth_low > by ? t->depth_low - by : 1);
+    }
+    else {
+        by = (uintptr_t)((-levels + LE_FRAME_LEVELS - 1) / LE_FRAME_LEVELS) *
+             LE_FRAME_STACK;
+        le_thread_depth_low_set(t->depth_low + by);
+    }
 }
 
-/* what a compiled frame making a C call, where it is a generator's body
-   on its own stack, the frames inlined in it, and a level entered from
-   that call could take at LE_LEVEL_STACK each, more than the stack below
-   the call */
-#define LE_DEPTH_C_CALL_MARGIN ((LE_INLINE_DEPTH + 2) * LE_LEVEL_STACK)
-
-/* the stack left where compiled code made the C call the thread's
+/* the levels left where compiled code made the C call the thread's
    current_frame 'cf' says, on the thread's stack (a call from a
-   generator's own stack runs there too), before the thread's depth_low,
-   less LE_DEPTH_C_CALL_MARGIN: 0 if none, UINTPTR_MAX where there is no
-   mark */
-static inline uintptr_t
-le_depth_room_bytes(le_thread_state *t, uintptr_t cf)
+   generator's own stack runs there too), before the thread's depth_low:
+   the frame making the call has taken all its LE_FRAME_LEVELS, each
+   machine frame from there to depth_low holds as many, and one is the
+   level the call enters (le_depth_low_for). 0 if none, LONG_MAX where
+   there is no mark. */
+static inline long
+le_depth_room_levels(le_thread_state *t, uintptr_t cf)
 {
     uintptr_t low = t->depth_low;
+    long levels;
     if (cf == 0)
         return 0;
     if (low == 0)
-        return UINTPTR_MAX;
-    return cf > low + LE_DEPTH_C_CALL_MARGIN
-               ? cf - low - LE_DEPTH_C_CALL_MARGIN
-               : 0;
+        return LONG_MAX;
+    if (cf <= low)
+        return 0;
+    levels = (long)((cf - low) / LE_FRAME_STACK) * LE_FRAME_LEVELS - 1;
+    return levels > 0 ? levels : 0;
 }
 
 /* the levels ceval's count lacks added, until le_depth_uncount; none
@@ -428,7 +452,7 @@ le_depth_count(PyThreadState *ts, le_depth_t *d, bool exact)
     d->levels = 0;
     d->counted_frame = t->counted_frame;
     if (t->current_frame == t->counted_frame ||
-        (!exact && le_depth_room_bytes(t, t->current_frame) != 0))
+        (!exact && le_depth_room_levels(t, t->current_frame) != 0))
         return;
     n = psyco_levels_uncounted();
     ts->LE_RECURSION_COUNT += n * LE_RECURSION_STEP;
@@ -451,20 +475,35 @@ le_depth_uncount(PyThreadState *ts, le_depth_t *d)
 #endif
 }
 
+/* The highest stack pointer that the compiled frame in the C call the
+   thread's current_frame says compares at its calls and inlined frames,
+   for le_depth_move_on: its frame base, the word just above the call
+   (x64/iencoding.h:STORE_CURRENT_FRAME); or for a generator's body,
+   whose frame base is on its segment, where its calls run on the
+   thread's stack, just above the call (x64/iencoding.c:
+   psyco_c_stack_enter). */
+static inline uintptr_t
+le_depth_caller_top(le_thread_state *t)
+{
+    uintptr_t cf = t->current_frame;
+    uintptr_t base = *(uintptr_t *)cf;
+    return base > cf && !le_gen_seg_holds(base) ? base : cf + 2 * sizeof(long);
+}
+
 /* An entry from C into compiled code: le_depth_count, then its own level
    counted (le_recursion_enter, or without the test where 'untested'), and
    depth_low placed for the levels left, from the stack pointer here,
-   above the entry's compiled frames. -1 with RecursionError set, nothing
-   left counted. */
+   above the entry's compiled frames (le_depth_low_for). -1 with
+   RecursionError set, nothing left counted. */
 static inline __attribute__((always_inline)) int
 le_depth_enter(PyThreadState *ts, le_depth_t *d, bool untested)
 {
     le_thread_state *t = le_thread_state_get();
-    uintptr_t sp = (uintptr_t)__builtin_frame_address(0), room = 0;
-    int left;
+    uintptr_t sp = (uintptr_t)__builtin_frame_address(0);
+    long room = 0;
     le_depth_limit_seen(ts);
     if (t->current_frame != t->counted_frame)
-        room = le_depth_room_bytes(t, t->current_frame);
+        room = le_depth_room_levels(t, t->current_frame);
     if (room == 0)
         le_depth_count(ts, d, true);
     else {
@@ -483,13 +522,9 @@ le_depth_enter(PyThreadState *ts, le_depth_t *d, bool untested)
     }
     d->depth_low = t->depth_low;
     d->depth_limit = t->depth_limit;
-    if (room == 0) {
-        left = le_recursion_room(ts);
-        room = left > 0 ? (uintptr_t)left * LE_LEVEL_STACK : 0;
-    }
-    le_thread_depth_low_set(room == UINTPTR_MAX ? 0
-                            : room < sp         ? sp - room
-                                                : 0);
+    if (room == 0)
+        room = le_recursion_room(ts);
+    le_thread_depth_low_set(room == LONG_MAX ? 0 : le_depth_low_for(sp, room));
     return 0;
 }
 
@@ -503,28 +538,27 @@ le_depth_leave(PyThreadState *ts, le_depth_t *d)
     le_depth_limit_seen(ts);
 }
 
-/* Where a compiled level whose stack pointer is at or below 'sp' is to
-   make a call below depth_low: the real depth counted, and with room for
-   the callee and a level below it, depth_low moved on to where the
-   caller of the level that takes the last of the room would be if each
-   level took LE_LEVEL_STACK, never past c_stack_low, and left there.
+/* Where a compiled frame whose calls and inlined frames compare stack
+   pointers at or below 'top' is to make a call below depth_low: the real
+   depth counted, and with room for the callee and a level below it,
+   depth_low placed for the levels left but one from there
+   (le_depth_low_for), never past c_stack_low, and left there.
    False, with nothing moved, where the callee would take the last level
    or pass the limit, so that it is the real call: its entry brings
    ceval's count up to date for as long as it runs, and the C it calls
    that counts a level (a type's or a C function's call, before 3.12)
    raises RecursionError there as under ceval. */
 static inline bool
-le_depth_move_on(PyThreadState *ts, uintptr_t sp)
+le_depth_move_on(PyThreadState *ts, uintptr_t top)
 {
     le_thread_state *t = le_thread_state_get();
     long left = le_recursion_room(ts);
-    uintptr_t low, below;
+    uintptr_t low;
     if (t->current_frame != t->counted_frame)
         left -= psyco_levels_uncounted();
     if (left < 2)
         return false;
-    below = (uintptr_t)(left - 2) * LE_LEVEL_STACK;
-    low = below < sp ? sp - below : 0;
+    low = le_depth_low_for(top, left - 1);
     le_thread_depth_low_set(low > t->c_stack_low ? low : t->c_stack_low);
     return true;
 }
@@ -553,8 +587,7 @@ le_depth_room(PyThreadState *ts, int need)
     le_thread_state *t = le_thread_state_get();
     int room;
     if (t->current_frame != t->counted_frame &&
-        le_depth_room_bytes(t, t->current_frame) / LE_LEVEL_STACK >=
-            (uintptr_t)need)
+        le_depth_room_levels(t, t->current_frame) >= need)
         return need;
     room = le_recursion_room(ts);
     return t->current_frame == t->counted_frame
@@ -564,14 +597,15 @@ le_depth_room(PyThreadState *ts, int need)
 
 /* 'levels' added to ceval's count that take no stack (a chain of
    generators paused at yield from, eval_hook.c:chain_count): depth_low
-   moved up as if they took it, while they are counted */
+   moved up as if each were a machine frame of its own, while they are
+   counted */
 static inline void
 le_depth_levels_add(PyThreadState *ts, int levels)
 {
     le_thread_state *t = le_thread_state_get();
     ts->LE_RECURSION_COUNT += levels * LE_RECURSION_STEP;
     if (t->depth_low != 0)
-        le_thread_depth_low_set(t->depth_low + (long)levels * LE_LEVEL_STACK);
+        le_thread_depth_low_set(t->depth_low + (long)levels * LE_FRAME_STACK);
 }
 
 #if LE_HAS_EX_CALL_SKIPS_RECURSION_TEST

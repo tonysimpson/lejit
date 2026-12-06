@@ -153,6 +153,9 @@ typedef struct {
 } le_gen_seg_begun_t;
 EXTERNFN le_gen_seg_begun_t
 le_gen_seg_begin(void *f, PyObject *sent);
+/* whether 'p' is on a generator's segment */
+EXTERNFN bool
+le_gen_seg_holds(uintptr_t p);
 /* the record 'rec' (a le_gen_record_t), off its segment if it is on one:
    its words in its frame and its segment freed */
 EXTERNFN void

@@ -1292,8 +1292,9 @@ direct_call_refused(PsycoObject *po, vinfo_t *vts, PyCodeObject *co)
    (mechanisms/recursion.h:le_depth_t), and where compiled calls move to
    stack segments its low stack, are tested by one compare of the stack
    pointer with the thread's threshold (Python/threadstate.h:
-   c_stack_soft_limit), less LE_LEVEL_STACK for each frame inlined in the
-   caller (an inlined frame's entry makes the same compare).
+   c_stack_soft_limit); an inlined frame's entry makes the same compare,
+   which the threshold's placement allows for (mechanisms/recursion.h:
+   le_depth_low_for).
    Only below it does the call ask le_call_guard (Python/settings.h), on a
    rare path compiled when first taken: 1 where the call makes its exact
    tests (direct_call_refused and the like, and psyco_stack_low), 0 where
@@ -2372,15 +2373,15 @@ pending_code(vinfo_t *vgen)
     return (PyCodeObject *)CompileTime_Get(vcode->source)->value;
 }
 
-/* the limit's test of a new level from compiled code: the mark moved on
-   where there is room (mechanisms/recursion.h:le_depth_move_on), else
-   ceval's count brought up to date in C and tested as ceval's entry
-   tests it */
+/* the limit's test of a new level from compiled code, whose call sets
+   current_frame: the mark moved on where there is room
+   (mechanisms/recursion.h:le_depth_move_on), else ceval's count brought
+   up to date in C and tested as ceval's entry tests it */
 static int
 cimpl_depth_test(void)
 {
     PyThreadState *ts = PyThreadState_GET();
-    if (le_depth_move_on(ts, (uintptr_t)__builtin_frame_address(0)))
+    if (le_depth_move_on(ts, le_depth_caller_top(le_thread_state_get())))
         return 0;
     return le_depth_test(ts);
 }
