@@ -39,6 +39,9 @@ psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[],
    glue's, aligned and not ([1], [0]), whose callee is a run's own frame,
    and the resuming glue's, to spill and to throw ([2], [3]) */
 EXTERNVAR code_t *le_glue_returns[4];
+/* where an armed direct call goes, and an armed generator entry
+   (codemanager.h, "Touch stubs") */
+EXTERNVAR code_t *le_touch_call_glue, *le_touch_gen_glue;
 /* the record of the call that returns to 'ip' (frames.h), found from
    the no-op after it (x64/iencoding.h:CALL_RECORD_HERE), or NULL if it
    has none */

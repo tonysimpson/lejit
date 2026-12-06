@@ -504,7 +504,62 @@ le_gen_layout_of(PyCodeObject *co, le_code_extra_t *x)
         PyMem_Free(t);
         return NULL;
     }
+    x->layout_slots = n;
     return x->layout = t;
+}
+
+DEFINEFN void
+le_gen_layout_arm(le_code_extra_t *x)
+{
+    le_gen_layout_t *t = x->layout;
+    long i;
+    for (i = 0; i < x->layout_slots; i++)
+        if (t->entries[i] != NULL &&
+            t->entries[i] == (code_t *)t->blocks[i]->codestart)
+            t->entries[i] = le_touch_gen_glue;
+}
+
+/* the code of 't''s code object, whose record is 'x', ran: its entries go
+   to their code again; the entry at 'i'. Out of line, so that
+   le_gen_seg_entry stays small enough to be inlined where each start on a
+   segment runs it. */
+static __attribute__((noinline, cold)) code_t *
+gen_touched(le_code_extra_t *x, le_gen_layout_t *t, long i)
+{
+    long j;
+    for (j = 0; j < x->layout_slots; j++)
+        if (t->entries[j] == le_touch_gen_glue)
+            t->entries[j] = t->blocks[j]->codestart;
+    x->entered = 1;
+    return t->entries[i];
+}
+
+/* le_gen_layout_index of the frame of a step from compiled code, which
+   has moved its place off the yield (psyfunc.c:gen_send) */
+static long
+step_layout_index(le_frame_t *f)
+{
+#if LE_HAS_INTERPRETER_FRAME
+    return le_gen_layout_index(f) -
+           LE_GEN_RUN_STEP / (long)sizeof(_Py_CODEUNIT);
+#else
+    return le_gen_layout_index(f);
+#endif
+}
+
+DEFINEFN code_t *
+le_touch_gen_enter(void *frame)
+{
+    le_frame_t *f = frame;
+    le_code_extra_t *x = le_code_extra_get(le_frame_code(f));
+    le_gen_layout_t *t = x != NULL ? x->layout : NULL;
+    long i = step_layout_index(f);
+    if (t == NULL || i < 0 || i >= x->layout_slots ||
+        t->entries[i] != le_touch_gen_glue)
+        psyco_fatal_msg(
+            "a generator entry's touch stub ran for no armed "
+            "entry");
+    return gen_touched(x, t, i);
 }
 
 DEFINEFN void
@@ -589,6 +644,8 @@ le_gen_seg_entry(le_frame_t *f, code_t **entry)
         (_Py_CODEUNIT *)((char *)LE_FRAME_PLACE(f) - LE_GEN_RUN_STEP);
 #endif
     *entry = t->entries[le_gen_layout_index(f)];
+    if (*entry == le_touch_gen_glue)
+        *entry = gen_touched(x, t, le_gen_layout_index(f));
     if (t->seg_start == NULL && x->merge_points != NULL &&
         t->globals == le_frame_globals(f) &&
         t->builtins == le_frame_builtins(f) &&

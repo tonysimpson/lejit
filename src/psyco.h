@@ -541,7 +541,8 @@ typedef struct {
     int is_case;
     int unused;
 } le_edge_t;
-struct le_touch_s; /* codemanager.c */
+struct le_touch_s;      /* codemanager.c */
+struct le_call_touch_s; /* codemanager.c */
 struct le_piece_s {
     struct {
         code_t *start, *end;
@@ -568,6 +569,9 @@ struct le_piece_s {
        each a touch stub's (codemanager.c, "Touch stubs") */
     struct le_touch_s *touches;
     int ntouches, touchescap;
+    /* its direct calls into compiled entries (codemanager.c, "Touch
+       stubs") */
+    struct le_call_touch_s *calls;
     int narmed;       /* cases of its promotion sites armed (below) */
     int nin;          /* edges into it from other pieces */
     le_piece_t *from; /* the piece whose state it was compiled from */
@@ -644,6 +648,7 @@ typedef struct le_code_extra_s {
                                le_own_tools_seen) */
     struct le_code_extra_s *prev, *next; /* in le_code_extras */
     struct le_gen_layout_s *layout;      /* le_gen_layout_t, or NULL */
+    long layout_slots;                   /* the entries in its table */
     /* its return contexts (returns.h), or NULL until it first returns;
        kept while the code object lives, its compiled code or not */
     struct le_returns_s *returns;
@@ -688,6 +693,15 @@ le_gen_layout_slots(PyCodeObject *co);
 /* its entries emptied, as if none were compiled yet */
 EXTERNFN void
 le_gen_layout_clear(PyCodeObject *co, le_code_extra_t *x);
+/* Touch stubs (codemanager.h) for a generator's steps from compiled
+   code: at a mark, each entry goes to le_touch_gen_glue
+   (x64/iprocessor.c), which runs le_touch_gen_enter with the frame the
+   step passes; the first step after the mark points every entry back at
+   its code, counts the code object as run, and goes on at its entry. */
+EXTERNFN void
+le_gen_layout_arm(le_code_extra_t *x);
+EXTERNFN code_t *
+le_touch_gen_enter(void *frame);
 /* the one end of a step compiled code made of the generator or record
    'gen' (psyfunc.c:gen_send), on thread 'ts', whose run gave 'result'
    and didn't simply pause at a yield (eval_hook.c), as gen_iternext

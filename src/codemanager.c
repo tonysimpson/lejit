@@ -1467,6 +1467,8 @@ static void
 piece_drop_edges(le_piece_t *p);
 static void
 piece_give_back(le_piece_t *p, code_t *start, code_t *end);
+static void
+touch_calls_forget(le_piece_t *p);
 
 /* 'p''s compile ended: the unused ends of its stub and constant chunks go
    back, and a piece that holds nothing goes */
@@ -1590,6 +1592,7 @@ piece_free(le_piece_t *p, le_piece_t *pins_to)
         Py_DECREF(p->bufs[i]);
     }
     le_current_piece = was;
+    touch_calls_forget(p);
     for (i = 0; i < p->nextents; i++) {
         LE_STAT(le_stat_marks[2] += p->extents[i].end - p->extents[i].start);
         free_code(p->extents[i].start, p->extents[i].end);
@@ -2043,7 +2046,8 @@ running_at(code_t *at)
         if (p[k] != NULL) {
             p[k]->running = 1;
             if (p[k]->x != NULL)
-                LE_CODE_ENTERED(p[k]->x);
+                if (p[k]->x != NULL)
+                    LE_CODE_ENTERED(p[k]->x);
             any = true;
         }
     return any;
@@ -2515,6 +2519,94 @@ le_touch_forget(le_piece_t *p, void *record)
     t->to = NULL;
 }
 
+/* A direct call from a piece's code (codemanager.h) */
+typedef struct le_call_touch_s {
+    struct le_call_touch_s *next; /* in its piece's list */
+    code_t *ret;                  /* the call's return address */
+    le_piece_t *to;               /* the piece of the code it calls */
+    code_t *target;               /* where it went when armed */
+    char far;                     /* a call of R10, loaded by a mov */
+    char armed;                   /* it goes to the glue, unused since */
+} le_call_touch_t;
+
+/* the armed calls, by return address */
+static le_addrmap_t armed_calls;
+
+/* the mov's 64-bit address, before the 3-byte call of R10 */
+#define CALL_FAR_ADDRESS(c) ((code_t **)((c)->ret - 3 - sizeof(code_t *)))
+
+static code_t *
+call_target(le_call_touch_t *c)
+{
+    return c->far ? *CALL_FAR_ADDRESS(c) : rel32_target(c->ret);
+}
+
+static void
+call_point(le_call_touch_t *c, code_t *to)
+{
+    if (c->far)
+        le_patch_word(CALL_FAR_ADDRESS(c), to);
+    else
+        le_patch_rel32(c->ret, FITS_IN_32BITS(to - c->ret)
+                                   ? to
+                                   : psyco_code_far_jump(c->ret, to));
+}
+
+DEFINEFN void
+le_touch_add_call(code_t *ret, bool far, le_piece_t *to)
+{
+    le_piece_t *from = le_current_piece;
+    le_call_touch_t *c;
+    if (from == NULL || to == NULL)
+        return;
+    c = le_piece_arena_alloc(from, sizeof(*c));
+    c->ret = ret;
+    LE_RELOC_SLOT(&c->ret);
+    c->to = to;
+    c->far = far;
+    c->next = from->calls;
+    from->calls = c;
+}
+
+DEFINEFN code_t *
+le_touch_call_enter(code_t *ret)
+{
+    le_call_touch_t *c = amap_get(&armed_calls, ret);
+    if (c == NULL || !c->armed)
+        psyco_fatal_msg("a direct call's touch stub ran for no armed call");
+    amap_remove(&armed_calls, ret);
+    c->armed = 0;
+    call_point(c, c->target);
+    if (c->to->x != NULL)
+        c->to->x->entered = 1;
+    return c->target;
+}
+
+/* the piece's calls are freed with it */
+static void
+touch_calls_forget(le_piece_t *p)
+{
+    le_call_touch_t *c;
+    for (c = p->calls; c != NULL; c = c->next)
+        if (c->armed)
+            amap_remove(&armed_calls, c->ret);
+}
+
+/* every direct call of the piece goes to the glue, which finds it by its
+   return address; with no memory to find it by, it isn't armed */
+static void
+touch_arm_calls(le_piece_t *p)
+{
+    le_call_touch_t *c;
+    for (c = p->calls; c != NULL; c = c->next)
+        if (!c->armed && amap_reserve(&armed_calls) >= 0) {
+            c->target = call_target(c);
+            call_point(c, le_touch_call_glue);
+            c->armed = 1;
+            amap_put(&armed_calls, c->ret, c);
+        }
+}
+
 DEFINEFN bool
 le_case_touch(void *site, long key)
 {
@@ -2612,9 +2704,14 @@ touch_arm(void)
     le_piece_t *p;
     int i;
     le_code_extra_t *x;
-    for (x = le_code_extras; x != NULL; x = x->next) x->entered = 0;
+    for (x = le_code_extras; x != NULL; x = x->next) {
+        x->entered = 0;
+        if (x->layout != NULL)
+            le_gen_layout_arm(x);
+    }
     for (p = all_pieces; p != NULL; p = p->all_next) p->narmed = 0;
     for (p = all_pieces; p != NULL; p = p->all_next) {
+        touch_arm_calls(p);
         for (i = 0; i < p->ntouches; i++) {
             le_touch_t *t = &p->touches[i];
             if (t->to == NULL || t->armed || t->to->entry)
