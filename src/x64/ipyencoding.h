@@ -225,6 +225,10 @@ decref_may_run_python(PsycoObject *po, vinfo_t *v, PyTypeObject *tp)
 {
     if (!psyco_dealloc_may_run_python(tp))
         return;
+    /* the free's call is one that can run Python (psyco_note_free), on a
+       path taken only at run time: the word is set here, before it */
+    if (!po->pr.return_tagged)
+        psyco_frame_obj_word_set(po);
     po->pr.class_unchecked = 1;
     if (v != psyco_raw_block_word && PsycoCompact_AnyBorrowed(po))
         PsycoCompact_OwnBorrowed(po, NULL);
@@ -304,13 +308,6 @@ decref_create_new_ref(PsycoObject *po, vinfo_t *w);
    'false' does not mean failure. */
 EXTERNFN bool
 decref_create_new_lastref(PsycoObject *po, vinfo_t *w);
-
-/* called by psyco_emit_header() */
-#define INITIALIZE_FRAME_LOCALS(nframelocal)                  \
-    do {                                                      \
-        STACK_CORRECTION(sizeof(long) * ((nframelocal) - 1)); \
-        PUSH_IMMED(0); /* the frame_obj word (codegen.h) */   \
-    } while (0)
 
 /* The inline attribute store into a split instance dict, or into a
    managed dict's values, behind a type guard emitted before it. Hand-allocated

@@ -1036,6 +1036,10 @@ psyco_unpark(parked_state_t *ps, vinfo_t **fix)
 /* the state offered to the next block (psyco_park_offer) */
 static parked_state_t *offered_ps;
 static PsycoObject *offered_po;
+/* a stub's state whose code began with the frame_obj word's store
+   (psyco_stub_word_begin) is no longer the parked one */
+static bool
+stub_word_stored_in(PsycoObject *po);
 
 DEFINEFN void
 psyco_park_offer(parked_state_t *ps, PsycoObject *po)
@@ -1056,6 +1060,8 @@ psyco_park_take(FrozenPsycoObject *fpo, PsycoObject *po, CodeBufferObject *b)
     if (ps == NULL || offered_po != po)
         return false;
     psyco_park_offer(NULL, NULL);
+    if (stub_word_stored_in(po))
+        return false;
     if (ps->fixpath[0] >= 0) {
         /* the fix, in the frozen form and in 'po' */
         vinfo_array_t *a = &po->vlocals;
@@ -1462,6 +1468,7 @@ psyco_respawn_detected(PsycoObject *po)
     CodeBufferObject *codebuf = po->respawn_proxy;
     CodeBufferObject *current = codebuf->snapshot.fz_respawned_from;
     respawn_t *rs = codebuf->snapshot.fz_stuff.respawning;
+    bool finished = false;
 
     /* 'codebuf' is the new block we are writing.
        'current' is the block we are currently respawning.
@@ -1476,6 +1483,7 @@ psyco_respawn_detected(PsycoObject *po)
         extra_assert(fz_top_array_count(&codebuf->snapshot) == 0);
         fpo_build(&codebuf->snapshot, po);
         le_stub_frame_made(po);
+        finished = true;
     }
     else {
         /* proceed to the next block */
@@ -1497,6 +1505,14 @@ psyco_respawn_detected(PsycoObject *po)
     le_reloc_forget(0, (code_t *)codebuf->codestart, po->code);
     po->code = (code_t *)codebuf->codestart;
     INIT_CODE_EMISSION(po->code);
+    /* a block the replay goes through began with the word's store
+       where it was compiled from a stub's state with the word unset, as
+       is this one */
+    if (finished)
+        psyco_stub_word_begin(po);
+    else if (psyco_frame_obj_word(po) != NULL &&
+             is_compiletime(psyco_frame_obj_word(po)->source))
+        psyco_frame_obj_word_set_first(po);
 }
 
 struct le_log_entry_s {
@@ -1580,6 +1596,7 @@ typedef struct {
     long base_at;
     le_piece_t *piece;
     code_t *(*fn)(void *closure, long value);
+    long word_unset; /* stub_word_enter */
     /* the closure follows, 8-aligned */
 } stub_record_t;
 
@@ -1594,6 +1611,83 @@ static le_call_record_t **stub_frame_word;
    record: nothing may walk meanwhile */
 DEFINEVAR bool le_stub_replaying;
 #endif
+
+/* A stub is a call that can run Python (frames.h): where it is reached
+   with its frame's frame_obj word unset (codegen.h), the word is stored
+   NULL here, as the stub trampoline skipped its slot, and the code
+   compiled from the stub's state starts with that store
+   (psyco_frame_obj_word_set_first, through psyco_stub_word_begin). Its
+   first entry, from here, goes on after the store if a frame object was
+   asked for meanwhile, which the store would lose. */
+typedef struct {
+    void **word;     /* the frame's word, if it was unset */
+    PsycoObject *po; /* the stub's state (le_stub_frame_made) */
+    code_t *stored;  /* where its code begins with the store */
+} stub_word_t;
+static stub_word_t stub_word;
+
+static void
+stub_word_enter(long unset, stub_word_t *saved)
+{
+    char *base;
+    *saved = stub_word;
+    stub_word.word = NULL;
+    stub_word.po = NULL;
+    stub_word.stored = NULL;
+    if (!unset)
+        return;
+    base = *(char **)le_thread_state_get()->current_frame;
+    stub_word.word = (void **)(base - sizeof(long));
+    *stub_word.word = NULL;
+}
+
+static code_t *
+stub_word_leave(code_t *result, stub_word_t *saved)
+{
+    /* A frame object was asked for meanwhile: the code returned goes on
+       after the store it starts with. Only Python run by the stub's
+       compile can ask for one, and what that stub returns is the code it
+       compiled from its state, which starts with the store; code
+       compiled with the word unset, which would store NULL over the
+       record, is never returned here. */
+    if (stub_word.word != NULL && *stub_word.word != NULL && result != NULL) {
+        int n = le_frame_word_store_size(result);
+        extra_assert(n > 0);
+        result += n;
+    }
+    stub_word = *saved;
+    return result;
+}
+
+static bool
+stub_word_stored_in(PsycoObject *po)
+{
+    return po == stub_word.po && stub_word.stored != NULL;
+}
+
+static void
+stub_word_bind(PsycoObject *po)
+{
+    if (stub_word.word != NULL && stub_word.po == NULL)
+        stub_word.po = po;
+}
+
+DEFINEFN bool
+psyco_stub_word_pending(PsycoObject *po)
+{
+    vinfo_t *word = psyco_frame_obj_word(po);
+    return po == stub_word.po && stub_word.stored == NULL && word != NULL &&
+           is_compiletime(word->source);
+}
+
+DEFINEFN void
+psyco_stub_word_begin(PsycoObject *po)
+{
+    if (!psyco_stub_word_pending(po))
+        return;
+    stub_word.stored = po->code;
+    psyco_frame_obj_word_set_first(po);
+}
 
 static le_call_record_t **
 stub_frame_begin(bool replays)
@@ -1628,6 +1722,7 @@ le_stub_frame_made(PsycoObject *po)
 {
     if (stub_frame_word != NULL && *stub_frame_word == NULL)
         *stub_frame_word = psyco_stub_record(po);
+    stub_word_bind(po);
 #if ALL_CHECKS
     le_stub_replaying = false;
 #endif
@@ -1647,6 +1742,8 @@ psyco_stub_enter(void *record, long value)
         return result;
     {
         le_call_record_t **was = stub_frame_begin(r->fn == (void *)do_respawn);
+        stub_word_t saved;
+        stub_word_enter(r->word_unset, &saved);
         LE_STUB_ENTER(r->piece, r);
         LE_PIECE_ENTER(r->piece == NULL || r->fn == (void *)do_promotion
                            ? r->piece
@@ -1655,6 +1752,7 @@ psyco_stub_enter(void *record, long value)
         LE_PIECE_LEAVE();
         LE_STUB_LEAVE();
         stub_frame_end(was);
+        result = stub_word_leave(result, &saved);
     }
     return result;
 }
@@ -1689,6 +1787,8 @@ write_stub(PsycoObject *po, void *fn, size_t size, code_t **at)
 {
     stub_record_t *r = le_piece_alloc(sizeof(stub_record_t) + size);
     r->base_at = FRAME_BASE_OFFSET();
+    r->word_unset = psyco_frame_obj_word(po) != NULL &&
+                    is_compiletime(psyco_frame_obj_word(po)->source);
     r->piece = le_current_piece;
     r->fn = (code_t * (*)(void *, long)) fn;
     *at = psyco_write_stub(*at, r);
@@ -1836,11 +1936,12 @@ psyco_new_stub(PsycoObject *po, void *fn, size_t size, code_t **stub)
    the function is do_respawn. A respawn whose fields don't fit, or made
    while no piece is current, has a heap record (psyco_new_stub). */
 typedef struct {
-    int32_t base_at; /* as a stub_record_t's */
-    int32_t jmp;     /* write_jmp - record */
-    uint32_t from;   /* respawn_from == piece->bufs[from] */
-    uint16_t cnt;    /* respawn_cnt */
-    uint16_t chunk;  /* record - the chunk's start */
+    int32_t base_at;    /* as a stub_record_t's */
+    int32_t jmp;        /* write_jmp - record */
+    uint32_t from;      /* respawn_from == piece->bufs[from] */
+    uint16_t cnt;       /* respawn_cnt */
+    uint16_t chunk;     /* record - the chunk's start */
+    uint8_t word_unset; /* as a stub_record_t's */
 #if ALL_CHECKS
     struct respawn_check_s *check;
 #endif
@@ -1884,12 +1985,15 @@ psyco_respawn_enter(code_t *record)
 #endif
     {
         le_call_record_t **was = stub_frame_begin(true);
+        stub_word_t saved;
+        stub_word_enter(r.word_unset, &saved);
         LE_STUB_ENTER(o, record);
         LE_PIECE_ENTER(le_piece_begin(o->x, o));
         result = do_respawn(&rs, 0);
         LE_PIECE_LEAVE();
         LE_STUB_LEAVE();
         stub_frame_end(was);
+        result = stub_word_leave(result, &saved);
     }
     return result;
 }
@@ -1912,6 +2016,8 @@ new_pooled_respawn(PsycoObject *po, code_t **stub)
     record = psyco_write_respawn_stub(*stub);
     memset(&r, 0, sizeof(r));
     r.base_at = (int32_t)FRAME_BASE_OFFSET();
+    r.word_unset = psyco_frame_obj_word(po) != NULL &&
+                   is_compiletime(psyco_frame_obj_word(po)->source);
     r.from = (uint32_t)from;
     r.cnt = (uint16_t)po->respawn_cnt;
     r.chunk = (uint16_t)(record - (o->stub_pool_end - o->stub_chunk));
@@ -2319,6 +2425,8 @@ static vinfo_array_t *compatible_real_forms = NullArray;
 /* the state and merge point psyco_compatible compares */
 static PsycoObject *compatible_po;
 static mergepoint_t *compatible_mp;
+/* the live state's frame_obj word, unset (a compile-time NULL) */
+static vinfo_t *compatible_word_unset;
 
 /* whether a block compiled at the merge point has a local that holds 'a'
    as a compact block: that path has its own version there, which a state
@@ -2429,6 +2537,14 @@ compatible_vinfo(vinfo_t *a, Source bsource, int bcount,
     diff = ((long)a->source) ^ ((long)bsource);
     if (diff != 0) {
         if ((diff & TimeMask) != 0) {
+            /* the frame_obj word unset here and set in 'b': joining stores
+               it (psyco_unfix), as with a constant joining a run-time
+               value. Set here and unset in 'b' never joins: the code there
+               doesn't test it. */
+            if (a == compatible_word_unset && is_runtime(bsource)) {
+                compatible_diff(result, a);
+                return true;
+            }
             if (PsycoInstance_IsCompact(a) && is_runtime(bsource))
                 return compact_joins_real(a, bsource, bcount, result,
                                           recdepth);
@@ -3639,6 +3755,63 @@ summary_rejects(fz_summary_t *a, CodeBufferObject *codebuf)
            ((f->p1 | f->p0) & ((a->p1 ^ f->p1) | (a->p0 ^ f->p0))) != 0;
 }
 
+/* The references the live state holds that a jump to the snapshot
+   'b' lets go (x64/idispatcher.c:data_free_unused): whether one of
+   them may run Python as it goes. Such a free is a call that can run
+   Python, which sets the frame_obj word, so a state whose word is unset
+   never jumps so to a block where it is unset too: that code wouldn't
+   test it. */
+typedef struct {
+    vinfo_t **kept;
+    int n, size;
+} kept_refs_t;
+
+static void
+kept_ref(vinfo_t *a, RunTimeSource bsource, kept_refs_t *k)
+{
+    if (!has_rtref(bsource) || !has_rtref(a->source))
+        return;
+    if (k->n == k->size) {
+        k->size = k->size ? 2 * k->size : 32;
+        k->kept = PyMem_Realloc(k->kept, k->size * sizeof(vinfo_t *));
+        if (k->kept == NULL)
+            OUT_OF_MEMORY();
+    }
+    k->kept[k->n++] = a;
+}
+
+static bool
+free_runs_python(vinfo_array_t *aa, kept_refs_t *k)
+{
+    int i, j;
+    for (i = 0; i < aa->count; i++) {
+        vinfo_t *a = aa->items[i];
+        if (a == NULL)
+            continue;
+        if (is_runtime(a->source) && has_rtref(a->source) &&
+            psyco_dealloc_may_run_python(Psyco_KnownType(a))) {
+            for (j = 0; j < k->n && k->kept[j] != a; j++);
+            if (j == k->n)
+                return true;
+        }
+        if (a->array != NullArray && free_runs_python(a->array, k))
+            return true;
+    }
+    return false;
+}
+
+static bool
+unset_join_frees(PsycoObject *po, CodeBufferObject *b)
+{
+    kept_refs_t k = {NULL, 0, 0};
+    bool r;
+    fz_find_runtimes(&po->vlocals, &b->snapshot, (fz_find_fn)&kept_ref, &k,
+                     false);
+    r = free_runs_python(&po->vlocals, &k);
+    PyMem_Free(k.kept);
+    return r;
+}
+
 DEFINEFN
 vcompatible_t *
 psyco_compatible(PsycoObject *po, mergepoint_t *mp)
@@ -3658,6 +3831,10 @@ psyco_compatible(PsycoObject *po, mergepoint_t *mp)
     compatible_drop_unused = !psyco_compatible_keep_facts;
     compatible_po = po;
     compatible_mp = mp;
+    compatible_word_unset = psyco_frame_obj_word(po);
+    if (compatible_word_unset != NULL &&
+        !is_compiletime(compatible_word_unset->source))
+        compatible_word_unset = NULL;
     /* facts stamped since the last merge point are in use. 0 (all kept)
        at a call's entry, where the caller's facts about the arguments are
        what the callee specialises on, and in a respawned branch, which
@@ -3707,6 +3884,13 @@ psyco_compatible(PsycoObject *po, mergepoint_t *mp)
 #endif
                 fz_restore_invariant(&codebuf->snapshot);
                 array_release(result.diff);
+                continue;
+            }
+            if (result.diff == NullArray && compatible_word_unset != NULL &&
+                unset_join_frees(po, codebuf)) {
+                /* the jump's frees would need the word set, which the
+                   block there doesn't have */
+                fz_restore_invariant(&codebuf->snapshot);
                 continue;
             }
             if (result.diff == NullArray && compatible_drops > 0) {
@@ -4122,6 +4306,7 @@ do_promotion_internal_body(rt_promotion_t *fs, long key, source_known_t *sk)
         buf = ((rt_local_buf_t *)code) - 1;
 
         po->code = insn_code_label(LE_CS_PROMO_COUNTER(result));
+        psyco_stub_word_begin(po);
         /* a constant holds no run-time reference, so the one the value held
            is dropped on entry; the piece holds the object (sk_new) */
         if (owned)
@@ -4203,6 +4388,7 @@ detected_megamorphic_body(rt_promotion_t *fs, bool interpret)
         buf = ((rt_local_buf_t *)code) - 1;
 
         po->code = insn_code_label(LE_CS_PROMO_COUNTER(result));
+        psyco_stub_word_begin(po);
         psyco_compatible_keep_facts = true;
         codeend = psyco_compile(po, mp, false);
         psyco_compatible_keep_facts = false;
@@ -4628,6 +4814,11 @@ psyco_unfix(PsycoObject *po, vinfo_t *vi)
     /* Convert 'vi' from compile-time to run-time variable. */
     vinfo_t *newvi;
     source_known_t *sk;
+    if (vi == psyco_frame_obj_word(po)) {
+        /* the frame_obj word, which lives in its own slot */
+        psyco_frame_obj_word_set(po);
+        return;
+    }
     if (PsycoInstance_IsCompact(vi)) {
         /* a block joining a real object (compact_joins_real); what the
            merge point keeps borrows nothing (vcompiler.c:psyco_compile),

@@ -1790,6 +1790,7 @@ share_tuples(PsycoObject *po, vinfo_array_t *a, vinfo_t *own,
                 continue;
             }
             BEGIN_CODE
+            RESERVE_FRAME_WORD();
             PUSH_I8(0);
             psyco_inc_stackdepth(po);
             shared[*n].word = po->stack_depth;
@@ -5303,7 +5304,7 @@ gen_inline_resume(PsycoObject *po, vinfo_t *vgen)
     /* paused at a loop head by a step that ran Python, which may have made
        its generator real around a frame object it asked for: this step is
        that step going on, with that frame and generator
-       (frames.c:inline_gen_realise), and lets them go at its end */
+       (frames.c:inline_gen_realise_lv), and lets them go at its end */
     po->pr.inlgen_kept = inlgen_fixed(vgen, iINLGEN_KEPT) == INLGEN_KEPT;
     inlgen_set_fixed(po, vgen, iINLGEN_KEPT, 0);
     PsycoInlineGen_SetPlace(po, vgen, INLGEN_RUNNING);

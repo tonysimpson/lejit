@@ -483,6 +483,15 @@ walk_compiled_at(le_walk_t *w, char **slot)
 #endif
         w->level = 0;
         w->state = WALK_COMPILED;
+#if ALL_CHECKS
+        /* the frame reached in a call that can run Python has set its
+           frame_obj word (codegen.h:psyco_emit_header) */
+        if (w->rec != NULL && w->rec->count > 0 &&
+            *(long *)(w->base - sizeof(long)) == LE_FRAME_WORD_UNSET)
+            psyco_fatal_msg(
+                "a walk reached a frame whose frame_obj word "
+                "is not set");
+#endif
         if (w->rec == NULL || w->rec->count == 0)
             return walk_compiled_at(w, (char **)w->base);
         return true;
@@ -1542,13 +1551,15 @@ psyco_build_pyframe(PyCodeObject *co, PyObject *globals,
    (f_trace, f_back, identity and what is stored in f_locals stay; ceval
    goes on with it when the frame is handed over, psyco_resume_begin).
    The machine frame has one word for them, its frame_obj word
-   (codegen.h:psyco_frame_obj_word), NULL at entry, just below its frame
-   base (word_at). The first ask makes the record the word
-   points to, a slot for each level (0 the machine frame, then each frame
-   inlined in it), each holding its level's object. Nothing is stored
-   while none is asked for; each exit of the frame tests the word and
-   takes ownership (le_frame_take_ownership), each end of an inlined
-   level tests it and lets its own level's go (psyco_inline_frame_left),
+   (codegen.h:psyco_emit_header), set to NULL at its first call that can
+   run Python, just below its frame base (word_at). The first ask makes the
+   record the word points to, a slot for each level (0 the machine frame, then
+   each frame inlined in it), each holding its level's object. Nothing is
+   stored while none is asked for; each exit of the frame tests the word and
+   takes ownership (le_frame_take_ownership), each return of an inlined
+   level tests it and takes ownership of its own level's
+   (psyco_inline_frame_ends), each other end lets it go
+   (psyco_inline_frame_left),
    and a hand-off to ceval takes the objects into the frames it builds.
    An object's locals and line are read from the frame when asked for
    (view_sync, kept_lasti). It finds its level through the note in its
@@ -2706,6 +2717,20 @@ le_frame_take_ownership(le_frame_rec_t **word, long place)
 }
 
 DEFINEFN void
+psyco_inline_frame_ends(le_frame_rec_t **word, long level, long place)
+{
+    le_frame_rec_t *r = *word;
+    PyFrameObject *f;
+    PyObject *t, *v, *tb;
+    if (r == NULL || r->level[level].frame == NULL || r->level[level].gen)
+        return;
+    PyErr_Fetch(&t, &v, &tb);
+    f = level_end(&r->level[level], place);
+    Py_XDECREF(f);
+    PyErr_Restore(t, v, tb);
+}
+
+DEFINEFN void
 le_frame_release(le_frame_rec_t **word)
 {
     le_frame_rec_t *r = *word;
@@ -3644,11 +3669,20 @@ method_replace(PyTypeObject *tp, const char *name, int flags, PyCFunction meth,
 static PyObject *
 frame_get_back(PyFrameObject *frame, void *closure)
 {
-    PyFrameObject *back = le_frame_object_back(frame);
+    PyFrameObject *back = le_frame_object_back(frame), *found = NULL;
     frame_level_t *lv;
     run_entry_t e;
-    if (back == NULL && kept_live(frame))
-        back = frame->f_back = level_caller(live_level(frame));
+    PyObject *r;
+    if (back == NULL && kept_live(frame)) {
+        back = level_caller(live_level(frame));
+        /* a generator's frame keeps no caller once its step is over, as
+           gen_send_ex leaves it: not stored */
+        if (le_pyframe_code(frame)->co_flags &
+            (CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR))
+            found = back;
+        else
+            frame->f_back = back;
+    }
     /* a generator's frame its body runs on as a direct call is linked
        only to the frame the call was made from; a frame entered through
        C from a frameless run is in that run, entered at 'back' (none for
@@ -3661,13 +3695,15 @@ frame_get_back(PyFrameObject *frame, void *closure)
         struct back_s b = {.frame = frame, .back = back};
         pvisitframes(visit_back_frame, &b);
         PyErr_Clear();
-        if (b.top != NULL)
+        if (b.top != NULL) {
+            Py_XDECREF(found);
             return (PyObject *)b.top;
+        }
     }
-    if (back == NULL)
-        Py_RETURN_NONE;
-    Py_INCREF(back);
-    return (PyObject *)back;
+    r = back != NULL ? (PyObject *)back : Py_None;
+    Py_INCREF(r);
+    Py_XDECREF(found);
+    return r;
 }
 
 static PyGetSetDef back_getset = {NULL, (getter)frame_get_back};
@@ -5897,7 +5933,21 @@ le_current_frames(PyObject *self, PyObject *unused)
         Py_DECREF(d);
         return NULL;
     }
-    id = PyLong_FromUnsignedLong(PyThreadState_GET()->thread_id);
+    /* the key CPython made for this thread, so that no other is made */
+    {
+        Py_ssize_t pos = 0;
+        PyObject *k, *v;
+        unsigned long me = PyThreadState_GET()->thread_id;
+        id = NULL;
+        while (id == NULL && PyDict_Next(d, &pos, &k, &v))
+            if (PyLong_Check(k) && PyLong_AsUnsignedLong(k) == me)
+                id = k;
+        PyErr_Clear();
+        if (id != NULL)
+            Py_INCREF(id);
+        else
+            id = PyLong_FromUnsignedLong(me);
+    }
     err = id == NULL ? -1 : PyDict_SetItem(d, id, (PyObject *)f);
     Py_XDECREF(id);
     Py_DECREF(f);

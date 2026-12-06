@@ -34,39 +34,123 @@ integer_lshift_i(PsycoObject *po, vinfo_t *v1, long counter);
 
 DEFINEFN
 void
-psyco_emit_header(PsycoObject *po, int nframelocal)
+psyco_emit_header(PsycoObject *po)
 {
-    int j = nframelocal;
-    vinfo_array_t *array;
     extra_assert(LOC_CONTINUATION->array->count == 0);
-    /* nothing pushed yet: the first word is just below the return address */
+    /* nothing pushed yet: the word is just below the return address */
     extra_assert(po->stack_depth == getstack(LOC_CONTINUATION->source));
+    /* nothing emitted: the word is unset, NULL as far as the code
+       compiled from here knows, until psyco_frame_obj_word_set */
+    LOC_CONTINUATION->array = array_new(1);
+    LOC_CONTINUATION->array->items[0] = vinfo_new(CompileTime_New(0));
+}
 
-    BEGIN_CODE
-    INITIALIZE_FRAME_LOCALS(nframelocal);
-    po->stack_depth += sizeof(long) * nframelocal;
-    END_CODE
-
-    array = LOC_CONTINUATION->array = array_new(nframelocal);
-    while (j--)
-        array->items[j] = vinfo_new(RunTime_NewStack(
-            po->stack_depth - sizeof(long) * j, false, false));
+/* level 0's LOC_CONTINUATION, or NULL */
+static vinfo_t *
+frame_continuation(PsycoObject *po)
+{
+    if (!po->pr.inline_depth)
+        return LOC_CONTINUATION;
+    return LOC_INLINING == NULL
+               ? NULL
+               : psyco_level_vlocals(po, 0)[INDEX_LOC_CONTINUATION];
 }
 
 DEFINEFN void
 psyco_frame_header(PsycoObject *po)
 {
     if (!po->pr.inline_depth && LOC_CONTINUATION->array == NullArray)
-        psyco_emit_header(po, 1);
+        psyco_emit_header(po);
 }
 
 DEFINEFN vinfo_t *
 psyco_frame_obj_word(PsycoObject *po)
 {
-    vinfo_t *cont = po->pr.inline_depth
-                        ? psyco_level_vlocals(po, 0)[INDEX_LOC_CONTINUATION]
-                        : LOC_CONTINUATION;
-    return cont->array->count == 0 ? NULL : cont->array->items[0];
+    vinfo_t *cont = frame_continuation(po);
+    return cont == NULL || cont->array->count == 0 ? NULL
+                                                   : cont->array->items[0];
+}
+
+/* the stack position of the frame_obj word, just below level 0's return
+   address, or -1 if the machine frame has none */
+static long
+frame_word_pos(PsycoObject *po)
+{
+    vinfo_t *cont = frame_continuation(po);
+    if (cont == NULL || cont->array->count == 0 || !is_runtime(cont->source))
+        return -1;
+    return getstack(cont->source) + (long)sizeof(long);
+}
+
+DEFINEFN int
+psyco_frame_word_fold(PsycoObject *po)
+{
+    long pos = frame_word_pos(po);
+    if (pos < 0 || po->stack_depth >= pos)
+        return 0;
+    /* nothing may have been put below the return address before */
+    psyco_assert(po->stack_depth == pos - (long)sizeof(long));
+    po->stack_depth = pos;
+    return sizeof(long);
+}
+
+#if ALL_CHECKS
+DEFINEFN long
+psyco_frame_word_unset_at(PsycoObject *po)
+{
+    vinfo_t *word = psyco_frame_obj_word(po);
+    return word != NULL && is_compiletime(word->source) ? frame_word_pos(po)
+                                                        : -1;
+}
+#endif
+
+/* the word is set from here on: it is NULL, or a record */
+static vinfo_t *
+frame_word_now_set(PsycoObject *po, vinfo_t *word, long pos)
+{
+    sk_decref(CompileTime_Get(word->source));
+    word->source = RunTime_NewStack(pos, false, false);
+    return word;
+}
+
+DEFINEFN vinfo_t *
+psyco_frame_obj_word_set(PsycoObject *po)
+{
+    vinfo_t *word = psyco_frame_obj_word(po);
+    long pos;
+    if (word == NULL || !is_compiletime(word->source))
+        return word;
+    pos = frame_word_pos(po);
+    extra_assert(pos > 0);
+    BEGIN_CODE
+    if (po->stack_depth < pos) {
+        /* reserved and stored at once */
+        extra_assert(po->stack_depth == pos - (long)sizeof(long));
+        PUSH_I8(0);
+        psyco_inc_stackdepth(po);
+    }
+    else
+        MOV_O_I32(REG_X64_RSP, STACK_POS_OFFSET(pos), 0);
+    END_CODE
+    return frame_word_now_set(po, word, pos);
+}
+
+DEFINEFN void
+psyco_frame_obj_word_set_first(PsycoObject *po)
+{
+    vinfo_t *word = psyco_frame_obj_word(po);
+    long pos;
+    int fold;
+    if (word == NULL || !is_compiletime(word->source))
+        return;
+    pos = frame_word_pos(po);
+    BEGIN_CODE
+    MOV_O_I32(REG_X64_RSP, STACK_POS_OFFSET(pos), 0);
+    extra_assert(le_frame_word_store_size(po->code) == code - po->code);
+    fold = psyco_frame_word_fold(po);
+    STACK_CORRECTION(fold);
+    END_CODE
+    frame_word_now_set(po, word, pos);
 }
 
 DEFINEFN
@@ -429,12 +513,14 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
            finds it */
         if ((!(flags & CfNoPython) || (flags & CfWalks) ||
              LE_GC_IN_ALLOCATION) &&
-            !po->pr.return_tagged)
+            !po->pr.return_tagged) {
+            psyco_frame_obj_word_set(po);
             psyco_note_call_site(po,
                                  po->pr.call_site
                                      ? po->pr.call_site - 1
                                      : po->pr.next_instr & ~NEXT_INSTR_POP,
                                  !(flags & CfNoPython));
+        }
         vresult = run_time_call(po, c_function, vtarget, flags, count, argtags,
                                 args, totalstackspace);
         po->pr.call_noted = 0;
@@ -1040,6 +1126,10 @@ record_build(PsycoObject *po, const resume_level_t *levels, bool slots,
             record_freeze(po, reg_pos, false);
         return NULL;
     }
+    /* a walk can reach the frame at this call: its word is set (a
+       stub's frame has it stored by the stub's entry, dispatcher.c) */
+    extra_assert(on_heap || count == 0 || psyco_frame_obj_word(po) == NULL ||
+                 !is_compiletime(psyco_frame_obj_word(po)->source));
     if (count > 0)
         record_freeze(po, reg_pos, true);
     if (on_heap) {
@@ -1126,7 +1216,8 @@ DEFINEFN le_call_record_t *
 psyco_stub_record(PsycoObject *po)
 {
     long reg_pos[REG_TOTAL];
-    long depth = po->stack_depth;
+    /* past the word the trampoline skips */
+    long depth = po->stack_depth + sizeof(long);
     int i;
     if (po->pr.co == NULL)
         return NULL;

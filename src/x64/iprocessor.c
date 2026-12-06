@@ -599,6 +599,11 @@ write_stub_trampoline(PsycoObject *po, bool respawn)
 {
     int i;
     BEGIN_CODE
+    /* the word below the stack pointer is left as it is: it is the
+       frame_obj word's slot of a frame that hasn't reserved it yet
+       (codegen.h:psyco_emit_header), which the compile's C entry stores
+       in where it is unset (dispatcher.c:stub_word_enter) */
+    LEA_R_O(REG_X64_RSP, REG_X64_RSP, -(long)sizeof(long));
     for (i = 0; i < LE_STUB_SAVED_REGS; i++) PUSH_R(le_stub_saved_regs[i]);
     SUB_R_I8(REG_X64_RSP, LE_STUB_XMM_AREA);
     for (i = 0; i < 7; i++) MOVSD_O_XMM(REG_X64_RSP, 8 * i, 8 + i);
@@ -608,7 +613,7 @@ write_stub_trampoline(PsycoObject *po, bool respawn)
     MOVSX_QR_DO(REG_X64_RDX, REG_X64_R11, 0);
     ADD_R_R(REG_X64_RDX, REG_X64_RSP);
     LEA_R_O(REG_X64_RDX, REG_X64_RDX,
-            LE_STUB_SAVED_REGS * (long)sizeof(long) + LE_STUB_XMM_AREA);
+            (LE_STUB_SAVED_REGS + 1) * (long)sizeof(long) + LE_STUB_XMM_AREA);
     MOV_R_R(REG_X64_RDI, REG_X64_R11); /* the stub's record */
     code = c_stack_take(code);
     PUSH_R(REG_X64_RCX);
@@ -628,6 +633,7 @@ write_stub_trampoline(PsycoObject *po, bool respawn)
     ADD_R_I8(REG_X64_RSP, LE_STUB_XMM_AREA);
     MOV_R_R(REG_X64_R11, REG_X64_RAX);
     for (i = LE_STUB_SAVED_REGS; i--;) POP_R(le_stub_saved_regs[i]);
+    LEA_R_O(REG_X64_RSP, REG_X64_RSP, sizeof(long));
     JMP_R(REG_X64_R11);
     END_CODE
 }

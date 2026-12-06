@@ -74,6 +74,13 @@ psyco_innermost_function(PyCodeObject *co);
 EXTERNFN PyObject *
 psyco_inline_frame_left(le_frame_rec_t **word, long paused, long level,
                         long place);
+/* Compiled code ending an inlined frame that ran Python by its return,
+   while the call's record still holds the frame's locals, calls this
+   where its machine frame's frame_obj word 'word' is set: the frame
+   object asked for at 'level' takes ownership as a call's does at its
+   exit (le_frame_take_ownership), left at 'place' (bytes), and goes. */
+EXTERNFN void
+psyco_inline_frame_ends(le_frame_rec_t **word, long level, long place);
 /* the generator 'gen' paused at its yield at 'pos', with its 'nstack'
    stack items under the value yielded, with the words (borrowed) of its
    body compiled into its consumer's loop: its locals, then its stack */

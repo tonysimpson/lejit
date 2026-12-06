@@ -1372,6 +1372,8 @@ psyco_inline_store_begin(PsycoObject *po, inline_store_t *s)
                  !is_virtualtime(s->value->source));
     if (!is_respawning(po) && po->codelimit - po->code < 1024)
         PsycoObject_EmergencyCodeRoom(po); /* room for both passes */
+    /* the miss path calls a glue that can run Python (CALL_GLUE) */
+    psyco_frame_obj_word_set(po);
     BEGIN_CODE
     NEED_CC();
     NEED_REGISTER(REG_X64_RAX);
@@ -1790,6 +1792,8 @@ psyco_inline_load(PsycoObject *po, inline_load_t *s)
     extra_assert(!is_virtualtime(s->obj->source));
     if (!is_respawning(po) && po->codelimit - po->code < 512)
         PsycoObject_EmergencyCodeRoom(po);
+    /* the miss path calls a glue that can run Python (CALL_GLUE) */
+    psyco_frame_obj_word_set(po);
     BEGIN_CODE
     NEED_CC();
     NEED_REGISTER(REG_X64_RAX);
@@ -2261,6 +2265,8 @@ psyco_global_load(PsycoObject *po, PyObject *globals, PyObject *name,
     int i, nmiss = 2;
     if (!is_respawning(po) && po->codelimit - po->code < 128)
         PsycoObject_EmergencyCodeRoom(po);
+    /* the miss path calls a glue that can run Python (CALL_GLUE) */
+    psyco_frame_obj_word_set(po);
     BEGIN_CODE
     NEED_CC();
     NEED_REGISTER(REG_X64_RAX);

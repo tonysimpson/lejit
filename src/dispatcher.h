@@ -398,6 +398,16 @@ psyco_respawn_detected(PsycoObject *po);
    call to the compiler gets its record (dispatcher.c:stub_frame_word) */
 EXTERNFN void
 le_stub_frame_made(PsycoObject *po);
+/* where the stub being entered was reached with its frame's frame_obj
+   word unset, the code compiled from it starts with the word's store
+   (dispatcher.c, stub_word_first): psyco_stub_word_begin emits it, if
+   'po' is that compile's state, as the first code of the stub's
+   continuation; psyco_stub_word_pending says whether it is to come */
+EXTERNFN bool
+psyco_stub_word_pending(PsycoObject *po);
+EXTERNFN void
+psyco_stub_word_begin(PsycoObject *po);
+
 #if ALL_CHECKS
 EXTERNVAR bool le_stub_replaying;
 #endif

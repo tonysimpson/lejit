@@ -1224,16 +1224,27 @@ psyco_compile_code(PsycoObject *po, mergepoint_t *mp)
     vcompatible_t *cmp;
 
     /* What the frame borrows is owned first, as psyco_compile does, by code
-       in the new buffer, the only code of this block that runs */
-    if (mp != NULL && PsycoCompact_Borrows(po)) {
+       in the new buffer, the only code of this block that runs; so is
+       the frame_obj word stored first, by the code compiled from a stub
+       reached with it unset (dispatcher.h) */
+    bool word_first = psyco_stub_word_pending(po);
+    if ((mp != NULL && PsycoCompact_Borrows(po)) || word_first) {
         compile_now = psyco_code_open_count() < OPEN_EXTENTS_MAX;
         codebuf = psyco_new_code_buffer(po, NULL, &po->codelimit);
         po->code = insn_code_label(codebuf->codestart);
         psyco_frame_header(po);
-        code1 = compile_now
-                    ? psyco_compile(po, mp, false)
-                    : psyco_coding_pause(po, CC_ALWAYS_TRUE,
-                                         &psyco_resume_compile, NULL, 0);
+        psyco_stub_word_begin(po);
+        if (!compile_now)
+            code1 = psyco_coding_pause(po, CC_ALWAYS_TRUE,
+                                       &psyco_resume_compile, NULL, 0);
+        else if (mp != NULL)
+            code1 = psyco_compile(po, mp, false);
+        else {
+            /* a respawn replays from the state after the store */
+            CodeBufferObject *after = psyco_proxy_code_buffer(po, NULL);
+            po->code = insn_code_label(after->codestart);
+            code1 = GLOBAL_ENTRY_POINT(po);
+        }
         CLOSE_CODE("block", codebuf->codestart, code1);
         return codebuf;
     }
@@ -1253,9 +1264,9 @@ psyco_compile_code(PsycoObject *po, mergepoint_t *mp)
     codebuf = psyco_new_code_buffer(po, mp == NULL ? NULL : &mp->entries,
                                     &po->codelimit);
     po->code = insn_code_label(codebuf->codestart);
-    /* a call's entry: its snapshot is the state before the header, which
-       the code starts with, so that nothing it makes run-time first, here
-       or in a block it goes on to, is pushed where the word goes */
+    /* a call's entry: the frame_obj word is given before anything is made
+       run-time, here or in a block it goes on to, so that its slot is
+       reserved before any value is pushed where it goes */
     psyco_frame_header(po);
 
     if (compile_now && mp != NULL && mp->blocks > 0 &&
