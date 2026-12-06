@@ -409,18 +409,31 @@ intlog2(long value)
 /*****************************************************************/
 /***   code termination                                        ***/
 
-/* write a function header reserving 'nframelocal' machine words for
-   local storage. These are put in an array under LOC_CONTINUATION as
-   run-time values. Do not use this with nframelocal==0; no header is
-   needed (so far) in this case. */
+/* Give the machine frame its frame_obj word (Python/frames.c,
+   le_frame_rec_t), the first word below its return address, b - 8 from
+   its frame base b. Nothing is emitted: the word is unset, a compile-time
+   NULL, and its slot is reserved by the frame's first stack adjustment
+   (psyco_frame_word_fold). The compiler stores NULL there, and the word is
+   run-time from then on (set), before the first call that can run Python
+   on each path (psyco_frame_obj_word_set); exits test it only where it is
+   set. */
 EXTERNFN void
-psyco_emit_header(PsycoObject *po, int nframelocal);
-/* The frame_obj word of the machine frame po's level is in, the first word
-   its header reserves, NULL at entry: the record of the frame objects
-   asked for while the frame runs (Python/frames.c, le_frame_rec_t). Every
-   machine frame has one (pycompiler.c); NULL before the header. */
+psyco_emit_header(PsycoObject *po);
+/* the frame_obj word of the machine frame po's level is in: a
+   compile-time NULL where unset, else its run-time stack slot; NULL before
+   the header */
 EXTERNFN vinfo_t *
 psyco_frame_obj_word(PsycoObject *po);
+/* the same, set first, emitting the store of NULL where it is unset: for
+   a call that can run Python, or code giving the word to C */
+EXTERNFN vinfo_t *
+psyco_frame_obj_word_set(PsycoObject *po);
+/* the code compiled from a stub reached with the word unset, which the
+   stub's C entry stored NULL in: the store as its first instruction, then
+   the slot reserved; the stub's first entry goes on after the store
+   (le_frame_word_store_size) */
+EXTERNFN void
+psyco_frame_obj_word_set_first(PsycoObject *po);
 
 /* write a return in return context 'context' (returns.h), clearing the
    stack as necessary, and releases 'po'. 'retval' goes in RAX unless it

@@ -1806,6 +1806,7 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
    LEA keeps the flags, as PUSH does */
 #define SAVE_REG_VINFO(vi, rg)                       \
     do {                                             \
+        RESERVE_FRAME_WORD();                        \
         if (REG_IS_XMM(rg)) {                        \
             LEA_R_O(REG_X64_RSP, REG_X64_RSP, -8);   \
             MOVSD_O_XMM(REG_X64_RSP, 0, XMM_HW(rg)); \
@@ -2122,6 +2123,49 @@ le_patch_rel32(code_t *end, code_t *target)
         le_trace_jump_cond((code_t *)(code), (code_t *)(code + 2), \
                            (code_t *)(addr));                      \
         code += 2;                                                 \
+    } while (0)
+
+/* The frame_obj word's slot, b - 8 (codegen.h:psyco_emit_header), is
+   reserved by the first adjustment that leaves a value in a slot below
+   the return address (a spill, a call's saved registers), or by the store
+   that sets the word: psyco_frame_word_fold returns the 8 bytes for the
+   adjustment to add, and counts them, where the frame hasn't reserved it
+   yet, else 0. Below a frame that hasn't, only words that die before the
+   word is set go (a call that can't run Python, its padding), so no value
+   is ever in the word's slot once it is set. */
+EXTERNFN int
+psyco_frame_word_fold(PsycoObject *po);
+/* a word that is not set, in checked builds, so that a walk reaching a
+   frame whose word is unset is caught (Python/frames.c) */
+#define LE_FRAME_WORD_UNSET 0x5A5A5A5A
+/* the bytes of the store psyco_frame_obj_word_set_first starts with at
+   'p', 0 if none is there */
+EXTERNFN int
+le_frame_word_store_size(const code_t *p);
+#if ALL_CHECKS
+EXTERNFN long
+psyco_frame_word_unset_at(PsycoObject *po);
+#define FRAME_WORD_POISON()                                  \
+    do {                                                     \
+        long _unset = psyco_frame_word_unset_at(po);         \
+        if (_unset > 0)                                      \
+            MOV_O_I32(REG_X64_RSP, STACK_POS_OFFSET(_unset), \
+                      LE_FRAME_WORD_UNSET);                  \
+    } while (0)
+#else
+#define FRAME_WORD_POISON() \
+    do {                    \
+    } while (0)
+#endif
+/* the word's slot reserved where it isn't yet, as an adjustment of its
+   own: before a push that leaves a slot in use */
+#define RESERVE_FRAME_WORD()                   \
+    do {                                       \
+        int _fold = psyco_frame_word_fold(po); \
+        if (_fold != 0) {                      \
+            STACK_CORRECTION(_fold);           \
+            FRAME_WORD_POISON();               \
+        }                                      \
     } while (0)
 
 /* correct the stack pointer. With a condition live in the flags this must

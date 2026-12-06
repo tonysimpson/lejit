@@ -1079,6 +1079,8 @@ run_time_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
     }
     if (flags & CfNoReturnValue) {
         if (flags & CfNewRef) {
+            if (!po->pr.return_tagged)
+                psyco_frame_obj_word_set(po);
             BEGIN_CODE
             DEC_OB_REFCNT(REG_X64_RAX);
             END_CODE
@@ -1155,6 +1157,9 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
 
     po->pr.class_unchecked = 1; /* the callee may assign __class__ */
     po->pr.python_call = 1;
+    /* before the registers are pushed: a store or a push, which leave
+       them and the flags */
+    psyco_frame_obj_word_set(po);
     BEGIN_CODE
     /* cannot use NEED_CC(): it might clobber one of the registers
        mentioned in argsources */
@@ -1316,6 +1321,7 @@ psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent)
         return -1;
     /* context 0 is an object, made there (le_returns_of) */
     extra_assert(k > 0 || s != SOURCE_DUMMY);
+    psyco_frame_obj_word_set(po);
     BEGIN_CODE
     ccflags = HAS_CCREG(po);
     if (ccflags)
@@ -1432,6 +1438,7 @@ call_on_frame(PsycoObject *po, vinfo_t *ventry, Source argsources[],
 
     po->pr.class_unchecked = 1; /* the callee may assign __class__ */
     po->pr.python_call = 1;
+    psyco_frame_obj_word_set(po);
     BEGIN_CODE
     ccflags = HAS_CCREG(po);
     if (ccflags)
@@ -2746,4 +2753,20 @@ return_stop(PsycoObject *po)
 {
     psyco_respawn_jump(po);
     PycException_Raise(po, vinfo_new(VirtualTime_New(&EStop)), NULL);
+}
+
+DEFINEFN int
+le_frame_word_store_size(const code_t *p)
+{
+    /* mov qword ptr [rsp + disp8 or disp32], 0 */
+    int n;
+    if (p[0] != 0x48 || p[1] != 0xC7 || p[3] != 0x24)
+        return 0;
+    if (p[2] == 0x44)
+        n = 5;
+    else if (p[2] == 0x84)
+        n = 8;
+    else
+        return 0;
+    return *(const int32_t *)(p + n) == 0 ? n + 4 : 0;
 }

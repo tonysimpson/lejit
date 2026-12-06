@@ -32,10 +32,10 @@
  * exception gets the same. On 3.7 a finally block entered by a
  * pseudo-exception (EReturn, EBreak, EContinue) differs from ceval: it
  * gets a single 3-tuple, which END_FINALLY tells apart from an exception
- * type. The one word psyco_emit_header reserves for every machine frame
- * is its frame_obj word (codegen.h:psyco_frame_obj_word): the record of
- * the frame objects asked for while it runs (frames.c), which each of its
- * exits tests (frame_obj_exit); a frame that catches takes the traceback
+ * type. Every machine frame has its frame_obj word (codegen.h:
+ * psyco_emit_header): the record of the frame objects asked for while it
+ * runs (frames.c), which each of its exits tests where it is set
+ * (frame_obj_exit); a frame that catches takes the traceback
  * frame of the exception as its own (frames.c:psyco_frame_catch).
  */
 #include "pycompiler.h"
@@ -1993,7 +1993,8 @@ frame_obj_exit(PsycoObject *po, int place)
 {
     vinfo_t *word = psyco_frame_obj_word(po), *now;
     int on;
-    if (word == NULL)
+    /* unset on this path: nothing ran that could ask for one */
+    if (word == NULL || is_compiletime(word->source))
         return true;
     /* a word of its own: the word's value changes under calls */
     now = vinfo_new(RunTime_NewStack(getstack(word->source), false, false));
@@ -2131,7 +2132,7 @@ reraise_place(PsycoObject *po, int pos)
         gen_frame_place(po, le_lasti_of(pos));
         return;
     }
-    word = po->pr.inline_depth ? NULL : psyco_frame_obj_word(po);
+    word = po->pr.inline_depth ? NULL : psyco_frame_obj_word_set(po);
     psyco_generic_call(po, cimpl_reraise_place, CfNoReturnValue,
                        word != NULL ? "lllr" : "llll", (long)po->pr.co,
                        (long)pos, (long)PyCode_Addr2Line(po->pr.co, pos),
@@ -2149,7 +2150,7 @@ PsycoTraceBack_Here(PsycoObject *po, int pos)
     int lineno = PyCode_Addr2Line(po->pr.co, lasti);
     /* the frame_obj word, given when this frame catches the exception, so
        that the entry's frame is the frame's own (cimpl_new_frame) */
-    vinfo_t *word = caught_here(po) ? psyco_frame_obj_word(po) : NULL;
+    vinfo_t *word = caught_here(po) ? psyco_frame_obj_word_set(po) : NULL;
     const char *tags = word != NULL ? "lvllr" : "lvlll";
     long kept = 0;
     if (po->pr.inline_depth && level_catches(po, -1)) {
@@ -6280,7 +6281,8 @@ let_inline_frame_go(PsycoObject *po, bool test, bool paused)
 {
     vinfo_t *v, *word = psyco_frame_obj_word(po);
     condition_code_t cc;
-    if (word == NULL)
+    /* unset on this path: none was asked for */
+    if (word == NULL || is_compiletime(word->source))
         return true;
     if (test) {
         int on = runtime_NON_NULL_f(
@@ -6444,7 +6446,7 @@ resume_state(PsycoObject *po, int nstack, long frame)
        returns */
     int nblocks = po->pr.inline_depth ? 0 : po->pr.iblock;
     int i;
-    vinfo_t *st, *word = psyco_frame_obj_word(po);
+    vinfo_t *st, *word = psyco_frame_obj_word_set(po);
     defield_t values = FMUT(DEF_ARRAY(PyObject *, psyco_resume_values_offset));
 
     st = psyco_generic_call(
@@ -9797,7 +9799,7 @@ yield_on_segment(PsycoObject *po, int at)
     if (r != 1)
         return r < 0 ? -1 : 0;
     word = psyco_frame_obj_word(po);
-    if (word != NULL) {
+    if (word != NULL && !is_compiletime(word->source)) {
         vinfo_t *now =
             vinfo_new(RunTime_NewStack(getstack(word->source), false, false));
         r = runtime_NON_NULL_f(po, now);
@@ -10442,7 +10444,7 @@ compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
                             po, cimpl_reraise, CfPyErrAlways, "lvllr",
                             (long)co, LOC_GLOBALS, (long)po->pr.next_instr,
                             (long)PyCode_Addr2Line(co, po->pr.next_instr),
-                            psyco_frame_obj_word(po));
+                            psyco_frame_obj_word_set(po));
                     else
                         psyco_generic_call(
                             po, cimpl_reraise, CfPyErrAlways, "lvlll",
@@ -11145,11 +11147,12 @@ psyco_pycompiler_mainloop(PsycoObject *po)
 
     le_compile_headroom_give();
 
-    /* every machine frame has its frame_obj word, NULL at entry, however
-       many frames are inlined in it later: code is compiled lazily, so
-       its entry can't know whether a frame object will be asked for */
+    /* every machine frame has its frame_obj word, however many frames are
+       inlined in it later: code is compiled lazily, so its entry can't
+       know whether a frame object will be asked for; it is set at the
+       first call that can run Python on each path */
     if (!po->pr.inline_depth && LOC_CONTINUATION->array == NullArray)
-        psyco_emit_header(po, 1);
+        psyco_emit_header(po);
 
     int at_jump_target = 0;
     if (po->pr.next_instr < -1) {
@@ -11736,15 +11739,14 @@ psyco_pycompiler_mainloop(PsycoObject *po)
 #endif
             if (le_handler_find(po->pr.co, handler_pos, &h)) {
                 int next_instr;
-                vinfo_t *word = psyco_frame_obj_word(po), *v, *vts;
+                vinfo_t *word, *v, *vts;
                 if (!compute_and_raise_exception(po))
                     break;
                 clear_pseudo_exception(po);
                 while (STACK_LEVEL() > h.depth) POP_DECREF();
                 if (h.lasti)
                     PUSH(offset_int(lasti));
-                if (raised_again)
-                    word = NULL;
+                word = raised_again ? NULL : psyco_frame_obj_word_set(po);
                 vts = le_tstate_load(po);
                 if (vts == NULL)
                     break;
@@ -11821,15 +11823,14 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                    it. */
                 int next_instr, i, handler = b->b_handler;
                 vinfo_array_t *array;
-                vinfo_t *word = psyco_frame_obj_word(po), *ok;
+                vinfo_t *word, *ok;
                 if (!compute_and_raise_exception(po))
                     break;
                 clear_pseudo_exception(po);
                 block_setup(po, EXCEPT_HANDLER, -1,
                             STACK_LEVEL()); /* reuses *b */
                 array = array_new(6);
-                if (raised_again)
-                    word = NULL;
+                word = raised_again ? NULL : psyco_frame_obj_word_set(po);
                 ok = psyco_generic_call(po, cimpl_push_exc_info,
                                         CfNoReturnValue,
                                         word != NULL ? "Ar" : "Al", array,

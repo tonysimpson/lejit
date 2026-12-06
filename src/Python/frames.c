@@ -483,6 +483,15 @@ walk_compiled_at(le_walk_t *w, char **slot)
 #endif
         w->level = 0;
         w->state = WALK_COMPILED;
+#if ALL_CHECKS
+        /* the frame reached in a call that can run Python has set its
+           frame_obj word (codegen.h:psyco_emit_header) */
+        if (w->rec != NULL && w->rec->count > 0 &&
+            *(long *)(w->base - sizeof(long)) == LE_FRAME_WORD_UNSET)
+            psyco_fatal_msg(
+                "a walk reached a frame whose frame_obj word "
+                "is not set");
+#endif
         if (w->rec == NULL || w->rec->count == 0)
             return walk_compiled_at(w, (char **)w->base);
         return true;
