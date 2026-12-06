@@ -8,9 +8,9 @@
  *    in 'diff' to be un-promoted, and so is a virtual int's known value where
  *    the snapshot's is run-time. Before comparing, canonical_int writes
  *    a constant small int or bool in a local as a virtual int, so the two
- *    forms of a counter compare. A 16-byte stack-alignment test
+ *    forms of a counter compare. A return-address test
  *    (compare_return_address) rejects otherwise good matches whose
- *    return-address slot differs mod 16: x86-64 call alignment.
+ *    return-address slot differs: a callee returns with a plain 'ret'.
  *    A run-time value's known field that the snapshot lacks is dropped if
  *    nothing since the last merge point relied on it (rule 1,
  *    compatible_unused_fact), except in the compare a promotion's
@@ -3036,20 +3036,17 @@ psyco_make_dead_virtuals_real(PsycoObject *po, mergepoint_t *mp)
     return true;
 }
 
-/* Call alignment. Compiled code aligns its C calls
-   from the position of the return-address slot (STACK_DEPTH_SINCE_CALL),
-   and unification can't move that slot, so a state may only jump into a
-   block whose return address is at the same position mod 16. Only that
-   slot is compared: the frame locals stored under it (codegen.c) are
-   visited after it and must not decide the test, or a call with more
-   run-time arguments would take a block compiled for one with fewer.
-   Once the frame_obj word is set, the slot must not move at all: the
-   frame's base would move with it, and a frame object's record made
-   meanwhile is found by the base it was made at (Python/frames.c). */
+/* The return address stays where the call pushed it: a state may only
+   jump into a block whose return-address slot is at the same position.
+   The callee's plain 'ret' then leaves the stack pointer where its
+   caller removes the arguments from, and the frame base above the
+   return address stays its caller's (frames.h). Only that slot is
+   compared: the frame locals stored under it (codegen.c) are visited
+   after it and must not decide the test, or a call with more run-time
+   arguments would take a block compiled for one with fewer. */
 typedef struct {
     vinfo_t *ret; /* the live state's return-address slot */
     int match;    /* -1 until it is visited */
-    bool fixed;   /* the slot must stay where it is */
 } alignment_test_t;
 
 static vinfo_t *
@@ -3064,9 +3061,7 @@ static void
 compare_return_address(vinfo_t *a, RunTimeSource bsource, alignment_test_t *t)
 {
     if (a == t->ret)
-        t->match =
-            t->fixed ? getstack(a->source) == getstack(bsource)
-                     : (getstack(a->source) % 16) == (getstack(bsource) % 16);
+        t->match = getstack(a->source) == getstack(bsource);
 }
 
 /* One form for small ints and bools at merge points:
@@ -3875,10 +3870,7 @@ psyco_compatible(PsycoObject *po, mergepoint_t *mp)
         compatible_drops = 0;
         fz_check_invariant(&codebuf->snapshot);
         if (fz_compatible_array(&po->vlocals, &codebuf->snapshot, &result)) {
-            vinfo_t *word = psyco_frame_obj_word(po);
-            alignment_test_t alignment = {
-                return_address_slot(po), -1,
-                word != NULL && !is_compiletime(word->source)};
+            alignment_test_t alignment = {return_address_slot(po), -1};
             fz_find_runtimes(&po->vlocals, &codebuf->snapshot,
                              (fz_find_fn)&compare_return_address, &alignment,
                              false);

@@ -76,9 +76,8 @@ psyco_call_address(PsycoObject *po, vinfo_t *vtarget, int flags,
 
 /* the stack an 'i' array of 'count' words takes: whole 16-byte units, so
    that the depth after the call keeps the parity it would have without
-   the array. A block is matched only at the same return-address slot mod
-   16 (dispatcher.c:compare_return_address); a path reached at the other
-   parity would compile its blocks again. */
+   the array, and the calls after it stay aligned from the
+   return-address slot (dispatcher.c:compare_return_address). */
 #define INPUT_ARRAY_BYTES(count) ((((count) + 1) & ~1) * (int)sizeof(long))
 
 /* compile_time_call's result for a fresh object (psyco_shared_constant):
@@ -286,13 +285,6 @@ get_arguments_count(vinfo_array_t *vlocals)
        arguments */
     return (retpos - (INITIAL_STACK_DEPTH + 2 * sizeof(long))) / sizeof(long);
 }
-
-/* where po's machine frame keeps its return address now, in bytes below
-   the top of its arguments: where the call pushed it, unless a block it
-   went on in keeps it elsewhere (a unification may move it, as any stack
-   value) */
-EXTERNFN long
-psyco_ret_below(PsycoObject *po);
 
 /*****************************************************************/
 /***   Emit common instructions                                ***/

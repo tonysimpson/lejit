@@ -36,9 +36,7 @@ DEFINEFN void
 function_return(PsycoObject *po, Source retval, int nframelocal, long retpos,
                 int context)
 {
-    int post_return_stack_depth = 0;
-    int pre_return_stack_correction = 0;
-    int return_depth = sizeof(long) + INITIAL_STACK_DEPTH;
+    int pre_return_stack_correction;
     BEGIN_CODE
     /* the return value in RAX, which nothing below changes; a return
        with none leaves RAX as it is */
@@ -46,10 +44,11 @@ function_return(PsycoObject *po, Source retval, int nframelocal, long retpos,
         LOAD_REG_FROM(retval, REG_FUNCTIONS_RETURN);
     (void)nframelocal; /* the frame's header words go with the rest */
 
+    /* down to the return address, which a plain 'ret' pops: the caller
+       removes the frame base and the arguments it pushed, as C does */
     pre_return_stack_correction = retpos - po->stack_depth;
     STACK_CORRECTION(pre_return_stack_correction);
     po->stack_depth += pre_return_stack_correction;
-    post_return_stack_depth = po->stack_depth - return_depth;
     if (context > 0) {
         /* through slot 'context' of the call's record, found from the
            return address through the no-op after the call, written over
@@ -62,16 +61,7 @@ function_return(PsycoObject *po, Source retval, int nframelocal, long retpos,
                     (context - 1) * (long)sizeof(code_t *));
         MOV_A_R(REG_X64_RSP, REG_X64_R11);
     }
-    if (post_return_stack_depth >= 0x8000) {
-        POP_R(REG_TRANSIENT_2);
-        STACK_CORRECTION(-post_return_stack_depth);
-        PUSH_R(REG_TRANSIENT_2);
-        po->stack_depth = return_depth;
-        RET();
-    }
-    else {
-        RET_N(post_return_stack_depth);
-    }
+    RET();
     po->stack_depth = 0;
 
     END_CODE

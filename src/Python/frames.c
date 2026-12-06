@@ -7456,9 +7456,9 @@ returned:
         le_frame_release(word);
     }
     *rax = (long)result;
-    /* the frame returns as its own return would, its arguments popped:
-       an object in its code's object context, an error in the error
-       context */
+    /* the frame returns as its own return would, its caller left to
+       remove its arguments: an object in its code's object context, an
+       error in the error context */
     r.r10 = *(long *)base;
     r.target = (code_t *)r.r10;
     k = result == NULL ? LE_RETURN_ERROR
@@ -7466,6 +7466,6 @@ returned:
     if (k > 0)
         r.target =
             LE_RETURN_SLOTS_OF(psyco_call_record_at(r.target))->slot[k - 1];
-    saved[LE_RETURN_PARTS + 1] = (long)(base + rec->return_sp);
+    saved[LE_RETURN_PARTS + 1] = (long)(base + sizeof(long));
     return r;
 }

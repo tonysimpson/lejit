@@ -125,6 +125,10 @@ write_glue_run_code_fn(PsycoObject *po, bool aligned)
     code = parts_kept(code);
     END_SHORT_JUMP(2);
     leave = code;
+    /* the callee leaves the arguments and the frame base, as many as the
+       run has: the stack pointer back from the thread's entry, 'g' */
+    MOV_R_FS(REG_X64_R10, le_thread_entry_at);
+    LEA_R_O(REG_X64_RSP, REG_X64_R10, -11 * (long)sizeof(long));
     MOV_R_O(REG_X64_R10, REG_X64_RSP, 2 * sizeof(long));
     MOV_FS_R(le_thread_entry_at, REG_X64_R10);
     MOV_R_O(REG_X64_R10, REG_X64_RSP, 4 * sizeof(long));
@@ -410,7 +414,7 @@ step_return(PsycoObject *po, code_t *code, int k)
         code = slot_of_return(po, code, k);
         MOV_A_R(REG_X64_RSP, REG_X64_R11);
     }
-    RET_N(3 * sizeof(long)); /* the two arguments and the frame base */
+    RET(); /* the stepping code removes its arguments */
     return code;
 }
 
@@ -481,7 +485,9 @@ write_resume_from_c(PsycoObject *po, code_t *code, code_t *in)
     code = parts_kept(code);
     END_SHORT_JUMP(0);
     leave = code;
-    ADD_R_I8(REG_X64_RSP, sizeof(long));
+    /* the two arguments and the frame base, left by the callee, and no
+       function */
+    ADD_R_I8(REG_X64_RSP, 4 * sizeof(long));
     POP_R(REG_X64_R10);
     MOV_FS_R(le_thread_entry_at, REG_X64_R10);
     ADD_R_I8(REG_X64_RSP, sizeof(long));

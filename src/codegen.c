@@ -1179,7 +1179,6 @@ record_build(PsycoObject *po, const resume_level_t *levels, bool slots,
     /* the stack pointer is f.depth's (record_freeze), and the frame base
        is above it */
     r->below = RECORD_SKEW + (int)FRAME_BASE_OFFSET();
-    r->return_sp = (int)psyco_ret_below(po);
     return r;
 }
 
@@ -1241,14 +1240,6 @@ psyco_stub_record_free(le_call_record_t *r)
     void **at = (void **)r - 1;
     PyMem_Free(*at);
     PyMem_Free(at);
-}
-
-DEFINEFN
-long
-psyco_ret_below(PsycoObject *po)
-{
-    return po->stack_depth + sizeof(long) - STACK_DEPTH_SINCE_CALL() -
-           INITIAL_STACK_DEPTH;
 }
 
 /* whether a record can give virtual 'vi', as record_gives reads it */
