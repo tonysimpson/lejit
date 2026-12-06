@@ -22,4 +22,10 @@ EXTERNFN PyObject *
 le_gen_of_call(PyThreadState *ts, le_frame_t *f, PyObject *done, bool *made);
 #endif
 
+/* The eval hook given the frame 'f' of a generator or coroutine CPython
+   made, about to take its first step: made ours, to be stepped compiled
+   (le_gen_hook), or false, nothing done, where ceval must run it */
+EXTERNFN bool
+le_gen_adopt(PyThreadState *ts, le_frame_t *f);
+
 #endif /* LE_GENREAL_H */
