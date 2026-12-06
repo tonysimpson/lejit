@@ -76,6 +76,9 @@ struct CodeBufferObject_s {
     global_entries_t *ge;       /* the list it is registered in, or NULL */
     struct le_log_entry_s *log; /* its compile's reads (LE_LOG_READ) */
     le_piece_t *piece;          /* the piece it was made in */
+    /* listed in 'ge' while its compile runs: that compile's guard, then
+       NULL once the compile ends and publishes it */
+    struct le_compile_guard_s *pending;
     /* of the snapshot, if 'ge' (dispatcher.h); last, and as large as its
        type says: none in a CodeBuffer_Type, 'head' in a
        CodeBufferShort_Type, 'full' in a CodeBufferSummary_Type */
@@ -333,6 +336,10 @@ typedef struct le_compile_guard_s {
     bool keep_facts;
     parked_state_t *offered_ps;
     PsycoObject *offered_po;
+    /* the first block its compile listed at a merge point, and how many
+       blocks had been published there then (psyco_published_same) */
+    CodeBufferObject *first;
+    long first_published;
 #if ALL_CHECKS
     const char *respawn_file; /* dispatcher.h:LE_RESPAWN_SITE's, restored */
     int respawn_line;
@@ -409,6 +416,22 @@ EXTERNFN void
 psyco_guard_retry(le_compile_guard_t *g);
 EXTERNFN void
 psyco_guard_abandon(void); /* for psyco_out_of_memory */
+/* The compile under the current guard is undone as if it had run out of
+   memory, and goes on to its end: what it made is unlisted and freed by
+   the next mark. Only before anything outside the compile has reached its
+   code, as when another compile has meanwhile published what it made
+   (another thread's, or one Python run part-way through it began). */
+EXTERNFN void
+psyco_guard_undo(void);
+/* 'b', the block the compile running began with at a merge point and
+   returns, or the block of the same state that another compile published
+   there meanwhile, this compile then undone */
+EXTERNFN CodeBufferObject *
+psyco_published_same(CodeBufferObject *b);
+#if ALL_CHECKS
+/* compiles so undone: lejit._core._stats()['compiles_dropped'] */
+EXTERNVAR long le_stat_compiles_dropped;
+#endif
 
 /* code buffers created so far; the next one's serial */
 EXTERNVAR unsigned long psyco_next_serial;
@@ -499,26 +522,10 @@ EXTERNVAR long psyco_stat_code_moved[3];
 /* the threads with a compile open: nothing is freed while any is (a
    compile holds pointers into code and records it hasn't published) */
 EXTERNVAR int le_compiles_open;
-#if ALL_CHECKS
-/* the thread whose compile opened last. Until a compile's blocks are
-   kept from other threads while it runs, no other thread may compile or
-   run compiled code while one is open; one that does stops the process
-   (le_compile_thread_check) */
-EXTERNVAR unsigned long le_compile_thread;
-EXTERNFN void
-le_compile_thread_check(const char *what);
-#define LE_COMPILE_THREAD_SET(id) (le_compile_thread = (id))
-#else
-#define LE_COMPILE_THREAD_SET(id) ((void)0)
-#endif
 static inline void
 le_outer_compile_begin(void)
 {
     le_compiles_open++;
-#if ALL_CHECKS
-    le_compile_thread_check("compile");
-#endif
-    LE_COMPILE_THREAD_SET(PyThread_get_thread_ident());
     le_untraced_begin();
 #if LE_HAS_PY_RECURSION_REMAINING
     PyThreadState_GET()->recursion_headroom++;

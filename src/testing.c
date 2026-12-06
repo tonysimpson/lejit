@@ -99,6 +99,9 @@ static const le_stat_t le_stat_table[] = {
      3,
      {&psyco_stat_code_moved[0], &psyco_stat_code_moved[1],
       &psyco_stat_code_moved[2]}},
+    /* compiles undone because another published the same first
+       (codemanager.h:psyco_guard_undo) */
+    {"compiles_dropped", 0, {&le_stat_compiles_dropped}},
     /* compiler states kept for pauses and promotions (dispatcher.h) */
     {"parked", 2, {&le_parked_live, &psyco_stat_parked_frozen}},
 #if LE_HAS_MONITORING

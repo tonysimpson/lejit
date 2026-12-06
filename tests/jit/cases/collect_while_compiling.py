@@ -5,7 +5,6 @@
 import gc
 import threading
 import time
-from itertools import repeat
 
 
 class Sleeps:
@@ -16,23 +15,6 @@ class Sleeps:
         while (len(self.out) == n and self.worker.is_alive() and
                threading.current_thread() is not self.worker):
             time.sleep(0.0001)
-
-
-def _collects_inside_c_calls():
-    # whether a collection can start at an allocation inside a C call, as
-    # in a compile, rather than only between instructions
-    seen = []
-    def note(phase, info):
-        seen.append(phase)
-    old = gc.get_threshold()
-    gc.callbacks.append(note)
-    gc.set_threshold(1)
-    try:
-        made = list(zip(map(list, repeat((), 1000)), map(len, repeat(seen, 1000))))
-    finally:
-        gc.set_threshold(*old)
-        gc.callbacks.remove(note)
-    return made[-1][1] > made[0][1]
 
 
 SOURCE = '''
@@ -91,8 +73,5 @@ CASES = [
       'objects': 'the other thread\'s allocations depend on timing',
       'leaks': 'a third copy of the loop body promotes f too, keeping up '
                'to five more of the functions and their code, freed with '
-               'this code object',
-      **({'xfail': "compile state is global: the other thread's compile stops "
-                   "the process in codemanager.c:le_compile_thread_check"}
-         if _collects_inside_c_calls() else {})}),
+               'this code object'}),
 ]

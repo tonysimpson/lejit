@@ -3313,27 +3313,6 @@ le_compiler_make(void)
     return c;
 }
 
-#if ALL_CHECKS
-DEFINEVAR unsigned long le_compile_thread = 0;
-
-/* another thread can find a compile open only if the compile lost the GIL
-   part-way, as when a finaliser lets it go */
-DEFINEFN void
-le_compile_thread_check(const char *what)
-{
-    unsigned long me = PyThread_get_thread_ident();
-    char msg[160];
-    if (le_compiles_open <= (le_compiler()->depth > 0))
-        return;
-    snprintf(
-        msg, sizeof(msg),
-        "LeJIT: thread 0x%lx began to %s while thread 0x%lx's compile was "
-        "open",
-        me, what, le_compile_thread);
-    Py_FatalError(msg);
-}
-#endif
-
 /*** The compiler's allocations, kept out of tracemalloc ***/
 
 /* Plain CPython makes none of the compiler's allocations, so while
@@ -3509,19 +3488,94 @@ le_now_ns(void)
 }
 #endif
 
-/* the blocks registered under the current compile guards, to unregister
-   if the compile is abandoned */
-
+/* The blocks registered under the open compile guards (le_compiler_t's
+   journal), each guard's above where it began: unregistered if its compile
+   is abandoned, published when it ends (psyco_guard_pop). Until then each
+   is its compile's own (CodeBufferObject.pending): another compile's
+   compare passes over it, as its code may not be written yet, and code it
+   would reach may not be either. */
 static void
-journal_add(CodeBufferObject *b)
+journal_add(CodeBufferObject *b, global_entries_t *ge)
 {
     le_compiler_t *c = le_compiler();
-    if (c->guard == NULL)
+    le_compile_guard_t *g = c->guard;
+    if (g == NULL) {
+        ge->published++;
         return;
+    }
     if (le_grow_raw(&c->journal, &c->journalcap, c->njournal + 1, 64,
                     sizeof *c->journal) < 0)
         OUT_OF_MEMORY();
     c->journal[c->njournal++] = b;
+    b->pending = g;
+    if (g->first == NULL) {
+        g->first = b;
+        g->first_published = ge->published;
+    }
+}
+
+/* What the compile under 'g' listed and began goes: its blocks leave their
+   lists, its open extents and the pieces it began hold nothing that is
+   used. No edge leads to them, so the next mark frees them. */
+static void
+guard_undo(le_compiler_t *c, le_compile_guard_t *g)
+{
+    psyco_park_offer(NULL, NULL);
+    while (c->njournal > g->njournal) {
+        CodeBufferObject *b = c->journal[--c->njournal];
+        if (b->ge != NULL)
+            codebuf_unlist(b);
+    }
+    while (c->nopen > g->nopen) {
+        open_extent_t x = c->open_ext[--c->nopen];
+        piece_add_extent(x.piece, x.start, x.end);
+    }
+    while (c->nopen_pieces > g->npieces) {
+        le_piece_t *p = c->open_pieces[--c->nopen_pieces];
+        if (p->from != NULL)
+            le_edge_drop(p->from, p, 0);
+        if (p->site_from != NULL) {
+            le_edge_drop(p->site_from, p, 1);
+            p->site = NULL;
+        }
+        p->entry = 0;
+        p->open = 0;
+    }
+    g->first = NULL;
+    psyco_compile_abandoned();
+}
+
+DEFINEFN void
+psyco_guard_undo(void)
+{
+    le_compiler_t *c = le_compiler();
+    guard_undo(c, c->guard);
+    LE_STAT(le_stat_compiles_dropped++);
+}
+
+#if ALL_CHECKS
+DEFINEVAR long le_stat_compiles_dropped = 0;
+#endif
+
+DEFINEFN CodeBufferObject *
+psyco_published_same(CodeBufferObject *b)
+{
+    le_compiler_t *c = le_compiler();
+    le_compile_guard_t *g = c->guard;
+    global_entries_t *ge = b->ge;
+    int i;
+    if (g == NULL || g->first != b || ge == NULL ||
+        ge->published == g->first_published)
+        return b;
+    for (i = ge_count(ge); i--;) {
+        CodeBufferObject *same = ge_blocks(ge)[i];
+        if (same->pending == NULL &&
+            psyco_same_snapshot(&b->snapshot, &same->snapshot)) {
+            psyco_guard_undo();
+            return same;
+        }
+    }
+    return b;
 }
 
 #if ALL_CHECKS
@@ -3540,6 +3594,7 @@ psyco_guard_push(le_compile_guard_t *g)
     g->nopen = c->nopen;
     g->njournal = c->njournal;
     g->tries = 0;
+    g->first = NULL;
     if (c->guard == NULL && (reserve == NULL || spare_code == NULL))
         reserve_refill(); /* not while a compile may need what was released */
     le_exc_get_current(ts, &g->exc_type, &g->exc_value, &g->exc_tb);
@@ -3570,8 +3625,13 @@ psyco_guard_pop(le_compile_guard_t *g)
     psyco_code_move_made(g->nmade, g->nnotes);
 #endif
     c->guard = g->prev;
-    if (g->prev == NULL)
-        c->njournal = 0;
+    while (c->njournal > g->njournal) {
+        CodeBufferObject *b = c->journal[--c->njournal];
+        if (b->ge != NULL) {
+            b->pending = NULL;
+            b->ge->published++;
+        }
+    }
     c->keep_facts = g->keep_facts;
     c->offered_ps = g->offered_ps;
     c->offered_po = g->offered_po;
@@ -3597,29 +3657,7 @@ psyco_guard_abandon(void)
     PyObject *type, *value, *tb;
     /* nothing below may run out of memory under this guard again */
     c->guard = g->prev;
-    psyco_park_offer(NULL, NULL);
-    while (c->njournal > g->njournal) {
-        CodeBufferObject *b = c->journal[--c->njournal];
-        if (b->ge != NULL)
-            codebuf_unlist(b);
-    }
-    while (c->nopen > g->nopen) {
-        open_extent_t x = c->open_ext[--c->nopen];
-        piece_add_extent(x.piece, x.start, x.end);
-    }
-    /* the pieces it began hold nothing that is used; no edge leads to
-       them, so the next mark frees them */
-    while (c->nopen_pieces > g->npieces) {
-        le_piece_t *p = c->open_pieces[--c->nopen_pieces];
-        if (p->from != NULL)
-            le_edge_drop(p->from, p, 0);
-        if (p->site_from != NULL) {
-            le_edge_drop(p->site_from, p, 1);
-            p->site = NULL;
-        }
-        p->entry = 0;
-        p->open = 0;
-    }
+    guard_undo(c, g);
     c->piece = g->piece;
     c->depth = g->depth;
 #if ALL_CHECKS
@@ -3628,7 +3666,6 @@ psyco_guard_abandon(void)
     psyco_respawn_file = g->respawn_file;
     psyco_respawn_line = g->respawn_line;
 #endif
-    psyco_compile_abandoned();
     le_exc_get_current(ts, &type, &value, &tb);
     if (type != g->exc_type || value != g->exc_value || tb != g->exc_tb) {
         PyErr_Clear();
@@ -3690,11 +3727,12 @@ codebuf_new(PsycoObject *po, global_entries_t *ge, code_t *codestart,
     b->ge = NULL;
     b->log = NULL;
     b->codestart = codestart;
+    b->pending = NULL;
     LE_RELOC_SLOT(&b->codestart);
     /* in the journal before it is registered, so that running out of
        memory can't leave it registered */
     if (po != NULL && ge != NULL)
-        journal_add(b);
+        journal_add(b, ge);
 
     fpo_mark_new(&b->snapshot);
     if (po == NULL)

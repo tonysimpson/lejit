@@ -45,8 +45,9 @@ def two_threads_compile(n):
 CASES = [
     ('two_threads_compile', [(20,)],
      {'checked': 'calls lejit._core._yield_while_compiling',
-      'xfail': "compile state is global: the other thread's compile stops the "
-               "process in codemanager.c:le_compile_thread_check",
       'compiles_each_call': 'it makes new functions on every call',
-      'objects': "the other thread's allocations depend on timing"}),
+      'objects': "the other thread's allocations depend on timing",
+      'leaks': 'on 3.7: the code the rounds made, and some 250 blocks it '
+               'holds, stay until a later mark of code (lejit._core._collect '
+               'frees them)'}),
 ]

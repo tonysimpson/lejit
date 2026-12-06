@@ -950,7 +950,7 @@ psyco_resume_compile(PsycoObject *po, void *extra)
     /* check that we are not compiling recursively, or at least not too deeply
      */
     extra_assert(psyco_code_open_count() < OPEN_EXTENTS_MAX);
-    b = psyco_compile_code(po, mp);
+    b = psyco_published_same(psyco_compile_code(po, mp));
     if (le_compiler()->stub_piece != NULL && b->piece != NULL &&
         b->piece != le_compiler()->piece &&
         b->piece != le_compiler()->stub_piece)

@@ -3785,6 +3785,80 @@ unset_join_frees(PsycoObject *po, CodeBufferObject *b)
     return r;
 }
 
+/* the items met so far, in pairs */
+typedef struct {
+    vinfo_t *(*pairs)[2];
+    int n, cap;
+} same_seen_t;
+
+static bool
+same_items(vinfo_array_t *x, vinfo_array_t *y, same_seen_t *seen)
+{
+    int i, k;
+    if (x->count != y->count)
+        return false;
+    for (i = 0; i < x->count; i++) {
+        vinfo_t *a = x->items[i], *b = y->items[i];
+        if (a == NULL || b == NULL) {
+            if (a != b)
+                return false;
+            continue;
+        }
+        for (k = 0; k < seen->n; k++)
+            if (seen->pairs[k][0] == a || seen->pairs[k][1] == b)
+                break;
+        if (k < seen->n) {
+            /* shared alike: compared already */
+            if (seen->pairs[k][0] != a || seen->pairs[k][1] != b)
+                return false;
+            continue;
+        }
+        if (le_grow(&seen->pairs, &seen->cap, seen->n + 1, 32,
+                    sizeof *seen->pairs) < 0)
+            return false;
+        seen->pairs[seen->n][0] = a;
+        seen->pairs[seen->n++][1] = b;
+        if (is_compiletime(a->source)) {
+            source_known_t *p = CompileTime_Get(a->source), *q;
+            if (!is_compiletime(b->source))
+                return false;
+            q = CompileTime_Get(b->source);
+            if (p->value != q->value || (p->refcount1_flags & SkFlagMask) !=
+                                            (q->refcount1_flags & SkFlagMask))
+                return false;
+        }
+        else if (a->source != b->source)
+            return false;
+        if (!same_items(a->array, b->array, seen))
+            return false;
+    }
+    return true;
+}
+
+DEFINEFN bool
+psyco_same_snapshot(FrozenPsycoObject *a, FrozenPsycoObject *b)
+{
+    vinfo_array_t *x, *y;
+    same_seen_t seen = {NULL, 0, 0};
+    bool same;
+    if (a->fz_vlocals_opc == NULL || b->fz_vlocals_opc == NULL ||
+        a->fz_pyc_data != b->fz_pyc_data ||
+        a->fz_next_instr != b->fz_next_instr ||
+        get_stack_depth(a) != get_stack_depth(b) ||
+        a->fz_last_used_reg != b->fz_last_used_reg ||
+        fz_top_array_count(a) != fz_top_array_count(b))
+        return false;
+    x = array_new(fz_top_array_count(a));
+    fz_unfreeze(x, a);
+    y = array_new(fz_top_array_count(b));
+    fz_unfreeze(y, b);
+    same = same_items(x, y, &seen);
+    PyMem_Free(seen.pairs);
+    array_delete(x, NULL);
+    array_delete(y, NULL);
+    return same;
+}
+
 DEFINEFN
 vcompatible_t *
 psyco_compatible(PsycoObject *po, mergepoint_t *mp)
@@ -3820,6 +3894,11 @@ psyco_compatible(PsycoObject *po, mergepoint_t *mp)
     while (i--) /* the most dummy algorithm: step by step in the list, */
     {           /* newest first, checking for a match at each step.    */
         CodeBufferObject *codebuf = ge_blocks(patterns)[i];
+        /* another compile's, not published yet: its code may not be
+           written */
+        if (codebuf->pending != NULL &&
+            codebuf->pending != le_compiler()->guard)
+            continue;
         if (!summarised) {
             summary_of(&summary, &po->vlocals, false);
             summarised = true;
@@ -4090,6 +4169,9 @@ struct rt_promotion_s { /* produced at compile time, read by the dispatcher */
     /* the times one of its cases was freed unused, and the last mark that
        counted one (codemanager.h, "Touch stubs") */
     unsigned char touch_frees;
+    /* values compiled at the site now, by compiles not yet listed: a
+       compile can lose the GIL to another thread's at the same site */
+    unsigned char compiling;
     unsigned long touch_freed_at;
     unsigned char pflags; /* PFlag..., which do_promotion switches on */
 #if LE_CODESTATS
@@ -4194,6 +4276,8 @@ lookup_count_previous_values(rt_promotion_t *fs, rt_local_buf_t **megabuf)
 }
 
 static code_t *
+promotion_case_code(rt_promotion_t *fs, long key);
+static code_t *
 do_promotion_internal_body(rt_promotion_t *fs, long key, source_known_t *sk);
 /* 'flags' are the constant's: with SkFlagPyObj, 'key' is an object. Out
    of line, as sigsetjmp would slow its callers (eval_hook.c) */
@@ -4213,6 +4297,7 @@ do_promotion_internal(rt_promotion_t *fs, long key, long flags)
         /* the last try would take the emergency reserve: the site's
            megamorphic version, if it has one, runs any object instead (at
            a site of longs, -1 is a value, not that version's mark) */
+        fs->compiling--;
         if (g.tries == LE_GUARD_RETRIES && (flags & SkFlagPyObj))
             lookup_count_previous_values(fs, &megabuf);
         if (megabuf != NULL) {
@@ -4230,10 +4315,12 @@ do_promotion_internal(rt_promotion_t *fs, long key, long flags)
         le_piece_set_case(key, (flags & SkFlagPyObj) != 0, fs, site_piece);
         if (flags & SkFlagPyObj)
             Py_INCREF((PyObject *)key);
+        fs->compiling++;
         r = do_promotion_internal_body(fs, key, sk_new(key, flags));
         LE_PIECE_LEAVE();
     }
     psyco_guard_pop(&g);
+    fs->compiling--;
 done:
     LE_COMPILE_END(LE_ENTER_PROMOTION);
     r = psyco_code_moved(r);
@@ -4291,7 +4378,15 @@ do_promotion_internal_body(rt_promotion_t *fs, long key, source_known_t *sk)
         le_compiler()->keep_facts = false;
         CLOSE_CODE("promotion", start, codeend);
 
-        /* listed only once compiled */
+        /* listed only once compiled; another compile may have listed the
+           value meanwhile, and this one's code goes */
+        {
+            code_t *listed = promotion_case_code(fs, key);
+            if (listed != NULL) {
+                psyco_guard_undo();
+                return listed;
+            }
+        }
         buf->next = fs->local_chained_list;
         buf->key = key;
         fs->local_chained_list = buf;
@@ -4367,6 +4462,13 @@ detected_megamorphic_body(rt_promotion_t *fs, bool interpret)
         le_compiler()->keep_facts = false;
         CLOSE_CODE("megamorphic", start, codeend);
 
+        {
+            code_t *listed = promotion_case_code(fs, -1);
+            if (listed != NULL) {
+                psyco_guard_undo();
+                return listed;
+            }
+        }
         buf->next = fs->local_chained_list;
         buf->key = -1; /* use (PyObject*)(-1) as a marker */
         fs->local_chained_list = buf;
@@ -4600,7 +4702,8 @@ do_promotion(rt_promotion_t *fs, long key)
         rt_local_buf_t *megabuf = NULL;
         bool past_max =
             (pflags & (PFlagMegamorphic | PFlagFused)) &&
-            lookup_count_previous_values(fs, &megabuf) >= MEGAMORPHIC_MAX;
+            lookup_count_previous_values(fs, &megabuf) + fs->compiling >=
+                MEGAMORPHIC_MAX;
         bool not_static_type =
             (pflags & PFlagStaticType) &&
             (!LE_TYPE_CHECK((PyObject *)key) ||
