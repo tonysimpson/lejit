@@ -1603,14 +1603,14 @@ compile_callee(PsycoObject *mypo, PyCodeObject *co)
     le_piece_pin((PyObject *)co);
     {
         LE_PIECE_ENTER(le_piece_begin(x, NULL));
-        le_edge_add(_le_prev_piece, le_current_piece, 0);
+        le_edge_add(_le_prev_piece, le_compiler()->piece, 0);
         le_piece_add_keys(&mypo->vlocals);
         pin_constants(&mypo->vlocals);
         pin_local_constants(mypo, co);
         codebuf = psyco_compile_code(mypo, PsycoObject_Ready(mypo));
         /* an exact match: the code compiled before for this state */
-        if (codebuf->piece != le_current_piece) {
-            le_edge_drop(_le_prev_piece, le_current_piece, 0);
+        if (codebuf->piece != le_compiler()->piece) {
+            le_edge_drop(_le_prev_piece, le_compiler()->piece, 0);
             le_edge_add(_le_prev_piece, codebuf->piece, 0);
         }
         LE_PIECE_LEAVE();

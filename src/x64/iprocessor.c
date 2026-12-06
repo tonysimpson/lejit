@@ -189,9 +189,6 @@ psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[],
     /* taken first: ceval may end the frame meanwhile */
     PyCodeObject *co = func != NULL ? (PyCodeObject *)func->func_code
                                     : le_frame_code((le_frame_t *)chain);
-#if ALL_CHECKS
-    le_compile_thread_check("run compiled code");
-#endif
     /* we need to work out if the call to psyco code would be made with the
      * stack 16 bytes aligned and adjust accordingly - we assume everything
      * pushed to the stack is 8 bytes wide and the call from C will be aligned

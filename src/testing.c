@@ -99,6 +99,9 @@ static const le_stat_t le_stat_table[] = {
      3,
      {&psyco_stat_code_moved[0], &psyco_stat_code_moved[1],
       &psyco_stat_code_moved[2]}},
+    /* compiles undone because another published the same first
+       (codemanager.h:psyco_guard_undo) */
+    {"compiles_dropped", 0, {&le_stat_compiles_dropped}},
     /* compiler states kept for pauses and promotions (dispatcher.h) */
     {"parked", 2, {&le_parked_live, &psyco_stat_parked_frozen}},
 #if LE_HAS_MONITORING
@@ -441,21 +444,21 @@ static void *
 allocs_malloc(void *ctx, size_t size)
 {
     void *p = allocs_under.malloc(allocs_under.ctx, size);
-    allocs_made += le_compile_depth == 0 && !le_twin_handed(p);
+    allocs_made += le_compiler()->depth == 0 && !le_twin_handed(p);
     return p;
 }
 
 static void *
 allocs_calloc(void *ctx, size_t nelem, size_t elsize)
 {
-    allocs_made += le_compile_depth == 0;
+    allocs_made += le_compiler()->depth == 0;
     return allocs_under.calloc(allocs_under.ctx, nelem, elsize);
 }
 
 static void *
 allocs_realloc(void *ctx, void *ptr, size_t size)
 {
-    allocs_made += ptr == NULL && le_compile_depth == 0;
+    allocs_made += ptr == NULL && le_compiler()->depth == 0;
     return allocs_under.realloc(allocs_under.ctx, ptr, size);
 }
 
@@ -525,9 +528,10 @@ static void
 yield_gil(void)
 {
     PyThreadState *ts;
-    if (le_compile_depth == 0 ||
-        le_compile_thread != PyThread_get_thread_ident())
+    if (le_compiler()->depth == 0)
         return;
+    /* a stub pool's room is taken and used with the GIL held throughout */
+    psyco_assert(!le_compiler()->pool_reserved);
     ts = PyEval_SaveThread();
     sched_yield();
     PyEval_RestoreThread(ts);

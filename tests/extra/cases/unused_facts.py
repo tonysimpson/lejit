@@ -3,7 +3,7 @@
 # branches compiled late (coding pauses, respawns) and joins in the middle
 # of an expression, where the instruction at the merge point itself promotes.
 # Dropping facts that the current block used, without the guard on a
-# promotion's own compare (psyco_compatible_keep_facts), loops forever in
+# promotion's own compare (le_compiler_t.keep_facts), loops forever in
 # compiled code on every one of these. Results must not change.
 
 
