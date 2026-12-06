@@ -3,8 +3,8 @@
    compiled code on a tiny stack.
 
    A real one of ours is laid out as CPython's, with three words more just
-   after the end of its frame, where CPython never reads: the object
-   itself, then the generator's two words (le_gen_words_t). Its frame is
+   after the end of its frame, where CPython never reads: the generator's
+   two words (le_gen_words_t), then the object itself. Its frame is
    CPython's shell of it: the code, the function where the frame has one,
    globals and builtins, no locals but an unstarted one's arguments, and a
    marker that says it is ours. CPython's view of its state is written
@@ -33,15 +33,29 @@
 #include "pycinternal.h"
 #include "pyruntime.h"
 #include "../compact.h"
+#include "../processor.h"
+#include "../codegen.h"
+#include "../codemanager.h"
+#include "../dispatcher.h"
+#include "../x64/ipyencoding.h"
 #include "../mechanisms/frames.h"
+#include "../eval_hook.h"
 #include "../mechanisms/recursion.h"
 #include "../mechanisms/tracing.h"
 
+PyAPI_FUNC(int) _PyGen_SetStopIterationValue(PyObject *);
+
+/* the frame object of a generator's body (area c, frames.c) */
+EXTERNFN PyFrameObject *
+le_gen_body_frame(le_gen_words_t *w, PyFunctionObject *func);
+
 /*** The words after the frame ***/
 
+/* the words, then the object itself, tagged: where a block's words are
+   followed by its function (generators.c), never tagged */
 typedef struct {
-    PyObject *real;
     le_gen_words_t w;
+    uintptr_t real;
 } real_tail_t;
 #define TAIL_WORDS ((Py_ssize_t)(sizeof(real_tail_t) / sizeof(PyObject *)))
 
@@ -164,7 +178,11 @@ le_gen_real_words(PyObject *g)
 DEFINEFN PyObject *
 le_gen_real_of_words(le_gen_words_t *w)
 {
-    return ((real_tail_t *)((char *)w - offsetof(real_tail_t, w)))->real;
+    uintptr_t after = ((real_tail_t *)w)->real;
+    if (after & LE_COMPACT_TAG)
+        return (PyObject *)(after - LE_COMPACT_TAG);
+    return le_compact_real(
+        (le_compact_t *)((char *)w - offsetof(le_compact_t, slots)));
 }
 
 /*** CPython's view ***/
@@ -437,7 +455,7 @@ real_new(PyFunctionObject *func)
     le_frame_init_gen(gen_frame((PyObject *)gen), func, 0,
                       FRAME_OWNED_BY_GENERATOR);
     LE_FRAME_PLACE(gen_frame((PyObject *)gen)) = MARKER_PLAIN;
-    tail_of((PyObject *)gen)->real = (PyObject *)gen;
+    tail_of((PyObject *)gen)->real = (uintptr_t)gen + LE_COMPACT_TAG;
     return gen;
 }
 
@@ -520,7 +538,7 @@ real_new(PyFunctionObject *func)
     /* made where no origin was being recorded (le_coro_watched) */
     if (co->co_flags & CO_COROUTINE)
         Py_CLEAR(((PyCoroObject *)gen)->cr_origin);
-    tail_of(gen)->real = gen;
+    tail_of(gen)->real = (uintptr_t)gen + LE_COMPACT_TAG;
     return (PyGenObject *)gen;
 }
 
@@ -711,6 +729,8 @@ le_gen_hook(PyThreadState *ts, le_frame_t *f, int throwflag)
     ts->exc_info = gen->gi_exc_state.previous_item;
     gen->gi_exc_state.previous_item = NULL;
     le_gen_publish_running(g);
+    if (throwflag)
+        LE_STAT(le_stat_gen_throws++);
     r = throwflag ? le_gen_throw_c(w, &out)
                   : le_gen_send_c(w, sent != NULL ? sent : Py_None, &out);
     Py_XDECREF(sent);
@@ -740,6 +760,8 @@ le_gen_hook(PyThreadState *ts, le_frame_t *f, int throwflag)
         le_frame_set_stack_depth(f, depth - 1);
     }
     le_gen_publish_running(g);
+    if (throwflag)
+        LE_STAT(le_stat_gen_throws++);
     r = throwflag ? le_gen_throw_c(w, &out)
                   : le_gen_send_c(w, sent != NULL ? sent : Py_None, &out);
     Py_XDECREF(sent);
@@ -925,13 +947,17 @@ DEFINEFN PyObject *
 le_gen_frame_object(PyObject *g)
 {
     le_gen_words_t *w = le_gen_real_words(g);
+    PyFrameObject *f;
     if (le_gen_state(w->call) == LE_GEN_FINISHED)
         Py_RETURN_NONE;
 #if LE_HAS_INTERPRETER_FRAME
-    return le_gen_body_frame(w, le_frame_function(gen_frame(g)));
+    f = le_gen_body_frame(w, le_frame_function(gen_frame(g)));
 #else
-    return le_gen_body_frame(w, NULL);
+    f = le_gen_body_frame(w, NULL);
 #endif
+    if (f == NULL && !PyErr_Occurred())
+        Py_RETURN_NONE;
+    return (PyObject *)f;
 }
 
 /* Traverse: the object's own references and those its paused body's
@@ -1249,7 +1275,7 @@ done:
     return tp;
 }
 
-#define SWAP(k, field, slot, ours) \
+#define SLOT_SWAP(k, field, slot, ours) \
     (cpython[k].field = (slot), (slot) = (ours))
 
 DEFINEFN int
@@ -1267,11 +1293,11 @@ le_gen_types_init(void)
 #endif
     for (k = 0; k < LE_GEN_KINDS; k++) {
         tp = cpython[k].tp = types[k];
-        SWAP(k, dealloc, tp->tp_dealloc, gen_dealloc);
-        SWAP(k, traverse, tp->tp_traverse, gen_traverse);
-        SWAP(k, finalize, tp->tp_finalize, gen_finalize);
+        SLOT_SWAP(k, dealloc, tp->tp_dealloc, gen_dealloc);
+        SLOT_SWAP(k, traverse, tp->tp_traverse, gen_traverse);
+        SLOT_SWAP(k, finalize, tp->tp_finalize, gen_finalize);
 #if LE_HAS_ITER_SEND
-        SWAP(k, am_send, tp->tp_as_async->am_send, gen_am_send);
+        SLOT_SWAP(k, am_send, tp->tp_as_async->am_send, gen_am_send);
 #endif
         frame_getsets[k].get = gen_get_frame;
         cpython_get = le_getset_replace(tp, frame_names[k], &frame_getsets[k]);
@@ -1294,11 +1320,11 @@ le_gen_types_init(void)
             return -1;
     }
     tp = &PyGen_Type;
-    SWAP(LE_GEN_GENERATOR, iternext, tp->tp_iternext, gen_iternext);
+    SLOT_SWAP(LE_GEN_GENERATOR, iternext, tp->tp_iternext, gen_iternext);
     if (wrapper_swap(tp, "__next__", (void *)gen_iternext) < 0)
         return -1;
     tp = &PyAsyncGen_Type;
-    SWAP(LE_GEN_ASYNC, anext, tp->tp_as_async->am_anext, agen_anext);
+    SLOT_SWAP(LE_GEN_ASYNC, anext, tp->tp_as_async->am_anext, agen_anext);
     if (wrapper_swap(tp, "__anext__", (void *)agen_anext) < 0 ||
         (cpython[LE_GEN_ASYNC].asend =
              method_swap(tp, "asend", NULL, agen_asend,
@@ -1314,7 +1340,7 @@ le_gen_types_init(void)
     tp = cpython[WRAPPER].tp = wrapper_type();
     if (tp == NULL)
         return -1;
-    SWAP(WRAPPER, iternext, tp->tp_iternext, wrapper_iternext);
+    SLOT_SWAP(WRAPPER, iternext, tp->tp_iternext, wrapper_iternext);
     if (wrapper_swap(tp, "__next__", (void *)wrapper_iternext) < 0 ||
         (cpython[WRAPPER].send = method_swap(tp, "send", NULL, wrapper_send,
                                              &method_defs[WRAPPER][0], NULL)) ==

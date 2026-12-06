@@ -4,7 +4,9 @@
 #define LE_GENREAL_H
 #include "../generators.h"
 
-/* the real object whose words 'w' are, borrowed */
+/* the real object of the generator whose words are 'w', a real one's or
+   a block's, made real if a block's: borrowed (the block holds it), or
+   NULL with an exception */
 EXTERNFN PyObject *
 le_gen_real_of_words(le_gen_words_t *w);
 

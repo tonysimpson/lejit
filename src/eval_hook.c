@@ -394,6 +394,10 @@ le_run_on_segment(PyThreadState *tstate, PyFunctionObject *func,
 }
 #endif
 
+#if ALL_CHECKS
+DEFINEVAR long le_stat_gen_throws;
+#endif
+
 /* the hook meets a generator function's call (3.11+), and the steps of a
    real generator CPython's own code makes through gen_send_ex2: one of ours
    runs compiled (le_gen_hook), any other interpreted */

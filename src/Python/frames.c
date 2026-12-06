@@ -4001,6 +4001,19 @@ method_replace(PyTypeObject *tp, const char *name, int flags, PyCFunction meth,
     return cpython;
 }
 
+DEFINEFN PyGetSetDef *
+le_getset_replace(PyTypeObject *tp, const char *name, PyGetSetDef *ours)
+{
+    return getset_replace(tp, name, ours);
+}
+
+DEFINEFN PyMethodDef *
+le_method_replace(PyTypeObject *tp, const char *name, int flags,
+                  PyCFunction meth, PyMethodDef *ours)
+{
+    return method_replace(tp, name, flags, meth, ours);
+}
+
 static PyObject *
 frame_get_back(PyFrameObject *frame, void *closure)
 {

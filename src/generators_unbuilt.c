@@ -38,51 +38,13 @@ psyco_gen_resume(PsycoObject *po, vinfo_t *vgen, vinfo_t *vsent, int how,
     UNBUILT("psyco_gen_resume");
 }
 
-/* real form */
-DEFINEFN PyObject *
-le_gen_make_real(le_compact_t *c)
+/* a generator's body's frame object (area c, Python/frames.c) */
+EXTERNFN PyFrameObject *
+le_gen_body_frame(le_gen_words_t *w, PyFunctionObject *func);
+DEFINEFN PyFrameObject *
+le_gen_body_frame(le_gen_words_t *w, PyFunctionObject *func)
 {
-    UNBUILT("le_gen_make_real");
-}
-DEFINEFN bool
-le_gen_is_ours(PyObject *g)
-{
-    UNBUILT("le_gen_is_ours");
-}
-DEFINEFN le_gen_words_t *
-le_gen_real_words(PyObject *g)
-{
-    UNBUILT("le_gen_real_words");
-}
-DEFINEFN void
-le_gen_publish(PyObject *g)
-{
-    UNBUILT("le_gen_publish");
-}
-DEFINEFN void
-le_gen_publish_running(PyObject *g)
-{
-    UNBUILT("le_gen_publish_running");
-}
-DEFINEFN PyObject *
-le_gen_hook(PyThreadState *ts, le_frame_t *f, int throwflag)
-{
-    UNBUILT("le_gen_hook");
-}
-DEFINEFN PyObject *
-le_gen_frame_object(PyObject *g)
-{
-    UNBUILT("le_gen_frame_object");
-}
-DEFINEFN int
-le_gen_types_init(void)
-{
-    UNBUILT("le_gen_types_init");
-}
-DEFINEFN void
-psyco_gen_publish(PsycoObject *po, vinfo_t *vreal, int at_await)
-{
-    UNBUILT("psyco_gen_publish");
+    UNBUILT("le_gen_body_frame");
 }
 
 /* walks, records, frames */
