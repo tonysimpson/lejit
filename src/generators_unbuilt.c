@@ -9,7 +9,6 @@
 DEFINEVAR code_t *le_gen_start_stub;
 DEFINEVAR code_t *le_gen_running_stubs;
 DEFINEVAR code_t *le_gen_finished_stubs;
-DEFINEVAR code_t *le_gen_handoff_stub;
 
 DEFINEFN le_layout_t *
 le_gen_layout(PyCodeObject *co)
@@ -85,31 +84,13 @@ psyco_gen_publish(PsycoObject *po, vinfo_t *vreal, int at_await)
     UNBUILT("psyco_gen_publish");
 }
 
-/* walks, records, frames */
-DEFINEFN le_call_record_t *
-le_gen_record(le_gen_words_t *w)
-{
-    UNBUILT("le_gen_record");
-}
-DEFINEFN void
-le_gen_refs(le_gen_words_t *w, void (*give)(PyObject *))
-{
-    UNBUILT("le_gen_refs");
-}
+/* real form: genrebuild-b's, used by frames.c until it is merged */
+EXTERNFN PyObject *
+le_gen_real_of_words(le_gen_words_t *w);
 DEFINEFN PyObject *
-le_gen_awaited(le_gen_words_t *w)
+le_gen_real_of_words(le_gen_words_t *w)
 {
-    UNBUILT("le_gen_awaited");
-}
-DEFINEFN int
-le_gen_locals_write(PyObject *g, int i, PyObject *v)
-{
-    UNBUILT("le_gen_locals_write");
-}
-DEFINEFN void
-le_gen_paused_each(void (*mark)(code_t *at, void *arg), void *arg)
-{
-    UNBUILT("le_gen_paused_each");
+    UNBUILT("le_gen_real_of_words");
 }
 
 /* close, throw, drop, async */
