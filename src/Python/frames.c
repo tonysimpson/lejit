@@ -2059,6 +2059,35 @@ is_shadowed(PyFrameObject *f)
     return false;
 }
 
+static PyObject *
+frame_get_back(PyFrameObject *frame, void *closure);
+
+#ifndef PyFrameLocalsProxy_Check
+/* A frame inlined in a generator compiled into its consumer's loop is
+   read and written as a level of the generator's own frame: the
+   generator is made real first, as reading the frame's f_back makes it,
+   since only then can its frame be handed to ceval. With the frame-locals
+   proxy, a write is taken at the frame's next resume test instead. */
+static void
+gen_caller_realise(PyFrameObject *f)
+{
+    frame_level_t *lv = live_level(f);
+    le_call_record_t *r;
+    int caller;
+    PyObject *back;
+    if (lv == NULL || lv->gen || lv->real || lv->level == 0 ||
+        f->f_back != NULL || base_call(lv->rec->base, &r) == NULL || r == NULL)
+        return;
+    caller = r->count - lv->level;
+    if (caller < 0 || caller >= r->count || r->frame[caller].f_code == NULL ||
+        !keeps_own_locals(r->frame[caller].f_code))
+        return;
+    back = frame_get_back(f, NULL);
+    Py_XDECREF(back);
+    PyErr_Clear();
+}
+#endif
+
 /* the frame object to give a reader of 'f''s locals: a shadow if 'f'
    stands for a running compiled level (sh->f set), else 'f' itself. Any
    exception set stays. */
@@ -2072,6 +2101,9 @@ shadow_begin(PyFrameObject *f, shadow_t *sh)
     sh->f = NULL;
     if (f == NULL || nshadowed == SHADOWS_MAX || is_shadowed(f))
         return f;
+#ifndef PyFrameLocalsProxy_Check
+    gen_caller_realise(f);
+#endif
     if ((sh->lv = running_level(f)) == NULL)
         return f;
     co = le_pyframe_code(f);
@@ -2969,7 +3001,7 @@ level_end(frame_level_t *lv, long place)
         if (Py_REFCNT(f) > 1) {
             if (!resumed)
                 level_final_locals(lv);
-            if (f->f_back == NULL && lv->level == 0 &&
+            if (f->f_back == NULL &&
                 !(LE_HAS_FINISHED_GENERATOR_UNLINKED &&
                   (le_pyframe_code(f)->co_flags &
                    (CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR)))) {
@@ -3556,6 +3588,11 @@ visit_link_frame(const visited_frame_t *v, void *data)
         l->depth--;
         return NULL;
     }
+    /* a generator's frame object is made when its callee's f_back is read
+       (frame_get_back), as CPython makes it */
+    if (l->top != NULL && l->undo == NULL && v->code != NULL &&
+        keeps_own_locals((PyCodeObject *)v->code) && kept_live(l->prev))
+        return Py_None;
     f = emulate_frame(v);
     if (l->undo != NULL && v->code != NULL && v->frame != NULL &&
         v->lasti >= 0 &&
@@ -3587,7 +3624,8 @@ visit_link_frame(const visited_frame_t *v, void *data)
         Py_XDECREF(l->prev->f_back); /* the tuple holds it */
         l->prev->f_back = f;         /* takes the reference */
     }
-    if (l->undo == NULL && (visited_gen_frame(v) != NULL || kept_callee(f)))
+    if (l->undo == NULL &&
+        (keeps_own_locals(le_pyframe_code(f)) || kept_callee(f)))
         return Py_None;
     l->prev = f;
     l->prev_real = v->frame != NULL;
