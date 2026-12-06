@@ -776,9 +776,8 @@ psyco_c_stack_leave(code_t *code, reg_t scratch, int nwords, long base)
    stack holds the body's frame base,
    'fb_off' above the segment's stack pointer, which stays in R10, and the
    stack is aligned for the 'nwords' words the call pushes, with at least
-   one word between them and that word: the callee returns with the stack
-   pointer below it, never at it (le_return_slots_t.landing_base). The
-   words are counted on the segment as if pushed there. */
+   one word between them and that word. The words are counted on the
+   segment as if pushed there. */
 static code_t *
 switch_to_thread(code_t *code, int nwords, long fb_off)
 {
@@ -805,36 +804,27 @@ switch_to_thread(code_t *code, int nwords, long fb_off)
         }                                                                \
     } while (0)
 
-/* the bytes left above a call's words on the thread's stack after a
-   callee that switch_to_thread's call reached popped 'npopped' of its
-   'nwords' */
+/* the bytes above the stack pointer on the thread's stack, where a
+   callee that switch_to_thread's call of 'nwords' words reached has
+   returned, to the word holding the body's frame base: the words and
+   their padding */
 static long
-switched_left(int nwords, int npopped)
+switched_left(int nwords)
 {
-    return (nwords - npopped + ((nwords & 1) ? 1 : 2)) * (long)sizeof(long);
+    return (nwords + ((nwords & 1) ? 1 : 2)) * (long)sizeof(long);
 }
 
-/* where such a callee returns, the frame base is in the word at the
-   thread's stack's top: its place, as le_return_slots_t.landing_base
-   gives it */
-static long
-switched_landing(int nwords, int npopped)
-{
-    return -switched_left(nwords, npopped);
-}
-
-/* back on the segment after that call, whose callee popped 'npopped' of
-   the words: the segment's stack pointer as if it had popped them there.
-   Changes R11 only, so that a slot's return keeps its registers
-   (returns.h). */
+/* back on the segment after that call: the segment's stack pointer as
+   if the words were pushed there, for the caller to remove. Changes R11
+   only, so that a return keeps its registers (returns.h). */
 static code_t *
-compiled_call_back(code_t *code, int nwords, int npopped, long base)
+compiled_call_back(code_t *code, int nwords, long base)
 {
-    long left = switched_left(nwords, npopped);
+    long left = switched_left(nwords);
     LEA_R_O(REG_X64_R11, REG_X64_RSP, 16 + left);
     MOV_FS_R(le_seg_c_sp_at, REG_X64_R11);
     MOV_R_O(REG_X64_RSP, REG_X64_RSP, left);
-    LEA_R_O(REG_X64_RSP, REG_X64_RSP, npopped * (long)sizeof(long) - base);
+    LEA_R_O(REG_X64_RSP, REG_X64_RSP, -base);
     return code;
 }
 
@@ -1107,6 +1097,18 @@ xmm_spill_args(PsycoObject *po, code_t *code, Source argsources[],
     return code;
 }
 
+/* after a call to compiled code: its return in context 0 goes on here,
+   any other to the chain of 'site' (returns.h), or, while respawning,
+   anywhere */
+static code_t *
+return_test(PsycoObject *po, code_t *code, le_return_site_t *site)
+{
+    code_t *chain = site != NULL ? site->code + LE_SITE_STUB : code;
+    TEST_R_R(REG_X64_R10, REG_X64_R10);
+    FAR_COND_JUMP_TO(chain, CC_NE);
+    return code;
+}
+
 static vinfo_t *
 return_received(PsycoObject *po, le_returns_t *t, int k);
 static int
@@ -1129,7 +1131,8 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     int stack_correction;
     long reg_pos[REG_TOTAL];
     vinfo_t *vresult;
-    le_return_slots_t *slots;
+    le_return_site_t *site;
+    code_t *ret, *zero;
     int context = 0;
     bool switched;
     long switch_base;
@@ -1163,8 +1166,7 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
                           psyco_call_lasti(po->pr.co, po->pr.next_instr),
                           reg_pos);
     po->call_callee = NULL;
-    slots =
-        po->call_record != NULL ? LE_RETURN_SLOTS_OF(po->call_record) : NULL;
+    site = po->call_record != NULL ? LE_RETURN_SITE_OF(po->call_record) : NULL;
     BEGIN_CODE
 
     /* add 16 byte aligned stack: the arguments and the frame base are
@@ -1212,34 +1214,32 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
         CODE_ROOM_IN_BLOCK();
     }
     PUSH_FRAME_BASE();
-    po->stack_depth += stack_correction;
     switch_base = 0;
 
 call:
     CALL_I_HERE(codebuf->codestart);
-    /* psyco callees remove args :| */
-    po->stack_depth = initial_stack_depth;
+    /* the callee returns with a plain ret: its arguments and the frame
+       base are still pushed, and go below */
+    ret = po->call_end;
+    code = return_test(po, code, site);
+    zero = code;
     END_CODE
 
-    /* The callee returns here with a plain ret in context 0; a slot's
-       version, compiled by a respawn from here, starts here too, with
-       the context in respawn_value (returns.h) */
+    /* Context 0's code; a version for another, compiled by a respawn from
+       here, starts here too, with the context in respawn_value
+       (returns.h) */
     if (detect_respawn(po))
         context = (int)po->respawn_value;
     else if (!is_respawning(po)) {
-        extra_assert(slots != NULL);
-        psyco_return_slots_init(
-            po, slots, returns,
-            switched ? switched_landing(argcount + 1, argcount + 1)
-                     : FRAME_BASE_OFFSET());
+        extra_assert(site != NULL);
+        psyco_return_site_init(po, site, returns, ret, zero);
     }
     BEGIN_CODE
     if (switched)
-        code =
-            compiled_call_back(code, argcount + 1, argcount + 1, switch_base);
-    /* remove stack correction */
-    STACK_CORRECTION(-stack_correction);
-    po->stack_depth -= stack_correction;
+        code = compiled_call_back(code, argcount + 1, switch_base);
+    /* the caller removes the arguments, the frame base and the padding */
+    STACK_CORRECTION(initial_stack_depth - stack_correction - po->stack_depth);
+    po->stack_depth = initial_stack_depth - stack_correction;
     /* POP RTs with reg set */
     for (i = REG_TOTAL - 1; i >= 0; i--) {
         vinfo_t *content = REG_NUMBER(po, i);
@@ -1254,7 +1254,7 @@ call:
     END_CODE
 
     if (context == LE_RETURN_ERROR) {
-        /* the exception path, the version for an error's slot */
+        /* the exception path, the error's version */
         if (psyco_c_level_leave(po, through_c))
             PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)),
                                NULL);
@@ -1277,7 +1277,7 @@ call:
 }
 
 /* the ways a step resumes a yield (segments.h): a value sent, an object;
-   and a request to store the words, which passes none. The error slot
+   and a request to store the words, which passes none. The error context
    raises the exception set. */
 static le_returns_t gen_seg_resumes = {LE_GEN_SEG_SPILL + 1, {NULL, NULL}};
 
@@ -1288,7 +1288,8 @@ psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent)
     bool ccflags;
     code_t *lea_end;
     long reg_pos[REG_TOTAL];
-    le_return_slots_t *slots;
+    le_return_site_t *site;
+    code_t *ret, *zero;
     Source s;
     /* the value in its return context, its parts in their registers,
        before any register is kept: making it may call */
@@ -1313,19 +1314,21 @@ psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent)
     }
     END_CODE
     /* the call address is a return address: the yield's record follows
-       it, with the slots the other ways to resume go through */
+       it, with the site each way to resume goes through */
     psyco_call_record_new(po, true, false,
                           psyco_call_lasti(po->pr.co, po->pr.next_instr),
                           reg_pos);
-    slots =
-        po->call_record != NULL ? LE_RETURN_SLOTS_OF(po->call_record) : NULL;
+    site = po->call_record != NULL ? LE_RETURN_SITE_OF(po->call_record) : NULL;
     BEGIN_CODE
     if (s != SOURCE_DUMMY)
         LOAD_REG_FROM(s, REG_X64_RAX);
+    /* the frame base at the stack pointer it resumes with, as after a
+       call (returns.h) */
+    PUSH_FRAME_BASE();
     /* the segment's header, at a fixed place above the body's return
        address (segments.h), where it goes on and its stack pointer stored
        there; back on the stepping code's stack, the return of its call in
-       context k (returns.h), its arguments popped */
+       context k (returns.h) */
     LEA_R_O(REG_X64_R10, REG_X64_RSP,
             STACK_POS_OFFSET(getstack(LOC_CONTINUATION->source)) -
                 LE_GEN_SEG_RETURN_AT);
@@ -1340,30 +1343,27 @@ psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent)
     MOV_O_R(REG_X64_R10, offsetof(le_gen_seg_t, sp), REG_X64_RSP);
     MOV_FS_I32(le_seg_c_sp_at, 0);
     MOV_R_O(REG_X64_RSP, REG_X64_R10, offsetof(le_gen_seg_t, consumer_sp));
-    if (k > 0) {
-        MOV_R_A(REG_X64_R10, REG_X64_RSP);
-        MOVSX_QR_DO(REG_X64_R11, REG_X64_R10, 3);
-        ADD_R_R(REG_X64_R11, REG_X64_R10);
-        MOV_R_O(REG_X64_R11, REG_X64_R11,
-                CALL_RECORD_NOP_SIZE - (long)sizeof(le_return_slots_t) +
-                    (k - 1) * (long)sizeof(code_t *));
-        MOV_A_R(REG_X64_RSP, REG_X64_R11);
-    }
-    RET_N(3 * sizeof(long)); /* the two arguments and the frame base */
+    RETURN_CONTEXT_SET(k);
+    RET(); /* the stepping code removes its arguments */
     *(int32_t *)(lea_end - 4) = (int32_t)(code - lea_end);
-    /* resumed by a call here, with the segment in R11: the body's stack
-       pointer back (a slot is entered with it) */
+    /* resumed by a call or a jump here, with the segment in R11 and the
+       context in R10: the body's stack pointer back, then the context's
+       code, as after a call */
+    ret = code;
     CALL_RECORD_HERE();
     MOV_R_O(REG_X64_RSP, REG_X64_R11, offsetof(le_gen_seg_t, sp));
+    code = return_test(po, code, site);
+    zero = code;
     END_CODE
     if (detect_respawn(po))
         context = (int)po->respawn_value;
     else if (!is_respawning(po)) {
-        extra_assert(slots != NULL);
-        psyco_return_slots_init(po, slots, &gen_seg_resumes,
-                                FRAME_BASE_OFFSET());
+        extra_assert(site != NULL);
+        psyco_return_site_init(po, site, &gen_seg_resumes, ret, zero);
     }
     BEGIN_CODE
+    STACK_CORRECTION(-(long)sizeof(long));
+    psyco_dec_stackdepth(po);
     for (i = REG_TOTAL - 1; i >= 0; i--)
         if (REG_NUMBER(po, i) != NULL) {
             POP_R(i);
@@ -1406,7 +1406,8 @@ call_on_frame(PsycoObject *po, vinfo_t *ventry, Source argsources[],
     long reg_pos[REG_TOTAL];
     bool switched;
     long switch_base;
-    le_return_slots_t *slots;
+    le_return_site_t *site;
+    code_t *ret, *zero;
     Source sentry = ventry != NULL ? ventry->source : SOURCE_DUMMY;
     extra_assert(
         (ventry == NULL || is_runtime(sentry) || is_compiletime(sentry)) &&
@@ -1433,9 +1434,9 @@ call_on_frame(PsycoObject *po, vinfo_t *ventry, Source argsources[],
     psyco_call_record_new(po, returns != NULL, false,
                           psyco_call_lasti(po->pr.co, po->pr.next_instr),
                           reg_pos);
-    slots = returns != NULL && po->call_record != NULL
-                ? LE_RETURN_SLOTS_OF(po->call_record)
-                : NULL;
+    site = returns != NULL && po->call_record != NULL
+               ? LE_RETURN_SITE_OF(po->call_record)
+               : NULL;
     *context = 0;
     BEGIN_CODE
     /* aligned as psyco_call_psyco's */
@@ -1497,10 +1498,11 @@ call:
         MOV_O_R(REG_X64_R11, offsetof(le_gen_seg_t, consumer_sp), REG_X64_R10);
         AND_R_I8(REG_X64_R10, -16);
         MOV_FS_R(le_seg_c_sp_at, REG_X64_R10);
-        MOV_R_O(REG_X64_R10, REG_X64_R11, offsetof(le_gen_seg_t, call));
-        MOV_R_I(REG_X64_RCX, (long)le_gen_seg_running);
-        MOV_O_R(REG_X64_R11, offsetof(le_gen_seg_t, call), REG_X64_RCX);
-        CALL_R_HERE(REG_X64_R10);
+        MOV_R_O(REG_X64_RCX, REG_X64_R11, offsetof(le_gen_seg_t, call));
+        MOV_R_I(REG_X64_R10, (long)le_gen_seg_running);
+        MOV_O_R(REG_X64_R11, offsetof(le_gen_seg_t, call), REG_X64_R10);
+        RETURN_CONTEXT_SET(0);
+        CALL_R_HERE(REG_X64_RCX);
     }
     else if (is_compiletime(sentry)) {
         CALL_I_HERE(CompileTime_Get(sentry)->value);
@@ -1508,27 +1510,26 @@ call:
     else {
         CALL_R_HERE(REG_X64_RAX);
     }
-    /* the callee removes its arguments */
-    po->stack_depth = initial_stack_depth;
+    /* the arguments stay pushed until the callee has returned */
+    ret = po->call_end;
+    if (returns != NULL)
+        code = return_test(po, code, site);
+    zero = code;
     END_CODE
     /* as after psyco_call_psyco's call, where a context is returned */
     if (returns != NULL) {
         if (detect_respawn(po))
             *context = (int)po->respawn_value;
         else if (!is_respawning(po)) {
-            extra_assert(slots != NULL);
-            psyco_return_slots_init(
-                po, slots, returns,
-                switched ? switched_landing(argcount + 1, argcount + 1)
-                         : FRAME_BASE_OFFSET());
+            extra_assert(site != NULL);
+            psyco_return_site_init(po, site, returns, ret, zero);
         }
     }
     BEGIN_CODE
     if (switched)
-        code =
-            compiled_call_back(code, argcount + 1, argcount + 1, switch_base);
-    STACK_CORRECTION(-stack_correction);
-    po->stack_depth -= stack_correction;
+        code = compiled_call_back(code, argcount + 1, switch_base);
+    STACK_CORRECTION(initial_stack_depth - stack_correction - po->stack_depth);
+    po->stack_depth = initial_stack_depth - stack_correction;
     for (i = REG_TOTAL - 1; i >= 0; i--) {
         vinfo_t *content = REG_NUMBER(po, i);
         if (content != NULL) {

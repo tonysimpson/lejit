@@ -76,9 +76,8 @@ psyco_call_address(PsycoObject *po, vinfo_t *vtarget, int flags,
 
 /* the stack an 'i' array of 'count' words takes: whole 16-byte units, so
    that the depth after the call keeps the parity it would have without
-   the array. A block is matched only at the same return-address slot mod
-   16 (dispatcher.c:compare_return_address); a path reached at the other
-   parity would compile its blocks again. */
+   the array, and the calls after it stay aligned from the
+   return-address slot (dispatcher.c:compare_return_address). */
 #define INPUT_ARRAY_BYTES(count) ((((count) + 1) & ~1) * (int)sizeof(long))
 
 /* compile_time_call's result for a fresh object (psyco_shared_constant):
@@ -221,7 +220,6 @@ psyco_cannot_block(void *c_function);
 EXTERNFN int
 psyco_runs_no_python(void *c_function, const char *arguments, va_list vargs);
 struct le_returns_s;
-struct le_return_slots_s;
 /* A call of the compiled code at 'codebuf', whose code object's return
    contexts are 'returns' (returns.h). 'through_c' as
    psyco_c_level_leave's; 'vfunc' is the function called, or NULL, which
@@ -238,12 +236,14 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
    reference given. -1 on an error. */
 EXTERNFN int
 psyco_return_context(PsycoObject *po, vinfo_t *retval, Source *retsource);
-/* fills the slots after a compiled call's record (returns.h) as the call
-   is compiled: each at its first stub, the respawn at the call, and
-   'landing_base' as in le_return_slots_t (dispatcher.c) */
+/* fills a compiled call's return site (returns.h) as the call is
+   compiled: 'ret' its return address, 'zero' the code for context 0
+   after the test, and the respawn at the call (dispatcher.c) */
+struct le_return_site_s;
 EXTERNFN void
-psyco_return_slots_init(PsycoObject *po, struct le_return_slots_s *slots,
-                        struct le_returns_s *returns, long landing_base);
+psyco_return_site_init(PsycoObject *po, struct le_return_site_s *site,
+                       struct le_returns_s *returns, code_t *ret,
+                       code_t *zero);
 /* a respawn's stub reached by an unconditional jump written here; the
    code that follows is never reached (dispatcher.c) */
 EXTERNFN void
@@ -252,7 +252,7 @@ psyco_respawn_jump(PsycoObject *po);
    constant), running a generator's body on its frame 'vframe' (run time).
    The callee's result as it is, with no reference and not checked; the
    depth is left to the caller. With 'returns', the callee's return
-   contexts, the call has return slots (returns.h) and '*context' says
+   contexts, the call has a return site (returns.h) and '*context' says
    which this code is compiled for: other than 0, the value received in
    it, as psyco_call_psyco gives it; for LE_RETURN_ERROR, NULL. */
 EXTERNFN vinfo_t *
@@ -268,7 +268,7 @@ psyco_gen_seg_resume(PsycoObject *po, Source argsources[2], vinfo_t *vframe,
 
 /* A generator's yield on its segment (segments.h): every register kept,
    the switch to the code stepping it, with 'vvalue' in its return context
-   (returns.h), with a reference of its own, through the step's slots, and
+   (returns.h), with a reference of its own, as a return to the step, and
    back when it is stepped again. 1 with what was sent then in '*sent',
    not counted; 0 where the step asks the body to store its words instead
    (segments.c:le_gen_seg_spill); 2 where it is resumed through the error
@@ -286,13 +286,6 @@ get_arguments_count(vinfo_array_t *vlocals)
        arguments */
     return (retpos - (INITIAL_STACK_DEPTH + 2 * sizeof(long))) / sizeof(long);
 }
-
-/* where po's machine frame keeps its return address now, in bytes below
-   the top of its arguments: where the call pushed it, unless a block it
-   went on in keeps it elsewhere (a unification may move it, as any stack
-   value) */
-EXTERNFN long
-psyco_ret_below(PsycoObject *po);
 
 /*****************************************************************/
 /***   Emit common instructions                                ***/

@@ -212,15 +212,15 @@ EXTERNFN code_t *
 le_touch_enter(le_piece_t *p, void *record);
 EXTERNFN void
 le_touch_add(code_t *jump, code_t *target);
-/* A call's return slot (returns.h) is touched as a jump is: its record
-   is the slot's address, in the piece 'from' holding the call, its stub
-   'stub' the slot's stub, which le_touch_add_slot is told is about to be
-   replaced in the slot by code of the piece 'to'. le_touch_known: the
+/* A jump of a return site's chain (returns.h), ending at 'jump', is
+   touched as a stub's is: its record is 'record', in the piece 'from'
+   holding the call, its stub 'stub' the site's, and le_touch_add_jump is
+   told it is about to go to code of the piece 'to'. le_touch_known: the
    record's stub compiled before, its code freed since or not;
-   le_touch_forget: the jump or slot is no longer touched, and goes to
-   its code again if it was armed. */
+   le_touch_forget: the jump is no longer touched, and goes to its code
+   again if it was armed. */
 EXTERNFN void
-le_touch_add_slot(le_piece_t *from, code_t **slot, code_t *stub,
+le_touch_add_jump(le_piece_t *from, void *record, code_t *jump, code_t *stub,
                   le_piece_t *to);
 EXTERNFN bool
 le_touch_known(le_piece_t *p, void *record);

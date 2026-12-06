@@ -78,13 +78,14 @@ typedef struct le_direct_entry_s {
    body as a call, made where the step is compiled
    (x64/iencoding.c:psyco_gen_seg_resume): it notes where its return
    address goes, sets the call address to le_gen_seg_running, and calls
-   the address it held, the segment in R11; the body takes its own stack
+   the address it held, the segment in R11 and the context it resumes in
+   in R10 (returns.h); the body takes its own stack
    pointer, and its yield stores where it goes on and its stack pointer,
    takes the step's back and returns in the value's context, as a callee
    returns (psyco_gen_seg_yield). The address after a yield is followed
    by its record (frames.h:le_call_record_t), as a call's return address
-   is, whose slots take the other ways a step can resume it, from C
-   (LE_GEN_SEG_SPILL, and the error slot). Every other call address is a
+   is, with the return site each way a step can resume it goes through,
+   from C too (LE_GEN_SEG_SPILL, and the error). Every other call address is a
    stub: a body begun but not yet run is at le_gen_seg_start, a body that
    runs at le_gen_seg_running, and a segment whose body has ended, free
    again, at le_gen_seg_finished. */
@@ -127,12 +128,12 @@ typedef struct le_gen_seg_s {
 #define LE_GEN_SEG_FRAME_MAX (LE_GEN_SEG_ROOM - 1024)
 /* the offset from the thread pointer of this thread's free list */
 EXTERNVAR long le_gen_seg_free_at;
-/* How a step resumes a body at a yield: context 0 sends a value (an
-   object, in RAX), at the call address itself, with the segment in R11;
-   context 1, through slot 1 of the yield's record, asks it to store its
-   words and end (le_gen_seg_spill); LE_RETURN_ERROR, through the error
-   slot, raises the exception set at the yield (le_gen_seg_throw). A slot
-   is jumped to with the stack pointer already the body's. */
+/* How a step resumes a body at a yield, at its call address with the
+   segment in R11 and the context in R10, as a callee returns: context 0
+   sends a value (an object, in RAX); context 1 asks it to store its words
+   and end (le_gen_seg_spill); LE_RETURN_ERROR raises the exception set at
+   the yield (le_gen_seg_throw). The yield leaves its frame base at the
+   stack pointer it resumes with, as a call does. */
 #define LE_GEN_SEG_SPILL 1
 /* The stubs a call address can be, which say the body's state. The start
    stub goes on at the body's entry, kept in the top word of the segment.
@@ -187,7 +188,7 @@ le_gen_segs_paused(void (*mark)(PyCodeObject **cos, int ncos, code_t *at,
    le_gen_seg_exit_code, which frees the segment and returns as the
    step's call, in context 0, or in LE_RETURN_ERROR for an error.
    le_gen_seg_spill_c resumes from C in context LE_GEN_SEG_SPILL, and
-   le_gen_seg_throw_c through the error slot, 'chain' the thread's
+   le_gen_seg_throw_c in LE_RETURN_ERROR, 'chain' the thread's
    current frame, which the glue records (processor.h): each gives what
    the body yields or ends with, as an entry from C does (returns.h:
    le_return_from_c, with the body's code). */

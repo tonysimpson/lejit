@@ -2376,7 +2376,7 @@ edges_check(void)
    compiled, in the piece 'to' (codemanager.h, "Touch stubs") */
 typedef struct le_touch_s {
     void *record;        /* the stub's, which finds it */
-    code_t *jump;        /* the end of the jump's rel32, or the slot */
+    code_t *jump;        /* the end of the jump's rel32 */
     code_t *stub;        /* where it went before it was patched */
     code_t *target;      /* where it went when armed */
     le_piece_t *to;      /* NULL once freed */
@@ -2384,7 +2384,6 @@ typedef struct le_touch_s {
                             code ran */
     unsigned char frees; /* times 'to' was freed unused */
     char armed;          /* it goes to its stub, untouched since */
-    char slot;           /* 'jump' is a word holding the address */
 } le_touch_t;
 
 DEFINEVAR le_piece_t *le_stub_piece = NULL;
@@ -2421,21 +2420,18 @@ rel32_target(code_t *end)
     return end + v;
 }
 
-/* where the touch's jump or slot goes */
+/* where the touch's jump goes */
 static code_t *
 touch_target(le_touch_t *t)
 {
-    return t->slot ? *(code_t **)t->jump : rel32_target(t->jump);
+    return rel32_target(t->jump);
 }
 
-/* the touch's jump or slot goes to 'to' */
+/* the touch's jump goes to 'to' */
 static void
 touch_point(le_touch_t *t, code_t *to)
 {
-    if (t->slot)
-        *(code_t **)t->jump = to;
-    else
-        le_patch_rel32(t->jump, to);
+    le_patch_rel32(t->jump, to);
 }
 
 DEFINEFN code_t *
@@ -2453,12 +2449,12 @@ le_touch_enter(le_piece_t *p, void *record)
     return t->target;
 }
 
-/* the jump or slot at 'jump' of 'from''s code, found by 'record', about
+/* the jump at 'jump' of 'from''s code, found by 'record', about
    to go from 'stub' to code of the piece 'to', compiled from 'from'; to
    'target', if given, which must be 'to''s code */
 static void
 touch_add(le_piece_t *from, le_piece_t *to, void *record, code_t *jump,
-          code_t *stub, code_t *target, bool slot)
+          code_t *stub, code_t *target)
 {
     le_touch_t *t;
     if (from == NULL || to == NULL || from == to || to->from != from ||
@@ -2475,7 +2471,6 @@ touch_add(le_piece_t *from, le_piece_t *to, void *record, code_t *jump,
         t->record = record;
         t->jump = jump;
         t->stub = stub;
-        t->slot = slot;
         /* code compiled again after its piece was freed unused is armed
            as late as that piece's own jump in was */
         if (from->from != NULL) {
@@ -2492,14 +2487,14 @@ DEFINEFN void
 le_touch_add(code_t *jump, code_t *target)
 {
     touch_add(le_stub_piece, le_current_piece, le_stub_record, jump,
-              rel32_target(jump), target, false);
+              rel32_target(jump), target);
 }
 
 DEFINEFN void
-le_touch_add_slot(le_piece_t *from, code_t **slot, code_t *stub,
+le_touch_add_jump(le_piece_t *from, void *record, code_t *jump, code_t *stub,
                   le_piece_t *to)
 {
-    touch_add(from, to, slot, (code_t *)slot, stub, NULL, true);
+    touch_add(from, to, record, jump, stub, NULL);
 }
 
 DEFINEFN bool

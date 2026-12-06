@@ -4497,8 +4497,8 @@ linked:
         vinfo_decref(ventry, po);
         ventry = vinfo_new(CompileTime_New((long)le_gen_seg_start_code));
     }
-    /* a body on a segment yields in its code's return contexts, through
-       the call's slots: context 0 is an object (le_returns_of), what a
+    /* a body on a segment yields in its code's return contexts, as a
+       return to the call: context 0 is an object (le_returns_of), what a
        body's end returns too; any other is a yield's. An error ends the
        step in its own context. */
     vresult = on_seg ? psyco_gen_seg_resume(po, sources, vf, le_returns_of(co),
