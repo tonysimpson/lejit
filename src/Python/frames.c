@@ -1655,6 +1655,9 @@ struct le_frame_rec_s {
        after its locals (le_frame_release) */
     int taken;
     PyFrameObject *left[LE_INLINE_DEPTH + 1];
+    /* the return address of the call the machine frame waits in, where a
+       hand-off to ceval put le_handoff_stub in its place; else NULL */
+    code_t *handoff_ret;
 };
 
 /* every record, for frame objects with no note and for the gc functions */
@@ -1904,22 +1907,6 @@ kept_lasti(frame_level_t *lv)
     return newest >= 0 ? le_record_lasti(r, newest) : -1;
 }
 
-/* the calls whose frames are handed to ceval as they return
-   (le_hand_off_thread) */
-typedef struct {
-    code_t **at; /* where the call's return address was: the stub's now */
-    long *sp;    /* the stack pointer the call returns with, below its
-                    arguments where the callee pops them */
-    code_t *ret; /* the call's return address */
-    /* the machine frame's own level as a walk visits it, its run if it is
-       a run's own frame, and the call's record */
-    visited_frame_t v;
-    FrameRuntime *run;
-    le_call_record_t *rec;
-} handoff_t;
-
-static handoff_t *handoffs = NULL;
-static int nhandoffs = 0, handoffs_size = 0;
 /* if not NULL, only frames of this code are handed over */
 static PyCodeObject *handoff_only = NULL;
 
@@ -1931,7 +1918,7 @@ DEFINEFN int
 le_frames_running(int (*found)(code_t *at, void *arg), void *arg)
 {
     le_thread_state *t;
-    size_t i;
+    le_frame_rec_t *r;
     for (t = le_thread_state_next(NULL); t != NULL;
          t = le_thread_state_next(t)) {
         uintptr_t cf = le_thread_walk_from(t), entry = t->entry;
@@ -1957,8 +1944,8 @@ le_frames_running(int (*found)(code_t *at, void *arg), void *arg)
         }
     }
     /* the calls whose frames are handed to ceval as they return */
-    for (i = 0; i < (size_t)nhandoffs; i++)
-        if (found(handoffs[i].ret, arg) < 0)
+    for (r = records; r != NULL; r = r->next)
+        if (r->handoff_ret != NULL && found(r->handoff_ret, arg) < 0)
             return -1;
     return 0;
 }
@@ -6884,8 +6871,10 @@ psyco_coro_taken(PyObject *out[])
 /***************************************************************/
 /* Handing a running compiled frame to ceval (le_hand_off): the return
    address of the call it waits in is replaced by le_handoff_stub
-   (x64/iprocessor.c), the original kept here. When the call returns
-   to the stub, le_handoff_returned builds the frame CPython would have
+   (x64/iprocessor.c), the original kept by the record its frame_obj
+   word points to (handoff_ret), made for it if none was. When the call
+   returns to the stub, which finds the frame's base at the stack
+   pointer, le_handoff_returned builds the frame CPython would have
    from the call's record (frames.h:le_call_record_t), with the call's
    result where its level's 'takeover' says, lets go of what the compiled frame
    holds, runs ceval on it as psyco_resume_run does, and returns ceval's
@@ -6894,36 +6883,17 @@ psyco_coro_taken(PyObject *out[])
    goes on compiled. Frames with frames inlined in them at the call, and
    generators' bodies, are not handed over. */
 
-/* the hand-off whose stub is in the word at 'at', or NULL */
-static handoff_t *
-handoff_at(code_t **at)
-{
-    int i;
-    for (i = 0; i < nhandoffs; i++)
-        if (handoffs[i].at == at)
-            return &handoffs[i];
-    return NULL;
-}
-
-/* the hand-off whose call returned with stack pointer 'sp', or NULL */
-static handoff_t *
-handoff_returned_at(long *sp)
-{
-    int i;
-    for (i = 0; i < nhandoffs; i++)
-        if (handoffs[i].sp == sp)
-            return &handoffs[i];
-    return NULL;
-}
-
+/* the stub is in the return slot 'at' of the call a frame waits in: the
+   frame's base is above it, and its frame_obj word's record keeps the
+   return address the stub replaced */
 DEFINEFN code_t *
 le_handoff_original(code_t **at)
 {
-    handoff_t *h;
+    le_frame_rec_t *r;
     if (*at != le_handoff_stub)
         return *at;
-    h = handoff_at(at);
-    return h != NULL ? h->ret : *at;
+    r = rec_at((char *)at[1]);
+    return r != NULL && r->handoff_ret != NULL ? r->handoff_ret : *at;
 }
 
 /* adds the run-time words in 'vi' and its fields that the frame owns a
@@ -6978,14 +6948,6 @@ handoff_owned(le_call_record_t *r, char *base, frame_values_t *fv)
     return ok;
 }
 
-/* the stack pointer the callee returns with, above the return address:
-   its caller removes its arguments */
-static long *
-handoff_landing(char **slot)
-{
-    return (long *)(slot + 1);
-}
-
 /* the frame the walk 'w' gives, its machine frame's own level, waits in
    its call, to go on in ceval as the call returns, if every level of its
    record can */
@@ -6994,16 +6956,14 @@ handoff_add(const le_walk_t *w)
 {
     le_call_record_t *r = w->rec;
     code_t **at = (code_t **)w->slot;
-    handoff_t *h;
-    long *sp;
+    le_frame_rec_t *fr;
     int k;
     FrameRuntime *run =
         LE_WALK_RUN_OWN(w) ? (FrameRuntime *)GLUE_WORD(w->glue, LE_GLUE_RUN_AT)
                            : NULL;
     if (compile_call(w->slot) || r->count == 0 || *at == le_handoff_stub ||
         (run != NULL && run->resumed) ||
-        (hidden_frames != NULL && is_hidden(w->base)) ||
-        (sp = handoff_landing(w->slot)) == NULL)
+        (hidden_frames != NULL && is_hidden(w->base)))
         return;
     /* the levels out from the innermost wait in calls, and take over
        after them, if it can */
@@ -7024,21 +6984,11 @@ handoff_add(const le_walk_t *w)
         if (k == r->count)
             return;
     }
-    if (nhandoffs == handoffs_size) {
-        int size = handoffs_size == 0 ? 8 : 2 * handoffs_size;
-        handoff_t *t = PyMem_Realloc(handoffs, size * sizeof(handoff_t));
-        if (t == NULL)
-            return; /* the frame goes on compiled */
-        handoffs = t;
-        handoffs_size = size;
-    }
-    h = &handoffs[nhandoffs++];
-    h->at = at;
-    h->sp = sp;
-    h->ret = *at;
-    walk_visited(w, &h->v);
-    h->run = run;
-    h->rec = r;
+    /* the original return address is kept by the frame's frame_obj word's
+       record, where the stub finds it */
+    if ((fr = rec_make(word_at(w->base), w->base)) == NULL)
+        return; /* the frame goes on compiled */
+    fr->handoff_ret = *at;
     *at = le_handoff_stub;
 }
 
@@ -7260,7 +7210,16 @@ DEFINEFN le_handoff_return_t
 le_handoff_returned(long *sp, long *saved, long k)
 {
     le_handoff_return_t r;
-    handoff_t h, *hp = handoff_returned_at(sp);
+    /* the callee returned to the stub with its caller's frame base at the
+       stack pointer, the frame_obj word below it, whose record keeps the
+       return address the stub replaced, which gives the call's record */
+    char **slot = (char **)sp - 1;
+    char *base = (char *)sp[0];
+    le_frame_rec_t *held = rec_at(base);
+    code_t *ret;
+    le_walk_t w;
+    visited_frame_t v;
+    FrameRuntime *run;
     long *rax = &saved[LE_RETURN_PARTS];
     PyObject *result = NULL, *exc[3] = {NULL, NULL, NULL};
     le_frame_rec_t **word;
@@ -7268,16 +7227,30 @@ le_handoff_returned(long *sp, long *saved, long k)
     handoff_level_t lv[LE_INLINE_DEPTH + 1];
     frame_values_t fv = {NULL, 0, 0, false};
     le_call_record_t *rec;
-    char *base;
     le_frame_t *orig;
     int i, j, d;
     bool raised;
-    if (hp == NULL)
+    if (held == NULL || held->handoff_ret == NULL)
         psyco_fatal_msg("a hand-off's call returned unknown");
-    h = *hp;
-    *hp = handoffs[--nhandoffs];
-    rec = h.rec;
-    base = h.v.base;
+    ret = held->handoff_ret;
+    rec = psyco_call_record_at(ret);
+    /* the machine frame's own level, as the walk visits it */
+    w.slot = slot;
+    w.rec = rec;
+    w.base = base;
+    w.level = rec->count - 1;
+    w.chain_next = w.chain_end = NULL;
+    w.cf_after = NULL;
+    w.state = WALK_COMPILED;
+    w.partial = true;
+    w.lost = false;
+    walk_frame_found(&w);
+    walk_visited(&w, &v);
+    run = LE_WALK_RUN_OWN(&w)
+              ? (FrameRuntime *)GLUE_WORD(w.glue, LE_GLUE_RUN_AT)
+              : NULL;
+    *slot = (char *)ret;
+    held->handoff_ret = NULL;
     d = rec->count - 1;
     /* a C function leaves no context */
     if (!rec->site)
@@ -7285,7 +7258,7 @@ le_handoff_returned(long *sp, long *saved, long k)
     /* back in the frame, compiled: the return as it came */
     saved[LE_RETURN_PARTS + 1] = (long)sp;
     r.r10 = k;
-    r.target = h.ret;
+    r.target = ret;
     /* an error, a compiled callee's in its error context, a C
        function's as 0 (or -1 from the eval breaker's handler), is
        raised in the innermost frame by ceval, as CPython's call raises
@@ -7307,8 +7280,8 @@ le_handoff_returned(long *sp, long *saved, long k)
         l->level = d - j;
         l->co = le_record_code(rec, l->level);
         if (j == 0) {
-            l->globals = h.v.globals;
-            l->func = visited_function(&h.v);
+            l->globals = v.globals;
+            l->func = visited_function(&v);
         }
         else {
             /* held by the frame, or constants of its code */
@@ -7367,7 +7340,7 @@ le_handoff_returned(long *sp, long *saved, long k)
     for (j = 0; j <= d; j++) {
         PyObject *builtins = handoff_builtins(lv[j].globals, lv[j].func);
         lv[j].st =
-            j == 0 ? resume_begin_at(&h.v, h.run, lv[0].co, lv[0].globals,
+            j == 0 ? resume_begin_at(&v, run, lv[0].co, lv[0].globals,
                                      builtins, lv[0].nlocals + lv[0].nstack,
                                      RESUME_THREAD_FRAME)
                    : level_begin(base, j, &lv[j], builtins);
