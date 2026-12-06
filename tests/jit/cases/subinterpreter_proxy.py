@@ -19,12 +19,12 @@ def f(a, b):
 exec(BODY)
 
 
-def _interpreters():
-    try:
-        import _interpreters
-    except ImportError:
-        return None
-    return _interpreters
+# looked for once: where it is missing, a failing import each round runs
+# the import system's finders, which can keep a name made afresh each time
+try:
+    import _interpreters
+except ImportError:
+    _interpreters = None
 
 
 # made once and kept, as making one takes longer than a call should;
@@ -46,7 +46,7 @@ def _sub(interps, i, n, done):
 
 def reads_meanwhile(threads, n):
     import _thread
-    interps = _interpreters()
+    interps = _interpreters
     if interps is None or type(sys._getframe().f_locals) is dict:
         return None
     if not _made:

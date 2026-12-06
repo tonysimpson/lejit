@@ -338,9 +338,9 @@ def made_functions_free():
     # of code making a function keeps a few vinfos for good (a reload)
     import sys
     lejit = sys.modules.get('lejit')
-    # each call's code is garbage once it returns: collected at once, so
-    # that what is left after any number of calls doesn't depend on where
-    # the code collections would fall
+    # each call's code is garbage once it returns: collected just before
+    # each count, so that what is left doesn't depend on where the code
+    # collections would fall
     collect = getattr(lejit._core, '_collect', int) if lejit else int
 
     def one():
@@ -348,11 +348,13 @@ def made_functions_free():
         _exec(MAKES, ns)
         r = sum(map(ns['f'], (2,), (3,)))
         ns.clear()
-        collect()
         return r
     for _ in range(20):
         one()
-    vinfos = lambda: (lejit._core._stats().get('vinfos') or (0,))[0] if lejit else 0
+
+    def vinfos():
+        collect()
+        return (lejit._core._stats().get('vinfos') or (0,))[0] if lejit else 0
     start = vinfos()
     for _ in range(300):
         r = one()
