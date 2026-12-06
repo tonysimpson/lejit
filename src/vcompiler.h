@@ -342,6 +342,13 @@ set_ct_value(CompileTimeSource s, long v)
  *     a non-meta function that computes the PyObject* out of raw data.
  *     'compute_fn' is the meta version of 'direct_compute_fn'.
  *
+ *  bool direct_hands_off
+ *     the object direct_compute_fn builds can change (an instance, a
+ *     list, an iterator), so it is kept only by a frame read that hands
+ *     the frame to ceval, which goes on with it (Python/frames.c:
+ *     level_values); a return or a frame that goes on compiled can't use
+ *     it.
+ *
  *  long pyobject_mask
  *     a bitfield, one bit per item in the vinfo_t's array: the bit is set
  *     to 1 if the array item represents a PyObject (and hence needs to be
@@ -366,6 +373,7 @@ set_ct_value(CompileTimeSource s, long v)
         (sv).pyobject_mask = objmask;                                 \
         (sv).nested_weight[NWI_NORMAL] = w_normal;                    \
         (sv).nested_weight[NWI_FUNCALL] = w_funcall;                  \
+        (sv).direct_hands_off = false;                                \
     } while (0)
 #define INIT_SVIRTUAL_NOCALL(sv, fn, w_normal) \
     INIT_SVIRTUAL(sv, fn, NULL, 0, w_normal, NW_FORCE)
@@ -546,6 +554,18 @@ EXTERNFN long
 direct_read_vinfo(vinfo_t *vi, char *data);
 EXTERNFN PyObject *
 direct_xobj_vinfo(vinfo_t *vi, char *data);
+/* Between psyco_direct_once_begin and _end, a virtual value whose built
+   object can change (direct_hands_off) is built once by
+   direct_xobj_vinfo, however many places, nested ones too, hold its
+   vinfo_t: a frame handed to ceval holds one object there.
+   psyco_direct_once_put gives 'vi' the object 'o' (borrowed), one a read
+   built before. */
+EXTERNFN void
+psyco_direct_once_begin(void);
+EXTERNFN void
+psyco_direct_once_put(vinfo_t *vi, PyObject *o);
+EXTERNFN void
+psyco_direct_once_end(void);
 
 PSY_INLINE bool
 vinfo_known_equal(vinfo_t *v, vinfo_t *w)

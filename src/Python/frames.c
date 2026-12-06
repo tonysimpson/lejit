@@ -1551,6 +1551,10 @@ typedef struct {
     /* what Python wrote in the level's locals, NOT_WRITTEN where nothing
        was (level_write), n_locals_plus of its code; owned. NULL if none. */
     PyObject **written;
+    /* the locals (the first 64) whose written value a read built from the
+       record (level_values): it stands for that value wherever the frame
+       holds it (handoff_values) */
+    uint64_t read_built;
     /* the coroutine of a body started by its await, made when something
        could see it (psyco_coros_realise): the record's reference */
     PyObject *coro;
@@ -1868,6 +1872,7 @@ level_written_take(frame_level_t *lv)
     if (written == NULL)
         return NULL;
     lv->written = NULL;
+    lv->read_built = 0;
 #ifdef PyFrameLocalsProxy_Check
     psyco_frames_exposed--;
 #endif
@@ -1911,6 +1916,8 @@ level_write(frame_level_t *lv, int i, PyObject *v)
     }
     old = lv->written[i];
     lv->written[i] = v;
+    if (i < 64)
+        lv->read_built &= ~((uint64_t)1 << i);
     if (old != NOT_WRITTEN)
         Py_XDECREF(old);
     if (!hand_off_frame(lv->rec->base)) {
@@ -1921,6 +1928,21 @@ level_write(frame_level_t *lv, int i, PyObject *v)
         le_settings_changed();
 #endif
     }
+}
+
+/* the objects reads built for level 'lv''s locals (read_built), given to
+   the vinfo_ts 'vl' (n of them) of the locals they were built from, so
+   that wherever else the frame holds those, the same object stands
+   (psyco_direct_once_begin) */
+static void
+read_built_put(frame_level_t *lv, vinfo_t **vl, int n)
+{
+    int i;
+    if (lv == NULL || lv->written == NULL)
+        return;
+    for (i = 0; i < n && i < 64; i++)
+        if ((lv->read_built >> i) & 1 && vl[i] != NULL)
+            psyco_direct_once_put(vl[i], lv->written[i]);
 }
 
 /* whether reading 'vi' builds an object (a virtual value's): a compact
@@ -1935,8 +1957,11 @@ read_builds(vinfo_t *vi)
 /* The running compiled level 'lv''s locals now, new references in
    values[n_locals_plus], NULL where unbound or unknown: what was written,
    else what the record of the call its machine frame is in gives. With
-   'reading', a value the read builds is written (level_write), so the
-   frame goes on with the object built, where it can be handed to ceval.
+   'reading', where a value has to be built, the frame is handed to ceval
+   first and the value built is written (level_write), so the frame goes
+   on with that object; a virtual instance with a home is built in it
+   (psyco_record_homes). Where the frame can't be handed over, the reader
+   is given values built for it alone, and the frame goes on compiled.
    False if it is in no call. */
 static bool
 level_values(frame_level_t *lv, PyObject **values, bool reading)
@@ -1958,6 +1983,18 @@ level_values(frame_level_t *lv, PyObject **values, bool reading)
     a = le_record_thaw(r);
     vl = le_record_level_vlocals(r, a, level, &nv) + INDEX_LOC_LOCALS_PLUS;
     nv -= INDEX_LOC_LOCALS_PLUS;
+    if (reading) {
+        for (i = 0; i < n && i < nv; i++)
+            if ((lv->written == NULL || lv->written[i] == NOT_WRITTEN) &&
+                read_builds(vl[i]))
+                break;
+        /* where the frame can't be handed over, nothing is: the next read
+           builds the value again */
+        reading = i < n && i < nv && hand_off_frame(base);
+    }
+    psyco_record_homes = reading;
+    psyco_direct_once_begin();
+    read_built_put(lv, vl, nv < n ? nv : n);
     for (i = 0; i < n; i++) {
         vinfo_t *vi = i < nv ? vl[i] : NULL;
         if (lv->written != NULL && lv->written[i] != NOT_WRITTEN) {
@@ -1972,14 +2009,14 @@ level_values(frame_level_t *lv, PyObject **values, bool reading)
         if (values[i] != NULL && reading && read_builds(vi))
             built[nbuilt++] = i;
     }
+    psyco_direct_once_end();
+    psyco_record_homes = false;
     le_record_thaw_done(r, a);
-    /* where the frame can't be handed over, nothing is: the next read
-       builds the value again */
-    if (nbuilt > 0 && !hand_off_frame(base))
-        nbuilt = 0;
     for (i = 0; i < nbuilt; i++) {
         Py_INCREF(values[built[i]]);
         level_write(lv, built[i], values[built[i]]);
+        if (built[i] < 64 && lv->written != NULL)
+            lv->read_built |= (uint64_t)1 << built[i];
     }
     if (built != small)
         PyMem_Free(built);
@@ -7285,8 +7322,9 @@ le_handoff_original(code_t **at)
 }
 
 /* adds the run-time words in 'vi' and its fields that the frame owns a
-   reference in, read against 'data', to 'fv'; false if one is a compact
-   block's, or not on the stack */
+   reference in, read against 'data', to 'fv': a compact block's word as
+   LE_FORM_COMPACT. False if one is not on the stack, or a compact
+   instance's block is borrowed. */
 static bool
 owned_collect(vinfo_t *vi, char *data, frame_values_t *fv, vinfo_t ***seen,
               int *n, int *size)
@@ -7300,14 +7338,17 @@ owned_collect(vinfo_t *vi, char *data, frame_values_t *fv, vinfo_t ***seen,
     if (le_grow(seen, size, *n + 1, 32, sizeof **seen) < 0)
         return false;
     (*seen)[(*n)++] = vi;
-    if (is_virtualtime(vi->source) &&
-        VirtualTime_Get(vi->source) == &psyco_compact_instance)
+    if (PsycoInstance_IsCompact(vi) &&
+        !has_rtref(vi->array->items[iCOMPACT_BLOCK]->source))
         return false;
     if (is_runtime(vi->source) && has_rtref(vi->source)) {
         if (getstack(vi->source) == RUNTIME_STACK_NONE)
             return false;
         fv_add(fv, (long)(data + getstack(vi->source)),
-               *(void **)(data + getstack(vi->source)), LE_FORM_REAL, 1);
+               *(void **)(data + getstack(vi->source)),
+               Psyco_KnownType(vi) == &le_block_type ? LE_FORM_COMPACT
+                                                     : LE_FORM_REAL,
+               1);
         if (fv->failed)
             return false;
     }
@@ -7336,6 +7377,31 @@ handoff_owned(le_call_record_t *r, char *base, frame_values_t *fv)
     return ok;
 }
 
+/* whether every value ceval goes on with in level 'level' of record 'r'
+   can be read (handoff_values) */
+static bool
+handoff_readable(le_call_record_t *r, int level)
+{
+    vinfo_array_t *a = le_record_thaw(r);
+    PyCodeObject *co = le_record_code(r, level);
+    int n, i, stack_base, nlocals = le_code_nlocalsplus(co);
+    int kept = r->frame[level].stacktop;
+    vinfo_t **vl = le_record_level_vlocals(r, a, level, &n);
+    bool ok = true;
+    vl += INDEX_LOC_LOCALS_PLUS;
+    n -= INDEX_LOC_LOCALS_PLUS;
+    stack_base = n - co->co_stacksize;
+    if (stack_base < nlocals)
+        stack_base = nlocals;
+    for (i = 0; i < nlocals + kept && ok; i++) {
+        int at = i < nlocals ? i : stack_base + i - nlocals;
+        vinfo_t *vi = at < n ? vl[at] : NULL;
+        ok = vi != NULL ? record_readable(vi, 0) : i < nlocals;
+    }
+    le_record_thaw_done(r, a);
+    return ok;
+}
+
 /* the frame the walk 'w' gives, its machine frame's own level, waits in
    its call, to go on in ceval as the call returns, if every level of its
    record can */
@@ -7356,7 +7422,8 @@ handoff_add(const le_walk_t *w)
     /* the levels out from the innermost wait in calls, and take over
        after them, if it can */
     for (k = 0; k < r->count; k++)
-        if (r->frame[k].takeover == LE_TAKEOVER_NONE)
+        if (r->frame[k].takeover == LE_TAKEOVER_NONE ||
+            !handoff_readable(r, k))
             return;
     {
         frame_values_t fv = {NULL, 0, 0, false};
@@ -7419,7 +7486,9 @@ handoff_builtins(PyObject *globals, PyFunctionObject *func)
 /* the values ceval goes on with in level 'level' of record 'r' of the
    machine frame whose frame base is 'base', new references in 'values':
    the frame's 'nlocals' locals, then its first 'kept' stack items, which
-   may be NULL. False if one can't be had, none taken then. */
+   may be NULL. A virtual value held in several places is built once, or
+   is the object a read built for it (read_built_put). False if
+   one can't be had, none taken then. */
 static bool
 handoff_values(le_call_record_t *r, int level, char *base, PyObject **values,
                int nlocals, int kept)
@@ -7431,12 +7500,19 @@ handoff_values(le_call_record_t *r, int level, char *base, PyObject **values,
     vinfo_t **vl = le_record_level_vlocals(r, a, level, &n);
     bool ok = true;
     PyObject *t, *v, *tb;
+    le_frame_rec_t *fr = rec_at(base);
+    frame_level_t *lv = fr != NULL ? &fr->level[r->count - 1 - level] : NULL;
+    if (lv != NULL && (lv->written == NULL || lv->frame == NULL ||
+                       le_pyframe_code(lv->frame) != co))
+        lv = NULL;
     vl += INDEX_LOC_LOCALS_PLUS;
     n -= INDEX_LOC_LOCALS_PLUS;
     stack_base = n - co->co_stacksize;
     if (stack_base < nlocals)
         stack_base = nlocals;
     PyErr_Fetch(&t, &v, &tb);
+    psyco_direct_once_begin();
+    read_built_put(lv, vl, nlocals < n ? nlocals : n);
     for (i = 0; i < nlocals + kept && ok; i++) {
         int at = i < nlocals ? i : stack_base + i - nlocals;
         vinfo_t *vi = at < n ? vl[at] : NULL;
@@ -7461,6 +7537,7 @@ handoff_values(le_call_record_t *r, int level, char *base, PyObject **values,
         }
         values[k++] = o;
     }
+    psyco_direct_once_end();
     PyErr_Restore(t, v, tb);
     le_record_thaw_done(r, a);
     if (!ok)
@@ -7486,7 +7563,8 @@ handoff_lasti(le_call_record_t *r, int level)
 {
     PyCodeObject *co = le_record_code(r, level);
     int at = r->frame[level].f_lasti;
-    if (r->frame[level].takeover == LE_TAKEOVER_AFTER)
+    if (r->frame[level].takeover == LE_TAKEOVER_AFTER ||
+        r->frame[level].takeover == LE_TAKEOVER_FREED)
         return at;
 #if LE_HAS_OPCODE_CALL
     /* ceval keeps KW_NAMES's names outside the frame, for the CALL after
@@ -7603,7 +7681,7 @@ le_handoff_returned(long *sp, long *saved, long k)
     le_call_record_t *rec;
     le_frame_t *orig;
     int i, j, d;
-    bool raised;
+    bool raised, ok;
     if (held == NULL || held->handoff_ret == NULL)
         psyco_fatal_msg("a hand-off's call returned unknown");
     ret = held->handoff_ret;
@@ -7639,7 +7717,8 @@ le_handoff_returned(long *sp, long *saved, long k)
        it there */
     raised = k == LE_RETURN_ERROR ||
              (rec->frame[0].takeover == LE_TAKEOVER_AFTER ? k == 0 && *rax == 0
-                                                          : (int)*rax != 0);
+              : rec->frame[0].takeover == LE_TAKEOVER_AGAIN ? (int)*rax != 0
+                                                            : false);
     if (raised) {
         if (!PyErr_Occurred())
             return r;
@@ -7673,9 +7752,11 @@ le_handoff_returned(long *sp, long *saved, long k)
                             rec->frame[0].takeover == LE_TAKEOVER_AFTER);
         l->values =
             PyMem_Malloc((l->nlocals + l->nstack + 1) * sizeof(PyObject *));
-        if (l->values == NULL || l->globals == NULL ||
-            !handoff_values(rec, l->level, base, l->values, l->nlocals,
-                            kept)) {
+        psyco_record_homes = true;
+        ok = l->values != NULL && l->globals != NULL &&
+             handoff_values(rec, l->level, base, l->values, l->nlocals, kept);
+        psyco_record_homes = false;
+        if (!ok) {
             PyMem_Free(l->values);
             l->values = NULL;
             /* the frame goes on compiled */
@@ -7720,7 +7801,11 @@ le_handoff_returned(long *sp, long *saved, long k)
         if (lv[j].st == NULL)
             break;
     }
-    for (i = 0; i < fv.n; i++) Py_DECREF((PyObject *)fv.v[i].value);
+    for (i = 0; i < fv.n; i++)
+        if (fv.v[i].form == LE_FORM_COMPACT)
+            Le_DECREF((uintptr_t)fv.v[i].value + LE_COMPACT_TAG);
+        else
+            Py_DECREF((PyObject *)fv.v[i].value);
     PyMem_Free(fv.v);
     /* no walk goes into the calls the frame made: one from ceval's calls
        starts at the frame's own return address, with its caller's frame

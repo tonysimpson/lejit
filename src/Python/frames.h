@@ -238,6 +238,8 @@ typedef struct {
     /* LE_TAKEOVER_AFTER: ceval goes on after f_lasti's instruction with
        the call's result pushed; LE_TAKEOVER_AGAIN: at the eval breaker's
        check, ceval runs that instruction again with the whole stack;
+       LE_TAKEOVER_FREED: the call is a free, the last thing f_lasti's
+       instruction does, and ceval goes on after it with nothing pushed;
        LE_TAKEOVER_NONE: ceval can't take over here, the call being inside
        an instruction it can't pick up half-way */
     int takeover;
@@ -247,7 +249,12 @@ typedef struct {
     int *blocks;
 #endif
 } le_record_frame_t;
-enum { LE_TAKEOVER_NONE, LE_TAKEOVER_AFTER, LE_TAKEOVER_AGAIN };
+enum {
+    LE_TAKEOVER_NONE,
+    LE_TAKEOVER_AFTER,
+    LE_TAKEOVER_AGAIN,
+    LE_TAKEOVER_FREED
+};
 
 /* The record of a call site from compiled code that can run Python (or
    walk, or collect): written into the code's extent
@@ -422,7 +429,9 @@ psyco_note_free(PsycoObject *po, const long *reg_pos);
    at run time (x64/ipyencoding.c:CALL_GLUE) */
 EXTERNFN void
 psyco_note_glue_call(PsycoObject *po, const long *reg_pos);
-/* whether a record can give virtual 'vi', at virtual depth 'level' */
+/* whether a record can give virtual 'vi', at virtual depth 'level', to a
+   reader that keeps it while the frame goes on compiled (not one that
+   only a hand-off keeps, direct_hands_off) */
 EXTERNFN bool
 psyco_record_reads(vinfo_t *vi, int level);
 

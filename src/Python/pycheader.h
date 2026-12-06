@@ -274,6 +274,10 @@ typedef struct {
     char resume_marked; /* the call of the instruction being compiled can
                           hand the frame to ceval (codegen.c:
                           psyco_resume_mark) */
+    /* the value being let go of is the last thing the instruction being
+       compiled does, its stack and locals already as after it: a free it
+       makes can hand the frame to ceval (LE_TAKEOVER_FREED) */
+    char free_ends;
     int stack_base;  /* number of items before the stack in LOC_LOCALS_PLUS */
     int stack_level; /* see note below */
     int inline_tail; /* the tail (LE_CONT_TAIL) of the instruction being

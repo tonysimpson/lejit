@@ -493,6 +493,10 @@ EXTERNFN bool
 PsycoInstance_Widen(PsycoObject *po, vinfo_t *v);
 EXTERNFN bool
 PsycoInstance_MakeReal(PsycoObject *po);
+/* psyco_record_homes: set while a frame read from a record is being
+   handed to ceval, so a virtual instance with a home is made real in it,
+   keeping its id; otherwise a read is given a copy */
+EXTERNVAR bool psyco_record_homes;
 /* PsycoInstance_Released: virtual instance v dying, its fields put in
    the order its parts are let go of, last to first, so that they go in
    slot order, as a compact block's do (compact.c:free_block), and its

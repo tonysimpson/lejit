@@ -875,6 +875,7 @@ typedef struct {
     direct_compute_fn_t direct_compute_fn;
     long pyobject_mask;
     signed char nested_weight[2];
+    bool direct_hands_off;
 } source_virtual_t;
 
 #define psyco_inc_stackdepth(po)                \

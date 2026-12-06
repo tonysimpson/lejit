@@ -914,12 +914,11 @@ helper:
      a virtual object too.
    Made real (compute_instance) as CPython made it: the allocation, then
    each value stored into the instance's own storage; one with a home is
-   made compact in it, then real from it, its face in the home's twin. No
-   Python code runs while one is virtual: every call that may run Python makes
-   them compact (PsycoInstance_MakeCompact) or real (PsycoInstance_MakeReal)
-   first, so no frame read, collector, tracer or class change sees one. No map
-   can give one (no direct_compute_fn): a frame read and a resume in ceval make
-   it real, a return compact. */
+   made compact in it, then real from it, its face in the home's twin.
+   Every call that may run Python makes them compact
+   (PsycoInstance_MakeCompact) or real (PsycoInstance_MakeReal) first, but
+   a free: a __del__ it runs may read the frame, whose record gives them
+   (direct_compute_instance). A return makes them compact. */
 static source_virtual_t psyco_computed_instance;
 #define iINST_KEYS (iOB_TYPE + 1)
 #define iINST_KEYS_AT (iOB_TYPE + 2)
@@ -3342,6 +3341,49 @@ compute_instance(PsycoObject *po, vinfo_t *v)
     vinfo_setitem(po, v, iOB_TYPE,
                   vinfo_new(CompileTime_NewSk(sk_new((long)tp, SkFlagPyObj))));
     return true;
+}
+
+DEFINEVAR bool psyco_record_homes = false;
+
+/* made real from a call's record, as a frame read finds it while a free
+   runs Python (Python/frames.c:level_values): as compute_instance makes
+   it, the attributes stored in the order they were set. One with a home
+   is made in it (its face in the home's twin, so its id is the one given
+   out) only while psyco_record_homes says the frame is being handed to
+   ceval, which goes on with that object; a home made real before is
+   given as it is. Otherwise the frame goes on compiled and fills its home
+   itself, so the reader is given a copy. */
+static PyObject *
+direct_compute_instance(vinfo_t *v, char *data)
+{
+    PyTypeObject *tp = instance_type(v);
+    int slots[INST_SLOTS_MAX], i, n = instance_order(v, slots);
+    vinfo_t *home = instance_home(v);
+    PyObject *obj;
+    if (home != NULL) {
+        le_compact_t *c = (le_compact_t *)direct_read_vinfo(home, data);
+        if ((c->head & LE_COMPACT_TAG) && LE_COMPACT_POINTER(c->head) != 0) {
+            obj = (PyObject *)LE_COMPACT_POINTER(c->head);
+            Py_INCREF(obj);
+            return obj;
+        }
+    }
+    obj = home != NULL && psyco_record_homes
+              ? le_compact_real((le_compact_t *)direct_read_vinfo(home, data))
+              : psyco_object_new_checked(tp);
+    if (obj == NULL)
+        return NULL;
+    for (i = 0; i < n; i++) {
+        vinfo_t *f = INST_SLOT(v, slots[i]);
+        PyObject *value = direct_xobj_vinfo(f, data);
+        if (value == NULL && is_runtime(f->source) && is_maybe_null(f->source))
+            continue; /* not set on this path */
+        if (value == NULL || le_instance_fill(obj, slots[i], value) < 0) {
+            Py_DECREF(obj);
+            return NULL;
+        }
+    }
+    return obj;
 }
 
 static PyTypeObject *
@@ -6761,8 +6803,9 @@ psy_object_init(void)
         OUT_OF_MEMORY();
     Psyco_DefineMeta(PyRangeIter_Type.tp_iter, PsycoObject_SelfIter);
     Psyco_DefineMeta(PySeqIter_Type.tp_iter, PsycoObject_SelfIter);
-    INIT_SVIRTUAL_NOCALL(psyco_computed_instance, compute_instance,
-                         NW_INSTANCES);
+    INIT_SVIRTUAL(psyco_computed_instance, compute_instance,
+                  direct_compute_instance, 0, NW_INSTANCES, NW_FORCE);
+    psyco_computed_instance.direct_hands_off = true;
     INIT_SVIRTUAL(psyco_compact_instance, compute_compact,
                   direct_compute_compact, 0, 1, NW_FORCE);
     template_name = PyUnicode_InternFromString("<lejit template>");

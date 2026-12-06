@@ -564,6 +564,38 @@ direct_read_vinfo(vinfo_t *vi, char *data)
     }
 }
 
+/* the objects built while psyco_direct_once_begin is on, each held */
+static struct {
+    vinfo_t *vi;
+    PyObject *o;
+} *once;
+static int nonce = -1, once_size;
+
+DEFINEFN void
+psyco_direct_once_begin(void)
+{
+    extra_assert(nonce < 0);
+    nonce = 0;
+}
+
+DEFINEFN void
+psyco_direct_once_put(vinfo_t *vi, PyObject *o)
+{
+    if (nonce < 0 ||
+        le_grow(&once, &once_size, nonce + 1, 16, sizeof *once) < 0)
+        return; /* out of memory: built again where held again */
+    Py_INCREF(o);
+    once[nonce].vi = vi;
+    once[nonce++].o = o;
+}
+
+DEFINEFN void
+psyco_direct_once_end(void)
+{
+    while (nonce > 0) Py_DECREF(once[--nonce].o);
+    nonce = -1;
+}
+
 DEFINEFN
 PyObject *
 direct_xobj_vinfo(vinfo_t *vi, char *data)
@@ -581,11 +613,23 @@ direct_xobj_vinfo(vinfo_t *vi, char *data)
                 o = (PyObject *)CompileTime_Get(vi->source)->value;
                 break;
 
-            case VirtualTime:
-                if (VirtualTime_Get(vi->source)->direct_compute_fn == NULL)
+            case VirtualTime: {
+                source_virtual_t *sv = VirtualTime_Get(vi->source);
+                int i;
+                if (sv->direct_compute_fn == NULL)
                     Py_FatalError("Psyco: value not directly computable");
-                return VirtualTime_Get(vi->source)
-                    ->direct_compute_fn(vi, data);
+                if (nonce < 0 || !sv->direct_hands_off)
+                    return sv->direct_compute_fn(vi, data);
+                for (i = 0; i < nonce; i++)
+                    if (once[i].vi == vi) {
+                        Py_INCREF(once[i].o);
+                        return once[i].o;
+                    }
+                o = sv->direct_compute_fn(vi, data);
+                if (o != NULL)
+                    psyco_direct_once_put(vi, o);
+                return o;
+            }
         }
         Py_XINCREF(o);
     }
