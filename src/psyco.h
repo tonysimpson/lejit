@@ -488,8 +488,8 @@ typedef unsigned char code_t;
    at + end that must stay in reach (RIP-relative data, a record's offset
    to its jump); WORD: the address of code, in code or in a record, or with
    'end' 1 the end of a piece of code. A checked build moves the code each
-   outermost compile wrote as it ends, patching from the notes
-   (codemanager.c:psyco_code_move_made), so that a place not noted traps
+   compile entered from run time wrote as it ends, patching from the
+   notes (codemanager.c:psyco_code_move_made), so that a place not noted traps
    in tests; the piece then keeps the relocations in its code. */
 enum { LE_RELOC_JUMP, LE_RELOC_DATA, LE_RELOC_WORD };
 #if ALL_CHECKS

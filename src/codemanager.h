@@ -336,6 +336,10 @@ typedef struct le_compile_guard_s {
 #if ALL_CHECKS
     const char *respawn_file; /* dispatcher.h:LE_RESPAWN_SITE's, restored */
     int respawn_line;
+    /* where the code its compile makes and the notes it takes begin in
+       le_compiler_t's: what its pop moves (psyco_code_move_made) */
+    int nmade;
+    long nnotes;
 #endif
 } le_compile_guard_t;
 
@@ -377,8 +381,8 @@ typedef struct le_compiler_s {
     /* pycompiler.c's entry guard being respawned */
     struct changed_global_s *respawning_global;
 #if ALL_CHECKS
-    /* the code made and the relocations noted since the compile began
-       (psyco.h), and where the last compile's code went (codemanager.c) */
+    /* the code made and the relocations noted by the compiles open
+       (psyco.h), each guard's above where it began (codemanager.c) */
     struct made_s *made;
     int nmade, madecap;
     struct note_s *notes;
@@ -490,15 +494,7 @@ le_tracemalloc_tracing(void);
    calls that check it, such as a dict lookup comparing keys, which would
    fail and change what it compiles. */
 #if ALL_CHECKS
-/* the relocations and code of the outermost compile (psyco.h) */
-EXTERNFN void
-psyco_code_move_begin(void);
 EXTERNVAR long psyco_stat_code_moved[3];
-EXTERNFN void
-psyco_code_move_made(void);
-#else
-#define psyco_code_move_begin() ((void)0)
-#define psyco_code_move_made() ((void)0)
 #endif
 /* the threads with a compile open: nothing is freed while any is (a
    compile holds pointers into code and records it hasn't published) */
@@ -523,7 +519,6 @@ le_outer_compile_begin(void)
     le_compile_thread_check("compile");
 #endif
     LE_COMPILE_THREAD_SET(PyThread_get_thread_ident());
-    psyco_code_move_begin();
     le_untraced_begin();
 #if LE_HAS_PY_RECURSION_REMAINING
     PyThreadState_GET()->recursion_headroom++;
@@ -535,7 +530,6 @@ le_outer_compile_end(void)
 #if LE_HAS_PY_RECURSION_REMAINING
     PyThreadState_GET()->recursion_headroom--;
 #endif
-    psyco_code_move_made();
     le_untraced_end();
     le_compiles_open--;
 }

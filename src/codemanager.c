@@ -578,32 +578,40 @@ psyco_code_take(size_t n)
 #if ALL_CHECKS
 /*** Moving the code a compile made ***/
 
-/* The runs of code the outermost compile running made, each in a piece,
-   with where each went ('to', the same if it stayed), and the relocations
-   noted meanwhile (psyco.h). A run moves by a multiple of 16 bytes, so that
-   its alignment stays, within its region, so that what it reached stays
-   in reach (moved_room). One with no room there, or whose RIP-relative
-   data would be out of reach, stays. The old copy is filled with INT 3, so
-   that a jump or call to it traps, and freed when the next compile ends. */
+/* The runs of code a thread's compiles made, each in a piece, with where
+   each went ('to', the same if it stayed), and the relocations noted
+   meanwhile (psyco.h), in its le_compiler_t. Each compile entered from run
+   time moves its own when it ends (its guard's pop), before anything
+   else can run its code: those made and noted since its guard was
+   pushed. A run moves by a multiple of 16 bytes, so that its alignment
+   stays, within its region, so that what it reached stays in reach
+   (moved_room). One with no room there, or whose RIP-relative data would
+   be out of reach, stays. The old copy is filled with INT 3, so that a
+   jump or call to it traps, and freed when the next compile ends. */
 /* bytes moved, bytes that stayed, relocations the pieces keep */
 DEFINEVAR long psyco_stat_code_moved[3] = {0, 0, 0};
-typedef struct {
+typedef struct made_s {
     le_piece_t *piece; /* NULL: given back unused */
     code_t *start, *end, *to;
     int gap; /* bytes before 'to' that go with it */
 } made_t;
+/* the runs being moved, sorted: those of the compile ending; after it,
+   where the last compile to end on any thread put its runs, for
+   psyco_code_moved */
 static made_t *made = NULL;
-static int nmade = 0, madecap = 0;
+static int nmade = 0;
+static made_t *last_moved = NULL;
+static int nlast_moved = 0, last_movedcap = 0;
 
-typedef struct {
+typedef struct note_s {
     code_t *at;
     int kind, end;
     long value; /* what was written, for JUMP and DATA */
     long seq;
 } note_t;
+/* the notes of the compile ending */
 static note_t *notes = NULL;
 static long nnotes = 0;
-static int notescap = 0;
 
 struct le_reloc_s {
     code_t *at;
@@ -613,46 +621,53 @@ struct le_reloc_s {
 static void
 made_add(le_piece_t *o, code_t *start, code_t *end)
 {
-    if (le_compiler()->depth == 0 || start == end)
+    le_compiler_t *c = le_compiler();
+    made_t *m;
+    if (c->depth == 0 || start == end)
         return;
-    if (le_grow(&made, &madecap, nmade + 1, 16, sizeof *made) < 0)
+    if (le_grow_raw(&c->made, &c->madecap, c->nmade + 1, 16, sizeof *c->made) <
+        0)
         return; /* stays where it is */
-    made[nmade].piece = o;
-    made[nmade].start = start;
-    made[nmade].end = end;
-    made[nmade].to = start;
-    made[nmade].gap = 0;
-    nmade++;
+    m = &c->made[c->nmade++];
+    m->piece = o;
+    m->start = start;
+    m->end = end;
+    m->to = start;
+    m->gap = 0;
 }
 
 /* [start, end), at the end of a run 'o' made, was given back unused */
 static void
 made_cut(le_piece_t *o, code_t *start, code_t *end)
 {
+    le_compiler_t *c = le_compiler();
     int i;
-    for (i = 0; i < nmade; i++)
-        if (made[i].piece == o && made[i].start <= start &&
-            start < made[i].end) {
-            made[i].end = start;
-            if (made[i].end == made[i].start)
-                made[i].piece = NULL;
+    for (i = 0; i < c->nmade; i++) {
+        made_t *m = &c->made[i];
+        if (m->piece == o && m->start <= start && start < m->end) {
+            m->end = start;
+            if (m->end == m->start)
+                m->piece = NULL;
             return;
         }
+    }
 }
 
 DEFINEFN void
 le_reloc_note(void *at, int kind, int end)
 {
+    le_compiler_t *c = le_compiler();
     note_t *n;
-    if (le_compiler()->depth == 0)
+    if (c->depth == 0)
         return;
-    if (le_grow(&notes, &notescap, nnotes + 1, 1024, sizeof *notes) < 0)
+    if (le_grow_raw(&c->notes, &c->notescap, c->nnotes + 1, 1024,
+                    sizeof *c->notes) < 0)
         OUT_OF_MEMORY();
-    n = &notes[nnotes];
+    n = &c->notes[c->nnotes];
     n->at = (code_t *)at;
     n->kind = kind;
     n->end = end;
-    n->seq = nnotes++;
+    n->seq = c->nnotes++;
     if (kind == LE_RELOC_WORD)
         n->value = 0;
     else {
@@ -665,43 +680,52 @@ le_reloc_note(void *at, int kind, int end)
 DEFINEFN long
 le_reloc_mark(void)
 {
-    return nnotes;
+    return le_compiler()->nnotes;
 }
 
 DEFINEFN void
 le_reloc_forget(long mark, code_t *start, code_t *end)
 {
+    le_compiler_t *c = le_compiler();
     long i;
-    for (i = mark; i < nnotes; i++)
-        if (start <= notes[i].at && notes[i].at < end)
-            notes[i].at = NULL;
+    for (i = mark; i < c->nnotes; i++)
+        if (start <= c->notes[i].at && c->notes[i].at < end)
+            c->notes[i].at = NULL;
 }
 
 DEFINEFN long
 le_reloc_jump(code_t *end, long value)
 {
-    if (le_compiler()->depth != 0) {
+    le_compiler_t *c = le_compiler();
+    if (c->depth != 0) {
         le_reloc_note(end - 4, LE_RELOC_JUMP, 4);
-        notes[nnotes - 1].value = (dword_t)value;
+        c->notes[c->nnotes - 1].value = (dword_t)value;
     }
     return value;
 }
 
-/* the piece holding 'p', once the pieces are sorted, or NULL */
+/* the run of the sorted 'runs' holding 'p', or NULL */
 static made_t *
-made_find(code_t *p)
+made_find_in(made_t *runs, int n, code_t *p)
 {
-    int lo = 0, hi = nmade;
+    int lo = 0, hi = n;
     while (lo < hi) {
         int mid = (lo + hi) / 2;
-        if (made[mid].end <= p)
+        if (runs[mid].end <= p)
             lo = mid + 1;
         else
             hi = mid;
     }
-    if (lo < nmade && made[lo].start <= p && made[lo].piece != NULL)
-        return &made[lo];
+    if (lo < n && runs[lo].start <= p && runs[lo].piece != NULL)
+        return &runs[lo];
     return NULL;
+}
+
+/* the run being moved that holds 'p', once they are sorted, or NULL */
+static made_t *
+made_find(code_t *p)
+{
+    return made_find_in(made, nmade, p);
 }
 
 static int
@@ -721,7 +745,8 @@ moved(code_t *p)
 DEFINEFN code_t *
 psyco_code_moved(code_t *p)
 {
-    return le_compiler()->depth == 0 ? moved(p) : p;
+    made_t *m = made_find_in(last_moved, nlast_moved, p);
+    return m == NULL ? p : m->to + (p - m->start);
 }
 
 /* Where moved code goes: the end of the last free extent of its region
@@ -983,19 +1008,20 @@ piece_add_reloc(le_piece_t *o, code_t *at, int kind, int end)
     psyco_stat_code_moved[2]++;
 }
 
-DEFINEFN void
-psyco_code_move_begin(void)
+static void
+psyco_code_move_made(int made_from, long notes_from)
 {
-    nmade = 0;
-    nnotes = 0;
-}
-
-DEFINEFN void
-psyco_code_move_made(void)
-{
+    le_compiler_t *c = le_compiler();
     long i, j, n;
     int k;
     bool again;
+    if (c->nmade == made_from && c->nnotes == notes_from)
+        return; /* nothing made: the old copies wait for a compile that
+                   makes code */
+    made = c->made + made_from;
+    nmade = c->nmade - made_from;
+    notes = c->notes + notes_from;
+    nnotes = c->nnotes - notes_from;
     /* the last note at each place; a jump or distance no longer as noted
        was overwritten, and a place outside executable memory is a scratch
        copy */
@@ -1035,14 +1061,16 @@ psyco_code_move_made(void)
     }
     n = j;
     if (copiescap < nmade) {
-        extent_t *c = PyMem_Realloc(copies, nmade * sizeof(extent_t));
-        if (c == NULL)
+        extent_t *grown = PyMem_Realloc(copies, nmade * sizeof(extent_t));
+        if (grown == NULL)
             nmade = 0; /* all stay */
         else {
-            copies = c;
+            copies = grown;
             copiescap = nmade;
         }
     }
+    if (le_grow(&last_moved, &last_movedcap, nmade, 16, sizeof *made) < 0)
+        nmade = 0;
     /* destinations */
     for (k = 0; k < nmade; k++) {
         made_t *m = &made[k];
@@ -1160,6 +1188,14 @@ psyco_code_move_made(void)
     memmove(old, old + nold_freed, (nold - nold_freed) * sizeof(extent_t));
     nold -= nold_freed;
     nold_freed = nold;
+    /* where its runs went, for psyco_code_moved */
+    memcpy(last_moved, made, nmade * sizeof *made);
+    nlast_moved = nmade;
+    c->nmade = made_from;
+    c->nnotes = notes_from;
+    made = NULL;
+    nmade = 0;
+    notes = NULL;
     nnotes = 0;
 }
 #endif
@@ -3516,6 +3552,8 @@ psyco_guard_push(le_compile_guard_t *g)
 #if ALL_CHECKS
     g->respawn_file = psyco_respawn_file;
     g->respawn_line = psyco_respawn_line;
+    g->nmade = c->nmade;
+    g->nnotes = c->nnotes;
 #endif
     c->guard = g;
 }
@@ -3525,6 +3563,12 @@ psyco_guard_pop(le_compile_guard_t *g)
 {
     le_compiler_t *c = le_compiler();
     extra_assert(c->guard == g);
+#if ALL_CHECKS
+    /* the compile is done: running out of memory as its code moves stops
+       the process, as no guard catches it */
+    c->guard = NULL;
+    psyco_code_move_made(g->nmade, g->nnotes);
+#endif
     c->guard = g->prev;
     if (g->prev == NULL)
         c->njournal = 0;
