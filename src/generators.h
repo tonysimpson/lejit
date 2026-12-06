@@ -193,16 +193,31 @@ le_gen_locals_write(PyObject *g, int i, PyObject *v);
 /* 'mark' called with each paused generator's call address */
 EXTERNFN void
 le_gen_paused_each(void (*mark)(code_t *at, void *arg), void *arg);
+/* a paused generator freed or closed without running: its frame object,
+   if one was made, given the final locals (new references), its hand-off
+   state gone; the references its record holds are left to the caller */
+EXTERNFN void
+le_gen_frames_end(le_gen_words_t *w);
 
 /*** close, throw, drop, async (area d) ***/
 
-/* close(): 0, or -1 with the exception */
-EXTERNFN int
+/* The real one 'g' (NULL for a block's words) of words 'w' closed, as
+   CPython's close(): a new reference, None or, where close() returns it
+   (LE_HAS_GEN_CLOSE_RETURNS_VALUE), the value the body returned; NULL
+   with the exception */
+EXTERNFN PyObject *
 le_gen_close(PyObject *g, le_gen_words_t *w);
-/* throw(typ, val, tb) as CPython takes its arguments */
+/* throw(typ, val, tb) as CPython's _gen_throw takes them, and the throw()
+   method's own arguments as its gen_throw takes them */
 EXTERNFN le_send_t
 le_gen_throw(PyObject *g, le_gen_words_t *w, PyObject *typ, PyObject *val,
              PyObject *tb, PyObject **out);
+EXTERNFN le_send_t
+le_gen_throw_args(PyObject *g, le_gen_words_t *w, PyObject *const *args,
+                  Py_ssize_t nargs, PyObject **out);
+/* a real one's tp_finalize: CPython's, with our close() */
+EXTERNFN void
+le_gen_finalize(PyObject *g);
 /* a block's count has reached zero: closed now (the layout's 'close' op) */
 EXTERNFN void
 le_gen_drop(le_compact_t *c);
@@ -212,6 +227,19 @@ le_agen_running(le_gen_words_t *w);
 /* the async generator hooks at a first step; -1 with an exception */
 EXTERNFN int
 le_agen_first_step(PyObject *agen);
+/* The async generator's methods for a real one of ours: what they give
+   are LeJIT's own asend and athrow objects. */
+EXTERNFN PyObject *
+le_agen_anext(PyObject *agen);
+EXTERNFN PyObject *
+le_agen_asend(PyObject *agen, PyObject *v);
+EXTERNFN PyObject *
+le_agen_athrow(PyObject *agen, PyObject *args);
+EXTERNFN PyObject *
+le_agen_aclose(PyObject *agen);
 EXTERNVAR PyTypeObject le_asend_type, le_athrow_type;
+/* the two types readied; -1 with an exception */
+EXTERNFN int
+le_agen_types_init(void);
 
 #endif /* LE_GENERATORS_H */
