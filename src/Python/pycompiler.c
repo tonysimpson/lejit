@@ -6020,16 +6020,6 @@ exit_function(PsycoObject *po)
         retsource = SOURCE_DUMMY;
     }
 
-    /* the tiny stack back to its pool: what is still read on it stays as
-       it is until this thread takes a stack again */
-    if (body) {
-        vinfo_t *b = psyco_gen_frame_base(po);
-        bool ok = psyco_generic_call(po, le_gen_body_stack_free,
-                                     CfNoReturnValue, "v", b) != NULL;
-        vinfo_decref(b, po);
-        if (!ok)
-            return NULL;
-    }
     if (!own_retsource)
         return body ? psyco_gen_body_return(po, retsource, context)
                     : psyco_finish_return(po, retsource, context);

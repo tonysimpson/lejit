@@ -635,15 +635,26 @@ psyco_stack_seen(PsycoObject *po)
    is a body's whose stack is now smaller than its compiles need, the
    stack moves to one big enough. 'base_word' and 'rsp_word', on the
    thread's stack, hold the body's frame base and the stack pointer it
-   goes back to; 'body_word', if not NULL, is a copy of the frame base on
-   the body's stack. The body's own frame is all there is on its stack,
+   goes back to; 'body_word', if not NULL, is a copy of the frame base,
+   on either stack. The body's own frame is all there is on its stack,
    and these are the only words that point into it. */
+static void
+word_moved(char **word, char *lo, char *hi, long d)
+{
+    if (word == NULL)
+        return;
+    if ((char *)word >= lo && (char *)word < hi)
+        word = (char **)((char *)word + d);
+    if (*word >= lo && *word < hi)
+        *word += d;
+}
+
 DEFINEFN void
 le_gen_stack_fit(char **base_word, char **rsp_word, char **body_word)
 {
     le_gen_top_t *top = (le_gen_top_t *)*base_word;
     le_gen_words_t *w;
-    char *old, *stack, *rsp;
+    char *old, *stack, *lo;
     long need, size, d;
     if (top == NULL || top->marker != le_gen_marker)
         return;
@@ -656,15 +667,16 @@ le_gen_stack_fit(char **base_word, char **rsp_word, char **body_word)
     stack = le_gen_stack_new(need);
     if (stack == NULL)
         Py_FatalError("lejit: no memory to grow a generator's stack");
-    rsp = *rsp_word;
+    /* all of it: the stack pointer may be on the thread's stack, in a
+       call from the body that switched */
+    lo = old - (top->size - POOL_HEAD);
     size = LE_GEN_TOP(stack)->size;
     d = stack - old;
-    memcpy(stack - (old - rsp), rsp, old - rsp);
+    memcpy(lo + d, lo, old - lo);
     LE_GEN_TOP(stack)->size = size;
-    *rsp_word += d;
-    *base_word += d;
-    if (body_word != NULL)
-        *(char **)((char *)body_word + d) += d;
+    word_moved(body_word, lo, old, d);
+    word_moved(rsp_word, lo, old, d);
+    word_moved(base_word, lo, old, d);
     le_frame_moved(LE_GEN_FRAME_BASE(old), LE_GEN_FRAME_BASE(stack));
     w->stack = stack;
     le_gen_stack_free(old);

@@ -1349,9 +1349,26 @@ DEFINEFN code_t *
 psyco_gen_body_return(PsycoObject *po, Source retval, int context)
 {
     code_t *code;
+    int i;
     BEGIN_CODE
     if (retval != SOURCE_DUMMY)
         LOAD_REG_FROM(retval, REG_FUNCTIONS_RETURN);
+    /* the tiny stack back to its pool, the words returned kept on it over
+       the call: it stays as it is until this thread takes a stack again */
+    PUSH_R(REG_FUNCTIONS_RETURN);
+    psyco_inc_stackdepth(po);
+    for (i = 0; i < LE_RETURN_PARTS; i++) {
+        PUSH_R(le_return_regs[i]);
+        psyco_inc_stackdepth(po);
+    }
+    LEA_R_O(REG_X64_RDI, REG_X64_RSP, FRAME_BASE_OFFSET());
+    CALL_I(le_gen_body_stack_free);
+    for (i = LE_RETURN_PARTS; i--;) {
+        POP_R(le_return_regs[i]);
+        psyco_dec_stackdepth(po);
+    }
+    POP_R(REG_FUNCTIONS_RETURN);
+    psyco_dec_stackdepth(po);
     MOV_R_O(REG_X64_RSP, REG_X64_RSP,
             FRAME_BASE_OFFSET() + offsetof(le_gen_top_t, caller_sp));
     code = gen_switch_out(code);
