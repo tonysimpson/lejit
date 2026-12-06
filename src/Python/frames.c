@@ -7697,6 +7697,7 @@ le_gen_body_frame(le_gen_words_t *w, PyFunctionObject *func)
     le_walk_t wk;
     int level;
     PyFrameObject *f;
+    le_code_extra_t *x;
     if (state == LE_GEN_RUNNING)
         base = running_body_base(w);
     else if (state == LE_GEN_SUSPENDED || state == LE_GEN_HANDED_OFF)
@@ -7720,8 +7721,13 @@ le_gen_body_frame(le_gen_words_t *w, PyFunctionObject *func)
         level = r->count - 1;
     else
         return NULL;
+    /* without the function, the globals the body was compiled for */
+    x = le_code_extra_get(le_record_code(r, level));
     f = keep_level(base, 0, (PyObject *)le_record_code(r, level),
-                   func->func_globals, func, le_record_lasti(r, level), NULL);
+                   func != NULL ? func->func_globals
+                   : x != NULL  ? x->body_globals
+                                : NULL,
+                   func, le_record_lasti(r, level), NULL);
     /* a paused frame isn't running: frame.clear() may clear it */
     if (f != NULL && state != LE_GEN_RUNNING)
         le_pyframe_set_executing(f, 0);
