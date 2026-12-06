@@ -131,8 +131,9 @@ le_lookup_special_id(PyObject *self, _Py_Identifier *attrid)
 
 /* names looked up by the run-time helpers, interned at start-up
    (psyco_pycompiler_init) */
-static PyObject *s_initializing, *s_name, *s_spec, *s_match_args, *s_get,
-    *s_build_class, *s_keys, *s_all, *s_dict, *s_annotations, *s_displayhook;
+static PyObject *s_import, *s_initializing, *s_name, *s_spec, *s_match_args,
+    *s_get, *s_build_class, *s_keys, *s_all, *s_dict, *s_annotations,
+    *s_displayhook;
 
 #if LE_HAS_IMPORT_FROM_SPEC
 /* moduleobject.c:_PyModuleSpec_IsInitializing: spec._initializing is
@@ -2258,6 +2259,7 @@ void
 psyco_pycompiler_init(void)
 {
     s_builtin_object = PyUnicode_InternFromString("__builtins__");
+    s_import = PyUnicode_InternFromString("__import__");
     s_initializing = PyUnicode_InternFromString("_initializing");
     s_name = PyUnicode_InternFromString("__name__");
     s_spec = PyUnicode_InternFromString("__spec__");
@@ -5302,7 +5304,7 @@ cimpl_import_name(PyObject *globals, PyObject *builtins, PyObject *locals,
                   PyObject *name, PyObject *fromlist, PyObject *fitharg)
 {
     PyObject *w;
-    PyObject *x = PyDict_GetItemString(builtins, "__import__");
+    PyObject *x = PyDict_GetItem(builtins, s_import);
     if (x == NULL) {
         PyErr_SetString(PyExc_ImportError, LE_MSG_NO_IMPORT);
         return NULL;
