@@ -337,6 +337,17 @@ le_code_extra(PyCodeObject *co)
     if (r == NULL)
         return NULL;
     PyObject_GC_UnTrack(r);
+    /* making it can let the GIL go, to another thread that gave the code
+       its record meanwhile: that one stays */
+    {
+        PyWeakReference *w = (PyWeakReference *)co->co_weakreflist;
+        for (; w != NULL; w = w->wr_next)
+            if (Py_TYPE(w) == &CodeRecord_Type && w != &r->wr) {
+                _PyWeakref_ClearRef(&r->wr);
+                Py_DECREF(r);
+                return &((code_record_t *)w)->x;
+            }
+    }
     r->attached = 1;
     r->x.serial = ++next_serial;
     r->x.next = le_code_extras;
