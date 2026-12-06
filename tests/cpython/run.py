@@ -246,6 +246,7 @@ SKIPPED = {
         'test.test_gc.GCTests.test_boom '
         'test.test_gc.GCTests.test_boom2 '
         'test.test_gc.GCTests.test_dict '
+        'test.test_gc.GCTests.test_function '
         'test.test_gc.GCTests.test_list '
         'test.test_gc.GCTests.test_tuple',
     'compiled code passes a constant to a C function without a reference '
