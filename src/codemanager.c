@@ -1878,10 +1878,13 @@ psyco_record_find(le_addrmap_t *map, void *key)
      longer roots (le_pieces_release);
    - a code object goes cold: not entered through the hook
      (eval_hook.c:le_code_to_run, face_step) nor found running for its
-     limit of full collections, it is compiled afresh at its next call
-     and its entry pieces are no longer roots, though warm callers' edges
-     still keep what they call. The limit starts at COLD_MIN and doubles
-     each time, so code that keeps coming back is freed less often;
+     limit of ticks, it is compiled afresh at its next call and its entry
+     pieces are no longer roots, though warm callers' edges still keep
+     what they call. A tick is a full collection, a gc.collect() or a run
+     asked for as code grows (below), since some versions' collectors run
+     few full collections; minor collections aren't seen. The limit starts
+     at COLD_MIN and doubles each time, so code that keeps coming back is
+     freed less often;
    - a promoted value dies: its site forgets it, dropping the case's edge.
 
    Code objects aren't tracked by CPython's GC, so it can't see that the
@@ -2667,13 +2670,12 @@ mark(le_piece_t **stack, bool skip_cold)
     }
 }
 
-/* the scan, then the mark; 'full' at a full collection, which ages
-   code. Only marks run as code grows ('touch') arm touch stubs and free
-   what they stood in for unused: full collections can come close
-   together, in a program calling gc.collect() often, and would free warm
-   code over and over. */
+/* the scan, then the mark; 'tick' ages code. Only marks run as code
+   grows ('touch') arm touch stubs and free what they stood in for
+   unused: full collections can come close together, in a program calling
+   gc.collect() often, and would free warm code over and over. */
 static void
-code_collect(bool full, bool touch)
+code_collect(bool tick, bool touch)
 {
     PyCodeObject **dead_co = NULL;
     le_code_extra_t **dead = NULL;
@@ -2689,7 +2691,7 @@ code_collect(bool full, bool touch)
     LE_STAT(le_stat_marks[0]++);
     le_marks++;
     le_record_thaws_forget();
-    if (full)
+    if (tick)
         for (x = le_code_extras; x != NULL; x = x->next)
             if (x->cold < UINT_MAX)
                 x->cold++;
@@ -2727,7 +2729,7 @@ code_collect(bool full, bool touch)
     }
     PyMem_Free(cases);
     /* the code objects that went cold, which no frame runs */
-    if (full)
+    if (tick)
         for (x = le_code_extras; x != NULL; x = x->next)
             if (cold_limit_reached(x))
                 ncold++;
@@ -2743,7 +2745,7 @@ code_collect(bool full, bool touch)
         reports = NULL;
         entries = NULL;
         n = 0;
-        full = false;
+        tick = false;
     }
     /* all records are taken off their code objects before any is freed */
     for (i = 0; i < n; i++) dead[i] = le_code_extra_detach(dead_co[i]);
@@ -2758,7 +2760,7 @@ code_collect(bool full, bool touch)
     /* code that code which stays reaches or holds stays warm, as its entry
        does: a mark without the entries of code gone cold tells */
     ncold = 0;
-    if (full && entries != NULL) {
+    if (tick && entries != NULL) {
         mark(stack, true);
         for (p = all_pieces; p != NULL; p = p->all_next)
             if (p->marked && p->pins != NULL) {
@@ -2837,7 +2839,7 @@ le_collect_now(void)
 {
     if (!collect_allowed())
         return false;
-    code_collect(false, true);
+    code_collect(true, true);
     return true;
 }
 #endif
@@ -2851,7 +2853,7 @@ collect_pending(void *arg)
     if (!collect_allowed())
         return 0;
     PyErr_Fetch(&t, &v, &tb);
-    code_collect(full, !full);
+    code_collect(true, !full);
     PyErr_Restore(t, v, tb);
     return 0;
 }
