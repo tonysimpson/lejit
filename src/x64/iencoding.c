@@ -785,8 +785,10 @@ switch_pad(PsycoObject *po)
    whose stack pointer goes in R11. The word at the top of the thread's
    stack, 'pad' bytes lower (switch_pad), holds the body's frame base,
    'fb_off' above the segment's stack pointer, which stays in R10, and the
-   stack is aligned for the 'nwords' words the call pushes. The words are
-   counted on the segment as if pushed there. */
+   stack is aligned for the 'nwords' words the call pushes, with at least
+   one word between them and that word: the callee returns with the stack
+   pointer below it, never at it (le_return_slots_t.landing_base). The
+   words are counted on the segment as if pushed there. */
 static code_t *
 switch_to_thread(code_t *code, int nwords, long fb_off, long pad)
 {
@@ -796,9 +798,7 @@ switch_to_thread(code_t *code, int nwords, long fb_off, long pad)
     LEA_R_O(REG_X64_R10, REG_X64_R11, fb_off);
     MOV_A_R(REG_X64_RSP, REG_X64_R10);
     MOV_FS_I32(le_seg_c_sp_at, 0);
-    if (nwords & 1) {
-        SUB_R_I8(REG_X64_RSP, 8);
-    }
+    SUB_R_I8(REG_X64_RSP, (nwords & 1) ? 8 : 16);
     return code;
 }
 
@@ -821,7 +821,7 @@ switch_to_thread(code_t *code, int nwords, long fb_off, long pad)
 static long
 switched_left(int nwords, int npopped)
 {
-    return (nwords - npopped + (nwords & 1)) * (long)sizeof(long);
+    return (nwords - npopped + ((nwords & 1) ? 1 : 2)) * (long)sizeof(long);
 }
 
 /* where such a callee returns, the frame base is in the word at the
@@ -1426,10 +1426,9 @@ call_on_frame(PsycoObject *po, vinfo_t *ventry, Source argsources[],
     long switch_base;
     le_return_slots_t *slots;
     Source sentry = ventry != NULL ? ventry->source : SOURCE_DUMMY;
-    Source sframe = vframe->source;
     extra_assert(
         (ventry == NULL || is_runtime(sentry) || is_compiletime(sentry)) &&
-        is_runtime(sframe));
+        is_runtime(vframe->source));
 
     po->pr.class_unchecked = 1; /* the callee may assign __class__ */
     po->pr.python_call = 1;
