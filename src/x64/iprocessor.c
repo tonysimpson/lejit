@@ -879,6 +879,46 @@ psyco_write_respawn_stub(code_t *code)
     return code;
 }
 
+DEFINEVAR code_t *le_gen_handoff_stub;
+DEFINEVAR code_t *le_gen_handoff_ret;
+
+/* A generator handed to ceval is resumed here, its call address: as a
+   resume enters its body, with the stack pointer at its frame base (the
+   resumer's return address there, its frame base above), the value sent
+   in RAX, the context in R10 (returns.h: LE_RETURN_ERROR when thrown in)
+   and its words in R11. Nothing is pushed until the switch to the C
+   stack, below the frame base being the body's slots, its frame_obj word
+   first. frames.c:le_gen_handoff_resumed runs ceval and says where to go
+   on: back to the resumer as a yield returns (le_gen_handoff_ret), or
+   into the compiled body's yield, as the resume would have. */
+static void
+write_gen_handoff_stub(PsycoObject *po)
+{
+    BEGIN_CODE
+    MOV_R_R(REG_X64_RDI, REG_X64_RSP);
+    MOV_R_R(REG_X64_RSI, REG_X64_RAX);
+    MOV_R_R(REG_X64_RDX, REG_X64_R10);
+    MOV_R_R(REG_X64_RCX, REG_X64_R11);
+    code = c_stack_take(code);
+    SUB_R_I8(REG_X64_RSP, 16); /* out[2] */
+    MOV_R_R(REG_X64_R8, REG_X64_RSP);
+    CALL_I(le_gen_handoff_resumed);
+    MOV_R_R(REG_X64_R8, REG_X64_RAX);
+    MOV_R_R(REG_X64_R9, REG_X64_RDX);
+    MOV_R_O8(REG_X64_RAX, REG_X64_RSP, 0);
+    MOV_R_O8(REG_X64_R11, REG_X64_RSP, 8);
+    ADD_R_I8(REG_X64_RSP, 16);
+    code = c_stack_give(code);
+    MOV_R_R(REG_X64_R10, REG_X64_R9);
+    TEST_R_R(REG_X64_R8, REG_X64_R8);
+    BEGIN_SHORT_COND_JUMP(0, CC_E);
+    JMP_R(REG_X64_R8);
+    END_SHORT_JUMP(0);
+    le_gen_handoff_ret = code;
+    RET();
+    END_CODE
+}
+
 INITIALIZATIONFN
 void
 psyco_processor_init(void)
@@ -898,6 +938,8 @@ psyco_processor_init(void)
     write_stub_trampoline(po, true);
     le_handoff_stub = po->code;
     write_handoff_stub(po);
+    le_gen_handoff_stub = po->code;
+    write_gen_handoff_stub(po);
     write_gen_seg_glue(po);
     CLOSE_CODE("glue", start, po->code);
     PsycoObject_Delete(po);

@@ -1,6 +1,7 @@
 #include "codemanager.h"
 #include "segments.h"
 #include "compact.h"
+#include "generators.h"
 #include "Python/pyruntime.h"
 #include "mergepoints.h"
 #include <time.h>
@@ -1869,9 +1870,8 @@ psyco_record_find(le_addrmap_t *map, void *key)
 /* One way of freeing code: mark the pieces the roots reach through edges,
    and free the rest. The roots are the entry pieces of every code object
    that is alive and warm, every piece a frame runs in (found_return), found
-   by the walk of every thread's stack, every piece a paused generator
-   goes on in (found_paused), and every piece of a code object a paused
-   generator runs that can't be placed. So what
+   by the walk of every thread's stack, and every piece a paused
+   generator goes on in (found_paused), found by its call address. So what
    drops a root or an edge is all that differs between the ways code
    becomes garbage:
    - a code object dies: its pieces belong to no code object and are no
@@ -2007,26 +2007,8 @@ static struct {
     bool failed;
 } scan;
 
-/* where frames run: which is not known, and the code objects run where
-   the piece is not known */
+/* where frames run is not known */
 static bool running_unknown;
-static le_addrmap_t running_codes; /* code object -> 1 */
-
-static void
-running_mark_all(PyCodeObject *co)
-{
-    le_code_extra_t *x = le_code_extra_get(co);
-    le_piece_t *p;
-    if (x == NULL)
-        return;
-    for (p = x->pieces; p != NULL; p = p->x_next) p->running = 1;
-    if (amap_get(&running_codes, co) != NULL)
-        return;
-    if (amap_reserve(&running_codes) < 0)
-        running_unknown = true;
-    else
-        amap_put(&running_codes, co, (void *)1);
-}
 
 /* the pieces that hold 'at' and the byte before it (a call at the end of
    an extent returns to the next one) are running, and their code objects
@@ -2063,17 +2045,10 @@ found_return(code_t *at, void *unused)
    root for it; where 'at' is not known, or not found, every piece of
    those code objects is. Code found paused is not cold. */
 static void
-found_paused(PyCodeObject **cos, int ncos, code_t *at, void *unused)
+found_paused(code_t *at, void *unused)
 {
-    int k;
-    for (k = 0; k < ncos; k++) {
-        le_code_extra_t *x = le_code_extra_get(cos[k]);
-        if (x != NULL)
-            x->cold = 0;
-    }
-    if (at != NULL && running_at(at))
-        return;
-    for (k = 0; k < ncos; k++) running_mark_all(cos[k]);
+    (void)unused;
+    running_at(at);
 }
 
 /* every code object with a record and code is a node, so that one only
@@ -2705,7 +2680,7 @@ code_collect(bool tick, bool touch)
 #endif
         running_unknown = true;
     }
-    le_gen_segs_paused(found_paused, NULL);
+    le_gen_paused_each(found_paused, NULL);
     /* the scan */
     n = scan_find(&dead_co, &cases, &nc);
     scan_clear();
@@ -2807,8 +2782,6 @@ done:
         p->marked = p->running = 0;
     if (touch)
         touch_arm();
-    PyMem_Free(running_codes.items);
-    memset(&running_codes, 0, sizeof(running_codes));
 #if ALL_CHECKS
     edges_check();
 #endif
