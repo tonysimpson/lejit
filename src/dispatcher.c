@@ -1354,6 +1354,9 @@ static code_t *
 respawn_guarded(respawn_t *rs, long respawn_value)
 {
     code_t *r;
+    /* where the jump went as the compile began */
+    code_t *stub =
+        rs->write_jmp != NULL ? le_jump_target((code_t *)rs->write_jmp) : NULL;
     le_compile_guard_t g;
 #if LE_CODESTATS
     long t0 = le_now_ns();
@@ -1364,7 +1367,14 @@ respawn_guarded(respawn_t *rs, long respawn_value)
     if (sigsetjmp(g.env, 0) != 0)
         psyco_guard_retry(&g); /* the replay starts from the snapshot again */
     r = respawn_compile(rs, respawn_value);
-    if (rs->write_jmp != NULL) {
+    if (rs->write_jmp != NULL &&
+        le_jump_target((code_t *)rs->write_jmp) != stub) {
+        /* another compile of the respawn, begun while this one ran,
+           repointed the jump first: that code stays, and this one's goes */
+        psyco_guard_undo();
+        r = le_jump_target((code_t *)rs->write_jmp);
+    }
+    else if (rs->write_jmp != NULL) {
         /* fix the jump to point to the new code */
         le_touch_add((code_t *)rs->write_jmp, r);
         change_cond_jump_target(rs->write_jmp, r);
