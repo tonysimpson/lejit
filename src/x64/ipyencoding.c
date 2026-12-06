@@ -608,15 +608,15 @@ boxes_freed_inline(PyTypeObject *type, const le_free_list_t **floats,
 }
 
 /* A free on a decref's zero path. One that may run Python is a call that
-   may: the values held only in registers are pushed, so the frame's map
-   finds every value in a slot, and the call has a record (frames.h:
+   may: the values held only in registers are pushed, so the call's
+   record finds every value in a slot, and the call has a record (frames.h:
    psyco_note_free) and stores the frame base as the thread's current
    frame. One that may not is a plain call. Either leaves the compiler's
    state as it was, as the path is taken only at run time. */
 typedef struct {
     int npushed;
     reg_t pushed[REG_TOTAL];
-    struct locals_map_s *outer_map;
+    char outer_noted;
     le_call_record_t *outer_record;
 } free_site_t;
 
@@ -637,7 +637,7 @@ free_spills(PsycoObject *po, reg_t rg)
 /* after xmm_save_live, whose 'xmm_area' bytes hold the XMM values */
 static code_t *
 site_begin(PsycoObject *po, code_t *code, reg_t rg, bool python, int xmm_area,
-           free_site_t *fs, long (*note)(PsycoObject *, const long *));
+           free_site_t *fs, void (*note)(PsycoObject *, const long *));
 
 static code_t *
 free_begin(PsycoObject *po, code_t *code, reg_t rg, bool python, int xmm_area,
@@ -650,15 +650,15 @@ free_begin(PsycoObject *po, code_t *code, reg_t rg, bool python, int xmm_area,
    that follows, made by 'note' */
 static code_t *
 site_begin(PsycoObject *po, code_t *code, reg_t rg, bool python, int xmm_area,
-           free_site_t *fs, long (*note)(PsycoObject *, const long *))
+           free_site_t *fs, void (*note)(PsycoObject *, const long *))
 {
     long reg_pos[REG_TOTAL];
     reg_t r;
     int n = 0;
     fs->npushed = 0;
-    fs->outer_map = po->pr.pending_map;
+    fs->outer_noted = po->pr.call_noted;
     fs->outer_record = po->call_record;
-    po->pr.pending_map = NULL;
+    po->pr.call_noted = 0;
     po->call_record = NULL;
     if (!python)
         return code;
@@ -691,7 +691,7 @@ free_end(PsycoObject *po, code_t *code, free_site_t *fs)
         POP_R(r);
         psyco_dec_stackdepth(po);
     }
-    po->pr.pending_map = fs->outer_map;
+    po->pr.call_noted = fs->outer_noted;
     po->call_record = fs->outer_record;
     return code;
 }

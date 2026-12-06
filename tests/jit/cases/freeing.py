@@ -323,37 +323,6 @@ def recompiled_loops_free():
     return r
 
 
-NOTES = '''
-def f(a, b):
-    return sorted(a) + [repr(b)] + sorted(b, key=abs)
-'''
-
-
-def call_notes_reused():
-    # a call that may run Python notes the frame's locals for f_locals
-    # (codegen.c:psyco_note_call_site); the note's index must come back
-    # when the mark frees the dead code, or code made and dropped in a loop
-    # (a reload) grows a table for good
-    import sys
-    lejit = sys.modules.get('lejit')
-
-    def one():
-        ns = {}
-        _exec(NOTES, ns)
-        r = list(map(ns['f'], ([3, 1],), ((2, -5),)))
-        ns.clear()
-        if lejit:
-            lejit._core._collect()
-        return r
-    for _ in range(20):
-        one()
-    start = lejit._core._stats()['call_notes'][0] if lejit else 0
-    for _ in range(200):
-        r = one()
-    # each round makes three notes; the caller's own new code a few more
-    return r, (lejit._core._stats()['call_notes'][0] if lejit else 0) - start < 50
-
-
 MAKES = '''
 def f(a, b):
     def g(x, y=a, *, z=b) -> int:
@@ -567,7 +536,6 @@ CASES = [
     ('borrowed_globals_reused', [()], {}),
     ('other_code_extra_user', [()], {}),
     ('recompiled_loops_free', [()], {'compiles_each_call': FRESH}),
-    ('call_notes_reused', [()], {'compiles_each_call': FRESH, 'checked': 'reads lejit._core._stats'}),
     ('made_functions_free', [()], {'compiles_each_call': FRESH, 'checked': 'reads lejit._core._stats'}),
     ('started_generators_free', [()], dict(
         {'compiles_each_call': FRESH, 'checked': 'reads lejit._core._stats',

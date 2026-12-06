@@ -3,9 +3,9 @@
  *  - C calls at run time (run_time_call: SysV registers and 16-byte alignment,
  *    then run_time_result_check applies the CfPyErr* convention);
  *  - C calls at compile time (compile_time_call: libffi, for CfPure folding);
- *  - Psyco-to-Psyco calls (psyco_call_psyco: the caller pushes a finfo slot
- * and the arguments, the callee pops them, and the result is a new reference
- * in RAX);
+ *  - Psyco-to-Psyco calls (psyco_call_psyco: the caller pushes the arguments
+ * and the frame base, the callee pops them, and the result is a new
+ * reference in RAX);
  *  - condition-code materialisation and the integer ALU emitters.
  */
 
@@ -875,12 +875,7 @@ psyco_call_record_nop(PsycoObject *po, code_t *code)
 {
     long distance = (code_t *)po->call_record - (code + CALL_RECORD_NOP_SIZE);
     po->call_record = NULL;
-    /* the map's call is this one, the first its record follows */
-    if (po->pr.pending_map != NULL) {
-        po->pr.pending_map->retaddr = code;
-        LE_RELOC_SLOT_END(&po->pr.pending_map->retaddr);
-        po->pr.pending_map = NULL;
-    }
+    po->pr.call_noted = 0;
     WRITE_1(0x0F); /* nopl disp32(%rip) */
     WRITE_1(0x1F);
     WRITE_1(0x05);
@@ -989,9 +984,9 @@ run_time_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
     /* a call that can be walked over (one that may run Python, walk, or
        collect inside an allocation) has the frame base above its return
        address, where stack arguments would go */
-    extra_assert(((flags & CfNoPython) && !(flags & CfWalks) &&
-                  po->pr.pending_map == NULL) ||
-                 arg_count - double_arg_count <= argument_reg_table_len);
+    extra_assert(
+        ((flags & CfNoPython) && !(flags & CfWalks) && !po->pr.call_noted) ||
+        arg_count - double_arg_count <= argument_reg_table_len);
     extra_assert(double_arg_count <= 8); /* xmm0-xmm7 */
     /* the padding that aligns the call stays after it, as an unused slot,
        so the calls after it at the same depth need none; the next merge
@@ -1009,9 +1004,9 @@ run_time_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
     /* a call that runs no Python is noted where a collection can run in
        it, whose finalisers can walk the frames: the thread's
        current_frame is set for it too, as for one that walks */
-    BEGIN_CALL_STORING(arg_count - double_arg_count,
-                       !(flags & CfNoPython) || (flags & CfWalks) ||
-                           po->pr.pending_map != NULL);
+    BEGIN_CALL_STORING(arg_count - double_arg_count, !(flags & CfNoPython) ||
+                                                         (flags & CfWalks) ||
+                                                         po->pr.call_noted);
     /* SysV numbers integer and floating-point arguments separately: an
        integer argument's register is chosen by its position among the
        integer arguments only (int_arg_i), not by its overall position */
@@ -1077,11 +1072,7 @@ run_time_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
     END_CALL_I_OR_R(c_function, REG_TRANSIENT_2);
     END_CODE
     psyco_xmm_forget(po);
-    if (po->pr.pending_map != NULL) {
-        po->pr.pending_map->retaddr = po->call_end;
-        LE_RELOC_SLOT_END(&po->pr.pending_map->retaddr);
-        po->pr.pending_map = NULL;
-    }
+    po->pr.call_noted = 0;
     vresult = run_time_result_check(po, flags);
     if (vresult != VINFO_OK) {
         return vresult;
@@ -1147,8 +1138,7 @@ DEFINEFN
 vinfo_t *
 psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
                  le_returns_t *returns, Source argsources[], int argcount,
-                 struct stack_frame_info_s *finfo, int through_c,
-                 vinfo_t *vfunc)
+                 int through_c, vinfo_t *vfunc)
 {
     /* this is a simplified version of psyco_generic_call() which
         assumes Psyco's calling convention instead of the C's. */
@@ -1184,14 +1174,8 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
         }
     }
     END_CODE
-    finfo->back_locals =
-        psyco_locals_map(po, psyco_call_lasti(po->pr.co, po->pr.next_instr),
-                         reg_pos, 0, finfo->func == NULL ? vfunc : NULL);
-    psyco_inlined_maps(
-        po, finfo, psyco_call_lasti(po->pr.co, po->pr.next_instr), reg_pos);
-    psyco_resume_mark(po, finfo->back_locals, finfo, reg_pos);
     po->call_callee = vfunc;
-    psyco_call_record_new(po, finfo->back_locals, finfo, true,
+    psyco_call_record_new(po, true, true,
                           psyco_call_lasti(po->pr.co, po->pr.next_instr),
                           reg_pos);
     po->call_callee = NULL;
@@ -1222,10 +1206,6 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
         }
         PUSH_R(REG_X64_R10);
         po->stack_depth = seg_depth + stack_correction;
-        finfo->nargs = argcount + 1;
-        finfo_last(finfo)->link_stack_depth =
-            po->stack_depth - INITIAL_STACK_DEPTH;
-        finfo_last(finfo)->through_c = through_c != LE_C_NONE;
         initial_stack_depth = po->stack_depth;
         po->stack_depth += (argcount + 1) * sizeof(long);
         switch_base = FRAME_BASE_OFFSET();
@@ -1234,11 +1214,6 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     }
     STACK_CORRECTION(stack_correction);
     po->stack_depth += stack_correction;
-
-    finfo->nargs = argcount + 1; /* and the frame base */
-    finfo_last(finfo)->link_stack_depth =
-        po->stack_depth - INITIAL_STACK_DEPTH;
-    finfo_last(finfo)->through_c = through_c != LE_C_NONE;
     initial_stack_depth = po->stack_depth;
     /* We assume that compiler register state is not changed by the call macros
      */
@@ -1261,8 +1236,6 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
 
 call:
     CALL_I_HERE(codebuf->codestart);
-    finfo->ret_addr = po->call_end;
-    LE_RELOC_SLOT_END(&finfo->ret_addr);
     /* psyco callees remove args :| */
     po->stack_depth = initial_stack_depth;
     END_CODE
@@ -1359,11 +1332,9 @@ psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent)
     END_CODE
     /* the call address is a return address: the yield's record follows
        it, with the slots the other ways to resume go through */
-    psyco_call_record_new(
-        po,
-        psyco_locals_map(po, psyco_call_lasti(po->pr.co, po->pr.next_instr),
-                         reg_pos, 0, NULL),
-        NULL, true, psyco_call_lasti(po->pr.co, po->pr.next_instr), reg_pos);
+    psyco_call_record_new(po, true, false,
+                          psyco_call_lasti(po->pr.co, po->pr.next_instr),
+                          reg_pos);
     slots =
         po->call_record != NULL ? LE_RETURN_SLOTS_OF(po->call_record) : NULL;
     BEGIN_CODE
@@ -1443,8 +1414,8 @@ psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent)
 /* psyco_call_psyco_on_frame, or with 'ventry' NULL psyco_gen_seg_resume */
 static vinfo_t *
 call_on_frame(PsycoObject *po, vinfo_t *ventry, Source argsources[],
-              int argcount, vinfo_t *vframe, struct stack_frame_info_s *finfo,
-              le_returns_t *returns, int *context)
+              int argcount, vinfo_t *vframe, le_returns_t *returns,
+              int *context)
 {
     int i;
     bool ccflags;
@@ -1477,11 +1448,7 @@ call_on_frame(PsycoObject *po, vinfo_t *ventry, Source argsources[],
         }
     }
     END_CODE
-    finfo->back_locals = psyco_locals_map(
-        po, psyco_call_lasti(po->pr.co, po->pr.next_instr), reg_pos, 0, NULL);
-    psyco_inlined_maps(
-        po, finfo, psyco_call_lasti(po->pr.co, po->pr.next_instr), reg_pos);
-    psyco_call_record_new(po, finfo->back_locals, finfo, returns != NULL,
+    psyco_call_record_new(po, returns != NULL, false,
                           psyco_call_lasti(po->pr.co, po->pr.next_instr),
                           reg_pos);
     slots = returns != NULL && po->call_record != NULL
@@ -1516,9 +1483,6 @@ call_on_frame(PsycoObject *po, vinfo_t *ventry, Source argsources[],
                 MOV_R_R(REG_X64_RAX, getreg(sentry));
         }
         po->stack_depth = seg_depth + stack_correction;
-        finfo->nargs = argcount + 1;
-        finfo_last(finfo)->link_stack_depth =
-            po->stack_depth - INITIAL_STACK_DEPTH;
         initial_stack_depth = po->stack_depth;
         po->stack_depth += (argcount + 1) * sizeof(long);
         switch_base = FRAME_BASE_OFFSET();
@@ -1527,9 +1491,6 @@ call_on_frame(PsycoObject *po, vinfo_t *ventry, Source argsources[],
     }
     STACK_CORRECTION(stack_correction);
     po->stack_depth += stack_correction;
-    finfo->nargs = argcount + 1; /* and the frame base */
-    finfo_last(finfo)->link_stack_depth =
-        po->stack_depth - INITIAL_STACK_DEPTH;
     initial_stack_depth = po->stack_depth;
     for (i = 0; i < argcount; i++) {
         PUSH_SOURCE(argsources[i]);
@@ -1568,8 +1529,6 @@ call:
     else {
         CALL_R_HERE(REG_X64_RAX);
     }
-    finfo->ret_addr = po->call_end;
-    LE_RELOC_SLOT_END(&finfo->ret_addr);
     /* the callee removes its arguments */
     po->stack_depth = initial_stack_depth;
     END_CODE
@@ -1613,21 +1572,18 @@ DEFINEFN
 vinfo_t *
 psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
                           Source argsources[], int argcount, vinfo_t *vframe,
-                          struct stack_frame_info_s *finfo,
                           le_returns_t *returns, int *context)
 {
-    return call_on_frame(po, ventry, argsources, argcount, vframe, finfo,
-                         returns, context);
+    return call_on_frame(po, ventry, argsources, argcount, vframe, returns,
+                         context);
 }
 
 DEFINEFN
 vinfo_t *
 psyco_gen_seg_resume(PsycoObject *po, Source argsources[2], vinfo_t *vframe,
-                     struct stack_frame_info_s *finfo, le_returns_t *returns,
-                     int *context)
+                     le_returns_t *returns, int *context)
 {
-    return call_on_frame(po, NULL, argsources, 2, vframe, finfo, returns,
-                         context);
+    return call_on_frame(po, NULL, argsources, 2, vframe, returns, context);
 }
 #undef PUSH_SOURCE
 

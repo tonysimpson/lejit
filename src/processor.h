@@ -17,7 +17,6 @@
    (a le_frame_t, or NULL), which is its own real frame where 'func' is
    NULL; else the run is frameless, of the function 'func'.
 */
-struct stack_frame_info_s;
 struct frame_runtime_s;
 EXTERNFN PyObject *
 psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[],
@@ -71,10 +70,5 @@ EXTERNVAR code_t *psyco_dealloc_rax_glue;
    doubles are live in them */
 EXTERNFN code_t *
 psyco_glue_keeping_xmm(code_t *glue);
-
-/* find the next stack frame
-   ("next" = more recent in time = towards innermost frames) */
-EXTERNFN struct stack_frame_info_s **
-psyco_next_stack_frame(struct stack_frame_info_s **finfo);
 
 #endif /* _PROCESSOR_H */

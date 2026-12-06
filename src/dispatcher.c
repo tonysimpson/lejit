@@ -2850,7 +2850,7 @@ psyco_forget_dead_vars(PsycoObject *po, mergepoint_t *mp, bool unfix)
 /* whether a dead local's virtual value is made real at a merge point past
    its cap. Not a float, nor an int or a bool with a run-time value: each
    is one word, which a frame read (f_locals, a traceback:
-   frames.c:slot_locals) builds the object from through the call's map,
+   frames.c:record_locals) builds the object from through the call's record,
    as CPython shows it, and nothing can see when CPython frees one, while
    boxing it would cost an allocation on every pass. Where some states
    hold such a local as a virtual number and others as an object, the two

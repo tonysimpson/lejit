@@ -4254,8 +4254,8 @@ PsycoObject_Is(PsycoObject *po, vinfo_t *a, vinfo_t *b)
     return cc;
 }
 
-/* made real from a compiled frame's map, as a frame read finds it while
-   the frame is in a compiled call (Python/frames.c:slot_locals) */
+/* made real from a call's record, as a frame read finds it while the
+   frame is in a compiled call (Python/frames.c:record_locals) */
 static PyObject *
 direct_compute_compact(vinfo_t *v, char *data)
 {

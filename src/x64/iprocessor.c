@@ -1,9 +1,9 @@
 /*
  * Entry from C into compiled code. Glue generated at start-up converts the C
  * ABI to the Psyco convention: it saves the callee-saved registers, aligns the
- * stack, pushes the arguments and records RSP in the finfo. This file also
- * generates psyco_int_mul_ovf (used for compile-time overflow checks) and
- * walks machine-stack frames for frames.c.
+ * stack, keeps the words frame walks read (processor.h:LE_GLUE_*) and pushes
+ * the arguments. This file also generates psyco_int_mul_ovf (used for
+ * compile-time overflow checks).
  */
 #include "../Python/frames.h"
 #include "../Python/pyruntime.h"
@@ -468,7 +468,7 @@ write_resume_from_c(PsycoObject *po, code_t *code, code_t *in)
     PUSH_R(REG_X64_R11);
     LEA_R_O(REG_X64_R11, REG_X64_RSP, 9 * sizeof(long));
     MOV_FS_R(le_thread_entry_at, REG_X64_R11);
-    PUSH_I8(0); /* no function */
+    PUSH_I8(0);          /* no function */
     PUSH_R(REG_X64_RSI); /* LE_GLUE_CHAIN_AT, as no value is sent */
     PUSH_R(REG_X64_RDI);
     LEA_R_O(REG_X64_R11, REG_X64_RSP, 12 * sizeof(long));
@@ -970,20 +970,6 @@ psyco_write_respawn_stub(code_t *code)
     LEA_R_RIP(REG_X64_R11, SIZE_OF_FAR_JUMP); /* the record, after the jump */
     JUMP_TO(psyco_respawn_trampoline);
     return code;
-}
-
-DEFINEFN struct stack_frame_info_s **
-psyco_next_stack_frame(struct stack_frame_info_s **finfo)
-{
-    /* Hack to pick directly from the machine stack the stored
-       "stack_frame_info_t*" pointers */
-    long *callee =
-        (long *)((char *)finfo - finfo_last(*finfo)->link_stack_depth);
-    /* the callee's frame runs on another stack, a generator's segment or
-       the thread's, where its slot is: in a generator body that calls on
-       the thread's stack a generator it steps, twice */
-    while ((*callee & 3) == 2) callee = (long *)(*callee - 2);
-    return (struct stack_frame_info_s **)callee;
 }
 
 INITIALIZATIONFN

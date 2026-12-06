@@ -1,27 +1,24 @@
 /*
- * Makes compiled frames visible to Python. stack_frame_info_t records (code,
- * globals) for each compiled call, and the machine stack is walked through the
- * finfo slot that each Psyco frame keeps (x64/iprocessor.c). sys._getframe
- * is replaced by le_getframe, which counts compiled frames and emulates
- * them. Each real frame LeCode_Run runs has a record on LeCode_Run's C
- * stack (FrameRuntime), which its entry glue keeps, found by its frame
- * (psyco_frame_start_get) or from the thread's chain of entry glues
- * (entry_at). A compiled frame's frame object
+ * Makes compiled frames visible to Python. Each call from compiled code
+ * that can run Python, walk or collect has a record (frames.h:
+ * le_call_record_t), found from its return address, with the frames it is
+ * in shaped as CPython's: their code, place and where each value is (a
+ * stack slot, a constant, a virtual value's parts; at a call that can run
+ * Python none is only in a register). The machine stack is walked from the
+ * thread's current_frame by the frame base above each return address
+ * ("Walks"). sys._getframe is replaced by le_getframe, which counts
+ * compiled frames and emulates them. Each run of compiled code from C has
+ * a record on LeCode_Run's C stack (FrameRuntime), which its entry glue
+ * keeps, found from the thread's chain of entry glues (entry_at). A
+ * compiled frame's frame object
  * is held from when it is first asked for until the frame ends, by the
  * record its machine frame's frame_obj word points to, which each exit
  * tests (kept_frame, le_frame_take_ownership): one object for the call's
  * life, as CPython's, so f_trace and identity stay and ceval goes on with
  * it when tracing starts; it is running for frame.clear(), and its line
- * and locals are read again when asked for. An
- * emulated frame's f_lasti is the call it is in: each record says where the
- * frame out of it called (back_lasti), and the innermost frame notes its place
- * in its slot before a residual call that may run Python
- * (codegen.c:psyco_note_call_site); before its first, f_lineno is the
- * first line. The note and the record also name a map of where the
- * frame's locals are during that call (struct locals_map_s), read when
- * f_locals is asked for (slot_locals): a stack slot, a constant, a
- * virtual value's parts; at a call that can run Python none is only in a
- * register. Code naming locals, vars, dir, eval or exec
+ * and locals are read again when asked for, from the record of the call it
+ * is in. A frame on its way out of a return makes its calls with no record,
+ * so they don't see it. Code naming locals, vars, dir, eval or exec
  * is not compiled; reached by another name, they run with the frame
  * emulated and current (cimpl_with_frame). Every read of a frame's
  * locals (f_locals, those builtins, gc.get_referents) writes them in
@@ -628,112 +625,6 @@ psyco_call_lasti(PyCodeObject *co, int pos)
     return le_instr(c, pos).next - LE_UNIT;
 }
 
-/* the place of inlined level 'level''s parent while it calls it, or -1 */
-static int
-inline_parent_lasti(PsycoObject *po, int level)
-{
-    vinfo_t **rec = psyco_level_record(po, level);
-    if (rec[LOC_INLINE_NEXT_INSTR] == NULL)
-        return -1;
-    return psyco_call_lasti(
-        (PyCodeObject *)CompileTime_Get(rec[LOC_INLINE_CO]->source)->value,
-        (int)CompileTime_Get(rec[LOC_INLINE_NEXT_INSTR]->source)->value);
-}
-
-/* the function of inlined level 'level', where the call knows it */
-static PyFunctionObject *
-inlined_function(PsycoObject *po, int level)
-{
-    vinfo_t **rec = psyco_level_record(po, level);
-    long f = CompileTime_Get(rec[LOC_INLINE_FUNC]->source)->value;
-    return (f & 1) != 0 ? NULL : (PyFunctionObject *)f;
-}
-
-/* the entry of a record for inlined level 'level' of 'po' */
-static void
-finfo_inlined(stack_frame_info_t *p, PsycoObject *po, int level)
-{
-    Source sglobals =
-        psyco_level_vlocals(po, level)[INDEX_LOC_GLOBALS]->source;
-    p->co = psyco_level_code(po, level);
-    p->func = inlined_function(po, level);
-    p->nargs = -1;
-    p->own_lasti = -1;
-    p->back_lasti = inline_parent_lasti(po, level);
-    if (is_compiletime(sglobals))
-        p->globals = (PyObject *)CompileTime_Get(sglobals)->value;
-    else
-        p->globals = NULL; /* uncommon */
-}
-
-/* held by the code that passes it, so it lives as long as that code's
-   piece (codemanager.h). Each entry says where the frame out of it is,
-   for f_lineno: the innermost compiled frame's own place isn't known.
-   A call's record: the callee's entry, then one for each frame inlined in
-   'caller', innermost first. With 'caller' NULL, the record of the frames
-   inlined in 'callee' (frames.h:finfo_inlined_first). */
-DEFINEFN
-stack_frame_info_t *
-psyco_finfo(PsycoObject *caller, PsycoObject *callee)
-{
-    Source sglobals;
-    stack_frame_info_t *p;
-    int k, n;
-
-    if (caller == NULL)
-        return psyco_finfo_inlined(callee, callee->pr.inline_depth);
-    n = caller->pr.inline_depth + 1;
-    p = le_piece_alloc(n * sizeof(stack_frame_info_t));
-    memset(p, 0, n * sizeof(stack_frame_info_t));
-    p->link_stack_depth = 1 - n;
-    p->ret_below = psyco_ret_below(caller);
-    p->nargs = -1;
-    p->own_lasti = -1;
-    p->co = callee->pr.co;
-    p->back_lasti = psyco_call_lasti(caller->pr.co, caller->pr.next_instr);
-    sglobals = callee->vlocals.items[INDEX_LOC_GLOBALS]->source;
-    if (is_compiletime(sglobals))
-        p->globals = (PyObject *)CompileTime_Get(sglobals)->value;
-    else
-        p->globals = NULL; /* uncommon */
-    for (k = 1; k < n; k++) finfo_inlined(p + k, caller, n - k);
-    return p;
-}
-
-DEFINEFN
-stack_frame_info_t *
-psyco_finfo_inlined(PsycoObject *po, int levels)
-{
-    stack_frame_info_t *p;
-    int k;
-    p = le_piece_alloc(levels * sizeof(stack_frame_info_t));
-    memset(p, 0, levels * sizeof(stack_frame_info_t));
-    p->ret_below = psyco_ret_below(po);
-    for (k = 0; k < levels; k++) finfo_inlined(p + k, po, levels - k);
-    p->link_stack_depth = 1 - levels;
-    return p;
-}
-
-/* its globals are its frame's (pvisitframes) */
-DEFINEFN
-stack_frame_info_t *
-psyco_finfo_gen(PsycoObject *caller, PyCodeObject *co)
-{
-    stack_frame_info_t *p;
-    int k, n = caller->pr.inline_depth + 1;
-    p = le_piece_alloc(n * sizeof(stack_frame_info_t));
-    memset(p, 0, n * sizeof(stack_frame_info_t));
-    p->link_stack_depth = 1 - n;
-    p->nargs = -1;
-    p->own_lasti = -1;
-    p->co = co;
-    p->ret_below = psyco_ret_below(caller);
-    p->back_lasti = psyco_call_lasti(caller->pr.co, caller->pr.next_instr);
-    p->on_gen_frame = 1;
-    for (k = 1; k < n; k++) finfo_inlined(p + k, caller, n - k);
-    return p;
-}
-
 /* Read and written at every entry into compiled code, so kept in the
    static TLS block (initial-exec), read straight off %fs, not looked up
    through __tls_get_addr. Both take a few bytes of glibc's reserve for
@@ -1118,7 +1009,7 @@ n_locals_plus(PyCodeObject *co)
 
 /* What psyco_frame_visit has found in one machine frame: each run-time
    word once, by where it is ('key': its address, or minus one less the
-   register), owned if any map says so. */
+   register), owned if any record says so. */
 typedef struct {
     long key;
     void *value;
@@ -1642,8 +1533,8 @@ psyco_build_pyframe(PyCodeObject *co, PyObject *globals,
    (f_trace, f_back, identity and what is stored in f_locals stay; ceval
    goes on with it when the frame is handed over, psyco_resume_begin).
    The machine frame has one word for them, its frame_obj word
-   (codegen.h:psyco_frame_obj_word), NULL at entry, placed by the map of
-   each call it makes (word_at). The first ask makes the record the word
+   (codegen.h:psyco_frame_obj_word), NULL at entry, just below its frame
+   base (word_at). The first ask makes the record the word
    points to, a slot for each level (0 the machine frame, then each frame
    inlined in it), each holding its level's object. Nothing is stored
    while none is asked for; each exit of the frame tests the word and
@@ -2250,11 +2141,11 @@ psyco_inline_gen_new(PyObject *func, long pos, long nstack, PyObject **words)
     return gen;
 }
 
-/* Level 'level''s frame object of the machine frame whose own slot is
-   'own', of code 'co' in 'globals' and of the function 'func' where known,
+/* Level 'level''s frame object of the machine frame whose frame base is
+   'base', of code 'co' in 'globals' and of the function 'func' where known,
    at 'lasti': the one asked for already, else one made now and held by
-   the frame's record, in its frame_obj word 'word' (NULL: where its map
-   says). A frameless run's own frame's record says it is 'root''s. A new
+   the frame's record, in its frame_obj word. A frameless run's own frame's
+   record says it is the run's whose glue is 'root'. A new
    reference, or NULL where the frame's word isn't found. */
 static PyFrameObject *
 keep_level(char *base, int level, PyObject *co, PyObject *globals,
@@ -2354,10 +2245,9 @@ kept_frame(const visited_frame_t *v)
                           glue_function(v->run), v->lasti, v->run);
     kept = visited_kept(v);
     if (kept == 0 && visited_gen_frame(v) != NULL)
-        return gen_kept_frame_at(v->base, visited_gen_frame(v),
-                                 v->lasti);
-    f = keep_level(v->base, kept, v->code, v->globals,
-                   visited_function(v), v->lasti, NULL);
+        return gen_kept_frame_at(v->base, visited_gen_frame(v), v->lasti);
+    f = keep_level(v->base, kept, v->code, v->globals, visited_function(v),
+                   v->lasti, NULL);
     if (f != NULL && kept > 0 &&
         (((PyCodeObject *)v->code)->co_flags & CO_GENERATOR))
         inline_gen_realise_lv(level_find(v->base, kept), f,
@@ -2670,8 +2560,8 @@ coro_realise(char *base, PyFunctionObject *func)
             return r->coro;
     if (lv != NULL && lv->coro != NULL)
         return lv->coro;
-    f = keep_level(base, 0, func->func_code, func->func_globals, func,
-                   -1, NULL);
+    f = keep_level(base, 0, func->func_code, func->func_globals, func, -1,
+                   NULL);
     if (f == NULL)
         return NULL;
     lv = level_find(base, 0);
@@ -2879,8 +2769,7 @@ innermost_view(PyCodeObject *co, PyObject *globals, bool inlined)
     v.lasti = -1;
     if (resumed_from_c(v.base))
         /* a frame of its own, as its generator's is outside the run */
-        return keep_level(v.base, 0, (PyObject *)co, globals, NULL, -1,
-                          NULL);
+        return keep_level(v.base, 0, (PyObject *)co, globals, NULL, -1, NULL);
     return kept_frame(&v);
 }
 
@@ -2954,11 +2843,6 @@ emulate_frame(const visited_frame_t *v)
         return result;
     }
 }
-
-struct sfitmp_s {
-    stack_frame_info_t **fi;
-    struct sfitmp_s *next;
-};
 
 /* The compiled frames now running interpreted (psyco_resume_run): each is
    the first entry of the record in a stack slot, which pvisitframes skips,
@@ -3567,10 +3451,9 @@ exposed_flag(PyFrameObject *f)
    returned, or -1 where it doesn't say or the frame is traced; a kept
    frame's f_lasti is set there too, not the real frame's, which ceval
    resumes from. VIEW_LOCALS: its locals, read while the compiled frame is
-   in a call that says where they are (slot_locals); a real frame compiled
-   code runs, a kept frame and an emulated frame. Else they stay as last
-   written. An exposed frame's are
-   its frame object's already (expose). */
+   in a call whose record says where they are (record_locals); a real frame
+   compiled code runs, a kept frame and an emulated frame. Else they stay as
+   last written. An exposed frame's are its frame object's already (expose). */
 #define VIEW_PLACE 1
 #define VIEW_LOCALS 2
 static int
@@ -3758,9 +3641,9 @@ frame_get_back(PyFrameObject *frame, void *closure)
        C from a frameless run is in that run, entered at 'back' (none for
        a thread's first) */
     if (le_frame_is_executing(frame) &&
-        (back == NULL ? frameless_at(NULL, &e)
-                      : runs_compiled(back) ||
-                            frameless_at(le_frame_of(back), &e)) &&
+        (back == NULL
+             ? frameless_at(NULL, &e)
+             : runs_compiled(back) || frameless_at(le_frame_of(back), &e)) &&
         ((lv = live_level(frame)) == NULL || lv->gen)) {
         struct back_s b = {.frame = frame, .back = back};
         pvisitframes(visit_back_frame, &b);
@@ -4925,8 +4808,8 @@ static char not_lent;
 
 #if !LE_HAS_RUNNING_STACK_HIDDEN
 static void
-lend_locals(lent_t **lent, int *nlent, int *cap, le_frame_t *frame,
-            char *base, int own)
+lend_locals(lent_t **lent, int *nlent, int *cap, le_frame_t *frame, char *base,
+            int own)
 {
     PyCodeObject *co = le_frame_code(frame);
     int i, n = le_code_nlocals(co);
@@ -6199,8 +6082,7 @@ resume_begin_at(const visited_frame_t *v, FrameRuntime *run, PyCodeObject *co,
     else if (own && v->run != NULL &&
              (st->f = keep_level(v->base, 0, (PyObject *)co,
                                  glue_function(v->run)->func_globals,
-                                 glue_function(v->run), -1, v->run)) !=
-                 NULL) {
+                                 glue_function(v->run), -1, v->run)) != NULL) {
         /* a frameless run's own frame: ceval goes on with its frame
            object, made now if need be */
         lv = level_find(v->base, 0);
@@ -6854,11 +6736,11 @@ psyco_coro_taken(PyObject *out[])
    address of the call it waits in is replaced by le_handoff_stub
    (x64/iprocessor.c), the original kept here. When the call returns
    to the stub, le_handoff_returned builds the frame CPython would have
-   from the call's map (frames.h:locals_map_s), with the call's result
-   where the map's 'resume' says, lets go of what the compiled frame
+   from the call's record (frames.h:le_call_record_t), with the call's
+   result where its level's 'takeover' says, lets go of what the compiled frame
    holds, runs ceval on it as psyco_resume_run does, and returns ceval's
    result to the frame's caller as the frame's own return would. Where
-   the call fails, or the map can't give a value ceval needs, the frame
+   the call fails, or the record can't give a value ceval needs, the frame
    goes on compiled. Frames with frames inlined in them at the call, and
    generators' bodies, are not handed over. */
 
@@ -7131,7 +7013,7 @@ typedef struct {
     int call_units; /* a level out from the innermost: its call's units */
 } handoff_level_t;
 
-/* the place ceval goes on from in a level whose map is 'map' */
+/* the place ceval goes on from in level 'level' of record 'r' */
 static int
 handoff_lasti(le_call_record_t *r, int level)
 {

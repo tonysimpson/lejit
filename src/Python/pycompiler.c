@@ -1393,7 +1393,8 @@ compute_frame_word(PsycoObject *po, vinfo_t *v)
     return true;
 }
 
-/* from a locals map (codegen.c:lm_value), whose only item is the frame */
+/* from a call's record (codegen.c:record_gives), whose only item is the
+   frame */
 static PyObject *
 direct_compute_frame_word(vinfo_t *v, char *data)
 {
@@ -1901,8 +1902,8 @@ traceback_locals(PsycoObject *po, vinfo_t *tb)
    handlers only pass the exception on
    (mergepoints.c:psyco_handlers_only_implicit): its locals go to the
    traceback's frame as the exception leaves, as with no handler. Not an
-   inlined frame, which has no handlers: its calls map its parent's locals
-   too (codegen.c:psyco_note_call_site). */
+   inlined frame, which has no handlers: its calls' records give its
+   parent's locals too (codegen.c:psyco_note_call_site). */
 static bool
 frame_catches(PsycoObject *po)
 {
@@ -1920,7 +1921,7 @@ frame_catches(PsycoObject *po)
 static bool
 end_local_readable(PsycoObject *po, vinfo_t *v)
 {
-    if (!frame_catches(po) || psyco_locals_map_reads(v, 0))
+    if (!frame_catches(po) || psyco_record_reads(v, 0))
         return true;
     return compute_vinfo(v, po);
 }
@@ -1961,7 +1962,7 @@ map_reads_locals(PsycoObject *po)
     for (i = 0; i < n && ok; i++) {
         vinfo_t *v = LOC_LOCALS_PLUS[i];
         if (v == NULL || v->source == SOURCE_NOT_IMPORTANT ||
-            psyco_locals_map_reads(v, 0))
+            psyco_record_reads(v, 0))
             continue;
         if (held == NULL && PycException_Occurred(po) &&
             PycException_Is(po, &ERtPython)) {
@@ -6759,8 +6760,8 @@ compile_locals_and_stack(PsycoObject *po, int opcode, int oparg, int target,
             if (!end_local_readable(po, value))
                 break;
             /* a pending generator a local holds is never fused (more
-               than a temporary holds it), and the frame's locals maps
-               can't give it or a virtual one: it is made as it becomes a
+               than a temporary holds it), and the frame's records can't
+               give it or a virtual one: it is made as it becomes a
                local */
             if ((PsycoGenexpr_Check(value) || LE_VGEN_CHECK(value)) &&
                 !compute_vinfo(value, po))

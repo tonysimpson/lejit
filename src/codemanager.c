@@ -1475,7 +1475,7 @@ piece_end(le_piece_t *p)
     p->consts = p->consts_end = NULL;
     p->const_chunk = 0;
     if (p->nextents == 0 && p->nbufs == 0 && p->blocks == NULL &&
-        p->nreleases == 0 && p->nnotes == 0 && p->npins == (size_t)p->nkeys &&
+        p->nreleases == 0 && p->npins == (size_t)p->nkeys &&
         p->nin == (p->from != NULL) && p->nedges == (p->from != NULL)) {
         if (p->from != NULL)
             le_edge_drop(p->from, p, 0);
@@ -1602,8 +1602,6 @@ piece_free(le_piece_t *p, le_piece_t *pins_to)
     PyMem_Free(p->edges);
     PyMem_Free(p->touches);
     PyMem_Free(p->keys);
-    psyco_release_notes(p->notes, p->nnotes);
-    PyMem_Free(p->notes);
     for (i = 0; i < p->nreleases; i++)
         p->releases[i].fn(p->releases[i].closure);
     PyMem_Free(p->releases);

@@ -224,13 +224,12 @@ struct le_returns_s;
 struct le_return_slots_s;
 /* A call of the compiled code at 'codebuf', whose code object's return
    contexts are 'returns' (returns.h). 'through_c' as
-   psyco_c_level_leave's; 'vfunc' is the function called, or NULL
-   (Python/frames.h:psyco_locals_map) */
+   psyco_c_level_leave's; 'vfunc' is the function called, or NULL, which
+   the call's record keeps (frames.h:le_call_record_t) */
 EXTERNFN vinfo_t *
 psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
                  struct le_returns_s *returns, Source argsources[],
-                 int argcount, struct stack_frame_info_s *finfo, int through_c,
-                 vinfo_t *vfunc);
+                 int argcount, int through_c, vinfo_t *vfunc);
 /* A return of 'retval' (x64/iencoding.c): its context in the code
    object's table (returns.h), numbered if new, and what goes in RAX in
    *retsource. A shape's parts are loaded into their registers, each
@@ -250,8 +249,7 @@ psyco_return_slots_init(PsycoObject *po, struct le_return_slots_s *slots,
 EXTERNFN void
 psyco_respawn_jump(PsycoObject *po);
 /* As psyco_call_psyco, to the compiled code at 'ventry' (run time or a
-   constant), with 'vframe' (run time) in the word above the callee's own
-   slot, where the record says to find it (Python/frames.h:on_gen_frame).
+   constant), running a generator's body on its frame 'vframe' (run time).
    The callee's result as it is, with no reference and not checked; the
    depth is left to the caller. With 'returns', the callee's return
    contexts, the call has return slots (returns.h) and '*context' says
@@ -260,14 +258,12 @@ psyco_respawn_jump(PsycoObject *po);
 EXTERNFN vinfo_t *
 psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
                           Source argsources[], int argcount, vinfo_t *vframe,
-                          struct stack_frame_info_s *finfo,
                           struct le_returns_s *returns, int *context);
 /* The same, resuming the body paused on the segment 'argsources[1]' with
    the value sent 'argsources[0]', an object (segments.h): the call is
    made here, to the segment's call address, with no glue. */
 EXTERNFN vinfo_t *
 psyco_gen_seg_resume(PsycoObject *po, Source argsources[2], vinfo_t *vframe,
-                     struct stack_frame_info_s *finfo,
                      struct le_returns_s *returns, int *context);
 
 /* A generator's yield on its segment (segments.h): every register kept,
@@ -286,21 +282,17 @@ get_arguments_count(vinfo_array_t *vlocals)
 {
     int retpos = getstack(vlocals->items[INDEX_LOC_CONTINUATION]->source);
     extra_assert(retpos != RunTime_StackNone);
-    /* the words above the return address: the frame base, the
-       arguments and the frame's own slot */
+    /* the words above the return address: the frame base and the
+       arguments */
     return (retpos - (INITIAL_STACK_DEPTH + 2 * sizeof(long))) / sizeof(long);
 }
 
 /* where po's machine frame keeps its return address now, in bytes below
-   its own slot: where the call pushed it, unless a block it went on in
-   keeps it elsewhere (a unification may move it, as any stack value) */
+   the top of its arguments: where the call pushed it, unless a block it
+   went on in keeps it elsewhere (a unification may move it, as any stack
+   value) */
 EXTERNFN long
 psyco_ret_below(PsycoObject *po);
-/* give back the psyco_locals_maps indices of a freed piece's call sites */
-EXTERNFN void
-psyco_release_notes(int *notes, int n);
-/* indices made, and free for reuse */
-EXTERNVAR long le_notes_made, le_notes_free;
 
 /*****************************************************************/
 /***   Emit common instructions                                ***/

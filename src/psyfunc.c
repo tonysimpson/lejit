@@ -1901,7 +1901,6 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     PsycoObject *mypo;
     Source *sources;
     vinfo_t *result;
-    stack_frame_info_t *finfo;
     int tuple_size, argcount, defcount = -2;
     int nfrees, bound;
     bool inlining, generator, coroutine, made_here, may_inline;
@@ -2257,10 +2256,6 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
             goto pyerr;
         }
         argcount = get_arguments_count(&mypo->vlocals);
-        finfo = psyco_finfo(po, mypo);
-        if (vfunc != NULL && is_compiletime(vfunc->source))
-            finfo->func =
-                (PyFunctionObject *)CompileTime_Get(vfunc->source)->value;
         if (held)
             mypo->pr.instances = 1;
 
@@ -2274,7 +2269,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         /* get the run-time argument sources and push them on the stack
            and write the actual CALL */
         result = psyco_call_psyco(po, codebuf, le_returns_of(co), sources,
-                                  argcount, finfo, through_c, vfunc);
+                                  argcount, through_c, vfunc);
         PyMem_FREE(sources);
         if (result != NULL && held &&
             !PsycoInstance_AfterCall(po, arg_tuple->array)) {
@@ -2495,7 +2490,6 @@ psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
     CodeBufferObject *codebuf;
     PsycoObject *mypo;
     Source *sources;
-    stack_frame_info_t *finfo;
     int argcount;
     int through_c;
     /* zeroed: gcc can't see that psyco_fatal_msg doesn't return */
@@ -2528,14 +2522,10 @@ psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
         }
         else {
             argcount = get_arguments_count(&mypo->vlocals);
-            finfo = psyco_finfo(po, mypo);
-            if (is_compiletime(vfunc->source))
-                finfo->func =
-                    (PyFunctionObject *)CompileTime_Get(vfunc->source)->value;
             codebuf = compile_callee(mypo, co);
             po->call_coro = mode == GENEXPR_DIRECT;
             result = psyco_call_psyco(po, codebuf, le_returns_of(co), sources,
-                                      argcount, finfo, through_c, vfunc);
+                                      argcount, through_c, vfunc);
             po->call_coro = 0;
             PyMem_FREE(sources);
         }
@@ -4096,8 +4086,8 @@ step_enter(PsycoObject *po, vinfo_t *vts, int through_c, bool untested)
    compiled entry at the frame's place, doing what gen_send_ex2 and ceval's
    FOR_ITER_GEN do around the run, inline. The frame is linked to the
    thread's innermost and the generator's exception state into the
-   thread's, but the frame isn't pushed: the call's record says the body
-   runs on it (Python/frames.h:on_gen_frame), so that the frame walk finds
+   thread's, but the frame isn't pushed: the body's own records say it
+   runs on it (frames.c:record_gen_frame), so that the frame walk finds
    it there. A pending generator's first step makes it a virtual one
    (vgen_start) and a virtual one's steps run on its record the same way.
    Anything else is the generator type's tp_iternext's, or for send() the
@@ -4121,7 +4111,6 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     PyObject *o;
     le_code_extra_t *x;
     le_gen_layout_t *t;
-    stack_frame_info_t *finfo;
     Source sources[2];
     bool sends_any;
     int r, startable = 1, context;
@@ -4494,8 +4483,6 @@ linked:
         psyco_fatal_msg("generator frame not at run time");
     sources[0] = vsent->source;
     sources[1] = vf->source;
-    finfo = psyco_finfo_gen(po, co);
-    finfo_last(finfo)->through_c = through_c != LE_C_NONE;
     if (on_seg) {
         /* the segment in place of the frame */
         vseg = psyco_get_field(po, vobj, GEN_seg);
@@ -4512,11 +4499,10 @@ linked:
        the call's slots: context 0 is an object (le_returns_of), what a
        body's end returns too; any other is a yield's. An error ends the
        step in its own context. */
-    vresult =
-        on_seg ? psyco_gen_seg_resume(po, sources, vf, finfo,
-                                      le_returns_of(co), &context)
-               : psyco_call_psyco_on_frame(po, ventry, sources, 2, vf, finfo,
-                                           le_returns_of(co), &context);
+    vresult = on_seg ? psyco_gen_seg_resume(po, sources, vf, le_returns_of(co),
+                                            &context)
+                     : psyco_call_psyco_on_frame(po, ventry, sources, 2, vf,
+                                                 le_returns_of(co), &context);
     vinfo_decref(vsent, po);
     vsent = NULL;
     vinfo_decref(vf, po);

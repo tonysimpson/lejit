@@ -80,12 +80,12 @@ run_on_words(CodeBufferObject *codebuf, le_frame_t *f, FrameRuntime *fr)
     psyco_processor_run(codebuf, (long *)le_frame_args(f), fr, f, NULL)
 #endif
 
-/* A run of compiled code from C on the real frame 'f' starts: as ceval, the frame is the current one
-   while its code runs, so that sys._getframe, frames made by calls from
-   here (their f_back) and pvisitframes() see it, and it is executing, so
-   that frame.clear() (traceback.clear_frames, unittest's assertRaises)
-   refuses to clear it, since the compiled code borrows the cells and
-   arguments in f_localsplus. The depth is counted already. */
+/* A run of compiled code from C on the real frame 'f' starts: as ceval, the
+   frame is the current one while its code runs, so that sys._getframe, frames
+   made by calls from here (their f_back) and pvisitframes() see it, and it is
+   executing, so that frame.clear() (traceback.clear_frames, unittest's
+   assertRaises) refuses to clear it, since the compiled code borrows the cells
+   and arguments in f_localsplus. The depth is counted already. */
 static inline void
 run_enter(PyThreadState *tstate, FrameRuntime *fr, le_frame_t *f)
 {

@@ -522,9 +522,8 @@ typedef struct PsycoObject_s PsycoObject;   /* defined in compiler.h */
 typedef struct FrozenPsycoObject_s FrozenPsycoObject; /* def in dispatcher.h */
 typedef struct CodeBufferObject_s CodeBufferObject; /* def in codemanager.h */
 typedef struct global_entries_s global_entries_t;   /* def in dispatcher.h */
-typedef struct mergepoint_s mergepoint_t; /* defined in mergepoint.h */
-typedef struct stack_frame_info_s stack_frame_info_t; /* def in pycompiler.h */
-typedef struct le_call_record_s le_call_record_t;     /* def in frames.h */
+typedef struct mergepoint_s mergepoint_t;         /* defined in mergepoint.h */
+typedef struct le_call_record_s le_call_record_t; /* def in frames.h */
 
 /* A piece: what one compile makes (codemanager.c): its machine code, its
    blocks, stubs and constant slots, the records and references its code
@@ -563,8 +562,6 @@ struct le_piece_s {
     size_t stub_chunk;           /* the size of stub_pool's chunk */
     code_t *consts, *consts_end; /* its constant slots (dispatcher.c) */
     size_t const_chunk;          /* the size of consts' chunk */
-    int *notes;                  /* its call sites' psyco_locals_maps */
-    int nnotes, notescap;        /* indices, reused once it dies */
     le_edge_t *edges;            /* the pieces its code jumps or calls into */
     int nedges, edgescap;
     /* the jumps from its code patched by its stubs to code compiled since,
