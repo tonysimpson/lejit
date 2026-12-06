@@ -339,8 +339,10 @@ c_stack_give(code_t *code)
 
 DEFINEVAR code_t *le_gen_seg_start_code, *le_gen_seg_exit_code;
 DEFINEVAR code_t *le_gen_seg_start, *le_gen_seg_running, *le_gen_seg_finished;
-DEFINEVAR PyObject *(*le_gen_seg_spill_c)(le_gen_seg_t *seg);
-DEFINEVAR PyObject *(*le_gen_seg_throw_c)(le_gen_seg_t *seg);
+DEFINEVAR PyObject *(*le_gen_seg_spill_c)(le_gen_seg_t *seg,
+                                          le_frame_t *chain);
+DEFINEVAR PyObject *(*le_gen_seg_throw_c)(le_gen_seg_t *seg,
+                                          le_frame_t *chain);
 #define SEG(field) ((long)offsetof(le_gen_seg_t, field))
 
 /* the address of slot k of the record after the return address in R10,
@@ -472,7 +474,7 @@ write_resume_from_c(PsycoObject *po, code_t *code, code_t *in)
     LEA_R_O(REG_X64_R11, REG_X64_RSP, 9 * sizeof(long));
     MOV_FS_R(le_thread_entry_at, REG_X64_R11);
     PUSH_I8(-1);
-    PUSH_R(REG_X64_RSI);
+    PUSH_R(REG_X64_RSI); /* LE_GLUE_RESUME_CHAIN_AT, as no value is sent */
     PUSH_R(REG_X64_RDI);
     LEA_R_O(REG_X64_R11, REG_X64_RSP, 12 * sizeof(long));
     PUSH_R(REG_X64_R11);
@@ -574,11 +576,11 @@ write_gen_seg_glue(PsycoObject *po)
 
     END_CODE
     BEGIN_CODE
-    le_gen_seg_spill_c = (PyObject * (*)(le_gen_seg_t *)) code;
+    le_gen_seg_spill_c = (PyObject * (*)(le_gen_seg_t *, le_frame_t *)) code;
     code = write_resume_from_c(po, code, spill);
     END_CODE
     BEGIN_CODE
-    le_gen_seg_throw_c = (PyObject * (*)(le_gen_seg_t *)) code;
+    le_gen_seg_throw_c = (PyObject * (*)(le_gen_seg_t *, le_frame_t *)) code;
     code = write_resume_from_c(po, code, thrown);
     END_CODE
 }

@@ -625,11 +625,11 @@ seg_run_paused(PyThreadState *ts, le_gen_record_t *r, le_frame_t *f)
    its segment 's' resumed from C by 'resume' */
 static PyObject *
 seg_resume_c(PyThreadState *ts, le_gen_record_t *r, le_gen_seg_t *s,
-             PyObject *(*resume)(le_gen_seg_t *seg))
+             PyObject *(*resume)(le_gen_seg_t *seg, le_frame_t *chain))
 {
     seg_run_begin(ts, r, le_record_frame(r));
     le_thread_state_enter();
-    return resume(s);
+    return resume(s, le_frame_current(ts));
 }
 
 DEFINEFN void

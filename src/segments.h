@@ -1,6 +1,7 @@
 #ifndef LE_SEGMENTS_H
 #define LE_SEGMENTS_H
 #include "psyco.h"
+#include "mechanisms/frames.h"
 
 /* Signals never run on a stack segment: each thread that runs compiled
    code has an alternate signal stack, and every handler is installed
@@ -189,12 +190,15 @@ le_gen_segs_paused(void (*mark)(PyCodeObject **cos, int ncos, code_t *at,
    le_gen_seg_exit_code, which frees the segment and returns as the
    step's call, in context 0, or in LE_RETURN_ERROR for an error.
    le_gen_seg_spill_c resumes from C in context LE_GEN_SEG_SPILL, and
-   le_gen_seg_throw_c through the error slot: each gives what the body
-   yields or ends with, as an entry from C does (returns.h:
+   le_gen_seg_throw_c through the error slot, 'chain' the thread's
+   current frame, which the glue records (processor.h): each gives what
+   the body yields or ends with, as an entry from C does (returns.h:
    le_return_from_c, with the body's code). */
 EXTERNVAR code_t *le_gen_seg_start_code, *le_gen_seg_exit_code;
-EXTERNVAR PyObject *(*le_gen_seg_spill_c)(le_gen_seg_t *seg);
-EXTERNVAR PyObject *(*le_gen_seg_throw_c)(le_gen_seg_t *seg);
+EXTERNVAR PyObject *(*le_gen_seg_spill_c)(le_gen_seg_t *seg,
+                                          le_frame_t *chain);
+EXTERNVAR PyObject *(*le_gen_seg_throw_c)(le_gen_seg_t *seg,
+                                          le_frame_t *chain);
 #if ALL_CHECKS
 /* segments begun, spilled, and thrown into (lejit._core._stats) */
 EXTERNVAR long le_stat_gen_segs[3];

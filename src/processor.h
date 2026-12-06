@@ -31,6 +31,8 @@ psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[],
 #define LE_GLUE_RUN_AT (-8 * (long)sizeof(long))
 #define LE_GLUE_ENTRY_AT (-9 * (long)sizeof(long))
 #define LE_GLUE_ROOT_AT (-10 * (long)sizeof(long))
+/* the resuming glue's: the thread's current frame as it was called */
+#define LE_GLUE_RESUME_CHAIN_AT (-11 * (long)sizeof(long))
 /* the return addresses of the glues' calls of compiled code: the entry
    glue's, aligned and not ([1], [0]), whose callee is a run's own frame,
    and the resuming glue's, to spill and to throw ([2], [3]) */
