@@ -1345,6 +1345,17 @@ respawn_check(respawn_t *rs, PsycoObject *po)
 }
 #endif
 
+/* The inline context's code being compiled into its site's room
+   (returns.h): the respawn that compiles it goes on, once its replay
+   reaches the call, at 'at', in the room (psyco_respawn_detected), unless
+   it was used already by a try abandoned for memory */
+struct le_in_place_s {
+    respawn_t *rs;
+    code_t *at, *room, *room_end;
+    le_piece_t *room_piece;
+    bool used;
+};
+
 static code_t *
 respawn_compile(respawn_t *rs, long respawn_value);
 /* Compiles the branch the respawn 'rs' stands for, starting at its point
@@ -1475,6 +1486,7 @@ psyco_respawn_detected(PsycoObject *po)
     CodeBufferObject *codebuf = po->respawn_proxy;
     CodeBufferObject *current = codebuf->snapshot.fz_respawned_from;
     respawn_t *rs = codebuf->snapshot.fz_stuff.respawning;
+    struct le_in_place_s *in_place = le_compiler()->in_place;
     bool finished = false;
 
     /* 'codebuf' is the new block we are writing.
@@ -1510,6 +1522,16 @@ psyco_respawn_detected(PsycoObject *po)
        so far. What the overwritten code made (constants, frame records) is
        held by the piece like the rest: a replay only wastes it. */
     le_reloc_forget(0, (code_t *)codebuf->codestart, po->code);
+    if (finished && in_place != NULL && in_place->rs == rs &&
+        !in_place->used) {
+        /* the inline context's code goes on in its site's room, and the
+           extent the replay wrote in goes back unused */
+        in_place->used = true;
+        psyco_code_close((code_t *)codebuf->codestart);
+        psyco_code_open_room(in_place->room_piece, in_place->room,
+                             in_place->room_end, &po->codelimit);
+        codebuf->codestart = in_place->at;
+    }
     po->code = (code_t *)codebuf->codestart;
     INIT_CODE_EMISSION(po->code);
     /* a block the replay goes through began with the word's store
@@ -2145,14 +2167,18 @@ psyco_respawn_jump(PsycoObject *po)
 
 DEFINEFN void
 psyco_return_site_init(PsycoObject *po, le_return_site_t *site,
-                       le_returns_t *returns, code_t *ret, code_t *zero)
+                       le_returns_t *returns, code_t *ret, code_t *zero,
+                       int inline_context)
 {
     site->callee = returns;
     site->piece = le_compiler()->piece;
     site->respawn_from = po->respawn_proxy;
     site->respawn_cnt = po->respawn_cnt;
-    site->versions = 1; /* context 0's, now or once its stub is reached */
+    site->versions = inline_context >= 0 ? 1 : 0;
     site->entries = 0;
+    site->inline_context = inline_context;
+    site->room = site->room_end = NULL;
+    site->room_piece = NULL;
     site->ret = ret;
     LE_RELOC_SLOT(&site->ret);
     site->zero = zero;
@@ -2183,24 +2209,40 @@ returns_object_at(le_returns_t *t)
                        : le_piece_begin((site)->piece->x, (site)->piece))
 
 /* the version for 'value' at 'site', compiled in a piece of its own,
-   which goes in '*piece' */
+   which goes in '*piece'; into the site's room if 'in_place' */
 static code_t *
-site_version_compile(le_return_site_t *site, long value, le_piece_t **piece)
+site_version_compile(le_return_site_t *site, long value, le_piece_t **piece,
+                     struct le_in_place_s *in_place)
 {
     respawn_t rs;
     code_t *r;
+    struct le_in_place_s *was = le_compiler()->in_place;
     rs.write_jmp = NULL;
     rs.respawn_cnt = site->respawn_cnt;
     rs.respawn_from = site->respawn_from;
 #if ALL_CHECKS
     rs.check = *site->check;
 #endif
-    {
+    if (in_place != NULL) {
+        /* the code goes in the room's piece, which holds its bytes */
+        bool open = le_piece_reopen(in_place->room_piece);
+        in_place->rs = &rs;
+        le_compiler()->in_place = in_place;
+        {
+            LE_PIECE_ENTER(in_place->room_piece);
+            *piece = in_place->room_piece;
+            r = respawn_guarded(&rs, value);
+            LE_PIECE_LEAVE();
+        }
+        le_piece_reclose(in_place->room_piece, open);
+    }
+    else {
         SITE_PIECE_ENTER(site);
         *piece = le_compiler()->piece;
         r = respawn_guarded(&rs, value);
         LE_PIECE_LEAVE();
     }
+    le_compiler()->in_place = was;
     return r;
 }
 
@@ -2238,13 +2280,45 @@ site_version(le_return_site_t *site, int i, long k)
     if (i < 0)
         i = site_append(site, k, le_return_site_stub(site));
     again = le_touch_known(site->piece, &site->context[i]);
-    r = site_version_compile(site, k, &piece);
+    r = site_version_compile(site, k, &piece, NULL);
     le_touch_add_jump(site->piece, &site->context[i],
                       le_return_site_jump(site, i), le_return_site_stub(site),
                       piece);
     le_return_site_point(site, i, r);
     if (!again && k != LE_RETURN_ERROR)
         site->versions++;
+    return r;
+}
+
+/* the code for context 'k', the first returned to 'site' but an
+   error, compiled into the site's room, after the call; or, if a try
+   abandoned for memory used the room, out of line */
+static code_t *
+site_inline(le_return_site_t *site, long k)
+{
+    struct le_in_place_s ip;
+    le_piece_t *piece = NULL;
+    code_t *r;
+    ip.at = site->zero + LE_SITE_ENTRY;
+    ip.room = site->room;
+    ip.room_end = site->room_end;
+    ip.room_piece = site->room_piece;
+    ip.used = false;
+    psyco_assert(site->room <= ip.at);
+    /* a return meanwhile, while the compile lets the GIL go, compiles its
+       code out of line */
+    site->room = site->room_end = NULL;
+    r = site_version_compile(site, k, &piece, &ip);
+    if (!ip.used)
+        psyco_code_room_give_back(ip.room_piece, ip.room, ip.room_end);
+    site->versions++;
+    if (r != ip.at) {
+        site_append(site, k, r);
+        return r;
+    }
+    le_return_site_inline(site, k);
+    site->inline_context = (int)k;
+    site->zero = r;
     return r;
 }
 
@@ -2256,22 +2330,26 @@ le_return_site_enter(le_return_site_t *site, long k, long *saved)
     code_t *r;
     PyObject *o;
     long slots[LE_RETURN_SLOTS];
-    psyco_assert(k >= 1 && (k == LE_RETURN_ERROR || k < t->count));
+    psyco_assert(k >= 0 && k != site->inline_context &&
+                 (k == LE_RETURN_ERROR || k < t->count));
     if (i >= 0 && (r = le_touch_enter(site->piece, &site->context[i])) != NULL)
         return r;
+    if (k != LE_RETURN_ERROR && i < 0 && site->room != NULL)
+        return site_inline(site, k);
     /* the exception path, never merged */
     if (k == LE_RETURN_ERROR || i >= 0 || site->versions < LE_RETURN_VERSIONS)
         return site_version(site, i, k);
     /* the general context: the version compiled for an object, which is
-       context 0's if that is the object */
+       the inline context's if that is the object */
     if (site->merged == NULL) {
-        if (returns_object_at(t) == 0) {
+        if (site->inline_context >= 0 &&
+            returns_object_at(t) == site->inline_context) {
             site->merged = site->zero;
             site->merged_piece = site->piece;
         }
         else
             site->merged = site_version_compile(site, LE_RETURN_MERGED,
-                                                &site->merged_piece);
+                                                &site->merged_piece, NULL);
         LE_RELOC_SLOT(&site->merged);
     }
     if (t->shapes[k] == NULL) {

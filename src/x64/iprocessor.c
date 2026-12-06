@@ -770,6 +770,21 @@ le_return_site_entry(le_return_site_t *site, int i, long k, code_t *target)
 }
 
 DEFINEFN void
+le_return_site_inline(le_return_site_t *site, long k)
+{
+    /* written once the code after it is, holding the GIL: nothing runs
+       the jump meanwhile */
+    code_t *code = site->zero;
+    le_patch_check(code, LE_SITE_ENTRY);
+    le_relocs_forget(code, code + LE_SITE_ENTRY);
+    le_trace_begin_simple_code(code);
+    CMP_I8_DR(k, REG_X64_R10);
+    FAR_COND_JUMP_TO(site->code + LE_SITE_STUB, CC_NE);
+    le_trace_end_simple_code(code);
+    extra_assert(code == site->zero + LE_SITE_ENTRY);
+}
+
+DEFINEFN void
 le_return_site_point(le_return_site_t *site, int i, code_t *target)
 {
     le_patch_rel32(le_return_site_jump(site, i), target);

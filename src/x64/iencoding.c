@@ -1114,9 +1114,6 @@ return_received(PsycoObject *po, le_returns_t *t, int k);
 static int
 return_context(PsycoObject *po, vinfo_t *retval, Source *retsource,
                bool lives);
-static void
-return_stop(PsycoObject *po);
-
 DEFINEFN
 vinfo_t *
 psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
@@ -1222,22 +1219,28 @@ call:
     /* the callee returns with a plain ret: its arguments and the frame
        base are still pushed, and go below */
     ret = po->call_end;
-    code = return_test(po, code, site);
     zero = code;
+    /* the block ends at the call, with a jump to its site's chain, over
+       which the inline context's test and code are written when it first
+       returns (returns.h); while respawning, nothing written here stays */
+    if (site != NULL)
+        JUMP_TO(site->code + LE_SITE_STUB);
     END_CODE
 
-    /* Context 0's code; a version for another, compiled by a respawn from
-       here, starts here too, with the context in respawn_value
-       (returns.h) */
+    /* A version for a context, compiled by a respawn from here, starts
+       here, with the context in respawn_value (returns.h) */
     if (detect_respawn(po))
         context = (int)po->respawn_value;
-    else if (!is_respawning(po)) {
-        extra_assert(site != NULL);
-        psyco_return_site_init(po, site, returns, ret, zero);
+    else {
+        extra_assert(site != NULL && !is_respawning(po));
+        psyco_return_site_init(po, site, returns, ret, zero, -1);
         /* touched at marks (codemanager.h): a rel32 call, or a 10-byte
            mov of the address into R10 and a 3-byte call of R10 */
         if (ret - call_at == 5 || ret - call_at == 13)
             le_touch_add_call(ret, ret - call_at == 13, codebuf->piece);
+        le_return_site_wants_room(site, po->code);
+        PycException_Raise(po, vinfo_new(VirtualTime_New(&EStop)), NULL);
+        return NULL;
     }
     BEGIN_CODE
     if (switched)
@@ -1263,12 +1266,6 @@ call:
         if (psyco_c_level_leave(po, through_c))
             PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)),
                                NULL);
-        return NULL;
-    }
-    /* with no context numbered yet, the code for context 0 waits for one,
-       its stub's respawn coming back here */
-    if (context == 0 && !detect_respawn(po) && returns->count == 0) {
-        return_stop(po);
         return NULL;
     }
     /* leave the depth counted by the caller (psyco_call_pyfunc), with the
@@ -1364,7 +1361,7 @@ psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent)
         context = (int)po->respawn_value;
     else if (!is_respawning(po)) {
         extra_assert(site != NULL);
-        psyco_return_site_init(po, site, &gen_seg_resumes, ret, zero);
+        psyco_return_site_init(po, site, &gen_seg_resumes, ret, zero, 0);
     }
     BEGIN_CODE
     STACK_CORRECTION(-(long)sizeof(long));
@@ -1527,7 +1524,7 @@ call:
             *context = (int)po->respawn_value;
         else if (!is_respawning(po)) {
             extra_assert(site != NULL);
-            psyco_return_site_init(po, site, returns, ret, zero);
+            psyco_return_site_init(po, site, returns, ret, zero, 0);
         }
     }
     BEGIN_CODE
@@ -2773,17 +2770,6 @@ return_received(PsycoObject *po, le_returns_t *t, int k)
     if (sh->compact)
         po->pr.instances = 1;
     return v;
-}
-
-/* the stub a call site's code after the call ends at while its callee
-   has numbered no context: the block ends there, and the stub compiles
-   the code for context 0 once a return reaches it (the respawn at
-   detect_respawn in psyco_call_psyco) */
-static void
-return_stop(PsycoObject *po)
-{
-    psyco_respawn_jump(po);
-    PycException_Raise(po, vinfo_new(VirtualTime_New(&EStop)), NULL);
 }
 
 DEFINEFN int
