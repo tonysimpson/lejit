@@ -7045,10 +7045,14 @@ compile_locals_and_stack(PsycoObject *po, int opcode, int oparg, int target,
                 break;
             /* a pending generator a local holds is never fused (more
                than a temporary holds it), and the frame's records can't
-               give it or a virtual one: it is made as it becomes a
-               local */
-            if ((PsycoGenexpr_Check(value) || LE_VGEN_CHECK(value)) &&
-                !compute_vinfo(value, po))
+               give it or a virtual one: it is made compact as it becomes
+               a local, or real where it can't be */
+            if (PsycoGenexpr_Check(value)) {
+                int r = psyco_gen_make_compact(po, value);
+                if (r < 0 || (r == 0 && !compute_vinfo(value, po)))
+                    break;
+            }
+            else if (LE_VGEN_CHECK(value) && !compute_vinfo(value, po))
                 break;
             SETLOCAL(oparg, value);
             POP(value);

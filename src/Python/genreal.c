@@ -101,7 +101,9 @@ code_of(PyObject *g)
 }
 
 /* [0] a made one's, [1] an adopted one's */
-static _Py_CODEUNIT markers[2][4];
+/* aligned so that a place's bit 2 is what tells "paused in an await" from
+   "paused plainly" (psyco_gen_publish_running) */
+static _Py_CODEUNIT markers[2][4] __attribute__((aligned(16)));
 #define MARKER_PLAIN(m) (&(m)[LE_HAS_FRAME_INSTR_PTR])
 #define MARKER_AWAIT(m) (&(m)[2 + LE_HAS_FRAME_INSTR_PTR])
 
@@ -514,6 +516,125 @@ DEFINEFN void
 le_gen_publish(PyObject *g)
 {
     publish(g, le_gen_real_words(g), VIA_SLOT);
+}
+
+#define REAL_word FMUT(DEF_ARRAY(long, 0))
+#define REAL_int FMUT(DEF_ARRAY(int, 0))
+#define REAL_byte FMUT(DEF_ARRAY(char, 0))
+
+DEFINEFN int
+psyco_gen_real_words(PsycoObject *po, vinfo_t *vg, PyCodeObject *co,
+                     vinfo_t **pwords)
+{
+    vinfo_t *v, *vat;
+    condition_code_t cc;
+#if LE_HAS_INTERPRETER_FRAME
+    long frame = (long)offsetof(PyGenObject, gi_iframe);
+    vat = psyco_get_field_offset(
+        po, vg, REAL_word,
+        frame + (long)offsetof(le_frame_t, LE_FRAME_PLACE_FIELD));
+    v = vat == NULL ? NULL : integer_add_i(po, vat, -(long)markers[0], false);
+    vinfo_xdecref(vat, po);
+    /* a made one's marker, not an adopted one's, whose words are apart */
+    cc = v == NULL ? CC_ERROR
+                   : integer_cmp_i(po, v, (long)sizeof(markers[0]),
+                                   Py_GE | COMPARE_UNSIGNED);
+    vinfo_xdecref(v, po);
+    if (cc == CC_ERROR)
+        return -1;
+    if (runtime_condition_f(po, cc))
+        return 0;
+    *pwords = integer_add_i(
+        po, vg,
+        frame + (long)offsetof(le_frame_t, localsplus) +
+            (long)sizeof(PyObject *) * (co->co_nlocalsplus + co->co_stacksize),
+        false);
+#else
+    vinfo_t *vf = psyco_get_field_offset(po, vg, REAL_word,
+                                         offsetof(PyGenObject, gi_frame));
+    long b = (long)offsetof(PyFrameObject, f_blockstack[CO_MAXBLOCKS - 1]);
+    if (vf == NULL)
+        return -1;
+    /* finished: no frame */
+    cc = integer_cmp_i(po, vf, 0, Py_EQ);
+    if (cc == CC_ERROR || runtime_condition_f(po, cc)) {
+        vinfo_decref(vf, po);
+        return cc == CC_ERROR ? -1 : 0;
+    }
+    /* a made one's marker (le_gen_is_ours), not an adopted one's */
+    v = psyco_get_field_offset(po, vf, REAL_int,
+                               b + (long)offsetof(PyTryBlock, b_type));
+    cc = v == NULL ? CC_ERROR : integer_cmp_i(po, v, MARK_MADE, Py_NE);
+    vinfo_xdecref(v, po);
+    if (cc == CC_ERROR || runtime_condition_f(po, cc)) {
+        vinfo_decref(vf, po);
+        return cc == CC_ERROR ? -1 : 0;
+    }
+    v = psyco_get_field_offset(po, vf, REAL_int,
+                               b + (long)offsetof(PyTryBlock, b_level));
+    cc = v == NULL ? CC_ERROR : integer_cmp_i(po, v, MARK_LEVEL, Py_NE);
+    vinfo_xdecref(v, po);
+    if (cc == CC_ERROR || runtime_condition_f(po, cc)) {
+        vinfo_decref(vf, po);
+        return cc == CC_ERROR ? -1 : 0;
+    }
+    vat = psyco_get_field_offset(po, vf, REAL_word,
+                                 offsetof(PyFrameObject, f_valuestack));
+    vinfo_decref(vf, po);
+    *pwords =
+        vat == NULL
+            ? NULL
+            : integer_add_i(
+                  po, vat, (long)sizeof(PyObject *) * co->co_stacksize, false);
+    vinfo_xdecref(vat, po);
+#endif
+    return *pwords == NULL ? -1 : 1;
+}
+
+DEFINEFN bool
+psyco_gen_publish_running(PsycoObject *po, vinfo_t *vg)
+{
+    vinfo_t *v, *vat, *vmask;
+    bool ok;
+#if LE_HAS_INTERPRETER_FRAME
+    /* off an await's pause: what CPython reads of the place says no inner
+       (le_gen_publish_running) */
+    long place = (long)offsetof(PyGenObject, gi_iframe) +
+                 (long)offsetof(le_frame_t, LE_FRAME_PLACE_FIELD);
+    vat = psyco_get_field_offset(po, vg, REAL_word, place);
+    vmask = vinfo_new(CompileTime_New(~(long)4));
+    v = vat == NULL ? NULL : integer_and(po, vat, vmask);
+    vinfo_xdecref(vat, po);
+    vinfo_decref(vmask, po);
+    ok = v != NULL && psyco_put_field_offset(po, vg, REAL_word, place, v);
+    vinfo_xdecref(v, po);
+    v = vinfo_new(CompileTime_New(FRAME_EXECUTING));
+    ok =
+        ok && psyco_put_field_offset(po, vg, REAL_byte,
+                                     offsetof(PyGenObject, gi_frame_state), v);
+    vinfo_decref(v, po);
+#elif LE_HAS_FRAME_STATE
+    (void)vat;
+    (void)vmask;
+    v = psyco_get_field_offset(po, vg, REAL_word,
+                               offsetof(PyGenObject, gi_frame));
+    ok = v != NULL;
+    if (ok) {
+        vinfo_t *vs = vinfo_new(CompileTime_New(FRAME_EXECUTING));
+        ok = psyco_put_field_offset(po, v, REAL_byte,
+                                    offsetof(PyFrameObject, f_state), vs);
+        vinfo_decref(vs, po);
+        vinfo_decref(v, po);
+    }
+#else
+    (void)vat;
+    (void)vmask;
+    v = vinfo_new(CompileTime_New(1));
+    ok = psyco_put_field_offset(po, vg, REAL_byte,
+                                offsetof(PyGenObject, gi_running), v);
+    vinfo_decref(v, po);
+#endif
+    return ok;
 }
 
 DEFINEFN void

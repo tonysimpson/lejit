@@ -303,6 +303,19 @@ body_runs_compiled(PyCodeObject *co, PyObject *globals, PyObject *builtins)
 }
 
 DEFINEFN int
+le_gen_code_compiled(PyCodeObject *co)
+{
+    le_code_extra_t *x;
+    if (!(co->co_flags & CO_OPTIMIZED) ||
+        le_code_nlocalsplus(co) + co->co_stacksize > LE_FRAME_WORDS_MAX)
+        return 0;
+    x = le_code_extra(co);
+    if (x == NULL)
+        return -1;
+    return x->merge_points != NULL || psyco_analyse_code(co, x) != NULL;
+}
+
+DEFINEFN int
 le_gen_compiled(PyFunctionObject *func)
 {
     PyObject *builtins = psy_get_builtins(func->func_globals);

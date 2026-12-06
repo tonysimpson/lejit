@@ -159,6 +159,11 @@ le_gen_layout(PyCodeObject *co);
    1; 0 where it is left to CPython; -1 with an exception */
 EXTERNFN int
 le_gen_compiled(PyFunctionObject *func);
+/* whether a generator of code 'co' runs its body compiled whatever its
+   function's globals (the start stub compiles it for them): 1, 0, or -1
+   with an exception */
+EXTERNFN int
+le_gen_code_compiled(PyCodeObject *co);
 /* the function of the generator whose words are 'w', borrowed; NULL where
    a real one doesn't keep it */
 EXTERNFN PyFunctionObject *
@@ -254,6 +259,12 @@ le_gen_stack_free(char *stack);
 EXTERNFN void
 le_gen_stacks_each(void (*fn)(char *stack, void *arg), void *arg);
 
+/* The pending generator 'vgen' made compact (GS 5, 11): a block of its
+   code's generator layout made inline, holding its function and its
+   call's parameters, its call address the start stub, no stack. 1; 0
+   where it can't be (left pending); -1 with an exception. */
+EXTERNFN int
+psyco_gen_make_compact(PsycoObject *po, vinfo_t *vgen);
 /* Compiled code's resume of 'vgen', a LeJIT generator or a real one of
    ours, sending 'vsent' (NULL for none) as 'how' says: the value it
    yields or returns, '*context' the context it came back in (psyfunc.c). */
@@ -289,6 +300,15 @@ le_gen_frame_object(PyObject *g);
 /* the slots and methods replaced, at start; -1 with an exception */
 EXTERNFN int
 le_gen_types_init(void);
+/* Compiled code's: the words of the real 'vg' of code 'co', one LeJIT
+   made (not adopted), in '*pwords': 1; 0 on the path where it isn't one;
+   -1 with an exception. Its "executing" written before a step, inline
+   (le_gen_publish_running); false on an error. */
+EXTERNFN int
+psyco_gen_real_words(PsycoObject *po, vinfo_t *vg, PyCodeObject *co,
+                     vinfo_t **pwords);
+EXTERNFN bool
+psyco_gen_publish_running(PsycoObject *po, vinfo_t *vg);
 /* compiled code's publish of the real 'vreal' after a step, inline */
 EXTERNFN void
 psyco_gen_publish(PsycoObject *po, vinfo_t *vreal, int at_await);

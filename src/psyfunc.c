@@ -4115,16 +4115,6 @@ cimpl_gen_stop(PyObject *value)
     return -1;
 }
 
-/* the words of 'vgen', a real generator, coroutine or async generator, or
-   NULL at run time where it isn't one of ours */
-static vinfo_t *
-gen_words(PsycoObject *po, vinfo_t *vgen)
-{
-    return psyco_generic_call(po, le_gen_words_of,
-                              CfReturnTypePtr | CfNoPython | CfNoBlock, "v",
-                              vgen);
-}
-
 /* After a resume came back in context 'context' with 'vres': the step's
    outcome for gen_send, the generator's end told by its call address
    (generators.h): NULL with the exception set in 'po' */
@@ -4175,23 +4165,218 @@ gen_resumed(PsycoObject *po, vinfo_t *vwords, vinfo_t *vres, int context,
     return NULL;
 }
 
+/* A compact generator's code, a fixed item where the code that made it
+   knows it (psyco_gen_make_compact) */
+#define iGENCOMPACT_CODE (iCOMPACT_LENDER + 2)
+#define GENBLOCK_word FMUT(DEF_ARRAY(long, 0))
+#define GENBLOCK_SLOT(s) \
+    ((long)offsetof(le_compact_t, slots) + (long)(s) * (long)sizeof(long))
+
+/* The pending generator 'vgen' made compact at its first step (GS 5, 11):
+   a block of its code's generator layout made inline, holding its
+   function and its call's parameters, its call address the start stub,
+   no stack (generators.h). */
+DEFINEFN int
+psyco_gen_make_compact(PsycoObject *po, vinfo_t *vgen)
+{
+    PyCodeObject *co = pending_code(vgen);
+    vinfo_t *vfunc = vgen->array->items[iGENEXPR_FUNC];
+    vinfo_t *args = vgen->array->items[iGENEXPR_ARGS];
+    vinfo_t *vcode = vgen->array->items[iGENEXPR_CODE];
+    vinfo_t *vblock, *v;
+    le_layout_t *layout;
+    int i, n, r;
+    bool ok = true;
+    if (co->co_kwonlyargcount != 0 ||
+        (co->co_flags & (CO_VARARGS | CO_VARKEYWORDS | CO_ASYNC_GENERATOR)) !=
+            0 ||
+        vfunc == NULL || args == NULL ||
+        (n = PsycoTuple_Load(args)) != co->co_argcount)
+        return 0;
+    r = le_gen_code_compiled(co);
+    layout = r > 0 ? le_gen_layout(co) : NULL;
+    if (layout == NULL) {
+        PyErr_Clear(); /* out of memory: made real instead */
+        return 0;
+    }
+    if (!compute_vinfo(vfunc, po))
+        return -1;
+    for (i = 0; i < n; i++)
+        if (!compute_vinfo(PsycoTuple_GET_ITEM(args, i), po))
+            return -1;
+    vblock = psyco_compact_new(po, layout);
+    if (runtime_condition_f(po, CC_E)) {
+        vinfo_decref(vblock, po);
+        PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)), NULL);
+        return -1;
+    }
+    PsycoCompact_Owned(po, vblock);
+    for (i = 0; ok && i < 3 + n; i++) {
+        if (i < 2) {
+            v = vinfo_new(CompileTime_New(i == 0 ? (long)le_gen_start_stub
+                                                 : (long)le_gen_no_stack));
+        }
+        else {
+            v = i == 2 ? vfunc : PsycoTuple_GET_ITEM(args, i - 3);
+            vinfo_incref(v);
+            consume_reference(po, v);
+        }
+        ok = psyco_put_field_offset(po, vblock, GENBLOCK_word,
+                                    GENBLOCK_SLOT(i), v);
+        vinfo_decref(v, po);
+    }
+    if (!ok) {
+        vinfo_decref(vblock, po);
+        return -1;
+    }
+    vinfo_incref(vcode);
+    PsycoCompact_Become(po, vgen, vblock, layout);
+    vinfo_array_grow(vgen, iGENCOMPACT_CODE + 1);
+    vgen->array->items[iGENCOMPACT_CODE] = vcode;
+    return 1;
+}
+
+/* the code of the compact generator 'vgen', not made real: the item its
+   maker left, else its block's function's, promoted. 1, 0 where it can't
+   be known now, -1. */
+static int
+gen_compact_code(PsycoObject *po, vinfo_t *vgen, PyCodeObject **pco)
+{
+    vinfo_t *vf, *vc;
+    PyObject *o;
+    int r;
+    if (vgen->array->count > iGENCOMPACT_CODE &&
+        vgen->array->items[iGENCOMPACT_CODE] != NULL) {
+        *pco = (PyCodeObject *)CompileTime_Get(
+                   vgen->array->items[iGENCOMPACT_CODE]->source)
+                   ->value;
+        return 1;
+    }
+    vf = psyco_get_field_offset(po, vgen->array->items[iCOMPACT_BLOCK],
+                                GENBLOCK_word, GENBLOCK_SLOT(2));
+    if (vf == NULL)
+        return -1;
+    vc = psyco_get_field(po, vf, FUNC_code);
+    vinfo_decref(vf, po);
+    if (vc == NULL)
+        return -1;
+    r = psyco_pyobj_atcompiletime_mega(po, vc, &o);
+    vinfo_decref(vc, po);
+    if (r > 0)
+        *pco = (PyCodeObject *)o;
+    return r;
+}
+
+/* The resume itself (GS 2, generators.h) of the generator of code 'co'
+   whose words are 'vwords' (consumed): load the call address, store the
+   kind's running stub, call. Nothing else, but for the real 'vreal' (or
+   NULL), CPython's view of it: "executing" before (stores), the rest
+   after (genreal.c:psyco_gen_publish). As gen_resume_step. */
+static int
+gen_resume_words(PsycoObject *po, vinfo_t *vwords, PyCodeObject *co,
+                 vinfo_t *vreal, vinfo_t *varg, vinfo_array_t *out,
+                 int through_c, vinfo_t **result)
+{
+    le_code_extra_t *x;
+    vinfo_t *vts, *vsent, *v;
+    Source sources[2];
+    int r, context;
+    /* its return contexts are kept with its merge points */
+    x = le_code_extra(co);
+    if (x == NULL ||
+        (x->merge_points == NULL && psyco_analyse_code(co, x) == NULL)) {
+        PyErr_Clear();
+        vinfo_decref(vwords, po);
+        return 0;
+    }
+    /* a call's one test: the threshold, which a changed setting trips */
+    vts = le_tstate_load(po);
+    r = vts == NULL ? -1 : call_refused(po, vts, co);
+    vinfo_xdecref(vts, po);
+    if (r != 0) {
+        vinfo_decref(vwords, po);
+        return r < 0 ? -1 : 0;
+    }
+    /* the value sent, a new reference */
+    vsent = varg != NULL ? (vinfo_incref(varg), varg) : psyco_vi_None();
+    if (!compute_vinfo(vsent, po) || !psyco_incref_v(po, vsent)) {
+        vinfo_decref(vsent, po);
+        vinfo_decref(vwords, po);
+        return -1;
+    }
+    v = make_runtime_copy(po, vsent);
+    vinfo_decref(vsent, po);
+    vsent = v;
+    if (vsent == NULL ||
+        (vreal != NULL && !psyco_gen_publish_running(po, vreal))) {
+        vinfo_xdecref(vsent, po);
+        vinfo_decref(vwords, po);
+        return -1;
+    }
+    sources[0] = vsent->source;
+    sources[1] = vwords->source;
+    v = psyco_gen_resume_call(po, sources, vwords,
+                              LE_GEN_RUNNING_STUB(le_gen_kind_of(co)), 0,
+                              le_returns_of(co), &context);
+    vinfo_decref(vsent, po);
+    if (v == NULL) {
+        vinfo_decref(vwords, po);
+        return -1;
+    }
+    if (vreal != NULL)
+        psyco_gen_publish(po, vreal, 0);
+    *result = gen_resumed(po, vwords, v, context, out, through_c);
+    vinfo_decref(vwords, po);
+    return 1;
+}
+
 /* Compiled code's resume of 'vgen' (generators.h:psyco_gen_resume), as
    gen_send steps it: 1 with '*result' set (NULL with the exception set in
    'po'), 0 where the step goes through the generator's slots instead (on
-   the path being compiled), -1 with an exception. Only a real one of
-   ours, of a code known here, is resumed: the words found, CPython's view
-   of it written before and after (genreal.c), then the call. */
+   the path being compiled), -1 with an exception. A pending generator is
+   made compact at its first step (psyco_gen_make_compact); a compact one is
+   resumed by its block's words; a real one of ours, of a code known here,
+   by the words after its frame (genreal.c:psyco_gen_real_words). */
 static int
 gen_resume_step(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg,
                 vinfo_array_t *out, int through_c, vinfo_t **result)
 {
     PyCodeObject *co;
     PyTypeObject *tp;
-    le_code_extra_t *x;
-    vinfo_t *vts, *vwords, *vsent, *v;
-    Source sources[2];
-    le_gen_kind_t kind;
-    int r, context;
+    vinfo_t *vwords, *v;
+    int r;
+    if (PsycoGenexpr_Check(vgen) && psyco_gen_make_compact(po, vgen) < 0)
+        return -1;
+    if (PsycoInstance_IsCompact(vgen) &&
+        (Psyco_KnownType(vgen) == &PyGen_Type ||
+         Psyco_KnownType(vgen) == &PyCoro_Type)) {
+        vinfo_t *vblock = vgen->array->items[iCOMPACT_BLOCK], *vtag, *vbit;
+        /* what it holds borrowed is owned first: the step runs Python */
+        if (!PsycoCompact_OwnBorrowed(po, NULL))
+            return -1;
+        v = psyco_get_field_offset(po, vblock, GENBLOCK_word,
+                                   offsetof(le_compact_t, head));
+        vtag = vinfo_new(CompileTime_New(LE_COMPACT_TAG));
+        vbit = v == NULL ? NULL : integer_and(po, v, vtag);
+        vinfo_xdecref(v, po);
+        vinfo_decref(vtag, po);
+        r = vbit == NULL ? -1 : gen_test(po, integer_non_null(po, vbit));
+        vinfo_xdecref(vbit, po);
+        if (r < 0)
+            return -1;
+        if (r == 0) {
+            r = gen_compact_code(po, vgen, &co);
+            if (r <= 0)
+                return r;
+            vwords = integer_add_i(po, vblock,
+                                   (long)offsetof(le_compact_t, slots), false);
+            if (vwords == NULL)
+                return -1;
+            return gen_resume_words(po, vwords, co, NULL, varg, out, through_c,
+                                    result);
+        }
+        /* C code made it real meanwhile: stepped as a real one */
+    }
     if (PsycoGenexpr_Check(vgen)) {
         co = (PyCodeObject *)CompileTime_Get(
                  vgen->array->items[iGENEXPR_CODE]->source)
@@ -4219,63 +4404,13 @@ gen_resume_step(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg,
             return r;
         co = (PyCodeObject *)o;
     }
-    kind = le_gen_kind_of(co);
-    if (kind == LE_GEN_ASYNC || !is_runtime(vgen->source))
+    if (le_gen_kind_of(co) == LE_GEN_ASYNC || !is_runtime(vgen->source))
         return 0;
-    /* its return contexts are kept with its merge points */
-    x = le_code_extra(co);
-    if (x == NULL ||
-        (x->merge_points == NULL && psyco_analyse_code(co, x) == NULL)) {
-        PyErr_Clear();
-        return 0;
-    }
-    /* a call's one test: the threshold, which a changed setting trips */
-    vts = le_tstate_load(po);
-    if (vts == NULL)
-        return -1;
-    r = call_refused(po, vts, co);
-    vinfo_decref(vts, po);
-    if (r != 0)
-        return r < 0 ? -1 : 0;
-    vwords = gen_words(po, vgen);
-    if (vwords == NULL)
-        return -1;
-    r = gen_test(po, integer_cmp_i(po, vwords, 0, Py_EQ));
-    if (r != 0) {
-        vinfo_decref(vwords, po);
-        return r < 0 ? -1 : 0;
-    }
-    /* the value sent, a new reference */
-    vsent = varg != NULL ? (vinfo_incref(varg), varg) : psyco_vi_None();
-    if (!compute_vinfo(vsent, po) || !psyco_incref_v(po, vsent)) {
-        vinfo_decref(vsent, po);
-        vinfo_decref(vwords, po);
-        return -1;
-    }
-    v = make_runtime_copy(po, vsent);
-    vinfo_decref(vsent, po);
-    vsent = v;
-    if (vsent == NULL ||
-        psyco_generic_call(po, le_gen_publish_running,
-                           CfNoReturnValue | CfNoPython | CfNoBlock, "v",
-                           vgen) == NULL) {
-        vinfo_xdecref(vsent, po);
-        vinfo_decref(vwords, po);
-        return -1;
-    }
-    sources[0] = vsent->source;
-    sources[1] = vwords->source;
-    v = psyco_gen_resume_call(po, sources, vwords, LE_GEN_RUNNING_STUB(kind),
-                              0, le_returns_of(co), &context);
-    vinfo_decref(vsent, po);
-    if (v == NULL) {
-        vinfo_decref(vwords, po);
-        return -1;
-    }
-    psyco_gen_publish(po, vgen, 0);
-    *result = gen_resumed(po, vwords, v, context, out, through_c);
-    vinfo_decref(vwords, po);
-    return 1;
+    r = psyco_gen_real_words(po, vgen, co, &vwords);
+    if (r <= 0)
+        return r;
+    return gen_resume_words(po, vwords, co, vgen, varg, out, through_c,
+                            result);
 }
 
 static vinfo_t *
