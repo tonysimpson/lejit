@@ -2638,6 +2638,11 @@ typedef struct {
     global_guard_t *guard;
     code_t *resume; /* after the guard's jump */
     char form;
+    /* the guard is reached with the frame_obj word unset: its varying
+       version begins with the word's store and reserves its slot
+       (codegen.h:psyco_frame_obj_word_set_first), so it can't go back to
+       'resume', compiled without that slot */
+    char word_unset;
 } changed_global_t;
 enum { GLOBAL_TAGS, GLOBAL_ENTRY, GLOBAL_ABSENT }; /* the guard's forms */
 
@@ -2833,7 +2838,7 @@ typedef struct {
     global_patch_t *guard;
     varying_global_t *vg;
     PyObject *globals, *name, *value;
-    code_t *resume;  /* after the guard's jump */
+    code_t *resume;  /* after the guard's jump, or NULL */
     code_t *varying; /* after the check */
 } stale_global_t;
 
@@ -2848,7 +2853,7 @@ do_stale_global(stale_global_t *sg)
     psyco_global_guard_move(sg->guard, shape, offset);
     psyco_global_guard_move(&sg->check, shape, offset);
     psyco_global_guard_move(&sg->vg->entry, shape, offset);
-    return x == sg->value ? sg->resume : sg->varying;
+    return x == sg->value && sg->resume != NULL ? sg->resume : sg->varying;
 }
 
 /* the varying version of cg's guard, just respawned: the code is entered
@@ -2868,8 +2873,11 @@ load_global_rearmed(PsycoObject *po, changed_global_t *cg, vinfo_t **result)
     sg->globals = cg->globals;
     sg->name = cg->name;
     sg->value = cg->value;
-    sg->resume = cg->resume;
-    LE_RELOC_SLOT(&sg->resume);
+    sg->resume = NULL;
+    if (!cg->word_unset) {
+        sg->resume = cg->resume;
+        LE_RELOC_SLOT(&sg->resume);
+    }
     psyco_global_stale(po, cg->globals, cg->name, &sg->check, shape, offset,
                        stub);
     sg->varying = po->code;
@@ -3023,6 +3031,8 @@ load_cached(PsycoObject *po, PyObject *globals, PyObject *builtins,
         le_piece_pin(module != NULL ? module : builtins);
         cg->guard = guard;
         cg->form = form;
+        cg->word_unset = psyco_frame_obj_word(po) != NULL &&
+                         is_compiletime(psyco_frame_obj_word(po)->source);
     }
     /* not found: a run-time load raises NameError; the guard catches a
        later definition. A lazy import's proxy is replaced by the run-time
