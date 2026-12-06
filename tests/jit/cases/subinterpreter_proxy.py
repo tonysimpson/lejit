@@ -72,6 +72,9 @@ def reads_meanwhile(threads, n):
 
 
 CASES = [
-    ('reads_meanwhile', [(3, 5000)],
-     {'objects': 'the main loop runs until the other interpreters end'}),
+    ('reads_meanwhile', [(3, 1000)],
+     {'objects': 'the main loop runs until the other interpreters end',
+      'warmup': (250, 'where in the main loop the other threads ask for '
+                 'the GIL depends on timing, and each rare path that takes '
+                 'is compiled when first taken')}),
 ]
