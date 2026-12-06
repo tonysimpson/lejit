@@ -388,12 +388,14 @@ static le_frame_t *
 glue_chain(long *g, bool *consumed)
 {
     FrameRuntime *fr = (FrameRuntime *)GLUE_WORD(g, LE_GLUE_RUN_AT);
+    le_frame_t *chain = (le_frame_t *)GLUE_WORD(g, LE_GLUE_CHAIN_AT);
     *consumed = fr != NULL && fr->frame != NULL && !fr->resumed;
     if (fr == NULL)
-        return (le_frame_t *)GLUE_WORD(g, LE_GLUE_RESUME_CHAIN_AT);
-    if (fr->frame != NULL)
-        return fr->resumed ? le_frame_back(fr->frame) : fr->frame;
-    return fr->back;
+        return chain;
+    /* ceval ran the run's own frame on, and popped it */
+    if (fr->popped)
+        return NULL;
+    return fr->frame != NULL && fr->resumed ? le_frame_back(chain) : chain;
 }
 
 /* from compiled frames whose innermost return slot is 'slot' out, the
@@ -899,35 +901,6 @@ run_inner_slot(stack_frame_info_t **slot)
     return slot;
 }
 
-/* Every thread's runs by frame, for psyco_frame_start_get: a frame that
-   isn't a run's is looked up too, often, as a traceback's are when a deep
-   one has its locals written, and a search of this thread's list goes all
-   through it then */
-#define RUN_HASHES 1024
-static FrameRuntime *runs_by_frame[RUN_HASHES];
-
-static FrameRuntime **
-runs_hashed(le_frame_t *f)
-{
-    uintptr_t a = (uintptr_t)f;
-    return &runs_by_frame[((a >> 4) ^ (a >> 14)) % RUN_HASHES];
-}
-
-/* the run on the generator's frame 'f', or NULL: such a run starts and
-   ends at every step of a generator from C, so it isn't hashed, and is
-   found among this thread's runs on the stack instead */
-static FrameRuntime *
-gen_run_of(le_frame_t *f)
-{
-    FrameRuntime *fr;
-    if (!le_frame_is_gen(f))
-        return NULL;
-    for (fr = runs_first(); fr != NULL; fr = run_next(fr))
-        if (fr->frame == f && fr->on_gen)
-            return fr;
-    return NULL;
-}
-
 /* a run with no real frame of its own, not one whose frame ceval popped */
 static bool
 run_frameless(const FrameRuntime *fr)
@@ -943,28 +916,6 @@ frameless_entered_at(const FrameRuntime *fr, le_frame_t *f)
     return run_frameless(fr) && fr->back == f && fr->ts == PyThreadState_GET();
 }
 
-/* the frame a run is found by: its own, or a frameless run's back */
-static le_frame_t *
-run_key(const FrameRuntime *fr)
-{
-    return fr->frame != NULL ? fr->frame : fr->back;
-}
-
-/* the run is no longer found by its frame */
-static void
-run_unhash(FrameRuntime *fr)
-{
-    FrameRuntime **p;
-    if (fr->popped || fr->on_gen)
-        return;
-    for (p = runs_hashed(run_key(fr)); *p != fr;) p = &(*p)->same_hash;
-    *p = fr->same_hash;
-}
-
-/* how many of this thread's runs are frameless: while none is, a run is
-   found by its frame alone */
-static _Thread_local int nframeless LE_FAST_TLS;
-
 /* the innermost run of this thread at 'f': its own run, or a frameless
    run entered while f was the current frame, which is inside it. NULL if
    none. */
@@ -972,14 +923,11 @@ static FrameRuntime *
 run_at(le_frame_t *f)
 {
     FrameRuntime *fr;
-    if (nframeless == 0)
-        return f == NULL ? NULL : psyco_frame_start_get(f);
-    for (fr = *runs_hashed(f); fr != NULL; fr = fr->same_hash)
-        if (fr->thread == le_thread_state_get() &&
-            ((fr->frame != NULL && fr->frame == f) ||
-             frameless_entered_at(fr, f)))
+    for (fr = runs_first(); fr != NULL; fr = run_next(fr))
+        if ((fr->frame != NULL && fr->frame == f) ||
+            frameless_entered_at(fr, f))
             return fr;
-    return f == NULL ? NULL : gen_run_of(f);
+    return NULL;
 }
 
 static le_frame_t *
@@ -992,8 +940,6 @@ complete_frame(le_frame_t *f);
 static FrameRuntime *
 frameless_at(FrameRuntime *run, le_frame_t *f)
 {
-    if (nframeless == 0)
-        return NULL;
     if (run != NULL && frameless_entered_at(run, f))
         return run;
     run = run_at(f);
@@ -1029,10 +975,6 @@ run_register(FrameRuntime *fr, le_frame_t *f, le_frame_t *back,
     fr->resumed = 0;
     fr->exposed = 0;
     fr->end_place = -1;
-    if (!on_gen) {
-        fr->same_hash = *runs_hashed(run_key(fr));
-        *runs_hashed(run_key(fr)) = fr;
-    }
     nruns++;
     if (!runs_started) {
         runs_started = 1;
@@ -1064,7 +1006,6 @@ psyco_frame_start_register_frameless(FrameRuntime *fr, PyThreadState *ts,
     fr->ts = ts;
     run_register(fr, NULL, complete_frame(le_frame_current(fr->ts)), func,
                  (PyCodeObject *)func->func_code, func->func_globals, false);
-    nframeless++;
 }
 
 #if LE_STACK_SEGMENTS
@@ -1113,10 +1054,12 @@ DEFINEFN FrameRuntime *
 psyco_frame_start_get(le_frame_t *f)
 {
     FrameRuntime *fr;
-    for (fr = *runs_hashed(f); fr != NULL; fr = fr->same_hash)
-        if (fr->frame == f && f != NULL && fr->thread == le_thread_state_get())
+    if (f == NULL)
+        return NULL;
+    for (fr = runs_first(); fr != NULL; fr = run_next(fr))
+        if (fr->frame == f)
             return fr;
-    return f == NULL ? NULL : gen_run_of(f);
+    return NULL;
 }
 
 DEFINEFN void
@@ -1149,12 +1092,9 @@ psyco_frame_start_unregister(FrameRuntime *fr)
     /* a run on a generator's frame has no end place: it never returns
        through psyco_frame_run_returned */
     if (!fr->on_gen) {
-        run_unhash(fr);
-        if (run_frameless(fr))
-            nframeless--;
-        else if (fr->end_place >= 0 && fr->frame != NULL && !fr->resumed &&
-                 le_frame_object_made(fr->frame) != NULL &&
-                 le_frame_object_made(fr->frame)->f_trace == NULL)
+        if (fr->end_place >= 0 && fr->frame != NULL && !fr->resumed &&
+            le_frame_object_made(fr->frame) != NULL &&
+            le_frame_object_made(fr->frame)->f_trace == NULL)
             /* left at the return it took, as ceval leaves it */
             le_frame_set_lasti(fr->frame, le_lasti_of(fr->end_place));
     }
@@ -6911,7 +6851,6 @@ resume_eval(struct resume_s *st)
                        : le_pyframe_run_to_end(ts, f, st->throwflag);
     /* the real frame is gone: LeCode_Run returns the result as it is */
     if (fr != NULL && fr->frame != NULL) {
-        run_unhash(fr);
         fr->frame = NULL;
         fr->popped = 1;
     }

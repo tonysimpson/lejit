@@ -295,9 +295,6 @@ struct stack_frame_info_s {
     int own_lasti;
     /* an inlined frame's own locals then, or NULL */
     struct locals_map_s *own_locals;
-    /* the function whose coroutine's body this call runs, started by its
-       await (psyfunc.c:psyco_coro_start), or NULL */
-    PyFunctionObject *coro_func;
     /* the frame's function, where the code making the call knows it as it
        compiles (a constant its owner holds), else NULL: the frame object
        made for the frame holds it (le_pyframe_new) */
@@ -648,9 +645,6 @@ typedef struct frame_runtime_s {
     int resumed;
     int exposed;   /* frames.c:expose */
     int end_place; /* where its own frame returned (bytes), or -1 */
-    /* the next run of any thread whose frame hashes alike (frames.c:
-       psyco_frame_start_get), unless on_gen */
-    struct frame_runtime_s *same_hash;
 } FrameRuntime;
 
 /* The locals of a resumable generator's frame 'f' that its compiled run

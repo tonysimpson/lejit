@@ -26,13 +26,14 @@ psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[],
    (Python/threadstate.h) while their code runs, has below it, at these
    offsets, the thread's current_frame as it was before the glue, the run
    (a FrameRuntime, or NULL from the resuming glue), the thread's entry as
-   it was, and the run's root slot. */
+   it was, the function a frameless run runs (the entry glue's), the
+   CPython frame it was entered from, and the run's root slot. */
 #define LE_GLUE_CF_AT (-7 * (long)sizeof(long))
 #define LE_GLUE_RUN_AT (-8 * (long)sizeof(long))
 #define LE_GLUE_ENTRY_AT (-9 * (long)sizeof(long))
-#define LE_GLUE_ROOT_AT (-10 * (long)sizeof(long))
-/* the resuming glue's: the thread's current frame as it was called */
-#define LE_GLUE_RESUME_CHAIN_AT (-11 * (long)sizeof(long))
+#define LE_GLUE_FUNC_AT (-10 * (long)sizeof(long))
+#define LE_GLUE_CHAIN_AT (-11 * (long)sizeof(long))
+#define LE_GLUE_ROOT_AT (-12 * (long)sizeof(long))
 /* the return addresses of the glues' calls of compiled code: the entry
    glue's, aligned and not ([1], [0]), whose callee is a run's own frame,
    and the resuming glue's, to spill and to throw ([2], [3]) */

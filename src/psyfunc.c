@@ -2546,12 +2546,11 @@ psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
             if (is_compiletime(vfunc->source))
                 finfo->func =
                     (PyFunctionObject *)CompileTime_Get(vfunc->source)->value;
-            if (mode == GENEXPR_DIRECT)
-                finfo->coro_func =
-                    (PyFunctionObject *)CompileTime_Get(vfunc->source)->value;
             codebuf = compile_callee(mypo, co);
+            po->call_coro = mode == GENEXPR_DIRECT;
             result = psyco_call_psyco(po, codebuf, le_returns_of(co), sources,
                                       argcount, finfo, through_c, vfunc);
+            po->call_coro = 0;
             PyMem_FREE(sources);
         }
     }

@@ -20,7 +20,8 @@
 
 typedef PyObject *(*glue_run_code_fn)(code_t *code_target, long *stack_end,
                                       long *initial_stack,
-                                      struct frame_runtime_s *fr);
+                                      struct frame_runtime_s *fr, void *chain,
+                                      PyFunctionObject *func);
 
 static glue_run_code_fn glue_run_code_aligned;
 
@@ -61,7 +62,9 @@ parts_kept(code_t *code)
    calls, is fixed, for frame walks (frames.c, LE_GLUE_*): the saved R15,
    R14, R13, R12, RBX and RBP, the thread's current_frame as it was
    (Python/threadstate.h), the run's FrameRuntime, the thread's entry as
-   it was, then the run's root slot, whose address the glue writes into
+   it was, the function a frameless run runs, the chain frame it entered
+   from (the run's own, or a frameless run's caller's), then the run's
+   root slot, whose address the glue writes into
    the run's 'root'. The thread's entry is 'g' while the code runs; both
    words are put back as the code returns. At 'g' is a copy of the return
    address, then LE_GLUE_PAD if the stack needed aligning, then the return
@@ -100,7 +103,9 @@ write_glue_run_code_fn(PsycoObject *po, bool aligned)
     PUSH_R(REG_X64_R11);
     LEA_R_O(REG_X64_R11, REG_X64_RBP, sizeof(long));
     MOV_FS_R(le_thread_entry_at, REG_X64_R11);
-    PUSH_I8(-1); /* the run's root slot */
+    PUSH_R(REG_X64_R9); /* the function */
+    PUSH_R(REG_X64_R8); /* the chain frame */
+    PUSH_I8(-1);        /* the run's root slot */
     MOV_A_R(REG_X64_RCX, REG_X64_RSP);
     BEGIN_SHORT_JUMP(0);
     BEGIN_REVERSE_SHORT_JUMP(1);
@@ -131,14 +136,14 @@ write_glue_run_code_fn(PsycoObject *po, bool aligned)
     MOV_R_IABS(REG_X64_R10, &psyco_run_end_word);
     MOV_A_R(REG_X64_R10, REG_X64_R11);
     /* the run's code is off the stack, before anything can walk */
-    MOV_R_O(REG_X64_R11, REG_X64_RSP, 2 * sizeof(long));
+    MOV_R_O(REG_X64_R11, REG_X64_RSP, 4 * sizeof(long));
     MOV_R_IABS(REG_X64_R10, &psyco_no_frames);
     MOV_A_R(REG_X64_R11, REG_X64_R10);
-    MOV_R_O(REG_X64_R10, REG_X64_RSP, sizeof(long));
-    MOV_FS_R(le_thread_entry_at, REG_X64_R10);
     MOV_R_O(REG_X64_R10, REG_X64_RSP, 3 * sizeof(long));
+    MOV_FS_R(le_thread_entry_at, REG_X64_R10);
+    MOV_R_O(REG_X64_R10, REG_X64_RSP, 5 * sizeof(long));
     MOV_FS_R(le_current_frame_at, REG_X64_R10);
-    ADD_R_I8(REG_X64_RSP, 4 * sizeof(long));
+    ADD_R_I8(REG_X64_RSP, 6 * sizeof(long));
     POP_R(REG_X64_R15);
     POP_R(REG_X64_R14);
     POP_R(REG_X64_R13);
@@ -166,11 +171,12 @@ run_glue(CodeBufferObject *codebuf, long initial_stack[],
          struct frame_runtime_s *fr, bool aligned)
 {
     int argc = RUN_ARGC(codebuf);
+    le_frame_t *chain = fr->frame != NULL ? fr->frame : fr->back;
     if (aligned)
         return glue_run_code_aligned(codebuf->codestart, initial_stack + argc,
-                                     initial_stack, fr);
+                                     initial_stack, fr, chain, fr->func);
     return glue_run_code_unaligned(codebuf->codestart, initial_stack + argc,
-                                   initial_stack, fr);
+                                   initial_stack, fr, chain, fr->func);
 }
 
 DEFINEFN
@@ -183,6 +189,7 @@ psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[],
     int current_frame_saved = 1;
     int run_pushed = 1;
     int entry_saved = 1;
+    int chain_and_function = 2;
     int finfo_pushed = 1;
     int frame_base = 1;
     int return_address = 2; /* and its copy */
@@ -200,9 +207,10 @@ psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[],
      * we only need to know if an odd number of this is pushed to the stack
      * before the call.
      */
-    aligned = !((argc + regs_saved + current_frame_saved + run_pushed +
-                 entry_saved + finfo_pushed + frame_base + return_address) &
-                1);
+    aligned =
+        !((argc + regs_saved + current_frame_saved + run_pushed + entry_saved +
+           chain_and_function + finfo_pushed + frame_base + return_address) &
+          1);
     le_thread_state_enter();
     t = le_thread_state_get();
     if (t->released_call[1] != 0) {
@@ -474,7 +482,7 @@ write_resume_from_c(PsycoObject *po, code_t *code, code_t *in)
     LEA_R_O(REG_X64_R11, REG_X64_RSP, 9 * sizeof(long));
     MOV_FS_R(le_thread_entry_at, REG_X64_R11);
     PUSH_I8(-1);
-    PUSH_R(REG_X64_RSI); /* LE_GLUE_RESUME_CHAIN_AT, as no value is sent */
+    PUSH_R(REG_X64_RSI); /* LE_GLUE_CHAIN_AT, as no value is sent */
     PUSH_R(REG_X64_RDI);
     LEA_R_O(REG_X64_R11, REG_X64_RSP, 12 * sizeof(long));
     PUSH_R(REG_X64_R11);

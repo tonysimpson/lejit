@@ -909,6 +909,9 @@ struct PsycoObject_s {
     /* the function the next compiled call calls, borrowed, for its record
        (Python/frames.h:le_record_callee) */
     vinfo_t *call_callee;
+    /* the next compiled call's callee is a coroutine's body started by its
+       await (Python/frames.h:le_call_record_s) */
+    char call_coro;
 
     /* compiler private variables for producing and optimizing code */
     PROCESSOR_PSYCOOBJECT_FIELDS /* processor state                       */

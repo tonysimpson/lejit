@@ -1153,7 +1153,7 @@ record_build(PsycoObject *po, struct locals_map_s *locals,
     r->count = count;
     r->callee = false;
     r->slots = slots;
-    r->coro = inlined != NULL && inlined->coro_func != NULL;
+    r->coro = po->call_coro;
     if (count == 0)
         return r;
     /* newest first: level d at 'lasti', each out from it where it calls
