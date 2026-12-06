@@ -6308,6 +6308,26 @@ let_inline_frame_go(PsycoObject *po, bool test, bool paused)
     return true;
 }
 
+/* the inlined frame po is in ends by its return at 'place': its frame
+   object, if one was asked for, takes ownership
+   (frames.c:psyco_inline_frame_ends) */
+static bool
+inline_frame_ends(PsycoObject *po, int place)
+{
+    vinfo_t *word = psyco_frame_obj_word(po);
+    int on;
+    if (word == NULL || is_compiletime(word->source))
+        return true;
+    on = runtime_NON_NULL_f(
+        po, vinfo_new(RunTime_NewStack(getstack(word->source), false, false)));
+    if (on <= 0)
+        return on == 0;
+    return psyco_generic_call(po, psyco_inline_frame_ends,
+                              CfNoReturnValue | CfNoPython | CfWalks, "rll",
+                              word, (long)po->pr.inline_depth,
+                              (long)place) != NULL;
+}
+
 DEFINEFN bool
 psyco_inline_frame_go(PsycoObject *po)
 {
@@ -11625,6 +11645,11 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                              ? le_place(le_code(po->pr.co),
                                         po->pr.next_instr & ~NEXT_INSTR_POP)
                              : -1;
+            /* its frame object takes ownership while its locals are
+               still the frame's, as a call's does at its exit */
+            if (ran_python && returned && !gen &&
+                !inline_frame_ends(po, left_place))
+                break;
             /* its locals go in order, each block with its own last holder
                (exit_function) */
             if (po->pr.instances && !PsycoCompact_OwnBorrowed(po, NULL))
@@ -11662,7 +11687,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 po->pr.resume_pending = 1;
             /* its frame object, if one was asked for, goes now */
             po->pr.inline_left_place = left_place;
-            if (ran_python) {
+            if (ran_python && (!returned || gen)) {
                 if (returned)
                     po->pr.inline_left = 1;
                 else if (!let_inline_frame_go(po, false, false))

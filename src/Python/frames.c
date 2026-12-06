@@ -2657,7 +2657,7 @@ level_end(frame_level_t *lv, long place)
         if (Py_REFCNT(f) > 1) {
             if (!resumed)
                 locals_from_base(f, lv->rec->base, lv->level);
-            if (f->f_back == NULL && lv->level == 0 &&
+            if (f->f_back == NULL &&
                 !(LE_HAS_FINISHED_GENERATOR_UNLINKED &&
                   (le_pyframe_code(f)->co_flags &
                    (CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR)))) {
@@ -2702,6 +2702,20 @@ le_frame_take_ownership(le_frame_rec_t **word, long place)
     for (k = LE_INLINE_DEPTH; k >= 0; k--)
         if (r->level[k].frame != NULL)
             r->left[k] = level_end(&r->level[k], k == 0 ? place : -1);
+    PyErr_Restore(t, v, tb);
+}
+
+DEFINEFN void
+psyco_inline_frame_ends(le_frame_rec_t **word, long level, long place)
+{
+    le_frame_rec_t *r = *word;
+    PyFrameObject *f;
+    PyObject *t, *v, *tb;
+    if (r == NULL || r->level[level].frame == NULL || r->level[level].gen)
+        return;
+    PyErr_Fetch(&t, &v, &tb);
+    f = level_end(&r->level[level], place);
+    Py_XDECREF(f);
     PyErr_Restore(t, v, tb);
 }
 
