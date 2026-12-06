@@ -935,6 +935,9 @@ run_time_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
     BEGIN_CODE
     NEED_CC();
     code = psyco_xmm_store(po, code);
+    /* output arrays outlive the call: not in the frame_obj word's slot */
+    if (total_output_array_size > 0)
+        RESERVE_FRAME_WORD();
     stackbase = po->stack_depth;
     po->stack_depth += total_output_array_size;
     /* every word of the arrays is written before it is read: an output

@@ -2127,12 +2127,12 @@ le_patch_rel32(code_t *end, code_t *target)
 
 /* The frame_obj word's slot, b - 8 (codegen.h:psyco_emit_header), is
    reserved by the first adjustment that leaves a value in a slot below
-   the return address (a spill, a call's saved registers), or by the store
-   that sets the word: psyco_frame_word_fold returns the 8 bytes for the
-   adjustment to add, and counts them, where the frame hasn't reserved it
-   yet, else 0. Below a frame that hasn't, only words that die before the
-   word is set go (a call that can't run Python, its padding), so no value
-   is ever in the word's slot once it is set. */
+   the return address (a spill, a call's saved registers or output
+   arrays), or by the store that sets the word: psyco_frame_word_fold
+   returns the 8 bytes for the adjustment to add, and counts them, where
+   the frame hasn't reserved it yet, else 0. Below a frame that hasn't, only
+   words that die before the word is set go (a call that can't run Python, its
+   padding), so no value is ever in the word's slot once it is set. */
 EXTERNFN int
 psyco_frame_word_fold(PsycoObject *po);
 /* a word that is not set, in checked builds, so that a walk reaching a
