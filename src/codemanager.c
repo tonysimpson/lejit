@@ -1487,7 +1487,6 @@ piece_begin(le_code_extra_t *x, le_piece_t *from)
     if (from != NULL) {
         p->from = from;
         le_edge_add(from, p, 0);
-        le_edge_add(p, from, 0);
         for (i = 0; i < from->nkeys; i++) piece_add_key(p, from->keys[i]);
     }
     return p;
@@ -1541,10 +1540,9 @@ piece_end(le_piece_t *p)
     p->const_chunk = 0;
     if (p->nextents == 0 && p->nbufs == 0 && p->blocks == NULL &&
         p->nreleases == 0 && p->npins == (size_t)p->nkeys &&
-        p->nin == (p->from != NULL) && p->nedges == (p->from != NULL)) {
+        p->nin == (p->from != NULL) && p->nedges == 0) {
         if (p->from != NULL)
             le_edge_drop(p->from, p, 0);
-        piece_drop_edges(p);
         piece_free(p, NULL);
     }
 }
@@ -2943,9 +2941,13 @@ code_collect(bool tick, bool touch)
     PyMem_Free(stack);
     if (touch)
         touch_free_unused();
-    for (p = all_pieces; p != NULL; p = p->all_next)
+    for (p = all_pieces; p != NULL; p = p->all_next) {
         if (!p->marked)
             piece_drop_edges(p);
+        /* nothing keeps the piece it was compiled from */
+        else if (p->from != NULL && !p->from->marked)
+            p->from = NULL;
+    }
     for (p = all_pieces; p != NULL; p = next) {
         next = p->all_next;
         if (!p->marked)

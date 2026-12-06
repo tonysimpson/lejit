@@ -584,9 +584,10 @@ struct le_piece_s {
     /* its direct calls into compiled entries (codemanager.c, "Touch
        stubs") */
     struct le_call_touch_s *calls;
-    int narmed;       /* cases of its promotion sites armed (below) */
-    int nin;          /* edges into it from other pieces */
-    le_piece_t *from; /* the piece whose state it was compiled from */
+    int narmed; /* cases of its promotion sites armed (below) */
+    int nin;    /* edges into it from other pieces */
+    /* the piece whose state it was compiled from, NULL once that is freed */
+    le_piece_t *from;
     /* the promoted values (held in pins) it was compiled for, which only
        short-lived objects are (codemanager.c:looks_short_lived): its own
        and those of the piece it was compiled from */

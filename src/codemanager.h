@@ -117,9 +117,10 @@ le_pieces_end(int count);
     (le_pieces_end(_le_prev_open), le_compiler()->piece = _le_prev_piece)
 
 /* a new piece of 'x''s code, its compile begun. 'from': the piece whose
-   state it is compiled from, or NULL: it relies on that piece (an edge to
-   it) and is compiled for its promoted values too, which it holds. Out
-   of memory with no compile guard, 'from' itself. */
+   state it is compiled from, or NULL: its stub's jump is patched to the
+   new piece (an edge from 'from'), which is compiled for its promoted
+   values too, and holds them. Out of memory with no compile guard,
+   'from' itself. */
 EXTERNFN le_piece_t *
 le_piece_begin(le_code_extra_t *x, le_piece_t *from);
 /* 'to' is reached from 'from''s code (one more of the same edge); an edge
