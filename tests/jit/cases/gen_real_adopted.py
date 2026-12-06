@@ -3,9 +3,10 @@
 # ceval. Its first step makes it LeJIT's (Python/genreal.c:le_gen_adopt):
 # its parameters, a parameter its body keeps in a cell, its free
 # variables, then what CPython shows of it as it runs, pauses and ends. A
-# throw() before its first step, and an async generator, stay CPython's.
-# Each case returns what CPython shows.
-import functools, inspect, sys
+# throw() before its first step stays CPython's. An async generator is made
+# LeJIT's by its first __anext__, asend, athrow or aclose, before any
+# awaitable of CPython's exists. Each case returns what CPython shows.
+import asyncio, functools, inspect, sys
 
 
 def caught(f):
@@ -116,14 +117,32 @@ def coroutines(n):
 def async_generators(n):
     out = []
     for i in range(n):
-        async def ag():
-            yield i
-            yield i + 1
+        async def ag(v):
+            try:
+                x = yield v
+                yield (v, x)
+            finally:
+                out.append('finally')
 
-        a = traced(ag)
+        a = traced(lambda: ag(i))
         out.append(caught(lambda: a.__anext__().send(None)))
+        out.append(caught(lambda: a.asend('sent').send(None)))
         out.append(caught(lambda: a.__anext__().send(None)))
+        a = traced(lambda: ag(i))
+        out.append(caught(lambda: a.asend(None).send(None)))
+        out.append(caught(lambda: a.athrow(KeyError('k')).send(None)))
+        out.append(a.ag_frame)
+        a = traced(lambda: ag(i))
+        out.append(caught(lambda: a.athrow(KeyError('k')).send(None)))
+        a = traced(lambda: ag(i))
+        out.append(caught(lambda: a.aclose().send(None)))
         out.append(caught(lambda: a.__anext__().send(None)))
+        a = traced(lambda: ag(i))
+
+        async def main():
+            return [v async for v in a]
+
+        out.append(asyncio.run(main()))
     return out
 
 

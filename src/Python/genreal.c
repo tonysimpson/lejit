@@ -839,8 +839,10 @@ function_of(PyFrameObject *f, PyGenObject *g)
 }
 #endif
 
-DEFINEFN bool
-le_gen_adopt(PyThreadState *ts, le_frame_t *f)
+/* le_gen_adopt, and, 'async_ok', an async generator's from its methods,
+   before any awaitable of CPython's steps it */
+static bool
+adopt(PyThreadState *ts, le_frame_t *f, bool async_ok)
 {
     PyCodeObject *co = FRAME_CODE(f);
     PyObject *args[LE_FRAME_WORDS_MAX], *old;
@@ -863,15 +865,15 @@ le_gen_adopt(PyThreadState *ts, le_frame_t *f)
     /* its frame object is given out, or has locals made */
     if (Py_REFCNT(f) > 1 || f->f_locals != NULL)
         return false;
-    func = Py_TYPE(gen) == &PyAsyncGen_Type ? NULL : function_of(f, gen);
+    func = function_of(f, gen);
 #if LE_HAS_FRAME_BUILTINS_OF_FUNCTION
     if (func != NULL && func->func_builtins != f->f_builtins)
         Py_CLEAR(func);
 #endif
 #endif
-    /* An async generator's first step comes from CPython's own awaitable,
-       which takes its body's yields wrapped */
-    if (func == NULL || Py_TYPE(gen) == &PyAsyncGen_Type) {
+    /* An async generator's step from the hook comes from CPython's own
+       awaitable, which takes its body's yields wrapped */
+    if (func == NULL || (!async_ok && Py_TYPE(gen) == &PyAsyncGen_Type)) {
         Py_XDECREF(func);
         PyErr_Clear();
         return false;
@@ -916,6 +918,28 @@ le_gen_adopt(PyThreadState *ts, le_frame_t *f)
     marker_set(f, MARK_ADOPTED);
 #endif
     return true;
+}
+
+DEFINEFN bool
+le_gen_adopt(PyThreadState *ts, le_frame_t *f)
+{
+    return adopt(ts, f, false);
+}
+
+/* whether the async generator 'g' is ours, made ours here if CPython made
+   it and it hasn't started: its methods give LeJIT's awaitables then */
+static bool
+agen_ours(PyObject *g)
+{
+    if (le_gen_is_ours(g))
+        return true;
+#if LE_HAS_INTERPRETER_FRAME
+    return ((PyGenObject *)g)->gi_frame_state == FRAME_CREATED &&
+           adopt(PyThreadState_GET(), gen_frame(g), true);
+#else
+    return ((PyGenObject *)g)->gi_frame != NULL &&
+           adopt(PyThreadState_GET(), ((PyGenObject *)g)->gi_frame, true);
+#endif
 }
 
 /*** The eval hook ***/
@@ -1367,7 +1391,7 @@ gen_finalize(PyObject *g)
 static PyObject *
 agen_anext(PyObject *g)
 {
-    if (!le_gen_is_ours(g))
+    if (!agen_ours(g))
         return cpython[LE_GEN_ASYNC].anext(g);
     return le_agen_anext(g);
 }
@@ -1375,7 +1399,7 @@ agen_anext(PyObject *g)
 static PyObject *
 agen_asend(PyObject *g, PyObject *v)
 {
-    if (!le_gen_is_ours(g))
+    if (!agen_ours(g))
         return cpython[LE_GEN_ASYNC].asend(g, v);
     return le_agen_asend(g, v);
 }
@@ -1383,7 +1407,7 @@ agen_asend(PyObject *g, PyObject *v)
 static PyObject *
 agen_athrow_tuple(PyObject *g, PyObject *args)
 {
-    if (!le_gen_is_ours(g))
+    if (!agen_ours(g))
         return cpython[LE_GEN_ASYNC].athrow(g, args);
     return le_agen_athrow(g, args);
 }
@@ -1392,7 +1416,7 @@ static PyObject *
 agen_athrow_fast(PyObject *g, PyObject *const *args, Py_ssize_t nargs)
 {
     PyObject *tuple, *r;
-    if (!le_gen_is_ours(g))
+    if (!agen_ours(g))
         return (
             (_PyCFunctionFast)(void (*)(void))cpython[LE_GEN_ASYNC].athrow)(
             g, args, nargs);
@@ -1411,7 +1435,7 @@ agen_athrow_fast(PyObject *g, PyObject *const *args, Py_ssize_t nargs)
 static PyObject *
 agen_aclose(PyObject *g, PyObject *unused)
 {
-    if (!le_gen_is_ours(g))
+    if (!agen_ours(g))
         return cpython[LE_GEN_ASYNC].aclose(g, unused);
     return le_agen_aclose(g);
 }
