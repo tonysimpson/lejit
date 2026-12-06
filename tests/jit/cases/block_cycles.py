@@ -1,7 +1,9 @@
 # Cycles of compact blocks nothing else holds: found by trial deletion on
-# the blocks' counts, made real, and freed by CPython's collector, with
-# finalisers and weakref callbacks run as for CPython's own cycles and
-# counted in gc.collect()'s result.
+# the blocks' counts and freed directly, counted in gc.collect()'s result
+# and gc.get_stats() as CPython counts its own; or, where something can see
+# their deaths (a finaliser, weak references, gc.callbacks, a debug flag),
+# made real and freed by CPython's collector, with finalisers and weakref
+# callbacks run as for CPython's own cycles.
 import gc
 import weakref
 
@@ -192,6 +194,220 @@ def with_real_garbage(n):
         gc.set_threshold(*was)
 
 
+def collected_stats():
+    return [s['collected'] for s in gc.get_stats()]
+
+
+def stats_counted(n, generation):
+    # what gc.collect() counts, and what gc.get_stats() adds up
+    gc.collect()
+    was = gc.isenabled()
+    gc.disable()
+    try:
+        before = collected_stats()
+        for i in range(n):
+            ring(i + 2)
+        got = gc.collect(generation)
+        after = collected_stats()
+    finally:
+        if was:
+            gc.enable()
+    return got, [a - b for a, b in zip(after, before)]
+
+
+class Holder:
+    pass
+
+
+def shapes(i):
+    # cycles through every kind of block, and blocks holding only raw
+    # values, whose real dicts CPython may leave untracked
+    a = Holder()
+    b = Holder()
+    a.other = b
+    b.other = a
+    b.items = [a, i, (i, i + 1), (a, i)]
+    b.raw = Holder()
+    b.raw.x = i
+    b.raw.y = 1.5
+    b.d = {'a': a, 'n': i}
+    b.flat = {'n': i}
+    b.t = (i, 'x')
+    b.s = {i, i + 1}
+    return i
+
+
+def shapes_counted(n):
+    gc.collect()
+    was = gc.isenabled()
+    gc.disable()
+    try:
+        before = collected_stats()
+        for i in range(n):
+            shapes(i)
+        got = gc.collect()
+        after = collected_stats()
+    finally:
+        if was:
+            gc.enable()
+    return got, [a - b for a, b in zip(after, before)]
+
+
+class Late:
+    def __init__(s, v):
+        s.v = v
+        s.next = None
+
+
+def late_del(s):
+    LOG.append(('late', s.v))
+
+
+def del_added_later(n):
+    # a class given __del__ once its instances are compact: their cycles
+    # run it, in CPython's order
+    gc.collect()
+    del LOG[:]
+    for i in range(n):
+        a = Late(i)
+        a.next = Late(-i)
+        a.next.next = a
+    Late.__del__ = late_del
+    try:
+        got = gc.collect()
+    finally:
+        del Late.__del__
+    gc.collect()
+    return got, LOG[:]
+
+
+def weakref_in_cycle(n):
+    # a weak reference with a callback to a block of a cycle
+    gc.collect()
+    del LOG[:]
+    refs = []
+    for i in range(n):
+        a = N(i, None)
+        a.next = N(-i, a)
+        refs.append(weakref.ref(a.next, lambda w, i=i: LOG.append(('cb', i))))
+        a = None
+    LOG.append('collect')
+    got = gc.collect()
+    return got, LOG[:], [w() for w in refs]
+
+
+def with_callbacks(n):
+    # gc.callbacks see each collection's counts
+    gc.collect()
+    seen = []
+
+    def callback(phase, info):
+        seen.append((phase, info['generation'], info['collected']))
+
+    gc.callbacks.append(callback)
+    try:
+        for i in range(n):
+            ring(i + 2)
+        got = gc.collect()
+    finally:
+        gc.callbacks.remove(callback)
+    return got, seen
+
+
+def saveall(n):
+    # gc.DEBUG_SAVEALL keeps what the collection finds in gc.garbage
+    gc.collect()
+    old = gc.get_debug()
+    gc.set_debug(gc.DEBUG_SAVEALL)
+    try:
+        for i in range(n):
+            ring(i + 2)
+        got = gc.collect()
+        kept = sorted(type(o).__name__ for o in gc.garbage)
+        vs = sorted(o.v for o in gc.garbage if isinstance(o, N))
+    finally:
+        gc.set_debug(old)
+        for o in gc.garbage:
+            if isinstance(o, N):
+                o.next = None
+        del gc.garbage[:]
+    return got, kept, vs
+
+
+ENABLED_SRC = """
+class R:
+    def __del__(self):
+        SEEN.append(gc.isenabled())
+r = R()
+def f():
+    return r
+"""
+
+
+def enabled_ns(seen):
+    ns = {'gc': gc, 'SEEN': seen}
+    exec(ENABLED_SRC, ns)
+    return ns
+
+
+def enabled_in_finaliser(n):
+    # a finaliser run while gc.collect() frees code and makes blocks real
+    # sees the collector enabled, as it is
+    seen = []
+    ns = enabled_ns(seen)
+    f = ns['f']
+    for i in range(n):
+        f()
+    del ns['r']
+    f = ns = None
+    gc.collect()
+    gc.collect()
+    # where compiled code still holds r, its finaliser runs later
+    return [s for s in seen if not s]
+
+
+def enabled_in_thread(n):
+    # another thread reading gc.isenabled() while this one lists objects
+    import sys
+    import threading
+    seen = set()
+    stop = []
+
+    def watch():
+        while not stop:
+            seen.add(gc.isenabled())
+
+    old = sys.getswitchinterval()
+    sys.setswitchinterval(1e-5)
+    t = threading.Thread(target=watch)
+    t.start()
+    try:
+        for i in range(n):
+            keep = [ring(5) for j in range(5)]
+            gc.get_objects()
+            keep = None
+    finally:
+        stop.append(1)
+        t.join()
+        sys.setswitchinterval(old)
+    return sorted(seen)
+
+
+def listed_before_collect(n):
+    # gc.get_objects() lists a dead cycle until a collection frees it
+    gc.collect()
+    was = gc.isenabled()
+    gc.disable()
+    try:
+        for i in range(n):
+            ring(i + 2)
+        listed = sum(1 for o in gc.get_objects() if type(o) is N)
+        got = gc.collect()
+    finally:
+        if was:
+            gc.enable()
+    return listed, got
+
 CASES = [
     ('counted', "[(1,), (5,)]", {}),
     ('rings_counted', "[(1,), (4,)]", {}),
@@ -201,4 +417,18 @@ CASES = [
     ('held_by_frame', "[(4,)]", {}),
     ('closed_while_finding', "[(3, 0), (3, 1)]", {}),
     ('with_real_garbage', "[(5,), (5,)]", {}),
+    ('stats_counted', "[(3, 2), (3, 1), (3, 0)]", {}),
+    ('shapes_counted', "[(1,), (4,)]", {}),
+    ('del_added_later', "[(3,)]",
+     {'objects': 'giving a class __del__ makes more objects with LeJIT, '
+                 'cycles or not'}),
+    ('weakref_in_cycle', "[(3,)]", {}),
+    ('with_callbacks', "[(3,)]", {}),
+    ('saveall', "[(3,)]", {}),
+    ('enabled_in_finaliser', "[(2000,)]",
+     {'objects': 'compiles the code exec makes on each call'}),
+    ('listed_before_collect', "[(3,)]", {}),
+    ('enabled_in_thread', "[(3,)]",
+     {'objects': 'threads allocate as they are scheduled',
+      'leaks': 'compiles as threads switch at a 10 us interval'}),
 ]

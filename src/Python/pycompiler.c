@@ -11572,9 +11572,10 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 po->pr.no_replay = 1;
                 psyco_forget_dead_vars(po, mp, true);
                 code1 = psyco_compile(po, mp, true);
-                po->pr.no_replay = 0;
+                /* po is gone where it compiled */
                 if (code1 != NULL)
                     goto finished;
+                po->pr.no_replay = 0;
                 mp++;
             }
         } /* end of the main loop, exit if pseudo-exception */

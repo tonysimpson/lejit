@@ -355,6 +355,33 @@ function_without_code(PyFrameObject *f)
 }
 #endif
 
+/* the collector's state */
+static struct _gc_runtime_state *
+gc_state(void)
+{
+#if LE_HAS_GC_STATE_IN_INTERP
+    return &PyThreadState_GET()->interp->gc;
+#else
+    return &_PyRuntime.gc;
+#endif
+}
+
+bool
+le_gc_seen(void)
+{
+    struct _gc_runtime_state *gc = gc_state();
+    return gc->debug != 0 ||
+           (gc->callbacks != NULL && PyList_GET_SIZE(gc->callbacks) != 0);
+}
+
+#if !LE_HAS_TSTATE_EVAL_BREAKER && !LE_HAS_EVAL_BREAKER_GC
+int *
+le_gc_collecting(void)
+{
+    return &gc_state()->collecting;
+}
+#endif
+
 #if LE_HAS_EVAL_FRAME_POPS
 /* the object the GC tracked last, or NULL: the youngest generation's
    last, which follows its GC header */
