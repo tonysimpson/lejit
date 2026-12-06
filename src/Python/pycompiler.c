@@ -6510,27 +6510,105 @@ resume_if_tracing(PsycoObject *po, int next_instr, int *unwound)
     return resume_in_ceval(po, next_instr, unwound);
 }
 
+/* A body resumed in the error context 'k' (generators.h) at a yield from's
+   or await's yield, of the inner 'iter' (GS 24): the exception set thrown
+   into the inner as le_gen_throw_inner does it. What the inner yields is
+   pushed, for the same yield to yield again (2 returned); what it returns
+   is the yield from's value, pushed where the body has no handler that
+   takes it from StopIteration, the loop's end next at 'end_at' (1); an
+   exception is raised where the body resumes, a word pushed for the
+   value (0). The iterator is popped where the value replaces it
+   ('pops_iter'). -1 on an error. */
+static int
+yield_from_thrown(PsycoObject *po, int k, vinfo_t *iter, int end_at,
+                  bool pops_iter, int *jump)
+{
+    vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
+    vinfo_array_t *array = array_new(1);
+    vinfo_t *x = psyco_generic_call(po, le_gen_throw_inner, CfReturnTypeInt,
+                                    "vlA", iter, (long)k, array);
+    condition_code_t cc;
+    vinfo_t *v;
+    if (x == NULL) {
+        array_release(array);
+        return -1;
+    }
+    v = array->items[0];
+    array_release(array);
+    cc = integer_cmp_i(po, x, 0, Py_GT);
+    if (cc != CC_ERROR && runtime_condition_f(po, cc)) {
+        vinfo_decref(x, po);
+        PUSH(v);
+        return 2;
+    }
+#if !LE_HAS_OPCODE_CLEANUP_THROW
+    cc = cc == CC_ERROR ? cc : integer_cmp_i(po, x, 0, Py_EQ);
+    if (cc != CC_ERROR && runtime_condition_f(po, cc)) {
+        vinfo_decref(x, po);
+        if (pops_iter)
+            POP_DECREF();
+        PUSH(v);
+        *jump = end_at;
+        return 1;
+    }
+#else
+    (void)end_at;
+    (void)pops_iter;
+#endif
+    vinfo_decref(x, po);
+    /* raised: the word holds NULL, nothing owned */
+    v->source = remove_rtref(v->source);
+    vinfo_decref(v, po);
+    if (cc == CC_ERROR)
+        return -1;
+    po->pr.thrown = 1;
+    PUSH(psyco_vi_None());
+    return 0;
+}
+
 /* A yield from a generator's body on its tiny stack (generators.h): the
    value on top returned to the resumer, the resumer owning it, and, when
    a resume calls the code after it, what was sent in its place, or the
-   exception thrown in, raised at the next instruction; -1 on an error */
+   exception thrown in, raised at the next instruction, the YIELD_VALUE
+   being before 'next_instr'. A yield from's or await's yield thrown into
+   throws into its inner (yield_from_thrown), yielding again what that
+   yields; 1 with the instruction to go on at in '*jump' where the inner
+   returned. -1 on an error, else 0. */
 static int
-yield_body(PsycoObject *po)
+yield_body(PsycoObject *po, int next_instr, int *jump)
 {
     vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
     vinfo_t *sent;
-    int r = psyco_gen_yield(po, TOP(), &sent);
-    if (r < 0)
-        return -1;
-    POP_DECREF();
-    if (r == 2) {
-        /* raised where it resumes, as ceval's throw raises it: a word
-           there for the value, which the unwinding drops */
-        po->pr.thrown = 1;
-        sent = psyco_vi_None();
-    }
-    PUSH(sent);
-    return 0;
+    int r;
+    do {
+        r = psyco_gen_yield(po, TOP(), &sent);
+        if (r < 0)
+            return -1;
+        POP_DECREF();
+        if (r >= 2) {
+#if LE_HAS_OPCODE_SEND
+            le_code_t c = le_code(po->pr.co);
+            le_instr_t in = le_instr(c, next_instr);
+            if (in.op == RESUME && (in.arg & 3) >= 2) {
+                /* the RESUME's jump back goes to the loop's SEND */
+                int send_at = le_instr(c, in.next).target;
+                r = yield_from_thrown(
+                    po, r == 3 ? LE_GEN_THROW_IN : LE_RETURN_ERROR,
+                    NTOP(LE_HAS_GET_ITER_INDEX ? 2 : 1),
+                    le_instr(c, send_at).target, true, jump);
+                if (r == 2)
+                    continue;
+                return r;
+            }
+#endif
+            /* raised where it resumes, as ceval's throw raises it: a word
+               there for the value, which the unwinding drops */
+            po->pr.thrown = 1;
+            sent = psyco_vi_None();
+        }
+        PUSH(sent);
+        return 0;
+    } while (1);
 }
 
 DEFINEFN
@@ -9177,6 +9255,37 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
             goto fine;
 
         pause_at_yield_from:
+            if (psyco_generator_mode(po) == GENEXPR_BODY) {
+                /* the value on top yielded; the value sent comes back to
+                   the YIELD_FROM, as ceval runs it again; thrown into, the
+                   inner is (yield_from_thrown) */
+                int at = next_instr - LE_UNIT, jump, r, thrown;
+                vinfo_t *sent;
+                do {
+                    r = psyco_gen_yield(po, TOP(), &sent);
+                    if (r < 0)
+                        break;
+                    POP_DECREF();
+                    if (r == 1) {
+                        /* sent: the YIELD_FROM again */
+                        PUSH(sent);
+                        jump = at;
+                        break;
+                    }
+                    thrown = yield_from_thrown(
+                        po, r == 3 ? LE_GEN_THROW_IN : LE_RETURN_ERROR, TOP(),
+                        next_instr, true, &jump);
+                    r = thrown < 0 ? -1 : thrown == 1 ? 1 : 0;
+                } while (thrown == 2);
+                if (r < 0)
+                    break;
+                if (r > 0) {
+                    JUMPTO(jump);
+                    mp = psyco_next_merge_point(po->pr.merge_points,
+                                                next_instr);
+                }
+                goto fine;
+            }
             if (psyco_generator_mode(po) == GENEXPR_DIRECT) {
                 yield_direct(po, next_instr - 2 * LE_UNIT);
                 break;
@@ -10189,8 +10298,14 @@ compile_functions_and_returns(PsycoObject *po, int opcode, int oparg,
             }
             v = TOP();
             if (mode == GENEXPR_BODY) {
-                if (yield_body(po) < 0)
+                int jump, r = yield_body(po, next_instr, &jump);
+                if (r < 0)
                     break;
+                if (r > 0) {
+                    JUMPTO(jump);
+                    *mp_io = psyco_next_merge_point(po->pr.merge_points,
+                                                    next_instr);
+                }
                 goto fine;
             }
             if (mode == GENEXPR_RESUMABLE) {

@@ -10,6 +10,9 @@
 #include "Python/frames.h"
 #include <pthread.h>
 
+PyAPI_FUNC(int) _PyGen_SetStopIterationValue(PyObject *);
+PyAPI_FUNC(int) _PyGen_FetchStopIterationValue(PyObject **);
+
 DEFINEFN le_gen_kind_t
 le_gen_kind_of(PyCodeObject *co)
 {
@@ -719,4 +722,116 @@ le_gen_new_real(PyObject *func, PyObject *params)
     g = le_compact_real(c);
     le_compact_drop(c);
     return g;
+}
+
+/*** A yield from's or await's loop thrown into (GS 24) ***/
+
+/* the inner closed as CPython's gen_close_iter closes it: -1 with the
+   error its close() raised */
+static int
+inner_close(PyObject *inner)
+{
+    le_gen_words_t *w;
+    PyObject *meth, *r;
+    if ((PyGen_CheckExact(inner) || PyCoro_CheckExact(inner)) &&
+        (w = le_gen_words_of(inner)) != NULL)
+        r = le_gen_close(inner, w);
+    else {
+        meth = PyObject_GetAttrString(inner, "close");
+        if (meth == NULL) {
+            if (!PyErr_ExceptionMatches(PyExc_AttributeError))
+                PyErr_WriteUnraisable(inner);
+            PyErr_Clear();
+            return 0;
+        }
+        r = PyObject_CallFunctionObjArgs(meth, NULL);
+        Py_DECREF(meth);
+    }
+    if (r == NULL)
+        return -1;
+    Py_DECREF(r);
+    return 0;
+}
+
+DEFINEFN int
+le_gen_throw_inner(PyObject *inner, long k, PyObject *out[])
+{
+    PyObject *typ, *val, *tb, *meth, *r;
+    le_gen_words_t *w;
+    out[0] = NULL;
+    PyErr_Fetch(&typ, &val, &tb);
+    PyErr_NormalizeException(&typ, &val, &tb);
+    if (tb != NULL)
+        PyException_SetTraceback(val, tb);
+    if (k == LE_RETURN_ERROR &&
+        PyErr_GivenExceptionMatches(typ, PyExc_GeneratorExit)) {
+        /* closed, its error, if any, raised in place of GeneratorExit */
+        if (inner_close(inner) < 0) {
+            Py_DECREF(typ);
+            Py_XDECREF(val);
+            Py_XDECREF(tb);
+            return -1;
+        }
+        PyErr_Restore(typ, val, tb);
+        return -1;
+    }
+    if ((PyGen_CheckExact(inner) || PyCoro_CheckExact(inner)) &&
+        (w = le_gen_words_of(inner)) != NULL) {
+        le_send_t s = le_gen_throw(inner, w, k == LE_RETURN_ERROR, typ, val,
+                                   tb, &r);
+        Py_DECREF(typ);
+        Py_XDECREF(val);
+        Py_XDECREF(tb);
+        if (s == LE_SEND_NEXT) {
+            out[0] = r;
+            return 1;
+        }
+        if (s == LE_SEND_RETURN)
+            goto returned;
+        goto raised;
+    }
+    meth = PyObject_GetAttrString(inner, "throw");
+    if (meth == NULL) {
+        /* none: raised in the body itself */
+        if (!PyErr_ExceptionMatches(PyExc_AttributeError)) {
+            Py_DECREF(typ);
+            Py_XDECREF(val);
+            Py_XDECREF(tb);
+            return -1;
+        }
+        PyErr_Clear();
+        PyErr_Restore(typ, val, tb);
+        return -1;
+    }
+#if LE_HAS_GEN_THROW_ARGS_DEPRECATED
+    r = PyObject_CallFunctionObjArgs(meth, val, NULL);
+#else
+    r = PyObject_CallFunctionObjArgs(meth, typ, val, tb, NULL);
+#endif
+    Py_DECREF(meth);
+    Py_DECREF(typ);
+    Py_XDECREF(val);
+    Py_XDECREF(tb);
+    if (r != NULL) {
+        out[0] = r;
+        return 1;
+    }
+raised:
+    if (!PyErr_ExceptionMatches(PyExc_StopIteration))
+        return -1;
+    if (_PyGen_FetchStopIterationValue(&r) < 0)
+        return -1;
+returned:
+#if LE_HAS_OPCODE_CLEANUP_THROW
+    /* the body's handler around the yield takes the value from it */
+    if (r == Py_None)
+        PyErr_SetNone(PyExc_StopIteration);
+    else
+        _PyGen_SetStopIterationValue(r);
+    Py_DECREF(r);
+    return -1;
+#else
+    out[0] = r;
+    return 0;
+#endif
 }

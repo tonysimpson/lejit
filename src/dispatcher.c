@@ -2261,7 +2261,7 @@ site_version(le_return_site_t *site, int i, long k)
                       le_return_site_jump(site, i), le_return_site_stub(site),
                       piece);
     le_return_site_point(site, i, r);
-    if (!again && k != LE_RETURN_ERROR)
+    if (!again && k != LE_RETURN_ERROR && k != LE_GEN_THROW_IN)
         site->versions++;
     return r;
 }
@@ -2292,11 +2292,14 @@ site_enter(le_return_site_t *site, long k, long *saved)
     code_t *r;
     PyObject *o;
     long parts[LE_RETURN_PARTS];
-    psyco_assert(k >= 1 && (k == LE_RETURN_ERROR || k < t->count));
+    psyco_assert(k >= 1 && (k == LE_RETURN_ERROR || k == LE_GEN_THROW_IN ||
+                            k < t->count));
     if (i >= 0 && (r = le_touch_enter(site->piece, &site->context[i])) != NULL)
         return r;
-    /* the exception path, never merged */
-    if (k == LE_RETURN_ERROR || i >= 0 || site->versions < LE_RETURN_VERSIONS)
+    /* the exception paths, never merged: a resume's throw-in is only ever
+       a yield's (generators.h) */
+    if (k == LE_RETURN_ERROR || k == LE_GEN_THROW_IN || i >= 0 ||
+        site->versions < LE_RETURN_VERSIONS)
         return site_version(site, i, k);
     /* the general context: the version compiled for an object, which is
        context 0's if that is the object */

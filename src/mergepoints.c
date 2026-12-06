@@ -750,12 +750,11 @@ _find_merge_points(PyCodeObject *co, const le_instr_t *decoded, int ndecoded,
            ceval asks it: decoding must not change the answer */
         extra_assert(!BREAKER_SKIPS(in.raw) == !BREAKER_SKIPS(opcode));
 #if LE_HAS_OPCODE_YIELD_FROM
-        /* a plain generator's body paused on its segment in a yield from
-           comes back to it with the value sent, as ceval runs it again
-           (pycompiler.c:YIELD_FROM) */
+        /* a body paused in a yield from comes back to it with the value
+           sent, as ceval runs it again (pycompiler.c:YIELD_FROM) */
         if (opcode == YIELD_FROM &&
             (co->co_flags & (CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR |
-                             CO_ITERABLE_COROUTINE)) == CO_GENERATOR)
+                             CO_ITERABLE_COROUTINE)))
             MP_HERE();
 #endif
         switch (opcode) {

@@ -1476,6 +1476,8 @@ psyco_gen_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent)
     END_CODE
     if (context == LE_RETURN_ERROR)
         return 2;
+    if (context == LE_GEN_THROW_IN)
+        return 3;
     *sent = run_time_result(po, CfReturnTypePtr);
     return 1;
 }

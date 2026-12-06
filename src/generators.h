@@ -197,6 +197,15 @@ le_gen_throw_c(le_gen_words_t *w, PyObject **out);
 #define LE_GEN_THROW_IN (LE_RETURN_ERROR + 1)
 EXTERNFN le_send_t
 le_gen_throw_in_c(le_gen_words_t *w, PyObject **out);
+/* The exception set thrown into 'inner' by a body resumed in context 'k'
+   (LE_RETURN_ERROR or LE_GEN_THROW_IN) while paused in a yield from or
+   await of it (GS 24): GeneratorExit in LE_RETURN_ERROR closes the inner,
+   anything else is thrown into it. 1 with what it yielded in out[0], the
+   body's to yield again; 0 with what it returned, the yield from's value
+   (where the body has no handler that takes it from StopIteration); -1
+   with the exception the body raises where it resumes. */
+EXTERNFN int
+le_gen_throw_inner(PyObject *inner, long k, PyObject *out[]);
 
 /* The stubs' C halves (generators.c), called on the resumer's stack with
    the words, the value sent (a new reference, none in the error context)

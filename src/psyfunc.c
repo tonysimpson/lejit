@@ -4187,6 +4187,7 @@ gen_resume_step(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg,
 {
     PyCodeObject *co;
     PyTypeObject *tp;
+    le_code_extra_t *x;
     vinfo_t *vts, *vwords, *vsent, *v;
     Source sources[2];
     le_gen_kind_t kind;
@@ -4221,6 +4222,13 @@ gen_resume_step(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg,
     kind = le_gen_kind_of(co);
     if (kind == LE_GEN_ASYNC || !is_runtime(vgen->source))
         return 0;
+    /* its return contexts are kept with its merge points */
+    x = le_code_extra(co);
+    if (x == NULL || (x->merge_points == NULL &&
+                      psyco_analyse_code(co, x) == NULL)) {
+        PyErr_Clear();
+        return 0;
+    }
     /* a call's one test: the threshold, which a changed setting trips */
     vts = le_tstate_load(po);
     if (vts == NULL)
