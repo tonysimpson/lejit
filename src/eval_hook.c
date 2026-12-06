@@ -292,7 +292,7 @@ le_gen_body_compile(PyCodeObject *co, le_code_extra_t *x, PyObject *globals,
         le_current_piece->entry = 1;
         po = PsycoObject_FromBody(co, globals, builtins, mergepoints,
                                   DEFAULT_RECURSION, &x->body_stack);
-        po->pr.thrown = thrown;
+        po->pr.thrown = thrown ? LE_THROWN_UNSTARTED : 0;
         codebuf =
             psyco_compile_code(po, thrown ? NULL : PsycoObject_Ready(po));
         LE_PIECE_LEAVE();

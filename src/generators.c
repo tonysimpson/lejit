@@ -777,8 +777,8 @@ le_gen_throw_inner(PyObject *inner, long k, PyObject *out[])
     }
     if ((PyGen_CheckExact(inner) || PyCoro_CheckExact(inner)) &&
         (w = le_gen_words_of(inner)) != NULL) {
-        le_send_t s = le_gen_throw(inner, w, k == LE_RETURN_ERROR, typ, val,
-                                   tb, &r);
+        le_send_t s =
+            le_gen_throw(inner, w, k == LE_RETURN_ERROR, typ, val, tb, &r);
         Py_DECREF(typ);
         Py_XDECREF(val);
         Py_XDECREF(tb);

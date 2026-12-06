@@ -2078,11 +2078,51 @@ reraise_place(PsycoObject *po, int pos)
 static bool
 level_catches(PsycoObject *po, int handler_at);
 
+static void
+traceback_at(PsycoObject *po, int lasti);
+
+#if LE_HAS_INTERPRETER_FRAME
+/* the newest traceback entry's place, in bytes */
+static void
+cimpl_tb_lasti_set(long lasti)
+{
+    PyObject *tb = le_exc_traceback(PyThreadState_GET());
+    if (tb != NULL && PyTraceBack_Check(tb))
+        ((PyTracebackObject *)tb)->tb_lasti = (int)lasti;
+}
+#endif
+
 /* record a traceback entry for the current virtual Python exception */
 PSY_INLINE void
 PsycoTraceBack_Here(PsycoObject *po, int pos)
 {
-    int lasti = le_place(le_code(po->pr.co), pos);
+    traceback_at(po, le_place(le_code(po->pr.co), pos));
+}
+
+/* The place of CPython's frame of a generator not started yet, which an
+   exception thrown into it is raised at: where RETURN_GENERATOR left it
+   (the instruction after it, where the frame's place is the next
+   instruction's), or before the first */
+static int
+unstarted_lasti(PyCodeObject *co)
+{
+#if LE_HAS_OPCODE_RETURN_GENERATOR
+    le_code_t c = le_code(co);
+    int pos;
+    for (pos = 0; pos < c.size; pos = le_instr(c, pos).next)
+        if (le_op(c, pos) == RETURN_GENERATOR)
+            return LE_HAS_FRAME_INSTR_PTR ? le_instr(c, pos).next : pos;
+#else
+    (void)co;
+#endif
+    return -1;
+}
+
+/* record a traceback entry for the current virtual Python exception, at
+   'lasti' */
+static void
+traceback_at(PsycoObject *po, int lasti)
+{
     int lineno = PyCode_Addr2Line(po->pr.co, lasti);
     /* the frame_obj word, given when this frame catches the exception, so
        that the entry's frame is the frame's own (cimpl_new_frame) */
@@ -11548,8 +11588,8 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 /* thrown into at its place: raised there, as ceval's
                    resume with throwflag raises it, with this place's
                    traceback entry and handler */
+                thrown_in = po->pr.thrown;
                 po->pr.thrown = 0;
-                thrown_in = 1;
                 PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)),
                                    NULL);
 #if LE_HAS_FRAME_INSTR_PTR
@@ -11809,7 +11849,17 @@ psyco_pycompiler_mainloop(PsycoObject *po)
         /* At this point, we got a real pseudo-exception. */
 
         /* a body's frame is its own, whose entry is made as any other */
-        if (thrown_in && psyco_generator_mode(po) != GENEXPR_BODY)
+        if (thrown_in == LE_THROWN_UNSTARTED) {
+            int lasti = unstarted_lasti(po->pr.co);
+            traceback_at(po, lasti);
+#if LE_HAS_INTERPRETER_FRAME
+            /* before the first traceable instruction, where a frame's
+               place is never set (le_frame_set_lasti) */
+            psyco_generic_call(po, cimpl_tb_lasti_set,
+                               CfNoReturnValue | CfNoPython, "l", (long)lasti);
+#endif
+        }
+        else if (thrown_in && psyco_generator_mode(po) != GENEXPR_BODY)
             thrown_traceback(po, po->pr.next_instr);
         else if (PycException_IsPython(po) &&
                  (thrown_in || (!reraised && !unwound))) {

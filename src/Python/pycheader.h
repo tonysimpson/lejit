@@ -173,6 +173,9 @@ typedef struct {
    for its end; more are taken at their call */
 #define LE_SHARED_PENDING 8
 
+/* pr.thrown at a body's start (pycompiler.c:unstarted_lasti) */
+#define LE_THROWN_UNSTARTED 2
+
 typedef struct {
     PyCodeObject *co; /* code object we are compiling */
     int next_instr;   /* next instruction to compile, maybe |NEXT_INSTR_POP */
@@ -228,7 +231,10 @@ typedef struct {
     char thrown;            /* a generator's entry for a throw() at its
                                place: the exception set as it is entered
                                is raised there, before any instruction
-                               (eval_hook.c:face_step) */
+                               (eval_hook.c:face_step);
+                               LE_THROWN_UNSTARTED at its body's start,
+                               where its traceback entry is CPython's
+                               unstarted frame's */
     char ex_call;           /* the call being compiled is an f(*a, **kw)
                                call of a Python function, whose frame is
                                counted without the recursion limit's test

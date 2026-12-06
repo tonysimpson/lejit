@@ -4143,9 +4143,9 @@ gen_resumed(PsycoObject *po, vinfo_t *vwords, vinfo_t *vres, int context,
         vres->source = add_rtref(vres->source);
     vcall = psyco_get_field_offset(po, vwords, FMUT(DEF_ARRAY(long, 0)),
                                    offsetof(le_gen_words_t, call));
-    v = vcall == NULL ? NULL
-                      : integer_add_i(po, vcall, -(long)le_gen_finished_stubs,
-                                      false);
+    v = vcall == NULL
+            ? NULL
+            : integer_add_i(po, vcall, -(long)le_gen_finished_stubs, false);
     vinfo_xdecref(vcall, po);
     cc = v == NULL ? CC_ERROR
                    : integer_cmp_i(po, v, LE_GEN_KINDS * LE_GEN_STUB_SIZE,
@@ -4224,8 +4224,8 @@ gen_resume_step(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg,
         return 0;
     /* its return contexts are kept with its merge points */
     x = le_code_extra(co);
-    if (x == NULL || (x->merge_points == NULL &&
-                      psyco_analyse_code(co, x) == NULL)) {
+    if (x == NULL ||
+        (x->merge_points == NULL && psyco_analyse_code(co, x) == NULL)) {
         PyErr_Clear();
         return 0;
     }

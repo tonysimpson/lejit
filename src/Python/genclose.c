@@ -113,12 +113,15 @@ paused_end(PyObject *g, le_gen_words_t *w, le_gen_kind_t kind)
     le_gen_stack_free(stack);
     if (g != NULL)
         le_gen_publish(g);
+    /* in the order CPython's frame clear lets go of them */
     for (k = 0; k < refs.n; k++) {
-        uintptr_t word = (uintptr_t)refs.items[k];
+        uintptr_t word =
+            (uintptr_t)refs
+                .items[LE_HAS_FRAME_CLEARED_LAST_FIRST ? refs.n - 1 - k : k];
         if (word & LE_COMPACT_TAG)
             Le_DECREF(word); /* a block the frame held */
         else
-            Py_DECREF(refs.items[k]);
+            Py_DECREF((PyObject *)word);
     }
     if (refs.items != refs.inline_items)
         PyMem_Free(refs.items);
