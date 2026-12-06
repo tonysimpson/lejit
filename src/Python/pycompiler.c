@@ -11148,8 +11148,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
     /* every machine frame has its frame_obj word, NULL at entry, however
        many frames are inlined in it later: code is compiled lazily, so
        its entry can't know whether a frame object will be asked for */
-    if (!po->pr.inline_depth && LOC_CONTINUATION->array == NullArray)
-        psyco_emit_header(po, 1);
+    psyco_frame_header(po);
 
     int at_jump_target = 0;
     if (po->pr.next_instr < -1) {

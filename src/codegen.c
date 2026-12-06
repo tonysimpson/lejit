@@ -39,6 +39,8 @@ psyco_emit_header(PsycoObject *po, int nframelocal)
     int j = nframelocal;
     vinfo_array_t *array;
     extra_assert(LOC_CONTINUATION->array->count == 0);
+    /* nothing pushed yet: the first word is just below the return address */
+    extra_assert(po->stack_depth == getstack(LOC_CONTINUATION->source));
 
     BEGIN_CODE
     INITIALIZE_FRAME_LOCALS(nframelocal);
@@ -49,6 +51,13 @@ psyco_emit_header(PsycoObject *po, int nframelocal)
     while (j--)
         array->items[j] = vinfo_new(RunTime_NewStack(
             po->stack_depth - sizeof(long) * j, false, false));
+}
+
+DEFINEFN void
+psyco_frame_header(PsycoObject *po)
+{
+    if (!po->pr.inline_depth && LOC_CONTINUATION->array == NullArray)
+        psyco_emit_header(po, 1);
 }
 
 DEFINEFN vinfo_t *
