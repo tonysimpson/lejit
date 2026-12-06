@@ -1313,6 +1313,22 @@ view_end(void)
 }
 #endif
 
+/* slot i of code 'co' is for a cell or free variable only, which holds a
+   cell once the frame has started (a local that is also a cell holds its
+   value before MAKE_CELL); 'may': or for a local that is also a cell */
+static bool
+slot_is_cell(PyCodeObject *co, int i, bool may)
+{
+#if LE_HAS_CODE_LOCALSPLUS
+    int kind = _PyLocals_GetKind(co->co_localspluskinds, i);
+    return (kind & (CO_FAST_CELL | CO_FAST_FREE)) != 0 &&
+           (may || !(kind & CO_FAST_LOCAL));
+#else
+    (void)may;
+    return i >= le_code_nlocals(co);
+#endif
+}
+
 /* The locals of level 'level' of record 'r' of the machine frame whose
    frame base is 'base', for code 'co', as new references in
    values[n_locals_plus(co)], NULL where unknown (unbound, dead, or a
@@ -1332,7 +1348,7 @@ record_locals(le_call_record_t *r, int level, char *base, PyCodeObject *co,
     n -= INDEX_LOC_LOCALS_PLUS;
     for (i = 0; i < nv; i++) {
         values[i] = i < n ? le_record_value(r, vl[i], base) : NULL;
-        if (values[i] != NULL && i >= le_code_nlocals(co) &&
+        if (values[i] != NULL && slot_is_cell(co, i, false) &&
             !PyCell_Check(values[i]))
             Py_CLEAR(values[i]);
     }
@@ -2061,7 +2077,7 @@ level_values(frame_level_t *lv, PyObject **values, bool reading)
             continue;
         }
         values[i] = le_record_value(r, vi, base);
-        if (values[i] != NULL && i >= le_code_nlocals(co) &&
+        if (values[i] != NULL && slot_is_cell(co, i, false) &&
             !PyCell_Check(values[i]))
             Py_CLEAR(values[i]);
         if (values[i] != NULL && reading && read_builds(vi))
@@ -2195,14 +2211,19 @@ shadow_begin(PyFrameObject *f, shadow_t *sh)
     le_frame_set_stack_depth((PyFrameObject *)sh->mem, 0);
 #endif
     for (i = 0; i < n; i++) {
-        sh->cells[i] = values[i] != NULL && i >= le_code_nlocals(co)
+        sh->cells[i] = values[i] != NULL && slot_is_cell(co, i, true) &&
+                               PyCell_Check(values[i])
                            ? PyCell_GET(values[i])
-                           : NULL;
+                           : NOT_WRITTEN;
         /* the shadow takes the references */
         le_frame_word_put(shadow_frame(sh), i, values[i]);
     }
-    if ((lasti = kept_lasti(sh->lv)) >= 0)
+    /* the frame's own too, for what reads its line after the call (a
+       repr of the frame kept in a dict of its locals) */
+    if ((lasti = kept_lasti(sh->lv)) >= 0) {
         le_frame_set_lasti(shadow_frame(sh), le_lasti_of(lasti));
+        le_frame_set_lasti(le_frame_of(f), le_lasti_of(lasti));
+    }
     sh->n = n;
     sh->f = f;
     shadows[nshadowed] = sh->mem;
@@ -2249,7 +2270,7 @@ shadow_end(shadow_t *sh)
             Py_XINCREF(now);
             level_write(sh->lv, i, now);
         }
-        else if (now != NULL && i >= le_code_nlocals(le_pyframe_code(sh->f)) &&
+        else if (sh->cells[i] != NOT_WRITTEN && now != NULL &&
                  PyCell_GET(now) != sh->cells[i]) {
             Py_INCREF(now);
             level_write(sh->lv, i, now);
@@ -4232,35 +4253,36 @@ frame_get_lasti(PyFrameObject *frame, void *closure)
 static PyGetSetDef lasti_getset = {NULL, (getter)frame_get_lasti};
 
 /* frame.f_locals, replaced too: CPython's reads f_localsplus, which
-   view_sync brings up to date, or, where it reads the interpreter frame
-   itself, not through PyFrame_FastToLocals, a running compiled frame's
-   shadow (shadow_begin) */
+   view_sync brings up to date, or, from 3.11, where it reads the
+   interpreter frame itself (not through PyFrame_FastToLocals; from 3.13,
+   whether a comprehension's hidden locals are set), a running compiled
+   frame's shadow (shadow_begin) */
 static PyGetSetDef *locals_cpython;
 
 static PyObject *
 frame_get_locals(PyFrameObject *frame, void *closure)
 {
     PyObject *locals;
-#if LE_HAS_INTERPRETER_FRAME && !defined(PyFrameLocalsProxy_Check)
+#if LE_HAS_INTERPRETER_FRAME
     shadow_t sh;
     sh.f = NULL;
-    view_sync(frame, VIEW_LOCALS);
-    if (compiled_here())
-        shadow_begin(frame, &sh);
-    locals = locals_cpython->get((PyObject *)frame, locals_cpython->closure);
-    shadow_end(&sh);
-    return locals;
-#else
+#endif
 #ifdef PyFrameLocalsProxy_Check
     view_begin();
 #endif
     view_sync(frame, VIEW_LOCALS);
+#if LE_HAS_INTERPRETER_FRAME
+    if (compiled_here())
+        shadow_begin(frame, &sh);
+#endif
     locals = locals_cpython->get((PyObject *)frame, locals_cpython->closure);
+#if LE_HAS_INTERPRETER_FRAME
+    shadow_end(&sh);
+#endif
 #ifdef PyFrameLocalsProxy_Check
     view_end();
 #endif
     return locals;
-#endif
 }
 
 static PyGetSetDef locals_getset = {NULL, (getter)frame_get_locals};
