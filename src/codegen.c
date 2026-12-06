@@ -1152,6 +1152,8 @@ record_build(PsycoObject *po, struct locals_map_s *locals,
     r->inlined = inlined;
     r->count = count;
     r->callee = false;
+    r->slots = slots;
+    r->coro = inlined != NULL && inlined->coro_func != NULL;
     if (count == 0)
         return r;
     /* newest first: level d at 'lasti', each out from it where it calls
@@ -1179,6 +1181,7 @@ record_build(PsycoObject *po, struct locals_map_s *locals,
     /* the stack pointer is f.depth's (record_freeze), and the frame base
        is above it */
     r->below = RECORD_SKEW + (int)FRAME_BASE_OFFSET();
+    r->return_sp = (int)psyco_ret_below(po);
     return r;
 }
 

@@ -361,6 +361,13 @@ struct le_call_record_s {
     int below;
     /* a compiled call's: its callee's function follows the values */
     bool callee;
+    bool slots; /* it has return slots */
+    /* a compiled call's callee is a coroutine's body started by its
+       await (frames.c:psyco_coros_realise) */
+    bool coro;
+    /* the stack pointer the machine frame's return leaves, less its frame
+       base: its arguments popped */
+    int return_sp;
     Source *frozen;
     le_record_frame_t frame[1];
 };
