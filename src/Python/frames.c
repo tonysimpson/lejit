@@ -2046,6 +2046,17 @@ shadow_frame(shadow_t *sh)
     return (le_frame_t *)sh->mem;
 }
 
+#if LE_HAS_INTERPRETER_FRAME
+#define shadow_alloc PyMem_Malloc
+#define shadow_free PyMem_Free
+#else
+/* A shadow is a frame object to CPython, so a GC object: a collection
+   that runs while a tracked container holds it (le_get_referents' tuple)
+   reads and writes its PyGC_Head, which says it is untracked. */
+#define shadow_alloc le_untracked_gc_alloc
+#define shadow_free le_untracked_gc_free
+#endif
+
 /* 'f' is shadowed now, or is a shadow: from 3.11 its frame is the
    shadow, which LeJIT's lookups by frame don't know, and which holds what
    the reader sees */
@@ -2113,7 +2124,7 @@ shadow_begin(PyFrameObject *f, shadow_t *sh)
 #else
     head = offsetof(PyFrameObject, f_localsplus);
 #endif
-    sh->mem = PyMem_Malloc(head + (3 * n + 1) * sizeof(PyObject *));
+    sh->mem = shadow_alloc(head + (3 * n + 1) * sizeof(PyObject *));
     if (sh->mem == NULL)
         return f;
     sh->put = (PyObject **)(sh->mem + head + n * sizeof(PyObject *));
@@ -2122,7 +2133,7 @@ shadow_begin(PyFrameObject *f, shadow_t *sh)
     PyErr_Fetch(&t, &v, &tb);
     if (!level_values(sh->lv, values, true)) {
         PyErr_Restore(t, v, tb);
-        PyMem_Free(sh->mem);
+        shadow_free(sh->mem);
         return f;
     }
     PyErr_Restore(t, v, tb);
@@ -2206,7 +2217,7 @@ shadow_end(shadow_t *sh)
     }
     for (i = 0; i < sh->n; i++) Py_XDECREF(le_frame_word_take(frame, i));
     PyErr_Restore(t, v, tb);
-    PyMem_Free(sh->mem);
+    shadow_free(sh->mem);
 }
 
 /* Every return address of every thread's compiled frames, by the frame

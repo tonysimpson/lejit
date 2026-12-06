@@ -1715,6 +1715,25 @@ le_gc_alloc_size(PyTypeObject *tp, Py_ssize_t nitems, size_t *presize)
     return *presize + _PyObject_VAR_SIZE(tp, nitems);
 }
 
+void *
+le_untracked_gc_alloc(size_t size)
+{
+    PyGC_Head *gc = PyMem_Malloc(sizeof(PyGC_Head) + size);
+    if (gc == NULL)
+        return NULL;
+    memset(gc, 0, sizeof(PyGC_Head));
+#ifdef _PyGC_REFS_UNTRACKED
+    _PyGCHead_SET_REFS(gc, _PyGC_REFS_UNTRACKED);
+#endif
+    return gc + 1;
+}
+
+void
+le_untracked_gc_free(void *op)
+{
+    PyMem_Free((PyGC_Head *)op - 1);
+}
+
 /* what tp_alloc(tp, 0) asks PyObject_Malloc for, as PyType_GenericAlloc
    works it out for a GC type with no items, and in *presize how far into
    that memory the object starts */
