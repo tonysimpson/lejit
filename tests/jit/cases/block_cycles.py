@@ -411,5 +411,6 @@ CASES = [
     ('saveall', "[(3,)]", {}),
     ('enabled_in_finaliser', "[(2000,)]", {}),
     ('enabled_in_thread', "[(20,)]",
-     {'objects': 'threads allocate as they are scheduled'}),
+     {'objects': 'threads allocate as they are scheduled',
+      'leaks': 'compiles as threads switch at a 1 us interval'}),
 ]

@@ -474,32 +474,6 @@ block_death_seen(le_compact_t *c)
            l->tp->tp_del != NULL;
 }
 
-/* Whether a collection is seen: gc.callbacks are called, or a debug flag
-   is set (gc.DEBUG_SAVEALL keeps what it finds, the others print it). No
-   gc imported: none can be. Seen where it can't be told. */
-static bool
-collection_seen(void)
-{
-    PyObject *modules = le_modules_dict(), *gc, *callbacks, *debug = NULL;
-    PyObject *t, *v, *tb;
-    bool seen;
-    gc = modules != NULL ? le_dict_item(modules, "gc") : NULL;
-    if (gc == NULL)
-        return false;
-    PyErr_Fetch(&t, &v, &tb);
-    callbacks = PyObject_GetAttrString(gc, "callbacks");
-    if (callbacks != NULL)
-        debug = PyObject_CallMethod(gc, "get_debug", NULL);
-    seen = debug == NULL || !PyList_Check(callbacks) ||
-           PyList_GET_SIZE(callbacks) != 0 || !PyLong_Check(debug) ||
-           PyLong_AsLong(debug) != 0;
-    Py_XDECREF(callbacks);
-    Py_XDECREF(debug);
-    PyErr_Clear();
-    PyErr_Restore(t, v, tb);
-    return seen;
-}
-
 /* whether a dict CPython makes is tracked only once it holds a value the
    collector may track (dictobject.c:MAINTAIN_TRACKING), found at start-up */
 static bool dicts_tracked_by_value = false;
@@ -655,7 +629,7 @@ dead_free(le_compact_t **dead, size_t n)
     dead_t *d;
     dead_walk_t walk;
     size_t i, nreal = 0;
-    if (n == 0 || collection_seen() || (d = malloc(n * sizeof(*d))) == NULL)
+    if (n == 0 || le_gc_seen() || (d = malloc(n * sizeof(*d))) == NULL)
         return n;
     walk.dead = d;
     for (i = 0; i < n; i++) {

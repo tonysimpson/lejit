@@ -49,6 +49,10 @@ extern PyObject *
 le_common_constant(int i);
 #endif
 
+/* whether something sees what CPython's collector finds: gc.callbacks,
+   or a debug flag (gc.DEBUG_SAVEALL keeps it, the others print it) */
+extern bool
+le_gc_seen(void);
 #if !LE_HAS_TSTATE_EVAL_BREAKER && !LE_HAS_EVAL_BREAKER_GC
 /* the flag CPython's collector sets while it collects, which keeps the
    collections an allocation would start from starting */
