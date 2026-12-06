@@ -1,6 +1,7 @@
 /* Generators' compact form, their states and their tiny stacks
    (generators.h). */
 #include "generators.h"
+#include "returns.h"
 #include <pthread.h>
 
 DEFINEFN le_gen_kind_t
@@ -129,6 +130,7 @@ le_gen_stack_new(size_t size)
     handed_out.next = h;
     stack = stack_of(h);
     memset(LE_GEN_TOP(stack), 0, sizeof(le_gen_top_t));
+    LE_GEN_TOP(stack)->marker = le_gen_marker;
     LE_GEN_TOP(stack)->size = stack - (char *)h;
     return stack;
 }
@@ -157,3 +159,44 @@ le_gen_stacks_each(void (*fn)(char *stack, void *arg), void *arg)
 /* the top an unstarted generator's resume writes its two words in */
 static le_gen_top_t no_stack_top;
 DEFINEVAR char *le_gen_no_stack = (char *)(&no_stack_top + 1);
+
+/*** The stubs' C halves (x64/iprocessor.c) ***/
+
+DEFINEFN void
+le_gen_stub_raise(le_gen_words_t *w, PyObject *sent, long k, long which)
+{
+    static const char *const running[LE_GEN_KINDS] = {
+        "generator already executing", "coroutine already executing",
+        "async generator already executing"};
+    le_gen_kind_t kind = (le_gen_kind_t)(which % LE_GEN_KINDS);
+    bool thrown = k == LE_RETURN_ERROR || k >= LE_RETURN_CONTEXTS;
+    if (!thrown)
+        Py_DECREF(sent);
+    if (which < LE_GEN_KINDS) {
+        /* the outer resume puts the call address back as it pauses */
+        if (thrown)
+            PyErr_Clear();
+        PyErr_SetString(PyExc_ValueError, running[kind]);
+        return;
+    }
+    /* the resume stored the running stub: finished again */
+    w->call = LE_GEN_FINISHED_STUB(kind);
+    if (thrown)
+        return; /* CPython's throw() into a finished one raises what it got */
+    if (kind == LE_GEN_COROUTINE)
+        PyErr_SetString(PyExc_RuntimeError,
+                        "cannot reuse already awaited coroutine");
+    else
+        PyErr_SetNone(PyExc_StopIteration);
+}
+
+DEFINEFN void
+le_gen_body_stack_free(char *frame_base)
+{
+    le_gen_top_t *top = (le_gen_top_t *)frame_base;
+    le_gen_words_t *w = top->owner;
+    /* the memory stays as it is until this thread takes a stack again:
+       the end still runs on it, and returns through 'caller_sp' */
+    le_gen_stack_free((char *)(top + 1));
+    w->stack = le_gen_no_stack;
+}

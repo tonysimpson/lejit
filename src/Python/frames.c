@@ -422,6 +422,10 @@ walk_compiled_at(le_walk_t *w, char **slot)
     bool consumed;
     le_frame_t *chain;
     uintptr_t cf;
+    /* a generator body's frame base: its resumer's call is on the stack
+       the resume left in the top's caller_sp (generators.h:le_gen_top_t) */
+    if ((code_t *)slot[0] == le_gen_marker)
+        return walk_compiled_at(w, (char **)slot[1]);
     if (glue_of((code_t *)slot[0]) < 0) {
         w->slot = slot;
         w->rec = slot_call_record(slot);
@@ -7502,11 +7506,12 @@ returned:
 /*** manager's roots (generators.h)                              ***/
 
 /* A generator's body is a compiled machine frame on its tiny stack: its
-   frame base b is the top's 'ret' (generators.h:le_gen_top_t), its
+   frame base b is the top's 'marker' (generators.h:le_gen_top_t), its
    frame_obj word at b - 8, its values in slots below. Running, a walk
    reaches it as any frame: by the frame base the call it waits in stored
-   above its return address, and on to its resumer by the frame base the
-   resume stored above b. Paused, its call address is read as a return
+   above its return address, and on to its resumer from the marker at b
+   by the stack pointer above it, at the resume's return address
+   (walk_compiled_at). Paused, its call address is read as a return
    address, leading to the yield's record, whose values are read against
    b (paused_body). Its frame object is a compiled frame's, kept in its
    frame_obj word (keep_level). */
@@ -8135,9 +8140,9 @@ gen_call_returned(le_frame_rec_t *fr, char *base, le_call_record_t *rec,
     else
         gen_ended(w, base);
     Py_DECREF(g);
-    /* back to the resumer, as a yield returns: from the frame base */
+    /* back to the resumer, as a yield returns: on the resumer's stack */
     *rax = (long)result;
-    saved[LE_RETURN_PARTS + 1] = (long)base;
+    saved[LE_RETURN_PARTS + 1] = (long)((le_gen_top_t *)base)->caller_sp;
     r.target = le_gen_handoff_ret;
     r.r10 = result != NULL ? le_returns_object(le_returns_of(co))
                            : LE_RETURN_ERROR;

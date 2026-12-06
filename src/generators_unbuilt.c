@@ -6,9 +6,11 @@
     Py_FatalError("LeJIT: generators-rebuild: " name " not built yet")
 
 /* compact form, stubs, the switch, the stack pool */
-DEFINEVAR code_t *le_gen_start_stub;
-DEFINEVAR code_t *le_gen_running_stubs;
-DEFINEVAR code_t *le_gen_finished_stubs;
+DEFINEFN code_t *
+le_gen_start_enter(le_gen_words_t *w, PyObject *sent, long k)
+{
+    UNBUILT("le_gen_start_enter");
+}
 
 DEFINEFN le_layout_t *
 le_gen_layout(PyCodeObject *co)

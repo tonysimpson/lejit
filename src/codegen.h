@@ -266,16 +266,24 @@ EXTERNFN vinfo_t *
 psyco_gen_seg_resume(PsycoObject *po, Source argsources[2], vinfo_t *vframe,
                      struct le_returns_s *returns, int *context);
 
-/* A generator's yield on its segment (segments.h): every register kept,
-   the switch to the code stepping it, with 'vvalue' in its return context
-   (returns.h), with a reference of its own, as a return to the step, and
-   back when it is stepped again. 1 with what was sent then in '*sent',
-   not counted; 0 where the step asks the body to store its words instead
-   (segments.c:le_gen_seg_spill); 2 where it is resumed through the error
-   slot, to raise the exception set (segments.c:le_gen_seg_throw); -1 with
-   an exception set in 'po'. */
+/* A generator's yield from its body on its tiny stack (generators.h):
+   every register kept, 'vvalue' in its return context (returns.h), with
+   a reference of its own, returned to the resumer, and back when a
+   resume calls the code after it. 1 with what was sent then in '*sent',
+   a reference of its own; 2 where it is resumed in the error context, to
+   raise the exception set; -1 with an exception set in 'po'. */
 EXTERNFN int
-psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent);
+psyco_gen_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent);
+/* the body's frame base, its top's 'marker' (generators.h), in a register */
+EXTERNFN vinfo_t *
+psyco_gen_frame_base(PsycoObject *po);
+/* the body's end: 'retval' in its context 'context' returned to the
+   resumer, from the stack pointer at its top; as psyco_finish_return */
+EXTERNFN code_t *
+psyco_gen_body_return(PsycoObject *po, Source retval, int context);
+/* the body's call address set to 'stub' (generators.h), from its top */
+EXTERNFN void
+psyco_gen_finished_store(PsycoObject *po, code_t *stub);
 
 PSY_INLINE int
 get_arguments_count(vinfo_array_t *vlocals)

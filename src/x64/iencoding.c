@@ -30,6 +30,7 @@
 #include "../Objects/ptupleobject.h"
 #include "../Objects/pboolobject.h"
 #include "../returns.h"
+#include "../generators.h"
 
 /* RBP is allocated only where CPython's C doesn't keep it as the frame
    pointer (LE_KEEPS_FRAME_POINTERS, from setup.py) */
@@ -1276,13 +1277,92 @@ call:
     return vresult;
 }
 
-/* the ways a step resumes a yield (segments.h): a value sent, an object;
-   and a request to store the words, which passes none. The error context
-   raises the exception set. */
-static le_returns_t gen_seg_resumes = {LE_GEN_SEG_SPILL + 1, {NULL, NULL}};
+/* the ways a resume goes on at a yield (generators.h): a value sent, an
+   object. The error context raises the exception set. */
+static le_returns_t gen_resumes = {1, {NULL}};
+
+#define TOP_AT(field) \
+    (-(long)sizeof(le_gen_top_t) + (long)offsetof(le_gen_top_t, field))
+
+/* a short forward jump on 'cc' over what follows, landed by
+   SHORT_LAND */
+#define SHORT_OVER(cc, at)    \
+    do {                      \
+        WRITE_1(0x70 | (cc)); \
+        WRITE_1(0);           \
+        (at) = code;          \
+    } while (0)
+#define SHORT_LAND(at) ((at)[-1] = (code_t)(code - (at)))
+
+DEFINEFN code_t *
+psyco_gen_switch_in(code_t *code)
+{
+    code_t *over;
+    MOV_R_O(REG_X64_R11, REG_X64_R11, offsetof(le_gen_words_t, stack));
+    MOV_O_R(REG_X64_R11, TOP_AT(caller_sp), REG_X64_RSP);
+    /* calls out of the body go on the resumer's stack, below its return
+       address, unless a body further out already sends them elsewhere */
+    MOV_R_FS(REG_X64_RCX, le_seg_c_sp_at);
+    TEST_R_R(REG_X64_RCX, REG_X64_RCX);
+    SHORT_OVER(CC_NE, over);
+    MOV_R_R(REG_X64_RCX, REG_X64_RSP);
+    AND_R_I8(REG_X64_RCX, -16);
+    MOV_FS_R(le_seg_c_sp_at, REG_X64_RCX);
+    SHORT_LAND(over);
+    MOV_R_O(REG_X64_RSP, REG_X64_R11, TOP_AT(sp));
+    return code;
+}
+
+/* back on the resumer's stack: the thread's C stack word cleared if the
+   switch in set it (psyco_gen_switch_in). Changes R10 and R11. */
+static code_t *
+gen_switch_out(code_t *code)
+{
+    code_t *over;
+    MOV_R_R(REG_X64_R11, REG_X64_RSP);
+    AND_R_I8(REG_X64_R11, -16);
+    MOV_R_FS(REG_X64_R10, le_seg_c_sp_at);
+    CMP_R_R(REG_X64_R10, REG_X64_R11);
+    SHORT_OVER(CC_NE, over);
+    MOV_FS_I32(le_seg_c_sp_at, 0);
+    SHORT_LAND(over);
+    return code;
+}
+
+DEFINEFN vinfo_t *
+psyco_gen_frame_base(PsycoObject *po)
+{
+    reg_t rg;
+    vinfo_t *v;
+    BEGIN_CODE
+    NEED_FREE_REG(rg);
+    LOAD_FRAME_BASE(rg);
+    v = new_rtvinfo(po, rg, false, true);
+    END_CODE
+    return v;
+}
+
+DEFINEFN code_t *
+psyco_gen_body_return(PsycoObject *po, Source retval, int context)
+{
+    code_t *code;
+    BEGIN_CODE
+    if (retval != SOURCE_DUMMY)
+        LOAD_REG_FROM(retval, REG_FUNCTIONS_RETURN);
+    MOV_R_O(REG_X64_RSP, REG_X64_RSP,
+            FRAME_BASE_OFFSET() + offsetof(le_gen_top_t, caller_sp));
+    code = gen_switch_out(code);
+    RETURN_CONTEXT_SET(context);
+    RET();
+    po->stack_depth = 0;
+    END_CODE
+    code = po->code;
+    PsycoObject_Delete(po);
+    return code;
+}
 
 DEFINEFN int
-psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent)
+psyco_gen_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent)
 {
     int i, k, context = 0;
     bool ccflags;
@@ -1290,6 +1370,7 @@ psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent)
     long reg_pos[REG_TOTAL];
     le_return_site_t *site;
     code_t *ret, *zero;
+    long base;
     Source s;
     /* the value in its return context, its parts in their registers,
        before any register is kept: making it may call */
@@ -1325,33 +1406,32 @@ psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent)
     /* the frame base at the stack pointer it resumes with, as after a
        call (returns.h) */
     PUSH_FRAME_BASE();
-    /* the segment's header, at a fixed place above the body's return
-       address (segments.h), where it goes on and its stack pointer stored
-       there; back on the stepping code's stack, the return of its call in
-       context k (returns.h) */
-    LEA_R_O(REG_X64_R10, REG_X64_RSP,
-            STACK_POS_OFFSET(getstack(LOC_CONTINUATION->source)) -
-                LE_GEN_SEG_RETURN_AT);
-    /* lea r11, [rip + to the place after the return]: within this code,
+    /* where it goes on and its stack pointer stored, from the top at its
+       frame base (generators.h:le_gen_top_t), the resumer's stack pointer
+       loaded, and the return of the resume's call in context k */
+    base = FRAME_BASE_OFFSET();
+    LEA_R_O(REG_X64_R10, REG_X64_RSP, base);
+    MOV_R_O(REG_X64_R11, REG_X64_R10, offsetof(le_gen_top_t, owner));
+    MOV_O_R(REG_X64_R10, offsetof(le_gen_top_t, sp), REG_X64_RSP);
+    MOV_R_O(REG_X64_RSP, REG_X64_R10, offsetof(le_gen_top_t, caller_sp));
+    /* lea r10, [rip + to the place after the return]: within this code,
        which moves only as a whole */
-    REX_ENCODING(true, REG_X64_R11, 0, 0);
+    REX_ENCODING(true, REG_X64_R10, 0, 0);
     WRITE_1(0x8D);
-    MODRM_ENCODING(0, REG_X64_R11, 5);
+    MODRM_ENCODING(0, REG_X64_R10, 5);
     WRITE_32BIT(0);
     lea_end = code;
-    MOV_O_R(REG_X64_R10, offsetof(le_gen_seg_t, call), REG_X64_R11);
-    MOV_O_R(REG_X64_R10, offsetof(le_gen_seg_t, sp), REG_X64_RSP);
-    MOV_FS_I32(le_seg_c_sp_at, 0);
-    MOV_R_O(REG_X64_RSP, REG_X64_R10, offsetof(le_gen_seg_t, consumer_sp));
+    MOV_O_R(REG_X64_R11, offsetof(le_gen_words_t, call), REG_X64_R10);
+    code = gen_switch_out(code);
     RETURN_CONTEXT_SET(k);
-    RET(); /* the stepping code removes its arguments */
+    RET(); /* the resumer removes what it pushed */
     *(int32_t *)(lea_end - 4) = (int32_t)(code - lea_end);
-    /* resumed by a call or a jump here, with the segment in R11 and the
-       context in R10: the body's stack pointer back, then the context's
-       code, as after a call */
+    /* resumed by a call here, with the words in R11 and the context in
+       R10: onto the body's stack, then the context's code, as after a
+       call */
     ret = code;
     CALL_RECORD_HERE();
-    MOV_R_O(REG_X64_RSP, REG_X64_R11, offsetof(le_gen_seg_t, sp));
+    code = psyco_gen_switch_in(code);
     code = return_test(po, code, site);
     zero = code;
     END_CODE
@@ -1359,7 +1439,7 @@ psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent)
         context = (int)po->respawn_value;
     else if (!is_respawning(po)) {
         extra_assert(site != NULL);
-        psyco_return_site_init(po, site, &gen_seg_resumes, ret, zero);
+        psyco_return_site_init(po, site, &gen_resumes, ret, zero);
     }
     BEGIN_CODE
     STACK_CORRECTION(-(long)sizeof(long));
@@ -1372,13 +1452,25 @@ psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent)
     if (ccflags)
         POP_CC();
     END_CODE
-    if (context == LE_GEN_SEG_SPILL)
-        return 0;
     if (context == LE_RETURN_ERROR)
         return 2;
     *sent = run_time_result(po, CfReturnTypePtr);
     return 1;
 }
+
+DEFINEFN void
+psyco_gen_finished_store(PsycoObject *po, code_t *stub)
+{
+    BEGIN_CODE
+    LEA_R_O(REG_X64_R10, REG_X64_RSP, FRAME_BASE_OFFSET());
+    MOV_R_O(REG_X64_R10, REG_X64_R10, offsetof(le_gen_top_t, owner));
+    MOV_R_I(REG_X64_R11, (long)stub);
+    MOV_O_R(REG_X64_R10, offsetof(le_gen_words_t, call), REG_X64_R11);
+    END_CODE
+}
+#undef TOP_AT
+#undef SHORT_OVER
+#undef SHORT_LAND
 
 /* the word at run-time source 'src' pushed */
 #define PUSH_SOURCE(src)                                               \

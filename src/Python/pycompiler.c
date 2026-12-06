@@ -55,6 +55,7 @@
 #include "../mechanisms/recursion.h"
 #include "../pycodegen.h"
 #include "../returns.h"
+#include "../generators.h"
 
 #include "../Objects/pabstract.h"
 #include "../Objects/pdictobject.h"
@@ -5871,6 +5872,10 @@ exit_function(PsycoObject *po)
     bool hide = false;
     vinfo_t *gen_saved[2] = {NULL, NULL};
     bool ending_gen = mode == GENEXPR_RESUMABLE && !po->pr.words_stay;
+    /* a generator's own body on its tiny stack ends: finished before its
+       locals go, as CPython's frame is cleared after the generator says
+       so, and its stack given back last (generators.h) */
+    bool body = mode == GENEXPR_BODY;
     /* the instruction the frame returns at */
     int place =
         le_place(le_code(po->pr.co), po->pr.next_instr & ~NEXT_INSTR_POP);
@@ -5895,6 +5900,9 @@ exit_function(PsycoObject *po)
             return NULL;
         hide = !held;
     }
+    if (body)
+        psyco_gen_finished_store(
+            po, LE_GEN_FINISHED_STUB(le_gen_kind_of(po->pr.co)));
     /* a block read from another goes when its own last holder does, not
        its holder's */
     if (po->pr.instances && !PsycoCompact_OwnBorrowed(po, NULL))
@@ -5909,7 +5917,7 @@ exit_function(PsycoObject *po)
     (LE_HAS_FRAME_CLEARED_LAST_FIRST                       \
          ? po->vlocals.items + po->vlocals.count - 1 - (i) \
          : locals_plus + (i))
-    for (pp = locals_plus; (returning || ending_gen) &&
+    for (pp = locals_plus; (returning || ending_gen || body) &&
                            pp < po->vlocals.items + po->vlocals.count;
          pp++)
         if (*pp != NULL && !is_compiletime((*pp)->source)) {
@@ -5961,7 +5969,7 @@ exit_function(PsycoObject *po)
 
     /* a virtual instance returned goes back compact, for a compiled
        caller to hold */
-    if (PycException_Is(po, &EReturn) && mode == 0 &&
+    if (PycException_Is(po, &EReturn) && (mode == 0 || body) &&
         is_virtualtime(po->pr.val->source) &&
         PsycoInstance_ReturnCompact(po, po->pr.val) < 0)
         return NULL;
@@ -5999,8 +6007,11 @@ exit_function(PsycoObject *po)
            one's gen_send_ex does it, once the frame has gone, so the
            traceback has no more entries. */
         if (mode != 0 && mode != GENEXPR_RESUMABLE &&
-            !psyco_generic_call(po, cimpl_generator_stop, CfNoReturnValue, "l",
-                                (long)(mode == GENEXPR_DIRECT)))
+            (!body || LE_HAS_GEN_SEND_CONVERTS_STOPITERATION) &&
+            !psyco_generic_call(
+                po, cimpl_generator_stop, CfNoReturnValue, "l",
+                (long)(mode == GENEXPR_DIRECT ||
+                       (body && (po->pr.co->co_flags & CO_COROUTINE)))))
             return NULL;
         clear_pseudo_exception(po);
         /* in its own context, which the caller's exception path takes:
@@ -6009,10 +6020,22 @@ exit_function(PsycoObject *po)
         retsource = SOURCE_DUMMY;
     }
 
+    /* the tiny stack back to its pool: what is still read on it stays as
+       it is until this thread takes a stack again */
+    if (body) {
+        vinfo_t *b = psyco_gen_frame_base(po);
+        bool ok = psyco_generic_call(po, le_gen_body_stack_free,
+                                     CfNoReturnValue, "v", b) != NULL;
+        vinfo_decref(b, po);
+        if (!ok)
+            return NULL;
+    }
     if (!own_retsource)
-        return psyco_finish_return(po, retsource, context);
+        return body ? psyco_gen_body_return(po, retsource, context)
+                    : psyco_finish_return(po, retsource, context);
     {
-        code_t *end = psyco_finish_return(po, retsource, context);
+        code_t *end = body ? psyco_gen_body_return(po, retsource, context)
+                           : psyco_finish_return(po, retsource, context);
         sk_decref(CompileTime_Get(retsource));
         return end;
     }
@@ -9954,19 +9977,14 @@ yield_on_segment(PsycoObject *po, int at)
        frame's state and place are left as they are, its call address
        saying it is paused, and a spill writes them as it leaves the
        segment (segments.c:le_gen_seg_spill) */
-    r = psyco_gen_seg_yield(po, v, &sent);
+    r = psyco_gen_yield(po, v, &sent);
     if (r < 0)
         return -1;
     POP_DECREF();
-    if (r == 0) {
-        PUSH(psyco_vi_None());
-        return 0;
-    }
     if (r == 2) {
         PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)), NULL);
         return -1;
     }
-    sent->source = add_rtref(sent->source);
     PUSH(sent);
     return 1;
 }

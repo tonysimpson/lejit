@@ -12,17 +12,18 @@
    hands; anything else, paused at a yield, whose resume point starts with
    the 7-byte no-op leading to its record, as a return address does.
 
-   A resume stores the kind's running stub as the call address, its own
-   frame base in the stack's top (caller_base), switches the stack pointer
-   to it and calls the call address: the return address lands in the
-   top's 'ret', which is the body's frame base. The sent value travels as a
-   return passes it, the context in R10 (a value's, or the error context
-   with the exception set for throw() and close()), the words' address in
-   R11. A yield stores where it goes on and its stack pointer, moves the
-   stack pointer back to the body's frame base and returns; the return
-   site's first instructions put the resumer's stack pointer back from
-   [rsp]. The interfaces below are each area's of the rebuild; one not
-   built yet aborts (generators_unbuilt.c). */
+   A resume is a plain call of the call address on the resumer's own
+   stack (its frame base pushed, the return address above it), after
+   storing the kind's running stub as the call address; the sent value
+   travels as a return passes it, the context in R10 (a value's, or the
+   error context with the exception set for throw() and close()), the
+   words' address in R11. The code it reaches, a yield's resume point or
+   the start stub, stores the resumer's stack pointer in the top's
+   'caller_sp' and loads the body's; the running and finished stubs raise
+   on the resumer's stack and leave the tiny stack alone. A yield stores
+   where it goes on and its stack pointer, loads 'caller_sp' and returns
+   with a plain 'ret'. The interfaces below are each area's of the
+   rebuild; one not built yet aborts (generators_unbuilt.c). */
 #ifndef LE_GENERATORS_H
 #define LE_GENERATORS_H
 #include "psyco.h"
@@ -39,16 +40,23 @@ typedef struct le_gen_words_s {
 } le_gen_words_t;
 
 /* The words at a tiny stack's top, just below its address. The body's
-   frame base is &ret, its frame_obj word just below that. */
+   frame base b is &marker: a walk out of the body meets the marker where a
+   return address would be and goes on from 'caller_sp', where the resume
+   left its return address and frame base (Python/frames.c:
+   walk_compiled_at). The body's frame_obj word is at b - 8, its slots
+   below. */
 typedef struct le_gen_top_s {
-    code_t *ret;           /* the resume's return address */
-    char *caller_base;     /* the resumer's frame base */
+    code_t *marker;        /* le_gen_marker, written at allocation */
+    char *caller_sp;       /* the resumer's stack pointer, at its return
+                              address, while the body runs */
     size_t size;           /* the stack's size, its pool class */
     le_gen_words_t *owner; /* the words naming it (moved when made real) */
     char *sp;              /* the body's stack pointer, paused */
 } le_gen_top_t;
 #define LE_GEN_TOP(stack) ((le_gen_top_t *)(stack) - 1)
-#define LE_GEN_FRAME_BASE(stack) ((char *)&LE_GEN_TOP(stack)->ret)
+#define LE_GEN_FRAME_BASE(stack) ((char *)&LE_GEN_TOP(stack)->marker)
+/* the address at every body's frame base (x64/iprocessor.c), never run */
+EXTERNVAR code_t *le_gen_marker;
 
 /*** compact form, stubs, the switch, the stack pool (generators.c) ***/
 
@@ -124,6 +132,39 @@ EXTERNFN le_send_t
 le_gen_send_c(le_gen_words_t *w, PyObject *sent, PyObject **out);
 EXTERNFN le_send_t
 le_gen_throw_c(le_gen_words_t *w, PyObject **out);
+
+/* The stubs' C halves (generators.c), called on the resumer's stack with
+   the words, the value sent (a new reference, none in the error context)
+   and the context. le_gen_start_enter: the body's entry, its tiny stack
+   allocated, filled and named by the words (its top's 'sp' where the
+   entry starts), or NULL with an exception, the call address as it
+   should be. le_gen_stub_raise: the error of a running (kind) or finished
+   (LE_GEN_KINDS + kind) stub set, the call address put back. */
+EXTERNFN code_t *
+le_gen_start_enter(le_gen_words_t *w, PyObject *sent, long k);
+EXTERNFN void
+le_gen_stub_raise(le_gen_words_t *w, PyObject *sent, long k, long which);
+/* the body's end (Python/pycompiler.c:exit_function): its tiny stack,
+   of frame base 'frame_base', given back, its words naming no stack */
+EXTERNFN void
+le_gen_body_stack_free(char *frame_base);
+/* The step from C (x64/iprocessor.c): the generator of words 'w' resumed
+   at its call address, 'running' stored there first, 'sent' (a new
+   reference, NULL in the error context) passed in context 'k'; 'chain'
+   the CPython frame it is entered from. What it yields or returns comes
+   back as from psyco_processor_run's glue: an object, NULL for an error,
+   or 1 for a shape (returns.h:le_return_from_c). */
+typedef PyObject *(*le_gen_step_fn)(le_gen_words_t *w, PyObject *sent, long k,
+                                    le_frame_t *chain, code_t *running);
+EXTERNVAR le_gen_step_fn le_gen_step_glue;
+/* The switch onto the body's tiny stack, which the start stub and the
+   code after each yield make (x64/iencoding.c), entered with the words
+   in R11 and the stack pointer at the resume's return address: that
+   stack pointer stored in the top's 'caller_sp' and the thread's C stack
+   word (segments.h:le_seg_c_sp_at), and the body's loaded. Changes R11
+   and RCX. */
+EXTERNFN code_t *
+psyco_gen_switch_in(code_t *code);
 
 /* The pool: a stack of at least 'size' bytes, its address (its top) with
    its top's size filled in; given back; and each stack handed out, for the

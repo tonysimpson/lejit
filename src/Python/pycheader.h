@@ -131,6 +131,9 @@
    key of each value */
 #define GENEXPR_MIN_KEY 15
 #define GENEXPR_MAX_KEY 16
+/* a generator's own body, run on its tiny stack (generators.h): a yield
+   returns to the resumer and goes on when the call address is called */
+#define GENEXPR_BODY 17
 /* pr.inline_left for a generator compiled into its loop left at its yield */
 #define INLINE_LEFT_PAUSED 2
 /* how deep frames are inlined, each in the one before (pr.inline_depth),
