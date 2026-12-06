@@ -1,0 +1,1331 @@
+/* Real generators (generators.h, "real form"): CPython's own generator,
+   coroutine and async generator objects that LeJIT made, whose body is
+   compiled code on a tiny stack.
+
+   A real one of ours is laid out as CPython's, with three words more just
+   after the end of its frame, where CPython never reads: the object
+   itself, then the generator's two words (le_gen_words_t). Its frame is
+   CPython's shell of it: the code, the function where the frame has one,
+   globals and builtins, no locals but an unstarted one's arguments, and a
+   marker that says it is ours. CPython's view of its state is written
+   after each step (publish), and "executing" before one, so that what
+   CPython reads of it is right: gi_running, gi_suspended, gi_yieldfrom,
+   cr_await, inspect, and CPython's own shortcuts that step it through
+   gen_send_ex2 (gen_send_ex before 3.10), which reach the eval hook
+   (le_gen_hook). Every slot and method of the three types, and of the
+   coroutine wrapper, that would run its body is replaced: each tests
+   "ours" first and otherwise is CPython's.
+
+   The marker. Where frames are interpreter frames, the frame's place
+   points into 'marker', LeJIT's own bytecode of two positions: paused
+   plainly (what follows is no RESUME), and paused in an await or yield
+   from (what follows is a RESUME after one, without the "one try block"
+   bit), so that the CPythons that read the instruction there to tell
+   (_PyGen_yf, gen_close) see the truth. Before that, a frame object is
+   the generator's frame: all three ints of the last entry of its block
+   stack hold LeJIT's values, past f_iblock, which every reader stops at.
+
+   An unstarted one's frame holds its function's call as CPython's frame
+   holds it at the call: its parameters, and where CPython makes them with
+   the frame (no instruction does), its cells and free variables. */
+#include "genreal.h"
+#include "frames.h"
+#include "pycinternal.h"
+#include "pyruntime.h"
+#include "../compact.h"
+#include "../mechanisms/frames.h"
+#include "../mechanisms/recursion.h"
+#include "../mechanisms/tracing.h"
+
+/*** The words after the frame ***/
+
+typedef struct {
+    PyObject *real;
+    le_gen_words_t w;
+} real_tail_t;
+#define TAIL_WORDS ((Py_ssize_t)(sizeof(real_tail_t) / sizeof(PyObject *)))
+
+/* the kind of a generator type: its index in le_gen_kind_t, else -1 */
+static inline int
+kind_of_type(PyTypeObject *tp)
+{
+    return tp == &PyGen_Type          ? LE_GEN_GENERATOR
+           : tp == &PyCoro_Type       ? LE_GEN_COROUTINE
+           : tp == &PyAsyncGen_Type   ? LE_GEN_ASYNC
+                                      : -1;
+}
+
+/* the number of words a call of 'co' binds: its parameters */
+static inline int
+params_of(PyCodeObject *co)
+{
+    return co->co_argcount + co->co_kwonlyargcount +
+           ((co->co_flags & CO_VARARGS) != 0) +
+           ((co->co_flags & CO_VARKEYWORDS) != 0);
+}
+
+#if LE_HAS_INTERPRETER_FRAME
+static inline le_frame_t *
+gen_frame(PyObject *g)
+{
+    return (le_frame_t *)((char *)g + offsetof(PyGenObject, gi_iframe));
+}
+
+/* the code, which a finished generator's frame no longer holds where the
+   generator has a field of its own */
+static inline PyCodeObject *
+code_of(PyObject *g)
+{
+#if LE_HAS_GEN_CODE_FIELD
+    return (PyCodeObject *)((PyGenObject *)g)->gi_code;
+#else
+    return LE_FRAME_CODE(gen_frame(g));
+#endif
+}
+
+static inline real_tail_t *
+tail_of(PyObject *g)
+{
+    PyCodeObject *co = code_of(g);
+    return (real_tail_t *)&gen_frame(g)
+        ->localsplus[co->co_nlocalsplus + co->co_stacksize];
+}
+
+static _Py_CODEUNIT marker[4];
+#define MARKER_PLAIN (&marker[LE_HAS_FRAME_INSTR_PTR])
+#define MARKER_AWAIT (&marker[2 + LE_HAS_FRAME_INSTR_PTR])
+#ifdef RESUME_AFTER_AWAIT
+#define MARKER_RESUME_ARG RESUME_AFTER_AWAIT
+#else
+#define MARKER_RESUME_ARG 3 /* after an await */
+#endif
+
+static void
+marker_init(void)
+{
+    uint16_t *u = (uint16_t *)marker;
+    u[0] = u[1] = u[2] = NOP;
+    u[3] = (uint16_t)(RESUME | (MARKER_RESUME_ARG << 8));
+}
+
+DEFINEFN bool
+le_gen_is_ours(PyObject *g)
+{
+    _Py_CODEUNIT *at = (_Py_CODEUNIT *)LE_FRAME_PLACE(gen_frame(g));
+    return (uintptr_t)(at - marker) < 4;
+}
+#else
+static inline PyCodeObject *
+code_of(PyObject *g)
+{
+    return (PyCodeObject *)((PyGenObject *)g)->gi_code;
+}
+
+static inline real_tail_t *
+tail_of(PyObject *g)
+{
+    PyFrameObject *f = ((PyGenObject *)g)->gi_frame;
+    return (real_tail_t *)(f->f_valuestack + f->f_code->co_stacksize);
+}
+
+/* the marker's values, one per int of the block */
+#define MARK_TYPE 0x4c654a49
+#define MARK_HANDLER 0x54474e45
+#define MARK_LEVEL 0x6c616552
+
+static inline void
+marker_set(PyFrameObject *f, bool on)
+{
+    PyTryBlock *b = &f->f_blockstack[CO_MAXBLOCKS - 1];
+    b->b_type = on ? MARK_TYPE : 0;
+    b->b_handler = on ? MARK_HANDLER : 0;
+    b->b_level = on ? MARK_LEVEL : 0;
+}
+
+DEFINEFN bool
+le_gen_is_ours(PyObject *g)
+{
+    PyFrameObject *f = ((PyGenObject *)g)->gi_frame;
+    PyTryBlock *b;
+    if (f == NULL)
+        return false;
+    b = &f->f_blockstack[CO_MAXBLOCKS - 1];
+    return b->b_type == MARK_TYPE && b->b_handler == MARK_HANDLER &&
+           b->b_level == MARK_LEVEL;
+}
+#endif
+
+DEFINEFN le_gen_words_t *
+le_gen_real_words(PyObject *g)
+{
+    return &tail_of(g)->w;
+}
+
+DEFINEFN PyObject *
+le_gen_real_of_words(le_gen_words_t *w)
+{
+    return ((real_tail_t *)((char *)w - offsetof(real_tail_t, w)))->real;
+}
+
+/*** CPython's view ***/
+
+enum { VIA_SLOT, VIA_HOOK };
+
+#if LE_HAS_ASYNC_GEN_RUNNING_ASYNC
+#define ASYNC_RUNNING(g, on)                                \
+    do {                                                    \
+        if (Py_TYPE(g) == &PyAsyncGen_Type)                 \
+            ((PyAsyncGenObject *)(g))->ag_running_async = (on); \
+    } while (0)
+#else
+#define ASYNC_RUNNING(g, on) ((void)0)
+#endif
+
+#if LE_HAS_INTERPRETER_FRAME
+/* the frame cleared as ceval clears a generator's that has ended (all but
+   its code where the generator keeps that) */
+static void
+frame_clear(PyGenObject *gen, le_frame_t *f)
+{
+    PyCodeObject *co = LE_FRAME_CODE(f);
+    int k, n = co->co_nlocalsplus + le_frame_stack_depth(f);
+    gen->gi_frame_state = FRAME_CLEARED;
+    le_gen_frame_set_depth(f, 0);
+    for (k = 0; k < n; k++) Py_XDECREF(le_frame_word_take(f, k));
+    Py_CLEAR(f->f_locals);
+#if LE_HAS_FRAME_STACKREFS
+    PyStackRef_CLEAR(f->f_funcobj);
+#elif LE_HAS_FRAME_FUNCOBJ
+    Py_CLEAR(f->f_funcobj);
+#else
+    Py_CLEAR(f->f_func);
+#endif
+#if !LE_HAS_GEN_KEEPS_CODE
+    Py_DECREF(co); /* the generator's gi_code keeps it */
+#endif
+    Py_CLEAR(gen->gi_exc_state.exc_value);
+}
+
+/* The view of the real 'g' written from its words 'w', after a step from
+   C ('via' VIA_SLOT) or the eval hook's (VIA_HOOK, where gen_send_ex2
+   finishes some of it), or after its call address was set without one. */
+static void
+publish(PyObject *g, le_gen_words_t *w, int via)
+{
+    PyGenObject *gen = (PyGenObject *)g;
+    le_frame_t *f = gen_frame(g);
+    int state = le_gen_state(w->call);
+    PyObject *inner;
+    switch (state) {
+        case LE_GEN_CREATED:
+            gen->gi_frame_state = FRAME_CREATED;
+            ASYNC_RUNNING(g, 0);
+            return;
+        case LE_GEN_RUNNING:
+            gen->gi_frame_state = FRAME_EXECUTING;
+            ASYNC_RUNNING(g, 1);
+            return;
+        case LE_GEN_SUSPENDED:
+        case LE_GEN_HANDED_OFF:
+            inner = le_gen_awaited(w);
+            LE_FRAME_PLACE(f) = inner != NULL ? MARKER_AWAIT : MARKER_PLAIN;
+            /* a handed-off one's stack and state are ceval's own */
+            if (state == LE_GEN_SUSPENDED) {
+                /* borrowed: CPython clears no stack of ours, and the
+                   traverse is ours */
+                le_gen_frame_set_depth(f, 0);
+                if (inner != NULL) {
+                    le_frame_word_put(f, LE_FRAME_CODE(f)->co_nlocalsplus,
+                                      inner);
+                    le_gen_frame_set_depth(f, 1);
+                }
+#ifdef FRAME_STATE_SUSPENDED
+                gen->gi_frame_state =
+                    inner != NULL ? FRAME_SUSPENDED_YIELD_FROM : FRAME_SUSPENDED;
+#else
+                gen->gi_frame_state = FRAME_SUSPENDED;
+#endif
+            }
+            ASYNC_RUNNING(g, le_agen_running(w));
+            return;
+    }
+    /* finished */
+    ASYNC_RUNNING(g, 0);
+    if (gen->gi_frame_state > FRAME_EXECUTING)
+        return; /* published already */
+    if (gen->gi_frame_state == FRAME_CREATED) {
+        /* closed without running, as CPython's close() leaves it: the
+           frame goes with the generator, or its locals now */
+        gen->gi_frame_state = LE_GEN_ENDED_STATE;
+#if LE_HAS_GEN_CLOSE_LOCALS_ONLY
+        {
+            int k, n = LE_FRAME_CODE(f)->co_nlocalsplus;
+            for (k = 0; k < n; k++) Py_XDECREF(le_frame_word_take(f, k));
+        }
+#endif
+        return;
+    }
+    le_gen_frame_set_depth(f, 0);
+#if !LE_HAS_GEN_KEEPS_CODE
+    if (via == VIA_HOOK) {
+        /* gen_send_ex2 clears the frame of a run that didn't pause */
+        gen->gi_frame_state = FRAME_EXECUTING;
+        return;
+    }
+#endif
+    frame_clear(gen, f);
+}
+
+DEFINEFN void
+le_gen_publish_running(PyObject *g)
+{
+    ((PyGenObject *)g)->gi_frame_state = FRAME_EXECUTING;
+    ASYNC_RUNNING(g, 1);
+}
+#else
+/* the frame dropped, as gen_send_ex drops a finished generator's: the
+   generator is CPython's own finished one from now on */
+static void
+frame_drop(PyGenObject *gen)
+{
+    PyFrameObject *f = gen->gi_frame;
+    marker_set(f, false);
+    le_frame_set_stack_depth(f, 0);
+    Py_CLEAR(gen->gi_exc_state.exc_type);
+    Py_CLEAR(gen->gi_exc_state.exc_value);
+    Py_CLEAR(gen->gi_exc_state.exc_traceback);
+    f->f_gen = NULL;
+    gen->gi_frame = NULL;
+    Py_DECREF(f);
+}
+
+static void
+publish(PyObject *g, le_gen_words_t *w, int via)
+{
+    PyGenObject *gen = (PyGenObject *)g;
+    PyFrameObject *f = gen->gi_frame;
+    int state = le_gen_state(w->call);
+    PyObject *inner;
+#if !LE_HAS_FRAME_STATE
+    gen->gi_running = state == LE_GEN_RUNNING;
+#endif
+    switch (state) {
+        case LE_GEN_CREATED:
+#if LE_HAS_FRAME_STATE
+            f->f_state = FRAME_CREATED;
+#endif
+            ASYNC_RUNNING(g, 0);
+            return;
+        case LE_GEN_RUNNING:
+#if LE_HAS_FRAME_STATE
+            f->f_state = FRAME_EXECUTING;
+#endif
+            ASYNC_RUNNING(g, 1);
+            return;
+        case LE_GEN_SUSPENDED:
+            inner = le_gen_awaited(w);
+            /* the place ceval goes on from: a yield's, or, in a yield
+               from, the instruction before the YIELD_FROM */
+            f->f_lasti = le_lasti_of(le_record_lasti(le_gen_record(w), 0));
+            f->f_valuestack[0] = inner; /* borrowed */
+            le_frame_set_stack_depth(f, inner != NULL);
+#if LE_HAS_FRAME_STATE
+            f->f_state = FRAME_SUSPENDED;
+#endif
+            ASYNC_RUNNING(g, le_agen_running(w));
+            return;
+        case LE_GEN_HANDED_OFF:
+            /* its frame is ceval's */
+            ASYNC_RUNNING(g, le_agen_running(w));
+            return;
+    }
+    ASYNC_RUNNING(g, 0);
+    if (via == VIA_SLOT) {
+        frame_drop(gen);
+        return;
+    }
+    /* gen_send_ex drops it, by the frame's state */
+    marker_set(f, false);
+#if LE_HAS_FRAME_STATE
+    le_frame_set_stack_depth(f, 0);
+    f->f_state = PyErr_Occurred() ? FRAME_RAISED : FRAME_RETURNED;
+#else
+    f->f_stacktop = NULL;
+#endif
+}
+
+DEFINEFN void
+le_gen_publish_running(PyObject *g)
+{
+#if LE_HAS_FRAME_STATE
+    ((PyGenObject *)g)->gi_frame->f_state = FRAME_EXECUTING;
+#else
+    ((PyGenObject *)g)->gi_running = 1;
+#endif
+    ASYNC_RUNNING(g, 1);
+}
+#endif
+
+DEFINEFN void
+le_gen_publish(PyObject *g)
+{
+    publish(g, le_gen_real_words(g), VIA_SLOT);
+}
+
+DEFINEFN void
+psyco_gen_publish(PsycoObject *po, vinfo_t *vreal, int at_await)
+{
+    /* as a call for now: the stores inline once each of them is placed */
+    (void)at_await;
+    psyco_generic_call(po, le_gen_publish, CfNoReturnValue | CfNoPython, "v",
+                       vreal);
+}
+
+/*** Made real ***/
+
+/* the object a block's word holds, as a reference it takes over: a
+   compact one's real object (made real already, le_words_real) */
+static PyObject *
+word_take(uintptr_t *slot)
+{
+    uintptr_t w = *slot;
+    PyObject *o;
+    *slot = 0;
+    if (!(w & LE_COMPACT_TAG))
+        return (PyObject *)w;
+    o = (PyObject *)LE_COMPACT_POINTER(
+        ((le_compact_t *)(w - LE_COMPACT_TAG))->head);
+    Py_INCREF(o);
+    Le_DECREF(w);
+    return o;
+}
+
+/* each compact one of the 'n' words from 'slots' made real; -1 with an
+   exception */
+static int
+words_real(uintptr_t *slots, int n)
+{
+    int i;
+    for (i = 0; i < n; i++)
+        if ((slots[i] & LE_COMPACT_TAG) &&
+            le_compact_real((le_compact_t *)(slots[i] - LE_COMPACT_TAG)) ==
+                NULL)
+            return -1;
+    return 0;
+}
+
+/* A block's words after its two: the function, for the generator's life,
+   then, until its first run, the parameters of its call (generators.c) */
+#define BLOCK_FUNC(c) ((PyFunctionObject *)(c)->slots[2])
+#define BLOCK_PARAMS(c) (&(c)->slots[3])
+
+#if LE_HAS_INTERPRETER_FRAME
+/* a new real one of 'func', of its kind, its frame CPython's shell at no
+   place, tracked by the caller once filled; NULL with an exception */
+static PyGenObject *
+real_new(PyFunctionObject *func)
+{
+    PyCodeObject *co = (PyCodeObject *)func->func_code;
+    PyGenObject *gen = PyObject_GC_NewVar(
+        PyGenObject, le_gen_type(co),
+        co->co_nlocalsplus + co->co_stacksize + TAIL_WORDS);
+    if (gen == NULL)
+        return NULL;
+    le_gen_init_names(gen, func);
+    gen->gi_exc_state.exc_value = NULL;
+    gen->gi_exc_state.previous_item = NULL;
+    le_frame_init_gen(gen_frame((PyObject *)gen), func, 0,
+                      FRAME_OWNED_BY_GENERATOR);
+    LE_FRAME_PLACE(gen_frame((PyObject *)gen)) = MARKER_PLAIN;
+    tail_of((PyObject *)gen)->real = (PyObject *)gen;
+    return gen;
+}
+
+/* the 'n' parameters taken into the new frame */
+static void
+params_put(PyGenObject *gen, uintptr_t *params, int n)
+{
+    le_frame_t *f = gen_frame((PyObject *)gen);
+    int i;
+    for (i = 0; i < n; i++) le_frame_word_put(f, i, word_take(&params[i]));
+}
+#else
+/* the cells and free variables of the new frame 'f' of 'func', as
+   CPython's call makes them with the frame */
+static int
+cells_make(PyFrameObject *f, PyFunctionObject *func)
+{
+    PyCodeObject *co = f->f_code;
+    Py_ssize_t i, ncells = PyTuple_GET_SIZE(co->co_cellvars),
+                  nfrees = PyTuple_GET_SIZE(co->co_freevars), arg;
+    PyObject **cells = f->f_localsplus + co->co_nlocals, *c;
+    for (i = 0; i < ncells; i++) {
+        if (co->co_cell2arg != NULL &&
+            (arg = co->co_cell2arg[i]) != CO_CELL_NOT_AN_ARG) {
+            c = PyCell_New(f->f_localsplus[arg]);
+            Py_CLEAR(f->f_localsplus[arg]);
+        }
+        else
+            c = PyCell_New(NULL);
+        if (c == NULL)
+            return -1;
+        cells[i] = c;
+    }
+    for (i = 0; i < nfrees; i++) {
+        c = PyTuple_GET_ITEM(func->func_closure, i);
+        Py_INCREF(c);
+        cells[ncells + i] = c;
+    }
+    return 0;
+}
+
+/* a new real one of 'func', of its kind: its frame, untracked (its stack
+   may hold a borrowed reference), sized for the words after it, at no
+   place. A new reference, tracked; NULL with an exception. */
+static PyGenObject *
+real_new(PyFunctionObject *func)
+{
+    PyCodeObject *co = (PyCodeObject *)func->func_code;
+    PyThreadState *ts = PyThreadState_GET();
+    Py_ssize_t extras = co->co_stacksize + co->co_nlocals +
+                        PyTuple_GET_SIZE(co->co_cellvars) +
+                        PyTuple_GET_SIZE(co->co_freevars);
+    PyFrameObject *f = PyFrame_New(ts, co, func->func_globals, NULL);
+    PyObject *gen;
+    if (f == NULL)
+        return NULL;
+    PyObject_GC_UnTrack(f);
+    if (Py_SIZE(f) < extras + TAIL_WORDS) {
+        f = (PyFrameObject *)_PyObject_GC_Resize((PyVarObject *)f,
+                                                 extras + TAIL_WORDS);
+        if (f == NULL)
+            return NULL;
+        f->f_valuestack = f->f_localsplus + (extras - co->co_stacksize);
+        le_frame_set_stack_depth(f, 0);
+    }
+    Py_CLEAR(f->f_back); /* none until it runs, as CPython's call leaves it */
+#if LE_HAS_FRAME_BUILTINS_OF_FUNCTION
+    Py_INCREF(func->func_builtins);
+    Py_SETREF(f->f_builtins, func->func_builtins);
+#endif
+    f->f_iblock = 0;
+    marker_set(f, true);
+    gen = (co->co_flags & CO_COROUTINE)
+              ? PyCoro_New(f, func->func_name, func->func_qualname)
+          : (co->co_flags & CO_ASYNC_GENERATOR)
+              ? PyAsyncGen_New(f, func->func_name, func->func_qualname)
+              : PyGen_NewWithQualName(f, func->func_name, func->func_qualname);
+    if (gen == NULL)
+        return NULL;
+    /* made where no origin was being recorded (le_coro_watched) */
+    if (co->co_flags & CO_COROUTINE)
+        Py_CLEAR(((PyCoroObject *)gen)->cr_origin);
+    tail_of(gen)->real = gen;
+    return (PyGenObject *)gen;
+}
+
+static void
+params_put(PyGenObject *gen, uintptr_t *params, int n)
+{
+    PyFrameObject *f = gen->gi_frame;
+    int i;
+    for (i = 0; i < n; i++) f->f_localsplus[i] = word_take(&params[i]);
+}
+#endif
+
+DEFINEFN PyObject *
+le_gen_make_real(le_compact_t *c)
+{
+    le_gen_words_t *from = LE_GEN_BLOCK_WORDS(c), *w;
+    PyFunctionObject *func = BLOCK_FUNC(c);
+    PyCodeObject *co = (PyCodeObject *)func->func_code;
+    int state = le_gen_state(from->call), n = params_of(co);
+    PyGenObject *gen;
+    if (state == LE_GEN_CREATED && words_real(BLOCK_PARAMS(c), n) < 0)
+        return NULL;
+    gen = real_new(func);
+    if (gen == NULL)
+        return NULL;
+    w = le_gen_real_words((PyObject *)gen);
+    *w = *from;
+    if (w->stack != le_gen_no_stack)
+        LE_GEN_TOP(w->stack)->owner = w;
+    if (state == LE_GEN_CREATED) {
+        params_put(gen, BLOCK_PARAMS(c), n);
+#if !LE_HAS_INTERPRETER_FRAME
+        if (cells_make(gen->gi_frame, func) < 0) {
+            /* as a generator CPython couldn't make: never run */
+            w->call = LE_GEN_FINISHED_STUB(le_gen_kind_of(co));
+            Py_DECREF(gen);
+            return NULL;
+        }
+#endif
+    }
+#if LE_HAS_INTERPRETER_FRAME
+    /* its first step tested the hooks already */
+    if (state != LE_GEN_CREATED && Py_TYPE(gen) == &PyAsyncGen_Type)
+        gen->gi_hooks_inited = 1;
+#elif LE_HAS_ASYNC_GEN_RUNNING_ASYNC
+    if (state != LE_GEN_CREATED && Py_TYPE(gen) == &PyAsyncGen_Type)
+        ((PyAsyncGenObject *)gen)->ag_hooks_inited = 1;
+#endif
+    publish((PyObject *)gen, w, VIA_SLOT);
+#if LE_HAS_INTERPRETER_FRAME
+    PyObject_GC_Track(gen);
+#endif
+    return (PyObject *)gen;
+}
+
+/*** Settings that make a coroutine real at its creation ***/
+
+/* the origin CPython's coroutine records: (file, line, function) of each
+   of the 'depth' frames out from the caller's */
+static PyObject *
+origin_of(int depth)
+{
+    PyObject *list = PyList_New(0), *frame, *next, *code, *line, *info;
+    frame = (PyObject *)PyEval_GetFrame();
+    Py_XINCREF(frame);
+    while (list != NULL && frame != NULL && frame != Py_None &&
+           PyList_GET_SIZE(list) < depth) {
+        code = PyObject_GetAttrString(frame, "f_code");
+        line = PyObject_GetAttrString(frame, "f_lineno");
+        info = code == NULL || line == NULL
+                   ? NULL
+                   : Py_BuildValue("OOO", ((PyCodeObject *)code)->co_filename,
+                                   line, ((PyCodeObject *)code)->co_name);
+        Py_XDECREF(code);
+        Py_XDECREF(line);
+        next = info == NULL ? NULL : PyObject_GetAttrString(frame, "f_back");
+        Py_DECREF(frame);
+        frame = next;
+        if (info == NULL || PyList_Append(list, info) < 0)
+            Py_CLEAR(list);
+        Py_XDECREF(info);
+    }
+    Py_XDECREF(frame);
+    if (list == NULL)
+        return NULL;
+    Py_SETREF(list, PyList_AsTuple(list));
+    return list;
+}
+
+DEFINEFN PyObject *
+le_coro_watched(PyObject *coro)
+{
+    PyThreadState *ts = PyThreadState_GET();
+    int depth = ts->coroutine_origin_tracking_depth;
+    PyObject *origin;
+#if LE_HAS_COROUTINE_WRAPPER
+    if (ts->coroutine_wrapper != NULL && !ts->in_coroutine_wrapper) {
+        PyObject *wrapped;
+        ts->in_coroutine_wrapper = 1;
+        wrapped = PyObject_CallFunctionObjArgs(ts->coroutine_wrapper, coro,
+                                               NULL);
+        ts->in_coroutine_wrapper = 0;
+        Py_DECREF(coro);
+        return wrapped;
+    }
+#endif
+    if (depth == 0)
+        return coro;
+    origin = origin_of(depth);
+    if (origin == NULL) {
+        Py_DECREF(coro);
+        return NULL;
+    }
+#if LE_HAS_INTERPRETER_FRAME
+    Py_XSETREF(((PyCoroObject *)coro)->cr_origin_or_finalizer, origin);
+#else
+    Py_XSETREF(((PyCoroObject *)coro)->cr_origin, origin);
+#endif
+    return coro;
+}
+
+#if LE_HAS_INTERPRETER_FRAME
+DEFINEFN PyObject *
+le_gen_of_call(PyThreadState *ts, le_frame_t *f, PyObject *done, bool *made)
+{
+    PyCodeObject *co = LE_FRAME_CODE(f);
+    PyFunctionObject *func = le_frame_function(f);
+    PyObject *params[LE_FRAME_WORDS_MAX], *gen = NULL;
+    le_compact_t *c;
+    int i, n = params_of(co);
+    *made = false;
+    if (func == NULL || n > LE_FRAME_WORDS_MAX || f->frame_obj != NULL ||
+        le_frame_locals(f) != NULL || le_tracing_now(ts, co))
+        return NULL;
+    *made = true;
+    if (le_depth_test(ts))
+        return le_frame_finish(ts, f, NULL, done);
+    for (i = 0; i < n; i++) params[i] = LE_FRAME_WORD(f, i);
+    c = le_gen_create(func, params, n);
+    if (c != NULL) {
+        gen = le_compact_real(c);
+        Py_XINCREF(gen);
+        le_compact_drop(c);
+    }
+    if (gen != NULL && (co->co_flags & CO_COROUTINE))
+        gen = le_coro_watched(gen);
+    return le_frame_finish(ts, f, gen, done);
+}
+#endif
+
+/*** The eval hook ***/
+
+/* What le_gen_send_c and le_gen_throw_c raise is what gen_send_ex2 gives,
+   but where gen_send_ex2 turns the body's StopIteration into
+   RuntimeError, after the run; the body does it where a handler in its
+   code does (CALL_INTRINSIC_1). */
+static void
+stop_iteration_turned(int kind)
+{
+#if LE_HAS_GEN_SEND_CONVERTS_STOPITERATION
+    static const char *const raised[LE_GEN_KINDS] = {
+        "generator raised StopIteration", "coroutine raised StopIteration",
+        "async generator raised StopIteration"};
+    if (PyErr_ExceptionMatches(PyExc_StopIteration))
+        _PyErr_FormatFromCause(PyExc_RuntimeError, "%s", raised[kind]);
+    else if (kind == LE_GEN_ASYNC &&
+             PyErr_ExceptionMatches(PyExc_StopAsyncIteration))
+        _PyErr_FormatFromCause(PyExc_RuntimeError, "%s",
+                               "async generator raised StopAsyncIteration");
+#else
+    (void)kind;
+#endif
+}
+
+#if LE_HAS_INTERPRETER_FRAME
+DEFINEFN PyObject *
+le_gen_hook(PyThreadState *ts, le_frame_t *f, int throwflag)
+{
+    PyObject *g = (PyObject *)le_frame_gen(f), *out, *sent;
+    PyGenObject *gen = (PyGenObject *)g;
+    le_gen_words_t *w = le_gen_real_words(g);
+    int depth = le_frame_stack_depth(f);
+    le_send_t r;
+    /* gen_send_ex2 pushed the value it sends, and linked the generator's
+       exception state to the thread's, which a compiled step doesn't */
+    sent = le_frame_word_take(f, LE_FRAME_CODE(f)->co_nlocalsplus + depth - 1);
+    le_gen_frame_set_depth(f, depth - 1);
+    ts->exc_info = gen->gi_exc_state.previous_item;
+    gen->gi_exc_state.previous_item = NULL;
+    le_gen_publish_running(g);
+    r = throwflag ? le_gen_throw_c(w, &out)
+                  : le_gen_send_c(w, sent != NULL ? sent : Py_None, &out);
+    Py_XDECREF(sent);
+    publish(g, w, VIA_HOOK);
+#if LE_HAS_GEN_SEND_RESTORES_EXC_INFO
+    gen->gi_exc_state.previous_item = ts->exc_info;
+    ts->exc_info = &gen->gi_exc_state;
+#endif
+#if LE_HAS_GENERATOR_RETURN_KIND
+    ((_PyThreadStateImpl *)ts)->generator_return_kind =
+        r == LE_SEND_NEXT ? GENERATOR_YIELD : GENERATOR_RETURN;
+#endif
+    return r == LE_SEND_ERROR ? NULL : out;
+}
+#else
+DEFINEFN PyObject *
+le_gen_hook(PyThreadState *ts, le_frame_t *f, int throwflag)
+{
+    PyObject *g = f->f_gen, *out, *sent = NULL;
+    le_gen_words_t *w = le_gen_real_words(g);
+    le_send_t r;
+    (void)ts;
+    /* gen_send_ex pushed the value it sends, past the start */
+    if (le_gen_frame_sent_pushed(f)) {
+        int depth = le_frame_stack_depth(f);
+        sent = f->f_valuestack[depth - 1];
+        le_frame_set_stack_depth(f, depth - 1);
+    }
+    le_gen_publish_running(g);
+    r = throwflag ? le_gen_throw_c(w, &out)
+                  : le_gen_send_c(w, sent != NULL ? sent : Py_None, &out);
+    Py_XDECREF(sent);
+    publish(g, w, VIA_HOOK);
+    return r == LE_SEND_ERROR ? NULL : out;
+}
+#endif
+
+/*** The slots and methods replaced ***/
+
+/* CPython's, by kind; [LE_GEN_KINDS] is the coroutine wrapper's */
+static struct {
+    PyTypeObject *tp;
+    destructor dealloc;
+    traverseproc traverse;
+    destructor finalize;
+    iternextfunc iternext;
+#if LE_HAS_ITER_SEND
+    sendfunc am_send;
+#endif
+    unaryfunc anext;
+    PyCFunction send, close, asend, athrow, aclose;
+    PyCFunction throw_;
+    int throw_flags, athrow_flags;
+    getter frame;
+} cpython[LE_GEN_KINDS + 1];
+#define WRAPPER LE_GEN_KINDS
+
+/* the coroutine wrapper's layout (genobject.c), its one field */
+typedef struct {
+    PyObject_HEAD PyObject *cw_coroutine;
+} coro_wrapper_t;
+#define CW(o) (((coro_wrapper_t *)(o))->cw_coroutine)
+
+static const char *const just_started[LE_GEN_KINDS] = {
+    "can't send non-None value to a just-started generator",
+    "can't send non-None value to a just-started coroutine",
+    "can't send non-None value to a just-started async generator"};
+
+/* One step of the real 'g' of ours from C, sending 'v' (NULL from
+   tp_iternext), as gen_send_ex2 makes one */
+static le_send_t
+real_step(PyObject *g, PyObject *v, PyObject **out)
+{
+    le_gen_words_t *w = le_gen_real_words(g);
+    int before = le_gen_state(w->call), kind = kind_of_type(Py_TYPE(g));
+    le_send_t r;
+    *out = NULL;
+    if (before == LE_GEN_CREATED && v != NULL && v != Py_None) {
+        PyErr_SetString(PyExc_TypeError, just_started[kind]);
+        return LE_SEND_ERROR;
+    }
+    /* a stub answers, which runs nothing */
+    if (before == LE_GEN_FINISHED || before == LE_GEN_RUNNING)
+        return le_gen_send_c(w, v != NULL ? v : Py_None, out);
+    le_gen_publish_running(g);
+    r = le_gen_send_c(w, v != NULL ? v : Py_None, out);
+    publish(g, w, VIA_SLOT);
+    if (r == LE_SEND_ERROR)
+        stop_iteration_turned(kind);
+    return r;
+}
+
+/* StopIteration with the value 'v' returned, as gen_send does */
+static void
+stop_iteration_set(PyObject *v)
+{
+    PyObject *e;
+    if (v == Py_None)
+        PyErr_SetNone(PyExc_StopIteration);
+    else if (!PyTuple_Check(v) && !PyExceptionInstance_Check(v))
+        PyErr_SetObject(PyExc_StopIteration, v);
+    else if ((e = PyObject_CallFunctionObjArgs(PyExc_StopIteration, v,
+                                               NULL)) != NULL) {
+        PyErr_SetObject(PyExc_StopIteration, e);
+        Py_DECREF(e);
+    }
+}
+
+/* what a method gives for a step's result */
+static PyObject *
+method_result(le_send_t r, PyObject *out)
+{
+    if (r == LE_SEND_RETURN) {
+        stop_iteration_set(out);
+        Py_CLEAR(out);
+    }
+    return out;
+}
+
+static PyObject *
+iternext_of(PyObject *g)
+{
+    PyObject *out;
+    if (real_step(g, NULL, &out) == LE_SEND_RETURN) {
+        if (out != Py_None)
+            _PyGen_SetStopIterationValue(out);
+        Py_CLEAR(out);
+    }
+    return out;
+}
+
+static PyObject *
+gen_iternext(PyObject *g)
+{
+    if (!le_gen_is_ours(g))
+        return cpython[LE_GEN_GENERATOR].iternext(g);
+    return iternext_of(g);
+}
+
+static PyObject *
+gen_send(PyObject *g, PyObject *v)
+{
+    PyObject *out;
+    if (!le_gen_is_ours(g))
+        return cpython[kind_of_type(Py_TYPE(g))].send(g, v);
+    return method_result(real_step(g, v, &out), out);
+}
+
+#if LE_HAS_ITER_SEND
+static PySendResult
+gen_am_send(PyObject *g, PyObject *v, PyObject **result)
+{
+    if (!le_gen_is_ours(g))
+        return cpython[kind_of_type(Py_TYPE(g))].am_send(g, v, result);
+    return (PySendResult)real_step(g, v, result);
+}
+#endif
+
+/* throw() of ours, its arguments as the method has them */
+static PyObject *
+throw_of(PyObject *g, PyObject *const *args, Py_ssize_t nargs)
+{
+    PyObject *out;
+    le_send_t r = le_gen_throw_args(g, le_gen_real_words(g), args, nargs, &out);
+    return method_result(r, r == LE_SEND_ERROR ? NULL : out);
+}
+
+static PyObject *
+gen_throw_fast(PyObject *g, PyObject *const *args, Py_ssize_t nargs)
+{
+    if (!le_gen_is_ours(g))
+        return ((_PyCFunctionFast)(void (*)(void))cpython[kind_of_type(
+                    Py_TYPE(g))]
+                    .throw_)(g, args, nargs);
+    return throw_of(g, args, nargs);
+}
+
+static PyObject *
+gen_throw_tuple(PyObject *g, PyObject *args)
+{
+    if (!le_gen_is_ours(g))
+        return cpython[kind_of_type(Py_TYPE(g))].throw_(g, args);
+    return throw_of(g, &PyTuple_GET_ITEM(args, 0), PyTuple_GET_SIZE(args));
+}
+
+static PyObject *
+gen_close(PyObject *g, PyObject *unused)
+{
+    if (!le_gen_is_ours(g))
+        return cpython[kind_of_type(Py_TYPE(g))].close(g, unused);
+    return le_gen_close(g, le_gen_real_words(g));
+}
+
+static PyObject *
+gen_get_frame(PyObject *g, void *closure)
+{
+    static const char *const names[LE_GEN_KINDS] = {"gi_frame", "cr_frame",
+                                                    "ag_frame"};
+    int kind = kind_of_type(Py_TYPE(g));
+    if (!le_gen_is_ours(g))
+        return cpython[kind].frame(g, closure);
+#if LE_HAS_AUDIT_HOOKS
+    if (PySys_Audit("object.__getattr__", "Os", g, names[kind]) < 0)
+        return NULL;
+#else
+    (void)names;
+#endif
+    return le_gen_frame_object(g);
+}
+
+DEFINEFN PyObject *
+le_gen_frame_object(PyObject *g)
+{
+    le_gen_words_t *w = le_gen_real_words(g);
+    if (le_gen_state(w->call) == LE_GEN_FINISHED)
+        Py_RETURN_NONE;
+#if LE_HAS_INTERPRETER_FRAME
+    return le_gen_body_frame(w, le_frame_function(gen_frame(g)));
+#else
+    return le_gen_body_frame(w, NULL);
+#endif
+}
+
+/* Traverse: the object's own references and those its paused body's
+   record says its frame holds, never the borrowed inner */
+static visitproc traverse_visit;
+static void *traverse_arg;
+static int traverse_err;
+
+static void
+traverse_give(PyObject *o)
+{
+    if (traverse_err == 0 && o != NULL)
+        traverse_err = traverse_visit(o, traverse_arg);
+}
+
+static int
+gen_traverse(PyObject *g, visitproc visit, void *arg)
+{
+    PyGenObject *gen = (PyGenObject *)g;
+    int kind = kind_of_type(Py_TYPE(g)), state, k, n;
+    le_gen_words_t *w;
+    if (!le_gen_is_ours(g))
+        return cpython[kind].traverse(g, visit, arg);
+    w = le_gen_real_words(g);
+    state = le_gen_state(w->call);
+    Py_VISIT(gen->gi_name);
+    Py_VISIT(gen->gi_qualname);
+#if LE_HAS_GEN_CODE_FIELD
+    Py_VISIT(gen->gi_code);
+#endif
+#if LE_HAS_INTERPRETER_FRAME
+    {
+        le_frame_t *f = gen_frame(g);
+        if (gen->gi_frame_state < FRAME_CLEARED) {
+            Py_VISIT(LE_FRAME_CODE(f));
+            Py_VISIT((PyObject *)le_frame_function(f));
+            Py_VISIT(f->f_locals);
+            /* an unstarted one's parameters; ceval's frame's own words */
+            n = state == LE_GEN_CREATED ? LE_FRAME_CODE(f)->co_nlocalsplus
+                : state == LE_GEN_HANDED_OFF
+                    ? LE_FRAME_CODE(f)->co_nlocalsplus + le_frame_stack_depth(f)
+                    : 0;
+            for (k = 0; k < n; k++) Py_VISIT(LE_FRAME_WORD(f, k));
+        }
+    }
+    Py_VISIT(gen->gi_exc_state.exc_value);
+    if (kind == LE_GEN_ASYNC)
+        Py_VISIT(gen->gi_origin_or_finalizer);
+#else
+    {
+        /* the frame is untracked and the generator's alone */
+        PyFrameObject *f = gen->gi_frame;
+        Py_VISIT(f->f_globals);
+        Py_VISIT(f->f_builtins);
+        Py_VISIT(f->f_locals);
+        n = state == LE_GEN_CREATED ? le_code_nlocalsplus(f->f_code)
+            : state == LE_GEN_HANDED_OFF
+                ? le_code_nlocalsplus(f->f_code) + le_frame_stack_depth(f)
+                : 0;
+        for (k = 0; k < n; k++) Py_VISIT(f->f_localsplus[k]);
+    }
+    Py_VISIT(gen->gi_exc_state.exc_type);
+    Py_VISIT(gen->gi_exc_state.exc_value);
+    Py_VISIT(gen->gi_exc_state.exc_traceback);
+    if (kind == LE_GEN_ASYNC)
+        Py_VISIT(((PyAsyncGenObject *)g)->ag_finalizer);
+#endif
+    if (state != LE_GEN_SUSPENDED)
+        return 0;
+    traverse_visit = visit;
+    traverse_arg = arg;
+    traverse_err = 0;
+    le_gen_refs(w, traverse_give);
+    return traverse_err;
+}
+
+static void
+ref_drop(PyObject *o)
+{
+    Py_XDECREF(o);
+}
+
+/* Dealloc: the finaliser as CPython's dealloc runs it (le_gen_finalize, as
+   tp_finalize); then what a body still paused holds let go, its tiny
+   stack given back, CPython's frame stack emptied of the borrowed inner,
+   and CPython's own dealloc, which finds it finished. */
+static void
+gen_dealloc(PyObject *g)
+{
+    PyGenObject *gen = (PyGenObject *)g;
+    int kind = kind_of_type(Py_TYPE(g));
+    le_gen_words_t *w;
+    if (!le_gen_is_ours(g)) {
+        cpython[kind].dealloc(g);
+        return;
+    }
+    PyObject_GC_UnTrack(g);
+    if (gen->gi_weakreflist != NULL)
+        PyObject_ClearWeakRefs(g);
+    PyObject_GC_Track(g);
+    if (PyObject_CallFinalizerFromDealloc(g) < 0)
+        return; /* resurrected */
+    PyObject_GC_UnTrack(g);
+    if (le_gen_is_ours(g)) {
+        w = le_gen_real_words(g);
+        switch (le_gen_state(w->call)) {
+            case LE_GEN_SUSPENDED:
+                le_gen_frames_end(w);
+                le_gen_refs(w, ref_drop);
+                /* fall through */
+            case LE_GEN_HANDED_OFF:
+                if (w->stack != le_gen_no_stack)
+                    le_gen_stack_free(w->stack);
+                w->stack = le_gen_no_stack;
+                break;
+        }
+        w->call = LE_GEN_FINISHED_STUB(kind);
+#if LE_HAS_INTERPRETER_FRAME
+        if (gen->gi_frame_state != FRAME_CREATED)
+            le_gen_frame_set_depth(gen_frame(g), 0);
+#else
+        if (gen->gi_frame->f_lasti != -1)
+            le_frame_set_stack_depth(gen->gi_frame, 0);
+        marker_set(gen->gi_frame, false);
+#endif
+    }
+    PyObject_GC_Track(g);
+    cpython[kind].dealloc(g);
+}
+
+static void
+gen_finalize(PyObject *g)
+{
+    if (!le_gen_is_ours(g)) {
+        cpython[kind_of_type(Py_TYPE(g))].finalize(g);
+        return;
+    }
+    le_gen_finalize(g);
+}
+
+/* the async generator's */
+static PyObject *
+agen_anext(PyObject *g)
+{
+    if (!le_gen_is_ours(g))
+        return cpython[LE_GEN_ASYNC].anext(g);
+    return le_agen_anext(g);
+}
+
+static PyObject *
+agen_asend(PyObject *g, PyObject *v)
+{
+    if (!le_gen_is_ours(g))
+        return cpython[LE_GEN_ASYNC].asend(g, v);
+    return le_agen_asend(g, v);
+}
+
+static PyObject *
+agen_athrow_tuple(PyObject *g, PyObject *args)
+{
+    if (!le_gen_is_ours(g))
+        return cpython[LE_GEN_ASYNC].athrow(g, args);
+    return le_agen_athrow(g, args);
+}
+
+static PyObject *
+agen_athrow_fast(PyObject *g, PyObject *const *args, Py_ssize_t nargs)
+{
+    PyObject *tuple, *r;
+    if (!le_gen_is_ours(g))
+        return ((_PyCFunctionFast)(void (*)(void))cpython[LE_GEN_ASYNC].athrow)(
+            g, args, nargs);
+    tuple = PyTuple_New(nargs);
+    if (tuple == NULL)
+        return NULL;
+    while (nargs-- > 0) {
+        Py_INCREF(args[nargs]);
+        PyTuple_SET_ITEM(tuple, nargs, args[nargs]);
+    }
+    r = le_agen_athrow(g, tuple);
+    Py_DECREF(tuple);
+    return r;
+}
+
+static PyObject *
+agen_aclose(PyObject *g, PyObject *unused)
+{
+    if (!le_gen_is_ours(g))
+        return cpython[LE_GEN_ASYNC].aclose(g, unused);
+    return le_agen_aclose(g);
+}
+
+/* the coroutine wrapper's (coro.__await__()), each its coroutine's */
+static PyObject *
+wrapper_iternext(PyObject *cw)
+{
+    if (!le_gen_is_ours(CW(cw)))
+        return cpython[WRAPPER].iternext(cw);
+    return iternext_of(CW(cw));
+}
+
+static PyObject *
+wrapper_send(PyObject *cw, PyObject *v)
+{
+    PyObject *out;
+    if (!le_gen_is_ours(CW(cw)))
+        return cpython[WRAPPER].send(cw, v);
+    return method_result(real_step(CW(cw), v, &out), out);
+}
+
+static PyObject *
+wrapper_throw_fast(PyObject *cw, PyObject *const *args, Py_ssize_t nargs)
+{
+    if (!le_gen_is_ours(CW(cw)))
+        return ((_PyCFunctionFast)(void (*)(void))cpython[WRAPPER].throw_)(
+            cw, args, nargs);
+    return throw_of(CW(cw), args, nargs);
+}
+
+static PyObject *
+wrapper_throw_tuple(PyObject *cw, PyObject *args)
+{
+    if (!le_gen_is_ours(CW(cw)))
+        return cpython[WRAPPER].throw_(cw, args);
+    return throw_of(CW(cw), &PyTuple_GET_ITEM(args, 0), PyTuple_GET_SIZE(args));
+}
+
+static PyObject *
+wrapper_close(PyObject *cw, PyObject *unused)
+{
+    if (!le_gen_is_ours(CW(cw)))
+        return cpython[WRAPPER].close(cw, unused);
+    return le_gen_close(CW(cw), le_gen_real_words(CW(cw)));
+}
+
+/*** Replacing them ***/
+
+static PyMethodDef method_defs[LE_GEN_KINDS + 1][4];
+static PyGetSetDef frame_getsets[LE_GEN_KINDS];
+
+/* the C function of 'tp''s method 'name' replaced by 'fast' or 'tuple',
+   as its flags take its arguments; CPython's, or NULL with an exception */
+static PyCFunction
+method_swap(PyTypeObject *tp, const char *name, PyCFunction fast,
+            PyCFunction tuple, PyMethodDef *ours, int *flags)
+{
+    PyObject *descr = PyDict_GetItemString(le_type_dict(tp), name);
+    PyMethodDef *cpython_def;
+    PyCFunction ours_fn;
+    int f;
+    if (descr == NULL || Py_TYPE(descr) != &PyMethodDescr_Type) {
+        PyErr_Format(PyExc_SystemError, "lejit: no method %s.%s", tp->tp_name,
+                     name);
+        return NULL;
+    }
+    f = ((PyMethodDescrObject *)descr)->d_method->ml_flags;
+    if (flags != NULL)
+        *flags = f;
+    /* METH_O, METH_NOARGS and METH_VARARGS are all called (self, arg) */
+    ours_fn = (f & METH_FASTCALL) ? fast : tuple;
+    cpython_def = ours_fn == NULL || (f & METH_KEYWORDS)
+                      ? NULL
+                      : le_method_replace(tp, name, f, ours_fn, ours);
+    if (cpython_def == NULL) {
+        PyErr_Format(PyExc_SystemError,
+                     "lejit: method %s.%s takes its arguments unlike LeJIT's",
+                     tp->tp_name, name);
+        return NULL;
+    }
+    return cpython_def->ml_meth;
+}
+
+/* the function a slot wrapper ('__next__', '__anext__') of 'tp' calls
+   replaced by 'ours', as its slot is */
+static int
+wrapper_swap(PyTypeObject *tp, const char *name, void *ours)
+{
+    PyObject *descr = PyDict_GetItemString(le_type_dict(tp), name);
+    if (descr == NULL || Py_TYPE(descr) != &PyWrapperDescr_Type) {
+        PyErr_Format(PyExc_SystemError, "lejit: no slot wrapper %s.%s",
+                     tp->tp_name, name);
+        return -1;
+    }
+    ((PyWrapperDescrObject *)descr)->d_wrapped = ours;
+    return 0;
+}
+
+/* the coroutine wrapper's type, from a coroutine's __await__() */
+static PyTypeObject *
+wrapper_type(void)
+{
+    PyObject *globals = PyDict_New(), *coro = NULL, *wrapper = NULL, *r;
+    PyTypeObject *tp = NULL;
+    if (globals == NULL)
+        return NULL;
+    if (PyDict_SetItemString(globals, "__builtins__", PyEval_GetBuiltins()) <
+        0)
+        goto done;
+    r = PyRun_String("async def f(): pass\n", Py_file_input, globals, globals);
+    if (r == NULL)
+        goto done;
+    Py_DECREF(r);
+    coro = PyObject_CallObject(PyDict_GetItemString(globals, "f"), NULL);
+    if (coro == NULL)
+        goto done;
+    wrapper = PyObject_CallMethod(coro, "__await__", NULL);
+    if (wrapper != NULL)
+        tp = Py_TYPE(wrapper);
+    r = PyObject_CallMethod(coro, "close", NULL);
+    Py_XDECREF(r);
+done:
+    Py_XDECREF(wrapper);
+    Py_XDECREF(coro);
+    Py_DECREF(globals);
+    return tp;
+}
+
+#define SWAP(k, field, slot, ours) \
+    (cpython[k].field = (slot), (slot) = (ours))
+
+DEFINEFN int
+le_gen_types_init(void)
+{
+    static const char *const frame_names[LE_GEN_KINDS] = {
+        "gi_frame", "cr_frame", "ag_frame"};
+    PyTypeObject *types[LE_GEN_KINDS] = {&PyGen_Type, &PyCoro_Type,
+                                         &PyAsyncGen_Type};
+    PyTypeObject *tp;
+    PyGetSetDef *cpython_get;
+    int k;
+#if LE_HAS_INTERPRETER_FRAME
+    marker_init();
+#endif
+    for (k = 0; k < LE_GEN_KINDS; k++) {
+        tp = cpython[k].tp = types[k];
+        SWAP(k, dealloc, tp->tp_dealloc, gen_dealloc);
+        SWAP(k, traverse, tp->tp_traverse, gen_traverse);
+        SWAP(k, finalize, tp->tp_finalize, gen_finalize);
+#if LE_HAS_ITER_SEND
+        SWAP(k, am_send, tp->tp_as_async->am_send, gen_am_send);
+#endif
+        frame_getsets[k].get = gen_get_frame;
+        cpython_get = le_getset_replace(tp, frame_names[k], &frame_getsets[k]);
+        if (cpython_get == NULL) {
+            PyErr_Format(PyExc_SystemError, "lejit: no %s", frame_names[k]);
+            return -1;
+        }
+        cpython[k].frame = cpython_get->get;
+        if (k == LE_GEN_ASYNC)
+            continue;
+        if ((cpython[k].send = method_swap(tp, "send", NULL, gen_send,
+                                           &method_defs[k][0], NULL)) ==
+                NULL ||
+            (cpython[k].throw_ = method_swap(
+                 tp, "throw", (PyCFunction)(void (*)(void))gen_throw_fast,
+                 gen_throw_tuple, &method_defs[k][1], &cpython[k].throw_flags)) ==
+                NULL ||
+            (cpython[k].close = method_swap(tp, "close", NULL, gen_close,
+                                            &method_defs[k][2], NULL)) == NULL)
+            return -1;
+    }
+    tp = &PyGen_Type;
+    SWAP(LE_GEN_GENERATOR, iternext, tp->tp_iternext, gen_iternext);
+    if (wrapper_swap(tp, "__next__", (void *)gen_iternext) < 0)
+        return -1;
+    tp = &PyAsyncGen_Type;
+    SWAP(LE_GEN_ASYNC, anext, tp->tp_as_async->am_anext, agen_anext);
+    if (wrapper_swap(tp, "__anext__", (void *)agen_anext) < 0 ||
+        (cpython[LE_GEN_ASYNC].asend =
+             method_swap(tp, "asend", NULL, agen_asend,
+                         &method_defs[LE_GEN_ASYNC][0], NULL)) == NULL ||
+        (cpython[LE_GEN_ASYNC].athrow = method_swap(
+             tp, "athrow", (PyCFunction)(void (*)(void))agen_athrow_fast,
+             agen_athrow_tuple, &method_defs[LE_GEN_ASYNC][1],
+             &cpython[LE_GEN_ASYNC].athrow_flags)) == NULL ||
+        (cpython[LE_GEN_ASYNC].aclose =
+             method_swap(tp, "aclose", NULL, agen_aclose,
+                         &method_defs[LE_GEN_ASYNC][2], NULL)) == NULL)
+        return -1;
+    tp = cpython[WRAPPER].tp = wrapper_type();
+    if (tp == NULL)
+        return -1;
+    SWAP(WRAPPER, iternext, tp->tp_iternext, wrapper_iternext);
+    if (wrapper_swap(tp, "__next__", (void *)wrapper_iternext) < 0 ||
+        (cpython[WRAPPER].send = method_swap(tp, "send", NULL, wrapper_send,
+                                             &method_defs[WRAPPER][0], NULL)) ==
+            NULL ||
+        (cpython[WRAPPER].throw_ = method_swap(
+             tp, "throw", (PyCFunction)(void (*)(void))wrapper_throw_fast,
+             wrapper_throw_tuple, &method_defs[WRAPPER][1],
+             &cpython[WRAPPER].throw_flags)) == NULL ||
+        (cpython[WRAPPER].close = method_swap(tp, "close", NULL, wrapper_close,
+                                              &method_defs[WRAPPER][2],
+                                              NULL)) == NULL)
+        return -1;
+    return le_agen_types_init();
+}

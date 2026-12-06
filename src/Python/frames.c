@@ -57,6 +57,7 @@
  * compiled code had at the call, which PyFrame_LocalsToFast would write back.
  */
 #include "frames.h"
+#include "../generators.h"
 #include "pyruntime.h"
 #include "../eval_hook.h"
 #include "genrecord.h"
@@ -5711,101 +5712,6 @@ static PyMethodDef le_getframe_def = {
     "Return a frame object from the call stack, counting frames of code\n"
     "compiled by LeJIT (emulated)."};
 
-#if LE_HAS_INTERPRETER_FRAME && !LE_HAS_FRAME_INSTR_PTR
-/* CPython's _PyGen_yf, behind a generator's or coroutine's close(),
-   throw(), gi_yieldfrom and cr_await, takes the word after the frame's
-   prev_instr for a RESUME after a yield from even while the frame runs,
-   where it is the current call's inline cache: an eval hook makes the call
-   deoptimise each time, and its counter can then read as such a RESUME,
-   so a stack word is taken as the awaited object. Each of those runs here
-   with a running frame's place moved to before its first instruction,
-   which is never such a RESUME, and put back after. */
-static PyCFunction gen_close_original[2];
-static _PyCFunctionFast gen_throw_original[2];
-static getter gen_getter_original[2];
-
-/* the running frame of 'gen', moved to before its first instruction; NULL
-   if it isn't running */
-static _Py_CODEUNIT *
-gen_place_hide(PyObject *gen)
-{
-    PyGenObject *g = (PyGenObject *)gen;
-    _PyInterpreterFrame *f = (_PyInterpreterFrame *)g->gi_iframe;
-    _Py_CODEUNIT *place;
-    if (g->gi_frame_state != FRAME_EXECUTING)
-        return NULL;
-    place = f->prev_instr;
-    f->prev_instr = _PyCode_CODE(LE_FRAME_CODE(f)) - 1;
-    return place;
-}
-
-static void
-gen_place_restore(PyObject *gen, _Py_CODEUNIT *place)
-{
-    if (place != NULL)
-        ((_PyInterpreterFrame *)((PyGenObject *)gen)->gi_iframe)->prev_instr =
-            place;
-}
-
-#define GEN_GUARDED(name, decl, call)              \
-    static PyObject *name decl                     \
-    {                                              \
-        _Py_CODEUNIT *place = gen_place_hide(gen); \
-        PyObject *result = call;                   \
-        gen_place_restore(gen, place);             \
-        return result;                             \
-    }
-GEN_GUARDED(gen_close_guarded, (PyObject * gen, PyObject *arg),
-            gen_close_original[0](gen, arg))
-GEN_GUARDED(coro_close_guarded, (PyObject * gen, PyObject *arg),
-            gen_close_original[1](gen, arg))
-GEN_GUARDED(gen_throw_guarded,
-            (PyObject * gen, PyObject *const *args, Py_ssize_t n),
-            gen_throw_original[0](gen, args, n))
-GEN_GUARDED(coro_throw_guarded,
-            (PyObject * gen, PyObject *const *args, Py_ssize_t n),
-            gen_throw_original[1](gen, args, n))
-GEN_GUARDED(gen_yf_guarded, (PyObject * gen, void *closure),
-            gen_getter_original[0](gen, closure))
-GEN_GUARDED(coro_yf_guarded, (PyObject * gen, void *closure),
-            gen_getter_original[1](gen, closure))
-
-static PyMethodDef gen_guarded_defs[2][2];
-static PyGetSetDef gen_guarded_getsets[2];
-
-/* each replaced by one that guards it */
-static void
-gen_guard_init(void)
-{
-    static PyTypeObject *types[2] = {&PyGen_Type, &PyCoro_Type};
-    static const char *yf[2] = {"gi_yieldfrom", "cr_await"};
-    static const PyCFunction closes[2] = {gen_close_guarded,
-                                          coro_close_guarded};
-    static const _PyCFunctionFast throws[2] = {gen_throw_guarded,
-                                               coro_throw_guarded};
-    static const getter yf_wraps[2] = {gen_yf_guarded, coro_yf_guarded};
-    PyMethodDef *close, *throw;
-    PyGetSetDef *yf_cpython;
-    int t;
-    for (t = 0; t < 2; t++) {
-        close = method_replace(types[t], "close", METH_NOARGS, closes[t],
-                               &gen_guarded_defs[t][0]);
-        if (close != NULL)
-            gen_close_original[t] = close->ml_meth;
-        throw = method_replace(types[t], "throw", METH_FASTCALL,
-                               (PyCFunction)(void (*)(void))throws[t],
-                               &gen_guarded_defs[t][1]);
-        if (throw != NULL)
-            gen_throw_original[t] =
-                (_PyCFunctionFast)(void (*)(void)) throw->ml_meth;
-        gen_guarded_getsets[t].get = yf_wraps[t];
-        yf_cpython = getset_replace(types[t], yf[t], &gen_guarded_getsets[t]);
-        if (yf_cpython != NULL)
-            gen_getter_original[t] = yf_cpython->get;
-    }
-}
-#endif
-
 /***************************************************************/
 /* CPython's C API functions that read the thread's innermost frame or a
    frame's locals, replaced at their entries (x64/ipatch.c) for every
@@ -6446,9 +6352,8 @@ psyco_frames_init(void)
         PyObject_CallObject((PyObject *)&PyBaseObject_Type, NULL);
     if (psyco_coro_suspended == NULL)
         PyErr_Print();
-#if LE_HAS_INTERPRETER_FRAME && !LE_HAS_FRAME_INSTR_PTR
-    gen_guard_init();
-#endif
+    if (le_gen_types_init() < 0)
+        PyErr_Print();
 #ifdef PyFrameLocalsProxy_Check
     frame_locals_proxy_init();
 #endif

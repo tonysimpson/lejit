@@ -572,4 +572,15 @@ EXTERNVAR code_t *le_handoff_stub;
 EXTERNFN code_t *
 le_handoff_original(code_t **at);
 
+/* CPython's getter or setter of 'tp''s attribute 'name' replaced by
+   'ours' (NULL keeps CPython's), and its method's C function by 'meth'
+   (taking its arguments as 'flags' say), 'ours' given the rest of
+   CPython's definition: CPython's definition, or NULL where the type has
+   none */
+EXTERNFN PyGetSetDef *
+le_getset_replace(PyTypeObject *tp, const char *name, PyGetSetDef *ours);
+EXTERNFN PyMethodDef *
+le_method_replace(PyTypeObject *tp, const char *name, int flags,
+                  PyCFunction meth, PyMethodDef *ours);
+
 #endif /* _FRAMES_H */
