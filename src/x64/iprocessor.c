@@ -641,8 +641,8 @@ write_stub_trampoline(PsycoObject *po, bool respawn)
    puts it in the slot, and it goes on there with every register as it
    came. Compiling can run a collection, which walks: the call to the
    compiler looks like a compiled call, as the stub trampoline's does,
-   with the frame base where the slots' landing_base says and the call's
-   record above it. */
+   with the frame base where the slots' landing_base says and the return
+   address above it (LE_COMPILE_SLOT). */
 DEFINEVAR code_t *le_return_slot_stubs[LE_RETURN_SLOTS];
 
 static void
@@ -650,21 +650,21 @@ write_return_slot_stubs(PsycoObject *po)
 {
     code_t *common;
     int k;
-    long landed = (1 + LE_RETURN_PARTS) * (long)sizeof(long);
+    long landed = (2 + LE_RETURN_PARTS) * (long)sizeof(long);
     BEGIN_CODE
     common = code;
+    PUSH_R(REG_X64_R10);
     PUSH_R(REG_X64_RAX);
     code = push_return_parts(code);
     MOV_R_R(REG_X64_RDI, REG_X64_R10);
     MOV_R_R(REG_X64_RSI, REG_X64_R11);
-    /* the record in RCX and the frame base in RDX, from the stack pointer
-       where the callee returned in R8 */
+    /* the frame base in RDX, from the stack pointer where the callee
+       returned in R8 */
     MOVSX_QR_DO(REG_X64_RCX, REG_X64_R10, 3);
     ADD_R_R(REG_X64_RCX, REG_X64_R10);
     MOV_R_O(REG_X64_RDX, REG_X64_RCX,
             CALL_RECORD_NOP_SIZE - (long)sizeof(le_return_slots_t) +
                 (long)offsetof(le_return_slots_t, landing_base));
-    LEA_R_O(REG_X64_RCX, REG_X64_RCX, CALL_RECORD_NOP_SIZE);
     LEA_R_O(REG_X64_R8, REG_X64_RSP, landed);
     TEST_R_R(REG_X64_RDX, REG_X64_RDX);
     BEGIN_SHORT_COND_JUMP(0, CC_NS);
@@ -675,17 +675,18 @@ write_return_slot_stubs(PsycoObject *po)
     ADD_R_R(REG_X64_RDX, REG_X64_R8);
     code = c_stack_take(code);
     code = save_tracked_xmm(code);
-    PUSH_R(REG_X64_RCX);
+    PUSH_R(REG_X64_RDI);
     PUSH_R(REG_X64_RDX);
     STORE_CURRENT_FRAME();
     CALL_I(le_return_slot_enter);
-    le_compile_returns[2] = code;
+    le_compile_returns[LE_COMPILE_SLOT] = code;
     ADD_R_I8(REG_X64_RSP, 2 * sizeof(long));
     code = restore_tracked_xmm(code);
     code = c_stack_give(code);
     MOV_R_R(REG_X64_R11, REG_X64_RAX);
     code = pop_return_parts(code);
     POP_R(REG_X64_RAX);
+    POP_R(REG_X64_R10);
     JMP_R(REG_X64_R11);
     for (k = 1; k <= LE_RETURN_SLOTS; k++) {
         le_return_slot_stubs[k - 1] = code;
@@ -697,8 +698,9 @@ write_return_slot_stubs(PsycoObject *po)
 
 /* Makes the real object of a shape (in R11) whose parts are in their
    registers, and returns it in RAX, or NULL with an exception set. Called
-   with the stack at any alignment; keeps the callee-saved registers, as C
-   does. */
+   with the stack at any alignment, the frame base pushed below the
+   return address of the call that returned; keeps the callee-saved
+   registers, as C does. */
 static code_t *le_return_box_glue;
 
 static void
@@ -712,8 +714,17 @@ write_return_box_glue(PsycoObject *po)
     for (i = LE_RETURN_PARTS; i--;) PUSH_R(le_return_regs[i]);
     MOV_R_R(REG_X64_RSI, REG_X64_RSP);
     MOV_R_R(REG_X64_RDI, REG_X64_R11);
-    AND_R_I8(REG_X64_RSP, -16);
+    /* making it can run Python: on the thread's stack, the frame base and
+       the return address its caller pushed above the call
+       (LE_COMPILE_BOX) */
+    code = c_stack_take(code);
+    PUSH_O(REG_X64_RBP, 3 * sizeof(long));
+    PUSH_O(REG_X64_RBP, 2 * sizeof(long));
+    STORE_CURRENT_FRAME();
     CALL_I(le_return_box);
+    le_compile_returns[LE_COMPILE_BOX] = code;
+    ADD_R_I8(REG_X64_RSP, 2 * sizeof(long));
+    code = c_stack_give(code);
     MOV_R_R(REG_X64_RSP, REG_X64_RBP);
     POP_R(REG_X64_RBP);
     RET();
@@ -727,22 +738,18 @@ le_return_conversion_new(le_return_shape_t *shape, code_t *merged,
     PsycoObject *po = PsycoObject_New(0);
     code_t *start = po->code = psyco_code_open(&po->codelimit), *end;
     BEGIN_CODE
-    /* the return address, which the error slot's stub reads in R10 */
+    /* the return address, which the error slot's stub reads in R10, and
+       again for the glue, with the frame base below it */
+    PUSH_R(REG_X64_R10);
     PUSH_R(REG_X64_R10);
     if (landing_base >= 0)
-        landing_base += sizeof(long);
-    /* the frame base above the glue's return address, as at a call, and
-       in the thread's current_frame: the object made can start a
-       collection */
-    if (landing_base >= 0) {
-        LEA_R_O(REG_X64_R10, REG_X64_RSP, landing_base);
-        PUSH_R(REG_X64_R10);
-        STORE_CURRENT_FRAME();
-    }
+        LEA_R_O(REG_X64_R10, REG_X64_RSP, landing_base + 2 * sizeof(long));
+    else
+        MOV_R_O(REG_X64_R10, REG_X64_RSP, -landing_base + 2 * sizeof(long));
+    PUSH_R(REG_X64_R10);
     MOV_R_IABS(REG_X64_R11, (long)shape);
     CALL_I_HERE(le_return_box_glue);
-    if (landing_base >= 0)
-        LEA_R_O(REG_X64_RSP, REG_X64_RSP, sizeof(long));
+    LEA_R_O(REG_X64_RSP, REG_X64_RSP, 2 * sizeof(long));
     POP_R(REG_X64_R10);
     TEST_R_R(REG_X64_RAX, REG_X64_RAX);
     BEGIN_SHORT_COND_JUMP(0, CC_E);

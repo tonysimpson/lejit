@@ -471,10 +471,16 @@ psyco_stub_record_free(le_call_record_t *r);
 #define LE_STUB_SAVED_REGS 13
 EXTERNVAR const reg_t le_stub_saved_regs[LE_STUB_SAVED_REGS];
 #define LE_STUB_XMM_AREA 64
-/* the return addresses of the calls to the compiler the stubs make, at
-   which a walk finds the frame base above and the record of the frame
-   above that, or NULL before the compile has the frame's state */
-#define LE_COMPILE_CALLS 3
+/* the return addresses of the calls out of stubs and glue that can run
+   Python, at which a walk finds the frame base above and the record of the
+   frame above that, or NULL before the compile has the frame's state: the
+   compile stubs' and the respawns' calls to the compiler, and, where the
+   word is the return address of the call that returned instead, a return
+   slot's call to the compiler and a return conversion's to make its
+   object (x64/iprocessor.c) */
+#define LE_COMPILE_SLOT 2
+#define LE_COMPILE_BOX 3
+#define LE_COMPILE_CALLS 4
 EXTERNVAR code_t *le_compile_returns[LE_COMPILE_CALLS];
 /* a record for the next call po writes (PsycoObject.call_record), taken
    between blocks; none while respawning, whose code is written over. With

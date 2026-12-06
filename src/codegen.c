@@ -415,9 +415,11 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
             po->pr.class_unchecked = 1; /* it may assign __class__ */
             po->pr.python_call = 1;
         }
-        /* a call that runs no Python is noted only where a collection
-           can run in it, and with no store: its return address finds it */
-        if ((!(flags & CfNoPython) || LE_GC_IN_ALLOCATION) &&
+        /* a call that runs no Python is noted only where it walks or a
+           collection can run in it, and with no store: its return address
+           finds it */
+        if ((!(flags & CfNoPython) || (flags & CfWalks) ||
+             LE_GC_IN_ALLOCATION) &&
             !po->pr.return_tagged)
             psyco_note_call_site(po,
                                  po->pr.call_site

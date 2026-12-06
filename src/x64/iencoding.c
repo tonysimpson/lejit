@@ -1299,8 +1299,7 @@ call:
         psyco_return_slots_init(
             po, slots, returns,
             switched ? switched_landing(argcount + 2, argcount + 1)
-                     : FRAME_BASE_OFFSET(),
-            !switched);
+                     : FRAME_BASE_OFFSET());
     }
     BEGIN_CODE
     if (switched)
@@ -1434,7 +1433,7 @@ psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent)
     else if (!is_respawning(po)) {
         extra_assert(slots != NULL);
         psyco_return_slots_init(po, slots, &gen_seg_resumes,
-                                FRAME_BASE_OFFSET(), false);
+                                FRAME_BASE_OFFSET());
     }
     BEGIN_CODE
     for (i = REG_TOTAL - 1; i >= 0; i--)
@@ -1620,8 +1619,7 @@ call:
             psyco_return_slots_init(
                 po, slots, returns,
                 switched ? switched_landing(argcount + 3, argcount + 1)
-                         : FRAME_BASE_OFFSET(),
-                !switched);
+                         : FRAME_BASE_OFFSET());
         }
     }
     BEGIN_CODE

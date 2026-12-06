@@ -332,9 +332,8 @@ glue_of(code_t *ret)
     return -1;
 }
 
-/* the record of the call whose return address is at 'slot': a call's,
-   or at a call to the compiler a stub makes, the record above the frame
-   base (x64/iprocessor.c:write_stub_trampoline), NULL if it has none */
+/* whether the return address at 'slot' is of a call with the frame base
+   above it and the frame's record, or return address, above that */
 static bool
 compile_call(char **slot)
 {
@@ -345,11 +344,27 @@ compile_call(char **slot)
     return false;
 }
 
+/* at such a call, the return address of the call that returned, whose
+   record is its frame's; NULL at the others */
+static code_t *
+returned_call(char **slot)
+{
+    return (code_t *)slot[0] == le_compile_returns[LE_COMPILE_SLOT] ||
+                   (code_t *)slot[0] == le_compile_returns[LE_COMPILE_BOX]
+               ? (code_t *)slot[2]
+               : NULL;
+}
+
+/* the record of the call whose return address is at 'slot': a call's,
+   or at such a call, its frame's, NULL if it has none */
 static le_call_record_t *
 slot_call_record(char **slot)
 {
+    code_t *ret;
     if (compile_call(slot))
-        return (le_call_record_t *)slot[2];
+        return (ret = returned_call(slot)) != NULL
+                   ? psyco_call_record_at(ret)
+                   : (le_call_record_t *)slot[2];
     return psyco_call_record_at(le_handoff_original((code_t **)slot));
 }
 
@@ -411,12 +426,11 @@ chain_complete(le_frame_t *f)
     return f;
 }
 
-/* the chain part, up to the end the next glue out from the compiled part
-   'cf' recorded */
+/* the chain part, up to the end the glue 'g' recorded, the next out from
+   the compiled part 'cf' */
 static void
-walk_chain_from(le_walk_t *w, le_frame_t *f, char **cf)
+walk_chain_glue(le_walk_t *w, le_frame_t *f, char **cf, long *g)
 {
-    long *g = glue_out(cf);
     bool consumed;
     w->chain_next = chain_complete(f);
     w->chain_end = g != NULL ? chain_complete(glue_chain(g, &consumed)) : NULL;
@@ -424,12 +438,26 @@ walk_chain_from(le_walk_t *w, le_frame_t *f, char **cf)
     w->state = WALK_CHAIN;
 }
 
+static void
+walk_chain_from(le_walk_t *w, le_frame_t *f, char **cf)
+{
+    walk_chain_glue(w, f, cf, glue_out(cf));
+}
+
 DEFINEFN bool
 le_walk_first(le_walk_t *w, PyThreadState *ts, le_thread_state *t)
 {
     uintptr_t cf = t != NULL ? le_thread_walk_from(t) : 0;
+    long *g = t != NULL && cf == t->current_frame ? (long *)t->entry : NULL;
     w->partial = w->lost = false;
-    walk_chain_from(w, le_frame_current(ts), cf != 0 ? (char **)cf - 1 : NULL);
+    /* the glue the compiled part from current_frame is in: the newest that
+       has run compiled code since it saved its current_frame */
+    while (g != NULL && cf == (uintptr_t)GLUE_WORD(g, LE_GLUE_CF_AT))
+        g = (long *)GLUE_WORD(g, LE_GLUE_ENTRY_AT);
+    if (g == NULL && t != NULL && cf != t->current_frame)
+        g = glue_out((char **)cf - 1);
+    walk_chain_glue(w, le_frame_current(ts), cf != 0 ? (char **)cf - 1 : NULL,
+                    g);
     return le_walk_next(w);
 }
 
@@ -2450,7 +2478,9 @@ le_frames_running(int (*found)(code_t *at, void *arg), void *arg)
             }
             slot = slot_out((char **)cf - 1);
             while (glue_of((code_t *)slot[0]) < 0) {
-                if (found(le_handoff_original((code_t **)slot), arg) < 0)
+                code_t *ret = returned_call(slot);
+                if (found(le_handoff_original((code_t **)slot), arg) < 0 ||
+                    (ret != NULL && found(ret, arg) < 0))
                     return -1;
                 if (slot[1] == NULL)
                     return -1;

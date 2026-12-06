@@ -73,8 +73,6 @@ typedef struct le_return_slots_s {
        stack pointer, or, if negative, in the word -landing_base above it
        (a call made on the thread's stack from a generator's segment) */
     long landing_base;
-    /* whether the code there may call C on the stack it is on */
-    bool landing_calls_c;
 #if ALL_CHECKS
     struct respawn_check_s *check;
 #endif
@@ -102,7 +100,7 @@ le_return_slot_enter(code_t *retaddr, long k);
 /* new code that makes a value of 'shape' real, as it returned, and goes
    on at 'merged' with it in RAX, or, if that fails, at the address in
    '*error_slot', the call's error slot (x64/iprocessor.c); 'landing_base'
-   as in le_return_slots_t where the code may call C there, else -1 */
+   as in le_return_slots_t */
 EXTERNFN code_t *
 le_return_conversion_new(le_return_shape_t *shape, code_t *merged,
                          code_t **error_slot, long landing_base);

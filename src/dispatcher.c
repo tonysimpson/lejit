@@ -2025,8 +2025,7 @@ psyco_respawn_jump(PsycoObject *po)
 
 DEFINEFN void
 psyco_return_slots_init(PsycoObject *po, le_return_slots_t *slots,
-                        le_returns_t *returns, long landing_base,
-                        bool landing_calls_c)
+                        le_returns_t *returns, long landing_base)
 {
     int k;
     for (k = 0; k < LE_RETURN_SLOTS; k++)
@@ -2039,7 +2038,6 @@ psyco_return_slots_init(PsycoObject *po, le_return_slots_t *slots,
     slots->merged = NULL;
     slots->merged_piece = NULL;
     slots->landing_base = landing_base;
-    slots->landing_calls_c = landing_calls_c;
 #if ALL_CHECKS
     slots->check = le_piece_alloc(sizeof(struct respawn_check_s));
     respawn_check_fill(slots->check, po, true);
@@ -2096,10 +2094,9 @@ return_conversion(le_return_slots_t *slots, int k)
     code_t *r;
     SLOT_PIECE_ENTER(slots);
     LE_COMPILE_BEGIN(LE_ENTER_RESPAWN);
-    r = le_return_conversion_new(
-        slots->callee->shapes[k], slots->merged,
-        &slots->slot[LE_RETURN_ERROR - 1],
-        slots->landing_calls_c ? slots->landing_base : -1);
+    r = le_return_conversion_new(slots->callee->shapes[k], slots->merged,
+                                 &slots->slot[LE_RETURN_ERROR - 1],
+                                 slots->landing_base);
     le_edge_add(le_current_piece, slots->merged_piece, 0);
     LE_COMPILE_END(LE_ENTER_RESPAWN);
     LE_PIECE_LEAVE();
