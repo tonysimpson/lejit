@@ -133,6 +133,7 @@ paused_end(PyObject *g, le_gen_words_t *w, le_gen_kind_t kind)
 static void
 unstarted_end(PyObject *g, le_gen_words_t *w, le_gen_kind_t kind)
 {
+    le_gen_unstarted_frame_drop(w);
     w->call = LE_GEN_FINISHED_STUB(kind);
     if (g != NULL)
         le_gen_publish(g);

@@ -567,6 +567,7 @@ le_gen_start_enter(le_gen_words_t *w, PyObject *sent, long k)
         *LE_GEN_LOCAL(stack, slot) = cell;
     }
     w->stack = stack;
+    le_gen_unstarted_frame_start(w, LE_GEN_FRAME_BASE(stack));
     return entry;
 }
 

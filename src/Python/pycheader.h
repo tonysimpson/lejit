@@ -173,7 +173,7 @@ typedef struct {
    for its end; more are taken at their call */
 #define LE_SHARED_PENDING 8
 
-/* pr.thrown at a body's start (pycompiler.c:unstarted_lasti) */
+/* pr.thrown at a body's start (frames.h:le_code_unstarted_lasti) */
 #define LE_THROWN_UNSTARTED 2
 
 typedef struct {

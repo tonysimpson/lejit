@@ -1222,6 +1222,16 @@ le_gen_frame_object(PyObject *g)
     PyFrameObject *f;
     if (le_gen_state(w->call) == LE_GEN_FINISHED)
         Py_RETURN_NONE;
+    if (le_gen_state(w->call) == LE_GEN_CREATED)
+#if LE_HAS_INTERPRETER_FRAME
+        return (PyObject *)le_gen_unstarted_frame(
+            w, code_of(g), le_frame_function(gen_frame(g))->func_globals,
+            le_frame_function(gen_frame(g)), gen_frame(g));
+#else
+        return (PyObject *)le_gen_unstarted_frame(
+            w, code_of(g), ((PyGenObject *)g)->gi_frame->f_globals, NULL,
+            le_frame_of(((PyGenObject *)g)->gi_frame));
+#endif
 #if LE_HAS_INTERPRETER_FRAME
     f = le_gen_body_frame(w, le_frame_function(gen_frame(g)));
 #else
@@ -1360,7 +1370,18 @@ gen_dealloc(PyObject *g)
         if (state == LE_GEN_SUSPENDED || state == LE_GEN_HANDED_OFF) {
             le_gen_frames_end(w);
             le_gen_refs(w, ref_gather);
+            if (!LE_HAS_FRAME_CLEARED_LAST_FIRST)
+                /* popped below in the order CPython's frame clear lets
+                   go of them: first to last */
+                for (i = 0; start + i < gathered.n - 1 - i; i++) {
+                    PyObject *o = gathered.items[start + i];
+                    gathered.items[start + i] =
+                        gathered.items[gathered.n - 1 - i];
+                    gathered.items[gathered.n - 1 - i] = o;
+                }
         }
+        else if (state == LE_GEN_CREATED)
+            le_gen_unstarted_frame_drop(w);
         w->call = LE_GEN_FINISHED_STUB(kind);
         if (w->stack != le_gen_no_stack)
             le_gen_stack_free(w->stack);

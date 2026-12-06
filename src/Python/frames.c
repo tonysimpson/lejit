@@ -7734,6 +7734,135 @@ le_gen_body_frame(le_gen_words_t *w, PyFunctionObject *func)
     return f;
 }
 
+/*** An unstarted generator's frame object ***/
+
+/* the frame objects gi_frame gave real generators not started yet, by
+   their words; few, as few ask */
+static struct {
+    struct le_gen_words_s **words;
+    PyFrameObject **frames;
+    Py_ssize_t n, cap;
+} unstarted;
+
+static Py_ssize_t
+unstarted_find(struct le_gen_words_s *w)
+{
+    Py_ssize_t i;
+    for (i = 0; i < unstarted.n; i++)
+        if (unstarted.words[i] == w)
+            return i;
+    return -1;
+}
+
+/* the frame object kept for 'w', taken out of the table, or NULL */
+static PyFrameObject *
+unstarted_take(struct le_gen_words_s *w)
+{
+    Py_ssize_t i = unstarted.n == 0 ? -1 : unstarted_find(w);
+    PyFrameObject *f;
+    if (i < 0)
+        return NULL;
+    f = unstarted.frames[i];
+    unstarted.n--;
+    unstarted.words[i] = unstarted.words[unstarted.n];
+    unstarted.frames[i] = unstarted.frames[unstarted.n];
+    return f;
+}
+
+DEFINEFN int
+le_code_unstarted_lasti(PyCodeObject *co)
+{
+#if LE_HAS_OPCODE_RETURN_GENERATOR
+    le_code_t c = le_code(co);
+    int pos;
+    for (pos = 0; pos < c.size; pos = le_instr(c, pos).next)
+        if (le_op(c, pos) == RETURN_GENERATOR)
+            return LE_HAS_FRAME_INSTR_PTR ? le_instr(c, pos).next : pos;
+#else
+    (void)co;
+#endif
+    return -1;
+}
+
+DEFINEFN PyFrameObject *
+le_gen_unstarted_frame(struct le_gen_words_s *w, PyCodeObject *co,
+                       PyObject *globals, PyFunctionObject *func,
+                       le_frame_t *from)
+{
+    Py_ssize_t i = unstarted_find(w);
+    PyFrameObject *f;
+    le_frame_t *frame;
+    int k, lasti;
+    if (i >= 0) {
+        Py_INCREF(unstarted.frames[i]);
+        return unstarted.frames[i];
+    }
+    if (unstarted.n == unstarted.cap) {
+        Py_ssize_t cap = unstarted.cap * 2 + 4;
+        void *ws = PyMem_Realloc(unstarted.words, cap * sizeof(void *));
+        void *fs = ws == NULL
+                       ? NULL
+                       : PyMem_Realloc(unstarted.frames, cap * sizeof(void *));
+        if (ws != NULL)
+            unstarted.words = ws;
+        if (fs == NULL)
+            return (PyFrameObject *)PyErr_NoMemory();
+        unstarted.frames = fs;
+        unstarted.cap = cap;
+    }
+    f = psyco_build_pyframe(co, globals, func);
+    if (f == NULL)
+        return NULL;
+    frame = le_frame_of(f);
+    for (k = 0; k < n_locals_plus(co); k++)
+        if (LE_FRAME_WORD(from, k) != NULL) {
+            Py_INCREF(LE_FRAME_WORD(from, k));
+            le_frame_word_set(frame, k, LE_FRAME_WORD(from, k));
+        }
+    lasti = le_code_unstarted_lasti(co);
+#if LE_HAS_INTERPRETER_FRAME
+    /* before the first traceable instruction, which le_frame_set_lasti
+       never goes */
+    LE_FRAME_PLACE(frame) = _PyCode_CODE(co) + lasti / (int)LE_UNIT;
+#else
+    le_frame_set_lasti(frame, le_lasti_of(lasti));
+#endif
+    le_pyframe_set_executing(f, 0);
+    unstarted.words[unstarted.n] = w;
+    unstarted.frames[unstarted.n] = f;
+    unstarted.n++;
+    Py_INCREF(f);
+    return f;
+}
+
+DEFINEFN void
+le_gen_unstarted_frame_start(struct le_gen_words_s *w, char *base)
+{
+    PyFrameObject *f = unstarted_take(w);
+    le_frame_rec_t *r;
+    int k;
+    if (f == NULL)
+        return;
+    /* the body's values are read from its record from now on */
+    for (k = 0; k < n_locals_plus(le_pyframe_code(f)); k++)
+        Py_XDECREF(le_frame_word_take(le_frame_of(f), k));
+    r = rec_make(word_at(base), base);
+    if (r == NULL) {
+        Py_DECREF(f);
+        return;
+    }
+    r->body = 1;
+    le_pyframe_set_executing(f, 1);
+    level_set(&r->level[0], f);
+}
+
+DEFINEFN void
+le_gen_unstarted_frame_drop(struct le_gen_words_s *w)
+{
+    PyFrameObject *f = unstarted_take(w);
+    Py_XDECREF(f);
+}
+
 /*** The hand-off of a paused generator (COMPILED_FRAMES Locals 9) ***/
 
 /* A write to a paused generator's locals replaces its call address with
@@ -8218,7 +8347,17 @@ le_gen_frames_end(le_gen_words_t *w)
     (void)frame;
 #endif
     /* a frame object made for the paused body gets the locals the
-       yield's record gives, as at an end */
+       yield's record gives, as at an end: while the record is listed,
+       which the yield's record is read through */
+    {
+        int k;
+        for (k = 0; k <= LE_INLINE_DEPTH; k++) {
+            frame_level_t *lv = &fr->level[k];
+            if (lv->frame != NULL && !lv->real && !lv->suspended &&
+                !lv->resumed && Py_REFCNT(lv->frame) > 1)
+                level_final_locals(lv);
+        }
+    }
     le_frame_take_ownership(word, -1);
     le_frame_release(word);
     PyErr_Restore(t, v, tb);

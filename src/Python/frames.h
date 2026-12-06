@@ -586,6 +586,29 @@ le_gen_body_frame(struct le_gen_words_s *w, PyFunctionObject *func);
    stack. The exception set, if any, is kept. */
 EXTERNFN void
 le_gen_frames_end(struct le_gen_words_s *w);
+/* The frame object of a real generator not started yet, 'g' of words
+   'w', code 'co', in 'globals' and of the function 'func' where known,
+   whose frame 'from' holds what its call bound: made the first time
+   (CPython's place before the first instruction, its locals what 'from'
+   holds) and kept for 'w' until its body starts and takes it over
+   (le_gen_unstarted_frame_start), or the generator ends unstarted
+   (le_gen_unstarted_frame_drop). A new reference, or NULL with an
+   exception. */
+EXTERNFN PyFrameObject *
+le_gen_unstarted_frame(struct le_gen_words_s *w, PyCodeObject *co,
+                       PyObject *globals, PyFunctionObject *func,
+                       le_frame_t *from);
+/* the body of 'w' started, its frame base 'base': the frame object kept
+   for it, if any, its level 0's, reading the body's values from now on */
+EXTERNFN void
+le_gen_unstarted_frame_start(struct le_gen_words_s *w, char *base);
+EXTERNFN void
+le_gen_unstarted_frame_drop(struct le_gen_words_s *w);
+/* where CPython's frame of a generator not started yet is: its
+   RETURN_GENERATOR (the instruction after it where a frame's place is the
+   next instruction), or before the first instruction; in bytes */
+EXTERNFN int
+le_code_unstarted_lasti(PyCodeObject *co);
 /* Called by le_gen_handoff_stub (x64/iprocessor.c) at a resume of a
    generator handed to ceval, whose body's frame base is 'base', with the
    value sent (borrowed) or, in context 'k' LE_RETURN_ERROR, the exception

@@ -2099,25 +2099,6 @@ PsycoTraceBack_Here(PsycoObject *po, int pos)
     traceback_at(po, le_place(le_code(po->pr.co), pos));
 }
 
-/* The place of CPython's frame of a generator not started yet, which an
-   exception thrown into it is raised at: where RETURN_GENERATOR left it
-   (the instruction after it, where the frame's place is the next
-   instruction's), or before the first */
-static int
-unstarted_lasti(PyCodeObject *co)
-{
-#if LE_HAS_OPCODE_RETURN_GENERATOR
-    le_code_t c = le_code(co);
-    int pos;
-    for (pos = 0; pos < c.size; pos = le_instr(c, pos).next)
-        if (le_op(c, pos) == RETURN_GENERATOR)
-            return LE_HAS_FRAME_INSTR_PTR ? le_instr(c, pos).next : pos;
-#else
-    (void)co;
-#endif
-    return -1;
-}
-
 /* record a traceback entry for the current virtual Python exception, at
    'lasti' */
 static void
@@ -11850,7 +11831,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
 
         /* a body's frame is its own, whose entry is made as any other */
         if (thrown_in == LE_THROWN_UNSTARTED) {
-            int lasti = unstarted_lasti(po->pr.co);
+            int lasti = le_code_unstarted_lasti(po->pr.co);
             traceback_at(po, lasti);
 #if LE_HAS_INTERPRETER_FRAME
             /* before the first traceable instruction, where a frame's
