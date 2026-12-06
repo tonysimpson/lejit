@@ -212,6 +212,10 @@ typedef struct {
     char return_tagged;     /* the frame is on its way out
                                (pycompiler.c:exit_function): its calls get
                                no record, so a walk doesn't see it */
+    char words_stay;        /* the resumable generator's exit leaves its
+                               frame's words as they are: it is paused at a
+                               yield (pycompiler.c:yield_resumable), or
+                               ceval ran it on (resume_in_ceval) */
     char inline_saved;      /* inline_ran_python of each inlined frame's
                                parent, saved while it runs: level k's
                                parent's at bit k - 1 */
