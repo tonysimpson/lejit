@@ -5097,15 +5097,19 @@ static struct {
 } proxy_slots;
 
 /* each exposes its frames ('exposes') and runs CPython's ('call') as one
-   read (view_begin, view_end) */
-#define PROXY_CALL(type, exposes, call) \
-    do {                                \
-        type result;                    \
-        view_begin();                   \
-        exposes;                        \
-        result = call;                  \
-        view_end();                     \
-        return result;                  \
+   read (view_begin, view_end). Another interpreter, which runs nothing
+   compiled and has a GIL and an allocator of its own, runs CPython's
+   alone: the reads are shared state of the main one. */
+#define PROXY_CALL(type, exposes, call)                               \
+    do {                                                              \
+        type result;                                                  \
+        if (PyThreadState_GET()->interp != PyInterpreterState_Main()) \
+            return call;                                              \
+        view_begin();                                                 \
+        exposes;                                                      \
+        result = call;                                                \
+        view_end();                                                   \
+        return result;                                                \
     } while (0)
 
 static PyObject *
