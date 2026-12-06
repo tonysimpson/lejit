@@ -166,9 +166,6 @@ psyco_code_piece(code_t *code);
    no longer roots, for the mark to free */
 EXTERNFN void
 le_pieces_release(le_code_extra_t *x);
-/* the pieces of 'x' are no longer roots: its code went cold */
-EXTERNFN void
-le_pieces_unroot(le_code_extra_t *x);
 
 /* whether 'o' may die while code specialised on it lives
    (codemanager.c:looks_short_lived) */

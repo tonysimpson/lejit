@@ -149,8 +149,10 @@ def ends_stopping(n):
 
 
 def store_and_end(n):
+    # each read while it runs: code not run for a few full collections
+    # goes cold and is freed
     fns = (stores, deletes, ends_returning, ends_raising, ends_stopping)
-    return [(f.__name__, both(f, n)) for f in fns], compiled(*fns)
+    return [(f.__name__, both(f, n), compiled(f)) for f in fns]
 
 
 # A local bound in one generator's frame and unbound in another's at the

@@ -2912,7 +2912,7 @@ gen_breaker_test(PsycoObject *po, vinfo_t *vts, bool starting)
    trips, and only where 'co' isn't the code being compiled. A record already
    made ('vgen' laid out as a record) has its globals and builtins untested:
    vgen_start made it only for the table's, which the table keeps
-   (eval_hook.c:le_gen_layout_clear), and a frame's never change.
+   (eval_hook.c:le_gen_layout_forget), and a frame's never change.
    'starting' as for gen_breaker_test. */
 static int
 gen_run_tests(PsycoObject *po, PyCodeObject *co, vinfo_t *vt, vinfo_t *vts,

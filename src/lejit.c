@@ -205,21 +205,23 @@ le_code_extra_free(le_code_extra_t *x)
 }
 
 DEFINEFN void
-le_code_extra_reset(le_code_extra_t *x, PyObject **entry_point)
+le_code_extra_freed(le_code_extra_t *x, le_piece_t *p)
 {
-    if (x == le_gen_interpreted_x)
-        le_gen_interpreted = NULL;
-    x->unresumable = 0;
-    le_gen_layout_clear(le_code_extra_code(x), x);
-    *entry_point = x->entry_point;
-    x->entry_point = NULL;
-    le_pieces_unroot(x);
-    x->unsupported = 0;
-    x->entry_globals = x->entry_builtins = NULL;
+    CodeBufferObject *entry = (CodeBufferObject *)x->entry_point;
+    if (entry != NULL && (PyObject *)entry != Py_None && entry->piece == p) {
+        if (x == le_gen_interpreted_x)
+            le_gen_interpreted = NULL;
+        x->unresumable = 0;
+        x->entry_point = NULL;
+        Py_DECREF(entry);
+        x->unsupported = 0;
+        x->entry_globals = x->entry_builtins = NULL;
+        x->frameless = 0;
+    }
     /* the serial stays: the code object lives, and code compiled for it
        that is still reached replays with it */
-    x->cold = 0;
-    x->frameless = 0;
+    /* its code object may be dead, its record not yet freed */
+    le_gen_layout_forget(x, p);
 }
 
 static int
