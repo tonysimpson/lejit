@@ -19,7 +19,10 @@ static void
 code_written_add(long n);
 typedef struct open_extent_s open_extent_t;
 static void
-room_close(open_extent_t *x, code_t *code);
+room_close(open_extent_t *x, code_t *code, le_return_site_t *site);
+static void
+room_keep(le_return_site_t *site, le_piece_t *owner, code_t *code,
+          code_t *end);
 static void
 piece_give_back(le_piece_t *p, code_t *start, code_t *end);
 /* less than this left unused at the end of a chunk stays with its piece,
@@ -493,7 +496,7 @@ psyco_code_close(code_t *code)
                 c->room_site = NULL;
             }
             if (x.room) {
-                room_close(&x, code);
+                room_close(&x, code, site);
                 return;
             }
             /* nothing written: a jump to a new extent at the last END_CODE
@@ -514,8 +517,11 @@ psyco_code_close(code_t *code)
             if (site != NULL && x.records - code >= EXTENT_MIN) {
                 /* the room stays the piece's, as part of the code before
                    it, which moves with it, but isn't counted as written
-                   until it is */
-                code_t *keep = code + EXTENT_MIN;
+                   until it is; big enough to leave a room for a call in
+                   the code compiled there */
+                code_t *keep = x.records - code > EXTENT_PREFERRED
+                                   ? code + EXTENT_PREFERRED
+                                   : x.records;
 #if ALL_CHECKS || LE_CODESTATS
                 psyco_stat_code_bytes += code - x.start;
 #endif
@@ -525,11 +531,7 @@ psyco_code_close(code_t *code)
                 code_written_add(-(keep - code));
                 if (x.records < x.end)
                     piece_add_extent(x.piece, x.records, x.end);
-                site->room = code;
-                LE_RELOC_SLOT(&site->room);
-                site->room_end = keep;
-                LE_RELOC_SLOT_END(&site->room_end);
-                site->room_piece = x.piece;
+                room_keep(site, x.piece, code, keep);
                 return;
             }
             /* checked builds fill the padding, which must stay in the extent
@@ -580,10 +582,22 @@ psyco_code_open_room(le_piece_t *owner, code_t *start, code_t *end,
     *limit = end - GUARANTEED_MINIMUM - RECORDS_ROOM;
 }
 
-/* a room written up to 'code' and its records: counted as code now, and
-   the rest given back */
+/* 'site''s room: [code, end), held by 'owner' */
 static void
-room_close(open_extent_t *x, code_t *code)
+room_keep(le_return_site_t *site, le_piece_t *owner, code_t *code, code_t *end)
+{
+    site->room = code;
+    LE_RELOC_SLOT(&site->room);
+    site->room_end = end;
+    LE_RELOC_SLOT_END(&site->room_end);
+    site->room_piece = owner;
+}
+
+/* a room written up to 'code' and its records: counted as written now, and
+   the rest given back, or kept as the room of 'site', whose call ends the
+   code written */
+static void
+room_close(open_extent_t *x, code_t *code, le_return_site_t *site)
 {
     le_piece_t *o = x->room_piece;
     if (code > x->records)
@@ -592,7 +606,9 @@ room_close(open_extent_t *x, code_t *code)
     psyco_stat_code_bytes += code - x->start;
 #endif
     code_written_add((code - x->start) + (x->end - x->records));
-    if (o != NULL && x->records - code >= GIVE_BACK_MIN)
+    if (site != NULL && x->records - code >= EXTENT_MIN)
+        room_keep(site, o, code, x->records);
+    else if (x->records - code >= GIVE_BACK_MIN)
         piece_give_back(o, code, x->records);
 }
 

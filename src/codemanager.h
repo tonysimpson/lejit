@@ -26,14 +26,15 @@ psyco_code_continue(code_t **pcode, code_t **plimit);
 EXTERNFN code_t *
 psyco_code_take(size_t n);
 /* A call's inline code (returns.h) is compiled into the room kept after
-   the jump that ends its block: psyco_code_close keeps EXTENT_MIN bytes
-   after it, if the extent has them, for the site
+   the jump that ends its block: psyco_code_close keeps up to
+   EXTENT_PREFERRED bytes after it, at least EXTENT_MIN, for the site
    le_return_site_wants_room named, in 'site->room', held by the piece
    that holds the code before it, with which it moves and is freed, but
    not counted as written. psyco_code_open_room opens [start, end) of the
    piece 'owner' as an extent of the current piece, as psyco_code_open
    would, its records written down from 'end'; closed, what was written
-   counts as code and the rest goes back. psyco_code_room_give_back gives
+   counts as code and the rest goes back, or, if a call ends the code
+   written there, is that call's room. psyco_code_room_give_back gives
    back a room never opened. */
 EXTERNFN void
 psyco_code_open_room(le_piece_t *owner, code_t *start, code_t *end,
