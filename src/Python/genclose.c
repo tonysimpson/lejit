@@ -45,14 +45,18 @@ block_of(le_gen_words_t *w)
 }
 
 /* One step of the generator of words 'w': a send of 'sent', or with NULL
-   a throw of the exception set. */
+   a throw of the exception set, in LE_GEN_THROW_IN where 'throw_in'. */
 static le_send_t
-step(PyObject *g, le_gen_words_t *w, PyObject *sent, PyObject **out)
+step(PyObject *g, le_gen_words_t *w, PyObject *sent, bool throw_in,
+     PyObject **out)
 {
     le_send_t r;
     if (g != NULL)
         le_gen_publish_running(g);
-    r = sent != NULL ? le_gen_send_c(w, sent, out) : le_gen_throw_c(w, out);
+    if (sent != NULL)
+        r = le_gen_send_c(w, sent, out);
+    else
+        r = throw_in ? le_gen_throw_in_c(w, out) : le_gen_throw_c(w, out);
     if (g != NULL)
         le_gen_publish(g);
     return r;
@@ -191,7 +195,7 @@ le_gen_close(PyObject *g, le_gen_words_t *w)
     }
 #endif
     PyErr_SetNone(PyExc_GeneratorExit);
-    switch (step(g, w, NULL, &out)) {
+    switch (step(g, w, NULL, false, &out)) {
         case LE_SEND_NEXT:
             Py_DECREF(out);
             PyErr_SetString(PyExc_RuntimeError, ignored_msg[kind]);
@@ -267,9 +271,10 @@ failed:
 }
 
 DEFINEFN le_send_t
-le_gen_throw(PyObject *g, le_gen_words_t *w, PyObject *typ, PyObject *val,
-             PyObject *tb, PyObject **out)
+le_gen_throw(PyObject *g, le_gen_words_t *w, int close_on_genexit,
+             PyObject *typ, PyObject *val, PyObject *tb, PyObject **out)
 {
+    bool throw_in;
 #if LE_HAS_GEN_THROW_STATE_FIRST
     /* the error of the state comes before any about what is thrown */
     code_t *call = w != NULL ? w->call : NULL;
@@ -285,9 +290,11 @@ le_gen_throw(PyObject *g, le_gen_words_t *w, PyObject *typ, PyObject *val,
         return LE_SEND_ERROR;
     }
 #endif
+    throw_in = !close_on_genexit &&
+               PyErr_GivenExceptionMatches(typ, PyExc_GeneratorExit);
     if (throw_set(typ, val, tb) < 0 || w == NULL)
         return LE_SEND_ERROR; /* no words: CPython's own, finished */
-    return step(g, w, NULL, out);
+    return step(g, w, NULL, throw_in, out);
 }
 
 DEFINEFN le_send_t
@@ -316,7 +323,7 @@ le_gen_throw_args(PyObject *g, le_gen_words_t *w, PyObject *const *args,
                      1) < 0)
         return LE_SEND_ERROR;
 #endif
-    return le_gen_throw(g, w, args[0], nargs > 1 ? args[1] : NULL,
+    return le_gen_throw(g, w, 1, args[0], nargs > 1 ? args[1] : NULL,
                         nargs > 2 ? args[2] : NULL, out);
 }
 

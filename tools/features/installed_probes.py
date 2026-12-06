@@ -1696,24 +1696,6 @@ def ATHROW_ARGS_AT_CREATION():
 
 
 @probe
-def ATHROW_BAD_ARGS_LEAVE_RUNNING():
-    """an async generator whose athrow() had arguments it can't unpack is
-    left running (run: ag_running after athrow() with none)"""
-    async def ag():
-        yield 1
-    a = ag()
-    try:
-        x = a.athrow()
-    except TypeError:
-        return False, 'run: athrow() raised TypeError as it was called'
-    try:
-        x.send(None)
-    except TypeError:
-        pass
-    return bool(a.ag_running), 'run: ag_running %r' % (a.ag_running,)
-
-
-@probe
 def AGEN_AWAITABLE_CLAIMS_RUNNING():
     """aclose() of an async generator paused in an await, sent a value at
     its first send, says it can't send a non-None value, not that the

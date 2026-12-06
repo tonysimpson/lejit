@@ -30,6 +30,11 @@ le_gen_throw_c(le_gen_words_t *w, PyObject **out)
 {
     UNBUILT("le_gen_throw_c");
 }
+DEFINEFN le_send_t
+le_gen_throw_in_c(le_gen_words_t *w, PyObject **out)
+{
+    UNBUILT("le_gen_throw_in_c");
+}
 DEFINEFN vinfo_t *
 psyco_gen_resume(PsycoObject *po, vinfo_t *vgen, vinfo_t *vsent, int how,
                  int *context)

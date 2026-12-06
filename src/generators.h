@@ -28,6 +28,7 @@
 #include "psyco.h"
 #include "vcompiler.h"
 #include "compact.h"
+#include "returns.h"
 #include "Python/frames.h"
 
 /* The two words, the same in a compact block's slots 0 and 1 and in a
@@ -124,6 +125,14 @@ EXTERNFN le_send_t
 le_gen_send_c(le_gen_words_t *w, PyObject *sent, PyObject **out);
 EXTERNFN le_send_t
 le_gen_throw_c(le_gen_words_t *w, PyObject **out);
+/* The context a resume throws in with GeneratorExit set where the body,
+   paused in a yield from or await, throws it into its inner without
+   closing it (CPython's _gen_throw with close_on_genexit 0, for aclose()
+   and athrow()); anywhere else it is the error context. No callee returns
+   it. le_gen_throw_in_c resumes in it. */
+#define LE_GEN_THROW_IN (LE_RETURN_ERROR + 1)
+EXTERNFN le_send_t
+le_gen_throw_in_c(le_gen_words_t *w, PyObject **out);
 
 /* The pool: a stack of at least 'size' bytes, its address (its top) with
    its top's size filled in; given back; and each stack handed out, for the
@@ -207,11 +216,12 @@ le_gen_frames_end(le_gen_words_t *w);
    with the exception */
 EXTERNFN PyObject *
 le_gen_close(PyObject *g, le_gen_words_t *w);
-/* throw(typ, val, tb) as CPython's _gen_throw takes them, and the throw()
-   method's own arguments as its gen_throw takes them */
+/* throw(typ, val, tb) as CPython's _gen_throw takes them, GeneratorExit
+   closing an inner the body awaits unless 'close_on_genexit' is 0; and
+   the throw() method's own arguments as its gen_throw takes them */
 EXTERNFN le_send_t
-le_gen_throw(PyObject *g, le_gen_words_t *w, PyObject *typ, PyObject *val,
-             PyObject *tb, PyObject **out);
+le_gen_throw(PyObject *g, le_gen_words_t *w, int close_on_genexit,
+             PyObject *typ, PyObject *val, PyObject *tb, PyObject **out);
 EXTERNFN le_send_t
 le_gen_throw_args(PyObject *g, le_gen_words_t *w, PyObject *const *args,
                   Py_ssize_t nargs, PyObject **out);
