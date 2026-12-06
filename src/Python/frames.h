@@ -262,6 +262,9 @@ struct le_call_record_s {
     int below;
     /* a compiled call's: its callee's function follows the values */
     bool callee;
+    /* how many of the C call's arguments the frame owns follow them (and
+       the callee's function) */
+    unsigned char owned;
     bool site; /* it has a return site before it (returns.h) */
     /* a compiled call's callee is a coroutine's body started by its
        await (frames.c:psyco_coros_realise) */

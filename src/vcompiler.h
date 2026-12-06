@@ -909,6 +909,11 @@ struct PsycoObject_s {
     /* the function the next compiled call calls, borrowed, for its record
        (Python/frames.h:le_record_callee) */
     vinfo_t *call_callee;
+    /* the next C call's arguments the frame owns, as a tuple of arguments
+       made for it, for its record: a hand-off at the call frees them, as
+       the code after it would (Python/frames.h:le_call_record_s) */
+    vinfo_t *call_owned[4];
+    char call_nowned;
     /* the next compiled call's callee is a coroutine's body started by its
        await (Python/frames.h:le_call_record_s) */
     char call_coro;
