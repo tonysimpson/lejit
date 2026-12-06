@@ -10,23 +10,7 @@ DEFINEVAR code_t *le_gen_start_stub;
 DEFINEVAR code_t *le_gen_running_stubs;
 DEFINEVAR code_t *le_gen_finished_stubs;
 DEFINEVAR code_t *le_gen_handoff_stub;
-DEFINEVAR char *le_gen_no_stack;
 
-DEFINEFN le_gen_kind_t
-le_gen_kind_of(PyCodeObject *co)
-{
-    UNBUILT("le_gen_kind_of");
-}
-DEFINEFN int
-le_gen_state(code_t *call)
-{
-    UNBUILT("le_gen_state");
-}
-DEFINEFN le_gen_words_t *
-le_gen_words_of(PyObject *g)
-{
-    UNBUILT("le_gen_words_of");
-}
 DEFINEFN le_layout_t *
 le_gen_layout(PyCodeObject *co)
 {
@@ -46,21 +30,6 @@ DEFINEFN le_send_t
 le_gen_throw_c(le_gen_words_t *w, PyObject **out)
 {
     UNBUILT("le_gen_throw_c");
-}
-DEFINEFN char *
-le_gen_stack_new(size_t size)
-{
-    UNBUILT("le_gen_stack_new");
-}
-DEFINEFN void
-le_gen_stack_free(char *stack)
-{
-    UNBUILT("le_gen_stack_free");
-}
-DEFINEFN void
-le_gen_stacks_each(void (*fn)(char *stack, void *arg), void *arg)
-{
-    UNBUILT("le_gen_stacks_each");
 }
 DEFINEFN vinfo_t *
 psyco_gen_resume(PsycoObject *po, vinfo_t *vgen, vinfo_t *vsent, int how,

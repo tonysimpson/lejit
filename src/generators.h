@@ -98,7 +98,8 @@ EXTERNVAR char *le_gen_no_stack;
 
 /* a compact block's words */
 #define LE_GEN_BLOCK_WORDS(c) ((le_gen_words_t *)(c)->slots)
-/* the words of a generator, compact or real (ours), or NULL */
+/* the words of a generator: 'g' a block's word (tagged), or a real
+   object, NULL if not ours */
 EXTERNFN le_gen_words_t *
 le_gen_words_of(PyObject *g);
 /* the layout of the blocks of generators of 'co'; NULL with an exception */

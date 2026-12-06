@@ -7,6 +7,7 @@
 #include "Python/frames.h"
 #include "eval_hook.h"
 #include "segments.h"
+#include "generators.h"
 #include "Python/pyruntime.h"
 #include "Python/pycompiler.h"
 #include "Objects/pmethodobject.h"
@@ -664,6 +665,59 @@ le_collect(PyObject *self, PyObject *unused)
 }
 #endif
 
+#if ALL_CHECKS
+static void
+stacks_count(char *stack, void *arg)
+{
+    (void)stack;
+    ++*(long *)arg;
+}
+
+/* The pool of generators' stacks (generators.c): stacks of several sizes
+   handed out, listed, given back and handed out again from their thread's
+   free lists. None, or an AssertionError naming what went wrong. */
+static PyObject *
+le_gen_stacks_check(PyObject *self, PyObject *unused)
+{
+    static const size_t sizes[] = {0, 100, 400, 1000, 5000, 60000};
+    enum { N = sizeof(sizes) / sizeof(sizes[0]) };
+    char *stacks[N];
+    long before = 0, during = 0, after = 0;
+    const char *wrong = NULL;
+    int i;
+    le_gen_stacks_each(stacks_count, &before);
+    for (i = 0; i < N; i++) {
+        if ((stacks[i] = le_gen_stack_new(sizes[i])) == NULL)
+            return NULL;
+        if ((uintptr_t)stacks[i] & 15)
+            wrong = "a stack's top is not 16-byte aligned";
+        if (LE_GEN_TOP(stacks[i])->size < sizes[i] + sizeof(le_gen_top_t))
+            wrong = "a stack is smaller than asked";
+        memset(stacks[i] - LE_GEN_TOP(stacks[i])->size + 64, 0x5a, sizes[i]);
+    }
+    le_gen_stacks_each(stacks_count, &during);
+    for (i = N - 1; i >= 0; i--) le_gen_stack_free(stacks[i]);
+    le_gen_stacks_each(stacks_count, &after);
+    if (during != before + N || after != before)
+        wrong = "the stacks handed out are not all listed";
+    for (i = 0; i < N && wrong == NULL; i++) {
+        char *again = le_gen_stack_new(sizes[i]);
+        int j, found = 0;
+        if (again == NULL)
+            return NULL;
+        for (j = 0; j < N; j++) found |= again == stacks[j];
+        if (!found)
+            wrong = "a stack given back is not handed out again";
+        le_gen_stack_free(again);
+    }
+    if (wrong != NULL) {
+        PyErr_SetString(PyExc_AssertionError, wrong);
+        return NULL;
+    }
+    Py_RETURN_NONE;
+}
+#endif
+
 DEFINEVAR PyMethodDef le_testing_methods[] = {
 #if LE_CODESTATS
     {"_codestats", le_codestats, METH_NOARGS, "Code size per instruction."},
@@ -691,6 +745,8 @@ DEFINEVAR PyMethodDef le_testing_methods[] = {
      "{offset: blocks compiled} at each merge point with any, or None."},
     {"_inlinable", le_inlinable, METH_O,
      "True if calls to this code object are inlined."},
+    {"_gen_stacks_check", le_gen_stacks_check, METH_NOARGS,
+     "None if generators' stack pool behaves, else AssertionError."},
     {"_unregistered_metas", le_unregistered_metas, METH_NOARGS,
      "['module.name: why'] for each meta that wasn't registered."},
 #endif
