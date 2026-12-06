@@ -512,7 +512,16 @@ psyco_code_continue(code_t **pcode, code_t **plimit)
     code_t *code = *pcode;
     code_t *next, *jump = code;
     open_extent_t *x;
-    if (code - *plimit > GUARANTEED_MINIMUM - MAXIMUM_SIZE_OF_FAR_JUMP)
+    int i;
+    /* the jump fits below the extent's records: a record taken lowers the
+       limit, which may leave the code further past it than a block
+       writes, but never closer to the records than GUARANTEED_MINIMUM
+       from where it was taken */
+    for (i = nopen; i--;)
+        if (open_ext[i].start <= code && code <= open_ext[i].end)
+            break;
+    if (i < 0 ? code - *plimit > GUARANTEED_MINIMUM - MAXIMUM_SIZE_OF_FAR_JUMP
+              : code + MAXIMUM_SIZE_OF_FAR_JUMP > open_ext[i].records)
         Py_FatalError("psyco: code buffer overflowing");
     next = open_extent(plimit);
     x = &open_ext[nopen - 1];
