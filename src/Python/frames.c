@@ -5420,7 +5420,10 @@ capi_hold(PyFrameObject *f)
 }
 
 /* compiled code runs the thread's innermost frame, so the innermost frame
-   Python sees may be another than the thread's */
+   Python sees may be another than the thread's; not while C has made the
+   thread look as if it had no frame (a C thread's first call): the
+   thread's frames no longer lead to the one the compiled code entered
+   from */
 static bool
 capi_compiled_innermost(PyThreadState *ts)
 {
@@ -5429,7 +5432,8 @@ capi_compiled_innermost(PyThreadState *ts)
     if (capi_finding || ts == NULL || (t = le_thread_state_of(ts)) == NULL ||
         t->entry == 0)
         return false;
-    return le_walk_first(&w, ts, t) && w.rec != NULL;
+    return le_walk_first(&w, ts, t) && w.rec != NULL &&
+           !(w.chain_next == NULL && w.chain_end != NULL);
 }
 
 static PyObject *
