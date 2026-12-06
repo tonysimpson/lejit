@@ -1227,7 +1227,8 @@ eval_frame(PyThreadState *tstate, le_frame_t *frame, int throwflag)
         }
 #endif
         if (frame->owner == FRAME_OWNED_BY_GENERATOR)
-            return le_gen_is_ours((PyObject *)le_frame_gen(frame))
+            return le_gen_is_ours((PyObject *)le_frame_gen(frame)) ||
+                           (!throwflag && le_gen_adopt(tstate, frame))
                        ? le_gen_hook(tstate, frame, throwflag)
                        : original_eval_frame(tstate, frame, throwflag);
         /* the call of a generator function: LeJIT makes the generator */
@@ -1241,7 +1242,9 @@ eval_frame(PyThreadState *tstate, le_frame_t *frame, int throwflag)
                 return result;
         }
 #else
-        if (frame->f_gen != NULL && le_gen_is_ours(frame->f_gen))
+        if (frame->f_gen != NULL &&
+            (le_gen_is_ours(frame->f_gen) ||
+             (!throwflag && le_gen_adopt(tstate, frame))))
             return le_gen_hook(tstate, frame, throwflag);
 #endif
         return original_eval_frame(tstate, frame, throwflag);
@@ -1318,8 +1321,11 @@ static PyObject *
 eval_frame(PyFrameObject *frame, int throwflag)
 {
     if (frame->f_code->co_flags & LE_GENERATOR_FLAGS) {
-        if (frame->f_gen != NULL && le_gen_is_ours(frame->f_gen))
-            return le_gen_hook(PyThreadState_GET(), frame, throwflag);
+        PyThreadState *tstate = PyThreadState_GET();
+        if (frame->f_gen != NULL &&
+            (le_gen_is_ours(frame->f_gen) ||
+             (!throwflag && le_gen_adopt(tstate, frame))))
+            return le_gen_hook(tstate, frame, throwflag);
         return original_eval_frame(frame, throwflag);
     }
     return LeFunc_Eval(frame, throwflag);

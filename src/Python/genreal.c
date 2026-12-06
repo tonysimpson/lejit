@@ -26,8 +26,15 @@
    stack hold LeJIT's values, past f_iblock, which every reader stops at.
 
    An unstarted one's frame holds its call's parameters, as the call bound
-   them, and nothing else: no cells or free variables, which CPython reads
-   only through the frame object (gi_frame, which is LeJIT's). */
+   them, and, where the frame has no function, its function's free
+   variables; no cells, which CPython reads only through the frame object
+   (gi_frame, which is LeJIT's).
+
+   A generator CPython made itself (by a call ceval or C made without the
+   hook, or that the hook left to ceval) is made ours at its first step,
+   when the hook meets it unstarted (le_gen_adopt): its frame can't grow,
+   so its words are allocated apart, found by the object (adopted_of), and
+   its marker is a second one, which says so. */
 #include "genreal.h"
 #include "frames.h"
 #include "pycinternal.h"
@@ -93,17 +100,32 @@ code_of(PyObject *g)
 #endif
 }
 
+/* [0] a made one's, [1] an adopted one's */
+static _Py_CODEUNIT markers[2][4];
+#define MARKER_PLAIN(m) (&(m)[LE_HAS_FRAME_INSTR_PTR])
+#define MARKER_AWAIT(m) (&(m)[2 + LE_HAS_FRAME_INSTR_PTR])
+
+/* the marker of the real 'g' of ours */
+static inline _Py_CODEUNIT *
+marker_of(PyObject *g)
+{
+    return (_Py_CODEUNIT *)LE_FRAME_PLACE(gen_frame(g)) >= markers[1]
+               ? markers[1]
+               : markers[0];
+}
+
+static real_tail_t *
+adopted_of(PyObject *g);
+
 static inline real_tail_t *
 tail_of(PyObject *g)
 {
     PyCodeObject *co = code_of(g);
+    if (marker_of(g) == markers[1])
+        return adopted_of(g);
     return (real_tail_t *)&gen_frame(g)
         ->localsplus[co->co_nlocalsplus + co->co_stacksize];
 }
-
-static _Py_CODEUNIT marker[4];
-#define MARKER_PLAIN (&marker[LE_HAS_FRAME_INSTR_PTR])
-#define MARKER_AWAIT (&marker[2 + LE_HAS_FRAME_INSTR_PTR])
 #ifdef RESUME_AFTER_AWAIT
 #define MARKER_RESUME_ARG RESUME_AFTER_AWAIT
 #else
@@ -113,16 +135,19 @@ static _Py_CODEUNIT marker[4];
 static void
 marker_init(void)
 {
-    uint16_t *u = (uint16_t *)marker;
-    u[0] = u[1] = u[2] = NOP;
-    u[3] = (uint16_t)(RESUME | (MARKER_RESUME_ARG << 8));
+    int m;
+    for (m = 0; m < 2; m++) {
+        uint16_t *u = (uint16_t *)markers[m];
+        u[0] = u[1] = u[2] = NOP;
+        u[3] = (uint16_t)(RESUME | (MARKER_RESUME_ARG << 8));
+    }
 }
 
 DEFINEFN bool
 le_gen_is_ours(PyObject *g)
 {
     _Py_CODEUNIT *at = (_Py_CODEUNIT *)LE_FRAME_PLACE(gen_frame(g));
-    return (uintptr_t)(at - marker) < 4;
+    return (uintptr_t)(at - markers[0]) < 8;
 }
 #else
 static inline PyCodeObject *
@@ -131,25 +156,33 @@ code_of(PyObject *g)
     return (PyCodeObject *)((PyGenObject *)g)->gi_code;
 }
 
+/* the marker's values, one per int of the block; the type says a made
+   one's or an adopted one's */
+#define MARK_MADE 0x4c654a49
+#define MARK_ADOPTED 0x4c654a41
+#define MARK_HANDLER 0x54474e45
+#define MARK_LEVEL 0x6c616552
+
+static real_tail_t *
+adopted_of(PyObject *g);
+
 static inline real_tail_t *
 tail_of(PyObject *g)
 {
     PyFrameObject *f = ((PyGenObject *)g)->gi_frame;
+    if (f->f_blockstack[CO_MAXBLOCKS - 1].b_type == MARK_ADOPTED)
+        return adopted_of(g);
     return (real_tail_t *)(f->f_valuestack + f->f_code->co_stacksize);
 }
 
-/* the marker's values, one per int of the block */
-#define MARK_TYPE 0x4c654a49
-#define MARK_HANDLER 0x54474e45
-#define MARK_LEVEL 0x6c616552
-
+/* 'type' MARK_MADE or MARK_ADOPTED, or 0 for none */
 static inline void
-marker_set(PyFrameObject *f, bool on)
+marker_set(PyFrameObject *f, int type)
 {
     PyTryBlock *b = &f->f_blockstack[CO_MAXBLOCKS - 1];
-    b->b_type = on ? MARK_TYPE : 0;
-    b->b_handler = on ? MARK_HANDLER : 0;
-    b->b_level = on ? MARK_LEVEL : 0;
+    b->b_type = type;
+    b->b_handler = type != 0 ? MARK_HANDLER : 0;
+    b->b_level = type != 0 ? MARK_LEVEL : 0;
 }
 
 DEFINEFN bool
@@ -160,8 +193,8 @@ le_gen_is_ours(PyObject *g)
     if (f == NULL)
         return false;
     b = &f->f_blockstack[CO_MAXBLOCKS - 1];
-    return b->b_type == MARK_TYPE && b->b_handler == MARK_HANDLER &&
-           b->b_level == MARK_LEVEL;
+    return (b->b_type == MARK_MADE || b->b_type == MARK_ADOPTED) &&
+           b->b_handler == MARK_HANDLER && b->b_level == MARK_LEVEL;
 }
 #endif
 
@@ -182,6 +215,79 @@ le_gen_real_of_words(le_gen_words_t *w)
         (le_compact_t *)((char *)w - offsetof(le_compact_t, slots)));
     Py_XDECREF(r); /* the block holds it */
     return r;
+}
+
+/*** Adopted ones' words ***/
+
+/* the object of each adopted one to its words: open addressing, linear
+   probes, keys never NULL while in it */
+static struct {
+    PyObject **keys;
+    real_tail_t **tails;
+    size_t mask, n;
+} adopted;
+
+static inline size_t
+adopted_hash(PyObject *g)
+{
+    return (size_t)(((uintptr_t)g >> 4) * 0x9e3779b97f4a7c15ULL >> 20);
+}
+
+static real_tail_t *
+adopted_of(PyObject *g)
+{
+    size_t i = adopted_hash(g) & adopted.mask;
+    while (adopted.keys[i] != g) i = (i + 1) & adopted.mask;
+    return adopted.tails[i];
+}
+
+static void
+adopted_put(PyObject *g, real_tail_t *t)
+{
+    size_t i;
+    if (2 * (adopted.n + 1) > adopted.mask + 1 || adopted.keys == NULL) {
+        size_t old = adopted.keys == NULL ? 0 : adopted.mask + 1, k;
+        PyObject **keys = adopted.keys;
+        real_tail_t **tails = adopted.tails;
+        size_t room = old == 0 ? 64 : 2 * old;
+        adopted.keys = calloc(room, sizeof(PyObject *));
+        adopted.tails = calloc(room, sizeof(real_tail_t *));
+        if (adopted.keys == NULL || adopted.tails == NULL)
+            OUT_OF_MEMORY();
+        adopted.mask = room - 1;
+        adopted.n = 0;
+        for (k = 0; k < old; k++)
+            if (keys[k] != NULL)
+                adopted_put(keys[k], tails[k]);
+        free(keys);
+        free(tails);
+    }
+    i = adopted_hash(g) & adopted.mask;
+    while (adopted.keys[i] != NULL) i = (i + 1) & adopted.mask;
+    adopted.keys[i] = g;
+    adopted.tails[i] = t;
+    adopted.n++;
+}
+
+/* the adopted 'g''s words freed, and it taken out */
+static void
+adopted_forget(PyObject *g)
+{
+    size_t i = adopted_hash(g) & adopted.mask, j, home;
+    while (adopted.keys[i] != g) i = (i + 1) & adopted.mask;
+    PyMem_Free(adopted.tails[i]);
+    adopted.n--;
+    /* the probes after it closed up */
+    for (j = (i + 1) & adopted.mask; adopted.keys[j] != NULL;
+         j = (j + 1) & adopted.mask) {
+        home = adopted_hash(adopted.keys[j]) & adopted.mask;
+        if (((j - home) & adopted.mask) >= ((j - i) & adopted.mask)) {
+            adopted.keys[i] = adopted.keys[j];
+            adopted.tails[i] = adopted.tails[j];
+            i = j;
+        }
+    }
+    adopted.keys[i] = NULL;
 }
 
 /*** CPython's view ***/
@@ -245,7 +351,8 @@ publish(PyObject *g, le_gen_words_t *w, int via)
         case LE_GEN_SUSPENDED:
         case LE_GEN_HANDED_OFF:
             inner = le_gen_awaited(w);
-            LE_FRAME_PLACE(f) = inner != NULL ? MARKER_AWAIT : MARKER_PLAIN;
+            LE_FRAME_PLACE(f) = inner != NULL ? MARKER_AWAIT(marker_of(g))
+                                              : MARKER_PLAIN(marker_of(g));
             /* a handed-off one's stack and state are ceval's own */
             if (state == LE_GEN_SUSPENDED) {
                 /* borrowed: CPython clears no stack of ours, and the
@@ -301,7 +408,7 @@ le_gen_publish_running(PyObject *g)
        frame is ceval's */
     if (le_gen_state(le_gen_real_words(g)->call) == LE_GEN_SUSPENDED) {
         le_gen_frame_set_depth(gen_frame(g), 0);
-        LE_FRAME_PLACE(gen_frame(g)) = MARKER_PLAIN;
+        LE_FRAME_PLACE(gen_frame(g)) = MARKER_PLAIN(marker_of(g));
     }
     ((PyGenObject *)g)->gi_frame_state = FRAME_EXECUTING;
     ASYNC_RUNNING(g, 1);
@@ -309,11 +416,21 @@ le_gen_publish_running(PyObject *g)
 #else
 /* the frame dropped, as gen_send_ex drops a finished generator's: the
    generator is CPython's own finished one from now on */
+/* the marker taken off: CPython's from now on */
+static void
+marker_clear(PyObject *g)
+{
+    PyFrameObject *f = ((PyGenObject *)g)->gi_frame;
+    if (f->f_blockstack[CO_MAXBLOCKS - 1].b_type == MARK_ADOPTED)
+        adopted_forget(g);
+    marker_set(f, 0);
+}
+
 static void
 frame_drop(PyGenObject *gen)
 {
     PyFrameObject *f = gen->gi_frame;
-    marker_set(f, false);
+    marker_clear((PyObject *)gen);
     le_frame_set_stack_depth(f, 0);
     Py_CLEAR(gen->gi_exc_state.exc_type);
     Py_CLEAR(gen->gi_exc_state.exc_value);
@@ -369,7 +486,7 @@ publish(PyObject *g, le_gen_words_t *w, int via)
         return;
     }
     /* gen_send_ex drops it, by the frame's state */
-    marker_set(f, false);
+    marker_clear(g);
 #if LE_HAS_FRAME_STATE
     le_frame_set_stack_depth(f, 0);
     f->f_state = PyErr_Occurred() ? FRAME_RAISED : FRAME_RETURNED;
@@ -466,14 +583,14 @@ real_new(PyFunctionObject *func)
     gen->gi_exc_state.previous_item = NULL;
     le_frame_init_gen(gen_frame((PyObject *)gen), func, 0,
                       FRAME_OWNED_BY_GENERATOR);
-    LE_FRAME_PLACE(gen_frame((PyObject *)gen)) = MARKER_PLAIN;
+    LE_FRAME_PLACE(gen_frame((PyObject *)gen)) = MARKER_PLAIN(markers[0]);
     tail_of((PyObject *)gen)->real = (uintptr_t)gen + LE_COMPACT_TAG;
     return gen;
 }
 
 /* the 'n' parameters taken into the new frame */
 static void
-params_put(PyGenObject *gen, uintptr_t *params, int n)
+params_put(PyGenObject *gen, PyFunctionObject *func, uintptr_t *params, int n)
 {
     le_frame_t *f = gen_frame((PyObject *)gen);
     int i;
@@ -513,7 +630,7 @@ real_new(PyFunctionObject *func)
     Py_SETREF(f->f_builtins, func->func_builtins);
 #endif
     f->f_iblock = 0;
-    marker_set(f, true);
+    marker_set(f, MARK_MADE);
     gen = (co->co_flags & CO_COROUTINE)
               ? PyCoro_New(f, func->func_name, func->func_qualname)
           : (co->co_flags & CO_ASYNC_GENERATOR)
@@ -528,12 +645,20 @@ real_new(PyFunctionObject *func)
     return (PyGenObject *)gen;
 }
 
+/* the 'n' parameters taken into the new frame, and the free variables
+   of 'func', which the frame has no other way to reach */
 static void
-params_put(PyGenObject *gen, uintptr_t *params, int n)
+params_put(PyGenObject *gen, PyFunctionObject *func, uintptr_t *params, int n)
 {
     PyFrameObject *f = gen->gi_frame;
-    int i;
+    PyCodeObject *co = f->f_code;
+    Py_ssize_t i, frees = co->co_nlocals + PyTuple_GET_SIZE(co->co_cellvars);
     for (i = 0; i < n; i++) f->f_localsplus[i] = word_take(&params[i]);
+    for (i = 0; i < PyTuple_GET_SIZE(co->co_freevars); i++) {
+        PyObject *cell = PyTuple_GET_ITEM(func->func_closure, i);
+        Py_INCREF(cell);
+        f->f_localsplus[frees + i] = cell;
+    }
 }
 #endif
 
@@ -555,7 +680,7 @@ le_gen_make_real(le_compact_t *c)
     if (w->stack != le_gen_no_stack)
         LE_GEN_TOP(w->stack)->owner = w;
     if (state == LE_GEN_CREATED) {
-        params_put(gen, BLOCK_PARAMS(c), n);
+        params_put(gen, func, BLOCK_PARAMS(c), n);
     }
 #if LE_HAS_INTERPRETER_FRAME
     /* its first step tested the hooks already */
@@ -645,6 +770,153 @@ le_gen_of_call(PyThreadState *ts, le_frame_t *f, PyObject *done, bool *made)
     return le_frame_finish(ts, f, gen, done);
 }
 #endif
+
+/*** Adopting one CPython made ***/
+
+#if LE_HAS_INTERPRETER_FRAME
+#define FRAME_CODE(f) LE_FRAME_CODE(f)
+/* the words a frame of 'co' holds, which adoption rewrites */
+#define FRAME_WORDS(co) ((co)->co_nlocalsplus)
+
+/* parameter k of the unstarted frame 'f' of 'co': its cell's value where
+   the frame made one of it (MAKE_CELL comes before RETURN_GENERATOR) */
+static PyObject *
+param_of(le_frame_t *f, PyCodeObject *co, int k)
+{
+    PyObject *v = LE_FRAME_WORD(f, k);
+    if (v != NULL &&
+        (_PyLocals_GetKind(co->co_localspluskinds, k) & CO_FAST_CELL) &&
+        PyCell_Check(v))
+        v = PyCell_GET(v);
+    return v;
+}
+#else
+#define FRAME_CODE(f) ((f)->f_code)
+/* its locals and cells: the free variables stay, as an unstarted real one
+   has them */
+#define FRAME_WORDS(co) \
+    ((co)->co_nlocals + (int)PyTuple_GET_SIZE((co)->co_cellvars))
+
+static PyObject *
+param_of(le_frame_t *f, PyCodeObject *co, int k)
+{
+    Py_ssize_t i, ncells = PyTuple_GET_SIZE(co->co_cellvars);
+    if (f->f_localsplus[k] != NULL || co->co_cell2arg == NULL)
+        return f->f_localsplus[k];
+    /* moved into its cell as the frame was made */
+    for (i = 0; i < ncells; i++)
+        if (co->co_cell2arg[i] == k)
+            return PyCell_GET(f->f_localsplus[co->co_nlocals + i]);
+    return NULL;
+}
+
+/* a function as the one whose call made the frame 'f' of the generator
+   'g': its code, globals and free variables; NULL with an exception */
+static PyFunctionObject *
+function_of(PyFrameObject *f, PyGenObject *g)
+{
+    PyCodeObject *co = f->f_code;
+    Py_ssize_t i, nfrees = PyTuple_GET_SIZE(co->co_freevars),
+                  at = co->co_nlocals + PyTuple_GET_SIZE(co->co_cellvars);
+    PyObject *func = PyFunction_NewWithQualName((PyObject *)co, f->f_globals,
+                                                g->gi_qualname),
+             *closure;
+    if (func == NULL || nfrees == 0)
+        return (PyFunctionObject *)func;
+    closure = PyTuple_New(nfrees);
+    if (closure == NULL) {
+        Py_DECREF(func);
+        return NULL;
+    }
+    for (i = 0; i < nfrees; i++) {
+        Py_INCREF(f->f_localsplus[at + i]);
+        PyTuple_SET_ITEM(closure, i, f->f_localsplus[at + i]);
+    }
+    if (PyFunction_SetClosure(func, closure) < 0)
+        Py_CLEAR(func);
+    Py_DECREF(closure);
+    return (PyFunctionObject *)func;
+}
+#endif
+
+DEFINEFN bool
+le_gen_adopt(PyThreadState *ts, le_frame_t *f)
+{
+    PyCodeObject *co = FRAME_CODE(f);
+    PyObject *args[LE_FRAME_WORDS_MAX], *old;
+    PyFunctionObject *func;
+    PyGenObject *gen;
+    le_compact_t *c;
+    real_tail_t *tail;
+    int n = params_of(co), k;
+    if (le_gen_frame_started(f) || FRAME_WORDS(co) > LE_FRAME_WORDS_MAX ||
+        le_tracing_now(ts, co))
+        return false;
+#if LE_HAS_INTERPRETER_FRAME
+    gen = le_frame_gen(f);
+    if (f->frame_obj != NULL || le_frame_locals(f) != NULL)
+        return false;
+    func = le_frame_function(f);
+    Py_XINCREF(func);
+#else
+    gen = (PyGenObject *)f->f_gen;
+    /* its frame object is given out, or has locals made */
+    if (Py_REFCNT(f) > 1 || f->f_locals != NULL)
+        return false;
+    func = Py_TYPE(gen) == &PyAsyncGen_Type ? NULL : function_of(f, gen);
+#if LE_HAS_FRAME_BUILTINS_OF_FUNCTION
+    if (func != NULL && func->func_builtins != f->f_builtins)
+        Py_CLEAR(func);
+#endif
+#endif
+    /* An async generator's first step comes from CPython's own awaitable,
+       which takes its body's yields wrapped */
+    if (func == NULL || Py_TYPE(gen) == &PyAsyncGen_Type) {
+        Py_XDECREF(func);
+        PyErr_Clear();
+        return false;
+    }
+    for (k = 0; k < n; k++) args[k] = param_of(f, co, k);
+    c = le_gen_create(func, args, n);
+    Py_DECREF(func);
+    if (c == NULL) {
+        /* code LeJIT leaves to ceval */
+        PyErr_Clear();
+        return false;
+    }
+    /* the block's words are its now; the references it holds to the
+       function and the parameters let go */
+    Le_INCREF((uintptr_t)c | LE_COMPACT_TAG);
+    tail = PyMem_Malloc(sizeof(real_tail_t));
+    if (tail == NULL)
+        OUT_OF_MEMORY();
+    tail->w = *LE_GEN_BLOCK_WORDS(c);
+    tail->real = (uintptr_t)gen + LE_COMPACT_TAG;
+    for (k = 2; k < 3 + n; k++) {
+        Le_DECREF(c->slots[k]);
+        c->slots[k] = 0;
+    }
+    le_compact_release(c);
+    /* the frame as an unstarted real one's: the parameters, unboxed */
+    for (k = 0; k < n; k++) Py_INCREF(args[k]);
+    for (k = 0; k < FRAME_WORDS(co); k++) {
+#if LE_HAS_INTERPRETER_FRAME
+        old = le_frame_word_take(f, k);
+        le_frame_word_put(f, k, k < n ? args[k] : NULL);
+#else
+        old = f->f_localsplus[k];
+        f->f_localsplus[k] = k < n ? args[k] : NULL;
+#endif
+        Py_XDECREF(old);
+    }
+    adopted_put((PyObject *)gen, tail);
+#if LE_HAS_INTERPRETER_FRAME
+    LE_FRAME_PLACE(f) = MARKER_PLAIN(markers[1]);
+#else
+    marker_set(f, MARK_ADOPTED);
+#endif
+    return true;
+}
 
 /*** The eval hook ***/
 
@@ -1060,10 +1332,15 @@ gen_dealloc(PyObject *g)
 #if LE_HAS_INTERPRETER_FRAME
         if (gen->gi_frame_state != FRAME_CREATED)
             le_gen_frame_set_depth(gen_frame(g), 0);
+        /* CPython's from here: off the marker */
+        if (marker_of(g) == markers[1])
+            adopted_forget(g);
+        LE_FRAME_PLACE(gen_frame(g)) =
+            _PyCode_CODE(code_of(g)) + LE_HAS_FRAME_INSTR_PTR;
 #else
         if (gen->gi_frame->f_lasti != -1)
             le_frame_set_stack_depth(gen->gi_frame, 0);
-        marker_set(gen->gi_frame, false);
+        marker_clear(g);
 #endif
         /* last in, first out: a drop may free another paused one */
         for (i = gathered.n; i > start;) {
