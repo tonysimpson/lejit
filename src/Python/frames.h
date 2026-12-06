@@ -445,7 +445,9 @@ typedef struct frame_runtime_s {
     /* ceval now runs the frame (psyco_resume_run): its locals and line are
        ceval's, and the compiled code under it waits for ceval's result */
     int resumed;
-    int exposed;             /* frames.c:expose */
+    /* the frame-locals proxy wrote a generator's body's locals
+       (frames.c:expose) */
+    int exposed;
     PyObject **entry_locals; /* see psyco_frame_write_locals, or NULL */
     int n_entry_locals;
     /* the thread state it runs under: a subinterpreter's on the same
@@ -556,9 +558,6 @@ EXTERNFN void
 le_hand_off_thread(struct le_thread_state_s *t);
 EXTERNFN void
 le_hand_off_all(void);
-/* this thread's compiled frames of code 'co' only */
-EXTERNFN void
-le_hand_off_code(PyCodeObject *co);
 /* Called by le_handoff_stub: 'sp' is the stack pointer the call
    returned with, 'k' its return context (returns.h), 'saved' the
    registers the stub pushed: the parts, last first, RAX, then 'k', which

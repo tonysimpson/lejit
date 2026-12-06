@@ -45,6 +45,7 @@ ctypes_calls.changes                               3.7                          
 ctypes_calls.pointer_results                       3.7                                not looked at yet
 ctypes_calls.retyped_in_loop                       3.7                                not looked at yet
 ctypes_threads.callback_from_c                     3.10,3.11,3.12,3.13                not looked at yet; leaves more alive: dict
+dead_locals_one_form.bound_on_one_path             3.12                               a read of f_locals that builds a value hands the frame to ceval, and the hand-off allocates
 dead_virtual_locals.in_traceback                   3.11,3.12,3.13                     not looked at yet
 dead_virtual_locals.numeric                        3.11,3.12,3.13,3.14,3.16           not looked at yet
 dead_virtual_locals.seen_by_frame                  3.11,3.12,3.13,3.14,3.16           not looked at yet
