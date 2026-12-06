@@ -445,8 +445,8 @@ le_gen_drop(le_compact_t *c)
     if (w->call == le_gen_start_stub) {
         if (unstarted_kind(w) != LE_GEN_COROUTINE)
             unstarted_end(NULL, w, unstarted_kind(w));
-        else if ((real = le_gen_make_real(c)) != NULL)
-            Py_DECREF(real); /* its finaliser warns */
+        else if ((real = le_compact_real(c)) != NULL)
+            Py_DECREF(real); /* its finaliser warns as the block lets go */
         else {
             PyErr_WriteUnraisable(Py_None);
             unstarted_end(NULL, w, LE_GEN_COROUTINE);
@@ -462,7 +462,7 @@ le_gen_drop(le_compact_t *c)
         le_gen_kind_t kind =
             LE_GEN_IS_FINISHED(w->call) ? LE_GEN_KINDS : kind_of(NULL, w);
         PyErr_Fetch(&et, &ev, &etb);
-        real = le_gen_make_real(c);
+        real = le_compact_real(c);
         PyErr_Restore(et, ev, etb);
         if (real == NULL) {
             PyErr_WriteUnraisable(Py_None);
