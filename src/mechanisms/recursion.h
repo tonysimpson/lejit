@@ -501,6 +501,7 @@ le_depth_enter(PyThreadState *ts, le_depth_t *d, bool untested)
     le_thread_state *t = le_thread_state_get();
     uintptr_t sp = (uintptr_t)__builtin_frame_address(0);
     long room = 0;
+    t->walked_base = 0;
     le_depth_limit_seen(ts);
     if (t->current_frame != t->counted_frame)
         room = le_depth_room_levels(t, t->current_frame);
@@ -540,7 +541,9 @@ le_depth_leave(PyThreadState *ts, le_depth_t *d)
 
 /* Where a compiled frame whose calls and inlined frames compare stack
    pointers at or below 'top' is to make a call below depth_low: the real
-   depth counted, and with room for the callee and a level below it,
+   depth counted, walking only the levels since the last such count
+   (frames.c:psyco_levels_uncounted_since), so that deep recursion walks
+   each level once, and with room for the callee and a level below it,
    depth_low placed for the levels left but one from there
    (le_depth_low_for), never past c_stack_low, and left there.
    False, with nothing moved, where the callee would take the last level
@@ -552,10 +555,13 @@ static inline bool
 le_depth_move_on(PyThreadState *ts, uintptr_t top)
 {
     le_thread_state *t = le_thread_state_get();
-    long left = le_recursion_room(ts);
+    long room = le_recursion_room(ts), left = room;
     uintptr_t low;
     if (t->current_frame != t->counted_frame)
-        left -= psyco_levels_uncounted();
+        left -= psyco_levels_uncounted_since();
+    /* at the limit by the remembered count: by the exact one too */
+    if (left < 2 && t->current_frame != t->counted_frame)
+        left = room - psyco_levels_uncounted();
     if (left < 2)
         return false;
     low = le_depth_low_for(top, left - 1);

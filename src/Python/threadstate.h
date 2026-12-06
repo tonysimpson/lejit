@@ -49,6 +49,15 @@ typedef struct le_thread_state_s {
        date, while that holds (mechanisms/recursion.h:le_depth_count): it
        holds every compiled level out from there */
     uintptr_t counted_frame;
+    /* What the last count of the levels ceval's count lacks for a moved
+       depth_low found (frames.c:psyco_levels_uncounted_since), so that the
+       next stops there: the frame base of the innermost compiled frame it
+       walked, the two words there (its return address and its caller's
+       frame base), the levels out from that frame, and the entry and
+       counted_frame it held for; walked_base is 0 for none, and each
+       entry from C clears it (mechanisms/recursion.h:le_depth_enter). */
+    uintptr_t walked_base, walked_words[2], walked_entry, walked_counted;
+    int walked_outer;
     /* the settings version (settings.h) this thread last saw */
     uint64_t settings_seen;
     /* and the last for which its running frames were handed to ceval

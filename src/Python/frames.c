@@ -1010,6 +1010,59 @@ psyco_levels_uncounted(void)
     return n;
 }
 
+DEFINEFN int
+psyco_levels_uncounted_since(void)
+{
+    le_thread_state *t = le_thread_state_get();
+    le_walk_t w;
+    bool more, known, own = false;
+    int n = 0, inner = -1;
+    char *first = NULL;
+    if (t->current_frame == t->counted_frame)
+        return 0;
+    known = t->walked_base != 0 && t->walked_entry == t->entry &&
+            t->walked_counted == t->counted_frame;
+    for (more = le_walk_first(&w, PyThreadState_GET(), t); more;
+         more = le_walk_next(&w)) {
+        if (w.rec == NULL)
+            continue;
+        if (first == NULL)
+            first = w.base;
+        else if (inner < 0 && w.base != first)
+            inner = n;
+        if (known && w.level == 0 && (uintptr_t)w.base == t->walked_base &&
+            ((uintptr_t *)w.base)[0] == t->walked_words[0] &&
+            ((uintptr_t *)w.base)[1] == t->walked_words[1]) {
+            /* its levels, then those out from it, as last walked */
+            if (w.base == first)
+                inner = w.rec->count;
+            n += w.rec->count + t->walked_outer;
+            break;
+        }
+        if (!LE_WALK_RUN_OWN(&w))
+            n++;
+        else {
+            if (w.base == first)
+                own = true;
+            if ((uintptr_t)GLUE_WORD(w.glue, LE_GLUE_CF_AT) ==
+                t->counted_frame)
+                break;
+        }
+    }
+    /* the innermost frame is remembered where its levels are all counted
+       and the walk went past it */
+    t->walked_base = 0;
+    if (first != NULL && inner >= 0 && !own) {
+        t->walked_base = (uintptr_t)first;
+        t->walked_words[0] = ((uintptr_t *)first)[0];
+        t->walked_words[1] = ((uintptr_t *)first)[1];
+        t->walked_entry = t->entry;
+        t->walked_counted = t->counted_frame;
+        t->walked_outer = n - inner;
+    }
+    return n;
+}
+
 static int
 n_locals_plus(PyCodeObject *co)
 {
