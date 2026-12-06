@@ -570,11 +570,9 @@ struct le_piece_s {
         void (*fn)(void *);
         void *closure;
     } *releases;
-    int nreleases, releasescap; /* its records holding something */
-    void *blocks;               /* records freed with the piece */
-    char *arena, *arena_end;    /* the rest of its last arena block */
-    code_t *stub_pool, *stub_pool_end;
-    size_t stub_chunk;           /* the size of stub_pool's chunk */
+    int nreleases, releasescap;  /* its records holding something */
+    void *blocks;                /* records freed with the piece */
+    char *arena, *arena_end;     /* the rest of its last arena block */
     code_t *consts, *consts_end; /* its constant slots (dispatcher.c) */
     size_t const_chunk;          /* the size of consts' chunk */
     le_edge_t *edges;            /* the pieces its code jumps or calls into */

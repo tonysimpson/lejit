@@ -34,7 +34,7 @@ code_written_add(long n);
    EXTENT_MAX, and closing it (psyco_code_close) frees what wasn't written,
    so while nothing is freed code is laid out one block after another, as
    by a bump allocator. psyco_code_continue closes one with a jump to a new
-   one; psyco_code_take hands out an owned piece at once, for stub pools.
+   one; psyco_code_take hands out an owned piece at once.
    An abandoned compile's open extents go to their pieces whole, unused
    (psyco_guard_abandon). */
 typedef struct {
@@ -537,28 +537,47 @@ psyco_code_continue(code_t **pcode, code_t **plimit)
     *pcode = insn_code_label(next);
 }
 
-DEFINEFN void *
-psyco_code_record(code_t *code, code_t **limit, size_t size)
+/* 'size' bytes below the records of the open extent 'code' is in, at a
+   multiple of 'align' */
+static void *
+code_below(code_t *code, code_t **limit, size_t size, uintptr_t align)
 {
     le_compiler_t *c = le_compiler();
     int i;
-    size = (size + 15) & ~(size_t)15; /* pieces move by 16 bytes */
     for (i = c->nopen; i--;) {
         open_extent_t *x = &c->open_ext[i];
         if (x->start <= code && code <= x->end) {
+            code_t *at =
+                (code_t *)((uintptr_t)(x->records - size) & ~(align - 1));
             /* the next block, starting at 'code', may write
                GUARANTEED_MINIMUM bytes; with 'code' under the limit,
                RECORDS_ROOM is left for this record */
-            if (x->records - size < code + GUARANTEED_MINIMUM)
+            if (at < code + GUARANTEED_MINIMUM)
                 return NULL;
-            x->records -= size;
+            x->records = at;
             if (*limit > x->records - RECORDS_ROOM - GUARANTEED_MINIMUM)
                 *limit = x->records - RECORDS_ROOM - GUARANTEED_MINIMUM;
-            memset(x->records, 0, size);
             return x->records;
         }
     }
     return NULL;
+}
+
+DEFINEFN void *
+psyco_code_record(code_t *code, code_t **limit, size_t size)
+{
+    void *at;
+    size = (size + 15) & ~(size_t)15; /* pieces move by 16 bytes */
+    at = code_below(code, limit, size, 16);
+    if (at != NULL)
+        memset(at, 0, size);
+    return at;
+}
+
+DEFINEFN code_t *
+psyco_code_stub(code_t *code, code_t **limit, size_t size)
+{
+    return code_below(code, limit, size, 1);
 }
 
 DEFINEFN code_t *
@@ -1509,16 +1528,12 @@ piece_give_back(le_piece_t *p, code_t *start, code_t *end);
 static void
 touch_calls_forget(le_piece_t *p);
 
-/* 'p''s compile ended: the unused ends of its stub and constant chunks go
-   back, and a piece that holds nothing goes */
+/* 'p''s compile ended: the unused end of its constant chunk goes back,
+   and a piece that holds nothing goes */
 static void
 piece_end(le_piece_t *p)
 {
     p->open = 0;
-    if (p->stub_pool != NULL && p->stub_pool < p->stub_pool_end)
-        piece_give_back(p, p->stub_pool, p->stub_pool_end);
-    p->stub_pool = p->stub_pool_end = NULL;
-    p->stub_chunk = 0;
     if (p->consts != NULL && p->consts < p->consts_end)
         piece_give_back(p, p->consts, p->consts_end);
     psyco_const_forget(p);
@@ -3760,7 +3775,6 @@ psyco_guard_abandon(void)
     c->piece = g->piece;
     c->depth = g->depth;
 #if ALL_CHECKS
-    c->pool_reserved = false;
     /* the jump skipped LE_RESPAWN_SITE's restore: the next point recorded
        would carry the abandoned one's site, which its replay can't match */
     psyco_respawn_file = g->respawn_file;

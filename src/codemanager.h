@@ -13,10 +13,10 @@
    (psyco.h). psyco_code_close ends the extent 'end' is in at 'end',
    giving back the rest; psyco_code_continue ends the one '*pcode' is in
    with a jump to a new one, which '*pcode' and '*plimit' then describe.
-   An open extent's limit leaves RECORDS_ROOM for psyco_code_record.
-   psyco_code_take gives 'n' bytes at once, for stub pools
-   (dispatcher.c:stub_pool_reserve). What is written is held by the piece
-   current when its extent was opened (taken). */
+   An open extent's limit leaves RECORDS_ROOM for psyco_code_record and
+   psyco_code_stub. psyco_code_take gives 'n' bytes at once. What is
+   written is held by the piece current when its extent was opened
+   (taken). */
 EXTERNFN code_t *
 psyco_code_open(code_t **limit);
 EXTERNFN void
@@ -35,6 +35,11 @@ psyco_code_take(size_t n);
    in no open extent. */
 EXTERNFN void *
 psyco_code_record(code_t *code, code_t **limit, size_t size);
+/* the same, unaligned and not zeroed, for a stub's code
+   (dispatcher.c:psyco_new_stub): a piece's stubs are at the end of its
+   own extents */
+EXTERNFN code_t *
+psyco_code_stub(code_t *code, code_t **limit, size_t size);
 #define RECORDS_ROOM (GUARANTEED_MINIMUM + 1024)
 /* the extents open now: a new block is compiled at once only while fewer
    than OPEN_EXTENTS_MAX are, and starts with a coding pause otherwise
@@ -414,10 +419,6 @@ typedef struct le_compiler_s {
     struct note_s *notes;
     long nnotes;
     int notescap;
-    /* room taken in a stub pool and not yet moved past
-       (dispatcher.c:stub_pool_reserve): no other compile may run
-       meanwhile, as it could take the same room */
-    bool pool_reserved;
 #endif
 } le_compiler_t;
 EXTERNVAR _Thread_local le_compiler_t *le_compiler_here

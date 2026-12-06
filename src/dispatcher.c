@@ -1581,18 +1581,15 @@ psyco_log_read(PsycoObject *po, void *var, size_t size)
     po->log_next = &e->next;
 }
 
-/* Stubs (idispatcher.h): records on the heap (le_piece_alloc), code
-   packed into pool chunks of executable memory, taken at once
-   (psyco_code_take) so that no extent stays open. Both belong to the
-   piece whose code was being compiled and are freed with it; what its
-   last chunk has left when its compile ends goes back
-   (codemanager.c:piece_end). The stub compiles a new piece of the same
-   code object, from that piece (le_piece_begin), whose code its jump is
-   then patched to; a promotion's stub makes its own (do_promotion). A
-   respawn's record is in the pool instead, after its stub
-   (pooled_respawn_t, below), and each chunk starts with its piece. */
-#define STUB_POOL_MIN 128
-#define STUB_POOL_MAX 512
+/* Stubs (idispatcher.h): records on the heap (le_piece_alloc), code at
+   the end of the extent the code jumping to it is written in
+   (codemanager.c:psyco_code_stub), or, with no room there or no extent
+   open (a replay), in memory taken for it alone. Both belong to the
+   piece whose code was being compiled and are freed with it. The stub
+   compiles a new piece of the same code object, from that piece
+   (le_piece_begin), whose code its jump is then patched to; a
+   promotion's stub makes its own (do_promotion). A respawn's record is
+   after its stub instead (pooled_respawn_t, below). */
 
 typedef struct rt_promotion_s rt_promotion_t;
 static code_t *
@@ -1798,50 +1795,25 @@ psyco_new_stub_at(PsycoObject *po, void *fn, size_t size, code_t **at)
     return write_stub(po, fn, size, at);
 }
 
-/* The stub pool also holds promotion chains. stub_pool_reserve makes room
-   for 'n' bytes at the piece's stub_pool; the caller moves it past what it
-   wrote. Each piece has its own, in chunks growing from STUB_POOL_MIN to
-   STUB_POOL_MAX while its compile runs, and of the size asked for after
-   (a promotion chain growing). */
-static le_piece_t stubs_for_good; /* while no piece is current */
-#define POOL_OWNER \
-    (le_compiler()->piece != NULL ? le_compiler()->piece : &stubs_for_good)
-
+/* room for a stub of 'n' bytes jumped to from po's code */
+#if ALL_CHECKS
+DEFINEVAR long le_stat_stubs_apart = 0;
+#endif
 static code_t *
-stub_pool_reserve(size_t n)
+stub_room(PsycoObject *po, size_t n)
 {
-    le_piece_t *o = POOL_OWNER;
-    if ((size_t)(o->stub_pool_end - o->stub_pool) < n) {
-        size_t size = !o->open                        ? 0
-                      : o->stub_chunk == 0            ? STUB_POOL_MIN
-                      : o->stub_chunk < STUB_POOL_MAX ? 2 * o->stub_chunk
-                                                      : STUB_POOL_MAX;
-        code_t *chunk;
-        if (size < n + sizeof(le_piece_t *))
-            size = n + sizeof(le_piece_t *);
-        o->stub_chunk = size;
-        chunk = psyco_code_take(size);
-        *(le_piece_t **)chunk = le_compiler()->piece;
-        o->stub_pool = chunk + sizeof(le_piece_t *);
-        o->stub_pool_end = chunk + size;
-        LE_RELOC_SLOT_END(&o->stub_pool);
-        LE_RELOC_SLOT_END(&o->stub_pool_end);
+    code_t *at = psyco_code_stub(po->code, &po->codelimit, n);
+    if (at == NULL) {
+        LE_STAT(le_stat_stubs_apart++);
+        at = psyco_code_take(n);
     }
-#if ALL_CHECKS
-    le_compiler()->pool_reserved = true;
-#endif
-    return o->stub_pool;
+    return at;
 }
 
-/* the pool's room was used up to 'end' */
-static void
-stub_pool_used(le_piece_t *o, code_t *end)
-{
-    o->stub_pool = end;
-#if ALL_CHECKS
-    le_compiler()->pool_reserved = false;
-#endif
-}
+/* the piece whose constants are made while none is current */
+static le_piece_t consts_for_good;
+#define CONSTS_OWNER \
+    (le_compiler()->piece != NULL ? le_compiler()->piece : &consts_for_good)
 
 /* Constants that compiled code reads RIP-relative (x64/iencoding.h:MOV_R_I)
    are 8-byte slots packed together in chunks of executable memory of their
@@ -1852,8 +1824,7 @@ stub_pool_used(le_piece_t *o, code_t *end)
    later reuses one that still holds its value: the cache remembers the
    last slot per value, valid while it is in its piece's current chunk. A
    promotion's slot is its own, and the dispatcher rewrites it
-   (idispatcher.h:ipromotion_update_entry). Code being written into the
-   stub pool takes no slot. */
+   (idispatcher.h:ipromotion_update_entry). */
 #define CONST_CHUNK_MIN 64
 #define CONST_CHUNK_MAX 512
 #define CONST_CACHE_SIZE 256
@@ -1865,7 +1836,7 @@ static struct {
 static code_t *
 const_slot_new(long value)
 {
-    le_piece_t *o = POOL_OWNER;
+    le_piece_t *o = CONSTS_OWNER;
     code_t *slot;
     if (o->consts == o->consts_end) {
         size_t size = o->const_chunk == 0                ? CONST_CHUNK_MIN
@@ -1889,15 +1860,13 @@ const_slot_new(long value)
 static bool
 const_slot_allowed(code_t *at)
 {
-    le_piece_t *o = POOL_OWNER;
-    return psyco_in_code_regions(at) && /* else written aside */
-           !(o->stub_pool_end - o->stub_chunk <= at && at <= o->stub_pool_end);
+    return psyco_in_code_regions(at); /* else written aside */
 }
 
 DEFINEFN code_t *
 psyco_const_slot(code_t *at, long value)
 {
-    le_piece_t *o = POOL_OWNER;
+    le_piece_t *o = CONSTS_OWNER;
     unsigned long h = (unsigned long)value * 0x9E3779B97F4A7C15UL;
     int i = (int)(h >> 56) & (CONST_CACHE_SIZE - 1);
     code_t *slot = const_cache[i].slot;
@@ -1935,27 +1904,24 @@ psyco_promotion_slot(code_t *at)
 DEFINEFN void *
 psyco_new_stub(PsycoObject *po, void *fn, size_t size, code_t **stub)
 {
-    void *r;
     code_t *end;
-    *stub = end = stub_pool_reserve(STUB_SIZE_MAX);
-    r = write_stub(po, fn, size, &end);
-    stub_pool_used(POOL_OWNER, end);
-    return r;
+    *stub = end = stub_room(po, STUB_SIZE_MAX);
+    return write_stub(po, fn, size, &end);
 }
 
-/* A respawn's record in the stub pool, unaligned, after its stub. Of a
-   respawn_t it keeps what can't be found again: the jump to repoint, as
-   an offset from the record, the count, and the base as its index in the
-   piece's blocks; the piece is at the start of the record's chunk, and
-   the function is do_respawn. A respawn whose fields don't fit, or made
-   while no piece is current, has a heap record (psyco_new_stub). */
+/* A respawn's record, unaligned, after its stub. Of a respawn_t it keeps
+   what can't be found again: the jump to repoint, as an offset from the
+   record, the count, the piece, and the base as its index in the piece's
+   blocks; the function is do_respawn. A respawn whose fields don't fit,
+   or made while no piece is current, has a heap record
+   (psyco_new_stub). */
 typedef struct {
     int32_t base_at;    /* as a stub_record_t's */
     int32_t jmp;        /* write_jmp - record */
     uint32_t from;      /* respawn_from == piece->bufs[from] */
     uint16_t cnt;       /* respawn_cnt */
-    uint16_t chunk;     /* record - the chunk's start */
     uint8_t word_unset; /* as a stub_record_t's */
+    le_piece_t *piece;
 #if ALL_CHECKS
     struct respawn_check_s *check;
 #endif
@@ -1988,7 +1954,7 @@ psyco_respawn_enter(code_t *record)
     respawn_t rs;
     code_t *result;
     memcpy(&r, record, sizeof(r));
-    o = *(le_piece_t **)(record - r.chunk);
+    o = r.piece;
     if ((result = le_touch_enter(o, record)) != NULL)
         return result;
     rs.write_jmp = record + r.jmp;
@@ -2012,7 +1978,7 @@ psyco_respawn_enter(code_t *record)
     return result;
 }
 
-/* a respawn's stub and record in the pool, if its fields fit: the
+/* a respawn's stub and record, if its fields fit: the
    record, and the stub in '*stub' */
 static code_t *
 new_pooled_respawn(PsycoObject *po, code_t **stub)
@@ -2026,7 +1992,7 @@ new_pooled_respawn(PsycoObject *po, code_t **stub)
     from = piece_buf_index(o, po->respawn_proxy);
     if (from < 0)
         return NULL;
-    *stub = stub_pool_reserve(RESPAWN_STUB_SIZE + sizeof(pooled_respawn_t));
+    *stub = stub_room(po, RESPAWN_STUB_SIZE + sizeof(pooled_respawn_t));
     record = psyco_write_respawn_stub(*stub);
     memset(&r, 0, sizeof(r));
     r.base_at = (int32_t)FRAME_BASE_OFFSET();
@@ -2034,9 +2000,8 @@ new_pooled_respawn(PsycoObject *po, code_t **stub)
                    is_compiletime(psyco_frame_obj_word(po)->source);
     r.from = (uint32_t)from;
     r.cnt = (uint16_t)po->respawn_cnt;
-    r.chunk = (uint16_t)(record - (o->stub_pool_end - o->stub_chunk));
+    r.piece = o;
     memcpy(record, &r, sizeof(r));
-    stub_pool_used(o, record + sizeof(pooled_respawn_t));
     return record;
 }
 
@@ -4180,10 +4145,21 @@ remove_non_compiletime(vinfo_t *v, PsycoObject *po)
  the most used nodes moving up, is not implemented.
 */
 
+/* Each value's code starts with this, just before its entry (idispatcher.h:
+   PROMOTION_CASE_ENTRY) and then the code compiled for it. The
+   megamorphic version (key -1) has no entry; a value sent there without
+   code of its own (an alias, never listed) has an entry and a jump there. */
 typedef struct rt_local_buf_s {
     struct rt_local_buf_s *next;
     long key;
+    le_piece_t *piece;   /* the case's */
+    le_piece_t *link_to; /* the piece its entry's jne goes to */
+    unsigned char entry; /* the entry's size */
+    char alias;
 } rt_local_buf_t;
+#define CASE_ENTRY(buf) ((code_t *)((buf) + 1))
+/* the value's code, and the end of its entry's jne */
+#define CASE_CODE(buf) (CASE_ENTRY(buf) + (buf)->entry)
 
 struct rt_promotion_s { /* produced at compile time, read by the dispatcher */
     INTERNAL_PROMOTION_FIELDS
@@ -4191,6 +4167,10 @@ struct rt_promotion_s { /* produced at compile time, read by the dispatcher */
     parked_state_t state; /* before promotion, and the variable to promote */
 
     rt_local_buf_t *local_chained_list;
+    /* the values in the chain, in order (idispatcher.h), and the piece
+       the site's link goes to */
+    rt_local_buf_t *chain[PROMOTION_CHAIN_MAX];
+    le_piece_t *link_to;
     int forgotten; /* values whose code was freed (codemanager.c) */
     /* the times one of its cases was freed unused, and the last mark that
        counted one (codemanager.h, "Touch stubs") */
@@ -4239,14 +4219,14 @@ lookup_old_promotion_values(rt_promotion_t *fs, long value)
             LE_RELOC_SLOT(&prevbuf->next);
             LE_RELOC_SLOT(&buf->next);
             LE_RELOC_SLOT(&fs->local_chained_list);
-            return (code_t *)(buf + 1);
+            return CASE_CODE(buf);
         }
         prevbuf = buf;
     }
     /* XXX the following condition is normally impossible,
        but see the XXX above. */
     if (fs->local_chained_list->key == value)
-        return (code_t *)(fs->local_chained_list + 1);
+        return CASE_CODE(fs->local_chained_list);
     return NULL;
 }
 
@@ -4261,11 +4241,11 @@ static int quick_lookup_counter = 0;
         else if ((quick_lookup_counter -= 13) >= 0) {             \
             for (buf = buf->next; buf != NULL; buf = buf->next) { \
                 if (buf->key == (value))                          \
-                    return (code_t *)(buf + 1);                   \
+                    return CASE_CODE(buf);                        \
             }                                                     \
             /* XXX workaround, see notes above about CPU cache */ \
             if ((fs)->local_chained_list->key == (value))         \
-                return (code_t *)((fs)->local_chained_list + 1);  \
+                return CASE_CODE((fs)->local_chained_list);       \
             res = NULL; /* not found */                           \
         }                                                         \
         else {                                                    \
@@ -4328,7 +4308,7 @@ do_promotion_internal(rt_promotion_t *fs, long key, long flags)
             lookup_count_previous_values(fs, &megabuf);
         if (megabuf != NULL) {
             psyco_guard_pop(&g);
-            r = (code_t *)(megabuf + 1);
+            r = CASE_CODE(megabuf);
             goto done;
         }
         psyco_guard_retry(&g); /* the parked state is still whole */
@@ -4356,6 +4336,8 @@ done:
     return r;
 }
 
+static void
+promotion_case_begin(rt_promotion_t *fs, rt_local_buf_t *buf, long key);
 static code_t *
 do_promotion_internal_body(rt_promotion_t *fs, long key, source_known_t *sk)
 {
@@ -4388,8 +4370,9 @@ do_promotion_internal_body(rt_promotion_t *fs, long key, source_known_t *sk)
         rt_local_buf_t *buf = (rt_local_buf_t *)start;
         code_t *code = (code_t *)(buf + 1);
         ALIGN_NO_FILL();
-        result = code;
         buf = ((rt_local_buf_t *)code) - 1;
+        promotion_case_begin(fs, buf, key);
+        result = CASE_CODE(buf);
 
         po->code = insn_code_label(LE_CS_PROMO_COUNTER(result));
         psyco_stub_word_begin(po);
@@ -4480,6 +4463,8 @@ detected_megamorphic_body(rt_promotion_t *fs, bool interpret)
         ALIGN_NO_FILL();
         result = code;
         buf = ((rt_local_buf_t *)code) - 1;
+        memset(buf, 0, sizeof(*buf));
+        buf->piece = le_compiler()->piece;
 
         po->code = insn_code_label(LE_CS_PROMO_COUNTER(result));
         psyco_stub_word_begin(po);
@@ -4512,68 +4497,215 @@ promotion_case_code(rt_promotion_t *fs, long key)
     rt_local_buf_t *buf;
     for (buf = fs->local_chained_list; buf != NULL; buf = buf->next)
         if (buf->key == key)
-            return (code_t *)(buf + 1);
+            return CASE_CODE(buf);
     return NULL;
 }
 
 /* The polymorphic inline cache (idispatcher.h). */
-#define CHAIN_ENTRY(fs, i) ((fs)->chain + (i) * PROMOTION_ENTRY_SIZE)
 #define CHAIN_COUNT(fs) ((fs)->ncached > 0 ? (fs)->ncached - 1 : 0)
 
-static void
-promotion_chain_end(rt_promotion_t *fs)
+/* the piece the site is in */
+static le_piece_t *
+promotion_site_piece(rt_promotion_t *fs)
 {
-    code_t *end = CHAIN_ENTRY(fs, CHAIN_COUNT(fs));
-    if (fs->fallback != NULL)
-        ipromotion_write_jump(end, fs->fallback);
-    else
-        ipromotion_write_miss(end, fs->reg, ((stub_record_t *)fs) - 1);
-}
-
-/* a chain with room for 'n' entries, holding the current ones */
-static void
-promotion_need_chain(rt_promotion_t *fs, int n)
-{
-    int i, cap;
-    code_t *chain;
-    if (fs->chain != NULL && fs->chaincap >= n)
-        return;
-    cap = fs->chain == NULL && n <= 1 ? 1 : PROMOTION_CHAIN_MAX;
-    chain = stub_pool_reserve(PROMOTION_CHAIN_SIZE(cap));
-    stub_pool_used(POOL_OWNER, chain + PROMOTION_CHAIN_SIZE(cap));
-    for (i = 0; i < CHAIN_COUNT(fs); i++) {
-        long value;
-        code_t *target;
-        ipromotion_read_entry(CHAIN_ENTRY(fs, i), &value, &target);
-        ipromotion_write_entry(chain + i * PROMOTION_ENTRY_SIZE, fs->reg,
-                               value, target);
-#if ALL_CHECKS
-        {
-            long v2;
-            code_t *t2;
-            ipromotion_read_entry(chain + i * PROMOTION_ENTRY_SIZE, &v2, &t2);
-            extra_assert(v2 == value && t2 == target);
-        }
-#endif
-    }
-    fs->chain = chain;
-    LE_RELOC_SLOT(&fs->chain);
-    fs->chaincap = cap;
-    promotion_chain_end(fs);
-    /* overwrites the start of the site's own miss path */
-    ipromotion_write_jump(
-        fs->jump_if_equal_code + ENTRY_SIZE(fs->jump_if_equal_code), chain);
+    return (((stub_record_t *)fs) - 1)->piece;
 }
 
 /* the site's megamorphic version, or NULL */
-static code_t *
-promotion_mega_target(rt_promotion_t *fs)
+static rt_local_buf_t *
+promotion_mega_buf(rt_promotion_t *fs)
 {
     rt_local_buf_t *buf;
     for (buf = fs->local_chained_list; buf != NULL; buf = buf->next)
-        if (buf->key == -1)
-            return (code_t *)(buf + 1);
+        if (buf->key == -1 && buf->entry == 0)
+            return buf;
     return NULL;
+}
+
+static code_t *
+promotion_mega_target(rt_promotion_t *fs)
+{
+    rt_local_buf_t *buf = promotion_mega_buf(fs);
+    return buf != NULL ? CASE_CODE(buf) : NULL;
+}
+
+/* The case's entry, written by its compile at 'buf + 1', the start of its
+   code, going on to the site's miss path until it is in the chain */
+static void
+promotion_case_begin(rt_promotion_t *fs, rt_local_buf_t *buf, long key)
+{
+    code_t *code = CASE_ENTRY(buf);
+    le_piece_t *site = promotion_site_piece(fs);
+    memset(buf, 0, sizeof(*buf));
+    buf->key = key;
+    buf->piece = le_compiler()->piece;
+    le_trace_begin_simple_code(code);
+    PROMOTION_CASE_ENTRY(fs->reg, key, fs->miss);
+    le_trace_end_simple_code(code);
+    buf->entry = (unsigned char)(code - CASE_ENTRY(buf));
+    buf->link_to = site;
+    le_edge_add(buf->piece, site, 1);
+}
+
+/* a value sent to the megamorphic version 'mega' without code of its own
+   gets a piece holding its entry and a jump there; NULL with no memory */
+static rt_local_buf_t *
+promotion_alias_body(rt_promotion_t *fs, long value, rt_local_buf_t *mega)
+{
+    le_piece_t *site = promotion_site_piece(fs);
+    code_t *limit, *start = psyco_code_open(&limit);
+    code_t *code = start + sizeof(rt_local_buf_t);
+    rt_local_buf_t *buf;
+    ALIGN_NO_FILL();
+    buf = ((rt_local_buf_t *)code) - 1;
+    promotion_case_begin(fs, buf, value);
+    buf->alias = 1;
+    code = CASE_CODE(buf);
+    le_trace_begin_simple_code(code);
+    JUMP_TO(CASE_CODE(mega));
+    le_trace_end_simple_code(code);
+    le_edge_add(buf->piece, mega->piece, 0);
+    /* only the chain's links hold it */
+    le_edge_drop(site, buf->piece, 0);
+    CLOSE_CODE("promotion", start, code);
+    return buf;
+}
+
+static __attribute__((noinline)) rt_local_buf_t *
+promotion_alias(rt_promotion_t *fs, long value, rt_local_buf_t *mega)
+{
+    le_compile_guard_t g;
+    le_piece_t *site = promotion_site_piece(fs);
+    rt_local_buf_t *volatile buf = NULL;
+    if (site == NULL)
+        return NULL; /* nothing to link it from would hold it */
+    {
+        LE_COMPILE_BEGIN(LE_ENTER_PROMOTION);
+        psyco_guard_push(&g);
+        if (sigsetjmp(g.env, 0) == 0) {
+            LE_PIECE_ENTER(le_piece_begin(site->x, site));
+            if (le_compiler()->piece != site)
+                buf = promotion_alias_body(fs, value, mega);
+            LE_PIECE_LEAVE();
+        }
+        psyco_guard_pop(&g);
+        LE_COMPILE_END(LE_ENTER_PROMOTION);
+    }
+    if (buf == NULL)
+        return NULL;
+    return ((rt_local_buf_t *)psyco_code_moved(CASE_ENTRY(buf))) - 1;
+}
+
+/* the chain's node for 'value', whose code is 'target', or NULL */
+static rt_local_buf_t *
+promotion_node(rt_promotion_t *fs, long value, code_t *target)
+{
+    rt_local_buf_t *buf, *mega;
+    int i;
+    for (buf = fs->local_chained_list; buf != NULL; buf = buf->next)
+        if (buf->key == value && buf->entry != 0 && CASE_CODE(buf) == target)
+            return buf;
+    for (i = 0; i < CHAIN_COUNT(fs); i++)
+        if (fs->chain[i]->alias && fs->chain[i]->key == value)
+            return fs->chain[i];
+    mega = promotion_mega_buf(fs);
+    if (mega != NULL && target == CASE_CODE(mega))
+        return promotion_alias(fs, value, mega);
+    return NULL;
+}
+
+/* where a node's code goes on for its value */
+static code_t *
+node_target(rt_promotion_t *fs, rt_local_buf_t *buf)
+{
+    return buf->alias ? promotion_mega_target(fs) : CASE_CODE(buf);
+}
+
+/* the jump whose rel32 ends at 'end', in the piece 'from', whose edge goes
+   to '*to', goes to 'target' in the piece 'piece' */
+static void
+link_point(code_t *end, le_piece_t *from, le_piece_t **to, code_t *target,
+           le_piece_t *piece)
+{
+    if (le_jump_target(end) != target)
+        le_patch_rel32(end, target);
+    if (*to != piece) {
+        le_edge_add(from, piece, 1);
+        le_edge_drop(from, *to, 1);
+        *to = piece;
+    }
+}
+
+/* the values the cache holds, the inline one first */
+typedef struct {
+    long value;
+    code_t *target;
+    rt_local_buf_t *node; /* in the chain, or NULL */
+} cache_item_t;
+
+static int
+promotion_cache_get(rt_promotion_t *fs, cache_item_t *items)
+{
+    int i, n = 0;
+    if (fs->ncached > 0) {
+        ipromotion_read_entry(fs->jump_if_equal_code, &items[0].value,
+                              &items[0].target);
+        items[0].node = NULL;
+        n = 1;
+    }
+    for (i = 0; i < CHAIN_COUNT(fs); i++, n++) {
+        items[n].node = fs->chain[i];
+        items[n].value = fs->chain[i]->key;
+        items[n].target = node_target(fs, fs->chain[i]);
+    }
+    return n;
+}
+
+/* the cache holds 'items': the first inline, the others' nodes linked in
+   order, and those that left the chain go to the miss path */
+static void
+promotion_cache_set(rt_promotion_t *fs, cache_item_t *items, int n)
+{
+    le_piece_t *site = promotion_site_piece(fs);
+    rt_local_buf_t *chain[PROMOTION_CHAIN_MAX];
+    rt_local_buf_t *mega;
+    code_t *end, *link = fs->miss;
+    le_piece_t *from = site, **to = &fs->link_to;
+    int i, j, m = 0;
+    for (i = 1; i < n; i++)
+        if (items[i].node != NULL && m < PROMOTION_CHAIN_MAX)
+            chain[m++] = items[i].node;
+    for (i = 0; i < CHAIN_COUNT(fs); i++) {
+        rt_local_buf_t *b = fs->chain[i];
+        for (j = 0; j < m && chain[j] != b; j++);
+        if (j == m)
+            link_point(CASE_CODE(b), b->piece, &b->link_to, fs->miss, site);
+    }
+    if (n == 0)
+        ipromotion_update_entry(
+            fs->jump_if_equal_code, 0,
+            fs->jump_if_equal_code + ENTRY_SIZE(fs->jump_if_equal_code));
+    else
+        ipromotion_update_entry(fs->jump_if_equal_code, items[0].value,
+                                items[0].target);
+    for (i = 0; i < m; i++) {
+        link_point(link, from, to, CASE_ENTRY(chain[i]), chain[i]->piece);
+        fs->chain[i] = chain[i];
+        LE_RELOC_SLOT(&fs->chain[i]);
+        link = CASE_CODE(chain[i]);
+        from = chain[i]->piece;
+        to = &chain[i]->link_to;
+    }
+    for (; i < PROMOTION_CHAIN_MAX; i++) fs->chain[i] = NULL;
+    end = fs->miss;
+    mega = promotion_mega_buf(fs);
+    if (fs->fallback != NULL)
+        end = fs->fallback;
+    link_point(link, from, to, end,
+               end == fs->miss ? site
+               : mega != NULL  ? mega->piece
+                               : NULL);
+    fs->ncached = (unsigned char)(n > 0 ? 1 + m : 0);
 }
 
 /* the site jumps to 'target' when it sees 'value'. A full cache gives the
@@ -4585,42 +4717,30 @@ promotion_mega_target(rt_promotion_t *fs)
 static void
 promotion_cache_add(rt_promotion_t *fs, long value, code_t *target)
 {
+    cache_item_t items[1 + PROMOTION_CHAIN_MAX];
+    int i, n;
     /* back in the cache: no longer armed */
     if (le_compiler()->piece != NULL && le_compiler()->piece->narmed > 0)
         le_case_touch(fs, value);
-    if (fs->ncached == 0) {
-        ipromotion_update_entry(fs->jump_if_equal_code, value, target);
-        fs->ncached = 1;
-    }
-    else if (fs->ncached <= PROMOTION_CHAIN_MAX) {
-        promotion_need_chain(fs, fs->ncached);
-        ipromotion_write_entry(CHAIN_ENTRY(fs, fs->ncached - 1), fs->reg,
-                               value, target);
-        fs->ncached++;
-        promotion_chain_end(fs);
-    }
+    n = promotion_cache_get(fs, items);
+    if (n < 1 + PROMOTION_CHAIN_MAX)
+        i = n++;
     else {
         /* full */
         code_t *mega = promotion_mega_target(fs);
-        code_t *slot = NULL;
-        int i;
-        for (i = -1; mega != NULL && slot == NULL && i < PROMOTION_CHAIN_MAX;
-             i++) {
-            code_t *entry =
-                i < 0 ? fs->jump_if_equal_code : CHAIN_ENTRY(fs, i);
-            long v;
-            code_t *t;
-            ipromotion_read_entry(entry, &v, &t);
-            if (t == mega)
-                slot = entry;
-        }
-        if (slot == NULL) {
+        for (i = 0; mega != NULL && i < n && items[i].target != mega; i++);
+        if (mega == NULL || i == n) {
             if (target == mega)
                 return; /* every slot holds a value with code of its own */
-            slot = CHAIN_ENTRY(fs, PROMOTION_CHAIN_MAX - 1);
+            i = n - 1;
         }
-        ipromotion_update_entry(slot, value, target);
     }
+    items[i].value = value;
+    items[i].target = target;
+    items[i].node = NULL;
+    if (i > 0 && (items[i].node = promotion_node(fs, value, target)) == NULL)
+        return;
+    promotion_cache_set(fs, items, n);
 }
 
 /* the site will compile no more values: every value the cache doesn't hold
@@ -4632,51 +4752,39 @@ static void
 promotion_cache_fallback(rt_promotion_t *fs, code_t *mega)
 {
     if (fs->fallback == NULL) {
-        rt_local_buf_t *bufs[1 + PROMOTION_CHAIN_MAX];
+        cache_item_t items[1 + PROMOTION_CHAIN_MAX];
         rt_local_buf_t *buf;
-        int i, n = 0;
+        int n = 0;
         fs->fallback = mega;
         LE_RELOC_SLOT(&fs->fallback);
         for (buf = fs->local_chained_list; buf != NULL; buf = buf->next)
             if (buf->key != -1) {
                 extra_assert(n < 1 + PROMOTION_CHAIN_MAX);
-                if (n < 1 + PROMOTION_CHAIN_MAX)
-                    bufs[n++] = buf;
+                if (n < 1 + PROMOTION_CHAIN_MAX) {
+                    if (le_compiler()->piece != NULL &&
+                        le_compiler()->piece->narmed > 0)
+                        le_case_touch(fs, buf->key);
+                    items[n].value = buf->key;
+                    items[n].target = CASE_CODE(buf);
+                    items[n].node = buf;
+                    n++;
+                }
             }
-        fs->ncached = 0;
-        for (i = 0; i < n; i++)
-            promotion_cache_add(fs, bufs[i]->key, (code_t *)(bufs[i] + 1));
-        if (fs->chain == NULL)
-            promotion_need_chain(fs, 0);
-        else
-            promotion_chain_end(fs);
+        promotion_cache_set(fs, items, n);
     }
 }
 
-/* the cache no longer holds 'key': the entries after it move up */
+/* the cache no longer holds 'key': the values after it move up */
 static void
 promotion_cache_forget(rt_promotion_t *fs, long key)
 {
-    long values[1 + PROMOTION_CHAIN_MAX];
-    code_t *targets[1 + PROMOTION_CHAIN_MAX];
-    int i, n = 0, count = fs->ncached;
-    for (i = 0; i < count; i++) {
-        code_t *entry =
-            i == 0 ? fs->jump_if_equal_code : CHAIN_ENTRY(fs, i - 1);
-        ipromotion_read_entry(entry, &values[n], &targets[n]);
-        if (values[n] != key)
-            n++;
-    }
-    if (n == count)
-        return;
-    /* empty, as ipromotion_finish wrote it */
-    ipromotion_update_entry(
-        fs->jump_if_equal_code, 0,
-        fs->jump_if_equal_code + ENTRY_SIZE(fs->jump_if_equal_code));
-    fs->ncached = 0;
-    for (i = 0; i < n; i++) promotion_cache_add(fs, values[i], targets[i]);
-    if (fs->chain != NULL)
-        promotion_chain_end(fs);
+    cache_item_t items[1 + PROMOTION_CHAIN_MAX];
+    int i, m = 0, n = promotion_cache_get(fs, items);
+    for (i = 0; i < n; i++)
+        if (items[i].value != key)
+            items[m++] = items[i];
+    if (m < n)
+        promotion_cache_set(fs, items, m);
 }
 
 /* the versions of deprecated layouts at layout site fs dropped, as a
@@ -4742,7 +4850,7 @@ do_promotion(rt_promotion_t *fs, long key)
         }
         if ((pflags & PFlagMegamorphic) && (past_max || not_static_type)) {
             if (megabuf != NULL)
-                result = (code_t *)(megabuf + 1);
+                result = CASE_CODE(megabuf);
             else
                 result = detected_megamorphic_pyobj_site(
                     fs, (pflags & PFlagInterpret) != 0);
