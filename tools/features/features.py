@@ -2062,11 +2062,72 @@ CEVAL = [
                                                         'PyExceptionInstance_Check(fixed_cause)'))),
 ]
 
+
+# close, throw, drop and async generators' awaitables
+def gen_close_returns_value(s):
+    """close() of a generator whose body returns while closing returns
+    the value it returned, not None (gen_close)"""
+    path = 'Objects/genobject.c'
+    a = _body_has(s, path, 'gen_close', '_PyGen_FetchStopIterationValue')
+    b = _body_has(s, path, 'gen_close', '== PYGEN_RETURN')
+    return a[0] or b[0], a[1]
+
+
+def agen_origin_or_finalizer(s):
+    """an async generator keeps its finalizer hook in
+    ag_origin_or_finalizer (_PyGenObject_HEAD's), not ag_finalizer"""
+    for path in s.headers:
+        with open(os.path.join(s.src, path), encoding='latin-1') as f:
+            text = ''.join(f.read().split())
+        if 'prefix##_origin_or_finalizer;' in text:
+            return True, '%s: ag_origin_or_finalizer' % path
+    return False, 'every header: ag_origin_or_finalizer'
+
+
+def athrow_bad_args_leave_running(s):
+    """athrow()'s awaitable marks its async generator running before it
+    unpacks athrow()'s arguments at its first send, so arguments it can't
+    unpack leave the generator marked running (ag_running, and "already
+    running" from what each of its methods gives next)"""
+    path, fn = 'Objects/genobject.c', 'async_gen_athrow_send'
+    marks, where = _body_has(s, path, fn, 'ag_running_async = 1')
+    unpacks, _ = _body_has(s, path, fn, 'PyArg_UnpackTuple')
+    return marks and unpacks, where
+
+
+AWAITABLES = [
+    ('GEN_CLOSE_RETURNS_VALUE', gen_close_returns_value),
+    ('GEN_CLOSE_SEND_EX2', D('close() resumes the body through gen_send_ex2, so a body that returns while closing raises nothing, an async generator\'s included, where gen_send_ex made StopIteration or StopAsyncIteration of it',
+                             lambda s: _body_has(s, 'Objects/genobject.c', 'gen_close', 'gen_send_ex2('))),
+    ('GEN_THROW_ARGS_DEPRECATED', D('throw() with more than one argument warns that the (type, exc, tb) signature is deprecated',
+                                    lambda s: _body_has(s, 'Objects/genobject.c', 'gen_throw', 'PyExc_DeprecationWarning'))),
+    ('GEN_THROW_STATE_FIRST', D('throw() tests whether the generator is running, or is a finished coroutine, before it checks what is thrown (_gen_throw)',
+                                lambda s: _body_has(s, 'Objects/genobject.c', '_gen_throw', 'gen_raise_already_executing_error'))),
+    ('AGEN_ORIGIN_OR_FINALIZER', agen_origin_or_finalizer),
+    ('AGEN_THROW_CHECKS_RUNNING', D('throw() of what __anext__() or asend() gives claims its async generator as its send does ("anext(): asynchronous generator is already running"), and the send that finds it running closes the awaitable',
+                                    lambda s: _body_has(s, 'Objects/genobject.c', 'async_gen_asend_throw', '"anext(): asynchronous generator is already running"'))),
+    ('AGEN_AWAITABLE_CLOSE_THROWS', D('close() of what __anext__(), asend(), athrow() or aclose() gives throws GeneratorExit into the async generator, not only marking itself closed',
+                                      lambda s: _body_has(s, 'Objects/genobject.c', 'async_gen_asend_close', 'PyExc_GeneratorExit', missing=False))),
+    ('AGEN_AWAITABLE_UNAWAITED', D('what asend(), athrow() or aclose() gives, freed never awaited, warns "coroutine method ... was never awaited"',
+                                   lambda s: _file_has(s, 'Objects/genobject.c', '_PyErr_WarnUnawaitedAgenMethod'))),
+    ('ATHROW_ARGS_DEPRECATED', D('athrow() with more than one argument warns that the (type, exc, tb) signature is deprecated',
+                                 lambda s: _body_has(s, 'Objects/genobject.c', 'async_gen_athrow', 'PyExc_DeprecationWarning'))),
+    ('ATHROW_ARGS_AT_CREATION', D('athrow() unpacks its arguments as it makes its awaitable, not at the awaitable\'s first send',
+                                  lambda s: _body_has(s, 'Objects/genobject.c', 'async_gen_athrow_new', 'PyArg_UnpackTuple'))),
+    ('ATHROW_BAD_ARGS_LEAVE_RUNNING', athrow_bad_args_leave_running),
+    ('AGEN_AWAITABLE_CLAIMS_RUNNING', D('what athrow() and aclose() give checks a value sent at its first send before whether its async generator is running or closed, and a send of its own after that which ends in an error closes it',
+                                        lambda s: _body_has(s, 'Objects/genobject.c', 'async_gen_athrow_send', 'async_gen_try_claim_running'))),
+    ('UNAWAITED_WARNING_SOURCE', D('the "coroutine ... was never awaited" warning CPython gives itself, where warnings._warn_unawaited_coroutine can\'t, names the coroutine in full and has it as its source; else its name is cut to 50 characters and there is no source',
+                                   lambda s: _body_has(s, 'Python/_warnings.c', '_PyErr_WarnUnawaitedCoroutine', '_PyErr_WarnFormat(coro'))),
+    ('AGEN_AWAITABLE_GEN_MEMBER', D('what asend() and athrow() give show their async generator as aga_gen',
+                                    lambda s: _file_has(s, 'Objects/genobject.c', '"aga_gen"'))),
+]
+
 # the opcodes that some CPython lacks
 OPCODE_FEATURES = [('OPCODE_' + op, _opcode(op)) for op in OPCODES + CASE_OPCODES]
 
 FEATURES = (C_API + BYTECODE + FRAMES + TYPES + STATE + ABSTRACT + OBJECTS
-            + CEVAL + OPCODE_FEATURES)
+            + CEVAL + AWAITABLES + OPCODE_FEATURES)
 
 
 def describe(detector):
