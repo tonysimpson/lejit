@@ -885,6 +885,12 @@ adopt(PyThreadState *ts, le_frame_t *f, bool async_ok)
         PyErr_Clear();
         return false;
     }
+    /* code LeJIT leaves to ceval, told without making an error */
+    if (le_gen_compiled(func) <= 0) {
+        Py_DECREF(func);
+        PyErr_Clear();
+        return false;
+    }
     for (k = 0; k < n; k++) args[k] = param_of(f, co, k);
     c = le_gen_create(func, args, n);
     Py_DECREF(func);
