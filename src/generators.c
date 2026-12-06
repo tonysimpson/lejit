@@ -642,6 +642,7 @@ DEFINEFN le_send_t
 le_gen_throw_c(le_gen_words_t *w, PyObject **out)
 {
     *out = NULL;
+    LE_STAT(le_stat_gen_throws++);
     return step_c(w, NULL, LE_RETURN_ERROR, out);
 }
 
@@ -649,6 +650,7 @@ DEFINEFN le_send_t
 le_gen_throw_in_c(le_gen_words_t *w, PyObject **out)
 {
     *out = NULL;
+    LE_STAT(le_stat_gen_throws++);
     return step_c(w, NULL, LE_GEN_THROW_IN, out);
 }
 

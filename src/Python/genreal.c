@@ -1128,8 +1128,6 @@ le_gen_hook(PyThreadState *ts, le_frame_t *f, int throwflag)
     ts->exc_info = gen->gi_exc_state.previous_item;
     gen->gi_exc_state.previous_item = NULL;
     le_gen_publish_running(g);
-    if (throwflag)
-        LE_STAT(le_stat_gen_throws++);
     r = throwflag ? le_gen_throw_c(w, &out)
                   : le_gen_send_c(w, sent != NULL ? sent : Py_None, &out);
     Py_XDECREF(sent);
@@ -1165,8 +1163,6 @@ le_gen_hook(PyThreadState *ts, le_frame_t *f, int throwflag)
     ts->exc_info = gen->gi_exc_state.previous_item;
     gen->gi_exc_state.previous_item = NULL;
     le_gen_publish_running(g);
-    if (throwflag)
-        LE_STAT(le_stat_gen_throws++);
     r = throwflag ? le_gen_throw_c(w, &out)
                   : le_gen_send_c(w, sent != NULL ? sent : Py_None, &out);
     Py_XDECREF(sent);
