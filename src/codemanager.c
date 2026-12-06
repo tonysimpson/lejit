@@ -61,8 +61,8 @@ static int nopen = 0, opencap = 0;
 /* executable memory is mapped this much at a time */
 #define REGION_SIZE (32 * 1024 * 1024)
 /* an open extent with less room than this is full: what is left of it
-   stays with the code before it */
-#define EXTENT_MIN (BUFFER_MARGIN + 2 * GUARANTEED_MINIMUM)
+   stays with the code before it. Its limit leaves RECORDS_ROOM too. */
+#define EXTENT_MIN (BUFFER_MARGIN + 2 * GUARANTEED_MINIMUM + RECORDS_ROOM)
 #if ALL_CHECKS && defined(LE_SMALL_EXTENTS)
 /* a checked build with CPPFLAGS=-DLE_SMALL_EXTENTS opens small extents, so
    that compiled code crosses an extent's limit often: twice the smallest,
