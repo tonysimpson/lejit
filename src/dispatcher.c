@@ -1438,6 +1438,11 @@ respawn_compile(respawn_t *rs, long respawn_value)
     codebuf->snapshot.fz_respawned_cnt = rs->respawn_cnt;
     codebuf->snapshot.fz_respawned_from = firstcodebuf;
     codebuf->snapshot.fz_respawn_value = (short)respawn_value;
+    /* a respawn in the code compiled now replays the chain of blocks from
+       'firstcodebuf' again: their snapshots, and the constants these name,
+       are held by the piece holding 'rs->respawn_from', which holds the
+       next block back the same way */
+    le_edge_add(le_compiler()->piece, le_piece_of(rs->respawn_from), 0);
     po->code = insn_code_label(codebuf->codestart);
     /* respawn by restarting the Python compiler at the beginning of the
        instruction where it left. It will probably re-emit a few machine
