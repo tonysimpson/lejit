@@ -530,6 +530,13 @@ EXTERNVAR long psyco_stat_code_moved[3];
 /* the threads with a compile open: nothing is freed while any is (a
    compile holds pointers into code and records it hasn't published) */
 EXTERNVAR int le_compiles_open;
+/* records whose code died while a compile was open, freed once none is
+   (lejit.c) */
+EXTERNVAR bool le_records_queued;
+EXTERNFN void
+le_records_free_queued(void);
+EXTERNFN bool
+le_records_pending_is_own(int (*func)(void *));
 static inline void
 le_outer_compile_begin(void)
 {
@@ -546,7 +553,8 @@ le_outer_compile_end(void)
     PyThreadState_GET()->recursion_headroom--;
 #endif
     le_untraced_end();
-    le_compiles_open--;
+    if (--le_compiles_open == 0 && le_records_queued)
+        le_records_free_queued();
 }
 #if ALL_CHECKS || LE_CODESTATS
 EXTERNFN long

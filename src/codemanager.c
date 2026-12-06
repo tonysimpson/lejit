@@ -2946,7 +2946,8 @@ static PyTypeObject CollectClock_Type = {
 DEFINEFN bool
 le_pending_is_own(int (*func)(void *))
 {
-    return func == collect_pending || le_compact_pending_is_own(func);
+    return func == collect_pending || le_compact_pending_is_own(func) ||
+           le_records_pending_is_own(func);
 }
 
 /* At the start, the scan and the mark; at the end, the mark again while

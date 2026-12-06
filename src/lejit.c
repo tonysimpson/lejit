@@ -1,6 +1,7 @@
 #include "returns.h"
 #include "Python/frames.h"
 #include "Python/pycompiler.h"
+#include "Python/pyruntime.h"
 #include "Objects/pmethodobject.h"
 #include "Objects/pobject.h"
 #include "arenas.h"
@@ -235,6 +236,45 @@ weakref_is_dead(PyObject *ref)
 #endif
 }
 
+/* Records whose code died while a compile was open on some thread: that
+   compile may hold their contents, so they are freed by a pending call
+   once no compile is open. LeJIT's reference keeps each meanwhile. */
+static code_record_t **queued = NULL;
+static int nqueued = 0, queuedcap = 0;
+DEFINEVAR bool le_records_queued = false;
+
+static void
+record_free(code_record_t *r)
+{
+    psyco_report_free(le_code_extra_free(&r->x));
+}
+
+static int
+records_free_pending(void *arg)
+{
+    if (le_compiles_open > 0)
+        return 0; /* asked again when the last compile ends */
+    le_records_queued = false;
+    while (nqueued > 0) record_free(queued[--nqueued]);
+    return 0;
+}
+
+DEFINEFN bool
+le_records_pending_is_own(int (*func)(void *))
+{
+    return func == records_free_pending;
+}
+
+DEFINEFN void
+le_records_free_queued(void)
+{
+    PyObject *t, *v, *tb;
+    PyErr_Fetch(&t, &v, &tb);
+    if (le_pending_call_add(records_free_pending, NULL) != 0)
+        PyErr_Clear(); /* a full queue: asked again at the next end */
+    PyErr_Restore(t, v, tb);
+}
+
 /* the weak reference's callback; anyone can fetch it from a live
    reference (__callback__) and call it */
 static PyObject *
@@ -244,7 +284,15 @@ record_died(PyObject *self, PyObject *ref)
     if (Py_TYPE(ref) == &CodeRecord_Type && r->attached &&
         weakref_is_dead(ref)) {
         r->attached = 0;
-        psyco_report_free(le_code_extra_free(&r->x));
+        if (le_compiles_open == 0)
+            record_free(r);
+        else if (le_grow_raw(&queued, &queuedcap, nqueued + 1, 16,
+                             sizeof *queued) == 0) {
+            queued[nqueued++] = r;
+            le_records_queued = true;
+        }
+        else
+            return PyErr_NoMemory();
     }
     Py_RETURN_NONE;
 }
