@@ -389,13 +389,15 @@ glue_chain(long *g, bool *consumed)
 {
     FrameRuntime *fr = (FrameRuntime *)GLUE_WORD(g, LE_GLUE_RUN_AT);
     le_frame_t *chain = (le_frame_t *)GLUE_WORD(g, LE_GLUE_CHAIN_AT);
-    *consumed = fr != NULL && fr->frame != NULL && !fr->resumed;
+    /* a run with a real frame keeps no function (Walks 8) */
+    bool framed = fr != NULL && GLUE_WORD(g, LE_GLUE_FUNC_AT) == 0;
+    *consumed = framed && !fr->resumed;
     if (fr == NULL)
         return chain;
     /* ceval ran the run's own frame on, and popped it */
     if (fr->popped)
         return NULL;
-    return fr->frame != NULL && fr->resumed ? le_frame_back(chain) : chain;
+    return framed && fr->resumed ? le_frame_back(chain) : chain;
 }
 
 /* from compiled frames whose innermost return slot is 'slot' out, the
@@ -413,7 +415,6 @@ glue_out(char **slot)
 }
 
 enum { WALK_CHAIN, WALK_COMPILED, WALK_DONE };
-static int walk_debug;
 
 /* whether chain frame 'f' stands for compiled frames the walk finds from
    current_frame: one linked into the chain for C that reads it */
@@ -485,13 +486,6 @@ walk_compiled_at(le_walk_t *w, char **slot)
 #endif
         w->level = 0;
         w->state = WALK_COMPILED;
-        if (walk_debug)
-            fprintf(stderr, "  at slot %p ret %p rec %p count %d co %s\n",
-                    (void *)slot, (void *)slot[0], (void *)w->rec,
-                    w->rec ? w->rec->count : -1,
-                    w->rec && w->rec->co
-                        ? PyUnicode_AsUTF8(w->rec->co->co_name)
-                        : "-");
         if (w->rec == NULL || w->rec->count == 0)
             return walk_compiled_at(w, (char **)w->base);
         return true;
@@ -499,14 +493,6 @@ walk_compiled_at(le_walk_t *w, char **slot)
     /* the glue: the chain again from its frame, the next compiled part
        from the current_frame it saved */
     g = (long *)slot[1];
-    if (walk_debug) {
-        FrameRuntime *fr = (FrameRuntime *)GLUE_WORD(g, LE_GLUE_RUN_AT);
-        fprintf(stderr,
-                "  glue %p fr %p frame %p back %p resumed %d popped %d\n",
-                (void *)g, (void *)fr, fr ? (void *)fr->frame : NULL,
-                fr ? (void *)fr->back : NULL, fr ? fr->resumed : -1,
-                fr ? fr->popped : -1);
-    }
     chain = glue_chain(g, &consumed);
     if (chain == NULL && w->partial) {
         w->lost = true;
@@ -544,10 +530,6 @@ le_walk_next(le_walk_t *w)
 {
     switch (w->state) {
         case WALK_CHAIN:
-            if (walk_debug && w->chain_next != NULL)
-                fprintf(stderr, "  chain %p end %p view %d\n",
-                        (void *)w->chain_next, (void *)w->chain_end,
-                        (int)chain_view(w->chain_next));
             if (w->chain_next != NULL && w->chain_next != w->chain_end &&
                 !chain_view(w->chain_next)) {
                 w->frame = w->chain_next;
@@ -837,144 +819,98 @@ run_entry_next(run_entry_t *e)
          t = le_thread_state_next(t))               \
         for (found = run_entry_first(t, &e); found; found = run_entry_next(&e))
 
-/* this thread's innermost run with compiled code on the stack, or NULL */
-static FrameRuntime *
-runs_first(void)
+/* the real frame the run of entry 'e' runs, or NULL for a frameless
+   run, whose function the glue keeps instead (Walks 8) */
+static le_frame_t *
+entry_frame(const run_entry_t *e)
 {
-    run_entry_t e;
-    return run_entry_first(le_thread_state_get(), &e) ? e.fr : NULL;
+    return GLUE_WORD(e->glue, LE_GLUE_FUNC_AT) == 0
+               ? (le_frame_t *)GLUE_WORD(e->glue, LE_GLUE_CHAIN_AT)
+               : NULL;
 }
 
-/* the next run out from 'fr' on its thread, or NULL; from a run not
-   started yet, the innermost on the stack */
-static FrameRuntime *
-run_next(FrameRuntime *fr)
+/* the function of the frameless run whose glue is 'g', or NULL */
+static PyFunctionObject *
+glue_function(long *g)
 {
-    run_entry_t e;
-    long *g;
-    if (fr->root == &psyco_no_frames)
-        return fr->thread == le_thread_state_get() ? runs_first() : NULL;
-    g = (long *)fr->root - LE_GLUE_ROOT_AT / (long)sizeof(long);
-    e.glue = g;
-    return run_entry_next(&e) ? e.fr : NULL;
+    return (PyFunctionObject *)GLUE_WORD(g, LE_GLUE_FUNC_AT);
 }
 
-/* A run's slots go from its root slot in, one for each frame making a
-   compiled call, which holds that call's record; the innermost holds a
-   note or tag (odd), or the record of an inlined frame on top. */
-
-/* the record in 'slot', or NULL if it holds a note or tag */
-static inline stack_frame_info_t *
-slot_record(stack_frame_info_t **slot)
+/* the frame base of the own frame of the run of entry 'e', found from its
+   innermost C call out by the frame base rule; NULL if its code is in
+   no call */
+static char *
+entry_own_base(const run_entry_t *e)
 {
-    return (((long)*slot) & 1) == 0 ? *slot : NULL;
+    char **slot = (char **)e->call;
+    while (slot != NULL) {
+        slot = slot_out(slot);
+        if (glue_of((code_t *)slot[0]) >= 0)
+            return (char *)slot;
+        slot = (char **)slot[1];
+    }
+    return NULL;
 }
 
-/* the locals map of the note in 'slot', or NULL if it holds a record or a
-   tag (-1, or FINFO_RETURNING_AT). A note may be left from a call that
-   has returned (slot_at_call). */
-static inline struct locals_map_s *
-slot_note_map(stack_frame_info_t **slot)
+/* whether the code of the run of entry 'e' is in a compiled callee or a
+   frame inlined in its own frame, not its own frame's */
+static bool
+entry_own_busy(const run_entry_t *e)
 {
-    long v = (long)*slot;
-    if ((v & 1) == 0 || v < 0)
-        return NULL;
-    return psyco_note_map(v);
-}
-
-/* the slot of the frame that 'slot''s record calls, or NULL if 'slot' is
-   its run's innermost */
-static inline stack_frame_info_t **
-run_slot_next(stack_frame_info_t **slot)
-{
-    stack_frame_info_t *rec = slot_record(slot);
-    return rec == NULL || !finfo_is_call(rec) ? NULL
-                                              : psyco_next_stack_frame(slot);
-}
-
-/* the innermost slot of the run whose root slot is 'slot' */
-static stack_frame_info_t **
-run_inner_slot(stack_frame_info_t **slot)
-{
-    stack_frame_info_t **next;
-    while ((next = run_slot_next(slot)) != NULL) slot = next;
-    return slot;
+    le_call_record_t *r;
+    char **slot;
+    if (e->call == NULL)
+        return false;
+    slot = slot_out((char **)e->call);
+    if (slot[1] != entry_own_base(e))
+        return true;
+    r = slot_call_record(slot);
+    return r != NULL && r->count > 1;
 }
 
 /* a run with no real frame of its own, not one whose frame ceval popped */
 static bool
-run_frameless(const FrameRuntime *fr)
+run_frameless(const run_entry_t *e)
 {
-    return fr->frame == NULL && !fr->popped;
+    return entry_frame(e) == NULL && !e->fr->popped;
 }
 
-/* a frameless run entered while 'f' was the current thread state's
-   current frame */
+/* this thread's innermost run at 'f', in *e: its own run, or a frameless
+   run entered while f was the current frame, which is inside it. False
+   if none. */
 static bool
-frameless_entered_at(const FrameRuntime *fr, le_frame_t *f)
+run_at(le_frame_t *f, run_entry_t *e)
 {
-    return run_frameless(fr) && fr->back == f && fr->ts == PyThreadState_GET();
-}
-
-/* the innermost run of this thread at 'f': its own run, or a frameless
-   run entered while f was the current frame, which is inside it. NULL if
-   none. */
-static FrameRuntime *
-run_at(le_frame_t *f)
-{
-    FrameRuntime *fr;
-    for (fr = runs_first(); fr != NULL; fr = run_next(fr))
-        if ((fr->frame != NULL && fr->frame == f) ||
-            frameless_entered_at(fr, f))
-            return fr;
-    return NULL;
+    bool found;
+    for (found = run_entry_first(le_thread_state_get(), e); found;
+         found = run_entry_next(e))
+        if ((f != NULL && entry_frame(e) == f) ||
+            (run_frameless(e) && e->fr->ts == PyThreadState_GET() &&
+             (le_frame_t *)GLUE_WORD(e->glue, LE_GLUE_CHAIN_AT) == f))
+            return true;
+    return false;
 }
 
 static le_frame_t *
 complete_frame(le_frame_t *f);
 
 /* the innermost of the frameless runs entered while 'f' was the current
-   frame, which are inside it and come next in this thread's list: 'run'
-   if it is one, as a walk out through the frames and runs finds them,
-   else looked up; NULL if none */
-static FrameRuntime *
-frameless_at(FrameRuntime *run, le_frame_t *f)
+   frame, in *e; false if none */
+static bool
+frameless_at(le_frame_t *f, run_entry_t *e)
 {
-    if (run != NULL && frameless_entered_at(run, f))
-        return run;
-    run = run_at(f);
-    return run != NULL && run_frameless(run) ? run : NULL;
+    return run_at(f, e) && run_frameless(e);
 }
 
-/* A walk out through this thread's runs from its current frame, as they
-   nest: at each frame, the frameless runs entered at it, innermost first,
-   then its own run if it is executing. */
-typedef struct {
-    le_frame_t *f;           /* the frame whose own run comes next */
-    FrameRuntime *run;       /* the next run out in this thread's list */
-    FrameRuntime *frameless; /* the next frameless run entered at f */
-} runs_out_t;
-
-/* inlined in each: it runs at every step of a generator from C */
-static inline __attribute__((always_inline)) void
-run_register(FrameRuntime *fr, le_frame_t *f, le_frame_t *back,
-             PyFunctionObject *func, PyCodeObject *co, PyObject *globals,
-             bool on_gen)
+DEFINEFN void
+psyco_frame_start_register(FrameRuntime *fr)
 {
-    fr->root = &psyco_no_frames;
-    fr->thread = le_thread_state_get();
-    fr->frame = f;
-    fr->back = back;
-    fr->func = func;
     fr->popped = 0;
-    fr->on_gen = on_gen;
-    fr->psy_code = co;
-    fr->psy_globals = globals;
     fr->entry_locals = NULL;
     fr->n_entry_locals = 0;
     fr->resumed = 0;
     fr->exposed = 0;
-    fr->end_place = -1;
+    fr->ts = PyThreadState_GET();
     nruns++;
     if (!runs_started) {
         runs_started = 1;
@@ -985,88 +921,61 @@ run_register(FrameRuntime *fr, le_frame_t *f, le_frame_t *back,
     }
 }
 
-DEFINEFN void
-psyco_frame_start_register(FrameRuntime *fr, le_frame_t *f)
-{
-    run_register(fr, f, NULL, NULL, le_frame_code(f), le_frame_globals(f),
-                 false);
-}
-
-DEFINEFN void
-psyco_frame_start_register_gen(FrameRuntime *fr, le_frame_t *f)
-{
-    run_register(fr, f, NULL, NULL, le_frame_code(f), le_frame_globals(f),
-                 true);
-}
-
-DEFINEFN void
-psyco_frame_start_register_frameless(FrameRuntime *fr, PyThreadState *ts,
-                                     PyFunctionObject *func)
-{
-    fr->ts = ts;
-    run_register(fr, NULL, complete_frame(le_frame_current(fr->ts)), func,
-                 (PyCodeObject *)func->func_code, func->func_globals, false);
-}
-
 #if LE_STACK_SEGMENTS
 DEFINEFN long
 psyco_direct_calls_size(const char *lo, const char *hi,
                         const le_direct_entry_t *e)
 {
-    FrameRuntime *fr, *next;
+    run_entry_t r, next;
+    bool found, more;
     long size = 0;
     bool spanned = false;
 #define ON_STACK(p) \
     ((p) != NULL && (const char *)(p) >= lo && (const char *)(p) < hi)
-    for (fr = runs_first(); ON_STACK(fr); fr = next) {
-        stack_frame_info_t **f1;
+    for (found = run_entry_first(le_thread_state_get(), &r);
+         found && ON_STACK(r.glue); r = next, found = more) {
         bool inside = spanned;
-        next = run_next(fr);
+        char *own;
+        next = r;
+        more = run_entry_next(&next);
         /* a run that le_call_as_direct entered: all from the run it was
            called from, whose own calls that leaves no need to count */
-        while (ON_STACK(e) && (const char *)e < (const char *)fr) e = e->next;
+        while (ON_STACK(e) && (const char *)e < (const char *)r.glue)
+            e = e->next;
         spanned = false;
         if (ON_STACK(e)) {
-            if (!ON_STACK(next))
-                size += (const char *)e - (const char *)fr;
-            else if ((const char *)e < (const char *)next) {
-                size += (const char *)next - (const char *)fr;
+            if (!more || !ON_STACK(next.glue))
+                size += (const char *)e - (const char *)r.glue;
+            else if ((const char *)e < (const char *)next.glue) {
+                size += (const char *)next.glue - (const char *)r.glue;
                 spanned = true;
             }
         }
-        if (inside || fr->resumed)
+        if (inside || r.fr->resumed)
             continue;
-        for (f1 = fr->root; slot_record(f1) != NULL;
-             f1 = psyco_next_stack_frame(f1)) {
-            stack_frame_info_t *last = finfo_last(*f1);
-            if (last->link_stack_depth == 0)
-                break; /* stack top is an inline frame */
-            if (!last->through_c)
-                size += last->link_stack_depth;
-        }
+        /* the compiled frames from the run's own frame in to the one in
+           its C call */
+        if ((own = entry_own_base(&r)) != NULL)
+            size += own - (char *)r.call[1];
     }
     return size;
 #undef ON_STACK
 }
 #endif
 
-DEFINEFN FrameRuntime *
-psyco_frame_start_get(le_frame_t *f)
+/* this thread's run whose own frame is the real frame 'f', in *e; false
+   if none */
+static bool
+run_of_frame(le_frame_t *f, run_entry_t *e)
 {
-    FrameRuntime *fr;
+    bool found;
     if (f == NULL)
-        return NULL;
-    for (fr = runs_first(); fr != NULL; fr = run_next(fr))
-        if (fr->frame == f)
-            return fr;
-    return NULL;
-}
-
-DEFINEFN void
-psyco_frame_run_returned(FrameRuntime *fr)
-{
-    long word = psyco_run_end_word;
-    fr->end_place = FINFO_IS_RETURNING(word) ? FINFO_RETURN_PLACE(word) : -1;
+        return false;
+    for (found = run_entry_first(le_thread_state_get(), e); found;
+         found = run_entry_next(e))
+        if (entry_frame(e) == f)
+            return true;
+    return false;
 }
 
 /* the end of what walkers gave the run 'fr' that ends */
@@ -1089,15 +998,6 @@ DEFINEFN void
 psyco_frame_start_unregister(FrameRuntime *fr)
 {
     nruns--;
-    /* a run on a generator's frame has no end place: it never returns
-       through psyco_frame_run_returned */
-    if (!fr->on_gen) {
-        if (fr->end_place >= 0 && fr->frame != NULL && !fr->resumed &&
-            le_frame_object_made(fr->frame) != NULL &&
-            le_frame_object_made(fr->frame)->f_trace == NULL)
-            /* left at the return it took, as ceval leaves it */
-            le_frame_set_lasti(fr->frame, le_lasti_of(fr->end_place));
-    }
     /* what walkers gave the run, seldom: tested at once */
     if (((uintptr_t)fr->entry_locals | (unsigned)fr->exposed) != 0)
         run_given_end(fr);
@@ -1113,10 +1013,10 @@ gen_keep_of(le_frame_t *f, int **n);
 static PyObject ***
 run_keep_of(le_frame_t *f, int **n)
 {
-    FrameRuntime *fr = psyco_frame_start_get(f);
-    if (fr != NULL) {
-        *n = &fr->n_entry_locals;
-        return &fr->entry_locals;
+    run_entry_t e;
+    if (run_of_frame(f, &e)) {
+        *n = &e.fr->n_entry_locals;
+        return &e.fr->entry_locals;
     }
     if (le_frame_is_gen(f))
         return gen_keep_of(f, n);
@@ -1189,28 +1089,6 @@ psyco_gen_take_written(le_frame_t *f, const le_gen_taken_t *t)
         *kept = keep;
 }
 
-/* the slot of the innermost compiled frame of the run entry 'e': where
-   the record of the C call it is in says the frame keeps its slot, from
-   its frame base (set in '*base' if given, else left), or, for a call with
-   no record, as the run's slots go */
-static stack_frame_info_t **
-entry_inner_slot(const run_entry_t *e, code_t ***base)
-{
-    le_call_record_t *r;
-    stack_frame_info_t **slot;
-    code_t *ret =
-        e->call == NULL ? NULL : le_handoff_original((code_t **)e->call);
-    if (ret == NULL || (r = psyco_call_record_at(ret)) == NULL ||
-        r->locals == NULL || r->locals->retaddr != ret)
-        return run_inner_slot(e->fr->root);
-    if (base != NULL)
-        *base = (code_t **)e->call[1];
-    slot = (stack_frame_info_t **)(e->call[1] + (r->inlined != NULL
-                                                     ? r->inlined->ret_below
-                                                     : r->locals->ret_below));
-    return slot;
-}
-
 DEFINEFN int
 psyco_levels_uncounted(void)
 {
@@ -1235,137 +1113,10 @@ psyco_levels_uncounted(void)
     return n;
 }
 
-/* the return address of the C call that the compiled frame whose slot is
-   'slot' is in, if it is the innermost of one of this thread's runs on
-   the stack; else NULL */
-static code_t *
-slot_c_call(stack_frame_info_t **slot)
-{
-    run_entry_t e;
-    bool found;
-    for (found = run_entry_first(le_thread_state_get(), &e); found;
-         found = run_entry_next(&e))
-        if (e.call != NULL && !e.fr->resumed &&
-            entry_inner_slot(&e, NULL) == slot)
-            return le_handoff_original((code_t **)e.call);
-    return NULL;
-}
-
-/* the value at *p in a map whose stack top is 'below' (frames.h:
-   locals_map_s), moving *p past it */
-static vinfo_t *
-lm_vinfo(long **p, long below)
-{
-    long w = *(*p)++, payload = LM_PAYLOAD(w);
-    vinfo_t *vi;
-    int i;
-    switch (LM_KIND(w)) {
-        case LM_STACK:
-            return vinfo_new(RunTime_NewStack(
-                (int)(below + INITIAL_STACK_DEPTH - payload), false, false));
-        case LM_CONST:
-            return vinfo_new(CompileTime_New(*(*p)++));
-        case LM_VIRTUAL:
-            vi = vinfo_new(VirtualTime_New((source_virtual_t *)*(*p)++));
-            vi->array = array_new((int)payload);
-            for (i = 0; i < payload; i++)
-                vi->array->items[i] = lm_vinfo(p, below);
-            return vi;
-        default:
-            return NULL;
-    }
-}
-
 static int
 n_locals_plus(PyCodeObject *co)
 {
     return le_code_nlocalsplus(co);
-}
-
-/* The map of the call that the compiled frame whose slot is 'slot' is
-   in, or NULL if none says: a compiled call's, from its record; a C
-   call's, from its note or record where the call's return address is
-   the map's, else the map found from that address (psyco_note_at). In
-   *inlined, the record of the frames inlined in the slot's frame at
-   that call, with each one's own_locals, or NULL. */
-static struct locals_map_s *
-slot_call_map(stack_frame_info_t **slot, stack_frame_info_t **inlined)
-{
-    stack_frame_info_t *rec = slot_record(slot);
-    struct locals_map_s *map = slot_note_map(slot);
-    code_t *ip;
-    *inlined = NULL;
-    if (rec != NULL && finfo_is_call(rec)) {
-        *inlined = rec;
-        return rec->back_locals;
-    }
-    if (map == NULL && rec != NULL)
-        map = rec->back_locals;
-    if (map != NULL && map->retaddr == NULL)
-        return NULL;
-    if ((ip = slot_c_call(slot)) == NULL)
-        return NULL;
-    if (map == NULL || map->retaddr != ip)
-        map = psyco_note_at(ip);
-    if (map != NULL)
-        *inlined = map->inlined;
-    return map;
-}
-
-/* The locals of the compiled frame of code 'co' whose stack slot is
-   'slot', as new references in values[n_locals_plus(co)], NULL where
-   unknown (unbound, dead, or a virtual value not computable here). False
-   if the slot doesn't say: the frame is between calls. Read while the
-   frame is in that call. With 'own', the frame is inlined at that level
-   in the frame whose slot it is, and its entry in the record of the
-   frames inlined at the call says. */
-static bool
-slot_locals(stack_frame_info_t **slot, PyCodeObject *co, PyObject **values,
-            int own)
-{
-    stack_frame_info_t *inl;
-    struct locals_map_s *map;
-    PyObject *t, *val, *tb;
-    long *p;
-    char *data;
-    vinfo_t **vis;
-    int i, n = n_locals_plus(co);
-    map = slot_call_map(slot, &inl);
-    if (map == NULL)
-        return false;
-    if (own) {
-        stack_frame_info_t *in;
-        if (inl == NULL || finfo_inlined_count(inl) < own)
-            return false;
-        in = finfo_last(inl) + 1 - own;
-        if (in->co != co || in->own_locals == NULL)
-            return false;
-        map = in->own_locals;
-    }
-    if (map->nvalues != n)
-        return false;
-    data = (char *)slot - map->below;
-    vis = PyMem_Malloc((n + 1) * sizeof(*vis));
-    if (vis == NULL)
-        return false;
-    p = map->items;
-    for (i = 0; i < n; i++) vis[i] = lm_vinfo(&p, map->below);
-    PyErr_Fetch(&t, &val, &tb);
-    for (i = 0; i < n; i++) {
-        vinfo_t *vi = vis[i];
-        values[i] = NULL;
-        if (vi == NULL)
-            continue;
-        values[i] = direct_xobj_vinfo(vi, data);
-        vinfo_decref(vi, NULL);
-        if (values[i] == NULL)
-            PyErr_Clear();
-        else if (i >= le_code_nlocals(co) && !PyCell_Check(values[i]))
-            Py_CLEAR(values[i]);
-    }
-    PyErr_Restore(t, val, tb);
-    PyMem_Free(vis);
-    return true;
 }
 
 /* What psyco_frame_visit has found in one machine frame: each run-time
@@ -1640,8 +1391,8 @@ record_locals(le_call_record_t *r, int level, char *base, PyCodeObject *co,
     return true;
 }
 
-/* f's locals now, 'values' (n_locals_plus of them, as slot_locals gives
-   them): an unknown cell or free variable is left as it is */
+/* f's locals now, 'values' (n_locals_plus of them, as record_locals
+   gives them): an unknown cell or free variable is left as it is */
 static void
 locals_put(PyFrameObject *f, PyObject **values)
 {
@@ -1660,23 +1411,6 @@ locals_put(PyFrameObject *f, PyObject **values)
     for (i = 0; i < n; i++)
         if (values[i] != LE_LOCAL_UNKNOWN)
             Py_XDECREF(values[i]);
-}
-
-/* f's locals now, from the compiled frame whose slot is 'slot', if it
-   says (slot_locals) */
-static void
-locals_from_slot(PyFrameObject *f, stack_frame_info_t **slot, int own)
-{
-    int n = n_locals_plus(le_pyframe_code(f));
-    PyObject *small[32];
-    PyObject **values =
-        n <= 32 ? small : PyMem_Malloc(n * sizeof(PyObject *) + 1);
-    if (values == NULL)
-        return;
-    if (slot_locals(slot, le_pyframe_code(f), values, own))
-        locals_put(f, values);
-    if (values != small)
-        PyMem_Free(values);
 }
 
 /* f's locals now, as kept level 'kept' (0 the machine frame, then each
@@ -1728,7 +1462,7 @@ static char locals_note;
    made yet (visited_object makes it). A compiled frame is level 'level'
    (0 the newest) of the record 'rec' of the call its machine frame, whose
    frame base is 'base', is in; a frameless run's own frame also names
-   its run. */
+   its run, by its glue's frame base. */
 typedef struct {
     PyObject *code, *globals;
     le_frame_t *frame;
@@ -1736,7 +1470,7 @@ typedef struct {
     le_call_record_t *rec;
     int level;
     char *base;
-    FrameRuntime *run;
+    long *run;
     int lasti;
 } visited_frame_t;
 
@@ -1950,10 +1684,10 @@ typedef struct {
 } frame_level_t;
 
 struct le_frame_rec_s {
-    char *base;               /* the machine frame's frame base */
-    stack_frame_info_t **own; /* its own slot, where known */
-    /* the run whose own frame the machine frame is, or NULL */
-    FrameRuntime *root;
+    char *base; /* the machine frame's frame base */
+    /* the glue of the frameless run whose own frame the machine frame is,
+       or NULL */
+    long *root;
     le_frame_rec_t *prev, *next;
     frame_level_t level[LE_INLINE_DEPTH + 1];
     /* taken (le_frame_take_ownership): no longer on the list, and only
@@ -1985,44 +1719,6 @@ word_at(char *base)
     return (le_frame_rec_t **)(base - sizeof(long));
 }
 
-/* the frame base of the machine frame whose frame_obj word is at 'word' */
-static char *
-word_base(le_frame_rec_t **word)
-{
-    return (char *)word + sizeof(long);
-}
-
-/* the frame base of the compiled machine frame whose own slot is 'own', as
-   the map of the call its slot names places its frame_obj word, or NULL */
-static char *
-slot_base(stack_frame_info_t **own)
-{
-    stack_frame_info_t *rec = slot_record(own);
-    struct locals_map_s *map =
-        rec != NULL ? rec->back_locals : slot_note_map(own);
-    run_entry_t e;
-    if (map == NULL && run_entry_first(le_thread_state_get(), &e) &&
-        e.call != NULL && entry_inner_slot(&e, NULL) == own) {
-        /* the innermost frame, whose record of the frames inlined in it
-           as they start has no map: its C call's */
-        code_t *ret = le_handoff_original((code_t **)e.call);
-        le_call_record_t *r = psyco_call_record_at(ret);
-        if (r != NULL && r->locals != NULL && r->locals->retaddr == ret)
-            map = r->locals;
-    }
-    if (map != NULL && map->word >= 0)
-        return (char *)own - map->below + map->word + sizeof(long);
-    return rec != NULL ? (char *)own - rec->ret_below : NULL;
-}
-
-/* that frame's frame_obj word, or NULL */
-static le_frame_rec_t **
-slot_word(stack_frame_info_t **own)
-{
-    char *base = slot_base(own);
-    return base != NULL ? word_at(base) : NULL;
-}
-
 /* the record of that frame, or NULL if none is made */
 static le_frame_rec_t *
 rec_at(char *base)
@@ -2047,7 +1743,7 @@ level_find(char *base, int level)
 /* the record in the word at 'word', made if need be, for the machine
    frame whose frame base is 'base'; NULL if there is no memory */
 static le_frame_rec_t *
-rec_make(le_frame_rec_t **word, char *base, stack_frame_info_t **own)
+rec_make(le_frame_rec_t **word, char *base)
 {
     le_frame_rec_t *r = *word;
     int k;
@@ -2062,7 +1758,6 @@ rec_make(le_frame_rec_t **word, char *base, stack_frame_info_t **own)
     else if ((r = PyMem_Calloc(1, sizeof(le_frame_rec_t))) == NULL)
         return NULL;
     r->base = base;
-    r->own = own;
     for (k = 0; k <= LE_INLINE_DEPTH; k++) {
         r->level[k].rec = r;
         r->level[k].level = k;
@@ -2208,8 +1903,8 @@ static bool
 gen_runs_direct(le_frame_t *f)
 {
     le_frame_t *t;
-    if (!le_frame_is_gen(f) || !le_frame_executing(f) ||
-        psyco_frame_start_get(f) != NULL)
+    run_entry_t e;
+    if (!le_frame_is_gen(f) || !le_frame_executing(f) || run_of_frame(f, &e))
         return false;
     for (t = le_frame_current(PyThreadState_GET()); t != NULL;
          t = le_frame_back(t))
@@ -2318,8 +2013,7 @@ le_frames_running(int (*found)(code_t *at, void *arg), void *arg)
    (psyco_frame_write_locals); its place is set from the call's if 'lasti'
    gives it. A new reference, or NULL. */
 static PyFrameObject *
-gen_kept_frame_at(char *base, stack_frame_info_t **own, le_frame_t *gf,
-                  int lasti)
+gen_kept_frame_at(char *base, le_frame_t *gf, int lasti)
 {
     le_frame_rec_t **word, *r;
     frame_level_t *lv;
@@ -2342,7 +2036,7 @@ gen_kept_frame_at(char *base, stack_frame_info_t **own, le_frame_t *gf,
     if (lasti >= 0 || !le_frame_complete(gf))
         le_frame_set_lasti(gf, le_lasti_of(lasti));
     f = le_frame_object(gf);
-    if (f == NULL || (r = rec_make(word, base, own)) == NULL)
+    if (f == NULL || (r = rec_make(word, base)) == NULL)
         return NULL;
     lv = &r->level[0];
     lv->gen = 1;
@@ -2566,9 +2260,8 @@ psyco_inline_gen_new(PyObject *func, long pos, long nstack, PyObject **words)
    says). A frameless run's own frame's record says it is 'root''s. A new
    reference, or NULL where the frame's word isn't found. */
 static PyFrameObject *
-keep_level(char *base, stack_frame_info_t **own, int level, PyObject *co,
-           PyObject *globals, PyFunctionObject *func, int lasti,
-           FrameRuntime *root)
+keep_level(char *base, int level, PyObject *co, PyObject *globals,
+           PyFunctionObject *func, int lasti, long *root)
 {
     le_frame_rec_t **word, *r;
     frame_level_t *lv;
@@ -2589,7 +2282,7 @@ keep_level(char *base, stack_frame_info_t **own, int level, PyObject *co,
         le_frame_set_lasti(le_frame_of(f), le_lasti_of(lasti));
         return f;
     }
-    if ((r = rec_make(word, base, own)) == NULL)
+    if ((r = rec_make(word, base)) == NULL)
         return NULL;
     f = psyco_build_pyframe((PyCodeObject *)co, globals, func);
     if (f == NULL)
@@ -2604,29 +2297,18 @@ keep_level(char *base, stack_frame_info_t **own, int level, PyObject *co,
     return f;
 }
 
-/* the frame object of the frameless run 'fr''s own frame, at 'lasti',
-   held by its record as keep_level says. A new reference. */
-static PyFrameObject *
-keep_root(FrameRuntime *fr, int lasti, le_frame_rec_t **word)
-{
-    return keep_level(word != NULL ? word_base(word) : slot_base(fr->root),
-                      fr->root, 0, (PyObject *)fr->psy_code, fr->psy_globals,
-                      fr->func, lasti, fr);
-}
-
 static PyFrameObject *
 linked_frame(int depth, PyObject *undo);
 
 DEFINEFN PyFrameObject *
-psyco_frameless_frame(FrameRuntime *fr)
+psyco_frameless_frame(PyFunctionObject *func)
 {
     PyFrameObject *f;
     PyObject *t, *v, *tb;
-    if (fr->root != &psyco_no_frames)
-        return keep_root(fr, -1, NULL);
     /* not started: a frame of its own, linked to the run's caller, the
        frame out of the one a walk gives it */
-    f = psyco_build_pyframe(fr->psy_code, fr->psy_globals, fr->func);
+    f = psyco_build_pyframe((PyCodeObject *)func->func_code,
+                            func->func_globals, func);
     if (f == NULL)
         OUT_OF_MEMORY();
     PyErr_Fetch(&t, &v, &tb);
@@ -2643,7 +2325,7 @@ visited_function(const visited_frame_t *v)
 {
     PyObject *f;
     if (v->run != NULL)
-        return v->run->func;
+        return glue_function(v->run);
     /* held by the frame that calls it, or a constant of the code: a
        machine frame's is in its caller's record of the call */
     if (visited_kept(v) == 0) {
@@ -2671,12 +2353,13 @@ kept_frame(const visited_frame_t *v)
     int kept;
     PyFrameObject *f;
     if (v->run != NULL)
-        return keep_root(v->run, v->lasti, NULL);
+        return keep_level(v->base, 0, v->code, v->globals,
+                          glue_function(v->run), v->lasti, v->run);
     kept = visited_kept(v);
     if (kept == 0 && visited_gen_frame(v) != NULL)
-        return gen_kept_frame_at(v->base, NULL, visited_gen_frame(v),
+        return gen_kept_frame_at(v->base, visited_gen_frame(v),
                                  v->lasti);
-    f = keep_level(v->base, NULL, kept, v->code, v->globals,
+    f = keep_level(v->base, kept, v->code, v->globals,
                    visited_function(v), v->lasti, NULL);
     if (f != NULL && kept > 0 &&
         (((PyCodeObject *)v->code)->co_flags & CO_GENERATOR))
@@ -2990,7 +2673,7 @@ coro_realise(char *base, PyFunctionObject *func)
             return r->coro;
     if (lv != NULL && lv->coro != NULL)
         return lv->coro;
-    f = keep_level(base, NULL, 0, func->func_code, func->func_globals, func,
+    f = keep_level(base, 0, func->func_code, func->func_globals, func,
                    -1, NULL);
     if (f == NULL)
         return NULL;
@@ -3070,6 +2753,9 @@ level_end(frame_level_t *lv, long place)
     if (real) {
         if (Py_REFCNT(f) > 2 && !resumed)
             locals_from_base(f, lv->rec->base, lv->level);
+        /* left at the return it took, as ceval leaves it */
+        if (place >= 0 && !resumed && f->f_trace == NULL)
+            le_frame_set_lasti(le_frame_of(f), le_lasti_of((int)place));
     }
     else if (!gen && !suspended) {
         if (Py_REFCNT(f) > 1) {
@@ -3159,7 +2845,7 @@ innermost_kept(PyCodeObject *co)
     kept = visited_kept(&v);
     /* a generator's frame stands for its body's call from the start */
     if ((gf = visited_gen_frame(&v)) != NULL &&
-        (g = gen_kept_frame_at(v.base, NULL, gf, -1)) != NULL)
+        (g = gen_kept_frame_at(v.base, gf, -1)) != NULL)
         Py_DECREF(g); /* the record holds it */
     lv = level_find(v.base, kept);
     return lv != NULL && !lv->real && !lv->resumed &&
@@ -3196,7 +2882,7 @@ innermost_view(PyCodeObject *co, PyObject *globals, bool inlined)
     v.lasti = -1;
     if (resumed_from_c(v.base))
         /* a frame of its own, as its generator's is outside the run */
-        return keep_level(v.base, NULL, 0, (PyObject *)co, globals, NULL, -1,
+        return keep_level(v.base, 0, (PyObject *)co, globals, NULL, -1,
                           NULL);
     return kept_frame(&v);
 }
@@ -3218,7 +2904,7 @@ innermost_function(PyCodeObject *co, bool real)
         (co != NULL && v.code != (PyObject *)co))
         return NULL;
     if (v.run != NULL)
-        return v.run->func;
+        return glue_function(v.run);
     if (v.frame != NULL)
         return real ? le_frame_function(v.frame) : NULL;
     return visited_function(&v);
@@ -3513,17 +3199,16 @@ walk_visited(const le_walk_t *w, visited_frame_t *v)
     }
     else {
         PyObject *g = le_record_globals(w->rec, w->level, w->base);
-        FrameRuntime *fr = LE_WALK_RUN_OWN(w) ? (FrameRuntime *)GLUE_WORD(
-                                                    w->glue, LE_GLUE_RUN_AT)
-                                              : NULL;
+        PyFunctionObject *func =
+            LE_WALK_RUN_OWN(w) ? glue_function(w->glue) : NULL;
         v->code = (PyObject *)le_record_code(w->rec, w->level);
         v->lasti = le_record_lasti(w->rec, w->level);
-        if (w->frame == NULL && fr != NULL && fr->frame == NULL)
-            v->run = fr; /* a frameless run's own frame */
+        if (func != NULL)
+            v->run = w->glue; /* a frameless run's own frame */
         /* borrowed: held by the function or the frame */
         Py_XDECREF(g);
-        if (g == NULL && fr != NULL)
-            g = fr->psy_globals;
+        if (g == NULL && func != NULL)
+            g = func->func_globals;
         if (g == NULL && w->frame != NULL)
             g = le_frame_globals(w->frame);
         v->globals = g;
@@ -3710,30 +3395,29 @@ restore_links(PyObject *undo)
 static bool
 runs_compiled(PyFrameObject *f)
 {
-    FrameRuntime *fr = le_frame_is_executing(f)
-                           ? psyco_frame_start_get(le_frame_of(f))
-                           : NULL;
-    return fr != NULL && !fr->resumed;
+    run_entry_t e;
+    return le_frame_is_executing(f) && run_of_frame(le_frame_of(f), &e) &&
+           !e.fr->resumed;
 }
 
 /* the real frame object 'f', if compiled code runs its code, is that
    run's own frame's frame object, held by its record, so that it gets the
-   locals the run ends with (le_frame_take_ownership) */
+   locals and the place the run ends with (le_frame_take_ownership) */
 DEFINEFN void
 psyco_frame_stands(PyFrameObject *f)
 {
-    FrameRuntime *fr;
+    run_entry_t e;
     le_frame_rec_t **word, *r;
-    if (f == NULL || keeps_own_locals(le_pyframe_code(f)) || !runs_compiled(f))
+    char *base;
+    if (f == NULL || keeps_own_locals(le_pyframe_code(f)) ||
+        !le_frame_is_executing(f) || !run_of_frame(le_frame_of(f), &e) ||
+        e.fr->resumed || (base = entry_own_base(&e)) == NULL)
         return;
-    fr = psyco_frame_start_get(le_frame_of(f));
-    if (fr->psy_code != le_pyframe_code(f) || fr->root == &psyco_no_frames ||
-        (word = slot_word(fr->root)) == NULL)
+    word = word_at(base);
+    if (*word != NULL && ((*word)->base != base || (*word)->taken ||
+                          (*word)->level[0].frame != NULL))
         return;
-    if (*word != NULL && ((*word)->base != slot_base(fr->root) ||
-                          (*word)->taken || (*word)->level[0].frame != NULL))
-        return;
-    if ((r = rec_make(word, slot_base(fr->root), fr->root)) == NULL)
+    if ((r = rec_make(word, base)) == NULL)
         return;
     r->level[0].real = 1;
     Py_INCREF(f);
@@ -3758,7 +3442,7 @@ struct back_s {
        asked: CPython's frame links only its caller's */
     bool one;
     PyCodeObject *co;
-    FrameRuntime *root;
+    long *root;
 };
 
 static PyObject *
@@ -3812,12 +3496,6 @@ visit_back_frame(const visited_frame_t *v, void *data)
     return NULL;
 }
 
-/* the caller of the innermost compiled frame, a compiled callee whose own
-   slot is 'own', as a walk visits it, found from the slots of the calls
-   out of it without a walk; *found false if they don't say */
-static PyFrameObject *
-root_caller(FrameRuntime *fr);
-
 /* the caller of the compiled frame of code 'co' that is kept level 'kept'
    of the machine frame whose frame base is 'base', on this thread, as a
    walk links it: emulated, or NULL */
@@ -3841,12 +3519,13 @@ caller_at(char *base, int kept, PyCodeObject *co)
     PyErr_Clear();
     return b.top;
 }
-/* the frameless run 'fr''s own frame's caller, as a walk links it:
-   emulated and linked, or NULL */
+/* the own frame's caller of the frameless run whose glue is 'g', as a
+   walk links it: emulated and linked, or NULL */
 static PyFrameObject *
-root_caller(FrameRuntime *fr)
+root_caller(long *g)
 {
-    struct back_s b = {.co = fr->psy_code, .root = fr};
+    struct back_s b = {.co = (PyCodeObject *)glue_function(g)->func_code,
+                       .root = g};
     pvisitframes(visit_back_frame, &b);
     PyErr_Clear();
     return b.top;
@@ -3872,13 +3551,11 @@ DEFINEVAR int psyco_frames_exposed = 0;
 static int *
 exposed_flag(PyFrameObject *f)
 {
-    FrameRuntime *fr;
+    run_entry_t e;
     frame_level_t *lv;
     if (runs_compiled(f)) {
-        fr = psyco_frame_start_get(le_frame_of(f));
-        if (fr->psy_code == le_pyframe_code(f) && !fr->resumed)
-            return &fr->exposed;
-        return NULL;
+        run_of_frame(le_frame_of(f), &e);
+        return &e.fr->exposed;
     }
     if ((lv = live_level(f)) != NULL)
         return &lv->exposed;
@@ -3906,7 +3583,8 @@ static int
 view_sync(PyFrameObject *f, int what)
 {
     frame_level_t *lv;
-    FrameRuntime *fr;
+    run_entry_t e;
+    char *own;
     int lasti = -1;
 #ifdef PyFrameLocalsProxy_Check
     int *exposed = exposed_flag(f);
@@ -3924,9 +3602,9 @@ view_sync(PyFrameObject *f, int what)
     if (!(what & VIEW_LOCALS))
         return lasti;
     if (runs_compiled(f)) {
-        fr = psyco_frame_start_get(le_frame_of(f));
-        if (fr->psy_code == le_pyframe_code(f))
-            locals_from_slot(f, fr->root, 0);
+        run_of_frame(le_frame_of(f), &e);
+        if ((own = entry_own_base(&e)) != NULL)
+            locals_from_base(f, own, 0);
     }
     else if ((lv = live_level(f)) != NULL) {
         locals_from_base(f, lv->rec->base, lv->level);
@@ -4075,6 +3753,7 @@ frame_get_back(PyFrameObject *frame, void *closure)
 {
     PyFrameObject *back = le_frame_object_back(frame);
     frame_level_t *lv;
+    run_entry_t e;
     if (back == NULL && kept_live(frame))
         back = frame->f_back = level_caller(live_level(frame));
     /* a generator's frame its body runs on as a direct call is linked
@@ -4082,9 +3761,9 @@ frame_get_back(PyFrameObject *frame, void *closure)
        C from a frameless run is in that run, entered at 'back' (none for
        a thread's first) */
     if (le_frame_is_executing(frame) &&
-        (back == NULL ? frameless_at(NULL, NULL) != NULL
+        (back == NULL ? frameless_at(NULL, &e)
                       : runs_compiled(back) ||
-                            frameless_at(NULL, le_frame_of(back)) != NULL) &&
+                            frameless_at(le_frame_of(back), &e)) &&
         ((lv = live_level(frame)) == NULL || lv->gen)) {
         struct back_s b = {.frame = frame, .back = back};
         pvisitframes(visit_back_frame, &b);
@@ -4273,7 +3952,7 @@ void
 psyco_frame_link_callee(PyFrameObject *callee, PyFrameObject *f)
 {
     PyFrameObject *back = callee->f_back;
-    FrameRuntime *fr;
+    run_entry_t e;
     if (callee == f || back == f || le_frame_is_executing(callee))
         return;
     if (le_pyframe_code(callee)->co_flags &
@@ -4286,15 +3965,15 @@ psyco_frame_link_callee(PyFrameObject *callee, PyFrameObject *f)
     if (back != NULL && !(le_pyframe_code(back) == le_pyframe_code(f) &&
                           !le_frame_is_executing(back))) {
         /* or a frameless run entered at it made the call */
-        fr = run_at(le_frame_of(back));
-        if (fr != NULL && run_frameless(fr) && !fr->resumed)
+        if (run_at(le_frame_of(back), &e) && run_frameless(&e) &&
+            !e.fr->resumed)
             goto link;
         if (!runs_compiled(back))
             return;
-        /* the root slot is even while that code is in a compiled callee or
-           inlined frame (running_real_frame) */
-        fr = psyco_frame_start_get(le_frame_of(back));
-        if (slot_record(fr->root) == NULL)
+        /* or that code is in a compiled callee or inlined frame
+           (running_real_frame) */
+        run_of_frame(le_frame_of(back), &e);
+        if (!entry_own_busy(&e))
             return;
     }
 link:
@@ -4314,16 +3993,16 @@ int
 psyco_frame_called_from_callee(le_frame_t *back)
 {
     le_frame_t *f = complete_frame(back);
-    FrameRuntime *fr = run_at(f);
-    /* a frameless run entered at it made the call, or the root slot is
-       even while the code is in a compiled callee or inlined frame
-       (running_real_frame) */
-    if (fr != NULL && run_frameless(fr))
-        return !fr->resumed;
+    run_entry_t e;
+    bool found = run_at(f, &e);
+    /* a frameless run entered at it made the call, or the code is in a
+       compiled callee or inlined frame (running_real_frame) */
+    if (found && run_frameless(&e))
+        return !e.fr->resumed;
     if (f != back)
-        fr = back == NULL ? NULL : psyco_frame_start_get(back);
-    return fr != NULL && !fr->resumed && le_frame_executing(back) &&
-           slot_record(fr->root) != NULL;
+        found = back != NULL && run_of_frame(back, &e);
+    return found && !e.fr->resumed && le_frame_executing(back) &&
+           entry_own_busy(&e);
 }
 
 DEFINEFN
@@ -4345,6 +4024,12 @@ complete_frame(le_frame_t *f)
 {
     while (f != NULL && !le_frame_complete(f)) f = le_frame_back(f);
     return f;
+}
+
+DEFINEFN le_frame_t *
+psyco_complete_frame(le_frame_t *f)
+{
+    return complete_frame(f);
 }
 
 #if LE_HAS_EVAL_FRAME_POPS
@@ -4420,7 +4105,7 @@ psyco_frame_catch(PyFrameObject *f, le_frame_rec_t **word)
         return;
     /* the frame of the innermost machine frame, made for the frame's code
        before it caught: from now on its own */
-    if ((r = rec_make(word, v.base, NULL)) == NULL)
+    if ((r = rec_make(word, v.base)) == NULL)
         return;
     lv = &r->level[0];
     if (v.run != NULL)
@@ -4965,19 +4650,21 @@ frame_get_back(PyFrameObject *frame, void *closure);
 static PyFrameObject *
 root_copy(PyFrameObject *f)
 {
-    FrameRuntime *fr = psyco_frame_start_get(le_frame_of(f));
+    run_entry_t e;
     struct root_lasti_s r = {f, -1};
     PyFrameObject *c;
+    char *own;
     bool found;
-    if (fr->psy_code != le_pyframe_code(f))
+    if (!run_of_frame(le_frame_of(f), &e) ||
+        (own = entry_own_base(&e)) == NULL)
         return f;
     c = psyco_build_pyframe(le_pyframe_code(f),
                             le_frame_globals(le_frame_of(f)),
                             le_frame_function(le_frame_of(f)));
     if (c == NULL)
         OUT_OF_MEMORY();
-    if (!slot_locals(fr->root, le_pyframe_code(f),
-                     le_frame_args(le_frame_of(c)), 0)) {
+    if (!base_locals(own, 0, le_pyframe_code(f),
+                     le_frame_args(le_frame_of(c)))) {
         Py_DECREF(c);
         return f;
     }
@@ -5242,7 +4929,7 @@ static char not_lent;
 #if !LE_HAS_RUNNING_STACK_HIDDEN
 static void
 lend_locals(lent_t **lent, int *nlent, int *cap, le_frame_t *frame,
-            stack_frame_info_t **slot, char *base, int own)
+            char *base, int own)
 {
     PyCodeObject *co = le_frame_code(frame);
     int i, n = le_code_nlocals(co);
@@ -5254,8 +4941,7 @@ lend_locals(lent_t **lent, int *nlent, int *cap, le_frame_t *frame,
     values = PyMem_Malloc(n_locals_plus(co) * sizeof(PyObject *) + 1);
     if (values == NULL)
         return;
-    if (base != NULL ? !base_locals(base, own, co, values)
-                     : !slot_locals(slot, co, values, own)) {
+    if (!base_locals(base, own, co, values)) {
         PyMem_Free(values);
         return;
     }
@@ -5291,16 +4977,17 @@ running_locals_lend(int *nlent)
     int k;
     FOR_EACH_RUN(t, e, found)
     {
-        FrameRuntime *fr = e.fr;
-        if (!fr->resumed && fr->frame != NULL && le_frame_is_gen(fr->frame) &&
-            fr->psy_code == le_frame_code(fr->frame))
-            lend_locals(&lent, nlent, &cap, fr->frame, fr->root, NULL, 0);
+        le_frame_t *frame = entry_frame(&e);
+        char *own;
+        if (!e.fr->resumed && frame != NULL && le_frame_is_gen(frame) &&
+            (own = entry_own_base(&e)) != NULL)
+            lend_locals(&lent, nlent, &cap, frame, own, 0);
     }
     for (r = records; r != NULL; r = r->next)
         for (k = 0; k <= LE_INLINE_DEPTH; k++) {
             frame_level_t *lv = &r->level[k];
             if (lv->frame != NULL && (lv->gen || lv->coro != NULL))
-                lend_locals(&lent, nlent, &cap, le_frame_of(lv->frame), NULL,
+                lend_locals(&lent, nlent, &cap, le_frame_of(lv->frame),
                             r->base, k);
         }
 #endif
@@ -6416,13 +6103,14 @@ struct resume_s {
        the frame is, as generator.throw() resumes a frame */
     int throwflag;
     PyObject *exc[3];
-    FrameRuntime *root;
+    /* the glue of the frameless run whose own frame 'f' is, or NULL */
+    long *root;
     /* set by resume_fill: the frame ceval runs, the run it is the own
        frame of, its record hidden meanwhile, and its stack's depth */
     le_frame_t *frame;
     FrameRuntime *fr;
     struct hidden_s hidden;
-    int nstack; /* the frameless run whose own frame 'f' is, or NULL */
+    int nstack;
 #if !LE_HAS_EXCEPTION_TABLE
     int iblock;
     PyTryBlock blocks[CO_MAXBLOCKS];
@@ -6485,7 +6173,7 @@ resume_begin_at(const visited_frame_t *v, FrameRuntime *run, PyCodeObject *co,
     }
     else if (ours && !own && kept == 0 &&
              (gf = visited_gen_frame(v)) != NULL && !resumed_from_c(v->base) &&
-             (g = gen_kept_frame_at(v->base, NULL, gf, -1)) != NULL) {
+             (g = gen_kept_frame_at(v->base, gf, -1)) != NULL) {
         /* the generator's own frame, which ceval goes on with as it
            resumes it: it has its builtins already, and is linked unless
            its body runs on its segment (resume_eval links it). A
@@ -6502,19 +6190,20 @@ resume_begin_at(const visited_frame_t *v, FrameRuntime *run, PyCodeObject *co,
     }
 #if LE_HAS_INTERPRETER_FRAME
     else if (frame == RESUME_THREAD_FRAME && own && v->run != NULL &&
-             v->run->func != NULL && level_find(v->base, 0) == NULL) {
+             level_find(v->base, 0) == NULL) {
         /* a frameless run's own frame, none asked for: psyco_resume_run
            makes the frame, as CPython's call has it */
         st->f = NULL;
-        st->func = v->run->func;
+        st->func = glue_function(v->run);
         st->builtins = builtins;
         st->root = v->run;
     }
 #endif
     else if (own && v->run != NULL &&
-             (st->f = keep_level(v->base, NULL, 0, (PyObject *)co,
-                                 v->run->psy_globals, v->run->func, -1,
-                                 v->run)) != NULL) {
+             (st->f = keep_level(v->base, 0, (PyObject *)co,
+                                 glue_function(v->run)->func_globals,
+                                 glue_function(v->run), -1, v->run)) !=
+                 NULL) {
         /* a frameless run's own frame: ceval goes on with its frame
            object, made now if need be */
         lv = level_find(v->base, 0);
@@ -6722,6 +6411,7 @@ resume_fill(struct resume_s *st, long lasti, long nstack)
     int nlocals = st->nvalues - nstack;
     int i;
     FrameRuntime *fr;
+    run_entry_t e;
 #if LE_HAS_INTERPRETER_FRAME
     if (f == NULL) {
         frame = thread_frame_new(PyThreadState_GET(), st);
@@ -6744,9 +6434,10 @@ resume_fill(struct resume_s *st, long lasti, long nstack)
     else
 #endif
         frame = le_frame_of(f);
-    fr = st->root != NULL   ? st->root
-         : st->base == NULL ? psyco_frame_start_get(frame)
-                            : NULL;
+    if (st->root != NULL)
+        fr = (FrameRuntime *)GLUE_WORD(st->root, LE_GLUE_RUN_AT);
+    else
+        fr = st->base == NULL && run_of_frame(frame, &e) ? e.fr : NULL;
     extra_assert(nlocals == le_code_nlocalsplus(le_frame_code(frame)));
     extra_assert(nstack <= le_frame_code(frame)->co_stacksize);
 
@@ -6850,10 +6541,8 @@ resume_eval(struct resume_s *st)
     result = f == NULL ? _PyEval_EvalFrameDefault(ts, frame, st->throwflag)
                        : le_pyframe_run_to_end(ts, f, st->throwflag);
     /* the real frame is gone: LeCode_Run returns the result as it is */
-    if (fr != NULL && fr->frame != NULL) {
-        fr->frame = NULL;
+    if (fr != NULL && st->root == NULL)
         fr->popped = 1;
-    }
 #elif LE_HAS_INTERPRETER_FRAME
     if (st->throwflag)
         PyErr_Restore(st->exc[0], st->exc[1], st->exc[2]);
@@ -7288,7 +6977,7 @@ handoff_add(const le_walk_t *w)
         LE_WALK_RUN_OWN(w) ? (FrameRuntime *)GLUE_WORD(w->glue, LE_GLUE_RUN_AT)
                            : NULL;
     if (compile_call(w->slot) || r->count == 0 || *at == le_handoff_stub ||
-        (run != NULL && run->resumed) || le_gen_seg_at(w->base) != NULL ||
+        (run != NULL && run->resumed) ||
         (hidden_frames != NULL && is_hidden(w->base)) ||
         (sp = handoff_landing(w->slot, r, w->base)) == NULL)
         return;

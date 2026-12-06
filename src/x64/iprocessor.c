@@ -27,8 +27,6 @@ static glue_run_code_fn glue_run_code_aligned;
 
 static glue_run_code_fn glue_run_code_unaligned;
 
-DEFINEVAR long psyco_run_end_word = -1;
-
 /* the record of the call to compiled code that glue just wrote, with
    return slots (returns.h), which its no-op names; its slots are filled
    by the caller */
@@ -106,7 +104,6 @@ write_glue_run_code_fn(PsycoObject *po, bool aligned)
     PUSH_R(REG_X64_R9); /* the function */
     PUSH_R(REG_X64_R8); /* the chain frame */
     PUSH_I8(-1);        /* the run's root slot */
-    MOV_A_R(REG_X64_RCX, REG_X64_RSP);
     BEGIN_SHORT_JUMP(0);
     BEGIN_REVERSE_SHORT_JUMP(1);
     SUB_R_I8(REG_X64_RSI, 8);
@@ -132,13 +129,6 @@ write_glue_run_code_fn(PsycoObject *po, bool aligned)
     code = parts_kept(code);
     END_SHORT_JUMP(2);
     leave = code;
-    MOV_R_O(REG_X64_R11, REG_X64_RSP, 0);
-    MOV_R_IABS(REG_X64_R10, &psyco_run_end_word);
-    MOV_A_R(REG_X64_R10, REG_X64_R11);
-    /* the run's code is off the stack, before anything can walk */
-    MOV_R_O(REG_X64_R11, REG_X64_RSP, 4 * sizeof(long));
-    MOV_R_IABS(REG_X64_R10, &psyco_no_frames);
-    MOV_A_R(REG_X64_R11, REG_X64_R10);
     MOV_R_O(REG_X64_R10, REG_X64_RSP, 3 * sizeof(long));
     MOV_FS_R(le_thread_entry_at, REG_X64_R10);
     MOV_R_O(REG_X64_R10, REG_X64_RSP, 5 * sizeof(long));
@@ -168,21 +158,22 @@ write_glue_run_code_fn(PsycoObject *po, bool aligned)
 
 static inline PyObject *
 run_glue(CodeBufferObject *codebuf, long initial_stack[],
-         struct frame_runtime_s *fr, bool aligned)
+         struct frame_runtime_s *fr, void *chain, PyFunctionObject *func,
+         bool aligned)
 {
     int argc = RUN_ARGC(codebuf);
-    le_frame_t *chain = fr->frame != NULL ? fr->frame : fr->back;
     if (aligned)
         return glue_run_code_aligned(codebuf->codestart, initial_stack + argc,
-                                     initial_stack, fr, chain, fr->func);
+                                     initial_stack, fr, chain, func);
     return glue_run_code_unaligned(codebuf->codestart, initial_stack + argc,
-                                   initial_stack, fr, chain, fr->func);
+                                   initial_stack, fr, chain, func);
 }
 
 DEFINEFN
 PyObject *
 psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[],
-                    struct frame_runtime_s *fr)
+                    struct frame_runtime_s *fr, void *chain,
+                    PyFunctionObject *func)
 {
     int argc = RUN_ARGC(codebuf);
     int regs_saved = 6;
@@ -197,6 +188,9 @@ psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[],
     le_thread_state *t;
     uintptr_t released[3];
     PyObject *result;
+    /* taken first: ceval may end the frame meanwhile */
+    PyCodeObject *co = func != NULL ? (PyCodeObject *)func->func_code
+                                    : le_frame_code((le_frame_t *)chain);
 #if ALL_CHECKS
     le_compile_thread_check("run compiled code");
 #endif
@@ -217,12 +211,12 @@ psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[],
         /* entered from C that compiled code called with the GIL released
            (a ctypes callback): its copy is kept for after */
         memcpy(released, t->released_call, sizeof(released));
-        result = run_glue(codebuf, initial_stack, fr, aligned);
+        result = run_glue(codebuf, initial_stack, fr, chain, func, aligned);
         memcpy(t->released_call, released, sizeof(released));
     }
     else
-        result = run_glue(codebuf, initial_stack, fr, aligned);
-    return le_return_from_c(fr->psy_code, result);
+        result = run_glue(codebuf, initial_stack, fr, chain, func, aligned);
+    return le_return_from_c(co, result);
 }
 
 DEFINEFN PyObject *

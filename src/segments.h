@@ -171,11 +171,6 @@ le_gen_seg_paused(PyObject *rec);
    return as StopIteration). */
 EXTERNFN PyObject *
 le_gen_seg_throw(PyObject *rec, le_gen_seg_t *s, int *ended);
-/* the segment whose body's own slot is 'slot', or NULL. The body's call
-   returns, as far as frame walks go, where it went on the segment: to its
-   stepping code, at 'consumer_sp' */
-EXTERNFN le_gen_seg_t *
-le_gen_seg_at(void *slot);
 /* calls 'mark' with the code of each segment's body, and where it goes
    on, or NULL where that isn't known */
 EXTERNFN void

@@ -705,21 +705,6 @@ le_gen_seg_throw(PyObject *rec, le_gen_seg_t *s, int *ended)
     return result;
 }
 
-DEFINEFN le_gen_seg_t *
-le_gen_seg_at(void *slot)
-{
-    char *base = (char *)((uintptr_t)slot & -(uintptr_t)GEN_SEG_SIZE);
-    for (size_t c = 0; c < seg_nchunks; c++)
-        if (base >= seg_chunks[c] && base < seg_chunks[c] + GEN_SEG_CHUNK) {
-            le_gen_seg_t *s = seg_header(base);
-            return LE_GEN_SEG_HELD(s) &&
-                           (char *)s->body_slot - 2 == (char *)slot
-                       ? s
-                       : NULL;
-        }
-    return NULL;
-}
-
 /* each segment in use ('s'): those never used are zero, as mapped */
 #define GEN_SEGS_EACH(s)                                                     \
     for (size_t _c = 0; _c < seg_nchunks; _c++)                              \
@@ -735,24 +720,17 @@ le_gen_segs_paused(void (*mark)(PyCodeObject **cos, int ncos, code_t *at,
     le_gen_seg_t *s;
     GEN_SEGS_EACH(s)
     {
-        /* the body's frame, in the word over its slot */
-        stack_frame_info_t **slot =
-            (stack_frame_info_t **)((char *)s->body_slot - 2);
-        le_frame_t *f = ((le_frame_t **)slot)[1];
+        /* the body's frame, in the segment's second word down
+           (le_gen_seg_begin) */
+        le_frame_t *f = ((le_frame_t **)s)[-2];
         PyCodeObject *co = le_frame_code(f);
+        le_call_record_t *r = psyco_call_record_at(s->call);
+        int k;
         mark(&co, 1, s->call, arg);
-        /* and every level a yield from called on it, as its records say */
-        while (((long)*slot & 3) == 0 && *slot != NULL) {
-            stack_frame_info_t *fd, *last = finfo_last(*slot);
-            for (fd = *slot; fd <= last; fd++)
-                if (fd->co != NULL) {
-                    co = fd->co;
-                    mark(&co, 1, NULL, arg);
-                }
-            if (!finfo_is_call(*slot))
-                break;
-            slot = psyco_next_stack_frame(slot);
-        }
+        /* and the frames inlined in it, as its yield's record says */
+        for (k = 0; r != NULL && k < r->count; k++)
+            if ((co = le_record_code(r, k)) != NULL)
+                mark(&co, 1, NULL, arg);
     }
 }
 

@@ -611,40 +611,25 @@ psyco_finfo_inlined(PsycoObject *po, int levels);
 EXTERNFN stack_frame_info_t *
 psyco_finfo_gen(PsycoObject *caller, PyCodeObject *co);
 
-/* A run of compiled code from C: on its C stack, found from its thread's
-   chain of entry glues while its code runs (frames.c:entry_at).
-   Either the real frame LeCode_Run runs, or, with 'frame' NULL, a
-   frameless run (eval_hook.c:le_run_frameless), whose own frame has a
-   view only when asked for (frames.c:keep_root). */
+/* A run of compiled code from C: on its C stack, pointed to by its entry
+   glue's run word (processor.h:LE_GLUE_RUN_AT) while its code runs, which
+   finds it from the thread's chain of entry glues (frames.c:entry_at). The
+   glue keeps the chain frame it entered from, which is the run's real
+   frame where it has one, and a frameless run's function
+   (eval_hook.c:le_run_frameless). */
 typedef struct frame_runtime_s {
-    /* the slot of the run's own compiled frame, which the entry glue
-       writes (x64/iprocessor.c); until then psyco_no_frames, the end
-       mark alone */
-    stack_frame_info_t **root;
-    struct le_thread_state_s *thread; /* the OS thread's it runs on */
-    le_frame_t *frame; /* LeCode_Run's caller holds it; NULL: frameless */
-    /* a frameless run's: the thread's current frame as it started, or
-       NULL; its frames come just inside that one's */
-    le_frame_t *back;
-    /* a frameless run's thread state: the OS thread may run another's
-       (a subinterpreter's) inside it, whose walks must not find it */
-    PyThreadState *ts;
-    PyFunctionObject
-        *func; /* a frameless run's function; its caller holds it */
     /* ceval ran the real frame on to its end and popped it
        (psyco_resume_run) */
     int popped;
-    /* run on a generator's frame (psyco_frame_start_register_gen) */
-    int on_gen;
-    PyCodeObject *psy_code;
-    PyObject *psy_globals;
-    PyObject **entry_locals; /* see psyco_frame_write_locals, or NULL */
-    int n_entry_locals;
     /* ceval now runs the frame (psyco_resume_run): its locals and line are
        ceval's, and the compiled code under it waits for ceval's result */
     int resumed;
-    int exposed;   /* frames.c:expose */
-    int end_place; /* where its own frame returned (bytes), or -1 */
+    int exposed; /* frames.c:expose */
+    PyObject **entry_locals; /* see psyco_frame_write_locals, or NULL */
+    int n_entry_locals;
+    /* the thread state it runs under: a subinterpreter's on the same
+       thread doesn't see a frameless run of another's */
+    PyThreadState *ts;
 } FrameRuntime;
 
 /* The locals of a resumable generator's frame 'f' that its compiled run
@@ -672,36 +657,24 @@ EXTERNFN PyObject *
 psyco_resume_run_coro(struct resume_s *st, long lasti, long nstack, long level,
                       PyFunctionObject *func);
 
+/* the run 'fr' starts, before its glue runs its code */
 EXTERNFN void
-psyco_frame_start_register(FrameRuntime *fr, le_frame_t *f);
-/* the same for a run on the generator's frame 'f' (eval_hook.c:face_run,
-   chain_run), which starts at every step from C: not hashed, it is found
-   by a scan of this thread's runs (frames.c:gen_run_of) */
-EXTERNFN void
-psyco_frame_start_register_gen(FrameRuntime *fr, le_frame_t *f);
-/* the same for a frameless run of func's code */
-EXTERNFN void
-psyco_frame_start_register_frameless(FrameRuntime *fr, PyThreadState *ts,
-                                     PyFunctionObject *func);
-/* the frameless run's own frame's frame object, made now if need be; a
-   new reference */
+psyco_frame_start_register(FrameRuntime *fr);
+/* a frame object for a frameless run of 'func' not started, linked to the
+   frames out of it; a new reference */
 EXTERNFN PyFrameObject *
-psyco_frameless_frame(FrameRuntime *fr);
+psyco_frameless_frame(PyFunctionObject *func);
 EXTERNFN void
 psyco_frame_start_unregister(FrameRuntime *fr);
-/* the code of the run 'fr' has just returned (psyco_run_end_word): its
-   own frame is left where it returned, as the run ends */
-EXTERNFN void
-psyco_frame_run_returned(FrameRuntime *fr);
+/* 'f' or the first complete frame out of it, or NULL */
+EXTERNFN le_frame_t *
+psyco_complete_frame(le_frame_t *f);
 #ifdef PyFrameLocalsProxy_Check
 /* the compiled frame running code 'co' goes on in ceval at its next
    resume test: tracing is on, or its locals are exposed */
 EXTERNFN int
 psyco_frame_goes_interpreted(PyCodeObject *co);
 #endif
-/* f's record if LeCode_Run runs it on this thread, else NULL */
-EXTERNFN FrameRuntime *
-psyco_frame_start_get(le_frame_t *f);
 /* The Python levels of this thread's runs that ceval's count lacks:
    compiled calls and inlined frames count nothing, so every level of each
    run but its own frame, which its entry counted, up to the frame in its

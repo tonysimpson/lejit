@@ -13,13 +13,16 @@
 /* executes a block of code. A new stack frame is created and
    the 'initial_stack' values are PUSHed into it. The number
    of values pushed are determined by the saved arguments_count of
-   the 'codebuf'.
+   the 'codebuf'. The run 'fr' is entered from the CPython frame 'chain'
+   (a le_frame_t, or NULL), which is its own real frame where 'func' is
+   NULL; else the run is frameless, of the function 'func'.
 */
 struct stack_frame_info_s;
 struct frame_runtime_s;
 EXTERNFN PyObject *
 psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[],
-                    struct frame_runtime_s *fr);
+                    struct frame_runtime_s *fr, void *chain,
+                    PyFunctionObject *func);
 /* The glues that enter compiled code from C (x64/iprocessor.c): the
    entry glue, and the one that resumes a generator's segment from C.
    Their frame base 'g', the thread's entry
@@ -45,9 +48,6 @@ EXTERNVAR struct stack_frame_info_s *psyco_no_frames;
    has none */
 EXTERNFN le_call_record_t *
 psyco_call_record_at(code_t *ip);
-/* what the finfo slot of the last run held as its code returned, read
-   before anything can run more */
-EXTERNVAR long psyco_run_end_word;
 
 #if LE_ENTERS_FUNCTIONS_FRAMELESS
 /* the code a patched _PyFunction_Vectorcall jumps to (x64/iprocessor.c) */
