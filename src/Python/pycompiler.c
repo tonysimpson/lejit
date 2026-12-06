@@ -1616,6 +1616,9 @@ static bool
 gen_frame_place(PsycoObject *po, int place)
 {
     vinfo_t *frame = psyco_frame_words_frame(po);
+    /* a body on its tiny stack has no CPython frame (vcompiler.c:
+       PsycoObject_FromBody) */
+    extra_assert(psyco_generator_mode(po) != GENEXPR_BODY);
 #if LE_HAS_INTERPRETER_FRAME
     vinfo_t *v =
         vinfo_new(CompileTime_New((long)(_PyCode_CODE(po->pr.co) + place)));
@@ -9812,6 +9815,9 @@ frame_record_state(PsycoObject *po)
 {
     vinfo_t *frame = psyco_frame_words_frame(po), *v;
     condition_code_t cc;
+    /* a body on its tiny stack has no CPython frame (vcompiler.c:
+       PsycoObject_FromBody) */
+    extra_assert(psyco_generator_mode(po) != GENEXPR_BODY);
 #if LE_HAS_INTERPRETER_FRAME
     v = psyco_get_field(po, frame, FRAME_owner);
     cc = v == NULL ? CC_ERROR

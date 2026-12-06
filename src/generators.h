@@ -159,6 +159,10 @@ le_gen_layout(PyCodeObject *co);
    1; 0 where it is left to CPython; -1 with an exception */
 EXTERNFN int
 le_gen_compiled(PyFunctionObject *func);
+/* the function of the generator whose words are 'w', borrowed; NULL where
+   a real one doesn't keep it */
+EXTERNFN PyFunctionObject *
+le_gen_function(le_gen_words_t *w);
 /* a new generator of 'func' called with 'args', not started: its block,
    count 0, as compiled code holds a compact instance; NULL with an
    exception */

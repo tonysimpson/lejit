@@ -372,6 +372,20 @@ code_of(le_gen_words_t *w)
 #endif
 }
 
+DEFINEFN PyFunctionObject *
+le_gen_function(le_gen_words_t *w)
+{
+    PyObject *g = real_of(w);
+    if (g == NULL)
+        return BLOCK_FUNC(BLOCK_OF(w));
+#if LE_HAS_INTERPRETER_FRAME
+    return le_frame_function(
+        (le_frame_t *)((char *)g + offsetof(PyGenObject, gi_iframe)));
+#else
+    return NULL;
+#endif
+}
+
 static le_gen_kind_t
 kind_of(le_gen_words_t *w)
 {

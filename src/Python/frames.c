@@ -2471,6 +2471,11 @@ visited_function(const visited_frame_t *v)
         return glue_function(v->run);
     /* held by the frame that calls it, or a constant of the code: a
        machine frame's is in its caller's record of the call */
+    if (visited_kept(v) == 0 && *(code_t **)v->base == le_gen_marker) {
+        /* a body's, on its tiny stack: its generator's */
+        PyFunctionObject *func = le_gen_function(body_words(v->base));
+        return func != NULL && func->func_code == v->code ? func : NULL;
+    }
     if (visited_kept(v) == 0) {
         char **slot = (char **)v->base;
         le_call_record_t *caller = slot_call_record(slot);
