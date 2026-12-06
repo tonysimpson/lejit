@@ -138,9 +138,12 @@ unstarted_end(PyObject *g, le_gen_words_t *w, le_gen_kind_t kind)
         le_compact_t *c = block_of(w);
         Py_ssize_t k, n = ((le_layout_t *)LE_COMPACT_POINTER(c->head))->nslots;
         for (k = 2; k < n; k++) {
-            PyObject *o = (PyObject *)c->slots[k];
+            uintptr_t word = c->slots[k];
             c->slots[k] = 0;
-            Py_XDECREF(o);
+            if (word & LE_COMPACT_TAG)
+                Le_DECREF(word); /* a block passed as an argument */
+            else
+                Py_XDECREF((PyObject *)word);
         }
     }
 }
