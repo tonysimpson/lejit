@@ -3456,7 +3456,9 @@ root_caller(long *g)
 static PyFrameObject *
 level_caller(frame_level_t *lv)
 {
-    if (lv->rec->root != NULL)
+    /* the run's own frame is level 0; the frames inlined in it are found
+       by the frame base, as any compiled frame's */
+    if (lv->rec->root != NULL && lv->level == 0)
         return root_caller(lv->rec->root);
     return caller_at(lv->rec->base, lv->level, le_pyframe_code(lv->frame));
 }

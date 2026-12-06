@@ -3042,10 +3042,14 @@ psyco_make_dead_virtuals_real(PsycoObject *po, mergepoint_t *mp)
    block whose return address is at the same position mod 16. Only that
    slot is compared: the frame locals stored under it (codegen.c) are
    visited after it and must not decide the test, or a call with more
-   run-time arguments would take a block compiled for one with fewer. */
+   run-time arguments would take a block compiled for one with fewer.
+   Once the frame_obj word is set, the slot must not move at all: the
+   frame's base would move with it, and a frame object's record made
+   meanwhile is found by the base it was made at (Python/frames.c). */
 typedef struct {
     vinfo_t *ret; /* the live state's return-address slot */
     int match;    /* -1 until it is visited */
+    bool fixed;   /* the slot must stay where it is */
 } alignment_test_t;
 
 static vinfo_t *
@@ -3060,7 +3064,9 @@ static void
 compare_return_address(vinfo_t *a, RunTimeSource bsource, alignment_test_t *t)
 {
     if (a == t->ret)
-        t->match = (getstack(a->source) % 16) == (getstack(bsource) % 16);
+        t->match =
+            t->fixed ? getstack(a->source) == getstack(bsource)
+                     : (getstack(a->source) % 16) == (getstack(bsource) % 16);
 }
 
 /* One form for small ints and bools at merge points:
@@ -3869,7 +3875,10 @@ psyco_compatible(PsycoObject *po, mergepoint_t *mp)
         compatible_drops = 0;
         fz_check_invariant(&codebuf->snapshot);
         if (fz_compatible_array(&po->vlocals, &codebuf->snapshot, &result)) {
-            alignment_test_t alignment = {return_address_slot(po), -1};
+            vinfo_t *word = psyco_frame_obj_word(po);
+            alignment_test_t alignment = {
+                return_address_slot(po), -1,
+                word != NULL && !is_compiletime(word->source)};
             fz_find_runtimes(&po->vlocals, &codebuf->snapshot,
                              (fz_find_fn)&compare_return_address, &alignment,
                              false);

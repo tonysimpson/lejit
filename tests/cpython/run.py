@@ -308,7 +308,9 @@ SKIPPED = {
         'test.test_importlib.test_abc.*_SourceLoaderBytecodeTests.test_no_bytecode',
     "compiled code makes Python calls without CPython's frame-evaluation "
     'hook, so a hook the test installs sees none of them':
-        'test.test_capi.test_misc.Test_Pep523API.*',
+        'test.test_capi.test_misc.Test_Pep523API.* '
+        'test.test_capi.test_misc.Test_Pep523AllowSpecialization.'
+        'test_no_specialization_call',
     "fail every allocation from some point (support.nomemtest, "
     "_testcapi.set_nomemory), where a compile can't recover":
         'test.test_bytes.*.test_resize_error '

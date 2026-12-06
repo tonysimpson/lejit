@@ -19,6 +19,7 @@
 #include "idispatcher.h"
 #include "../dispatcher.h"
 #include "../codemanager.h"
+#include "../codegen.h"
 #include "ipyencoding.h"
 
 /***************************************************************/
@@ -237,7 +238,8 @@ data_update_stack(vinfo_t *a, RunTimeSource bsource, struct dmove_s *dm)
 /* The word above the machine frame's return address is its caller's
    frame base, by which a walk goes from frame to frame (frames.h). A
    unification may move the return address, to a slot at the same
-   alignment (dispatcher.c:compare_return_address): that word moves with
+   alignment, while the frame_obj word is unset
+   (dispatcher.c:compare_return_address): that word moves with
    it, as one more stack value, before the others, so a value bound for
    its new slot is saved first and nothing overwrites it on the way. */
 typedef struct {
@@ -270,6 +272,9 @@ caller_base_move(PsycoObject *po, CodeBufferObject *target, struct dmove_s *dm)
     if (from == RUNTIME_STACK_NONE || m.to == RUNTIME_STACK_NONE ||
         m.to == from)
         return NULL;
+    /* not once the frame_obj word is set (dispatcher.c:alignment_test_t) */
+    extra_assert(psyco_frame_obj_word(po) == NULL ||
+                 is_compiletime(psyco_frame_obj_word(po)->source));
     link_from = from - (long)sizeof(long);
     link = vinfo_new(RunTime_NewStack(link_from, false, false));
     if (link_from < dm->usages_size)
