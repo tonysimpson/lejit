@@ -623,6 +623,38 @@ write_return_site_glue(PsycoObject *po)
     END_CODE
 }
 
+/* Where an armed direct call or generator entry goes (codemanager.h,
+   "Touch stubs"), entered as the call's callee: its return address at
+   the stack pointer, with the frame base pushed above it and, for a
+   generator's step, the frame above that. Every register the C call may
+   change is kept, and it goes on at the code it gives with the stack as
+   it came, through a ret into a word kept for it: once per call after
+   each mark, so the one mispredicted ret doesn't matter. Nothing compiles
+   or walks the frames meanwhile. */
+DEFINEVAR code_t *le_touch_call_glue, *le_touch_gen_glue;
+static const reg_t touch_saved_regs[] = {
+    REG_X64_RAX, REG_X64_RCX, REG_X64_RDX, REG_X64_RSI, REG_X64_RDI,
+    REG_X64_R8,  REG_X64_R9,  REG_X64_R10, REG_X64_R11};
+#define TOUCH_SAVED (sizeof(touch_saved_regs) / sizeof(reg_t))
+
+static void
+write_touch_glue(PsycoObject *po, void *enter, long argument_at)
+{
+    int i;
+    BEGIN_CODE
+    LEA_R_O(REG_X64_RSP, REG_X64_RSP, -(long)sizeof(long));
+    for (i = 0; i < (int)TOUCH_SAVED; i++) PUSH_R(touch_saved_regs[i]);
+    MOV_R_O(REG_X64_RDI, REG_X64_RSP,
+            (TOUCH_SAVED + 1) * sizeof(long) + argument_at);
+    code = c_stack_take(code);
+    CALL_I(enter);
+    code = c_stack_give(code);
+    MOV_O_R(REG_X64_RSP, TOUCH_SAVED * sizeof(long), REG_X64_RAX);
+    for (i = (int)TOUCH_SAVED; i--;) POP_R(touch_saved_regs[i]);
+    RET();
+    END_CODE
+}
+
 DEFINEFN code_t *
 le_return_site_stub(le_return_site_t *site)
 {
@@ -896,6 +928,10 @@ psyco_processor_init(void)
     le_handoff_stub = po->code;
     write_handoff_stub(po);
     write_gen_seg_glue(po);
+    le_touch_call_glue = po->code;
+    write_touch_glue(po, le_touch_call_enter, 0);
+    le_touch_gen_glue = po->code;
+    write_touch_glue(po, le_touch_gen_enter, 2 * sizeof(long));
     CLOSE_CODE("glue", start, po->code);
     PsycoObject_Delete(po);
     psyco_dealloc_rax_glue = new_aligned_call(NULL, true);

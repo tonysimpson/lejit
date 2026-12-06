@@ -1132,7 +1132,7 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     long reg_pos[REG_TOTAL];
     vinfo_t *vresult;
     le_return_site_t *site;
-    code_t *ret, *zero;
+    code_t *ret, *zero, *call_at;
     int context = 0;
     bool switched;
     long switch_base;
@@ -1217,6 +1217,7 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     switch_base = 0;
 
 call:
+    call_at = code;
     CALL_I_HERE(codebuf->codestart);
     /* the callee returns with a plain ret: its arguments and the frame
        base are still pushed, and go below */
@@ -1233,6 +1234,10 @@ call:
     else if (!is_respawning(po)) {
         extra_assert(site != NULL);
         psyco_return_site_init(po, site, returns, ret, zero);
+        /* touched at marks (codemanager.h): a rel32 call, or a 10-byte
+           mov of the address into R10 and a 3-byte call of R10 */
+        if (ret - call_at == 5 || ret - call_at == 13)
+            le_touch_add_call(ret, ret - call_at == 13, codebuf->piece);
     }
     BEGIN_CODE
     if (switched)

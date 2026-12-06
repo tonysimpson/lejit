@@ -231,6 +231,22 @@ EXTERNFN bool
 le_touch_known(le_piece_t *p, void *record);
 EXTERNFN void
 le_touch_forget(le_piece_t *p, void *record);
+/* A direct call from compiled code into another code object's compiled
+   code, or its own, is touched too, at the same marks, but only to count
+   that code as run: the callee is never freed while its caller lives.
+   Armed, the call goes to le_touch_call_glue (x64/iprocessor.c), which
+   runs le_touch_call_enter with the call's return address: the call goes
+   to its code again, which goes on as called, and the callee's code
+   object has run since the mark. le_touch_add_call: the current piece's
+   call returning to 'ret', to code of the piece 'to', is a rel32 call,
+   or, 'far', a mov of the address into R10 and a call of R10. A
+   generator's steps from compiled code go through its layout's entries
+   (psyco.h:le_gen_layout_t), which are armed instead
+   (eval_hook.c:le_gen_layout_arm). */
+EXTERNFN void
+le_touch_add_call(code_t *ret, bool far, le_piece_t *to);
+EXTERNFN code_t *
+le_touch_call_enter(code_t *ret);
 /* A promotion's cases are touched the same way: at those marks, a case of a
    site of a piece that lives leaves the site's cache
    (dispatcher.c:psyco_promotion_arm), so that its next run asks
