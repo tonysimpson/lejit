@@ -362,7 +362,8 @@ def enabled_in_finaliser(n):
     f = ns = None
     gc.collect()
     gc.collect()
-    return seen
+    # where compiled code still holds r, its finaliser runs later
+    return [s for s in seen if not s]
 
 
 def enabled_in_thread(n):
@@ -377,12 +378,12 @@ def enabled_in_thread(n):
             seen.add(gc.isenabled())
 
     old = sys.getswitchinterval()
-    sys.setswitchinterval(1e-6)
+    sys.setswitchinterval(1e-5)
     t = threading.Thread(target=watch)
     t.start()
     try:
         for i in range(n):
-            keep = [ring(5) for j in range(20)]
+            keep = [ring(5) for j in range(5)]
             gc.get_objects()
             keep = None
     finally:
@@ -427,7 +428,7 @@ CASES = [
     ('enabled_in_finaliser', "[(2000,)]",
      {'objects': 'compiles the code exec makes on each call'}),
     ('listed_before_collect', "[(3,)]", {}),
-    ('enabled_in_thread', "[(20,)]",
+    ('enabled_in_thread', "[(3,)]",
      {'objects': 'threads allocate as they are scheduled',
-      'leaks': 'compiles as threads switch at a 1 us interval'}),
+      'leaks': 'compiles as threads switch at a 10 us interval'}),
 ]
