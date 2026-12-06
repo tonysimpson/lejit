@@ -1277,7 +1277,7 @@ call:
 }
 
 /* the ways a step resumes a yield (segments.h): a value sent, an object;
-   and a request to store the words, which passes none. The error slot
+   and a request to store the words, which passes none. The error context
    raises the exception set. */
 static le_returns_t gen_seg_resumes = {LE_GEN_SEG_SPILL + 1, {NULL, NULL}};
 
@@ -1288,7 +1288,8 @@ psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent)
     bool ccflags;
     code_t *lea_end;
     long reg_pos[REG_TOTAL];
-    le_return_slots_t *slots;
+    le_return_site_t *site;
+    code_t *ret, *zero;
     Source s;
     /* the value in its return context, its parts in their registers,
        before any register is kept: making it may call */
@@ -1313,15 +1314,17 @@ psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent)
     }
     END_CODE
     /* the call address is a return address: the yield's record follows
-       it, with the slots the other ways to resume go through */
-    psyco_call_record_new(po, LE_RECORD_SLOTS, false,
+       it, with the site each way to resume goes through */
+    psyco_call_record_new(po, LE_RECORD_SITE, false,
                           psyco_call_lasti(po->pr.co, po->pr.next_instr),
                           reg_pos);
-    slots =
-        po->call_record != NULL ? LE_RETURN_SLOTS_OF(po->call_record) : NULL;
+    site = po->call_record != NULL ? LE_RETURN_SITE_OF(po->call_record) : NULL;
     BEGIN_CODE
     if (s != SOURCE_DUMMY)
         LOAD_REG_FROM(s, REG_X64_RAX);
+    /* the frame base at the stack pointer it resumes with, as after a
+       call (returns.h) */
+    PUSH_FRAME_BASE();
     /* the segment's header, at a fixed place above the body's return
        address (segments.h), where it goes on and its stack pointer stored
        there; back on the stepping code's stack, the return of its call in
@@ -1343,19 +1346,24 @@ psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent)
     RETURN_CONTEXT_SET(k);
     RET(); /* the stepping code removes its arguments */
     *(int32_t *)(lea_end - 4) = (int32_t)(code - lea_end);
-    /* resumed by a call here, with the segment in R11: the body's stack
-       pointer back (a slot is entered with it) */
+    /* resumed by a call or a jump here, with the segment in R11 and the
+       context in R10: the body's stack pointer back, then the context's
+       code, as after a call */
+    ret = code;
     CALL_RECORD_HERE();
     MOV_R_O(REG_X64_RSP, REG_X64_R11, offsetof(le_gen_seg_t, sp));
+    code = return_test(po, code, site);
+    zero = code;
     END_CODE
     if (detect_respawn(po))
         context = (int)po->respawn_value;
     else if (!is_respawning(po)) {
-        extra_assert(slots != NULL);
-        psyco_return_slots_init(po, slots, &gen_seg_resumes,
-                                FRAME_BASE_OFFSET());
+        extra_assert(site != NULL);
+        psyco_return_site_init(po, site, &gen_seg_resumes, ret, zero);
     }
     BEGIN_CODE
+    STACK_CORRECTION(-(long)sizeof(long));
+    psyco_dec_stackdepth(po);
     for (i = REG_TOTAL - 1; i >= 0; i--)
         if (REG_NUMBER(po, i) != NULL) {
             POP_R(i);
@@ -1490,10 +1498,11 @@ call:
         MOV_O_R(REG_X64_R11, offsetof(le_gen_seg_t, consumer_sp), REG_X64_R10);
         AND_R_I8(REG_X64_R10, -16);
         MOV_FS_R(le_seg_c_sp_at, REG_X64_R10);
-        MOV_R_O(REG_X64_R10, REG_X64_R11, offsetof(le_gen_seg_t, call));
-        MOV_R_I(REG_X64_RCX, (long)le_gen_seg_running);
-        MOV_O_R(REG_X64_R11, offsetof(le_gen_seg_t, call), REG_X64_RCX);
-        CALL_R_HERE(REG_X64_R10);
+        MOV_R_O(REG_X64_RCX, REG_X64_R11, offsetof(le_gen_seg_t, call));
+        MOV_R_I(REG_X64_R10, (long)le_gen_seg_running);
+        MOV_O_R(REG_X64_R11, offsetof(le_gen_seg_t, call), REG_X64_R10);
+        RETURN_CONTEXT_SET(0);
+        CALL_R_HERE(REG_X64_RCX);
     }
     else if (is_compiletime(sentry)) {
         CALL_I_HERE(CompileTime_Get(sentry)->value);

@@ -345,25 +345,12 @@ DEFINEVAR PyObject *(*le_gen_seg_throw_c)(le_gen_seg_t *seg,
                                           le_frame_t *chain);
 #define SEG(field) ((long)offsetof(le_gen_seg_t, field))
 
-/* the address of slot k of the record after the return address in R10,
-   in R11 */
-static code_t *
-slot_of_return(PsycoObject *po, code_t *code, int k)
-{
-    MOVSX_QR_DO(REG_X64_R11, REG_X64_R10, 3);
-    ADD_R_R(REG_X64_R11, REG_X64_R10);
-    MOV_R_O(REG_X64_R11, REG_X64_R11,
-            CALL_RECORD_NOP_SIZE - (long)sizeof(le_return_slots_t) +
-                (k - 1) * (long)sizeof(code_t *));
-    return code;
-}
-
 /* The switch to the segment in R11, the value sent in RAX, from a glue
    entered as the stepping code's call (RSP at its return address), as
    x64/iencoding.c:
    psyco_gen_seg_resume makes it where it is compiled: the body resumed in
-   context 'k' (segments.h), at its call address, or through slot k of the
-   record after it, with its stack pointer. Changes R10, R11 and RCX. */
+   context 'k' (segments.h), in R10, at its call address. Changes R10,
+   R11 and RCX. */
 static code_t *
 seg_switch_in(PsycoObject *po, code_t *code, int k)
 {
@@ -371,17 +358,12 @@ seg_switch_in(PsycoObject *po, code_t *code, int k)
     MOV_R_R(REG_X64_R10, REG_X64_RSP);
     AND_R_I8(REG_X64_R10, -16);
     MOV_FS_R(le_seg_c_sp_at, REG_X64_R10);
-    MOV_R_O(REG_X64_R10, REG_X64_R11, SEG(call));
-    MOV_R_I(REG_X64_RCX, (long)le_gen_seg_running);
-    MOV_O_R(REG_X64_R11, SEG(call), REG_X64_RCX);
+    MOV_R_O(REG_X64_RCX, REG_X64_R11, SEG(call));
+    MOV_R_I(REG_X64_R10, (long)le_gen_seg_running);
+    MOV_O_R(REG_X64_R11, SEG(call), REG_X64_R10);
     MOV_R_O(REG_X64_RSP, REG_X64_R11, SEG(sp));
-    if (k > 0) {
-        /* as a return through a slot: the call address stays in R10 */
-        code = slot_of_return(po, code, k);
-        JMP_R(REG_X64_R11);
-    }
-    else
-        JMP_R(REG_X64_R10);
+    RETURN_CONTEXT_SET(k);
+    JMP_R(REG_X64_RCX);
     return code;
 }
 

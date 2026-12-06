@@ -29,11 +29,8 @@
    context 0 puts 1 in RAX, which only C entries read
    (le_return_from_c). Code that runs between a callee's return and its
    caller's code (the stub, the hand-off stub) keeps RAX, the part
-   registers and R10.
-
-   A step resumes a yield through the yield's return slots
-   (le_return_slots_t): context k > 0 goes to slot k of the table before
-   the yield's record, which starts at a stub that compiles its code. */
+   registers and R10. A step resumes a yield the same way, the yield's
+   code after it switching on the context it resumes in (segments.h). */
 #ifndef _RETURNS_H
 #define _RETURNS_H
 
