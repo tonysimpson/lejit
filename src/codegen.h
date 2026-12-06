@@ -415,6 +415,11 @@ intlog2(long value)
    needed (so far) in this case. */
 EXTERNFN void
 psyco_emit_header(PsycoObject *po, int nframelocal);
+/* The header of a machine frame that has none yet, its frame_obj word
+   just below its return address: emitted first, before any code that
+   could push a value where the word goes */
+EXTERNFN void
+psyco_frame_header(PsycoObject *po);
 /* The frame_obj word of the machine frame po's level is in, the first word
    its header reserves, NULL at entry: the record of the frame objects
    asked for while the frame runs (Python/frames.c, le_frame_rec_t). Every

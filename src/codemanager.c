@@ -61,8 +61,8 @@ static int nopen = 0, opencap = 0;
 /* executable memory is mapped this much at a time */
 #define REGION_SIZE (32 * 1024 * 1024)
 /* an open extent with less room than this is full: what is left of it
-   stays with the code before it */
-#define EXTENT_MIN (BUFFER_MARGIN + 2 * GUARANTEED_MINIMUM)
+   stays with the code before it. Its limit leaves RECORDS_ROOM too. */
+#define EXTENT_MIN (BUFFER_MARGIN + 2 * GUARANTEED_MINIMUM + RECORDS_ROOM)
 #if ALL_CHECKS && defined(LE_SMALL_EXTENTS)
 /* a checked build with CPPFLAGS=-DLE_SMALL_EXTENTS opens small extents, so
    that compiled code crosses an extent's limit often: twice the smallest,
@@ -512,7 +512,16 @@ psyco_code_continue(code_t **pcode, code_t **plimit)
     code_t *code = *pcode;
     code_t *next, *jump = code;
     open_extent_t *x;
-    if (code - *plimit > GUARANTEED_MINIMUM - MAXIMUM_SIZE_OF_FAR_JUMP)
+    int i;
+    /* the jump fits below the extent's records: a record taken lowers the
+       limit, which may leave the code further past it than a block
+       writes, but never closer to the records than GUARANTEED_MINIMUM
+       from where it was taken */
+    for (i = nopen; i--;)
+        if (open_ext[i].start <= code && code <= open_ext[i].end)
+            break;
+    if (i < 0 ? code - *plimit > GUARANTEED_MINIMUM - MAXIMUM_SIZE_OF_FAR_JUMP
+              : code + MAXIMUM_SIZE_OF_FAR_JUMP > open_ext[i].records)
         Py_FatalError("psyco: code buffer overflowing");
     next = open_extent(plimit);
     x = &open_ext[nopen - 1];

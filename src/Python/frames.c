@@ -1512,14 +1512,23 @@ psyco_build_pyframe(PyCodeObject *co, PyObject *globals,
     PyThreadState *tstate = PyThreadState_GET();
     le_frame_t *back = le_frame_current(tstate);
     PyFrameObject *result;
+    PyObject *t, *v, *tb;
 
     /* frame objects are not made in stack order, so none is linked to the
-       thread's current frame */
+       thread's current frame. An exception pending, one a traceback entry
+       is made for, is set aside: a constructor that looks up the
+       globals' __builtins__ takes it for a failed lookup. */
+    PyErr_Fetch(&t, &v, &tb);
     le_frame_set_current(tstate, NULL);
     result = le_pyframe_new(tstate, co, globals, func);
     le_frame_set_current(tstate, back);
-    if (result == NULL)
+    if (result == NULL) {
+        Py_XDECREF(t);
+        Py_XDECREF(v);
+        Py_XDECREF(tb);
         return NULL;
+    }
+    PyErr_Restore(t, v, tb);
     le_frame_set_lasti(le_frame_of(result), -1);
     /* a frame reused from the code's free one may hold a note */
     if (co->co_stacksize > NOTE_KIND)
@@ -5411,7 +5420,10 @@ capi_hold(PyFrameObject *f)
 }
 
 /* compiled code runs the thread's innermost frame, so the innermost frame
-   Python sees may be another than the thread's */
+   Python sees may be another than the thread's; not while C has made the
+   thread look as if it had no frame (a C thread's first call): the
+   thread's frames no longer lead to the one the compiled code entered
+   from */
 static bool
 capi_compiled_innermost(PyThreadState *ts)
 {
@@ -5420,7 +5432,8 @@ capi_compiled_innermost(PyThreadState *ts)
     if (capi_finding || ts == NULL || (t = le_thread_state_of(ts)) == NULL ||
         t->entry == 0)
         return false;
-    return le_walk_first(&w, ts, t) && w.rec != NULL;
+    return le_walk_first(&w, ts, t) && w.rec != NULL &&
+           !(w.chain_next == NULL && w.chain_end != NULL);
 }
 
 static PyObject *

@@ -1229,6 +1229,7 @@ psyco_compile_code(PsycoObject *po, mergepoint_t *mp)
         compile_now = psyco_code_open_count() < OPEN_EXTENTS_MAX;
         codebuf = psyco_new_code_buffer(po, NULL, &po->codelimit);
         po->code = insn_code_label(codebuf->codestart);
+        psyco_frame_header(po);
         code1 = compile_now
                     ? psyco_compile(po, mp, false)
                     : psyco_coding_pause(po, CC_ALWAYS_TRUE,
@@ -1252,6 +1253,10 @@ psyco_compile_code(PsycoObject *po, mergepoint_t *mp)
     codebuf = psyco_new_code_buffer(po, mp == NULL ? NULL : &mp->entries,
                                     &po->codelimit);
     po->code = insn_code_label(codebuf->codestart);
+    /* a call's entry: its snapshot is the state before the header, which
+       the code starts with, so that nothing it makes run-time first, here
+       or in a block it goes on to, is pushed where the word goes */
+    psyco_frame_header(po);
 
     if (compile_now && mp != NULL && mp->blocks > 0 &&
         (psyco_unpromote_large_ints(po) ||
@@ -1565,6 +1570,7 @@ psyco_compile_code_dropping(PsycoObject *po, mergepoint_t *mp, vinfo_t *v)
         psyco_new_code_buffer(po, NULL, &po->codelimit);
     code_t *code1;
     po->code = insn_code_label(codebuf->codestart);
+    psyco_frame_header(po);
     vinfo_decref(v, po);
     code1 = psyco_compile(po, mp, false);
     CLOSE_CODE("block", codebuf->codestart, code1);
