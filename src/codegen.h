@@ -419,6 +419,10 @@ intlog2(long value)
    set. */
 EXTERNFN void
 psyco_emit_header(PsycoObject *po);
+/* the header of a machine frame that has none yet, given before any code
+   that could leave a value where the word goes */
+EXTERNFN void
+psyco_frame_header(PsycoObject *po);
 /* the frame_obj word of the machine frame po's level is in: a
    compile-time NULL where unset, else its run-time stack slot; NULL before
    the header */

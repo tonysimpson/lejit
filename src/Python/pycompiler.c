@@ -11171,8 +11171,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
        inlined in it later: code is compiled lazily, so its entry can't
        know whether a frame object will be asked for; it is set at the
        first call that can run Python on each path */
-    if (!po->pr.inline_depth && LOC_CONTINUATION->array == NullArray)
-        psyco_emit_header(po);
+    psyco_frame_header(po);
 
     int at_jump_target = 0;
     if (po->pr.next_instr < -1) {

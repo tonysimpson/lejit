@@ -37,6 +37,8 @@ void
 psyco_emit_header(PsycoObject *po)
 {
     extra_assert(LOC_CONTINUATION->array->count == 0);
+    /* nothing pushed yet: the word is just below the return address */
+    extra_assert(po->stack_depth == getstack(LOC_CONTINUATION->source));
     /* nothing emitted: the word is unset, NULL as far as the code
        compiled from here knows, until psyco_frame_obj_word_set */
     LOC_CONTINUATION->array = array_new(1);
@@ -52,6 +54,13 @@ frame_continuation(PsycoObject *po)
     return LOC_INLINING == NULL
                ? NULL
                : psyco_level_vlocals(po, 0)[INDEX_LOC_CONTINUATION];
+}
+
+DEFINEFN void
+psyco_frame_header(PsycoObject *po)
+{
+    if (!po->pr.inline_depth && LOC_CONTINUATION->array == NullArray)
+        psyco_emit_header(po);
 }
 
 DEFINEFN vinfo_t *
