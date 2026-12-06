@@ -353,6 +353,28 @@ def getframe_arguments(n):
     return out
 
 
+# A callee entered with different constants at many call sites: once its
+# entry has as many blocks as it keeps, the constants are made run-time
+# at the entry, some on the stack. The frame's own word for its frame
+# object is still the first below its return address, so a frame asked
+# for there is found.
+_P = ['p%d' % i for i in range(14)]
+_SRC = ('def many_constants_callee(%s):\n'
+        '    t = 0\n'
+        '    for a in (%s,):\n'
+        '        t += a\n'
+        '    f = sys._getframe()\n'
+        '    return t, f is sys._getframe(), f.f_code.co_name\n'
+        % (', '.join(_P), ', '.join(_P)))
+_SRC += 'def many_constants(n):\n    out = []\n    for i in range(n):\n'
+for _k in range(16):
+    _SRC += '        out.append(many_constants_callee(%s))\n' % ', '.join(
+        str((_k * 3 + _j) % 50) for _j in range(14))
+_SRC += '    return out[-16:]\n'
+exec(_SRC)
+del _P, _SRC, _k
+
+
 CASES = [
     ('walks_made', [(3,)], {}),
     ('getframe_arguments', [(2,)], {}),
@@ -373,4 +395,5 @@ CASES = [
     ('raise_through', [(2,)], {}),
     ('finaliser_walks', [(2,)], {}),
     ('run_clear_running', [(2,)], {}),
+    ('many_constants', [(20,)], {}),
 ]
