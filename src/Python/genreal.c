@@ -1032,7 +1032,7 @@ adopt(PyThreadState *ts, le_frame_t *f, bool async_ok)
     tail = PyMem_Malloc(sizeof(real_tail_t));
     if (tail == NULL)
         OUT_OF_MEMORY();
-    tail->w = *LE_GEN_BLOCK_WORDS(c);
+    memcpy(&tail->w, c->slots, sizeof tail->w);
     tail->real = (uintptr_t)gen + LE_COMPACT_TAG;
     for (k = 2; k < 3 + n; k++) {
         uintptr_t word = c->slots[k];
