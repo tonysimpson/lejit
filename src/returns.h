@@ -41,7 +41,6 @@
 #define LE_RETURN_CONTEXTS 5
 /* an error's context, after the numbered ones */
 #define LE_RETURN_ERROR LE_RETURN_CONTEXTS
-#define LE_RETURN_SLOTS LE_RETURN_ERROR
 /* versions a call site compiles before it merges */
 #define LE_RETURN_VERSIONS 4
 /* a respawn value at a call: the merged version, an object in RAX */
@@ -55,33 +54,6 @@ typedef struct le_returns_s {
     int count;
     le_return_shape_t *shapes[LE_RETURN_CONTEXTS];
 } le_returns_t;
-
-/* After the record of a call to compiled code (frames.h:le_call_record_t),
-   and of the calls from C and the hand-off stub, whose records have no
-   code: where each context but 0 goes on, and what compiles there */
-typedef struct le_return_slots_s {
-    code_t *slot[LE_RETURN_SLOTS]; /* context k's at slot[k - 1] */
-    le_returns_t *callee;          /* the callee's contexts */
-    /* the piece holding the call and this record; the code each slot
-       holds is in a piece begun from it, which it reaches */
-    le_piece_t *piece;
-    /* the respawn at the call that compiles a version */
-    CodeBufferObject *respawn_from;
-    int respawn_cnt;
-    int versions;             /* compiled, context 0's included */
-    code_t *merged;           /* the merged version, once compiled */
-    le_piece_t *merged_piece; /* and its piece */
-    /* where the frame base is when the callee returns: this far above the
-       stack pointer, or, if negative, in the word -landing_base above it
-       (a call made on the thread's stack from a generator's segment) */
-    long landing_base;
-#if ALL_CHECKS
-    struct respawn_check_s *check;
-#endif
-} le_return_slots_t;
-
-/* the slots of the record at 'r', just before it */
-#define LE_RETURN_SLOTS_OF(r) ((le_return_slots_t *)(r) - 1)
 
 /* The register a callee leaves its context number in, just before its
    plain 'ret' (R10: no value travels in it, and nothing a caller keeps
@@ -158,20 +130,6 @@ le_returns_free(le_returns_t *t);
 EXTERNFN int
 le_returns_object(le_returns_t *t);
 
-/* the first stub of each slot, where it starts (x64/iprocessor.c) */
-EXTERNVAR code_t *le_return_slot_stubs[LE_RETURN_SLOTS];
-/* the code for context 'k' of the call that returns to 'retaddr', which
-   a slot's stub compiles and stores in its slot (dispatcher.c) */
-EXTERNFN code_t *
-le_return_slot_enter(code_t *retaddr, long k);
-
-/* new code that makes a value of 'shape' real, as it returned, and goes
-   on at 'merged' with it in RAX, or, if that fails, at the address in
-   '*error_slot', the call's error slot (x64/iprocessor.c); 'landing_base'
-   as in le_return_slots_t */
-EXTERNFN code_t *
-le_return_conversion_new(le_return_shape_t *shape, code_t *merged,
-                         code_t **error_slot, long landing_base);
 /* the object a shape returned with 'parts' stands for, taking the parts'
    references; NULL with an exception set (x64/iencoding.c) */
 EXTERNFN PyObject *

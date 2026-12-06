@@ -1162,7 +1162,7 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     }
     END_CODE
     po->call_callee = vfunc;
-    psyco_call_record_new(po, LE_RECORD_SITE, true,
+    psyco_call_record_new(po, true, true,
                           psyco_call_lasti(po->pr.co, po->pr.next_instr),
                           reg_pos);
     po->call_callee = NULL;
@@ -1315,7 +1315,7 @@ psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent)
     END_CODE
     /* the call address is a return address: the yield's record follows
        it, with the site each way to resume goes through */
-    psyco_call_record_new(po, LE_RECORD_SITE, false,
+    psyco_call_record_new(po, true, false,
                           psyco_call_lasti(po->pr.co, po->pr.next_instr),
                           reg_pos);
     site = po->call_record != NULL ? LE_RETURN_SITE_OF(po->call_record) : NULL;
@@ -1431,7 +1431,7 @@ call_on_frame(PsycoObject *po, vinfo_t *ventry, Source argsources[],
         }
     }
     END_CODE
-    psyco_call_record_new(po, returns != NULL ? LE_RECORD_SITE : 0, false,
+    psyco_call_record_new(po, returns != NULL, false,
                           psyco_call_lasti(po->pr.co, po->pr.next_instr),
                           reg_pos);
     site = returns != NULL && po->call_record != NULL

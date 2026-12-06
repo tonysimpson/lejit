@@ -220,7 +220,6 @@ psyco_cannot_block(void *c_function);
 EXTERNFN int
 psyco_runs_no_python(void *c_function, const char *arguments, va_list vargs);
 struct le_returns_s;
-struct le_return_slots_s;
 /* A call of the compiled code at 'codebuf', whose code object's return
    contexts are 'returns' (returns.h). 'through_c' as
    psyco_c_level_leave's; 'vfunc' is the function called, or NULL, which
@@ -237,12 +236,6 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
    reference given. -1 on an error. */
 EXTERNFN int
 psyco_return_context(PsycoObject *po, vinfo_t *retval, Source *retsource);
-/* fills the slots after a compiled call's record (returns.h) as the call
-   is compiled: each at its first stub, the respawn at the call, and
-   'landing_base' as in le_return_slots_t (dispatcher.c) */
-EXTERNFN void
-psyco_return_slots_init(PsycoObject *po, struct le_return_slots_s *slots,
-                        struct le_returns_s *returns, long landing_base);
 /* fills a compiled call's return site (returns.h) as the call is
    compiled: 'ret' its return address, 'zero' the code for context 0
    after the test, and the respawn at the call (dispatcher.c) */

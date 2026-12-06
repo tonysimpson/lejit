@@ -346,9 +346,7 @@ compile_call(char **slot)
 static code_t *
 returned_call(char **slot)
 {
-    return (code_t *)slot[0] == le_compile_returns[LE_COMPILE_SLOT] ||
-                   (code_t *)slot[0] == le_compile_returns[LE_COMPILE_BOX] ||
-                   (code_t *)slot[0] == le_compile_returns[LE_COMPILE_SITE]
+    return (code_t *)slot[0] == le_compile_returns[LE_COMPILE_SITE]
                ? (code_t *)slot[2]
                : NULL;
 }
@@ -7318,9 +7316,8 @@ le_handoff_returned(long *sp, long *saved, long k)
     if (lv[d].nstack > rec->frame[0].stacktop) {
         /* a compiled callee's return is in its context k, which may be a
            shape: a call from C has no slots, and returns an object */
-        le_returns_t *callee = rec->site    ? LE_RETURN_SITE_OF(rec)->callee
-                               : rec->slots ? LE_RETURN_SLOTS_OF(rec)->callee
-                                            : NULL;
+        le_returns_t *callee =
+            rec->site ? LE_RETURN_SITE_OF(rec)->callee : NULL;
         if (callee == NULL || k >= callee->count || callee->shapes[k] == NULL)
             result = (PyObject *)*rax;
         else {

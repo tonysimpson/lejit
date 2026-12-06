@@ -2127,168 +2127,6 @@ psyco_respawn_jump(PsycoObject *po)
 }
 
 /*****************************************************************/
-/***   Return slots (returns.h)                                ***/
-
-DEFINEFN void
-psyco_return_slots_init(PsycoObject *po, le_return_slots_t *slots,
-                        le_returns_t *returns, long landing_base)
-{
-    int k;
-    for (k = 0; k < LE_RETURN_SLOTS; k++)
-        slots->slot[k] = le_return_slot_stubs[k];
-    slots->callee = returns;
-    slots->piece = le_current_piece;
-    slots->respawn_from = po->respawn_proxy;
-    slots->respawn_cnt = po->respawn_cnt;
-    slots->versions = 1; /* context 0's, now or once its stub is reached */
-    slots->merged = NULL;
-    slots->merged_piece = NULL;
-    slots->landing_base = landing_base;
-#if ALL_CHECKS
-    slots->check = le_piece_alloc(sizeof(struct respawn_check_s));
-    respawn_check_fill(slots->check, po, true);
-#endif
-}
-
-/* A new piece for code a slot of 'slots' goes to, current until
-   LE_PIECE_LEAVE: begun from the piece holding the call, whose record
-   then reaches it (le_piece_begin's edge) */
-#define SLOT_PIECE_ENTER(slots)           \
-    LE_PIECE_ENTER((slots)->piece == NULL \
-                       ? NULL             \
-                       : le_piece_begin((slots)->piece->x, (slots)->piece))
-
-/* the version for 'value' at the call of 'slots', compiled in a piece of
-   its own, which goes in '*piece' */
-static code_t *
-return_version(le_return_slots_t *slots, long value, le_piece_t **piece)
-{
-    respawn_t rs;
-    code_t *r;
-    rs.write_jmp = NULL;
-    rs.respawn_cnt = slots->respawn_cnt;
-    rs.respawn_from = slots->respawn_from;
-#if ALL_CHECKS
-    rs.check = *slots->check;
-#endif
-    {
-        SLOT_PIECE_ENTER(slots);
-        if (piece != NULL)
-            *piece = le_current_piece;
-        r = respawn_guarded(&rs, value);
-        LE_PIECE_LEAVE();
-    }
-    return r;
-}
-
-/* the callee's object context, or -1 if it has none */
-static int
-returns_object_at(le_returns_t *t)
-{
-    int k;
-    for (k = 0; k < t->count; k++)
-        if (t->shapes[k] == NULL)
-            return k;
-    return -1;
-}
-
-/* context k's conversion to the merged version, in a piece of its own
-   that jumps into the merged version's */
-static code_t *
-return_conversion(le_return_slots_t *slots, int k)
-{
-    code_t *r;
-    SLOT_PIECE_ENTER(slots);
-    LE_COMPILE_BEGIN(LE_ENTER_RESPAWN);
-    r = le_return_conversion_new(slots->callee->shapes[k], slots->merged,
-                                 &slots->slot[LE_RETURN_ERROR - 1],
-                                 slots->landing_base);
-    le_edge_add(le_current_piece, slots->merged_piece, 0);
-    LE_COMPILE_END(LE_ENTER_RESPAWN);
-    LE_PIECE_LEAVE();
-    return psyco_code_moved(r);
-}
-
-/* A call site's versions are merged: each context but the object's goes
-   on through a conversion that makes its value real, into the version
-   compiled for an object, which is context 0's if that is the object
-   (the call's own code after it, at its return address). The old
-   versions are reached no more; their pieces stay with the call's. */
-static code_t *
-return_merge(le_return_slots_t *slots, code_t *retaddr, int k)
-{
-    le_returns_t *t = slots->callee;
-    int j, object = returns_object_at(t);
-    if (slots->merged == NULL) {
-        /* the versions are reached no more through touch stubs */
-        for (j = 1; j < LE_RETURN_ERROR; j++)
-            le_touch_forget(slots->piece, &slots->slot[j - 1]);
-        if (object == 0) {
-            slots->merged = retaddr;
-            slots->merged_piece = slots->piece;
-        }
-        else
-            slots->merged =
-                return_version(slots, LE_RETURN_MERGED, &slots->merged_piece);
-        LE_RELOC_SLOT(&slots->merged);
-        for (j = 1; j < t->count; j++)
-            if (j != object && j != k &&
-                slots->slot[j - 1] != le_return_slot_stubs[j - 1]) {
-                slots->slot[j - 1] = return_conversion(slots, j);
-                LE_RELOC_SLOT(&slots->slot[j - 1]);
-            }
-    }
-    slots->slot[k - 1] = return_conversion(slots, k);
-    LE_RELOC_SLOT(&slots->slot[k - 1]);
-    return slots->slot[k - 1];
-}
-
-/* the version for context 'k' in its slot, which a touch stub stands
-   in for (codemanager.h); a version compiled again after it was freed
-   unused counts once. Every slot written is noted (psyco.h): a compile
-   entered from a finaliser while another runs writes code that the outer
-   one's end moves. */
-static code_t *
-return_slot_version(le_return_slots_t *slots, long k)
-{
-    code_t **slot = &slots->slot[k - 1];
-    le_piece_t *piece = NULL;
-    bool again = le_touch_known(slots->piece, slot);
-    *slot = return_version(slots, k, &piece);
-    LE_RELOC_SLOT(slot);
-    le_touch_add_slot(slots->piece, slot, le_return_slot_stubs[k - 1], piece);
-    if (!again && k != LE_RETURN_ERROR)
-        slots->versions++;
-    return *slot;
-}
-
-DEFINEFN code_t *
-le_return_slot_enter(code_t *retaddr, long k)
-{
-    le_call_record_t *rec = psyco_call_record_at(retaddr);
-    le_return_slots_t *slots;
-    code_t *r;
-    psyco_assert(rec != NULL && k >= 1 && k <= LE_RETURN_SLOTS);
-    slots = LE_RETURN_SLOTS_OF(rec);
-    if ((r = le_touch_enter(slots->piece, &slots->slot[k - 1])) != NULL)
-        return r;
-    /* the exception path, never merged */
-    if (k == LE_RETURN_ERROR)
-        return return_slot_version(slots, k);
-    psyco_assert(k < slots->callee->count);
-    if (slots->merged == NULL && (slots->versions < LE_RETURN_VERSIONS ||
-                                  slots->callee->shapes[k] == NULL))
-        r = return_slot_version(slots, k);
-    else if (slots->callee->shapes[k] == NULL) {
-        r = slots->slot[k - 1] = slots->merged; /* compiled for an object */
-        LE_RELOC_SLOT(&slots->slot[k - 1]);
-    }
-    else
-        r = return_merge(slots, retaddr, (int)k);
-    return r;
-}
-
-/*****************************************************************/
 /***   Return sites (returns.h)                                ***/
 
 DEFINEFN void
@@ -2312,6 +2150,17 @@ psyco_return_site_init(PsycoObject *po, le_return_site_t *site,
     respawn_check_fill(site->check, po, true);
 #endif
     le_return_site_write(site);
+}
+
+/* the callee's object context, or -1 if it has none */
+static int
+returns_object_at(le_returns_t *t)
+{
+    int k;
+    for (k = 0; k < t->count; k++)
+        if (t->shapes[k] == NULL)
+            return k;
+    return -1;
 }
 
 #define SITE_PIECE_ENTER(site)           \
