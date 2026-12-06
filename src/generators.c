@@ -2,6 +2,11 @@
    (generators.h). */
 #include "generators.h"
 #include "returns.h"
+#include "eval_hook.h"
+#include "codemanager.h"
+#include "mergepoints.h"
+#include "Python/pycompiler.h"
+#include "Python/threadstate.h"
 #include <pthread.h>
 
 DEFINEFN le_gen_kind_t
@@ -199,4 +204,448 @@ le_gen_body_stack_free(char *frame_base)
        the end still runs on it, and returns through 'caller_sp' */
     le_gen_stack_free((char *)(top + 1));
     w->stack = le_gen_no_stack;
+}
+
+/*** The compact form ***/
+
+/* A block's words after its two: the function, held for the
+   generator's life, then, until its first run, the parameters of its
+   call, each a real object or a block's tagged word */
+#define BLOCK_FUNC(c) ((PyFunctionObject *)(c)->slots[2])
+#define BLOCK_PARAMS(c) (&(c)->slots[3])
+#define BLOCK_OF(w) ((le_compact_t *)((char *)(w) - offsetof(le_compact_t, slots)))
+
+/* a word a block holds let go: a real object's reference, or a block's
+   count */
+static void
+word_drop(uintptr_t word)
+{
+    if (word & LE_COMPACT_TAG)
+        Le_DECREF(word);
+    else
+        Py_XDECREF((PyObject *)word);
+}
+
+static void
+block_refs(le_compact_t *c, void (*give)(PyObject *))
+{
+    le_gen_words_t *w = LE_GEN_BLOCK_WORDS(c);
+    Py_ssize_t k, n = ((le_layout_t *)LE_COMPACT_POINTER(c->head))->nslots;
+    for (k = 2; k < n; k++)
+        if (c->slots[k] != 0)
+            give((PyObject *)c->slots[k]);
+    if (le_gen_state(w->call) == LE_GEN_SUSPENDED ||
+        le_gen_state(w->call) == LE_GEN_HANDED_OFF)
+        le_gen_refs(w, give);
+}
+
+/* its count reached zero: closed (area d's), then what it still holds let
+   go, unless closing made it real */
+static void
+block_close(le_compact_t *c)
+{
+    Py_ssize_t k, n = ((le_layout_t *)LE_COMPACT_POINTER(c->head))->nslots;
+    le_gen_drop(c);
+    if (c->head & LE_COMPACT_TAG)
+        return;
+    for (k = 2; k < n; k++) {
+        uintptr_t word = c->slots[k];
+        c->slots[k] = 0;
+        word_drop(word);
+    }
+}
+
+static const le_block_ops_t block_ops = {block_refs, block_close,
+                                         le_gen_make_real};
+
+static PyTypeObject *const kind_types[LE_GEN_KINDS] = {
+    &PyGen_Type, &PyCoro_Type, &PyAsyncGen_Type};
+
+/* the parameters a call of 'co' binds */
+static int
+params_of(PyCodeObject *co)
+{
+    return co->co_argcount + co->co_kwonlyargcount +
+           ((co->co_flags & CO_VARARGS) != 0) +
+           ((co->co_flags & CO_VARKEYWORDS) != 0);
+}
+
+DEFINEFN le_layout_t *
+le_gen_layout(PyCodeObject *co)
+{
+    return le_layout_words(kind_types[le_gen_kind_of(co)],
+                           3 + params_of(co), &block_ops);
+}
+
+/* whether the body of 'co' runs compiled on its tiny stack, for the
+   globals and builtins 'globals' and 'builtins'; false with no exception
+   where CPython runs it, -1 with one */
+static int
+body_runs_compiled(PyCodeObject *co, PyObject *globals, PyObject *builtins)
+{
+    le_code_extra_t *x;
+    if (!(co->co_flags & CO_OPTIMIZED) ||
+        le_code_nlocalsplus(co) + co->co_stacksize > LE_FRAME_WORDS_MAX)
+        return 0;
+    x = le_code_extra(co);
+    if (x == NULL)
+        return -1;
+    if (x->merge_points == NULL && psyco_analyse_code(co, x) == NULL)
+        return 0;
+    /* the entry, once compiled, is for one function's globals */
+    return x->body_entry[0] == NULL ||
+           (x->body_globals == globals && x->body_builtins == builtins);
+}
+
+DEFINEFN int
+le_gen_compiled(PyFunctionObject *func)
+{
+    PyObject *builtins = psy_get_builtins(func->func_globals);
+    if (builtins == NULL)
+        return -1;
+    return body_runs_compiled((PyCodeObject *)func->func_code,
+                              func->func_globals, builtins);
+}
+
+DEFINEFN le_compact_t *
+le_gen_create(PyFunctionObject *func, PyObject *const *args, Py_ssize_t nargs)
+{
+    PyCodeObject *co = (PyCodeObject *)func->func_code;
+    le_layout_t *layout;
+    le_compact_t *c;
+    le_gen_words_t *w;
+    Py_ssize_t i;
+    int r = le_gen_compiled(func);
+    if (r <= 0) {
+        if (r == 0)
+            PyErr_SetString(PyExc_SystemError,
+                            "LeJIT: this generator's body runs in ceval");
+        return NULL;
+    }
+    psyco_assert(nargs == params_of(co));
+    if ((layout = le_gen_layout(co)) == NULL || (c = LeBlock_New(layout)) == NULL)
+        return NULL;
+    c->meta = 0;
+    w = LE_GEN_BLOCK_WORDS(c);
+    w->call = le_gen_start_stub;
+    w->stack = le_gen_no_stack;
+    Py_INCREF(func);
+    c->slots[2] = (uintptr_t)func;
+    for (i = 0; i < nargs; i++) {
+        Le_INCREF((uintptr_t)args[i]);
+        if (!((uintptr_t)args[i] & LE_COMPACT_TAG))
+            Py_INCREF(args[i]);
+        BLOCK_PARAMS(c)[i] = (uintptr_t)args[i];
+    }
+    return c;
+}
+
+/*** The body's start ***/
+
+/* the real object whose words 'w' are, or NULL for a block's */
+static PyObject *
+real_of(le_gen_words_t *w)
+{
+    uintptr_t after = ((uintptr_t *)(w + 1))[0];
+    return (after & LE_COMPACT_TAG) ? (PyObject *)(after - LE_COMPACT_TAG)
+                                    : NULL;
+}
+
+/* the code of the generator whose words are 'w' */
+static PyCodeObject *
+code_of(le_gen_words_t *w)
+{
+    PyObject *g = real_of(w);
+    if (g == NULL)
+        return (PyCodeObject *)BLOCK_FUNC(BLOCK_OF(w))->func_code;
+#if LE_HAS_GEN_CODE_FIELD || !LE_HAS_INTERPRETER_FRAME
+    return (PyCodeObject *)((PyGenObject *)g)->gi_code;
+#else
+    return LE_FRAME_CODE((le_frame_t *)((char *)g +
+                                        offsetof(PyGenObject, gi_iframe)));
+#endif
+}
+
+static le_gen_kind_t
+kind_of(le_gen_words_t *w)
+{
+    PyObject *g = real_of(w);
+    if (g != NULL)
+        return Py_TYPE(g) == &PyCoro_Type       ? LE_GEN_COROUTINE
+               : Py_TYPE(g) == &PyAsyncGen_Type ? LE_GEN_ASYNC
+                                                : LE_GEN_GENERATOR;
+    return le_gen_kind_of(code_of(w));
+}
+
+/* where an unstarted generator's call left its parameters: a block's
+   slots, or the frame of the real object 'g' */
+typedef struct {
+    PyObject *g;
+    uintptr_t *block_params;
+    PyObject **frame_params; /* 3.7-3.10 */
+    PyObject *globals, *builtins, *closure;
+} start_from_t;
+
+/* parameter i, a reference taken from where it was, real */
+static PyObject *
+param_take(start_from_t *s, int i)
+{
+    PyObject *v;
+    if (s->block_params != NULL) {
+        uintptr_t word = s->block_params[i];
+        s->block_params[i] = 0;
+        if (!(word & LE_COMPACT_TAG))
+            return (PyObject *)word;
+        v = le_compact_real((le_compact_t *)(word - LE_COMPACT_TAG));
+        Le_DECREF(word);
+        return v;
+    }
+#if LE_HAS_INTERPRETER_FRAME
+    return le_frame_word_take(
+        (le_frame_t *)((char *)s->g + offsetof(PyGenObject, gi_iframe)), i);
+#else
+    v = s->frame_params[i];
+    s->frame_params[i] = NULL;
+    return v;
+#endif
+}
+
+/* free variable k's cell, a new reference */
+static PyObject *
+free_cell(start_from_t *s, PyCodeObject *co, int k)
+{
+    PyObject *cell;
+#if !LE_HAS_INTERPRETER_FRAME
+    if (s->frame_params != NULL)
+        cell = s->frame_params[le_code_free_slot(co, k)];
+    else
+#endif
+        cell = PyTuple_GET_ITEM(s->closure, k);
+    (void)co;
+    Py_INCREF(cell);
+    return cell;
+}
+
+static void
+start_from(le_gen_words_t *w, start_from_t *s)
+{
+    PyFunctionObject *func;
+    memset(s, 0, sizeof *s);
+    s->g = real_of(w);
+    if (s->g == NULL) {
+        func = BLOCK_FUNC(BLOCK_OF(w));
+        s->block_params = BLOCK_PARAMS(BLOCK_OF(w));
+    }
+    else {
+#if LE_HAS_INTERPRETER_FRAME
+        le_frame_t *f =
+            (le_frame_t *)((char *)s->g + offsetof(PyGenObject, gi_iframe));
+        func = le_frame_function(f);
+#else
+        PyFrameObject *f = ((PyGenObject *)s->g)->gi_frame;
+        s->frame_params = f->f_localsplus;
+        s->globals = f->f_globals;
+        s->builtins = f->f_builtins;
+        return;
+#endif
+    }
+    s->globals = func->func_globals;
+    s->builtins = psy_get_builtins(func->func_globals);
+    s->closure = func->func_closure;
+}
+
+/* the body's entry for 'co', compiled for these globals the first time,
+   or NULL with an exception */
+static code_t *
+body_entry(PyCodeObject *co, start_from_t *s, int thrown)
+{
+    le_code_extra_t *x = le_code_extra(co);
+    PyObject *entry;
+    if (x == NULL || s->builtins == NULL)
+        return NULL;
+    if (x->body_globals != s->globals || x->body_builtins != s->builtins) {
+        /* another function's globals: compiled again for these */
+        Py_CLEAR(x->body_entry[0]);
+        Py_CLEAR(x->body_entry[1]);
+        x->body_globals = s->globals;
+        x->body_builtins = s->builtins;
+    }
+    entry = x->body_entry[thrown];
+    if (entry == NULL) {
+        entry = le_gen_body_compile(co, x, s->globals, s->builtins, thrown);
+        if (entry == NULL)
+            return NULL;
+        x->body_entry[thrown] = entry;
+    }
+    if (entry == Py_None) {
+        PyErr_SetString(PyExc_SystemError,
+                        "LeJIT: a generator's body failed to compile");
+        return NULL;
+    }
+    LE_CODE_ENTERED(x);
+    return (code_t *)((CodeBufferObject *)entry)->codestart;
+}
+
+/* Stack the compiled code uses that it doesn't count as it compiles: a
+   call's return address into a glue, which then goes to the thread's
+   stack, and the few words a glue or a yield pushes and pops at once */
+#define LE_GEN_STACK_UNCOUNTED 256
+
+static const char *const just_started[LE_GEN_KINDS] = {
+    "can't send non-None value to a just-started generator",
+    "can't send non-None value to a just-started coroutine",
+    "can't send non-None value to a just-started async generator"};
+
+DEFINEFN code_t *
+le_gen_start_enter(le_gen_words_t *w, PyObject *sent, long k)
+{
+    int thrown = k == LE_RETURN_ERROR || k == LE_GEN_THROW_IN;
+    PyCodeObject *co = code_of(w);
+    le_code_extra_t *x;
+    start_from_t s;
+    code_t *entry;
+    char *stack;
+    int i, n = le_code_nlocalsplus(co);
+    if (!thrown) {
+        Py_DECREF(sent);
+        if (sent != Py_None) {
+            PyErr_SetString(PyExc_TypeError, just_started[kind_of(w)]);
+            w->call = le_gen_start_stub;
+            return NULL;
+        }
+    }
+    start_from(w, &s);
+    entry = body_entry(co, &s, thrown);
+    if (entry == NULL) {
+        w->call = le_gen_start_stub;
+        return NULL;
+    }
+    x = le_code_extra(co);
+    stack = le_gen_stack_new(x->body_stack - sizeof(le_gen_top_t) +
+                             LE_GEN_STACK_UNCOUNTED);
+    if (stack == NULL) {
+        w->call = le_gen_start_stub;
+        return NULL;
+    }
+    LE_GEN_TOP(stack)->owner = w;
+    LE_GEN_TOP(stack)->sp = stack - LE_GEN_ENTRY_DEPTH(co);
+    ((PyObject **)(stack - LE_GEN_FRAME_DEPTH))[0] = NULL; /* frame_obj */
+    for (i = 0; i < n; i++) {
+        PyObject *v = NULL;
+        switch (le_gen_body_slot(co, i)) {
+            case LE_GEN_SLOT_PARAM:
+                v = param_take(&s, i);
+                break;
+            case LE_GEN_SLOT_FREE: {
+                int f;
+                for (f = 0; le_code_free_slot(co, f) != i; f++);
+                v = free_cell(&s, co, f);
+                break;
+            }
+            default:
+                break;
+        }
+        *LE_GEN_LOCAL(stack, i) = v;
+    }
+    /* each cell, made from its parameter where it is one, as CPython's
+       call makes them (psyfunc.c:bind_cells) */
+    for (i = 0; i < le_code_ncells(co); i++) {
+        int slot = le_code_cell_slot(co, i), arg = le_code_cell_arg(co, i);
+        PyObject *start = NULL, *cell;
+        if (arg >= 0)
+            start = param_take(&s, arg);
+        cell = PyCell_New(start);
+        if (cell == NULL)
+            OUT_OF_MEMORY();
+        Py_XDECREF(start);
+        *LE_GEN_LOCAL(stack, slot) = cell;
+    }
+    w->stack = stack;
+    return entry;
+}
+
+/*** Steps from C ***/
+
+/* one step: the body resumed in context 'k' with 'sent' (a new reference,
+   NULL in the error context) */
+static le_send_t
+step_c(le_gen_words_t *w, PyObject *sent, long k, PyObject **out)
+{
+    PyThreadState *ts = PyThreadState_GET();
+    PyObject *r;
+    le_thread_state_enter();
+    r = le_gen_step_glue(w, sent, k, psyco_complete_frame(le_frame_current(ts)),
+                         LE_GEN_RUNNING_STUB(kind_of(w)));
+    if (r == (PyObject *)1)
+        r = le_return_from_c(code_of(w), r);
+    *out = r;
+    if (r == NULL)
+        return LE_SEND_ERROR;
+    return LE_GEN_IS_FINISHED(w->call) ? LE_SEND_RETURN : LE_SEND_NEXT;
+}
+
+DEFINEFN le_send_t
+le_gen_send_c(le_gen_words_t *w, PyObject *sent, PyObject **out)
+{
+    *out = NULL;
+    if (LE_GEN_IS_FINISHED(w->call)) {
+        /* as gen_send_ex2 answers, running nothing */
+        if (kind_of(w) == LE_GEN_COROUTINE) {
+            PyErr_SetString(PyExc_RuntimeError,
+                            "cannot reuse already awaited coroutine");
+            return LE_SEND_ERROR;
+        }
+        Py_INCREF(Py_None);
+        *out = Py_None;
+        return LE_SEND_RETURN;
+    }
+    Py_INCREF(sent);
+    return step_c(w, sent, 0, out);
+}
+
+DEFINEFN le_send_t
+le_gen_throw_c(le_gen_words_t *w, PyObject **out)
+{
+    *out = NULL;
+    return step_c(w, NULL, LE_RETURN_ERROR, out);
+}
+
+DEFINEFN le_send_t
+le_gen_throw_in_c(le_gen_words_t *w, PyObject **out)
+{
+    *out = NULL;
+    return step_c(w, NULL, LE_GEN_THROW_IN, out);
+}
+
+/*** The stack a body's code uses ***/
+
+DEFINEFN void
+psyco_stack_seen(PsycoObject *po)
+{
+    long *need;
+    if (!LE_SWITCHES_C(po))
+        return;
+    need = (long *)CompileTime_Get(LOC_SEGMENT->source)->value;
+    if ((long)need != 1 && po->stack_depth > *need)
+        *need = po->stack_depth;
+}
+
+DEFINEFN PyObject *
+le_gen_new_real(PyObject *func, PyObject *params)
+{
+    le_compact_t *c;
+    PyObject *g;
+    int r = le_gen_compiled((PyFunctionObject *)func);
+    if (r < 0)
+        return NULL;
+    if (r == 0) /* CPython's own call, which leaves it to ceval */
+        return PyObject_Call(func, params, NULL);
+    c = le_gen_create((PyFunctionObject *)func, &PyTuple_GET_ITEM(params, 0),
+                      PyTuple_GET_SIZE(params));
+    if (c == NULL)
+        return NULL;
+    Le_INCREF((uintptr_t)c | LE_COMPACT_TAG);
+    g = le_compact_real(c);
+    le_compact_drop(c);
+    return g;
 }

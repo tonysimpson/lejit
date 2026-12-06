@@ -82,6 +82,42 @@ enum {
 EXTERNFN int
 le_gen_state(code_t *call);
 
+/* What slot 'i' of the frame of 'co' holds as its body starts: a
+   parameter's value, a cell (its own, made from its parameter where it
+   is one), a free variable's cell from the function's closure, or
+   nothing. The body's entry finds each in its word below the frame
+   base (LE_GEN_LOCAL), owned. */
+enum { LE_GEN_SLOT_NONE, LE_GEN_SLOT_PARAM, LE_GEN_SLOT_CELL, LE_GEN_SLOT_FREE };
+static inline int
+le_gen_body_slot(PyCodeObject *co, int i)
+{
+    int k, nparams = co->co_argcount + co->co_kwonlyargcount +
+                     ((co->co_flags & CO_VARARGS) != 0) +
+                     ((co->co_flags & CO_VARKEYWORDS) != 0);
+    for (k = 0; k < le_code_ncells(co); k++)
+        if (le_code_cell_slot(co, k) == i)
+            return LE_GEN_SLOT_CELL;
+    for (k = 0; k < le_code_nfrees(co); k++)
+        if (le_code_free_slot(co, k) == i)
+            return LE_GEN_SLOT_FREE;
+    if (i >= nparams)
+        return LE_GEN_SLOT_NONE;
+    /* a parameter whose cell has a slot of its own starts unbound */
+    for (k = 0; k < le_code_ncells(co); k++)
+        if (le_code_cell_arg(co, k) == i)
+            return LE_GEN_SLOT_NONE;
+    return LE_GEN_SLOT_PARAM;
+}
+/* The body's frame on its tiny stack: its frame base at the top's
+   marker, the frame_obj word below it, then a word for each slot of the
+   frame, slot i at LE_GEN_LOCAL(stack, i); its stack pointer at entry is
+   LE_GEN_ENTRY_DEPTH(co) below the stack's address. */
+#define LE_GEN_FRAME_DEPTH ((long)sizeof(le_gen_top_t) + (long)sizeof(long))
+#define LE_GEN_LOCAL(stack, i) \
+    ((PyObject **)((stack) - LE_GEN_FRAME_DEPTH) - 1 - (i))
+#define LE_GEN_ENTRY_DEPTH(co) \
+    (LE_GEN_FRAME_DEPTH + (long)sizeof(long) * le_code_nlocalsplus(co))
+
 /* The stubs (x64/iprocessor.c). Each kind's running and finished stubs
    sit side by side, LE_GEN_STUB_SIZE apart, so that "running" and
    "finished" are each one range test. */
@@ -114,11 +150,21 @@ le_gen_words_of(PyObject *g);
 /* the layout of the blocks of generators of 'co'; NULL with an exception */
 EXTERNFN le_layout_t *
 le_gen_layout(PyCodeObject *co);
+/* whether a generator of 'func' runs its body compiled, as LeJIT's:
+   1; 0 where it is left to CPython; -1 with an exception */
+EXTERNFN int
+le_gen_compiled(PyFunctionObject *func);
 /* a new generator of 'func' called with 'args', not started: its block,
    count 0, as compiled code holds a compact instance; NULL with an
    exception */
 EXTERNFN le_compact_t *
 le_gen_create(PyFunctionObject *func, PyObject *const *args, Py_ssize_t nargs);
+
+/* a new real generator of 'func' called with the parameters 'params', a
+   tuple, as compiled code makes one that escapes; NULL with an
+   exception */
+EXTERNFN PyObject *
+le_gen_new_real(PyObject *func, PyObject *params);
 
 /* One step from C, as PyIter_Send: LE_SEND_NEXT with the value yielded,
    LE_SEND_RETURN with the value returned, LE_SEND_ERROR with the exception

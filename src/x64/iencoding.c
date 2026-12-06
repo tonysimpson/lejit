@@ -921,6 +921,7 @@ run_time_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
         RESERVE_FRAME_WORD();
     stackbase = po->stack_depth;
     po->stack_depth += total_output_array_size;
+    psyco_stack_seen(po);
     /* every word of the arrays is written before it is read: an output
        array's by the callee, an input array's below */
     STACK_CORRECTION(total_output_array_size);
@@ -984,6 +985,7 @@ run_time_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
         int pad = (16 - ((STACK_DEPTH_SINCE_CALL() + base) % 16)) % 16;
         STACK_CORRECTION(pad);
         po->stack_depth += pad;
+        psyco_stack_seen(po);
     }
     /* a call that runs no Python is noted where a collection can run in
        it, whose finalisers can walk the frames: the thread's
@@ -1198,6 +1200,7 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     }
     STACK_CORRECTION(stack_correction);
     po->stack_depth += stack_correction;
+    psyco_stack_seen(po);
     initial_stack_depth = po->stack_depth;
     /* We assume that compiler register state is not changed by the call macros
      */
@@ -1563,6 +1566,7 @@ call_on_frame(PsycoObject *po, vinfo_t *ventry, Source argsources[],
     }
     STACK_CORRECTION(stack_correction);
     po->stack_depth += stack_correction;
+    psyco_stack_seen(po);
     initial_stack_depth = po->stack_depth;
     for (i = 0; i < argcount; i++) {
         PUSH_SOURCE(argsources[i]);

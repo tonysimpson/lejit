@@ -1626,6 +1626,7 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
             16;                                                              \
         STACK_CORRECTION(_stack_correction);                                 \
         po->stack_depth += _stack_correction;                                \
+        psyco_stack_seen(po);                                                \
         if (_base) {                                                         \
             PUSH_FRAME_BASE();                                               \
             if (store)                                                       \

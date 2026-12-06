@@ -749,6 +749,13 @@ le_gen_of_call(PyThreadState *ts, le_frame_t *f, PyObject *done, bool *made)
     if (func == NULL || n > LE_FRAME_WORDS_MAX || f->frame_obj != NULL ||
         le_frame_locals(f) != NULL || le_tracing_now(ts, co))
         return NULL;
+    switch (le_gen_compiled(func)) {
+        case 0:
+            return NULL;
+        case -1:
+            PyErr_Clear(); /* out of memory: CPython makes it */
+            return NULL;
+    }
     *made = true;
     if (le_depth_test(ts))
         return le_frame_finish(ts, f, NULL, done);

@@ -647,6 +647,15 @@ typedef struct le_code_extra_s {
     /* its return contexts (returns.h), or NULL until it first returns;
        kept while the code object lives, its compiled code or not */
     struct le_returns_s *returns;
+    /* A generator's body on its tiny stack (generators.h): its entries
+       at the start, [0] plain and [1] thrown into, each a codebuf, Py_None
+       where it can't be compiled, NULL until tried, for the globals and
+       builtins they were compiled for (borrowed, as entry_globals); and
+       the most stack any code compiled for the body uses, in bytes below
+       the stack's address, which only grows. */
+    PyObject *body_entry[2];
+    PyObject *body_globals, *body_builtins;
+    long body_stack;
 } le_code_extra_t;
 /* 'x''s code was entered: not cold, and entered since the last mark */
 #define LE_CODE_ENTERED(x) ((x)->cold = 0, (x)->entered = 1)
@@ -852,7 +861,13 @@ typedef struct {
 #define psyco_inc_stackdepth(po)                \
     do {                                        \
         po->stack_depth += sizeof(stackitem_t); \
+        psyco_stack_seen(po);                   \
     } while (0)
+/* code compiled for a generator's body on its tiny stack: the stack
+   depth now, if more than its body used so far, is what it uses
+   (generators.h); nothing elsewhere */
+EXTERNFN void
+psyco_stack_seen(PsycoObject *po);
 
 #define psyco_dec_stackdepth(po)                \
     do {                                        \

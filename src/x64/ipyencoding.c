@@ -75,6 +75,7 @@ xmm_save_live(PsycoObject *po, code_t *code, int *area)
     *area = 8 * xmm_live_count(po);
     SUB_R_I8(REG_X64_RSP, *area);
     po->stack_depth += *area;
+    psyco_stack_seen(po);
     n = 0;
     for (rg = REG_X64_XMM8; rg <= REG_X64_XMM14; rg++)
         if (REG_NUMBER(po, rg) != NULL) {

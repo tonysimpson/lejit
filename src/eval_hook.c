@@ -272,6 +272,37 @@ compile_entry(PyCodeObject *co, le_code_extra_t *x, PyObject *globals,
     return codebuf;
 }
 
+DEFINEFN PyObject *
+le_gen_body_compile(PyCodeObject *co, le_code_extra_t *x, PyObject *globals,
+                    PyObject *builtins, int thrown)
+{
+    PsycoObject *po;
+    CodeBufferObject *volatile codebuf = NULL;
+    co_report_t *mergepoints = x->merge_points;
+    le_compile_guard_t g;
+    if (mergepoints == NULL && (mergepoints = psyco_analyse_code(co, x)) == NULL) {
+        Py_INCREF(Py_None);
+        return Py_None;
+    }
+    LE_COMPILE_BEGIN(LE_ENTER_CALL);
+    psyco_guard_push(&g);
+    if (sigsetjmp(g.env, 0) == 0) {
+        LE_PIECE_ENTER(le_piece_begin(x, NULL));
+        le_current_piece->entry = 1;
+        po = PsycoObject_FromBody(co, globals, builtins, mergepoints,
+                                  DEFAULT_RECURSION, &x->body_stack);
+        po->pr.thrown = thrown;
+        codebuf =
+            psyco_compile_code(po, thrown ? NULL : PsycoObject_Ready(po));
+        LE_PIECE_LEAVE();
+    }
+    psyco_guard_pop(&g);
+    LE_COMPILE_END(LE_ENTER_CALL);
+    if (codebuf == NULL)
+        PyErr_NoMemory();
+    return (PyObject *)codebuf;
+}
+
 #if ALL_CHECKS
 /* A test's way onto a stack segment: f(*args) as le_run_frameless runs
    it, from code compiled for a segment, on a fresh one of 'size' bytes

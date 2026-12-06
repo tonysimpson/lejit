@@ -13,6 +13,7 @@
  */
 #include "../Python/genrecord.h"
 #include "pfuncobject.h"
+#include "../generators.h"
 #include "../psyfunc.h"
 #include "pclassobject.h"
 #include "pabstract.h"
@@ -234,8 +235,8 @@ compute_genexpr(PsycoObject *po, vinfo_t *v)
     if (co->co_kwonlyargcount == 0 &&
         !(co->co_flags & (CO_VARARGS | CO_VARKEYWORDS)))
         /* LeJIT makes the generator, the call only where it can't */
-        g = psyco_generic_call(po, le_face_new, CfCommonNewRefPyObject, "vv",
-                               f, a);
+        g = psyco_generic_call(po, le_gen_new_real, CfCommonNewRefPyObject,
+                               "vv", f, a);
     else
         g = psyco_generic_call(po, cimpl_call_with_params,
                                CfCommonNewRefPyObject, "vvl", f, a, (long)co);

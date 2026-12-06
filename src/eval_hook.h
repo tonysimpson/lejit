@@ -31,6 +31,13 @@ le_run_frameless(PyThreadState *tstate, PyObject *codebuf,
    entry, which the caller has seen compiled */
 EXTERNFN code_t *
 le_gen_seg_entry(le_frame_t *f, code_t **entry);
+/* the entry of a generator's body at its start on its tiny stack
+   (generators.h), 'thrown' raising the exception set there: a codebuf
+   for 'x''s piece, Py_None where it can't be compiled; NULL out of
+   memory */
+EXTERNFN PyObject *
+le_gen_body_compile(PyCodeObject *co, le_code_extra_t *x, PyObject *globals,
+                    PyObject *builtins, int thrown);
 #if ALL_CHECKS
 EXTERNFN PyObject *
 le_run_on_segment(PyThreadState *tstate, PyFunctionObject *func,

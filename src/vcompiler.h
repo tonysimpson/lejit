@@ -1098,6 +1098,9 @@ PsycoObject_FromGenFrame(PyCodeObject *co, PyObject *globals,
                          PyObject *builtins, co_report_t *merge_points,
                          int recursion, int next_instr, int nstack,
                          const int *blocks, int nblocks, vinfo_t **unpushed);
+EXTERNFN PsycoObject *
+PsycoObject_FromBody(PyCodeObject *co, PyObject *globals, PyObject *builtins,
+                     co_report_t *merge_points, int recursion, long *need);
 EXTERNFN CodeBufferObject *
 psyco_compile_code_dropping(PsycoObject *po, mergepoint_t *mp, vinfo_t *v);
 #if LE_CODESTATS

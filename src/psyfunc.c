@@ -4126,6 +4126,11 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     vinfo_t *vseg = NULL;
     if (!PsycoInstance_MakeReal(po))
         return NULL;
+    /* every step through the replaced slots, until compiled resumes
+       (generators.h:psyco_gen_resume) take their place */
+    if (!compute_vinfo(vgen, po))
+        return NULL;
+    goto generic;
     if (chain == NULL && vasend == NULL && !PsycoGenexpr_Check(vgen)) {
         /* a chain's step whose innermost's code was just promoted: the
            top's tests and the walk ran already */

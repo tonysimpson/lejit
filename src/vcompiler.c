@@ -20,6 +20,7 @@
  * released when the mark frees it; a buffer is returned borrowed.
  */
 #include "vcompiler.h"
+#include "generators.h"
 #include "Python/pycompiler.h"
 #include "Objects/pobject.h"
 #include "Objects/pboolobject.h"
@@ -1568,6 +1569,57 @@ PsycoObject_FromGenFrame(PyCodeObject *co, PyObject *globals,
     po->stack_depth += 2 * sizeof(long);
     LOC_CONTINUATION =
         vinfo_new(RunTime_NewStack(po->stack_depth, false, false));
+    return po;
+}
+
+/* A generator's body entered at its start on its tiny stack
+   (generators.h): its frame base at the top's marker, the frame_obj word
+   below it, set (le_gen_start_enter stores NULL there), and each slot's
+   word below that, owned where the body starts with a value in it
+   (le_gen_body_slot). 'need' is the code's record of how much stack its
+   body uses (LOC_SEGMENT's value). */
+DEFINEFN
+PsycoObject *
+PsycoObject_FromBody(PyCodeObject *co, PyObject *globals, PyObject *builtins,
+                     co_report_t *merge_points, int recursion, long *need)
+{
+    int nplus = le_code_nlocalsplus(co);
+    int count =
+        INDEX_LOC_LOCALS_PLUS + nplus + GENEXPR_SLOTS + co->co_stacksize;
+    int i;
+    PsycoObject *po = PsycoObject_New(count);
+    po->stack_depth = INITIAL_STACK_DEPTH + (int)sizeof(le_gen_top_t);
+    po->vlocals.count = count;
+    INIT_PROCESSOR_PSYCOOBJECT(po);
+    po->pr.auto_recursion = AUTO_RECURSION(recursion);
+    frame_globals(po, globals, builtins);
+    po->vlocals.items[GENEXPR_SLOT_MODE(co)] =
+        vinfo_new(CompileTime_NewSk(sk_new(GENEXPR_BODY, SkFlagFixed)));
+    po->vlocals.items[GENEXPR_SLOT_ACC(co)] = psyco_vi_Zero();
+    LOC_SEGMENT =
+        vinfo_new(CompileTime_NewSk(sk_new((long)need, SkFlagFixed)));
+    /* the marker, where a return address would be */
+    LOC_CONTINUATION =
+        vinfo_new(RunTime_NewStack(po->stack_depth, false, false));
+    po->stack_depth += sizeof(long);
+    LOC_CONTINUATION->array = array_new(1);
+    LOC_CONTINUATION->array->items[0] =
+        vinfo_new(RunTime_NewStack(po->stack_depth, false, false));
+    for (i = 0; i < nplus; i++) {
+        po->stack_depth += sizeof(long);
+        LOC_LOCALS_PLUS[i] =
+            le_gen_body_slot(co, i) == LE_GEN_SLOT_NONE
+                ? psyco_vi_Zero()
+                : vinfo_new(RunTime_NewStack(po->stack_depth, true, false));
+    }
+    extra_assert(po->stack_depth == LE_GEN_ENTRY_DEPTH(co));
+    po->pr.co = co; /* borrowed, as in PsycoObject_FromCode */
+    pyc_data_build(po, merge_points);
+    po->pr.next_instr = 0;
+#if !LE_HAS_EXCEPTION_TABLE
+    po->pr.iblock = 0;
+#endif
+    psyco_stack_seen(po);
     return po;
 }
 

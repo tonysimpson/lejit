@@ -6520,6 +6520,27 @@ resume_if_tracing(PsycoObject *po, int next_instr, int *unwound)
     return resume_in_ceval(po, next_instr, unwound);
 }
 
+/* A yield from a generator's body on its tiny stack (generators.h): the
+   value on top returned to the resumer, the resumer owning it, and, when
+   a resume calls the code after it, what was sent in its place; -1 with
+   the exception thrown in raised */
+static int
+yield_body(PsycoObject *po)
+{
+    vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
+    vinfo_t *sent;
+    int r = psyco_gen_yield(po, TOP(), &sent);
+    if (r < 0)
+        return -1;
+    POP_DECREF();
+    if (r == 2) {
+        PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)), NULL);
+        return -1;
+    }
+    PUSH(sent);
+    return 0;
+}
+
 DEFINEFN
 long
 psyco_generator_mode(PsycoObject *po)
@@ -10098,7 +10119,8 @@ compile_functions_and_returns(PsycoObject *po, int opcode, int oparg,
             }
             if ((co->co_flags & CO_GENERATOR) &&
                 psyco_generator_mode(po) != GENEXPR_RESUMABLE &&
-                psyco_generator_mode(po) != GENEXPR_INLINED) {
+                psyco_generator_mode(po) != GENEXPR_INLINED &&
+                psyco_generator_mode(po) != GENEXPR_BODY) {
                 /* a fused generator: return the consumer's result; the
                  * generator's own return value is dropped, as the
                  * consumers drop StopIteration's value */
@@ -10174,6 +10196,11 @@ compile_functions_and_returns(PsycoObject *po, int opcode, int oparg,
                 break;
             }
             v = TOP();
+            if (mode == GENEXPR_BODY) {
+                if (yield_body(po) < 0)
+                    break;
+                goto fine;
+            }
             if (mode == GENEXPR_RESUMABLE) {
                 int r = yield_on_segment(po, next_instr - LE_UNIT);
                 if (r > 0)
