@@ -369,6 +369,29 @@ warnings_attr(const char *name)
 
 /* "coroutine ... was never awaited", as _PyErr_WarnUnawaitedCoroutine
    gives it (CPython hides that function from 3.13) */
+#if LE_HAS_UNAWAITED_WARNING_SOURCE
+/* _PyErr_WarnFormat, which CPython doesn't export: a RuntimeWarning
+   'msg' from the running frame, with 'source' */
+static int
+warn_with_source(PyObject *source, PyObject *msg)
+{
+    PyObject *mod, *res = NULL;
+    if (msg == NULL)
+        return -1;
+    mod = PyImport_ImportModule("_warnings");
+    if (mod != NULL) {
+        res = PyObject_CallMethod(mod, "warn", "OOiO", msg,
+                                  PyExc_RuntimeWarning, 1, source);
+        Py_DECREF(mod);
+    }
+    Py_DECREF(msg);
+    if (res == NULL)
+        return -1;
+    Py_DECREF(res);
+    return 0;
+}
+#endif
+
 static void
 warn_unawaited(PyObject *coro)
 {
@@ -383,9 +406,17 @@ warn_unawaited(PyObject *coro)
     }
     if (PyErr_Occurred())
         unraisable(coro, "finalizing coroutine");
-    if (!warned && PyErr_WarnFormat(PyExc_RuntimeWarning, 1,
-                                    "coroutine '%S' was never awaited",
-                                    ((PyCoroObject *)coro)->cr_qualname) < 0)
+    if (warned)
+        return;
+#if LE_HAS_UNAWAITED_WARNING_SOURCE
+    if (warn_with_source(coro, PyUnicode_FromFormat(
+                                   "coroutine '%S' was never awaited",
+                                   ((PyCoroObject *)coro)->cr_qualname)) < 0)
+#else
+    if (PyErr_WarnFormat(PyExc_RuntimeWarning, 1,
+                         "coroutine '%.50S' was never awaited",
+                         ((PyCoroObject *)coro)->cr_qualname) < 0)
+#endif
         unraisable(coro, "finalizing coroutine");
 }
 

@@ -8,8 +8,9 @@
    CPython calls gen_send and _gen_throw. No value is wrapped: after a step
    that yields, the yield's record says whether the body yielded the
    value itself or an await in it paused (le_agen_running). CPython's
-   ag_running_async is never stored here: publish writes it from the same
-   test after each step. */
+   ag_running_async is stored here only where CPython leaves it set with
+   nothing running (ATHROW_BAD_ARGS_LEAVE_RUNNING); else publish writes it
+   from the same test after each step. */
 #include "../generators.h"
 #include "pycinternal.h"
 #include "pyruntime.h"
@@ -78,11 +79,16 @@ gen_finished(PyObject *gen)
     return w == NULL || LE_GEN_IS_FINISHED(w->call);
 }
 
-/* ag_running_async's test, without the field */
+/* ag_running_async's test: the field is read only for where an athrow()
+   left it set, until publish writes it after the next step */
 static bool
 gen_running(PyObject *gen)
 {
     le_gen_words_t *w = words_of(gen);
+#if LE_HAS_ATHROW_BAD_ARGS_LEAVE_RUNNING
+    if (((PyAsyncGenObject *)gen)->ag_running_async)
+        return true;
+#endif
     return w != NULL && le_agen_running(w);
 }
 
@@ -241,6 +247,27 @@ aw_dealloc(PyObject *self)
 }
 
 #if LE_HAS_AGEN_AWAITABLE_UNAWAITED
+/* _PyErr_WarnFormat, which CPython doesn't export: a RuntimeWarning
+   'msg' from the running frame, with 'source' */
+static int
+warn_with_source(PyObject *source, PyObject *msg)
+{
+    PyObject *mod, *res = NULL;
+    if (msg == NULL)
+        return -1;
+    mod = PyImport_ImportModule("_warnings");
+    if (mod != NULL) {
+        res = PyObject_CallMethod(mod, "warn", "OOiO", msg,
+                                  PyExc_RuntimeWarning, 1, source);
+        Py_DECREF(mod);
+    }
+    Py_DECREF(msg);
+    if (res == NULL)
+        return -1;
+    Py_DECREF(res);
+    return 0;
+}
+
 /* _PyErr_WarnUnawaitedAgenMethod, which CPython doesn't export */
 static void
 aw_finalize(PyObject *self)
@@ -253,9 +280,10 @@ aw_finalize(PyObject *self)
     PyErr_Fetch(&t, &v, &tb);
     name = PyUnicode_FromString(method[o->mode]);
     if (name == NULL ||
-        PyErr_WarnFormat(PyExc_RuntimeWarning, 1,
-                         "coroutine method %R of %R was never awaited", name,
-                         ((PyAsyncGenObject *)o->gen)->ag_qualname) < 0) {
+        warn_with_source(
+            o->gen, PyUnicode_FromFormat(
+                        "coroutine method %R of %R was never awaited", name,
+                        ((PyAsyncGenObject *)o->gen)->ag_qualname)) < 0) {
 #if LE_HAS_GEN_CLOSE_ERROR_MESSAGE
         PyErr_FormatUnraisable(
             "Exception ignored while finalizing async generator %R", o->gen);
@@ -316,6 +344,14 @@ athrow_send(le_agen_await_t *o, PyObject *arg)
         return NULL;
     }
     if (o->state == AW_INIT) {
+#if LE_HAS_AGEN_AWAITABLE_CLAIMS_RUNNING
+        if (arg != Py_None) {
+            PyErr_SetString(PyExc_RuntimeError,
+                            "can't send non-None value to a just-started "
+                            "coroutine");
+            return NULL;
+        }
+#endif
 #if LE_HAS_ASYNC_GEN_RUNNING_ASYNC
         if (gen_running(gen)) {
             o->state = AW_CLOSED;
@@ -333,12 +369,14 @@ athrow_send(le_agen_await_t *o, PyObject *arg)
             return NULL;
         }
 #endif
+#if !LE_HAS_AGEN_AWAITABLE_CLAIMS_RUNNING
         if (arg != Py_None) {
             PyErr_SetString(PyExc_RuntimeError,
                             "can't send non-None value to a just-started "
                             "coroutine");
             return NULL;
         }
+#endif
         o->state = AW_ITER;
         if (o->mode == AW_ACLOSE) {
             ((PyAsyncGenObject *)gen)->ag_closed = 1;
@@ -352,6 +390,9 @@ athrow_send(le_agen_await_t *o, PyObject *arg)
         }
         else {
             PyObject *typ = o->typ, *val = o->val, *tb = o->tb;
+#if LE_HAS_ATHROW_BAD_ARGS_LEAVE_RUNNING
+            ((PyAsyncGenObject *)gen)->ag_running_async = 1;
+#endif
 #if !LE_HAS_ATHROW_ARGS_AT_CREATION
             if (!PyArg_UnpackTuple(o->args, "athrow", 1, 3, &typ, &val, &tb))
                 return NULL;
@@ -364,8 +405,12 @@ athrow_send(le_agen_await_t *o, PyObject *arg)
         return out;
     }
     r = gen_send(gen, arg, &out);
-    if (o->mode == AW_ATHROW)
-        return unwrap(gen, r, out);
+    if (o->mode == AW_ATHROW) {
+        out = unwrap(gen, r, out);
+        if (LE_HAS_AGEN_AWAITABLE_CLAIMS_RUNNING && out == NULL)
+            o->state = AW_CLOSED;
+        return out;
+    }
     if (r == LE_SEND_NEXT) {
         if (!value_yielded(gen))
             return out;
