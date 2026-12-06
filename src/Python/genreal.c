@@ -45,7 +45,6 @@
 
 PyAPI_FUNC(int) _PyGen_SetStopIterationValue(PyObject *);
 
-
 /*** The words after the frame ***/
 
 /* the words, then the object itself, tagged: where a block's words are
@@ -60,10 +59,10 @@ typedef struct {
 static inline int
 kind_of_type(PyTypeObject *tp)
 {
-    return tp == &PyGen_Type          ? LE_GEN_GENERATOR
-           : tp == &PyCoro_Type       ? LE_GEN_COROUTINE
-           : tp == &PyAsyncGen_Type   ? LE_GEN_ASYNC
-                                      : -1;
+    return tp == &PyGen_Type        ? LE_GEN_GENERATOR
+           : tp == &PyCoro_Type     ? LE_GEN_COROUTINE
+           : tp == &PyAsyncGen_Type ? LE_GEN_ASYNC
+                                    : -1;
 }
 
 /* the number of words a call of 'co' binds: its parameters */
@@ -190,9 +189,9 @@ le_gen_real_of_words(le_gen_words_t *w)
 enum { VIA_SLOT, VIA_HOOK };
 
 #if LE_HAS_ASYNC_GEN_RUNNING_ASYNC
-#define ASYNC_RUNNING(g, on)                                \
-    do {                                                    \
-        if (Py_TYPE(g) == &PyAsyncGen_Type)                 \
+#define ASYNC_RUNNING(g, on)                                    \
+    do {                                                        \
+        if (Py_TYPE(g) == &PyAsyncGen_Type)                     \
             ((PyAsyncGenObject *)(g))->ag_running_async = (on); \
     } while (0)
 #else
@@ -258,8 +257,9 @@ publish(PyObject *g, le_gen_words_t *w, int via)
                     le_gen_frame_set_depth(f, 1);
                 }
 #ifdef FRAME_STATE_SUSPENDED
-                gen->gi_frame_state =
-                    inner != NULL ? FRAME_SUSPENDED_YIELD_FROM : FRAME_SUSPENDED;
+                gen->gi_frame_state = inner != NULL
+                                          ? FRAME_SUSPENDED_YIELD_FROM
+                                          : FRAME_SUSPENDED;
 #else
                 gen->gi_frame_state = FRAME_SUSPENDED;
 #endif
@@ -456,9 +456,9 @@ static PyGenObject *
 real_new(PyFunctionObject *func)
 {
     PyCodeObject *co = (PyCodeObject *)func->func_code;
-    PyGenObject *gen = PyObject_GC_NewVar(
-        PyGenObject, le_gen_type(co),
-        co->co_nlocalsplus + co->co_stacksize + TAIL_WORDS);
+    PyGenObject *gen =
+        PyObject_GC_NewVar(PyGenObject, le_gen_type(co),
+                           co->co_nlocalsplus + co->co_stacksize + TAIL_WORDS);
     if (gen == NULL)
         return NULL;
     le_gen_init_names(gen, func);
@@ -859,7 +859,8 @@ static PyObject *
 throw_of(PyObject *g, PyObject *const *args, Py_ssize_t nargs)
 {
     PyObject *out;
-    le_send_t r = le_gen_throw_args(g, le_gen_real_words(g), args, nargs, &out);
+    le_send_t r =
+        le_gen_throw_args(g, le_gen_real_words(g), args, nargs, &out);
     return method_result(r, r == LE_SEND_ERROR ? NULL : out);
 }
 
@@ -867,9 +868,9 @@ static PyObject *
 gen_throw_fast(PyObject *g, PyObject *const *args, Py_ssize_t nargs)
 {
     if (!le_gen_is_ours(g))
-        return ((_PyCFunctionFast)(void (*)(void))cpython[kind_of_type(
-                    Py_TYPE(g))]
-                    .throw_)(g, args, nargs);
+        return (
+            (_PyCFunctionFast)(void (*)(void))cpython[kind_of_type(Py_TYPE(g))]
+                .throw_)(g, args, nargs);
     return throw_of(g, args, nargs);
 }
 
@@ -934,8 +935,7 @@ static int traverse_err;
 static void
 traverse_give(PyObject *o)
 {
-    if (traverse_err == 0 && o != NULL &&
-        !((uintptr_t)o & LE_COMPACT_TAG))
+    if (traverse_err == 0 && o != NULL && !((uintptr_t)o & LE_COMPACT_TAG))
         traverse_err = traverse_visit(o, traverse_arg);
 }
 
@@ -964,7 +964,8 @@ gen_traverse(PyObject *g, visitproc visit, void *arg)
             /* an unstarted one's parameters; ceval's frame's own words */
             n = state == LE_GEN_CREATED ? LE_FRAME_CODE(f)->co_nlocalsplus
                 : state == LE_GEN_HANDED_OFF
-                    ? LE_FRAME_CODE(f)->co_nlocalsplus + le_frame_stack_depth(f)
+                    ? LE_FRAME_CODE(f)->co_nlocalsplus +
+                          le_frame_stack_depth(f)
                     : 0;
             for (k = 0; k < n; k++) Py_VISIT(LE_FRAME_WORD(f, k));
         }
@@ -1115,7 +1116,8 @@ agen_athrow_fast(PyObject *g, PyObject *const *args, Py_ssize_t nargs)
 {
     PyObject *tuple, *r;
     if (!le_gen_is_ours(g))
-        return ((_PyCFunctionFast)(void (*)(void))cpython[LE_GEN_ASYNC].athrow)(
+        return (
+            (_PyCFunctionFast)(void (*)(void))cpython[LE_GEN_ASYNC].athrow)(
             g, args, nargs);
     tuple = PyTuple_New(nargs);
     if (tuple == NULL)
@@ -1169,7 +1171,8 @@ wrapper_throw_tuple(PyObject *cw, PyObject *args)
 {
     if (!le_gen_is_ours(CW(cw)))
         return cpython[WRAPPER].throw_(cw, args);
-    return throw_of(CW(cw), &PyTuple_GET_ITEM(args, 0), PyTuple_GET_SIZE(args));
+    return throw_of(CW(cw), &PyTuple_GET_ITEM(args, 0),
+                    PyTuple_GET_SIZE(args));
 }
 
 static PyObject *
@@ -1302,8 +1305,8 @@ le_gen_types_init(void)
                 NULL ||
             (cpython[k].throw_ = method_swap(
                  tp, "throw", (PyCFunction)(void (*)(void))gen_throw_fast,
-                 gen_throw_tuple, &method_defs[k][1], &cpython[k].throw_flags)) ==
-                NULL ||
+                 gen_throw_tuple, &method_defs[k][1],
+                 &cpython[k].throw_flags)) == NULL ||
             (cpython[k].close = method_swap(tp, "close", NULL, gen_close,
                                             &method_defs[k][2], NULL)) == NULL)
             return -1;
@@ -1331,16 +1334,16 @@ le_gen_types_init(void)
         return -1;
     SLOT_SWAP(WRAPPER, iternext, tp->tp_iternext, wrapper_iternext);
     if (wrapper_swap(tp, "__next__", (void *)wrapper_iternext) < 0 ||
-        (cpython[WRAPPER].send = method_swap(tp, "send", NULL, wrapper_send,
-                                             &method_defs[WRAPPER][0], NULL)) ==
-            NULL ||
+        (cpython[WRAPPER].send =
+             method_swap(tp, "send", NULL, wrapper_send,
+                         &method_defs[WRAPPER][0], NULL)) == NULL ||
         (cpython[WRAPPER].throw_ = method_swap(
              tp, "throw", (PyCFunction)(void (*)(void))wrapper_throw_fast,
              wrapper_throw_tuple, &method_defs[WRAPPER][1],
              &cpython[WRAPPER].throw_flags)) == NULL ||
-        (cpython[WRAPPER].close = method_swap(tp, "close", NULL, wrapper_close,
-                                              &method_defs[WRAPPER][2],
-                                              NULL)) == NULL)
+        (cpython[WRAPPER].close =
+             method_swap(tp, "close", NULL, wrapper_close,
+                         &method_defs[WRAPPER][2], NULL)) == NULL)
         return -1;
     return le_agen_types_init();
 }
