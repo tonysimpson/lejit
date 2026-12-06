@@ -20,8 +20,9 @@
  * is in. A frame on its way out of a return makes its calls with no record,
  * so they don't see it. Code naming locals, vars, dir, eval or exec
  * is not compiled; reached by another name, they run with the frame
- * emulated and current (cimpl_with_frame). Every read of a frame's
- * locals (f_locals, those builtins, gc.get_referents) writes them in
+ * emulated and current (cimpl_with_frame). Every read of a running
+ * frame's locals (f_locals, those builtins, gc.get_referents) reads them
+ * through a shadow (shadow_begin); an emulated frame's are written in
  * first, as they are then (view_sync). A traceback's frame gets
  * the locals when the exception leaves the frame (psyco_frame_write_locals);
  * the frame that catches it takes the entry's frame as its own
@@ -801,10 +802,7 @@ DEFINEFN void
 psyco_frame_start_register(FrameRuntime *fr)
 {
     fr->popped = 0;
-    fr->entry_locals = NULL;
-    fr->n_entry_locals = 0;
     fr->resumed = 0;
-    fr->exposed = 0;
     fr->ts = PyThreadState_GET();
     nruns++;
     if (!runs_started) {
@@ -873,81 +871,24 @@ run_of_frame(le_frame_t *f, run_entry_t *e)
     return false;
 }
 
-/* the end of what walkers gave the run 'fr' that ends */
-static __attribute__((noinline)) void
-run_given_end(FrameRuntime *fr)
-{
-    int i;
-#ifdef PyFrameLocalsProxy_Check
-    if (fr->exposed)
-        psyco_frames_exposed--;
-#endif
-    if (fr->entry_locals == NULL)
-        return;
-    psyco_frames_written--;
-    for (i = 0; i < fr->n_entry_locals; i++) Py_XDECREF(fr->entry_locals[i]);
-    PyMem_Free(fr->entry_locals);
-}
-
 DEFINEFN void
 psyco_frame_start_unregister(FrameRuntime *fr)
 {
+    (void)fr;
     nruns--;
-    /* what walkers gave the run, seldom: tested at once */
-    if (((uintptr_t)fr->entry_locals | (unsigned)fr->exposed) != 0)
-        run_given_end(fr);
 }
 
-static PyObject ***
-gen_keep_of(le_frame_t *f, int **n);
-
-/* where what the compiled code running the real frame 'f' borrows from it
-   is kept alive (psyco_frame_write_locals): its FrameRuntime's, or the
-   level's of a generator's body called directly on it; NULL if it
-   has neither */
-static PyObject ***
-run_keep_of(le_frame_t *f, int **n)
-{
-    run_entry_t e;
-    if (run_of_frame(f, &e)) {
-        *n = &e.fr->n_entry_locals;
-        return &e.fr->entry_locals;
-    }
-    if (le_frame_is_gen(f))
-        return gen_keep_of(f, n);
-    return NULL;
-}
-
-DEFINEVAR int psyco_frames_written = 0;
-
-/* The real frame's f_localsplus holds what compiled code was started
-   with, which it borrows (arguments, cells) until it returns: the first
-   write keeps those alive in its FrameRuntime, released with it. */
+/* f_localsplus[start...] = values: the locals of a frame object whose
+   words no compiled code reads (an emulated frame's, a traceback entry's,
+   one made for a generator compiled into its loop) */
 DEFINEFN
 void
 psyco_frame_write_locals(PyFrameObject *f, int start, PyObject **values,
                          int count)
 {
-    PyCodeObject *co = le_pyframe_code(f);
     le_frame_t *frame = le_frame_of(f);
-    int n = le_code_nlocalsplus(co);
-    int i, *nkeep = NULL;
-    /* an emulated frame isn't executing, and the first write is from 0 */
-    PyObject ***kept = start == 0 && le_frame_is_executing(f)
-                           ? run_keep_of(le_frame_of(f), &nkeep)
-                           : NULL;
-    if (kept != NULL && *kept == NULL) {
-        PyObject **keep = PyMem_Malloc(n * sizeof(PyObject *) + 1);
-        if (keep == NULL)
-            return; /* the locals stay as they were */
-        for (i = 0; i < n; i++) {
-            keep[i] = LE_FRAME_WORD(frame, i);
-            Py_XINCREF(keep[i]);
-        }
-        *kept = keep;
-        *nkeep = n;
-        psyco_frames_written++;
-    }
+    int n = le_code_nlocalsplus(le_pyframe_code(f));
+    int i;
     for (i = 0; i < count && start + i < n; i++) {
         if (values[i] == LE_LOCAL_UNKNOWN)
             continue;
@@ -955,33 +896,6 @@ psyco_frame_write_locals(PyFrameObject *f, int start, PyObject **values,
         Py_XINCREF(values[i]);
         le_frame_word_set(frame, start + i, values[i]);
     }
-}
-
-/* What Python wrote in the locals the run holds while the body ran
-   (psyco_frame_write_locals) is released as the run ends
-   (psyco_frame_start_unregister), not here, where it could run code: the
-   slots take the compiled code's values after this. */
-DEFINEFN void
-psyco_gen_take_written(le_frame_t *f, const le_gen_taken_t *t)
-{
-    int *nkeep = NULL;
-    PyObject ***kept = run_keep_of(f, &nkeep);
-    int i;
-    PyObject **keep;
-    if (kept == NULL || *kept == NULL)
-        return;
-    keep = PyMem_Realloc(*kept, (*nkeep + t->ntaken) * sizeof(PyObject *));
-    for (i = 0; i < t->ntaken; i++) {
-        PyObject *o = le_frame_word_take(f, t->taken[i]);
-        if (o == NULL)
-            continue;
-        if (keep != NULL)
-            keep[(*nkeep)++] = o;
-        else
-            Py_DECREF(o); /* out of memory */
-    }
-    if (keep != NULL)
-        *kept = keep;
 }
 
 DEFINEFN int
@@ -1636,9 +1550,6 @@ typedef struct {
     PyFrameObject *frame; /* the record's reference; NULL: none asked for */
     le_frame_rec_t *rec;
     int level;
-    /* a generator's body's frame whose locals the frame-locals proxy wrote
-       (expose); a running generator's body keeps them in its frame */
-    int exposed;
     /* what Python wrote in the level's locals, NOT_WRITTEN where nothing
        was (level_write), n_locals_plus of its code; owned. NULL if none. */
     PyObject **written;
@@ -1646,12 +1557,8 @@ typedef struct {
        could see it (psyco_coros_realise): the record's reference */
     PyObject *coro;
     /* the call runs a generator's body on its frame (on_gen_frame), whose
-       frame object this is; what Python wrote in the locals the body
-       holds is kept until the call ends, as a FrameRuntime's
-       entry_locals are (psyco_frame_write_locals, psyco_gen_take_written) */
+       frame object this is */
     int gen;
-    PyObject **keep;
-    int nkeep;
     /* the real frame LeCode_Run runs, whose run's own frame the machine
        frame is (psyco_frame_stands): it is ceval's to end, and only gets
        the locals the run ends with */
@@ -1811,13 +1718,8 @@ level_take(frame_level_t *lv)
         le_pyframe_code(f)->co_stacksize >= NOTE_WORDS &&
         le_pyframe_stack(f)[NOTE_KIND] == FRAME_OBJ_NOTE)
         le_pyframe_stack(f)[NOTE_KIND] = le_pyframe_stack(f)[NOTE_KEY] = NULL;
-#ifdef PyFrameLocalsProxy_Check
-    if (lv->exposed)
-        psyco_frames_exposed--;
-#endif
     written_free(level_written_take(lv), n_locals_plus(le_pyframe_code(f)));
     lv->frame = NULL;
-    lv->exposed = 0;
     lv->gen = 0;
     lv->real = 0;
     lv->resumed = 0;
@@ -1826,25 +1728,15 @@ level_take(frame_level_t *lv)
 }
 
 /* the level's frame object, which ceval goes on with: borrowed, still
-   held by the record until the machine frame ends; *keep_locals set if
-   what was written in its locals is to stay (expose) */
+   held by the record until the machine frame ends */
 static PyFrameObject *
-level_resume(frame_level_t *lv, int *keep_locals)
+level_resume(frame_level_t *lv)
 {
     PyFrameObject *f = lv->frame;
     lv->resumed = 1;
     if (!lv->gen && le_pyframe_code(f)->co_stacksize >= NOTE_WORDS &&
         le_pyframe_stack(f)[NOTE_KIND] == FRAME_OBJ_NOTE)
         le_pyframe_stack(f)[NOTE_KIND] = le_pyframe_stack(f)[NOTE_KEY] = NULL;
-#ifdef PyFrameLocalsProxy_Check
-    if (lv->exposed) {
-        lv->exposed = 0;
-        psyco_frames_exposed--;
-        *keep_locals = 1;
-    }
-#else
-    (void)keep_locals;
-#endif
     return f;
 }
 
@@ -1945,8 +1837,9 @@ kept_lasti(frame_level_t *lv)
    writers (FastToLocals, LocalsToFast, the frame-locals proxy, GetVar)
    run on a shadow of the frame's words, made from them for the one call
    (shadow_begin) and compared after it (shadow_end): the frame object's
-   own words are never written. A generator's body keeps its locals in
-   its frame, which is read as before (view_sync). */
+   own words are never written. A generator's body is read and written
+   the same way: its frame's words are the body's only while it is
+   paused, when CPython's own readers and writers read them. */
 
 #define NOT_WRITTEN LE_LOCAL_UNKNOWN
 
@@ -1989,8 +1882,7 @@ static bool
 hand_off_frame(char *base)
 {
     le_walk_t w;
-    if (!walk_at(&w, base, 0) ||
-        record_gen_frame(w.rec, w.level, w.base) != NULL)
+    if (!walk_at(&w, base, 0))
         return false;
     handoff_add(&w);
     return *(code_t **)w.slot == le_handoff_stub;
@@ -2096,11 +1988,16 @@ level_values(frame_level_t *lv, PyObject **values, bool reading)
     return true;
 }
 
+static void
+frame_stands(PyFrameObject *f, bool gens);
+
 /* the running compiled level the frame object 'f' stands for, whose
    locals are read and written through the record (level_values,
-   level_write): one asked for while compiled code runs it, or the real
-   frame compiled code runs; NULL for any other, a generator's body's
-   included */
+   level_write): one asked for while compiled code runs it (a generator's
+   body's frame included), or the real frame compiled code runs; NULL for
+   any other, a generator compiled into its consumer's loop or a
+   coroutine's body started by its await, whose frame object is made for
+   a generator only compiled code can go on with */
 static frame_level_t *
 running_level(PyFrameObject *f)
 {
@@ -2108,14 +2005,14 @@ running_level(PyFrameObject *f)
     run_entry_t e;
     char *base;
     if (lv == NULL && runs_compiled(f)) {
-        psyco_frame_stands(f);
+        frame_stands(f, true);
         if (run_of_frame(le_frame_of(f), &e) &&
             (base = entry_own_base(&e)) != NULL)
             lv = level_holding(base, f);
-        if (lv != NULL && (!lv->real || lv->resumed))
+        if (lv != NULL && ((!lv->real && !lv->gen) || lv->resumed))
             lv = NULL;
     }
-    return lv != NULL && !lv->gen && lv->coro == NULL ? lv : NULL;
+    return lv != NULL && lv->coro == NULL ? lv : NULL;
 }
 
 /* A shadow of a running compiled frame's words, which CPython's own code
@@ -2162,6 +2059,35 @@ is_shadowed(PyFrameObject *f)
     return false;
 }
 
+static PyObject *
+frame_get_back(PyFrameObject *frame, void *closure);
+
+#ifndef PyFrameLocalsProxy_Check
+/* A frame inlined in a generator compiled into its consumer's loop is
+   read and written as a level of the generator's own frame: the
+   generator is made real first, as reading the frame's f_back makes it,
+   since only then can its frame be handed to ceval. With the frame-locals
+   proxy, a write is taken at the frame's next resume test instead. */
+static void
+gen_caller_realise(PyFrameObject *f)
+{
+    frame_level_t *lv = live_level(f);
+    le_call_record_t *r;
+    int caller;
+    PyObject *back;
+    if (lv == NULL || lv->gen || lv->real || lv->level == 0 ||
+        f->f_back != NULL || base_call(lv->rec->base, &r) == NULL || r == NULL)
+        return;
+    caller = r->count - lv->level;
+    if (caller < 0 || caller >= r->count || r->frame[caller].f_code == NULL ||
+        !keeps_own_locals(r->frame[caller].f_code))
+        return;
+    back = frame_get_back(f, NULL);
+    Py_XDECREF(back);
+    PyErr_Clear();
+}
+#endif
+
 /* the frame object to give a reader of 'f''s locals: a shadow if 'f'
    stands for a running compiled level (sh->f set), else 'f' itself. Any
    exception set stays. */
@@ -2175,6 +2101,9 @@ shadow_begin(PyFrameObject *f, shadow_t *sh)
     sh->f = NULL;
     if (f == NULL || nshadowed == SHADOWS_MAX || is_shadowed(f))
         return f;
+#ifndef PyFrameLocalsProxy_Check
+    gen_caller_realise(f);
+#endif
     if ((sh->lv = running_level(f)) == NULL)
         return f;
     co = le_pyframe_code(f);
@@ -2325,10 +2254,10 @@ le_frames_running(int (*found)(code_t *at, void *arg), void *arg)
    compiled code nearer here (or here), down from the slot. */
 #define RET_SEARCH_MAX 8192
 /* The frame object of that call: the generator's own, held by the
-   callee's record as an asked-for frame is until the call returns, so that
-   what Python writes in its locals is kept meanwhile
-   (psyco_frame_write_locals); its place is set from the call's if 'lasti'
-   gives it. A new reference, or NULL. */
+   callee's record as an asked-for frame is until the call returns, its
+   level the one its locals are read and written through (running_level);
+   its place is set from the call's if 'lasti' gives it. A new reference,
+   or NULL. */
 static PyFrameObject *
 gen_kept_frame_at(char *base, le_frame_t *gf, int lasti)
 {
@@ -2374,18 +2303,6 @@ visited_gen_frame(const visited_frame_t *v)
     return record_gen_frame(v->rec, v->level, v->base);
 }
 
-/* where Python's writes into the locals a generator's body holds are kept
-   while the body runs on its frame 'f' as a direct call, or NULL */
-static PyObject ***
-gen_keep_of(le_frame_t *f, int **n)
-{
-    PyFrameObject *fo = le_frame_object_made(f);
-    frame_level_t *lv = fo == NULL ? NULL : level_of(fo);
-    if (lv == NULL || !lv->gen)
-        return NULL;
-    *n = &lv->nkeep;
-    return &lv->keep;
-}
 static PyFrameObject *
 emulate_frame(const visited_frame_t *v);
 
@@ -2419,14 +2336,6 @@ level_drop(frame_level_t *lv)
     PyFrameObject *f;
     if (!lv->gen && !lv->real)
         le_pyframe_set_executing(lv->frame, 0);
-    if (lv->keep != NULL) {
-        int i;
-        psyco_frames_written--;
-        for (i = 0; i < lv->nkeep; i++) Py_XDECREF(lv->keep[i]);
-        PyMem_Free(lv->keep);
-        lv->keep = NULL;
-        lv->nkeep = 0;
-    }
     f = level_take(lv);
     PyErr_Fetch(&t, &v, &tb);
     Py_DECREF(f);
@@ -3077,12 +2986,10 @@ level_end(frame_level_t *lv, long place)
 {
     int outlives;
     PyFrameObject *f = lv->frame;
-    PyObject *coro = lv->coro, **keep = lv->keep;
-    int nkeep = lv->nkeep, i, real = lv->real, gen = lv->gen;
+    PyObject *coro = lv->coro;
+    int real = lv->real, gen = lv->gen;
     int resumed = lv->resumed, suspended = lv->suspended;
     lv->coro = NULL;
-    lv->keep = NULL;
-    lv->nkeep = 0;
     if (real) {
         if (Py_REFCNT(f) > 2 && !resumed)
             level_final_locals(lv);
@@ -3094,7 +3001,7 @@ level_end(frame_level_t *lv, long place)
         if (Py_REFCNT(f) > 1) {
             if (!resumed)
                 level_final_locals(lv);
-            if (f->f_back == NULL && lv->level == 0 &&
+            if (f->f_back == NULL &&
                 !(LE_HAS_FINISHED_GENERATOR_UNLINKED &&
                   (le_pyframe_code(f)->co_flags &
                    (CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR)))) {
@@ -3112,11 +3019,6 @@ level_end(frame_level_t *lv, long place)
     f = level_take(lv);
     if (!real && !gen && !suspended)
         le_pyframe_set_executing(f, 0);
-    if (keep != NULL) {
-        psyco_frames_written--;
-        for (i = 0; i < nkeep; i++) Py_XDECREF(keep[i]);
-        PyMem_Free(keep);
-    }
     if (coro != NULL)
         coro_finish(coro);
     outlives = Py_REFCNT(f) > 1 || real || gen || suspended;
@@ -3686,6 +3588,11 @@ visit_link_frame(const visited_frame_t *v, void *data)
         l->depth--;
         return NULL;
     }
+    /* a generator's frame object is made when its callee's f_back is read
+       (frame_get_back), as CPython makes it */
+    if (l->top != NULL && l->undo == NULL && v->code != NULL &&
+        keeps_own_locals((PyCodeObject *)v->code) && kept_live(l->prev))
+        return Py_None;
     f = emulate_frame(v);
     if (l->undo != NULL && v->code != NULL && v->frame != NULL &&
         v->lasti >= 0 &&
@@ -3717,7 +3624,8 @@ visit_link_frame(const visited_frame_t *v, void *data)
         Py_XDECREF(l->prev->f_back); /* the tuple holds it */
         l->prev->f_back = f;         /* takes the reference */
     }
-    if (l->undo == NULL && (visited_gen_frame(v) != NULL || kept_callee(f)))
+    if (l->undo == NULL &&
+        (keeps_own_locals(le_pyframe_code(f)) || kept_callee(f)))
         return Py_None;
     l->prev = f;
     l->prev_real = v->frame != NULL;
@@ -3768,17 +3676,23 @@ runs_compiled(PyFrameObject *f)
 
 /* the real frame object 'f', if compiled code runs its code, is that
    run's own frame's frame object, held by its record, so that it gets the
-   locals and the place the run ends with (le_frame_take_ownership). Not
-   once the run's own frame is returning: the frees of its locals have no
-   record, and nothing would take it. */
-DEFINEFN void
-psyco_frame_stands(PyFrameObject *f)
+   locals and the place the run ends with (le_frame_take_ownership); with
+   'gens', a generator's frame too, which keeps its own and is only held,
+   for its locals to be read and written through the record. Not once the
+   run's own frame is returning: the frees of its locals have no record,
+   and nothing would take it. */
+DEFINEVAR PyFrameObject *psyco_gen_yielding = NULL;
+
+static void
+frame_stands(PyFrameObject *f, bool gens)
 {
     run_entry_t e;
     le_frame_rec_t **word, *r;
     le_call_record_t *in;
     char *base;
-    if (f == NULL || keeps_own_locals(le_pyframe_code(f)) ||
+    if (f == NULL ||
+        (keeps_own_locals(le_pyframe_code(f)) &&
+         (!gens || f == psyco_gen_yielding)) ||
         !le_frame_is_executing(f) || !run_of_frame(le_frame_of(f), &e) ||
         e.fr->resumed || (base = entry_own_base(&e)) == NULL ||
         base_call(base, &in) == NULL || in == NULL)
@@ -3789,9 +3703,19 @@ psyco_frame_stands(PyFrameObject *f)
         return;
     if ((r = rec_make(word, base)) == NULL)
         return;
-    r->level[0].real = 1;
+    /* a generator's frame is its own: the record only holds it */
+    if (keeps_own_locals(le_pyframe_code(f)))
+        r->level[0].gen = 1;
+    else
+        r->level[0].real = 1;
     Py_INCREF(f);
     level_set(&r->level[0], f);
+}
+
+DEFINEFN void
+psyco_frame_stands(PyFrameObject *f)
+{
+    frame_stands(f, false);
 }
 
 /* frame.f_back, replaced in PyFrame_Type's dict. A running real frame
@@ -3916,22 +3840,6 @@ level_caller(frame_level_t *lv)
 
 #ifdef PyFrameLocalsProxy_Check
 DEFINEVAR int psyco_frames_exposed = 0;
-
-/* the exposed flag of the generator's body the frame object f is the
-   frame of, if compiled code runs it (expose): the run's, on the body's
-   own frame, or its level's, compiled into its loop */
-static int *
-exposed_flag(PyFrameObject *f)
-{
-    run_entry_t e;
-    frame_level_t *lv;
-    if (runs_compiled(f) && running_level(f) == NULL) {
-        run_of_frame(le_frame_of(f), &e);
-        return &e.fr->exposed;
-    }
-    lv = live_level(f);
-    return lv != NULL && lv->gen ? &lv->exposed : NULL;
-}
 #endif
 
 /* A frame object that stands for a compiled frame, brought up to date
@@ -3940,11 +3848,11 @@ exposed_flag(PyFrameObject *f)
    C API's readers). VIEW_PLACE: where the compiled frame is now (bytes),
    returned, or -1 where it doesn't say or the frame is traced; a kept
    frame's f_lasti is set there too, not the real frame's, which ceval
-   resumes from. VIEW_LOCALS: the locals of a generator's body's frame or an
-   emulated frame, read while the compiled frame is in a call whose record
-   says where they are (record_locals); else they stay as last written. An
-   exposed frame's are its frame object's already (expose). Those of
-   any other running compiled level are never copied in: its readers read
+   resumes from. VIEW_LOCALS: the locals of an emulated frame, or of a
+   generator compiled into its loop or a coroutine's body started by its
+   await, read while the compiled frame is in a call whose record says
+   where they are (record_locals); else they stay as last written. Any
+   other running compiled level's are never copied in: its readers read
    them through a shadow (shadow_begin). */
 #define VIEW_PLACE 1
 #define VIEW_LOCALS 2
@@ -3956,16 +3864,8 @@ view_sync(PyFrameObject *f, int what)
 {
     frame_level_t *lv;
     int lasti = -1;
-#ifdef PyFrameLocalsProxy_Check
-    int *exposed;
-#endif
     if (is_shadowed(f))
         return -1;
-#ifdef PyFrameLocalsProxy_Check
-    exposed = exposed_flag(f);
-    if (exposed != NULL && *exposed)
-        what &= ~VIEW_LOCALS;
-#endif
     if (f->f_trace != NULL)
         what &= ~VIEW_PLACE;
     if ((what & VIEW_PLACE) && (lv = live_level(f)) != NULL) {
@@ -3974,16 +3874,9 @@ view_sync(PyFrameObject *f, int what)
     }
     else if ((what & VIEW_PLACE) && runs_compiled(f))
         lasti = root_lasti(f);
-    if (!(what & VIEW_LOCALS) || running_level(f) != NULL)
+    if (!(what & VIEW_LOCALS) || running_level(f) != NULL || runs_compiled(f))
         return lasti;
-    if (runs_compiled(f)) {
-        run_entry_t e;
-        char *own;
-        run_of_frame(le_frame_of(f), &e);
-        if ((own = entry_own_base(&e)) != NULL)
-            locals_from_base(f, own, 0);
-    }
-    else if ((lv = live_level(f)) != NULL)
+    if ((lv = live_level(f)) != NULL)
         locals_from_base(f, lv->rec->base, lv->level);
     else
         fill_noted_locals(f);
@@ -3992,30 +3885,15 @@ view_sync(PyFrameObject *f, int what)
 
 #ifdef PyFrameLocalsProxy_Check
 /* PEP 667's frame-locals proxy reads and writes the frame object's locals
-   directly. For a generator's body run compiled, each use brings them up
-   to date first, and puts them back after unless it wrote (view_begin,
-   view_end). A write makes them the compiled frame's (exposed): they are
-   left to the proxy from then on, and the compiled frame goes on in ceval
-   with them at its next resume test, which follows the instruction
-   (pycompiler.c:resume_if_tracing). An emulated frame does not see what
-   is written. */
+   directly: an emulated frame's are brought up to date first, and put
+   back after unless the use wrote them (view_begin, view_end). It does
+   not see what is written. */
 static void
 expose(PyFrameObject *f, int write)
 {
-    int *exposed = exposed_flag(f);
-    if (exposed != NULL && *exposed)
-        return;
     view_sync(f, VIEW_LOCALS);
     if (write)
         view_keep(f);
-    if (write && exposed != NULL) {
-        *exposed = 1;
-        psyco_frames_exposed++;
-#if LE_HAS_MONITORING
-        le_quiet_version = (uint64_t)-1; /* compiled code's test fails */
-#endif
-        le_settings_changed();
-    }
 }
 
 /* the compiled frame for code 'co' that a resume would go on with
@@ -4028,12 +3906,11 @@ exposed_here(PyCodeObject *co)
     frame_level_t *lv;
     if (!innermost_visited(&v, &run) || v.code != (PyObject *)co)
         return 0;
-    if (v.frame != NULL && run != NULL && run->exposed)
-        return 1;
     lv = level_find(v.base, visited_kept(&v));
-    if (lv == NULL || lv->resumed || lv->real != (v.frame != NULL))
+    if (lv == NULL || lv->resumed ||
+        (!lv->gen && lv->real != (v.frame != NULL)))
         return 0;
-    return lv->exposed || lv->written != NULL;
+    return lv->written != NULL;
 }
 
 DEFINEFN int
@@ -6611,9 +6488,6 @@ struct resume_s {
        end */
     frame_level_t *inline_lv;
     int nvalues;
-    /* 'f' keeps its locals, not the compiled frame's: they were exposed
-       (expose) */
-    int keep_locals;
     /* the level whose frame ceval goes on with, what was written in whose
        locals it takes (level_write), or NULL */
     frame_level_t *written_lv;
@@ -6676,7 +6550,6 @@ resume_begin_at(const visited_frame_t *v, FrameRuntime *run, PyCodeObject *co,
         PyErr_NoMemory();
         return NULL;
     }
-    st->keep_locals = 0;
     st->written_lv = NULL;
     st->gen = 0;
     st->throwflag = 0;
@@ -6688,7 +6561,7 @@ resume_begin_at(const visited_frame_t *v, FrameRuntime *run, PyCodeObject *co,
         le_pyframe_code(lv->frame) == co) {
         /* the inlined frame, asked for while it ran */
         st->inline_lv = lv;
-        st->f = level_resume(lv, &st->keep_locals);
+        st->f = level_resume(lv);
         Py_INCREF(st->f);
         le_frame_set_builtins(le_frame_of(st->f), builtins);
     }
@@ -6705,7 +6578,7 @@ resume_begin_at(const visited_frame_t *v, FrameRuntime *run, PyCodeObject *co,
             PyMem_Free(st);
             return NULL;
         }
-        level_resume(level_find(v->base, 0), &st->keep_locals);
+        level_resume(level_find(v->base, 0));
         st->f = g;
         st->gen = 1;
     }
@@ -6727,31 +6600,23 @@ resume_begin_at(const visited_frame_t *v, FrameRuntime *run, PyCodeObject *co,
         /* a frameless run's own frame: ceval goes on with its frame
            object, made now if need be */
         lv = level_find(v->base, 0);
-        level_resume(
-            lv != NULL && lv->rec->root == v->run && !lv->real && !lv->resumed
-                ? lv
-                : NULL,
-            &st->keep_locals);
+        level_resume(lv != NULL && lv->rec->root == v->run && !lv->real &&
+                             !lv->resumed
+                         ? lv
+                         : NULL);
         st->root = v->run;
         le_frame_set_builtins(le_frame_of(st->f), builtins);
     }
     else if (own && v->frame != NULL &&
              (st->f = le_frame_object(v->frame)) != NULL) {
         Py_INCREF(st->f);
-        if ((lv = level_find(v->base, 0)) != NULL && lv->real)
+        if ((lv = level_find(v->base, 0)) != NULL && (lv->real || lv->gen))
             lv->resumed = 1;
-#ifdef PyFrameLocalsProxy_Check
-        if (run != NULL && run->exposed) {
-            run->exposed = 0;
-            psyco_frames_exposed--;
-            st->keep_locals = 1;
-        }
-#endif
     }
     else if (ours && kept == 0 && (lv = level_find(v->base, 0)) != NULL &&
              !lv->real && !lv->resumed && le_pyframe_code(lv->frame) == co) {
         /* the frame asked for while compiled code ran the call */
-        st->f = level_resume(lv, &st->keep_locals);
+        st->f = level_resume(lv);
         Py_INCREF(st->f);
         le_frame_set_builtins(le_frame_of(st->f), builtins);
     }
@@ -6778,7 +6643,7 @@ resume_begin_at(const visited_frame_t *v, FrameRuntime *run, PyCodeObject *co,
 #if !LE_HAS_EXCEPTION_TABLE
     st->iblock = 0;
 #endif
-    if (ours && !st->gen && rec_at(v->base) != NULL)
+    if (ours && rec_at(v->base) != NULL)
         st->written_lv = &rec_at(v->base)->level[kept];
     return st;
 }
@@ -6862,10 +6727,7 @@ skip_call_profile(PyObject *obj, PyFrameObject *frame, int what, PyObject *arg)
 
 /* The compiled frame's locals go into the frame, each old one left in
    st->values for the caller to release once all the new ones are in: one
-   may hold the last reference to another's value. A frame that keeps its
-   locals (keep_locals) takes only those it has none for, which its
-   frame-locals proxy could not read (a virtual value) and cannot have
-   deleted. */
+   may hold the last reference to another's value. */
 static void
 resume_locals(struct resume_s *st, le_frame_t *frame, int nlocals)
 {
@@ -6885,10 +6747,7 @@ resume_locals(struct resume_s *st, le_frame_t *frame, int nlocals)
         written_free(written, nlocals);
     }
     for (i = 0; i < nlocals; i++) {
-        PyObject *old;
-        if (st->keep_locals && LE_FRAME_WORD(frame, i) != NULL)
-            continue;
-        old = le_frame_word_take(frame, i);
+        PyObject *old = le_frame_word_take(frame, i);
         le_frame_word_put(frame, i, st->values[i]);
         st->values[i] = old;
     }
@@ -7513,8 +7372,7 @@ le_hand_off_thread(le_thread_state *t)
     for (more = le_walk_first(&w, t->tstate, t); more; more = le_walk_next(&w))
         /* each machine frame once, at its own level, the outermost of its
            record */
-        if (w.rec != NULL && w.level == w.rec->count - 1 &&
-            record_gen_frame(w.rec, w.level, w.base) == NULL)
+        if (w.rec != NULL && w.level == w.rec->count - 1)
             handoff_add(&w);
 }
 
@@ -7658,7 +7516,7 @@ level_begin(char *base, int level, handoff_level_t *lv, PyObject *builtins)
     if (kept != NULL && !kept->resumed && !kept->gen &&
         le_pyframe_code(kept->frame) == lv->co) {
         st->inline_lv = kept;
-        st->f = level_resume(kept, &st->keep_locals);
+        st->f = level_resume(kept);
         Py_INCREF(st->f);
         le_frame_set_builtins(le_frame_of(st->f), builtins);
         return st;

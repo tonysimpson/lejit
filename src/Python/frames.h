@@ -197,6 +197,10 @@ psyco_frame_stands(PyFrameObject *f);
    a frame that called from it may have outlived its call */
 EXTERNFN void
 psyco_frame_back_stands(le_frame_t *back);
+/* the generator's frame whose run is at a yield, calling the trace or
+   profile function: its words already hold its locals, and its readers
+   read them there */
+EXTERNVAR PyFrameObject *psyco_gen_yielding;
 /* a frame whose caller is 'back' is called from a compiled callee or
    inlined frame of the real frame 'back' */
 EXTERNFN int
@@ -448,26 +452,17 @@ typedef struct frame_runtime_s {
     /* ceval now runs the frame (psyco_resume_run): its locals and line are
        ceval's, and the compiled code under it waits for ceval's result */
     int resumed;
-    /* the frame-locals proxy wrote a generator's body's locals
-       (frames.c:expose) */
-    int exposed;
-    PyObject **entry_locals; /* see psyco_frame_write_locals, or NULL */
-    int n_entry_locals;
     /* the thread state it runs under: a subinterpreter's on the same
        thread doesn't see a frameless run of another's */
     PyThreadState *ts;
 } FrameRuntime;
 
-/* The locals of a resumable generator's frame 'f' that its compiled run
-   holds, listed, at a pause or end (pycompiler.c:gen_take_written): what
-   Python wrote in them meanwhile (psyco_frame_write_locals) is taken out
-   of the frame, before the compiled code stores its own. */
+/* The locals of a resumable generator's frame that its compiled run
+   holds, listed, at its end (pycompiler.c:gen_end_held) */
 typedef struct {
     int ntaken;
     int taken[1];
 } le_gen_taken_t;
-EXTERNFN void
-psyco_gen_take_written(le_frame_t *f, const le_gen_taken_t *t);
 /* Called from a resumable generator's run that ends on its frame 'f'
    while someone else holds the frame's object (pycompiler.c:gen_end_held),
    whose machine frame's frame_obj word is 'word': the locals 't' that the
@@ -476,9 +471,6 @@ psyco_gen_take_written(le_frame_t *f, const le_gen_taken_t *t);
 EXTERNFN void
 le_gen_end_take_ownership(le_frame_rec_t **word, le_frame_t *f,
                           const le_gen_taken_t *t);
-/* how many runs keep what Python wrote in their frames' locals
-   (psyco_frame_write_locals): none, and no run has anything to take */
-EXTERNVAR int psyco_frames_written;
 EXTERNVAR PyObject *psyco_coro_suspended;
 EXTERNFN PyObject *
 psyco_resume_suspend(struct resume_s *st, long at, long nstack, long level,
@@ -505,7 +497,8 @@ EXTERNFN le_frame_t *
 psyco_complete_frame(le_frame_t *f);
 #ifdef PyFrameLocalsProxy_Check
 /* the compiled frame running code 'co' goes on in ceval at its next
-   resume test: tracing is on, or its locals are exposed */
+   resume test: tracing is on, or Python wrote its locals where it
+   couldn't be handed to ceval */
 EXTERNFN int
 psyco_frame_goes_interpreted(PyCodeObject *co);
 #endif
@@ -540,8 +533,9 @@ psyco_direct_calls_size(const char *lo, const char *hi,
 
 /* f_localsplus[start...] = values (up to count, within the frame's
    locals), each with a new reference: the locals of a compiled frame, put
-   into the frame of its traceback entry. NULL clears a slot (an unbound
-   local); LE_LOCAL_UNKNOWN leaves it. */
+   into the frame of its traceback entry, or a frame object whose words
+   no compiled code reads (frames.c:view_sync). NULL clears a slot (an
+   unbound local); LE_LOCAL_UNKNOWN leaves it. */
 #define LE_LOCAL_UNKNOWN ((PyObject *)1)
 EXTERNFN void
 psyco_frame_write_locals(PyFrameObject *f, int start, PyObject **values,
