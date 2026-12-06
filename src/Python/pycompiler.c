@@ -1598,45 +1598,6 @@ local_is_runs(PsycoObject *po, int i)
            !le_code_local_is_cell(po->pr.co, i);
 }
 
-/* What Python wrote, while the run ran, in the locals the run holds is
-   taken out of the frame (frames.c:psyco_gen_take_written), before the
-   run stores its own there: only Python holding the frame's object can
-   have written them, after asking for its locals */
-static bool
-gen_take_written(PsycoObject *po)
-{
-    int i, n = 0, nlocals = le_code_nlocals(po->pr.co);
-    le_gen_taken_t *t;
-    vinfo_t *frame, *fo;
-    condition_code_t cc;
-    for (i = 0; i < nlocals; i++) n += local_is_runs(po, i);
-    if (n == 0)
-        return true;
-    frame = psyco_frame_words_frame(po);
-#if LE_HAS_INTERPRETER_FRAME
-    fo = psyco_get_field(po, frame, FRAME_frame_obj);
-    cc = fo == NULL ? CC_ERROR : object_non_null(po, fo);
-    vinfo_xdecref(fo, po);
-#else
-    /* the frame object always exists here: whether any run keeps what
-       Python wrote */
-    (void)fo;
-    cc = psyco_int32_nonzero_at(po, &psyco_frames_written);
-#endif
-    if (cc == CC_ERROR)
-        return false;
-    if (!runtime_condition_f(po, cc))
-        return true;
-    t = le_piece_alloc(offsetof(le_gen_taken_t, taken) + n * sizeof(int));
-    t->ntaken = 0;
-    for (i = 0; i < nlocals; i++)
-        if (local_is_runs(po, i))
-            t->taken[t->ntaken++] = i;
-    return psyco_generic_call(po, psyco_gen_take_written,
-                              CfNoReturnValue | CfNoPython | CfWalks, "vl",
-                              frame, (long)t) != NULL;
-}
-
 /* stores the constant 'value' in the field 'df' (item 'index' of it) of
    'vi' */
 static bool
@@ -3465,19 +3426,23 @@ psyco_trace_yield(PyFrameObject *frame, PyObject *value)
     PyTraceInfo trace_info_here = {.code = NULL, .cframe = *tstate->cframe};
     PyTraceInfo *trace_info = &trace_info_here;
 #endif
+    PyFrameObject *outer = psyco_gen_yielding;
+    int r = 0;
     if (!TSTATE_USE_TRACING(tstate))
         return 0;
+    psyco_gen_yielding = frame;
     if (tstate->c_tracefunc != NULL &&
         cimpl_call_trace_protected(tstate->c_tracefunc, tstate->c_traceobj,
                                    frame, TRACE_INFO_ARG PyTrace_RETURN,
                                    value) < 0)
-        return -1;
-    if (tstate->c_profilefunc != NULL &&
-        cimpl_call_trace_protected(tstate->c_profilefunc, tstate->c_profileobj,
-                                   frame, TRACE_INFO_ARG PyTrace_RETURN,
-                                   value) < 0)
-        return -1;
-    return 0;
+        r = -1;
+    else if (tstate->c_profilefunc != NULL &&
+             cimpl_call_trace_protected(
+                 tstate->c_profilefunc, tstate->c_profileobj, frame,
+                 TRACE_INFO_ARG PyTrace_RETURN, value) < 0)
+        r = -1;
+    psyco_gen_yielding = outer;
+    return r;
 }
 #endif
 
@@ -5914,12 +5879,9 @@ exit_function(PsycoObject *po)
 
     /* the frame objects asked for take the locals as they end, and the
        place a return leaves the frame at; a resumable generator's, its
-       own, once what Python wrote in the locals the run holds is taken */
-    if (mode != GENEXPR_RESUMABLE &&
-        !frame_obj_exit(po, returning ? place : -1))
-        return NULL;
-    if (mode == GENEXPR_RESUMABLE &&
-        (!gen_take_written(po) || !frame_obj_exit(po, -1)))
+       own */
+    if (!frame_obj_exit(po,
+                        mode != GENEXPR_RESUMABLE && returning ? place : -1))
         return NULL;
     if (ending_gen) {
         int held = gen_frame_obj_held(po);
@@ -9910,7 +9872,7 @@ yield_resumable(PsycoObject *po, int at, bool after_await)
             !psyco_knowntobe(v, 0) && !compute_vinfo(v, po))
             return;
     }
-    if (!gen_take_written(po) || !gen_frame_pause(po, at, nstack, true))
+    if (!gen_frame_pause(po, at, nstack, true))
         return;
     for (i = 0; i < nlocals + nstack; i++) {
         vinfo_t **slot =
@@ -9934,8 +9896,6 @@ yield_resumable(PsycoObject *po, int at, bool after_await)
         stack_a[nstack] =
             vinfo_new(CompileTime_New((long)psyco_async_gen_yielded));
     }
-    /* the frame's object, the generator's, keeps what Python wrote in it
-       until the words are taken (gen_take_written) */
     if (!frame_obj_exit(po, -1) || !frame_obj_release(po))
         return;
     v = stack_a[nstack];

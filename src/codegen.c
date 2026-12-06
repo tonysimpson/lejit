@@ -603,9 +603,10 @@ typedef struct {
 } resume_level_t;
 
 /* whether level 'level' of the frame being compiled can be handed to
-   ceval at a call: not a generator's body, which runs on the generator's
-   frame or segment, nor one with a generator compiled into its loop,
-   which only compiled code can make real */
+   ceval at a call: a generator's body only where it is resumed on its
+   generator's frame or segment (GENEXPR_RESUMABLE), whose frame ceval
+   goes on with; not one with a generator compiled into its loop, which
+   only compiled code can make real */
 static bool
 level_resumable(PsycoObject *po, int level)
 {
@@ -613,7 +614,10 @@ level_resumable(PsycoObject *po, int level)
     vinfo_t **locals = psyco_level_vlocals(po, level) + INDEX_LOC_LOCALS_PLUS;
     int count = psyco_level_vlocals_count(po, level) - INDEX_LOC_LOCALS_PLUS;
     int i, stack_base = count - co->co_stacksize;
-    if (co->co_flags & LE_BODY_FLAGS)
+    if ((co->co_flags & LE_BODY_FLAGS) &&
+        CompileTime_Get(
+            psyco_level_vlocals(po, level)[GENEXPR_SLOT_MODE(co)]->source)
+                ->value != GENEXPR_RESUMABLE)
         return false;
     if (stack_base < le_code_nlocalsplus(co))
         stack_base = le_code_nlocalsplus(co);

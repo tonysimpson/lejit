@@ -74,6 +74,10 @@ frame_identity.trace_kept_caller                   3.14                         
 frame_locals_writes.cell_locals_to_fast            3.12                               a read of f_locals of a frame with a cell makes one object more a call; not looked at yet
 frame_locals_writes.cell_read                      3.12                               a read of f_locals of a frame with a cell makes one object more a call; not looked at yet
 frame_locals_writes.cell_written                   3.12                               a read of f_locals of a frame with a cell makes one object more a call; not looked at yet
+frame_locals_writes.gen_body_written               3.14,3.15,3.16                     the walk that links a generator's frame to its caller makes the caller's frame object, which CPython makes only when f_back is read
+frame_locals_writes.gen_body_written_from_c        3.14,3.15,3.16                     the walk that links a generator's frame to its caller makes the caller's frame object, which CPython makes only when f_back is read
+frame_locals_writes.gen_callee_written             3.11,3.12,3.13,3.14,3.15,3.16      the walk that links a generator's frame to its caller makes the caller's frame object, which CPython makes only when f_back is read
+frame_locals_writes.nested_gen_written             3.14,3.15,3.16                     the walk that links a generator's frame to its caller makes the caller's frame object, which CPython makes only when f_back is read
 frame_size.big_namedtuple                          3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 frameless_entries.getattr_deletes_itself           3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 frameless_entries.names_not_identical              3.7,3.8,3.9,3.10,3.11,3.12         not looked at yet
