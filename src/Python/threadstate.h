@@ -67,8 +67,8 @@ typedef struct le_thread_state_s {
     PyThreadState *tstate;
     /* what compiled code run from C returned when its value was a shape
        (returns.h): the context, the object word of an object context, and
-       the parts */
-    long returned[2 + 6];
+       the registers its parts are in (x64/iencoding.h:LE_RETURN_SLOTS) */
+    long returned[2 + 12];
     /* while compiled code has released the GIL around a direct call of C
        (mechanisms/gil.h), the call that released it as current_frame
        found it: its return address and the frame base above it, which

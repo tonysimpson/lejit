@@ -39,7 +39,8 @@ glue_call_record(PsycoObject *po, code_t *code)
 }
 
 /* the parts of a shape, from their registers into the thread's state
-   (Python/threadstate.h: returned) */
+   (Python/threadstate.h: returned), laid out as LE_RETURN_SLOTS. Changes
+   R11. */
 static code_t *
 parts_kept(code_t *code)
 {
@@ -47,6 +48,12 @@ parts_kept(code_t *code)
     for (j = 0; j < LE_RETURN_PARTS; j++)
         MOV_FS_R(le_returned_at + (2 + j) * (long)sizeof(long),
                  le_return_regs[j]);
+    for (j = 0; j < LE_RETURN_PARTS; j++) {
+        MOVQ_QR_XMM(REG_X64_R11, j);
+        MOV_FS_R(
+            le_returned_at + (2 + LE_RETURN_PARTS + j) * (long)sizeof(long),
+            REG_X64_R11);
+    }
     return code;
 }
 
@@ -54,28 +61,54 @@ parts_kept(code_t *code)
    object (psyco_processor_run), and a shape returned says so with 1 in
    RAX, its context and parts kept in the thread's state, as does a shape
    in context 0, which puts 1 in RAX; an error gives NULL. Changes R10. */
+/* a jump forward, 'cc' or always (-1), its 32-bit target written by
+   near_land once the code it goes to is */
+static code_t *
+near_jump(code_t *code, int cc, code_t **at)
+{
+    if (cc < 0)
+        *code++ = 0xE9;
+    else {
+        *code++ = 0x0F;
+        *code++ = 0x80 | cc;
+    }
+    code += 4;
+    *at = code;
+    return code;
+}
+static void
+near_land(code_t *code, code_t *at, bool conditional)
+{
+    *(int32_t *)(at - 4) = (int32_t)(code - at);
+    if (conditional)
+        le_trace_jump_cond(at - 6, at, code);
+    else
+        le_trace_jump(at - 5, code);
+}
+
 static code_t *
 glue_returned(PsycoObject *po, code_t *code)
 {
+    code_t *zero, *other, *error_done, *object_done;
     TEST_R_R(REG_X64_R10, REG_X64_R10);
-    BEGIN_SHORT_COND_JUMP(0, CC_E);
+    code = near_jump(code, CC_E, &zero);
     CMP_I8_DR(LE_RETURN_ERROR, REG_X64_R10);
-    BEGIN_SHORT_COND_JUMP(1, CC_NE);
+    code = near_jump(code, CC_NE, &other);
     XOR_R_R(REG_X64_RAX, REG_X64_RAX);
-    BEGIN_SHORT_JUMP(2);
-    END_SHORT_JUMP(1);
+    code = near_jump(code, -1, &error_done);
+    near_land(code, zero, true);
+    CMP_I8_R(1, REG_X64_RAX);
+    code = near_jump(code, CC_NE, &object_done);
+    MOV_FS_I32(le_returned_at, 0);
+    BEGIN_SHORT_JUMP(0);
+    near_land(code, other, true);
     MOV_FS_R(le_returned_at, REG_X64_R10);
     MOV_FS_R(le_returned_at + (long)sizeof(long), REG_X64_RAX);
     MOV_R_IABS(REG_X64_RAX, 1);
-    BEGIN_SHORT_JUMP(3);
     END_SHORT_JUMP(0);
-    CMP_I8_R(1, REG_X64_RAX);
-    BEGIN_SHORT_COND_JUMP(4, CC_NE);
-    MOV_FS_I32(le_returned_at, 0);
-    END_SHORT_JUMP(3);
     code = parts_kept(code);
-    END_SHORT_JUMP(2);
-    END_SHORT_JUMP(4);
+    near_land(code, error_done, false);
+    near_land(code, object_done, true);
     return code;
 }
 
@@ -306,6 +339,34 @@ pop_return_parts(code_t *code)
     int i;
     for (i = LE_RETURN_PARTS; i--;) POP_R(le_return_regs[i]);
     return code;
+}
+/* and the XMM registers its doubles are in, just below the general ones
+   push_return_parts pushed (le_return_slots_kept) */
+static code_t *
+push_return_doubles(code_t *code)
+{
+    int i;
+    SUB_R_I8(REG_X64_RSP, LE_RETURN_PARTS * 8);
+    for (i = 0; i < LE_RETURN_PARTS; i++) MOVSD_O_XMM(REG_X64_RSP, 8 * i, i);
+    return code;
+}
+static code_t *
+pop_return_doubles(code_t *code)
+{
+    int i;
+    for (i = 0; i < LE_RETURN_PARTS; i++) MOVSD_XMM_O(i, REG_X64_RSP, 8 * i);
+    ADD_R_I8(REG_X64_RSP, LE_RETURN_PARTS * 8);
+    return code;
+}
+
+DEFINEFN void
+le_return_slots_kept(const long *saved, long *slots)
+{
+    int i;
+    for (i = 0; i < LE_RETURN_PARTS; i++) {
+        slots[i] = saved[LE_RETURN_PARTS - 1 - i];
+        slots[LE_RETURN_PARTS + i] = saved[i - LE_RETURN_PARTS];
+    }
 }
 
 /* The stack a slow path's C call runs on, aligned, from compiled code at
@@ -555,6 +616,8 @@ write_stub_trampoline(PsycoObject *po, bool respawn)
     for (i = 0; i < LE_STUB_SAVED_REGS; i++) PUSH_R(le_stub_saved_regs[i]);
     SUB_R_I8(REG_X64_RSP, LE_STUB_XMM_AREA);
     for (i = 0; i < 7; i++) MOVSD_O_XMM(REG_X64_RSP, 8 * i, 8 + i);
+    for (i = 0; i < LE_RETURN_PARTS; i++)
+        MOVSD_O_XMM(REG_X64_RSP, 8 * (7 + i), i);
     /* no record yet in RCX, and the frame base in RDX: the stack pointer
        at the jump plus the offset */
     MOV_R_I(REG_X64_RCX, 0);
@@ -578,6 +641,8 @@ write_stub_trampoline(PsycoObject *po, bool respawn)
     code = psyco_clobber_xmm(code); /* as the C code may */
 #endif
     for (i = 0; i < 7; i++) MOVSD_XMM_O(8 + i, REG_X64_RSP, 8 * i);
+    for (i = 0; i < LE_RETURN_PARTS; i++)
+        MOVSD_XMM_O(i, REG_X64_RSP, 8 * (7 + i));
     ADD_R_I8(REG_X64_RSP, LE_STUB_XMM_AREA);
     MOV_R_R(REG_X64_R11, REG_X64_RAX);
     for (i = LE_STUB_SAVED_REGS; i--;) POP_R(le_stub_saved_regs[i]);
@@ -608,6 +673,7 @@ write_return_site_glue(PsycoObject *po)
     MOV_R_R(REG_X64_RDX, REG_X64_RSP);
     MOV_R_O(REG_X64_RCX, REG_X64_RSP, (2 + LE_RETURN_PARTS) * sizeof(long));
     MOV_R_O(REG_X64_R8, REG_X64_R11, offsetof(le_return_site_t, ret));
+    code = push_return_doubles(code);
     code = c_stack_take(code);
     code = save_tracked_xmm(code);
     PUSH_R(REG_X64_R8);
@@ -618,6 +684,7 @@ write_return_site_glue(PsycoObject *po)
     ADD_R_I8(REG_X64_RSP, 2 * sizeof(long));
     code = restore_tracked_xmm(code);
     code = c_stack_give(code);
+    code = pop_return_doubles(code);
     MOV_R_R(REG_X64_R11, REG_X64_RAX);
     code = pop_return_parts(code);
     POP_R(REG_X64_RAX);
@@ -806,9 +873,11 @@ write_handoff_stub(PsycoObject *po)
     LEA_R_O(REG_X64_RDI, REG_X64_RSP, (LE_RETURN_PARTS + 2) * 8);
     MOV_R_R(REG_X64_RSI, REG_X64_RSP);
     MOV_R_R(REG_X64_RDX, REG_X64_R11);
+    code = push_return_doubles(code);
     code = c_stack_take(code);
     CALL_I(le_handoff_returned);
     code = c_stack_give(code);
+    code = pop_return_doubles(code);
     MOV_R_R(REG_X64_R11, REG_X64_RAX);
     MOV_R_R(REG_X64_R10, REG_X64_RDX);
     code = pop_return_parts(code);

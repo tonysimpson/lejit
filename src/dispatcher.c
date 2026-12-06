@@ -2238,10 +2238,10 @@ DEFINEFN code_t *
 le_return_site_enter(le_return_site_t *site, long k, long *saved)
 {
     le_returns_t *t = site->callee;
-    int i = site_entry(site, k), j;
+    int i = site_entry(site, k);
     code_t *r;
     PyObject *o;
-    long parts[LE_RETURN_PARTS];
+    long slots[LE_RETURN_SLOTS];
     psyco_assert(k >= 1 && (k == LE_RETURN_ERROR || k < t->count));
     if (i >= 0 && (r = le_touch_enter(site->piece, &site->context[i])) != NULL)
         return r;
@@ -2265,9 +2265,8 @@ le_return_site_enter(le_return_site_t *site, long k, long *saved)
         return site->merged;
     }
     /* a shape's value made an object each time */
-    for (j = 0; j < LE_RETURN_PARTS; j++)
-        parts[j] = saved[LE_RETURN_PARTS - 1 - j];
-    o = le_return_box(t->shapes[k], parts);
+    le_return_slots_kept(saved, slots);
+    o = le_return_box(t->shapes[k], slots);
     if (o == NULL)
         return le_return_site_enter(site, LE_RETURN_ERROR, saved);
     saved[LE_RETURN_PARTS] = (long)o;
