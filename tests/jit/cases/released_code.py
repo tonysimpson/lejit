@@ -1,4 +1,5 @@
-# Compiled code not entered for a few full collections goes cold while its
+# Compiled code not entered for a few ticks (full collections, gc.collect()
+# calls, marks run as code grows) goes cold while its
 # code object lives: it is compiled afresh at the next call, and the mark
 # frees what nothing reaches (codemanager.c). Code that a running frame is
 # in, or that code which stays calls directly, stays; code objects that
@@ -427,7 +428,31 @@ def growth_marks_in_a_long_loop():
     return list(map(_grown['grows'], [2], [stats]))
 
 
+def cold_through_growth_marks_alone():
+    # marks run as code grows age code as full collections do: with the
+    # collector off, a function not called across a few of them goes cold
+    # and is compiled afresh; a checked build runs one now
+    ns = {}
+    exec(COLD_SRC, ns)
+    out = [ns['once'](40)]
+    cold, freed = went_cold(), pieces_freed()
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        for _ in range(5):
+            growth_mark()
+    finally:
+        if enabled:
+            gc.enable()
+    lejit = sys.modules.get('lejit')
+    marked = lejit is not None and hasattr(lejit._core, '_collect')
+    out += [not marked or released_since(cold),
+            not marked or freed_since(freed), ns['once'](40)]
+    return out
+
+
 FRESH = 'compiles fresh code objects on every call'
+
 CASES = [
     ('called_again_after_release', [()],
      {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
@@ -454,6 +479,8 @@ CASES = [
     ('full_collections_free_nothing_unused', [()],
      {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
     ('dead_code_freed_by_the_mark', [()],
+     {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
+    ('cold_through_growth_marks_alone', [()],
      {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
     ('growth_marks_in_a_long_loop', [()],
      {'interpreted': 'calls exec'}),

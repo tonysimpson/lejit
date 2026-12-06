@@ -626,22 +626,22 @@ typedef struct le_code_extra_s {
                                   address (psyfunc.c:psyco_save_inline_po) */
     le_piece_t *pieces;        /* its compiled code (codemanager.c) */
     char counted;              /* in the scan's count (codemanager.c) */
-    unsigned int cold;         /* full collections since its code was last
-                                  entered (through the hook, or frameless
-                                  from C) or found running (codemanager.c) */
-    unsigned char releases;    /* times its code was freed for coldness */
-    char entered;              /* its code ran since the last mark run as
-                                  code grew: entered as 'cold' says, found
-                                  running, or a touch stub of its code
-                                  used (codemanager.c) */
-    char frameless;            /* the entry point may be run with no frame,
-                                  by a call from C (eval_hook.c) */
-    char unsupported;          /* the code is never compiled: no report */
-    char unresumable;          /* a generator's code whose body can't run
-                                  compiled */
-    char own_tools;            /* its code has a sys.monitoring tool of its
-                                  own on, as last seen (Python/settings.h:
-                                  le_own_tools_seen) */
+    unsigned int
+        cold; /* ticks since its code was last entered (through the hook, or
+                 frameless from C) or found running (codemanager.c) */
+    unsigned char releases; /* times its code was freed for coldness */
+    char entered;           /* its code ran since the last mark run as
+                               code grew: entered as 'cold' says, found
+                               running, or a touch stub of its code
+                               used (codemanager.c) */
+    char frameless;         /* the entry point may be run with no frame,
+                               by a call from C (eval_hook.c) */
+    char unsupported;       /* the code is never compiled: no report */
+    char unresumable;       /* a generator's code whose body can't run
+                               compiled */
+    char own_tools;         /* its code has a sys.monitoring tool of its
+                               own on, as last seen (Python/settings.h:
+                               le_own_tools_seen) */
     struct le_code_extra_s *prev, *next; /* in le_code_extras */
     struct le_gen_layout_s *layout;      /* le_gen_layout_t, or NULL */
     /* its return contexts (returns.h), or NULL until it first returns;
