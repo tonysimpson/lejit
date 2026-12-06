@@ -166,6 +166,11 @@ le_gen_create(PyFunctionObject *func, PyObject *const *args, Py_ssize_t nargs);
 EXTERNFN PyObject *
 le_gen_new_real(PyObject *func, PyObject *params);
 
+/* the running body's stack made as big as its compiles need, after a
+   call-out from its code */
+EXTERNFN void
+le_gen_stack_fit(char **base_word, char **rsp_word, char **body_word);
+
 /* One step from C, as PyIter_Send: LE_SEND_NEXT with the value yielded,
    LE_SEND_RETURN with the value returned, LE_SEND_ERROR with the exception
    set; '*out' a new reference. le_gen_throw_c resumes in the error context

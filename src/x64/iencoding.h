@@ -94,6 +94,8 @@ typedef enum {
    shape (returns.h, codegen.h:psyco_return_context): its parts are in
    these registers, which compiled code never allocates */
 #define LE_RETURN_PARTS 6
+/* the words a return-site glue saves the tracked XMM registers in */
+#define LE_XMM_SAVE_WORDS 8
 EXTERNVAR const reg_t le_return_regs[LE_RETURN_PARTS];
 #define REG_TRANSIENT_1 REG_X64_R10
 #define REG_TRANSIENT_2 REG_X64_R11

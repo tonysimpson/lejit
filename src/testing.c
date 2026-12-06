@@ -225,13 +225,10 @@ le_code_info(PyObject *self, PyObject *co)
     if (e == NULL || e->merge_points == NULL)
         return PyUnicode_FromString("not seen");
     if (e->entry_point == NULL || e->entry_point == Py_None) {
-        /* a resumable generator's body: an entry at its start or a yield */
-        long i;
-        for (i = 0;
-             e->layout != NULL && i < le_gen_layout_slots((PyCodeObject *)co);
-             i++)
-            if (e->layout->entries[i] != NULL)
-                return PyUnicode_FromString("compiled");
+        /* a generator's body: its entry, plain or thrown into */
+        if ((e->body_entry[0] != NULL && e->body_entry[0] != Py_None) ||
+            (e->body_entry[1] != NULL && e->body_entry[1] != Py_None))
+            return PyUnicode_FromString("compiled");
         return PyUnicode_FromString("no entry point");
     }
     return PyUnicode_FromString("compiled");

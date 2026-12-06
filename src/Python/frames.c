@@ -1576,6 +1576,16 @@ word_at(char *base)
     return (le_frame_rec_t **)(base - sizeof(long));
 }
 
+/* the machine frame whose frame base was 'old' is now at 'base' (a
+   body's tiny stack moved), its frame_obj word with it */
+DEFINEFN void
+le_frame_moved(char *old, char *base)
+{
+    le_frame_rec_t *r = *word_at(base);
+    if (r != NULL && r->base == old)
+        r->base = base;
+}
+
 /* the record of that frame, or NULL if none is made */
 static le_frame_rec_t *
 rec_at(char *base)

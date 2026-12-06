@@ -39,6 +39,9 @@ le_frame_take_ownership(le_frame_rec_t **word, long place);
    record goes, and the word is NULL */
 EXTERNFN void
 le_frame_release(le_frame_rec_t **word);
+/* a machine frame moved from frame base 'old' to 'base' */
+EXTERNFN void
+le_frame_moved(char *old, char *base);
 /* The frame object standing for the innermost compiled frame, running
    code 'co' in 'globals' and making the current C call: the real frame
    LeCode_Run runs, or the one asked for already. If it has none, 'make'

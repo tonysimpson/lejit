@@ -7,6 +7,7 @@
 #include "mergepoints.h"
 #include "Python/pycompiler.h"
 #include "Python/threadstate.h"
+#include "Python/frames.h"
 #include <pthread.h>
 
 DEFINEFN le_gen_kind_t
@@ -628,6 +629,45 @@ psyco_stack_seen(PsycoObject *po)
     need = (long *)CompileTime_Get(LOC_SEGMENT->source)->value;
     if ((long)need != 1 && po->stack_depth > *need)
         *need = po->stack_depth;
+}
+
+/* After a compile or a patch called out from compiled code: if that code
+   is a body's whose stack is now smaller than its compiles need, the
+   stack moves to one big enough. 'base_word' and 'rsp_word', on the
+   thread's stack, hold the body's frame base and the stack pointer it
+   goes back to; 'body_word', if not NULL, is a copy of the frame base on
+   the body's stack. The body's own frame is all there is on its stack,
+   and these are the only words that point into it. */
+DEFINEFN void
+le_gen_stack_fit(char **base_word, char **rsp_word, char **body_word)
+{
+    le_gen_top_t *top = (le_gen_top_t *)*base_word;
+    le_gen_words_t *w;
+    char *old, *stack, *rsp;
+    long need, size, d;
+    if (top == NULL || top->marker != le_gen_marker)
+        return;
+    w = top->owner;
+    old = (char *)(top + 1);
+    need = le_code_extra(code_of(w))->body_stack -
+           (long)sizeof(le_gen_top_t) + LE_GEN_STACK_UNCOUNTED;
+    if ((long)POOL_HEAD + need <= (long)top->size)
+        return;
+    stack = le_gen_stack_new(need);
+    if (stack == NULL)
+        Py_FatalError("lejit: no memory to grow a generator's stack");
+    rsp = *rsp_word;
+    size = LE_GEN_TOP(stack)->size;
+    d = stack - old;
+    memcpy(stack - (old - rsp), rsp, old - rsp);
+    LE_GEN_TOP(stack)->size = size;
+    *rsp_word += d;
+    *base_word += d;
+    if (body_word != NULL)
+        *(char **)((char *)body_word + d) += d;
+    le_frame_moved(LE_GEN_FRAME_BASE(old), LE_GEN_FRAME_BASE(stack));
+    w->stack = stack;
+    le_gen_stack_free(old);
 }
 
 DEFINEFN PyObject *

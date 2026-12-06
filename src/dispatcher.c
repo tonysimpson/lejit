@@ -44,6 +44,8 @@
 #include "dispatcher.h"
 #include "returns.h"
 #include "Python/frames.h"
+#include "Python/threadstate.h"
+#include "generators.h"
 #include "Objects/pobject.h"
 #include "Objects/pboolobject.h"
 #include "Objects/pfloatobject.h"
@@ -1732,8 +1734,28 @@ le_stub_frame_made(PsycoObject *po)
    stub copies it there). Respawn and pause functions take only the closure;
    under SysV the extra argument is harmless. A stub standing in for its
    jump as a touch stub (codemanager.h) only patches it back. */
+/* a compile from a body's code may need its stack bigger: the
+   trampoline's words on the thread's stack are, from current_frame, the
+   frame base, the record, the C stack word and the stack pointer to go
+   back to (iprocessor.c:write_stub_trampoline) */
+static code_t *
+stub_fit(code_t *result)
+{
+    char **cf = (char **)le_thread_state_get()->current_frame;
+    le_gen_stack_fit(&cf[0], &cf[3], NULL);
+    return result;
+}
+
+static code_t *stub_enter(void *record, long value);
+
 DEFINEFN code_t *
 psyco_stub_enter(void *record, long value)
+{
+    return stub_fit(stub_enter(record, value));
+}
+
+static code_t *
+stub_enter(void *record, long value)
 {
     stub_record_t *r = (stub_record_t *)record;
     code_t *result;
@@ -1966,8 +1988,16 @@ piece_buf_index(le_piece_t *o, CodeBufferObject *b)
     return -1;
 }
 
+static code_t *respawn_enter(code_t *record);
+
 DEFINEFN code_t *
 psyco_respawn_enter(code_t *record)
+{
+    return stub_fit(respawn_enter(record));
+}
+
+static code_t *
+respawn_enter(code_t *record)
 {
     pooled_respawn_t r;
     le_piece_t *o;
@@ -2234,8 +2264,25 @@ site_version(le_return_site_t *site, int i, long k)
     return r;
 }
 
+static code_t *site_enter(le_return_site_t *site, long k, long *saved);
+
+/* as stub_fit, the return-site glue's words from current_frame being the
+   frame base, the return address, the saved XMM registers, the C stack
+   word and the stack pointer to go back to; the caller's copy of the
+   frame base is above the saved parts (iprocessor.c:
+   write_return_site_glue) */
 DEFINEFN code_t *
 le_return_site_enter(le_return_site_t *site, long k, long *saved)
+{
+    code_t *r = site_enter(site, k, saved);
+    char **cf = (char **)le_thread_state_get()->current_frame;
+    le_gen_stack_fit(&cf[0], &cf[2 + LE_XMM_SAVE_WORDS + 1],
+                     (char **)&saved[2 + LE_RETURN_PARTS]);
+    return r;
+}
+
+static code_t *
+site_enter(le_return_site_t *site, long k, long *saved)
 {
     le_returns_t *t = site->callee;
     int i = site_entry(site, k), j;
@@ -2269,7 +2316,7 @@ le_return_site_enter(le_return_site_t *site, long k, long *saved)
         parts[j] = saved[LE_RETURN_PARTS - 1 - j];
     o = le_return_box(t->shapes[k], parts);
     if (o == NULL)
-        return le_return_site_enter(site, LE_RETURN_ERROR, saved);
+        return site_enter(site, LE_RETURN_ERROR, saved);
     saved[LE_RETURN_PARTS] = (long)o;
     return site->merged;
 }

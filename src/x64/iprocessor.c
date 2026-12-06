@@ -267,7 +267,7 @@ static code_t *psyco_stub_trampoline;
 /* XMM8-XMM14 below RSP, which must be 16-byte aligned and stays so: C
    code clobbers every XMM register, and compiled code may hold doubles in
    these */
-#define XMM_SAVE_AREA 64
+#define XMM_SAVE_AREA (LE_XMM_SAVE_WORDS * (long)sizeof(long))
 static code_t *
 save_tracked_xmm(code_t *code)
 {
