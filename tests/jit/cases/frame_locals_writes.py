@@ -3,6 +3,7 @@
 # frame-locals proxy (PEP 667) a write is the frame's, elsewhere it is a
 # dict that the frame never reads back. Each case checks both by matching
 # the interpreter without LeJIT.
+import ctypes
 import sys
 
 
@@ -96,6 +97,70 @@ def written_beside_a_list(n):
     return out
 
 
+
+# a cell's contents: read, written by the frame itself and by a callee
+# (the closure called before the frame goes on sees the write at once)
+def cell_read(a):
+    c = a * 2
+
+    def inner():
+        return c
+    return sys._getframe().f_locals['c'], inner()
+
+
+def cell_written(a):
+    c = a
+
+    def inner():
+        return c
+    sys._getframe().f_locals['c'] = a + 100
+    return inner(), c
+
+
+def cell_written_by_callee(a):
+    c = a
+
+    def inner():
+        return c
+    set_callers('c', a + 100, inner)
+    return inner(), c
+
+
+def set_callers(name, v, closure):
+    sys._getframe(1).f_locals[name] = v
+    return closure()
+
+
+# a write into the locals dict taken into the caller's frame by the C
+# API, where it has PyFrame_LocalsToFast
+_locals_to_fast = getattr(ctypes.pythonapi, 'PyFrame_LocalsToFast', None)
+if _locals_to_fast is not None:
+    _locals_to_fast.argtypes = [ctypes.py_object, ctypes.c_int]
+    _locals_to_fast.restype = None
+
+
+def locals_to_fast(a):
+    x = a
+    write_callers_dict('x', a * 3)
+    return x
+
+
+def cell_locals_to_fast(a):
+    c = a
+
+    def inner():
+        return c
+    write_callers_dict('c', a * 5)
+    return c, inner()
+
+
+def write_callers_dict(name, v):
+    if _locals_to_fast is not None:
+        f = sys._getframe(1)
+        f.f_locals[name] = v
+        _locals_to_fast(f, 0)
+
+
 CASES = [
     ('written_then_read', "[(1,), (2,)]", {}),
     ('kept_then_changed', "[(1,), (2,)]", {}),
@@ -107,4 +172,9 @@ CASES = [
     ('written_after_list_store', "[([0], 5)]", {}),
     ('extra_key_deleted', "[(3,)]", {}),
     ('written_beside_a_list', "[(5,)]", {}),
+    ('cell_read', "[(1,), (2,)]", {}),
+    ('cell_written', "[(1,), (2,)]", {}),
+    ('cell_written_by_callee', "[(1,), (2,)]", {}),
+    ('locals_to_fast', "[(1,), (2,)]", {}),
+    ('cell_locals_to_fast', "[(1,), (2,)]", {}),
 ]

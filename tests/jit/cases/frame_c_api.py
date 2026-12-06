@@ -131,12 +131,10 @@ def own_builtins(n):
     return out
 
 
-LEAKS = ('a hand-off at a call given the frame object after its locals '
-         'were read keeps the call\'s argument tuple')
 CASES = [
-    ('seen_here', "[(1,), (2,)]", {'leaks': LEAKS, 'objects': LEAKS}),
-    ('direct_callee', "[(1,), (3,)]", {'leaks': LEAKS, 'objects': LEAKS}),
-    ('two_down', "[(1,)]", {'leaks': LEAKS, 'objects': LEAKS}),
+    ('seen_here', "[(1,), (2,)]", {}),
+    ('direct_callee', "[(1,), (3,)]", {}),
+    ('two_down', "[(1,)]", {}),
     ('lines_from_c', [(3,)], {}),
     ('own_builtins', [(3,)], {}),
 ]

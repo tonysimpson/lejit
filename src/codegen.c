@@ -515,11 +515,22 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
              LE_GC_IN_ALLOCATION) &&
             !po->pr.return_tagged) {
             psyco_frame_obj_word_set(po);
+            /* what the frame owns only through the call's arguments (a
+               tuple of arguments made for it) is in its record */
+            po->call_nowned = 0;
+            for (i = 0; i < count; i++)
+                if (argtags[i] == 'v' &&
+                    po->call_nowned < (int)(sizeof po->call_owned /
+                                            sizeof po->call_owned[0]) &&
+                    has_rtref(((vinfo_t *)raw_args[i])->source))
+                    po->call_owned[(int)po->call_nowned++] =
+                        (vinfo_t *)raw_args[i];
             psyco_note_call_site(po,
                                  po->pr.call_site
                                      ? po->pr.call_site - 1
                                      : po->pr.next_instr & ~NEXT_INSTR_POP,
                                  !(flags & CfNoPython));
+            po->call_nowned = 0;
         }
         vresult = run_time_call(po, c_function, vtarget, flags, count, argtags,
                                 args, totalstackspace);
@@ -1052,13 +1063,16 @@ record_freeze(PsycoObject *po, const long *reg_pos, bool freeze)
     static record_freeze_t f = {NULL, 0, 0, 0, NULL};
     static record_words_t words = {NULL, 0, 0};
     vinfo_array_t *a = &po->vlocals;
-    int i;
-    if (po->call_callee != NULL) {
-        /* the values, then the callee's function */
-        a = array_new(po->vlocals.count + 1);
-        memcpy(a->items, po->vlocals.items,
-               po->vlocals.count * sizeof(vinfo_t *));
-        a->items[po->vlocals.count] = po->call_callee;
+    int i, n = po->vlocals.count;
+    if (po->call_callee != NULL || po->call_nowned > 0) {
+        /* the values, then the callee's function, then the arguments the
+           frame owns */
+        a = array_new(n + (po->call_callee != NULL) + po->call_nowned);
+        memcpy(a->items, po->vlocals.items, n * sizeof(vinfo_t *));
+        if (po->call_callee != NULL)
+            a->items[n++] = po->call_callee;
+        for (i = 0; i < po->call_nowned; i++)
+            a->items[n++] = po->call_owned[i];
     }
     words.n = 0;
     record_frame_words(po, a, &words);
@@ -1152,6 +1166,7 @@ record_build(PsycoObject *po, const resume_level_t *levels, bool site,
     r->lasti = lasti;
     r->count = count;
     r->callee = false;
+    r->owned = 0;
     r->site = site;
     r->coro = po->call_coro;
     if (count == 0)
@@ -1176,6 +1191,7 @@ record_build(PsycoObject *po, const resume_level_t *levels, bool site,
     r->frozen = on_heap ? psyco_freeze_end_heap((void **)r - 1)
                         : psyco_freeze_end(po->code);
     r->callee = po->call_callee != NULL;
+    r->owned = po->call_nowned;
     /* the stack pointer is f.depth's (record_freeze), and the frame base
        is above it */
     r->below = RECORD_SKEW + (int)FRAME_BASE_OFFSET();

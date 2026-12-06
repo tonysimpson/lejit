@@ -159,8 +159,7 @@ le_record_level_vlocals(le_call_record_t *r, vinfo_array_t *thawed, int level,
         depth++;
     }
     items = thawed->items;
-    if (r->callee)
-        count--;
+    count -= r->callee + r->owned;
     for (k = 0; k < level + depth + 1 - r->count; k++) {
         vinfo_array_t *a = items[INDEX_LOC_INLINING]->array;
         items = a->items + TOTAL_LOC_INLINE;
@@ -178,7 +177,7 @@ le_record_callee(le_call_record_t *r, char *base)
     if (!r->callee)
         return NULL;
     a = le_record_thaw(r);
-    o = le_record_value(r, a->items[a->count - 1], base);
+    o = le_record_value(r, a->items[a->count - 1 - r->owned], base);
     le_record_thaw_done(r, a);
     return o;
 }
