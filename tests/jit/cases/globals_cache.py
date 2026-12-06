@@ -399,7 +399,53 @@ else:
 name_opcodes = types.FunctionType(_names, {})
 
 
+
+# a global read before anything that can run Python in its frame: deleted,
+# its guard fails into a version that takes the except path, and back again,
+# the guard of that version fails while the global holds its old value
+
+
+class Message:
+    def __init__(self, text):
+        self.text = text
+
+
+def show_by_default(msg):
+    return 'default ' + msg.text
+
+
+def show(msg):
+    try:
+        sw = show_hook
+    except NameError:
+        pass
+    else:
+        if sw is not show_hook_default:
+            return sw(msg)
+    return show_by_default(msg)
+
+
+def show_hook(msg):
+    return 'hook ' + msg.text
+
+
+show_hook_default = show_hook
+
+
+def hook_deleted_and_restored(steps):
+    global show_hook
+    out = []
+    for s in steps:
+        if s == '-':
+            del show_hook
+        elif s == '+':
+            show_hook = show_hook_default
+        else:
+            out.append(show(Message(s)))
+    return out
+
 CASES = [
+    ('hook_deleted_and_restored', [('aa-b+cc',), ('aa-b+cc',)], {}),
     ('read_in_loop', [(5,), (20,)], {}),
     ('rebind_in_loop_inline', [(10,), (11,)], {}),
     ('grow_globals', [(0,), (3,), (0,)], {}),
