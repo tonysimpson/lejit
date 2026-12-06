@@ -171,9 +171,6 @@ typedef struct {
 } vcompatible_t;
 EXTERNFN vcompatible_t *
 psyco_compatible(PsycoObject *po, mergepoint_t *mp);
-/* set while a promotion's continuation is compared at its own instruction:
-   no known fact is dropped there (dispatcher.c, compatible_unused_fact) */
-EXTERNVAR bool psyco_compatible_keep_facts;
 #if ALL_CHECKS
 /* merge-point matches that dropped unused facts
    (lejit._core._stats()['fact_drops']) */
@@ -403,14 +400,16 @@ le_stub_frame_made(PsycoObject *po);
    (dispatcher.c, stub_word_first): psyco_stub_word_begin emits it, if
    'po' is that compile's state, as the first code of the stub's
    continuation; psyco_stub_word_pending says whether it is to come */
+typedef struct {
+    void **word;     /* the frame's word, if it was unset */
+    PsycoObject *po; /* the stub's state (le_stub_frame_made) */
+    code_t *stored;  /* where its code begins with the store */
+} stub_word_t;
 EXTERNFN bool
 psyco_stub_word_pending(PsycoObject *po);
 EXTERNFN void
 psyco_stub_word_begin(PsycoObject *po);
 
-#if ALL_CHECKS
-EXTERNVAR bool le_stub_replaying;
-#endif
 #define detect_respawn_ex(po) (!++(po)->respawn_cnt)
 PSY_INLINE bool
 detect_respawn(PsycoObject *po)
@@ -494,8 +493,8 @@ runtime_NON_NULL_t(PsycoObject *po, vinfo_t *vi);
 #if ALL_CHECKS
 /* the replay check (dispatcher.c) records where each respawn point was made:
    the outermost of these calls, as file and line */
-EXTERNVAR const char *psyco_respawn_file;
-EXTERNVAR int psyco_respawn_line;
+EXTERNVAR _Thread_local const char *psyco_respawn_file;
+EXTERNVAR _Thread_local int psyco_respawn_line;
 #define LE_RESPAWN_SITE(call)                \
     ({                                       \
         const char *_f = psyco_respawn_file; \

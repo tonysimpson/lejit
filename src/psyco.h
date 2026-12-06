@@ -392,7 +392,8 @@ psyco_fatal_error(char *msg, char *filename, int lineno);
    has room for '*cap': the room doubles, from 'first', until they fit.
    -1 if out of memory, leaving both as they were. */
 PSY_INLINE int
-le_grow(void *items, int *cap, long need, int first, size_t elem)
+le_grow_by(void *items, int *cap, long need, int first, size_t elem,
+           void *(*realloc_fn)(void *, size_t))
 {
     void *p;
     long n;
@@ -402,12 +403,25 @@ le_grow(void *items, int *cap, long need, int first, size_t elem)
     if (n > INT_MAX)
         return -1;
     memcpy(&p, items, sizeof p);
-    p = PyMem_Realloc(p, n * elem);
+    p = realloc_fn(p, n * elem);
     if (p == NULL)
         return -1;
     memcpy(items, &p, sizeof p);
     *cap = (int)n;
     return 0;
+}
+
+PSY_INLINE int
+le_grow(void *items, int *cap, long need, int first, size_t elem)
+{
+    return le_grow_by(items, cap, need, first, elem, PyMem_Realloc);
+}
+
+/* le_grow with the raw allocator, for memory freed without the GIL */
+PSY_INLINE int
+le_grow_raw(void *items, int *cap, long need, int first, size_t elem)
+{
+    return le_grow_by(items, cap, need, first, elem, PyMem_RawRealloc);
 }
 
 /* C API calls that some CPython versions lack: the function where

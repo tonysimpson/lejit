@@ -880,7 +880,7 @@ do_resume_coding_body(coding_pause_t *cp)
        is never entered again. */
     le_touch_add((code_t *)cp->jump_to_fix, target);
     change_cond_jump_target(cp->jump_to_fix, target);
-    if (le_stub_piece == NULL)
+    if (le_compiler()->stub_piece == NULL)
         psyco_park_release(&cp->state);
     return target;
 }
@@ -951,9 +951,10 @@ psyco_resume_compile(PsycoObject *po, void *extra)
      */
     extra_assert(psyco_code_open_count() < OPEN_EXTENTS_MAX);
     b = psyco_compile_code(po, mp);
-    if (le_stub_piece != NULL && b->piece != NULL &&
-        b->piece != le_current_piece && b->piece != le_stub_piece)
-        le_edge_add(le_stub_piece, b->piece, 0);
+    if (le_compiler()->stub_piece != NULL && b->piece != NULL &&
+        b->piece != le_compiler()->piece &&
+        b->piece != le_compiler()->stub_piece)
+        le_edge_add(le_compiler()->stub_piece, b->piece, 0);
     return (code_t *)b->codestart;
 }
 
@@ -1112,7 +1113,7 @@ psyco_compile(PsycoObject *po, mergepoint_t *mp, bool continue_compilation)
                while the user sees no progression in the execution of
                her program.
              */
-            psyco_compatible_keep_facts = false;
+            le_compiler()->keep_facts = false;
             return psyco_coding_pause(po, CC_ALWAYS_TRUE,
                                       &psyco_resume_compile, NULL, 0);
         }
@@ -1159,7 +1160,7 @@ psyco_compile(PsycoObject *po, mergepoint_t *mp, bool continue_compilation)
 
         /* a promotion's compare at its own instruction ends here: what is
            compiled next runs instructions (dispatcher.c) */
-        psyco_compatible_keep_facts = false;
+        le_compiler()->keep_facts = false;
         mp_new_block(po, mp);
         if (continue_compilation)
             return NULL; /* I won't actually compile myself, let the caller

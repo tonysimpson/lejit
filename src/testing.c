@@ -441,21 +441,21 @@ static void *
 allocs_malloc(void *ctx, size_t size)
 {
     void *p = allocs_under.malloc(allocs_under.ctx, size);
-    allocs_made += le_compile_depth == 0 && !le_twin_handed(p);
+    allocs_made += le_compiler()->depth == 0 && !le_twin_handed(p);
     return p;
 }
 
 static void *
 allocs_calloc(void *ctx, size_t nelem, size_t elsize)
 {
-    allocs_made += le_compile_depth == 0;
+    allocs_made += le_compiler()->depth == 0;
     return allocs_under.calloc(allocs_under.ctx, nelem, elsize);
 }
 
 static void *
 allocs_realloc(void *ctx, void *ptr, size_t size)
 {
-    allocs_made += ptr == NULL && le_compile_depth == 0;
+    allocs_made += ptr == NULL && le_compiler()->depth == 0;
     return allocs_under.realloc(allocs_under.ctx, ptr, size);
 }
 
@@ -525,8 +525,7 @@ static void
 yield_gil(void)
 {
     PyThreadState *ts;
-    if (le_compile_depth == 0 ||
-        le_compile_thread != PyThread_get_thread_ident())
+    if (le_compiler()->depth == 0)
         return;
     ts = PyEval_SaveThread();
     sched_yield();

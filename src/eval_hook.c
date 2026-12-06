@@ -260,7 +260,7 @@ compile_entry(PyCodeObject *co, le_code_extra_t *x, PyObject *globals,
     psyco_guard_push(&g);
     if (sigsetjmp(g.env, 0) == 0) {
         LE_PIECE_ENTER(le_piece_begin(x, NULL));
-        le_current_piece->entry = 1;
+        le_compiler()->piece->entry = 1;
         po = PsycoObject_FromCode(co, globals, builtins, mergepoints,
                                   DEFAULT_RECURSION);
         codebuf = psyco_compile_code(po, PsycoObject_Ready(po));
@@ -286,7 +286,7 @@ compile_segment_entry(PyCodeObject *co, le_code_extra_t *x, PyObject *globals,
     psyco_guard_push(&g);
     if (sigsetjmp(g.env, 0) == 0) {
         LE_PIECE_ENTER(le_piece_begin(x, NULL));
-        le_current_piece->entry = 1;
+        le_compiler()->piece->entry = 1;
         po = PsycoObject_FromCode(co, globals, builtins, mergepoints,
                                   DEFAULT_RECURSION);
         LOC_SEGMENT = vinfo_new(CompileTime_NewSk(sk_new(1, SkFlagFixed)));
@@ -444,7 +444,7 @@ compile_resume(le_frame_t *f, le_code_extra_t *x, co_report_t *mergepoints,
     psyco_guard_push(&g);
     if (sigsetjmp(g.env, 0) == 0) {
         LE_PIECE_ENTER(le_piece_begin(x, NULL));
-        le_current_piece->entry = 1;
+        le_compiler()->piece->entry = 1;
         int start = thrown ? lasti_offset(lasti) : resume_start(lasti);
         vinfo_t *unpushed;
         po = PsycoObject_FromGenFrame(

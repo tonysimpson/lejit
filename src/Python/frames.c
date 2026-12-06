@@ -474,12 +474,6 @@ walk_compiled_at(le_walk_t *w, char **slot)
         w->slot = slot;
         w->rec = slot_call_record(slot);
         w->base = slot[1];
-#if ALL_CHECKS
-        if (le_stub_replaying && w->rec == NULL && compile_call(slot))
-            psyco_fatal_msg(
-                "a walk while a respawn replays, before its "
-                "frame has a record");
-#endif
         w->level = 0;
         w->state = WALK_COMPILED;
 #if ALL_CHECKS
@@ -491,6 +485,10 @@ walk_compiled_at(le_walk_t *w, char **slot)
                 "a walk reached a frame whose frame_obj word "
                 "is not set");
 #endif
+        /* no record, as at a compiler stub's call before its compile
+           has made its frame's record (a respawn's replay, where Python
+           run by a collection or a free can walk): the frame is passed
+           over */
         if (w->rec == NULL || w->rec->count == 0)
             return walk_compiled_at(w, (char **)w->base);
         return true;

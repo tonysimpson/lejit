@@ -2561,7 +2561,7 @@ typedef union {
 } global_guard_t;
 
 /* all borrowed; the owner holds name, value and builtins */
-typedef struct {
+typedef struct changed_global_s {
     PyObject *name;
     PyObject *value; /* the value compiled in, or NULL */
     PyObject *globals;
@@ -2620,8 +2620,7 @@ global_tags_set(global_guard_t *guard, PyObject *globals, PyObject *builtins)
 }
 
 /* the entry guard being respawned, whose version load_global_cached
-   compiles */
-static changed_global_t *respawning_global;
+   compiles, is the compile's respawning_global (codemanager.h) */
 
 #if ALL_CHECKS
 DEFINEVAR long psyco_stat_global_fails = 0;
@@ -2632,7 +2631,7 @@ do_changed_global(changed_global_t *cg)
 {
     long shape, offset;
     code_t *code;
-    changed_global_t *prev = respawning_global;
+    changed_global_t *prev = le_compiler()->respawning_global;
     PyObject *x = PyDict_GetItem(cg->globals, cg->name);
     LE_STAT(psyco_stat_global_fails++);
     if (x == NULL && cg->form != GLOBAL_ENTRY)
@@ -2642,9 +2641,10 @@ do_changed_global(changed_global_t *cg)
         if (cg->form == GLOBAL_ENTRY && x != NULL &&
             global_entry_find(cg->globals, cg->name, x, &shape, &offset))
             psyco_global_guard_move(&cg->guard->entry, shape, offset);
-        respawning_global = cg->form == GLOBAL_ENTRY ? cg : NULL;
+        le_compiler()->respawning_global =
+            cg->form == GLOBAL_ENTRY ? cg : NULL;
         code = psyco_do_respawn(cg, sizeof(*cg));
-        respawning_global = prev;
+        le_compiler()->respawning_global = prev;
         return code;
     }
     if (cg->form == GLOBAL_TAGS)
@@ -2933,7 +2933,7 @@ load_cached(PsycoObject *po, PyObject *globals, PyObject *builtins,
     if (detect_respawn(po)) {
         /* the guard failed and the value really changed: from here on this
            name is loaded at run time */
-        changed_global_t *rg = respawning_global;
+        changed_global_t *rg = le_compiler()->respawning_global;
         if (module != NULL) {
             key = PyTuple_Pack(2, module, name);
             if (key == NULL)

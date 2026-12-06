@@ -4,6 +4,7 @@
 #include "Python/pyruntime.h"
 #include "mergepoints.h"
 #include <time.h>
+#include <pthread.h>
 #include "platform.h"
 #include "mechanisms/exc.h"
 #include <ipyencoding.h>
@@ -25,9 +26,9 @@ untraced_now(void);
    - free: in free_ext, sorted by address and coalesced; unaddressable
      under AddressSanitizer (LE_POISON), since only LeJIT's C code is checked,
      not the code it emits;
-   - open: being written (psyco_code_open), in open_ext with the piece
-     that was current when it was opened. Its writer has a limit
-     GUARANTEED_MINIMUM before its end (psyco.h);
+   - open: being written (psyco_code_open), in its thread's open extents
+   (le_compiler_t) with the piece that was current when it was opened. Its
+   writer has a limit GUARANTEED_MINIMUM before its end (psyco.h);
    - held: closed, the part written held by that piece (p->extents), and
      free again when the piece is freed, the pages wholly free then given
      back to the system; with no piece current, kept for good.
@@ -45,7 +46,8 @@ typedef struct {
 static extent_t *free_ext = NULL;
 static int nfree = 0, freecap = 0;
 
-typedef struct {
+/* each thread's open extents are its le_compiler_t's */
+typedef struct open_extent_s {
     code_t *start, *end;
     le_piece_t *piece;
     /* the call records written down from 'end' (psyco_code_record): the
@@ -55,8 +57,6 @@ typedef struct {
        'jump_end', or NULL */
     code_t *jump, *jump_end;
 } open_extent_t;
-static open_extent_t *open_ext = NULL;
-static int nopen = 0, opencap = 0;
 
 /* executable memory is mapped this much at a time */
 #define REGION_SIZE (32 * 1024 * 1024)
@@ -429,20 +429,22 @@ DEFINEVAR long psyco_stat_code_bytes = 0;
 static code_t *
 open_extent(code_t **limit)
 {
+    le_compiler_t *c = le_compiler();
     code_t *start, *end;
     start = take_extent(EXTENT_PREFERRED, EXTENT_MIN, &end);
     if (end - start > EXTENT_MAX) {
         free_insert(start + EXTENT_MAX, end);
         end = start + EXTENT_MAX;
     }
-    if (le_grow(&open_ext, &opencap, nopen + 1, 16, sizeof *open_ext) < 0)
+    if (le_grow_raw(&c->open_ext, &c->opencap, c->nopen + 1, 16,
+                    sizeof *c->open_ext) < 0)
         OUT_OF_MEMORY();
-    open_ext[nopen].start = start;
-    open_ext[nopen].end = end;
-    open_ext[nopen].piece = le_current_piece;
-    open_ext[nopen].jump = open_ext[nopen].jump_end = NULL;
-    open_ext[nopen].records = end;
-    nopen++;
+    c->open_ext[c->nopen].start = start;
+    c->open_ext[c->nopen].end = end;
+    c->open_ext[c->nopen].piece = c->piece;
+    c->open_ext[c->nopen].jump = c->open_ext[c->nopen].jump_end = NULL;
+    c->open_ext[c->nopen].records = end;
+    c->nopen++;
     *limit = end - GUARANTEED_MINIMUM - RECORDS_ROOM;
     return start;
 }
@@ -457,19 +459,21 @@ psyco_code_open(code_t **limit)
 DEFINEFN int
 psyco_code_open_count(void)
 {
-    return nopen;
+    le_compiler_t *c = le_compiler();
+    return c->nopen;
 }
 
 DEFINEFN void
 psyco_code_close(code_t *code)
 {
+    le_compiler_t *c = le_compiler();
     int i;
-    for (i = nopen; i--;) {
-        open_extent_t x = open_ext[i];
+    for (i = c->nopen; i--;) {
+        open_extent_t x = c->open_ext[i];
         if (x.start <= code && code <= x.end) {
-            memmove(open_ext + i, open_ext + i + 1,
-                    (nopen - i - 1) * sizeof(open_extent_t));
-            nopen--;
+            memmove(c->open_ext + i, c->open_ext + i + 1,
+                    (c->nopen - i - 1) * sizeof(open_extent_t));
+            c->nopen--;
             /* nothing written: a jump to a new extent at the last END_CODE
                left this one empty, and an empty extent kept by its piece
                would be freed again inside free memory. The jump in follows
@@ -509,6 +513,7 @@ psyco_code_close(code_t *code)
 DEFINEFN void
 psyco_code_continue(code_t **pcode, code_t **plimit)
 {
+    le_compiler_t *c = le_compiler();
     code_t *code = *pcode;
     code_t *next, *jump = code;
     open_extent_t *x;
@@ -517,14 +522,14 @@ psyco_code_continue(code_t **pcode, code_t **plimit)
        limit, which may leave the code further past it than a block
        writes, but never closer to the records than GUARANTEED_MINIMUM
        from where it was taken */
-    for (i = nopen; i--;)
-        if (open_ext[i].start <= code && code <= open_ext[i].end)
+    for (i = c->nopen; i--;)
+        if (c->open_ext[i].start <= code && code <= c->open_ext[i].end)
             break;
     if (i < 0 ? code - *plimit > GUARANTEED_MINIMUM - MAXIMUM_SIZE_OF_FAR_JUMP
-              : code + MAXIMUM_SIZE_OF_FAR_JUMP > open_ext[i].records)
+              : code + MAXIMUM_SIZE_OF_FAR_JUMP > c->open_ext[i].records)
         Py_FatalError("psyco: code buffer overflowing");
     next = open_extent(plimit);
-    x = &open_ext[nopen - 1];
+    x = &c->open_ext[c->nopen - 1];
     le_trace_begin_simple_code(code);
     JUMP_TO(next);
     le_trace_end_simple_code(code);
@@ -537,10 +542,11 @@ psyco_code_continue(code_t **pcode, code_t **plimit)
 DEFINEFN void *
 psyco_code_record(code_t *code, code_t **limit, size_t size)
 {
+    le_compiler_t *c = le_compiler();
     int i;
     size = (size + 15) & ~(size_t)15; /* pieces move by 16 bytes */
-    for (i = nopen; i--;) {
-        open_extent_t *x = &open_ext[i];
+    for (i = c->nopen; i--;) {
+        open_extent_t *x = &c->open_ext[i];
         if (x->start <= code && code <= x->end) {
             /* the next block, starting at 'code', may write
                GUARANTEED_MINIMUM bytes; with 'code' under the limit,
@@ -565,7 +571,7 @@ psyco_code_take(size_t n)
         n = end - start;
     else
         free_insert(start + n, end);
-    piece_add_extent(le_current_piece, start, start + n);
+    piece_add_extent(le_compiler()->piece, start, start + n);
     return start;
 }
 
@@ -607,7 +613,7 @@ struct le_reloc_s {
 static void
 made_add(le_piece_t *o, code_t *start, code_t *end)
 {
-    if (le_compile_depth == 0 || start == end)
+    if (le_compiler()->depth == 0 || start == end)
         return;
     if (le_grow(&made, &madecap, nmade + 1, 16, sizeof *made) < 0)
         return; /* stays where it is */
@@ -638,7 +644,7 @@ DEFINEFN void
 le_reloc_note(void *at, int kind, int end)
 {
     note_t *n;
-    if (le_compile_depth == 0)
+    if (le_compiler()->depth == 0)
         return;
     if (le_grow(&notes, &notescap, nnotes + 1, 1024, sizeof *notes) < 0)
         OUT_OF_MEMORY();
@@ -674,7 +680,7 @@ le_reloc_forget(long mark, code_t *start, code_t *end)
 DEFINEFN long
 le_reloc_jump(code_t *end, long value)
 {
-    if (le_compile_depth != 0) {
+    if (le_compiler()->depth != 0) {
         le_reloc_note(end - 4, LE_RELOC_JUMP, 4);
         notes[nnotes - 1].value = (dword_t)value;
     }
@@ -715,7 +721,7 @@ moved(code_t *p)
 DEFINEFN code_t *
 psyco_code_moved(code_t *p)
 {
-    return le_compile_depth == 0 ? moved(p) : p;
+    return le_compiler()->depth == 0 ? moved(p) : p;
 }
 
 /* Where moved code goes: the end of the last free extent of its region
@@ -1160,7 +1166,6 @@ psyco_code_move_made(void)
 
 /*** Pieces ***/
 
-DEFINEVAR le_piece_t *le_current_piece = NULL;
 #if ALL_CHECKS
 DEFINEVAR long psyco_stat_kept_for_good = 0;
 DEFINEVAR long le_stat_pieces_made = 0;
@@ -1170,10 +1175,6 @@ DEFINEVAR long le_pieces_live = 0;
 
 /* every piece, newest first */
 static le_piece_t *all_pieces = NULL;
-
-/* the pieces whose compile runs, innermost last */
-static le_piece_t **open_pieces = NULL;
-static int nopen_pieces = 0, open_piecescap = 0;
 
 static void
 x_list_add(le_code_extra_t *x, le_piece_t *p)
@@ -1261,11 +1262,11 @@ le_piece_keep(PyObject *p)
 {
     if (p == NULL)
         return;
-    if (le_current_piece == NULL) {
+    if (le_compiler()->piece == NULL) {
         LE_STAT(psyco_stat_kept_for_good++);
         return;
     }
-    piece_keep(le_current_piece, p);
+    piece_keep(le_compiler()->piece, p);
 }
 
 DEFINEFN void
@@ -1281,17 +1282,18 @@ le_piece_pin(PyObject *p)
 DEFINEFN le_piece_t *
 psyco_code_piece(code_t *code)
 {
+    le_compiler_t *c = le_compiler();
     int i;
-    for (i = nopen; i--;)
-        if (open_ext[i].start <= code && code <= open_ext[i].end)
-            return open_ext[i].piece;
-    return le_current_piece;
+    for (i = c->nopen; i--;)
+        if (c->open_ext[i].start <= code && code <= c->open_ext[i].end)
+            return c->open_ext[i].piece;
+    return c->piece;
 }
 
 DEFINEFN void *
 le_piece_alloc(size_t size)
 {
-    return le_piece_alloc_in(le_current_piece, size);
+    return le_piece_alloc_in(le_compiler()->piece, size);
 }
 
 DEFINEFN void *
@@ -1333,7 +1335,7 @@ le_piece_arena_alloc(le_piece_t *o, size_t size)
 DEFINEFN void
 le_piece_on_free(void (*fn)(void *), void *closure)
 {
-    le_piece_t *o = le_current_piece;
+    le_piece_t *o = le_compiler()->piece;
     if (o == NULL)
         return;
     if (le_grow(&o->releases, &o->releasescap, o->nreleases + 1, 8,
@@ -1390,7 +1392,7 @@ le_edge_drop(le_piece_t *from, le_piece_t *to, int is_case)
 DEFINEFN void
 le_piece_depend(CodeBufferObject *b)
 {
-    le_edge_add(le_current_piece, b->piece, 0);
+    le_edge_add(le_compiler()->piece, b->piece, 0);
 }
 
 static void
@@ -1410,10 +1412,12 @@ piece_add_key(le_piece_t *p, PyObject *key)
 static le_piece_t *
 piece_begin(le_code_extra_t *x, le_piece_t *from)
 {
+    le_compiler_t *c = le_compiler();
     le_piece_t *p = PyMem_Calloc(1, sizeof(le_piece_t));
     int i;
-    if (p == NULL || le_grow(&open_pieces, &open_piecescap, nopen_pieces + 1,
-                             8, sizeof *open_pieces) < 0) {
+    if (p == NULL ||
+        le_grow_raw(&c->open_pieces, &c->open_piecescap, c->nopen_pieces + 1,
+                    8, sizeof *c->open_pieces) < 0) {
         PyMem_Free(p);
         OUT_OF_MEMORY();
     }
@@ -1424,7 +1428,7 @@ piece_begin(le_code_extra_t *x, le_piece_t *from)
     if (x != NULL)
         x_list_add(x, p);
     p->open = 1;
-    open_pieces[nopen_pieces++] = p;
+    c->open_pieces[c->nopen_pieces++] = p;
     le_pieces_live++;
     LE_STAT(le_stat_pieces_made++);
     if (from != NULL) {
@@ -1441,7 +1445,7 @@ le_piece_begin(le_code_extra_t *x, le_piece_t *from)
 {
     le_compile_guard_t g;
     le_piece_t *volatile p = NULL;
-    if (psyco_compile_guard != NULL || from == NULL)
+    if (le_compiler()->guard != NULL || from == NULL)
         return piece_begin(x, from);
     /* begun before its compile: kept out of tracemalloc as the compile's
        allocations are; with no compile to give up, the code goes in
@@ -1458,7 +1462,8 @@ le_piece_begin(le_code_extra_t *x, le_piece_t *from)
 DEFINEFN int
 le_pieces_open_count(void)
 {
-    return nopen_pieces;
+    le_compiler_t *c = le_compiler();
+    return c->nopen_pieces;
 }
 
 static void
@@ -1496,11 +1501,13 @@ piece_end(le_piece_t *p)
 DEFINEFN void
 le_pieces_end(int count)
 {
-    bool outside = le_compile_depth == 0 && nopen_pieces > count;
+    le_compiler_t *c = le_compiler();
+    bool outside = c->depth == 0 && c->nopen_pieces > count;
     /* ended after their compile: kept out of tracemalloc as it was */
     if (outside)
         le_untraced_begin();
-    while (nopen_pieces > count) piece_end(open_pieces[--nopen_pieces]);
+    while (c->nopen_pieces > count)
+        piece_end(c->open_pieces[--c->nopen_pieces]);
     if (outside)
         le_untraced_end();
 }
@@ -1572,12 +1579,12 @@ piece_drop_edges(le_piece_t *p)
 static void
 piece_free(le_piece_t *p, le_piece_t *pins_to)
 {
-    le_piece_t *was = le_current_piece;
+    le_piece_t *was = le_compiler()->piece;
     int i;
 #if ALL_CHECKS
     edges_changed = true;
 #endif
-    le_current_piece = p;
+    le_compiler()->piece = p;
     le_record_thaws_forget(); /* its records go */
     for (i = 0; i < p->nbufs; i++)
         if (p->bufs[i]->ge != NULL)
@@ -1589,7 +1596,7 @@ piece_free(le_piece_t *p, le_piece_t *pins_to)
         p->bufs[i]->piece = NULL;
         Py_DECREF(p->bufs[i]);
     }
-    le_current_piece = was;
+    le_compiler()->piece = was;
     for (i = 0; i < p->nextents; i++) {
         LE_STAT(le_stat_marks[2] += p->extents[i].end - p->extents[i].start);
         free_code(p->extents[i].start, p->extents[i].end);
@@ -2386,8 +2393,6 @@ typedef struct le_touch_s {
     char armed;          /* it goes to its stub, untouched since */
 } le_touch_t;
 
-DEFINEVAR le_piece_t *le_stub_piece = NULL;
-DEFINEVAR void *le_stub_record = NULL;
 DEFINEVAR unsigned long le_marks = 0;
 
 static le_touch_t *
@@ -2486,8 +2491,8 @@ touch_add(le_piece_t *from, le_piece_t *to, void *record, code_t *jump,
 DEFINEFN void
 le_touch_add(code_t *jump, code_t *target)
 {
-    touch_add(le_stub_piece, le_current_piece, le_stub_record, jump,
-              rel32_target(jump), target);
+    touch_add(le_compiler()->stub_piece, le_compiler()->piece,
+              le_compiler()->stub_record, jump, rel32_target(jump), target);
 }
 
 DEFINEFN void
@@ -2518,7 +2523,7 @@ le_touch_forget(le_piece_t *p, void *record)
 DEFINEFN bool
 le_case_touch(void *site, long key)
 {
-    le_piece_t *from = le_current_piece, *p;
+    le_piece_t *from = le_compiler()->piece, *p;
     int i;
     for (i = 0; from != NULL && i < from->nedges; i++) {
         p = from->edges[i].to;
@@ -2823,9 +2828,10 @@ done:
 static bool
 collect_allowed(void)
 {
+    le_compiler_t *c = le_compiler();
     return PyThreadState_GET()->interp == PyInterpreterState_Main() &&
-           le_current_piece == NULL && le_compile_depth == 0 && nopen == 0 &&
-           psyco_compile_guard == NULL && !le_is_finalizing();
+           c->piece == NULL && c->depth == 0 && c->nopen == 0 &&
+           c->guard == NULL && !le_is_finalizing();
 }
 
 #if ALL_CHECKS
@@ -3066,16 +3072,16 @@ DEFINEFN void
 le_piece_add_keys(vinfo_array_t *a)
 {
     int i;
-    if (le_current_piece == NULL)
+    if (le_compiler()->piece == NULL)
         return;
     for (i = 0; i < a->count; i++) {
         vinfo_t *v = a->items[i];
         if (v == NULL)
             continue;
         if (is_compiletime(v->source))
-            add_keys(le_current_piece, CompileTime_Get(v->source));
+            add_keys(le_compiler()->piece, CompileTime_Get(v->source));
         if (v->type_hint != NULL)
-            add_keys(le_current_piece, v->type_hint);
+            add_keys(le_compiler()->piece, v->type_hint);
         if (v->array != NullArray)
             le_piece_add_keys(v->array);
     }
@@ -3084,7 +3090,7 @@ le_piece_add_keys(vinfo_array_t *a)
 DEFINEFN void
 le_piece_set_case(long key, bool is_object, void *site, le_piece_t *from)
 {
-    le_piece_t *p = le_current_piece;
+    le_piece_t *p = le_compiler()->piece;
     if (p == NULL || from == NULL)
         return;
     le_edge_drop(from, p, 0);
@@ -3099,7 +3105,7 @@ le_piece_set_case(long key, bool is_object, void *site, le_piece_t *from)
 DEFINEFN void
 le_case_drop(void *site, long key)
 {
-    le_piece_t *from = le_current_piece, *p;
+    le_piece_t *from = le_compiler()->piece, *p;
     int i;
     for (i = 0; from != NULL && i < from->nedges; i++) {
         p = from->edges[i].to;
@@ -3165,13 +3171,13 @@ shared_holds_all(le_piece_t *k, vinfo_array_t *a, le_piece_t *shared)
 DEFINEFN bool
 le_piece_continue_shared(vinfo_array_t *a)
 {
-    le_piece_t *k = le_current_piece, *shared;
+    le_piece_t *k = le_compiler()->piece, *shared;
     if (k == NULL || k->nkeys == 0 || !shared_holds_all(k, a, NULL))
         return false;
     shared = le_piece_begin(k->x, NULL);
     le_edge_add(k, shared, 0);
     shared_holds_all(k, a, shared);
-    le_current_piece = shared;
+    le_compiler()->piece = shared;
     return true;
 }
 
@@ -3226,7 +3232,51 @@ psyco_codestats_buffer(const char *kind, code_t *start, code_t *end)
                    PyLong_FromLong(PyLong_AsLong(PyList_GET_ITEM(e, 1)) + n));
 }
 #endif
-DEFINEVAR int le_compile_depth = 0;
+/*** Each thread's compile state ***/
+
+DEFINEVAR _Thread_local le_compiler_t *le_compiler_here
+    __attribute__((tls_model("initial-exec"))) = NULL;
+DEFINEVAR int le_compiles_open = 0;
+static pthread_key_t compiler_key;
+static pthread_once_t compiler_key_once = PTHREAD_ONCE_INIT;
+
+/* the thread ends: its arrays are raw memory, freed without the GIL */
+static void
+compiler_free(void *p)
+{
+    le_compiler_t *c = p;
+    if (le_compiler_here == c)
+        le_compiler_here = NULL;
+    PyMem_RawFree(c->journal);
+    PyMem_RawFree(c->open_ext);
+    PyMem_RawFree(c->open_pieces);
+#if ALL_CHECKS
+    PyMem_RawFree(c->made);
+    PyMem_RawFree(c->notes);
+#endif
+    free(c);
+}
+
+static void
+compiler_key_make(void)
+{
+    if (pthread_key_create(&compiler_key, compiler_free) != 0)
+        Py_FatalError("LeJIT: no thread-local key for compiling");
+}
+
+DEFINEFN le_compiler_t *
+le_compiler_make(void)
+{
+    le_compiler_t *c = calloc(1, sizeof *c);
+    if (c == NULL)
+        Py_FatalError("LeJIT: out of memory for a thread's compile state");
+    pthread_once(&compiler_key_once, compiler_key_make);
+    if (pthread_setspecific(compiler_key, c) != 0)
+        Py_FatalError("LeJIT: out of memory for a thread's compile state");
+    le_compiler_here = c;
+    return c;
+}
+
 #if ALL_CHECKS
 DEFINEVAR unsigned long le_compile_thread = 0;
 
@@ -3237,7 +3287,7 @@ le_compile_thread_check(const char *what)
 {
     unsigned long me = PyThread_get_thread_ident();
     char msg[160];
-    if (le_compile_depth == 0 || me == le_compile_thread)
+    if (le_compiles_open <= (le_compiler()->depth > 0))
         return;
     snprintf(
         msg, sizeof(msg),
@@ -3425,20 +3475,19 @@ le_now_ns(void)
 
 /* the blocks registered under the current compile guards, to unregister
    if the compile is abandoned */
-static CodeBufferObject **journal = NULL;
-static int njournal = 0, journalcap = 0;
 
 static void
 journal_add(CodeBufferObject *b)
 {
-    if (psyco_compile_guard == NULL)
+    le_compiler_t *c = le_compiler();
+    if (c->guard == NULL)
         return;
-    if (le_grow(&journal, &journalcap, njournal + 1, 64, sizeof *journal) < 0)
+    if (le_grow_raw(&c->journal, &c->journalcap, c->njournal + 1, 64,
+                    sizeof *c->journal) < 0)
         OUT_OF_MEMORY();
-    journal[njournal++] = b;
+    c->journal[c->njournal++] = b;
 }
 
-DEFINEVAR le_compile_guard_t *psyco_compile_guard = NULL;
 #if ALL_CHECKS
 DEFINEVAR long psyco_fail_after[LE_FAIL_SITES];
 #endif
@@ -3446,31 +3495,42 @@ DEFINEVAR long psyco_fail_after[LE_FAIL_SITES];
 DEFINEFN void
 psyco_guard_push(le_compile_guard_t *g)
 {
+    le_compiler_t *c = le_compiler();
     PyThreadState *ts = PyThreadState_GET();
-    g->prev = psyco_compile_guard;
-    g->piece = le_current_piece;
-    g->npieces = nopen_pieces;
-    g->depth = le_compile_depth;
-    g->nopen = nopen;
-    g->njournal = njournal;
+    g->prev = c->guard;
+    g->piece = c->piece;
+    g->npieces = c->nopen_pieces;
+    g->depth = c->depth;
+    g->nopen = c->nopen;
+    g->njournal = c->njournal;
     g->tries = 0;
-    if (psyco_compile_guard == NULL && (reserve == NULL || spare_code == NULL))
+    if (c->guard == NULL && (reserve == NULL || spare_code == NULL))
         reserve_refill(); /* not while a compile may need what was released */
     le_exc_get_current(ts, &g->exc_type, &g->exc_value, &g->exc_tb);
+    g->keep_facts = c->keep_facts;
+    g->offered_ps = c->offered_ps;
+    g->offered_po = c->offered_po;
+    c->keep_facts = false;
+    c->offered_ps = NULL;
+    c->offered_po = NULL;
 #if ALL_CHECKS
     g->respawn_file = psyco_respawn_file;
     g->respawn_line = psyco_respawn_line;
 #endif
-    psyco_compile_guard = g;
+    c->guard = g;
 }
 
 DEFINEFN void
 psyco_guard_pop(le_compile_guard_t *g)
 {
-    extra_assert(psyco_compile_guard == g);
-    psyco_compile_guard = g->prev;
+    le_compiler_t *c = le_compiler();
+    extra_assert(c->guard == g);
+    c->guard = g->prev;
     if (g->prev == NULL)
-        njournal = 0;
+        c->njournal = 0;
+    c->keep_facts = g->keep_facts;
+    c->offered_ps = g->offered_ps;
+    c->offered_po = g->offered_po;
 }
 
 DEFINEFN void
@@ -3487,25 +3547,26 @@ psyco_guard_retry(le_compile_guard_t *g)
 DEFINEFN void
 psyco_guard_abandon(void)
 {
-    le_compile_guard_t *g = psyco_compile_guard;
+    le_compiler_t *c = le_compiler();
+    le_compile_guard_t *g = c->guard;
     PyThreadState *ts = PyThreadState_GET();
     PyObject *type, *value, *tb;
     /* nothing below may run out of memory under this guard again */
-    psyco_compile_guard = g->prev;
+    c->guard = g->prev;
     psyco_park_offer(NULL, NULL);
-    while (njournal > g->njournal) {
-        CodeBufferObject *b = journal[--njournal];
+    while (c->njournal > g->njournal) {
+        CodeBufferObject *b = c->journal[--c->njournal];
         if (b->ge != NULL)
             codebuf_unlist(b);
     }
-    while (nopen > g->nopen) {
-        open_extent_t x = open_ext[--nopen];
+    while (c->nopen > g->nopen) {
+        open_extent_t x = c->open_ext[--c->nopen];
         piece_add_extent(x.piece, x.start, x.end);
     }
     /* the pieces it began hold nothing that is used; no edge leads to
        them, so the next mark frees them */
-    while (nopen_pieces > g->npieces) {
-        le_piece_t *p = open_pieces[--nopen_pieces];
+    while (c->nopen_pieces > g->npieces) {
+        le_piece_t *p = c->open_pieces[--c->nopen_pieces];
         if (p->from != NULL)
             le_edge_drop(p->from, p, 0);
         if (p->site_from != NULL) {
@@ -3515,8 +3576,8 @@ psyco_guard_abandon(void)
         p->entry = 0;
         p->open = 0;
     }
-    le_current_piece = g->piece;
-    le_compile_depth = g->depth;
+    c->piece = g->piece;
+    c->depth = g->depth;
 #if ALL_CHECKS
     /* the jump skipped LE_RESPAWN_SITE's restore: the next point recorded
        would carry the abandoned one's site, which its replay can't match */
@@ -3531,7 +3592,7 @@ psyco_guard_abandon(void)
             PyErr_NoMemory(); /* the compile lost the run-time exception */
     }
     g->tries++;
-    psyco_compile_guard = g;
+    c->guard = g;
     siglongjmp(g->env, 1);
 }
 
@@ -3611,7 +3672,7 @@ codebuf_new(PsycoObject *po, global_entries_t *ge, code_t *codestart,
         po->respawn_cnt = 0;
         po->respawn_proxy = b;
     }
-    piece_add_buffer(le_current_piece, b);
+    piece_add_buffer(le_compiler()->piece, b);
     return b;
 }
 

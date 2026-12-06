@@ -54,7 +54,7 @@ void
 psyco_out_of_memory(char *filename, int lineno)
 {
     char *msg;
-    if (psyco_compile_guard != NULL)
+    if (le_compiler()->guard != NULL)
         psyco_guard_abandon();
     if (PyErr_Occurred()) {
         PyErr_Print();
@@ -272,7 +272,7 @@ le_code_extra(PyCodeObject *co)
     le_code_extra_t *x = le_code_extra_get(co);
     PyObject *args;
     code_record_t *r;
-    bool outermost = le_compile_depth == 0;
+    bool outermost = le_compiler()->depth == 0;
     if (x != NULL)
         return x;
     args = PyTuple_Pack(2, (PyObject *)co, record_died_fn);
