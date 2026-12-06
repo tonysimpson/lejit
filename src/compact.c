@@ -573,6 +573,9 @@ dead_counted(le_compact_t *c)
 /* how many objects the finder freed directly have counted, for
    gc.collect() */
 static Py_ssize_t freed_counted = 0;
+/* the finder runs for a lister: dead blocks are made real, as CPython
+   lists its garbage until a collection frees it */
+static bool listing = false;
 
 /* what dead block c held, object word w, let go of */
 static inline void
@@ -629,7 +632,8 @@ dead_free(le_compact_t **dead, size_t n)
     dead_t *d;
     dead_walk_t walk;
     size_t i, nreal = 0;
-    if (n == 0 || le_gc_seen() || (d = malloc(n * sizeof(*d))) == NULL)
+    if (n == 0 || listing || le_gc_seen() ||
+        (d = malloc(n * sizeof(*d))) == NULL)
         return n;
     walk.dead = d;
     for (i = 0; i < n; i++) {
@@ -873,15 +877,15 @@ cycles_pending(void *unused)
 
 /* gc.collect(), gc.get_objects(), gc.get_referrers() and gc.get_referents()
    run the cycle finder over every block first, so that dead cycles of
-   blocks are freed, as their twins are in CPython: gc.collect() counts
-   what the finder freed directly with what it frees itself, as
-   gc.get_stats() does, and the listers don't list them. The listers first make
-   real the live blocks that compiled frames hold (before_lister). gc.collect()
-   of every generation first frees the code that holds the last references to
-   what died (codemanager.h:le_collect_at_gc_collect). They are wrapped once
-   the program has imported gc, as any program calling them has: importing it
-   here would run importlib's Python code, which LeJIT compiles, in every
-   program.
+   blocks are freed, or listed, as their twins are in CPython: gc.collect()
+   counts what the finder freed directly with what it frees itself, as
+   gc.get_stats() does, and for the listers dead blocks are made real. The
+   listers first make real the live blocks that compiled frames hold
+   (before_lister). gc.collect() of every generation first frees the code that
+   holds the last references to what died
+   (codemanager.h:le_collect_at_gc_collect). They are wrapped once the program
+   has imported gc, as any program calling them has: importing it here would
+   run importlib's Python code, which LeJIT compiles, in every program.
  */
 static const char *const gc_listers[] = {
     "collect", "get_objects", "get_referrers", "get_referents", "get_stats"};
@@ -916,7 +920,9 @@ before_lister(int which, bool collect_all)
         le_collect_at_gc_collect(true);
     if (which != LISTER_COLLECT)
         psyco_frames_compact_real();
+    listing = which != LISTER_COLLECT;
     le_compact_collect();
+    listing = false;
 #if LE_GC_IN_ALLOCATION
     *collecting = was;
 #endif

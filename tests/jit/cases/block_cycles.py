@@ -392,6 +392,21 @@ def enabled_in_thread(n):
     return sorted(seen)
 
 
+def listed_before_collect(n):
+    # gc.get_objects() lists a dead cycle until a collection frees it
+    gc.collect()
+    was = gc.isenabled()
+    gc.disable()
+    try:
+        for i in range(n):
+            ring(i + 2)
+        listed = sum(1 for o in gc.get_objects() if type(o) is N)
+        got = gc.collect()
+    finally:
+        if was:
+            gc.enable()
+    return listed, got
+
 CASES = [
     ('counted', "[(1,), (5,)]", {}),
     ('rings_counted', "[(1,), (4,)]", {}),
@@ -409,7 +424,9 @@ CASES = [
     ('weakref_in_cycle', "[(3,)]", {}),
     ('with_callbacks', "[(3,)]", {}),
     ('saveall', "[(3,)]", {}),
-    ('enabled_in_finaliser', "[(2000,)]", {}),
+    ('enabled_in_finaliser', "[(2000,)]",
+     {'objects': 'compiles the code exec makes on each call'}),
+    ('listed_before_collect', "[(3,)]", {}),
     ('enabled_in_thread', "[(20,)]",
      {'objects': 'threads allocate as they are scheduled',
       'leaks': 'compiles as threads switch at a 1 us interval'}),
