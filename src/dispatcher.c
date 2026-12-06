@@ -1644,11 +1644,17 @@ stub_word_enter(long unset, stub_word_t *saved)
 static code_t *
 stub_word_leave(code_t *result, stub_word_t *saved)
 {
-    /* a frame object asked for while compiling: the code that was being
-       compiled from the stub's state goes on after its store */
-    if (stub_word.word != NULL && *stub_word.word != NULL && result != NULL &&
-        result == stub_word.stored)
-        result += le_frame_word_store_size(result);
+    /* A frame object was asked for meanwhile: the code returned goes on
+       after the store it starts with. Only Python run by the stub's
+       compile can ask for one, and what that stub returns is the code it
+       compiled from its state, which starts with the store; code
+       compiled with the word unset, which would store NULL over the
+       record, is never returned here. */
+    if (stub_word.word != NULL && *stub_word.word != NULL && result != NULL) {
+        int n = le_frame_word_store_size(result);
+        extra_assert(n > 0);
+        result += n;
+    }
     stub_word = *saved;
     return result;
 }
