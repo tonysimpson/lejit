@@ -696,7 +696,7 @@ le_gen_make_real(le_compact_t *c)
 #endif
     /* the block's references are the object's now: a block made real
        keeps only its link to it (compact.c:free_made_real) */
-    Le_DECREF(c->slots[2]);
+    Py_DECREF(func);
     c->slots[2] = 0;
     return (PyObject *)gen;
 }
@@ -902,8 +902,12 @@ adopt(PyThreadState *ts, le_frame_t *f, bool async_ok)
     tail->w = *LE_GEN_BLOCK_WORDS(c);
     tail->real = (uintptr_t)gen + LE_COMPACT_TAG;
     for (k = 2; k < 3 + n; k++) {
-        Le_DECREF(c->slots[k]);
+        uintptr_t word = c->slots[k];
         c->slots[k] = 0;
+        if (word & LE_COMPACT_TAG)
+            Le_DECREF(word);
+        else
+            Py_XDECREF((PyObject *)word);
     }
     le_compact_release(c);
     /* the frame as an unstarted real one's: the parameters, unboxed */
@@ -1144,7 +1148,8 @@ gen_send(PyObject *g, PyObject *v)
     PyObject *out;
     if (!le_gen_is_ours(g))
         return cpython[kind_of_type(Py_TYPE(g))].send(g, v);
-    return method_result(real_step(g, v, &out), out);
+    le_send_t r = real_step(g, v, &out);
+    return method_result(r, out);
 }
 
 #if LE_HAS_ITER_SEND
@@ -1462,7 +1467,8 @@ wrapper_send(PyObject *cw, PyObject *v)
     PyObject *out;
     if (!le_gen_is_ours(CW(cw)))
         return cpython[WRAPPER].send(cw, v);
-    return method_result(real_step(CW(cw), v, &out), out);
+    le_send_t r = real_step(CW(cw), v, &out);
+    return method_result(r, out);
 }
 
 static PyObject *

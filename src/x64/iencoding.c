@@ -1388,6 +1388,8 @@ psyco_gen_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent)
     if (ccflags)
         PUSH_CC();
     XMM_SPILL();
+    /* RAX brings the value sent: not kept, so the pops after don't undo it */
+    NEED_REGISTER(REG_X64_RAX);
     for (i = 0; i < REG_TOTAL; i++) {
         reg_pos[i] = RUNTIME_STACK_NONE;
         if (REG_NUMBER(po, i) != NULL) {
