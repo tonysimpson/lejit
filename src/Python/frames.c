@@ -2770,6 +2770,31 @@ le_frame_take_ownership(le_frame_rec_t **word, long place)
 }
 
 DEFINEFN void
+le_gen_end_take_ownership(le_frame_rec_t **word, le_frame_t *f,
+                          const le_gen_taken_t *t)
+{
+    PyCodeObject *co = le_frame_code(f);
+    int i, n = n_locals_plus(co);
+    PyObject *small[32], **values;
+    PyObject *et, *ev, *etb;
+    PyErr_Fetch(&et, &ev, &etb);
+    values = n <= 32 ? small : PyMem_Malloc(n * sizeof(PyObject *) + 1);
+    /* the frame base is just above the word (word_at) */
+    if (values != NULL &&
+        base_locals((char *)word + sizeof(long), 0, co, values)) {
+        for (i = 0; i < t->ntaken; i++) {
+            int k = t->taken[i];
+            le_frame_word_set(f, k, values[k]);
+            values[k] = NULL;
+        }
+        for (i = 0; i < n; i++) Py_XDECREF(values[i]);
+    }
+    if (values != small)
+        PyMem_Free(values);
+    PyErr_Restore(et, ev, etb);
+}
+
+DEFINEFN void
 psyco_inline_frame_ends(le_frame_rec_t **word, long level, long place)
 {
     le_frame_rec_t *r = *word;

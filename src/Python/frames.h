@@ -469,6 +469,14 @@ typedef struct {
 } le_gen_taken_t;
 EXTERNFN void
 psyco_gen_take_written(le_frame_t *f, const le_gen_taken_t *t);
+/* Called from a resumable generator's run that ends on its frame 'f'
+   while someone else holds the frame's object (pycompiler.c:gen_end_held),
+   whose machine frame's frame_obj word is 'word': the locals 't' that the
+   run holds go into the frame, through the map of this call, as
+   le_frame_take_ownership gives a call's frame object its final locals */
+EXTERNFN void
+le_gen_end_take_ownership(le_frame_rec_t **word, le_frame_t *f,
+                          const le_gen_taken_t *t);
 /* how many runs keep what Python wrote in their frames' locals
    (psyco_frame_write_locals): none, and no run has anything to take */
 EXTERNVAR int psyco_frames_written;
