@@ -36,21 +36,3 @@ psyco_gen_resume(PsycoObject *po, vinfo_t *vgen, vinfo_t *vsent, int how,
 {
     UNBUILT("psyco_gen_resume");
 }
-
-/* a generator's body's frame object (area c, Python/frames.c) */
-EXTERNFN PyFrameObject *
-le_gen_body_frame(le_gen_words_t *w, PyFunctionObject *func);
-DEFINEFN PyFrameObject *
-le_gen_body_frame(le_gen_words_t *w, PyFunctionObject *func)
-{
-    UNBUILT("le_gen_body_frame");
-}
-
-/* real form: genrebuild-b's, used by frames.c until it is merged */
-EXTERNFN PyObject *
-le_gen_real_of_words(le_gen_words_t *w);
-DEFINEFN PyObject *
-le_gen_real_of_words(le_gen_words_t *w)
-{
-    UNBUILT("le_gen_real_of_words");
-}

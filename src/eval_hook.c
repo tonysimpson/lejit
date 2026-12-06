@@ -1214,8 +1214,18 @@ static PyObject *
 eval_frame(PyThreadState *tstate, le_frame_t *frame, int throwflag)
 {
     if (le_frame_code(frame)->co_flags & LE_GENERATOR_FLAGS) {
+#if LE_HAS_INTERPRETER_FRAME
         PyObject *result;
         bool made;
+#if !LE_HAS_EVAL_FRAME_POPS
+        if (frame == gen_ending_frame) {
+            /* the value gen_send_ex2 sent */
+            LE_FRAME_WORD(frame, --frame->stacktop) = NULL;
+            Py_DECREF(Py_None);
+            gen_ending_frame = NULL;
+            return gen_ending_result;
+        }
+#endif
         if (frame->owner == FRAME_OWNED_BY_GENERATOR)
             return le_gen_is_ours((PyObject *)le_frame_gen(frame))
                        ? le_gen_hook(tstate, frame, throwflag)
@@ -1230,6 +1240,10 @@ eval_frame(PyThreadState *tstate, le_frame_t *frame, int throwflag)
             if (made)
                 return result;
         }
+#else
+        if (frame->f_gen != NULL && le_gen_is_ours(frame->f_gen))
+            return le_gen_hook(tstate, frame, throwflag);
+#endif
         return original_eval_frame(tstate, frame, throwflag);
     }
     return LeFunc_Eval(tstate, frame, throwflag);

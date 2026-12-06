@@ -22,12 +22,4 @@ EXTERNFN PyObject *
 le_gen_of_call(PyThreadState *ts, le_frame_t *f, PyObject *done, bool *made);
 #endif
 
-/* A coroutine 'coro' of ours made now while its origin is tracked
-   (sys.set_coroutine_origin_tracking_depth) or a wrapper is set
-   (sys.set_coroutine_wrapper): its origin recorded, or the wrapper's
-   result. 'coro''s reference is taken; a new reference, or NULL with an
-   exception. */
-EXTERNFN PyObject *
-le_coro_watched(PyObject *coro);
-
 #endif /* LE_GENREAL_H */
