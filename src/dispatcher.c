@@ -1817,7 +1817,20 @@ stub_pool_reserve(size_t n)
         LE_RELOC_SLOT_END(&o->stub_pool);
         LE_RELOC_SLOT_END(&o->stub_pool_end);
     }
+#if ALL_CHECKS
+    le_compiler()->pool_reserved = true;
+#endif
     return o->stub_pool;
+}
+
+/* the pool's room was used up to 'end' */
+static void
+stub_pool_used(le_piece_t *o, code_t *end)
+{
+    o->stub_pool = end;
+#if ALL_CHECKS
+    le_compiler()->pool_reserved = false;
+#endif
 }
 
 /* Constants that compiled code reads RIP-relative (x64/iencoding.h:MOV_R_I)
@@ -1912,8 +1925,12 @@ psyco_promotion_slot(code_t *at)
 DEFINEFN void *
 psyco_new_stub(PsycoObject *po, void *fn, size_t size, code_t **stub)
 {
-    *stub = stub_pool_reserve(STUB_SIZE_MAX);
-    return write_stub(po, fn, size, &POOL_OWNER->stub_pool);
+    void *r;
+    code_t *end;
+    *stub = end = stub_pool_reserve(STUB_SIZE_MAX);
+    r = write_stub(po, fn, size, &end);
+    stub_pool_used(POOL_OWNER, end);
+    return r;
 }
 
 /* A respawn's record in the stub pool, unaligned, after its stub. Of a
@@ -2009,7 +2026,7 @@ new_pooled_respawn(PsycoObject *po, code_t **stub)
     r.cnt = (uint16_t)po->respawn_cnt;
     r.chunk = (uint16_t)(record - (o->stub_pool_end - o->stub_chunk));
     memcpy(record, &r, sizeof(r));
-    o->stub_pool = record + sizeof(pooled_respawn_t);
+    stub_pool_used(o, record + sizeof(pooled_respawn_t));
     return record;
 }
 
@@ -4514,7 +4531,7 @@ promotion_need_chain(rt_promotion_t *fs, int n)
         return;
     cap = fs->chain == NULL && n <= 1 ? 1 : PROMOTION_CHAIN_MAX;
     chain = stub_pool_reserve(PROMOTION_CHAIN_SIZE(cap));
-    POOL_OWNER->stub_pool += PROMOTION_CHAIN_SIZE(cap);
+    stub_pool_used(POOL_OWNER, chain + PROMOTION_CHAIN_SIZE(cap));
     for (i = 0; i < CHAIN_COUNT(fs); i++) {
         long value;
         code_t *target;

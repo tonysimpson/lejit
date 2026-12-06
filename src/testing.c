@@ -530,6 +530,8 @@ yield_gil(void)
     PyThreadState *ts;
     if (le_compiler()->depth == 0)
         return;
+    /* a stub pool's room is taken and used with the GIL held throughout */
+    psyco_assert(!le_compiler()->pool_reserved);
     ts = PyEval_SaveThread();
     sched_yield();
     PyEval_RestoreThread(ts);

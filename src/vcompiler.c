@@ -833,32 +833,40 @@ psyco_assert_field(PsycoObject *po, vinfo_t *vi, defield_t df, long value)
 /*****************************************************************/
 
 typedef code_t *(*resume_fn_t)(PsycoObject *po, void *extra);
+/* 'users': the compiles of it open, on every thread, any of which may
+   run out of memory and start again from the parked state */
 typedef struct {
     parked_state_t state;
     resume_fn_t resume_fn;
     void *jump_to_fix;
+    int users;
 } coding_pause_t;
 
 static code_t *
-do_resume_coding_body(coding_pause_t *cp);
+do_resume_coding_body(coding_pause_t *cp, code_t *stub);
 /* a stub function: 'value' (RSI) is used only by promotions */
 static code_t *
 do_resume_coding(coding_pause_t *cp, long value)
 {
     code_t *r;
+    code_t *stub = le_jump_target((code_t *)cp->jump_to_fix);
     le_compile_guard_t g;
+    cp->users++;
     LE_COMPILE_BEGIN(LE_ENTER_PAUSE);
     psyco_guard_push(&g);
     if (sigsetjmp(g.env, 0) != 0)
         psyco_guard_retry(&g);
-    r = do_resume_coding_body(cp);
+    r = do_resume_coding_body(cp, stub);
     psyco_guard_pop(&g);
     LE_COMPILE_END(LE_ENTER_PAUSE);
+    if (--cp->users == 0 && le_compiler()->stub_piece == NULL)
+        psyco_park_release(&cp->state);
     return psyco_code_moved(r);
 }
 
+/* 'stub': where the pause's jump went when its compile began */
 static code_t *
-do_resume_coding_body(coding_pause_t *cp)
+do_resume_coding_body(coding_pause_t *cp, code_t *stub)
 {
     /* called when entering a coding_pause (described by 'cp'). The compile
        consumes the state, so it starts from a copy, and the parked one is
@@ -874,14 +882,19 @@ do_resume_coding_body(coding_pause_t *cp)
     target = (cp->resume_fn)(po, cp + 1);
     psyco_park_offer(NULL, NULL);
 
+    /* another compile of the pause, begun while this one ran, repointed
+       its jump first: that code stays, and this one's goes */
+    if (le_jump_target((code_t *)cp->jump_to_fix) != stub) {
+        psyco_guard_undo();
+        return le_jump_target((code_t *)cp->jump_to_fix);
+    }
+
     /* then fix the jump to point to 'target'. The state stays parked
        with the stub's piece: the stub is the jump's touch stub, and
        compiles again once the code is freed unused. A stub kept for good
        is never entered again. */
     le_touch_add((code_t *)cp->jump_to_fix, target);
     change_cond_jump_target(cp->jump_to_fix, target);
-    if (le_compiler()->stub_piece == NULL)
-        psyco_park_release(&cp->state);
     return target;
 }
 
@@ -925,6 +938,7 @@ psyco_coding_pause(PsycoObject *po, condition_code_t jmpcondition,
                                             the branch */
     extra_assert(!HAS_CCREG(po));
     cp->resume_fn = resume_fn;
+    cp->users = 0;
     if (extrasize > 0) /* 'extra' may be NULL */
         memcpy(cp + 1, extra, extrasize);
     psyco_stub_set_release(cp, &coding_pause_release);

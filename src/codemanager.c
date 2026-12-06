@@ -16,8 +16,6 @@ static void
 le_records_track(le_code_extra_t *x);
 static void
 code_written_add(long n);
-static bool
-untraced_now(void);
 
 /*** Executable memory ***/
 
@@ -2524,6 +2522,12 @@ touch_add(le_piece_t *from, le_piece_t *to, void *record, code_t *jump,
     t->armed = 0;
 }
 
+DEFINEFN code_t *
+le_jump_target(code_t *end)
+{
+    return rel32_target(end);
+}
+
 DEFINEFN void
 le_touch_add(code_t *jump, code_t *target)
 {
@@ -2721,7 +2725,6 @@ code_collect(bool tick, bool touch)
     le_code_extra_t *x;
     long i, n, nc = 0, ncold = 0, nall = 0;
     /* its own allocations aren't the program's, as a compile's aren't */
-    bool own_untraced = !untraced_now();
     le_untraced_begin();
     memset(&dropped, 0, sizeof(dropped));
     LE_STAT(le_stat_marks[0]++);
@@ -2855,19 +2858,18 @@ done:
 #endif
     code_live_after = le_code_bytes_live;
     code_written = 0;
-    if (own_untraced)
-        le_untraced_end();
+    le_untraced_end();
     pins_drop(&dropped); /* last, since a dealloc may run any code */
 }
 
-/* nothing is being compiled, in the main interpreter */
+/* nothing is being compiled, on any thread, in the main interpreter */
 static bool
 collect_allowed(void)
 {
     le_compiler_t *c = le_compiler();
     return PyThreadState_GET()->interp == PyInterpreterState_Main() &&
-           c->piece == NULL && c->depth == 0 && c->nopen == 0 &&
-           c->guard == NULL && !le_is_finalizing();
+           le_compiles_open == 0 && c->piece == NULL && c->depth == 0 &&
+           c->nopen == 0 && c->guard == NULL && !le_is_finalizing();
 }
 
 #if ALL_CHECKS
@@ -3330,13 +3332,11 @@ typedef struct {
 } untraced_domain_t;
 static untraced_domain_t untraced_domains[3] = {
     {PYMEM_DOMAIN_RAW}, {PYMEM_DOMAIN_MEM}, {PYMEM_DOMAIN_OBJ}};
+/* 'untraced': the hooks are in; 'untraced_users': the begins not yet
+   ended, on every thread, the first putting the hooks in and the last
+   taking them out */
 static bool have_under = false, untraced = false;
-
-static bool
-untraced_now(void)
-{
-    return untraced;
-}
+static int untraced_users = 0;
 
 /* tracemalloc's domain for PyMem and PyObject blocks */
 #define LE_TRACEMALLOC_DOMAIN 0
@@ -3422,7 +3422,7 @@ le_untraced_begin(void)
 {
     PyMemAllocatorEx now[3];
     int i, tracing;
-    if (untraced)
+    if (untraced_users++ > 0)
         return;
     /* tracemalloc hooks every domain: the object one tells */
     PyMem_GetAllocator(PYMEM_DOMAIN_OBJ, &now[2]);
@@ -3458,7 +3458,8 @@ DEFINEFN void
 le_untraced_end(void)
 {
     int i;
-    if (!untraced)
+    extra_assert(untraced_users > 0);
+    if (--untraced_users > 0 || !untraced)
         return;
     untraced = false;
     /* tracemalloc's own, unless something replaced the hook meanwhile (a
@@ -3661,6 +3662,7 @@ psyco_guard_abandon(void)
     c->piece = g->piece;
     c->depth = g->depth;
 #if ALL_CHECKS
+    c->pool_reserved = false;
     /* the jump skipped LE_RESPAWN_SITE's restore: the next point recorded
        would carry the abandoned one's site, which its replay can't match */
     psyco_respawn_file = g->respawn_file;

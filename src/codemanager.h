@@ -214,6 +214,9 @@ EXTERNFN code_t *
 le_touch_enter(le_piece_t *p, void *record);
 EXTERNFN void
 le_touch_add(code_t *jump, code_t *target);
+/* where the rel32 ending at 'end' goes */
+EXTERNFN code_t *
+le_jump_target(code_t *end);
 /* A jump of a return site's chain (returns.h), ending at 'jump', is
    touched as a stub's is: its record is 'record', in the piece 'from'
    holding the call, its stub 'stub' the site's, and le_touch_add_jump is
@@ -395,6 +398,10 @@ typedef struct le_compiler_s {
     struct note_s *notes;
     long nnotes;
     int notescap;
+    /* room taken in a stub pool and not yet moved past
+       (dispatcher.c:stub_pool_reserve): no other compile may run
+       meanwhile, as it could take the same room */
+    bool pool_reserved;
 #endif
 } le_compiler_t;
 EXTERNVAR _Thread_local le_compiler_t *le_compiler_here
@@ -497,7 +504,8 @@ enum {
     LE_ENTER_KINDS
 };
 /* from begin to end, while tracemalloc traces, the compiler's allocations
-   are made past it; nested calls do nothing */
+   are made past it; counted, on every thread, so that only the last end
+   puts tracemalloc back */
 EXTERNFN void
 le_untraced_begin(void);
 EXTERNFN void
