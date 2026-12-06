@@ -7861,6 +7861,16 @@ le_gen_unstarted_frame_start(struct le_gen_words_s *w, char *base)
     level_set(&r->level[0], f);
 }
 
+DEFINEFN int
+le_gen_unstarted_frame_visit(struct le_gen_words_s *w, visitproc visit,
+                             void *arg)
+{
+    Py_ssize_t i = unstarted.n == 0 ? -1 : unstarted_find(w);
+    if (i >= 0)
+        Py_VISIT(unstarted.frames[i]);
+    return 0;
+}
+
 DEFINEFN void
 le_gen_unstarted_frame_drop(struct le_gen_words_s *w)
 {

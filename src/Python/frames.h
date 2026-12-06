@@ -604,6 +604,11 @@ EXTERNFN void
 le_gen_unstarted_frame_start(struct le_gen_words_s *w, char *base);
 EXTERNFN void
 le_gen_unstarted_frame_drop(struct le_gen_words_s *w);
+/* the frame object kept for 'w', if any, visited, for its generator's
+   traverse */
+EXTERNFN int
+le_gen_unstarted_frame_visit(struct le_gen_words_s *w, visitproc visit,
+                             void *arg);
 /* where CPython's frame of a generator not started yet is: its
    RETURN_GENERATOR (the instruction after it where a frame's place is the
    next instruction), or before the first instruction; in bytes */

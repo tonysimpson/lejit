@@ -383,6 +383,12 @@ publish(PyObject *g, le_gen_words_t *w, int via)
     if (gen->gi_frame_state == FRAME_CREATED) {
         /* closed without running, as CPython's close() leaves it: the
            frame goes with the generator, or its locals now */
+        if (LE_GEN_ENDED_STATE == FRAME_CLEARED) {
+            /* no state between: cleared now, as CPython's close() clears
+               it */
+            frame_clear(gen, f);
+            return;
+        }
         gen->gi_frame_state = LE_GEN_ENDED_STATE;
 #if LE_HAS_GEN_CLOSE_LOCALS_ONLY
         {
@@ -1406,8 +1412,11 @@ gen_traverse(PyObject *g, visitproc visit, void *arg)
             Py_VISIT(LE_FRAME_CODE(f));
             Py_VISIT((PyObject *)le_frame_function(f));
             Py_VISIT(f->f_locals);
-            /* an unstarted one's parameters; ceval's frame's own words */
-            n = state == LE_GEN_CREATED ? LE_FRAME_CODE(f)->co_nlocalsplus
+            /* an unstarted one's parameters, which a close() without
+               running leaves in the frame till it is cleared; ceval's
+               frame's own words */
+            n = state == LE_GEN_CREATED || state == LE_GEN_FINISHED
+                    ? LE_FRAME_CODE(f)->co_nlocalsplus
                 : state == LE_GEN_HANDED_OFF
                     ? LE_FRAME_CODE(f)->co_nlocalsplus +
                           le_frame_stack_depth(f)
@@ -1425,7 +1434,8 @@ gen_traverse(PyObject *g, visitproc visit, void *arg)
         Py_VISIT(f->f_globals);
         Py_VISIT(f->f_builtins);
         Py_VISIT(f->f_locals);
-        n = state == LE_GEN_CREATED ? le_code_nlocalsplus(f->f_code)
+        n = state == LE_GEN_CREATED || state == LE_GEN_FINISHED
+                ? le_code_nlocalsplus(f->f_code)
             : state == LE_GEN_HANDED_OFF
                 ? le_code_nlocalsplus(f->f_code) + le_frame_stack_depth(f)
                 : 0;
@@ -1437,6 +1447,13 @@ gen_traverse(PyObject *g, visitproc visit, void *arg)
     if (kind == LE_GEN_ASYNC)
         Py_VISIT(((PyAsyncGenObject *)g)->ag_finalizer);
 #endif
+    /* the frame object gi_frame gave it while unstarted, which holds its
+       parameters too */
+    if (state == LE_GEN_CREATED) {
+        int err = le_gen_unstarted_frame_visit(w, visit, arg);
+        if (err)
+            return err;
+    }
     if (state != LE_GEN_SUSPENDED)
         return 0;
     traverse_visit = visit;
