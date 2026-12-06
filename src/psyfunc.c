@@ -1661,7 +1661,8 @@ coro_watched(PsycoObject *po, vinfo_t *vts)
 
 /* whether the coroutine of 'co' that the call being compiled makes is
    awaited at once, by the next instruction of a coroutine compiled to run
-   its awaits (GET_AWAITABLE), and its body can run as a call there */
+   its awaits (GET_AWAITABLE), and its body can run as a call there; in a
+   body (GENEXPR_BODY), one the await steps as a compact coroutine */
 static bool
 awaited_at_once(PsycoObject *po, PyCodeObject *co)
 {
@@ -1670,8 +1671,10 @@ awaited_at_once(PsycoObject *po, PyCodeObject *co)
     le_code_t c;
     le_instr_t in;
     if (!(caller->co_flags & CO_COROUTINE) ||
-        (mode != GENEXPR_RESUMABLE && mode != GENEXPR_DIRECT) ||
-        !psyco_is_startable_coroutine(co))
+        (mode == GENEXPR_BODY
+             ? !psyco_is_resumable_generator(co)
+             : (mode != GENEXPR_RESUMABLE && mode != GENEXPR_DIRECT) ||
+                   !psyco_is_startable_coroutine(co)))
         return false;
     c = le_code(caller);
     in = le_instr(c, po->pr.next_instr);
@@ -6310,7 +6313,7 @@ psyco_coro_start(PsycoObject *po, vinfo_t *v)
     int on;
     /* the function is known, for the coroutine made if it is realised
        (frames.c:psyco_coros_realise) */
-    if (!pending_runnable(po, v) ||
+    if (psyco_generator_mode(po) == GENEXPR_BODY || !pending_runnable(po, v) ||
         !(pending_code(v)->co_flags & CO_COROUTINE) ||
         !is_compiletime(v->array->items[iGENEXPR_FUNC]->source))
         return 0;

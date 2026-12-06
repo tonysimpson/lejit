@@ -318,7 +318,11 @@ le_gen_code_compiled(PyCodeObject *co)
 DEFINEFN int
 le_gen_compiled(PyFunctionObject *func)
 {
+#if LE_HAS_FRAME_BUILTINS_OF_FUNCTION
+    PyObject *builtins = func->func_builtins;
+#else
     PyObject *builtins = psy_get_builtins(func->func_globals);
+#endif
     if (builtins == NULL)
         return -1;
     return body_runs_compiled((PyCodeObject *)func->func_code,
@@ -483,7 +487,11 @@ start_from(le_gen_words_t *w, start_from_t *s)
 #endif
     }
     s->globals = func->func_globals;
+#if LE_HAS_FRAME_BUILTINS_OF_FUNCTION
+    s->builtins = func->func_builtins;
+#else
     s->builtins = psy_get_builtins(func->func_globals);
+#endif
     s->closure = func->func_closure;
 }
 

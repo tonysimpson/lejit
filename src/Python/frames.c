@@ -4136,12 +4136,40 @@ visit_compact_real(void *value, int form, int owned, void *unused)
     return 0;
 }
 
+/* the compact values a paused body on 'stack' holds, added to the
+   frame_values_t 'arg' */
+static void
+paused_compacts(char *stack, void *arg)
+{
+    frame_values_t *all = (frame_values_t *)arg;
+    le_gen_words_t *w = LE_GEN_TOP(stack)->owner;
+    le_call_record_t *r;
+    frame_values_t fv = {NULL, 0, 0, false};
+    int i;
+    if (w == NULL || (r = le_gen_record(w)) == NULL)
+        return;
+    record_values(r, LE_GEN_FRAME_BASE(stack), &fv);
+    for (i = 0; i < fv.n; i++)
+        if (fv.v[i].form == LE_FORM_COMPACT)
+            fv_add(all, fv.v[i].key, fv.v[i].value, LE_FORM_COMPACT,
+                   fv.v[i].owned);
+    PyMem_Free(fv.v);
+}
+
 DEFINEFN void
 psyco_frames_compact_real(void)
 {
     PyObject *t, *val, *tb;
+    frame_values_t paused = {NULL, 0, 0, false};
+    int i;
     PyErr_Fetch(&t, &val, &tb);
     psyco_frames_visit(visit_compact_real, NULL);
+    /* and those paused bodies hold: found first, as making one real can
+       move a generator's words */
+    le_gen_stacks_each(paused_compacts, &paused);
+    for (i = 0; i < paused.n; i++)
+        visit_compact_real(paused.v[i].value, LE_FORM_COMPACT, 0, NULL);
+    PyMem_Free(paused.v);
     PyErr_Clear();
     PyErr_Restore(t, val, tb);
 }
