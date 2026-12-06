@@ -3283,16 +3283,20 @@ runs_compiled(PyFrameObject *f)
 
 /* the real frame object 'f', if compiled code runs its code, is that
    run's own frame's frame object, held by its record, so that it gets the
-   locals and the place the run ends with (le_frame_take_ownership) */
+   locals and the place the run ends with (le_frame_take_ownership). Not
+   once the run's own frame is returning: the frees of its locals have no
+   record, and nothing would take it. */
 DEFINEFN void
 psyco_frame_stands(PyFrameObject *f)
 {
     run_entry_t e;
     le_frame_rec_t **word, *r;
+    le_call_record_t *in;
     char *base;
     if (f == NULL || keeps_own_locals(le_pyframe_code(f)) ||
         !le_frame_is_executing(f) || !run_of_frame(le_frame_of(f), &e) ||
-        e.fr->resumed || (base = entry_own_base(&e)) == NULL)
+        e.fr->resumed || (base = entry_own_base(&e)) == NULL ||
+        base_call(base, &in) == NULL || in == NULL)
         return;
     word = word_at(base);
     if (*word != NULL && ((*word)->base != base || (*word)->taken ||
