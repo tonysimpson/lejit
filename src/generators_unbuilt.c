@@ -111,32 +111,3 @@ le_gen_paused_each(void (*mark)(code_t *at, void *arg), void *arg)
 {
     UNBUILT("le_gen_paused_each");
 }
-
-/* close, throw, drop, async */
-DEFINEFN int
-le_gen_close(PyObject *g, le_gen_words_t *w)
-{
-    UNBUILT("le_gen_close");
-}
-DEFINEFN le_send_t
-le_gen_throw(PyObject *g, le_gen_words_t *w, PyObject *typ, PyObject *val,
-             PyObject *tb, PyObject **out)
-{
-    UNBUILT("le_gen_throw");
-}
-DEFINEFN void
-le_gen_drop(le_compact_t *c)
-{
-    UNBUILT("le_gen_drop");
-}
-DEFINEFN bool
-le_agen_running(le_gen_words_t *w)
-{
-    UNBUILT("le_agen_running");
-}
-DEFINEFN int
-le_agen_first_step(PyObject *agen)
-{
-    UNBUILT("le_agen_first_step");
-}
-DEFINEVAR PyTypeObject le_asend_type, le_athrow_type;
