@@ -641,6 +641,11 @@ psyco_stack_seen(PsycoObject *po)
    goes back to; 'body_word', if not NULL, is a copy of the frame base,
    on either stack. The body's own frame is all there is on its stack,
    and these are the only words that point into it. */
+/* how many words above the stack pointer, on the thread's stack, may point
+   into a body's stack: a call's frame base and arguments, its padding and
+   the word holding the body's frame base, below what a stub saves */
+#define LE_GEN_FIT_SCAN 64
+
 static void
 word_moved(char **word, char *lo, char *hi, long d)
 {
@@ -680,6 +685,17 @@ le_gen_stack_fit(char **base_word, char **rsp_word, char **body_word)
     word_moved(body_word, lo, old, d);
     word_moved(rsp_word, lo, old, d);
     word_moved(base_word, lo, old, d);
+    if (*rsp_word < lo + d || *rsp_word >= stack) {
+        /* stopped on the thread's stack, back from a call the body made
+           there (x64/iencoding.c:switch_to_thread): the call's frame base
+           and the word the body's stack pointer is restored from sit
+           above that stack pointer, with the registers the stub saved */
+        char **at = (char **)*rsp_word;
+        int k;
+        for (k = 0; k < LE_GEN_FIT_SCAN; k++)
+            if (at[k] >= lo && at[k] < old)
+                at[k] += d;
+    }
     le_frame_moved(LE_GEN_FRAME_BASE(old), LE_GEN_FRAME_BASE(stack));
     w->stack = stack;
     le_gen_stack_free(old);

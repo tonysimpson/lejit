@@ -1507,11 +1507,11 @@ psyco_gen_finished_store(PsycoObject *po, code_t *stub)
         psyco_inc_stackdepth(po);                                      \
     } while (0)
 
-/* psyco_call_psyco_on_frame, or with 'ventry' NULL psyco_gen_seg_resume */
+/* psyco_call_psyco_on_frame, or with 'ventry' NULL psyco_gen_resume_call */
 static vinfo_t *
 call_on_frame(PsycoObject *po, vinfo_t *ventry, Source argsources[],
               int argcount, vinfo_t *vframe, le_returns_t *returns,
-              int *context)
+              int *context, code_t *running, int k)
 {
     int i;
     bool ccflags;
@@ -1604,19 +1604,16 @@ call_on_frame(PsycoObject *po, vinfo_t *ventry, Source argsources[],
 
 call:
     if (ventry == NULL) {
-        /* the segment and the value sent, the last two arguments; where
-           the return address goes, the stack the body's calls run on
-           (LE_SWITCHES_C), and its call address, running from now */
+        /* the words and the value sent, the last two arguments; the call
+           address loaded, 'running' stored in its place, and the call
+           made as any compiled call, the context in R10 and the words in
+           R11: the code it reaches switches stacks (psyco_gen_switch_in) */
         MOV_R_O(REG_X64_R11, REG_X64_RSP, sizeof(long));
         MOV_R_O(REG_X64_RAX, REG_X64_RSP, 2 * sizeof(long));
-        LEA_R_O(REG_X64_R10, REG_X64_RSP, -(long)sizeof(long));
-        MOV_O_R(REG_X64_R11, offsetof(le_gen_seg_t, consumer_sp), REG_X64_R10);
-        AND_R_I8(REG_X64_R10, -16);
-        MOV_FS_R(le_seg_c_sp_at, REG_X64_R10);
-        MOV_R_O(REG_X64_RCX, REG_X64_R11, offsetof(le_gen_seg_t, call));
-        MOV_R_I(REG_X64_R10, (long)le_gen_seg_running);
-        MOV_O_R(REG_X64_R11, offsetof(le_gen_seg_t, call), REG_X64_R10);
-        RETURN_CONTEXT_SET(0);
+        MOV_R_O(REG_X64_RCX, REG_X64_R11, offsetof(le_gen_words_t, call));
+        MOV_R_I(REG_X64_RDX, (long)running);
+        MOV_O_R(REG_X64_R11, offsetof(le_gen_words_t, call), REG_X64_RDX);
+        RETURN_CONTEXT_SET(k);
         CALL_R_HERE(REG_X64_RCX);
     }
     else if (is_compiletime(sentry)) {
@@ -1670,15 +1667,17 @@ psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
                           le_returns_t *returns, int *context)
 {
     return call_on_frame(po, ventry, argsources, argcount, vframe, returns,
-                         context);
+                         context, NULL, 0);
 }
 
 DEFINEFN
 vinfo_t *
-psyco_gen_seg_resume(PsycoObject *po, Source argsources[2], vinfo_t *vframe,
-                     le_returns_t *returns, int *context)
+psyco_gen_resume_call(PsycoObject *po, Source argsources[2], vinfo_t *vwords,
+                      code_t *running, int k, le_returns_t *returns,
+                      int *context)
 {
-    return call_on_frame(po, NULL, argsources, 2, vframe, returns, context);
+    return call_on_frame(po, NULL, argsources, 2, vwords, returns, context,
+                         running, k);
 }
 #undef PUSH_SOURCE
 

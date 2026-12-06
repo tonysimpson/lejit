@@ -34,6 +34,7 @@
 #include "Python/frames.h"
 #include "Python/pyruntime.h"
 #include "Python/genrecord.h"
+#include "generators.h"
 #include "Python/pycompiler.h"
 #include "codemanager.h"
 #include "mergepoints.h"
@@ -4100,6 +4101,175 @@ step_enter(PsycoObject *po, vinfo_t *vts, int through_c, bool untested)
    in out's item, 0 with what it returned. 'through_c' how CPython runs the
    step from C (next(), send()), or LE_C_NONE as FOR_ITER_GEN and SEND_GEN
    run it. */
+PyAPI_FUNC(int) _PyGen_SetStopIterationValue(PyObject *);
+
+/* The StopIteration a generator's end gives next() and send(), as
+   gen_send_ex2 sets it; always -1 */
+static int
+cimpl_gen_stop(PyObject *value)
+{
+    if (value == Py_None)
+        PyErr_SetNone(PyExc_StopIteration);
+    else
+        _PyGen_SetStopIterationValue(value);
+    return -1;
+}
+
+/* the words of 'vgen', a real generator, coroutine or async generator, or
+   NULL at run time where it isn't one of ours */
+static vinfo_t *
+gen_words(PsycoObject *po, vinfo_t *vgen)
+{
+    return psyco_generic_call(po, le_gen_words_of,
+                              CfReturnTypePtr | CfNoPython | CfNoBlock, "v",
+                              vgen);
+}
+
+/* After a resume came back in context 'context' with 'vres': the step's
+   outcome for gen_send, the generator's end told by its call address
+   (generators.h): NULL with the exception set in 'po' */
+static vinfo_t *
+gen_resumed(PsycoObject *po, vinfo_t *vwords, vinfo_t *vres, int context,
+            vinfo_array_t *out, int through_c)
+{
+    vinfo_t *vcall, *v;
+    condition_code_t cc;
+    int r;
+    if (context == LE_RETURN_ERROR) {
+        PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)), NULL);
+        return NULL;
+    }
+    if (context == 0)
+        vres->source = add_rtref(vres->source);
+    vcall = psyco_get_field_offset(po, vwords, FMUT(DEF_ARRAY(long, 0)),
+                                   offsetof(le_gen_words_t, call));
+    v = vcall == NULL ? NULL
+                      : integer_add_i(po, vcall, -(long)le_gen_finished_stubs,
+                                      false);
+    vinfo_xdecref(vcall, po);
+    cc = v == NULL ? CC_ERROR
+                   : integer_cmp_i(po, v, LE_GEN_KINDS * LE_GEN_STUB_SIZE,
+                                   Py_LT | COMPARE_UNSIGNED);
+    vinfo_xdecref(v, po);
+    r = gen_test(po, cc);
+    if (r < 0) {
+        vinfo_decref(vres, po);
+        return NULL;
+    }
+    if (out != NULL) {
+        out->items[0] = vres;
+        return r ? psyco_vi_Zero() : psyco_vi_One();
+    }
+    if (!r)
+        return vres;
+    /* ended: a for loop's end, or next()'s and send()'s StopIteration */
+    if (through_c == LE_C_NONE) {
+        vinfo_decref(vres, po);
+        PycException_SetVInfo(po, PyExc_StopIteration, psyco_vi_None());
+        return NULL;
+    }
+    v = psyco_generic_call(po, cimpl_gen_stop, CfReturnTypeInt | CfPyErrAlways,
+                           "v", vres);
+    vinfo_decref(vres, po);
+    extra_assert(v == NULL);
+    return NULL;
+}
+
+/* Compiled code's resume of 'vgen' (generators.h:psyco_gen_resume), as
+   gen_send steps it: 1 with '*result' set (NULL with the exception set in
+   'po'), 0 where the step goes through the generator's slots instead (on
+   the path being compiled), -1 with an exception. Only a real one of
+   ours, of a code known here, is resumed: the words found, CPython's view
+   of it written before and after (genreal.c), then the call. */
+static int
+gen_resume_step(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg,
+                vinfo_array_t *out, int through_c, vinfo_t **result)
+{
+    PyCodeObject *co;
+    PyTypeObject *tp;
+    vinfo_t *vts, *vwords, *vsent, *v;
+    Source sources[2];
+    le_gen_kind_t kind;
+    int r, context;
+    if (PsycoGenexpr_Check(vgen)) {
+        co = (PyCodeObject *)CompileTime_Get(
+                 vgen->array->items[iGENEXPR_CODE]->source)
+                 ->value;
+        if (!compute_vinfo(vgen, po))
+            return -1;
+        tp = (co->co_flags & CO_COROUTINE) ? &PyCoro_Type : &PyGen_Type;
+        Psyco_AssertType(po, vgen, tp);
+    }
+    else {
+        PyObject *o;
+        if (!compute_vinfo(vgen, po))
+            return -1;
+        tp = Psyco_NeedType(po, vgen);
+        if (tp == NULL)
+            return -1;
+        if (tp != &PyGen_Type && tp != &PyCoro_Type)
+            return 0;
+        v = code_of(po, vgen, GEN_code_word);
+        if (v == NULL)
+            return -1;
+        r = psyco_pyobj_atcompiletime_mega(po, v, &o);
+        vinfo_decref(v, po);
+        if (r <= 0)
+            return r;
+        co = (PyCodeObject *)o;
+    }
+    kind = le_gen_kind_of(co);
+    if (kind == LE_GEN_ASYNC || !is_runtime(vgen->source))
+        return 0;
+    /* a call's one test: the threshold, which a changed setting trips */
+    vts = le_tstate_load(po);
+    if (vts == NULL)
+        return -1;
+    r = call_refused(po, vts, co);
+    vinfo_decref(vts, po);
+    if (r != 0)
+        return r < 0 ? -1 : 0;
+    vwords = gen_words(po, vgen);
+    if (vwords == NULL)
+        return -1;
+    r = gen_test(po, integer_cmp_i(po, vwords, 0, Py_EQ));
+    if (r != 0) {
+        vinfo_decref(vwords, po);
+        return r < 0 ? -1 : 0;
+    }
+    /* the value sent, a new reference */
+    vsent = varg != NULL ? (vinfo_incref(varg), varg) : psyco_vi_None();
+    if (!compute_vinfo(vsent, po) || !psyco_incref_v(po, vsent)) {
+        vinfo_decref(vsent, po);
+        vinfo_decref(vwords, po);
+        return -1;
+    }
+    v = make_runtime_copy(po, vsent);
+    vinfo_decref(vsent, po);
+    vsent = v;
+    if (vsent == NULL ||
+        psyco_generic_call(po, le_gen_publish_running,
+                           CfNoReturnValue | CfNoPython | CfNoBlock, "v",
+                           vgen) == NULL) {
+        vinfo_xdecref(vsent, po);
+        vinfo_decref(vwords, po);
+        return -1;
+    }
+    sources[0] = vsent->source;
+    sources[1] = vwords->source;
+    v = psyco_gen_resume_call(po, sources, vwords, LE_GEN_RUNNING_STUB(kind),
+                              0, le_returns_of(co), &context);
+    vinfo_decref(vsent, po);
+    if (v == NULL) {
+        vinfo_decref(vwords, po);
+        return -1;
+    }
+    psyco_gen_publish(po, vgen, 0);
+    *result = gen_resumed(po, vwords, v, context, out, through_c);
+    vinfo_decref(vwords, po);
+    return 1;
+}
+
 static vinfo_t *
 gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
          vinfo_array_t *out, int through_c, vinfo_t *vasend,
@@ -4126,8 +4296,11 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
     vinfo_t *vseg = NULL;
     if (!PsycoInstance_MakeReal(po))
         return NULL;
-    /* every step through the replaced slots, until compiled resumes
-       (generators.h:psyco_gen_resume) take their place */
+    if (vasend == NULL && chain == NULL) {
+        r = gen_resume_step(po, vgen, varg, out, through_c, &v);
+        if (r != 0)
+            return r < 0 ? NULL : v;
+    }
     if (!compute_vinfo(vgen, po))
         return NULL;
     goto generic;
@@ -4506,10 +4679,8 @@ linked:
        return to the call: context 0 is an object (le_returns_of), what a
        body's end returns too; any other is a yield's. An error ends the
        step in its own context. */
-    vresult = on_seg ? psyco_gen_seg_resume(po, sources, vf, le_returns_of(co),
-                                            &context)
-                     : psyco_call_psyco_on_frame(po, ventry, sources, 2, vf,
-                                                 le_returns_of(co), &context);
+    vresult = psyco_call_psyco_on_frame(po, ventry, sources, 2, vf,
+                                        le_returns_of(co), &context);
     vinfo_decref(vsent, po);
     vsent = NULL;
     vinfo_decref(vf, po);

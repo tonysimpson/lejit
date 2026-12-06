@@ -259,12 +259,15 @@ EXTERNFN vinfo_t *
 psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
                           Source argsources[], int argcount, vinfo_t *vframe,
                           struct le_returns_s *returns, int *context);
-/* The same, resuming the body paused on the segment 'argsources[1]' with
-   the value sent 'argsources[0]', an object (segments.h): the call is
-   made here, to the segment's call address, with no glue. */
+/* The same, resuming the generator whose words are 'argsources[1]'
+   (generators.h) with 'argsources[0]', an object sent as a new reference
+   in context 0, or nothing in context 'k' (LE_RETURN_ERROR, or
+   LE_GEN_THROW_IN) with the exception set: 'running' stored as its call
+   address, and the call made here, to the call address it had. */
 EXTERNFN vinfo_t *
-psyco_gen_seg_resume(PsycoObject *po, Source argsources[2], vinfo_t *vframe,
-                     struct le_returns_s *returns, int *context);
+psyco_gen_resume_call(PsycoObject *po, Source argsources[2], vinfo_t *vwords,
+                      code_t *running, int k, struct le_returns_s *returns,
+                      int *context);
 
 /* A generator's yield from its body on its tiny stack (generators.h):
    every register kept, 'vvalue' in its return context (returns.h), with
