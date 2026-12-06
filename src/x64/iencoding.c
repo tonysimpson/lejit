@@ -786,7 +786,7 @@ switch_pad(PsycoObject *po)
    stack, 'pad' bytes lower (switch_pad), holds the body's frame base,
    'fb_off' above the segment's stack pointer, which stays in R10, and the
    stack is aligned for the 'nwords' words the call pushes. The words are
-   counted on the segment as if pushed there (switch_tag). */
+   counted on the segment as if pushed there. */
 static code_t *
 switch_to_thread(code_t *code, int nwords, long fb_off, long pad)
 {
@@ -799,19 +799,6 @@ switch_to_thread(code_t *code, int nwords, long fb_off, long pad)
     if (nwords & 1) {
         SUB_R_I8(REG_X64_RSP, 8);
     }
-    return code;
-}
-
-/* After those pushes: the segment's word where the callee's slot would be,
-   'slot_ofs' from its stack pointer (in R11), names the callee's slot,
-   'slot_at' words above the thread's stack pointer, tagged with 2
-   (psyco_next_stack_frame), so that a walk goes on to the callee. Changes
-   R10. */
-static code_t *
-switch_tag(code_t *code, long slot_ofs, int slot_at)
-{
-    LEA_R_O(REG_X64_R10, REG_X64_RSP, slot_at * (long)sizeof(long) + 2);
-    MOV_O_R(REG_X64_R11, slot_ofs, REG_X64_R10);
     return code;
 }
 
@@ -1212,8 +1199,8 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
         po->call_record != NULL ? LE_RETURN_SLOTS_OF(po->call_record) : NULL;
     BEGIN_CODE
 
-    /* add 16 byte aligned stack: the callee's slot, the arguments and
-       the frame base are pushed */
+    /* add 16 byte aligned stack: the arguments and the frame base are
+       pushed */
     do {
         stack_correction =
             (16 - ((((argcount + 1) * sizeof(long)) +
@@ -1221,24 +1208,20 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
                    16)) %
             16;
         stack_correction = level_stack_correction(
-            po, stack_correction, (argcount + 2) * sizeof(long));
+            po, stack_correction, (argcount + 1) * sizeof(long));
     } while (0);
     switched = LE_SWITCHES_C(po);
     if (switched) {
         /* the same words, on the thread's stack */
         long seg_depth = po->stack_depth;
-        ABOUT_TO_CALL_SUBFUNCTION(finfo);
-        code = switch_to_thread(code, argcount + 2, FRAME_BASE_OFFSET(),
+        code = switch_to_thread(code, argcount + 1, FRAME_BASE_OFFSET(),
                                 switch_pad(po));
-        PUSH_I8(-1);
         for (i = 0; i < argcount; i++) {
             PUSH_SEG_SOURCE(argsources[i], seg_depth);
             CODE_ROOM_IN_BLOCK();
         }
         PUSH_R(REG_X64_R10);
-        code = switch_tag(code, -(stack_correction + (long)sizeof(long)),
-                          argcount + 1);
-        po->stack_depth = seg_depth + stack_correction + sizeof(long);
+        po->stack_depth = seg_depth + stack_correction;
         finfo->nargs = argcount + 1;
         finfo_last(finfo)->link_stack_depth =
             po->stack_depth - INITIAL_STACK_DEPTH;
@@ -1252,12 +1235,7 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     STACK_CORRECTION(stack_correction);
     po->stack_depth += stack_correction;
 
-    PUSH_I8(-1); /* finfo */
-    psyco_inc_stackdepth(po);
-
-    ABOUT_TO_CALL_SUBFUNCTION(finfo);
     finfo->nargs = argcount + 1; /* and the frame base */
-    /* offset in stack to this this finfo */
     finfo_last(finfo)->link_stack_depth =
         po->stack_depth - INITIAL_STACK_DEPTH;
     finfo_last(finfo)->through_c = through_c != LE_C_NONE;
@@ -1298,16 +1276,13 @@ call:
         extra_assert(slots != NULL);
         psyco_return_slots_init(
             po, slots, returns,
-            switched ? switched_landing(argcount + 2, argcount + 1)
+            switched ? switched_landing(argcount + 1, argcount + 1)
                      : FRAME_BASE_OFFSET());
     }
     BEGIN_CODE
     if (switched)
-        code = compiled_call_back(code, argcount + 2, argcount + 1,
+        code = compiled_call_back(code, argcount + 1, argcount + 1,
                                   switch_base, switch_pad(po));
-    RETURNED_FROM_SUBFUNCTION();
-    ADD_R_I8(REG_X64_RSP, sizeof(long));
-    psyco_dec_stackdepth(po);
     /* remove stack correction */
     STACK_CORRECTION(-stack_correction);
     po->stack_depth -= stack_correction;
@@ -1514,23 +1489,20 @@ call_on_frame(PsycoObject *po, vinfo_t *ventry, Source argsources[],
                 : NULL;
     *context = 0;
     BEGIN_CODE
-    /* aligned as psyco_call_psyco's, with the frame's word too */
+    /* aligned as psyco_call_psyco's */
     stack_correction =
-        (16 - ((((argcount + 2) * sizeof(long)) + STACK_DEPTH_SINCE_CALL() +
+        (16 - ((((argcount + 1) * sizeof(long)) + STACK_DEPTH_SINCE_CALL() +
                 INITIAL_STACK_DEPTH) %
                16)) %
         16;
     stack_correction = level_stack_correction(po, stack_correction,
-                                              (argcount + 3) * sizeof(long));
+                                              (argcount + 1) * sizeof(long));
     switched = LE_SWITCHES_C(po);
     if (switched) {
         /* the same words, on the thread's stack (psyco_call_psyco) */
         long seg_depth = po->stack_depth;
-        ABOUT_TO_CALL_SUBFUNCTION(finfo);
-        code = switch_to_thread(code, argcount + 3, FRAME_BASE_OFFSET(),
+        code = switch_to_thread(code, argcount + 1, FRAME_BASE_OFFSET(),
                                 switch_pad(po));
-        PUSH_SEG_SOURCE(sframe, seg_depth);
-        PUSH_I8(-1);
         for (i = 0; i < argcount; i++) {
             PUSH_SEG_SOURCE(argsources[i], seg_depth);
             CODE_ROOM_IN_BLOCK();
@@ -1543,9 +1515,7 @@ call_on_frame(PsycoObject *po, vinfo_t *ventry, Source argsources[],
             else
                 MOV_R_R(REG_X64_RAX, getreg(sentry));
         }
-        code = switch_tag(code, -(stack_correction + 2 * (long)sizeof(long)),
-                          argcount + 1);
-        po->stack_depth = seg_depth + stack_correction + 2 * sizeof(long);
+        po->stack_depth = seg_depth + stack_correction;
         finfo->nargs = argcount + 1;
         finfo_last(finfo)->link_stack_depth =
             po->stack_depth - INITIAL_STACK_DEPTH;
@@ -1557,10 +1527,6 @@ call_on_frame(PsycoObject *po, vinfo_t *ventry, Source argsources[],
     }
     STACK_CORRECTION(stack_correction);
     po->stack_depth += stack_correction;
-    PUSH_SOURCE(sframe);
-    PUSH_I8(-1); /* finfo */
-    psyco_inc_stackdepth(po);
-    ABOUT_TO_CALL_SUBFUNCTION(finfo);
     finfo->nargs = argcount + 1; /* and the frame base */
     finfo_last(finfo)->link_stack_depth =
         po->stack_depth - INITIAL_STACK_DEPTH;
@@ -1583,8 +1549,7 @@ call_on_frame(PsycoObject *po, vinfo_t *ventry, Source argsources[],
 call:
     if (ventry == NULL) {
         /* the segment and the value sent, the last two arguments; where
-           the return address goes and the callee's slot, tagged to name
-           the body's (frames.c), the stack the body's calls run on
+           the return address goes, the stack the body's calls run on
            (LE_SWITCHES_C), and its call address, running from now */
         MOV_R_O(REG_X64_R11, REG_X64_RSP, sizeof(long));
         MOV_R_O(REG_X64_RAX, REG_X64_RSP, 2 * sizeof(long));
@@ -1592,8 +1557,6 @@ call:
         MOV_O_R(REG_X64_R11, offsetof(le_gen_seg_t, consumer_sp), REG_X64_R10);
         AND_R_I8(REG_X64_R10, -16);
         MOV_FS_R(le_seg_c_sp_at, REG_X64_R10);
-        MOV_R_O(REG_X64_R10, REG_X64_R11, offsetof(le_gen_seg_t, body_slot));
-        MOV_O_R(REG_X64_RSP, (argcount + 1) * (long)sizeof(long), REG_X64_R10);
         MOV_R_O(REG_X64_R10, REG_X64_R11, offsetof(le_gen_seg_t, call));
         MOV_R_I(REG_X64_RCX, (long)le_gen_seg_running);
         MOV_O_R(REG_X64_R11, offsetof(le_gen_seg_t, call), REG_X64_RCX);
@@ -1618,17 +1581,14 @@ call:
             extra_assert(slots != NULL);
             psyco_return_slots_init(
                 po, slots, returns,
-                switched ? switched_landing(argcount + 3, argcount + 1)
+                switched ? switched_landing(argcount + 1, argcount + 1)
                          : FRAME_BASE_OFFSET());
         }
     }
     BEGIN_CODE
     if (switched)
-        code = compiled_call_back(code, argcount + 3, argcount + 1,
+        code = compiled_call_back(code, argcount + 1, argcount + 1,
                                   switch_base, switch_pad(po));
-    RETURNED_FROM_SUBFUNCTION();
-    ADD_R_I8(REG_X64_RSP, 2 * sizeof(long));
-    po->stack_depth -= 2 * sizeof(long);
     STACK_CORRECTION(-stack_correction);
     po->stack_depth -= stack_correction;
     for (i = REG_TOTAL - 1; i >= 0; i--) {

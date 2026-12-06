@@ -209,9 +209,9 @@ typedef struct {
     char frame_obj_taken;   /* the frame's exit took ownership of its
                                frame objects (pycompiler.c:frame_obj_exit),
                                which it lets go once its locals have gone */
-    char return_tagged;     /* the frame's own slot holds its return tag
-                               (pycompiler.c:exit_function): a call on the
-                               way out leaves it, writing no note */
+    char return_tagged;     /* the frame is on its way out
+                               (pycompiler.c:exit_function): its calls get
+                               no record, so a walk doesn't see it */
     char inline_saved;      /* inline_ran_python of each inlined frame's
                                parent, saved while it runs: level k's
                                parent's at bit k - 1 */

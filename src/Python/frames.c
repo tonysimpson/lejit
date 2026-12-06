@@ -759,10 +759,7 @@ static _Thread_local char runs_started LE_FAST_TLS;
    The innermost compiled frame of each is in a C call, whose return
    address is just below where the thread's current_frame (or the one the
    next glue in saved) says, unless that is still the one from before the
-   glue: its code has made no such call. A run's compiled code is on the
-   stack from its glue's start to its return, while its root slot is not
-   psyco_no_frames; one being started or ended is found by its frame
-   alone. */
+   glue: its code has made no such call. */
 typedef struct {
     FrameRuntime *fr; /* NULL: a glue resuming a generator's segment */
     long *call;       /* where the innermost compiled frame's C call's

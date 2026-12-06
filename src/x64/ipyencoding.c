@@ -652,7 +652,7 @@ static code_t *
 site_begin(PsycoObject *po, code_t *code, reg_t rg, bool python, int xmm_area,
            free_site_t *fs, long (*note)(PsycoObject *, const long *))
 {
-    long reg_pos[REG_TOTAL], word;
+    long reg_pos[REG_TOTAL];
     reg_t r;
     int n = 0;
     fs->npushed = 0;
@@ -679,9 +679,7 @@ site_begin(PsycoObject *po, code_t *code, reg_t rg, bool python, int xmm_area,
     }
     /* the record goes below the code (psyco_code_record) */
     po->code = code;
-    word = note(po, reg_pos);
-    if (word != 0)
-        SAVE_IMMED_TO_EBP_BASE(word, INITIAL_STACK_DEPTH);
+    note(po, reg_pos);
     return code;
 }
 

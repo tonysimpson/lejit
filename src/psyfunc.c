@@ -5406,7 +5406,6 @@ psyco_gen_inline_yield(PsycoObject *po, vinfo_t *value)
        but at a loop head */
     long depth = po->pr.stack_level - (po->pr.inlgen_at_loop ? 0 : 1);
     vinfo_array_t *words;
-    psyco_inline_exit(po, up);
     words = array_new(n);
     LOC_INLINING = NULL;
     for (k = 0; k < n; k++) {

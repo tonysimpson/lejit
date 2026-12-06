@@ -92,7 +92,6 @@ typedef struct le_gen_seg_s {
     char *sp;          /* the body's stack pointer, paused */
     code_t *call;      /* the call address */
     char *consumer_sp; /* where the running step's return address is */
-    void *body_slot;   /* the body's own frame's slot, tagged with 2 */
     PyObject **owner;  /* the record's word that names it */
     void *block;       /* the record's block, kept reachable */
     struct le_gen_seg_s *next_free;

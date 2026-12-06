@@ -5793,9 +5793,6 @@ exit_function(PsycoObject *po)
     for (pp = locals_plus;
          returning && pp < po->vlocals.items + po->vlocals.count; pp++)
         if (*pp != NULL && !is_compiletime((*pp)->source)) {
-            BEGIN_CODE
-            ABOUT_TO_RETURN(place);
-            END_CODE
             po->pr.return_tagged = 1;
             break;
         }
@@ -5887,11 +5884,6 @@ exit_function(PsycoObject *po)
         retsource = SOURCE_DUMMY;
     }
 
-    if (returning && !po->pr.return_tagged) {
-        BEGIN_CODE
-        ABOUT_TO_RETURN(place);
-        END_CODE
-    }
     if (!own_retsource)
         return psyco_finish_return(po, retsource, context);
     {
@@ -11509,8 +11501,6 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 po->pr.inlgen_kept = 0;
                 po->pr.inline_ran_python = 1;
             }
-            /* mark this point as an inline frame entry */
-            psyco_inline_enter(po);
             Psyco_ForgetClasses(po); /* the arguments' types */
             /* go on with compilation */
             clear_pseudo_exception(po);
@@ -11631,10 +11621,6 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                              ? le_place(le_code(po->pr.co),
                                         po->pr.next_instr & ~NEXT_INSTR_POP)
                              : -1;
-            /* mark this point as an inline frame exit: on a return, before
-               its locals go, as CPython pops the frame first */
-            if (returned)
-                psyco_inline_exit(po, depth);
             /* its locals go in order, each block with its own last holder
                (exit_function) */
             if (po->pr.instances && !PsycoCompact_OwnBorrowed(po, NULL))
@@ -11665,8 +11651,6 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             }
             if (gen)
                 psyco_gen_inline_ended(po, returned ? po->pr.val : NULL);
-            if (!returned)
-                psyco_inline_exit(po, depth);
             /* the inlined frame went on interpreted, or ran Python that may
                have exposed the caller's frame: so may the caller, after the
                instruction that called it */

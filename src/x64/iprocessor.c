@@ -60,18 +60,15 @@ parts_kept(code_t *code)
    calls, is fixed, for frame walks (frames.c, LE_GLUE_*): the saved R15,
    R14, R13, R12, RBX and RBP, the thread's current_frame as it was
    (Python/threadstate.h), the run's FrameRuntime, the thread's entry as
-   it was, the function a frameless run runs, the chain frame it entered
-   from (the run's own, or a frameless run's caller's), then the run's
-   root slot, whose address the glue writes into
-   the run's 'root'. The thread's entry is 'g' while the code runs; both
+   it was, the function a frameless run runs, and the chain frame it
+   entered from (the run's own, or a frameless run's caller's). The
+   thread's entry is 'g' while the code runs; both
    words are put back as the code returns. At 'g' is a copy of the return
    address, then LE_GLUE_PAD if the stack needed aligning, then the return
    address. Where LE_KEEPS_FRAME_POINTERS, RBP stays the glue's frame pointer
    while compiled code runs, which never changes it, so frame-pointer unwinders
    go from compiled code to the copy and on into the C that called it;
    elsewhere compiled code allocates RBP, and the layout stays the same. */
-DEFINEVAR struct stack_frame_info_s *psyco_no_frames =
-    (struct stack_frame_info_s *)-1;
 
 static void
 write_glue_run_code_fn(PsycoObject *po, bool aligned)
@@ -103,7 +100,6 @@ write_glue_run_code_fn(PsycoObject *po, bool aligned)
     MOV_FS_R(le_thread_entry_at, REG_X64_R11);
     PUSH_R(REG_X64_R9); /* the function */
     PUSH_R(REG_X64_R8); /* the chain frame */
-    PUSH_I8(-1);        /* the run's root slot */
     BEGIN_SHORT_JUMP(0);
     BEGIN_REVERSE_SHORT_JUMP(1);
     SUB_R_I8(REG_X64_RSI, 8);
@@ -129,11 +125,11 @@ write_glue_run_code_fn(PsycoObject *po, bool aligned)
     code = parts_kept(code);
     END_SHORT_JUMP(2);
     leave = code;
-    MOV_R_O(REG_X64_R10, REG_X64_RSP, 3 * sizeof(long));
+    MOV_R_O(REG_X64_R10, REG_X64_RSP, 2 * sizeof(long));
     MOV_FS_R(le_thread_entry_at, REG_X64_R10);
-    MOV_R_O(REG_X64_R10, REG_X64_RSP, 5 * sizeof(long));
+    MOV_R_O(REG_X64_R10, REG_X64_RSP, 4 * sizeof(long));
     MOV_FS_R(le_current_frame_at, REG_X64_R10);
-    ADD_R_I8(REG_X64_RSP, 6 * sizeof(long));
+    ADD_R_I8(REG_X64_RSP, 5 * sizeof(long));
     POP_R(REG_X64_R15);
     POP_R(REG_X64_R14);
     POP_R(REG_X64_R13);
@@ -181,7 +177,6 @@ psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[],
     int run_pushed = 1;
     int entry_saved = 1;
     int chain_and_function = 2;
-    int finfo_pushed = 1;
     int frame_base = 1;
     int return_address = 2; /* and its copy */
     bool aligned;
@@ -203,7 +198,7 @@ psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[],
      */
     aligned =
         !((argc + regs_saved + current_frame_saved + run_pushed + entry_saved +
-           chain_and_function + finfo_pushed + frame_base + return_address) &
+           chain_and_function + frame_base + return_address) &
           1);
     le_thread_state_enter();
     t = le_thread_state_get();
@@ -361,8 +356,8 @@ slot_of_return(PsycoObject *po, code_t *code, int k)
 }
 
 /* The switch to the segment in R11, the value sent in RAX, from a glue
-   entered as the stepping code's call (RSP at its return address, the
-   callee's slot four words above), as x64/iencoding.c:
+   entered as the stepping code's call (RSP at its return address), as
+   x64/iencoding.c:
    psyco_gen_seg_resume makes it where it is compiled: the body resumed in
    context 'k' (segments.h), at its call address, or through slot k of the
    record after it, with its stack pointer. Changes R10, R11 and RCX. */
@@ -373,8 +368,6 @@ seg_switch_in(PsycoObject *po, code_t *code, int k)
     MOV_R_R(REG_X64_R10, REG_X64_RSP);
     AND_R_I8(REG_X64_R10, -16);
     MOV_FS_R(le_seg_c_sp_at, REG_X64_R10);
-    MOV_R_O(REG_X64_R10, REG_X64_R11, SEG(body_slot));
-    MOV_O_R(REG_X64_RSP, 4 * sizeof(long), REG_X64_R10);
     MOV_R_O(REG_X64_R10, REG_X64_R11, SEG(call));
     MOV_R_I(REG_X64_RCX, (long)le_gen_seg_running);
     MOV_O_R(REG_X64_R11, SEG(call), REG_X64_RCX);
@@ -475,7 +468,7 @@ write_resume_from_c(PsycoObject *po, code_t *code, code_t *in)
     PUSH_R(REG_X64_R11);
     LEA_R_O(REG_X64_R11, REG_X64_RSP, 9 * sizeof(long));
     MOV_FS_R(le_thread_entry_at, REG_X64_R11);
-    PUSH_I8(-1);
+    PUSH_I8(0); /* no function */
     PUSH_R(REG_X64_RSI); /* LE_GLUE_CHAIN_AT, as no value is sent */
     PUSH_R(REG_X64_RDI);
     LEA_R_O(REG_X64_R11, REG_X64_RSP, 12 * sizeof(long));

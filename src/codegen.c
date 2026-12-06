@@ -481,16 +481,6 @@ psyco_call_address(PsycoObject *po, vinfo_t *vtarget, int flags,
     return r;
 }
 
-DEFINEFN
-void
-psyco_inline_enter(PsycoObject *po)
-{
-    struct stack_frame_info_s *finfo = psyco_finfo(NULL, po);
-    BEGIN_CODE
-    ABOUT_TO_CALL_SUBFUNCTION((long)finfo);
-    END_CODE
-}
-
 /* While the frame runs, its finfo slot holds an odd word: before a call
    that may go through C, (lasti << 1) | 1, for f_lineno of its emulated
    frame (frames.c:pvisitframes); a direct call to compiled code needs no
@@ -864,12 +854,7 @@ note_call_site(PsycoObject *po, int lasti, bool store, const long *reg_pos)
 static void
 psyco_note_call_site(PsycoObject *po, int lasti, bool store)
 {
-    long word = note_call_site(po, lasti, store, NULL);
-    if (word != 0) {
-        BEGIN_CODE
-        SAVE_IMMED_TO_EBP_BASE(word, INITIAL_STACK_DEPTH);
-        END_CODE
-    }
+    note_call_site(po, lasti, store, NULL);
 }
 
 DEFINEFN
@@ -1485,20 +1470,6 @@ psyco_locals_map(PsycoObject *po, int lasti, const long *reg_pos, int level,
             po->stack_depth - getstack(psyco_frame_obj_word(po)->source);
     memcpy(map->items, b.items, b.count * sizeof(long));
     return map;
-}
-
-DEFINEFN
-void
-psyco_inline_exit(PsycoObject *po, int levels)
-{
-    struct stack_frame_info_s *finfo =
-        levels > 0 ? psyco_finfo_inlined(po, levels) : NULL;
-    BEGIN_CODE
-    if (finfo != NULL)
-        ABOUT_TO_CALL_SUBFUNCTION((long)finfo);
-    else
-        RETURNED_FROM_SUBFUNCTION();
-    END_CODE
 }
 
 /*****************************************************************/

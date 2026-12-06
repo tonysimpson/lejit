@@ -550,21 +550,20 @@ le_gen_seg_begin(void *frame, PyObject *sent)
     if (entry == NULL || (s = gen_seg_take()) == NULL)
         return b;
     /* as the stepping code's call of the entry leaves the stack
-       (x64/iencoding.c:psyco_call_psyco_on_frame), aligned as it: in its
-       pad word, the entry, where the start stub finds it; the frame, the
-       body's slot, the value sent and the frame, a frame base, and the
-       return, into the end's glue */
+       (x64/iencoding.c:psyco_call_psyco_on_frame), aligned as it: the
+       entry, where the start stub finds it; the frame; a pad word; the
+       value sent and the frame, a frame base, and the return, into the
+       end's glue */
     top = (long *)s;
     top[-1] = (long)entry;
     top[-2] = (long)f;
-    top[-3] = -1;
+    top[-3] = 0;
     top[-4] = (long)sent;
     top[-5] = (long)f;
     top[-6] = 0;
     top[-7] = (long)le_gen_seg_exit_code;
     s->sp = (char *)&top[-7];
     s->call = le_gen_seg_start;
-    s->body_slot = (char *)&top[-3] + 2;
     s->owner = le_gen_seg_word(r);
     s->block = LE_GEN_BLOCK(r);
     *s->owner = (PyObject *)s;
