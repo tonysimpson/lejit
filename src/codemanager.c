@@ -56,6 +56,10 @@ typedef struct open_extent_s {
     code_t *jump, *jump_end;
 } open_extent_t;
 
+/* less than this left unused at the end of a chunk stays with its piece,
+   so that the free list doesn't fill with holes too small to use */
+#define GIVE_BACK_MIN 64
+
 /* executable memory is mapped this much at a time */
 #define REGION_SIZE (32 * 1024 * 1024)
 /* an open extent with less room than this is full: what is left of it
@@ -584,7 +588,7 @@ DEFINEFN code_t *
 psyco_code_take(size_t n)
 {
     code_t *end, *start = take_extent(n, n, &end);
-    if ((size_t)(end - start) - n < EXTENT_MIN)
+    if ((size_t)(end - start) - n < GIVE_BACK_MIN)
         n = end - start;
     else
         free_insert(start + n, end);
@@ -1739,10 +1743,6 @@ free_code(code_t *s, code_t *e)
     if (free_insert(s, e))
         free_release_pages(s, e);
 }
-
-/* less than this left unused at the end of a chunk stays with its piece,
-   so that the free list doesn't fill with holes too small to use */
-#define GIVE_BACK_MIN 64
 
 /* [start, end), in one of 'p''s extents and never written, goes back */
 static void
