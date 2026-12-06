@@ -495,12 +495,18 @@ le_eval_breaker_handler(void)
    before it (psyfunc.c:psyco_call_pyfunc). -1 with the exception set, for
    the caller to give the frame a traceback entry, as ceval's error path
    would. */
+bool
+le_eval_breaker_due_at_entry(PyThreadState *ts, PyCodeObject *co, int pos)
+{
+    return (_Py_atomic_load_uintptr_relaxed(&ts->eval_breaker) &
+            _PY_EVAL_EVENTS_MASK) &&
+           !le_breaker_skipped_at(co, pos);
+}
+
 int
 le_eval_breaker_at_entry(PyThreadState *ts, PyCodeObject *co, int pos)
 {
-    if (!(_Py_atomic_load_uintptr_relaxed(&ts->eval_breaker) &
-          _PY_EVAL_EVENTS_MASK) ||
-        le_breaker_skipped_at(co, pos))
+    if (!le_eval_breaker_due_at_entry(ts, co, pos))
         return 0;
     return _Py_HandlePending(ts);
 }
@@ -893,13 +899,19 @@ le_eval_breaker_handle_quiet(void)
    before it (psyfunc.c:psyco_call_pyfunc). -1 with the exception set, for
    the caller to give the frame a traceback entry, as ceval's error path
    would. */
+bool
+le_eval_breaker_due_at_entry(PyThreadState *ts, PyCodeObject *co, int pos)
+{
+    (void)ts;
+    return _Py_atomic_load_relaxed(
+               (_Py_atomic_int *)le_eval_breaker_address()) &&
+           !le_breaker_skipped_at(co, pos);
+}
+
 int
 le_eval_breaker_at_entry(PyThreadState *ts, PyCodeObject *co, int pos)
 {
-    (void)ts;
-    if (!_Py_atomic_load_relaxed(
-            (_Py_atomic_int *)le_eval_breaker_address()) ||
-        le_breaker_skipped_at(co, pos))
+    if (!le_eval_breaker_due_at_entry(ts, co, pos))
         return 0;
     return le_eval_breaker_handler();
 }

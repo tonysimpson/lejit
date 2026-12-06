@@ -1393,7 +1393,8 @@ compute_frame_word(PsycoObject *po, vinfo_t *v)
     return true;
 }
 
-/* from a locals map (codegen.c:lm_value), whose only item is the frame */
+/* from a call's record (codegen.c:record_gives), whose only item is the
+   frame */
 static PyObject *
 direct_compute_frame_word(vinfo_t *v, char *data)
 {
@@ -1901,8 +1902,8 @@ traceback_locals(PsycoObject *po, vinfo_t *tb)
    handlers only pass the exception on
    (mergepoints.c:psyco_handlers_only_implicit): its locals go to the
    traceback's frame as the exception leaves, as with no handler. Not an
-   inlined frame, which has no handlers: its calls map its parent's locals
-   too (codegen.c:psyco_note_call_site). */
+   inlined frame, which has no handlers: its calls' records give its
+   parent's locals too (codegen.c:psyco_note_call_site). */
 static bool
 frame_catches(PsycoObject *po)
 {
@@ -1920,7 +1921,7 @@ frame_catches(PsycoObject *po)
 static bool
 end_local_readable(PsycoObject *po, vinfo_t *v)
 {
-    if (!frame_catches(po) || psyco_locals_map_reads(v, 0))
+    if (!frame_catches(po) || psyco_record_reads(v, 0))
         return true;
     return compute_vinfo(v, po);
 }
@@ -1961,7 +1962,7 @@ map_reads_locals(PsycoObject *po)
     for (i = 0; i < n && ok; i++) {
         vinfo_t *v = LOC_LOCALS_PLUS[i];
         if (v == NULL || v->source == SOURCE_NOT_IMPORTANT ||
-            psyco_locals_map_reads(v, 0))
+            psyco_record_reads(v, 0))
             continue;
         if (held == NULL && PycException_Occurred(po) &&
             PycException_Is(po, &ERtPython)) {
@@ -2859,7 +2860,7 @@ load_global_rearmed(PsycoObject *po, changed_global_t *cg, vinfo_t **result)
     if (x != NULL &&
         !global_entry_find(cg->globals, cg->name, x, &shape, &offset))
         shape = -1;
-    sg = psyco_new_stub(&do_stale_global, sizeof(stale_global_t), &stub);
+    sg = psyco_new_stub(po, &do_stale_global, sizeof(stale_global_t), &stub);
     sg->guard = &cg->guard->entry;
     sg->globals = cg->globals;
     sg->name = cg->name;
@@ -5793,9 +5794,6 @@ exit_function(PsycoObject *po)
     for (pp = locals_plus;
          returning && pp < po->vlocals.items + po->vlocals.count; pp++)
         if (*pp != NULL && !is_compiletime((*pp)->source)) {
-            BEGIN_CODE
-            ABOUT_TO_RETURN(place);
-            END_CODE
             po->pr.return_tagged = 1;
             break;
         }
@@ -5887,11 +5885,6 @@ exit_function(PsycoObject *po)
         retsource = SOURCE_DUMMY;
     }
 
-    if (returning && !po->pr.return_tagged) {
-        BEGIN_CODE
-        ABOUT_TO_RETURN(place);
-        END_CODE
-    }
     if (!own_retsource)
         return psyco_finish_return(po, retsource, context);
     {
@@ -6542,6 +6535,7 @@ resume_in_ceval(PsycoObject *po, int next_instr, int *unwound)
     }
 #endif
     /* a coroutine's body started by its await goes on as its coroutine */
+    po->call_in_ceval = 1;
     if (psyco_generator_mode(po) == GENEXPR_DIRECT)
         result = psyco_generic_call(
             po, psyco_resume_run_coro, CfCommonNewRefPyObject, "vlllv", st,
@@ -6552,6 +6546,7 @@ resume_in_ceval(PsycoObject *po, int next_instr, int *unwound)
         result = psyco_generic_call(
             po, psyco_resume_run, CfCommonNewRefPyObject, "vll", st,
             (long)(next_instr - sizeof(_Py_CODEUNIT)), (long)nstack);
+    po->call_in_ceval = 0;
     vinfo_decref(st, po);
     if (result == NULL && !PycException_Is(po, &ERtPython))
         return 0;
@@ -6765,8 +6760,8 @@ compile_locals_and_stack(PsycoObject *po, int opcode, int oparg, int target,
             if (!end_local_readable(po, value))
                 break;
             /* a pending generator a local holds is never fused (more
-               than a temporary holds it), and the frame's locals maps
-               can't give it or a virtual one: it is made as it becomes a
+               than a temporary holds it), and the frame's records can't
+               give it or a virtual one: it is made as it becomes a
                local */
             if ((PsycoGenexpr_Check(value) || LE_VGEN_CHECK(value)) &&
                 !compute_vinfo(value, po))
@@ -11507,8 +11502,6 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 po->pr.inlgen_kept = 0;
                 po->pr.inline_ran_python = 1;
             }
-            /* mark this point as an inline frame entry */
-            psyco_inline_enter(po);
             Psyco_ForgetClasses(po); /* the arguments' types */
             /* go on with compilation */
             clear_pseudo_exception(po);
@@ -11629,10 +11622,6 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                              ? le_place(le_code(po->pr.co),
                                         po->pr.next_instr & ~NEXT_INSTR_POP)
                              : -1;
-            /* mark this point as an inline frame exit: on a return, before
-               its locals go, as CPython pops the frame first */
-            if (returned)
-                psyco_inline_exit(po, depth);
             /* its locals go in order, each block with its own last holder
                (exit_function) */
             if (po->pr.instances && !PsycoCompact_OwnBorrowed(po, NULL))
@@ -11663,8 +11652,6 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             }
             if (gen)
                 psyco_gen_inline_ended(po, returned ? po->pr.val : NULL);
-            if (!returned)
-                psyco_inline_exit(po, depth);
             /* the inlined frame went on interpreted, or ran Python that may
                have exposed the caller's frame: so may the caller, after the
                instruction that called it */

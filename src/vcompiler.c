@@ -867,6 +867,7 @@ do_resume_coding_body(coding_pause_t *cp)
     vinfo_t *unused;
     PsycoObject *po = psyco_unpark(&cp->state, &unused);
     code_t *target;
+    le_stub_frame_made(po);
     /* compiling goes on from the pause's own place */
     po->pr.no_replay = 0;
     psyco_park_offer(&cp->state, po);
@@ -919,7 +920,7 @@ psyco_coding_pause(PsycoObject *po, condition_code_t jmpcondition,
 
     /* the stub's record holds a coding_pause_t, then the 'extra' data */
     cp = (coding_pause_t *)psyco_new_stub(
-        &do_resume_coding, sizeof(coding_pause_t) + extrasize, &stub);
+        po, &do_resume_coding, sizeof(coding_pause_t) + extrasize, &stub);
     psyco_resolved_cc(po, jmpcondition); /* jmpcondition is true if we follow
                                             the branch */
     extra_assert(!HAS_CCREG(po));

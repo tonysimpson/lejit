@@ -99,8 +99,6 @@ static const le_stat_t le_stat_table[] = {
      3,
      {&psyco_stat_code_moved[0], &psyco_stat_code_moved[1],
       &psyco_stat_code_moved[2]}},
-    /* call-site notes' map indices made, and free for reuse (codegen.c) */
-    {"call_notes", 2, {&le_notes_made, &le_notes_free}},
     /* compiler states kept for pauses and promotions (dispatcher.h) */
     {"parked", 2, {&le_parked_live, &psyco_stat_parked_frozen}},
 #if LE_HAS_MONITORING

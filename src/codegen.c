@@ -25,7 +25,7 @@
 #include "psyfunc.h"
 
 static void
-psyco_note_call_site(PsycoObject *po, int lasti, bool store);
+psyco_note_call_site(PsycoObject *po, int lasti, bool python);
 
 static vinfo_t *
 integer_lshift_i(PsycoObject *po, vinfo_t *v1, long counter);
@@ -349,8 +349,8 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
     /* The arguments are made real above, with what they reach. The
        frame's other instances stay compact across the call, counted, as
        across a compiled call (PsycoInstance_MakeCompact): no real object
-       refers to one, so the call can reach them only through the frame's
-       locals map (pobject.c:direct_compute_compact), which makes them
+       refers to one, so the call can reach them only through the call's
+       record (pobject.c:direct_compute_compact), which makes them
        real, and the frame takes that up at its next head check. What the
        frame borrows is owned first, as the call may drop its lender. */
     if (po->pr.instances && !(flags & CfNoPython)) {
@@ -407,7 +407,7 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
             (vtarget != NULL || !psyco_cannot_block(c_function)))
             po->blocking_call = 1;
         /* the call clobbers the XMM registers: their values go to stack
-           slots now, where the locals map finds them */
+           slots now, where the call's record finds them */
         BEGIN_CODE
         code = psyco_xmm_store(po, code);
         END_CODE
@@ -415,9 +415,11 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
             po->pr.class_unchecked = 1; /* it may assign __class__ */
             po->pr.python_call = 1;
         }
-        /* a call that runs no Python is noted only where a collection
-           can run in it, and with no store: its return address finds it */
-        if ((!(flags & CfNoPython) || LE_GC_IN_ALLOCATION) &&
+        /* a call that runs no Python is noted only where it walks or a
+           collection can run in it, and with no store: its return address
+           finds it */
+        if ((!(flags & CfNoPython) || (flags & CfWalks) ||
+             LE_GC_IN_ALLOCATION) &&
             !po->pr.return_tagged)
             psyco_note_call_site(po,
                                  po->pr.call_site
@@ -426,7 +428,7 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
                                  !(flags & CfNoPython));
         vresult = run_time_call(po, c_function, vtarget, flags, count, argtags,
                                 args, totalstackspace);
-        po->pr.pending_map = NULL;
+        po->pr.call_noted = 0;
         po->call_record = NULL;
         /* on the error path too, which the compiler goes on with from
            here */
@@ -479,76 +481,20 @@ psyco_call_address(PsycoObject *po, vinfo_t *vtarget, int flags,
     return r;
 }
 
-DEFINEFN
-void
-psyco_inline_enter(PsycoObject *po)
-{
-    struct stack_frame_info_s *finfo = psyco_finfo(NULL, po);
-    BEGIN_CODE
-    ABOUT_TO_CALL_SUBFUNCTION((long)finfo);
-    END_CODE
-}
-
-/* While the frame runs, its finfo slot holds an odd word: before a call
-   that may go through C, (lasti << 1) | 1, for f_lineno of its emulated
-   frame (frames.c:pvisitframes); a direct call to compiled code needs no
-   note. An inlined frame's slot holds its record. */
-/* every map a note names, by index: (index << 1) | 1 fits the 32-bit
-   immediate of one store. The map belongs to the piece of the code making
-   the call, which keeps the index and gives it back when it dies; only a
-   frame running that code reads its notes, so no live note names a reused
-   index. */
-DEFINEVAR struct locals_map_s **psyco_locals_maps = NULL;
-DEFINEVAR long le_notes_made = 0, le_notes_free = 0;
-static int *free_notes = NULL;
-static int free_notes_cap = 0;
-
-static long
-note_index(void)
-{
-    long i;
-    le_piece_t *o = le_current_piece;
-    if (o != NULL && le_grow(&o->notes, &o->notescap, o->nnotes + 1, 8,
-                             sizeof *o->notes) < 0)
-        OUT_OF_MEMORY();
-    if (le_notes_free > 0)
-        i = free_notes[--le_notes_free];
-    else {
-        i = le_notes_made;
-        if ((i & (i - 1)) == 0) {
-            void *p = PyMem_Realloc(psyco_locals_maps,
-                                    2 * (i + 1) * sizeof(*psyco_locals_maps));
-            if (p == NULL || i >= (1L << 30))
-                OUT_OF_MEMORY();
-            psyco_locals_maps = p;
-        }
-        le_notes_made++;
-    }
-    if (o != NULL)
-        o->notes[o->nnotes++] = (int)i;
-    return i;
-}
-
-DEFINEFN
-void
-psyco_release_notes(int *notes, int n)
-{
-    int k;
-    if (le_grow(&free_notes, &free_notes_cap, le_notes_free + n, 64,
-                sizeof *free_notes) < 0)
-        return; /* those indices are not reused */
-    for (k = 0; k < n; k++) {
-        psyco_locals_maps[notes[k]] = NULL;
-        free_notes[le_notes_free++] = notes[k];
-    }
-}
-
-/* while a C call's map is made: whether the call can run Python, so
-   that a frame walk reads its values, each from a stack slot: one in a
-   callee-saved register is stored first. Else a walk can only come from a
-   collection, which needs the objects the frame holds as far as they are
-   known: such a value is not given. */
-static bool lm_spills;
+/* How ceval goes on with one level of the frame being compiled if a call
+   hands it over (frames.c:le_hand_off_thread), for the record's level
+   (le_record_frame_t): with LE_TAKEOVER_AFTER the call is the
+   instruction's own, whose last unit is at 'at', and its result goes on
+   the first 'stacktop' stack items; with LE_TAKEOVER_AGAIN ceval runs the
+   instruction at 'at' with the whole stack; LE_TAKEOVER_NONE where it
+   can't. */
+typedef struct {
+    int takeover, stacktop, at;
+#if !LE_HAS_EXCEPTION_TABLE
+    int nblocks;
+    int *blocks;
+#endif
+} resume_level_t;
 
 /* whether level 'level' of the frame being compiled can be handed to
    ceval at a call: not a generator's body, which runs on the generator's
@@ -582,43 +528,41 @@ psyco_resumable(PsycoObject *po)
            level_resumable(po, po->pr.inline_depth);
 }
 
-/* level 'level''s blocks into 'map', for ceval to go on with */
+/* level 'level''s blocks into 'l', for ceval to go on with */
 static void
-resume_blocks(PsycoObject *po, int level, struct locals_map_s *map)
+resume_blocks(PsycoObject *po, int level, resume_level_t *l)
 {
 #if !LE_HAS_EXCEPTION_TABLE
     int i, from = level == 0 ? 0 : po->pr.block_bases[level - 1];
     int to = level == po->pr.inline_depth ? po->pr.iblock
                                           : po->pr.block_bases[level];
-    map->nblocks = to - from;
-    if (map->nblocks <= 0) {
-        map->nblocks = 0;
+    l->nblocks = to - from;
+    if (l->nblocks <= 0) {
+        l->nblocks = 0;
         return;
     }
-    map->blocks = le_piece_alloc(3 * map->nblocks * sizeof(int));
-    for (i = 0; i < map->nblocks; i++) {
-        map->blocks[3 * i] = po->pr.blockstack[from + i].b_type;
-        map->blocks[3 * i + 1] = po->pr.blockstack[from + i].b_handler;
-        map->blocks[3 * i + 2] = po->pr.blockstack[from + i].b_level;
+    l->blocks = le_piece_alloc(3 * l->nblocks * sizeof(int));
+    for (i = 0; i < l->nblocks; i++) {
+        l->blocks[3 * i] = po->pr.blockstack[from + i].b_type;
+        l->blocks[3 * i + 1] = po->pr.blockstack[from + i].b_handler;
+        l->blocks[3 * i + 2] = po->pr.blockstack[from + i].b_level;
     }
 #else
     (void)po;
     (void)level;
-    (void)map;
+    (void)l;
 #endif
 }
 
 struct owned_walk {
     vinfo_t **seen;
     int n, size;
-    long *words;
-    int nwords, wsize;
-    const long *reg_pos; /* as psyco_locals_map's */
+    const long *reg_pos; /* as record_build's */
 };
 
-/* adds the references the frame owns in 'vi' and its fields to 'w';
-   false if one isn't on the stack (where a call pushed its register,
-   with reg_pos), or is a compact block's */
+/* whether every reference the frame owns in 'vi' and its fields is on the
+   stack (where a call pushed its register, with reg_pos), none a compact
+   block's */
 static bool
 owned_walk(struct owned_walk *w, vinfo_t *vi)
 {
@@ -639,11 +583,8 @@ owned_walk(struct owned_walk *w, vinfo_t *vi)
         if (pos == RUNTIME_STACK_NONE && w->reg_pos != NULL &&
             getreg(vi->source) != REG_NONE)
             pos = w->reg_pos[getreg(vi->source)];
-        if (pos == RUNTIME_STACK_NONE ||
-            le_grow(&w->words, &w->wsize, w->nwords + 1, 32,
-                    sizeof *w->words) < 0)
+        if (pos == RUNTIME_STACK_NONE)
             return false;
-        w->words[w->nwords++] = LM_WORD(LM_STACK, pos) | LM_OWNED;
     }
     if (vi->array != NULL)
         for (i = 0; i < vi->array->count; i++)
@@ -652,298 +593,554 @@ owned_walk(struct owned_walk *w, vinfo_t *vi)
     return true;
 }
 
-/* every reference the frame being compiled owns, into 'map'; false if
-   one can't be found from the map */
+/* whether every reference the frame being compiled owns can be found
+   from its record */
 static bool
-resume_owned(PsycoObject *po, struct locals_map_s *map, const long *reg_pos)
+resume_owned(PsycoObject *po, const long *reg_pos)
 {
-    struct owned_walk w = {NULL, 0, 0, NULL, 0, 0, reg_pos};
+    struct owned_walk w = {NULL, 0, 0, reg_pos};
     int i;
     bool ok = true;
     for (i = 0; i < po->vlocals.count && ok; i++)
         ok = owned_walk(&w, po->vlocals.items[i]);
-    if (ok && w.nwords > 0) {
-        map->owned = le_piece_alloc(w.nwords * sizeof(long));
-        memcpy(map->owned, w.words, w.nwords * sizeof(long));
-        map->nowned = w.nwords;
-    }
     PyMem_Free(w.seen);
-    PyMem_Free(w.words);
     return ok;
 }
 
-/* whether the map's words from '*p' give 'vi', as far as ceval needs */
+/* whether a record gives 'vi' as far as ceval needs it: a run-time value
+   from its stack slot, or its register where the call pushed it
+   (reg_pos) or, with none, stored first (record_spill); a virtual one
+   computed from its items (direct_compute_fn), up to a few levels deep */
 static bool
-lm_gives(long **p, vinfo_t *vi)
+record_gives(vinfo_t *vi, const long *reg_pos, int level)
 {
-    long w = *(*p)++;
-    int i, n;
-    bool ok = true;
-    switch (LM_KIND(w)) {
-        case LM_STACK:
+    int i;
+    reg_t rg;
+    if (vi == NULL || vi->refcount == 0)
+        return true;
+    switch (gettime(vi->source)) {
+        case RunTime:
+            if (getstack(vi->source) != RUNTIME_STACK_NONE)
+                return true;
+            rg = getreg(vi->source);
+            if (rg == REG_NONE)
+                return false;
+            return reg_pos != NULL ? reg_pos[rg] != RUNTIME_STACK_NONE
+                                   : !REG_IS_XMM(rg);
+        case CompileTime:
             return true;
-        case LM_CONST:
-            (*p)++;
-            return true;
-        case LM_VIRTUAL:
-            (*p)++;
-            n = (int)(w >> LM_SHIFT);
-            for (i = 0; i < n; i++)
-                if (!lm_gives(p, vi != NULL && vi->array != NULL &&
-                                         i < vi->array->count
-                                     ? vi->array->items[i]
-                                     : NULL))
-                    ok = false;
-            return ok;
         default:
-            return vi == NULL || vi->refcount == 0;
+            /* read from the frame (pycompiler.c:direct_compute_frame_word) */
+            if (psyco_frame_word_index(vi) >= 0)
+                return true;
+            if (VirtualTime_Get(vi->source)->direct_compute_fn == NULL ||
+                level > 3)
+                return false;
+            for (i = 0; i < vi->array->count; i++)
+                if (!record_gives(vi->array->items[i], reg_pos, level + 1))
+                    return false;
+            return true;
     }
 }
 
-/* whether 'map', of level 'level', gives every local and the first
-   'kept' stack items that the level has */
-static bool
-lm_gives_all(PsycoObject *po, int level, struct locals_map_s *map, int kept)
+/* where level 'level''s value stack starts in its locals, and in *nstack
+   how many items it has */
+static int
+level_stack(PsycoObject *po, int level, int *nstack)
 {
+    PyCodeObject *co = psyco_level_code(po, level);
     vinfo_t **locals = psyco_level_vlocals(po, level) + INDEX_LOC_LOCALS_PLUS;
     int count = psyco_level_vlocals_count(po, level) - INDEX_LOC_LOCALS_PLUS;
-    int stack_base = count - psyco_level_code(po, level)->co_stacksize;
-    long *p = map->items;
-    int i, n = (int)map->nvalues;
-    if (stack_base < n)
-        stack_base = n;
+    /* the value stack is the last co_stacksize words, its items up to the
+       first NULL (pycompiler.c:pyc_data_build); the compiler's own words
+       are between it and the locals */
+    int stack_base = count - co->co_stacksize;
+    if (stack_base < le_code_nlocalsplus(co))
+        stack_base = le_code_nlocalsplus(co);
+    for (*nstack = 0; stack_base + *nstack < count; (*nstack)++)
+        if (locals[stack_base + *nstack] == NULL)
+            break;
+    return stack_base;
+}
+
+/* whether the record gives every local of level 'level' and the first
+   'kept' items of its stack */
+static bool
+level_gives(PsycoObject *po, int level, const long *reg_pos, int kept)
+{
+    vinfo_t **locals = psyco_level_vlocals(po, level) + INDEX_LOC_LOCALS_PLUS;
+    int i, nstack, n = le_code_nlocalsplus(psyco_level_code(po, level));
+    int stack_base = level_stack(po, level, &nstack);
     for (i = 0; i < n; i++)
-        if (!lm_gives(&p, locals[i])) {
+        if (!record_gives(locals[i], reg_pos, 0))
             return false;
-        }
-    if (map->func)
-        lm_gives(&p, NULL);
-    for (i = n; i < stack_base; i++) lm_gives(&p, locals[i]);
     for (i = 0; i < kept; i++)
         if (locals[stack_base + i] == NULL ||
-            !lm_gives(&p, locals[stack_base + i]))
+            !record_gives(locals[stack_base + i], reg_pos, 0))
             return false;
     return true;
 }
 
 /* level 'level', below the innermost, waits in the call of the level
    inlined in it, which its instruction's own: ceval goes on after that
-   instruction with the inlined frame's result, from 'map' */
+   instruction with the inlined frame's result */
 static bool
-resume_level_after(PsycoObject *po, int level, struct locals_map_s *map)
+resume_level_after(PsycoObject *po, int level, const long *reg_pos,
+                   resume_level_t *l)
 {
     vinfo_t **rec = psyco_level_record(po, level + 1);
     vinfo_t *cont = rec[LOC_INLINE_CONT];
     long tail, step;
-    int kept;
-    if (cont == NULL || !level_resumable(po, level)) {
+    int kept, nstack;
+    if (cont == NULL || !level_resumable(po, level))
         return false;
-    }
     tail = CompileTime_Get(cont->array->items[LE_CONT_TAIL]->source)->value;
     step = CompileTime_Get(cont->array->items[LE_CONT_STEP]->source)->value;
-    kept = map->nstack - (int)(tail & LE_INLINE_CONT_POPS);
+    level_stack(po, level, &nstack);
+    kept = nstack - (int)(tail & LE_INLINE_CONT_POPS);
     if (step != 0 || !(tail & (LE_INLINE_CONT_CALL | LE_INLINE_CONT_OP)) ||
-        kept < 0 || !lm_gives_all(po, level, map, kept))
+        kept < 0 || !level_gives(po, level, reg_pos, kept))
         return false;
-    map->resume = LM_RESUME_AFTER;
-    map->resume_kept = kept;
-    map->resume_at = psyco_call_lasti(
+    l->takeover = LE_TAKEOVER_AFTER;
+    l->stacktop = kept;
+    l->at = psyco_call_lasti(
         psyco_level_code(po, level),
         (int)CompileTime_Get(rec[LOC_INLINE_NEXT_INSTR]->source)->value);
-    resume_blocks(po, level, map);
+    resume_blocks(po, level, l);
     return true;
 }
 
-/* the innermost level, from its map 'map': true if it can go on in
-   ceval after the call (or before the eval breaker's), which is then
-   the instruction's own */
+/* the innermost level: true if it can go on in ceval after the call (or
+   before the eval breaker's), which is then the instruction's own */
 static bool
-resume_innermost(PsycoObject *po, struct locals_map_s *map)
+resume_innermost(PsycoObject *po, const long *reg_pos, resume_level_t *l)
 {
-    int d = po->pr.inline_depth;
+    int d = po->pr.inline_depth, nstack;
+    level_stack(po, d, &nstack);
     if (po->pr.breaker_at) {
-        if (!psyco_resumable(po) || !lm_gives_all(po, d, map, map->nstack))
+        if (!psyco_resumable(po) || !level_gives(po, d, reg_pos, nstack))
             return false;
-        map->resume = LM_RESUME_BEFORE;
-        map->resume_at = po->pr.breaker_at - 1;
-        map->resume_kept = map->nstack;
-        resume_blocks(po, d, map);
+        l->takeover = LE_TAKEOVER_AGAIN;
+        l->at = po->pr.breaker_at - 1;
+        l->stacktop = nstack;
+        resume_blocks(po, d, l);
         return true;
     }
     if (po->pr.main_call != d + 1)
         return false;
     po->pr.main_call = 0;
-    if (po->pr.main_call_kept < 0 || po->pr.main_call_kept > map->nstack ||
+    if (po->pr.main_call_kept < 0 || po->pr.main_call_kept > nstack ||
         !psyco_resumable(po) ||
-        !lm_gives_all(po, d, map, po->pr.main_call_kept))
+        !level_gives(po, d, reg_pos, po->pr.main_call_kept))
         return false;
-    map->resume = LM_RESUME_AFTER;
-    map->resume_kept = po->pr.main_call_kept;
-    map->resume_at =
-        psyco_call_lasti(po->pr.co, po->pr.next_instr & ~NEXT_INSTR_POP);
-    resume_blocks(po, d, map);
+    l->takeover = LE_TAKEOVER_AFTER;
+    l->stacktop = po->pr.main_call_kept;
+    l->at = psyco_call_lasti(po->pr.co, po->pr.next_instr & ~NEXT_INSTR_POP);
+    resume_blocks(po, d, l);
     return true;
 }
 
-DEFINEFN void
-psyco_resume_mark(PsycoObject *po, struct locals_map_s *map,
-                  stack_frame_info_t *rec, const long *reg_pos)
+/* How ceval goes on with each level (0 to inline_depth) if the call about
+   to be emitted, which may run Python, hands the frame over: after the
+   call instruction being compiled where this is its own call
+   (pr.main_call), or before the instruction an eval_breaker test is for
+   (pr.breaker_at), and every level out from the innermost after its call
+   of the next in; or none does. reg_pos as record_build's. */
+static void
+resume_mark(PsycoObject *po, const long *reg_pos, resume_level_t *levels)
 {
     int k, d = po->pr.inline_depth;
     bool breaker = po->pr.breaker_at != 0;
-    struct locals_map_s *inner =
-        d == 0 ? map : (finfo_last(rec) + 1 - d)->own_locals;
-    if (!resume_innermost(po, inner)) {
+    if (!resume_innermost(po, reg_pos, &levels[d]))
         return;
-    }
-    /* every level out from it waits in the call of the next in */
     for (k = d - 1; k >= 0; k--)
-        if (!resume_level_after(
-                po, k, k == 0 ? map : (finfo_last(rec) + 1 - k)->own_locals))
+        if (!resume_level_after(po, k, reg_pos, &levels[k]))
             break;
-    if (k >= 0 || !resume_owned(po, map, reg_pos)) {
-        for (k = 0; k <= d; k++)
-            (k == 0 ? map : (finfo_last(rec) + 1 - k)->own_locals)->resume =
-                LM_RESUME_NONE;
+    if (k >= 0 || !resume_owned(po, reg_pos)) {
+        for (k = 0; k <= d; k++) levels[k].takeover = LE_TAKEOVER_NONE;
         return;
     }
     if (!breaker)
         po->pr.resume_marked = 1;
 }
 
-/* the map of the C call about to be emitted, at 'lasti'; where 'store',
-   the word the frame's slot is to hold for it, which the caller stores,
-   else 0. reg_pos as psyco_locals_map's. Nothing is emitted. */
-static long
-note_call_site(PsycoObject *po, int lasti, bool store, const long *reg_pos)
-{
-    struct locals_map_s *map;
-    long i;
-    if (lasti < 0)
-        return 0;
-    lm_spills = store;
-    map = psyco_locals_map(po, lasti, reg_pos, 0, NULL);
-    po->pr.pending_map = map;
-    if (store && !po->pr.inline_depth) {
-        psyco_resume_mark(po, map, NULL, reg_pos);
-        /* a later call is the instruction's last */
-        if (map->resume == LM_RESUME_NONE)
-            po->pr.resume_marked = 0;
-    }
-    if (po->pr.inline_depth) {
-        /* a record of the inlined frames, here with the innermost's
-           place, each one's locals and the machine frame's, read as a
-           note's (frames.c:slot_locals); the slot keeps it */
-        stack_frame_info_t *rec = psyco_finfo(NULL, po);
-        rec->own_lasti = lasti;
-        rec->back_locals = map;
-        psyco_inlined_maps(po, rec, lasti, reg_pos);
-        map->inlined = rec;
-        if (store) {
-            psyco_resume_mark(po, map, rec, reg_pos);
-            if (map->resume == LM_RESUME_NONE)
-                po->pr.resume_marked = 0;
-        }
-        psyco_call_record_new(po, map, rec, false);
-        if (store)
-            return (long)rec;
-    }
-    else {
-        map->ret_below = psyco_ret_below(po);
-        psyco_call_record_new(po, map, NULL, false);
-    }
-    i = note_index();
-    psyco_locals_maps[i] = map;
-    return store ? (i << 1) | 1 : 0;
-}
+/* the record of the C call about to be emitted, at 'lasti'; where
+   'python', the call can run Python, and a hand-off is marked for it.
+   reg_pos as record_build's. Nothing is emitted. */
+static bool
+call_record_new(PsycoObject *po, bool slots, bool resume, int lasti,
+                const long *reg_pos);
 
-/* the map of the C call about to be emitted, at 'lasti', stored in the
-   frame's slot where 'store' */
 static void
-psyco_note_call_site(PsycoObject *po, int lasti, bool store)
+note_call_site(PsycoObject *po, int lasti, bool python, const long *reg_pos)
 {
-    long word = note_call_site(po, lasti, store, NULL);
-    if (word != 0) {
-        BEGIN_CODE
-        SAVE_IMMED_TO_EBP_BASE(word, INITIAL_STACK_DEPTH);
-        END_CODE
-    }
+    if (lasti < 0)
+        return;
+    po->pr.call_noted = 1;
+    /* a later call is the instruction's last */
+    if (!call_record_new(po, false, python, lasti, reg_pos) && python)
+        po->pr.resume_marked = 0;
+}
+
+/* the record of the C call about to be emitted, at 'lasti' */
+static void
+psyco_note_call_site(PsycoObject *po, int lasti, bool python)
+{
+    note_call_site(po, lasti, python, NULL);
 }
 
 DEFINEFN
-struct locals_map_s *
-psyco_note_at(code_t *ip)
-{
-    le_call_record_t *r = psyco_call_record_at(ip);
-    return r != NULL && r->locals != NULL && r->locals->retaddr == ip
-               ? r->locals
-               : NULL;
-}
-
-DEFINEFN
-long
+void
 psyco_note_free(PsycoObject *po, const long *reg_pos)
 {
-    long word;
-    char main_call;
-    if (po->pr.return_tagged)
-        return 0;
     /* what the frame borrowed is owned before the decref
        (x64/ipyencoding.h:decref_may_run_python): a reader making a block
        real lets go of what it links to */
     extra_assert(!PsycoCompact_AnyBorrowed(po));
+    psyco_note_glue_call(po, reg_pos);
+}
+
+DEFINEFN
+void
+psyco_note_glue_call(PsycoObject *po, const long *reg_pos)
+{
+    char main_call;
+    if (po->pr.return_tagged)
+        return;
     /* a free's call is no instruction's own */
     main_call = po->pr.main_call;
     po->pr.main_call = 0;
-    word =
-        note_call_site(po,
-                       po->pr.call_site ? po->pr.call_site - 1
-                                        : po->pr.next_instr & ~NEXT_INSTR_POP,
-                       true, reg_pos);
+    note_call_site(po,
+                   po->pr.call_site ? po->pr.call_site - 1
+                                    : po->pr.next_instr & ~NEXT_INSTR_POP,
+                   true, reg_pos);
     po->pr.main_call = main_call;
-    return word;
 }
 
-DEFINEFN
-void
-psyco_call_record_new(PsycoObject *po, struct locals_map_s *locals,
-                      stack_frame_info_t *inlined, bool slots)
+static __attribute__((noinline)) void
+record_spill_reg(PsycoObject *po, vinfo_t *vi, reg_t rg)
+{
+    BEGIN_CODE
+    SAVE_REG_VINFO(vi, rg);
+    END_CODE
+}
+
+/* The frozen form of po's vlocals for a record (frames.h:le_call_record_t):
+   each run-time value's source is, for the freeze only, its offset from
+   the stack pointer now ('depth' less its position), where it is: a
+   register's where the call pushed it (reg_pos, as record_build's)
+   or stored now, its own slot otherwise; with none, no place at all. */
+typedef struct {
+    vinfo_t *vi;
+    Source was;
+    vinfo_t *tmp;
+} record_moved_t;
+typedef struct {
+    record_moved_t *moved;
+    int n, size;
+    long depth;
+    const long *reg_pos;
+} record_freeze_t;
+
+/* each value held only in a register is stored in its slot first, where
+   the call pushes no registers itself */
+static void
+record_spill(PsycoObject *po, vinfo_array_t *a)
+{
+    int i;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *vi = a->items[i];
+        reg_t rg;
+        if (vi == NULL || vi->refcount == 0)
+            continue;
+        if (vi->array != NullArray)
+            record_spill(po, vi->array);
+        if (!is_runtime(vi->source))
+            continue;
+        rg = getreg(vi->source);
+        if (getstack(vi->source) == RUNTIME_STACK_NONE && rg != REG_NONE &&
+            !REG_IS_XMM(rg))
+            record_spill_reg(po, vi, rg);
+    }
+}
+
+/* a frozen run-time value's place is its offset up from the stack
+   pointer at the record plus this: offset 0 would be RUNTIME_STACK_NONE,
+   and the registers a call pushes after its record are below that stack
+   pointer (frames.h:le_record_data) */
+#define RECORD_SKEW LE_RECORD_SKEW
+
+/* the generator's words still in its frame among the values frozen: each
+   is read from the frame (pycompiler.c:direct_compute_frame_word), which
+   is its one item while the record is frozen */
+typedef struct {
+    vinfo_t **v;
+    int n, size;
+} record_words_t;
+
+static void
+record_words_drop(PsycoObject *po, record_words_t *w)
+{
+    int i;
+    for (i = 0; i < w->n; i++) {
+        array_delete(w->v[i]->array, po);
+        w->v[i]->array = NullArray;
+    }
+    w->n = 0;
+}
+
+static void
+record_frame_words(PsycoObject *po, vinfo_array_t *a, record_words_t *w)
+{
+    int i;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *vi = a->items[i];
+        if (vi == NULL)
+            continue;
+        if (vi->array != NullArray) {
+            record_frame_words(po, vi->array, w);
+            continue;
+        }
+        if (!is_virtualtime(vi->source) || psyco_frame_word_index(vi) < 0)
+            continue;
+        if (le_grow(&w->v, &w->size, w->n + 1, 16, sizeof *w->v) < 0)
+            OUT_OF_MEMORY();
+        w->v[w->n++] = vi;
+        vi->array = array_new(1);
+        vi->array->items[0] = psyco_frame_words_frame(po);
+        vinfo_incref(vi->array->items[0]);
+    }
+}
+
+static void
+record_move_sources(record_freeze_t *f, vinfo_array_t *a)
+{
+    int i;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *vi = a->items[i];
+        Source src;
+        long pos;
+        if (vi == NULL || vi->tmp == (vinfo_t *)&f->moved)
+            continue;
+        if (le_grow(&f->moved, &f->size, f->n + 1, 64, sizeof *f->moved) < 0)
+            OUT_OF_MEMORY();
+        f->moved[f->n].vi = vi;
+        f->moved[f->n].was = vi->source;
+        f->moved[f->n].tmp = vi->tmp;
+        f->n++;
+        vi->tmp = (vinfo_t *)&f->moved;
+        if (vi->array != NullArray)
+            record_move_sources(f, vi->array);
+        if (!is_runtime(vi->source))
+            continue;
+        src = vi->source;
+        pos = getstack(src);
+        if (vi->refcount == 0)
+            pos = RUNTIME_STACK_NONE;
+        else if (pos == RUNTIME_STACK_NONE && getreg(src) != REG_NONE &&
+                 f->reg_pos != NULL)
+            pos = f->reg_pos[getreg(src)];
+        vi->source =
+            pos == RUNTIME_STACK_NONE
+                ? RunTime_NewStack(RUNTIME_STACK_NONE, false, false)
+                : RunTime_NewStack((int)(f->depth - pos + RECORD_SKEW),
+                                   has_rtref(src), is_rtnonneg(src));
+    }
+}
+
+/* with 'freeze' false, only what the freeze stores is stored, so that a
+   respawn emits the same code; else the frozen form is made, to be put in
+   place by psyco_freeze_end */
+static void
+record_freeze(PsycoObject *po, const long *reg_pos, bool freeze)
+{
+    static record_freeze_t f = {NULL, 0, 0, 0, NULL};
+    static record_words_t words = {NULL, 0, 0};
+    vinfo_array_t *a = &po->vlocals;
+    int i;
+    if (po->call_callee != NULL) {
+        /* the values, then the callee's function */
+        a = array_new(po->vlocals.count + 1);
+        memcpy(a->items, po->vlocals.items,
+               po->vlocals.count * sizeof(vinfo_t *));
+        a->items[po->vlocals.count] = po->call_callee;
+    }
+    words.n = 0;
+    record_frame_words(po, a, &words);
+    if (reg_pos == NULL)
+        record_spill(po, a);
+    if (!freeze) {
+        record_words_drop(po, &words);
+        if (a != &po->vlocals)
+            PyMem_FREE(a); /* its items are vlocals' */
+        return;
+    }
+    f.n = 0;
+    f.depth = po->stack_depth;
+    f.reg_pos = reg_pos;
+    record_move_sources(&f, a);
+    /* the freeze marks each vinfo_t's 'tmp'; a call being built links
+       its arguments' copies there (psyfunc.c:fix_run_time_args) */
+    for (i = 0; i < f.n; i++) f.moved[i].vi->tmp = NULL;
+    psyco_freeze_begin(a);
+    for (i = 0; i < f.n; i++) {
+        f.moved[i].vi->source = f.moved[i].was;
+        f.moved[i].vi->tmp = f.moved[i].tmp;
+    }
+    record_words_drop(po, &words);
+    if (a != &po->vlocals)
+        PyMem_FREE(a); /* its items are vlocals' */
+}
+
+/* level 'k' of po (0 the machine frame) as a record's level, at 'lasti',
+   ceval's way on from 'l' */
+static void
+record_level(PsycoObject *po, le_record_frame_t *rl, int k, int lasti,
+             const resume_level_t *l)
+{
+    rl->f_code = psyco_level_code(po, k);
+    rl->f_lasti = l->takeover != LE_TAKEOVER_NONE ? l->at : lasti;
+    rl->stacktop = l->stacktop;
+    rl->takeover = l->takeover;
+#if !LE_HAS_EXCEPTION_TABLE
+    rl->nblocks = l->nblocks;
+    rl->blocks = l->blocks;
+#endif
+}
+
+/* the record of po's frame now, as a call's (psyco_call_record_new); in
+   the code with room for return slots before it if 'slots', or on the
+   heap if 'on_heap' (a compile stub's, psyco_stub_record); NULL while
+   respawning. With 'levels', ceval's way on with each level if the call
+   hands the frame over. A run-time value only in a register is found
+   with reg_pos at the position its register is pushed at for this call
+   (psyco_call_psyco); with none, stored now. */
+static le_call_record_t *
+record_build(PsycoObject *po, const resume_level_t *levels, bool slots,
+             bool on_heap, int lasti, const long *reg_pos)
 {
     le_call_record_t *r;
-    size_t size = sizeof *r + (slots ? sizeof(le_return_slots_t) : 0);
-    po->call_record = NULL;
-    if (is_respawning(po))
-        return;
-    r = psyco_code_record(po->code, &po->codelimit, size);
-    if (r == NULL && slots) {
-        /* a callee's return finds its slots here: a new extent has room */
-        psyco_code_continue(&po->code, &po->codelimit);
-        r = psyco_code_record(po->code, &po->codelimit, size);
-        psyco_assert(r != NULL);
+    char *at;
+    int k, d = po->pr.inline_depth, newest = d - po->call_in_ceval;
+    int count = po->pr.co != NULL ? newest + 1 : 0;
+    size_t size = LE_RECORD_SIZE(count > 0 ? count : 1) +
+                  (slots ? sizeof(le_return_slots_t) : 0);
+    static const resume_level_t none = {LE_TAKEOVER_NONE};
+    if (is_respawning(po)) {
+        if (count > 0)
+            record_freeze(po, reg_pos, false);
+        return NULL;
     }
-    if (r == NULL)
-        return;
+    if (count > 0)
+        record_freeze(po, reg_pos, true);
+    if (on_heap) {
+        /* the frozen form's block is kept in the word before it */
+        at = PyMem_Malloc(sizeof(void *) + size);
+        if (at == NULL)
+            OUT_OF_MEMORY();
+        *(void **)at = NULL;
+        at += sizeof(void *);
+    }
+    else {
+        at = psyco_code_record(po->code, &po->codelimit, size);
+        /* nothing is emitted: a call on a path taken only at run time is
+           made inside its block */
+        if (at == NULL)
+            psyco_fatal_msg("no room for a call's record");
+    }
+    r = (le_call_record_t *)(at + (slots ? sizeof(le_return_slots_t) : 0));
     r->co = psyco_level_code(po, 0);
-    r->lasti =
-        inlined != NULL ? finfo_last(inlined)->back_lasti : locals->lasti;
-    r->locals = locals;
-    r->inlined = inlined;
-    po->call_record = r;
+    r->lasti = lasti;
+    r->count = count;
+    r->callee = false;
+    r->slots = slots;
+    r->coro = po->call_coro;
+    if (count == 0)
+        return r;
+    /* newest first: level d at 'lasti', each out from it where it calls
+       the next in */
+    for (k = newest; k >= 0; k--) {
+        int at_k =
+            k == d
+                ? lasti
+                : psyco_call_lasti(
+                      psyco_level_code(po, k),
+                      (int)CompileTime_Get(
+                          psyco_level_record(po, k + 1)[LOC_INLINE_NEXT_INSTR]
+                              ->source)
+                          ->value);
+        record_level(po, &r->frame[newest - k], k, at_k,
+                     levels != NULL ? &levels[k] : &none);
+        if (k == 0)
+            r->lasti = at_k;
+    }
+    r->frozen = on_heap ? psyco_freeze_end_heap((void **)r - 1)
+                        : psyco_freeze_end(po->code);
+    r->callee = po->call_callee != NULL;
+    /* the stack pointer is f.depth's (record_freeze), and the frame base
+       is above it */
+    r->below = RECORD_SKEW + (int)FRAME_BASE_OFFSET();
+    r->return_sp = (int)psyco_ret_below(po);
+    return r;
+}
+
+/* as psyco_call_record_new; true if, with 'resume', ceval can go on with
+   the machine frame's level if the call hands it over */
+static bool
+call_record_new(PsycoObject *po, bool slots, bool resume, int lasti,
+                const long *reg_pos)
+{
+    resume_level_t levels[LE_INLINE_DEPTH + 1];
+    int k;
+    if (resume) {
+        for (k = 0; k <= po->pr.inline_depth; k++) {
+            memset(&levels[k], 0, sizeof levels[k]);
+            levels[k].takeover = LE_TAKEOVER_NONE;
+        }
+        resume_mark(po, reg_pos, levels);
+    }
+    po->call_record = NULL;
+    po->call_record =
+        record_build(po, resume ? levels : NULL, slots, false, lasti, reg_pos);
+    return resume && levels[0].takeover != LE_TAKEOVER_NONE;
 }
 
 DEFINEFN
 void
-psyco_inlined_maps(PsycoObject *po, stack_frame_info_t *rec, int lasti,
-                   const long *reg_pos)
+psyco_call_record_new(PsycoObject *po, bool slots, bool resume, int lasti,
+                      const long *reg_pos)
 {
-    stack_frame_info_t *last = finfo_last(rec);
-    int k;
-    for (k = po->pr.inline_depth; k >= 1; k--) {
-        /* level k's place: the innermost's, or where it calls level k+1 */
-        int at = k == po->pr.inline_depth ? lasti : (last - k)->back_lasti;
-        (last + 1 - k)->own_locals =
-            psyco_locals_map(po, at, reg_pos, k, NULL);
+    call_record_new(po, slots, resume, lasti, reg_pos);
+}
+
+DEFINEFN le_call_record_t *
+psyco_stub_record(PsycoObject *po)
+{
+    long reg_pos[REG_TOTAL];
+    long depth = po->stack_depth;
+    int i;
+    if (po->pr.co == NULL)
+        return NULL;
+    for (i = 0; i < REG_TOTAL; i++) reg_pos[i] = RUNTIME_STACK_NONE;
+    /* where the stub trampoline keeps them (x64/iprocessor.c) */
+    for (i = 0; i < LE_STUB_SAVED_REGS; i++) {
+        depth += sizeof(long);
+        reg_pos[le_stub_saved_regs[i]] = depth;
     }
+    depth += LE_STUB_XMM_AREA;
+    for (i = REG_X64_XMM8; i <= REG_X64_XMM14; i++)
+        reg_pos[i] = depth - (i - REG_X64_XMM8) * (long)sizeof(long);
+    return record_build(po, NULL, false, true,
+                        psyco_call_lasti(po->pr.co, po->pr.next_instr),
+                        reg_pos);
+}
+
+DEFINEFN void
+psyco_stub_record_free(le_call_record_t *r)
+{
+    void **at = (void **)r - 1;
+    PyMem_Free(*at);
+    PyMem_Free(at);
 }
 
 DEFINEFN
@@ -954,139 +1151,10 @@ psyco_ret_below(PsycoObject *po)
            INITIAL_STACK_DEPTH;
 }
 
-struct lm_build {
-    long *items;
-    int count, size;
-    int room; /* the words made room for: count never passes it */
-};
-
-/* room for 'more' words, besides the room already made: each value takes
-   at most two (frames.h:locals_map_s), so a value's room is made before
-   it is written */
-static void
-lm_room(struct lm_build *b, int more)
-{
-    b->room += more;
-    if (le_grow(&b->items, &b->size, b->room, 64, sizeof *b->items) < 0)
-        OUT_OF_MEMORY();
-}
-
-static void
-lm_value(PsycoObject *po, struct lm_build *b, vinfo_t *vi, const long *reg_pos,
-         int level);
-
-static __attribute__((noinline)) long
-lm_spill(PsycoObject *po, vinfo_t *vi, reg_t rg);
-
-/* the position of run-time 'vi', held only in register 'rg', where it is
-   stored now: a caller-saved one the call will move (RAX, from a call
-   just made), or a callee-saved one (lm_spills) */
-static __attribute__((noinline)) long
-lm_spill(PsycoObject *po, vinfo_t *vi, reg_t rg)
-{
-    BEGIN_CODE
-    SAVE_REG_VINFO(vi, rg);
-    END_CODE
-    return getstack(vi->source);
-}
-
-/* Virtual values are kept only if they can be computed from their items
-   at run time (direct_compute_fn), up to a few levels deep. */
-static __attribute__((noinline)) void
-lm_virtual(PsycoObject *po, struct lm_build *b, vinfo_t *vi,
-           const long *reg_pos, int level)
-{
-    long *w = b->items + b->count;
-    source_virtual_t *sv = VirtualTime_Get(vi->source);
-    int i, n = vi->array->count;
-    if (psyco_frame_word_index(vi) >= 0) {
-        /* read from the frame (pycompiler.c:direct_compute_frame_word),
-           its only item */
-        w[0] = LM_WORD(LM_VIRTUAL, 1);
-        w[1] = (long)sv;
-        b->count += 2;
-        lm_room(b, 2);
-        lm_value(po, b, psyco_frame_words_frame(po), reg_pos, level + 1);
-        return;
-    }
-    if (sv->direct_compute_fn == NULL || level > 3) {
-        w[0] = LM_NONE;
-        b->count++;
-        return;
-    }
-    w[0] = LM_WORD(LM_VIRTUAL, n);
-    w[1] = (long)sv;
-    b->count += 2;
-    lm_room(b, 2 * n);
-    for (i = 0; i < n; i++)
-        lm_value(po, b, vi->array->items[i], reg_pos, level + 1);
-}
-
-PSY_INLINE void
-lm_value(PsycoObject *po, struct lm_build *b, vinfo_t *vi, const long *reg_pos,
-         int level)
-{
-    long *w = b->items + b->count;
-    /* none, or one being released, which a free it runs may find still
-       in the frame */
-    if (vi == NULL || vi->refcount == 0) {
-        w[0] = LM_NONE;
-        b->count++;
-        return;
-    }
-    switch (gettime(vi->source)) {
-        case RunTime: {
-            long pos = getstack(vi->source);
-            if (pos == RUNTIME_STACK_NONE) {
-                reg_t rg = getreg(vi->source);
-                /* a call stores XMM values first (psyco_xmm_store),
-                   or gives where it saved them */
-                extra_assert(rg == REG_NONE || !REG_IS_XMM(rg) ||
-                             reg_pos != NULL);
-                if (rg == REG_NONE) {
-                    w[0] = LM_NONE;
-                    b->count++;
-                    return;
-                }
-                if (reg_pos != NULL) {
-                    pos = reg_pos[rg];
-                    if (pos == RUNTIME_STACK_NONE) {
-                        w[0] = LM_NONE;
-                        b->count++;
-                        return;
-                    }
-                }
-                else if (callee_saved_reg_table[rg] && !lm_spills) {
-                    w[0] = LM_NONE;
-                    b->count++;
-                    return;
-                }
-                else
-                    pos = lm_spill(po, vi, rg);
-            }
-            w[0] = LM_WORD(LM_STACK, pos) |
-                   (has_rtref(vi->source) ? LM_OWNED : 0);
-            b->count++;
-            return;
-        }
-        case CompileTime: {
-            source_known_t *sk = CompileTime_Get(vi->source);
-            if (sk->refcount1_flags & SkFlagPyObj)
-                le_piece_pin((PyObject *)sk->value);
-            w[0] = LM_CONST;
-            w[1] = sk->value;
-            b->count += 2;
-            return;
-        }
-        default:
-            lm_virtual(po, b, vi, reg_pos, level);
-    }
-}
-
-/* whether a map can give 'vi', as lm_value writes it */
+/* whether a record can give virtual 'vi', as record_gives reads it */
 DEFINEFN
 bool
-psyco_locals_map_reads(vinfo_t *vi, int level)
+psyco_record_reads(vinfo_t *vi, int level)
 {
     int i;
     if (vi == NULL || !is_virtualtime(vi->source))
@@ -1094,116 +1162,9 @@ psyco_locals_map_reads(vinfo_t *vi, int level)
     if (VirtualTime_Get(vi->source)->direct_compute_fn == NULL || level > 3)
         return false;
     for (i = 0; i < vi->array->count; i++)
-        if (!psyco_locals_map_reads(vi->array->items[i], level + 1))
+        if (!psyco_record_reads(vi->array->items[i], level + 1))
             return false;
     return true;
-}
-
-/* the function of inlined level 'level' where its parent holds it at run
-   time (Python/pycheader.h:LOC_INLINE_FUNC), else NULL */
-static vinfo_t *
-inlined_func_vinfo(PsycoObject *po, int level)
-{
-    vinfo_t **rec, **parent;
-    long f;
-    if (level == 0)
-        return NULL;
-    rec = psyco_level_record(po, level);
-    parent = psyco_level_vlocals(po, level - 1);
-    f = CompileTime_Get(rec[LOC_INLINE_FUNC]->source)->value;
-    if ((f & 1) == 0 || (f >> 1) >= psyco_level_vlocals_count(po, level - 1))
-        return NULL;
-    return parent[f >> 1];
-}
-
-/* whether run-time 'vi' can be mapped without emitting anything but a
-   spill (lm_spills) */
-static bool
-lm_func_found(vinfo_t *vi, const long *reg_pos)
-{
-    reg_t rg;
-    if (vi == NULL || !is_runtime(vi->source))
-        return false;
-    if (getstack(vi->source) != RUNTIME_STACK_NONE)
-        return true;
-    rg = getreg(vi->source);
-    if (rg == REG_NONE || REG_IS_XMM(rg))
-        return false;
-    return reg_pos != NULL ? reg_pos[rg] != RUNTIME_STACK_NONE
-                           : callee_saved_reg_table[rg] && lm_spills;
-}
-
-DEFINEFN
-struct locals_map_s *
-psyco_locals_map(PsycoObject *po, int lasti, const long *reg_pos, int level,
-                 vinfo_t *func)
-{
-    PyCodeObject *co = psyco_level_code(po, level);
-    vinfo_t **locals = psyco_level_vlocals(po, level) + INDEX_LOC_LOCALS_PLUS;
-    int count = psyco_level_vlocals_count(po, level) - INDEX_LOC_LOCALS_PLUS;
-    int i, n, stack_base, nextra, nstack;
-    /* kept between maps, as there is one per call site */
-    static struct lm_build b = {NULL, 0, 0, 0};
-    struct locals_map_s *map;
-    n = le_code_nlocalsplus(co);
-    /* the value stack is the last co_stacksize words, its items up to the
-       first NULL (pycompiler.c:pyc_data_build); the compiler's own words
-       are between it and the locals */
-    stack_base = count - co->co_stacksize;
-    if (stack_base < n)
-        stack_base = n;
-    nextra = stack_base - n;
-    for (nstack = 0; stack_base + nstack < count; nstack++)
-        if (locals[stack_base + nstack] == NULL)
-            break;
-    b.count = b.room = 0;
-    lm_room(&b, 2 * (n + 1 + nextra + nstack));
-    for (i = 0; i < n; i++) lm_value(po, &b, locals[i], reg_pos, 0);
-    if (level != 0)
-        func = inlined_func_vinfo(po, level);
-    if (func != NULL && !lm_func_found(func, reg_pos))
-        func = NULL;
-    if (func != NULL)
-        lm_value(po, &b, func, reg_pos, 0);
-    for (i = n; i < stack_base + nstack; i++)
-        lm_value(po, &b, locals[i], reg_pos, 0);
-    extra_assert(b.count <= b.room);
-    map = le_piece_alloc(offsetof(struct locals_map_s, items) +
-                         b.count * sizeof(long));
-    map->lasti = lasti;
-    map->nvalues = n;
-    map->func = func != NULL;
-    map->nextra = nextra;
-    map->nstack = nstack;
-    map->inlined = NULL;
-    map->resume = LM_RESUME_NONE;
-    map->resume_kept = map->resume_at = 0;
-    map->nblocks = 0;
-    map->blocks = NULL;
-    map->nowned = 0;
-    map->owned = NULL;
-    /* the stack top after the pushes, which positions are read down from */
-    map->below = po->stack_depth - INITIAL_STACK_DEPTH;
-    map->word = -1;
-    if (psyco_frame_obj_word(po) != NULL)
-        map->word =
-            po->stack_depth - getstack(psyco_frame_obj_word(po)->source);
-    memcpy(map->items, b.items, b.count * sizeof(long));
-    return map;
-}
-
-DEFINEFN
-void
-psyco_inline_exit(PsycoObject *po, int levels)
-{
-    struct stack_frame_info_s *finfo =
-        levels > 0 ? psyco_finfo_inlined(po, levels) : NULL;
-    BEGIN_CODE
-    if (finfo != NULL)
-        ABOUT_TO_CALL_SUBFUNCTION((long)finfo);
-    else
-        RETURNED_FROM_SUBFUNCTION();
-    END_CODE
 }
 
 /*****************************************************************/

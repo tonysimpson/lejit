@@ -209,9 +209,9 @@ typedef struct {
     char frame_obj_taken;   /* the frame's exit took ownership of its
                                frame objects (pycompiler.c:frame_obj_exit),
                                which it lets go once its locals have gone */
-    char return_tagged;     /* the frame's own slot holds its return tag
-                               (pycompiler.c:exit_function): a call on the
-                               way out leaves it, writing no note */
+    char return_tagged;     /* the frame is on its way out
+                               (pycompiler.c:exit_function): its calls get
+                               no record, so a walk doesn't see it */
     char inline_saved;      /* inline_ran_python of each inlined frame's
                                parent, saved while it runs: level k's
                                parent's at bit k - 1 */
@@ -249,8 +249,8 @@ typedef struct {
                           again sent into a generator compiled in, which
                           returned: it isn't a new pass of a loop head */
     int call_site;     /* 1 + the CALL_* instruction being compiled, or 0 */
-    struct locals_map_s *pending_map; /* noted for the C call being emitted,
-                                         which gives it its return address */
+    char call_noted;   /* the C call being emitted has a record: it can
+                          be walked over (codegen.c:psyco_note_call_site) */
     PyObject *changing_globals; /* names of globals detected to change: saved
                                    in snapshots, so a respawn replays the same
                                    LOAD_GLOBAL decisions; shared, so never

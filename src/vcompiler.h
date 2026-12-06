@@ -903,6 +903,15 @@ struct PsycoObject_s {
     /* the record of the next call written, which its no-op after it
        names (x64/iencoding.h:CALL_RECORD_HERE), or NULL for none */
     le_call_record_t *call_record;
+    /* the next call runs po's own level in ceval, a frame of CPython's
+       chain while it lasts: its record has only the levels out from it */
+    char call_in_ceval;
+    /* the function the next compiled call calls, borrowed, for its record
+       (Python/frames.h:le_record_callee) */
+    vinfo_t *call_callee;
+    /* the next compiled call's callee is a coroutine's body started by its
+       await (Python/frames.h:le_call_record_s) */
+    char call_coro;
 
     /* compiler private variables for producing and optimizing code */
     PROCESSOR_PSYCOOBJECT_FIELDS /* processor state                       */

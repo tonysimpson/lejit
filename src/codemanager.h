@@ -28,12 +28,14 @@ psyco_code_take(size_t n);
 /* 'size' bytes (at most RECORDS_ROOM) in the extent 'code' is in, for a
    call record (frames.h), zeroed: written down from the extent's end,
    with '*limit', the writer's, kept GUARANTEED_MINIMUM and RECORDS_ROOM
-   below them. Taken between blocks, at 'code', which is under the limit,
-   so the next block stays clear of them. Held with the code and freed
-   with it. NULL if 'code' is in no open extent. */
+   below them. Taken at 'code', between blocks or inside one (a call on a
+   path taken only at run time), so that the block stays clear of them:
+   RECORDS_ROOM leaves room for a block's GUARANTEED_MINIMUM bytes and
+   its records. Held with the code and freed with it. NULL if 'code' is
+   in no open extent. */
 EXTERNFN void *
 psyco_code_record(code_t *code, code_t **limit, size_t size);
-#define RECORDS_ROOM 256
+#define RECORDS_ROOM (GUARANTEED_MINIMUM + 1024)
 /* the extents open now: a new block is compiled at once only while fewer
    than OPEN_EXTENTS_MAX are, and starts with a coding pause otherwise
    (vcompiler.c:psyco_compile_code) */
@@ -137,6 +139,20 @@ le_piece_pin(PyObject *o);
 /* memory for a record the code uses, freed with the piece (zeroed) */
 EXTERNFN void *
 le_piece_alloc(size_t size);
+/* fn(closure) is called as the current piece is freed, before its
+   records are */
+EXTERNFN void
+le_piece_on_free(void (*fn)(void *), void *closure);
+/* the same for piece 'o' */
+EXTERNFN void *
+le_piece_alloc_in(le_piece_t *o, size_t size);
+/* the same, zeroed, carved with others from a block of the piece's */
+EXTERNFN void *
+le_piece_arena_alloc(le_piece_t *o, size_t size);
+/* the piece that gets the open extent 'code' is in, whose records go
+   with it: the current piece if 'code' is in none */
+EXTERNFN le_piece_t *
+psyco_code_piece(code_t *code);
 /* 'x''s code object died: its pieces belong to no code object and are
    no longer roots, for the mark to free */
 EXTERNFN void
@@ -248,6 +264,10 @@ psyco_promotion_touch_free(void *site, long key);
 
 EXTERNFN void
 le_records_untrack(le_code_extra_t *x);
+/* forgets the call records' thawed states Python/frames.c keeps: records
+   may be freed */
+EXTERNFN void
+le_record_thaws_forget(void);
 /* lejit._core._stats(): scans run and the code objects they found dead;
    marks run, the pieces they freed and its bytes, and the code objects
    whose code went cold, and the pieces freed unused in warm code; pieces

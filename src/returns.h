@@ -69,16 +69,17 @@ typedef struct le_return_slots_s {
     int versions;             /* compiled, context 0's included */
     code_t *merged;           /* the merged version, once compiled */
     le_piece_t *merged_piece; /* and its piece */
-    /* the frame base's offset from the stack pointer where the callee
-       returns, or -1 where the code calls C on another stack */
+    /* where the frame base is when the callee returns: this far above the
+       stack pointer, or, if negative, in the word -landing_base above it
+       (a call made on the thread's stack from a generator's segment) */
     long landing_base;
 #if ALL_CHECKS
     struct respawn_check_s *check;
 #endif
 } le_return_slots_t;
 
-/* the slots of the record at 'r' */
-#define LE_RETURN_SLOTS_OF(r) ((le_return_slots_t *)((r) + 1))
+/* the slots of the record at 'r', just before it */
+#define LE_RETURN_SLOTS_OF(r) ((le_return_slots_t *)(r) - 1)
 
 /* the code object's contexts, made on first use */
 EXTERNFN le_returns_t *

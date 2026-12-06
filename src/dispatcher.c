@@ -455,6 +455,234 @@ fz_release(FrozenPsycoObject *fpo)
     }
 }
 
+/* The frozen form of a call's values (Python/frames.h:le_record_t): as a
+   snapshot's, in the current piece's memory, its constants held until
+   the piece is freed */
+/* Records are frozen and read while the dispatcher may be part way
+   through its own use of cmpinternal (a free emitted while it unifies):
+   each runs on a cmpinternal of its own, and puts the dispatcher's back. */
+static vcompat_internal_t record_internal = {NULL, NULL};
+/* the dispatcher's, while a record's runs: put back too if the compile
+   is abandoned meanwhile (out of memory) */
+static vcompat_internal_t dispatcher_internal;
+static bool record_internal_in = false;
+
+static void
+record_internal_enter(void)
+{
+    dispatcher_internal = cmpinternal;
+    cmpinternal = record_internal;
+    record_internal_in = true;
+}
+
+static void
+record_internal_leave(void)
+{
+    record_internal = cmpinternal;
+    cmpinternal = dispatcher_internal;
+    record_internal_in = false;
+}
+
+static int frozen_arg_size, frozen_opc_size;
+
+DEFINEFN void
+psyco_freeze_begin(vinfo_array_t *aa)
+{
+    record_internal_enter();
+    cmpinternal.buf_opc = cmpinternal.buf_end;
+    cmpinternal.buf_args = (Source *)cmpinternal.buf_begin;
+    cmpinternal.tmp_counter = fz_mark_base;
+    fz_compress(aa, NULL);
+    fz_mark_base = cmpinternal.tmp_counter;
+    fz_putopc(aa->count);
+    frozen_opc_size = cmpinternal.buf_end - cmpinternal.buf_opc;
+    frozen_arg_size =
+        ((signed char *)cmpinternal.buf_args) - cmpinternal.buf_begin;
+    record_internal_leave();
+}
+
+/* the constant at 'slot', a frozen record's, replaced by a copy of its
+   own in 'piece': read only, with a count that never falls to zero, so
+   that the record holds no reference the compiler counts (a respawn's
+   replay sees the same counts: set_ct_value) */
+/* where record_constant_own takes its copies from: the piece's arena, or
+   (piece NULL) the next of a block counted for them */
+static source_known_t *constants_next;
+
+/* A record's copies, one per distinct constant: the open table of those
+   made so far for the record now frozen, by value, flags and use */
+static source_known_t **constants_seen;
+static size_t constants_mask;
+
+static void
+constants_seen_begin(long n)
+{
+    size_t size = 16;
+    while (size < 2 * (size_t)n) size *= 2;
+    if (size > constants_mask + 1 || constants_seen == NULL) {
+        PyMem_Free(constants_seen);
+        constants_seen = PyMem_Malloc(size * sizeof(*constants_seen));
+        if (constants_seen == NULL)
+            OUT_OF_MEMORY();
+        constants_mask = size - 1;
+    }
+    memset(constants_seen, 0, (constants_mask + 1) * sizeof(*constants_seen));
+}
+
+static void
+record_constant_own(Source *slot, le_piece_t *piece)
+{
+    source_known_t *sk = CompileTime_Get(*slot);
+    long flags = sk->refcount1_flags & SkFlagMask;
+    size_t k =
+        ((size_t)sk->value * 0x9E3779B97F4A7C15UL >> 7) & constants_mask;
+    source_known_t *own;
+    while ((own = constants_seen[k]) != NULL &&
+           (own->value != sk->value ||
+            (own->refcount1_flags & SkFlagMask) != flags ||
+            own->used != sk->used))
+        k = (k + 1) & constants_mask;
+    if (own == NULL) {
+        own = piece != NULL ? le_piece_arena_alloc(piece, sizeof(*own))
+                            : constants_next++;
+        own->refcount1_flags = flags + (1L << 40) * SkFlagEnd;
+        own->value = sk->value;
+        own->used = sk->used;
+        constants_seen[k] = own;
+    }
+    *slot = CompileTime_NewSk(own);
+    sk_decref(sk); /* fz_compress's */
+}
+
+/* how many constants record_constants_own copies */
+static long
+record_constants_count(int length)
+{
+    long n = 0;
+    while (length--) {
+        int opc = *cmpinternal.buf_opc++;
+        if (opc == FZ_OPC_HINT) {
+            --cmpinternal.buf_args;
+            n++;
+            opc = *cmpinternal.buf_opc++;
+        }
+        if (opc == FZ_OPC_EXT)
+            opc = (int)*--cmpinternal.buf_args;
+        if (opc >= 0) {
+            Source *slot = --cmpinternal.buf_args;
+            n += record_constants_count(opc);
+            n += is_compiletime(*slot);
+        }
+    }
+    return n;
+}
+
+static void
+record_constants_own(int length, le_piece_t *piece)
+{
+    while (length--) {
+        int opc = *cmpinternal.buf_opc++;
+        if (opc == FZ_OPC_HINT) {
+            record_constant_own(--cmpinternal.buf_args, piece);
+            opc = *cmpinternal.buf_opc++;
+        }
+        if (opc == FZ_OPC_EXT)
+            opc = (int)*--cmpinternal.buf_args;
+        if (opc >= 0) {
+            Source *slot = --cmpinternal.buf_args;
+            record_constants_own(opc, piece);
+            if (is_compiletime(*slot))
+                record_constant_own(slot, piece);
+        }
+    }
+}
+
+DEFINEFN Source *
+psyco_freeze_end_heap(void **block)
+{
+    char *dest;
+    long n;
+    int count;
+    signed char *opc = record_internal.buf_opc;
+    Source *args = record_internal.buf_args;
+    record_internal_enter();
+    cmpinternal.buf_opc = opc;
+    cmpinternal.buf_args =
+        (Source *)(record_internal.buf_begin + frozen_arg_size);
+    count = *cmpinternal.buf_opc++;
+    if (count == FZ_OPC_EXT)
+        count = (int)*--cmpinternal.buf_args;
+    n = record_constants_count(count);
+    /* the buffer as it was */
+    cmpinternal.buf_opc = opc;
+    cmpinternal.buf_args = args;
+    record_internal_leave();
+    dest = PyMem_Malloc(n * sizeof(source_known_t) + frozen_arg_size +
+                        frozen_opc_size);
+    if (dest == NULL)
+        OUT_OF_MEMORY();
+    *block = dest;
+    constants_next = (source_known_t *)dest;
+    constants_seen_begin(n);
+    dest += n * sizeof(source_known_t);
+    memcpy(dest, record_internal.buf_begin, frozen_arg_size);
+    memcpy(dest + frozen_arg_size, record_internal.buf_opc, frozen_opc_size);
+    record_internal_enter();
+    cmpinternal.buf_opc = (signed char *)(dest + frozen_arg_size);
+    cmpinternal.buf_args = (Source *)(dest + frozen_arg_size);
+    count = *cmpinternal.buf_opc++;
+    if (count == FZ_OPC_EXT)
+        count = (int)*--cmpinternal.buf_args;
+    record_constants_own(count, NULL);
+    record_internal_leave();
+    return (Source *)(dest + frozen_arg_size);
+}
+
+DEFINEFN Source *
+psyco_freeze_end(code_t *code)
+{
+    le_piece_t *piece = psyco_code_piece(code);
+    char *dest =
+        le_piece_arena_alloc(piece, frozen_arg_size + frozen_opc_size);
+    memcpy(dest, record_internal.buf_begin, frozen_arg_size);
+    memcpy(dest + frozen_arg_size, record_internal.buf_opc, frozen_opc_size);
+    record_internal_enter();
+    {
+        int count;
+        cmpinternal.buf_opc = (signed char *)(dest + frozen_arg_size);
+        cmpinternal.buf_args = (Source *)(dest + frozen_arg_size);
+        count = *cmpinternal.buf_opc++;
+        if (count == FZ_OPC_EXT)
+            count = (int)*--cmpinternal.buf_args;
+        constants_seen_begin(record_constants_count(count));
+        cmpinternal.buf_opc = (signed char *)(dest + frozen_arg_size);
+        cmpinternal.buf_args = (Source *)(dest + frozen_arg_size);
+        count = *cmpinternal.buf_opc++;
+        if (count == FZ_OPC_EXT)
+            count = (int)*--cmpinternal.buf_args;
+        record_constants_own(count, piece);
+    }
+    record_internal_leave();
+    return (Source *)(dest + frozen_arg_size);
+}
+
+DEFINEFN vinfo_array_t *
+psyco_thaw(Source *frozen)
+{
+    vinfo_array_t *aa;
+    record_internal_enter();
+    cmpinternal.buf_opc = (signed char *)frozen;
+    cmpinternal.buf_args = frozen;
+    cmpinternal.tmp_counter = 0;
+    cmpinternal.vcilink = &cmpinternal.sentinel;
+    cmpinternal.sentinel.time = INT_MAX;
+    aa = array_new(fz_getopc());
+    fz_uncompress(aa);
+    extra_assert(cmpinternal.vcilink == &cmpinternal.sentinel);
+    record_internal_leave();
+    return aa;
+}
+
 PSY_INLINE void
 fz_check_invariant(FrozenPsycoObject *fpo)
 {
@@ -1247,6 +1475,7 @@ psyco_respawn_detected(PsycoObject *po)
 #endif
         extra_assert(fz_top_array_count(&codebuf->snapshot) == 0);
         fpo_build(&codebuf->snapshot, po);
+        le_stub_frame_made(po);
     }
     else {
         /* proceed to the next block */
@@ -1346,10 +1575,63 @@ typedef struct rt_promotion_s rt_promotion_t;
 static code_t *
 do_promotion(rt_promotion_t *fs, long key);
 typedef struct {
+    /* the frame base offset where po jumps to the stub, first, where the
+       stub trampoline reads it */
+    long base_at;
     le_piece_t *piece;
     code_t *(*fn)(void *closure, long value);
     /* the closure follows, 8-aligned */
 } stub_record_t;
+
+/* The record word of the stub trampoline's call to the compiler now
+   running (x64/iprocessor.c:write_stub_trampoline), above its frame base
+   in the thread's current_frame: the compile puts its frame's record
+   there once it has the frame's state (le_stub_frame_made), and it is
+   freed when the compile ends. */
+static le_call_record_t **stub_frame_word;
+#if ALL_CHECKS
+/* a respawn replays its frame's compile up to the stub first, with no
+   record: nothing may walk meanwhile */
+DEFINEVAR bool le_stub_replaying;
+#endif
+
+static le_call_record_t **
+stub_frame_begin(bool replays)
+{
+    le_call_record_t **was = stub_frame_word;
+    stub_frame_word =
+        (le_call_record_t **)(le_thread_state_get()->current_frame +
+                              sizeof(long));
+#if ALL_CHECKS
+    le_stub_replaying = replays;
+#endif
+    return was;
+}
+
+static void
+stub_frame_end(le_call_record_t **was)
+{
+    le_call_record_t *r = *stub_frame_word;
+    if (r != NULL) {
+        *stub_frame_word = NULL;
+        le_record_thaws_forget();
+        psyco_stub_record_free(r);
+    }
+    stub_frame_word = was;
+#if ALL_CHECKS
+    le_stub_replaying = false;
+#endif
+}
+
+DEFINEFN void
+le_stub_frame_made(PsycoObject *po)
+{
+    if (stub_frame_word != NULL && *stub_frame_word == NULL)
+        *stub_frame_word = psyco_stub_record(po);
+#if ALL_CHECKS
+    le_stub_replaying = false;
+#endif
+}
 
 /* 'value' is RSI as the stub left it: a promotion's run-time value (the
    stub copies it there). Respawn and pause functions take only the closure;
@@ -1364,6 +1646,7 @@ psyco_stub_enter(void *record, long value)
         (result = le_touch_enter(r->piece, r)) != NULL)
         return result;
     {
+        le_call_record_t **was = stub_frame_begin(r->fn == (void *)do_respawn);
         LE_STUB_ENTER(r->piece, r);
         LE_PIECE_ENTER(r->piece == NULL || r->fn == (void *)do_promotion
                            ? r->piece
@@ -1371,6 +1654,7 @@ psyco_stub_enter(void *record, long value)
         result = r->fn(r + 1, value);
         LE_PIECE_LEAVE();
         LE_STUB_LEAVE();
+        stub_frame_end(was);
     }
     return result;
 }
@@ -1401,9 +1685,10 @@ psyco_piece_release_records(le_piece_t *o)
 }
 
 static void *
-write_stub(void *fn, size_t size, code_t **at)
+write_stub(PsycoObject *po, void *fn, size_t size, code_t **at)
 {
     stub_record_t *r = le_piece_alloc(sizeof(stub_record_t) + size);
+    r->base_at = FRAME_BASE_OFFSET();
     r->piece = le_current_piece;
     r->fn = (code_t * (*)(void *, long)) fn;
     *at = psyco_write_stub(*at, r);
@@ -1411,9 +1696,9 @@ write_stub(void *fn, size_t size, code_t **at)
 }
 
 DEFINEFN void *
-psyco_new_stub_at(void *fn, size_t size, code_t **at)
+psyco_new_stub_at(PsycoObject *po, void *fn, size_t size, code_t **at)
 {
-    return write_stub(fn, size, at);
+    return write_stub(po, fn, size, at);
 }
 
 /* The stub pool also holds promotion chains. stub_pool_reserve makes room
@@ -1538,10 +1823,10 @@ psyco_promotion_slot(code_t *at)
 }
 
 DEFINEFN void *
-psyco_new_stub(void *fn, size_t size, code_t **stub)
+psyco_new_stub(PsycoObject *po, void *fn, size_t size, code_t **stub)
 {
     *stub = stub_pool_reserve(STUB_SIZE_MAX);
-    return write_stub(fn, size, &POOL_OWNER->stub_pool);
+    return write_stub(po, fn, size, &POOL_OWNER->stub_pool);
 }
 
 /* A respawn's record in the stub pool, unaligned, after its stub. Of a
@@ -1551,10 +1836,11 @@ psyco_new_stub(void *fn, size_t size, code_t **stub)
    the function is do_respawn. A respawn whose fields don't fit, or made
    while no piece is current, has a heap record (psyco_new_stub). */
 typedef struct {
-    int32_t jmp;    /* write_jmp - record */
-    uint32_t from;  /* respawn_from == piece->bufs[from] */
-    uint16_t cnt;   /* respawn_cnt */
-    uint16_t chunk; /* record - the chunk's start */
+    int32_t base_at; /* as a stub_record_t's */
+    int32_t jmp;     /* write_jmp - record */
+    uint32_t from;   /* respawn_from == piece->bufs[from] */
+    uint16_t cnt;    /* respawn_cnt */
+    uint16_t chunk;  /* record - the chunk's start */
 #if ALL_CHECKS
     struct respawn_check_s *check;
 #endif
@@ -1597,11 +1883,13 @@ psyco_respawn_enter(code_t *record)
     rs.check = *r.check;
 #endif
     {
+        le_call_record_t **was = stub_frame_begin(true);
         LE_STUB_ENTER(o, record);
         LE_PIECE_ENTER(le_piece_begin(o->x, o));
         result = do_respawn(&rs, 0);
         LE_PIECE_LEAVE();
         LE_STUB_LEAVE();
+        stub_frame_end(was);
     }
     return result;
 }
@@ -1623,6 +1911,7 @@ new_pooled_respawn(PsycoObject *po, code_t **stub)
     *stub = stub_pool_reserve(RESPAWN_STUB_SIZE + sizeof(pooled_respawn_t));
     record = psyco_write_respawn_stub(*stub);
     memset(&r, 0, sizeof(r));
+    r.base_at = (int32_t)FRAME_BASE_OFFSET();
     r.from = (uint32_t)from;
     r.cnt = (uint16_t)po->respawn_cnt;
     r.chunk = (uint16_t)(record - (o->stub_pool_end - o->stub_chunk));
@@ -1674,8 +1963,8 @@ psyco_prepare_respawn_ex(PsycoObject *po, condition_code_t jmpcondition,
         }
 
         /* the stub calls 'fn' with the closure, followed by a respawn_t */
-        closure =
-            (char *)psyco_new_stub(fn, extrasize + sizeof(respawn_t), &stub);
+        closure = (char *)psyco_new_stub(po, fn, extrasize + sizeof(respawn_t),
+                                         &stub);
         rs = (respawn_t *)(closure + extrasize);
         /* fill in the respawn_t structure */
         rs->respawn_cnt = po->respawn_cnt;
@@ -1983,6 +2272,8 @@ static int compatible_drops;
 DEFINEFN void
 psyco_compile_abandoned(void)
 {
+    if (record_internal_in)
+        record_internal_leave();
     compatible_rt_parent = false;
     compatible_drop_unused = psyco_compatible_keep_facts = false;
 }
@@ -2559,7 +2850,7 @@ psyco_forget_dead_vars(PsycoObject *po, mergepoint_t *mp, bool unfix)
 /* whether a dead local's virtual value is made real at a merge point past
    its cap. Not a float, nor an int or a bool with a run-time value: each
    is one word, which a frame read (f_locals, a traceback:
-   frames.c:slot_locals) builds the object from through the call's map,
+   frames.c:record_locals) builds the object from through the call's record,
    as CPython shows it, and nothing can see when CPython frees one, while
    boxing it would cost an allocation on every pass. Where some states
    hold such a local as a virtual number and others as an object, the two
@@ -3803,6 +4094,7 @@ do_promotion_internal_body(rt_promotion_t *fs, long key, source_known_t *sk)
     PsycoObject *po = psyco_unpark(&fs->state, &v);
     mergepoint_t *mp;
     bool owned;
+    le_stub_frame_made(po);
 
     /* fix the value of 'v' */
     CHKTIME(v->source, RunTime); /* from run-time to compile-time */
@@ -3892,6 +4184,7 @@ detected_megamorphic_body(rt_promotion_t *fs, bool interpret)
     vinfo_t *v;
     PsycoObject *po = psyco_unpark(&fs->state, &v);
     mergepoint_t *mp;
+    le_stub_frame_made(po);
 
     /* mark 'v' as megamorphic */
     CHKTIME(v->source, RunTime);

@@ -480,7 +480,7 @@ Psyco_TemplateGuard(PsycoObject *po, PyTypeObject *tp, psyco_template_t *t);
    it, 0 where t's facts don't hold, -1. PsycoInstance_Widen: at a merge
    point past its cap, whether its attributes known not set became ones
    that may be. PsycoInstance_MakeReal makes every one that may be live
-   real, before a call that may run Python where no locals map can give
+   real, before a call that may run Python where no record can give
    them (a generator's). */
 EXTERNFN bool
 PsycoInstance_IsVirtual(vinfo_t *v);

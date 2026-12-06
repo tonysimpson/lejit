@@ -58,6 +58,21 @@ fpo_build(FrozenPsycoObject *fpo, PsycoObject *po);
 EXTERNFN void
 fpo_release(FrozenPsycoObject *fpo);
 
+/* 'aa' frozen as a snapshot's vlocals are: psyco_freeze_begin makes it,
+   and psyco_freeze_end puts it in the memory of the piece that gets the
+   code at 'code' (codemanager.h:psyco_code_piece), its constants held
+   until that piece is freed; it is read as an array thawed from it
+   (Python/frames.h:le_call_record_t) */
+EXTERNFN void
+psyco_freeze_begin(vinfo_array_t *aa);
+EXTERNFN Source *
+psyco_freeze_end(code_t *code);
+/* the same in a new block of the heap, in *block, for the caller to free */
+EXTERNFN Source *
+psyco_freeze_end_heap(void **block);
+EXTERNFN vinfo_array_t *
+psyco_thaw(Source *frozen);
+
 /* build a 'live' PsycoObject from frozen snapshot */
 EXTERNFN PsycoObject *
 fpo_unfreeze(FrozenPsycoObject *fpo);
@@ -379,6 +394,13 @@ EXTERNFN code_t *
 psyco_dont_respawn(void *arg, int extrasize);
 EXTERNFN void
 psyco_respawn_detected(PsycoObject *po);
+/* a compile entered by a stub has its frame's state in 'po': the stub's
+   call to the compiler gets its record (dispatcher.c:stub_frame_word) */
+EXTERNFN void
+le_stub_frame_made(PsycoObject *po);
+#if ALL_CHECKS
+EXTERNVAR bool le_stub_replaying;
+#endif
 #define detect_respawn_ex(po) (!++(po)->respawn_cnt)
 PSY_INLINE bool
 detect_respawn(PsycoObject *po)

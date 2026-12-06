@@ -1269,10 +1269,25 @@ le_piece_pin(PyObject *p)
 /* each block is a list link, its size in checked builds, then the record
  */
 #define BLOCK_HEAD (ALL_CHECKS ? 2 : 1)
+DEFINEFN le_piece_t *
+psyco_code_piece(code_t *code)
+{
+    int i;
+    for (i = nopen; i--;)
+        if (open_ext[i].start <= code && code <= open_ext[i].end)
+            return open_ext[i].piece;
+    return le_current_piece;
+}
+
 DEFINEFN void *
 le_piece_alloc(size_t size)
 {
-    le_piece_t *o = le_current_piece;
+    return le_piece_alloc_in(le_current_piece, size);
+}
+
+DEFINEFN void *
+le_piece_alloc_in(le_piece_t *o, size_t size)
+{
     void **p = PyMem_Malloc(BLOCK_HEAD * sizeof(void *) + size);
     if (p == NULL || LE_FAIL(LE_FAIL_PIECE))
         OUT_OF_MEMORY();
@@ -1285,6 +1300,39 @@ le_piece_alloc(size_t size)
         o->blocks = p;
     }
     return p + BLOCK_HEAD;
+}
+
+/* the blocks small records are carved from, freed with the piece */
+#define ARENA_BLOCK 4096
+
+DEFINEFN void *
+le_piece_arena_alloc(le_piece_t *o, size_t size)
+{
+    char *p;
+    size = (size + 7) & ~(size_t)7;
+    if (o == NULL || size > ARENA_BLOCK / 4)
+        return le_piece_alloc_in(o, size);
+    if ((size_t)(o->arena_end - o->arena) < size) {
+        o->arena = le_piece_alloc_in(o, ARENA_BLOCK);
+        o->arena_end = o->arena + ARENA_BLOCK;
+    }
+    p = o->arena;
+    o->arena += size;
+    return p;
+}
+
+DEFINEFN void
+le_piece_on_free(void (*fn)(void *), void *closure)
+{
+    le_piece_t *o = le_current_piece;
+    if (o == NULL)
+        return;
+    if (le_grow(&o->releases, &o->releasescap, o->nreleases + 1, 8,
+                sizeof *o->releases) < 0)
+        OUT_OF_MEMORY();
+    o->releases[o->nreleases].fn = fn;
+    o->releases[o->nreleases].closure = closure;
+    o->nreleases++;
 }
 
 static le_edge_t *
@@ -1427,7 +1475,7 @@ piece_end(le_piece_t *p)
     p->consts = p->consts_end = NULL;
     p->const_chunk = 0;
     if (p->nextents == 0 && p->nbufs == 0 && p->blocks == NULL &&
-        p->nreleases == 0 && p->nnotes == 0 && p->npins == (size_t)p->nkeys &&
+        p->nreleases == 0 && p->npins == (size_t)p->nkeys &&
         p->nin == (p->from != NULL) && p->nedges == (p->from != NULL)) {
         if (p->from != NULL)
             le_edge_drop(p->from, p, 0);
@@ -1521,6 +1569,7 @@ piece_free(le_piece_t *p, le_piece_t *pins_to)
     edges_changed = true;
 #endif
     le_current_piece = p;
+    le_record_thaws_forget(); /* its records go */
     for (i = 0; i < p->nbufs; i++)
         if (p->bufs[i]->ge != NULL)
             codebuf_unlist(p->bufs[i]);
@@ -1553,8 +1602,9 @@ piece_free(le_piece_t *p, le_piece_t *pins_to)
     PyMem_Free(p->edges);
     PyMem_Free(p->touches);
     PyMem_Free(p->keys);
-    psyco_release_notes(p->notes, p->nnotes);
-    PyMem_Free(p->notes);
+    for (i = 0; i < p->nreleases; i++)
+        p->releases[i].fn(p->releases[i].closure);
+    PyMem_Free(p->releases);
     while (p->blocks != NULL) {
         void *next = *(void **)p->blocks;
         PyMem_Free(p->blocks);
@@ -2629,6 +2679,7 @@ code_collect(bool full, bool touch)
     memset(&dropped, 0, sizeof(dropped));
     LE_STAT(le_stat_marks[0]++);
     le_marks++;
+    le_record_thaws_forget();
     if (full)
         for (x = le_code_extras; x != NULL; x = x->next)
             if (x->cold < UINT_MAX)
@@ -2638,8 +2689,16 @@ code_collect(bool full, bool touch)
         nall++;
     }
     running_unknown = false;
-    if (pindex_build() < 0 || le_frames_running(found_return, NULL) < 0)
+    /* where the walk fails every piece is a root, which is safe but frees
+       nothing: a walk bug would show only as memory growth */
+    if (pindex_build() < 0)
         running_unknown = true;
+    else if (le_frames_running(found_return, NULL) < 0) {
+#if ALL_CHECKS
+        psyco_fatal_msg("the frame walk failed: which code runs is unknown");
+#endif
+        running_unknown = true;
+    }
     le_gen_segs_paused(found_paused, NULL);
     /* the scan */
     n = scan_find(&dead_co, &cases, &nc);

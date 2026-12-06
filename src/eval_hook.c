@@ -62,7 +62,7 @@ run_on_many_words(CodeBufferObject *codebuf, le_frame_t *f, int n,
     PyObject *args[n];
     int k;
     for (k = 0; k < n; k++) args[k] = LE_FRAME_WORD(f, k);
-    return psyco_processor_run(codebuf, (long *)args, fr);
+    return psyco_processor_run(codebuf, (long *)args, fr, f, NULL);
 }
 
 static inline PyObject *
@@ -73,33 +73,23 @@ run_on_words(CodeBufferObject *codebuf, le_frame_t *f, FrameRuntime *fr)
     if (n > LE_RUN_FEW_WORDS)
         return run_on_many_words(codebuf, f, n, fr);
     for (k = 0; k < n; k++) args[k] = LE_FRAME_WORD(f, k);
-    return psyco_processor_run(codebuf, (long *)args, fr);
+    return psyco_processor_run(codebuf, (long *)args, fr, f, NULL);
 }
 #else
 #define run_on_words(codebuf, f, fr) \
-    psyco_processor_run(codebuf, (long *)le_frame_args(f), fr)
+    psyco_processor_run(codebuf, (long *)le_frame_args(f), fr, f, NULL)
 #endif
 
-/* A run of compiled code from C on the real frame 'f' starts, its chain
-   of compiled frames from fr->root: as ceval, the frame is the current one
-   while its code runs, so that sys._getframe, frames made by calls from
-   here (their f_back) and pvisitframes() see it, and it is executing, so
-   that frame.clear() (traceback.clear_frames, unittest's assertRaises)
-   refuses to clear it, since the compiled code borrows the cells and
-   arguments in f_localsplus. The depth is counted already. */
+/* A run of compiled code from C on the real frame 'f' starts: as ceval, the
+   frame is the current one while its code runs, so that sys._getframe, frames
+   made by calls from here (their f_back) and pvisitframes() see it, and it is
+   executing, so that frame.clear() (traceback.clear_frames, unittest's
+   assertRaises) refuses to clear it, since the compiled code borrows the cells
+   and arguments in f_localsplus. The depth is counted already. */
 static inline void
 run_enter(PyThreadState *tstate, FrameRuntime *fr, le_frame_t *f)
 {
-    psyco_frame_start_register(fr, f);
-    le_frame_push(tstate, f);
-    le_frame_set_executing(f, 1);
-}
-
-/* the same on a generator's frame */
-static inline void
-run_enter_gen(PyThreadState *tstate, FrameRuntime *fr, le_frame_t *f)
-{
-    psyco_frame_start_register_gen(fr, f);
+    psyco_frame_start_register(fr);
     le_frame_push(tstate, f);
     le_frame_set_executing(f, 1);
 }
@@ -116,15 +106,15 @@ run_popped(const FrameRuntime *fr)
 #endif
 }
 
-/* The run 'fr' ends: if it still has its real frame (it isn't frameless
-   and ceval didn't pop it), now no longer executing, the frame out of that
-   one is the current one again; the depth counted for the run is given
-   back, as 'depth' says. */
+/* The run 'fr' ends: if it has a real frame 'f' (it isn't frameless),
+   now no longer executing, the frame out of that one is the current one
+   again; the depth counted for the run is given back, as 'depth' says. */
 static inline void
-run_leave(PyThreadState *tstate, FrameRuntime *fr, le_depth_t *depth)
+run_leave(PyThreadState *tstate, FrameRuntime *fr, le_depth_t *depth,
+          le_frame_t *f)
 {
-    if (fr->frame != NULL)
-        le_frame_set_current(tstate, le_frame_back(fr->frame));
+    if (f != NULL)
+        le_frame_set_current(tstate, le_frame_back(f));
     le_depth_leave(tstate, depth);
     psyco_frame_start_unregister(fr);
 }
@@ -133,9 +123,8 @@ run_leave(PyThreadState *tstate, FrameRuntime *fr, le_depth_t *depth)
 static PyObject *
 LeCode_Run(PyThreadState *tstate, PyObject *codebuf, le_frame_t *f)
 {
-    /* the chain of compiled frames is empty until the code starts: a
-       frame walk (frames.c:pvisitframes) from Python that the
-       eval_breaker test below runs finds only its end mark */
+    /* the run's compiled frames are found from its entry glue once the
+       code starts (frames.c, "Walks") */
     FrameRuntime fr;
     le_depth_t depth;
     PyObject *result;
@@ -159,13 +148,12 @@ LeCode_Run(PyThreadState *tstate, PyObject *codebuf, le_frame_t *f)
     }
     else {
         result = run_on_words((CodeBufferObject *)codebuf, f, &fr);
-        psyco_frame_run_returned(&fr);
     }
     /* ceval may have run it on to its end */
     popped = run_popped(&fr);
     if (!popped)
         le_frame_set_executing(f, 0);
-    run_leave(tstate, &fr, &depth);
+    run_leave(tstate, &fr, &depth, popped ? NULL : f);
     if (popped)
         return result;
 #if LE_HAS_EVAL_FRAME_POPS
@@ -181,7 +169,7 @@ LeCode_Run(PyThreadState *tstate, PyObject *codebuf, le_frame_t *f)
    arguments, which the run holds a reference to, as a frame does: a
    caller may pass one only the call keeps alive (ceval's
    WITH_EXCEPT_START, the traceback), and the frame has a view only when
-   asked (frames.c:keep_root). It holds 'func' too, as a frame holds its
+   asked (frames.c:kept_frame). It holds 'func' too, as a frame holds its
    code: a caller may lend one only a dict keeps, which the call may
    change (a module's __getattr__ deleting itself). The caller has bound
    the arguments and made the tests a frame would: no tracing, no cells
@@ -201,20 +189,20 @@ le_run_frameless(PyThreadState *tstate, PyObject *codebuf,
         return NULL;
     Py_INCREF(func);
     for (i = 0; i < nargs; i++) Py_XINCREF(args[i]);
-    psyco_frame_start_register_frameless(&fr, tstate, func);
+    psyco_frame_start_register(&fr);
     if (le_eval_breaker_at_entry(tstate, (PyCodeObject *)func->func_code, 0) <
         0) {
-        PyFrameObject *f = psyco_frameless_frame(&fr);
+        PyFrameObject *f = psyco_frameless_frame(func);
         PyTraceBack_Here(f);
         Py_DECREF(f);
         result = NULL;
     }
     else {
-        result = psyco_processor_run((CodeBufferObject *)codebuf, (long *)args,
-                                     &fr);
-        psyco_frame_run_returned(&fr);
+        result = psyco_processor_run(
+            (CodeBufferObject *)codebuf, (long *)args, &fr,
+            psyco_complete_frame(le_frame_current(tstate)), func);
     }
-    run_leave(tstate, &fr, &depth);
+    run_leave(tstate, &fr, &depth, NULL);
     for (i = 0; i < nargs; i++) Py_XDECREF(args[i]);
     Py_DECREF(func);
     return result;
@@ -314,6 +302,8 @@ typedef struct {
     CodeBufferObject *codebuf;
     PyObject *const *args;
     FrameRuntime *fr;
+    le_frame_t *chain;
+    PyFunctionObject *func;
     PyObject *result;
 } segment_run_t;
 
@@ -321,7 +311,8 @@ static void
 segment_run(void *arg)
 {
     segment_run_t *r = arg;
-    r->result = psyco_processor_run(r->codebuf, (long *)r->args, r->fr);
+    r->result = psyco_processor_run(r->codebuf, (long *)r->args, r->fr,
+                                    r->chain, r->func);
 }
 
 /* the entries compiled for a segment, by code object, each with the
@@ -387,13 +378,14 @@ le_run_on_segment(PyThreadState *tstate, PyFunctionObject *func,
     }
     Py_INCREF(func);
     for (i = 0; i < nargs; i++) Py_XINCREF(args[i]);
-    psyco_frame_start_register_frameless(&fr, tstate, func);
+    psyco_frame_start_register(&fr);
     r.codebuf = (CodeBufferObject *)entry;
     r.args = args;
     r.fr = &fr;
+    r.chain = psyco_complete_frame(le_frame_current(tstate));
+    r.func = func;
     le_segment_test_call(segment_run, &r, seg + page, seg + page + size);
-    psyco_frame_run_returned(&fr);
-    run_leave(tstate, &fr, &depth);
+    run_leave(tstate, &fr, &depth, NULL);
     for (i = 0; i < nargs; i++) Py_XDECREF(args[i]);
     Py_DECREF(func);
     munmap(seg, size + page);
@@ -661,11 +653,11 @@ face_run(PyThreadState *tstate, CodeBufferObject *codebuf, le_frame_t *f,
         return NULL;
 #endif
     }
-    run_enter_gen(tstate, &fr, f);
+    run_enter(tstate, &fr, f);
     args[0] = (long)f;
     args[1] = (long)sent;
     le_gen_frame_run(f);
-    result = psyco_processor_run(codebuf, args, &fr);
+    result = psyco_processor_run(codebuf, args, &fr, f, NULL);
     if (result == psyco_async_gen_yielded && result != NULL) {
         /* an async generator's yield: its value as CPython's gives it */
         PyObject *v = agen_parked_take(f);
@@ -677,7 +669,7 @@ face_run(PyThreadState *tstate, CodeBufferObject *codebuf, le_frame_t *f,
     popped = run_popped(&fr);
     if (!popped)
         le_gen_frame_end(f, result);
-    run_leave(tstate, &fr, &depth);
+    run_leave(tstate, &fr, &depth, popped ? NULL : f);
     if (popped)
         return result;
 #if LE_HAS_EVAL_FRAME_POPS
@@ -1035,6 +1027,9 @@ le_frameless_vectorcall(PyObject *callable, PyObject *const *args,
         le_ex_callee != NULL ||
 #endif
         func->func_globals != x->entry_globals ||
+        /* the handler sees the frame as Python's innermost, which a
+           frameless run has none of until its code runs */
+        le_eval_breaker_due_at_entry(tstate, co, 0) ||
         frameless_builtins(tstate, func) != x->entry_builtins)
         goto cpython;
     if (x->frameless != 2 || kwnames != NULL || n != co->co_argcount) {
@@ -1441,6 +1436,8 @@ LeEval_EvalFrame(PyThreadState *tstate, le_frame_t *frame, int throwflag)
 {
     le_depth_t d;
     PyObject *result;
+    /* a thread is listed when LeJIT first sees it: its first frame */
+    le_thread_state_enter();
     le_depth_count(tstate, &d, false);
     result = eval_frame(tstate, frame, throwflag);
     le_depth_uncount(tstate, &d);
@@ -1518,6 +1515,8 @@ LeEval_EvalFrame(PyFrameObject *frame, int throwflag)
     PyThreadState *tstate = PyThreadState_GET();
     le_depth_t d;
     PyObject *result;
+    /* a thread is listed when LeJIT first sees it: its first frame */
+    le_thread_state_enter();
     le_depth_count(tstate, &d, false);
     result = eval_frame(frame, throwflag);
     le_depth_uncount(tstate, &d);
@@ -1842,13 +1841,13 @@ chain_run(PyThreadState *ts, PyGenObject *g, PyObject *sent, PyObject *out[])
 #if LE_HAS_INTERPRETER_FRAME
     g->gi_frame_state = FRAME_EXECUTING;
 #endif
-    run_enter_gen(ts, &fr, f);
+    run_enter(ts, &fr, f);
     le_gen_frame_run(f);
     args[0] = (long)f;
     Py_INCREF(sent);
     args[1] = (long)sent;
-    result = psyco_processor_run(codebuf, args, &fr);
-    run_leave(ts, &fr, &depth);
+    result = psyco_processor_run(codebuf, args, &fr, f, NULL);
+    run_leave(ts, &fr, &depth, fr.popped ? NULL : f);
     return step_send_status(ts, (PyObject *)g, result, out);
 }
 
