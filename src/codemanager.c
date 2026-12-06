@@ -1,4 +1,5 @@
 #include "codemanager.h"
+#include "returns.h"
 #include "segments.h"
 #include "compact.h"
 #include "Python/pyruntime.h"
@@ -16,6 +17,17 @@ static void
 le_records_track(le_code_extra_t *x);
 static void
 code_written_add(long n);
+typedef struct open_extent_s open_extent_t;
+static void
+room_close(open_extent_t *x, code_t *code, le_return_site_t *site);
+static void
+room_keep(le_return_site_t *site, le_piece_t *owner, code_t *code,
+          code_t *end);
+static void
+piece_give_back(le_piece_t *p, code_t *start, code_t *end);
+/* less than this left unused at the end of a chunk stays with its piece,
+   so that the free list doesn't fill with holes too small to use */
+#define GIVE_BACK_MIN 64
 
 /*** Executable memory ***/
 
@@ -45,7 +57,7 @@ static extent_t *free_ext = NULL;
 static int nfree = 0, freecap = 0;
 
 /* each thread's open extents are its le_compiler_t's */
-typedef struct open_extent_s {
+struct open_extent_s {
     code_t *start, *end;
     le_piece_t *piece;
     /* the call records written down from 'end' (psyco_code_record): the
@@ -54,7 +66,11 @@ typedef struct open_extent_s {
     /* the jump psyco_code_continue wrote into it, from 'jump' to
        'jump_end', or NULL */
     code_t *jump, *jump_end;
-} open_extent_t;
+    /* a room kept for a call's inline code (psyco_code_open_room), and
+       the piece that holds it already */
+    bool room;
+    le_piece_t *room_piece;
+};
 
 /* executable memory is mapped this much at a time */
 #define REGION_SIZE (32 * 1024 * 1024)
@@ -442,6 +458,8 @@ open_extent(code_t **limit)
     c->open_ext[c->nopen].piece = c->piece;
     c->open_ext[c->nopen].jump = c->open_ext[c->nopen].jump_end = NULL;
     c->open_ext[c->nopen].records = end;
+    c->open_ext[c->nopen].room = false;
+    c->open_ext[c->nopen].room_piece = NULL;
     c->nopen++;
     *limit = end - GUARANTEED_MINIMUM - RECORDS_ROOM;
     return start;
@@ -465,6 +483,7 @@ DEFINEFN void
 psyco_code_close(code_t *code)
 {
     le_compiler_t *c = le_compiler();
+    le_return_site_t *site = NULL;
     int i;
     for (i = c->nopen; i--;) {
         open_extent_t x = c->open_ext[i];
@@ -472,6 +491,14 @@ psyco_code_close(code_t *code)
             memmove(c->open_ext + i, c->open_ext + i + 1,
                     (c->nopen - i - 1) * sizeof(open_extent_t));
             c->nopen--;
+            if (c->room_site != NULL && code == c->room_at) {
+                site = c->room_site;
+                c->room_site = NULL;
+            }
+            if (x.room) {
+                room_close(&x, code, site);
+                return;
+            }
             /* nothing written: a jump to a new extent at the last END_CODE
                left this one empty, and an empty extent kept by its piece
                would be freed again inside free memory. The jump in follows
@@ -487,6 +514,26 @@ psyco_code_close(code_t *code)
             }
             if (code > x.records)
                 Py_FatalError("psyco: code written over its call records");
+            if (site != NULL && x.records - code >= EXTENT_MIN) {
+                /* the room stays the piece's, as part of the code before
+                   it, which moves with it, but isn't counted as written
+                   until it is; big enough to leave a room for a call in
+                   the code compiled there */
+                code_t *keep = x.records - code > EXTENT_PREFERRED
+                                   ? code + EXTENT_PREFERRED
+                                   : x.records;
+#if ALL_CHECKS || LE_CODESTATS
+                psyco_stat_code_bytes += code - x.start;
+#endif
+                if (keep < x.records)
+                    free_insert(keep, x.records);
+                piece_add_extent(x.piece, x.start, keep);
+                code_written_add(-(keep - code));
+                if (x.records < x.end)
+                    piece_add_extent(x.piece, x.records, x.end);
+                room_keep(site, x.piece, code, keep);
+                return;
+            }
             /* checked builds fill the padding, which must stay in the extent
              */
             if (x.records - code >= 16)
@@ -506,6 +553,70 @@ psyco_code_close(code_t *code)
         }
     }
     Py_FatalError("psyco: code buffer allocator corruption");
+}
+
+DEFINEFN void
+le_return_site_wants_room(le_return_site_t *site, code_t *at)
+{
+    le_compiler_t *c = le_compiler();
+    c->room_site = site;
+    c->room_at = at;
+}
+
+DEFINEFN void
+psyco_code_open_room(le_piece_t *owner, code_t *start, code_t *end,
+                     code_t **limit)
+{
+    le_compiler_t *c = le_compiler();
+    if (le_grow_raw(&c->open_ext, &c->opencap, c->nopen + 1, 16,
+                    sizeof *c->open_ext) < 0)
+        OUT_OF_MEMORY();
+    c->open_ext[c->nopen].start = start;
+    c->open_ext[c->nopen].end = end;
+    c->open_ext[c->nopen].piece = c->piece;
+    c->open_ext[c->nopen].room = true;
+    c->open_ext[c->nopen].room_piece = owner;
+    c->open_ext[c->nopen].jump = c->open_ext[c->nopen].jump_end = NULL;
+    c->open_ext[c->nopen].records = end;
+    c->nopen++;
+    *limit = end - GUARANTEED_MINIMUM - RECORDS_ROOM;
+}
+
+/* 'site''s room: [code, end), held by 'owner' */
+static void
+room_keep(le_return_site_t *site, le_piece_t *owner, code_t *code, code_t *end)
+{
+    site->room = code;
+    LE_RELOC_SLOT(&site->room);
+    site->room_end = end;
+    LE_RELOC_SLOT_END(&site->room_end);
+    site->room_piece = owner;
+}
+
+/* a room written up to 'code' and its records: counted as written now, and
+   the rest given back, or kept as the room of 'site', whose call ends the
+   code written */
+static void
+room_close(open_extent_t *x, code_t *code, le_return_site_t *site)
+{
+    le_piece_t *o = x->room_piece;
+    if (code > x->records)
+        Py_FatalError("psyco: code written over its call records");
+#if ALL_CHECKS || LE_CODESTATS
+    psyco_stat_code_bytes += code - x->start;
+#endif
+    code_written_add((code - x->start) + (x->end - x->records));
+    if (site != NULL && x->records - code >= EXTENT_MIN)
+        room_keep(site, o, code, x->records);
+    else if (x->records - code >= GIVE_BACK_MIN)
+        piece_give_back(o, code, x->records);
+}
+
+DEFINEFN void
+psyco_code_room_give_back(le_piece_t *owner, code_t *start, code_t *end)
+{
+    if (owner != NULL)
+        piece_give_back(owner, start, end);
 }
 
 DEFINEFN void
@@ -1474,6 +1585,32 @@ piece_begin(le_code_extra_t *x, le_piece_t *from)
     return p;
 }
 
+DEFINEFN bool
+le_piece_reopen(le_piece_t *p)
+{
+    bool was = p == NULL || p->open;
+    if (!was)
+        p->open = 1;
+    return was;
+}
+
+DEFINEFN void
+le_piece_reclose(le_piece_t *p, bool was)
+{
+    if (was)
+        return;
+    p->open = 0;
+    if (p->stub_pool != NULL && p->stub_pool < p->stub_pool_end)
+        piece_give_back(p, p->stub_pool, p->stub_pool_end);
+    p->stub_pool = p->stub_pool_end = NULL;
+    p->stub_chunk = 0;
+    if (p->consts != NULL && p->consts < p->consts_end)
+        piece_give_back(p, p->consts, p->consts_end);
+    psyco_const_forget(p);
+    p->consts = p->consts_end = NULL;
+    p->const_chunk = 0;
+}
+
 DEFINEFN le_piece_t *
 le_piece_begin(le_code_extra_t *x, le_piece_t *from)
 {
@@ -1514,16 +1651,7 @@ touch_calls_forget(le_piece_t *p);
 static void
 piece_end(le_piece_t *p)
 {
-    p->open = 0;
-    if (p->stub_pool != NULL && p->stub_pool < p->stub_pool_end)
-        piece_give_back(p, p->stub_pool, p->stub_pool_end);
-    p->stub_pool = p->stub_pool_end = NULL;
-    p->stub_chunk = 0;
-    if (p->consts != NULL && p->consts < p->consts_end)
-        piece_give_back(p, p->consts, p->consts_end);
-    psyco_const_forget(p);
-    p->consts = p->consts_end = NULL;
-    p->const_chunk = 0;
+    le_piece_reclose(p, false);
     if (p->nextents == 0 && p->nbufs == 0 && p->blocks == NULL &&
         p->nreleases == 0 && p->npins == (size_t)p->nkeys &&
         p->nin == (p->from != NULL) && p->nedges == (p->from != NULL)) {
@@ -1729,10 +1857,6 @@ free_code(code_t *s, code_t *e)
     if (free_insert(s, e))
         free_release_pages(s, e);
 }
-
-/* less than this left unused at the end of a chunk stays with its piece,
-   so that the free list doesn't fill with holes too small to use */
-#define GIVE_BACK_MIN 64
 
 /* [start, end), in one of 'p''s extents and never written, goes back */
 static void
@@ -3627,7 +3751,8 @@ guard_undo(le_compiler_t *c, le_compile_guard_t *g)
     }
     while (c->nopen > g->nopen) {
         open_extent_t x = c->open_ext[--c->nopen];
-        piece_add_extent(x.piece, x.start, x.end);
+        if (!x.room) /* a room is its holder's already */
+            piece_add_extent(x.piece, x.start, x.end);
     }
     while (c->nopen_pieces > g->npieces) {
         le_piece_t *p = c->open_pieces[--c->nopen_pieces];
@@ -3756,6 +3881,7 @@ psyco_guard_abandon(void)
     PyObject *type, *value, *tb;
     /* nothing below may run out of memory under this guard again */
     c->guard = g->prev;
+    c->room_site = NULL;
     guard_undo(c, g);
     c->piece = g->piece;
     c->depth = g->depth;

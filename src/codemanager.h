@@ -25,6 +25,22 @@ EXTERNFN void
 psyco_code_continue(code_t **pcode, code_t **plimit);
 EXTERNFN code_t *
 psyco_code_take(size_t n);
+/* A call's inline code (returns.h) is compiled into the room kept after
+   the jump that ends its block: psyco_code_close keeps up to
+   EXTENT_PREFERRED bytes after it, at least EXTENT_MIN, for the site
+   le_return_site_wants_room named, in 'site->room', held by the piece
+   that holds the code before it, with which it moves and is freed, but
+   not counted as written. psyco_code_open_room opens [start, end) of the
+   piece 'owner' as an extent of the current piece, as psyco_code_open
+   would, its records written down from 'end'; closed, what was written
+   counts as code and the rest goes back, or, if a call ends the code
+   written there, is that call's room. psyco_code_room_give_back gives
+   back a room never opened. */
+EXTERNFN void
+psyco_code_open_room(le_piece_t *owner, code_t *start, code_t *end,
+                     code_t **limit);
+EXTERNFN void
+psyco_code_room_give_back(le_piece_t *owner, code_t *start, code_t *end);
 /* 'size' bytes (at most RECORDS_ROOM) in the extent 'code' is in, for a
    call record (frames.h), zeroed: written down from the extent's end,
    with '*limit', the writer's, kept GUARANTEED_MINIMUM and RECORDS_ROOM
@@ -125,6 +141,15 @@ le_edge_add(le_piece_t *from, le_piece_t *to, int is_case);
 /* one of those edges is gone: the jump was patched elsewhere */
 EXTERNFN void
 le_edge_drop(le_piece_t *from, le_piece_t *to, int is_case);
+/* 'p', a piece whose compile ended, compiles more, for a call's inline
+   code in a room it holds (psyco_code_open_room), without being begun
+   again: reopened, its stub and constant chunks grow as a new piece's,
+   and reclosed (unless 'was', what reopening gave), their unused ends go
+   back */
+EXTERNFN bool
+le_piece_reopen(le_piece_t *p);
+EXTERNFN void
+le_piece_reclose(le_piece_t *p, bool was);
 /* the current piece's code jumps into the block 'b' */
 EXTERNFN void
 le_piece_depend(CodeBufferObject *b);
@@ -406,6 +431,12 @@ typedef struct le_compiler_s {
     bool keep_facts;
     /* pycompiler.c's entry guard being respawned */
     struct changed_global_s *respawning_global;
+    /* the return site whose call's block ended at 'room_at', which wants
+       the room after it (psyco_code_close), and the inline code being
+       compiled into a room (dispatcher.c) */
+    struct le_return_site_s *room_site;
+    code_t *room_at;
+    struct le_in_place_s *in_place;
 #if ALL_CHECKS
     /* the code made and the relocations noted by the compiles open
        (psyco.h), each guard's above where it began (codemanager.c) */
