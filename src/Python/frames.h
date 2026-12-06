@@ -379,10 +379,11 @@ psyco_stub_record_free(le_call_record_t *r);
 /* The registers the stub trampoline keeps, pushed in this order where the
    compiled code jumped to its stub, then the tracked XMM registers in an
    area below them, XMM8 lowest (x64/iprocessor.c:write_stub_trampoline):
-   a compile stub's record says where its values are by them. */
+   a compile stub's record says where its values are by them. Above them
+   in the area, XMM0 to XMM5, where a returned shape's doubles may be. */
 #define LE_STUB_SAVED_REGS 13
 EXTERNVAR const reg_t le_stub_saved_regs[LE_STUB_SAVED_REGS];
-#define LE_STUB_XMM_AREA 64
+#define LE_STUB_XMM_AREA 112
 /* the return addresses of the calls out of stubs and glue that can run
    Python, at which a walk finds the frame base above and the record of the
    frame above that, or NULL before the compile has the frame's state: the

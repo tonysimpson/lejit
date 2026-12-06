@@ -130,10 +130,15 @@ le_returns_free(le_returns_t *t);
 EXTERNFN int
 le_returns_object(le_returns_t *t);
 
-/* the object a shape returned with 'parts' stands for, taking the parts'
-   references; NULL with an exception set (x64/iencoding.c) */
+/* the object a shape returned with its parts in the registers 'slots'
+   (iencoding.h:LE_RETURN_SLOTS) stands for, taking the parts' references;
+   NULL with an exception set (x64/iencoding.c) */
 EXTERNFN PyObject *
-le_return_box(le_return_shape_t *shape, long *parts);
+le_return_box(le_return_shape_t *shape, const long *slots);
+/* the registers a shape's parts are in, from what glue that keeps them
+   saved, 'saved' at the general ones (x64/iprocessor.c) */
+EXTERNFN void
+le_return_slots_kept(const long *saved, long *slots);
 /* the object compiled code for 'co' run from C returned
    (x64/iprocessor.c): 'r' as the glue gave it, which is 1 for a shape,
    with its context and parts kept in the thread's state. The run's code

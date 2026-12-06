@@ -7693,10 +7693,9 @@ le_handoff_returned(long *sp, long *saved, long k)
         if (callee == NULL || k >= callee->count || callee->shapes[k] == NULL)
             result = (PyObject *)*rax;
         else {
-            long parts[LE_RETURN_PARTS];
-            for (i = 0; i < LE_RETURN_PARTS; i++)
-                parts[i] = saved[LE_RETURN_PARTS - 1 - i];
-            result = le_return_box(callee->shapes[k], parts);
+            long slots[LE_RETURN_SLOTS];
+            le_return_slots_kept(saved, slots);
+            result = le_return_box(callee->shapes[k], slots);
         }
         if (result != NULL)
             lv[d].values[lv[d].nlocals + lv[d].nstack - 1] = result;
