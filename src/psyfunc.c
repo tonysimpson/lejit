@@ -3107,13 +3107,28 @@ gen_resume_words(PsycoObject *po, vinfo_t *vwords, PyCodeObject *co,
         vinfo_decref(vwords, po);
         return -1;
     }
+    /* a step CPython makes from C (next(), send()) takes ceval's entry's
+       C count, as a call of a frame CPython runs from C does, given back
+       after it */
+    if (through_c != LE_C_NONE) {
+        bool entered;
+        vts = le_tstate_load(po);
+        entered = vts != NULL && c_level_enter(po, vts, through_c);
+        vinfo_xdecref(vts, po);
+        if (!entered) {
+            vinfo_decref(vsent, po);
+            vinfo_decref(vwords, po);
+            return -1;
+        }
+    }
     sources[0] = vsent->source;
     sources[1] = vwords->source;
     v = psyco_gen_resume_call(po, sources, vwords,
                               LE_GEN_RUNNING_STUB(le_gen_kind_of(co)), 0,
                               le_returns_of(co), &context);
     vinfo_decref(vsent, po);
-    if (v == NULL) {
+    if (v == NULL || !psyco_c_level_leave(po, through_c)) {
+        vinfo_xdecref(v, po);
         vinfo_decref(vwords, po);
         return -1;
     }

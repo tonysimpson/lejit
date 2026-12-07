@@ -4027,14 +4027,17 @@ psyco_frame_catch(PyFrameObject *f, le_frame_rec_t **word)
     le_frame_rec_t *r = *word;
     frame_level_t *lv;
     visited_frame_t v;
+    /* a body's frame is no run's own: not looked for among the runs,
+       one per level of a deep chain stepped from C */
+    if (is_body_code(le_pyframe_code(f)))
+        return;
     if (runs_compiled(f)) {
         /* the real frame the run's code has: it stands for the call */
         psyco_frame_stands(f);
         return;
     }
     if ((r != NULL && (r->taken || r->level[0].frame != NULL)) ||
-        is_body_code(le_pyframe_code(f)) || level_of(f) != NULL ||
-        !innermost_visited(&v, NULL) ||
+        level_of(f) != NULL || !innermost_visited(&v, NULL) ||
         v.code != (PyObject *)le_pyframe_code(f) || v.frame != NULL ||
         visited_kept(&v) != 0 || word_at(v.base) != word)
         return;

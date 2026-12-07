@@ -1272,16 +1272,21 @@ le_entry_install(void)
     }
 #if LE_HAS_C_STACK_SOFT_LIMIT
     if (probes != NULL) {
-        /* each compiled on its first call; LeJIT runs sum_'s level as
-           compiled code alone, which is taken as what its steps take */
+        /* each compiled on its first call; sum_'s level is taken as what
+           LeJIT's other steps take, but for next() and send(), which
+           compiled code resumes directly, on its own stack */
         long lejit_call = stack_probe_level(probes, "call_");
-        long lejit_step = stack_probe_level(probes, "sum_");
+        long lejit_step[LE_C_WAYS];
         int way;
+        lejit_step[LE_C_CONSUMER] = lejit_step[LE_C_EX_METHOD] =
+            stack_probe_level(probes, "sum_");
+        lejit_step[LE_C_NEXT] = stack_probe_level(probes, "next_");
+        lejit_step[LE_C_SEND] = stack_probe_level(probes, "send_");
         if (lejit_call > 0 && plain_call > lejit_call)
             le_c_entry_charge = plain_call - lejit_call;
         for (way = LE_C_CONSUMER; way < LE_C_WAYS; way++)
-            if (lejit_step > 0 && plain_step[way] > lejit_step)
-                le_c_step_charge[way] = plain_step[way] - lejit_step;
+            if (lejit_step[way] > 0 && plain_step[way] > lejit_step[way])
+                le_c_step_charge[way] = plain_step[way] - lejit_step[way];
         /* probes is held for good: its functions and class are in
            reference cycles, which freeing it would leave to the user's
            next gc.collect() */

@@ -56,13 +56,6 @@ typedef struct le_gen_top_s {
 } le_gen_top_t;
 #define LE_GEN_TOP(stack) ((le_gen_top_t *)(stack) - 1)
 #define LE_GEN_FRAME_BASE(stack) ((char *)&LE_GEN_TOP(stack)->marker)
-/* The stack depth (po->stack_depth) a body's frame may reach. At the
-   start of each instruction where the frame could take more than
-   LE_GEN_FRAME_MAX, the body goes on in ceval
-   (pycompiler.c:seg_frame_bounded); the rest of the room is for the
-   values one instruction makes and holds besides. */
-#define LE_GEN_FRAME_ROOM 13784L
-#define LE_GEN_FRAME_MAX (LE_GEN_FRAME_ROOM - 1024)
 /* the address at every body's frame base (x64/iprocessor.c), never run */
 EXTERNVAR code_t *le_gen_marker;
 
