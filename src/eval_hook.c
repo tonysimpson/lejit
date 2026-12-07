@@ -804,22 +804,33 @@ static le_eval_frame_fn original_eval_frame = NULL;
    pop gives the frame object to the GC (frame.c:take_ownership) last:
    ceval tracks nothing more before it returns, and the GC doesn't collect
    in between, so it is the youngest object then. One that was youngest
-   already, unchanged, is not it. */
+   already, unchanged, is not it. A generator's frame may have its frame
+   object before it runs, which the GC may track already: that one is it,
+   once the pop has given it its own frame. */
 static PyObject *
 eval_from_callee(PyThreadState *ts, le_frame_t *f, int throwflag)
 {
     PyCodeObject *co = le_frame_code(f);
     le_frame_t *caller = le_frame_current(ts);
     PyObject *before = le_gc_youngest(ts), *o, *result;
+    PyFrameObject *had = f->frame_obj, *back;
     int was = psyco_frame_popped_from(before, co, caller);
-    PyFrameObject *back;
+    Py_XINCREF(had);
     result = original_eval_frame(ts, f, throwflag);
-    o = le_gc_youngest(ts);
-    if ((o == before && was) || !psyco_frame_popped_from(o, co, caller))
+    if (had != NULL) {
+        o = had->f_frame != f ? (PyObject *)had : NULL;
+        was = 0;
+    }
+    else
+        o = le_gc_youngest(ts);
+    if ((o == before && was) || !psyco_frame_popped_from(o, co, caller)) {
+        Py_XDECREF(had);
         return result;
+    }
     back = psyco_frame_callee_back();
     if (back != NULL)
         Py_XSETREF(((PyFrameObject *)o)->f_back, back);
+    Py_XDECREF(had);
     return result;
 }
 #endif
@@ -864,11 +875,17 @@ eval_frame(PyThreadState *tstate, le_frame_t *frame, int throwflag)
 #if LE_HAS_INTERPRETER_FRAME
         PyObject *result;
         bool made;
-        if (frame->owner == FRAME_OWNED_BY_GENERATOR)
-            return le_gen_is_ours((PyObject *)le_frame_gen(frame)) ||
-                           (!throwflag && le_gen_adopt(tstate, frame))
-                       ? le_gen_hook(tstate, frame, throwflag)
-                       : original_eval_frame(tstate, frame, throwflag);
+        if (frame->owner == FRAME_OWNED_BY_GENERATOR) {
+            if (le_gen_is_ours((PyObject *)le_frame_gen(frame)) ||
+                (!throwflag && le_gen_adopt(tstate, frame)))
+                return le_gen_hook(tstate, frame, throwflag);
+#if LE_HAS_EVAL_FRAME_POPS
+            /* a frame object of a body that ends links to its caller */
+            if (psyco_frame_called_from_callee(le_frame_current(tstate)))
+                return eval_from_callee(tstate, frame, throwflag);
+#endif
+            return original_eval_frame(tstate, frame, throwflag);
+        }
         /* the call of a generator function: LeJIT makes the generator */
         if (!throwflag) {
 #if LE_HAS_EVAL_FRAME_POPS
