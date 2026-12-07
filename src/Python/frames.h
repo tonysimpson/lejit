@@ -480,17 +480,11 @@ psyco_frame_start_unregister(FrameRuntime *fr);
 /* 'f' or the first complete frame out of it, or NULL */
 EXTERNFN le_frame_t *
 psyco_complete_frame(le_frame_t *f);
-#ifdef PyFrameLocalsProxy_Check
 /* the compiled frame running code 'co' goes on in ceval at its next
    resume test: tracing is on, or Python wrote its locals where it
    couldn't be handed to ceval */
 EXTERNFN int
 psyco_frame_goes_interpreted(PyCodeObject *co);
-/* the generator's body running code 'co' has locals Python wrote where
-   it couldn't be handed to ceval */
-EXTERNFN int
-psyco_body_written(PyCodeObject *co);
-#endif
 /* The Python levels of this thread's runs that ceval's count lacks:
    compiled calls and inlined frames count nothing, so every level of each
    run but its own frame, which its entry counted, up to the frame in its
@@ -549,6 +543,10 @@ le_hand_off_thread(struct le_thread_state_s *t);
    handled in the coroutine, or a body whose locals were written. 0. */
 EXTERNFN int
 le_gen_handler_hand_off(void);
+/* the frame object of the generator's body that calls this, a new
+   reference; NULL, with an exception or none */
+EXTERNFN PyFrameObject *
+le_gen_calling_body_frame(void);
 EXTERNFN void
 le_hand_off_all(void);
 /* Called by le_handoff_stub: 'sp' is the stack pointer the call

@@ -294,8 +294,11 @@ le_gen_body_compile(PyCodeObject *co, le_code_extra_t *x, PyObject *globals,
         po = PsycoObject_FromBody(co, globals, builtins, mergepoints,
                                   DEFAULT_RECURSION, &x->body_stack);
         po->pr.thrown = thrown ? LE_THROWN_UNSTARTED : 0;
-        codebuf =
-            psyco_compile_code(po, thrown ? NULL : PsycoObject_Ready(po));
+        /* one that starts past its first instruction has no merge point
+           there (le_gen_iter_start) */
+        codebuf = psyco_compile_code(po, thrown || po->pr.next_instr != 0
+                                             ? NULL
+                                             : PsycoObject_Ready(po));
         LE_PIECE_LEAVE();
     }
     psyco_guard_pop(&g);

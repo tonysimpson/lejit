@@ -2306,7 +2306,9 @@ struct le_return_shape_s {
     int nitems; /* the items are triples, as VR_... */
     int nparts;
     long *items;
-    vinfo_t *made; /* the value with its parts on a stack (le_return_box) */
+    /* the value with its parts on a stack, made by the first
+       le_return_box that needs it: a shape no caller boxes holds none */
+    vinfo_t *made;
     unsigned char pflags[LE_RETURN_PARTS];
     /* a shape le_return_box makes without 'made': VRF_..., and for a
        tuple its items, each a part number or ~ a static object */
@@ -2576,12 +2578,20 @@ vr_made(const long *items, int *k, vinfo_t **parts)
     }
 }
 
+/* sh->made, from its items */
+static void
+shape_made(le_return_shape_t *sh)
+{
+    vinfo_t *parts[LE_RETURN_PARTS] = {NULL};
+    int k = 0, j;
+    sh->made = vr_made(sh->items, &k, parts);
+    for (j = 0; j < LE_RETURN_PARTS; j++) vinfo_xdecref(parts[j], NULL);
+}
+
 static le_return_shape_t *
 shape_new(struct vr_walk *w)
 {
     le_return_shape_t *sh = PyMem_Malloc(sizeof(le_return_shape_t));
-    vinfo_t *parts[LE_RETURN_PARTS] = {NULL};
-    int k = 0, j;
     if (sh == NULL ||
         (sh->items = PyMem_Malloc(w->count * sizeof(long))) == NULL)
         OUT_OF_MEMORY();
@@ -2589,10 +2599,9 @@ shape_new(struct vr_walk *w)
     sh->nparts = w->nparts;
     memcpy(sh->items, w->items, w->count * sizeof(long));
     memcpy(sh->pflags, w->pflags, sizeof(sh->pflags));
-    sh->made = vr_made(sh->items, &k, parts);
+    sh->made = NULL;
     sh->compact = w->compact;
     vr_fast(sh);
-    for (j = 0; j < LE_RETURN_PARTS; j++) vinfo_xdecref(parts[j], NULL);
     return sh;
 }
 
@@ -2622,7 +2631,7 @@ le_returns_free(le_returns_t *t)
         le_return_shape_t *sh = t->shapes[k];
         if (sh == NULL)
             continue;
-        vinfo_decref(sh->made, NULL);
+        vinfo_xdecref(sh->made, NULL);
         PyMem_Free(sh->items);
         PyMem_Free(sh);
     }
@@ -2824,6 +2833,8 @@ le_return_box(le_return_shape_t *sh, long *parts)
             return PsycoTuple_FromArraySteal(items, sh->nfast);
         }
     }
+    if (sh->made == NULL)
+        shape_made(sh);
     o = direct_xobj_vinfo(sh->made, (char *)(parts - 1));
     for (j = 0; j < sh->nparts; j++)
         if (sh->pflags[j] & VR_BLOCK)
