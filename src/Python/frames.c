@@ -7688,8 +7688,9 @@ le_gen_refs(le_gen_words_t *w, void (*give)(PyObject *))
         PyMem_Free(fv.v);
     }
     if ((frame = ceval_frame(base)) != NULL) {
+        /* running, ceval holds its stack's depth to itself */
         int n = le_code_nlocalsplus(le_frame_code(frame)) +
-                le_frame_stack_depth(frame);
+                (state == LE_GEN_RUNNING ? 0 : le_frame_stack_depth(frame));
         for (i = 0; i < n; i++)
             if (LE_FRAME_WORD(frame, i) != NULL)
                 give(LE_FRAME_WORD(frame, i));
