@@ -3697,8 +3697,10 @@ frame_get_generator(PyFrameObject *frame, void *closure)
     if (lv != NULL && lv->level == 0 && on_tiny_stack(lv->rec->base)) {
         le_gen_words_t *w = body_words(lv->rec->base);
         PyObject *g = w != NULL ? le_gen_real_of_words(w) : NULL;
-        if (g != NULL)
-            return Py_NewRef(g);
+        if (g != NULL) {
+            Py_INCREF(g);
+            return g;
+        }
         if (PyErr_Occurred())
             return NULL;
     }
