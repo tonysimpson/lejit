@@ -1624,9 +1624,7 @@ compile_callee(PsycoObject *mypo, PyCodeObject *co)
 static bool
 pending_steppable(PyCodeObject *co)
 {
-    return (co->co_flags & CO_GENERATOR) &&
-           !(co->co_flags & (CO_VARARGS | CO_VARKEYWORDS)) &&
-           psyco_is_resumable_generator(co);
+    return (co->co_flags & CO_GENERATOR) && psyco_is_resumable_generator(co);
 }
 
 #define TSTATE_origin_depth                                        \
@@ -1943,8 +1941,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
        (psyco_call_genexpr): until then it is a pending generator, of a
        function known now or still virtual, whose arguments bind here; a
        coroutine too, where it is awaited at once (psyco_coro_start). Any
-       other coroutine is made here (coro_make). A plain generator's
-       binding is positional only; a coroutine's takes keywords too. */
+       other coroutine is made here (coro_make). */
     generator = (co->co_flags & LE_BODY_FLAGS) != 0;
     coroutine = generator && (co->co_flags & CO_COROUTINE);
     made_here = coroutine && !awaited_at_once(po, co);
@@ -1958,20 +1955,16 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     if (made_here && vfunc == NULL)
         goto fail_to_default;
     /* keyword arguments, pending (pdictobject.c) for the binder */
-    if (dict_kw && ((generator && !coroutine) || vfunc == NULL ||
-                    is_virtualtime(vfunc->source)))
+    if (dict_kw && (vfunc == NULL || is_virtualtime(vfunc->source)))
         goto fail_to_default;
     if (kw != NULL && !psyco_known_NULL(kw) && !dict_kw) {
         kwnames = PsycoDict_PendingNames(kw, &kwargs);
-        if (kwnames == NULL || (generator && !coroutine))
+        if (kwnames == NULL)
             goto fail_to_default;
     }
     /* closure code: the cells, read below (load_frees) */
     nfrees = PyCode_GetNumFree(co);
     if (nfrees != 0 && (vfunc == NULL || nfrees > MAX_CALL_FREES))
-        goto fail_to_default;
-
-    if (generator && !coroutine && co->co_kwonlyargcount != 0)
         goto fail_to_default;
 
     tuple_size = PsycoTuple_Load(arg_tuple);
@@ -4191,11 +4184,8 @@ psyco_gen_make_compact(PsycoObject *po, vinfo_t *vgen)
     le_layout_t *layout;
     int i, n, r;
     bool ok = true;
-    if (co->co_kwonlyargcount != 0 ||
-        (co->co_flags & (CO_VARARGS | CO_VARKEYWORDS | CO_ASYNC_GENERATOR)) !=
-            0 ||
-        vfunc == NULL || args == NULL ||
-        (n = PsycoTuple_Load(args)) != co->co_argcount)
+    if ((co->co_flags & CO_ASYNC_GENERATOR) || vfunc == NULL || args == NULL ||
+        (n = PsycoTuple_Load(args)) != code_nparams(co))
         return 0;
     r = le_gen_code_compiled(co);
     layout = r > 0 ? le_gen_layout(co) : NULL;

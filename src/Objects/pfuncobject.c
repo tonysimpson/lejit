@@ -179,14 +179,10 @@ PsycoFunction_SetField(PsycoObject *po, vinfo_t *func, int which,
 
 static source_virtual_t psyco_pending_genexpr;
 
-/* The generator a call of the function 'func' makes whose parameters
-   bind to 'params', laid out for its code 'co' (psyfunc.c:bound_params):
-   CPython's own call, with the positional ones and *args' items as
-   positional arguments and the keyword-only ones and **kwargs' items as
-   keywords */
-static PyObject *
-cimpl_call_with_params(PyObject *func, PyObject *params, PyCodeObject *co)
+DEFINEFN PyObject *
+le_call_with_params(PyObject *func, PyObject *params)
 {
+    PyCodeObject *co = (PyCodeObject *)((PyFunctionObject *)func)->func_code;
     Py_ssize_t i, n = co->co_argcount, total = n + co->co_kwonlyargcount;
     PyObject *extra =
         (co->co_flags & CO_VARARGS) ? PyTuple_GET_ITEM(params, total) : NULL;
@@ -225,21 +221,13 @@ compute_genexpr(PsycoObject *po, vinfo_t *v)
 {
     vinfo_t *f, *a, *g;
     int i;
-    PyCodeObject *co =
-        (PyCodeObject *)CompileTime_Get(v->array->items[iGENEXPR_CODE]->source)
-            ->value;
     f = vinfo_getitem(v, iGENEXPR_FUNC);
     a = vinfo_getitem(v, iGENEXPR_ARGS);
     if (f == NULL || a == NULL)
         return false;
-    if (co->co_kwonlyargcount == 0 &&
-        !(co->co_flags & (CO_VARARGS | CO_VARKEYWORDS)))
-        /* LeJIT makes the generator, the call only where it can't */
-        g = psyco_generic_call(po, le_gen_new_real, CfCommonNewRefPyObject,
-                               "vv", f, a);
-    else
-        g = psyco_generic_call(po, cimpl_call_with_params,
-                               CfCommonNewRefPyObject, "vvl", f, a, (long)co);
+    /* LeJIT makes the generator, the call only where it can't */
+    g = psyco_generic_call(po, le_gen_new_real, CfCommonNewRefPyObject, "vv",
+                           f, a);
     if (g == NULL)
         return false;
     /* the call's function and arguments, which the generator's frame now

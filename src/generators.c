@@ -9,6 +9,7 @@
 #include "Python/threadstate.h"
 #include "Python/frames.h"
 #include "mechanisms/tracing.h"
+#include "Objects/pfuncobject.h"
 #include <pthread.h>
 
 PyAPI_FUNC(int) _PyGen_SetStopIterationValue(PyObject *);
@@ -890,7 +891,7 @@ le_gen_new_real(PyObject *func, PyObject *params)
     if (r < 0)
         return NULL;
     if (r == 0) /* CPython's own call, which leaves it to ceval */
-        return PyObject_Call(func, params, NULL);
+        return le_call_with_params(func, params);
     c = le_gen_create((PyFunctionObject *)func, &PyTuple_GET_ITEM(params, 0),
                       PyTuple_GET_SIZE(params));
     if (c == NULL)

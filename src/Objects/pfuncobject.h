@@ -31,6 +31,13 @@
 /* PyFunction_Type's tp_call as compiled code calls it */
 EXTERNFN ternaryfunc
 le_function_tp_call(void);
+/* The generator a call of the function 'func' makes whose parameters
+   bind to 'params', laid out for its code (psyfunc.c:bound_params):
+   CPython's own call, with the positional ones and *args' items as
+   positional arguments and the keyword-only ones and **kwargs' items as
+   keywords */
+EXTERNFN PyObject *
+le_call_with_params(PyObject *func, PyObject *params);
 #ifdef Py_TPFLAGS_HAVE_VECTORCALL
 /* the vectorcall function a new function has (psy_funcobject_init) */
 EXTERNVAR vectorcallfunc le_usual_vectorcall;
