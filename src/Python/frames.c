@@ -1034,7 +1034,8 @@ record_collect(vinfo_t *vi, char *data, bool object, frame_values_t *fv)
         case VirtualTime:
             if (vi->array == NULL)
                 return;
-            if (VirtualTime_Get(vi->source) == &psyco_compact_instance) {
+            if (psyco_block_word(vi) != NULL) {
+                /* a link or None's word NULL is None: nothing to add */
                 vinfo_t *b = iCOMPACT_BLOCK < vi->array->count
                                  ? vi->array->items[iCOMPACT_BLOCK]
                                  : NULL;
@@ -1929,7 +1930,7 @@ static bool
 read_builds(vinfo_t *vi)
 {
     return vi != NULL && is_virtualtime(vi->source) &&
-           VirtualTime_Get(vi->source) != &psyco_compact_instance;
+           psyco_block_word(vi) == NULL;
 }
 
 /* The running compiled level 'lv''s locals now, new references in
@@ -7300,8 +7301,7 @@ owned_collect(vinfo_t *vi, char *data, frame_values_t *fv, vinfo_t ***seen,
     if (le_grow(seen, size, *n + 1, 32, sizeof **seen) < 0)
         return false;
     (*seen)[(*n)++] = vi;
-    if (is_virtualtime(vi->source) &&
-        VirtualTime_Get(vi->source) == &psyco_compact_instance)
+    if (is_virtualtime(vi->source) && psyco_block_word(vi) != NULL)
         return false;
     if (is_runtime(vi->source) && has_rtref(vi->source)) {
         if (getstack(vi->source) == RUNTIME_STACK_NONE)

@@ -338,6 +338,73 @@ def check_unchanged_layout():
     return 0 if ok else 1
 
 
+# A linked structure ending in None: the slot holds a link or None, so a
+# walk's loop head has one form for the node, a block or None, after its
+# first entry.
+class LinkNode:
+    def __init__(self, left, value, right):
+        self.left = left
+        self.value = value
+        self.right = right
+
+
+def link_build(n):
+    head = None
+    for i in range(n):
+        head = LinkNode(None, i, head)
+    return head
+
+
+def link_walk(node):
+    t = 0
+    while node is not None:
+        t += node.value
+        node = node.right
+    return t
+
+
+def link_insert(t, value):
+    if t is None:
+        return LinkNode(None, value, None)
+    if value < t.value:
+        t.left = link_insert(t.left, value)
+    else:
+        t.right = link_insert(t.right, value)
+    return t
+
+
+def link_find(t, value):
+    while t is not None:
+        if value == t.value:
+            return True
+        t = t.left if value < t.value else t.right
+    return False
+
+
+def link_runs(n):
+    t = None
+    for v in (8, 4, 12, 2, 6, 10, 14, 1, 3, 5, 7, 9, 11, 13, 15):
+        t = link_insert(t, v)
+    found = 0
+    for v in range(n):
+        found += link_find(t, v)
+    return link_walk(link_build(n)) + found
+
+
+def check_link_or_none():
+    for n in (5, 20, 40):
+        link_runs(n)
+    got = [max(lejit._core._merge_blocks(fn.__code__).values())
+           for fn in (link_walk, link_find)]
+    # the first entry's, then the loop's: a real node joined with the
+    # block would be a third
+    ok = max(got) <= 2
+    if not ok or VERBOSE:
+        print('%-4s link or None: most blocks at a loop head %r (allowed 2)'
+              % ('ok' if ok else 'FAIL', got))
+    return 0 if ok else 1
+
+
 def check_joins():
     def most(fn):
         for _ in range(2):
@@ -356,7 +423,8 @@ def check_joins():
 def main():
     failed = (check_dead_locals() + check_inlinable() +
               check_metas_registered() + check_fastcall_direct() +
-              check_joins() + check_unchanged_layout())
+              check_joins() + check_unchanged_layout() +
+              check_link_or_none())
     for name, fn, warm, more, allow in CHECKS:
         for args in warm:
             fn(*args)
@@ -369,7 +437,7 @@ def main():
         if bad or VERBOSE:
             print('%-4s %s: %d new code buffers after warm-up (allowed %d)'
                   % ('FAIL' if bad else 'ok', name, grew, allow))
-    print('%d compile-bound checks, %d failed' % (len(CHECKS) + 6, failed))
+    print('%d compile-bound checks, %d failed' % (len(CHECKS) + 7, failed))
     return 1 if failed else 0
 
 

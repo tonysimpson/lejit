@@ -685,8 +685,7 @@ owned_walk(struct owned_walk *w, vinfo_t *vi)
     if (le_grow(&w->seen, &w->size, w->n + 1, 32, sizeof *w->seen) < 0)
         return false;
     w->seen[w->n++] = vi;
-    if (is_virtualtime(vi->source) &&
-        VirtualTime_Get(vi->source) == &psyco_compact_instance)
+    if (is_virtualtime(vi->source) && psyco_block_word(vi) != NULL)
         return false;
     if (is_runtime(vi->source) && has_rtref(vi->source)) {
         long pos = getstack(vi->source);

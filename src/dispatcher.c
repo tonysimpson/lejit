@@ -2972,14 +2972,15 @@ psyco_forget_dead_vars(PsycoObject *po, mergepoint_t *mp, bool unfix)
    constant once real, which costs nothing. Nor a resumed generator's
    frame word, which is no object to make but one its frame still holds;
    nor an id int, which would make its object real; nor a compact
-   instance, which is no virtual object: it is one block, the same in
-   every state, made real only where C code reaches it. */
+   instance, or a link or None, which is no virtual object: it is one
+   block, the same in every state, made real only where C code reaches
+   it. */
 static bool
 made_real_when_dead(vinfo_t *vi)
 {
     source_virtual_t *sv;
     if (vi == NULL || !is_virtualtime(vi->source) ||
-        PsycoInstance_IsCompact(vi))
+        psyco_block_word(vi) != NULL)
         return false;
     if (psyco_frame_word_index(vi) >= 0)
         return false;
