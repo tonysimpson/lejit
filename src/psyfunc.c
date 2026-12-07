@@ -4292,27 +4292,41 @@ gen_resume_words(PsycoObject *po, vinfo_t *vwords, PyCodeObject *co,
         vinfo_decref(vwords, po);
         return 0;
     }
-    /* a call's one test: the threshold, which a changed setting trips */
+    /* a call's one test: the threshold, which a changed setting trips;
+       the thread state is read only past it, where the tests need it */
+#if LE_HAS_EVAL_FRAME_SETTER
+    r = call_checked(po, NULL);
+    if (r > 0) {
+        vts = le_tstate_load(po);
+        r = vts == NULL ? -1 : direct_call_refused(po, vts, co);
+        vinfo_xdecref(vts, po);
+    }
+#else
     vts = le_tstate_load(po);
     r = vts == NULL ? -1 : call_refused(po, vts, co);
     vinfo_xdecref(vts, po);
+#endif
     if (r != 0) {
         vinfo_decref(vwords, po);
         return r < 0 ? -1 : 0;
     }
-    /* the value sent, a new reference */
-    vsent = varg != NULL ? (vinfo_incref(varg), varg) : psyco_vi_None();
-    if (!compute_vinfo(vsent, po) || !psyco_incref_v(po, vsent)) {
-        vinfo_decref(vsent, po);
-        vinfo_decref(vwords, po);
-        return -1;
+    /* the value sent, a new reference: the one the sender holds where
+       nothing else uses it */
+    if (varg != NULL) {
+        if (!compute_vinfo(varg, po)) {
+            vinfo_decref(vwords, po);
+            return -1;
+        }
+        consume_reference(po, varg);
+        vinfo_incref(varg);
+        vsent = varg;
     }
-    v = make_runtime_copy(po, vsent);
-    vinfo_decref(vsent, po);
-    vsent = v;
-    if (vsent == NULL ||
-        (vreal != NULL && !psyco_gen_publish_running(po, vreal))) {
-        vinfo_xdecref(vsent, po);
+    else {
+        vsent = psyco_vi_None();
+        psyco_incref_v(po, vsent);
+    }
+    if (vreal != NULL && !psyco_gen_publish_running(po, vreal)) {
+        vinfo_decref(vsent, po);
         vinfo_decref(vwords, po);
         return -1;
     }
