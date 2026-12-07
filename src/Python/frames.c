@@ -1824,6 +1824,21 @@ paused_body(char *base, le_call_record_t **rec)
     return *rec != NULL ? (char **)&w->call : NULL;
 }
 
+/* where a body paused at the yield of record 'r' is, as CPython's frame
+   of a paused generator: past the yield where its place is the next
+   instruction */
+static int
+paused_lasti(le_call_record_t *r)
+{
+    int lasti = le_record_lasti(r, r->count - 1);
+#if LE_HAS_FRAME_INSTR_PTR
+    PyCodeObject *co = le_record_code(r, r->count - 1);
+    if (lasti >= 0)
+        lasti = le_instr(le_code(co), lasti).next;
+#endif
+    return lasti;
+}
+
 /* base_call, or for a generator's body that is paused, paused_body */
 static char **
 base_record(char *base, le_call_record_t **rec)
@@ -1840,6 +1855,8 @@ kept_lasti(frame_level_t *lv)
 {
     le_call_record_t *r;
     int newest;
+    if (paused_body(lv->rec->base, &r) != NULL && lv->level == 0)
+        return paused_lasti(r);
     if (base_record(lv->rec->base, &r) == NULL || r == NULL)
         return -1;
     newest = r->count - 1 - lv->level;
@@ -7624,7 +7641,10 @@ le_gen_body_frame(le_gen_words_t *w, PyFunctionObject *func)
                    func != NULL ? func->func_globals
                    : x != NULL  ? x->body_globals
                                 : NULL,
-                   func, le_record_lasti(r, level), NULL);
+                   func,
+                   state == LE_GEN_RUNNING ? le_record_lasti(r, level)
+                                           : paused_lasti(r),
+                   NULL);
     /* a paused frame isn't running: frame.clear() may clear it */
     if (f != NULL && state != LE_GEN_RUNNING)
         le_pyframe_set_executing(f, 0);
