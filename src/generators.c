@@ -812,16 +812,26 @@ step_c(le_gen_words_t *w, PyObject *sent, long k, PyObject **out)
        from the frame it is stepped from */
     FrameRuntime run = {.ts = ts, .step = 1};
     PyObject *r;
+    PyCodeObject *co = code_of(w);
+    bool block = real_of(w) == NULL;
     /* a tool sees the body's events only where ceval runs it */
-    if (le_gen_state(w->call) == LE_GEN_SUSPENDED &&
-        le_tracing_now(ts, code_of(w)))
+    if (le_gen_state(w->call) == LE_GEN_SUSPENDED && le_tracing_now(ts, co))
         le_gen_hand_off(w);
     le_thread_state_enter();
     r = le_gen_step_glue(w, sent, k,
                          psyco_complete_frame(le_frame_current(ts)),
                          LE_GEN_RUNNING_STUB(kind_of(w)), &run);
+    /* a block made real while it ran: the body paused or ended through
+       the real one's words, which the block's are made to match for
+       whoever reads them after the step */
+    if (block && (BLOCK_OF(w)->head & LE_COMPACT_TAG)) {
+        le_gen_words_t *now = le_gen_real_words(
+            (PyObject *)LE_COMPACT_POINTER(BLOCK_OF(w)->head));
+        w->call = now->call;
+        w->stack = now->stack;
+    }
     if (r == (PyObject *)1)
-        r = le_return_from_c(code_of(w), r);
+        r = le_return_from_c(co, r);
     *out = r;
     if (r == NULL)
         return LE_SEND_ERROR;

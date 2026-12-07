@@ -1603,9 +1603,12 @@ gen_dealloc(PyObject *g)
 #endif
         /* last in, first out: a drop may free another paused one */
         for (i = gathered.n; i > start;) {
-            PyObject *o = gathered.items[--i];
+            uintptr_t o = (uintptr_t)gathered.items[--i];
             gathered.n = i;
-            Le_DECREF((uintptr_t)o);
+            if (o & LE_COMPACT_TAG)
+                Le_DECREF(o);
+            else
+                Py_DECREF((PyObject *)o);
         }
     }
     PyObject_GC_Track(g);
