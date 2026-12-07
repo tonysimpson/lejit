@@ -6142,7 +6142,8 @@ resume_if_tracing(PsycoObject *po, int next_instr, int *unwound)
     po->pr.resume_marked = 0;
 #ifdef PyFrameLocalsProxy_Check
     if (po->pr.inline_depth == 0 && psyco_generator_mode(po) == GENEXPR_BODY &&
-        (!marked || po->pr.proxy_write || po->pr.resume_pending))
+        (po->pr.proxy_write || po->pr.resume_pending ||
+         (!marked && !po->pr.resumed_gen)))
         return body_resume_if_written(po, next_instr);
 #endif
     /* a tool turned on hands the frame to ceval as the instruction's
@@ -11034,6 +11035,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             }
             po->blocking_call = 0;
             po->pr.python_call = 0;
+            po->pr.resumed_gen = 0;
             po->pr.proxy_write = 0;
             po->pr.inline_tail = 0;
             po->pr.inline_op = NULL;

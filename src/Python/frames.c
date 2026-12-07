@@ -865,13 +865,15 @@ psyco_frame_write_locals(PyFrameObject *f, int start, PyObject **values,
 }
 
 /* the glue whose entry counted the level the walk 'w' gives as its own,
-   or NULL: a run's own frame's, or a generator body's own level stepped
-   from C (x64/iprocessor.c:write_gen_step_glue), whose step counts it
-   (generators.c:step_c) */
+   a run's own frame's, or NULL; where NULL, in '*step', the glue of a
+   generator body's own level stepped from C (x64/iprocessor.c:
+   write_gen_step_glue), whose step is a call and counts nothing
+   (generators.c:step_c), else NULL */
 static long *
-counted_glue(const le_walk_t *w)
+counted_glue(const le_walk_t *w, long **step)
 {
     char **own;
+    *step = NULL;
     if (LE_WALK_RUN_OWN(w))
         return w->glue;
     if (w->rec == NULL || w->level != w->rec->count - 1)
@@ -880,7 +882,9 @@ counted_glue(const le_walk_t *w)
     if ((code_t *)own[0] != le_gen_marker)
         return NULL;
     own = (char **)own[1];
-    return glue_of((code_t *)own[0]) >= 0 ? (long *)own[1] : NULL;
+    if (glue_of((code_t *)own[0]) >= 0)
+        *step = (long *)own[1];
+    return NULL;
 }
 
 DEFINEFN int
@@ -896,12 +900,18 @@ psyco_levels_uncounted(void)
        call the count was brought up to date in, which counted it all */
     for (more = le_walk_first(&w, PyThreadState_GET(), t); more;
          more = le_walk_next(&w)) {
-        long *g;
+        long *g, *step;
         if (w.rec == NULL)
             continue;
-        g = counted_glue(&w);
-        if (g == NULL)
+        g = counted_glue(&w, &step);
+        if (g == NULL) {
             n++;
+            /* the count was brought up to date in the C call the body
+               was stepped from */
+            if (step != NULL &&
+                (uintptr_t)GLUE_WORD(step, LE_GLUE_CF_AT) == t->counted_frame)
+                break;
+        }
         else if ((uintptr_t)GLUE_WORD(g, LE_GLUE_CF_AT) == t->counted_frame)
             break;
     }
@@ -922,7 +932,7 @@ psyco_levels_uncounted_since(void)
             t->walked_counted == t->counted_frame;
     for (more = le_walk_first(&w, PyThreadState_GET(), t); more;
          more = le_walk_next(&w)) {
-        long *g;
+        long *g, *step;
         if (w.rec == NULL)
             continue;
         if (first == NULL)
@@ -938,9 +948,13 @@ psyco_levels_uncounted_since(void)
             n += w.rec->count + t->walked_outer;
             break;
         }
-        g = counted_glue(&w);
-        if (g == NULL)
+        g = counted_glue(&w, &step);
+        if (g == NULL) {
             n++;
+            if (step != NULL &&
+                (uintptr_t)GLUE_WORD(step, LE_GLUE_CF_AT) == t->counted_frame)
+                break;
+        }
         else {
             if (w.base == first)
                 own = true;

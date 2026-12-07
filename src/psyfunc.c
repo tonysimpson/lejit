@@ -3020,13 +3020,11 @@ gen_resume_words(PsycoObject *po, vinfo_t *vwords, PyCodeObject *co,
         r = direct_call_refused(po, vts, co);
     vinfo_xdecref(vts, po);
 #endif
-    /* a level that could pass the recursion limit is the step through C
-       instead, which tests it as ceval's entry does (generators.c:
-       step_c), unless 'untested' */
-    if (r == 0 && checked > 0 && !untested) {
-        condition_code_t cc = psyco_depth_low(po, 1);
-        r = cc == CC_ERROR ? -1 : runtime_condition_f(po, cc);
-    }
+    /* past the threshold, the new level's test of the recursion limit, as
+       a call with no real call to be instead makes it, unless
+       'untested' */
+    if (r == 0 && checked > 0 && !untested && !depth_tested(po))
+        r = -1;
     if (r != 0) {
         vinfo_decref(vwords, po);
         return r < 0 ? -1 : 0;
@@ -3076,6 +3074,7 @@ gen_resume_words(PsycoObject *po, vinfo_t *vwords, PyCodeObject *co,
         vinfo_decref(vwords, po);
         return -1;
     }
+    po->pr.resumed_gen = 1;
     if (vreal != NULL)
         psyco_gen_publish(po, vreal, 0);
     else if (!gen_block_stepped(po, &vwords)) {
