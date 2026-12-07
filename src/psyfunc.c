@@ -1756,10 +1756,14 @@ tuple_spared(vinfo_t *v)
    Python while the instances are; a call that isn't inlined makes the
    lists and dicts its arguments are or hold compact or real with them */
 static bool
+pending_spared(vinfo_t *v);
+
+static bool
 instance_spared(vinfo_t *v)
 {
     return PsycoInstance_IsVirtual(v) || PsycoInstance_IsCompact(v) ||
-           PsycoList_IsVirtual(v) || PsycoDict_IsShaped(v);
+           PsycoList_IsVirtual(v) || PsycoDict_IsShaped(v) ||
+           pending_spared(v);
 }
 
 static bool
@@ -1774,6 +1778,39 @@ static bool
 tuple_or_compact_spared(vinfo_t *v)
 {
     return tuple_spared(v) || PsycoInstance_IsCompact(v);
+}
+
+/* the code of a pending generator */
+static PyCodeObject *
+pending_code(vinfo_t *vgen);
+
+/* a pending generator that compiled code can step: passed to compiled
+   code it hasn't escaped (GS 11), so stays pending into an inlined body */
+static bool
+pending_spared(vinfo_t *v)
+{
+    PyCodeObject *co;
+    if (!PsycoGenexpr_Check(v))
+        return false;
+    co = pending_code(v);
+    return pending_steppable(co) || pending_async(co);
+}
+
+/* Each pending generator in 'a' that compiled code can step made compact
+   (psyco_gen_make_compact): passed to compiled code it hasn't escaped
+   (GS 11), and goes in as its block, as a compact instance does. -1 on an
+   error. */
+static int
+args_gens_compact(PsycoObject *po, vinfo_array_t *a)
+{
+    int i;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *v = a->items[i];
+        if (v != NULL && pending_spared(v) &&
+            psyco_gen_make_compact(po, v) < 0)
+            return -1;
+    }
+    return 0;
 }
 
 #define MAX_SHARED_TUPLES 8
@@ -2001,13 +2038,15 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
        inlined, and they go compact if it isn't; a generator's go compact,
        its frame holding them as a callee's does */
     may_inline = !generator && tail != 0 && allow_inline;
-    if (!(generator ? PsycoInstance_MakeCompact(po, arg_tuple->array) >= 0 &&
-                          psyco_limit_nested_weight_ex(
-                              po, arg_tuple->array, NWI_FUNCALL,
-                              NESTED_WEIGHT_END, PsycoInstance_IsCompact)
-                    : psyco_limit_nested_weight_ex(
-                          po, arg_tuple->array, NWI_FUNCALL, NESTED_WEIGHT_END,
-                          tuple_or_instance_spared)) ||
+    if (!(generator
+              ? args_gens_compact(po, arg_tuple->array) >= 0 &&
+                    PsycoInstance_MakeCompact(po, arg_tuple->array) >= 0 &&
+                    psyco_limit_nested_weight_ex(
+                        po, arg_tuple->array, NWI_FUNCALL, NESTED_WEIGHT_END,
+                        PsycoInstance_IsCompact)
+              : psyco_limit_nested_weight_ex(po, arg_tuple->array, NWI_FUNCALL,
+                                             NESTED_WEIGHT_END,
+                                             tuple_or_instance_spared)) ||
         (kwnames != NULL && !psyco_forking(po, kw->array)))
         return NULL;
 
@@ -2047,7 +2086,8 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
             ? !psyco_limit_nested_weight_ex(po, arg_tuple->array, NWI_FUNCALL,
                                             NESTED_WEIGHT_END, instance_spared)
             : !generator &&
-                  (PsycoInstance_MakeCompact(po, arg_tuple->array) < 0 ||
+                  (args_gens_compact(po, arg_tuple->array) < 0 ||
+                   PsycoInstance_MakeCompact(po, arg_tuple->array) < 0 ||
                    !psyco_limit_nested_weight_ex(
                        po, arg_tuple->array, NWI_FUNCALL, NESTED_WEIGHT_END,
                        tuple_or_compact_spared))) {
