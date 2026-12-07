@@ -391,11 +391,15 @@ warnings_attr(const char *name, PyObject **interned)
         }
     }
     else {
-        if (PyImport_GetModuleDict() == NULL)
+        /* the modules may be gone this late, which PyImport_GetModuleDict
+           can't say without a fatal error */
+        PyObject *modules = PySys_GetObject("modules");
+        if (modules == NULL || !PyDict_Check(modules))
             return NULL;
-        mod = PyImport_GetModule(warnings);
+        mod = PyDict_GetItemWithError(modules, warnings);
         if (mod == NULL)
             return NULL;
+        Py_INCREF(mod);
     }
     fn = PyObject_GetAttr(mod, *interned);
     Py_DECREF(mod);
