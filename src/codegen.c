@@ -624,31 +624,57 @@ level_stack_resumable(PsycoObject *po, int level)
     return true;
 }
 
+static int
+level_stack(PsycoObject *po, int level, int *nstack);
+
+/* whether level 'level' of the frame being compiled is a generator's
+   body on its tiny stack (generators.h) that can go on in ceval in its
+   generator after a call (Python/frames.c:gen_call_returned): the
+   machine frame's own level, with no handler's lasti on its stack, where
+   only an object can be */
+static bool
+body_resumable(PsycoObject *po, int level)
+{
+    PyCodeObject *co = psyco_level_code(po, level);
+    if (level != 0 ||
+        CompileTime_Get(
+            psyco_level_vlocals(po, level)[GENEXPR_SLOT_MODE(co)]->source)
+                ->value != GENEXPR_BODY)
+        return false;
+#if LE_HAS_TAGGED_LASTI
+    {
+        vinfo_t **locals =
+            psyco_level_vlocals(po, level) + INDEX_LOC_LOCALS_PLUS;
+        int i, nstack, base = level_stack(po, level, &nstack);
+        for (i = 0; i < nstack; i++)
+            if (psyco_is_offset_int(locals[base + i]))
+                return false;
+    }
+#endif
+    return true;
+}
+
 /* whether level 'level' of the frame being compiled can be handed to
-   ceval at a call: a generator's body only where it hands itself over;
-   not one with a generator compiled into its loop, which only compiled
-   code can make real */
+   ceval at a call: a generator's body only as body_resumable says; not
+   one with a generator compiled into its loop, which only compiled code
+   can make real */
 static bool
 level_resumable(PsycoObject *po, int level)
 {
     PyCodeObject *co = psyco_level_code(po, level);
-    long mode;
-    if (co->co_flags & LE_BODY_FLAGS) {
-        mode =
-            CompileTime_Get(
-                psyco_level_vlocals(po, level)[GENEXPR_SLOT_MODE(co)]->source)
-                ->value;
-        if (!(mode == GENEXPR_BODY && po->pr.body_hands_off))
-            return false;
-    }
+    if ((co->co_flags & LE_BODY_FLAGS) && !body_resumable(po, level))
+        return false;
     return level_stack_resumable(po, level);
 }
 
 DEFINEFN bool
 psyco_resumable(PsycoObject *po)
 {
-    return (psyco_can_go_interpreted(po) || po->pr.body_hands_off) &&
-           level_resumable(po, po->pr.inline_depth);
+    int d = po->pr.inline_depth;
+    return (psyco_can_go_interpreted(po) ||
+            ((psyco_level_code(po, d)->co_flags & LE_BODY_FLAGS) &&
+             body_resumable(po, d))) &&
+           level_resumable(po, d);
 }
 
 /* level 'level''s blocks into 'l', for ceval to go on with */
