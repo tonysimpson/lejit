@@ -6316,8 +6316,11 @@ yield_body(PsycoObject *po, int next_instr, int *jump)
     if (at_await && !anext_made_real(po))
         return -1;
     do {
+        /* the frame's instances real, as a read of the paused body's frame
+           needs them */
         if (!po->pr.resume_only &&
-            !pause_exc_swap(po, next_instr - LE_UNIT, false))
+            (!pause_exc_swap(po, next_instr - LE_UNIT, false) ||
+             !PsycoInstance_MakeReal(po)))
             return -1;
         r = psyco_gen_yield(po, TOP(), &sent, await_pause);
         po->pr.resume_only = 0;
@@ -8977,6 +8980,10 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
                 if (!anext_made_real(po))
                     break;
                 do {
+                    if (!po->pr.resume_only && !PsycoInstance_MakeReal(po)) {
+                        r = -1;
+                        break;
+                    }
                     r = psyco_gen_yield(po, TOP(), &sent, await_pause);
                     po->pr.resume_only = 0;
                     if (r < 0)
