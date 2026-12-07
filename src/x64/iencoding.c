@@ -1459,8 +1459,12 @@ psyco_gen_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent,
        it, with the site each way to resume goes through */
     psyco_yield_record_new(po, psyco_call_lasti(po->pr.co, po->pr.next_instr),
                            reg_pos);
-    if (po->call_record != NULL)
-        po->call_record->await_pause = await_pause;
+    if (po->call_record != NULL) {
+        le_call_record_t *r = po->call_record;
+        r->await_pause = await_pause;
+        r->yield_from =
+            le_yield_is_from(r->frame[0].f_code, r->frame[0].f_lasti);
+    }
     site = po->call_record != NULL ? LE_RETURN_SITE_OF(po->call_record) : NULL;
     if (resume_only) {
         /* the frame base the yield would have pushed */

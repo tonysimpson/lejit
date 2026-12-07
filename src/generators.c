@@ -12,6 +12,7 @@
 #include "codegen.h"
 #include "dispatcher.h"
 #include "Python/pyruntime.h"
+#include "Python/settings.h"
 #include "bytecode.h"
 #include "mechanisms/exc.h"
 #include "mechanisms/recursion.h"
@@ -809,10 +810,17 @@ pause_entry(PyCodeObject *co, le_code_extra_t *x, le_gen_pause_t *p)
 #endif
     PyObject *found, *entry, *kept;
     code_t *at;
+    static uint64_t epochs = 0;
+    if (p->entry != NULL && x->body_pauses != NULL &&
+        p->epoch == x->body_pauses_epoch)
+        return p->entry;
     if (builtins == NULL)
         return NULL;
-    if (x->body_pauses == NULL && (x->body_pauses = PyDict_New()) == NULL)
-        return NULL;
+    if (x->body_pauses == NULL) {
+        if ((x->body_pauses = PyDict_New()) == NULL)
+            return NULL;
+        x->body_pauses_epoch = ++epochs;
+    }
     /* what a frame object of a real one without its function is made
        with (Python/frames.c:le_gen_body_frame) */
     if (x->body_globals == NULL) {
@@ -820,8 +828,12 @@ pause_entry(PyCodeObject *co, le_code_extra_t *x, le_gen_pause_t *p)
         x->body_builtins = builtins;
     }
     found = PyDict_GetItem(x->body_pauses, p->key);
-    if (found != NULL)
-        return (code_t *)PyLong_AsVoidPtr(PyTuple_GET_ITEM(found, 1));
+    if (found != NULL) {
+        at = (code_t *)PyLong_AsVoidPtr(PyTuple_GET_ITEM(found, 1));
+        p->entry = at;
+        p->epoch = x->body_pauses_epoch;
+        return at;
+    }
     entry = le_gen_pause_compile(co, x, func->func_globals, builtins, p, &at);
     if (entry == NULL)
         return NULL;
@@ -837,6 +849,8 @@ pause_entry(PyCodeObject *co, le_code_extra_t *x, le_gen_pause_t *p)
         return NULL;
     }
     Py_DECREF(kept);
+    p->entry = at;
+    p->epoch = x->body_pauses_epoch;
     return at;
 }
 
@@ -852,7 +866,9 @@ le_gen_pause_new(le_gen_pause_t *p, char *call_base)
     char *stack;
     long depth = PAUSE_DEPTH(co, p);
     if (x == NULL || (at = pause_entry(co, x, p)) == NULL ||
-        (layout = le_gen_layout(co)) == NULL ||
+        (layout = p->layout != NULL
+                      ? p->layout
+                      : (p->layout = le_gen_layout(co))) == NULL ||
         (c = LeBlock_New(layout)) == NULL)
         return NULL;
     LE_CODE_ENTERED(x);
@@ -912,10 +928,10 @@ le_gen_pause_end(le_gen_pause_t *p, PyObject *value)
 
 /* ceval tests eval_breaker as a body starts, and as it resumes but at a
    yield from or an await (pyruntime.c:le_eval_breaker_due_at_entry): a
-   step from C does too. With an event that may raise, a paused body goes
-   on in ceval, which handles it where ceval would, in the frame it is
-   due in; else the handler runs here, and what it raises is thrown into
-   the body. The step's context, LE_RETURN_ERROR for a throw. */
+   step from C does too, as any entry from C does. With an event that may
+   raise, a paused body goes on in ceval, which handles it where ceval would,
+   in the frame it is due in; else the handler runs here, and what it raises is
+   thrown into the body. The step's context, LE_RETURN_ERROR for a throw. */
 static long
 breaker_at_step(le_gen_words_t *w, PyThreadState *ts, int state, long k)
 {
@@ -937,42 +953,66 @@ breaker_at_step(le_gen_words_t *w, PyThreadState *ts, int state, long k)
     return h < 0 ? LE_RETURN_ERROR : k;
 }
 
+/* A step is a call (GS 8): one compare of the stack pointer with the
+   thread's threshold, which a changed setting or a level near the
+   recursion limit trips. Past it, where the call's guard says to take the
+   checked way (Python/settings.c:le_call_guard), a paused body with a
+   tool on goes on in ceval, and a level at the limit raises
+   RecursionError. True where it raised. */
+static bool
+step_refused(le_gen_words_t *w, PyThreadState *ts, int state)
+{
+    if (__builtin_expect((uintptr_t)__builtin_frame_address(0) >=
+                             le_thread_state_get()->c_stack_soft_limit,
+                         1))
+        return false;
+    if (le_call_guard() == 0)
+        return false;
+    if (state == LE_GEN_SUSPENDED && le_tracing_now(ts, code_of(w)) &&
+        le_gen_hand_off(w))
+        return false;
+    return le_depth_test(ts) != 0;
+}
+
 /* one step: the body resumed in context 'k' with 'sent' (a new reference,
    NULL in the error context) */
 static le_send_t
-step_c(le_gen_words_t *w, PyObject *sent, long k, PyObject **out)
+step_c(le_gen_words_t *w, PyObject *sent, long k, int state, PyObject **out)
 {
     PyThreadState *ts = PyThreadState_GET();
     /* a frameless run, as the entry glue's are, so walks find the body
        from the frame it is stepped from */
     FrameRuntime run = {.ts = ts, .step = 1};
-    le_depth_t depth;
     PyObject *r;
-    int state = le_gen_state(w->call);
-    bool runs = state == LE_GEN_SUSPENDED || state == LE_GEN_CREATED;
+    le_thread_state *t;
+    uintptr_t low;
+    int limit;
     bool block = real_of(w) == NULL;
     PyCodeObject *co = code_of(w);
-    /* a tool sees the body's events only where ceval runs it */
-    if (state == LE_GEN_SUSPENDED && le_tracing_now(ts, co))
-        le_gen_hand_off(w);
-    else if ((k = breaker_at_step(w, ts, state, k)) == LE_RETURN_ERROR &&
-             sent != NULL)
-        Py_CLEAR(sent);
-    le_thread_state_enter();
-    /* the body's level, counted and tested as ceval's entry does, and
-       the mark its calls compare with placed from here; refused, the
-       generator ends, as ceval clears the frame it refuses */
-    if (runs && le_depth_enter(ts, &depth, false)) {
+    /* refused, the generator ends, as ceval clears the frame it refuses */
+    if ((state == LE_GEN_SUSPENDED || state == LE_GEN_CREATED) &&
+        step_refused(w, ts, state)) {
         Py_XDECREF(sent);
         le_gen_end_unrun(real_of(w), w);
         *out = NULL;
         return LE_SEND_ERROR;
     }
+    if ((k = breaker_at_step(w, ts, state, k)) == LE_RETURN_ERROR)
+        Py_CLEAR(sent);
+    le_thread_state_enter();
+    t = le_thread_state_get();
+    low = t->depth_low;
+    limit = t->depth_limit;
     r = le_gen_step_glue(w, sent, k,
                          psyco_complete_frame(le_frame_current(ts)),
                          LE_GEN_RUNNING_STUB(kind_of(w)), &run);
-    if (runs)
-        le_depth_leave(ts, &depth);
+    /* the recursion mark put back, as an entry from C puts back its own:
+       where the body's calls moved it on, it holds only while they run */
+    if (t->depth_low != low) {
+        t->depth_limit = limit;
+        le_thread_depth_low_set(low);
+        le_depth_limit_seen(ts);
+    }
     /* a block made real while it ran: the body paused or ended through
        the real one's words, which the block's are made to match for
        whoever reads them after the step */
@@ -993,8 +1033,14 @@ step_c(le_gen_words_t *w, PyObject *sent, long k, PyObject **out)
 DEFINEFN le_send_t
 le_gen_send_c(le_gen_words_t *w, PyObject *sent, PyObject **out)
 {
+    return le_gen_send_c_at(w, sent, le_gen_state(w->call), out);
+}
+
+DEFINEFN le_send_t
+le_gen_send_c_at(le_gen_words_t *w, PyObject *sent, int state, PyObject **out)
+{
     *out = NULL;
-    if (LE_GEN_IS_FINISHED(w->call)) {
+    if (state == LE_GEN_FINISHED) {
         /* as gen_send_ex2 answers, running nothing */
         if (kind_of(w) == LE_GEN_COROUTINE) {
             PyErr_SetString(PyExc_RuntimeError,
@@ -1006,7 +1052,7 @@ le_gen_send_c(le_gen_words_t *w, PyObject *sent, PyObject **out)
         return LE_SEND_RETURN;
     }
     Py_INCREF(sent);
-    return step_c(w, sent, 0, out);
+    return step_c(w, sent, 0, state, out);
 }
 
 DEFINEFN le_send_t
@@ -1014,7 +1060,7 @@ le_gen_throw_c(le_gen_words_t *w, PyObject **out)
 {
     *out = NULL;
     LE_STAT(le_stat_gen_throws++);
-    return step_c(w, NULL, LE_RETURN_ERROR, out);
+    return step_c(w, NULL, LE_RETURN_ERROR, le_gen_state(w->call), out);
 }
 
 DEFINEFN le_send_t
@@ -1022,7 +1068,7 @@ le_gen_throw_in_c(le_gen_words_t *w, PyObject **out)
 {
     *out = NULL;
     LE_STAT(le_stat_gen_throws++);
-    return step_c(w, NULL, LE_GEN_THROW_IN, out);
+    return step_c(w, NULL, LE_GEN_THROW_IN, le_gen_state(w->call), out);
 }
 
 /*** The stack a body's code uses ***/

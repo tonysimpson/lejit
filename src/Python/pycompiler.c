@@ -9584,6 +9584,9 @@ pause_virtual(PsycoObject *po, int place)
     func = (PyFunctionObject *)CompileTime_Get(vfunc->source)->value;
     p = le_piece_alloc(sizeof *p);
     p->func = func;
+    p->entry = NULL;
+    p->epoch = 0;
+    p->layout = NULL;
     le_piece_pin((PyObject *)func);
     p->place = place;
     p->nstack = nstack;
@@ -11103,6 +11106,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             }
             po->blocking_call = 0;
             po->pr.python_call = 0;
+            po->pr.resumed_gen = 0;
             po->pr.proxy_write = 0;
             po->pr.inline_tail = 0;
             po->pr.inline_op = NULL;

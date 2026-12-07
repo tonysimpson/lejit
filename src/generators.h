@@ -215,6 +215,10 @@ typedef enum {
 } le_send_t;
 EXTERNFN le_send_t
 le_gen_send_c(le_gen_words_t *w, PyObject *sent, PyObject **out);
+/* le_gen_send_c of a generator whose state (le_gen_state) the caller
+   read: 'state' */
+EXTERNFN le_send_t
+le_gen_send_c_at(le_gen_words_t *w, PyObject *sent, int state, PyObject **out);
 EXTERNFN le_send_t
 le_gen_throw_c(le_gen_words_t *w, PyObject **out);
 /* The context a resume throws in with GeneratorExit set where the body,
@@ -358,6 +362,11 @@ typedef struct {
     PyCodeObject **codes;
     int handled; /* the word an exception handler saved the resumer's
                     handled exception in (le_gen_exc_take), or -1 */
+    /* the entry once compiled, while its code's entries of pauses are the
+       ones of 'epoch' (le_code_extra_t.body_pauses_epoch); its layout */
+    code_t *entry;
+    uint64_t epoch;
+    le_layout_t *layout;
 } le_gen_pause_t;
 /* the address of the lowest of the paused coroutine's words, as
    le_gen_pause_t lists them highest first: its block made and kept for
@@ -430,6 +439,9 @@ EXTERNFN void
 le_gen_publish(PyObject *g);
 EXTERNFN void
 le_gen_publish_running(PyObject *g);
+/* le_gen_publish_running of one whose state (le_gen_state) is 'state' */
+EXTERNFN void
+le_gen_publish_running_at(PyObject *g, int state);
 /* the eval hook's step of a frame of ours that gen_send_ex2 resumed */
 EXTERNFN PyObject *
 le_gen_hook(PyThreadState *ts, le_frame_t *f, int throwflag);
@@ -477,6 +489,10 @@ le_gen_paused_lasti(le_gen_words_t *w, PyCodeObject **co);
 /* whether a paused generator is paused in a yield from or await */
 EXTERNFN bool
 le_gen_awaits(le_gen_words_t *w);
+/* whether the suspended generator of words 'w' is paused at a yield
+   from's or an await's yield, by its yield's record */
+EXTERNFN bool
+le_gen_yield_from(le_gen_words_t *w);
 /* local 'i' of a paused generator written: handed to ceval at its next
    resume (COMPILED_FRAMES Locals 9); -1 with an exception */
 EXTERNFN int

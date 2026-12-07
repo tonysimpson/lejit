@@ -391,7 +391,9 @@ publish(PyObject *g, le_gen_words_t *w, int via)
             return;
         case LE_GEN_SUSPENDED:
         case LE_GEN_HANDED_OFF:
-            inner = le_gen_awaited(w, false);
+            inner = state == LE_GEN_SUSPENDED && !le_gen_yield_from(w)
+                        ? NULL
+                        : le_gen_awaited(w, false);
             LE_FRAME_PLACE(f) = inner != NULL ? MARKER_AWAIT(marker_of(g))
                                               : MARKER_PLAIN(marker_of(g));
             /* a handed-off one's stack and state are ceval's own */
@@ -453,11 +455,11 @@ publish(PyObject *g, le_gen_words_t *w, int via)
 }
 
 DEFINEFN void
-le_gen_publish_running(PyObject *g)
+le_gen_publish_running_at(PyObject *g, int state)
 {
     /* off its pause, as ceval's frame is once it runs; a handed-off one's
        frame is ceval's */
-    if (le_gen_state(le_gen_real_words(g)->call) == LE_GEN_SUSPENDED) {
+    if (state == LE_GEN_SUSPENDED) {
         le_gen_frame_set_depth(gen_frame(g), 0);
         LE_FRAME_PLACE(gen_frame(g)) = MARKER_PLAIN(marker_of(g));
     }
@@ -515,7 +517,7 @@ publish(PyObject *g, le_gen_words_t *w, int via)
             ASYNC_RUNNING(g, 1);
             return;
         case LE_GEN_SUSPENDED:
-            inner = le_gen_awaited(w, false);
+            inner = le_gen_yield_from(w) ? le_gen_awaited(w, false) : NULL;
             /* the place ceval goes on from: a yield's, or, in a yield
                from, the instruction before the YIELD_FROM */
             f->f_lasti = le_lasti_of(le_record_lasti(le_gen_record(w), 0));
@@ -547,10 +549,10 @@ publish(PyObject *g, le_gen_words_t *w, int via)
 }
 
 DEFINEFN void
-le_gen_publish_running(PyObject *g)
+le_gen_publish_running_at(PyObject *g, int state)
 {
     /* off its pause; a handed-off one's frame is ceval's */
-    if (le_gen_state(le_gen_real_words(g)->call) == LE_GEN_SUSPENDED)
+    if (state == LE_GEN_SUSPENDED)
         le_frame_set_stack_depth(((PyGenObject *)g)->gi_frame, 0);
 #if LE_HAS_FRAME_STATE
     ((PyGenObject *)g)->gi_frame->f_state = FRAME_EXECUTING;
@@ -560,6 +562,12 @@ le_gen_publish_running(PyObject *g)
     ASYNC_RUNNING(g, 1);
 }
 #endif
+
+DEFINEFN void
+le_gen_publish_running(PyObject *g)
+{
+    le_gen_publish_running_at(g, le_gen_state(le_gen_real_words(g)->call));
+}
 
 DEFINEFN void
 le_gen_publish(PyObject *g)
@@ -1259,8 +1267,8 @@ real_step(PyObject *g, PyObject *v, PyObject **out)
     /* a stub answers, which runs nothing */
     if (before == LE_GEN_FINISHED || before == LE_GEN_RUNNING)
         return le_gen_send_c(w, v != NULL ? v : Py_None, out);
-    le_gen_publish_running(g);
-    r = le_gen_send_c(w, v != NULL ? v : Py_None, out);
+    le_gen_publish_running_at(g, before);
+    r = le_gen_send_c_at(w, v != NULL ? v : Py_None, before, out);
     publish(g, w, VIA_SLOT);
     if (r == LE_SEND_ERROR)
         stop_iteration_turned(kind);

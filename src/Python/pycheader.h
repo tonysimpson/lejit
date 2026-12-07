@@ -277,6 +277,10 @@ typedef struct {
     char resume_marked; /* the call of the instruction being compiled can
                           hand the frame to ceval (codegen.c:
                           psyco_resume_mark) */
+    /* the instruction being compiled resumed a generator: a call like
+       any other, whose threshold compare is all a changed setting needs
+       (psyfunc.c:gen_resume_words), with no test after it */
+    char resumed_gen;
     int stack_base;  /* number of items before the stack in LOC_LOCALS_PLUS */
     int stack_level; /* see note below */
     int inline_tail; /* the tail (LE_CONT_TAIL) of the instruction being

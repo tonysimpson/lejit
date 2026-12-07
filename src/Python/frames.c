@@ -865,13 +865,15 @@ psyco_frame_write_locals(PyFrameObject *f, int start, PyObject **values,
 }
 
 /* the glue whose entry counted the level the walk 'w' gives as its own,
-   or NULL: a run's own frame's, or a generator body's own level stepped
-   from C (x64/iprocessor.c:write_gen_step_glue), whose step counts it
-   (generators.c:step_c) */
+   a run's own frame's, or NULL; where NULL, in '*step', the glue of a
+   generator body's own level stepped from C (x64/iprocessor.c:
+   write_gen_step_glue), whose step is a call and counts nothing
+   (generators.c:step_c), else NULL */
 static long *
-counted_glue(const le_walk_t *w)
+counted_glue(const le_walk_t *w, long **step)
 {
     char **own;
+    *step = NULL;
     if (LE_WALK_RUN_OWN(w))
         return w->glue;
     if (w->rec == NULL || w->level != w->rec->count - 1)
@@ -880,7 +882,9 @@ counted_glue(const le_walk_t *w)
     if ((code_t *)own[0] != le_gen_marker)
         return NULL;
     own = (char **)own[1];
-    return glue_of((code_t *)own[0]) >= 0 ? (long *)own[1] : NULL;
+    if (glue_of((code_t *)own[0]) >= 0)
+        *step = (long *)own[1];
+    return NULL;
 }
 
 DEFINEFN int
@@ -896,12 +900,18 @@ psyco_levels_uncounted(void)
        call the count was brought up to date in, which counted it all */
     for (more = le_walk_first(&w, PyThreadState_GET(), t); more;
          more = le_walk_next(&w)) {
-        long *g;
+        long *g, *step;
         if (w.rec == NULL)
             continue;
-        g = counted_glue(&w);
-        if (g == NULL)
+        g = counted_glue(&w, &step);
+        if (g == NULL) {
             n++;
+            /* the count was brought up to date in the C call the body
+               was stepped from */
+            if (step != NULL &&
+                (uintptr_t)GLUE_WORD(step, LE_GLUE_CF_AT) == t->counted_frame)
+                break;
+        }
         else if ((uintptr_t)GLUE_WORD(g, LE_GLUE_CF_AT) == t->counted_frame)
             break;
     }
@@ -922,7 +932,7 @@ psyco_levels_uncounted_since(void)
             t->walked_counted == t->counted_frame;
     for (more = le_walk_first(&w, PyThreadState_GET(), t); more;
          more = le_walk_next(&w)) {
-        long *g;
+        long *g, *step;
         if (w.rec == NULL)
             continue;
         if (first == NULL)
@@ -938,9 +948,13 @@ psyco_levels_uncounted_since(void)
             n += w.rec->count + t->walked_outer;
             break;
         }
-        g = counted_glue(&w);
-        if (g == NULL)
+        g = counted_glue(&w, &step);
+        if (g == NULL) {
             n++;
+            if (step != NULL &&
+                (uintptr_t)GLUE_WORD(step, LE_GLUE_CF_AT) == t->counted_frame)
+                break;
+        }
         else {
             if (w.base == first)
                 own = true;
@@ -7683,8 +7697,8 @@ le_gen_record(le_gen_words_t *w)
 /* whether the yield whose place is 'lasti' (a record's f_lasti, or a
    frame's, in bytes) in 'co' is a yield from's or an await's, as
    CPython's genobject.c:_PyGen_yf tells: by the instruction after it */
-static bool
-yield_is_from(PyCodeObject *co, int lasti)
+DEFINEFN bool
+le_yield_is_from(PyCodeObject *co, int lasti)
 {
     le_code_t c = le_code(co);
     int next = lasti + LE_UNIT;
@@ -7751,7 +7765,7 @@ ceval_awaited(le_frame_t *frame, char *base)
     PyCodeObject *co = le_frame_code(frame);
     int n = ceval_lasti(frame, base), depth;
     depth = le_frame_stack_depth(frame);
-    if (depth < AWAITED_DEPTH || !yield_is_from(co, n))
+    if (depth < AWAITED_DEPTH || !le_yield_is_from(co, n))
         return NULL;
     return LE_FRAME_WORD(frame,
                          le_code_nlocalsplus(co) + depth - AWAITED_DEPTH);
@@ -7773,8 +7787,7 @@ le_gen_awaited(le_gen_words_t *w, bool make_real)
         frame = ceval_frame(base = LE_GEN_FRAME_BASE(w->stack));
         return frame != NULL ? ceval_awaited(frame, base) : NULL;
     }
-    if (r->frame[0].stacktop < AWAITED_DEPTH ||
-        !yield_is_from(r->frame[0].f_code, r->frame[0].f_lasti))
+    if (!r->yield_from || r->frame[0].stacktop < AWAITED_DEPTH)
         return NULL;
     base = LE_GEN_FRAME_BASE(w->stack);
     a = le_record_thaw(r);
@@ -7800,13 +7813,19 @@ le_gen_awaited(le_gen_words_t *w, bool make_real)
 }
 
 DEFINEFN bool
+le_gen_yield_from(le_gen_words_t *w)
+{
+    le_call_record_t *r = psyco_call_record_at(w->call);
+    return r == NULL || r->yield_from;
+}
+
+DEFINEFN bool
 le_gen_awaits(le_gen_words_t *w)
 {
     le_call_record_t *r = le_gen_record(w);
     if (r == NULL) /* handed to ceval, whose frame holds a real one */
         return le_gen_awaited(w, false) != NULL;
-    return r->frame[0].stacktop >= AWAITED_DEPTH &&
-           yield_is_from(r->frame[0].f_code, r->frame[0].f_lasti);
+    return r->yield_from && r->frame[0].stacktop >= AWAITED_DEPTH;
 }
 
 DEFINEFN void
