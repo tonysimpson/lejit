@@ -3528,11 +3528,9 @@ piece_add_buffer(le_piece_t *o, CodeBufferObject *b)
 static void
 codebuf_unlist(CodeBufferObject *b)
 {
-    global_entries_t *ge = b->ge;
-    /* b's own field cleared first: the list's reference may be its last */
+    if (ge_remove(b->ge, b))
+        psyco_ge_changed(b->ge);
     b->ge = NULL;
-    if (ge_remove(ge, b))
-        psyco_ge_changed(ge);
 }
 
 static PyTypeObject CodeBuffer_Type, CodeBufferShort_Type,

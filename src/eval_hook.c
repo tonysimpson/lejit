@@ -299,8 +299,12 @@ le_gen_body_compile(PyCodeObject *co, le_code_extra_t *x, PyObject *globals,
     }
     psyco_guard_pop(&g);
     LE_COMPILE_END(LE_ENTER_CALL);
-    if (codebuf == NULL)
+    if (codebuf == NULL) {
         PyErr_NoMemory();
+        return NULL;
+    }
+    /* its piece holds it: the caller's reference is a new one */
+    Py_INCREF(codebuf);
     return (PyObject *)codebuf;
 }
 
