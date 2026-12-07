@@ -4,7 +4,7 @@
 # generator expression's code called as a function, whose call takes the
 # iterator of its argument where the version does that at the call; and
 # an unstarted generator whose arguments are written through gi_frame.
-import types
+import dis, types
 
 
 def counter(n):
@@ -47,9 +47,16 @@ def held_twice_yield_from(n):
 
 def genexpr_code_called(n):
     code = (x for x in range(3)).gi_code
+    ops = [i.opname for i in dis.get_instructions(code)]
+    # where the body takes no iterator, one that isn't can crash CPython
+    if ('RETURN_GENERATOR' in ops and
+            'GET_ITER' in ops[:ops.index('RETURN_GENERATOR')]):
+        objs = (None, 42, [1, 2], iter([3]))
+    else:
+        objs = (iter([1, 2]), iter([3]))
     out = []
     for _ in range(n):
-        for obj in (None, 42, [1, 2], iter([3])):
+        for obj in objs:
             try:
                 g = types.FunctionType(code, {})(obj)
             except TypeError as e:
