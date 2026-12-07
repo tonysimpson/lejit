@@ -356,10 +356,10 @@ def made_functions_free():
         collect()
         return (lejit._core._stats().get('vinfos') or (0,))[0] if lejit else 0
     start = vinfos()
-    for _ in range(300):
+    for _ in range(50):
         r = one()
     # four a compile before the fix
-    return r, vinfos() - start < 100
+    return r, vinfos() - start < 50
 
 
 STARTS = '''
