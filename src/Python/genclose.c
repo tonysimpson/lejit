@@ -401,10 +401,9 @@ warnings_attr(const char *name, PyObject **interned)
             return NULL;
         Py_INCREF(mod);
     }
-    fn = PyObject_GetAttr(mod, *interned);
+    /* one missing raises nothing, as CPython looks it up */
+    (void)le_lookup_attr(mod, *interned, &fn);
     Py_DECREF(mod);
-    if (fn == NULL && PyErr_ExceptionMatches(PyExc_AttributeError))
-        PyErr_Clear();
     return fn;
 }
 
@@ -416,15 +415,28 @@ warnings_attr(const char *name, PyObject **interned)
 static int
 warn_with_source(PyObject *source, PyObject *msg)
 {
-    PyObject *mod, *res = NULL;
+    /* by names interned once: one made each time would stay alive in
+       the type cache, at a new address each time */
+    static PyObject *warn, *warnings;
+    PyObject *mod, *res = NULL, *level;
     if (msg == NULL)
         return -1;
-    mod = PyImport_ImportModule("_warnings");
-    if (mod != NULL) {
-        res = PyObject_CallMethod(mod, "warn", "OOiO", msg,
-                                  PyExc_RuntimeWarning, 1, source);
-        Py_DECREF(mod);
+    if ((warn == NULL &&
+         (warn = PyUnicode_InternFromString("warn")) == NULL) ||
+        (warnings == NULL &&
+         (warnings = PyUnicode_InternFromString("_warnings")) == NULL)) {
+        Py_DECREF(msg);
+        return -1;
     }
+    mod = PyImport_GetModule(warnings);
+    if (mod == NULL && !PyErr_Occurred())
+        mod = PyImport_Import(warnings);
+    if (mod != NULL && (level = PyLong_FromLong(1)) != NULL) {
+        res = PyObject_CallMethodObjArgs(mod, warn, msg, PyExc_RuntimeWarning,
+                                         level, source, NULL);
+        Py_DECREF(level);
+    }
+    Py_XDECREF(mod);
     Py_DECREF(msg);
     if (res == NULL)
         return -1;
