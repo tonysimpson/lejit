@@ -48,6 +48,7 @@
 #include "../bytecode.h"
 #include "frames.h"
 #include "genrecord.h"
+#include "genreal.h"
 #include "pyruntime.h"
 /* le_frame_current, le_frame_set_current */
 #include "../mechanisms/frames.h"
@@ -5542,9 +5543,18 @@ exit_function(PsycoObject *po)
        place a return leaves the frame at */
     if (!frame_obj_exit(po, returning ? place : -1))
         return NULL;
-    if (body)
+    if (body) {
+        vinfo_t *vtop;
         psyco_gen_finished_store(
             po, LE_GEN_FINISHED_STUB(le_gen_kind_of(po->pr.co)));
+        vtop = psyco_gen_frame_base(po);
+        if (psyco_generic_call(po, le_gen_ended, CfNoReturnValue, "v",
+                               vtop) == NULL) {
+            vinfo_decref(vtop, po);
+            return NULL;
+        }
+        vinfo_decref(vtop, po);
+    }
     /* a block read from another goes when its own last holder does, not
        its holder's */
     if (po->pr.instances && !PsycoCompact_OwnBorrowed(po, NULL))

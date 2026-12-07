@@ -295,6 +295,10 @@ adopted_forget(PyObject *g)
 /*** CPython's view ***/
 
 enum { VIA_SLOT, VIA_HOOK };
+#if LE_HAS_INTERPRETER_FRAME && !LE_HAS_EVAL_FRAME_POPS
+/* the generator the eval hook is stepping, innermost */
+static PyObject *hook_gen;
+#endif
 
 #if LE_HAS_ASYNC_GEN_RUNNING_ASYNC
 #define ASYNC_RUNNING(g, on)                                    \
@@ -526,6 +530,32 @@ DEFINEFN void
 le_gen_publish(PyObject *g)
 {
     publish(g, le_gen_real_words(g), VIA_SLOT);
+}
+
+DEFINEFN void
+le_gen_ended(le_gen_top_t *top)
+{
+    uintptr_t after = ((real_tail_t *)top->owner)->real;
+    PyObject *g;
+    if (!(after & LE_COMPACT_TAG))
+        return;
+    g = (PyObject *)(after - LE_COMPACT_TAG);
+    ASYNC_RUNNING(g, 0);
+#if LE_HAS_INTERPRETER_FRAME
+#if !LE_HAS_EVAL_FRAME_POPS
+    /* gen_send_ex2 clears the frame of a run the eval hook made */
+    if (g == hook_gen) {
+        ((PyGenObject *)g)->gi_frame_state = LE_GEN_ENDED_STATE;
+        return;
+    }
+#endif
+    publish(g, top->owner, VIA_SLOT);
+#elif LE_HAS_FRAME_STATE
+    /* the frame, which holds the words, goes after the step */
+    ((PyGenObject *)g)->gi_frame->f_state = FRAME_RETURNED;
+#else
+    ((PyGenObject *)g)->gi_running = 0;
+#endif
 }
 
 #define REAL_word FMUT(DEF_ARRAY(long, 0))
@@ -1119,6 +1149,9 @@ DEFINEFN PyObject *
 le_gen_hook(PyThreadState *ts, le_frame_t *f, int throwflag)
 {
     PyObject *g = (PyObject *)le_frame_gen(f), *out, *sent;
+#if !LE_HAS_EVAL_FRAME_POPS
+    PyObject *outer;
+#endif
     PyGenObject *gen = (PyGenObject *)g;
     le_gen_words_t *w = le_gen_real_words(g);
     int depth = le_frame_stack_depth(f);
@@ -1132,8 +1165,15 @@ le_gen_hook(PyThreadState *ts, le_frame_t *f, int throwflag)
     ts->exc_info = gen->gi_exc_state.previous_item;
     gen->gi_exc_state.previous_item = NULL;
     le_gen_publish_running(g);
+#if !LE_HAS_EVAL_FRAME_POPS
+    outer = hook_gen;
+    hook_gen = g;
+#endif
     r = throwflag ? le_gen_throw_c(w, &out)
                   : le_gen_send_c(w, sent != NULL ? sent : Py_None, &out);
+#if !LE_HAS_EVAL_FRAME_POPS
+    hook_gen = outer;
+#endif
     Py_XDECREF(sent);
     publish(g, w, VIA_HOOK);
 #if LE_HAS_GEN_SEND_RESTORES_EXC_INFO
