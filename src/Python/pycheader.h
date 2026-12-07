@@ -288,6 +288,10 @@ typedef struct {
        any other, whose threshold compare is all a changed setting needs
        (psyfunc.c:gen_resume_words), with no test after it */
     char resumed_gen;
+    /* the path comes straight from a yield's resume point, with no merge
+       point or back edge since: a back edge there has no eval_breaker
+       test, as the consumer tests once an item */
+    char from_yield;
     /* the value being let go of is the last thing the instruction being
        compiled does, its stack and locals already as after it: a free it
        makes can hand the frame to ceval (LE_TAKEOVER_FREED) */

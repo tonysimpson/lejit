@@ -6485,6 +6485,7 @@ yield_body(PsycoObject *po, int next_instr, int *jump)
         po->pr.resume_only = 0;
         if (r < 0 || !pause_exc_swap(po, next_instr - LE_UNIT, true))
             return -1;
+        po->pr.from_yield = 1;
         POP_DECREF();
         if (r >= 2) {
 #if LE_HAS_OPCODE_SEND
@@ -11273,8 +11274,12 @@ psyco_pycompiler_mainloop(PsycoObject *po)
 #if LE_HAS_BREAKER_AFTER_BACK_JUMP
             handler_at = -1;
 #endif
+            /* none on a loop's back edge or head a yield's resume leads
+               straight to (its merge point clears the bit): the
+               consumer's own test runs once an item */
             if (psyco_breaker_check_at(po->pr.merge_points,
                                        po->pr.next_instr) &&
+                !po->pr.from_yield &&
                 !psyco_check_eval_breaker(po, po->pr.next_instr)) {
 #if LE_HAS_BREAKER_AFTER_BACK_JUMP
                 /* ceval has jumped when it tests, and reads the table at
@@ -11415,6 +11420,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                    the machine frame's own level has merge points */
                 if (po->pr.handing_off)
                     po->pr.handing_off = 1;
+                po->pr.from_yield = 0;
                 if (!psyco_make_dead_virtuals_real(po, mp))
                     break;
                 /* what grows each pass goes compact (the loop-head

@@ -4456,12 +4456,26 @@ gens_walk(PsycoObject *po, vinfo_array_t *a, int depth)
     return true;
 }
 
+/* whether 'v' is in 'seen', which it is added to if not */
+static bool
+seen_before(vinfo_array_t **seen, vinfo_t *v)
+{
+    int i, n = (*seen)->count;
+    for (i = 0; i < n; i++)
+        if ((*seen)->items[i] == v)
+            return true;
+    *seen = array_grow1(*seen, n + 1);
+    (*seen)->items[n] = v; /* borrowed: the walk's alone */
+    return false;
+}
+
 /* After a call that may run Python, each compact instance in 'a' whose
    block the callee, or C code it called, made real is made real here too,
    its class forgotten (forget_mutable_type): the callee may have assigned
-   __class__. */
+   __class__. Each is checked once, however many places hold it ('seen'). */
 static bool
-after_call_walk(PsycoObject *po, vinfo_array_t *a, int depth)
+after_call_walk(PsycoObject *po, vinfo_array_t *a, int depth,
+                vinfo_array_t **seen)
 {
     int i;
     for (i = 0; i < a->count; i++) {
@@ -4471,10 +4485,12 @@ after_call_walk(PsycoObject *po, vinfo_array_t *a, int depth)
             continue;
         if (!PsycoInstance_IsCompact(v)) {
             if (v->array != NullArray && depth < NESTED_WEIGHT_END &&
-                !after_call_walk(po, v->array, depth + 1))
+                !after_call_walk(po, v->array, depth + 1, seen))
                 return false;
             continue;
         }
+        if (seen_before(seen, v))
+            continue;
         if (compact_own_layout(v)) {
             if (!gen_made_real(po, v))
                 return false;
@@ -4501,8 +4517,11 @@ DEFINEFN
 bool
 PsycoInstance_AfterCall(PsycoObject *po, vinfo_array_t *args)
 {
-    return after_call_walk(po, &po->vlocals, 0) &&
-           (args == NULL || after_call_walk(po, args, 0));
+    vinfo_array_t *seen = NullArray;
+    bool ok = after_call_walk(po, &po->vlocals, 0, &seen) &&
+              (args == NULL || after_call_walk(po, args, 0, &seen));
+    array_release(seen);
+    return ok;
 }
 
 /* obj's layout as last checked, promoted where it is run-time, unless
