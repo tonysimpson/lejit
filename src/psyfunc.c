@@ -34,6 +34,7 @@
 #include "Python/frames.h"
 #include "Python/pyruntime.h"
 #include "Python/genrecord.h"
+#include "Python/genreal.h"
 #include "generators.h"
 #include "Python/pycompiler.h"
 #include "codemanager.h"
@@ -2940,6 +2941,20 @@ psyco_gen_make_compact(PsycoObject *po, vinfo_t *vgen)
     if (vfunc == NULL || args == NULL ||
         (n = PsycoTuple_Load(args)) != code_nparams(co))
         return 0;
+    /* a coroutine whose origin CPython would record, or that a wrapper
+       would get, is made real by CPython's call (GS 31), behind the call
+       threshold such settings trip */
+    if (co->co_flags & CO_COROUTINE) {
+        vinfo_t *vts = load_tstate(po);
+        if (vts == NULL)
+            return -1;
+        r = call_checked(po, vts);
+        if (r > 0)
+            r = coro_watched(po, vts);
+        vinfo_decref(vts, po);
+        if (r != 0)
+            return r < 0 ? -1 : 0;
+    }
     r = le_gen_code_compiled(co);
     layout = r > 0 ? le_gen_layout(co) : NULL;
     if (layout == NULL) {
@@ -3038,6 +3053,37 @@ gen_compact_code(PsycoObject *po, vinfo_t *vgen, PyCodeObject **pco)
     return r;
 }
 
+/* After a compact one's step, whose words '*pvwords' are its block's:
+   something its body ran (a gc lister, a frame's f_generator) can have
+   made it real meanwhile, moving its words into the real object, which
+   is then published and whose words are read from then on. false with an
+   exception. */
+static bool
+gen_block_stepped(PsycoObject *po, vinfo_t **pvwords)
+{
+    vinfo_t *v, *vtag, *vbit, *w;
+    condition_code_t cc;
+    v = psyco_get_field_offset(po, *pvwords, GENBLOCK_word,
+                               -(long)offsetof(le_compact_t, slots));
+    vtag = vinfo_new(CompileTime_New(LE_COMPACT_TAG));
+    vbit = v == NULL ? NULL : integer_and(po, v, vtag);
+    vinfo_xdecref(v, po);
+    vinfo_decref(vtag, po);
+    cc = vbit == NULL ? CC_ERROR : integer_non_null(po, vbit);
+    vinfo_xdecref(vbit, po);
+    if (cc == CC_ERROR)
+        return false;
+    if (!runtime_condition_f(po, cc))
+        return true;
+    w = psyco_generic_call(po, le_gen_stepped_real_words,
+                           CfReturnTypePtr | CfNoPython, "v", *pvwords);
+    if (w == NULL)
+        return false;
+    vinfo_decref(*pvwords, po);
+    *pvwords = w;
+    return true;
+}
+
 /* The resume itself (GS 2, generators.h) of the generator of code 'co'
    whose words are 'vwords' (consumed): load the call address, store the
    kind's running stub, call. Nothing else, but for the real 'vreal' (or
@@ -3110,6 +3156,11 @@ gen_resume_words(PsycoObject *po, vinfo_t *vwords, PyCodeObject *co,
     }
     if (vreal != NULL)
         psyco_gen_publish(po, vreal, 0);
+    else if (!gen_block_stepped(po, &vwords)) {
+        vinfo_decref(v, po);
+        vinfo_decref(vwords, po);
+        return -1;
+    }
     *result = le_gen_kind_of(co) == LE_GEN_ASYNC
                   ? agen_resumed(po, vwords, v, context, out)
                   : gen_resumed(po, vwords, v, context, out, through_c);

@@ -219,6 +219,16 @@ le_gen_real_of_words(le_gen_words_t *w)
     return r;
 }
 
+DEFINEFN le_gen_words_t *
+le_gen_stepped_real_words(le_gen_words_t *w)
+{
+    le_compact_t *c =
+        (le_compact_t *)((char *)w - offsetof(le_compact_t, slots));
+    PyObject *g = (PyObject *)LE_COMPACT_POINTER(c->head);
+    le_gen_publish(g);
+    return le_gen_real_words(g);
+}
+
 /*** Adopted ones' words ***/
 
 /* the object of each adopted one to its words: open addressing, linear
@@ -835,39 +845,6 @@ le_gen_make_real(le_compact_t *c)
 #if LE_HAS_INTERPRETER_FRAME
 /*** A generator function's call ***/
 
-/* the origin CPython's coroutine records while
-   sys.set_coroutine_origin_tracking_depth is set: (file, line, function)
-   of each of the 'depth' frames out from the caller's */
-static PyObject *
-origin_of(int depth)
-{
-    PyObject *list = PyList_New(0), *frame, *next, *code, *line, *info;
-    frame = (PyObject *)PyEval_GetFrame();
-    Py_XINCREF(frame);
-    while (list != NULL && frame != NULL && frame != Py_None &&
-           PyList_GET_SIZE(list) < depth) {
-        code = PyObject_GetAttrString(frame, "f_code");
-        line = PyObject_GetAttrString(frame, "f_lineno");
-        info = code == NULL || line == NULL
-                   ? NULL
-                   : Py_BuildValue("OOO", ((PyCodeObject *)code)->co_filename,
-                                   line, ((PyCodeObject *)code)->co_name);
-        Py_XDECREF(code);
-        Py_XDECREF(line);
-        next = info == NULL ? NULL : PyObject_GetAttrString(frame, "f_back");
-        Py_DECREF(frame);
-        frame = next;
-        if (info == NULL || PyList_Append(list, info) < 0)
-            Py_CLEAR(list);
-        Py_XDECREF(info);
-    }
-    Py_XDECREF(frame);
-    if (list == NULL)
-        return NULL;
-    Py_SETREF(list, PyList_AsTuple(list));
-    return list;
-}
-
 DEFINEFN PyObject *
 le_gen_of_call(PyThreadState *ts, le_frame_t *f, PyObject *done, bool *made)
 {
@@ -899,7 +876,8 @@ le_gen_of_call(PyThreadState *ts, le_frame_t *f, PyObject *done, bool *made)
     }
     if (gen != NULL && (co->co_flags & CO_COROUTINE) &&
         ts->coroutine_origin_tracking_depth > 0) {
-        PyObject *origin = origin_of(ts->coroutine_origin_tracking_depth);
+        PyObject *origin =
+            le_coro_origin(f, ts->coroutine_origin_tracking_depth);
         if (origin == NULL)
             Py_CLEAR(gen);
         else
@@ -1400,11 +1378,19 @@ static void *traverse_arg;
 static int traverse_err;
 
 /* a block (a tagged word) is no object of the collector's: its count
-   holds what it holds */
+   holds what it holds. One made real and held only here is its real
+   object, as CPython's frame would hold it: the block's one reference is
+   then this one. */
 static void
 traverse_give(PyObject *o)
 {
-    if (traverse_err == 0 && o != NULL && !((uintptr_t)o & LE_COMPACT_TAG))
+    if (o != NULL && ((uintptr_t)o & LE_COMPACT_TAG)) {
+        le_compact_t *c = (le_compact_t *)((uintptr_t)o - LE_COMPACT_TAG);
+        o = (c->head & LE_COMPACT_TAG) && LE_COMPACT_META(c) == 1
+                ? (PyObject *)LE_COMPACT_POINTER(c->head)
+                : NULL;
+    }
+    if (traverse_err == 0 && o != NULL)
         traverse_err = traverse_visit(o, traverse_arg);
 }
 
@@ -1472,7 +1458,7 @@ gen_traverse(PyObject *g, visitproc visit, void *arg)
         if (err)
             return err;
     }
-    if (state != LE_GEN_SUSPENDED)
+    if (state != LE_GEN_SUSPENDED && state != LE_GEN_RUNNING)
         return 0;
     traverse_visit = visit;
     traverse_arg = arg;

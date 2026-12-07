@@ -2829,7 +2829,11 @@ psyco_coros_realise(void)
         /* each call from its caller's innermost level: the body's frame
            base is the call's slot */
         for (more = le_walk_first(&w, t->tstate, t); more;
-             more = le_walk_next(&w))
+             more = le_walk_next(&w)) {
+            if (w.rec != NULL && w.level == w.rec->count - 1 &&
+                on_tiny_stack(w.base) &&
+                le_gen_real_of_words(body_words(w.base)) == NULL)
+                PyErr_Clear(); /* a generator's body on its tiny stack */
             if (w.rec != NULL && w.rec->coro && w.level == 0 &&
                 !compile_call(w.slot)) {
                 PyObject *func = le_record_callee(w.rec, w.base);
@@ -2837,6 +2841,7 @@ psyco_coros_realise(void)
                     coro_realise((char *)w.slot, (PyFunctionObject *)func);
                 Py_XDECREF(func);
             }
+        }
     }
     PyErr_Restore(tt, v, tb);
     realising = 0;
@@ -3687,6 +3692,16 @@ static PyGetSetDef *generator_cpython;
 static PyObject *
 frame_get_generator(PyFrameObject *frame, void *closure)
 {
+    frame_level_t *lv = live_level(frame);
+    /* a body's frame on its tiny stack: its generator, made real */
+    if (lv != NULL && lv->level == 0 && on_tiny_stack(lv->rec->base)) {
+        le_gen_words_t *w = body_words(lv->rec->base);
+        PyObject *g = w != NULL ? le_gen_real_of_words(w) : NULL;
+        if (g != NULL)
+            return Py_NewRef(g);
+        if (PyErr_Occurred())
+            return NULL;
+    }
     psyco_coros_realise();
     return generator_cpython->get((PyObject *)frame,
                                   generator_cpython->closure);
@@ -4449,6 +4464,53 @@ visit_warning_frame(const visited_frame_t *v, void *data)
     else
         Py_INCREF(Py_None), in->line = Py_None;
     return Py_None;
+}
+
+struct origin_s {
+    le_frame_t *own;
+    int depth;
+    PyObject *list;
+};
+
+static PyObject *
+visit_origin_frame(const visited_frame_t *v, void *data)
+{
+    struct origin_s *o = (struct origin_s *)data;
+    PyCodeObject *code = (PyCodeObject *)v->code;
+    PyObject *info;
+    int lasti = v->lasti;
+    if (v->rec == NULL && (v->frame == o->own || !le_frame_complete(v->frame)))
+        return NULL;
+    if (lasti < 0 && v->frame != NULL)
+        lasti = le_frame_lasti(v->frame);
+    info = Py_BuildValue(
+        "OiO", code->co_filename,
+        lasti < 0 ? code->co_firstlineno : PyCode_Addr2Line(code, lasti),
+        code->co_name);
+    if (info == NULL || PyList_Append(o->list, info) < 0) {
+        Py_XDECREF(info);
+        return Py_None;
+    }
+    Py_DECREF(info);
+    return PyList_GET_SIZE(o->list) < o->depth ? NULL : Py_None;
+}
+
+/* The origin CPython's coroutine records at its call while
+   sys.set_coroutine_origin_tracking_depth is 'depth': (file, line,
+   function) of each frame out from the one that called it, but its own
+   'own', read from the walk, making no frame object. A new reference, or
+   NULL with an exception. */
+DEFINEFN PyObject *
+le_coro_origin(le_frame_t *own, int depth)
+{
+    struct origin_s o = {own, depth, PyList_New(0)};
+    PyObject *r;
+    if (o.list == NULL)
+        return NULL;
+    pvisitframes(visit_origin_frame, &o);
+    r = PyErr_Occurred() ? NULL : PyList_AsTuple(o.list);
+    Py_DECREF(o.list);
+    return r;
 }
 
 /* the module a warning names for a frame's globals, as setup_context
@@ -7522,10 +7584,15 @@ le_gen_refs(le_gen_words_t *w, void (*give)(PyObject *))
     le_call_record_t *r;
     le_frame_rec_t *fr;
     le_frame_t *frame;
-    if (state != LE_GEN_SUSPENDED && state != LE_GEN_HANDED_OFF)
+    /* a running one's body: only the frame objects its record holds */
+    if (state == LE_GEN_RUNNING && w->stack != le_gen_no_stack)
+        r = NULL;
+    else if (state != LE_GEN_SUSPENDED && state != LE_GEN_HANDED_OFF)
         return;
+    else
+        r = le_gen_record(w);
     base = LE_GEN_FRAME_BASE(w->stack);
-    if ((r = le_gen_record(w)) != NULL) {
+    if (r != NULL) {
         frame_values_t fv = {NULL, 0, 0, false};
         record_values(r, base, &fv);
         /* what it counts; a block it holds uncounted something else

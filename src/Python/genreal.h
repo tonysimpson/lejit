@@ -10,6 +10,11 @@
 EXTERNFN PyObject *
 le_gen_real_of_words(le_gen_words_t *w);
 
+/* the words of a block's generator made real during a step compiled for
+   the block ('w', the block's words): its real object's, published */
+EXTERNFN le_gen_words_t *
+le_gen_stepped_real_words(le_gen_words_t *w);
+
 #if LE_HAS_INTERPRETER_FRAME
 /* The eval hook given the frame 'f' of a call of a generator function,
    before any of its instructions has run: the generator, coroutine or

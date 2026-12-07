@@ -459,6 +459,9 @@ psyco_coro_taken(PyObject *out[]);
    marker, a new reference */
 EXTERNFN PyObject *
 psyco_coro_suspend_keep(PyObject *coro, PyObject *value);
+/* a coroutine's origin, from the walk (frames.c) */
+EXTERNFN PyObject *
+le_coro_origin(le_frame_t *own, int depth);
 EXTERNFN void
 psyco_coros_realise(void);
 EXTERNFN PyObject *

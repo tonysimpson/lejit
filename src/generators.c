@@ -943,6 +943,21 @@ le_gen_stack_fit(char **base_word, char **rsp_word, char **body_word)
     le_gen_stack_free(old);
 }
 
+/* whether a coroutine of 'func' made now would record its origin or be
+   given to a wrapper */
+static bool
+coro_watched_now(PyFunctionObject *func)
+{
+    PyThreadState *ts = PyThreadState_GET();
+    if (!(((PyCodeObject *)func->func_code)->co_flags & CO_COROUTINE))
+        return false;
+#if LE_HAS_COROUTINE_WRAPPER
+    if (ts->coroutine_wrapper != NULL)
+        return true;
+#endif
+    return ts->coroutine_origin_tracking_depth != 0;
+}
+
 DEFINEFN PyObject *
 le_gen_new_real(PyObject *func, PyObject *params)
 {
@@ -951,7 +966,9 @@ le_gen_new_real(PyObject *func, PyObject *params)
     int r = le_gen_compiled((PyFunctionObject *)func);
     if (r < 0)
         return NULL;
-    if (r == 0) /* CPython's own call, which leaves it to ceval */
+    /* CPython's own call, which leaves it to ceval, or records a
+       coroutine's origin or gives it to a wrapper */
+    if (r == 0 || coro_watched_now((PyFunctionObject *)func))
         return le_call_with_params(func, params);
     c = le_gen_create((PyFunctionObject *)func, &PyTuple_GET_ITEM(params, 0),
                       PyTuple_GET_SIZE(params));
