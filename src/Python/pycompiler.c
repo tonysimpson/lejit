@@ -5548,8 +5548,8 @@ exit_function(PsycoObject *po)
         psyco_gen_finished_store(
             po, LE_GEN_FINISHED_STUB(le_gen_kind_of(po->pr.co)));
         vtop = psyco_gen_frame_base(po);
-        if (psyco_generic_call(po, le_gen_ended, CfNoReturnValue, "v",
-                               vtop) == NULL) {
+        if (psyco_generic_call(po, le_gen_ended, CfNoReturnValue, "v", vtop) ==
+            NULL) {
             vinfo_decref(vtop, po);
             return NULL;
         }

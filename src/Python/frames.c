@@ -7637,14 +7637,14 @@ le_gen_body_frame(le_gen_words_t *w, PyFunctionObject *func)
         return NULL;
     /* without the function, the globals the body was compiled for */
     x = le_code_extra_get(le_record_code(r, level));
-    f = keep_level(base, 0, (PyObject *)le_record_code(r, level),
-                   func != NULL ? func->func_globals
-                   : x != NULL  ? x->body_globals
-                                : NULL,
-                   func,
-                   state == LE_GEN_RUNNING ? le_record_lasti(r, level)
-                                           : paused_lasti(r),
-                   NULL);
+    f = keep_level(
+        base, 0, (PyObject *)le_record_code(r, level),
+        func != NULL ? func->func_globals
+        : x != NULL  ? x->body_globals
+                     : NULL,
+        func,
+        state == LE_GEN_RUNNING ? le_record_lasti(r, level) : paused_lasti(r),
+        NULL);
     /* a paused frame isn't running: frame.clear() may clear it */
     if (f != NULL && state != LE_GEN_RUNNING)
         le_pyframe_set_executing(f, 0);
