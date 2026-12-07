@@ -1550,6 +1550,9 @@ struct le_frame_rec_s {
        generator's call address, where it put le_gen_handoff_stub; else
        NULL */
     code_t *handoff_ret;
+    /* that hand-off is for a tool that was on, not for a write: with
+       none on when the call returns, the frame goes on compiled */
+    int for_tools;
     /* the machine frame is a generator's body, its frame base on its tiny
        stack (generators.h:le_gen_top_t) */
     int body;
@@ -1863,7 +1866,7 @@ kept_lasti(frame_level_t *lv)
 #define NOT_WRITTEN LE_LOCAL_UNKNOWN
 
 static void
-handoff_add(const le_walk_t *w);
+handoff_add(const le_walk_t *w, bool for_tools);
 static bool
 runs_compiled(PyFrameObject *f);
 
@@ -1910,8 +1913,11 @@ hand_off_frame(char *base)
         return gen_hand_off(base);
     if (!walk_at(&w, base, 0))
         return false;
-    handoff_add(&w);
-    return *(code_t **)w.slot == le_handoff_stub;
+    handoff_add(&w, false);
+    if (*(code_t **)w.slot != le_handoff_stub)
+        return false;
+    rec_at(base)->for_tools = 0;
+    return true;
 }
 
 /* Python writes 'v' (a reference it takes, NULL to unbind) in local i of
@@ -6966,9 +6972,9 @@ handoff_owned(le_call_record_t *r, char *base, frame_values_t *fv)
 
 /* the frame the walk 'w' gives, its machine frame's own level, waits in
    its call, to go on in ceval as the call returns, if every level of its
-   record can */
+   record can; 'for_tools' if only while a tool is on */
 static void
-handoff_add(const le_walk_t *w)
+handoff_add(const le_walk_t *w, bool for_tools)
 {
     le_call_record_t *r = w->rec;
     code_t **at = (code_t **)w->slot;
@@ -7014,6 +7020,7 @@ handoff_add(const le_walk_t *w)
     else if ((fr = rec_make(word_at(w->base), w->base)) == NULL)
         return; /* the frame goes on compiled */
     fr->handoff_ret = *at;
+    fr->for_tools = for_tools;
     *at = le_handoff_stub;
 }
 
@@ -7026,7 +7033,7 @@ le_hand_off_thread(le_thread_state *t)
         /* each machine frame once, at its own level, the outermost of its
            record */
         if (w.rec != NULL && w.level == w.rec->count - 1)
-            handoff_add(&w);
+            handoff_add(&w, true);
 }
 
 DEFINEFN void
@@ -7288,6 +7295,15 @@ le_handoff_returned(long *sp, long *saved, long k)
     raised = k == LE_RETURN_ERROR ||
              (rec->frame[0].takeover == LE_TAKEOVER_AFTER ? k == 0 && *rax == 0
                                                           : (int)*rax != 0);
+    if (held->for_tools) {
+        /* handed off for a tool that is off again */
+        held->for_tools = 0;
+        for (i = 0; i <= d; i++)
+            if (le_tracing_now(ts, le_record_code(rec, i)))
+                break;
+        if (i > d)
+            return r;
+    }
     if (held->body)
         return gen_call_returned(held, base, rec, saved, k, raised, r);
     if (raised) {
