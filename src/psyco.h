@@ -654,6 +654,9 @@ typedef struct le_code_extra_s {
        the most stack any code compiled for the body uses, in bytes below
        the stack's address, which only grows. */
     PyObject *body_entry[2];
+    /* the entries where a virtual coroutine paused, a dict from each's
+       key (generators.h:le_gen_pause_t) to (codebuf, call address) */
+    PyObject *body_pauses;
     PyObject *body_globals, *body_builtins;
     long body_stack;
 } le_code_extra_t;

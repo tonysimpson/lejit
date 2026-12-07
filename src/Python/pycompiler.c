@@ -6606,6 +6606,7 @@ yield_body(PsycoObject *po, int next_instr, int *jump)
     int r;
     do {
         r = psyco_gen_yield(po, TOP(), &sent);
+        po->pr.resume_only = 0;
         if (r < 0)
             return -1;
         POP_DECREF();
@@ -8939,7 +8940,7 @@ yield_resumable(PsycoObject *po, int at, bool after_await);
 static int
 yield_on_segment(PsycoObject *po, int at);
 static void
-yield_direct(PsycoObject *po, int at);
+pause_virtual(PsycoObject *po, int place);
 #endif
 
 /* iterators and for loops */
@@ -9194,6 +9195,9 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
             condition_code_t cc;
             PyTypeObject *tp;
             bool yielded;
+            /* a paused body's entry (generators.h:le_gen_pause_t) */
+            if (po->pr.resume_only)
+                goto pause_at_yield_from;
             if (psyco_generator_mode(po) == GENEXPR_INLINED) {
                 /* in a generator compiled into its consumer's loop, as
                    SEND: the send compiles what it sends into into the
@@ -9291,6 +9295,7 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
                 vinfo_t *sent;
                 do {
                     r = psyco_gen_yield(po, TOP(), &sent);
+                    po->pr.resume_only = 0;
                     if (r < 0)
                         break;
                     POP_DECREF();
@@ -9315,7 +9320,7 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
                 goto fine;
             }
             if (psyco_generator_mode(po) == GENEXPR_DIRECT) {
-                yield_direct(po, next_instr - 2 * LE_UNIT);
+                pause_virtual(po, next_instr - LE_UNIT);
                 break;
             }
             /* on its segment, the value sent comes back to the YIELD_FROM,
@@ -10142,28 +10147,107 @@ yield_on_segment(PsycoObject *po, int at)
     return 1;
 }
 
-/* An await at 'at' that suspends in a coroutine's body run as a call
-   (GENEXPR_DIRECT): the coroutine CPython would have made is made, its
-   frame (the call's, if one was asked for) holding the locals and the
-   stack items under the value, paused as ceval leaves it at the await's
-   yield (frames.c:psyco_resume_suspend), and the call returns the marker
-   that says so, its await taking the coroutine and the value. */
+/* An await that suspends in a coroutine's body run as a call
+   (GENEXPR_DIRECT), at the yield 'place' with the value yielded on top:
+   the coroutine becomes compact there (generators.h:le_gen_pause_t), the
+   values its frame holds written to its tiny stack, and the call returns
+   the marker that says so, its await taking the coroutine and the
+   value. */
 static void
-yield_direct(PsycoObject *po, int at)
+pause_virtual(PsycoObject *po, int place)
 {
+    PyCodeObject *co = po->pr.co;
     vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
-    int nstack = STACK_LEVEL() - 1;
-    vinfo_t *st, *v;
-    st = resume_state(
-        po, nstack,
-        LE_HAS_INTERPRETER_FRAME ? RESUME_NO_FRAME : RESUME_FRAME_OBJECT);
-    if (st == NULL)
+    int nplus = le_code_nlocalsplus(co), nstack = STACK_LEVEL() - 1;
+    int n = nplus + nstack, i;
+    vinfo_t *vfunc = po->vlocals.items[GENEXPR_SLOT_ACC(co)];
+    PyFunctionObject *func;
+    le_gen_pause_t *p;
+    PyObject *globals, *builtins, *key;
+    vinfo_t *vbase, *v;
+    defield_t words = FMUT(DEF_ARRAY(long, 0));
+    psyco_assert(is_compiletime(vfunc->source) && !po->pr.inline_depth);
+    func = (PyFunctionObject *)CompileTime_Get(vfunc->source)->value;
+    p = le_piece_alloc(sizeof *p);
+    p->func = func;
+    le_piece_pin((PyObject *)func);
+    p->place = place;
+    p->nstack = nstack;
+    p->nwords = n;
+    p->kinds = le_piece_alloc(n + 1);
+    p->codes = le_piece_alloc((n + 1) * sizeof(PyCodeObject *));
+#if !LE_HAS_EXCEPTION_TABLE
+    p->nblocks = po->pr.iblock;
+    for (i = 0; i < p->nblocks; i++) {
+        p->blocks[3 * i] = po->pr.blockstack[i].b_type;
+        p->blocks[3 * i + 1] = po->pr.blockstack[i].b_handler;
+        p->blocks[3 * i + 2] = po->pr.blockstack[i].b_level;
+    }
+#endif
+    for (i = 0; i < n; i++) {
+        v = i < nplus ? LOC_LOCALS_PLUS[i] : stack_a[i - nplus];
+        if (v == NULL || (is_compiletime(v->source) &&
+                          CompileTime_Get(v->source)->value == 0))
+            p->kinds[i] = LE_GEN_PAUSE_NULL;
+        else if ((p->codes[i] = psyco_gen_compact_code(v)) != NULL)
+            p->kinds[i] = LE_GEN_PAUSE_GEN;
+        else {
+            if (!compute_vinfo(v, po))
+                return;
+            p->kinds[i] = is_maybe_null(v->source) ? LE_GEN_PAUSE_MAYBE_NULL
+                                                   : LE_GEN_PAUSE_OBJECT;
+        }
+    }
+    /* entries are shared by the functions of the code with these globals
+       and builtins */
+    globals = func->func_globals;
+#if LE_HAS_FRAME_BUILTINS_OF_FUNCTION
+    builtins = func->func_builtins;
+#else
+    builtins = psy_get_builtins(globals);
+#endif
+    key =
+        PyBytes_FromStringAndSize(NULL, 4 * sizeof(long) + sizeof(p->blocks) +
+                                            n * (1 + sizeof(PyCodeObject *)));
+    if (key == NULL)
+        OUT_OF_MEMORY();
+    {
+        char *k = PyBytes_AS_STRING(key);
+        long head[4] = {(long)globals, (long)builtins, place, nstack};
+        memcpy(k, head, sizeof head);
+        k += sizeof head;
+        memcpy(k, p->blocks, sizeof p->blocks);
+        k += sizeof p->blocks;
+        memcpy(k, p->kinds, n);
+        k += n;
+        memcpy(k, p->codes, n * sizeof(PyCodeObject *));
+    }
+    le_piece_keep(key);
+    p->key = key;
+    vbase = psyco_generic_call(po, le_gen_pause_new,
+                               CfReturnTypePtr | CfPyErrIfNull, "l", (long)p);
+    if (vbase == NULL)
         return;
-    v = psyco_generic_call(
-        po, psyco_resume_suspend, CfCommonNewRefPyObject, "vlllvv", st,
-        (long)at, (long)nstack, handled_level(po, at),
-        po->vlocals.items[GENEXPR_SLOT_ACC(po->pr.co)], stack_a[nstack]);
-    vinfo_decref(st, po);
+    /* the first listed is the highest */
+    for (i = 0; i < n; i++) {
+        vinfo_t *vi;
+        bool ok;
+        if (p->kinds[i] == LE_GEN_PAUSE_NULL)
+            continue;
+        v = i < nplus ? LOC_LOCALS_PLUS[i] : stack_a[i - nplus];
+        if (p->kinds[i] == LE_GEN_PAUSE_GEN)
+            v = v->array->items[iCOMPACT_BLOCK];
+        vi = vinfo_new(CompileTime_New(n - 1 - i));
+        ok = psyco_put_field_array(po, vbase, words, vi, v);
+        vinfo_decref(vi, po);
+        if (!ok) {
+            vinfo_decref(vbase, po);
+            return;
+        }
+    }
+    vinfo_decref(vbase, po);
+    v = psyco_generic_call(po, le_gen_pause_end, CfCommonNewRefPyObject, "lv",
+                           (long)p, stack_a[nstack]);
     if (v == NULL)
         return;
     while (STACK_LEVEL() > 0) POP_DECREF();
@@ -10174,15 +10258,18 @@ yield_direct(PsycoObject *po, int at)
 /* The await of the coroutine pending 'depth' deep on the stack, made by
    the call just before and awaited at once, runs its body as a call
    (psyfunc.c:psyco_coro_start), the value sent popped first. 1 if the
-   body suspended: the coroutine made for it is in the pending one's place
-   and the value it yielded is pushed. 0 if it returned: its value is
-   pushed, the pending coroutine popped first if 'drop'. -1 with an
-   exception. */
+   body suspended: the coroutine, compact (pause_virtual), is in the
+   pending one's place and the value it yielded is pushed. 0 if it returned:
+   its value is pushed, the pending coroutine popped first if 'drop'. -1 with
+   an exception. */
 static int
 start_directly(PsycoObject *po, int depth, bool drop)
 {
     vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
     vinfo_t *pending = NTOP(depth), *x;
+    PyCodeObject *pco = (PyCodeObject *)CompileTime_Get(
+                            pending->array->items[iGENEXPR_CODE]->source)
+                            ->value;
     vinfo_array_t *array;
     condition_code_t cc;
     /* the body returns the await's value, or the marker that it
@@ -10207,7 +10294,8 @@ start_directly(PsycoObject *po, int depth, bool drop)
             return -1;
         }
         vinfo_decref(NTOP(depth - 1), po);
-        stack_a[po->pr.stack_level - (depth - 1)] = array->items[0];
+        stack_a[po->pr.stack_level - (depth - 1)] =
+            psyco_gen_compact_of_block(po, array->items[0], pco);
         PUSH(array->items[1]);
         array_release(array);
         return 1;
@@ -10349,7 +10437,7 @@ compile_functions_and_returns(PsycoObject *po, int opcode, int oparg,
                 break;
             }
             if (mode == GENEXPR_DIRECT) {
-                yield_direct(po, next_instr - LE_UNIT);
+                pause_virtual(po, next_instr - LE_UNIT);
                 break;
             }
             /* the consumer's step */

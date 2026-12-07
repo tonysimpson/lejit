@@ -1883,14 +1883,34 @@ psyco_handled_saved(PyCodeObject *co, int at)
 #endif
 }
 
+/* whether no yield of 'co' runs in an exception handler, whose handled
+   exception a coroutine paused there would have to keep */
+static int
+pauses_outside_handlers(PyCodeObject *co, le_code_t c)
+{
+#if LE_HAS_EXCEPTION_TABLE
+    int pos;
+    for (pos = 0; pos < c.size;) {
+        le_instr_t in = le_instr(c, pos);
+        if (in.op == YIELD_VALUE && psyco_handled_saved(co, pos) >= 0)
+            return 0;
+        pos = in.next;
+    }
+    return 1;
+#else
+    return !yields_in_handler(co, c);
+#endif
+}
+
 /* the code of a coroutine whose body can run as a call when it is awaited
-   as soon as it is made (psyfunc.c:psyco_coro_start) */
+   as soon as it is made (psyfunc.c:psyco_coro_start), and become compact
+   where it pauses (generators.h:le_gen_pause_t) */
 DEFINEFN int
 psyco_is_startable_coroutine(PyCodeObject *co)
 {
     le_code_t c;
     return LE_HAS_GEN_NEW_AROUND_FRAME && (co->co_flags & CO_COROUTINE) &&
-           body_compilable(co, &c);
+           body_compilable(co, &c) && pauses_outside_handlers(co, c);
 }
 
 DEFINEFN co_report_t *

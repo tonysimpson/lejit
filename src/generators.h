@@ -265,6 +265,66 @@ le_gen_stack_free(char *stack);
 EXTERNFN void
 le_gen_stacks_each(void (*fn)(char *stack, void *arg), void *arg);
 
+/* A virtual coroutine (GS 15): one made by an await's call and awaited
+   at once runs its body as a plain call from the await
+   (psyfunc.c:psyco_coro_start). Where it pauses, it becomes compact
+   there (GS 16): a block of its code's layout and a tiny stack holding
+   what the compiler knew of its frame, each word a real object, NULL, or
+   a compact generator's block, its call address a body entry compiled
+   for that place and that frame (le_gen_pause_compile). 'kinds' and
+   'codes' give each word, the locals' then the stack items' under the
+   value yielded. */
+enum {
+    LE_GEN_PAUSE_NULL,
+    LE_GEN_PAUSE_OBJECT,
+    LE_GEN_PAUSE_MAYBE_NULL,
+    LE_GEN_PAUSE_GEN /* a compact generator of codes[i] */
+};
+typedef struct {
+    PyFunctionObject *func; /* the coroutine's, pinned by the code */
+    PyObject *key;          /* the entry's key, bytes, pinned */
+    int place;              /* the yield the body pauses at */
+    int nstack;             /* the stack items under the value yielded */
+    int nblocks;            /* the block stack's, without an exception table */
+    int blocks[3 * LE_MAXBLOCKS];
+    int nwords;
+    signed char *kinds;
+    PyCodeObject **codes;
+} le_gen_pause_t;
+/* the address of the lowest of the paused coroutine's words, as
+   le_gen_pause_t lists them highest first: its block made and kept for
+   le_gen_pause_end, its tiny stack allocated, its call address the
+   entry; NULL with an exception */
+EXTERNFN PyObject **
+le_gen_pause_new(le_gen_pause_t *p);
+/* the words written, each given a reference of its own; the block and
+   'value' (a new reference) kept for the await (frames.h:
+   psyco_coro_taken): the marker the body returns (psyco_coro_suspended) */
+EXTERNFN PyObject *
+le_gen_pause_end(le_gen_pause_t *p, PyObject *value);
+/* the body entry of a coroutine paused as 'p' says, compiled: its codebuf,
+   with its call address in '*at'; Py_None where it can't be; NULL with an
+   exception (eval_hook.c) */
+EXTERNFN PyObject *
+le_gen_pause_compile(PyCodeObject *co, le_code_extra_t *x, PyObject *globals,
+                     PyObject *builtins, le_gen_pause_t *p, code_t **at);
+/* the frame such an entry is compiled from (vcompiler.c) */
+EXTERNFN PsycoObject *
+PsycoObject_FromBodyPause(PyCodeObject *co, PyObject *globals,
+                          PyObject *builtins, co_report_t *merge_points,
+                          int recursion, long *need, le_gen_pause_t *p);
+/* the word holding the resume point of the yield compiled with
+   pr.resume_only, set as it is compiled (x64/iencoding.c:psyco_gen_yield) */
+EXTERNVAR code_t **psyco_gen_resume_only_at;
+/* the compact generator of code 'co' whose block is the run-time 'vblock'
+   (taken, owned) */
+EXTERNFN vinfo_t *
+psyco_gen_compact_of_block(PsycoObject *po, vinfo_t *vblock, PyCodeObject *co);
+/* the code of the compact generator 'v' where the code that made it knew
+   it, else NULL */
+EXTERNFN PyCodeObject *
+psyco_gen_compact_code(vinfo_t *v);
+
 /* The pending generator 'vgen' made compact (GS 5, 11): a block of its
    code's generator layout made inline, holding its function and its
    call's parameters, its call address the start stub, no stack. 1; 0

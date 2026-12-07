@@ -1623,6 +1623,84 @@ PsycoObject_FromBody(PyCodeObject *co, PyObject *globals, PyObject *builtins,
     return po;
 }
 
+/* A body's entry where a virtual coroutine paused (generators.h:
+   le_gen_pause_t), at the yield 'p->place' with the value yielded on top
+   (None here: the yield is compiled resume_only), each local and stack
+   item under it in its word below the frame base, as le_gen_pause_new
+   lays them out, owned where it holds something. */
+DEFINEFN
+PsycoObject *
+PsycoObject_FromBodyPause(PyCodeObject *co, PyObject *globals,
+                          PyObject *builtins, co_report_t *merge_points,
+                          int recursion, long *need, le_gen_pause_t *p)
+{
+    int nplus = le_code_nlocalsplus(co);
+    int count =
+        INDEX_LOC_LOCALS_PLUS + nplus + GENEXPR_SLOTS + co->co_stacksize;
+    int i;
+    PsycoObject *po = PsycoObject_New(count);
+    vinfo_t **stack_a = po->vlocals.items + count - co->co_stacksize;
+    po->stack_depth = INITIAL_STACK_DEPTH + (int)sizeof(le_gen_top_t);
+    po->vlocals.count = count;
+    INIT_PROCESSOR_PSYCOOBJECT(po);
+    po->pr.auto_recursion = AUTO_RECURSION(recursion);
+    frame_globals(po, globals, builtins);
+    po->vlocals.items[GENEXPR_SLOT_MODE(co)] =
+        vinfo_new(CompileTime_NewSk(sk_new(GENEXPR_BODY, SkFlagFixed)));
+    po->vlocals.items[GENEXPR_SLOT_ACC(co)] = psyco_vi_Zero();
+    LOC_SEGMENT =
+        vinfo_new(CompileTime_NewSk(sk_new((long)need, SkFlagFixed)));
+    LOC_CONTINUATION =
+        vinfo_new(RunTime_NewStack(po->stack_depth, false, false));
+    po->stack_depth += sizeof(long);
+    LOC_CONTINUATION->array = array_new(1);
+    LOC_CONTINUATION->array->items[0] =
+        vinfo_new(RunTime_NewStack(po->stack_depth, false, false));
+    po->pr.co = co; /* borrowed, as in PsycoObject_FromCode */
+    for (i = 0; i < p->nwords; i++) {
+        vinfo_t *v;
+        po->stack_depth += sizeof(long);
+        switch (p->kinds[i]) {
+            case LE_GEN_PAUSE_NULL:
+                v = psyco_vi_Zero();
+                break;
+            case LE_GEN_PAUSE_GEN:
+                v = psyco_gen_compact_of_block(
+                    po,
+                    vinfo_new(RunTime_NewStack(po->stack_depth, false, false)),
+                    p->codes[i]);
+                break;
+            case LE_GEN_PAUSE_MAYBE_NULL:
+                v = vinfo_new(RunTime_NewStack(po->stack_depth, true, false) |
+                              RunTime_MaybeNull);
+                break;
+            default:
+                v = vinfo_new(RunTime_NewStack(po->stack_depth, true, false));
+                break;
+        }
+        if (i < nplus)
+            LOC_LOCALS_PLUS[i] = v;
+        else
+            stack_a[i - nplus] = v;
+    }
+    stack_a[p->nstack] = psyco_vi_None();
+    pyc_data_build(po, merge_points);
+    po->pr.next_instr = p->place;
+    po->pr.resume_only = 1;
+#if LE_HAS_EXCEPTION_TABLE
+    po->pr.iblock = 0;
+#else
+    for (i = 0; i < p->nblocks; i++) {
+        po->pr.blockstack[i].b_type = p->blocks[3 * i];
+        po->pr.blockstack[i].b_handler = p->blocks[3 * i + 1];
+        po->pr.blockstack[i].b_level = p->blocks[3 * i + 2];
+    }
+    po->pr.iblock = p->nblocks;
+#endif
+    psyco_stack_seen(po);
+    return po;
+}
+
 /* As psyco_compile_code, for an entry that lets go of 'v' before the
    code compiled from 'mp' */
 DEFINEFN

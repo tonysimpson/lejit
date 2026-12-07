@@ -108,9 +108,9 @@
 #define GENEXPR_RESUMABLE 8
 /* A coroutine awaited as soon as it is made (await f(x)), run as a call
    (psyfunc.c:psyco_coro_start): its RETURN_VALUE returns the await's
-   value, and an await inside that suspends makes the coroutine and its
-   frame, as they would be, and returns le_coro_suspended
-   (pycompiler.c:yield_direct). acc is unused. */
+   value, and an await inside that suspends makes the coroutine compact
+   there and returns psyco_coro_suspended (pycompiler.c:pause_virtual).
+   acc is its function. */
 #define GENEXPR_DIRECT 9
 /* sum() where it compensates float sums, in the phase of builtin_sum_impl's
    loop its result is in (pbltinmodule.c:psyco_sum_step): GENEXPR_SUM is
@@ -235,6 +235,9 @@ typedef struct {
                                LE_THROWN_UNSTARTED at its body's start,
                                where its traceback entry is CPython's
                                unstarted frame's */
+    char resume_only;       /* a paused body's entry at its yield
+                               (generators.h:le_gen_pause_t): the yield
+                               compiled is only the code that resumes */
     char ex_call;           /* the call being compiled is an f(*a, **kw)
                                call of a Python function, whose frame is
                                counted without the recursion limit's test

@@ -1,4 +1,5 @@
 #include "eval_hook.h"
+#include "generators.h"
 #include "Python/frames.h"
 #include "Python/genrecord.h"
 #include "Python/genreal.h"
@@ -303,6 +304,46 @@ le_gen_body_compile(PyCodeObject *co, le_code_extra_t *x, PyObject *globals,
         PyErr_NoMemory();
         return NULL;
     }
+    /* its piece holds it: the caller's reference is a new one */
+    Py_INCREF(codebuf);
+    return (PyObject *)codebuf;
+}
+
+DEFINEFN PyObject *
+le_gen_pause_compile(PyCodeObject *co, le_code_extra_t *x, PyObject *globals,
+                     PyObject *builtins, le_gen_pause_t *p, code_t **at)
+{
+    PsycoObject *po;
+    CodeBufferObject *volatile codebuf = NULL;
+    co_report_t *mergepoints = x->merge_points;
+    le_compile_guard_t g;
+    if (mergepoints == NULL &&
+        (mergepoints = psyco_analyse_code(co, x)) == NULL) {
+        Py_INCREF(Py_None);
+        return Py_None;
+    }
+    psyco_gen_resume_only_at = NULL;
+    LE_COMPILE_BEGIN(LE_ENTER_CALL);
+    psyco_guard_push(&g);
+    if (sigsetjmp(g.env, 0) == 0) {
+        LE_PIECE_ENTER(le_piece_begin(x, NULL));
+        le_current_piece->entry = 1;
+        po = PsycoObject_FromBodyPause(co, globals, builtins, mergepoints,
+                                       DEFAULT_RECURSION, &x->body_stack, p);
+        codebuf = psyco_compile_code(po, NULL);
+        LE_PIECE_LEAVE();
+    }
+    psyco_guard_pop(&g);
+    LE_COMPILE_END(LE_ENTER_CALL);
+    if (codebuf == NULL) {
+        PyErr_NoMemory();
+        return NULL;
+    }
+    if (psyco_gen_resume_only_at == NULL) {
+        Py_INCREF(Py_None);
+        return Py_None;
+    }
+    *at = *psyco_gen_resume_only_at;
     /* its piece holds it: the caller's reference is a new one */
     Py_INCREF(codebuf);
     return (PyObject *)codebuf;

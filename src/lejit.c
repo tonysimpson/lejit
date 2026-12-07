@@ -194,6 +194,7 @@ le_code_extra_free(le_code_extra_t *x)
     x->entry_point = NULL;
     Py_CLEAR(x->body_entry[0]);
     Py_CLEAR(x->body_entry[1]);
+    Py_CLEAR(x->body_pauses);
     le_records_untrack(x);
     if (x->prev != NULL)
         x->prev->next = x->next;
@@ -216,6 +217,7 @@ le_code_extra_reset(le_code_extra_t *x, PyObject **entry_point)
     x->entry_point = NULL;
     Py_CLEAR(x->body_entry[0]);
     Py_CLEAR(x->body_entry[1]);
+    Py_CLEAR(x->body_pauses);
     x->body_globals = x->body_builtins = NULL;
     le_pieces_unroot(x);
     x->unsupported = 0;

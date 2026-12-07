@@ -1383,82 +1383,121 @@ psyco_gen_body_return(PsycoObject *po, Source retval, int context)
     return code;
 }
 
+/* The code a resume calls, at 'code': onto the body's stack, then the
+   context's code, as after a call; '*zero' where the value's goes on */
+static code_t *
+gen_resume_point(PsycoObject *po, code_t *code, le_return_site_t *site,
+                 code_t **zero)
+{
+    CALL_RECORD_HERE();
+    code = psyco_gen_switch_in(code);
+    code = return_test(po, code, site);
+    *zero = code;
+    return code;
+}
+
 DEFINEFN int
 psyco_gen_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent)
 {
     int i, k, context = 0;
-    bool ccflags;
+    bool ccflags = false;
     code_t *lea_end;
     long reg_pos[REG_TOTAL];
     le_return_site_t *site;
     code_t *ret, *zero;
     long base;
     Source s;
-    /* the value in its return context, its parts in their registers,
-       before any register is kept: making it may call */
-    k = return_context(po, vvalue, &s, true);
-    if (k < 0)
-        return -1;
-    /* context 0 is an object, made there (le_returns_of) */
-    extra_assert(k > 0 || s != SOURCE_DUMMY);
-    psyco_frame_obj_word_set(po);
-    BEGIN_CODE
-    ccflags = HAS_CCREG(po);
-    if (ccflags)
-        PUSH_CC();
-    XMM_SPILL();
-    /* RAX brings the value sent: not kept, so the pops after don't undo it */
-    NEED_REGISTER(REG_X64_RAX);
-    for (i = 0; i < REG_TOTAL; i++) {
-        reg_pos[i] = RUNTIME_STACK_NONE;
-        if (REG_NUMBER(po, i) != NULL) {
-            PUSH_R(i);
-            psyco_inc_stackdepth(po);
-            reg_pos[i] = po->stack_depth;
+    /* an entry made for a paused body (generators.h:le_gen_pause_t): only
+       the resume is compiled, its frame laid out as after the yield, with
+       nothing in registers */
+    bool resume_only = po->pr.resume_only;
+    if (resume_only) {
+        extra_assert(!HAS_CCREG(po));
+        for (i = 0; i < REG_TOTAL; i++) {
+            extra_assert(REG_NUMBER(po, i) == NULL);
+            reg_pos[i] = RUNTIME_STACK_NONE;
         }
+        psyco_frame_obj_word_set(po);
     }
-    END_CODE
+    else {
+        /* the value in its return context, its parts in their registers,
+           before any register is kept: making it may call */
+        k = return_context(po, vvalue, &s, true);
+        if (k < 0)
+            return -1;
+        /* context 0 is an object, made there (le_returns_of) */
+        extra_assert(k > 0 || s != SOURCE_DUMMY);
+        psyco_frame_obj_word_set(po);
+        BEGIN_CODE
+        ccflags = HAS_CCREG(po);
+        if (ccflags)
+            PUSH_CC();
+        XMM_SPILL();
+        /* RAX brings the value sent: not kept, so the pops after don't
+           undo it */
+        NEED_REGISTER(REG_X64_RAX);
+        for (i = 0; i < REG_TOTAL; i++) {
+            reg_pos[i] = RUNTIME_STACK_NONE;
+            if (REG_NUMBER(po, i) != NULL) {
+                PUSH_R(i);
+                psyco_inc_stackdepth(po);
+                reg_pos[i] = po->stack_depth;
+            }
+        }
+        END_CODE
+    }
     /* the call address is a return address: the yield's record follows
        it, with the site each way to resume goes through */
     psyco_call_record_new(po, true, false,
                           psyco_call_lasti(po->pr.co, po->pr.next_instr),
                           reg_pos);
     site = po->call_record != NULL ? LE_RETURN_SITE_OF(po->call_record) : NULL;
-    BEGIN_CODE
-    if (s != SOURCE_DUMMY)
-        LOAD_REG_FROM(s, REG_X64_RAX);
-    /* the frame base at the stack pointer it resumes with, as after a
-       call (returns.h) */
-    PUSH_FRAME_BASE();
-    /* where it goes on and its stack pointer stored, from the top at its
-       frame base (generators.h:le_gen_top_t), the resumer's stack pointer
-       loaded, and the return of the resume's call in context k */
-    base = FRAME_BASE_OFFSET();
-    LEA_R_O(REG_X64_R10, REG_X64_RSP, base);
-    MOV_R_O(REG_X64_R11, REG_X64_R10, offsetof(le_gen_top_t, owner));
-    MOV_O_R(REG_X64_R10, offsetof(le_gen_top_t, sp), REG_X64_RSP);
-    MOV_R_O(REG_X64_RSP, REG_X64_R10, offsetof(le_gen_top_t, caller_sp));
-    /* lea r10, [rip + to the place after the return]: within this code,
-       which moves only as a whole */
-    REX_ENCODING(true, REG_X64_R10, 0, 0);
-    WRITE_1(0x8D);
-    MODRM_ENCODING(0, REG_X64_R10, 5);
-    WRITE_32BIT(0);
-    lea_end = code;
-    MOV_O_R(REG_X64_R11, offsetof(le_gen_words_t, call), REG_X64_R10);
-    code = gen_switch_out(code);
-    RETURN_CONTEXT_SET(k);
-    RET(); /* the resumer removes what it pushed */
-    *(int32_t *)(lea_end - 4) = (int32_t)(code - lea_end);
-    /* resumed by a call here, with the words in R11 and the context in
-       R10: onto the body's stack, then the context's code, as after a
-       call */
-    ret = code;
-    CALL_RECORD_HERE();
-    code = psyco_gen_switch_in(code);
-    code = return_test(po, code, site);
-    zero = code;
-    END_CODE
+    if (resume_only) {
+        /* the frame base the yield would have pushed */
+        po->stack_depth += sizeof(long);
+        BEGIN_CODE
+        ret = code;
+        /* kept where a move of the code finds it */
+        psyco_gen_resume_only_at = le_piece_alloc(sizeof(code_t *));
+        *psyco_gen_resume_only_at = ret;
+        LE_RELOC_SLOT(psyco_gen_resume_only_at);
+        code = gen_resume_point(po, code, site, &zero);
+        END_CODE
+    }
+    else {
+        BEGIN_CODE
+        if (s != SOURCE_DUMMY)
+            LOAD_REG_FROM(s, REG_X64_RAX);
+        /* the frame base at the stack pointer it resumes with, as after a
+           call (returns.h) */
+        PUSH_FRAME_BASE();
+        /* where it goes on and its stack pointer stored, from the top at
+           its frame base (generators.h:le_gen_top_t), the resumer's stack
+           pointer loaded, and the return of the resume's call in context
+           k */
+        base = FRAME_BASE_OFFSET();
+        LEA_R_O(REG_X64_R10, REG_X64_RSP, base);
+        MOV_R_O(REG_X64_R11, REG_X64_R10, offsetof(le_gen_top_t, owner));
+        MOV_O_R(REG_X64_R10, offsetof(le_gen_top_t, sp), REG_X64_RSP);
+        MOV_R_O(REG_X64_RSP, REG_X64_R10, offsetof(le_gen_top_t, caller_sp));
+        /* lea r10, [rip + to the place after the return]: within this
+           code, which moves only as a whole */
+        REX_ENCODING(true, REG_X64_R10, 0, 0);
+        WRITE_1(0x8D);
+        MODRM_ENCODING(0, REG_X64_R10, 5);
+        WRITE_32BIT(0);
+        lea_end = code;
+        MOV_O_R(REG_X64_R11, offsetof(le_gen_words_t, call), REG_X64_R10);
+        code = gen_switch_out(code);
+        RETURN_CONTEXT_SET(k);
+        RET(); /* the resumer removes what it pushed */
+        *(int32_t *)(lea_end - 4) = (int32_t)(code - lea_end);
+        /* resumed by a call here, with the words in R11 and the context
+           in R10 */
+        ret = code;
+        code = gen_resume_point(po, code, site, &zero);
+        END_CODE
+    }
     if (detect_respawn(po))
         context = (int)po->respawn_value;
     else if (!is_respawning(po)) {

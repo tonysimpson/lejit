@@ -607,6 +607,120 @@ le_gen_start_enter(le_gen_words_t *w, PyObject *sent, long k)
     return entry;
 }
 
+/*** A virtual coroutine made compact where it pauses ***/
+
+/* where a block's words are made and kept between le_gen_pause_new and
+   le_gen_pause_end: only compiled code runs between the two */
+static le_compact_t *pausing = NULL;
+
+/* the depth below the stack's address of the paused body's lowest word,
+   the last stack item under the value yielded */
+#define PAUSE_DEPTH(co, p) \
+    (LE_GEN_ENTRY_DEPTH(co) + (long)sizeof(long) * (p)->nstack)
+
+DEFINEVAR code_t **psyco_gen_resume_only_at = NULL;
+
+/* the entry of 'p', compiled the first time; NULL with an exception */
+static code_t *
+pause_entry(PyCodeObject *co, le_code_extra_t *x, le_gen_pause_t *p)
+{
+    PyFunctionObject *func = p->func;
+#if LE_HAS_FRAME_BUILTINS_OF_FUNCTION
+    PyObject *builtins = func->func_builtins;
+#else
+    PyObject *builtins = psy_get_builtins(func->func_globals);
+#endif
+    PyObject *found, *entry, *kept;
+    code_t *at;
+    if (builtins == NULL)
+        return NULL;
+    if (x->body_pauses == NULL && (x->body_pauses = PyDict_New()) == NULL)
+        return NULL;
+    /* what a frame object of a real one without its function is made
+       with (Python/frames.c:le_gen_body_frame) */
+    if (x->body_globals == NULL) {
+        x->body_globals = func->func_globals;
+        x->body_builtins = builtins;
+    }
+    found = PyDict_GetItem(x->body_pauses, p->key);
+    if (found != NULL)
+        return (code_t *)PyLong_AsVoidPtr(PyTuple_GET_ITEM(found, 1));
+    entry = le_gen_pause_compile(co, x, func->func_globals, builtins, p, &at);
+    if (entry == NULL)
+        return NULL;
+    if (entry == Py_None) {
+        Py_DECREF(entry);
+        PyErr_SetString(PyExc_SystemError,
+                        "LeJIT: a paused coroutine's entry failed to compile");
+        return NULL;
+    }
+    kept = Py_BuildValue("(NN)", entry, PyLong_FromVoidPtr(at));
+    if (kept == NULL || PyDict_SetItem(x->body_pauses, p->key, kept) < 0) {
+        Py_XDECREF(kept);
+        return NULL;
+    }
+    Py_DECREF(kept);
+    return at;
+}
+
+DEFINEFN PyObject **
+le_gen_pause_new(le_gen_pause_t *p)
+{
+    PyCodeObject *co = (PyCodeObject *)p->func->func_code;
+    le_code_extra_t *x = le_code_extra(co);
+    le_layout_t *layout;
+    le_compact_t *c;
+    le_gen_words_t *w;
+    code_t *at;
+    char *stack;
+    long depth = PAUSE_DEPTH(co, p);
+    if (x == NULL || (at = pause_entry(co, x, p)) == NULL ||
+        (layout = le_gen_layout(co)) == NULL ||
+        (c = LeBlock_New(layout)) == NULL)
+        return NULL;
+    LE_CODE_ENTERED(x);
+    stack = le_gen_stack_new(x->body_stack - sizeof(le_gen_top_t) +
+                             LE_GEN_STACK_UNCOUNTED);
+    if (stack == NULL) {
+        le_compact_drop(c);
+        return NULL;
+    }
+    w = LE_GEN_BLOCK_WORDS(c);
+    c->slots[0] = (uintptr_t)at;
+    c->slots[1] = (uintptr_t)stack;
+    Py_INCREF(p->func);
+    c->slots[2] = (uintptr_t)p->func;
+    LE_GEN_TOP(stack)->owner = w;
+    /* the resume finds the frame base the yield would have pushed */
+    LE_GEN_TOP(stack)->sp = stack - depth - sizeof(long);
+    *(char **)(stack - depth - sizeof(long)) = LE_GEN_FRAME_BASE(stack);
+    ((PyObject **)(stack - LE_GEN_FRAME_DEPTH))[0] = NULL; /* frame_obj */
+    memset(stack - depth, 0, depth - LE_GEN_FRAME_DEPTH);
+    pausing = c;
+    return (PyObject **)(stack - depth);
+}
+
+DEFINEFN PyObject *
+le_gen_pause_end(le_gen_pause_t *p, PyObject *value)
+{
+    PyCodeObject *co = (PyCodeObject *)p->func->func_code;
+    le_compact_t *c = pausing;
+    char *stack = (char *)c->slots[1]; /* the words' stack */
+    PyObject **words = (PyObject **)(stack - PAUSE_DEPTH(co, p));
+    int i;
+    pausing = NULL;
+    /* the first listed is the highest */
+    for (i = 0; i < p->nwords; i++) {
+        PyObject *v = words[p->nwords - 1 - i];
+        if (p->kinds[i] == LE_GEN_PAUSE_GEN)
+            Le_INCREF((uintptr_t)v | LE_COMPACT_TAG);
+        else
+            Py_XINCREF(v);
+    }
+    Py_INCREF(value);
+    return psyco_coro_suspend_keep((PyObject *)c, value);
+}
+
 /*** Steps from C ***/
 
 /* one step: the body resumed in context 'k' with 'sent' (a new reference,

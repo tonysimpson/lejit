@@ -6745,117 +6745,6 @@ coro_exc_take(struct resume_s *st, long level, long nstack,
 #endif
 }
 
-/* the coroutine's state 'to' takes what 'from' holds (coro_exc_take's,
-   while the coroutine was being made) */
-static void
-coro_exc_give(_PyErr_StackItem *to, _PyErr_StackItem *from)
-{
-#if LE_HAS_EXC_INFO_VALUE_ONLY
-    Py_XSETREF(to->exc_value, from->exc_value);
-#else
-    Py_XSETREF(to->exc_type, from->exc_type);
-    Py_XSETREF(to->exc_value, from->exc_value);
-    Py_XSETREF(to->exc_traceback, from->exc_traceback);
-#endif
-}
-
-/* As psyco_resume_run, but the frame, with what psyco_resume_begin and
-   psyco_resume_values gave it, is paused at 'at' as ceval leaves it at the
-   await's yield, and becomes the coroutine 'func' made, as CPython made it at
-   the call: its origin is not recorded (psyco_coro_start), whatever the
-   depth is now. 'value' is what it yielded. The marker the body returns,
-   or NULL with an exception. */
-DEFINEFN PyObject *
-psyco_resume_suspend(struct resume_s *st, long at, long nstack, long level,
-                     PyFunctionObject *func, PyObject *value)
-{
-    PyFrameObject *f = st->f;
-    le_frame_t *frame;
-    int nlocals = st->nvalues - (int)nstack;
-    int i;
-    PyObject *coro = NULL;
-    frame_level_t *lv;
-    _PyErr_StackItem held = {0};
-#if LE_HAS_INTERPRETER_FRAME
-    if (f == NULL) {
-        /* nothing stands for the call's frame: the coroutine is made with
-           its frame inside it, as RETURN_GENERATOR makes it, and no frame
-           object */
-        coro = le_gen_make(func);
-        if (coro == NULL) {
-            for (i = 0; i < st->nvalues; i++) Py_XDECREF(st->values[i]);
-            PyMem_Free(st);
-            return NULL;
-        }
-        frame =
-            (le_frame_t *)((char *)coro + offsetof(PyGenObject, gi_iframe));
-        le_frame_init_gen(frame, func, 0, FRAME_OWNED_BY_GENERATOR);
-    }
-    else
-#endif
-        frame = le_frame_of(f);
-    /* suspending in its own handler */
-    coro_exc_take(st, level, nstack, &held, PyThreadState_GET()->exc_info);
-    if (f == NULL) {
-        /* a new frame's words are empty */
-        for (i = 0; i < st->nvalues; i++)
-            le_frame_word_put(frame, i, st->values[i]);
-    }
-    else {
-        resume_locals(st, frame, nlocals);
-        for (i = 0; i < nstack; i++)
-            le_frame_word_put(frame, nlocals + i, st->values[nlocals + i]);
-        for (i = 0; i < nlocals; i++) Py_XDECREF(st->values[i]);
-    }
-    if (f != NULL) {
-        if ((lv = level_holding(st->base, f)) != NULL) {
-            lv->suspended = 1;
-            /* realised already: that coroutine suspends */
-            coro = lv->coro;
-            lv->coro = NULL;
-        }
-        Py_CLEAR(f->f_back);
-        /* the words to the stack's top go into the coroutine */
-        le_frame_set_stack_depth(f, (int)nstack);
-        if (coro != NULL) {
-            coro_set_running(coro, 0);
-            Py_DECREF(f);
-        }
-        else if ((coro = le_gen_of_frame(f, func)) == NULL) {
-            _PyErr_StackItem none = {0};
-            coro_exc_give(&held, &none); /* it goes with the body */
-            PyMem_Free(st);
-            return NULL;
-        }
-        /* the coroutine holds the frame now */
-        frame = le_frame_of(f);
-    }
-    coro_exc_give(&((PyGenObject *)coro)->gi_exc_state, &held);
-    /* paused once the coroutine exists, which holds the state where the
-       frame is inside it */
-#if LE_HAS_EXCEPTION_TABLE
-    le_gen_frame_pause(frame, le_lasti_of((int)at), (int)nstack);
-#else
-    le_gen_frame_pause(f, le_lasti_of((int)at), (int)nstack, st->iblock,
-                       st->blocks);
-#endif
-    le_gen_frame_end(frame, value);
-    if (f == NULL)
-        PyObject_GC_Track(coro); /* made whole */
-    PyMem_Free(st);
-#if !LE_HAS_INTERPRETER_FRAME
-    if (psyco_trace_yield(f, value) < 0) {
-        Py_DECREF(coro);
-        return NULL;
-    }
-#endif
-    Py_INCREF(value);
-    suspended_coro = coro;
-    suspended_value = value;
-    Py_INCREF(psyco_coro_suspended);
-    return psyco_coro_suspended;
-}
-
 /* As psyco_resume_run, for a coroutine's body started by its await
    (GENEXPR_DIRECT): ceval goes on with it as the coroutine 'func' made
    (realised now, if it isn't yet), as gen_send_ex runs it. What the body
@@ -6926,8 +6815,26 @@ psyco_resume_run_coro(struct resume_s *st, long lasti, long nstack, long level,
     }
     Py_CLEAR(f->f_back);
     Py_DECREF(f);
+    /* the await takes a compact coroutine (pycompiler.c:pause_virtual):
+       a block that forwards to this one */
+    {
+        le_layout_t *layout = le_gen_layout((PyCodeObject *)func->func_code);
+        le_compact_t *c = layout == NULL ? NULL : LeBlock_New(layout);
+        if (c == NULL) {
+            Py_DECREF(result);
+            Py_DECREF(coro);
+            return NULL;
+        }
+        le_compact_made_real(c, coro);
+        return psyco_coro_suspend_keep((PyObject *)c, result);
+    }
+}
+
+DEFINEFN PyObject *
+psyco_coro_suspend_keep(PyObject *coro, PyObject *value)
+{
     suspended_coro = coro;
-    suspended_value = result;
+    suspended_value = value;
     Py_INCREF(psyco_coro_suspended);
     return psyco_coro_suspended;
 }

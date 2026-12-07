@@ -1662,7 +1662,8 @@ coro_watched(PsycoObject *po, vinfo_t *vts)
 /* whether the coroutine of 'co' that the call being compiled makes is
    awaited at once, by the next instruction of a coroutine compiled to run
    its awaits (GET_AWAITABLE), and its body can run as a call there; in a
-   body (GENEXPR_BODY), one the await steps as a compact coroutine */
+   body (GENEXPR_BODY), also one the await steps as a compact coroutine
+   where it can't (psyco_coro_start) */
 static bool
 awaited_at_once(PsycoObject *po, PyCodeObject *co)
 {
@@ -4239,6 +4240,30 @@ psyco_gen_make_compact(PsycoObject *po, vinfo_t *vgen)
     return 1;
 }
 
+DEFINEFN vinfo_t *
+psyco_gen_compact_of_block(PsycoObject *po, vinfo_t *vblock, PyCodeObject *co)
+{
+    le_layout_t *layout = le_gen_layout(co);
+    vinfo_t *v;
+    if (layout == NULL)
+        OUT_OF_MEMORY();
+    v = PsycoCompact_New(po, vblock, layout);
+    vinfo_array_grow(v, iGENCOMPACT_CODE + 1);
+    v->array->items[iGENCOMPACT_CODE] = vinfo_new(CompileTime_New((long)co));
+    return v;
+}
+
+DEFINEFN PyCodeObject *
+psyco_gen_compact_code(vinfo_t *v)
+{
+    if (!PsycoInstance_IsCompact(v) || v->array->count <= iGENCOMPACT_CODE ||
+        v->array->items[iGENCOMPACT_CODE] == NULL)
+        return NULL;
+    return (PyCodeObject *)CompileTime_Get(
+               v->array->items[iGENCOMPACT_CODE]->source)
+        ->value;
+}
+
 /* the code of the compact generator 'vgen', not made real: the item its
    maker left, else its block's function's, promoted. 1, 0 where it can't
    be known now, -1. */
@@ -6311,8 +6336,8 @@ psyco_iter_over_can_go_interpreted(vinfo_t *v)
 /* A coroutine made by an await's call (awaited_at_once) can run its body
    as a call from the await (pycompiler.c, YIELD_FROM or SEND): nothing can
    see the coroutine object CPython would have made while the body runs,
-   and one is made if the body suspends (pycompiler.c:yield_direct), or
-   something could find it (frames.c:psyco_coros_realise). Not where
+   which becomes compact if it suspends (pycompiler.c:pause_virtual), and
+   real if something could find it (frames.c:psyco_coros_realise). Not where
    CPython's coroutine would record its origin
    (sys.set_coroutine_origin_tracking_depth) or a wrapper would get it,
    nor while tracing, nor once a type site in its body has seen too many
@@ -6327,8 +6352,8 @@ psyco_coro_start(PsycoObject *po, vinfo_t *v)
     int on;
     /* the function is known, for the coroutine made if it is realised
        (frames.c:psyco_coros_realise) */
-    if (psyco_generator_mode(po) == GENEXPR_BODY || !pending_runnable(po, v) ||
-        !(pending_code(v)->co_flags & CO_COROUTINE) ||
+    if (!pending_runnable(po, v) ||
+        !psyco_is_startable_coroutine(pending_code(v)) ||
         !is_compiletime(v->array->items[iGENEXPR_FUNC]->source))
         return 0;
     vts = load_tstate(po);

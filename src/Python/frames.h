@@ -102,8 +102,7 @@ psyco_inline_gen_new(PyObject *func, long pos, long nstack, PyObject **words);
    the instruction after 'lasti' and returns its result. Called from
    compiled code (pycompiler.c:resume_if_tracing). 'frame' says what is
    made where nothing stands for the call's frame yet: a frame object
-   (RESUME_FRAME_OBJECT); nothing (RESUME_NO_FRAME), for
-   psyco_resume_suspend to make the coroutine's frame itself; or, for
+   (RESUME_FRAME_OBJECT); nothing (RESUME_NO_FRAME); or, for
    psyco_resume_run, a compiled callee's frame of the thread's with no
    frame object, as CPython's call has, where frames are not frame objects
    (RESUME_THREAD_FRAME). */
@@ -475,11 +474,13 @@ EXTERNFN void
 le_gen_end_take_ownership(le_frame_rec_t **word, le_frame_t *f,
                           const le_gen_taken_t *t);
 EXTERNVAR PyObject *psyco_coro_suspended;
-EXTERNFN PyObject *
-psyco_resume_suspend(struct resume_s *st, long at, long nstack, long level,
-                     PyFunctionObject *func, PyObject *value);
 EXTERNFN void
 psyco_coro_taken(PyObject *out[]);
+/* 'coro' (a block's address for a compact one, generators.h:
+   le_gen_pause_t) and 'value' kept for the await, references taken: the
+   marker, a new reference */
+EXTERNFN PyObject *
+psyco_coro_suspend_keep(PyObject *coro, PyObject *value);
 EXTERNFN void
 psyco_coros_realise(void);
 EXTERNFN PyObject *
