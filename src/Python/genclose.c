@@ -407,13 +407,8 @@ warnings_attr(const char *name, PyObject **interned)
     return fn;
 }
 
-/* "coroutine ... was never awaited", as _PyErr_WarnUnawaitedCoroutine
-   gives it (CPython hides that function from 3.13) */
-#if LE_HAS_UNAWAITED_WARNING_SOURCE
-/* _PyErr_WarnFormat, which CPython doesn't export: a RuntimeWarning
-   'msg' from the running frame, with 'source' */
-static int
-warn_with_source(PyObject *source, PyObject *msg)
+DEFINEFN int
+le_warn_with_source(PyObject *source, PyObject *msg)
 {
     /* by names interned once: one made each time would stay alive in
        the type cache, at a new address each time */
@@ -443,7 +438,9 @@ warn_with_source(PyObject *source, PyObject *msg)
     Py_DECREF(res);
     return 0;
 }
-#endif
+
+/* "coroutine ... was never awaited", as _PyErr_WarnUnawaitedCoroutine
+   gives it (CPython hides that function from 3.13) */
 
 static void
 warn_unawaited(PyObject *coro)
@@ -463,9 +460,10 @@ warn_unawaited(PyObject *coro)
     if (warned)
         return;
 #if LE_HAS_UNAWAITED_WARNING_SOURCE
-    if (warn_with_source(coro, PyUnicode_FromFormat(
-                                   "coroutine '%S' was never awaited",
-                                   ((PyCoroObject *)coro)->cr_qualname)) < 0)
+    if (le_warn_with_source(
+            coro, PyUnicode_FromFormat("coroutine '%S' was never awaited",
+                                       ((PyCoroObject *)coro)->cr_qualname)) <
+        0)
 #else
     if (PyErr_WarnFormat(PyExc_RuntimeWarning, 1,
                          "coroutine '%.50S' was never awaited",

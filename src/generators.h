@@ -500,6 +500,11 @@ le_gen_throw_args(PyObject *g, le_gen_words_t *w, PyObject *const *args,
 /* a real one's tp_finalize: CPython's, with our close() */
 EXTERNFN void
 le_gen_finalize(PyObject *g);
+/* _PyErr_WarnFormat, which CPython doesn't export: a RuntimeWarning 'msg'
+   (taken; NULL for an error already set) from the running frame, with
+   'source'; -1 with an error */
+EXTERNFN int
+le_warn_with_source(PyObject *source, PyObject *msg);
 /* a block's count has reached zero: closed now (the layout's 'close' op) */
 EXTERNFN void
 le_gen_drop(le_compact_t *c);

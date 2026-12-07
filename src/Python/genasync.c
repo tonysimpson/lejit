@@ -258,27 +258,6 @@ aw_dealloc(PyObject *self)
 }
 
 #if LE_HAS_AGEN_AWAITABLE_UNAWAITED
-/* _PyErr_WarnFormat, which CPython doesn't export: a RuntimeWarning
-   'msg' from the running frame, with 'source' */
-static int
-warn_with_source(PyObject *source, PyObject *msg)
-{
-    PyObject *mod, *res = NULL;
-    if (msg == NULL)
-        return -1;
-    mod = PyImport_ImportModule("_warnings");
-    if (mod != NULL) {
-        res = PyObject_CallMethod(mod, "warn", "OOiO", msg,
-                                  PyExc_RuntimeWarning, 1, source);
-        Py_DECREF(mod);
-    }
-    Py_DECREF(msg);
-    if (res == NULL)
-        return -1;
-    Py_DECREF(res);
-    return 0;
-}
-
 /* _PyErr_WarnUnawaitedAgenMethod, which CPython doesn't export */
 static void
 aw_finalize(PyObject *self)
@@ -291,7 +270,7 @@ aw_finalize(PyObject *self)
     PyErr_Fetch(&t, &v, &tb);
     name = PyUnicode_FromString(method[o->mode]);
     if (name == NULL ||
-        warn_with_source(
+        le_warn_with_source(
             o->gen, PyUnicode_FromFormat(
                         "coroutine method %R of %R was never awaited", name,
                         ((PyAsyncGenObject *)o->gen)->ag_qualname)) < 0) {
