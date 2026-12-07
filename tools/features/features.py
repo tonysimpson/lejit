@@ -2118,6 +2118,8 @@ REAL_GENERATORS = [
                                      lambda s: _first_body_has(s, [('Objects/genobject.c', 'gen_send_ex2'), ('Objects/genobject.c', 'gen_send_ex')], 'tstate->exc_info = gen->gi_exc_state.previous_item;'))),
     ('GEN_SEND_CONVERTS_STOPITERATION', D('the code that steps a generator turns the StopIteration its body raised into RuntimeError (gen_send_ex2, or gen_send_ex before it), not the body\'s own handler',
                                           lambda s: _first_body_has(s, [('Objects/genobject.c', 'gen_send_ex2'), ('Objects/genobject.c', 'gen_send_ex')], '"generator raised StopIteration"'))),
+    ('GEN_ITERNEXT_SILENT_END', D('a generator\'s tp_iternext ends with no StopIteration set where its body returned None, so a traced for loop over it sees no exception event; before, gen_send_ex set one',
+                                  lambda s: _body_has(s, 'Objects/genobject.c', 'gen_iternext', 'result != Py_None'))),
 ]
 
 OPCODE_FEATURES = [('OPCODE_' + op, _opcode(op)) for op in OPCODES + CASE_OPCODES]

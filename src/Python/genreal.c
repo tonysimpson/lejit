@@ -1175,8 +1175,8 @@ iternext_of(PyObject *g)
 {
     PyObject *out;
     if (real_step(g, NULL, &out) == LE_SEND_RETURN) {
-        if (out != Py_None)
-            _PyGen_SetStopIterationValue(out);
+        if (out != Py_None || !LE_HAS_GEN_ITERNEXT_SILENT_END)
+            stop_iteration_set(out);
         Py_CLEAR(out);
     }
     return out;
