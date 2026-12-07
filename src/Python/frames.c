@@ -1901,6 +1901,25 @@ level_written_take(frame_level_t *lv)
 static bool
 gen_hand_off(char *base);
 
+/* the frame object ceval runs the body of words 'w' in, its real
+   generator 'g''s, made as the body's record's; false if it can't be */
+static bool
+body_frame_made(le_gen_words_t *w, PyObject *g)
+{
+    PyFrameObject *f;
+#if LE_HAS_INTERPRETER_FRAME
+    f = le_gen_body_frame(
+        w, le_frame_function((le_frame_t *)((char *)g + LE_GEN_FRAME_OFS)));
+#else
+    (void)g;
+    f = le_gen_body_frame(w, NULL);
+#endif
+    if (f == NULL)
+        return false;
+    Py_DECREF(f);
+    return true;
+}
+
 /* the frame whose machine frame's frame base is 'base' goes on in ceval
    when the call it waits in returns, or a paused generator's body when it
    is next resumed; false if it can't */
@@ -7004,9 +7023,14 @@ handoff_add(const le_walk_t *w, bool for_tools)
            frame is one level, after a call returning an object
            (gen_call_returned) */
         PyObject *g;
-        if (r->count != 1 || !r->site)
+        if (r->count != 1 ||
+            (!r->site && r->frame[0].takeover != LE_TAKEOVER_AGAIN))
             return;
         if ((g = le_gen_real_of_words(body_words(w->base))) == NULL) {
+            PyErr_Clear();
+            return;
+        }
+        if (!body_frame_made(body_words(w->base), g)) {
             PyErr_Clear();
             return;
         }
@@ -7022,6 +7046,14 @@ handoff_add(const le_walk_t *w, bool for_tools)
     fr->handoff_ret = *at;
     fr->for_tools = for_tools;
     *at = le_handoff_stub;
+}
+
+DEFINEFN int
+le_gen_handler_hand_off(void)
+{
+    char **slot = (char **)le_thread_state_get()->current_frame - 1;
+    hand_off_frame(slot[1]);
+    return 0;
 }
 
 DEFINEFN void
@@ -7903,7 +7935,6 @@ gen_hand_off(char *base)
     le_call_record_t *rec;
     le_frame_rec_t *fr;
     PyObject *g;
-    PyFrameObject *f;
     if (w->call == le_gen_handoff_stub)
         return true;
     if ((rec = le_gen_record(w)) == NULL || rec->count != 1 ||
@@ -7920,17 +7951,7 @@ gen_hand_off(char *base)
         PyErr_Clear();
         return false;
     }
-    /* the frame object ceval runs, the record's */
-#if LE_HAS_INTERPRETER_FRAME
-    f = le_gen_body_frame(
-        w, le_frame_function((le_frame_t *)((char *)g + LE_GEN_FRAME_OFS)));
-#else
-    f = le_gen_body_frame(w, NULL);
-#endif
-    if (f == NULL)
-        return false;
-    Py_DECREF(f);
-    if ((fr = rec_make(word_at(base), base)) == NULL)
+    if (!body_frame_made(w, g) || (fr = rec_make(word_at(base), base)) == NULL)
         return false;
     fr->body = 1;
     fr->gen = g;
@@ -8095,6 +8116,30 @@ gen_ceval_run(PyObject *g, struct resume_s *st, bool *paused)
     return result;
 }
 
+#if !LE_HAS_EXCEPTION_TABLE
+/* A body's outermost handler running, whose compiled code handles its
+   exception as the resumer's, the resumer's own saved in the handler's
+   three stack items 'saved' (traceback, value, type): ceval keeps the
+   exception handled in the generator 'gen' instead, whose own before it
+   (none) the items then hold, and the resumer gets its own back. */
+static void
+handled_moved(PyGenObject *gen, PyObject **saved)
+{
+    PyThreadState *ts = PyThreadState_GET();
+    PyObject *type, *value, *tb;
+    int k;
+    le_exc_info_get(ts, &type, &value, &tb);
+    Py_XSETREF(gen->gi_exc_state.exc_type, type);
+    Py_XSETREF(gen->gi_exc_state.exc_value, value);
+    Py_XSETREF(gen->gi_exc_state.exc_traceback, tb);
+    le_exc_info_put(ts, saved[2], saved[1], saved[0]);
+    for (k = 0; k < 3; k++) {
+        Py_INCREF(Py_None);
+        saved[k] = Py_None;
+    }
+}
+#endif
+
 /* the generator's frame, from the record of the yield it is paused at
    and what was written, ceval's from now on, with 'sent' pushed (borrowed)
    or, with 'raised', the exception set to be thrown in: the state for
@@ -8107,7 +8152,8 @@ gen_frame_build(le_frame_rec_t *fr, char *base, PyObject *sent, bool raised)
     PyCodeObject *co = le_record_code(rec, 0);
     frame_level_t *lv = &fr->level[0];
     int i, nlocals = le_code_nlocalsplus(co), kept = rec->frame[0].stacktop;
-    int nstack = kept + !raised;
+    bool pushed = !raised && rec->frame[0].takeover == LE_TAKEOVER_AFTER;
+    int nstack = kept + pushed;
     struct resume_s *st;
     frame_values_t fv = {NULL, 0, 0, false};
     if (lv->frame == NULL || le_pyframe_code(lv->frame) != co)
@@ -8128,16 +8174,23 @@ gen_frame_build(le_frame_rec_t *fr, char *base, PyObject *sent, bool raised)
         return NULL;
     }
     /* nothing can fail from here: the frame is ceval's */
-    if (!raised) {
+    if (raised)
+        PyErr_Fetch(&st->exc[0], &st->exc[1], &st->exc[2]);
+    else if (pushed) {
         Py_INCREF(sent);
         st->values[nlocals + kept] = sent;
     }
-    else
-        PyErr_Fetch(&st->exc[0], &st->exc[1], &st->exc[2]);
     st->throwflag = raised;
     st->nvalues = nlocals + nstack;
     st->written_lv = lv;
 #if !LE_HAS_EXCEPTION_TABLE
+    for (i = 0; i < rec->frame[0].nblocks; i++)
+        if (rec->frame[0].blocks[3 * i] == EXCEPT_HANDLER) {
+            handled_moved(
+                (PyGenObject *)fr->gen,
+                st->values + nlocals + rec->frame[0].blocks[3 * i + 2]);
+            break;
+        }
     for (i = 0; i < rec->frame[0].nblocks; i++)
         psyco_resume_block(st, rec->frame[0].blocks[3 * i],
                            rec->frame[0].blocks[3 * i + 1],
@@ -8347,7 +8400,7 @@ gen_call_returned(le_frame_rec_t *fr, char *base, le_call_record_t *rec,
     _Py_CODEUNIT *marker;
 #endif
     fr->handoff_ret = (code_t *)r.target; /* where gen_frame_build reads */
-    if (!raised) {
+    if (!raised && rec->frame[0].takeover == LE_TAKEOVER_AFTER) {
         /* a compiled callee's return is in its context k, which may be a
            shape; a C function's is an object */
         le_returns_t *callee =
@@ -8363,7 +8416,7 @@ gen_call_returned(le_frame_rec_t *fr, char *base, le_call_record_t *rec,
         }
         raised = result == NULL;
     }
-    else if (!PyErr_Occurred()) {
+    else if (raised && !PyErr_Occurred()) {
         fr->handoff_ret = NULL;
         return r;
     }

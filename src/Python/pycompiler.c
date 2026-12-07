@@ -6618,6 +6618,22 @@ pause_exc_swap(PsycoObject *po, int at, bool back)
     return true;
 }
 
+/* a body entering the handler at 'at' that can await goes on there in
+   ceval (frames.c:le_gen_handler_hand_off), as an eval_breaker test's
+   call does (psyfunc.c:psyco_check_eval_breaker); false on an error */
+static bool
+handler_hands_off(PsycoObject *po, int at)
+{
+    bool ok;
+    po->pr.breaker_at = at + 1;
+    po->pr.body_hands_off = 1;
+    ok = psyco_generic_call(po, le_gen_handler_hand_off, CfCommonIntZeroOk,
+                            "") != NULL;
+    po->pr.body_hands_off = 0;
+    po->pr.breaker_at = 0;
+    return ok;
+}
+
 /* A yield from a generator's body on its tiny stack (generators.h): the
    value on top returned to the resumer, the resumer owning it, and, when
    a resume calls the code after it, what was sent in its place, or the
@@ -12321,8 +12337,10 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                    which suspends the coroutine in it with its handled
                    exception (mergepoints.c:handler_yields_kept) */
                 if (psyco_handler_awaits(po->pr.co, handler)) {
-                    extra_assert(psyco_can_go_interpreted(po));
-                    po->pr.go_interpreted = 1;
+                    if (psyco_can_go_interpreted(po))
+                        po->pr.go_interpreted = 1;
+                    else if (!handler_hands_off(po, handler))
+                        break;
                 }
                 else
                     /* a callee that raised may have started tracing */

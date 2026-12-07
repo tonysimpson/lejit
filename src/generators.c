@@ -336,13 +336,16 @@ static int
 body_runs_compiled(PyCodeObject *co, PyObject *globals, PyObject *builtins)
 {
     le_code_extra_t *x;
+    co_report_t *mp;
     if (!(co->co_flags & CO_OPTIMIZED) ||
         le_code_nlocalsplus(co) + co->co_stacksize > LE_FRAME_WORDS_MAX)
         return 0;
     x = le_code_extra(co);
     if (x == NULL)
         return -1;
-    if (x->merge_points == NULL && psyco_analyse_code(co, x) == NULL)
+    mp = x->merge_points != NULL ? x->merge_points : psyco_analyse_code(co, x);
+    /* a body that runs as its own, not only fused into its consumer */
+    if (mp == NULL || !(psyco_mp_flags(mp) & MP_FLAGS_RESUMABLE))
         return 0;
     /* the entry, once compiled, is for one function's globals */
     return x->body_entry[0] == NULL ||
@@ -353,13 +356,16 @@ DEFINEFN int
 le_gen_code_compiled(PyCodeObject *co)
 {
     le_code_extra_t *x;
+    co_report_t *mp;
     if (!(co->co_flags & CO_OPTIMIZED) ||
         le_code_nlocalsplus(co) + co->co_stacksize > LE_FRAME_WORDS_MAX)
         return 0;
     x = le_code_extra(co);
     if (x == NULL)
         return -1;
-    return x->merge_points != NULL || psyco_analyse_code(co, x) != NULL;
+    mp = x->merge_points != NULL ? x->merge_points : psyco_analyse_code(co, x);
+    /* a body that runs as its own, not only fused into its consumer */
+    return mp != NULL && (psyco_mp_flags(mp) & MP_FLAGS_RESUMABLE) != 0;
 }
 
 DEFINEFN int

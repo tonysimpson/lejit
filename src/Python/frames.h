@@ -578,6 +578,12 @@ le_warn_with_frames(PyObject *warn, PyObject *args, PyObject *kwds);
 struct le_thread_state_s;
 EXTERNFN void
 le_hand_off_thread(struct le_thread_state_s *t);
+/* Called from a coroutine's body entering an exception handler that can
+   await (mergepoints.c:psyco_handler_awaits): the body goes on in ceval
+   from the handler when this call returns, as ceval keeps the exception
+   handled in the coroutine. 0. */
+EXTERNFN int
+le_gen_handler_hand_off(void);
 EXTERNFN void
 le_hand_off_all(void);
 /* Called by le_handoff_stub: 'sp' is the stack pointer the call

@@ -633,18 +633,24 @@ static bool
 level_resumable(PsycoObject *po, int level)
 {
     PyCodeObject *co = psyco_level_code(po, level);
-    if ((co->co_flags & LE_BODY_FLAGS) &&
-        CompileTime_Get(
-            psyco_level_vlocals(po, level)[GENEXPR_SLOT_MODE(co)]->source)
-                ->value != GENEXPR_RESUMABLE)
-        return false;
+    long mode;
+    if (co->co_flags & LE_BODY_FLAGS) {
+        mode =
+            CompileTime_Get(
+                psyco_level_vlocals(po, level)[GENEXPR_SLOT_MODE(co)]->source)
+                ->value;
+        /* a body on its tiny stack only where it hands itself over */
+        if (mode != GENEXPR_RESUMABLE &&
+            !(mode == GENEXPR_BODY && po->pr.body_hands_off))
+            return false;
+    }
     return level_stack_resumable(po, level);
 }
 
 DEFINEFN bool
 psyco_resumable(PsycoObject *po)
 {
-    return psyco_can_go_interpreted(po) &&
+    return (psyco_can_go_interpreted(po) || po->pr.body_hands_off) &&
            level_resumable(po, po->pr.inline_depth);
 }
 
