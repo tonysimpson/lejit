@@ -597,6 +597,11 @@ EXTERNFN void
 le_gen_unstarted_frame_start(struct le_gen_words_s *w, char *base);
 EXTERNFN void
 le_gen_unstarted_frame_drop(struct le_gen_words_s *w);
+/* the frame object of the running body of 'w', if one was made,
+   visited, for its generator's traverse */
+EXTERNFN int
+le_gen_running_frame_visit(struct le_gen_words_s *w, visitproc visit,
+                           void *arg);
 /* the frame object kept for 'w', if any, visited, for its generator's
    traverse */
 EXTERNFN int

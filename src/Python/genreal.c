@@ -1456,6 +1456,14 @@ gen_traverse(PyObject *g, visitproc visit, void *arg)
         if (err)
             return err;
     }
+#if !LE_HAS_INTERPRETER_FRAME
+    /* the frame object of its running body, its gi_frame */
+    if (state == LE_GEN_RUNNING) {
+        int err = le_gen_running_frame_visit(w, visit, arg);
+        if (err)
+            return err;
+    }
+#endif
     if (state == LE_GEN_SUSPENDED || state == LE_GEN_RUNNING) {
         traverse_visit = visit;
         traverse_arg = arg;
