@@ -253,11 +253,14 @@ le_gen_exc_give(char *frame_base);
 /* The step from C (x64/iprocessor.c): the generator of words 'w' resumed
    at its call address, 'running' stored there first, 'sent' (a new
    reference, NULL in the error context) passed in context 'k'; 'chain'
-   the CPython frame it is entered from. What it yields or returns comes
+   the CPython frame it is entered from, 'run' the run it is (frames.h:
+   FrameRuntime). What it yields or returns comes
    back as from psyco_processor_run's glue: an object, NULL for an error,
    or 1 for a shape (returns.h:le_return_from_c). */
+struct frame_runtime_s;
 typedef PyObject *(*le_gen_step_fn)(le_gen_words_t *w, PyObject *sent, long k,
-                                    le_frame_t *chain, code_t *running);
+                                    le_frame_t *chain, code_t *running,
+                                    struct frame_runtime_s *run);
 EXTERNVAR le_gen_step_fn le_gen_step_glue;
 /* The switch onto the body's tiny stack, which the start stub and the
    code after each yield make (x64/iencoding.c), entered with the words

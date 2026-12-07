@@ -634,7 +634,7 @@ write_gen_stubs(PsycoObject *po)
 
 /* From C (generators.h:le_gen_step_fn): the callee-saved registers kept,
    and the words frame walks read laid out below 'g' as the entry glue's
-   (write_glue_run_code_fn), with no run nor function; then a resume as
+   (write_glue_run_code_fn), with the run and no function; then a resume as
    compiled code makes one, its return address le_glue_returns[2]. What
    the body yields or ends with comes back as an entry from C gives it:
    an object, NULL for an error, or 1 for a shape, kept in the thread's
@@ -652,7 +652,7 @@ write_gen_step_glue(PsycoObject *po)
     PUSH_R(REG_X64_R15);
     MOV_R_FS(REG_X64_R11, le_current_frame_at);
     PUSH_R(REG_X64_R11);
-    PUSH_I8(0); /* no run */
+    PUSH_R(REG_X64_R9); /* the run */
     MOV_R_FS(REG_X64_R11, le_thread_entry_at);
     PUSH_R(REG_X64_R11);
     LEA_R_O(REG_X64_R11, REG_X64_RSP, 9 * sizeof(long));

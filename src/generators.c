@@ -802,6 +802,9 @@ static le_send_t
 step_c(le_gen_words_t *w, PyObject *sent, long k, PyObject **out)
 {
     PyThreadState *ts = PyThreadState_GET();
+    /* a frameless run, as the entry glue's are, so walks find the body
+       from the frame it is stepped from */
+    FrameRuntime run = {.ts = ts, .step = 1};
     PyObject *r;
     /* a tool sees the body's events only where ceval runs it */
     if (le_gen_state(w->call) == LE_GEN_SUSPENDED &&
@@ -810,7 +813,7 @@ step_c(le_gen_words_t *w, PyObject *sent, long k, PyObject **out)
     le_thread_state_enter();
     r = le_gen_step_glue(w, sent, k,
                          psyco_complete_frame(le_frame_current(ts)),
-                         LE_GEN_RUNNING_STUB(kind_of(w)));
+                         LE_GEN_RUNNING_STUB(kind_of(w)), &run);
     if (r == (PyObject *)1)
         r = le_return_from_c(code_of(w), r);
     *out = r;

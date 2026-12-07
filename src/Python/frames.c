@@ -332,6 +332,16 @@ slot_call_record(char **slot)
     return psyco_call_record_at(le_handoff_original((code_t **)slot));
 }
 
+/* whether the run the glue at 'g' started has a real frame of its own,
+   its chain frame: it keeps no function (Walks 8), and is no generator's
+   step */
+static bool
+glue_framed(long *g)
+{
+    FrameRuntime *fr = (FrameRuntime *)GLUE_WORD(g, LE_GLUE_RUN_AT);
+    return fr != NULL && !fr->step && GLUE_WORD(g, LE_GLUE_FUNC_AT) == 0;
+}
+
 /* the chain frame the glue at 'g' entered from, and whether the run it
    started was that frame's, ran compiled */
 static le_frame_t *
@@ -339,8 +349,7 @@ glue_chain(long *g, bool *consumed)
 {
     FrameRuntime *fr = (FrameRuntime *)GLUE_WORD(g, LE_GLUE_RUN_AT);
     le_frame_t *chain = (le_frame_t *)GLUE_WORD(g, LE_GLUE_CHAIN_AT);
-    /* a run with a real frame keeps no function (Walks 8) */
-    bool framed = fr != NULL && GLUE_WORD(g, LE_GLUE_FUNC_AT) == 0;
+    bool framed = glue_framed(g);
     *consumed = framed && !fr->resumed;
     if (fr == NULL)
         return chain;
@@ -676,7 +685,7 @@ run_entry_next(run_entry_t *e)
 static le_frame_t *
 entry_frame(const run_entry_t *e)
 {
-    return GLUE_WORD(e->glue, LE_GLUE_FUNC_AT) == 0
+    return glue_framed(e->glue)
                ? (le_frame_t *)GLUE_WORD(e->glue, LE_GLUE_CHAIN_AT)
                : NULL;
 }
@@ -759,6 +768,7 @@ psyco_frame_start_register(FrameRuntime *fr)
     fr->popped = 0;
     fr->resumed = 0;
     fr->ts = PyThreadState_GET();
+    fr->step = 0;
     nruns++;
     if (!runs_started) {
         runs_started = 1;
@@ -799,7 +809,8 @@ psyco_direct_calls_size(const char *lo, const char *hi,
                 spanned = true;
             }
         }
-        if (inside || r.fr->resumed)
+        /* a generator's step: its body is on a stack of its own */
+        if (inside || r.fr->resumed || r.fr->step)
             continue;
         /* the compiled frames from the run's own frame in to the one in
            its C call */

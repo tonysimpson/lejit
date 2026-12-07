@@ -463,7 +463,9 @@ psyco_frames_visit(le_frame_visit_t visit, void *arg);
    finds it from the thread's chain of entry glues (frames.c:entry_at). The
    glue keeps the chain frame it entered from, which is the run's real
    frame where it has one, and a frameless run's function
-   (eval_hook.c:le_run_frameless). */
+   (eval_hook.c:le_run_frameless). A generator's step from C
+   (generators.c:step_c) is a frameless run whose glue keeps no function:
+   its own frame is the body's. */
 typedef struct frame_runtime_s {
     /* ceval ran the real frame on to its end and popped it
        (psyco_resume_run) */
@@ -474,6 +476,8 @@ typedef struct frame_runtime_s {
     /* the thread state it runs under: a subinterpreter's on the same
        thread doesn't see a frameless run of another's */
     PyThreadState *ts;
+    /* a generator's step from C */
+    int step;
 } FrameRuntime;
 
 /* The locals of a resumable generator's frame that its compiled run
