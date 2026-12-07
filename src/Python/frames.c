@@ -3820,6 +3820,9 @@ stands_for_running(PyFrameObject *f)
     return noted_running(f, &found);
 }
 
+static void
+unstarted_frame_cleared(PyFrameObject *frame);
+
 static PyObject *
 frame_clear(PyFrameObject *frame, PyObject *unused)
 {
@@ -3842,6 +3845,7 @@ frame_clear(PyFrameObject *frame, PyObject *unused)
             return NULL;
         Py_DECREF(gen);
     }
+    unstarted_frame_cleared(frame);
     mark = stands_for_running(frame);
     if (mark)
         old = le_pyframe_mark_running(frame);
@@ -7660,6 +7664,22 @@ unstarted_take(struct le_gen_words_s *w)
     unstarted.words[i] = unstarted.words[unstarted.n];
     unstarted.frames[i] = unstarted.frames[unstarted.n];
     return f;
+}
+
+/* 'frame' cleared: if it is a generator's not started yet, the generator
+   ends, as CPython's clear ends the generator whose frame it is */
+static void
+unstarted_frame_cleared(PyFrameObject *frame)
+{
+    Py_ssize_t i;
+    for (i = 0; i < unstarted.n; i++)
+        if (unstarted.frames[i] == frame) {
+            PyObject *gen = le_gen_real_of_words(unstarted.words[i]);
+            Py_INCREF(gen);
+            le_gen_unstarted_clear(gen);
+            Py_DECREF(gen);
+            return;
+        }
 }
 
 DEFINEFN int

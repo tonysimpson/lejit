@@ -16,6 +16,12 @@ le_gen_real_of_words(le_gen_words_t *w);
 EXTERNFN void
 le_gen_ended(le_gen_top_t *top);
 
+/* frame.clear() on the frame object of 'g', ours and not started yet:
+   ended as CPython's clear ends it, a coroutine warned of as never
+   awaited, the arguments its call bound dropped */
+EXTERNFN void
+le_gen_unstarted_clear(PyObject *g);
+
 #if LE_HAS_INTERPRETER_FRAME
 /* The eval hook given the frame 'f' of a call of a generator function,
    before any of its instructions has run: the generator, coroutine or

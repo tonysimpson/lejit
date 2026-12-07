@@ -7,6 +7,7 @@
    only a paused generator is resumed, in the error context, with
    GeneratorExit for close(). */
 #include "../generators.h"
+#include "genreal.h"
 #include "pycinternal.h"
 #include "pyruntime.h"
 #include "../bytecode.h"
@@ -432,6 +433,17 @@ warn_unawaited(PyObject *coro)
                          ((PyCoroObject *)coro)->cr_qualname) < 0)
 #endif
         unraisable(coro, "finalizing coroutine");
+}
+
+DEFINEFN void
+le_gen_unstarted_clear(PyObject *g)
+{
+    le_gen_words_t *w = le_gen_real_words(g);
+    if (w->call != le_gen_start_stub)
+        return;
+    if (PyCoro_CheckExact(g))
+        warn_unawaited(g);
+    unstarted_end(g, w, real_kind(g));
 }
 
 DEFINEFN void
