@@ -7686,8 +7686,8 @@ le_gen_record(le_gen_words_t *w)
 /* whether the yield whose place is 'lasti' (a record's f_lasti, or a
    frame's, in bytes) in 'co' is a yield from's or an await's, as
    CPython's genobject.c:_PyGen_yf tells: by the instruction after it */
-static bool
-yield_is_from(PyCodeObject *co, int lasti)
+DEFINEFN bool
+le_yield_is_from(PyCodeObject *co, int lasti)
 {
     le_code_t c = le_code(co);
     int next = lasti + LE_UNIT;
@@ -7754,7 +7754,7 @@ ceval_awaited(le_frame_t *frame, char *base)
     PyCodeObject *co = le_frame_code(frame);
     int n = ceval_lasti(frame, base), depth;
     depth = le_frame_stack_depth(frame);
-    if (depth < AWAITED_DEPTH || !yield_is_from(co, n))
+    if (depth < AWAITED_DEPTH || !le_yield_is_from(co, n))
         return NULL;
     return LE_FRAME_WORD(frame,
                          le_code_nlocalsplus(co) + depth - AWAITED_DEPTH);
@@ -7776,8 +7776,7 @@ le_gen_awaited(le_gen_words_t *w, bool make_real)
         frame = ceval_frame(base = LE_GEN_FRAME_BASE(w->stack));
         return frame != NULL ? ceval_awaited(frame, base) : NULL;
     }
-    if (r->frame[0].stacktop < AWAITED_DEPTH ||
-        !yield_is_from(r->frame[0].f_code, r->frame[0].f_lasti))
+    if (!r->yield_from || r->frame[0].stacktop < AWAITED_DEPTH)
         return NULL;
     base = LE_GEN_FRAME_BASE(w->stack);
     a = le_record_thaw(r);
@@ -7808,8 +7807,7 @@ le_gen_awaits(le_gen_words_t *w)
     le_call_record_t *r = le_gen_record(w);
     if (r == NULL) /* handed to ceval, whose frame holds a real one */
         return le_gen_awaited(w, false) != NULL;
-    return r->frame[0].stacktop >= AWAITED_DEPTH &&
-           yield_is_from(r->frame[0].f_code, r->frame[0].f_lasti);
+    return r->yield_from && r->frame[0].stacktop >= AWAITED_DEPTH;
 }
 
 DEFINEFN void

@@ -256,9 +256,19 @@ struct le_call_record_s {
     /* a yield's: an await's pause in an async generator's body, not a
        yield of its own (generators.h:LE_GEN_AWAIT_PAUSE) */
     bool await_pause;
+    /* a yield's: a yield from's or an await's, its inner on the stack's
+       top (LE_GEN_AWAITED_DEPTH), as CPython's genobject.c:_PyGen_yf
+       tells by the instruction after it, known when it is compiled */
+    bool yield_from;
     Source *frozen;
     le_record_frame_t frame[1];
 };
+/* whether the yield whose place is 'lasti' (in bytes) in 'co' is a yield
+   from's or an await's, as CPython's genobject.c:_PyGen_yf tells: by the
+   instruction after it */
+EXTERNFN bool
+le_yield_is_from(PyCodeObject *co, int lasti);
+
 #define LE_RECORD_SIZE(count) \
     (offsetof(le_call_record_t, frame) + (count) * sizeof(le_record_frame_t))
 
