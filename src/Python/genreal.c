@@ -315,6 +315,11 @@ frame_clear(PyGenObject *gen, le_frame_t *f)
     PyCodeObject *co = LE_FRAME_CODE(f);
     int k, n = co->co_nlocalsplus + le_frame_stack_depth(f);
     gen->gi_frame_state = FRAME_CLEARED;
+    /* cleared already: a compiled step of a finished one stores
+       "executing" before its finished stub answers (psyco_gen_publish_
+       running), so the state alone can't say */
+    if (le_frame_function(f) == NULL)
+        return;
     le_gen_frame_set_depth(f, 0);
     for (k = 0; k < n; k++) Py_XDECREF(le_frame_word_take(f, k));
     Py_CLEAR(f->f_locals);
