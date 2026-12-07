@@ -369,6 +369,12 @@ le_gen_code_compiled(PyCodeObject *co)
 }
 
 DEFINEFN int
+le_gen_compiled_for(PyCodeObject *co, PyObject *globals, PyObject *builtins)
+{
+    return body_runs_compiled(co, globals, builtins);
+}
+
+DEFINEFN int
 le_gen_compiled(PyFunctionObject *func)
 {
 #if LE_HAS_FRAME_BUILTINS_OF_FUNCTION
@@ -474,6 +480,7 @@ typedef struct {
     uintptr_t *block_params;
     PyObject **frame_params; /* 3.7-3.10 */
     PyObject *globals, *builtins, *closure;
+    bool frame_cells; /* the frame holds the cells (le_gen_real_adopted) */
 } start_from_t;
 
 /* parameter i, a reference taken from where it was, real */
@@ -527,6 +534,7 @@ start_from(le_gen_words_t *w, start_from_t *s)
         s->block_params = BLOCK_PARAMS(BLOCK_OF(w));
     }
     else {
+        s->frame_cells = le_gen_real_adopted(s->g);
 #if LE_HAS_INTERPRETER_FRAME
         le_frame_t *f =
             (le_frame_t *)((char *)s->g + offsetof(PyGenObject, gi_iframe));
@@ -662,13 +670,23 @@ le_gen_start_enter(le_gen_words_t *w, PyObject *sent, long k)
        call makes them (psyfunc.c:bind_cells) */
     for (i = 0; i < le_code_ncells(co); i++) {
         int slot = le_code_cell_slot(co, i), arg = le_code_cell_arg(co, i);
-        PyObject *start = NULL, *cell;
-        if (arg >= 0)
-            start = param_take(&s, arg);
-        cell = PyCell_New(start);
-        if (cell == NULL)
-            OUT_OF_MEMORY();
-        Py_XDECREF(start);
+        PyObject *start = NULL, *cell = NULL;
+        if (s.frame_cells) {
+            /* the frame's own, taken as a parameter is */
+            cell = param_take(&s, slot);
+            if (cell != NULL && !PyCell_Check(cell)) {
+                start = cell;
+                cell = NULL;
+            }
+        }
+        if (cell == NULL) {
+            if (arg >= 0 && start == NULL)
+                start = param_take(&s, arg);
+            cell = PyCell_New(start);
+            if (cell == NULL)
+                OUT_OF_MEMORY();
+            Py_XDECREF(start);
+        }
         *LE_GEN_LOCAL(stack, slot) = cell;
     }
     w->stack = stack;
@@ -1016,12 +1034,11 @@ le_gen_throw_inner(PyObject *inner, long k, PyObject *out[])
     le_gen_words_t *w;
     out[0] = NULL;
     PyErr_Fetch(&typ, &val, &tb);
-    PyErr_NormalizeException(&typ, &val, &tb);
-    if (tb != NULL)
-        PyException_SetTraceback(val, tb);
     if (k == LE_RETURN_ERROR &&
         PyErr_GivenExceptionMatches(typ, PyExc_GeneratorExit)) {
-        /* closed, its error, if any, raised in place of GeneratorExit */
+        /* closed, its error, if any, raised in place of GeneratorExit,
+           which goes on as it was, made an object only where a handler
+           takes it, as CPython's close leaves it */
         if (inner_close(inner) < 0) {
             Py_DECREF(typ);
             Py_XDECREF(val);
@@ -1031,6 +1048,9 @@ le_gen_throw_inner(PyObject *inner, long k, PyObject *out[])
         PyErr_Restore(typ, val, tb);
         return -1;
     }
+    PyErr_NormalizeException(&typ, &val, &tb);
+    if (tb != NULL)
+        PyException_SetTraceback(val, tb);
     if ((PyGen_CheckExact(inner) || PyCoro_CheckExact(inner)) &&
         (w = le_gen_words_of(inner)) != NULL) {
         le_send_t s =

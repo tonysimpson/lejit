@@ -200,6 +200,18 @@ le_gen_is_ours(PyObject *g)
 }
 #endif
 
+DEFINEFN bool
+le_gen_real_adopted(PyObject *g)
+{
+#if LE_HAS_INTERPRETER_FRAME
+    return marker_of(g) == markers[1];
+#else
+    return ((PyGenObject *)g)
+               ->gi_frame->f_blockstack[CO_MAXBLOCKS - 1]
+               .b_type == MARK_ADOPTED;
+#endif
+}
+
 DEFINEFN le_gen_words_t *
 le_gen_real_words(PyObject *g)
 {
@@ -891,68 +903,16 @@ le_gen_of_call(PyThreadState *ts, le_frame_t *f, PyObject *done, bool *made)
 
 #if LE_HAS_INTERPRETER_FRAME
 #define FRAME_CODE(f) LE_FRAME_CODE(f)
-/* the words a frame of 'co' holds, which adoption rewrites */
+/* the words a frame of 'co' holds, which adoption clears but for the
+   parameters and cells */
 #define FRAME_WORDS(co) ((co)->co_nlocalsplus)
 
-/* parameter k of the unstarted frame 'f' of 'co': its cell's value where
-   the frame made one of it (MAKE_CELL comes before RETURN_GENERATOR) */
-static PyObject *
-param_of(le_frame_t *f, PyCodeObject *co, int k)
-{
-    PyObject *v = LE_FRAME_WORD(f, k);
-    if (v != NULL &&
-        (_PyLocals_GetKind(co->co_localspluskinds, k) & CO_FAST_CELL) &&
-        PyCell_Check(v))
-        v = PyCell_GET(v);
-    return v;
-}
 #else
 #define FRAME_CODE(f) ((f)->f_code)
 /* its locals and cells: the free variables stay, as an unstarted real one
    has them */
 #define FRAME_WORDS(co) \
     ((co)->co_nlocals + (int)PyTuple_GET_SIZE((co)->co_cellvars))
-
-static PyObject *
-param_of(le_frame_t *f, PyCodeObject *co, int k)
-{
-    Py_ssize_t i, ncells = PyTuple_GET_SIZE(co->co_cellvars);
-    if (f->f_localsplus[k] != NULL || co->co_cell2arg == NULL)
-        return f->f_localsplus[k];
-    /* moved into its cell as the frame was made */
-    for (i = 0; i < ncells; i++)
-        if (co->co_cell2arg[i] == k)
-            return PyCell_GET(f->f_localsplus[co->co_nlocals + i]);
-    return NULL;
-}
-
-/* a function as the one whose call made the frame 'f' of the generator
-   'g': its code, globals and free variables; NULL with an exception */
-static PyFunctionObject *
-function_of(PyFrameObject *f, PyGenObject *g)
-{
-    PyCodeObject *co = f->f_code;
-    Py_ssize_t i, nfrees = PyTuple_GET_SIZE(co->co_freevars),
-                  at = co->co_nlocals + PyTuple_GET_SIZE(co->co_cellvars);
-    PyObject *func = PyFunction_NewWithQualName((PyObject *)co, f->f_globals,
-                                                g->gi_qualname),
-             *closure;
-    if (func == NULL || nfrees == 0)
-        return (PyFunctionObject *)func;
-    closure = PyTuple_New(nfrees);
-    if (closure == NULL) {
-        Py_DECREF(func);
-        return NULL;
-    }
-    for (i = 0; i < nfrees; i++) {
-        Py_INCREF(f->f_localsplus[at + i]);
-        PyTuple_SET_ITEM(closure, i, f->f_localsplus[at + i]);
-    }
-    if (PyFunction_SetClosure(func, closure) < 0)
-        Py_CLEAR(func);
-    Py_DECREF(closure);
-    return (PyFunctionObject *)func;
-}
 #endif
 
 /* le_gen_adopt, and, 'async_ok', an async generator's from its methods,
@@ -961,79 +921,56 @@ static bool
 adopt(PyThreadState *ts, le_frame_t *f, bool async_ok)
 {
     PyCodeObject *co = FRAME_CODE(f);
-    PyObject *args[LE_FRAME_WORDS_MAX], *old;
-    PyFunctionObject *func;
+    PyObject *old;
     PyGenObject *gen;
-    le_compact_t *c;
     real_tail_t *tail;
-    int n = params_of(co), k;
+    int k, r;
     if (le_gen_frame_started(f) || FRAME_WORDS(co) > LE_FRAME_WORDS_MAX ||
         le_tracing_now(ts, co))
         return false;
 #if LE_HAS_INTERPRETER_FRAME
     gen = le_frame_gen(f);
-    if (f->frame_obj != NULL || le_frame_locals(f) != NULL)
+    if (f->frame_obj != NULL || le_frame_locals(f) != NULL ||
+        le_frame_function(f) == NULL)
         return false;
-    func = le_frame_function(f);
-    Py_XINCREF(func);
 #else
     gen = (PyGenObject *)f->f_gen;
     /* its frame object is given out, or has locals made */
     if (Py_REFCNT(f) > 1 || f->f_locals != NULL)
         return false;
-    func = function_of(f, gen);
-#if LE_HAS_FRAME_BUILTINS_OF_FUNCTION
-    if (func != NULL && func->func_builtins != f->f_builtins)
-        Py_CLEAR(func);
-#endif
 #endif
     /* An async generator's step from the hook comes from CPython's own
        awaitable, which takes its body's yields wrapped */
-    if (func == NULL || (!async_ok && Py_TYPE(gen) == &PyAsyncGen_Type)) {
-        Py_XDECREF(func);
-        PyErr_Clear();
+    if (!async_ok && Py_TYPE(gen) == &PyAsyncGen_Type)
         return false;
-    }
+#if LE_HAS_INTERPRETER_FRAME
+    r = le_gen_compiled(le_frame_function(f));
+#else
+    r = le_gen_compiled_for(co, f->f_globals, f->f_builtins);
+#endif
     /* code LeJIT leaves to ceval, told without making an error */
-    if (le_gen_compiled(func) <= 0) {
-        Py_DECREF(func);
+    if (r <= 0) {
         PyErr_Clear();
         return false;
     }
-    for (k = 0; k < n; k++) args[k] = param_of(f, co, k);
-    c = le_gen_create(func, args, n);
-    Py_DECREF(func);
-    if (c == NULL) {
-        /* code LeJIT leaves to ceval */
-        PyErr_Clear();
-        return false;
-    }
-    /* the block's words are its now; the references it holds to the
-       function and the parameters let go */
-    Le_INCREF((uintptr_t)c | LE_COMPACT_TAG);
+    /* the words of an unstarted one, apart from it */
     tail = PyMem_Malloc(sizeof(real_tail_t));
     if (tail == NULL)
         OUT_OF_MEMORY();
-    memcpy(&tail->w, c->slots, sizeof tail->w);
+    tail->w.call = le_gen_start_stub;
+    tail->w.stack = le_gen_no_stack;
     tail->real = (uintptr_t)gen + LE_COMPACT_TAG;
-    for (k = 2; k < 3 + n; k++) {
-        uintptr_t word = c->slots[k];
-        c->slots[k] = 0;
-        if (word & LE_COMPACT_TAG)
-            Le_DECREF(word);
-        else
-            Py_XDECREF((PyObject *)word);
-    }
-    le_compact_release(c);
-    /* the frame as an unstarted real one's: the parameters, unboxed */
-    for (k = 0; k < n; k++) Py_INCREF(args[k]);
+    /* the frame as an unstarted real one's, but for the cells CPython's
+       call made, which the start takes (le_gen_real_adopted) */
     for (k = 0; k < FRAME_WORDS(co); k++) {
+        int kind = le_gen_body_slot(co, k);
+        if (kind == LE_GEN_SLOT_PARAM || kind == LE_GEN_SLOT_CELL)
+            continue;
 #if LE_HAS_INTERPRETER_FRAME
         old = le_frame_word_take(f, k);
-        le_frame_word_put(f, k, k < n ? args[k] : NULL);
 #else
         old = f->f_localsplus[k];
-        f->f_localsplus[k] = k < n ? args[k] : NULL;
+        f->f_localsplus[k] = NULL;
 #endif
         Py_XDECREF(old);
     }
