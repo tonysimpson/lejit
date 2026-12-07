@@ -2931,7 +2931,8 @@ DEFINEFN PyCodeObject *
 psyco_gen_compact_code(vinfo_t *v)
 {
     if (!PsycoInstance_IsCompact(v) || v->array->count <= iGENCOMPACT_CODE ||
-        v->array->items[iGENCOMPACT_CODE] == NULL)
+        v->array->items[iGENCOMPACT_CODE] == NULL ||
+        !is_compiletime(v->array->items[iGENCOMPACT_CODE]->source))
         return NULL;
     return (PyCodeObject *)CompileTime_Get(
                v->array->items[iGENCOMPACT_CODE]->source)
@@ -2948,7 +2949,8 @@ gen_compact_code(PsycoObject *po, vinfo_t *vgen, PyCodeObject **pco)
     PyObject *o;
     int r;
     if (vgen->array->count > iGENCOMPACT_CODE &&
-        vgen->array->items[iGENCOMPACT_CODE] != NULL) {
+        vgen->array->items[iGENCOMPACT_CODE] != NULL &&
+        is_compiletime(vgen->array->items[iGENCOMPACT_CODE]->source)) {
         *pco = (PyCodeObject *)CompileTime_Get(
                    vgen->array->items[iGENCOMPACT_CODE]->source)
                    ->value;
@@ -2962,8 +2964,10 @@ gen_compact_code(PsycoObject *po, vinfo_t *vgen, PyCodeObject **pco)
     vinfo_decref(vf, po);
     if (vc == NULL)
         return -1;
+    /* kept in the generator, so the promotion finds it among the
+       compiler's values */
+    vinfo_setitem(po, vgen, iGENCOMPACT_CODE, vc);
     r = psyco_pyobj_atcompiletime_mega(po, vc, &o);
-    vinfo_decref(vc, po);
     if (r > 0)
         *pco = (PyCodeObject *)o;
     return r;
@@ -3174,6 +3178,9 @@ gen_words_of(PsycoObject *po, vinfo_t *vgen, PyTypeObject *tp,
             return -1;
         if (Psyco_NeedType(po, vgen) != tp)
             return PyErr_Occurred() ? -1 : 0;
+        /* a known generator is stepped through C */
+        if (!is_runtime(vgen->source))
+            return 0;
         v = code_of(po, vgen, GEN_code_word);
         if (v == NULL)
             return -1;

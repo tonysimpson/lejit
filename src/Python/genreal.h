@@ -27,6 +27,12 @@ le_gen_ended(le_gen_top_t *top);
 EXTERNFN void
 le_gen_unstarted_clear(PyObject *g);
 
+/* whether the frame of 'co' took its argument's iterator before
+   RETURN_GENERATOR, at the call, as a 3.15 generator expression does: it
+   holds it on its stack, and a body compiled from the start would take
+   it again */
+EXTERNFN bool
+le_gen_iter_taken_at_call(PyCodeObject *co);
 #if LE_HAS_INTERPRETER_FRAME
 /* the frame of the real 'g', whose body has ended, cleared as CPython
    clears an ended generator's: a frame object linked to it takes its own

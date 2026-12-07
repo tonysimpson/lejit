@@ -581,6 +581,17 @@ free_cell(start_from_t *s, PyCodeObject *co, int k)
     return cell;
 }
 
+/* the frame of the real object 'g', where its call left its parameters */
+static le_frame_t *
+real_frame(PyObject *g)
+{
+#if LE_HAS_INTERPRETER_FRAME
+    return (le_frame_t *)((char *)g + offsetof(PyGenObject, gi_iframe));
+#else
+    return le_frame_of(((PyGenObject *)g)->gi_frame);
+#endif
+}
+
 static void
 start_from(le_gen_words_t *w, start_from_t *s)
 {
@@ -693,6 +704,10 @@ le_gen_start_enter(le_gen_words_t *w, PyObject *sent, long k)
             return NULL;
         }
     }
+    /* where the call took the iterator, the local it came from is no
+       longer read */
+    if (real_of(w) != NULL && !le_gen_iter_taken_at_call(co))
+        le_gen_unstarted_frame_written(w, real_frame(real_of(w)));
     start_from(w, &s);
     entry = body_entry(co, &s, thrown);
     if (entry == NULL) {
@@ -1046,31 +1061,80 @@ word_moved(char **word, char *lo, char *hi, long d)
         *word += d;
 }
 
+/* a copy of the stack 'old' (its top included) in a new one of 'need'
+   bytes and more, the old one's words moved by the new one's address
+   less the old one's, in '*pd'; the old one is left as it was */
+static char *
+stack_copy(char *old, long need, char **plo, long *pd)
+{
+    le_gen_top_t *top = LE_GEN_TOP(old);
+    char *stack = le_gen_stack_new(need), *lo;
+    long size;
+    if (stack == NULL)
+        Py_FatalError("lejit: no memory to grow a generator's stack");
+    lo = old - (top->size - POOL_HEAD);
+    size = LE_GEN_TOP(stack)->size;
+    *pd = stack - old;
+    memcpy(lo + *pd, lo, old - lo);
+    LE_GEN_TOP(stack)->size = size;
+    *plo = lo;
+    return stack;
+}
+
+/* the paused generators of 'co' other than the one on 'running', on
+   stacks smaller than 'need', moved to stacks big enough: the code that
+   grew the need is reached from their bodies by jumps already patched,
+   with no stub to move them */
+static void
+paused_fit(PyCodeObject *co, long need, char *running)
+{
+    pool_head_t *h, *next;
+    for (h = le_gen_handed_out.next; h != &le_gen_handed_out; h = next) {
+        char *old = stack_of(h), *stack, *lo;
+        le_gen_top_t *top = LE_GEN_TOP(old);
+        le_gen_words_t *w = top->owner;
+        long d;
+        next = h->next;
+        if (old == running || (long)POOL_HEAD + need <= (long)top->size ||
+            top->marker != le_gen_marker || w == NULL || w->stack != old ||
+            le_gen_state(w->call) != LE_GEN_SUSPENDED || code_of(w) != co)
+            continue;
+        stack = stack_copy(old, need, &lo, &d);
+        /* the stack pointer it resumes with, and the frame base the yield
+           pushed there */
+        word_moved(&top->sp, lo, old, d);
+        word_moved((char **)(LE_GEN_TOP(stack)->sp - d), lo, old, d);
+        le_frame_moved(LE_GEN_FRAME_BASE(old), LE_GEN_FRAME_BASE(stack));
+        w->stack = stack;
+        le_gen_stack_free(old);
+    }
+}
+
 DEFINEFN void
 le_gen_stack_fit(char **base_word, char **rsp_word, char **body_word)
 {
     le_gen_top_t *top = (le_gen_top_t *)*base_word;
     le_gen_words_t *w;
+    PyCodeObject *co;
+    le_code_extra_t *x;
     char *old, *stack, *lo;
-    long need, size, d;
+    long need, d;
     if (top == NULL || top->marker != le_gen_marker)
         return;
     w = top->owner;
+    co = code_of(w);
+    x = le_code_extra(co);
     old = (char *)(top + 1);
-    need = le_code_extra(code_of(w))->body_stack - (long)sizeof(le_gen_top_t) +
-           LE_GEN_STACK_UNCOUNTED;
+    need = x->body_stack - (long)sizeof(le_gen_top_t) + LE_GEN_STACK_UNCOUNTED;
+    if (x->body_stack_fitted < x->body_stack) {
+        x->body_stack_fitted = x->body_stack;
+        paused_fit(co, need, old);
+    }
     if ((long)POOL_HEAD + need <= (long)top->size)
         return;
-    stack = le_gen_stack_new(need);
-    if (stack == NULL)
-        Py_FatalError("lejit: no memory to grow a generator's stack");
     /* all of it: the stack pointer may be on the thread's stack, in a
        call from the body that switched */
-    lo = old - (top->size - POOL_HEAD);
-    size = LE_GEN_TOP(stack)->size;
-    d = stack - old;
-    memcpy(lo + d, lo, old - lo);
-    LE_GEN_TOP(stack)->size = size;
+    stack = stack_copy(old, need, &lo, &d);
     word_moved(body_word, lo, old, d);
     word_moved(rsp_word, lo, old, d);
     word_moved(base_word, lo, old, d);
@@ -1194,6 +1258,10 @@ le_gen_throw_inner(PyObject *inner, long k, PyObject *out[])
     PyObject *typ, *val, *tb, *meth, *r;
     le_gen_words_t *w;
     out[0] = NULL;
+    if (le_gen_inner_thrown) {
+        le_gen_inner_thrown = false;
+        goto raised;
+    }
     PyErr_Fetch(&typ, &val, &tb);
     if (k == LE_RETURN_ERROR &&
         PyErr_GivenExceptionMatches(typ, PyExc_GeneratorExit)) {

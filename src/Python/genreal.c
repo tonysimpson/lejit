@@ -906,6 +906,26 @@ le_gen_make_real(le_compact_t *c)
     return (PyObject *)gen;
 }
 
+DEFINEFN bool
+le_gen_iter_taken_at_call(PyCodeObject *co)
+{
+#if LE_HAS_OPCODE_RETURN_GENERATOR
+    le_code_t c = le_code(co);
+    int pos;
+    for (pos = 0; pos < c.size;) {
+        le_instr_t in = le_instr(c, pos);
+        if (in.op == RETURN_GENERATOR)
+            return false;
+        if (in.op == GET_ITER)
+            return true;
+        pos = in.next;
+    }
+#else
+    (void)co;
+#endif
+    return false;
+}
+
 #if LE_HAS_INTERPRETER_FRAME
 /*** A generator function's call ***/
 
@@ -919,7 +939,8 @@ le_gen_of_call(PyThreadState *ts, le_frame_t *f, PyObject *done, bool *made)
     int i, n = params_of(co);
     *made = false;
     if (func == NULL || n > LE_FRAME_WORDS_MAX || f->frame_obj != NULL ||
-        le_frame_locals(f) != NULL || le_tracing_now(ts, co))
+        le_frame_locals(f) != NULL || le_gen_iter_taken_at_call(co) ||
+        le_tracing_now(ts, co))
         return NULL;
     switch (le_gen_compiled(func)) {
         case 0:
@@ -967,30 +988,6 @@ le_gen_of_call(PyThreadState *ts, le_frame_t *f, PyObject *done, bool *made)
     ((co)->co_nlocals + (int)PyTuple_GET_SIZE((co)->co_cellvars))
 #endif
 
-/* whether the frame of 'co' took its argument's iterator before
-   RETURN_GENERATOR, at the call, as a 3.15 generator expression does: it
-   holds it on its stack, and a body compiled from the start would take
-   it again */
-static bool
-iter_taken_at_call(PyCodeObject *co)
-{
-#if LE_HAS_OPCODE_RETURN_GENERATOR
-    le_code_t c = le_code(co);
-    int pos;
-    for (pos = 0; pos < c.size;) {
-        le_instr_t in = le_instr(c, pos);
-        if (in.op == RETURN_GENERATOR)
-            return false;
-        if (in.op == GET_ITER)
-            return true;
-        pos = in.next;
-    }
-#else
-    (void)co;
-#endif
-    return false;
-}
-
 /* le_gen_adopt, and, 'async_ok', an async generator's from its methods,
    before any awaitable of CPython's steps it */
 static bool
@@ -1001,7 +998,7 @@ adopt(PyThreadState *ts, le_frame_t *f, bool async_ok)
     PyGenObject *gen;
     real_tail_t *tail;
     int k, r;
-    if (le_gen_frame_started(f) || iter_taken_at_call(co) ||
+    if (le_gen_frame_started(f) || le_gen_iter_taken_at_call(co) ||
         FRAME_WORDS(co) > LE_FRAME_WORDS_MAX || le_tracing_now(ts, co))
         return false;
 #if LE_HAS_INTERPRETER_FRAME
@@ -1105,6 +1102,37 @@ stop_iteration_turned(int kind)
 #endif
 }
 
+DEFINEVAR bool le_gen_inner_thrown;
+
+/* CPython's step of 'w' paused in a yield from or await deals with what
+   it awaits first, where it throws (genobject.c:_gen_throw) or closes:
+   the exception set is then that inner's outcome, to be raised where the
+   body awaits it. Before 3.12 CPython takes the inner off the stack
+   ('depth' as the step found it, the value it sends pushed) first, which
+   drops the reference it never had, and sends what the inner returned:
+   the body takes it as the inner's StopIteration. Whether so, with
+   '*sent' and '*throwflag' made a throw where it was such a send. */
+static bool
+inner_thrown(le_gen_words_t *w, int depth, PyObject **sent, int *throwflag)
+{
+    PyObject *inner;
+    if (le_gen_state(w->call) != LE_GEN_SUSPENDED ||
+        (inner = le_gen_awaited(w, false)) == NULL)
+        return false;
+    if (depth > LE_GEN_AWAITED_DEPTH)
+        return *throwflag != 0;
+    Py_INCREF(inner);
+    if (!*throwflag) {
+        if (*sent == NULL || *sent == Py_None)
+            PyErr_SetNone(PyExc_StopIteration);
+        else
+            _PyGen_SetStopIterationValue(*sent);
+        Py_CLEAR(*sent);
+        *throwflag = 1;
+    }
+    return true;
+}
+
 #if LE_HAS_INTERPRETER_FRAME
 DEFINEFN PyObject *
 le_gen_hook(PyThreadState *ts, le_frame_t *f, int throwflag)
@@ -1125,6 +1153,7 @@ le_gen_hook(PyThreadState *ts, le_frame_t *f, int throwflag)
         f, le_gen_state(w->call) == LE_GEN_HANDED_OFF ? depth - 1 : 0);
     ts->exc_info = gen->gi_exc_state.previous_item;
     gen->gi_exc_state.previous_item = NULL;
+    le_gen_inner_thrown = inner_thrown(w, depth, &sent, &throwflag);
     le_gen_publish_running(g);
 #if !LE_HAS_EVAL_FRAME_POPS
     outer = hook_gen;
@@ -1132,6 +1161,7 @@ le_gen_hook(PyThreadState *ts, le_frame_t *f, int throwflag)
 #endif
     r = throwflag ? le_gen_throw_c(w, &out)
                   : le_gen_send_c(w, sent != NULL ? sent : Py_None, &out);
+    le_gen_inner_thrown = false;
 #if !LE_HAS_EVAL_FRAME_POPS
     hook_gen = outer;
 #endif
@@ -1155,11 +1185,11 @@ le_gen_hook(PyThreadState *ts, le_frame_t *f, int throwflag)
     PyGenObject *gen = (PyGenObject *)g;
     le_gen_words_t *w = le_gen_real_words(g);
     le_send_t r;
+    int depth = le_frame_stack_depth(f);
     /* gen_send_ex pushed the value it sends, past the start, and linked
        the generator's exception state to the thread's, which a compiled
        step doesn't */
     if (le_gen_frame_sent_pushed(f)) {
-        int depth = le_frame_stack_depth(f);
         sent = f->f_valuestack[depth - 1];
         /* under it only ceval's own stack, or the borrowed inner */
         le_frame_set_stack_depth(
@@ -1167,9 +1197,11 @@ le_gen_hook(PyThreadState *ts, le_frame_t *f, int throwflag)
     }
     ts->exc_info = gen->gi_exc_state.previous_item;
     gen->gi_exc_state.previous_item = NULL;
+    le_gen_inner_thrown = inner_thrown(w, depth, &sent, &throwflag);
     le_gen_publish_running(g);
     r = throwflag ? le_gen_throw_c(w, &out)
                   : le_gen_send_c(w, sent != NULL ? sent : Py_None, &out);
+    le_gen_inner_thrown = false;
     Py_XDECREF(sent);
     publish(g, w, VIA_HOOK);
 #if LE_HAS_GEN_SEND_RESTORES_EXC_INFO

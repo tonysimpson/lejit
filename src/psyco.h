@@ -671,6 +671,9 @@ typedef struct le_code_extra_s {
 #if !LE_HAS_FRAME_BUILTINS_OF_FUNCTION
     uint64_t body_globals_version;
 #endif
+    /* the body_stack every paused body's stack was last made fit for
+       (generators.c:le_gen_stack_fit) */
+    long body_stack_fitted;
 } le_code_extra_t;
 /* 'x''s code was entered: not cold, and entered since the last mark */
 #define LE_CODE_ENTERED(x) ((x)->cold = 0, (x)->entered = 1)

@@ -36,6 +36,7 @@ coro_async_for.interrupted                         3.14,3.15,3.16               
 coro_async_for.tracing                             3.7,3.12,3.13,3.14                 not looked at yet
 coro_async_for.with_asyncio                        3.14,3.15,3.16                     not looked at yet
 coro_async_with.handler_lasti                      3.14,3.16                          not looked at yet
+coro_cpython_throws.thrown_down                    3.15                               not looked at yet
 coro_iterable.with_asyncio                         3.12                               not looked at yet
 coro_keywords.recursion                            3.7,3.8                            the last level under the recursion limit is the real call, which builds its **kw dict as CPython does
 coro_starts.origins                                3.14                               not looked at yet

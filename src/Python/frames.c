@@ -8082,6 +8082,24 @@ le_gen_unstarted_frame(struct le_gen_words_s *w, PyCodeObject *co,
 }
 
 DEFINEFN void
+le_gen_unstarted_frame_written(struct le_gen_words_s *w, le_frame_t *to)
+{
+    Py_ssize_t i = unstarted.n == 0 ? -1 : unstarted_find(w);
+    le_frame_t *frame;
+    int k;
+    if (i < 0)
+        return;
+    frame = le_frame_of(unstarted.frames[i]);
+    for (k = 0; k < n_locals_plus(le_pyframe_code(unstarted.frames[i])); k++) {
+        PyObject *v = LE_FRAME_WORD(frame, k);
+        Py_XINCREF(v);
+        Py_XDECREF(le_frame_word_take(to, k));
+        if (v != NULL)
+            le_frame_word_set(to, k, v);
+    }
+}
+
+DEFINEFN void
 le_gen_unstarted_frame_start(struct le_gen_words_s *w, char *base)
 {
     PyFrameObject *f = unstarted_take(w);
