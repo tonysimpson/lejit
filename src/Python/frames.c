@@ -7850,6 +7850,15 @@ le_gen_refs(le_gen_words_t *w, void (*give)(PyObject *))
         if (lv->frame == NULL)
             continue;
         give((PyObject *)lv->frame);
+#if LE_HAS_INTERPRETER_FRAME
+        /* the locals mapping read of a frame object marked running, which
+           its own traverse then leaves out, as CPython's generator visits
+           its frame's */
+        if (le_pyframe_owns(lv->frame) &&
+            le_frame_of(lv->frame)->owner != FRAME_OWNED_BY_FRAME_OBJECT &&
+            le_frame_of(lv->frame)->f_locals != NULL)
+            give(le_frame_of(lv->frame)->f_locals);
+#endif
         if (lv->written != NULL)
             for (i = 0; i < n_locals_plus(le_pyframe_code(lv->frame)); i++)
                 if (lv->written[i] != NOT_WRITTEN && lv->written[i] != NULL)
