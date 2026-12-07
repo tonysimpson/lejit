@@ -2580,28 +2580,11 @@ iter_cannot_raise(PsycoObject *po, PyTypeObject *tp)
 #define iGEN_CODE FIELD_INDEX(GEN_code)
 #define GEN_code_word FMUT(GEN_code)
 #else
-/* A generator's code and its frame object (gi_frame). The code is the one
+/* A generator's code, the one
    field known once read: the generator never changes it. */
 #define GEN_code DEF_FIELD(PyGenObject, gi_code, OB_type)
 #define iGEN_CODE FIELD_INDEX(GEN_code)
 #define GEN_code_word FMUT(GEN_code)
-#define GEN_frame FMUT(DEF_FIELD(PyGenObject, gi_frame, NO_PREV_FIELD))
-#endif
-#if LE_HAS_INTERPRETER_FRAME
-/* a record's words, as its frame's */
-#define REC_words                                                 \
-    FMUT(DEF_ARRAY(PyObject *, offsetof(PyGenObject, gi_iframe) + \
-                                   offsetof(le_frame_t, localsplus)))
-
-#else
-/* a record's words, its frame object's */
-#define REC_words FMUT(DEF_ITEMS(PyFrameObject, f_localsplus))
-
-static vinfo_t *
-gen_frame_base(PsycoObject *po, vinfo_t *vobj)
-{
-    return psyco_get_field(po, vobj, GEN_frame);
-}
 #endif
 
 /* the code object in the field 'df' of the generator 'vgen': read once,
