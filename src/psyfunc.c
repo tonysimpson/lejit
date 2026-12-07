@@ -2593,15 +2593,6 @@ iter_cannot_raise(PsycoObject *po, PyTypeObject *tp)
     FMUT(DEF_ARRAY(PyObject *, offsetof(PyGenObject, gi_iframe) + \
                                    offsetof(le_frame_t, localsplus)))
 
-/* the base the fields of the frame of 'vobj', a generator or record, are
-   read on: itself, its frame inside it */
-static vinfo_t *
-gen_frame_base(PsycoObject *po, vinfo_t *vobj)
-{
-    (void)po;
-    vinfo_incref(vobj);
-    return vobj;
-}
 #else
 /* a record's words, its frame object's */
 #define REC_words FMUT(DEF_ITEMS(PyFrameObject, f_localsplus))
@@ -2677,65 +2668,21 @@ gen_put_i(PsycoObject *po, vinfo_t *vi, defield_t df, long value)
 }
 #endif
 
-/* 'v' put in word 'k' of a record whose words are on 'vwords' (its
-   frame's base, gen_frame_base), made real first, the word taking a
-   reference to it */
-static bool
-record_word_put(PsycoObject *po, vinfo_t *vwords, int k, vinfo_t *v)
-{
-    vinfo_t *w;
-    bool ok;
-    if (!compute_vinfo(v, po))
-        return false;
-#if LE_HAS_FRAME_STACKREFS
-    w = psyco_stackref_from_steal(po, v);
-#else
-    w = v;
-    vinfo_incref(w);
-#endif
-    ok = w != NULL && psyco_put_nth_field(po, vwords, REC_words, k, w);
-    vinfo_xdecref(w, po);
-    if (ok)
-        consume_reference(po, v);
-    return ok;
-}
-
-/* the free variables' cells of the function 'vfunc' of code 'co' put in
-   the words of its record, on 'vwords' (record_word_put), as its
-   COPY_FREE_VARS would (genrecord.c:le_gen_record_start does it in C): 1,
-   or 0 where the cells aren't known, or -1 on error */
-static int
-record_frees_put(PsycoObject *po, vinfo_t *vwords, vinfo_t *vfunc,
-                 PyCodeObject *co)
-{
-    vinfo_t *freebuf[MAX_CALL_FREES], **frees = NULL;
-    int nfrees = le_code_nfrees(co), ofs = le_code_nlocalsplus(co) - nfrees;
-    int i, r = load_frees(po, vfunc, nfrees, freebuf, &frees);
-    for (i = 0; r > 0 && i < nfrees; i++)
-        if (!record_word_put(po, vwords, ofs + i, frees[i]))
-            r = -1;
-    return r;
-}
-
 /* The coroutine a call of 'vfunc' (code 'co') makes, its parameters
-   bound to 'args' (bound_params), written here as CPython's call and
-   RETURN_GENERATOR write it (frames.c:le_gen_new), its parameters in its
-   words and its cells made as le_gen_record_start makes them. Not where
-   CPython would record its origin or give it to a wrapper, nor while
+   bound to 'args' (bound_params), made real in the form ours have. Not
+   where CPython would record its origin or give it to a wrapper, nor while
    tracing or under another eval hook. Where a generator's call runs its
    frame in ceval, which counts it, the recursion limit is tested as for a
    direct call; not where the call counts it 'untested' (an f(*a, **kw)
-   call). 1 with the
-   coroutine in '*out', 0 for the real call, -1 with an exception. */
+   call). 1 with the coroutine in '*out', 0 for the real call, -1 with an
+   exception. */
 static int
 coro_make(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co, vinfo_t *args,
           bool untested, vinfo_t **out)
 {
-    bool takes_iter;
-    long start = le_gen_record_start_unit(co, &takes_iter);
-    int i, r, n = PsycoTuple_Load(args);
-    vinfo_t *vts, *vgen, *vwords;
-    if (start < 0 || takes_iter || n != code_nparams(co))
+    int r, n = PsycoTuple_Load(args);
+    vinfo_t *vts, *vgen;
+    if (n != code_nparams(co))
         return 0;
     vts = load_tstate(po);
     if (vts == NULL)
@@ -2755,44 +2702,16 @@ coro_make(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co, vinfo_t *args,
     vinfo_decref(vts, po);
     if (r != 0)
         return r < 0 ? -1 : 0;
-    /* the arguments made real before the coroutine, whose words are NULL
-       until they are written */
-    for (i = 0; i < n; i++)
-        if (!compute_vinfo(PsycoTuple_GET_ITEM(args, i), po))
-            return -1;
-    vgen = psyco_generic_call(po, le_gen_new, CfCommonNewRefPyObject, "vl",
-                              vfunc, start);
+    /* its parameters, in the real form a compact one made real has */
+    if (!compute_vinfo(args, po))
+        return -1;
+    vgen = psyco_generic_call(po, le_gen_new_real, CfCommonNewRefPyObject,
+                              "vv", vfunc, args);
     if (vgen == NULL)
         return -1;
     Psyco_AssertType(po, vgen, &PyCoro_Type);
-    vwords = gen_frame_base(po, vgen);
-    if (vwords == NULL)
-        goto error;
-    for (i = 0; i < n; i++)
-        if (!record_word_put(po, vwords, i, PsycoTuple_GET_ITEM(args, i))) {
-            vinfo_decref(vwords, po);
-            goto error;
-        }
-    r = 0;
-    if (le_code_ncells(co) == 0 && le_code_nfrees(co) > 0)
-        r = record_frees_put(po, vwords, vfunc, co);
-    vinfo_decref(vwords, po);
-    if (r < 0)
-        goto error;
-    if (r == 0 && (le_code_ncells(co) > 0 || le_code_nfrees(co) > 0)) {
-        vinfo_t *status = psyco_generic_call(po, le_gen_record_start,
-                                             CfReturnTypeInt | CfPyErrIfNeg,
-                                             "vv", vgen, vfunc);
-        if (status == NULL)
-            goto error;
-        vinfo_decref(status, po);
-    }
     *out = vgen;
     return 1;
-
-error:
-    vinfo_decref(vgen, po);
-    return -1;
 }
 
 PyAPI_FUNC(int) _PyGen_SetStopIterationValue(PyObject *);
