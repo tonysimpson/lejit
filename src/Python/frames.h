@@ -41,6 +41,11 @@ le_frame_moved(char *old, char *base);
    and the call's word is emptied, so its exit takes none of it */
 EXTERNFN void
 le_frame_carried(char *old, char *base);
+/* the frame object 'f' (a reference it takes) asked for of a generator's
+   body compiled into its consumer's loop is that body's, paused on its
+   tiny stack at frame base 'base', from now on */
+EXTERNFN void
+le_frame_body_given(PyFrameObject *f, char *base);
 /* The frame object standing for the innermost compiled frame, running
    code 'co' in 'globals' and making the current C call: the real frame
    LeCode_Run runs, or the one asked for already. If it has none, 'make'
@@ -70,9 +75,8 @@ psyco_innermost_function(PyCodeObject *co);
    frame's frame_obj word 'word' is set, calls this with its level and the
    place it returned at (bytes, or -1): the frame object asked for at that
    level goes, left at that place. A generator's body compiled into its
-   consumer's loop has its generator made with its frame
-   (inline_gen_realise): left 'paused' at its yield, the generator is
-   returned (a new reference) for psyco_inline_gen_pause, else closed. */
+   consumer's loop, left 'paused' at its yield, keeps it: it is returned
+   (a new reference) for le_gen_pause_inlined. */
 EXTERNFN PyObject *
 psyco_inline_frame_left(le_frame_rec_t **word, long paused, long level,
                         long place);
@@ -83,15 +87,6 @@ psyco_inline_frame_left(le_frame_rec_t **word, long paused, long level,
    exit (le_frame_take_ownership), left at 'place' (bytes), and goes. */
 EXTERNFN void
 psyco_inline_frame_ends(le_frame_rec_t **word, long level, long place);
-/* the generator 'gen' paused at its yield at 'pos', with its 'nstack'
-   stack items under the value yielded, with the words (borrowed) of its
-   body compiled into its consumer's loop: its locals, then its stack */
-EXTERNFN void
-psyco_inline_gen_pause(PyObject *gen, long pos, long nstack, PyObject **words);
-/* the same for a new generator of the function 'func', made so: a new
-   reference, or NULL with an exception */
-EXTERNFN PyObject *
-psyco_inline_gen_new(PyObject *func, long pos, long nstack, PyObject **words);
 
 /* A compiled frame going on interpreted: psyco_resume_begin, then its
    f_localsplus and value stack items, in order, written by compiled code
@@ -137,12 +132,30 @@ le_gen_of_frame(PyFrameObject *f, PyFunctionObject *func);
 /* The generator, coroutine or async generator a call of 'func' makes, as
    CPython's call leaves it, but with every word of its frame NULL, for
    compiled code to write its arguments and then its cells
-   (genrecord.c:le_gen_record_start). 'start' is the unit of its
-   RETURN_GENERATOR (genrecord.c:le_gen_record_start_unit). No origin is
-   recorded. Tracked; NULL with an exception. */
+   (le_gen_new_cells). 'start' is the unit of its RETURN_GENERATOR
+   (le_gen_new_unit). No origin is recorded. Tracked; NULL with an
+   exception. */
 EXTERNFN PyObject *
 le_gen_new(PyFunctionObject *func, long start);
+/* the unit of RETURN_GENERATOR in the code of a generator function, -1 if
+   it has none or something before it le_gen_new_cells doesn't do other
+   than the iterator a generator expression takes of its argument just
+   before it (LOAD_FAST 0, GET_ITER): then '*takes_iter' is set. 0 where
+   frames are frame objects, whose call makes the frame. */
+EXTERNFN long
+le_gen_new_unit(PyCodeObject *co, bool *takes_iter);
+/* its arguments are in the words of the generator 'gen' le_gen_new made:
+   its cells and free variables are made, as the instructions before
+   RETURN_GENERATOR make them, or the call of 'func' where frames are
+   frame objects. -1 with an exception. */
+EXTERNFN int
+le_gen_new_cells(PyObject *gen, PyObject *func);
 #if LE_HAS_INTERPRETER_FRAME
+/* frame 'f' cleared as CPython clears a frame that ends, but its code,
+   which the caller lets go: a frame object that outlives it takes it;
+   else its locals go, then its function */
+EXTERNFN void
+le_frame_clear(le_frame_t *f);
 /* the generator or coroutine for func, written directly, its frame for the
    caller to fill and the caller to track */
 EXTERNFN PyObject *

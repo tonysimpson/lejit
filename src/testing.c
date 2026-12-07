@@ -3,7 +3,6 @@
    (LEJIT_DEV_TRACE=1) have them, and the code size counts only codestats
    builds (LEJIT_DEV_CODESTATS=1). lejit.c adds them to the module. */
 #include "arenas.h"
-#include "Python/genrecord.h"
 #include "Python/frames.h"
 #include "eval_hook.h"
 #include "segments.h"
@@ -18,6 +17,7 @@
 #include "psyco.h"
 #include "psyfunc.h"
 #include "testing.h"
+#include "Python/genreal.h"
 #include <sched.h>
 
 /* counters for tests and measurements, e.g. that a loop is not compiled
@@ -78,14 +78,8 @@ static const le_stat_t le_stat_table[] = {
     {"block_moves", 0, {&le_stat_block_moves}},
     /* machine code not freed yet, and references never to be dropped */
     {"code_live", 2, {&le_code_bytes_live, &psyco_stat_kept_for_good}},
-    /* virtual generators' records (Python/genrecord.c) */
-    {"gen_records",
-     6,
-     {&le_stat_gen_records[0], &le_stat_gen_records[1],
-      &le_stat_gen_records[2], &le_stat_gen_records[3],
-      &le_stat_gen_records[4], &le_stat_gen_records[5]},
-     {"made", "escaped", "dropped_paused", "running", "ended",
-      "closed_unrun"}},
+    /* generators made real (Python/genreal.c:le_gen_make_real) */
+    {"gen_real", 0, {&le_stat_gen_real}},
     /* exceptions thrown into faces, raised compiled (eval_hook.c) */
     {"gen_throws", 0, {&le_stat_gen_throws}},
     /* code moved after its compile, code that stayed, and relocations kept

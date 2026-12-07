@@ -815,6 +815,10 @@ params_put(PyGenObject *gen, PyFunctionObject *func, uintptr_t *params, int n)
 }
 #endif
 
+#if ALL_CHECKS
+DEFINEVAR long le_stat_gen_real;
+#endif
+
 DEFINEFN PyObject *
 le_gen_make_real(le_compact_t *c)
 {
@@ -828,6 +832,7 @@ le_gen_make_real(le_compact_t *c)
     gen = real_new(func);
     if (gen == NULL)
         return NULL;
+    LE_STAT(le_stat_gen_real++);
     w = le_gen_real_words((PyObject *)gen);
     *w = *from;
     if (w->stack != le_gen_no_stack)

@@ -707,20 +707,31 @@ static le_compact_t *pausing = NULL;
 
 DEFINEVAR code_t **psyco_gen_resume_only_at = NULL;
 
-/* the entry of 'p', compiled the first time; NULL with an exception */
+/* the entry of 'p' for the function 'func', compiled the first time;
+   NULL with an exception */
 static code_t *
-pause_entry(PyCodeObject *co, le_code_extra_t *x, le_gen_pause_t *p)
+pause_entry(PyCodeObject *co, le_code_extra_t *x, le_gen_pause_t *p,
+            PyFunctionObject *func)
 {
-    PyFunctionObject *func = p->func;
 #if LE_HAS_FRAME_BUILTINS_OF_FUNCTION
     PyObject *builtins = func->func_builtins;
 #else
     PyObject *builtins = psy_get_builtins(func->func_globals);
 #endif
-    PyObject *found, *entry, *kept;
-    code_t *at;
+    PyObject *found, *entry, *kept, *key = p->key;
+    code_t *at = NULL;
     if (builtins == NULL)
         return NULL;
+    if (p->func == NULL) {
+        /* the function known only now: its globals and builtins head the
+           key */
+        long head[2] = {(long)func->func_globals, (long)builtins};
+        key = PyBytes_FromStringAndSize(PyBytes_AS_STRING(p->key),
+                                        PyBytes_GET_SIZE(p->key));
+        if (key == NULL)
+            return NULL;
+        memcpy(PyBytes_AS_STRING(key), head, sizeof head);
+    }
     if (x->body_pauses == NULL && (x->body_pauses = PyDict_New()) == NULL)
         return NULL;
     /* what a frame object of a real one without its function is made
@@ -729,39 +740,45 @@ pause_entry(PyCodeObject *co, le_code_extra_t *x, le_gen_pause_t *p)
         x->body_globals = func->func_globals;
         x->body_builtins = builtins;
     }
-    found = PyDict_GetItem(x->body_pauses, p->key);
-    if (found != NULL)
-        return (code_t *)PyLong_AsVoidPtr(PyTuple_GET_ITEM(found, 1));
+    found = PyDict_GetItem(x->body_pauses, key);
+    if (found != NULL) {
+        at = (code_t *)PyLong_AsVoidPtr(PyTuple_GET_ITEM(found, 1));
+        goto done;
+    }
     entry = le_gen_pause_compile(co, x, func->func_globals, builtins, p, &at);
     if (entry == NULL)
-        return NULL;
+        goto done;
     if (entry == Py_None) {
         Py_DECREF(entry);
         PyErr_SetString(PyExc_SystemError,
-                        "LeJIT: a paused coroutine's entry failed to compile");
-        return NULL;
+                        "LeJIT: a paused body's entry failed to compile");
+        at = NULL;
+        goto done;
     }
     kept = Py_BuildValue("(NN)", entry, PyLong_FromVoidPtr(at));
-    if (kept == NULL || PyDict_SetItem(x->body_pauses, p->key, kept) < 0) {
-        Py_XDECREF(kept);
-        return NULL;
-    }
-    Py_DECREF(kept);
+    if (kept == NULL || PyDict_SetItem(x->body_pauses, key, kept) < 0)
+        at = NULL;
+    Py_XDECREF(kept);
+done:
+    if (key != p->key)
+        Py_DECREF(key);
     return at;
 }
 
-DEFINEFN PyObject **
-le_gen_pause_new(le_gen_pause_t *p, char *call_base)
+/* the block of a body of 'func' paused as 'p' says, its tiny stack
+   allocated, its words zeroed at '*words', listed highest first, and its
+   call address the entry; NULL with an exception */
+static le_compact_t *
+pause_block(le_gen_pause_t *p, PyFunctionObject *func, PyObject ***words)
 {
-    PyCodeObject *co = (PyCodeObject *)p->func->func_code;
+    PyCodeObject *co = (PyCodeObject *)func->func_code;
     le_code_extra_t *x = le_code_extra(co);
     le_layout_t *layout;
     le_compact_t *c;
-    le_gen_words_t *w;
     code_t *at;
     char *stack;
     long depth = PAUSE_DEPTH(co, p);
-    if (x == NULL || (at = pause_entry(co, x, p)) == NULL ||
+    if (x == NULL || (at = pause_entry(co, x, p, func)) == NULL ||
         (layout = le_gen_layout(co)) == NULL ||
         (c = LeBlock_New(layout)) == NULL)
         return NULL;
@@ -772,31 +789,26 @@ le_gen_pause_new(le_gen_pause_t *p, char *call_base)
         le_compact_drop(c);
         return NULL;
     }
-    w = LE_GEN_BLOCK_WORDS(c);
     c->slots[0] = (uintptr_t)at;
     c->slots[1] = (uintptr_t)stack;
-    Py_INCREF(p->func);
-    c->slots[2] = (uintptr_t)p->func;
-    LE_GEN_TOP(stack)->owner = w;
+    Py_INCREF(func);
+    c->slots[2] = (uintptr_t)func;
+    LE_GEN_TOP(stack)->owner = LE_GEN_BLOCK_WORDS(c);
     /* the resume finds the frame base the yield would have pushed */
     LE_GEN_TOP(stack)->sp = stack - depth - sizeof(long);
     *(char **)(stack - depth - sizeof(long)) = LE_GEN_FRAME_BASE(stack);
     ((PyObject **)(stack - LE_GEN_FRAME_DEPTH))[0] = NULL; /* frame_obj */
     memset(stack - depth, 0, depth - LE_GEN_FRAME_DEPTH);
-    le_frame_carried(call_base, LE_GEN_FRAME_BASE(stack));
-    pausing = c;
-    return (PyObject **)(stack - depth);
+    *words = (PyObject **)(stack - depth);
+    return c;
 }
 
-DEFINEFN PyObject *
-le_gen_pause_end(le_gen_pause_t *p, PyObject *value)
+/* the words written at 'words' each given a reference of its own; -1
+   with an exception */
+static int
+pause_words_own(le_gen_pause_t *p, le_compact_t *c, PyObject **words)
 {
-    PyCodeObject *co = (PyCodeObject *)p->func->func_code;
-    le_compact_t *c = pausing;
-    char *stack = (char *)c->slots[1]; /* the words' stack */
-    PyObject **words = (PyObject **)(stack - PAUSE_DEPTH(co, p));
     int i;
-    pausing = NULL;
     /* the first listed is the highest */
     for (i = 0; i < p->nwords; i++) {
         PyObject *v = words[p->nwords - 1 - i];
@@ -809,13 +821,64 @@ le_gen_pause_end(le_gen_pause_t *p, PyObject *value)
     if (p->handled >= 0) {
         PyObject **saved = &words[p->nwords - 1 - p->handled];
         /* out of memory, the block is left: closing it would run it */
-        if (le_gen_exc_take(LE_GEN_FRAME_BASE(stack), *saved) < 0)
-            return NULL;
+        if (le_gen_exc_take(LE_GEN_FRAME_BASE((char *)c->slots[1]), *saved) <
+            0)
+            return -1;
         Py_SETREF(*saved, Py_NewRef(Py_None));
     }
+#else
+    (void)c;
 #endif
+    return 0;
+}
+
+DEFINEFN PyObject **
+le_gen_pause_new(le_gen_pause_t *p, char *call_base)
+{
+    PyObject **words;
+    le_compact_t *c = pause_block(p, p->func, &words);
+    if (c == NULL)
+        return NULL;
+    le_frame_carried(call_base, LE_GEN_FRAME_BASE((char *)c->slots[1]));
+    pausing = c;
+    return words;
+}
+
+DEFINEFN PyObject *
+le_gen_pause_end(le_gen_pause_t *p, PyObject *value)
+{
+    PyCodeObject *co = (PyCodeObject *)p->func->func_code;
+    le_compact_t *c = pausing;
+    char *stack = (char *)c->slots[1]; /* the words' stack */
+    pausing = NULL;
+    if (pause_words_own(p, c, (PyObject **)(stack - PAUSE_DEPTH(co, p))) < 0)
+        return NULL;
     Py_INCREF(value);
     return psyco_coro_suspend_keep((PyObject *)c, value);
+}
+
+DEFINEFN le_compact_t *
+le_gen_pause_inlined(le_gen_pause_t *p, PyFunctionObject *func,
+                     PyObject **words, PyFrameObject *frame)
+{
+    PyObject **at;
+    le_compact_t *c = pause_block(p, func, &at);
+    int i;
+    if (c == NULL) {
+        Py_XDECREF(frame);
+        return NULL;
+    }
+    for (i = 0; i < p->nwords; i++)
+        if (p->kinds[i] != LE_GEN_PAUSE_NULL)
+            at[p->nwords - 1 - i] = words[i];
+    if (pause_words_own(p, c, at) < 0) {
+        Py_XDECREF(frame);
+        le_compact_drop(c);
+        return NULL;
+    }
+    if (frame != NULL)
+        le_frame_body_given(frame, LE_GEN_FRAME_BASE((char *)c->slots[1]));
+    return c;
 }
 
 /*** Steps from C ***/

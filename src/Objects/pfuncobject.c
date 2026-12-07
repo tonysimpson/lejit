@@ -11,7 +11,6 @@
  * known at run time is not promoted, only its code
  * (psyfunc.c:psyco_call_closure).
  */
-#include "../Python/genrecord.h"
 #include "pfuncobject.h"
 #include "../generators.h"
 #include "../psyfunc.h"
@@ -321,77 +320,6 @@ PsycoInlineGen_SetPlace(PsycoObject *po, vinfo_t *v, long place)
     vinfo_decref(v->array->items[iINLGEN_PLACE], po);
     v->array->items[iINLGEN_PLACE] =
         vinfo_new(CompileTime_NewSk(sk_new(place, SkFlagFixed)));
-}
-
-static source_virtual_t psyco_virtual_gen;
-
-static bool
-compute_vgen(PsycoObject *po, vinfo_t *v)
-{
-    vinfo_t *f = vinfo_getitem(v, iGENEXPR_FUNC);
-    vinfo_t *rec = vinfo_getitem(v, iVGEN_RECORD);
-    vinfo_t *g;
-    int i;
-    if (f == NULL || rec == NULL)
-        return false;
-    g = psyco_generic_call(po, le_gen_record_escape, CfCommonNewRefPyObject,
-                           "vv", rec, f);
-    if (g == NULL)
-        return false;
-    for (i = iGENEXPR_FUNC; i <= iGENEXPR_GLOBALS; i++) {
-        vinfo_xdecref(v->array->items[i], po);
-        v->array->items[i] = NULL;
-    }
-    vinfo_move(po, v, g);
-    return true;
-}
-
-DEFINEFN bool
-PsycoGenBlock_Check(vinfo_t *v)
-{
-    return PsycoInstance_IsCompact(v) && v->array->count > iGENBLOCK_RECORD &&
-           v->array->items[iGENBLOCK_RECORD] != NULL;
-}
-
-DEFINEFN vinfo_t *
-PsycoGen_Record(vinfo_t *v)
-{
-    if (PsycoVgen_Check(v)) {
-        vinfo_t *b = v->array->items[iVGEN_BLOCK];
-        return b != NULL && PsycoInstance_IsCompact(b)
-                   ? v->array->items[iVGEN_RECORD]
-                   : NULL;
-    }
-    if (PsycoGenBlock_Check(v))
-        return v->array->items[iGENBLOCK_RECORD];
-    return NULL;
-}
-
-DEFINEFN bool
-PsycoGenBlock_FromHeld(PsycoObject *po, vinfo_t *v, le_layout_t *layout)
-{
-    vinfo_t *rec, *block;
-    if (PsycoGenBlock_Check(v))
-        return true;
-    /* the record keeps the run-time value, which owns nothing: the
-       word's count is the block's word's now */
-    rec = vinfo_new(remove_rtref(v->source));
-    RTVINFO_MOVE(rec->source, rec);
-    block = integer_add_i(po, rec, -(long)offsetof(le_compact_t, slots), true);
-    if (block == NULL) {
-        vinfo_decref(rec, po);
-        return false;
-    }
-    PsycoCompact_Become(po, v, block, layout);
-    vinfo_setitem(po, v, iGENBLOCK_RECORD, rec);
-    return true;
-}
-
-DEFINEFN bool
-PsycoVgen_Check(vinfo_t *v)
-{
-    return is_virtualtime(v->source) &&
-           VirtualTime_Get(v->source) == &psyco_virtual_gen;
 }
 
 /***************************************************************/
@@ -1009,5 +937,4 @@ psy_funcobject_init(void)
     /* a weight of nothing: at a merge point the nested weight's limit would
        make it real */
     INIT_SVIRTUAL_NOCALL(psyco_inline_gen, compute_inline_gen, 0);
-    INIT_SVIRTUAL_NOCALL(psyco_virtual_gen, compute_vgen, 1);
 }

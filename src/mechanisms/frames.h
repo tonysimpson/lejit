@@ -388,60 +388,24 @@ le_frame_gen(le_frame_t *f)
    running and cleared, where CPython has one (FRAME_COMPLETED) */
 #define LE_GEN_ENDED_STATE \
     (FRAME_CLEARED - FRAME_EXECUTING > 1 ? FRAME_EXECUTING + 1 : FRAME_CLEARED)
-/* A virtual generator's record (Python/genrecord.c): where a generator's
-   body that compiled code runs before any generator object exists keeps
-   its paused state between runs, in its block. It is laid out as a
-   generator object, of the record's type, never tracked or deallocated,
-   so that the body reads and writes either the same way; when it escapes
-   its frame moves to its face, a generator of its own. It is never in a
-   thread's chain; a frame object asked for while its body runs is a view
-   of its frame, as of a generator's, until the record lets the frame go.
-   CPython's code tells a generator's frame by its owner, and takes a frame
-   owned by anything but the thread, a generator or a frame object for one
-   it has not started (3.14's _PyFrame_IsIncomplete), so a record's frame
-   is owned as a frame object's own frame is, and is told from one by what
-   is where a frame object's type would be: never PyFrame_Type in a
-   generator's header. */
-typedef PyGenObject le_gen_record_t;
-#define LE_FRAME_OWNED_BY_RECORD FRAME_OWNED_BY_FRAME_OBJECT
-extern PyTypeObject le_gen_record_type; /* Python/genrecord.c */
 /* how far a generator's state is before its frame */
 #define LE_GEN_STATE_GAP \
     (offsetof(PyGenObject, gi_iframe) - offsetof(PyGenObject, gi_frame_state))
-static inline le_frame_t *
-le_record_frame(le_gen_record_t *r)
-{
-    return (le_frame_t *)&r->gi_iframe;
-}
-static inline le_gen_record_t *
-le_frame_record(le_frame_t *f)
-{
-    return (le_gen_record_t *)((char *)f - offsetof(PyGenObject, gi_iframe));
-}
-static inline int
-le_frame_is_record(le_frame_t *f)
-{
-    return f->owner == LE_FRAME_OWNED_BY_RECORD &&
-           Py_TYPE((PyObject *)((char *)f -
-                                offsetof(PyFrameObject, _f_frame_data))) !=
-               &PyFrame_Type;
-}
-/* the state of the generator or record whose frame f is */
+/* the state of the generator whose frame f is */
 static inline int8_t *
 le_frame_gen_state(le_frame_t *f)
 {
     return (int8_t *)((char *)f - LE_GEN_STATE_GAP);
 }
 /* the frame is a generator's, resumed: the call of a generator function
-   runs its frame first to RETURN_GENERATOR, which makes the generator. Or
-   a record's. */
+   runs its frame first to RETURN_GENERATOR, which makes the generator */
 static inline int
 le_frame_is_gen(le_frame_t *f)
 {
-    return f->owner == FRAME_OWNED_BY_GENERATOR || le_frame_is_record(f);
+    return f->owner == FRAME_OWNED_BY_GENERATOR;
 }
 /* the frame is running, as frame.clear() sees it: the thread's, or a
-   generator's or record's while it runs */
+   generator's while it runs */
 static inline int
 le_frame_executing(le_frame_t *f)
 {
@@ -1025,9 +989,9 @@ le_frame_stack_depth(PyFrameObject *f)
     return (int)(f->f_stacktop - f->f_valuestack);
 #endif
 }
-/* the frame is a generator's, a coroutine's or an async generator's, or
-   a virtual generator's record's: CPython links such a frame to its
-   generator (f_gen) from the generator's making to its end */
+/* the frame is a generator's, a coroutine's or an async generator's:
+   CPython links such a frame to its generator (f_gen) from the
+   generator's making to its end */
 static inline int
 le_frame_is_gen(le_frame_t *f)
 {
@@ -1058,31 +1022,6 @@ le_gen_frame_sent_pushed(le_frame_t *f)
     return LE_HAS_OPCODE_GEN_START || f->f_lasti != -1;
 }
 #define le_frame_iterators_real(f, nstack) true
-/* A virtual generator's record (Python/genrecord.c): where a generator's
-   body that compiled code runs before any generator object exists keeps
-   its paused state between runs, in its block. It is laid out as a
-   generator object, of the record's type, never tracked or deallocated,
-   holding a frame object of its own, untracked and linked to it as a
-   generator's frame is (f_gen), so that the body reads and writes either
-   the same way; when it escapes its frame object moves to its face, a
-   generator of its own. */
-typedef PyGenObject le_gen_record_t;
-extern PyTypeObject le_gen_record_type; /* Python/genrecord.c */
-static inline le_frame_t *
-le_record_frame(le_gen_record_t *r)
-{
-    return r->gi_frame;
-}
-static inline le_gen_record_t *
-le_frame_record(le_frame_t *f)
-{
-    return (le_gen_record_t *)f->f_gen;
-}
-static inline int
-le_frame_is_record(le_frame_t *f)
-{
-    return f->f_gen != NULL && Py_TYPE(f->f_gen) == &le_gen_record_type;
-}
 /* compiled code pauses it at a yield, before storing its locals and stack
    items */
 static inline void
@@ -1372,7 +1311,7 @@ le_frame_finish(PyThreadState *ts, le_frame_t *f, PyObject *result,
 #if LE_HAS_EVAL_FRAME_POPS
 #if !LE_HAS_FRAME_CLEAR_AND_POP_LINKABLE
 extern void
-le_frame_clear(le_frame_t *f); /* Python/genrecord.c */
+le_frame_clear(le_frame_t *f); /* Python/frames.c */
 #endif
 extern void
 psyco_frame_returned(le_frame_t *f); /* Python/frames.c */
