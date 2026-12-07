@@ -3003,14 +3003,16 @@ level_end(frame_level_t *lv, long place)
     outlives = Py_REFCNT(f) > 1 || real;
 #if LE_HAS_INTERPRETER_FRAME
     /* ceval ran it and, as this held it, left the frame's words in the
-       object: they go now, before its locals dict, as a returning frame's
-       do (frame_dealloc would drop the dict first) */
+       object: they go now, before its locals dict and in its order, as a
+       returning frame's do (frame_dealloc would drop the dict first) */
     if (!outlives && resumed && le_pyframe_owns(f) &&
         le_frame_stack_depth(f->f_frame) >= 0) {
         le_frame_t *own = f->f_frame;
         int k,
             n = LE_FRAME_CODE(own)->co_nlocalsplus + le_frame_stack_depth(own);
-        for (k = 0; k < n; k++) Py_XDECREF(le_frame_word_take(own, k));
+        for (k = 0; k < n; k++)
+            Py_XDECREF(le_frame_word_take(
+                own, LE_HAS_FRAME_CLEARED_LAST_FIRST ? n - 1 - k : k));
         Py_CLEAR(own->f_locals);
     }
 #endif
