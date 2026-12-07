@@ -2685,11 +2685,7 @@ coro_make(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co, vinfo_t *args,
     vinfo_decref(vts, po);
     if (r != 0)
         return r < 0 ? -1 : 0;
-    /* its parameters, in the real form a compact one made real has */
-    if (!compute_vinfo(args, po))
-        return -1;
-    vgen = psyco_generic_call(po, le_gen_new_real, CfCommonNewRefPyObject,
-                              "vv", vfunc, args);
+    vgen = psyco_gen_new_real(po, vfunc, args);
     if (vgen == NULL)
         return -1;
     Psyco_AssertType(po, vgen, &PyCoro_Type);

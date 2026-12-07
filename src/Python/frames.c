@@ -7942,6 +7942,22 @@ le_gen_unstarted_frame(struct le_gen_words_s *w, PyCodeObject *co,
         unstarted.frames = fs;
         unstarted.cap = cap;
     }
+#if !LE_HAS_CODE_LOCALSPLUS
+    /* where the call makes the cells, an argument's moves into its cell,
+       which the start takes (generators.c:start_from) */
+    for (k = 0; k < le_code_ncells(co); k++) {
+        int slot = le_code_cell_slot(co, k), arg = le_code_cell_arg(co, k);
+        PyObject *cell;
+        if (LE_FRAME_WORD(from, slot) != NULL)
+            continue;
+        cell = PyCell_New(arg >= 0 ? LE_FRAME_WORD(from, arg) : NULL);
+        if (cell == NULL)
+            return NULL;
+        if (arg >= 0)
+            Py_XDECREF(le_frame_word_take(from, arg));
+        le_frame_word_set(from, slot, cell);
+    }
+#endif
     f = psyco_build_pyframe(co, globals, func);
     if (f == NULL)
         return NULL;

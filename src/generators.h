@@ -178,11 +178,14 @@ le_gen_function(le_gen_words_t *w);
 EXTERNFN le_compact_t *
 le_gen_create(PyFunctionObject *func, PyObject *const *args, Py_ssize_t nargs);
 
-/* a new real generator of 'func' called with the parameters 'params', a
-   tuple, as compiled code makes one that escapes; NULL with an
+/* a new real generator of 'func' called with the 'n' parameters
+   'params', as compiled code makes one that escapes; NULL with an
    exception */
 EXTERNFN PyObject *
-le_gen_new_real(PyObject *func, PyObject *params);
+le_gen_new_real(PyObject *func, PyObject **params, long n);
+/* the same with the parameters in the tuple 'params' */
+EXTERNFN PyObject *
+le_gen_new_real_tuple(PyObject *func, PyObject *params);
 
 /* the running body's stack made as big as its compiles need, after a
    call-out from its code */

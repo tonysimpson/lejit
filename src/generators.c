@@ -483,7 +483,10 @@ typedef struct {
     uintptr_t *block_params;
     PyObject **frame_params; /* 3.7-3.10 */
     PyObject *globals, *builtins, *closure;
-    bool frame_cells; /* the frame holds the cells (le_gen_real_adopted) */
+    /* the frame holds the cells: adopted (le_gen_real_adopted), or, where
+       the call makes them, made for its frame object
+       (frames.c:le_gen_unstarted_frame) */
+    bool frame_cells;
 } start_from_t;
 
 /* parameter i, a reference taken from where it was, real */
@@ -544,6 +547,7 @@ start_from(le_gen_words_t *w, start_from_t *s)
         func = le_frame_function(f);
 #else
         PyFrameObject *f = ((PyGenObject *)s->g)->gi_frame;
+        s->frame_cells = true;
         s->frame_params = f->f_localsplus;
         s->globals = f->f_globals;
         s->builtins = f->f_builtins;
@@ -993,7 +997,7 @@ coro_watched_now(PyFunctionObject *func)
 }
 
 DEFINEFN PyObject *
-le_gen_new_real(PyObject *func, PyObject *params)
+le_gen_new_real(PyObject *func, PyObject **params, long n)
 {
     le_compact_t *c;
     PyObject *g;
@@ -1002,16 +1006,33 @@ le_gen_new_real(PyObject *func, PyObject *params)
         return NULL;
     /* CPython's own call, which leaves it to ceval, or records a
        coroutine's origin or gives it to a wrapper */
-    if (r == 0 || coro_watched_now((PyFunctionObject *)func))
-        return le_call_with_params(func, params);
-    c = le_gen_create((PyFunctionObject *)func, &PyTuple_GET_ITEM(params, 0),
-                      PyTuple_GET_SIZE(params));
+    if (r == 0 || coro_watched_now((PyFunctionObject *)func)) {
+        PyObject *t = PyTuple_New(n);
+        long i;
+        if (t == NULL)
+            return NULL;
+        for (i = 0; i < n; i++) {
+            Py_INCREF(params[i]);
+            PyTuple_SET_ITEM(t, i, params[i]);
+        }
+        g = le_call_with_params(func, t);
+        Py_DECREF(t);
+        return g;
+    }
+    c = le_gen_create((PyFunctionObject *)func, params, n);
     if (c == NULL)
         return NULL;
     Le_INCREF((uintptr_t)c | LE_COMPACT_TAG);
     g = le_compact_real(c);
     le_compact_drop(c);
     return g;
+}
+
+DEFINEFN PyObject *
+le_gen_new_real_tuple(PyObject *func, PyObject *params)
+{
+    return le_gen_new_real(func, &PyTuple_GET_ITEM(params, 0),
+                           (long)PyTuple_GET_SIZE(params));
 }
 
 /*** A yield from's or await's loop thrown into (GS 24) ***/
