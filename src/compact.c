@@ -293,7 +293,8 @@ block_links(le_compact_t *c, void (*see)(uintptr_t, void *), void *arg)
     if (l->ops != NULL)
         return;
     for (left = l->refs; left != 0; left &= left - 1)
-        see(c->slots[__builtin_ctz(left)], arg);
+        if (c->slots[__builtin_ctz(left)] != 0)
+            see(c->slots[__builtin_ctz(left)], arg);
     if (l->var_refs) {
         var_run(c, l, &run);
         for (i = 0; i < run.n; i++) see(run.words[i], arg);
@@ -1497,8 +1498,14 @@ static bool
 word_widen(uintptr_t w, int from, int to, uintptr_t *out)
 {
     PyObject *o;
-    if (from == to || from == LE_SLOT_LINK) {
+    if (from == to || from == LE_SLOT_LINK ||
+        (from == LE_SLOT_LINK_OR_NONE && w != 0)) {
         *out = w;
+        return true;
+    }
+    if (to == LE_SLOT_LINK_OR_NONE) {
+        /* from None */
+        *out = 0;
         return true;
     }
     if (to == LE_SLOT_BOOL) {
@@ -1527,8 +1534,10 @@ le_block_move(le_compact_t *c, le_layout_t *to)
     for (s = 0; s < from->nslots; s++) {
         if (word_widen(c->slots[s], from->kinds[s], to->kinds[s], &words[s]))
             continue;
+        /* the references word_widen made: a value boxed */
         while (--s >= 0)
-            if (!LE_SLOT_HOLDS(from->kinds[s]) && LE_SLOT_HOLDS(to->kinds[s]))
+            if (words[s] != c->slots[s] && words[s] != 0 &&
+                to->kinds[s] == LE_SLOT_OBJECT)
                 Py_DECREF((PyObject *)words[s]);
         return -1;
     }
@@ -1957,6 +1966,12 @@ slot_value(int kind, uintptr_t w, le_fill_t *f)
             value = w ? Py_True : Py_False;
             Py_INCREF(value);
             return value;
+        case LE_SLOT_LINK_OR_NONE:
+            if (w == 0) {
+                Py_INCREF(Py_None);
+                return Py_None;
+            }
+            break;
     }
     if (!(w & LE_COMPACT_TAG))
         value = (PyObject *)w;
@@ -3925,8 +3940,8 @@ quarantine_drain(void)
 }
 
 static const char *const kind_names[LE_SLOT_KINDS] = {
-    "object", "int",  "float", "None", "True",
-    "False",  "bool", "link",  "unset"};
+    "object", "int",  "float", "None",         "True",
+    "False",  "bool", "link",  "link or None", "unset"};
 
 static bool
 is_layout(uintptr_t a)
@@ -4085,6 +4100,10 @@ check_part(le_compact_t *c, le_run_t *r, Py_ssize_t i, const char *op)
             if (w == POISON)
                 fail(op, c, NULL, "%s %ld is poisoned", where, (long)i);
             break;
+        case LE_SLOT_LINK_OR_NONE:
+            if (w == 0)
+                break;
+            /* fall through */
         case LE_SLOT_LINK:
             if (!(w & LE_COMPACT_TAG))
                 fail(op, c, NULL, "%s %ld, a link, untagged: %#lx", where,

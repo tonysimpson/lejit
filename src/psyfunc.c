@@ -132,8 +132,10 @@ fix_run_time_args(PsycoObject *po, vinfo_array_t *target,
                     sources[argc] = a->source;
                 }
                 po->stack_depth += sizeof(long);
-                /* arguments get borrowed references */
-                b->source = RunTime_NewStack(po->stack_depth, false, false);
+                /* arguments get borrowed references; a block word that
+                   may be NULL (a link or None's) stays one */
+                b->source = RunTime_NewStack(po->stack_depth, false, false) |
+                            (a->source & RunTime_MaybeNull);
             }
             extra_assert(b == target->items[i]);
             a->tmp = NULL;
@@ -1747,7 +1749,8 @@ static bool
 instance_spared(vinfo_t *v)
 {
     return PsycoInstance_IsVirtual(v) || PsycoInstance_IsCompact(v) ||
-           PsycoList_IsVirtual(v) || PsycoDict_IsShaped(v);
+           PsycoCompact_IsLink(v) || PsycoList_IsVirtual(v) ||
+           PsycoDict_IsShaped(v);
 }
 
 static bool
@@ -1756,12 +1759,14 @@ tuple_or_instance_spared(vinfo_t *v)
     return tuple_spared(v) || instance_spared(v);
 }
 
-/* compact instances go into a separately compiled callee as they are: it
-   reads and writes the caller's block (pobject.c:PsycoInstance_MakeCompact) */
+/* compact instances, and links or None, go into a separately compiled
+   callee as they are: it reads and writes the caller's block
+   (pobject.c:PsycoInstance_MakeCompact) */
 static bool
 tuple_or_compact_spared(vinfo_t *v)
 {
-    return tuple_spared(v) || PsycoInstance_IsCompact(v);
+    return tuple_spared(v) || PsycoInstance_IsCompact(v) ||
+           PsycoCompact_IsLink(v);
 }
 
 #define MAX_SHARED_TUPLES 8
