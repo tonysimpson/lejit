@@ -10,6 +10,11 @@
 EXTERNFN PyObject *
 le_gen_real_of_words(le_gen_words_t *w);
 
+#if ALL_CHECKS
+/* generators made real (le_gen_make_real), for lejit._core._stats */
+EXTERNVAR long le_stat_gen_real;
+#endif
+
 /* the words of a block's generator made real during a step compiled for
    the block ('w', the block's words): its real object's, published */
 EXTERNFN le_gen_words_t *

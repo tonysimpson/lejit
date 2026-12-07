@@ -1559,6 +1559,32 @@ def _unraisable(run):
 
 
 @probe
+def GEN_ITERNEXT_SILENT_END():
+    """a traced for loop over a generator that returns None sees no
+    exception event as the loop ends (run: sys.settrace)"""
+    events = []
+
+    def g():
+        yield 1
+
+    def loop():
+        for _ in g():
+            pass
+
+    def tracer(frame, event, arg):
+        if frame.f_code is loop.__code__:
+            events.append(event)
+        return tracer
+    old = sys.gettrace()
+    sys.settrace(tracer)
+    try:
+        loop()
+    finally:
+        sys.settrace(old)
+    return 'exception' not in events, 'run: the loop saw %r' % (events,)
+
+
+@probe
 def GEN_CLOSE_SEND_EX2():
     """an async generator that returns as its finaliser closes it raises
     nothing (run: sys.unraisablehook)"""

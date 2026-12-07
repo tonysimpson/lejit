@@ -351,11 +351,13 @@ enum {
     LE_GEN_PAUSE_GEN /* a compact generator of codes[i] */
 };
 typedef struct {
-    PyFunctionObject *func; /* the coroutine's, pinned by the code */
-    PyObject *key;          /* the entry's key, bytes, pinned */
-    int place;              /* the yield the body pauses at */
-    int nstack;             /* the stack items under the value yielded */
-    int nblocks;            /* the block stack's, without an exception table */
+    /* the body's function, pinned by the code; NULL where it is known
+       only at run time, the key's globals and builtins then 0 */
+    PyFunctionObject *func;
+    PyObject *key; /* the entry's key, bytes, pinned */
+    int place;     /* the yield the body pauses at */
+    int nstack;    /* the stack items under the value yielded */
+    int nblocks;   /* the block stack's, without an exception table */
     int blocks[3 * LE_MAXBLOCKS];
     int nwords;
     signed char *kinds;
@@ -367,6 +369,10 @@ typedef struct {
     code_t *entry;
     uint64_t epoch;
     le_layout_t *layout;
+    /* where 'func' is NULL, the entry last found and the globals and
+       builtins it was found for */
+    PyObject *last_globals, *last_builtins;
+    code_t *last_at;
 } le_gen_pause_t;
 /* the address of the lowest of the paused coroutine's words, as
    le_gen_pause_t lists them highest first: its block made and kept for
@@ -380,12 +386,39 @@ le_gen_pause_new(le_gen_pause_t *p, char *call_base);
    psyco_coro_taken): the marker the body returns (psyco_coro_suspended) */
 EXTERNFN PyObject *
 le_gen_pause_end(le_gen_pause_t *p, PyObject *value);
-/* the body entry of a coroutine paused as 'p' says, compiled: its codebuf,
+/* A generator compiled into its consumer's loop (psyfunc.c:
+   psyco_gen_inline_next), escaping paused as 'p' says, of the function
+   'func': compact there, as le_gen_pause_new and le_gen_pause_end make a
+   coroutine, with no await to take it. 'words' are its words, listed as
+   'p' lists them, borrowed; 'frame' is the frame object asked for of its
+   body while it ran in the loop, if any, a reference taken, its body's
+   from now on. The block, a reference of its own, or NULL with an
+   exception. */
+EXTERNFN le_compact_t *
+le_gen_pause_inlined(le_gen_pause_t *p, PyFunctionObject *func,
+                     PyObject **words, PyFrameObject *frame);
+/* the same where something asked for its real object while it ran
+   (Python/frames.c:le_frame_left_coro_waiting): that object filled, a new
+   reference; NULL with an exception */
+EXTERNFN PyObject *
+le_gen_pause_inlined_real(le_gen_pause_t *p, PyFunctionObject *func,
+                          PyObject **words, PyFrameObject *frame);
+/* the body entry of a body paused as 'p' says, compiled: its codebuf,
    with its call address in '*at'; Py_None where it can't be; NULL with an
    exception (eval_hook.c) */
 EXTERNFN PyObject *
 le_gen_pause_compile(PyCodeObject *co, le_code_extra_t *x, PyObject *globals,
                      PyObject *builtins, le_gen_pause_t *p, code_t **at);
+/* the description of a generator of code 'co' compiled into its
+   consumer's loop, paused at the yield 'place' with 'nstack' stack items
+   under the value yielded, of the function 'func', or NULL where that is
+   known only at run time: 'words' its locals then those items, each
+   computed but those a compact generator stands for; NULL with an error
+   (pycompiler.c) */
+EXTERNFN le_gen_pause_t *
+psyco_gen_pause_inlined(PsycoObject *po, PyCodeObject *co,
+                        PyFunctionObject *func, int place, int nstack,
+                        vinfo_t **words);
 /* the frame such an entry is compiled from (vcompiler.c) */
 EXTERNFN PsycoObject *
 PsycoObject_FromBodyPause(PyCodeObject *co, PyObject *globals,
@@ -424,6 +457,16 @@ psyco_gen_resume(PsycoObject *po, vinfo_t *vgen, vinfo_t *vsent, int how,
    layout's 'real' op) */
 EXTERNFN PyObject *
 le_gen_make_real(le_compact_t *c);
+/* the real object of a coroutine's body running as a plain call from its
+   await, made when something asks for it (Python/frames.c:coro_realise):
+   running, with no stack until the body pauses (le_gen_pause_new); a new
+   reference, or NULL with an exception */
+EXTERNFN PyObject *
+le_gen_new_running(PyFunctionObject *func);
+/* that object's body has ended (returned, raised, or couldn't pause):
+   finished, as its own end finishes one */
+EXTERNFN void
+le_gen_real_finished(PyObject *g);
 /* whether 'g' is a real generator of ours (the marker) */
 EXTERNFN bool
 le_gen_is_ours(PyObject *g);

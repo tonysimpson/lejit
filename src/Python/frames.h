@@ -41,6 +41,11 @@ le_frame_moved(char *old, char *base);
    and the call's word is emptied, so its exit takes none of it */
 EXTERNFN void
 le_frame_carried(char *old, char *base);
+/* the frame object 'f' (a reference it takes) asked for of a generator's
+   body compiled into its consumer's loop is that body's, paused on its
+   tiny stack at frame base 'base', from now on */
+EXTERNFN void
+le_frame_body_given(PyFrameObject *f, char *base);
 /* The frame object standing for the innermost compiled frame, running
    code 'co' in 'globals' and making the current C call: the real frame
    LeCode_Run runs, or the one asked for already. If it has none, 'make'
@@ -70,9 +75,8 @@ psyco_innermost_function(PyCodeObject *co);
    frame's frame_obj word 'word' is set, calls this with its level and the
    place it returned at (bytes, or -1): the frame object asked for at that
    level goes, left at that place. A generator's body compiled into its
-   consumer's loop has its generator made with its frame
-   (inline_gen_realise): left 'paused' at its yield, the generator is
-   returned (a new reference) for psyco_inline_gen_pause, else closed. */
+   consumer's loop, left 'paused' at its yield, keeps it: it is returned
+   (a new reference) for le_gen_pause_inlined. */
 EXTERNFN PyObject *
 psyco_inline_frame_left(le_frame_rec_t **word, long paused, long level,
                         long place);
@@ -83,15 +87,6 @@ psyco_inline_frame_left(le_frame_rec_t **word, long paused, long level,
    exit (le_frame_take_ownership), left at 'place' (bytes), and goes. */
 EXTERNFN void
 psyco_inline_frame_ends(le_frame_rec_t **word, long level, long place);
-/* the generator 'gen' paused at its yield at 'pos', with its 'nstack'
-   stack items under the value yielded, with the words (borrowed) of its
-   body compiled into its consumer's loop: its locals, then its stack */
-EXTERNFN void
-psyco_inline_gen_pause(PyObject *gen, long pos, long nstack, PyObject **words);
-/* the same for a new generator of the function 'func', made so: a new
-   reference, or NULL with an exception */
-EXTERNFN PyObject *
-psyco_inline_gen_new(PyObject *func, long pos, long nstack, PyObject **words);
 
 /* A compiled frame going on interpreted: psyco_resume_begin, then its
    f_localsplus and value stack items, in order, written by compiled code
@@ -127,32 +122,18 @@ EXTERNFN void
 psyco_frame_catch(PyFrameObject *f, le_frame_rec_t **word);
 EXTERNFN void
 psyco_frame_link_callee(PyFrameObject *callee, PyFrameObject *f);
-/* A new generator, coroutine or async generator (by the code's flags) of
-   the function 'func', whose frame is the frame object 'f''s own frame,
-   with its words, stack and place: f's reference is taken. Its state is
-   FRAME_CREATED where it has one, and it has no origin recorded. NULL with
-   an exception. Where 'func' is NULL, its names are its code's. */
-EXTERNFN PyObject *
-le_gen_of_frame(PyFrameObject *f, PyFunctionObject *func);
-/* The generator, coroutine or async generator a call of 'func' makes, as
-   CPython's call leaves it, but with every word of its frame NULL, for
-   compiled code to write its arguments and then its cells
-   (genrecord.c:le_gen_record_start). 'start' is the unit of its
-   RETURN_GENERATOR (genrecord.c:le_gen_record_start_unit). No origin is
-   recorded. Tracked; NULL with an exception. */
-EXTERNFN PyObject *
-le_gen_new(PyFunctionObject *func, long start);
 #if LE_HAS_INTERPRETER_FRAME
-/* the generator or coroutine for func, written directly, its frame for the
-   caller to fill and the caller to track */
-EXTERNFN PyObject *
-le_gen_make(PyFunctionObject *func);
+/* frame 'f' cleared as CPython clears a frame that ends, but its code,
+   which the caller lets go: a frame object that outlives it takes it;
+   else its locals go, then its function */
+EXTERNFN void
+le_frame_clear(le_frame_t *f);
 /* the type of a generator of the code 'co': generator, coroutine or async
    generator, by its flags */
 EXTERNFN PyTypeObject *
 le_gen_type(PyCodeObject *co);
-/* gen's header but its exception state and state, as le_gen_make
-   writes it, for the function 'func' */
+/* gen's header but its exception state and state, as a new one has
+   it, for the function 'func' */
 EXTERNFN void
 le_gen_init_names(PyGenObject *gen, PyFunctionObject *func);
 #endif
@@ -462,13 +443,30 @@ typedef struct frame_runtime_s {
 } FrameRuntime;
 
 EXTERNVAR PyObject *psyco_coro_suspended;
+/* what the paused body left for its await: out[0] the coroutine, out[1]
+   the value it yielded, out[2] True where the coroutine is its real
+   object, False where it is a block; new references */
 EXTERNFN void
 psyco_coro_taken(PyObject *out[]);
 /* 'coro' (a block's address for a compact one, generators.h:
-   le_gen_pause_t) and 'value' kept for the await, references taken: the
-   marker, a new reference */
+   le_gen_pause_t; the object where 'real') and 'value' kept for the
+   await, references taken: the marker, a new reference */
 EXTERNFN PyObject *
-psyco_coro_suspend_keep(PyObject *coro, PyObject *value);
+psyco_coro_suspend_keep(PyObject *coro, PyObject *value, int real);
+/* the real object made for the body run as a call whose frame base is
+   'base' (frames.c:coro_realise), as it pauses: taken from the record
+   with its reference, its frame object no longer running; NULL if none
+   was made */
+EXTERNFN PyObject *
+le_frame_coro_take(char *base);
+/* the same for a generator compiled into its consumer's loop, whose frame
+   object 'f' its yield gave up (psyco_inline_frame_left), as it is made
+   compact there */
+EXTERNFN PyObject *
+le_frame_left_coro_take(PyFrameObject *f);
+/* whether there is one for 'f' */
+EXTERNFN long
+le_frame_left_coro_waiting(PyFrameObject *f);
 /* a coroutine's origin, from the walk (frames.c) */
 EXTERNFN PyObject *
 le_coro_origin(le_frame_t *own, int depth);

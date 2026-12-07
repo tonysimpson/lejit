@@ -875,6 +875,10 @@ params_put(PyGenObject *gen, PyFunctionObject *func, uintptr_t *params, int n)
 }
 #endif
 
+#if ALL_CHECKS
+DEFINEVAR long le_stat_gen_real;
+#endif
+
 DEFINEFN PyObject *
 le_gen_make_real(le_compact_t *c)
 {
@@ -888,6 +892,7 @@ le_gen_make_real(le_compact_t *c)
     gen = real_new(func);
     if (gen == NULL)
         return NULL;
+    LE_STAT(le_stat_gen_real++);
     w = le_gen_real_words((PyObject *)gen);
     *w = *from;
     if (w->stack != le_gen_no_stack)
@@ -932,6 +937,32 @@ le_gen_iter_taken_at_call(PyCodeObject *co)
     (void)co;
 #endif
     return false;
+}
+
+DEFINEFN void
+le_gen_real_finished(PyObject *g)
+{
+    le_gen_real_words(g)->call =
+        LE_GEN_FINISHED_STUB(kind_of_type(Py_TYPE(g)));
+    publish(g, le_gen_real_words(g), VIA_SLOT);
+}
+
+DEFINEFN PyObject *
+le_gen_new_running(PyFunctionObject *func)
+{
+    PyCodeObject *co = (PyCodeObject *)func->func_code;
+    PyGenObject *gen = real_new(func);
+    le_gen_words_t *w;
+    if (gen == NULL)
+        return NULL;
+    w = le_gen_real_words((PyObject *)gen);
+    w->call = LE_GEN_RUNNING_STUB(le_gen_kind_of(co));
+    w->stack = le_gen_no_stack;
+    publish((PyObject *)gen, w, VIA_SLOT);
+#if LE_HAS_INTERPRETER_FRAME
+    PyObject_GC_Track(gen);
+#endif
+    return (PyObject *)gen;
 }
 
 #if LE_HAS_INTERPRETER_FRAME
@@ -1301,8 +1332,8 @@ iternext_of(PyObject *g)
 {
     PyObject *out;
     if (real_step(g, NULL, &out) == LE_SEND_RETURN) {
-        if (out != Py_None)
-            _PyGen_SetStopIterationValue(out);
+        if (out != Py_None || !LE_HAS_GEN_ITERNEXT_SILENT_END)
+            stop_iteration_set(out);
         Py_CLEAR(out);
     }
     return out;

@@ -478,8 +478,7 @@ def escapes():
     lejit = sys.modules.get('lejit')
     if lejit is None or not lejit._started:
         return 0
-    stats = lejit._core._stats()['gen_records']
-    return stats['escaped'] + stats['dropped_paused']
+    return lejit._core._stats()['gen_real']
 
 
 def collected_first(n):
