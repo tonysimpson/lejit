@@ -4430,7 +4430,12 @@ compact_moved(PsycoObject *po, vinfo_t *obj)
 static bool
 gen_made_real(PsycoObject *po, vinfo_t *v)
 {
-    condition_code_t cc = compact_head_tagged(po, v);
+    /* its own layout, which only being made real changes, compared in
+       place where known */
+    condition_code_t cc =
+        is_compiletime(v->array->items[iCOMPACT_LAYOUT]->source)
+            ? compact_moved(po, v)
+            : compact_head_tagged(po, v);
     if (cc == CC_ERROR)
         return false;
     return !runtime_condition_f(po, cc) || compact_real(po, v);

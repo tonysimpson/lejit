@@ -2758,15 +2758,18 @@ cimpl_gen_stop(PyObject *value)
     return -1;
 }
 
+static int
+gen_words_finished(PsycoObject *po, vinfo_t *vwords, code_t *finished);
+
 /* After a resume came back in context 'context' with 'vres': the step's
    outcome for gen_send, the generator's end told by its call address
-   (generators.h): NULL with the exception set in 'po' */
+   being 'finished', its kind's (generators.h): NULL with the exception
+   set in 'po' */
 static vinfo_t *
 gen_resumed(PsycoObject *po, vinfo_t *vwords, vinfo_t *vres, int context,
-            vinfo_array_t *out, int through_c)
+            vinfo_array_t *out, int through_c, code_t *finished)
 {
-    vinfo_t *vcall, *v;
-    condition_code_t cc;
+    vinfo_t *v;
     int r;
     if (context == LE_RETURN_ERROR) {
         PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)), NULL);
@@ -2774,17 +2777,7 @@ gen_resumed(PsycoObject *po, vinfo_t *vwords, vinfo_t *vres, int context,
     }
     if (context == 0)
         vres->source = add_rtref(vres->source);
-    vcall = psyco_get_field_offset(po, vwords, FMUT(DEF_ARRAY(long, 0)),
-                                   offsetof(le_gen_words_t, call));
-    v = vcall == NULL
-            ? NULL
-            : integer_add_i(po, vcall, -(long)le_gen_finished_stubs, false);
-    vinfo_xdecref(vcall, po);
-    cc = v == NULL ? CC_ERROR
-                   : integer_cmp_i(po, v, LE_GEN_KINDS * LE_GEN_STUB_SIZE,
-                                   Py_LT | COMPARE_UNSIGNED);
-    vinfo_xdecref(v, po);
-    r = gen_test(po, cc);
+    r = gen_words_finished(po, vwords, finished);
     if (r < 0) {
         vinfo_decref(vres, po);
         return NULL;
@@ -2805,26 +2798,22 @@ gen_resumed(PsycoObject *po, vinfo_t *vwords, vinfo_t *vres, int context,
                            "v", vres);
     vinfo_decref(vres, po);
     extra_assert(v == NULL);
+    (void)v;
     return NULL;
 }
 
 /* whether the generator of words 'vwords' has ended (its call address
-   one of the finished stubs): 1, 0, -1 */
+   its kind's finished stub, 'finished'): 1, 0, -1 */
 static int
-gen_words_finished(PsycoObject *po, vinfo_t *vwords)
+gen_words_finished(PsycoObject *po, vinfo_t *vwords, code_t *finished)
 {
-    vinfo_t *vcall, *v;
+    vinfo_t *vcall;
     condition_code_t cc;
     vcall = psyco_get_field_offset(po, vwords, FMUT(DEF_ARRAY(long, 0)),
                                    offsetof(le_gen_words_t, call));
-    v = vcall == NULL
-            ? NULL
-            : integer_add_i(po, vcall, -(long)le_gen_finished_stubs, false);
+    cc = vcall == NULL ? CC_ERROR
+                       : integer_cmp_i(po, vcall, (long)finished, Py_EQ);
     vinfo_xdecref(vcall, po);
-    cc = v == NULL ? CC_ERROR
-                   : integer_cmp_i(po, v, LE_GEN_KINDS * LE_GEN_STUB_SIZE,
-                                   Py_LT | COMPARE_UNSIGNED);
-    vinfo_xdecref(v, po);
     return gen_test(po, cc);
 }
 
@@ -2850,7 +2839,7 @@ agen_resumed(PsycoObject *po, vinfo_t *vwords, vinfo_t *vres, int context,
         out->items[0] = vres;
         return psyco_vi_One();
     }
-    r = gen_words_finished(po, vwords);
+    r = gen_words_finished(po, vwords, LE_GEN_FINISHED_STUB(LE_GEN_ASYNC));
     if (r < 0) {
         vinfo_decref(vres, po);
         return NULL;
@@ -3157,7 +3146,8 @@ gen_resume_words(PsycoObject *po, vinfo_t *vgen, vinfo_t *vwords,
     }
     *result = le_gen_kind_of(co) == LE_GEN_ASYNC
                   ? agen_resumed(po, vwords, v, context, out)
-                  : gen_resumed(po, vwords, v, context, out, through_c);
+                  : gen_resumed(po, vwords, v, context, out, through_c,
+                                LE_GEN_FINISHED_STUB(le_gen_kind_of(co)));
     vinfo_decref(vwords, po);
     return 1;
 }
