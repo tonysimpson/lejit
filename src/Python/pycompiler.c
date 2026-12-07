@@ -6193,40 +6193,16 @@ handoff_values_built(PsycoObject *po);
 static bool
 value_goes_interpreted(vinfo_t *v);
 
-/* resume_if_tracing for a generator's body: one with a tool turned on,
-   or whose locals Python wrote where it couldn't be handed to ceval, goes
-   on in ceval at 'next_instr', in its generator */
-static int
-body_resume_if_tracing(PsycoObject *po, int next_instr)
-{
-    condition_code_t cc;
-    vinfo_t *v;
-    int on = psyco_tracing_on(po);
-    if (on <= 0)
-        return on == 0;
-    v = psyco_generic_call(po, psyco_frame_goes_interpreted,
-                           CfReturnTypeInt | CfNoBlock | CfNoPython | CfWalks,
-                           "l", (long)po->pr.co);
-    if (v == NULL)
-        return 0;
-    cc = integer_non_null(po, v);
-    vinfo_decref(v, po);
-    if (cc == CC_ERROR)
-        return 0;
-    if (!runtime_condition_f(po, cc))
-        return 1;
-    return frame_hands_off(po, next_instr);
-}
-
 static int
 resume_if_tracing(PsycoObject *po, int next_instr, int *unwound)
 {
     int on;
     bool marked = po->pr.resume_marked;
     po->pr.resume_marked = 0;
-    if (po->pr.inline_depth == 0 && psyco_generator_mode(po) == GENEXPR_BODY &&
-        (!marked || po->pr.proxy_write || po->pr.resume_pending))
-        return body_resume_if_tracing(po, next_instr);
+    /* a generator's body tests nothing: a tool turned on reaches it as
+       any frame, through the settings path */
+    if (po->pr.inline_depth == 0 && psyco_generator_mode(po) == GENEXPR_BODY)
+        return 1;
     /* a tool turned on hands the frame to ceval as the instruction's
        call returns, where it can (frames.c:le_hand_off_thread) */
     if (!psyco_can_go_interpreted(po) ||
@@ -9101,9 +9077,6 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
                 bool await_pause =
                     (po->pr.co->co_flags & CO_ASYNC_GENERATOR) != 0;
                 if (!anext_made_real(po))
-                    break;
-                if (!po->pr.resume_only &&
-                    !yield_from_traced(po, at - LE_UNIT))
                     break;
                 do {
                     if (!po->pr.resume_only && !PsycoInstance_MakeReal(po)) {
