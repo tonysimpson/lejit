@@ -1019,6 +1019,11 @@ record_collect(vinfo_t *vi, char *data, bool object, frame_values_t *fv)
                 fv_add(fv, (long)at, *(void **)at, LE_FORM_REAL,
                        !(vi->source & RunTime_NoRef));
             }
+            /* what the compiler knows it holds, as a tuple built of items
+               it still owns until the tuple's last use */
+            if (vi->array != NULL)
+                for (i = 0; i < vi->array->count; i++)
+                    record_collect(vi->array->items[i], data, false, fv);
             return;
         case VirtualTime:
             if (vi->array == NULL)
