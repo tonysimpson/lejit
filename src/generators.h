@@ -228,6 +228,11 @@ le_gen_throw_in_c(le_gen_words_t *w, PyObject **out);
    with the exception the body raises where it resumes. */
 EXTERNFN int
 le_gen_throw_inner(PyObject *inner, long k, PyObject *out[]);
+/* set while a step CPython makes resumes a body in the error context
+   after it threw into, or closed, what the body awaits itself
+   (Python/genreal.c:le_gen_hook): le_gen_throw_inner then only takes the
+   exception set as the inner's outcome */
+EXTERNVAR bool le_gen_inner_thrown;
 
 /* The stubs' C halves (generators.c), called on the resumer's stack with
    the words, the value sent (a new reference, none in the error context)

@@ -1180,6 +1180,10 @@ le_gen_throw_inner(PyObject *inner, long k, PyObject *out[])
     PyObject *typ, *val, *tb, *meth, *r;
     le_gen_words_t *w;
     out[0] = NULL;
+    if (le_gen_inner_thrown) {
+        le_gen_inner_thrown = false;
+        goto raised;
+    }
     PyErr_Fetch(&typ, &val, &tb);
     if (k == LE_RETURN_ERROR &&
         PyErr_GivenExceptionMatches(typ, PyExc_GeneratorExit)) {
