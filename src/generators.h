@@ -345,6 +345,11 @@ typedef struct {
     PyCodeObject **codes;
     int handled; /* the word an exception handler saved the resumer's
                     handled exception in (le_gen_exc_take), or -1 */
+    /* the entry once compiled, while its code's entries of pauses are the
+       ones of 'epoch' (le_code_extra_t.body_pauses_epoch); its layout */
+    code_t *entry;
+    uint64_t epoch;
+    le_layout_t *layout;
 } le_gen_pause_t;
 /* the address of the lowest of the paused coroutine's words, as
    le_gen_pause_t lists them highest first: its block made and kept for

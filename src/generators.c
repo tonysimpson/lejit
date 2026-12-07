@@ -732,10 +732,17 @@ pause_entry(PyCodeObject *co, le_code_extra_t *x, le_gen_pause_t *p)
 #endif
     PyObject *found, *entry, *kept;
     code_t *at;
+    static uint64_t epochs = 0;
+    if (p->entry != NULL && x->body_pauses != NULL &&
+        p->epoch == x->body_pauses_epoch)
+        return p->entry;
     if (builtins == NULL)
         return NULL;
-    if (x->body_pauses == NULL && (x->body_pauses = PyDict_New()) == NULL)
-        return NULL;
+    if (x->body_pauses == NULL) {
+        if ((x->body_pauses = PyDict_New()) == NULL)
+            return NULL;
+        x->body_pauses_epoch = ++epochs;
+    }
     /* what a frame object of a real one without its function is made
        with (Python/frames.c:le_gen_body_frame) */
     if (x->body_globals == NULL) {
@@ -743,8 +750,12 @@ pause_entry(PyCodeObject *co, le_code_extra_t *x, le_gen_pause_t *p)
         x->body_builtins = builtins;
     }
     found = PyDict_GetItem(x->body_pauses, p->key);
-    if (found != NULL)
-        return (code_t *)PyLong_AsVoidPtr(PyTuple_GET_ITEM(found, 1));
+    if (found != NULL) {
+        at = (code_t *)PyLong_AsVoidPtr(PyTuple_GET_ITEM(found, 1));
+        p->entry = at;
+        p->epoch = x->body_pauses_epoch;
+        return at;
+    }
     entry = le_gen_pause_compile(co, x, func->func_globals, builtins, p, &at);
     if (entry == NULL)
         return NULL;
@@ -760,6 +771,8 @@ pause_entry(PyCodeObject *co, le_code_extra_t *x, le_gen_pause_t *p)
         return NULL;
     }
     Py_DECREF(kept);
+    p->entry = at;
+    p->epoch = x->body_pauses_epoch;
     return at;
 }
 
@@ -775,7 +788,9 @@ le_gen_pause_new(le_gen_pause_t *p, char *call_base)
     char *stack;
     long depth = PAUSE_DEPTH(co, p);
     if (x == NULL || (at = pause_entry(co, x, p)) == NULL ||
-        (layout = le_gen_layout(co)) == NULL ||
+        (layout = p->layout != NULL
+                      ? p->layout
+                      : (p->layout = le_gen_layout(co))) == NULL ||
         (c = LeBlock_New(layout)) == NULL)
         return NULL;
     LE_CODE_ENTERED(x);

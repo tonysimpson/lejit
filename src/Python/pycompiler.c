@@ -9519,6 +9519,9 @@ pause_virtual(PsycoObject *po, int place)
     func = (PyFunctionObject *)CompileTime_Get(vfunc->source)->value;
     p = le_piece_alloc(sizeof *p);
     p->func = func;
+    p->entry = NULL;
+    p->epoch = 0;
+    p->layout = NULL;
     le_piece_pin((PyObject *)func);
     p->place = place;
     p->nstack = nstack;

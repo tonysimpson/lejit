@@ -654,6 +654,8 @@ typedef struct le_code_extra_s {
     /* the entries where a virtual coroutine paused, a dict from each's
        key (generators.h:le_gen_pause_t) to (codebuf, call address) */
     PyObject *body_pauses;
+    /* body_pauses' own number, none other's since the process started */
+    uint64_t body_pauses_epoch;
     PyObject *body_globals, *body_builtins;
     long body_stack;
     /* What the start stub reads to start a block's body with no C
