@@ -6564,6 +6564,22 @@ anext_made_real(PsycoObject *po)
 static long
 handled_level(PsycoObject *po, int at);
 
+#if LE_HAS_EXCEPTION_TABLE
+/* whether 'h' is an async for's END_ASYNC_FOR and the exception it is
+   given a StopAsyncIteration not yet made, such as the await of an async
+   generator's __anext__() raises where it ended (psyfunc.c:agen_resumed):
+   one that ends the loop */
+static bool
+async_for_ended(PsycoObject *po, le_handler_t *h)
+{
+    vinfo_t *exc = po->pr.exc;
+    return !h->lasti && is_compiletime(exc->source) &&
+           CompileTime_Get(exc->source)->value ==
+               (long)PyExc_StopAsyncIteration &&
+           le_instr(le_code(po->pr.co), h->handler).op == END_ASYNC_FOR;
+}
+#endif
+
 /* A pause at 'at' inside an exception handler (generators.h:
    le_gen_exc_take): before it, the exception handled moved to the
    generator, the resumer's own back from the stack item the outermost
@@ -12180,13 +12196,25 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                             : le_lasti_of(le_place(le_code(po->pr.co),
                                                    po->pr.next_instr));
             int handler_pos = po->pr.next_instr;
+            bool found;
             raise_lasti = -1;
 #if LE_HAS_EXCEPTION_TABLE
             if (handler_at >= 0)
                 handler_pos = handler_at;
             handler_at = -1;
 #endif
-            if (le_handler_find(po->pr.co, handler_pos, &h)) {
+            found = le_handler_find(po->pr.co, handler_pos, &h);
+            if (found && async_for_ended(po, &h)) {
+                /* on past the END_ASYNC_FOR, which pops the item under
+                   the exception, the exception never made */
+                int next_instr;
+                clear_pseudo_exception(po);
+                while (STACK_LEVEL() > h.depth - 1) POP_DECREF();
+                JUMPTO(le_instr(le_code(po->pr.co), h.handler).next);
+                SAVE_NEXT_INSTR(next_instr);
+                po->pr.resume_pending = 1;
+            }
+            else if (found) {
                 int next_instr;
                 vinfo_t *word, *v, *vts;
                 if (!compute_and_raise_exception(po))
