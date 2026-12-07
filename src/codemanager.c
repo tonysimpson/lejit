@@ -495,8 +495,13 @@ psyco_code_close(code_t *code)
             memmove(c->open_ext + i, c->open_ext + i + 1,
                     (c->nopen - i - 1) * sizeof(open_extent_t));
             c->nopen--;
-            if (c->room_site != NULL && code == c->room_at) {
-                site = c->room_site;
+            /* a call's block that went on past it (an EStop's decrefs)
+               gets no room; either way the wish ends with this extent,
+               whose records hold the site, freed or moved after */
+            if (c->room_site != NULL && x.start <= c->room_at &&
+                c->room_at <= x.end) {
+                if (code == c->room_at)
+                    site = c->room_site;
                 c->room_site = NULL;
             }
             if (x.room) {
