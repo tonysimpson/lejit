@@ -409,7 +409,8 @@ _Static_assert(LE_GEN_POOL_MIN == 512,
    body needs. It does what le_gen_start_enter does: takes the stack as
    le_gen_stack_new does, fills its top, moves the parameters over from
    the block, empties the slots after them, gives each free variable its
-   cell from the closure, and goes to the entry on the stack. Anything
+   cell from the closure, moves a generator expression's iterator over,
+   and goes to the entry on the stack. Anything
    else goes to 'slow', RAX, R10 and R11 as they came. */
 static code_t *
 gen_start_inline(code_t *code, code_t *slow)
@@ -558,6 +559,16 @@ gen_start_inline(code_t *code, code_t *slow)
     SUB_R_I8(REG_X64_RCX, 1);
     FAR_COND_JUMP_TO(loop, CC_NE);
     END_SHORT_JUMP(6);
+    /* the iterator a generator expression took at the call, from the
+       block to the word below the slots (generators.h:LE_GEN_START_DEPTH) */
+    MOV_R_O(REG_X64_RCX, REG_X64_RSI, CODE_EXTRA_AT(body_iter));
+    TEST_R_R(REG_X64_RCX, REG_X64_RCX);
+    BEGIN_SHORT_COND_JUMP(7, CC_E);
+    ADD_R_R(REG_X64_RCX, REG_X64_R11);
+    MOV_R_O(REG_X64_R8, REG_X64_RCX, 0);
+    MOV_O_R(REG_X64_RAX, 0, REG_X64_R8);
+    MOV_O_I32(REG_X64_RCX, 0, 0);
+    END_SHORT_JUMP(7);
     /* entered (LE_CODE_ENTERED) */
     OFFSET_ENCODING(false, false, 1, 0xC7, 0, 0, 0, 0, 0, REG_X64_RSI,
                     CODE_EXTRA_AT(cold));

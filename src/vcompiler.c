@@ -1509,8 +1509,10 @@ PsycoObject_FromCode(PyCodeObject *co, PyObject *globals, PyObject *builtins,
    (generators.h): its frame base at the top's marker, the frame_obj word
    below it, set (le_gen_start_enter stores NULL there), and each slot's
    word below that, owned where the body starts with a value in it
-   (le_gen_body_slot). 'need' is the code's record of how much stack its
-   body uses (LOC_SEGMENT's value). */
+   (le_gen_body_slot); a generator expression that took its iterator at
+   the call starts after its GET_ITER, the iterator owned in the word
+   below (LE_GEN_START_DEPTH). 'need' is the code's record of how much
+   stack its body uses (LOC_SEGMENT's value). */
 DEFINEFN
 PsycoObject *
 PsycoObject_FromBody(PyCodeObject *co, PyObject *globals, PyObject *builtins,
@@ -1519,7 +1521,7 @@ PsycoObject_FromBody(PyCodeObject *co, PyObject *globals, PyObject *builtins,
     int nplus = le_code_nlocalsplus(co);
     int count =
         INDEX_LOC_LOCALS_PLUS + nplus + GENEXPR_SLOTS + co->co_stacksize;
-    int i;
+    int i, start;
     PsycoObject *po = PsycoObject_New(count);
     po->stack_depth = INITIAL_STACK_DEPTH + (int)sizeof(le_gen_top_t);
     po->vlocals.count = count;
@@ -1545,10 +1547,20 @@ PsycoObject_FromBody(PyCodeObject *co, PyObject *globals, PyObject *builtins,
                 ? psyco_vi_Zero()
                 : vinfo_new(RunTime_NewStack(po->stack_depth, true, false));
     }
-    extra_assert(po->stack_depth == LE_GEN_ENTRY_DEPTH(co));
+    start = le_gen_iter_start(co);
+    if (start) {
+        /* the stack: the iterator, and the NULL where GET_ITER leaves an
+           index (pycompiler.c, GET_ITER) */
+        vinfo_t **stack_a = po->vlocals.items + count - co->co_stacksize;
+        po->stack_depth += sizeof(long);
+        stack_a[0] = vinfo_new(RunTime_NewStack(po->stack_depth, true, false));
+        if (LE_HAS_GET_ITER_INDEX)
+            stack_a[1] = psyco_vi_Zero();
+    }
+    extra_assert(po->stack_depth == LE_GEN_START_DEPTH(co, start));
     po->pr.co = co; /* borrowed, as in PsycoObject_FromCode */
     pyc_data_build(po, merge_points);
-    po->pr.next_instr = 0;
+    po->pr.next_instr = start;
 #if !LE_HAS_EXCEPTION_TABLE
     po->pr.iblock = 0;
 #endif

@@ -777,13 +777,22 @@ real_new(PyFunctionObject *func)
     return gen;
 }
 
-/* the 'n' parameters taken into the new frame */
+/* the 'n' parameters taken into the new frame, and the iterator a
+   generator expression took at the call, kept after them, onto its
+   stack, as CPython's GET_ITER before RETURN_GENERATOR leaves it */
 static void
 params_put(PyGenObject *gen, PyFunctionObject *func, uintptr_t *params, int n)
 {
     le_frame_t *f = gen_frame((PyObject *)gen);
+    PyCodeObject *co = (PyCodeObject *)func->func_code;
     int i;
     for (i = 0; i < n; i++) le_frame_word_put(f, i, word_take(&params[i]));
+    if (le_gen_iter_start(co)) {
+        le_frame_word_put(f, co->co_nlocalsplus, word_take(&params[n]));
+        if (LE_HAS_GET_ITER_INDEX)
+            le_frame_word_put(f, co->co_nlocalsplus + 1, NULL);
+        le_gen_frame_set_depth(f, 1 + LE_HAS_GET_ITER_INDEX);
+    }
 }
 #else
 /* a new real one of 'func', of its kind: its frame, untracked (its stack
@@ -1424,14 +1433,14 @@ gen_traverse(PyObject *g, visitproc visit, void *arg)
             Py_VISIT((PyObject *)le_frame_function(f));
             Py_VISIT(f->f_locals);
             /* an unstarted one's parameters, which a close() without
-               running leaves in the frame till it is cleared; ceval's
-               frame's own words */
-            n = state == LE_GEN_CREATED || state == LE_GEN_FINISHED
-                    ? LE_FRAME_CODE(f)->co_nlocalsplus
-                : state == LE_GEN_HANDED_OFF
+               running leaves in the frame till it is cleared, and the
+               iterator a generator expression took at the call on its
+               stack; ceval's frame's own words */
+            n = state == LE_GEN_CREATED || state == LE_GEN_HANDED_OFF
                     ? LE_FRAME_CODE(f)->co_nlocalsplus +
                           le_frame_stack_depth(f)
-                    : 0;
+                : state == LE_GEN_FINISHED ? LE_FRAME_CODE(f)->co_nlocalsplus
+                                           : 0;
             for (k = 0; k < n; k++) Py_VISIT(LE_FRAME_WORD(f, k));
         }
     }

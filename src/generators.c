@@ -330,10 +330,39 @@ params_of(PyCodeObject *co)
            ((co->co_flags & CO_VARKEYWORDS) != 0);
 }
 
+DEFINEFN int
+le_gen_iter_start(PyCodeObject *co)
+{
+#if LE_HAS_OPCODE_RETURN_GENERATOR
+    le_code_t c = le_code(co);
+    int pos;
+    if (co->co_argcount != 1 || params_of(co) != 1)
+        return 0;
+    for (pos = 0; pos < c.size;) {
+        le_instr_t in = le_instr(c, pos);
+        if (in.op == LOAD_FAST && in.arg == 0 && in.next < c.size) {
+            le_instr_t get = le_instr(c, in.next);
+            if (get.op != GET_ITER || get.next >= c.size ||
+                le_instr(c, get.next).op != RETURN_GENERATOR)
+                return 0;
+            return get.next;
+        }
+        if (in.op != RESUME && in.op != NOP && in.op != MAKE_CELL &&
+            in.op != COPY_FREE_VARS)
+            return 0;
+        pos = in.next;
+    }
+#else
+    (void)co;
+#endif
+    return 0;
+}
+
 DEFINEFN le_layout_t *
 le_gen_layout(PyCodeObject *co)
 {
-    return le_layout_words(kind_types[le_gen_kind_of(co)], 3 + params_of(co),
+    return le_layout_words(kind_types[le_gen_kind_of(co)],
+                           3 + params_of(co) + (le_gen_iter_start(co) != 0),
                            &block_ops);
 }
 
@@ -403,6 +432,7 @@ le_gen_create(PyFunctionObject *func, PyObject *const *args, Py_ssize_t nargs)
     le_layout_t *layout;
     le_compact_t *c;
     le_gen_words_t *w;
+    PyObject *iter = NULL;
     Py_ssize_t i;
     int r = le_gen_compiled(func);
     if (r <= 0) {
@@ -412,9 +442,24 @@ le_gen_create(PyFunctionObject *func, PyObject *const *args, Py_ssize_t nargs)
         return NULL;
     }
     psyco_assert(nargs == params_of(co));
+    /* the iterator CPython's call takes, before anything is made */
+    if (le_gen_iter_start(co)) {
+        PyObject *arg = args[0];
+        if ((uintptr_t)arg & LE_COMPACT_TAG) {
+            arg = le_compact_real(
+                (le_compact_t *)((uintptr_t)arg - LE_COMPACT_TAG));
+            if (arg == NULL)
+                return NULL;
+            Py_DECREF(arg); /* the caller's word holds it */
+        }
+        if ((iter = PyObject_GetIter(arg)) == NULL)
+            return NULL;
+    }
     if ((layout = le_gen_layout(co)) == NULL ||
-        (c = LeBlock_New(layout)) == NULL)
+        (c = LeBlock_New(layout)) == NULL) {
+        Py_XDECREF(iter);
         return NULL;
+    }
     c->meta = 0;
     w = LE_GEN_BLOCK_WORDS(c);
     w->call = le_gen_start_stub;
@@ -427,6 +472,8 @@ le_gen_create(PyFunctionObject *func, PyObject *const *args, Py_ssize_t nargs)
             Py_INCREF(args[i]);
         BLOCK_PARAMS(c)[i] = (uintptr_t)args[i];
     }
+    if (iter != NULL)
+        BLOCK_PARAMS(c)[nargs] = (uintptr_t)iter;
     return c;
 }
 
@@ -611,7 +658,9 @@ start_fast_set(PyCodeObject *co, le_code_extra_t *x, start_from_t *s)
     x->body_nfrees = le_code_nfrees(co);
     x->body_nempty =
         le_code_nlocalsplus(co) - x->body_nparams - x->body_nfrees;
-    x->body_depth = LE_GEN_ENTRY_DEPTH(co);
+    x->body_depth = LE_GEN_START_DEPTH(co, le_gen_iter_start(co));
+    x->body_iter =
+        le_gen_iter_start(co) ? (long)sizeof(long) * (3 + x->body_nparams) : 0;
 #if !LE_HAS_FRAME_BUILTINS_OF_FUNCTION
     /* a real one's frame took its builtins when it was made */
     if (s->g == NULL)
@@ -635,7 +684,7 @@ le_gen_start_enter(le_gen_words_t *w, PyObject *sent, long k)
     start_from_t s;
     code_t *entry;
     char *stack;
-    int i, n = le_code_nlocalsplus(co);
+    int i, n = le_code_nlocalsplus(co), iter = le_gen_iter_start(co) != 0;
     if (!thrown) {
         Py_DECREF(sent);
         if (sent != Py_None) {
@@ -659,7 +708,7 @@ le_gen_start_enter(le_gen_words_t *w, PyObject *sent, long k)
         return NULL;
     }
     LE_GEN_TOP(stack)->owner = w;
-    LE_GEN_TOP(stack)->sp = stack - LE_GEN_ENTRY_DEPTH(co);
+    LE_GEN_TOP(stack)->sp = stack - LE_GEN_START_DEPTH(co, iter);
     ((PyObject **)(stack - LE_GEN_FRAME_DEPTH))[0] = NULL; /* frame_obj */
     for (i = 0; i < n; i++) {
         PyObject *v = NULL;
@@ -700,6 +749,20 @@ le_gen_start_enter(le_gen_words_t *w, PyObject *sent, long k)
             Py_XDECREF(start);
         }
         *LE_GEN_LOCAL(stack, slot) = cell;
+    }
+    if (iter) {
+        /* the iterator taken at the call: a block's after its parameters,
+           a real one's on its frame's stack, as CPython's frame has it */
+#if LE_HAS_INTERPRETER_FRAME
+        if (s.g != NULL) {
+            le_frame_t *f =
+                (le_frame_t *)((char *)s.g + offsetof(PyGenObject, gi_iframe));
+            *LE_GEN_LOCAL(stack, n) = le_frame_word_take(f, n);
+            le_gen_frame_set_depth(f, 0);
+        }
+        else
+#endif
+            *LE_GEN_LOCAL(stack, n) = param_take(&s, params_of(co));
     }
     w->stack = stack;
     le_gen_unstarted_frame_start(w, LE_GEN_FRAME_BASE(stack));

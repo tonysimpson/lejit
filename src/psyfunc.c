@@ -2832,7 +2832,7 @@ psyco_gen_make_compact(PsycoObject *po, vinfo_t *vgen)
     vinfo_t *vfunc = vgen->array->items[iGENEXPR_FUNC];
     vinfo_t *args = vgen->array->items[iGENEXPR_ARGS];
     vinfo_t *vcode = vgen->array->items[iGENEXPR_CODE];
-    vinfo_t *vblock, *v;
+    vinfo_t *vblock, *v, *viter = NULL;
     le_layout_t *layout;
     int i, n, r;
     bool ok = true;
@@ -2864,17 +2864,34 @@ psyco_gen_make_compact(PsycoObject *po, vinfo_t *vgen)
     for (i = 0; i < n; i++)
         if (!compute_vinfo(PsycoTuple_GET_ITEM(args, i), po))
             return -1;
+    /* the iterator CPython's call takes (generators.h:le_gen_iter_start),
+       which the block keeps after the parameters */
+    if (le_gen_iter_start(co)) {
+        viter = PsycoObject_GetIter(po, PsycoTuple_GET_ITEM(args, 0));
+        if (viter == NULL)
+            return -1;
+        if (!compute_vinfo(viter, po)) {
+            vinfo_decref(viter, po);
+            return -1;
+        }
+    }
     vblock = psyco_compact_new(po, layout);
     if (runtime_condition_f(po, CC_E)) {
         vinfo_decref(vblock, po);
+        vinfo_xdecref(viter, po);
         PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)), NULL);
         return -1;
     }
     PsycoCompact_Owned(po, vblock);
-    for (i = 0; ok && i < 3 + n; i++) {
+    for (i = 0; ok && i < 3 + n + (viter != NULL); i++) {
         if (i < 2) {
             v = vinfo_new(CompileTime_New(i == 0 ? (long)le_gen_start_stub
                                                  : (long)le_gen_no_stack));
+        }
+        else if (i == 3 + n) {
+            v = viter;
+            viter = NULL;
+            consume_reference(po, v);
         }
         else {
             v = i == 2 ? vfunc : PsycoTuple_GET_ITEM(args, i - 3);
@@ -2885,6 +2902,7 @@ psyco_gen_make_compact(PsycoObject *po, vinfo_t *vgen)
                                     GENBLOCK_SLOT(i), v);
         vinfo_decref(v, po);
     }
+    vinfo_xdecref(viter, po);
     if (!ok) {
         vinfo_decref(vblock, po);
         return -1;

@@ -659,11 +659,15 @@ typedef struct le_code_extra_s {
     /* What the start stub reads to start a block's body with no C
        (x64/iprocessor.c:write_gen_stubs), set by a start in C: whether it
        can (the frame has no cells), the parameters, the slots after them
-       that start empty, the free variables after those, and the body's
-       stack pointer at entry, below the stack's address. Where builtins
+       that start empty, the free variables after those, the body's
+       stack pointer at entry, below the stack's address, and where the
+       block keeps the iterator a generator expression took at the call,
+       counted from its words (generators.h:LE_GEN_START_DEPTH), 0 for
+       none. Where builtins
        aren't the function's, the globals' version when their builtins
        were last found to be body_builtins. */
     long body_fast, body_nparams, body_nempty, body_nfrees, body_depth;
+    long body_iter;
 #if !LE_HAS_FRAME_BUILTINS_OF_FUNCTION
     uint64_t body_globals_version;
 #endif

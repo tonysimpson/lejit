@@ -122,6 +122,18 @@ le_gen_body_slot(PyCodeObject *co, int i)
     ((PyObject **)((stack) - LE_GEN_FRAME_DEPTH) - 1 - (i))
 #define LE_GEN_ENTRY_DEPTH(co) \
     (LE_GEN_FRAME_DEPTH + (long)sizeof(long) * le_code_nlocalsplus(co))
+/* A generator expression that takes its argument's iterator before
+   RETURN_GENERATOR, as CPython 3.15's does, takes it at the call: the
+   block keeps it after the parameters, and the body starts after the
+   GET_ITER (le_gen_iter_start) with it on its stack, in the word below
+   the slots (LE_GEN_LOCAL(stack, nlocalsplus)), and its stack pointer at
+   entry LE_GEN_START_DEPTH below the stack's address. */
+#define LE_GEN_START_DEPTH(co, iter) \
+    (LE_GEN_ENTRY_DEPTH(co) + ((iter) ? (long)sizeof(long) : 0))
+/* the place after that GET_ITER, where the body of 'co' starts; 0 where
+   it takes no iterator at the call */
+EXTERNFN int
+le_gen_iter_start(PyCodeObject *co);
 
 /* The stubs (x64/iprocessor.c). Each kind's running and finished stubs
    sit side by side, LE_GEN_STUB_SIZE apart, so that "running" and
