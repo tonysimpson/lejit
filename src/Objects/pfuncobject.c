@@ -249,7 +249,9 @@ PsycoGenexpr_New(vinfo_t *vfunc, vinfo_t *params, vinfo_t *vglobals,
     vinfo_t *r = vinfo_new(VirtualTime_New(&psyco_pending_genexpr));
     r->array = array_new(iGENEXPR_UNTESTED + 1);
     r->array->items[iOB_TYPE] = vinfo_new(CompileTime_New(
-        (long)((co->co_flags & CO_COROUTINE) ? &PyCoro_Type : &PyGen_Type)));
+        (long)((co->co_flags & CO_ASYNC_GENERATOR) ? &PyAsyncGen_Type
+               : (co->co_flags & CO_COROUTINE)     ? &PyCoro_Type
+                                                   : &PyGen_Type)));
     vinfo_incref(vfunc);
     r->array->items[iGENEXPR_FUNC] = vfunc;
     vinfo_incref(params);

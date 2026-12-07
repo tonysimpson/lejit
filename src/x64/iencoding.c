@@ -1397,7 +1397,8 @@ gen_resume_point(PsycoObject *po, code_t *code, le_return_site_t *site,
 }
 
 DEFINEFN int
-psyco_gen_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent)
+psyco_gen_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent,
+                bool await_pause)
 {
     int i, k, context = 0;
     bool ccflags = false;
@@ -1422,7 +1423,16 @@ psyco_gen_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent)
     else {
         /* the value in its return context, its parts in their registers,
            before any register is kept: making it may call */
-        k = return_context(po, vvalue, &s, true);
+        if (await_pause) {
+            /* an object, a reference of its own for the resumer */
+            if (!compute_vinfo(vvalue, po))
+                return -1;
+            psyco_incref_v(po, vvalue);
+            s = vvalue->source;
+            k = LE_GEN_AWAIT_PAUSE;
+        }
+        else
+            k = return_context(po, vvalue, &s, true);
         if (k < 0)
             return -1;
         /* context 0 is an object, made there (le_returns_of) */
@@ -1450,6 +1460,8 @@ psyco_gen_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent)
        it, with the site each way to resume goes through */
     psyco_yield_record_new(po, psyco_call_lasti(po->pr.co, po->pr.next_instr),
                            reg_pos);
+    if (po->call_record != NULL)
+        po->call_record->await_pause = await_pause;
     site = po->call_record != NULL ? LE_RETURN_SITE_OF(po->call_record) : NULL;
     if (resume_only) {
         /* the frame base the yield would have pushed */
@@ -1718,6 +1730,8 @@ call:
     /* an error ends the step: NULL, with the exception set */
     if (*context == LE_RETURN_ERROR)
         return vinfo_new(CompileTime_New(0));
+    if (*context == LE_GEN_AWAIT_PAUSE)
+        return run_time_result(po, CfReturnTypePtr);
     if (*context != 0)
         return return_received(po, returns, *context);
     return run_time_result(po, CfReturnTypePtr);

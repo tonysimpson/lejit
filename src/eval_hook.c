@@ -566,7 +566,10 @@ le_gen_layout_of(PyCodeObject *co, le_code_extra_t *x)
        that reads it, and drops the merge points */
     if (x->layout != NULL && x->merge_points != NULL)
         return x->layout;
+    /* an async generator's body runs only as a body (GENEXPR_BODY),
+       whose yields wrap no value */
     if (x->unresumable || !(co->co_flags & LE_GENERATOR_FLAGS) ||
+        (co->co_flags & CO_ASYNC_GENERATOR) ||
         le_code_nlocalsplus(co) + co->co_stacksize > LE_FRAME_WORDS_MAX)
         return NULL;
     mergepoints = psyco_get_merge_points(co);
@@ -686,25 +689,6 @@ le_gen_seg_entry(le_frame_t *f, code_t **entry)
     if (t->seg_start == NULL || t->seg_start == (CodeBufferObject *)Py_None)
         return NULL;
     return t->seg_start->codestart;
-}
-
-/* the value an async generator's yield in compiled code parked in its
-   paused frame 'f' (pycompiler.c:yield_resumable), taken */
-static inline PyObject *
-agen_parked_take(le_frame_t *f)
-{
-    return le_frame_word_take(
-        f, le_code_nlocalsplus(le_frame_code(f)) + le_frame_stack_depth(f));
-}
-
-DEFINEFN PyObject *
-le_agen_parked_take(PyObject *gen)
-{
-#if LE_HAS_INTERPRETER_FRAME
-    return agen_parked_take((le_frame_t *)((char *)gen + LE_GEN_FRAME_OFS));
-#else
-    return agen_parked_take(((PyGenObject *)gen)->gi_frame);
-#endif
 }
 
 #if LE_ENTERS_FUNCTIONS_FRAMELESS
@@ -2169,16 +2153,15 @@ le_gen_chain_yielded(PyThreadState *ts, PyObject *top, PyObject *inner,
 }
 
 /* The type of the object an async generator's yield wraps its value in,
-   for asend() to tell it from what an await in the body yields: an object
-   head and the value. CPython exports neither the type nor the function
+   which a body handed to ceval yields and the hand-off unwraps
+   (Python/frames.c): an object head and the value. CPython exports
+   neither the type nor the function
    that makes one, so it is taken once, as LeJIT starts, from what the
    frame evaluator returns for such a yield: a probe of its own, installed
    for the while, runs one async generator to its end. NULL where what it
    returned isn't laid out as expected: async generators then run
    interpreted. */
 DEFINEVAR PyTypeObject *psyco_async_gen_wrapper = NULL;
-DEFINEVAR PyTypeObject *psyco_async_gen_asend = NULL;
-DEFINEVAR PyObject *psyco_async_gen_yielded = NULL;
 static PyCodeObject *wrap_code;
 static PyObject *wrap_value, *wrap_seen;
 static le_eval_frame_fn wrap_next;
@@ -2212,46 +2195,6 @@ wrap_probe(PyFrameObject *f, int throwflag)
     return r;
 }
 #endif
-
-/* The type of what __anext__() of an async generator gives, which CPython
-   doesn't export: taken from one of 'w', made by find_async_gen_wrapper,
-   and used only if laid out as le_asend_t reads it: its generator held, no
-   value to send, its state INIT until sent into and CLOSED once the
-   generator has yielded. asend() tests only for those two states, so any
-   other value is ITER to it. */
-static void
-find_async_gen_asend(PyObject *w)
-{
-    PyObject *gen = PyObject_CallObject(w, NULL), *a = NULL, *got = NULL;
-    le_asend_t *s;
-    int sent = 0;
-    if (gen == NULL || !PyAsyncGen_CheckExact(gen))
-        goto done;
-    a = Py_TYPE(gen)->tp_as_async->am_anext(gen);
-    if (a == NULL || Py_TYPE(a)->tp_basicsize != sizeof(le_asend_t) ||
-        Py_TYPE(a)->tp_itemsize != 0)
-        goto done;
-    s = (le_asend_t *)a;
-    if (s->ags_gen != gen || s->ags_sendval != NULL ||
-        s->ags_state != LE_ASEND_INIT)
-        goto done;
-    got = PyObject_CallMethod(a, "send", "O", Py_None);
-    sent = 1;
-    if (got == NULL && PyErr_ExceptionMatches(PyExc_StopIteration) &&
-        s->ags_state == LE_ASEND_CLOSED)
-        psyco_async_gen_asend = Py_TYPE(a);
-done:
-    PyErr_Clear();
-    Py_XDECREF(got);
-    /* CPython warns of one freed before it was sent into */
-    if (a != NULL && !sent) {
-        got = PyObject_CallMethod(a, "close", NULL);
-        PyErr_Clear();
-        Py_XDECREF(got);
-    }
-    Py_XDECREF(a);
-    Py_XDECREF(gen);
-}
 
 static void
 find_async_gen_wrapper(void)
@@ -2294,14 +2237,6 @@ find_async_gen_wrapper(void)
             t->tp_dealloc != NULL &&
             *(PyObject **)(wrap_seen + 1) == wrap_value)
             psyco_async_gen_wrapper = t;
-    }
-    if (psyco_async_gen_wrapper != NULL) {
-        psyco_async_gen_yielded =
-            PyObject_CallObject((PyObject *)&PyBaseObject_Type, NULL);
-        if (psyco_async_gen_yielded == NULL)
-            psyco_async_gen_wrapper = NULL;
-        else
-            find_async_gen_asend(w);
     }
 done:
     PyErr_Clear();

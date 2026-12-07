@@ -274,9 +274,12 @@ psyco_gen_resume_call(PsycoObject *po, Source argsources[2], vinfo_t *vwords,
    a reference of its own, returned to the resumer, and back when a
    resume calls the code after it. 1 with what was sent then in '*sent',
    a reference of its own; 2 where it is resumed in the error context, to
-   raise the exception set; -1 with an exception set in 'po'. */
+   raise the exception set; -1 with an exception set in 'po'. An async
+   generator's await pausing ('await_pause') returns 'vvalue' as an object
+   in LE_GEN_AWAIT_PAUSE instead (generators.h), its record saying so. */
 EXTERNFN int
-psyco_gen_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent);
+psyco_gen_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent,
+                bool await_pause);
 /* the body's frame base, its top's 'marker' (generators.h), in a register */
 EXTERNFN vinfo_t *
 psyco_gen_frame_base(PsycoObject *po);

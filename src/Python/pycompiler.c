@@ -2204,15 +2204,6 @@ static source_virtual_t pending_super;
 static bool
 compute_pending_super(PsycoObject *po, vinfo_t *v);
 
-/* an async generator's yield's value wrapped (psyco_async_gen_wrapper),
-   made only if something takes it but the yield, which parks the value
-   instead (yield_resumable) */
-static source_virtual_t agen_wrapped;
-#define iAGEN_WRAPPED_VALUE (iOB_TYPE + 1)
-
-static bool
-compute_agen_wrapped(PsycoObject *po, vinfo_t *v);
-
 INITIALIZATIONFN
 void
 psyco_pycompiler_init(void)
@@ -2265,8 +2256,6 @@ psyco_pycompiler_init(void)
     EYield = psyco_vsource_not_important;
     EStop = psyco_vsource_not_important;
     INIT_SVIRTUAL_NOCALL(pending_super, compute_pending_super, 1);
-    INIT_SVIRTUAL_NOCALL(agen_wrapped, compute_agen_wrapped, 1);
-    INIT_SVIRTUAL_NOCALL(psyco_virtual_asend, psyco_compute_asend, 1);
 }
 
 /***************************************************************/
@@ -5571,11 +5560,20 @@ cimpl_dict_item(PyObject *d, PyObject *item, Py_ssize_t index)
     return r;
 }
 
+/* 'kind' a generators.h le_gen_kind_t */
 static void
-cimpl_generator_stop(long coroutine)
+cimpl_generator_stop(long kind)
 {
     PyObject *exc, *val, *tb;
-    if (!PyErr_ExceptionMatches(PyExc_StopIteration))
+    const char *msg;
+    if (PyErr_ExceptionMatches(PyExc_StopIteration))
+        msg = kind == LE_GEN_ASYNC       ? LE_MSG_ASYNC_GEN_STOP_ITERATION
+              : kind == LE_GEN_COROUTINE ? LE_MSG_CORO_STOP_ITERATION
+                                         : LE_MSG_GENERATOR_STOP_ITERATION;
+    else if (kind == LE_GEN_ASYNC &&
+             PyErr_ExceptionMatches(PyExc_StopAsyncIteration))
+        msg = LE_MSG_ASYNC_GEN_STOP_ASYNC_ITERATION;
+    else
         return;
     PyErr_Fetch(&exc, &val, &tb);
     PyErr_NormalizeException(&exc, &val, &tb);
@@ -5583,9 +5581,7 @@ cimpl_generator_stop(long coroutine)
         PyException_SetTraceback(val, tb);
     Py_DECREF(exc);
     Py_XDECREF(tb);
-    PyErr_SetString(PyExc_RuntimeError, coroutine
-                                            ? LE_MSG_CORO_STOP_ITERATION
-                                            : LE_MSG_GENERATOR_STOP_ITERATION);
+    PyErr_SetString(PyExc_RuntimeError, msg);
     /* as _PyErr_ChainExceptions: the new exception's cause and context */
     {
         PyObject *e2, *v2, *t2;
@@ -5596,48 +5592,6 @@ cimpl_generator_stop(long coroutine)
         PyException_SetContext(v2, val);
         PyErr_Restore(e2, v2, t2);
     }
-}
-
-/* what CPython's _PyAsyncGenValueWrapperNew makes (eval_hook.c:
-   psyco_async_gen_wrapper): a wrapper made the way that makes one past
-   its free list, which its dealloc takes back */
-DEFINEFN PyObject *
-psyco_async_gen_wrap(PyObject *v)
-{
-    PyObject *o = _PyObject_GC_New(psyco_async_gen_wrapper);
-    if (o == NULL)
-        return NULL;
-    Py_INCREF(v);
-    *(PyObject **)(o + 1) = v;
-    PyObject_GC_Track(o);
-    return o;
-}
-
-static bool
-compute_agen_wrapped(PsycoObject *po, vinfo_t *v)
-{
-    vinfo_t *w = psyco_generic_call(po, psyco_async_gen_wrap,
-                                    CfCommonNewRefPyObject | CfNoPython, "v",
-                                    v->array->items[iAGEN_WRAPPED_VALUE]);
-    if (w == NULL)
-        return false;
-    vinfo_array_shrink(po, v, iOB_TYPE + 1);
-    vinfo_move(po, v, w);
-    return true;
-}
-
-/* the value on top, which an async generator's yield yields, wrapped */
-static void
-agen_wrap_top(PsycoObject *po)
-{
-    vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
-    vinfo_t *w = vinfo_new(VirtualTime_New(&agen_wrapped)), *v;
-    w->array = array_new(iAGEN_WRAPPED_VALUE + 1);
-    w->array->items[iOB_TYPE] =
-        vinfo_new(CompileTime_New((long)psyco_async_gen_wrapper));
-    POP(v);
-    w->array->items[iAGEN_WRAPPED_VALUE] = v;
-    PUSH(w);
 }
 
 #ifdef INTRINSIC_BUILD_FROZENSET
@@ -6034,8 +5988,9 @@ exit_function(PsycoObject *po)
             (!body || LE_HAS_GEN_SEND_CONVERTS_STOPITERATION) &&
             !psyco_generic_call(
                 po, cimpl_generator_stop, CfNoReturnValue, "l",
-                (long)(mode == GENEXPR_DIRECT ||
-                       (body && (po->pr.co->co_flags & CO_COROUTINE)))))
+                (long)(mode == GENEXPR_DIRECT ? LE_GEN_COROUTINE
+                       : body                 ? le_gen_kind_of(po->pr.co)
+                                              : LE_GEN_GENERATOR)))
             return NULL;
         clear_pseudo_exception(po);
         /* in its own context, which the caller's exception path takes:
@@ -6590,6 +6545,22 @@ yield_from_thrown(PsycoObject *po, int k, vinfo_t *iter, int end_at,
     return 0;
 }
 
+/* Before a body pauses: an async generator's __anext__() its stack holds
+   still virtual (psyfunc.c:psyco_get_anext), which the await pausing
+   there awaits, made real, as cr_await and ag_await show it. False on an
+   error. */
+static bool
+anext_made_real(PsycoObject *po)
+{
+    vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
+    int i;
+    for (i = 0; i < STACK_LEVEL(); i++)
+        if (stack_a[i] != NULL && psyco_anext_check(stack_a[i]) &&
+            !compute_vinfo(stack_a[i], po))
+            return false;
+    return true;
+}
+
 /* A yield from a generator's body on its tiny stack (generators.h): the
    value on top returned to the resumer, the resumer owning it, and, when
    a resume calls the code after it, what was sent in its place, or the
@@ -6604,8 +6575,21 @@ yield_body(PsycoObject *po, int next_instr, int *jump)
     vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
     vinfo_t *sent;
     int r;
+    bool at_await = false, await_pause;
+#if LE_HAS_OPCODE_SEND
+    /* a yield from's or await's pause is the yield of its SEND's loop,
+       which RESUME after it says; an async generator's is an await's (it
+       has no yield from) */
+    {
+        le_instr_t in = le_instr(le_code(po->pr.co), next_instr);
+        at_await = in.op == RESUME && (in.arg & 3) >= 2;
+    }
+#endif
+    await_pause = at_await && (po->pr.co->co_flags & CO_ASYNC_GENERATOR);
+    if (at_await && !anext_made_real(po))
+        return -1;
     do {
-        r = psyco_gen_yield(po, TOP(), &sent);
+        r = psyco_gen_yield(po, TOP(), &sent, await_pause);
         po->pr.resume_only = 0;
         if (r < 0)
             return -1;
@@ -9138,9 +9122,8 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
             if (tp == &PyGen_Type || tp == &PyCoro_Type ||
                 LE_RECORD_TYPE_IS(tp))
                 x = psyco_gen_send_status(po, iter, TOP(), array);
-            else if (tp == psyco_async_gen_asend &&
-                     psyco_knowntobe(TOP(), (long)Py_None))
-                x = psyco_asend_send_status(po, iter, array);
+            else if (psyco_anext_check(iter))
+                x = psyco_anext_send_status(po, iter, TOP(), array);
             else
                 x = psyco_generic_call(po, le_iter_send,
                                        CfReturnTypeInt | CfPyErrIfNeg, "vvA",
@@ -9157,11 +9140,6 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
                 break;
             }
             yielded = runtime_condition_t(po, cc);
-            if (!yielded && !psyco_asend_ended(po, iter)) {
-                vinfo_decref(array->items[0], po);
-                array_release(array);
-                break;
-            }
             POP_DECREF(); /* the value sent */
             if (!yielded && !LE_HAS_OPCODE_END_SEND)
                 POP_DECREF(); /* the iterator */
@@ -9251,9 +9229,8 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
             if (tp == &PyGen_Type || tp == &PyCoro_Type ||
                 LE_RECORD_TYPE_IS(tp))
                 x = psyco_gen_send_status(po, iter, TOP(), array);
-            else if (tp == psyco_async_gen_asend &&
-                     psyco_knowntobe(TOP(), (long)Py_None))
-                x = psyco_asend_send_status(po, iter, array);
+            else if (psyco_anext_check(iter))
+                x = psyco_anext_send_status(po, iter, TOP(), array);
             else
                 x = psyco_generic_call(po, le_iter_send,
                                        CfReturnTypeInt | CfPyErrIfNeg, "vvA",
@@ -9270,11 +9247,6 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
                 break;
             }
             yielded = runtime_condition_t(po, cc);
-            if (!yielded && !psyco_asend_ended(po, iter)) {
-                vinfo_decref(array->items[0], po);
-                array_release(array);
-                break;
-            }
             POP_DECREF(); /* the value sent */
             if (yielded) {
                 PUSH(array->items[0]);
@@ -9293,8 +9265,12 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
                    inner is (yield_from_thrown) */
                 int at = next_instr - LE_UNIT, jump, r, thrown;
                 vinfo_t *sent;
+                bool await_pause =
+                    (po->pr.co->co_flags & CO_ASYNC_GENERATOR) != 0;
+                if (!anext_made_real(po))
+                    break;
                 do {
-                    r = psyco_gen_yield(po, TOP(), &sent);
+                    r = psyco_gen_yield(po, TOP(), &sent, await_pause);
                     po->pr.resume_only = 0;
                     if (r < 0)
                         break;
@@ -9447,10 +9423,12 @@ compile_calls(PsycoObject *po, int opcode, int oparg, int target,
 #endif
             goto fine;
 
-        /* an async generator's yield: its value wrapped
-           (psyco_async_gen_wrapper) */
+        /* an async generator's yield: its value left as it is, the
+           yield returning it in its own context (generators.h:
+           LE_GEN_AWAIT_PAUSE); only a body runs an async generator's
+           code (eval_hook.c:le_gen_layout_of) */
         case ASYNC_GEN_WRAP:
-            agen_wrap_top(po);
+            extra_assert(psyco_generator_mode(po) == GENEXPR_BODY);
             goto fine;
 
 #ifdef INTRINSIC_BUILD_FROZENSET
@@ -10018,7 +9996,7 @@ yield_resumable(PsycoObject *po, int at, bool after_await)
     PyCodeObject *co = po->pr.co;
     int nlocals = le_code_nlocals(co), nplus = le_code_nlocalsplus(co);
     int nstack = STACK_LEVEL() - 1, i, recv;
-    vinfo_t *v, *parked = NULL;
+    vinfo_t *v;
     bool held;
 #if !LE_HAS_INTERPRETER_FRAME
     int traced = 0;
@@ -10026,9 +10004,6 @@ yield_resumable(PsycoObject *po, int at, bool after_await)
        everything is still in the frame's slots, as a rare branch is */
     if (after_await && (traced = psyco_tracing_on(po)) < 0)
         return;
-#else
-    (void)after_await;
-    const int traced = 0;
 #endif
     recv = chain_receiver(po, at, nstack, after_await);
     held = recv >= 0 && PsycoGen_Record(stack_a[recv]) != NULL &&
@@ -10037,15 +10012,6 @@ yield_resumable(PsycoObject *po, int at, bool after_await)
         return;
     if (recv >= 0 && !chain_word_store(po, stack_a[recv], held))
         return;
-    /* an async generator's yield, its value's wrapper never made: the
-       value is parked in the frame's word above the stack, and the run
-       returns psyco_async_gen_yielded. A tracer is given the wrapper. */
-    v = stack_a[nstack];
-    if (v->source == VirtualTime_New(&agen_wrapped) && !traced) {
-        parked = v->array->items[iAGEN_WRAPPED_VALUE];
-        if (!compute_vinfo(parked, po))
-            return;
-    }
     /* every item real before anything is stored: making one may call */
     for (i = 0; i < nlocals + nstack; i++) {
         v = i < nlocals ? LOC_LOCALS_PLUS[i] : stack_a[i - nlocals];
@@ -10069,13 +10035,6 @@ yield_resumable(PsycoObject *po, int at, bool after_await)
             vinfo_decref(v, po);
             *slot = NULL;
         }
-    }
-    if (parked != NULL) {
-        if (!frame_word_store(po, nplus + nstack, parked))
-            return;
-        vinfo_decref(stack_a[nstack], po);
-        stack_a[nstack] =
-            vinfo_new(CompileTime_New((long)psyco_async_gen_yielded));
     }
     if (!frame_obj_exit(po, -1) || !frame_obj_release(po))
         return;
@@ -10135,7 +10094,7 @@ yield_on_segment(PsycoObject *po, int at)
        frame's state and place are left as they are, its call address
        saying it is paused, and a spill writes them as it leaves the
        segment (segments.c:le_gen_seg_spill) */
-    r = psyco_gen_yield(po, v, &sent);
+    r = psyco_gen_yield(po, v, &sent, false);
     if (r < 0)
         return -1;
     POP_DECREF();
@@ -10401,12 +10360,6 @@ compile_functions_and_returns(PsycoObject *po, int opcode, int oparg,
             long mode =
                 CompileTime_Get(po->vlocals.items[slot]->source)->value;
             vinfo_t *acc = po->vlocals.items[slot + 1];
-#if LE_HAS_YIELD_VALUE_WRAPS
-            /* an async generator's yield wraps its value, as ASYNC_GEN_WRAP
-               does where that is an instruction of its own */
-            if (co->co_flags & CO_ASYNC_GENERATOR)
-                agen_wrap_top(po);
-#endif
             /* compiled into its consumer's loop: the frame is left, with
                the value send() would have pushed for the POP_TOP after,
                for FOR_ITER (psyfunc.c:psyco_gen_inline_yield) */

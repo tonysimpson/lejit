@@ -282,6 +282,9 @@ struct le_call_record_s {
     /* a compiled call's callee is a coroutine's body started by its
        await (frames.c:psyco_coros_realise) */
     bool coro;
+    /* a yield's: an await's pause in an async generator's body, not a
+       yield of its own (generators.h:LE_GEN_AWAIT_PAUSE) */
+    bool await_pause;
     Source *frozen;
     le_record_frame_t frame[1];
 };

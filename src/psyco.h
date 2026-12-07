@@ -805,11 +805,6 @@ le_gen_chain_take(PyObject *out[]);
 /* the most levels a chain's step skips: a deeper chain is stepped again
    from there, by the innermost's own yield from */
 #define LE_GEN_CHAIN_MAX 128
-/* the value an async generator's yield in compiled code parked in the
-   frame of 'gen' as it returned psyco_async_gen_yielded, taken
-   (eval_hook.c) */
-EXTERNFN PyObject *
-le_agen_parked_take(PyObject *gen);
 /* every record, newest first (lejit.c) */
 EXTERNVAR le_code_extra_t *le_code_extras;
 /* the record lives in a weak reference to its code object (lejit.c) */

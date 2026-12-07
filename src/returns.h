@@ -62,8 +62,9 @@ typedef struct le_returns_s {
    chain of compares, which ends at its stub. */
 #define LE_SITE_ENTRY 10 /* cmp r10d, k; je version */
 /* entries in a chain: a version for each context but 0's up to
-   LE_RETURN_VERSIONS in all, the error's, and the object's once merged */
-#define LE_SITE_ENTRIES (LE_RETURN_VERSIONS + 1)
+   LE_RETURN_VERSIONS in all, the error's, the object's once merged, and
+   an async generator's await pause (generators.h:LE_GEN_AWAIT_PAUSE) */
+#define LE_SITE_ENTRIES (LE_RETURN_VERSIONS + 2)
 #define LE_SITE_STUB 16 /* lea r11, [rip + site]; jmp le_return_site_glue */
 /* the stub, the entries and the jump to the stub after them */
 #define LE_SITE_CODE \

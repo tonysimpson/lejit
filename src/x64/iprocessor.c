@@ -226,8 +226,10 @@ le_return_from_c(PyCodeObject *co, PyObject *r)
     long k;
     if (r != (PyObject *)1)
         return r;
-    t = le_code_extra_get(co)->returns;
     k = kept[0];
+    if (k == LE_GEN_AWAIT_PAUSE)
+        return (PyObject *)kept[1];
+    t = le_code_extra_get(co)->returns;
     psyco_assert(t != NULL && k < t->count);
     if (t->shapes[k] == NULL)
         return (PyObject *)kept[1];

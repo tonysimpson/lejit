@@ -204,6 +204,12 @@ le_gen_throw_c(le_gen_words_t *w, PyObject **out);
    and athrow()); anywhere else it is the error context. No callee returns
    it. le_gen_throw_in_c resumes in it. */
 #define LE_GEN_THROW_IN (LE_RETURN_ERROR + 1)
+/* The context an async generator's body returns in where an await in it
+   pauses (GS 39): the value the awaited object yielded, an object, for
+   the resumer to pass on up; a yield of the body's own returns in its
+   value's context. No callee numbers it, and a return site never merges
+   it. */
+#define LE_GEN_AWAIT_PAUSE (LE_RETURN_ERROR + 2)
 EXTERNFN le_send_t
 le_gen_throw_in_c(le_gen_words_t *w, PyObject **out);
 /* The exception set thrown into 'inner' by a body resumed in context 'k'
@@ -473,6 +479,11 @@ le_agen_athrow(PyObject *agen, PyObject *args);
 EXTERNFN PyObject *
 le_agen_aclose(PyObject *agen);
 EXTERNVAR PyTypeObject le_asend_type, le_athrow_type;
+/* the awaitable __anext__() of 'agen' gives, 'iter' where it has been sent
+   into already: as compiled code's own, kept virtual until now
+   (psyfunc.c:psyco_get_anext), had it been made */
+EXTERNFN PyObject *
+le_agen_anext_made(PyObject *agen, long iter);
 /* the two types readied; -1 with an exception */
 EXTERNFN int
 le_agen_types_init(void);

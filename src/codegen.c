@@ -1174,6 +1174,7 @@ record_build(PsycoObject *po, const resume_level_t *levels, bool site,
     r->owned = 0;
     r->site = site;
     r->coro = po->call_coro;
+    r->await_pause = false;
     if (count == 0)
         return r;
     /* newest first: level d at 'lasti', each out from it where it calls

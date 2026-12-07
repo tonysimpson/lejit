@@ -618,6 +618,17 @@ le_agen_anext(PyObject *agen)
 }
 
 DEFINEFN PyObject *
+le_agen_anext_made(PyObject *agen, long iter)
+{
+    PyObject *o = aw_new(&le_asend_type, agen, AW_ASEND, NULL);
+    /* its hooks are seen to as it was made (psyco_get_anext) */
+    ((PyAsyncGenObject *)agen)->ag_hooks_inited = 1;
+    if (o != NULL && iter)
+        ((le_agen_await_t *)o)->state = AW_ITER;
+    return o;
+}
+
+DEFINEFN PyObject *
 le_agen_asend(PyObject *agen, PyObject *v)
 {
     if (le_agen_first_step(agen) < 0)

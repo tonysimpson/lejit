@@ -8175,6 +8175,24 @@ gen_ended(le_gen_words_t *w, char *base)
     le_gen_stack_free(w->stack);
 }
 
+/* The context a yield of 'result' by ceval, of code 'co', returns in,
+   'result' unwrapped where ceval wrapped an async generator's value
+   (eval_hook.c:psyco_async_gen_wrapper): what an await in its body
+   yields is returned as an await's pause (generators.h) */
+static long
+ceval_yield_context(PyCodeObject *co, PyObject **result)
+{
+    PyObject *r = *result;
+    if (!(co->co_flags & CO_ASYNC_GENERATOR))
+        return le_returns_object(le_returns_of(co));
+    if (Py_TYPE(r) != psyco_async_gen_wrapper)
+        return LE_GEN_AWAIT_PAUSE;
+    *result = *(PyObject **)(r + 1);
+    Py_INCREF(*result);
+    Py_DECREF(r);
+    return le_returns_object(le_returns_of(co));
+}
+
 DEFINEFN le_gen_handoff_t
 le_gen_handoff_resumed(char *base, PyObject *sent, long k, le_gen_words_t *w,
                        long *out)
@@ -8212,6 +8230,9 @@ le_gen_handoff_resumed(char *base, PyObject *sent, long k, le_gen_words_t *w,
     le_thread_state_get()->current_frame = cf;
     if (st == NULL)
         paused = false;
+    to.r10 = result == NULL ? LE_RETURN_ERROR
+             : paused       ? ceval_yield_context(co, &result)
+                            : le_returns_object(le_returns_of(co));
     if (paused) {
 #if LE_HAS_INTERPRETER_FRAME
         fr->place = LE_FRAME_PLACE(le_frame_of(fr->level[0].frame));
@@ -8222,8 +8243,6 @@ le_gen_handoff_resumed(char *base, PyObject *sent, long k, le_gen_words_t *w,
         gen_ended(w, base);
     Py_DECREF(g);
     out[0] = (long)result;
-    to.r10 = result != NULL ? le_returns_object(le_returns_of(co))
-                            : LE_RETURN_ERROR;
     return to;
 }
 
@@ -8280,6 +8299,9 @@ gen_call_returned(le_frame_rec_t *fr, char *base, le_call_record_t *rec,
     Py_INCREF(g);
     result = gen_ceval_run(g, st, &paused);
     le_thread_state_get()->current_frame = cf;
+    r.r10 = result == NULL ? LE_RETURN_ERROR
+            : paused       ? ceval_yield_context(co, &result)
+                           : le_returns_object(le_returns_of(co));
     if (paused) {
 #if LE_HAS_INTERPRETER_FRAME
         fr->place = LE_FRAME_PLACE(le_frame_of(fr->level[0].frame));
@@ -8293,8 +8315,6 @@ gen_call_returned(le_frame_rec_t *fr, char *base, le_call_record_t *rec,
     *rax = (long)result;
     saved[LE_RETURN_PARTS + 1] = (long)((le_gen_top_t *)base)->caller_sp;
     r.target = le_gen_handoff_ret;
-    r.r10 = result != NULL ? le_returns_object(le_returns_of(co))
-                           : LE_RETURN_ERROR;
     return r;
 }
 
