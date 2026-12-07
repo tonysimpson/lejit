@@ -9298,6 +9298,13 @@ out:
 static int
 coro_awaits(PyGenObject *coro)
 {
+    /* one of ours is paused or handed off as its words say */
+    if (le_gen_is_ours((PyObject *)coro)) {
+        le_gen_words_t *w = le_gen_real_words((PyObject *)coro);
+        int state = le_gen_state(w->call);
+        return (state == LE_GEN_SUSPENDED || state == LE_GEN_HANDED_OFF) &&
+               le_gen_awaited(w, true) != NULL;
+    }
 #if LE_HAS_INTERPRETER_FRAME
 #ifdef FRAME_STATE_SUSPENDED
     return coro->gi_frame_state == FRAME_SUSPENDED_YIELD_FROM;
