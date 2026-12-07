@@ -10979,13 +10979,16 @@ psyco_pycompiler_mainloop(PsycoObject *po)
 
             /* a type-promotion site's megamorphic version: ceval runs the
                frame from this instruction, which the promotion restarted
-               (Psyco_NeedType). A replay from a snapshot taken here does the
+               (Psyco_NeedType), a generator's body in its generator. A
+               replay from a snapshot taken here does the
                same, as the flag is part of the snapshot. */
             if (!stack_words_taken(po))
                 break;
             if (po->pr.go_interpreted) {
                 po->pr.go_interpreted = 0;
-                if (!resume_in_ceval(po, next_instr, &unwound))
+                if (psyco_can_go_interpreted(po)
+                        ? !resume_in_ceval(po, next_instr, &unwound)
+                        : !body_hands_off(po, next_instr))
                     break;
             }
             if (inline_gen_round(po))

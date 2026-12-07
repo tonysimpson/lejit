@@ -37,6 +37,7 @@
 #include "../initialize.h"
 #include "../compact.h"
 #include "../arenas.h"
+#include "../Python/frames.h"
 
 /* Before a run-time value's type is promoted: if it was forgotten and
    vi->type_hint holds it, a guard against it, which leaves the type known
@@ -69,9 +70,11 @@ Psyco_NeedType(PsycoObject *po, vinfo_t *vi)
     if (vtp == NULL)
         return NULL;
     /* the callers need a type, so a site past its limit can't go generic:
-       the frame goes on interpreted from here, or a fused generator
-       expression stops being fused */
-    if (psyco_can_go_interpreted(po))
+       the frame goes on interpreted from here (a generator's body in its
+       generator), or a fused generator expression stops being fused */
+    if (psyco_can_go_interpreted(po) ||
+        (po->pr.inline_depth == 0 &&
+         psyco_generator_mode(po) == GENEXPR_BODY && psyco_resumable(po)))
         promotion = &psyco_interp_pyobj_promotion;
     else if (psyco_generator_mode(po) != 0)
         promotion = &psyco_fused_pyobj_promotion;
