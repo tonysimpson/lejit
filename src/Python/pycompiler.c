@@ -3294,7 +3294,48 @@ cimpl_call_trace_protected(Py_tracefunc func, PyObject *obj,
     }
 }
 
-#if !LE_HAS_INTERPRETER_FRAME
+#if LE_HAS_OPCODE_YIELD_FROM
+/* ceval's 'return' events of the frame calling this, of code 'co' in
+   'globals', as its YIELD_FROM at 'lasti' yields 'value', which its inner
+   yielded: a tool turned on while the inner ran, and ceval can't take the
+   frame over at its YIELD_FROM without sending into the inner again. The
+   frame is a generator's body ('body'), or a coroutine's body run as a
+   call, whose frame object is the one asked for already or a new one.
+   -1 with an exception, as ceval's yield then raises. */
+static int
+cimpl_trace_yield(PyCodeObject *co, PyObject *globals, long lasti,
+                  PyObject *value, long body)
+{
+    PyThreadState *tstate = PyThreadState_GET();
+#if LE_HAS_CEVAL_TRACE_INFO
+    PyTraceInfo trace_info_here = {.code = NULL, .cframe = *tstate->cframe};
+    PyTraceInfo *trace_info = &trace_info_here;
+#endif
+    PyFrameObject *frame;
+    int r = 0;
+    if (!TSTATE_USE_TRACING(tstate))
+        return 0;
+    if (body)
+        frame = le_gen_calling_body_frame();
+    else if ((frame = psyco_innermost_frame(co, NULL, NULL, 0)) == NULL &&
+             (frame = psyco_build_pyframe(
+                  co, globals, psyco_innermost_function(co))) != NULL)
+        set_frame_place(frame, (int)lasti, PyCode_Addr2Line(co, (int)lasti));
+    if (frame == NULL)
+        return PyErr_Occurred() ? -1 : 0;
+    if (tstate->c_tracefunc != NULL &&
+        cimpl_call_trace_protected(tstate->c_tracefunc, tstate->c_traceobj,
+                                   frame, TRACE_INFO_ARG PyTrace_RETURN,
+                                   value) < 0)
+        r = -1;
+    else if (tstate->c_profilefunc != NULL &&
+             cimpl_call_trace_protected(
+                 tstate->c_profilefunc, tstate->c_profileobj, frame,
+                 TRACE_INFO_ARG PyTrace_RETURN, value) < 0)
+        r = -1;
+    Py_DECREF(frame);
+    return r;
+}
 #endif
 
 #define C_TRACE(x, call)                                                      \
@@ -6107,19 +6148,18 @@ psyco_inline_frame_go(PsycoObject *po)
 static bool
 body_hands_off(PsycoObject *po, int at);
 
-#ifdef PyFrameLocalsProxy_Check
-/* resume_if_tracing for a generator's body: one whose locals Python wrote
-   where it couldn't be handed to ceval goes on in ceval at 'next_instr',
-   in its generator */
+/* resume_if_tracing for a generator's body: one with a tool turned on,
+   or whose locals Python wrote where it couldn't be handed to ceval, goes
+   on in ceval at 'next_instr', in its generator */
 static int
-body_resume_if_written(PsycoObject *po, int next_instr)
+body_resume_if_tracing(PsycoObject *po, int next_instr)
 {
     condition_code_t cc;
     vinfo_t *v;
     int on = psyco_tracing_on(po);
     if (on <= 0)
         return on == 0;
-    v = psyco_generic_call(po, psyco_body_written,
+    v = psyco_generic_call(po, psyco_frame_goes_interpreted,
                            CfReturnTypeInt | CfNoBlock | CfNoPython | CfWalks,
                            "l", (long)po->pr.co);
     if (v == NULL)
@@ -6132,7 +6172,6 @@ body_resume_if_written(PsycoObject *po, int next_instr)
         return 1;
     return body_hands_off(po, next_instr);
 }
-#endif
 
 static int
 resume_if_tracing(PsycoObject *po, int next_instr, int *unwound)
@@ -6140,11 +6179,9 @@ resume_if_tracing(PsycoObject *po, int next_instr, int *unwound)
     int on;
     bool marked = po->pr.resume_marked;
     po->pr.resume_marked = 0;
-#ifdef PyFrameLocalsProxy_Check
     if (po->pr.inline_depth == 0 && psyco_generator_mode(po) == GENEXPR_BODY &&
         (!marked || po->pr.proxy_write || po->pr.resume_pending))
-        return body_resume_if_written(po, next_instr);
-#endif
+        return body_resume_if_tracing(po, next_instr);
     /* a tool turned on hands the frame to ceval as the instruction's
        call returns, where it can (frames.c:le_hand_off_thread) */
     if (!psyco_can_go_interpreted(po) ||
@@ -6320,6 +6357,30 @@ body_hands_off(PsycoObject *po, int at)
     po->pr.breaker_at = 0;
     return ok;
 }
+
+#if LE_HAS_OPCODE_YIELD_FROM
+/* A YIELD_FROM at 'at' about to yield what its inner yielded, in a
+   generator's body or a coroutine's body run as a call: ceval's events
+   for the yield, where a tool was turned on while the inner ran
+   (cimpl_trace_yield); false on an error */
+static bool
+yield_from_traced(PsycoObject *po, int at)
+{
+    vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
+    vinfo_t *ok;
+    int on = psyco_tracing_on(po);
+    if (on <= 0)
+        return on == 0;
+    ok = psyco_generic_call(po, cimpl_trace_yield,
+                            CfReturnTypeInt | CfPyErrIfNeg, "lvlvl",
+                            (long)po->pr.co, LOC_GLOBALS, (long)at, TOP(),
+                            (long)(psyco_generator_mode(po) == GENEXPR_BODY));
+    if (ok == NULL)
+        return false;
+    vinfo_decref(ok, po);
+    return true;
+}
+#endif
 
 /* A yield from a generator's body on its tiny stack (generators.h): the
    value on top returned to the resumer, the resumer owning it, and, when
@@ -8971,6 +9032,9 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
                     (po->pr.co->co_flags & CO_ASYNC_GENERATOR) != 0;
                 if (!anext_made_real(po))
                     break;
+                if (!po->pr.resume_only &&
+                    !yield_from_traced(po, at - LE_UNIT))
+                    break;
                 do {
                     if (!po->pr.resume_only && !PsycoInstance_MakeReal(po)) {
                         r = -1;
@@ -9003,6 +9067,8 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
             }
             /* a coroutine's body run as a call */
             extra_assert(psyco_generator_mode(po) == GENEXPR_DIRECT);
+            if (!yield_from_traced(po, next_instr - 2 * LE_UNIT))
+                break;
             pause_virtual(po, next_instr - LE_UNIT);
             break;
         }
