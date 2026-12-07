@@ -148,17 +148,17 @@ def gather(n):
     return result, count.result()
 
 
+HANDED = dict(CHECKED,
+              xfail="its count's gc.get_objects() hands the frames holding "
+                    "compact objects to ceval, which makes frame objects for "
+                    "them")
+
 CASES = [
-    ('calls', [(50,)], CHECKED),
-    ('generators', [(20,)], CHECKED),
-    ('coroutines_pausing', [(10,)],
-     dict(CHECKED,
-          xfail="its count's gc.get_objects() hands the frames holding compact "
-                "objects to ceval, which makes frame objects for them")),
+    ('calls', [(50,)], HANDED),
+    ('generators', [(20,)], HANDED),
+    ('coroutines_pausing', [(10,)], HANDED),
     ('gather', [(20,)],
-     dict(CHECKED,
-          xfail="its count's gc.get_objects() hands the frames holding compact "
-                "objects to ceval, which makes frame objects for them",
+     dict(HANDED,
           warmup=(300, "asyncio's paths go on compiling for some rounds"),
           clear_type_cache="asyncio's task_wakeup looks up the result of "
                            "gather()'s future by a name made afresh each time")),

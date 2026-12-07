@@ -2194,9 +2194,6 @@ psyco_handoff_point(PsycoObject *po, le_call_record_t *r)
     /* not that hand-off's own call, which ceval takes over after */
     if (r == NULL || is_respawning(po) || r->count == 0 || po->pr.breaker_at)
         return;
-    /* nor where the frame holds what only compiled code can go on with */
-    if (!psyco_values_go_interpreted(po))
-        return;
     r->cont_from = po->respawn_proxy;
     r->cont_cnt = po->respawn_cnt;
 #if ALL_CHECKS
@@ -2255,7 +2252,7 @@ psyco_return_site_init(PsycoObject *po, le_return_site_t *site,
     site->respawn_cnt = po->respawn_cnt;
     /* a hand-off can go on after the call by a replay to it, as after a C
        call (psyco_handoff_point) */
-    if (psyco_values_go_interpreted(po)) {
+    {
         le_call_record_t *r = (le_call_record_t *)(site + 1);
         r->cont_from = site->respawn_from;
         r->cont_cnt = site->respawn_cnt;
@@ -4113,6 +4110,12 @@ psyco_compatible(PsycoObject *po, mergepoint_t *mp)
            written */
         if (codebuf->pending != NULL &&
             codebuf->pending != le_compiler()->guard)
+            continue;
+        /* code that hands the frame to ceval at its first instruction
+           where it can (pycompiler.c) is never joined by code that
+           doesn't, nor joins it */
+        if (codebuf->snapshot.fz_pyc_data != NULL &&
+            codebuf->snapshot.fz_pyc_data->handing_off != po->pr.handing_off)
             continue;
         if (!summarised) {
             summary_of(&summary, &po->vlocals, false);

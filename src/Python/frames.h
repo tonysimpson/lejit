@@ -248,10 +248,12 @@ struct le_call_record_s {
        top (LE_GEN_AWAITED_DEPTH), as CPython's genobject.c:_PyGen_yf
        tells by the instruction after it, known when it is compiled */
     bool yield_from;
+    /* the inlining depth its state was frozen at, its levels and those
+       newer that ceval runs during the call (vcompiler.h:call_in_ceval) */
+    unsigned char depth;
     /* where a replay starts to reach the call (dispatcher.c:
-       psyco_handoff_compile), its code block, NULL if there is none or
-       the frame holds what ceval can't be given, and the count of respawn
-       points to it */
+       psyco_handoff_compile), its code block, NULL if there is none,
+       and the count of respawn points to it */
     void *cont_from;
     int cont_cnt;
     /* that code once compiled, for the context 'cont_k' */
@@ -415,6 +417,11 @@ psyco_yield_record_new(PsycoObject *po, int lasti, const long *reg_pos);
    at a call (codegen.c) */
 EXTERNFN bool
 psyco_resumable(PsycoObject *po);
+/* whether ceval could take over the frame being compiled before the
+   instruction at 'at', as a hand-off there (pycompiler.c:frame_hands_off)
+   would have it do (codegen.c) */
+EXTERNFN bool
+psyco_takes_over_at(PsycoObject *po, int at);
 /* The record (po->call_record) of a free about to be emitted on a
    decref's zero path, a call that may run Python, as a C call's (none
    where the frame is returning: its finalisers don't see it). Nothing is

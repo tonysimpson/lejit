@@ -1245,6 +1245,7 @@ record_build(PsycoObject *po, const resume_level_t *levels, bool site,
     r->coro = po->call_coro;
     r->await_pause = false;
     r->yield_from = false;
+    r->depth = (unsigned char)po->pr.inline_depth;
     r->cont_from = NULL;
     r->cont_cnt = 0;
     r->cont_code = NULL;
@@ -1297,6 +1298,26 @@ call_record_new(PsycoObject *po, bool site, bool resume, int lasti,
     po->call_record =
         record_build(po, resume ? levels : NULL, site, false, lasti, reg_pos);
     return resume && levels[0].takeover != LE_TAKEOVER_NONE;
+}
+
+DEFINEFN bool
+psyco_takes_over_at(PsycoObject *po, int at)
+{
+    resume_level_t levels[LE_INLINE_DEPTH + 1];
+    /* every register given: the call's record keeps each it needs */
+    long reg_pos[REG_TOTAL];
+    int k, breaker_at = po->pr.breaker_at;
+    char marked = po->pr.resume_marked;
+    for (k = 0; k < REG_TOTAL; k++) reg_pos[k] = RUNTIME_STACK_NONE + 1;
+    for (k = 0; k <= po->pr.inline_depth; k++) {
+        memset(&levels[k], 0, sizeof levels[k]);
+        levels[k].takeover = LE_TAKEOVER_NONE;
+    }
+    po->pr.breaker_at = at + 1;
+    resume_mark(po, reg_pos, levels);
+    po->pr.breaker_at = breaker_at;
+    po->pr.resume_marked = marked;
+    return levels[0].takeover != LE_TAKEOVER_NONE;
 }
 
 DEFINEFN

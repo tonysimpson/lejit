@@ -6389,20 +6389,6 @@ pause_exc_swap(PsycoObject *po, int at, bool back)
     return true;
 }
 
-DEFINEFN bool
-psyco_values_go_interpreted(PsycoObject *po)
-{
-    int k, i;
-    for (k = 0; k <= po->pr.inline_depth; k++) {
-        vinfo_t **vl = psyco_level_vlocals(po, k);
-        int n = psyco_level_vlocals_count(po, k);
-        for (i = INDEX_LOC_LOCALS_PLUS; i < n; i++)
-            if (vl[i] != NULL && !value_goes_interpreted(vl[i]))
-                return false;
-    }
-    return true;
-}
-
 /* every level's locals and stack that the record of the call that hands
    the frame over couldn't give built, for ceval to take over; the others
    are built from the record there, as a reader of the frame's locals
@@ -11224,13 +11210,21 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             /* the instruction a hand-off waited in has ended: ceval takes
                the frame over from here, as at an eval_breaker test's
                call; not inside a callee the instruction inlined, which
-               runs to its return first */
+               runs to its return first, and not where it can't, which
+               goes on compiled to the first instruction where it can */
             if (po->pr.handing_off &&
-                po->pr.inline_depth < po->pr.handing_off) {
-                po->pr.handing_off = 0;
-                if (!handoff_values_built(po) ||
-                    !frame_hands_off(po, next_instr))
+                po->pr.inline_depth < po->pr.handing_off &&
+                /* nor a FOR_ITER restarting with the value its generator
+                   compiled into the loop yielded, half-way through it
+                   (psyfunc.c:psyco_gen_inline_yield) */
+                !(po->pr.inline_depth == 0 && LOC_INLINING != NULL)) {
+                if (!handoff_values_built(po))
                     break;
+                if (psyco_takes_over_at(po, next_instr)) {
+                    po->pr.handing_off = 0;
+                    if (!frame_hands_off(po, next_instr))
+                        break;
+                }
             }
             if (po->pr.go_interpreted) {
                 po->pr.go_interpreted = 0;
@@ -11408,6 +11402,11 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             /* mark merge points via a call to psyco_compile() */
             if (mp->bytecode_position == next_instr) {
                 SAVE_NEXT_INSTR(next_instr);
+                /* a hand-off still to come is part of the state a merge
+                   point compares (dispatcher.c:psyco_compatible): only
+                   the machine frame's own level has merge points */
+                if (po->pr.handing_off)
+                    po->pr.handing_off = 1;
                 if (!psyco_make_dead_virtuals_real(po, mp))
                     break;
                 /* what grows each pass goes compact (the loop-head

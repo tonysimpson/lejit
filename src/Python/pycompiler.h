@@ -261,10 +261,6 @@ psyco_pyobj_atcompiletime_by(PsycoObject *po, vinfo_t *vi,
    nor while a finally block holds a pseudo-exception's 3-tuple */
 EXTERNFN bool
 psyco_can_go_interpreted(PsycoObject *po);
-/* whether every level's locals and stack can be given to ceval (built
-   first where virtual) */
-EXTERNFN bool
-psyco_values_go_interpreted(PsycoObject *po);
 /* the 3-tuple a finally block entered by EReturn, EBreak or EContinue has
    on the stack where ceval has other items */
 EXTERNFN bool

@@ -156,16 +156,13 @@ le_record_level_vlocals(le_call_record_t *r, vinfo_array_t *thawed, int level,
                         int *n)
 {
     vinfo_t **items = thawed->items;
-    int k, count = thawed->count, depth = 0;
-    /* the levels newer than the record's, which ceval runs during its
-       call (vcompiler.h:call_in_ceval) */
-    while (items[INDEX_LOC_INLINING] != NULL) {
-        items = items[INDEX_LOC_INLINING]->array->items + TOTAL_LOC_INLINE;
-        depth++;
-    }
-    items = thawed->items;
+    int k, count = thawed->count;
+    /* past the levels newer than the record's, which ceval runs during
+       its call (vcompiler.h:call_in_ceval); not by the slot, which holds
+       the value a generator compiled into the loop yielded at level 0
+       (psyfunc.c:psyco_gen_inline_yield) */
     count -= r->callee + r->owned;
-    for (k = 0; k < level + depth + 1 - r->count; k++) {
+    for (k = 0; k < level + r->depth + 1 - r->count; k++) {
         vinfo_array_t *a = items[INDEX_LOC_INLINING]->array;
         items = a->items + TOTAL_LOC_INLINE;
         count = a->count - TOTAL_LOC_INLINE;
@@ -7293,13 +7290,13 @@ handoff_takes_over(le_call_record_t *r, char *base)
 }
 
 /* whether the code after the call of record 'r' can be compiled again to
-   go on to the end of the instruction and hand the frame to ceval there
-   (dispatcher.c:psyco_handoff_compile): not a generator's body's, which
-   goes on in its generator */
+   go on to the first instruction boundary where ceval can take the frame
+   over, and hand it over there (dispatcher.c:psyco_handoff_compile), a
+   generator's body in its generator */
 static bool
 handoff_continues(le_call_record_t *r)
 {
-    return r->cont_from != NULL && !(r->co != NULL && is_body_code(r->co));
+    return r->cont_from != NULL;
 }
 
 /* the frame the walk 'w' gives, its machine frame's own level, waits in
@@ -7311,6 +7308,7 @@ handoff_add(const le_walk_t *w, bool for_tools)
     le_call_record_t *r = w->rec;
     code_t **at = (code_t **)w->slot;
     le_frame_rec_t *fr;
+    bool takes;
     FrameRuntime *run =
         LE_WALK_RUN_OWN(w) ? (FrameRuntime *)GLUE_WORD(w->glue, LE_GLUE_RUN_AT)
                            : NULL;
@@ -7320,9 +7318,13 @@ handoff_add(const le_walk_t *w, bool for_tools)
         return;
     /* ceval takes over after the calls the levels wait in; or, where it
        can't, the frame goes on to the end of the instruction first */
-    if (!handoff_takes_over(r, w->base) && !handoff_continues(r))
+    takes = handoff_takes_over(r, w->base);
+    if (!takes && !handoff_continues(r))
         return;
-    if (r->co != NULL && is_body_code(r->co)) {
+    /* a body ceval can't take over here goes on compiled to where it can
+       (or, run as its consumer's call, psyfunc.c:psyco_call_genexpr, to
+       its end), its generator made real only there */
+    if (takes && r->co != NULL && is_body_code(r->co)) {
         /* a generator's body goes on in ceval in the generator, after the
            frames inlined in it (le_handoff_returned), for its locals
            written or a tool turned on */
@@ -7591,7 +7593,8 @@ static le_handoff_return_t
 gen_call_returned(le_frame_rec_t *fr, char *base, le_call_record_t *rec,
                   long *saved, long k, bool raised, le_handoff_return_t r);
 static struct resume_s *
-gen_frame_build(le_frame_rec_t *fr, char *base, PyObject *sent, bool raised);
+gen_frame_build(le_frame_rec_t *fr, char *base, PyObject *sent, bool raised,
+                bool running);
 static le_handoff_return_t
 gen_call_goes_on(le_frame_rec_t *fr, char *base, struct resume_s *st,
                  void *marker, long *saved, le_handoff_return_t r);
@@ -7688,17 +7691,18 @@ le_handoff_returned(long *sp, long *saved, long k)
         if (i > d)
             return r;
     }
-    if (held->body && d == 0)
-        return gen_call_returned(held, base, rec, saved, k, raised, r);
     if (!handoff_takes_over(rec, base)) {
-        /* handoff_add found the code after the call can go on to the end
-           of the instruction, and hand the frame over there */
+        /* handoff_add found the code after the call can go on to the
+           first instruction where ceval can take the frame, and hand it
+           over there */
         PyObject *et, *ev, *etb;
         PyErr_Fetch(&et, &ev, &etb);
         r.target = psyco_handoff_compile(rec, k);
         PyErr_Restore(et, ev, etb);
         return r;
     }
+    if (held->body && d == 0)
+        return gen_call_returned(held, base, rec, saved, k, raised, r);
     from = held->body;
     if (raised) {
         if (!PyErr_Occurred())
@@ -7772,7 +7776,7 @@ le_handoff_returned(long *sp, long *saved, long k)
     if (held->body) {
         held->handoff_ret = ret; /* where gen_frame_build reads */
         marker = gen_marker(held->gen);
-        body_st = gen_frame_build(held, base, NULL, false);
+        body_st = gen_frame_build(held, base, NULL, false, true);
         if (body_st == NULL) {
             /* the frame goes on compiled */
             held->handoff_ret = NULL;
@@ -8741,11 +8745,13 @@ handled_moved(PyGenObject *gen, PyObject **saved)
 /* the generator's frame, from the record of the yield it is paused at,
    or of the call its body waits in, and what was written, ceval's from
    now on, with 'sent' pushed (borrowed; none if NULL) or, with 'raised',
-   the exception set to be thrown in: the state for gen_ceval_run, or NULL
+   the exception set to be thrown in, and whether it was running (not
+   paused): the state for gen_ceval_run, or NULL
    with the exception set (none if the frame can't be built: then it goes
    on compiled) */
 static struct resume_s *
-gen_frame_build(le_frame_rec_t *fr, char *base, PyObject *sent, bool raised)
+gen_frame_build(le_frame_rec_t *fr, char *base, PyObject *sent, bool raised,
+                bool running)
 {
     le_call_record_t *rec = psyco_call_record_at(fr->handoff_ret);
     /* the body's level: the outermost, below frames inlined in it */
@@ -8797,6 +8803,14 @@ gen_frame_build(le_frame_rec_t *fr, char *base, PyObject *sent, bool raised)
         psyco_resume_block(st, rec->frame[body].blocks[3 * i],
                            rec->frame[body].blocks[3 * i + 1],
                            rec->frame[body].blocks[3 * i + 2]);
+#else
+    /* running in a handler, the exception it handles becomes the
+       generator's, as a coroutine's does (coro_exc_take); paused, its
+       pause moved it already (pycompiler.c:pause_exc_swap) */
+    if (running)
+        coro_exc_take(st, psyco_handled_saved(co, rec->frame[body].f_lasti),
+                      nstack, &((PyGenObject *)fr->gen)->gi_exc_state,
+                      PyThreadState_GET()->exc_info);
 #endif
     /* what the compiled frame owned goes, the values taken */
     owned_drop(&fv);
@@ -9075,7 +9089,7 @@ le_gen_handoff_resumed(char *sp, PyObject *sent, long k, le_gen_words_t *w,
     }
     if (fr->in_ceval)
         st = gen_frame_again(fr, sent, raised);
-    else if ((st = gen_frame_build(fr, base, sent, raised)) == NULL &&
+    else if ((st = gen_frame_build(fr, base, sent, raised, false)) == NULL &&
              !PyErr_Occurred()) {
         /* it goes on compiled, resumed at its yield as the stub was */
         w->call = fr->handoff_ret;
@@ -9217,7 +9231,7 @@ gen_call_returned(le_frame_rec_t *fr, char *base, le_call_record_t *rec,
         return r;
     }
     marker = gen_marker(fr->gen);
-    st = gen_frame_build(fr, base, result, raised);
+    st = gen_frame_build(fr, base, result, raised, true);
     if (st == NULL) {
         /* the frame goes on compiled, with the call's return as it came */
         if (boxed)
