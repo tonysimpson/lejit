@@ -108,7 +108,8 @@ def traceback_frame(a):
         return shown(tb.tb_frame.f_locals)
 
 
-# a short list stays virtual: no object to show
+# a short list is virtual: the read builds it, and the frame goes on in
+# ceval with that list
 def short_list(a):
     l = [a]
     return sorted(peek()), l
@@ -263,8 +264,7 @@ CASES = [
     ('unused_arg', "[(4, 'n')]", {}),
     ('deleted', "[(4,)]", {}),
     ('traceback_frame', "[(4,)]", {}),
-    ('short_list', "[(3,)]",
-     {'xfail': 'a virtual list local is missing from f_locals'}),
+    ('short_list', "[(3,)]", {}),
     ('through_c', "[([3, 1, 2],)]", {}),
     ('repercent', "[(b'a\\xfcb\\xfc',)]", {}),
     ('after_caught', "[(Prop(),)]", {}),

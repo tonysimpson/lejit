@@ -2286,7 +2286,8 @@ vr_walk(struct vr_walk *w, vinfo_t *vi, bool obj, int level)
             int i, n = vi->array->count;
             bool compact = PsycoInstance_IsCompact(vi);
             /* a shared tuple's identity may already be held by a caller */
-            if (sv->direct_compute_fn == NULL || level >= VR_DEPTH ||
+            if (sv->direct_compute_fn == NULL || sv->direct_hands_off ||
+                level >= VR_DEPTH ||
                 psyco_vsource_cc(vi->source) != CC_ALWAYS_FALSE ||
                 psyco_frame_word_index(vi) >= 0 || PsycoTuple_IsShared(vi))
                 return false;

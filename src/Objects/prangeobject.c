@@ -173,6 +173,26 @@ compute_rangeiter(PsycoObject *po, vinfo_t *v)
     return true;
 }
 
+/* made real from a call's record, where it stands, as compute_rangeiter
+   makes it */
+static PyObject *
+direct_compute_rangeiter(vinfo_t *v, char *data)
+{
+    vinfo_t **parts = v->array->items;
+#if LE_HAS_RANGE_ITER_INDEX
+    return cimpl_rangeiter_new(
+        direct_read_vinfo(parts[iRANGEITER_INDEX], data),
+        direct_read_vinfo(parts[iRANGEITER_START], data),
+        direct_read_vinfo(parts[iRANGEITER_STEP], data),
+        direct_read_vinfo(parts[iRANGEITER_LEN], data));
+#else
+    return cimpl_rangeiter_new(
+        direct_read_vinfo(parts[iRANGEITER_START], data),
+        direct_read_vinfo(parts[iRANGEITER_STEP], data),
+        direct_read_vinfo(parts[iRANGEITER_LEN], data));
+#endif
+}
+
 DEFINEFN
 int
 PsycoRange_New(PsycoObject *po, vinfo_t **args, int n, vinfo_t **result)
@@ -471,5 +491,7 @@ psy_rangeobject_init(void)
     /* ranges are immutable, iterators not: both are forced across calls,
        so that f(r) is r holds */
     INIT_SVIRTUAL_NOCALL(psyco_computed_range, compute_range, 4);
-    INIT_SVIRTUAL_NOCALL(psyco_computed_rangeiter, compute_rangeiter, 1);
+    INIT_SVIRTUAL(psyco_computed_rangeiter, compute_rangeiter,
+                  direct_compute_rangeiter, 0, 1, NW_FORCE);
+    psyco_computed_rangeiter.direct_hands_off = true;
 }

@@ -671,8 +671,9 @@ struct owned_walk {
 };
 
 /* whether every reference the frame owns in 'vi' and its fields is on the
-   stack (where a call pushed its register, with reg_pos), none a compact
-   block's */
+   stack (where a call pushed its register, with reg_pos); a compact
+   instance's block owned, not borrowed (a block made real lets go of the
+   blocks it links to) */
 static bool
 owned_walk(struct owned_walk *w, vinfo_t *vi)
 {
@@ -685,7 +686,12 @@ owned_walk(struct owned_walk *w, vinfo_t *vi)
     if (le_grow(&w->seen, &w->size, w->n + 1, 32, sizeof *w->seen) < 0)
         return false;
     w->seen[w->n++] = vi;
-    if (is_virtualtime(vi->source) && psyco_block_word(vi) != NULL)
+    /* a compact instance's or a link's block may be the word being
+       dropped, already gone from it as it is made real */
+    if (is_virtualtime(vi->source) &&
+        (PsycoInstance_IsCompact(vi) || PsycoCompact_IsLink(vi)) &&
+        (psyco_block_word(vi) == NULL ||
+         !has_rtref(psyco_block_word(vi)->source)))
         return false;
     if (is_runtime(vi->source) && has_rtref(vi->source)) {
         long pos = getstack(vi->source);
@@ -820,12 +826,22 @@ resume_level_after(PsycoObject *po, int level, const long *reg_pos,
 }
 
 /* the innermost level: true if it can go on in ceval after the call (or
-   before the eval breaker's), which is then the instruction's own */
+   before the eval breaker's), which is then the instruction's own, or
+   after the free that ends the instruction */
 static bool
 resume_innermost(PsycoObject *po, const long *reg_pos, resume_level_t *l)
 {
     int d = po->pr.inline_depth, nstack;
     level_stack(po, d, &nstack);
+    if (po->pr.free_ends) {
+        if (!psyco_resumable(po) || !level_gives(po, d, reg_pos, nstack))
+            return false;
+        l->takeover = LE_TAKEOVER_FREED;
+        l->at = psyco_call_lasti(po->pr.co, po->pr.next_instr);
+        l->stacktop = nstack;
+        resume_blocks(po, d, l);
+        return true;
+    }
     if (po->pr.breaker_at) {
         if (!psyco_resumable(po) || !level_gives(po, d, reg_pos, nstack))
             return false;
@@ -859,7 +875,7 @@ static void
 resume_mark(PsycoObject *po, const long *reg_pos, resume_level_t *levels)
 {
     int k, d = po->pr.inline_depth;
-    bool breaker = po->pr.breaker_at != 0;
+    bool own = po->pr.breaker_at == 0 && !po->pr.free_ends;
     if (!resume_innermost(po, reg_pos, &levels[d]))
         return;
     for (k = d - 1; k >= 0; k--)
@@ -869,7 +885,7 @@ resume_mark(PsycoObject *po, const long *reg_pos, resume_level_t *levels)
         for (k = 0; k <= d; k++) levels[k].takeover = LE_TAKEOVER_NONE;
         return;
     }
-    if (!breaker)
+    if (own)
         po->pr.resume_marked = 1;
 }
 
@@ -898,6 +914,23 @@ psyco_note_call_site(PsycoObject *po, int lasti, bool python)
     note_call_site(po, lasti, python, NULL);
 }
 
+/* the record of a glue's call, which may run Python and is no
+   instruction's own */
+static void
+note_glue(PsycoObject *po, const long *reg_pos)
+{
+    char main_call;
+    if (po->pr.return_tagged)
+        return;
+    main_call = po->pr.main_call;
+    po->pr.main_call = 0;
+    note_call_site(po,
+                   po->pr.call_site ? po->pr.call_site - 1
+                                    : po->pr.next_instr & ~NEXT_INSTR_POP,
+                   true, reg_pos);
+    po->pr.main_call = main_call;
+}
+
 DEFINEFN
 void
 psyco_note_free(PsycoObject *po, const long *reg_pos)
@@ -906,24 +939,19 @@ psyco_note_free(PsycoObject *po, const long *reg_pos)
        (x64/ipyencoding.h:decref_may_run_python): a reader making a block
        real lets go of what it links to */
     extra_assert(!PsycoCompact_AnyBorrowed(po));
-    psyco_note_glue_call(po, reg_pos);
+    note_glue(po, reg_pos);
+    /* the instruction's last thing is one free */
+    po->pr.free_ends = 0;
 }
 
 DEFINEFN
 void
 psyco_note_glue_call(PsycoObject *po, const long *reg_pos)
 {
-    char main_call;
-    if (po->pr.return_tagged)
-        return;
-    /* a free's call is no instruction's own */
-    main_call = po->pr.main_call;
-    po->pr.main_call = 0;
-    note_call_site(po,
-                   po->pr.call_site ? po->pr.call_site - 1
-                                    : po->pr.next_instr & ~NEXT_INSTR_POP,
-                   true, reg_pos);
-    po->pr.main_call = main_call;
+    char free_ends = po->pr.free_ends;
+    po->pr.free_ends = 0;
+    note_glue(po, reg_pos);
+    po->pr.free_ends = free_ends;
 }
 
 static __attribute__((noinline)) void
@@ -1261,7 +1289,7 @@ psyco_stub_record_free(le_call_record_t *r)
     PyMem_Free(at);
 }
 
-/* whether a record can give virtual 'vi', as record_gives reads it */
+/* whether a record can give virtual 'vi' (frames.h) */
 DEFINEFN
 bool
 psyco_record_reads(vinfo_t *vi, int level)
@@ -1269,7 +1297,8 @@ psyco_record_reads(vinfo_t *vi, int level)
     int i;
     if (vi == NULL || !is_virtualtime(vi->source))
         return true;
-    if (VirtualTime_Get(vi->source)->direct_compute_fn == NULL || level > 3)
+    if (VirtualTime_Get(vi->source)->direct_compute_fn == NULL ||
+        VirtualTime_Get(vi->source)->direct_hands_off || level > 3)
         return false;
     for (i = 0; i < vi->array->count; i++)
         if (!psyco_record_reads(vi->array->items[i], level + 1))

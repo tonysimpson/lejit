@@ -1,7 +1,9 @@
 # A free that runs Python sees the frame as CPython would: a __del__ run
 # by a local's free reads its caller's f_locals and finds the locals
 # there, compact ones too, while the frame holds a block read from a slot
-# of another.
+# of another. A virtual instance read there is built, and the frame goes
+# on with that same object: a change through it is seen, and it is the
+# frame's local by identity.
 import sys
 
 SEEN = []
@@ -91,6 +93,75 @@ def virtual_at_free(n):
     return out, SEEN[:]
 
 
+class Changer:
+    # mutates the instance its caller's local 'h' holds, and keeps it
+    def __del__(self):
+        f = sys._getframe(1)
+        h = f.f_locals.get('h')
+        if h is not None:
+            h.v = Box(h.v.v + 1000, None)
+            KEPT.append(h)
+            KEPT.append(f.f_locals.get('h'))
+
+
+KEPT = []
+
+
+def mutated_at_free(n):
+    # the instance __del__ changes is the one the frame goes on with
+    del KEPT[:]
+    out = []
+    for i in range(n):
+        h = Box(Box(i, Box(-i, None)), None)
+        c = Box(i * 10, None)
+        keep(h, 10)
+        keep(c, 10)
+        s = Changer()
+        y = h.v.next
+        s = None
+        out.append((y, c.v, h.v.v, KEPT[-1] is h, KEPT[-2] is h))
+    return [(None if y is None else y.v, cv, hv, a, b)
+            for (y, cv, hv, a, b) in out]
+
+
+def fresh_mutated_at_free(n):
+    # an instance never compact: no home, built at the read
+    del KEPT[:]
+    out = []
+    for i in range(n):
+        h = Box(Box(i, None), None)
+        s = Changer()
+        x = h.v.v
+        s = None
+        out.append((x, h.v.v, KEPT[-1] is h, KEPT[-2] is h))
+    return out
+
+
+def deleted_at_free(n):
+    # the free that ends a del
+    del KEPT[:]
+    out = []
+    for i in range(n):
+        h = Box(Box(i, None), None)
+        s = Changer()
+        x = h.v.v
+        del s
+        out.append((x, h.v.v, KEPT[-1] is h))
+    return out
+
+
+def popped_at_free(n):
+    # the free that ends a statement's expression
+    del KEPT[:]
+    out = []
+    for i in range(n):
+        h = Box(Box(i, None), None)
+        x = h.v.v
+        Changer()
+        out.append((x, h.v.v, KEPT[-1] is h))
+    return out
+
+
 def returning(i):
     a = Box(i, Box(-i, None))
     h = Box(a, None)
@@ -115,8 +186,9 @@ CASES = [
     ('borrowed_at_free', "[(20,)]", {}),
     ('holder_dropped_at_free', "[(20,)]", {}),
     ('freed_at_return', "[(20,)]", {}),
-    ('virtual_at_free', "[(20,)]", {
-        'xfail': "a free that runs Python leaves virtual instances out of "
-                 "its locals map: it doesn't make them compact as a call "
-                 "does"}),
+    ('virtual_at_free', "[(20,)]", {}),
+    ('mutated_at_free', "[(20,)]", {}),
+    ('fresh_mutated_at_free', "[(20,)]", {}),
+    ('deleted_at_free', "[(20,)]", {}),
+    ('popped_at_free', "[(20,)]", {}),
 ]

@@ -2319,6 +2319,36 @@ psyco_pycompiler_init(void)
 #define GETLOCAL(i) (LOC_LOCALS_PLUS[i])
 #define SETLOCAL(i, v) set_local(po, i, v)
 
+/* how many run-time words holding a reference letting go of 'vi' drops,
+   'vi' and the virtual values in it held only here; 2 for more, or any
+   held elsewhere */
+static int
+words_dropped(vinfo_t *vi, int depth)
+{
+    int i, n = 0;
+    if (vi == NULL || is_compiletime(vi->source))
+        return 0;
+    if (vi->refcount != 1 || depth > 3)
+        return 2;
+    if (is_runtime(vi->source))
+        return has_rtref(vi->source) ? 1 : 0;
+    for (i = 0; i < vi->array->count && n < 2; i++)
+        n += words_dropped(vi->array->items[i], depth + 1);
+    return n;
+}
+
+/* whether letting go of 'old', which 'v' replaces (NULL: nothing does),
+   frees it in one call, if it is freed, and runs nothing after: it drops
+   one word, a compact instance's block for one; a virtual value replaced
+   by one of its kind has its parts moved to the new one's places after
+   its release (psyco_rebind_local) */
+static inline char
+free_ends_here(vinfo_t *old, vinfo_t *v)
+{
+    return old != NULL && words_dropped(old, 0) == 1 &&
+           (is_runtime(old->source) || v == NULL || old->source != v->source);
+}
+
 /* local i becomes 'v', and what it was goes: where that is a word its
    frame still holds, it is taken from the frame first, to be dropped here
    as ceval drops it */
@@ -2332,6 +2362,18 @@ set_local(PsycoObject *po, int i, vinfo_t *v)
         LOC_LOCALS_PLUS[i] = NULL;
     }
     psyco_rebind_local(po, &LOC_LOCALS_PLUS[i], v);
+}
+
+/* local i becomes 'v' as the last thing the instruction does, the stack
+   already as after it: the free of the old value, where it is a run-time
+   one freed in one call, can hand the frame to ceval after the
+   instruction (codegen.c:resume_innermost) */
+static void
+set_local_last(PsycoObject *po, int i, vinfo_t *v)
+{
+    po->pr.free_ends = free_ends_here(LOC_LOCALS_PLUS[i], v);
+    set_local(po, i, v);
+    po->pr.free_ends = 0;
 }
 
 #define STACK_POINTER() (stack_a + po->pr.stack_level)
@@ -6912,8 +6954,8 @@ compile_locals_and_stack(PsycoObject *po, int opcode, int oparg, int target,
             if ((PsycoGenexpr_Check(value) || LE_VGEN_CHECK(value)) &&
                 !compute_vinfo(value, po))
                 break;
-            SETLOCAL(oparg, value);
             POP(value);
+            set_local_last(po, oparg, value);
             goto fine;
         }
 
@@ -6921,7 +6963,9 @@ compile_locals_and_stack(PsycoObject *po, int opcode, int oparg, int target,
             vinfo_t *value;
             value = NTOP(1);
             POP(value);
+            po->pr.free_ends = free_ends_here(value, NULL);
             vinfo_decref(value, po);
+            po->pr.free_ends = 0;
             goto fine;
         }
 
@@ -7060,7 +7104,7 @@ compile_locals_and_stack(PsycoObject *po, int opcode, int oparg, int target,
         case DELETE_FAST: {
             if (!local_bound(po, oparg))
                 break;
-            SETLOCAL(oparg, psyco_vi_Zero());
+            set_local_last(po, oparg, psyco_vi_Zero());
             goto fine;
         }
 
