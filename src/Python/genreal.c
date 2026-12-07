@@ -42,6 +42,7 @@
 #include "../compact.h"
 #include "../processor.h"
 #include "../codegen.h"
+#include "../bytecode.h"
 #include "../codemanager.h"
 #include "../dispatcher.h"
 #include "../x64/ipyencoding.h"
@@ -1007,6 +1008,30 @@ function_of(PyFrameObject *f, PyGenObject *g)
 }
 #endif
 
+/* whether the frame of 'co' took its argument's iterator before
+   RETURN_GENERATOR, at the call, as a 3.15 generator expression does: it
+   holds it on its stack, and a body compiled from the start would take
+   it again */
+static bool
+iter_taken_at_call(PyCodeObject *co)
+{
+#if LE_HAS_OPCODE_RETURN_GENERATOR
+    le_code_t c = le_code(co);
+    int pos;
+    for (pos = 0; pos < c.size;) {
+        le_instr_t in = le_instr(c, pos);
+        if (in.op == RETURN_GENERATOR)
+            return false;
+        if (in.op == GET_ITER)
+            return true;
+        pos = in.next;
+    }
+#else
+    (void)co;
+#endif
+    return false;
+}
+
 /* le_gen_adopt, and, 'async_ok', an async generator's from its methods,
    before any awaitable of CPython's steps it */
 static bool
@@ -1019,8 +1044,8 @@ adopt(PyThreadState *ts, le_frame_t *f, bool async_ok)
     le_compact_t *c;
     real_tail_t *tail;
     int n = params_of(co), k;
-    if (le_gen_frame_started(f) || FRAME_WORDS(co) > LE_FRAME_WORDS_MAX ||
-        le_tracing_now(ts, co))
+    if (le_gen_frame_started(f) || iter_taken_at_call(co) ||
+        FRAME_WORDS(co) > LE_FRAME_WORDS_MAX || le_tracing_now(ts, co))
         return false;
 #if LE_HAS_INTERPRETER_FRAME
     gen = le_frame_gen(f);
