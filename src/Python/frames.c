@@ -3585,18 +3585,17 @@ exposed_here(PyCodeObject *co)
     return lv->written != NULL;
 }
 
+#endif
+
 DEFINEFN int
 psyco_frame_goes_interpreted(PyCodeObject *co)
 {
-    return le_tracing_now(PyThreadState_GET(), co) || exposed_here(co);
-}
-
-DEFINEFN int
-psyco_body_written(PyCodeObject *co)
-{
-    return exposed_here(co);
-}
+#ifdef PyFrameLocalsProxy_Check
+    if (exposed_here(co))
+        return 1;
 #endif
+    return le_tracing_now(PyThreadState_GET(), co);
+}
 
 /* a field a member descriptor reads and writes, as a getset's functions
    ('field' is its definition) */
@@ -7090,6 +7089,13 @@ le_gen_handler_hand_off(void)
     char **slot = (char **)le_thread_state_get()->current_frame - 1;
     hand_off_frame(slot[1]);
     return 0;
+}
+
+DEFINEFN PyFrameObject *
+le_gen_calling_body_frame(void)
+{
+    char **slot = (char **)le_thread_state_get()->current_frame - 1;
+    return le_gen_body_frame(body_words(slot[1]), NULL);
 }
 
 DEFINEFN void
