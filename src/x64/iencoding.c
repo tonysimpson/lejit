@@ -925,6 +925,8 @@ run_time_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
               int total_output_array_size)
 {
     int stackbase, i, double_arg_count, double_arg_i, int_arg_i;
+    bool handoff;
+    le_call_record_t *record;
     vinfo_t *vresult;
     BEGIN_CODE
     NEED_CC();
@@ -1003,6 +1005,8 @@ run_time_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
     /* a call that runs no Python is noted where a collection can run in
        it, whose finalisers can walk the frames: the thread's
        current_frame is set for it too, as for one that walks */
+    handoff = po->pr.call_noted && po->pr.co != NULL;
+    record = po->call_record; /* the marker after the call takes it */
     BEGIN_CALL_STORING(arg_count - double_arg_count, !(flags & CfNoPython) ||
                                                          (flags & CfWalks) ||
                                                          po->pr.call_noted);
@@ -1068,7 +1072,15 @@ run_time_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
         else
             MOV_R_R(REG_TRANSIENT_2, getreg(s));
     }
-    END_CALL_I_OR_R(c_function, REG_TRANSIENT_2);
+    /* a call with a record can hand the frame to ceval: the code
+       after it is compiled again by a replay to here, going on in ceval
+       from the next instruction (dispatcher.c:psyco_handoff_point) */
+    END_CALL_I_OR_R_THEN(c_function, REG_TRANSIENT_2,
+                         if (handoff) {
+                             po->code = code;
+                             psyco_handoff_point(po, record);
+                             code = po->code;
+                         });
     END_CODE
     psyco_xmm_forget(po);
     po->pr.call_noted = 0;
@@ -1246,7 +1258,7 @@ call:
     /* A version for a context, compiled by a respawn from here, starts
        here, with the context in respawn_value (returns.h) */
     if (detect_respawn(po))
-        context = (int)po->respawn_value;
+        context = psyco_respawn_context(po);
     else {
         extra_assert(site != NULL && !is_respawning(po));
         psyco_return_site_init(po, site, returns, ret, zero, -1);
@@ -1711,7 +1723,7 @@ call:
     /* as after psyco_call_psyco's call, where a context is returned */
     if (returns != NULL) {
         if (detect_respawn(po))
-            *context = (int)po->respawn_value;
+            *context = psyco_respawn_context(po);
         else if (!is_respawning(po)) {
             extra_assert(site != NULL);
             psyco_return_site_init(po, site, returns, ret, zero, 0);

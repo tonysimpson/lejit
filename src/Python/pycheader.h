@@ -217,6 +217,12 @@ typedef struct {
     char inline_saved;      /* inline_ran_python of each inlined frame's
                                parent, saved while it runs: level k's
                                parent's at bit k - 1 */
+    char handing_off;       /* code compiled after a call by a replay to it
+                               (dispatcher.c:psyco_handoff_compile): the
+                               frame is handed to ceval at its next
+                               instruction in the level the call was in
+                               or one out from it; that level's
+                               inline_depth + 1 */
     char go_interpreted;    /* the frame goes on in ceval from the next
                                instruction: a type-promotion site's
                                megamorphic version (Psyco_NeedType) */

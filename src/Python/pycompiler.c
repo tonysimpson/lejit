@@ -6187,7 +6187,11 @@ psyco_inline_frame_go(PsycoObject *po)
 }
 
 static bool
-body_hands_off(PsycoObject *po, int at);
+frame_hands_off(PsycoObject *po, int at);
+static bool
+handoff_values_built(PsycoObject *po);
+static bool
+value_goes_interpreted(vinfo_t *v);
 
 /* resume_if_tracing for a generator's body: one with a tool turned on,
    or whose locals Python wrote where it couldn't be handed to ceval, goes
@@ -6211,7 +6215,7 @@ body_resume_if_tracing(PsycoObject *po, int next_instr)
         return 0;
     if (!runtime_condition_f(po, cc))
         return 1;
-    return body_hands_off(po, next_instr);
+    return frame_hands_off(po, next_instr);
 }
 
 static int
@@ -6385,15 +6389,49 @@ pause_exc_swap(PsycoObject *po, int at, bool back)
     return true;
 }
 
-/* a body goes on in ceval at 'at' (frames.c:le_gen_handler_hand_off), as
-   an eval_breaker test's call does (psyfunc.c:psyco_check_eval_breaker);
-   false on an error */
+DEFINEFN bool
+psyco_values_go_interpreted(PsycoObject *po)
+{
+    int k, i;
+    for (k = 0; k <= po->pr.inline_depth; k++) {
+        vinfo_t **vl = psyco_level_vlocals(po, k);
+        int n = psyco_level_vlocals_count(po, k);
+        for (i = INDEX_LOC_LOCALS_PLUS; i < n; i++)
+            if (vl[i] != NULL && !value_goes_interpreted(vl[i]))
+                return false;
+    }
+    return true;
+}
+
+/* every level's locals and stack that the record of the call that hands
+   the frame over couldn't give built, for ceval to take over; the others
+   are built from the record there, as a reader of the frame's locals
+   built them (frames.c:read_built_put); false on an error */
 static bool
-body_hands_off(PsycoObject *po, int at)
+handoff_values_built(PsycoObject *po)
+{
+    int k, i;
+    for (k = 0; k <= po->pr.inline_depth; k++) {
+        vinfo_t **vl = psyco_level_vlocals(po, k);
+        int n = psyco_level_vlocals_count(po, k);
+        for (i = INDEX_LOC_LOCALS_PLUS; i < n; i++)
+            if (vl[i] != NULL && is_virtualtime(vl[i]->source) &&
+                value_goes_interpreted(vl[i]) && !psyco_record_gives(vl[i]) &&
+                !compute_vinfo(vl[i], po))
+                return false;
+    }
+    return true;
+}
+
+/* a frame goes on in ceval at 'at' (frames.c:le_hand_off_caller), as
+   an eval_breaker test's call does (psyfunc.c:psyco_check_eval_breaker),
+   a generator's body in its generator; false on an error */
+static bool
+frame_hands_off(PsycoObject *po, int at)
 {
     bool ok;
     po->pr.breaker_at = at + 1;
-    ok = psyco_generic_call(po, le_gen_handler_hand_off, CfCommonIntZeroOk,
+    ok = psyco_generic_call(po, le_hand_off_caller, CfCommonIntZeroOk,
                             "") != NULL;
     po->pr.breaker_at = 0;
     return ok;
@@ -6499,6 +6537,19 @@ psyco_generator_mode(PsycoObject *po)
         ->value;
 }
 
+/* whether ceval can be given 'v', which compiled code holds: not a
+   pseudo exception, nor an iterator or a generator compiled into its loop
+   that only compiled code can go on with */
+static bool
+value_goes_interpreted(vinfo_t *v)
+{
+    return !(is_pseudo_exception_tuple(v) ||
+             (PsycoIterOver_Check(v) &&
+              !psyco_iter_over_can_go_interpreted(v)) ||
+             (PsycoInlineGen_Check(v) &&
+              (PsycoInlineGen_Place(v) < 0 || psyco_gen_inline_at_loop(v))));
+}
+
 DEFINEFN
 bool
 psyco_can_go_interpreted(PsycoObject *po)
@@ -6513,12 +6564,7 @@ psyco_can_go_interpreted(PsycoObject *po)
        one paused at a yield is made real as CPython's generator paused
        there (psyfunc.c:psyco_gen_inline_compute) */
     for (i = 0; i < nstack; i++)
-        if (is_pseudo_exception_tuple(stack_a[i]) ||
-            (PsycoIterOver_Check(stack_a[i]) &&
-             !psyco_iter_over_can_go_interpreted(stack_a[i])) ||
-            (PsycoInlineGen_Check(stack_a[i]) &&
-             (PsycoInlineGen_Place(stack_a[i]) < 0 ||
-              psyco_gen_inline_at_loop(stack_a[i]))))
+        if (!value_goes_interpreted(stack_a[i]))
             return false;
     return true;
 }
@@ -11175,11 +11221,22 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                same, as the flag is part of the snapshot. */
             if (!stack_words_taken(po))
                 break;
+            /* the instruction a hand-off waited in has ended: ceval takes
+               the frame over from here, as at an eval_breaker test's
+               call; not inside a callee the instruction inlined, which
+               runs to its return first */
+            if (po->pr.handing_off &&
+                po->pr.inline_depth < po->pr.handing_off) {
+                po->pr.handing_off = 0;
+                if (!handoff_values_built(po) ||
+                    !frame_hands_off(po, next_instr))
+                    break;
+            }
             if (po->pr.go_interpreted) {
                 po->pr.go_interpreted = 0;
                 if (psyco_can_go_interpreted(po)
                         ? !resume_in_ceval(po, next_instr, &unwound)
-                        : !body_hands_off(po, next_instr))
+                        : !frame_hands_off(po, next_instr))
                     break;
             }
             if (inline_gen_round(po))
@@ -11836,7 +11893,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 if (psyco_handler_awaits(po->pr.co, handler)) {
                     if (psyco_can_go_interpreted(po))
                         po->pr.go_interpreted = 1;
-                    else if (!body_hands_off(po, handler))
+                    else if (!frame_hands_off(po, handler))
                         break;
                 }
                 else

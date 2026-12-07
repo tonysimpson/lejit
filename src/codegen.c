@@ -795,6 +795,12 @@ record_gives(vinfo_t *vi, const long *reg_pos, int level)
     }
 }
 
+DEFINEFN bool
+psyco_record_gives(vinfo_t *vi)
+{
+    return record_gives(vi, NULL, 0);
+}
+
 /* where level 'level''s value stack starts in its locals, and in *nstack
    how many items it has */
 static int
@@ -1239,6 +1245,10 @@ record_build(PsycoObject *po, const resume_level_t *levels, bool site,
     r->coro = po->call_coro;
     r->await_pause = false;
     r->yield_from = false;
+    r->cont_from = NULL;
+    r->cont_cnt = 0;
+    r->cont_code = NULL;
+    r->cont_k = 0;
     if (count == 0)
         return r;
     /* newest first: level d at 'lasti', each out from it where it calls

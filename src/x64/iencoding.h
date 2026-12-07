@@ -977,7 +977,10 @@ EXTERNFN code_t *
 psyco_c_stack_enter(code_t *code, reg_t scratch, int nwords, long base);
 EXTERNFN code_t *
 psyco_c_stack_leave(code_t *code, reg_t scratch, int nwords, long base);
-#define CALL_SWITCHING(target_reg, nwords, call)                             \
+/* 'call', made on the thread's stack where the code runs on a segment
+   (LE_SWITCHES_C), with 'then' run as it returns, at its return address,
+   before anything after it */
+#define CALL_SWITCHING_THEN(target_reg, nwords, call, then)                  \
     do {                                                                     \
         if (LE_SWITCHES_C(po)) {                                             \
             reg_t _cs_scratch =                                              \
@@ -985,11 +988,16 @@ psyco_c_stack_leave(code_t *code, reg_t scratch, int nwords, long base);
             long _cs_base = FRAME_BASE_OFFSET();                             \
             code = psyco_c_stack_enter(code, _cs_scratch, nwords, _cs_base); \
             call;                                                            \
+            then;                                                            \
             code = psyco_c_stack_leave(code, _cs_scratch, nwords, _cs_base); \
         }                                                                    \
-        else                                                                 \
+        else {                                                               \
             call;                                                            \
+            then;                                                            \
+        }                                                                    \
     } while (0)
+#define CALL_SWITCHING(target_reg, nwords, call) \
+    CALL_SWITCHING_THEN(target_reg, nwords, call, (void)0)
 #define CALL_R_N(r, nwords) CALL_SWITCHING(r, nwords, CALL_R_HERE(r))
 #define CALL_I_N(i, nwords) CALL_SWITCHING(REG_NONE, nwords, CALL_I_HERE(i))
 #define CALL_R(r) CALL_R_N(r, 0)
@@ -1677,20 +1685,25 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
     } while (0);                                                         \
     }                                                                    \
     while (0)
-/* END_CALL_I, or END_CALL_R(r) where immed is NULL */
-#define END_CALL_I_OR_R(immed, r)                                        \
-    do {                                                                 \
-        extra_assert(_last_arg_index == 0); /* every argument was set */ \
-        if ((immed) != NULL)                                             \
-            CALL_I_N(immed, _args_depth / (int)sizeof(long));            \
-        else                                                             \
-            CALL_R_N(r, _args_depth / (int)sizeof(long));                \
-        STACK_CORRECTION(_initial_stack_depth - po->stack_depth);        \
-        po->stack_depth = _initial_stack_depth;                          \
-        (void)_last_arg_index; /* read only by extra_assert */           \
-    } while (0);                                                         \
-    }                                                                    \
+/* END_CALL_I, or END_CALL_R(r) where immed is NULL, with 'then' run at
+   the call's return address */
+#define END_CALL_I_OR_R_THEN(immed, r, then)                              \
+    do {                                                                  \
+        extra_assert(_last_arg_index == 0); /* every argument was set */  \
+        if ((immed) != NULL)                                              \
+            CALL_SWITCHING_THEN(REG_NONE, _args_depth / (int)sizeof(long), \
+                                CALL_I_HERE(immed), then);                \
+        else                                                              \
+            CALL_SWITCHING_THEN(r, _args_depth / (int)sizeof(long),       \
+                                CALL_R_HERE(r), then);                    \
+        STACK_CORRECTION(_initial_stack_depth - po->stack_depth);         \
+        po->stack_depth = _initial_stack_depth;                           \
+        (void)_last_arg_index; /* read only by extra_assert */            \
+    } while (0);                                                          \
+    }                                                                     \
     while (0)
+/* END_CALL_I, or END_CALL_R(r) where immed is NULL */
+#define END_CALL_I_OR_R(immed, r) END_CALL_I_OR_R_THEN(immed, r, (void)0)
 #define CHECK_AND_UPDATE_TARGET_REG(reg)                           \
     do {                                                           \
         vinfo_t *vi = REG_NUMBER(po, reg);                         \

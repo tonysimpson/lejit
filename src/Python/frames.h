@@ -248,6 +248,18 @@ struct le_call_record_s {
        top (LE_GEN_AWAITED_DEPTH), as CPython's genobject.c:_PyGen_yf
        tells by the instruction after it, known when it is compiled */
     bool yield_from;
+    /* where a replay starts to reach the call (dispatcher.c:
+       psyco_handoff_compile), its code block, NULL if there is none or
+       the frame holds what ceval can't be given, and the count of respawn
+       points to it */
+    void *cont_from;
+    int cont_cnt;
+    /* that code once compiled, for the context 'cont_k' */
+    code_t *cont_code;
+    long cont_k;
+#if ALL_CHECKS
+    void *cont_check;
+#endif
     Source *frozen;
     le_record_frame_t frame[1];
 };
@@ -374,6 +386,10 @@ EXTERNVAR const reg_t le_stub_saved_regs[LE_STUB_SAVED_REGS];
 #define LE_COMPILE_SITE 2
 #define LE_COMPILE_CALLS 3
 EXTERNVAR code_t *le_compile_returns[LE_COMPILE_CALLS];
+/* whether a call's record gives 'vi' as ceval needs it, read or built
+   from its parts where the call hands the frame over (codegen.c) */
+EXTERNFN bool
+psyco_record_gives(vinfo_t *vi);
 /* a record for the next call po writes (PsycoObject.call_record), taken
    between blocks; none while respawning, whose code is written over. With
    'site', the call's return site is before it (returns.h). The records of
@@ -557,13 +573,14 @@ le_warn_with_frames(PyObject *warn, PyObject *args, PyObject *kwds);
 struct le_thread_state_s;
 EXTERNFN void
 le_hand_off_thread(struct le_thread_state_s *t);
-/* Called from a generator's body that goes on in ceval when this call
+/* Called from compiled code that goes on in ceval when this call
    returns, at the instruction its record names: a coroutine's body
    entering an exception handler that can await
    (mergepoints.c:psyco_handler_awaits), as ceval keeps the exception
-   handled in the coroutine, or a body whose locals were written. 0. */
+   handled in the coroutine, a body whose locals were written, or a frame
+   whose hand-off waited for its instruction's end. 0. */
 EXTERNFN int
-le_gen_handler_hand_off(void);
+le_hand_off_caller(void);
 /* the frame object of the generator's body that calls this, a new
    reference; NULL, with an exception or none */
 EXTERNFN PyFrameObject *

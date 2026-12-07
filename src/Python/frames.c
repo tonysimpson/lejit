@@ -7214,6 +7214,34 @@ handoff_readable(le_call_record_t *r, int level)
     return ok;
 }
 
+/* whether ceval can take the frame whose frame base is 'base' over as the
+   call of its record 'r' returns: every level waits in a call ceval can
+   go on after, and every value ceval goes on with can be given */
+static bool
+handoff_takes_over(le_call_record_t *r, char *base)
+{
+    frame_values_t fv = {NULL, 0, 0, false};
+    bool owned;
+    int k;
+    for (k = 0; k < r->count; k++)
+        if (r->frame[k].takeover == LE_TAKEOVER_NONE ||
+            !handoff_readable(r, k))
+            return false;
+    owned = handoff_owned(r, base, &fv);
+    PyMem_Free(fv.v);
+    return owned;
+}
+
+/* whether the code after the call of record 'r' can be compiled again to
+   go on to the end of the instruction and hand the frame to ceval there
+   (dispatcher.c:psyco_handoff_compile): not a generator's body's, which
+   goes on in its generator */
+static bool
+handoff_continues(le_call_record_t *r)
+{
+    return r->cont_from != NULL && !(r->co != NULL && is_body_code(r->co));
+}
+
 /* the frame the walk 'w' gives, its machine frame's own level, waits in
    its call, to go on in ceval as the call returns, if every level of its
    record can; 'for_tools' if only while a tool is on */
@@ -7223,7 +7251,6 @@ handoff_add(const le_walk_t *w, bool for_tools)
     le_call_record_t *r = w->rec;
     code_t **at = (code_t **)w->slot;
     le_frame_rec_t *fr;
-    int k;
     FrameRuntime *run =
         LE_WALK_RUN_OWN(w) ? (FrameRuntime *)GLUE_WORD(w->glue, LE_GLUE_RUN_AT)
                            : NULL;
@@ -7231,19 +7258,10 @@ handoff_add(const le_walk_t *w, bool for_tools)
         (run != NULL && run->resumed) ||
         (hidden_frames != NULL && is_hidden(w->base)))
         return;
-    /* the levels out from the innermost wait in calls, and take over
-       after them, if it can */
-    for (k = 0; k < r->count; k++)
-        if (r->frame[k].takeover == LE_TAKEOVER_NONE ||
-            !handoff_readable(r, k))
-            return;
-    {
-        frame_values_t fv = {NULL, 0, 0, false};
-        bool owned = handoff_owned(r, w->base, &fv);
-        PyMem_Free(fv.v);
-        if (!owned)
-            return;
-    }
+    /* ceval takes over after the calls the levels wait in; or, where it
+       can't, the frame goes on to the end of the instruction first */
+    if (!handoff_takes_over(r, w->base) && !handoff_continues(r))
+        return;
     if (r->co != NULL && is_body_code(r->co)) {
         /* a generator's body goes on in ceval in the generator, after the
            frames inlined in it (le_handoff_returned), for its locals
@@ -7277,7 +7295,7 @@ handoff_add(const le_walk_t *w, bool for_tools)
 }
 
 DEFINEFN int
-le_gen_handler_hand_off(void)
+le_hand_off_caller(void)
 {
     char **slot = (char **)le_thread_state_get()->current_frame - 1;
     hand_off_frame(slot[1]);
@@ -7612,6 +7630,15 @@ le_handoff_returned(long *sp, long *saved, long k)
     }
     if (held->body && d == 0)
         return gen_call_returned(held, base, rec, saved, k, raised, r);
+    if (!handoff_takes_over(rec, base)) {
+        /* handoff_add found the code after the call can go on to the end
+           of the instruction, and hand the frame over there */
+        PyObject *et, *ev, *etb;
+        PyErr_Fetch(&et, &ev, &etb);
+        r.target = psyco_handoff_compile(rec, k);
+        PyErr_Restore(et, ev, etb);
+        return r;
+    }
     from = held->body;
     if (raised) {
         if (!PyErr_Occurred())

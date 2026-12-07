@@ -2164,6 +2164,83 @@ psyco_respawn_jump(PsycoObject *po)
     END_CODE
 }
 
+/* the code compiled from here hands the frame to ceval at the next
+   instruction of this level or one out from it */
+static void
+handing_off(PsycoObject *po)
+{
+    po->pr.handing_off = po->pr.inline_depth + 1;
+}
+
+DEFINEFN int
+psyco_respawn_context(PsycoObject *po)
+{
+    int k = (int)po->respawn_value;
+    if (k >= 0 && (k & LE_RESPAWN_HANDOFF)) {
+        handing_off(po);
+        k &= ~LE_RESPAWN_HANDOFF;
+    }
+    return k;
+}
+
+DEFINEFN void
+psyco_handoff_point(PsycoObject *po, le_call_record_t *r)
+{
+    /* the replay reached the call */
+    if (detect_respawn(po)) {
+        handing_off(po);
+        return;
+    }
+    /* not that hand-off's own call, which ceval takes over after */
+    if (r == NULL || is_respawning(po) || r->count == 0 || po->pr.breaker_at)
+        return;
+    /* nor where the frame holds what only compiled code can go on with */
+    if (!psyco_values_go_interpreted(po))
+        return;
+    r->cont_from = po->respawn_proxy;
+    r->cont_cnt = po->respawn_cnt;
+#if ALL_CHECKS
+    {
+        struct respawn_check_s *c = le_piece_alloc(sizeof(*c));
+        respawn_check_fill(c, po, true);
+        r->cont_check = c;
+    }
+#endif
+}
+
+static code_t *
+site_version_compile(le_return_site_t *site, long value, le_piece_t **piece,
+                     struct le_in_place_s *in_place);
+
+DEFINEFN code_t *
+psyco_handoff_compile(le_call_record_t *r, long k)
+{
+    /* one kept, for the context last asked */
+    if (r->cont_code != NULL && r->cont_k == k)
+        return r->cont_code;
+    if (r->site) {
+        /* a version of the code after a call to compiled code */
+        le_piece_t *piece;
+        r->cont_code = site_version_compile(
+            LE_RETURN_SITE_OF(r), k | LE_RESPAWN_HANDOFF, &piece, NULL);
+    }
+    else {
+        respawn_t rs;
+        le_piece_t *from = le_piece_of((CodeBufferObject *)r->cont_from);
+        rs.write_jmp = NULL;
+        rs.respawn_cnt = r->cont_cnt;
+        rs.respawn_from = (CodeBufferObject *)r->cont_from;
+#if ALL_CHECKS
+        rs.check = *(struct respawn_check_s *)r->cont_check;
+#endif
+        LE_PIECE_ENTER(le_piece_begin(from->x, from));
+        r->cont_code = respawn_guarded(&rs, LE_RESPAWN_HANDOFF);
+        LE_PIECE_LEAVE();
+    }
+    r->cont_k = k;
+    return r->cont_code;
+}
+
 /*****************************************************************/
 /***   Return sites (returns.h)                                ***/
 
@@ -2176,6 +2253,13 @@ psyco_return_site_init(PsycoObject *po, le_return_site_t *site,
     site->piece = le_compiler()->piece;
     site->respawn_from = po->respawn_proxy;
     site->respawn_cnt = po->respawn_cnt;
+    /* a hand-off can go on after the call by a replay to it, as after a C
+       call (psyco_handoff_point) */
+    if (psyco_values_go_interpreted(po)) {
+        le_call_record_t *r = (le_call_record_t *)(site + 1);
+        r->cont_from = site->respawn_from;
+        r->cont_cnt = site->respawn_cnt;
+    }
     site->versions = inline_context >= 0 ? 1 : 0;
     site->entries = 0;
     site->inline_context = inline_context;

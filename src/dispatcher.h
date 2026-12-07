@@ -418,6 +418,27 @@ psyco_stub_word_pending(PsycoObject *po);
 EXTERNFN void
 psyco_stub_word_begin(PsycoObject *po);
 
+/* A respawn value's flag: the code compiled after the call it reaches
+   hands the frame to ceval at its next instruction (pycheader.h:
+   handing_off), as a hand-off at that call asked (frames.c) */
+#define LE_RESPAWN_HANDOFF 0x2000
+/* the context a replay to a call to compiled code reached it for, the
+   frame then handed to ceval at its next instruction where the replay is a
+   hand-off's (LE_RESPAWN_HANDOFF) */
+EXTERNFN int
+psyco_respawn_context(PsycoObject *po);
+/* Right after a C call with a record, 'r' (NULL in a replay): the point
+   a replay to it reaches, whose code goes on in ceval from the next
+   instruction. */
+EXTERNFN void
+psyco_handoff_point(PsycoObject *po, le_call_record_t *r);
+/* the code that goes on after the call of record 'r', which has
+   cont_from (frames.h), returned to with context 'k' (a C call's: 0), and
+   then in ceval from the next instruction: compiled by a replay to the
+   call */
+EXTERNFN code_t *
+psyco_handoff_compile(le_call_record_t *r, long k);
+
 #define detect_respawn_ex(po) (!++(po)->respawn_cnt)
 PSY_INLINE bool
 detect_respawn(PsycoObject *po)

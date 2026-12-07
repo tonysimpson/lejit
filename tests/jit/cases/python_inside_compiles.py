@@ -158,7 +158,9 @@ CASES = [
       'objects': 'when the finaliser runs depends on the compiles'}),
     ('finaliser_walks', [(4,)],
      {'compiles_each_call': 'it makes new classes on every call',
-      'objects': 'when the finaliser runs depends on the compiles'}),
+      'objects': 'when the finaliser runs depends on the compiles',
+      'freed': 'the walk hands its frame to ceval, and its last '
+               'gc.collect() frees its code, which no compiled frame runs'}),
     ('finaliser_reads_a_compact_list', [(30,)],
      {'compiles_each_call': 'it makes new functions on every call',
       'objects': 'when the finaliser runs depends on the compiles',
