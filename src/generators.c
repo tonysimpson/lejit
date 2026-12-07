@@ -8,6 +8,8 @@
 #include "Python/pycompiler.h"
 #include "Python/threadstate.h"
 #include "Python/frames.h"
+#include "Python/genreal.h"
+#include "mechanisms/exc.h"
 #include "mechanisms/tracing.h"
 #include "Objects/pfuncobject.h"
 #include <pthread.h>
@@ -214,6 +216,46 @@ le_gen_body_stack_free(char *frame_base)
     le_gen_stack_free((char *)(top + 1));
     w->stack = le_gen_no_stack;
 }
+
+#if LE_HAS_EXC_INFO_VALUE_ONLY
+DEFINEFN int
+le_gen_exc_take(char *frame_base, PyObject *saved)
+{
+    PyThreadState *ts = PyThreadState_GET();
+    PyGenObject *gen = (PyGenObject *)le_gen_real_of_words(
+        ((le_gen_top_t *)frame_base)->owner);
+    if (gen == NULL)
+        return -1;
+    Py_XSETREF(gen->gi_exc_state.exc_value, le_exc_info_value(ts));
+    /* none is NULL, as compiled code's POP_EXCEPT leaves it */
+    le_exc_info_put_value(ts, saved == Py_None ? NULL : Py_NewRef(saved));
+    return 0;
+}
+
+DEFINEFN PyObject *
+le_gen_exc_give(char *frame_base)
+{
+    PyThreadState *ts = PyThreadState_GET();
+    PyGenObject *gen = (PyGenObject *)le_gen_real_of_words(
+        ((le_gen_top_t *)frame_base)->owner);
+    PyObject *theirs = le_exc_info_value(ts), *typ, *val, *tb;
+    le_exc_info_put_value(ts, gen->gi_exc_state.exc_value);
+    gen->gi_exc_state.exc_value = NULL;
+    /* an exception thrown in has the one handled as its context, as
+       gen_send_ex2 chains it (_PyErr_ChainStackItem) */
+    if (PyErr_Occurred()) {
+        PyErr_Fetch(&typ, &val, &tb);
+        PyErr_NormalizeException(&typ, &val, &tb);
+        if (tb != NULL)
+            PyException_SetTraceback(val, tb);
+        PyErr_SetObject(typ, val);
+        Py_DECREF(typ);
+        Py_DECREF(val);
+        Py_XDECREF(tb);
+    }
+    return theirs != NULL ? theirs : Py_NewRef(Py_None);
+}
+#endif
 
 /*** The compact form ***/
 
@@ -739,6 +781,15 @@ le_gen_pause_end(le_gen_pause_t *p, PyObject *value)
         else
             Py_XINCREF(v);
     }
+#if LE_HAS_EXC_INFO_VALUE_ONLY
+    if (p->handled >= 0) {
+        PyObject **saved = &words[p->nwords - 1 - p->handled];
+        /* out of memory, the block is left: closing it would run it */
+        if (le_gen_exc_take(LE_GEN_FRAME_BASE(stack), *saved) < 0)
+            return NULL;
+        Py_SETREF(*saved, Py_NewRef(Py_None));
+    }
+#endif
     Py_INCREF(value);
     return psyco_coro_suspend_keep((PyObject *)c, value);
 }

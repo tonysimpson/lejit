@@ -6561,6 +6561,50 @@ anext_made_real(PsycoObject *po)
     return true;
 }
 
+static long
+handled_level(PsycoObject *po, int at);
+
+/* A pause at 'at' inside an exception handler (generators.h:
+   le_gen_exc_take): before it, the exception handled moved to the
+   generator, the resumer's own back from the stack item the outermost
+   handler saved it in, None there; after it ('back'), the two swapped
+   back. False on an error. */
+static bool
+pause_exc_swap(PsycoObject *po, int at, bool back)
+{
+#if LE_HAS_EXC_INFO_VALUE_ONLY
+    vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
+    long level = handled_level(po, at);
+    vinfo_t *base, *x;
+    if (level < 0)
+        return true;
+    base = psyco_gen_frame_base(po);
+    if (back)
+        x = psyco_generic_call(po, le_gen_exc_give,
+                               CfCommonNewRefPyObject | CfNoPython, "v", base);
+    else
+        x = psyco_generic_call(po, le_gen_exc_take,
+                               CfReturnTypeInt | CfPyErrIfNeg, "vv", base,
+                               stack_a[level]);
+    vinfo_decref(base, po);
+    if (x == NULL)
+        return false;
+    if (!back) {
+        vinfo_decref(x, po);
+        x = psyco_vi_None();
+    }
+    vinfo_decref(stack_a[level], po);
+    stack_a[level] = x;
+#else
+    /* no body pauses in a handler compiled (mergepoints.c:body_compilable,
+       psyco_handler_awaits) */
+    (void)po;
+    (void)at;
+    (void)back;
+#endif
+    return true;
+}
+
 /* A yield from a generator's body on its tiny stack (generators.h): the
    value on top returned to the resumer, the resumer owning it, and, when
    a resume calls the code after it, what was sent in its place, or the
@@ -6589,9 +6633,12 @@ yield_body(PsycoObject *po, int next_instr, int *jump)
     if (at_await && !anext_made_real(po))
         return -1;
     do {
+        if (!po->pr.resume_only &&
+            !pause_exc_swap(po, next_instr - LE_UNIT, false))
+            return -1;
         r = psyco_gen_yield(po, TOP(), &sent, await_pause);
         po->pr.resume_only = 0;
-        if (r < 0)
+        if (r < 0 || !pause_exc_swap(po, next_instr - LE_UNIT, true))
             return -1;
         POP_DECREF();
         if (r >= 2) {
@@ -6758,10 +6805,10 @@ resume_state(PsycoObject *po, int nstack, long frame)
     return st;
 }
 
-/* where the outermost handler running at 'at', in a coroutine's body,
-   saved the exception handled before it, as a stack position: its
-   EXCEPT_HANDLER block's level, or PUSH_EXC_INFO's place; -1 if no handler
-   runs there (frames.c:coro_exc_take) */
+/* where the outermost handler running at 'at', in a generator's or
+   coroutine's body, saved the exception handled before it, as a stack
+   position: its EXCEPT_HANDLER block's level, or PUSH_EXC_INFO's place; -1
+   if no handler runs there (frames.c:coro_exc_take, pause_exc_swap) */
 static long
 handled_level(PsycoObject *po, int at)
 {
@@ -10133,6 +10180,12 @@ pause_virtual(PsycoObject *po, int place)
     p->place = place;
     p->nstack = nstack;
     p->nwords = n;
+#if LE_HAS_EXC_INFO_VALUE_ONLY
+    i = (int)handled_level(po, place);
+    p->handled = i >= 0 ? nplus + i : -1;
+#else
+    p->handled = -1;
+#endif
     p->kinds = le_piece_alloc(n + 1);
     p->codes = le_piece_alloc((n + 1) * sizeof(PyCodeObject *));
 #if !LE_HAS_EXCEPTION_TABLE

@@ -372,6 +372,44 @@ def exception_state(n):
     return out, compiled(exception_state)
 
 
+# paused in nested handlers: the generator keeps its own handled exception,
+# which an exception thrown in takes as its context
+def exc_nested():
+    try:
+        raise KeyError('a')
+    except KeyError:
+        try:
+            raise IndexError('b')
+        except IndexError:
+            x = yield repr(sys.exc_info()[1])
+            yield repr(sys.exc_info()[1]) + str(x)
+        yield repr(sys.exc_info()[1])
+    yield repr(sys.exc_info()[1])
+
+
+def exception_nested(n):
+    out = []
+    for i in range(3):
+        g = exc_nested()
+        out.append((next(g), repr(sys.exc_info()[1])))
+        out.append((g.send(i), repr(sys.exc_info()[1])))
+        out.append((next(g), next(g), repr(sys.exc_info()[1])))
+        g = exc_nested()
+        next(g)
+        try:
+            raise ValueError('outer')
+        except ValueError:
+            try:
+                g.throw(TypeError(i))
+            except TypeError as e:
+                out.append((repr(e.__context__), repr(sys.exc_info()[1])))
+            g = exc_nested()
+            next(g)
+            g.close()
+            out.append(repr(sys.exc_info()[1]))
+    return out
+
+
 # recursion: a step that would overflow finishes the generator
 def deep_for(g, depth):
     if depth == 0:
@@ -605,6 +643,7 @@ CASES = [
     ('over_sequences', [(0,)], {}),
     ('tracing', [(3,)], {}),
     ('exception_state', [(0,)], {}),
+    ('exception_nested', [(0,)], {}),
     ('recursion_limit', [(0,)], {}),
     ('sends', [(3,), (0,)], {}),
     ('not_started', [(2,)], {}),

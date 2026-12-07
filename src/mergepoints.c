@@ -1738,9 +1738,10 @@ async_gens_compiled(void)
    LeJIT keeps apart from the frame's (an EXCEPT_HANDLER block, a finally
    block's pseudo-exception); a coroutine's handlers that can await run in
    ceval instead (handler_yields_kept). With an exception table, a
-   handler's state is items on the frame's stack and the exception it
-   handles is the generator's own, which a pause leaves where ceval's
-   does. A types.coroutine generator's body is a plain generator's. */
+   handler's state is items on the frame's stack, and a pause moves the
+   exception it handles to the generator, where ceval's keeps it
+   (pycompiler.c:pause_exc_swap). A types.coroutine generator's body is a
+   plain generator's. */
 static int
 body_compilable(PyCodeObject *co, le_code_t *c)
 {
@@ -1883,34 +1884,18 @@ psyco_handled_saved(PyCodeObject *co, int at)
 #endif
 }
 
-/* whether no yield of 'co' runs in an exception handler, whose handled
-   exception a coroutine paused there would have to keep */
-static int
-pauses_outside_handlers(PyCodeObject *co, le_code_t c)
-{
-#if LE_HAS_EXCEPTION_TABLE
-    int pos;
-    for (pos = 0; pos < c.size;) {
-        le_instr_t in = le_instr(c, pos);
-        if (in.op == YIELD_VALUE && psyco_handled_saved(co, pos) >= 0)
-            return 0;
-        pos = in.next;
-    }
-    return 1;
-#else
-    return !yields_in_handler(co, c);
-#endif
-}
-
 /* the code of a coroutine whose body can run as a call when it is awaited
    as soon as it is made (psyfunc.c:psyco_coro_start), and become compact
-   where it pauses (generators.h:le_gen_pause_t) */
+   where it pauses (generators.h:le_gen_pause_t); where handlers have
+   blocks, none that can await, which would run in ceval
+   (psyco_handler_awaits) */
 DEFINEFN int
 psyco_is_startable_coroutine(PyCodeObject *co)
 {
     le_code_t c;
     return LE_HAS_GEN_NEW_AROUND_FRAME && (co->co_flags & CO_COROUTINE) &&
-           body_compilable(co, &c) && pauses_outside_handlers(co, c);
+           body_compilable(co, &c) &&
+           (LE_HAS_EXCEPTION_TABLE || !yields_in_handler(co, c));
 }
 
 DEFINEFN co_report_t *

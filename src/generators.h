@@ -237,6 +237,19 @@ le_gen_stub_raise(le_gen_words_t *w, PyObject *sent, long k, long which);
    of frame base 'frame_base', given back, its words naming no stack */
 EXTERNFN void
 le_gen_body_stack_free(char *frame_base);
+/* A body paused inside an exception handler, whose compiled code made the
+   exception it handles the resumer's (no resume links the generator's
+   exception state): at the pause, le_gen_exc_take makes the generator of
+   frame base 'frame_base' real, moves the exception into its
+   gi_exc_state and gives the resumer back 'saved', the one the outermost
+   handler saved (borrowed), whose stack item then holds None; 0, or -1
+   with an exception. At the resume, le_gen_exc_give moves it back,
+   making it the context of an exception thrown in, and returns the
+   resumer's own, a new reference (None for none), for that stack item. */
+EXTERNFN int
+le_gen_exc_take(char *frame_base, PyObject *saved);
+EXTERNFN PyObject *
+le_gen_exc_give(char *frame_base);
 /* The step from C (x64/iprocessor.c): the generator of words 'w' resumed
    at its call address, 'running' stored there first, 'sent' (a new
    reference, NULL in the error context) passed in context 'k'; 'chain'
@@ -316,6 +329,8 @@ typedef struct {
     int nwords;
     signed char *kinds;
     PyCodeObject **codes;
+    int handled; /* the word an exception handler saved the resumer's
+                    handled exception in (le_gen_exc_take), or -1 */
 } le_gen_pause_t;
 /* the address of the lowest of the paused coroutine's words, as
    le_gen_pause_t lists them highest first: its block made and kept for
