@@ -746,6 +746,16 @@ entry_own_base(const run_entry_t *e)
     return NULL;
 }
 
+/* the same, kept by the run once found: a walk out through the run's
+   frames only the first time */
+static char *
+own_base(const run_entry_t *e)
+{
+    if (e->fr->own_base == NULL)
+        e->fr->own_base = entry_own_base(e);
+    return e->fr->own_base;
+}
+
 /* whether the code of the run of entry 'e' is in a compiled callee or a
    frame inlined in its own frame, not its own frame's */
 static bool
@@ -802,6 +812,7 @@ psyco_frame_start_register(FrameRuntime *fr)
     fr->popped = 0;
     fr->resumed = 0;
     fr->ts = PyThreadState_GET();
+    fr->own_base = NULL;
     nruns++;
     if (!runs_started) {
         runs_started = 1;
@@ -1333,7 +1344,8 @@ static char locals_note;
 #define LOCALS_NOTE ((PyObject *)&locals_note)
 
 /* one frame pvisitframes visits: a real frame of its own ('rec' NULL), a
-   compiled frame ('frame' NULL: its code, globals and place), or the real
+   compiled frame ('frame' NULL: its code, globals, read by
+   visited_globals, and place), or the real
    frame whose code LeCode_Run runs (its code, globals, frame and place);
    all borrowed. A real frame's object is 'object', or NULL if none is
    made yet (visited_object makes it). A compiled frame is level 'level'
@@ -2352,6 +2364,8 @@ visited_gen_frame(const visited_frame_t *v)
 
 static PyFrameObject *
 emulate_frame(const visited_frame_t *v);
+static PyObject *
+visited_globals(const visited_frame_t *v);
 
 static PyObject *
 visit_gen_frame(const visited_frame_t *v, void *f)
@@ -2626,13 +2640,13 @@ kept_frame(const visited_frame_t *v)
     int kept;
     PyFrameObject *f;
     if (v->run != NULL)
-        return keep_level(v->base, 0, v->code, v->globals,
+        return keep_level(v->base, 0, v->code, visited_globals(v),
                           glue_function(v->run), v->lasti, v->run);
     kept = visited_kept(v);
     if (kept == 0 && visited_gen_frame(v) != NULL)
         return gen_kept_frame_at(v->base, visited_gen_frame(v), v->lasti);
-    f = keep_level(v->base, kept, v->code, v->globals, visited_function(v),
-                   v->lasti, NULL);
+    f = keep_level(v->base, kept, v->code, visited_globals(v),
+                   visited_function(v), v->lasti, NULL);
     if (f != NULL && kept > 0 &&
         (((PyCodeObject *)v->code)->co_flags & CO_GENERATOR))
         inline_gen_realise_lv(level_find(v->base, kept), f,
@@ -3162,29 +3176,27 @@ le_frame_release(le_frame_rec_t **word)
 static bool
 innermost_visited(visited_frame_t *v, FrameRuntime **run);
 
-/* the frame object asked for of the innermost compiled frame, a frame
-   inlined in a compiled frame or not, if it is of code 'co' (borrowed),
-   else NULL */
+/* the frame object asked for of the visited innermost compiled frame
+   'v', a frame inlined in a compiled frame or not, if it is of code 'co'
+   (borrowed), else NULL */
 static PyFrameObject *
-innermost_kept(PyCodeObject *co)
+visited_kept_frame(const visited_frame_t *v, PyCodeObject *co)
 {
-    visited_frame_t v;
     PyFrameObject *g;
     frame_level_t *lv;
     le_frame_t *gf;
     int kept;
-    if (!innermost_visited(&v, NULL) || v.code != (PyObject *)co ||
-        v.frame != NULL)
+    if (v->code != (PyObject *)co || v->frame != NULL)
         return NULL;
-    kept = visited_kept(&v);
+    kept = visited_kept(v);
     /* a generator's frame stands for its body's call from the start */
-    if ((gf = visited_gen_frame(&v)) != NULL &&
-        (g = gen_kept_frame_at(v.base, gf, -1)) != NULL)
+    if ((gf = visited_gen_frame(v)) != NULL &&
+        (g = gen_kept_frame_at(v->base, gf, -1)) != NULL)
         Py_DECREF(g); /* the record holds it */
-    lv = level_find(v.base, kept);
+    lv = level_find(v->base, kept);
     return lv != NULL && !lv->real && !lv->resumed &&
                    (kept == 0 || !lv->gen) &&
-                   (v.run == NULL || lv->rec->root == v.run) &&
+                   (v->run == NULL || lv->rec->root == v->run) &&
                    le_pyframe_code(lv->frame) == co
                ? lv->frame
                : NULL;
@@ -3201,16 +3213,16 @@ resumed_from_c(char *base)
     return k == 2 || k == 3;
 }
 
-/* the frame object of the innermost compiled frame, of code 'co' in
-   'globals', if it is the newest level of its machine frame ('inlined'
+/* the frame object of the visited innermost compiled frame 'v', of code
+   'co' in 'globals', if it is the newest level of its machine frame ('inlined'
    false) or a frame inlined in it ('inlined' true), made now and held
    until the frame ends by its record (a new reference); else NULL */
 static PyFrameObject *
-innermost_view(PyCodeObject *co, PyObject *globals, bool inlined)
+visited_view(visited_frame_t v, PyCodeObject *co, PyObject *globals,
+             bool inlined)
 {
-    visited_frame_t v;
-    if (!innermost_visited(&v, NULL) || v.code != (PyObject *)co ||
-        v.frame != NULL || (visited_kept(&v) > 0) != inlined)
+    if (v.code != (PyObject *)co || v.frame != NULL ||
+        (visited_kept(&v) > 0) != inlined)
         return NULL;
     v.globals = globals;
     v.lasti = -1;
@@ -3223,7 +3235,9 @@ innermost_view(PyCodeObject *co, PyObject *globals, bool inlined)
 DEFINEFN PyFrameObject *
 psyco_inline_frame_kept(PyCodeObject *co, PyObject *globals)
 {
-    return innermost_view(co, globals, true);
+    visited_frame_t v;
+    return innermost_visited(&v, NULL) ? visited_view(v, co, globals, true)
+                                       : NULL;
 }
 
 /* the function of the innermost compiled frame, if it is of code 'co'
@@ -3267,14 +3281,12 @@ emulate_frame(const visited_frame_t *v)
     else {
         /* a Psyco frame: emulate it */
         PyObject *co = v->code;
-        PyObject *globals = v->globals;
         PyFrameObject *result;
         int lasti = v->lasti;
         extra_assert(co != NULL);
-        extra_assert(globals != NULL);
         if ((result = kept_frame(v)) != NULL)
             return result;
-        result = psyco_build_pyframe((PyCodeObject *)co, globals,
+        result = psyco_build_pyframe((PyCodeObject *)co, visited_globals(v),
                                      visited_function(v));
         if (result == NULL)
             OUT_OF_MEMORY();
@@ -3526,21 +3538,30 @@ walk_visited(const le_walk_t *w, visited_frame_t *v)
         v->globals = le_frame_globals(w->frame);
     }
     else {
-        PyObject *g = le_record_globals(w->rec, w->level, w->base);
-        PyFunctionObject *func =
-            LE_WALK_RUN_OWN(w) ? glue_function(w->glue) : NULL;
         v->code = (PyObject *)le_record_code(w->rec, w->level);
         v->lasti = le_record_lasti(w->rec, w->level);
-        if (func != NULL)
+        if (LE_WALK_RUN_OWN(w) && glue_function(w->glue) != NULL)
             v->run = w->glue; /* a frameless run's own frame */
-        /* borrowed: held by the function or the frame */
-        Py_XDECREF(g);
-        if (g == NULL && func != NULL)
-            g = func->func_globals;
-        if (g == NULL && w->frame != NULL)
-            g = le_frame_globals(w->frame);
-        v->globals = g;
+        /* read when asked for (visited_globals): most visits pass by */
+        v->globals = NULL;
     }
+}
+
+/* the globals of the visited frame 'v' (borrowed: held by the function
+   or the frame) */
+static PyObject *
+visited_globals(const visited_frame_t *v)
+{
+    PyObject *g;
+    if (v->globals != NULL || v->rec == NULL)
+        return v->globals;
+    g = le_record_globals(v->rec, v->level, v->base);
+    Py_XDECREF(g);
+    if (g == NULL && v->run != NULL)
+        g = glue_function(v->run)->func_globals;
+    if (g == NULL && v->frame != NULL)
+        g = le_frame_globals(v->frame);
+    return g;
 }
 
 /* the innermost frame of this thread, if it is compiled, as pvisitframes
@@ -3754,14 +3775,16 @@ frame_stands(PyFrameObject *f, bool gens)
         (keeps_own_locals(le_pyframe_code(f)) &&
          (!gens || f == psyco_gen_yielding)) ||
         !le_frame_is_executing(f) || !run_of_frame(le_frame_of(f), &e) ||
-        e.fr->resumed || (base = entry_own_base(&e)) == NULL ||
-        base_call(base, &in) == NULL || in == NULL)
+        e.fr->resumed || (base = own_base(&e)) == NULL)
         return;
+    /* asked again at each frame it calls that ends, so the walk out to
+       the frame (base_call) is taken only when it doesn't stand yet */
     word = word_at(base);
     if (*word != NULL && ((*word)->base != base || (*word)->taken ||
                           (*word)->level[0].frame != NULL))
         return;
-    if ((r = rec_make(word, base)) == NULL)
+    if (base_call(base, &in) == NULL || in == NULL ||
+        (r = rec_make(word, base)) == NULL)
         return;
     /* a generator's frame is its own: the record only holds it */
     if (keeps_own_locals(le_pyframe_code(f)))
@@ -4308,7 +4331,7 @@ psyco_frame_link_callee(PyFrameObject *callee, PyFrameObject *f)
         if (!runs_compiled(back))
             return;
         /* or that code is in a compiled callee or inlined frame
-           (running_real_frame) */
+           (visited_real_frame) */
         run_of_frame(le_frame_of(back), &e);
         if (!entry_own_busy(&e))
             return;
@@ -4333,7 +4356,7 @@ psyco_frame_called_from_callee(le_frame_t *back)
     run_entry_t e;
     bool found = run_at(f, &e);
     /* a frameless run entered at it made the call, or the code is in a
-       compiled callee or inlined frame (running_real_frame) */
+       compiled callee or inlined frame (visited_real_frame) */
     if (found && run_frameless(&e))
         return !e.fr->resumed;
     if (f != back)
@@ -4452,29 +4475,54 @@ psyco_frame_catch(PyFrameObject *f, le_frame_rec_t **word)
     level_set(lv, f);
 }
 
-/* the real frame, if the compiled code 'co' making the current C call is
-   the one LeCode_Run runs (not a compiled callee or a frame inlined in
-   it); borrowed, or NULL */
+/* the real frame, if the visited innermost frame 'v', of the compiled
+   code 'co' making the current C call, is the one LeCode_Run runs (not a
+   compiled callee or a frame inlined in it); borrowed, or NULL */
 static PyFrameObject *
-running_real_frame(PyCodeObject *co)
+visited_real_frame(const visited_frame_t *v, PyCodeObject *co)
 {
-    visited_frame_t v;
-    if (!innermost_visited(&v, NULL) || v.frame == NULL ||
-        v.code != (PyObject *)co || visited_kept(&v) != 0)
+    if (v->frame == NULL || v->code != (PyObject *)co || visited_kept(v) != 0)
         return NULL;
-    return le_frame_object(v.frame);
+    return le_frame_object(v->frame);
+}
+
+/* the frame object of code 'co' that the record of the calling machine
+   frame, whose frame_obj word is 'word', holds for its own level, where
+   that is what the walk would find: a compiled frame's, not a real or
+   generator frame's (borrowed), else NULL */
+static PyFrameObject *
+word_kept_frame(le_frame_rec_t **word, PyCodeObject *co)
+{
+    le_frame_rec_t *r = word != NULL ? *word : NULL;
+    frame_level_t *lv;
+    if (r == NULL || r->taken || word_at(r->base) != word)
+        return NULL;
+    lv = &r->level[0];
+    return lv->frame != NULL && !lv->real && !lv->gen && !lv->resumed &&
+                   !lv->suspended && le_pyframe_code(lv->frame) == co
+               ? lv->frame
+               : NULL;
 }
 
 DEFINEFN PyFrameObject *
 psyco_innermost_frame(PyCodeObject *co, PyObject *globals,
                       le_frame_rec_t **word, int make)
 {
-    PyFrameObject *f = running_real_frame(co);
-    (void)word; /* the walk finds the frame */
-    if (f == NULL && make && (f = innermost_view(co, globals, false)) != NULL)
+    visited_frame_t v;
+    PyFrameObject *f = word_kept_frame(word, co);
+    /* a frame that catches is asked again at each entry and re-raise: the
+       walk only until its record holds its frame object */
+    if (f != NULL) {
+        Py_INCREF(f);
+        return f;
+    }
+    if (!innermost_visited(&v, NULL))
+        return NULL;
+    f = visited_real_frame(&v, co);
+    if (f == NULL && make && (f = visited_view(v, co, globals, false)) != NULL)
         return f; /* found or made, in one walk */
     if (f == NULL)
-        f = innermost_kept(co);
+        f = visited_kept_frame(&v, co);
     Py_XINCREF(f);
     return f;
 }
@@ -4853,7 +4901,7 @@ visit_warning_frame(const visited_frame_t *v, void *data)
     }
     else {
         in->code = (PyCodeObject *)v->code;
-        in->globals = v->globals;
+        in->globals = visited_globals(v);
     }
     if (in->frame != NULL)
         in->line = frame_get_lineno(in->frame, NULL);
@@ -6926,8 +6974,10 @@ resume_fill(struct resume_s *st, long lasti, long nstack)
     st->hidden.next = hidden_frames;
     if (st->base != NULL)
         hidden_frames = &st->hidden;
-    if (fr != NULL)
+    if (fr != NULL) {
         fr->resumed = 1;
+        fr->own_base = NULL;
+    }
     st->frame = frame;
     st->fr = fr;
     st->nstack = (int)nstack;
@@ -7749,7 +7799,7 @@ le_handoff_returned(long *sp, long *saved, long k)
         l->level = d - j;
         l->co = le_record_code(rec, l->level);
         if (j == 0) {
-            l->globals = v.globals;
+            l->globals = visited_globals(&v);
             l->func = visited_function(&v);
         }
         else {

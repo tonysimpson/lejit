@@ -465,6 +465,9 @@ typedef struct frame_runtime_s {
     /* the thread state it runs under: a subinterpreter's on the same
        thread doesn't see a frameless run of another's */
     PyThreadState *ts;
+    /* the frame base of its own frame once found (frames.c:own_base),
+       which stays while its code runs, or NULL */
+    char *own_base;
 } FrameRuntime;
 
 /* The locals of a resumable generator's frame that its compiled run
