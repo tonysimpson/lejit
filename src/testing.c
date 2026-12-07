@@ -518,17 +518,72 @@ le_allocs_asked(void)
    is open let the GIL go, yield and take it back at each object allocation
    (PyObject_Malloc, _Calloc, _Realloc of NULL), so that other threads run
    inside compiles, as when a finaliser lets the GIL go part-way. Not at
-   frees or other reallocations: CPython makes those part-way through
-   changing an object (dictresize), where no Python code could run. False
-   puts the allocator back; it stays under any hook put over it since. */
+   frees or other reallocations, nor where a dict's keys are allocated:
+   CPython makes those part-way through changing an object (dictresize),
+   where no Python code could run. False puts the allocator back; it stays
+   under any hook put over it since. */
 static PyMemAllocatorEx yields_under;
 static bool yields_on = false;
 
+/* The places that call the object allocator for a dict's keys, where
+   CPython's dicts take them from it: found by noting the callers while
+   dicts grow by keys made beforehand. PyObject_Malloc jumps on to the
+   hook, so the hook's return address is in its caller. */
+#define KEYS_SITES 8
+static void *keys_sites[KEYS_SITES];
+static int keys_sites_count = 0;
+static bool keys_sites_noting = false;
+
+static bool
+keys_site(void *site)
+{
+    int i;
+    for (i = 0; i < keys_sites_count; i++)
+        if (keys_sites[i] == site)
+            return true;
+    if (keys_sites_noting) {
+        psyco_assert(keys_sites_count < KEYS_SITES);
+        keys_sites[keys_sites_count++] = site;
+        return true;
+    }
+    return false;
+}
+
 static void
-yield_gil(void)
+keys_sites_find(void)
+{
+    enum { ITEMS = 4096 };
+    static PyObject *keys[2][ITEMS];
+    PyObject *d;
+    int kind, i;
+    for (i = 0; i < ITEMS; i++) {
+        keys[0][i] = PyLong_FromLong(i);
+        keys[1][i] = PyUnicode_FromFormat("key%d", i);
+        if (keys[0][i] == NULL || keys[1][i] == NULL ||
+            PyObject_Hash(keys[1][i]) == -1)
+            OUT_OF_MEMORY();
+    }
+    for (kind = 0; kind < 2; kind++) {
+        if ((d = PyDict_New()) == NULL)
+            OUT_OF_MEMORY();
+        keys_sites_noting = true;
+        for (i = 0; i < ITEMS; i++)
+            if (PyDict_SetItem(d, keys[kind][i], Py_None) < 0)
+                OUT_OF_MEMORY();
+        keys_sites_noting = false;
+        Py_DECREF(d);
+    }
+    for (i = 0; i < ITEMS; i++) {
+        Py_DECREF(keys[0][i]);
+        Py_DECREF(keys[1][i]);
+    }
+}
+
+static void
+yield_gil(void *site)
 {
     PyThreadState *ts;
-    if (le_compiler()->depth == 0)
+    if (keys_site(site) || le_compiler()->depth == 0)
         return;
     /* a stub pool's room is taken and used with the GIL held throughout */
     psyco_assert(!le_compiler()->pool_reserved);
@@ -540,14 +595,14 @@ yield_gil(void)
 static void *
 yields_malloc(void *ctx, size_t size)
 {
-    yield_gil();
+    yield_gil(__builtin_return_address(0));
     return yields_under.malloc(yields_under.ctx, size);
 }
 
 static void *
 yields_calloc(void *ctx, size_t nelem, size_t elsize)
 {
-    yield_gil();
+    yield_gil(__builtin_return_address(0));
     return yields_under.calloc(yields_under.ctx, nelem, elsize);
 }
 
@@ -555,7 +610,7 @@ static void *
 yields_realloc(void *ctx, void *ptr, size_t size)
 {
     if (ptr == NULL)
-        yield_gil();
+        yield_gil(__builtin_return_address(0));
     return yields_under.realloc(yields_under.ctx, ptr, size);
 }
 
@@ -571,6 +626,7 @@ le_yield_while_compiling(PyObject *self, PyObject *on)
     PyMemAllocatorEx hook = {NULL, yields_malloc, yields_calloc,
                              yields_realloc, yields_free};
     PyMemAllocatorEx now;
+    static bool keys_sites_found = false;
     int want = PyObject_IsTrue(on);
     allocs_asked++;
     if (want < 0)
@@ -579,6 +635,10 @@ le_yield_while_compiling(PyObject *self, PyObject *on)
         PyMem_GetAllocator(PYMEM_DOMAIN_OBJ, &yields_under);
         PyMem_SetAllocator(PYMEM_DOMAIN_OBJ, &hook);
         yields_on = true;
+        if (!keys_sites_found) {
+            keys_sites_find();
+            keys_sites_found = true;
+        }
     }
     else if (!want && yields_on) {
         PyMem_GetAllocator(PYMEM_DOMAIN_OBJ, &now);
