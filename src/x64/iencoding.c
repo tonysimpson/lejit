@@ -1716,17 +1716,21 @@ call:
     }
     /* the arguments stay pushed until the callee has returned */
     ret = po->call_end;
-    if (returns != NULL)
-        code = return_test(po, code, site);
     zero = code;
+    /* as psyco_call_psyco's: the block ends at the call, the context it
+       first returns in compiled into the room after it (returns.h) */
+    if (site != NULL)
+        JUMP_TO(site->code + LE_SITE_STUB);
     END_CODE
-    /* as after psyco_call_psyco's call, where a context is returned */
     if (returns != NULL) {
         if (detect_respawn(po))
             *context = psyco_respawn_context(po);
-        else if (!is_respawning(po)) {
-            extra_assert(site != NULL);
-            psyco_return_site_init(po, site, returns, ret, zero, 0);
+        else {
+            extra_assert(site != NULL && !is_respawning(po));
+            psyco_return_site_init(po, site, returns, ret, zero, -1);
+            le_return_site_wants_room(site, po->code);
+            PycException_Raise(po, vinfo_new(VirtualTime_New(&EStop)), NULL);
+            return NULL;
         }
     }
     BEGIN_CODE
