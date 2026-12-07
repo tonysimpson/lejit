@@ -466,6 +466,13 @@ le_gen_frames_end(le_gen_words_t *w);
 
 /*** close, throw, drop, async (area d) ***/
 
+/* The paused or unstarted generator of words 'w', of the real 'g' (NULL
+   for a block's), ended without running, as ceval's frame clear ends one
+   whose resume it refused; the real one's view is left for the step's
+   caller to publish */
+EXTERNFN void
+le_gen_end_unrun(PyObject *g, le_gen_words_t *w);
+
 /* The real one 'g' (NULL for a block's words) of words 'w' closed, as
    CPython's close(): a new reference, None or, where close() returns it
    (LE_HAS_GEN_CLOSE_RETURNS_VALUE), the value the body returned; NULL

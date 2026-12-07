@@ -9,7 +9,10 @@
 #include "Python/threadstate.h"
 #include "Python/frames.h"
 #include "Python/genreal.h"
+#include "codegen.h"
+#include "dispatcher.h"
 #include "mechanisms/exc.h"
+#include "mechanisms/recursion.h"
 #include "mechanisms/tracing.h"
 #include "Objects/pfuncobject.h"
 #include <pthread.h>
@@ -811,15 +814,28 @@ step_c(le_gen_words_t *w, PyObject *sent, long k, PyObject **out)
     /* a frameless run, as the entry glue's are, so walks find the body
        from the frame it is stepped from */
     FrameRuntime run = {.ts = ts, .step = 1};
+    le_depth_t depth;
     PyObject *r;
+    int state = le_gen_state(w->call);
+    bool runs = state == LE_GEN_SUSPENDED || state == LE_GEN_CREATED;
     /* a tool sees the body's events only where ceval runs it */
-    if (le_gen_state(w->call) == LE_GEN_SUSPENDED &&
-        le_tracing_now(ts, code_of(w)))
+    if (state == LE_GEN_SUSPENDED && le_tracing_now(ts, code_of(w)))
         le_gen_hand_off(w);
     le_thread_state_enter();
+    /* the body's level, counted and tested as ceval's entry does, and
+       the mark its calls compare with placed from here; refused, the
+       generator ends, as ceval clears the frame it refuses */
+    if (runs && le_depth_enter(ts, &depth, false)) {
+        Py_XDECREF(sent);
+        le_gen_end_unrun(real_of(w), w);
+        *out = NULL;
+        return LE_SEND_ERROR;
+    }
     r = le_gen_step_glue(w, sent, k,
                          psyco_complete_frame(le_frame_current(ts)),
                          LE_GEN_RUNNING_STUB(kind_of(w)), &run);
+    if (runs)
+        le_depth_leave(ts, &depth);
     if (r == (PyObject *)1)
         r = le_return_from_c(code_of(w), r);
     *out = r;

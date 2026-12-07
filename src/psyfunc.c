@@ -3046,12 +3046,12 @@ gen_compact_code(PsycoObject *po, vinfo_t *vgen, PyCodeObject **pco)
 static int
 gen_resume_words(PsycoObject *po, vinfo_t *vwords, PyCodeObject *co,
                  vinfo_t *vreal, vinfo_t *varg, vinfo_array_t *out,
-                 int through_c, vinfo_t **result)
+                 int through_c, bool untested, vinfo_t **result)
 {
     le_code_extra_t *x;
     vinfo_t *vts, *vsent, *v;
     Source sources[2];
-    int r, context;
+    int r, checked, context;
     /* its return contexts are kept with its merge points */
     x = le_code_extra(co);
     if (x == NULL ||
@@ -3063,7 +3063,7 @@ gen_resume_words(PsycoObject *po, vinfo_t *vwords, PyCodeObject *co,
     /* a call's one test: the threshold, which a changed setting trips;
        the thread state is read only past it, where the tests need it */
 #if LE_HAS_EVAL_FRAME_SETTER
-    r = call_checked(po, NULL);
+    r = checked = call_checked(po, NULL);
     if (r > 0) {
         vts = le_tstate_load(po);
         r = vts == NULL ? -1 : direct_call_refused(po, vts, co);
@@ -3071,9 +3071,18 @@ gen_resume_words(PsycoObject *po, vinfo_t *vwords, PyCodeObject *co,
     }
 #else
     vts = le_tstate_load(po);
-    r = vts == NULL ? -1 : call_refused(po, vts, co);
+    r = checked = vts == NULL ? -1 : call_checked(po, vts);
+    if (r > 0)
+        r = direct_call_refused(po, vts, co);
     vinfo_xdecref(vts, po);
 #endif
+    /* a level that could pass the recursion limit is the step through C
+       instead, which tests it as ceval's entry does (generators.c:
+       step_c), unless 'untested' */
+    if (r == 0 && checked > 0 && !untested) {
+        condition_code_t cc = psyco_depth_low(po, 1);
+        r = cc == CC_ERROR ? -1 : runtime_condition_f(po, cc);
+    }
     if (r != 0) {
         vinfo_decref(vwords, po);
         return r < 0 ? -1 : 0;
@@ -3214,6 +3223,14 @@ gen_resume_step(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg,
     PyTypeObject *tp;
     vinfo_t *vwords, *vreal;
     int r;
+    /* the limit is tested as CPython tests it: a new one's first step
+       where the call that made it would (its frame runs to
+       RETURN_GENERATOR), others but where ceval's specialised yield from
+       resumes untested */
+    bool untested = PsycoGenexpr_Check(vgen)
+                        ? pending_untested(vgen)
+                        : LE_HAS_SEND_GEN_SKIPS_RECURSION_TEST &&
+                              out != NULL && through_c == LE_C_NONE;
     if (PsycoGenexpr_Check(vgen))
         tp = gen_type_of_code(pending_code(vgen));
     else if (PsycoInstance_IsCompact(vgen))
@@ -3235,7 +3252,7 @@ gen_resume_step(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg,
         return 0;
     }
     return gen_resume_words(po, vwords, co, vreal, varg, out, through_c,
-                            result);
+                            untested, result);
 }
 
 /*** async for's __anext__() (GS 33, 39, 40) ***/
@@ -3479,7 +3496,8 @@ psyco_anext_send_status(PsycoObject *po, vinfo_t *vanext, vinfo_t *varg,
         vinfo_setitem(po, vanext, iANEXT_STATE,
                       vinfo_new(CompileTime_New(ANEXT_ITER)));
     }
-    r = gen_resume_words(po, vwords, co, vreal, varg, out, LE_C_NONE, &v);
+    r = gen_resume_words(po, vwords, co, vreal, varg, out, LE_C_NONE, false,
+                         &v);
     if (r < 0)
         return NULL;
     if (r == 0)
