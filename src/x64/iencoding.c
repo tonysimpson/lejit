@@ -1448,9 +1448,8 @@ psyco_gen_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent)
     }
     /* the call address is a return address: the yield's record follows
        it, with the site each way to resume goes through */
-    psyco_call_record_new(po, true, false,
-                          psyco_call_lasti(po->pr.co, po->pr.next_instr),
-                          reg_pos);
+    psyco_yield_record_new(po, psyco_call_lasti(po->pr.co, po->pr.next_instr),
+                           reg_pos);
     site = po->call_record != NULL ? LE_RETURN_SITE_OF(po->call_record) : NULL;
     if (resume_only) {
         /* the frame base the yield would have pushed */

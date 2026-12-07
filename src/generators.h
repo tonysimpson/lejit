@@ -314,9 +314,10 @@ typedef struct {
 /* the address of the lowest of the paused coroutine's words, as
    le_gen_pause_t lists them highest first: its block made and kept for
    le_gen_pause_end, its tiny stack allocated, its call address the
-   entry; NULL with an exception */
+   entry, and the frame object made for the body run as a call at frame
+   base 'call_base', if any, its body's; NULL with an exception */
 EXTERNFN PyObject **
-le_gen_pause_new(le_gen_pause_t *p);
+le_gen_pause_new(le_gen_pause_t *p, char *call_base);
 /* the words written, each given a reference of its own; the block and
    'value' (a new reference) kept for the await (frames.h:
    psyco_coro_taken): the marker the body returns (psyco_coro_suspended) */
@@ -408,9 +409,17 @@ le_gen_record(le_gen_words_t *w);
    holds given to 'give': traverse, the layout's 'refs' op, dealloc */
 EXTERNFN void
 le_gen_refs(le_gen_words_t *w, void (*give)(PyObject *));
-/* what a generator paused in an await awaits, borrowed, or NULL */
+/* what a generator paused in a yield from or await awaits, borrowed, or
+   NULL; a compact one made real where 'make_real', else NULL */
 EXTERNFN PyObject *
-le_gen_awaited(le_gen_words_t *w);
+le_gen_awaited(le_gen_words_t *w, bool make_real);
+/* where a paused yield from's or await's inner is, counted down from the
+   top of the stack kept at its yield: CPython's _PyGen_yf peeks there,
+   with the NULL or index GET_ITER leaves above it where it leaves one */
+#define LE_GEN_AWAITED_DEPTH (1 + LE_HAS_GET_ITER_INDEX)
+/* whether a paused generator is paused in a yield from or await */
+EXTERNFN bool
+le_gen_awaits(le_gen_words_t *w);
 /* local 'i' of a paused generator written: handed to ceval at its next
    resume (COMPILED_FRAMES Locals 9); -1 with an exception */
 EXTERNFN int

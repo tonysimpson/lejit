@@ -352,7 +352,7 @@ publish(PyObject *g, le_gen_words_t *w, int via)
             return;
         case LE_GEN_SUSPENDED:
         case LE_GEN_HANDED_OFF:
-            inner = le_gen_awaited(w);
+            inner = le_gen_awaited(w, false);
             LE_FRAME_PLACE(f) = inner != NULL ? MARKER_AWAIT(marker_of(g))
                                               : MARKER_PLAIN(marker_of(g));
             /* a handed-off one's stack and state are ceval's own */
@@ -363,7 +363,11 @@ publish(PyObject *g, le_gen_words_t *w, int via)
                 if (inner != NULL) {
                     le_frame_word_put(f, LE_FRAME_CODE(f)->co_nlocalsplus,
                                       inner);
-                    le_gen_frame_set_depth(f, 1);
+#if LE_HAS_GET_ITER_INDEX
+                    le_frame_word_put(f, LE_FRAME_CODE(f)->co_nlocalsplus + 1,
+                                      NULL);
+#endif
+                    le_gen_frame_set_depth(f, LE_GEN_AWAITED_DEPTH);
                 }
 #ifdef FRAME_STATE_SUSPENDED
                 gen->gi_frame_state = inner != NULL
@@ -472,7 +476,7 @@ publish(PyObject *g, le_gen_words_t *w, int via)
             ASYNC_RUNNING(g, 1);
             return;
         case LE_GEN_SUSPENDED:
-            inner = le_gen_awaited(w);
+            inner = le_gen_awaited(w, false);
             /* the place ceval goes on from: a yield's, or, in a yield
                from, the instruction before the YIELD_FROM */
             f->f_lasti = le_lasti_of(le_record_lasti(le_gen_record(w), 0));
@@ -1191,7 +1195,7 @@ static struct {
     PyCFunction send, close, asend, athrow, aclose;
     PyCFunction throw_;
     int throw_flags, athrow_flags;
-    getter frame;
+    getter frame, awaited;
 } cpython[LE_GEN_KINDS + 1];
 #define WRAPPER LE_GEN_KINDS
 
@@ -1325,6 +1329,24 @@ gen_close(PyObject *g, PyObject *unused)
     if (!le_gen_is_ours(g))
         return cpython[kind_of_type(Py_TYPE(g))].close(g, unused);
     return le_gen_close(g, le_gen_real_words(g));
+}
+
+/* gi_yieldfrom, cr_await, ag_await: what the yield's record says it
+   awaits, a compact one made real */
+static PyObject *
+gen_get_awaited(PyObject *g, void *closure)
+{
+    PyObject *inner;
+    if (!le_gen_is_ours(g))
+        return cpython[kind_of_type(Py_TYPE(g))].awaited(g, closure);
+    inner = le_gen_awaited(le_gen_real_words(g), true);
+    if (inner == NULL) {
+        if (PyErr_Occurred())
+            return NULL;
+        inner = Py_None;
+    }
+    Py_INCREF(inner);
+    return inner;
 }
 
 static PyObject *
@@ -1661,7 +1683,7 @@ wrapper_close(PyObject *cw, PyObject *unused)
 /*** Replacing them ***/
 
 static PyMethodDef method_defs[LE_GEN_KINDS + 1][4];
-static PyGetSetDef frame_getsets[LE_GEN_KINDS];
+static PyGetSetDef frame_getsets[LE_GEN_KINDS], awaited_getsets[LE_GEN_KINDS];
 
 /* the C function of 'tp''s method 'name' replaced by 'fast' or 'tuple',
    as its flags take its arguments; CPython's, or NULL with an exception */
@@ -1748,6 +1770,8 @@ le_gen_types_init(void)
 {
     static const char *const frame_names[LE_GEN_KINDS] = {
         "gi_frame", "cr_frame", "ag_frame"};
+    static const char *const awaited_names[LE_GEN_KINDS] = {
+        "gi_yieldfrom", "cr_await", "ag_await"};
     PyTypeObject *types[LE_GEN_KINDS] = {&PyGen_Type, &PyCoro_Type,
                                          &PyAsyncGen_Type};
     PyTypeObject *tp;
@@ -1773,6 +1797,14 @@ le_gen_types_init(void)
             return -1;
         }
         cpython[k].frame = cpython_get->get;
+        awaited_getsets[k].get = gen_get_awaited;
+        cpython_get =
+            le_getset_replace(tp, awaited_names[k], &awaited_getsets[k]);
+        if (cpython_get == NULL) {
+            PyErr_Format(PyExc_SystemError, "lejit: no %s", awaited_names[k]);
+            return -1;
+        }
+        cpython[k].awaited = cpython_get->get;
         if (k == LE_GEN_ASYNC)
             continue;
         if ((cpython[k].send = method_swap(tp, "send", NULL, gen_send,

@@ -10224,8 +10224,11 @@ pause_virtual(PsycoObject *po, int place)
     }
     le_piece_keep(key);
     p->key = key;
-    vbase = psyco_generic_call(po, le_gen_pause_new,
-                               CfReturnTypePtr | CfPyErrIfNull, "l", (long)p);
+    v = psyco_gen_frame_base(po);
+    vbase =
+        psyco_generic_call(po, le_gen_pause_new,
+                           CfReturnTypePtr | CfPyErrIfNull, "lv", (long)p, v);
+    vinfo_decref(v, po);
     if (vbase == NULL)
         return;
     /* the first listed is the highest */

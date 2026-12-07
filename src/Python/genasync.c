@@ -27,7 +27,7 @@ le_agen_running(le_gen_words_t *w)
         return true;
     state = le_gen_state(call);
     return (state == LE_GEN_SUSPENDED || state == LE_GEN_HANDED_OFF) &&
-           le_gen_awaited(w) != NULL;
+           le_gen_awaits(w);
 }
 
 DEFINEFN int

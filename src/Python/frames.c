@@ -1586,6 +1586,30 @@ le_frame_moved(char *old, char *base)
         r->base = base;
 }
 
+static le_frame_rec_t *
+rec_at(char *base);
+
+DEFINEFN void
+le_frame_carried(char *old, char *base)
+{
+    le_frame_rec_t *r = rec_at(old);
+    if (r == NULL)
+        return;
+    *word_at(old) = NULL;
+    *word_at(base) = r;
+    r->base = base;
+    r->body = 1;
+}
+
+/* whether the machine frame of frame base 'base' is a generator's body on
+   its tiny stack (generators.h:le_gen_top_t), not a coroutine's body run
+   as a call */
+static bool
+on_tiny_stack(char *base)
+{
+    return ((le_gen_top_t *)base)->marker == le_gen_marker;
+}
+
 /* the record of that frame, or NULL if none is made */
 static le_frame_rec_t *
 rec_at(char *base)
@@ -2425,7 +2449,7 @@ keep_level(char *base, int level, PyObject *co, PyObject *globals,
     }
     if ((r = rec_make(word, base)) == NULL)
         return NULL;
-    if (level == 0 && is_body_code((PyCodeObject *)co))
+    if (level == 0 && is_body_code((PyCodeObject *)co) && on_tiny_stack(base))
         r->body = 1;
     f = psyco_build_pyframe((PyCodeObject *)co, globals, func);
     if (f == NULL)
@@ -7508,16 +7532,17 @@ ceval_frame(char *base)
                : NULL;
 }
 
+#define AWAITED_DEPTH LE_GEN_AWAITED_DEPTH
 DEFINEFN PyObject *
-le_gen_awaited(le_gen_words_t *w)
+le_gen_awaited(le_gen_words_t *w, bool make_real)
 {
     le_call_record_t *r = le_gen_record(w);
     vinfo_array_t *a;
-    vinfo_t **vl, *top = NULL;
+    vinfo_t **vl, *inner = NULL;
     PyObject *o;
     le_frame_t *frame;
     char *base;
-    int n, nl, stack_base;
+    int n, nl, stack_base, at;
     if (r == NULL) {
         int depth;
         PyCodeObject *co;
@@ -7535,11 +7560,12 @@ le_gen_awaited(le_gen_words_t *w)
         n = le_frame_lasti(frame);
 #endif
         depth = le_frame_stack_depth(frame);
-        if (depth <= 0 || !yield_is_from(co, n))
+        if (depth < AWAITED_DEPTH || !yield_is_from(co, n))
             return NULL;
-        return LE_FRAME_WORD(frame, le_code_nlocalsplus(co) + depth - 1);
+        return LE_FRAME_WORD(frame,
+                             le_code_nlocalsplus(co) + depth - AWAITED_DEPTH);
     }
-    if (r->frame[0].stacktop <= 0 ||
+    if (r->frame[0].stacktop < AWAITED_DEPTH ||
         !yield_is_from(r->frame[0].f_code, r->frame[0].f_lasti))
         return NULL;
     base = LE_GEN_FRAME_BASE(w->stack);
@@ -7550,15 +7576,29 @@ le_gen_awaited(le_gen_words_t *w)
     stack_base = n - r->frame[0].f_code->co_stacksize;
     if (stack_base < nl)
         stack_base = nl;
-    if (stack_base + r->frame[0].stacktop - 1 < n)
-        top = vl[stack_base + r->frame[0].stacktop - 1];
+    at = stack_base + r->frame[0].stacktop - AWAITED_DEPTH;
+    if (at < n)
+        inner = vl[at];
     /* the frame holds it: a value read is borrowed, one a read would
-       build is none the frame holds */
-    o = top != NULL && !read_builds(top) ? le_record_value(r, top, base)
-                                         : NULL;
+       build is none the frame holds; a compact one is read as the real
+       object its block then forwards to */
+    o = inner != NULL && !read_builds(inner) &&
+                (make_real || !is_virtualtime(inner->source))
+            ? le_record_value(r, inner, base)
+            : NULL;
     le_record_thaw_done(r, a);
     Py_XDECREF(o);
     return o;
+}
+
+DEFINEFN bool
+le_gen_awaits(le_gen_words_t *w)
+{
+    le_call_record_t *r = le_gen_record(w);
+    if (r == NULL) /* handed to ceval, whose frame holds a real one */
+        return le_gen_awaited(w, false) != NULL;
+    return r->frame[0].stacktop >= AWAITED_DEPTH &&
+           yield_is_from(r->frame[0].f_code, r->frame[0].f_lasti);
 }
 
 DEFINEFN void

@@ -685,7 +685,7 @@ pause_entry(PyCodeObject *co, le_code_extra_t *x, le_gen_pause_t *p)
 }
 
 DEFINEFN PyObject **
-le_gen_pause_new(le_gen_pause_t *p)
+le_gen_pause_new(le_gen_pause_t *p, char *call_base)
 {
     PyCodeObject *co = (PyCodeObject *)p->func->func_code;
     le_code_extra_t *x = le_code_extra(co);
@@ -717,6 +717,7 @@ le_gen_pause_new(le_gen_pause_t *p)
     *(char **)(stack - depth - sizeof(long)) = LE_GEN_FRAME_BASE(stack);
     ((PyObject **)(stack - LE_GEN_FRAME_DEPTH))[0] = NULL; /* frame_obj */
     memset(stack - depth, 0, depth - LE_GEN_FRAME_DEPTH);
+    le_frame_carried(call_base, LE_GEN_FRAME_BASE(stack));
     pausing = c;
     return (PyObject **)(stack - depth);
 }

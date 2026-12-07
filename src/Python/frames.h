@@ -42,6 +42,13 @@ le_frame_release(le_frame_rec_t **word);
 /* a machine frame moved from frame base 'old' to 'base' */
 EXTERNFN void
 le_frame_moved(char *old, char *base);
+/* The frame objects made for the machine frame of frame base 'old', a
+   coroutine's body run as a call, carried over to its body on its tiny
+   stack of frame base 'base', where it pauses (generators.h:
+   le_gen_pause_new): the record moves to that body's frame_obj word,
+   and the call's word is emptied, so its exit takes none of it */
+EXTERNFN void
+le_frame_carried(char *old, char *base);
 /* The frame object standing for the innermost compiled frame, running
    code 'co' in 'globals' and making the current C call: the real frame
    LeCode_Run runs, or the one asked for already. If it has none, 'make'
@@ -408,6 +415,13 @@ EXTERNVAR code_t *le_compile_returns[LE_COMPILE_CALLS];
 EXTERNFN void
 psyco_call_record_new(PsycoObject *po, bool site, bool resume, int lasti,
                       const long *reg_pos);
+/* The record of a yield in a generator's body, as a call's with a site:
+   its stack, the value yielded on top, kept but for that value
+   (le_record_frame_t.stacktop), as a hand-off to ceval and what a paused
+   yield from awaits read it; at a YIELD_FROM, its place the instruction
+   before, as CPython's */
+EXTERNFN void
+psyco_yield_record_new(PsycoObject *po, int lasti, const long *reg_pos);
 /* whether the frame being compiled, at level 0, can be handed to ceval
    at a call (codegen.c) */
 EXTERNFN bool

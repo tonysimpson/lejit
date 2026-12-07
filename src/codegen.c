@@ -23,6 +23,7 @@
 #include "Objects/pfuncobject.h"
 #include "initialize.h"
 #include "psyfunc.h"
+#include "bytecode.h"
 
 static void
 psyco_note_call_site(PsycoObject *po, int lasti, bool python);
@@ -1229,6 +1230,28 @@ psyco_call_record_new(PsycoObject *po, bool site, bool resume, int lasti,
                       const long *reg_pos)
 {
     call_record_new(po, site, resume, lasti, reg_pos);
+}
+
+DEFINEFN void
+psyco_yield_record_new(PsycoObject *po, int lasti, const long *reg_pos)
+{
+    resume_level_t levels[LE_INLINE_DEPTH + 1];
+    int k, nstack, d = po->pr.inline_depth;
+    for (k = 0; k <= d; k++) {
+        memset(&levels[k], 0, sizeof levels[k]);
+        levels[k].takeover = LE_TAKEOVER_NONE;
+    }
+    level_stack(po, d, &nstack);
+    extra_assert(nstack >= 1);
+    levels[d].stacktop = nstack - 1;
+#if LE_HAS_OPCODE_YIELD_FROM
+    /* paused in a yield from, ceval runs the YIELD_FROM again: its place
+       is the instruction before, as CPython's frame has it */
+    if (le_instr(le_code(psyco_level_code(po, d)), lasti).op == YIELD_FROM)
+        lasti -= LE_UNIT;
+#endif
+    po->call_record = NULL;
+    po->call_record = record_build(po, levels, true, false, lasti, reg_pos);
 }
 
 DEFINEFN le_call_record_t *
