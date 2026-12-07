@@ -441,7 +441,8 @@ psyco_gen_publish(PsycoObject *po, vinfo_t *vreal, int at_await);
 EXTERNFN le_call_record_t *
 le_gen_record(le_gen_words_t *w);
 /* each owned reference the paused generator's record says its frame
-   holds given to 'give': traverse, the layout's 'refs' op, dealloc */
+   holds given to 'give': traverse, the layout's 'refs' op, dealloc; a
+   running one's, the call its body is in, for traverse */
 EXTERNFN void
 le_gen_refs(le_gen_words_t *w, void (*give)(PyObject *));
 /* what a generator paused in a yield from or await awaits, borrowed, or

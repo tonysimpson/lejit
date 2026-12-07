@@ -7771,9 +7771,15 @@ le_gen_refs(le_gen_words_t *w, void (*give)(PyObject *))
     le_call_record_t *r;
     le_frame_rec_t *fr;
     le_frame_t *frame;
-    /* a running one's body: only the frame objects its record holds */
-    if (state == LE_GEN_RUNNING && w->stack != le_gen_no_stack)
+    /* a running one's body: the frame objects its record holds, and, where
+       the generator holds its frame (3.11+), what the call it is in holds,
+       as CPython's traverse visits a running frame's locals; before, the
+       frame object holds them */
+    if (state == LE_GEN_RUNNING && w->stack != le_gen_no_stack) {
         r = NULL;
+        if (LE_HAS_INTERPRETER_FRAME)
+            base_call(LE_GEN_FRAME_BASE(w->stack), &r);
+    }
     else if (state != LE_GEN_SUSPENDED && state != LE_GEN_HANDED_OFF)
         return;
     else
@@ -7793,9 +7799,11 @@ le_gen_refs(le_gen_words_t *w, void (*give)(PyObject *))
                 give((PyObject *)fv.v[i].value);
         PyMem_Free(fv.v);
     }
+    /* ceval's frame; running, its locals alone: its stack depth is kept
+       only while it is paused */
     if ((frame = ceval_frame(base)) != NULL) {
         int n = le_code_nlocalsplus(le_frame_code(frame)) +
-                le_frame_stack_depth(frame);
+                (state == LE_GEN_RUNNING ? 0 : le_frame_stack_depth(frame));
         for (i = 0; i < n; i++)
             if (LE_FRAME_WORD(frame, i) != NULL)
                 give(LE_FRAME_WORD(frame, i));
