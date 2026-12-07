@@ -3730,6 +3730,7 @@ static PyGetSetDef generator_getset = {NULL, (getter)frame_get_generator};
    f_lasti, so its place comes from LeJIT's chain, which visits it with
    it. The setter (a jump, under tracing) is ceval's. */
 static PyGetSetDef *lineno_cpython;
+static PyGetSetDef *lasti_cpython;
 
 /* the place of the frame LeCode_Run runs, 'frame' in it, or -1 */
 struct root_lasti_s {
@@ -3765,13 +3766,49 @@ line_object(int line)
     return PyLong_FromLong(line);
 }
 
+#if LE_HAS_INTERPRETER_FRAME
+/* the record of the generator of ours in ceval's hands, paused, whose
+   frame 'f' is: its frame's place is publish's marker then, its own kept
+   in the record (gen_call_goes_on); NULL if 'f' is no such frame */
+static le_frame_rec_t *
+handed_paused(PyFrameObject *f)
+{
+    le_frame_rec_t *r;
+    for (r = records; r != NULL; r = r->next)
+        if (r->gen != NULL && r->in_ceval && r->level[0].frame == f &&
+            le_gen_real_words(r->gen)->call == le_gen_handoff_stub)
+            return r;
+    return NULL;
+}
+#endif
+
+/* CPython's getter 'get' of the frame 'f', read where its frame is, the
+   place of one of ours in ceval's hands put back for it */
+static PyObject *
+frame_get_cpython(PyFrameObject *f, PyGetSetDef *get)
+{
+#if LE_HAS_INTERPRETER_FRAME
+    le_frame_rec_t *r = handed_paused(f);
+    if (r != NULL) {
+        le_frame_t *frame = le_frame_of(f);
+        _Py_CODEUNIT *marker = LE_FRAME_PLACE(frame);
+        PyObject *v;
+        LE_FRAME_PLACE(frame) = r->place;
+        v = get->get((PyObject *)f, get->closure);
+        LE_FRAME_PLACE(frame) = marker;
+        return v;
+    }
+#endif
+    return get->get((PyObject *)f, get->closure);
+}
+
 static PyObject *
 frame_get_lineno(PyFrameObject *frame, void *closure)
 {
     int lasti = view_sync(frame, VIEW_PLACE);
     if (lasti >= 0 && runs_compiled(frame))
         return line_object(PyCode_Addr2Line(le_pyframe_code(frame), lasti));
-    return line_object(PyFrame_GetLineNumber(frame));
+    return frame_get_cpython(frame, lineno_cpython);
 }
 
 static int
@@ -3784,7 +3821,6 @@ static PyGetSetDef lineno_getset = {NULL, (getter)frame_get_lineno,
                                     (setter)frame_set_lineno};
 
 /* frame.f_lasti, replaced too, from the same place as f_lineno */
-static PyGetSetDef *lasti_cpython;
 
 static PyObject *
 frame_get_lasti(PyFrameObject *frame, void *closure)
@@ -3792,7 +3828,7 @@ frame_get_lasti(PyFrameObject *frame, void *closure)
     int lasti = view_sync(frame, VIEW_PLACE);
     if (lasti >= 0 && runs_compiled(frame))
         return PyLong_FromLong(lasti);
-    return lasti_cpython->get((PyObject *)frame, lasti_cpython->closure);
+    return frame_get_cpython(frame, lasti_cpython);
 }
 
 static PyGetSetDef lasti_getset = {NULL, (getter)frame_get_lasti};
