@@ -78,7 +78,7 @@ frame_identity.trace_kept_caller                   3.14                         
 frame_locals_writes.cell_locals_to_fast            3.12                               a read of f_locals of a frame with a cell makes one object more a call; not looked at yet
 frame_locals_writes.cell_read                      3.12                               a read of f_locals of a frame with a cell makes one object more a call; not looked at yet
 frame_locals_writes.cell_written                   3.12                               a read of f_locals of a frame with a cell makes one object more a call; not looked at yet
-frame_locals_writes.gen_callee_written             3.12,3.13                          a generator's frame object ended by ceval from compiled code gets the compiled caller's frame object as f_back, after ceval made the real caller's
+frame_locals_writes.gen_callee_written             3.12,3.13,3.14,3.15                a generator's frame object ended by ceval from compiled code gets the compiled caller's frame object as f_back, after ceval made the real caller's
 frame_size.big_namedtuple                          3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 frameless_entries.getattr_deletes_itself           3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 frameless_entries.names_not_identical              3.7,3.8,3.9,3.10,3.11,3.12         not looked at yet
@@ -125,7 +125,7 @@ gen_direct.over_sequences                          3.15,3.16                    
 gen_direct.send_tracing                            3.12,3.13                          not looked at yet
 gen_frames_freeing.paused_after_write_through_free 3.7,3.13,3.15                      each round compiles new code: what preparing it makes outside the compile (le_code_prepare's bytes, the code's weak reference, code buffers) is counted
 gen_frames_freeing.paused_through_free             3.7,3.15                           each round compiles new code: what preparing it makes outside the compile (le_code_prepare's bytes, the code's weak reference, code buffers) is counted
-gen_frames_locals.body_sees_itself                 3.14                               reading f_locals hands the frame to ceval, which builds the frame it goes on with
+gen_frames_locals.body_sees_itself                 3.11,3.14                          reading f_locals hands the frame to ceval, which builds the frame it goes on with
 gen_functions.arguments_freed                      3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 gen_functions.early_stop                           3.14,3.15,3.16                     not looked at yet
 gen_loops_handlers.frames_in_handler               3.11,3.12,3.13,3.14,3.16           a frame asked for in a generator compiled into its loop is made on its own, then the generator around it, where CPython's frame object comes with its generator
