@@ -2116,6 +2116,8 @@ AWAITABLES = [
 REAL_GENERATORS = [
     ('GEN_SEND_RESTORES_EXC_INFO', D('the code that steps a generator unlinks its exception state from the thread\'s itself when the frame returns (gen_send_ex2, or gen_send_ex before it), so a step made in the eval hook must leave it linked',
                                      lambda s: _first_body_has(s, [('Objects/genobject.c', 'gen_send_ex2'), ('Objects/genobject.c', 'gen_send_ex')], 'tstate->exc_info = gen->gi_exc_state.previous_item;'))),
+    ('GEN_SEND_CHAINS_THROWN', D('the code that steps a generator makes the exception its own state handles the context of one thrown in, dropping the traceback it came with (gen_send_ex2, or gen_send_ex before it, call _PyErr_ChainStackItem)',
+                                 lambda s: _first_body_has(s, [('Objects/genobject.c', 'gen_send_ex2'), ('Objects/genobject.c', 'gen_send_ex')], '_PyErr_ChainStackItem('))),
     ('GEN_SEND_CONVERTS_STOPITERATION', D('the code that steps a generator turns the StopIteration its body raised into RuntimeError (gen_send_ex2, or gen_send_ex before it), not the body\'s own handler',
                                           lambda s: _first_body_has(s, [('Objects/genobject.c', 'gen_send_ex2'), ('Objects/genobject.c', 'gen_send_ex')], '"generator raised StopIteration"'))),
 ]

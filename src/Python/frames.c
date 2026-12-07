@@ -7455,6 +7455,29 @@ ceval_frame(char *base)
 }
 
 #define AWAITED_DEPTH LE_GEN_AWAITED_DEPTH
+/* what the frame 'frame' ceval has of the generator whose body's frame
+   base is 'base' awaits, paused in a yield from or an await (borrowed),
+   else NULL */
+static PyObject *
+ceval_awaited(le_frame_t *frame, char *base)
+{
+    PyCodeObject *co = le_frame_code(frame);
+    int n, depth;
+#if LE_HAS_INTERPRETER_FRAME
+    /* the place ceval left it at, under publish's marker */
+    n = (int)((char *)rec_at(base)->place - (char *)_PyCode_CODE(co)) -
+        LE_HAS_FRAME_INSTR_PTR * LE_UNIT;
+#else
+    (void)base;
+    n = le_frame_resume_pos(frame) - LE_UNIT;
+#endif
+    depth = le_frame_stack_depth(frame);
+    if (depth < AWAITED_DEPTH || !yield_is_from(co, n))
+        return NULL;
+    return LE_FRAME_WORD(frame,
+                         le_code_nlocalsplus(co) + depth - AWAITED_DEPTH);
+}
+
 DEFINEFN PyObject *
 le_gen_awaited(le_gen_words_t *w, bool make_real)
 {
@@ -7466,26 +7489,10 @@ le_gen_awaited(le_gen_words_t *w, bool make_real)
     char *base;
     int n, nl, stack_base, at;
     if (r == NULL) {
-        int depth;
-        PyCodeObject *co;
         if (w->call != le_gen_handoff_stub)
             return NULL;
         frame = ceval_frame(base = LE_GEN_FRAME_BASE(w->stack));
-        if (frame == NULL)
-            return NULL;
-        co = le_frame_code(frame);
-#if LE_HAS_INTERPRETER_FRAME
-        /* the place ceval left it at, under publish's marker */
-        n = (int)((char *)rec_at(base)->place - (char *)_PyCode_CODE(co)) -
-            LE_HAS_FRAME_INSTR_PTR * LE_UNIT;
-#else
-        n = le_frame_lasti(frame);
-#endif
-        depth = le_frame_stack_depth(frame);
-        if (depth < AWAITED_DEPTH || !yield_is_from(co, n))
-            return NULL;
-        return LE_FRAME_WORD(frame,
-                             le_code_nlocalsplus(co) + depth - AWAITED_DEPTH);
+        return frame != NULL ? ceval_awaited(frame, base) : NULL;
     }
     if (r->frame[0].stacktop < AWAITED_DEPTH ||
         !yield_is_from(r->frame[0].f_code, r->frame[0].f_lasti))
@@ -7908,6 +7915,28 @@ frame_obj_onto(PyFrameObject *f, le_frame_t *to)
 }
 #endif
 
+#if LE_HAS_GEN_SEND_CHAINS_THROWN && !LE_HAS_EXC_INFO_VALUE_ONLY
+/* the exception thrown into the generator 'gen', its exception state the
+   thread's, given the one that state handles as its context and its own
+   traceback dropped, as gen_send_ex chains it (_PyErr_ChainStackItem) */
+static void
+thrown_chained(PyGenObject *gen)
+{
+    _PyErr_StackItem *state = &gen->gi_exc_state;
+    PyObject *typ, *val, *tb;
+    if (state->exc_type == NULL || state->exc_type == Py_None)
+        return;
+    PyErr_Fetch(&typ, &val, &tb);
+    if (state->exc_traceback != NULL && state->exc_value != NULL &&
+        PyExceptionInstance_Check(state->exc_value))
+        PyException_SetTraceback(state->exc_value, state->exc_traceback);
+    PyErr_SetObject(typ, val);
+    Py_DECREF(typ);
+    Py_XDECREF(val);
+    Py_XDECREF(tb);
+}
+#endif
+
 /* ceval runs the frame of the generator 'g' that 'st' says, as
    gen_send_ex runs it: running, its exception state the thread's; its
    result, and in *paused whether it yielded. 'st' goes. */
@@ -7943,6 +7972,10 @@ gen_ceval_run(PyObject *g, struct resume_s *st, bool *paused)
 #endif
     if (throwflag)
         PyErr_Restore(st->exc[0], st->exc[1], st->exc[2]);
+#if LE_HAS_GEN_SEND_CHAINS_THROWN && !LE_HAS_EXC_INFO_VALUE_ONLY
+    if (throwflag)
+        thrown_chained(gen);
+#endif
     PyMem_Free(st);
     result = le_eval_frame_default(frame, throwflag);
     /* where ceval unlinks the exception state itself as it yields or
@@ -8177,6 +8210,50 @@ ceval_yield_context(PyCodeObject *co, PyObject **result)
     return le_returns_object(le_returns_of(co));
 }
 
+#if !LE_HAS_INTERPRETER_FRAME
+/* A throw into the generator of words 'w', handed to ceval and paused in
+   a yield from or an await, goes into what it awaits first, as CPython's
+   genobject.c:_gen_throw does, since ceval raises a throw at the yield
+   from itself: 1 with what that yielded in '*yielded', the generator's
+   yield; else 0, with the frame taken past its yield from where that
+   ended, its value in '*sent' to go on with, or its exception set to be
+   raised there; where closing it (GeneratorExit), the frame is left at
+   the yield from. */
+static int
+ceval_throw_inner(le_gen_words_t *w, long k, PyObject **sent,
+                  PyObject **yielded)
+{
+    char *base = LE_GEN_FRAME_BASE(w->stack);
+    le_frame_t *frame = ceval_frame(base);
+    PyObject *inner = frame != NULL ? ceval_awaited(frame, base) : NULL,
+             *out[1];
+    bool closing = PyErr_ExceptionMatches(PyExc_GeneratorExit);
+    int r, depth;
+    if (inner == NULL)
+        return 0;
+    Py_INCREF(inner);
+    r = le_gen_throw_inner(inner, k, out);
+    Py_DECREF(inner);
+    if (r == 1) {
+        *yielded = out[0];
+        return 1;
+    }
+    if (r < 0 && closing && k == LE_RETURN_ERROR)
+        return 0;
+    /* the inner off the frame's stack, and past the yield from */
+    depth = le_frame_stack_depth(frame);
+    Py_XDECREF(le_frame_word_take(
+        frame, le_code_nlocalsplus(le_frame_code(frame)) + depth - 1));
+    le_frame_set_stack_depth(frame, depth - 1);
+    le_frame_set_lasti(
+        frame,
+        le_frame_lasti(frame) + (LE_HAS_LASTI_IN_INSTRUCTIONS ? 1 : LE_UNIT));
+    if (r == 0)
+        *sent = out[0];
+    return 0;
+}
+#endif
+
 DEFINEFN le_gen_handoff_t
 le_gen_handoff_resumed(char *sp, PyObject *sent, long k, le_gen_words_t *w,
                        long *out)
@@ -8199,6 +8276,20 @@ le_gen_handoff_resumed(char *sp, PyObject *sent, long k, le_gen_words_t *w,
     co = le_pyframe_code(fr->level[0].frame);
 #if LE_HAS_INTERPRETER_FRAME
     marker = *gen_place_at(g);
+#else
+    if (raised && fr->in_ceval) {
+        PyObject *yielded = NULL, *value = NULL;
+        if (ceval_throw_inner(w, k, &value, &yielded)) {
+            to.r10 = ceval_yield_context(co, &yielded);
+            out[0] = (long)yielded;
+            w->call = le_gen_handoff_stub;
+            return to;
+        }
+        if (value != NULL) {
+            sent = value;
+            raised = false;
+        }
+    }
 #endif
     if (fr->in_ceval)
         st = gen_frame_again(fr, sent, raised);

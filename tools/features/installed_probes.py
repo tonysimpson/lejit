@@ -1493,6 +1493,24 @@ def GEN_SEND_RESTORES_EXC_INFO():
 
 
 @probe
+def GEN_SEND_CHAINS_THROWN():
+    """an exception thrown into a generator paused in a handler has the
+    exception handled as its context (run)"""
+    def g():
+        try:
+            raise KeyError
+        except KeyError:
+            yield
+    it = g()
+    next(it)
+    try:
+        it.throw(ValueError)
+    except ValueError as e:
+        chained = isinstance(e.__context__, KeyError)
+    return chained, 'run: the context %s' % ('is the handled one' if chained else 'is not set')
+
+
+@probe
 def GEN_SEND_CONVERTS_STOPITERATION():
     """a generator's body has no handler of its own that turns StopIteration
     into RuntimeError (run: dis, INTRINSIC_STOPITERATION_ERROR)"""
