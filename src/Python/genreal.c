@@ -1428,7 +1428,6 @@ gen_traverse(PyObject *g, visitproc visit, void *arg)
             for (k = 0; k < n; k++) Py_VISIT(LE_FRAME_WORD(f, k));
         }
     }
-    Py_VISIT(gen->gi_exc_state.exc_value);
     if (kind == LE_GEN_ASYNC)
         Py_VISIT(gen->gi_origin_or_finalizer);
 #else
@@ -1445,9 +1444,6 @@ gen_traverse(PyObject *g, visitproc visit, void *arg)
                 : 0;
         for (k = 0; k < n; k++) Py_VISIT(f->f_localsplus[k]);
     }
-    Py_VISIT(gen->gi_exc_state.exc_type);
-    Py_VISIT(gen->gi_exc_state.exc_value);
-    Py_VISIT(gen->gi_exc_state.exc_traceback);
     if (kind == LE_GEN_ASYNC)
         Py_VISIT(((PyAsyncGenObject *)g)->ag_finalizer);
 #endif
@@ -1458,13 +1454,23 @@ gen_traverse(PyObject *g, visitproc visit, void *arg)
         if (err)
             return err;
     }
-    if (state != LE_GEN_SUSPENDED && state != LE_GEN_RUNNING)
-        return 0;
-    traverse_visit = visit;
-    traverse_arg = arg;
-    traverse_err = 0;
-    le_gen_refs(w, traverse_give);
-    return traverse_err;
+    if (state == LE_GEN_SUSPENDED || state == LE_GEN_RUNNING) {
+        traverse_visit = visit;
+        traverse_arg = arg;
+        traverse_err = 0;
+        le_gen_refs(w, traverse_give);
+        if (traverse_err)
+            return traverse_err;
+    }
+    /* after the frame's words, as CPython visits them */
+#if LE_HAS_EXC_INFO_VALUE_ONLY
+    Py_VISIT(gen->gi_exc_state.exc_value);
+#else
+    Py_VISIT(gen->gi_exc_state.exc_type);
+    Py_VISIT(gen->gi_exc_state.exc_value);
+    Py_VISIT(gen->gi_exc_state.exc_traceback);
+#endif
+    return 0;
 }
 
 /* the references a paused body holds, gathered to be dropped once its

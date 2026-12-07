@@ -9298,6 +9298,10 @@ out:
 static int
 coro_awaits(PyGenObject *coro)
 {
+    le_gen_words_t *w = le_gen_words_of((PyObject *)coro);
+    /* ours: by its yield's record, whatever CPython's view says */
+    if (w != NULL)
+        return le_gen_state(w->call) == LE_GEN_SUSPENDED && le_gen_awaits(w);
 #if LE_HAS_INTERPRETER_FRAME
 #ifdef FRAME_STATE_SUSPENDED
     return coro->gi_frame_state == FRAME_SUSPENDED_YIELD_FROM;
