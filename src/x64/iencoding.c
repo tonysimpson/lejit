@@ -736,6 +736,22 @@ psyco_float_fval(PsycoObject *po, vinfo_t *floatobj)
     return fval;
 }
 
+/* Before a call or a switch that keeps the registers: each value in a
+   register that also has its stack slot keeps only the slot, read back
+   where it is next used, so only the others are pushed */
+static void
+regs_with_slots_dropped(PsycoObject *po)
+{
+    int i;
+    for (i = 0; i < REG_TOTAL; i++) {
+        vinfo_t *content = REG_NUMBER(po, i);
+        if (content != NULL && RUNTIME_STACK(content) != RUNTIME_STACK_NONE) {
+            SET_RUNTIME_REG_TO_NONE(content);
+            REG_NUMBER(po, i) = NULL;
+        }
+    }
+}
+
 DEFINEFN code_t *
 psyco_thread_sp_load(code_t *code, reg_t rg, long fb_off)
 {
@@ -1166,6 +1182,7 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     code = xmm_spill_args(po, code, argsources, argcount);
 
     /* PUSH RTs with reg set */
+    regs_with_slots_dropped(po);
     for (i = 0; i < REG_TOTAL; i++) {
         vinfo_t *content = REG_NUMBER(po, i);
         reg_pos[i] = RUNTIME_STACK_NONE;
@@ -1442,6 +1459,7 @@ psyco_gen_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent,
         /* RAX brings the value sent: not kept, so the pops after don't
            undo it */
         NEED_REGISTER(REG_X64_RAX);
+        regs_with_slots_dropped(po);
         for (i = 0; i < REG_TOTAL; i++) {
             reg_pos[i] = RUNTIME_STACK_NONE;
             if (REG_NUMBER(po, i) != NULL) {
@@ -1585,6 +1603,7 @@ call_on_frame(PsycoObject *po, vinfo_t *ventry, Source argsources[],
     if (ccflags)
         PUSH_CC();
     code = xmm_spill_args(po, code, argsources, argcount);
+    regs_with_slots_dropped(po);
     for (i = 0; i < REG_TOTAL; i++) {
         vinfo_t *content = REG_NUMBER(po, i);
         reg_pos[i] = RUNTIME_STACK_NONE;
