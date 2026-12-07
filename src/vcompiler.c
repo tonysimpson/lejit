@@ -572,11 +572,13 @@ static struct {
 } *once;
 static int nonce = -1, once_size;
 
-DEFINEFN void
+DEFINEFN int
 psyco_direct_once_begin(void)
 {
-    extra_assert(nonce < 0);
-    nonce = 0;
+    int was = nonce;
+    if (nonce < 0)
+        nonce = 0;
+    return was;
 }
 
 DEFINEFN void
@@ -591,10 +593,11 @@ psyco_direct_once_put(vinfo_t *vi, PyObject *o)
 }
 
 DEFINEFN void
-psyco_direct_once_end(void)
+psyco_direct_once_end(int was)
 {
-    while (nonce > 0) Py_DECREF(once[--nonce].o);
-    nonce = -1;
+    int start = was < 0 ? 0 : was;
+    while (nonce > start) Py_DECREF(once[--nonce].o);
+    nonce = was;
 }
 
 DEFINEFN

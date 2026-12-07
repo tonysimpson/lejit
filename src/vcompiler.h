@@ -558,12 +558,12 @@ direct_xobj_vinfo(vinfo_t *vi, char *data);
    vinfo_t: a frame handed to ceval holds one object there.
    psyco_direct_once_put gives 'vi' the object 'o' (borrowed), one a read
    built before. */
-EXTERNFN void
+EXTERNFN int
 psyco_direct_once_begin(void);
 EXTERNFN void
 psyco_direct_once_put(vinfo_t *vi, PyObject *o);
 EXTERNFN void
-psyco_direct_once_end(void);
+psyco_direct_once_end(int was);
 
 PSY_INLINE bool
 vinfo_known_equal(vinfo_t *v, vinfo_t *w)

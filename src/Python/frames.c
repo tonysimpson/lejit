@@ -2108,8 +2108,9 @@ level_values(frame_level_t *lv, PyObject **values, bool reading)
     le_call_record_t *r;
     vinfo_array_t *a;
     vinfo_t **vl;
-    int i, nv, level, n = n_locals_plus(co), nbuilt = 0;
+    int i, nv, level, n = n_locals_plus(co), nbuilt = 0, once;
     int small[16], *built = small;
+    bool homes;
     if (base_record(base, &r) == NULL || r == NULL)
         return false;
     level = r->count - 1 - lv->level;
@@ -2129,8 +2130,9 @@ level_values(frame_level_t *lv, PyObject **values, bool reading)
            builds the value again */
         reading = i < n && i < nv && hand_off_frame(base);
     }
+    homes = psyco_record_homes;
     psyco_record_homes = reading;
-    psyco_direct_once_begin();
+    once = psyco_direct_once_begin();
     read_built_put(lv, vl, nv < n ? nv : n);
     for (i = 0; i < n; i++) {
         vinfo_t *vi = i < nv ? vl[i] : NULL;
@@ -2146,8 +2148,8 @@ level_values(frame_level_t *lv, PyObject **values, bool reading)
         if (values[i] != NULL && reading && read_builds(vi))
             built[nbuilt++] = i;
     }
-    psyco_direct_once_end();
-    psyco_record_homes = false;
+    psyco_direct_once_end(once);
+    psyco_record_homes = homes;
     le_record_thaw_done(r, a);
     for (i = 0; i < nbuilt; i++) {
         Py_INCREF(values[built[i]]);
@@ -7427,7 +7429,7 @@ handoff_values(le_call_record_t *r, int level, char *base, PyObject **values,
     vinfo_array_t *a = le_record_thaw(r);
     char *data = le_record_data(r, base);
     PyCodeObject *co = le_record_code(r, level);
-    int n, i, k = 0, stack_base;
+    int n, i, k = 0, stack_base, once;
     vinfo_t **vl = le_record_level_vlocals(r, a, level, &n);
     bool ok = true;
     PyObject *t, *v, *tb;
@@ -7442,7 +7444,7 @@ handoff_values(le_call_record_t *r, int level, char *base, PyObject **values,
     if (stack_base < nlocals)
         stack_base = nlocals;
     PyErr_Fetch(&t, &v, &tb);
-    psyco_direct_once_begin();
+    once = psyco_direct_once_begin();
     read_built_put(lv, vl, nlocals < n ? nlocals : n);
     for (i = 0; i < nlocals + kept && ok; i++) {
         int at = i < nlocals ? i : stack_base + i - nlocals;
@@ -7468,7 +7470,7 @@ handoff_values(le_call_record_t *r, int level, char *base, PyObject **values,
         }
         values[k++] = o;
     }
-    psyco_direct_once_end();
+    psyco_direct_once_end(once);
     PyErr_Restore(t, v, tb);
     le_record_thaw_done(r, a);
     if (!ok)
