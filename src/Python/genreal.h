@@ -15,10 +15,10 @@ le_gen_real_of_words(le_gen_words_t *w);
 EXTERNVAR long le_stat_gen_real;
 #endif
 
-/* the words of a block's generator made real during a step compiled for
-   the block ('w', the block's words): its real object's, published */
+/* the words of the generator 'g', made real from a block during a step
+   compiled for the block: its real object's, published */
 EXTERNFN le_gen_words_t *
-le_gen_stepped_real_words(le_gen_words_t *w);
+le_gen_stepped_real_words(PyObject *g);
 
 /* The body whose top is 'top' ends, its finished stub stored and its
    locals not yet gone: a real one shows itself ended, as CPython's does

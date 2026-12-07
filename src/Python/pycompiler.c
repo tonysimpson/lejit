@@ -9660,6 +9660,12 @@ pause_describe(PsycoObject *po, PyCodeObject *co, PyFunctionObject *func,
     p->codes = le_piece_alloc((n + 1) * sizeof(PyCodeObject *));
     p->nblocks = nblocks;
     memcpy(p->blocks, blocks, 3 * nblocks * sizeof(int));
+    /* the others computed first: one made real can make real a compact
+       generator it holds (pobject.c:compact_real) */
+    for (i = 0; i < n; i++)
+        if (words[i] != NULL && psyco_gen_compact_code(words[i]) == NULL &&
+            !compute_vinfo(words[i], po))
+            return NULL;
     for (i = 0; i < n; i++) {
         vinfo_t *v = words[i];
         p->codes[i] = NULL;
@@ -9750,9 +9756,11 @@ pause_virtual(PsycoObject *po, int place)
     if (p == NULL)
         return;
     v = psyco_gen_frame_base(po);
-    vbase =
-        psyco_generic_call(po, le_gen_pause_new,
-                           CfReturnTypePtr | CfPyErrIfNull, "lv", (long)p, v);
+    /* Python runs there only where it fails, out of memory: the kinds
+       described stay true until the words are stored */
+    vbase = psyco_generic_call(po, le_gen_pause_new,
+                               CfReturnTypePtr | CfPyErrIfNull | CfNoPython,
+                               "lv", (long)p, v);
     vinfo_decref(v, po);
     if (vbase == NULL)
         return;

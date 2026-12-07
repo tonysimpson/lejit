@@ -3024,30 +3024,29 @@ gen_compact_code(PsycoObject *po, vinfo_t *vgen, PyCodeObject **pco)
     return r;
 }
 
-/* After a compact one's step, whose words '*pvwords' are its block's:
-   something its body ran (a gc lister, a frame's f_generator) can have
-   made it real meanwhile, moving its words into the real object, which
-   is then published and whose words are read from then on. false with an
+/* After a step, which ran Python: as after any such call, each compact
+   instance the frame holds, and the stepped one 'vgen', is checked for
+   having been made real (pobject.c:PsycoInstance_AfterCall). Where the
+   stepped one was (a gc lister, a frame's f_generator), its words
+   '*pvwords', its block's, moved into the real object, which is
+   published and whose words are read from then on. false with an
    exception. */
 static bool
-gen_block_stepped(PsycoObject *po, vinfo_t **pvwords)
+gen_block_stepped(PsycoObject *po, vinfo_t *vgen, vinfo_t **pvwords)
 {
-    vinfo_t *v, *vtag, *vbit, *w;
-    condition_code_t cc;
-    v = psyco_get_field_offset(po, *pvwords, GENBLOCK_word,
-                               -(long)offsetof(le_compact_t, slots));
-    vtag = vinfo_new(CompileTime_New(LE_COMPACT_TAG));
-    vbit = v == NULL ? NULL : integer_and(po, v, vtag);
-    vinfo_xdecref(v, po);
-    vinfo_decref(vtag, po);
-    cc = vbit == NULL ? CC_ERROR : integer_non_null(po, vbit);
-    vinfo_xdecref(vbit, po);
-    if (cc == CC_ERROR)
+    vinfo_array_t *also = array_new(1);
+    vinfo_t *w;
+    bool ok;
+    also->items[0] = vgen;
+    ok = PsycoInstance_AfterCall(po, also);
+    also->items[0] = NULL;
+    array_release(also);
+    if (!ok)
         return false;
-    if (!runtime_condition_f(po, cc))
+    if (PsycoInstance_IsCompact(vgen))
         return true;
     w = psyco_generic_call(po, le_gen_stepped_real_words,
-                           CfReturnTypePtr | CfNoPython, "v", *pvwords);
+                           CfReturnTypePtr | CfNoPython, "v", vgen);
     if (w == NULL)
         return false;
     vinfo_decref(*pvwords, po);
@@ -3061,9 +3060,10 @@ gen_block_stepped(PsycoObject *po, vinfo_t **pvwords)
    NULL), CPython's view of it: "executing" before (stores), the rest
    after (genreal.c:psyco_gen_publish). As gen_resume_step. */
 static int
-gen_resume_words(PsycoObject *po, vinfo_t *vwords, PyCodeObject *co,
-                 vinfo_t *vreal, vinfo_t *varg, vinfo_array_t *out,
-                 int through_c, bool untested, vinfo_t **result)
+gen_resume_words(PsycoObject *po, vinfo_t *vgen, vinfo_t *vwords,
+                 PyCodeObject *co, vinfo_t *vreal, vinfo_t *varg,
+                 vinfo_array_t *out, int through_c, bool untested,
+                 vinfo_t **result)
 {
     le_code_extra_t *x;
     vinfo_t *vts, *vsent, *v;
@@ -3150,7 +3150,7 @@ gen_resume_words(PsycoObject *po, vinfo_t *vwords, PyCodeObject *co,
     po->pr.resumed_gen = 1;
     if (vreal != NULL)
         psyco_gen_publish(po, vreal, 0);
-    else if (!gen_block_stepped(po, &vwords)) {
+    else if (!gen_block_stepped(po, vgen, &vwords)) {
         vinfo_decref(v, po);
         vinfo_decref(vwords, po);
         return -1;
@@ -3191,30 +3191,19 @@ gen_words_of(PsycoObject *po, vinfo_t *vgen, PyTypeObject *tp,
         return -1;
     if (PsycoInlineGen_Check(vgen) && !psyco_gen_inline_compact(po, vgen))
         return -1;
+    /* still compact, as the checks after the calls since it was last
+       known so say (pobject.c:PsycoInstance_AfterCall) */
     if (PsycoInstance_IsCompact(vgen) && Psyco_KnownType(vgen) == tp) {
-        vinfo_t *vblock = vgen->array->items[iCOMPACT_BLOCK], *vtag, *vbit;
+        vinfo_t *vblock = vgen->array->items[iCOMPACT_BLOCK];
         /* what it holds borrowed is owned first: the step runs Python */
         if (!PsycoCompact_OwnBorrowed(po, NULL))
             return -1;
-        v = psyco_get_field_offset(po, vblock, GENBLOCK_word,
-                                   offsetof(le_compact_t, head));
-        vtag = vinfo_new(CompileTime_New(LE_COMPACT_TAG));
-        vbit = v == NULL ? NULL : integer_and(po, v, vtag);
-        vinfo_xdecref(v, po);
-        vinfo_decref(vtag, po);
-        r = vbit == NULL ? -1 : gen_test(po, integer_non_null(po, vbit));
-        vinfo_xdecref(vbit, po);
-        if (r < 0)
-            return -1;
-        if (r == 0) {
-            r = gen_compact_code(po, vgen, pco);
-            if (r <= 0)
-                return r;
-            *pwords = integer_add_i(
-                po, vblock, (long)offsetof(le_compact_t, slots), false);
-            return *pwords == NULL ? -1 : 1;
-        }
-        /* C code made it real meanwhile: stepped as a real one */
+        r = gen_compact_code(po, vgen, pco);
+        if (r <= 0)
+            return r;
+        *pwords = integer_add_i(po, vblock,
+                                (long)offsetof(le_compact_t, slots), false);
+        return *pwords == NULL ? -1 : 1;
     }
     if (PsycoGenexpr_Check(vgen)) {
         co = (PyCodeObject *)CompileTime_Get(
@@ -3292,7 +3281,7 @@ gen_resume_step(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg,
         vinfo_decref(vwords, po);
         return 0;
     }
-    return gen_resume_words(po, vwords, co, vreal, varg, out, through_c,
+    return gen_resume_words(po, vgen, vwords, co, vreal, varg, out, through_c,
                             untested, result);
 }
 
@@ -3537,8 +3526,8 @@ psyco_anext_send_status(PsycoObject *po, vinfo_t *vanext, vinfo_t *varg,
         vinfo_setitem(po, vanext, iANEXT_STATE,
                       vinfo_new(CompileTime_New(ANEXT_ITER)));
     }
-    r = gen_resume_words(po, vwords, co, vreal, varg, out, LE_C_NONE, false,
-                         &v);
+    r = gen_resume_words(po, vgen, vwords, co, vreal, varg, out, LE_C_NONE,
+                         false, &v);
     if (r < 0)
         return NULL;
     if (r == 0)

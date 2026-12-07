@@ -4107,10 +4107,17 @@ PsycoCompact_Settle(PsycoObject *po, vinfo_t *v)
    links of every block made real with it, so borrowed blocks are owned
    first. */
 static bool
+compact_real(PsycoObject *po, vinfo_t *v);
+
+static bool
+gens_walk(PsycoObject *po, vinfo_array_t *a, int depth);
+
+static bool
 compact_real(PsycoObject *po, vinfo_t *v)
 {
     PyTypeObject *tp = compact_type(v);
     vinfo_t *r;
+    bool own = compact_own_layout(v);
     if (!PsycoCompact_OwnBorrowed(po, NULL))
         return false;
     r = psyco_generic_call(po, le_compact_real,
@@ -4126,7 +4133,9 @@ compact_real(PsycoObject *po, vinfo_t *v)
             po, v, iOB_TYPE,
             vinfo_new(CompileTime_NewSk(sk_new((long)tp, SkFlagPyObj))));
     }
-    return true;
+    /* a generator's block it reached was made real with it, which nothing
+       tests for at the generator's steps */
+    return own || gens_walk(po, &po->vlocals, 0);
 }
 
 static bool
@@ -4387,6 +4396,21 @@ compact_reread(PsycoObject *po, vinfo_t *obj)
     return compact_tagged(po, head);
 }
 
+/* the condition that obj's head is tagged, as C code made the block real,
+   its layout left as known */
+static condition_code_t
+compact_head_tagged(PsycoObject *po, vinfo_t *obj)
+{
+    vinfo_t *head = psyco_get_field_offset(
+        po, obj->array->items[iCOMPACT_BLOCK], COMPACT_dword, COMPACT_HEAD);
+    condition_code_t cc;
+    if (head == NULL)
+        return CC_ERROR;
+    cc = compact_tagged(po, head);
+    vinfo_decref(head, po);
+    return cc;
+}
+
 /* the condition that obj's head is not the layout it was last checked to
    have, known; CC_ALWAYS_TRUE where that is run-time */
 static condition_code_t
@@ -4398,6 +4422,38 @@ compact_moved(PsycoObject *po, vinfo_t *obj)
     return psyco_int32_differs_in(po, obj->array->items[iCOMPACT_BLOCK],
                                   COMPACT_HEAD,
                                   CompileTime_Get(vl->source)->value);
+}
+
+/* a generator's block 'v' that has been made real made real here too:
+   its words moved into the real object (genreal.c), which is stepped from
+   then on */
+static bool
+gen_made_real(PsycoObject *po, vinfo_t *v)
+{
+    condition_code_t cc = compact_head_tagged(po, v);
+    if (cc == CC_ERROR)
+        return false;
+    return !runtime_condition_f(po, cc) || compact_real(po, v);
+}
+
+/* gen_made_real for each generator's block in 'a' */
+static bool
+gens_walk(PsycoObject *po, vinfo_array_t *a, int depth)
+{
+    int i;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *v = a->items[i];
+        if (v == NULL)
+            continue;
+        if (!PsycoInstance_IsCompact(v)) {
+            if (v->array != NullArray && depth < NESTED_WEIGHT_END &&
+                !gens_walk(po, v->array, depth + 1))
+                return false;
+        }
+        else if (compact_own_layout(v) && !gen_made_real(po, v))
+            return false;
+    }
+    return true;
 }
 
 /* After a call that may run Python, each compact instance in 'a' whose
@@ -4419,8 +4475,11 @@ after_call_walk(PsycoObject *po, vinfo_array_t *a, int depth)
                 return false;
             continue;
         }
-        if (compact_own_layout(v))
-            continue; /* its own code reads it through what it was made */
+        if (compact_own_layout(v)) {
+            if (!gen_made_real(po, v))
+                return false;
+            continue;
+        }
         cc = compact_moved(po, v);
         if (cc == CC_ERROR)
             return false;

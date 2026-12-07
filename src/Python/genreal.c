@@ -233,11 +233,8 @@ le_gen_real_of_words(le_gen_words_t *w)
 }
 
 DEFINEFN le_gen_words_t *
-le_gen_stepped_real_words(le_gen_words_t *w)
+le_gen_stepped_real_words(PyObject *g)
 {
-    le_compact_t *c =
-        (le_compact_t *)((char *)w - offsetof(le_compact_t, slots));
-    PyObject *g = (PyObject *)LE_COMPACT_POINTER(c->head);
     le_gen_publish(g);
     return le_gen_real_words(g);
 }
