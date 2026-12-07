@@ -495,4 +495,28 @@ frozen_copy(pyc_data_t *target, pyc_data_t *source)
     Py_XINCREF(target->changing_globals);
 }
 
+/* the fields a snapshot doesn't keep, as fpo_unfreeze leaves them, so that
+   a block's compile starts from what its replays start from; but those
+   fpo_unfreeze rebuilds the same, the pseudo-exception, and the 'may be
+   live' flags, which a replay sets and so walks for nothing where they
+   are clear */
+PSY_INLINE void
+frozen_unkept_clear(pyc_data_t *pr)
+{
+    size_t from = offsetof(pyc_data_t, blockstack) + sizeof(pr->blockstack);
+    int stack_base = pr->stack_base, stack_level = pr->stack_level;
+    co_report_t *merge_points = pr->merge_points;
+    vinfo_t *exc = pr->exc, *val = pr->val, *tb = pr->tb;
+    char pieces = pr->pieces, instances = pr->instances;
+    memset((char *)pr + from, 0, sizeof(*pr) - from);
+    pr->stack_base = stack_base;
+    pr->stack_level = stack_level;
+    pr->merge_points = merge_points;
+    pr->exc = exc;
+    pr->val = val;
+    pr->tb = tb;
+    pr->pieces = pieces;
+    pr->instances = instances;
+}
+
 #endif /* _PYCOMPILER_H */

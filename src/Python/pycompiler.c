@@ -11568,8 +11568,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             if (po->pr.pieces &&
                 (next_instr >= bytecode.size ||
                  !keeps_pieces(le_instr(bytecode, next_instr).op) ||
-                 mp->bytecode_position == next_instr ||
-                 (po->codelimit - po->code) < BUFFER_MARGIN) &&
+                 mp->bytecode_position == next_instr) &&
                 !PsycoList_ForcePieces(po, NULL))
                 break;
             /* before the next merge point compares known types */
@@ -11577,12 +11576,14 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             extra_assert(
                 mp == psyco_next_merge_point(po->pr.merge_points, next_instr));
 
-            /* are we running out of space in the current code buffer? */
+            /* are we running out of space in the current code buffer? The
+               room left decides only where code goes, as a replay has
+               other room: a compile pauses here, unless a pieces list may
+               be live, which no snapshot holds, when it goes on in a new
+               extent instead */
             if ((po->codelimit - po->code) < BUFFER_MARGIN) {
-                if (is_respawning(po)) {
-                    /* when respawning, just forget everything we
-                       wrote so far and come back to the beginning
-                       again */
+                if (is_respawning(po) || po->pr.pieces) {
+                    /* a replay writes from the beginning again */
                     PsycoObject_EmergencyCodeRoom(po);
                 }
                 else {

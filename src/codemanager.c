@@ -3970,6 +3970,8 @@ codebuf_new(PsycoObject *po, global_entries_t *ge, code_t *codestart,
             Py_FatalError("psyco: internal bug: respawning in codebuf_new()");
         if (ge != NULL || !psyco_park_take(&b->snapshot, po, b))
             fpo_build(&b->snapshot, po);
+        /* a replay starts from the snapshot alone */
+        frozen_unkept_clear(&po->pr);
         if (ge != NULL) {
             if (tp == &CodeBufferShort_Type)
                 psyco_summary_build_short(&b->summary.head, &po->vlocals);
