@@ -1505,73 +1505,6 @@ PsycoObject_FromCode(PyCodeObject *co, PyObject *globals, PyObject *builtins,
     return po;
 }
 
-/* A resumable generator's body entered at 'next_instr' (eval_hook.c:
-   face_run), given its frame, borrowed, and the value sent, owned, which
-   is on top of the 'nstack' stack items under it. Every local, cell, free
-   variable and stack item starts as the frame's own word
-   (pycompiler.c:psyco_frame_word), read where the code uses it, so the
-   frame may hold anything ceval or Python left in it. 'blocks' are the
-   frame's 'nblocks' blocks, as (type, handler in bytes, level). A body
-   whose start has no instruction to pop the value sent (GEN_START) is
-   entered there with the value in '*unpushed' instead, for the caller to
-   let go (psyco_compile_code_dropping). */
-DEFINEFN
-PsycoObject *
-PsycoObject_FromGenFrame(PyCodeObject *co, PyObject *globals,
-                         PyObject *builtins, co_report_t *merge_points,
-                         int recursion, int next_instr, int nstack,
-                         const int *blocks, int nblocks, vinfo_t **unpushed)
-{
-    int nplus = le_code_nlocalsplus(co);
-    int count =
-        INDEX_LOC_LOCALS_PLUS + nplus + GENEXPR_SLOTS + co->co_stacksize;
-    int i;
-    PsycoObject *po = PsycoObject_New(count);
-    vinfo_t **stack_a = po->vlocals.items + count - co->co_stacksize;
-    vinfo_t *vsent;
-    po->stack_depth = INITIAL_STACK_DEPTH;
-    po->vlocals.count = count;
-    INIT_PROCESSOR_PSYCOOBJECT(po);
-    po->pr.auto_recursion = AUTO_RECURSION(recursion);
-    frame_globals(po, globals, builtins);
-    /* fixed, as a fused generator's mode (psyfunc.c:psyco_call_genexpr) */
-    po->vlocals.items[GENEXPR_SLOT_MODE(co)] =
-        vinfo_new(CompileTime_NewSk(sk_new(GENEXPR_RESUMABLE, SkFlagFixed)));
-    /* the arguments, the last pushed first */
-    po->stack_depth += sizeof(long);
-    vsent = vinfo_new(RunTime_NewStack(po->stack_depth, true, false));
-    *unpushed = NULL;
-    if (next_instr == 0 && !LE_HAS_OPCODE_GEN_START)
-        *unpushed = vsent;
-    else
-        stack_a[nstack] = vsent;
-    po->stack_depth += sizeof(long);
-    po->vlocals.items[GENEXPR_SLOT_ACC(co)] =
-        vinfo_new(RunTime_NewStack(po->stack_depth, false, false));
-    for (i = 0; i < nplus; i++) LOC_LOCALS_PLUS[i] = psyco_frame_word(i);
-    for (i = 0; i < nstack; i++) stack_a[i] = psyco_frame_word(nplus + i);
-    po->pr.co = co; /* borrowed, as in PsycoObject_FromCode */
-    pyc_data_build(po, merge_points);
-    po->pr.next_instr = next_instr;
-#if LE_HAS_EXCEPTION_TABLE
-    (void)blocks;
-    (void)nblocks;
-    po->pr.iblock = 0;
-#else
-    for (i = 0; i < nblocks; i++) {
-        po->pr.blockstack[i].b_type = blocks[3 * i];
-        po->pr.blockstack[i].b_handler = blocks[3 * i + 1];
-        po->pr.blockstack[i].b_level = blocks[3 * i + 2];
-    }
-    po->pr.iblock = nblocks;
-#endif
-    /* the caller's frame base, then the return address */
-    po->stack_depth += 2 * sizeof(long);
-    LOC_CONTINUATION =
-        vinfo_new(RunTime_NewStack(po->stack_depth, false, false));
-    return po;
-}
-
 /* A generator's body entered at its start on its tiny stack
    (generators.h): its frame base at the top's marker, the frame_obj word
    below it, set (le_gen_start_enter stores NULL there), and each slot's
@@ -1699,21 +1632,4 @@ PsycoObject_FromBodyPause(PyCodeObject *co, PyObject *globals,
 #endif
     psyco_stack_seen(po);
     return po;
-}
-
-/* As psyco_compile_code, for an entry that lets go of 'v' before the
-   code compiled from 'mp' */
-DEFINEFN
-CodeBufferObject *
-psyco_compile_code_dropping(PsycoObject *po, mergepoint_t *mp, vinfo_t *v)
-{
-    CodeBufferObject *codebuf =
-        psyco_new_code_buffer(po, NULL, &po->codelimit);
-    code_t *code1;
-    po->code = insn_code_label(codebuf->codestart);
-    psyco_frame_header(po);
-    vinfo_decref(v, po);
-    code1 = psyco_compile(po, mp, false);
-    CLOSE_CODE("block", codebuf->codestart, code1);
-    return codebuf;
 }

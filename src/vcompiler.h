@@ -169,9 +169,7 @@ is_megamorphic(Source s)
    increfs it. Reads test it (pycompiler.c:local_bound) and its release is
    an XDECREF (vcompiler.c:vinfo_release). Widening past a merge point's
    cap makes one (dispatcher.c:psyco_forget_values), so does a dead local
-   at a merge point that may be bound or not (psyco_forget_dead_vars), and
-   so does taking a word from a resumed generator's frame
-   (pycompiler.c:psyco_frame_word) */
+   at a merge point that may be bound or not (psyco_forget_dead_vars) */
 PSY_INLINE bool
 is_maybe_null(Source s)
 {
@@ -1094,15 +1092,8 @@ EXTERNFN PsycoObject *
 PsycoObject_FromCode(PyCodeObject *co, PyObject *globals, PyObject *builtins,
                      co_report_t *mergepoints, int recursion);
 EXTERNFN PsycoObject *
-PsycoObject_FromGenFrame(PyCodeObject *co, PyObject *globals,
-                         PyObject *builtins, co_report_t *merge_points,
-                         int recursion, int next_instr, int nstack,
-                         const int *blocks, int nblocks, vinfo_t **unpushed);
-EXTERNFN PsycoObject *
 PsycoObject_FromBody(PyCodeObject *co, PyObject *globals, PyObject *builtins,
                      co_report_t *merge_points, int recursion, long *need);
-EXTERNFN CodeBufferObject *
-psyco_compile_code_dropping(PsycoObject *po, mergepoint_t *mp, vinfo_t *v);
 #if LE_CODESTATS
 /* the state each new block at a merge point starts from, for
    lejit._core._codestats() */

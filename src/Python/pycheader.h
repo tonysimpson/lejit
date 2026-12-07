@@ -101,11 +101,6 @@
    or the marker of none (pbltinmodule.c:psyco_minmax_result) */
 #define GENEXPR_MIN 6
 #define GENEXPR_MAX 7
-/* Not fused: the generator's own body, resumed on its frame
-   (eval_hook.c:compile_resume). acc is its frame, borrowed: YIELD_VALUE
-   saves the locals, stack and blocks into the frame, as ceval leaves a
-   paused generator's frame, and returns the value. */
-#define GENEXPR_RESUMABLE 8
 /* A coroutine awaited as soon as it is made (await f(x)), run as a call
    (psyfunc.c:psyco_coro_start): its RETURN_VALUE returns the await's
    value, and an await inside that suspends makes the coroutine compact
@@ -218,10 +213,6 @@ typedef struct {
     char return_tagged;     /* the frame is on its way out
                                (pycompiler.c:exit_function): its calls get
                                no record, so a walk doesn't see it */
-    char words_stay;        /* the resumable generator's exit leaves its
-                               frame's words as they are: it is paused at a
-                               yield (pycompiler.c:yield_resumable), or
-                               ceval ran it on (resume_in_ceval) */
     char inline_saved;      /* inline_ran_python of each inlined frame's
                                parent, saved while it runs: level k's
                                parent's at bit k - 1 */

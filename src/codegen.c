@@ -625,10 +625,9 @@ level_stack_resumable(PsycoObject *po, int level)
 }
 
 /* whether level 'level' of the frame being compiled can be handed to
-   ceval at a call: a generator's body only where it is resumed on its
-   generator's frame or segment (GENEXPR_RESUMABLE), whose frame ceval
-   goes on with; not one with a generator compiled into its loop, which
-   only compiled code can make real */
+   ceval at a call: a generator's body only where it hands itself over;
+   not one with a generator compiled into its loop, which only compiled
+   code can make real */
 static bool
 level_resumable(PsycoObject *po, int level)
 {
@@ -639,9 +638,7 @@ level_resumable(PsycoObject *po, int level)
             CompileTime_Get(
                 psyco_level_vlocals(po, level)[GENEXPR_SLOT_MODE(co)]->source)
                 ->value;
-        /* a body on its tiny stack only where it hands itself over */
-        if (mode != GENEXPR_RESUMABLE &&
-            !(mode == GENEXPR_BODY && po->pr.body_hands_off))
+        if (!(mode == GENEXPR_BODY && po->pr.body_hands_off))
             return false;
     }
     return level_stack_resumable(po, level);

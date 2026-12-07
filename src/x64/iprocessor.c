@@ -340,15 +340,7 @@ c_stack_give(code_t *code)
     return code;
 }
 
-DEFINEVAR code_t *le_gen_seg_start_code, *le_gen_seg_exit_code;
-DEFINEVAR code_t *le_gen_seg_start, *le_gen_seg_running, *le_gen_seg_finished;
-DEFINEVAR PyObject *(*le_gen_seg_spill_c)(le_gen_seg_t *seg,
-                                          le_frame_t *chain);
-DEFINEVAR PyObject *(*le_gen_seg_throw_c)(le_gen_seg_t *seg,
-                                          le_frame_t *chain);
-#define SEG(field) ((long)offsetof(le_gen_seg_t, field))
-
-DEFINEVAR code_t *le_glue_returns[4];
+DEFINEVAR code_t *le_glue_returns[3];
 
 /*** Generators' stubs and their step from C (generators.h) ***/
 

@@ -159,8 +159,6 @@ le_trace_unify(PsycoObject *po, CodeBufferObject *match)
    holds one reference to it while it is attached (or being freed), and
    its pieces hold the compiled code (codemanager.c). It is visible
    only to weakref.getweakrefs on the code object. */
-DEFINEVAR PyCodeObject *le_gen_interpreted = NULL;
-DEFINEVAR le_code_extra_t *le_gen_interpreted_x = NULL;
 DEFINEVAR le_code_extra_t *le_code_extras = NULL;
 static long next_serial = 0;
 
@@ -178,13 +176,6 @@ DEFINEFN co_report_t *
 le_code_extra_free(le_code_extra_t *x)
 {
     co_report_t *report = x->merge_points;
-    if (x == le_gen_interpreted_x)
-        le_gen_interpreted = NULL;
-    if (x->layout != NULL) {
-        PyMem_Free(x->layout->blocks);
-        PyMem_Free(x->layout->throws);
-    }
-    PyMem_Free(x->layout);
     le_returns_free(x->returns);
 #if LE_HAS_MONITORING
     le_own_tools_forget(x);
@@ -209,10 +200,6 @@ le_code_extra_free(le_code_extra_t *x)
 DEFINEFN void
 le_code_extra_reset(le_code_extra_t *x, PyObject **entry_point)
 {
-    if (x == le_gen_interpreted_x)
-        le_gen_interpreted = NULL;
-    x->unresumable = 0;
-    le_gen_layout_clear(le_code_extra_code(x), x);
     *entry_point = x->entry_point;
     x->entry_point = NULL;
     Py_CLEAR(x->body_entry[0]);

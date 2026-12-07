@@ -26,11 +26,6 @@ EXTERNFN PyObject *
 le_run_frameless(PyThreadState *tstate, PyObject *codebuf,
                  PyFunctionObject *func, PyObject *const *args,
                  Py_ssize_t nargs);
-/* the entry at its start of the paused record whose frame is 'f',
-   compiled for a segment (segments.h), or NULL; '*entry' the start's own
-   entry, which the caller has seen compiled */
-EXTERNFN code_t *
-le_gen_seg_entry(le_frame_t *f, code_t **entry);
 /* the entry of a generator's body at its start on its tiny stack
    (generators.h), 'thrown' raising the exception set there: a codebuf
    for 'x''s piece, Py_None where it can't be compiled; NULL out of

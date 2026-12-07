@@ -14,14 +14,6 @@
 #include "../mechanisms/frames.h"
 #include "../segments.h"
 
-/* the levels of chains a frame walk has marked as running (frames.c),
-   and their marks taken off, for the chain whose top is 'top', as its
-   step ends; where 'escape', each with a frame made for it becomes its
-   generator */
-EXTERNVAR int psyco_gen_chain_marks;
-EXTERNFN void
-psyco_gen_chain_unmark(PyObject *top, int escape);
-
 /* The record of the frame objects of a running compiled machine frame and
    the frames inlined in it, which its frame_obj word points to
    (codegen.h:psyco_frame_obj_word; frames.c). */
@@ -150,23 +142,6 @@ le_gen_of_frame(PyFrameObject *f, PyFunctionObject *func);
    recorded. Tracked; NULL with an exception. */
 EXTERNFN PyObject *
 le_gen_new(PyFunctionObject *func, long start);
-/* A face: the generator, coroutine or async generator a call of 'func'
-   with the positional arguments 'args' (a tuple) makes, made by LeJIT,
-   its arguments in its frame's words and its cells made, for compiled code
-   to step. Where CPython must make it (a tool on, a coroutine's origin
-   tracked, arguments that need binding), the call makes it. A new
-   reference, or NULL with an exception. */
-EXTERNFN PyObject *
-le_face_new(PyObject *func, PyObject *args);
-#if LE_HAS_INTERPRETER_FRAME
-/* The face the call whose frame 'f' the eval hook was given makes, the
-   frame's words, the arguments CPython bound, moved into it, as
-   RETURN_GENERATOR would have made it. The frame is ended as the hook ends
-   any frame. A new reference, or NULL with an exception; '*made' is false,
-   nothing done, where ceval must make it. */
-EXTERNFN PyObject *
-le_face_of_call(PyThreadState *ts, le_frame_t *f, PyObject *done, bool *made);
-#endif
 #if LE_HAS_INTERPRETER_FRAME
 /* the generator or coroutine for func, written directly, its frame for the
    caller to fill and the caller to track */
@@ -206,10 +181,6 @@ psyco_frame_stands(PyFrameObject *f);
    a frame that called from it may have outlived its call */
 EXTERNFN void
 psyco_frame_back_stands(le_frame_t *back);
-/* the generator's frame whose run is at a yield, calling the trace or
-   profile function: its words already hold its locals, and its readers
-   read them there */
-EXTERNVAR PyFrameObject *psyco_gen_yielding;
 /* a frame whose caller is 'back' is called from a compiled callee or
    inlined frame of the real frame 'back' */
 EXTERNFN int
@@ -480,20 +451,6 @@ typedef struct frame_runtime_s {
     int step;
 } FrameRuntime;
 
-/* The locals of a resumable generator's frame that its compiled run
-   holds, listed, at its end (pycompiler.c:gen_end_held) */
-typedef struct {
-    int ntaken;
-    int taken[1];
-} le_gen_taken_t;
-/* Called from a resumable generator's run that ends on its frame 'f'
-   while someone else holds the frame's object (pycompiler.c:gen_end_held),
-   whose machine frame's frame_obj word is 'word': the locals 't' that the
-   run holds go into the frame, through the map of this call, as
-   le_frame_take_ownership gives a call's frame object its final locals */
-EXTERNFN void
-le_gen_end_take_ownership(le_frame_rec_t **word, le_frame_t *f,
-                          const le_gen_taken_t *t);
 EXTERNVAR PyObject *psyco_coro_suspended;
 EXTERNFN void
 psyco_coro_taken(PyObject *out[]);

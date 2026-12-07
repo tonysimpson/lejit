@@ -479,7 +479,7 @@ le_depth_uncount(PyThreadState *ts, le_depth_t *d)
    thread's current_frame says compares at its calls and inlined frames,
    for le_depth_move_on: its frame base, the word just above the call
    (x64/iencoding.h:STORE_CURRENT_FRAME); or for a generator's body,
-   whose frame base is on its segment, where its calls run on the
+   whose frame base is on its stack, where its calls run on the
    thread's stack, just above the call (x64/iencoding.c:
    psyco_c_stack_enter). */
 static inline uintptr_t
@@ -487,7 +487,7 @@ le_depth_caller_top(le_thread_state *t)
 {
     uintptr_t cf = t->current_frame;
     uintptr_t base = *(uintptr_t *)cf;
-    return base > cf && !le_gen_seg_holds(base) ? base : cf + 2 * sizeof(long);
+    return base > cf ? base : cf + 2 * sizeof(long);
 }
 
 /* An entry from C into compiled code: le_depth_count, then its own level

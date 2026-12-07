@@ -346,17 +346,6 @@ compute_vgen(PsycoObject *po, vinfo_t *v)
     return true;
 }
 
-DEFINEFN void
-PsycoVgen_FromPending(PsycoObject *po, vinfo_t *v, vinfo_t *rec,
-                      vinfo_t *block)
-{
-    vinfo_decref(v->array->items[iGENEXPR_ARGS], po);
-    v->array->items[iVGEN_RECORD] = rec;
-    vinfo_xdecref(v->array->items[iGENEXPR_GLOBALS], po);
-    v->array->items[iVGEN_BLOCK] = block;
-    v->source = VirtualTime_New(&psyco_virtual_gen);
-}
-
 DEFINEFN bool
 PsycoGenBlock_Check(vinfo_t *v)
 {

@@ -135,18 +135,15 @@ PsycoInlineGen_SetPlace(PsycoObject *po, vinfo_t *v, long place);
    in place, keeping its function, type and code. */
 #define iVGEN_RECORD iGENEXPR_ARGS
 #define iVGEN_BLOCK iGENEXPR_GLOBALS
-EXTERNFN void
-PsycoVgen_FromPending(PsycoObject *po, vinfo_t *v, vinfo_t *rec,
-                      vinfo_t *block);
 EXTERNFN bool
 PsycoVgen_Check(vinfo_t *v);
 #define LE_VGEN_CHECK(v) PsycoVgen_Check(v)
-/* A record a frame's word held (pycompiler.c:records_held), stepped by
-   the yield from that resumed: PsycoGenBlock_FromHeld makes the run-time
-   record v the compact instance of its block, of 'layout', the word's
-   count the frame's now, its record kept at iGENBLOCK_RECORD;
-   PsycoGenBlock_Check says whether v is one. PsycoGen_Record: the record
-   of a virtual generator or of such a block, borrowed, else NULL. */
+/* A record a frame's word held, stepped by the yield from that resumed:
+   PsycoGenBlock_FromHeld makes the run-time record v the compact instance of
+   its block, of 'layout', the word's count the frame's now, its record kept at
+   iGENBLOCK_RECORD; PsycoGenBlock_Check says whether v is one.
+   PsycoGen_Record: the record of a virtual generator or of such a block,
+   borrowed, else NULL. */
 #define iGENBLOCK_RECORD (iCOMPACT_LENDER + 1)
 EXTERNFN bool
 PsycoGenBlock_Check(vinfo_t *v);

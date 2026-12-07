@@ -1208,7 +1208,7 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
         initial_stack_depth = po->stack_depth;
         po->stack_depth += (argcount + 1) * sizeof(long);
         switch_base = FRAME_BASE_OFFSET();
-        extra_assert(po->stack_depth <= LE_GEN_SEG_ROOM);
+        extra_assert(po->stack_depth <= LE_GEN_FRAME_ROOM);
         goto call;
     }
     STACK_CORRECTION(stack_correction);
@@ -1562,7 +1562,8 @@ psyco_gen_finished_store(PsycoObject *po, code_t *stub)
         psyco_inc_stackdepth(po);                                      \
     } while (0)
 
-/* psyco_call_psyco_on_frame, or with 'ventry' NULL psyco_gen_resume_call */
+/* psyco_gen_resume_call, 'ventry' NULL: a call to the compiled code at
+   'ventry' otherwise */
 static vinfo_t *
 call_on_frame(PsycoObject *po, vinfo_t *ventry, Source argsources[],
               int argcount, vinfo_t *vframe, le_returns_t *returns,
@@ -1652,7 +1653,7 @@ call_on_frame(PsycoObject *po, vinfo_t *ventry, Source argsources[],
         initial_stack_depth = po->stack_depth;
         po->stack_depth += (npushed + 1) * sizeof(long);
         switch_base = FRAME_BASE_OFFSET();
-        extra_assert(po->stack_depth <= LE_GEN_SEG_ROOM);
+        extra_assert(po->stack_depth <= LE_GEN_FRAME_ROOM);
         goto call;
     }
     STACK_CORRECTION(stack_correction);
@@ -1735,16 +1736,6 @@ call:
     if (*context != 0)
         return return_received(po, returns, *context);
     return run_time_result(po, CfReturnTypePtr);
-}
-
-DEFINEFN
-vinfo_t *
-psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
-                          Source argsources[], int argcount, vinfo_t *vframe,
-                          le_returns_t *returns, int *context)
-{
-    return call_on_frame(po, ventry, argsources, argcount, vframe, returns,
-                         context, NULL, 0);
 }
 
 DEFINEFN
@@ -2615,8 +2606,7 @@ le_returns_of(PyCodeObject *co)
     if (x->returns == NULL) {
         if ((x->returns = PyMem_Calloc(1, sizeof(le_returns_t))) == NULL)
             OUT_OF_MEMORY();
-        /* a generator's steps return objects in context 0, which its
-           yields on a segment share (pycompiler.c:yield_on_segment) */
+        /* a generator's steps return objects in context 0 */
         if (co->co_flags & (CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR |
                             CO_ITERABLE_COROUTINE))
             le_returns_object(x->returns);

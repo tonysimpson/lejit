@@ -37,8 +37,9 @@ psyco_processor_run(CodeBufferObject *codebuf, long initial_stack[],
 #define LE_GLUE_CHAIN_AT (-11 * (long)sizeof(long))
 /* the return addresses of the glues' calls of compiled code: the entry
    glue's, aligned and not ([1], [0]), whose callee is a run's own frame,
-   and the resuming glue's, to spill and to throw ([2], [3]) */
-EXTERNVAR code_t *le_glue_returns[4];
+   and the generator step glue's ([2], x64/iprocessor.c:
+   write_gen_step_glue) */
+EXTERNVAR code_t *le_glue_returns[3];
 /* the record of the call that returns to 'ip' (frames.h), found from
    the no-op after it (x64/iencoding.h:CALL_RECORD_HERE), or NULL if it
    has none */

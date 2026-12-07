@@ -1,12 +1,10 @@
-# A generator body's machine frame on its own stack segment (segments.h)
-# is bounded by the compiler: a body whose frame would outgrow the segment
-# goes on in ceval (pycompiler.c:seg_frame_bounded). Each body here is
-# stepped while another generator is paused on the segment next to its
-# own, so a frame that ran past its segment would overwrite the other's.
-# The bodies hold many locals, each a tuple of new ints (virtual values
-# that all become real when the body goes on in ceval, which without the
-# bound ran past the segment), many plain ints that fit, a call with many
-# arguments, and inlined calls.
+# A generator body's machine frame on its tiny stack (generators.h) is
+# bounded by the compiler: a body whose frame could take more than
+# LE_GEN_FRAME_MAX goes on in ceval (pycompiler.c:seg_frame_bounded). Each
+# body here is stepped while another generator is paused. The bodies hold
+# many locals, each a tuple of new ints (virtual values that all become
+# real when the body goes on in ceval), many plain ints that fit, a call
+# with many arguments, and inlined calls.
 
 
 def _body(name, nlocals, width):
