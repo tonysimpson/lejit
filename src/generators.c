@@ -1083,22 +1083,36 @@ le_gen_new_real_tuple(PyObject *func, PyObject *params)
 
 /*** A yield from's or await's loop thrown into (GS 24) ***/
 
+/* the inner's method 'name' (a new reference), looked up by the name
+   interned once in '*interned', as CPython looks it up: NULL with nothing
+   raised where it has none, else with the error */
+static PyObject *
+inner_method(PyObject *inner, const char *name, PyObject **interned)
+{
+    PyObject *meth = NULL;
+    if (*interned == NULL &&
+        (*interned = PyUnicode_InternFromString(name)) == NULL)
+        return NULL;
+    (void)le_lookup_attr(inner, *interned, &meth);
+    return meth;
+}
+
 /* the inner closed as CPython's gen_close_iter closes it: -1 with the
    error its close() raised */
 static int
 inner_close(PyObject *inner)
 {
+    static PyObject *close_name;
     le_gen_words_t *w;
     PyObject *meth, *r;
     if ((PyGen_CheckExact(inner) || PyCoro_CheckExact(inner)) &&
         (w = le_gen_words_of(inner)) != NULL)
         r = le_gen_close(inner, w);
     else {
-        meth = PyObject_GetAttrString(inner, "close");
+        meth = inner_method(inner, "close", &close_name);
         if (meth == NULL) {
-            if (!PyErr_ExceptionMatches(PyExc_AttributeError))
+            if (PyErr_Occurred())
                 PyErr_WriteUnraisable(inner);
-            PyErr_Clear();
             return 0;
         }
         r = PyObject_CallFunctionObjArgs(meth, NULL);
@@ -1113,6 +1127,7 @@ inner_close(PyObject *inner)
 DEFINEFN int
 le_gen_throw_inner(PyObject *inner, long k, PyObject *out[])
 {
+    static PyObject *throw_name;
     PyObject *typ, *val, *tb, *meth, *r;
     le_gen_words_t *w;
     out[0] = NULL;
@@ -1149,16 +1164,15 @@ le_gen_throw_inner(PyObject *inner, long k, PyObject *out[])
             goto returned;
         goto raised;
     }
-    meth = PyObject_GetAttrString(inner, "throw");
+    meth = inner_method(inner, "throw", &throw_name);
     if (meth == NULL) {
         /* none: raised in the body itself */
-        if (!PyErr_ExceptionMatches(PyExc_AttributeError)) {
+        if (PyErr_Occurred()) {
             Py_DECREF(typ);
             Py_XDECREF(val);
             Py_XDECREF(tb);
             return -1;
         }
-        PyErr_Clear();
         PyErr_Restore(typ, val, tb);
         return -1;
     }
