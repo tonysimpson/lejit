@@ -657,9 +657,10 @@ psyco_code_continue(code_t **pcode, code_t **plimit)
 }
 
 /* 'size' bytes below the records of the open extent 'code' is in, at a
-   multiple of 'align' */
+   multiple of 'align'; none in a room unless 'in_room' */
 static void *
-code_below(code_t *code, code_t **limit, size_t size, uintptr_t align)
+code_below(code_t *code, code_t **limit, size_t size, uintptr_t align,
+           bool in_room)
 {
     le_compiler_t *c = le_compiler();
     int i;
@@ -668,6 +669,8 @@ code_below(code_t *code, code_t **limit, size_t size, uintptr_t align)
         if (x->start <= code && code <= x->end) {
             code_t *at =
                 (code_t *)((uintptr_t)(x->records - size) & ~(align - 1));
+            if (x->room && !in_room)
+                return NULL;
             /* the next block, starting at 'code', may write
                GUARANTEED_MINIMUM bytes; with 'code' under the limit,
                RECORDS_ROOM is left for this record */
@@ -687,16 +690,18 @@ psyco_code_record(code_t *code, code_t **limit, size_t size)
 {
     void *at;
     size = (size + 15) & ~(size_t)15; /* pieces move by 16 bytes */
-    at = code_below(code, limit, size, 16);
+    at = code_below(code, limit, size, 16, true);
     if (at != NULL)
         memset(at, 0, size);
     return at;
 }
 
+/* not in a room: code compiled there is replayed outside it, where a
+   limit that stubs had not lowered could compile it otherwise */
 DEFINEFN code_t *
 psyco_code_stub(code_t *code, code_t **limit, size_t size)
 {
-    return code_below(code, limit, size, 1);
+    return code_below(code, limit, size, 1, false);
 }
 
 DEFINEFN code_t *

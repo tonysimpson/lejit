@@ -53,7 +53,7 @@ EXTERNFN void *
 psyco_code_record(code_t *code, code_t **limit, size_t size);
 /* the same, unaligned and not zeroed, for a stub's code
    (dispatcher.c:psyco_new_stub): a piece's stubs are at the end of its
-   own extents */
+   own extents, but not of a call's room (psyco_code_open_room) */
 EXTERNFN code_t *
 psyco_code_stub(code_t *code, code_t **limit, size_t size);
 #define RECORDS_ROOM (GUARANTEED_MINIMUM + 1024)
