@@ -2,7 +2,8 @@
 # generator the compiled code knows as a constant (a module global), and
 # one held both by a local and by a tuple a loop goes over. And a
 # generator expression's code called as a function, whose call takes the
-# iterator of its argument where the version does that at the call.
+# iterator of its argument where the version does that at the call; and
+# an unstarted generator whose arguments are written through gi_frame.
 import types
 
 
@@ -61,10 +62,37 @@ def genexpr_code_called(n):
     return out
 
 
+def written_unstarted(n):
+    def gen(it):
+        for x in it:
+            yield x
+
+    def genexpr():
+        return (x for x in range(3))
+
+    out = []
+    for _ in range(n):
+        for obj in ([1, 2], (), None):
+            g = gen(range(3))
+            g.gi_frame.f_locals['it'] = obj
+            try:
+                out.append(list(g))
+            except TypeError as e:
+                out.append(('TypeError', str(e)))
+            g = genexpr()
+            g.gi_frame.f_locals['.0'] = obj
+            try:
+                out.append(list(g))
+            except TypeError as e:
+                out.append(('TypeError', str(e)))
+    return out
+
+
 CASES = [
     ('known_global', [(3,), (50,)], {}),
     ('known_global_send', [(3,), (50,)], {}),
     ('held_twice', [(3,), (50,)], {}),
     ('held_twice_yield_from', [(3,), (20,)], {}),
     ('genexpr_code_called', [(1,), (20,)], {}),
+    ('written_unstarted', [(1,), (20,)], {}),
 ]

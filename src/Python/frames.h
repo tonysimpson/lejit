@@ -591,6 +591,10 @@ EXTERNFN PyFrameObject *
 le_gen_unstarted_frame(struct le_gen_words_s *w, PyCodeObject *co,
                        PyObject *globals, PyFunctionObject *func,
                        le_frame_t *from);
+/* the generator of words 'w' starts from its frame 'to': what was written
+   to the frame object kept for it, if any, goes into 'to' first */
+EXTERNFN void
+le_gen_unstarted_frame_written(struct le_gen_words_s *w, le_frame_t *to);
 /* the body of 'w' started, its frame base 'base': the frame object kept
    for it, if any, its level 0's, reading the body's values from now on */
 EXTERNFN void

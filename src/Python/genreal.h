@@ -27,6 +27,12 @@ le_gen_ended(le_gen_top_t *top);
 EXTERNFN void
 le_gen_unstarted_clear(PyObject *g);
 
+/* whether the frame of 'co' took its argument's iterator before
+   RETURN_GENERATOR, at the call, as a 3.15 generator expression does: it
+   holds it on its stack, and a body compiled from the start would take
+   it again */
+EXTERNFN bool
+le_gen_iter_taken_at_call(PyCodeObject *co);
 #if LE_HAS_INTERPRETER_FRAME
 /* The eval hook given the frame 'f' of a call of a generator function,
    before any of its instructions has run: the generator, coroutine or

@@ -890,12 +890,8 @@ le_gen_make_real(le_compact_t *c)
     return (PyObject *)gen;
 }
 
-/* whether the frame of 'co' took its argument's iterator before
-   RETURN_GENERATOR, at the call, as a 3.15 generator expression does: it
-   holds it on its stack, and a body compiled from the start would take
-   it again */
-static bool
-iter_taken_at_call(PyCodeObject *co)
+DEFINEFN bool
+le_gen_iter_taken_at_call(PyCodeObject *co)
 {
 #if LE_HAS_OPCODE_RETURN_GENERATOR
     le_code_t c = le_code(co);
@@ -927,7 +923,7 @@ le_gen_of_call(PyThreadState *ts, le_frame_t *f, PyObject *done, bool *made)
     int i, n = params_of(co);
     *made = false;
     if (func == NULL || n > LE_FRAME_WORDS_MAX || f->frame_obj != NULL ||
-        le_frame_locals(f) != NULL || iter_taken_at_call(co) ||
+        le_frame_locals(f) != NULL || le_gen_iter_taken_at_call(co) ||
         le_tracing_now(ts, co))
         return NULL;
     switch (le_gen_compiled(func)) {
@@ -986,7 +982,7 @@ adopt(PyThreadState *ts, le_frame_t *f, bool async_ok)
     PyGenObject *gen;
     real_tail_t *tail;
     int k, r;
-    if (le_gen_frame_started(f) || iter_taken_at_call(co) ||
+    if (le_gen_frame_started(f) || le_gen_iter_taken_at_call(co) ||
         FRAME_WORDS(co) > LE_FRAME_WORDS_MAX || le_tracing_now(ts, co))
         return false;
 #if LE_HAS_INTERPRETER_FRAME

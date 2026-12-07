@@ -534,6 +534,17 @@ free_cell(start_from_t *s, PyCodeObject *co, int k)
     return cell;
 }
 
+/* the frame of the real object 'g', where its call left its parameters */
+static le_frame_t *
+real_frame(PyObject *g)
+{
+#if LE_HAS_INTERPRETER_FRAME
+    return (le_frame_t *)((char *)g + offsetof(PyGenObject, gi_iframe));
+#else
+    return le_frame_of(((PyGenObject *)g)->gi_frame);
+#endif
+}
+
 static void
 start_from(le_gen_words_t *w, start_from_t *s)
 {
@@ -644,6 +655,10 @@ le_gen_start_enter(le_gen_words_t *w, PyObject *sent, long k)
             return NULL;
         }
     }
+    /* where the call took the iterator, the local it came from is no
+       longer read */
+    if (real_of(w) != NULL && !le_gen_iter_taken_at_call(co))
+        le_gen_unstarted_frame_written(w, real_frame(real_of(w)));
     start_from(w, &s);
     entry = body_entry(co, &s, thrown);
     if (entry == NULL) {
