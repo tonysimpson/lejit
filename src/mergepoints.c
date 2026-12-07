@@ -1611,8 +1611,11 @@ handler_reach(PyCodeObject *co, le_code_t c, int from, int at)
                 break;
             /* the handler's end, or a jump out of it that unwinds it;
                a throw's into yield from ends at CLEANUP_THROW, which takes
-               the exception off the stack and re-raises it or goes on */
+               the exception off the stack and re-raises it or goes on; an
+               async for's END_ASYNC_FOR ends its loop, the handler popped,
+               or raises again */
             case CLEANUP_THROW:
+            case END_ASYNC_FOR:
             case POP_EXCEPT:
             case RETURN_VALUE:
             case RETURN_CONST:
