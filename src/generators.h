@@ -15,9 +15,11 @@
    A resume is a plain call of the call address on the resumer's own
    stack (its frame base pushed, the return address above it), after
    storing the kind's running stub as the call address; the sent value
-   travels as a return passes it, the context in R10 (a value's, or the
-   error context with the exception set for throw() and close()), the
-   words' address in R11. The code it reaches, a yield's resume point or
+   travels as a return passes it, the words' address in R11. A value's
+   resume passes no context; one in another context (the error context
+   with the exception set for throw() and close()) calls the place
+   LE_GEN_THROW_ENTRY bytes before the call address instead, with the
+   context in R10. The code it reaches, a yield's resume point or
    the start stub, stores the resumer's stack pointer in the top's
    'caller_sp' and loads the body's; the running and finished stubs raise
    on the resumer's stack and leave the tiny stack alone. A yield stores
@@ -139,6 +141,9 @@ le_gen_iter_start(PyCodeObject *co);
    sit side by side, LE_GEN_STUB_SIZE apart, so that "running" and
    "finished" are each one range test. */
 #define LE_GEN_STUB_SIZE 32
+/* the size of the entry before each call address for a resume in a
+   context other than a value's: a jump */
+#define LE_GEN_THROW_ENTRY 5
 EXTERNVAR code_t *le_gen_start_stub;
 EXTERNVAR code_t *le_gen_running_stubs;
 EXTERNVAR code_t *le_gen_finished_stubs;

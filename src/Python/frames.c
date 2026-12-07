@@ -9107,7 +9107,7 @@ le_gen_handoff_resumed(char *sp, PyObject *sent, long k, le_gen_words_t *w,
         w->call = fr->handoff_ret;
         fr->handoff_ret = NULL;
         out[0] = (long)sent;
-        to.target = w->call;
+        to.target = k != 0 ? w->call - LE_GEN_THROW_ENTRY : w->call;
         to.r10 = k;
         return to;
     }

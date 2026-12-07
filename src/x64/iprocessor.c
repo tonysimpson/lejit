@@ -429,11 +429,33 @@ gen_stub_c(PsycoObject *po, code_t *code, void *fn)
     return code;
 }
 
-/* a stub of LE_GEN_STUB_SIZE bytes: 'which' in RCX, on to 'common' */
+/* A stub's entries (generators.h): another context's, a jump over the
+   value's, which sets the value's context, 0, in R10; the value's entry,
+   the stub's address, returned. Each is LE_GEN_THROW_ENTRY bytes. */
+static code_t *
+gen_stub_entries(code_t *code, code_t **entry)
+{
+    code_t *jump = code;
+    code += LE_GEN_THROW_ENTRY;
+    *entry = code;
+    RETURN_CONTEXT_SET(0);
+    extra_assert(code - *entry <= LE_GEN_THROW_ENTRY);
+    {
+        code_t *after = code;
+        code = jump;
+        JUMP_TO(after);
+        code = after;
+    }
+    return code;
+}
+
+/* a stub of LE_GEN_STUB_SIZE bytes, from its other context's entry:
+   'which' in RCX, on to 'common' */
 static code_t *
 gen_stub_write(code_t *code, long which, code_t *common)
 {
-    code_t *start = code;
+    code_t *start = code, *entry;
+    code = gen_stub_entries(code, &entry);
     MOV_R_I(REG_X64_RCX, which);
     JUMP_TO(common);
     psyco_assert(code - start <= LE_GEN_STUB_SIZE);
@@ -672,11 +694,11 @@ write_gen_stubs(PsycoObject *po)
     RET();
 
     while ((uintptr_t)code % 16 != 0) WRITE_1(0xCC);
-    le_gen_running_stubs = code;
+    le_gen_running_stubs = code + LE_GEN_THROW_ENTRY;
     for (k = 0; k < LE_GEN_KINDS; k++) code = gen_stub_write(code, k, raise);
     /* each set of stubs fits in a block, but not all of them together */
     CODE_ROOM_IN_BLOCK();
-    le_gen_finished_stubs = code;
+    le_gen_finished_stubs = code + LE_GEN_THROW_ENTRY;
     for (k = 0; k < LE_GEN_KINDS; k++)
         code = gen_stub_write(code, LE_GEN_KINDS + k, raise);
     CODE_ROOM_IN_BLOCK();
@@ -691,7 +713,7 @@ write_gen_stubs(PsycoObject *po)
     JMP_R(REG_X64_RAX);
 
     while ((uintptr_t)code % 16 != 0) WRITE_1(0xCC);
-    le_gen_start_stub = code;
+    code = gen_stub_entries(code, &le_gen_start_stub);
     code = gen_start_inline(code, start_c);
     END_CODE
 }
@@ -731,6 +753,11 @@ write_gen_step_glue(PsycoObject *po)
     MOV_R_R(REG_X64_R11, REG_X64_RDI);
     MOV_R_R(REG_X64_RAX, REG_X64_RSI);
     MOV_R_R(REG_X64_R10, REG_X64_RDX);
+    /* another context than a value's: its entry (generators.h) */
+    TEST_R_R(REG_X64_R10, REG_X64_R10);
+    BEGIN_SHORT_COND_JUMP(0, CC_E);
+    SUB_R_I8(REG_X64_RCX, LE_GEN_THROW_ENTRY);
+    END_SHORT_JUMP(0);
     CALL_R_HERE(REG_X64_RCX);
     le_glue_returns[2] = po->call_end;
     code = glue_call_record(po, code);
@@ -1173,6 +1200,7 @@ static void
 write_gen_handoff_stub(PsycoObject *po)
 {
     BEGIN_CODE
+    code = gen_stub_entries(code, &le_gen_handoff_stub);
     MOV_R_R(REG_X64_RDI, REG_X64_RSP);
     MOV_R_R(REG_X64_RSI, REG_X64_RAX);
     MOV_R_R(REG_X64_RDX, REG_X64_R10);
@@ -1216,7 +1244,6 @@ psyco_processor_init(void)
     write_stub_trampoline(po, true);
     le_handoff_stub = po->code;
     write_handoff_stub(po);
-    le_gen_handoff_stub = po->code;
     write_gen_handoff_stub(po);
     write_gen_stubs(po);
     write_gen_step_glue(po);

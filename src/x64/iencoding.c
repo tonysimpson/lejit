@@ -1125,18 +1125,6 @@ xmm_spill_args(PsycoObject *po, code_t *code, Source argsources[],
     return code;
 }
 
-/* after a call to compiled code: its return in context 0 goes on here,
-   any other to the chain of 'site' (returns.h), or, while respawning,
-   anywhere */
-static code_t *
-return_test(PsycoObject *po, code_t *code, le_return_site_t *site)
-{
-    code_t *chain = site != NULL ? site->code + LE_SITE_STUB : code;
-    TEST_R_R(REG_X64_R10, REG_X64_R10);
-    FAR_COND_JUMP_TO(chain, CC_NE);
-    return code;
-}
-
 static vinfo_t *
 return_received(PsycoObject *po, le_returns_t *t, int k);
 static int
@@ -1400,11 +1388,20 @@ psyco_gen_body_return(PsycoObject *po, Source retval, int context)
    context's code, as after a call; '*zero' where the value's goes on */
 static code_t *
 gen_resume_point(PsycoObject *po, code_t *code, le_return_site_t *site,
-                 code_t **zero)
+                 code_t **ret, code_t **zero)
 {
+    /* a resume in another context, from LE_GEN_THROW_ENTRY bytes before:
+       on the body's stack, with its frame base pushed as after a call for
+       the site's chain and the versions it reaches (returns.h) */
+    code_t *other = code;
+    code = psyco_gen_switch_in(code);
+    LEA_R_O(REG_X64_R11, REG_X64_R11, TOP_AT(marker));
+    PUSH_R(REG_X64_R11);
+    JUMP_TO(site != NULL ? site->code + LE_SITE_STUB : code);
+    JUMP_TO(other);
+    *ret = code;
     CALL_RECORD_HERE();
     code = psyco_gen_switch_in(code);
-    code = return_test(po, code, site);
     *zero = code;
     return code;
 }
@@ -1481,24 +1478,18 @@ psyco_gen_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent,
     }
     site = po->call_record != NULL ? LE_RETURN_SITE_OF(po->call_record) : NULL;
     if (resume_only) {
-        /* the frame base the yield would have pushed */
-        po->stack_depth += sizeof(long);
         BEGIN_CODE
-        ret = code;
+        code = gen_resume_point(po, code, site, &ret, &zero);
         /* kept where a move of the code finds it */
         psyco_gen_resume_only_at = le_piece_alloc(sizeof(code_t *));
         *psyco_gen_resume_only_at = ret;
         LE_RELOC_SLOT(psyco_gen_resume_only_at);
-        code = gen_resume_point(po, code, site, &zero);
         END_CODE
     }
     else {
         BEGIN_CODE
         if (s != SOURCE_DUMMY)
             LOAD_REG_FROM(s, REG_X64_RAX);
-        /* the frame base at the stack pointer it resumes with, as after a
-           call (returns.h) */
-        PUSH_FRAME_BASE();
         /* where it goes on and its stack pointer stored, from the top at
            its frame base (generators.h:le_gen_top_t), the resumer's stack
            pointer loaded, and the return of the resume's call in context
@@ -1519,11 +1510,9 @@ psyco_gen_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent,
         code = gen_switch_out(code);
         RETURN_CONTEXT_SET(k);
         RET(); /* the resumer removes what it pushed */
-        *(int32_t *)(lea_end - 4) = (int32_t)(code - lea_end);
-        /* resumed by a call here, with the words in R11 and the context
-           in R10 */
-        ret = code;
-        code = gen_resume_point(po, code, site, &zero);
+        /* resumed by a call at 'ret', with the words in R11 */
+        code = gen_resume_point(po, code, site, &ret, &zero);
+        *(int32_t *)(lea_end - 4) = (int32_t)(ret - lea_end);
         END_CODE
     }
     if (detect_respawn(po))
@@ -1533,8 +1522,9 @@ psyco_gen_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent,
         psyco_return_site_init(po, site, &gen_resumes, ret, zero, 0);
     }
     BEGIN_CODE
-    STACK_CORRECTION(-(long)sizeof(long));
-    psyco_dec_stackdepth(po);
+    /* the frame base another context's entry pushed */
+    if (context != 0)
+        STACK_CORRECTION(-(long)sizeof(long));
     for (i = REG_TOTAL - 1; i >= 0; i--)
         if (REG_NUMBER(po, i) != NULL) {
             POP_R(i);
@@ -1705,7 +1695,11 @@ call:
         MOV_R_O(REG_X64_RCX, REG_X64_R11, offsetof(le_gen_words_t, call));
         MOV_R_I(REG_X64_RDX, (long)running);
         MOV_O_R(REG_X64_R11, offsetof(le_gen_words_t, call), REG_X64_RDX);
-        RETURN_CONTEXT_SET(k);
+        if (k != 0) {
+            /* another context's entry (generators.h) */
+            LEA_R_O(REG_X64_RCX, REG_X64_RCX, -LE_GEN_THROW_ENTRY);
+            RETURN_CONTEXT_SET(k);
+        }
         CALL_R_HERE(REG_X64_RCX);
     }
     else if (is_compiletime(sentry)) {

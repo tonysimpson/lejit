@@ -922,9 +922,7 @@ pause_words(le_gen_pause_t *p, PyFunctionObject *func, PyObject *real,
     w->call = at;
     w->stack = stack;
     LE_GEN_TOP(stack)->owner = w;
-    /* the resume finds the frame base the yield would have pushed */
-    LE_GEN_TOP(stack)->sp = stack - depth - sizeof(long);
-    *(char **)(stack - depth - sizeof(long)) = LE_GEN_FRAME_BASE(stack);
+    LE_GEN_TOP(stack)->sp = stack - depth;
     ((PyObject **)(stack - LE_GEN_FRAME_DEPTH))[0] = NULL; /* frame_obj */
     memset(stack - depth, 0, depth - LE_GEN_FRAME_DEPTH);
     *pc = c;
@@ -1284,10 +1282,8 @@ paused_fit(PyCodeObject *co, long need, char *running)
             le_gen_state(w->call) != LE_GEN_SUSPENDED || code_of(w) != co)
             continue;
         stack = stack_copy(old, need, &lo, &d);
-        /* the stack pointer it resumes with, and the frame base the yield
-           pushed there */
+        /* the stack pointer it resumes with */
         word_moved(&top->sp, lo, old, d);
-        word_moved((char **)(LE_GEN_TOP(stack)->sp - d), lo, old, d);
         le_frame_moved(LE_GEN_FRAME_BASE(old), LE_GEN_FRAME_BASE(stack));
         w->stack = stack;
         le_gen_stack_free(old);
