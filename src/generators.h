@@ -166,6 +166,10 @@ le_gen_layout(PyCodeObject *co);
    1; 0 where it is left to CPython; -1 with an exception */
 EXTERNFN int
 le_gen_compiled(PyFunctionObject *func);
+/* the same for a generator of code 'co' whose frame has these globals
+   and builtins */
+EXTERNFN int
+le_gen_compiled_for(PyCodeObject *co, PyObject *globals, PyObject *builtins);
 /* whether a generator of code 'co' runs its body compiled whatever its
    function's globals (the start stub compiles it for them): 1, 0, or -1
    with an exception */
@@ -404,6 +408,10 @@ le_gen_is_ours(PyObject *g);
 /* the words of a real one of ours */
 EXTERNFN le_gen_words_t *
 le_gen_real_words(PyObject *g);
+/* whether the real one 'g' of ours was CPython's, adopted unstarted
+   (le_gen_adopt): its frame holds the cells CPython's call made */
+EXTERNFN bool
+le_gen_real_adopted(PyObject *g);
 /* CPython's view of 'g' written after a step, and "executing" before one */
 EXTERNFN void
 le_gen_publish(PyObject *g);
