@@ -263,12 +263,16 @@ static void
 aw_finalize(PyObject *self)
 {
     static const char *const method[] = {"asend", "athrow", "aclose"};
+    /* interned once, as CPython's are */
+    static PyObject *names[3];
     le_agen_await_t *o = (le_agen_await_t *)self;
     PyObject *t, *v, *tb, *name;
     if (o->state != AW_INIT)
         return;
     PyErr_Fetch(&t, &v, &tb);
-    name = PyUnicode_FromString(method[o->mode]);
+    if (names[o->mode] == NULL)
+        names[o->mode] = PyUnicode_InternFromString(method[o->mode]);
+    name = names[o->mode];
     if (name == NULL ||
         le_warn_with_source(
             o->gen, PyUnicode_FromFormat(
@@ -281,7 +285,6 @@ aw_finalize(PyObject *self)
         PyErr_WriteUnraisable(o->gen);
 #endif
     }
-    Py_XDECREF(name);
     PyErr_Restore(t, v, tb);
 }
 #endif
