@@ -1553,8 +1553,8 @@ gen_traverse(PyObject *g, visitproc visit, void *arg)
             return err;
     }
 #if !LE_HAS_INTERPRETER_FRAME
-    /* the frame object of its running body, its gi_frame */
-    if (state == LE_GEN_RUNNING) {
+    /* the frame object of its body, running or ceval's to run */
+    if (state == LE_GEN_RUNNING || state == LE_GEN_HANDED_OFF) {
         int err = le_gen_running_frame_visit(w, visit, arg);
         if (err)
             return err;

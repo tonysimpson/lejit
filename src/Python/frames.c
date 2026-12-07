@@ -8450,7 +8450,11 @@ DEFINEFN int
 le_gen_running_frame_visit(struct le_gen_words_s *w, visitproc visit,
                            void *arg)
 {
-    char *base = running_body_base(w);
+    char *base = le_gen_state(w->call) == LE_GEN_RUNNING
+                     ? running_body_base(w)
+                     : ceval_frame(LE_GEN_FRAME_BASE(w->stack)) != NULL
+                     ? LE_GEN_FRAME_BASE(w->stack)
+                     : NULL;
     frame_level_t *lv = base != NULL ? level_find(base, 0) : NULL;
     if (lv != NULL)
         Py_VISIT(lv->frame);
@@ -9161,12 +9165,16 @@ gen_call_goes_on(le_frame_rec_t *fr, char *base, struct resume_s *st,
         fr->place = LE_FRAME_PLACE(le_frame_of(fr->level[0].frame));
 #else
         {
-            /* the generator's own frame says it has started, as
-               gen_send_ex reads it: one handed off in its first run was
+            /* the generator's own frame says it has started and is paused,
+               as gen_send_ex reads it: one handed off in its first run was
                never paused compiled */
             PyFrameObject *gf = ((PyGenObject *)g)->gi_frame;
-            if (gf != NULL && gf != fr->level[0].frame)
+            if (gf != NULL && gf != fr->level[0].frame) {
                 gf->f_lasti = fr->level[0].frame->f_lasti;
+#if LE_HAS_FRAME_STATE
+                gf->f_state = FRAME_SUSPENDED;
+#endif
+            }
         }
 #endif
         w->call = le_gen_handoff_stub;
