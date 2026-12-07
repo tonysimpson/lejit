@@ -365,13 +365,21 @@ unraisable(PyObject *g, const char *what)
 
 /* the warnings module's 'name', or NULL, as CPython's finaliser finds it
    (_warnings.c:get_warnings_attr): imported, but only looked up once the
-   interpreter is finalising */
+   interpreter is finalising. The module's name and 'name' are interned
+   once and kept, as CPython's are; 'name' in '*interned'. */
 static PyObject *
-warnings_attr(const char *name)
+warnings_attr(const char *name, PyObject **interned)
 {
+    static PyObject *warnings;
     PyObject *mod, *fn;
+    if (warnings == NULL &&
+        (warnings = PyUnicode_InternFromString("warnings")) == NULL)
+        return NULL;
+    if (*interned == NULL &&
+        (*interned = PyUnicode_InternFromString(name)) == NULL)
+        return NULL;
     if (!le_is_finalizing()) {
-        mod = PyImport_ImportModule("warnings");
+        mod = PyImport_Import(warnings);
         if (mod == NULL) {
             if (PyErr_ExceptionMatches(PyExc_ImportError))
                 PyErr_Clear();
@@ -379,18 +387,13 @@ warnings_attr(const char *name)
         }
     }
     else {
-        PyObject *modules = PyImport_GetModuleDict(), *key;
-        if (modules == NULL)
+        if (PyImport_GetModuleDict() == NULL)
             return NULL;
-        key = PyUnicode_FromString("warnings");
-        if (key == NULL)
-            return NULL;
-        mod = PyImport_GetModule(key);
-        Py_DECREF(key);
+        mod = PyImport_GetModule(warnings);
         if (mod == NULL)
             return NULL;
     }
-    fn = PyObject_GetAttrString(mod, name);
+    fn = PyObject_GetAttr(mod, *interned);
     Py_DECREF(mod);
     if (fn == NULL && PyErr_ExceptionMatches(PyExc_AttributeError))
         PyErr_Clear();
@@ -426,7 +429,8 @@ static void
 warn_unawaited(PyObject *coro)
 {
     int warned = 0;
-    PyObject *fn = warnings_attr("_warn_unawaited_coroutine"), *res;
+    static PyObject *name;
+    PyObject *fn = warnings_attr("_warn_unawaited_coroutine", &name), *res;
     if (fn != NULL) {
         res = PyObject_CallFunctionObjArgs(fn, coro, NULL);
         Py_DECREF(fn);
