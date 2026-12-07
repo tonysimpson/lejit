@@ -15,6 +15,18 @@ le_gen_real_of_words(le_gen_words_t *w);
 EXTERNFN le_gen_words_t *
 le_gen_stepped_real_words(le_gen_words_t *w);
 
+/* The body whose top is 'top' ends, its finished stub stored and its
+   locals not yet gone: a real one shows itself ended, as CPython's does
+   while it clears the frame */
+EXTERNFN void
+le_gen_ended(le_gen_top_t *top);
+
+/* frame.clear() on the frame object of 'g', ours and not started yet:
+   ended as CPython's clear ends it, a coroutine warned of as never
+   awaited, the arguments its call bound dropped */
+EXTERNFN void
+le_gen_unstarted_clear(PyObject *g);
+
 #if LE_HAS_INTERPRETER_FRAME
 /* The eval hook given the frame 'f' of a call of a generator function,
    before any of its instructions has run: the generator, coroutine or

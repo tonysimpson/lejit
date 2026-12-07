@@ -1845,6 +1845,21 @@ paused_body(char *base, le_call_record_t **rec)
     return *rec != NULL ? (char **)&w->call : NULL;
 }
 
+/* where a body paused at the yield of record 'r' is, as CPython's frame
+   of a paused generator: past the yield where its place is the next
+   instruction */
+static int
+paused_lasti(le_call_record_t *r)
+{
+    int lasti = le_record_lasti(r, r->count - 1);
+#if LE_HAS_FRAME_INSTR_PTR
+    PyCodeObject *co = le_record_code(r, r->count - 1);
+    if (lasti >= 0)
+        lasti = le_instr(le_code(co), lasti).next;
+#endif
+    return lasti;
+}
+
 /* base_call, or for a generator's body that is paused, paused_body */
 static char **
 base_record(char *base, le_call_record_t **rec)
@@ -1861,13 +1876,9 @@ kept_lasti(frame_level_t *lv)
 {
     le_call_record_t *r;
     int newest;
-    if (paused_body(lv->rec->base, &r) != NULL)
-        /* where CPython's frame has the instruction after the yield, its
-           place is that one */
-        return lv->level == 0
-                   ? le_record_lasti(r, 0) + LE_HAS_FRAME_INSTR_PTR * LE_UNIT
-                   : -1;
-    if (base_call(lv->rec->base, &r) == NULL || r == NULL)
+    if (paused_body(lv->rec->base, &r) != NULL && lv->level == 0)
+        return paused_lasti(r);
+    if (base_record(lv->rec->base, &r) == NULL || r == NULL)
         return -1;
     newest = r->count - 1 - lv->level;
     return newest >= 0 ? le_record_lasti(r, newest) : -1;
@@ -3894,6 +3905,9 @@ paused_body_gen(PyFrameObject *f)
     return g;
 }
 
+static void
+unstarted_frame_cleared(PyFrameObject *frame);
+
 static PyObject *
 frame_clear(PyFrameObject *frame, PyObject *unused)
 {
@@ -3928,6 +3942,7 @@ frame_clear(PyFrameObject *frame, PyObject *unused)
             return NULL;
         Py_DECREF(gen);
     }
+    unstarted_frame_cleared(frame);
     mark = stands_for_running(frame);
     if (mark)
         old = le_pyframe_mark_running(frame);
@@ -7855,11 +7870,14 @@ le_gen_body_frame(le_gen_words_t *w, PyFunctionObject *func)
         return NULL;
     /* without the function, the globals the body was compiled for */
     x = le_code_extra_get(le_record_code(r, level));
-    f = keep_level(base, 0, (PyObject *)le_record_code(r, level),
-                   func != NULL ? func->func_globals
-                   : x != NULL  ? x->body_globals
-                                : NULL,
-                   func, le_record_lasti(r, level), NULL);
+    f = keep_level(
+        base, 0, (PyObject *)le_record_code(r, level),
+        func != NULL ? func->func_globals
+        : x != NULL  ? x->body_globals
+                     : NULL,
+        func,
+        state == LE_GEN_RUNNING ? le_record_lasti(r, level) : paused_lasti(r),
+        NULL);
     /* a paused frame isn't running: frame.clear() may clear it */
     if (f != NULL && state != LE_GEN_RUNNING)
         le_pyframe_set_executing(f, 0);
@@ -7899,6 +7917,22 @@ unstarted_take(struct le_gen_words_s *w)
     unstarted.words[i] = unstarted.words[unstarted.n];
     unstarted.frames[i] = unstarted.frames[unstarted.n];
     return f;
+}
+
+/* 'frame' cleared: if it is a generator's not started yet, the generator
+   ends, as CPython's clear ends the generator whose frame it is */
+static void
+unstarted_frame_cleared(PyFrameObject *frame)
+{
+    Py_ssize_t i;
+    for (i = 0; i < unstarted.n; i++)
+        if (unstarted.frames[i] == frame) {
+            PyObject *gen = le_gen_real_of_words(unstarted.words[i]);
+            Py_INCREF(gen);
+            le_gen_unstarted_clear(gen);
+            Py_DECREF(gen);
+            return;
+        }
 }
 
 DEFINEFN int

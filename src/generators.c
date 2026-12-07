@@ -840,8 +840,10 @@ step_c(le_gen_words_t *w, PyObject *sent, long k, PyObject **out)
     PyObject *r;
     int state = le_gen_state(w->call);
     bool runs = state == LE_GEN_SUSPENDED || state == LE_GEN_CREATED;
+    bool block = real_of(w) == NULL;
+    PyCodeObject *co = code_of(w);
     /* a tool sees the body's events only where ceval runs it */
-    if (state == LE_GEN_SUSPENDED && le_tracing_now(ts, code_of(w)))
+    if (state == LE_GEN_SUSPENDED && le_tracing_now(ts, co))
         le_gen_hand_off(w);
     le_thread_state_enter();
     /* the body's level, counted and tested as ceval's entry does, and
@@ -858,8 +860,17 @@ step_c(le_gen_words_t *w, PyObject *sent, long k, PyObject **out)
                          LE_GEN_RUNNING_STUB(kind_of(w)), &run);
     if (runs)
         le_depth_leave(ts, &depth);
+    /* a block made real while it ran: the body paused or ended through
+       the real one's words, which the block's are made to match for
+       whoever reads them after the step */
+    if (block && (BLOCK_OF(w)->head & LE_COMPACT_TAG)) {
+        le_gen_words_t *now = le_gen_real_words(
+            (PyObject *)LE_COMPACT_POINTER(BLOCK_OF(w)->head));
+        w->call = now->call;
+        w->stack = now->stack;
+    }
     if (r == (PyObject *)1)
-        r = le_return_from_c(code_of(w), r);
+        r = le_return_from_c(co, r);
     *out = r;
     if (r == NULL)
         return LE_SEND_ERROR;
