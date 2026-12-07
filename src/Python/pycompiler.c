@@ -11852,6 +11852,15 @@ psyco_pycompiler_mainloop(PsycoObject *po)
         }
         else if (thrown_in && psyco_generator_mode(po) != GENEXPR_BODY)
             thrown_traceback(po, po->pr.next_instr);
+#if !LE_HAS_FRAME_INSTR_PTR
+        else if (thrown_in) {
+            /* ceval's throw raises with the frame's place at the yield,
+               the instruction it ran last */
+            int at = po->pr.next_instr;
+            le_prev(le_code(po->pr.co), &at);
+            PsycoTraceBack_Here(po, at);
+        }
+#endif
         else if (PycException_IsPython(po) &&
                  (thrown_in || (!reraised && !unwound))) {
             /* log traceback info for real Python exceptions */

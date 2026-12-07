@@ -8,6 +8,7 @@
 #include "Python/pycompiler.h"
 #include "Python/threadstate.h"
 #include "Python/frames.h"
+#include "mechanisms/tracing.h"
 #include <pthread.h>
 
 PyAPI_FUNC(int) _PyGen_SetStopIterationValue(PyObject *);
@@ -615,6 +616,10 @@ step_c(le_gen_words_t *w, PyObject *sent, long k, PyObject **out)
 {
     PyThreadState *ts = PyThreadState_GET();
     PyObject *r;
+    /* a tool sees the body's events only where ceval runs it */
+    if (le_gen_state(w->call) == LE_GEN_SUSPENDED &&
+        le_tracing_now(ts, code_of(w)))
+        le_gen_hand_off(w);
     le_thread_state_enter();
     r = le_gen_step_glue(w, sent, k,
                          psyco_complete_frame(le_frame_current(ts)),

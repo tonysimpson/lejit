@@ -7954,6 +7954,20 @@ gen_hand_off(char *base)
     return true;
 }
 
+DEFINEFN bool
+le_gen_hand_off(le_gen_words_t *w)
+{
+    /* the exception a throw set is kept; one the hand-off's own failure
+       set is dropped, the body going on compiled */
+    PyObject *t, *v, *tb;
+    bool r;
+    PyErr_Fetch(&t, &v, &tb);
+    r = gen_hand_off(LE_GEN_FRAME_BASE(w->stack));
+    PyErr_Clear();
+    PyErr_Restore(t, v, tb);
+    return r;
+}
+
 DEFINEFN int
 le_gen_locals_write(PyObject *g, int i, PyObject *v)
 {

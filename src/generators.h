@@ -249,6 +249,12 @@ EXTERNVAR le_gen_step_fn le_gen_step_glue;
 EXTERNFN code_t *
 psyco_gen_switch_in(code_t *code);
 
+/* The paused generator of words 'w' handed to ceval as a write to its
+   locals hands it (Python/frames.c, COMPILED_FRAMES Locals 9): its next
+   resume runs it there. Whether it was; nothing is set where not. */
+EXTERNFN bool
+le_gen_hand_off(le_gen_words_t *w);
+
 /* The pool: a stack of at least 'size' bytes, its address (its top) with
    its top's size filled in; given back; and each stack handed out, for the
    code manager's mark. */
