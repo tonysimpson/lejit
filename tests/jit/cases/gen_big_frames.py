@@ -1,7 +1,7 @@
-# A generator body's machine frame on its tiny stack (generators.h) is
-# bounded by the compiler: a body whose frame could take more than
-# LE_GEN_FRAME_MAX goes on in ceval (pycompiler.c:seg_frame_bounded). Each
-# body here is stepped while another generator is paused. The bodies hold
+# A generator body's machine frame on its tiny stack (generators.h) takes
+# as much as its compiles need: the stack grows when a fresh compile needs
+# more (generators.c:le_gen_stack_fit). Each body here is stepped while
+# another generator is paused. The bodies hold
 # many locals, each a tuple of new ints (virtual values that all become
 # real when the body goes on in ceval), many plain ints that fit, a call
 # with many arguments, and inlined calls.

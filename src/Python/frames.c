@@ -864,6 +864,25 @@ psyco_frame_write_locals(PyFrameObject *f, int start, PyObject **values,
     }
 }
 
+/* the glue whose entry counted the level the walk 'w' gives as its own,
+   or NULL: a run's own frame's, or a generator body's own level stepped
+   from C (x64/iprocessor.c:write_gen_step_glue), whose step counts it
+   (generators.c:step_c) */
+static long *
+counted_glue(const le_walk_t *w)
+{
+    char **own;
+    if (LE_WALK_RUN_OWN(w))
+        return w->glue;
+    if (w->rec == NULL || w->level != w->rec->count - 1)
+        return NULL;
+    own = (char **)w->base;
+    if ((code_t *)own[0] != le_gen_marker)
+        return NULL;
+    own = (char **)own[1];
+    return glue_of((code_t *)own[0]) >= 0 ? (long *)own[1] : NULL;
+}
+
 DEFINEFN int
 psyco_levels_uncounted(void)
 {
@@ -877,12 +896,13 @@ psyco_levels_uncounted(void)
        call the count was brought up to date in, which counted it all */
     for (more = le_walk_first(&w, PyThreadState_GET(), t); more;
          more = le_walk_next(&w)) {
+        long *g;
         if (w.rec == NULL)
             continue;
-        if (!LE_WALK_RUN_OWN(&w))
+        g = counted_glue(&w);
+        if (g == NULL)
             n++;
-        else if ((uintptr_t)GLUE_WORD(w.glue, LE_GLUE_CF_AT) ==
-                 t->counted_frame)
+        else if ((uintptr_t)GLUE_WORD(g, LE_GLUE_CF_AT) == t->counted_frame)
             break;
     }
     return n;
@@ -902,6 +922,7 @@ psyco_levels_uncounted_since(void)
             t->walked_counted == t->counted_frame;
     for (more = le_walk_first(&w, PyThreadState_GET(), t); more;
          more = le_walk_next(&w)) {
+        long *g;
         if (w.rec == NULL)
             continue;
         if (first == NULL)
@@ -917,13 +938,13 @@ psyco_levels_uncounted_since(void)
             n += w.rec->count + t->walked_outer;
             break;
         }
-        if (!LE_WALK_RUN_OWN(&w))
+        g = counted_glue(&w);
+        if (g == NULL)
             n++;
         else {
             if (w.base == first)
                 own = true;
-            if ((uintptr_t)GLUE_WORD(w.glue, LE_GLUE_CF_AT) ==
-                t->counted_frame)
+            if ((uintptr_t)GLUE_WORD(g, LE_GLUE_CF_AT) == t->counted_frame)
                 break;
         }
     }
@@ -4021,14 +4042,17 @@ psyco_frame_catch(PyFrameObject *f, le_frame_rec_t **word)
     le_frame_rec_t *r = *word;
     frame_level_t *lv;
     visited_frame_t v;
+    /* a body's frame is no run's own: not looked for among the runs,
+       one per level of a deep chain stepped from C */
+    if (is_body_code(le_pyframe_code(f)))
+        return;
     if (runs_compiled(f)) {
         /* the real frame the run's code has: it stands for the call */
         psyco_frame_stands(f);
         return;
     }
     if ((r != NULL && (r->taken || r->level[0].frame != NULL)) ||
-        is_body_code(le_pyframe_code(f)) || level_of(f) != NULL ||
-        !innermost_visited(&v, NULL) ||
+        level_of(f) != NULL || !innermost_visited(&v, NULL) ||
         v.code != (PyObject *)le_pyframe_code(f) || v.frame != NULL ||
         visited_kept(&v) != 0 || word_at(v.base) != word)
         return;
