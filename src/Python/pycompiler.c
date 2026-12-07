@@ -6100,7 +6100,7 @@ let_inline_frame_go(PsycoObject *po, bool test, bool paused)
     v = psyco_generic_call(po, psyco_inline_frame_left,
                            CfReturnTypePtr | CfNoPython | CfWalks, "rlll",
                            word, (long)paused, (long)po->pr.inline_depth + 1,
-                           paused ? -1L : (long)po->pr.inline_left_place);
+                           (long)po->pr.inline_left_place);
     if (v == NULL)
         return false;
     cc = paused ? integer_non_null(po, v) : CC_ALWAYS_FALSE;
@@ -11485,8 +11485,20 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                     value = NULL;
                 }
                 for (;;) {
+                    /* where it pauses: its frame object, if one was asked
+                       for, shows it there (frames.c:psyco_inline_frame_left),
+                       past the yield where CPython's place is the next
+                       instruction (frames.c:paused_lasti) */
+                    int yield_place =
+                        le_place(le_code(po->pr.co),
+                                 po->pr.next_instr & ~NEXT_INSTR_POP);
+#if LE_HAS_FRAME_INSTR_PTR
+                    yield_place =
+                        le_instr(le_code(po->pr.co), yield_place).next;
+#endif
                     ran = po->pr.inline_ran_python;
                     po = psyco_gen_inline_yield(po, value);
+                    po->pr.inline_left_place = yield_place;
                     stack_a = po->vlocals.items + po->pr.stack_base;
                     depth = po->pr.inline_depth;
                     po->pr.iblock = po->pr.block_bases[depth];

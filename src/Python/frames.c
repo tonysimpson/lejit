@@ -2434,6 +2434,9 @@ psyco_inline_frame_left(le_frame_rec_t **word, long paused, long level,
            (generators.c:le_gen_pause_inlined) */
         if (!lv->real)
             le_pyframe_set_executing(lv->frame, 0);
+        if (place >= 0 && lv->frame->f_trace == NULL)
+            le_frame_set_lasti(le_frame_of(lv->frame),
+                               le_lasti_of((int)place));
         Py_CLEAR(left_coro);
         left_coro = lv->coro;
         lv->coro = NULL;
