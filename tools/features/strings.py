@@ -588,6 +588,12 @@ msg('ASYNC_GEN_STOP_ASYNC_ITERATION', 'an async generator raising '
     'f().__anext__().send(None)', text=True)
 msg('NEGATIVE_SHIFT', 'a shift by a negative count', 'ValueError', '1 << -1',
     text=True)
+# where frame.clear() refuses a suspended generator's frame, not closing the
+# generator
+_GEN_FRAME_CLEAR = 'def g():\n    yield\nx = g(); next(x); x.gi_frame.clear()'
+msg('FRAME_CLEAR_SUSPENDED', "frame.clear() of a suspended generator's frame",
+    'RuntimeError', _GEN_FRAME_CLEAR, text=True,
+    requires='says(%r) != ""' % _GEN_FRAME_CLEAR)
 
 # 3.10's match statement
 _MATCH = 'compiles("match 1:\\n case 1: pass")'

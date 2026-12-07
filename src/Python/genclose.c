@@ -167,13 +167,15 @@ unstarted_kind(le_gen_words_t *w)
    body's own (the one around the body is PEP 479's) without running it,
    unless a tool would see the unwinding (gen_close) */
 static bool
-closes_unrun(le_call_record_t *r)
+closes_unrun(le_gen_words_t *w)
 {
-    PyCodeObject *co = r->frame[0].f_code;
+    PyCodeObject *co;
+    int lasti = le_gen_paused_lasti(w, &co);
     le_instr_t in;
-    if (le_monitoring_on(PyThreadState_GET()) || le_code_monitored(co))
+    if (lasti < 0 || le_monitoring_on(PyThreadState_GET()) ||
+        le_code_monitored(co))
         return false;
-    in = le_instr(le_code(co), r->frame[0].f_lasti + LE_UNIT);
+    in = le_instr(le_code(co), lasti + LE_UNIT);
     return in.op == RESUME && (in.arg & RESUME_OPARG_DEPTH1_MASK) != 0;
 }
 #endif
@@ -209,7 +211,7 @@ le_gen_close(PyObject *g, le_gen_words_t *w)
     }
     kind = kind_of(g, w);
 #if LE_HAS_GEN_CLOSE_UNRUN
-    if (call != le_gen_handoff_stub && closes_unrun(le_gen_record(w))) {
+    if (closes_unrun(w)) {
         paused_end(g, w, kind, true);
         Py_RETURN_NONE;
     }

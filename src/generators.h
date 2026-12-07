@@ -449,6 +449,10 @@ le_gen_awaited(le_gen_words_t *w, bool make_real);
    top of the stack kept at its yield: CPython's _PyGen_yf peeks there,
    with the NULL or index GET_ITER leaves above it where it leaves one */
 #define LE_GEN_AWAITED_DEPTH (1 + LE_HAS_GET_ITER_INDEX)
+/* the offset of the yield a paused generator is paused at, compiled or
+   in ceval's hands, its code in *co; -1 if none */
+EXTERNFN int
+le_gen_paused_lasti(le_gen_words_t *w, PyCodeObject **co);
 /* whether a paused generator is paused in a yield from or await */
 EXTERNFN bool
 le_gen_awaits(le_gen_words_t *w);

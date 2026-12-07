@@ -486,6 +486,10 @@ psyco_complete_frame(le_frame_t *f);
    couldn't be handed to ceval */
 EXTERNFN int
 psyco_frame_goes_interpreted(PyCodeObject *co);
+/* the generator's body running code 'co' has locals Python wrote where
+   it couldn't be handed to ceval */
+EXTERNFN int
+psyco_body_written(PyCodeObject *co);
 #endif
 /* The Python levels of this thread's runs that ceval's count lacks:
    compiled calls and inlined frames count nothing, so every level of each
@@ -538,10 +542,11 @@ le_warn_with_frames(PyObject *warn, PyObject *args, PyObject *kwds);
 struct le_thread_state_s;
 EXTERNFN void
 le_hand_off_thread(struct le_thread_state_s *t);
-/* Called from a coroutine's body entering an exception handler that can
-   await (mergepoints.c:psyco_handler_awaits): the body goes on in ceval
-   from the handler when this call returns, as ceval keeps the exception
-   handled in the coroutine. 0. */
+/* Called from a generator's body that goes on in ceval when this call
+   returns, at the instruction its record names: a coroutine's body
+   entering an exception handler that can await
+   (mergepoints.c:psyco_handler_awaits), as ceval keeps the exception
+   handled in the coroutine, or a body whose locals were written. 0. */
 EXTERNFN int
 le_gen_handler_hand_off(void);
 EXTERNFN void

@@ -6094,12 +6094,47 @@ psyco_inline_frame_go(PsycoObject *po)
     return let_inline_frame_go(po, true, paused);
 }
 
+static bool
+body_hands_off(PsycoObject *po, int at);
+
+#ifdef PyFrameLocalsProxy_Check
+/* resume_if_tracing for a generator's body: one whose locals Python wrote
+   where it couldn't be handed to ceval goes on in ceval at 'next_instr',
+   in its generator */
+static int
+body_resume_if_written(PsycoObject *po, int next_instr)
+{
+    condition_code_t cc;
+    vinfo_t *v;
+    int on = psyco_tracing_on(po);
+    if (on <= 0)
+        return on == 0;
+    v = psyco_generic_call(po, psyco_body_written,
+                           CfReturnTypeInt | CfNoBlock | CfNoPython | CfWalks,
+                           "l", (long)po->pr.co);
+    if (v == NULL)
+        return 0;
+    cc = integer_non_null(po, v);
+    vinfo_decref(v, po);
+    if (cc == CC_ERROR)
+        return 0;
+    if (!runtime_condition_f(po, cc))
+        return 1;
+    return body_hands_off(po, next_instr);
+}
+#endif
+
 static int
 resume_if_tracing(PsycoObject *po, int next_instr, int *unwound)
 {
     int on;
     bool marked = po->pr.resume_marked;
     po->pr.resume_marked = 0;
+#ifdef PyFrameLocalsProxy_Check
+    if (po->pr.inline_depth == 0 && psyco_generator_mode(po) == GENEXPR_BODY &&
+        (!marked || po->pr.proxy_write || po->pr.resume_pending))
+        return body_resume_if_written(po, next_instr);
+#endif
     /* a tool turned on hands the frame to ceval as the instruction's
        call returns, where it can (frames.c:le_hand_off_thread) */
     if (!psyco_can_go_interpreted(po) ||
@@ -6262,18 +6297,16 @@ pause_exc_swap(PsycoObject *po, int at, bool back)
     return true;
 }
 
-/* a body entering the handler at 'at' that can await goes on there in
-   ceval (frames.c:le_gen_handler_hand_off), as an eval_breaker test's
-   call does (psyfunc.c:psyco_check_eval_breaker); false on an error */
+/* a body goes on in ceval at 'at' (frames.c:le_gen_handler_hand_off), as
+   an eval_breaker test's call does (psyfunc.c:psyco_check_eval_breaker);
+   false on an error */
 static bool
-handler_hands_off(PsycoObject *po, int at)
+body_hands_off(PsycoObject *po, int at)
 {
     bool ok;
     po->pr.breaker_at = at + 1;
-    po->pr.body_hands_off = 1;
     ok = psyco_generic_call(po, le_gen_handler_hand_off, CfCommonIntZeroOk,
                             "") != NULL;
-    po->pr.body_hands_off = 0;
     po->pr.breaker_at = 0;
     return ok;
 }
@@ -11574,7 +11607,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 if (psyco_handler_awaits(po->pr.co, handler)) {
                     if (psyco_can_go_interpreted(po))
                         po->pr.go_interpreted = 1;
-                    else if (!handler_hands_off(po, handler))
+                    else if (!body_hands_off(po, handler))
                         break;
                 }
                 else
