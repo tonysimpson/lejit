@@ -7802,6 +7802,13 @@ le_gen_awaited(le_gen_words_t *w, bool make_real)
 }
 
 DEFINEFN bool
+le_gen_yield_from(le_gen_words_t *w)
+{
+    le_call_record_t *r = psyco_call_record_at(w->call);
+    return r == NULL || r->yield_from;
+}
+
+DEFINEFN bool
 le_gen_awaits(le_gen_words_t *w)
 {
     le_call_record_t *r = le_gen_record(w);

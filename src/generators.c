@@ -884,7 +884,7 @@ step_refused(le_gen_words_t *w, PyThreadState *ts, int state)
 /* one step: the body resumed in context 'k' with 'sent' (a new reference,
    NULL in the error context) */
 static le_send_t
-step_c(le_gen_words_t *w, PyObject *sent, long k, PyObject **out)
+step_c(le_gen_words_t *w, PyObject *sent, long k, int state, PyObject **out)
 {
     PyThreadState *ts = PyThreadState_GET();
     /* a frameless run, as the entry glue's are, so walks find the body
@@ -893,7 +893,7 @@ step_c(le_gen_words_t *w, PyObject *sent, long k, PyObject **out)
     PyObject *r;
     le_thread_state *t;
     uintptr_t low;
-    int limit, state = le_gen_state(w->call);
+    int limit;
     bool block = real_of(w) == NULL;
     PyCodeObject *co = code_of(w);
     /* refused, the generator ends, as ceval clears the frame it refuses */
@@ -940,8 +940,14 @@ step_c(le_gen_words_t *w, PyObject *sent, long k, PyObject **out)
 DEFINEFN le_send_t
 le_gen_send_c(le_gen_words_t *w, PyObject *sent, PyObject **out)
 {
+    return le_gen_send_c_at(w, sent, le_gen_state(w->call), out);
+}
+
+DEFINEFN le_send_t
+le_gen_send_c_at(le_gen_words_t *w, PyObject *sent, int state, PyObject **out)
+{
     *out = NULL;
-    if (LE_GEN_IS_FINISHED(w->call)) {
+    if (state == LE_GEN_FINISHED) {
         /* as gen_send_ex2 answers, running nothing */
         if (kind_of(w) == LE_GEN_COROUTINE) {
             PyErr_SetString(PyExc_RuntimeError,
@@ -953,7 +959,7 @@ le_gen_send_c(le_gen_words_t *w, PyObject *sent, PyObject **out)
         return LE_SEND_RETURN;
     }
     Py_INCREF(sent);
-    return step_c(w, sent, 0, out);
+    return step_c(w, sent, 0, state, out);
 }
 
 DEFINEFN le_send_t
@@ -961,7 +967,7 @@ le_gen_throw_c(le_gen_words_t *w, PyObject **out)
 {
     *out = NULL;
     LE_STAT(le_stat_gen_throws++);
-    return step_c(w, NULL, LE_RETURN_ERROR, out);
+    return step_c(w, NULL, LE_RETURN_ERROR, le_gen_state(w->call), out);
 }
 
 DEFINEFN le_send_t
@@ -969,7 +975,7 @@ le_gen_throw_in_c(le_gen_words_t *w, PyObject **out)
 {
     *out = NULL;
     LE_STAT(le_stat_gen_throws++);
-    return step_c(w, NULL, LE_GEN_THROW_IN, out);
+    return step_c(w, NULL, LE_GEN_THROW_IN, le_gen_state(w->call), out);
 }
 
 /*** The stack a body's code uses ***/
