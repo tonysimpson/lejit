@@ -51,6 +51,10 @@ step(PyObject *g, le_gen_words_t *w, PyObject *sent, bool throw_in,
      PyObject **out)
 {
     le_send_t r;
+    /* a finished one's stub only answers: its view stays as it is, which
+       may be cleared by CPython already */
+    if (le_gen_state(w->call) == LE_GEN_FINISHED)
+        g = NULL;
     if (g != NULL)
         le_gen_publish_running(g);
     if (sent != NULL)
