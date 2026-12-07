@@ -8214,8 +8214,15 @@ le_gen_body_frame(le_gen_words_t *w, PyFunctionObject *func)
         Py_INCREF(lv->frame);
         return lv->frame;
     }
-    if (state == LE_GEN_RUNNING)
+    if (state == LE_GEN_RUNNING) {
         base = running_body_base(w);
+        /* none compiled: handed to ceval, which runs its frame */
+        if (base == NULL) {
+            le_frame_rec_t *fr = rec_at(LE_GEN_FRAME_BASE(w->stack));
+            if (fr != NULL && fr->in_ceval)
+                base = LE_GEN_FRAME_BASE(w->stack);
+        }
+    }
     else if (state == LE_GEN_SUSPENDED || state == LE_GEN_HANDED_OFF)
         base = LE_GEN_FRAME_BASE(w->stack);
     else
