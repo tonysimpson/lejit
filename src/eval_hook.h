@@ -33,11 +33,6 @@ le_run_frameless(PyThreadState *tstate, PyObject *codebuf,
 EXTERNFN PyObject *
 le_gen_body_compile(PyCodeObject *co, le_code_extra_t *x, PyObject *globals,
                     PyObject *builtins, int thrown);
-#if ALL_CHECKS
-EXTERNFN PyObject *
-le_run_on_segment(PyThreadState *tstate, PyFunctionObject *func,
-                  PyObject *const *args, Py_ssize_t nargs, size_t size);
-#endif
 
 #if ALL_CHECKS
 /* exceptions thrown into a paused generator of LeJIT's that its compiled

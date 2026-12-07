@@ -737,15 +737,22 @@ psyco_float_fval(PsycoObject *po, vinfo_t *floatobj)
 }
 
 DEFINEFN code_t *
+psyco_thread_sp_load(code_t *code, reg_t rg, long fb_off)
+{
+    MOV_R_O(rg, REG_X64_RSP, fb_off + (long)offsetof(le_gen_top_t, caller_sp));
+    AND_R_I8(rg, -16);
+    return code;
+}
+
+DEFINEFN code_t *
 psyco_c_stack_enter(code_t *code, reg_t scratch, int nwords, long base)
 {
     int k;
-    MOV_R_FS(scratch, le_seg_c_sp_at);
+    code = psyco_thread_sp_load(code, scratch, base);
     LEA_R_O(scratch, scratch, -16);
     XCHG_R_R(scratch, REG_X64_RSP);
     LEA_R_O(scratch, scratch, base);
     MOV_A_R(REG_X64_RSP, scratch);
-    MOV_FS_I32(le_seg_c_sp_at, 0);
     if (nwords == 0)
         STORE_CURRENT_FRAME();
     if (nwords > 0) {
@@ -763,8 +770,6 @@ DEFINEFN code_t *
 psyco_c_stack_leave(code_t *code, reg_t scratch, int nwords, long base)
 {
     int above = (nwords + (nwords & 1)) * (int)sizeof(long);
-    LEA_R_O(scratch, REG_X64_RSP, 16 + above);
-    MOV_FS_R(le_seg_c_sp_at, scratch);
     MOV_R_O(REG_X64_RSP, REG_X64_RSP, above);
     LEA_R_O(REG_X64_RSP, REG_X64_RSP, -base);
     return code;
@@ -783,11 +788,10 @@ static code_t *
 switch_to_thread(code_t *code, int nwords, long fb_off)
 {
     MOV_R_R(REG_X64_R11, REG_X64_RSP);
-    MOV_R_FS(REG_X64_R10, le_seg_c_sp_at);
+    code = psyco_thread_sp_load(code, REG_X64_R10, fb_off);
     LEA_R_O(REG_X64_RSP, REG_X64_R10, -16);
     LEA_R_O(REG_X64_R10, REG_X64_R11, fb_off);
     MOV_A_R(REG_X64_RSP, REG_X64_R10);
-    MOV_FS_I32(le_seg_c_sp_at, 0);
     SUB_R_I8(REG_X64_RSP, (nwords & 1) ? 8 : 16);
     return code;
 }
@@ -835,8 +839,6 @@ static code_t *
 compiled_call_back(code_t *code, int nwords, long base)
 {
     long left = switched_left(nwords);
-    LEA_R_O(REG_X64_R11, REG_X64_RSP, 16 + left);
-    MOV_FS_R(le_seg_c_sp_at, REG_X64_R11);
     MOV_R_O(REG_X64_RSP, REG_X64_RSP, left);
     LEA_R_O(REG_X64_RSP, REG_X64_RSP, -base);
     return code;
@@ -850,7 +852,7 @@ static code_t *
 call_stack_compare(PsycoObject *po, code_t *code, long below, long limit_at)
 {
     if (LE_SWITCHES_C(po)) {
-        MOV_R_FS(REG_TRANSIENT_1, le_seg_c_sp_at);
+        code = psyco_thread_sp_load(code, REG_TRANSIENT_1, FRAME_BASE_OFFSET());
         if (below != 0)
             LEA_R_O(REG_TRANSIENT_1, REG_TRANSIENT_1, -below);
         CMP_R_FS(REG_TRANSIENT_1, limit_at);
@@ -1316,22 +1318,7 @@ psyco_gen_switch_in(code_t *code)
 {
     MOV_R_O(REG_X64_R11, REG_X64_R11, offsetof(le_gen_words_t, stack));
     MOV_O_R(REG_X64_R11, TOP_AT(caller_sp), REG_X64_RSP);
-    /* calls out of the body go on the resumer's stack, below its return
-       address: every resume is made from the thread's stack, where that
-       word is 0 (switch_to_thread, psyco_c_stack_enter) */
-    MOV_R_R(REG_X64_RCX, REG_X64_RSP);
-    AND_R_I8(REG_X64_RCX, -16);
-    MOV_FS_R(le_seg_c_sp_at, REG_X64_RCX);
     MOV_R_O(REG_X64_RSP, REG_X64_R11, TOP_AT(sp));
-    return code;
-}
-
-/* back on the resumer's stack, on the thread's, where that word is 0
-   (psyco_gen_switch_in) */
-static code_t *
-gen_switch_out(code_t *code)
-{
-    MOV_FS_I32(le_seg_c_sp_at, 0);
     return code;
 }
 
@@ -1374,7 +1361,6 @@ psyco_gen_body_return(PsycoObject *po, Source retval, int context)
     psyco_dec_stackdepth(po);
     MOV_R_O(REG_X64_RSP, REG_X64_RSP,
             FRAME_BASE_OFFSET() + offsetof(le_gen_top_t, caller_sp));
-    code = gen_switch_out(code);
     RETURN_CONTEXT_SET(context);
     RET();
     po->stack_depth = 0;
@@ -1507,7 +1493,6 @@ psyco_gen_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent,
         WRITE_32BIT(0);
         lea_end = code;
         MOV_O_R(REG_X64_R11, offsetof(le_gen_words_t, call), REG_X64_R10);
-        code = gen_switch_out(code);
         RETURN_CONTEXT_SET(k);
         RET(); /* the resumer removes what it pushed */
         /* resumed by a call at 'ret', with the words in R11 */
@@ -2030,7 +2015,7 @@ psyco_stack_pointer(PsycoObject *po)
     NEED_FREE_REG(rg);
     /* on a segment, C runs on the thread's stack, from where it says */
     if (LE_SWITCHES_C(po))
-        MOV_R_FS(rg, le_seg_c_sp_at);
+        code = psyco_thread_sp_load(code, rg, FRAME_BASE_OFFSET());
     else
         MOV_R_R(rg, REG_X64_RSP);
     END_CODE

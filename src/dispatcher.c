@@ -1757,7 +1757,7 @@ le_stub_frame_made(PsycoObject *po)
    jump as a touch stub (codemanager.h) only patches it back. */
 /* a compile from a body's code may need its stack bigger: the
    trampoline's words on the thread's stack are, from current_frame, the
-   frame base, the record, the C stack word and the stack pointer to go
+   frame base, the record, a padding word and the stack pointer to go
    back to (iprocessor.c:write_stub_trampoline) */
 static code_t *
 stub_fit(code_t *result)

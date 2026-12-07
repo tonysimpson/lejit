@@ -957,22 +957,27 @@ psyco_clobber_xmm(code_t *code);
             CALL_R_HERE(REG_TRANSIENT_1);                  \
         }                                                  \
     } while (0)
-/* Code compiled for a stack segment (pycheader.h: INDEX_LOC_SEGMENT)
-   makes each C call on the thread's own stack: the stack pointer moves
-   below the word segments.h:le_seg_c_sp_at names, which is 0 while the
-   call runs: the frame base is stored at its top, above the call's
-   return address where the call has no stack arguments, and the 'nwords'
-   stack arguments are copied below it; with none, the thread's
-   current_frame is set (STORE_CURRENT_FRAME). After the call the stack pointer
-   comes back from the frame base. The call and its return stay a pair,
-   as the return-address predictor needs.
-   Changes R10 or R11, whichever the call's target isn't in. Calls of
-   compiled code switch the same way where they are made
+/* Code compiled for a generator's body (pycheader.h: INDEX_LOC_SEGMENT)
+   runs on its tiny stack and makes each C call on the thread's own: the
+   stack pointer moves below the resumer's, which the body's top holds
+   (generators.h:le_gen_top_t, psyco_thread_sp_load); the frame base is
+   stored at its top, above the call's return address where the call has
+   no stack arguments, and the 'nwords' stack arguments are copied below
+   it; with none, the thread's current_frame is set (STORE_CURRENT_FRAME).
+   After the call the stack pointer comes back from the frame base. The
+   call and its return stay a pair, as the return-address predictor needs.
+   Changes R10 or R11, whichever the call's target isn't in, and the flags.
+   Calls of compiled code switch the same way where they are made
    (x64/iencoding.c:switch_to_thread), so that only the body's own
-   frame, and frames inlined in it, are on the segment. */
+   frame, and frames inlined in it, are on the tiny stack. */
 #define LE_SWITCHES_C(po)                       \
     ((po)->vlocals.count > INDEX_LOC_SEGMENT && \
      (po)->vlocals.items[INDEX_LOC_SEGMENT] != NULL)
+/* into 'rg', in a body, the thread's stack pointer its calls run below:
+   the resumer's, from the top at the frame base 'fb_off' above the stack
+   pointer, aligned; changes the flags */
+EXTERNFN code_t *
+psyco_thread_sp_load(code_t *code, reg_t rg, long fb_off);
 EXTERNFN code_t *
 psyco_c_stack_enter(code_t *code, reg_t scratch, int nwords, long base);
 EXTERNFN code_t *

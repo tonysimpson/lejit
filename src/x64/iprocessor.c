@@ -369,31 +369,50 @@ le_return_slots_kept(const long *saved, long *slots)
     }
 }
 
-/* The stack a slow path's C call runs on, aligned, from compiled code at
-   any alignment: the thread's own where that code runs on a segment
-   (iencoding.h:LE_SWITCHES_C), else this one. Changes RAX and R10. */
+/* The stack a slow path's C call runs on, aligned, from code on the
+   thread's stack at any alignment. Changes RAX. */
 static code_t *
 c_stack_take(code_t *code)
 {
     MOV_R_R(REG_X64_RAX, REG_X64_RSP);
-    MOV_R_FS(REG_X64_R10, le_seg_c_sp_at);
-    TEST_R_R(REG_X64_R10, REG_X64_R10);
-    BEGIN_SHORT_COND_JUMP(0, CC_E);
-    MOV_R_R(REG_X64_RSP, REG_X64_R10);
-    END_SHORT_JUMP(0);
     AND_R_I8(REG_X64_RSP, -16);
     PUSH_R(REG_X64_RAX); /* the stack pointer to go back to */
-    PUSH_R(REG_X64_R10);
-    MOV_FS_I32(le_seg_c_sp_at, 0);
+    PUSH_R(REG_X64_RAX); /* padding */
     return code;
 }
 
-/* back from c_stack_take's stack, after the call; changes R10 */
+/* The same from compiled code whose frame base is in 'fb', which may be a
+   generator's body: where the stack pointer is on the body's tiny stack,
+   the thread's stack, below the resumer's stack pointer its top holds
+   (generators.h:le_gen_top_t), as the body's own calls out run
+   (iencoding.h:LE_SWITCHES_C); in such a call out it is on the thread's
+   stack already. Changes RAX and R10. */
+static code_t *
+c_stack_take_from_frame(code_t *code, reg_t fb)
+{
+    MOV_R_R(REG_X64_RAX, REG_X64_RSP);
+    MOV_R_IABS(REG_X64_R10, (long)&le_gen_marker);
+    MOV_R_A(REG_X64_R10, REG_X64_R10);
+    CMP_R_O8(REG_X64_R10, fb, 0);
+    BEGIN_SHORT_COND_JUMP(0, CC_NE);
+    MOV_R_R(REG_X64_R10, fb);
+    SUB_R_R(REG_X64_R10, REG_X64_RSP);
+    CMP_R_O8(REG_X64_R10, fb, offsetof(le_gen_top_t, size));
+    BEGIN_SHORT_COND_JUMP(1, CC_uLE);
+    MOV_R_O(REG_X64_RSP, fb, offsetof(le_gen_top_t, caller_sp));
+    END_SHORT_JUMP(1);
+    END_SHORT_JUMP(0);
+    AND_R_I8(REG_X64_RSP, -16);
+    PUSH_R(REG_X64_RAX); /* the stack pointer to go back to */
+    PUSH_R(REG_X64_RAX); /* padding */
+    return code;
+}
+
+/* back from either's stack, after the call */
 static code_t *
 c_stack_give(code_t *code)
 {
-    POP_R(REG_X64_R10);
-    MOV_FS_R(le_seg_c_sp_at, REG_X64_R10);
+    LEA_R_O(REG_X64_RSP, REG_X64_RSP, sizeof(long));
     POP_R(REG_X64_RSP);
     return code;
 }
@@ -815,7 +834,7 @@ write_stub_trampoline(PsycoObject *po, bool respawn)
     LEA_R_O(REG_X64_RDX, REG_X64_RDX,
             (LE_STUB_SAVED_REGS + 1) * (long)sizeof(long) + LE_STUB_XMM_AREA);
     MOV_R_R(REG_X64_RDI, REG_X64_R11); /* the stub's record */
-    code = c_stack_take(code);
+    code = c_stack_take_from_frame(code, REG_X64_RDX);
     PUSH_R(REG_X64_RCX);
     PUSH_R(REG_X64_RDX);
     STORE_CURRENT_FRAME();
@@ -863,7 +882,7 @@ write_return_site_glue(PsycoObject *po)
     MOV_R_O(REG_X64_RCX, REG_X64_RSP, (2 + LE_RETURN_PARTS) * sizeof(long));
     MOV_R_O(REG_X64_R8, REG_X64_R11, offsetof(le_return_site_t, ret));
     code = push_return_doubles(code);
-    code = c_stack_take(code);
+    code = c_stack_take_from_frame(code, REG_X64_RCX);
     code = save_tracked_xmm(code);
     PUSH_R(REG_X64_R8);
     PUSH_R(REG_X64_RCX);

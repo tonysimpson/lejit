@@ -1,8 +1,7 @@
-# Compiled code on a stack segment makes each C call on the thread's own
-# stack (x64/iencoding.h:LE_SWITCHES_C). Under LeJIT, run() compiles its
-# function for a segment and runs it on a small one, through a checked
-# build's test hook; plain, it calls f itself. Each case checks, from C
-# called there, that C runs on the thread's stack, and that what runs there
+# A generator's body runs on its tiny stack and makes each C call on the
+# thread's own (x64/iencoding.h:LE_SWITCHES_C). run() runs its generator
+# function's body to its first yield. Each case checks, from C called
+# there, that C runs on the thread's stack, and that what runs there
 # behaves as it does plain.
 import gc
 import signal
@@ -10,9 +9,7 @@ import sys
 
 
 def run(f, *args):
-    lejit = sys.modules.get('lejit')
-    on_segment = lejit is not None and lejit._started
-    return lejit._core._run_on_segment(f, *args) if on_segment else f(*args)
+    return next(f(*args))
 
 
 def off_segment():
@@ -45,7 +42,7 @@ def _c_calls(n):
         d = {'k': i, str(i): t}
         t += len(d) + sorted([i, 3, 1])[1]
         ok = ok and off_segment()
-    return t, ' '.join(words)[:40], ok
+    yield t, ' '.join(words)[:40], ok
 
 
 def c_calls(n):
@@ -58,7 +55,7 @@ def _instances(n):
     total = 0
     for p in pts:
         total += p.norm()
-    return total, off_segment()
+    yield total, off_segment()
 
 
 def instances(n):
@@ -76,7 +73,7 @@ def _raises(n):
             {}[i]
         except KeyError as e:
             out.append(repr(e))
-    return out, off_segment()
+    yield out, off_segment()
 
 
 def raises(n):
@@ -87,7 +84,7 @@ def _nested_repr(n):
     x = []
     for i in range(n):
         x = [x, i]
-    return len(repr(x)), off_segment()
+    yield len(repr(x)), off_segment()
 
 
 def deep_c(n):
@@ -102,7 +99,7 @@ def _locals_seen(a):
 
 def _frames(a):
     here = a * 2
-    return _locals_seen(here), here
+    yield _locals_seen(here), here
 
 
 def frames(n):
@@ -118,7 +115,7 @@ def _spin(box):
     while box.n < 5 and i < 50000000:
         i += 1
         box.k = len(str(i))
-    return box.n >= 5
+    yield box.n >= 5
 
 
 def signals(n):
@@ -182,8 +179,9 @@ def onstack(n):
 
 def _again(k):
     if k == 0:
-        return off_segment()
-    return run(_again, k - 1) and off_segment()
+        yield off_segment()
+    else:
+        yield run(_again, k - 1) and off_segment()
 
 
 def nested(k):
@@ -194,9 +192,8 @@ class _Late:
     # stores to self in an __init__ fill the instance's next empty slot;
     # the second releases the first one's value, in a frame large enough
     # that the release's code is long: past a short jump's reach where the
-    # code lies out of a relative call's reach of the release's glue. No
-    # comprehension reads x, which would make it a cell before 3.12, and
-    # _run_on_segment runs no function with cells.
+    # code lies out of a relative call's reach of the release's glue. A
+    # generator, run by run() alone.
     def __init__(self, x):
         p = [str(k) for k in range(x, x + 3)]
         q = [str(k) for k in range(0, 3 * x, x or 1)]
@@ -207,6 +204,7 @@ class _Late:
         self.y = (x, str(x))
         self.seen = off_segment()
         self.rest = (p, q, r, t)
+        yield
 
 
 def fills(n):
@@ -219,15 +217,15 @@ def fills(n):
 
 
 CASES = [
-    ('c_calls', [(20,)], {'checked': 'needs lejit._core._run_on_segment'}),
-    ('instances', [(50,)], {'checked': 'needs lejit._core._run_on_segment'}),
-    ('raises', [(4,)], {'checked': 'needs lejit._core._run_on_segment'}),
-    ('deep_c', [(200,)], {'checked': 'needs lejit._core._run_on_segment'}),
-    ('frames', [(3,)], {'checked': 'needs lejit._core._run_on_segment'}),
-    ('signals', [(2,)], {'checked': 'needs lejit._core._run_on_segment',
+    ('c_calls', [(20,)], {'checked': 'needs lejit._core._c_on_thread_stack'}),
+    ('instances', [(50,)], {'checked': 'needs lejit._core._c_on_thread_stack'}),
+    ('raises', [(4,)], {'checked': 'needs lejit._core._c_on_thread_stack'}),
+    ('deep_c', [(200,)], {'checked': 'needs lejit._core._c_on_thread_stack'}),
+    ('frames', [(3,)], {'checked': 'needs lejit._core._c_on_thread_stack'}),
+    ('signals', [(2,)], {'checked': 'needs lejit._core._c_on_thread_stack',
                          'objects': 'what the handler makes depends on timing'}),
-    ('nested', [(4,)], {'checked': 'needs lejit._core._run_on_segment'}),
-    ('fills', [(12,)], {'checked': 'needs lejit._core._run_on_segment'}),
+    ('nested', [(4,)], {'checked': 'needs lejit._core._c_on_thread_stack'}),
+    ('fills', [(12,)], {'checked': 'needs lejit._core._c_on_thread_stack'}),
     ('onstack', [(1,)], {'leaks': 'ctypes caches what it loads',
                           'objects': 'ctypes, only under LeJIT'}),
 ]

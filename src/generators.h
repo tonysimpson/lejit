@@ -298,9 +298,9 @@ EXTERNVAR le_gen_step_fn le_gen_step_glue;
 /* The switch onto the body's tiny stack, which the start stub and the
    code after each yield make (x64/iencoding.c), entered with the words
    in R11 and the stack pointer at the resume's return address: that
-   stack pointer stored in the top's 'caller_sp' and the thread's C stack
-   word (segments.h:le_seg_c_sp_at), and the body's loaded. Changes R11
-   and RCX. */
+   stack pointer stored in the top's 'caller_sp', where the body's calls
+   out find the thread's stack (x64/iencoding.c:psyco_thread_sp_load), and
+   the body's loaded. Changes R11. */
 EXTERNFN code_t *
 psyco_gen_switch_in(code_t *code);
 

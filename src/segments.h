@@ -14,22 +14,6 @@ le_signal_stack_init(void);
 EXTERNFN void
 le_signals_onstack(void);
 
-/* While compiled code runs on a segment, the offset from the thread
-   pointer of the stack pointer each call it makes runs below, on the
-   thread's own stack (16-byte aligned; 0 off a segment, and while such a
-   call runs) */
-EXTERNVAR long le_seg_c_sp_at;
-#if ALL_CHECKS
-/* fn(arg) run with the stack pointer at 'top', the top of a segment whose
-   lowest usable byte is 'base', as compiled code compiled for a segment
-   runs (a test's way in: nothing else runs on such a segment yet) */
-EXTERNFN void
-le_segment_test_call(void (*fn)(void *), void *arg, char *base, char *top);
-/* whether 'p' is on one of those segments */
-EXTERNFN bool
-le_on_test_segment(char *p);
-#endif
-
 #if LE_STACK_SEGMENTS
 /* the offset from the thread pointer (%fs:0) of this thread's stack low
    mark: compiled code below it makes its next Python call through CPython

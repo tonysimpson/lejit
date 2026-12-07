@@ -189,12 +189,7 @@ le_signals_init(void)
     le_signals_onstack();
 }
 
-/* While compiled code runs on a segment: where its C calls run, and the
-   segment's low mark (segments.h) */
-static _Thread_local uintptr_t seg_c_sp
-    __attribute__((tls_model("initial-exec")));
-DEFINEVAR long le_seg_c_sp_at;
-
+#if LE_STACK_SEGMENTS
 static char *
 thread_pointer(void)
 {
@@ -203,40 +198,6 @@ thread_pointer(void)
     return tp;
 }
 
-#if ALL_CHECKS
-/* the segments le_segment_test_call runs on, innermost first */
-typedef struct test_segment_s {
-    char *base, *top;
-    struct test_segment_s *next;
-} test_segment_t;
-static _Thread_local test_segment_t *test_segments;
-
-DEFINEFN bool
-le_on_test_segment(char *p)
-{
-    test_segment_t *t;
-    for (t = test_segments; t != NULL; t = t->next)
-        if (p >= t->base && p < t->top)
-            return true;
-    return false;
-}
-
-DEFINEFN void
-le_segment_test_call(void (*fn)(void *), void *arg, char *base, char *top)
-{
-    test_segment_t here = {base, top, test_segments};
-    uintptr_t c_sp = seg_c_sp, sp;
-    test_segments = &here;
-    __asm__("mov %%rsp, %0" : "=r"(sp));
-    /* below le_switch_call's own frame */
-    seg_c_sp = (sp - 64) & ~(uintptr_t)15;
-    le_switch_call(arg, fn, top);
-    seg_c_sp = c_sp;
-    test_segments = here.next;
-}
-#endif
-
-#if LE_STACK_SEGMENTS
 #include "Python/frames.h"
 #include "Python/threadstate.h"
 #include "Python/pyruntime.h"
@@ -455,9 +416,3 @@ le_call_as_direct(void *fn, long a, long b, long c, long d)
     return call.result;
 }
 #endif /* LE_STACK_SEGMENTS */
-
-static void __attribute__((constructor))
-seg_words_find(void)
-{
-    le_seg_c_sp_at = (char *)&seg_c_sp - thread_pointer();
-}
