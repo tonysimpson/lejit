@@ -8583,7 +8583,13 @@ frame_obj_onto(PyFrameObject *f, le_frame_t *to)
                le_frame_stack_depth(own);
     for (k = 0; k < n; k++) Py_XDECREF(le_frame_word_take(own, k));
     le_gen_frame_set_depth(own, 0);
-    Py_CLEAR(own->f_locals);
+    /* the locals dict a reader was given goes with it: a write into it is
+       taken by PyFrame_LocalsToFast from there */
+    if (to->f_locals == NULL)
+        to->f_locals = own->f_locals;
+    else
+        Py_XDECREF(own->f_locals);
+    own->f_locals = NULL;
 #if LE_HAS_FRAME_STACKREFS
     PyStackRef_CLEAR(own->f_funcobj);
     PyStackRef_CLEAR(own->f_executable);
