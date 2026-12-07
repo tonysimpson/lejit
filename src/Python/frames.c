@@ -1561,6 +1561,10 @@ struct le_frame_rec_s {
        is found from), and whether ceval has its frame yet */
     PyObject *gen;
     int in_ceval;
+    /* the words of the compact block the generator was made real from
+       while a step through them ran, which that step reads its outcome
+       from once it returns (psyfunc.c:gen_resumed), or NULL */
+    le_gen_words_t *step_words;
 #if LE_HAS_INTERPRETER_FRAME
     /* where ceval left the frame paused, which publish covers with its
        marker until the next resume */
@@ -6877,10 +6881,11 @@ handoff_add(const le_walk_t *w, bool for_tools)
            frame is one level, after a call returning an object
            (gen_call_returned) */
         PyObject *g;
+        le_gen_words_t *was = body_words(w->base);
         if (r->count != 1 ||
             (!r->site && r->frame[0].takeover != LE_TAKEOVER_AGAIN))
             return;
-        if ((g = le_gen_real_of_words(body_words(w->base))) == NULL) {
+        if ((g = le_gen_real_of_words(was)) == NULL) {
             PyErr_Clear();
             return;
         }
@@ -6892,6 +6897,10 @@ handoff_add(const le_walk_t *w, bool for_tools)
             return;
         fr->body = 1;
         fr->gen = g;
+        /* made real by this: the step running it reads its outcome from
+           the block's words it called through */
+        if (was != body_words(w->base))
+            fr->step_words = was;
     }
     /* the original return address is kept by the frame's frame_obj word's
        record, where the stub finds it */
@@ -7805,6 +7814,8 @@ gen_hand_off(char *base)
         PyErr_Clear();
         return false;
     }
+    /* its words are the real one's now */
+    w = body_words(base);
     if (!body_frame_made(w, g) || (fr = rec_make(word_at(base), base)) == NULL)
         return false;
     fr->body = 1;
@@ -8246,6 +8257,7 @@ gen_call_returned(le_frame_rec_t *fr, char *base, le_call_record_t *rec,
     long *rax = &saved[LE_RETURN_PARTS];
     PyObject *result = NULL, *g = fr->gen;
     PyCodeObject *co = le_record_code(rec, 0);
+    le_gen_words_t *step_words = fr->step_words;
     struct resume_s *st;
     uintptr_t cf;
     bool paused, boxed = false;
@@ -8253,6 +8265,7 @@ gen_call_returned(le_frame_rec_t *fr, char *base, le_call_record_t *rec,
 #if LE_HAS_INTERPRETER_FRAME
     _Py_CODEUNIT *marker;
 #endif
+    fr->step_words = NULL;
     fr->handoff_ret = (code_t *)r.target; /* where gen_frame_build reads */
     if (!raised && rec->frame[0].takeover == LE_TAKEOVER_AFTER) {
         /* a compiled callee's return is in its context k, which may be a
@@ -8302,6 +8315,9 @@ gen_call_returned(le_frame_rec_t *fr, char *base, le_call_record_t *rec,
     }
     else
         gen_ended(w, base);
+    /* the step that ran it reads its outcome there */
+    if (step_words != NULL)
+        step_words->call = w->call;
 #if LE_HAS_INTERPRETER_FRAME
     *gen_place_at(g) = marker;
 #endif
