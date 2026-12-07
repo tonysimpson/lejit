@@ -452,13 +452,22 @@ typedef struct frame_runtime_s {
 } FrameRuntime;
 
 EXTERNVAR PyObject *psyco_coro_suspended;
+/* what the paused body left for its await: out[0] the coroutine, out[1]
+   the value it yielded, out[2] True where the coroutine is its real
+   object, False where it is a block; new references */
 EXTERNFN void
 psyco_coro_taken(PyObject *out[]);
 /* 'coro' (a block's address for a compact one, generators.h:
-   le_gen_pause_t) and 'value' kept for the await, references taken: the
-   marker, a new reference */
+   le_gen_pause_t; the object where 'real') and 'value' kept for the
+   await, references taken: the marker, a new reference */
 EXTERNFN PyObject *
-psyco_coro_suspend_keep(PyObject *coro, PyObject *value);
+psyco_coro_suspend_keep(PyObject *coro, PyObject *value, int real);
+/* the real object made for the body run as a call whose frame base is
+   'base' (frames.c:coro_realise), as it pauses: taken from the record
+   with its reference, its frame object no longer running; NULL if none
+   was made */
+EXTERNFN PyObject *
+le_frame_coro_take(char *base);
 /* a coroutine's origin, from the walk (frames.c) */
 EXTERNFN PyObject *
 le_coro_origin(le_frame_t *own, int depth);

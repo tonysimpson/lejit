@@ -398,6 +398,12 @@ psyco_gen_resume(PsycoObject *po, vinfo_t *vgen, vinfo_t *vsent, int how,
    layout's 'real' op) */
 EXTERNFN PyObject *
 le_gen_make_real(le_compact_t *c);
+/* the real object of a coroutine's body running as a plain call from its
+   await, made when something asks for it (Python/frames.c:coro_realise):
+   running, with no stack until the body pauses (le_gen_pause_new); a new
+   reference, or NULL with an exception */
+EXTERNFN PyObject *
+le_gen_new_running(PyFunctionObject *func);
 /* whether 'g' is a real generator of ours (the marker) */
 EXTERNFN bool
 le_gen_is_ours(PyObject *g);

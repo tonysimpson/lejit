@@ -890,6 +890,24 @@ le_gen_make_real(le_compact_t *c)
     return (PyObject *)gen;
 }
 
+DEFINEFN PyObject *
+le_gen_new_running(PyFunctionObject *func)
+{
+    PyCodeObject *co = (PyCodeObject *)func->func_code;
+    PyGenObject *gen = real_new(func);
+    le_gen_words_t *w;
+    if (gen == NULL)
+        return NULL;
+    w = le_gen_real_words((PyObject *)gen);
+    w->call = LE_GEN_RUNNING_STUB(le_gen_kind_of(co));
+    w->stack = le_gen_no_stack;
+    publish((PyObject *)gen, w, VIA_SLOT);
+#if LE_HAS_INTERPRETER_FRAME
+    PyObject_GC_Track(gen);
+#endif
+    return (PyObject *)gen;
+}
+
 #if LE_HAS_INTERPRETER_FRAME
 /*** A generator function's call ***/
 

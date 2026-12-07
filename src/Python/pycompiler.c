@@ -9643,16 +9643,28 @@ start_directly(PsycoObject *po, int depth, bool drop)
     POP_DECREF(); /* the value sent */
     if (runtime_condition_f(po, cc)) {
         vinfo_decref(x, po);
-        array = array_new(2);
+        array = array_new(3);
         if (psyco_generic_call(po, psyco_coro_taken,
                                CfNoReturnValue | CfNoPython, "A",
                                array) == NULL) {
             array_release(array);
             return -1;
         }
+        /* its real object, where something asked for one as it ran */
+        cc = integer_cmp_i(po, array->items[2], (long)Py_True, Py_EQ);
+        if (cc == CC_ERROR) {
+            array_release(array);
+            return -1;
+        }
+        if (runtime_condition_f(po, cc)) {
+            x = array->items[0];
+            Psyco_AssertType(po, x, &PyCoro_Type);
+        }
+        else
+            x = psyco_gen_compact_of_block(po, array->items[0], pco);
+        vinfo_decref(array->items[2], po);
         vinfo_decref(NTOP(depth - 1), po);
-        stack_a[po->pr.stack_level - (depth - 1)] =
-            psyco_gen_compact_of_block(po, array->items[0], pco);
+        stack_a[po->pr.stack_level - (depth - 1)] = x;
         PUSH(array->items[1]);
         array_release(array);
         return 1;

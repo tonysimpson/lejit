@@ -711,6 +711,7 @@ le_gen_start_enter(le_gen_words_t *w, PyObject *sent, long k)
 /* where a block's words are made and kept between le_gen_pause_new and
    le_gen_pause_end: only compiled code runs between the two */
 static le_compact_t *pausing = NULL;
+static PyObject *pausing_real = NULL;
 
 /* the depth below the stack's address of the paused body's lowest word,
    the last stack item under the value yielded */
@@ -768,27 +769,36 @@ le_gen_pause_new(le_gen_pause_t *p, char *call_base)
     PyCodeObject *co = (PyCodeObject *)p->func->func_code;
     le_code_extra_t *x = le_code_extra(co);
     le_layout_t *layout;
-    le_compact_t *c;
+    le_compact_t *c = NULL;
     le_gen_words_t *w;
     code_t *at;
     char *stack;
     long depth = PAUSE_DEPTH(co, p);
-    if (x == NULL || (at = pause_entry(co, x, p)) == NULL ||
-        (layout = le_gen_layout(co)) == NULL ||
-        (c = LeBlock_New(layout)) == NULL)
-        return NULL;
+    /* the real object something asked for while the body ran is filled
+       instead of a block */
+    PyObject *real = le_frame_coro_take(call_base);
+    if (x == NULL || (at = pause_entry(co, x, p)) == NULL)
+        goto fail;
+    if (real == NULL && ((layout = le_gen_layout(co)) == NULL ||
+                         (c = LeBlock_New(layout)) == NULL))
+        goto fail;
     LE_CODE_ENTERED(x);
     stack = le_gen_stack_new(x->body_stack - sizeof(le_gen_top_t) +
                              LE_GEN_STACK_UNCOUNTED);
     if (stack == NULL) {
-        le_compact_drop(c);
-        return NULL;
+        if (c != NULL)
+            le_compact_drop(c);
+        goto fail;
     }
-    w = LE_GEN_BLOCK_WORDS(c);
-    c->slots[0] = (uintptr_t)at;
-    c->slots[1] = (uintptr_t)stack;
-    Py_INCREF(p->func);
-    c->slots[2] = (uintptr_t)p->func;
+    if (real != NULL)
+        w = le_gen_real_words(real);
+    else {
+        w = LE_GEN_BLOCK_WORDS(c);
+        Py_INCREF(p->func);
+        c->slots[2] = (uintptr_t)p->func;
+    }
+    w->call = at;
+    w->stack = stack;
     LE_GEN_TOP(stack)->owner = w;
     /* the resume finds the frame base the yield would have pushed */
     LE_GEN_TOP(stack)->sp = stack - depth - sizeof(long);
@@ -797,7 +807,17 @@ le_gen_pause_new(le_gen_pause_t *p, char *call_base)
     memset(stack - depth, 0, depth - LE_GEN_FRAME_DEPTH);
     le_frame_carried(call_base, LE_GEN_FRAME_BASE(stack));
     pausing = c;
+    pausing_real = real;
     return (PyObject **)(stack - depth);
+fail:
+    if (real != NULL) {
+        /* it can't pause: ended where it is, as an error there ends it */
+        le_gen_real_words(real)->call =
+            LE_GEN_FINISHED_STUB(le_gen_kind_of(co));
+        le_gen_publish(real);
+        Py_DECREF(real);
+    }
+    return NULL;
 }
 
 DEFINEFN PyObject *
@@ -805,10 +825,14 @@ le_gen_pause_end(le_gen_pause_t *p, PyObject *value)
 {
     PyCodeObject *co = (PyCodeObject *)p->func->func_code;
     le_compact_t *c = pausing;
-    char *stack = (char *)c->slots[1]; /* the words' stack */
+    PyObject *real = pausing_real;
+    /* the words' stack */
+    char *stack =
+        real != NULL ? le_gen_real_words(real)->stack : (char *)c->slots[1];
     PyObject **words = (PyObject **)(stack - PAUSE_DEPTH(co, p));
     int i;
     pausing = NULL;
+    pausing_real = NULL;
     /* the first listed is the highest */
     for (i = 0; i < p->nwords; i++) {
         PyObject *v = words[p->nwords - 1 - i];
@@ -827,7 +851,11 @@ le_gen_pause_end(le_gen_pause_t *p, PyObject *value)
     }
 #endif
     Py_INCREF(value);
-    return psyco_coro_suspend_keep((PyObject *)c, value);
+    if (real != NULL) {
+        le_gen_publish(real);
+        return psyco_coro_suspend_keep(real, value, 1);
+    }
+    return psyco_coro_suspend_keep((PyObject *)c, value, 0);
 }
 
 /*** Steps from C ***/
