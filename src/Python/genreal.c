@@ -235,8 +235,17 @@ le_gen_real_of_words(le_gen_words_t *w)
 DEFINEFN le_gen_words_t *
 le_gen_stepped_real_words(PyObject *g)
 {
+    /* an ended one's words can go with its frame as it is published:
+       its end is read from a copy of its call address */
+    static _Thread_local le_gen_words_t ended;
+    le_gen_words_t *w = le_gen_real_words(g);
+    if (le_gen_state(w->call) != LE_GEN_FINISHED) {
+        le_gen_publish(g);
+        return w;
+    }
+    ended.call = w->call;
     le_gen_publish(g);
-    return le_gen_real_words(g);
+    return &ended;
 }
 
 /*** Adopted ones' words ***/
