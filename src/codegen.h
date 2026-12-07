@@ -237,13 +237,14 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
 EXTERNFN int
 psyco_return_context(PsycoObject *po, vinfo_t *retval, Source *retsource);
 /* fills a compiled call's return site (returns.h) as the call is
-   compiled: 'ret' its return address, 'zero' the code for context 0
-   after the test, and the respawn at the call (dispatcher.c) */
+   compiled: 'ret' its return address, 'zero' the code for the inline
+   context 'inline_context' after the test (-1: none yet, 'zero' the jump
+   it will be written over), and the respawn at the call (dispatcher.c) */
 struct le_return_site_s;
 EXTERNFN void
 psyco_return_site_init(PsycoObject *po, struct le_return_site_s *site,
-                       struct le_returns_s *returns, code_t *ret,
-                       code_t *zero);
+                       struct le_returns_s *returns, code_t *ret, code_t *zero,
+                       int inline_context);
 /* a respawn's stub reached by an unconditional jump written here; the
    code that follows is never reached (dispatcher.c) */
 EXTERNFN void

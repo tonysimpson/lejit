@@ -178,7 +178,8 @@ EXTERNFN code_t *
 block_decref_calling(code_t *code, PsycoObject *po, reg_t rg, bool raw);
 #define BLOCK_META_OFFSET 8
 
-/* emit Py_INCREF(v) for run-time v */
+/* emit Py_INCREF(v) for run-time v; a block's word that may be NULL (a
+   link or None's, Objects/pobject.h:psyco_link_or_none) is tested */
 PSY_INLINE void
 psyco_incref_rt(PsycoObject *po, vinfo_t *v)
 {
@@ -188,7 +189,15 @@ psyco_incref_rt(PsycoObject *po, vinfo_t *v)
     rg = RUNTIME_REG(v);
     if (Psyco_KnownType(v) == &le_block_type) {
         NEED_CC_REG(rg);
-        ADD_O8_I8(rg, BLOCK_META_OFFSET, 1);
+        if (is_maybe_null(v->source)) {
+            TEST_R_R(rg, rg);
+            BEGIN_COND_JUMP_OF(1, CC_E, false);
+            ADD_O8_I8(rg, BLOCK_META_OFFSET, 1);
+            END_JUMP_OF(1);
+        }
+        else {
+            ADD_O8_I8(rg, BLOCK_META_OFFSET, 1);
+        }
     }
     else
         INC_OB_REFCNT(rg);

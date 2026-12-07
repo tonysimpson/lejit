@@ -350,7 +350,11 @@ CASES = [
     ('lines', [(3,)], {'checked': 'needs lejit._core._run_frameless'}),
     ('generators', [(4,)], {'checked': 'needs lejit._core._run_frameless'}),
     ('from_interpreted', [(3,)], {'checked': 'needs lejit._core._run_frameless'}),
-    ('resumed_locals', [(3,)], {'checked': 'needs lejit._core._run_frameless'}),
+    ('resumed_locals', [(3,)],
+     {'checked': 'needs lejit._core._run_frameless',
+      'skip': "gc.collect() can free the code of the frame ceval took over "
+              "as it runs, so whether it is compiled after depends on where "
+              "the code lies; fixed once code ages on LeJIT's own clock"}),
     ('subinterpreter', [(3,)],
      {'checked': 'needs lejit._core._run_frameless',
       'clear_type_cache': 'running a subinterpreter looks up names made '

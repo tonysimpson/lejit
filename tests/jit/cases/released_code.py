@@ -336,6 +336,75 @@ def unused_paused_branch_freed():
     return out
 
 
+DIRECT_SRC = """
+def step(x):
+    if x >= 0:
+        t = x
+    else:
+        t = x * -1000
+    a = t + 1; b = a + 2; c = b + 3; d = c + 4; e = d + 5; f = e + 6
+    g = f + 7; h = g + 8; i = h + 9; j = i + 10; k = j + 11; m = k + 12
+    return m - 77
+def drive(xs):
+    t = 0
+    for x in xs:
+        t += step(x * 1)
+    return t
+"""
+
+
+def directly_called_unused_branch_freed():
+    # a function only compiled code calls, directly, and given an int, so
+    # that the path it takes goes through no stub or promotion, counts as
+    # run when a call of it is the first after a mark: the branch it
+    # compiled once and then doesn't take is freed, while the path it takes
+    # keeps running; taken again, the branch compiles afresh
+    ns = {}
+    exec(DIRECT_SRC, ns)
+    xs = list(range(30))
+    out = list(map(ns['drive'], [xs, [-3] + xs]))
+    before = freed_unused()
+    for _ in range(7):
+        out += list(map(ns['drive'], [xs]))
+        growth_mark()
+    out.append(before is None or freed_unused() > before)
+    out += list(map(ns['drive'], [[-3] + xs, xs]))
+    return out
+
+
+DIRECT_GEN_SRC = """
+def gen(xs):
+    for x in xs:
+        if x >= 0:
+            yield x
+        else:
+            yield x * -1000
+def drive(xs):
+    g = gen(xs)
+    t = 0
+    for _ in xs:
+        t += next(g)
+    return t
+"""
+
+
+def directly_stepped_generator_across_marks():
+    # a generator only compiled code steps goes through its entries, which
+    # each mark points at a touch stub: its steps give the same values
+    # throughout, and its branch left unused is freed
+    ns = {}
+    exec(DIRECT_GEN_SRC, ns)
+    xs = list(range(30))
+    out = list(map(ns['drive'], [xs, [-3] + xs]))
+    before = freed_unused()
+    for _ in range(7):
+        out += list(map(ns['drive'], [xs]))
+        growth_mark()
+    out.append(before is None or freed_unused() > before)
+    out += list(map(ns['drive'], [[-3] + xs, xs]))
+    return out
+
+
 def nothing_freed_between_marks():
     # marks with nothing run between them free nothing: the code didn't
     # run, so its unused branches tell nothing
@@ -473,6 +542,10 @@ CASES = [
     ('unused_return_context_freed', [()],
      {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
     ('unused_paused_branch_freed', [()],
+     {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
+    ('directly_called_unused_branch_freed', [()],
+     {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
+    ('directly_stepped_generator_across_marks', [()],
      {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),
     ('nothing_freed_between_marks', [()],
      {'compiles_each_call': FRESH, 'interpreted': 'calls exec'}),

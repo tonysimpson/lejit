@@ -6,7 +6,9 @@
 # after it has numbered some. An error returns in a context of its own:
 # raised before any return, after a merge, to C, through a kept frame and
 # out of a generator compiled into its consumer; a shape returned to C by
-# an entry that unifies with code compiled for a call. Each callee has a
+# an entry that unifies with code compiled for a call. A shape's doubles
+# travel in XMM registers beside its other parts: several of them, among
+# ints, exact to the bit, to compiled code and to C. Each callee has a
 # loop, so it is called, not inlined.
 import sys
 
@@ -349,7 +351,33 @@ def unified_entry(n):
             list(map(pair_kw, range(n), range(n))))
 
 
+def doubled(i, x):
+    for _ in range(1):
+        pass
+    if i % 3 == 0:
+        return x * 0.5
+    if i % 3 == 1:
+        return (x + 0.25, i, -x, x * x, i + 1)
+    return (i, x * 2.0)
+
+
+def bits(v):
+    import struct
+    if isinstance(v, tuple):
+        return tuple(bits(w) for w in v)
+    return struct.pack('<d', v).hex() if isinstance(v, float) else v
+
+
+def doubles(n):
+    out = []
+    for i in range(n):
+        for x in (1.5, -0.0, float('nan'), 1e308, float('-inf')):
+            out.append(bits(doubled(i, x)))
+    return out, [bits(v) for v in map(doubled, range(n), [0.75] * n)]
+
+
 CASES = [
+    ('doubles', [(4,), (7,)], {}),
     ('forwards', [(3,), (13,)], {}),
     ('backwards', [(13,)], {}),
     ('summed', [(17,)], {}),

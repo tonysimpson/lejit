@@ -92,6 +92,23 @@ fail:
     return false;
 }
 
+/* made real from a call's record, as compute_vlist makes it */
+static PyObject *
+direct_compute_vlist(vinfo_t *v, char *data)
+{
+    int i, length = vlist_length(v);
+    PyObject *list = PyList_New(length);
+    for (i = 0; list != NULL && i < length; i++) {
+        PyObject *item =
+            direct_xobj_vinfo(v->array->items[VLIST_ITEMS + i], data);
+        if (item == NULL)
+            Py_CLEAR(list);
+        else
+            PyList_SET_ITEM(list, i, item);
+    }
+    return list;
+}
+
 DEFINEFN
 bool
 PsycoList_IsVirtual(vinfo_t *v)
@@ -1697,7 +1714,9 @@ psy_listobject_init(void)
 
     /* list object are mutable;
        they must be forced out of virtual-time across function calls */
-    INIT_SVIRTUAL_NOCALL(psyco_computed_vlist, compute_vlist, NW_VLISTS);
+    INIT_SVIRTUAL(psyco_computed_vlist, compute_vlist, direct_compute_vlist, 0,
+                  NW_VLISTS, NW_FORCE);
+    psyco_computed_vlist.direct_hands_off = true;
     INIT_SVIRTUAL_NOCALL(psyco_computed_pieces, compute_pieces, NW_VLISTS);
 
     /*psyco_empty_list = PsycoList_NEW(0);*/

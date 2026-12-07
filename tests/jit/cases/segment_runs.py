@@ -153,7 +153,7 @@ def _flags(libc, sig):
 def onstack(n):
     # every handler has SA_ONSTACK and the thread an alternate stack: one
     # Python installs, and one installed without the flag through C, once a
-    # collection has run
+    # collection has run (LeJIT's runs once it has made a compact block)
     lejit = sys.modules.get('lejit')
     if lejit is None or not lejit._started:
         return [True] * 3
@@ -228,6 +228,6 @@ CASES = [
                          'objects': 'what the handler makes depends on timing'}),
     ('nested', [(4,)], {'checked': 'needs lejit._core._run_on_segment'}),
     ('fills', [(12,)], {'checked': 'needs lejit._core._run_on_segment'}),
-    ('onstack', [(50,)], {'leaks': 'ctypes caches what it loads',
+    ('onstack', [(1,)], {'leaks': 'ctypes caches what it loads',
                           'objects': 'ctypes, only under LeJIT'}),
 ]

@@ -493,6 +493,10 @@ EXTERNFN bool
 PsycoInstance_Widen(PsycoObject *po, vinfo_t *v);
 EXTERNFN bool
 PsycoInstance_MakeReal(PsycoObject *po);
+/* psyco_record_homes: set while a frame read from a record is being
+   handed to ceval, so a virtual instance with a home is made real in it,
+   keeping its id; otherwise a read is given a copy */
+EXTERNVAR bool psyco_record_homes;
 /* PsycoInstance_Released: virtual instance v dying, its fields put in
    the order its parts are let go of, last to first, so that they go in
    slot order, as a compact block's do (compact.c:free_block), and its
@@ -711,7 +715,8 @@ PsycoCompact_FloatValue(PsycoObject *po, vinfo_t *w);
    none):
    that constant, a raw int's, float's or bool's virtual, or an object word's
    value, lent by the holder's lender (PsycoCompact_Value), a link's
-   (LE_SLOT_LINK) with no tag test */
+   (LE_SLOT_LINK) with no tag test, a link or None's (LE_SLOT_LINK_OR_NONE)
+   as one (psyco_link_or_none) */
 EXTERNFN vinfo_t *
 PsycoCompact_KindValue(PsycoObject *po, vinfo_t *holder, int kind, vinfo_t *w);
 EXTERNFN vinfo_t *
@@ -759,6 +764,26 @@ EXTERNVAR vinfo_t *psyco_raw_block_word;
    PsycoCompact_OwnBorrowed would own */
 EXTERNFN bool
 PsycoCompact_Borrows(PsycoObject *po);
+
+/* A link or None (pobject.c:psyco_link_or_none): what a read of a slot of
+   format LE_SLOT_LINK_OR_NONE gives, a compact block or None, not known
+   until tested. Its part iCOMPACT_BLOCK is the block's word, NULL for None
+   (le_block_type, RunTime_MaybeNull), borrowed from iCOMPACT_LENDER as a
+   compact instance's is, or owned. Moved, stored in a local and joined at
+   a merge point as it is; anything that needs more than that tests it
+   (PsycoCompact_LinkResolve), and code that doesn't know it makes it real.
+   PsycoCompact_IsLink: whether v is one. PsycoCompact_LinkResolve: v
+   tested at run time and, on each path, made the compact instance or the
+   constant None it is there, in place; nothing where v is no link or
+   None; false on an error. psyco_block_word: the block word of a compact
+   instance or of a link or None, else NULL. */
+EXTERNVAR source_virtual_t psyco_link_or_none;
+EXTERNFN bool
+PsycoCompact_IsLink(vinfo_t *v);
+EXTERNFN bool
+PsycoCompact_LinkResolve(PsycoObject *po, vinfo_t *v);
+EXTERNFN vinfo_t *
+psyco_block_word(vinfo_t *v);
 
 /* the condition that a is b, without making a virtual or compact instance
    real; CC_ERROR on an error */

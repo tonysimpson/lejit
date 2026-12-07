@@ -10,13 +10,18 @@
    in registers (x64/iencoding.c), so that nothing is made by returning.
 
    Every return is a plain 'ret' to just after the call, with the
-   context's number in R10 (LE_SITE_ENTRY's comment). The caller's code
-   after the call is context 0's; any other goes through the call's
-   return site (le_return_site_t), a chain of compares that ends at a
-   stub, which compiles the caller's code after the call for that
-   context when it is first returned (a respawn at the call) and chains
-   one more compare to it, but for the times a touch stub stands in for
-   it (codemanager.h, "Touch stubs"). After LE_RETURN_VERSIONS versions
+   context's number in R10 (LE_SITE_ENTRY's comment). A call to compiled
+   code ends its block with a jump to its return site's chain
+   (le_return_site_t), keeping the room after it (codemanager.c,
+   psyco_code_close): the first context returned there, but an error,
+   gets its code compiled into that room, in place of the jump, behind
+   a compare of R10 with its number (the inline context), so the call
+   falls through to it. Any other context goes through the site's chain
+   of compares, which ends at a stub, which compiles the caller's code
+   after the call for that context when it is first returned (a respawn
+   at the call; the inline context's is one too) and chains one more
+   compare to it, but for the times a touch stub stands in for it
+   (codemanager.h, "Touch stubs"). After LE_RETURN_VERSIONS versions
    at a call, a context not seen goes on in the version compiled for an
    object (the merged version): an object context through a compare, a
    shape through the stub, which makes the value real each time.
@@ -57,12 +62,14 @@ typedef struct le_returns_s {
 
 /* The register a callee leaves its context number in, just before its
    plain 'ret' (R10: no value travels in it, and nothing a caller keeps
-   is in it after a call). After the call the caller tests it for 0,
-   whose code follows the call, and goes for any other to the site's
-   chain of compares, which ends at its stub. */
+   is in it after a call). After the call the caller compares it with
+   the inline context, whose code follows (a 'cmp r10d, k; jne chain' of
+   LE_SITE_ENTRY bytes, or for a yield 'test r10, r10; jne chain'), and
+   goes for any other to the site's chain of compares, which ends at its
+   stub. */
 #define LE_SITE_ENTRY 10 /* cmp r10d, k; je version */
-/* entries in a chain: a version for each context but 0's up to
-   LE_RETURN_VERSIONS in all, the error's, the object's once merged, and
+/* entries in a chain: a version for each context but the inline one up
+   to LE_RETURN_VERSIONS in all, the error's, the object's once merged, and
    an async generator's await pause (generators.h:LE_GEN_AWAIT_PAUSE) */
 #define LE_SITE_ENTRIES (LE_RETURN_VERSIONS + 2)
 #define LE_SITE_STUB 16 /* lea r11, [rip + site]; jmp le_return_site_glue */
@@ -82,13 +89,22 @@ typedef struct le_return_site_s {
     /* the respawn at the call that compiles a version */
     CodeBufferObject *respawn_from;
     int respawn_cnt;
-    int versions;                 /* compiled, context 0's included */
+    int versions;                 /* compiled, the inline one's included */
     int entries;                  /* in the chain */
     int context[LE_SITE_ENTRIES]; /* each entry's */
-    code_t *ret;                  /* the call's return address */
-    code_t *zero;                 /* context 0's code, after the test */
-    code_t *merged;               /* the merged version, once compiled */
-    le_piece_t *merged_piece;     /* and its piece */
+    /* the context whose code follows the call, -1 while none has */
+    int inline_context;
+    code_t *ret; /* the call's return address */
+    /* the inline context's code, after the test; while there is none,
+       the jump to the chain that its test and code will be written over */
+    code_t *zero;
+    /* the room kept after that jump for the inline context's code, until
+       it is compiled, and the piece holding it (codemanager.h:
+       psyco_code_open_room), or NULL */
+    code_t *room, *room_end;
+    le_piece_t *room_piece;
+    code_t *merged;           /* the merged version, once compiled */
+    le_piece_t *merged_piece; /* and its piece */
 #if ALL_CHECKS
     struct respawn_check_s *check;
 #endif
@@ -121,6 +137,15 @@ EXTERNFN code_t *
 le_return_site_jump(le_return_site_t *site, int i);
 EXTERNFN code_t *
 le_return_site_stub(le_return_site_t *site);
+/* the jump to the chain at 'site->zero' replaced by the inline context
+   'k''s compare, its code just written after it (x64/iprocessor.c) */
+EXTERNFN void
+le_return_site_inline(le_return_site_t *site, long k);
+/* the room kept for a call's inline code (codemanager.h): 'site' wants
+   the room after 'at', the end of the jump that ends the compile's
+   block */
+EXTERNFN void
+le_return_site_wants_room(le_return_site_t *site, code_t *at);
 
 /* the code object's contexts, made on first use */
 EXTERNFN le_returns_t *
@@ -131,10 +156,15 @@ le_returns_free(le_returns_t *t);
 EXTERNFN int
 le_returns_object(le_returns_t *t);
 
-/* the object a shape returned with 'parts' stands for, taking the parts'
-   references; NULL with an exception set (x64/iencoding.c) */
+/* the object a shape returned with its parts in the registers 'slots'
+   (iencoding.h:LE_RETURN_SLOTS) stands for, taking the parts' references;
+   NULL with an exception set (x64/iencoding.c) */
 EXTERNFN PyObject *
-le_return_box(le_return_shape_t *shape, long *parts);
+le_return_box(le_return_shape_t *shape, const long *slots);
+/* the registers a shape's parts are in, from what glue that keeps them
+   saved, 'saved' at the general ones (x64/iprocessor.c) */
+EXTERNFN void
+le_return_slots_kept(const long *saved, long *slots);
 /* the object compiled code for 'co' run from C returned
    (x64/iprocessor.c): 'r' as the glue gave it, which is 1 for a shape,
    with its context and parts kept in the thread's state. The run's code

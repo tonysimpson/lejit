@@ -491,4 +491,5 @@ psy_rangeobject_init(void)
     INIT_SVIRTUAL_NOCALL(psyco_computed_range, compute_range, 4);
     INIT_SVIRTUAL(psyco_computed_rangeiter, compute_rangeiter,
                   direct_compute_rangeiter, 0, 1, NW_FORCE);
+    psyco_computed_rangeiter.direct_hands_off = true;
 }

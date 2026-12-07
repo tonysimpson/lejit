@@ -818,7 +818,8 @@ pause_entry(PyCodeObject *co, le_code_extra_t *x, le_gen_pause_t *p,
         return p->entry;
     if (builtins == NULL)
         return NULL;
-    if (p->func == NULL && p->last_at != NULL &&
+    if (p->func == NULL && p->last_at != NULL && x->body_pauses != NULL &&
+        p->epoch == x->body_pauses_epoch &&
         p->last_globals == func->func_globals && p->last_builtins == builtins)
         return p->last_at;
     if (p->func == NULL) {
@@ -868,6 +869,7 @@ done:
             p->last_globals = func->func_globals;
             p->last_builtins = builtins;
             p->last_at = at;
+            p->epoch = x->body_pauses_epoch;
         }
     }
     else if (at != NULL) {

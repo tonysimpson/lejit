@@ -392,7 +392,8 @@ psyco_fatal_error(char *msg, char *filename, int lineno);
    has room for '*cap': the room doubles, from 'first', until they fit.
    -1 if out of memory, leaving both as they were. */
 PSY_INLINE int
-le_grow(void *items, int *cap, long need, int first, size_t elem)
+le_grow_by(void *items, int *cap, long need, int first, size_t elem,
+           void *(*realloc_fn)(void *, size_t))
 {
     void *p;
     long n;
@@ -402,12 +403,25 @@ le_grow(void *items, int *cap, long need, int first, size_t elem)
     if (n > INT_MAX)
         return -1;
     memcpy(&p, items, sizeof p);
-    p = PyMem_Realloc(p, n * elem);
+    p = realloc_fn(p, n * elem);
     if (p == NULL)
         return -1;
     memcpy(items, &p, sizeof p);
     *cap = (int)n;
     return 0;
+}
+
+PSY_INLINE int
+le_grow(void *items, int *cap, long need, int first, size_t elem)
+{
+    return le_grow_by(items, cap, need, first, elem, PyMem_Realloc);
+}
+
+/* le_grow with the raw allocator, for memory freed without the GIL */
+PSY_INLINE int
+le_grow_raw(void *items, int *cap, long need, int first, size_t elem)
+{
+    return le_grow_by(items, cap, need, first, elem, PyMem_RawRealloc);
 }
 
 /* C API calls that some CPython versions lack: the function where
@@ -474,8 +488,8 @@ typedef unsigned char code_t;
    at + end that must stay in reach (RIP-relative data, a record's offset
    to its jump); WORD: the address of code, in code or in a record, or with
    'end' 1 the end of a piece of code. A checked build moves the code each
-   outermost compile wrote as it ends, patching from the notes
-   (codemanager.c:psyco_code_move_made), so that a place not noted traps
+   compile entered from run time wrote as it ends, patching from the
+   notes (codemanager.c:psyco_code_move_made), so that a place not noted traps
    in tests; the piece then keeps the relocations in its code. */
 enum { LE_RELOC_JUMP, LE_RELOC_DATA, LE_RELOC_WORD };
 #if ALL_CHECKS
@@ -541,7 +555,8 @@ typedef struct {
     int is_case;
     int unused;
 } le_edge_t;
-struct le_touch_s; /* codemanager.c */
+struct le_touch_s;      /* codemanager.c */
+struct le_call_touch_s; /* codemanager.c */
 struct le_piece_s {
     struct {
         code_t *start, *end;
@@ -555,11 +570,9 @@ struct le_piece_s {
         void (*fn)(void *);
         void *closure;
     } *releases;
-    int nreleases, releasescap; /* its records holding something */
-    void *blocks;               /* records freed with the piece */
-    char *arena, *arena_end;    /* the rest of its last arena block */
-    code_t *stub_pool, *stub_pool_end;
-    size_t stub_chunk;           /* the size of stub_pool's chunk */
+    int nreleases, releasescap;  /* its records holding something */
+    void *blocks;                /* records freed with the piece */
+    char *arena, *arena_end;     /* the rest of its last arena block */
     code_t *consts, *consts_end; /* its constant slots (dispatcher.c) */
     size_t const_chunk;          /* the size of consts' chunk */
     le_edge_t *edges;            /* the pieces its code jumps or calls into */
@@ -568,9 +581,13 @@ struct le_piece_s {
        each a touch stub's (codemanager.c, "Touch stubs") */
     struct le_touch_s *touches;
     int ntouches, touchescap;
-    int narmed;       /* cases of its promotion sites armed (below) */
-    int nin;          /* edges into it from other pieces */
-    le_piece_t *from; /* the piece whose state it was compiled from */
+    /* its direct calls into compiled entries (codemanager.c, "Touch
+       stubs") */
+    struct le_call_touch_s *calls;
+    int narmed; /* cases of its promotion sites armed (below) */
+    int nin;    /* edges into it from other pieces */
+    /* the piece whose state it was compiled from, NULL once that is freed */
+    le_piece_t *from;
     /* the promoted values (held in pins) it was compiled for, which only
        short-lived objects are (codemanager.c:looks_short_lived): its own
        and those of the piece it was compiled from */
@@ -677,7 +694,8 @@ typedef struct le_code_extra_s {
        (generators.c:le_gen_stack_fit) */
     long body_stack_fitted;
 } le_code_extra_t;
-/* 'x''s code was entered: not cold, and entered since the last mark */
+/* 'x''s code was entered, or ran through a touch stub: not cold, and
+   entered since the last mark */
 #define LE_CODE_ENTERED(x) ((x)->cold = 0, (x)->entered = 1)
 /* every record, newest first (lejit.c) */
 EXTERNVAR le_code_extra_t *le_code_extras;
@@ -709,11 +727,13 @@ le_code_extra_code(le_code_extra_t *x)
         (code_record_t *)((char *)x - offsetof(code_record_t, x));
     return (PyCodeObject *)r->wr.wr_object;
 }
-/* 'x' as a new record, but for its pieces, which are no longer roots,
-   and its report, which the pieces that stay compile with. The caller
-   drops the entry point given back. Its code object lives. */
+/* the piece 'p' of 'x''s code is being freed: what 'x' says of that
+   code goes (its entry point and its generator body's entries, if in 'p', with
+   what was compiled for them), so that it is compiled again
+   when next entered there. What it says of the pieces that stay, and its
+   report, which they compile with, stays. Its code object lives. */
 EXTERNFN void
-le_code_extra_reset(le_code_extra_t *x, PyObject **entry_point);
+le_code_extra_freed(le_code_extra_t *x, le_piece_t *p);
 /* the compiler is set up: lejit._core's first _start did it (lejit.c) */
 EXTERNVAR int le_set_up;
 /* releases the record and its compiled code; its code object is dead.
@@ -734,6 +754,7 @@ typedef struct {
     direct_compute_fn_t direct_compute_fn;
     long pyobject_mask;
     signed char nested_weight[2];
+    bool direct_hands_off;
 } source_virtual_t;
 
 #define psyco_inc_stackdepth(po)                \

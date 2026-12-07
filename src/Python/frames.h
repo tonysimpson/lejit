@@ -199,6 +199,8 @@ typedef struct {
     /* LE_TAKEOVER_AFTER: ceval goes on after f_lasti's instruction with
        the call's result pushed; LE_TAKEOVER_AGAIN: at the eval breaker's
        check, ceval runs that instruction again with the whole stack;
+       LE_TAKEOVER_FREED: the call is a free, the last thing f_lasti's
+       instruction does, and ceval goes on after it with nothing pushed;
        LE_TAKEOVER_NONE: ceval can't take over here, the call being inside
        an instruction it can't pick up half-way */
     int takeover;
@@ -208,7 +210,12 @@ typedef struct {
     int *blocks;
 #endif
 } le_record_frame_t;
-enum { LE_TAKEOVER_NONE, LE_TAKEOVER_AFTER, LE_TAKEOVER_AGAIN };
+enum {
+    LE_TAKEOVER_NONE,
+    LE_TAKEOVER_AFTER,
+    LE_TAKEOVER_AGAIN,
+    LE_TAKEOVER_FREED
+};
 
 /* The record of a call site from compiled code that can run Python (or
    walk, or collect): written into the code's extent
@@ -353,10 +360,11 @@ psyco_stub_record_free(le_call_record_t *r);
 /* The registers the stub trampoline keeps, pushed in this order where the
    compiled code jumped to its stub, then the tracked XMM registers in an
    area below them, XMM8 lowest (x64/iprocessor.c:write_stub_trampoline):
-   a compile stub's record says where its values are by them. */
+   a compile stub's record says where its values are by them. Above them
+   in the area, XMM0 to XMM5, where a returned shape's doubles may be. */
 #define LE_STUB_SAVED_REGS 13
 EXTERNVAR const reg_t le_stub_saved_regs[LE_STUB_SAVED_REGS];
-#define LE_STUB_XMM_AREA 64
+#define LE_STUB_XMM_AREA 112
 /* the return addresses of the calls out of stubs and glue that can run
    Python, at which a walk finds the frame base above and the record of the
    frame above that, or NULL before the compile has the frame's state: the
@@ -402,7 +410,9 @@ psyco_note_free(PsycoObject *po, const long *reg_pos);
    at run time (x64/ipyencoding.c:CALL_GLUE) */
 EXTERNFN void
 psyco_note_glue_call(PsycoObject *po, const long *reg_pos);
-/* whether a record can give virtual 'vi', at virtual depth 'level' */
+/* whether a record can give virtual 'vi', at virtual depth 'level', to a
+   reader that keeps it while the frame goes on compiled (not one that
+   only a hand-off keeps, direct_hands_off) */
 EXTERNFN bool
 psyco_record_reads(vinfo_t *vi, int level);
 
@@ -440,6 +450,9 @@ typedef struct frame_runtime_s {
     PyThreadState *ts;
     /* a generator's step from C */
     int step;
+    /* the frame base of its own frame once found (frames.c:own_base),
+       which stays while its code runs, or NULL */
+    char *own_base;
 } FrameRuntime;
 
 EXTERNVAR PyObject *psyco_coro_suspended;

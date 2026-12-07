@@ -3,10 +3,9 @@
 # Here the program maps a little over 2 GB after the first region exists,
 # where the kernel puts the next one, and then compiles more code than the
 # first region holds, so code in the second jumps to the first through far
-# jumps. A promotion site's chain made in the first region then grows into
-# the second (dispatcher.c:promotion_need_chain), once the function's other
-# sites have filled its stub pool's chunk in the first. Run in a child,
-# once: the mapping is never touched.
+# jumps. A promotion site in the first region then chains cases compiled in
+# the second (dispatcher.c:promotion_cache_set). Run in a child, once: the
+# mapping is never touched.
 
 import os
 

@@ -13,10 +13,10 @@
    (psyco.h). psyco_code_close ends the extent 'end' is in at 'end',
    giving back the rest; psyco_code_continue ends the one '*pcode' is in
    with a jump to a new one, which '*pcode' and '*plimit' then describe.
-   An open extent's limit leaves RECORDS_ROOM for psyco_code_record.
-   psyco_code_take gives 'n' bytes at once, for stub pools
-   (dispatcher.c:stub_pool_reserve). What is written is held by the piece
-   current when its extent was opened (taken). */
+   An open extent's limit leaves RECORDS_ROOM for psyco_code_record and
+   psyco_code_stub. psyco_code_take gives 'n' bytes at once. What is
+   written is held by the piece current when its extent was opened
+   (taken). */
 EXTERNFN code_t *
 psyco_code_open(code_t **limit);
 EXTERNFN void
@@ -25,6 +25,22 @@ EXTERNFN void
 psyco_code_continue(code_t **pcode, code_t **plimit);
 EXTERNFN code_t *
 psyco_code_take(size_t n);
+/* A call's inline code (returns.h) is compiled into the room kept after
+   the jump that ends its block: psyco_code_close keeps up to
+   EXTENT_PREFERRED bytes after it, at least EXTENT_MIN, for the site
+   le_return_site_wants_room named, in 'site->room', held by the piece
+   that holds the code before it, with which it moves and is freed, but
+   not counted as written. psyco_code_open_room opens [start, end) of the
+   piece 'owner' as an extent of the current piece, as psyco_code_open
+   would, its records written down from 'end'; closed, what was written
+   counts as code and the rest goes back, or, if a call ends the code
+   written there, is that call's room. psyco_code_room_give_back gives
+   back a room never opened. */
+EXTERNFN void
+psyco_code_open_room(le_piece_t *owner, code_t *start, code_t *end,
+                     code_t **limit);
+EXTERNFN void
+psyco_code_room_give_back(le_piece_t *owner, code_t *start, code_t *end);
 /* 'size' bytes (at most RECORDS_ROOM) in the extent 'code' is in, for a
    call record (frames.h), zeroed: written down from the extent's end,
    with '*limit', the writer's, kept GUARANTEED_MINIMUM and RECORDS_ROOM
@@ -35,6 +51,11 @@ psyco_code_take(size_t n);
    in no open extent. */
 EXTERNFN void *
 psyco_code_record(code_t *code, code_t **limit, size_t size);
+/* the same, unaligned and not zeroed, for a stub's code
+   (dispatcher.c:psyco_new_stub): a piece's stubs are at the end of its
+   own extents, but not of a call's room (psyco_code_open_room) */
+EXTERNFN code_t *
+psyco_code_stub(code_t *code, code_t **limit, size_t size);
 #define RECORDS_ROOM (GUARANTEED_MINIMUM + 1024)
 /* the extents open now: a new block is compiled at once only while fewer
    than OPEN_EXTENTS_MAX are, and starts with a coding pause otherwise
@@ -76,6 +97,9 @@ struct CodeBufferObject_s {
     global_entries_t *ge;       /* the list it is registered in, or NULL */
     struct le_log_entry_s *log; /* its compile's reads (LE_LOG_READ) */
     le_piece_t *piece;          /* the piece it was made in */
+    /* listed in 'ge' while its compile runs: that compile's guard, then
+       NULL once the compile ends and publishes it */
+    struct le_compile_guard_s *pending;
     /* of the snapshot, if 'ge' (dispatcher.h); last, and as large as its
        type says: none in a CodeBuffer_Type, 'head' in a
        CodeBufferShort_Type, 'full' in a CodeBufferSummary_Type */
@@ -92,26 +116,27 @@ struct CodeBufferObject_s {
    a callee compiled for a direct call, and code going on from a merge
    point whose state holds none of the promoted values the piece was
    compiled for. The piece current while code is compiled holds what the
-   compile makes; NULL while nothing is compiled, and what is made then
-   belongs to one permanent piece, never freed.
+   compile makes (le_compiler()->piece, each thread's own); NULL while
+   nothing is compiled, and what is made then belongs to one permanent
+   piece, never freed.
    LE_PIECE_ENTER makes 'p' current; LE_PIECE_LEAVE restores the one before
    and ends the compile of every piece begun since (le_piece_begin). */
-EXTERNVAR le_piece_t *le_current_piece;
 EXTERNFN int
 le_pieces_open_count(void);
 EXTERNFN void
 le_pieces_end(int count);
-#define LE_PIECE_ENTER(p)                          \
-    int _le_prev_open = le_pieces_open_count();    \
-    le_piece_t *_le_prev_piece = le_current_piece; \
-    le_current_piece = (p)
+#define LE_PIECE_ENTER(p)                              \
+    int _le_prev_open = le_pieces_open_count();        \
+    le_piece_t *_le_prev_piece = le_compiler()->piece; \
+    le_compiler()->piece = (p)
 #define LE_PIECE_LEAVE() \
-    (le_pieces_end(_le_prev_open), le_current_piece = _le_prev_piece)
+    (le_pieces_end(_le_prev_open), le_compiler()->piece = _le_prev_piece)
 
 /* a new piece of 'x''s code, its compile begun. 'from': the piece whose
-   state it is compiled from, or NULL: it relies on that piece (an edge to
-   it) and is compiled for its promoted values too, which it holds. Out
-   of memory with no compile guard, 'from' itself. */
+   state it is compiled from, or NULL: its stub's jump is patched to the
+   new piece (an edge from 'from'), which is compiled for its promoted
+   values too, and holds them. Out of memory with no compile guard,
+   'from' itself. */
 EXTERNFN le_piece_t *
 le_piece_begin(le_code_extra_t *x, le_piece_t *from);
 /* 'to' is reached from 'from''s code (one more of the same edge); an edge
@@ -122,6 +147,15 @@ le_edge_add(le_piece_t *from, le_piece_t *to, int is_case);
 /* one of those edges is gone: the jump was patched elsewhere */
 EXTERNFN void
 le_edge_drop(le_piece_t *from, le_piece_t *to, int is_case);
+/* 'p', a piece whose compile ended, compiles more, for a call's inline
+   code in a room it holds (psyco_code_open_room), without being begun
+   again: reopened, its stub and constant chunks grow as a new piece's,
+   and reclosed (unless 'was', what reopening gave), their unused ends go
+   back */
+EXTERNFN bool
+le_piece_reopen(le_piece_t *p);
+EXTERNFN void
+le_piece_reclose(le_piece_t *p, bool was);
 /* the current piece's code jumps into the block 'b' */
 EXTERNFN void
 le_piece_depend(CodeBufferObject *b);
@@ -157,9 +191,6 @@ psyco_code_piece(code_t *code);
    no longer roots, for the mark to free */
 EXTERNFN void
 le_pieces_release(le_code_extra_t *x);
-/* the pieces of 'x' are no longer roots: its code went cold */
-EXTERNFN void
-le_pieces_unroot(le_code_extra_t *x);
 
 /* whether 'o' may die while code specialised on it lives
    (codemanager.c:looks_short_lived) */
@@ -199,19 +230,21 @@ le_piece_continue_shared(vinfo_array_t *a);
    le_touch_add is told of the jump ending at 'jump' that the stub running
    now is about to patch to 'target': touched if that is code of the
    current piece. */
-EXTERNVAR le_piece_t *le_stub_piece;
-EXTERNVAR void *le_stub_record;
-#define LE_STUB_ENTER(p, record)                    \
-    le_piece_t *_le_was_stub_piece = le_stub_piece; \
-    void *_le_was_stub_record = le_stub_record;     \
-    le_stub_piece = (p);                            \
-    le_stub_record = (record)
-#define LE_STUB_LEAVE() \
-    (le_stub_piece = _le_was_stub_piece, le_stub_record = _le_was_stub_record)
+#define LE_STUB_ENTER(p, record)                                \
+    le_piece_t *_le_was_stub_piece = le_compiler()->stub_piece; \
+    void *_le_was_stub_record = le_compiler()->stub_record;     \
+    le_compiler()->stub_piece = (p);                            \
+    le_compiler()->stub_record = (record)
+#define LE_STUB_LEAVE()                              \
+    (le_compiler()->stub_piece = _le_was_stub_piece, \
+     le_compiler()->stub_record = _le_was_stub_record)
 EXTERNFN code_t *
 le_touch_enter(le_piece_t *p, void *record);
 EXTERNFN void
 le_touch_add(code_t *jump, code_t *target);
+/* where the rel32 ending at 'end' goes */
+EXTERNFN code_t *
+le_jump_target(code_t *end);
 /* A jump of a return site's chain (returns.h), ending at 'jump', is
    touched as a stub's is: its record is 'record', in the piece 'from'
    holding the call, its stub 'stub' the site's, and le_touch_add_jump is
@@ -226,6 +259,19 @@ EXTERNFN bool
 le_touch_known(le_piece_t *p, void *record);
 EXTERNFN void
 le_touch_forget(le_piece_t *p, void *record);
+/* A direct call from compiled code into another code object's compiled
+   code, or its own, is touched too, at the same marks, but only to count
+   that code as run: the callee is never freed while its caller lives.
+   Armed, the call goes to le_touch_call_glue (x64/iprocessor.c), which
+   runs le_touch_call_enter with the call's return address: the call goes
+   to its code again, which goes on as called, and the callee's code
+   object has run since the mark. le_touch_add_call: the current piece's
+   call returning to 'ret', to code of the piece 'to', is a rel32 call,
+   or, 'far', a mov of the address into R10 and a call of R10. */
+EXTERNFN void
+le_touch_add_call(code_t *ret, bool far, le_piece_t *to);
+EXTERNFN code_t *
+le_touch_call_enter(code_t *ret);
 /* A promotion's cases are touched the same way: at those marks, a case of a
    site of a piece that lives leaves the site's cache
    (dispatcher.c:psyco_promotion_arm), so that its next run asks
@@ -329,12 +375,89 @@ typedef struct le_compile_guard_s {
     le_piece_t *piece;
     int depth, nopen, npieces, njournal, tries;
     PyObject *exc_type, *exc_value, *exc_tb;
+    /* the compile it interrupted on this thread, if any: its state that
+       this one starts without, put back when this one ends */
+    bool keep_facts;
+    parked_state_t *offered_ps;
+    PsycoObject *offered_po;
+    /* the first block its compile listed at a merge point, and how many
+       blocks had been published there then (psyco_published_same) */
+    CodeBufferObject *first;
+    long first_published;
 #if ALL_CHECKS
     const char *respawn_file; /* dispatcher.h:LE_RESPAWN_SITE's, restored */
     int respawn_line;
+    /* where the code its compile makes and the notes it takes begin in
+       le_compiler_t's: what its pop moves (psyco_code_move_made) */
+    int nmade;
+    long nnotes;
 #endif
 } le_compile_guard_t;
-EXTERNVAR le_compile_guard_t *psyco_compile_guard;
+
+/* What the compiles open on a thread keep while they run: each thread has
+   its own, made the first time it is asked for and freed when the thread
+   ends (le_compiler). Another thread compiles in its own, so a compile
+   that lets the GIL go part-way (Python run by a collection or a free, or
+   a C call that releases it) finds its state as it left it. A compile
+   entered from run time while another is open on the same thread (Python
+   that such a collection or free runs) works in the same one, above what
+   the other has made: each compile guard marks where its compile's own
+   begins. */
+typedef struct le_compiler_s {
+    le_compile_guard_t *guard; /* the innermost, or NULL */
+    int depth;                 /* LE_COMPILE_BEGIN's count */
+    le_piece_t *piece;         /* the current piece (LE_PIECE_ENTER) */
+    /* the stub running now, of the piece 'stub_piece' (LE_STUB_ENTER) */
+    le_piece_t *stub_piece;
+    void *stub_record;
+    /* blocks registered under the open guards, to unregister if the
+       compile is abandoned (codemanager.c) */
+    CodeBufferObject **journal;
+    int njournal, journalcap;
+    /* the extents being written, and the pieces whose compile runs,
+       innermost last (codemanager.c) */
+    struct open_extent_s *open_ext;
+    int nopen, opencap;
+    le_piece_t **open_pieces;
+    int nopen_pieces, open_piecescap;
+    /* dispatcher.c's: the stub entered (stub_frame_begin, stub_word_enter),
+       the state offered to the next block (psyco_park_offer), and
+       whether the compare at a promotion's own instruction runs, when no
+       known fact is dropped (compatible_unused_fact) */
+    le_call_record_t **stub_frame_word;
+    stub_word_t stub_word;
+    parked_state_t *offered_ps;
+    PsycoObject *offered_po;
+    bool keep_facts;
+    /* pycompiler.c's entry guard being respawned */
+    struct changed_global_s *respawning_global;
+    /* the return site whose call's block ended at 'room_at', which wants
+       the room after it (psyco_code_close), and the inline code being
+       compiled into a room (dispatcher.c) */
+    struct le_return_site_s *room_site;
+    code_t *room_at;
+    struct le_in_place_s *in_place;
+#if ALL_CHECKS
+    /* the code made and the relocations noted by the compiles open
+       (psyco.h), each guard's above where it began (codemanager.c) */
+    struct made_s *made;
+    int nmade, madecap;
+    struct note_s *notes;
+    long nnotes;
+    int notescap;
+#endif
+} le_compiler_t;
+EXTERNVAR _Thread_local le_compiler_t *le_compiler_here
+    __attribute__((tls_model("initial-exec")));
+EXTERNFN le_compiler_t *
+le_compiler_make(void);
+/* this thread's */
+static inline le_compiler_t *
+le_compiler(void)
+{
+    le_compiler_t *c = le_compiler_here;
+    return __builtin_expect(c != NULL, 1) ? c : le_compiler_make();
+}
 EXTERNFN void
 psyco_guard_push(le_compile_guard_t *g);
 EXTERNFN void
@@ -343,6 +466,22 @@ EXTERNFN void
 psyco_guard_retry(le_compile_guard_t *g);
 EXTERNFN void
 psyco_guard_abandon(void); /* for psyco_out_of_memory */
+/* The compile under the current guard is undone as if it had run out of
+   memory, and goes on to its end: what it made is unlisted and freed by
+   the next mark. Only before anything outside the compile has reached its
+   code, as when another compile has meanwhile published what it made
+   (another thread's, or one Python run part-way through it began). */
+EXTERNFN void
+psyco_guard_undo(void);
+/* 'b', the block the compile running began with at a merge point and
+   returns, or the block of the same state that another compile published
+   there meanwhile, this compile then undone */
+EXTERNFN CodeBufferObject *
+psyco_published_same(CodeBufferObject *b);
+#if ALL_CHECKS
+/* compiles so undone: lejit._core._stats()['compiles_dropped'] */
+EXTERNVAR long le_stat_compiles_dropped;
+#endif
 
 /* code buffers created so far; the next one's serial */
 EXTERNVAR unsigned long psyco_next_serial;
@@ -392,8 +531,9 @@ EXTERNVAR long psyco_stat_code_bytes;
 #endif
 
 /* LE_COMPILE_BEGIN/END bracket each way in from run time, by how the
-   compiler was entered; le_compile_depth counts the compiles open, during
-   which no scan or mark runs, and the outermost keeps the compiler's
+   compiler was entered; le_compiler_t.depth counts a thread's compiles
+   open, and le_compiles_open the threads with one, during which no mark
+   runs. The outermost on a thread keeps the compiler's
    allocations out of tracemalloc (le_untraced_begin). Checked builds time
    the outermost (lejit._core._stats()), so a compile nested in another
    isn't counted twice; codestats builds keep its kind. A normal build reads
@@ -406,9 +546,9 @@ enum {
     LE_ENTER_PROMOTION,
     LE_ENTER_KINDS
 };
-EXTERNVAR int le_compile_depth;
 /* from begin to end, while tracemalloc traces, the compiler's allocations
-   are made past it; nested calls do nothing */
+   are made past it; counted, on every thread, so that only the last end
+   puts tracemalloc back */
 EXTERNFN void
 le_untraced_begin(void);
 EXTERNFN void
@@ -428,32 +568,22 @@ le_tracemalloc_tracing(void);
    calls that check it, such as a dict lookup comparing keys, which would
    fail and change what it compiles. */
 #if ALL_CHECKS
-/* the relocations and code of the outermost compile (psyco.h) */
-EXTERNFN void
-psyco_code_move_begin(void);
 EXTERNVAR long psyco_stat_code_moved[3];
-EXTERNFN void
-psyco_code_move_made(void);
-#else
-#define psyco_code_move_begin() ((void)0)
-#define psyco_code_move_made() ((void)0)
 #endif
-#if ALL_CHECKS
-/* the thread whose compile is open. The compile's state is global, so no
-   other thread may compile or run compiled code until it ends; one that
-   does stops the process (le_compile_thread_check) */
-EXTERNVAR unsigned long le_compile_thread;
+/* the threads with a compile open: nothing is freed while any is (a
+   compile holds pointers into code and records it hasn't published) */
+EXTERNVAR int le_compiles_open;
+/* records whose code died while a compile was open, freed once none is
+   (lejit.c) */
+EXTERNVAR bool le_records_queued;
 EXTERNFN void
-le_compile_thread_check(const char *what);
-#define LE_COMPILE_THREAD_SET(id) (le_compile_thread = (id))
-#else
-#define LE_COMPILE_THREAD_SET(id) ((void)0)
-#endif
+le_records_free_queued(void);
+EXTERNFN bool
+le_records_pending_is_own(int (*func)(void *));
 static inline void
 le_outer_compile_begin(void)
 {
-    LE_COMPILE_THREAD_SET(PyThread_get_thread_ident());
-    psyco_code_move_begin();
+    le_compiles_open++;
     le_untraced_begin();
 #if LE_HAS_PY_RECURSION_REMAINING
     PyThreadState_GET()->recursion_headroom++;
@@ -465,9 +595,9 @@ le_outer_compile_end(void)
 #if LE_HAS_PY_RECURSION_REMAINING
     PyThreadState_GET()->recursion_headroom--;
 #endif
-    psyco_code_move_made();
     le_untraced_end();
-    LE_COMPILE_THREAD_SET(0);
+    if (--le_compiles_open == 0 && le_records_queued)
+        le_records_free_queued();
 }
 #if ALL_CHECKS || LE_CODESTATS
 EXTERNFN long
@@ -477,31 +607,31 @@ EXTERNVAR int psyco_stat_compile_kind; /* the outermost entry's kind */
 #if ALL_CHECKS
 EXTERNVAR long psyco_stat_compile_ns[LE_ENTER_KINDS];
 EXTERNVAR long psyco_stat_compile_count[LE_ENTER_KINDS];
-#define LE_COMPILE_BEGIN(kind)                                  \
-    long _le_t0 = le_compile_depth++                            \
-                      ? (le_compile_thread_check("compile"), 0) \
-                      : (le_outer_compile_begin(),              \
+#define LE_COMPILE_BEGIN(kind)                     \
+    long _le_t0 = le_compiler()->depth++           \
+                      ? 0                          \
+                      : (le_outer_compile_begin(), \
                          psyco_stat_compile_kind = (kind), le_now_ns())
 #define LE_COMPILE_END(kind)                                     \
     do {                                                         \
-        if (--le_compile_depth == 0) {                           \
+        if (--le_compiler()->depth == 0) {                       \
             psyco_stat_compile_ns[kind] += le_now_ns() - _le_t0; \
             psyco_stat_compile_count[kind]++;                    \
             le_outer_compile_end();                              \
         }                                                        \
     } while (0)
 #elif LE_CODESTATS
-#define LE_COMPILE_BEGIN(kind)                             \
-    (void)(le_compile_depth++ ? 0                          \
-                              : (le_outer_compile_begin(), \
-                                 psyco_stat_compile_kind = (kind)))
+#define LE_COMPILE_BEGIN(kind)                                 \
+    (void)(le_compiler()->depth++ ? 0                          \
+                                  : (le_outer_compile_begin(), \
+                                     psyco_stat_compile_kind = (kind)))
 #define LE_COMPILE_END(kind) \
-    ((void)(--le_compile_depth == 0 ? (le_outer_compile_end(), 0) : 0))
+    ((void)(--le_compiler()->depth == 0 ? (le_outer_compile_end(), 0) : 0))
 #else
 #define LE_COMPILE_BEGIN(kind) \
-    ((void)(le_compile_depth++ ? 0 : (le_outer_compile_begin(), 0)))
+    ((void)(le_compiler()->depth++ ? 0 : (le_outer_compile_begin(), 0)))
 #define LE_COMPILE_END(kind) \
-    ((void)(--le_compile_depth == 0 ? (le_outer_compile_end(), 0) : 0))
+    ((void)(--le_compiler()->depth == 0 ? (le_outer_compile_end(), 0) : 0))
 #endif
 
 /* A block at the start of a new extent (psyco_code_open, whose limit it

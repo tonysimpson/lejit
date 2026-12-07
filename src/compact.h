@@ -70,14 +70,17 @@ le_verify_heap(const char *op);
    keeps its size and place. LE_SLOT_UNSET: nothing, its word 0.
    LE_SLOT_OBJECT: a real object, which the block holds a reference to, or
    a block with the low bit set. LE_SLOT_LINK: always a block with the low
-   bit set, counted, so that a read needs no test. LE_SLOT_INT: a C long,
+   bit set, counted, so that a read needs no test. LE_SLOT_LINK_OR_NONE: a
+   link's word, or 0 for None, so that a linked structure's None doesn't
+   widen its slot to any object. LE_SLOT_INT: a C long,
    the int's value. LE_SLOT_FLOAT: a double, or, in a list's items only, a
    float constant tagged (LE_FLOAT_CONST_TAG): an instance's or a dict's slot
    may hold a NaN, whose bits can look tagged. LE_SLOT_BOOL: 0 or 1.
    LE_SLOT_NONE, _TRUE and _FALSE: that object, the word unused. Only
-   LE_SLOT_OBJECT and _LINK hold a reference (LE_SLOT_HOLDS). A virtual value
-   of another kind is boxed, LE_SLOT_OBJECT. Formats only widen
-   (le_format_join): unset, then one raw format, then a link, then any object.
+   LE_SLOT_OBJECT, _LINK and _LINK_OR_NONE hold a reference (LE_SLOT_HOLDS),
+   the last none where its word is 0. A virtual value of another kind is
+   boxed, LE_SLOT_OBJECT. Formats only widen (le_format_join): unset, then
+   one raw format, then a link, then a link or None, then any object.
  */
 enum {
     LE_SLOT_OBJECT,
@@ -88,14 +91,19 @@ enum {
     LE_SLOT_FALSE,
     LE_SLOT_BOOL,
     LE_SLOT_LINK,
+    LE_SLOT_LINK_OR_NONE,
     LE_SLOT_UNSET,
     LE_SLOT_KINDS
 };
-#define LE_SLOT_HOLDS(kind) \
-    ((kind) == LE_SLOT_OBJECT || (kind) == LE_SLOT_LINK)
+#define LE_SLOT_HOLDS(kind)                                \
+    ((kind) == LE_SLOT_OBJECT || (kind) == LE_SLOT_LINK || \
+     (kind) == LE_SLOT_LINK_OR_NONE)
+#define LE_SLOT_LINKS(kind)                              \
+    ((kind) == LE_SLOT_LINK || (kind) == LE_SLOT_NONE || \
+     (kind) == LE_SLOT_LINK_OR_NONE)
 /* the narrowest format that holds what formats a and b hold: True and
-   False widen to a raw bool, any other two different formats to any
-   object */
+   False widen to a raw bool, a link and None to a link or None, any other
+   two different formats to any object */
 static inline int
 le_format_join(int a, int b)
 {
@@ -106,6 +114,8 @@ le_format_join(int a, int b)
     if ((a == LE_SLOT_TRUE || a == LE_SLOT_FALSE || a == LE_SLOT_BOOL) &&
         (b == LE_SLOT_TRUE || b == LE_SLOT_FALSE || b == LE_SLOT_BOOL))
         return LE_SLOT_BOOL;
+    if (LE_SLOT_LINKS(a) && LE_SLOT_LINKS(b))
+        return LE_SLOT_LINK_OR_NONE;
     return LE_SLOT_OBJECT;
 }
 #define LE_LAYOUT_SLOTS_MAX 16 /* the order packs a slot in 4 bits */

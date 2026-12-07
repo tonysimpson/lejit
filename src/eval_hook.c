@@ -261,10 +261,11 @@ compile_entry(PyCodeObject *co, le_code_extra_t *x, PyObject *globals,
     psyco_guard_push(&g);
     if (sigsetjmp(g.env, 0) == 0) {
         LE_PIECE_ENTER(le_piece_begin(x, NULL));
-        le_current_piece->entry = 1;
+        le_compiler()->piece->entry = 1;
         po = PsycoObject_FromCode(co, globals, builtins, mergepoints,
                                   DEFAULT_RECURSION);
-        codebuf = psyco_compile_code(po, PsycoObject_Ready(po));
+        codebuf = psyco_published_same(
+            psyco_compile_code(po, PsycoObject_Ready(po)));
         LE_PIECE_LEAVE();
     }
     psyco_guard_pop(&g);
@@ -289,7 +290,7 @@ le_gen_body_compile(PyCodeObject *co, le_code_extra_t *x, PyObject *globals,
     psyco_guard_push(&g);
     if (sigsetjmp(g.env, 0) == 0) {
         LE_PIECE_ENTER(le_piece_begin(x, NULL));
-        le_current_piece->entry = 1;
+        le_compiler()->piece->entry = 1;
         po = PsycoObject_FromBody(co, globals, builtins, mergepoints,
                                   DEFAULT_RECURSION, &x->body_stack);
         po->pr.thrown = thrown ? LE_THROWN_UNSTARTED : 0;
@@ -329,7 +330,7 @@ le_gen_pause_compile(PyCodeObject *co, le_code_extra_t *x, PyObject *globals,
     psyco_guard_push(&g);
     if (sigsetjmp(g.env, 0) == 0) {
         LE_PIECE_ENTER(le_piece_begin(x, NULL));
-        le_current_piece->entry = 1;
+        le_compiler()->piece->entry = 1;
         po = PsycoObject_FromBodyPause(co, globals, builtins, mergepoints,
                                        DEFAULT_RECURSION, &x->body_stack, p);
         codebuf = psyco_compile_code(po, NULL);
@@ -366,11 +367,12 @@ compile_segment_entry(PyCodeObject *co, le_code_extra_t *x, PyObject *globals,
     psyco_guard_push(&g);
     if (sigsetjmp(g.env, 0) == 0) {
         LE_PIECE_ENTER(le_piece_begin(x, NULL));
-        le_current_piece->entry = 1;
+        le_compiler()->piece->entry = 1;
         po = PsycoObject_FromCode(co, globals, builtins, mergepoints,
                                   DEFAULT_RECURSION);
         LOC_SEGMENT = vinfo_new(CompileTime_NewSk(sk_new(1, SkFlagFixed)));
-        codebuf = psyco_compile_code(po, PsycoObject_Ready(po));
+        codebuf = psyco_published_same(
+            psyco_compile_code(po, PsycoObject_Ready(po)));
         LE_PIECE_LEAVE();
     }
     psyco_guard_pop(&g);

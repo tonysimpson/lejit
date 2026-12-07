@@ -282,6 +282,10 @@ typedef struct {
        any other, whose threshold compare is all a changed setting needs
        (psyfunc.c:gen_resume_words), with no test after it */
     char resumed_gen;
+    /* the value being let go of is the last thing the instruction being
+       compiled does, its stack and locals already as after it: a free it
+       makes can hand the frame to ceval (LE_TAKEOVER_FREED) */
+    char free_ends;
     int stack_base;  /* number of items before the stack in LOC_LOCALS_PLUS */
     int stack_level; /* see note below */
     int inline_tail; /* the tail (LE_CONT_TAIL) of the instruction being

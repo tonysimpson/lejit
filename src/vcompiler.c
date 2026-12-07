@@ -565,6 +565,38 @@ direct_read_vinfo(vinfo_t *vi, char *data)
     }
 }
 
+/* the objects built while psyco_direct_once_begin is on, each held */
+static struct {
+    vinfo_t *vi;
+    PyObject *o;
+} *once;
+static int nonce = -1, once_size;
+
+DEFINEFN void
+psyco_direct_once_begin(void)
+{
+    extra_assert(nonce < 0);
+    nonce = 0;
+}
+
+DEFINEFN void
+psyco_direct_once_put(vinfo_t *vi, PyObject *o)
+{
+    if (nonce < 0 ||
+        le_grow(&once, &once_size, nonce + 1, 16, sizeof *once) < 0)
+        return; /* out of memory: built again where held again */
+    Py_INCREF(o);
+    once[nonce].vi = vi;
+    once[nonce++].o = o;
+}
+
+DEFINEFN void
+psyco_direct_once_end(void)
+{
+    while (nonce > 0) Py_DECREF(once[--nonce].o);
+    nonce = -1;
+}
+
 DEFINEFN
 PyObject *
 direct_xobj_vinfo(vinfo_t *vi, char *data)
@@ -582,11 +614,23 @@ direct_xobj_vinfo(vinfo_t *vi, char *data)
                 o = (PyObject *)CompileTime_Get(vi->source)->value;
                 break;
 
-            case VirtualTime:
-                if (VirtualTime_Get(vi->source)->direct_compute_fn == NULL)
+            case VirtualTime: {
+                source_virtual_t *sv = VirtualTime_Get(vi->source);
+                int i;
+                if (sv->direct_compute_fn == NULL)
                     Py_FatalError("Psyco: value not directly computable");
-                return VirtualTime_Get(vi->source)
-                    ->direct_compute_fn(vi, data);
+                if (nonce < 0 || !sv->direct_hands_off)
+                    return sv->direct_compute_fn(vi, data);
+                for (i = 0; i < nonce; i++)
+                    if (once[i].vi == vi) {
+                        Py_INCREF(once[i].o);
+                        return once[i].o;
+                    }
+                o = sv->direct_compute_fn(vi, data);
+                if (o != NULL)
+                    psyco_direct_once_put(vi, o);
+                return o;
+            }
         }
         Py_XINCREF(o);
     }
@@ -834,32 +878,40 @@ psyco_assert_field(PsycoObject *po, vinfo_t *vi, defield_t df, long value)
 /*****************************************************************/
 
 typedef code_t *(*resume_fn_t)(PsycoObject *po, void *extra);
+/* 'users': the compiles of it open, on every thread, any of which may
+   run out of memory and start again from the parked state */
 typedef struct {
     parked_state_t state;
     resume_fn_t resume_fn;
     void *jump_to_fix;
+    int users;
 } coding_pause_t;
 
 static code_t *
-do_resume_coding_body(coding_pause_t *cp);
+do_resume_coding_body(coding_pause_t *cp, code_t *stub);
 /* a stub function: 'value' (RSI) is used only by promotions */
 static code_t *
 do_resume_coding(coding_pause_t *cp, long value)
 {
     code_t *r;
+    code_t *stub = le_jump_target((code_t *)cp->jump_to_fix);
     le_compile_guard_t g;
+    cp->users++;
     LE_COMPILE_BEGIN(LE_ENTER_PAUSE);
     psyco_guard_push(&g);
     if (sigsetjmp(g.env, 0) != 0)
         psyco_guard_retry(&g);
-    r = do_resume_coding_body(cp);
+    r = do_resume_coding_body(cp, stub);
     psyco_guard_pop(&g);
     LE_COMPILE_END(LE_ENTER_PAUSE);
+    if (--cp->users == 0 && le_compiler()->stub_piece == NULL)
+        psyco_park_release(&cp->state);
     return psyco_code_moved(r);
 }
 
+/* 'stub': where the pause's jump went when its compile began */
 static code_t *
-do_resume_coding_body(coding_pause_t *cp)
+do_resume_coding_body(coding_pause_t *cp, code_t *stub)
 {
     /* called when entering a coding_pause (described by 'cp'). The compile
        consumes the state, so it starts from a copy, and the parked one is
@@ -875,14 +927,19 @@ do_resume_coding_body(coding_pause_t *cp)
     target = (cp->resume_fn)(po, cp + 1);
     psyco_park_offer(NULL, NULL);
 
+    /* another compile of the pause, begun while this one ran, repointed
+       its jump first: that code stays, and this one's goes */
+    if (le_jump_target((code_t *)cp->jump_to_fix) != stub) {
+        psyco_guard_undo();
+        return le_jump_target((code_t *)cp->jump_to_fix);
+    }
+
     /* then fix the jump to point to 'target'. The state stays parked
        with the stub's piece: the stub is the jump's touch stub, and
        compiles again once the code is freed unused. A stub kept for good
        is never entered again. */
     le_touch_add((code_t *)cp->jump_to_fix, target);
     change_cond_jump_target(cp->jump_to_fix, target);
-    if (le_stub_piece == NULL)
-        psyco_park_release(&cp->state);
     return target;
 }
 
@@ -926,6 +983,7 @@ psyco_coding_pause(PsycoObject *po, condition_code_t jmpcondition,
                                             the branch */
     extra_assert(!HAS_CCREG(po));
     cp->resume_fn = resume_fn;
+    cp->users = 0;
     if (extrasize > 0) /* 'extra' may be NULL */
         memcpy(cp + 1, extra, extrasize);
     psyco_stub_set_release(cp, &coding_pause_release);
@@ -951,10 +1009,11 @@ psyco_resume_compile(PsycoObject *po, void *extra)
     /* check that we are not compiling recursively, or at least not too deeply
      */
     extra_assert(psyco_code_open_count() < OPEN_EXTENTS_MAX);
-    b = psyco_compile_code(po, mp);
-    if (le_stub_piece != NULL && b->piece != NULL &&
-        b->piece != le_current_piece && b->piece != le_stub_piece)
-        le_edge_add(le_stub_piece, b->piece, 0);
+    b = psyco_published_same(psyco_compile_code(po, mp));
+    if (le_compiler()->stub_piece != NULL && b->piece != NULL &&
+        b->piece != le_compiler()->piece &&
+        b->piece != le_compiler()->stub_piece)
+        le_edge_add(le_compiler()->stub_piece, b->piece, 0);
     return (code_t *)b->codestart;
 }
 
@@ -1113,7 +1172,7 @@ psyco_compile(PsycoObject *po, mergepoint_t *mp, bool continue_compilation)
                while the user sees no progression in the execution of
                her program.
              */
-            psyco_compatible_keep_facts = false;
+            le_compiler()->keep_facts = false;
             return psyco_coding_pause(po, CC_ALWAYS_TRUE,
                                       &psyco_resume_compile, NULL, 0);
         }
@@ -1160,7 +1219,7 @@ psyco_compile(PsycoObject *po, mergepoint_t *mp, bool continue_compilation)
 
         /* a promotion's compare at its own instruction ends here: what is
            compiled next runs instructions (dispatcher.c) */
-        psyco_compatible_keep_facts = false;
+        le_compiler()->keep_facts = false;
         mp_new_block(po, mp);
         if (continue_compilation)
             return NULL; /* I won't actually compile myself, let the caller

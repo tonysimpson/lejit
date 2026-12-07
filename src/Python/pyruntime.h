@@ -172,6 +172,13 @@ le_thread_gil_taken(void);
 extern size_t
 le_gc_alloc_size(PyTypeObject *tp, Py_ssize_t nitems, size_t *presize);
 
+/* 'size' bytes from PyMem_Malloc for a GC object that is never tracked,
+   after a PyGC_Head that says so; NULL if out of memory */
+extern void *
+le_untracked_gc_alloc(size_t size);
+extern void
+le_untracked_gc_free(void *op);
+
 /* what tp_alloc(tp, 0) asks PyObject_Malloc for, for a GC type with no
    items, and in *presize how far into it the object starts */
 extern size_t

@@ -97,6 +97,10 @@ typedef enum {
 /* the words a return-site glue saves the tracked XMM registers in */
 #define LE_XMM_SAVE_WORDS 8
 EXTERNVAR const reg_t le_return_regs[LE_RETURN_PARTS];
+/* the registers a shape's parts may be in, as code that keeps them lays
+   them out (le_return_box): le_return_regs, then XMM0 to XMM5, where its
+   doubles are */
+#define LE_RETURN_SLOTS (2 * LE_RETURN_PARTS)
 #define REG_TRANSIENT_1 REG_X64_R10
 #define REG_TRANSIENT_2 REG_X64_R11
 

@@ -169,21 +169,33 @@ def code_made():
     return lejit._core._stats()['code_buffers']
 
 
+stays_checked = []
+
+
 def megamorphic_stays():
     # past MEGAMORPHIC_MAX classes each site goes to its megamorphic
     # version; once their groups are freed, a new class must go there too,
     # not compile again. A site in a freed group's code goes with it and
-    # counts again, so the sites inside go megamorphic later. The genexpr's
-    # sites have no limit.
+    # counts again, so the sites inside go megamorphic later (by round 10).
+    # The genexpr's sites have no limit. The first call checks that; the
+    # leak check's calls, whose results aren't compared, only make a few
+    # classes for each site and free them, as each full collection costs
+    # most of the case's time.
     total = 0
     grown = []
+    rounds = 2 if stays_checked else 50
     for f in USERS[:-1]:
         made = []
-        for i in range(50):
+        for i in range(rounds):
             total += one_round(i, [f])[0]
+            if not stays_checked:
+                gc.collect()
+                made.append(code_made())
+        if stays_checked:
             gc.collect()
-            made.append(code_made())
-        grown.append(made[-1] - made[29] < 3)
+        else:
+            grown.append(made[-1] - made[29] < 3)
+    stays_checked.append(True)
     return total, grown
 
 

@@ -14,8 +14,9 @@
    other virtual has no reference of its own: its parts have theirs, and the
    calls work on its run-time object parts (source_virtual_t's
    pyobject_mask), as it moves with them.
-   psyco_compact_block: compact v's block word, or NULL where v isn't
-   compact. psyco_compact_own: borrowed compact v owned, its block counted
+   psyco_compact_block: compact v's block word, or a link or None's, which
+   may be NULL at run time (RunTime_MaybeNull), or NULL where v is
+   neither. psyco_compact_own: borrowed compact v owned, its block counted
    up and its lender let go. psyco_virtual_own: virtual v's parts owned, at
    any depth: need_reference on each, or psyco_compact_own where v is
    compact. */
@@ -63,7 +64,11 @@ psyco_decref_v(PsycoObject *po, vinfo_t *v)
             break;
 
         case VirtualTime:
-            if ((block = psyco_compact_block(v)) != NULL)
+            if ((block = psyco_compact_block(v)) == NULL)
+                break;
+            if (is_maybe_null(block->source))
+                psyco_xdecref_rt(po, block);
+            else
                 psyco_decref_rt(po, block);
             break;
     }

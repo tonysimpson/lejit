@@ -247,17 +247,27 @@ data_free_unused(code_t *code, struct dmove_s *dm, vinfo_array_t *aa)
         if (a != NULL) {
             if (has_rtref(a->source)) {
                 PsycoObject *po = dm->po;
-                code_t *saved_code;
+                code_t *saved_code, *saved_limit;
                 a->source = remove_rtref(a->source);
 
+                /* the decref is written through 'po', whose blocks go on
+                   in a new extent past its limit: so in a buffer of its
+                   own, never in psyco_unify_code's stack buffer, which
+                   has no room, nor in code data_new_buffer would copy */
+                if (dm->private_codebuf == NULL)
+                    code = data_new_buffer(code, dm);
                 saved_code = po->code;
+                saved_limit = po->codelimit;
                 po->code = code;
+                po->codelimit = dm->code_limit;
                 if (is_maybe_null(a->source))
                     psyco_xdecref_rt(po, a);
                 else
                     psyco_decref_rt(po, a);
                 code = po->code;
+                dm->code_limit = po->codelimit;
                 po->code = saved_code;
+                po->codelimit = saved_limit;
 
                 if (code > dm->code_limit)
                     /* oops, buffer overflow. Start a new buffer */
