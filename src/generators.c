@@ -197,12 +197,15 @@ le_gen_stub_raise(le_gen_words_t *w, PyObject *sent, long k, long which)
     }
     /* the resume stored the running stub: finished again */
     w->call = LE_GEN_FINISHED_STUB(kind);
-    if (thrown)
-        return; /* CPython's throw() into a finished one raises what it got */
-    if (kind == LE_GEN_COROUTINE)
+    /* CPython's throw() into a finished generator raises what it got; a
+       coroutine refuses a send and a throw alike */
+    if (kind == LE_GEN_COROUTINE) {
+        if (thrown)
+            PyErr_Clear();
         PyErr_SetString(PyExc_RuntimeError,
                         "cannot reuse already awaited coroutine");
-    else
+    }
+    else if (!thrown)
         PyErr_SetNone(PyExc_StopIteration);
 }
 

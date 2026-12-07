@@ -10983,7 +10983,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 po->pr.thrown = 0;
                 PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)),
                                    NULL);
-#if LE_HAS_FRAME_INSTR_PTR
+#if LE_HAS_EXCEPTION_TABLE
                 /* the place is past the yield: ceval reads the table at
                    the unit before it */
                 handler_at = po->pr.next_instr - LE_UNIT;
