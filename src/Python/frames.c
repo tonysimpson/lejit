@@ -7876,6 +7876,7 @@ gen_hand_off(char *base)
     le_call_record_t *rec;
     le_frame_rec_t *fr;
     PyObject *g;
+    PyFrameObject *f;
     if (w->call == le_gen_handoff_stub)
         return true;
     if ((rec = le_gen_record(w)) == NULL || rec->count != 1 ||
@@ -7892,6 +7893,16 @@ gen_hand_off(char *base)
         PyErr_Clear();
         return false;
     }
+    /* the frame object ceval runs, the record's */
+#if LE_HAS_INTERPRETER_FRAME
+    f = le_gen_body_frame(
+        w, le_frame_function((le_frame_t *)((char *)g + LE_GEN_FRAME_OFS)));
+#else
+    f = le_gen_body_frame(w, NULL);
+#endif
+    if (f == NULL)
+        return false;
+    Py_DECREF(f);
     if ((fr = rec_make(word_at(base), base)) == NULL)
         return false;
     fr->body = 1;
@@ -8157,10 +8168,20 @@ gen_frame_again(le_frame_rec_t *fr, PyObject *sent, bool raised)
     return st;
 }
 
+#if LE_HAS_INTERPRETER_FRAME
+/* the place in the frame inside generator 'g': publish's marker
+   (genreal.c) while ceval isn't running it, which says it is ours */
+static inline _Py_CODEUNIT **
+gen_place_at(PyObject *g)
+{
+    return &LE_FRAME_PLACE((le_frame_t *)((char *)g + LE_GEN_FRAME_OFS));
+}
+#endif
+
 /* the body of the generator whose words are 'w' has ended in ceval: its
    kind's finished stub, its record's frame objects given what they keep,
-   and its tiny stack back to the pool. The stub still returns from the
-   stack: the pool keeps its words until this thread's next allocation. */
+   and its tiny stack back to the pool, whose words it keeps until this
+   thread's next allocation. */
 static void
 gen_ended(le_gen_words_t *w, char *base)
 {
@@ -8169,10 +8190,28 @@ gen_ended(le_gen_words_t *w, char *base)
     w->call = LE_GEN_FINISHED_STUB(le_gen_kind_of(co));
 #if !LE_HAS_INTERPRETER_FRAME
     (*word)->level[0].frame->f_gen = NULL;
+#else
+    {
+        /* nothing in the generator's frame is its own: ceval cleared it,
+           or gave it to the frame object (frame.c:take_ownership), which
+           leaves the words in place */
+        le_frame_t *gf =
+            (le_frame_t *)((char *)(*word)->gen + LE_GEN_FRAME_OFS);
+        le_gen_frame_set_depth(gf, -le_code_nlocalsplus(co));
+        gf->f_locals = NULL;
+#if LE_HAS_FRAME_STACKREFS
+        gf->f_funcobj = PyStackRef_NULL;
+#elif LE_HAS_FRAME_EXECUTABLE || LE_HAS_FRAME_FUNCOBJ
+        gf->f_funcobj = NULL;
+#else
+        gf->f_func = NULL;
+#endif
+    }
 #endif
     le_frame_take_ownership(word, -1);
     le_frame_release(word);
     le_gen_stack_free(w->stack);
+    w->stack = le_gen_no_stack;
 }
 
 /* The context a yield of 'result' by ceval, of code 'co', returns in,
@@ -8194,21 +8233,28 @@ ceval_yield_context(PyCodeObject *co, PyObject **result)
 }
 
 DEFINEFN le_gen_handoff_t
-le_gen_handoff_resumed(char *base, PyObject *sent, long k, le_gen_words_t *w,
+le_gen_handoff_resumed(char *sp, PyObject *sent, long k, le_gen_words_t *w,
                        long *out)
 {
     le_gen_handoff_t to = {NULL, 0};
+    char *base = LE_GEN_FRAME_BASE(w->stack);
     le_frame_rec_t *fr = rec_at(base);
     bool raised = k == LE_RETURN_ERROR, paused;
     struct resume_s *st;
     PyObject *g, *result;
     PyCodeObject *co;
     uintptr_t cf;
+#if LE_HAS_INTERPRETER_FRAME
+    _Py_CODEUNIT *marker;
+#endif
     out[1] = (long)w;
     if (fr == NULL || fr->gen == NULL)
         psyco_fatal_msg("a generator handed to ceval has no record");
     g = fr->gen;
     co = le_pyframe_code(fr->level[0].frame);
+#if LE_HAS_INTERPRETER_FRAME
+    marker = *gen_place_at(g);
+#endif
     if (fr->in_ceval)
         st = gen_frame_again(fr, sent, raised);
     else if ((st = gen_frame_build(fr, base, sent, raised)) == NULL &&
@@ -8221,11 +8267,14 @@ le_gen_handoff_resumed(char *base, PyObject *sent, long k, le_gen_words_t *w,
         to.r10 = k;
         return to;
     }
+    /* the frame holds the value sent, pushed */
+    if (!raised)
+        Py_DECREF(sent);
     Py_INCREF(g); /* the run may drop every other reference */
     cf = le_thread_state_get()->current_frame;
     /* a walk from ceval's calls starts at the resume's return address,
        with the resumer's frame base above it */
-    le_thread_state_get()->current_frame = (uintptr_t)(base + sizeof(long));
+    le_thread_state_get()->current_frame = (uintptr_t)(sp + sizeof(long));
     result = st != NULL ? gen_ceval_run(g, st, &paused) : NULL;
     le_thread_state_get()->current_frame = cf;
     if (st == NULL)
@@ -8241,6 +8290,9 @@ le_gen_handoff_resumed(char *base, PyObject *sent, long k, le_gen_words_t *w,
     }
     else
         gen_ended(w, base);
+#if LE_HAS_INTERPRETER_FRAME
+    *gen_place_at(g) = marker;
+#endif
     Py_DECREF(g);
     out[0] = (long)result;
     return to;
@@ -8264,6 +8316,9 @@ gen_call_returned(le_frame_rec_t *fr, char *base, le_call_record_t *rec,
     uintptr_t cf;
     bool paused, boxed = false;
     int i;
+#if LE_HAS_INTERPRETER_FRAME
+    _Py_CODEUNIT *marker;
+#endif
     fr->handoff_ret = (code_t *)r.target; /* where gen_frame_build reads */
     if (!raised) {
         /* a compiled callee's return is in its context k, which may be a
@@ -8285,6 +8340,9 @@ gen_call_returned(le_frame_rec_t *fr, char *base, le_call_record_t *rec,
         fr->handoff_ret = NULL;
         return r;
     }
+#if LE_HAS_INTERPRETER_FRAME
+    marker = *gen_place_at(g);
+#endif
     st = gen_frame_build(fr, base, result, raised);
     if (st == NULL) {
         /* the frame goes on compiled, with the call's return as it came */
@@ -8310,6 +8368,9 @@ gen_call_returned(le_frame_rec_t *fr, char *base, le_call_record_t *rec,
     }
     else
         gen_ended(w, base);
+#if LE_HAS_INTERPRETER_FRAME
+    *gen_place_at(g) = marker;
+#endif
     Py_DECREF(g);
     /* back to the resumer, as a yield returns: on the resumer's stack */
     *rax = (long)result;

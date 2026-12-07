@@ -633,13 +633,13 @@ le_gen_unstarted_frame_visit(struct le_gen_words_s *w, visitproc visit,
 EXTERNFN int
 le_code_unstarted_lasti(PyCodeObject *co);
 /* Called by le_gen_handoff_stub (x64/iprocessor.c) at a resume of a
-   generator handed to ceval, whose body's frame base is 'base', with the
-   value sent (borrowed) or, in context 'k' LE_RETURN_ERROR, the exception
-   set, and its words 'w'. Sets out[0] to what RAX goes on with and out[1]
-   to R11's. Where 'target' is NULL the stub returns as a yield does, in
-   context r10: ceval has yielded, or ended the body; else it goes on at
-   'target', the body's own yield, in context r10, as the resume would
-   have. */
+   generator handed to ceval, 'sp' the resumer's stack pointer, at the
+   return address of its call, with the value sent (a new reference) or,
+   in context 'k' LE_RETURN_ERROR, the exception set, and its words 'w'. Sets
+   out[0] to what RAX goes on with and out[1] to R11's. Where 'target' is NULL
+   the stub returns as a yield does, in context r10: ceval has yielded, or
+   ended the body; else it goes on at 'target', the body's own yield, in
+   context r10, as the resume would have. */
 typedef struct {
     code_t *target;
     long r10;
@@ -647,7 +647,7 @@ typedef struct {
 /* where a stub returns from, as a yield does: a lone ret (x64/iprocessor.c) */
 EXTERNVAR code_t *le_gen_handoff_ret;
 EXTERNFN le_gen_handoff_t
-le_gen_handoff_resumed(char *base, PyObject *sent, long k,
+le_gen_handoff_resumed(char *sp, PyObject *sent, long k,
                        struct le_gen_words_s *w, long *out);
 /* the return address in the word at 'at', the original where the stub
    replaced it */

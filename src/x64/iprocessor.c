@@ -1041,15 +1041,15 @@ psyco_write_respawn_stub(code_t *code)
 DEFINEVAR code_t *le_gen_handoff_stub;
 DEFINEVAR code_t *le_gen_handoff_ret;
 
-/* A generator handed to ceval is resumed here, its call address: as a
-   resume enters its body, with the stack pointer at its frame base (the
-   resumer's return address there, its frame base above), the value sent
-   in RAX, the context in R10 (returns.h: LE_RETURN_ERROR when thrown in)
-   and its words in R11. Nothing is pushed until the switch to the C
-   stack, below the frame base being the body's slots, its frame_obj word
-   first. frames.c:le_gen_handoff_resumed runs ceval and says where to go
-   on: back to the resumer as a yield returns (le_gen_handoff_ret), or
-   into the compiled body's yield, as the resume would have. */
+/* A generator handed to ceval is resumed here, its call address, as a
+   resume calls it (call first, generators.h): on the resumer's stack, its
+   return address at the stack pointer and its frame base above, the value
+   sent in RAX, the context in R10 (returns.h: LE_RETURN_ERROR when thrown
+   in) and its words in R11. The body's stack is left as it is.
+   frames.c:le_gen_handoff_resumed runs ceval and says where to go on:
+   back to the resumer as a yield returns (le_gen_handoff_ret), or into
+   the compiled body's yield, as the resume would have, with the stack
+   pointer as the call left it. */
 static void
 write_gen_handoff_stub(PsycoObject *po)
 {

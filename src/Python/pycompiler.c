@@ -1270,9 +1270,6 @@ _Static_assert(sizeof(PyTryBlock) == 3 * sizeof(int),
                "LeJIT: a frame's block is not three ints");
 #endif
 
-static bool
-is_offset_int(vinfo_t *v);
-
 /* A resumed generator's word i (a local, cell, free variable or stack
    item, in the frame's order) that its frame still holds
    (vcompiler.c:PsycoObject_FromGenFrame): a virtual value, one source
@@ -1729,7 +1726,7 @@ frame_word_store(PsycoObject *po, int k, vinfo_t *v)
         return ok;
     }
 #if LE_HAS_TAGGED_LASTI
-    if (is_offset_int(v))
+    if (psyco_is_offset_int(v))
         return psyco_put_nth_field(po, frame, FRAME_localsplus, k, v);
 #endif
 #if LE_HAS_FRAME_STACKREFS
@@ -2386,8 +2383,8 @@ offset_int(int offset)
 #endif
 }
 
-static bool
-is_offset_int(vinfo_t *v)
+DEFINEFN bool
+psyco_is_offset_int(vinfo_t *v)
 {
     source_known_t *sk;
     if (!is_compiletime(v->source))
@@ -10709,7 +10706,7 @@ compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
         case RERAISE:
             if (oparg) {
                 v = NTOP(oparg + 1);
-                if (is_offset_int(v))
+                if (psyco_is_offset_int(v))
                     raise_lasti = offset_int_value(v);
                 else {
                     /* a frame resumed inside the handler holds the int
@@ -11035,7 +11032,7 @@ compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
             bool ok = true;
             if (oparg)
                 POP(res);
-            if (psyco_knowntobe(TOP(), 0) || is_offset_int(TOP()))
+            if (psyco_knowntobe(TOP(), 0) || psyco_is_offset_int(TOP()))
                 POP_DECREF();
             else
                 ok = pop_except_handler(po, true);
@@ -11085,7 +11082,7 @@ compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
                 vinfo_decref(v, po);
                 goto fine;
             }
-            if (is_offset_int(v)) {
+            if (psyco_is_offset_int(v)) {
                 /* back to just after the CALL_FINALLY */
                 JUMPTO(offset_int_value(v));
                 vinfo_decref(v, po);

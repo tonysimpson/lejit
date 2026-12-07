@@ -603,23 +603,15 @@ typedef struct {
 #endif
 } resume_level_t;
 
-/* whether level 'level' of the frame being compiled can be handed to
-   ceval at a call: a generator's body only where it is resumed on its
-   generator's frame or segment (GENEXPR_RESUMABLE), whose frame ceval
-   goes on with; not one with a generator compiled into its loop, which
-   only compiled code can make real */
+/* whether no item on level 'level''s stack is one only compiled code can
+   make real (level_resumable) */
 static bool
-level_resumable(PsycoObject *po, int level)
+level_stack_resumable(PsycoObject *po, int level)
 {
     PyCodeObject *co = psyco_level_code(po, level);
     vinfo_t **locals = psyco_level_vlocals(po, level) + INDEX_LOC_LOCALS_PLUS;
     int count = psyco_level_vlocals_count(po, level) - INDEX_LOC_LOCALS_PLUS;
     int i, stack_base = count - co->co_stacksize;
-    if ((co->co_flags & LE_BODY_FLAGS) &&
-        CompileTime_Get(
-            psyco_level_vlocals(po, level)[GENEXPR_SLOT_MODE(co)]->source)
-                ->value != GENEXPR_RESUMABLE)
-        return false;
     if (stack_base < le_code_nlocalsplus(co))
         stack_base = le_code_nlocalsplus(co);
     for (i = stack_base; i < count && locals[i] != NULL; i++)
@@ -630,6 +622,23 @@ level_resumable(PsycoObject *po, int level)
             is_pseudo_exception_tuple(locals[i]))
             return false;
     return true;
+}
+
+/* whether level 'level' of the frame being compiled can be handed to
+   ceval at a call: a generator's body only where it is resumed on its
+   generator's frame or segment (GENEXPR_RESUMABLE), whose frame ceval
+   goes on with; not one with a generator compiled into its loop, which
+   only compiled code can make real */
+static bool
+level_resumable(PsycoObject *po, int level)
+{
+    PyCodeObject *co = psyco_level_code(po, level);
+    if ((co->co_flags & LE_BODY_FLAGS) &&
+        CompileTime_Get(
+            psyco_level_vlocals(po, level)[GENEXPR_SLOT_MODE(co)]->source)
+                ->value != GENEXPR_RESUMABLE)
+        return false;
+    return level_stack_resumable(po, level);
 }
 
 DEFINEFN bool
@@ -1233,6 +1242,25 @@ psyco_call_record_new(PsycoObject *po, bool site, bool resume, int lasti,
     call_record_new(po, site, resume, lasti, reg_pos);
 }
 
+/* whether one of the first 'kept' stack items of the frame being
+   compiled is a handler's lasti, which on a frame handed to ceval
+   (Python/frames.c:handoff_values) only an object can be */
+static bool
+stack_holds_lasti(PsycoObject *po, int kept)
+{
+#if LE_HAS_TAGGED_LASTI
+    vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
+    int i;
+    for (i = 0; i < kept; i++)
+        if (psyco_is_offset_int(stack_a[i]))
+            return true;
+#else
+    (void)po;
+    (void)kept;
+#endif
+    return false;
+}
+
 DEFINEFN void
 psyco_yield_record_new(PsycoObject *po, int lasti, const long *reg_pos)
 {
@@ -1251,6 +1279,16 @@ psyco_yield_record_new(PsycoObject *po, int lasti, const long *reg_pos)
     if (le_instr(le_code(psyco_level_code(po, d)), lasti).op == YIELD_FROM)
         lasti -= LE_UNIT;
 #endif
+    /* a body's own yield can be handed to ceval (Python/frames.c:
+       gen_hand_off), which goes on after it with the value sent pushed */
+    if (d == 0 && (po->pr.co->co_flags & LE_BODY_FLAGS) &&
+        psyco_generator_mode(po) == GENEXPR_BODY &&
+        level_stack_resumable(po, 0) && !stack_holds_lasti(po, nstack - 1) &&
+        level_gives(po, 0, reg_pos, nstack - 1) && resume_owned(po, reg_pos)) {
+        levels[0].takeover = LE_TAKEOVER_AFTER;
+        levels[0].at = lasti;
+        resume_blocks(po, 0, &levels[0]);
+    }
     po->call_record = NULL;
     po->call_record = record_build(po, levels, true, false, lasti, reg_pos);
 }

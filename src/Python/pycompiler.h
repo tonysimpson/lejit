@@ -81,6 +81,11 @@ PycException_Occurred(PsycoObject *po)
 EXTERNFN void
 PycException_Clear(PsycoObject *po);
 
+/* whether 'v' is a handler's lasti pushed on the stack (pycompiler.c:
+   offset_int) */
+EXTERNFN bool
+psyco_is_offset_int(vinfo_t *v);
+
 /* attribute 'name' of a module of exact type (a constant whose class
    the caller has checked), from its dict as a guarded constant, as a
    global is: true with *result a new vinfo, or NULL where the caller
