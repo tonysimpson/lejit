@@ -264,6 +264,26 @@ EXTERNFN void
 le_gen_stack_free(char *stack);
 EXTERNFN void
 le_gen_stacks_each(void (*fn)(char *stack, void *arg), void *arg);
+/* A stack's memory: this header, the stack, then its top's words
+   (le_gen_top_t), whose end is the stack's address. Class k holds stacks
+   of LE_GEN_POOL_MIN << k bytes, header included. Stacks handed out are
+   on the ring le_gen_handed_out, held by the GIL; stacks given back go
+   on their thread's free list of their class, the thread-local array of
+   lists le_gen_free_lists_at bytes from the thread pointer. The start
+   stub takes one inline (x64/iprocessor.c). */
+typedef struct le_gen_pool_head_s {
+    struct le_gen_pool_head_s *next, *prev;
+    int cls;
+} le_gen_pool_head_t;
+#define LE_GEN_POOL_HEAD ((sizeof(le_gen_pool_head_t) + 15) & ~(size_t)15)
+#define LE_GEN_POOL_MIN 512
+#define LE_GEN_POOL_CLASSES 12
+EXTERNVAR le_gen_pool_head_t le_gen_handed_out;
+EXTERNVAR long le_gen_free_lists_at;
+/* Stack the compiled code uses that it doesn't count as it compiles: a
+   call's return address into a glue, which then goes to the thread's
+   stack, and the few words a glue or a yield pushes and pops at once */
+#define LE_GEN_STACK_UNCOUNTED 256
 
 /* A virtual coroutine (GS 15): one made by an await's call and awaited
    at once runs its body as a plain call from the await

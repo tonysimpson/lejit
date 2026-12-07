@@ -389,17 +389,210 @@ gen_stub_write(code_t *code, long which, code_t *common)
     return code;
 }
 
-/* The start stub asks le_gen_start_enter for the body's entry and its new
-   tiny stack, whose top it gets the words copied to and the entry's
-   stack pointer stored in. It then switches as a yield's resume point
-   does (psyco_gen_resume_point) and goes to the entry; an error returns
-   at once in the error context. The running and finished stubs raise
-   their error on the resumer's stack (le_gen_stub_raise) and return in
-   the error context. */
+#define GEN_TOP_AT(field) \
+    (-(long)sizeof(le_gen_top_t) + (long)offsetof(le_gen_top_t, field))
+#define CODE_EXTRA_AT(field) ((long)offsetof(le_code_extra_t, field))
+/* cmp [rm + o], r; mov r, [base + index * scale + o] and back: offsets
+   of any size */
+#define CMP_R_O(r, rm, o) \
+    OFFSET_ENCODING(false, true, 1, 0x39, 0, 0, 0, 0, r, rm, o)
+#define MOV_R_X(r, base, o, index, scale) \
+    SIB_ENCODING(false, true, 1, 0x8B, 0, 0, 0, 0, r, base, o, index, scale)
+#define MOV_X_R(base, o, index, scale, r) \
+    SIB_ENCODING(false, true, 1, 0x89, 0, 0, 0, 0, r, base, o, index, scale)
+/* bsr r, rm: the index of rm's highest set bit */
+#define BSR_R_R(r, rm) DIRECT_ENCODING(true, 2, 0x0F, 0xBD, 0, 0, r, rm)
+_Static_assert(sizeof(((le_code_extra_t *)0)->cold) == 4,
+               "LeJIT: the start stub writes le_code_extra_t.cold as 4 bytes");
+_Static_assert(LE_GEN_POOL_MIN == 512,
+               "LeJIT: the start stub finds a stack's class for 512 bytes");
+
+/* The start stub's common path, entered as the stub is: a block's body
+   started with no C where a value's context sends None, its code's
+   record says how (psyco.h:le_code_extra_t.body_fast), its entry is
+   compiled for its function's globals and builtins, no parameter is a
+   block's word, and this thread's free list has a stack of the class the
+   body needs. It does what le_gen_start_enter does: takes the stack as
+   le_gen_stack_new does, fills its top, moves the parameters over from
+   the block, empties the slots after them, gives each free variable its
+   cell from the closure, and goes to the entry on the stack. Anything
+   else goes to 'slow', RAX, R10 and R11 as they came. */
+static code_t *
+gen_start_inline(code_t *code, code_t *slow)
+{
+    code_t *loop;
+    TEST_R_R(REG_X64_R10, REG_X64_R10);
+    FAR_COND_JUMP_TO(slow, CC_NE);
+    MOV_R_I(REG_X64_RCX, (long)Py_None);
+    CMP_R_R(REG_X64_RCX, REG_X64_RAX);
+    FAR_COND_JUMP_TO(slow, CC_NE);
+    /* a block's: its function after the words, where a real one has its
+       own tagged address */
+    MOV_R_O(REG_X64_RDX, REG_X64_R11, 2 * (long)sizeof(long));
+    TEST_R_I(REG_X64_RDX, LE_COMPACT_TAG);
+    FAR_COND_JUMP_TO(slow, CC_NE);
+    /* its code's record among the code's weak references
+       (psyco.h:le_code_extra_get) */
+    MOV_R_O(REG_X64_RCX, REG_X64_RDX, offsetof(PyFunctionObject, func_code));
+    MOV_R_O(REG_X64_RSI, REG_X64_RCX, offsetof(PyCodeObject, co_weakreflist));
+    MOV_R_I(REG_X64_RCX, (long)&CodeRecord_Type);
+    loop = code;
+    TEST_R_R(REG_X64_RSI, REG_X64_RSI);
+    FAR_COND_JUMP_TO(slow, CC_E);
+    CMP_R_O(REG_X64_RCX, REG_X64_RSI, offsetof(PyObject, ob_type));
+    BEGIN_SHORT_COND_JUMP(1, CC_E);
+    MOV_R_O(REG_X64_RSI, REG_X64_RSI, offsetof(PyWeakReference, wr_next));
+    JUMP_TO(loop);
+    END_SHORT_JUMP(1);
+    LEA_R_O(REG_X64_RSI, REG_X64_RSI, offsetof(code_record_t, x));
+    CMP_I8_O(0, REG_X64_RSI, CODE_EXTRA_AT(body_fast));
+    FAR_COND_JUMP_TO(slow, CC_E);
+    MOV_R_O(REG_X64_RDI, REG_X64_RSI, CODE_EXTRA_AT(body_entry[0]));
+    TEST_R_R(REG_X64_RDI, REG_X64_RDI);
+    FAR_COND_JUMP_TO(slow, CC_E);
+    MOV_R_I(REG_X64_RCX, (long)Py_None);
+    CMP_R_R(REG_X64_RCX, REG_X64_RDI);
+    FAR_COND_JUMP_TO(slow, CC_E);
+    MOV_R_O(REG_X64_RDI, REG_X64_RDI, offsetof(CodeBufferObject, codestart));
+    MOV_R_O(REG_X64_RCX, REG_X64_RDX,
+            offsetof(PyFunctionObject, func_globals));
+    CMP_R_O(REG_X64_RCX, REG_X64_RSI, CODE_EXTRA_AT(body_globals));
+    FAR_COND_JUMP_TO(slow, CC_NE);
+#if LE_HAS_FRAME_BUILTINS_OF_FUNCTION
+    MOV_R_O(REG_X64_RCX, REG_X64_RDX,
+            offsetof(PyFunctionObject, func_builtins));
+    CMP_R_O(REG_X64_RCX, REG_X64_RSI, CODE_EXTRA_AT(body_builtins));
+#else
+    /* the globals unchanged since their builtins were found to be the
+       entry's */
+    MOV_R_O(REG_X64_RCX, REG_X64_RCX, offsetof(PyDictObject, ma_version_tag));
+    CMP_R_O(REG_X64_RCX, REG_X64_RSI, CODE_EXTRA_AT(body_globals_version));
+#endif
+    FAR_COND_JUMP_TO(slow, CC_NE);
+    /* no parameter a block's word, which C makes real */
+    MOV_R_O(REG_X64_RCX, REG_X64_RSI, CODE_EXTRA_AT(body_nparams));
+    LEA_R_O(REG_X64_R8, REG_X64_R11, 3 * (long)sizeof(long));
+    loop = code;
+    TEST_R_R(REG_X64_RCX, REG_X64_RCX);
+    BEGIN_SHORT_COND_JUMP(2, CC_E);
+    TEST_I8_BO(REG_X64_R8, 0, LE_COMPACT_TAG);
+    FAR_COND_JUMP_TO(slow, CC_NE);
+    ADD_R_I8(REG_X64_R8, sizeof(long));
+    SUB_R_I8(REG_X64_RCX, 1);
+    JUMP_TO(loop);
+    END_SHORT_JUMP(2);
+    /* the class: the smallest whose memory holds the header, the stack
+       the body needs and what it doesn't count (le_gen_stack_new) */
+    MOV_R_O(REG_X64_R8, REG_X64_RSI, CODE_EXTRA_AT(body_stack));
+    ADD_R_I32(REG_X64_R8, LE_GEN_POOL_HEAD + LE_GEN_STACK_UNCOUNTED - 1);
+    BSR_R_R(REG_X64_R8, REG_X64_R8);
+    SUB_R_I8(REG_X64_R8, 8);
+    BEGIN_SHORT_COND_JUMP(3, CC_NS);
+    XOR_R_R(REG_X64_R8, REG_X64_R8);
+    END_SHORT_JUMP(3);
+    CMP_I8_R(LE_GEN_POOL_CLASSES, REG_X64_R8);
+    FAR_COND_JUMP_TO(slow, CC_GE);
+    /* a stack of the class off this thread's free list */
+    MOV_R_FS(REG_X64_R9, 0);
+    MOV_R_X(REG_X64_RCX, REG_X64_R9, le_gen_free_lists_at, REG_X64_R8, 8);
+    TEST_R_R(REG_X64_RCX, REG_X64_RCX);
+    FAR_COND_JUMP_TO(slow, CC_E);
+
+    /* taken: nothing goes to C from here */
+    MOV_R_O(REG_X64_RAX, REG_X64_RCX, offsetof(le_gen_pool_head_t, next));
+    MOV_X_R(REG_X64_R9, le_gen_free_lists_at, REG_X64_R8, 8, REG_X64_RAX);
+    MOV_R_I(REG_X64_RAX, (long)&le_gen_handed_out);
+    MOV_R_O(REG_X64_R10, REG_X64_RAX, offsetof(le_gen_pool_head_t, next));
+    MOV_O_R(REG_X64_RCX, offsetof(le_gen_pool_head_t, next), REG_X64_R10);
+    MOV_O_R(REG_X64_RCX, offsetof(le_gen_pool_head_t, prev), REG_X64_RAX);
+    MOV_O_R(REG_X64_R10, offsetof(le_gen_pool_head_t, prev), REG_X64_RCX);
+    MOV_O_R(REG_X64_RAX, offsetof(le_gen_pool_head_t, next), REG_X64_RCX);
+    /* the stack's address, R9: its memory plus its class's size, R8 */
+    MOV_R_R(REG_X64_R9, REG_X64_RCX);
+    MOV_R_R(REG_X64_RCX, REG_X64_R8);
+    MOV_R_I(REG_X64_R8, LE_GEN_POOL_MIN);
+    SHIFT_BY_RCX_ENCODING(REG_X64_R8, 0x20); /* shl r8, cl */
+    ADD_R_R(REG_X64_R9, REG_X64_R8);
+    MOV_R_I(REG_X64_RCX, (long)le_gen_marker);
+    MOV_O_R(REG_X64_R9, GEN_TOP_AT(marker), REG_X64_RCX);
+    MOV_O_R(REG_X64_R9, GEN_TOP_AT(size), REG_X64_R8);
+    MOV_O_R(REG_X64_R9, GEN_TOP_AT(owner), REG_X64_R11);
+    MOV_R_R(REG_X64_RCX, REG_X64_R9);
+    MOV_R_O(REG_X64_R10, REG_X64_RSI, CODE_EXTRA_AT(body_depth));
+    SUB_R_R(REG_X64_RCX, REG_X64_R10);
+    MOV_O_R(REG_X64_R9, GEN_TOP_AT(sp), REG_X64_RCX);
+    MOV_O_I32(REG_X64_R9, -LE_GEN_FRAME_DEPTH, 0); /* frame_obj */
+    /* slot by slot down from slot 0 (LE_GEN_LOCAL): the parameters,
+       taken from the block */
+    LEA_R_O(REG_X64_RAX, REG_X64_R9, -LE_GEN_FRAME_DEPTH - (long)sizeof(long));
+    LEA_R_O(REG_X64_R10, REG_X64_R11, 3 * (long)sizeof(long));
+    MOV_R_O(REG_X64_RCX, REG_X64_RSI, CODE_EXTRA_AT(body_nparams));
+    loop = code;
+    TEST_R_R(REG_X64_RCX, REG_X64_RCX);
+    BEGIN_SHORT_COND_JUMP(4, CC_E);
+    MOV_R_O(REG_X64_R8, REG_X64_R10, 0);
+    MOV_O_R(REG_X64_RAX, 0, REG_X64_R8);
+    MOV_O_I32(REG_X64_R10, 0, 0);
+    ADD_R_I8(REG_X64_R10, sizeof(long));
+    SUB_R_I8(REG_X64_RAX, sizeof(long));
+    SUB_R_I8(REG_X64_RCX, 1);
+    JUMP_TO(loop);
+    END_SHORT_JUMP(4);
+    /* the slots that start empty */
+    MOV_R_O(REG_X64_RCX, REG_X64_RSI, CODE_EXTRA_AT(body_nempty));
+    loop = code;
+    TEST_R_R(REG_X64_RCX, REG_X64_RCX);
+    BEGIN_SHORT_COND_JUMP(5, CC_E);
+    MOV_O_I32(REG_X64_RAX, 0, 0);
+    SUB_R_I8(REG_X64_RAX, sizeof(long));
+    SUB_R_I8(REG_X64_RCX, 1);
+    JUMP_TO(loop);
+    END_SHORT_JUMP(5);
+    /* the free variables' cells, from the closure */
+    MOV_R_O(REG_X64_RCX, REG_X64_RSI, CODE_EXTRA_AT(body_nfrees));
+    TEST_R_R(REG_X64_RCX, REG_X64_RCX);
+    BEGIN_SHORT_COND_JUMP(6, CC_E);
+    MOV_R_O(REG_X64_R10, REG_X64_RDX,
+            offsetof(PyFunctionObject, func_closure));
+    ADD_R_I8(REG_X64_R10, offsetof(PyTupleObject, ob_item));
+    loop = code;
+    MOV_R_O(REG_X64_R8, REG_X64_R10, 0);
+    INC_A(REG_X64_R8); /* a cell is never immortal */
+    MOV_O_R(REG_X64_RAX, 0, REG_X64_R8);
+    ADD_R_I8(REG_X64_R10, sizeof(long));
+    SUB_R_I8(REG_X64_RAX, sizeof(long));
+    SUB_R_I8(REG_X64_RCX, 1);
+    FAR_COND_JUMP_TO(loop, CC_NE);
+    END_SHORT_JUMP(6);
+    /* entered (LE_CODE_ENTERED) */
+    OFFSET_ENCODING(false, false, 1, 0xC7, 0, 0, 0, 0, 0, REG_X64_RSI,
+                    CODE_EXTRA_AT(cold));
+    WRITE_32BIT(0);
+    MOV_R_I(REG_X64_RCX, 1);
+    MOV_BO_R(REG_X64_RSI, CODE_EXTRA_AT(entered), REG_X64_RCX);
+    MOV_O_R(REG_X64_R11, offsetof(le_gen_words_t, stack), REG_X64_R9);
+#if !LE_HAS_IMMORTAL_OBJECTS
+    /* the None sent */
+    MOV_R_I(REG_X64_RCX, (long)Py_None);
+    DEC_A(REG_X64_RCX);
+#endif
+    code = psyco_gen_switch_in(code);
+    JMP_R(REG_X64_RDI);
+    return code;
+}
+
+/* The start stub, but on its common path (gen_start_inline), asks
+   le_gen_start_enter for the body's entry and its new tiny stack, whose
+   top it gets the words copied to and the entry's stack pointer stored
+   in. It then switches as a yield's resume point does
+   (psyco_gen_resume_point) and goes to the entry; an error returns at
+   once in the error context. The running and finished stubs raise their
+   error on the resumer's stack (le_gen_stub_raise) and return in the
+   error context. */
 static void
 write_gen_stubs(PsycoObject *po)
 {
-    code_t *raise, *start_failed;
+    code_t *raise, *start_failed, *start_c;
     int k;
     BEGIN_CODE
     le_gen_marker = code;
@@ -422,7 +615,7 @@ write_gen_stubs(PsycoObject *po)
     for (k = 0; k < LE_GEN_KINDS; k++)
         code = gen_stub_write(code, LE_GEN_KINDS + k, raise);
 
-    le_gen_start_stub = code;
+    start_c = code;
     PUSH_R(REG_X64_R11);
     code = gen_stub_c(po, code, le_gen_start_enter);
     POP_R(REG_X64_R11);
@@ -430,6 +623,10 @@ write_gen_stubs(PsycoObject *po)
     FAR_COND_JUMP_TO(start_failed, CC_E);
     code = psyco_gen_switch_in(code);
     JMP_R(REG_X64_RAX);
+
+    while ((uintptr_t)code % 16 != 0) WRITE_1(0xCC);
+    le_gen_start_stub = code;
+    code = gen_start_inline(code, start_c);
     END_CODE
 }
 

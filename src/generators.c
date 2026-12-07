@@ -53,22 +53,25 @@ le_gen_words_of(PyObject *g)
 
 /*** The pool of tiny stacks ***/
 
-/* A stack's memory: this header, the stack, then its top's words
-   (le_gen_top_t), whose end is the stack's address. Stacks handed out are
-   on one list, which the code manager's mark walks (le_gen_stacks_each);
-   stacks given back go on their thread's free list of their class. */
-typedef struct pool_head_s {
-    struct pool_head_s *next, *prev;
-    int cls;
-} pool_head_t;
-#define POOL_HEAD ((sizeof(pool_head_t) + 15) & ~(size_t)15)
-/* class k holds stacks of LE_GEN_POOL_MIN << k bytes, header included */
-#define LE_GEN_POOL_MIN 512
-#define LE_GEN_POOL_CLASSES 12
+/* generators.h says how stacks are kept; the code manager's mark walks
+   the ring (le_gen_stacks_each) */
+typedef le_gen_pool_head_t pool_head_t;
+#define POOL_HEAD LE_GEN_POOL_HEAD
 
-/* the stacks handed out, a ring, held by the GIL */
-static pool_head_t handed_out = {&handed_out, &handed_out, -1};
-static __thread pool_head_t *free_lists[LE_GEN_POOL_CLASSES];
+DEFINEVAR le_gen_pool_head_t le_gen_handed_out = {&le_gen_handed_out,
+                                                  &le_gen_handed_out, -1};
+/* initial-exec: at a fixed place from the thread pointer, which the
+   start stub reads */
+static __thread pool_head_t *free_lists[LE_GEN_POOL_CLASSES]
+    __attribute__((tls_model("initial-exec")));
+DEFINEVAR long le_gen_free_lists_at;
+static void __attribute__((constructor))
+free_lists_find(void)
+{
+    char *tp;
+    __asm__("mov %%fs:0, %0" : "=r"(tp));
+    le_gen_free_lists_at = (char *)free_lists - tp;
+}
 static pthread_key_t free_key;
 static pthread_once_t free_key_once = PTHREAD_ONCE_INIT;
 
@@ -134,10 +137,10 @@ le_gen_stack_new(size_t size)
         }
         h->cls = cls;
     }
-    h->next = handed_out.next;
-    h->prev = &handed_out;
-    handed_out.next->prev = h;
-    handed_out.next = h;
+    h->next = le_gen_handed_out.next;
+    h->prev = &le_gen_handed_out;
+    le_gen_handed_out.next->prev = h;
+    le_gen_handed_out.next = h;
     stack = stack_of(h);
     memset(LE_GEN_TOP(stack), 0, sizeof(le_gen_top_t));
     LE_GEN_TOP(stack)->marker = le_gen_marker;
@@ -160,7 +163,7 @@ DEFINEFN void
 le_gen_stacks_each(void (*fn)(char *stack, void *arg), void *arg)
 {
     pool_head_t *h, *next;
-    for (h = handed_out.next; h != &handed_out; h = next) {
+    for (h = le_gen_handed_out.next; h != &le_gen_handed_out; h = next) {
         next = h->next;
         fn(stack_of(h), arg);
     }
@@ -528,10 +531,26 @@ body_entry(PyCodeObject *co, start_from_t *s, int thrown)
     return (code_t *)((CodeBufferObject *)entry)->codestart;
 }
 
-/* Stack the compiled code uses that it doesn't count as it compiles: a
-   call's return address into a glue, which then goes to the thread's
-   stack, and the few words a glue or a yield pushes and pops at once */
-#define LE_GEN_STACK_UNCOUNTED 256
+/* what the start stub reads to start blocks of 'co' with no C
+   (psyco.h:le_code_extra_t.body_fast), once a start from 's' found the
+   entry compiled for its globals and builtins */
+static void
+start_fast_set(PyCodeObject *co, le_code_extra_t *x, start_from_t *s)
+{
+    x->body_fast = le_code_ncells(co) == 0;
+    x->body_nparams = params_of(co);
+    x->body_nfrees = le_code_nfrees(co);
+    x->body_nempty =
+        le_code_nlocalsplus(co) - x->body_nparams - x->body_nfrees;
+    x->body_depth = LE_GEN_ENTRY_DEPTH(co);
+#if !LE_HAS_FRAME_BUILTINS_OF_FUNCTION
+    /* a real one's frame took its builtins when it was made */
+    if (s->g == NULL)
+        x->body_globals_version = ((PyDictObject *)s->globals)->ma_version_tag;
+#else
+    (void)s;
+#endif
+}
 
 static const char *const just_started[LE_GEN_KINDS] = {
     "can't send non-None value to a just-started generator",
@@ -563,6 +582,7 @@ le_gen_start_enter(le_gen_words_t *w, PyObject *sent, long k)
         return NULL;
     }
     x = le_code_extra(co);
+    start_fast_set(co, x, &s);
     stack = le_gen_stack_new(x->body_stack - sizeof(le_gen_top_t) +
                              LE_GEN_STACK_UNCOUNTED);
     if (stack == NULL) {
