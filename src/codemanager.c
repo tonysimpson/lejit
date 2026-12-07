@@ -513,7 +513,11 @@ psyco_code_close(code_t *code)
                     le_reloc_forget(0, x.jump, x.jump_end);
                     memset(x.jump, 0xCC, x.jump_end - x.jump); /* INT 3 */
                 }
-                free_insert(x.start, x.end);
+                /* the stubs and records below its end stay the piece's: a
+                   replay that went on in a room wrote some here first */
+                free_insert(x.start, x.records);
+                if (x.records < x.end)
+                    piece_add_extent(x.piece, x.records, x.end);
                 return;
             }
             if (code > x.records)
