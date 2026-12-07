@@ -570,11 +570,9 @@ struct le_piece_s {
         void (*fn)(void *);
         void *closure;
     } *releases;
-    int nreleases, releasescap; /* its records holding something */
-    void *blocks;               /* records freed with the piece */
-    char *arena, *arena_end;    /* the rest of its last arena block */
-    code_t *stub_pool, *stub_pool_end;
-    size_t stub_chunk;           /* the size of stub_pool's chunk */
+    int nreleases, releasescap;  /* its records holding something */
+    void *blocks;                /* records freed with the piece */
+    char *arena, *arena_end;     /* the rest of its last arena block */
     code_t *consts, *consts_end; /* its constant slots (dispatcher.c) */
     size_t const_chunk;          /* the size of consts' chunk */
     le_edge_t *edges;            /* the pieces its code jumps or calls into */
@@ -586,9 +584,10 @@ struct le_piece_s {
     /* its direct calls into compiled entries (codemanager.c, "Touch
        stubs") */
     struct le_call_touch_s *calls;
-    int narmed;       /* cases of its promotion sites armed (below) */
-    int nin;          /* edges into it from other pieces */
-    le_piece_t *from; /* the piece whose state it was compiled from */
+    int narmed; /* cases of its promotion sites armed (below) */
+    int nin;    /* edges into it from other pieces */
+    /* the piece whose state it was compiled from, NULL once that is freed */
+    le_piece_t *from;
     /* the promoted values (held in pins) it was compiled for, which only
        short-lived objects are (codemanager.c:looks_short_lived): its own
        and those of the piece it was compiled from */
@@ -667,7 +666,8 @@ typedef struct le_code_extra_s {
        kept while the code object lives, its compiled code or not */
     struct le_returns_s *returns;
 } le_code_extra_t;
-/* 'x''s code was entered: not cold, and entered since the last mark */
+/* 'x''s code was entered, or ran through a touch stub: not cold, and
+   entered since the last mark */
 #define LE_CODE_ENTERED(x) ((x)->cold = 0, (x)->entered = 1)
 /* A resumable generator code's layout: what every step of one of its
    generators goes through, a record compiled code holds or a face (a real
@@ -704,9 +704,10 @@ le_gen_layout_of(PyCodeObject *co, le_code_extra_t *x);
 /* the entries of a table of 'co' */
 EXTERNFN long
 le_gen_layout_slots(PyCodeObject *co);
-/* its entries emptied, as if none were compiled yet */
+/* the entries whose code is in the piece 'p' emptied, as if not compiled
+   yet */
 EXTERNFN void
-le_gen_layout_clear(PyCodeObject *co, le_code_extra_t *x);
+le_gen_layout_forget(le_code_extra_t *x, le_piece_t *p);
 /* Touch stubs (codemanager.h) for a generator's steps from compiled
    code: at a mark, each entry goes to le_touch_gen_glue
    (x64/iprocessor.c), which runs le_touch_gen_enter with the frame the
@@ -845,12 +846,13 @@ le_code_extra_code(le_code_extra_t *x)
         (code_record_t *)((char *)x - offsetof(code_record_t, x));
     return (PyCodeObject *)r->wr.wr_object;
 }
-/* 'x' as a new record, but for its pieces, which are no longer roots,
-   its report, which the pieces that stay compile with, and its generator
-   layout, which compiled code may still hold: emptied. The caller drops
-   the entry point given back. Its code object lives. */
+/* the piece 'p' of 'x''s code is being freed: what 'x' says of that
+   code goes (its entry point, if in 'p', with what was compiled for it;
+   its generator layout's entries in 'p'), so that it is compiled again
+   when next entered there. What it says of the pieces that stay, and its
+   report, which they compile with, stays. Its code object lives. */
 EXTERNFN void
-le_code_extra_reset(le_code_extra_t *x, PyObject **entry_point);
+le_code_extra_freed(le_code_extra_t *x, le_piece_t *p);
 /* the code last found not resumable, and its record, which outlives it
    (eval_hook.c:face_entry) */
 EXTERNVAR PyCodeObject *le_gen_interpreted;

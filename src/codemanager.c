@@ -46,7 +46,7 @@ piece_give_back(le_piece_t *p, code_t *start, code_t *end);
    EXTENT_MAX, and closing it (psyco_code_close) frees what wasn't written,
    so while nothing is freed code is laid out one block after another, as
    by a bump allocator. psyco_code_continue closes one with a jump to a new
-   one; psyco_code_take hands out an owned piece at once, for stub pools.
+   one; psyco_code_take hands out an owned piece at once.
    An abandoned compile's open extents go to their pieces whole, unused
    (psyco_guard_abandon). */
 typedef struct {
@@ -71,6 +71,10 @@ struct open_extent_s {
     bool room;
     le_piece_t *room_piece;
 };
+
+/* less than this left unused at the end of a chunk stays with its piece,
+   so that the free list doesn't fill with holes too small to use */
+#define GIVE_BACK_MIN 64
 
 /* executable memory is mapped this much at a time */
 #define REGION_SIZE (32 * 1024 * 1024)
@@ -648,35 +652,54 @@ psyco_code_continue(code_t **pcode, code_t **plimit)
     *pcode = insn_code_label(next);
 }
 
-DEFINEFN void *
-psyco_code_record(code_t *code, code_t **limit, size_t size)
+/* 'size' bytes below the records of the open extent 'code' is in, at a
+   multiple of 'align' */
+static void *
+code_below(code_t *code, code_t **limit, size_t size, uintptr_t align)
 {
     le_compiler_t *c = le_compiler();
     int i;
-    size = (size + 15) & ~(size_t)15; /* pieces move by 16 bytes */
     for (i = c->nopen; i--;) {
         open_extent_t *x = &c->open_ext[i];
         if (x->start <= code && code <= x->end) {
+            code_t *at =
+                (code_t *)((uintptr_t)(x->records - size) & ~(align - 1));
             /* the next block, starting at 'code', may write
                GUARANTEED_MINIMUM bytes; with 'code' under the limit,
                RECORDS_ROOM is left for this record */
-            if (x->records - size < code + GUARANTEED_MINIMUM)
+            if (at < code + GUARANTEED_MINIMUM)
                 return NULL;
-            x->records -= size;
+            x->records = at;
             if (*limit > x->records - RECORDS_ROOM - GUARANTEED_MINIMUM)
                 *limit = x->records - RECORDS_ROOM - GUARANTEED_MINIMUM;
-            memset(x->records, 0, size);
             return x->records;
         }
     }
     return NULL;
 }
 
+DEFINEFN void *
+psyco_code_record(code_t *code, code_t **limit, size_t size)
+{
+    void *at;
+    size = (size + 15) & ~(size_t)15; /* pieces move by 16 bytes */
+    at = code_below(code, limit, size, 16);
+    if (at != NULL)
+        memset(at, 0, size);
+    return at;
+}
+
+DEFINEFN code_t *
+psyco_code_stub(code_t *code, code_t **limit, size_t size)
+{
+    return code_below(code, limit, size, 1);
+}
+
 DEFINEFN code_t *
 psyco_code_take(size_t n)
 {
     code_t *end, *start = take_extent(n, n, &end);
-    if ((size_t)(end - start) - n < EXTENT_MIN)
+    if ((size_t)(end - start) - n < GIVE_BACK_MIN)
         n = end - start;
     else
         free_insert(start + n, end);
@@ -1579,7 +1602,6 @@ piece_begin(le_code_extra_t *x, le_piece_t *from)
     if (from != NULL) {
         p->from = from;
         le_edge_add(from, p, 0);
-        le_edge_add(p, from, 0);
         for (i = 0; i < from->nkeys; i++) piece_add_key(p, from->keys[i]);
     }
     return p;
@@ -1600,10 +1622,6 @@ le_piece_reclose(le_piece_t *p, bool was)
     if (was)
         return;
     p->open = 0;
-    if (p->stub_pool != NULL && p->stub_pool < p->stub_pool_end)
-        piece_give_back(p, p->stub_pool, p->stub_pool_end);
-    p->stub_pool = p->stub_pool_end = NULL;
-    p->stub_chunk = 0;
     if (p->consts != NULL && p->consts < p->consts_end)
         piece_give_back(p, p->consts, p->consts_end);
     psyco_const_forget(p);
@@ -1646,18 +1664,17 @@ piece_give_back(le_piece_t *p, code_t *start, code_t *end);
 static void
 touch_calls_forget(le_piece_t *p);
 
-/* 'p''s compile ended: the unused ends of its stub and constant chunks go
-   back, and a piece that holds nothing goes */
+/* 'p''s compile ended: the unused end of its constant chunk goes back,
+   and a piece that holds nothing goes */
 static void
 piece_end(le_piece_t *p)
 {
     le_piece_reclose(p, false);
     if (p->nextents == 0 && p->nbufs == 0 && p->blocks == NULL &&
         p->nreleases == 0 && p->npins == (size_t)p->nkeys &&
-        p->nin == (p->from != NULL) && p->nedges == (p->from != NULL)) {
+        p->nin == (p->from != NULL) && p->nedges == 0) {
         if (p->from != NULL)
             le_edge_drop(p->from, p, 0);
-        piece_drop_edges(p);
         piece_free(p, NULL);
     }
 }
@@ -1750,6 +1767,8 @@ piece_free(le_piece_t *p, le_piece_t *pins_to)
 #endif
     le_compiler()->piece = p;
     le_record_thaws_forget(); /* its records go */
+    if (p->x != NULL)
+        le_code_extra_freed(p->x, p);
     for (i = 0; i < p->nbufs; i++)
         if (p->bufs[i]->ge != NULL)
             codebuf_unlist(p->bufs[i]);
@@ -1767,6 +1786,8 @@ piece_free(le_piece_t *p, le_piece_t *pins_to)
         free_code(p->extents[i].start, p->extents[i].end);
     }
     LE_STAT(le_stat_marks[1]++);
+    if (p->x != NULL && p->x->pieces == p && p->x_next == NULL)
+        le_records_untrack(p->x); /* its last piece */
     x_list_remove(p);
     if (p->all_prev != NULL)
         p->all_prev->all_next = p->all_next;
@@ -1796,13 +1817,6 @@ piece_free(le_piece_t *p, le_piece_t *pins_to)
     else
         pins_drop(p);
     PyMem_Free(p);
-}
-
-DEFINEFN void
-le_pieces_unroot(le_code_extra_t *x)
-{
-    le_piece_t *p;
-    for (p = x->pieces; p != NULL; p = p->x_next) p->entry = 0;
 }
 
 /* a code object with code died since gc.collect() began */
@@ -2611,7 +2625,7 @@ le_touch_enter(le_piece_t *p, void *record)
     t->armed = 0;
     t->idle = 0;
     if (p->x != NULL)
-        p->x->entered = 1;
+        LE_CODE_ENTERED(p->x);
     touch_point(t, t->target);
     return t->target;
 }
@@ -2747,7 +2761,7 @@ le_touch_call_enter(code_t *ret)
     c->armed = 0;
     call_point(c, c->target);
     if (c->to->x != NULL)
-        c->to->x->entered = 1;
+        LE_CODE_ENTERED(c->to->x);
     return c->target;
 }
 
@@ -2790,7 +2804,7 @@ le_case_touch(void *site, long key)
             p->touch_idle = 0;
             from->narmed--;
             if (from->x != NULL)
-                from->x->entered = 1;
+                LE_CODE_ENTERED(from->x);
             return true;
         }
     }
@@ -2942,9 +2956,8 @@ code_collect(bool tick, bool touch)
     le_code_extra_t **dead = NULL;
     le_piece_t **cases = NULL, **stack = NULL, *p, *next, dropped;
     co_report_t **reports = NULL;
-    PyObject **entries = NULL;
     le_code_extra_t *x;
-    long i, n, nc = 0, ncold = 0, nall = 0;
+    long i, n, nc = 0, nall = 0;
     /* its own allocations aren't the program's, as a compile's aren't */
     le_untraced_begin();
     memset(&dropped, 0, sizeof(dropped));
@@ -2988,24 +3001,14 @@ code_collect(bool tick, bool touch)
         cases[i]->site = NULL;
     }
     PyMem_Free(cases);
-    /* the code objects that went cold, which no frame runs */
-    if (tick)
-        for (x = le_code_extras; x != NULL; x = x->next)
-            if (cold_limit_reached(x))
-                ncold++;
-    /* each one's report and entry point, and each dead one's */
-    if (n + ncold > 0 &&
-        ((reports = PyMem_Malloc(n * sizeof(*reports) + 1)) == NULL ||
-         (entries = PyMem_Malloc(ncold * sizeof(*entries) + 1)) == NULL ||
-         (n > 0 && (dead = PyMem_Malloc(n * sizeof(*dead))) == NULL))) {
+    /* each dead one's report */
+    if (n > 0 && ((reports = PyMem_Malloc(n * sizeof(*reports))) == NULL ||
+                  (dead = PyMem_Malloc(n * sizeof(*dead))) == NULL)) {
         for (i = 0; i < n; i++)
             Py_DECREF(dead_co[i]); /* found again by the next scan */
         PyMem_Free(reports);
-        PyMem_Free(entries);
         reports = NULL;
-        entries = NULL;
         n = 0;
-        tick = false;
     }
     /* all records are taken off their code objects before any is freed */
     for (i = 0; i < n; i++) dead[i] = le_code_extra_detach(dead_co[i]);
@@ -3017,44 +3020,31 @@ code_collect(bool tick, bool touch)
         goto done; /* nothing is freed */
     if (touch)
         touch_count_unused();
-    /* code that code which stays reaches or holds stays warm, as its entry
-       does: a mark without the entries of code gone cold tells */
-    ncold = 0;
-    if (tick && entries != NULL) {
-        mark(stack, true);
-        for (p = all_pieces; p != NULL; p = p->all_next)
-            if (p->marked && p->pins != NULL) {
-                size_t j;
-                for (j = 0; j <= p->pinmask; j++)
-                    if (p->pins[j] != NULL && PyCode_Check(p->pins[j]) &&
-                        (x = le_code_extra_get((PyCodeObject *)p->pins[j])) !=
-                            NULL &&
-                        cold_limit_reached(x))
-                        x->cold = 0;
-            }
-        for (x = le_code_extras; x != NULL; x = x->next)
-            if (cold_limit_reached(x)) {
-                for (p = x->pieces; p != NULL && !p->marked; p = p->x_next);
-                if (p != NULL) {
-                    x->cold = 0;
-                    continue;
-                }
-                le_code_extra_reset(x, &entries[ncold]);
-                le_records_untrack(x);
-                if (x->releases < COLD_RELEASES_MAX)
-                    x->releases++;
-                LE_STAT(le_stat_marks[3]++);
-                ncold++;
-            }
-        for (p = all_pieces; p != NULL; p = p->all_next) p->marked = 0;
-    }
-    mark(stack, false);
+    /* the entries of code gone cold are no roots: what warm code reaches
+       of it stays, the rest is freed, and each piece freed takes its
+       state from its code object's record (lejit.c:le_code_extra_freed) */
+    mark(stack, tick);
     PyMem_Free(stack);
+    for (x = le_code_extras; tick && x != NULL; x = x->next)
+        if (cold_limit_reached(x)) {
+            for (p = x->pieces; p != NULL && !(p->entry && !p->marked);
+                 p = p->x_next);
+            if (p == NULL)
+                continue; /* each entry kept: cold, but not freed */
+            if (x->releases < COLD_RELEASES_MAX)
+                x->releases++;
+            x->cold = 0;
+            LE_STAT(le_stat_marks[3]++);
+        }
     if (touch)
         touch_free_unused();
-    for (p = all_pieces; p != NULL; p = p->all_next)
+    for (p = all_pieces; p != NULL; p = p->all_next) {
         if (!p->marked)
             piece_drop_edges(p);
+        /* nothing keeps the piece it was compiled from */
+        else if (p->from != NULL && !p->from->marked)
+            p->from = NULL;
+    }
     for (p = all_pieces; p != NULL; p = next) {
         next = p->all_next;
         if (!p->marked)
@@ -3062,16 +3052,20 @@ code_collect(bool tick, bool touch)
     }
 done:
     for (i = 0; i < n; i++) psyco_report_free(reports[i]);
-    for (i = 0; i < ncold; i++) Py_XDECREF(entries[i]);
     for (i = 0; i < n; i++) Py_DECREF(dead_co[i]);
     PyMem_Free(reports);
-    PyMem_Free(entries);
     PyMem_Free(dead);
     PyMem_Free(dead_co);
     for (p = all_pieces; p != NULL; p = p->all_next)
         p->marked = p->running = 0;
     if (touch)
         touch_arm();
+    else if (tick)
+        /* compiled code steps a generator through its layout, with no
+           edge: a step through a touch stub is what says it ran */
+        for (x = le_code_extras; x != NULL; x = x->next)
+            if (x->layout != NULL)
+                le_gen_layout_arm(x);
     PyMem_Free(running_codes.items);
     memset(&running_codes, 0, sizeof(running_codes));
 #if ALL_CHECKS
@@ -3886,7 +3880,6 @@ psyco_guard_abandon(void)
     c->piece = g->piece;
     c->depth = g->depth;
 #if ALL_CHECKS
-    c->pool_reserved = false;
     /* the jump skipped LE_RESPAWN_SITE's restore: the next point recorded
        would carry the abandoned one's site, which its replay can't match */
     psyco_respawn_file = g->respawn_file;

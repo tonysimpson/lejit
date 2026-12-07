@@ -533,4 +533,8 @@ psyco_const_forget(le_piece_t *o);
 EXTERNFN void
 psyco_compile_abandoned(void);
 
+#if ALL_CHECKS
+EXTERNVAR long le_stat_stubs_apart;
+#endif
+
 #endif /* _DISPATCHER_H */

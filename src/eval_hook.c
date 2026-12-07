@@ -533,7 +533,7 @@ gen_touched(le_code_extra_t *x, le_gen_layout_t *t, long i)
     for (j = 0; j < x->layout_slots; j++)
         if (t->entries[j] == le_touch_gen_glue)
             t->entries[j] = t->blocks[j]->codestart;
-    x->entered = 1;
+    LE_CODE_ENTERED(x);
     return t->entries[i];
 }
 
@@ -566,19 +566,27 @@ le_touch_gen_enter(void *frame)
 }
 
 DEFINEFN void
-le_gen_layout_clear(PyCodeObject *co, le_code_extra_t *x)
+le_gen_layout_forget(le_code_extra_t *x, le_piece_t *p)
 {
     le_gen_layout_t *t = x->layout;
-    long n = le_gen_layout_slots(co);
+    long i, n = x->layout_slots;
     if (t == NULL)
         return;
     /* the globals and builtins are kept: a generator record made for them
        is stepped without testing its own (psyfunc.c:gen_run_tests) */
-    memset(t->entries, 0, n * sizeof(code_t *));
-    memset(t->blocks, 0, n * sizeof(CodeBufferObject *));
-    t->seg_start = NULL;
-    if (t->throws != NULL)
-        memset(t->throws, 0, n * sizeof(CodeBufferObject *));
+#define IN_PIECE(b) \
+    ((b) != NULL && (PyObject *)(b) != Py_None && (b)->piece == p)
+    for (i = 0; i < n; i++) {
+        if (IN_PIECE(t->blocks[i])) {
+            t->blocks[i] = NULL;
+            t->entries[i] = NULL;
+        }
+        if (t->throws != NULL && IN_PIECE(t->throws[i]))
+            t->throws[i] = NULL;
+    }
+    if (IN_PIECE(t->seg_start))
+        t->seg_start = NULL;
+#undef IN_PIECE
 }
 
 /* the entry of the table 't' of the frame 'f''s code, whose record is 'x',

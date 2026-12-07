@@ -102,6 +102,9 @@ static const le_stat_t le_stat_table[] = {
     /* compiles undone because another published the same first
        (codemanager.h:psyco_guard_undo) */
     {"compiles_dropped", 0, {&le_stat_compiles_dropped}},
+    /* stubs with no room at the end of their code's extent
+       (dispatcher.c:stub_room) */
+    {"stubs_apart", 0, {&le_stat_stubs_apart}},
     /* compiler states kept for pauses and promotions (dispatcher.h) */
     {"parked", 2, {&le_parked_live, &psyco_stat_parked_frozen}},
 #if LE_HAS_MONITORING
@@ -585,8 +588,6 @@ yield_gil(void *site)
     PyThreadState *ts;
     if (keys_site(site) || le_compiler()->depth == 0)
         return;
-    /* a stub pool's room is taken and used with the GIL held throughout */
-    psyco_assert(!le_compiler()->pool_reserved);
     ts = PyEval_SaveThread();
     sched_yield();
     PyEval_RestoreThread(ts);
