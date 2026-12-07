@@ -38,6 +38,10 @@ le_function_tp_call(void);
    keywords */
 EXTERNFN PyObject *
 le_call_with_params(PyObject *func, PyObject *params);
+/* a new real generator of the function 'vfunc' called with the tuple of
+   parameters 'vparams' (generators.c:le_gen_new_real) */
+EXTERNFN vinfo_t *
+psyco_gen_new_real(PsycoObject *po, vinfo_t *vfunc, vinfo_t *vparams);
 #ifdef Py_TPFLAGS_HAVE_VECTORCALL
 /* the vectorcall function a new function has (psy_funcobject_init) */
 EXTERNVAR vectorcallfunc le_usual_vectorcall;

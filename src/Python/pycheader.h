@@ -274,9 +274,6 @@ typedef struct {
     int main_call_pops; /* and the items it takes above them */
     /* 1 + the instruction an eval_breaker test is before, or 0 */
     int breaker_at;
-    /* the call at breaker_at hands a generator's body to ceval
-       (pycompiler.c:handler_hands_off) */
-    char body_hands_off;
     char resume_marked; /* the call of the instruction being compiled can
                           hand the frame to ceval (codegen.c:
                           psyco_resume_mark) */

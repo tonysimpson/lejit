@@ -624,31 +624,57 @@ level_stack_resumable(PsycoObject *po, int level)
     return true;
 }
 
+static int
+level_stack(PsycoObject *po, int level, int *nstack);
+
+/* whether level 'level' of the frame being compiled is a generator's
+   body on its tiny stack (generators.h) that can go on in ceval in its
+   generator after a call (Python/frames.c:gen_call_returned): the
+   machine frame's own level, with no handler's lasti on its stack, where
+   only an object can be */
+static bool
+body_resumable(PsycoObject *po, int level)
+{
+    PyCodeObject *co = psyco_level_code(po, level);
+    if (level != 0 ||
+        CompileTime_Get(
+            psyco_level_vlocals(po, level)[GENEXPR_SLOT_MODE(co)]->source)
+                ->value != GENEXPR_BODY)
+        return false;
+#if LE_HAS_TAGGED_LASTI
+    {
+        vinfo_t **locals =
+            psyco_level_vlocals(po, level) + INDEX_LOC_LOCALS_PLUS;
+        int i, nstack, base = level_stack(po, level, &nstack);
+        for (i = 0; i < nstack; i++)
+            if (psyco_is_offset_int(locals[base + i]))
+                return false;
+    }
+#endif
+    return true;
+}
+
 /* whether level 'level' of the frame being compiled can be handed to
-   ceval at a call: a generator's body only where it hands itself over;
-   not one with a generator compiled into its loop, which only compiled
-   code can make real */
+   ceval at a call: a generator's body only as body_resumable says; not
+   one with a generator compiled into its loop, which only compiled code
+   can make real */
 static bool
 level_resumable(PsycoObject *po, int level)
 {
     PyCodeObject *co = psyco_level_code(po, level);
-    long mode;
-    if (co->co_flags & LE_BODY_FLAGS) {
-        mode =
-            CompileTime_Get(
-                psyco_level_vlocals(po, level)[GENEXPR_SLOT_MODE(co)]->source)
-                ->value;
-        if (!(mode == GENEXPR_BODY && po->pr.body_hands_off))
-            return false;
-    }
+    if ((co->co_flags & LE_BODY_FLAGS) && !body_resumable(po, level))
+        return false;
     return level_stack_resumable(po, level);
 }
 
 DEFINEFN bool
 psyco_resumable(PsycoObject *po)
 {
-    return (psyco_can_go_interpreted(po) || po->pr.body_hands_off) &&
-           level_resumable(po, po->pr.inline_depth);
+    int d = po->pr.inline_depth;
+    return (psyco_can_go_interpreted(po) ||
+            ((psyco_level_code(po, d)->co_flags & LE_BODY_FLAGS) &&
+             body_resumable(po, d))) &&
+           level_resumable(po, d);
 }
 
 /* level 'level''s blocks into 'l', for ceval to go on with */
@@ -683,9 +709,11 @@ struct owned_walk {
     const long *reg_pos; /* as record_build's */
 };
 
-/* whether every reference the frame owns in 'vi' and its fields is on the
-   stack (where a call pushed its register, with reg_pos), none a compact
-   block's */
+static bool
+record_gives(vinfo_t *vi, const long *reg_pos, int level);
+
+/* whether the record gives every reference the frame owns in 'vi' and
+   its fields (record_gives) */
 static bool
 owned_walk(struct owned_walk *w, vinfo_t *vi)
 {
@@ -699,16 +727,16 @@ owned_walk(struct owned_walk *w, vinfo_t *vi)
         return false;
     w->seen[w->n++] = vi;
     if (is_virtualtime(vi->source) &&
-        VirtualTime_Get(vi->source) == &psyco_compact_instance)
-        return false;
-    if (is_runtime(vi->source) && has_rtref(vi->source)) {
-        long pos = getstack(vi->source);
-        if (pos == RUNTIME_STACK_NONE && w->reg_pos != NULL &&
-            getreg(vi->source) != REG_NONE)
-            pos = w->reg_pos[getreg(vi->source)];
-        if (pos == RUNTIME_STACK_NONE)
-            return false;
+        VirtualTime_Get(vi->source) == &psyco_compact_instance) {
+        /* its block, which the hand-off reads as its real object */
+        vinfo_t *b = iCOMPACT_BLOCK < vi->array->count
+                         ? vi->array->items[iCOMPACT_BLOCK]
+                         : NULL;
+        return b != NULL && owned_walk(w, b);
     }
+    if (is_runtime(vi->source) && has_rtref(vi->source) &&
+        !record_gives(vi, w->reg_pos, 0))
+        return false;
     if (vi->array != NULL)
         for (i = 0; i < vi->array->count; i++)
             if (!owned_walk(w, vi->array->items[i]))

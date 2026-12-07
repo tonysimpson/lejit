@@ -34,6 +34,7 @@
 #include "Python/frames.h"
 #include "Python/pyruntime.h"
 #include "Python/genrecord.h"
+#include "Python/genreal.h"
 #include "generators.h"
 #include "Python/pycompiler.h"
 #include "codemanager.h"
@@ -2579,37 +2580,11 @@ iter_cannot_raise(PsycoObject *po, PyTypeObject *tp)
 #define iGEN_CODE FIELD_INDEX(GEN_code)
 #define GEN_code_word FMUT(GEN_code)
 #else
-/* A generator's code and its frame object (gi_frame). The code is the one
+/* A generator's code, the one
    field known once read: the generator never changes it. */
 #define GEN_code DEF_FIELD(PyGenObject, gi_code, OB_type)
 #define iGEN_CODE FIELD_INDEX(GEN_code)
 #define GEN_code_word FMUT(GEN_code)
-#define GEN_frame FMUT(DEF_FIELD(PyGenObject, gi_frame, NO_PREV_FIELD))
-#endif
-#if LE_HAS_INTERPRETER_FRAME
-/* a record's words, as its frame's */
-#define REC_words                                                 \
-    FMUT(DEF_ARRAY(PyObject *, offsetof(PyGenObject, gi_iframe) + \
-                                   offsetof(le_frame_t, localsplus)))
-
-/* the base the fields of the frame of 'vobj', a generator or record, are
-   read on: itself, its frame inside it */
-static vinfo_t *
-gen_frame_base(PsycoObject *po, vinfo_t *vobj)
-{
-    (void)po;
-    vinfo_incref(vobj);
-    return vobj;
-}
-#else
-/* a record's words, its frame object's */
-#define REC_words FMUT(DEF_ITEMS(PyFrameObject, f_localsplus))
-
-static vinfo_t *
-gen_frame_base(PsycoObject *po, vinfo_t *vobj)
-{
-    return psyco_get_field(po, vobj, GEN_frame);
-}
 #endif
 
 /* the code object in the field 'df' of the generator 'vgen': read once,
@@ -2676,65 +2651,21 @@ gen_put_i(PsycoObject *po, vinfo_t *vi, defield_t df, long value)
 }
 #endif
 
-/* 'v' put in word 'k' of a record whose words are on 'vwords' (its
-   frame's base, gen_frame_base), made real first, the word taking a
-   reference to it */
-static bool
-record_word_put(PsycoObject *po, vinfo_t *vwords, int k, vinfo_t *v)
-{
-    vinfo_t *w;
-    bool ok;
-    if (!compute_vinfo(v, po))
-        return false;
-#if LE_HAS_FRAME_STACKREFS
-    w = psyco_stackref_from_steal(po, v);
-#else
-    w = v;
-    vinfo_incref(w);
-#endif
-    ok = w != NULL && psyco_put_nth_field(po, vwords, REC_words, k, w);
-    vinfo_xdecref(w, po);
-    if (ok)
-        consume_reference(po, v);
-    return ok;
-}
-
-/* the free variables' cells of the function 'vfunc' of code 'co' put in
-   the words of its record, on 'vwords' (record_word_put), as its
-   COPY_FREE_VARS would (genrecord.c:le_gen_record_start does it in C): 1,
-   or 0 where the cells aren't known, or -1 on error */
-static int
-record_frees_put(PsycoObject *po, vinfo_t *vwords, vinfo_t *vfunc,
-                 PyCodeObject *co)
-{
-    vinfo_t *freebuf[MAX_CALL_FREES], **frees = NULL;
-    int nfrees = le_code_nfrees(co), ofs = le_code_nlocalsplus(co) - nfrees;
-    int i, r = load_frees(po, vfunc, nfrees, freebuf, &frees);
-    for (i = 0; r > 0 && i < nfrees; i++)
-        if (!record_word_put(po, vwords, ofs + i, frees[i]))
-            r = -1;
-    return r;
-}
-
 /* The coroutine a call of 'vfunc' (code 'co') makes, its parameters
-   bound to 'args' (bound_params), written here as CPython's call and
-   RETURN_GENERATOR write it (frames.c:le_gen_new), its parameters in its
-   words and its cells made as le_gen_record_start makes them. Not where
-   CPython would record its origin or give it to a wrapper, nor while
+   bound to 'args' (bound_params), made real in the form ours have. Not
+   where CPython would record its origin or give it to a wrapper, nor while
    tracing or under another eval hook. Where a generator's call runs its
    frame in ceval, which counts it, the recursion limit is tested as for a
    direct call; not where the call counts it 'untested' (an f(*a, **kw)
-   call). 1 with the
-   coroutine in '*out', 0 for the real call, -1 with an exception. */
+   call). 1 with the coroutine in '*out', 0 for the real call, -1 with an
+   exception. */
 static int
 coro_make(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co, vinfo_t *args,
           bool untested, vinfo_t **out)
 {
-    bool takes_iter;
-    long start = le_gen_record_start_unit(co, &takes_iter);
-    int i, r, n = PsycoTuple_Load(args);
-    vinfo_t *vts, *vgen, *vwords;
-    if (start < 0 || takes_iter || n != code_nparams(co))
+    int r, n = PsycoTuple_Load(args);
+    vinfo_t *vts, *vgen;
+    if (n != code_nparams(co))
         return 0;
     vts = load_tstate(po);
     if (vts == NULL)
@@ -2754,44 +2685,12 @@ coro_make(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co, vinfo_t *args,
     vinfo_decref(vts, po);
     if (r != 0)
         return r < 0 ? -1 : 0;
-    /* the arguments made real before the coroutine, whose words are NULL
-       until they are written */
-    for (i = 0; i < n; i++)
-        if (!compute_vinfo(PsycoTuple_GET_ITEM(args, i), po))
-            return -1;
-    vgen = psyco_generic_call(po, le_gen_new, CfCommonNewRefPyObject, "vl",
-                              vfunc, start);
+    vgen = psyco_gen_new_real(po, vfunc, args);
     if (vgen == NULL)
         return -1;
     Psyco_AssertType(po, vgen, &PyCoro_Type);
-    vwords = gen_frame_base(po, vgen);
-    if (vwords == NULL)
-        goto error;
-    for (i = 0; i < n; i++)
-        if (!record_word_put(po, vwords, i, PsycoTuple_GET_ITEM(args, i))) {
-            vinfo_decref(vwords, po);
-            goto error;
-        }
-    r = 0;
-    if (le_code_ncells(co) == 0 && le_code_nfrees(co) > 0)
-        r = record_frees_put(po, vwords, vfunc, co);
-    vinfo_decref(vwords, po);
-    if (r < 0)
-        goto error;
-    if (r == 0 && (le_code_ncells(co) > 0 || le_code_nfrees(co) > 0)) {
-        vinfo_t *status = psyco_generic_call(po, le_gen_record_start,
-                                             CfReturnTypeInt | CfPyErrIfNeg,
-                                             "vv", vgen, vfunc);
-        if (status == NULL)
-            goto error;
-        vinfo_decref(status, po);
-    }
     *out = vgen;
     return 1;
-
-error:
-    vinfo_decref(vgen, po);
-    return -1;
 }
 
 PyAPI_FUNC(int) _PyGen_SetStopIterationValue(PyObject *);
@@ -2940,6 +2839,20 @@ psyco_gen_make_compact(PsycoObject *po, vinfo_t *vgen)
     if (vfunc == NULL || args == NULL ||
         (n = PsycoTuple_Load(args)) != code_nparams(co))
         return 0;
+    /* a coroutine whose origin CPython would record, or that a wrapper
+       would get, is made real by CPython's call (GS 31), behind the call
+       threshold such settings trip */
+    if (co->co_flags & CO_COROUTINE) {
+        vinfo_t *vts = load_tstate(po);
+        if (vts == NULL)
+            return -1;
+        r = call_checked(po, vts);
+        if (r > 0)
+            r = coro_watched(po, vts);
+        vinfo_decref(vts, po);
+        if (r != 0)
+            return r < 0 ? -1 : 0;
+    }
     r = le_gen_code_compiled(co);
     layout = r > 0 ? le_gen_layout(co) : NULL;
     if (layout == NULL) {
@@ -3038,6 +2951,37 @@ gen_compact_code(PsycoObject *po, vinfo_t *vgen, PyCodeObject **pco)
     return r;
 }
 
+/* After a compact one's step, whose words '*pvwords' are its block's:
+   something its body ran (a gc lister, a frame's f_generator) can have
+   made it real meanwhile, moving its words into the real object, which
+   is then published and whose words are read from then on. false with an
+   exception. */
+static bool
+gen_block_stepped(PsycoObject *po, vinfo_t **pvwords)
+{
+    vinfo_t *v, *vtag, *vbit, *w;
+    condition_code_t cc;
+    v = psyco_get_field_offset(po, *pvwords, GENBLOCK_word,
+                               -(long)offsetof(le_compact_t, slots));
+    vtag = vinfo_new(CompileTime_New(LE_COMPACT_TAG));
+    vbit = v == NULL ? NULL : integer_and(po, v, vtag);
+    vinfo_xdecref(v, po);
+    vinfo_decref(vtag, po);
+    cc = vbit == NULL ? CC_ERROR : integer_non_null(po, vbit);
+    vinfo_xdecref(vbit, po);
+    if (cc == CC_ERROR)
+        return false;
+    if (!runtime_condition_f(po, cc))
+        return true;
+    w = psyco_generic_call(po, le_gen_stepped_real_words,
+                           CfReturnTypePtr | CfNoPython, "v", *pvwords);
+    if (w == NULL)
+        return false;
+    vinfo_decref(*pvwords, po);
+    *pvwords = w;
+    return true;
+}
+
 /* The resume itself (GS 2, generators.h) of the generator of code 'co'
    whose words are 'vwords' (consumed): load the call address, store the
    kind's running stub, call. Nothing else, but for the real 'vreal' (or
@@ -3046,12 +2990,12 @@ gen_compact_code(PsycoObject *po, vinfo_t *vgen, PyCodeObject **pco)
 static int
 gen_resume_words(PsycoObject *po, vinfo_t *vwords, PyCodeObject *co,
                  vinfo_t *vreal, vinfo_t *varg, vinfo_array_t *out,
-                 int through_c, vinfo_t **result)
+                 int through_c, bool untested, vinfo_t **result)
 {
     le_code_extra_t *x;
     vinfo_t *vts, *vsent, *v;
     Source sources[2];
-    int r, context;
+    int r, checked, context;
     /* its return contexts are kept with its merge points */
     x = le_code_extra(co);
     if (x == NULL ||
@@ -3063,7 +3007,7 @@ gen_resume_words(PsycoObject *po, vinfo_t *vwords, PyCodeObject *co,
     /* a call's one test: the threshold, which a changed setting trips;
        the thread state is read only past it, where the tests need it */
 #if LE_HAS_EVAL_FRAME_SETTER
-    r = call_checked(po, NULL);
+    r = checked = call_checked(po, NULL);
     if (r > 0) {
         vts = le_tstate_load(po);
         r = vts == NULL ? -1 : direct_call_refused(po, vts, co);
@@ -3071,9 +3015,18 @@ gen_resume_words(PsycoObject *po, vinfo_t *vwords, PyCodeObject *co,
     }
 #else
     vts = le_tstate_load(po);
-    r = vts == NULL ? -1 : call_refused(po, vts, co);
+    r = checked = vts == NULL ? -1 : call_checked(po, vts);
+    if (r > 0)
+        r = direct_call_refused(po, vts, co);
     vinfo_xdecref(vts, po);
 #endif
+    /* a level that could pass the recursion limit is the step through C
+       instead, which tests it as ceval's entry does (generators.c:
+       step_c), unless 'untested' */
+    if (r == 0 && checked > 0 && !untested) {
+        condition_code_t cc = psyco_depth_low(po, 1);
+        r = cc == CC_ERROR ? -1 : runtime_condition_f(po, cc);
+    }
     if (r != 0) {
         vinfo_decref(vwords, po);
         return r < 0 ? -1 : 0;
@@ -3098,18 +3051,38 @@ gen_resume_words(PsycoObject *po, vinfo_t *vwords, PyCodeObject *co,
         vinfo_decref(vwords, po);
         return -1;
     }
+    /* a step CPython makes from C (next(), send()) takes ceval's entry's
+       C count, as a call of a frame CPython runs from C does, given back
+       after it */
+    if (through_c != LE_C_NONE) {
+        bool entered;
+        vts = le_tstate_load(po);
+        entered = vts != NULL && c_level_enter(po, vts, through_c);
+        vinfo_xdecref(vts, po);
+        if (!entered) {
+            vinfo_decref(vsent, po);
+            vinfo_decref(vwords, po);
+            return -1;
+        }
+    }
     sources[0] = vsent->source;
     sources[1] = vwords->source;
     v = psyco_gen_resume_call(po, sources, vwords,
                               LE_GEN_RUNNING_STUB(le_gen_kind_of(co)), 0,
                               le_returns_of(co), &context);
     vinfo_decref(vsent, po);
-    if (v == NULL) {
+    if (v == NULL || !psyco_c_level_leave(po, through_c)) {
+        vinfo_xdecref(v, po);
         vinfo_decref(vwords, po);
         return -1;
     }
     if (vreal != NULL)
         psyco_gen_publish(po, vreal, 0);
+    else if (!gen_block_stepped(po, &vwords)) {
+        vinfo_decref(v, po);
+        vinfo_decref(vwords, po);
+        return -1;
+    }
     *result = le_gen_kind_of(co) == LE_GEN_ASYNC
                   ? agen_resumed(po, vwords, v, context, out)
                   : gen_resumed(po, vwords, v, context, out, through_c);
@@ -3214,6 +3187,14 @@ gen_resume_step(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg,
     PyTypeObject *tp;
     vinfo_t *vwords, *vreal;
     int r;
+    /* the limit is tested as CPython tests it: a new one's first step
+       where the call that made it would (its frame runs to
+       RETURN_GENERATOR), others but where ceval's specialised yield from
+       resumes untested */
+    bool untested = PsycoGenexpr_Check(vgen)
+                        ? pending_untested(vgen)
+                        : LE_HAS_SEND_GEN_SKIPS_RECURSION_TEST &&
+                              out != NULL && through_c == LE_C_NONE;
     if (PsycoGenexpr_Check(vgen))
         tp = gen_type_of_code(pending_code(vgen));
     else if (PsycoInstance_IsCompact(vgen))
@@ -3235,7 +3216,7 @@ gen_resume_step(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg,
         return 0;
     }
     return gen_resume_words(po, vwords, co, vreal, varg, out, through_c,
-                            result);
+                            untested, result);
 }
 
 /*** async for's __anext__() (GS 33, 39, 40) ***/
@@ -3479,7 +3460,8 @@ psyco_anext_send_status(PsycoObject *po, vinfo_t *vanext, vinfo_t *varg,
         vinfo_setitem(po, vanext, iANEXT_STATE,
                       vinfo_new(CompileTime_New(ANEXT_ITER)));
     }
-    r = gen_resume_words(po, vwords, co, vreal, varg, out, LE_C_NONE, &v);
+    r = gen_resume_words(po, vwords, co, vreal, varg, out, LE_C_NONE, false,
+                         &v);
     if (r < 0)
         return NULL;
     if (r == 0)

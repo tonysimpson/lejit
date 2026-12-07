@@ -33,7 +33,7 @@ closures.super_call                                3.14                         
 closures.unbound_free                              3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 coro_async_for.errors                              3.14,3.16                          not looked at yet
 coro_async_for.interrupted                         3.14,3.15,3.16                     not looked at yet
-coro_async_for.tracing                             3.12,3.13,3.14                     not looked at yet
+coro_async_for.tracing                             3.7,3.12,3.13,3.14                 not looked at yet
 coro_async_for.with_asyncio                        3.14,3.15,3.16                     not looked at yet
 coro_async_with.handler_lasti                      3.14,3.16                          not looked at yet
 coro_iterable.with_asyncio                         3.12                               not looked at yet
@@ -56,6 +56,7 @@ dict_watchers.builtin_deleted                      3.10,3.11,3.12,3.13,3.14,3.15
 dict_watchers.fresh_globals                        3.13,3.14                          not looked at yet
 ended_frame_locals.task_freed                      3.14,3.16                          not looked at yet
 eval_breaker.interrupt_in_enter                    3.11,3.12,3.14,3.15,3.16           not looked at yet
+eval_breaker.interrupt_into_yield_from             3.15                               a generator handed to ceval gets a frame object, which CPython makes only when asked
 eval_breaker.keyboard_interrupt                    3.11,3.12                          not looked at yet
 exceptions.undefined_global                        3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 fastcall_c_calls.errors                            3.9,3.10,3.11,3.12,3.13            not looked at yet
@@ -118,6 +119,8 @@ gen_chain_steps.too_deep                           3.10,3.11,3.12,3.13,3.14,3.16
 gen_direct.locals_written                          3.12,3.13,3.14,3.15,3.16           not looked at yet
 gen_direct.over_sequences                          3.15,3.16                          not looked at yet
 gen_direct.send_tracing                            3.12,3.13                          not looked at yet
+gen_frames_freeing.paused_after_write_through_free 3.7,3.15                           each round compiles new code: what preparing it makes outside the compile (le_code_prepare's bytes, the code's weak reference, code buffers) is counted
+gen_frames_freeing.paused_through_free             3.7,3.15                           each round compiles new code: what preparing it makes outside the compile (le_code_prepare's bytes, the code's weak reference, code buffers) is counted
 gen_functions.arguments_freed                      3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 gen_functions.early_stop                           3.14,3.15,3.16                     not looked at yet
 gen_loops_handlers.frames_in_handler               3.11,3.12,3.13,3.14,3.16           a frame asked for in a generator compiled into its loop is made on its own, then the generator around it, where CPython's frame object comes with its generator
@@ -186,6 +189,8 @@ module_code.star_import_no_dict                    3.10,3.11,3.12,3.13,3.14,3.16
 module_code.star_import_not_str                    3.10,3.11,3.12,3.13,3.14,3.16      an import passes __import__ its arguments in a new tuple, where CPython calls the default __import__'s code directly
 module_code.traceback_lines                        3.14                               an import passes __import__ its arguments in a new tuple, where CPython calls the default __import__'s code directly
 monitoring_changes.callee_sets_local_events        3.14,3.16                          not looked at yet
+monitoring_changes.local_events_on_generator       3.15                               a generator handed to ceval gets a frame object, and close() runs it to throw GeneratorExit where CPython ends it unrun
+monitoring_changes.local_events_on_inner           3.15                               a generator handed to ceval gets a frame object, and close() runs it to throw GeneratorExit where CPython ends it unrun
 monitoring_changes.thread_traces_all               3.14,3.16                          not looked at yet
 monitoring_changes.thread_turns_on_monitoring      3.12,3.13,3.14,3.15,3.16           not looked at yet
 monitoring_changes.written_after_tracing           3.14,3.15,3.16                     not looked at yet

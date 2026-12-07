@@ -48,6 +48,7 @@
 #include "../bytecode.h"
 #include "frames.h"
 #include "genrecord.h"
+#include "genreal.h"
 #include "pyruntime.h"
 /* le_frame_current, le_frame_set_current */
 #include "../mechanisms/frames.h"
@@ -5542,9 +5543,18 @@ exit_function(PsycoObject *po)
        place a return leaves the frame at */
     if (!frame_obj_exit(po, returning ? place : -1))
         return NULL;
-    if (body)
+    if (body) {
+        vinfo_t *vtop;
         psyco_gen_finished_store(
             po, LE_GEN_FINISHED_STUB(le_gen_kind_of(po->pr.co)));
+        vtop = psyco_gen_frame_base(po);
+        if (psyco_generic_call(po, le_gen_ended, CfNoReturnValue, "v", vtop) ==
+            NULL) {
+            vinfo_decref(vtop, po);
+            return NULL;
+        }
+        vinfo_decref(vtop, po);
+    }
     /* a block read from another goes when its own last holder does, not
        its holder's */
     if (po->pr.instances && !PsycoCompact_OwnBorrowed(po, NULL))
@@ -6094,12 +6104,47 @@ psyco_inline_frame_go(PsycoObject *po)
     return let_inline_frame_go(po, true, paused);
 }
 
+static bool
+body_hands_off(PsycoObject *po, int at);
+
+#ifdef PyFrameLocalsProxy_Check
+/* resume_if_tracing for a generator's body: one whose locals Python wrote
+   where it couldn't be handed to ceval goes on in ceval at 'next_instr',
+   in its generator */
+static int
+body_resume_if_written(PsycoObject *po, int next_instr)
+{
+    condition_code_t cc;
+    vinfo_t *v;
+    int on = psyco_tracing_on(po);
+    if (on <= 0)
+        return on == 0;
+    v = psyco_generic_call(po, psyco_body_written,
+                           CfReturnTypeInt | CfNoBlock | CfNoPython | CfWalks,
+                           "l", (long)po->pr.co);
+    if (v == NULL)
+        return 0;
+    cc = integer_non_null(po, v);
+    vinfo_decref(v, po);
+    if (cc == CC_ERROR)
+        return 0;
+    if (!runtime_condition_f(po, cc))
+        return 1;
+    return body_hands_off(po, next_instr);
+}
+#endif
+
 static int
 resume_if_tracing(PsycoObject *po, int next_instr, int *unwound)
 {
     int on;
     bool marked = po->pr.resume_marked;
     po->pr.resume_marked = 0;
+#ifdef PyFrameLocalsProxy_Check
+    if (po->pr.inline_depth == 0 && psyco_generator_mode(po) == GENEXPR_BODY &&
+        (!marked || po->pr.proxy_write || po->pr.resume_pending))
+        return body_resume_if_written(po, next_instr);
+#endif
     /* a tool turned on hands the frame to ceval as the instruction's
        call returns, where it can (frames.c:le_hand_off_thread) */
     if (!psyco_can_go_interpreted(po) ||
@@ -6262,18 +6307,16 @@ pause_exc_swap(PsycoObject *po, int at, bool back)
     return true;
 }
 
-/* a body entering the handler at 'at' that can await goes on there in
-   ceval (frames.c:le_gen_handler_hand_off), as an eval_breaker test's
-   call does (psyfunc.c:psyco_check_eval_breaker); false on an error */
+/* a body goes on in ceval at 'at' (frames.c:le_gen_handler_hand_off), as
+   an eval_breaker test's call does (psyfunc.c:psyco_check_eval_breaker);
+   false on an error */
 static bool
-handler_hands_off(PsycoObject *po, int at)
+body_hands_off(PsycoObject *po, int at)
 {
     bool ok;
     po->pr.breaker_at = at + 1;
-    po->pr.body_hands_off = 1;
     ok = psyco_generic_call(po, le_gen_handler_hand_off, CfCommonIntZeroOk,
                             "") != NULL;
-    po->pr.body_hands_off = 0;
     po->pr.breaker_at = 0;
     return ok;
 }
@@ -6306,8 +6349,11 @@ yield_body(PsycoObject *po, int next_instr, int *jump)
     if (at_await && !anext_made_real(po))
         return -1;
     do {
+        /* the frame's instances real, as a read of the paused body's frame
+           needs them */
         if (!po->pr.resume_only &&
-            !pause_exc_swap(po, next_instr - LE_UNIT, false))
+            (!pause_exc_swap(po, next_instr - LE_UNIT, false) ||
+             !PsycoInstance_MakeReal(po)))
             return -1;
         r = psyco_gen_yield(po, TOP(), &sent, await_pause);
         po->pr.resume_only = 0;
@@ -6373,47 +6419,6 @@ psyco_can_go_interpreted(PsycoObject *po)
               psyco_gen_inline_at_loop(stack_a[i]))))
             return false;
     return true;
-}
-
-/* the values, compile-time ones apart, among the 'count' at 'items' and
-   all they hold, counted up to past 'most'. A word still the frame's is
-   left out: it stays there. */
-static long
-seg_values(vinfo_t **items, int count, long most)
-{
-    long n = 0;
-    int i;
-    for (i = 0; i < count && n <= most; i++) {
-        vinfo_t *v = items[i];
-        if (v == NULL || psyco_frame_word_index(v) >= 0)
-            continue;
-        if (!is_compiletime(v->source))
-            n++;
-        n += seg_values(v->array->items, v->array->count, most - n);
-    }
-    return n;
-}
-
-/* A body on its tiny stack goes on in ceval from this instruction, as
-   it can, once the most its frame could take in it is more than
-   LE_GEN_FRAME_MAX (generators.h). That is taken to be a word more for every
-   value in the frame, as making them real for ceval (resume_in_ceval) can
-   take, and another for each value on Python's stack, as a call pushes its
-   arguments. */
-static void
-seg_frame_bounded(PsycoObject *po)
-{
-    long most;
-    if (!LE_SWITCHES_C(po))
-        return;
-    extra_assert(po->stack_depth <= LE_GEN_FRAME_ROOM);
-    most = (LE_GEN_FRAME_MAX - po->stack_depth) / (long)sizeof(long);
-    most -= seg_values(po->vlocals.items, po->vlocals.count, most);
-    if (most >= 0)
-        most -= seg_values(po->vlocals.items + po->pr.stack_base,
-                           STACK_LEVEL(), most);
-    if (most < 0 && psyco_can_go_interpreted(po))
-        po->pr.go_interpreted = 1;
 }
 
 /* What ceval needs to go on with the frame (frames.c:psyco_resume_begin):
@@ -8967,6 +8972,10 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
                 if (!anext_made_real(po))
                     break;
                 do {
+                    if (!po->pr.resume_only && !PsycoInstance_MakeReal(po)) {
+                        r = -1;
+                        break;
+                    }
                     r = psyco_gen_yield(po, TOP(), &sent, await_pause);
                     po->pr.resume_only = 0;
                     if (r < 0)
@@ -9298,12 +9307,13 @@ out:
 static int
 coro_awaits(PyGenObject *coro)
 {
-    /* one of ours is paused or handed off as its words say */
-    if (le_gen_is_ours((PyObject *)coro)) {
-        le_gen_words_t *w = le_gen_real_words((PyObject *)coro);
+    le_gen_words_t *w = le_gen_words_of((PyObject *)coro);
+    /* ours: by its yield's record, or ceval's frame where it was handed
+       off, whatever CPython's view says */
+    if (w != NULL) {
         int state = le_gen_state(w->call);
         return (state == LE_GEN_SUSPENDED || state == LE_GEN_HANDED_OFF) &&
-               le_gen_awaited(w, true) != NULL;
+               le_gen_awaits(w);
     }
 #if LE_HAS_INTERPRETER_FRAME
 #ifdef FRAME_STATE_SUSPENDED
@@ -10963,8 +10973,6 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             extra_assert(!PycException_Occurred(po));
             psyco_assert_coherent(po); /* this test is expensive */
 
-            seg_frame_bounded(po);
-
             po->insn_serial++;
             /* save 'next_instr' and 'respawn_cnt' */
             SAVE_NEXT_INSTR(next_instr);
@@ -11620,7 +11628,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 if (psyco_handler_awaits(po->pr.co, handler)) {
                     if (psyco_can_go_interpreted(po))
                         po->pr.go_interpreted = 1;
-                    else if (!handler_hands_off(po, handler))
+                    else if (!body_hands_off(po, handler))
                         break;
                 }
                 else

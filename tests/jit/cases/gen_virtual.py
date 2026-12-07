@@ -259,7 +259,7 @@ def frames(n):
     out = [frame_loop(n)]
     for x in catching_gen(n):
         out.append(x)
-    return out, compiled(catching_gen) and compiled_in_loop(frame_gen)
+    return out, compiled_in_loop(catching_gen) and compiled_in_loop(frame_gen)
 
 
 KEPT = []
