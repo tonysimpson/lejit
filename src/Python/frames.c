@@ -60,7 +60,6 @@
 #include "../generators.h"
 #include "pyruntime.h"
 #include "../eval_hook.h"
-#include "genrecord.h"
 #include "../Objects/pfuncobject.h"
 #include "../Objects/pobject.h"
 #include "../compact.h"
@@ -1548,10 +1547,8 @@ typedef struct {
        the locals the run ends with */
     int real;
     /* ceval goes on with the frame (psyco_resume_begin): no longer read
-       from the compiled frame, which only ends; 'suspended', a coroutine's
-       ceval paused, which its coroutine then owns */
+       from the compiled frame, which only ends */
     int resumed;
-    int suspended;
 } frame_level_t;
 
 struct le_frame_rec_s {
@@ -1747,6 +1744,20 @@ level_set(frame_level_t *lv, PyFrameObject *f)
     }
 }
 
+DEFINEFN void
+le_frame_body_given(PyFrameObject *f, char *base)
+{
+    le_frame_rec_t *r = rec_make(word_at(base), base);
+    if (r == NULL) {
+        Py_DECREF(f);
+        return;
+    }
+    r->body = 1;
+    /* a paused generator's frame has no caller */
+    Py_CLEAR(f->f_back);
+    level_set(&r->level[0], f);
+}
+
 /* level 'lv''s frame object is no longer the running frame's: its note
    goes, and its reference is returned */
 static PyFrameObject *
@@ -1760,7 +1771,6 @@ level_take(frame_level_t *lv)
     lv->frame = NULL;
     lv->real = 0;
     lv->resumed = 0;
-    lv->suspended = 0;
     return f;
 }
 
@@ -2361,8 +2371,6 @@ level_drop(frame_level_t *lv)
 }
 
 static void
-coro_set_running(PyObject *coro, int on);
-static void
 coro_finish(PyObject *coro);
 
 DEFINEFN PyObject *
@@ -2374,127 +2382,21 @@ psyco_inline_frame_left(le_frame_rec_t **word, long paused, long level,
     PyObject *gen;
     if (r == NULL || (lv = &r->level[level])->frame == NULL)
         return NULL;
+    if (paused) {
+        /* its generator's from now on (le_frame_body_given) */
+        if (!lv->real)
+            le_pyframe_set_executing(lv->frame, 0);
+        return (PyObject *)level_take(lv);
+    }
     gen = lv->coro;
     lv->coro = NULL;
-    if (gen != NULL && !paused) {
+    if (gen != NULL)
         /* its body returned or raised: closed as gen_send_ex closes it */
         coro_finish(gen);
-        gen = NULL;
-    }
     if (place >= 0 && lv->frame->f_trace == NULL)
         le_frame_set_lasti(le_frame_of(lv->frame), le_lasti_of((int)place));
     level_drop(lv);
-    return gen;
-}
-
-/* The generator CPython would have of a generator's body inlined in its
-   consumer's loop (psyfunc.c:psyco_gen_inline_next), made around its frame
-   object 'f' as coro_realise makes a coroutine, running, so that the frame
-   is its frame. Only while the body makes a call that may run Python:
-   the code leaving the body then asks for it (psyco_inline_frame_left),
-   and at the yield goes on with it. Its names are its code's where the
-   function isn't known. */
-static void
-inline_gen_realise_lv(frame_level_t *lv, PyFrameObject *f,
-                      PyFunctionObject *func)
-{
-    PyObject *gen, *t, *v, *tb;
-    if (lv == NULL || lv->frame != f || lv->coro != NULL)
-        return;
-    PyErr_Fetch(&t, &v, &tb);
-    Py_INCREF(f);
-    Py_CLEAR(f->f_back); /* found by f_back's getter while it runs */
-    gen = le_gen_of_frame(f, func);
-    if (gen == NULL)
-        PyErr_Clear();
-    else {
-        coro_set_running(gen, 1);
-        lv->coro = gen;
-    }
-    PyErr_Restore(t, v, tb);
-}
-
-#if !LE_HAS_INTERPRETER_FRAME
-/* the blocks of a frame of code 'co' paused at its yield at 'pos': the
-   loops around it (SETUP_LOOP), each over the iterators of the for loops
-   around it. No others: no try or with is around a yield
-   (mergepoints.c:inlinable_generator). */
-static int
-yield_blocks(PyCodeObject *co, int pos, PyTryBlock *blocks)
-{
-    le_code_t c = le_code(co);
-    int at, q, n = 0;
-    for (at = 0; at < pos;) {
-        le_instr_t in = le_instr(c, at);
-        if (in.op == SETUP_LOOP && in.target > pos && n < CO_MAXBLOCKS) {
-            blocks[n].b_type = SETUP_LOOP;
-            blocks[n].b_handler = le_lasti_of(in.target);
-            blocks[n].b_level = 0;
-            for (q = 0; q < at;) {
-                le_instr_t it = le_instr(c, q);
-                if (it.op == FOR_ITER && it.target > pos)
-                    blocks[n].b_level++;
-                q = it.next;
-            }
-            n++;
-        }
-        at = in.next;
-    }
-    return n;
-}
-#endif
-
-/* The generator's frame 'f' paused at its yield at 'pos', as CPython
-   leaves it, with the words of its body compiled into its consumer's
-   loop: its locals, then the 'nstack' stack items under the value
-   yielded. They are borrowed: the code lets its own go. */
-static void
-gen_frame_fill(le_frame_t *f, int pos, int nstack, PyObject **words)
-{
-    PyCodeObject *co = le_frame_code(f);
-    int nplus = le_code_nlocalsplus(co), k;
-    for (k = 0; k < nplus; k++) {
-        Py_XINCREF(words[k]);
-        le_frame_word_set(f, k, words[k]);
-    }
-    for (k = 0; k < nstack; k++) {
-        Py_XINCREF(words[nplus + k]);
-        le_frame_word_put(f, nplus + k, words[nplus + k]);
-    }
-#if LE_HAS_INTERPRETER_FRAME
-    if (f->frame_obj != NULL)
-        Py_CLEAR(f->frame_obj->f_back);
-    le_gen_frame_pause(f, le_lasti_of(pos), nstack);
-#else
-    {
-        PyTryBlock blocks[CO_MAXBLOCKS];
-        int n = yield_blocks(co, pos, blocks);
-        Py_CLEAR(f->f_back);
-#if !LE_HAS_FRAME_STATE
-        f->f_executing = 0;
-#endif
-        le_gen_frame_pause(f, le_lasti_of(pos), nstack, n, blocks);
-    }
-#endif
-}
-
-DEFINEFN void
-psyco_inline_gen_pause(PyObject *gen, long pos, long nstack, PyObject **words)
-{
-    coro_set_running(gen, 0);
-    gen_frame_fill(le_record_frame((le_gen_record_t *)gen), (int)pos,
-                   (int)nstack, words);
-}
-
-DEFINEFN PyObject *
-psyco_inline_gen_new(PyObject *func, long pos, long nstack, PyObject **words)
-{
-    PyObject *gen = le_gen_new((PyFunctionObject *)func, 0);
-    if (gen == NULL)
-        return NULL;
-    gen_frame_fill(le_record_frame((le_gen_record_t *)gen), (int)pos,
-                   (int)nstack, words);
-    return gen;
+    return NULL;
 }
 
 /* Level 'level''s frame object of the machine frame whose frame base is
@@ -2600,89 +2502,11 @@ visited_function(const visited_frame_t *v)
 static PyFrameObject *
 kept_frame(const visited_frame_t *v)
 {
-    int kept;
-    PyFrameObject *f;
     if (v->run != NULL)
         return keep_level(v->base, 0, v->code, v->globals,
                           glue_function(v->run), v->lasti, v->run);
-    kept = visited_kept(v);
-    f = keep_level(v->base, kept, v->code, v->globals, visited_function(v),
-                   v->lasti, NULL);
-    if (f != NULL && kept > 0 &&
-        (((PyCodeObject *)v->code)->co_flags & CO_GENERATOR))
-        inline_gen_realise_lv(level_find(v->base, kept), f,
-                              visited_function(v));
-    return f;
-}
-
-/* CPython's public constructors make the generator around a frame object,
-   copying the frame object's own frame into the generator where the
-   generator holds its frame: the frame object is then its frame object,
-   which holds the reference given. The origin a coroutine records now is
-   dropped: it stands for one made at a call where the origin depth was 0
-   (psyfunc.c:psyco_coro_start). */
-DEFINEFN PyObject *
-le_gen_of_frame(PyFrameObject *f, PyFunctionObject *func)
-{
-#if LE_HAS_GEN_NEW_AROUND_FRAME
-    int flags = le_pyframe_code(f)->co_flags;
-    PyObject *name = func != NULL ? func->func_name : NULL;
-    PyObject *qualname = func != NULL ? func->func_qualname : NULL;
-    PyObject *gen;
-#if LE_HAS_INTERPRETER_FRAME
-    /* what the constructor checks: f->f_frame owned by f and not yet
-       linked to it, and the frame it copies (f's own) linked to f; it reads
-       f->f_frame only for the code, before pointing it at the copy. A
-       frame compiled code runs is marked as the thread's
-       (le_pyframe_set_executing): the coroutine's frame is marked so
-       instead (coro_set_running). */
-    le_frame_t *own = le_frame_of(f), unlinked;
-    PyFrameObject *own_obj = own->frame_obj;
-    char own_owner = own->owner;
-    extra_assert(le_pyframe_owns(f));
-    own->owner = FRAME_OWNED_BY_FRAME_OBJECT;
-    memcpy(&unlinked, own, offsetof(le_frame_t, localsplus));
-    unlinked.frame_obj = NULL;
-    /* a collection as the constructor allocates visits f's words through
-       f->f_frame: the copy has none */
-#if LE_HAS_FRAME_STACKREFS
-    unlinked.stackpointer = unlinked.localsplus;
-#else
-    unlinked.stacktop = 0;
-#endif
-    f->f_frame = &unlinked;
-    own->frame_obj = f;
-    Py_INCREF(f);
-#endif
-    if (flags & CO_COROUTINE)
-        gen = PyCoro_New(f, name, qualname);
-    else if (flags & CO_ASYNC_GENERATOR)
-        gen = PyAsyncGen_New(f, name, qualname);
-    else
-        gen = PyGen_NewWithQualName(f, name, qualname);
-#if LE_HAS_INTERPRETER_FRAME
-    if (gen == NULL) {
-        f->f_frame = own;
-        own->frame_obj = own_obj;
-        own->owner = own_owner;
-        Py_DECREF(f);
-    }
-    else if (flags & CO_COROUTINE)
-        Py_CLEAR(((PyCoroObject *)gen)->cr_origin_or_finalizer);
-#else
-    if (gen != NULL && (flags & CO_COROUTINE))
-        Py_CLEAR(((PyCoroObject *)gen)->cr_origin);
-#endif
-    return gen;
-#else
-    /* not called: no body starts without it
-       (mergepoints.c:psyco_is_startable_coroutine) */
-    (void)func;
-    Py_DECREF(f);
-    PyErr_SetString(PyExc_SystemError,
-                    "no generator can be made around a frame object");
-    return NULL;
-#endif
+    return keep_level(v->base, visited_kept(v), v->code, v->globals,
+                      visited_function(v), v->lasti, NULL);
 }
 
 #if LE_HAS_INTERPRETER_FRAME
@@ -2715,101 +2539,123 @@ le_gen_init_names(PyGenObject *gen, PyFunctionObject *func)
     gen->gi_running_async = 0;
 }
 
-DEFINEFN PyObject *
-le_gen_make(PyFunctionObject *func)
+/* the frame's function, the reference it holds taken (NULL for none) */
+static PyObject *
+frame_func_take(le_frame_t *f)
 {
-    PyCodeObject *co = (PyCodeObject *)func->func_code;
-    PyGenObject *gen = PyObject_GC_NewVar(
-        PyGenObject, le_gen_type(co), co->co_nlocalsplus + co->co_stacksize);
-    if (gen == NULL)
+    PyObject *o;
+#if LE_HAS_FRAME_STACKREFS
+    if (PyStackRef_IsNull(f->f_funcobj))
         return NULL;
-    le_gen_init_names(gen, func);
-    gen->gi_exc_state.exc_value = NULL;
-    gen->gi_exc_state.previous_item = NULL;
-    gen->gi_frame_state = FRAME_CLEARED;
-    return (PyObject *)gen;
-}
-
-DEFINEFN PyObject *
-le_gen_new(PyFunctionObject *func, long start)
-{
-    PyObject *gen = le_gen_make(func);
-    if (gen == NULL)
-        return NULL;
-    le_frame_init_gen(
-        (le_frame_t *)((char *)gen + offsetof(PyGenObject, gi_iframe)), func,
-        (int)start, FRAME_OWNED_BY_GENERATOR);
-    ((PyGenObject *)gen)->gi_frame_state = FRAME_CREATED;
-    PyObject_GC_Track(gen);
-    return gen;
-}
+    o = PyStackRef_AsPyObjectSteal(f->f_funcobj);
+    f->f_funcobj = PyStackRef_NULL;
+#elif LE_HAS_FRAME_FUNCOBJ
+    o = f->f_funcobj;
+    f->f_funcobj = NULL;
 #else
-DEFINEFN PyObject *
-le_gen_new(PyFunctionObject *func, long start)
-{
-    PyCodeObject *co = (PyCodeObject *)func->func_code;
-    PyFrameObject *f =
-        le_pyframe_new_by_cpython(PyThreadState_GET(), co, func->func_globals);
-    (void)start;
-    if (f == NULL)
-        return NULL;
-    /* as CPython's call leaves a generator's frame: no caller until it
-       runs */
-    Py_CLEAR(f->f_back);
-#if LE_HAS_FRAME_BUILTINS_OF_FUNCTION
-    le_frame_set_builtins(f, func->func_builtins);
+    o = (PyObject *)f->f_func;
+    f->f_func = NULL;
 #endif
-    return le_gen_of_frame(f, func);
+    return o;
 }
-#endif
 
-/* a realised coroutine runs (psyco_coros_realise) or not, as gen_send_ex
-   marks it: on a frame with no state its own flag says so, and its frame
-   has no stack top while it runs */
+/* its locals and stack; a running frame's stack is compiled code's
+   (LE_HAS_RUNNING_STACK_HIDDEN: depth -1) */
+static int
+frame_nwords(le_frame_t *f)
+{
+    int depth = le_frame_stack_depth(f);
+    return LE_FRAME_CODE(f)->co_nlocalsplus + (depth > 0 ? depth : 0);
+}
+
+/* The frame object 'fo', a view of the frame 'f', takes the frame as its
+   own, as frameobject.c's take_ownership does when a frame it outlives
+   is cleared: its words, locals mapping and function move to it; 'f'
+   keeps its code. A place before the first traceable instruction becomes
+   that one, and the frame's caller, if it is still linked, becomes the
+   frame object's. */
 static void
-coro_set_running(PyObject *coro, int on)
+frame_give(PyFrameObject *fo, le_frame_t *f)
 {
-#if LE_HAS_INTERPRETER_FRAME
-    /* off, it has paused or ended, which set its state */
-    if (on)
-        ((PyGenObject *)coro)->gi_frame_state = FRAME_EXECUTING;
-#elif LE_HAS_FRAME_STATE
-    (void)coro;
-    (void)on;
+    le_frame_t *own = (le_frame_t *)fo->_f_frame_data, *p;
+    PyCodeObject *co = LE_FRAME_CODE(f);
+    int k, n = frame_nwords(f);
+    if (fo->f_back == NULL) {
+        for (p = f->previous; p != NULL && !le_frame_complete(p);)
+            p = p->previous;
+        if (p != NULL) {
+            fo->f_back = (PyFrameObject *)Py_XNewRef(le_frame_object(p));
+            psyco_frame_stands(fo->f_back);
+        }
+    }
+    memcpy(own, f, (char *)&f->localsplus[n] - (char *)f);
+#if LE_HAS_FRAME_STACKREFS
+    own->stackpointer = own->localsplus + n;
+    own->f_executable = PyStackRef_FromPyObjectNew((PyObject *)co);
+#elif LE_HAS_FRAME_EXECUTABLE
+    own->f_executable = Py_NewRef(co);
 #else
-    ((PyGenObject *)coro)->gi_running = (char)on;
-    if (on)
-        ((PyGenObject *)coro)->gi_frame->f_stacktop = NULL;
+    own->f_code = (PyCodeObject *)Py_NewRef(co);
 #endif
+#if !LE_HAS_FRAME_STACKREFS
+    le_gen_frame_set_depth(own, n - co->co_nlocalsplus);
+#endif
+    own->owner = FRAME_OWNED_BY_FRAME_OBJECT;
+    own->previous = NULL;
+    own->frame_obj = NULL; /* as a frame object's own frame has it */
+    if (!le_frame_complete(own))
+        le_frame_set_lasti(own, 0);
+    fo->f_frame = own;
+    for (k = 0; k < n; k++) le_frame_word_put(f, k, NULL);
+    le_gen_frame_set_depth(f, 0);
+    f->f_locals = NULL;
+    (void)frame_func_take(f); /* the frame object's now */
+    f->frame_obj = NULL;
+    if (!PyObject_GC_IsTracked((PyObject *)fo))
+        PyObject_GC_Track(fo);
 }
 
-/* the body of a realised generator has returned or raised: as gen_send_ex
-   leaves it, closed, with no frame; the table's reference goes. A real
-   one of ours (coro_realise) is finished as its own end finishes one. */
+/* the frame's words released in the order CPython frees them, then its
+   locals mapping (_PyFrame_ClearLocals) */
+static void
+frame_clear_locals(le_frame_t *f)
+{
+    int k, n = frame_nwords(f);
+    for (k = 0; k < n; k++)
+        Py_XDECREF(le_frame_word_take(
+            f, LE_HAS_FRAME_CLEARED_LAST_FIRST ? n - 1 - k : k));
+    le_gen_frame_set_depth(f, 0);
+    Py_CLEAR(f->f_locals);
+}
+
+DEFINEFN void
+le_frame_clear(le_frame_t *f)
+{
+    PyFrameObject *fo = f->frame_obj;
+    PyObject *o;
+    if (fo != NULL) {
+        if (Py_REFCNT(fo) > 1) {
+            frame_give(fo, f);
+            Py_DECREF(fo);
+            return;
+        }
+        f->frame_obj = NULL;
+        Py_DECREF(fo);
+    }
+    frame_clear_locals(f);
+    o = frame_func_take(f);
+    Py_XDECREF(o);
+}
+#else
+
+#endif
+
+/* the body of a coroutine run as a call has returned or raised: its real
+   object (coro_realise) finished, the record's reference let go */
 static void
 coro_finish(PyObject *coro)
 {
-    PyGenObject *gen = (PyGenObject *)coro;
-    if (le_gen_is_ours(coro)) {
-        le_gen_real_words(coro)->call = LE_GEN_FINISHED_STUB(
-            PyCoro_CheckExact(coro)       ? LE_GEN_COROUTINE
-            : PyAsyncGen_CheckExact(coro) ? LE_GEN_ASYNC
-                                          : LE_GEN_GENERATOR);
-        le_gen_publish(coro);
-        Py_DECREF(coro);
-        return;
-    }
-#if LE_HAS_INTERPRETER_FRAME
-    le_gen_frame_give_back(gen);
-#else
-    PyFrameObject *f = gen->gi_frame;
-    coro_set_running(coro, 0);
-    if (f != NULL) {
-        f->f_gen = NULL;
-        gen->gi_frame = NULL;
-        Py_DECREF(f);
-    }
-#endif
+    le_gen_real_finished(coro);
     Py_DECREF(coro);
 }
 
@@ -2987,7 +2833,7 @@ level_end(frame_level_t *lv, long place)
     PyFrameObject *f = lv->frame;
     PyObject *coro = lv->coro;
     int real = lv->real;
-    int resumed = lv->resumed, suspended = lv->suspended;
+    int resumed = lv->resumed;
     lv->coro = NULL;
     if (real) {
         if (Py_REFCNT(f) > 2 && !resumed)
@@ -2996,7 +2842,7 @@ level_end(frame_level_t *lv, long place)
         if (place >= 0 && !resumed && f->f_trace == NULL)
             le_frame_set_lasti(le_frame_of(f), le_lasti_of((int)place));
     }
-    else if (!suspended) {
+    else {
         if (Py_REFCNT(f) > 1) {
             if (!resumed)
                 level_final_locals(lv);
@@ -3016,11 +2862,11 @@ level_end(frame_level_t *lv, long place)
             le_frame_set_lasti(le_frame_of(f), le_lasti_of((int)place));
     }
     f = level_take(lv);
-    if (!real && !suspended)
+    if (!real)
         le_pyframe_set_executing(f, 0);
     if (coro != NULL)
         coro_finish(coro);
-    outlives = Py_REFCNT(f) > 1 || real || suspended;
+    outlives = Py_REFCNT(f) > 1 || real;
     if (!outlives)
         return f;
     Py_DECREF(f);
@@ -3988,7 +3834,6 @@ frame_clear(PyFrameObject *frame, PyObject *unused)
 {
     PyObject *result, *g;
     int old = 0, mark;
-    le_frame_t *f = le_frame_of(frame);
     /* a paused generator's frame, as CPython's clear treats it: refused,
        or its generator closed first */
     if ((g = paused_body_gen(frame)) != NULL) {
@@ -4000,22 +3845,6 @@ frame_clear(PyFrameObject *frame, PyObject *unused)
         le_gen_finalize(g);
         Py_DECREF(g);
 #endif
-    }
-    /* a record's frame: running, CPython's method refuses it as the
-       thread's; paused, its generator's, which the clear closes */
-#if LE_HAS_INTERPRETER_FRAME
-    if (le_frame_is_record(f) && le_frame_executing(f)) {
-        f->owner = FRAME_OWNED_BY_THREAD;
-        result = clear_cpython->ml_meth((PyObject *)frame, NULL);
-        f->owner = LE_FRAME_OWNED_BY_RECORD;
-        return result;
-    }
-#endif
-    if (le_frame_is_record(f) && !le_frame_executing(f)) {
-        PyObject *gen = le_gen_record_escape_frame(f);
-        if (gen == NULL)
-            return NULL;
-        Py_DECREF(gen);
     }
     unstarted_frame_cleared(frame);
     mark = stands_for_running(frame);
@@ -6518,14 +6347,7 @@ psyco_resume_values(struct resume_s *st, long n)
         if (((uintptr_t)v & Py_INT_TAG) == Py_INT_TAG)
             continue;
 #endif
-        /* a record yield from steps: ceval steps its real generator */
-        if (Py_TYPE(v) == &le_gen_record_type) {
-            st->values[i] = le_gen_record_real(v);
-            if (st->values[i] == NULL)
-                OUT_OF_MEMORY();
-        }
-        else
-            Py_INCREF(v);
+        Py_INCREF(v);
     }
     st->nvalues = (int)n;
 }
@@ -6993,8 +6815,7 @@ psyco_resume_run_coro(struct resume_s *st, long lasti, long nstack, long level,
         f->f_gen = NULL;
 #endif
         gen_frame_left(coro, (PyCodeObject *)func->func_code);
-        w->call = LE_GEN_FINISHED_STUB(LE_GEN_COROUTINE);
-        le_gen_publish(coro);
+        le_gen_real_finished(coro);
         Py_DECREF(coro);
         Py_DECREF(f);
         return result;
@@ -7648,16 +7469,6 @@ le_handoff_returned(long *sp, long *saved, long k)
         handoff_level_t *l = &lv[j];
         struct resume_s *st = l->st;
         int n = l->nlocals + l->nstack;
-        for (i = 0; i < n; i++) {
-            PyObject *v = l->values[i];
-            /* a record yield from steps: ceval steps its real generator */
-            if (v != NULL && Py_TYPE(v) == &le_gen_record_type) {
-                l->values[i] = le_gen_record_real(v);
-                Py_DECREF(v);
-                if (l->values[i] == NULL)
-                    OUT_OF_MEMORY();
-            }
-        }
         memcpy(st->values, l->values, n * sizeof(PyObject *));
         PyMem_Free(l->values);
         l->values = NULL;
@@ -7967,6 +7778,7 @@ le_gen_refs(le_gen_words_t *w, void (*give)(PyObject *))
     /* ceval's frame; running, its locals alone: its stack depth is kept
        only while it is paused */
     if ((frame = ceval_frame(base)) != NULL) {
+        /* running, ceval holds its stack's depth to itself */
         int n = le_code_nlocalsplus(le_frame_code(frame)) +
                 (state == LE_GEN_RUNNING ? 0 : le_frame_stack_depth(frame));
         for (i = 0; i < n; i++)
@@ -9021,8 +8833,8 @@ le_gen_frames_end(le_gen_words_t *w)
         int k;
         for (k = 0; k <= LE_INLINE_DEPTH; k++) {
             frame_level_t *lv = &fr->level[k];
-            if (lv->frame != NULL && !lv->real && !lv->suspended &&
-                !lv->resumed && Py_REFCNT(lv->frame) > 1)
+            if (lv->frame != NULL && !lv->real && !lv->resumed &&
+                Py_REFCNT(lv->frame) > 1)
                 level_final_locals(lv);
         }
     }

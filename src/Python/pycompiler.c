@@ -47,7 +47,6 @@
 #include "pbltinmodule.h"
 #include "../bytecode.h"
 #include "frames.h"
-#include "genrecord.h"
 #include "genreal.h"
 #include "pyruntime.h"
 /* le_frame_current, le_frame_set_current */
@@ -6750,8 +6749,6 @@ compile_locals_and_stack(PsycoObject *po, int opcode, int oparg, int target,
                 if (r < 0 || (r == 0 && !compute_vinfo(value, po)))
                     break;
             }
-            else if (LE_VGEN_CHECK(value) && !compute_vinfo(value, po))
-                break;
             SETLOCAL(oparg, value);
             POP(value);
             goto fine;
@@ -8616,8 +8613,6 @@ cimpl_yield_from_iter(PyObject *o, long iterable_coro)
     return PyObject_GetIter(o);
 }
 
-#define LE_RECORD_TYPE_IS(tp) ((tp) == &le_gen_record_type)
-
 #if LE_HAS_OPCODE_CLEANUP_THROW
 /* CLEANUP_THROW: the value of 'exc', a StopIteration, a new reference */
 static PyObject *
@@ -8828,8 +8823,7 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
                 array_release(array);
                 break;
             }
-            if (tp == &PyGen_Type || tp == &PyCoro_Type ||
-                LE_RECORD_TYPE_IS(tp))
+            if (tp == &PyGen_Type || tp == &PyCoro_Type)
                 x = psyco_gen_send_status(po, iter, TOP(), array);
             else if (psyco_anext_check(iter))
                 x = psyco_anext_send_status(po, iter, TOP(), array);
@@ -8928,8 +8922,7 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
             if (tp == NULL)
                 break;
             array = array_new(1);
-            if (tp == &PyGen_Type || tp == &PyCoro_Type ||
-                LE_RECORD_TYPE_IS(tp))
+            if (tp == &PyGen_Type || tp == &PyCoro_Type)
                 x = psyco_gen_send_status(po, iter, TOP(), array);
             else if (psyco_anext_check(iter))
                 x = psyco_anext_send_status(po, iter, TOP(), array);
@@ -9495,51 +9488,36 @@ cimpl_get_anext(PyObject *aiter)
     return awaitable;
 }
 
-/* An await that suspends in a coroutine's body run as a call
-   (GENEXPR_DIRECT), at the yield 'place' with the value yielded on top:
-   the coroutine becomes compact there (generators.h:le_gen_pause_t), the
-   values its frame holds written to its tiny stack, and the call returns
-   the marker that says so, its await taking the coroutine and the
-   value. */
-static void
-pause_virtual(PsycoObject *po, int place)
+/* The description (generators.h:le_gen_pause_t) of a body of code 'co'
+   paused at the yield 'place', of the function 'func', NULL where it is
+   known only at run time: 'words' its locals then its 'nstack' stack
+   items under the value yielded, each computed but those a compact
+   generator stands for, the 'nblocks' blocks in 'blocks', and 'handled'.
+   NULL with an error. */
+static le_gen_pause_t *
+pause_describe(PsycoObject *po, PyCodeObject *co, PyFunctionObject *func,
+               int place, int nstack, vinfo_t **words, const int *blocks,
+               int nblocks, int handled)
 {
-    PyCodeObject *co = po->pr.co;
-    vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
-    int nplus = le_code_nlocalsplus(co), nstack = STACK_LEVEL() - 1;
-    int n = nplus + nstack, i;
-    vinfo_t *vfunc = po->vlocals.items[GENEXPR_SLOT_ACC(co)];
-    PyFunctionObject *func;
+    int n = le_code_nlocalsplus(co) + nstack, i;
     le_gen_pause_t *p;
-    PyObject *globals, *builtins, *key;
-    vinfo_t *vbase, *v;
-    defield_t words = FMUT(DEF_ARRAY(long, 0));
-    psyco_assert(is_compiletime(vfunc->source) && !po->pr.inline_depth);
-    func = (PyFunctionObject *)CompileTime_Get(vfunc->source)->value;
+    PyObject *globals = NULL, *builtins = NULL, *key;
     p = le_piece_alloc(sizeof *p);
+    memset(p, 0, sizeof *p);
     p->func = func;
-    le_piece_pin((PyObject *)func);
+    if (func != NULL)
+        le_piece_pin((PyObject *)func);
     p->place = place;
     p->nstack = nstack;
     p->nwords = n;
-#if LE_HAS_EXC_INFO_VALUE_ONLY
-    i = (int)handled_level(po, place);
-    p->handled = i >= 0 ? nplus + i : -1;
-#else
-    p->handled = -1;
-#endif
+    p->handled = handled;
     p->kinds = le_piece_alloc(n + 1);
     p->codes = le_piece_alloc((n + 1) * sizeof(PyCodeObject *));
-#if !LE_HAS_EXCEPTION_TABLE
-    p->nblocks = po->pr.iblock;
-    for (i = 0; i < p->nblocks; i++) {
-        p->blocks[3 * i] = po->pr.blockstack[i].b_type;
-        p->blocks[3 * i + 1] = po->pr.blockstack[i].b_handler;
-        p->blocks[3 * i + 2] = po->pr.blockstack[i].b_level;
-    }
-#endif
+    p->nblocks = nblocks;
+    memcpy(p->blocks, blocks, 3 * nblocks * sizeof(int));
     for (i = 0; i < n; i++) {
-        v = i < nplus ? LOC_LOCALS_PLUS[i] : stack_a[i - nplus];
+        vinfo_t *v = words[i];
+        p->codes[i] = NULL;
         if (v == NULL || (is_compiletime(v->source) &&
                           CompileTime_Get(v->source)->value == 0))
             p->kinds[i] = LE_GEN_PAUSE_NULL;
@@ -9547,19 +9525,21 @@ pause_virtual(PsycoObject *po, int place)
             p->kinds[i] = LE_GEN_PAUSE_GEN;
         else {
             if (!compute_vinfo(v, po))
-                return;
+                return NULL;
             p->kinds[i] = is_maybe_null(v->source) ? LE_GEN_PAUSE_MAYBE_NULL
                                                    : LE_GEN_PAUSE_OBJECT;
         }
     }
     /* entries are shared by the functions of the code with these globals
        and builtins */
-    globals = func->func_globals;
+    if (func != NULL) {
+        globals = func->func_globals;
 #if LE_HAS_FRAME_BUILTINS_OF_FUNCTION
-    builtins = func->func_builtins;
+        builtins = func->func_builtins;
 #else
-    builtins = psy_get_builtins(globals);
+        builtins = psy_get_builtins(globals);
 #endif
+    }
     key =
         PyBytes_FromStringAndSize(NULL, 4 * sizeof(long) + sizeof(p->blocks) +
                                             n * (1 + sizeof(PyCodeObject *)));
@@ -9578,6 +9558,52 @@ pause_virtual(PsycoObject *po, int place)
     }
     le_piece_keep(key);
     p->key = key;
+    return p;
+}
+
+/* An await that suspends in a coroutine's body run as a call
+   (GENEXPR_DIRECT), at the yield 'place' with the value yielded on top:
+   the coroutine becomes compact there (generators.h:le_gen_pause_t), the
+   values its frame holds written to its tiny stack, and the call returns
+   the marker that says so, its await taking the coroutine and the
+   value. */
+static void
+pause_virtual(PsycoObject *po, int place)
+{
+    PyCodeObject *co = po->pr.co;
+    vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
+    int nplus = le_code_nlocalsplus(co), nstack = STACK_LEVEL() - 1;
+    int n = nplus + nstack, i, handled = -1, nblocks = 0;
+    int blocks[3 * LE_MAXBLOCKS] = {0};
+    vinfo_t *vfunc = po->vlocals.items[GENEXPR_SLOT_ACC(co)];
+    vinfo_t **words;
+    le_gen_pause_t *p;
+    vinfo_t *vbase, *v;
+    defield_t field = FMUT(DEF_ARRAY(long, 0));
+    psyco_assert(is_compiletime(vfunc->source) && !po->pr.inline_depth);
+#if LE_HAS_EXC_INFO_VALUE_ONLY
+    i = (int)handled_level(po, place);
+    handled = i >= 0 ? nplus + i : -1;
+#endif
+#if !LE_HAS_EXCEPTION_TABLE
+    nblocks = po->pr.iblock;
+    for (i = 0; i < nblocks; i++) {
+        blocks[3 * i] = po->pr.blockstack[i].b_type;
+        blocks[3 * i + 1] = po->pr.blockstack[i].b_handler;
+        blocks[3 * i + 2] = po->pr.blockstack[i].b_level;
+    }
+#endif
+    words = PyMem_Malloc((n + 1) * sizeof(vinfo_t *));
+    if (words == NULL)
+        OUT_OF_MEMORY();
+    for (i = 0; i < n; i++)
+        words[i] = i < nplus ? LOC_LOCALS_PLUS[i] : stack_a[i - nplus];
+    p = pause_describe(
+        po, co, (PyFunctionObject *)CompileTime_Get(vfunc->source)->value,
+        place, nstack, words, blocks, nblocks, handled);
+    PyMem_Free(words);
+    if (p == NULL)
+        return;
     v = psyco_gen_frame_base(po);
     vbase =
         psyco_generic_call(po, le_gen_pause_new,
@@ -9595,7 +9621,7 @@ pause_virtual(PsycoObject *po, int place)
         if (p->kinds[i] == LE_GEN_PAUSE_GEN)
             v = v->array->items[iCOMPACT_BLOCK];
         vi = vinfo_new(CompileTime_New(n - 1 - i));
-        ok = psyco_put_field_array(po, vbase, words, vi, v);
+        ok = psyco_put_field_array(po, vbase, field, vi, v);
         vinfo_decref(vi, po);
         if (!ok) {
             vinfo_decref(vbase, po);
@@ -9610,6 +9636,26 @@ pause_virtual(PsycoObject *po, int place)
     while (STACK_LEVEL() > 0) POP_DECREF();
     po->pr.iblock = 0;
     PycException_Raise(po, vinfo_new(VirtualTime_New(&EReturn)), v);
+}
+
+#if !LE_HAS_EXCEPTION_TABLE
+static int
+code_blocks(PyCodeObject *co, int pos, int *blocks);
+#endif
+
+DEFINEFN le_gen_pause_t *
+psyco_gen_pause_inlined(PsycoObject *po, PyCodeObject *co,
+                        PyFunctionObject *func, int place, int nstack,
+                        vinfo_t **words)
+{
+    int blocks[3 * LE_MAXBLOCKS] = {0}, nblocks = 0;
+#if !LE_HAS_EXCEPTION_TABLE
+    nblocks = code_blocks(co, place, blocks);
+#endif
+    /* no handler is around a yield of such a body
+       (mergepoints.c:inlinable_generator) */
+    return pause_describe(po, co, func, place, nstack, words, blocks, nblocks,
+                          -1);
 }
 
 /* The await of the coroutine pending 'depth' deep on the stack, made by
@@ -10749,37 +10795,57 @@ compile_opcode(PsycoObject *po, int opcode, int oparg, int target,
 }
 
 #if !LE_HAS_EXCEPTION_TABLE
-/* The blocks of the generator compiled into its consumer's loop whose
-   frame is being entered at 'pos', the start, a yield's resumption or a
-   loop head, put above those of the levels out from it: the loops, trys and
-   withs around it, as its code fixes them. No handler runs there
+/* The blocks of a generator compiled into its consumer's loop at 'pos',
+   the start, a yield's resumption or a loop head: the loops, trys and
+   withs around it, as its code fixes them, each a type, handler and level
+   in 'blocks'; their count. No handler runs there
    (mergepoints.c:handlers_away_from_yields), so what the stack holds under
    each is the iterators of the for loops around it and the __exit__ of
    the withs. */
-static void
-level_blocks(PsycoObject *po, int pos)
+static int
+code_blocks(PyCodeObject *co, int pos, int *blocks)
 {
-    le_code_t c = le_code(po->pr.co);
-    int at, level = 0;
+    le_code_t c = le_code(co);
+    int at, level = 0, n = 0;
     for (at = 0; at < pos;) {
         le_instr_t in = le_instr(c, at);
+        int type = -1;
         if (in.target > pos)
             switch (in.op) {
                 case SETUP_LOOP:
                 case SETUP_EXCEPT:
                 case SETUP_FINALLY:
-                    block_setup(po, in.op, in.target, level);
+                    type = in.op;
                     break;
                 case SETUP_WITH:
                     level++; /* its __exit__ */
-                    block_setup(po, SETUP_FINALLY, in.target, level);
+                    type = SETUP_FINALLY;
                     break;
                 case FOR_ITER:
                     level++;
                     break;
             }
+        if (type >= 0) {
+            if (n >= LE_MAXBLOCKS)
+                Py_FatalError("block stack overflow");
+            blocks[3 * n] = type;
+            blocks[3 * n + 1] = in.target;
+            blocks[3 * n + 2] = level;
+            n++;
+        }
         at = in.next;
     }
+    return n;
+}
+
+/* those of the one whose frame is being entered at 'pos', put above
+   those of the levels out from it */
+static void
+level_blocks(PsycoObject *po, int pos)
+{
+    int blocks[3 * LE_MAXBLOCKS], i, n = code_blocks(po->pr.co, pos, blocks);
+    for (i = 0; i < n; i++)
+        block_setup(po, blocks[3 * i], blocks[3 * i + 1], blocks[3 * i + 2]);
 }
 #endif
 

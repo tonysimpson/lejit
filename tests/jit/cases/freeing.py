@@ -377,8 +377,8 @@ def f(n):
 
 
 def started_generators_free():
-    # a virtual generator with a cell, stepped by next() so that it has a
-    # record, starts by le_gen_record_start, whose status must be released,
+    # a generator with a cell, stepped by next(), starts by making its
+    # cells, whose status must be released,
     # or each compile of code that starts one keeps a vinfo for good (a
     # reload); few compiles a call, as the leak check calls this over a
     # hundred times
