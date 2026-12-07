@@ -674,9 +674,12 @@ write_gen_stubs(PsycoObject *po)
     while ((uintptr_t)code % 16 != 0) WRITE_1(0xCC);
     le_gen_running_stubs = code;
     for (k = 0; k < LE_GEN_KINDS; k++) code = gen_stub_write(code, k, raise);
+    /* each set of stubs fits in a block, but not all of them together */
+    CODE_ROOM_IN_BLOCK();
     le_gen_finished_stubs = code;
     for (k = 0; k < LE_GEN_KINDS; k++)
         code = gen_stub_write(code, LE_GEN_KINDS + k, raise);
+    CODE_ROOM_IN_BLOCK();
 
     start_c = code;
     PUSH_R(REG_X64_R11);
