@@ -77,6 +77,8 @@
 #include "../bytecode.h"
 #include "../mergepoints.h"
 #include "../dispatcher.h"
+
+PyAPI_FUNC(int) _PyGen_SetStopIterationValue(PyObject *);
 #include "../processor.h"
 #include "../mechanisms/recursion.h"
 #include "../segments.h"
@@ -4295,12 +4297,31 @@ visit_compact_real(void *value, int form, int owned, void *unused)
     return 0;
 }
 
+/* whether 'fv' holds a compact block */
+static bool
+holds_compact(const frame_values_t *fv)
+{
+    int i;
+    for (i = 0; i < fv->n; i++)
+        if (fv->v[i].form == LE_FORM_COMPACT)
+            return true;
+    return false;
+}
+
+/* what the gc functions that list objects make real, and the frames that
+   hold it */
+typedef struct {
+    frame_values_t compacts;
+    char **bases; /* paused bodies' frame bases */
+    int nbases, size;
+} compact_holders_t;
+
 /* the compact values a paused body on 'stack' holds, added to the
-   frame_values_t 'arg' */
+   compact_holders_t 'arg', with its frame base */
 static void
 paused_compacts(char *stack, void *arg)
 {
-    frame_values_t *all = (frame_values_t *)arg;
+    compact_holders_t *h = (compact_holders_t *)arg;
     le_gen_words_t *w = LE_GEN_TOP(stack)->owner;
     le_call_record_t *r;
     frame_values_t fv = {NULL, 0, 0, false};
@@ -4310,25 +4331,64 @@ paused_compacts(char *stack, void *arg)
     record_values(r, LE_GEN_FRAME_BASE(stack), &fv);
     for (i = 0; i < fv.n; i++)
         if (fv.v[i].form == LE_FORM_COMPACT)
-            fv_add(all, fv.v[i].key, fv.v[i].value, LE_FORM_COMPACT,
-                   fv.v[i].owned);
+            fv_add(&h->compacts, fv.v[i].key, fv.v[i].value,
+                   LE_FORM_COMPACT, fv.v[i].owned);
+    if (holds_compact(&fv)) {
+        if (h->nbases == h->size) {
+            int size = h->size ? 2 * h->size : 8;
+            char **b = PyMem_Realloc(h->bases, size * sizeof(char *));
+            if (b != NULL) {
+                h->bases = b;
+                h->size = size;
+            }
+        }
+        if (h->nbases < h->size)
+            h->bases[h->nbases++] = LE_GEN_FRAME_BASE(stack);
+    }
     PyMem_Free(fv.v);
+}
+
+/* every compiled frame of this thread that holds a compact block, handed
+   to ceval at its call: what the gc functions list may be made real */
+static void
+compact_holders_hand_off(void)
+{
+    le_walk_t w;
+    bool more;
+    for (more = le_walk_first(&w, PyThreadState_Get(), le_thread_state_get());
+         more; more = le_walk_next(&w)) {
+        frame_values_t fv = {NULL, 0, 0, false};
+        if (w.rec == NULL || w.level != w.rec->count - 1)
+            continue;
+        record_values(w.rec, w.base, &fv);
+        if (holds_compact(&fv))
+            handoff_add(&w, false);
+        PyMem_Free(fv.v);
+    }
 }
 
 DEFINEFN void
 psyco_frames_compact_real(void)
 {
     PyObject *t, *val, *tb;
-    frame_values_t paused = {NULL, 0, 0, false};
+    compact_holders_t paused = {{NULL, 0, 0, false}, NULL, 0, 0};
     int i;
     PyErr_Fetch(&t, &val, &tb);
+    /* the frames holding them go on in ceval, as the calls they wait in
+       return, or as the bodies are resumed */
+    compact_holders_hand_off();
     psyco_frames_visit(visit_compact_real, NULL);
     /* and those paused bodies hold: found first, as making one real can
        move a generator's words */
     le_gen_stacks_each(paused_compacts, &paused);
-    for (i = 0; i < paused.n; i++)
-        visit_compact_real(paused.v[i].value, LE_FORM_COMPACT, 0, NULL);
-    PyMem_Free(paused.v);
+    for (i = 0; i < paused.compacts.n; i++)
+        visit_compact_real(paused.compacts.v[i].value, LE_FORM_COMPACT, 0,
+                           NULL);
+    for (i = 0; i < paused.nbases; i++)
+        if (!gen_hand_off(paused.bases[i]))
+            PyErr_Clear();
+    PyMem_Free(paused.compacts.v);
+    PyMem_Free(paused.bases);
     PyErr_Clear();
     PyErr_Restore(t, val, tb);
 }
@@ -7975,25 +8035,18 @@ ceval_awaited(le_frame_t *frame, char *base)
                          le_code_nlocalsplus(co) + depth - AWAITED_DEPTH);
 }
 
-DEFINEFN PyObject *
-le_gen_awaited(le_gen_words_t *w, bool make_real)
+/* what the body paused at the yield of record 'r', its frame base
+   'base', awaits in a yield from or an await (borrowed), else NULL; a
+   compact one made real where 'make_real' */
+static PyObject *
+record_awaited(le_call_record_t *r, char *base, bool make_real)
 {
-    le_call_record_t *r = le_gen_record(w);
     vinfo_array_t *a;
     vinfo_t **vl, *inner = NULL;
     PyObject *o;
-    le_frame_t *frame;
-    char *base;
     int n, nl, stack_base, at;
-    if (r == NULL) {
-        if (w->call != le_gen_handoff_stub)
-            return NULL;
-        frame = ceval_frame(base = LE_GEN_FRAME_BASE(w->stack));
-        return frame != NULL ? ceval_awaited(frame, base) : NULL;
-    }
     if (!r->yield_from || r->frame[0].stacktop < AWAITED_DEPTH)
         return NULL;
-    base = LE_GEN_FRAME_BASE(w->stack);
     a = le_record_thaw(r);
     vl = le_record_level_vlocals(r, a, 0, &n) + INDEX_LOC_LOCALS_PLUS;
     n -= INDEX_LOC_LOCALS_PLUS;
@@ -8014,6 +8067,20 @@ le_gen_awaited(le_gen_words_t *w, bool make_real)
     le_record_thaw_done(r, a);
     Py_XDECREF(o);
     return o;
+}
+
+DEFINEFN PyObject *
+le_gen_awaited(le_gen_words_t *w, bool make_real)
+{
+    le_call_record_t *r = le_gen_record(w);
+    le_frame_t *frame;
+    char *base = LE_GEN_FRAME_BASE(w->stack);
+    if (r != NULL)
+        return record_awaited(r, base, make_real);
+    if (w->call != le_gen_handoff_stub)
+        return NULL;
+    frame = ceval_frame(base);
+    return frame != NULL ? ceval_awaited(frame, base) : NULL;
 }
 
 DEFINEFN bool
@@ -8425,9 +8492,10 @@ gen_hand_off(char *base)
         PyErr_Clear();
         return false;
     }
-    /* its words are the real one's now */
+    /* its words are the real one's now; its frame object is made as ceval
+       first runs it, as CPython makes none till asked */
     w = body_words(base);
-    if (!body_frame_made(w, g) || (fr = rec_make(word_at(base), base)) == NULL)
+    if ((fr = rec_make(word_at(base), base)) == NULL)
         return false;
     fr->body = 1;
     fr->gen = g;
@@ -8909,6 +8977,37 @@ ceval_throw_inner(le_gen_words_t *w, long k, PyObject **sent,
 }
 #endif
 
+/* A throw into the generator whose body's record is 'fr' and frame base
+   'base', handed to ceval but not yet run there, paused in a yield from or an await: it goes into what that
+   awaits first, as genobject.c:_gen_throw does, since ceval raises a
+   throw at the yield from itself. True with what the inner yielded in
+   '*yielded', the generator's yield; else false, with the exception to
+   raise at the yield from set: the inner's, or, where it returned, a
+   StopIteration of its value, which ceval takes as the yield from's result
+   where it handles a throw there (CLEANUP_THROW). */
+static bool
+built_throw_inner(le_frame_rec_t *fr, char *base, long k, PyObject **yielded)
+{
+    PyObject *inner, *out[1];
+    int r;
+    if (fr->handoff_ret == NULL ||
+        (inner = record_awaited(psyco_call_record_at(fr->handoff_ret), base,
+                                true)) == NULL)
+        return false; /* raised at the yield itself */
+    Py_INCREF(inner);
+    r = le_gen_throw_inner(inner, k, out);
+    Py_DECREF(inner);
+    if (r == 1) {
+        *yielded = out[0];
+        return true;
+    }
+    if (r == 0) {
+        _PyGen_SetStopIterationValue(out[0]);
+        Py_DECREF(out[0]);
+    }
+    return false;
+}
+
 DEFINEFN le_gen_handoff_t
 le_gen_handoff_resumed(char *sp, PyObject *sent, long k, le_gen_words_t *w,
                        long *out)
@@ -8928,7 +9027,10 @@ le_gen_handoff_resumed(char *sp, PyObject *sent, long k, le_gen_words_t *w,
     if (fr == NULL || fr->gen == NULL)
         psyco_fatal_msg("a generator handed to ceval has no record");
     g = fr->gen;
-    co = le_pyframe_code(fr->level[0].frame);
+    co = fr->level[0].frame != NULL
+             ? le_pyframe_code(fr->level[0].frame)
+             : le_record_code(psyco_call_record_at(fr->handoff_ret),
+                              psyco_call_record_at(fr->handoff_ret)->count - 1);
 #if LE_HAS_INTERPRETER_FRAME
     marker = *gen_place_at(g);
 #else
@@ -8946,6 +9048,24 @@ le_gen_handoff_resumed(char *sp, PyObject *sent, long k, le_gen_words_t *w,
         }
     }
 #endif
+    if (raised && !fr->in_ceval) {
+        PyObject *yielded = NULL;
+        if (built_throw_inner(fr, base, k, &yielded)) {
+            to.r10 = ceval_yield_context(co, &yielded);
+            out[0] = (long)yielded;
+            return to;
+        }
+    }
+    if (!fr->in_ceval && fr->level[0].frame == NULL) {
+        /* made as the paused body's, which the stub's place says it is */
+        code_t *running = w->call;
+        bool made;
+        w->call = le_gen_handoff_stub;
+        made = body_frame_made(w, g);
+        w->call = running;
+        if (!made)
+            psyco_fatal_msg("a generator handed to ceval has no frame");
+    }
     if (fr->in_ceval)
         st = gen_frame_again(fr, sent, raised);
     else if ((st = gen_frame_build(fr, base, sent, raised)) == NULL &&

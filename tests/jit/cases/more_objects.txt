@@ -39,14 +39,16 @@ coro_async_with.handler_lasti                      3.14,3.16                    
 coro_cpython_throws.thrown_down                    3.15                               not looked at yet
 coro_iterable.with_asyncio                         3.12                               not looked at yet
 coro_keywords.recursion                            3.7,3.8                            the last level under the recursion limit is the real call, which builds its **kw dict as CPython does
+coro_starts.handler_resumed                        3.15                               gc's listers hand the coroutines holding compact objects to ceval, which builds their frames
 coro_starts.origins                                3.14                               not looked at yet
 coro_starts.threads                                3.10,3.11,3.12,3.13,3.14,3.16      not looked at yet (varies with thread timing)
-coro_starts.thrown                                 3.12                               not looked at yet
+coro_starts.thrown                                 3.12,3.15                          gc's listers hand the coroutines holding compact objects to ceval, which builds their frames
 ctypes_calls.changes                               3.7                                not looked at yet
 ctypes_calls.pointer_results                       3.7                                not looked at yet
 ctypes_calls.retyped_in_loop                       3.7                                not looked at yet
 ctypes_threads.callback_from_c                     3.10,3.11,3.12,3.13                not looked at yet; leaves more alive: dict
 dead_locals_one_form.bound_on_one_path             3.12                               a read of f_locals that builds a value hands the frame to ceval, and the hand-off allocates
+dead_locals_one_form.loop_variable                 3.12                               reading f_locals hands the frame to ceval, which builds the frame it goes on with
 dead_virtual_locals.in_traceback                   3.11,3.12,3.13                     not looked at yet
 dead_virtual_locals.numeric                        3.11,3.12,3.13,3.14,3.16           not looked at yet
 dead_virtual_locals.seen_by_frame                  3.11,3.12,3.13,3.14,3.16           not looked at yet
@@ -121,8 +123,9 @@ gen_chain_steps.too_deep                           3.10,3.11,3.12,3.13,3.14,3.16
 gen_direct.locals_written                          3.12,3.13,3.14,3.15,3.16           not looked at yet
 gen_direct.over_sequences                          3.15,3.16                          not looked at yet
 gen_direct.send_tracing                            3.12,3.13                          not looked at yet
-gen_frames_freeing.paused_after_write_through_free 3.7,3.15                           each round compiles new code: what preparing it makes outside the compile (le_code_prepare's bytes, the code's weak reference, code buffers) is counted
+gen_frames_freeing.paused_after_write_through_free 3.7,3.13,3.15                      each round compiles new code: what preparing it makes outside the compile (le_code_prepare's bytes, the code's weak reference, code buffers) is counted
 gen_frames_freeing.paused_through_free             3.7,3.15                           each round compiles new code: what preparing it makes outside the compile (le_code_prepare's bytes, the code's weak reference, code buffers) is counted
+gen_frames_locals.body_sees_itself                 3.14                               reading f_locals hands the frame to ceval, which builds the frame it goes on with
 gen_functions.arguments_freed                      3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 gen_functions.early_stop                           3.14,3.15,3.16                     not looked at yet
 gen_loops_handlers.frames_in_handler               3.11,3.12,3.13,3.14,3.16           a frame asked for in a generator compiled into its loop is made on its own, then the generator around it, where CPython's frame object comes with its generator
@@ -201,6 +204,7 @@ opcode_forms.function_attributes                   3.15,3.16                    
 opcode_forms.imports                               3.10,3.11,3.12,3.13,3.14,3.16      not looked at yet
 own_cells.del_cell                                 3.14,3.15,3.16                     not looked at yet
 own_cells.kept_by_closure                          3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
+own_cells.tracer_events                            3.12                               reading f_locals hands the frame to ceval, which builds the frame it goes on with
 own_cells.unbound_cells                            3.14,3.15,3.16                     not looked at yet
 patterns.class_errors                              3.13,3.14,3.15,3.16                not looked at yet
 patterns.classify                                  3.13,3.14,3.15,3.16                not looked at yet
@@ -221,7 +225,7 @@ released_code.paused_generator_resumes             3.14,3.15,3.16               
 repeated_keyword.given_and_unpacked                3.15,3.16                          not looked at yet
 repeated_keyword.not_a_string                      3.15,3.16                          not looked at yet
 repeated_keyword.twice                             3.15,3.16                          not looked at yet
-residual_calls.callee_frames                       3.14,3.15,3.16                     not looked at yet
+residual_calls.callee_frames                       3.11,3.12,3.14,3.15,3.16           not looked at yet
 residual_keyword_calls.errors                      3.14                               not looked at yet
 running_generators.running                         3.9,3.10,3.11,3.12,3.13,3.14,3.16  not looked at yet; on 3.15, since compact tuples: a list of tuples goes compact in a generator body, which frees no region (not looked at further)
 running_generators.running_resumed                 3.9,3.10,3.11,3.12,3.13,3.14,3.16  not looked at yet; on 3.15, since compact tuples: a list of tuples goes compact in a generator body, which frees no region (not looked at further)
@@ -230,8 +234,8 @@ slot_changes.right_changed_by_left                 3.10,3.11,3.12,3.13,3.14,3.16
 slot_stores.replaced_by_property                   3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 str_casemap.errors                                 3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 str_casemap.escapes                                3.16                               not looked at yet
-str_casemap.frame_locals                           3.7,3.8,3.9,3.10,3.11,3.13,3.14,3.15,3.16 not looked at yet
-str_views.frame_locals                             3.10,3.11                          not looked at yet
+str_casemap.frame_locals                           3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
+str_views.frame_locals                             3.7,3.8,3.9,3.10,3.11              not looked at yet
 str_views.in_try                                   3.7,3.8,3.9,3.10                   not looked at yet
 sums.of_tuple                                      3.14,3.15,3.16                     not looked at yet
 sums.tuple_with_start                              3.14,3.15,3.16                     not looked at yet
@@ -257,6 +261,7 @@ thirdparty_found.exec_import_star                  3.13,3.14                    
 thirdparty_found.own_line                          3.14,3.16                          not looked at yet
 traceback_locals.dies_by_count                     3.10,3.11,3.12,3.13,3.14,3.16      not looked at yet
 tracing.turned_off                                 3.14,3.16                          not looked at yet
+tuple_iterators.frame_lines                        3.9,3.10,3.11,3.12                 reading f_locals hands the frame to ceval, which builds the frame it goes on with
 tuple_iterators.tracebacks                         3.14,3.16                          not looked at yet
 unbound_locals.read_all                            3.15,3.16                          not looked at yet
 unknown_type_methods.builtins                      3.10,3.11,3.12,3.13,3.14           not looked at yet

@@ -496,5 +496,8 @@ CASES = [
     ('suspended_in_handlers', [(0,)], {}),
     ('traced_in_handler', [(0,)], {}),
     ('handler_lasti', [(0,)], {}),
-    ('referrers', [(0,)], {}),
+    ('referrers', [(0,)],
+     {'freed': 'gc.get_referrers() hands its frame, which holds compact '
+               'objects, to ceval, then frees the code no compiled frame '
+               'runs'}),
 ]

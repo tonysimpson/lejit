@@ -1498,6 +1498,10 @@ gen_traverse(PyObject *g, visitproc visit, void *arg)
         return cpython[kind].traverse(g, visit, arg);
     w = le_gen_real_words(g);
     state = le_gen_state(w->call);
+    /* handed to ceval, which hasn't run it yet: what it holds is still in
+       its yield's record, as a paused one's */
+    if (state == LE_GEN_HANDED_OFF && le_gen_record(w) != NULL)
+        state = LE_GEN_SUSPENDED;
     Py_VISIT(gen->gi_name);
     Py_VISIT(gen->gi_qualname);
 #if LE_HAS_GEN_CODE_FIELD
