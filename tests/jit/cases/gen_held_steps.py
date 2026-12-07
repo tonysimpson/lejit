@@ -1,6 +1,9 @@
 # Generators stepped where the compiler holds them in an unusual way: a
 # generator the compiled code knows as a constant (a module global), and
-# one held both by a local and by a tuple a loop goes over.
+# one held both by a local and by a tuple a loop goes over. And a
+# generator expression's code called as a function, whose call takes the
+# iterator of its argument where the version does that at the call.
+import types
 
 
 def counter(n):
@@ -41,9 +44,27 @@ def held_twice_yield_from(n):
     return [list(outer(k)) for k in range(n)]
 
 
+def genexpr_code_called(n):
+    code = (x for x in range(3)).gi_code
+    out = []
+    for _ in range(n):
+        for obj in (None, 42, [1, 2], iter([3])):
+            try:
+                g = types.FunctionType(code, {})(obj)
+            except TypeError as e:
+                out.append(('made', 'TypeError', str(e)))
+                continue
+            try:
+                out.append(list(g))
+            except TypeError as e:
+                out.append(('stepped', 'TypeError', str(e)))
+    return out
+
+
 CASES = [
     ('known_global', [(3,), (50,)], {}),
     ('known_global_send', [(3,), (50,)], {}),
     ('held_twice', [(3,), (50,)], {}),
     ('held_twice_yield_from', [(3,), (20,)], {}),
+    ('genexpr_code_called', [(1,), (20,)], {}),
 ]

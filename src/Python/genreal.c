@@ -890,6 +890,30 @@ le_gen_make_real(le_compact_t *c)
     return (PyObject *)gen;
 }
 
+/* whether the frame of 'co' took its argument's iterator before
+   RETURN_GENERATOR, at the call, as a 3.15 generator expression does: it
+   holds it on its stack, and a body compiled from the start would take
+   it again */
+static bool
+iter_taken_at_call(PyCodeObject *co)
+{
+#if LE_HAS_OPCODE_RETURN_GENERATOR
+    le_code_t c = le_code(co);
+    int pos;
+    for (pos = 0; pos < c.size;) {
+        le_instr_t in = le_instr(c, pos);
+        if (in.op == RETURN_GENERATOR)
+            return false;
+        if (in.op == GET_ITER)
+            return true;
+        pos = in.next;
+    }
+#else
+    (void)co;
+#endif
+    return false;
+}
+
 #if LE_HAS_INTERPRETER_FRAME
 /*** A generator function's call ***/
 
@@ -903,7 +927,8 @@ le_gen_of_call(PyThreadState *ts, le_frame_t *f, PyObject *done, bool *made)
     int i, n = params_of(co);
     *made = false;
     if (func == NULL || n > LE_FRAME_WORDS_MAX || f->frame_obj != NULL ||
-        le_frame_locals(f) != NULL || le_tracing_now(ts, co))
+        le_frame_locals(f) != NULL || iter_taken_at_call(co) ||
+        le_tracing_now(ts, co))
         return NULL;
     switch (le_gen_compiled(func)) {
         case 0:
@@ -950,30 +975,6 @@ le_gen_of_call(PyThreadState *ts, le_frame_t *f, PyObject *done, bool *made)
 #define FRAME_WORDS(co) \
     ((co)->co_nlocals + (int)PyTuple_GET_SIZE((co)->co_cellvars))
 #endif
-
-/* whether the frame of 'co' took its argument's iterator before
-   RETURN_GENERATOR, at the call, as a 3.15 generator expression does: it
-   holds it on its stack, and a body compiled from the start would take
-   it again */
-static bool
-iter_taken_at_call(PyCodeObject *co)
-{
-#if LE_HAS_OPCODE_RETURN_GENERATOR
-    le_code_t c = le_code(co);
-    int pos;
-    for (pos = 0; pos < c.size;) {
-        le_instr_t in = le_instr(c, pos);
-        if (in.op == RETURN_GENERATOR)
-            return false;
-        if (in.op == GET_ITER)
-            return true;
-        pos = in.next;
-    }
-#else
-    (void)co;
-#endif
-    return false;
-}
 
 /* le_gen_adopt, and, 'async_ok', an async generator's from its methods,
    before any awaitable of CPython's steps it */
