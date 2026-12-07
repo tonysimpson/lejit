@@ -621,7 +621,7 @@ le_gen_body_frame(struct le_gen_words_s *w, PyFunctionObject *func);
    record owns is left to the caller, to drop once it has freed the tiny
    stack. The exception set, if any, is kept. */
 EXTERNFN void
-le_gen_frames_end(struct le_gen_words_s *w);
+le_gen_frames_end(struct le_gen_words_s *w, bool cleared);
 #if LE_HAS_INTERPRETER_FRAME
 /* the generator's frame 'frame' is cleared: a frame object linked to it
    takes its own copy of it, as CPython's take_ownership gives it, holding

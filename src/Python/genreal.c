@@ -1634,7 +1634,7 @@ gen_dealloc(PyObject *g)
         state = le_gen_state(w->call);
         start = gathered.n;
         if (state == LE_GEN_SUSPENDED || state == LE_GEN_HANDED_OFF) {
-            le_gen_frames_end(w);
+            le_gen_frames_end(w, false);
             le_gen_refs(w, ref_gather);
             if (!LE_HAS_FRAME_CLEARED_LAST_FIRST)
                 /* popped below in the order CPython's frame clear lets

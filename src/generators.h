@@ -544,10 +544,12 @@ le_gen_locals_write(PyObject *g, int i, PyObject *v);
 EXTERNFN void
 le_gen_paused_each(void (*mark)(code_t *at, void *arg), void *arg);
 /* a paused generator freed or closed without running: its frame object,
-   if one was made, given the final locals (new references), its hand-off
-   state gone; the references its record holds are left to the caller */
+   if one was made, given the final locals (new references), or none
+   where 'cleared', as CPython's close of one paused at a plain yield
+   clears them; its hand-off state gone; the references its record holds
+   are left to the caller */
 EXTERNFN void
-le_gen_frames_end(le_gen_words_t *w);
+le_gen_frames_end(le_gen_words_t *w, bool cleared);
 
 /*** close, throw, drop, async (area d) ***/
 

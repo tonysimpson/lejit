@@ -9303,7 +9303,7 @@ le_gen_frame_obj_own(le_frame_t *frame)
 #endif
 
 DEFINEFN void
-le_gen_frames_end(le_gen_words_t *w)
+le_gen_frames_end(le_gen_words_t *w, bool cleared)
 {
     char *base = LE_GEN_FRAME_BASE(w->stack);
     le_frame_rec_t **word = word_at(base), *fr = rec_at(base);
@@ -9320,6 +9320,13 @@ le_gen_frames_end(le_gen_words_t *w)
     }
     PyErr_Fetch(&t, &v, &tb);
 #if LE_HAS_INTERPRETER_FRAME
+    if (cleared && frame != NULL) {
+        int k, n = le_code_nlocalsplus(le_frame_code(frame)) +
+                   le_frame_stack_depth(frame);
+        for (k = 0; k < n; k++) Py_XDECREF(le_frame_word_take(frame, k));
+        le_gen_frame_set_depth(frame, 0);
+        Py_CLEAR(frame->f_locals);
+    }
     le_gen_frame_obj_own(frame);
 #else
     (void)frame;
@@ -9327,7 +9334,7 @@ le_gen_frames_end(le_gen_words_t *w)
     /* a frame object made for the paused body gets the locals the
        yield's record gives, as at an end: while the record is listed,
        which the yield's record is read through */
-    {
+    if (!cleared) {
         int k;
         for (k = 0; k <= LE_INLINE_DEPTH; k++) {
             frame_level_t *lv = &fr->level[k];

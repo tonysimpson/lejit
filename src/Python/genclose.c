@@ -98,10 +98,12 @@ refs_give(PyObject *o)
 }
 
 /* A paused generator ended without running, as CPython clears a frame:
-   its frame object, if one was made, given the final locals, then what it
-   held let go. */
+   its frame object, if one was made, given the final locals (none where
+   'cleared', as close() at a plain yield releases them where it releases
+   only the locals), then what it held let go. */
 static void
-paused_end(PyObject *g, le_gen_words_t *w, le_gen_kind_t kind, bool publish)
+paused_end(PyObject *g, le_gen_words_t *w, le_gen_kind_t kind, bool publish,
+           bool cleared)
 {
     refs_t refs, *outer = refs_collecting;
     char *stack = w->stack;
@@ -109,7 +111,7 @@ paused_end(PyObject *g, le_gen_words_t *w, le_gen_kind_t kind, bool publish)
     refs.items = refs.inline_items;
     refs.n = 0;
     refs.cap = Py_ARRAY_LENGTH(refs.inline_items);
-    le_gen_frames_end(w);
+    le_gen_frames_end(w, cleared);
     refs_collecting = &refs;
     le_gen_refs(w, refs_give);
     refs_collecting = outer;
@@ -192,7 +194,7 @@ le_gen_end_unrun(PyObject *g, le_gen_words_t *w)
         unstarted_end(g, w, g != NULL ? real_kind(g) : unstarted_kind(w),
                       false);
     else
-        paused_end(g, w, kind_of(g, w), false);
+        paused_end(g, w, kind_of(g, w), false, false);
 }
 
 DEFINEFN PyObject *
@@ -217,7 +219,7 @@ le_gen_close(PyObject *g, le_gen_words_t *w)
     kind = kind_of(g, w);
 #if LE_HAS_GEN_CLOSE_UNRUN
     if (closes_unrun(w)) {
-        paused_end(g, w, kind, true);
+        paused_end(g, w, kind, true, LE_HAS_GEN_CLOSE_LOCALS_ONLY);
         Py_RETURN_NONE;
     }
 #endif
@@ -561,13 +563,13 @@ le_gen_drop(le_compact_t *c)
         if (real == NULL) {
             PyErr_WriteUnraisable(Py_None);
             if (kind != LE_GEN_KINDS)
-                paused_end(NULL, w, kind, true);
+                paused_end(NULL, w, kind, true, false);
         }
         else {
             unraisable(real, "closing generator");
             /* still paused at a yield, as dealloc leaves one: cleared */
             if (kind != LE_GEN_KINDS)
-                paused_end(real, le_gen_real_words(real), kind, true);
+                paused_end(real, le_gen_real_words(real), kind, true, false);
             Py_DECREF(real);
         }
     }
