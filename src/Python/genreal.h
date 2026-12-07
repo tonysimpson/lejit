@@ -28,6 +28,12 @@ EXTERNFN void
 le_gen_unstarted_clear(PyObject *g);
 
 #if LE_HAS_INTERPRETER_FRAME
+/* the frame of the real 'g', whose body has ended, cleared as CPython
+   clears an ended generator's: a frame object linked to it takes its own
+   copy */
+EXTERNFN void
+le_gen_frame_clear(PyObject *g);
+
 /* The eval hook given the frame 'f' of a call of a generator function,
    before any of its instructions has run: the generator, coroutine or
    async generator the call makes, ours and real, the frame ended as the

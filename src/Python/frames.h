@@ -579,6 +579,14 @@ le_gen_body_frame(struct le_gen_words_s *w, PyFunctionObject *func);
    stack. The exception set, if any, is kept. */
 EXTERNFN void
 le_gen_frames_end(struct le_gen_words_s *w);
+#if LE_HAS_INTERPRETER_FRAME
+/* the generator's frame 'frame' is cleared: a frame object linked to it
+   takes its own copy of it, as CPython's take_ownership gives it, holding
+   its own references, and the frame lets go of the frame object; the
+   frame's own references go with the generator */
+EXTERNFN void
+le_gen_frame_obj_own(le_frame_t *frame);
+#endif
 /* The frame object of a real generator not started yet, 'g' of words
    'w', code 'co', in 'globals' and of the function 'func' where known,
    whose frame 'from' holds what its call bound: made the first time

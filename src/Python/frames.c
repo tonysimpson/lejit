@@ -8539,6 +8539,11 @@ gen_ended(le_gen_words_t *w, char *base)
            leaves the words in place */
         le_frame_t *gf =
             (le_frame_t *)((char *)(*word)->gen + LE_GEN_FRAME_OFS);
+#if !LE_HAS_EVAL_FRAME_POPS
+        /* where ceval leaves an ended generator's frame for its caller to
+           clear (gen_send_ex2), it is cleared here */
+        le_gen_frame_clear((*word)->gen);
+#endif
         le_gen_frame_set_depth(gf, -le_code_nlocalsplus(co));
         gf->f_locals = NULL;
 #if LE_HAS_FRAME_STACKREFS
@@ -8812,28 +8817,11 @@ gen_call_returned(le_frame_rec_t *fr, char *base, le_call_record_t *rec,
     return gen_call_goes_on(fr, base, st, marker, saved, r);
 }
 
-DEFINEFN void
-le_gen_frames_end(le_gen_words_t *w)
-{
-    char *base = LE_GEN_FRAME_BASE(w->stack);
-    le_frame_rec_t **word = word_at(base), *fr = rec_at(base);
-    le_frame_t *frame = ceval_frame(base);
-    PyObject *t, *v, *tb;
-    if (fr == NULL)
-        return;
-    /* handed to ceval, which hasn't run it: its yield's record holds what
-       it holds again */
-    if (w->call == le_gen_handoff_stub && !fr->in_ceval &&
-        fr->handoff_ret != NULL) {
-        w->call = fr->handoff_ret;
-        fr->handoff_ret = NULL;
-    }
-    PyErr_Fetch(&t, &v, &tb);
 #if LE_HAS_INTERPRETER_FRAME
+DEFINEFN void
+le_gen_frame_obj_own(le_frame_t *frame)
+{
     if (frame != NULL && frame->frame_obj != NULL) {
-        /* the frame object takes its own copy of ceval's frame, as
-           CPython's take_ownership gives it, holding its own references:
-           the frame's go with the generator */
         PyFrameObject *f = frame->frame_obj;
         le_frame_t *own = (le_frame_t *)f->_f_frame_data;
         int k, n = le_code_nlocalsplus(le_frame_code(frame)) +
@@ -8868,6 +8856,28 @@ le_gen_frames_end(le_gen_words_t *w)
         le_gen_frame_set_depth(frame, 0);
         Py_DECREF(f); /* the generator's frame's reference */
     }
+}
+#endif
+
+DEFINEFN void
+le_gen_frames_end(le_gen_words_t *w)
+{
+    char *base = LE_GEN_FRAME_BASE(w->stack);
+    le_frame_rec_t **word = word_at(base), *fr = rec_at(base);
+    le_frame_t *frame = ceval_frame(base);
+    PyObject *t, *v, *tb;
+    if (fr == NULL)
+        return;
+    /* handed to ceval, which hasn't run it: its yield's record holds what
+       it holds again */
+    if (w->call == le_gen_handoff_stub && !fr->in_ceval &&
+        fr->handoff_ret != NULL) {
+        w->call = fr->handoff_ret;
+        fr->handoff_ret = NULL;
+    }
+    PyErr_Fetch(&t, &v, &tb);
+#if LE_HAS_INTERPRETER_FRAME
+    le_gen_frame_obj_own(frame);
 #else
     (void)frame;
 #endif

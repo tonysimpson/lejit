@@ -347,6 +347,7 @@ frame_clear(PyGenObject *gen, le_frame_t *f)
        running), so the state alone can't say */
     if (le_frame_function(f) == NULL)
         return;
+    le_gen_frame_obj_own(f);
     le_gen_frame_set_depth(f, 0);
     for (k = 0; k < n; k++) Py_XDECREF(le_frame_word_take(f, k));
     Py_CLEAR(f->f_locals);
@@ -361,6 +362,12 @@ frame_clear(PyGenObject *gen, le_frame_t *f)
     Py_DECREF(co); /* the generator's gi_code keeps it */
 #endif
     Py_CLEAR(gen->gi_exc_state.exc_value);
+}
+
+DEFINEFN void
+le_gen_frame_clear(PyObject *g)
+{
+    frame_clear((PyGenObject *)g, gen_frame(g));
 }
 
 /* The view of the real 'g' written from its words 'w', after a step from
