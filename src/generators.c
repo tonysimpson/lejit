@@ -9,6 +9,8 @@
 #include "Python/threadstate.h"
 #include "Python/frames.h"
 #include "Python/genreal.h"
+#include "Python/pyruntime.h"
+#include "bytecode.h"
 #include "mechanisms/exc.h"
 #include "mechanisms/tracing.h"
 #include "Objects/pfuncobject.h"
@@ -802,6 +804,33 @@ le_gen_pause_end(le_gen_pause_t *p, PyObject *value)
 
 /*** Steps from C ***/
 
+/* ceval tests eval_breaker as a body starts, and as it resumes but at a
+   yield from or an await (pyruntime.c:le_eval_breaker_due_at_entry): a
+   step from C does too. With an event that may raise, a paused body goes
+   on in ceval, which handles it where ceval would, in the frame it is
+   due in; else the handler runs here, and what it raises is thrown into
+   the body. The step's context, LE_RETURN_ERROR for a throw. */
+static long
+breaker_at_step(le_gen_words_t *w, PyThreadState *ts, int state, long k)
+{
+    le_call_record_t *r = NULL;
+    int pos = 0, h;
+    if (k != 0 || (state != LE_GEN_CREATED && state != LE_GEN_SUSPENDED) ||
+        !le_eval_breaker_due_at_entry(ts, code_of(w), -1))
+        return k;
+    if (state == LE_GEN_SUSPENDED) {
+        if ((r = le_gen_record(w)) == NULL)
+            return k; /* in ceval's hands */
+        pos = r->frame[0].f_lasti + LE_UNIT;
+    }
+    h = le_eval_breaker_handle_quiet();
+    if (h == 0 && r != NULL && le_gen_hand_off(w))
+        return k;
+    if (h == 0 && le_eval_breaker_due_at_entry(ts, code_of(w), pos))
+        h = le_eval_breaker_handler();
+    return h < 0 ? LE_RETURN_ERROR : k;
+}
+
 /* one step: the body resumed in context 'k' with 'sent' (a new reference,
    NULL in the error context) */
 static le_send_t
@@ -812,10 +841,13 @@ step_c(le_gen_words_t *w, PyObject *sent, long k, PyObject **out)
        from the frame it is stepped from */
     FrameRuntime run = {.ts = ts, .step = 1};
     PyObject *r;
+    int state = le_gen_state(w->call);
     /* a tool sees the body's events only where ceval runs it */
-    if (le_gen_state(w->call) == LE_GEN_SUSPENDED &&
-        le_tracing_now(ts, code_of(w)))
+    if (state == LE_GEN_SUSPENDED && le_tracing_now(ts, code_of(w)))
         le_gen_hand_off(w);
+    else if ((k = breaker_at_step(w, ts, state, k)) == LE_RETURN_ERROR &&
+             sent != NULL)
+        Py_CLEAR(sent);
     le_thread_state_enter();
     r = le_gen_step_glue(w, sent, k,
                          psyco_complete_frame(le_frame_current(ts)),

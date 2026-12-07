@@ -6775,8 +6775,8 @@ psyco_coro_taken(PyObject *out[])
    holds, runs ceval on it as psyco_resume_run does, and returns ceval's
    result to the frame's caller as the frame's own return would. Where
    the call fails, or the record can't give a value ceval needs, the frame
-   goes on compiled. Frames with frames inlined in them at the call, and
-   generators' bodies, are not handed over. */
+   goes on compiled. A generator's body with no frame inlined in it at
+   the call goes on in its generator (gen_call_returned). */
 
 /* the stub is in the return slot 'at' of the call a frame waits in: the
    frame's base is above it, and its frame_obj word's record keeps the
@@ -6792,8 +6792,8 @@ le_handoff_original(code_t **at)
 }
 
 /* adds the run-time words in 'vi' and its fields that the frame owns a
-   reference in, read against 'data', to 'fv'; false if one is a compact
-   block's, or not on the stack */
+   reference in, read against 'data', to 'fv'; false if one is not on the
+   stack */
 static bool
 owned_collect(vinfo_t *vi, char *data, frame_values_t *fv, vinfo_t ***seen,
               int *n, int *size)
@@ -6808,8 +6808,19 @@ owned_collect(vinfo_t *vi, char *data, frame_values_t *fv, vinfo_t ***seen,
         return false;
     (*seen)[(*n)++] = vi;
     if (is_virtualtime(vi->source) &&
-        VirtualTime_Get(vi->source) == &psyco_compact_instance)
-        return false;
+        VirtualTime_Get(vi->source) == &psyco_compact_instance) {
+        /* its block, read as its real object (handoff_values) */
+        vinfo_t *b = iCOMPACT_BLOCK < vi->array->count
+                         ? vi->array->items[iCOMPACT_BLOCK]
+                         : NULL;
+        if (b == NULL || !is_runtime(b->source) ||
+            getstack(b->source) == RUNTIME_STACK_NONE)
+            return false;
+        if (has_rtref(b->source))
+            fv_add(fv, (long)(data + getstack(b->source)),
+                   *(void **)(data + getstack(b->source)), LE_FORM_COMPACT, 1);
+        return !fv->failed;
+    }
     if (is_runtime(vi->source) && has_rtref(vi->source)) {
         if (getstack(vi->source) == RUNTIME_STACK_NONE)
             return false;
@@ -6823,6 +6834,19 @@ owned_collect(vinfo_t *vi, char *data, frame_values_t *fv, vinfo_t ***seen,
             if (!owned_collect(vi->array->items[i], data, fv, seen, n, size))
                 return false;
     return true;
+}
+
+/* lets go of the references in 'fv' (handoff_owned) */
+static void
+owned_drop(frame_values_t *fv)
+{
+    int i;
+    for (i = 0; i < fv->n; i++)
+        if (fv->v[i].form == LE_FORM_COMPACT)
+            Le_DECREF((uintptr_t)fv->v[i].value | LE_COMPACT_TAG);
+        else
+            Py_DECREF((PyObject *)fv->v[i].value);
+    PyMem_Free(fv->v);
 }
 
 /* every reference the machine frame whose frame base is 'base' owns in
@@ -6877,8 +6901,7 @@ handoff_add(const le_walk_t *w, bool for_tools)
            frame is one level, after a call returning an object
            (gen_call_returned) */
         PyObject *g;
-        if (r->count != 1 ||
-            (!r->site && r->frame[0].takeover != LE_TAKEOVER_AGAIN))
+        if (r->count != 1)
             return;
         if ((g = le_gen_real_of_words(body_words(w->base))) == NULL) {
             PyErr_Clear();
@@ -7273,8 +7296,7 @@ le_handoff_returned(long *sp, long *saved, long k)
         if (lv[j].st == NULL)
             break;
     }
-    for (i = 0; i < fv.n; i++) Py_DECREF((PyObject *)fv.v[i].value);
-    PyMem_Free(fv.v);
+    owned_drop(&fv);
     /* no walk goes into the calls the frame made: one from ceval's calls
        starts at the frame's own return address, with its caller's frame
        base above it, as at a call the frame's caller makes */
@@ -7759,6 +7781,17 @@ le_gen_unstarted_frame_visit(struct le_gen_words_s *w, visitproc visit,
     return 0;
 }
 
+DEFINEFN int
+le_gen_running_frame_visit(struct le_gen_words_s *w, visitproc visit,
+                           void *arg)
+{
+    char *base = running_body_base(w);
+    frame_level_t *lv = base != NULL ? level_find(base, 0) : NULL;
+    if (lv != NULL)
+        Py_VISIT(lv->frame);
+    return 0;
+}
+
 DEFINEFN void
 le_gen_unstarted_frame_drop(struct le_gen_words_s *w)
 {
@@ -7901,7 +7934,7 @@ frame_obj_onto(PyFrameObject *f, le_frame_t *to)
    gen_send_ex runs it: running, its exception state the thread's; its
    result, and in *paused whether it yielded. 'st' goes. */
 static PyObject *
-gen_ceval_run(PyObject *g, struct resume_s *st, bool *paused)
+gen_ceval_run(PyObject *g, struct resume_s *st, bool running, bool *paused)
 {
     PyThreadState *ts = PyThreadState_GET();
     PyGenObject *gen = (PyGenObject *)g;
@@ -7909,6 +7942,19 @@ gen_ceval_run(PyObject *g, struct resume_s *st, bool *paused)
     le_frame_t *frame = st->frame;
     int throwflag = st->throwflag;
     PyObject *result;
+    hook_t trace = {ts->c_tracefunc, ts->c_traceobj};
+    hook_t profile = {ts->c_profilefunc, ts->c_profileobj};
+    /* a body already running gets no 'call' event (resume_eval) */
+    if (running && (!LE_HAS_OPCODE_RESUME || throwflag) && !ts->tracing) {
+        if (trace.func != NULL) {
+            ts->c_tracefunc = skip_call_trace;
+            ts->c_traceobj = (PyObject *)&trace;
+        }
+        if (profile.func != NULL) {
+            ts->c_profilefunc = skip_call_profile;
+            ts->c_profileobj = (PyObject *)&profile;
+        }
+    }
 #if LE_HAS_INTERPRETER_FRAME
     gen->gi_frame_state = FRAME_EXECUTING;
     frame->previous = le_frame_current(ts);
@@ -7934,6 +7980,14 @@ gen_ceval_run(PyObject *g, struct resume_s *st, bool *paused)
         PyErr_Restore(st->exc[0], st->exc[1], st->exc[2]);
     PyMem_Free(st);
     result = le_eval_frame_default(frame, throwflag);
+    if (ts->c_tracefunc == skip_call_trace) {
+        ts->c_tracefunc = trace.func;
+        ts->c_traceobj = trace.obj;
+    }
+    if (ts->c_profilefunc == skip_call_profile) {
+        ts->c_profilefunc = profile.func;
+        ts->c_profileobj = profile.obj;
+    }
     /* where ceval unlinks the exception state itself as it yields or
        ends, it has */
     if (gen->gi_exc_state.previous_item != NULL) {
@@ -8051,8 +8105,7 @@ gen_frame_build(le_frame_rec_t *fr, char *base, PyObject *sent, bool raised)
                            rec->frame[0].blocks[3 * i + 2]);
 #endif
     /* what the compiled frame owned goes, the values taken */
-    for (i = 0; i < fv.n; i++) Py_DECREF((PyObject *)fv.v[i].value);
-    PyMem_Free(fv.v);
+    owned_drop(&fv);
     st->f = level_resume(lv);
     Py_INCREF(st->f);
 #if LE_HAS_INTERPRETER_FRAME
@@ -8209,7 +8262,7 @@ le_gen_handoff_resumed(char *sp, PyObject *sent, long k, le_gen_words_t *w,
     /* a walk from ceval's calls starts at the resume's return address,
        with the resumer's frame base above it */
     le_thread_state_get()->current_frame = (uintptr_t)(sp + sizeof(long));
-    result = st != NULL ? gen_ceval_run(g, st, &paused) : NULL;
+    result = st != NULL ? gen_ceval_run(g, st, false, &paused) : NULL;
     le_thread_state_get()->current_frame = cf;
     if (st == NULL)
         paused = false;
@@ -8289,7 +8342,7 @@ gen_call_returned(le_frame_rec_t *fr, char *base, le_call_record_t *rec,
     cf = le_thread_state_get()->current_frame;
     le_thread_state_get()->current_frame = (uintptr_t)(base + sizeof(long));
     Py_INCREF(g);
-    result = gen_ceval_run(g, st, &paused);
+    result = gen_ceval_run(g, st, true, &paused);
     le_thread_state_get()->current_frame = cf;
     r.r10 = result == NULL ? LE_RETURN_ERROR
             : paused       ? ceval_yield_context(co, &result)
@@ -8297,6 +8350,15 @@ gen_call_returned(le_frame_rec_t *fr, char *base, le_call_record_t *rec,
     if (paused) {
 #if LE_HAS_INTERPRETER_FRAME
         fr->place = LE_FRAME_PLACE(le_frame_of(fr->level[0].frame));
+#else
+        {
+            /* the generator's own frame says it has started, as
+               gen_send_ex reads it: one handed off in its first run was
+               never paused compiled */
+            PyFrameObject *gf = ((PyGenObject *)g)->gi_frame;
+            if (gf != NULL && gf != fr->level[0].frame)
+                gf->f_lasti = fr->level[0].frame->f_lasti;
+        }
 #endif
         w->call = le_gen_handoff_stub;
     }

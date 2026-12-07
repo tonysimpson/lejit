@@ -899,12 +899,14 @@ le_eval_breaker_handler(void)
     return 0;
 }
 
-/* a signal is a pending call */
+/* a signal flags the pending calls with none queued for it */
 static bool
 le_events_may_raise(void)
 {
+    const struct _pending_calls *p = &_PyRuntime.ceval.pending;
     return PyThreadState_GET()->async_exc != NULL ||
-           le_foreign_call_queued(&_PyRuntime.ceval.pending);
+           (_Py_atomic_load_relaxed(&p->calls_to_do) &&
+            (p->first == LE_PENDING_END(p) || le_foreign_call_queued(p)));
 }
 #endif
 

@@ -625,9 +625,9 @@ level_stack_resumable(PsycoObject *po, int level)
 }
 
 /* whether level 'level' of the frame being compiled can be handed to
-   ceval at a call: a generator's body only where it hands itself over;
-   not one with a generator compiled into its loop, which only compiled
-   code can make real */
+   ceval at a call: a generator's body only run as its own, on its tiny
+   stack (frames.c:gen_call_returned); not one with a generator compiled
+   into its loop, which only compiled code can make real */
 static bool
 level_resumable(PsycoObject *po, int level)
 {
@@ -638,7 +638,7 @@ level_resumable(PsycoObject *po, int level)
             CompileTime_Get(
                 psyco_level_vlocals(po, level)[GENEXPR_SLOT_MODE(co)]->source)
                 ->value;
-        if (!(mode == GENEXPR_BODY && po->pr.body_hands_off))
+        if (mode != GENEXPR_BODY)
             return false;
     }
     return level_stack_resumable(po, level);
@@ -647,7 +647,8 @@ level_resumable(PsycoObject *po, int level)
 DEFINEFN bool
 psyco_resumable(PsycoObject *po)
 {
-    return (psyco_can_go_interpreted(po) || po->pr.body_hands_off) &&
+    return (psyco_can_go_interpreted(po) ||
+            psyco_generator_mode(po) == GENEXPR_BODY) &&
            level_resumable(po, po->pr.inline_depth);
 }
 
@@ -683,9 +684,11 @@ struct owned_walk {
     const long *reg_pos; /* as record_build's */
 };
 
-/* whether every reference the frame owns in 'vi' and its fields is on the
-   stack (where a call pushed its register, with reg_pos), none a compact
-   block's */
+static bool
+record_gives(vinfo_t *vi, const long *reg_pos, int level);
+
+/* whether the record gives every reference the frame owns in 'vi' and
+   its fields (record_gives) */
 static bool
 owned_walk(struct owned_walk *w, vinfo_t *vi)
 {
@@ -699,16 +702,16 @@ owned_walk(struct owned_walk *w, vinfo_t *vi)
         return false;
     w->seen[w->n++] = vi;
     if (is_virtualtime(vi->source) &&
-        VirtualTime_Get(vi->source) == &psyco_compact_instance)
-        return false;
-    if (is_runtime(vi->source) && has_rtref(vi->source)) {
-        long pos = getstack(vi->source);
-        if (pos == RUNTIME_STACK_NONE && w->reg_pos != NULL &&
-            getreg(vi->source) != REG_NONE)
-            pos = w->reg_pos[getreg(vi->source)];
-        if (pos == RUNTIME_STACK_NONE)
-            return false;
+        VirtualTime_Get(vi->source) == &psyco_compact_instance) {
+        /* its block, which the hand-off reads as its real object */
+        vinfo_t *b = iCOMPACT_BLOCK < vi->array->count
+                         ? vi->array->items[iCOMPACT_BLOCK]
+                         : NULL;
+        return b != NULL && owned_walk(w, b);
     }
+    if (is_runtime(vi->source) && has_rtref(vi->source) &&
+        !record_gives(vi, w->reg_pos, 0))
+        return false;
     if (vi->array != NULL)
         for (i = 0; i < vi->array->count; i++)
             if (!owned_walk(w, vi->array->items[i]))

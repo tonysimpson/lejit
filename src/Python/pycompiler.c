@@ -6270,10 +6270,8 @@ handler_hands_off(PsycoObject *po, int at)
 {
     bool ok;
     po->pr.breaker_at = at + 1;
-    po->pr.body_hands_off = 1;
     ok = psyco_generic_call(po, le_gen_handler_hand_off, CfCommonIntZeroOk,
                             "") != NULL;
-    po->pr.body_hands_off = 0;
     po->pr.breaker_at = 0;
     return ok;
 }
