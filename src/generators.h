@@ -56,13 +56,6 @@ typedef struct le_gen_top_s {
 } le_gen_top_t;
 #define LE_GEN_TOP(stack) ((le_gen_top_t *)(stack) - 1)
 #define LE_GEN_FRAME_BASE(stack) ((char *)&LE_GEN_TOP(stack)->marker)
-/* The stack depth (po->stack_depth) a body's frame may reach. At the
-   start of each instruction where the frame could take more than
-   LE_GEN_FRAME_MAX, the body goes on in ceval
-   (pycompiler.c:seg_frame_bounded); the rest of the room is for the
-   values one instruction makes and holds besides. */
-#define LE_GEN_FRAME_ROOM 13784L
-#define LE_GEN_FRAME_MAX (LE_GEN_FRAME_ROOM - 1024)
 /* the address at every body's frame base (x64/iprocessor.c), never run */
 EXTERNVAR code_t *le_gen_marker;
 
@@ -185,11 +178,14 @@ le_gen_function(le_gen_words_t *w);
 EXTERNFN le_compact_t *
 le_gen_create(PyFunctionObject *func, PyObject *const *args, Py_ssize_t nargs);
 
-/* a new real generator of 'func' called with the parameters 'params', a
-   tuple, as compiled code makes one that escapes; NULL with an
+/* a new real generator of 'func' called with the 'n' parameters
+   'params', as compiled code makes one that escapes; NULL with an
    exception */
 EXTERNFN PyObject *
-le_gen_new_real(PyObject *func, PyObject *params);
+le_gen_new_real(PyObject *func, PyObject **params, long n);
+/* the same with the parameters in the tuple 'params' */
+EXTERNFN PyObject *
+le_gen_new_real_tuple(PyObject *func, PyObject *params);
 
 /* the running body's stack made as big as its compiles need, after a
    call-out from its code */
@@ -479,6 +475,10 @@ le_gen_awaited(le_gen_words_t *w, bool make_real);
    top of the stack kept at its yield: CPython's _PyGen_yf peeks there,
    with the NULL or index GET_ITER leaves above it where it leaves one */
 #define LE_GEN_AWAITED_DEPTH (1 + LE_HAS_GET_ITER_INDEX)
+/* the offset of the yield a paused generator is paused at, compiled or
+   in ceval's hands, its code in *co; -1 if none */
+EXTERNFN int
+le_gen_paused_lasti(le_gen_words_t *w, PyCodeObject **co);
 /* whether a paused generator is paused in a yield from or await */
 EXTERNFN bool
 le_gen_awaits(le_gen_words_t *w);
@@ -496,6 +496,13 @@ EXTERNFN void
 le_gen_frames_end(le_gen_words_t *w);
 
 /*** close, throw, drop, async (area d) ***/
+
+/* The paused or unstarted generator of words 'w', of the real 'g' (NULL
+   for a block's), ended without running, as ceval's frame clear ends one
+   whose resume it refused; the real one's view is left for the step's
+   caller to publish */
+EXTERNFN void
+le_gen_end_unrun(PyObject *g, le_gen_words_t *w);
 
 /* The real one 'g' (NULL for a block's words) of words 'w' closed, as
    CPython's close(): a new reference, None or, where close() returns it

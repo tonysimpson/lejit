@@ -129,43 +129,18 @@ psyco_frame_link_callee(PyFrameObject *callee, PyFrameObject *f);
    an exception. Where 'func' is NULL, its names are its code's. */
 EXTERNFN PyObject *
 le_gen_of_frame(PyFrameObject *f, PyFunctionObject *func);
-/* The generator, coroutine or async generator a call of 'func' makes, as
-   CPython's call leaves it, but with every word of its frame NULL, for
-   compiled code to write its arguments and then its cells
-   (le_gen_new_cells). 'start' is the unit of its RETURN_GENERATOR
-   (le_gen_new_unit). No origin is recorded. Tracked; NULL with an
-   exception. */
-EXTERNFN PyObject *
-le_gen_new(PyFunctionObject *func, long start);
-/* the unit of RETURN_GENERATOR in the code of a generator function, -1 if
-   it has none or something before it le_gen_new_cells doesn't do other
-   than the iterator a generator expression takes of its argument just
-   before it (LOAD_FAST 0, GET_ITER): then '*takes_iter' is set. 0 where
-   frames are frame objects, whose call makes the frame. */
-EXTERNFN long
-le_gen_new_unit(PyCodeObject *co, bool *takes_iter);
-/* its arguments are in the words of the generator 'gen' le_gen_new made:
-   its cells and free variables are made, as the instructions before
-   RETURN_GENERATOR make them, or the call of 'func' where frames are
-   frame objects. -1 with an exception. */
-EXTERNFN int
-le_gen_new_cells(PyObject *gen, PyObject *func);
 #if LE_HAS_INTERPRETER_FRAME
 /* frame 'f' cleared as CPython clears a frame that ends, but its code,
    which the caller lets go: a frame object that outlives it takes it;
    else its locals go, then its function */
 EXTERNFN void
 le_frame_clear(le_frame_t *f);
-/* the generator or coroutine for func, written directly, its frame for the
-   caller to fill and the caller to track */
-EXTERNFN PyObject *
-le_gen_make(PyFunctionObject *func);
 /* the type of a generator of the code 'co': generator, coroutine or async
    generator, by its flags */
 EXTERNFN PyTypeObject *
 le_gen_type(PyCodeObject *co);
-/* gen's header but its exception state and state, as le_gen_make
-   writes it, for the function 'func' */
+/* gen's header but its exception state and state, as a new one has
+   it, for the function 'func' */
 EXTERNFN void
 le_gen_init_names(PyGenObject *gen, PyFunctionObject *func);
 #endif
@@ -499,6 +474,10 @@ psyco_complete_frame(le_frame_t *f);
    couldn't be handed to ceval */
 EXTERNFN int
 psyco_frame_goes_interpreted(PyCodeObject *co);
+/* the generator's body running code 'co' has locals Python wrote where
+   it couldn't be handed to ceval */
+EXTERNFN int
+psyco_body_written(PyCodeObject *co);
 #endif
 /* The Python levels of this thread's runs that ceval's count lacks:
    compiled calls and inlined frames count nothing, so every level of each
@@ -551,10 +530,11 @@ le_warn_with_frames(PyObject *warn, PyObject *args, PyObject *kwds);
 struct le_thread_state_s;
 EXTERNFN void
 le_hand_off_thread(struct le_thread_state_s *t);
-/* Called from a coroutine's body entering an exception handler that can
-   await (mergepoints.c:psyco_handler_awaits): the body goes on in ceval
-   from the handler when this call returns, as ceval keeps the exception
-   handled in the coroutine. 0. */
+/* Called from a generator's body that goes on in ceval when this call
+   returns, at the instruction its record names: a coroutine's body
+   entering an exception handler that can await
+   (mergepoints.c:psyco_handler_awaits), as ceval keeps the exception
+   handled in the coroutine, or a body whose locals were written. 0. */
 EXTERNFN int
 le_gen_handler_hand_off(void);
 EXTERNFN void

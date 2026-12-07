@@ -215,6 +215,31 @@ done:
     return result;
 }
 
+DEFINEFN vinfo_t *
+psyco_gen_new_real(PsycoObject *po, vinfo_t *vfunc, vinfo_t *vparams)
+{
+    int i, n = PsycoTuple_Load(vparams);
+    vinfo_array_t *array;
+    vinfo_t *g;
+    if (n < 0) {
+        /* a tuple known only at run time */
+        if (!compute_vinfo(vparams, po))
+            return NULL;
+        return psyco_generic_call(po, le_gen_new_real_tuple,
+                                  CfCommonNewRefPyObject, "vv", vfunc,
+                                  vparams);
+    }
+    array = array_new(n);
+    for (i = 0; i < n; i++) {
+        array->items[i] = PsycoTuple_GET_ITEM(vparams, i);
+        vinfo_incref(array->items[i]);
+    }
+    g = psyco_generic_call(po, le_gen_new_real, CfCommonNewRefPyObject, "vil",
+                           vfunc, array, (long)n);
+    array_delete(array, po);
+    return g;
+}
+
 static bool
 compute_genexpr(PsycoObject *po, vinfo_t *v)
 {
@@ -225,8 +250,7 @@ compute_genexpr(PsycoObject *po, vinfo_t *v)
     if (f == NULL || a == NULL)
         return false;
     /* LeJIT makes the generator, the call only where it can't */
-    g = psyco_generic_call(po, le_gen_new_real, CfCommonNewRefPyObject, "vv",
-                           f, a);
+    g = psyco_gen_new_real(po, f, a);
     if (g == NULL)
         return false;
     /* the call's function and arguments, which the generator's frame now

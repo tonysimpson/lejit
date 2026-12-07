@@ -1208,7 +1208,6 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
         initial_stack_depth = po->stack_depth;
         po->stack_depth += (argcount + 1) * sizeof(long);
         switch_base = FRAME_BASE_OFFSET();
-        extra_assert(po->stack_depth <= LE_GEN_FRAME_ROOM);
         goto call;
     }
     STACK_CORRECTION(stack_correction);
@@ -1653,7 +1652,6 @@ call_on_frame(PsycoObject *po, vinfo_t *ventry, Source argsources[],
         initial_stack_depth = po->stack_depth;
         po->stack_depth += (npushed + 1) * sizeof(long);
         switch_base = FRAME_BASE_OFFSET();
-        extra_assert(po->stack_depth <= LE_GEN_FRAME_ROOM);
         goto call;
     }
     STACK_CORRECTION(stack_correction);

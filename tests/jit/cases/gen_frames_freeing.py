@@ -12,15 +12,19 @@ def body(n):
 '''
 
 
+def fresh_body():
+    # exec here, apart: a function calling exec stays interpreted
+    ns = {}
+    exec(SRC, ns)
+    return ns['body']
+
+
 def paused_through_free(n):
     gens = []
     for k in range(5):
-        ns = {}
-        exec(SRC, ns)
-        g = ns['body'](n + k)
+        g = fresh_body()(n + k)
         next(g)
         gens.append(g)
-        del ns
     gc.collect()
     gc.collect()
     return [list(g) for g in gens]
@@ -28,9 +32,7 @@ def paused_through_free(n):
 
 def paused_after_write_through_free(n):
     import ctypes
-    ns = {}
-    exec(SRC, ns)
-    g = ns['body'](n)
+    g = fresh_body()(n)
     next(g)
     f = g.gi_frame
     f.f_locals['t'] = 50
@@ -38,7 +40,7 @@ def paused_after_write_through_free(n):
     if ltf is not None:
         ltf.argtypes = [ctypes.py_object, ctypes.c_int]
         ltf(f, 0)
-    del ns, f
+    del f
     gc.collect()
     return list(g)
 

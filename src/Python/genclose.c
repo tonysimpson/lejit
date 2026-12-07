@@ -7,6 +7,7 @@
    only a paused generator is resumed, in the error context, with
    GeneratorExit for close(). */
 #include "../generators.h"
+#include "genreal.h"
 #include "pycinternal.h"
 #include "pyruntime.h"
 #include "../bytecode.h"
@@ -96,7 +97,7 @@ refs_give(PyObject *o)
    its frame object, if one was made, given the final locals, then what it
    held let go. */
 static void
-paused_end(PyObject *g, le_gen_words_t *w, le_gen_kind_t kind)
+paused_end(PyObject *g, le_gen_words_t *w, le_gen_kind_t kind, bool publish)
 {
     refs_t refs, *outer = refs_collecting;
     char *stack = w->stack;
@@ -111,7 +112,7 @@ paused_end(PyObject *g, le_gen_words_t *w, le_gen_kind_t kind)
     w->call = LE_GEN_FINISHED_STUB(kind);
     w->stack = le_gen_no_stack;
     le_gen_stack_free(stack);
-    if (g != NULL)
+    if (g != NULL && publish)
         le_gen_publish(g);
     /* in the order CPython's frame clear lets go of them */
     for (k = 0; k < refs.n; k++) {
@@ -131,12 +132,14 @@ paused_end(PyObject *g, le_gen_words_t *w, le_gen_kind_t kind)
    was called with let go. A real one's are in CPython's view, which
    publish clears as CPython's close does. */
 static void
-unstarted_end(PyObject *g, le_gen_words_t *w, le_gen_kind_t kind)
+unstarted_end(PyObject *g, le_gen_words_t *w, le_gen_kind_t kind, bool publish)
 {
     le_gen_unstarted_frame_drop(w);
     w->call = LE_GEN_FINISHED_STUB(kind);
-    if (g != NULL)
-        le_gen_publish(g);
+    if (g != NULL) {
+        if (publish)
+            le_gen_publish(g);
+    }
     else {
         /* the function and the call's arguments, after the words */
         le_compact_t *c = block_of(w);
@@ -165,16 +168,28 @@ unstarted_kind(le_gen_words_t *w)
    body's own (the one around the body is PEP 479's) without running it,
    unless a tool would see the unwinding (gen_close) */
 static bool
-closes_unrun(le_call_record_t *r)
+closes_unrun(le_gen_words_t *w)
 {
-    PyCodeObject *co = r->frame[0].f_code;
+    PyCodeObject *co;
+    int lasti = le_gen_paused_lasti(w, &co);
     le_instr_t in;
-    if (le_monitoring_on(PyThreadState_GET()) || le_code_monitored(co))
+    if (lasti < 0 || le_monitoring_on(PyThreadState_GET()) ||
+        le_code_monitored(co))
         return false;
-    in = le_instr(le_code(co), r->frame[0].f_lasti + LE_UNIT);
+    in = le_instr(le_code(co), lasti + LE_UNIT);
     return in.op == RESUME && (in.arg & RESUME_OPARG_DEPTH1_MASK) != 0;
 }
 #endif
+
+DEFINEFN void
+le_gen_end_unrun(PyObject *g, le_gen_words_t *w)
+{
+    if (w->call == le_gen_start_stub)
+        unstarted_end(g, w, g != NULL ? real_kind(g) : unstarted_kind(w),
+                      false);
+    else
+        paused_end(g, w, kind_of(g, w), false);
+}
 
 DEFINEFN PyObject *
 le_gen_close(PyObject *g, le_gen_words_t *w)
@@ -183,7 +198,8 @@ le_gen_close(PyObject *g, le_gen_words_t *w)
     le_gen_kind_t kind;
     PyObject *out;
     if (call == le_gen_start_stub) {
-        unstarted_end(g, w, g != NULL ? real_kind(g) : unstarted_kind(w));
+        unstarted_end(g, w, g != NULL ? real_kind(g) : unstarted_kind(w),
+                      true);
         Py_RETURN_NONE;
     }
     if (LE_GEN_IS_FINISHED(call))
@@ -196,8 +212,8 @@ le_gen_close(PyObject *g, le_gen_words_t *w)
     }
     kind = kind_of(g, w);
 #if LE_HAS_GEN_CLOSE_UNRUN
-    if (call != le_gen_handoff_stub && closes_unrun(le_gen_record(w))) {
-        paused_end(g, w, kind);
+    if (closes_unrun(w)) {
+        paused_end(g, w, kind, true);
         Py_RETURN_NONE;
     }
 #endif
@@ -435,6 +451,17 @@ warn_unawaited(PyObject *coro)
 }
 
 DEFINEFN void
+le_gen_unstarted_clear(PyObject *g)
+{
+    le_gen_words_t *w = le_gen_real_words(g);
+    if (w->call != le_gen_start_stub)
+        return;
+    if (PyCoro_CheckExact(g))
+        warn_unawaited(g);
+    unstarted_end(g, w, real_kind(g), true);
+}
+
+DEFINEFN void
 le_gen_finalize(PyObject *g)
 {
     le_gen_words_t *w = le_gen_real_words(g);
@@ -489,12 +516,12 @@ le_gen_drop(le_compact_t *c)
     PyErr_Fetch(&t, &v, &tb);
     if (w->call == le_gen_start_stub) {
         if (unstarted_kind(w) != LE_GEN_COROUTINE)
-            unstarted_end(NULL, w, unstarted_kind(w));
+            unstarted_end(NULL, w, unstarted_kind(w), true);
         else if ((real = le_compact_real(c)) != NULL)
             Py_DECREF(real); /* its finaliser warns as the block lets go */
         else {
             PyErr_WriteUnraisable(Py_None);
-            unstarted_end(NULL, w, LE_GEN_COROUTINE);
+            unstarted_end(NULL, w, LE_GEN_COROUTINE, true);
         }
         PyErr_Restore(t, v, tb);
         return;
@@ -512,13 +539,13 @@ le_gen_drop(le_compact_t *c)
         if (real == NULL) {
             PyErr_WriteUnraisable(Py_None);
             if (kind != LE_GEN_KINDS)
-                paused_end(NULL, w, kind);
+                paused_end(NULL, w, kind, true);
         }
         else {
             unraisable(real, "closing generator");
             /* still paused at a yield, as dealloc leaves one: cleared */
             if (kind != LE_GEN_KINDS)
-                paused_end(real, le_gen_real_words(real), kind);
+                paused_end(real, le_gen_real_words(real), kind, true);
             Py_DECREF(real);
         }
     }
