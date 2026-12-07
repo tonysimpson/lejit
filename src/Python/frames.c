@@ -3776,6 +3776,7 @@ handed_paused(PyFrameObject *f)
     le_frame_rec_t *r;
     for (r = records; r != NULL; r = r->next)
         if (r->gen != NULL && r->in_ceval && r->level[0].frame == f &&
+            le_gen_is_ours(r->gen) &&
             le_gen_real_words(r->gen)->call == le_gen_handoff_stub)
             return r;
     return NULL;
