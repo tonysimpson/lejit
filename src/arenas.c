@@ -218,9 +218,11 @@ arena_new(le_block_class_t *k)
     size_t n = k->n, words = (n + 31) / 32;
     size_t npages = k->tsize ? twins_size(k) / PAGE : 0;
     size_t bsize = chunks_round(n * k->stride);
-    le_arena_t *a = PyMem_RawCalloc(
-        1, sizeof(le_arena_t) + n * sizeof(le_compact_t *) +
-               words * sizeof(uint64_t) + npages * sizeof(uint16_t));
+    /* LeJIT's own, from the C library as its arenas' memory is from the
+       system, so tracemalloc doesn't see it */
+    le_arena_t *a =
+        calloc(1, sizeof(le_arena_t) + n * sizeof(le_compact_t *) +
+                      words * sizeof(uint64_t) + npages * sizeof(uint16_t));
     if (a == NULL)
         return NULL;
     a->cls = k;
@@ -236,7 +238,7 @@ arena_new(le_block_class_t *k)
             table_set(a->twins, twins_size(k), NULL);
         if (a->blocks != NULL)
             table_set(a->blocks, bsize, NULL);
-        PyMem_RawFree(a);
+        free(a);
         return NULL;
     }
     return a;
