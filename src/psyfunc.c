@@ -786,9 +786,17 @@ inline_func_item(PsycoObject *po, vinfo_t *vfunc)
         return CompileTime_Get(vfunc->source)->value;
     if (!is_runtime(vfunc->source))
         return 0;
-    for (i = 0; i < po->vlocals.count; i++)
-        if (po->vlocals.items[i] == vfunc)
-            return ((long)i << 1) | 1;
+    for (i = 0; i < po->vlocals.count; i++) {
+        vinfo_t *v = po->vlocals.items[i];
+        int j;
+        if (v == vfunc)
+            return ((long)i << 17) | 1;
+        if (v == NULL || v->array == NullArray)
+            continue;
+        for (j = 0; j < v->array->count && j < 0xffff; j++)
+            if (v->array->items[j] == vfunc)
+                return ((((long)i << 16) | (j + 1)) << 1) | 1;
+    }
     return 0;
 }
 
@@ -4205,6 +4213,34 @@ inlgen_pause(PsycoObject *po, vinfo_t *vgen, vinfo_t *vframe)
         else if (p->kinds[k] != LE_GEN_PAUSE_NULL)
             args->items[k] = words[k];
     PyMem_Free(words);
+    /* the real object something asked for while it ran is filled
+       instead of a block */
+    if (vframe != NULL) {
+        vinfo_t *vwaiting =
+            psyco_generic_call(po, le_frame_left_coro_waiting,
+                               CfReturnTypeInt | CfNoPython, "v", vframe);
+        condition_code_t cc =
+            vwaiting == NULL ? CC_ERROR : integer_non_null(po, vwaiting);
+        if (cc == CC_ERROR) {
+            vinfo_xdecref(vwaiting, po);
+            array_release(args);
+            return false;
+        }
+        if (runtime_condition_f(po, cc)) {
+            vinfo_t *vreal = psyco_generic_call(po, le_gen_pause_inlined_real,
+                                                CfCommonNewRefPyObject, "lviv",
+                                                (long)p, vfunc, args, vframe);
+            vinfo_decref(vwaiting, po);
+            array_release(args);
+            if (vreal == NULL)
+                return false;
+            vinfo_array_shrink(po, vgen, 0);
+            vinfo_move(po, vgen, vreal);
+            Psyco_AssertType(po, vgen, &PyGen_Type);
+            return true;
+        }
+        vinfo_decref(vwaiting, po);
+    }
     /* releasing what its frame held before may run Python */
     vblock = vframe != NULL
                  ? psyco_generic_call(po, le_gen_pause_inlined,

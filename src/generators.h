@@ -343,6 +343,10 @@ typedef struct {
     PyCodeObject **codes;
     int handled; /* the word an exception handler saved the resumer's
                     handled exception in (le_gen_exc_take), or -1 */
+    /* where 'func' is NULL, the entry last found and the globals and
+       builtins it was found for */
+    PyObject *last_globals, *last_builtins;
+    code_t *last_at;
 } le_gen_pause_t;
 /* the address of the lowest of the paused coroutine's words, as
    le_gen_pause_t lists them highest first: its block made and kept for
@@ -367,6 +371,12 @@ le_gen_pause_end(le_gen_pause_t *p, PyObject *value);
 EXTERNFN le_compact_t *
 le_gen_pause_inlined(le_gen_pause_t *p, PyFunctionObject *func,
                      PyObject **words, PyFrameObject *frame);
+/* the same where something asked for its real object while it ran
+   (Python/frames.c:le_frame_left_coro_waiting): that object filled, a new
+   reference; NULL with an exception */
+EXTERNFN PyObject *
+le_gen_pause_inlined_real(le_gen_pause_t *p, PyFunctionObject *func,
+                          PyObject **words, PyFrameObject *frame);
 /* the body entry of a body paused as 'p' says, compiled: its codebuf,
    with its call address in '*at'; Py_None where it can't be; NULL with an
    exception (eval_hook.c) */

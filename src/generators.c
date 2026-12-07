@@ -735,6 +735,9 @@ pause_entry(PyCodeObject *co, le_code_extra_t *x, le_gen_pause_t *p,
     code_t *at = NULL;
     if (builtins == NULL)
         return NULL;
+    if (p->func == NULL && p->last_at != NULL &&
+        p->last_globals == func->func_globals && p->last_builtins == builtins)
+        return p->last_at;
     if (p->func == NULL) {
         /* the function known only now: its globals and builtins head the
            key */
@@ -773,8 +776,14 @@ pause_entry(PyCodeObject *co, le_code_extra_t *x, le_gen_pause_t *p,
         at = NULL;
     Py_XDECREF(kept);
 done:
-    if (key != p->key)
+    if (key != p->key) {
         Py_DECREF(key);
+        if (at != NULL) {
+            p->last_globals = func->func_globals;
+            p->last_builtins = builtins;
+            p->last_at = at;
+        }
+    }
     return at;
 }
 
@@ -901,29 +910,61 @@ le_gen_pause_end(le_gen_pause_t *p, PyObject *value)
     return psyco_coro_suspend_keep((PyObject *)c, value, 0);
 }
 
-DEFINEFN le_compact_t *
-le_gen_pause_inlined(le_gen_pause_t *p, PyFunctionObject *func,
-                     PyObject **words, PyFrameObject *frame)
+/* le_gen_pause_inlined's words of 'real' where something asked for it,
+   else of a new block in '*pc'; false with an exception */
+static bool
+pause_inlined(le_gen_pause_t *p, PyFunctionObject *func, PyObject **words,
+              PyFrameObject *frame, PyObject *real, le_compact_t **pc)
 {
     PyObject **at;
-    le_compact_t *c;
-    le_gen_words_t *w = pause_words(p, func, NULL, &c, &at);
+    le_gen_words_t *w = pause_words(p, func, real, pc, &at);
     int i;
     if (w == NULL) {
         Py_XDECREF(frame);
-        return NULL;
+        return false;
     }
     for (i = 0; i < p->nwords; i++)
         if (p->kinds[i] != LE_GEN_PAUSE_NULL)
             at[p->nwords - 1 - i] = words[i];
     if (pause_words_own(p, w, at) < 0) {
         Py_XDECREF(frame);
-        le_compact_drop(c);
-        return NULL;
+        if (*pc != NULL)
+            le_compact_drop(*pc);
+        return false;
     }
     if (frame != NULL)
         le_frame_body_given(frame, LE_GEN_FRAME_BASE(w->stack));
-    return c;
+    if (real != NULL)
+        le_gen_publish(real);
+    return true;
+}
+
+DEFINEFN le_compact_t *
+le_gen_pause_inlined(le_gen_pause_t *p, PyFunctionObject *func,
+                     PyObject **words, PyFrameObject *frame)
+{
+    le_compact_t *c;
+    return pause_inlined(p, func, words, frame, NULL, &c) ? c : NULL;
+}
+
+DEFINEFN PyObject *
+le_gen_pause_inlined_real(le_gen_pause_t *p, PyFunctionObject *func,
+                          PyObject **words, PyFrameObject *frame)
+{
+    le_compact_t *c;
+    PyObject *real = le_frame_left_coro_take(frame);
+    if (real == NULL) {
+        Py_DECREF(frame);
+        PyErr_SetString(PyExc_SystemError,
+                        "LeJIT: a generator's object was not kept");
+        return NULL;
+    }
+    if (!pause_inlined(p, func, words, frame, real, &c)) {
+        le_gen_real_finished(real);
+        Py_DECREF(real);
+        return NULL;
+    }
+    return real;
 }
 
 /*** Steps from C ***/

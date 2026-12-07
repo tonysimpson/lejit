@@ -449,6 +449,14 @@ psyco_coro_suspend_keep(PyObject *coro, PyObject *value, int real);
    was made */
 EXTERNFN PyObject *
 le_frame_coro_take(char *base);
+/* the same for a generator compiled into its consumer's loop, whose frame
+   object 'f' its yield gave up (psyco_inline_frame_left), as it is made
+   compact there */
+EXTERNFN PyObject *
+le_frame_left_coro_take(PyFrameObject *f);
+/* whether there is one for 'f' */
+EXTERNFN long
+le_frame_left_coro_waiting(PyFrameObject *f);
 /* a coroutine's origin, from the walk (frames.c) */
 EXTERNFN PyObject *
 le_coro_origin(le_frame_t *own, int depth);
