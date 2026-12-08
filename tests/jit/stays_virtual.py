@@ -1,6 +1,8 @@
 """Fails if warm code makes an instance real, or allocates anything, on
 each pass of a loop that should keep its instances virtual: a class call
-in an inlined __add__ (fast_class), and one in the loop itself (point);
+in an inlined __add__ (fast_class), and one in the loop itself (point),
+tested by `in` and `not in` and hashed, calling its __contains__ and
+__hash__ (contains_hash);
 or a generator or its frame: one consumed by a for loop, its body with two
 yields and a loop of its own (for_generator), one summed (sum_generator), an instance's iterated by sum(), list(),
 max(), any() and enumerate() (instance_consumers),
@@ -83,6 +85,29 @@ def point(n):
     for i in range(n):
         p = Point(i, 2)
         a += p.x + p.y
+    return a
+
+
+class Span:
+    def __init__(self, lo, hi):
+        self.lo = lo
+        self.hi = hi
+
+    def __contains__(self, x):
+        return self.lo <= x < self.hi
+
+    def __hash__(self):
+        return self.lo * 31 + self.hi
+
+
+def contains_hash(n):
+    a = 0
+    for i in range(n):
+        s = Span(i, i + 2)
+        if i in s:
+            a += 1
+        if i + 5 not in s:
+            a += hash(s)
     return a
 
 
@@ -555,7 +580,7 @@ def id_set(n):
     return s
 
 
-LOOPS = [fast_class, point, id_compare, id_compact_tree, for_generator, sum_generator, instance_consumers, zip_generators,
+LOOPS = [fast_class, point, contains_hash, id_compare, id_compact_tree, for_generator, sum_generator, instance_consumers, zip_generators,
          enumerate_generator, map_generator, yield_from, try_generator,
          called_in_generator, zip_mixed,
          extend_generator, dict_generator, max_key_generator,
