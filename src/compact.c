@@ -5132,8 +5132,11 @@ dict_table_fill(le_compact_t *c, le_layout_t *l, PyObject *face, le_fill_t *f)
         t->mask + 1 == 8 ||
         le_dict_size((le_dictkeys_t *)((PyDictObject *)face)->ma_keys) ==
             (Py_ssize_t)(t->mask + 1);
+    Py_ssize_t end = t->nentries;
     (void)l;
-    for (i = 0; r == 0 && i < t->nentries; i++) {
+    /* deleted entries after the last live one hold no place that shows */
+    while (end > 0 && t->entries[2 * (end - 1)] == 0) end--;
+    for (i = 0; r == 0 && i < end; i++) {
         PyObject *key, *value, *put;
         Py_ssize_t later;
         if (t->entries[2 * i] == 0 && sized &&
