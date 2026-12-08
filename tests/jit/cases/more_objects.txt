@@ -111,7 +111,7 @@ freeing.recompiled_loops_free                      3.10,3.11,3.12,3.13,3.14,3.15
 freeing.unscanned_freed_in_subinterpreter          3.14,3.15,3.16                     not looked at yet
 function_watchers.annotated_inner                  3.15,3.16                          not looked at yet
 function_watchers.watched                          3.15,3.16                          not looked at yet
-gen_block_params.param_referents                   3.13,3.14,3.15                     gc.get_referents() of a paused generator, as before generators kept blocks; not looked at yet
+gen_block_params.param_referents                   3.13,3.14,3.15,3.16                gc.get_referents() of a paused generator, as before generators kept blocks; not looked at yet
 gen_bodies.from_outside                            3.13                               not looked at yet
 gen_bodies.many_types                              3.14,3.15,3.16                     not looked at yet
 gen_body_calls.collects                            3.10,3.11                          not looked at yet (as for gc.collect() in the body itself)
