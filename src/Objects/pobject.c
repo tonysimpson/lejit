@@ -2004,6 +2004,52 @@ call_getter(PsycoObject *po, vinfo_t *obj, PyObject *known, vinfo_t *getter)
     return v;
 }
 
+#if LE_HAS_GETATTR_SETS_ERROR_CONTEXT
+static PyObject *s_name, *s_obj;
+
+/* PyObject_GetAttr's set_attribute_error_context on the exception being
+   raised */
+static void
+cimpl_attribute_error_context(PyObject *obj, PyObject *name)
+{
+    PyObject *t, *v, *tb;
+    PyAttributeErrorObject *e;
+    if (!PyErr_ExceptionMatches(PyExc_AttributeError))
+        return;
+    PyErr_Fetch(&t, &v, &tb);
+    PyErr_NormalizeException(&t, &v, &tb);
+    e = (PyAttributeErrorObject *)v;
+    if (v != NULL && PyErr_GivenExceptionMatches(v, PyExc_AttributeError) &&
+        e->name == NULL && e->obj == NULL &&
+        (PyObject_SetAttr(v, s_name, name) < 0 ||
+         PyObject_SetAttr(v, s_obj, obj) < 0)) {
+        Py_XDECREF(t);
+        Py_XDECREF(v);
+        Py_XDECREF(tb);
+        return;
+    }
+    PyErr_Restore(t, v, tb);
+}
+#endif
+
+/* r, the result of __getattr__ called for a load: where the load is
+   PyObject_GetAttr's and r is an AttributeError raised, given the object
+   and the name as PyObject_GetAttr gives them (no specialised load of
+   CPython's calls __getattr__) */
+static vinfo_t *
+error_context(PsycoObject *po, vinfo_t *r, void *generic, vinfo_t *obj,
+              vinfo_t *vname)
+{
+#if LE_HAS_GETATTR_SETS_ERROR_CONTEXT
+    if (r == NULL && generic == (void *)PyObject_GetAttr &&
+        PycException_Occurred(po) && PycException_Is(po, &ERtPython) &&
+        psyco_generic_call(po, cimpl_attribute_error_context,
+                           CfNoReturnValue, "vv", obj, vname) == NULL)
+        return NULL;
+#endif
+    return r;
+}
+
 /* 'generic' is the function the compiled code calls when the type has
    changed: PyObject_GetAttr from PsycoObject_GetAttr, because the change
    may have given the type a __getattr__ or __getattribute__. */
@@ -2046,7 +2092,8 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
         goto generic;
 
     enable_version_tag(tp);
-    kind.descr = load_kind(tp, name, generic != (void *)PyObject_GetAttr);
+    kind.descr =
+        load_kind(tp, name, generic == (void *)PyObject_GenericGetAttr);
     LE_LOG_READ(po, kind, type_witness(tp));
     descr = kind.descr;
     hook = KIND_TAG(descr) == KIND_TAG(HOOK_KIND(NULL));
@@ -2269,7 +2316,9 @@ class_attribute:
         if (r < 0)
             return NULL;
         if (r > 0 && f != NULL && PyFunction_Check(f))
-            return psyco_call_special_n(po, f, obj, &vname, 1, NULL);
+            return error_context(
+                po, psyco_call_special_n(po, f, obj, &vname, 1, NULL),
+                generic, obj, vname);
     }
     else if (lookup)
         return psyco_vi_Zero();
@@ -7569,6 +7618,12 @@ psy_object_init(void)
     s_getattribute = PyUnicode_InternFromString("__getattribute__");
     s_setattr = PyUnicode_InternFromString("__setattr__");
     s_delattr = PyUnicode_InternFromString("__delattr__");
+#if LE_HAS_GETATTR_SETS_ERROR_CONTEXT
+    s_name = PyUnicode_InternFromString("name");
+    s_obj = PyUnicode_InternFromString("obj");
+    if (s_name == NULL || s_obj == NULL)
+        OUT_OF_MEMORY();
+#endif
     if (s_getattr == NULL || s_getattribute == NULL || s_setattr == NULL ||
         s_delattr == NULL)
         OUT_OF_MEMORY();
