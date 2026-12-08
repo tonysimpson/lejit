@@ -3,10 +3,10 @@
  * (slot_nb_add and the rest of SLOT1BINFULL, the in-place SLOT1 ones, the
  * SLOT0 unary ones, slot_tp_richcompare, slot_mp_subscript,
  * slot_mp_ass_subscript, slot_tp_call, slot_tp_iter, slot_sq_length,
- * slot_tp_init): a user's __add__, __iadd__, __getitem__, __call__,
- * __iter__, __len__ or __init__ called from compiled code is a direct call
- * of the compiled function, as CALL_FUNCTION's, instead of the residual
- * slot function entering it from C through the eval hook.
+ * slot_nb_bool, slot_tp_init): a user's __add__, __iadd__, __getitem__,
+ * __call__, __iter__, __len__, __bool__ or __init__ called from compiled code
+ * is a direct call of the compiled function, as CALL_FUNCTION's, instead of
+ * the residual slot function entering it from C through the eval hook.
  *
  * The slot functions are static in typeobject.c: their addresses are read
  * from a class made at start-up (probe_slots), as Psyco did for
@@ -704,6 +704,96 @@ generic:
                               self);
 }
 
+/* slot_nb_bool: __bool__ looked up on the type, called with self, its
+   result a bool. A missing __bool__ (the class lost it: __len__ is then
+   called) and one that isn't a plain function (None) are the slot
+   function's. */
+static inquiry slot_nb_bool;
+static PyObject *bool_name;
+
+/* slot_nb_bool's error for a result that isn't a bool */
+static int
+cimpl_bool_result_error(PyObject *self, PyObject *res)
+{
+#ifdef LE_MSG_BOOL_RETURNED_NON_BOOL_QUALIFIED
+    PyErr_Format(PyExc_TypeError, LE_MSG_BOOL_RETURNED_NON_BOOL_QUALIFIED,
+                 Py_TYPE(self), Py_TYPE(res));
+#else
+    (void)self;
+    PyErr_Format(PyExc_TypeError, LE_MSG_BOOL_RETURNED_NON_BOOL,
+                 Py_TYPE(res)->tp_name);
+#endif
+    return -1;
+}
+
+/* __bool__'s step: 1 for True, 0 for False, else the error (saved: self).
+   r isn't in the frame, so its type can't be promoted: one not known is
+   compared with True and False. */
+static vinfo_t *
+bool_step(PsycoObject *po, vinfo_t *r, long no, vinfo_t **saved, bool inlined)
+{
+    PyTypeObject *t = Psyco_KnownType(r);
+    condition_code_t cc;
+    vinfo_t *x = NULL;
+    (void)no;
+    (void)inlined;
+    if (t == &PyBool_Type) {
+        cc = integer_cmp_i(po, r, (long)Py_True, Py_EQ);
+        if (cc != CC_ERROR)
+            x = psyco_vinfo_condition(po, cc);
+        goto done;
+    }
+    if (t == NULL) {
+        cc = integer_cmp_i(po, r, (long)Py_True, Py_EQ);
+        if (cc == CC_ERROR)
+            goto done;
+        if (runtime_condition_t(po, cc)) {
+            x = psyco_vi_One();
+            goto done;
+        }
+        cc = integer_cmp_i(po, r, (long)Py_False, Py_EQ);
+        if (cc == CC_ERROR)
+            goto done;
+        if (runtime_condition_t(po, cc)) {
+            x = psyco_vi_Zero();
+            goto done;
+        }
+    }
+    psyco_generic_call(po, cimpl_bool_result_error,
+                       CfReturnTypeInt | CfPyErrAlways, "vv", saved[0], r);
+done:
+    vinfo_decref(r, po);
+    return x;
+}
+
+static vinfo_t *
+pslot_nb_bool(PsycoObject *po, vinfo_t *self)
+{
+    PyTypeObject *ts = Psyco_KnownType(self);
+    PyObject *m = NULL;
+    struct inline_step_s step;
+    if (ts == NULL || ts->tp_as_number == NULL || po->pr.class_unchecked)
+        goto generic;
+    switch (
+        special_method(po, ts, &ts->tp_as_number->nb_bool, bool_name, &m)) {
+        case 1:
+            break;
+        case -1:
+            return NULL;
+        default:
+            goto generic;
+    }
+    if (m == NULL)
+        goto generic;
+    step.fn = bool_step;
+    step.no = 0;
+    step.nsaved = 1;
+    step.saved[0] = self;
+    return psyco_call_with_step(po, m, self, NULL, 0, &step, false);
+generic:
+    return psyco_generic_call(po, slot_nb_bool, CfCommonInquiry, "v", self);
+}
+
 /* type_call(tp, args, NULL) for a heap class with no vectorcall whose
    tp_new is object_new and whose tp_init is slot_tp_init with a plain
    function as __init__, or object_init with no arguments; anything else is
@@ -1048,7 +1138,8 @@ probe_slots(void)
         PyDict_SetItemString(d, "__setitem__", Py_True) < 0 ||
         PyDict_SetItemString(d, "__call__", Py_True) < 0 ||
         PyDict_SetItemString(d, "__iter__", Py_True) < 0 ||
-        PyDict_SetItemString(d, "__len__", Py_True) < 0)
+        PyDict_SetItemString(d, "__len__", Py_True) < 0 ||
+        PyDict_SetItemString(d, "__bool__", Py_True) < 0)
         goto done;
     t = PyObject_CallFunction((PyObject *)&PyType_Type, "s(O)O", "le_slots",
                               (PyObject *)&PyBaseObject_Type, d);
@@ -1111,6 +1202,10 @@ psy_typeobject_init(void)
     slot_sq_length = t->tp_as_sequence->sq_length;
     if (slot_sq_length != NULL)
         Psyco_DefineMeta(slot_sq_length, pslot_sq_length);
+    bool_name = slot_name("__bool__");
+    slot_nb_bool = t->tp_as_number->nb_bool;
+    if (slot_nb_bool != NULL)
+        Psyco_DefineMeta(slot_nb_bool, pslot_nb_bool);
     /* t is held for good: a class is in reference cycles, which freeing
        it would leave to the user's next gc.collect() */
 }

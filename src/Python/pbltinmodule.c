@@ -2027,10 +2027,10 @@ list_made(PsycoObject *po, PyTypeObject *tp, vinfo_t *x)
 }
 
 /* type_call (Objects/typeobject.c) for type(x), int(x) and float(x) with
-   one positional argument of an exact type, and for a heap class already
-   known (ptypeobject.c:psyco_heap_type_call); everything else is
-   PyObject_Call, which calls a type through its tp_vectorcall where it has
-   one, as ceval's calls do, and type_call otherwise.
+   one positional argument of an exact type, for bool(x), and for a heap
+   class already known (ptypeobject.c:psyco_heap_type_call); everything
+   else is PyObject_Call, which calls a type through its tp_vectorcall
+   where it has one, as ceval's calls do, and type_call otherwise.
    type(x): the "ugly exception", the type itself. int(x): long_new_impl ->
    PyNumber_Long, which returns an exact int unchanged and uses nb_int
    (float___trunc___impl) for a float. float(x): float_new_impl ->
@@ -2138,6 +2138,19 @@ ptype_call(PsycoObject *po, vinfo_t *vtype, vinfo_t *varg, vinfo_t *vkw)
     if (m != 0 && PyType_Check(t) &&
         (((PyTypeObject *)t)->tp_flags & Py_TPFLAGS_HEAPTYPE))
         return psyco_heap_type_call(po, (PyTypeObject *)t, vtype, varg, vkw);
+    /* bool(x): bool_new and bool_vectorcall are PyObject_IsTrue */
+    if (m != 0 && t == (PyObject *)&PyBool_Type && psyco_knowntobe(vkw, 0) &&
+        PsycoTuple_Load(varg) == 1) {
+        condition_code_t cc;
+        x = PsycoObject_IsTrue(po, PsycoTuple_GET_ITEM(varg, 0));
+        if (x == NULL)
+            return NULL;
+        cc = integer_non_null(po, x);
+        vinfo_decref(x, po);
+        if (cc == CC_ERROR)
+            return NULL;
+        return PsycoBool_FromCondition(po, cc);
+    }
     if (m == 0 || !psyco_knowntobe(vkw, 0) || PsycoTuple_Load(varg) != 1 ||
         (t != (PyObject *)&PyType_Type && t != (PyObject *)&PyLong_Type &&
          t != (PyObject *)&PyFloat_Type))
