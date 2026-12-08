@@ -180,6 +180,10 @@ PsycoObject_GetIter(PsycoObject *po, vinfo_t *vi);
 EXTERNFN vinfo_t *
 PsycoObject_CallIterSlot(PsycoObject *po, vinfo_t *vi, PyTypeObject *t,
                          getiterfunc f);
+/* PyObject_GetIter's check of r, what the __iter__ of a heap type tp
+   returned, that it is an iterator: r, or NULL with TypeError (r taken) */
+EXTERNFN vinfo_t *
+PsycoObject_IterResult(PsycoObject *po, PyTypeObject *tp, vinfo_t *r);
 
 /* generic implementations of len() that reads the object's ob_size field
    and the tp_subscript of all sequences.

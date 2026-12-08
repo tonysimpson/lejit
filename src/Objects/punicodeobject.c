@@ -1735,7 +1735,7 @@ punicode_join(PsycoObject *po, vinfo_t *self, vinfo_t *x)
     vinfo_t *list, *r;
     PyTypeObject *tp;
     le_layout_t *l;
-    int fuse = PsycoInstance_GenIter(po, x, 0, &list);
+    int fuse = PsycoInstance_GenIter(po, x, GENITER_AGAIN, &list);
     if (fuse < 0)
         return NULL;
     if (fuse > 0) {

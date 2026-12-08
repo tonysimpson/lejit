@@ -66,6 +66,7 @@
 #include "../Objects/pboolobject.h"
 #include "../Objects/pclassobject.h"
 #include "../Objects/ptupleobject.h"
+#include "../Objects/ptypeobject.h"
 #include "../Objects/psliceobject.h"
 #include "../Objects/punicodeobject.h"
 #include "../segments.h"
@@ -1877,8 +1878,12 @@ handler_drops_exception(PyCodeObject *co, int handler)
         return false;
     q = p;
     if (LOADS_E(le_next(c, &q).op) && le_next(c, &q).op == CHECK_EXC_MATCH &&
-        le_next(c, &q).op == POP_JUMP_IF_FALSE)
+        le_next(c, &q).op == POP_JUMP_IF_FALSE) {
         p = q;
+        /* the branch's NOT_TAKEN */
+        if (le_instr(c, q).op == NOP)
+            le_next(c, &p);
+    }
     return le_next(c, &p).op == POP_TOP && le_next(c, &p).op == POP_EXCEPT;
 #else
     le_instr_t in;
@@ -1899,10 +1904,9 @@ handler_drops_exception(PyCodeObject *co, int handler)
 #undef LOADS_E
 }
 
-/* an inlined frame called by FOR_ITER for the next item, whose
-   StopIteration ends the loop (LE_INLINE_CONT_ITER) */
+/* whether the inlined frame's continuation's tail has 'flag' */
 static bool
-level_ends_loop(PsycoObject *po)
+level_tail_has(PsycoObject *po, long flag)
 {
     vinfo_t *cont;
     if (!po->pr.inline_depth)
@@ -1910,14 +1914,30 @@ level_ends_loop(PsycoObject *po)
     cont = LOC_INLINING->array->items[LOC_INLINE_CONT];
     return cont != NULL &&
            (CompileTime_Get(cont->array->items[LE_CONT_TAIL]->source)->value &
-            LE_INLINE_CONT_ITER) != 0;
+            flag) != 0;
+}
+
+/* an inlined frame called by FOR_ITER for the next item, whose
+   StopIteration ends the loop (LE_INLINE_CONT_ITER) */
+static bool
+level_ends_loop(PsycoObject *po)
+{
+    return level_tail_has(po, LE_INLINE_CONT_ITER);
+}
+
+/* an inlined frame called by next(it, default), whose StopIteration gives
+   the default (LE_INLINE_CONT_STOP) */
+static bool
+level_stop_gives(PsycoObject *po)
+{
+    return level_tail_has(po, LE_INLINE_CONT_STOP);
 }
 
 /* Whether an exception raised now puts the frame's locals in its entry's
    frame now: not if this frame catches it (caught_here), nor for an
-   inlined frame whose caller drops it unseen, as FOR_ITER does a
-   StopIteration (tested at run time). A frame it leaves has them as they
-   are when it leaves. */
+   inlined frame whose caller drops it unseen, as FOR_ITER and
+   next(it, default) do a StopIteration (tested at run time). A frame it leaves
+   has them as they are when it leaves. */
 static bool
 locals_wanted_now(PsycoObject *po)
 {
@@ -1930,7 +1950,7 @@ locals_wanted_now(PsycoObject *po)
 #endif
     if (!po->pr.inline_depth)
         return !caught_here(po);
-    if (level_ends_loop(po) &&
+    if ((level_ends_loop(po) || level_stop_gives(po)) &&
         runtime_NON_NULL_t(
             po, PycException_Matches(po, PyExc_StopIteration)) == true)
         return false;
@@ -2015,7 +2035,11 @@ PsycoTraceBack_Here(PsycoObject *po, int pos)
 static void
 traceback_at(PsycoObject *po, int lasti)
 {
-    int lineno = PyCode_Addr2Line(po->pr.co, lasti);
+    int lineno;
+    /* LeJIT's own generators over an iterator stand for no frame */
+    if (PsycoIter_HelperCode(po->pr.co))
+        return;
+    lineno = PyCode_Addr2Line(po->pr.co, lasti);
     /* the frame_obj word, given when this frame catches the exception, so
        that the entry's frame is the frame's own (cimpl_new_frame) */
     vinfo_t *word = caught_here(po) ? psyco_frame_obj_word_set(po) : NULL;
@@ -7290,7 +7314,14 @@ compile_operators(PsycoObject *po, int opcode, int oparg, int target,
 
         case BINARY_SUBSCR: {
             vinfo_t *sub = unfolded_slice(NTOP(2), NTOP(1));
+            /* a Python __getitem__ may be inlined, its body returning
+               into the instruction's end */
+            po->pr.inline_tail = LE_INLINE_CONT_OP | 2;
+            po->pr.inline_op = (const void *)PsycoObject_GetItem;
+            po->pr.inline_a = NTOP(2);
             x = PsycoObject_GetItem(po, NTOP(2), sub);
+            po->pr.inline_tail = 0;
+            po->pr.inline_op = NULL;
             vinfo_decref(sub, po);
             if (x == NULL)
                 break;
@@ -8887,11 +8918,19 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
         /* where GET_ITER leaves an index or NULL above the iterator, the
            iterator is always a real one, so the index is NULL */
         case GET_ITER:
-            x = PsycoObject_GetIter(po, TOP());
-            if (x == NULL)
-                break;
-            POP_DECREF();
-            PUSH(x);
+            /* LeJIT's own generators over an iterator are given it, its
+               type promoted here as iter()'s would be */
+            if (PsycoIter_HelperCode(po->pr.co)) {
+                if (Psyco_NeedType(po, TOP()) == NULL)
+                    break;
+            }
+            else {
+                x = PsycoObject_GetIter(po, TOP());
+                if (x == NULL)
+                    break;
+                POP_DECREF();
+                PUSH(x);
+            }
             if (LE_HAS_GET_ITER_INDEX)
                 PUSH(psyco_vi_Zero());
             goto fine;
@@ -9203,6 +9242,13 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
                               : psyco_gen_inline_next(po, iter, &v);
             if (inlined < 0)
                 break;
+            if (inlined == 4) {
+                /* a filter dropped the value: the instruction again, from
+                   its merge point, the loop head */
+                JUMPTO(po->pr.next_instr);
+                mp = psyco_next_merge_point(po->pr.merge_points, next_instr);
+                goto fine;
+            }
             if (inlined == 0) {
                 /* a Python __next__ may be inlined, its body returning
                    into the instruction's end */
@@ -9960,7 +10006,7 @@ compile_functions_and_returns(PsycoObject *po, int opcode, int oparg,
                 long mode =
                     CompileTime_Get(po->vlocals.items[slot]->source)->value;
                 vinfo_decref(v, po);
-                if (mode == GENEXPR_ANY)
+                if (mode == GENEXPR_ANY || mode == GENEXPR_CONTAINS)
                     v = psyco_vi_Py_False();
                 else if (mode == GENEXPR_ALL)
                     v = psyco_vi_Py_True();
@@ -10104,7 +10150,13 @@ compile_functions_and_returns(PsycoObject *po, int opcode, int oparg,
                 vinfo_decref(acc, po);
             }
             else {
-                cc = integer_NON_NULL(po, PsycoObject_IsTrue(po, v));
+                if (mode != GENEXPR_CONTAINS)
+                    x = PsycoObject_IsTrue(po, v);
+                else if (LE_HAS_ITERSEARCH_ITEM_FIRST)
+                    x = PsycoObject_RichCompareBool(po, v, acc, Py_EQ);
+                else
+                    x = PsycoObject_RichCompareBool(po, acc, v, Py_EQ);
+                cc = integer_NON_NULL(po, x);
                 if (cc == CC_ERROR)
                     goto step_failed;
                 if (mode == GENEXPR_ALL)
@@ -10115,8 +10167,8 @@ compile_functions_and_returns(PsycoObject *po, int opcode, int oparg,
                     POP_DECREF();
                     PycException_Raise(
                         po, vinfo_new(VirtualTime_New(&EReturn)),
-                        mode == GENEXPR_ANY ? psyco_vi_Py_True()
-                                            : psyco_vi_Py_False());
+                        mode == GENEXPR_ALL ? psyco_vi_Py_False()
+                                            : psyco_vi_Py_True());
                     break;
                 }
             }
@@ -11632,6 +11684,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             /* a generator compiled into its consumer's loop */
             bool gen = psyco_generator_mode(po) == GENEXPR_INLINED;
             bool ends_loop = level_ends_loop(po);
+            bool stop_gives = level_stop_gives(po);
             bool ran_python;
             int left_place;
             if (PycException_Is(po, &EYield)) {
@@ -11751,7 +11804,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             po->pr.inline_ran_python =
                 ((po->pr.inline_saved >> depth) & 1) | ran_python;
             po->pr.inline_saved &= ~(1 << depth);
-            if (!returned || gen) {
+            if ((!returned && !stop_gives) || gen) {
                 vinfo_decref(cont, po);
                 cont = NULL;
             }
@@ -11814,6 +11867,29 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                     at_jump_target = 1;
                     continue;
                 }
+            }
+
+            /* a StopIteration from next()'s __next__ gives the default
+               as the call's result, adding no traceback entry */
+            if (stop_gives && !returned) {
+                int stop =
+                    PycException_IsPython(po)
+                        ? runtime_NON_NULL_t(po, PycException_Matches(
+                                                     po, PyExc_StopIteration))
+                        : 0;
+                if (stop < 0) {
+                    vinfo_decref(cont, po);
+                    break;
+                }
+                if (stop) {
+                    PycException_Clear(po);
+                    inline_result = cont->array->items[LE_CONT_SAVED];
+                    vinfo_incref(inline_result);
+                    inline_cont = cont;
+                    continue;
+                }
+                vinfo_decref(cont, po);
+                cont = NULL;
             }
 
             /* stack unwind goes on in the parent frame */

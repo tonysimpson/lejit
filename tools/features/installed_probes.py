@@ -1261,6 +1261,36 @@ def TUPLE_LENGTH_HINT():
 
 
 @probe
+def ITERSEARCH_ITEM_FIRST():
+    """x in y, iterating y, compares each item first: item == x (run)"""
+    calls = []
+
+    class E(object):
+        def __init__(self, name):
+            self.name = name
+
+        def __eq__(self, other):
+            calls.append(self.name)
+            return False
+
+    E('x') in iter([E('item')])
+    if len(calls) != 1:
+        raise Unanswered('x in y called __eq__ %d times' % len(calls))
+    return calls == ['item'], 'x in y called %s.__eq__' % calls[0]
+
+
+@probe
+def ITERSEARCH_KEEPS_ERRORS():
+    """x in y keeps an error other than TypeError that iter(y) raised (run)"""
+    class R(object):
+        def __iter__(self):
+            raise KeyError('own')
+
+    e = _error(lambda: 1 in R())
+    return isinstance(e, KeyError), 'x in y raised %r' % e
+
+
+@probe
 def SUM_EXACT_NUMBERS():
     """sum([1e100, True, -1e100]) loses the True, which leaves the float
     loop; where that loop adds no int compensated, it can't be seen, and

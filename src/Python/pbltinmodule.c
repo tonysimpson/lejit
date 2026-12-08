@@ -329,11 +329,27 @@ builtin_next(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
         PyTypeObject *tp = Psyco_NeedType(po, ARG(0));
         if (tp == NULL)
             return NULL;
+        int tail = po->pr.inline_tail, found;
         if (tp == &PyGen_Type && nargs == 1)
             return psyco_gen_next(po, ARG(0));
-        switch (python_next(po, tp, ARG(0), &r)) {
+        /* with a default, __next__ may be inlined only as the call's
+           whole result, its StopIteration giving the default */
+        if (nargs == 2 && (tail & LE_INLINE_CONT_CALL)) {
+            po->pr.inline_tail = tail | LE_INLINE_CONT_STOP;
+            po->pr.inline_op = (const void *)PsycoIter_Next;
+            po->pr.inline_a = ARG(0);
+            po->pr.inline_b = ARG(1);
+        }
+        found = python_next(po, tp, ARG(0), &r);
+        if (po->pr.inline_op == (const void *)PsycoIter_Next) {
+            po->pr.inline_op = NULL;
+            /* not taken: the call's own again */
+            if (po->pr.inline_tail & LE_INLINE_CONT_STOP)
+                po->pr.inline_tail = tail;
+        }
+        switch (found) {
             case 1:
-                if (r != NULL || nargs == 1)
+                if (r != NULL || nargs == 1 || PycException_Is(po, &EInline))
                     return r;
                 if (runtime_NON_NULL_t(
                         po, PycException_Matches(po, PyExc_StopIteration)) !=
@@ -2282,18 +2298,20 @@ ptype_call(PsycoObject *po, vinfo_t *vtype, vinfo_t *varg, vinfo_t *vkw)
         if (x != NULL || PycException_Occurred(po))
             return x;
     }
-    /* an instance iterated by a generator function: its generator, which
-       the branches below take */
+    /* an instance iterated in compiled code: a generator, which the
+       branches below take (ptypeobject.h:PsycoInstance_GenIter) */
     if (m != 0 && psyco_knowntobe(vkw, 0)) {
         int n = PsycoTuple_Load(varg), first = 0, end = n, sizes = 0;
         if (t == (PyObject *)&PyList_Type)
-            sizes = 1 + LE_HAS_LIST_INIT_SIZES;
+            sizes = LE_HAS_LIST_INIT_SIZES ? 1 | GENITER_SIZE_FIRST : 1;
         else if (t == (PyObject *)&PyTuple_Type)
             sizes = LE_HAS_TUPLE_LENGTH_HINT;
         if (t == (PyObject *)&PyEnum_Type)
             end = 1;
         else if (t == (PyObject *)&PyMap_Type)
             first = 1;
+        else if (t == (PyObject *)&PyFilter_Type)
+            first = 1, end = n == 2 ? 2 : 0;
         else if (t != (PyObject *)&PyZip_Type &&
                  ((t != (PyObject *)&PyList_Type &&
                    t != (PyObject *)&PyTuple_Type &&
@@ -2313,7 +2331,7 @@ ptype_call(PsycoObject *po, vinfo_t *vtype, vinfo_t *varg, vinfo_t *vkw)
     /* over generators, stepped by a for loop as its own */
     if (m != 0 && psyco_knowntobe(vkw, 0) &&
         (t == (PyObject *)&PyEnum_Type || t == (PyObject *)&PyZip_Type ||
-         t == (PyObject *)&PyMap_Type)) {
+         t == (PyObject *)&PyMap_Type || t == (PyObject *)&PyFilter_Type)) {
         int r = psyco_iter_over_new(po, (PyTypeObject *)t, varg, &x);
         if (r < 0)
             return NULL;

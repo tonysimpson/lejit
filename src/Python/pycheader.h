@@ -86,6 +86,10 @@
 /* FOR_ITER's __next__: its result pushed, and a StopIteration it raises
    ends the loop (pycompiler.c:psyco_pycompiler_mainloop) */
 #define LE_INLINE_CONT_ITER (1 << 21)
+/* next(it, default)'s __next__ (a CALL_*'s tail): a StopIteration it
+   raises gives the default, its step's saved value, as the call's
+   result (pycompiler.c:psyco_pycompiler_mainloop) */
+#define LE_INLINE_CONT_STOP (1 << 22)
 
 /* A generator compiled into its consumer
    (psyfunc.c:psyco_call_genexpr) has two more slots, after its free
@@ -133,6 +137,10 @@
 /* a generator's own body, run on its tiny stack (generators.h): a yield
    returns to the resumer and goes on when the call address is called */
 #define GENEXPR_BODY 17
+/* x in y where y is iterated (pabstract.c:PsycoSequence_Contains): acc is
+   x; return True on an item equal to it, as _PySequence_IterSearch
+   compares them (LE_HAS_ITERSEARCH_ITEM_FIRST), else False */
+#define GENEXPR_CONTAINS 18
 /* pr.inline_left for a generator compiled into its loop left at its yield */
 #define INLINE_LEFT_PAUSED 2
 /* how deep frames are inlined, each in the one before (pr.inline_depth),
@@ -311,9 +319,10 @@ typedef struct {
                         returns into the instruction (LOC_INLINE_CONT);
                         read and cleared by the first Python call it
                         reaches */
-    /* the operation an operator's, len()'s or FOR_ITER's tail is for, and its
-       operands, which a special method's meta compares with its own
-       before letting its call take the tail (Objects/ptypeobject.c) */
+    /* the operation an operator's, len()'s, FOR_ITER's or next()'s tail is
+       for, and its operands (next()'s default the second), which a special
+       method's meta compares with its own before letting its call take the
+       tail (Objects/ptypeobject.c) */
     const void *inline_op;
     vinfo_t *inline_a, *inline_b;
     /* where binary_op1 or binary_iop1 is while it calls a slot's meta:

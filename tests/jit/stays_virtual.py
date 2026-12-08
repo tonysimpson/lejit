@@ -5,7 +5,9 @@ tested by `in` and `not in` and hashed, calling its __contains__ and
 __hash__ (contains_hash);
 or a generator or its frame: one consumed by a for loop, its body with two
 yields and a loop of its own (for_generator), one summed (sum_generator), an instance's iterated by sum(), list(),
-max(), any() and enumerate() (instance_consumers),
+max(), any() and enumerate() (instance_consumers), and iterator classes',
+__getitem__ sequences' and generators' run by any(), `in`, next() with a
+default, filter() and zip() of one instance twice (instance_loops),
 one that yields from another (yield_from), one with a try away from
 its yield (try_generator), one whose body calls a function that makes an
 instance (called_in_generator), and
@@ -156,6 +158,43 @@ def instance_consumers(n):
         a += sum(Pair(i)) + len(list(Pair(i))) + max(Pair(i)) + any(Pair(i))
         for k, v in enumerate(Pair(i)):
             a += k
+    return a
+
+
+class Countdown:
+    def __init__(self, n):
+        self.n = n
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self.n <= 0:
+            raise StopIteration
+        self.n -= 1
+        return self.n
+
+
+class Seq:
+    def __init__(self, a):
+        self.a = a
+
+    def __getitem__(self, i):
+        if i > 2:
+            raise IndexError
+        return self.a + i
+
+
+def instance_loops(n):
+    # none ends by an exception, which CPython allocates too
+    a = 0
+    for i in range(n):
+        a += any(Countdown(2)) + (1 in Countdown(3)) + (i + 1 in Seq(i))
+        a += (9 in Pair(i)) + next(Countdown(1), 5)
+        for v in filter(None, Pair(i)):
+            a += v
+        for x, y in zip(Pair(i), Pair(i)):
+            a += x - y
     return a
 
 
@@ -580,7 +619,8 @@ def id_set(n):
     return s
 
 
-LOOPS = [fast_class, point, contains_hash, id_compare, id_compact_tree, for_generator, sum_generator, instance_consumers, zip_generators,
+LOOPS = [fast_class, point, contains_hash, id_compare, id_compact_tree, for_generator, sum_generator, instance_consumers, instance_loops,
+         zip_generators,
          enumerate_generator, map_generator, yield_from, try_generator,
          called_in_generator, zip_mixed,
          extend_generator, dict_generator, max_key_generator,

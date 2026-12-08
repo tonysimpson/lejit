@@ -62,6 +62,7 @@
 #include "../eval_hook.h"
 #include "../Objects/pfuncobject.h"
 #include "../Objects/pobject.h"
+#include "../Objects/ptypeobject.h"
 #include "../compact.h"
 #include "../codemanager.h"
 #include "../vcompiler.h"
@@ -535,8 +536,23 @@ walk_frame_found(le_walk_t *w)
     }
 }
 
+static bool
+walk_step(le_walk_t *w);
+
+/* LeJIT's own generators over an iterator (ptypeobject.h:
+   PsycoIter_HelperCode) stand for no frame of CPython's: passed over */
 DEFINEFN bool
 le_walk_next(le_walk_t *w)
+{
+    while (walk_step(w))
+        if (w->rec == NULL ||
+            !PsycoIter_HelperCode(w->rec->frame[w->level].f_code))
+            return true;
+    return false;
+}
+
+static bool
+walk_step(le_walk_t *w)
 {
     switch (w->state) {
         case WALK_CHAIN:
