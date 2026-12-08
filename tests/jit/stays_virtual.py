@@ -32,7 +32,10 @@ kept raw, appended to, stored into and walked; or a list of tuples of an
 int and an instance, unpacked (tuple_list), and such a tuple stored in an
 instance's slot and read back (tuple_slot); or a set of ints added to,
 tested and iterated (int_set), or of the id()s of instances in a list,
-which stay compact, iterated too (id_set).
+which stay compact, iterated too (id_set); or an instance a with
+statement enters and leaves, not bound to a name, which a frame with
+handlers would make real (with_block), hasattr() asks about
+(hasattr_block) or an attribute of which is deleted (del_block).
 Counts the object
 allocator's allocations outside compiles (testing.c:le_allocs_begin),
 after the loops are warm.
@@ -505,6 +508,43 @@ def id_set(n):
     return s
 
 
+class Managed:
+    def __init__(self, x):
+        self.x = x
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, tp, value, tb):
+        return False
+
+
+def with_block(n):
+    a = 0
+    for i in range(n):
+        with Managed(i):
+            a += i
+    return a
+
+
+def hasattr_block(n):
+    a = 0
+    for i in range(n):
+        p = Point(i, 2)
+        a += hasattr(p, 'x') + hasattr(p, 'z')
+    return a
+
+
+def del_block(n):
+    a = 0
+    for i in range(n):
+        p = Point(i, 2)
+        p.z = i
+        del p.x
+        a += p.z + hasattr(p, 'x')
+    return a
+
+
 LOOPS = [fast_class, point, id_compare, id_compact_tree, for_generator, sum_generator, zip_generators,
          enumerate_generator, map_generator, yield_from, try_generator,
          called_in_generator, zip_mixed,
@@ -512,7 +552,8 @@ LOOPS = [fast_class, point, id_compare, id_compact_tree, for_generator, sum_gene
          update_generator, compact_tree, compact_floats, returned_tree,
          rebuilt_walk, unlinked_walk, dead_at_head, branched_init,
          node_list, comprehension_list, returned_list, filled_later, int_list,
-         float_list, tuple_list, tuple_slot, int_set, id_set]
+         float_list, tuple_list, tuple_slot, int_set, id_set, with_block,
+         hasattr_block, del_block]
 failed = 0
 for loop in LOOPS:
     for _ in range(5):

@@ -380,6 +380,10 @@ EXTERNFN int
 le_class_format(PyTypeObject *tp, PyObject *keys, Py_ssize_t s);
 EXTERNFN le_layout_t *
 le_layout_store(le_layout_t *l, Py_ssize_t s, int kind);
+/* le_layout_unset: the layout a block of layout l has once its set slot
+   s, an instance's attribute, is deleted: unset, and out of the order */
+EXTERNFN le_layout_t *
+le_layout_unset(le_layout_t *l, Py_ssize_t s);
 EXTERNFN le_layout_t *
 le_layout_current(le_layout_t *l);
 EXTERNFN int

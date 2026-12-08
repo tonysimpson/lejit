@@ -87,6 +87,8 @@ PyAPI_FUNC(int) _PyGen_SetStopIterationValue(PyObject *);
 #include "../returns.h"
 #include "../generators.h"
 #include "genreal.h"
+#include "pbltinmodule.h"
+#include "../Objects/ptupleobject.h"
 /* dlsym */
 #include <dlfcn.h>
 #include <ipatch.h>
@@ -1712,8 +1714,8 @@ le_frame_carried(char *old, char *base)
     *word_at(base) = r;
     r->base = base;
     r->body = 1;
-}
 
+}
 
 /* the record of that frame, or NULL if none is made */
 static le_frame_rec_t *
@@ -5058,8 +5060,22 @@ FRAME_META(2)
 FRAME_META(3)
 FRAME_META(4)
 #undef FRAME_META
+/* dir(x) reads no frame: of a virtual or compact instance it is compiled,
+   else dir's own */
+static vinfo_t *
+meta_dir(PsycoObject *po, vinfo_t *vself, vinfo_t *vargs)
+{
+    vinfo_t *r;
+    if (vargs == NULL || PsycoTuple_Load(vargs) != 1)
+        return meta_with_frame2(po, vself, vargs);
+    r = PsycoBuiltin_DirOf(po, PsycoTuple_GET_ITEM(vargs, 0));
+    if (r != NULL || PycException_Occurred(po))
+        return r;
+    return psyco_generic_call(po, cimpl_with_frame, CfCommonNewRefPyObject,
+                              "lvv", 2L, vself, vargs);
+}
 static void *const frame_metas[N_FRAME_BUILTINS] = {
-    meta_with_frame0, meta_with_frame1, meta_with_frame2, meta_with_frame3,
+    meta_with_frame0, meta_with_frame1, meta_dir, meta_with_frame3,
     meta_with_frame4};
 
 static void

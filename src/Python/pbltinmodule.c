@@ -102,6 +102,136 @@ builtin_delattr(PsycoObject *po, vinfo_t *module, vinfo_t *vargs)
     return psyco_vi_None();
 }
 
+/* object.c:_dir_object's sort of what __dir__ returned */
+static PyObject *
+cimpl_dir_sorted(PyObject *result)
+{
+    PyObject *sorted = PySequence_List(result);
+    if (sorted != NULL && PyList_Sort(sorted) < 0)
+        Py_CLEAR(sorted);
+    return sorted;
+}
+
+/* typeobject.c:merge_class_dict */
+static int
+merge_class_dict(PyObject *dict, PyObject *aclass)
+{
+    static PyObject *str___dict__, *str___bases__;
+    PyObject *classdict, *bases;
+    if (str___dict__ == NULL) {
+        str___dict__ = PyUnicode_InternFromString("__dict__");
+        str___bases__ = PyUnicode_InternFromString("__bases__");
+        if (str___dict__ == NULL || str___bases__ == NULL)
+            OUT_OF_MEMORY();
+    }
+    if (le_lookup_attr(aclass, str___dict__, &classdict) < 0)
+        return -1;
+    if (classdict != NULL) {
+        int status = PyDict_Update(dict, classdict);
+        Py_DECREF(classdict);
+        if (status < 0)
+            return -1;
+    }
+    if (le_lookup_attr(aclass, str___bases__, &bases) < 0)
+        return -1;
+    if (bases != NULL) {
+        Py_ssize_t i, n = PySequence_Size(bases);
+        for (i = 0; i < n; i++) {
+            int status;
+            PyObject *base = PySequence_GetItem(bases, i);
+            if (base == NULL) {
+                Py_DECREF(bases);
+                return -1;
+            }
+            status = merge_class_dict(dict, base);
+            Py_DECREF(base);
+            if (status < 0) {
+                Py_DECREF(bases);
+                return -1;
+            }
+        }
+        Py_DECREF(bases);
+        if (n < 0)
+            return -1;
+    }
+    return 0;
+}
+
+/* dir() of an instance of tp whose __dir__ is object.__dir__, its
+   __dict__ and __class__ the ones every instance has, and whose dict holds
+   'names': object___dir___impl's keys, sorted */
+static PyObject *
+cimpl_object_dir(PyTypeObject *tp, PyObject *names)
+{
+    PyObject *dict = PyDict_New(), *result = NULL;
+    Py_ssize_t i;
+    if (dict == NULL)
+        return NULL;
+    for (i = 0; i < PyTuple_GET_SIZE(names); i++)
+        if (PyDict_SetItem(dict, PyTuple_GET_ITEM(names, i), Py_None) < 0)
+            goto error;
+    if (merge_class_dict(dict, (PyObject *)tp) < 0)
+        goto error;
+    result = PyDict_Keys(dict);
+    if (result != NULL && PyList_Sort(result) < 0)
+        Py_CLEAR(result);
+error:
+    Py_DECREF(dict);
+    return result;
+}
+
+/* object.__dir__, and object.__class__ */
+static PyObject *object_dir_descr, *object_class_descr;
+
+DEFINEFN
+vinfo_t *
+PsycoBuiltin_DirOf(PsycoObject *po, vinfo_t *obj)
+{
+    PyObject *f, *names;
+    vinfo_t *r, *vnames;
+    PyTypeObject *tp;
+    int known = PsycoInstance_ClassAttr(po, obj, LE_SPECIAL_DIR, &f);
+    if (known < 0)
+        return NULL;
+    if (known == 0 || f == NULL)
+        return NULL;
+    if (PyFunction_Check(f)) {
+        vinfo_t *sorted;
+        r = psyco_call_special(po, f, obj, NULL, 0);
+        if (r == NULL)
+            return NULL;
+        sorted = psyco_generic_call(po, cimpl_dir_sorted,
+                                    CfCommonNewRefPyObject, "v", r);
+        vinfo_decref(r, po);
+        return sorted;
+    }
+    if (f != object_dir_descr)
+        return NULL;
+    known = PsycoInstance_ClassAttr(po, obj, LE_SPECIAL_CLASS, &f);
+    if (known < 0)
+        return NULL;
+    if (known == 0 || f != object_class_descr)
+        return NULL;
+    known = PsycoInstance_ClassAttr(po, obj, LE_SPECIAL_DICT, &f);
+    if (known < 0)
+        return NULL;
+    if (known == 0 || f == NULL || Py_TYPE(f) != &PyGetSetDescr_Type ||
+        ((PyGetSetDescrObject *)f)->d_getset->get != psyco_instance_dict_get)
+        return NULL;
+    tp = Psyco_KnownType(obj);
+    if (tp == NULL)
+        return NULL;
+    known = PsycoInstance_AttrNames(po, obj, &names);
+    if (known <= 0)
+        return NULL;
+    le_piece_pin((PyObject *)tp);
+    vnames = vinfo_new(CompileTime_NewSk(sk_new((long)names, SkFlagPyObj)));
+    r = psyco_generic_call(po, cimpl_object_dir, CfCommonNewRefPyObject, "lv",
+                           (long)tp, vnames);
+    vinfo_decref(vnames, po);
+    return r;
+}
+
 static vinfo_t *
 builtin_divmod(PsycoObject *po, vinfo_t *module, vinfo_t *vargs)
 {
@@ -150,6 +280,20 @@ builtin_hasattr_impl(PsycoObject *po, vinfo_t *module, vinfo_t *obj,
         PycException_SetString(po, PyExc_TypeError,
                                LE_MSG_HASATTR_NAME_NOT_STR);
         return NULL;
+    }
+    /* a block stays one: its attributes and its class are known */
+    if (PsycoInstance_IsVirtual(obj) || PsycoInstance_IsCompact(obj)) {
+        vinfo_t *v = PsycoObject_LookupAttr(po, obj, name), *found;
+        bool absent;
+        if (v == NULL)
+            return NULL;
+        absent = is_compiletime(v->source) &&
+                 CompileTime_Get(v->source)->value == 0;
+        vinfo_decref(v, po);
+        found = absent ? psyco_vi_Zero() : psyco_vi_One();
+        v = PsycoBool_FromLong(po, found);
+        vinfo_decref(found, po);
+        return v;
     }
     return psyco_generic_call(po, cimpl_builtin_hasattr_impl,
                               CfCommonNewRefPyObject, "vvv", module, obj,
@@ -510,7 +654,6 @@ pbuiltin_all(PsycoObject *po, vinfo_t *vself, vinfo_t *vobj)
                               vself, vobj);
 }
 static ternaryfunc type_call;
-static PyObject *object_class_descr; /* object.__class__ */
 static PyObject *str___class__;
 
 /* globals() is the compiled function's own globals: the real builtin reads
@@ -2267,6 +2410,8 @@ psyco_bltinmodule_init(void)
     Psyco_DefineMeta(type_call, ptype_call);
     str___class__ = PyUnicode_InternFromString("__class__");
     object_class_descr = _PyType_Lookup(&PyBaseObject_Type, str___class__);
+    object_dir_descr =
+        PyDict_GetItemString(le_type_dict(&PyBaseObject_Type), "__dir__");
     str___instancecheck__ = PyUnicode_InternFromString("__instancecheck__");
     type_instancecheck = _PyType_Lookup(&PyType_Type, str___instancecheck__);
     Py_XDECREF(md);

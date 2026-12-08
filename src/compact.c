@@ -1475,6 +1475,30 @@ le_layout_store(le_layout_t *l, Py_ssize_t s, int kind)
 }
 
 DEFINEFN le_layout_t *
+le_layout_unset(le_layout_t *l, Py_ssize_t s)
+{
+    unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
+    uintptr_t order = 0;
+    Py_ssize_t i, k = -1, n = 0, kept = 0, last = -1;
+    bool sorted = true;
+    for (i = 0; i < l->nslots; i++) n += LE_SLOT_SET(l, i);
+    for (i = 0; i < n; i++) {
+        if (l->order != 0)
+            k = (Py_ssize_t)((l->order >> (4 * i)) & 15);
+        else
+            for (k++; !LE_SLOT_SET(l, k); k++);
+        if (k == s)
+            continue;
+        sorted &= k > last;
+        last = k;
+        order |= (uintptr_t)k << (4 * kept++);
+    }
+    memcpy(kinds, l->kinds, sizeof(kinds));
+    kinds[s] = LE_SLOT_UNSET;
+    return layout_of(l->tp, l->nslots, sorted ? 0 : order, kinds, l->keys);
+}
+
+DEFINEFN le_layout_t *
 le_layout_current(le_layout_t *l)
 {
     unsigned char kinds[LE_LAYOUT_SLOTS_MAX];

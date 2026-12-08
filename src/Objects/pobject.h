@@ -261,6 +261,11 @@ PsycoObject_IsTrue(PsycoObject *po, vinfo_t *vi);
    that would happend to contain zero). */
 EXTERNFN vinfo_t *
 PsycoObject_GetAttr(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name);
+/* hasattr's lookup (CPython's _PyObject_LookupAttr): the attribute, or
+   psyco_vi_Zero() where there is none and an AttributeError was
+   suppressed; NULL on another error */
+EXTERNFN vinfo_t *
+PsycoObject_LookupAttr(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name);
 /* ceval's method load, o.name for a call: 1 with *meth the function to
    call with o first, 0 with *meth the attribute to call as it is, -1 on an
    error */
@@ -533,6 +538,11 @@ PsycoInstance_LoopHead(PsycoObject *po);
    1 if a compact instance is left in 'a', 0 if none, -1 on an error. */
 EXTERNFN int
 PsycoInstance_MakeCompact(PsycoObject *po, vinfo_array_t *a);
+/* the names of virtual or compact instance v's attributes, in the order
+   its dict would hold them, a new tuple in *names: 1; 0 where v isn't one
+   (or C code made it real); -1 on an error */
+EXTERNFN int
+PsycoInstance_AttrNames(PsycoObject *po, vinfo_t *v, PyObject **names);
 /* PsycoInstance_HasCompact: whether v is or holds a compact instance */
 EXTERNFN bool
 PsycoInstance_HasCompact(vinfo_t *v);

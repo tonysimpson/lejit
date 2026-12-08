@@ -13,6 +13,11 @@
 EXTERNFN vinfo_t *
 PsycoObject_IsInstance(PsycoObject *po, vinfo_t *inst, vinfo_t *cls);
 
+/* dir(obj) of a virtual or compact instance, compiled so that it stays a
+   block (its class's __dir__, or object.__dir__ from its attribute names);
+   NULL with no exception where it isn't one, or dir's is to do it */
+EXTERNFN vinfo_t *
+PsycoBuiltin_DirOf(PsycoObject *po, vinfo_t *obj);
 #if LE_HAS_SUM_COMPENSATED
 /* sum() where it compensates float sums, as builtin_sum_impl's phases
    (GENEXPR_SUM...): its start (pbltinmodule.c), one item's step (*phase,
