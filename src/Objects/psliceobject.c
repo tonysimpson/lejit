@@ -19,6 +19,7 @@
  */
 #include "psliceobject.h"
 #include "plongobject.h"
+#include "pconvert.h"
 #include "../initialize.h"
 
 static source_virtual_t psyco_computed_slice;
@@ -145,9 +146,12 @@ is_none(vinfo_t *v)
            (PyObject *)CompileTime_Get(v->source)->value == Py_None;
 }
 
-/* _PyEval_SliceIndex for a bound that is None ('dflt') or an int */
+/* _PyEval_SliceIndex for a bound that is None ('dflt') or an int, and
+   with 'calls' an instance whose __index__ is called directly (pconvert.c),
+   once nothing after it may promote or fall back */
 static int
-slice_index(PsycoObject *po, vinfo_t *v, Py_ssize_t dflt, vinfo_t **pw)
+slice_index(PsycoObject *po, vinfo_t *v, Py_ssize_t dflt, vinfo_t **pw,
+            bool calls)
 {
     PyTypeObject *tp;
     if (is_compiletime(v->source)) {
@@ -170,8 +174,14 @@ slice_index(PsycoObject *po, vinfo_t *v, Py_ssize_t dflt, vinfo_t **pw)
         *pw = vinfo_new(CompileTime_New(dflt));
         return 1;
     }
-    if (!PyType_TypeCheck(tp, &PyLong_Type))
-        return 0;
+    if (!PyType_TypeCheck(tp, &PyLong_Type)) {
+        if (!calls)
+            return 0;
+        *pw = PsycoSpecial_AsSsize_t(po, v, NULL);
+        if (*pw == VINFO_OK)
+            return 0;
+        return *pw != NULL ? 1 : -1;
+    }
     switch (PsycoLong_Word(po, v, pw)) {
         case 1:
             return 1;
@@ -185,20 +195,35 @@ slice_index(PsycoObject *po, vinfo_t *v, Py_ssize_t dflt, vinfo_t **pw)
     return *pw != NULL ? 1 : -1;
 }
 
+static bool
+heap_bound(vinfo_t *v)
+{
+    PyTypeObject *tp = Psyco_KnownType(v);
+    return tp != NULL && (tp->tp_flags & Py_TPFLAGS_HEAPTYPE);
+}
+
 DEFINEFN
 int
 PsycoSlice_Unpack(PsycoObject *po, vinfo_t *slice, vinfo_t **pstart,
                   vinfo_t **pstop)
 {
+    vinfo_t *start, *stop;
+    bool calls;
     int k;
     if (slice->source != VirtualTime_New(&psyco_computed_slice) ||
         !is_none(slice->array->items[iSLICE_STEP]))
         return 0;
-    k = slice_index(po, slice->array->items[iSLICE_START], 0, pstart);
+    start = slice->array->items[iSLICE_START];
+    stop = slice->array->items[iSLICE_STOP];
+    /* both types promoted before a bound's __index__ runs, and at most one
+       bound calls one, so nothing runs twice */
+    if (Psyco_NeedType(po, start) == NULL || Psyco_NeedType(po, stop) == NULL)
+        return -1;
+    calls = !(heap_bound(start) && heap_bound(stop));
+    k = slice_index(po, start, 0, pstart, calls);
     if (k <= 0)
         return k;
-    k = slice_index(po, slice->array->items[iSLICE_STOP], PY_SSIZE_T_MAX,
-                    pstop);
+    k = slice_index(po, stop, PY_SSIZE_T_MAX, pstop, calls);
     if (k <= 0)
         vinfo_decref(*pstart, po);
     return k;
@@ -218,12 +243,13 @@ real_unpack(PsycoObject *po, vinfo_t *slice, vinfo_t **pstart, vinfo_t **pstop)
     start = psyco_get_field(po, slice, SLICE_start);
     if (start == NULL)
         return -1;
-    k = slice_index(po, start, 0, pstart);
+    k = slice_index(po, start, 0, pstart, false);
     vinfo_decref(start, po);
     if (k <= 0)
         return k;
     stop = psyco_get_field(po, slice, SLICE_stop);
-    k = stop == NULL ? -1 : slice_index(po, stop, PY_SSIZE_T_MAX, pstop);
+    k = stop == NULL ? -1
+                     : slice_index(po, stop, PY_SSIZE_T_MAX, pstop, false);
     vinfo_xdecref(stop, po);
     if (k <= 0)
         vinfo_decref(*pstart, po);
@@ -271,21 +297,22 @@ PsycoSlice_UnpackStep(PsycoObject *po, vinfo_t *slice, vinfo_t **pstart,
         return 0;
     *pstep = value;
     if (value > 0) {
-        k = slice_index(po, slice->array->items[iSLICE_START], 0, pstart);
+        k = slice_index(po, slice->array->items[iSLICE_START], 0, pstart,
+                        false);
         if (k <= 0)
             return k;
         k = slice_index(po, slice->array->items[iSLICE_STOP], PY_SSIZE_T_MAX,
-                        pstop);
+                        pstop, false);
         if (k <= 0)
             vinfo_decref(*pstart, po);
         return k;
     }
     k = slice_index(po, slice->array->items[iSLICE_START], PY_SSIZE_T_MAX,
-                    pstart);
+                    pstart, false);
     if (k <= 0)
         return k;
     k = slice_index(po, slice->array->items[iSLICE_STOP], PY_SSIZE_T_MIN,
-                    pstop);
+                    pstop, false);
     if (k <= 0)
         vinfo_decref(*pstart, po);
     return k;

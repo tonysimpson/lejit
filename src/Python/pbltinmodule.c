@@ -8,6 +8,7 @@
 #include "../Objects/prangeobject.h"
 #include "../Objects/ptupleobject.h"
 #include "../Objects/ptypeobject.h"
+#include "../Objects/pconvert.h"
 #include "../Objects/pdictobject.h"
 #include "../psyfunc.h"
 #include "../mergepoints.h"
@@ -40,6 +41,7 @@ static PyCFunction cfunc_builtin_isinstance;
 static PyCFunction cfunc_builtin_issubclass;
 static PyCFunction cfunc_builtin_len;
 static PyCFunction cfunc_builtin_next;
+static PyCFunction cfunc_builtin_format;
 static PyCFunction cfunc_builtin_pow;
 static PyCFunction cfunc_builtin_setattr;
 
@@ -292,6 +294,28 @@ static vinfo_t *
 builtin_len(PsycoObject *po, vinfo_t *module, vinfo_t *obj)
 {
     return PsycoObject_Length(po, obj);
+}
+
+static vinfo_t *
+builtin_repr(PsycoObject *po, vinfo_t *module, vinfo_t *obj)
+{
+    return PsycoObject_Repr(po, obj);
+}
+
+/* format(value, spec): a spec that isn't an exact str is the C function's
+   to check */
+static vinfo_t *
+builtin_format(PsycoObject *po, vinfo_t *module, vinfo_t *vargs)
+{
+    switch (nargs_between(vargs, 1, 2)) {
+        case 1:
+            return PsycoObject_Format(po, ARG(0), NULL);
+        case 2:
+            if (Psyco_KnownType(ARG(1)) == &PyUnicode_Type)
+                return PsycoObject_Format(po, ARG(0), ARG(1));
+    }
+    return PsycoCFunction_CallFast(po, cfunc_builtin_format, METH_FASTCALL,
+                                   module, vargs);
 }
 
 /* next(g) of a generator is its step (psyfunc.c:psyco_gen_next); next()
@@ -2026,6 +2050,47 @@ list_made(PsycoObject *po, PyTypeObject *tp, vinfo_t *x)
     return r;
 }
 
+/* range(a, ...) with 'n' arguments: range_new takes PyNumber_Index of
+   each in order, so an instance's __index__ is called first (up to the
+   first argument that is neither such an instance nor an int) */
+static vinfo_t *
+range_call(PsycoObject *po, vinfo_t *vtype, vinfo_t *varg, vinfo_t *vkw, int n)
+{
+    vinfo_t *args[3], *x = VINFO_OK, *vargs;
+    int i, r;
+    bool converted = false;
+    /* the types are promoted before any method runs */
+    for (i = 0; i < n; i++) {
+        args[i] = PsycoTuple_GET_ITEM(varg, i);
+        if (Psyco_NeedType(po, args[i]) == NULL)
+            return NULL;
+    }
+    for (i = 0; i < n; i++) vinfo_incref(args[i]);
+    for (i = 0; i < n && Psyco_KnownType(args[i]) != &PyLong_Type; i++) {
+        x = PsycoSpecial_Index(po, args[i]);
+        if (x == NULL || x == VINFO_OK)
+            break;
+        vinfo_decref(args[i], po);
+        args[i] = x;
+        converted = true;
+    }
+    /* a method's result of a type not known is not promoted */
+    for (i = 0; i < n && Psyco_KnownType(args[i]) != NULL; i++);
+    if (x != NULL) {
+        r = i < n ? 0 : PsycoRange_New(po, args, n, &x);
+        if (r == 0) {
+            vargs = converted ? PsycoTuple_New(n, args) : varg;
+            x = psyco_residual_call(po, PyObject_Call, vtype, vargs, vkw);
+            if (converted)
+                vinfo_decref(vargs, po);
+        }
+        else if (r < 0)
+            x = NULL;
+    }
+    for (i = 0; i < n; i++) vinfo_decref(args[i], po);
+    return x;
+}
+
 /* type_call (Objects/typeobject.c) for type(x), int(x) and float(x) with
    one positional argument of an exact type, and for a heap class already
    known (ptypeobject.c:psyco_heap_type_call); everything else is
@@ -2066,13 +2131,8 @@ ptype_call(PsycoObject *po, vinfo_t *vtype, vinfo_t *varg, vinfo_t *vkw)
     }
     if (m != 0 && t == (PyObject *)&PyRange_Type && psyco_knowntobe(vkw, 0)) {
         int n = PsycoTuple_Load(varg);
-        if (n >= 1 && n <= 3) {
-            int r = PsycoRange_New(po, &PsycoTuple_GET_ITEM(varg, 0), n, &x);
-            if (r < 0)
-                return NULL;
-            if (r > 0)
-                return x;
-        }
+        if (n >= 1 && n <= 3)
+            return range_call(po, vtype, varg, vkw, n);
         goto fallback;
     }
     /* reversed(range(...)): range is immutable, so its __reversed__ is
@@ -2138,6 +2198,13 @@ ptype_call(PsycoObject *po, vinfo_t *vtype, vinfo_t *varg, vinfo_t *vkw)
     if (m != 0 && PyType_Check(t) &&
         (((PyTypeObject *)t)->tp_flags & Py_TPFLAGS_HEAPTYPE))
         return psyco_heap_type_call(po, (PyTypeObject *)t, vtype, varg, vkw);
+    /* an instance's __str__, __int__, __float__ or __complex__ */
+    if (m != 0 && psyco_knowntobe(vkw, 0) && PsycoTuple_Load(varg) == 1) {
+        x = PsycoSpecial_Convert(po, (PyTypeObject *)t,
+                                 PsycoTuple_GET_ITEM(varg, 0));
+        if (x != VINFO_OK)
+            return x;
+    }
     if (m == 0 || !psyco_knowntobe(vkw, 0) || PsycoTuple_Load(varg) != 1 ||
         (t != (PyObject *)&PyType_Type && t != (PyObject *)&PyLong_Type &&
          t != (PyObject *)&PyFloat_Type))
@@ -2213,6 +2280,9 @@ psyco_bltinmodule_init(void)
         Psyco_DefineModuleFn(md, "next", METH_FASTCALL, &builtin_next);
     cfunc_builtin_pow =
         Psyco_DefineModuleFn(md, "pow", POW_FLAGS, &builtin_pow);
+    Psyco_DefineModuleFn(md, "repr", METH_O, &builtin_repr);
+    cfunc_builtin_format =
+        Psyco_DefineModuleFn(md, "format", METH_FASTCALL, &builtin_format);
     cfunc_builtin_setattr =
         Psyco_DefineModuleFn(md, "setattr", METH_FASTCALL, &builtin_setattr);
     cimpl_globals =

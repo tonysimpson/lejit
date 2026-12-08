@@ -27,6 +27,7 @@
 #include "pboolobject.h"
 #include "pfloatobject.h"
 #include "ptupleobject.h"
+#include "pconvert.h"
 #include "../pycodegen.h"
 #include "../initialize.h"
 
@@ -348,7 +349,9 @@ error:
 /* PyNumber_AsSsize_t: an int whose type is known (or a subclass) inline
    when virtual or one digit, which always fits, and an int constant at
    compile time; anything else, and a constant that doesn't fit, is the
-   call. Another constant's __index__ is Python code, run each time */
+   call. An instance's __index__ that is a Python function is called
+   directly (pconvert.c); another constant's is Python code, run each
+   time */
 DEFINEFN
 vinfo_t *
 PsycoNumber_AsSsize_t(PsycoObject *po, vinfo_t *v, PyObject *err)
@@ -377,6 +380,8 @@ PsycoNumber_AsSsize_t(PsycoObject *po, vinfo_t *v, PyObject *err)
                 return NULL;
         }
     }
+    else if ((w = PsycoSpecial_AsSsize_t(po, v, err)) != VINFO_OK)
+        return w;
     return psyco_generic_call(po, PyNumber_AsSsize_t,
                               CfReturnTypeNative | CfPyErrCheckMinus1, "vl", v,
                               (long)err);
