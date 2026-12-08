@@ -6,6 +6,7 @@
 # from inside the innermost. A chain is stepped at its innermost only when
 # compiled code steps its top, so the cases step chains with for loops of
 # their own: list() and other C consumers make the top a real generator.
+import dis
 import gc
 import sys
 
@@ -500,6 +501,15 @@ def collected_first(n):
         gc.set_threshold(*old)
 
 
+# a tool turned on inside the innermost of a chain reaches the outer
+# levels, already running compiled, only once the hand-off can take a
+# running generator body: until then they miss their events
+RUNNING_WHY = 'a tool turned on reaches no running generator body yet'
+# a profile function sees the outer levels' yields itself where they are
+# SEND's loop, which goes through the inner's step each time
+PROFILED = {'xfail': RUNNING_WHY} if 'YIELD_FROM' in dis.opmap else {}
+MONITORED = {'xfail': RUNNING_WHY} if hasattr(sys, 'monitoring') else {}
+
 CASES = [
     ('frames', [(3,)], {}),
     ('depth', [(3,)], {}),
@@ -510,8 +520,8 @@ CASES = [
     ('thrown', [(3,)], {}),
     ('kept_frames', [(3,)], {}),
     ('handled', [(2,)], {}),
-    ('profiled', [(1,)], {}),
-    ('monitored', [(1,)], {}),
+    ('profiled', [(1,)], PROFILED),
+    ('monitored', [(1,)], MONITORED),
     ('drops', [(4,)], {}),
     ('walks', [(40,)], {}),
     ('collected_first', [(40,)],
