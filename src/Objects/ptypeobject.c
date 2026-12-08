@@ -926,14 +926,13 @@ le_standin_of(PsycoObject *po, vinfo_t *callable, vinfo_t *kw)
 {
     PyObject *b;
     int i;
-    if (nstandins == 0 || !psyco_knowntobe(kw, 0) ||
-        !is_compiletime(callable->source) ||
+    if (nstandins == 0 || !is_compiletime(callable->source) ||
         le_standin_code(po->pr.co))
         return NULL;
     b = (PyObject *)CompileTime_Get(callable->source)->value;
     for (i = 0; i < nstandins; i++)
         if (standin_builtin[i] == b)
-            return standin_obj[i];
+            return psyco_knowntobe(kw, 0) ? standin_obj[i] : NULL;
     return NULL;
 }
 
