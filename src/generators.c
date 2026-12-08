@@ -1110,6 +1110,32 @@ step_refused(le_gen_words_t *w, PyThreadState *ts, int state)
     return le_depth_test(ts) != 0;
 }
 
+/* C's own level count, taken and tested as ceval's entry takes it, where
+   CPython keeps one apart from Python's; true where it raised */
+static inline bool
+c_levels_enter(PyThreadState *ts)
+{
+#if LE_HAS_C_RECURSION_REMAINING || LE_HAS_C_STACK_SOFT_LIMIT
+    LE_C_RECURSION_TAKE(ts);
+    if (LE_C_RECURSION_ENTER(ts)) {
+        LE_C_RECURSION_GIVE(ts);
+        return true;
+    }
+#endif
+    (void)ts;
+    return false;
+}
+
+static inline void
+c_levels_leave(PyThreadState *ts)
+{
+#if LE_HAS_C_RECURSION_REMAINING || LE_HAS_C_STACK_SOFT_LIMIT
+    LE_C_RECURSION_LEAVE(ts);
+    LE_C_RECURSION_GIVE(ts);
+#endif
+    (void)ts;
+}
+
 /* one step: the body resumed in context 'k' with 'sent' (a new reference,
    NULL in the error context) */
 static le_send_t
@@ -1124,10 +1150,14 @@ step_c(le_gen_words_t *w, PyObject *sent, long k, int state, PyObject **out)
     uintptr_t low;
     int limit;
     bool block = real_of(w) == NULL;
+    bool runs = state == LE_GEN_SUSPENDED || state == LE_GEN_CREATED;
     PyCodeObject *co = code_of(w);
-    /* refused, the generator ends, as ceval clears the frame it refuses */
-    if ((state == LE_GEN_SUSPENDED || state == LE_GEN_CREATED) &&
-        step_refused(w, ts, state)) {
+    /* refused, the generator ends, as ceval clears the frame it refuses.
+       Where CPython counts C's levels apart from Python's, the step takes
+       C's share as ceval's entry does, or C nesting through generators
+       (sum() of a generator that sums another) runs off the stack where
+       CPython raises RecursionError. */
+    if (runs && (step_refused(w, ts, state) || c_levels_enter(ts))) {
         Py_XDECREF(sent);
         le_gen_end_unrun(real_of(w), w);
         *out = NULL;
@@ -1142,6 +1172,8 @@ step_c(le_gen_words_t *w, PyObject *sent, long k, int state, PyObject **out)
     r = le_gen_step_glue(w, sent, k,
                          psyco_complete_frame(le_frame_current(ts)),
                          LE_GEN_RUNNING_STUB(kind_of(w)), &run);
+    if (runs)
+        c_levels_leave(ts);
     /* the recursion mark put back, as an entry from C puts back its own:
        where the body's calls moved it on, it holds only while they run */
     if (t->depth_low != low) {
