@@ -4801,6 +4801,28 @@ PsycoCompact_Value(PsycoObject *po, vinfo_t *w, vinfo_t *lender)
 }
 
 DEFINEFN
+vinfo_t *
+PsycoCompact_ValueTaken(PsycoObject *po, vinfo_t *w)
+{
+    vinfo_t *block;
+    condition_code_t cc = compact_tagged(po, w);
+    if (cc == CC_ERROR)
+        return NULL;
+    /* the block's path compiled first, so that the merge points after
+       it have its form where a later block would join a real object
+       (dispatcher.c:compact_joins_real) */
+    if (!runtime_condition_t(po, cc)) {
+        vinfo_incref(w);
+        w->source = add_rtref(w->source);
+        return w;
+    }
+    block = integer_add_i(po, w, -LE_COMPACT_TAG, true);
+    if (block == NULL)
+        return NULL;
+    return block_value(po, block, NULL, true);
+}
+
+DEFINEFN
 void
 PsycoCompact_Become(PsycoObject *po, vinfo_t *v, vinfo_t *block,
                     le_layout_t *layout)

@@ -236,6 +236,10 @@ typedef struct {
                                LE_THROWN_UNSTARTED at its body's start,
                                where its traceback entry is CPython's
                                unstarted frame's */
+    char params_words;      /* a body's entry whose parameters' slots may
+                               hold a block's word (generators.c:
+                               le_gen_start_enter), read before the first
+                               instruction */
     char resume_only;       /* a paused body's entry at its yield
                                (generators.h:le_gen_pause_t): the yield
                                compiled is only the code that resumes */
