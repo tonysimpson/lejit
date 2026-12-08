@@ -1720,9 +1720,16 @@ pdictiter_nextitem(PsycoObject *po, vinfo_t *it)
 static void
 table_init(void)
 {
-    dictiter_known = table_form_on() && dictiter_layout_matches();
-    if (!dictiter_known)
+    if (!table_form_on())
         return;
+    dictiter_known = dictiter_layout_matches();
+    if (!dictiter_known) {
+#if ALL_CHECKS
+        fprintf(stderr, "lejit: dict iterators differ from CPython's here: "
+                        "iterating a dict makes it real\n");
+#endif
+        return;
+    }
     view_names[0] = PyUnicode_InternFromString("keys");
     view_names[1] = PyUnicode_InternFromString("values");
     view_names[2] = PyUnicode_InternFromString("items");

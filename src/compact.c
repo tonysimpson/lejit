@@ -4599,8 +4599,13 @@ le_compact_dict_init(void)
     memset(le_dict_empty, 0, (DICT_HEAD_WORDS + 1) * sizeof(uintptr_t));
     le_dict_empty->indices[0] = LE_DKIX_EMPTY;
     le_dict_empty->unicode = 1;
-    if (!dict_rule_matches())
+    if (!dict_rule_matches()) {
+#if ALL_CHECKS
+        fprintf(stderr, "lejit: dict tables differ from CPython's here: "
+                        "dicts with keys known at run time stay real\n");
+#endif
         return;
+    }
     memset(kinds, LE_SLOT_UNSET, sizeof(kinds));
     /* the table's address */
     kinds[0] = LE_SLOT_INT;
