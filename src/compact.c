@@ -30,6 +30,7 @@
 #include "mechanisms/store_gc.h"
 #include "codemanager.h"
 #include <sys/mman.h>
+#include <dlfcn.h>
 
 static bool heap_ready = false;
 
@@ -4371,26 +4372,91 @@ dict_entry_compares(le_dict_table_t *t, Py_ssize_t i)
     }
 }
 
-/* The real dict, filled in entry order. A key that would run Python to
-   compare with another of its hash is put in first as a stand-in, a
-   new object(), which compares by identity alone, and then put in its
-   entry's place: filling runs no __eq__ the table didn't. With nothing
-   deleted while it fills, the real dict's entries are in the order put
-   in. */
+/* A stand-in for a deleted entry, put in where its key was and deleted
+   once the real dict is filled, so that the entries after it keep their
+   places: a new str where the table holds only str keys, else a new
+   object(); either is equal to no other key. */
+static PyObject *
+dict_hole(PyObject *face, bool str)
+{
+    static Py_ssize_t made = 0;
+    PyObject *h;
+    if (!str)
+        return PyBaseObject_Type.tp_alloc(&PyBaseObject_Type, 0);
+    for (;;) {
+        int in;
+        h = PyUnicode_FromFormat("%c%zd", 0, made++);
+        if (h == NULL)
+            return NULL;
+        in = PyDict_Contains(face, h);
+        if (in == 0)
+            return h;
+        Py_DECREF(h);
+        if (in < 0)
+            return NULL;
+    }
+}
+
+/* the first entry after i whose key compares by C alone, or -1 */
+static Py_ssize_t
+dict_plain_after(le_dict_table_t *t, Py_ssize_t i)
+{
+    for (i++; i < t->nentries; i++)
+        if (t->entries[2 * i] != 0 && word_eq_plain(t->entries[2 * i], 0))
+            return i;
+    return -1;
+}
+
+/* The real dict, filled in entry order, a deleted entry's place held by a
+   stand-in and deleted. Where the real dict is already its full size, the
+   stand-in is a key put in later, put in and deleted at once; else it is
+   new (dict_hole), deleted once all are in, as growing the real dict drops
+   what is deleted. A key that would run Python to
+   compare with another of its hash is put in first as a stand-in, a new
+   object(), which compares by identity alone, and then put in its entry's
+   place: filling runs no __eq__ the table didn't. Nothing is deleted while
+   it fills, so the real dict's entries are in the order put in. */
 static int
 dict_table_fill(le_compact_t *c, le_layout_t *l, PyObject *face, le_fill_t *f)
 {
     le_dict_table_t *t = LE_DICT_TABLE(c);
-    Py_ssize_t i, n = 0, m = 0;
+    Py_ssize_t i, m = 0;
     /* the keys stood in for, and their places */
-    PyObject **held = NULL;
+    PyObject **held = NULL, *holes = NULL;
     Py_ssize_t *at = NULL;
     int r = 0;
+    bool sized =
+        t->mask + 1 == 8 ||
+        le_dict_size((le_dictkeys_t *)((PyDictObject *)face)->ma_keys) ==
+            (Py_ssize_t)(t->mask + 1);
     (void)l;
     for (i = 0; r == 0 && i < t->nentries; i++) {
         PyObject *key, *value, *put;
-        if (t->entries[2 * i] == 0)
+        Py_ssize_t later;
+        if (t->entries[2 * i] == 0 && sized &&
+            (later = dict_plain_after(t, i)) >= 0) {
+            put = slot_value(LE_SLOT_OBJECT, t->entries[2 * later], f);
+            r = put == NULL ||
+                        _PyDict_SetItem_KnownHash(face, put, Py_None,
+                                                  t->hashes[later]) < 0 ||
+                        PyDict_DelItem(face, put) < 0
+                    ? -1
+                    : 0;
+            Py_XDECREF(put);
             continue;
+        }
+        if (t->entries[2 * i] == 0) {
+            put = dict_hole(face, t->unicode != 0);
+            if (holes == NULL && put != NULL)
+                holes = PyList_New(0);
+            r = put == NULL || holes == NULL ||
+                        PyList_Append(holes, put) < 0 ||
+                        PyDict_SetItem(face, put, Py_None) < 0
+                    ? -1
+                    : 0;
+            Py_XDECREF(put);
+            continue;
+        }
         key = slot_value(LE_SLOT_OBJECT, t->entries[2 * i], f);
         if (key == NULL) {
             r = -1;
@@ -4413,7 +4479,7 @@ dict_table_fill(le_compact_t *c, le_layout_t *l, PyObject *face, le_fill_t *f)
             }
             Py_INCREF(key);
             held[m] = key;
-            at[m++] = n;
+            at[m++] = i;
         }
         value = slot_value(LE_SLOT_OBJECT, t->entries[2 * i + 1], f);
         r = value == NULL
@@ -4423,7 +4489,6 @@ dict_table_fill(le_compact_t *c, le_layout_t *l, PyObject *face, le_fill_t *f)
             Py_DECREF(put);
         Py_DECREF(key);
         Py_XDECREF(value);
-        n++;
     }
     for (i = 0; i < m; i++) {
         if (r == 0) {
@@ -4436,16 +4501,39 @@ dict_table_fill(le_compact_t *c, le_layout_t *l, PyObject *face, le_fill_t *f)
         else
             Py_DECREF(held[i]);
     }
+    if (holes != NULL)
+        for (i = 0; r == 0 && i < PyList_GET_SIZE(holes); i++)
+            r = PyDict_DelItem(face, PyList_GET_ITEM(holes, i));
+    Py_XDECREF(holes);
     PyMem_Free(held);
     PyMem_Free(at);
     return r;
 }
 
+/* _PyDict_NewPresized, where exported: an empty dict of general keys of
+   the size it presizes for */
+static PyObject *(*dict_new_presized)(Py_ssize_t);
+
+/* The real dict, empty, its table already of the size of c's where
+   that is past the first and its keys are general: filling it then
+   leaves it CPython's size, not the size its entries alone grow it to. A
+   table of str keys may come out smaller. */
 static PyObject *
 dict_table_face(le_compact_t *c, le_layout_t *l)
 {
-    (void)c;
+    le_dict_table_t *t = LE_DICT_TABLE(c);
+    size_t size = t->mask + 1;
+    PyObject *d;
     (void)l;
+    if (dict_new_presized == NULL || size <= 8 ||
+        (t->unicode && dict_unicode_rule != UNICODE_NEVER))
+        return PyDict_New();
+    d = dict_new_presized((Py_ssize_t)DICT_USABLE(size));
+    if (d == NULL ||
+        le_dict_size((le_dictkeys_t *)((PyDictObject *)d)->ma_keys) ==
+            (Py_ssize_t)size)
+        return d;
+    Py_DECREF(d);
     return PyDict_New();
 }
 
@@ -4597,6 +4685,8 @@ le_compact_dict_init(void)
         return;
     }
     memset(le_dict_empty, 0, (DICT_HEAD_WORDS + 1) * sizeof(uintptr_t));
+    dict_new_presized = (PyObject * (*)(Py_ssize_t))
+        dlsym(RTLD_DEFAULT, "_PyDict_NewPresized");
     le_dict_empty->indices[0] = LE_DKIX_EMPTY;
     le_dict_empty->unicode = 1;
     if (!dict_rule_matches()) {

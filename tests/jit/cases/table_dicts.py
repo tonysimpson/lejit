@@ -271,7 +271,39 @@ def empty_pop(n):
     return out
 
 
+def _keep(x):
+    return x
+
+
+def holes(n):
+    # deleted entries keep their places in the real dict: its size, and an
+    # iterator's place, are CPython's
+    out = []
+    for i in range(n):
+        d = {}
+        for k in range(i, i + 30):
+            d[k] = k
+        for k in range(i, i + 25):
+            del d[k]
+        it = iter(d)
+        out.append((next(it), sys.getsizeof(d)))
+        it = _keep(it)
+        out.append(list(it))
+        s = {}
+        for k in range(i, i + 30):
+            s['k%d' % k] = k
+        for k in range(i, i + 25):
+            del s['k%d' % k]
+        vs = iter(s.values())
+        out.append((next(vs), sys.getsizeof(s)))
+        out.append(list(_keep(vs)))
+        s[i] = 'not a str'
+        out.append((list(s.items()), sys.getsizeof(s)))
+    return out
+
+
 CASES = [
+    ('holes', [(4,)], {}),
     ('run_time_keys', [(6,)], {}),
     ('grows_and_shrinks', [(4,)], {}),
     ('displays', [(4,)], {}),
