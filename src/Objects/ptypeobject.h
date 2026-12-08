@@ -49,4 +49,10 @@ EXTERNFN vinfo_t *
 psyco_call_special_n(PsycoObject *po, PyObject *f, vinfo_t *self,
                      vinfo_t **arg, int n, vinfo_t *kw);
 
+/* the direct call f(self) or f(self, arg) ('arg' NULL for none) of a
+   special method f, a Python function, as typeobject.c's slot functions
+   call one */
+EXTERNFN vinfo_t *
+psyco_call_special(PsycoObject *po, PyObject *f, vinfo_t *self, vinfo_t *arg);
+
 #endif /* _PSY_TYPEOBJECT_H */

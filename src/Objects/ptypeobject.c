@@ -166,6 +166,12 @@ call_special(PsycoObject *po, PyObject *f, vinfo_t *self, vinfo_t *arg)
     return psyco_call_special_n(po, f, self, &arg, arg != NULL, NULL);
 }
 
+DEFINEFN vinfo_t *
+psyco_call_special(PsycoObject *po, PyObject *f, vinfo_t *self, vinfo_t *arg)
+{
+    return call_special(po, f, self, arg);
+}
+
 /* r, or exactly psyco_vi_NotImplemented() on the path where it is
    NotImplemented at run time, as CfPyErrNotImplemented gives */
 static vinfo_t *

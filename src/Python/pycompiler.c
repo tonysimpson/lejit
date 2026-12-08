@@ -68,6 +68,7 @@
 #include "../Objects/ptupleobject.h"
 #include "../Objects/psliceobject.h"
 #include "../Objects/punicodeobject.h"
+#include "../Objects/pconvert.h"
 #include "../segments.h"
 
 #include "pycinternal.h"
@@ -7866,7 +7867,7 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
                          int *raise_lasti_io)
 {
     vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
-    vinfo_t *u, *v, *w, *x;
+    vinfo_t *v, *w, *x;
     condition_code_t cc;
     int next_instr = *next_instr_io;
     int ended;
@@ -8428,26 +8429,23 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
                     conv_fn = PyObject_ASCII;
                     break;
             }
-            if (conv_fn != NULL) {
+            if (conv_fn == PyObject_Str)
+                value = PsycoObject_Str(po, value);
+            else if (conv_fn == PyObject_Repr)
+                value = PsycoObject_Repr(po, value);
+            else if (conv_fn != NULL)
                 value = psyco_generic_call(po, conv_fn, CfCommonNewRefPyObject,
                                            "v", value);
-                if (value == NULL)
-                    break;
-            }
-            else {
+            else
                 vinfo_incref(value);
-            }
+            if (value == NULL)
+                break;
             if (fmt_spec == NULL &&
                 Psyco_KnownType(value) == &PyUnicode_Type) {
                 result = value;
             }
             else {
-                u = fmt_spec != NULL ? fmt_spec : psyco_vi_Zero();
-                result =
-                    psyco_generic_call(po, PyObject_Format,
-                                       CfCommonNewRefPyObject, "vv", value, u);
-                if (fmt_spec == NULL)
-                    vinfo_decref(u, po);
+                result = PsycoObject_Format(po, value, fmt_spec);
                 vinfo_decref(value, po);
                 if (result == NULL)
                     break;
@@ -8462,8 +8460,13 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
             PyObject *(*conv_fn)(PyObject *) = oparg == 1   ? PyObject_Str
                                                : oparg == 2 ? PyObject_Repr
                                                             : PyObject_ASCII;
-            x = psyco_generic_call(po, conv_fn, CfCommonNewRefPyObject, "v",
-                                   TOP());
+            if (conv_fn == PyObject_Str)
+                x = PsycoObject_Str(po, TOP());
+            else if (conv_fn == PyObject_Repr)
+                x = PsycoObject_Repr(po, TOP());
+            else
+                x = psyco_generic_call(po, conv_fn, CfCommonNewRefPyObject,
+                                       "v", TOP());
             if (x == NULL)
                 break;
             POP_DECREF();
