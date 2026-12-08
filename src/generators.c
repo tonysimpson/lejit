@@ -221,7 +221,7 @@ le_gen_body_stack_free(char *frame_base)
     le_gen_top_t *top = (le_gen_top_t *)frame_base;
     le_gen_words_t *w = top->owner;
     /* the memory stays as it is until this thread takes a stack again:
-       the end still runs on it, and returns through 'caller_sp' */
+       the end still reads its frame */
     le_gen_stack_free((char *)(top + 1));
     w->stack = le_gen_no_stack;
 }
@@ -1245,7 +1245,7 @@ DEFINEFN void
 psyco_stack_seen(PsycoObject *po)
 {
     long *need;
-    if (!LE_SWITCHES_C(po))
+    if (!LE_BODY_CODE(po))
         return;
     need = (long *)CompileTime_Get(LOC_SEGMENT->source)->value;
     if ((long)need != 1 && po->stack_depth > *need)
@@ -1345,16 +1345,16 @@ le_gen_stack_fit(char **base_word, char **rsp_word, char **body_word)
     if ((long)POOL_HEAD + need <= (long)top->size)
         return;
     /* all of it: the stack pointer may be on the thread's stack, in a
-       call from the body that switched */
+       call from the body */
     stack = stack_copy(old, need, &lo, &d);
     word_moved(body_word, lo, old, d);
     word_moved(rsp_word, lo, old, d);
     word_moved(base_word, lo, old, d);
     if (*rsp_word < lo + d || *rsp_word >= stack) {
         /* stopped on the thread's stack, back from a call the body made
-           there (x64/iencoding.c:switch_to_thread): the call's frame base
-           and the word the body's stack pointer is restored from sit
-           above that stack pointer, with the registers the stub saved */
+           (x64/iencoding.c:body_call_words): the call's frame base, which
+           the body's R12 is restored from, sits above that stack pointer,
+           with the registers the stub saved */
         char **at = (char **)*rsp_word;
         int k;
         for (k = 0; k < LE_GEN_FIT_SCAN; k++)

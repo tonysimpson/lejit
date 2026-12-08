@@ -174,7 +174,10 @@ typedef enum {
     unsigned long xmm_fval_used[REG_X64_XMM14 - REG_X64_XMM8 + 1];             \
     /* nonzero while a body's code is written on the thread's own stack      \
        (LE_BODY_STACK) */                                                     \
-    int real_stack;
+    int real_stack;                                                           \
+    /* the words a body's call being written pushes above its return         \
+       address, for its record (frames.h:le_call_record_t.body_above) */     \
+    int body_words;
 #define INIT_PROCESSOR_PSYCOOBJECT(po) \
     (po->last_used_reg = REG_LOOP_START, po->last_used_xmm = REG_X64_XMM14)
 
@@ -974,11 +977,10 @@ psyco_clobber_xmm(code_t *code);
 /* Code compiled for a generator's body (pycheader.h: INDEX_LOC_SEGMENT),
    whose frame is on its tiny stack and whose code runs on the thread's
    (LE_BODY_STACK). Its calls push their words on the thread's stack,
-   aligned, the frame base last, and the stack arguments copied from the
-   frame (x64/iencoding.c:psyco_c_stack_enter, switch_to_thread). The
-   call and its return stay a pair, as the return-address predictor
-   needs. */
-#define LE_SWITCHES_C(po)                                     \
+   aligned, with the frame base and the stack arguments copied from the
+   frame (x64/iencoding.c:psyco_body_call_enter, body_call_words), and
+   their records say how many (frames.h:le_call_record_t.body_above). */
+#define LE_BODY_CODE(po)                                     \
     ((po) != NULL && (po)->vlocals.count > INDEX_LOC_SEGMENT && \
      (po)->vlocals.items[INDEX_LOC_SEGMENT] != NULL)
 /* A body's frame is on its tiny stack, but its code runs on the thread's
@@ -990,7 +992,7 @@ psyco_clobber_xmm(code_t *code);
    a store, a load or nothing; calls out and returns are written on the
    thread's stack itself (po->real_stack) */
 #define LE_BODY_STACK(po) \
-    ((po) != NULL && (po)->real_stack == 0 && LE_SWITCHES_C(po))
+    ((po) != NULL && (po)->real_stack == 0 && LE_BODY_CODE(po))
 #define LE_BODY_ADDRESS(base, offset)                       \
     do {                                                    \
         if ((base) == REG_X64_RSP && LE_BODY_STACK(po)) {   \
@@ -1004,37 +1006,32 @@ le_body_push_r(PsycoObject *po, code_t **pcode, reg_t r);
    trampoline (x64/iprocessor.c): a body's less LE_BODY_STUB, negative */
 #define LE_BODY_STUB 0x40000000
 #define LE_STUB_BASE_AT(po) \
-    (FRAME_BASE_OFFSET() - (LE_SWITCHES_C(po) ? LE_BODY_STUB : 0))
-/* into 'rg', in a body, the thread's stack pointer its calls run below */
+    (FRAME_BASE_OFFSET() - (LE_BODY_CODE(po) ? LE_BODY_STUB : 0))
 EXTERNFN code_t *
-psyco_thread_sp_load(code_t *code, reg_t rg, long fb_off);
+psyco_body_call_enter(PsycoObject *po, code_t *code, int nwords, long base);
 EXTERNFN code_t *
-psyco_c_stack_enter(code_t *code, reg_t scratch, int nwords, long base);
-EXTERNFN code_t *
-psyco_c_stack_leave(code_t *code, reg_t scratch, int nwords, long base);
-/* 'call', made on the thread's stack where the code runs on a segment
-   (LE_SWITCHES_C), with 'then' run as it returns, at its return address,
+psyco_body_call_leave(code_t *code, int nwords);
+/* 'call', in a body's code (LE_BODY_CODE) with its words pushed on the
+   thread's stack, with 'then' run as it returns, at its return address,
    before anything after it */
-#define CALL_SWITCHING_THEN(target_reg, nwords, call, then)                  \
+#define CALL_BODY_THEN(target_reg, nwords, call, then)                       \
     do {                                                                     \
-        if (LE_SWITCHES_C(po)) {                                             \
-            reg_t _cs_scratch =                                              \
-                (target_reg) == REG_X64_R11 ? REG_X64_R10 : REG_X64_R11;     \
-            long _cs_base = FRAME_BASE_OFFSET();                             \
-            code = psyco_c_stack_enter(code, _cs_scratch, nwords, _cs_base); \
+        if (LE_BODY_CODE(po)) {                                              \
+            code = psyco_body_call_enter(po, code, nwords,                   \
+                                         FRAME_BASE_OFFSET());               \
             call;                                                            \
             then;                                                            \
-            code = psyco_c_stack_leave(code, _cs_scratch, nwords, _cs_base); \
+            code = psyco_body_call_leave(code, nwords);                      \
         }                                                                    \
         else {                                                               \
             call;                                                            \
             then;                                                            \
         }                                                                    \
     } while (0)
-#define CALL_SWITCHING(target_reg, nwords, call) \
-    CALL_SWITCHING_THEN(target_reg, nwords, call, (void)0)
-#define CALL_R_N(r, nwords) CALL_SWITCHING(r, nwords, CALL_R_HERE(r))
-#define CALL_I_N(i, nwords) CALL_SWITCHING(REG_NONE, nwords, CALL_I_HERE(i))
+#define CALL_BODY(target_reg, nwords, call) \
+    CALL_BODY_THEN(target_reg, nwords, call, (void)0)
+#define CALL_R_N(r, nwords) CALL_BODY(r, nwords, CALL_R_HERE(r))
+#define CALL_I_N(i, nwords) CALL_BODY(REG_NONE, nwords, CALL_I_HERE(i))
 #define CALL_R(r) CALL_R_N(r, 0)
 #define CALL_I(i) CALL_I_N(i, 0)
 /* @asm: add qword ptr [{rm}], {i:i8} */
@@ -1150,13 +1147,6 @@ psyco_c_stack_leave(code_t *code, reg_t scratch, int nwords, long base);
     } while (0)
 /* the same, on the thread's stack wherever the code runs */
 #define REAL_PUSH_R(r) BASE_ENCODING(false, 0, 0, 0, 0, 0x50, 0, r)
-#define REAL_POP_R(r) BASE_ENCODING(false, 0, 0, 0, 0, 0x58, 0, r)
-#define REAL_PUSH_O(rm, o)                                                \
-    do {                                                                  \
-        po->real_stack++;                                                 \
-        OFFSET_ENCODING(false, false, 1, 0xFF, 0, 0, 0x30, 0, 0, rm, o);  \
-        po->real_stack--;                                                 \
-    } while (0)
 /* @asm: movabs r10, {immed:i64}; push r10 */
 #define PUSH_I(immed)                    \
     do {                                 \
@@ -1693,8 +1683,8 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
 
 #define BEGIN_CALL(_num_args) BEGIN_CALL_STORING(_num_args, false)
 /* with 'store', the thread's current_frame is set too
-   (STORE_CURRENT_FRAME); a call that switches stacks sets it there
-   (psyco_c_stack_enter) */
+   (STORE_CURRENT_FRAME); a body's call sets it on the thread's stack
+   (psyco_body_call_enter) */
 #define BEGIN_CALL_STORING(_num_args, store)                                 \
     do {                                                                     \
         int _last_arg_index = (_num_args); /* args are set last first */     \
@@ -1708,9 +1698,9 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
                  (int)sizeof(long));                                         \
         }                                                                    \
         /* a call with no stack arguments has the frame base above its       \
-           return address; on a segment it goes on the thread's stack        \
-           (psyco_c_stack_enter) */                                          \
-        int _base = _args_depth == 0 && !LE_SWITCHES_C(po) ? 8 : 0;          \
+           return address; in a body it goes on the thread's stack           \
+           (psyco_body_call_enter) */                                          \
+        int _base = _args_depth == 0 && !LE_BODY_CODE(po) ? 8 : 0;          \
         _stack_correction =                                                  \
             (16 - ((STACK_DEPTH_SINCE_CALL() + _args_depth + _base) % 16)) % \
             16;                                                              \
@@ -1767,10 +1757,10 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
     do {                                                                  \
         extra_assert(_last_arg_index == 0); /* every argument was set */  \
         if ((immed) != NULL)                                              \
-            CALL_SWITCHING_THEN(REG_NONE, _args_depth / (int)sizeof(long), \
+            CALL_BODY_THEN(REG_NONE, _args_depth / (int)sizeof(long), \
                                 CALL_I_HERE(immed), then);                \
         else                                                              \
-            CALL_SWITCHING_THEN(r, _args_depth / (int)sizeof(long),       \
+            CALL_BODY_THEN(r, _args_depth / (int)sizeof(long),       \
                                 CALL_R_HERE(r), then);                    \
         STACK_CORRECTION(_initial_stack_depth - po->stack_depth);         \
         po->stack_depth = _initial_stack_depth;                           \

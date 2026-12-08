@@ -333,6 +333,51 @@ slot_call_record(char **slot)
     return psyco_call_record_at(le_handoff_original((code_t **)slot));
 }
 
+/* whether the machine frame of frame base 'base' is a generator's body on
+   its tiny stack (generators.h:le_gen_top_t), not a coroutine's body run
+   as a call */
+static bool
+on_tiny_stack(char *base)
+{
+    return ((le_gen_top_t *)base)->marker == le_gen_marker;
+}
+
+/* The return slot of the call that the frame whose call returns at
+   'slot' is in: its frame base, where its own return address is; for a
+   generator's body, whose frame base is on its tiny stack, the return
+   address of the resume's call, on the thread's stack above the words
+   the body's call pushed (le_call_record_t.body_above). A compile's glue
+   keeps it, or the place of the frame base its call pushed, in the word
+   below the stack pointer it goes back to (x64/iprocessor.c:
+   write_stub_trampoline, write_return_site_glue). */
+static char **
+out_slot(char **slot)
+{
+    char **base = (char **)slot[1];
+    le_call_record_t *r;
+    char **above;
+    if (base == NULL || !on_tiny_stack((char *)base))
+        return base;
+    if ((code_t *)slot[0] == le_compile_returns[LE_COMPILE_SITE]) {
+        above = (char **)slot[3 + LE_XMM_SAVE_WORDS] - 1;
+        r = psyco_call_record_at((code_t *)slot[2]);
+    }
+    else if (compile_call(slot))
+        return (char **)slot[3];
+    else {
+        above = slot;
+        r = slot_call_record(slot);
+    }
+    /* a C call with no record pushed the frame base alone */
+    if (r == NULL)
+        return above + 2;
+#if ALL_CHECKS
+    if (r->body_above == 0)
+        psyco_fatal_msg("a generator's body's call has no count of its words");
+#endif
+    return above + 1 + r->body_above;
+}
+
 /* whether the run the glue at 'g' started has a real frame of its own,
    its chain frame: it keeps no function (Walks 8), and is no generator's
    step */
@@ -368,7 +413,7 @@ glue_out(char **slot)
     while (slot != NULL) {
         if (glue_of((code_t *)slot[0]) >= 0)
             return (long *)slot[1];
-        slot = (char **)slot[1];
+        slot = out_slot(slot);
     }
     return NULL;
 }
@@ -432,10 +477,6 @@ walk_compiled_at(le_walk_t *w, char **slot)
     bool consumed;
     le_frame_t *chain;
     uintptr_t cf;
-    /* a generator body's frame base: its resumer's call is on the stack
-       the resume left in the top's caller_sp (generators.h:le_gen_top_t) */
-    if ((code_t *)slot[0] == le_gen_marker)
-        return walk_compiled_at(w, (char **)slot[1]);
     if (glue_of((code_t *)slot[0]) < 0) {
         w->slot = slot;
         w->rec = slot_call_record(slot);
@@ -456,7 +497,7 @@ walk_compiled_at(le_walk_t *w, char **slot)
            run by a collection or a free can walk): the frame is passed
            over */
         if (w->rec == NULL || w->rec->count == 0)
-            return walk_compiled_at(w, (char **)w->base);
+            return walk_compiled_at(w, out_slot(slot));
         return true;
     }
     /* the glue: the chain again from its frame, the next compiled part
@@ -522,7 +563,7 @@ le_walk_next(le_walk_t *w)
                 walk_frame_found(w);
                 return true;
             }
-            if (!walk_compiled_at(w, (char **)w->base))
+            if (!walk_compiled_at(w, out_slot(w->slot)))
                 return false;
             if (w->state == WALK_COMPILED)
                 walk_frame_found(w);
@@ -550,7 +591,7 @@ base_call(char *base, le_call_record_t **rec)
                     *rec = slot_call_record(slot);
                     return slot;
                 }
-                slot = (char **)slot[1];
+                slot = out_slot(slot);
             }
             if (glue_of((code_t *)slot[0]) < 0)
                 break;
@@ -624,7 +665,7 @@ static _Thread_local char runs_started LE_FAST_TLS;
    next glue in saved) says, unless that is still the one from before the
    glue: its code has made no such call. */
 typedef struct {
-    FrameRuntime *fr; /* NULL: a glue resuming a generator's segment */
+    FrameRuntime *fr; /* NULL: a glue resuming a generator's body */
     long *call;       /* where the innermost compiled frame's C call's
                          return address is, or NULL */
     long *glue;       /* the glue's frame base */
@@ -706,7 +747,7 @@ entry_own_base(const run_entry_t *e)
     while (slot != NULL) {
         if (glue_of((code_t *)slot[0]) >= 0)
             return (char *)slot;
-        slot = (char **)slot[1];
+        slot = out_slot(slot);
     }
     return NULL;
 }
@@ -888,10 +929,9 @@ counted_glue(const le_walk_t *w, long **step)
         return w->glue;
     if (w->rec == NULL || w->level != w->rec->count - 1)
         return NULL;
-    own = (char **)w->base;
-    if ((code_t *)own[0] != le_gen_marker)
+    if (!on_tiny_stack(w->base))
         return NULL;
-    own = (char **)own[1];
+    own = out_slot(w->slot);
     if (glue_of((code_t *)own[0]) >= 0)
         *step = (long *)own[1];
     return NULL;
@@ -973,9 +1013,10 @@ psyco_levels_uncounted_since(void)
         }
     }
     /* the innermost frame is remembered where its levels are all counted
-       and the walk went past it */
+       and the walk went past it; not a generator's body's, whose frame
+       base's words don't say which resume it runs in */
     t->walked_base = 0;
-    if (first != NULL && inner >= 0 && !own) {
+    if (first != NULL && inner >= 0 && !own && !on_tiny_stack(first)) {
         t->walked_base = (uintptr_t)first;
         t->walked_words[0] = ((uintptr_t *)first)[0];
         t->walked_words[1] = ((uintptr_t *)first)[1];
@@ -1673,14 +1714,6 @@ le_frame_carried(char *old, char *base)
     r->body = 1;
 }
 
-/* whether the machine frame of frame base 'base' is a generator's body on
-   its tiny stack (generators.h:le_gen_top_t), not a coroutine's body run
-   as a call */
-static bool
-on_tiny_stack(char *base)
-{
-    return ((le_gen_top_t *)base)->marker == le_gen_marker;
-}
 
 /* the record of that frame, or NULL if none is made */
 static le_frame_rec_t *
@@ -2422,7 +2455,7 @@ le_frames_running(int (*found)(code_t *at, void *arg), void *arg)
                     return -1;
                 if (slot[1] == NULL)
                     return -1;
-                slot = (char **)slot[1];
+                slot = out_slot(slot);
             }
             entry = GLUE_WORD((long *)slot[1], LE_GLUE_ENTRY_AT);
             cf = GLUE_WORD((long *)slot[1], LE_GLUE_CF_AT);
@@ -2593,7 +2626,7 @@ visited_function(const visited_frame_t *v)
         return glue_function(v->run);
     /* held by the frame that calls it, or a constant of the code: a
        machine frame's is in its caller's record of the call */
-    if (visited_kept(v) == 0 && *(code_t **)v->base == le_gen_marker) {
+    if (visited_kept(v) == 0 && on_tiny_stack(v->base)) {
         /* a body's, on its tiny stack: its generator's */
         PyFunctionObject *func = le_gen_function(body_words(v->base));
         return func != NULL && func->func_code == v->code ? func : NULL;
@@ -7598,8 +7631,9 @@ static struct resume_s *
 gen_frame_build(le_frame_rec_t *fr, char *base, PyObject *sent, bool raised,
                 bool running);
 static le_handoff_return_t
-gen_call_goes_on(le_frame_rec_t *fr, char *base, struct resume_s *st,
-                 void *marker, long *saved, le_handoff_return_t r);
+gen_call_goes_on(le_frame_rec_t *fr, char *base, char **out,
+                 struct resume_s *st, void *marker, long *saved,
+                 le_handoff_return_t r);
 static void *
 gen_marker(PyObject *g);
 
@@ -7639,6 +7673,7 @@ le_handoff_returned(long *sp, long *saved, long k)
     handoff_level_t lv[LE_INLINE_DEPTH + 1];
     frame_values_t fv = {NULL, 0, 0, false};
     le_call_record_t *rec;
+    char **out;
     le_frame_t *orig;
     /* a generator's body: its level, 0, goes on in ceval in its
        generator (gen_frame_build), after the frames inlined in it */
@@ -7651,6 +7686,9 @@ le_handoff_returned(long *sp, long *saved, long k)
         psyco_fatal_msg("a hand-off's call returned unknown");
     ret = held->handoff_ret;
     rec = psyco_call_record_at(ret);
+    /* the return slot of the call the frame is in: its frame base's, or a
+       body's resume's, above the words its call pushed */
+    out = held->body ? (char **)sp + rec->body_above : (char **)base;
     /* the machine frame's own level, as the walk visits it */
     w.slot = slot;
     w.rec = rec;
@@ -7805,10 +7843,11 @@ le_handoff_returned(long *sp, long *saved, long k)
     }
     owned_drop(&fv);
     /* no walk goes into the calls the frame made: one from ceval's calls
-       starts at the frame's own return address, with its caller's frame
-       base above it, as at a call the frame's caller makes */
+       starts at the return address of the call the frame is in, with its
+       caller's frame base above it, as at a call the frame's caller
+       makes */
     cf = le_thread_state_get()->current_frame;
-    le_thread_state_get()->current_frame = (uintptr_t)(base + sizeof(long));
+    le_thread_state_get()->current_frame = (uintptr_t)(out + 1);
     if (j <= d) {
         if (held->body)
             OUT_OF_MEMORY();
@@ -7915,7 +7954,7 @@ le_handoff_returned(long *sp, long *saved, long k)
 #if LE_HAS_FRAME_INSTR_PTR
         LE_FRAME_PLACE(body_st->frame) += lv[0].call_units;
 #endif
-        return gen_call_goes_on(held, base, body_st, marker, saved, r);
+        return gen_call_goes_on(held, base, out, body_st, marker, saved, r);
     }
 returned:
     /* the machine frame ends here, not at its own exits: its frame
@@ -9149,8 +9188,9 @@ le_gen_handoff_resumed(char *sp, PyObject *sent, long k, le_gen_words_t *w,
    'marker' is the place in its generator's frame before the frame was
    built, publish's marker. */
 static le_handoff_return_t
-gen_call_goes_on(le_frame_rec_t *fr, char *base, struct resume_s *st,
-                 void *marker, long *saved, le_handoff_return_t r)
+gen_call_goes_on(le_frame_rec_t *fr, char *base, char **out,
+                 struct resume_s *st, void *marker, long *saved,
+                 le_handoff_return_t r)
 {
     le_gen_words_t *w = body_words(base);
     long *rax = &saved[LE_RETURN_PARTS];
@@ -9161,7 +9201,7 @@ gen_call_goes_on(le_frame_rec_t *fr, char *base, struct resume_s *st,
     le_gen_words_t *step_words = fr->step_words;
     fr->step_words = NULL;
     cf = le_thread_state_get()->current_frame;
-    le_thread_state_get()->current_frame = (uintptr_t)(base + sizeof(long));
+    le_thread_state_get()->current_frame = (uintptr_t)(out + 1);
     Py_INCREF(g);
     result = gen_ceval_run(g, st, true, &paused);
     le_thread_state_get()->current_frame = cf;
@@ -9200,7 +9240,7 @@ gen_call_goes_on(le_frame_rec_t *fr, char *base, struct resume_s *st,
     Py_DECREF(g);
     /* back to the resumer, as a yield returns: on the resumer's stack */
     *rax = (long)result;
-    saved[LE_RETURN_PARTS + 1] = (long)((le_gen_top_t *)base)->caller_sp;
+    saved[LE_RETURN_PARTS + 1] = (long)out;
     r.target = le_gen_handoff_ret;
     return r;
 }
@@ -9257,7 +9297,11 @@ gen_call_returned(le_frame_rec_t *fr, char *base, le_call_record_t *rec,
     }
     Py_XDECREF(result); /* the frame's now, pushed */
     fr->step_words = step_words;
-    return gen_call_goes_on(fr, base, st, marker, saved, r);
+    /* the resume's return address, above the words the call pushed from
+       the stack pointer it returned to */
+    return gen_call_goes_on(
+        fr, base, (char **)saved[LE_RETURN_PARTS + 1] + rec->body_above, st,
+        marker, saved, r);
 }
 
 #if LE_HAS_INTERPRETER_FRAME

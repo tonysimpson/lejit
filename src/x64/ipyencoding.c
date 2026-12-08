@@ -485,7 +485,7 @@ dealloc_testing_margin(code_t *code, PsycoObject *po, destructor fn,
     code_t *traced, *by_flag = NULL, *low = NULL, *no_chain = NULL,
                     *chained = NULL, *untracked = NULL;
     extra_assert(fn == NULL || margin);
-    if (LE_SWITCHES_C(po)) {
+    if (LE_BODY_CODE(po)) {
         /* the margin is the thread stack's, where _Py_Dealloc measures it */
         CALL_I(_Py_Dealloc);
         return code;
@@ -706,7 +706,7 @@ decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg,
     code_t *float_pushed = NULL, *int_pushed = NULL;
     boxes_freed_inline(type, &floats, &ints);
     far = xmm_live > 0 || trash || floats != NULL || ints != NULL ||
-          LE_SWITCHES_C(po) || (python && free_spills(po, rg) > 0);
+          LE_BODY_CODE(po) || (python && free_spills(po, rg) > 0);
     extra_assert(LE_OFS_PyObject__ob_type < 128);
     extra_assert(LE_OFS_PyTypeObject__tp_dealloc < 128);
 #if LE_HAS_IMMORTAL_OBJECTS
@@ -966,10 +966,10 @@ site_slot(const site_consts_t *k, long value)
             _glue = psyco_glue_keeping_xmm(_glue);             \
             po->xmm_call = XMM_CALL_KEPT;                      \
         }                                                      \
-        bool _switch = LE_SWITCHES_C(po);                      \
+        bool _switch = LE_BODY_CODE(po);                      \
         if (_switch)                                           \
-            code = psyco_c_stack_enter(code, REG_X64_R11, 0,   \
-                                       FRAME_BASE_OFFSET());   \
+            code = psyco_body_call_enter(po, code, 0,          \
+                                         FRAME_BASE_OFFSET()); \
         else {                                                 \
             LOAD_FRAME_BASE(REG_TRANSIENT_1);                  \
             PUSH_R(REG_TRANSIENT_1);                           \
@@ -987,8 +987,7 @@ site_slot(const site_consts_t *k, long value)
             CALL_R_HERE(REG_TRANSIENT_1);                      \
         }                                                      \
         if (_switch)                                           \
-            code = psyco_c_stack_leave(code, REG_X64_R11, 0,   \
-                                       FRAME_BASE_OFFSET());   \
+            code = psyco_body_call_leave(code, 0);             \
         else                                                   \
             LEA_R_O(REG_X64_RSP, REG_X64_RSP, sizeof(long));   \
         code = free_end(po, code, &_site);                     \
@@ -1219,7 +1218,7 @@ inline_store_body(PsycoObject *po, code_t *code, inline_store_t *s,
         WRITE_2(0xEB, (code_t)(store - (code + 2)));
         le_trace_jump(code - 2, store);
     }
-    else /* the release's call switches stacks (iencoding.h:CALL_SWITCHING) */
+    else /* the release's call is a body's (iencoding.h:CALL_BODY) */
         JUMP_TO(store);
 probe:
     (void)decref;

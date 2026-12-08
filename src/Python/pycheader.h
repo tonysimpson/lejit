@@ -39,9 +39,9 @@
 /* the frame's builtins dict: fixed when the frame starts, as f_builtins,
    so a vlocal and not a 'pr' field (the note above) */
 #define INDEX_LOC_BUILTINS 3
-/* a known 1 where the frame's machine frame runs on a stack segment,
-   where each C call is made on the thread's own stack (x64/iencoding.h:
-   LE_SWITCHES_C), else NULL: code compiled for each never joins the
+/* a known 1 where the frame's machine frame is a generator's body, its
+   frame on its tiny stack and reached through R12 (x64/iencoding.h:
+   LE_BODY_CODE), else NULL: code compiled for each never joins the
    other's. A callee's frame, inlined or called directly, takes its
    caller's (psyfunc.c:fncall_bind). */
 #define INDEX_LOC_SEGMENT 4

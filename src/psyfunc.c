@@ -731,9 +731,9 @@ psyco_build_frame(PsycoObject *caller, struct fncall_arg_s *fncall,
     po->vlocals.count = fncall->po_size;
     INIT_PROCESSOR_PSYCOOBJECT(po);
     po->pr.auto_recursion = AUTO_RECURSION(recursion);
-    /* a call from code on a generator's segment runs on the thread's
-       stack (x64/iencoding.c:switch_to_thread): only frames inlined in
-       that code are compiled for the segment */
+    /* a call from a generator's body is an ordinary frame: only frames
+       inlined in the body are compiled as its code (x64/iencoding.h:
+       LE_BODY_CODE) */
     if (fncall->inputvinfos->items[INDEX_LOC_SEGMENT] != NULL) {
         vinfo_decref(fncall->inputvinfos->items[INDEX_LOC_SEGMENT], caller);
         fncall->inputvinfos->items[INDEX_LOC_SEGMENT] = NULL;

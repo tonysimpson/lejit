@@ -237,6 +237,12 @@ struct le_call_record_s {
     /* how many of the C call's arguments the frame owns follow them (and
        the callee's function) */
     unsigned char owned;
+    /* a generator's body's call: the words it pushes above its return
+       address, the last below the resume's return address (x64/
+       iencoding.c:psyco_body_call_enter, body_call_words), so that a walk
+       goes on from there; a yield's, the frame base a resume in another
+       context pushes: 1 */
+    unsigned short body_above;
     bool site; /* it has a return site before it (returns.h) */
     /* a compiled call's callee is a coroutine's body started by its
        await (frames.c:psyco_coros_realise) */

@@ -481,7 +481,7 @@ le_depth_uncount(PyThreadState *ts, le_depth_t *d)
    (x64/iencoding.h:STORE_CURRENT_FRAME); or for a generator's body,
    whose frame base is on its stack, where its calls run on the
    thread's stack, just above the call (x64/iencoding.c:
-   psyco_c_stack_enter). */
+   psyco_body_call_enter). */
 static inline uintptr_t
 le_depth_caller_top(le_thread_state *t)
 {

@@ -764,25 +764,17 @@ le_body_push_r(PsycoObject *po, code_t **pcode, reg_t r)
     *pcode = code;
 }
 
-DEFINEFN code_t *
-psyco_thread_sp_load(code_t *code, reg_t rg, long fb_off)
-{
-    (void)fb_off;
-    MOV_R_R(rg, REG_X64_RSP);
-    return code;
-}
-
 /* In a body (LE_BODY_STACK), the stack pointer is at the return address
    of the resume's call, 8 more than a multiple of 16 (generators.h). A
    C call pushes the frame base, then its 'nwords' stack arguments,
    copied from the body's frame, 'base' below its frame base in R12;
    with none, the thread's current_frame is set. */
 DEFINEFN code_t *
-psyco_c_stack_enter(code_t *code, reg_t scratch, int nwords, long base)
+psyco_body_call_enter(PsycoObject *po, code_t *code, int nwords, long base)
 {
     int k;
-    (void)scratch;
-    REAL_PUSH_R(REG_X64_R12);
+    po->real_stack++;
+    PUSH_R(REG_X64_R12);
     if (nwords == 0)
         STORE_CURRENT_FRAME();
     else {
@@ -791,15 +783,15 @@ psyco_c_stack_enter(code_t *code, reg_t scratch, int nwords, long base)
         for (k = nwords; k--;)
             PUSH_O(REG_X64_R12, k * (int)sizeof(long) - base);
     }
+    po->real_stack--;
+    po->body_words = nwords + (nwords & 1) + 1;
     return code;
 }
 
 /* back from that call: R12 is kept by C */
 DEFINEFN code_t *
-psyco_c_stack_leave(code_t *code, reg_t scratch, int nwords, long base)
+psyco_body_call_leave(code_t *code, int nwords)
 {
-    (void)scratch;
-    (void)base;
     LEA_R_O(REG_X64_RSP, REG_X64_RSP,
             (nwords + (nwords & 1) + 1) * (long)sizeof(long));
     return code;
@@ -807,19 +799,19 @@ psyco_c_stack_leave(code_t *code, reg_t scratch, int nwords, long base)
 
 /* A call of compiled code from a body pushes its 'nwords' words, its
    arguments and the frame base last, on the thread's stack, aligned:
-   the padding first. */
+   the padding first. Into R10, the frame base to push. */
 static long
-switched_pad(int nwords)
+body_call_pad(int nwords)
 {
     return (nwords & 1) ? 0 : (long)sizeof(long);
 }
 static code_t *
-switch_to_thread(code_t *code, int nwords, long fb_off)
+body_call_words(PsycoObject *po, code_t *code, int nwords)
 {
-    (void)fb_off;
-    if (switched_pad(nwords))
-        LEA_R_O(REG_X64_RSP, REG_X64_RSP, -switched_pad(nwords));
+    if (body_call_pad(nwords))
+        LEA_R_O(REG_X64_RSP, REG_X64_RSP, -body_call_pad(nwords));
     MOV_R_R(REG_X64_R10, REG_X64_R12);
+    po->body_words = nwords + (int)(body_call_pad(nwords) / sizeof(long));
     return code;
 }
 
@@ -856,26 +848,24 @@ switch_to_thread(code_t *code, int nwords, long fb_off)
    may have changed R12 from, and the stack pointer back. Changes R12 only,
    so that a return keeps its registers (returns.h). */
 static code_t *
-compiled_call_back(code_t *code, int nwords, long base)
+compiled_call_back(code_t *code, int nwords)
 {
-    (void)base;
     MOV_R_O(REG_X64_R12, REG_X64_RSP, 0);
     LEA_R_O(REG_X64_RSP, REG_X64_RSP,
-            nwords * (long)sizeof(long) + switched_pad(nwords));
+            nwords * (long)sizeof(long) + body_call_pad(nwords));
     return code;
 }
 
-/* the stack pointer a call made here runs below, less 'below', compared
-   with the thread's word at 'limit_at': on a generator's segment, where
-   the call switches to the thread's stack (switch_to_thread), that
-   stack's. Changes R10 where it isn't the stack pointer itself. */
+/* the stack pointer, less 'below', compared with the thread's word at
+   'limit_at'. Changes R10 where it isn't the stack pointer itself. */
 static code_t *
 call_stack_compare(PsycoObject *po, code_t *code, long below, long limit_at)
 {
-    if (LE_SWITCHES_C(po)) {
-        code = psyco_thread_sp_load(code, REG_TRANSIENT_1, FRAME_BASE_OFFSET());
-        if (below != 0)
-            LEA_R_O(REG_TRANSIENT_1, REG_TRANSIENT_1, -below);
+    if (below != 0 && LE_BODY_CODE(po)) {
+        /* copied first: an address from the stack pointer is one in the
+           body's frame (LE_BODY_ADDRESS) */
+        MOV_R_R(REG_TRANSIENT_1, REG_X64_RSP);
+        LEA_R_O(REG_TRANSIENT_1, REG_TRANSIENT_1, -below);
         CMP_R_FS(REG_TRANSIENT_1, limit_at);
     }
     else if (below != 0) {
@@ -891,6 +881,10 @@ DEFINEFN code_t *
 psyco_call_record_nop(PsycoObject *po, code_t *code)
 {
     long distance = (code_t *)po->call_record - (code + CALL_RECORD_NOP_SIZE);
+    /* set for each call a body makes, so never 0 there */
+    if (LE_BODY_CODE(po))
+        ((le_call_record_t *)po->call_record)->body_above = po->body_words;
+    po->body_words = 0;
     po->call_record = NULL;
     po->pr.call_noted = 0;
     WRITE_1(0x0F); /* nopl disp32(%rip) */
@@ -1019,7 +1013,7 @@ run_time_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
        this one is only reached from straight-line code. */
     if (arg_count - double_arg_count <= argument_reg_table_len) {
         /* with room for the frame base BEGIN_CALL pushes */
-        int base = LE_SWITCHES_C(po) ? 0 : sizeof(long);
+        int base = LE_BODY_CODE(po) ? 0 : sizeof(long);
         int pad = (16 - ((STACK_DEPTH_SINCE_CALL() + base) % 16)) % 16;
         STACK_CORRECTION(pad);
         po->stack_depth += pad;
@@ -1170,8 +1164,7 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     le_return_site_t *site;
     code_t *ret, *zero, *call_at;
     int context = 0;
-    bool switched;
-    long switch_base;
+    bool body;
 
     po->pr.class_unchecked = 1; /* the callee may assign __class__ */
     po->pr.python_call = 1;
@@ -1215,13 +1208,13 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
                    16)) %
             16;
     } while (0);
-    switched = LE_SWITCHES_C(po);
-    if (switched) {
+    body = LE_BODY_CODE(po);
+    if (body) {
         /* the same words, on the thread's stack */
         long seg_depth = po->stack_depth;
         long seg_at = seg_depth - FRAME_BASE_OFFSET();
         po->real_stack++;
-        code = switch_to_thread(code, argcount + 1, FRAME_BASE_OFFSET());
+        code = body_call_words(po, code, argcount + 1);
         for (i = 0; i < argcount; i++) {
             PUSH_SEG_SOURCE(argsources[i], seg_at);
             CODE_ROOM_IN_BLOCK();
@@ -1231,7 +1224,6 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
         po->stack_depth = seg_depth + stack_correction;
         initial_stack_depth = po->stack_depth;
         po->stack_depth += (argcount + 1) * sizeof(long);
-        switch_base = FRAME_BASE_OFFSET();
         goto call;
     }
     STACK_CORRECTION(stack_correction);
@@ -1254,7 +1246,6 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
         CODE_ROOM_IN_BLOCK();
     }
     PUSH_FRAME_BASE();
-    switch_base = 0;
 
 call:
     call_at = code;
@@ -1286,8 +1277,8 @@ call:
         return NULL;
     }
     BEGIN_CODE
-    if (switched)
-        code = compiled_call_back(code, argcount + 1, switch_base);
+    if (body)
+        code = compiled_call_back(code, argcount + 1);
     /* the caller removes the arguments, the frame base and the padding */
     STACK_CORRECTION(initial_stack_depth - stack_correction - po->stack_depth);
     po->stack_depth = initial_stack_depth - stack_correction;
@@ -1339,11 +1330,10 @@ static le_returns_t gen_resumes = {1, {NULL}};
 #define SHORT_LAND(at) ((at)[-1] = (code_t)(code - (at)))
 
 DEFINEFN code_t *
-psyco_gen_switch_in(code_t *code)
+psyco_gen_frame_in(code_t *code)
 {
     MOV_R_O(REG_X64_R12, REG_X64_R11, offsetof(le_gen_words_t, stack));
     LEA_R_O(REG_X64_R12, REG_X64_R12, -(long)sizeof(le_gen_top_t));
-    MOV_O_R(REG_X64_R12, offsetof(le_gen_top_t, caller_sp), REG_X64_RSP);
     return code;
 }
 
@@ -1403,13 +1393,16 @@ gen_resume_point(PsycoObject *po, code_t *code, le_return_site_t *site,
        on the body's stack, with its frame base pushed as after a call for
        the site's chain and the versions it reaches (returns.h) */
     code_t *other = code;
-    code = psyco_gen_switch_in(code);
+    code = psyco_gen_frame_in(code);
     REAL_PUSH_R(REG_X64_R12);
     JUMP_TO(site != NULL ? site->code + LE_SITE_STUB : code);
     JUMP_TO(other);
     *ret = code;
+    /* the frame base pushed there is the only word above the resume's
+       return address */
+    po->body_words = 1;
     CALL_RECORD_HERE();
-    code = psyco_gen_switch_in(code);
+    code = psyco_gen_frame_in(code);
     *zero = code;
     return code;
 }
@@ -1593,8 +1586,7 @@ call_on_frame(PsycoObject *po, vinfo_t *ventry, Source argsources[],
     long reg_pos[REG_TOTAL];
     /* a resume's two arguments go in registers, not on the stack */
     int npushed = ventry == NULL ? 0 : argcount;
-    bool switched;
-    long switch_base;
+    bool body;
     le_return_site_t *site;
     code_t *ret, *zero;
     Source sentry = ventry != NULL ? ventry->source : SOURCE_DUMMY;
@@ -1616,7 +1608,7 @@ call_on_frame(PsycoObject *po, vinfo_t *ventry, Source argsources[],
         reg_pos[i] = RUNTIME_STACK_NONE;
         if (content == NULL)
             continue;
-        if (LE_SWITCHES_C(po)) {
+        if (LE_BODY_CODE(po)) {
             /* in a body, to a slot of its own, where it stays until used */
             NEED_REGISTER(i);
             continue;
@@ -1640,13 +1632,13 @@ call_on_frame(PsycoObject *po, vinfo_t *ventry, Source argsources[],
                 INITIAL_STACK_DEPTH) %
                16)) %
         16;
-    switched = LE_SWITCHES_C(po);
-    if (switched) {
+    body = LE_BODY_CODE(po);
+    if (body) {
         /* the same words, on the thread's stack (psyco_call_psyco) */
         long seg_depth = po->stack_depth;
         long seg_at = seg_depth - FRAME_BASE_OFFSET();
         po->real_stack++;
-        code = switch_to_thread(code, npushed + 1, FRAME_BASE_OFFSET());
+        code = body_call_words(po, code, npushed + 1);
         for (i = 0; i < npushed; i++) {
             PUSH_SEG_SOURCE(argsources[i], seg_at);
             CODE_ROOM_IN_BLOCK();
@@ -1662,7 +1654,6 @@ call_on_frame(PsycoObject *po, vinfo_t *ventry, Source argsources[],
         po->stack_depth = seg_depth + stack_correction;
         initial_stack_depth = po->stack_depth;
         po->stack_depth += (npushed + 1) * sizeof(long);
-        switch_base = FRAME_BASE_OFFSET();
         goto call;
     }
     STACK_CORRECTION(stack_correction);
@@ -1687,14 +1678,13 @@ call_on_frame(PsycoObject *po, vinfo_t *ventry, Source argsources[],
         else
             MOV_R_R(REG_X64_RAX, getreg(sentry));
     }
-    switch_base = 0;
 
 call:
     if (ventry == NULL) {
         /* the value sent in RAX and the words in R11; the call address
            loaded, 'running' stored in its place, and the call made as any
-           compiled call, the context in R10: the code it reaches switches
-           stacks (psyco_gen_switch_in) */
+           compiled call, the context in R10: the code it reaches puts
+           the body's frame base in R12 (psyco_gen_frame_in) */
         MOV_R_O(REG_X64_RCX, REG_X64_R11, offsetof(le_gen_words_t, call));
         MOV_R_I(REG_X64_RDX, (long)running);
         MOV_O_R(REG_X64_R11, offsetof(le_gen_words_t, call), REG_X64_RDX);
@@ -1731,8 +1721,8 @@ call:
         }
     }
     BEGIN_CODE
-    if (switched)
-        code = compiled_call_back(code, npushed + 1, switch_base);
+    if (body)
+        code = compiled_call_back(code, npushed + 1);
     STACK_CORRECTION(initial_stack_depth - stack_correction - po->stack_depth);
     po->stack_depth = initial_stack_depth - stack_correction;
     for (i = REG_TOTAL - 1; i >= 0; i--) {
@@ -2031,11 +2021,7 @@ psyco_stack_pointer(PsycoObject *po)
     reg_t rg;
     BEGIN_CODE
     NEED_FREE_REG(rg);
-    /* on a segment, C runs on the thread's stack, from where it says */
-    if (LE_SWITCHES_C(po))
-        code = psyco_thread_sp_load(code, rg, FRAME_BASE_OFFSET());
-    else
-        MOV_R_R(rg, REG_X64_RSP);
+    MOV_R_R(rg, REG_X64_RSP);
     END_CODE
     return new_rtvinfo(po, rg, false, true);
 }
@@ -2805,7 +2791,7 @@ return_context(PsycoObject *po, vinfo_t *retval, Source *retsource, bool lives)
         return le_returns_object(t);
     }
     /* a yield's frame goes on holding its doubles, which no register
-       keeps across the switch */
+       keeps until the resume */
     BEGIN_CODE
     if (lives && psyco_xmm_live(po))
         XMM_SPILL();

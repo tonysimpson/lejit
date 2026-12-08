@@ -95,9 +95,9 @@ EXTERNVAR long le_returned_at;
    compiled call has always reserved: so a frame's calls and inlined
    frames compare stack pointers at or below its frame base, and its
    callee's frame base is at least LE_FRAME_STACK below its own. A call
-   out of a generator's body, which runs on the thread's stack
-   (x64/iencoding.c:switch_to_thread), leaves more than that there above
-   its callee. Where frames take more, the levels reach depth_low before
+   out of a generator's body pushes its frame base and arguments
+   on the thread's stack (x64/iencoding.c:body_call_words), and leaves
+   more than that there above its callee. Where frames take more, the levels reach depth_low before
    the limit, and the call that reaches it counts the real depth and moves
    it on (mechanisms/recursion.h:le_depth_move_on). */
 #define LE_FRAME_STACK 24

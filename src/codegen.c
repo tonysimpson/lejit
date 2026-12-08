@@ -1241,6 +1241,7 @@ record_build(PsycoObject *po, const resume_level_t *levels, bool site,
     r->count = count;
     r->callee = false;
     r->owned = 0;
+    r->body_above = 0;
     r->site = site;
     r->coro = po->call_coro;
     r->await_pause = false;

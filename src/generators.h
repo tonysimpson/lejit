@@ -20,8 +20,7 @@
    with the exception set for throw() and close()) calls the place
    LE_GEN_THROW_ENTRY bytes before the call address instead, with the
    context in R10. The code it reaches, a yield's resume point or
-   the start stub, puts the body's frame base in R12 and the resumer's
-   stack pointer in the top's 'caller_sp', for walks; the body runs on
+   the start stub, puts the body's frame base in R12; the body runs on
    the resumer's stack, its frame on the tiny stack reached through R12
    (x64/iencoding.h:LE_BODY_STACK). The running and finished stubs raise
    on the resumer's stack and leave the tiny stack alone. A yield stores
@@ -45,15 +44,13 @@ typedef struct le_gen_words_s {
 } le_gen_words_t;
 
 /* The words at a tiny stack's top, just below its address. The body's
-   frame base b is &marker: a walk out of the body meets the marker where a
-   return address would be and goes on from 'caller_sp', where the resume
-   left its return address and frame base (Python/frames.c:
-   walk_compiled_at). The body's frame_obj word is at b - 8, its slots
-   below. */
+   frame base b is &marker: the marker, where a return address would be,
+   tells a body's frame from others; a walk out of a running body goes on
+   at the resume's return address, above the words the body's call
+   pushed (Python/frames.c:walk_out_slot). The body's frame_obj word is
+   at b - 8, its slots below. */
 typedef struct le_gen_top_s {
     code_t *marker;        /* le_gen_marker, written at allocation */
-    char *caller_sp;       /* the resumer's stack pointer, at its return
-                              address, while the body runs */
     size_t size;           /* the stack's size, its pool class */
     le_gen_words_t *owner; /* the words naming it (moved when made real) */
     char *sp;              /* where the paused body's frame ends */
@@ -63,7 +60,7 @@ typedef struct le_gen_top_s {
 /* the address at every body's frame base (x64/iprocessor.c), never run */
 EXTERNVAR code_t *le_gen_marker;
 
-/*** compact form, stubs, the switch, the stack pool (generators.c) ***/
+/*** compact form, stubs, the stack pool (generators.c) ***/
 
 typedef enum {
     LE_GEN_GENERATOR,
@@ -297,14 +294,10 @@ typedef PyObject *(*le_gen_step_fn)(le_gen_words_t *w, PyObject *sent, long k,
                                     le_frame_t *chain, code_t *running,
                                     struct frame_runtime_s *run);
 EXTERNVAR le_gen_step_fn le_gen_step_glue;
-/* The switch onto the body's tiny stack, which the start stub and the
-   code after each yield make (x64/iencoding.c), entered with the words
-   in R11 and the stack pointer at the resume's return address: that
-   stack pointer stored in the top's 'caller_sp', where the body's calls
-   out find the thread's stack (x64/iencoding.c:psyco_thread_sp_load), and
-   the body's loaded. Changes R11. */
+/* The body's frame base put in R12, from the words in R11, by the start
+   stub and the code after each yield (x64/iencoding.c). */
 EXTERNFN code_t *
-psyco_gen_switch_in(code_t *code);
+psyco_gen_frame_in(code_t *code);
 
 /* The paused generator of words 'w' handed to ceval as a write to its
    locals hands it (Python/frames.c, COMPILED_FRAMES Locals 9): its next
