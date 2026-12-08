@@ -77,6 +77,8 @@ static const le_stat_t le_stat_table[] = {
     {"layout_promotions", 0, {&psyco_stat_layout_promotions}},
     /* blocks moved to a wider layout (compact.c:le_block_move) */
     {"block_moves", 0, {&le_stat_block_moves}},
+    /* blocks made real (compact.c:le_compact_real) */
+    {"blocks_real", 0, {&le_stat_blocks_real}},
     /* machine code not freed yet, and references never to be dropped */
     {"code_live", 2, {&le_code_bytes_live, &psyco_stat_kept_for_good}},
     /* generators made real (Python/genreal.c:le_gen_make_real) */

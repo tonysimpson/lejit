@@ -175,6 +175,11 @@ EXTERNFN vinfo_t *
 PsycoIter_Next(PsycoObject *po, vinfo_t *iter);
 EXTERNFN vinfo_t *
 PsycoObject_GetIter(PsycoObject *po, vinfo_t *vi);
+/* PyObject_GetIter(vi) for a heap type 't' whose tp_iter is 'f', a slot
+   function with a meta */
+EXTERNFN vinfo_t *
+PsycoObject_CallIterSlot(PsycoObject *po, vinfo_t *vi, PyTypeObject *t,
+                         getiterfunc f);
 
 /* generic implementations of len() that reads the object's ob_size field
    and the tp_subscript of all sequences.

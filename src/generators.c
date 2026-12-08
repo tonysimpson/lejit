@@ -542,15 +542,17 @@ typedef struct {
     bool frame_cells;
 } start_from_t;
 
-/* parameter i, a reference taken from where it was, real */
+/* parameter i, a reference taken from where it was: real, or where
+   'word_kept' a block's word as it was, which the body's entry reads
+   (pycompiler.c:params_words_read) */
 static PyObject *
-param_take(start_from_t *s, int i)
+param_take(start_from_t *s, int i, bool word_kept)
 {
     PyObject *v;
     if (s->block_params != NULL) {
         uintptr_t word = s->block_params[i];
         s->block_params[i] = 0;
-        if (!(word & LE_COMPACT_TAG))
+        if (!(word & LE_COMPACT_TAG) || word_kept)
             return (PyObject *)word;
         v = le_compact_real((le_compact_t *)(word - LE_COMPACT_TAG));
         Le_DECREF(word);
@@ -730,7 +732,7 @@ le_gen_start_enter(le_gen_words_t *w, PyObject *sent, long k)
         PyObject *v = NULL;
         switch (le_gen_body_slot(co, i)) {
             case LE_GEN_SLOT_PARAM:
-                v = param_take(&s, i);
+                v = param_take(&s, i, !thrown);
                 break;
             case LE_GEN_SLOT_FREE: {
                 int f;
@@ -750,7 +752,7 @@ le_gen_start_enter(le_gen_words_t *w, PyObject *sent, long k)
         PyObject *start = NULL, *cell = NULL;
         if (s.frame_cells) {
             /* the frame's own, taken as a parameter is */
-            cell = param_take(&s, slot);
+            cell = param_take(&s, slot, false);
             if (cell != NULL && !PyCell_Check(cell)) {
                 start = cell;
                 cell = NULL;
@@ -758,7 +760,7 @@ le_gen_start_enter(le_gen_words_t *w, PyObject *sent, long k)
         }
         if (cell == NULL) {
             if (arg >= 0 && start == NULL)
-                start = param_take(&s, arg);
+                start = param_take(&s, arg, false);
             cell = PyCell_New(start);
             if (cell == NULL)
                 OUT_OF_MEMORY();
@@ -778,7 +780,7 @@ le_gen_start_enter(le_gen_words_t *w, PyObject *sent, long k)
         }
         else
 #endif
-            *LE_GEN_LOCAL(stack, n) = param_take(&s, params_of(co));
+            *LE_GEN_LOCAL(stack, n) = param_take(&s, params_of(co), false);
     }
     w->stack = stack;
     le_gen_unstarted_frame_start(w, LE_GEN_FRAME_BASE(stack));
