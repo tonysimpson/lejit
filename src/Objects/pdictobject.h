@@ -32,6 +32,19 @@ PsycoDict_ShapedDisplay(PsycoObject *po, vinfo_t **keys, vinfo_t **values,
                         int n);
 EXTERNFN void
 PsycoDict_Released(vinfo_t *v);
+/* A dict in the table form (pdictobject.c, compact.h:le_dict_table_t).
+   PsycoDict_TableNew: virtual v, an empty dict, made an empty compact table
+   dict; false on an error. PsycoDict_NewTable: a new empty one, presized
+   for 'presize' keys as CPython's display of them; NULL where the table
+   form is off, or on an error. PsycoDict_TableStore: d[key] = value into
+   such a dict, as a display stores its items: false on an error. */
+EXTERNFN bool
+PsycoDict_TableNew(PsycoObject *po, vinfo_t *v);
+EXTERNFN vinfo_t *
+PsycoDict_NewTable(PsycoObject *po, long presize);
+EXTERNFN bool
+PsycoDict_TableStore(PsycoObject *po, vinfo_t *d, vinfo_t *key,
+                     vinfo_t *value);
 /* whether v is a shaped dict: made real, as a virtual instance is made
    compact or real, before anything that may run Python (pobject.c) */
 EXTERNFN bool
@@ -58,6 +71,12 @@ PsycoDict_MergeEmpty(PsycoObject *po, vinfo_t *d, vinfo_t *update);
    reuse it; StrForget clears it. */
 EXTERNFN bool
 PsycoDict_StrKey(vinfo_t *mp, vinfo_t *key);
+/* For dict_str_fusion, before the get (which 1) or the store (2) of a
+   fused pair, or with d NULL before any other instruction it sees: a get
+   from a table dict records the entry it finds, which the store reuses
+   while the table is unchanged; false on an error */
+EXTERNFN bool
+PsycoDict_TableFusing(PsycoObject *po, vinfo_t *d, int which);
 EXTERNFN vinfo_t *
 PsycoDict_StrGetItem(PsycoObject *po, vinfo_t *mp, vinfo_t *key, bool record);
 EXTERNFN vinfo_t *

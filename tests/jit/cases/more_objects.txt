@@ -258,6 +258,7 @@ super_changes.many_types                           3.12,3.14                    
 super_frames.class_cell_changes                    3.12,3.14,3.15,3.16                not looked at yet
 super_frames.descriptor                            3.12                               not looked at yet
 super_frames.metaclass_getattribute                3.12                               not looked at yet
+table_dicts.holes                                  3.11,3.12,3.13,3.14,3.15,3.16      a str-keyed table dict with deleted entries made real: a new str holds each deleted place while its real dict fills
 thirdparty_found.exec_delete_name                  3.13,3.14                          not looked at yet
 thirdparty_found.exec_import_star                  3.13,3.14                          not looked at yet
 thirdparty_found.own_line                          3.14,3.16                          not looked at yet

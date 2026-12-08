@@ -5606,6 +5606,16 @@ compute_and_raise_exception(PsycoObject *po)
         return true;
 }
 
+DEFINEFN
+bool
+PycException_AtRunTime(PsycoObject *po)
+{
+    if (!compute_and_raise_exception(po))
+        return false;
+    clear_pseudo_exception(po);
+    return true;
+}
+
 /* dict_merge_from_seq2's step on 'item', the item at 'index', into 'd':
    a list or tuple of two is its key and value. Anything else goes through
    CPython's own loop, after 'index' pairs into a dict of their own, so
@@ -6205,6 +6215,8 @@ dict_str_fusion(PsycoObject *po, int next_instr)
     le_instr_t in = le_instr(c, i);
     int op = in.op, argc = in.arg;
     vinfo_t *d, *k, *res;
+    if (!PsycoDict_TableFusing(po, NULL, 0))
+        return -1;
     if (op == STORE_SUBSCR) {
         /* the get, four or five instructions back */
         for (p = i, j = 0; j < 4; j++)
@@ -6215,6 +6227,8 @@ dict_str_fusion(PsycoObject *po, int next_instr)
             return 0;
         d = NTOP(2);
         k = NTOP(1);
+        if (!PsycoDict_TableFusing(po, d, 2))
+            return -1;
         if (!PsycoDict_StrKey(d, k))
             return 0;
         if (!PsycoDict_StrSetItem(po, d, k, NTOP(3), true))
@@ -6234,6 +6248,8 @@ dict_str_fusion(PsycoObject *po, int next_instr)
         d = GETLOCAL(dlocal);
         k = NTOP(argc);
     }
+    if (!PsycoDict_TableFusing(po, d, 1))
+        return -1;
     if (!PsycoDict_StrKey(d, k))
         return PsycoDict_StrForget(po) ? 0 : -1;
     if (op == BINARY_SUBSCR) {
@@ -6574,8 +6590,8 @@ frame_hands_off(PsycoObject *po, int at)
 {
     bool ok;
     po->pr.breaker_at = at + 1;
-    ok = psyco_generic_call(po, le_hand_off_caller, CfCommonIntZeroOk,
-                            "") != NULL;
+    ok = psyco_generic_call(po, le_hand_off_caller, CfCommonIntZeroOk, "") !=
+         NULL;
     po->pr.breaker_at = 0;
     return ok;
 }
@@ -6706,11 +6722,11 @@ psyco_generator_mode(PsycoObject *po)
 static bool
 value_goes_interpreted(vinfo_t *v)
 {
-    return !(is_pseudo_exception_tuple(v) ||
-             (PsycoIterOver_Check(v) &&
-              !psyco_iter_over_can_go_interpreted(v)) ||
-             (PsycoInlineGen_Check(v) &&
-              (PsycoInlineGen_Place(v) < 0 || psyco_gen_inline_at_loop(v))));
+    return !(
+        is_pseudo_exception_tuple(v) ||
+        (PsycoIterOver_Check(v) && !psyco_iter_over_can_go_interpreted(v)) ||
+        (PsycoInlineGen_Check(v) &&
+         (PsycoInlineGen_Place(v) < 0 || psyco_gen_inline_at_loop(v))));
 }
 
 DEFINEFN
@@ -8361,6 +8377,22 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
                     goto fine;
                 }
             }
+            map = PsycoDict_NewTable(po, oparg);
+            if (map != NULL) {
+                for (i = oparg; i > 0; i--)
+                    if (!PsycoDict_TableStore(po, map, NTOP(2 * i),
+                                              NTOP(2 * i - 1)))
+                        break;
+                if (i > 0) {
+                    vinfo_decref(map, po);
+                    break;
+                }
+                POP_DECREF_N(2 * oparg);
+                PUSH(map);
+                goto fine;
+            }
+            if (PycException_Occurred(po))
+                break;
             map = _PsycoDict_NewPresized(po, (Py_ssize_t)oparg);
             if (map == NULL) {
                 break;
