@@ -15,6 +15,7 @@
 #include "ptupleobject.h"
 #include "ptypeobject.h"
 #include "../segments.h"
+#include "../psyfunc.h"
 #include "../Modules/parray.h"
 #include "../Modules/pcffi.h"
 #include "../Modules/pctypes.h"
@@ -2054,10 +2055,50 @@ PsycoSequence_DelItem(PsycoObject *po, vinfo_t *s, vinfo_t *i)
     return false;
 }
 
+/* _PySequence_IterSearch's loop for x in y, over y's iterator 'it' */
+static int
+cimpl_contains_iter(PyObject *it, PyObject *ob)
+{
+    PyObject *item;
+    int cmp;
+    while ((item = PyIter_Next(it)) != NULL) {
+        cmp = LE_HAS_ITERSEARCH_ITEM_FIRST
+                  ? PyObject_RichCompareBool(item, ob, Py_EQ)
+                  : PyObject_RichCompareBool(ob, item, Py_EQ);
+        Py_DECREF(item);
+        if (cmp != 0)
+            return cmp;
+    }
+    return PyErr_Occurred() ? -1 : 0;
+}
+
+/* ob in y, y's iterator 'it' given for y (ptypeobject.h:
+   PsycoInstance_GenIter): a generator run fused (GENEXPR_CONTAINS), else
+   the loop in C */
+static vinfo_t *
+contains_iter(PsycoObject *po, vinfo_t *it, vinfo_t *ob)
+{
+    vinfo_t *r, *x;
+    int fuse = PsycoGenexpr_Check(it) ? psyco_genexpr_fuse(po, it) : 0;
+    if (fuse < 0)
+        return NULL;
+    if (fuse == 0)
+        return psyco_generic_call(po, cimpl_contains_iter,
+                                  CfCommonIntBoolOrError, "vv", it, ob);
+    r = psyco_call_genexpr(po, it, GENEXPR_CONTAINS, ob, NULL, NULL);
+    if (r == NULL)
+        return NULL;
+    Psyco_AssertType(po, r, &PyBool_Type);
+    x = PsycoObject_IsTrue(po, r);
+    vinfo_decref(r, po);
+    return x;
+}
+
 DEFINEFN vinfo_t *
 PsycoSequence_Contains(PsycoObject *po, vinfo_t *seq, vinfo_t *ob)
 {
     PyTypeObject *tp_seq = Psyco_NeedType(po, seq);
+    vinfo_t *it, *r;
     if (tp_seq == NULL)
         return NULL;
 
@@ -2079,6 +2120,22 @@ PsycoSequence_Contains(PsycoObject *po, vinfo_t *seq, vinfo_t *ob)
     if (sq_contains != NULL) {
         return Psyco_META2(po, sq_contains, CfCommonIntBoolOrError, "vv", seq,
                            ob);
+    }
+    switch (PsycoInstance_GenIter(po, seq, 0, &it)) {
+        case 1:
+            r = contains_iter(po, it, ob);
+            vinfo_decref(it, po);
+            return r;
+        case -1:
+            /* _PySequence_IterSearch's error for iter() failing */
+            if (PycException_Is(po, &EInline))
+                return NULL;
+            if (LE_HAS_ITERSEARCH_KEEPS_ERRORS &&
+                runtime_NON_NULL_t(
+                    po, PycException_Matches(po, PyExc_TypeError)) != true)
+                return NULL;
+            PycException_Clear(po);
+            return type_error_tp(po, LE_MSG_CONTAINS_NOT_ITERABLE, tp_seq);
     }
     return psyco_generic_call(po, PySequence_Contains, CfCommonIntBoolOrError,
                               "vv", seq, ob);
@@ -2165,8 +2222,8 @@ cimpl_iter_result(PyTypeObject *tp, PyObject *res)
    __next__ (a heap type's other non-NULL slot may be
    _PyObject_NextNotImplemented), so that r, often the object itself,
    isn't made real */
-static vinfo_t *
-iter_result(PsycoObject *po, PyTypeObject *tp, vinfo_t *r)
+DEFINEFN vinfo_t *
+PsycoObject_IterResult(PsycoObject *po, PyTypeObject *tp, vinfo_t *r)
 {
     vinfo_t *checked;
     PyTypeObject *tr = Psyco_KnownType(r);
@@ -2243,7 +2300,7 @@ PsycoObject_CallIterSlot(PsycoObject *po, vinfo_t *vi, PyTypeObject *t,
                          getiterfunc f)
 {
     vinfo_t *r = Psyco_META1(po, f, CfCommonNewRefPyObject, "v", vi);
-    return r == NULL ? NULL : iter_result(po, t, r);
+    return r == NULL ? NULL : PsycoObject_IterResult(po, t, r);
 }
 
 /* ceval.c's FOR_ITER: GET_ITER made sure the slot was there, but a heap

@@ -635,6 +635,18 @@ def gc_head_internal(s):
     return True, path + ':PyGC_Head'
 
 
+def getattr_sets_error_context(s):
+    """PyObject_GetAttr gives an AttributeError its type's tp_getattro
+    raised the name and the object (set_attribute_error_context)"""
+    for name in ('set_attribute_error_context',
+                 '_PyObject_SetAttributeErrorContext'):
+        has, evidence = _body_has(s, 'Objects/object.c', 'PyObject_GetAttr',
+                                  name)
+        if has:
+            return has, evidence
+    return has, evidence
+
+
 def gc_generation0(s):
     """the GC's state points to its youngest generation's list, which
     _PyObject_GC_TRACK appends to, as generation0, not only holding it (as
@@ -1997,6 +2009,7 @@ OBJECTS = [
     ('HASH_DOUBLE_OBJECT', D('_Py_HashDouble is given the float object too',
                              lambda s: _file_has(s, 'Python/pyhash.c', '_Py_HashDouble(PyObject *'))),
     ('MEMBER_EX_ERROR_FROM_TYPE', member_ex_error_from_type),
+    ('GETATTR_SETS_ERROR_CONTEXT', getattr_sets_error_context),
     ('SUM_COMPENSATED', D('sum() adds floats with compensated (Neumaier) summation, not plain +',
                           _sum_compensated)),
     ('SUM_INT_AS_DOUBLE', D('sum()\'s float loop adds an int item with PyLong_AsDouble and compensation, raising its OverflowError, not as a C long with plain +',
@@ -2013,6 +2026,12 @@ OBJECTS = [
     ('TUPLE_LENGTH_HINT', D('tuple(x) asks x for its length hint after iter(x)',
                             lambda s: _body_has(s, 'Objects/abstract.c', 'PySequence_Tuple',
                                                 'PyObject_LengthHint(v'))),
+    ('ITERSEARCH_ITEM_FIRST', D('x in y, iterating y, compares each item with x as item == x, not x == item',
+                                lambda s: _body_has(s, 'Objects/abstract.c', '_PySequence_IterSearch',
+                                                    'PyObject_RichCompareBool(item, obj'))),
+    ('ITERSEARCH_KEEPS_ERRORS', D('x in y replaces only a TypeError iter(y) raised with its own',
+                                  lambda s: _body_has(s, 'Objects/abstract.c', '_PySequence_IterSearch',
+                                                      'PyErr_ExceptionMatches(PyExc_TypeError)'))),
     ('POW_KEYWORDS', D('pow() takes keyword arguments base, exp and mod',
                        lambda s: _file_has(s, 'Python/clinic/bltinmodule.c.h',
                                            'builtin_pow_impl(PyObject *module, PyObject *base'))),

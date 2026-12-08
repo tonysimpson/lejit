@@ -220,6 +220,8 @@ msg('NO_ITEM_DELETION', "deleting an item of an object with neither "
     [F('%.200s', 'int')])
 msg('NOT_ITERABLE', "iter() of an object that isn't iterable", 'TypeError',
     'iter(args[0]())', [T()])
+msg('CONTAINS_NOT_ITERABLE', "x in y of a y with no __contains__ that isn't "
+    "iterable", 'TypeError', '1 in args[0]()', [T()])
 _ITER_NON_ITERATOR = ('r = args[-1](); c = cls(args[0].__name__ if len(args) > 1 '
                       'else "A", __iter__=lambda s: r)\niter(c())')
 msg('ITER_RETURNED_NON_ITERATOR', "iter() of an object whose __iter__ "

@@ -66,6 +66,7 @@
 #include "../Objects/pboolobject.h"
 #include "../Objects/pclassobject.h"
 #include "../Objects/ptupleobject.h"
+#include "../Objects/ptypeobject.h"
 #include "../Objects/psliceobject.h"
 #include "../Objects/punicodeobject.h"
 #include "../Objects/pconvert.h"
@@ -1752,13 +1753,22 @@ frame_catches(PsycoObject *po)
    locals Python reads from this frame's maps while it runs
    (frames.c:view_sync). A virtual value no map can give (a list,
    which is mutable) is made real as it becomes a local, so that a read
-   finds it, as CPython's frame holds the object. */
+   finds it, as CPython's frame holds the object; a virtual instance goes
+   compact instead, a block that a read makes real where it is. */
 static bool
 end_local_readable(PsycoObject *po, vinfo_t *v)
 {
+    vinfo_array_t *a;
+    int r;
     if (!frame_catches(po) || psyco_record_reads(v, 0))
         return true;
-    return compute_vinfo(v, po);
+    a = array_new(1);
+    a->items[0] = v;
+    r = PsycoInstance_MakeCompact(po, a);
+    array_release(a);
+    if (r < 0)
+        return false;
+    return psyco_record_reads(v, 0) || compute_vinfo(v, po);
 }
 
 /* an exception raised now is caught in this frame, which has a word */
@@ -1878,8 +1888,12 @@ handler_drops_exception(PyCodeObject *co, int handler)
         return false;
     q = p;
     if (LOADS_E(le_next(c, &q).op) && le_next(c, &q).op == CHECK_EXC_MATCH &&
-        le_next(c, &q).op == POP_JUMP_IF_FALSE)
+        le_next(c, &q).op == POP_JUMP_IF_FALSE) {
         p = q;
+        /* the branch's NOT_TAKEN */
+        if (le_instr(c, q).op == NOP)
+            le_next(c, &p);
+    }
     return le_next(c, &p).op == POP_TOP && le_next(c, &p).op == POP_EXCEPT;
 #else
     le_instr_t in;
@@ -1900,10 +1914,9 @@ handler_drops_exception(PyCodeObject *co, int handler)
 #undef LOADS_E
 }
 
-/* an inlined frame called by FOR_ITER for the next item, whose
-   StopIteration ends the loop (LE_INLINE_CONT_ITER) */
+/* whether the inlined frame's continuation's tail has 'flag' */
 static bool
-level_ends_loop(PsycoObject *po)
+level_tail_has(PsycoObject *po, long flag)
 {
     vinfo_t *cont;
     if (!po->pr.inline_depth)
@@ -1911,14 +1924,30 @@ level_ends_loop(PsycoObject *po)
     cont = LOC_INLINING->array->items[LOC_INLINE_CONT];
     return cont != NULL &&
            (CompileTime_Get(cont->array->items[LE_CONT_TAIL]->source)->value &
-            LE_INLINE_CONT_ITER) != 0;
+            flag) != 0;
+}
+
+/* an inlined frame called by FOR_ITER for the next item, whose
+   StopIteration ends the loop (LE_INLINE_CONT_ITER) */
+static bool
+level_ends_loop(PsycoObject *po)
+{
+    return level_tail_has(po, LE_INLINE_CONT_ITER);
+}
+
+/* an inlined frame called by next(it, default), whose StopIteration gives
+   the default (LE_INLINE_CONT_STOP) */
+static bool
+level_stop_gives(PsycoObject *po)
+{
+    return level_tail_has(po, LE_INLINE_CONT_STOP);
 }
 
 /* Whether an exception raised now puts the frame's locals in its entry's
    frame now: not if this frame catches it (caught_here), nor for an
-   inlined frame whose caller drops it unseen, as FOR_ITER does a
-   StopIteration (tested at run time). A frame it leaves has them as they
-   are when it leaves. */
+   inlined frame whose caller drops it unseen, as FOR_ITER and
+   next(it, default) do a StopIteration (tested at run time). A frame it leaves
+   has them as they are when it leaves. */
 static bool
 locals_wanted_now(PsycoObject *po)
 {
@@ -1931,7 +1960,7 @@ locals_wanted_now(PsycoObject *po)
 #endif
     if (!po->pr.inline_depth)
         return !caught_here(po);
-    if (level_ends_loop(po) &&
+    if ((level_ends_loop(po) || level_stop_gives(po)) &&
         runtime_NON_NULL_t(
             po, PycException_Matches(po, PyExc_StopIteration)) == true)
         return false;
@@ -2016,7 +2045,11 @@ PsycoTraceBack_Here(PsycoObject *po, int pos)
 static void
 traceback_at(PsycoObject *po, int lasti)
 {
-    int lineno = PyCode_Addr2Line(po->pr.co, lasti);
+    int lineno;
+    /* LeJIT's own generators over an iterator stand for no frame */
+    if (PsycoIter_HelperCode(po->pr.co))
+        return;
+    lineno = PyCode_Addr2Line(po->pr.co, lasti);
     /* the frame_obj word, given when this frame catches the exception, so
        that the entry's frame is the frame's own (cimpl_new_frame) */
     vinfo_t *word = caught_here(po) ? psyco_frame_obj_word_set(po) : NULL;
@@ -4943,6 +4976,31 @@ cimpl_before_awith(PyObject *mgr, PyObject *out[])
 #define cimpl_before_awith cimpl_before_async_with
 #endif
 
+#if LE_HAS_OPCODE_LOAD_SPECIAL
+/* LOAD_SPECIAL of __enter__ or __exit__ on a virtual or compact instance
+   whose class has a plain function: true with *f the function, the
+   instance its self, so that it stays one; false where CPython's load is
+   to do it, or with an exception */
+static bool
+load_special_known(PsycoObject *po, int which, vinfo_t *owner, vinfo_t **f)
+{
+    PyObject *name = _Py_SpecialMethods[which].name, *func;
+    int k;
+    if (PyUnicode_CompareWithASCIIString(name, "__enter__") == 0)
+        k = LE_SPECIAL_ENTER;
+    else if (PyUnicode_CompareWithASCIIString(name, "__exit__") == 0)
+        k = LE_SPECIAL_EXIT;
+    else
+        return false;
+    if (PsycoInstance_ClassAttr(po, owner, k, &func) <= 0 || func == NULL ||
+        !PyFunction_Check(func))
+        return false;
+    Py_INCREF(func);
+    *f = vinfo_new(CompileTime_NewSk(sk_new((long)func, SkFlagPyObj)));
+    return true;
+}
+#endif
+
 /* WITH_CLEANUP_START's call */
 static PyObject *
 cimpl_call_exit(PyObject *exit_func, PyObject *exc, PyObject *val,
@@ -4950,6 +5008,100 @@ cimpl_call_exit(PyObject *exit_func, PyObject *exc, PyObject *val,
 {
     return PyObject_CallFunctionObjArgs(exit_func, exc, val, tb, NULL);
 }
+
+/* with on a virtual or compact instance: __enter__ and __exit__ of its
+   class, plain functions, so that it stays one. 1 with *res what
+   __enter__ returned and *exit __exit__ bound to mgr (a virtual method);
+   0 where CPython's code is to do it all, nothing having run yet; -1. */
+static int
+with_enter_known(PsycoObject *po, vinfo_t *mgr, vinfo_t **exit, vinfo_t **res)
+{
+    PyObject *enter, *exit_func;
+    vinfo_t *vf;
+    int r = PsycoInstance_ClassAttr(po, mgr, LE_SPECIAL_ENTER, &enter);
+    if (r <= 0 || enter == NULL || !PyFunction_Check(enter))
+        return r < 0 ? -1 : 0;
+    r = PsycoInstance_ClassAttr(po, mgr, LE_SPECIAL_EXIT, &exit_func);
+    if (r <= 0 || exit_func == NULL || !PyFunction_Check(exit_func))
+        return r < 0 ? -1 : 0;
+    *res = psyco_call_special(po, enter, mgr, NULL);
+    if (*res == NULL)
+        return -1;
+    Py_INCREF(exit_func);
+    vf = vinfo_new(CompileTime_NewSk(sk_new((long)exit_func, SkFlagPyObj)));
+    *exit = PsycoMethod_New(vf, mgr);
+    vinfo_decref(vf, po);
+    return 1;
+}
+
+/* whether the with's __exit__ is a plain function known now, with its
+   self (with_enter_known's virtual method, or LOAD_SPECIAL's function
+   under its self, *self, NULL for none): *f the function, *self its self */
+static bool
+with_exit_known(vinfo_t *exit, vinfo_t **self, PyObject **f)
+{
+    if (*self == NULL &&
+        exit->source == VirtualTime_New(&psyco_computed_method)) {
+        *self = exit->array->items[iMETHOD_IM_SELF];
+        exit = exit->array->items[iMETHOD_IM_FUNC];
+    }
+    if (*self == NULL || !is_compiletime(exit->source))
+        return false;
+    *f = (PyObject *)CompileTime_Get(exit->source)->value;
+    return PyFunction_Check(*f);
+}
+
+/* f(self, *args[:3]), the with's __exit__ that with_exit_known found */
+static vinfo_t *
+with_exit_call(PsycoObject *po, PyObject *f, vinfo_t *self, vinfo_t *exc,
+               vinfo_t *val, vinfo_t *tb)
+{
+    vinfo_t *args[3] = {exc, val, tb};
+    return psyco_call_special_n(po, f, self, args, 3, NULL);
+}
+
+#if LE_HAS_EXCEPTION_TABLE
+/* WITH_EXCEPT_START's arguments from the exception value: its type, and
+   its traceback, None for none */
+static PyObject *
+cimpl_exc_type(PyObject *value)
+{
+    Py_INCREF(Py_TYPE(value));
+    return (PyObject *)Py_TYPE(value);
+}
+
+static PyObject *
+cimpl_exc_traceback(PyObject *value)
+{
+    PyObject *tb = PyException_GetTraceback(value);
+    if (tb == NULL) {
+        tb = Py_None;
+        Py_INCREF(tb);
+    }
+    return tb;
+}
+
+/* with_exit_call with the exception value's type, value and traceback */
+static vinfo_t *
+with_exit_exc(PsycoObject *po, PyObject *f, vinfo_t *self, vinfo_t *value)
+{
+    vinfo_t *exc, *tb, *r = NULL;
+    exc = psyco_generic_call(
+        po, cimpl_exc_type,
+        CfCommonNewRefPyObjectNoError | CfNoPython | CfNoBlock, "v", value);
+    if (exc == NULL)
+        return NULL;
+    tb = psyco_generic_call(
+        po, cimpl_exc_traceback,
+        CfCommonNewRefPyObjectNoError | CfNoPython | CfNoBlock, "v", value);
+    if (tb != NULL) {
+        r = with_exit_call(po, f, self, exc, value, tb);
+        vinfo_decref(tb, po);
+    }
+    vinfo_decref(exc, po);
+    return r;
+}
+#endif
 
 /* x, a new reference, as the global w found in 'namespace': where x is a
    lazy import's proxy, the module it imports, which also replaces it there
@@ -5462,23 +5614,6 @@ PycException_AtRunTime(PsycoObject *po)
         return false;
     clear_pseudo_exception(po);
     return true;
-}
-
-/* min_max (bltinmodule.c) without key or default, one item at a time */
-static PyObject *
-cimpl_minmax_step(PyObject *best, PyObject *item, long op)
-{
-    if (best != NULL) {
-        int c = PyObject_RichCompareBool(item, best, (int)op);
-        if (c < 0)
-            return NULL;
-        if (c == 0) {
-            Py_INCREF(best);
-            return best;
-        }
-    }
-    Py_INCREF(item);
-    return item;
 }
 
 /* dict_merge_from_seq2's step on 'item', the item at 'index', into 'd':
@@ -7301,7 +7436,14 @@ compile_operators(PsycoObject *po, int opcode, int oparg, int target,
 
         case BINARY_SUBSCR: {
             vinfo_t *sub = unfolded_slice(NTOP(2), NTOP(1));
+            /* a Python __getitem__ may be inlined, its body returning
+               into the instruction's end */
+            po->pr.inline_tail = LE_INLINE_CONT_OP | 2;
+            po->pr.inline_op = (const void *)PsycoObject_GetItem;
+            po->pr.inline_a = NTOP(2);
             x = PsycoObject_GetItem(po, NTOP(2), sub);
+            po->pr.inline_tail = 0;
+            po->pr.inline_op = NULL;
             vinfo_decref(sub, po);
             if (x == NULL)
                 break;
@@ -8916,11 +9058,19 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
         /* where GET_ITER leaves an index or NULL above the iterator, the
            iterator is always a real one, so the index is NULL */
         case GET_ITER:
-            x = PsycoObject_GetIter(po, TOP());
-            if (x == NULL)
-                break;
-            POP_DECREF();
-            PUSH(x);
+            /* LeJIT's own generators over an iterator are given it, its
+               type promoted here as iter()'s would be */
+            if (PsycoIter_HelperCode(po->pr.co)) {
+                if (Psyco_NeedType(po, TOP()) == NULL)
+                    break;
+            }
+            else {
+                x = PsycoObject_GetIter(po, TOP());
+                if (x == NULL)
+                    break;
+                POP_DECREF();
+                PUSH(x);
+            }
             if (LE_HAS_GET_ITER_INDEX)
                 PUSH(psyco_vi_Zero());
             goto fine;
@@ -9232,6 +9382,13 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
                               : psyco_gen_inline_next(po, iter, &v);
             if (inlined < 0)
                 break;
+            if (inlined == 4) {
+                /* a filter dropped the value: the instruction again, from
+                   its merge point, the loop head */
+                JUMPTO(po->pr.next_instr);
+                mp = psyco_next_merge_point(po->pr.merge_points, next_instr);
+                goto fine;
+            }
             if (inlined == 0) {
                 /* a Python __next__ may be inlined, its body returning
                    into the instruction's end */
@@ -9989,16 +10146,18 @@ compile_functions_and_returns(PsycoObject *po, int opcode, int oparg,
                 long mode =
                     CompileTime_Get(po->vlocals.items[slot]->source)->value;
                 vinfo_decref(v, po);
-                if (mode == GENEXPR_ANY)
+                if (mode == GENEXPR_ANY || mode == GENEXPR_CONTAINS)
                     v = psyco_vi_Py_False();
                 else if (mode == GENEXPR_ALL)
                     v = psyco_vi_Py_True();
                 else if (mode == GENEXPR_MIN || mode == GENEXPR_MAX ||
-                         mode == GENEXPR_MIN_KEY || mode == GENEXPR_MAX_KEY) {
-                    v = psyco_minmax_result(po, po->vlocals.items[slot + 1]);
-                    if (v == NULL)
-                        break;
-                }
+                         mode == GENEXPR_MIN_KEY || mode == GENEXPR_MAX_KEY)
+                    v = psyco_vi_None();
+                else if (mode == GENEXPR_MIN_SEEN ||
+                         mode == GENEXPR_MAX_SEEN ||
+                         mode == GENEXPR_MIN_KEY_SEEN ||
+                         mode == GENEXPR_MAX_KEY_SEEN)
+                    v = PsycoTuple_New(1, &po->vlocals.items[slot + 1]);
 #if LE_HAS_SUM_COMPENSATED
                 else if (mode == GENEXPR_SUM_FLOAT ||
                          mode == GENEXPR_SUM_COMPLEX) {
@@ -10110,30 +10269,53 @@ compile_functions_and_returns(PsycoObject *po, int opcode, int oparg,
                 vinfo_decref(*count, po);
                 *count = x;
             }
-            else if (mode == GENEXPR_MIN_KEY || mode == GENEXPR_MAX_KEY) {
-                if (!psyco_minmax_key_step(
-                        po, mode == GENEXPR_MIN_KEY ? Py_LT : Py_GT,
-                        po->vlocals.items[slot + 3],
+            else if (mode == GENEXPR_MIN || mode == GENEXPR_MAX ||
+                     mode == GENEXPR_MIN_KEY || mode == GENEXPR_MAX_KEY ||
+                     mode == GENEXPR_MIN_SEEN || mode == GENEXPR_MAX_SEEN ||
+                     mode == GENEXPR_MIN_KEY_SEEN ||
+                     mode == GENEXPR_MAX_KEY_SEEN) {
+                bool keyed = mode == GENEXPR_MIN_KEY ||
+                             mode == GENEXPR_MAX_KEY ||
+                             mode == GENEXPR_MIN_KEY_SEEN ||
+                             mode == GENEXPR_MAX_KEY_SEEN;
+                bool is_min = mode == GENEXPR_MIN || mode == GENEXPR_MIN_KEY ||
+                              mode == GENEXPR_MIN_SEEN ||
+                              mode == GENEXPR_MIN_KEY_SEEN;
+                bool seen = mode == GENEXPR_MIN_SEEN ||
+                            mode == GENEXPR_MAX_SEEN ||
+                            mode == GENEXPR_MIN_KEY_SEEN ||
+                            mode == GENEXPR_MAX_KEY_SEEN;
+                if (!psyco_minmax_step(
+                        po, is_min ? Py_LT : Py_GT,
+                        keyed ? po->vlocals.items[slot + 3] : NULL, seen,
                         &po->vlocals.items[slot + 1],
                         &po->vlocals.items[slot + 2], v, &x))
                     goto step_failed;
+                /* the code after the first item is another version, the
+                   best's kind known in it */
+                if (!seen) {
+                    vinfo_decref(po->vlocals.items[slot], po);
+                    po->vlocals.items[slot] = vinfo_new(CompileTime_NewSk(
+                        sk_new(keyed ? (is_min ? GENEXPR_MIN_KEY_SEEN
+                                               : GENEXPR_MAX_KEY_SEEN)
+                                     : (is_min ? GENEXPR_MIN_SEEN
+                                               : GENEXPR_MAX_SEEN),
+                               SkFlagFixed)));
+                }
                 /* the item, then its key, as min_max drops them */
                 POP_DECREF();
                 vinfo_xdecref(x, po);
                 PUSH(psyco_vi_None());
                 goto fine;
             }
-            else if (mode == GENEXPR_MIN || mode == GENEXPR_MAX) {
-                x = psyco_generic_call(
-                    po, cimpl_minmax_step, CfCommonNewRefPyObject, "vvl", acc,
-                    v, (long)(mode == GENEXPR_MIN ? Py_LT : Py_GT));
-                if (x == NULL)
-                    goto step_failed;
-                po->vlocals.items[slot + 1] = x;
-                vinfo_decref(acc, po);
-            }
             else {
-                cc = integer_NON_NULL(po, PsycoObject_IsTrue(po, v));
+                if (mode != GENEXPR_CONTAINS)
+                    x = PsycoObject_IsTrue(po, v);
+                else if (LE_HAS_ITERSEARCH_ITEM_FIRST)
+                    x = PsycoObject_RichCompareBool(po, v, acc, Py_EQ);
+                else
+                    x = PsycoObject_RichCompareBool(po, acc, v, Py_EQ);
+                cc = integer_NON_NULL(po, x);
                 if (cc == CC_ERROR)
                     goto step_failed;
                 if (mode == GENEXPR_ALL)
@@ -10144,8 +10326,8 @@ compile_functions_and_returns(PsycoObject *po, int opcode, int oparg,
                     POP_DECREF();
                     PycException_Raise(
                         po, vinfo_new(VirtualTime_New(&EReturn)),
-                        mode == GENEXPR_ANY ? psyco_vi_Py_True()
-                                            : psyco_vi_Py_False());
+                        mode == GENEXPR_ALL ? psyco_vi_Py_False()
+                                            : psyco_vi_Py_True());
                     break;
                 }
             }
@@ -10423,33 +10605,52 @@ compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
         /* __exit__ and its self or NULL (LOAD_SPECIAL) are fifth and
            fourth, under the lasti and the exception saved by
            PUSH_EXC_INFO */
-        case WITH_EXCEPT_START:
-            x = psyco_generic_call(po, cimpl_with_exit_exc_self,
-                                   CfCommonNewRefPyObject, "vvv", NTOP(5),
-                                   NTOP(4), TOP());
+        case WITH_EXCEPT_START: {
+            vinfo_t *self = psyco_knowntobe(NTOP(4), 0) ? NULL : NTOP(4);
+            PyObject *f;
+            if (with_exit_known(NTOP(5), &self, &f))
+                x = with_exit_exc(po, f, self, TOP());
+            else
+                x = psyco_generic_call(po, cimpl_with_exit_exc_self,
+                                       CfCommonNewRefPyObject, "vvv", NTOP(5),
+                                       NTOP(4), TOP());
             if (x == NULL)
                 break;
             PUSH(x);
             goto fine;
+        }
 #elif LE_HAS_EXCEPTION_TABLE
         /* __exit__ is fourth, under the lasti and the exception
            saved by PUSH_EXC_INFO */
-        case WITH_EXCEPT_START:
-            x = psyco_generic_call(po, cimpl_with_exit_exc,
-                                   CfCommonNewRefPyObject, "vv", NTOP(4),
-                                   TOP());
+        case WITH_EXCEPT_START: {
+            vinfo_t *self = NULL;
+            PyObject *f;
+            if (with_exit_known(NTOP(4), &self, &f))
+                x = with_exit_exc(po, f, self, TOP());
+            else
+                x = psyco_generic_call(po, cimpl_with_exit_exc,
+                                       CfCommonNewRefPyObject, "vv", NTOP(4),
+                                       TOP());
             if (x == NULL)
                 break;
             PUSH(x);
             goto fine;
+        }
 #elif LE_HAS_OPCODE_WITH_EXCEPT_START
-        case WITH_EXCEPT_START:
-            x = psyco_generic_call(po, cimpl_call_exit, CfCommonNewRefPyObject,
-                                   "vvvv", NTOP(7), TOP(), NTOP(2), NTOP(3));
+        case WITH_EXCEPT_START: {
+            vinfo_t *self = NULL;
+            PyObject *f;
+            if (with_exit_known(NTOP(7), &self, &f))
+                x = with_exit_call(po, f, self, TOP(), NTOP(2), NTOP(3));
+            else
+                x = psyco_generic_call(po, cimpl_call_exit,
+                                       CfCommonNewRefPyObject, "vvvv", NTOP(7),
+                                       TOP(), NTOP(2), NTOP(3));
             if (x == NULL)
                 break;
             PUSH(x);
             goto fine;
+        }
 #endif
 
         case BREAK_LOOP:
@@ -10560,8 +10761,17 @@ compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
         /* with: the special method and its self over it, or the bound
            attribute and a NULL */
         case LOAD_SPECIAL: {
-            vinfo_array_t *array = array_new(1);
+            vinfo_array_t *array;
             int unbound;
+            if (load_special_known(po, oparg, TOP(), &x)) {
+                POP(v);
+                PUSH(x);
+                PUSH(v);
+                goto fine;
+            }
+            if (PycException_Occurred(po))
+                break;
+            array = array_new(1);
             u = psyco_generic_call(po, cimpl_load_special,
                                    CfCommonIntBoolOrError, "vlA", TOP(),
                                    (long)oparg, array);
@@ -10591,7 +10801,17 @@ compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
         /* with: the bound __exit__ replaces the manager, and
            __enter__'s result goes over it */
         case BEFORE_WITH: {
-            vinfo_array_t *array = array_new(2);
+            vinfo_array_t *array;
+            int known = with_enter_known(po, TOP(), &v, &x);
+            if (known < 0)
+                break;
+            if (known > 0) {
+                POP_DECREF();
+                PUSH(v);
+                PUSH(x);
+                goto fine;
+            }
+            array = array_new(2);
             if (!psyco_generic_call(po, cimpl_before_with, CfCommonIntZeroOk,
                                     "vA", TOP(), array)) {
                 array_release(array);
@@ -10734,7 +10954,20 @@ compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
            (EReturn, EBreak, EContinue), or an exception's six items
            under an EXCEPT_HANDLER block. */
         case SETUP_WITH: {
-            vinfo_array_t *array = array_new(2);
+            vinfo_array_t *array;
+            int known = with_enter_known(po, TOP(), &v, &x);
+            if (known < 0)
+                break;
+            if (known > 0) {
+                POP_DECREF();
+                PUSH(v);
+                block_setup(po, SETUP_FINALLY,
+                            INSTR_OFFSET() + LE_JUMP_BYTES(oparg),
+                            STACK_LEVEL());
+                PUSH(x);
+                goto fine;
+            }
+            array = array_new(2);
             if (!psyco_generic_call(po, cimpl_setup_with, CfCommonIntZeroOk,
                                     "vA", TOP(), array)) {
                 array_release(array);
@@ -10785,9 +11018,14 @@ compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
                 /* an exception: exit(type, value, tb), then ceval's
                    shift of the saved exception down over __exit__'s
                    slot, with NULL where the type was */
-                x = psyco_generic_call(po, cimpl_call_exit,
-                                       CfCommonNewRefPyObject, "vvvv", sp[-7],
-                                       sp[-1], sp[-2], sp[-3]);
+                vinfo_t *self = NULL;
+                PyObject *f;
+                if (with_exit_known(sp[-7], &self, &f))
+                    x = with_exit_call(po, f, self, sp[-1], sp[-2], sp[-3]);
+                else
+                    x = psyco_generic_call(po, cimpl_call_exit,
+                                           CfCommonNewRefPyObject, "vvvv",
+                                           sp[-7], sp[-1], sp[-2], sp[-3]);
                 if (x == NULL)
                     break;
                 vinfo_decref(sp[-7], po);
@@ -10807,9 +11045,17 @@ compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
             extra_assert(psyco_knowntobe(TOP(), (long)Py_None) ||
                          psyco_knowntobe(TOP(), 0) ||
                          Psyco_KnownType(TOP()) == &PyTuple_Type);
-            x = psyco_generic_call(po, cimpl_call_exit, CfCommonNewRefPyObject,
-                                   "vlll", NTOP(2), (long)Py_None,
-                                   (long)Py_None, (long)Py_None);
+            {
+                vinfo_t *self = NULL, *none = psyco_vi_None();
+                PyObject *f;
+                if (with_exit_known(NTOP(2), &self, &f))
+                    x = with_exit_call(po, f, self, none, none, none);
+                else
+                    x = psyco_generic_call(
+                        po, cimpl_call_exit, CfCommonNewRefPyObject, "vlll",
+                        NTOP(2), (long)Py_None, (long)Py_None, (long)Py_None);
+                vinfo_decref(none, po);
+            }
             if (x == NULL)
                 break;
             POP(v);
@@ -11661,6 +11907,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             /* a generator compiled into its consumer's loop */
             bool gen = psyco_generator_mode(po) == GENEXPR_INLINED;
             bool ends_loop = level_ends_loop(po);
+            bool stop_gives = level_stop_gives(po);
             bool ran_python;
             int left_place;
             if (PycException_Is(po, &EYield)) {
@@ -11780,7 +12027,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             po->pr.inline_ran_python =
                 ((po->pr.inline_saved >> depth) & 1) | ran_python;
             po->pr.inline_saved &= ~(1 << depth);
-            if (!returned || gen) {
+            if ((!returned && !stop_gives) || gen) {
                 vinfo_decref(cont, po);
                 cont = NULL;
             }
@@ -11843,6 +12090,29 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                     at_jump_target = 1;
                     continue;
                 }
+            }
+
+            /* a StopIteration from next()'s __next__ gives the default
+               as the call's result, adding no traceback entry */
+            if (stop_gives && !returned) {
+                int stop =
+                    PycException_IsPython(po)
+                        ? runtime_NON_NULL_t(po, PycException_Matches(
+                                                     po, PyExc_StopIteration))
+                        : 0;
+                if (stop < 0) {
+                    vinfo_decref(cont, po);
+                    break;
+                }
+                if (stop) {
+                    PycException_Clear(po);
+                    inline_result = cont->array->items[LE_CONT_SAVED];
+                    vinfo_incref(inline_result);
+                    inline_cont = cont;
+                    continue;
+                }
+                vinfo_decref(cont, po);
+                cont = NULL;
             }
 
             /* stack unwind goes on in the parent frame */

@@ -1186,6 +1186,24 @@ def MEMBER_EX_ERROR_FROM_TYPE():
 
 
 @probe
+def GETATTR_SETS_ERROR_CONTEXT():
+    """an AttributeError a __getattr__ raises gets the object and the name
+    from the load (run)"""
+    class F(object):
+        def __getattr__(self, name):
+            raise AttributeError(name)
+    x = F()
+    e = _error(getattr, x, 'zzz')
+    if not isinstance(e, AttributeError):
+        raise Unanswered('__getattr__: %r' % e)
+    if not hasattr(e, 'obj'):
+        return False, 'AttributeError has no obj'
+    if e.obj is x and e.name == 'zzz':
+        return True, 'AttributeError.obj is the object'
+    raise Unanswered('AttributeError.obj is %r' % (e.obj,))
+
+
+@probe
 def POW_KEYWORDS():
     """pow(base=2, exp=3) works (run)"""
     e = _error(lambda: pow(base=2, exp=3))
@@ -1258,6 +1276,36 @@ def TUPLE_LENGTH_HINT():
 
     tuple(A())
     return bool(calls), 'tuple(x) called __len__ %d times' % len(calls)
+
+
+@probe
+def ITERSEARCH_ITEM_FIRST():
+    """x in y, iterating y, compares each item first: item == x (run)"""
+    calls = []
+
+    class E(object):
+        def __init__(self, name):
+            self.name = name
+
+        def __eq__(self, other):
+            calls.append(self.name)
+            return False
+
+    E('x') in iter([E('item')])
+    if len(calls) != 1:
+        raise Unanswered('x in y called __eq__ %d times' % len(calls))
+    return calls == ['item'], 'x in y called %s.__eq__' % calls[0]
+
+
+@probe
+def ITERSEARCH_KEEPS_ERRORS():
+    """x in y keeps an error other than TypeError that iter(y) raised (run)"""
+    class R(object):
+        def __iter__(self):
+            raise KeyError('own')
+
+    e = _error(lambda: 1 in R())
+    return isinstance(e, KeyError), 'x in y raised %r' % e
 
 
 @probe

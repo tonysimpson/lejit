@@ -100,7 +100,10 @@ def param_referents(n):
         box.a = i
         g = reads(box)
         out.append(next(g))
-        out.append(any(r is box for r in gc.get_referents(g)))
+        # CPython 3.9 and earlier list the frame, which lists the locals
+        near = gc.get_referents(g)
+        out.append(any(r is box for r in near + [r for x in near
+                                                 for r in gc.get_referents(x)]))
         box.a = 100
         out.append(next(g))
     return out

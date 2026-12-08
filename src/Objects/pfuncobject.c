@@ -12,6 +12,7 @@
  * (psyfunc.c:psyco_call_closure).
  */
 #include "pfuncobject.h"
+#include "ptypeobject.h"
 #include "../generators.h"
 #include "../psyfunc.h"
 #include "pclassobject.h"
@@ -240,6 +241,14 @@ psyco_gen_new_real(PsycoObject *po, vinfo_t *vfunc, vinfo_t *vparams)
     return g;
 }
 
+static PyCodeObject *
+pending_code_of(vinfo_t *v)
+{
+    return (PyCodeObject *)CompileTime_Get(
+               v->array->items[iGENEXPR_CODE]->source)
+        ->value;
+}
+
 static bool
 compute_genexpr(PsycoObject *po, vinfo_t *v)
 {
@@ -249,7 +258,18 @@ compute_genexpr(PsycoObject *po, vinfo_t *v)
     a = vinfo_getitem(v, iGENEXPR_ARGS);
     if (f == NULL || a == NULL)
         return false;
-    /* LeJIT makes the generator, the call only where it can't */
+    /* LeJIT makes the generator, the call only where it can't; one of
+       LeJIT's own over an iterator is that iterator */
+    if (PsycoIter_HelperCode(pending_code_of(v))) {
+        psyco_assert(PsycoTuple_Load(a) == 1);
+        g = PsycoIter_HelperReal(po, pending_code_of(v),
+                                 PsycoTuple_GET_ITEM(a, 0), NULL, false);
+        if (g == NULL)
+            return false;
+        vinfo_array_shrink(po, v, 0);
+        vinfo_move(po, v, g);
+        return true;
+    }
     g = psyco_gen_new_real(po, f, a);
     if (g == NULL)
         return false;

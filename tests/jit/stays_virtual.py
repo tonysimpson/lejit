@@ -5,7 +5,10 @@ tested by `in` and `not in` and hashed, calling its __contains__ and
 __hash__ (contains_hash);
 or a generator or its frame: one consumed by a for loop, its body with two
 yields and a loop of its own (for_generator), one summed (sum_generator), an instance's iterated by sum(), list(),
-max(), any() and enumerate() (instance_consumers),
+max(), any() and enumerate() (instance_consumers), one max(), min() and
+list() take (max_list_generator), and iterator classes',
+__getitem__ sequences' and generators' run by any(), `in`, next() with a
+default, filter() and zip() of one instance twice (instance_loops),
 one that yields from another (yield_from), one with a try away from
 its yield (try_generator), one whose body calls a function that makes an
 instance (called_in_generator), and
@@ -37,7 +40,12 @@ kept raw, appended to, stored into and walked; or a list of tuples of an
 int and an instance, unpacked (tuple_list), and such a tuple stored in an
 instance's slot and read back (tuple_slot); or a set of ints added to,
 tested and iterated (int_set), or of the id()s of instances in a list,
-which stay compact, iterated too (id_set).
+which stay compact, iterated too (id_set), or of the instances
+themselves, hashed by id() (instance_set) or by their own __hash__ and
+__eq__ (hashed_set); or an instance a with
+statement enters and leaves, not bound to a name, which a frame with
+handlers would make real (with_block), hasattr() asks about
+(hasattr_block) or an attribute of which is deleted (del_block).
 Counts the object
 allocator's allocations outside compiles (testing.c:le_allocs_begin), and
 blocks made real, after the loops are warm.
@@ -156,6 +164,55 @@ def instance_consumers(n):
         a += sum(Pair(i)) + len(list(Pair(i))) + max(Pair(i)) + any(Pair(i))
         for k, v in enumerate(Pair(i)):
             a += k
+    return a
+
+
+class Countdown:
+    def __init__(self, n):
+        self.n = n
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self.n <= 0:
+            raise StopIteration
+        self.n -= 1
+        return self.n
+
+
+class Seq:
+    def __init__(self, a):
+        self.a = a
+
+    def __getitem__(self, i):
+        if i > 2:
+            raise IndexError
+        return self.a + i
+
+
+def instance_loops(n):
+    # none ends by an exception, which CPython allocates too
+    a = 0
+    for i in range(n):
+        a += any(Countdown(2)) + (1 in Countdown(3)) + (i + 1 in Seq(i))
+        a += (9 in Pair(i)) + next(Countdown(1), 5)
+        for v in filter(None, Pair(i)):
+            a += v
+        for x, y in zip(Pair(i), Pair(i)):
+            a += x - y
+    return a
+
+
+def two(i):
+    yield i
+    yield 2
+
+
+def max_list_generator(n):
+    a = 0
+    for i in range(n):
+        a += max(two(i)) + min(two(i)) + len(list(two(i)))
     return a
 
 
@@ -580,14 +637,97 @@ def id_set(n):
     return s
 
 
-LOOPS = [fast_class, point, contains_hash, id_compare, id_compact_tree, for_generator, sum_generator, instance_consumers, zip_generators,
+class Managed:
+    def __init__(self, x):
+        self.x = x
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, tp, value, tb):
+        return False
+
+
+def with_block(n):
+    a = 0
+    for i in range(n):
+        with Managed(i):
+            a += i
+    return a
+
+
+def hasattr_block(n):
+    a = 0
+    for i in range(n):
+        p = Point(i, 2)
+        a += hasattr(p, 'x') + hasattr(p, 'z')
+    return a
+
+
+def del_block(n):
+    a = 0
+    for i in range(n):
+        p = Point(i, 2)
+        p.z = i
+        del p.x
+        a += p.z + hasattr(p, 'x')
+    return a
+
+
+def instance_set(n):
+    s = 0
+    for r in range(n // 100):
+        nodes = []
+        for i in range(10):
+            nodes.append(Node(i, i))
+        seen = set()
+        for i in range(100):
+            p = nodes[i * 7 % 10]
+            if p not in seen:
+                seen.add(p)
+                s += p.x
+        for p in seen:
+            s += p.y
+        seen.discard(nodes[0])
+        s += len(seen)
+    return s
+
+
+class Hashed:
+    def __init__(self, k):
+        self.k = k
+
+    def __hash__(self):
+        return self.k & 3
+
+    def __eq__(self, other):
+        return self.k == other.k
+
+
+def hashed_set(n):
+    s = 0
+    for r in range(n // 100):
+        seen = set()
+        for i in range(100):
+            seen.add(Hashed(i * 7 % 13))
+        for p in seen:
+            s += p.k
+        s += Hashed(5) in seen
+        seen.discard(Hashed(6))
+        s += len(seen)
+    return s
+
+
+LOOPS = [fast_class, point, contains_hash, id_compare, id_compact_tree, for_generator, sum_generator, instance_consumers, max_list_generator, instance_loops,
+         zip_generators,
          enumerate_generator, map_generator, yield_from, try_generator,
          called_in_generator, zip_mixed,
          extend_generator, dict_generator, max_key_generator,
          update_generator, generator_walk, compact_tree, compact_floats, returned_tree,
          rebuilt_walk, unlinked_walk, dead_at_head, branched_init,
          node_list, comprehension_list, returned_list, filled_later, int_list,
-         float_list, tuple_list, tuple_slot, int_set, id_set]
+         float_list, tuple_list, tuple_slot, int_set, id_set, with_block,
+         hasattr_block, del_block, instance_set, hashed_set]
 # loops that make a block real each pass for now: not checked for it
 MAKE_REAL = {branched_init}
 failed = 0
