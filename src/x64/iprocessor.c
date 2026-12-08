@@ -482,14 +482,14 @@ _Static_assert(LE_GEN_POOL_MIN == 512,
 /* The start stub's common path, entered as the stub is: a block's body
    started with no C where a value's context sends None, its code's
    record says how (psyco.h:le_code_extra_t.body_fast), its entry is
-   compiled for its function's globals and builtins, no parameter is a
-   block's word, and this thread's free list has a stack of the class the
-   body needs. It does what le_gen_start_enter does: takes the stack as
-   le_gen_stack_new does, fills its top, moves the parameters over from
-   the block, empties the slots after them, gives each free variable its
-   cell from the closure, moves a generator expression's iterator over,
-   and goes to the entry on the stack. Anything
-   else goes to 'slow', RAX, R10 and R11 as they came. */
+   compiled for its function's globals and builtins, and this thread's
+   free list has a stack of the class the body needs. It does what
+   le_gen_start_enter does: takes the stack as le_gen_stack_new does,
+   fills its top, moves the parameters' words over from the block,
+   empties the slots after them, gives each free variable its cell from
+   the closure, moves a generator expression's iterator over, and goes
+   to the entry on the stack. Anything else goes to 'slow', RAX, R10 and
+   R11 as they came. */
 static code_t *
 gen_start_inline(code_t *code, code_t *slow)
 {
@@ -542,18 +542,6 @@ gen_start_inline(code_t *code, code_t *slow)
     CMP_R_O(REG_X64_RCX, REG_X64_RSI, CODE_EXTRA_AT(body_globals_version));
 #endif
     FAR_COND_JUMP_TO(slow, CC_NE);
-    /* no parameter a block's word, which C makes real */
-    MOV_R_O(REG_X64_RCX, REG_X64_RSI, CODE_EXTRA_AT(body_nparams));
-    LEA_R_O(REG_X64_R8, REG_X64_R11, 3 * (long)sizeof(long));
-    loop = code;
-    TEST_R_R(REG_X64_RCX, REG_X64_RCX);
-    BEGIN_SHORT_COND_JUMP(2, CC_E);
-    TEST_I8_BO(REG_X64_R8, 0, LE_COMPACT_TAG);
-    FAR_COND_JUMP_TO(slow, CC_NE);
-    ADD_R_I8(REG_X64_R8, sizeof(long));
-    SUB_R_I8(REG_X64_RCX, 1);
-    JUMP_TO(loop);
-    END_SHORT_JUMP(2);
     /* the class: the smallest whose memory holds the header, the stack
        the body needs and what it doesn't count (le_gen_stack_new) */
     MOV_R_O(REG_X64_R8, REG_X64_RSI, CODE_EXTRA_AT(body_stack));

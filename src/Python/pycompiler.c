@@ -1577,6 +1577,29 @@ stack_words_taken(PsycoObject *po)
     return true;
 }
 
+/* a body's parameters at its entry, each a real object or a block's word
+   (generators.c:le_gen_start_enter), read as what they hold, their
+   references the frame's */
+static bool
+params_words_read(PsycoObject *po)
+{
+    PyCodeObject *co = po->pr.co;
+    int i;
+    po->pr.params_words = 0;
+    for (i = 0; i < le_code_nlocalsplus(co); i++) {
+        vinfo_t *w = LOC_LOCALS_PLUS[i], *v;
+        if (le_gen_body_slot(co, i) != LE_GEN_SLOT_PARAM)
+            continue;
+        w->source = remove_rtref(w->source);
+        v = PsycoCompact_ValueTaken(po, w);
+        if (v == NULL)
+            return false;
+        LOC_LOCALS_PLUS[i] = v;
+        vinfo_decref(w, po);
+    }
+    return true;
+}
+
 #if !LE_HAS_INTERPRETER_FRAME
 /* stores the constant 'value' in the field 'df' (item 'index' of it) of
    'vi' */
@@ -6423,6 +6446,21 @@ yield_from_traced(PsycoObject *po, int at)
 }
 #endif
 
+/* Around a body's pause: the frame's instances stay compact across it,
+   as across a call (psyfunc.c:gen_send), a read of the paused body's
+   frame finding them through the yield's record; after the resume
+   ('resumed', which may have run Python), each is checked for having
+   been made real (pobject.c:PsycoInstance_AfterCall). False on an
+   error. */
+static bool
+pause_blocks(PsycoObject *po, bool resumed)
+{
+    if (resumed)
+        return PsycoInstance_AfterCall(po, NULL);
+    return PsycoInstance_MakeCompact(po, &po->vlocals) >= 0 &&
+           PsycoCompact_OwnBorrowed(po, NULL);
+}
+
 /* A yield from a generator's body on its tiny stack (generators.h): the
    value on top returned to the resumer, the resumer owning it, and, when
    a resume calls the code after it, what was sent in its place, or the
@@ -6451,16 +6489,20 @@ yield_body(PsycoObject *po, int next_instr, int *jump)
     if (at_await && !anext_made_real(po))
         return -1;
     do {
-        /* the frame's instances real, as a read of the paused body's frame
-           needs them */
         if (!po->pr.resume_only &&
             (!pause_exc_swap(po, next_instr - LE_UNIT, false) ||
-             !PsycoInstance_MakeReal(po)))
+             !pause_blocks(po, false)))
             return -1;
         r = psyco_gen_yield(po, TOP(), &sent, await_pause);
         po->pr.resume_only = 0;
-        if (r < 0 || !pause_exc_swap(po, next_instr - LE_UNIT, true))
+        if (r < 0)
             return -1;
+        if (!pause_blocks(po, true) ||
+            !pause_exc_swap(po, next_instr - LE_UNIT, true)) {
+            if (r == 1)
+                vinfo_decref(sent, po);
+            return -1;
+        }
         po->pr.from_yield = 1;
         POP_DECREF();
         if (r >= 2) {
@@ -9079,7 +9121,7 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
                 if (!anext_made_real(po))
                     break;
                 do {
-                    if (!po->pr.resume_only && !PsycoInstance_MakeReal(po)) {
+                    if (!po->pr.resume_only && !pause_blocks(po, false)) {
                         r = -1;
                         break;
                     }
@@ -9087,6 +9129,12 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
                     po->pr.resume_only = 0;
                     if (r < 0)
                         break;
+                    if (!pause_blocks(po, true)) {
+                        if (r == 1)
+                            vinfo_decref(sent, po);
+                        r = -1;
+                        break;
+                    }
                     POP_DECREF();
                     if (r == 1) {
                         /* sent: the YIELD_FROM again */
@@ -11188,6 +11236,8 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                replay from a snapshot taken here does the
                same, as the flag is part of the snapshot. */
             if (!stack_words_taken(po))
+                break;
+            if (po->pr.params_words && !params_words_read(po))
                 break;
             /* the instruction a hand-off waited in has ended: ceval takes
                the frame over from here, as at an eval_breaker test's
