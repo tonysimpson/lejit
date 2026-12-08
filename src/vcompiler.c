@@ -1110,7 +1110,8 @@ mp_cap(mergepoint_t *mp)
 DEFINEFN bool
 mp_capped(mergepoint_t *mp)
 {
-    return MP_BLOCK_CAP > 0 && mp != NULL && mp->blocks >= mp_cap(mp);
+    return MP_BLOCK_CAP > 0 && mp != NULL && !mp->uncapped &&
+           mp->blocks >= mp_cap(mp);
 }
 
 /* whether 'a', at nesting 'depth', holds a compact block, other than

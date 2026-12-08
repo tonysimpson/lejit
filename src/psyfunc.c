@@ -4692,6 +4692,44 @@ cimpl_iter_over_new(PyTypeObject *tp, PyObject *extra, PyObject *iters)
     return r;
 }
 
+/* lejit._core._real_over(tp, extra, iters): the real zip, enumerate, map
+   or filter tp over the iterators 'iters', a tuple, holding them as they
+   are: their iter() is not called again (a standin's __real__) */
+DEFINEFN PyObject *
+le_real_over(PyObject *self, PyObject *args)
+{
+    PyTypeObject *tp;
+    PyObject *extra, *iters, *stepped, *r;
+    Py_ssize_t i, n;
+    if (!PyArg_ParseTuple(args, "O!OO!", &PyType_Type, &tp, &extra,
+                          &PyTuple_Type, &iters))
+        return NULL;
+    if (tp != &PyZip_Type && tp != &PyEnum_Type && tp != &PyMap_Type &&
+        tp != &PyFilter_Type) {
+        PyErr_SetString(PyExc_TypeError, "lejit: not zip, enumerate, map or filter");
+        return NULL;
+    }
+    n = PyTuple_GET_SIZE(iters);
+    if ((tp == &PyEnum_Type || tp == &PyFilter_Type) && n != 1) {
+        PyErr_SetString(PyExc_TypeError, "lejit: one iterator");
+        return NULL;
+    }
+    stepped = PyTuple_New(n);
+    if (stepped == NULL)
+        return NULL;
+    for (i = 0; i < n; i++) {
+        PyObject *it = PsycoIter_Stepped(PyTuple_GET_ITEM(iters, i));
+        if (it == NULL) {
+            Py_DECREF(stepped);
+            return NULL;
+        }
+        PyTuple_SET_ITEM(stepped, i, it);
+    }
+    r = cimpl_iter_over_new(tp, extra, stepped);
+    Py_DECREF(stepped);
+    return r;
+}
+
 static bool
 compute_iter_over(PsycoObject *po, vinfo_t *v)
 {

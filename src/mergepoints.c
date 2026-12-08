@@ -34,6 +34,7 @@
 #include "vcompiler.h"
 #include "codemanager.h"
 #include "Python/pycompiler.h"
+#include "Objects/ptypeobject.h"
 
 /* What the rest of LeJIT holds of a report: one of its two views, all its
    merge points or none (psyco_inline_merge_points) */
@@ -869,6 +870,8 @@ _find_merge_points(PyCodeObject *co, const le_instr_t *decoded, int ndecoded,
                 entry_count_index * LE_UNIT;
             report->mergepoints[mergepoint_index].loop_head =
                 is_loop_head[entry_count_index];
+            report->mergepoints[mergepoint_index].uncapped =
+                le_standin_code(co);
             mergepoint_index++;
         }
     }

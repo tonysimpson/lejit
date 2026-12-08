@@ -894,6 +894,86 @@ done:
     return ok;
 }
 
+/* the standins, by pointer: compared, never hashed, as frame walks and
+   making blocks real test them at run time */
+#define STANDINS_MAX 64
+static PyObject *standin_builtin[STANDINS_MAX], *standin_obj[STANDINS_MAX];
+static int nstandins;
+static PyObject *standin_file;
+
+DEFINEFN bool
+le_standin_code(PyCodeObject *co)
+{
+    return standin_file != NULL && co != NULL &&
+           co->co_filename == standin_file;
+}
+
+DEFINEFN PyObject *
+le_standin_builtin(PyObject *cls)
+{
+    int i;
+    for (i = 0; i < nstandins; i++)
+        if (standin_obj[i] == cls)
+            return standin_builtin[i];
+    return NULL;
+}
+
+/* a builtin's call is the standin's, but in a standin, whose own calls of
+   the builtin (__real__'s) are CPython's. A call with keywords is the
+   builtin's: standins take their arguments by position. */
+DEFINEFN PyObject *
+le_standin_of(PsycoObject *po, vinfo_t *callable, vinfo_t *kw)
+{
+    PyObject *b;
+    int i;
+    if (nstandins == 0 || !psyco_knowntobe(kw, 0) ||
+        !is_compiletime(callable->source) ||
+        le_standin_code(po->pr.co))
+        return NULL;
+    b = (PyObject *)CompileTime_Get(callable->source)->value;
+    for (i = 0; i < nstandins; i++)
+        if (standin_builtin[i] == b)
+            return standin_obj[i];
+    return NULL;
+}
+
+/* lejit._core._standin(builtin, standin): compiled code calls standin in
+   place of builtin; every standin's code is in one file, its code
+   objects' co_filename, held for good */
+DEFINEFN PyObject *
+le_standin_add(PyObject *self, PyObject *args)
+{
+    PyObject *b, *o, *file;
+    int i;
+    if (!PyArg_ParseTuple(args, "OOU", &b, &o, &file))
+        return NULL;
+    if (standin_file != NULL && file != standin_file) {
+        PyErr_SetString(PyExc_ValueError,
+                        "lejit: every standin is in one file");
+        return NULL;
+    }
+    for (i = 0; i < nstandins && standin_builtin[i] != b; i++);
+    if (i == STANDINS_MAX) {
+        PyErr_SetString(PyExc_ValueError, "lejit: too many standins");
+        return NULL;
+    }
+    Py_INCREF(b);
+    Py_INCREF(o);
+    if (i == nstandins)
+        nstandins++;
+    else {
+        Py_DECREF(standin_builtin[i]);
+        Py_DECREF(standin_obj[i]);
+    }
+    standin_builtin[i] = b;
+    standin_obj[i] = o;
+    if (standin_file == NULL) {
+        Py_INCREF(file);
+        standin_file = file;
+    }
+    Py_RETURN_NONE;
+}
+
 DEFINEFN bool
 PsycoIter_HelperCode(PyCodeObject *co)
 {
@@ -949,6 +1029,26 @@ PsycoIter_Unstepped(PyObject *o)
 
 /* the iterator 'it', or a stepper of it where its iter() is a Python
    __iter__ */
+static PyObject *
+cimpl_iter_real(PyObject *it);
+
+DEFINEFN PyObject *
+PsycoIter_Stepped(PyObject *it)
+{
+    return cimpl_iter_real(it);
+}
+
+/* lejit._core._real(o): o as code outside compiled code sees it, the
+   builtin's object its standin's __real__ gives for a standin's own */
+DEFINEFN PyObject *
+le_standin_real(PyObject *self, PyObject *o)
+{
+    if (le_standin_builtin((PyObject *)Py_TYPE(o)) != NULL)
+        return PyObject_CallMethod(o, "__real__", NULL);
+    Py_INCREF(o);
+    return o;
+}
+
 static PyObject *
 cimpl_iter_real(PyObject *it)
 {

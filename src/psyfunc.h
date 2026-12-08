@@ -14,6 +14,8 @@
    held for as long as the code is, gives the keyword-only defaults the
    call is compiled with; with NULL, a call that needs one is the real
    call. */
+EXTERNFN PyObject *
+le_real_over(PyObject *self, PyObject *args);
 EXTERNFN vinfo_t *
 psyco_call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
                   vinfo_t *vglobals, vinfo_t *vdefaults, vinfo_t *arg_tuple,

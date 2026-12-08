@@ -4,6 +4,7 @@
 #include "Python/pyruntime.h"
 #include "Objects/pmethodobject.h"
 #include "Objects/pobject.h"
+#include "Objects/ptypeobject.h"
 #include "arenas.h"
 #include "codemanager.h"
 #include "dispatcher.h"
@@ -667,6 +668,12 @@ error:
 static PyMethodDef module_methods[] = {
     {"_start", le_start, METH_NOARGS, "Put in the eval hook (lejit.start)."},
     {"_stop", le_stop, METH_NOARGS, "Take out the eval hook (lejit.stop)."},
+    {"_standin", le_standin_add, METH_VARARGS,
+     "Compile a standin in place of a builtin (lejit._internal.standin)."},
+    {"_real", le_standin_real, METH_O,
+     "The object as code outside compiled code sees it."},
+    {"_real_over", le_real_over, METH_VARARGS,
+     "A real zip, enumerate, map or filter over iterators as they are."},
     {"_layouts", le_layouts, METH_NOARGS,
      "{struct: size} of the copied structs, as this interpreter shows them."},
     {NULL, NULL, 0, NULL}};

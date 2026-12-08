@@ -2046,8 +2046,8 @@ static void
 traceback_at(PsycoObject *po, int lasti)
 {
     int lineno;
-    /* LeJIT's own generators over an iterator stand for no frame */
-    if (PsycoIter_HelperCode(po->pr.co))
+    /* LeJIT's own code stands for no frame */
+    if (PsycoIter_HelperCode(po->pr.co) || le_standin_code(po->pr.co))
         return;
     lineno = PyCode_Addr2Line(po->pr.co, lasti);
     /* the frame_obj word, given when this frame catches the exception, so

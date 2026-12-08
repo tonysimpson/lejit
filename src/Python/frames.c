@@ -541,14 +541,15 @@ walk_frame_found(le_walk_t *w)
 static bool
 walk_step(le_walk_t *w);
 
-/* LeJIT's own generators over an iterator (ptypeobject.h:
-   PsycoIter_HelperCode) stand for no frame of CPython's: passed over */
+/* LeJIT's own code, its generators over an iterator and its standins
+   (ptypeobject.h), stands for no frame of CPython's: passed over */
 DEFINEFN bool
 le_walk_next(le_walk_t *w)
 {
     while (walk_step(w))
         if (w->rec == NULL ||
-            !PsycoIter_HelperCode(w->rec->frame[w->level].f_code))
+            !(PsycoIter_HelperCode(w->rec->frame[w->level].f_code) ||
+              le_standin_code(w->rec->frame[w->level].f_code)))
             return true;
     return false;
 }

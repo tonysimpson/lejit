@@ -4398,7 +4398,7 @@ instance_compact(PsycoObject *po, vinfo_t *v)
         n = instance_room(v);
         extra_assert(nset <= n);
     }
-    else if (s == nset) {
+    else {
         n = layout_count(tp);
         LE_LOG_READ(po, n, 0);
         if (n < nset)

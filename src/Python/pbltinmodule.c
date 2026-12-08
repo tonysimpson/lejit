@@ -2649,7 +2649,18 @@ ptype_call(PsycoObject *po, vinfo_t *vtype, vinfo_t *varg, vinfo_t *vkw)
            forgotten after a call that may assign __class__: read it again */
         if (vt != NULL && is_runtime(vt->source))
             return psyco_get_field(po, v, FMUT(OB_type));
-        return psyco_get_field(po, v, OB_type);
+        vt = psyco_get_field(po, v, OB_type);
+        /* a standin's object is the builtin's, to type() */
+        if (vt != NULL && is_compiletime(vt->source)) {
+            PyObject *b = le_standin_builtin(
+                (PyObject *)CompileTime_Get(vt->source)->value);
+            if (b != NULL) {
+                vinfo_decref(vt, po);
+                Py_INCREF(b);
+                return vinfo_new(CompileTime_NewSk(sk_new((long)b, SkFlagPyObj)));
+            }
+        }
+        return vt;
     }
     tp = Psyco_NeedType(po, v);
     if (tp == NULL)

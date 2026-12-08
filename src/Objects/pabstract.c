@@ -176,7 +176,17 @@ PsycoObject_Call(PsycoObject *po, vinfo_t *callable_object, vinfo_t *args,
                  vinfo_t *kw)
 { /* 'kw' may not be NULL */
     ternaryfunc call;
-    PyTypeObject *tp = Psyco_NeedType(po, callable_object);
+    PyTypeObject *tp;
+    PyObject *standin = le_standin_of(po, callable_object, kw);
+    if (standin != NULL) {
+        vinfo_t *vs, *r;
+        Py_INCREF(standin);
+        vs = vinfo_new(CompileTime_NewSk(sk_new((long)standin, SkFlagPyObj)));
+        r = PsycoObject_Call(po, vs, args, kw);
+        vinfo_decref(vs, po);
+        return r;
+    }
+    tp = Psyco_NeedType(po, callable_object);
     if (tp == NULL)
         return NULL;
 

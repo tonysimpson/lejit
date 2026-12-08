@@ -97,4 +97,25 @@ PsycoIter_HelperReal(PsycoObject *po, PyCodeObject *co, vinfo_t *first,
 EXTERNFN PyObject *
 PsycoIter_Unstepped(PyObject *o);
 
+/* LeJIT's standins (lejit/_internal.py:standin), Python compiled in
+   place of a builtin. Their code, all in one file, stands for C code and
+   so for no frame. */
+EXTERNFN bool
+le_standin_code(PyCodeObject *co);
+/* the builtin whose standin is the class 'cls', or NULL */
+EXTERNFN PyObject *
+le_standin_builtin(PyObject *cls);
+/* the standin compiled code calls in place of 'callable' with keywords
+   'kw', or NULL */
+EXTERNFN PyObject *
+le_standin_of(PsycoObject *po, vinfo_t *callable, vinfo_t *kw);
+EXTERNFN PyObject *
+le_standin_add(PyObject *self, PyObject *args);
+EXTERNFN PyObject *
+le_standin_real(PyObject *self, PyObject *o);
+/* 'it', or a stepper of it where its iter() would run Python (a new
+   reference) */
+EXTERNFN PyObject *
+PsycoIter_Stepped(PyObject *it);
+
 #endif /* _PSY_TYPEOBJECT_H */

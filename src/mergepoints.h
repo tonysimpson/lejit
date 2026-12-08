@@ -26,6 +26,8 @@ struct mergepoint_s {
     unsigned long real_from;
     /* a backward jump's target */
     int loop_head;
+    /* in a standin's code (ptypeobject.h), which the cap leaves alone */
+    bool uncapped;
     /* bit i (i < 64): a block compiled here has local i as a compact
        block (vcompiler.c:mp_new_block, dispatcher.c:compact_joins_real) */
     uint64_t compact_locals;

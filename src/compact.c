@@ -1992,6 +1992,9 @@ face_at_twin(le_compact_t *c, le_layout_t *l)
     return twin_move(c, r);
 }
 
+static PyObject *
+standin_real(le_compact_t *c, le_layout_t *l);
+
 /* the real object of block c, made if it isn't yet, borrowed; NULL with
    an exception */
 static PyObject *
@@ -2022,6 +2025,8 @@ real_of(le_compact_t *c, le_fill_t *f)
         f->cap = more;
     }
     layout = (le_layout_t *)LE_COMPACT_POINTER(c->head);
+    if (layout->ops == NULL && le_standin_builtin((PyObject *)layout->tp))
+        return standin_real(c, layout);
     r = layout->ops != NULL ? layout->ops->real(c) : face_at_twin(c, layout);
     if (r == NULL)
         return NULL;
@@ -2235,6 +2240,45 @@ le_compact_real(le_compact_t *c)
     if (f.stack != local)
         free(f.stack);
     filled_let_go(base);
+    return r;
+}
+
+/* A standin's block (ptypeobject.h) is made real as the builtin's object
+   its __real__ gives: the standin's own object is made and filled, its
+   parts with it, and __real__ called on it. That object is not in the
+   block's twin: an id given out made the block real first
+   (pbltinmodule.c:builtin_id). Borrowed; NULL with an exception, the block
+   then real as the standin's own object. */
+static PyObject *
+standin_real(le_compact_t *c, le_layout_t *l)
+{
+    to_fill_t local[FILL_LOCAL];
+    le_fill_t f = {local, 1, FILL_LOCAL};
+    int base = filled_nlinks;
+    PyObject *own = face_at_twin(c, l), *r = NULL;
+    bool ok = own != NULL;
+    if (!ok)
+        return NULL;
+    LE_STAT(le_stat_blocks_real++);
+    list_leave(c);
+    c->head = (uintptr_t)own | LE_COMPACT_TAG;
+    local[0].c = c;
+    local[0].layout = l;
+    while (ok && f.n > 0) {
+        le_compact_t *b = f.stack[--f.n].c;
+        le_layout_t *bl = f.stack[f.n].layout;
+        if (face_fill(b, bl, (PyObject *)LE_COMPACT_POINTER(b->head), &f) < 0)
+            ok = false;
+    }
+    if (f.stack != local)
+        free(f.stack);
+    filled_let_go(base);
+    if (ok)
+        r = PyObject_CallMethod(own, "__real__", NULL);
+    if (r == NULL)
+        return NULL;
+    c->head = (uintptr_t)r | LE_COMPACT_TAG;
+    Py_DECREF(own);
     return r;
 }
 
