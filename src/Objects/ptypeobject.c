@@ -5,8 +5,9 @@
  * slot_mp_ass_subscript, slot_tp_call, slot_tp_iter, slot_tp_iternext,
  * slot_sq_length, slot_nb_bool, slot_tp_init): a user's __add__, __iadd__,
  * __getitem__, __call__, __iter__, __next__, __len__, __bool__ or __init__
- * called from compiled code is a direct call of the compiled function, as CALL_FUNCTION's, instead of
- * the residual slot function entering it from C through the eval hook.
+ * called from compiled code is a direct call of the compiled function, as
+ * CALL_FUNCTION's, instead of the residual slot function entering it from C
+ * through the eval hook.
  *
  * The slot functions are static in typeobject.c: their addresses are read
  * from a class made at start-up (probe_slots), as Psyco did for
@@ -749,6 +750,122 @@ generic:
                               self);
 }
 
+/* PsycoInstance_GenIter's question: whether every class in tp's MRO but
+   object is a heap class, so that no consumer takes the object by a C
+   type's fast path (a set's or a dict's) instead of iterating it, and its
+   only __len__ is a Python one */
+static bool
+mro_all_heap(PyTypeObject *tp)
+{
+    PyObject *mro = tp->tp_mro;
+    Py_ssize_t i, n;
+    if (mro == NULL || !PyTuple_Check(mro))
+        return false;
+    n = PyTuple_GET_SIZE(mro);
+    for (i = 0; i < n; i++) {
+        PyTypeObject *b = (PyTypeObject *)PyTuple_GET_ITEM(mro, i);
+        if (b != &PyBaseObject_Type && !(b->tp_flags & Py_TPFLAGS_HEAPTYPE))
+            return false;
+    }
+    return true;
+}
+
+static PyObject *length_hint_name;
+
+DEFINEFN int
+PsycoInstance_GenIter(PsycoObject *po, vinfo_t *self, int sizes, vinfo_t **it)
+{
+    PyTypeObject *ts = Psyco_KnownType(self);
+    PyObject *m = NULL, *hint;
+    PyCodeObject *co;
+    void *iter, *len_sq = NULL, *len_mp = NULL;
+    vinfo_t *r;
+    int i;
+    if (ts == NULL || po->pr.class_unchecked || !Psyco_SlotsMutable(ts) ||
+        psyco_slot_tp_iter == NULL || !mro_all_heap(ts))
+        return 0;
+    switch (Psyco_TypeSlot(po, ts, &ts->tp_iter, &iter)) {
+        case 1:
+            break;
+        case -1:
+            return -1;
+        default:
+            return 0;
+    }
+    if (iter != (void *)psyco_slot_tp_iter)
+        return 0;
+    switch (special_method(po, ts, &ts->tp_iter, iter_name, &m)) {
+        case 1:
+            break;
+        case -1:
+            return -1;
+        default:
+            return 0;
+    }
+    if (m == NULL)
+        return 0;
+    co = (PyCodeObject *)PyFunction_GET_CODE(m);
+    if ((co->co_flags & (CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR |
+                         CO_ITERABLE_COROUTINE)) != CO_GENERATOR ||
+        co->co_argcount != 1 || co->co_kwonlyargcount != 0)
+        return 0;
+    if (sizes > 0) {
+        switch (
+            Psyco_TypeSlot(po, ts, &ts->tp_as_sequence->sq_length, &len_sq)) {
+            case 1:
+                break;
+            case -1:
+                return -1;
+            default:
+                return 0;
+        }
+        switch (
+            Psyco_TypeSlot(po, ts, &ts->tp_as_mapping->mp_length, &len_mp)) {
+            case 1:
+                break;
+            case -1:
+                return -1;
+            default:
+                return 0;
+        }
+        /* asked for only where __len__ raised TypeError, or there is none */
+        switch (special_method(po, ts, (char *)&ts->tp_iter + 1,
+                               length_hint_name, &hint)) {
+            case 1:
+                break;
+            case -1:
+                return -1;
+            default:
+                return 0;
+        }
+        if (hint != NULL)
+            return 0;
+        if (len_sq == NULL && len_mp == NULL)
+            sizes = 0;
+    }
+    r = call_special(po, m, self, NULL);
+    if (r == NULL)
+        return -1;
+    for (i = 0; i < sizes; i++) {
+        vinfo_t *n = PsycoObject_Size(po, self);
+        if (n != NULL) {
+            vinfo_decref(n, po);
+            continue;
+        }
+        switch (runtime_NON_NULL_t(
+            po, PycException_Matches(po, PyExc_TypeError))) {
+            case true:
+                PycException_Clear(po);
+                break;
+            default:
+                vinfo_decref(r, po);
+                return -1;
+        }
+    }
+    *it = r;
+    return 1;
+}
+
 /* slot_nb_bool: __bool__ looked up on the type, called with self, its
    result a bool. A missing __bool__ (the class lost it: __len__ is then
    called) and one that isn't a plain function (None) are the slot
@@ -1249,6 +1366,7 @@ psy_typeobject_init(void)
     if (psyco_slot_tp_iternext != NULL)
         Psyco_DefineMeta(psyco_slot_tp_iternext, pslot_tp_iternext);
     len_name = slot_name("__len__");
+    length_hint_name = slot_name("__length_hint__");
     slot_sq_length = t->tp_as_sequence->sq_length;
     if (slot_sq_length != NULL)
         Psyco_DefineMeta(slot_sq_length, pslot_sq_length);

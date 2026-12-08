@@ -160,6 +160,7 @@ inlined_frames.locals_seen                         3.14,3.16                    
 inlined_globals.deleted                            3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 inlined_globals.own_globals                        3.13,3.14                          not looked at yet
 inlining.special_tracebacks                        3.14,3.16                          not looked at yet, as callable_instances.tracebacks
+instance_consumers.replaced                        3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 replacing a class's __iter__ each round: iter(x) of such a class alone makes as many more
 isinstance_metaclass.recursion_limit               3.7,3.8,3.14,3.15,3.16             3.7, 3.8 not looked at yet; 3.14 on: RecursionError comes past the limit at a depth mark bigger levels before placed (accepted), so more levels run
 isinstance_metaclass.registered_later              3.14                               not looked at yet
 keyword_c_calls.errors                             3.11,3.12,3.13,3.14,3.15,3.16      not looked at yet

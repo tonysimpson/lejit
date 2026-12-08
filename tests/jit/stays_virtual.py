@@ -2,7 +2,8 @@
 each pass of a loop that should keep its instances virtual: a class call
 in an inlined __add__ (fast_class), and one in the loop itself (point);
 or a generator or its frame: one consumed by a for loop, its body with two
-yields and a loop of its own (for_generator), one summed (sum_generator),
+yields and a loop of its own (for_generator), one summed (sum_generator), an instance's iterated by sum(), list(),
+max(), any() and enumerate() (instance_consumers),
 one that yields from another (yield_from), one with a try away from
 its yield (try_generator), one whose body calls a function that makes an
 instance (called_in_generator), and
@@ -112,6 +113,24 @@ def sum_generator(n):
     a = 0
     for i in range(n):
         a += sum(squares(4))
+    return a
+
+
+class Pair:
+    def __init__(self, a):
+        self.a = a
+
+    def __iter__(self):
+        yield self.a
+        yield 2
+
+
+def instance_consumers(n):
+    a = 0
+    for i in range(n):
+        a += sum(Pair(i)) + len(list(Pair(i))) + max(Pair(i)) + any(Pair(i))
+        for k, v in enumerate(Pair(i)):
+            a += k
     return a
 
 
@@ -536,7 +555,7 @@ def id_set(n):
     return s
 
 
-LOOPS = [fast_class, point, id_compare, id_compact_tree, for_generator, sum_generator, zip_generators,
+LOOPS = [fast_class, point, id_compare, id_compact_tree, for_generator, sum_generator, instance_consumers, zip_generators,
          enumerate_generator, map_generator, yield_from, try_generator,
          called_in_generator, zip_mixed,
          extend_generator, dict_generator, max_key_generator,

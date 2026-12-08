@@ -438,6 +438,48 @@ static PyCFunction cimpl_all;
 enum { REDUCE_SUM, REDUCE_MIN, REDUCE_MAX, REDUCE_ANY, REDUCE_ALL, REDUCES };
 static vinfo_t *
 list_reduce(PsycoObject *po, int which, vinfo_t *x);
+static PyObject *reduce_fn[REDUCES];
+static PyObject *sorted_fn;
+
+/* the positional arguments 'vargs' with those from 'first' to 'end' - 1
+   that are instances iterated by a generator function given as those
+   generators (ptypeobject.h:PsycoInstance_GenIter, with 'sizes'), in
+   their order, which is CPython's: 1 with the new tuple in *out, 0 where
+   none is, -1 on error */
+static int
+args_gen_iter(PsycoObject *po, vinfo_t *vargs, int first, int end, int sizes,
+              vinfo_t **out)
+{
+    vinfo_t *t = NULL, *it;
+    int k, n = PsycoTuple_Load(vargs);
+    if (n < end)
+        return 0;
+    for (k = first; k < end; k++) {
+        switch (PsycoInstance_GenIter(po, PsycoTuple_GET_ITEM(vargs, k), sizes,
+                                      &it)) {
+            case 0:
+                continue;
+            case -1:
+                vinfo_xdecref(t, po);
+                return -1;
+        }
+        if (t == NULL)
+            t = PsycoTuple_New(n, &PsycoTuple_GET_ITEM(vargs, 0));
+        vinfo_decref(PsycoTuple_GET_ITEM(t, k), po);
+        PsycoTuple_GET_ITEM(t, k) = it;
+    }
+    *out = t;
+    return t != NULL;
+}
+
+/* f(*vargs, **vkw) for a builtin whose keywords meta gave its arguments
+   generators (args_gen_iter) but did not run them */
+static vinfo_t *
+call_with_kw(PsycoObject *po, PyObject *f, vinfo_t *vargs, vinfo_t *vkw)
+{
+    return psyco_generic_call(po, PyObject_Call, CfCommonNewRefPyObject, "lvv",
+                              (long)f, vargs, vkw);
+}
 
 /* frozenset(x) once x's items are added to the new frozenset 'fs': on
    some versions frozenset_new gives its empty one for none */
@@ -554,9 +596,17 @@ pset_update(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
 static vinfo_t *
 pbuiltin_any(PsycoObject *po, vinfo_t *vself, vinfo_t *vobj)
 {
-    vinfo_t *r = list_reduce(po, REDUCE_ANY, vobj);
+    vinfo_t *r = list_reduce(po, REDUCE_ANY, vobj), *it;
     if (r != VINFO_OK)
         return r;
+    switch (PsycoInstance_GenIter(po, vobj, 0, &it)) {
+        case 1:
+            r = pbuiltin_any(po, vself, it);
+            vinfo_decref(it, po);
+            return r;
+        case -1:
+            return NULL;
+    }
     switch (psyco_genexpr_fuse(po, vobj)) {
         case 1:
             return genexpr_consume(po, vobj, GENEXPR_ANY, &PyBool_Type, NULL);
@@ -570,9 +620,17 @@ pbuiltin_any(PsycoObject *po, vinfo_t *vself, vinfo_t *vobj)
 static vinfo_t *
 pbuiltin_all(PsycoObject *po, vinfo_t *vself, vinfo_t *vobj)
 {
-    vinfo_t *r = list_reduce(po, REDUCE_ALL, vobj);
+    vinfo_t *r = list_reduce(po, REDUCE_ALL, vobj), *it;
     if (r != VINFO_OK)
         return r;
+    switch (PsycoInstance_GenIter(po, vobj, 0, &it)) {
+        case 1:
+            r = pbuiltin_all(po, vself, it);
+            vinfo_decref(it, po);
+            return r;
+        case -1:
+            return NULL;
+    }
     switch (psyco_genexpr_fuse(po, vobj)) {
         case 1:
             return genexpr_consume(po, vobj, GENEXPR_ALL, &PyBool_Type, NULL);
@@ -752,8 +810,17 @@ pbuiltin_min_max(PsycoObject *po, vinfo_t *vself, vinfo_t *vargs, vinfo_t *vkw,
                  int op, PyCFunction cimpl)
 {
     int i, n = PsycoTuple_Load(vargs);
-    vinfo_t *best, *item, *cmp;
+    vinfo_t *best, *item, *cmp, *t;
     bool no_kw = vkw == NULL || psyco_knowntobe(vkw, (long)NULL);
+    if (n == 1)
+        switch (args_gen_iter(po, vargs, 0, 1, 0, &t)) {
+            case 1:
+                best = pbuiltin_min_max(po, vself, t, vkw, op, cimpl);
+                vinfo_decref(t, po);
+                return best;
+            case -1:
+                return NULL;
+        }
     best = minmax_fused(po, vargs, NULL, op);
     if (best != NULL || PycException_Occurred(po))
         return best;
@@ -805,15 +872,35 @@ pbuiltin_max(PsycoObject *po, vinfo_t *vself, vinfo_t *vargs, vinfo_t *vkw)
 
 /* min() and max() called with keywords (pmethodobject.h:keywords_meta_fn) */
 static vinfo_t *
+minmax_kw(PsycoObject *po, vinfo_t *vargs, vinfo_t *vkw, int op)
+{
+    vinfo_t *t, *r;
+    if (PsycoTuple_Load(vargs) != 1)
+        return minmax_fused(po, vargs, vkw, op);
+    switch (args_gen_iter(po, vargs, 0, 1, 0, &t)) {
+        case 0:
+            return minmax_fused(po, vargs, vkw, op);
+        case -1:
+            return NULL;
+    }
+    r = minmax_fused(po, t, vkw, op);
+    if (r == NULL && !PycException_Occurred(po))
+        r = call_with_kw(po, reduce_fn[op == Py_LT ? REDUCE_MIN : REDUCE_MAX],
+                         t, vkw);
+    vinfo_decref(t, po);
+    return r;
+}
+
+static vinfo_t *
 pbuiltin_min_kw(PsycoObject *po, vinfo_t *vself, vinfo_t *vargs, vinfo_t *vkw)
 {
-    return minmax_fused(po, vargs, vkw, Py_LT);
+    return minmax_kw(po, vargs, vkw, Py_LT);
 }
 
 static vinfo_t *
 pbuiltin_max_kw(PsycoObject *po, vinfo_t *vself, vinfo_t *vargs, vinfo_t *vkw)
 {
-    return minmax_fused(po, vargs, vkw, Py_GT);
+    return minmax_kw(po, vargs, vkw, Py_GT);
 }
 
 /* sorted(x, **kw), as builtin_sorted: list(x), then its sort(**kw), which
@@ -871,8 +958,18 @@ sorted_fused(PsycoObject *po, vinfo_t *vargs, vinfo_t *vkw)
 static vinfo_t *
 pbuiltin_sorted(PsycoObject *po, vinfo_t *vself, vinfo_t *vargs)
 {
-    vinfo_t *r = sorted_fused(po, vargs, NULL);
+    vinfo_t *r, *t;
     le_layout_t *l;
+    /* sorted() is list(), whose length hint asks once */
+    switch (args_gen_iter(po, vargs, 0, 1, 1, &t)) {
+        case 1:
+            r = pbuiltin_sorted(po, vself, t);
+            vinfo_decref(t, po);
+            return r;
+        case -1:
+            return NULL;
+    }
+    r = sorted_fused(po, vargs, NULL);
     if (r != NULL || PycException_Occurred(po))
         return r;
     if (PsycoTuple_Load(vargs) == 1)
@@ -890,7 +987,18 @@ static vinfo_t *
 pbuiltin_sorted_kw(PsycoObject *po, vinfo_t *vself, vinfo_t *vargs,
                    vinfo_t *vkw)
 {
-    return sorted_fused(po, vargs, vkw);
+    vinfo_t *t, *r;
+    switch (args_gen_iter(po, vargs, 0, 1, 1, &t)) {
+        case 0:
+            return sorted_fused(po, vargs, vkw);
+        case -1:
+            return NULL;
+    }
+    r = sorted_fused(po, t, vkw);
+    if (r == NULL && !PycException_Occurred(po))
+        r = call_with_kw(po, sorted_fn, t, vkw);
+    vinfo_decref(t, po);
+    return r;
 }
 
 static vinfo_t *
@@ -1747,7 +1855,6 @@ cimpl_list_sum_floats(le_compact_list_t *c)
 static const char *const reduce_names[REDUCES] = {"sum", "min", "max", "any",
                                                   "all"};
 /* the builtins themselves, which a compact list's iterator is given */
-static PyObject *reduce_fn[REDUCES];
 
 /* the condition that compact list x, of layout l, is empty */
 static condition_code_t
@@ -1872,6 +1979,14 @@ pbuiltin_sum(PsycoObject *po, vinfo_t *vself, vinfo_t *vargs)
     PyTypeObject *tp;
     if (n != 1 && n != 2)
         goto fallback;
+    switch (args_gen_iter(po, vargs, 0, 1, 0, &x)) {
+        case 1:
+            result = pbuiltin_sum(po, vself, x);
+            vinfo_decref(x, po);
+            return result;
+        case -1:
+            return NULL;
+    }
     vit = PsycoTuple_GET_ITEM(vargs, 0);
     if (n == 1) {
         result = list_reduce(po, REDUCE_SUM, vit);
@@ -2167,6 +2282,34 @@ ptype_call(PsycoObject *po, vinfo_t *vtype, vinfo_t *varg, vinfo_t *vkw)
         if (x != NULL || PycException_Occurred(po))
             return x;
     }
+    /* an instance iterated by a generator function: its generator, which
+       the branches below take */
+    if (m != 0 && psyco_knowntobe(vkw, 0)) {
+        int n = PsycoTuple_Load(varg), first = 0, end = n, sizes = 0;
+        if (t == (PyObject *)&PyList_Type)
+            sizes = 1 + LE_HAS_LIST_INIT_SIZES;
+        else if (t == (PyObject *)&PyTuple_Type)
+            sizes = LE_HAS_TUPLE_LENGTH_HINT;
+        if (t == (PyObject *)&PyEnum_Type)
+            end = 1;
+        else if (t == (PyObject *)&PyMap_Type)
+            first = 1;
+        else if (t != (PyObject *)&PyZip_Type &&
+                 ((t != (PyObject *)&PyList_Type &&
+                   t != (PyObject *)&PyTuple_Type &&
+                   t != (PyObject *)&PySet_Type &&
+                   t != (PyObject *)&PyFrozenSet_Type) ||
+                  n != 1))
+            end = 0;
+        switch (args_gen_iter(po, varg, first, end, sizes, &x)) {
+            case 1:
+                v = ptype_call(po, vtype, x, vkw);
+                vinfo_decref(x, po);
+                return v;
+            case -1:
+                return NULL;
+        }
+    }
     /* over generators, stepped by a for loop as its own */
     if (m != 0 && psyco_knowntobe(vkw, 0) &&
         (t == (PyObject *)&PyEnum_Type || t == (PyObject *)&PyZip_Type ||
@@ -2343,6 +2486,7 @@ psyco_bltinmodule_init(void)
                 &PySet_Type, "update", set_update_flags, pset_update);
     }
     Psyco_DefineKeywordsMeta(cimpl_sorted, pbuiltin_sorted_kw);
+    sorted_fn = PyObject_GetAttrString(md, "sorted");
     sort = PyDict_GetItemString(le_type_dict(&PyList_Type), "sort");
     if (sort != NULL && Py_TYPE(sort) == &PyMethodDescr_Type &&
         ((PyMethodDescrObject *)sort)->d_method->ml_flags ==

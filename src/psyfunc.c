@@ -2497,12 +2497,13 @@ genexpr_bind(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
     if (nfrees != 0 && load_frees(po, vfunc, nfrees, freebuf, &frees) != 1)
         psyco_fatal_msg("generator closure");
     /* compact instances go into a generator inlined in its loop as into
-       an inlined call */
-    if (!(mode == GENEXPR_INLINED
-              ? psyco_limit_nested_weight_ex(po, args->array, NWI_FUNCALL,
-                                             NESTED_WEIGHT_END,
-                                             PsycoInstance_IsCompact)
-              : psyco_forking(po, args->array)) ||
+       an inlined call, and into a consumer's fused body as into a callee
+       compiled apart (psyco_call_pyfunc), virtual ones made compact */
+    if ((mode != GENEXPR_INLINED &&
+         PsycoInstance_MakeCompact(po, args->array) < 0) ||
+        !psyco_limit_nested_weight_ex(po, args->array, NWI_FUNCALL,
+                                      NESTED_WEIGHT_END,
+                                      PsycoInstance_IsCompact) ||
         !fncall_init(fncall, co, nfrees))
         psyco_fatal_msg("generator call");
     /* fixed: the fused code reads it at compile time (pycompiler.c), so a
@@ -2551,7 +2552,7 @@ psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
     PsycoObject *mypo;
     Source *sources;
     int argcount;
-    int through_c;
+    int through_c, held;
     /* zeroed: gcc can't see that psyco_fatal_msg doesn't return */
     struct fncall_arg_s fncall = {0};
 
@@ -2564,7 +2565,14 @@ psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
        as ceval's SEND does. */
     result = NULL;
     through_c = mode != GENEXPR_DIRECT ? LE_C_CONSUMER : LE_C_NONE;
-    if (!PsycoInstance_MakeReal(po)) {
+    /* this frame's instances stay compact across the body, as across a
+       compiled call, and are checked after it */
+    held = PsycoInstance_MakeCompact(po, &po->vlocals);
+    for (int k = 0; held == 0 && k < fncall.inputvinfos->count; k++)
+        if (fncall.inputvinfos->items[k] != NULL &&
+            PsycoInstance_HasCompact(fncall.inputvinfos->items[k]))
+            held = 1;
+    if (held < 0 || !PsycoCompact_OwnBorrowed(po, fncall.inputvinfos)) {
         array_delete(fncall.inputvinfos, po);
         return NULL;
     }
@@ -2582,12 +2590,19 @@ psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
         }
         else {
             argcount = get_arguments_count(&mypo->vlocals);
+            if (held)
+                mypo->pr.instances = 1;
             codebuf = compile_callee(mypo, co);
             po->call_coro = mode == GENEXPR_DIRECT;
             result = psyco_call_psyco(po, codebuf, le_returns_of(co), sources,
                                       argcount, through_c, vfunc);
             po->call_coro = 0;
             PyMem_FREE(sources);
+            if (result != NULL && held &&
+                !PsycoInstance_AfterCall(po, vgen->array)) {
+                vinfo_decref(result, po);
+                result = NULL;
+            }
         }
     }
     else

@@ -23,4 +23,17 @@ psyco_object_new_checked(PyTypeObject *tp);
 EXTERNVAR getiterfunc psyco_slot_tp_iter;
 EXTERNVAR iternextfunc psyco_slot_tp_iternext;
 
+/* iter(self) for a C function that consumes an iterable (list(), sum(),
+   zip()...), called here so self need not be made real: where self's
+   class (heap classes only, but for object) has a plain generator
+   function as __iter__, taking only self, the call makes a generator
+   and runs nothing, so the consumer is given *it in self's place, pending
+   where it can be (pfuncobject.h:PsycoGenexpr_New) for it to run fused.
+   Then 'sizes' times what the consumer does with self before iterating:
+   PyObject_Size, its TypeError ignored (a length hint, where the class has
+   no __length_hint__). 1 with *it, 0 where not taken (nothing the program
+   can see was done), -1 on error. */
+EXTERNFN int
+PsycoInstance_GenIter(PsycoObject *po, vinfo_t *self, int sizes, vinfo_t **it);
+
 #endif /* _PSY_TYPEOBJECT_H */
