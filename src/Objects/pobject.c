@@ -4309,6 +4309,9 @@ dict_compact(PsycoObject *po, vinfo_t *v)
     PyObject *keys;
     long made, size = 8;
     int first = PsycoDict_ShapedParts(v, &keys, &made);
+    /* no keys yet: CPython's empty dict, its keys to be given at run time */
+    if (PyTuple_GET_SIZE(keys) == 0)
+        return PsycoDict_TableNew(po, v);
     while (size < (made * 3 + 1) / 2) size *= 2;
     return values_compact(
         po, v, first, keys, made,

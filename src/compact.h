@@ -212,7 +212,7 @@ typedef struct {
 /* A variable part: none; a list's items (le_compact_list_t), in an
    array or a repeat's one value; a set's table (le_compact_set_t), which
    holds no reference. */
-enum { LE_VAR_NONE, LE_VAR_ITEMS, LE_VAR_TABLE };
+enum { LE_VAR_NONE, LE_VAR_ITEMS, LE_VAR_TABLE, LE_VAR_DICT };
 typedef struct le_fill_s le_fill_t;
 struct le_storage_s {
     bool slots;
@@ -600,6 +600,88 @@ EXTERNFN le_compact_set_t *
 le_set_copy(le_compact_set_t *c, le_layout_t *layout);
 EXTERNFN Py_ssize_t
 le_set_sizeof(le_compact_set_t *c);
+/* A compact dict in the table form: a block of one of le_dict_table_layouts,
+   of any room, its first slot the table, so that a shaped compact dict
+   moves to it in place (le_dict_to_table), keeping its id. The table is
+   one allocation laid out by CPython's rules (dictobject.c), so its
+   entries' order and places, and so iteration while it changes, are the
+   real dict's: 'mask' + 1 index slots (each an entry's number, or
+   LE_DKIX_EMPTY, or LE_DKIX_DUMMY where one was deleted), then the hashes
+   and entries in insertion order. Entry ix's key and value are the words
+   entries[2 * ix] and entries[2 * ix + 1], each a real object the block
+   holds a reference to or a block tagged, counted; both 0 where it was
+   deleted. 'nentries' entries are used, 'used' of them live, 'usable' more
+   fit before CPython would grow it. 'unicode': every key is an exact str,
+   CPython's keys kind, which some versions change by growing
+   (le_dict_insert). A dict with no entries yet holds le_dict_empty,
+   CPython's empty keys, never freed. */
+typedef struct {
+    Py_ssize_t used;
+    Py_ssize_t nentries;
+    Py_ssize_t usable;
+    size_t mask;
+    uintptr_t *entries;
+    Py_hash_t *hashes;
+    size_t words; /* of the allocation; 0 for le_dict_empty */
+    uintptr_t unicode;
+    int32_t indices[];
+} le_dict_table_t;
+#define LE_DKIX_EMPTY (-1)
+#define LE_DKIX_DUMMY (-2)
+#define LE_DICT_TABLE(c) ((le_dict_table_t *)(c)->slots[0])
+EXTERNVAR le_dict_table_t *le_dict_empty;
+/* the table layout of each room (1 to LE_LAYOUT_SLOTS_MAX), or NULLs where
+   CPython's table rules weren't recognised at start-up, and dicts with
+   keys known only at run time stay real */
+EXTERNVAR le_layout_t *le_dict_table_layouts[LE_LAYOUT_SLOTS_MAX + 1];
+/* le_dict_new: an empty table dict of 'layout', its table the one CPython
+   presizes for 'presize' keys (0: none yet); NULL with a MemoryError.
+   le_dict_to_table: shaped compact dict c moved in place to the table
+   form of its room, its keys and values as CPython would have them; 0, or
+   -1 with a MemoryError, c unchanged.
+   le_dict_lookup: the entry of key (a word; its hash 'hash') in c's table
+   as CPython's probe finds it: its index; -1 where there is none; or, where
+   it would compare a stored key of equal hash whose __eq__ (or the key's)
+   may run Python, a word with the top bit set, the probe's step in bits 32
+   to 62 and the entry's index in the low 32, which compiled code compares
+   and gives back as 'from' to go on with the probe after that entry (0 to
+   start). Keys compared without Python are compared here.
+   le_dict_lookup_store: the same before a store, which some versions
+   start by growing a table of str keys for another key.
+   le_dict_insert: key and value (words, borrowed) put in a new entry,
+   the table first grown by CPython's rule where full; 0, or -1 with a
+   MemoryError. le_dict_replace: entry ix's value replaced, the old one let
+   go (which may run Python). le_dict_pop: entry ix deleted, its key let go,
+   its value's word returned with its reference. le_dict_delete: the same,
+   the value let go after the key. le_dict_next: the first live entry from
+   i on, or -1. le_dict_sizeof: what sys.getsizeof gives. le_dict_resolve:
+   the object a word stands for, the real one where its block was made
+   real. */
+EXTERNFN le_compact_t *
+le_dict_new(le_layout_t *layout, long presize);
+EXTERNFN int
+le_dict_to_table(le_compact_t *c, le_layout_t *to);
+EXTERNFN long
+le_dict_lookup(le_compact_t *c, uintptr_t key, Py_hash_t hash, long from);
+EXTERNFN long
+le_dict_lookup_store(le_compact_t *c, uintptr_t key, Py_hash_t hash,
+                     long from);
+EXTERNFN int
+le_dict_insert(le_compact_t *c, uintptr_t key, Py_hash_t hash,
+               uintptr_t value);
+EXTERNFN void
+le_dict_replace(le_compact_t *c, long ix, uintptr_t value);
+EXTERNFN uintptr_t
+le_dict_pop(le_compact_t *c, long ix);
+EXTERNFN void
+le_dict_delete(le_compact_t *c, long ix);
+EXTERNFN long
+le_dict_next(le_compact_t *c, long i);
+EXTERNFN uintptr_t
+le_dict_resolve(uintptr_t w);
+EXTERNFN void
+le_compact_dict_init(void);
+
 /* Items of a compact tuple or list c, read through its real object where
    C code made it real. le_compact_length: how many it has.
    le_compact_item: item i of them, a new reference: a raw item boxed, a

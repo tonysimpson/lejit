@@ -6439,8 +6439,8 @@ frame_hands_off(PsycoObject *po, int at)
 {
     bool ok;
     po->pr.breaker_at = at + 1;
-    ok = psyco_generic_call(po, le_hand_off_caller, CfCommonIntZeroOk,
-                            "") != NULL;
+    ok = psyco_generic_call(po, le_hand_off_caller, CfCommonIntZeroOk, "") !=
+         NULL;
     po->pr.breaker_at = 0;
     return ok;
 }
@@ -6571,11 +6571,11 @@ psyco_generator_mode(PsycoObject *po)
 static bool
 value_goes_interpreted(vinfo_t *v)
 {
-    return !(is_pseudo_exception_tuple(v) ||
-             (PsycoIterOver_Check(v) &&
-              !psyco_iter_over_can_go_interpreted(v)) ||
-             (PsycoInlineGen_Check(v) &&
-              (PsycoInlineGen_Place(v) < 0 || psyco_gen_inline_at_loop(v))));
+    return !(
+        is_pseudo_exception_tuple(v) ||
+        (PsycoIterOver_Check(v) && !psyco_iter_over_can_go_interpreted(v)) ||
+        (PsycoInlineGen_Check(v) &&
+         (PsycoInlineGen_Place(v) < 0 || psyco_gen_inline_at_loop(v))));
 }
 
 DEFINEFN
@@ -8219,6 +8219,22 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
                     goto fine;
                 }
             }
+            map = PsycoDict_NewTable(po, oparg);
+            if (map != NULL) {
+                for (i = oparg; i > 0; i--)
+                    if (!PsycoDict_TableStore(po, map, NTOP(2 * i),
+                                              NTOP(2 * i - 1)))
+                        break;
+                if (i > 0) {
+                    vinfo_decref(map, po);
+                    break;
+                }
+                POP_DECREF_N(2 * oparg);
+                PUSH(map);
+                goto fine;
+            }
+            if (PycException_Occurred(po))
+                break;
             map = _PsycoDict_NewPresized(po, (Py_ssize_t)oparg);
             if (map == NULL) {
                 break;

@@ -188,12 +188,21 @@ list_items(le_compact_t *c, le_layout_t *l, le_run_t *run)
 }
 
 /* the variable part of block c, of layout l, not made real, as a run:
-   a set's table is none */
+   a dict's entries' keys and values (0 where deleted); a set's table is
+   none */
 static inline void
 var_run(le_compact_t *c, le_layout_t *l, le_run_t *run)
 {
     if (l->storage->var == LE_VAR_ITEMS) {
         list_items(c, l, run);
+        return;
+    }
+    if (l->storage->var == LE_VAR_DICT) {
+        run->words = LE_DICT_TABLE(c)->entries;
+        run->kinds = NULL;
+        run->n = 2 * LE_DICT_TABLE(c)->nentries;
+        run->times = 0;
+        run->kind = LE_SLOT_OBJECT;
         return;
     }
     run->words = NULL;
@@ -228,6 +237,9 @@ set_arrays_free(le_compact_t *c)
     b->mask = 0;
 }
 
+static void
+dict_table_free(le_dict_table_t *t);
+
 /* the arrays of block c's variable part given back, the block left with
    none */
 static inline void
@@ -237,6 +249,10 @@ var_release(le_compact_t *c, le_layout_t *l)
         list_release(c, l);
     else if (l->storage->var == LE_VAR_TABLE)
         set_arrays_free(c);
+    else if (l->storage->var == LE_VAR_DICT) {
+        dict_table_free(LE_DICT_TABLE(c));
+        c->slots[0] = (uintptr_t)le_dict_empty;
+    }
 }
 
 /* the parts of block c, of layout l, not made real: its fixed part, then
@@ -297,13 +313,15 @@ block_links(le_compact_t *c, void (*see)(uintptr_t, void *), void *arg)
             see(c->slots[__builtin_ctz(left)], arg);
     if (l->var_refs) {
         var_run(c, l, &run);
-        for (i = 0; i < run.n; i++) see(run.words[i], arg);
+        for (i = 0; i < run.n; i++)
+            if (run.words[i] != 0)
+                see(run.words[i], arg);
     }
 }
 
 /* what each type's blocks are (le_storage_t), below */
 static const le_storage_t instance_storage, tuple_storage, list_storage,
-    set_storage, dict_storage;
+    set_storage, dict_storage, dict_table_storage;
 
 /*** The cycle finder ***/
 
@@ -479,7 +497,6 @@ block_death_seen(le_compact_t *c)
    collector may track (dictobject.c:MAINTAIN_TRACKING), found at start-up */
 static bool dicts_tracked_by_value = false;
 
-#if LE_HAS_TUPLE_UNTRACKED_AT_BUILD
 /* the type of the real object word w is, or will be once its block is
    made real */
 static PyTypeObject *
@@ -493,7 +510,6 @@ word_type(uintptr_t w)
         return Py_TYPE((PyObject *)LE_COMPACT_POINTER(b->head));
     return LAYOUT_OF(b)->tp;
 }
-#endif
 
 /* whether tuple block c, of layout l, made real now would be tracked:
    always, unless CPython leaves a tuple of no item it tracks untracked as
@@ -553,6 +569,20 @@ dict_tracked(le_compact_t *c, le_layout_t *l)
     return false;
 }
 
+/* whether table dict c's real dict would be tracked */
+static bool
+dict_table_tracked(le_compact_t *c)
+{
+    le_dict_table_t *t = LE_DICT_TABLE(c);
+    Py_ssize_t i;
+    if (!dicts_tracked_by_value)
+        return true;
+    for (i = 0; i < 2 * t->nentries; i++)
+        if (t->entries[i] != 0 && word_may_track(t->entries[i]))
+            return true;
+    return false;
+}
+
 /* how many objects CPython's collector would count for dead block c had
    it been made real: those of its real objects it tracks, as made now (an
    instance's dict is made at its first attribute) */
@@ -565,6 +595,8 @@ dead_counted(le_compact_t *c)
         return tuple_tracked(c, l);
     if (st == &dict_storage)
         return dict_tracked(c, l);
+    if (st == &dict_table_storage)
+        return dict_table_tracked(c);
     if (st == &instance_storage)
         return PyType_IS_GC(l->tp) + (le_instance_fills_dict(l->tp) &&
                                       l->nset > 0 && dict_tracked(c, l));
@@ -1175,8 +1207,9 @@ heap_init(void)
     cycles_ask(false);
 }
 
+/* a dict's layout has keys where shaped, none in the table form */
 static const le_storage_t *
-storage_of(PyTypeObject *tp)
+storage_of(PyTypeObject *tp, PyObject *keys)
 {
     if (tp == &PyTuple_Type)
         return &tuple_storage;
@@ -1185,7 +1218,7 @@ storage_of(PyTypeObject *tp)
     if (tp == &PySet_Type || tp == &PyFrozenSet_Type)
         return &set_storage;
     if (tp == &PyDict_Type)
-        return &dict_storage;
+        return keys != NULL ? &dict_storage : &dict_table_storage;
     return &instance_storage;
 }
 
@@ -1378,7 +1411,7 @@ layout_of(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
     l->nslots = nslots;
     l->order = order;
     l->cls = NULL;
-    l->storage = storage_of(tp);
+    l->storage = storage_of(tp, keys);
     memset(l->kinds, LE_SLOT_UNSET, sizeof(l->kinds));
     memcpy(l->kinds, kinds, nslots);
     l->objects = false;
@@ -1391,9 +1424,10 @@ layout_of(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
         }
         l->nset += kinds[s] != LE_SLOT_UNSET;
     }
-    l->var_refs = l->storage->var == LE_VAR_ITEMS &&
-                  (LE_LIST_KIND(l) == LE_LIST_OBJECT ||
-                   LE_LIST_REPEATED(LE_LIST_KIND(l)) == LE_SLOT_OBJECT);
+    l->var_refs = l->storage->var == LE_VAR_DICT ||
+                  (l->storage->var == LE_VAR_ITEMS &&
+                   (LE_LIST_KIND(l) == LE_LIST_OBJECT ||
+                    LE_LIST_REPEATED(LE_LIST_KIND(l)) == LE_SLOT_OBJECT));
     l->raw = l->storage->var == LE_VAR_NONE && nslots > 0 && !l->objects
                  ? 2 + (uintptr_t)nslots
                  : 0;
@@ -3889,6 +3923,633 @@ le_compact_set_init(void)
     }
 }
 
+/*** Compact dicts' tables (compact.h:le_dict_table_t) ***/
+
+DEFINEVAR le_dict_table_t *le_dict_empty;
+DEFINEVAR le_layout_t *le_dict_table_layouts[LE_LAYOUT_SLOTS_MAX + 1];
+
+#define DICT_HEAD_WORDS \
+    ((sizeof(le_dict_table_t) + sizeof(uintptr_t) - 1) / sizeof(uintptr_t))
+#define DICT_PERTURB_SHIFT 5
+#define DICT_USABLE(size) (((size) << 1) / 3)
+#define DICT_GROWTH(t) ((t)->used * 3)
+
+/* How CPython sizes a table it grows to hold 'minsize' (found at
+   start-up): the smallest power of two from 8 up, or one more bit where
+   calculate_log2_keysize computes the length of (minsize | 8) - 1 | 7 */
+static bool dict_size_or_bits = false;
+/* Where CPython grows a table of exact str keys to take another key (its
+   keys kind, found at start-up): never; first, at any store of such a key
+   (insertdict); or only as the key is added (insert_combined_dict) */
+enum { UNICODE_NEVER, UNICODE_AT_STORE, UNICODE_AT_ADD };
+static int dict_unicode_rule = UNICODE_NEVER;
+
+static size_t
+dict_size_for(Py_ssize_t minsize)
+{
+    size_t size = 8;
+    if (dict_size_or_bits) {
+        size_t m = (((size_t)minsize | 8) - 1) | 7;
+        return (size_t)1 << (64 - __builtin_clzl(m));
+    }
+    while ((Py_ssize_t)size < minsize) size <<= 1;
+    return size;
+}
+
+static size_t
+dict_table_words(size_t size)
+{
+    return DICT_HEAD_WORDS + (size * sizeof(int32_t) + 7) / 8 +
+           3 * DICT_USABLE(size);
+}
+
+/* an empty table of 'size' index slots; NULL with a MemoryError */
+static le_dict_table_t *
+dict_table_alloc(size_t size, uintptr_t unicode)
+{
+    size_t words = dict_table_words(size);
+    le_dict_table_t *t;
+    if (size > ((size_t)1 << 31)) {
+        PyErr_NoMemory();
+        return NULL;
+    }
+    t = array_take(words);
+    if (t == NULL)
+        return NULL;
+    t->used = 0;
+    t->nentries = 0;
+    t->usable = (Py_ssize_t)DICT_USABLE(size);
+    t->mask = size - 1;
+    t->words = words;
+    t->unicode = unicode;
+    memset(t->indices, 0xff, size * sizeof(int32_t));
+    t->hashes = (Py_hash_t *)((uintptr_t *)t + DICT_HEAD_WORDS +
+                              (size * sizeof(int32_t) + 7) / 8);
+    t->entries = (uintptr_t *)(t->hashes + DICT_USABLE(size));
+    return t;
+}
+
+static void
+dict_table_free(le_dict_table_t *t)
+{
+    if (t != NULL && t->words != 0)
+        array_give(t, t->words);
+}
+
+/* the index slot a new entry of 'hash' takes: the first one empty or
+   deleted on its probe (find_empty_slot) */
+static size_t
+dict_empty_slot(le_dict_table_t *t, Py_hash_t hash)
+{
+    size_t mask = t->mask, perturb = (size_t)hash, i = (size_t)hash & mask;
+    while (t->indices[i] >= 0) {
+        perturb >>= DICT_PERTURB_SHIFT;
+        i = (i * 5 + perturb + 1) & mask;
+    }
+    return i;
+}
+
+/* entry key, value and hash appended to *pt, its references taken, the
+   table first grown as CPython's insert grows it where full */
+static int
+dict_table_add(le_dict_table_t **pt, uintptr_t key, Py_hash_t hash,
+               uintptr_t value);
+
+/* *pt rebuilt in a table for 'minsize' (dictresize): its live entries in
+   their order, keeping the str keys kind where 'unicode' */
+static int
+dict_table_resize(le_dict_table_t **pt, Py_ssize_t minsize, bool unicode)
+{
+    le_dict_table_t *old = *pt, *t;
+    Py_ssize_t i, j = 0;
+    t = dict_table_alloc(dict_size_for(minsize), unicode && old->unicode);
+    if (t == NULL)
+        return -1;
+    for (i = 0; i < old->nentries; i++) {
+        if (old->entries[2 * i] == 0)
+            continue;
+        t->hashes[j] = old->hashes[i];
+        t->entries[2 * j] = old->entries[2 * i];
+        t->entries[2 * j + 1] = old->entries[2 * i + 1];
+        t->indices[dict_empty_slot(t, old->hashes[i])] = (int32_t)j;
+        j++;
+    }
+    t->used = old->used;
+    t->nentries = j;
+    t->usable -= j;
+    *pt = t;
+    dict_table_free(old);
+    return 0;
+}
+
+static inline bool
+word_is_str(uintptr_t w)
+{
+    return word_type(w) == &PyUnicode_Type;
+}
+
+DEFINEFN uintptr_t
+le_dict_resolve(uintptr_t w)
+{
+    le_compact_t *c;
+    if (!(w & LE_COMPACT_TAG))
+        return w;
+    c = (le_compact_t *)(w - LE_COMPACT_TAG);
+    return c->head & LE_COMPACT_TAG ? LE_COMPACT_POINTER(c->head) : w;
+}
+
+static int
+dict_table_add(le_dict_table_t **pt, uintptr_t key, Py_hash_t hash,
+               uintptr_t value)
+{
+    le_dict_table_t *t = *pt;
+    Py_ssize_t n;
+    bool str = word_is_str(key);
+    if (t == le_dict_empty) {
+        t = dict_table_alloc(8, str);
+        if (t == NULL)
+            return -1;
+        *pt = t;
+    }
+    else {
+        if (dict_unicode_rule == UNICODE_AT_ADD && t->unicode && !str &&
+            dict_table_resize(pt, DICT_GROWTH(t), false) < 0)
+            return -1;
+        if ((*pt)->usable <= 0 &&
+            dict_table_resize(pt, DICT_GROWTH(*pt), true) < 0)
+            return -1;
+        t = *pt;
+    }
+    n = t->nentries;
+    t->indices[dict_empty_slot(t, hash)] = (int32_t)n;
+    t->hashes[n] = hash;
+    t->entries[2 * n] = key;
+    t->entries[2 * n + 1] = value;
+    word_ref(key);
+    word_ref(value);
+    t->usable--;
+    t->nentries++;
+    t->used++;
+    if (!str)
+        t->unicode = 0;
+    return 0;
+}
+
+/* word w's reference let go */
+static void
+word_drop(uintptr_t w)
+{
+    if (w & LE_COMPACT_TAG)
+        Le_DECREF(w);
+    else
+        Py_DECREF((PyObject *)w);
+}
+
+/* whether comparing object word w with == can run no Python: its type
+   compares with CPython's own code for str, int, float, complex, bytes, or
+   object's identity, or it is a real tuple of such items */
+static bool
+word_eq_plain(uintptr_t w, int depth)
+{
+    PyTypeObject *tp = word_type(w);
+    richcmpfunc f = tp->tp_richcompare;
+    Py_ssize_t i;
+    if (f == PyBaseObject_Type.tp_richcompare ||
+        f == PyUnicode_Type.tp_richcompare ||
+        f == PyLong_Type.tp_richcompare || f == PyFloat_Type.tp_richcompare ||
+        f == PyComplex_Type.tp_richcompare || f == PyBytes_Type.tp_richcompare)
+        return true;
+    if (f != PyTuple_Type.tp_richcompare || depth > 4 ||
+        (le_dict_resolve(w) & LE_COMPACT_TAG))
+        return false;
+    for (i = 0; i < PyTuple_GET_SIZE((PyObject *)w); i++)
+        if (!word_eq_plain((uintptr_t)PyTuple_GET_ITEM((PyObject *)w, i),
+                           depth + 1))
+            return false;
+    return true;
+}
+
+/* stored key a == key b, of equal hashes, not the same object: 1 or 0
+   where no Python runs to tell, else -1 */
+static int
+dict_eq_plain(uintptr_t a, uintptr_t b)
+{
+    int r;
+    if (!word_eq_plain(a, 0) || !word_eq_plain(b, 0))
+        return -1;
+    a = le_dict_resolve(a);
+    b = le_dict_resolve(b);
+    /* a block compares by identity alone */
+    if ((a | b) & LE_COMPACT_TAG)
+        return 0;
+    r = PyObject_RichCompareBool((PyObject *)a, (PyObject *)b, Py_EQ);
+    if (r < 0) {
+        PyErr_Clear();
+        return -1;
+    }
+    return r;
+}
+
+/* lookdict's probe for key, from the start or after the entry 'from'
+   says it stopped at (compact.h:le_dict_lookup) */
+static long
+dict_probe(le_dict_table_t *t, uintptr_t key, Py_hash_t hash, long from)
+{
+    size_t mask = t->mask, perturb = (size_t)hash, i = (size_t)hash & mask;
+    long step = 0;
+    uintptr_t same = le_dict_resolve(key);
+    if (from < -1) {
+        long stopped = (long)(((uintptr_t)from >> 32) & 0x7FFFFFFF);
+        for (; step <= stopped; step++) {
+            perturb >>= DICT_PERTURB_SHIFT;
+            i = (i * 5 + perturb + 1) & mask;
+        }
+    }
+    for (;;) {
+        int32_t ix = t->indices[i];
+        if (ix == LE_DKIX_EMPTY)
+            return -1;
+        if (ix >= 0) {
+            uintptr_t k = t->entries[2 * ix];
+            if (k == key || le_dict_resolve(k) == same)
+                return ix;
+            if (t->hashes[ix] == hash) {
+                int r = dict_eq_plain(k, key);
+                if (r > 0)
+                    return ix;
+                if (r < 0)
+                    return (long)(((uintptr_t)1 << 63) |
+                                  ((uintptr_t)step << 32) | (uint32_t)ix);
+            }
+        }
+        perturb >>= DICT_PERTURB_SHIFT;
+        i = (i * 5 + perturb + 1) & mask;
+        step++;
+    }
+}
+
+/* the table CPython presizes for n keys made at once
+   (_PyDict_NewPresized): its empty keys up to what its first table holds */
+static le_dict_table_t *
+dict_table_presized(Py_ssize_t n)
+{
+    if (n <= (Py_ssize_t)DICT_USABLE(8))
+        return le_dict_empty;
+    return dict_table_alloc(dict_size_for((n * 3 + 1) / 2), true);
+}
+
+DEFINEFN le_compact_t *
+le_dict_new(le_layout_t *layout, long presize)
+{
+    le_dict_table_t *t = dict_table_presized(presize);
+    le_compact_t *c = t == NULL ? NULL : LeBlock_New(layout);
+    if (c != NULL)
+        c->slots[0] = (uintptr_t)t;
+    else
+        dict_table_free(t);
+    return c;
+}
+
+DEFINEFN long
+le_dict_lookup(le_compact_t *c, uintptr_t key, Py_hash_t hash, long from)
+{
+    LE_VERIFY(le_verify_block(c, "dict lookup"));
+    return dict_probe(LE_DICT_TABLE(c), key, hash, from);
+}
+
+DEFINEFN long
+le_dict_lookup_store(le_compact_t *c, uintptr_t key, Py_hash_t hash, long from)
+{
+    le_dict_table_t *t = LE_DICT_TABLE(c);
+    LE_VERIFY(le_verify_block(c, "dict lookup"));
+    if (from == 0 && dict_unicode_rule == UNICODE_AT_STORE && t->unicode &&
+        t != le_dict_empty && !word_is_str(key)) {
+        if (dict_table_resize(&t, DICT_GROWTH(t), false) < 0)
+            return -3;
+        c->slots[0] = (uintptr_t)t;
+    }
+    return dict_probe(t, key, hash, from);
+}
+
+DEFINEFN int
+le_dict_insert(le_compact_t *c, uintptr_t key, Py_hash_t hash, uintptr_t value)
+{
+    le_dict_table_t *t = LE_DICT_TABLE(c);
+    int r;
+    LE_VERIFY(le_verify_block(c, "dict insert"));
+    r = dict_table_add(&t, key, hash, value);
+    c->slots[0] = (uintptr_t)t;
+    return r;
+}
+
+DEFINEFN void
+le_dict_replace(le_compact_t *c, long ix, uintptr_t value)
+{
+    le_dict_table_t *t = LE_DICT_TABLE(c);
+    uintptr_t old = t->entries[2 * ix + 1];
+    LE_VERIFY(le_verify_block(c, "dict replace"));
+    word_ref(value);
+    t->entries[2 * ix + 1] = value;
+    word_drop(old);
+}
+
+/* entry ix taken out of t as delitem_common does: its index slot marked
+   deleted (found by lookdict_index), its key's word in *pkey and its
+   value's returned, with their references */
+static uintptr_t
+dict_table_take(le_dict_table_t *t, long ix, uintptr_t *pkey)
+{
+    Py_hash_t hash = t->hashes[ix];
+    size_t mask = t->mask, perturb = (size_t)hash, i = (size_t)hash & mask;
+    uintptr_t value;
+    while (t->indices[i] != ix) {
+        perturb >>= DICT_PERTURB_SHIFT;
+        i = (i * 5 + perturb + 1) & mask;
+    }
+    t->indices[i] = LE_DKIX_DUMMY;
+    *pkey = t->entries[2 * ix];
+    value = t->entries[2 * ix + 1];
+    t->entries[2 * ix] = 0;
+    t->entries[2 * ix + 1] = 0;
+    t->used--;
+    return value;
+}
+
+DEFINEFN uintptr_t
+le_dict_pop(le_compact_t *c, long ix)
+{
+    uintptr_t key, value;
+    LE_VERIFY(le_verify_block(c, "dict pop"));
+    value = dict_table_take(LE_DICT_TABLE(c), ix, &key);
+    word_drop(key);
+    return value;
+}
+
+DEFINEFN void
+le_dict_delete(le_compact_t *c, long ix)
+{
+    word_drop(le_dict_pop(c, ix));
+}
+
+DEFINEFN long
+le_dict_next(le_compact_t *c, long i)
+{
+    le_dict_table_t *t = LE_DICT_TABLE(c);
+    LE_VERIFY(le_verify_block(c, "dict next"));
+    for (; i < t->nentries; i++)
+        if (t->entries[2 * i + 1] != 0)
+            return i;
+    return -1;
+}
+
+/* The table CPython gives the keys and values of shaped block c of
+   layout l: a display of its first l->order keys presized for them, then
+   the others added, raw values boxed. */
+DEFINEFN int
+le_dict_to_table(le_compact_t *c, le_layout_t *to)
+{
+    le_layout_t *l = LAYOUT_OF(c);
+    Py_ssize_t made = (Py_ssize_t)l->order, s, n = PyTuple_GET_SIZE(l->keys);
+    le_dict_table_t *t;
+    uintptr_t values[LE_LAYOUT_SLOTS_MAX];
+    LE_VERIFY(le_verify_block(c, "dict to table"));
+    t = dict_table_presized(made);
+    if (t == NULL)
+        return -1;
+    for (s = 0; s < n; s++) {
+        int kind = l->kinds[s];
+        values[s] = LE_SLOT_HOLDS(kind) && c->slots[s] != 0
+                        ? c->slots[s]
+                        : (uintptr_t)slot_value(kind, c->slots[s], NULL);
+        if (values[s] == 0)
+            goto fail;
+    }
+    for (s = 0; s < n; s++) {
+        PyObject *key = PyTuple_GET_ITEM(l->keys, s);
+        if (dict_table_add(&t, (uintptr_t)key, PyObject_Hash(key), values[s]) <
+            0)
+            goto undo;
+    }
+    /* the table took its own references: the slots' and boxes' go */
+    for (s = 0; s < n; s++) word_drop(values[s]);
+    c->head = (c->head & ~(uintptr_t)0xFFFFFFFF) | (uintptr_t)to;
+    c->slots[0] = (uintptr_t)t;
+    for (s = 1; s < l->nslots; s++) c->slots[s] = 0;
+    return 0;
+undo:
+    for (s = 0; t != le_dict_empty && s < 2 * t->nentries; s++)
+        word_drop(t->entries[s]);
+    s = n;
+fail:
+    while (s-- > 0)
+        if (values[s] != c->slots[s])
+            word_drop(values[s]);
+    dict_table_free(t);
+    return -1;
+}
+
+/* the real dict of table block c, given its entries in order with their
+   hashes */
+static int
+dict_table_fill(le_compact_t *c, le_layout_t *l, PyObject *face, le_fill_t *f)
+{
+    le_dict_table_t *t = LE_DICT_TABLE(c);
+    Py_ssize_t i;
+    (void)l;
+    for (i = 0; i < t->nentries; i++) {
+        PyObject *key, *value;
+        int r;
+        if (t->entries[2 * i] == 0)
+            continue;
+        key = slot_value(LE_SLOT_OBJECT, t->entries[2 * i], f);
+        if (key == NULL)
+            return -1;
+        value = slot_value(LE_SLOT_OBJECT, t->entries[2 * i + 1], f);
+        r = value == NULL
+                ? -1
+                : _PyDict_SetItem_KnownHash(face, key, value, t->hashes[i]);
+        Py_DECREF(key);
+        Py_XDECREF(value);
+        if (r < 0)
+            return -1;
+    }
+    return 0;
+}
+
+static PyObject *
+dict_table_face(le_compact_t *c, le_layout_t *l)
+{
+    (void)c;
+    (void)l;
+    return PyDict_New();
+}
+
+#if ALL_CHECKS
+static void
+dict_table_check(le_compact_t *c, le_layout_t *l, const char *op);
+#endif
+
+static const le_storage_t dict_table_storage = {
+    .movable = true,
+    .var = LE_VAR_DICT,
+    .face = dict_table_face,
+    .fill = dict_table_fill,
+#if ALL_CHECKS
+    .check = dict_table_check,
+#endif
+};
+
+/* the size and entries a real dict has after inserting 'n' keys (strs
+   where 'strs', else ints) and deleting all but the first and last
+   'keep', then inserting 'key' */
+static bool
+dict_real_shape(Py_ssize_t n, Py_ssize_t keep, bool strs, PyObject *key,
+                Py_ssize_t *size, Py_ssize_t *nentries)
+{
+    PyObject *d = PyDict_New(), *k;
+    Py_ssize_t i;
+    bool ok = d != NULL;
+    for (i = 0; ok && i < n; i++) {
+        k = strs ? PyUnicode_FromFormat("k%zd", i) : PyLong_FromSsize_t(i);
+        ok = k != NULL && PyDict_SetItem(d, k, Py_None) == 0;
+        if (ok && i >= keep && i < n - keep)
+            ok = PyDict_DelItem(d, k) == 0;
+        Py_XDECREF(k);
+    }
+    ok = ok && PyDict_SetItem(d, key, Py_None) == 0;
+    if (ok) {
+        le_dictkeys_t *keys = (le_dictkeys_t *)((PyDictObject *)d)->ma_keys;
+        *size = le_dict_size(keys);
+        *nentries = keys->dk_nentries;
+    }
+    Py_XDECREF(d);
+    PyErr_Clear();
+    return ok;
+}
+
+/* CPython's rules for growing a dict found by growing real ones
+   (dict_size_or_bits, dict_unicode_rule), then a table filled and emptied
+   in many ways checked against a real dict: the same size, entries and
+   order */
+static bool
+dict_rule_matches(void)
+{
+    PyObject *one = PyLong_FromLong(1), *a = PyUnicode_FromString("k0");
+    PyObject *sub = NULL, *d = NULL, *it = NULL, *k;
+    PyTypeObject *t;
+    Py_ssize_t size, nentries, i;
+    le_dict_table_t *table = le_dict_empty;
+    bool ok = one != NULL && a != NULL;
+    /* 5 entries, 1 live: grown for 3 */
+    ok = ok && dict_real_shape(5, 1, false, one, &size, &nentries);
+    if (ok)
+        dict_size_or_bits = size == 16;
+    ok = ok && dict_size_for(3) == (size_t)size;
+    /* str keys and a hole, then an int */
+    ok = ok && dict_real_shape(3, 1, true, one, &size, &nentries);
+    if (ok && nentries == 4)
+        dict_unicode_rule = UNICODE_NEVER;
+    else if (ok && nentries == 3)
+        dict_unicode_rule = UNICODE_AT_ADD;
+    else
+        ok = false;
+    /* the same, then a str subclass equal to a str key there */
+    t = (PyTypeObject *)PyObject_CallFunction((PyObject *)&PyType_Type,
+                                              "s(O){}", "S", &PyUnicode_Type);
+    sub = t == NULL ? NULL : PyObject_CallFunction((PyObject *)t, "s", "k0");
+    Py_XDECREF(t);
+    if (ok && dict_unicode_rule == UNICODE_AT_ADD) {
+        ok = sub != NULL && dict_real_shape(3, 1, true, sub, &size, &nentries);
+        if (ok && nentries == 2)
+            dict_unicode_rule = UNICODE_AT_STORE;
+        else if (!ok || nentries != 3)
+            ok = false;
+    }
+    /* many keys of both kinds added and deleted, against a real dict */
+    d = PyDict_New();
+    ok = ok && d != NULL;
+    for (i = 0; ok && i < 3000; i++) {
+        long v = (i * 2654435761L) % 1000;
+        Py_hash_t h;
+        long ix;
+        k = i % 7 == 3 ? PyUnicode_FromFormat("s%ld", v % 50)
+                       : PyLong_FromLong(v % 300 - 100);
+        h = k == NULL ? -1 : PyObject_Hash(k);
+        ok = h != -1;
+        if (!ok)
+            break;
+        ix = dict_probe(table, (uintptr_t)k, h, 0);
+        if (i % 3 == 2 && ix >= 0) {
+            uintptr_t key, value = dict_table_take(table, ix, &key);
+            Py_DECREF((PyObject *)key);
+            Py_DECREF((PyObject *)value);
+            ok = PyDict_DelItem(d, k) == 0;
+        }
+        else if (ix < 0) {
+            ok = ix == -1 &&
+                 dict_table_add(&table, (uintptr_t)k, h, (uintptr_t)k) == 0 &&
+                 PyDict_SetItem(d, k, k) == 0;
+        }
+        Py_DECREF(k);
+    }
+    if (ok) {
+        le_dictkeys_t *keys = (le_dictkeys_t *)((PyDictObject *)d)->ma_keys;
+        ok = le_dict_size(keys) == (Py_ssize_t)table->mask + 1 &&
+             keys->dk_nentries == table->nentries &&
+             PyDict_GET_SIZE(d) == table->used &&
+             (it = PyObject_GetIter(d)) != NULL;
+    }
+    i = 0;
+    while (ok && (k = PyIter_Next(it)) != NULL) {
+        while (i < table->nentries && table->entries[2 * i] == 0) i++;
+        ok = i < table->nentries && (uintptr_t)k == table->entries[2 * i];
+        i++;
+        Py_DECREF(k);
+    }
+    if (table != le_dict_empty) {
+        for (i = 0; i < 2 * table->nentries; i++)
+            if (table->entries[i] != 0)
+                Py_DECREF((PyObject *)table->entries[i]);
+        dict_table_free(table);
+    }
+    Py_XDECREF(it);
+    Py_XDECREF(d);
+    Py_XDECREF(sub);
+    Py_XDECREF(a);
+    Py_XDECREF(one);
+    PyErr_Clear();
+    return ok;
+}
+
+DEFINEFN void
+le_compact_dict_init(void)
+{
+    unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
+    int room;
+    le_dict_empty = array_take(DICT_HEAD_WORDS + 1);
+    if (le_dict_empty == NULL) {
+        PyErr_Clear();
+        return;
+    }
+    memset(le_dict_empty, 0, (DICT_HEAD_WORDS + 1) * sizeof(uintptr_t));
+    le_dict_empty->indices[0] = LE_DKIX_EMPTY;
+    le_dict_empty->unicode = 1;
+    if (!dict_rule_matches())
+        return;
+    memset(kinds, LE_SLOT_UNSET, sizeof(kinds));
+    /* the table's address */
+    kinds[0] = LE_SLOT_INT;
+    for (room = 1; room <= LE_LAYOUT_SLOTS_MAX; room++) {
+        le_dict_table_layouts[room] =
+            layout_of(&PyDict_Type, room, 0, kinds, NULL);
+        if (le_dict_table_layouts[room] == NULL) {
+            PyErr_Clear();
+            memset(le_dict_table_layouts, 0, sizeof(le_dict_table_layouts));
+            return;
+        }
+    }
+}
+
 /*** Checks of blocks, in checked builds (compact.h:le_verify_block) ***/
 
 #if ALL_CHECKS
@@ -4156,6 +4817,32 @@ set_check(le_compact_t *c, le_layout_t *l, const char *op)
                          : b->used < 0 || (size_t)b->used > b->mask)
         fail(op, c, NULL, "set of %ld keys in a table of %lu", (long)b->used,
              (unsigned long)(b->table == NULL ? 0 : b->mask + 1));
+}
+
+static void
+dict_table_check(le_compact_t *c, le_layout_t *l, const char *op)
+{
+    le_dict_table_t *t = LE_DICT_TABLE(c);
+    Py_ssize_t i, live = 0;
+    (void)l;
+    if (t == NULL || t->nentries < 0 || t->used > t->nentries ||
+        (t != le_dict_empty &&
+         t->nentries + t->usable != (Py_ssize_t)DICT_USABLE(t->mask + 1)))
+        fail(op, c, NULL, "dict table %p of %ld entries", (void *)t,
+             t == NULL ? 0L : (long)t->nentries);
+    for (i = 0; i < t->nentries; i++) {
+        uintptr_t k = t->entries[2 * i], v = t->entries[2 * i + 1];
+        if ((k == 0) != (v == 0))
+            fail(op, c, NULL, "dict entry %ld half deleted", (long)i);
+        if (k == 0)
+            continue;
+        live++;
+        le_verify_word(k, op);
+        le_verify_word(v, op);
+    }
+    if (live != t->used)
+        fail(op, c, NULL, "dict of %ld live entries, used %ld", (long)live,
+             (long)t->used);
 }
 
 DEFINEFN void
