@@ -781,7 +781,10 @@ CASES = [
     ('many_kinds', [(3,)], {}),
     ('traced', [(3,)], {}),
     ('kept_across_steps', [(3,)], {}),
-    ('via_inspect', [(3,)], {}),
+    ('via_inspect', [(3,)],
+     {'freed': 'where frames have no f_generator it is found with '
+               'gc.get_referrers(), which makes real the blocks this frame '
+               'holds and hands the frame to ceval, its code then unused'}),
     ('keeps_alive', [(3,)], {}),
     ('frame_then_raise', [(3,)], {}),
     ('trace_in_body', [(4,)], {}),
