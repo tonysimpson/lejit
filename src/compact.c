@@ -4601,8 +4601,9 @@ le_compact_dict_init(void)
     le_dict_empty->unicode = 1;
     if (!dict_rule_matches()) {
 #if ALL_CHECKS
-        fprintf(stderr, "lejit: dict tables differ from CPython's here: "
-                        "dicts with keys known at run time stay real\n");
+        fprintf(stderr,
+                "lejit: dict tables differ from CPython's here: "
+                "dicts with keys known at run time stay real\n");
 #endif
         return;
     }

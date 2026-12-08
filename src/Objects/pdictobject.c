@@ -1725,8 +1725,9 @@ table_init(void)
     dictiter_known = dictiter_layout_matches();
     if (!dictiter_known) {
 #if ALL_CHECKS
-        fprintf(stderr, "lejit: dict iterators differ from CPython's here: "
-                        "iterating a dict makes it real\n");
+        fprintf(stderr,
+                "lejit: dict iterators differ from CPython's here: "
+                "iterating a dict makes it real\n");
 #endif
         return;
     }
