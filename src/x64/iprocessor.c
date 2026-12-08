@@ -409,14 +409,15 @@ DEFINEVAR le_gen_step_fn le_gen_step_glue;
 /* A stub's C half, from a resume (generators.h): entered as the code
    after a yield is, the return address at RSP, the value sent in RAX
    (a new reference, or none in the error context), the context in R10,
-   the words in R11. 'fn' gets the words, the value and the context, and,
-   with 'which', what the stub is (generators.c:le_gen_stub_raise); it
-   runs on this stack, aligned, the resume's call walkable from the
-   thread's current_frame. Changes RDI, RSI, RDX, RCX, R10 and RAX. */
+   the words in R11, 'pushed' words pushed above the return address since.
+   'fn' gets the words, the value and the context, and, with 'which', what
+   the stub is (generators.c:le_gen_stub_raise); it runs on this stack,
+   aligned, the resume's call walkable from the thread's current_frame.
+   Changes RDI, RSI, RDX, RCX, R10 and RAX. */
 static code_t *
-gen_stub_c(PsycoObject *po, code_t *code, void *fn)
+gen_stub_c(PsycoObject *po, code_t *code, void *fn, int pushed)
 {
-    LEA_R_O(REG_X64_RDI, REG_X64_RSP, sizeof(long));
+    LEA_R_O(REG_X64_RDI, REG_X64_RSP, sizeof(long) * (1 + pushed));
     MOV_FS_R(le_current_frame_at, REG_X64_RDI);
     MOV_R_R(REG_X64_RDI, REG_X64_R11);
     MOV_R_R(REG_X64_RSI, REG_X64_RAX);
@@ -671,7 +672,7 @@ write_gen_stubs(PsycoObject *po)
     WRITE_1(0x0B);
 
     raise = code;
-    code = gen_stub_c(po, code, le_gen_stub_raise);
+    code = gen_stub_c(po, code, le_gen_stub_raise, 0);
     RETURN_CONTEXT_SET(LE_RETURN_ERROR);
     RET();
 
@@ -691,7 +692,7 @@ write_gen_stubs(PsycoObject *po)
 
     start_c = code;
     PUSH_R(REG_X64_R11);
-    code = gen_stub_c(po, code, le_gen_start_enter);
+    code = gen_stub_c(po, code, le_gen_start_enter, 1);
     POP_R(REG_X64_R11);
     TEST_R_R(REG_X64_RAX, REG_X64_RAX);
     FAR_COND_JUMP_TO(start_failed, CC_E);
