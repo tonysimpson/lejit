@@ -399,8 +399,9 @@ def started_generators_free():
     for i in range(40):
         counts.append(vinfos())
         r = one()
-    # one a compile before the fix
-    return r, counts[-1] - counts[10] < 15
+    # one a compile before the fix; counted from round 20, as code called
+    # from C (a standin's __real__) may compile in the first rounds
+    return r, counts[-1] - counts[20] < 15
 
 
 def _attr_callee(v):
