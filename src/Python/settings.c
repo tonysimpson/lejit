@@ -31,6 +31,9 @@
 #include <dlfcn.h>
 
 DEFINEVAR uint64_t le_settings_version = 1;
+/* a setter couldn't be replaced: a setting it turns on would go unseen,
+   so every compiled call is checked, for good */
+static bool setter_unseen = false;
 
 /* whether a tool that sees running frames is on for thread 'ts':
    tracing, profiling or sys.monitoring, whose events only ceval gives a
@@ -82,17 +85,61 @@ le_eval_breaker_run(void)
     return r;
 }
 
-/* Whether compiled code may call compiled code directly in thread 'ts',
-   as far as anything but the callee's own sys.monitoring tools goes, which
-   each call still tests (psyfunc.c:call_refused). A setting turned off
-   needs no setter of LeJIT's: while one is on, every call asks. */
+#if LE_HAS_MONITORING
+/* the code objects whose record (le_code_extra_t) says they have a tool
+   of their own on */
+static long own_tools_codes = 0;
+
+DEFINEFN void
+le_own_tools_seen(PyCodeObject *co, le_code_extra_t *x)
+{
+    bool on = le_code_monitored(co) != 0;
+    if (on == (x->own_tools != 0))
+        return;
+    x->own_tools = on;
+    own_tools_codes += on ? 1 : -1;
+    if (on)
+        le_settings_changed();
+}
+
+DEFINEFN void
+le_own_tools_forget(le_code_extra_t *x)
+{
+    if (x->own_tools)
+        own_tools_codes--;
+    x->own_tools = 0;
+}
+
+/* code 'co' was given events of its own (set_local_events), in the
+   current interpreter. Where its record can't be made, every compiled
+   call is checked, for good. */
+static void
+local_events_set(PyObject *co)
+{
+    le_code_extra_t *x;
+    if (!PyCode_Check(co))
+        return;
+    x = le_code_extra((PyCodeObject *)co);
+    if (x == NULL) {
+        PyErr_Clear(); /* out of memory */
+        setter_unseen = true;
+        return;
+    }
+    le_own_tools_seen((PyCodeObject *)co, x);
+}
+#endif
+
+/* Whether compiled code may call compiled code directly in thread 'ts'. A
+   setting turned off needs no setter of LeJIT's: while one is on, every
+   call asks. */
 static bool
 settings_quiet(PyThreadState *ts)
 {
     if (le_interp_eval_frame() != le_eval_hook())
         return false;
 #if LE_HAS_MONITORING
-    if (le_monitoring_on(ts))
+    /* a code's own tools too: they are the callee's at a direct call */
+    if (le_monitoring_on(ts) || own_tools_codes != 0)
         return false;
 #else
     /* the thread's functions, not use_tracing, which CPython sets only in
@@ -123,7 +170,7 @@ le_call_guard(void)
     ts->settings_seen = le_settings_version;
     le_depth_limit_seen(tstate);
     /* a thread not listed under its state is one no setter reaches */
-    if (ts->tstate != tstate || !settings_quiet(tstate)) {
+    if (setter_unseen || ts->tstate != tstate || !settings_quiet(tstate)) {
         ts->c_stack_soft_limit = UINTPTR_MAX;
         return 1;
     }
@@ -131,17 +178,16 @@ le_call_guard(void)
         ts->c_stack_soft_limit = le_thread_threshold(ts);
     if (changed)
         return 1;
-    /* this frame is below the caller's, which compared its stack pointer
-       less up to LE_INLINE_DEPTH levels (x64/iencoding.c:
-       psyco_call_threshold): below c_stack_low the call is checked; below
-       depth_low the mark moves on, or at the limit the call is checked,
-       and its real call raises RecursionError (mechanisms/recursion.h:
-       le_depth_move_on) */
-    sp = (uintptr_t)__builtin_frame_address(0);
-    if (sp < ts->c_stack_low + LE_INLINE_DEPTH * LE_LEVEL_STACK)
+    /* the call is just above the thread's current_frame (CfWalks), and
+       compared its stack pointer (x64/iencoding.c:psyco_call_threshold):
+       below c_stack_low the call is checked; below depth_low the mark
+       moves on, or at the limit the call is checked, and its real call
+       raises RecursionError (mechanisms/recursion.h:le_depth_move_on) */
+    sp = ts->current_frame;
+    if (sp < ts->c_stack_low)
         return 1;
-    return sp < ts->depth_low + LE_INLINE_DEPTH * LE_LEVEL_STACK &&
-           !le_depth_move_on(tstate, sp);
+    return sp < ts->depth_low &&
+           !le_depth_move_on(tstate, le_depth_caller_top(ts));
 }
 
 /***************************************************************/
@@ -159,6 +205,7 @@ typedef long (*setter_fn)(long, long, long, long);
 #define SETTERS_MAX 24
 #define REPLACED_SETS 1  /* turns a setting on */
 #define REPLACED_READS 2 /* reads ceval's recursion count */
+#define REPLACED_LOCAL 4 /* sys.monitoring.set_local_events */
 static setter_fn originals[SETTERS_MAX];
 static void *replaced[SETTERS_MAX];
 static int replaced_how[SETTERS_MAX];
@@ -177,6 +224,11 @@ setter_ran(int i, long a, long b, long c, long d)
     }
     else
         r = originals[i](a, b, c, d);
+#if LE_HAS_MONITORING
+    /* (module, args, nargs): the code object is the second argument */
+    if ((replaced_how[i] & REPLACED_LOCAL) && r != 0 && c == 3)
+        local_events_set(((PyObject *const *)b)[1]);
+#endif
     if (replaced_how[i] & REPLACED_SETS)
         le_settings_changed();
     return r;
@@ -228,11 +280,12 @@ le_reads_depth(void *fn)
     return false;
 }
 
-/* the C function at 'fn' replaced, unless it is already, as 'how' says.
-   Only setters that can turn a setting on are: one turned off is seen by
-   the next call's le_call_guard, as every call asks while one is on. */
+/* the C function 'name' at 'fn' replaced, unless it is already, as 'how'
+   says. Only setters that can turn a setting on are: one turned off is
+   seen by the next call's le_call_guard, as every call asks while one is
+   on. */
 static void
-replace(void *fn, int how)
+replace(void *fn, const char *name, int how)
 {
     void *original;
     int i;
@@ -244,8 +297,20 @@ replace(void *fn, int how)
     if (nreplaced == SETTERS_MAX)
         Py_FatalError("LeJIT: more setters than SETTERS_MAX");
     original = le_patch_entry(fn, (void *)setters[nreplaced]);
-    if (original == NULL)
-        return; /* left as it is: a setting it changes isn't seen */
+    if (original == NULL) {
+        if (how & REPLACED_SETS) {
+#if ALL_CHECKS
+            char msg[160];
+            snprintf(msg, sizeof msg,
+                     "%s can't be replaced: a setting it turns on would "
+                     "go unseen",
+                     name);
+            psyco_fatal_msg(msg);
+#endif
+            setter_unseen = true;
+        }
+        return;
+    }
     originals[nreplaced] = (setter_fn)original;
     replaced[nreplaced] = fn;
     replaced_how[nreplaced] = how;
@@ -262,7 +327,7 @@ replace_method(PyObject *module, const char *name, int how)
         return;
     }
     if (PyCFunction_Check(f))
-        replace((void *)((PyCFunctionObject *)f)->m_ml->ml_meth, how);
+        replace((void *)((PyCFunctionObject *)f)->m_ml->ml_meth, name, how);
     Py_DECREF(f);
 }
 
@@ -294,7 +359,7 @@ le_settings_init(void)
     const char *const *name;
     PyObject *sys, *monitoring, *capi, *name_obj;
     for (name = c_setters; *name != NULL; name++)
-        replace(dlsym(RTLD_DEFAULT, *name), REPLACED_SETS);
+        replace(dlsym(RTLD_DEFAULT, *name), *name, REPLACED_SETS);
     sys = PyImport_ImportModule("sys");
     if (sys == NULL) {
         PyErr_Print();
@@ -309,6 +374,8 @@ le_settings_init(void)
         PyErr_Clear();
     else {
         replace_method(monitoring, "set_events", REPLACED_SETS);
+        replace_method(monitoring, "set_local_events",
+                       REPLACED_SETS | REPLACED_LOCAL);
         Py_DECREF(monitoring);
     }
     Py_DECREF(sys);

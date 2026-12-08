@@ -750,12 +750,11 @@ _find_merge_points(PyCodeObject *co, const le_instr_t *decoded, int ndecoded,
            ceval asks it: decoding must not change the answer */
         extra_assert(!BREAKER_SKIPS(in.raw) == !BREAKER_SKIPS(opcode));
 #if LE_HAS_OPCODE_YIELD_FROM
-        /* a plain generator's body paused on its segment in a yield from
-           comes back to it with the value sent, as ceval runs it again
-           (pycompiler.c:YIELD_FROM) */
+        /* a body paused in a yield from comes back to it with the value
+           sent, as ceval runs it again (pycompiler.c:YIELD_FROM) */
         if (opcode == YIELD_FROM &&
             (co->co_flags & (CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR |
-                             CO_ITERABLE_COROUTINE)) == CO_GENERATOR)
+                             CO_ITERABLE_COROUTINE)))
             MP_HERE();
 #endif
         switch (opcode) {
@@ -1612,8 +1611,11 @@ handler_reach(PyCodeObject *co, le_code_t c, int from, int at)
                 break;
             /* the handler's end, or a jump out of it that unwinds it;
                a throw's into yield from ends at CLEANUP_THROW, which takes
-               the exception off the stack and re-raises it or goes on */
+               the exception off the stack and re-raises it or goes on; an
+               async for's END_ASYNC_FOR ends its loop, the handler popped,
+               or raises again */
             case CLEANUP_THROW:
+            case END_ASYNC_FOR:
             case POP_EXCEPT:
             case RETURN_VALUE:
             case RETURN_CONST:
@@ -1739,9 +1741,10 @@ async_gens_compiled(void)
    LeJIT keeps apart from the frame's (an EXCEPT_HANDLER block, a finally
    block's pseudo-exception); a coroutine's handlers that can await run in
    ceval instead (handler_yields_kept). With an exception table, a
-   handler's state is items on the frame's stack and the exception it
-   handles is the generator's own, which a pause leaves where ceval's
-   does. A types.coroutine generator's body is a plain generator's. */
+   handler's state is items on the frame's stack, and a pause moves the
+   exception it handles to the generator, where ceval's keeps it
+   (pycompiler.c:pause_exc_swap). A types.coroutine generator's body is a
+   plain generator's. */
 static int
 body_compilable(PyCodeObject *co, le_code_t *c)
 {
@@ -1885,13 +1888,17 @@ psyco_handled_saved(PyCodeObject *co, int at)
 }
 
 /* the code of a coroutine whose body can run as a call when it is awaited
-   as soon as it is made (psyfunc.c:psyco_coro_start) */
+   as soon as it is made (psyfunc.c:psyco_coro_start), and become compact
+   where it pauses (generators.h:le_gen_pause_t); where handlers have
+   blocks, none that can await, which would run in ceval
+   (psyco_handler_awaits) */
 DEFINEFN int
 psyco_is_startable_coroutine(PyCodeObject *co)
 {
     le_code_t c;
     return LE_HAS_GEN_NEW_AROUND_FRAME && (co->co_flags & CO_COROUTINE) &&
-           body_compilable(co, &c);
+           body_compilable(co, &c) &&
+           (LE_HAS_EXCEPTION_TABLE || !yields_in_handler(co, c));
 }
 
 DEFINEFN co_report_t *

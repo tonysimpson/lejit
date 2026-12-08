@@ -57,35 +57,9 @@ DEF_SK_AND_VI(NotImplemented) /* 'Py_NotImplemented' */
  * call to PyErr_Fetch().
  */
 EXTERNVAR source_virtual_t ERtPython; /* Exception raised by Python */
-/* the type an async generator's yield wraps its value in, or NULL
-   (eval_hook.c) */
+/* the type ceval's yield in an async generator wraps its value in, or
+   NULL (eval_hook.c) */
 EXTERNVAR PyTypeObject *psyco_async_gen_wrapper;
-/* one wrapped, as CPython's _PyAsyncGenValueWrapperNew makes it */
-EXTERNFN PyObject *
-psyco_async_gen_wrap(PyObject *v);
-/* what an async generator's yield in compiled code returns in place of the
-   wrapped value: the value is parked in its frame's word just above the
-   stack, for a step that unwraps it to take with no wrapper made
-   (psyfunc.c:le_asend_unwrap) and for the eval hook to wrap
-   (eval_hook.c:face_run) */
-EXTERNVAR PyObject *psyco_async_gen_yielded;
-/* what __anext__() of an async generator gives (genobject.c's
-   PyAsyncGenASend, which CPython doesn't export), as LeJIT reads it: the
-   type, or NULL where one found as LeJIT starts isn't laid out so
-   (eval_hook.c), and its states */
-#if LE_HAS_ASEND_STATE_INT8
-typedef int8_t le_asend_state_t;
-#else
-typedef int le_asend_state_t; /* the enum AwaitableState */
-#endif
-typedef struct {
-    PyObject ob_base;
-    PyObject *ags_gen;
-    PyObject *ags_sendval;
-    le_asend_state_t ags_state;
-} le_asend_t;
-enum { LE_ASEND_INIT, LE_ASEND_ITER, LE_ASEND_CLOSED };
-EXTERNVAR PyTypeObject *psyco_async_gen_asend;
 EXTERNVAR source_virtual_t EReturn;   /* 'return' statement */
 EXTERNVAR source_virtual_t EBreak;    /* 'break' statement */
 EXTERNVAR source_virtual_t EContinue; /* 'continue' statement */
@@ -106,6 +80,11 @@ PycException_Occurred(PsycoObject *po)
 /* raise an arbitrary pseudo-exception (consumes the references) */
 EXTERNFN void
 PycException_Clear(PsycoObject *po);
+
+/* whether 'v' is a handler's lasti pushed on the stack (pycompiler.c:
+   offset_int) */
+EXTERNFN bool
+psyco_is_offset_int(vinfo_t *v);
 
 /* attribute 'name' of a module of exact type (a constant whose class
    the caller has checked), from its dict as a guarded constant, as a
@@ -297,19 +276,12 @@ psyco_inline_frame_go(PsycoObject *po);
    pycheader.h), or 0 if it is not a generator's code */
 EXTERNFN long
 psyco_generator_mode(PsycoObject *po);
-/* a resumed generator's frame word i, as a virtual value its frame still
-   holds (pycompiler.c says how it is read); which word a value still is,
-   or -1; and the frame, which the resumable body is given */
-EXTERNFN vinfo_t *
-psyco_frame_word(int i);
+/* which word of a resumed generator's frame a value still is, or -1; and
+   the frame */
 EXTERNFN int
 psyco_frame_word_index(vinfo_t *v);
 EXTERNFN vinfo_t *
 psyco_frame_words_frame(PsycoObject *po);
-#if !LE_HAS_INTERPRETER_FRAME
-EXTERNFN int
-psyco_trace_yield(PyFrameObject *frame, PyObject *value);
-#endif
 /* the same again, detecting megamorphic sites: if many different run-time
    values keep showing up, return 0.  If successfully promoted, return 1.
    In case of exception, return -1. */
@@ -493,6 +465,30 @@ frozen_copy(pyc_data_t *target, pyc_data_t *source)
 {
     memcpy(target, source, frozen_size(source));
     Py_XINCREF(target->changing_globals);
+}
+
+/* the fields a snapshot doesn't keep, as fpo_unfreeze leaves them, so that
+   a block's compile starts from what its replays start from; but those
+   fpo_unfreeze rebuilds the same, the pseudo-exception, and the 'may be
+   live' flags, which a replay sets and so walks for nothing where they
+   are clear */
+PSY_INLINE void
+frozen_unkept_clear(pyc_data_t *pr)
+{
+    size_t from = offsetof(pyc_data_t, blockstack) + sizeof(pr->blockstack);
+    int stack_base = pr->stack_base, stack_level = pr->stack_level;
+    co_report_t *merge_points = pr->merge_points;
+    vinfo_t *exc = pr->exc, *val = pr->val, *tb = pr->tb;
+    char pieces = pr->pieces, instances = pr->instances;
+    memset((char *)pr + from, 0, sizeof(*pr) - from);
+    pr->stack_base = stack_base;
+    pr->stack_level = stack_level;
+    pr->merge_points = merge_points;
+    pr->exc = exc;
+    pr->val = val;
+    pr->tb = tb;
+    pr->pieces = pieces;
+    pr->instances = instances;
 }
 
 #endif /* _PYCOMPILER_H */

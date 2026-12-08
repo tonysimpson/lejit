@@ -26,7 +26,12 @@ plain CPython's: for a language rule some CPython gets wrong),
 'compiles_each_call': reason (the function makes and compiles new code on
 every call, so the leak check's rounds always compile and aren't repeated),
 'objects': reason (no objects check: what the case allocates in its
-rounds depends on timing).
+rounds depends on timing),
+'freed': reason (the function's compiled code may be freed by the end of
+its call, so the check finds no entry point: it is then compiled again
+on the next call),
+'timeout': (seconds, reason) (each run's limit, for a case whose work
+can't be made small: TIMEOUT seconds otherwise).
 A case function with a 'compiled_code' attribute (a code object) has that
 code checked for being compiled, or interpreted, instead of its own: module
 code it runs with exec.
@@ -100,7 +105,7 @@ def thread_states(pid):
 
 
 def run_child(modname, fname, calls, lejit_mode, warmup=9, env=None,
-              clear_type_cache=False, compiles_each_call=False):
+              clear_type_cache=False, compiles_each_call=False, timeout=TIMEOUT):
     if not isinstance(calls, str):
         calls = repr(calls)
     cmd = ASLR_OFF + [sys.executable, os.path.join(ROOT, 'tests', 'jit', 'child.py'), ROOT, CASES,
@@ -112,7 +117,7 @@ def run_child(modname, fname, calls, lejit_mode, warmup=9, env=None,
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
                          start_new_session=True)
     try:
-        out, err = p.communicate(timeout=TIMEOUT)
+        out, err = p.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         threads = thread_states(p.pid)
         # child.py prints every thread's stack on SIGUSR2; setarch
@@ -125,7 +130,7 @@ def run_child(modname, fname, calls, lejit_mode, warmup=9, env=None,
         kill_group(p)
         out, err = p.communicate()
         return None, 'timeout after %ds; threads (id name state waiting-in): %s\n%s' % (
-            TIMEOUT, threads, err.decode(errors='replace').rstrip())
+            timeout, threads, err.decode(errors='replace').rstrip())
     finally:
         # processes the case started and left running
         kill_group(p)
@@ -235,17 +240,18 @@ def main():
         # blocks), more than the leak check allows between two seeds
         clear = 'clear_type_cache' in opts
         fresh = 'compiles_each_call' in opts
+        timeout = opts.get('timeout', (TIMEOUT,))[0]
         env = dict(os.environ)
         env.setdefault('PYTHONHASHSEED', str(int(rank(seed, name), 16) % (1 << 32)))
         expected, ref_err = run_child(modname, fname, calls, '0', warmup, env, clear,
-                                       fresh)
+                                       fresh, timeout)
         if expected is None:
             print('ERROR %s: reference run failed: %s' % (name, ref_err))
             print(again % name)
             counts['FAIL'] += 1
             continue
         got, err = run_child(modname, fname, calls, 'release' if release else '1',
-                             warmup, env, clear, fresh)
+                             warmup, env, clear, fresh, timeout)
         problem = None
         repeated = ''
         made = object_counts = None
@@ -268,7 +274,9 @@ def main():
             elif opts.get('interpreted'):
                 if not release and got[-1] == 'compiled: yes':
                     problem = 'compiled, but expected to be interpreted'
-            elif not release and got[-1] != 'compiled: yes':
+            elif not release and got[-1] != 'compiled: yes' and not (
+                    opts.get('freed') and
+                    got[-1] == 'compiled: no (no entry point)'):
                 problem = got[-1]
             elif leak_lejit - leak_ref > LEAK_SLACK and not opts.get('leaks'):
                 problem = 'leaks: %d more blocks after 100 extra rounds (%d without LeJIT)' % (

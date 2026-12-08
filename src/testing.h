@@ -18,6 +18,8 @@ LE_EXPORTED long
 le_allocs_end(void);
 LE_EXPORTED long
 le_allocs_asked(void);
+LE_EXPORTED long
+le_twins_count(void);
 /* an iterator whose type never went through PyType_Ready */
 LE_EXPORTED PyObject *
 le_unreadied_iter(long n, int typed);

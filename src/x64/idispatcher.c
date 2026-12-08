@@ -19,6 +19,7 @@
 #include "idispatcher.h"
 #include "../dispatcher.h"
 #include "../codemanager.h"
+#include "../codegen.h"
 #include "ipyencoding.h"
 
 /***************************************************************/
@@ -234,51 +235,6 @@ data_update_stack(vinfo_t *a, RunTimeSource bsource, struct dmove_s *dm)
     dm->code = code;
 }
 
-/* The word above the machine frame's return address is its caller's
-   frame base, by which a walk goes from frame to frame (frames.h). A
-   unification may move the return address, to a slot at the same
-   alignment (dispatcher.c:compare_return_address): that word moves with
-   it, as one more stack value, before the others, so a value bound for
-   its new slot is saved first and nothing overwrites it on the way. */
-typedef struct {
-    vinfo_t *ret; /* the return address's value in the live state */
-    long to;      /* its slot in the snapshot */
-} ret_move_t;
-
-static void
-ret_target(vinfo_t *a, RunTimeSource bsource, ret_move_t *m)
-{
-    if (a == m->ret)
-        m->to = getstack(bsource);
-}
-
-static vinfo_t *
-caller_base_move(PsycoObject *po, CodeBufferObject *target, struct dmove_s *dm)
-{
-    ret_move_t m;
-    long from, link_from;
-    vinfo_t *link;
-    m.ret = po->pr.inline_depth && LOC_INLINING != NULL
-                ? psyco_level_vlocals(po, 0)[INDEX_LOC_CONTINUATION]
-                : LOC_CONTINUATION;
-    m.to = RUNTIME_STACK_NONE;
-    if (m.ret == NULL || !is_runtime(m.ret->source))
-        return NULL;
-    from = getstack(m.ret->source);
-    fz_find_runtimes(&po->vlocals, &target->snapshot, (fz_find_fn)&ret_target,
-                     &m, false);
-    if (from == RUNTIME_STACK_NONE || m.to == RUNTIME_STACK_NONE ||
-        m.to == from)
-        return NULL;
-    link_from = from - (long)sizeof(long);
-    link = vinfo_new(RunTime_NewStack(link_from, false, false));
-    if (link_from < dm->usages_size)
-        ORIGINAL_VINFO(link_from) = link;
-    data_update_stack(
-        link, RunTime_NewStack(m.to - (long)sizeof(long), false, false), dm);
-    return link;
-}
-
 static code_t *
 data_free_unused(code_t *code, struct dmove_s *dm, vinfo_array_t *aa)
 {
@@ -291,17 +247,27 @@ data_free_unused(code_t *code, struct dmove_s *dm, vinfo_array_t *aa)
         if (a != NULL) {
             if (has_rtref(a->source)) {
                 PsycoObject *po = dm->po;
-                code_t *saved_code;
+                code_t *saved_code, *saved_limit;
                 a->source = remove_rtref(a->source);
 
+                /* the decref is written through 'po', whose blocks go on
+                   in a new extent past its limit: so in a buffer of its
+                   own, never in psyco_unify_code's stack buffer, which
+                   has no room, nor in code data_new_buffer would copy */
+                if (dm->private_codebuf == NULL)
+                    code = data_new_buffer(code, dm);
                 saved_code = po->code;
+                saved_limit = po->codelimit;
                 po->code = code;
+                po->codelimit = dm->code_limit;
                 if (is_maybe_null(a->source))
                     psyco_xdecref_rt(po, a);
                 else
                     psyco_decref_rt(po, a);
                 code = po->code;
+                dm->code_limit = po->codelimit;
                 po->code = saved_code;
+                po->codelimit = saved_limit;
 
                 if (code > dm->code_limit)
                     /* oops, buffer overflow. Start a new buffer */
@@ -411,7 +377,6 @@ psyco_unify(PsycoObject *po, vcompatible_t *lastmatch,
     code_t *code = po->code;
     code_t *backpointer;
     CodeBufferObject *target_codebuf = lastmatch->matching;
-    vinfo_t *link;
     int sdepth = get_stack_depth(&target_codebuf->snapshot);
     le_trace_unify(po, target_codebuf);
     le_piece_depend(target_codebuf);
@@ -461,7 +426,6 @@ psyco_unify(PsycoObject *po, vcompatible_t *lastmatch,
 
     /* update the stack */
     dm.code = code;
-    link = caller_base_move(po, target_codebuf, &dm);
     fz_find_runtimes(&po->vlocals, &target_codebuf->snapshot,
                      (fz_find_fn)&data_update_stack, &dm, true);
     code = dm.code;
@@ -589,8 +553,6 @@ psyco_unify(PsycoObject *po, vcompatible_t *lastmatch,
     }
 
     PyMem_FREE(dm.usages);
-    if (link != NULL)
-        vinfo_decref(link, po);
     if (dm.private_codebuf == NULL) {
         /* no new buffer created */
         *target = target_codebuf;

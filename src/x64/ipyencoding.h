@@ -178,7 +178,8 @@ EXTERNFN code_t *
 block_decref_calling(code_t *code, PsycoObject *po, reg_t rg, bool raw);
 #define BLOCK_META_OFFSET 8
 
-/* emit Py_INCREF(v) for run-time v */
+/* emit Py_INCREF(v) for run-time v; a block's word that may be NULL (a
+   link or None's, Objects/pobject.h:psyco_link_or_none) is tested */
 PSY_INLINE void
 psyco_incref_rt(PsycoObject *po, vinfo_t *v)
 {
@@ -188,7 +189,15 @@ psyco_incref_rt(PsycoObject *po, vinfo_t *v)
     rg = RUNTIME_REG(v);
     if (Psyco_KnownType(v) == &le_block_type) {
         NEED_CC_REG(rg);
-        ADD_O8_I8(rg, BLOCK_META_OFFSET, 1);
+        if (is_maybe_null(v->source)) {
+            TEST_R_R(rg, rg);
+            BEGIN_COND_JUMP_OF(1, CC_E, false);
+            ADD_O8_I8(rg, BLOCK_META_OFFSET, 1);
+            END_JUMP_OF(1);
+        }
+        else {
+            ADD_O8_I8(rg, BLOCK_META_OFFSET, 1);
+        }
     }
     else
         INC_OB_REFCNT(rg);
@@ -216,11 +225,22 @@ psyco_dealloc_may_run_python(PyTypeObject *tp)
              tp == &PyFloat_Type || tp == &PyLong_Type ||
              tp == Py_None->ob_type || tp == &PyRange_Type);
 }
+/* A free that may run Python is a call that may: what the frame borrows
+   is owned first, as before a call (codegen.c:generic_call), so that a
+   __del__ reading the frame's locals can make any of them real. A raw
+   block's free runs none. */
 PSY_INLINE void
-decref_may_run_python(PsycoObject *po, PyTypeObject *tp)
+decref_may_run_python(PsycoObject *po, vinfo_t *v, PyTypeObject *tp)
 {
-    if (psyco_dealloc_may_run_python(tp))
-        po->pr.class_unchecked = 1;
+    if (!psyco_dealloc_may_run_python(tp))
+        return;
+    /* the free's call is one that can run Python (psyco_note_free), on a
+       path taken only at run time: the word is set here, before it */
+    if (!po->pr.return_tagged)
+        psyco_frame_obj_word_set(po);
+    po->pr.class_unchecked = 1;
+    if (v != psyco_raw_block_word && PsycoCompact_AnyBorrowed(po))
+        PsycoCompact_OwnBorrowed(po, NULL);
 }
 
 /* emit Py_DECREF(v) for run-time v. Used by vcompiler.c when releasing a
@@ -230,7 +250,7 @@ psyco_decref_rt(PsycoObject *po, vinfo_t *v)
 {
     PyTypeObject *tp = Psyco_KnownType(v);
     reg_t rg;
-    decref_may_run_python(po, tp);
+    decref_may_run_python(po, v, tp);
     BEGIN_CODE
     RTVINFO_IN_REG(v);
     rg = RUNTIME_REG(v);
@@ -254,7 +274,7 @@ psyco_xdecref_rt(PsycoObject *po, vinfo_t *v)
 {
     PyTypeObject *tp = Psyco_KnownType(v);
     reg_t rg;
-    decref_may_run_python(po, tp);
+    decref_may_run_python(po, v, tp);
     BEGIN_CODE
     RTVINFO_IN_REG(v);
     rg = RUNTIME_REG(v);
@@ -297,13 +317,6 @@ decref_create_new_ref(PsycoObject *po, vinfo_t *w);
    'false' does not mean failure. */
 EXTERNFN bool
 decref_create_new_lastref(PsycoObject *po, vinfo_t *w);
-
-/* called by psyco_emit_header() */
-#define INITIALIZE_FRAME_LOCALS(nframelocal)                  \
-    do {                                                      \
-        STACK_CORRECTION(sizeof(long) * ((nframelocal) - 1)); \
-        PUSH_IMMED(0); /* the frame_obj word (codegen.h) */   \
-    } while (0)
 
 /* The inline attribute store into a split instance dict, or into a
    managed dict's values, behind a type guard emitted before it. Hand-allocated

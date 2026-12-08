@@ -478,8 +478,7 @@ def escapes():
     lejit = sys.modules.get('lejit')
     if lejit is None or not lejit._started:
         return 0
-    stats = lejit._core._stats()['gen_records']
-    return stats['escaped'] + stats['dropped_paused']
+    return lejit._core._stats()['gen_real']
 
 
 def collected_first(n):
@@ -501,12 +500,6 @@ def collected_first(n):
         gc.set_threshold(*old)
 
 
-# where code has no co_lines, a profile function set inside a yield from
-# chain two or more deep loses the innermost's next value
-PROFILED = {} if hasattr(nest.__code__, 'co_lines') else {
-    'xfail': 'a profile function set inside a chain of yield froms loses '
-             'the next value'}
-
 CASES = [
     ('frames', [(3,)], {}),
     ('depth', [(3,)], {}),
@@ -517,7 +510,7 @@ CASES = [
     ('thrown', [(3,)], {}),
     ('kept_frames', [(3,)], {}),
     ('handled', [(2,)], {}),
-    ('profiled', [(1,)], PROFILED),
+    ('profiled', [(1,)], {}),
     ('monitored', [(1,)], {}),
     ('drops', [(4,)], {}),
     ('walks', [(40,)], {}),

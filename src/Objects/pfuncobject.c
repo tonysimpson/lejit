@@ -11,8 +11,8 @@
  * known at run time is not promoted, only its code
  * (psyfunc.c:psyco_call_closure).
  */
-#include "../Python/genrecord.h"
 #include "pfuncobject.h"
+#include "../generators.h"
 #include "../psyfunc.h"
 #include "pclassobject.h"
 #include "pabstract.h"
@@ -178,14 +178,10 @@ PsycoFunction_SetField(PsycoObject *po, vinfo_t *func, int which,
 
 static source_virtual_t psyco_pending_genexpr;
 
-/* The generator a call of the function 'func' makes whose parameters
-   bind to 'params', laid out for its code 'co' (psyfunc.c:bound_params):
-   CPython's own call, with the positional ones and *args' items as
-   positional arguments and the keyword-only ones and **kwargs' items as
-   keywords */
-static PyObject *
-cimpl_call_with_params(PyObject *func, PyObject *params, PyCodeObject *co)
+DEFINEFN PyObject *
+le_call_with_params(PyObject *func, PyObject *params)
 {
+    PyCodeObject *co = (PyCodeObject *)((PyFunctionObject *)func)->func_code;
     Py_ssize_t i, n = co->co_argcount, total = n + co->co_kwonlyargcount;
     PyObject *extra =
         (co->co_flags & CO_VARARGS) ? PyTuple_GET_ITEM(params, total) : NULL;
@@ -219,26 +215,42 @@ done:
     return result;
 }
 
+DEFINEFN vinfo_t *
+psyco_gen_new_real(PsycoObject *po, vinfo_t *vfunc, vinfo_t *vparams)
+{
+    int i, n = PsycoTuple_Load(vparams);
+    vinfo_array_t *array;
+    vinfo_t *g;
+    if (n < 0) {
+        /* a tuple known only at run time */
+        if (!compute_vinfo(vparams, po))
+            return NULL;
+        return psyco_generic_call(po, le_gen_new_real_tuple,
+                                  CfCommonNewRefPyObject, "vv", vfunc,
+                                  vparams);
+    }
+    array = array_new(n);
+    for (i = 0; i < n; i++) {
+        array->items[i] = PsycoTuple_GET_ITEM(vparams, i);
+        vinfo_incref(array->items[i]);
+    }
+    g = psyco_generic_call(po, le_gen_new_real, CfCommonNewRefPyObject, "vil",
+                           vfunc, array, (long)n);
+    array_delete(array, po);
+    return g;
+}
+
 static bool
 compute_genexpr(PsycoObject *po, vinfo_t *v)
 {
     vinfo_t *f, *a, *g;
     int i;
-    PyCodeObject *co =
-        (PyCodeObject *)CompileTime_Get(v->array->items[iGENEXPR_CODE]->source)
-            ->value;
     f = vinfo_getitem(v, iGENEXPR_FUNC);
     a = vinfo_getitem(v, iGENEXPR_ARGS);
     if (f == NULL || a == NULL)
         return false;
-    if (co->co_kwonlyargcount == 0 &&
-        !(co->co_flags & (CO_VARARGS | CO_VARKEYWORDS)))
-        /* LeJIT makes the generator, the call only where it can't */
-        g = psyco_generic_call(po, le_face_new, CfCommonNewRefPyObject, "vv",
-                               f, a);
-    else
-        g = psyco_generic_call(po, cimpl_call_with_params,
-                               CfCommonNewRefPyObject, "vvl", f, a, (long)co);
+    /* LeJIT makes the generator, the call only where it can't */
+    g = psyco_gen_new_real(po, f, a);
     if (g == NULL)
         return false;
     /* the call's function and arguments, which the generator's frame now
@@ -260,7 +272,9 @@ PsycoGenexpr_New(vinfo_t *vfunc, vinfo_t *params, vinfo_t *vglobals,
     vinfo_t *r = vinfo_new(VirtualTime_New(&psyco_pending_genexpr));
     r->array = array_new(iGENEXPR_UNTESTED + 1);
     r->array->items[iOB_TYPE] = vinfo_new(CompileTime_New(
-        (long)((co->co_flags & CO_COROUTINE) ? &PyCoro_Type : &PyGen_Type)));
+        (long)((co->co_flags & CO_ASYNC_GENERATOR) ? &PyAsyncGen_Type
+               : (co->co_flags & CO_COROUTINE)     ? &PyCoro_Type
+                                                   : &PyGen_Type)));
     vinfo_incref(vfunc);
     r->array->items[iGENEXPR_FUNC] = vfunc;
     vinfo_incref(params);
@@ -330,88 +344,6 @@ PsycoInlineGen_SetPlace(PsycoObject *po, vinfo_t *v, long place)
     vinfo_decref(v->array->items[iINLGEN_PLACE], po);
     v->array->items[iINLGEN_PLACE] =
         vinfo_new(CompileTime_NewSk(sk_new(place, SkFlagFixed)));
-}
-
-static source_virtual_t psyco_virtual_gen;
-
-static bool
-compute_vgen(PsycoObject *po, vinfo_t *v)
-{
-    vinfo_t *f = vinfo_getitem(v, iGENEXPR_FUNC);
-    vinfo_t *rec = vinfo_getitem(v, iVGEN_RECORD);
-    vinfo_t *g;
-    int i;
-    if (f == NULL || rec == NULL)
-        return false;
-    g = psyco_generic_call(po, le_gen_record_escape, CfCommonNewRefPyObject,
-                           "vv", rec, f);
-    if (g == NULL)
-        return false;
-    for (i = iGENEXPR_FUNC; i <= iGENEXPR_GLOBALS; i++) {
-        vinfo_xdecref(v->array->items[i], po);
-        v->array->items[i] = NULL;
-    }
-    vinfo_move(po, v, g);
-    return true;
-}
-
-DEFINEFN void
-PsycoVgen_FromPending(PsycoObject *po, vinfo_t *v, vinfo_t *rec,
-                      vinfo_t *block)
-{
-    vinfo_decref(v->array->items[iGENEXPR_ARGS], po);
-    v->array->items[iVGEN_RECORD] = rec;
-    vinfo_xdecref(v->array->items[iGENEXPR_GLOBALS], po);
-    v->array->items[iVGEN_BLOCK] = block;
-    v->source = VirtualTime_New(&psyco_virtual_gen);
-}
-
-DEFINEFN bool
-PsycoGenBlock_Check(vinfo_t *v)
-{
-    return PsycoInstance_IsCompact(v) && v->array->count > iGENBLOCK_RECORD &&
-           v->array->items[iGENBLOCK_RECORD] != NULL;
-}
-
-DEFINEFN vinfo_t *
-PsycoGen_Record(vinfo_t *v)
-{
-    if (PsycoVgen_Check(v)) {
-        vinfo_t *b = v->array->items[iVGEN_BLOCK];
-        return b != NULL && PsycoInstance_IsCompact(b)
-                   ? v->array->items[iVGEN_RECORD]
-                   : NULL;
-    }
-    if (PsycoGenBlock_Check(v))
-        return v->array->items[iGENBLOCK_RECORD];
-    return NULL;
-}
-
-DEFINEFN bool
-PsycoGenBlock_FromHeld(PsycoObject *po, vinfo_t *v, le_layout_t *layout)
-{
-    vinfo_t *rec, *block;
-    if (PsycoGenBlock_Check(v))
-        return true;
-    /* the record keeps the run-time value, which owns nothing: the
-       word's count is the block's word's now */
-    rec = vinfo_new(remove_rtref(v->source));
-    RTVINFO_MOVE(rec->source, rec);
-    block = integer_add_i(po, rec, -(long)offsetof(le_compact_t, slots), true);
-    if (block == NULL) {
-        vinfo_decref(rec, po);
-        return false;
-    }
-    PsycoCompact_Become(po, v, block, layout);
-    vinfo_setitem(po, v, iGENBLOCK_RECORD, rec);
-    return true;
-}
-
-DEFINEFN bool
-PsycoVgen_Check(vinfo_t *v)
-{
-    return is_virtualtime(v->source) &&
-           VirtualTime_Get(v->source) == &psyco_virtual_gen;
 }
 
 /***************************************************************/
@@ -1029,5 +961,4 @@ psy_funcobject_init(void)
     /* a weight of nothing: at a merge point the nested weight's limit would
        make it real */
     INIT_SVIRTUAL_NOCALL(psyco_inline_gen, compute_inline_gen, 0);
-    INIT_SVIRTUAL_NOCALL(psyco_virtual_gen, compute_vgen, 1);
 }

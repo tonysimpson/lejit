@@ -174,7 +174,7 @@ def kind_gen_from_c(n):
             [raised_frame(lambda i: list(gen(i, True)), i) for i in range(n)])
 
 
-# a generator only its compiled maker steps: its paused state is a record
+# a generator only its compiled maker steps: its paused state is compact
 def kind_gen_record(n):
     out = []
     for i in range(n):

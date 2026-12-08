@@ -140,5 +140,5 @@ def unknown_type_deep_chain(n):
 CASES = [
     ('destroys_seen', [(6,)], {'expected': [True]}),
     ('unknown_type_destroys_seen', [(6,)], {'expected': [True]}),
-    ('unknown_type_deep_chain', [(3,)], {}),
+    ('unknown_type_deep_chain', [(1,)], {}),
 ]

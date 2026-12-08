@@ -1,6 +1,7 @@
 #include "returns.h"
 #include "Python/frames.h"
 #include "Python/pycompiler.h"
+#include "Python/pyruntime.h"
 #include "Objects/pmethodobject.h"
 #include "Objects/pobject.h"
 #include "arenas.h"
@@ -13,6 +14,7 @@
 #include "le_features_gen.h"
 
 #include "initialize.h"
+#include "Python/settings.h"
 
 static void
 initialize_all_files(void)
@@ -53,7 +55,7 @@ void
 psyco_out_of_memory(char *filename, int lineno)
 {
     char *msg;
-    if (psyco_compile_guard != NULL)
+    if (le_compiler()->guard != NULL)
         psyco_guard_abandon();
     if (PyErr_Occurred()) {
         PyErr_Print();
@@ -158,8 +160,6 @@ le_trace_unify(PsycoObject *po, CodeBufferObject *match)
    holds one reference to it while it is attached (or being freed), and
    its pieces hold the compiled code (codemanager.c). It is visible
    only to weakref.getweakrefs on the code object. */
-DEFINEVAR PyCodeObject *le_gen_interpreted = NULL;
-DEFINEVAR le_code_extra_t *le_gen_interpreted_x = NULL;
 DEFINEVAR le_code_extra_t *le_code_extras = NULL;
 static long next_serial = 0;
 
@@ -177,17 +177,16 @@ DEFINEFN co_report_t *
 le_code_extra_free(le_code_extra_t *x)
 {
     co_report_t *report = x->merge_points;
-    if (x == le_gen_interpreted_x)
-        le_gen_interpreted = NULL;
-    if (x->layout != NULL) {
-        PyMem_Free(x->layout->blocks);
-        PyMem_Free(x->layout->throws);
-    }
-    PyMem_Free(x->layout);
     le_returns_free(x->returns);
+#if LE_HAS_MONITORING
+    le_own_tools_forget(x);
+#endif
     le_pieces_release(x);
     Py_XDECREF(x->entry_point);
     x->entry_point = NULL;
+    Py_CLEAR(x->body_entry[0]);
+    Py_CLEAR(x->body_entry[1]);
+    Py_CLEAR(x->body_pauses);
     le_records_untrack(x);
     if (x->prev != NULL)
         x->prev->next = x->next;
@@ -200,21 +199,34 @@ le_code_extra_free(le_code_extra_t *x)
 }
 
 DEFINEFN void
-le_code_extra_reset(le_code_extra_t *x, PyObject **entry_point)
+le_code_extra_freed(le_code_extra_t *x, le_piece_t *p)
 {
-    if (x == le_gen_interpreted_x)
-        le_gen_interpreted = NULL;
-    x->unresumable = 0;
-    le_gen_layout_clear(le_code_extra_code(x), x);
-    *entry_point = x->entry_point;
-    x->entry_point = NULL;
-    le_pieces_unroot(x);
-    x->unsupported = 0;
-    x->entry_globals = x->entry_builtins = NULL;
+    CodeBufferObject *entry = (CodeBufferObject *)x->entry_point;
+    PyObject *k, *v;
+    Py_ssize_t pos = 0;
+    int i;
+    if (entry != NULL && (PyObject *)entry != Py_None && entry->piece == p) {
+        x->entry_point = NULL;
+        Py_DECREF(entry);
+        x->unsupported = 0;
+        x->entry_globals = x->entry_builtins = NULL;
+        x->frameless = 0;
+    }
+    /* a generator body's entries in 'p', compiled again at its next start
+       or pause; the pauses all go, which a new body_pauses' epoch tells the
+       pauses that kept one (generators.c:pause_entry) */
+    for (i = 0; i < 2; i++) {
+        entry = (CodeBufferObject *)x->body_entry[i];
+        if (entry != NULL && (PyObject *)entry != Py_None && entry->piece == p)
+            Py_CLEAR(x->body_entry[i]);
+    }
+    while (x->body_pauses != NULL && PyDict_Next(x->body_pauses, &pos, &k, &v))
+        if (((CodeBufferObject *)PyTuple_GET_ITEM(v, 0))->piece == p) {
+            Py_CLEAR(x->body_pauses);
+            break;
+        }
     /* the serial stays: the code object lives, and code compiled for it
        that is still reached replays with it */
-    x->cold = 0;
-    x->frameless = 0;
 }
 
 static int
@@ -231,6 +243,45 @@ weakref_is_dead(PyObject *ref)
 #endif
 }
 
+/* Records whose code died while a compile was open on some thread: that
+   compile may hold their contents, so they are freed by a pending call
+   once no compile is open. LeJIT's reference keeps each meanwhile. */
+static code_record_t **queued = NULL;
+static int nqueued = 0, queuedcap = 0;
+DEFINEVAR bool le_records_queued = false;
+
+static void
+record_free(code_record_t *r)
+{
+    psyco_report_free(le_code_extra_free(&r->x));
+}
+
+static int
+records_free_pending(void *arg)
+{
+    if (le_compiles_open > 0)
+        return 0; /* asked again when the last compile ends */
+    le_records_queued = false;
+    while (nqueued > 0) record_free(queued[--nqueued]);
+    return 0;
+}
+
+DEFINEFN bool
+le_records_pending_is_own(int (*func)(void *))
+{
+    return func == records_free_pending;
+}
+
+DEFINEFN void
+le_records_free_queued(void)
+{
+    PyObject *t, *v, *tb;
+    PyErr_Fetch(&t, &v, &tb);
+    if (le_pending_call_add(records_free_pending, NULL) != 0)
+        PyErr_Clear(); /* a full queue: asked again at the next end */
+    PyErr_Restore(t, v, tb);
+}
+
 /* the weak reference's callback; anyone can fetch it from a live
    reference (__callback__) and call it */
 static PyObject *
@@ -240,7 +291,15 @@ record_died(PyObject *self, PyObject *ref)
     if (Py_TYPE(ref) == &CodeRecord_Type && r->attached &&
         weakref_is_dead(ref)) {
         r->attached = 0;
-        psyco_report_free(le_code_extra_free(&r->x));
+        if (le_compiles_open == 0)
+            record_free(r);
+        else if (le_grow_raw(&queued, &queuedcap, nqueued + 1, 16,
+                             sizeof *queued) == 0) {
+            queued[nqueued++] = r;
+            le_records_queued = true;
+        }
+        else
+            return PyErr_NoMemory();
     }
     Py_RETURN_NONE;
 }
@@ -268,7 +327,7 @@ le_code_extra(PyCodeObject *co)
     le_code_extra_t *x = le_code_extra_get(co);
     PyObject *args;
     code_record_t *r;
-    bool outermost = le_compile_depth == 0;
+    bool outermost = le_compiler()->depth == 0;
     if (x != NULL)
         return x;
     args = PyTuple_Pack(2, (PyObject *)co, record_died_fn);
@@ -285,12 +344,27 @@ le_code_extra(PyCodeObject *co)
     if (r == NULL)
         return NULL;
     PyObject_GC_UnTrack(r);
+    /* making it can let the GIL go, to another thread that gave the code
+       its record meanwhile: that one stays */
+    {
+        PyWeakReference *w = (PyWeakReference *)co->co_weakreflist;
+        for (; w != NULL; w = w->wr_next)
+            if (Py_TYPE(w) == &CodeRecord_Type && w != &r->wr) {
+                _PyWeakref_ClearRef(&r->wr);
+                Py_DECREF(r);
+                return &((code_record_t *)w)->x;
+            }
+    }
     r->attached = 1;
     r->x.serial = ++next_serial;
     r->x.next = le_code_extras;
     if (le_code_extras != NULL)
         le_code_extras->prev = &r->x;
     le_code_extras = &r->x;
+#if LE_HAS_MONITORING
+    /* tools a code was given before LeJIT saw it */
+    le_own_tools_seen(co, &r->x);
+#endif
     return &r->x;
 }
 

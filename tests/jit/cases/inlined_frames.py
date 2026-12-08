@@ -251,6 +251,22 @@ def frames_per_call(n):
     return [f is frames[0] for f in frames], [f.f_code.co_name for f in frames]
 
 
+def kept_frame(box, a):                # inlined: its locals change after
+    x = a + 1
+    box.append(sys._getframe())
+    x = x * 10
+    return x
+
+
+def final_locals(n):
+    # a frame object kept past its inlined frame's return has the locals
+    # the frame ended with, and its caller as f_back
+    box = []
+    total = sum(kept_frame(box, i) for i in range(n))
+    return total, [(f.f_locals['a'], f.f_locals['x'], f.f_back.f_code.co_name)
+                   for f in box]
+
+
 CASES = [
     ('caller', [(3,)], {}),
     ('property_caller', [(3,)], {}),
@@ -263,4 +279,5 @@ CASES = [
     ('kept_after_error', [(3,)], {}),
     ('kept_during_jump_exit', [(3,)], {}),
     ('frames_per_call', [(3,)], {}),
+    ('final_locals', [(3,)], {}),
 ]

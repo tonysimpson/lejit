@@ -33,26 +33,28 @@ fz_find_runtimes(vinfo_array_t *aa, FrozenPsycoObject *fpo,
 /***************************************************************/
 /***   Promotion                                             ***/
 
-/* A site's inline cache holds the first value seen. The next
-   PROMOTION_CHAIN_MAX values go in a chain of compare/je entries (the
-   movabs form, PROMOTION_ENTRY_SIZE), out of line in the stub pool, which the
-   site's miss path is repointed to (the 'jmp chain' overwrites the start of
-   the site's own stub). The chain ends with its own copy of the miss stub, or,
-   once a site can compile no more values, a jump to its megamorphic version.
-   Most chains hold one entry, so a chain starts with room for one and is
-   copied to a chain with room for all when it needs more; the old one is left
-   unused. With the chain full, a new value replaces an entry that goes to the
-   megamorphic version, or else the last one; at the cut-off the cache is
-   refilled with the site's values (dispatcher.c:promotion_cache_add,
-   promotion_cache_fallback). Code is only patched from
-   the C dispatcher, which the trampoline entered from this site's miss path
-   (or its chain's); it returns through 'jmp rax' to a target, never back
-   into the bytes it changed. */
+/* A site's inline cache holds one value, compared at the site. Every
+   other value's code is a piece of its own, a case, which starts with its
+   entry, a compare and a 'jne' to the next entry (PROMOTION_CASE_ENTRY):
+   the chain. The site's 'jmp' after its inline compare, its link, goes to
+   the first entry, each entry's 'jne' to the next, and the last to the
+   site's miss path, or, once the site can compile no more values, to its
+   megamorphic version. A value sent to the megamorphic version without
+   code of its own gets a piece holding only its entry and a jump there.
+   Values come and go only by repointing links, so nothing is written into
+   a piece after its compile has ended but patched jumps and slots. The
+   chain holds up to PROMOTION_CHAIN_MAX values; with it full, a new value
+   replaces one that goes to the megamorphic version, or else the last
+   one; at the cut-off the cache is refilled with the site's values
+   (dispatcher.c:promotion_cache_add, promotion_cache_fallback). Code is
+   only patched from the C dispatcher, which the trampoline entered from
+   this site's miss path; it returns through 'jmp rax' to a target, never
+   back into the bytes it changed. */
 #define PROMOTION_CHAIN_MAX 4   /* MEGAMORPHIC_MAX - 1 */
 #define PROMOTION_ENTRY_SIZE 19 /* mov r10, imm64; cmp; je rel32 */
 /* the site's own entry: 'cmp reg, [rip+slot]; je rel32' with the value in
-   a slot of its own (dispatcher.c:psyco_promotion_slot), or a chain's
-   entry where no slot is in reach */
+   a slot of its own (dispatcher.c:psyco_promotion_slot), or the movabs
+   form where no slot is in reach */
 #define PROMOTION_SLOT_ENTRY_SIZE 13
 EXTERNFN code_t *
 psyco_promotion_slot(code_t *at);
@@ -60,16 +62,12 @@ psyco_promotion_slot(code_t *at);
 #define ENTRY_SIZE(code) \
     (IS_SLOT_ENTRY(code) ? PROMOTION_SLOT_ENTRY_SIZE : PROMOTION_ENTRY_SIZE)
 #define SLOT_OF_ENTRY(code) ((long *)((code) + 7 + *(int32_t *)((code) + 3)))
-#define PROMOTION_MISS_SIZE_MAX (3 + STUB_SIZE_MAX) /* mov rsi, reg; stub */
-#define PROMOTION_CHAIN_SIZE(n) \
-    ((n) * PROMOTION_ENTRY_SIZE + PROMOTION_MISS_SIZE_MAX)
 
 #define INTERNAL_PROMOTION_FIELDS                                    \
     code_t *jump_if_equal_code; /* the inline entry */               \
-    code_t *chain;              /* NULL until the second value */    \
+    code_t *miss;               /* the miss path, after the link */  \
     unsigned char reg;          /* the register compared */          \
     unsigned char ncached;      /* values inline and in the chain */ \
-    unsigned char chaincap;     /* entries the chain has room for */ \
     code_t *fallback;           /* NULL, or where the chain ends */
 
 struct ipromotion_s {
@@ -85,16 +83,24 @@ struct ipromotion_s {
         JMP_CC_UI32(CC_E, (long)(target));          \
     } while (0)
 
-/* write 'jmp target' at 'code', over code already there */
-PSY_INLINE code_t *
-ipromotion_write_jump(code_t *code, code_t *target)
-{
-    le_patch_word(code, 0xE9);
-    le_patch_rel32(code + SIZE_OF_FAR_JUMP, target);
-    return code + SIZE_OF_FAR_JUMP;
-}
+/* A case's entry at 'code', comparing register 'rg' with 'value' and
+   going to 'next' if they differ, where its case's code follows: the
+   value in a constant slot in reach, else in an imm64. Ends at the end of
+   its jne's rel32. */
+#define PROMOTION_CASE_ENTRY(rg, value, next)                  \
+    do {                                                       \
+        code_t *_slot = psyco_const_slot(code, (long)(value)); \
+        if (_slot != NULL) {                                   \
+            CMP_R_RIP(rg, (long)_slot - ((long)code + 7));     \
+        }                                                      \
+        else {                                                 \
+            MOV_R_UI(REG_TRANSIENT_1, (long)(value));          \
+            CMP_R_R(rg, REG_TRANSIENT_1);                      \
+        }                                                      \
+        JMP_CC_UI32(CC_NE, (long)(next));                      \
+    } while (0)
 
-/* read back an entry written by ipromotion_write_entry. The target is
+/* read back the inline entry. The target is
    where the je ends up: past the far jump it goes through when the target
    is out of its reach (codemanager.c:psyco_code_far_jump), which a copy of
    the entry elsewhere may not reach, and which isn't the code compared
@@ -112,7 +118,7 @@ ipromotion_read_entry(code_t *code, long *value, code_t **target)
     *target = t;
 }
 
-/* repoint an existing entry (inline or in the chain) at 'code' */
+/* repoint the inline entry at 'code' */
 PSY_INLINE void
 ipromotion_update_entry(code_t *code, long value, code_t *target)
 {
@@ -121,16 +127,6 @@ ipromotion_update_entry(code_t *code, long value, code_t *target)
     else
         le_patch_word((long *)(code + 2), value); /* REX, B8+r, imm64 */
     le_patch_rel32(code + ENTRY_SIZE(code), target);
-}
-
-/* write one chain entry at 'code', in the chain's room; returns its end */
-PSY_INLINE code_t *
-ipromotion_write_entry(code_t *code, int rg, long value, code_t *target)
-{
-    code_t *entry = code;
-    UPDATABLE_JUMP_IF_EQUALS(rg, 0, entry); /* the form, then its fields */
-    ipromotion_update_entry(entry, value, target);
-    return code;
 }
 
 /***************************************************************/
@@ -145,17 +141,19 @@ EXTERNFN code_t *
 psyco_write_stub(code_t *code, void *record);
 EXTERNFN code_t *
 psyco_stub_enter(void *record, long value); /* dispatcher.c */
-/* dispatcher.c: a stub that calls 'fn' with a new closure of 'size' bytes;
-   returns the closure and sets *stub to the code to jump to. The record
+/* dispatcher.c: a stub that calls 'fn' with a new closure of 'size' bytes,
+   where po jumps to it, which walks see as a call in po's frame
+   (psyco_stub_record); returns the closure and sets *stub to the code to
+   jump to. The record
    lives as long as the current piece (codemanager.h); one that holds
    something gets a release function (psyco_stub_set_release), called with
    the closure when the piece dies, which must do nothing for what the stub
    has used up by then. psyco_new_stub_at writes the stub at *at instead of
-   in the pool, and advances *at past it. */
+   at the end of the extent, and advances *at past it. */
 EXTERNFN void *
-psyco_new_stub(void *fn, size_t size, code_t **stub);
+psyco_new_stub(PsycoObject *po, void *fn, size_t size, code_t **stub);
 EXTERNFN void *
-psyco_new_stub_at(void *fn, size_t size, code_t **at);
+psyco_new_stub_at(PsycoObject *po, void *fn, size_t size, code_t **at);
 EXTERNFN void
 psyco_stub_set_release(void *closure, void (*fn)(void *));
 
@@ -171,17 +169,9 @@ psyco_write_respawn_stub(code_t *code);
 EXTERNFN code_t *
 psyco_respawn_enter(code_t *record); /* dispatcher.c */
 
-/* write the miss path 'mov rsi, reg; mov r11, record; jmp trampoline' */
-PSY_INLINE code_t *
-ipromotion_write_miss(code_t *code, int rg, void *record)
-{
-    MOV_R_R(REG_X64_RSI, rg);
-    return psyco_write_stub(code, record);
-}
-
-/* A promotion site: the inline cache, then on a miss
+/* A promotion site: the inline cache, its link, then on a miss
    'mov rsi, reg; mov r11, record; jmp psyco_stub_trampoline', which calls
-   do_promotion(fs, value) (31 bytes in all, 37 with no slot in reach).
+   do_promotion(fs, value) (36 bytes in all, 42 with no slot in reach).
    The value is always in a register here; the trampoline leaves RSI
    alone. The record holds the rt_promotion_t, whose head is ipromotion_s,
    and lives as long as its piece: the site is entered again for every
@@ -191,7 +181,7 @@ ipromotion_finish(PsycoObject *po, vinfo_t *fix, void *do_promotion,
                   size_t block_size)
 {
     struct ipromotion_s *fs;
-    code_t *start_jump, *end_jump, *slot;
+    code_t *start_jump, *end_jump, *slot, *miss;
     BEGIN_CODE
     NEED_CC();
     RTVINFO_IN_REG(fix);
@@ -204,17 +194,19 @@ ipromotion_finish(PsycoObject *po, vinfo_t *fix, void *do_promotion,
         UPDATABLE_JUMP_IF_EQUALS(getreg(fix->source), 0, code);
     }
     end_jump = code;
-    ipromotion_update_entry(start_jump, 0, end_jump); /* jump to end of jump */
+    miss = code + SIZE_OF_FAR_JUMP;
+    JUMP_TO(miss); /* the link, to the miss path */
+    ipromotion_update_entry(start_jump, 0, end_jump); /* jump to the link */
     MOV_R_R(REG_X64_RSI, getreg(fix->source));
-    fs = (struct ipromotion_s *)psyco_new_stub_at(do_promotion, block_size,
+    fs = (struct ipromotion_s *)psyco_new_stub_at(po, do_promotion, block_size,
                                                   &code);
     END_CODE
     fs->jump_if_equal_code = start_jump;
     LE_RELOC_SLOT(&fs->jump_if_equal_code);
-    fs->chain = NULL;
+    fs->miss = miss;
+    LE_RELOC_SLOT(&fs->miss);
     fs->reg = getreg(fix->source);
     fs->ncached = 0;
-    fs->chaincap = 0;
     fs->fallback = NULL;
     return fs;
 }

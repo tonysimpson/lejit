@@ -3,10 +3,11 @@
    (LEJIT_DEV_TRACE=1) have them, and the code size counts only codestats
    builds (LEJIT_DEV_CODESTATS=1). lejit.c adds them to the module. */
 #include "arenas.h"
-#include "Python/genrecord.h"
 #include "Python/frames.h"
 #include "eval_hook.h"
 #include "segments.h"
+#include <pthread.h>
+#include "generators.h"
 #include "Python/pyruntime.h"
 #include "Python/pycompiler.h"
 #include "Objects/pmethodobject.h"
@@ -17,6 +18,7 @@
 #include "psyco.h"
 #include "psyfunc.h"
 #include "testing.h"
+#include "Python/genreal.h"
 #include <sched.h>
 
 /* counters for tests and measurements, e.g. that a loop is not compiled
@@ -72,22 +74,13 @@ static const le_stat_t le_stat_table[] = {
     {"load_type_changes", 0, {&psyco_stat_load_type_changes}},
     {"load_repairs", 0, {&psyco_stat_load_repairs}},
     {"fact_drops", 0, {&psyco_stat_fact_drops}},
+    {"layout_promotions", 0, {&psyco_stat_layout_promotions}},
+    /* blocks moved to a wider layout (compact.c:le_block_move) */
+    {"block_moves", 0, {&le_stat_block_moves}},
     /* machine code not freed yet, and references never to be dropped */
     {"code_live", 2, {&le_code_bytes_live, &psyco_stat_kept_for_good}},
-    /* virtual generators' records (Python/genrecord.c) */
-    {"gen_records",
-     6,
-     {&le_stat_gen_records[0], &le_stat_gen_records[1],
-      &le_stat_gen_records[2], &le_stat_gen_records[3],
-      &le_stat_gen_records[4], &le_stat_gen_records[5]},
-     {"made", "escaped", "dropped_paused", "running", "ended",
-      "closed_unrun"}},
-    /* generators started on segments of their own, spilled off them, and
-       thrown into on them (segments.c) */
-    {"gen_segments",
-     3,
-     {&le_stat_gen_segs[0], &le_stat_gen_segs[1], &le_stat_gen_segs[2]},
-     {"started", "spilled", "thrown"}},
+    /* generators made real (Python/genreal.c:le_gen_make_real) */
+    {"gen_real", 0, {&le_stat_gen_real}},
     /* exceptions thrown into faces, raised compiled (eval_hook.c) */
     {"gen_throws", 0, {&le_stat_gen_throws}},
     /* code moved after its compile, code that stayed, and relocations kept
@@ -96,8 +89,12 @@ static const le_stat_t le_stat_table[] = {
      3,
      {&psyco_stat_code_moved[0], &psyco_stat_code_moved[1],
       &psyco_stat_code_moved[2]}},
-    /* call-site notes' map indices made, and free for reuse (codegen.c) */
-    {"call_notes", 2, {&le_notes_made, &le_notes_free}},
+    /* compiles undone because another published the same first
+       (codemanager.h:psyco_guard_undo) */
+    {"compiles_dropped", 0, {&le_stat_compiles_dropped}},
+    /* stubs with no room at the end of their code's extent
+       (dispatcher.c:stub_room) */
+    {"stubs_apart", 0, {&le_stat_stubs_apart}},
     /* compiler states kept for pauses and promotions (dispatcher.h) */
     {"parked", 2, {&le_parked_live, &psyco_stat_parked_frozen}},
 #if LE_HAS_MONITORING
@@ -223,13 +220,10 @@ le_code_info(PyObject *self, PyObject *co)
     if (e == NULL || e->merge_points == NULL)
         return PyUnicode_FromString("not seen");
     if (e->entry_point == NULL || e->entry_point == Py_None) {
-        /* a resumable generator's body: an entry at its start or a yield */
-        long i;
-        for (i = 0;
-             e->layout != NULL && i < le_gen_layout_slots((PyCodeObject *)co);
-             i++)
-            if (e->layout->entries[i] != NULL)
-                return PyUnicode_FromString("compiled");
+        /* a generator's body: its entry, plain or thrown into */
+        if ((e->body_entry[0] != NULL && e->body_entry[0] != Py_None) ||
+            (e->body_entry[1] != NULL && e->body_entry[1] != Py_None))
+            return PyUnicode_FromString("compiled");
         return PyUnicode_FromString("no entry point");
     }
     return PyUnicode_FromString("compiled");
@@ -285,6 +279,46 @@ le_dead_locals(PyObject *self, PyObject *co)
 fail:
     Py_DECREF(result);
     return NULL;
+}
+
+/* for tests: {bytecode offset: blocks compiled there} at each merge point
+   that has any, or None if the code isn't compiled */
+static PyObject *
+le_merge_blocks(PyObject *self, PyObject *co)
+{
+    co_report_t *mps;
+    PyObject *result;
+    mergepoint_t *mp;
+    allocs_asked++;
+    if (!PyCode_Check(co)) {
+        PyErr_SetString(PyExc_TypeError,
+                        "_merge_blocks() needs a code object");
+        return NULL;
+    }
+    if (le_not_set_up("_merge_blocks"))
+        return NULL;
+    mps = psyco_get_merge_points((PyCodeObject *)co);
+    if (mps == NULL)
+        Py_RETURN_NONE;
+    result = PyDict_New();
+    if (result == NULL)
+        return NULL;
+    for (mp = psyco_first_merge_point(mps); mp->bytecode_position >= 0; mp++) {
+        PyObject *key, *n;
+        if (mp->blocks == 0)
+            continue;
+        key = PyLong_FromLong(mp->bytecode_position);
+        n = PyLong_FromLong(mp->blocks);
+        if (key == NULL || n == NULL || PyDict_SetItem(result, key, n) < 0) {
+            Py_XDECREF(key);
+            Py_XDECREF(n);
+            Py_DECREF(result);
+            return NULL;
+        }
+        Py_DECREF(key);
+        Py_DECREF(n);
+    }
+    return result;
 }
 
 /* for tests: would calls to this code be inlined? */
@@ -400,21 +434,21 @@ static void *
 allocs_malloc(void *ctx, size_t size)
 {
     void *p = allocs_under.malloc(allocs_under.ctx, size);
-    allocs_made += le_compile_depth == 0 && !le_twin_handed(p);
+    allocs_made += le_compiler()->depth == 0 && !le_twin_handed(p);
     return p;
 }
 
 static void *
 allocs_calloc(void *ctx, size_t nelem, size_t elsize)
 {
-    allocs_made += le_compile_depth == 0;
+    allocs_made += le_compiler()->depth == 0;
     return allocs_under.calloc(allocs_under.ctx, nelem, elsize);
 }
 
 static void *
 allocs_realloc(void *ctx, void *ptr, size_t size)
 {
-    allocs_made += ptr == NULL && le_compile_depth == 0;
+    allocs_made += ptr == NULL && le_compiler()->depth == 0;
     return allocs_under.realloc(allocs_under.ctx, ptr, size);
 }
 
@@ -453,6 +487,14 @@ le_allocs_end(void)
     return allocs_made;
 }
 
+/* the objects in LeJIT's twins, which sys.getallocatedblocks doesn't
+   count, for tests/jit's leak check; 0 without LeJIT */
+LE_EXPORTED long
+le_twins_count(void)
+{
+    return le_twins_live;
+}
+
 /* the calls to lejit._core's test functions since le_allocs_begin */
 LE_EXPORTED long
 le_allocs_asked(void)
@@ -466,18 +508,72 @@ le_allocs_asked(void)
    is open let the GIL go, yield and take it back at each object allocation
    (PyObject_Malloc, _Calloc, _Realloc of NULL), so that other threads run
    inside compiles, as when a finaliser lets the GIL go part-way. Not at
-   frees or other reallocations: CPython makes those part-way through
-   changing an object (dictresize), where no Python code could run. False
-   puts the allocator back; it stays under any hook put over it since. */
+   frees or other reallocations, nor where a dict's keys are allocated:
+   CPython makes those part-way through changing an object (dictresize),
+   where no Python code could run. False puts the allocator back; it stays
+   under any hook put over it since. */
 static PyMemAllocatorEx yields_under;
 static bool yields_on = false;
 
+/* The places that call the object allocator for a dict's keys, where
+   CPython's dicts take them from it: found by noting the callers while
+   dicts grow by keys made beforehand. PyObject_Malloc jumps on to the
+   hook, so the hook's return address is in its caller. */
+#define KEYS_SITES 8
+static void *keys_sites[KEYS_SITES];
+static int keys_sites_count = 0;
+static bool keys_sites_noting = false;
+
+static bool
+keys_site(void *site)
+{
+    int i;
+    for (i = 0; i < keys_sites_count; i++)
+        if (keys_sites[i] == site)
+            return true;
+    if (keys_sites_noting) {
+        psyco_assert(keys_sites_count < KEYS_SITES);
+        keys_sites[keys_sites_count++] = site;
+        return true;
+    }
+    return false;
+}
+
 static void
-yield_gil(void)
+keys_sites_find(void)
+{
+    enum { ITEMS = 4096 };
+    static PyObject *keys[2][ITEMS];
+    PyObject *d;
+    int kind, i;
+    for (i = 0; i < ITEMS; i++) {
+        keys[0][i] = PyLong_FromLong(i);
+        keys[1][i] = PyUnicode_FromFormat("key%d", i);
+        if (keys[0][i] == NULL || keys[1][i] == NULL ||
+            PyObject_Hash(keys[1][i]) == -1)
+            OUT_OF_MEMORY();
+    }
+    for (kind = 0; kind < 2; kind++) {
+        if ((d = PyDict_New()) == NULL)
+            OUT_OF_MEMORY();
+        keys_sites_noting = true;
+        for (i = 0; i < ITEMS; i++)
+            if (PyDict_SetItem(d, keys[kind][i], Py_None) < 0)
+                OUT_OF_MEMORY();
+        keys_sites_noting = false;
+        Py_DECREF(d);
+    }
+    for (i = 0; i < ITEMS; i++) {
+        Py_DECREF(keys[0][i]);
+        Py_DECREF(keys[1][i]);
+    }
+}
+
+static void
+yield_gil(void *site)
 {
     PyThreadState *ts;
-    if (le_compile_depth == 0 ||
-        le_compile_thread != PyThread_get_thread_ident())
+    if (keys_site(site) || le_compiler()->depth == 0)
         return;
     ts = PyEval_SaveThread();
     sched_yield();
@@ -487,14 +583,14 @@ yield_gil(void)
 static void *
 yields_malloc(void *ctx, size_t size)
 {
-    yield_gil();
+    yield_gil(__builtin_return_address(0));
     return yields_under.malloc(yields_under.ctx, size);
 }
 
 static void *
 yields_calloc(void *ctx, size_t nelem, size_t elsize)
 {
-    yield_gil();
+    yield_gil(__builtin_return_address(0));
     return yields_under.calloc(yields_under.ctx, nelem, elsize);
 }
 
@@ -502,7 +598,7 @@ static void *
 yields_realloc(void *ctx, void *ptr, size_t size)
 {
     if (ptr == NULL)
-        yield_gil();
+        yield_gil(__builtin_return_address(0));
     return yields_under.realloc(yields_under.ctx, ptr, size);
 }
 
@@ -518,6 +614,7 @@ le_yield_while_compiling(PyObject *self, PyObject *on)
     PyMemAllocatorEx hook = {NULL, yields_malloc, yields_calloc,
                              yields_realloc, yields_free};
     PyMemAllocatorEx now;
+    static bool keys_sites_found = false;
     int want = PyObject_IsTrue(on);
     allocs_asked++;
     if (want < 0)
@@ -526,6 +623,10 @@ le_yield_while_compiling(PyObject *self, PyObject *on)
         PyMem_GetAllocator(PYMEM_DOMAIN_OBJ, &yields_under);
         PyMem_SetAllocator(PYMEM_DOMAIN_OBJ, &hook);
         yields_on = true;
+        if (!keys_sites_found) {
+            keys_sites_find();
+            keys_sites_found = true;
+        }
     }
     else if (!want && yields_on) {
         PyMem_GetAllocator(PYMEM_DOMAIN_OBJ, &now);
@@ -569,40 +670,22 @@ le_run_frameless_test(PyObject *self, PyObject *const *args, Py_ssize_t n)
     return le_run_frameless(PyThreadState_GET(), entry, func, args + 1, n - 1);
 }
 
-/* the stack a C call runs on now: True if on the thread's own (not a
-   stack segment le_run_on_segment made) */
+/* the stack a C call runs on now: True if on the thread's own, not a
+   generator's tiny stack */
 static PyObject *
 le_c_on_thread_stack(PyObject *self, PyObject *unused)
 {
     char here;
-    return PyBool_FromLong(!le_on_test_segment(&here));
-}
-
-/* f(*args) as _run_frameless runs it, from code compiled for a stack
-   segment, on a fresh one of 256 KiB */
-#define TEST_SEGMENT_SIZE (256 * 1024)
-static PyObject *
-le_run_on_segment_test(PyObject *self, PyObject *const *args, Py_ssize_t n)
-{
-    PyFunctionObject *func;
-    PyCodeObject *co;
-    allocs_asked++;
-    if (n < 1 || !PyFunction_Check(args[0])) {
-        PyErr_SetString(PyExc_TypeError, "_run_on_segment() needs a function");
-        return NULL;
+    pthread_attr_t attr;
+    void *addr;
+    size_t size;
+    bool on = true;
+    if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+        if (pthread_attr_getstack(&attr, &addr, &size) == 0)
+            on = &here >= (char *)addr && &here < (char *)addr + size;
+        pthread_attr_destroy(&attr);
     }
-    func = (PyFunctionObject *)args[0];
-    co = (PyCodeObject *)func->func_code;
-    if (co->co_argcount + co->co_kwonlyargcount != n - 1 ||
-        (co->co_flags & (CO_VARARGS | CO_VARKEYWORDS | CO_GENERATOR |
-                         CO_COROUTINE | CO_ASYNC_GENERATOR)) != 0 ||
-        le_code_ncells(co) != 0 || le_code_nfrees(co) != 0) {
-        PyErr_SetString(PyExc_ValueError,
-                        "_run_on_segment() can't run this call");
-        return NULL;
-    }
-    return le_run_on_segment(PyThreadState_GET(), func, args + 1, n - 1,
-                             TEST_SEGMENT_SIZE);
+    return PyBool_FromLong(on);
 }
 #endif
 
@@ -612,6 +695,59 @@ le_collect(PyObject *self, PyObject *unused)
 {
     allocs_asked++;
     return PyBool_FromLong(le_collect_now());
+}
+#endif
+
+#if ALL_CHECKS
+static void
+stacks_count(char *stack, void *arg)
+{
+    (void)stack;
+    ++*(long *)arg;
+}
+
+/* The pool of generators' stacks (generators.c): stacks of several sizes
+   handed out, listed, given back and handed out again from their thread's
+   free lists. None, or an AssertionError naming what went wrong. */
+static PyObject *
+le_gen_stacks_check(PyObject *self, PyObject *unused)
+{
+    static const size_t sizes[] = {0, 100, 400, 1000, 5000, 60000};
+    enum { N = sizeof(sizes) / sizeof(sizes[0]) };
+    char *stacks[N];
+    long before = 0, during = 0, after = 0;
+    const char *wrong = NULL;
+    int i;
+    le_gen_stacks_each(stacks_count, &before);
+    for (i = 0; i < N; i++) {
+        if ((stacks[i] = le_gen_stack_new(sizes[i])) == NULL)
+            return NULL;
+        if ((uintptr_t)stacks[i] & 15)
+            wrong = "a stack's top is not 16-byte aligned";
+        if (LE_GEN_TOP(stacks[i])->size < sizes[i] + sizeof(le_gen_top_t))
+            wrong = "a stack is smaller than asked";
+        memset(stacks[i] - LE_GEN_TOP(stacks[i])->size + 64, 0x5a, sizes[i]);
+    }
+    le_gen_stacks_each(stacks_count, &during);
+    for (i = N - 1; i >= 0; i--) le_gen_stack_free(stacks[i]);
+    le_gen_stacks_each(stacks_count, &after);
+    if (during != before + N || after != before)
+        wrong = "the stacks handed out are not all listed";
+    for (i = 0; i < N && wrong == NULL; i++) {
+        char *again = le_gen_stack_new(sizes[i]);
+        int j, found = 0;
+        if (again == NULL)
+            return NULL;
+        for (j = 0; j < N; j++) found |= again == stacks[j];
+        if (!found)
+            wrong = "a stack given back is not handed out again";
+        le_gen_stack_free(again);
+    }
+    if (wrong != NULL) {
+        PyErr_SetString(PyExc_AssertionError, wrong);
+        return NULL;
+    }
+    Py_RETURN_NONE;
 }
 #endif
 
@@ -630,16 +766,18 @@ DEFINEVAR PyMethodDef le_testing_methods[] = {
      "Let the GIL go at each allocation a compile makes."},
     {"_run_frameless", (PyCFunction)(void (*)(void))le_run_frameless_test,
      METH_FASTCALL, "f(*args), run with no real frame."},
-    {"_run_on_segment", (PyCFunction)(void (*)(void))le_run_on_segment_test,
-     METH_FASTCALL, "f(*args), compiled for a stack segment and run on one."},
     {"_c_on_thread_stack", le_c_on_thread_stack, METH_NOARGS,
      "True if C runs on the thread's own stack here."},
     {"_code_info", le_code_info, METH_O,
      "'not seen', 'unsupported', 'no entry point' or 'compiled'."},
     {"_dead_locals", le_dead_locals, METH_O,
      "{offset: [dead local names]} at each merge point, or None."},
+    {"_merge_blocks", le_merge_blocks, METH_O,
+     "{offset: blocks compiled} at each merge point with any, or None."},
     {"_inlinable", le_inlinable, METH_O,
      "True if calls to this code object are inlined."},
+    {"_gen_stacks_check", le_gen_stacks_check, METH_NOARGS,
+     "None if generators' stack pool behaves, else AssertionError."},
     {"_unregistered_metas", le_unregistered_metas, METH_NOARGS,
      "['module.name: why'] for each meta that wasn't registered."},
 #endif

@@ -49,6 +49,17 @@ extern PyObject *
 le_common_constant(int i);
 #endif
 
+/* whether something sees what CPython's collector finds: gc.callbacks,
+   or a debug flag (gc.DEBUG_SAVEALL keeps it, the others print it) */
+extern bool
+le_gc_seen(void);
+#if !LE_HAS_TSTATE_EVAL_BREAKER && !LE_HAS_EVAL_BREAKER_GC
+/* the flag CPython's collector sets while it collects, which keeps the
+   collections an allocation would start from starting */
+extern int *
+le_gc_collecting(void);
+#endif
+
 #if LE_HAS_EVAL_FRAME_POPS
 /* the object the GC tracked last, or NULL */
 extern PyObject *
@@ -59,6 +70,12 @@ extern PyFrameObject *
 le_pyframe_new_by_cpython(PyThreadState *ts, PyCodeObject *co,
                           PyObject *globals);
 
+/* Py_AddPendingCall, but -1 with nothing printed where CPython refuses
+   new calls at shutdown, printing an error, before Py_IsFinalizing is
+   true */
+extern int
+le_pending_call_add(int (*func)(void *), void *arg);
+
 /* ceval's eval_breaker: the handler compiled code calls when it is set,
    the same where no event flagged may raise, the test at a frame's entry, and
    where it is when that is fixed for the process */
@@ -66,6 +83,9 @@ extern int
 le_eval_breaker_handler(void);
 extern int
 le_eval_breaker_handle_quiet(void);
+/* whether le_eval_breaker_at_entry would run the handler */
+extern bool
+le_eval_breaker_due_at_entry(PyThreadState *ts, PyCodeObject *co, int pos);
 extern int
 le_eval_breaker_at_entry(PyThreadState *ts, PyCodeObject *co, int pos);
 #if !LE_HAS_TSTATE_EVAL_BREAKER
@@ -152,6 +172,13 @@ le_thread_gil_taken(void);
 extern size_t
 le_gc_alloc_size(PyTypeObject *tp, Py_ssize_t nitems, size_t *presize);
 
+/* 'size' bytes from PyMem_Malloc for a GC object that is never tracked,
+   after a PyGC_Head that says so; NULL if out of memory */
+extern void *
+le_untracked_gc_alloc(size_t size);
+extern void
+le_untracked_gc_free(void *op);
+
 /* what tp_alloc(tp, 0) asks PyObject_Malloc for, for a GC type with no
    items, and in *presize how far into it the object starts */
 extern size_t
@@ -167,10 +194,6 @@ extern int psyco_frames_exposed;
    (frames.c), for signal handlers, which are given the current frame */
 extern int
 le_with_frames_linked(int (*fn)(void *), void *arg);
-/* and for C that reads the innermost frame from the thread, whatever runs
-   it */
-extern int
-le_with_frames_current(int (*fn)(void *), void *arg);
 /* whether a pending call is one LeJIT queued itself (codemanager.c) */
 extern bool
 le_pending_is_own(int (*func)(void *));

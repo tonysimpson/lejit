@@ -392,7 +392,8 @@ psyco_fatal_error(char *msg, char *filename, int lineno);
    has room for '*cap': the room doubles, from 'first', until they fit.
    -1 if out of memory, leaving both as they were. */
 PSY_INLINE int
-le_grow(void *items, int *cap, long need, int first, size_t elem)
+le_grow_by(void *items, int *cap, long need, int first, size_t elem,
+           void *(*realloc_fn)(void *, size_t))
 {
     void *p;
     long n;
@@ -402,12 +403,25 @@ le_grow(void *items, int *cap, long need, int first, size_t elem)
     if (n > INT_MAX)
         return -1;
     memcpy(&p, items, sizeof p);
-    p = PyMem_Realloc(p, n * elem);
+    p = realloc_fn(p, n * elem);
     if (p == NULL)
         return -1;
     memcpy(items, &p, sizeof p);
     *cap = (int)n;
     return 0;
+}
+
+PSY_INLINE int
+le_grow(void *items, int *cap, long need, int first, size_t elem)
+{
+    return le_grow_by(items, cap, need, first, elem, PyMem_Realloc);
+}
+
+/* le_grow with the raw allocator, for memory freed without the GIL */
+PSY_INLINE int
+le_grow_raw(void *items, int *cap, long need, int first, size_t elem)
+{
+    return le_grow_by(items, cap, need, first, elem, PyMem_RawRealloc);
 }
 
 /* C API calls that some CPython versions lack: the function where
@@ -474,8 +488,8 @@ typedef unsigned char code_t;
    at + end that must stay in reach (RIP-relative data, a record's offset
    to its jump); WORD: the address of code, in code or in a record, or with
    'end' 1 the end of a piece of code. A checked build moves the code each
-   outermost compile wrote as it ends, patching from the notes
-   (codemanager.c:psyco_code_move_made), so that a place not noted traps
+   compile entered from run time wrote as it ends, patching from the
+   notes (codemanager.c:psyco_code_move_made), so that a place not noted traps
    in tests; the piece then keeps the relocations in its code. */
 enum { LE_RELOC_JUMP, LE_RELOC_DATA, LE_RELOC_WORD };
 #if ALL_CHECKS
@@ -500,6 +514,10 @@ psyco_code_moved(code_t *p);
    and not an old copy of moved code (x64/iencoding.h:le_patch_rel32) */
 EXTERNFN void
 le_patch_check(void *at, size_t size);
+/* the code in [start, end) is written again at run time: the
+   relocations its piece kept there (le_reloc_note) are out of date */
+EXTERNFN void
+le_relocs_forget(code_t *start, code_t *end);
 #else
 #define le_reloc_note(at, kind, end) ((void)0)
 #define le_reloc_jump(end, value) (value)
@@ -507,6 +525,7 @@ le_patch_check(void *at, size_t size);
 #define le_reloc_forget(mark, start, end) ((void)(mark))
 #define psyco_code_moved(p) (p)
 #define le_patch_check(at, size) ((void)0)
+#define le_relocs_forget(start, end) ((void)0)
 #endif
 #define LE_RELOC_SLOT(p) le_reloc_note((void *)(p), LE_RELOC_WORD, 0)
 #define LE_RELOC_SLOT_END(p) le_reloc_note((void *)(p), LE_RELOC_WORD, 1)
@@ -517,9 +536,8 @@ typedef struct PsycoObject_s PsycoObject;   /* defined in compiler.h */
 typedef struct FrozenPsycoObject_s FrozenPsycoObject; /* def in dispatcher.h */
 typedef struct CodeBufferObject_s CodeBufferObject; /* def in codemanager.h */
 typedef struct global_entries_s global_entries_t;   /* def in dispatcher.h */
-typedef struct mergepoint_s mergepoint_t; /* defined in mergepoint.h */
-typedef struct stack_frame_info_s stack_frame_info_t; /* def in pycompiler.h */
-typedef struct le_call_record_s le_call_record_t;     /* def in frames.h */
+typedef struct mergepoint_s mergepoint_t;         /* defined in mergepoint.h */
+typedef struct le_call_record_s le_call_record_t; /* def in frames.h */
 
 /* A piece: what one compile makes (codemanager.c): its machine code, its
    blocks, stubs and constant slots, the records and references its code
@@ -537,7 +555,8 @@ typedef struct {
     int is_case;
     int unused;
 } le_edge_t;
-struct le_touch_s; /* codemanager.c */
+struct le_touch_s;      /* codemanager.c */
+struct le_call_touch_s; /* codemanager.c */
 struct le_piece_s {
     struct {
         code_t *start, *end;
@@ -551,24 +570,24 @@ struct le_piece_s {
         void (*fn)(void *);
         void *closure;
     } *releases;
-    int nreleases, releasescap; /* its records holding something */
-    void *blocks;               /* records freed with the piece */
-    code_t *stub_pool, *stub_pool_end;
-    size_t stub_chunk;           /* the size of stub_pool's chunk */
+    int nreleases, releasescap;  /* its records holding something */
+    void *blocks;                /* records freed with the piece */
+    char *arena, *arena_end;     /* the rest of its last arena block */
     code_t *consts, *consts_end; /* its constant slots (dispatcher.c) */
     size_t const_chunk;          /* the size of consts' chunk */
-    int *notes;                  /* its call sites' psyco_locals_maps */
-    int nnotes, notescap;        /* indices, reused once it dies */
     le_edge_t *edges;            /* the pieces its code jumps or calls into */
     int nedges, edgescap;
     /* the jumps from its code patched by its stubs to code compiled since,
        each a touch stub's (codemanager.c, "Touch stubs") */
     struct le_touch_s *touches;
     int ntouches, touchescap;
-    int narmed;       /* cases of its promotion sites armed (below) */
-    int nin;          /* edges into it from other pieces */
-    int nin_left;     /* codemanager.c:le_pieces_release's */
-    le_piece_t *from; /* the piece whose state it was compiled from */
+    /* its direct calls into compiled entries (codemanager.c, "Touch
+       stubs") */
+    struct le_call_touch_s *calls;
+    int narmed; /* cases of its promotion sites armed (below) */
+    int nin;    /* edges into it from other pieces */
+    /* the piece whose state it was compiled from, NULL once that is freed */
+    le_piece_t *from;
     /* the promoted values (held in pins) it was compiled for, which only
        short-lived objects are (codemanager.c:looks_short_lived): its own
        and those of the piece it was compiled from */
@@ -624,164 +643,60 @@ typedef struct le_code_extra_s {
                                   address (psyfunc.c:psyco_save_inline_po) */
     le_piece_t *pieces;        /* its compiled code (codemanager.c) */
     char counted;              /* in the scan's count (codemanager.c) */
-    unsigned int cold;         /* full collections since its code was last
-                                  entered (through the hook, or frameless
-                                  from C) or found running (codemanager.c) */
-    unsigned char releases;    /* times its code was freed for coldness */
-    char entered;              /* its code ran since the last mark run as
-                                  code grew: entered as 'cold' says, found
-                                  running, or a touch stub of its code
-                                  used (codemanager.c) */
-    char frameless;            /* the entry point may be run with no frame,
-                                  by a call from C (eval_hook.c) */
-    char unsupported;          /* the code is never compiled: no report */
-    char unresumable;          /* a generator's code whose body can't run
-                                  compiled */
+    unsigned int
+        cold; /* ticks since its code was last entered (through the hook, or
+                 frameless from C) or found running (codemanager.c) */
+    unsigned char releases; /* times its code was freed for coldness */
+    char entered;           /* its code ran since the last mark run as
+                               code grew: entered as 'cold' says, found
+                               running, or a touch stub of its code
+                               used (codemanager.c) */
+    char frameless;         /* the entry point may be run with no frame,
+                               by a call from C (eval_hook.c) */
+    char unsupported;       /* the code is never compiled: no report */
+    char own_tools;         /* its code has a sys.monitoring tool of its
+                               own on, as last seen (Python/settings.h:
+                               le_own_tools_seen) */
     struct le_code_extra_s *prev, *next; /* in le_code_extras */
-    struct le_gen_layout_s *layout;      /* le_gen_layout_t, or NULL */
     /* its return contexts (returns.h), or NULL until it first returns;
        kept while the code object lives, its compiled code or not */
     struct le_returns_s *returns;
+    /* A generator's body on its tiny stack (generators.h): its entries
+       at the start, [0] plain and [1] thrown into, each a codebuf, Py_None
+       where it can't be compiled, NULL until tried, for the globals and
+       builtins they were compiled for (borrowed, as entry_globals); and
+       the most stack any code compiled for the body uses, in bytes below
+       the stack's address, which only grows. */
+    PyObject *body_entry[2];
+    /* the entries where a virtual coroutine paused, a dict from each's
+       key (generators.h:le_gen_pause_t) to (codebuf, call address) */
+    PyObject *body_pauses;
+    /* body_pauses' own number, none other's since the process started */
+    uint64_t body_pauses_epoch;
+    PyObject *body_globals, *body_builtins;
+    long body_stack;
+    /* What the start stub reads to start a block's body with no C
+       (x64/iprocessor.c:write_gen_stubs), set by a start in C: whether it
+       can (the frame has no cells), the parameters, the slots after them
+       that start empty, the free variables after those, the body's
+       stack pointer at entry, below the stack's address, and where the
+       block keeps the iterator a generator expression took at the call,
+       counted from its words (generators.h:LE_GEN_START_DEPTH), 0 for
+       none. Where builtins
+       aren't the function's, the globals' version when their builtins
+       were last found to be body_builtins. */
+    long body_fast, body_nparams, body_nempty, body_nfrees, body_depth;
+    long body_iter;
+#if !LE_HAS_FRAME_BUILTINS_OF_FUNCTION
+    uint64_t body_globals_version;
+#endif
+    /* the body_stack every paused body's stack was last made fit for
+       (generators.c:le_gen_stack_fit) */
+    long body_stack_fitted;
 } le_code_extra_t;
-/* 'x''s code was entered: not cold, and entered since the last mark */
+/* 'x''s code was entered, or ran through a touch stub: not cold, and
+   entered since the last mark */
 #define LE_CODE_ENTERED(x) ((x)->cold = 0, (x)->entered = 1)
-/* A resumable generator code's layout: what every step of one of its
-   generators goes through, a record compiled code holds or a face (a real
-   generator LeJIT runs), whether compiled code steps it
-   (psyfunc.c:psyco_gen_step) or C does, through the eval hook
-   (eval_hook.c:face_step). Its compiled entries, one per place a frame
-   resumes at (le_gen_layout_index), are each compiled by the first step
-   there. Each entry serves all
-   the code's frames with these globals and builtins, set by the first
-   resume and kept for the table's life; frames with others resume in
-   ceval. 'entries' is what compiled code calls, NULL where none is
-   compiled yet. */
-typedef struct le_gen_layout_s {
-    PyObject *globals, *builtins; /* borrowed, as entry_globals */
-    /* each entry's block, borrowed from its entry piece, NULL where
-       none is compiled yet and Py_None where the place resumes in ceval;
-       allocated apart from the entries, so that a small code's table
-       stays in the object allocator's arenas: compiled code reading one
-       from the system allocator cost bm_generators 1.3% more instructions
-       on 3.11 */
-    CodeBufferObject **blocks;
-    /* as 'blocks', for the entries that raise the exception a throw() or
-       close() sets at a place; NULL until the code is first thrown into */
-    CodeBufferObject **throws;
-    /* the entry at the start compiled for a segment (segments.h), NULL
-       until one is, Py_None where none can be */
-    CodeBufferObject *seg_start;
-    code_t *entries[1];
-} le_gen_layout_t;
-/* the layout of 'co' (record 'x'), made if the code is a resumable
-   generator's; NULL if not, or out of memory (eval_hook.c) */
-EXTERNFN le_gen_layout_t *
-le_gen_layout_of(PyCodeObject *co, le_code_extra_t *x);
-/* the entries of a table of 'co' */
-EXTERNFN long
-le_gen_layout_slots(PyCodeObject *co);
-/* its entries emptied, as if none were compiled yet */
-EXTERNFN void
-le_gen_layout_clear(PyCodeObject *co, le_code_extra_t *x);
-/* the one end of a step compiled code made of the generator or record
-   'gen' (psyfunc.c:gen_send), on thread 'ts', whose run gave 'result'
-   and didn't simply pause at a yield (eval_hook.c), as gen_iternext
-   returns */
-EXTERNFN PyObject *
-le_gen_step_end(PyThreadState *ts, PyObject *gen, PyObject *result);
-/* the same after a step made by send(), as gen_send returns */
-EXTERNFN PyObject *
-le_gen_step_send_end(PyThreadState *ts, PyObject *gen, PyObject *result);
-/* the same after a step made by yield from's SEND, as PyIter_Send:
-   1 with the value yielded in out[0], 0 with the value returned, -1 with
-   the exception */
-EXTERNFN int
-le_gen_step_send_status(PyThreadState *ts, PyObject *gen, PyObject *result,
-                        PyObject *out[]);
-/* A paused chain of records, each paused at a yield from that steps
-   the next (pycompiler.c:yield_resumable, whose word gi_weakreflist says
-   which), is stepped at its innermost: what compiled code calls in place
-   of a step of the record 'top', on thread 'ts' (psyfunc.c:gen_send),
-   which counts its levels itself. The value sent is 'sent',
-   borrowed. As le_gen_step_send_status, le_gen_step_send_end and
-   le_gen_step_end return for the same step (eval_hook.c). */
-EXTERNFN int
-le_gen_chain_send_status(PyThreadState *ts, PyObject *top, PyObject *sent,
-                         PyObject *out[]);
-EXTERNFN PyObject *
-le_gen_chain_send(PyThreadState *ts, PyObject *top, PyObject *sent);
-EXTERNFN PyObject *
-le_gen_chain_next(PyThreadState *ts, PyObject *top, PyObject *sent);
-/* The same step made by compiled code (psyfunc.c:gen_send), which steps
-   the innermost itself: le_gen_chain_enter walks the chain from 'top',
-   counts the levels above the innermost and returns it, tagged with
-   LE_GEN_CHAIN_MIXED where the levels' code is not all the innermost's.
-   Its run ended, le_gen_chain_end_* takes the run's 'result' and goes on
-   up; yielded 'value' (borrowed) where a tool may want the levels' yields
-   or a frame walk marked them, le_gen_chain_yielded_* does the rest, the
-   count already given back. 'one' is the code of every level, or NULL
-   where they differ; 'form' 1 for send(), 0 for next(). */
-EXTERNFN PyObject *
-le_gen_chain_enter(PyThreadState *ts, PyObject *top);
-/* the thread's recursion count put back to 'count', from before
-   le_gen_chain_enter counted the levels above the innermost */
-EXTERNFN void
-le_gen_chain_count_back(PyThreadState *ts, long count);
-EXTERNFN int
-le_gen_chain_end_status(PyThreadState *ts, PyObject *top, PyObject *inner,
-                        PyObject *result, PyObject *one, PyObject *out[]);
-EXTERNFN PyObject *
-le_gen_chain_end(PyThreadState *ts, PyObject *top, PyObject *inner,
-                 PyObject *result, PyObject *one, long form);
-EXTERNFN int
-le_gen_chain_yielded_status(PyThreadState *ts, PyObject *top, PyObject *inner,
-                            PyObject *value, PyObject *one, PyObject *out[]);
-EXTERNFN PyObject *
-le_gen_chain_yielded(PyThreadState *ts, PyObject *top, PyObject *inner,
-                     PyObject *value, PyObject *one, long form);
-#define LE_GEN_CHAIN_MIXED 2
-/* Where the innermost's run ended, le_gen_chain_ended_status gives
-   LE_GEN_CHAIN_PARENT with the parent in out[0] (borrowed), its yield
-   from's outcome kept and its levels counted, for compiled code to run;
-   else (the innermost was the top, or the parent is no longer a record)
-   as le_gen_chain_end_status. That run is le_gen_chain_resume_*'s where
-   compiled code can't make it.
-   le_gen_chain_outcome gives a status and its value (taken) as 'form'
-   does. */
-#define LE_GEN_CHAIN_PARENT 2
-EXTERNFN int
-le_gen_chain_ended_status(PyThreadState *ts, PyObject *top, PyObject *inner,
-                          PyObject *result, PyObject *one, PyObject *out[]);
-EXTERNFN int
-le_gen_chain_resume_status(PyThreadState *ts, PyObject *top, PyObject *p,
-                           PyObject *one, PyObject *out[]);
-EXTERNFN PyObject *
-le_gen_chain_resume(PyThreadState *ts, PyObject *top, PyObject *p,
-                    PyObject *one, long form);
-EXTERNFN PyObject *
-le_gen_chain_outcome(long st, PyObject *value, long form);
-/* the record of a chain whose step has just ended (le_gen_chain_send_status),
-   its outcome kept for its parent's yield from, whose send takes it
-   (le_gen_chain_take): as le_iter_send would give it */
-EXTERNVAR PyObject *le_gen_chain_ended;
-/* the top of the chain whose levels the last walk kept (eval_hook.c),
-   forgotten as any record gets a face, closes or is freed, and as ceval
-   runs one */
-EXTERNVAR PyObject *le_gen_chain_known;
-EXTERNFN int
-le_gen_chain_take(PyObject *out[]);
-/* the tag on the word of a record that a chain's step runs, with the
-   chain's top record in the rest of the word (frames.c lists the levels
-   between) */
-#define LE_GEN_CHAIN_TOP 1
-/* the most levels a chain's step skips: a deeper chain is stepped again
-   from there, by the innermost's own yield from */
-#define LE_GEN_CHAIN_MAX 128
-/* the value an async generator's yield in compiled code parked in the
-   frame of 'gen' as it returned psyco_async_gen_yielded, taken
-   (eval_hook.c) */
-EXTERNFN PyObject *
-le_agen_parked_take(PyObject *gen);
 /* every record, newest first (lejit.c) */
 EXTERNVAR le_code_extra_t *le_code_extras;
 /* the record lives in a weak reference to its code object (lejit.c) */
@@ -812,16 +727,13 @@ le_code_extra_code(le_code_extra_t *x)
         (code_record_t *)((char *)x - offsetof(code_record_t, x));
     return (PyCodeObject *)r->wr.wr_object;
 }
-/* 'x' as a new record, but for its pieces, which are no longer roots,
-   its report, which the pieces that stay compile with, and its generator
-   layout, which compiled code may still hold: emptied. The caller drops
-   the entry point given back. Its code object lives. */
+/* the piece 'p' of 'x''s code is being freed: what 'x' says of that
+   code goes (its entry point and its generator body's entries, if in 'p', with
+   what was compiled for them), so that it is compiled again
+   when next entered there. What it says of the pieces that stay, and its
+   report, which they compile with, stays. Its code object lives. */
 EXTERNFN void
-le_code_extra_reset(le_code_extra_t *x, PyObject **entry_point);
-/* the code last found not resumable, and its record, which outlives it
-   (eval_hook.c:face_entry) */
-EXTERNVAR PyCodeObject *le_gen_interpreted;
-EXTERNVAR le_code_extra_t *le_gen_interpreted_x;
+le_code_extra_freed(le_code_extra_t *x, le_piece_t *p);
 /* the compiler is set up: lejit._core's first _start did it (lejit.c) */
 EXTERNVAR int le_set_up;
 /* releases the record and its compiled code; its code object is dead.
@@ -842,12 +754,19 @@ typedef struct {
     direct_compute_fn_t direct_compute_fn;
     long pyobject_mask;
     signed char nested_weight[2];
+    bool direct_hands_off;
 } source_virtual_t;
 
 #define psyco_inc_stackdepth(po)                \
     do {                                        \
         po->stack_depth += sizeof(stackitem_t); \
+        psyco_stack_seen(po);                   \
     } while (0)
+/* code compiled for a generator's body on its tiny stack: the stack
+   depth now, if more than its body used so far, is what it uses
+   (generators.h); nothing elsewhere */
+EXTERNFN void
+psyco_stack_seen(PsycoObject *po);
 
 #define psyco_dec_stackdepth(po)                \
     do {                                        \

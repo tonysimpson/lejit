@@ -355,6 +355,33 @@ function_without_code(PyFrameObject *f)
 }
 #endif
 
+/* the collector's state */
+static struct _gc_runtime_state *
+gc_state(void)
+{
+#if LE_HAS_GC_STATE_IN_INTERP
+    return &PyThreadState_GET()->interp->gc;
+#else
+    return &_PyRuntime.gc;
+#endif
+}
+
+bool
+le_gc_seen(void)
+{
+    struct _gc_runtime_state *gc = gc_state();
+    return gc->debug != 0 ||
+           (gc->callbacks != NULL && PyList_GET_SIZE(gc->callbacks) != 0);
+}
+
+#if !LE_HAS_TSTATE_EVAL_BREAKER && !LE_HAS_EVAL_BREAKER_GC
+int *
+le_gc_collecting(void)
+{
+    return &gc_state()->collecting;
+}
+#endif
+
 #if LE_HAS_EVAL_FRAME_POPS
 /* the object the GC tracked last, or NULL: the youngest generation's
    last, which follows its GC header */
@@ -495,12 +522,18 @@ le_eval_breaker_handler(void)
    before it (psyfunc.c:psyco_call_pyfunc). -1 with the exception set, for
    the caller to give the frame a traceback entry, as ceval's error path
    would. */
+bool
+le_eval_breaker_due_at_entry(PyThreadState *ts, PyCodeObject *co, int pos)
+{
+    return (_Py_atomic_load_uintptr_relaxed(&ts->eval_breaker) &
+            _PY_EVAL_EVENTS_MASK) &&
+           !le_breaker_skipped_at(co, pos);
+}
+
 int
 le_eval_breaker_at_entry(PyThreadState *ts, PyCodeObject *co, int pos)
 {
-    if (!(_Py_atomic_load_uintptr_relaxed(&ts->eval_breaker) &
-          _PY_EVAL_EVENTS_MASK) ||
-        le_breaker_skipped_at(co, pos))
+    if (!le_eval_breaker_due_at_entry(ts, co, pos))
         return 0;
     return _Py_HandlePending(ts);
 }
@@ -866,12 +899,14 @@ le_eval_breaker_handler(void)
     return 0;
 }
 
-/* a signal is a pending call */
+/* a signal flags the pending calls with none queued for it */
 static bool
 le_events_may_raise(void)
 {
+    const struct _pending_calls *p = &_PyRuntime.ceval.pending;
     return PyThreadState_GET()->async_exc != NULL ||
-           le_foreign_call_queued(&_PyRuntime.ceval.pending);
+           (_Py_atomic_load_relaxed(&p->calls_to_do) &&
+            (p->first == LE_PENDING_END(p) || le_foreign_call_queued(p)));
 }
 #endif
 
@@ -893,13 +928,19 @@ le_eval_breaker_handle_quiet(void)
    before it (psyfunc.c:psyco_call_pyfunc). -1 with the exception set, for
    the caller to give the frame a traceback entry, as ceval's error path
    would. */
+bool
+le_eval_breaker_due_at_entry(PyThreadState *ts, PyCodeObject *co, int pos)
+{
+    (void)ts;
+    return _Py_atomic_load_relaxed(
+               (_Py_atomic_int *)le_eval_breaker_address()) &&
+           !le_breaker_skipped_at(co, pos);
+}
+
 int
 le_eval_breaker_at_entry(PyThreadState *ts, PyCodeObject *co, int pos)
 {
-    (void)ts;
-    if (!_Py_atomic_load_relaxed(
-            (_Py_atomic_int *)le_eval_breaker_address()) ||
-        le_breaker_skipped_at(co, pos))
+    if (!le_eval_breaker_due_at_entry(ts, co, pos))
         return 0;
     return le_eval_breaker_handler();
 }
@@ -1676,6 +1717,25 @@ le_gc_alloc_size(PyTypeObject *tp, Py_ssize_t nitems, size_t *presize)
     return *presize + _PyObject_VAR_SIZE(tp, nitems);
 }
 
+void *
+le_untracked_gc_alloc(size_t size)
+{
+    PyGC_Head *gc = PyMem_Malloc(sizeof(PyGC_Head) + size);
+    if (gc == NULL)
+        return NULL;
+    memset(gc, 0, sizeof(PyGC_Head));
+#ifdef _PyGC_REFS_UNTRACKED
+    _PyGCHead_SET_REFS(gc, _PyGC_REFS_UNTRACKED);
+#endif
+    return gc + 1;
+}
+
+void
+le_untracked_gc_free(void *op)
+{
+    PyMem_Free((PyGC_Head *)op - 1);
+}
+
 /* what tp_alloc(tp, 0) asks PyObject_Malloc for, as PyType_GenericAlloc
    works it out for a GC type with no items, and in *presize how far into
    that memory the object starts */
@@ -1693,4 +1753,14 @@ le_instance_alloc_size(PyTypeObject *tp, size_t *presize)
         size += _PyInlineValuesSize(tp);
 #endif
     return *presize + size;
+}
+
+int
+le_pending_call_add(int (*func)(void *), void *arg)
+{
+#if LE_HAS_PENDING_FINISHING
+    if (_PyRuntime.ceval.pending.finishing)
+        return -1;
+#endif
+    return Py_AddPendingCall(func, arg);
 }

@@ -29,9 +29,8 @@
 #include "../psyco.h"
 #include "../Python/threadstate.h"
 
-/* everything before args, including finfo which is the last thing before args
- */
-#define INITIAL_STACK_DEPTH 8
+/* everything before a frame's arguments: nothing */
+#define INITIAL_STACK_DEPTH 0
 
 /* Set to 0 to limit registers to RAX>RDI */
 
@@ -95,7 +94,13 @@ typedef enum {
    shape (returns.h, codegen.h:psyco_return_context): its parts are in
    these registers, which compiled code never allocates */
 #define LE_RETURN_PARTS 6
+/* the words a return-site glue saves the tracked XMM registers in */
+#define LE_XMM_SAVE_WORDS 8
 EXTERNVAR const reg_t le_return_regs[LE_RETURN_PARTS];
+/* the registers a shape's parts may be in, as code that keeps them lays
+   them out (le_return_box): le_return_regs, then XMM0 to XMM5, where its
+   doubles are */
+#define LE_RETURN_SLOTS (2 * LE_RETURN_PARTS)
 #define REG_TRANSIENT_1 REG_X64_R10
 #define REG_TRANSIENT_2 REG_X64_R11
 
@@ -180,10 +185,6 @@ typedef enum {
     do { /* nothing */           \
     } while (0)
 #define insn_code_label(code) ((code_t *)(code))
-
-#define CHECK_STACK_SPACE() \
-    do { /* nothing */      \
-    } while (0)
 
 /*****************************************************************/
 /***   Production of code (common instruction encodings)       ***/
@@ -956,27 +957,35 @@ psyco_clobber_xmm(code_t *code);
             CALL_R_HERE(REG_TRANSIENT_1);                  \
         }                                                  \
     } while (0)
-/* Code compiled for a stack segment (pycheader.h: INDEX_LOC_SEGMENT)
-   makes each C call on the thread's own stack: the stack pointer moves
-   below the word segments.h:le_seg_c_sp_at names, which is 0 while the
-   call runs: the frame base is stored at its top, above the call's
-   return address where the call has no stack arguments, and the 'nwords'
-   stack arguments are copied below it; with none, the thread's
-   current_frame is set (STORE_CURRENT_FRAME). After the call the stack pointer
-   comes back from the frame base. The call and its return stay a pair,
-   as the return-address predictor needs.
-   Changes R10 or R11, whichever the call's target isn't in. Calls of
-   compiled code switch the same way where they are made
-   (x64/iencoding.c:compiled_call_switch), so that only the body's own
-   frame, and frames inlined in it, are on the segment. */
+/* Code compiled for a generator's body (pycheader.h: INDEX_LOC_SEGMENT)
+   runs on its tiny stack and makes each C call on the thread's own: the
+   stack pointer moves below the resumer's, which the body's top holds
+   (generators.h:le_gen_top_t, psyco_thread_sp_load); the frame base is
+   stored at its top, above the call's return address where the call has
+   no stack arguments, and the 'nwords' stack arguments are copied below
+   it; with none, the thread's current_frame is set (STORE_CURRENT_FRAME).
+   After the call the stack pointer comes back from the frame base. The
+   call and its return stay a pair, as the return-address predictor needs.
+   Changes R10 or R11, whichever the call's target isn't in, and the flags.
+   Calls of compiled code switch the same way where they are made
+   (x64/iencoding.c:switch_to_thread), so that only the body's own
+   frame, and frames inlined in it, are on the tiny stack. */
 #define LE_SWITCHES_C(po)                       \
     ((po)->vlocals.count > INDEX_LOC_SEGMENT && \
      (po)->vlocals.items[INDEX_LOC_SEGMENT] != NULL)
+/* into 'rg', in a body, the thread's stack pointer its calls run below:
+   the resumer's, from the top at the frame base 'fb_off' above the stack
+   pointer, aligned; changes the flags */
+EXTERNFN code_t *
+psyco_thread_sp_load(code_t *code, reg_t rg, long fb_off);
 EXTERNFN code_t *
 psyco_c_stack_enter(code_t *code, reg_t scratch, int nwords, long base);
 EXTERNFN code_t *
 psyco_c_stack_leave(code_t *code, reg_t scratch, int nwords, long base);
-#define CALL_SWITCHING(target_reg, nwords, call)                             \
+/* 'call', made on the thread's stack where the code runs on a segment
+   (LE_SWITCHES_C), with 'then' run as it returns, at its return address,
+   before anything after it */
+#define CALL_SWITCHING_THEN(target_reg, nwords, call, then)                  \
     do {                                                                     \
         if (LE_SWITCHES_C(po)) {                                             \
             reg_t _cs_scratch =                                              \
@@ -984,11 +993,16 @@ psyco_c_stack_leave(code_t *code, reg_t scratch, int nwords, long base);
             long _cs_base = FRAME_BASE_OFFSET();                             \
             code = psyco_c_stack_enter(code, _cs_scratch, nwords, _cs_base); \
             call;                                                            \
+            then;                                                            \
             code = psyco_c_stack_leave(code, _cs_scratch, nwords, _cs_base); \
         }                                                                    \
-        else                                                                 \
+        else {                                                               \
             call;                                                            \
+            then;                                                            \
+        }                                                                    \
     } while (0)
+#define CALL_SWITCHING(target_reg, nwords, call) \
+    CALL_SWITCHING_THEN(target_reg, nwords, call, (void)0)
 #define CALL_R_N(r, nwords) CALL_SWITCHING(r, nwords, CALL_R_HERE(r))
 #define CALL_I_N(i, nwords) CALL_SWITCHING(REG_NONE, nwords, CALL_I_HERE(i))
 #define CALL_R(r) CALL_R_N(r, 0)
@@ -1631,6 +1645,7 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
             16;                                                              \
         STACK_CORRECTION(_stack_correction);                                 \
         po->stack_depth += _stack_correction;                                \
+        psyco_stack_seen(po);                                                \
         if (_base) {                                                         \
             PUSH_FRAME_BASE();                                               \
             if (store)                                                       \
@@ -1675,20 +1690,25 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
     } while (0);                                                         \
     }                                                                    \
     while (0)
-/* END_CALL_I, or END_CALL_R(r) where immed is NULL */
-#define END_CALL_I_OR_R(immed, r)                                        \
-    do {                                                                 \
-        extra_assert(_last_arg_index == 0); /* every argument was set */ \
-        if ((immed) != NULL)                                             \
-            CALL_I_N(immed, _args_depth / (int)sizeof(long));            \
-        else                                                             \
-            CALL_R_N(r, _args_depth / (int)sizeof(long));                \
-        STACK_CORRECTION(_initial_stack_depth - po->stack_depth);        \
-        po->stack_depth = _initial_stack_depth;                          \
-        (void)_last_arg_index; /* read only by extra_assert */           \
-    } while (0);                                                         \
-    }                                                                    \
+/* END_CALL_I, or END_CALL_R(r) where immed is NULL, with 'then' run at
+   the call's return address */
+#define END_CALL_I_OR_R_THEN(immed, r, then)                              \
+    do {                                                                  \
+        extra_assert(_last_arg_index == 0); /* every argument was set */  \
+        if ((immed) != NULL)                                              \
+            CALL_SWITCHING_THEN(REG_NONE, _args_depth / (int)sizeof(long), \
+                                CALL_I_HERE(immed), then);                \
+        else                                                              \
+            CALL_SWITCHING_THEN(r, _args_depth / (int)sizeof(long),       \
+                                CALL_R_HERE(r), then);                    \
+        STACK_CORRECTION(_initial_stack_depth - po->stack_depth);         \
+        po->stack_depth = _initial_stack_depth;                           \
+        (void)_last_arg_index; /* read only by extra_assert */            \
+    } while (0);                                                          \
+    }                                                                     \
     while (0)
+/* END_CALL_I, or END_CALL_R(r) where immed is NULL */
+#define END_CALL_I_OR_R(immed, r) END_CALL_I_OR_R_THEN(immed, r, (void)0)
 #define CHECK_AND_UPDATE_TARGET_REG(reg)                           \
     do {                                                           \
         vinfo_t *vi = REG_NUMBER(po, reg);                         \
@@ -1811,6 +1831,7 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
    LEA keeps the flags, as PUSH does */
 #define SAVE_REG_VINFO(vi, rg)                       \
     do {                                             \
+        RESERVE_FRAME_WORD();                        \
         if (REG_IS_XMM(rg)) {                        \
             LEA_R_O(REG_X64_RSP, REG_X64_RSP, -8);   \
             MOVSD_O_XMM(REG_X64_RSP, 0, XMM_HW(rg)); \
@@ -2041,6 +2062,18 @@ le_patch_rel32(code_t *end, code_t *target)
         *(at) = (value);                                  \
     } while (0)
 
+/* a return's context 'k' in R10, just before its plain 'ret'
+   (returns.h) */
+#define RETURN_CONTEXT_SET(k)                   \
+    do {                                        \
+        if ((k) == 0) {                         \
+            XOR_R_R(REG_X64_R10, REG_X64_R10);  \
+        }                                       \
+        else {                                  \
+            MOV_R_IABS(REG_X64_R10, (long)(k)); \
+        }                                       \
+    } while (0)
+
 #define SIZE_OF_FAR_JUMP 5
 #define MAXIMUM_SIZE_OF_FAR_JUMP SIZE_OF_FAR_JUMP
 #define SIZE_OF_SHORT_CONDITIONAL_JUMP 2    /* Jcond rel8 */
@@ -2129,6 +2162,49 @@ le_patch_rel32(code_t *end, code_t *target)
         code += 2;                                                 \
     } while (0)
 
+/* The frame_obj word's slot, b - 8 (codegen.h:psyco_emit_header), is
+   reserved by the first adjustment that leaves a value in a slot below
+   the return address (a spill, a call's saved registers or output
+   arrays), or by the store that sets the word: psyco_frame_word_fold
+   returns the 8 bytes for the adjustment to add, and counts them, where
+   the frame hasn't reserved it yet, else 0. Below a frame that hasn't, only
+   words that die before the word is set go (a call that can't run Python, its
+   padding), so no value is ever in the word's slot once it is set. */
+EXTERNFN int
+psyco_frame_word_fold(PsycoObject *po);
+/* a word that is not set, in checked builds, so that a walk reaching a
+   frame whose word is unset is caught (Python/frames.c) */
+#define LE_FRAME_WORD_UNSET 0x5A5A5A5A
+/* the bytes of the store psyco_frame_obj_word_set_first starts with at
+   'p', 0 if none is there */
+EXTERNFN int
+le_frame_word_store_size(const code_t *p);
+#if ALL_CHECKS
+EXTERNFN long
+psyco_frame_word_unset_at(PsycoObject *po);
+#define FRAME_WORD_POISON()                                  \
+    do {                                                     \
+        long _unset = psyco_frame_word_unset_at(po);         \
+        if (_unset > 0)                                      \
+            MOV_O_I32(REG_X64_RSP, STACK_POS_OFFSET(_unset), \
+                      LE_FRAME_WORD_UNSET);                  \
+    } while (0)
+#else
+#define FRAME_WORD_POISON() \
+    do {                    \
+    } while (0)
+#endif
+/* the word's slot reserved where it isn't yet, as an adjustment of its
+   own: before a push that leaves a slot in use */
+#define RESERVE_FRAME_WORD()                   \
+    do {                                       \
+        int _fold = psyco_frame_word_fold(po); \
+        if (_fold != 0) {                      \
+            STACK_CORRECTION(_fold);           \
+            FRAME_WORD_POISON();               \
+        }                                      \
+    } while (0)
+
 /* correct the stack pointer. With a condition live in the flags this must
    not touch them, so it is a LEA, as in Psyco. The words it grows by are
    left as they are. */
@@ -2194,20 +2270,5 @@ le_patch_rel32(code_t *end, code_t *target)
 #else
 #define ALIGN_NO_FILL() ALIGN_PAD_CODE_PTR()
 #endif
-
-#define ABOUT_TO_CALL_SUBFUNCTION(finfo) \
-    SAVE_IMMED_TO_EBP_BASE((long)(finfo), INITIAL_STACK_DEPTH)
-#define RETURNED_FROM_SUBFUNCTION() \
-    SAVE_IMM8_TO_EBP_BASE(-1, INITIAL_STACK_DEPTH)
-/* the frame's own slot on the way out of a return at bytecode place
-   'place' (bytes): what its locals' finalisers run no longer counts it
-   (frames.c:pvisitframes), and the real frame LeCode_Run runs is left at
-   that place (frames.c:psyco_frame_run_returned). An odd word
-   below -1. */
-#define FINFO_RETURNING_AT(place) (-3 - 2 * (long)(place))
-#define FINFO_IS_RETURNING(word) ((word) < -1 && ((word) & 1) != 0)
-#define FINFO_RETURN_PLACE(word) ((int)((-3 - (word)) / 2))
-#define ABOUT_TO_RETURN(place) \
-    SAVE_IMM8_TO_EBP_BASE(FINFO_RETURNING_AT(place), INITIAL_STACK_DEPTH)
 
 #endif /* _IENCODING_H */

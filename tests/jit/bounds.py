@@ -241,9 +241,190 @@ def check_fastcall_direct():
     return 0 if ok else 1
 
 
+# A local that is a compact block on one path and a real object on another
+# joins as real: no merge point compiles more blocks than where the local
+# has one form. The real object first, the block first, and carried round
+# the loop head.
+class JoinNode:
+    def __init__(self, v):
+        self.v = v
+
+
+def join_one_form(n, real):
+    keep = []
+    t = 0
+    for i in range(n):
+        keep.append(JoinNode(i))
+        if i & 1:
+            x = real
+        else:
+            x = real
+        t += x.v
+    return t
+
+
+def join_real_first(n, real):
+    keep = []
+    t = 0
+    for i in range(n):
+        keep.append(JoinNode(i))
+        if i & 1:
+            x = keep[-1]
+        else:
+            x = real
+        t += x.v
+    return t
+
+
+def join_compact_first(n, real):
+    keep = []
+    t = 0
+    for i in range(n):
+        keep.append(JoinNode(i))
+        if i % 3 != 2:
+            x = keep[-1]
+        else:
+            x = real
+        t += x.v
+    return t
+
+
+def join_carried(n, real):
+    keep = []
+    x = real
+    t = 0
+    for i in range(n):
+        t += x.v
+        keep.append(JoinNode(i))
+        if i % 3:
+            x = keep[-1]
+        else:
+            x = real
+    return t
+
+
+# made by the module's code, so a real object (one made in compiled code
+# and passed on would be a block), and read from a list, so not a constant
+JOIN_REAL = [JoinNode(1000)]
+
+
+def join_opaque(o):
+    # a compiled call that isn't inlined: o goes compact across it
+    for _ in range(2):
+        pass
+    return o
+
+
+# a block local the loop doesn't assign keeps the layout it was made with
+# round the loop head, so its reads in the loop promote no layout
+def join_unchanged(n):
+    p = JoinNode(5)
+    join_opaque(p)
+    t = 0
+    for i in range(n):
+        t += p.v
+    return t
+
+
+def check_unchanged_layout():
+    before = lejit._core._stats()['layout_promotions']
+    for _ in range(2):
+        join_unchanged(40)
+    got = lejit._core._stats()['layout_promotions'] - before
+    ok = got == 0
+    if not ok or VERBOSE:
+        print('%-4s unchanged block local: %d layout promotions'
+              % ('ok' if ok else 'FAIL', got))
+    return 0 if ok else 1
+
+
+# A linked structure ending in None: the slot holds a link or None, so a
+# walk's loop head has one form for the node, a block or None, after its
+# first entry.
+class LinkNode:
+    def __init__(self, left, value, right):
+        self.left = left
+        self.value = value
+        self.right = right
+
+
+def link_build(n):
+    head = None
+    for i in range(n):
+        head = LinkNode(None, i, head)
+    return head
+
+
+def link_walk(node):
+    t = 0
+    while node is not None:
+        t += node.value
+        node = node.right
+    return t
+
+
+def link_insert(t, value):
+    if t is None:
+        return LinkNode(None, value, None)
+    if value < t.value:
+        t.left = link_insert(t.left, value)
+    else:
+        t.right = link_insert(t.right, value)
+    return t
+
+
+def link_find(t, value):
+    while t is not None:
+        if value == t.value:
+            return True
+        t = t.left if value < t.value else t.right
+    return False
+
+
+def link_runs(n):
+    t = None
+    for v in (8, 4, 12, 2, 6, 10, 14, 1, 3, 5, 7, 9, 11, 13, 15):
+        t = link_insert(t, v)
+    found = 0
+    for v in range(n):
+        found += link_find(t, v)
+    return link_walk(link_build(n)) + found
+
+
+def check_link_or_none():
+    for n in (5, 20, 40):
+        link_runs(n)
+    got = [max(lejit._core._merge_blocks(fn.__code__).values())
+           for fn in (link_walk, link_find)]
+    # the first entry's, then the loop's: a real node joined with the
+    # block would be a third
+    ok = max(got) <= 2
+    if not ok or VERBOSE:
+        print('%-4s link or None: most blocks at a loop head %r (allowed 2)'
+              % ('ok' if ok else 'FAIL', got))
+    return 0 if ok else 1
+
+
+def check_joins():
+    def most(fn):
+        for _ in range(2):
+            fn(40, JOIN_REAL[0])
+        return max(lejit._core._merge_blocks(fn.__code__).values())
+    allow = most(join_one_form)
+    got = [most(fn) for fn in (join_real_first, join_compact_first,
+                               join_carried)]
+    ok = max(got) <= allow
+    if not ok or VERBOSE:
+        print('%-4s compact joins real: most blocks at a merge point %r '
+              '(one form: %d)' % ('ok' if ok else 'FAIL', got, allow))
+    return 0 if ok else 1
+
+
 def main():
     failed = (check_dead_locals() + check_inlinable() +
-              check_metas_registered() + check_fastcall_direct())
+              check_metas_registered() + check_fastcall_direct() +
+              check_joins() + check_unchanged_layout() +
+              check_link_or_none())
     for name, fn, warm, more, allow in CHECKS:
         for args in warm:
             fn(*args)
@@ -256,7 +437,7 @@ def main():
         if bad or VERBOSE:
             print('%-4s %s: %d new code buffers after warm-up (allowed %d)'
                   % ('FAIL' if bad else 'ok', name, grew, allow))
-    print('%d compile-bound checks, %d failed' % (len(CHECKS) + 4, failed))
+    print('%d compile-bound checks, %d failed' % (len(CHECKS) + 7, failed))
     return 1 if failed else 0
 
 

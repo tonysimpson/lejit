@@ -31,6 +31,17 @@
 /* PyFunction_Type's tp_call as compiled code calls it */
 EXTERNFN ternaryfunc
 le_function_tp_call(void);
+/* The generator a call of the function 'func' makes whose parameters
+   bind to 'params', laid out for its code (psyfunc.c:bound_params):
+   CPython's own call, with the positional ones and *args' items as
+   positional arguments and the keyword-only ones and **kwargs' items as
+   keywords */
+EXTERNFN PyObject *
+le_call_with_params(PyObject *func, PyObject *params);
+/* a new real generator of the function 'vfunc' called with the tuple of
+   parameters 'vparams' (generators.c:le_gen_new_real) */
+EXTERNFN vinfo_t *
+psyco_gen_new_real(PsycoObject *po, vinfo_t *vfunc, vinfo_t *vparams);
 #ifdef Py_TPFLAGS_HAVE_VECTORCALL
 /* the vectorcall function a new function has (psy_funcobject_init) */
 EXTERNVAR vectorcallfunc le_usual_vectorcall;
@@ -95,10 +106,9 @@ PsycoGenexpr_Check(vinfo_t *v);
    the value it returned to a yield from (psyfunc.c:psyco_gen_inline_ended),
    then, while it is paused, its frame's values, laid out by
    psyfunc.c:inlgen_slot. Only the loop's stack, or the body's stack,
-   holds it. Made real
-   paused, it is the generator CPython has paused there
-   (psyfunc.c:psyco_gen_inline_compute). A pending generator becomes one
-   in place. */
+   holds it. Anything else makes it a compact generator paused there
+   (psyfunc.c:psyco_gen_inline_compact), made real where it must be. A
+   pending generator becomes one in place. */
 #define iINLGEN_CODE (iOB_TYPE + 1)
 #define iINLGEN_PLACE (iOB_TYPE + 2)
 #define iINLGEN_FUNC (iOB_TYPE + 3)
@@ -118,34 +128,5 @@ EXTERNFN long
 PsycoInlineGen_Place(vinfo_t *v);
 EXTERNFN void
 PsycoInlineGen_SetPlace(PsycoObject *po, vinfo_t *v, long place);
-
-/* A virtual generator: one compiled code has started stepping
-   (psyfunc.c:gen_send), its paused state in a block (Python/genrecord.c),
-   a compact instance (pobject.h:PsycoCompact_Become) in place of the
-   globals, and its record, a run-time pointer that owns nothing, in place
-   of the arguments. Anything else makes it escape, into the real
-   generator, the same object each time. A pending generator becomes one
-   in place, keeping its function, type and code. */
-#define iVGEN_RECORD iGENEXPR_ARGS
-#define iVGEN_BLOCK iGENEXPR_GLOBALS
-EXTERNFN void
-PsycoVgen_FromPending(PsycoObject *po, vinfo_t *v, vinfo_t *rec,
-                      vinfo_t *block);
-EXTERNFN bool
-PsycoVgen_Check(vinfo_t *v);
-#define LE_VGEN_CHECK(v) PsycoVgen_Check(v)
-/* A record a frame's word held (pycompiler.c:records_held), stepped by
-   the yield from that resumed: PsycoGenBlock_FromHeld makes the run-time
-   record v the compact instance of its block, of 'layout', the word's
-   count the frame's now, its record kept at iGENBLOCK_RECORD;
-   PsycoGenBlock_Check says whether v is one. PsycoGen_Record: the record
-   of a virtual generator or of such a block, borrowed, else NULL. */
-#define iGENBLOCK_RECORD (iCOMPACT_LENDER + 1)
-EXTERNFN bool
-PsycoGenBlock_Check(vinfo_t *v);
-EXTERNFN bool
-PsycoGenBlock_FromHeld(PsycoObject *po, vinfo_t *v, le_layout_t *layout);
-EXTERNFN vinfo_t *
-PsycoGen_Record(vinfo_t *v);
 
 #endif /* _PSY_FUNCOBJECT_H */

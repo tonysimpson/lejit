@@ -323,35 +323,6 @@ def recompiled_loops_free():
     return r
 
 
-NOTES = '''
-def f(a, b):
-    return sorted(a) + [repr(b)] + sorted(b, key=abs)
-'''
-
-
-def call_notes_reused():
-    # a call that may run Python notes the frame's locals for f_locals
-    # (codegen.c:psyco_note_call_site); the note's index must come back
-    # when the code dies, or code made and dropped in a loop (a reload)
-    # grows a table for good
-    import sys
-    lejit = sys.modules.get('lejit')
-
-    def one():
-        ns = {}
-        _exec(NOTES, ns)
-        r = list(map(ns['f'], ([3, 1],), ((2, -5),)))
-        ns.clear()
-        return r
-    for _ in range(20):
-        one()
-    start = lejit._core._stats()['call_notes'][0] if lejit else 0
-    for _ in range(200):
-        r = one()
-    # each round makes three notes; the caller's own new code a few more
-    return r, (lejit._core._stats()['call_notes'][0] if lejit else 0) - start < 50
-
-
 MAKES = '''
 def f(a, b):
     def g(x, y=a, *, z=b) -> int:
@@ -367,6 +338,10 @@ def made_functions_free():
     # of code making a function keeps a few vinfos for good (a reload)
     import sys
     lejit = sys.modules.get('lejit')
+    # each call's code is garbage once it returns: collected just before
+    # each count, so that what is left doesn't depend on where the code
+    # collections would fall
+    collect = getattr(lejit._core, '_collect', int) if lejit else int
 
     def one():
         ns = {}
@@ -376,12 +351,15 @@ def made_functions_free():
         return r
     for _ in range(20):
         one()
-    vinfos = lambda: (lejit._core._stats().get('vinfos') or (0,))[0] if lejit else 0
+
+    def vinfos():
+        collect()
+        return (lejit._core._stats().get('vinfos') or (0,))[0] if lejit else 0
     start = vinfos()
-    for _ in range(300):
+    for _ in range(50):
         r = one()
     # four a compile before the fix
-    return r, vinfos() - start < 100
+    return r, vinfos() - start < 50
 
 
 STARTS = '''
@@ -399,8 +377,8 @@ def f(n):
 
 
 def started_generators_free():
-    # a virtual generator with a cell, stepped by next() so that it has a
-    # record, starts by le_gen_record_start, whose status must be released,
+    # a generator with a cell, stepped by next(), starts by making its
+    # cells, whose status must be released,
     # or each compile of code that starts one keeps a vinfo for good (a
     # reload); few compiles a call, as the leak check calls this over a
     # hundred times
@@ -565,10 +543,11 @@ CASES = [
     ('borrowed_globals_reused', [()], {}),
     ('other_code_extra_user', [()], {}),
     ('recompiled_loops_free', [()], {'compiles_each_call': FRESH}),
-    ('call_notes_reused', [()], {'compiles_each_call': FRESH, 'checked': 'reads lejit._core._stats'}),
     ('made_functions_free', [()], {'compiles_each_call': FRESH, 'checked': 'reads lejit._core._stats'}),
     ('started_generators_free', [()], dict(
-        {'compiles_each_call': FRESH, 'checked': 'reads lejit._core._stats'},
+        {'compiles_each_call': FRESH, 'checked': 'reads lejit._core._stats',
+         'warmup': (60, 'dead code waits for the mark code growth asks for: '
+                    'the tables its code uses grow until the first few')},
         **({'skip': "under small extents the case's own loop compile pauses"
                     ' at an extent limit and keeps one more saved compiler'
                     ' state alive, whose vinfos fall inside the counted'

@@ -76,9 +76,8 @@ psyco_call_address(PsycoObject *po, vinfo_t *vtarget, int flags,
 
 /* the stack an 'i' array of 'count' words takes: whole 16-byte units, so
    that the depth after the call keeps the parity it would have without
-   the array. A block is matched only at the same return-address slot mod
-   16 (dispatcher.c:compare_return_address); a path reached at the other
-   parity would compile its blocks again. */
+   the array, and the calls after it stay aligned from the
+   return-address slot (dispatcher.c:compare_return_address). */
 #define INPUT_ARRAY_BYTES(count) ((((count) + 1) & ~1) * (int)sizeof(long))
 
 /* compile_time_call's result for a fresh object (psyco_shared_constant):
@@ -221,16 +220,14 @@ psyco_cannot_block(void *c_function);
 EXTERNFN int
 psyco_runs_no_python(void *c_function, const char *arguments, va_list vargs);
 struct le_returns_s;
-struct le_return_slots_s;
 /* A call of the compiled code at 'codebuf', whose code object's return
    contexts are 'returns' (returns.h). 'through_c' as
-   psyco_c_level_leave's; 'vfunc' is the function called, or NULL
-   (Python/frames.h:psyco_locals_map) */
+   psyco_c_level_leave's; 'vfunc' is the function called, or NULL, which
+   the call's record keeps (frames.h:le_call_record_t) */
 EXTERNFN vinfo_t *
 psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
                  struct le_returns_s *returns, Source argsources[],
-                 int argcount, struct stack_frame_info_s *finfo, int through_c,
-                 vinfo_t *vfunc);
+                 int argcount, int through_c, vinfo_t *vfunc);
 /* A return of 'retval' (x64/iencoding.c): its context in the code
    object's table (returns.h), numbered if new, and what goes in RAX in
    *retsource. A shape's parts are loaded into their registers, each
@@ -239,71 +236,65 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
    reference given. -1 on an error. */
 EXTERNFN int
 psyco_return_context(PsycoObject *po, vinfo_t *retval, Source *retsource);
-/* fills the slots after a compiled call's record (returns.h) as the call
-   is compiled: each at its first stub, the respawn at the call, and
-   'landing_base', the frame base's offset from the stack pointer where
-   the callee returns, or -1 where the code calls C on another stack
-   (dispatcher.c) */
+/* fills a compiled call's return site (returns.h) as the call is
+   compiled: 'ret' its return address, 'zero' the code for the inline
+   context 'inline_context' after the test (-1: none yet, 'zero' the jump
+   it will be written over), and the respawn at the call (dispatcher.c) */
+struct le_return_site_s;
 EXTERNFN void
-psyco_return_slots_init(PsycoObject *po, struct le_return_slots_s *slots,
-                        struct le_returns_s *returns, long landing_base);
+psyco_return_site_init(PsycoObject *po, struct le_return_site_s *site,
+                       struct le_returns_s *returns, code_t *ret, code_t *zero,
+                       int inline_context);
 /* a respawn's stub reached by an unconditional jump written here; the
    code that follows is never reached (dispatcher.c) */
 EXTERNFN void
 psyco_respawn_jump(PsycoObject *po);
-/* As psyco_call_psyco, to the compiled code at 'ventry' (run time or a
-   constant), with 'vframe' (run time) in the word above the callee's own
-   slot, where the record says to find it (Python/frames.h:on_gen_frame).
-   The callee's result as it is, with no reference and not checked; the
-   depth is left to the caller. With 'returns', the callee's return
-   contexts, the call has return slots (returns.h) and '*context' says
-   which this code is compiled for: other than 0, the value received in
-   it, as psyco_call_psyco gives it; for LE_RETURN_ERROR, NULL. */
+/* As psyco_call_psyco, resuming the generator whose words are
+   'argsources[1]' (generators.h) with 'argsources[0]', an object sent as
+   a new reference in context 0, or nothing in context 'k'
+   (LE_RETURN_ERROR, or LE_GEN_THROW_IN) with the exception set: 'running'
+   stored as its call address, and the call made here, to the call address
+   it had. The callee's result as it is, with no reference and not
+   checked; the depth is left to the caller. With 'returns', the callee's
+   return contexts, the call has a return site (returns.h) and '*context'
+   says which this code is compiled for: other than 0, the value received
+   in it, as psyco_call_psyco gives it; for LE_RETURN_ERROR, NULL. */
 EXTERNFN vinfo_t *
-psyco_call_psyco_on_frame(PsycoObject *po, vinfo_t *ventry,
-                          Source argsources[], int argcount, vinfo_t *vframe,
-                          struct stack_frame_info_s *finfo,
-                          struct le_returns_s *returns, int *context);
+psyco_gen_resume_call(PsycoObject *po, Source argsources[2], vinfo_t *vwords,
+                      code_t *running, int k, struct le_returns_s *returns,
+                      int *context);
 
-/* A generator's yield on its segment (segments.h): every register kept,
-   the switch to the code stepping it, with 'vvalue' in its return context
-   (returns.h), with a reference of its own, through the step's slots, and
-   back when it is stepped again. 1 with what was sent then in '*sent',
-   not counted; 0 where the step asks the body to store its words instead
-   (segments.c:le_gen_seg_spill); 2 where it is resumed through the error
-   slot, to raise the exception set (segments.c:le_gen_seg_throw); -1 with
-   an exception set in 'po'. */
+/* A generator's yield from its body on its tiny stack (generators.h):
+   every register kept, 'vvalue' in its return context (returns.h), with
+   a reference of its own, returned to the resumer, and back when a
+   resume calls the code after it. 1 with what was sent then in '*sent',
+   a reference of its own; 2 where it is resumed in the error context, to
+   raise the exception set; -1 with an exception set in 'po'. An async
+   generator's await pausing ('await_pause') returns 'vvalue' as an object
+   in LE_GEN_AWAIT_PAUSE instead (generators.h), its record saying so. */
 EXTERNFN int
-psyco_gen_seg_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent);
+psyco_gen_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent,
+                bool await_pause);
+/* the body's frame base, its top's 'marker' (generators.h), in a register */
+EXTERNFN vinfo_t *
+psyco_gen_frame_base(PsycoObject *po);
+/* the body's end: 'retval' in its context 'context' returned to the
+   resumer, from the stack pointer at its top; as psyco_finish_return */
+EXTERNFN code_t *
+psyco_gen_body_return(PsycoObject *po, Source retval, int context);
+/* the body's call address set to 'stub' (generators.h), from its top */
+EXTERNFN void
+psyco_gen_finished_store(PsycoObject *po, code_t *stub);
 
 PSY_INLINE int
 get_arguments_count(vinfo_array_t *vlocals)
 {
     int retpos = getstack(vlocals->items[INDEX_LOC_CONTINUATION]->source);
     extra_assert(retpos != RunTime_StackNone);
-    /* the words above the return address: the frame base, the
-       arguments and the frame's own slot */
+    /* the words above the return address: the frame base and the
+       arguments */
     return (retpos - (INITIAL_STACK_DEPTH + 2 * sizeof(long))) / sizeof(long);
 }
-
-/* Emit the code to mark the presence of an inlined frame: the machine
-   frame's slot holds the record of the frames inlined in it */
-EXTERNFN void
-psyco_inline_enter(PsycoObject *po);
-/* ... and its absence, with 'levels' of po's inlined frames still there:
-   their record, or with none, -1 */
-EXTERNFN void
-psyco_inline_exit(PsycoObject *po, int levels);
-/* where po's machine frame keeps its return address now, in bytes below
-   its own slot: where the call pushed it, unless a block it went on in
-   keeps it elsewhere (a unification may move it, as any stack value) */
-EXTERNFN long
-psyco_ret_below(PsycoObject *po);
-/* give back the psyco_locals_maps indices of a freed piece's call sites */
-EXTERNFN void
-psyco_release_notes(int *notes, int n);
-/* indices made, and free for reuse */
-EXTERNVAR long le_notes_made, le_notes_free;
 
 /*****************************************************************/
 /***   Emit common instructions                                ***/
@@ -380,17 +371,16 @@ integer_cmp_i(PsycoObject *po, vinfo_t *v1, long value2, int py_op);
 /* make a run-time copy of a vinfo_t */
 EXTERNFN vinfo_t *
 make_runtime_copy(PsycoObject *po, vinfo_t *v);
-/* CC_uL if the stack pointer, less LE_LEVEL_STACK for each of po's
-   inlined levels, is below this thread's call threshold
+/* CC_uL if the stack pointer is below this thread's call threshold
    (Python/threadstate.h:c_stack_soft_limit) */
 EXTERNFN condition_code_t
 psyco_call_threshold(PsycoObject *po);
 /* CC_uL if 'levels' new Python levels inside po's innermost could pass
-   the recursion limit: the stack pointer, less LE_LEVEL_STACK for each of
-   po's inlined levels and one less than 'levels', below this thread's
-   depth_low (Python/threadstate.h), or for code compiled for a
-   generator's segment, its low mark, which carries it
-   (x64/iprocessor.c:seg_switch_in). */
+   the recursion limit: the stack pointer, less LE_FRAME_STACK for each
+   LE_FRAME_LEVELS of them past the first, below this thread's depth_low
+   (Python/threadstate.h). From code on a generator's segment, the
+   thread's stack pointer, where its calls run (x64/iencoding.c:
+   call_stack_compare). */
 EXTERNFN condition_code_t
 psyco_depth_low(PsycoObject *po, int levels);
 #if LE_STACK_SEGMENTS
@@ -420,18 +410,35 @@ intlog2(long value)
 /*****************************************************************/
 /***   code termination                                        ***/
 
-/* write a function header reserving 'nframelocal' machine words for
-   local storage. These are put in an array under LOC_CONTINUATION as
-   run-time values. Do not use this with nframelocal==0; no header is
-   needed (so far) in this case. */
+/* Give the machine frame its frame_obj word (Python/frames.c,
+   le_frame_rec_t), the first word below its return address, b - 8 from
+   its frame base b. Nothing is emitted: the word is unset, a compile-time
+   NULL, and its slot is reserved by the frame's first stack adjustment
+   (psyco_frame_word_fold). The compiler stores NULL there, and the word is
+   run-time from then on (set), before the first call that can run Python
+   on each path (psyco_frame_obj_word_set); exits test it only where it is
+   set. */
 EXTERNFN void
-psyco_emit_header(PsycoObject *po, int nframelocal);
-/* The frame_obj word of the machine frame po's level is in, the first word
-   its header reserves, NULL at entry: the record of the frame objects
-   asked for while the frame runs (Python/frames.c, le_frame_rec_t). Every
-   machine frame has one (pycompiler.c); NULL before the header. */
+psyco_emit_header(PsycoObject *po);
+/* the header of a machine frame that has none yet, given before any code
+   that could leave a value where the word goes */
+EXTERNFN void
+psyco_frame_header(PsycoObject *po);
+/* the frame_obj word of the machine frame po's level is in: a
+   compile-time NULL where unset, else its run-time stack slot; NULL before
+   the header */
 EXTERNFN vinfo_t *
 psyco_frame_obj_word(PsycoObject *po);
+/* the same, set first, emitting the store of NULL where it is unset: for
+   a call that can run Python, or code giving the word to C */
+EXTERNFN vinfo_t *
+psyco_frame_obj_word_set(PsycoObject *po);
+/* the code compiled from a stub reached with the word unset, which the
+   stub's C entry stored NULL in: the store as its first instruction, then
+   the slot reserved; the stub's first entry goes on after the store
+   (le_frame_word_store_size) */
+EXTERNFN void
+psyco_frame_obj_word_set_first(PsycoObject *po);
 
 /* write a return in return context 'context' (returns.h), clearing the
    stack as necessary, and releases 'po'. 'retval' goes in RAX unless it

@@ -181,6 +181,15 @@ def signals_pending(h):
     return _field(h, '_ceval_runtime_state', 'signals_pending')
 
 
+def pending_finishing(h):
+    """headers: struct _pending_calls has finishing"""
+    h.need_internal()
+    path, fields = h.struct('_pending_calls')
+    if fields is None:
+        return False, 'the headers, every one: _pending_calls'
+    return 'finishing' in fields, '%s:_pending_calls.finishing' % path
+
+
 def eval_frame_handle_pending(h):
     """headers: eval_breaker is a field of the interpreter's struct
     _ceval_state (where it is, ceval handles it in a function of its own),
@@ -392,6 +401,7 @@ HEADER_DETECTORS = {
     'GENERATOR_RETURN_KIND': internal(features.generator_return_kind),
     'LAST_PROFILED_FRAME': features.last_profiled_frame,
     'SIGNALS_PENDING': signals_pending,
+    'PENDING_FINISHING': pending_finishing,
     'EVAL_FRAME_HANDLE_PENDING': eval_frame_handle_pending,
     'INTERP_RECURSION_LIMIT': interp_recursion_limit,
     'FRAME_STATE': frame_state,
@@ -417,6 +427,7 @@ HEADER_DETECTORS = {
     'EVAL_BREAKER_GC': internal(features.eval_breaker_gc),
     'EVAL_FRAME_POPS': internal(features.eval_frame_pops),
     'GC_GENERATION0': internal(features.gc_generation0),
+    'GC_STATE_IN_INTERP': internal(features.gc_state_in_interp),
     'FRAME_FUNCOBJ': internal(features.frame_funcobj),
     'COMMON_CONSTS_STACKREFS': internal(features.common_consts_stackrefs),
     'FRAME_EXECUTABLE': internal(features.frame_executable),
@@ -444,6 +455,7 @@ HEADER_DETECTORS = {
     'GEN_KEEPS_CODE': internal(features.gen_keeps_code),
     'GEN_CODE_FIELD': internal(features.gen_code_field),
     'ASYNC_GEN_RUNNING_ASYNC': internal(features.async_gen_running_async),
+    'AGEN_ORIGIN_OR_FINALIZER': internal(features.agen_origin_or_finalizer),
     'REFCOUNT_32': features.refcount_32,
     'DICT_VERSION_TAG': features.dict_version_tag,
     'DEALLOC_DEFERS_TO_TRASHCAN': features.dealloc_defers_to_trashcan,

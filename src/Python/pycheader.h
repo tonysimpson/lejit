@@ -49,9 +49,10 @@
 
 /* LOC_INLINING's array, while a frame is inlined: the parent's code
    object, position and code serial (psyfunc.c:psyco_save_inline_po), the
-   inlined frame's function where the call knows it, else (i << 1) | 1 if
-   it is the parent's run-time vlocal i, else 0, the continuation, then
-   the parent's vlocals. */
+   inlined frame's function where the call knows it, else
+   (((i << 16) | j) << 1) | 1 if it is run-time and the parent's vlocal i
+   (j 0) or that vlocal's item j - 1 (a generator's function), else 0, the
+   continuation, then the parent's vlocals. */
 #define LOC_INLINE_CO 0
 #define LOC_INLINE_NEXT_INSTR 1
 #define LOC_INLINE_SERIAL 2
@@ -101,16 +102,11 @@
    or the marker of none (pbltinmodule.c:psyco_minmax_result) */
 #define GENEXPR_MIN 6
 #define GENEXPR_MAX 7
-/* Not fused: the generator's own body, resumed on its frame
-   (eval_hook.c:compile_resume). acc is its frame, borrowed: YIELD_VALUE
-   saves the locals, stack and blocks into the frame, as ceval leaves a
-   paused generator's frame, and returns the value. */
-#define GENEXPR_RESUMABLE 8
 /* A coroutine awaited as soon as it is made (await f(x)), run as a call
    (psyfunc.c:psyco_coro_start): its RETURN_VALUE returns the await's
-   value, and an await inside that suspends makes the coroutine and its
-   frame, as they would be, and returns le_coro_suspended
-   (pycompiler.c:yield_direct). acc is unused. */
+   value, and an await inside that suspends makes the coroutine compact
+   there and returns psyco_coro_suspended (pycompiler.c:pause_virtual).
+   acc is its function. */
 #define GENEXPR_DIRECT 9
 /* sum() where it compensates float sums, in the phase of builtin_sum_impl's
    loop its result is in (pbltinmodule.c:psyco_sum_step): GENEXPR_SUM is
@@ -131,6 +127,9 @@
    key of each value */
 #define GENEXPR_MIN_KEY 15
 #define GENEXPR_MAX_KEY 16
+/* a generator's own body, run on its tiny stack (generators.h): a yield
+   returns to the resumer and goes on when the call address is called */
+#define GENEXPR_BODY 17
 /* pr.inline_left for a generator compiled into its loop left at its yield */
 #define INLINE_LEFT_PAUSED 2
 /* how deep frames are inlined, each in the one before (pr.inline_depth),
@@ -169,6 +168,9 @@ typedef struct {
 /* how many tuples' identity words an instruction's direct calls can leave
    for its end; more are taken at their call */
 #define LE_SHARED_PENDING 8
+
+/* pr.thrown at a body's start (frames.h:le_code_unstarted_lasti) */
+#define LE_THROWN_UNSTARTED 2
 
 typedef struct {
     PyCodeObject *co; /* code object we are compiling */
@@ -209,19 +211,31 @@ typedef struct {
     char frame_obj_taken;   /* the frame's exit took ownership of its
                                frame objects (pycompiler.c:frame_obj_exit),
                                which it lets go once its locals have gone */
-    char return_tagged;     /* the frame's own slot holds its return tag
-                               (pycompiler.c:exit_function): a call on the
-                               way out leaves it, writing no note */
+    char return_tagged;     /* the frame is on its way out
+                               (pycompiler.c:exit_function): its calls get
+                               no record, so a walk doesn't see it */
     char inline_saved;      /* inline_ran_python of each inlined frame's
                                parent, saved while it runs: level k's
                                parent's at bit k - 1 */
+    char handing_off;       /* code compiled after a call by a replay to it
+                               (dispatcher.c:psyco_handoff_compile): the
+                               frame is handed to ceval at its next
+                               instruction in the level the call was in
+                               or one out from it; that level's
+                               inline_depth + 1 */
     char go_interpreted;    /* the frame goes on in ceval from the next
                                instruction: a type-promotion site's
                                megamorphic version (Psyco_NeedType) */
     char thrown;            /* a generator's entry for a throw() at its
                                place: the exception set as it is entered
                                is raised there, before any instruction
-                               (eval_hook.c:face_step) */
+                               (eval_hook.c:face_step);
+                               LE_THROWN_UNSTARTED at its body's start,
+                               where its traceback entry is CPython's
+                               unstarted frame's */
+    char resume_only;       /* a paused body's entry at its yield
+                               (generators.h:le_gen_pause_t): the yield
+                               compiled is only the code that resumes */
     char ex_call;           /* the call being compiled is an f(*a, **kw)
                                call of a Python function, whose frame is
                                counted without the recursion limit's test
@@ -249,8 +263,8 @@ typedef struct {
                           again sent into a generator compiled in, which
                           returned: it isn't a new pass of a loop head */
     int call_site;     /* 1 + the CALL_* instruction being compiled, or 0 */
-    struct locals_map_s *pending_map; /* noted for the C call being emitted,
-                                         which gives it its return address */
+    char call_noted;   /* the C call being emitted has a record: it can
+                          be walked over (codegen.c:psyco_note_call_site) */
     PyObject *changing_globals; /* names of globals detected to change: saved
                                    in snapshots, so a respawn replays the same
                                    LOAD_GLOBAL decisions; shared, so never
@@ -270,6 +284,18 @@ typedef struct {
     char resume_marked; /* the call of the instruction being compiled can
                           hand the frame to ceval (codegen.c:
                           psyco_resume_mark) */
+    /* the instruction being compiled resumed a generator: a call like
+       any other, whose threshold compare is all a changed setting needs
+       (psyfunc.c:gen_resume_words), with no test after it */
+    char resumed_gen;
+    /* the path comes straight from a yield's resume point, with no merge
+       point or back edge since: a back edge there has no eval_breaker
+       test, as the consumer tests once an item */
+    char from_yield;
+    /* the value being let go of is the last thing the instruction being
+       compiled does, its stack and locals already as after it: a free it
+       makes can hand the frame to ceval (LE_TAKEOVER_FREED) */
+    char free_ends;
     int stack_base;  /* number of items before the stack in LOC_LOCALS_PLUS */
     int stack_level; /* see note below */
     int inline_tail; /* the tail (LE_CONT_TAIL) of the instruction being
@@ -301,6 +327,8 @@ typedef struct {
                           PsycoList_ForcePieces); set when unsure */
     char instances;    /* a virtual instance may be live (pobject.c:
                           PsycoInstance_MakeReal); set when unsure */
+    char no_replay;    /* past the last place a replay can stop before a
+                          merge point: nothing may make a respawn point */
     char inlgen_round; /* the EYield raised is inline_gen_round's, which
                           pauses the generator at 'inlgen_place': after a
                           yield, or a loop head ('inlgen_at_loop') */

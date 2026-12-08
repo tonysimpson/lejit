@@ -169,9 +169,7 @@ is_megamorphic(Source s)
    increfs it. Reads test it (pycompiler.c:local_bound) and its release is
    an XDECREF (vcompiler.c:vinfo_release). Widening past a merge point's
    cap makes one (dispatcher.c:psyco_forget_values), so does a dead local
-   at a merge point that may be bound or not (psyco_forget_dead_vars), and
-   so does taking a word from a resumed generator's frame
-   (pycompiler.c:psyco_frame_word) */
+   at a merge point that may be bound or not (psyco_forget_dead_vars) */
 PSY_INLINE bool
 is_maybe_null(Source s)
 {
@@ -342,6 +340,13 @@ set_ct_value(CompileTimeSource s, long v)
  *     a non-meta function that computes the PyObject* out of raw data.
  *     'compute_fn' is the meta version of 'direct_compute_fn'.
  *
+ *  bool direct_hands_off
+ *     the object direct_compute_fn builds can change (an instance, a
+ *     list, an iterator), so it is kept only by a frame read that hands
+ *     the frame to ceval, which goes on with it (Python/frames.c:
+ *     level_values); a return or a frame that goes on compiled can't use
+ *     it.
+ *
  *  long pyobject_mask
  *     a bitfield, one bit per item in the vinfo_t's array: the bit is set
  *     to 1 if the array item represents a PyObject (and hence needs to be
@@ -366,6 +371,7 @@ set_ct_value(CompileTimeSource s, long v)
         (sv).pyobject_mask = objmask;                                 \
         (sv).nested_weight[NWI_NORMAL] = w_normal;                    \
         (sv).nested_weight[NWI_FUNCALL] = w_funcall;                  \
+        (sv).direct_hands_off = false;                                \
     } while (0)
 #define INIT_SVIRTUAL_NOCALL(sv, fn, w_normal) \
     INIT_SVIRTUAL(sv, fn, NULL, 0, w_normal, NW_FORCE)
@@ -546,6 +552,18 @@ EXTERNFN long
 direct_read_vinfo(vinfo_t *vi, char *data);
 EXTERNFN PyObject *
 direct_xobj_vinfo(vinfo_t *vi, char *data);
+/* Between psyco_direct_once_begin and _end, a virtual value whose built
+   object can change (direct_hands_off) is built once by
+   direct_xobj_vinfo, however many places, nested ones too, hold its
+   vinfo_t: a frame handed to ceval holds one object there.
+   psyco_direct_once_put gives 'vi' the object 'o' (borrowed), one a read
+   built before. */
+EXTERNFN int
+psyco_direct_once_begin(void);
+EXTERNFN void
+psyco_direct_once_put(vinfo_t *vi, PyObject *o);
+EXTERNFN void
+psyco_direct_once_end(int was);
 
 PSY_INLINE bool
 vinfo_known_equal(vinfo_t *v, vinfo_t *w)
@@ -903,6 +921,20 @@ struct PsycoObject_s {
     /* the record of the next call written, which its no-op after it
        names (x64/iencoding.h:CALL_RECORD_HERE), or NULL for none */
     le_call_record_t *call_record;
+    /* the next call runs po's own level in ceval, a frame of CPython's
+       chain while it lasts: its record has only the levels out from it */
+    char call_in_ceval;
+    /* the function the next compiled call calls, borrowed, for its record
+       (Python/frames.h:le_record_callee) */
+    vinfo_t *call_callee;
+    /* the next C call's arguments the frame owns, as a tuple of arguments
+       made for it, for its record: a hand-off at the call frees them, as
+       the code after it would (Python/frames.h:le_call_record_s) */
+    vinfo_t *call_owned[4];
+    char call_nowned;
+    /* the next compiled call's callee is a coroutine's body started by its
+       await (Python/frames.h:le_call_record_s) */
+    char call_coro;
 
     /* compiler private variables for producing and optimizing code */
     PROCESSOR_PSYCOOBJECT_FIELDS /* processor state                       */
@@ -1080,12 +1112,8 @@ EXTERNFN PsycoObject *
 PsycoObject_FromCode(PyCodeObject *co, PyObject *globals, PyObject *builtins,
                      co_report_t *mergepoints, int recursion);
 EXTERNFN PsycoObject *
-PsycoObject_FromGenFrame(PyCodeObject *co, PyObject *globals,
-                         PyObject *builtins, co_report_t *merge_points,
-                         int recursion, int next_instr, int nstack,
-                         const int *blocks, int nblocks, vinfo_t **unpushed);
-EXTERNFN CodeBufferObject *
-psyco_compile_code_dropping(PsycoObject *po, mergepoint_t *mp, vinfo_t *v);
+PsycoObject_FromBody(PyCodeObject *co, PyObject *globals, PyObject *builtins,
+                     co_report_t *merge_points, int recursion, long *need);
 #if LE_CODESTATS
 /* the state each new block at a merge point starts from, for
    lejit._core._codestats() */

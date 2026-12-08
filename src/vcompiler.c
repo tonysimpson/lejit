@@ -20,6 +20,7 @@
  * released when the mark frees it; a buffer is returned borrowed.
  */
 #include "vcompiler.h"
+#include "generators.h"
 #include "Python/pycompiler.h"
 #include "Objects/pobject.h"
 #include "Objects/pboolobject.h"
@@ -564,6 +565,41 @@ direct_read_vinfo(vinfo_t *vi, char *data)
     }
 }
 
+/* the objects built while psyco_direct_once_begin is on, each held */
+static struct {
+    vinfo_t *vi;
+    PyObject *o;
+} *once;
+static int nonce = -1, once_size;
+
+DEFINEFN int
+psyco_direct_once_begin(void)
+{
+    int was = nonce;
+    if (nonce < 0)
+        nonce = 0;
+    return was;
+}
+
+DEFINEFN void
+psyco_direct_once_put(vinfo_t *vi, PyObject *o)
+{
+    if (nonce < 0 ||
+        le_grow(&once, &once_size, nonce + 1, 16, sizeof *once) < 0)
+        return; /* out of memory: built again where held again */
+    Py_INCREF(o);
+    once[nonce].vi = vi;
+    once[nonce++].o = o;
+}
+
+DEFINEFN void
+psyco_direct_once_end(int was)
+{
+    int start = was < 0 ? 0 : was;
+    while (nonce > start) Py_DECREF(once[--nonce].o);
+    nonce = was;
+}
+
 DEFINEFN
 PyObject *
 direct_xobj_vinfo(vinfo_t *vi, char *data)
@@ -581,11 +617,23 @@ direct_xobj_vinfo(vinfo_t *vi, char *data)
                 o = (PyObject *)CompileTime_Get(vi->source)->value;
                 break;
 
-            case VirtualTime:
-                if (VirtualTime_Get(vi->source)->direct_compute_fn == NULL)
+            case VirtualTime: {
+                source_virtual_t *sv = VirtualTime_Get(vi->source);
+                int i;
+                if (sv->direct_compute_fn == NULL)
                     Py_FatalError("Psyco: value not directly computable");
-                return VirtualTime_Get(vi->source)
-                    ->direct_compute_fn(vi, data);
+                if (nonce < 0 || !sv->direct_hands_off)
+                    return sv->direct_compute_fn(vi, data);
+                for (i = 0; i < nonce; i++)
+                    if (once[i].vi == vi) {
+                        Py_INCREF(once[i].o);
+                        return once[i].o;
+                    }
+                o = sv->direct_compute_fn(vi, data);
+                if (o != NULL)
+                    psyco_direct_once_put(vi, o);
+                return o;
+            }
         }
         Py_XINCREF(o);
     }
@@ -833,32 +881,40 @@ psyco_assert_field(PsycoObject *po, vinfo_t *vi, defield_t df, long value)
 /*****************************************************************/
 
 typedef code_t *(*resume_fn_t)(PsycoObject *po, void *extra);
+/* 'users': the compiles of it open, on every thread, any of which may
+   run out of memory and start again from the parked state */
 typedef struct {
     parked_state_t state;
     resume_fn_t resume_fn;
     void *jump_to_fix;
+    int users;
 } coding_pause_t;
 
 static code_t *
-do_resume_coding_body(coding_pause_t *cp);
+do_resume_coding_body(coding_pause_t *cp, code_t *stub);
 /* a stub function: 'value' (RSI) is used only by promotions */
 static code_t *
 do_resume_coding(coding_pause_t *cp, long value)
 {
     code_t *r;
+    code_t *stub = le_jump_target((code_t *)cp->jump_to_fix);
     le_compile_guard_t g;
+    cp->users++;
     LE_COMPILE_BEGIN(LE_ENTER_PAUSE);
     psyco_guard_push(&g);
     if (sigsetjmp(g.env, 0) != 0)
         psyco_guard_retry(&g);
-    r = do_resume_coding_body(cp);
+    r = do_resume_coding_body(cp, stub);
     psyco_guard_pop(&g);
     LE_COMPILE_END(LE_ENTER_PAUSE);
+    if (--cp->users == 0 && le_compiler()->stub_piece == NULL)
+        psyco_park_release(&cp->state);
     return psyco_code_moved(r);
 }
 
+/* 'stub': where the pause's jump went when its compile began */
 static code_t *
-do_resume_coding_body(coding_pause_t *cp)
+do_resume_coding_body(coding_pause_t *cp, code_t *stub)
 {
     /* called when entering a coding_pause (described by 'cp'). The compile
        consumes the state, so it starts from a copy, and the parked one is
@@ -867,19 +923,30 @@ do_resume_coding_body(coding_pause_t *cp)
     vinfo_t *unused;
     PsycoObject *po = psyco_unpark(&cp->state, &unused);
     code_t *target;
+    le_stub_frame_made(po);
+    /* compiling goes on from the pause's own place */
+    po->pr.no_replay = 0;
     psyco_park_offer(&cp->state, po);
     target = (cp->resume_fn)(po, cp + 1);
     psyco_park_offer(NULL, NULL);
 
-    /* then fix the jump to point to 'target' */
-    change_cond_jump_target(cp->jump_to_fix, target);
+    /* another compile of the pause, begun while this one ran, repointed
+       its jump first: that code stays, and this one's goes */
+    if (le_jump_target((code_t *)cp->jump_to_fix) != stub) {
+        psyco_guard_undo();
+        return le_jump_target((code_t *)cp->jump_to_fix);
+    }
 
-    /* the only way in was that jump: the stub is never entered again */
-    psyco_park_release(&cp->state);
+    /* then fix the jump to point to 'target'. The state stays parked
+       with the stub's piece: the stub is the jump's touch stub, and
+       compiles again once the code is freed unused. A stub kept for good
+       is never entered again. */
+    le_touch_add((code_t *)cp->jump_to_fix, target);
+    change_cond_jump_target(cp->jump_to_fix, target);
     return target;
 }
 
-/* a pause never reached when its owner dies */
+/* the pause's piece is freed */
 static void
 coding_pause_release(void *closure)
 {
@@ -892,8 +959,9 @@ coding_pause_release(void *closure)
    (parked, dispatcher.h). 'jmpcondition' may not be CC_ALWAYS_FALSE.
    The (possibly conditional) jump to the stub is written at 'po->code';
    the end of the jump is returned.
-   When the execution reaches the stub, 'resume_fn' is called, the original
-   jump is repointed to the newly compiled code and the record is freed. */
+   When the execution reaches the stub, 'resume_fn' is called and the
+   original jump is repointed to the newly compiled code; the record stays
+   with the stub's piece. */
 static code_t *
 psyco_coding_pause(PsycoObject *po, condition_code_t jmpcondition,
                    resume_fn_t resume_fn, void *extra, size_t extrasize)
@@ -913,11 +981,12 @@ psyco_coding_pause(PsycoObject *po, condition_code_t jmpcondition,
 
     /* the stub's record holds a coding_pause_t, then the 'extra' data */
     cp = (coding_pause_t *)psyco_new_stub(
-        &do_resume_coding, sizeof(coding_pause_t) + extrasize, &stub);
+        po, &do_resume_coding, sizeof(coding_pause_t) + extrasize, &stub);
     psyco_resolved_cc(po, jmpcondition); /* jmpcondition is true if we follow
                                             the branch */
     extra_assert(!HAS_CCREG(po));
     cp->resume_fn = resume_fn;
+    cp->users = 0;
     if (extrasize > 0) /* 'extra' may be NULL */
         memcpy(cp + 1, extra, extrasize);
     psyco_stub_set_release(cp, &coding_pause_release);
@@ -943,10 +1012,11 @@ psyco_resume_compile(PsycoObject *po, void *extra)
     /* check that we are not compiling recursively, or at least not too deeply
      */
     extra_assert(psyco_code_open_count() < OPEN_EXTENTS_MAX);
-    b = psyco_compile_code(po, mp);
-    if (le_stub_piece != NULL && b->piece != NULL &&
-        b->piece != le_current_piece && b->piece != le_stub_piece)
-        le_edge_add(le_stub_piece, b->piece, 0);
+    b = psyco_published_same(psyco_compile_code(po, mp));
+    if (le_compiler()->stub_piece != NULL && b->piece != NULL &&
+        b->piece != le_compiler()->piece &&
+        b->piece != le_compiler()->stub_piece)
+        le_edge_add(le_compiler()->stub_piece, b->piece, 0);
     return (code_t *)b->codestart;
 }
 
@@ -1046,13 +1116,17 @@ mp_capped(mergepoint_t *mp)
 static void
 mp_new_block(PsycoObject *po, mergepoint_t *mp)
 {
-    int places;
+    int places, i;
     if (mp == NULL)
         return;
     places = psyco_gen_inline_places_here(po);
     if (places > mp->places && mp->blocks < mp_cap(mp))
         mp->places = places;
     mp->blocks++;
+    for (i = 0; i < le_code_nlocals(po->pr.co) && i < 64; i++)
+        if (LOC_LOCALS_PLUS[i] != NULL &&
+            PsycoInstance_IsCompact(LOC_LOCALS_PLUS[i]))
+            mp->compact_locals |= (uint64_t)1 << i;
     /* blocks made from now on make dead virtual locals real here
        (dispatcher.c:psyco_make_dead_virtuals_real) */
     if (mp->blocks == mp_cap(mp) && mp->real_from == 0)
@@ -1075,7 +1149,14 @@ psyco_compile(PsycoObject *po, mergepoint_t *mp, bool continue_compilation)
     /* no state a merge point keeps borrows a block */
     if (mp != NULL && po->pr.instances)
         PsycoCompact_OwnBorrowed(po, NULL);
-    cmp = mp == NULL ? NULL : psyco_compatible(po, &mp->entries);
+    /* at a loop head's later block, compact locals' layouts that a block
+       there doesn't share are forgotten before the compare: forgotten
+       after it, the state would leave a block of its own that only
+       forgets them, which a promotion of one of them here would match,
+       jumping back to the promotion forever */
+    if (mp != NULL && mp->loop_head && mp->blocks > 0)
+        psyco_forget_layouts(po, &mp->entries);
+    cmp = mp == NULL ? NULL : psyco_compatible(po, mp);
 
     if (cmp != NULL && cmp->diff == NullArray) /* exact match, jump there */
     {
@@ -1094,7 +1175,7 @@ psyco_compile(PsycoObject *po, mergepoint_t *mp, bool continue_compilation)
                while the user sees no progression in the execution of
                her program.
              */
-            psyco_compatible_keep_facts = false;
+            le_compiler()->keep_facts = false;
             return psyco_coding_pause(po, CC_ALWAYS_TRUE,
                                       &psyco_resume_compile, NULL, 0);
         }
@@ -1141,7 +1222,7 @@ psyco_compile(PsycoObject *po, mergepoint_t *mp, bool continue_compilation)
 
         /* a promotion's compare at its own instruction ends here: what is
            compiled next runs instructions (dispatcher.c) */
-        psyco_compatible_keep_facts = false;
+        le_compiler()->keep_facts = false;
         mp_new_block(po, mp);
         if (continue_compilation)
             return NULL; /* I won't actually compile myself, let the caller
@@ -1162,7 +1243,7 @@ psyco_compile_cond(PsycoObject *po, mergepoint_t *mp,
     vcompatible_t *cmp;
     psyco_resolved_cc(po2, condition);
     psyco_resolved_cc(po, INVERT_CC(condition));
-    cmp = mp == NULL ? NULL : psyco_compatible(po2, &mp->entries);
+    cmp = mp == NULL ? NULL : psyco_compatible(po2, mp);
 
     extra_assert((int)condition < CC_TOTAL);
 
@@ -1206,19 +1287,31 @@ psyco_compile_code(PsycoObject *po, mergepoint_t *mp)
     vcompatible_t *cmp;
 
     /* What the frame borrows is owned first, as psyco_compile does, by code
-       in the new buffer, the only code of this block that runs */
-    if (mp != NULL && PsycoCompact_Borrows(po)) {
+       in the new buffer, the only code of this block that runs; so is
+       the frame_obj word stored first, by the code compiled from a stub
+       reached with it unset (dispatcher.h) */
+    bool word_first = psyco_stub_word_pending(po);
+    if ((mp != NULL && PsycoCompact_Borrows(po)) || word_first) {
         compile_now = psyco_code_open_count() < OPEN_EXTENTS_MAX;
         codebuf = psyco_new_code_buffer(po, NULL, &po->codelimit);
         po->code = insn_code_label(codebuf->codestart);
-        code1 = compile_now
-                    ? psyco_compile(po, mp, false)
-                    : psyco_coding_pause(po, CC_ALWAYS_TRUE,
-                                         &psyco_resume_compile, NULL, 0);
+        psyco_frame_header(po);
+        psyco_stub_word_begin(po);
+        if (!compile_now)
+            code1 = psyco_coding_pause(po, CC_ALWAYS_TRUE,
+                                       &psyco_resume_compile, NULL, 0);
+        else if (mp != NULL)
+            code1 = psyco_compile(po, mp, false);
+        else {
+            /* a respawn replays from the state after the store */
+            CodeBufferObject *after = psyco_proxy_code_buffer(po, NULL);
+            po->code = insn_code_label(after->codestart);
+            code1 = GLOBAL_ENTRY_POINT(po);
+        }
         CLOSE_CODE("block", codebuf->codestart, code1);
         return codebuf;
     }
-    cmp = mp == NULL ? NULL : psyco_compatible(po, &mp->entries);
+    cmp = mp == NULL ? NULL : psyco_compatible(po, mp);
 
     if (cmp != NULL && cmp->diff == NullArray) /* exact match */
         return psyco_unify_code(po, cmp);
@@ -1234,6 +1327,10 @@ psyco_compile_code(PsycoObject *po, mergepoint_t *mp)
     codebuf = psyco_new_code_buffer(po, mp == NULL ? NULL : &mp->entries,
                                     &po->codelimit);
     po->code = insn_code_label(codebuf->codestart);
+    /* a call's entry: the frame_obj word is given before anything is made
+       run-time, here or in a block it goes on to, so that its slot is
+       reserved before any value is pushed where it goes */
+    psyco_frame_header(po);
 
     if (compile_now && mp != NULL && mp->blocks > 0 &&
         (psyco_unpromote_large_ints(po) ||
@@ -1470,22 +1567,79 @@ PsycoObject_FromCode(PyCodeObject *co, PyObject *globals, PyObject *builtins,
     return po;
 }
 
-/* A resumable generator's body entered at 'next_instr' (eval_hook.c:
-   face_run), given its frame, borrowed, and the value sent, owned, which
-   is on top of the 'nstack' stack items under it. Every local, cell, free
-   variable and stack item starts as the frame's own word
-   (pycompiler.c:psyco_frame_word), read where the code uses it, so the
-   frame may hold anything ceval or Python left in it. 'blocks' are the
-   frame's 'nblocks' blocks, as (type, handler in bytes, level). A body
-   whose start has no instruction to pop the value sent (GEN_START) is
-   entered there with the value in '*unpushed' instead, for the caller to
-   let go (psyco_compile_code_dropping). */
+/* A generator's body entered at its start on its tiny stack
+   (generators.h): its frame base at the top's marker, the frame_obj word
+   below it, set (le_gen_start_enter stores NULL there), and each slot's
+   word below that, owned where the body starts with a value in it
+   (le_gen_body_slot); a generator expression that took its iterator at
+   the call starts after its GET_ITER, the iterator owned in the word
+   below (LE_GEN_START_DEPTH). 'need' is the code's record of how much
+   stack its body uses (LOC_SEGMENT's value). */
 DEFINEFN
 PsycoObject *
-PsycoObject_FromGenFrame(PyCodeObject *co, PyObject *globals,
-                         PyObject *builtins, co_report_t *merge_points,
-                         int recursion, int next_instr, int nstack,
-                         const int *blocks, int nblocks, vinfo_t **unpushed)
+PsycoObject_FromBody(PyCodeObject *co, PyObject *globals, PyObject *builtins,
+                     co_report_t *merge_points, int recursion, long *need)
+{
+    int nplus = le_code_nlocalsplus(co);
+    int count =
+        INDEX_LOC_LOCALS_PLUS + nplus + GENEXPR_SLOTS + co->co_stacksize;
+    int i, start;
+    PsycoObject *po = PsycoObject_New(count);
+    po->stack_depth = INITIAL_STACK_DEPTH + (int)sizeof(le_gen_top_t);
+    po->vlocals.count = count;
+    INIT_PROCESSOR_PSYCOOBJECT(po);
+    po->pr.auto_recursion = AUTO_RECURSION(recursion);
+    frame_globals(po, globals, builtins);
+    po->vlocals.items[GENEXPR_SLOT_MODE(co)] =
+        vinfo_new(CompileTime_NewSk(sk_new(GENEXPR_BODY, SkFlagFixed)));
+    po->vlocals.items[GENEXPR_SLOT_ACC(co)] = psyco_vi_Zero();
+    LOC_SEGMENT =
+        vinfo_new(CompileTime_NewSk(sk_new((long)need, SkFlagFixed)));
+    /* the marker, where a return address would be */
+    LOC_CONTINUATION =
+        vinfo_new(RunTime_NewStack(po->stack_depth, false, false));
+    po->stack_depth += sizeof(long);
+    LOC_CONTINUATION->array = array_new(1);
+    LOC_CONTINUATION->array->items[0] =
+        vinfo_new(RunTime_NewStack(po->stack_depth, false, false));
+    for (i = 0; i < nplus; i++) {
+        po->stack_depth += sizeof(long);
+        LOC_LOCALS_PLUS[i] =
+            le_gen_body_slot(co, i) == LE_GEN_SLOT_NONE
+                ? psyco_vi_Zero()
+                : vinfo_new(RunTime_NewStack(po->stack_depth, true, false));
+    }
+    start = le_gen_iter_start(co);
+    if (start) {
+        /* the stack: the iterator, and the NULL where GET_ITER leaves an
+           index (pycompiler.c, GET_ITER) */
+        vinfo_t **stack_a = po->vlocals.items + count - co->co_stacksize;
+        po->stack_depth += sizeof(long);
+        stack_a[0] = vinfo_new(RunTime_NewStack(po->stack_depth, true, false));
+        if (LE_HAS_GET_ITER_INDEX)
+            stack_a[1] = psyco_vi_Zero();
+    }
+    extra_assert(po->stack_depth == LE_GEN_START_DEPTH(co, start));
+    po->pr.co = co; /* borrowed, as in PsycoObject_FromCode */
+    pyc_data_build(po, merge_points);
+    po->pr.next_instr = start;
+#if !LE_HAS_EXCEPTION_TABLE
+    po->pr.iblock = 0;
+#endif
+    psyco_stack_seen(po);
+    return po;
+}
+
+/* A body's entry where a virtual coroutine paused (generators.h:
+   le_gen_pause_t), at the yield 'p->place' with the value yielded on top
+   (None here: the yield is compiled resume_only), each local and stack
+   item under it in its word below the frame base, as le_gen_pause_new
+   lays them out, owned where it holds something. */
+DEFINEFN
+PsycoObject *
+PsycoObject_FromBodyPause(PyCodeObject *co, PyObject *globals,
+                          PyObject *builtins, co_report_t *merge_points,
+                          int recursion, long *need, le_gen_pause_t *p)
 {
     int nplus = le_code_nlocalsplus(co);
     int count =
@@ -1493,62 +1647,63 @@ PsycoObject_FromGenFrame(PyCodeObject *co, PyObject *globals,
     int i;
     PsycoObject *po = PsycoObject_New(count);
     vinfo_t **stack_a = po->vlocals.items + count - co->co_stacksize;
-    vinfo_t *vsent;
-    po->stack_depth = INITIAL_STACK_DEPTH;
+    po->stack_depth = INITIAL_STACK_DEPTH + (int)sizeof(le_gen_top_t);
     po->vlocals.count = count;
     INIT_PROCESSOR_PSYCOOBJECT(po);
     po->pr.auto_recursion = AUTO_RECURSION(recursion);
     frame_globals(po, globals, builtins);
-    /* fixed, as a fused generator's mode (psyfunc.c:psyco_call_genexpr) */
     po->vlocals.items[GENEXPR_SLOT_MODE(co)] =
-        vinfo_new(CompileTime_NewSk(sk_new(GENEXPR_RESUMABLE, SkFlagFixed)));
-    /* the arguments, the last pushed first */
-    po->stack_depth += sizeof(long);
-    vsent = vinfo_new(RunTime_NewStack(po->stack_depth, true, false));
-    *unpushed = NULL;
-    if (next_instr == 0 && !LE_HAS_OPCODE_GEN_START)
-        *unpushed = vsent;
-    else
-        stack_a[nstack] = vsent;
-    po->stack_depth += sizeof(long);
-    po->vlocals.items[GENEXPR_SLOT_ACC(co)] =
-        vinfo_new(RunTime_NewStack(po->stack_depth, false, false));
-    for (i = 0; i < nplus; i++) LOC_LOCALS_PLUS[i] = psyco_frame_word(i);
-    for (i = 0; i < nstack; i++) stack_a[i] = psyco_frame_word(nplus + i);
-    po->pr.co = co; /* borrowed, as in PsycoObject_FromCode */
-    pyc_data_build(po, merge_points);
-    po->pr.next_instr = next_instr;
-#if LE_HAS_EXCEPTION_TABLE
-    (void)blocks;
-    (void)nblocks;
-    po->pr.iblock = 0;
-#else
-    for (i = 0; i < nblocks; i++) {
-        po->pr.blockstack[i].b_type = blocks[3 * i];
-        po->pr.blockstack[i].b_handler = blocks[3 * i + 1];
-        po->pr.blockstack[i].b_level = blocks[3 * i + 2];
-    }
-    po->pr.iblock = nblocks;
-#endif
-    /* the caller's frame base, then the return address */
-    po->stack_depth += 2 * sizeof(long);
+        vinfo_new(CompileTime_NewSk(sk_new(GENEXPR_BODY, SkFlagFixed)));
+    po->vlocals.items[GENEXPR_SLOT_ACC(co)] = psyco_vi_Zero();
+    LOC_SEGMENT =
+        vinfo_new(CompileTime_NewSk(sk_new((long)need, SkFlagFixed)));
     LOC_CONTINUATION =
         vinfo_new(RunTime_NewStack(po->stack_depth, false, false));
+    po->stack_depth += sizeof(long);
+    LOC_CONTINUATION->array = array_new(1);
+    LOC_CONTINUATION->array->items[0] =
+        vinfo_new(RunTime_NewStack(po->stack_depth, false, false));
+    po->pr.co = co; /* borrowed, as in PsycoObject_FromCode */
+    for (i = 0; i < p->nwords; i++) {
+        vinfo_t *v;
+        po->stack_depth += sizeof(long);
+        switch (p->kinds[i]) {
+            case LE_GEN_PAUSE_NULL:
+                v = psyco_vi_Zero();
+                break;
+            case LE_GEN_PAUSE_GEN:
+                v = psyco_gen_compact_of_block(
+                    po,
+                    vinfo_new(RunTime_NewStack(po->stack_depth, false, false)),
+                    p->codes[i]);
+                break;
+            case LE_GEN_PAUSE_MAYBE_NULL:
+                v = vinfo_new(RunTime_NewStack(po->stack_depth, true, false) |
+                              RunTime_MaybeNull);
+                break;
+            default:
+                v = vinfo_new(RunTime_NewStack(po->stack_depth, true, false));
+                break;
+        }
+        if (i < nplus)
+            LOC_LOCALS_PLUS[i] = v;
+        else
+            stack_a[i - nplus] = v;
+    }
+    stack_a[p->nstack] = psyco_vi_None();
+    pyc_data_build(po, merge_points);
+    po->pr.next_instr = p->place;
+    po->pr.resume_only = 1;
+#if LE_HAS_EXCEPTION_TABLE
+    po->pr.iblock = 0;
+#else
+    for (i = 0; i < p->nblocks; i++) {
+        po->pr.blockstack[i].b_type = p->blocks[3 * i];
+        po->pr.blockstack[i].b_handler = p->blocks[3 * i + 1];
+        po->pr.blockstack[i].b_level = p->blocks[3 * i + 2];
+    }
+    po->pr.iblock = p->nblocks;
+#endif
+    psyco_stack_seen(po);
     return po;
-}
-
-/* As psyco_compile_code, for an entry that lets go of 'v' before the
-   code compiled from 'mp' */
-DEFINEFN
-CodeBufferObject *
-psyco_compile_code_dropping(PsycoObject *po, mergepoint_t *mp, vinfo_t *v)
-{
-    CodeBufferObject *codebuf =
-        psyco_new_code_buffer(po, NULL, &po->codelimit);
-    code_t *code1;
-    po->code = insn_code_label(codebuf->codestart);
-    vinfo_decref(v, po);
-    code1 = psyco_compile(po, mp, false);
-    CLOSE_CODE("block", codebuf->codestart, code1);
-    return codebuf;
 }

@@ -34,6 +34,9 @@ fabs = fn('fabs', (c_double,), c_double)
 ldexp = fn('ldexp', (c_double, c_int), c_double)
 fma = fn('fma', (c_double, c_double, c_double), c_double)
 IntP = POINTER(c_int)
+# ctypes caches array types only weakly: one made in a call dies at the
+# next full collection, and code compiled for it goes with it
+IntArray4 = c_int * 4
 memcpy = fn('memcpy', (IntP, IntP, c_size_t), None)
 memset = fn('memset', (IntP, c_int, c_size_t), None)
 free = fn('free', (IntP,), None)
@@ -82,7 +85,7 @@ def doubles(n):
 
 def pointers(n):
     out = []
-    a = (c_int * 4)(1, 2, 3, 4)
+    a = IntArray4(1, 2, 3, 4)
     pa = ctypes.cast(a, IntP)
     for i in range(n):
         b = c_int(i)

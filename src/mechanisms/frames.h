@@ -388,64 +388,24 @@ le_frame_gen(le_frame_t *f)
    running and cleared, where CPython has one (FRAME_COMPLETED) */
 #define LE_GEN_ENDED_STATE \
     (FRAME_CLEARED - FRAME_EXECUTING > 1 ? FRAME_EXECUTING + 1 : FRAME_CLEARED)
-/* A virtual generator's record (Python/genrecord.c): where a generator's
-   body that compiled code runs before any generator object exists keeps
-   its paused state between runs, in its block. It is laid out as a
-   generator object, of the record's type, never tracked or deallocated,
-   so that the body reads and writes either the same way; when it escapes
-   its frame moves to its face, a generator of its own. It is never in a
-   thread's chain; a frame object asked for while its body runs is a view
-   of its frame, as of a generator's, until the record lets the frame go.
-   CPython's code tells a generator's frame by its owner, and takes a frame
-   owned by anything but the thread, a generator or a frame object for one
-   it has not started (3.14's _PyFrame_IsIncomplete), so a record's frame
-   is owned as a frame object's own frame is, and is told from one by what
-   is where a frame object's type would be: never PyFrame_Type in a
-   generator's header. */
-typedef PyGenObject le_gen_record_t;
-#define LE_FRAME_OWNED_BY_RECORD FRAME_OWNED_BY_FRAME_OBJECT
-extern PyTypeObject le_gen_record_type; /* Python/genrecord.c */
-/* the word of a plain generator's record that names its segment
-   (segments.h): one no plain generator uses */
-#define LE_GEN_SEG_HOLDER PyGenObject
-#define LE_GEN_SEG_FIELD gi_origin_or_finalizer
 /* how far a generator's state is before its frame */
 #define LE_GEN_STATE_GAP \
     (offsetof(PyGenObject, gi_iframe) - offsetof(PyGenObject, gi_frame_state))
-static inline le_frame_t *
-le_record_frame(le_gen_record_t *r)
-{
-    return (le_frame_t *)&r->gi_iframe;
-}
-static inline le_gen_record_t *
-le_frame_record(le_frame_t *f)
-{
-    return (le_gen_record_t *)((char *)f - offsetof(PyGenObject, gi_iframe));
-}
-static inline int
-le_frame_is_record(le_frame_t *f)
-{
-    return f->owner == LE_FRAME_OWNED_BY_RECORD &&
-           Py_TYPE((PyObject *)((char *)f -
-                                offsetof(PyFrameObject, _f_frame_data))) !=
-               &PyFrame_Type;
-}
-/* the state of the generator or record whose frame f is */
+/* the state of the generator whose frame f is */
 static inline int8_t *
 le_frame_gen_state(le_frame_t *f)
 {
     return (int8_t *)((char *)f - LE_GEN_STATE_GAP);
 }
 /* the frame is a generator's, resumed: the call of a generator function
-   runs its frame first to RETURN_GENERATOR, which makes the generator. Or
-   a record's. */
+   runs its frame first to RETURN_GENERATOR, which makes the generator */
 static inline int
 le_frame_is_gen(le_frame_t *f)
 {
-    return f->owner == FRAME_OWNED_BY_GENERATOR || le_frame_is_record(f);
+    return f->owner == FRAME_OWNED_BY_GENERATOR;
 }
 /* the frame is running, as frame.clear() sees it: the thread's, or a
-   generator's or record's while it runs */
+   generator's while it runs */
 static inline int
 le_frame_executing(le_frame_t *f)
 {
@@ -624,15 +584,6 @@ le_gen_word_code(long w)
     return (PyCodeObject *)w;
 #endif
 }
-/* A generator's frame's place, new or paused, as an index into its code's
-   layout (psyco.h:le_gen_layout_t): its code units from
-   the first, plus one, since a new frame's place may be one before it. The
-   table has a slot for each unit and two more. */
-static inline long
-le_gen_layout_index(le_frame_t *f)
-{
-    return (LE_FRAME_PLACE(f) - _PyCode_CODE(LE_FRAME_CODE(f))) + 1;
-}
 
 /* the depth of a paused frame's stack */
 static inline int
@@ -709,24 +660,6 @@ le_frame_init_gen(le_frame_t *f, PyFunctionObject *func, int start, char owner)
 {
     le_frame_init(f, (PyCodeObject *)func->func_code, func, start, owner);
 }
-/* the generator's frame runs, its stack held by compiled code (and the
-   locals the code hasn't taken):
-   gen_send_ex has marked it as running. Its place moves off the yield
-   (LE_GEN_RUN_STEP), as ceval's would: gen.close() and gi_yieldfrom
-   read a frame at a yield as paused there. */
-#define LE_GEN_RUN_STEP ((long)sizeof(_Py_CODEUNIT))
-static inline void
-le_gen_frame_run(le_frame_t *f)
-{
-#if LE_HAS_RUNNING_STACK_HIDDEN
-    /* as ceval marks the frame it runs: the gc sees none of its words */
-    f->stacktop = -1;
-#else
-    le_gen_frame_set_depth(f, 0);
-#endif
-    LE_FRAME_PLACE(f) =
-        (_Py_CODEUNIT *)((char *)LE_FRAME_PLACE(f) + LE_GEN_RUN_STEP);
-}
 /* paused at the yield at 'lasti' with 'nstack' items under the value, as
    ceval's YIELD_VALUE leaves it: its place is the yield, or the instruction
    after it where the place is the one to go on with. Where the state says
@@ -744,12 +677,12 @@ le_gen_frame_pause(le_frame_t *f, int lasti, int nstack)
     *le_frame_gen_state(f) = FRAME_SUSPENDED;
 #endif
 }
-/* The generator 'gen', made around a frame object (frames.c:
-   le_gen_of_frame), whose body has returned or raised while compiled code
-   ran it, is closed as gen_send_ex closes it: its frame goes back to the
-   frame object, which keeps the words, as for a frame that outlives its
-   run (frame.c:take_ownership), and the generator's reference to the
-   frame object goes. Nothing more if ceval has closed it. */
+/* The generator 'gen', whose frame is a frame object's (frames.c:
+   psyco_resume_run_coro), whose body has returned or raised in ceval, is
+   closed as gen_send_ex closes it: its frame goes back to the frame
+   object, which keeps the words, as for a frame that outlives its run
+   (frame.c:take_ownership), and the generator's reference to the frame
+   object goes. Nothing more if ceval has closed it. */
 static inline void
 le_gen_frame_give_back(PyGenObject *gen)
 {
@@ -786,23 +719,6 @@ le_gen_frame_give_back(PyGenObject *gen)
 }
 /* whether the generator whose state is 'state' is paused, after a run */
 #define LE_GEN_PAUSED(state) ((state) < FRAME_EXECUTING)
-/* the run that gave 'result' has ended: paused (le_gen_frame_pause, or
-   ceval's own YIELD_VALUE), else returned or raised with its stack empty,
-   which gen_send_ex then marks and clears, or le_gen_frame_leave where
-   the evaluator does */
-static inline void
-le_gen_frame_end(le_frame_t *f, PyObject *result)
-{
-    (void)result;
-#if LE_HAS_RUNNING_STACK_HIDDEN
-    /* returned or raised: the locals left in it are for gen_send_ex to
-       clear */
-    if (f->stacktop < 0)
-        le_gen_frame_set_depth(f, 0);
-#else
-    (void)f;
-#endif
-}
 #else
 /* Frames as Python sees them are PyFrameObjects: the thread's
    innermost is tstate->frame, each links to its caller by f_back, and a
@@ -1073,9 +989,9 @@ le_frame_stack_depth(PyFrameObject *f)
     return (int)(f->f_stacktop - f->f_valuestack);
 #endif
 }
-/* the frame is a generator's, a coroutine's or an async generator's, or
-   a virtual generator's record's: CPython links such a frame to its
-   generator (f_gen) from the generator's making to its end */
+/* the frame is a generator's, a coroutine's or an async generator's:
+   CPython links such a frame to its generator (f_gen) from the
+   generator's making to its end */
 static inline int
 le_frame_is_gen(le_frame_t *f)
 {
@@ -1106,72 +1022,6 @@ le_gen_frame_sent_pushed(le_frame_t *f)
     return LE_HAS_OPCODE_GEN_START || f->f_lasti != -1;
 }
 #define le_frame_iterators_real(f, nstack) true
-/* whether the generator's frame 'f', after a run, is paused at a yield
-   (le_gen_frame_end has run): else its body returned or raised */
-static inline int
-le_gen_frame_paused(le_frame_t *f)
-{
-#if LE_HAS_FRAME_STATE
-    return f->f_state == FRAME_SUSPENDED;
-#else
-    return f->f_stacktop != NULL;
-#endif
-}
-/* A virtual generator's record (Python/genrecord.c): where a generator's
-   body that compiled code runs before any generator object exists keeps
-   its paused state between runs, in its block. It is laid out as a
-   generator object, of the record's type, never tracked or deallocated,
-   holding a frame object of its own, untracked and linked to it as a
-   generator's frame is (f_gen), so that the body reads and writes either
-   the same way; when it escapes its frame object moves to its face, a
-   generator of its own. */
-typedef PyGenObject le_gen_record_t;
-extern PyTypeObject le_gen_record_type; /* Python/genrecord.c */
-/* the word of a plain generator's record that names its segment
-   (segments.h): a coroutine's origin, past a generator's own fields,
-   which a record has, sized as the largest of the three kinds */
-#define LE_GEN_SEG_HOLDER PyCoroObject
-#define LE_GEN_SEG_FIELD cr_origin
-static inline le_frame_t *
-le_record_frame(le_gen_record_t *r)
-{
-    return r->gi_frame;
-}
-static inline le_gen_record_t *
-le_frame_record(le_frame_t *f)
-{
-    return (le_gen_record_t *)f->f_gen;
-}
-static inline int
-le_frame_is_record(le_frame_t *f)
-{
-    return f->f_gen != NULL && Py_TYPE(f->f_gen) == &le_gen_record_type;
-}
-/* A generator's frame's place, new or paused, as an index into its code's
-   layout (psyco.h:le_gen_layout_t): its f_lasti in code
-   units, plus one, since a new frame's is -1. The table has a slot for
-   each unit and two more. */
-static inline long
-le_gen_layout_index(le_frame_t *f)
-{
-    int lasti = f->f_lasti;
-    if (!LE_HAS_LASTI_IN_INSTRUCTIONS && lasti >= 0)
-        lasti /= (int)sizeof(_Py_CODEUNIT);
-    return lasti + 1;
-}
-/* the generator's frame runs, its stack held by compiled code: as ceval's
-   prologue leaves it */
-static inline void
-le_gen_frame_run(PyFrameObject *f)
-{
-#if LE_HAS_FRAME_STATE
-    f->f_stackdepth = -1;
-    f->f_state = FRAME_EXECUTING;
-#else
-    f->f_stacktop = NULL;
-    f->f_executing = 1;
-#endif
-}
 /* compiled code pauses it at a yield, before storing its locals and stack
    items */
 static inline void
@@ -1185,21 +1035,6 @@ le_gen_frame_pause(PyFrameObject *f, int lasti, int nstack, int iblock,
     for (i = 0; i < iblock; i++) f->f_blockstack[i] = blocks[i];
 #if LE_HAS_FRAME_STATE
     f->f_state = FRAME_SUSPENDED;
-#endif
-}
-/* the run that gave 'result' has ended: paused (le_gen_frame_pause, or
-   ceval's own YIELD_VALUE), else returned or raised, as ceval leaves it */
-static inline void
-le_gen_frame_end(PyFrameObject *f, PyObject *result)
-{
-#if LE_HAS_FRAME_STATE
-    if (f->f_state == FRAME_EXECUTING) {
-        f->f_stackdepth = 0;
-        f->f_state = result != NULL ? FRAME_RETURNED : FRAME_RAISED;
-    }
-#else
-    (void)result;
-    f->f_executing = 0;
 #endif
 }
 /* the frame is running, as frame.clear() sees it */
@@ -1476,76 +1311,9 @@ le_frame_finish(PyThreadState *ts, le_frame_t *f, PyObject *result,
 #if LE_HAS_EVAL_FRAME_POPS
 #if !LE_HAS_FRAME_CLEAR_AND_POP_LINKABLE
 extern void
-le_frame_clear(le_frame_t *f); /* Python/genrecord.c */
+le_frame_clear(le_frame_t *f); /* Python/frames.c */
 #endif
 extern void
 psyco_frame_returned(le_frame_t *f); /* Python/frames.c */
-/* A generator's frame 'f', run by compiled code (eval_hook.c:face_run) to
-   give 'result', is left as ceval leaves it, which gen_send_ex expects:
-   paused at a yield, the thread's exception state is its caller's again
-   and the frame is unlinked; else, ended, it is cleared as ceval clears a
-   generator's frame. Where CPython hides that clear, it is done here, as
-   ceval's clear_gen_frame does it: not by ceval's unwind, which would give
-   the exception a traceback entry for the frame (a generator's frame is
-   never incomplete). Where CPython clears an ended generator's frame
-   still linked to its caller, a frame object that outlives the frame
-   gets the frame the generator was run from as f_back: a compiled one
-   where compiled code ran it (psyco_frame_returned), unless not
-   'compiled_back': then the nearest real one, as ceval's clear gives it.
-   Finding a compiled one from C walks the stack. */
-static inline PyObject *
-le_gen_frame_leave(PyThreadState *ts, le_frame_t *f, PyObject *result,
-                   PyObject *done, int compiled_back)
-{
-    PyGenObject *gen = le_frame_gen(f);
-    if (result != NULL && LE_GEN_PAUSED(gen->gi_frame_state)) {
-        ts->exc_info = gen->gi_exc_state.previous_item;
-        gen->gi_exc_state.previous_item = NULL;
-#if LE_HAS_LAST_PROFILED_FRAME
-        _PyThreadState_UpdateLastProfiledFrame(ts, f, f->previous);
 #endif
-        f->previous = NULL;
-#if LE_HAS_GENERATOR_RETURN_KIND
-        /* last: gen_send_ex2 reads it as the run's */
-        ((_PyThreadStateImpl *)ts)->generator_return_kind = GENERATOR_YIELD;
-#endif
-        return result;
-    }
-#if !LE_HAS_FINISHED_GENERATOR_UNLINKED
-    f->previous = le_frame_current(ts);
-    if (compiled_back && f->frame_obj != NULL && Py_REFCNT(f->frame_obj) > 1)
-        psyco_frame_returned(f);
-#else
-    (void)compiled_back;
-#endif
-#if LE_HAS_FRAME_CLEAR_AND_POP_LINKABLE
-    result = le_frame_finish(ts, f, result, done);
-#else
-    (void)done;
-    gen->gi_frame_state = FRAME_CLEARED;
-    ts->exc_info = gen->gi_exc_state.previous_item;
-    gen->gi_exc_state.previous_item = NULL;
-#if LE_HAS_C_RECURSION_REMAINING
-    ts->c_recursion_remaining--;
-#endif
-    le_frame_clear(f);
-#if LE_HAS_C_RECURSION_REMAINING
-    ts->c_recursion_remaining++;
-#endif
-    f->previous = NULL;
-#endif
-#if LE_HAS_GENERATOR_RETURN_KIND
-    /* as ceval's clear of a generator's frame says, set again after
-       anything le_frame_finish ran since */
-    ((_PyThreadStateImpl *)ts)->generator_return_kind = GENERATOR_RETURN;
-#endif
-    return result;
-}
-#endif
-/* the record's word that names its segment, or NULL */
-static inline PyObject **
-le_gen_seg_word(le_gen_record_t *r)
-{
-    return &((LE_GEN_SEG_HOLDER *)r)->LE_GEN_SEG_FIELD;
-}
 #endif /* LE_MECHANISMS_FRAMES_H */

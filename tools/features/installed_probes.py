@@ -1473,6 +1473,327 @@ def GEN_CLOSE_LOCALS_ONLY():
     return alive, 'run: the function %s after close' % ('kept' if alive else 'released')
 
 
+def _specialised_names():
+    """the names of the interpreter's specialised instructions"""
+    import dis
+    for name in ('_specialized_opmap', '_specialized_instructions'):
+        names = getattr(dis, name, None)
+        if names:
+            return set(names)
+    return {n for v in getattr(dis, '_specializations', {}).values() for n in v}
+
+
+@probe
+def GEN_SEND_RESTORES_EXC_INFO():
+    """the interpreter has no instruction that steps a generator inline
+    (FOR_ITER_GEN), which needs it to unlink the generator's exception
+    state itself, so gen_send_ex2 does (run: dis)"""
+    inline = 'FOR_ITER_GEN' in _specialised_names()
+    return not inline, 'run: dis: %s' % ('FOR_ITER_GEN' if inline else 'no FOR_ITER_GEN')
+
+
+@probe
+def GEN_SEND_CHAINS_THROWN():
+    """an exception thrown into a generator paused in a handler has the
+    exception handled as its context (run)"""
+    def g():
+        try:
+            raise KeyError
+        except KeyError:
+            yield
+    it = g()
+    next(it)
+    try:
+        it.throw(ValueError)
+    except ValueError as e:
+        chained = isinstance(e.__context__, KeyError)
+    return chained, 'run: the context %s' % ('is the handled one' if chained else 'is not set')
+
+
+@probe
+def GEN_SEND_CONVERTS_STOPITERATION():
+    """a generator's body has no handler of its own that turns StopIteration
+    into RuntimeError (run: dis, INTRINSIC_STOPITERATION_ERROR)"""
+    import dis
+
+    def g():
+        yield
+    own = any('STOPITERATION' in i.argrepr for i in dis.get_instructions(g))
+    return not own, 'run: dis: %s' % ('the body converts it' if own else 'no handler in the body')
+
+
+@probe
+def GEN_CLOSE_RETURNS_VALUE():
+    """close() of a generator whose body returns while closing returns the
+    value (run)"""
+    def g():
+        try:
+            yield 1
+        finally:
+            return 5
+    gen = g()
+    next(gen)
+    r = gen.close()
+    return r == 5, 'run: close() gave %r' % (r,)
+
+
+class _Pause:
+    """an awaitable that pauses once"""
+    def __await__(self):
+        yield 'paused'
+
+
+def _unraisable(run):
+    """the exceptions sys.unraisablehook is given while run() runs, or
+    None where there is no hook"""
+    seen = []
+    old = getattr(sys, 'unraisablehook', None)
+    if old is None:
+        return None
+    sys.unraisablehook = lambda u: seen.append(u.exc_type)
+    try:
+        run()
+    finally:
+        sys.unraisablehook = old
+    return seen
+
+
+@probe
+def GEN_ITERNEXT_SILENT_END():
+    """a traced for loop over a generator that returns None sees no
+    exception event as the loop ends (run: sys.settrace)"""
+    events = []
+
+    def g():
+        yield 1
+
+    def loop():
+        for _ in g():
+            pass
+
+    def tracer(frame, event, arg):
+        if frame.f_code is loop.__code__:
+            events.append(event)
+        return tracer
+    old = sys.gettrace()
+    sys.settrace(tracer)
+    try:
+        loop()
+    finally:
+        sys.settrace(old)
+    return 'exception' not in events, 'run: the loop saw %r' % (events,)
+
+
+@probe
+def GEN_CLOSE_SEND_EX2():
+    """an async generator that returns as its finaliser closes it raises
+    nothing (run: sys.unraisablehook)"""
+    async def ag():
+        try:
+            yield 1
+        except GeneratorExit:
+            return
+
+    def run():
+        a = ag()
+        try:
+            a.__anext__().send(None)
+        except StopIteration:
+            pass
+        del a
+    seen = _unraisable(run)
+    if seen is None:
+        return False, 'run: no sys.unraisablehook'
+    return not seen, 'run: the finaliser wrote %r' % (seen,)
+
+
+@probe
+def GEN_THROW_ARGS_DEPRECATED():
+    """throw(type, value, tb) warns DeprecationWarning (run)"""
+    import warnings
+
+    def g():
+        yield 1
+    gen = g()
+    next(gen)
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter('always')
+        try:
+            gen.throw(KeyError, KeyError(), None)
+        except KeyError:
+            pass
+    cats = [x.category.__name__ for x in w]
+    return 'DeprecationWarning' in cats, 'run: warnings %r' % (cats,)
+
+
+@probe
+def GEN_THROW_STATE_FIRST():
+    """throw() of what isn't an exception into a finished coroutine
+    raises the coroutine's RuntimeError, not TypeError (run)"""
+    async def c():
+        pass
+    co = c()
+    try:
+        co.send(None)
+    except StopIteration:
+        pass
+    try:
+        co.throw(42)
+    except (RuntimeError, TypeError) as e:
+        return type(e) is RuntimeError, 'run: %s' % type(e).__name__
+    raise Unanswered('run: throw() raised nothing')
+
+
+def _agen_at_await(log=None):
+    """an async generator paused in an await, and the asend that paused
+    it"""
+    async def ag():
+        try:
+            await _Pause()
+        finally:
+            if log is not None:
+                log.append('closed')
+        yield 1
+    a = ag()
+    n = a.__anext__()
+    n.send(None)
+    return a, n
+
+
+@probe
+def AGEN_THROW_CHECKS_RUNNING():
+    """throw() of a second __anext__() of an async generator paused in an
+    await raises "already running" (run)"""
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        a, n = _agen_at_await()
+        try:
+            a.__anext__().throw(KeyError)
+        except KeyError:
+            return False, 'run: thrown into the generator'
+        except RuntimeError as e:
+            return 'already running' in str(e), 'run: RuntimeError %r' % str(e)
+    raise Unanswered('run: throw() raised nothing')
+
+
+@probe
+def AGEN_AWAITABLE_CLOSE_THROWS():
+    """close() of an __anext__() that paused its async generator in an
+    await closes the generator (run)"""
+    import warnings
+    log = []
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        a, n = _agen_at_await(log)
+        n.close()
+        closed = bool(log)
+        del a, n
+    return closed, 'run: the body %s' % ('closed' if closed else 'left paused')
+
+
+@probe
+def AGEN_AWAITABLE_UNAWAITED():
+    """an asend() freed never awaited warns RuntimeWarning (run)"""
+    import warnings
+
+    async def ag():
+        yield 1
+    a = ag()
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter('always')
+        x = a.asend(None)
+        del x
+    cats = [x.category.__name__ for x in w]
+    return 'RuntimeWarning' in cats, 'run: warnings %r' % (cats,)
+
+
+@probe
+def ATHROW_ARGS_DEPRECATED():
+    """athrow(type, value, tb) warns DeprecationWarning (run)"""
+    import warnings
+
+    async def ag():
+        yield 1
+    a = ag()
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter('always')
+        x = a.athrow(KeyError, KeyError(), None)
+        x.close()
+        del x
+    cats = [x.category.__name__ for x in w]
+    return 'DeprecationWarning' in cats, 'run: warnings %r' % (cats,)
+
+
+@probe
+def ATHROW_ARGS_AT_CREATION():
+    """athrow() with no argument fails as it is called, not at its first
+    send (run)"""
+    async def ag():
+        yield 1
+    try:
+        x = ag().athrow()
+    except TypeError:
+        return True, 'run: athrow() raised TypeError'
+    x.close()
+    return False, 'run: athrow() made its awaitable'
+
+
+@probe
+def AGEN_AWAITABLE_CLAIMS_RUNNING():
+    """aclose() of an async generator paused in an await, sent a value at
+    its first send, says it can't send a non-None value, not that the
+    generator is running (run)"""
+    a, n = _agen_at_await()
+    if not a.ag_running:
+        n.close()
+        return False, 'run: no async generator is running at an await'
+    try:
+        a.aclose().send('x')
+    except RuntimeError as e:
+        n.close()
+        return 'non-None' in str(e), 'run: %s' % e
+    raise Unanswered('run: aclose().send() raised nothing')
+
+
+@probe
+def UNAWAITED_WARNING_SOURCE():
+    """the warning CPython gives itself for a coroutine never awaited,
+    with warnings._warn_unawaited_coroutine gone, has the coroutine as its
+    source (run)"""
+    import warnings
+    real = warnings._warn_unawaited_coroutine
+
+    async def c():
+        pass
+    del warnings._warn_unawaited_coroutine
+    try:
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter('always')
+            co = c()
+            del co
+    finally:
+        warnings._warn_unawaited_coroutine = real
+    if len(w) != 1:
+        raise Unanswered('run: %d warnings' % len(w))
+    return w[0].source is not None, 'run: source %r' % (type(w[0].source),)
+
+
+@probe
+def AGEN_AWAITABLE_GEN_MEMBER():
+    """what asend() gives has aga_gen (run)"""
+    import warnings
+
+    async def ag():
+        yield 1
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        x = ag().asend(None)
+        has = hasattr(x, 'aga_gen')
+        x.close()
+    return has, 'run: aga_gen %s' % ('there' if has else 'missing')
+
+
 @probe
 def FOR_ITER_EXIT_PAST_POP_TOP():
     """a for loop ends with END_FOR then POP_TOP, END_FOR popping one value

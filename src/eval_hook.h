@@ -26,20 +26,17 @@ EXTERNFN PyObject *
 le_run_frameless(PyThreadState *tstate, PyObject *codebuf,
                  PyFunctionObject *func, PyObject *const *args,
                  Py_ssize_t nargs);
-/* the entry at its start of the paused record whose frame is 'f',
-   compiled for a segment (segments.h), or NULL; '*entry' the start's own
-   entry, which the caller has seen compiled */
-EXTERNFN code_t *
-le_gen_seg_entry(le_frame_t *f, code_t **entry);
-#if ALL_CHECKS
+/* the entry of a generator's body at its start on its tiny stack
+   (generators.h), 'thrown' raising the exception set there: a codebuf
+   for 'x''s piece, Py_None where it can't be compiled; NULL out of
+   memory */
 EXTERNFN PyObject *
-le_run_on_segment(PyThreadState *tstate, PyFunctionObject *func,
-                  PyObject *const *args, Py_ssize_t nargs, size_t size);
-#endif
+le_gen_body_compile(PyCodeObject *co, le_code_extra_t *x, PyObject *globals,
+                    PyObject *builtins, int thrown);
 
 #if ALL_CHECKS
-/* exceptions thrown into a face (throw(), close()) that its compiled
-   entry raised (lejit._core._stats) */
+/* exceptions thrown into a paused generator of LeJIT's that its compiled
+   body was given (lejit._core._stats) */
 EXTERNVAR long le_stat_gen_throws;
 #endif
 

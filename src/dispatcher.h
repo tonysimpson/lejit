@@ -58,6 +58,21 @@ fpo_build(FrozenPsycoObject *fpo, PsycoObject *po);
 EXTERNFN void
 fpo_release(FrozenPsycoObject *fpo);
 
+/* 'aa' frozen as a snapshot's vlocals are: psyco_freeze_begin makes it,
+   and psyco_freeze_end puts it in the memory of the piece that gets the
+   code at 'code' (codemanager.h:psyco_code_piece), its constants held
+   until that piece is freed; it is read as an array thawed from it
+   (Python/frames.h:le_call_record_t) */
+EXTERNFN void
+psyco_freeze_begin(vinfo_array_t *aa);
+EXTERNFN Source *
+psyco_freeze_end(code_t *code);
+/* the same in a new block of the heap, in *block, for the caller to free */
+EXTERNFN Source *
+psyco_freeze_end_heap(void **block);
+EXTERNFN vinfo_array_t *
+psyco_thaw(Source *frozen);
+
 /* build a 'live' PsycoObject from frozen snapshot */
 EXTERNFN PsycoObject *
 fpo_unfreeze(FrozenPsycoObject *fpo);
@@ -155,14 +170,18 @@ typedef struct {
     vinfo_array_t *diff;        /* array of differences */
 } vcompatible_t;
 EXTERNFN vcompatible_t *
-psyco_compatible(PsycoObject *po, global_entries_t *pattern);
-/* set while a promotion's continuation is compared at its own instruction:
-   no known fact is dropped there (dispatcher.c, compatible_unused_fact) */
-EXTERNVAR bool psyco_compatible_keep_facts;
+psyco_compatible(PsycoObject *po, mergepoint_t *mp);
+/* whether two snapshots are of the same state: the same values in the
+   same places, shared alike */
+EXTERNFN bool
+psyco_same_snapshot(FrozenPsycoObject *a, FrozenPsycoObject *b);
 #if ALL_CHECKS
 /* merge-point matches that dropped unused facts
    (lejit._core._stats()['fact_drops']) */
 EXTERNVAR long psyco_stat_fact_drops;
+/* compact instances' layouts promoted (Objects/pobject.c:compact_layout;
+   lejit._core._stats()['layout_promotions']) */
+EXTERNVAR long psyco_stat_layout_promotions;
 #endif
 /* What psyco_compatible() can reject a snapshot by without reading it:
    for the first 63 vlocals, two bits each of what the item must be in a
@@ -210,6 +229,11 @@ psyco_unpromote_large_ints(PsycoObject *po);
    whether anything changed */
 EXTERNFN bool
 psyco_forget_signs(PsycoObject *po);
+/* at a loop head's later block, a compact local's constant layout that a
+   block compiled there doesn't share becomes run-time; whether anything
+   changed */
+EXTERNFN bool
+psyco_forget_layouts(PsycoObject *po, global_entries_t *ge);
 #if LE_CODESTATS
 EXTERNVAR int psyco_cs_align_rejects;
 #endif
@@ -221,10 +245,14 @@ EXTERNVAR int psyco_cs_align_rejects;
    blocks (CodeBufferObjects, with their copy of the compiler state)
    already compiled at this point, oldest first, each holding a reference,
    so that a later state can be compared with theirs: see
-   psyco_compatible(). Zeroed, it is empty. */
+   psyco_compatible(). A block is listed as it is begun, but no other
+   compile's compare finds it until the compile that made it ends (its
+   'pending', codemanager.h), when it is published; 'published' counts
+   those. Zeroed, it is empty. */
 struct global_entries_s {
     CodeBufferObject **blocks; /* NULL until the first block */
     int nblocks, blockscap;
+    long published;
     struct varies_s *varies; /* psyco_forget_values's, or NULL */
 };
 
@@ -348,7 +376,8 @@ psyco_forking(PsycoObject *po, vinfo_array_t *array)
 EXTERNFN code_t *
 psyco_finish_promotion(PsycoObject *po, vinfo_t *fix, int pflags);
 
-/* Un-Promotion from non-fixed compile-time into run-time.
+/* Un-Promotion from non-fixed compile-time into run-time, or a compact
+   block made real to join a real object (dispatcher.c:compact_joins_real).
    Note: this does not release 'po'. Un-promoting is easy and
    don't require encoding calls to the dispatcher.
 */
@@ -370,6 +399,46 @@ EXTERNFN code_t *
 psyco_dont_respawn(void *arg, int extrasize);
 EXTERNFN void
 psyco_respawn_detected(PsycoObject *po);
+/* a compile entered by a stub has its frame's state in 'po': the stub's
+   call to the compiler gets its record (dispatcher.c:stub_frame_word) */
+EXTERNFN void
+le_stub_frame_made(PsycoObject *po);
+/* where the stub being entered was reached with its frame's frame_obj
+   word unset, the code compiled from it starts with the word's store
+   (dispatcher.c, stub_word_first): psyco_stub_word_begin emits it, if
+   'po' is that compile's state, as the first code of the stub's
+   continuation; psyco_stub_word_pending says whether it is to come */
+typedef struct {
+    void **word;     /* the frame's word, if it was unset */
+    PsycoObject *po; /* the stub's state (le_stub_frame_made) */
+    code_t *stored;  /* where its code begins with the store */
+} stub_word_t;
+EXTERNFN bool
+psyco_stub_word_pending(PsycoObject *po);
+EXTERNFN void
+psyco_stub_word_begin(PsycoObject *po);
+
+/* A respawn value's flag: the code compiled after the call it reaches
+   hands the frame to ceval at its next instruction (pycheader.h:
+   handing_off), as a hand-off at that call asked (frames.c) */
+#define LE_RESPAWN_HANDOFF 0x2000
+/* the context a replay to a call to compiled code reached it for, the
+   frame then handed to ceval at its next instruction where the replay is a
+   hand-off's (LE_RESPAWN_HANDOFF) */
+EXTERNFN int
+psyco_respawn_context(PsycoObject *po);
+/* Right after a C call with a record, 'r' (NULL in a replay): the point
+   a replay to it reaches, whose code goes on in ceval from the next
+   instruction. */
+EXTERNFN void
+psyco_handoff_point(PsycoObject *po, le_call_record_t *r);
+/* the code that goes on after the call of record 'r', which has
+   cont_from (frames.h), returned to with context 'k' (a C call's: 0), and
+   then in ceval from the next instruction: compiled by a replay to the
+   call */
+EXTERNFN code_t *
+psyco_handoff_compile(le_call_record_t *r, long k);
+
 #define detect_respawn_ex(po) (!++(po)->respawn_cnt)
 PSY_INLINE bool
 detect_respawn(PsycoObject *po)
@@ -453,8 +522,8 @@ runtime_NON_NULL_t(PsycoObject *po, vinfo_t *vi);
 #if ALL_CHECKS
 /* the replay check (dispatcher.c) records where each respawn point was made:
    the outermost of these calls, as file and line */
-EXTERNVAR const char *psyco_respawn_file;
-EXTERNVAR int psyco_respawn_line;
+EXTERNVAR _Thread_local const char *psyco_respawn_file;
+EXTERNVAR _Thread_local int psyco_respawn_line;
 #define LE_RESPAWN_SITE(call)                \
     ({                                       \
         const char *_f = psyco_respawn_file; \
@@ -484,5 +553,9 @@ psyco_const_forget(le_piece_t *o);
 /* a compile was abandoned (codemanager.h, compile guards) */
 EXTERNFN void
 psyco_compile_abandoned(void);
+
+#if ALL_CHECKS
+EXTERNVAR long le_stat_stubs_apart;
+#endif
 
 #endif /* _DISPATCHER_H */

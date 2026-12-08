@@ -295,11 +295,16 @@ def injected(counts):
 # coding pause fails for most counts between 59 and 289)
 INJECT_COUNTS = tuple(range(1, 10)) + tuple(range(15, 300, 30))
 
+# the first call of each runs every child, one at a time: past run.py's
+# limit on a loaded machine
+SLOW = (120, 'runs a child process for each count')
+
 CASES = [
     ('memory_runs_out', [(0, 50)], {'leaks': 'runs child processes'}),
-    ('memory_runs_out_later', [(0, 300)], {'leaks': 'runs child processes'}),
+    ('memory_runs_out_later', [(0, 300)], {'leaks': 'runs child processes',
+                                          'timeout': SLOW}),
     ('memory_runs_out_for_good', [(1, 140)],
-     {'leaks': 'runs child processes'}),
+     {'leaks': 'runs child processes', 'timeout': SLOW}),
     ('memory_runs_out_at_megamorphic_site', [()],
      {'leaks': 'runs child processes'}),
     ('injected', [(INJECT_COUNTS,)], {'leaks': 'runs child processes',

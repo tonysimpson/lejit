@@ -1,7 +1,7 @@
 # A generator only the compiled code that made it steps (a for loop over a
 # generator function's call, next() or send() of one held on the stack) is
-# a virtual one: no generator object exists, its paused state is a record
-# (Python/genrecord.c). Each case checks that what Python sees is CPython's:
+# a LeJIT one: no generator object exists, its paused state is in its
+# compact block and tiny stack. Each case checks that what Python sees is CPython's:
 # every way a step ends, the order objects die in when it is dropped
 # paused or ends, frames and tracebacks from inside its body, and every way
 # it is made real (escapes) followed by each use of the real one.
@@ -259,7 +259,7 @@ def frames(n):
     out = [frame_loop(n)]
     for x in catching_gen(n):
         out.append(x)
-    return out, compiled(catching_gen) and compiled_in_loop(frame_gen)
+    return out, compiled_in_loop(catching_gen) and compiled_in_loop(frame_gen)
 
 
 KEPT = []

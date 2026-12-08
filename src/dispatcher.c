@@ -8,9 +8,9 @@
  *    in 'diff' to be un-promoted, and so is a virtual int's known value where
  *    the snapshot's is run-time. Before comparing, canonical_int writes
  *    a constant small int or bool in a local as a virtual int, so the two
- *    forms of a counter compare. A 16-byte stack-alignment test
+ *    forms of a counter compare. A return-address test
  *    (compare_return_address) rejects otherwise good matches whose
- *    return-address slot differs mod 16: x86-64 call alignment.
+ *    return-address slot differs: a callee returns with a plain 'ret'.
  *    A run-time value's known field that the snapshot lacks is dropped if
  *    nothing since the last merge point relied on it (rule 1,
  *    compatible_unused_fact), except in the compare a promotion's
@@ -44,6 +44,8 @@
 #include "dispatcher.h"
 #include "returns.h"
 #include "Python/frames.h"
+#include "Python/threadstate.h"
+#include "generators.h"
 #include "Objects/pobject.h"
 #include "Objects/pboolobject.h"
 #include "Objects/pfloatobject.h"
@@ -455,6 +457,234 @@ fz_release(FrozenPsycoObject *fpo)
     }
 }
 
+/* The frozen form of a call's values (Python/frames.h:le_record_t): as a
+   snapshot's, in the current piece's memory, its constants held until
+   the piece is freed */
+/* Records are frozen and read while the dispatcher may be part way
+   through its own use of cmpinternal (a free emitted while it unifies):
+   each runs on a cmpinternal of its own, and puts the dispatcher's back. */
+static vcompat_internal_t record_internal = {NULL, NULL};
+/* the dispatcher's, while a record's runs: put back too if the compile
+   is abandoned meanwhile (out of memory) */
+static vcompat_internal_t dispatcher_internal;
+static bool record_internal_in = false;
+
+static void
+record_internal_enter(void)
+{
+    dispatcher_internal = cmpinternal;
+    cmpinternal = record_internal;
+    record_internal_in = true;
+}
+
+static void
+record_internal_leave(void)
+{
+    record_internal = cmpinternal;
+    cmpinternal = dispatcher_internal;
+    record_internal_in = false;
+}
+
+static int frozen_arg_size, frozen_opc_size;
+
+DEFINEFN void
+psyco_freeze_begin(vinfo_array_t *aa)
+{
+    record_internal_enter();
+    cmpinternal.buf_opc = cmpinternal.buf_end;
+    cmpinternal.buf_args = (Source *)cmpinternal.buf_begin;
+    cmpinternal.tmp_counter = fz_mark_base;
+    fz_compress(aa, NULL);
+    fz_mark_base = cmpinternal.tmp_counter;
+    fz_putopc(aa->count);
+    frozen_opc_size = cmpinternal.buf_end - cmpinternal.buf_opc;
+    frozen_arg_size =
+        ((signed char *)cmpinternal.buf_args) - cmpinternal.buf_begin;
+    record_internal_leave();
+}
+
+/* the constant at 'slot', a frozen record's, replaced by a copy of its
+   own in 'piece': read only, with a count that never falls to zero, so
+   that the record holds no reference the compiler counts (a respawn's
+   replay sees the same counts: set_ct_value) */
+/* where record_constant_own takes its copies from: the piece's arena, or
+   (piece NULL) the next of a block counted for them */
+static source_known_t *constants_next;
+
+/* A record's copies, one per distinct constant: the open table of those
+   made so far for the record now frozen, by value, flags and use */
+static source_known_t **constants_seen;
+static size_t constants_mask;
+
+static void
+constants_seen_begin(long n)
+{
+    size_t size = 16;
+    while (size < 2 * (size_t)n) size *= 2;
+    if (size > constants_mask + 1 || constants_seen == NULL) {
+        PyMem_Free(constants_seen);
+        constants_seen = PyMem_Malloc(size * sizeof(*constants_seen));
+        if (constants_seen == NULL)
+            OUT_OF_MEMORY();
+        constants_mask = size - 1;
+    }
+    memset(constants_seen, 0, (constants_mask + 1) * sizeof(*constants_seen));
+}
+
+static void
+record_constant_own(Source *slot, le_piece_t *piece)
+{
+    source_known_t *sk = CompileTime_Get(*slot);
+    long flags = sk->refcount1_flags & SkFlagMask;
+    size_t k =
+        ((size_t)sk->value * 0x9E3779B97F4A7C15UL >> 7) & constants_mask;
+    source_known_t *own;
+    while ((own = constants_seen[k]) != NULL &&
+           (own->value != sk->value ||
+            (own->refcount1_flags & SkFlagMask) != flags ||
+            own->used != sk->used))
+        k = (k + 1) & constants_mask;
+    if (own == NULL) {
+        own = piece != NULL ? le_piece_arena_alloc(piece, sizeof(*own))
+                            : constants_next++;
+        own->refcount1_flags = flags + (1L << 40) * SkFlagEnd;
+        own->value = sk->value;
+        own->used = sk->used;
+        constants_seen[k] = own;
+    }
+    *slot = CompileTime_NewSk(own);
+    sk_decref(sk); /* fz_compress's */
+}
+
+/* how many constants record_constants_own copies */
+static long
+record_constants_count(int length)
+{
+    long n = 0;
+    while (length--) {
+        int opc = *cmpinternal.buf_opc++;
+        if (opc == FZ_OPC_HINT) {
+            --cmpinternal.buf_args;
+            n++;
+            opc = *cmpinternal.buf_opc++;
+        }
+        if (opc == FZ_OPC_EXT)
+            opc = (int)*--cmpinternal.buf_args;
+        if (opc >= 0) {
+            Source *slot = --cmpinternal.buf_args;
+            n += record_constants_count(opc);
+            n += is_compiletime(*slot);
+        }
+    }
+    return n;
+}
+
+static void
+record_constants_own(int length, le_piece_t *piece)
+{
+    while (length--) {
+        int opc = *cmpinternal.buf_opc++;
+        if (opc == FZ_OPC_HINT) {
+            record_constant_own(--cmpinternal.buf_args, piece);
+            opc = *cmpinternal.buf_opc++;
+        }
+        if (opc == FZ_OPC_EXT)
+            opc = (int)*--cmpinternal.buf_args;
+        if (opc >= 0) {
+            Source *slot = --cmpinternal.buf_args;
+            record_constants_own(opc, piece);
+            if (is_compiletime(*slot))
+                record_constant_own(slot, piece);
+        }
+    }
+}
+
+DEFINEFN Source *
+psyco_freeze_end_heap(void **block)
+{
+    char *dest;
+    long n;
+    int count;
+    signed char *opc = record_internal.buf_opc;
+    Source *args = record_internal.buf_args;
+    record_internal_enter();
+    cmpinternal.buf_opc = opc;
+    cmpinternal.buf_args =
+        (Source *)(record_internal.buf_begin + frozen_arg_size);
+    count = *cmpinternal.buf_opc++;
+    if (count == FZ_OPC_EXT)
+        count = (int)*--cmpinternal.buf_args;
+    n = record_constants_count(count);
+    /* the buffer as it was */
+    cmpinternal.buf_opc = opc;
+    cmpinternal.buf_args = args;
+    record_internal_leave();
+    dest = PyMem_Malloc(n * sizeof(source_known_t) + frozen_arg_size +
+                        frozen_opc_size);
+    if (dest == NULL)
+        OUT_OF_MEMORY();
+    *block = dest;
+    constants_next = (source_known_t *)dest;
+    constants_seen_begin(n);
+    dest += n * sizeof(source_known_t);
+    memcpy(dest, record_internal.buf_begin, frozen_arg_size);
+    memcpy(dest + frozen_arg_size, record_internal.buf_opc, frozen_opc_size);
+    record_internal_enter();
+    cmpinternal.buf_opc = (signed char *)(dest + frozen_arg_size);
+    cmpinternal.buf_args = (Source *)(dest + frozen_arg_size);
+    count = *cmpinternal.buf_opc++;
+    if (count == FZ_OPC_EXT)
+        count = (int)*--cmpinternal.buf_args;
+    record_constants_own(count, NULL);
+    record_internal_leave();
+    return (Source *)(dest + frozen_arg_size);
+}
+
+DEFINEFN Source *
+psyco_freeze_end(code_t *code)
+{
+    le_piece_t *piece = psyco_code_piece(code);
+    char *dest =
+        le_piece_arena_alloc(piece, frozen_arg_size + frozen_opc_size);
+    memcpy(dest, record_internal.buf_begin, frozen_arg_size);
+    memcpy(dest + frozen_arg_size, record_internal.buf_opc, frozen_opc_size);
+    record_internal_enter();
+    {
+        int count;
+        cmpinternal.buf_opc = (signed char *)(dest + frozen_arg_size);
+        cmpinternal.buf_args = (Source *)(dest + frozen_arg_size);
+        count = *cmpinternal.buf_opc++;
+        if (count == FZ_OPC_EXT)
+            count = (int)*--cmpinternal.buf_args;
+        constants_seen_begin(record_constants_count(count));
+        cmpinternal.buf_opc = (signed char *)(dest + frozen_arg_size);
+        cmpinternal.buf_args = (Source *)(dest + frozen_arg_size);
+        count = *cmpinternal.buf_opc++;
+        if (count == FZ_OPC_EXT)
+            count = (int)*--cmpinternal.buf_args;
+        record_constants_own(count, piece);
+    }
+    record_internal_leave();
+    return (Source *)(dest + frozen_arg_size);
+}
+
+DEFINEFN vinfo_array_t *
+psyco_thaw(Source *frozen)
+{
+    vinfo_array_t *aa;
+    record_internal_enter();
+    cmpinternal.buf_opc = (signed char *)frozen;
+    cmpinternal.buf_args = frozen;
+    cmpinternal.tmp_counter = 0;
+    cmpinternal.vcilink = &cmpinternal.sentinel;
+    cmpinternal.sentinel.time = INT_MAX;
+    aa = array_new(fz_getopc());
+    fz_uncompress(aa);
+    extra_assert(cmpinternal.vcilink == &cmpinternal.sentinel);
+    record_internal_leave();
+    return aa;
+}
+
 PSY_INLINE void
 fz_check_invariant(FrozenPsycoObject *fpo)
 {
@@ -805,9 +1035,10 @@ psyco_unpark(parked_state_t *ps, vinfo_t **fix)
     }
 }
 
-/* the state offered to the next block (psyco_park_offer) */
-static parked_state_t *offered_ps;
-static PsycoObject *offered_po;
+/* a stub's state whose code began with the frame_obj word's store
+   (psyco_stub_word_begin) is no longer the parked one */
+static bool
+stub_word_stored_in(PsycoObject *po);
 
 DEFINEFN void
 psyco_park_offer(parked_state_t *ps, PsycoObject *po)
@@ -815,19 +1046,21 @@ psyco_park_offer(parked_state_t *ps, PsycoObject *po)
     if (ps != NULL && (ps->live != NULL || ps->fz.fz_vlocals_opc == NULL ||
                        ps->fz.fz_respawned_from != NULL))
         ps = NULL; /* live, released, or a block's already */
-    offered_ps = ps;
-    offered_po = ps != NULL ? po : NULL;
+    le_compiler()->offered_ps = ps;
+    le_compiler()->offered_po = ps != NULL ? po : NULL;
 }
 
 DEFINEFN bool
 psyco_park_take(FrozenPsycoObject *fpo, PsycoObject *po, CodeBufferObject *b)
 {
-    parked_state_t *ps = offered_ps;
+    parked_state_t *ps = le_compiler()->offered_ps;
     Source *slot = NULL;
     Source now = 0;
-    if (ps == NULL || offered_po != po)
+    if (ps == NULL || le_compiler()->offered_po != po)
         return false;
     psyco_park_offer(NULL, NULL);
+    if (stub_word_stored_in(po))
+        return false;
     if (ps->fixpath[0] >= 0) {
         /* the fix, in the frozen form and in 'po' */
         vinfo_array_t *a = &po->vlocals;
@@ -961,8 +1194,8 @@ typedef struct respawn_s {
    the first difference instead of compiling a branch for the wrong state.
    Fields known about run-time values are left out (see below).
    Only the final point of a chain of respawned buffers is checked. */
-DEFINEVAR const char *psyco_respawn_file = NULL;
-DEFINEVAR int psyco_respawn_line = 0;
+DEFINEVAR _Thread_local const char *psyco_respawn_file = NULL;
+DEFINEVAR _Thread_local int psyco_respawn_line = 0;
 
 static int
 respawn_flatten(vinfo_array_t *a, int depth, respawn_item_t *out, int n)
@@ -1114,6 +1347,17 @@ respawn_check(respawn_t *rs, PsycoObject *po)
 }
 #endif
 
+/* The inline context's code being compiled into its site's room
+   (returns.h): the respawn that compiles it goes on, once its replay
+   reaches the call, at 'at', in the room (psyco_respawn_detected), unless
+   it was used already by a try abandoned for memory */
+struct le_in_place_s {
+    respawn_t *rs;
+    code_t *at, *room, *room_end;
+    le_piece_t *room_piece;
+    bool used;
+};
+
 static code_t *
 respawn_compile(respawn_t *rs, long respawn_value);
 /* Compiles the branch the respawn 'rs' stands for, starting at its point
@@ -1123,6 +1367,9 @@ static code_t *
 respawn_guarded(respawn_t *rs, long respawn_value)
 {
     code_t *r;
+    /* where the jump went as the compile began */
+    code_t *stub =
+        rs->write_jmp != NULL ? le_jump_target((code_t *)rs->write_jmp) : NULL;
     le_compile_guard_t g;
 #if LE_CODESTATS
     long t0 = le_now_ns();
@@ -1133,9 +1380,16 @@ respawn_guarded(respawn_t *rs, long respawn_value)
     if (sigsetjmp(g.env, 0) != 0)
         psyco_guard_retry(&g); /* the replay starts from the snapshot again */
     r = respawn_compile(rs, respawn_value);
-    if (rs->write_jmp != NULL) {
+    if (rs->write_jmp != NULL &&
+        le_jump_target((code_t *)rs->write_jmp) != stub) {
+        /* another compile of the respawn, begun while this one ran,
+           repointed the jump first: that code stays, and this one's goes */
+        psyco_guard_undo();
+        r = le_jump_target((code_t *)rs->write_jmp);
+    }
+    else if (rs->write_jmp != NULL) {
         /* fix the jump to point to the new code */
-        le_touch_add((code_t *)rs->write_jmp);
+        le_touch_add((code_t *)rs->write_jmp, r);
         change_cond_jump_target(rs->write_jmp, r);
     }
     psyco_guard_pop(&g);
@@ -1197,6 +1451,11 @@ respawn_compile(respawn_t *rs, long respawn_value)
     codebuf->snapshot.fz_respawned_cnt = rs->respawn_cnt;
     codebuf->snapshot.fz_respawned_from = firstcodebuf;
     codebuf->snapshot.fz_respawn_value = (short)respawn_value;
+    /* a respawn in the code compiled now replays the chain of blocks from
+       'firstcodebuf' again: their snapshots, and the constants these name,
+       are held by the piece holding 'rs->respawn_from', which holds the
+       next block back the same way */
+    le_edge_add(le_compiler()->piece, le_piece_of(rs->respawn_from), 0);
     po->code = insn_code_label(codebuf->codestart);
     /* respawn by restarting the Python compiler at the beginning of the
        instruction where it left. It will probably re-emit a few machine
@@ -1234,6 +1493,8 @@ psyco_respawn_detected(PsycoObject *po)
     CodeBufferObject *codebuf = po->respawn_proxy;
     CodeBufferObject *current = codebuf->snapshot.fz_respawned_from;
     respawn_t *rs = codebuf->snapshot.fz_stuff.respawning;
+    struct le_in_place_s *in_place = le_compiler()->in_place;
+    bool finished = false;
 
     /* 'codebuf' is the new block we are writing.
        'current' is the block we are currently respawning.
@@ -1247,6 +1508,8 @@ psyco_respawn_detected(PsycoObject *po)
 #endif
         extra_assert(fz_top_array_count(&codebuf->snapshot) == 0);
         fpo_build(&codebuf->snapshot, po);
+        le_stub_frame_made(po);
+        finished = true;
     }
     else {
         /* proceed to the next block */
@@ -1266,8 +1529,26 @@ psyco_respawn_detected(PsycoObject *po)
        so far. What the overwritten code made (constants, frame records) is
        held by the piece like the rest: a replay only wastes it. */
     le_reloc_forget(0, (code_t *)codebuf->codestart, po->code);
+    if (finished && in_place != NULL && in_place->rs == rs &&
+        !in_place->used) {
+        /* the inline context's code goes on in its site's room, and the
+           extent the replay wrote in goes back unused */
+        in_place->used = true;
+        psyco_code_close((code_t *)codebuf->codestart);
+        psyco_code_open_room(in_place->room_piece, in_place->room,
+                             in_place->room_end, &po->codelimit);
+        codebuf->codestart = in_place->at;
+    }
     po->code = (code_t *)codebuf->codestart;
     INIT_CODE_EMISSION(po->code);
+    /* a block the replay goes through began with the word's store
+       where it was compiled from a stub's state with the word unset, as
+       is this one */
+    if (finished)
+        psyco_stub_word_begin(po);
+    else if (psyco_frame_obj_word(po) != NULL &&
+             is_compiletime(psyco_frame_obj_word(po)->source))
+        psyco_frame_obj_word_set_first(po);
 }
 
 struct le_log_entry_s {
@@ -1329,34 +1610,174 @@ psyco_log_read(PsycoObject *po, void *var, size_t size)
     po->log_next = &e->next;
 }
 
-/* Stubs (idispatcher.h): records on the heap (le_piece_alloc), code
-   packed into pool chunks of executable memory, taken at once
-   (psyco_code_take) so that no extent stays open. Both belong to the
-   piece whose code was being compiled and are freed with it; what its
-   last chunk has left when its compile ends goes back
-   (codemanager.c:piece_end). The stub compiles a new piece of the same
-   code object, from that piece (le_piece_begin), whose code its jump is
-   then patched to; a promotion's stub makes its own (do_promotion). A
-   respawn's record is in the pool instead, after its stub
-   (pooled_respawn_t, below), and each chunk starts with its piece. */
-#define STUB_POOL_MIN 128
-#define STUB_POOL_MAX 512
+/* Stubs (idispatcher.h): records on the heap (le_piece_alloc), code at
+   the end of the extent the code jumping to it is written in
+   (codemanager.c:psyco_code_stub), or, with no room there or no extent
+   open (a replay), in memory taken for it alone. Both belong to the
+   piece whose code was being compiled and are freed with it. The stub
+   compiles a new piece of the same code object, from that piece
+   (le_piece_begin), whose code its jump is then patched to; a
+   promotion's stub makes its own (do_promotion). A respawn's record is
+   after its stub instead (pooled_respawn_t, below). */
 
 typedef struct rt_promotion_s rt_promotion_t;
 static code_t *
 do_promotion(rt_promotion_t *fs, long key);
 typedef struct {
+    /* the frame base offset where po jumps to the stub, first, where the
+       stub trampoline reads it */
+    long base_at;
     le_piece_t *piece;
     code_t *(*fn)(void *closure, long value);
+    long word_unset; /* stub_word_enter */
     /* the closure follows, 8-aligned */
 } stub_record_t;
+
+/* The record word of the stub trampoline's call to the compiler now
+   running (x64/iprocessor.c:write_stub_trampoline), above its frame base
+   in the thread's current_frame (le_compiler_t.stub_frame_word): the
+   compile puts its frame's record there once it has the frame's state
+   (le_stub_frame_made), and it is freed when the compile ends. A respawn
+   replays its frame's compile up to the stub first, with no record: a
+   walk meanwhile (Python run by a collection or a free inside the
+   replay) passes over the frame (frames.c:walk_compiled_at). */
+
+/* A stub is a call that can run Python (frames.h): where it is reached
+   with its frame's frame_obj word unset (codegen.h), the word is stored
+   NULL here, as the stub trampoline skipped its slot, and the code
+   compiled from the stub's state starts with that store
+   (psyco_frame_obj_word_set_first, through psyco_stub_word_begin). Its
+   first entry, from here, goes on after the store if a frame object was
+   asked for meanwhile, which the store would lose. */
+
+static void
+stub_word_enter(long unset, stub_word_t *saved)
+{
+    stub_word_t *sw = &le_compiler()->stub_word;
+    char *base;
+    *saved = *sw;
+    sw->word = NULL;
+    sw->po = NULL;
+    sw->stored = NULL;
+    if (!unset)
+        return;
+    base = *(char **)le_thread_state_get()->current_frame;
+    sw->word = (void **)(base - sizeof(long));
+    *sw->word = NULL;
+}
+
+static code_t *
+stub_word_leave(code_t *result, stub_word_t *saved)
+{
+    stub_word_t *sw = &le_compiler()->stub_word;
+    /* A frame object was asked for meanwhile: the code returned goes on
+       after the store it starts with. Only Python run by the stub's
+       compile can ask for one, and what that stub returns is the code it
+       compiled from its state, which starts with the store; code
+       compiled with the word unset, which would store NULL over the
+       record, is never returned here. */
+    if (sw->word != NULL && *sw->word != NULL && result != NULL) {
+        int n = le_frame_word_store_size(result);
+        extra_assert(n > 0);
+        result += n;
+    }
+    *sw = *saved;
+    return result;
+}
+
+static bool
+stub_word_stored_in(PsycoObject *po)
+{
+    stub_word_t *sw = &le_compiler()->stub_word;
+    return po == sw->po && sw->stored != NULL;
+}
+
+static void
+stub_word_bind(PsycoObject *po)
+{
+    stub_word_t *sw = &le_compiler()->stub_word;
+    if (sw->word != NULL && sw->po == NULL)
+        sw->po = po;
+}
+
+DEFINEFN bool
+psyco_stub_word_pending(PsycoObject *po)
+{
+    stub_word_t *sw = &le_compiler()->stub_word;
+    vinfo_t *word = psyco_frame_obj_word(po);
+    return po == sw->po && sw->stored == NULL && word != NULL &&
+           is_compiletime(word->source);
+}
+
+DEFINEFN void
+psyco_stub_word_begin(PsycoObject *po)
+{
+    if (!psyco_stub_word_pending(po))
+        return;
+    le_compiler()->stub_word.stored = po->code;
+    psyco_frame_obj_word_set_first(po);
+}
+
+static le_call_record_t **
+stub_frame_begin(void)
+{
+    le_compiler_t *c = le_compiler();
+    le_call_record_t **was = c->stub_frame_word;
+    c->stub_frame_word =
+        (le_call_record_t **)(le_thread_state_get()->current_frame +
+                              sizeof(long));
+    return was;
+}
+
+static void
+stub_frame_end(le_call_record_t **was)
+{
+    le_compiler_t *c = le_compiler();
+    le_call_record_t *r = *c->stub_frame_word;
+    if (r != NULL) {
+        *c->stub_frame_word = NULL;
+        le_record_thaws_forget();
+        psyco_stub_record_free(r);
+    }
+    c->stub_frame_word = was;
+}
+
+DEFINEFN void
+le_stub_frame_made(PsycoObject *po)
+{
+    le_call_record_t **word = le_compiler()->stub_frame_word;
+    if (word != NULL && *word == NULL)
+        *word = psyco_stub_record(po);
+    stub_word_bind(po);
+}
 
 /* 'value' is RSI as the stub left it: a promotion's run-time value (the
    stub copies it there). Respawn and pause functions take only the closure;
    under SysV the extra argument is harmless. A stub standing in for its
    jump as a touch stub (codemanager.h) only patches it back. */
+/* a compile from a body's code may need its stack bigger: the
+   trampoline's words on the thread's stack are, from current_frame, the
+   frame base, the record, a padding word and the stack pointer to go
+   back to (iprocessor.c:write_stub_trampoline) */
+static code_t *
+stub_fit(code_t *result)
+{
+    char **cf = (char **)le_thread_state_get()->current_frame;
+    le_gen_stack_fit(&cf[0], &cf[3], NULL);
+    return result;
+}
+
+static code_t *
+stub_enter(void *record, long value);
+
 DEFINEFN code_t *
 psyco_stub_enter(void *record, long value)
+{
+    return stub_fit(stub_enter(record, value));
+}
+
+static code_t *
+stub_enter(void *record, long value)
 {
     stub_record_t *r = (stub_record_t *)record;
     code_t *result;
@@ -1364,6 +1785,9 @@ psyco_stub_enter(void *record, long value)
         (result = le_touch_enter(r->piece, r)) != NULL)
         return result;
     {
+        le_call_record_t **was = stub_frame_begin();
+        stub_word_t saved;
+        stub_word_enter(r->word_unset, &saved);
         LE_STUB_ENTER(r->piece, r);
         LE_PIECE_ENTER(r->piece == NULL || r->fn == (void *)do_promotion
                            ? r->piece
@@ -1371,6 +1795,8 @@ psyco_stub_enter(void *record, long value)
         result = r->fn(r + 1, value);
         LE_PIECE_LEAVE();
         LE_STUB_LEAVE();
+        stub_frame_end(was);
+        result = stub_word_leave(result, &saved);
     }
     return result;
 }
@@ -1401,52 +1827,43 @@ psyco_piece_release_records(le_piece_t *o)
 }
 
 static void *
-write_stub(void *fn, size_t size, code_t **at)
+write_stub(PsycoObject *po, void *fn, size_t size, code_t **at)
 {
     stub_record_t *r = le_piece_alloc(sizeof(stub_record_t) + size);
-    r->piece = le_current_piece;
+    r->base_at = FRAME_BASE_OFFSET();
+    r->word_unset = psyco_frame_obj_word(po) != NULL &&
+                    is_compiletime(psyco_frame_obj_word(po)->source);
+    r->piece = le_compiler()->piece;
     r->fn = (code_t * (*)(void *, long)) fn;
     *at = psyco_write_stub(*at, r);
     return r + 1;
 }
 
 DEFINEFN void *
-psyco_new_stub_at(void *fn, size_t size, code_t **at)
+psyco_new_stub_at(PsycoObject *po, void *fn, size_t size, code_t **at)
 {
-    return write_stub(fn, size, at);
+    return write_stub(po, fn, size, at);
 }
 
-/* The stub pool also holds promotion chains. stub_pool_reserve makes room
-   for 'n' bytes at the piece's stub_pool; the caller moves it past what it
-   wrote. Each piece has its own, in chunks growing from STUB_POOL_MIN to
-   STUB_POOL_MAX while its compile runs, and of the size asked for after
-   (a promotion chain growing). */
-static le_piece_t stubs_for_good; /* while no piece is current */
-#define POOL_OWNER \
-    (le_current_piece != NULL ? le_current_piece : &stubs_for_good)
-
+/* room for a stub of 'n' bytes jumped to from po's code */
+#if ALL_CHECKS
+DEFINEVAR long le_stat_stubs_apart = 0;
+#endif
 static code_t *
-stub_pool_reserve(size_t n)
+stub_room(PsycoObject *po, size_t n)
 {
-    le_piece_t *o = POOL_OWNER;
-    if ((size_t)(o->stub_pool_end - o->stub_pool) < n) {
-        size_t size = !o->open                        ? 0
-                      : o->stub_chunk == 0            ? STUB_POOL_MIN
-                      : o->stub_chunk < STUB_POOL_MAX ? 2 * o->stub_chunk
-                                                      : STUB_POOL_MAX;
-        code_t *chunk;
-        if (size < n + sizeof(le_piece_t *))
-            size = n + sizeof(le_piece_t *);
-        o->stub_chunk = size;
-        chunk = psyco_code_take(size);
-        *(le_piece_t **)chunk = le_current_piece;
-        o->stub_pool = chunk + sizeof(le_piece_t *);
-        o->stub_pool_end = chunk + size;
-        LE_RELOC_SLOT_END(&o->stub_pool);
-        LE_RELOC_SLOT_END(&o->stub_pool_end);
+    code_t *at = psyco_code_stub(po->code, &po->codelimit, n);
+    if (at == NULL) {
+        LE_STAT(le_stat_stubs_apart++);
+        at = psyco_code_take(n);
     }
-    return o->stub_pool;
+    return at;
 }
+
+/* the piece whose constants are made while none is current */
+static le_piece_t consts_for_good;
+#define CONSTS_OWNER \
+    (le_compiler()->piece != NULL ? le_compiler()->piece : &consts_for_good)
 
 /* Constants that compiled code reads RIP-relative (x64/iencoding.h:MOV_R_I)
    are 8-byte slots packed together in chunks of executable memory of their
@@ -1457,8 +1874,7 @@ stub_pool_reserve(size_t n)
    later reuses one that still holds its value: the cache remembers the
    last slot per value, valid while it is in its piece's current chunk. A
    promotion's slot is its own, and the dispatcher rewrites it
-   (idispatcher.h:ipromotion_update_entry). Code being written into the
-   stub pool takes no slot. */
+   (idispatcher.h:ipromotion_update_entry). */
 #define CONST_CHUNK_MIN 64
 #define CONST_CHUNK_MAX 512
 #define CONST_CACHE_SIZE 256
@@ -1470,7 +1886,7 @@ static struct {
 static code_t *
 const_slot_new(long value)
 {
-    le_piece_t *o = POOL_OWNER;
+    le_piece_t *o = CONSTS_OWNER;
     code_t *slot;
     if (o->consts == o->consts_end) {
         size_t size = o->const_chunk == 0                ? CONST_CHUNK_MIN
@@ -1494,15 +1910,13 @@ const_slot_new(long value)
 static bool
 const_slot_allowed(code_t *at)
 {
-    le_piece_t *o = POOL_OWNER;
-    return psyco_in_code_regions(at) && /* else written aside */
-           !(o->stub_pool_end - o->stub_chunk <= at && at <= o->stub_pool_end);
+    return psyco_in_code_regions(at); /* else written aside */
 }
 
 DEFINEFN code_t *
 psyco_const_slot(code_t *at, long value)
 {
-    le_piece_t *o = POOL_OWNER;
+    le_piece_t *o = CONSTS_OWNER;
     unsigned long h = (unsigned long)value * 0x9E3779B97F4A7C15UL;
     int i = (int)(h >> 56) & (CONST_CACHE_SIZE - 1);
     code_t *slot = const_cache[i].slot;
@@ -1538,23 +1952,26 @@ psyco_promotion_slot(code_t *at)
 }
 
 DEFINEFN void *
-psyco_new_stub(void *fn, size_t size, code_t **stub)
+psyco_new_stub(PsycoObject *po, void *fn, size_t size, code_t **stub)
 {
-    *stub = stub_pool_reserve(STUB_SIZE_MAX);
-    return write_stub(fn, size, &POOL_OWNER->stub_pool);
+    code_t *end;
+    *stub = end = stub_room(po, STUB_SIZE_MAX);
+    return write_stub(po, fn, size, &end);
 }
 
-/* A respawn's record in the stub pool, unaligned, after its stub. Of a
-   respawn_t it keeps what can't be found again: the jump to repoint, as
-   an offset from the record, the count, and the base as its index in the
-   piece's blocks; the piece is at the start of the record's chunk, and
-   the function is do_respawn. A respawn whose fields don't fit, or made
-   while no piece is current, has a heap record (psyco_new_stub). */
+/* A respawn's record, unaligned, after its stub. Of a respawn_t it keeps
+   what can't be found again: the jump to repoint, as an offset from the
+   record, the count, the piece, and the base as its index in the piece's
+   blocks; the function is do_respawn. A respawn whose fields don't fit,
+   or made while no piece is current, has a heap record
+   (psyco_new_stub). */
 typedef struct {
-    int32_t jmp;    /* write_jmp - record */
-    uint32_t from;  /* respawn_from == piece->bufs[from] */
-    uint16_t cnt;   /* respawn_cnt */
-    uint16_t chunk; /* record - the chunk's start */
+    int32_t base_at;    /* as a stub_record_t's */
+    int32_t jmp;        /* write_jmp - record */
+    uint32_t from;      /* respawn_from == piece->bufs[from] */
+    uint16_t cnt;       /* respawn_cnt */
+    uint8_t word_unset; /* as a stub_record_t's */
+    le_piece_t *piece;
 #if ALL_CHECKS
     struct respawn_check_s *check;
 #endif
@@ -1579,15 +1996,24 @@ piece_buf_index(le_piece_t *o, CodeBufferObject *b)
     return -1;
 }
 
+static code_t *
+respawn_enter(code_t *record);
+
 DEFINEFN code_t *
 psyco_respawn_enter(code_t *record)
+{
+    return stub_fit(respawn_enter(record));
+}
+
+static code_t *
+respawn_enter(code_t *record)
 {
     pooled_respawn_t r;
     le_piece_t *o;
     respawn_t rs;
     code_t *result;
     memcpy(&r, record, sizeof(r));
-    o = *(le_piece_t **)(record - r.chunk);
+    o = r.piece;
     if ((result = le_touch_enter(o, record)) != NULL)
         return result;
     rs.write_jmp = record + r.jmp;
@@ -1597,21 +2023,26 @@ psyco_respawn_enter(code_t *record)
     rs.check = *r.check;
 #endif
     {
+        le_call_record_t **was = stub_frame_begin();
+        stub_word_t saved;
+        stub_word_enter(r.word_unset, &saved);
         LE_STUB_ENTER(o, record);
         LE_PIECE_ENTER(le_piece_begin(o->x, o));
         result = do_respawn(&rs, 0);
         LE_PIECE_LEAVE();
         LE_STUB_LEAVE();
+        stub_frame_end(was);
+        result = stub_word_leave(result, &saved);
     }
     return result;
 }
 
-/* a respawn's stub and record in the pool, if its fields fit: the
+/* a respawn's stub and record, if its fields fit: the
    record, and the stub in '*stub' */
 static code_t *
 new_pooled_respawn(PsycoObject *po, code_t **stub)
 {
-    le_piece_t *o = le_current_piece;
+    le_piece_t *o = le_compiler()->piece;
     pooled_respawn_t r;
     code_t *record;
     long from;
@@ -1620,14 +2051,16 @@ new_pooled_respawn(PsycoObject *po, code_t **stub)
     from = piece_buf_index(o, po->respawn_proxy);
     if (from < 0)
         return NULL;
-    *stub = stub_pool_reserve(RESPAWN_STUB_SIZE + sizeof(pooled_respawn_t));
+    *stub = stub_room(po, RESPAWN_STUB_SIZE + sizeof(pooled_respawn_t));
     record = psyco_write_respawn_stub(*stub);
     memset(&r, 0, sizeof(r));
+    r.base_at = (int32_t)FRAME_BASE_OFFSET();
+    r.word_unset = psyco_frame_obj_word(po) != NULL &&
+                   is_compiletime(psyco_frame_obj_word(po)->source);
     r.from = (uint32_t)from;
     r.cnt = (uint16_t)po->respawn_cnt;
-    r.chunk = (uint16_t)(record - (o->stub_pool_end - o->stub_chunk));
+    r.piece = o;
     memcpy(record, &r, sizeof(r));
-    o->stub_pool = record + sizeof(pooled_respawn_t);
     return record;
 }
 
@@ -1674,8 +2107,8 @@ psyco_prepare_respawn_ex(PsycoObject *po, condition_code_t jmpcondition,
         }
 
         /* the stub calls 'fn' with the closure, followed by a respawn_t */
-        closure =
-            (char *)psyco_new_stub(fn, extrasize + sizeof(respawn_t), &stub);
+        closure = (char *)psyco_new_stub(po, fn, extrasize + sizeof(respawn_t),
+                                         &stub);
         rs = (respawn_t *)(closure + extrasize);
         /* fill in the respawn_t structure */
         rs->respawn_cnt = po->respawn_cnt;
@@ -1731,59 +2164,115 @@ psyco_respawn_jump(PsycoObject *po)
     END_CODE
 }
 
-/*****************************************************************/
-/***   Return slots (returns.h)                                ***/
+/* the code compiled from here hands the frame to ceval at the next
+   instruction of this level or one out from it */
+static void
+handing_off(PsycoObject *po)
+{
+    po->pr.handing_off = po->pr.inline_depth + 1;
+}
+
+DEFINEFN int
+psyco_respawn_context(PsycoObject *po)
+{
+    int k = (int)po->respawn_value;
+    if (k >= 0 && (k & LE_RESPAWN_HANDOFF)) {
+        handing_off(po);
+        k &= ~LE_RESPAWN_HANDOFF;
+    }
+    return k;
+}
 
 DEFINEFN void
-psyco_return_slots_init(PsycoObject *po, le_return_slots_t *slots,
-                        le_returns_t *returns, long landing_base)
+psyco_handoff_point(PsycoObject *po, le_call_record_t *r)
 {
-    int k;
-    for (k = 0; k < LE_RETURN_SLOTS; k++)
-        slots->slot[k] = le_return_slot_stubs[k];
-    slots->callee = returns;
-    slots->piece = le_current_piece;
-    slots->respawn_from = po->respawn_proxy;
-    slots->respawn_cnt = po->respawn_cnt;
-    slots->versions = 1; /* context 0's, now or once its stub is reached */
-    slots->merged = NULL;
-    slots->merged_piece = NULL;
-    slots->landing_base = landing_base;
+    /* the replay reached the call */
+    if (detect_respawn(po)) {
+        handing_off(po);
+        return;
+    }
+    /* not that hand-off's own call, which ceval takes over after */
+    if (r == NULL || is_respawning(po) || r->count == 0 || po->pr.breaker_at)
+        return;
+    r->cont_from = po->respawn_proxy;
+    r->cont_cnt = po->respawn_cnt;
 #if ALL_CHECKS
-    slots->check = le_piece_alloc(sizeof(struct respawn_check_s));
-    respawn_check_fill(slots->check, po, true);
+    {
+        struct respawn_check_s *c = le_piece_alloc(sizeof(*c));
+        respawn_check_fill(c, po, true);
+        r->cont_check = c;
+    }
 #endif
 }
 
-/* A new piece for code a slot of 'slots' goes to, current until
-   LE_PIECE_LEAVE: begun from the piece holding the call, whose record
-   then reaches it (le_piece_begin's edge) */
-#define SLOT_PIECE_ENTER(slots)           \
-    LE_PIECE_ENTER((slots)->piece == NULL \
-                       ? NULL             \
-                       : le_piece_begin((slots)->piece->x, (slots)->piece))
-
-/* the version for 'value' at the call of 'slots', compiled in a piece of
-   its own, which goes in '*piece' */
 static code_t *
-return_version(le_return_slots_t *slots, long value, le_piece_t **piece)
+site_version_compile(le_return_site_t *site, long value, le_piece_t **piece,
+                     struct le_in_place_s *in_place);
+
+DEFINEFN code_t *
+psyco_handoff_compile(le_call_record_t *r, long k)
 {
-    respawn_t rs;
-    code_t *r;
-    rs.write_jmp = NULL;
-    rs.respawn_cnt = slots->respawn_cnt;
-    rs.respawn_from = slots->respawn_from;
+    /* one kept, for the context last asked */
+    if (r->cont_code != NULL && r->cont_k == k)
+        return r->cont_code;
+    if (r->site) {
+        /* a version of the code after a call to compiled code */
+        le_piece_t *piece;
+        r->cont_code = site_version_compile(
+            LE_RETURN_SITE_OF(r), k | LE_RESPAWN_HANDOFF, &piece, NULL);
+    }
+    else {
+        respawn_t rs;
+        le_piece_t *from = le_piece_of((CodeBufferObject *)r->cont_from);
+        rs.write_jmp = NULL;
+        rs.respawn_cnt = r->cont_cnt;
+        rs.respawn_from = (CodeBufferObject *)r->cont_from;
 #if ALL_CHECKS
-    rs.check = *slots->check;
+        rs.check = *(struct respawn_check_s *)r->cont_check;
 #endif
-    {
-        SLOT_PIECE_ENTER(slots);
-        if (piece != NULL)
-            *piece = le_current_piece;
-        r = respawn_guarded(&rs, value);
+        LE_PIECE_ENTER(le_piece_begin(from->x, from));
+        r->cont_code = respawn_guarded(&rs, LE_RESPAWN_HANDOFF);
         LE_PIECE_LEAVE();
     }
-    return r;
+    r->cont_k = k;
+    return r->cont_code;
+}
+
+/*****************************************************************/
+/***   Return sites (returns.h)                                ***/
+
+DEFINEFN void
+psyco_return_site_init(PsycoObject *po, le_return_site_t *site,
+                       le_returns_t *returns, code_t *ret, code_t *zero,
+                       int inline_context)
+{
+    site->callee = returns;
+    site->piece = le_compiler()->piece;
+    site->respawn_from = po->respawn_proxy;
+    site->respawn_cnt = po->respawn_cnt;
+    /* a hand-off can go on after the call by a replay to it, as after a C
+       call (psyco_handoff_point) */
+    {
+        le_call_record_t *r = (le_call_record_t *)(site + 1);
+        r->cont_from = site->respawn_from;
+        r->cont_cnt = site->respawn_cnt;
+    }
+    site->versions = inline_context >= 0 ? 1 : 0;
+    site->entries = 0;
+    site->inline_context = inline_context;
+    site->room = site->room_end = NULL;
+    site->room_piece = NULL;
+    site->ret = ret;
+    LE_RELOC_SLOT(&site->ret);
+    site->zero = zero;
+    LE_RELOC_SLOT(&site->zero);
+    site->merged = NULL;
+    site->merged_piece = NULL;
+#if ALL_CHECKS
+    site->check = le_piece_alloc(sizeof(struct respawn_check_s));
+    respawn_check_fill(site->check, po, true);
+#endif
+    le_return_site_write(site);
 }
 
 /* the callee's object context, or -1 if it has none */
@@ -1797,90 +2286,190 @@ returns_object_at(le_returns_t *t)
     return -1;
 }
 
-/* context k's conversion to the merged version, in a piece of its own
-   that jumps into the merged version's */
+#define SITE_PIECE_ENTER(site)           \
+    LE_PIECE_ENTER((site)->piece == NULL \
+                       ? NULL            \
+                       : le_piece_begin((site)->piece->x, (site)->piece))
+
+/* the version for 'value' at 'site', compiled in a piece of its own,
+   which goes in '*piece'; into the site's room if 'in_place' */
 static code_t *
-return_conversion(le_return_slots_t *slots, int k)
+site_version_compile(le_return_site_t *site, long value, le_piece_t **piece,
+                     struct le_in_place_s *in_place)
 {
+    respawn_t rs;
     code_t *r;
-    SLOT_PIECE_ENTER(slots);
-    LE_COMPILE_BEGIN(LE_ENTER_RESPAWN);
-    r = le_return_conversion_new(slots->callee->shapes[k], slots->merged,
-                                 &slots->slot[LE_RETURN_ERROR - 1],
-                                 slots->landing_base);
-    le_edge_add(le_current_piece, slots->merged_piece, 0);
-    LE_COMPILE_END(LE_ENTER_RESPAWN);
-    LE_PIECE_LEAVE();
-    return psyco_code_moved(r);
+    struct le_in_place_s *was = le_compiler()->in_place;
+    rs.write_jmp = NULL;
+    rs.respawn_cnt = site->respawn_cnt;
+    rs.respawn_from = site->respawn_from;
+#if ALL_CHECKS
+    rs.check = *site->check;
+#endif
+    if (in_place != NULL) {
+        /* the code goes in the room's piece, which holds its bytes */
+        bool open = le_piece_reopen(in_place->room_piece);
+        in_place->rs = &rs;
+        le_compiler()->in_place = in_place;
+        {
+            LE_PIECE_ENTER(in_place->room_piece);
+            *piece = in_place->room_piece;
+            r = respawn_guarded(&rs, value);
+            LE_PIECE_LEAVE();
+        }
+        le_piece_reclose(in_place->room_piece, open);
+    }
+    else {
+        SITE_PIECE_ENTER(site);
+        *piece = le_compiler()->piece;
+        r = respawn_guarded(&rs, value);
+        LE_PIECE_LEAVE();
+    }
+    le_compiler()->in_place = was;
+    return r;
 }
 
-/* A call site's versions are merged: each context but the object's goes
-   on through a conversion that makes its value real, into the version
-   compiled for an object, which is context 0's if that is the object
-   (the call's own code after it, at its return address). The old
-   versions are reached no more; their pieces stay with the call's. */
-static code_t *
-return_merge(le_return_slots_t *slots, code_t *retaddr, int k)
+/* the entry of the chain for context 'k', or -1 */
+static int
+site_entry(le_return_site_t *site, long k)
 {
-    le_returns_t *t = slots->callee;
-    int j, object = returns_object_at(t);
-    if (slots->merged == NULL) {
-        /* the versions are reached no more through touch stubs */
-        for (j = 1; j < LE_RETURN_ERROR; j++)
-            le_touch_forget(slots->piece, &slots->slot[j - 1]);
-        if (object == 0) {
-            slots->merged = retaddr;
-            slots->merged_piece = slots->piece;
+    int i;
+    for (i = 0; i < site->entries; i++)
+        if (site->context[i] == k)
+            return i;
+    return -1;
+}
+
+/* a new entry for context 'k' going to 'target' */
+static int
+site_append(le_return_site_t *site, long k, code_t *target)
+{
+    int i = site->entries++;
+    psyco_assert(i < LE_SITE_ENTRIES);
+    site->context[i] = (int)k;
+    le_return_site_entry(site, i, k, target);
+    return i;
+}
+
+/* the version for context 'k' at its entry 'i' (-1 for a new one), which a
+   touch stub stands in for (codemanager.h) as the stub's jump; a
+   version compiled again after it was freed unused counts once */
+static code_t *
+site_version(le_return_site_t *site, int i, long k)
+{
+    le_piece_t *piece = NULL;
+    bool again;
+    code_t *r;
+    if (i < 0)
+        i = site_append(site, k, le_return_site_stub(site));
+    again = le_touch_known(site->piece, &site->context[i]);
+    r = site_version_compile(site, k, &piece, NULL);
+    le_touch_add_jump(site->piece, &site->context[i],
+                      le_return_site_jump(site, i), le_return_site_stub(site),
+                      piece);
+    le_return_site_point(site, i, r);
+    if (!again && k != LE_RETURN_ERROR && k != LE_GEN_THROW_IN &&
+        k != LE_GEN_AWAIT_PAUSE)
+        site->versions++;
+    return r;
+}
+
+/* the code for context 'k', the first returned to 'site' but an
+   error, compiled into the site's room, after the call; or, if a try
+   abandoned for memory used the room, out of line */
+static code_t *
+site_inline(le_return_site_t *site, long k)
+{
+    struct le_in_place_s ip;
+    le_piece_t *piece = NULL;
+    code_t *r;
+    ip.at = site->zero + LE_SITE_ENTRY;
+    ip.room = site->room;
+    ip.room_end = site->room_end;
+    ip.room_piece = site->room_piece;
+    ip.used = false;
+    psyco_assert(site->room <= ip.at);
+    /* a return meanwhile, while the compile lets the GIL go, compiles its
+       code out of line */
+    site->room = site->room_end = NULL;
+    r = site_version_compile(site, k, &piece, &ip);
+    if (!ip.used)
+        psyco_code_room_give_back(ip.room_piece, ip.room, ip.room_end);
+    site->versions++;
+    if (r != ip.at) {
+        site_append(site, k, r);
+        return r;
+    }
+    le_return_site_inline(site, k);
+    site->inline_context = (int)k;
+    site->zero = r;
+    return r;
+}
+
+static code_t *
+site_enter(le_return_site_t *site, long k, long *saved);
+
+/* as stub_fit, the return-site glue's words from current_frame being the
+   frame base, the return address, the saved XMM registers, the C stack
+   word and the stack pointer to go back to; the caller's copy of the
+   frame base is above the saved parts (iprocessor.c:
+   write_return_site_glue) */
+DEFINEFN code_t *
+le_return_site_enter(le_return_site_t *site, long k, long *saved)
+{
+    code_t *r = site_enter(site, k, saved);
+    char **cf = (char **)le_thread_state_get()->current_frame;
+    le_gen_stack_fit(&cf[0], &cf[2 + LE_XMM_SAVE_WORDS + 1],
+                     (char **)&saved[2 + LE_RETURN_PARTS]);
+    return r;
+}
+
+static code_t *
+site_enter(le_return_site_t *site, long k, long *saved)
+{
+    le_returns_t *t = site->callee;
+    int i = site_entry(site, k);
+    code_t *r;
+    PyObject *o;
+    long slots[LE_RETURN_SLOTS];
+    psyco_assert(k >= 0 && k != site->inline_context &&
+                 (k == LE_RETURN_ERROR || k == LE_GEN_THROW_IN ||
+                  k == LE_GEN_AWAIT_PAUSE || k < t->count));
+    if (i >= 0 && (r = le_touch_enter(site->piece, &site->context[i])) != NULL)
+        return r;
+    if (k != LE_RETURN_ERROR && k != LE_GEN_THROW_IN &&
+        k != LE_GEN_AWAIT_PAUSE && i < 0 && site->room != NULL)
+        return site_inline(site, k);
+    /* the exception paths and an await's pause, never merged: a resume's
+       throw-in is only ever a yield's (generators.h) */
+    if (k == LE_RETURN_ERROR || k == LE_GEN_THROW_IN ||
+        k == LE_GEN_AWAIT_PAUSE || i >= 0 ||
+        site->versions < LE_RETURN_VERSIONS)
+        return site_version(site, i, k);
+    /* the general context: the version compiled for an object, which is
+       the inline context's if that is the object */
+    if (site->merged == NULL) {
+        if (site->inline_context >= 0 &&
+            returns_object_at(t) == site->inline_context) {
+            site->merged = site->zero;
+            site->merged_piece = site->piece;
         }
         else
-            slots->merged =
-                return_version(slots, LE_RETURN_MERGED, &slots->merged_piece);
-        for (j = 1; j < t->count; j++)
-            if (j != object && j != k &&
-                slots->slot[j - 1] != le_return_slot_stubs[j - 1])
-                slots->slot[j - 1] = return_conversion(slots, j);
+            site->merged = site_version_compile(site, LE_RETURN_MERGED,
+                                                &site->merged_piece, NULL);
+        LE_RELOC_SLOT(&site->merged);
     }
-    return slots->slot[k - 1] = return_conversion(slots, k);
-}
-
-/* the version for context 'k' in its slot, which a touch stub stands
-   in for (codemanager.h); a version compiled again after it was freed
-   unused counts once */
-static code_t *
-return_slot_version(le_return_slots_t *slots, long k)
-{
-    code_t **slot = &slots->slot[k - 1];
-    le_piece_t *piece = NULL;
-    bool again = le_touch_known(slots->piece, slot);
-    *slot = return_version(slots, k, &piece);
-    le_touch_add_slot(slots->piece, slot, le_return_slot_stubs[k - 1], piece);
-    if (!again && k != LE_RETURN_ERROR)
-        slots->versions++;
-    return *slot;
-}
-
-DEFINEFN code_t *
-le_return_slot_enter(code_t *retaddr, long k)
-{
-    le_call_record_t *rec = psyco_call_record_at(retaddr);
-    le_return_slots_t *slots;
-    code_t *r;
-    psyco_assert(rec != NULL && k >= 1 && k <= LE_RETURN_SLOTS);
-    slots = LE_RETURN_SLOTS_OF(rec);
-    if ((r = le_touch_enter(slots->piece, &slots->slot[k - 1])) != NULL)
-        return r;
-    /* the exception path, never merged */
-    if (k == LE_RETURN_ERROR)
-        return return_slot_version(slots, k);
-    psyco_assert(k < slots->callee->count);
-    if (slots->merged == NULL && (slots->versions < LE_RETURN_VERSIONS ||
-                                  slots->callee->shapes[k] == NULL))
-        r = return_slot_version(slots, k);
-    else if (slots->callee->shapes[k] == NULL)
-        r = slots->slot[k - 1] = slots->merged; /* compiled for an object */
-    else
-        r = return_merge(slots, retaddr, (int)k);
-    return r;
+    if (t->shapes[k] == NULL) {
+        site_append(site, k, site->merged);
+        return site->merged;
+    }
+    /* a shape's value made an object each time */
+    le_return_slots_kept(saved, slots);
+    o = le_return_box(t->shapes[k], slots);
+    if (o == NULL)
+        return site_enter(site, LE_RETURN_ERROR, saved);
+    saved[LE_RETURN_PARTS] = (long)o;
+    return site->merged;
 }
 
 DEFINEFN
@@ -1948,7 +2537,7 @@ static bool compatible_rt_parent = false;
    if it needs it. A match that drops is taken only if no block matches
    without dropping. Not a virtual value's fields, which are its contents.
    Never in the compare that a promotion's continuation makes at its own
-   instruction (psyco_compatible_keep_facts, cleared in vcompiler.c once
+   instruction (le_compiler()->keep_facts, cleared in vcompiler.c once
    that compare is over): the state there is the state before the
    promotion plus the promoted fact, and dropping it would jump back into
    the block that promoted, which promotes again, hits its own cache and
@@ -1959,10 +2548,10 @@ static bool compatible_rt_parent = false;
    comes after an instruction was compiled, so a chain of jumps between
    blocks without progress can only enter blocks that know more and
    more. */
-DEFINEVAR bool psyco_compatible_keep_facts = false;
 
 #if ALL_CHECKS
 DEFINEVAR long psyco_stat_fact_drops = 0;
+DEFINEVAR long psyco_stat_layout_promotions = 0;
 #endif
 static bool compatible_drop_unused = false;
 static unsigned long compatible_serial;
@@ -1972,8 +2561,10 @@ static int compatible_drops;
 DEFINEFN void
 psyco_compile_abandoned(void)
 {
+    if (record_internal_in)
+        record_internal_leave();
     compatible_rt_parent = false;
-    compatible_drop_unused = psyco_compatible_keep_facts = false;
+    compatible_drop_unused = le_compiler()->keep_facts = false;
 }
 
 static bool
@@ -2002,6 +2593,93 @@ compatible_diff(vinfo_array_t **result, vinfo_t *a)
             return;
     *result = array_grow1(*result, ocount + 1);
     (*result)->items[ocount] = a;
+}
+
+/* A compact block in 'a' where 'b' has a real object joins it, made real
+   by psyco_unfix (Objects/pobject.c:compact_real): only a change of form,
+   its id the same, so a local that is a block on one path and a real
+   object on another shares one version, and the compact path pays one
+   allocation where the forms meet. 'b's parts are compared with the
+   parts the real object will have: its class, where the block's is
+   known. Those are made here and kept until the compare ends, as a link
+   in 'b' may still be resolved against them (fz_compatible_array). */
+static vinfo_array_t *compatible_real_forms = NullArray;
+
+/* the state and merge point psyco_compatible compares */
+static PsycoObject *compatible_po;
+static mergepoint_t *compatible_mp;
+/* the live state's frame_obj word, unset (a compile-time NULL) */
+static vinfo_t *compatible_word_unset;
+
+/* whether a block compiled at the merge point has a local that holds 'a'
+   as a compact block: that path has its own version there, which a state
+   that differs from it elsewhere doesn't join a real version to replace,
+   as a real object reached only now and then (the None ending a list)
+   would make the block real on every pass */
+static bool
+compatible_has_compact_form(vinfo_t *a)
+{
+    PsycoObject *po = compatible_po;
+    int i;
+    if (po == NULL || compatible_mp == NULL)
+        return false;
+    for (i = 0; i < le_code_nlocals(po->pr.co) && i < 64; i++)
+        if (LOC_LOCALS_PLUS[i] == a &&
+            (compatible_mp->compact_locals & ((uint64_t)1 << i)))
+            return true;
+    return false;
+}
+
+static bool
+compact_joins_real(vinfo_t *a, Source bsource, int bcount,
+                   vinfo_array_t **result, int recdepth)
+{
+    vinfo_t *real, *tp = a->array->items[iOB_TYPE];
+    int n;
+    /* compact_real gives a new reference, to an object; not where 'b'
+       may be NULL, a local that may be unbound, as a dead one is at a
+       loop head (mergepoints.c:_bound_pass), nor where the block's local
+       has a compact version here: the block would be made real on every
+       pass to join it */
+    if ((bsource & (RunTime_NoRef | RunTime_NonNeg | RunTime_MaybeNull)) !=
+            0 ||
+        compatible_has_compact_form(a))
+        return false;
+    compatible_diff(result, a);
+    if (bcount == 0)
+        return true;
+    real = vinfo_new(bsource);
+    if (tp != NULL && is_compiletime(tp->source)) {
+        sk_incref(CompileTime_Get(tp->source));
+        real->array = array_new(iOB_TYPE + 1);
+        real->array->items[iOB_TYPE] = vinfo_new(tp->source);
+    }
+    n = compatible_real_forms->count;
+    compatible_real_forms = array_grow1(compatible_real_forms, n + 1);
+    compatible_real_forms->items[n] = real;
+    compatible_rt_parent = true;
+    return compatible_array(real->array, bcount, result, real->array,
+                            recdepth + 1, false);
+}
+
+/* the parts compact_joins_real made let go; false if the compare put one
+   of them in its differences, which psyco_unfix can't make run-time */
+static bool
+real_forms_release(vinfo_array_t *diff)
+{
+    bool ok = true;
+    int i, j;
+    for (i = compatible_real_forms->count; i--;) {
+        vinfo_t *real = compatible_real_forms->items[i];
+        for (j = 0; j < diff->count; j++)
+            if (real->array != NullArray &&
+                diff->items[j] == real->array->items[iOB_TYPE])
+                ok = false;
+        vinfo_decref(real, NULL);
+    }
+    array_release(compatible_real_forms);
+    compatible_real_forms = NullArray;
+    return ok;
 }
 
 /* 'vint_value': 'a' is the value word of a virtual int or bool */
@@ -2042,6 +2720,17 @@ compatible_vinfo(vinfo_t *a, Source bsource, int bcount,
     diff = ((long)a->source) ^ ((long)bsource);
     if (diff != 0) {
         if ((diff & TimeMask) != 0) {
+            /* the frame_obj word unset here and set in 'b': joining stores
+               it (psyco_unfix), as with a constant joining a run-time
+               value. Set here and unset in 'b' never joins: the code there
+               doesn't test it. */
+            if (a == compatible_word_unset && is_runtime(bsource)) {
+                compatible_diff(result, a);
+                return true;
+            }
+            if (PsycoInstance_IsCompact(a) && is_runtime(bsource))
+                return compact_joins_real(a, bsource, bcount, result,
+                                          recdepth);
             /* a virtual int's value, known here and run-time in 'b': the same
                family, so a partial match like two different constants;
                otherwise counters that are still 0 on some paths start
@@ -2169,25 +2858,25 @@ compatible_array(vinfo_array_t *aa, int count, vinfo_array_t **result,
        shared structures. */
 
     /* special-case test. See comments below. */
-#define CHECK_FOR_NULL(a)                                             \
-    if (a != NULL) {                                                  \
-        if (psyco_compatible_keep_facts && is_megamorphic(a->source)) \
-            return false;                                             \
-        if (compatible_unused_fact(a, rt_parent))                     \
-            compatible_drops++;                                       \
-        else {                                                        \
-            /* if there is no proved progress, and 'a'                \
-               might just have been promoted,                         \
-               then we have to let compilation go on */               \
-            if (*result == NullArray && is_compiletime(a->source) &&  \
-                ((CompileTime_Get(a->source)->refcount1_flags &       \
-                  SkFlagFixed) != 0))                                 \
-                return false;                                         \
-            /* if we are not too deep in the array, then we might as  \
-               well try compiling with this extra information */      \
-            if (recdepth <= 2)                                        \
-                return false;                                         \
-        }                                                             \
+#define CHECK_FOR_NULL(a)                                            \
+    if (a != NULL) {                                                 \
+        if (le_compiler()->keep_facts && is_megamorphic(a->source))  \
+            return false;                                            \
+        if (compatible_unused_fact(a, rt_parent))                    \
+            compatible_drops++;                                      \
+        else {                                                       \
+            /* if there is no proved progress, and 'a'               \
+               might just have been promoted,                        \
+               then we have to let compilation go on */              \
+            if (*result == NullArray && is_compiletime(a->source) && \
+                ((CompileTime_Get(a->source)->refcount1_flags &      \
+                  SkFlagFixed) != 0))                                \
+                return false;                                        \
+            /* if we are not too deep in the array, then we might as \
+               well try compiling with this extra information */     \
+            if (recdepth <= 2)                                       \
+                return false;                                        \
+        }                                                            \
     }
 
     bool rt_parent = compatible_rt_parent;
@@ -2352,6 +3041,11 @@ fz_compatible_array(vinfo_array_t *aa, FrozenPsycoObject *fpo,
     fz_load_fpo_stack(fpo);
     compatible_rt_parent = false;
     ok = compatible_array(aa, fz_getopc(), &result->diff, aa, 0, false);
+    if (compatible_real_forms != NullArray &&
+        !real_forms_release(result->diff) && ok) {
+        fz_restore_invariant(fpo);
+        ok = false;
+    }
 
     /* free the linked list (it should already be free if 'ok') */
     while (cmpinternal.vcilink != &cmpinternal.sentinel) {
@@ -2455,7 +3149,7 @@ psyco_forget_dead_vars(PsycoObject *po, mergepoint_t *mp, bool unfix)
 /* whether a dead local's virtual value is made real at a merge point past
    its cap. Not a float, nor an int or a bool with a run-time value: each
    is one word, which a frame read (f_locals, a traceback:
-   frames.c:slot_locals) builds the object from through the call's map,
+   frames.c:record_locals) builds the object from through the call's record,
    as CPython shows it, and nothing can see when CPython frees one, while
    boxing it would cost an allocation on every pass. Where some states
    hold such a local as a virtual number and others as an object, the two
@@ -2463,14 +3157,15 @@ psyco_forget_dead_vars(PsycoObject *po, mergepoint_t *mp, bool unfix)
    constant once real, which costs nothing. Nor a resumed generator's
    frame word, which is no object to make but one its frame still holds;
    nor an id int, which would make its object real; nor a compact
-   instance, which is no virtual object: it is one block, the same in
-   every state, made real only where C code reaches it. */
+   instance, or a link or None, which is no virtual object: it is one
+   block, the same in every state, made real only where C code reaches
+   it. */
 static bool
 made_real_when_dead(vinfo_t *vi)
 {
     source_virtual_t *sv;
     if (vi == NULL || !is_virtualtime(vi->source) ||
-        PsycoInstance_IsCompact(vi))
+        psyco_block_word(vi) != NULL)
         return false;
     if (psyco_frame_word_index(vi) >= 0)
         return false;
@@ -2525,13 +3220,14 @@ psyco_make_dead_virtuals_real(PsycoObject *po, mergepoint_t *mp)
     return true;
 }
 
-/* Call alignment. Compiled code aligns its C calls
-   from the position of the return-address slot (STACK_DEPTH_SINCE_CALL),
-   and unification can't move that slot, so a state may only jump into a
-   block whose return address is at the same position mod 16. Only that
-   slot is compared: the frame locals stored under it (codegen.c) are
-   visited after it and must not decide the test, or a call with more
-   run-time arguments would take a block compiled for one with fewer. */
+/* The return address stays where the call pushed it: a state may only
+   jump into a block whose return-address slot is at the same position.
+   The callee's plain 'ret' then leaves the stack pointer where its
+   caller removes the arguments from, and the frame base above the
+   return address stays its caller's (frames.h). Only that slot is
+   compared: the frame locals stored under it (codegen.c) are visited
+   after it and must not decide the test, or a call with more run-time
+   arguments would take a block compiled for one with fewer. */
 typedef struct {
     vinfo_t *ret; /* the live state's return-address slot */
     int match;    /* -1 until it is visited */
@@ -2549,7 +3245,7 @@ static void
 compare_return_address(vinfo_t *a, RunTimeSource bsource, alignment_test_t *t)
 {
     if (a == t->ret)
-        t->match = (getstack(a->source) % 16) == (getstack(bsource) % 16);
+        t->match = getstack(a->source) == getstack(bsource);
 }
 
 /* One form for small ints and bools at merge points:
@@ -2893,6 +3589,99 @@ psyco_forget_signs(PsycoObject *po)
     return forget_signs(&po->vlocals);
 }
 
+/* whether local i of block snapshot 'b' is a compact block whose part
+   'part' (its layout or class) isn't the constant 'value' */
+static bool
+snapshot_differs(vinfo_array_t *b, int i, int part, long value)
+{
+    vinfo_t *v = INDEX_LOC_LOCALS_PLUS + i < b->count
+                     ? b->items[INDEX_LOC_LOCALS_PLUS + i]
+                     : NULL;
+    vinfo_t *w;
+    if (v == NULL || !PsycoInstance_IsCompact(v))
+        return false;
+    w = v->array->count > part ? v->array->items[part] : NULL;
+    return w == NULL || !is_compiletime(w->source) ||
+           CompileTime_Get(w->source)->value != value;
+}
+
+/* part 'part' of compact local i, a constant, made run-time where a block
+   in 'snapshots' (unfrozen as needed) has the local as a compact block
+   without it */
+static bool
+forget_unshared(PsycoObject *po, global_entries_t *ge,
+                vinfo_array_t **snapshots, int i, int part)
+{
+    vinfo_t *w = LOC_LOCALS_PLUS[i]->array->items[part];
+    long value;
+    int k;
+    if (w == NULL || !is_compiletime(w->source))
+        return false;
+    value = CompileTime_Get(w->source)->value;
+    for (k = 0; k < ge_count(ge); k++) {
+        FrozenPsycoObject *fpo = &ge_blocks(ge)[k]->snapshot;
+        if (snapshots[k] == NULL) {
+            snapshots[k] = array_new(fz_top_array_count(fpo));
+            fz_unfreeze(snapshots[k], fpo);
+        }
+        if (snapshot_differs(snapshots[k], i, part, value)) {
+            psyco_unfix(po, w);
+            return true;
+        }
+    }
+    return false;
+}
+
+/* At a loop head's later block (vcompiler.c:psyco_compile): a local that
+   is a compact block of a constant layout makes it run-time where a block
+   compiled there has the local as a compact block of another or a
+   run-time layout, as a block read from a slot has, and its class too,
+   by the same rule: so that the blocks later
+   passes read match that block instead of starting one of their own (or
+   joining a real object, made real each pass, compact_joins_real). A
+   local the loop doesn't change keeps them. Its next slot access checks
+   it again. Not a block laid out by its own code, which reads it through
+   what it was made. Returns whether anything changed. */
+DEFINEFN
+bool
+psyco_forget_layouts(PsycoObject *po, global_entries_t *ge)
+{
+    int n = le_code_nlocals(po->pr.co), nblocks = ge_count(ge);
+    vinfo_array_t **snapshots = NULL;
+    bool changed = false;
+    int i, k;
+    /* not in a promotion's compare at its own instruction: the layout
+       promoted there would be forgotten again, and the state would jump
+       back into the block that promoted it, forever */
+    if (le_compiler()->keep_facts)
+        return false;
+    for (i = 0; i < n; i++) {
+        vinfo_t *v = LOC_LOCALS_PLUS[i], *tp;
+        if (v == NULL || !PsycoInstance_IsCompact(v) ||
+            v->array->count <= iCOMPACT_LAYOUT)
+            continue;
+        tp = v->array->items[iOB_TYPE];
+        if (tp != NULL && is_compiletime(tp->source) &&
+            le_compact_type_own(
+                (PyTypeObject *)CompileTime_Get(tp->source)->value))
+            continue;
+        if (snapshots == NULL) {
+            snapshots = PyMem_Calloc(nblocks + 1, sizeof(*snapshots));
+            if (snapshots == NULL)
+                OUT_OF_MEMORY();
+        }
+        changed |= forget_unshared(po, ge, snapshots, i, iCOMPACT_LAYOUT);
+        changed |= forget_unshared(po, ge, snapshots, i, iOB_TYPE);
+    }
+    if (snapshots != NULL) {
+        for (k = 0; k < nblocks; k++)
+            if (snapshots[k] != NULL)
+                array_delete(snapshots[k], NULL);
+        PyMem_Free(snapshots);
+    }
+    return changed;
+}
+
 /* The cap's generalisation (vcompiler.c:mp_capped), in the
    locals only.
    - The value of each virtual int or bool becomes run-time
@@ -3026,8 +3815,10 @@ DEFINEVAR int psyco_cs_align_rejects = 0;
 /* The summary (dispatcher.h) holds only what compatible_array rejects on
    at the top level whatever else it finds: against a snapshot's run-time
    item that is neither megamorphic nor maybe-NULL, only a run-time one
-   passes (a constant joins only those); against a constant only a
-   constant, and against a virtual only a virtual; NULL, a megamorphic or
+   passes (a constant joins only those), or a compact block, which is
+   summarised as one, since it joins a real object made real
+   (compact_joins_real); against a constant only a constant, and against
+   a virtual only a virtual; NULL, a megamorphic or
    maybe-NULL item and anything past the first 64 accept anything. A
    shared item is compared as the item it is shared with, so the same
    holds for links. In the live state
@@ -3078,7 +3869,7 @@ summary_classes(vinfo_array_t *aa, int first, bool snapshot, unsigned long *c1,
             continue;
         if (is_compiletime(a->source))
             b1 |= 1UL << i;
-        else if (is_virtualtime(a->source)) {
+        else if (is_virtualtime(a->source) && !PsycoInstance_IsCompact(a)) {
             b1 |= 1UL << i;
             b0 |= 1UL << i;
         }
@@ -3149,10 +3940,142 @@ summary_rejects(fz_summary_t *a, CodeBufferObject *codebuf)
            ((f->p1 | f->p0) & ((a->p1 ^ f->p1) | (a->p0 ^ f->p0))) != 0;
 }
 
+/* The references the live state holds that a jump to the snapshot
+   'b' lets go (x64/idispatcher.c:data_free_unused): whether one of
+   them may run Python as it goes. Such a free is a call that can run
+   Python, which sets the frame_obj word, so a state whose word is unset
+   never jumps so to a block where it is unset too: that code wouldn't
+   test it. */
+typedef struct {
+    vinfo_t **kept;
+    int n, size;
+} kept_refs_t;
+
+static void
+kept_ref(vinfo_t *a, RunTimeSource bsource, kept_refs_t *k)
+{
+    if (!has_rtref(bsource) || !has_rtref(a->source))
+        return;
+    if (k->n == k->size) {
+        k->size = k->size ? 2 * k->size : 32;
+        k->kept = PyMem_Realloc(k->kept, k->size * sizeof(vinfo_t *));
+        if (k->kept == NULL)
+            OUT_OF_MEMORY();
+    }
+    k->kept[k->n++] = a;
+}
+
+static bool
+free_runs_python(vinfo_array_t *aa, kept_refs_t *k)
+{
+    int i, j;
+    for (i = 0; i < aa->count; i++) {
+        vinfo_t *a = aa->items[i];
+        if (a == NULL)
+            continue;
+        if (is_runtime(a->source) && has_rtref(a->source) &&
+            psyco_dealloc_may_run_python(Psyco_KnownType(a))) {
+            for (j = 0; j < k->n && k->kept[j] != a; j++);
+            if (j == k->n)
+                return true;
+        }
+        if (a->array != NullArray && free_runs_python(a->array, k))
+            return true;
+    }
+    return false;
+}
+
+static bool
+unset_join_frees(PsycoObject *po, CodeBufferObject *b)
+{
+    kept_refs_t k = {NULL, 0, 0};
+    bool r;
+    fz_find_runtimes(&po->vlocals, &b->snapshot, (fz_find_fn)&kept_ref, &k,
+                     false);
+    r = free_runs_python(&po->vlocals, &k);
+    PyMem_Free(k.kept);
+    return r;
+}
+
+/* the items met so far, in pairs */
+typedef struct {
+    vinfo_t *(*pairs)[2];
+    int n, cap;
+} same_seen_t;
+
+static bool
+same_items(vinfo_array_t *x, vinfo_array_t *y, same_seen_t *seen)
+{
+    int i, k;
+    if (x->count != y->count)
+        return false;
+    for (i = 0; i < x->count; i++) {
+        vinfo_t *a = x->items[i], *b = y->items[i];
+        if (a == NULL || b == NULL) {
+            if (a != b)
+                return false;
+            continue;
+        }
+        for (k = 0; k < seen->n; k++)
+            if (seen->pairs[k][0] == a || seen->pairs[k][1] == b)
+                break;
+        if (k < seen->n) {
+            /* shared alike: compared already */
+            if (seen->pairs[k][0] != a || seen->pairs[k][1] != b)
+                return false;
+            continue;
+        }
+        if (le_grow(&seen->pairs, &seen->cap, seen->n + 1, 32,
+                    sizeof *seen->pairs) < 0)
+            return false;
+        seen->pairs[seen->n][0] = a;
+        seen->pairs[seen->n++][1] = b;
+        if (is_compiletime(a->source)) {
+            source_known_t *p = CompileTime_Get(a->source), *q;
+            if (!is_compiletime(b->source))
+                return false;
+            q = CompileTime_Get(b->source);
+            if (p->value != q->value || (p->refcount1_flags & SkFlagMask) !=
+                                            (q->refcount1_flags & SkFlagMask))
+                return false;
+        }
+        else if (a->source != b->source)
+            return false;
+        if (!same_items(a->array, b->array, seen))
+            return false;
+    }
+    return true;
+}
+
+DEFINEFN bool
+psyco_same_snapshot(FrozenPsycoObject *a, FrozenPsycoObject *b)
+{
+    vinfo_array_t *x, *y;
+    same_seen_t seen = {NULL, 0, 0};
+    bool same;
+    if (a->fz_vlocals_opc == NULL || b->fz_vlocals_opc == NULL ||
+        a->fz_pyc_data != b->fz_pyc_data ||
+        a->fz_next_instr != b->fz_next_instr ||
+        get_stack_depth(a) != get_stack_depth(b) ||
+        a->fz_last_used_reg != b->fz_last_used_reg ||
+        fz_top_array_count(a) != fz_top_array_count(b))
+        return false;
+    x = array_new(fz_top_array_count(a));
+    fz_unfreeze(x, a);
+    y = array_new(fz_top_array_count(b));
+    fz_unfreeze(y, b);
+    same = same_items(x, y, &seen);
+    PyMem_Free(seen.pairs);
+    array_delete(x, NULL);
+    array_delete(y, NULL);
+    return same;
+}
+
 DEFINEFN
 vcompatible_t *
-psyco_compatible(PsycoObject *po, global_entries_t *patterns)
+psyco_compatible(PsycoObject *po, mergepoint_t *mp)
 {
+    global_entries_t *patterns = &mp->entries;
     static vcompatible_t
         result; /* argh, a global variable -- well, the rest of
                    the implementation is not re-entrant anyway */
@@ -3164,7 +4087,13 @@ psyco_compatible(PsycoObject *po, global_entries_t *patterns)
     int i;
     psyco_park_offer(NULL, NULL); /* the state may change from here */
     for (i = 0; i < le_code_nlocals(po->pr.co); i++) canonical_int(po, i);
-    compatible_drop_unused = !psyco_compatible_keep_facts;
+    compatible_drop_unused = !le_compiler()->keep_facts;
+    compatible_po = po;
+    compatible_mp = mp;
+    compatible_word_unset = psyco_frame_obj_word(po);
+    if (compatible_word_unset != NULL &&
+        !is_compiletime(compatible_word_unset->source))
+        compatible_word_unset = NULL;
     /* facts stamped since the last merge point are in use. 0 (all kept)
        at a call's entry, where the caller's facts about the arguments are
        what the callee specialises on, and in a respawned branch, which
@@ -3177,6 +4106,17 @@ psyco_compatible(PsycoObject *po, global_entries_t *patterns)
     while (i--) /* the most dummy algorithm: step by step in the list, */
     {           /* newest first, checking for a match at each step.    */
         CodeBufferObject *codebuf = ge_blocks(patterns)[i];
+        /* another compile's, not published yet: its code may not be
+           written */
+        if (codebuf->pending != NULL &&
+            codebuf->pending != le_compiler()->guard)
+            continue;
+        /* code that hands the frame to ceval at its first instruction
+           where it can (pycompiler.c) is never joined by code that
+           doesn't, nor joins it */
+        if (codebuf->snapshot.fz_pyc_data != NULL &&
+            codebuf->snapshot.fz_pyc_data->handing_off != po->pr.handing_off)
+            continue;
         if (!summarised) {
             summary_of(&summary, &po->vlocals, false);
             summarised = true;
@@ -3214,6 +4154,13 @@ psyco_compatible(PsycoObject *po, global_entries_t *patterns)
 #endif
                 fz_restore_invariant(&codebuf->snapshot);
                 array_release(result.diff);
+                continue;
+            }
+            if (result.diff == NullArray && compatible_word_unset != NULL &&
+                unset_join_frees(po, codebuf)) {
+                /* the jump's frees would need the word set, which the
+                   block there doesn't have */
+                fz_restore_invariant(&codebuf->snapshot);
                 continue;
             }
             if (result.diff == NullArray && compatible_drops > 0) {
@@ -3425,10 +4372,21 @@ remove_non_compiletime(vinfo_t *v, PsycoObject *po)
  the most used nodes moving up, is not implemented.
 */
 
+/* Each value's code starts with this, just before its entry (idispatcher.h:
+   PROMOTION_CASE_ENTRY) and then the code compiled for it. The
+   megamorphic version (key -1) has no entry; a value sent there without
+   code of its own (an alias, never listed) has an entry and a jump there. */
 typedef struct rt_local_buf_s {
     struct rt_local_buf_s *next;
     long key;
+    le_piece_t *piece;   /* the case's */
+    le_piece_t *link_to; /* the piece its entry's jne goes to */
+    unsigned char entry; /* the entry's size */
+    char alias;
 } rt_local_buf_t;
+#define CASE_ENTRY(buf) ((code_t *)((buf) + 1))
+/* the value's code, and the end of its entry's jne */
+#define CASE_CODE(buf) (CASE_ENTRY(buf) + (buf)->entry)
 
 struct rt_promotion_s { /* produced at compile time, read by the dispatcher */
     INTERNAL_PROMOTION_FIELDS
@@ -3436,10 +4394,17 @@ struct rt_promotion_s { /* produced at compile time, read by the dispatcher */
     parked_state_t state; /* before promotion, and the variable to promote */
 
     rt_local_buf_t *local_chained_list;
+    /* the values in the chain, in order (idispatcher.h), and the piece
+       the site's link goes to */
+    rt_local_buf_t *chain[PROMOTION_CHAIN_MAX];
+    le_piece_t *link_to;
     int forgotten; /* values whose code was freed (codemanager.c) */
     /* the times one of its cases was freed unused, and the last mark that
        counted one (codemanager.h, "Touch stubs") */
     unsigned char touch_frees;
+    /* values compiled at the site now, by compiles not yet listed: a
+       compile can lose the GIL to another thread's at the same site */
+    unsigned char compiling;
     unsigned long touch_freed_at;
     unsigned char pflags; /* PFlag..., which do_promotion switches on */
 #if LE_CODESTATS
@@ -3481,14 +4446,14 @@ lookup_old_promotion_values(rt_promotion_t *fs, long value)
             LE_RELOC_SLOT(&prevbuf->next);
             LE_RELOC_SLOT(&buf->next);
             LE_RELOC_SLOT(&fs->local_chained_list);
-            return (code_t *)(buf + 1);
+            return CASE_CODE(buf);
         }
         prevbuf = buf;
     }
     /* XXX the following condition is normally impossible,
        but see the XXX above. */
     if (fs->local_chained_list->key == value)
-        return (code_t *)(fs->local_chained_list + 1);
+        return CASE_CODE(fs->local_chained_list);
     return NULL;
 }
 
@@ -3503,11 +4468,11 @@ static int quick_lookup_counter = 0;
         else if ((quick_lookup_counter -= 13) >= 0) {             \
             for (buf = buf->next; buf != NULL; buf = buf->next) { \
                 if (buf->key == (value))                          \
-                    return (code_t *)(buf + 1);                   \
+                    return CASE_CODE(buf);                        \
             }                                                     \
             /* XXX workaround, see notes above about CPU cache */ \
             if ((fs)->local_chained_list->key == (value))         \
-                return (code_t *)((fs)->local_chained_list + 1);  \
+                return CASE_CODE((fs)->local_chained_list);       \
             res = NULL; /* not found */                           \
         }                                                         \
         else {                                                    \
@@ -3544,6 +4509,8 @@ lookup_count_previous_values(rt_promotion_t *fs, rt_local_buf_t **megabuf)
 }
 
 static code_t *
+promotion_case_code(rt_promotion_t *fs, long key);
+static code_t *
 do_promotion_internal_body(rt_promotion_t *fs, long key, source_known_t *sk);
 /* 'flags' are the constant's: with SkFlagPyObj, 'key' is an object. Out
    of line, as sigsetjmp would slow its callers (eval_hook.c) */
@@ -3552,7 +4519,7 @@ do_promotion_internal(rt_promotion_t *fs, long key, long flags)
 {
     code_t *r;
     le_compile_guard_t g;
-    le_piece_t *site_piece = le_current_piece;
+    le_piece_t *site_piece = le_compiler()->piece;
 #if LE_CODESTATS
     psyco_cs_promo_begin(fs->cs_site, key, (flags & SkFlagPyObj) != 0);
 #endif
@@ -3563,11 +4530,12 @@ do_promotion_internal(rt_promotion_t *fs, long key, long flags)
         /* the last try would take the emergency reserve: the site's
            megamorphic version, if it has one, runs any object instead (at
            a site of longs, -1 is a value, not that version's mark) */
+        fs->compiling--;
         if (g.tries == LE_GUARD_RETRIES && (flags & SkFlagPyObj))
             lookup_count_previous_values(fs, &megabuf);
         if (megabuf != NULL) {
             psyco_guard_pop(&g);
-            r = (code_t *)(megabuf + 1);
+            r = CASE_CODE(megabuf);
             goto done;
         }
         psyco_guard_retry(&g); /* the parked state is still whole */
@@ -3580,10 +4548,12 @@ do_promotion_internal(rt_promotion_t *fs, long key, long flags)
         le_piece_set_case(key, (flags & SkFlagPyObj) != 0, fs, site_piece);
         if (flags & SkFlagPyObj)
             Py_INCREF((PyObject *)key);
+        fs->compiling++;
         r = do_promotion_internal_body(fs, key, sk_new(key, flags));
         LE_PIECE_LEAVE();
     }
     psyco_guard_pop(&g);
+    fs->compiling--;
 done:
     LE_COMPILE_END(LE_ENTER_PROMOTION);
     r = psyco_code_moved(r);
@@ -3593,6 +4563,8 @@ done:
     return r;
 }
 
+static void
+promotion_case_begin(rt_promotion_t *fs, rt_local_buf_t *buf, long key);
 static code_t *
 do_promotion_internal_body(rt_promotion_t *fs, long key, source_known_t *sk)
 {
@@ -3601,6 +4573,7 @@ do_promotion_internal_body(rt_promotion_t *fs, long key, source_known_t *sk)
     PsycoObject *po = psyco_unpark(&fs->state, &v);
     mergepoint_t *mp;
     bool owned;
+    le_stub_frame_made(po);
 
     /* fix the value of 'v' */
     CHKTIME(v->source, RunTime); /* from run-time to compile-time */
@@ -3624,22 +4597,32 @@ do_promotion_internal_body(rt_promotion_t *fs, long key, source_known_t *sk)
         rt_local_buf_t *buf = (rt_local_buf_t *)start;
         code_t *code = (code_t *)(buf + 1);
         ALIGN_NO_FILL();
-        result = code;
         buf = ((rt_local_buf_t *)code) - 1;
+        promotion_case_begin(fs, buf, key);
+        result = CASE_CODE(buf);
 
         po->code = insn_code_label(LE_CS_PROMO_COUNTER(result));
+        psyco_stub_word_begin(po);
         /* a constant holds no run-time reference, so the one the value held
            is dropped on entry; the piece holds the object (sk_new) */
         if (owned)
             psyco_decref_c(po, (PyObject *)key);
-        psyco_compatible_keep_facts = true;
+        le_compiler()->keep_facts = true;
         psyco_park_offer(&fs->state, po);
         codeend = psyco_compile(po, mp, false);
         psyco_park_offer(NULL, NULL);
-        psyco_compatible_keep_facts = false;
+        le_compiler()->keep_facts = false;
         CLOSE_CODE("promotion", start, codeend);
 
-        /* listed only once compiled */
+        /* listed only once compiled; another compile may have listed the
+           value meanwhile, and this one's code goes */
+        {
+            code_t *listed = promotion_case_code(fs, key);
+            if (listed != NULL) {
+                psyco_guard_undo();
+                return listed;
+            }
+        }
         buf->next = fs->local_chained_list;
         buf->key = key;
         fs->local_chained_list = buf;
@@ -3665,7 +4648,7 @@ detected_megamorphic_pyobj_site(rt_promotion_t *fs, bool interpret)
     if (sigsetjmp(g.env, 0) != 0)
         psyco_guard_retry(&g);
     {
-        le_piece_t *site_piece = le_current_piece;
+        le_piece_t *site_piece = le_compiler()->piece;
         LE_PIECE_ENTER(site_piece == NULL
                            ? NULL
                            : le_piece_begin(site_piece->x, site_piece));
@@ -3690,6 +4673,7 @@ detected_megamorphic_body(rt_promotion_t *fs, bool interpret)
     vinfo_t *v;
     PsycoObject *po = psyco_unpark(&fs->state, &v);
     mergepoint_t *mp;
+    le_stub_frame_made(po);
 
     /* mark 'v' as megamorphic */
     CHKTIME(v->source, RunTime);
@@ -3706,13 +4690,23 @@ detected_megamorphic_body(rt_promotion_t *fs, bool interpret)
         ALIGN_NO_FILL();
         result = code;
         buf = ((rt_local_buf_t *)code) - 1;
+        memset(buf, 0, sizeof(*buf));
+        buf->piece = le_compiler()->piece;
 
         po->code = insn_code_label(LE_CS_PROMO_COUNTER(result));
-        psyco_compatible_keep_facts = true;
+        psyco_stub_word_begin(po);
+        le_compiler()->keep_facts = true;
         codeend = psyco_compile(po, mp, false);
-        psyco_compatible_keep_facts = false;
+        le_compiler()->keep_facts = false;
         CLOSE_CODE("megamorphic", start, codeend);
 
+        {
+            code_t *listed = promotion_case_code(fs, -1);
+            if (listed != NULL) {
+                psyco_guard_undo();
+                return listed;
+            }
+        }
         buf->next = fs->local_chained_list;
         buf->key = -1; /* use (PyObject*)(-1) as a marker */
         fs->local_chained_list = buf;
@@ -3730,68 +4724,215 @@ promotion_case_code(rt_promotion_t *fs, long key)
     rt_local_buf_t *buf;
     for (buf = fs->local_chained_list; buf != NULL; buf = buf->next)
         if (buf->key == key)
-            return (code_t *)(buf + 1);
+            return CASE_CODE(buf);
     return NULL;
 }
 
 /* The polymorphic inline cache (idispatcher.h). */
-#define CHAIN_ENTRY(fs, i) ((fs)->chain + (i) * PROMOTION_ENTRY_SIZE)
 #define CHAIN_COUNT(fs) ((fs)->ncached > 0 ? (fs)->ncached - 1 : 0)
 
-static void
-promotion_chain_end(rt_promotion_t *fs)
+/* the piece the site is in */
+static le_piece_t *
+promotion_site_piece(rt_promotion_t *fs)
 {
-    code_t *end = CHAIN_ENTRY(fs, CHAIN_COUNT(fs));
-    if (fs->fallback != NULL)
-        ipromotion_write_jump(end, fs->fallback);
-    else
-        ipromotion_write_miss(end, fs->reg, ((stub_record_t *)fs) - 1);
-}
-
-/* a chain with room for 'n' entries, holding the current ones */
-static void
-promotion_need_chain(rt_promotion_t *fs, int n)
-{
-    int i, cap;
-    code_t *chain;
-    if (fs->chain != NULL && fs->chaincap >= n)
-        return;
-    cap = fs->chain == NULL && n <= 1 ? 1 : PROMOTION_CHAIN_MAX;
-    chain = stub_pool_reserve(PROMOTION_CHAIN_SIZE(cap));
-    POOL_OWNER->stub_pool += PROMOTION_CHAIN_SIZE(cap);
-    for (i = 0; i < CHAIN_COUNT(fs); i++) {
-        long value;
-        code_t *target;
-        ipromotion_read_entry(CHAIN_ENTRY(fs, i), &value, &target);
-        ipromotion_write_entry(chain + i * PROMOTION_ENTRY_SIZE, fs->reg,
-                               value, target);
-#if ALL_CHECKS
-        {
-            long v2;
-            code_t *t2;
-            ipromotion_read_entry(chain + i * PROMOTION_ENTRY_SIZE, &v2, &t2);
-            extra_assert(v2 == value && t2 == target);
-        }
-#endif
-    }
-    fs->chain = chain;
-    LE_RELOC_SLOT(&fs->chain);
-    fs->chaincap = cap;
-    promotion_chain_end(fs);
-    /* overwrites the start of the site's own miss path */
-    ipromotion_write_jump(
-        fs->jump_if_equal_code + ENTRY_SIZE(fs->jump_if_equal_code), chain);
+    return (((stub_record_t *)fs) - 1)->piece;
 }
 
 /* the site's megamorphic version, or NULL */
-static code_t *
-promotion_mega_target(rt_promotion_t *fs)
+static rt_local_buf_t *
+promotion_mega_buf(rt_promotion_t *fs)
 {
     rt_local_buf_t *buf;
     for (buf = fs->local_chained_list; buf != NULL; buf = buf->next)
-        if (buf->key == -1)
-            return (code_t *)(buf + 1);
+        if (buf->key == -1 && buf->entry == 0)
+            return buf;
     return NULL;
+}
+
+static code_t *
+promotion_mega_target(rt_promotion_t *fs)
+{
+    rt_local_buf_t *buf = promotion_mega_buf(fs);
+    return buf != NULL ? CASE_CODE(buf) : NULL;
+}
+
+/* The case's entry, written by its compile at 'buf + 1', the start of its
+   code, going on to the site's miss path until it is in the chain */
+static void
+promotion_case_begin(rt_promotion_t *fs, rt_local_buf_t *buf, long key)
+{
+    code_t *code = CASE_ENTRY(buf);
+    le_piece_t *site = promotion_site_piece(fs);
+    memset(buf, 0, sizeof(*buf));
+    buf->key = key;
+    buf->piece = le_compiler()->piece;
+    le_trace_begin_simple_code(code);
+    PROMOTION_CASE_ENTRY(fs->reg, key, fs->miss);
+    le_trace_end_simple_code(code);
+    buf->entry = (unsigned char)(code - CASE_ENTRY(buf));
+    buf->link_to = site;
+    le_edge_add(buf->piece, site, 1);
+}
+
+/* a value sent to the megamorphic version 'mega' without code of its own
+   gets a piece holding its entry and a jump there; NULL with no memory */
+static rt_local_buf_t *
+promotion_alias_body(rt_promotion_t *fs, long value, rt_local_buf_t *mega)
+{
+    le_piece_t *site = promotion_site_piece(fs);
+    code_t *limit, *start = psyco_code_open(&limit);
+    code_t *code = start + sizeof(rt_local_buf_t);
+    rt_local_buf_t *buf;
+    ALIGN_NO_FILL();
+    buf = ((rt_local_buf_t *)code) - 1;
+    promotion_case_begin(fs, buf, value);
+    buf->alias = 1;
+    code = CASE_CODE(buf);
+    le_trace_begin_simple_code(code);
+    JUMP_TO(CASE_CODE(mega));
+    le_trace_end_simple_code(code);
+    le_edge_add(buf->piece, mega->piece, 0);
+    /* only the chain's links hold it */
+    le_edge_drop(site, buf->piece, 0);
+    CLOSE_CODE("promotion", start, code);
+    return buf;
+}
+
+static __attribute__((noinline)) rt_local_buf_t *
+promotion_alias(rt_promotion_t *fs, long value, rt_local_buf_t *mega)
+{
+    le_compile_guard_t g;
+    le_piece_t *site = promotion_site_piece(fs);
+    rt_local_buf_t *volatile buf = NULL;
+    if (site == NULL)
+        return NULL; /* nothing to link it from would hold it */
+    {
+        LE_COMPILE_BEGIN(LE_ENTER_PROMOTION);
+        psyco_guard_push(&g);
+        if (sigsetjmp(g.env, 0) == 0) {
+            LE_PIECE_ENTER(le_piece_begin(site->x, site));
+            if (le_compiler()->piece != site)
+                buf = promotion_alias_body(fs, value, mega);
+            LE_PIECE_LEAVE();
+        }
+        psyco_guard_pop(&g);
+        LE_COMPILE_END(LE_ENTER_PROMOTION);
+    }
+    if (buf == NULL)
+        return NULL;
+    return ((rt_local_buf_t *)psyco_code_moved(CASE_ENTRY(buf))) - 1;
+}
+
+/* the chain's node for 'value', whose code is 'target', or NULL */
+static rt_local_buf_t *
+promotion_node(rt_promotion_t *fs, long value, code_t *target)
+{
+    rt_local_buf_t *buf, *mega;
+    int i;
+    for (buf = fs->local_chained_list; buf != NULL; buf = buf->next)
+        if (buf->key == value && buf->entry != 0 && CASE_CODE(buf) == target)
+            return buf;
+    for (i = 0; i < CHAIN_COUNT(fs); i++)
+        if (fs->chain[i]->alias && fs->chain[i]->key == value)
+            return fs->chain[i];
+    mega = promotion_mega_buf(fs);
+    if (mega != NULL && target == CASE_CODE(mega))
+        return promotion_alias(fs, value, mega);
+    return NULL;
+}
+
+/* where a node's code goes on for its value */
+static code_t *
+node_target(rt_promotion_t *fs, rt_local_buf_t *buf)
+{
+    return buf->alias ? promotion_mega_target(fs) : CASE_CODE(buf);
+}
+
+/* the jump whose rel32 ends at 'end', in the piece 'from', whose edge goes
+   to '*to', goes to 'target' in the piece 'piece' */
+static void
+link_point(code_t *end, le_piece_t *from, le_piece_t **to, code_t *target,
+           le_piece_t *piece)
+{
+    if (le_jump_target(end) != target)
+        le_patch_rel32(end, target);
+    if (*to != piece) {
+        le_edge_add(from, piece, 1);
+        le_edge_drop(from, *to, 1);
+        *to = piece;
+    }
+}
+
+/* the values the cache holds, the inline one first */
+typedef struct {
+    long value;
+    code_t *target;
+    rt_local_buf_t *node; /* in the chain, or NULL */
+} cache_item_t;
+
+static int
+promotion_cache_get(rt_promotion_t *fs, cache_item_t *items)
+{
+    int i, n = 0;
+    if (fs->ncached > 0) {
+        ipromotion_read_entry(fs->jump_if_equal_code, &items[0].value,
+                              &items[0].target);
+        items[0].node = NULL;
+        n = 1;
+    }
+    for (i = 0; i < CHAIN_COUNT(fs); i++, n++) {
+        items[n].node = fs->chain[i];
+        items[n].value = fs->chain[i]->key;
+        items[n].target = node_target(fs, fs->chain[i]);
+    }
+    return n;
+}
+
+/* the cache holds 'items': the first inline, the others' nodes linked in
+   order, and those that left the chain go to the miss path */
+static void
+promotion_cache_set(rt_promotion_t *fs, cache_item_t *items, int n)
+{
+    le_piece_t *site = promotion_site_piece(fs);
+    rt_local_buf_t *chain[PROMOTION_CHAIN_MAX];
+    rt_local_buf_t *mega;
+    code_t *end, *link = fs->miss;
+    le_piece_t *from = site, **to = &fs->link_to;
+    int i, j, m = 0;
+    for (i = 1; i < n; i++)
+        if (items[i].node != NULL && m < PROMOTION_CHAIN_MAX)
+            chain[m++] = items[i].node;
+    for (i = 0; i < CHAIN_COUNT(fs); i++) {
+        rt_local_buf_t *b = fs->chain[i];
+        for (j = 0; j < m && chain[j] != b; j++);
+        if (j == m)
+            link_point(CASE_CODE(b), b->piece, &b->link_to, fs->miss, site);
+    }
+    if (n == 0)
+        ipromotion_update_entry(
+            fs->jump_if_equal_code, 0,
+            fs->jump_if_equal_code + ENTRY_SIZE(fs->jump_if_equal_code));
+    else
+        ipromotion_update_entry(fs->jump_if_equal_code, items[0].value,
+                                items[0].target);
+    for (i = 0; i < m; i++) {
+        link_point(link, from, to, CASE_ENTRY(chain[i]), chain[i]->piece);
+        fs->chain[i] = chain[i];
+        LE_RELOC_SLOT(&fs->chain[i]);
+        link = CASE_CODE(chain[i]);
+        from = chain[i]->piece;
+        to = &chain[i]->link_to;
+    }
+    for (; i < PROMOTION_CHAIN_MAX; i++) fs->chain[i] = NULL;
+    end = fs->miss;
+    mega = promotion_mega_buf(fs);
+    if (fs->fallback != NULL)
+        end = fs->fallback;
+    link_point(link, from, to, end,
+               end == fs->miss ? site
+               : mega != NULL  ? mega->piece
+                               : NULL);
+    fs->ncached = (unsigned char)(n > 0 ? 1 + m : 0);
 }
 
 /* the site jumps to 'target' when it sees 'value'. A full cache gives the
@@ -3803,42 +4944,30 @@ promotion_mega_target(rt_promotion_t *fs)
 static void
 promotion_cache_add(rt_promotion_t *fs, long value, code_t *target)
 {
+    cache_item_t items[1 + PROMOTION_CHAIN_MAX];
+    int i, n;
     /* back in the cache: no longer armed */
-    if (le_current_piece != NULL && le_current_piece->narmed > 0)
+    if (le_compiler()->piece != NULL && le_compiler()->piece->narmed > 0)
         le_case_touch(fs, value);
-    if (fs->ncached == 0) {
-        ipromotion_update_entry(fs->jump_if_equal_code, value, target);
-        fs->ncached = 1;
-    }
-    else if (fs->ncached <= PROMOTION_CHAIN_MAX) {
-        promotion_need_chain(fs, fs->ncached);
-        ipromotion_write_entry(CHAIN_ENTRY(fs, fs->ncached - 1), fs->reg,
-                               value, target);
-        fs->ncached++;
-        promotion_chain_end(fs);
-    }
+    n = promotion_cache_get(fs, items);
+    if (n < 1 + PROMOTION_CHAIN_MAX)
+        i = n++;
     else {
         /* full */
         code_t *mega = promotion_mega_target(fs);
-        code_t *slot = NULL;
-        int i;
-        for (i = -1; mega != NULL && slot == NULL && i < PROMOTION_CHAIN_MAX;
-             i++) {
-            code_t *entry =
-                i < 0 ? fs->jump_if_equal_code : CHAIN_ENTRY(fs, i);
-            long v;
-            code_t *t;
-            ipromotion_read_entry(entry, &v, &t);
-            if (t == mega)
-                slot = entry;
-        }
-        if (slot == NULL) {
+        for (i = 0; mega != NULL && i < n && items[i].target != mega; i++);
+        if (mega == NULL || i == n) {
             if (target == mega)
                 return; /* every slot holds a value with code of its own */
-            slot = CHAIN_ENTRY(fs, PROMOTION_CHAIN_MAX - 1);
+            i = n - 1;
         }
-        ipromotion_update_entry(slot, value, target);
     }
+    items[i].value = value;
+    items[i].target = target;
+    items[i].node = NULL;
+    if (i > 0 && (items[i].node = promotion_node(fs, value, target)) == NULL)
+        return;
+    promotion_cache_set(fs, items, n);
 }
 
 /* the site will compile no more values: every value the cache doesn't hold
@@ -3850,51 +4979,39 @@ static void
 promotion_cache_fallback(rt_promotion_t *fs, code_t *mega)
 {
     if (fs->fallback == NULL) {
-        rt_local_buf_t *bufs[1 + PROMOTION_CHAIN_MAX];
+        cache_item_t items[1 + PROMOTION_CHAIN_MAX];
         rt_local_buf_t *buf;
-        int i, n = 0;
+        int n = 0;
         fs->fallback = mega;
         LE_RELOC_SLOT(&fs->fallback);
         for (buf = fs->local_chained_list; buf != NULL; buf = buf->next)
             if (buf->key != -1) {
                 extra_assert(n < 1 + PROMOTION_CHAIN_MAX);
-                if (n < 1 + PROMOTION_CHAIN_MAX)
-                    bufs[n++] = buf;
+                if (n < 1 + PROMOTION_CHAIN_MAX) {
+                    if (le_compiler()->piece != NULL &&
+                        le_compiler()->piece->narmed > 0)
+                        le_case_touch(fs, buf->key);
+                    items[n].value = buf->key;
+                    items[n].target = CASE_CODE(buf);
+                    items[n].node = buf;
+                    n++;
+                }
             }
-        fs->ncached = 0;
-        for (i = 0; i < n; i++)
-            promotion_cache_add(fs, bufs[i]->key, (code_t *)(bufs[i] + 1));
-        if (fs->chain == NULL)
-            promotion_need_chain(fs, 0);
-        else
-            promotion_chain_end(fs);
+        promotion_cache_set(fs, items, n);
     }
 }
 
-/* the cache no longer holds 'key': the entries after it move up */
+/* the cache no longer holds 'key': the values after it move up */
 static void
 promotion_cache_forget(rt_promotion_t *fs, long key)
 {
-    long values[1 + PROMOTION_CHAIN_MAX];
-    code_t *targets[1 + PROMOTION_CHAIN_MAX];
-    int i, n = 0, count = fs->ncached;
-    for (i = 0; i < count; i++) {
-        code_t *entry =
-            i == 0 ? fs->jump_if_equal_code : CHAIN_ENTRY(fs, i - 1);
-        ipromotion_read_entry(entry, &values[n], &targets[n]);
-        if (values[n] != key)
-            n++;
-    }
-    if (n == count)
-        return;
-    /* empty, as ipromotion_finish wrote it */
-    ipromotion_update_entry(
-        fs->jump_if_equal_code, 0,
-        fs->jump_if_equal_code + ENTRY_SIZE(fs->jump_if_equal_code));
-    fs->ncached = 0;
-    for (i = 0; i < n; i++) promotion_cache_add(fs, values[i], targets[i]);
-    if (fs->chain != NULL)
-        promotion_chain_end(fs);
+    cache_item_t items[1 + PROMOTION_CHAIN_MAX];
+    int i, m = 0, n = promotion_cache_get(fs, items);
+    for (i = 0; i < n; i++)
+        if (items[i].value != key)
+            items[m++] = items[i];
+    if (m < n)
+        promotion_cache_set(fs, items, m);
 }
 
 /* the versions of deprecated layouts at layout site fs dropped, as a
@@ -3932,7 +5049,7 @@ do_promotion(rt_promotion_t *fs, long key)
 #if LE_CODESTATS
     psyco_cs_promo_miss(fs->cs_site);
 #endif
-    if (le_current_piece != NULL && le_current_piece->narmed > 0 &&
+    if (le_compiler()->piece != NULL && le_compiler()->piece->narmed > 0 &&
         le_case_touch(fs, key) &&
         (result = promotion_case_code(fs, key)) != NULL) {
         promotion_cache_add(fs, key, result);
@@ -3946,7 +5063,8 @@ do_promotion(rt_promotion_t *fs, long key)
         rt_local_buf_t *megabuf = NULL;
         bool past_max =
             (pflags & (PFlagMegamorphic | PFlagFused)) &&
-            lookup_count_previous_values(fs, &megabuf) >= MEGAMORPHIC_MAX;
+            lookup_count_previous_values(fs, &megabuf) + fs->compiling >=
+                MEGAMORPHIC_MAX;
         bool not_static_type =
             (pflags & PFlagStaticType) &&
             (!LE_TYPE_CHECK((PyObject *)key) ||
@@ -3959,7 +5077,7 @@ do_promotion(rt_promotion_t *fs, long key)
         }
         if ((pflags & PFlagMegamorphic) && (past_max || not_static_type)) {
             if (megabuf != NULL)
-                result = (code_t *)(megabuf + 1);
+                result = CASE_CODE(megabuf);
             else
                 result = detected_megamorphic_pyobj_site(
                     fs, (pflags & PFlagInterpret) != 0);
@@ -4133,6 +5251,19 @@ psyco_unfix(PsycoObject *po, vinfo_t *vi)
     /* Convert 'vi' from compile-time to run-time variable. */
     vinfo_t *newvi;
     source_known_t *sk;
+    if (vi == psyco_frame_obj_word(po)) {
+        /* the frame_obj word, which lives in its own slot */
+        psyco_frame_obj_word_set(po);
+        return;
+    }
+    if (PsycoInstance_IsCompact(vi)) {
+        /* a block joining a real object (compact_joins_real); what the
+           merge point keeps borrows nothing (vcompiler.c:psyco_compile),
+           so making it real can't fail */
+        bool ok = compute_vinfo(vi, po);
+        psyco_assert(ok);
+        return;
+    }
     CHKTIME(vi->source, CompileTime);
 
     /* forget all sub-items of the compile-time 'vi',

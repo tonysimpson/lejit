@@ -642,6 +642,12 @@ def gc_generation0(s):
     return _field(s, '_gc_runtime_state', 'generation0', missing=False)
 
 
+def gc_state_in_interp(s):
+    """the interpreter state holds the GC's state (struct _is's gc, with
+    the collecting flag its collector sets), not the runtime state"""
+    return _field(s, '_is', 'gc')
+
+
 def gc_head_two_words(fields):
     """PyGC_Head's fields are the words _gc_next and _gc_prev; _gc_next may
     be declared through _Py_ALIGNED_DEF(N, uintptr_t), which keeps its size
@@ -1344,6 +1350,13 @@ def signals_pending(s):
     return _field(s, '_ceval_runtime_state', 'signals_pending')
 
 
+def pending_finishing(s):
+    """the runtime refuses new pending calls, printing an error, once
+    finalisation has run the last ones, before Py_IsFinalizing is true
+    (struct _pending_calls has finishing)"""
+    return _field(s, '_pending_calls', 'finishing', missing=False)
+
+
 def eval_frame_handle_pending(s):
     """eval_breaker is in the interpreter's ceval state, and ceval handles
     it in the static eval_frame_handle_pending"""
@@ -1913,6 +1926,7 @@ STATE = [
     ('GENERATOR_RETURN_KIND', generator_return_kind),
     ('LAST_PROFILED_FRAME', last_profiled_frame),
     ('SIGNALS_PENDING', signals_pending),
+    ('PENDING_FINISHING', pending_finishing),
     ('EVAL_FRAME_HANDLE_PENDING', eval_frame_handle_pending),
     ('INTERP_RECURSION_LIMIT', interp_recursion_limit),
     ('RECURSION_REMAINING', recursion_remaining),
@@ -1922,6 +1936,7 @@ STATE = [
     ('GC_TRACKED_BY_NEXT', gc_tracked_by_next),
     ('GC_HEAD_INTERNAL', gc_head_internal),
     ('GC_GENERATION0', gc_generation0),
+    ('GC_STATE_IN_INTERP', gc_state_in_interp),
     ('MONITORING', monitoring),
     ('INTERP_MONITORING_VERSION', interp_monitoring_version),
     ('THREAD_LOCAL_TSTATE', thread_local_tstate),
@@ -2047,11 +2062,72 @@ CEVAL = [
                                                         'PyExceptionInstance_Check(fixed_cause)'))),
 ]
 
+
+# close, throw, drop and async generators' awaitables
+def gen_close_returns_value(s):
+    """close() of a generator whose body returns while closing returns
+    the value it returned, not None (gen_close)"""
+    path = 'Objects/genobject.c'
+    a = _body_has(s, path, 'gen_close', '_PyGen_FetchStopIterationValue')
+    b = _body_has(s, path, 'gen_close', '== PYGEN_RETURN')
+    return a[0] or b[0], a[1]
+
+
+def agen_origin_or_finalizer(s):
+    """an async generator keeps its finalizer hook in
+    ag_origin_or_finalizer (_PyGenObject_HEAD's), not ag_finalizer"""
+    for path in s.headers:
+        with open(os.path.join(s.src, path), encoding='latin-1') as f:
+            text = ''.join(f.read().split())
+        if 'prefix##_origin_or_finalizer;' in text:
+            return True, '%s: ag_origin_or_finalizer' % path
+    return False, 'every header: ag_origin_or_finalizer'
+
+
+AWAITABLES = [
+    ('GEN_CLOSE_RETURNS_VALUE', gen_close_returns_value),
+    ('GEN_CLOSE_SEND_EX2', D('close() resumes the body through gen_send_ex2, so a body that returns while closing raises nothing, an async generator\'s included, where gen_send_ex made StopIteration or StopAsyncIteration of it',
+                             lambda s: _body_has(s, 'Objects/genobject.c', 'gen_close', 'gen_send_ex2('))),
+    ('GEN_THROW_ARGS_DEPRECATED', D('throw() with more than one argument warns that the (type, exc, tb) signature is deprecated',
+                                    lambda s: _body_has(s, 'Objects/genobject.c', 'gen_throw', 'PyExc_DeprecationWarning'))),
+    ('GEN_THROW_STATE_FIRST', D('throw() tests whether the generator is running, or is a finished coroutine, before it checks what is thrown (_gen_throw)',
+                                lambda s: _body_has(s, 'Objects/genobject.c', '_gen_throw', 'gen_raise_already_executing_error'))),
+    ('AGEN_ORIGIN_OR_FINALIZER', agen_origin_or_finalizer),
+    ('AGEN_THROW_CHECKS_RUNNING', D('throw() of what __anext__() or asend() gives claims its async generator as its send does ("anext(): asynchronous generator is already running"), and the send that finds it running closes the awaitable',
+                                    lambda s: _body_has(s, 'Objects/genobject.c', 'async_gen_asend_throw', '"anext(): asynchronous generator is already running"'))),
+    ('AGEN_AWAITABLE_CLOSE_THROWS', D('close() of what __anext__(), asend(), athrow() or aclose() gives throws GeneratorExit into the async generator, not only marking itself closed',
+                                      lambda s: _body_has(s, 'Objects/genobject.c', 'async_gen_asend_close', 'PyExc_GeneratorExit', missing=False))),
+    ('AGEN_AWAITABLE_UNAWAITED', D('what asend(), athrow() or aclose() gives, freed never awaited, warns "coroutine method ... was never awaited"',
+                                   lambda s: _file_has(s, 'Objects/genobject.c', '_PyErr_WarnUnawaitedAgenMethod'))),
+    ('ATHROW_ARGS_DEPRECATED', D('athrow() with more than one argument warns that the (type, exc, tb) signature is deprecated',
+                                 lambda s: _body_has(s, 'Objects/genobject.c', 'async_gen_athrow', 'PyExc_DeprecationWarning'))),
+    ('ATHROW_ARGS_AT_CREATION', D('athrow() unpacks its arguments as it makes its awaitable, not at the awaitable\'s first send',
+                                  lambda s: _body_has(s, 'Objects/genobject.c', 'async_gen_athrow_new', 'PyArg_UnpackTuple'))),
+    ('AGEN_AWAITABLE_CLAIMS_RUNNING', D('what athrow() and aclose() give checks a value sent at its first send before whether its async generator is running or closed, and a send of its own after that which ends in an error closes it',
+                                        lambda s: _body_has(s, 'Objects/genobject.c', 'async_gen_athrow_send', 'async_gen_try_claim_running'))),
+    ('UNAWAITED_WARNING_SOURCE', D('the "coroutine ... was never awaited" warning CPython gives itself, where warnings._warn_unawaited_coroutine can\'t, names the coroutine in full and has it as its source; else its name is cut to 50 characters and there is no source',
+                                   lambda s: _body_has(s, 'Python/_warnings.c', '_PyErr_WarnUnawaitedCoroutine', '_PyErr_WarnFormat(coro'))),
+    ('AGEN_AWAITABLE_GEN_MEMBER', D('what asend() and athrow() give show their async generator as aga_gen',
+                                    lambda s: _file_has(s, 'Objects/genobject.c', '"aga_gen"'))),
+]
+
 # the opcodes that some CPython lacks
+# what a real generator's steps leave to the code that runs them
+REAL_GENERATORS = [
+    ('GEN_SEND_RESTORES_EXC_INFO', D('the code that steps a generator unlinks its exception state from the thread\'s itself when the frame returns (gen_send_ex2, or gen_send_ex before it), so a step made in the eval hook must leave it linked',
+                                     lambda s: _first_body_has(s, [('Objects/genobject.c', 'gen_send_ex2'), ('Objects/genobject.c', 'gen_send_ex')], 'tstate->exc_info = gen->gi_exc_state.previous_item;'))),
+    ('GEN_SEND_CHAINS_THROWN', D('the code that steps a generator makes the exception its own state handles the context of one thrown in, dropping the traceback it came with (gen_send_ex2, or gen_send_ex before it, call _PyErr_ChainStackItem)',
+                                 lambda s: _first_body_has(s, [('Objects/genobject.c', 'gen_send_ex2'), ('Objects/genobject.c', 'gen_send_ex')], '_PyErr_ChainStackItem('))),
+    ('GEN_SEND_CONVERTS_STOPITERATION', D('the code that steps a generator turns the StopIteration its body raised into RuntimeError (gen_send_ex2, or gen_send_ex before it), not the body\'s own handler',
+                                          lambda s: _first_body_has(s, [('Objects/genobject.c', 'gen_send_ex2'), ('Objects/genobject.c', 'gen_send_ex')], '"generator raised StopIteration"'))),
+    ('GEN_ITERNEXT_SILENT_END', D('a generator\'s tp_iternext ends with no StopIteration set where its body returned None, so a traced for loop over it sees no exception event; before, gen_send_ex set one',
+                                  lambda s: _body_has(s, 'Objects/genobject.c', 'gen_iternext', 'result != Py_None'))),
+]
+
 OPCODE_FEATURES = [('OPCODE_' + op, _opcode(op)) for op in OPCODES + CASE_OPCODES]
 
 FEATURES = (C_API + BYTECODE + FRAMES + TYPES + STATE + ABSTRACT + OBJECTS
-            + CEVAL + OPCODE_FEATURES)
+            + CEVAL + REAL_GENERATORS + AWAITABLES + OPCODE_FEATURES)
 
 
 def describe(detector):

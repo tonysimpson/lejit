@@ -13,10 +13,12 @@
  * holder counts its reference in the block's count (compact.h), as an
  * object's reference count is kept. A block is freed as its count reaches
  * zero (le_block_dealloc). Cycles of blocks are found as CPython finds its
- * own, by trial deletion (cycles_find), and made real, so that CPython's
- * collector frees them, running finalisers and weakref callbacks as it
- * does for its own cycles and counting them in gc.collect()'s result.
- * Every block not made real is listed, so that the finder finds them.
+ * own, by trial deletion (cycles_find), and freed as its collector would
+ * free them, counted in gc.collect()'s result (dead_free); a cycle whose
+ * death something can see is made real instead, so that CPython's
+ * collector frees it, running finalisers and weakref callbacks as it
+ * does for its own cycles. Every block not made real is listed, so that
+ * the finder finds them.
  */
 #include "compact.h"
 #include "Objects/pobject.h"
@@ -26,6 +28,7 @@
 #include "arenas.h"
 #include "Python/pyruntime.h"
 #include "mechanisms/store_gc.h"
+#include "codemanager.h"
 #include <sys/mman.h>
 
 static bool heap_ready = false;
@@ -290,12 +293,17 @@ block_links(le_compact_t *c, void (*see)(uintptr_t, void *), void *arg)
     if (l->ops != NULL)
         return;
     for (left = l->refs; left != 0; left &= left - 1)
-        see(c->slots[__builtin_ctz(left)], arg);
+        if (c->slots[__builtin_ctz(left)] != 0)
+            see(c->slots[__builtin_ctz(left)], arg);
     if (l->var_refs) {
         var_run(c, l, &run);
         for (i = 0; i < run.n; i++) see(run.words[i], arg);
     }
 }
+
+/* what each type's blocks are (le_storage_t), below */
+static const le_storage_t instance_storage, tuple_storage, list_storage,
+    set_storage, dict_storage;
 
 /*** The cycle finder ***/
 
@@ -370,6 +378,310 @@ frame_holds(void *value, int form, int owned, void *arg)
     return 0;
 }
 
+/* Dead blocks freed directly. A dead cycle of blocks whose death nothing
+   can see is freed as CPython's collector frees its own (delete_garbage):
+   each block in turn, unless freed already, held while what it holds is
+   let go of (tp_clear), then dropped, so the rest go as their deallocs
+   take them (le_block_dealloc). It is counted as the objects CPython's
+   collector would count, had it been made real. Every dead block linked to
+   one whose death can be seen is made real instead, with the cycle it is
+   in, so that CPython's collector frees them, as before. */
+
+/* a dead block: its group (dead blocks linked either way are one: the
+   root's), its count while the finder keeps its place in 'meta', its
+   place in the list, and whether its group is made real */
+typedef struct {
+    size_t up;
+    uintptr_t meta;
+    size_t index;
+    bool real;
+} dead_t;
+
+static size_t
+dead_root(dead_t *dead, size_t i)
+{
+    while (dead[i].up != i) {
+        dead[i].up = dead[dead[i].up].up;
+        i = dead[i].up;
+    }
+    return i;
+}
+
+typedef struct {
+    dead_t *dead;
+    size_t at;
+} dead_walk_t;
+
+/* the dead block of word w, where it is one, joined to the group of the
+   dead block the walk is at */
+static void
+dead_join(uintptr_t w, void *arg)
+{
+    dead_walk_t *walk = arg;
+    le_compact_t *c;
+    size_t a, b;
+    if (!(w & LE_COMPACT_TAG))
+        return;
+    c = (le_compact_t *)(w - LE_COMPACT_TAG);
+    if ((c->head & (LE_COMPACT_TAG | LOOKED)) != LOOKED)
+        return;
+    a = dead_root(walk->dead, walk->at);
+    b = dead_root(walk->dead, (size_t)c->meta);
+    walk->dead[b].up = a;
+}
+
+/* a dead block's reference to real object word w taken off its count
+   ('by' -1), or put back (+1); immortal objects' counts too, which only
+   comes back to what it was */
+static void
+real_count_by(uintptr_t w, void *by)
+{
+    if (w != 0 && !(w & LE_COMPACT_TAG))
+        ((PyObject *)w)->ob_refcnt += (Py_ssize_t)(intptr_t)by;
+}
+
+/* whether real object o's death can be seen, or counted by CPython's
+   collector: one it can track, a finaliser, or weak references */
+static bool
+real_death_seen(PyObject *o)
+{
+    PyTypeObject *tp = Py_TYPE(o);
+    return PyObject_IS_GC(o) || tp->tp_finalize != NULL ||
+           tp->tp_del != NULL ||
+           (tp->tp_weaklistoffset > 0 &&
+            *(PyObject **)((char *)o + tp->tp_weaklistoffset) != NULL);
+}
+
+/* real object word w, at count zero once the dead let go of it, whose
+   death can be seen: the dead block's group made real */
+static void
+real_dies_seen(uintptr_t w, void *arg)
+{
+    dead_walk_t *walk = arg;
+    PyObject *o = (PyObject *)w;
+    if (w != 0 && !(w & LE_COMPACT_TAG) && o->ob_refcnt == 0 &&
+        real_death_seen(o))
+        walk->dead[walk->at].real = true;
+}
+
+/* whether dead block c's own death can be seen: its type has a finaliser,
+   or it is laid out by its own code (a generator's record). A compact
+   block has no weak references: making one makes it real. */
+static bool
+block_death_seen(le_compact_t *c)
+{
+    le_layout_t *l = LAYOUT_OF(c);
+    return l->ops != NULL || l->tp->tp_finalize != NULL ||
+           l->tp->tp_del != NULL;
+}
+
+/* whether a dict CPython makes is tracked only once it holds a value the
+   collector may track (dictobject.c:MAINTAIN_TRACKING), found at start-up */
+static bool dicts_tracked_by_value = false;
+
+#if LE_HAS_TUPLE_UNTRACKED_AT_BUILD
+/* the type of the real object word w is, or will be once its block is
+   made real */
+static PyTypeObject *
+word_type(uintptr_t w)
+{
+    le_compact_t *b;
+    if (!(w & LE_COMPACT_TAG))
+        return Py_TYPE((PyObject *)w);
+    b = (le_compact_t *)(w - LE_COMPACT_TAG);
+    if (b->head & LE_COMPACT_TAG)
+        return Py_TYPE((PyObject *)LE_COMPACT_POINTER(b->head));
+    return LAYOUT_OF(b)->tp;
+}
+#endif
+
+/* whether tuple block c, of layout l, made real now would be tracked:
+   always, unless CPython leaves a tuple of no item it tracks untracked as
+   it builds it (tuple_done) */
+static bool
+tuple_tracked(le_compact_t *c, le_layout_t *l)
+{
+#if LE_HAS_TUPLE_UNTRACKED_AT_BUILD
+    uint32_t left;
+    for (left = l->refs; left != 0; left &= left - 1) {
+        uintptr_t w = c->slots[__builtin_ctz(left)];
+        if (w != 0 && PyType_IS_GC(word_type(w)))
+            return true;
+    }
+    return false;
+#else
+    (void)c;
+    (void)l;
+    return true;
+#endif
+}
+
+/* whether the value of object word w, made real, may be tracked, as
+   CPython's _PyObject_GC_MAY_BE_TRACKED says */
+static bool
+word_may_track(uintptr_t w)
+{
+    le_compact_t *b;
+    PyObject *o;
+    if (w == 0)
+        return false;
+    if (w & LE_COMPACT_TAG) {
+        b = (le_compact_t *)(w - LE_COMPACT_TAG);
+        if (!(b->head & LE_COMPACT_TAG))
+            return LAYOUT_OF(b)->storage == &tuple_storage
+                       ? tuple_tracked(b, LAYOUT_OF(b))
+                       : PyType_IS_GC(LAYOUT_OF(b)->tp);
+        o = (PyObject *)LE_COMPACT_POINTER(b->head);
+    }
+    else
+        o = (PyObject *)w;
+    return PyObject_IS_GC(o) &&
+           (!PyTuple_CheckExact(o) || LE_GC_IS_TRACKED(o));
+}
+
+/* whether a dict made of block c's fixed part, of layout l, would be
+   tracked */
+static bool
+dict_tracked(le_compact_t *c, le_layout_t *l)
+{
+    uint32_t left;
+    if (!dicts_tracked_by_value)
+        return true;
+    for (left = l->refs; left != 0; left &= left - 1)
+        if (word_may_track(c->slots[__builtin_ctz(left)]))
+            return true;
+    return false;
+}
+
+/* how many objects CPython's collector would count for dead block c had
+   it been made real: those of its real objects it tracks, as made now (an
+   instance's dict is made at its first attribute) */
+static Py_ssize_t
+dead_counted(le_compact_t *c)
+{
+    le_layout_t *l = LAYOUT_OF(c);
+    const le_storage_t *st = l->storage;
+    if (st == &tuple_storage)
+        return tuple_tracked(c, l);
+    if (st == &dict_storage)
+        return dict_tracked(c, l);
+    if (st == &instance_storage)
+        return PyType_IS_GC(l->tp) + (le_instance_fills_dict(l->tp) &&
+                                      l->nset > 0 && dict_tracked(c, l));
+    return 1;
+}
+
+/* how many objects the finder freed directly have counted, for
+   gc.collect() */
+static Py_ssize_t freed_counted = 0;
+/* the finder runs for a lister: dead blocks are made real, as CPython
+   lists its garbage until a collection frees it */
+static bool listing = false;
+
+/* what dead block c held, object word w, let go of */
+static inline void
+dead_drop(uintptr_t w)
+{
+    if (w & LE_COMPACT_TAG)
+        Le_DECREF(w);
+    else
+        Py_DECREF((PyObject *)w);
+}
+
+/* Dead block c, held, let go of what it holds, as CPython's collector
+   clears an object (tp_clear): each part zeroed, then let go of, in the
+   order its dealloc goes. CPython's tuples have no clear: one goes as what
+   holds it lets go. */
+static void
+dead_clear(le_compact_t *c)
+{
+    le_layout_t *l = LAYOUT_OF(c);
+    uint32_t left = l->refs;
+    le_run_t run;
+    Py_ssize_t i;
+    if (l->storage == &tuple_storage)
+        return;
+    while (left != 0) {
+        int s = l->storage->backwards ? 31 - __builtin_clz(left)
+                                      : __builtin_ctz(left);
+        uintptr_t w = c->slots[s];
+        left &= ~((uint32_t)1 << s);
+        c->slots[s] = 0;
+        if (w != 0)
+            dead_drop(w);
+    }
+    if (!l->var_refs)
+        return;
+    var_run(c, l, &run);
+    for (i = 0; i < run.n; i++) {
+        Py_ssize_t k = l->storage->backwards ? run.n - 1 - i : i;
+        uintptr_t w = run.words[k];
+        run.words[k] = 0;
+        if (w != 0)
+            dead_drop(w);
+    }
+}
+
+/* The n dead blocks 'dead' found: those whose death nothing can see freed
+   directly, and counted (freed_counted); the rest left at the front of
+   'dead', to be made real; how many those are. Runs no Python: only
+   real objects whose deaths can't be seen are let go of. Where there is
+   no memory to tell, every one is left to be made real. */
+static size_t
+dead_free(le_compact_t **dead, size_t n)
+{
+    dead_t *d;
+    dead_walk_t walk;
+    size_t i, nreal = 0;
+    if (n == 0 || listing || le_gc_seen() ||
+        (d = malloc(n * sizeof(*d))) == NULL)
+        return n;
+    walk.dead = d;
+    for (i = 0; i < n; i++) {
+        d[i].up = i;
+        d[i].meta = dead[i]->meta;
+        d[i].index = LE_COMPACT_INDEX(dead[i]->head);
+        d[i].real = block_death_seen(dead[i]);
+        dead[i]->meta = i;
+        dead[i]->head |= LOOKED;
+    }
+    for (walk.at = 0; walk.at < n; walk.at++)
+        block_links(dead[walk.at], dead_join, &walk);
+    for (i = 0; i < n; i++) block_links(dead[i], real_count_by, (void *)-1L);
+    for (walk.at = 0; walk.at < n; walk.at++)
+        block_links(dead[walk.at], real_dies_seen, &walk);
+    for (i = 0; i < n; i++) block_links(dead[i], real_count_by, (void *)1L);
+    for (i = 0; i < n; i++) {
+        dead[i]->meta = d[i].meta;
+        dead[i]->head &= ~LOOKED;
+        if (d[i].real)
+            d[dead_root(d, i)].real = true;
+    }
+    for (i = 0; i < n; i++) {
+        d[i].real = d[dead_root(d, i)].real;
+        if (!d[i].real)
+            freed_counted += dead_counted(dead[i]);
+    }
+    for (i = 0; i < n; i++) {
+        le_compact_t *c = dead[i];
+        /* not freed yet as another let go of it */
+        if (d[i].real || listed.blocks[d[i].index] != c)
+            continue;
+        c->meta++;
+        dead_clear(c);
+        le_compact_drop(c);
+    }
+    for (i = 0; i < n; i++)
+        if (d[i].real)
+            dead[nreal++] = dead[i];
+        else
+            LE_VERIFY(listed.blocks[d[i].index] != dead[i]
+                          ? (void)0
+                          : Py_FatalError("lejit: a dead block not freed"));
+    free(d);
+    return nreal;
+}
+
 /* the list from 'from' to 'to' without its holes, from 'at' on; where it
    ends */
 static size_t
@@ -422,7 +734,7 @@ cycles_ask(bool whole)
         return;
     /* some versions set an error when the call can't be added */
     PyErr_Fetch(&t, &v, &tb);
-    if (Py_AddPendingCall(cycles_pending, NULL) == 0)
+    if (le_pending_call_add(cycles_pending, NULL) == 0)
         cycles_asked = true;
     else
         PyErr_Clear();
@@ -436,7 +748,8 @@ cycles_ask(bool whole)
    older block. It is held, with every block it reaches, and so is every
    block a compiled frame of this thread holds, as the frame may not count
    it. The rest are cycles of blocks nothing else holds, and what only they
-   hold: each is made real, then its own reference to its real object let
+   hold: freed directly where nothing can see their deaths (dead_free),
+   else each is made real, then its own reference to its real object let
    go, so that only the real objects hold each other, as the garbage
    CPython's collector finds, which frees them, counting them in
    gc.collect()'s result. */
@@ -480,6 +793,7 @@ cycles_find(bool whole)
                 looked[ngarbage++] = c;
             c->head &= ~(LOOKED | HELD);
         }
+        ngarbage = dead_free(looked, ngarbage);
         /* held while they are made real, which may run Python */
         for (i = 0; i < ngarbage; i++) looked[i]->meta++;
         for (i = 0; i < ngarbage; i++)
@@ -564,33 +878,28 @@ cycles_pending(void *unused)
 
 /* gc.collect(), gc.get_objects(), gc.get_referrers() and gc.get_referents()
    run the cycle finder over every block first, so that dead cycles of
-   blocks are real, as their twins are in CPython: gc.collect() frees and
-   counts them, the listers list them. The listers first make real the live
-   blocks that compiled frames hold (before_lister). They are wrapped once the
-   program has imported gc, as any program calling them has: importing it here
-   would run importlib's Python code, which LeJIT compiles, in every program.
+   blocks are freed, or listed, as their twins are in CPython: gc.collect()
+   counts what the finder freed directly with what it frees itself, as
+   gc.get_stats() does, and for the listers dead blocks are made real. The
+   listers first make real the live blocks that compiled frames hold
+   (before_lister). gc.collect() of every generation first frees the code that
+   holds the last references to what died
+   (codemanager.h:le_collect_at_gc_collect). They are wrapped once the program
+   has imported gc, as any program calling them has: importing it here would
+   run importlib's Python code, which LeJIT compiles, in every program.
  */
-static const char *const gc_listers[] = {"collect", "get_objects",
-                                         "get_referrers", "get_referents"};
-#define NLISTERS 4
+static const char *const gc_listers[] = {
+    "collect", "get_objects", "get_referrers", "get_referents", "get_stats"};
+#define NLISTERS 5
+#define LISTER_COLLECT 0
+#define LISTER_STATS 4
+/* what the finder freed directly inside gc.collect() of each generation
+   counted, which gc.get_stats() adds to CPython's own */
+static Py_ssize_t freed_stats[3];
 static PyMethodDef lister_defs[NLISTERS];
-static bool hooks_in = false;
-/* gc's own isenabled, disable and enable, held for good */
-static const char *const gc_switch_names[] = {"isenabled", "disable",
-                                              "enable"};
-static PyObject *gc_switch[3];
-
-/* the truth of what gc's switch 'which' returns, -1 if it raised */
-static int
-gc_switch_call(int which)
-{
-    PyObject *r = PyObject_CallObject(gc_switch[which], NULL);
-    int truth = r != NULL ? PyObject_IsTrue(r) : -1;
-    Py_XDECREF(r);
-    if (truth < 0)
-        PyErr_Clear();
-    return truth;
-}
+/* gc's own, held for good; each wrapper's self is gc, as theirs is */
+static PyObject *lister_originals[NLISTERS];
+static bool hooks_in = false, hooks_asked = false;
 
 /* Before the functions that list objects (not gc.collect()), the compact
    instances that compiled frames hold across the calls they are in are
@@ -598,37 +907,205 @@ gc_switch_call(int which)
    have them as referrers, as in CPython. No collection starts while blocks
    are made real here: one would free garbage that was real already, before
    the lister runs, so gc.collect() would count less than CPython's, and
-   gc.get_objects() would not list it. */
+   gc.get_objects() would not list it. Where an allocation can start one,
+   the collector's own flag says one runs meanwhile; gc.disable() would
+   show in gc.isenabled(). */
 static void
-before_lister(PyObject *original)
+before_lister(int which, bool collect_all)
 {
-    int enabled = gc_switch_call(0);
-    if (enabled > 0)
-        gc_switch_call(1);
-    if (strcmp(((PyCFunctionObject *)original)->m_ml->ml_name, "collect") != 0)
+#if LE_GC_IN_ALLOCATION
+    int *collecting = le_gc_collecting(), was = *collecting;
+    *collecting = 1;
+#endif
+    if (collect_all)
+        le_collect_at_gc_collect(true);
+    if (which != LISTER_COLLECT)
         psyco_frames_compact_real();
+    listing = which != LISTER_COLLECT;
     le_compact_collect();
-    if (enabled > 0)
-        gc_switch_call(2);
+    listing = false;
+#if LE_GC_IN_ALLOCATION
+    *collecting = was;
+#endif
+}
+
+/* the generation gc.collect() is given as 'generation' (NULL if not
+   given): 2 by default, -1 where it isn't one */
+static long
+collect_generation(PyObject *generation)
+{
+    long g = 2;
+    if (generation != NULL) {
+        g = PyLong_Check(generation) ? PyLong_AsLong(generation) : -1;
+        if (g == -1 && PyErr_Occurred())
+            PyErr_Clear();
+    }
+    return g >= 0 && g <= 2 ? g : -1;
+}
+
+/* before lister 'which' runs, given 'generation': what to tell
+   lister_after, the generation gc.collect() collects */
+static long
+lister_before(int which, PyObject *generation)
+{
+    long g;
+    if (which == LISTER_STATS)
+        return -1;
+    g = which == LISTER_COLLECT ? collect_generation(generation) : -1;
+    freed_counted = 0;
+    before_lister(which, g == 2);
+    return g;
+}
+
+/* r, what lister 'which' returned, with what the finder freed directly
+   added: to gc.collect()'s count and the stats of the generation g it
+   collected, and to each generation's in gc.get_stats() */
+static PyObject *
+lister_after(int which, long g, PyObject *r)
+{
+    Py_ssize_t i;
+    if (which == LISTER_COLLECT && g == 2)
+        le_collect_at_gc_collect(false);
+    if (r == NULL)
+        return NULL;
+    if (which == LISTER_COLLECT && g >= 0 && freed_counted > 0) {
+        Py_ssize_t n = PyLong_Check(r) ? PyLong_AsSsize_t(r) : -1;
+        freed_stats[g] += freed_counted;
+        if (n >= 0)
+            Py_SETREF(r, PyLong_FromSsize_t(n + freed_counted));
+        PyErr_Clear();
+    }
+    if (which == LISTER_STATS && PyList_Check(r))
+        for (i = 0; i < PyList_GET_SIZE(r) && i < 3; i++) {
+            PyObject *stats = PyList_GET_ITEM(r, i), *collected, *sum;
+            if (freed_stats[i] == 0 || !PyDict_Check(stats) ||
+                (collected = le_dict_item(stats, "collected")) == NULL ||
+                !PyLong_Check(collected))
+                continue;
+            sum = PyLong_FromSsize_t(PyLong_AsSsize_t(collected) +
+                                     freed_stats[i]);
+            if (sum == NULL ||
+                PyDict_SetItemString(stats, "collected", sum) < 0)
+                Py_CLEAR(r);
+            Py_XDECREF(sum);
+            if (r == NULL)
+                return NULL;
+        }
+    return r;
 }
 
 /* called as the original is, so that it sees its own arguments: it skips
    them, which a tuple made here would not be */
 static PyObject *
-lister_call(PyObject *original, PyObject *args, PyObject *kwargs)
+lister_call(int which, PyObject *args, PyObject *kwargs)
 {
-    before_lister(original);
-    return PyObject_Call(original, args, kwargs);
+    PyObject *generation = NULL;
+    long g;
+    if (PyTuple_GET_SIZE(args) > 0)
+        generation = PyTuple_GET_ITEM(args, 0);
+    else if (kwargs != NULL)
+        generation = PyDict_GetItemString(kwargs, "generation");
+    g = lister_before(which, generation);
+    return lister_after(which, g,
+                        PyObject_Call(lister_originals[which], args, kwargs));
 }
+
+static PyObject *
+collect_call(PyObject *gc, PyObject *args, PyObject *kwargs)
+{
+    return lister_call(0, args, kwargs);
+}
+
+static PyObject *
+get_objects_call(PyObject *gc, PyObject *args, PyObject *kwargs)
+{
+    return lister_call(1, args, kwargs);
+}
+
+static PyObject *
+get_referrers_call(PyObject *gc, PyObject *args, PyObject *kwargs)
+{
+    return lister_call(2, args, kwargs);
+}
+
+static PyObject *
+get_referents_call(PyObject *gc, PyObject *args, PyObject *kwargs)
+{
+    return lister_call(3, args, kwargs);
+}
+
+static PyObject *
+get_stats_call(PyObject *gc, PyObject *args, PyObject *kwargs)
+{
+    return lister_call(4, args, kwargs);
+}
+
+typedef PyObject *(*lister_call_fn)(PyObject *, PyObject *, PyObject *);
+static const lister_call_fn lister_calls[NLISTERS] = {
+    collect_call, get_objects_call, get_referrers_call, get_referents_call,
+    get_stats_call};
 
 #if LE_HAS_VECTORCALL
 static PyObject *
-lister_fastcall(PyObject *original, PyObject *const *args, Py_ssize_t nargs,
+lister_fastcall(int which, PyObject *const *args, Py_ssize_t nargs,
                 PyObject *kwnames)
 {
-    before_lister(original);
-    return PyObject_Vectorcall(original, args, nargs, kwnames);
+    PyObject *generation = NULL;
+    Py_ssize_t i;
+    long g;
+    if (nargs > 0)
+        generation = args[0];
+    else if (kwnames != NULL)
+        for (i = 0; i < PyTuple_GET_SIZE(kwnames); i++)
+            if (PyUnicode_CompareWithASCIIString(PyTuple_GET_ITEM(kwnames, i),
+                                                 "generation") == 0)
+                generation = args[nargs + i];
+    g = lister_before(which, generation);
+    return lister_after(
+        which, g,
+        PyObject_Vectorcall(lister_originals[which], args, nargs, kwnames));
 }
+
+static PyObject *
+collect_fastcall(PyObject *gc, PyObject *const *args, Py_ssize_t nargs,
+                 PyObject *kwnames)
+{
+    return lister_fastcall(0, args, nargs, kwnames);
+}
+
+static PyObject *
+get_objects_fastcall(PyObject *gc, PyObject *const *args, Py_ssize_t nargs,
+                     PyObject *kwnames)
+{
+    return lister_fastcall(1, args, nargs, kwnames);
+}
+
+static PyObject *
+get_referrers_fastcall(PyObject *gc, PyObject *const *args, Py_ssize_t nargs,
+                       PyObject *kwnames)
+{
+    return lister_fastcall(2, args, nargs, kwnames);
+}
+
+static PyObject *
+get_referents_fastcall(PyObject *gc, PyObject *const *args, Py_ssize_t nargs,
+                       PyObject *kwnames)
+{
+    return lister_fastcall(3, args, nargs, kwnames);
+}
+
+static PyObject *
+get_stats_fastcall(PyObject *gc, PyObject *const *args, Py_ssize_t nargs,
+                   PyObject *kwnames)
+{
+    return lister_fastcall(4, args, nargs, kwnames);
+}
+
+typedef PyObject *(*lister_fastcall_fn)(PyObject *, PyObject *const *,
+                                        Py_ssize_t, PyObject *);
+static const lister_fastcall_fn lister_fastcalls[NLISTERS] = {
+    collect_fastcall, get_objects_fastcall, get_referrers_fastcall,
+    get_referents_fastcall, get_stats_fastcall};
 #endif
 
 static int
@@ -636,17 +1113,14 @@ hooks_pending(void *unused)
 {
     PyObject *gc = NULL, *name;
     int i;
-    if (hooks_in)
+    hooks_asked = false;
+    if (hooks_in || le_is_finalizing())
         return 0;
     name = PyUnicode_FromString("gc");
     if (name != NULL)
         gc = PyImport_GetModule(name);
     if (gc == NULL)
         goto done;
-    for (i = 0; i < 3; i++)
-        if (gc_switch[i] == NULL && (gc_switch[i] = PyObject_GetAttrString(
-                                         gc, gc_switch_names[i])) == NULL)
-            goto done;
     for (i = 0; i < NLISTERS; i++) {
         PyObject *original = PyObject_GetAttrString(gc, gc_listers[i]);
         PyObject *wrapper;
@@ -654,20 +1128,24 @@ hooks_pending(void *unused)
             Py_XDECREF(original);
             goto done;
         }
+        /* wrapped already, at an earlier try that stopped part way */
+        if (((PyCFunctionObject *)original)->m_ml == &lister_defs[i]) {
+            Py_DECREF(original);
+            continue;
+        }
+        Py_XSETREF(lister_originals[i], original);
         lister_defs[i].ml_name = gc_listers[i];
-        lister_defs[i].ml_meth = (PyCFunction)(void (*)(void))lister_call;
+        lister_defs[i].ml_meth = (PyCFunction)(void (*)(void))lister_calls[i];
         lister_defs[i].ml_flags = METH_VARARGS | METH_KEYWORDS;
 #if LE_HAS_VECTORCALL
         if (((PyCFunctionObject *)original)->m_ml->ml_flags & METH_FASTCALL) {
             lister_defs[i].ml_meth =
-                (PyCFunction)(void (*)(void))lister_fastcall;
+                (PyCFunction)(void (*)(void))lister_fastcalls[i];
             lister_defs[i].ml_flags = METH_FASTCALL | METH_KEYWORDS;
         }
 #endif
         lister_defs[i].ml_doc = ((PyCFunctionObject *)original)->m_ml->ml_doc;
-        /* held for good: the wrapper's self */
-        wrapper = PyCFunction_NewEx(&lister_defs[i], original, name);
-        Py_DECREF(original);
+        wrapper = PyCFunction_NewEx(&lister_defs[i], gc, name);
         if (wrapper == NULL ||
             PyObject_SetAttrString(gc, gc_listers[i], wrapper) < 0) {
             Py_XDECREF(wrapper);
@@ -696,10 +1174,6 @@ heap_init(void)
     heap_ready = true;
     cycles_ask(false);
 }
-
-/* what each type's blocks are (le_storage_t), below */
-static const le_storage_t instance_storage, tuple_storage, list_storage,
-    set_storage, dict_storage;
 
 static const le_storage_t *
 storage_of(PyTypeObject *tp)
@@ -1024,8 +1498,14 @@ static bool
 word_widen(uintptr_t w, int from, int to, uintptr_t *out)
 {
     PyObject *o;
-    if (from == to || from == LE_SLOT_LINK) {
+    if (from == to || from == LE_SLOT_LINK ||
+        (from == LE_SLOT_LINK_OR_NONE && w != 0)) {
         *out = w;
+        return true;
+    }
+    if (to == LE_SLOT_LINK_OR_NONE) {
+        /* from None */
+        *out = 0;
         return true;
     }
     if (to == LE_SLOT_BOOL) {
@@ -1039,6 +1519,10 @@ word_widen(uintptr_t w, int from, int to, uintptr_t *out)
     return true;
 }
 
+#if ALL_CHECKS
+DEFINEVAR long le_stat_block_moves = 0;
+#endif
+
 DEFINEFN int
 le_block_move(le_compact_t *c, le_layout_t *to)
 {
@@ -1046,11 +1530,14 @@ le_block_move(le_compact_t *c, le_layout_t *to)
     uintptr_t words[LE_LAYOUT_SLOTS_MAX];
     Py_ssize_t s;
     LE_VERIFY(le_verify_block(c, "move"));
+    LE_STAT(le_stat_block_moves++);
     for (s = 0; s < from->nslots; s++) {
         if (word_widen(c->slots[s], from->kinds[s], to->kinds[s], &words[s]))
             continue;
+        /* the references word_widen made: a value boxed */
         while (--s >= 0)
-            if (!LE_SLOT_HOLDS(from->kinds[s]) && LE_SLOT_HOLDS(to->kinds[s]))
+            if (words[s] != c->slots[s] && words[s] != 0 &&
+                to->kinds[s] == LE_SLOT_OBJECT)
                 Py_DECREF((PyObject *)words[s]);
         return -1;
     }
@@ -1280,6 +1767,24 @@ LeBlock_Take(le_layout_t *layout, PyObject *o)
 }
 
 DEFINEFN void
+le_gc_hooks_ask(void)
+{
+    PyObject *modules, *t, *v, *tb;
+    if (hooks_in || hooks_asked || le_is_finalizing())
+        return;
+    modules = le_modules_dict();
+    if (modules == NULL || le_dict_item(modules, "gc") == NULL)
+        return;
+    /* some versions set an error when the call can't be added */
+    PyErr_Fetch(&t, &v, &tb);
+    if (le_pending_call_add(hooks_pending, NULL) == 0)
+        hooks_asked = true;
+    else
+        PyErr_Clear(); /* a full queue: asked again later */
+    PyErr_Restore(t, v, tb);
+}
+
+DEFINEFN void
 le_compact_collect(void)
 {
     if (!heap_ready)
@@ -1303,7 +1808,8 @@ struct le_fill_s {
 
 /* Face r, just made, moved into block c's twin: a new object there, of
    the same size, given r's fields, and r freed, tracked by the collector
-   where r was; r itself where there is no memory for the new one */
+   where r was. The twin's address is reserved, so its allocation can't
+   fail. */
 static PyObject *
 twin_move(le_compact_t *c, PyObject *r)
 {
@@ -1316,19 +1822,10 @@ twin_move(le_compact_t *c, PyObject *r)
     size_t presize, twin = layout_twin(LAYOUT_OF(c), &presize);
     if (tracked)
         PyObject_GC_UnTrack(r);
-    le_twin_arm(c, twin);
+    psyco_assert(le_twin_arm(c, twin));
     t = tp->tp_itemsize ? (PyObject *)_PyObject_GC_NewVar(tp, Py_SIZE(r))
                         : _PyObject_GC_New(tp);
-    if (!le_twin_disarm()) {
-        /* not given the twin: no memory, or not of the twin's size */
-        extra_assert(t == NULL);
-        if (t != NULL)
-            PyObject_GC_Del(t);
-        PyErr_Clear();
-        if (tracked)
-            PyObject_GC_Track(r);
-        return r;
-    }
+    psyco_assert(le_twin_disarm() && (uintptr_t)t == le_twin_of(c, presize));
     memcpy((char *)t + head, (char *)r + head, size - head);
     if (tracked)
         PyObject_GC_Track(t);
@@ -1338,21 +1835,26 @@ twin_move(le_compact_t *c, PyObject *r)
 
 /* The face of block c, of layout l, made in its twin, where it has one
    (arenas.h): CPython's own allocation is given the twin, or, where
-   CPython takes the object from a free list, it is moved there */
+   CPython takes the object from a free list, it is moved there. A face
+   anywhere else would make the id given out wrong, so that stops. */
 static PyObject *
 face_at_twin(le_compact_t *c, le_layout_t *l)
 {
     PyObject *r;
     size_t presize;
+    bool taken;
     if (!le_twin_arm(c, layout_twin(l, &presize)))
         return l->storage->face(c, l);
     r = l->storage->face(c, l);
-    if (le_twin_disarm() || r == NULL) {
-        extra_assert(r == NULL || (uintptr_t)r == le_twin_of(c, presize));
+    taken = le_twin_disarm();
+    if (r == NULL)
+        return NULL;
+    if (taken) {
+        psyco_assert((uintptr_t)r == le_twin_of(c, presize));
         return r;
     }
-    extra_assert(l->storage->movable);
-    return l->storage->movable ? twin_move(c, r) : r;
+    psyco_assert(l->storage->movable);
+    return twin_move(c, r);
 }
 
 /* the real object of block c, made if it isn't yet, borrowed; NULL with
@@ -1464,6 +1966,12 @@ slot_value(int kind, uintptr_t w, le_fill_t *f)
             value = w ? Py_True : Py_False;
             Py_INCREF(value);
             return value;
+        case LE_SLOT_LINK_OR_NONE:
+            if (w == 0) {
+                Py_INCREF(Py_None);
+                return Py_None;
+            }
+            break;
     }
     if (!(w & LE_COMPACT_TAG))
         value = (PyObject *)w;
@@ -1916,6 +2424,12 @@ le_compact_list_init(void)
     static const unsigned char words[3] = {LE_SLOT_INT, LE_SLOT_INT,
                                            LE_SLOT_INT};
     int kind;
+    PyObject *d = PyDict_New();
+    dicts_tracked_by_value = d != NULL &&
+                             PyDict_SetItemString(d, "a", Py_None) == 0 &&
+                             !LE_GC_IS_TRACKED(d);
+    Py_XDECREF(d);
+    PyErr_Clear();
     if (!rule_matches(1) && !rule_matches(2))
         return;
     for (kind = 0; kind < LE_LIST_KINDS; kind++) {
@@ -2390,25 +2904,195 @@ float_less(uintptr_t a, uintptr_t b)
     return word_double(a) < word_double(b);
 }
 
-DEFINEFN int
-le_list_sort(le_compact_list_t *c)
+/* What a value is for sorting without running Python: an int that fits a
+   C long, True or False; a float, never a NaN; an exact str; None; or
+   anything else. */
+enum { SORT_INT, SORT_FLOAT, SORT_STR, SORT_NONE, SORT_OTHER };
+
+/* what the word w of slot format 'kind' is for sorting, its value in *pv
+   (an int's, or a float's bits) */
+static int
+sort_class(int kind, uintptr_t w, uintptr_t *pv)
 {
-    LE_VERIFY(le_verify_block((le_compact_t *)c, "list sort"));
+    PyObject *o = (PyObject *)w;
+    double d;
+    int overflow;
+    switch (kind) {
+        case LE_SLOT_INT:
+        case LE_SLOT_BOOL:
+            *pv = w;
+            return SORT_INT;
+        case LE_SLOT_TRUE:
+        case LE_SLOT_FALSE:
+            *pv = kind == LE_SLOT_TRUE;
+            return SORT_INT;
+        case LE_SLOT_FLOAT:
+            d = le_float_word(w);
+            memcpy(pv, &d, sizeof(d));
+            return isnan(d) ? SORT_OTHER : SORT_FLOAT;
+        case LE_SLOT_NONE:
+            return SORT_NONE;
+        case LE_SLOT_OBJECT:
+            break;
+        default:
+            return SORT_OTHER;
+    }
+    if (w & LE_COMPACT_TAG)
+        return SORT_OTHER;
+    if (o == Py_None)
+        return SORT_NONE;
+    if (PyUnicode_CheckExact(o))
+        return SORT_STR;
+    if (PyLong_CheckExact(o) || PyBool_Check(o)) {
+        *pv = (uintptr_t)PyLong_AsLongAndOverflow(o, &overflow);
+        return overflow ? SORT_OTHER : SORT_INT;
+    }
+    if (PyFloat_CheckExact(o)) {
+        d = PyFloat_AS_DOUBLE(o);
+        memcpy(pv, &d, sizeof(d));
+        return isnan(d) ? SORT_OTHER : SORT_FLOAT;
+    }
+    return SORT_OTHER;
+}
+
+/* a against b, two values of one sort class: -1, 0 or 1 */
+static int
+sort_cmp(int ka, uintptr_t a, int kb, uintptr_t b)
+{
+    uintptr_t va, vb;
+    double x, y;
+    switch (sort_class(ka, a, &va)) {
+        case SORT_INT:
+            sort_class(kb, b, &vb);
+            return ((long)va > (long)vb) - ((long)va < (long)vb);
+        case SORT_FLOAT:
+            sort_class(kb, b, &vb);
+            memcpy(&x, &va, sizeof(x));
+            memcpy(&y, &vb, sizeof(y));
+            return (x > y) - (x < y);
+        case SORT_STR:
+            return PyUnicode_Compare((PyObject *)a, (PyObject *)b);
+    }
+    return 0; /* None and None */
+}
+
+/* tuple blocks a and b, tagged, as tuple's < compares them: the first
+   items that differ, else the lengths */
+static bool
+tuple_less(uintptr_t a, uintptr_t b)
+{
+    le_compact_t *x = (le_compact_t *)(a - LE_COMPACT_TAG);
+    le_compact_t *y = (le_compact_t *)(b - LE_COMPACT_TAG);
+    le_layout_t *lx = LAYOUT_OF(x), *ly = LAYOUT_OF(y);
+    Py_ssize_t s, n = lx->nslots < ly->nslots ? lx->nslots : ly->nslots;
+    for (s = 0; s < n; s++) {
+        int r = sort_cmp(lx->kinds[s], x->slots[s], ly->kinds[s], y->slots[s]);
+        if (r != 0)
+            return r < 0;
+    }
+    return lx->nslots < ly->nslots;
+}
+
+static bool
+str_less(uintptr_t a, uintptr_t b)
+{
+    return PyUnicode_Compare((PyObject *)a, (PyObject *)b) < 0;
+}
+
+/* How list c of objects sorts with no Python run and no exception
+   possible, as CPython's sort would leave it: str_less where every item
+   is an exact str; tuple_less where every item is a tuple block not made
+   real, of items that are, at each index, all ints that fit a C long,
+   True or False, all floats, all exact strs, or all None, raw or real;
+   NULL otherwise. Any two of them
+   then compare, so that any stable sort orders them as CPython's does. */
+static bool (*objects_less(le_compact_list_t *c))(uintptr_t, uintptr_t)
+{
+    unsigned char column[LE_LAYOUT_SLOTS_MAX];
+    Py_ssize_t i, s;
+    if (c->size == 0)
+        return str_less;
+    if (!(c->items[0] & LE_COMPACT_TAG)) {
+        for (i = 0; i < c->size; i++)
+            if ((c->items[i] & LE_COMPACT_TAG) ||
+                !PyUnicode_CheckExact((PyObject *)c->items[i]))
+                return NULL;
+        return str_less;
+    }
+    memset(column, SORT_OTHER, sizeof(column));
+    for (i = 0; i < c->size; i++) {
+        uintptr_t w = c->items[i];
+        le_compact_t *b = (le_compact_t *)(w - LE_COMPACT_TAG);
+        le_layout_t *l;
+        if (!(w & LE_COMPACT_TAG) || (b->head & LE_COMPACT_TAG))
+            return NULL;
+        l = LAYOUT_OF(b);
+        if (l->tp != &PyTuple_Type)
+            return NULL;
+        for (s = 0; s < l->nslots; s++) {
+            uintptr_t value;
+            int k = sort_class(l->kinds[s], b->slots[s], &value);
+            if (k == SORT_OTHER || (column[s] != SORT_OTHER && column[s] != k))
+                return NULL;
+            column[s] = k;
+        }
+    }
+    return tuple_less;
+}
+
+/* a stable sort of list c's words by 'less', where the items are raw or
+   objects_less gives it: 0, 1 where they aren't, or -1 with a
+   MemoryError */
+static int
+words_sorted(le_compact_list_t *c)
+{
     int kind = LE_LIST_KIND(LAYOUT_OF(c));
+    bool (*less)(uintptr_t, uintptr_t);
     uintptr_t *tmp;
-    if ((kind != LE_LIST_INT && kind != LE_LIST_FLOAT) || c->size < 2)
+    if (kind == LE_LIST_INT)
+        less = int_less;
+    else if (kind == LE_LIST_FLOAT)
+        less = float_less;
+    else if (kind == LE_LIST_OBJECT)
+        less = objects_less(c);
+    else
+        return LE_LIST_REPEATED(kind) == LE_SLOT_OBJECT && c->size > 1;
+    if (less == NULL)
+        return 1;
+    if (c->size < 2)
         return 0;
     tmp = PyMem_Malloc(c->size * sizeof(uintptr_t));
     if (tmp == NULL) {
         PyErr_NoMemory();
         return -1;
     }
-    if (kind == LE_LIST_INT)
+    if (less == int_less)
         words_sort(c->items, tmp, c->size, int_less);
-    else
+    else if (less == float_less)
         words_sort(c->items, tmp, c->size, float_less);
+    else if (less == str_less)
+        words_sort(c->items, tmp, c->size, str_less);
+    else
+        words_sort(c->items, tmp, c->size, tuple_less);
     PyMem_Free(tmp);
     return 0;
+}
+
+DEFINEFN int
+le_list_sort(le_compact_list_t *c)
+{
+    LE_VERIFY(le_verify_block((le_compact_t *)c, "list sort"));
+    int r = words_sorted(c);
+    PyObject *real;
+    if (r != 1)
+        return r;
+    /* comparisons that may run Python: CPython's sort of the real list */
+    real = le_compact_real((le_compact_t *)c);
+    if (real == NULL)
+        return -1;
+    r = PyList_Sort(real);
+    Py_DECREF(real);
+    return r;
 }
 
 DEFINEFN le_compact_list_t *
@@ -2417,13 +3101,42 @@ le_list_sorted(le_compact_list_t *c)
     LE_VERIFY(le_verify_block((le_compact_t *)c, "list sorted"));
     le_layout_t *l = LAYOUT_OF(c);
     le_compact_list_t *r;
-    if (LE_LIST_REPEATED(LE_LIST_KIND(l)) >= 0)
-        return le_list_repeat(l, c->size, c->value);
     /* list(x) of a list, as PySequence_List makes it: one resize */
-    r = le_list_new(l, c->size, le_list_grown(0, 0, c->size), c->items);
-    if (r != NULL && le_list_sort(r) < 0)
+    if (LE_LIST_REPEATED(LE_LIST_KIND(l)) >= 0)
+        r = le_list_repeat(l, c->size, c->value);
+    else
+        r = le_list_new(l, c->size, le_list_grown(0, 0, c->size), c->items);
+    if (r != NULL && le_list_sort(r) < 0) {
+        le_compact_drop((le_compact_t *)r);
         return NULL;
+    }
     return r;
+}
+
+DEFINEFN int
+le_list_remove_int(le_compact_list_t *c, PyObject *v)
+{
+    LE_VERIFY(le_verify_block((le_compact_t *)c, "list remove"));
+    static PyObject *remove;
+    PyObject *real, *r;
+    int overflow;
+    long x = PyLong_AsLongAndOverflow(v, &overflow);
+    Py_ssize_t i;
+    if (LE_LIST_KIND(LAYOUT_OF(c)) == LE_LIST_INT && !overflow)
+        for (i = 0; i < c->size; i++)
+            if ((long)c->items[i] == x)
+                return le_list_ass_slice(c, i, i + 1, NULL);
+    /* none equal, or not raw ints: CPython's remove of the real list */
+    if (remove == NULL &&
+        (remove = PyUnicode_InternFromString("remove")) == NULL)
+        return -1;
+    real = le_compact_real((le_compact_t *)c);
+    if (real == NULL)
+        return -1;
+    r = PyObject_CallMethodObjArgs(real, remove, v, NULL);
+    Py_DECREF(real);
+    Py_XDECREF(r);
+    return r == NULL ? -1 : 0;
 }
 
 /* the words of a, then of b, both of one array kind, or one of them
@@ -2956,6 +3669,30 @@ le_set_grow(le_compact_set_t *c)
 }
 
 DEFINEFN int
+le_set_clear(le_compact_set_t *c)
+{
+    LE_VERIFY(le_verify_block((le_compact_t *)c, "set clear"));
+    le_set_entry_t *table = c->table;
+    size_t i;
+    if (c->mask != LE_SET_MINSIZE - 1) {
+        table = set_table_alloc(LE_SET_MINSIZE);
+        if (table == NULL)
+            return -1;
+        array_give(c->table, SET_TABLE_WORDS(c->mask));
+        c->table = table;
+        c->mask = LE_SET_MINSIZE - 1;
+    }
+    else
+        for (i = 0; i < LE_SET_MINSIZE; i++) table[i].hash = -1;
+    if (c->ids != NULL) {
+        array_give(c->ids, c->mask + 1);
+        c->ids = NULL;
+    }
+    c->used = 0;
+    return 0;
+}
+
+DEFINEFN int
 le_set_lookup(le_compact_set_t *c, uintptr_t key, Py_hash_t hash)
 {
     LE_VERIFY(le_verify_block((le_compact_t *)c, "set lookup"));
@@ -3203,8 +3940,8 @@ quarantine_drain(void)
 }
 
 static const char *const kind_names[LE_SLOT_KINDS] = {
-    "object", "int",  "float", "None", "True",
-    "False",  "bool", "link",  "unset"};
+    "object", "int",  "float", "None",         "True",
+    "False",  "bool", "link",  "link or None", "unset"};
 
 static bool
 is_layout(uintptr_t a)
@@ -3363,6 +4100,10 @@ check_part(le_compact_t *c, le_run_t *r, Py_ssize_t i, const char *op)
             if (w == POISON)
                 fail(op, c, NULL, "%s %ld is poisoned", where, (long)i);
             break;
+        case LE_SLOT_LINK_OR_NONE:
+            if (w == 0)
+                break;
+            /* fall through */
         case LE_SLOT_LINK:
             if (!(w & LE_COMPACT_TAG))
                 fail(op, c, NULL, "%s %ld, a link, untagged: %#lx", where,
