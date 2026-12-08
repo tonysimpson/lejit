@@ -73,7 +73,7 @@ xmm_save_live(PsycoObject *po, code_t *code, int *area)
     reg_t rg;
     int n = 0;
     *area = 8 * xmm_live_count(po);
-    SUB_R_I8(REG_X64_RSP, *area);
+    STACK_CORRECTION(*area);
     po->stack_depth += *area;
     psyco_stack_seen(po);
     n = 0;
@@ -98,7 +98,7 @@ xmm_restore_live(PsycoObject *po, code_t *code, int area)
             MOVSD_XMM_O(XMM_HW(rg), REG_X64_RSP, 8 * n);
             n++;
         }
-    ADD_R_I8(REG_X64_RSP, area);
+    STACK_CORRECTION(-area);
     po->stack_depth -= area;
     return code;
 }

@@ -1830,7 +1830,7 @@ static void *
 write_stub(PsycoObject *po, void *fn, size_t size, code_t **at)
 {
     stub_record_t *r = le_piece_alloc(sizeof(stub_record_t) + size);
-    r->base_at = FRAME_BASE_OFFSET();
+    r->base_at = LE_STUB_BASE_AT(po);
     r->word_unset = psyco_frame_obj_word(po) != NULL &&
                     is_compiletime(psyco_frame_obj_word(po)->source);
     r->piece = le_compiler()->piece;
@@ -2054,7 +2054,7 @@ new_pooled_respawn(PsycoObject *po, code_t **stub)
     *stub = stub_room(po, RESPAWN_STUB_SIZE + sizeof(pooled_respawn_t));
     record = psyco_write_respawn_stub(*stub);
     memset(&r, 0, sizeof(r));
-    r.base_at = (int32_t)FRAME_BASE_OFFSET();
+    r.base_at = (int32_t)LE_STUB_BASE_AT(po);
     r.word_unset = psyco_frame_obj_word(po) != NULL &&
                    is_compiletime(psyco_frame_obj_word(po)->source);
     r.from = (uint32_t)from;

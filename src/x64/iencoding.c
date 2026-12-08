@@ -752,111 +752,116 @@ regs_with_slots_dropped(PsycoObject *po)
     }
 }
 
+DEFINEFN void
+le_body_push_r(PsycoObject *po, code_t **pcode, reg_t r)
+{
+    code_t *code = *pcode;
+    if (r == REG_X64_RSP) {
+        LEA_R_O(REG_TRANSIENT_1, REG_X64_RSP, 0);
+        r = REG_TRANSIENT_1;
+    }
+    MOV_O_R(REG_X64_RSP, -8, r);
+    *pcode = code;
+}
+
 DEFINEFN code_t *
 psyco_thread_sp_load(code_t *code, reg_t rg, long fb_off)
 {
-    MOV_R_O(rg, REG_X64_RSP, fb_off + (long)offsetof(le_gen_top_t, caller_sp));
-    AND_R_I8(rg, -16);
+    (void)fb_off;
+    MOV_R_R(rg, REG_X64_RSP);
     return code;
 }
 
+/* In a body (LE_BODY_STACK), the stack pointer is at the return address
+   of the resume's call, 8 more than a multiple of 16 (generators.h). A
+   C call pushes the frame base, then its 'nwords' stack arguments,
+   copied from the body's frame, 'base' below its frame base in R12;
+   with none, the thread's current_frame is set. */
 DEFINEFN code_t *
 psyco_c_stack_enter(code_t *code, reg_t scratch, int nwords, long base)
 {
     int k;
-    code = psyco_thread_sp_load(code, scratch, base);
-    LEA_R_O(scratch, scratch, -16);
-    XCHG_R_R(scratch, REG_X64_RSP);
-    LEA_R_O(scratch, scratch, base);
-    MOV_A_R(REG_X64_RSP, scratch);
+    (void)scratch;
+    REAL_PUSH_R(REG_X64_R12);
     if (nwords == 0)
         STORE_CURRENT_FRAME();
-    if (nwords > 0) {
-        if (nwords & 1) {
-            SUB_R_I8(REG_X64_RSP, 8);
-        }
-        for (k = nwords; k--;) {
-            PUSH_O(scratch, k * (int)sizeof(long) - base);
-        }
+    else {
+        if (nwords & 1)
+            LEA_R_O(REG_X64_RSP, REG_X64_RSP, -8);
+        for (k = nwords; k--;)
+            PUSH_O(REG_X64_R12, k * (int)sizeof(long) - base);
     }
     return code;
 }
 
+/* back from that call: R12 is kept by C */
 DEFINEFN code_t *
 psyco_c_stack_leave(code_t *code, reg_t scratch, int nwords, long base)
 {
-    int above = (nwords + (nwords & 1)) * (int)sizeof(long);
-    MOV_R_O(REG_X64_RSP, REG_X64_RSP, above);
-    LEA_R_O(REG_X64_RSP, REG_X64_RSP, -base);
+    (void)scratch;
+    (void)base;
+    LEA_R_O(REG_X64_RSP, REG_X64_RSP,
+            (nwords + (nwords & 1) + 1) * (long)sizeof(long));
     return code;
 }
 
-/* A call of compiled code from code on a generator's segment
-   (LE_SWITCHES_C) runs on the thread's stack, as a C call does
-   (psyco_c_stack_enter): its words are pushed there, not on the segment,
-   whose stack pointer goes in R11. The word at the top of the thread's
-   stack holds the body's frame base,
-   'fb_off' above the segment's stack pointer, which stays in R10, and the
-   stack is aligned for the 'nwords' words the call pushes, with at least
-   one word between them and that word. The words are counted on the
-   segment as if pushed there. */
+/* A call of compiled code from a body pushes its 'nwords' words, its
+   arguments and the frame base last, on the thread's stack, aligned:
+   the padding first. */
+static long
+switched_pad(int nwords)
+{
+    return (nwords & 1) ? 0 : (long)sizeof(long);
+}
 static code_t *
 switch_to_thread(code_t *code, int nwords, long fb_off)
 {
-    MOV_R_R(REG_X64_R11, REG_X64_RSP);
-    code = psyco_thread_sp_load(code, REG_X64_R10, fb_off);
-    LEA_R_O(REG_X64_RSP, REG_X64_R10, -16);
-    LEA_R_O(REG_X64_R10, REG_X64_R11, fb_off);
-    MOV_A_R(REG_X64_RSP, REG_X64_R10);
-    SUB_R_I8(REG_X64_RSP, (nwords & 1) ? 8 : 16);
+    (void)fb_off;
+    if (switched_pad(nwords))
+        LEA_R_O(REG_X64_RSP, REG_X64_RSP, -switched_pad(nwords));
+    MOV_R_R(REG_X64_R10, REG_X64_R12);
     return code;
 }
 
-/* the word at source 'src' loaded into 'reg', from the segment's frame
-   whose stack pointer, at depth 'seg_depth', is in R11 */
-#define LOAD_SEG_SOURCE(src, reg, seg_depth)                 \
-    do {                                                     \
-        if (is_compiletime(src))                             \
-            MOV_R_I(reg, CompileTime_Get(src)->value);       \
-        else if (RSOURCE_REG_IS_NONE(src))                   \
-            MOV_R_O(reg, REG_X64_R11,                        \
-                    (seg_depth) - (long)RSOURCE_STACK(src)); \
-        else                                                 \
-            MOV_R_R(reg, getreg(src));                       \
+/* the word at source 'src' loaded into 'reg', from the body's frame,
+   where the stack pointer as written, at the depth the words were counted
+   from, is 'seg_at' above R12 */
+#define LOAD_SEG_SOURCE(src, reg, seg_at)                  \
+    do {                                                   \
+        if (is_compiletime(src))                           \
+            MOV_R_I(reg, CompileTime_Get(src)->value);     \
+        else if (RSOURCE_REG_IS_NONE(src))                 \
+            MOV_R_O(reg, REG_X64_R12,                      \
+                    (seg_at) - (long)RSOURCE_STACK(src));  \
+        else                                               \
+            MOV_R_R(reg, getreg(src));                     \
     } while (0)
 
-/* the word at run-time source 'src' pushed, from the segment's frame
-   whose stack pointer, at depth 'seg_depth', is in R11 */
-#define PUSH_SEG_SOURCE(src, seg_depth)                                  \
+/* the word at run-time source 'src' pushed on the thread's stack, from
+   the body's frame as LOAD_SEG_SOURCE (po->real_stack set) */
+#define PUSH_SEG_SOURCE(src, seg_at)                                     \
     do {                                                                 \
         if (RSOURCE_REG_IS_NONE(src)) {                                  \
             extra_assert(getstack(src) != RUNTIME_STACK_NONE);           \
-            PUSH_O(REG_X64_R11, (seg_depth) - (long)RSOURCE_STACK(src)); \
+            PUSH_O(REG_X64_R12, (seg_at) - (long)RSOURCE_STACK(src));    \
         }                                                                \
         else {                                                           \
             PUSH_R(getreg(src));                                         \
         }                                                                \
     } while (0)
 
-/* the bytes above the stack pointer on the thread's stack, where a
-   callee that switch_to_thread's call of 'nwords' words reached has
-   returned, to the word holding the body's frame base: the words and
-   their padding */
-static long
-switched_left(int nwords)
-{
-    return (nwords + ((nwords & 1) ? 1 : 2)) * (long)sizeof(long);
-}
-
-/* back on the segment after that call: the segment's stack pointer as
-   if the words were pushed there, for the caller to remove. Changes R11
-   only, so that a return keeps its registers (returns.h). */
+/* back in the body after that call, its words and padding still pushed:
+   its frame base from the word above the return address, which a callee
+   that resumes another body, or a compile that moves this one's frame,
+   may have changed R12 from, and the stack pointer back. Changes R12 only,
+   so that a return keeps its registers (returns.h). */
 static code_t *
 compiled_call_back(code_t *code, int nwords, long base)
 {
-    long left = switched_left(nwords);
-    MOV_R_O(REG_X64_RSP, REG_X64_RSP, left);
-    LEA_R_O(REG_X64_RSP, REG_X64_RSP, -base);
+    (void)base;
+    MOV_R_O(REG_X64_R12, REG_X64_RSP, 0);
+    LEA_R_O(REG_X64_RSP, REG_X64_RSP,
+            nwords * (long)sizeof(long) + switched_pad(nwords));
     return code;
 }
 
@@ -1214,12 +1219,15 @@ psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
     if (switched) {
         /* the same words, on the thread's stack */
         long seg_depth = po->stack_depth;
+        long seg_at = seg_depth - FRAME_BASE_OFFSET();
+        po->real_stack++;
         code = switch_to_thread(code, argcount + 1, FRAME_BASE_OFFSET());
         for (i = 0; i < argcount; i++) {
-            PUSH_SEG_SOURCE(argsources[i], seg_depth);
+            PUSH_SEG_SOURCE(argsources[i], seg_at);
             CODE_ROOM_IN_BLOCK();
         }
         PUSH_R(REG_X64_R10);
+        po->real_stack--;
         po->stack_depth = seg_depth + stack_correction;
         initial_stack_depth = po->stack_depth;
         po->stack_depth += (argcount + 1) * sizeof(long);
@@ -1333,9 +1341,9 @@ static le_returns_t gen_resumes = {1, {NULL}};
 DEFINEFN code_t *
 psyco_gen_switch_in(code_t *code)
 {
-    MOV_R_O(REG_X64_R11, REG_X64_R11, offsetof(le_gen_words_t, stack));
-    MOV_O_R(REG_X64_R11, TOP_AT(caller_sp), REG_X64_RSP);
-    MOV_R_O(REG_X64_RSP, REG_X64_R11, TOP_AT(sp));
+    MOV_R_O(REG_X64_R12, REG_X64_R11, offsetof(le_gen_words_t, stack));
+    LEA_R_O(REG_X64_R12, REG_X64_R12, -(long)sizeof(le_gen_top_t));
+    MOV_O_R(REG_X64_R12, offsetof(le_gen_top_t, caller_sp), REG_X64_RSP);
     return code;
 }
 
@@ -1368,7 +1376,7 @@ psyco_gen_body_return(PsycoObject *po, Source retval, int context)
         PUSH_R(le_return_regs[i]);
         psyco_inc_stackdepth(po);
     }
-    LEA_R_O(REG_X64_RDI, REG_X64_RSP, FRAME_BASE_OFFSET());
+    MOV_R_R(REG_X64_RDI, REG_X64_R12);
     CALL_I(le_gen_body_stack_free);
     for (i = LE_RETURN_PARTS; i--;) {
         POP_R(le_return_regs[i]);
@@ -1376,8 +1384,6 @@ psyco_gen_body_return(PsycoObject *po, Source retval, int context)
     }
     POP_R(REG_FUNCTIONS_RETURN);
     psyco_dec_stackdepth(po);
-    MOV_R_O(REG_X64_RSP, REG_X64_RSP,
-            FRAME_BASE_OFFSET() + offsetof(le_gen_top_t, caller_sp));
     RETURN_CONTEXT_SET(context);
     RET();
     po->stack_depth = 0;
@@ -1398,8 +1404,7 @@ gen_resume_point(PsycoObject *po, code_t *code, le_return_site_t *site,
        the site's chain and the versions it reaches (returns.h) */
     code_t *other = code;
     code = psyco_gen_switch_in(code);
-    LEA_R_O(REG_X64_R11, REG_X64_R11, TOP_AT(marker));
-    PUSH_R(REG_X64_R11);
+    REAL_PUSH_R(REG_X64_R12);
     JUMP_TO(site != NULL ? site->code + LE_SITE_STUB : code);
     JUMP_TO(other);
     *ret = code;
@@ -1459,14 +1464,12 @@ psyco_gen_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent,
         /* RAX brings the value sent: not kept, so the pops after don't
            undo it */
         NEED_REGISTER(REG_X64_RAX);
+        /* each value only in a register stored in a slot of its own, in
+           the body's frame, where the resume leaves it until it is used */
         regs_with_slots_dropped(po);
         for (i = 0; i < REG_TOTAL; i++) {
             reg_pos[i] = RUNTIME_STACK_NONE;
-            if (REG_NUMBER(po, i) != NULL) {
-                PUSH_R(i);
-                psyco_inc_stackdepth(po);
-                reg_pos[i] = po->stack_depth;
-            }
+            NEED_REGISTER(i);
         }
         END_CODE
     }
@@ -1499,10 +1502,9 @@ psyco_gen_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent,
            pointer loaded, and the return of the resume's call in context
            k */
         base = FRAME_BASE_OFFSET();
-        LEA_R_O(REG_X64_R10, REG_X64_RSP, base);
-        MOV_R_O(REG_X64_R11, REG_X64_R10, offsetof(le_gen_top_t, owner));
-        MOV_O_R(REG_X64_R10, offsetof(le_gen_top_t, sp), REG_X64_RSP);
-        MOV_R_O(REG_X64_RSP, REG_X64_R10, offsetof(le_gen_top_t, caller_sp));
+        LEA_R_O(REG_X64_R10, REG_X64_R12, -base);
+        MOV_O_R(REG_X64_R12, offsetof(le_gen_top_t, sp), REG_X64_R10);
+        MOV_R_O(REG_X64_R11, REG_X64_R12, offsetof(le_gen_top_t, owner));
         /* lea r10, [rip + to the place after the return]: within this
            code, which moves only as a whole */
         REX_ENCODING(true, REG_X64_R10, 0, 0);
@@ -1525,9 +1527,14 @@ psyco_gen_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent,
         psyco_return_site_init(po, site, &gen_resumes, ret, zero, 0);
     }
     BEGIN_CODE
-    /* the frame base another context's entry pushed */
-    if (context != 0)
-        STACK_CORRECTION(-(long)sizeof(long));
+    /* the frame base another context's entry pushed, on the thread's
+       stack */
+    if (context != 0) {
+        po->real_stack++;
+        MOV_R_O(REG_X64_R12, REG_X64_RSP, 0);
+        LEA_R_O(REG_X64_RSP, REG_X64_RSP, sizeof(long));
+        po->real_stack--;
+    }
     for (i = REG_TOTAL - 1; i >= 0; i--)
         if (REG_NUMBER(po, i) != NULL) {
             POP_R(i);
@@ -1632,34 +1639,21 @@ call_on_frame(PsycoObject *po, vinfo_t *ventry, Source argsources[],
     if (switched) {
         /* the same words, on the thread's stack (psyco_call_psyco) */
         long seg_depth = po->stack_depth;
+        long seg_at = seg_depth - FRAME_BASE_OFFSET();
+        po->real_stack++;
         code = switch_to_thread(code, npushed + 1, FRAME_BASE_OFFSET());
         for (i = 0; i < npushed; i++) {
-            PUSH_SEG_SOURCE(argsources[i], seg_depth);
+            PUSH_SEG_SOURCE(argsources[i], seg_at);
             CODE_ROOM_IN_BLOCK();
         }
         PUSH_R(REG_X64_R10);
         if (ventry == NULL) {
-            /* R11 reads the segment: the words go in last, straight from
-               a register other than RAX, else through R10 */
-            Source words = argsources[1];
-            if (is_runtime(words) && !RSOURCE_REG_IS_NONE(words) &&
-                getreg(words) != REG_X64_RAX) {
-                LOAD_SEG_SOURCE(argsources[0], REG_X64_RAX, seg_depth);
-                MOV_R_R(REG_X64_R11, getreg(words));
-            }
-            else {
-                LOAD_SEG_SOURCE(words, REG_X64_R10, seg_depth);
-                LOAD_SEG_SOURCE(argsources[0], REG_X64_RAX, seg_depth);
-                MOV_R_R(REG_X64_R11, REG_X64_R10);
-            }
+            LOAD_SEG_SOURCE(argsources[1], REG_X64_R11, seg_at);
+            LOAD_SEG_SOURCE(argsources[0], REG_X64_RAX, seg_at);
         }
-        else if (!is_compiletime(sentry)) {
-            if (RSOURCE_REG_IS_NONE(sentry))
-                MOV_R_O(REG_X64_RAX, REG_X64_R11,
-                        seg_depth - (long)RSOURCE_STACK(sentry));
-            else
-                MOV_R_R(REG_X64_RAX, getreg(sentry));
-        }
+        else if (!is_compiletime(sentry))
+            LOAD_SEG_SOURCE(sentry, REG_X64_RAX, seg_at);
+        po->real_stack--;
         po->stack_depth = seg_depth + stack_correction;
         initial_stack_depth = po->stack_depth;
         po->stack_depth += (npushed + 1) * sizeof(long);

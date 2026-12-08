@@ -29,6 +29,10 @@
 #include "../psyco.h"
 #include "../Python/threadstate.h"
 
+/* The compiler's state the encoders read, 'po' where the caller has one;
+   code written without one is never a body's */
+static PsycoObject *const po __attribute__((unused)) = NULL;
+
 /* everything before a frame's arguments: nothing */
 #define INITIAL_STACK_DEPTH 0
 
@@ -167,7 +171,10 @@ typedef enum {
        the last merge point (psyco_float_fval), with the instruction that     \
        last used it */                                                        \
     vinfo_t *xmm_fval[REG_X64_XMM14 - REG_X64_XMM8 + 1];                      \
-    unsigned long xmm_fval_used[REG_X64_XMM14 - REG_X64_XMM8 + 1];
+    unsigned long xmm_fval_used[REG_X64_XMM14 - REG_X64_XMM8 + 1];             \
+    /* nonzero while a body's code is written on the thread's own stack      \
+       (LE_BODY_STACK) */                                                     \
+    int real_stack;
 #define INIT_PROCESSOR_PSYCOOBJECT(po) \
     (po->last_used_reg = REG_LOOP_START, po->last_used_xmm = REG_X64_XMM14)
 
@@ -448,22 +455,25 @@ psyco_write_far_jump(code_t *code, code_t *target);
     } while (0)
 #define REQUIRES_OFFSET(rm) ((((rm) & 7) == 4 || ((rm) & 7) == 5))
 #define SIB_ENCODING(updatable, rex_w, op_len, b1, b2, b3, mod, size, r,  \
-                     base, offset, index, scale)                          \
+                     base, offset, index, scale)                        \
     do {                                                                  \
-        REX_ENCODING(rex_w, r, index, base);                              \
+        reg_t _sib_b = (base);                                             \
+        long _sib_o = (offset);                                          \
+        LE_BODY_ADDRESS(_sib_b, _sib_o);                                    \
+        REX_ENCODING(rex_w, r, index, _sib_b);                              \
         WRITE_OPCODES(op_len, b1, b2, b3);                                \
         MODRM_ENCODING(                                                   \
-            mod | ((offset == 0 && !REQUIRES_OFFSET(base))                \
+            mod | ((_sib_o == 0 && !REQUIRES_OFFSET(_sib_b))                \
                        ? 0x04                                             \
-                       : (DECODE_SIZE(size, offset) == 8 ? 0x44 : 0x84)), \
+                       : (DECODE_SIZE(size, _sib_o) == 8 ? 0x44 : 0x84)), \
             r, 0);                                                        \
         WRITE_1((scale == 8   ? 0xC0                                      \
                  : scale == 4 ? 0x80                                      \
                  : scale == 2 ? 0x40                                      \
                               : 0x00) |                                   \
-                (base & 7) | ((index & 7) << 3));                         \
-        if (offset != 0 || REQUIRES_OFFSET(base)) {                       \
-            ENCODE_OFFSET(updatable, DECODE_SIZE(size, offset), offset);  \
+                (_sib_b & 7) | ((index & 7) << 3));                         \
+        if (_sib_o != 0 || REQUIRES_OFFSET(_sib_b)) {                       \
+            ENCODE_OFFSET(updatable, DECODE_SIZE(size, _sib_o), _sib_o);  \
         }                                                                 \
     } while (0)
 #define OFFSET_ENCODING(updatable, rex_w, op_len, b1, b2, b3, mod, size, r,   \
@@ -618,8 +628,12 @@ psyco_write_far_jump(code_t *code, code_t *target);
 #define MOV_O_R(rm, o, r) \
     OFFSET_ENCODING(false, true, 1, 0x89, 0, 0, 0, 0, r, rm, o)
 /* @asm: lea {r}, [{rm}{o}] */
-#define LEA_R_O(r, rm, o) \
-    OFFSET_ENCODING(false, true, 1, 0x8D, 0, 0, 0, 0, r, rm, o)
+#define LEA_R_O(r, rm, o)                                                \
+    do {                                                                 \
+        /* a body's stack pointer moves only as its depth does */        \
+        if ((r) != REG_X64_RSP || !LE_BODY_STACK(po))                    \
+            OFFSET_ENCODING(false, true, 1, 0x8D, 0, 0, 0, 0, r, rm, o); \
+    } while (0)
 /* @asm: mov {r:d}, dword ptr [{rm}{o}] */
 #define MOV_DR_O(r, rm, o) \
     OFFSET_ENCODING(false, false, 1, 0x8B, 0, 0, 0, 0, r, rm, o)
@@ -970,9 +984,33 @@ psyco_clobber_xmm(code_t *code);
    Calls of compiled code switch the same way where they are made
    (x64/iencoding.c:switch_to_thread), so that only the body's own
    frame, and frames inlined in it, are on the tiny stack. */
-#define LE_SWITCHES_C(po)                       \
-    ((po)->vlocals.count > INDEX_LOC_SEGMENT && \
+#define LE_SWITCHES_C(po)                                     \
+    ((po) != NULL && (po)->vlocals.count > INDEX_LOC_SEGMENT && \
      (po)->vlocals.items[INDEX_LOC_SEGMENT] != NULL)
+/* A body's frame is on its tiny stack, but its code runs on the thread's
+   stack, below its resumer's: the stack pointer there stays where the
+   resume's call left it, and R12 holds the body's frame base. The code is
+   written as for a frame on the stack pointer, and the encoders turn each
+   use of the stack pointer as an address into one of R12 (the frame base
+   less FRAME_BASE_OFFSET), and each push, pop and stack correction into
+   a store, a load or nothing; calls out and returns are written on the
+   thread's stack itself (po->real_stack) */
+#define LE_BODY_STACK(po) \
+    ((po) != NULL && (po)->real_stack == 0 && LE_SWITCHES_C(po))
+#define LE_BODY_ADDRESS(base, offset)                       \
+    do {                                                    \
+        if ((base) == REG_X64_RSP && LE_BODY_STACK(po)) {   \
+            (base) = REG_X64_R12;                           \
+            (offset) -= FRAME_BASE_OFFSET();                \
+        }                                                   \
+    } while (0)
+EXTERNFN void
+le_body_push_r(PsycoObject *po, code_t **pcode, reg_t r);
+/* a stub's frame base offset, as its record holds it for the stub
+   trampoline (x64/iprocessor.c): a body's less LE_BODY_STUB, negative */
+#define LE_BODY_STUB 0x40000000
+#define LE_STUB_BASE_AT(po) \
+    (FRAME_BASE_OFFSET() - (LE_SWITCHES_C(po) ? LE_BODY_STUB : 0))
 /* into 'rg', in a body, the thread's stack pointer its calls run below:
    the resumer's, from the top at the frame base 'fb_off' above the stack
    pointer, aligned; changes the flags */
@@ -1109,9 +1147,24 @@ psyco_c_stack_leave(code_t *code, reg_t scratch, int nwords, long base);
 #define SET_R_CC(r, cc) \
     DIRECT_ENCODING2((r > 3), false, 2, 0x0F, 0x90 | cc, 0, 0, 0, r)
 /* @asm: push qword ptr [{rm}] */
-#define PUSH_A(rm) INDIRECT_ENCODING(false, 1, 0xFF, 0, 0, 0x30, 0, rm)
+#define PUSH_A(rm) PUSH_O(rm, 0)
 /* @asm: push {r} */
-#define PUSH_R(r) BASE_ENCODING(false, 0, 0, 0, 0, 0x50, 0, r);
+#define PUSH_R(r)                                         \
+    do {                                                  \
+        if (LE_BODY_STACK(po))                            \
+            le_body_push_r(po, &code, r);                 \
+        else                                              \
+            BASE_ENCODING(false, 0, 0, 0, 0, 0x50, 0, r); \
+    } while (0)
+/* the same, on the thread's stack wherever the code runs */
+#define REAL_PUSH_R(r) BASE_ENCODING(false, 0, 0, 0, 0, 0x50, 0, r)
+#define REAL_POP_R(r) BASE_ENCODING(false, 0, 0, 0, 0, 0x58, 0, r)
+#define REAL_PUSH_O(rm, o)                                                \
+    do {                                                                  \
+        po->real_stack++;                                                 \
+        OFFSET_ENCODING(false, false, 1, 0xFF, 0, 0, 0x30, 0, 0, rm, o);  \
+        po->real_stack--;                                                 \
+    } while (0)
 /* @asm: movabs r10, {immed:i64}; push r10 */
 #define PUSH_I(immed)                    \
     do {                                 \
@@ -1119,16 +1172,33 @@ psyco_c_stack_leave(code_t *code, reg_t scratch, int nwords, long base);
         PUSH_R(REG_TRANSIENT_1);         \
     } while (0)
 /* @asm: push {i:i8} */
-#define PUSH_I8(i)     \
-    do {               \
-        WRITE_1(0x6A); \
-        WRITE_8BIT(i); \
+#define PUSH_I8(i)                               \
+    do {                                         \
+        if (LE_BODY_STACK(po))                   \
+            MOV_O_I32(REG_X64_RSP, -8, (i));     \
+        else {                                   \
+            WRITE_1(0x6A);                       \
+            WRITE_8BIT(i);                       \
+        }                                        \
     } while (0)
 /* @asm: push qword ptr [{rm}{o}] */
-#define PUSH_O(rm, o) \
-    OFFSET_ENCODING(false, false, 1, 0xFF, 0, 0, 0x30, 0, 0, rm, o)
+#define PUSH_O(rm, o)                                                        \
+    do {                                                                     \
+        if (LE_BODY_STACK(po)) {                                             \
+            MOVSD_XMM_O(XMM_SCRATCH, rm, o);                                 \
+            MOVSD_O_XMM(REG_X64_RSP, -8, XMM_SCRATCH);                       \
+        }                                                                    \
+        else                                                                 \
+            OFFSET_ENCODING(false, false, 1, 0xFF, 0, 0, 0x30, 0, 0, rm, o); \
+    } while (0)
 /* @asm: pop {r} */
-#define POP_R(r) BASE_ENCODING(false, 0, 0, 0, 0, 0x58, 0, r);
+#define POP_R(r)                                          \
+    do {                                                  \
+        if (LE_BODY_STACK(po))                            \
+            MOV_R_O(r, REG_X64_RSP, 0);                   \
+        else                                              \
+            BASE_ENCODING(false, 0, 0, 0, 0, 0x58, 0, r); \
+    } while (0)
 /* A counted PUSH that a later TEMP_POP_R must undo. 'mark' (an int) records
    the depth: nothing else may change it in between, e.g. a register spill
    by the allocator, which would make the POP restore the spilled value
@@ -1163,15 +1233,21 @@ psyco_c_stack_leave(code_t *code, reg_t scratch, int nwords, long base);
             WRITE_16BIT(n);                       \
         }                                         \
     } while (0)
-#define PUSH_CC()                 \
-    do {                          \
-        WRITE_1(0x9C);            \
-        psyco_inc_stackdepth(po); \
+#define PUSH_CC()                                                     \
+    do {                                                              \
+        WRITE_1(0x9C);                                                \
+        if (LE_BODY_STACK(po)) /* pop qword ptr [the body's slot] */  \
+            OFFSET_ENCODING(false, false, 1, 0x8F, 0, 0, 0, 0, 0,     \
+                            REG_X64_RSP, -8);                         \
+        psyco_inc_stackdepth(po);                                     \
     } while (0)
-#define POP_CC()                  \
-    do {                          \
-        WRITE_1(0x9D);            \
-        psyco_dec_stackdepth(po); \
+#define POP_CC()                                                      \
+    do {                                                              \
+        if (LE_BODY_STACK(po))                                        \
+            OFFSET_ENCODING(false, false, 1, 0xFF, 0, 0, 0x30, 0, 0,  \
+                            REG_X64_RSP, 0);                          \
+        WRITE_1(0x9D);                                                \
+        psyco_dec_stackdepth(po);                                     \
     } while (0)
 #define SHIFT_BY_COUNT_ENCODING(r, mod, count)               \
     do {                                                     \
@@ -1455,23 +1531,26 @@ bint_cmp_i(PsycoObject *po, int base_py_op, vinfo_t *rt1, long immed2);
 
 /* XXX should refactor SIB_ENCODING and OFFSET_ENCODING too       */
 #define SIB_ENCODING2(updatable, pre_rex, rex_w, post_rex, mod, size, r,  \
-                      base, offset, index, scale)                         \
+                      base, offset, index, scale)                       \
     do {                                                                  \
+        reg_t _sib_b = (base);                                             \
+        long _sib_o = (offset);                                          \
+        LE_BODY_ADDRESS(_sib_b, _sib_o);                                    \
         pre_rex;                                                          \
-        REX_ENCODING(rex_w, r, index, base);                              \
+        REX_ENCODING(rex_w, r, index, _sib_b);                              \
         post_rex;                                                         \
         MODRM_ENCODING(                                                   \
-            mod | ((offset == 0 && !REQUIRES_OFFSET(base))                \
+            mod | ((_sib_o == 0 && !REQUIRES_OFFSET(_sib_b))                \
                        ? 0x04                                             \
-                       : (DECODE_SIZE(size, offset) == 8 ? 0x44 : 0x84)), \
+                       : (DECODE_SIZE(size, _sib_o) == 8 ? 0x44 : 0x84)), \
             r, 0);                                                        \
         WRITE_1((scale == 8   ? 0xC0                                      \
                  : scale == 4 ? 0x80                                      \
                  : scale == 2 ? 0x40                                      \
                               : 0x00) |                                   \
-                (base & 7) | ((index & 7) << 3));                         \
-        if (offset != 0 || REQUIRES_OFFSET(base)) {                       \
-            ENCODE_OFFSET(updatable, DECODE_SIZE(size, offset), offset);  \
+                (_sib_b & 7) | ((index & 7) << 3));                         \
+        if (_sib_o != 0 || REQUIRES_OFFSET(_sib_b)) {                       \
+            ENCODE_OFFSET(updatable, DECODE_SIZE(size, _sib_o), _sib_o);  \
         }                                                                 \
     } while (0)
 #define OFFSET_ENCODING2(updatable, pre_rex, rex_w, post_rex, mod, size, r,   \
@@ -1833,8 +1912,8 @@ static const bool callee_saved_reg_table[REG_TOTAL] = {
     do {                                             \
         RESERVE_FRAME_WORD();                        \
         if (REG_IS_XMM(rg)) {                        \
+            MOVSD_O_XMM(REG_X64_RSP, -8, XMM_HW(rg)); \
             LEA_R_O(REG_X64_RSP, REG_X64_RSP, -8);   \
-            MOVSD_O_XMM(REG_X64_RSP, 0, XMM_HW(rg)); \
         }                                            \
         else                                         \
             PUSH_R(rg);                              \
@@ -2211,7 +2290,9 @@ psyco_frame_word_unset_at(PsycoObject *po);
 #define STACK_CORRECTION(stack_correction)                           \
     do {                                                             \
         long _sc = (stack_correction); /* > 0 grows the stack */     \
-        if (_sc != 0 && HAS_CCREG(po)) {                             \
+        if (LE_BODY_STACK(po)) {                                     \
+        }                                                            \
+        else if (_sc != 0 && HAS_CCREG(po)) {                             \
             LEA_R_O(REG_X64_RSP, REG_X64_RSP, -_sc);                 \
         }                                                            \
         else if (_sc > 0) {                                          \

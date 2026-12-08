@@ -816,6 +816,16 @@ write_stub_trampoline(PsycoObject *po, bool respawn)
 {
     int i;
     BEGIN_CODE
+    /* a body's code jumps here on the thread's stack (iencoding.h:
+       LE_BODY_STACK): the compile runs on its tiny stack, at the stack
+       pointer its code is written for, R12 less the frame base offset */
+    MOVSX_QR_DO(REG_X64_R10, REG_X64_R11, 0);
+    TEST_R_R(REG_X64_R10, REG_X64_R10);
+    BEGIN_SHORT_COND_JUMP(0, CC_NS);
+    ADD_R_I32(REG_X64_R10, LE_BODY_STUB);
+    MOV_R_R(REG_X64_RSP, REG_X64_R12);
+    SUB_R_R(REG_X64_RSP, REG_X64_R10);
+    END_SHORT_JUMP(0);
     /* the word below the stack pointer is left as it is: it is the
        frame_obj word's slot of a frame that hasn't reserved it yet
        (codegen.h:psyco_emit_header), which the compile's C entry stores
@@ -829,7 +839,7 @@ write_stub_trampoline(PsycoObject *po, bool respawn)
     /* no record yet in RCX, and the frame base in RDX: the stack pointer
        at the jump plus the offset */
     MOV_R_I(REG_X64_RCX, 0);
-    MOVSX_QR_DO(REG_X64_RDX, REG_X64_R11, 0);
+    MOV_R_R(REG_X64_RDX, REG_X64_R10);
     ADD_R_R(REG_X64_RDX, REG_X64_RSP);
     LEA_R_O(REG_X64_RDX, REG_X64_RDX,
             (LE_STUB_SAVED_REGS + 1) * (long)sizeof(long) + LE_STUB_XMM_AREA);
@@ -843,6 +853,7 @@ write_stub_trampoline(PsycoObject *po, bool respawn)
     else
         CALL_I(psyco_stub_enter);
     le_compile_returns[respawn] = code;
+    MOV_R_O(REG_X64_R10, REG_X64_RSP, 0); /* the frame base, as moved */
     ADD_R_I8(REG_X64_RSP, 2 * sizeof(long));
     code = c_stack_give(code);
 #if ALL_CHECKS
@@ -853,8 +864,29 @@ write_stub_trampoline(PsycoObject *po, bool respawn)
         MOVSD_XMM_O(i, REG_X64_RSP, 8 * (7 + i));
     ADD_R_I8(REG_X64_RSP, LE_STUB_XMM_AREA);
     MOV_R_R(REG_X64_R11, REG_X64_RAX);
+    /* a body's: back on the thread's stack where its resume left it, the
+       frame base in R12 (the saved R12 replaced); else R10 is 0 */
+    MOV_R_IABS(REG_X64_RAX, (long)&le_gen_marker);
+    MOV_R_A(REG_X64_RAX, REG_X64_RAX);
+    CMP_R_O8(REG_X64_RAX, REG_X64_R10, 0);
+    BEGIN_SHORT_COND_JUMP(1, CC_NE);
+    MOV_R_R(REG_X64_RAX, REG_X64_R10);
+    SUB_R_R(REG_X64_RAX, REG_X64_RSP);
+    CMP_R_O8(REG_X64_RAX, REG_X64_R10, offsetof(le_gen_top_t, size));
+    BEGIN_SHORT_COND_JUMP(2, CC_uLE);
+    MOV_O_R(REG_X64_RSP, 3 * (long)sizeof(long), REG_X64_R10);
+    MOV_R_O(REG_X64_R10, REG_X64_R10, offsetof(le_gen_top_t, caller_sp));
+    BEGIN_SHORT_JUMP(3);
+    END_SHORT_JUMP(1);
+    END_SHORT_JUMP(2);
+    XOR_R_R(REG_X64_R10, REG_X64_R10);
+    END_SHORT_JUMP(3);
     for (i = LE_STUB_SAVED_REGS; i--;) POP_R(le_stub_saved_regs[i]);
     LEA_R_O(REG_X64_RSP, REG_X64_RSP, sizeof(long));
+    TEST_R_R(REG_X64_R10, REG_X64_R10);
+    BEGIN_SHORT_COND_JUMP(4, CC_E);
+    MOV_R_R(REG_X64_RSP, REG_X64_R10);
+    END_SHORT_JUMP(4);
     JMP_R(REG_X64_R11);
     END_CODE
 }
