@@ -45,6 +45,10 @@
 #include "../initialize.h"
 #include "../psyfunc.h"
 
+DEFINEVAR getattrofunc psyco_slot_tp_getattr_hook = NULL;
+DEFINEVAR getattrofunc psyco_slot_tp_getattro = NULL;
+DEFINEVAR setattrofunc psyco_slot_tp_setattro = NULL;
+
 /* the slot functions, from probe_slots; NULL if not found */
 typedef struct {
     const char *op, *rop; /* rop NULL: a unary SLOT0 */
@@ -134,9 +138,10 @@ special_method(PsycoObject *po, PyTypeObject *tp, void *key, PyObject *name,
 /* call_unbound(1, f, self, {args}): a direct call of f with self and
    'n' more arguments and the keywords 'kw' (NULL: none), compiled
    separately (see the header) */
-static vinfo_t *
-call_special_n(PsycoObject *po, PyObject *f, vinfo_t *self, vinfo_t **arg,
-               int n, vinfo_t *kw)
+DEFINEFN
+vinfo_t *
+psyco_call_special_n(PsycoObject *po, PyObject *f, vinfo_t *self,
+                     vinfo_t **arg, int n, vinfo_t *kw)
 {
     vinfo_t *vf, *args, *r;
     int i;
@@ -158,7 +163,7 @@ call_special_n(PsycoObject *po, PyObject *f, vinfo_t *self, vinfo_t **arg,
 static vinfo_t *
 call_special(PsycoObject *po, PyObject *f, vinfo_t *self, vinfo_t *arg)
 {
-    return call_special_n(po, f, self, &arg, arg != NULL, NULL);
+    return psyco_call_special_n(po, f, self, &arg, arg != NULL, NULL);
 }
 
 /* r, or exactly psyco_vi_NotImplemented() on the path where it is
@@ -558,8 +563,8 @@ pslot_tp_call(PsycoObject *po, vinfo_t *self, vinfo_t *args, vinfo_t *kw)
             goto generic;
     }
     if (m != NULL)
-        return call_special_n(po, m, self, &PsycoTuple_GET_ITEM(args, 0), n,
-                              kw);
+        return psyco_call_special_n(po, m, self, &PsycoTuple_GET_ITEM(args, 0),
+                                    n, kw);
 generic:
     return psyco_generic_call(po, slot_tp_call, CfCommonNewRefPyObject, "vvv",
                               self, args, kw);
@@ -661,7 +666,7 @@ pslot_mp_ass_subscript(PsycoObject *po, vinfo_t *self, vinfo_t *key,
         goto generic;
     args[0] = key;
     args[1] = value;
-    r = call_special_n(po, m, self, args, value != NULL ? 2 : 1, NULL);
+    r = psyco_call_special_n(po, m, self, args, value != NULL ? 2 : 1, NULL);
     if (r == NULL)
         return NULL;
     vinfo_decref(r, po);
@@ -1458,7 +1463,9 @@ probe_slots(void)
         PyDict_SetItemString(d, "__len__", Py_True) < 0 ||
         PyDict_SetItemString(d, "__bool__", Py_True) < 0 ||
         PyDict_SetItemString(d, "__contains__", Py_True) < 0 ||
-        PyDict_SetItemString(d, "__hash__", Py_True) < 0)
+        PyDict_SetItemString(d, "__hash__", Py_True) < 0 ||
+        PyDict_SetItemString(d, "__getattr__", Py_True) < 0 ||
+        PyDict_SetItemString(d, "__setattr__", Py_True) < 0)
         goto done;
     t = PyObject_CallFunction((PyObject *)&PyType_Type, "s(O)O", "le_slots",
                               (PyObject *)&PyBaseObject_Type, d);
@@ -1467,6 +1474,36 @@ probe_slots(void)
 done:
     Py_DECREF(d);
     return (PyTypeObject *)t;
+}
+
+/* slot_tp_getattro: what slot_tp_getattr_hook makes a class's
+   tp_getattro once a load finds it has __getattribute__ and no
+   __getattr__; NULL if not found */
+static getattrofunc
+probe_getattro(void)
+{
+    PyObject *d = PyDict_New(), *t = NULL, *obj = NULL, *r = NULL;
+    PyObject *len = PyDict_GetItemString(PyEval_GetBuiltins(), "len");
+    getattrofunc f = NULL;
+    if (d == NULL || len == NULL ||
+        PyDict_SetItemString(d, "__getattribute__", len) < 0)
+        goto done;
+    t = PyObject_CallFunction((PyObject *)&PyType_Type, "s(O)O", "le_getattro",
+                              (PyObject *)&PyBaseObject_Type, d);
+    if (t == NULL || !PyType_Check(t))
+        goto done;
+    obj = PyObject_CallFunctionObjArgs(t, NULL);
+    if (obj != NULL)
+        r = PyObject_GetAttrString(obj, "x"); /* len("x") */
+    if (r != NULL)
+        f = ((PyTypeObject *)t)->tp_getattro;
+done:
+    Py_XDECREF(r);
+    Py_XDECREF(obj);
+    Py_XDECREF(d);
+    PyErr_Clear();
+    /* t is held for good, as probe_slots' */
+    return f;
 }
 
 INITIALIZATIONFN
@@ -1539,6 +1576,9 @@ psy_typeobject_init(void)
     if (slot_tp_hash != NULL)
         Psyco_DefineMeta(slot_tp_hash, pslot_tp_hash);
     Psyco_DefineMeta(PyObject_HashNotImplemented, phash_not_implemented);
+    psyco_slot_tp_getattr_hook = t->tp_getattro;
+    psyco_slot_tp_getattro = probe_getattro();
+    psyco_slot_tp_setattro = t->tp_setattro;
     /* t is held for good: a class is in reference cycles, which freeing
        it would leave to the user's next gc.collect() */
 }

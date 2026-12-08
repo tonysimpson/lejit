@@ -36,4 +36,17 @@ EXTERNVAR iternextfunc psyco_slot_tp_iternext;
 EXTERNFN int
 PsycoInstance_GenIter(PsycoObject *po, vinfo_t *self, int sizes, vinfo_t **it);
 
+/* typeobject.c's slot functions of a class defining __getattr__, of one
+   defining __getattribute__ alone once used, and of one defining
+   __setattr__ or __delattr__; NULL if not found */
+EXTERNVAR getattrofunc psyco_slot_tp_getattr_hook;
+EXTERNVAR getattrofunc psyco_slot_tp_getattro;
+EXTERNVAR setattrofunc psyco_slot_tp_setattro;
+
+/* a direct call of f with self, the 'n' arguments 'arg' and the keywords
+   'kw' (NULL: none) */
+EXTERNFN vinfo_t *
+psyco_call_special_n(PsycoObject *po, PyObject *f, vinfo_t *self,
+                     vinfo_t **arg, int n, vinfo_t *kw);
+
 #endif /* _PSY_TYPEOBJECT_H */

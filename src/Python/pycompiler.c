@@ -3869,6 +3869,9 @@ super_attr_known(PsycoObject *po, vinfo_t *vclass, vinfo_t *self,
         po, vclass, self, name, (void *)(le_code(po->pr.co).bytes + site), &f);
     if (found <= 0)
         return found;
+    /* bound to self, object's attribute hooks are method-wrappers */
+    if (!method && !PyFunction_Check(f))
+        return 0;
     Py_INCREF(f);
     v = vinfo_new(CompileTime_NewSk(sk_new((long)f, SkFlagPyObj)));
     if (method) {
