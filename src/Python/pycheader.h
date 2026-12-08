@@ -83,6 +83,9 @@
 #define LE_INLINE_CONT_PROXY (1 << 18)    /* pr.proxy_write */
 #define LE_INLINE_CONT_BLOCKING (1 << 19) /* po->blocking_call */
 #define LE_INLINE_CONT_OP (1 << 20)       /* an operator: its result pushed */
+/* FOR_ITER's __next__: its result pushed, and a StopIteration it raises
+   ends the loop (pycompiler.c:psyco_pycompiler_mainloop) */
+#define LE_INLINE_CONT_ITER (1 << 21)
 
 /* A generator compiled into its consumer
    (psyfunc.c:psyco_call_genexpr) has two more slots, after its free
@@ -233,6 +236,10 @@ typedef struct {
                                LE_THROWN_UNSTARTED at its body's start,
                                where its traceback entry is CPython's
                                unstarted frame's */
+    char params_words;      /* a body's entry whose parameters' slots may
+                               hold a block's word (generators.c:
+                               le_gen_start_enter), read before the first
+                               instruction */
     char resume_only;       /* a paused body's entry at its yield
                                (generators.h:le_gen_pause_t): the yield
                                compiled is only the code that resumes */
@@ -299,12 +306,12 @@ typedef struct {
     int stack_base;  /* number of items before the stack in LOC_LOCALS_PLUS */
     int stack_level; /* see note below */
     int inline_tail; /* the tail (LE_CONT_TAIL) of the instruction being
-                        compiled, LE_INLINE_CONT_CALL or _OP with the stack
-                        items it pops, or 0: its call may be inlined, and
+                        compiled, LE_INLINE_CONT_CALL, _OP or _ITER with the
+                        stack items it pops, or 0: its call may be inlined, and
                         returns into the instruction (LOC_INLINE_CONT);
                         read and cleared by the first Python call it
                         reaches */
-    /* the operation an operator's or len()'s tail is for, and its
+    /* the operation an operator's, len()'s or FOR_ITER's tail is for, and its
        operands, which a special method's meta compares with its own
        before letting its call take the tail (Objects/ptypeobject.c) */
     const void *inline_op;

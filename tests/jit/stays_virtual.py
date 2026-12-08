@@ -14,7 +14,9 @@ map object either, and a zip of a generator, a tuple and a range
 (zip_mixed); or a generator with two yields that list.extend()
 (extend_generator) or dict() (dict_generator) runs, or max() with a key
 and a default (max_key_generator) or set.update() (update_generator); or
-a tree of instances built in a loop and walked, which stays compact, out
+a tree of instances built in a loop and walked by recursive generators
+given its nodes (generator_walk); or a tree of instances built in a loop
+and walked, which stays compact, out
 of CPython's heap, even where the eval breaker's handler runs
 (compact_tree), with large ints and floats kept unboxed in their slots
 (compact_tree, compact_floats), and one returned compact by the function
@@ -36,8 +38,8 @@ instance's slot and read back (tuple_slot); or a set of ints added to,
 tested and iterated (int_set), or of the id()s of instances in a list,
 which stay compact, iterated too (id_set).
 Counts the object
-allocator's allocations outside compiles (testing.c:le_allocs_begin),
-after the loops are warm.
+allocator's allocations outside compiles (testing.c:le_allocs_begin), and
+blocks made real, after the loops are warm.
 
     python3.X tests/jit/stays_virtual.py [-v]
 """
@@ -267,6 +269,35 @@ class Tree:
         self.left = left
         self.right = right
         self.v = v
+
+
+class Walked:
+    def __init__(self, left, v, right):
+        self.left = left
+        self.v = v
+        self.right = right
+
+    def __iter__(self):
+        if self.left is not None:
+            yield from self.left
+        yield self.v
+        if self.right is not None:
+            yield from self.right
+
+
+def walked_of(lo, hi):
+    if lo >= hi:
+        return None
+    mid = (lo + hi) // 2
+    return Walked(walked_of(lo, mid), mid, walked_of(mid + 1, hi))
+
+
+def generator_walk(n):
+    s = 0
+    for r in range(n // 100):
+        for v in walked_of(0, 100):
+            s += v
+    return s
 
 
 def compact_tree(n):
@@ -534,21 +565,27 @@ LOOPS = [fast_class, point, contains_hash, id_compare, id_compact_tree, for_gene
          enumerate_generator, map_generator, yield_from, try_generator,
          called_in_generator, zip_mixed,
          extend_generator, dict_generator, max_key_generator,
-         update_generator, compact_tree, compact_floats, returned_tree,
+         update_generator, generator_walk, compact_tree, compact_floats, returned_tree,
          rebuilt_walk, unlinked_walk, dead_at_head, branched_init,
          node_list, comprehension_list, returned_list, filled_later, int_list,
          float_list, tuple_list, tuple_slot, int_set, id_set]
+# loops that make a block real each pass for now: not checked for it
+MAKE_REAL = {branched_init}
 failed = 0
 for loop in LOOPS:
     for _ in range(5):
         loop(1000)
+    made_real = lejit._core._stats()['blocks_real']
     core.le_allocs_begin()
     loop(PASSES)
     allocs = core.le_allocs_end()
+    made_real = lejit._core._stats()['blocks_real'] - made_real
     # a few one-off allocations are allowed, not one a pass
-    ok = 0 <= allocs < PASSES // 100
+    ok = 0 <= allocs < PASSES // 100 and (loop in MAKE_REAL or
+                                          made_real < PASSES // 100)
     if VERBOSE or not ok:
-        print('%s %s: %d allocations in %d passes'
-              % ('ok  ' if ok else 'FAIL', loop.__name__, allocs, PASSES))
+        print('%s %s: %d allocations, %d blocks made real in %d passes'
+              % ('ok  ' if ok else 'FAIL', loop.__name__, allocs, made_real,
+                 PASSES))
     failed += not ok
 sys.exit(1 if failed else 0)

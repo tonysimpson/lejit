@@ -296,6 +296,12 @@ msg('HASH_NOT_INT', "a __hash__ whose result isn't an int", 'TypeError',
     'hash(cls("C", __hash__=lambda s: 1.5)())', text=True)
 msg('INIT_RETURNED', '__init__ returning something other than None',
     'TypeError', 'r = args[0]; cls("C", __init__=lambda s: r())()', [T()])
+_BOOL_NON_BOOL = ('r = args[-1](); c = cls(args[0].__name__ if len(args) > 1 '
+                  'else "A", __bool__=lambda s: r)\nbool(c())')
+msg('BOOL_RETURNED_NON_BOOL', "bool() of an object whose __bool__ returns "
+    "something that isn't a bool", 'TypeError', None, shapes=[
+        ('', [T()], _BOOL_NON_BOOL),
+        ('QUALIFIED', [Q(), Q()], _BOOL_NON_BOOL)])
 
 # str
 msg('STR_INDEX_RANGE', 'a str index out of range', 'IndexError', "''[0]",

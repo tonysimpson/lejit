@@ -2901,9 +2901,15 @@ psyco_gen_make_compact(PsycoObject *po, vinfo_t *vgen)
     }
     if (!compute_vinfo(vfunc, po))
         return -1;
-    for (i = 0; i < n; i++)
-        if (!compute_vinfo(PsycoTuple_GET_ITEM(args, i), po))
+    /* a parameter that is a block goes in as its word, which the body's
+       start keeps (generators.c:le_gen_start_enter); the iterated one of
+       a generator expression is real */
+    for (i = 0; i < n; i++) {
+        vinfo_t *a = PsycoTuple_GET_ITEM(args, i);
+        if (!(i == 0 && le_gen_iter_start(co) ? compute_vinfo(a, po)
+                                              : PsycoCompact_Ready(po, a)))
             return -1;
+    }
     /* the iterator CPython's call takes (generators.h:le_gen_iter_start),
        which the block keeps after the parameters */
     if (le_gen_iter_start(co)) {
@@ -2933,10 +2939,19 @@ psyco_gen_make_compact(PsycoObject *po, vinfo_t *vgen)
             viter = NULL;
             consume_reference(po, v);
         }
-        else {
-            v = i == 2 ? vfunc : PsycoTuple_GET_ITEM(args, i - 3);
+        else if (i == 2) {
+            v = vfunc;
             vinfo_incref(v);
             consume_reference(po, v);
+        }
+        else {
+            vinfo_t *a = PsycoTuple_GET_ITEM(args, i - 3);
+            v = PsycoCompact_Word(po, a);
+            if (v == NULL) {
+                ok = false;
+                break;
+            }
+            consume_reference(po, a);
         }
         ok = psyco_put_field_offset(po, vblock, GENBLOCK_word,
                                     GENBLOCK_SLOT(i), v);
@@ -3137,8 +3152,14 @@ gen_resume_words(PsycoObject *po, vinfo_t *vgen, vinfo_t *vwords,
         return -1;
     }
     po->pr.resumed_gen = 1;
-    if (vreal != NULL)
+    if (vreal != NULL) {
         psyco_gen_publish(po, vreal, 0);
+        if (!PsycoInstance_AfterCall(po, NULL)) {
+            vinfo_decref(v, po);
+            vinfo_decref(vwords, po);
+            return -1;
+        }
+    }
     else if (!gen_block_stepped(po, vgen, &vwords)) {
         vinfo_decref(v, po);
         vinfo_decref(vwords, po);
@@ -3494,6 +3515,10 @@ psyco_anext_send_status(PsycoObject *po, vinfo_t *vanext, vinfo_t *varg,
     bool init =
         !CompileTime_Get(vanext->array->items[iANEXT_STATE]->source)->value;
     int r;
+    /* as gen_send */
+    if (PsycoInstance_MakeCompact(po, &po->vlocals) < 0 ||
+        !PsycoCompact_OwnBorrowed(po, NULL))
+        return NULL;
     r = gen_words_of(po, vgen, &PyAsyncGen_Type, &co, &vreal, &vwords);
     if (r < 0)
         return NULL;
@@ -3541,7 +3566,12 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
 {
     vinfo_t *v;
     int r;
-    if (!PsycoInstance_MakeReal(po))
+    /* the frame's instances stay compact across the step, as across a
+       compiled call (psyco_call_pyfunc): the step's call record makes
+       them real for a frame read, and the frame checks them after it
+       (gen_resume_words) */
+    if (PsycoInstance_MakeCompact(po, &po->vlocals) < 0 ||
+        !PsycoCompact_OwnBorrowed(po, NULL))
         return NULL;
     r = gen_resume_step(po, vgen, varg, out, through_c, &v);
     if (r != 0)

@@ -18,4 +18,9 @@ psyco_heap_type_call(PsycoObject *po, PyTypeObject *tp, vinfo_t *vtype,
 EXTERNFN PyObject *
 psyco_object_new_checked(PyTypeObject *tp);
 
+/* typeobject.c's slot_tp_iter and slot_tp_iternext, a heap type's slots
+   for an __iter__ and a __next__ defined in Python: NULL if not found */
+EXTERNVAR getiterfunc psyco_slot_tp_iter;
+EXTERNVAR iternextfunc psyco_slot_tp_iternext;
+
 #endif /* _PSY_TYPEOBJECT_H */

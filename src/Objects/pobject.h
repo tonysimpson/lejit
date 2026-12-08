@@ -723,6 +723,10 @@ EXTERNFN vinfo_t *
 PsycoCompact_LenderOf(vinfo_t *holder);
 EXTERNFN vinfo_t *
 PsycoCompact_Value(PsycoObject *po, vinfo_t *w, vinfo_t *lender);
+/* the same for a word whose reference the frame takes over, w holding
+   none of its own */
+EXTERNFN vinfo_t *
+PsycoCompact_ValueTaken(PsycoObject *po, vinfo_t *w);
 EXTERNFN bool
 PsycoCompact_Ready(PsycoObject *po, vinfo_t *v);
 EXTERNFN vinfo_t *

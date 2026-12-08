@@ -294,19 +294,92 @@ builtin_len(PsycoObject *po, vinfo_t *module, vinfo_t *obj)
     return PsycoObject_Length(po, obj);
 }
 
-/* next(g) of a generator is its step (psyfunc.c:psyco_gen_next); next()
-   of anything else, or with a default, is CPython's */
+/* tp_iternext of 'it', of type 'tp', where it is Python's __next__ (its
+   slot function's meta): 1 with the result in *r, 0 where it isn't, -1 */
+static int
+python_next(PsycoObject *po, PyTypeObject *tp, vinfo_t *it, vinfo_t **r)
+{
+    iternextfunc f;
+    if (!Psyco_SlotsMutable(tp) || psyco_slot_tp_iternext == NULL)
+        return 0;
+    switch (Psyco_HeapSlot(po, &tp->tp_iternext, (void **)&f)) {
+        case 1:
+            break;
+        case 0:
+            return 0;
+        default:
+            return -1;
+    }
+    if (f != psyco_slot_tp_iternext)
+        return 0;
+    *r = Psyco_META1(po, f, CfCommonIterNext, "v", it);
+    return 1;
+}
+
+/* next(g) of a generator is its step (psyfunc.c:psyco_gen_next), and
+   next() of an instance of a class with a Python __next__ calls it, a
+   StopIteration from it giving the default as builtin_next does; next()
+   of anything else is CPython's */
 static vinfo_t *
 builtin_next(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
 {
-    if (nargs_between(vargs, 1, 1) == 1) {
+    int nargs = nargs_between(vargs, 1, 2);
+    if (nargs > 0) {
+        vinfo_t *r = NULL;
         PyTypeObject *tp = Psyco_NeedType(po, ARG(0));
         if (tp == NULL)
             return NULL;
-        if (tp == &PyGen_Type)
+        if (tp == &PyGen_Type && nargs == 1)
             return psyco_gen_next(po, ARG(0));
+        switch (python_next(po, tp, ARG(0), &r)) {
+            case 1:
+                if (r != NULL || nargs == 1)
+                    return r;
+                if (runtime_NON_NULL_t(
+                        po, PycException_Matches(po, PyExc_StopIteration)) !=
+                    true)
+                    return NULL;
+                PycException_Clear(po);
+                vinfo_incref(ARG(1));
+                return ARG(1);
+            case 0:
+                break;
+            default:
+                return NULL;
+        }
     }
     return PsycoCFunction_CallFast(po, cfunc_builtin_next, METH_FASTCALL, self,
+                                   vargs);
+}
+
+/* iter(x) of an instance of a class with a Python __iter__ calls it as
+   GET_ITER does; any other iter() is CPython's, as GET_ITER's other
+   iterators can be of a type iter() doesn't give (a list's virtual
+   seq-iterator) */
+static PyCFunction cfunc_builtin_iter;
+static int iter_flags;
+
+static vinfo_t *
+builtin_iter(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
+{
+    PyTypeObject *tp;
+    getiterfunc f;
+    if (PsycoTuple_Load(vargs) == 1 && psyco_slot_tp_iter != NULL &&
+        (tp = Psyco_KnownType(ARG(0))) != NULL && Psyco_SlotsMutable(tp))
+        switch (Psyco_HeapSlot(po, &tp->tp_iter, (void **)&f)) {
+            case 1:
+                if (f == psyco_slot_tp_iter)
+                    return PsycoObject_CallIterSlot(po, ARG(0), tp, f);
+                break;
+            case 0:
+                break;
+            default:
+                return NULL;
+        }
+    if (iter_flags == METH_VARARGS)
+        return psyco_generic_call(po, cfunc_builtin_iter,
+                                  CfCommonNewRefPyObject, "vv", self, vargs);
+    return PsycoCFunction_CallFast(po, cfunc_builtin_iter, iter_flags, self,
                                    vargs);
 }
 
@@ -2027,10 +2100,10 @@ list_made(PsycoObject *po, PyTypeObject *tp, vinfo_t *x)
 }
 
 /* type_call (Objects/typeobject.c) for type(x), int(x) and float(x) with
-   one positional argument of an exact type, and for a heap class already
-   known (ptypeobject.c:psyco_heap_type_call); everything else is
-   PyObject_Call, which calls a type through its tp_vectorcall where it has
-   one, as ceval's calls do, and type_call otherwise.
+   one positional argument of an exact type, for bool(x), and for a heap
+   class already known (ptypeobject.c:psyco_heap_type_call); everything
+   else is PyObject_Call, which calls a type through its tp_vectorcall
+   where it has one, as ceval's calls do, and type_call otherwise.
    type(x): the "ugly exception", the type itself. int(x): long_new_impl ->
    PyNumber_Long, which returns an exact int unchanged and uses nb_int
    (float___trunc___impl) for a float. float(x): float_new_impl ->
@@ -2138,6 +2211,19 @@ ptype_call(PsycoObject *po, vinfo_t *vtype, vinfo_t *varg, vinfo_t *vkw)
     if (m != 0 && PyType_Check(t) &&
         (((PyTypeObject *)t)->tp_flags & Py_TPFLAGS_HEAPTYPE))
         return psyco_heap_type_call(po, (PyTypeObject *)t, vtype, varg, vkw);
+    /* bool(x): bool_new and bool_vectorcall are PyObject_IsTrue */
+    if (m != 0 && t == (PyObject *)&PyBool_Type && psyco_knowntobe(vkw, 0) &&
+        PsycoTuple_Load(varg) == 1) {
+        condition_code_t cc;
+        x = PsycoObject_IsTrue(po, PsycoTuple_GET_ITEM(varg, 0));
+        if (x == NULL)
+            return NULL;
+        cc = integer_non_null(po, x);
+        vinfo_decref(x, po);
+        if (cc == CC_ERROR)
+            return NULL;
+        return PsycoBool_FromCondition(po, cc);
+    }
     if (m == 0 || !psyco_knowntobe(vkw, 0) || PsycoTuple_Load(varg) != 1 ||
         (t != (PyObject *)&PyType_Type && t != (PyObject *)&PyLong_Type &&
          t != (PyObject *)&PyFloat_Type))
@@ -2183,11 +2269,9 @@ psyco_bltinmodule_init(void)
     /* a meta is registered only if the builtin's ml_flags match the meta's
        (either fastcall convention for Psyco_DefineModuleFast's), otherwise
        lejit._core._unregistered_metas() lists it. A METH_FASTCALL meta takes a
-       tuple (pmethodobject.h). No meta for iter(): PsycoObject_GetIter gives
-       lists a virtual seq-iterator, right for a for loop but the wrong type
-       for iter() to hand out. */
+       tuple (pmethodobject.h). */
     PyObject *md = Psyco_DefineMetaModule("builtins");
-    PyObject *min, *sort;
+    PyObject *min, *sort, *iter;
     int i;
 
     cfunc_builtin_abs = Psyco_DefineModuleFn(md, "abs", METH_O, &builtin_abs);
@@ -2209,6 +2293,14 @@ psyco_bltinmodule_init(void)
     cfunc_builtin_issubclass = Psyco_DefineModuleFn(
         md, "issubclass", METH_FASTCALL, &builtin_issubclass);
     cfunc_builtin_len = Psyco_DefineModuleFn(md, "len", METH_O, &builtin_len);
+    iter = Psyco_GetModuleObject(md, "iter", &PyCFunction_Type);
+    if (iter != NULL) {
+        iter_flags = PyCFunction_GET_FLAGS(iter);
+        if (iter_flags == METH_VARARGS || iter_flags == METH_FASTCALL)
+            cfunc_builtin_iter =
+                Psyco_DefineModuleFn(md, "iter", iter_flags, &builtin_iter);
+        Py_DECREF(iter);
+    }
     cfunc_builtin_next =
         Psyco_DefineModuleFn(md, "next", METH_FASTCALL, &builtin_next);
     cfunc_builtin_pow =

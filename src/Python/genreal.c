@@ -895,6 +895,10 @@ le_gen_make_real(le_compact_t *c)
     PyGenObject *gen;
     if (state == LE_GEN_CREATED && words_real(BLOCK_PARAMS(c), n) < 0)
         return NULL;
+    /* a parameter holding it made it real already, through the cycle
+       (compact.c:real_of) */
+    if (c->head & LE_COMPACT_TAG)
+        return (PyObject *)LE_COMPACT_POINTER(c->head);
     gen = real_new(func);
     if (gen == NULL)
         return NULL;
