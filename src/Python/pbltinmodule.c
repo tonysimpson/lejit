@@ -358,9 +358,10 @@ builtin_id(PsycoObject *po, vinfo_t *self, vinfo_t *v)
         !PsycoCompact_Ready(po, v))
         return NULL;
 #if LE_HAS_AUDIT_HOOKS
-    /* a compact instance's is the address it will have, where no hook
-       would see it; where one would, the audit makes it real */
-    if (PsycoInstance_IsCompact(v)) {
+    /* a compact instance's is the address it will have, and a real
+       object's its address, as a word, where no hook would see it; where
+       one would, the audit makes it real */
+    {
         condition_code_t cc;
         vinfo_t *hooked = psyco_generic_call(po, le_audit_hooked,
                                              CfReturnTypeInt | CfNoPython, "l",
@@ -383,6 +384,16 @@ builtin_id(PsycoObject *po, vinfo_t *self, vinfo_t *v)
         vinfo_decref(address, po);
         if (id != NULL)
             return id;
+    }
+    /* a real object's: its address, a virtual int, holding nothing (so
+       that a set of them holds words) */
+    if (!PsycoInstance_IsCompact(v) && !audited &&
+        !is_virtualtime(v->source)) {
+        vinfo_t *a =
+            is_compiletime(v->source)
+                ? vinfo_new(CompileTime_New(CompileTime_Get(v->source)->value))
+                : make_runtime_copy(po, v);
+        return a == NULL ? NULL : PsycoLong_FROM_WORD(a);
     }
     id = psyco_generic_call(po, PyLong_FromVoidPtr,
                             CfCommonNewRefPyObject | CfNoPython | CfNoBlock,

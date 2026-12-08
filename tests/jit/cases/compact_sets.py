@@ -233,6 +233,38 @@ def cleared(n):
     return out, list(s), p.x
 
 
+def real_wide_ints(xs):
+    # real ints of one, two and more digits, as from id() of real objects
+    s = set()
+    for x in xs:
+        if x not in s:
+            s.add(x)
+    return list(s), len(s), [x in s for x in xs[:5]], -(1 << 40) in s
+
+
+class Gone:
+    pass
+
+
+def real_ids(n):
+    # id()s of real objects: counted once, equal to id() made outside,
+    # and holding nothing
+    import weakref
+    objs = [Gone() for i in range(n)]
+    gc.collect()
+    seen = set()
+    for o in objs + objs[::2]:
+        k = id(o)
+        if k not in seen:
+            seen.add(k)
+    same = sorted(seen) == sorted(map(id, objs))
+    o = Gone()
+    r = weakref.ref(o)
+    k = id(o)
+    del o
+    return len(seen), same, r() is None, k > 0
+
+
 CASES = [
     ('added_tested', "[(0,), (1,), (5,), (40,)]", {}),
     ('hashes_and_order', "[(1,), (30,)]", {}),
@@ -255,4 +287,7 @@ CASES = [
     ('sizes', "[(1,), (20,)]", {}),
     ('cleared', "[(0,), (3,), (40,)]", {}),
     ('from_generators', "[(0,), (1,), (8,), (40,)]", {}),
+    ('real_ids', "[(1,), (40,)]", {}),
+    ('real_wide_ints', "[([(1 << 40) + i * 7 for i in range(30)] * 2,), "
+     "([-(1 << 40), 5, (1 << 70), -(1 << 59), 1 << 40, 5, 1 << 70],)]", {}),
 ]
