@@ -13,6 +13,7 @@
 #include "plongobject.h"
 #include "pmethodobject.h"
 #include "ptupleobject.h"
+#include "ptypeobject.h"
 #include "../segments.h"
 #include "../Modules/parray.h"
 #include "../Modules/pcffi.h"
@@ -2159,14 +2160,32 @@ cimpl_iter_result(PyTypeObject *tp, PyObject *res)
 }
 
 /* the same on 'r', the result for an object of type 'tp', which it
-   consumes: no test where r is known to be a generator, pending or not.
-   The object itself isn't made real: __iter__ may have returned it as r */
+   consumes: no test where r is known to be a generator, pending or not,
+   or where its type's tp_iternext is a static type's or Python's
+   __next__ (a heap type's other non-NULL slot may be
+   _PyObject_NextNotImplemented), so that r, often the object itself,
+   isn't made real */
 static vinfo_t *
 iter_result(PsycoObject *po, PyTypeObject *tp, vinfo_t *r)
 {
     vinfo_t *checked;
-    if (Psyco_KnownType(r) == &PyGen_Type)
+    PyTypeObject *tr = Psyco_KnownType(r);
+    iternextfunc next;
+    if (tr == &PyGen_Type)
         return r;
+    if (tr != NULL)
+        switch (Psyco_TypeSlot(po, tr, &tr->tp_iternext, (void **)&next)) {
+            case 1:
+                if (next != NULL && (!Psyco_SlotsMutable(tr) ||
+                                     next == psyco_slot_tp_iternext))
+                    return r;
+                break;
+            case 0:
+                break;
+            default:
+                vinfo_decref(r, po);
+                return NULL;
+        }
     le_piece_pin((PyObject *)tp);
     checked = psyco_generic_call(po, cimpl_iter_result,
                                  CfCommonNewRefPyObject | CfNoPython, "lv",
@@ -2209,15 +2228,22 @@ PsycoObject_GetIter(PsycoObject *po, vinfo_t *vi)
     }
     if (!Psyco_SlotsMutable(t))
         return Psyco_META1(po, f, CfCommonNewRefPyObject, "v", vi);
-    /* a heap type's __iter__ from its slot function's meta (ptypeobject.c),
-       and PyObject_GetIter's check that it returned an iterator */
-    if (Psyco_Lookup(f) != NULL) {
-        vinfo_t *r = Psyco_META1(po, f, CfCommonNewRefPyObject, "v", vi);
-        return r == NULL ? NULL : iter_result(po, t, r);
-    }
+    if (Psyco_Lookup(f) != NULL)
+        return PsycoObject_CallIterSlot(po, vi, t, f);
 generic:
     return psyco_generic_call(po, PyObject_GetIter, CfCommonNewRefPyObject,
                               "v", vi);
+}
+
+/* a heap type's __iter__ from its slot function's meta (ptypeobject.c),
+   and PyObject_GetIter's check that it returned an iterator */
+DEFINEFN
+vinfo_t *
+PsycoObject_CallIterSlot(PsycoObject *po, vinfo_t *vi, PyTypeObject *t,
+                         getiterfunc f)
+{
+    vinfo_t *r = Psyco_META1(po, f, CfCommonNewRefPyObject, "v", vi);
+    return r == NULL ? NULL : iter_result(po, t, r);
 }
 
 /* ceval.c's FOR_ITER: GET_ITER made sure the slot was there, but a heap
@@ -2277,6 +2303,20 @@ subscript_base(PsycoObject *po, vinfo_t *o)
     return &PyTuple_Type;
 }
 
+/* 1 where tp, a heap class, has an nb_index slot (_PyIndex_Check), as
+   Psyco_TypeSlot reads it; 0 for any other class, or on the path where it
+   changed; -1 */
+static int
+heap_index(PsycoObject *po, PyTypeObject *tp)
+{
+    void *f;
+    int r;
+    if (!(tp->tp_flags & Py_TPFLAGS_HEAPTYPE) || tp->tp_as_number == NULL)
+        return 0;
+    r = Psyco_TypeSlot(po, tp, &tp->tp_as_number->nb_index, &f);
+    return r == 1 ? f != NULL : r;
+}
+
 /* the index plus the size if it is negative: a new reference */
 static vinfo_t *
 own_size_index(PsycoObject *po, PyTypeObject *base, vinfo_t *o, vinfo_t *i)
@@ -2311,13 +2351,18 @@ psyco_generic_subscript(PsycoObject *po, vinfo_t *o, vinfo_t *key)
 
     /* TypeSwitch */
     PyTypeObject *ktp = Psyco_NeedType(po, key);
+    int index_key;
     if (ktp == NULL)
         return NULL;
+    index_key = PyType_TypeCheck(ktp, &PyLong_Type) ? 1 : heap_index(po, ktp);
+    if (index_key < 0)
+        return NULL;
 
-    if (PyType_TypeCheck(ktp, &PyLong_Type)) {
+    /* as list_subscript and tuplesubscript: PyNumber_AsSsize_t(item,
+       PyExc_IndexError), for an int or an instance of a heap class with
+       __index__ */
+    if (index_key) {
         vinfo_t *result;
-        /* as list_subscript and tuplesubscript: PyNumber_AsSsize_t(item,
-           PyExc_IndexError) */
         vinfo_t *index;
         PyTypeObject *base = subscript_base(po, o);
         vinfo_t *key_value;
@@ -2355,10 +2400,14 @@ psyco_generic_ass_subscript(PsycoObject *po, vinfo_t *o, vinfo_t *key,
 
     /* TypeSwitch */
     PyTypeObject *ktp = Psyco_NeedType(po, key);
+    int index_key;
     if (ktp == NULL)
         return false;
+    index_key = PyType_TypeCheck(ktp, &PyLong_Type) ? 1 : heap_index(po, ktp);
+    if (index_key < 0)
+        return false;
 
-    if (PyType_TypeCheck(ktp, &PyLong_Type)) {
+    if (index_key) {
         bool result;
         vinfo_t *index;
         PyTypeObject *base = subscript_base(po, o);

@@ -43,6 +43,13 @@ new_iter(PsycoObject *po, vinfo_t *seq, PyTypeObject *tp)
     return result;
 }
 
+DEFINEFN bool
+PsycoSeqIter_IsVirtual(vinfo_t *v)
+{
+    return is_virtualtime(v->source) &&
+           VirtualTime_Get(v->source) == &psyco_computed_seqiter;
+}
+
 DEFINEFN vinfo_t *
 PsycoSeqIter_NEW(PsycoObject *po, vinfo_t *seq)
 {

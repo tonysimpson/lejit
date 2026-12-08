@@ -2612,7 +2612,9 @@ static mergepoint_t *compatible_mp;
 static vinfo_t *compatible_word_unset;
 
 /* whether a block compiled at the merge point has a local that holds 'a'
-   as a compact block: that path has its own version there, which a state
+   as a compact block, or held a compact block anywhere but in a local (a
+   generator compiled into the loop keeps one in its frame, which may be
+   a local's too): that path has its own version there, which a state
    that differs from it elsewhere doesn't join a real version to replace,
    as a real object reached only now and then (the None ending a list)
    would make the block real on every pass */
@@ -2623,6 +2625,8 @@ compatible_has_compact_form(vinfo_t *a)
     int i;
     if (po == NULL || compatible_mp == NULL)
         return false;
+    if (compatible_mp->compact_inner)
+        return true;
     for (i = 0; i < le_code_nlocals(po->pr.co) && i < 64; i++)
         if (LOC_LOCALS_PLUS[i] == a &&
             (compatible_mp->compact_locals & ((uint64_t)1 << i)))
@@ -2638,9 +2642,9 @@ compact_joins_real(vinfo_t *a, Source bsource, int bcount,
     int n;
     /* compact_real gives a new reference, to an object; not where 'b'
        may be NULL, a local that may be unbound, as a dead one is at a
-       loop head (mergepoints.c:_bound_pass), nor where the block's local
-       has a compact version here: the block would be made real on every
-       pass to join it */
+       loop head (mergepoints.c:_bound_pass), nor where the block has a
+       compact version here: it would be made real on every pass to join
+       it */
     if ((bsource & (RunTime_NoRef | RunTime_NonNeg | RunTime_MaybeNull)) !=
             0 ||
         compatible_has_compact_form(a))

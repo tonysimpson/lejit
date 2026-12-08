@@ -45,4 +45,8 @@ PsycoListIter_New(PsycoObject *po, vinfo_t *list)
 EXTERNFN vinfo_t *
 PsycoTupleIter_NEW(PsycoObject *po, vinfo_t *tuple);
 
+/* whether v is a virtual sequence, list or tuple iterator */
+EXTERNFN bool
+PsycoSeqIter_IsVirtual(vinfo_t *v);
+
 #endif /* _PSY_ITEROBJECT_H */

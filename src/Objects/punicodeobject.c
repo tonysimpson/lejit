@@ -20,8 +20,10 @@
 #include "plistobject.h"
 #include "plongobject.h"
 #include "psliceobject.h"
+#include "pconvert.h"
 #include "pmethodobject.h"
 #include "ptupleobject.h"
+#include "ptypeobject.h"
 #include "../pycodegen.h"
 #include "../psyfunc.h"
 #include "../Python/pycheader.h"
@@ -878,8 +880,9 @@ done:
     return r;
 }
 
-/* unicode_subscript: an int index or a virtual slice here, anything else in
-   C. A slice of a constant exact str folds. */
+/* unicode_subscript: an int index, an instance whose __index__ is called
+   directly, or a virtual slice here, anything else in C. A slice of a constant
+   exact str folds. */
 static vinfo_t *
 punicode_subscript(PsycoObject *po, vinfo_t *v, vinfo_t *key)
 {
@@ -913,10 +916,12 @@ punicode_subscript(PsycoObject *po, vinfo_t *v, vinfo_t *key)
                 return r;
         }
     }
-    if (!PyType_IsSubtype(ktp, &PyLong_Type))
+    if (PyType_IsSubtype(ktp, &PyLong_Type))
+        i = PsycoNumber_AsSsize_t(po, key, PyExc_IndexError);
+    else if ((i = PsycoSpecial_AsSsize_t(po, key, PyExc_IndexError)) ==
+             VINFO_OK)
         return psyco_generic_call(po, unicode_subscript,
                                   CfCommonNewRefPyObject, "vv", v, key);
-    i = PsycoNumber_AsSsize_t(po, key, PyExc_IndexError);
     if (i == NULL)
         return NULL;
     r = punicode_item(po, v, i);
@@ -1734,7 +1739,15 @@ punicode_join(PsycoObject *po, vinfo_t *self, vinfo_t *x)
     vinfo_t *list, *r;
     PyTypeObject *tp;
     le_layout_t *l;
-    int fuse = psyco_genexpr_fuse(po, x);
+    int fuse = PsycoInstance_GenIter(po, x, 0, &list);
+    if (fuse < 0)
+        return NULL;
+    if (fuse > 0) {
+        r = punicode_join(po, self, list);
+        vinfo_decref(list, po);
+        return r;
+    }
+    fuse = psyco_genexpr_fuse(po, x);
     if (fuse < 0)
         return NULL;
     if (fuse > 0) {

@@ -1545,6 +1545,7 @@ word_widen(uintptr_t w, int from, int to, uintptr_t *out)
 
 #if ALL_CHECKS
 DEFINEVAR long le_stat_block_moves = 0;
+DEFINEVAR long le_stat_blocks_real = 0;
 #endif
 
 DEFINEFN int
@@ -1914,6 +1915,11 @@ real_of(le_compact_t *c, le_fill_t *f)
     r = layout->ops != NULL ? layout->ops->real(c) : face_at_twin(c, layout);
     if (r == NULL)
         return NULL;
+    /* made real by its own parts, which a block of its own layout makes
+       real before itself (genreal.c:le_gen_make_real) */
+    if (c->head & LE_COMPACT_TAG)
+        return r;
+    LE_STAT(le_stat_blocks_real++);
     list_leave(c);
     /* the block keeps this reference: compact instances that refer to it
        find the real object through it */
@@ -1929,6 +1935,7 @@ real_of(le_compact_t *c, le_fill_t *f)
 DEFINEFN int
 le_compact_made_real(le_compact_t *c, PyObject *r)
 {
+    LE_STAT(le_stat_blocks_real++);
     list_leave(c);
     c->head = (uintptr_t)r | LE_COMPACT_TAG;
     return 0;

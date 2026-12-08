@@ -43,6 +43,7 @@ initialize_all_files(void)
     psy_sliceobject_init();
     psy_tupleobject_init();
     psy_typeobject_init();
+    psy_convert_init();
     psy_unicodeobject_init();
     psyco_initmath();
     codemanager_init();

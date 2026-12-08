@@ -163,11 +163,12 @@ cimpl_type_lookup_changed(PyTypeObject *tp, PyObject *name, PyObject *descr);
 
 /* super(class, self).name for the builtin super (LOAD_SUPER_ATTR, or a
    call of super with no arguments and a load), resolved while compiling
-   where CPython's lookup would find a Python function: a class, and self
-   an instance of it whose type is known. 1 with *f the function (to call
-   with self, or to bind to it), under a guard of self's type, as
-   Psyco_TypeLookup's, on the lookup in its MRO after class; 0 to load as
-   CPython does; -1 on error. 'key' is an address of the site's. */
+   where CPython's lookup would find a Python function, or object's
+   __getattribute__, __setattr__ or __delattr__: a class, and self an
+   instance of it whose type is known. 1 with *f the function (to call
+   with self, or, a Python function, to bind to it), under a guard of self's
+   type, as Psyco_TypeLookup's, on the lookup in its MRO after class; 0 to load
+   as CPython does; -1 on error. 'key' is an address of the site's. */
 EXTERNFN int
 PsycoObject_SuperMethod(PsycoObject *po, vinfo_t *vclass, vinfo_t *self,
                         PyObject *name, void *key, PyObject **f);
@@ -645,11 +646,12 @@ PsycoInstance_Shared(vinfo_array_t *a);
    from the keys of its layout l (a compact dict's), or its class's (a
    compact instance's), l as just checked, or, with l NULL, of virtual
    holder's (a shaped dict's keys, a virtual instance's class's): a
-   compile-time int where key is a constant, an exact str, -1 where the
+   compile-time int where key is a constant, an exact str or int, -1 where the
    layout has no slot for it; for a dict's key known only at run time, the
    lookup at run time (le_shape_find). NULL on an error. le_shape_find: the
    entry of 'key' in a dict's keys 'keys', -1 where they have none, or -2
-   where key is no exact str, which only CPython's own lookup may compare. */
+   where key is no exact str or int, which only CPython's own lookup may
+   compare. */
 EXTERNFN vinfo_t *
 psyco_slot_of(PsycoObject *po, vinfo_t *holder, le_layout_t *l, vinfo_t *key);
 EXTERNFN long
@@ -733,6 +735,10 @@ EXTERNFN vinfo_t *
 PsycoCompact_LenderOf(vinfo_t *holder);
 EXTERNFN vinfo_t *
 PsycoCompact_Value(PsycoObject *po, vinfo_t *w, vinfo_t *lender);
+/* the same for a word whose reference the frame takes over, w holding
+   none of its own */
+EXTERNFN vinfo_t *
+PsycoCompact_ValueTaken(PsycoObject *po, vinfo_t *w);
 EXTERNFN bool
 PsycoCompact_Ready(PsycoObject *po, vinfo_t *v);
 EXTERNFN vinfo_t *

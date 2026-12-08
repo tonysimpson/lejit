@@ -29,6 +29,7 @@
 #include "Objects/plistobject.h"
 #include "Objects/plongobject.h"
 #include "Objects/pabstract.h"
+#include "Objects/piterobject.h"
 #include "Objects/ptupleobject.h"
 #include "Objects/punicodeobject.h"
 #include "Python/frames.h"
@@ -1781,6 +1782,39 @@ tuple_or_instance_spared(vinfo_t *v)
     return tuple_spared(v) || instance_spared(v);
 }
 
+/* what a pending generator's arguments keep: what an inlined call's do,
+   and iterators over them, which the generator's consumer runs it with,
+   sharing the caller's vinfo_t's; made compact or real, it computes
+   them */
+static bool
+gen_arg_spared(vinfo_t *v)
+{
+    return instance_spared(v) || PsycoSeqIter_IsVirtual(v);
+}
+
+/* each plain virtual tuple in 'a', at any depth, made compact: a
+   pending generator's argument, or a value one holds, keeps its identity
+   in the generator's frame as a block */
+static bool
+gen_args_tuples_compact(PsycoObject *po, vinfo_array_t *a, int depth)
+{
+    int i;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *v = a->items[i];
+        if (v == NULL || !is_virtualtime(v->source))
+            continue;
+        if (PsycoTuple_IsPlain(v)) {
+            if (!PsycoCompact_Settle(po, v))
+                return false;
+        }
+        else if (!PsycoInstance_IsCompact(v) && v->array != NullArray &&
+                 depth < NESTED_WEIGHT_END &&
+                 !gen_args_tuples_compact(po, v->array, depth + 1))
+            return false;
+    }
+    return true;
+}
+
 /* compact instances, and links or None, go into a separately compiled
    callee as they are: it reads and writes the caller's block
    (pobject.c:PsycoInstance_MakeCompact) */
@@ -2047,14 +2081,16 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
        see PsycoFunction_New() */
     /* a call keeps its virtual instances until it is known whether it is
        inlined, and they go compact if it isn't; a generator's go compact,
-       its frame holding them as a callee's does */
+       its frame holding them as a callee's does, and so do its tuples,
+       while its lists and iterators stay virtual (gen_arg_spared) */
     may_inline = !generator && tail != 0 && allow_inline;
     if (!(generator
               ? args_gens_compact(po, arg_tuple->array) >= 0 &&
                     PsycoInstance_MakeCompact(po, arg_tuple->array) >= 0 &&
+                    gen_args_tuples_compact(po, arg_tuple->array, 0) &&
                     psyco_limit_nested_weight_ex(
                         po, arg_tuple->array, NWI_FUNCALL, NESTED_WEIGHT_END,
-                        PsycoInstance_IsCompact)
+                        gen_arg_spared)
               : psyco_limit_nested_weight_ex(po, arg_tuple->array, NWI_FUNCALL,
                                              NESTED_WEIGHT_END,
                                              tuple_or_instance_spared)) ||
@@ -2496,13 +2532,17 @@ genexpr_bind(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
     /* each checked by the consumer (psyco_genexpr_fusable) */
     if (nfrees != 0 && load_frees(po, vfunc, nfrees, freebuf, &frees) != 1)
         psyco_fatal_msg("generator closure");
-    /* compact instances go into a generator inlined in its loop as into
-       an inlined call */
+    /* compact instances, lists and iterators go into a generator inlined
+       in its loop as into an inlined call; into a consumer's fused body
+       compiled apart, compact instances go as into such a callee
+       (psyco_call_pyfunc), virtual ones made compact */
     if (!(mode == GENEXPR_INLINED
               ? psyco_limit_nested_weight_ex(po, args->array, NWI_FUNCALL,
-                                             NESTED_WEIGHT_END,
-                                             PsycoInstance_IsCompact)
-              : psyco_forking(po, args->array)) ||
+                                             NESTED_WEIGHT_END, gen_arg_spared)
+              : PsycoInstance_MakeCompact(po, args->array) >= 0 &&
+                    psyco_limit_nested_weight_ex(po, args->array, NWI_FUNCALL,
+                                                 NESTED_WEIGHT_END,
+                                                 PsycoInstance_IsCompact)) ||
         !fncall_init(fncall, co, nfrees))
         psyco_fatal_msg("generator call");
     /* fixed: the fused code reads it at compile time (pycompiler.c), so a
@@ -2551,7 +2591,7 @@ psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
     PsycoObject *mypo;
     Source *sources;
     int argcount;
-    int through_c;
+    int through_c, held;
     /* zeroed: gcc can't see that psyco_fatal_msg doesn't return */
     struct fncall_arg_s fncall = {0};
 
@@ -2564,7 +2604,14 @@ psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
        as ceval's SEND does. */
     result = NULL;
     through_c = mode != GENEXPR_DIRECT ? LE_C_CONSUMER : LE_C_NONE;
-    if (!PsycoInstance_MakeReal(po)) {
+    /* this frame's instances stay compact across the body, as across a
+       compiled call, and are checked after it */
+    held = PsycoInstance_MakeCompact(po, &po->vlocals);
+    for (int k = 0; held == 0 && k < fncall.inputvinfos->count; k++)
+        if (fncall.inputvinfos->items[k] != NULL &&
+            PsycoInstance_HasCompact(fncall.inputvinfos->items[k]))
+            held = 1;
+    if (held < 0 || !PsycoCompact_OwnBorrowed(po, fncall.inputvinfos)) {
         array_delete(fncall.inputvinfos, po);
         return NULL;
     }
@@ -2582,12 +2629,19 @@ psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
         }
         else {
             argcount = get_arguments_count(&mypo->vlocals);
+            if (held)
+                mypo->pr.instances = 1;
             codebuf = compile_callee(mypo, co);
             po->call_coro = mode == GENEXPR_DIRECT;
             result = psyco_call_psyco(po, codebuf, le_returns_of(co), sources,
                                       argcount, through_c, vfunc);
             po->call_coro = 0;
             PyMem_FREE(sources);
+            if (result != NULL && held &&
+                !PsycoInstance_AfterCall(po, vgen->array)) {
+                vinfo_decref(result, po);
+                result = NULL;
+            }
         }
     }
     else
@@ -2901,9 +2955,15 @@ psyco_gen_make_compact(PsycoObject *po, vinfo_t *vgen)
     }
     if (!compute_vinfo(vfunc, po))
         return -1;
-    for (i = 0; i < n; i++)
-        if (!compute_vinfo(PsycoTuple_GET_ITEM(args, i), po))
+    /* a parameter that is a block goes in as its word, which the body's
+       start keeps (generators.c:le_gen_start_enter); the iterated one of
+       a generator expression is real */
+    for (i = 0; i < n; i++) {
+        vinfo_t *a = PsycoTuple_GET_ITEM(args, i);
+        if (!(i == 0 && le_gen_iter_start(co) ? compute_vinfo(a, po)
+                                              : PsycoCompact_Ready(po, a)))
             return -1;
+    }
     /* the iterator CPython's call takes (generators.h:le_gen_iter_start),
        which the block keeps after the parameters */
     if (le_gen_iter_start(co)) {
@@ -2933,10 +2993,19 @@ psyco_gen_make_compact(PsycoObject *po, vinfo_t *vgen)
             viter = NULL;
             consume_reference(po, v);
         }
-        else {
-            v = i == 2 ? vfunc : PsycoTuple_GET_ITEM(args, i - 3);
+        else if (i == 2) {
+            v = vfunc;
             vinfo_incref(v);
             consume_reference(po, v);
+        }
+        else {
+            vinfo_t *a = PsycoTuple_GET_ITEM(args, i - 3);
+            v = PsycoCompact_Word(po, a);
+            if (v == NULL) {
+                ok = false;
+                break;
+            }
+            consume_reference(po, a);
         }
         ok = psyco_put_field_offset(po, vblock, GENBLOCK_word,
                                     GENBLOCK_SLOT(i), v);
@@ -3137,8 +3206,14 @@ gen_resume_words(PsycoObject *po, vinfo_t *vgen, vinfo_t *vwords,
         return -1;
     }
     po->pr.resumed_gen = 1;
-    if (vreal != NULL)
+    if (vreal != NULL) {
         psyco_gen_publish(po, vreal, 0);
+        if (!PsycoInstance_AfterCall(po, NULL)) {
+            vinfo_decref(v, po);
+            vinfo_decref(vwords, po);
+            return -1;
+        }
+    }
     else if (!gen_block_stepped(po, vgen, &vwords)) {
         vinfo_decref(v, po);
         vinfo_decref(vwords, po);
@@ -3494,6 +3569,10 @@ psyco_anext_send_status(PsycoObject *po, vinfo_t *vanext, vinfo_t *varg,
     bool init =
         !CompileTime_Get(vanext->array->items[iANEXT_STATE]->source)->value;
     int r;
+    /* as gen_send */
+    if (PsycoInstance_MakeCompact(po, &po->vlocals) < 0 ||
+        !PsycoCompact_OwnBorrowed(po, NULL))
+        return NULL;
     r = gen_words_of(po, vgen, &PyAsyncGen_Type, &co, &vreal, &vwords);
     if (r < 0)
         return NULL;
@@ -3541,7 +3620,12 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
 {
     vinfo_t *v;
     int r;
-    if (!PsycoInstance_MakeReal(po))
+    /* the frame's instances stay compact across the step, as across a
+       compiled call (psyco_call_pyfunc): the step's call record makes
+       them real for a frame read, and the frame checks them after it
+       (gen_resume_words) */
+    if (PsycoInstance_MakeCompact(po, &po->vlocals) < 0 ||
+        !PsycoCompact_OwnBorrowed(po, NULL))
         return NULL;
     r = gen_resume_step(po, vgen, varg, out, through_c, &v);
     if (r != 0)

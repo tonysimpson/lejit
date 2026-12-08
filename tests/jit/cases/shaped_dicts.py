@@ -1,4 +1,4 @@
-# Dict displays whose keys are exact str constants, made virtually:
+# Dict displays whose keys are exact str or int constants, made virtually:
 # constant-key reads, stores, 'in', get and setdefault while compiling,
 # and anything else on the real dict made with CPython's table and order.
 # Where it is stored or passed between compiled frames, it goes compact,
@@ -382,7 +382,72 @@ def nan_value(n):
     return out
 
 
+class Num(int):
+    def __eq__(self, other):
+        return int.__eq__(self, other)
+
+    __hash__ = int.__hash__
+
+
+# int keys: equal to True and 1.0, never to a str; big ints equal to the
+# display's though other objects; the values instances, freed in entry
+# order; more than five keys presize the dict CPython makes
+def int_keys(n):
+    out = []
+    log = []
+    big = int('10' * 12)
+    for i in range(n):
+        x = Dies('x%d' % i, log)
+        d = {1: x, 2: 'two', 'a': i, 1000000000000: [i], -1: None}
+        out.append((d[1] is x, d.get(2), d[big // 10 ** 12 * 10 ** 12],
+                    1 in d, 3 in d, '1' in d, d.get(1).name, d.get(5, 'no'),
+                    d[True] is x, 1.0 in d, d.get(Num(2)), len(d)))
+        d[2] = x
+        d[3] = 'three'
+        out.append((d.setdefault(4, i), d.setdefault(1).name, d[2] is x))
+        out.append(list(d.items()) == list({1: x, 2: x, 'a': i,
+                                            1000000000000: [i], -1: None,
+                                            3: 'three', 4: i}.items()))
+        try:
+            d[0]
+        except KeyError as e:
+            out.append(e.args)
+        many = {1: x, 2: i, 3: 3, 4: 4, 5: 5, 6: 6, 7: 7}
+        out.append((many[1].name, many[7], sys.getsizeof(many)))
+        dup = {1: 'a', 2: 'b', 1: x}
+        out.append((list(dup), dup[1] is x))
+        del x, d, many, dup
+        out.append(list(log))
+        log.clear()
+    return out
+
+
+def int_keys_compact(n):
+    out = []
+    log = []
+    keys = [1, 2, 7, True, 1.0, 'x', Num(1), 3 ** 40]
+    for i in range(n):
+        x = Dies('x%d' % i, log)
+        d = _through({1: x, 2: Dies('y%d' % i, log), 3 ** 40: x})
+        for k in keys:
+            v = d.get(k)
+            out.append((getattr(v, 'name', v), k in d))
+            try:
+                out.append(d[k].name)
+            except KeyError as e:
+                out.append(('KeyError', e.args))
+        r = {1: x, 2: x}
+        out.append(r[i % 2 + 1] is x)
+        out.append((list(d), [w.name for w in d.values()]))
+        del x, d, r, v
+        out.append(list(log))
+        log.clear()
+    return out
+
+
 CASES = [
+    ('int_keys', [(3,)], {}),
+    ('int_keys_compact', [(3,)], {}),
     ('compact_method_names', [(6,)], {}),
     ('compact_passed', [(6,)], {}),
     ('compact_stored', [(5,)], {}),
