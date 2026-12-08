@@ -242,25 +242,13 @@ def check_fastcall_direct():
 
 
 # A local that is a compact block on one path and a real object on another
-# joins as real: no merge point compiles more blocks than where the local
-# has one form. The real object first, the block first, and carried round
-# the loop head.
+# gets a version of its own for each form below the merge point's cap, so
+# no block is made real to join the real object's, and no merge point
+# compiles more blocks than its cap (vcompiler.c:MP_BLOCK_CAP). The real
+# object first, the block first, and carried round the loop head.
 class JoinNode:
     def __init__(self, v):
         self.v = v
-
-
-def join_one_form(n, real):
-    keep = []
-    t = 0
-    for i in range(n):
-        keep.append(JoinNode(i))
-        if i & 1:
-            x = real
-        else:
-            x = real
-        t += x.v
-    return t
 
 
 def join_real_first(n, real):
@@ -338,9 +326,55 @@ def check_unchanged_layout():
     return 0 if ok else 1
 
 
-# A linked structure ending in None: the slot holds a link or None, so a
-# walk's loop head has one form for the node, a block or None, after its
-# first entry.
+# A tree whose __iter__ yields from its children (pyperformance
+# generators): listing a small tree first compiles the walk for a real
+# node, which a big tree of blocks walked after it must not join, made
+# real on every step.
+class TreeNode:
+    def __init__(self, left, value, right):
+        self.left = left
+        self.value = value
+        self.right = right
+
+    def __iter__(self):
+        if self.left:
+            yield from self.left
+        yield self.value
+        if self.right:
+            yield from self.right
+
+
+def tree_build(values):
+    n = len(values)
+    if n == 0:
+        return None
+    i = n // 2
+    return TreeNode(tree_build(values[:i]), values[i],
+                    tree_build(values[i + 1:]))
+
+
+def tree_walks(loops):
+    assert list(tree_build(range(10))) == list(range(10))
+    t = tree_build(range(200))
+    before = lejit._core._stats()['blocks_real']
+    for _ in range(loops):
+        for _ in t:
+            pass
+    return lejit._core._stats()['blocks_real'] - before
+
+
+def check_tree_walk():
+    tree_walks(2)
+    got = tree_walks(3)
+    ok = got == 0
+    if not ok or VERBOSE:
+        print('%-4s tree of blocks walked by generators: %d blocks made real'
+              % ('ok' if ok else 'FAIL', got))
+    return 0 if ok else 1
+
+
+# A linked structure ending in None: the slot holds a link or None. Once
+# warm, a walk makes no node real, and its loop head stays within its cap.
 class LinkNode:
     def __init__(self, left, value, right):
         self.left = left
@@ -392,31 +426,33 @@ def link_runs(n):
 
 
 def check_link_or_none():
-    for n in (5, 20, 40):
+    for n in (5, 20):
         link_runs(n)
+    before = lejit._core._stats()['blocks_real']
+    link_runs(40)
+    real = lejit._core._stats()['blocks_real'] - before
     got = [max(lejit._core._merge_blocks(fn.__code__).values())
            for fn in (link_walk, link_find)]
-    # the first entry's, then the loop's: a real node joined with the
-    # block would be a third
-    ok = max(got) <= 2
+    ok = real == 0 and max(got) <= 6
     if not ok or VERBOSE:
-        print('%-4s link or None: most blocks at a loop head %r (allowed 2)'
-              % ('ok' if ok else 'FAIL', got))
+        print('%-4s link or None: %d blocks made real, most blocks at a loop '
+              'head %r (allowed 0, 6)' % ('ok' if ok else 'FAIL', real, got))
     return 0 if ok else 1
 
 
 def check_joins():
-    def most(fn):
+    def run(fn):
+        before = lejit._core._stats()['blocks_real']
         for _ in range(2):
             fn(40, JOIN_REAL[0])
-        return max(lejit._core._merge_blocks(fn.__code__).values())
-    allow = most(join_one_form)
-    got = [most(fn) for fn in (join_real_first, join_compact_first,
-                               join_carried)]
-    ok = max(got) <= allow
+        return (lejit._core._stats()['blocks_real'] - before,
+                max(lejit._core._merge_blocks(fn.__code__).values()))
+    got = [run(fn) for fn in (join_real_first, join_compact_first,
+                              join_carried)]
+    ok = all(real == 0 and blocks <= 6 for real, blocks in got)
     if not ok or VERBOSE:
-        print('%-4s compact joins real: most blocks at a merge point %r '
-              '(one form: %d)' % ('ok' if ok else 'FAIL', got, allow))
+        print('%-4s compact joins real: (blocks made real, most blocks at a '
+              'merge point) %r (allowed 0, 6)' % ('ok' if ok else 'FAIL', got))
     return 0 if ok else 1
 
 
@@ -424,7 +460,7 @@ def main():
     failed = (check_dead_locals() + check_inlinable() +
               check_metas_registered() + check_fastcall_direct() +
               check_joins() + check_unchanged_layout() +
-              check_link_or_none())
+              check_link_or_none() + check_tree_walk())
     for name, fn, warm, more, allow in CHECKS:
         for args in warm:
             fn(*args)
@@ -437,7 +473,7 @@ def main():
         if bad or VERBOSE:
             print('%-4s %s: %d new code buffers after warm-up (allowed %d)'
                   % ('FAIL' if bad else 'ok', name, grew, allow))
-    print('%d compile-bound checks, %d failed' % (len(CHECKS) + 7, failed))
+    print('%d compile-bound checks, %d failed' % (len(CHECKS) + 8, failed))
     return 1 if failed else 0
 
 

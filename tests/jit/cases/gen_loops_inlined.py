@@ -701,6 +701,77 @@ def delegated_frames(n):
     return out
 
 
+# a generator given a list, a tuple or an iterator holding instances made
+# in the loop: they are the objects CPython has, freed when it frees them;
+# the list is the one the caller still holds, so items added before the
+# generator gets to them are seen; a tuple is the same object everywhere
+class Held:
+    def __init__(self, a, log):
+        self.a = a
+        self.log = log
+
+    def __del__(self):
+        self.log.append(('del', self.a))
+
+
+def over(xs):
+    for x in xs:
+        yield x
+
+
+def passed_on(t):
+    yield t
+    yield t[0]
+
+
+def holds_instances(n):
+    out = []
+    log = []
+    for i in range(n):
+        x = Held(i, log)
+        for a in (y.a for y in [x]):
+            out.append(a)
+        for y in (y for y in (x, Held(-i, log))):
+            out.append((y.a, y is x))
+        for a in over([x]):
+            out.append(a is x)
+        for _ in (1 for y in [x, x]):
+            out.append(len(log))
+        xs = [x]
+        g = over(xs)
+        xs.append(Held(i + 100, log))
+        for y in g:
+            out.append(y.a)
+        t = (x, i)
+        for v in passed_on(t):
+            out.append(v is t or v is x)
+        it = iter([x, Held(i + 200, log)])
+        for y in (y for y in it):
+            out.append(y.a)
+        out.append(list(log))
+        del x, xs, g, t, it, y, v
+        out.append(list(log))
+        log.clear()
+    return out
+
+
+def holds_instances_stepped(n):
+    out = []
+    log = []
+    for i in range(n):
+        x = Held(i, log)
+        g = (y for y in [x])
+        out.append(next(g) is x)
+        out.append(sum(y.a for y in (x, x)))
+        h = over([x])
+        out.append(sorted(h.gi_frame.f_locals))
+        out.append(next(h).a)
+        del g, h, x
+        out.append(list(log))
+        log.clear()
+    return out
+
+
 CASES = [
     ('loops', [(0,), (1,), (4,)], {}),
     ('raises', [(4,)], {}),
@@ -710,7 +781,10 @@ CASES = [
     ('many_kinds', [(3,)], {}),
     ('traced', [(3,)], {}),
     ('kept_across_steps', [(3,)], {}),
-    ('via_inspect', [(3,)], {}),
+    ('via_inspect', [(3,)],
+     {'freed': 'where frames have no f_generator it is found with '
+               'gc.get_referrers(), which makes real the blocks this frame '
+               'holds and hands the frame to ceval, its code then unused'}),
     ('keeps_alive', [(3,)], {}),
     ('frame_then_raise', [(3,)], {}),
     ('trace_in_body', [(4,)], {}),
@@ -729,4 +803,6 @@ CASES = [
     ('delegated_raises', [(4,)], {}),
     ('delegated_finalisers', [(3,)], {}),
     ('delegated_frames', [(7,)], {}),
+    ('holds_instances', [(0,), (1,), (4,)], {}),
+    ('holds_instances_stepped', [(3,)], {}),
 ]

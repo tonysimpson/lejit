@@ -155,8 +155,8 @@ le_format_join(int a, int b)
    its slots only words, and 'ops' says what it holds, what its last
    reference going does, and how it is made real. A compact dict's layout
    (le_layout_dict) has 'tp' &PyDict_Type, 'keys' its keys in entry
-   order, a tuple of exact str kept for good, slot i entry i's value, all
-   set, the slots past them unset: room for keys added while compact.
+   order, a tuple of exact str and int kept for good, slot i entry i's value,
+   all set, the slots past them unset: room for keys added while compact.
    'order' is how many of its keys CPython made the dict with at once (a
    display's), which sizes its face's table. 'keys' is NULL in every other
    layout. */
@@ -380,6 +380,10 @@ EXTERNFN int
 le_class_format(PyTypeObject *tp, PyObject *keys, Py_ssize_t s);
 EXTERNFN le_layout_t *
 le_layout_store(le_layout_t *l, Py_ssize_t s, int kind);
+/* le_layout_unset: the layout a block of layout l has once its set slot
+   s, an instance's attribute, is deleted: unset, and out of the order */
+EXTERNFN le_layout_t *
+le_layout_unset(le_layout_t *l, Py_ssize_t s);
 EXTERNFN le_layout_t *
 le_layout_current(le_layout_t *l);
 EXTERNFN int

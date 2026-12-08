@@ -69,6 +69,7 @@
 #include "../Objects/ptypeobject.h"
 #include "../Objects/psliceobject.h"
 #include "../Objects/punicodeobject.h"
+#include "../Objects/pconvert.h"
 #include "../segments.h"
 
 #include "pycinternal.h"
@@ -1752,13 +1753,22 @@ frame_catches(PsycoObject *po)
    locals Python reads from this frame's maps while it runs
    (frames.c:view_sync). A virtual value no map can give (a list,
    which is mutable) is made real as it becomes a local, so that a read
-   finds it, as CPython's frame holds the object. */
+   finds it, as CPython's frame holds the object; a virtual instance goes
+   compact instead, a block that a read makes real where it is. */
 static bool
 end_local_readable(PsycoObject *po, vinfo_t *v)
 {
+    vinfo_array_t *a;
+    int r;
     if (!frame_catches(po) || psyco_record_reads(v, 0))
         return true;
-    return compute_vinfo(v, po);
+    a = array_new(1);
+    a->items[0] = v;
+    r = PsycoInstance_MakeCompact(po, a);
+    array_release(a);
+    if (r < 0)
+        return false;
+    return psyco_record_reads(v, 0) || compute_vinfo(v, po);
 }
 
 /* an exception raised now is caught in this frame, which has a word */
@@ -4966,6 +4976,31 @@ cimpl_before_awith(PyObject *mgr, PyObject *out[])
 #define cimpl_before_awith cimpl_before_async_with
 #endif
 
+#if LE_HAS_OPCODE_LOAD_SPECIAL
+/* LOAD_SPECIAL of __enter__ or __exit__ on a virtual or compact instance
+   whose class has a plain function: true with *f the function, the
+   instance its self, so that it stays one; false where CPython's load is
+   to do it, or with an exception */
+static bool
+load_special_known(PsycoObject *po, int which, vinfo_t *owner, vinfo_t **f)
+{
+    PyObject *name = _Py_SpecialMethods[which].name, *func;
+    int k;
+    if (PyUnicode_CompareWithASCIIString(name, "__enter__") == 0)
+        k = LE_SPECIAL_ENTER;
+    else if (PyUnicode_CompareWithASCIIString(name, "__exit__") == 0)
+        k = LE_SPECIAL_EXIT;
+    else
+        return false;
+    if (PsycoInstance_ClassAttr(po, owner, k, &func) <= 0 || func == NULL ||
+        !PyFunction_Check(func))
+        return false;
+    Py_INCREF(func);
+    *f = vinfo_new(CompileTime_NewSk(sk_new((long)func, SkFlagPyObj)));
+    return true;
+}
+#endif
+
 /* WITH_CLEANUP_START's call */
 static PyObject *
 cimpl_call_exit(PyObject *exit_func, PyObject *exc, PyObject *val,
@@ -4973,6 +5008,100 @@ cimpl_call_exit(PyObject *exit_func, PyObject *exc, PyObject *val,
 {
     return PyObject_CallFunctionObjArgs(exit_func, exc, val, tb, NULL);
 }
+
+/* with on a virtual or compact instance: __enter__ and __exit__ of its
+   class, plain functions, so that it stays one. 1 with *res what
+   __enter__ returned and *exit __exit__ bound to mgr (a virtual method);
+   0 where CPython's code is to do it all, nothing having run yet; -1. */
+static int
+with_enter_known(PsycoObject *po, vinfo_t *mgr, vinfo_t **exit, vinfo_t **res)
+{
+    PyObject *enter, *exit_func;
+    vinfo_t *vf;
+    int r = PsycoInstance_ClassAttr(po, mgr, LE_SPECIAL_ENTER, &enter);
+    if (r <= 0 || enter == NULL || !PyFunction_Check(enter))
+        return r < 0 ? -1 : 0;
+    r = PsycoInstance_ClassAttr(po, mgr, LE_SPECIAL_EXIT, &exit_func);
+    if (r <= 0 || exit_func == NULL || !PyFunction_Check(exit_func))
+        return r < 0 ? -1 : 0;
+    *res = psyco_call_special(po, enter, mgr, NULL);
+    if (*res == NULL)
+        return -1;
+    Py_INCREF(exit_func);
+    vf = vinfo_new(CompileTime_NewSk(sk_new((long)exit_func, SkFlagPyObj)));
+    *exit = PsycoMethod_New(vf, mgr);
+    vinfo_decref(vf, po);
+    return 1;
+}
+
+/* whether the with's __exit__ is a plain function known now, with its
+   self (with_enter_known's virtual method, or LOAD_SPECIAL's function
+   under its self, *self, NULL for none): *f the function, *self its self */
+static bool
+with_exit_known(vinfo_t *exit, vinfo_t **self, PyObject **f)
+{
+    if (*self == NULL &&
+        exit->source == VirtualTime_New(&psyco_computed_method)) {
+        *self = exit->array->items[iMETHOD_IM_SELF];
+        exit = exit->array->items[iMETHOD_IM_FUNC];
+    }
+    if (*self == NULL || !is_compiletime(exit->source))
+        return false;
+    *f = (PyObject *)CompileTime_Get(exit->source)->value;
+    return PyFunction_Check(*f);
+}
+
+/* f(self, *args[:3]), the with's __exit__ that with_exit_known found */
+static vinfo_t *
+with_exit_call(PsycoObject *po, PyObject *f, vinfo_t *self, vinfo_t *exc,
+               vinfo_t *val, vinfo_t *tb)
+{
+    vinfo_t *args[3] = {exc, val, tb};
+    return psyco_call_special_n(po, f, self, args, 3, NULL);
+}
+
+#if LE_HAS_EXCEPTION_TABLE
+/* WITH_EXCEPT_START's arguments from the exception value: its type, and
+   its traceback, None for none */
+static PyObject *
+cimpl_exc_type(PyObject *value)
+{
+    Py_INCREF(Py_TYPE(value));
+    return (PyObject *)Py_TYPE(value);
+}
+
+static PyObject *
+cimpl_exc_traceback(PyObject *value)
+{
+    PyObject *tb = PyException_GetTraceback(value);
+    if (tb == NULL) {
+        tb = Py_None;
+        Py_INCREF(tb);
+    }
+    return tb;
+}
+
+/* with_exit_call with the exception value's type, value and traceback */
+static vinfo_t *
+with_exit_exc(PsycoObject *po, PyObject *f, vinfo_t *self, vinfo_t *value)
+{
+    vinfo_t *exc, *tb, *r = NULL;
+    exc = psyco_generic_call(
+        po, cimpl_exc_type,
+        CfCommonNewRefPyObjectNoError | CfNoPython | CfNoBlock, "v", value);
+    if (exc == NULL)
+        return NULL;
+    tb = psyco_generic_call(
+        po, cimpl_exc_traceback,
+        CfCommonNewRefPyObjectNoError | CfNoPython | CfNoBlock, "v", value);
+    if (tb != NULL) {
+        r = with_exit_call(po, f, self, exc, value, tb);
+        vinfo_decref(tb, po);
+    }
+    vinfo_decref(exc, po);
+    return r;
+}
+#endif
 
 /* x, a new reference, as the global w found in 'namespace': where x is a
    lazy import's proxy, the module it imports, which also replaces it there
@@ -7897,7 +8026,7 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
                          int *raise_lasti_io)
 {
     vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
-    vinfo_t *u, *v, *w, *x;
+    vinfo_t *v, *w, *x;
     condition_code_t cc;
     int next_instr = *next_instr_io;
     int ended;
@@ -8459,26 +8588,23 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
                     conv_fn = PyObject_ASCII;
                     break;
             }
-            if (conv_fn != NULL) {
+            if (conv_fn == PyObject_Str)
+                value = PsycoObject_Str(po, value);
+            else if (conv_fn == PyObject_Repr)
+                value = PsycoObject_Repr(po, value);
+            else if (conv_fn != NULL)
                 value = psyco_generic_call(po, conv_fn, CfCommonNewRefPyObject,
                                            "v", value);
-                if (value == NULL)
-                    break;
-            }
-            else {
+            else
                 vinfo_incref(value);
-            }
+            if (value == NULL)
+                break;
             if (fmt_spec == NULL &&
                 Psyco_KnownType(value) == &PyUnicode_Type) {
                 result = value;
             }
             else {
-                u = fmt_spec != NULL ? fmt_spec : psyco_vi_Zero();
-                result =
-                    psyco_generic_call(po, PyObject_Format,
-                                       CfCommonNewRefPyObject, "vv", value, u);
-                if (fmt_spec == NULL)
-                    vinfo_decref(u, po);
+                result = PsycoObject_Format(po, value, fmt_spec);
                 vinfo_decref(value, po);
                 if (result == NULL)
                     break;
@@ -8493,8 +8619,13 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
             PyObject *(*conv_fn)(PyObject *) = oparg == 1   ? PyObject_Str
                                                : oparg == 2 ? PyObject_Repr
                                                             : PyObject_ASCII;
-            x = psyco_generic_call(po, conv_fn, CfCommonNewRefPyObject, "v",
-                                   TOP());
+            if (conv_fn == PyObject_Str)
+                x = PsycoObject_Str(po, TOP());
+            else if (conv_fn == PyObject_Repr)
+                x = PsycoObject_Repr(po, TOP());
+            else
+                x = psyco_generic_call(po, conv_fn, CfCommonNewRefPyObject,
+                                       "v", TOP());
             if (x == NULL)
                 break;
             POP_DECREF();
@@ -10446,33 +10577,52 @@ compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
         /* __exit__ and its self or NULL (LOAD_SPECIAL) are fifth and
            fourth, under the lasti and the exception saved by
            PUSH_EXC_INFO */
-        case WITH_EXCEPT_START:
-            x = psyco_generic_call(po, cimpl_with_exit_exc_self,
-                                   CfCommonNewRefPyObject, "vvv", NTOP(5),
-                                   NTOP(4), TOP());
+        case WITH_EXCEPT_START: {
+            vinfo_t *self = psyco_knowntobe(NTOP(4), 0) ? NULL : NTOP(4);
+            PyObject *f;
+            if (with_exit_known(NTOP(5), &self, &f))
+                x = with_exit_exc(po, f, self, TOP());
+            else
+                x = psyco_generic_call(po, cimpl_with_exit_exc_self,
+                                       CfCommonNewRefPyObject, "vvv", NTOP(5),
+                                       NTOP(4), TOP());
             if (x == NULL)
                 break;
             PUSH(x);
             goto fine;
+        }
 #elif LE_HAS_EXCEPTION_TABLE
         /* __exit__ is fourth, under the lasti and the exception
            saved by PUSH_EXC_INFO */
-        case WITH_EXCEPT_START:
-            x = psyco_generic_call(po, cimpl_with_exit_exc,
-                                   CfCommonNewRefPyObject, "vv", NTOP(4),
-                                   TOP());
+        case WITH_EXCEPT_START: {
+            vinfo_t *self = NULL;
+            PyObject *f;
+            if (with_exit_known(NTOP(4), &self, &f))
+                x = with_exit_exc(po, f, self, TOP());
+            else
+                x = psyco_generic_call(po, cimpl_with_exit_exc,
+                                       CfCommonNewRefPyObject, "vv", NTOP(4),
+                                       TOP());
             if (x == NULL)
                 break;
             PUSH(x);
             goto fine;
+        }
 #elif LE_HAS_OPCODE_WITH_EXCEPT_START
-        case WITH_EXCEPT_START:
-            x = psyco_generic_call(po, cimpl_call_exit, CfCommonNewRefPyObject,
-                                   "vvvv", NTOP(7), TOP(), NTOP(2), NTOP(3));
+        case WITH_EXCEPT_START: {
+            vinfo_t *self = NULL;
+            PyObject *f;
+            if (with_exit_known(NTOP(7), &self, &f))
+                x = with_exit_call(po, f, self, TOP(), NTOP(2), NTOP(3));
+            else
+                x = psyco_generic_call(po, cimpl_call_exit,
+                                       CfCommonNewRefPyObject, "vvvv", NTOP(7),
+                                       TOP(), NTOP(2), NTOP(3));
             if (x == NULL)
                 break;
             PUSH(x);
             goto fine;
+        }
 #endif
 
         case BREAK_LOOP:
@@ -10583,8 +10733,17 @@ compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
         /* with: the special method and its self over it, or the bound
            attribute and a NULL */
         case LOAD_SPECIAL: {
-            vinfo_array_t *array = array_new(1);
+            vinfo_array_t *array;
             int unbound;
+            if (load_special_known(po, oparg, TOP(), &x)) {
+                POP(v);
+                PUSH(x);
+                PUSH(v);
+                goto fine;
+            }
+            if (PycException_Occurred(po))
+                break;
+            array = array_new(1);
             u = psyco_generic_call(po, cimpl_load_special,
                                    CfCommonIntBoolOrError, "vlA", TOP(),
                                    (long)oparg, array);
@@ -10614,7 +10773,17 @@ compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
         /* with: the bound __exit__ replaces the manager, and
            __enter__'s result goes over it */
         case BEFORE_WITH: {
-            vinfo_array_t *array = array_new(2);
+            vinfo_array_t *array;
+            int known = with_enter_known(po, TOP(), &v, &x);
+            if (known < 0)
+                break;
+            if (known > 0) {
+                POP_DECREF();
+                PUSH(v);
+                PUSH(x);
+                goto fine;
+            }
+            array = array_new(2);
             if (!psyco_generic_call(po, cimpl_before_with, CfCommonIntZeroOk,
                                     "vA", TOP(), array)) {
                 array_release(array);
@@ -10757,7 +10926,20 @@ compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
            (EReturn, EBreak, EContinue), or an exception's six items
            under an EXCEPT_HANDLER block. */
         case SETUP_WITH: {
-            vinfo_array_t *array = array_new(2);
+            vinfo_array_t *array;
+            int known = with_enter_known(po, TOP(), &v, &x);
+            if (known < 0)
+                break;
+            if (known > 0) {
+                POP_DECREF();
+                PUSH(v);
+                block_setup(po, SETUP_FINALLY,
+                            INSTR_OFFSET() + LE_JUMP_BYTES(oparg),
+                            STACK_LEVEL());
+                PUSH(x);
+                goto fine;
+            }
+            array = array_new(2);
             if (!psyco_generic_call(po, cimpl_setup_with, CfCommonIntZeroOk,
                                     "vA", TOP(), array)) {
                 array_release(array);
@@ -10808,9 +10990,14 @@ compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
                 /* an exception: exit(type, value, tb), then ceval's
                    shift of the saved exception down over __exit__'s
                    slot, with NULL where the type was */
-                x = psyco_generic_call(po, cimpl_call_exit,
-                                       CfCommonNewRefPyObject, "vvvv", sp[-7],
-                                       sp[-1], sp[-2], sp[-3]);
+                vinfo_t *self = NULL;
+                PyObject *f;
+                if (with_exit_known(sp[-7], &self, &f))
+                    x = with_exit_call(po, f, self, sp[-1], sp[-2], sp[-3]);
+                else
+                    x = psyco_generic_call(po, cimpl_call_exit,
+                                           CfCommonNewRefPyObject, "vvvv",
+                                           sp[-7], sp[-1], sp[-2], sp[-3]);
                 if (x == NULL)
                     break;
                 vinfo_decref(sp[-7], po);
@@ -10830,9 +11017,17 @@ compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
             extra_assert(psyco_knowntobe(TOP(), (long)Py_None) ||
                          psyco_knowntobe(TOP(), 0) ||
                          Psyco_KnownType(TOP()) == &PyTuple_Type);
-            x = psyco_generic_call(po, cimpl_call_exit, CfCommonNewRefPyObject,
-                                   "vlll", NTOP(2), (long)Py_None,
-                                   (long)Py_None, (long)Py_None);
+            {
+                vinfo_t *self = NULL, *none = psyco_vi_None();
+                PyObject *f;
+                if (with_exit_known(NTOP(2), &self, &f))
+                    x = with_exit_call(po, f, self, none, none, none);
+                else
+                    x = psyco_generic_call(
+                        po, cimpl_call_exit, CfCommonNewRefPyObject, "vlll",
+                        NTOP(2), (long)Py_None, (long)Py_None, (long)Py_None);
+                vinfo_decref(none, po);
+            }
             if (x == NULL)
                 break;
             POP(v);

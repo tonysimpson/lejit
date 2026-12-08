@@ -8,6 +8,7 @@
 #include "../Objects/prangeobject.h"
 #include "../Objects/ptupleobject.h"
 #include "../Objects/ptypeobject.h"
+#include "../Objects/pconvert.h"
 #include "../Objects/pdictobject.h"
 #include "../psyfunc.h"
 #include "../mergepoints.h"
@@ -40,6 +41,7 @@ static PyCFunction cfunc_builtin_isinstance;
 static PyCFunction cfunc_builtin_issubclass;
 static PyCFunction cfunc_builtin_len;
 static PyCFunction cfunc_builtin_next;
+static PyCFunction cfunc_builtin_format;
 static PyCFunction cfunc_builtin_pow;
 static PyCFunction cfunc_builtin_setattr;
 
@@ -102,6 +104,136 @@ builtin_delattr(PsycoObject *po, vinfo_t *module, vinfo_t *vargs)
     return psyco_vi_None();
 }
 
+/* object.c:_dir_object's sort of what __dir__ returned */
+static PyObject *
+cimpl_dir_sorted(PyObject *result)
+{
+    PyObject *sorted = PySequence_List(result);
+    if (sorted != NULL && PyList_Sort(sorted) < 0)
+        Py_CLEAR(sorted);
+    return sorted;
+}
+
+/* typeobject.c:merge_class_dict */
+static int
+merge_class_dict(PyObject *dict, PyObject *aclass)
+{
+    static PyObject *str___dict__, *str___bases__;
+    PyObject *classdict, *bases;
+    if (str___dict__ == NULL) {
+        str___dict__ = PyUnicode_InternFromString("__dict__");
+        str___bases__ = PyUnicode_InternFromString("__bases__");
+        if (str___dict__ == NULL || str___bases__ == NULL)
+            OUT_OF_MEMORY();
+    }
+    if (le_lookup_attr(aclass, str___dict__, &classdict) < 0)
+        return -1;
+    if (classdict != NULL) {
+        int status = PyDict_Update(dict, classdict);
+        Py_DECREF(classdict);
+        if (status < 0)
+            return -1;
+    }
+    if (le_lookup_attr(aclass, str___bases__, &bases) < 0)
+        return -1;
+    if (bases != NULL) {
+        Py_ssize_t i, n = PySequence_Size(bases);
+        for (i = 0; i < n; i++) {
+            int status;
+            PyObject *base = PySequence_GetItem(bases, i);
+            if (base == NULL) {
+                Py_DECREF(bases);
+                return -1;
+            }
+            status = merge_class_dict(dict, base);
+            Py_DECREF(base);
+            if (status < 0) {
+                Py_DECREF(bases);
+                return -1;
+            }
+        }
+        Py_DECREF(bases);
+        if (n < 0)
+            return -1;
+    }
+    return 0;
+}
+
+/* dir() of an instance of tp whose __dir__ is object.__dir__, its
+   __dict__ and __class__ the ones every instance has, and whose dict holds
+   'names': object___dir___impl's keys, sorted */
+static PyObject *
+cimpl_object_dir(PyTypeObject *tp, PyObject *names)
+{
+    PyObject *dict = PyDict_New(), *result = NULL;
+    Py_ssize_t i;
+    if (dict == NULL)
+        return NULL;
+    for (i = 0; i < PyTuple_GET_SIZE(names); i++)
+        if (PyDict_SetItem(dict, PyTuple_GET_ITEM(names, i), Py_None) < 0)
+            goto error;
+    if (merge_class_dict(dict, (PyObject *)tp) < 0)
+        goto error;
+    result = PyDict_Keys(dict);
+    if (result != NULL && PyList_Sort(result) < 0)
+        Py_CLEAR(result);
+error:
+    Py_DECREF(dict);
+    return result;
+}
+
+/* object.__dir__, and object.__class__ */
+static PyObject *object_dir_descr, *object_class_descr;
+
+DEFINEFN
+vinfo_t *
+PsycoBuiltin_DirOf(PsycoObject *po, vinfo_t *obj)
+{
+    PyObject *f, *names;
+    vinfo_t *r, *vnames;
+    PyTypeObject *tp;
+    int known = PsycoInstance_ClassAttr(po, obj, LE_SPECIAL_DIR, &f);
+    if (known < 0)
+        return NULL;
+    if (known == 0 || f == NULL)
+        return NULL;
+    if (PyFunction_Check(f)) {
+        vinfo_t *sorted;
+        r = psyco_call_special(po, f, obj, NULL);
+        if (r == NULL)
+            return NULL;
+        sorted = psyco_generic_call(po, cimpl_dir_sorted,
+                                    CfCommonNewRefPyObject, "v", r);
+        vinfo_decref(r, po);
+        return sorted;
+    }
+    if (f != object_dir_descr)
+        return NULL;
+    known = PsycoInstance_ClassAttr(po, obj, LE_SPECIAL_CLASS, &f);
+    if (known < 0)
+        return NULL;
+    if (known == 0 || f != object_class_descr)
+        return NULL;
+    known = PsycoInstance_ClassAttr(po, obj, LE_SPECIAL_DICT, &f);
+    if (known < 0)
+        return NULL;
+    if (known == 0 || f == NULL || Py_TYPE(f) != &PyGetSetDescr_Type ||
+        ((PyGetSetDescrObject *)f)->d_getset->get != psyco_instance_dict_get)
+        return NULL;
+    tp = Psyco_KnownType(obj);
+    if (tp == NULL)
+        return NULL;
+    known = PsycoInstance_AttrNames(po, obj, &names);
+    if (known <= 0)
+        return NULL;
+    le_piece_pin((PyObject *)tp);
+    vnames = vinfo_new(CompileTime_NewSk(sk_new((long)names, SkFlagPyObj)));
+    r = psyco_generic_call(po, cimpl_object_dir, CfCommonNewRefPyObject, "lv",
+                           (long)tp, vnames);
+    vinfo_decref(vnames, po);
+    return r;
+}
+
 static vinfo_t *
 builtin_divmod(PsycoObject *po, vinfo_t *module, vinfo_t *vargs)
 {
@@ -150,6 +282,20 @@ builtin_hasattr_impl(PsycoObject *po, vinfo_t *module, vinfo_t *obj,
         PycException_SetString(po, PyExc_TypeError,
                                LE_MSG_HASATTR_NAME_NOT_STR);
         return NULL;
+    }
+    /* a block stays one: its attributes and its class are known */
+    if (PsycoInstance_IsVirtual(obj) || PsycoInstance_IsCompact(obj)) {
+        vinfo_t *v = PsycoObject_LookupAttr(po, obj, name), *found;
+        bool absent;
+        if (v == NULL)
+            return NULL;
+        absent = is_compiletime(v->source) &&
+                 CompileTime_Get(v->source)->value == 0;
+        vinfo_decref(v, po);
+        found = absent ? psyco_vi_Zero() : psyco_vi_One();
+        v = PsycoBool_FromLong(po, found);
+        vinfo_decref(found, po);
+        return v;
     }
     return psyco_generic_call(po, cimpl_builtin_hasattr_impl,
                               CfCommonNewRefPyObject, "vvv", module, obj,
@@ -314,6 +460,28 @@ python_next(PsycoObject *po, PyTypeObject *tp, vinfo_t *it, vinfo_t **r)
         return 0;
     *r = Psyco_META1(po, f, CfCommonIterNext, "v", it);
     return 1;
+}
+
+static vinfo_t *
+builtin_repr(PsycoObject *po, vinfo_t *module, vinfo_t *obj)
+{
+    return PsycoObject_Repr(po, obj);
+}
+
+/* format(value, spec): a spec that isn't an exact str is the C function's
+   to check */
+static vinfo_t *
+builtin_format(PsycoObject *po, vinfo_t *module, vinfo_t *vargs)
+{
+    switch (nargs_between(vargs, 1, 2)) {
+        case 1:
+            return PsycoObject_Format(po, ARG(0), NULL);
+        case 2:
+            if (Psyco_KnownType(ARG(1)) == &PyUnicode_Type)
+                return PsycoObject_Format(po, ARG(0), ARG(1));
+    }
+    return PsycoCFunction_CallFast(po, cfunc_builtin_format, METH_FASTCALL,
+                                   module, vargs);
 }
 
 /* next(g) of a generator is its step (psyfunc.c:psyco_gen_next), and
@@ -657,7 +825,6 @@ pbuiltin_all(PsycoObject *po, vinfo_t *vself, vinfo_t *vobj)
                               vself, vobj);
 }
 static ternaryfunc type_call;
-static PyObject *object_class_descr; /* object.__class__ */
 static PyObject *str___class__;
 
 /* globals() is the compiled function's own globals: the real builtin reads
@@ -2230,6 +2397,47 @@ list_made(PsycoObject *po, PyTypeObject *tp, vinfo_t *x)
     return r;
 }
 
+/* range(a, ...) with 'n' arguments: range_new takes PyNumber_Index of
+   each in order, so an instance's __index__ is called first (up to the
+   first argument that is neither such an instance nor an int) */
+static vinfo_t *
+range_call(PsycoObject *po, vinfo_t *vtype, vinfo_t *varg, vinfo_t *vkw, int n)
+{
+    vinfo_t *args[3], *x = VINFO_OK, *vargs;
+    int i, r;
+    bool converted = false;
+    /* the types are promoted before any method runs */
+    for (i = 0; i < n; i++) {
+        args[i] = PsycoTuple_GET_ITEM(varg, i);
+        if (Psyco_NeedType(po, args[i]) == NULL)
+            return NULL;
+    }
+    for (i = 0; i < n; i++) vinfo_incref(args[i]);
+    for (i = 0; i < n && Psyco_KnownType(args[i]) != &PyLong_Type; i++) {
+        x = PsycoSpecial_Index(po, args[i]);
+        if (x == NULL || x == VINFO_OK)
+            break;
+        vinfo_decref(args[i], po);
+        args[i] = x;
+        converted = true;
+    }
+    /* a method's result of a type not known is not promoted */
+    for (i = 0; i < n && Psyco_KnownType(args[i]) != NULL; i++);
+    if (x != NULL) {
+        r = i < n ? 0 : PsycoRange_New(po, args, n, &x);
+        if (r == 0) {
+            vargs = converted ? PsycoTuple_New(n, args) : varg;
+            x = psyco_residual_call(po, PyObject_Call, vtype, vargs, vkw);
+            if (converted)
+                vinfo_decref(vargs, po);
+        }
+        else if (r < 0)
+            x = NULL;
+    }
+    for (i = 0; i < n; i++) vinfo_decref(args[i], po);
+    return x;
+}
+
 /* type_call (Objects/typeobject.c) for type(x), int(x) and float(x) with
    one positional argument of an exact type, for bool(x), and for a heap
    class already known (ptypeobject.c:psyco_heap_type_call); everything
@@ -2270,13 +2478,8 @@ ptype_call(PsycoObject *po, vinfo_t *vtype, vinfo_t *varg, vinfo_t *vkw)
     }
     if (m != 0 && t == (PyObject *)&PyRange_Type && psyco_knowntobe(vkw, 0)) {
         int n = PsycoTuple_Load(varg);
-        if (n >= 1 && n <= 3) {
-            int r = PsycoRange_New(po, &PsycoTuple_GET_ITEM(varg, 0), n, &x);
-            if (r < 0)
-                return NULL;
-            if (r > 0)
-                return x;
-        }
+        if (n >= 1 && n <= 3)
+            return range_call(po, vtype, varg, vkw, n);
         goto fallback;
     }
     /* reversed(range(...)): range is immutable, so its __reversed__ is
@@ -2385,6 +2588,13 @@ ptype_call(PsycoObject *po, vinfo_t *vtype, vinfo_t *varg, vinfo_t *vkw)
             return NULL;
         return PsycoBool_FromCondition(po, cc);
     }
+    /* an instance's __str__, __int__, __float__ or __complex__ */
+    if (m != 0 && psyco_knowntobe(vkw, 0) && PsycoTuple_Load(varg) == 1) {
+        x = PsycoSpecial_Convert(po, (PyTypeObject *)t,
+                                 PsycoTuple_GET_ITEM(varg, 0));
+        if (x != VINFO_OK)
+            return x;
+    }
     if (m == 0 || !psyco_knowntobe(vkw, 0) || PsycoTuple_Load(varg) != 1 ||
         (t != (PyObject *)&PyType_Type && t != (PyObject *)&PyLong_Type &&
          t != (PyObject *)&PyFloat_Type))
@@ -2466,6 +2676,9 @@ psyco_bltinmodule_init(void)
         Psyco_DefineModuleFn(md, "next", METH_FASTCALL, &builtin_next);
     cfunc_builtin_pow =
         Psyco_DefineModuleFn(md, "pow", POW_FLAGS, &builtin_pow);
+    Psyco_DefineModuleFn(md, "repr", METH_O, &builtin_repr);
+    cfunc_builtin_format =
+        Psyco_DefineModuleFn(md, "format", METH_FASTCALL, &builtin_format);
     cfunc_builtin_setattr =
         Psyco_DefineModuleFn(md, "setattr", METH_FASTCALL, &builtin_setattr);
     cimpl_globals =
@@ -2521,6 +2734,8 @@ psyco_bltinmodule_init(void)
     Psyco_DefineMeta(type_call, ptype_call);
     str___class__ = PyUnicode_InternFromString("__class__");
     object_class_descr = _PyType_Lookup(&PyBaseObject_Type, str___class__);
+    object_dir_descr =
+        PyDict_GetItemString(le_type_dict(&PyBaseObject_Type), "__dir__");
     str___instancecheck__ = PyUnicode_InternFromString("__instancecheck__");
     type_instancecheck = _PyType_Lookup(&PyType_Type, str___instancecheck__);
     Py_XDECREF(md);

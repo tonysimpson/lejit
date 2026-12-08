@@ -56,6 +56,8 @@ psy_tupleobject_init(void); /* Objects/ptupleobject.c */
 EXTERNFN void
 psy_typeobject_init(void); /* Objects/ptypeobject.c */
 EXTERNFN void
+psy_convert_init(void); /* Objects/pconvert.c */
+EXTERNFN void
 psy_unicodeobject_init(void); /* Objects/punicodeobject.c */
 EXTERNFN void
 psyco_initmath(void); /* Modules/pmath.c */

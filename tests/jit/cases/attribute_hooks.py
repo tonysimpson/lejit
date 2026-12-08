@@ -35,6 +35,12 @@ def getattr_hit_and_miss(n):
     return out
 
 
+def _context(e, x):
+    # the object and the name PyObject_GetAttr gives an AttributeError,
+    # where it does
+    return getattr(e, 'name', None), getattr(e, 'obj', None) is x
+
+
 def getattr_exceptions(n):
     out = []
     for i in range(n):
@@ -42,7 +48,7 @@ def getattr_exceptions(n):
         try:
             x.nope
         except AttributeError as e:
-            out.append(('attr', str(e), e.args))
+            out.append(('attr', str(e), e.args, _context(e, x)))
         try:
             x.boom
         except KeyError as e:
@@ -131,6 +137,7 @@ def getattribute_calls(n):
             x.missing
         except AttributeError as e:
             out.append(e.args)
+        out.append((hasattr(x, 'a'), getattr(x, 'missing', 'default')))
         try:
             x.absent
         except AttributeError as e:

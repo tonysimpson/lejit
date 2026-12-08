@@ -881,17 +881,37 @@ _find_merge_points(PyCodeObject *co, const le_instr_t *decoded, int ndecoded,
 /* builtins that read the calling frame's locals, which compiled code keeps
    in registers and on the machine stack; the list is
    upstream's NoControlFlowIfBuiltin */
-static const char *const frame_locals_builtins[] = {"locals", "vars", "dir",
-                                                    "eval",   "exec", NULL};
+static const char *const frame_locals_builtins[] = {"locals", "vars", "eval",
+                                                    "exec", NULL};
 
+/* whether the instruction at 'pos', past any PUSH_NULL, calls with no
+   arguments */
+static bool
+calls_without_args(le_code_t c, int pos)
+{
+    le_instr_t in;
+    do {
+        if (pos >= c.size)
+            return false;
+        in = le_instr(c, pos);
+        pos = in.next;
+    } while (in.op == PUSH_NULL);
+    return in.arg == 0 &&
+           (in.op == CALL_FUNCTION || in.op == CALL || in.op == PRECALL);
+}
+
+/* a load of one of them, by the name 'namei', at the instruction before
+   'pos': dir with an argument reads no frame (frames.c:meta_dir) */
 static int
-loads_frame_locals_builtin(PyCodeObject *co, int namei)
+loads_frame_locals_builtin(PyCodeObject *co, int namei, le_code_t c, int pos)
 {
     int i;
     PyObject *name = PyTuple_GET_ITEM(co->co_names, namei);
     Py_ssize_t len = PyUnicode_GET_LENGTH(name);
     if (len < 3 || len > 6)
         return 0; /* none is shorter or longer */
+    if (!PyUnicode_CompareWithASCIIString(name, "dir"))
+        return calls_without_args(c, pos);
     for (i = 0; frame_locals_builtins[i] != NULL; i++)
         if (!PyUnicode_CompareWithASCIIString(name, frame_locals_builtins[i]))
             return 1;
@@ -954,9 +974,10 @@ _build_merge_points(PyCodeObject *co, bool *unsupported)
         if (opcode == IMPORT_NAME && LE_IMPORT_LAZY(oparg))
             goto not_ok;
         if (opcode == LOAD_GLOBAL &&
-            loads_frame_locals_builtin(co, LE_GLOBAL_NAME(oparg)))
+            loads_frame_locals_builtin(co, LE_GLOBAL_NAME(oparg), c, pos))
             goto not_ok;
-        if (opcode == LOAD_NAME && loads_frame_locals_builtin(co, oparg))
+        if (opcode == LOAD_NAME &&
+            loads_frame_locals_builtin(co, oparg, c, pos))
             goto not_ok;
         /* the name forms, compiled as globals' for module code, whose
            locals mapping is its globals (eval_hook.c:le_code_to_run): in a

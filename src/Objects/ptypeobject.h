@@ -18,6 +18,25 @@ psyco_heap_type_call(PsycoObject *po, PyTypeObject *tp, vinfo_t *vtype,
 EXTERNFN PyObject *
 psyco_object_new_checked(PyTypeObject *tp);
 
+/* An attribute of a virtual or compact instance's class, looked up on the
+   class as ceval's special lookups do, behind a guard of the class: 1 with
+   *f what the class has, borrowed (NULL for none); 0 where it isn't known
+   now (the class changed, or not a block): CPython's code is to look it
+   up; -1 on an error */
+enum {
+    LE_SPECIAL_ENTER,
+    LE_SPECIAL_EXIT,
+    LE_SPECIAL_DIR,
+    LE_SPECIAL_CLASS,
+    LE_SPECIAL_DICT,
+    LE_SPECIAL_COUNT
+};
+EXTERNFN int
+PsycoInstance_ClassAttr(PsycoObject *po, vinfo_t *self, int which,
+                        PyObject **f);
+/* the getter of a class's __dict__ attribute that type_new makes, its
+   instances' dict, read from a class made at start-up; NULL if not found */
+EXTERNVAR getter psyco_instance_dict_get;
 /* typeobject.c's slot_tp_iter and slot_tp_iternext, a heap type's slots
    for an __iter__ and a __next__ defined in Python: NULL if not found */
 EXTERNVAR getiterfunc psyco_slot_tp_iter;
@@ -56,6 +75,12 @@ EXTERNVAR setattrofunc psyco_slot_tp_setattro;
 EXTERNFN vinfo_t *
 psyco_call_special_n(PsycoObject *po, PyObject *f, vinfo_t *self,
                      vinfo_t **arg, int n, vinfo_t *kw);
+
+/* the direct call f(self) or f(self, arg) ('arg' NULL for none) of a
+   special method f, a Python function, as typeobject.c's slot functions
+   call one */
+EXTERNFN vinfo_t *
+psyco_call_special(PsycoObject *po, PyObject *f, vinfo_t *self, vinfo_t *arg);
 
 /* whether 'co' is the code of one of LeJIT's generators over an
    iterator (ptypeobject.c:iter_source), which stand for no frame */

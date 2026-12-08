@@ -74,11 +74,13 @@ PsycoDict_SetItemC(PsycoObject *po, vinfo_t *vdict, PyObject *key,
      one and passes it to its call alone, so it is never a local, and no
      frame sees it. An empty one is also the dict of f(*a, **k), on the
      value stack from its BUILD_MAP to its call, where nothing runs code.
-   - shaped dicts: a display whose keys are exact str constants. Its keys tuple
-   is its shape, one object per sequence of keys (shape_of), kept for good, so
-   paths that made the same keys share a block. A read, a store, 'in', get and
-   setdefault with a constant key are done while compiling; anything else makes
-   it real, as for a virtual list. */
+   - shaped dicts: a display whose keys are exact str or int constants. Its
+   keys tuple is its shape, one object per sequence of keys (shape_of), kept
+   for good, so paths that made the same keys share a block. A read, a store,
+   'in', get and setdefault with a constant key are done while compiling; a
+   read, 'in' or get with a key known only at run time makes it compact
+   (shaped_rt_compact); anything else makes it real, as for a virtual
+   list. */
 static source_virtual_t psyco_pending_keywords;
 static source_virtual_t psyco_shaped_dict;
 #define iDICT_KEYS FIELDS_TOTAL(DICT_ma_used)
@@ -220,7 +222,8 @@ PsycoDict_PendingKeywords(PyObject *names, vinfo_t **values)
 static PyObject *no_names;
 static PyObject *shapes; /* tuple of keys -> itself, kept for good */
 
-/* the shape of these keys (a tuple of exact str, none equal), borrowed;
+/* the shape of these keys (a tuple of exact str and int, none equal),
+   borrowed;
    NULL where it can't be made */
 static PyObject *
 shape_of(PyObject *keys)
@@ -248,18 +251,21 @@ PsycoDict_ShapedParts(vinfo_t *v, PyObject **keys, long *made)
     return iDICT_VALUES;
 }
 
-/* the exact str constant k is, or NULL */
+/* the exact str or int constant k is, or NULL: keys compared without
+   Python code, an int never equal to a str */
 static PyObject *
-const_str(vinfo_t *k)
+const_key(vinfo_t *k)
 {
     PyObject *o;
     if (!is_compiletime(k->source))
         return NULL;
     o = (PyObject *)CompileTime_Get(k->source)->value;
-    return o != NULL && PyUnicode_CheckExact(o) ? o : NULL;
+    return o != NULL && (PyUnicode_CheckExact(o) || PyLong_CheckExact(o))
+               ? o
+               : NULL;
 }
 
-/* the entry of exact str 'key' in shaped dict v, or -1 */
+/* the entry of exact str or int 'key' in shaped dict v, or -1 */
 static int
 shaped_find(vinfo_t *v, PyObject *key)
 {
@@ -320,13 +326,13 @@ shaped_store(PsycoObject *po, vinfo_t *v, PyObject *key, vinfo_t *value)
 
 /* Shaped dict v given a key: its entry (>= 0), or -1 where the key is a
    constant it doesn't hold, or -2 where v was made real (the key isn't
-   an exact str constant), or -3 on an error */
+   an exact str or int constant), or -3 on an error */
 static int
 shaped_entry(PsycoObject *po, vinfo_t *v, vinfo_t *key)
 {
     vinfo_t *e;
     int r;
-    if (const_str(key) == NULL)
+    if (const_key(key) == NULL)
         return compute_vinfo(v, po) ? -2 : -3;
     e = psyco_slot_of(po, v, NULL, key);
     if (e == NULL)
@@ -347,8 +353,8 @@ shaped_value(vinfo_t *v, int e)
 /* A compact dict: a shaped dict kept in a block (pobject.c:dict_compact),
    as it is held by compiled code across calls and in other blocks, its
    keys its layout's (compact.h:le_layout_dict). Compact dict v given a
-   key: 1 where key is an exact str constant, *pl v's layout, checked, and
-   *pe the key's entry, or -1 where v doesn't hold it; 0 where v is no
+   key: 1 where key is an exact str or int constant, *pl v's layout, checked,
+   and *pe the key's entry, or -1 where v doesn't hold it; 0 where v is no
    compact dict, the key is no such constant, or C code made v real, which
    v then is; -1 on an error. */
 static int
@@ -357,7 +363,7 @@ compact_entry(PsycoObject *po, vinfo_t *v, vinfo_t *key, le_layout_t **pl,
 {
     vinfo_t *e;
     int r;
-    if (const_str(key) == NULL || !PsycoInstance_IsCompact(v) ||
+    if (const_key(key) == NULL || !PsycoInstance_IsCompact(v) ||
         Psyco_KnownType(v) != &PyDict_Type)
         return 0;
     r = PsycoCompact_Check(po, v, pl);
@@ -372,10 +378,10 @@ compact_entry(PsycoObject *po, vinfo_t *v, vinfo_t *key, le_layout_t **pl,
 }
 
 /* Compact dict v given a key known only at run time: 1 where it is an
-   exact str then, *pl v's layout, checked, and *pe the key's entry, a
+   exact str or int then, *pl v's layout, checked, and *pe the key's entry, a
    run-time value, -1 where v doesn't hold it; 0 where v is no compact
    dict, its values are of kinds no run-time slot read gives (several, or
-   floats), C code made v real, or the key is no exact str, for the
+   floats), C code made v real, or the key is no exact str or int, for the
    caller's real path; -1 on an error. */
 static int
 compact_entry_rt(PsycoObject *po, vinfo_t *v, vinfo_t *key, le_layout_t **pl,
@@ -385,9 +391,9 @@ compact_entry_rt(PsycoObject *po, vinfo_t *v, vinfo_t *key, le_layout_t **pl,
     condition_code_t cc;
     int r, kind;
     vinfo_t *e;
-    if (const_str(key) != NULL || !PsycoInstance_IsCompact(v) ||
+    if (const_key(key) != NULL || !PsycoInstance_IsCompact(v) ||
         Psyco_KnownType(v) != &PyDict_Type ||
-        (tk != NULL && tk != &PyUnicode_Type))
+        (tk != NULL && tk != &PyUnicode_Type && tk != &PyLong_Type))
         return 0;
     r = PsycoCompact_Check(po, v, pl);
     if (r <= 0)
@@ -414,6 +420,20 @@ compact_entry_rt(PsycoObject *po, vinfo_t *v, vinfo_t *key, le_layout_t **pl,
     return 1;
 }
 
+/* shaped dict v given a key known only at run time, which compact_entry_rt
+   may find: v made compact for it, where it would be made real */
+static bool
+shaped_rt_compact(PsycoObject *po, vinfo_t *v, vinfo_t *key)
+{
+    PyTypeObject *tk;
+    if (!is_shaped(v) || is_compiletime(key->source))
+        return true;
+    tk = Psyco_KnownType(key);
+    if (tk != NULL && tk != &PyUnicode_Type && tk != &PyLong_Type)
+        return true;
+    return PsycoCompact_Ready(po, v);
+}
+
 /* the value of run-time entry e (consumed) of compact dict v, of layout l;
    where e is -1, v is made real for the caller's real path, and
    PSYCO_ITEM_REAL is returned */
@@ -437,7 +457,7 @@ compact_value_rt(PsycoObject *po, vinfo_t *v, le_layout_t *l, vinfo_t *e)
 }
 
 /* d[key] = value for compact dict v of layout l, just checked, which
-   doesn't hold exact str constant 'key': the key added, value stored in
+   doesn't hold exact str or int constant 'key': the key added, value stored in
    the slot after the last key's, as CPython appends an entry; false where
    the block has no room for it (the caller then makes v real), or on an
    error, *error set */
@@ -450,7 +470,7 @@ compact_add(PsycoObject *po, vinfo_t *v, le_layout_t *l, vinfo_t *key,
     le_layout_t *grown;
     *error = false;
     if (n >= l->nslots || vinfo_would_be_recursive(v, value) ||
-        (shape = shape_with(l->keys, const_str(key))) == NULL)
+        (shape = shape_with(l->keys, const_key(key))) == NULL)
         return false;
     grown = le_layout_dict(shape, l->order, l->kinds, l->nslots);
     if (grown == NULL) {
@@ -479,11 +499,11 @@ PsycoDict_ShapedDisplay(PsycoObject *po, vinfo_t **keys, vinfo_t **values,
     if (empty == NULL || n == 0 || n > SHAPED_MAX)
         return NULL;
     for (i = 0; i < n; i++)
-        if (const_str(keys[i]) == NULL)
+        if (const_key(keys[i]) == NULL)
             return NULL;
     v = dict_virtual(&psyco_shaped_dict, empty, 0, NULL, SkFlagFixed);
     for (i = 0; i < n; i++)
-        if (!shaped_store(po, v, const_str(keys[i]), values[i])) {
+        if (!shaped_store(po, v, const_key(keys[i]), values[i])) {
             vinfo_decref(v, po);
             return NULL;
         }
@@ -826,7 +846,7 @@ dict_setdefault(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
         if (e >= 0)
             return shaped_value(self, e);
         if (e == -1) {
-            k = const_str(PsycoTuple_GET_ITEM(vargs, 0));
+            k = const_key(PsycoTuple_GET_ITEM(vargs, 0));
             default_value =
                 nargs == 2 ? PsycoTuple_GET_ITEM(vargs, 1) : psyco_vi_None();
             if (nargs == 2)
@@ -1443,6 +1463,8 @@ pdict_subscript(PsycoObject *po, vinfo_t *mp, vinfo_t *key)
     /* a miss: the KeyError of the real dict */
     if (r > 0 && e >= 0)
         return PsycoBlock_GetSlot(po, mp, l, e);
+    if (!shaped_rt_compact(po, mp, key))
+        return NULL;
     r = compact_entry_rt(po, mp, key, &l, &ve);
     if (r < 0)
         return NULL;
@@ -1474,6 +1496,8 @@ pdict_contains(PsycoObject *po, vinfo_t *mp, vinfo_t *key)
         return NULL;
     if (r > 0)
         return vinfo_new(CompileTime_New(e >= 0));
+    if (!shaped_rt_compact(po, mp, key))
+        return NULL;
     r = compact_entry_rt(po, mp, key, &l, &ve);
     if (r < 0)
         return NULL;
@@ -1511,7 +1535,7 @@ pdict_ass_sub(PsycoObject *po, vinfo_t *mp, vinfo_t *key, vinfo_t *value)
     /* into a compact dict: the slot of a key it holds stored, or a new
        key added where its block has room, the value made ready for a
        block first, as that may make values real */
-    if (value != NULL && PsycoInstance_IsCompact(mp) && const_str(key)) {
+    if (value != NULL && PsycoInstance_IsCompact(mp) && const_key(key)) {
         le_layout_t *l;
         int e, r;
         if (!PsycoCompact_Ready(po, value))
@@ -1530,7 +1554,7 @@ pdict_ass_sub(PsycoObject *po, vinfo_t *mp, vinfo_t *key, vinfo_t *value)
         }
     }
     if (is_shaped(mp)) {
-        PyObject *k = const_str(key);
+        PyObject *k = const_key(key);
         if (value != NULL && k != NULL && shaped_store(po, mp, k, value))
             return VINFO_OK;
         if (!compute_vinfo(mp, po))
@@ -1567,6 +1591,8 @@ pdict_get(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
             vinfo_incref(key);
             return key;
         }
+        if (!shaped_rt_compact(po, self, key))
+            return NULL;
         r = compact_entry_rt(po, self, key, &l, &ve);
         if (r < 0)
             return NULL;

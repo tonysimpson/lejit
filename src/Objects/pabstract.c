@@ -2360,6 +2360,20 @@ subscript_base(PsycoObject *po, vinfo_t *o)
     return &PyTuple_Type;
 }
 
+/* 1 where tp, a heap class, has an nb_index slot (_PyIndex_Check), as
+   Psyco_TypeSlot reads it; 0 for any other class, or on the path where it
+   changed; -1 */
+static int
+heap_index(PsycoObject *po, PyTypeObject *tp)
+{
+    void *f;
+    int r;
+    if (!(tp->tp_flags & Py_TPFLAGS_HEAPTYPE) || tp->tp_as_number == NULL)
+        return 0;
+    r = Psyco_TypeSlot(po, tp, &tp->tp_as_number->nb_index, &f);
+    return r == 1 ? f != NULL : r;
+}
+
 /* the index plus the size if it is negative: a new reference */
 static vinfo_t *
 own_size_index(PsycoObject *po, PyTypeObject *base, vinfo_t *o, vinfo_t *i)
@@ -2394,13 +2408,18 @@ psyco_generic_subscript(PsycoObject *po, vinfo_t *o, vinfo_t *key)
 
     /* TypeSwitch */
     PyTypeObject *ktp = Psyco_NeedType(po, key);
+    int index_key;
     if (ktp == NULL)
         return NULL;
+    index_key = PyType_TypeCheck(ktp, &PyLong_Type) ? 1 : heap_index(po, ktp);
+    if (index_key < 0)
+        return NULL;
 
-    if (PyType_TypeCheck(ktp, &PyLong_Type)) {
+    /* as list_subscript and tuplesubscript: PyNumber_AsSsize_t(item,
+       PyExc_IndexError), for an int or an instance of a heap class with
+       __index__ */
+    if (index_key) {
         vinfo_t *result;
-        /* as list_subscript and tuplesubscript: PyNumber_AsSsize_t(item,
-           PyExc_IndexError) */
         vinfo_t *index;
         PyTypeObject *base = subscript_base(po, o);
         vinfo_t *key_value;
@@ -2438,10 +2457,14 @@ psyco_generic_ass_subscript(PsycoObject *po, vinfo_t *o, vinfo_t *key,
 
     /* TypeSwitch */
     PyTypeObject *ktp = Psyco_NeedType(po, key);
+    int index_key;
     if (ktp == NULL)
         return false;
+    index_key = PyType_TypeCheck(ktp, &PyLong_Type) ? 1 : heap_index(po, ktp);
+    if (index_key < 0)
+        return false;
 
-    if (PyType_TypeCheck(ktp, &PyLong_Type)) {
+    if (index_key) {
         bool result;
         vinfo_t *index;
         PyTypeObject *base = subscript_base(po, o);

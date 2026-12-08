@@ -281,6 +281,25 @@ def del_added_later(n):
     return got, LOG[:]
 
 
+def del_cycle_order(n):
+    # a cycle closed by storing its holder into the instance it holds:
+    # finalised in the order the instances were made
+    gc.collect()
+    del LOG[:]
+    for i in range(n):
+        a = Late(i)
+        b = Late(-i)
+        a.next = b
+        b.next = a
+    a = b = None
+    Late.__del__ = late_del
+    try:
+        got = gc.collect()
+    finally:
+        del Late.__del__
+    return got, LOG[:]
+
+
 def weakref_in_cycle(n):
     # a weak reference with a callback to a block of a cycle
     gc.collect()
@@ -420,6 +439,9 @@ CASES = [
     ('stats_counted', "[(3, 2), (3, 1), (3, 0)]", {}),
     ('shapes_counted', "[(1,), (4,)]", {}),
     ('del_added_later', "[(3,)]",
+     {'objects': 'giving a class __del__ makes more objects with LeJIT, '
+                 'cycles or not'}),
+    ('del_cycle_order', "[(3,)]",
      {'objects': 'giving a class __del__ makes more objects with LeJIT, '
                  'cycles or not'}),
     ('weakref_in_cycle', "[(3,)]", {}),

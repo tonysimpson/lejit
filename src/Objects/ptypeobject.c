@@ -118,20 +118,32 @@ static richcmpfunc slot_tp_richcompare;
    2 on the path where the type changed (the repair is emitted: the caller
    calls the slot function), -1 on error. */
 static int
-special_method(PsycoObject *po, PyTypeObject *tp, void *key, PyObject *name,
-               PyObject **f)
+class_attribute(PsycoObject *po, PyTypeObject *tp, void *key, PyObject *name,
+                PyObject **descr)
 {
-    PyObject *descr;
-    int r = Psyco_TypeLookup(po, tp, key, name, &descr);
+    int r = Psyco_TypeLookup(po, tp, key, name, descr);
     if (r < 0)
         return -1;
     if (r == 0) {
         if (psyco_generic_call(po, cimpl_type_lookup_changed,
                                CfNoReturnValue | CfNoPython | CfNoBlock, "lll",
-                               (long)tp, (long)name, (long)descr) == NULL)
+                               (long)tp, (long)name, (long)*descr) == NULL)
             return -1;
         return 2;
     }
+    return 1;
+}
+
+static int
+special_method(PsycoObject *po, PyTypeObject *tp, void *key, PyObject *name,
+               PyObject **f)
+{
+    PyObject *descr;
+    int r = class_attribute(po, tp, key, name, &descr);
+    if (r != 1)
+        return r;
+    if (descr != NULL && !PyFunction_Check(descr))
+        return 0;
     *f = descr;
     return descr == NULL || PyFunction_Check(descr) ? 1 : 0;
 }
@@ -165,6 +177,12 @@ static vinfo_t *
 call_special(PsycoObject *po, PyObject *f, vinfo_t *self, vinfo_t *arg)
 {
     return psyco_call_special_n(po, f, self, &arg, arg != NULL, NULL);
+}
+
+DEFINEFN vinfo_t *
+psyco_call_special(PsycoObject *po, PyObject *f, vinfo_t *self, vinfo_t *arg)
+{
+    return call_special(po, f, self, arg);
 }
 
 /* r, or exactly psyco_vi_NotImplemented() on the path where it is
@@ -1388,6 +1406,37 @@ phash_not_implemented(PsycoObject *po, vinfo_t *self)
     return unhashable(po, ts);
 }
 
+DEFINEVAR getter psyco_instance_dict_get;
+
+/* the attributes PsycoInstance_ClassAttr looks up */
+static PyObject *block_special_name[LE_SPECIAL_COUNT];
+
+DEFINEFN
+int
+PsycoInstance_ClassAttr(PsycoObject *po, vinfo_t *self, int which,
+                        PyObject **f)
+{
+    PyTypeObject *tp;
+    int r;
+    if (po->pr.class_unchecked)
+        return 0;
+    if (PsycoInstance_IsVirtual(self))
+        tp = Psyco_KnownType(self);
+    else if (PsycoInstance_IsCompact(self)) {
+        r = PsycoInstance_CompactType(po, self, &tp);
+        if (r <= 0)
+            return r;
+    }
+    else
+        return 0;
+    /* an address of the class's own, one for each name */
+    r = class_attribute(po, tp, (char *)tp + 2 + which,
+                        block_special_name[which], f);
+    if (r < 0)
+        return -1;
+    return r == 1;
+}
+
 /* type_call(tp, args, NULL) for a heap class with no vectorcall whose
    tp_new is object_new and whose tp_init is slot_tp_init with a plain
    function as __init__, or object_init with no arguments; anything else is
@@ -1831,6 +1880,11 @@ psy_typeobject_init(void)
     psyco_slot_tp_iternext = t->tp_iternext;
     if (psyco_slot_tp_iternext != NULL)
         Psyco_DefineMeta(psyco_slot_tp_iternext, pslot_tp_iternext);
+    block_special_name[LE_SPECIAL_ENTER] = slot_name("__enter__");
+    block_special_name[LE_SPECIAL_EXIT] = slot_name("__exit__");
+    block_special_name[LE_SPECIAL_DIR] = slot_name("__dir__");
+    block_special_name[LE_SPECIAL_CLASS] = slot_name("__class__");
+    block_special_name[LE_SPECIAL_DICT] = slot_name("__dict__");
     len_name = slot_name("__len__");
     length_hint_name = slot_name("__length_hint__");
     slot_sq_item = t->tp_as_sequence->sq_item;
@@ -1857,6 +1911,12 @@ psy_typeobject_init(void)
     psyco_slot_tp_getattr_hook = t->tp_getattro;
     psyco_slot_tp_getattro = probe_getattro();
     psyco_slot_tp_setattro = t->tp_setattro;
+    {
+        PyObject *d = PyDict_GetItemString(le_type_dict(t), "__dict__");
+        if (d != NULL && Py_TYPE(d) == &PyGetSetDescr_Type)
+            psyco_instance_dict_get =
+                ((PyGetSetDescrObject *)d)->d_getset->get;
+    }
     /* t is held for good: a class is in reference cycles, which freeing
        it would leave to the user's next gc.collect() */
 }

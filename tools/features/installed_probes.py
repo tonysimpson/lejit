@@ -1186,6 +1186,24 @@ def MEMBER_EX_ERROR_FROM_TYPE():
 
 
 @probe
+def GETATTR_SETS_ERROR_CONTEXT():
+    """an AttributeError a __getattr__ raises gets the object and the name
+    from the load (run)"""
+    class F(object):
+        def __getattr__(self, name):
+            raise AttributeError(name)
+    x = F()
+    e = _error(getattr, x, 'zzz')
+    if not isinstance(e, AttributeError):
+        raise Unanswered('__getattr__: %r' % e)
+    if not hasattr(e, 'obj'):
+        return False, 'AttributeError has no obj'
+    if e.obj is x and e.name == 'zzz':
+        return True, 'AttributeError.obj is the object'
+    raise Unanswered('AttributeError.obj is %r' % (e.obj,))
+
+
+@probe
 def POW_KEYWORDS():
     """pow(base=2, exp=3) works (run)"""
     e = _error(lambda: pow(base=2, exp=3))
