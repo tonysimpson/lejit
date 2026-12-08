@@ -184,11 +184,13 @@ typedef struct {
     struct le_formats_s *formats; /* its class's formats, or NULL */
 } le_layout_t;
 
-/* A run of a block's words: n from 'words', word i of kind kinds[i], or
-   every one of kind 'kind' where 'kinds' is NULL. 'times' is how many
+/* A run of a block's words: n from 'words', 'stride' words apart (a
+   set's keys are every other word of its table), word i of kind kinds[i],
+   or every one of kind 'kind' where 'kinds' is NULL. 'times' is how many
    items the one word of a repeat stands for, else 0. */
 typedef struct {
     uintptr_t *words;
+    Py_ssize_t stride;
     const unsigned char *kinds;
     Py_ssize_t n;
     Py_ssize_t times;
@@ -286,14 +288,19 @@ enum {
 };
 /* A compact set or frozenset: a block of le_set_layouts, its table apart
    so that the block never moves as it grows. The table is CPython's own
-   (setobject.c: the same probes, the same growth), so its order is the
-   one the real set has: 'mask' + 1 entries, 'used' of them set. Its keys
-   are ints, each kept as its C long, with its hash; an empty entry's
-   hash is -1, which no int has. Where a key is the id() of a compact
-   instance, 'ids' (NULL until one is) is 1 at the key's index, so that
-   reading it gives an id int, and making the set real makes the instance
-   at that address real first, where still alive. Neither holds a
-   reference, and neither is scanned by the collector. */
+   (setobject.c: the same probes, the same growth, deleted entries kept
+   as CPython's dummies are), so its order is the one the real set has:
+   'mask' + 1 entries, 'used' of them live, 'fill' live or deleted. An
+   empty entry's hash is -1. Its layout's 'order' says what its keys are
+   (LE_SET_OBJECTS). Ints: each key an int kept as its C long, with its
+   hash; a deleted entry is hash 0, key 1, which no int has. Where a key
+   is the id() of a compact instance, 'ids' (NULL until one is) is 1 at
+   the key's index, so that reading it gives an id int, and making the
+   set real makes the instance at that address real first, where still
+   alive; neither holds a reference, and neither is scanned by the
+   collector. Objects: each key a real object, which the block holds a
+   reference to, or a compact block with the low bit set, counted; a
+   deleted entry is hash 0, key 0. */
 typedef struct {
     Py_hash_t hash;
     uintptr_t key;
@@ -302,10 +309,12 @@ typedef struct {
     uintptr_t head;
     uintptr_t meta;
     Py_ssize_t used;
+    Py_ssize_t fill;
     size_t mask;
     le_set_entry_t *table;
     uintptr_t *ids;
 } le_compact_set_t;
+#define LE_SET_OBJECTS(layout) ((layout)->order != 0)
 #define LE_SET_MINSIZE 8
 
 #define LE_LIST_KIND(layout) ((int)(layout)->order)
@@ -567,17 +576,18 @@ EXTERNFN PyObject *
 le_list_iter(le_compact_list_t *c);
 EXTERNFN PyObject *
 le_list_call_with(PyObject *fn, le_compact_list_t *c, PyObject *arg);
-/* The layouts of compact sets ([0]) and frozensets ([1]), NULL where sets
-   are not made compact (CPython's table order wasn't recognised at
-   start-up). le_set_new: an empty one of 'layout'; NULL with a
-   MemoryError. le_set_add: key (its hash 'hash') added, marked an id
-   where 'id' is 1; 0, or -1 with a MemoryError.
-   le_set_lookup: whether c holds key. le_long_hash: hash() of the int
-   of value v. le_set_next: the index of c's first set entry from i, or
-   -1. le_set_copy: a new set of 'layout' with c's keys, in its order (as
+/* The layouts of compact sets ([0]) and frozensets ([1]) of ints, and
+   of objects ([2], [3]), NULL where sets are not made compact (CPython's
+   table wasn't recognised at start-up). le_set_new: an empty one of
+   'layout'; NULL with a MemoryError. Of a set of ints: le_set_add: key
+   (its hash 'hash') added, marked an id where 'id' is 1; 0, or -1 with a
+   MemoryError. le_set_lookup: whether c holds key. le_set_discard_int:
+   key taken out; whether it was there. le_long_hash: hash() of the int of
+   value v. le_set_next: the index of c's first live entry from i, or -1.
+   le_set_copy: a new set of 'layout' with c's keys, in its order (as
    CPython's set_merge copies a set into an empty one); NULL with a
    MemoryError. le_set_sizeof: what sys.getsizeof gives for one. */
-EXTERNVAR le_layout_t *le_set_layouts[2];
+EXTERNVAR le_layout_t *le_set_layouts[4];
 EXTERNFN void
 le_compact_set_init(void);
 EXTERNFN le_compact_set_t *
@@ -588,8 +598,11 @@ EXTERNFN int
 le_set_grow(le_compact_set_t *c);
 EXTERNFN int
 le_set_lookup(le_compact_set_t *c, uintptr_t key, Py_hash_t hash);
+EXTERNFN int
+le_set_discard_int(le_compact_set_t *c, uintptr_t key, Py_hash_t hash);
 /* le_set_clear: set.clear() of c, its table the empty one a new set has,
-   as set_clear_internal leaves CPython's; 0, or -1 with a MemoryError */
+   as set_clear_internal leaves CPython's; 0, or -1 with an exception (a
+   key let go of may run code) */
 EXTERNFN int
 le_set_clear(le_compact_set_t *c);
 EXTERNFN Py_hash_t
@@ -598,6 +611,47 @@ EXTERNFN Py_ssize_t
 le_set_next(le_compact_set_t *c, Py_ssize_t i);
 EXTERNFN le_compact_set_t *
 le_set_copy(le_compact_set_t *c, le_layout_t *layout);
+/* Keys that are objects (a real object's word, or a compact block's,
+   tagged), in a set of either kind, by CPython's own probe, whose
+   comparisons that run no Python are made here. le_set_find: op
+   (LE_SET_FIND, LE_SET_ADD, LE_SET_DISCARD) of key 'key', hash 'hash',
+   on c: a set of ints is made one of objects first for an add; a set C
+   code made real has the op done on its real object. Its result: the
+   index of the entry found or put, times 4, plus LE_SET_FOUND or
+   LE_SET_ABSENT; or LE_SET_COMPARE plus 4 times the index of an entry
+   whose comparison with key may run Python, the probe paused there, its
+   place in le_set_paused; -1 with an exception. Nothing is changed when
+   it pauses. le_set_after_compare: the op's probe, paused at 'table''s
+   entry whose key was 'start', gone on with, given the result of start ==
+   key compiled code found (0 or 1), or -1 where it compared nothing:
+   compared here then; 'at' is le_set_paused with again * 16 + op * 4 +
+   that result + 1 added at bit LE_SET_PAUSE_OP. Its result as
+   le_set_find's, pausing again only where 'again': else comparisons from
+   then on are made here.
+   le_set_word_type: the type of key word w. le_set_word_shape: for a
+   block's word its head's low half (its layout, or tagged), else its object's
+   type. le_set_word_ref: w, a new reference taken. le_pointer_hash:
+   object.__hash__ of the object at address a, where le_pointer_hash_matches
+   (found at start-up). */
+enum { LE_SET_FIND, LE_SET_ADD, LE_SET_DISCARD };
+enum { LE_SET_FOUND, LE_SET_ABSENT, LE_SET_COMPARE };
+#define LE_SET_PAUSE_OP 32
+#define LE_SET_PAUSE_K 37
+EXTERNVAR long le_set_paused;
+EXTERNVAR bool le_pointer_hash_matches;
+EXTERNFN long
+le_set_find(le_compact_set_t *c, uintptr_t key, Py_hash_t hash, long op);
+EXTERNFN long
+le_set_after_compare(le_compact_set_t *c, uintptr_t key, Py_hash_t hash,
+                     le_set_entry_t *table, uintptr_t start, long at);
+EXTERNFN PyTypeObject *
+le_set_word_type(uintptr_t w);
+EXTERNFN uintptr_t
+le_set_word_shape(uintptr_t w);
+EXTERNFN uintptr_t
+le_set_word_ref(uintptr_t w);
+EXTERNFN Py_hash_t
+le_pointer_hash(uintptr_t a);
 EXTERNFN Py_ssize_t
 le_set_sizeof(le_compact_set_t *c);
 /* Items of a compact tuple or list c, read through its real object where
