@@ -20,12 +20,14 @@
    with the exception set for throw() and close()) calls the place
    LE_GEN_THROW_ENTRY bytes before the call address instead, with the
    context in R10. The code it reaches, a yield's resume point or
-   the start stub, stores the resumer's stack pointer in the top's
-   'caller_sp' and loads the body's; the running and finished stubs raise
+   the start stub, puts the body's frame base in R12 and the resumer's
+   stack pointer in the top's 'caller_sp', for walks; the body runs on
+   the resumer's stack, its frame on the tiny stack reached through R12
+   (x64/iencoding.h:LE_BODY_STACK). The running and finished stubs raise
    on the resumer's stack and leave the tiny stack alone. A yield stores
-   where it goes on and its stack pointer, loads 'caller_sp' and returns
-   with a plain 'ret'. The interfaces below are each area's of the
-   rebuild; one not built yet aborts (generators_unbuilt.c). */
+   where it goes on and returns with a plain 'ret'. The interfaces below
+   are each area's of the rebuild; one not built yet aborts
+   (generators_unbuilt.c). */
 #ifndef LE_GENERATORS_H
 #define LE_GENERATORS_H
 #include "psyco.h"
@@ -54,7 +56,7 @@ typedef struct le_gen_top_s {
                               address, while the body runs */
     size_t size;           /* the stack's size, its pool class */
     le_gen_words_t *owner; /* the words naming it (moved when made real) */
-    char *sp;              /* the body's stack pointer, paused */
+    char *sp;              /* where the paused body's frame ends */
 } le_gen_top_t;
 #define LE_GEN_TOP(stack) ((le_gen_top_t *)(stack) - 1)
 #define LE_GEN_FRAME_BASE(stack) ((char *)&LE_GEN_TOP(stack)->marker)
