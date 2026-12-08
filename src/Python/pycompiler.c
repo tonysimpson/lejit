@@ -1753,13 +1753,22 @@ frame_catches(PsycoObject *po)
    locals Python reads from this frame's maps while it runs
    (frames.c:view_sync). A virtual value no map can give (a list,
    which is mutable) is made real as it becomes a local, so that a read
-   finds it, as CPython's frame holds the object. */
+   finds it, as CPython's frame holds the object; a virtual instance goes
+   compact instead, a block that a read makes real where it is. */
 static bool
 end_local_readable(PsycoObject *po, vinfo_t *v)
 {
+    vinfo_array_t *a;
+    int r;
     if (!frame_catches(po) || psyco_record_reads(v, 0))
         return true;
-    return compute_vinfo(v, po);
+    a = array_new(1);
+    a->items[0] = v;
+    r = PsycoInstance_MakeCompact(po, a);
+    array_release(a);
+    if (r < 0)
+        return false;
+    return psyco_record_reads(v, 0) || compute_vinfo(v, po);
 }
 
 /* an exception raised now is caught in this frame, which has a word */
