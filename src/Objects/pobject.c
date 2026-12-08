@@ -2043,8 +2043,8 @@ error_context(PsycoObject *po, vinfo_t *r, void *generic, vinfo_t *obj,
 #if LE_HAS_GETATTR_SETS_ERROR_CONTEXT
     if (r == NULL && generic == (void *)PyObject_GetAttr &&
         PycException_Occurred(po) && PycException_Is(po, &ERtPython) &&
-        psyco_generic_call(po, cimpl_attribute_error_context,
-                           CfNoReturnValue, "vv", obj, vname) == NULL)
+        psyco_generic_call(po, cimpl_attribute_error_context, CfNoReturnValue,
+                           "vv", obj, vname) == NULL)
         return NULL;
 #endif
     return r;
@@ -2317,8 +2317,8 @@ class_attribute:
             return NULL;
         if (r > 0 && f != NULL && PyFunction_Check(f))
             return error_context(
-                po, psyco_call_special_n(po, f, obj, &vname, 1, NULL),
-                generic, obj, vname);
+                po, psyco_call_special_n(po, f, obj, &vname, 1, NULL), generic,
+                obj, vname);
     }
     else if (lookup)
         return psyco_vi_Zero();
@@ -3065,6 +3065,39 @@ slot_store(PsycoObject *po, vinfo_t *obj, long offset, vinfo_t *v)
    instances have a dict, the type replaces its keys with a grown copy, or
    drops them, as a store grows them, so the keys themselves are read and
    promoted first ([iINST_KEYS_AT]). */
+static PyObject *
+layout_name(PyTypeObject *tp, int s);
+
+/* The class keys of virtual instance 'o' given 'name' as CPython's store
+   would give it them: an instance of the class, made as object.__new__
+   makes it, takes the attributes 'o' has, in its order, then 'name',
+   through CPython's own store, and is dropped. Not for a class with a
+   finaliser, nor one object.__new__ refuses (an abstract class). */
+static void
+class_keys_grow(vinfo_t *o, PyTypeObject *tp, PyObject *name)
+{
+    PyObject *type, *value, *tb, *args, *scratch;
+    int slots[INST_SLOTS_MAX], n, i;
+    if (tp->tp_finalize != NULL || tp->tp_del != NULL)
+        return;
+    PyErr_Fetch(&type, &value, &tb);
+    args = PyTuple_New(0);
+    scratch = args ? PyBaseObject_Type.tp_new(tp, args, NULL) : NULL;
+    Py_XDECREF(args);
+    if (scratch != NULL) {
+        n = instance_order(o, slots);
+        for (i = 0; i < n; i++)
+            if (PyObject_GenericSetAttr(scratch, layout_name(tp, slots[i]),
+                                        Py_None) < 0)
+                break;
+        if (i == n)
+            PyObject_GenericSetAttr(scratch, name, Py_None);
+        Py_DECREF(scratch);
+    }
+    PyErr_Clear();
+    PyErr_Restore(type, value, tb);
+}
+
 static int
 class_keys_have(PsycoObject *po, vinfo_t *o, PyObject *name)
 {
@@ -3073,6 +3106,15 @@ class_keys_have(PsycoObject *po, vinfo_t *o, PyObject *name)
     vinfo_t *vn;
     Py_ssize_t i, n;
     bool have = keys == NULL || class_keys_index(keys, name) >= 0;
+    /* a name new to the keys joins them now, as the store of a real
+       instance would have joined it: the instance stays virtual. The keys
+       only grow, so code compiled for them stays right; a replay reads
+       the answer from the log */
+    if (!have && !is_respawning(po)) {
+        class_keys_grow(o, tp, name);
+        keys = class_keys(tp);
+        have = keys == NULL || class_keys_index(keys, name) >= 0;
+    }
     LE_LOG_READ(po, have, 0);
     if (have)
         return 1;
@@ -3220,9 +3262,8 @@ layout_count(PyTypeObject *tp)
 }
 
 /* the slot virtual instance 'o' takes 'v' as its attribute 'name' in;
-   -1 where it can't, or -2. A name new to the class keys would join them
-   with CPython's store, even if the instance then dies, so that store is
-   a real one's. */
+   -1 where it can't, or -2. A name new to the class keys joins them first
+   (class_keys_have); where it can't, the store is a real one's. */
 static int
 instance_takes(PsycoObject *po, vinfo_t *o, PyObject *name, vinfo_t *v)
 {
