@@ -174,6 +174,7 @@ list_items(le_compact_t *c, le_layout_t *l, le_run_t *run)
     le_compact_list_t *b = (le_compact_list_t *)c;
     int kind = LE_LIST_KIND(l), repeated = LE_LIST_REPEATED(kind);
     run->kinds = NULL;
+    run->stride = 1;
     if (repeated >= 0) {
         run->words = &b->value;
         run->n = b->size > 0;
@@ -188,16 +189,27 @@ list_items(le_compact_t *c, le_layout_t *l, le_run_t *run)
 }
 
 /* the variable part of block c, of layout l, not made real, as a run:
-   a set's table is none */
+   a set of objects' keys, every entry's (0 where it is empty or deleted);
+   a set of ints' are none */
 static inline void
 var_run(le_compact_t *c, le_layout_t *l, le_run_t *run)
 {
+    le_compact_set_t *b = (le_compact_set_t *)c;
     if (l->storage->var == LE_VAR_ITEMS) {
         list_items(c, l, run);
         return;
     }
-    run->words = NULL;
     run->kinds = NULL;
+    run->stride = 2;
+    if (l->storage->var == LE_VAR_TABLE && LE_SET_OBJECTS(l) &&
+        b->table != NULL) {
+        run->words = &b->table[0].key;
+        run->n = (Py_ssize_t)b->mask + 1;
+        run->times = 0;
+        run->kind = LE_SLOT_OBJECT;
+        return;
+    }
+    run->words = NULL;
     run->n = 0;
     run->times = 0;
     run->kind = LE_SLOT_UNSET;
@@ -245,6 +257,7 @@ static inline int
 block_runs(le_compact_t *c, le_layout_t *l, le_run_t *run)
 {
     run[0].words = c->slots;
+    run[0].stride = 1;
     run[0].kinds = l->kinds;
     run[0].n = l->nslots;
     run[0].times = 0;
@@ -297,7 +310,9 @@ block_links(le_compact_t *c, void (*see)(uintptr_t, void *), void *arg)
             see(c->slots[__builtin_ctz(left)], arg);
     if (l->var_refs) {
         var_run(c, l, &run);
-        for (i = 0; i < run.n; i++) see(run.words[i], arg);
+        for (i = 0; i < run.n; i++)
+            if (run.words[i * run.stride] != 0)
+                see(run.words[i * run.stride], arg);
     }
 }
 
@@ -614,7 +629,8 @@ dead_clear(le_compact_t *c)
         return;
     var_run(c, l, &run);
     for (i = 0; i < run.n; i++) {
-        Py_ssize_t k = l->storage->backwards ? run.n - 1 - i : i;
+        Py_ssize_t k =
+            (l->storage->backwards ? run.n - 1 - i : i) * run.stride;
         uintptr_t w = run.words[k];
         run.words[k] = 0;
         if (w != 0)
@@ -1450,9 +1466,10 @@ layout_of(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
         }
         l->nset += kinds[s] != LE_SLOT_UNSET;
     }
-    l->var_refs = l->storage->var == LE_VAR_ITEMS &&
-                  (LE_LIST_KIND(l) == LE_LIST_OBJECT ||
-                   LE_LIST_REPEATED(LE_LIST_KIND(l)) == LE_SLOT_OBJECT);
+    l->var_refs = l->storage->var == LE_VAR_ITEMS
+                      ? LE_LIST_KIND(l) == LE_LIST_OBJECT ||
+                            LE_LIST_REPEATED(LE_LIST_KIND(l)) == LE_SLOT_OBJECT
+                      : l->storage->var == LE_VAR_TABLE && LE_SET_OBJECTS(l);
     l->raw = l->storage->var == LE_VAR_NONE && nslots > 0 && !l->objects
                  ? 2 + (uintptr_t)nslots
                  : 0;
@@ -2154,8 +2171,8 @@ face_fill(le_compact_t *b, le_layout_t *l, PyObject *obj, le_fill_t *f)
     if (l->var_refs) {
         var_run(b, l, &run[1]);
         for (i = 0; i < run[1].n; i++)
-            if (run[1].words[i] != 0)
-                filled_drop(run[1].words[i]);
+            if (run[1].words[i * run[1].stride] != 0)
+                filled_drop(run[1].words[i * run[1].stride]);
     }
     var_release(b, l);
     for (s = 0; s < l->nslots; s++) b->slots[s] = 0;
@@ -2350,7 +2367,8 @@ free_block(le_compact_t *c)
             var_run(b, l, &run);
             while (i < run.n) {
                 uintptr_t w =
-                    run.words[l->storage->backwards ? run.n - 1 - i : i];
+                    run.words[(l->storage->backwards ? run.n - 1 - i : i) *
+                              run.stride];
                 i++;
                 if (w != 0 && (child = let_go(w)) != NULL)
                     break;
@@ -3627,24 +3645,102 @@ le_compact_as_tuple(le_compact_t *c)
 
 /*** Compact sets ***/
 
-DEFINEVAR le_layout_t *le_set_layouts[2];
+DEFINEVAR le_layout_t *le_set_layouts[4];
+DEFINEVAR long le_set_paused;
+DEFINEVAR bool le_pointer_hash_matches;
+/* the key of a real set's deleted entries (setobject.c's dummy) */
+static PyObject *set_dummy;
+/* whether set_add_entry puts a new key in the last deleted entry its
+   probe passed (3.9's never does) */
+static bool set_reuses_deleted;
+/* whether a frozenset none of whose keys may be tracked by the collector
+   is left untracked */
+static bool frozenset_untracks;
 
-/* setobject.c's probe: from the key's hash, LINEAR_PROBES entries after
-   each, then on by the perturbed hash */
 #define SET_LINEAR_PROBES 9
 #define SET_PERTURB_SHIFT 5
 
-/* the index of key's entry in 'table', or of the empty entry where it
-   goes, as set_add_entry's and set_insert_clean's probes find it */
-static size_t
-set_find(le_set_entry_t *table, size_t mask, uintptr_t key, Py_hash_t hash)
+/* the walk of setobject.c's probes: from the key's hash, LINEAR_PROBES
+   entries after each, then on by the perturbed hash; 'at' the entry it
+   is at */
+typedef struct {
+    size_t i, perturb, at;
+    int left;
+} set_walk_t;
+
+static inline void
+walk_start(set_walk_t *w, Py_hash_t hash, size_t mask)
+{
+    w->perturb = (size_t)hash;
+    w->i = w->at = (size_t)hash & mask;
+    w->left = w->i + SET_LINEAR_PROBES <= mask ? SET_LINEAR_PROBES : 0;
+}
+
+static inline void
+walk_next(set_walk_t *w, size_t mask)
+{
+    if (w->left > 0) {
+        w->left--;
+        w->at++;
+        return;
+    }
+    w->perturb >>= SET_PERTURB_SHIFT;
+    w->i = w->at = (w->i * 5 + 1 + w->perturb) & mask;
+    w->left = w->i + SET_LINEAR_PROBES <= mask ? SET_LINEAR_PROBES : 0;
+}
+
+/* whether entry e is a deleted one, in a set of objects or of ints */
+static inline bool
+entry_deleted(const le_set_entry_t *e, bool objects)
+{
+    return e->hash == 0 && e->key == (objects ? 0 : 1);
+}
+
+static inline bool
+entry_live(const le_set_entry_t *e, bool objects)
+{
+    return e->hash != -1 && !entry_deleted(e, objects);
+}
+
+static inline bool
+set_of_objects(le_compact_set_t *c)
+{
+    return LE_SET_OBJECTS(LAYOUT_OF((le_compact_t *)c));
+}
+
+/* a table of n entries, all empty, their keys 0 in a set of 'objects'
+   (its walkers read them); NULL with a MemoryError */
+static le_set_entry_t *
+set_table_alloc(size_t n, bool objects)
+{
+    le_set_entry_t *t = array_take(SET_TABLE_WORDS(n - 1));
+    size_t i;
+    if (t == NULL)
+        return NULL;
+    if (objects)
+        for (i = 0; i < n; i++) {
+            t[i].hash = -1;
+            t[i].key = 0;
+        }
+    else
+        for (i = 0; i < n; i++) t[i].hash = -1;
+    return t;
+}
+
+/* In a table with no deleted entries: the index of int key's entry, or
+   of the empty entry where it goes, as set_add_entry's probe finds it;
+   where 'clean', the empty entry set_insert_clean finds. The walk's loop
+   as setobject.c writes it. */
+static inline size_t
+set_find_undeleted(le_set_entry_t *table, size_t mask, uintptr_t key,
+                   Py_hash_t hash, bool clean)
 {
     size_t perturb = (size_t)hash, i = (size_t)hash & mask;
     for (;;) {
         le_set_entry_t *e = &table[i];
         int probes = i + SET_LINEAR_PROBES <= mask ? SET_LINEAR_PROBES : 0;
         do {
-            if (e->hash == -1 || (e->hash == hash && e->key == key))
+            if (e->hash == -1 || (!clean && e->hash == hash && e->key == key))
                 return (size_t)(e - table);
             e++;
         } while (probes--);
@@ -3653,28 +3749,25 @@ set_find(le_set_entry_t *table, size_t mask, uintptr_t key, Py_hash_t hash)
     }
 }
 
-/* a table of n entries, all empty; NULL with a MemoryError */
-static le_set_entry_t *
-set_table_alloc(size_t n)
+/* set_insert_clean's place for a key of hash 'hash' in a table with no
+   deleted entries: the first empty one its walk finds */
+static size_t
+set_find_clean(le_set_entry_t *table, size_t mask, Py_hash_t hash)
 {
-    le_set_entry_t *t = array_take(SET_TABLE_WORDS(n - 1));
-    size_t i;
-    if (t == NULL)
-        return NULL;
-    for (i = 0; i < n; i++) t[i].hash = -1;
-    return t;
+    return set_find_undeleted(table, mask, 0, hash, true);
 }
 
-/* set_table_resize: the smallest table above 'minused' entries, the keys
-   put in it in the old table's order */
+/* set_table_resize: the smallest table above 'minused' entries, the live
+   keys put in it in the old table's order */
 static int
 set_resize(le_compact_set_t *c, Py_ssize_t minused)
 {
     size_t newsize = LE_SET_MINSIZE, i, j;
     le_set_entry_t *table;
     uintptr_t *ids = NULL;
+    bool objects = set_of_objects(c);
     while (newsize <= (size_t)minused) newsize <<= 1;
-    table = set_table_alloc(newsize);
+    table = set_table_alloc(newsize, objects);
     if (table == NULL)
         return -1;
     if (c->ids != NULL) {
@@ -3685,9 +3778,9 @@ set_resize(le_compact_set_t *c, Py_ssize_t minused)
         }
     }
     for (i = 0; i <= c->mask; i++) {
-        if (c->table[i].hash == -1)
+        if (!entry_live(&c->table[i], objects))
             continue;
-        j = set_find(table, newsize - 1, c->table[i].key, c->table[i].hash);
+        j = set_find_clean(table, newsize - 1, c->table[i].hash);
         table[j] = c->table[i];
         if (ids != NULL)
             ids[j] = c->ids[i];
@@ -3698,29 +3791,75 @@ set_resize(le_compact_set_t *c, Py_ssize_t minused)
     c->table = table;
     c->ids = ids;
     c->mask = newsize - 1;
+    c->fill = c->used;
     return 0;
 }
 
-/* set_add_entry, on a table with no dummies */
+/* the end of set_add_entry for a key put at entry i: grown where an
+   empty entry filled the table past its limit */
+static int
+set_added(le_compact_set_t *c, bool was_empty)
+{
+    c->used++;
+    if (!was_empty)
+        return 0;
+    c->fill++;
+    if ((size_t)c->fill * 5 < c->mask * 3)
+        return 0;
+    return set_resize(c, c->used > 50000 ? c->used * 2 : c->used * 4);
+}
+
+/* In a set of ints, where no comparison runs code: the index of key's
+   entry, *found, or else of where set_add_entry puts it (where 'add': the
+   last deleted entry passed, where it reuses them) */
+static size_t
+set_find_int(le_compact_set_t *c, uintptr_t key, Py_hash_t hash, bool add,
+             bool *found)
+{
+    set_walk_t w;
+    Py_ssize_t freeslot = -1;
+    if (c->fill == c->used) {
+        size_t i = set_find_undeleted(c->table, c->mask, key, hash, false);
+        *found = c->table[i].hash != -1;
+        return i;
+    }
+    walk_start(&w, hash, c->mask);
+    for (;;) {
+        le_set_entry_t *e = &c->table[w.at];
+        if (e->hash == -1) {
+            *found = false;
+            return freeslot >= 0 ? (size_t)freeslot : w.at;
+        }
+        /* a deleted entry, hash 0 and key 1, is never an int's */
+        if (e->hash == hash && e->key == key) {
+            *found = true;
+            return w.at;
+        }
+        if (add && set_reuses_deleted && entry_deleted(e, false))
+            freeslot = (Py_ssize_t)w.at;
+        walk_next(&w, c->mask);
+    }
+}
+
 static int
 set_add(le_compact_set_t *c, uintptr_t key, Py_hash_t hash, uintptr_t id)
 {
-    size_t mask = c->mask, i = set_find(c->table, mask, key, hash);
-    if (c->table[i].hash != -1)
+    bool found;
+    size_t i = set_find_int(c, key, hash, true, &found);
+    le_set_entry_t *e = &c->table[i];
+    bool was_empty = e->hash == -1;
+    if (found)
         return 0;
     if (id != 0 && c->ids == NULL) {
-        c->ids = words_alloc(mask + 1);
+        c->ids = words_alloc(c->mask + 1);
         if (c->ids == NULL)
             return -1;
     }
-    c->table[i].hash = hash;
-    c->table[i].key = key;
-    if (id != 0)
-        c->ids[i] = 1;
-    c->used++;
-    if ((size_t)c->used * 5 < mask * 3)
-        return 0;
-    return set_resize(c, c->used > 50000 ? c->used * 2 : c->used * 4);
+    e->hash = hash;
+    e->key = key;
+    if (c->ids != NULL)
+        c->ids[i] = id != 0;
+    return set_added(c, was_empty);
 }
 
 DEFINEFN le_compact_set_t *
@@ -3730,7 +3869,7 @@ le_set_new(le_layout_t *layout)
     le_set_entry_t *table;
     if (!heap_ready)
         heap_init();
-    table = set_table_alloc(LE_SET_MINSIZE);
+    table = set_table_alloc(LE_SET_MINSIZE, LE_SET_OBJECTS(layout));
     if (table == NULL)
         return NULL;
     c = (le_compact_set_t *)LeBlock_New(layout);
@@ -3739,6 +3878,7 @@ le_set_new(le_layout_t *layout)
         return NULL;
     }
     c->used = 0;
+    c->fill = 0;
     c->mask = LE_SET_MINSIZE - 1;
     c->table = table;
     c->ids = NULL;
@@ -3761,35 +3901,91 @@ le_set_grow(le_compact_set_t *c)
     return set_resize(c, c->used > 50000 ? c->used * 2 : c->used * 4);
 }
 
+/* key word w let go of, as a real set lets go of a key: it may run code */
+static void
+key_drop(uintptr_t w)
+{
+    if (w & LE_COMPACT_TAG)
+        Le_DECREF(w);
+    else
+        Py_DECREF((PyObject *)w);
+}
+
 DEFINEFN int
 le_set_clear(le_compact_set_t *c)
 {
     LE_VERIFY(le_verify_block((le_compact_t *)c, "set clear"));
-    le_set_entry_t *table = c->table;
-    size_t i;
+    le_set_entry_t small[LE_SET_MINSIZE], *old = c->table;
+    size_t i, oldmask = c->mask;
+    bool objects = set_of_objects(c);
     if (c->mask != LE_SET_MINSIZE - 1) {
-        table = set_table_alloc(LE_SET_MINSIZE);
+        le_set_entry_t *table = set_table_alloc(LE_SET_MINSIZE, objects);
         if (table == NULL)
             return -1;
-        array_give(c->table, SET_TABLE_WORDS(c->mask));
         c->table = table;
         c->mask = LE_SET_MINSIZE - 1;
     }
-    else
-        for (i = 0; i < LE_SET_MINSIZE; i++) table[i].hash = -1;
+    else {
+        memcpy(small, old, sizeof(small));
+        old = small;
+        for (i = 0; i < LE_SET_MINSIZE; i++) {
+            c->table[i].hash = -1;
+            c->table[i].key = 0;
+        }
+    }
     if (c->ids != NULL) {
-        array_give(c->ids, c->mask + 1);
+        array_give(c->ids, oldmask + 1);
         c->ids = NULL;
     }
     c->used = 0;
+    c->fill = 0;
+    /* as set_clear_internal: the keys let go of once the set is empty, in
+       the table's order */
+    if (objects)
+        for (i = 0; i <= oldmask; i++)
+            if (entry_live(&old[i], true))
+                key_drop(old[i].key);
+    if (old != small)
+        array_give(old, SET_TABLE_WORDS(oldmask));
     return 0;
 }
 
 DEFINEFN int
 le_set_lookup(le_compact_set_t *c, uintptr_t key, Py_hash_t hash)
 {
+    bool found;
     LE_VERIFY(le_verify_block((le_compact_t *)c, "set lookup"));
-    return c->table[set_find(c->table, c->mask, key, hash)].hash != -1;
+    set_find_int(c, key, hash, false, &found);
+    return found;
+}
+
+/* entry i of c deleted, as set_discard_entry leaves it, its key let go
+   of last */
+static void
+set_delete(le_compact_set_t *c, size_t i)
+{
+    le_set_entry_t *e = &c->table[i];
+    uintptr_t w = e->key;
+    bool objects = set_of_objects(c);
+    e->hash = 0;
+    e->key = objects ? 0 : 1;
+    if (c->ids != NULL)
+        c->ids[i] = 0;
+    c->used--;
+    if (objects)
+        key_drop(w);
+}
+
+DEFINEFN int
+le_set_discard_int(le_compact_set_t *c, uintptr_t key, Py_hash_t hash)
+{
+    bool found;
+    size_t i;
+    LE_VERIFY(le_verify_block((le_compact_t *)c, "set discard"));
+    i = set_find_int(c, key, hash, false, &found);
+    if (found)
+        set_delete(c, i);
+    return found;
 }
 
 /* long_hash's, for an int of one C long: its value modulo the hash
@@ -3804,48 +4000,64 @@ le_long_hash(long v)
     return h == -1 ? -2 : h;
 }
 
+/* _Py_HashPointer's: the address rotated by 4 bits; -1 becomes -2 */
+DEFINEFN Py_hash_t
+le_pointer_hash(uintptr_t a)
+{
+    Py_hash_t h = (Py_hash_t)((a >> 4) | (a << (8 * sizeof(a) - 4)));
+    return h == -1 ? -2 : h;
+}
+
 DEFINEFN Py_ssize_t
 le_set_next(le_compact_set_t *c, Py_ssize_t i)
 {
     LE_VERIFY(le_verify_block((le_compact_t *)c, "set next"));
+    bool objects = set_of_objects(c);
     for (; (size_t)i <= c->mask; i++)
-        if (c->table[i].hash != -1)
+        if (entry_live(&c->table[i], objects))
             return i;
     return -1;
 }
 
 /* set_merge into an empty set: one resize first where the keys would
    fill it, then their entries at the same places where the tables are
-   the same size, else each put in the new table in the old one's order */
+   the same size and c has no deleted entries, else each put in the new
+   table in the old one's order */
 DEFINEFN le_compact_set_t *
 le_set_copy(le_compact_set_t *c, le_layout_t *layout)
 {
     LE_VERIFY(le_verify_block((le_compact_t *)c, "set copy"));
     le_compact_set_t *r = le_set_new(layout);
+    bool objects = set_of_objects(c);
     size_t i, j;
     if (r == NULL)
         return NULL;
     if (c->used == 0)
         return r;
     if ((size_t)c->used * 5 >= r->mask * 3 && set_resize(r, c->used * 2) < 0)
-        return NULL;
+        goto error;
     if (c->ids != NULL) {
         r->ids = words_alloc(r->mask + 1);
         if (r->ids == NULL)
-            return NULL;
+            goto error;
     }
     for (i = 0; i <= c->mask; i++) {
-        if (c->table[i].hash == -1)
+        if (!entry_live(&c->table[i], objects))
             continue;
-        j = r->mask == c->mask ? i
-                               : set_find(r->table, r->mask, c->table[i].key,
-                                          c->table[i].hash);
+        j = r->mask == c->mask && c->fill == c->used
+                ? i
+                : set_find_clean(r->table, r->mask, c->table[i].hash);
         r->table[j] = c->table[i];
+        if (objects)
+            word_ref(c->table[i].key);
         if (c->ids != NULL)
             r->ids[j] = c->ids[i];
     }
-    r->used = c->used;
+    r->used = r->fill = c->used;
     return r;
+error:
+    le_compact_drop((le_compact_t *)r);
+    return NULL;
 }
 
 DEFINEFN Py_ssize_t
@@ -3856,17 +4068,338 @@ le_set_sizeof(le_compact_set_t *c)
            (c->ids != NULL ? n * (Py_ssize_t)sizeof(uintptr_t) : 0);
 }
 
+/*** Keys that are objects ***/
+
+/* the real object key word w holds, borrowed, or NULL where it is a block
+   not made real */
+static inline PyObject *
+word_object(uintptr_t w)
+{
+    le_compact_t *b;
+    if (!(w & LE_COMPACT_TAG))
+        return (PyObject *)w;
+    b = (le_compact_t *)(w - LE_COMPACT_TAG);
+    return b->head & LE_COMPACT_TAG ? (PyObject *)LE_COMPACT_POINTER(b->head)
+                                    : NULL;
+}
+
+DEFINEFN PyTypeObject *
+le_set_word_type(uintptr_t w)
+{
+    PyObject *o = word_object(w);
+    return o != NULL ? Py_TYPE(o)
+                     : LAYOUT_OF((le_compact_t *)(w - LE_COMPACT_TAG))->tp;
+}
+
+DEFINEFN uintptr_t
+le_set_word_shape(uintptr_t w)
+{
+    if (w & LE_COMPACT_TAG)
+        return (uint32_t)((le_compact_t *)(w - LE_COMPACT_TAG))->head;
+    return (uintptr_t)Py_TYPE((PyObject *)w);
+}
+
+DEFINEFN uintptr_t
+le_set_word_ref(uintptr_t w)
+{
+    word_ref(w);
+    return w;
+}
+
+/* whether key words a and b are one object (a block and its real object
+   included) */
+static inline bool
+same_key(uintptr_t a, uintptr_t b)
+{
+    PyObject *o;
+    return a == b || ((o = word_object(a)) != NULL && o == word_object(b));
+}
+
+/* whether == of an object of type tp runs only CPython's C: of types whose
+   comparisons are their own C, or object's, which compares identity */
+static inline bool
+compares_in_c(PyTypeObject *tp)
+{
+    return tp == &PyLong_Type || tp == &PyUnicode_Type ||
+           tp == &PyFloat_Type || tp == &PyBytes_Type || tp == &PyBool_Type ||
+           tp == &PyComplex_Type || tp == Py_TYPE(Py_None) ||
+           tp->tp_richcompare == PyBaseObject_Type.tp_richcompare;
+}
+
+/* the object 'start' holds, a new reference: a set of ints' raw key
+   boxed, a block made real */
+static PyObject *
+key_object(uintptr_t start, bool raw)
+{
+    return raw ? PyLong_FromLong((long)start)
+               : slot_value(LE_SLOT_OBJECT, start, NULL);
+}
+
+/* start == key, a table's key (a set of ints' raw one where 'raw') and an
+   object's word, where that runs no Python: true, the result in *eq (-1
+   with an exception); false where it may run Python */
+static bool
+compare_in_c(uintptr_t start, bool raw, uintptr_t key, int *eq)
+{
+    PyObject *a, *b;
+    if (!compares_in_c(raw ? &PyLong_Type : le_set_word_type(start)) ||
+        !compares_in_c(le_set_word_type(key)))
+        return false;
+    b = word_object(key);
+    if ((!raw && word_object(start) == NULL) || b == NULL) {
+        /* a block, of a class that compares identity, and they differ */
+        *eq = 0;
+        return true;
+    }
+    a = key_object(start, raw);
+    if (a == NULL) {
+        *eq = -1;
+        return true;
+    }
+    *eq = PyObject_RichCompareBool(a, b, Py_EQ);
+    Py_DECREF(a);
+    return true;
+}
+
+/* start == key compared by CPython, each made real where it is a block,
+   'start' held while it runs, as set_lookkey holds it; 1, 0, or -1 with
+   an exception */
+static int
+compare_real(uintptr_t start, bool raw, uintptr_t key)
+{
+    PyObject *a = key_object(start, raw), *b;
+    int r;
+    if (a == NULL)
+        return -1;
+    b = slot_value(LE_SLOT_OBJECT, key, NULL);
+    if (b == NULL) {
+        Py_DECREF(a);
+        return -1;
+    }
+    r = PyObject_RichCompareBool(a, b, Py_EQ);
+    Py_DECREF(b);
+    Py_DECREF(a);
+    return r;
+}
+
+/* the op on the real set C code made c into (CPython's own, which
+   hashes key again) */
+static long
+set_real_op(le_compact_set_t *c, uintptr_t key, long op)
+{
+    PyObject *so = (PyObject *)LE_COMPACT_POINTER(c->head);
+    PyObject *k = slot_value(LE_SLOT_OBJECT, key, NULL);
+    int r;
+    if (k == NULL)
+        return -1;
+    if (op == LE_SET_ADD) {
+        Py_ssize_t before = PySet_GET_SIZE(so);
+        r = PySet_Add(so, k);
+        r = r < 0 ? -1 : PySet_GET_SIZE(so) == before;
+    }
+    else if (op == LE_SET_DISCARD)
+        r = PySet_Discard(so, k);
+    else
+        r = PySet_Contains(so, k);
+    Py_DECREF(k);
+    return r < 0 ? -1 : r ? LE_SET_FOUND : LE_SET_ABSENT;
+}
+
+/* set c, of ints, made one of objects, as CPython's holds them: each
+   key boxed, the instance at an id key made real first, where alive */
+static int
+set_widen(le_compact_set_t *c)
+{
+    size_t i, n = c->mask + 1;
+    le_layout_t *to =
+        le_set_layouts[LAYOUT_OF((le_compact_t *)c)->tp == &PySet_Type ? 2
+                                                                       : 3];
+    PyObject **boxed = PyMem_New(PyObject *, n);
+    if (boxed == NULL) {
+        PyErr_NoMemory();
+        return -1;
+    }
+    for (i = 0; i < n; i++) {
+        le_set_entry_t *e = &c->table[i];
+        boxed[i] = NULL;
+        if (!entry_live(e, false))
+            continue;
+        if ((c->ids != NULL && c->ids[i] != 0 &&
+             le_compact_id_real(e->key) < 0) ||
+            (boxed[i] = PyLong_FromLong((long)e->key)) == NULL) {
+            while (i > 0) Py_XDECREF(boxed[--i]);
+            PyMem_Free(boxed);
+            return -1;
+        }
+    }
+    for (i = 0; i < n; i++) {
+        le_set_entry_t *e = &c->table[i];
+        /* an empty entry's key too, unset in a set of ints */
+        e->key = (uintptr_t)boxed[i];
+    }
+    PyMem_Free(boxed);
+    if (c->ids != NULL) {
+        array_give(c->ids, n);
+        c->ids = NULL;
+    }
+    c->head = (uintptr_t)to | (c->head & LE_INDEX_MASK);
+    return 0;
+}
+
+/* the result of an op that found key at entry i: a discard deletes it */
+static long
+set_found(le_compact_set_t *c, long op, size_t i)
+{
+    if (op == LE_SET_DISCARD)
+        set_delete(c, i);
+    return (long)(i * 4) + LE_SET_FOUND;
+}
+
+/* le_set_paused: where a paused probe is, k entries into its walk
+   (from bit LE_SET_PAUSE_K), the last deleted entry it passed 'freeslot'
+   plus 1 (below bit LE_SET_PAUSE_OP, 0 for none); le_set_after_compare's
+   'at' is it with whether it may pause again, the op and the
+   comparison's result plus 1, 5 bits from bit LE_SET_PAUSE_OP */
+#define SET_SLOT_MASK (((long)1 << LE_SET_PAUSE_OP) - 1)
+#define SET_K_MAX (((long)1 << (62 - LE_SET_PAUSE_K)) - 1)
+
+/* CPython's probe of c for key, an object's word, of hash 'hash', for
+   op, from walk w, k entries in, past the deleted entry 'freeslot' (or
+   -1): set_lookkey's, or set_add_entry's, with the same comparisons. One
+   that may run Python pauses it (le_set_find's result), unless 'here':
+   then it is made here, and what CPython does after it, done. */
+static long
+set_probe(le_compact_set_t *c, uintptr_t key, Py_hash_t hash, long op,
+          set_walk_t *w, long k, Py_ssize_t freeslot, bool here)
+{
+    bool add = op == LE_SET_ADD;
+    for (;;) {
+        bool objects = set_of_objects(c);
+        le_set_entry_t *table = c->table, *e = &table[w->at];
+        int eq;
+        if (e->hash == -1) {
+            size_t at = freeslot >= 0 ? (size_t)freeslot : w->at;
+            if (!add)
+                return LE_SET_ABSENT;
+            /* a comparison may have used the deleted entry since */
+            if (freeslot >= 0 && !entry_deleted(&table[at], true))
+                goto restart;
+            word_ref(key);
+            table[at].hash = hash;
+            table[at].key = key;
+            return set_added(c, freeslot < 0) < 0
+                       ? -1
+                       : (long)(at * 4) + LE_SET_ABSENT;
+        }
+        if (entry_deleted(e, objects)) {
+            if (add && set_reuses_deleted)
+                freeslot = (Py_ssize_t)w->at;
+        }
+        else if (e->hash == hash) {
+            uintptr_t start = e->key;
+            bool changed;
+            if (objects && same_key(start, key))
+                return set_found(c, op, w->at);
+            if (compare_in_c(start, !objects, key, &eq)) {
+                if (eq < 0)
+                    return -1;
+                if (eq > 0)
+                    return set_found(c, op, w->at);
+            }
+            else if (!here && objects && k <= SET_K_MAX &&
+                     freeslot < SET_SLOT_MASK) {
+                le_set_paused = (k << LE_SET_PAUSE_K) | (freeslot + 1);
+                return (long)(w->at * 4) + LE_SET_COMPARE;
+            }
+            else {
+                eq = compare_real(start, !objects, key);
+                changed = (c->head & LE_COMPACT_TAG) || c->table != table ||
+                          table[w->at].key != start;
+                /* set_add_entry: found first; set_lookkey: the error and
+                   the change first */
+                if (add && eq > 0)
+                    return LE_SET_FOUND;
+                if (eq < 0)
+                    return -1;
+                if (changed)
+                    goto restart;
+                if (eq > 0)
+                    return set_found(c, op, w->at);
+            }
+        }
+        walk_next(w, c->mask);
+        k++;
+        continue;
+    restart:
+        if (c->head & LE_COMPACT_TAG)
+            return set_real_op(c, key, op);
+        walk_start(w, hash, c->mask);
+        k = 0;
+        freeslot = -1;
+    }
+}
+
+DEFINEFN long
+le_set_find(le_compact_set_t *c, uintptr_t key, Py_hash_t hash, long op)
+{
+    set_walk_t w;
+    if (c->head & LE_COMPACT_TAG)
+        return set_real_op(c, key, op);
+    LE_VERIFY(le_verify_block((le_compact_t *)c, "set find"));
+    if (op == LE_SET_ADD && !set_of_objects(c) && set_widen(c) < 0)
+        return -1;
+    walk_start(&w, hash, c->mask);
+    return set_probe(c, key, hash, op, &w, 0, -1, false);
+}
+
+DEFINEFN long
+le_set_after_compare(le_compact_set_t *c, uintptr_t key, Py_hash_t hash,
+                     le_set_entry_t *table, uintptr_t start, long at)
+{
+    long k = at >> LE_SET_PAUSE_K, j;
+    bool here = !(at >> LE_SET_PAUSE_OP & 16);
+    long op = (at >> LE_SET_PAUSE_OP & 15) >> 2;
+    long cmp = (at >> LE_SET_PAUSE_OP & 3) - 1;
+    Py_ssize_t freeslot = (at & SET_SLOT_MASK) - 1;
+    set_walk_t w;
+    bool changed = (c->head & LE_COMPACT_TAG) || c->table != table;
+    if (cmp < 0) {
+        /* nothing ran since the pause: compared here */
+        cmp = compare_real(start, !set_of_objects(c), key);
+        changed = (c->head & LE_COMPACT_TAG) || c->table != table;
+    }
+    if (!changed) {
+        walk_start(&w, hash, c->mask);
+        for (j = 0; j < k; j++) walk_next(&w, c->mask);
+        changed = c->table[w.at].key != start;
+    }
+    if (op == LE_SET_ADD && cmp > 0)
+        return LE_SET_FOUND;
+    if (cmp < 0)
+        return -1;
+    if (changed) {
+        if (c->head & LE_COMPACT_TAG)
+            return set_real_op(c, key, op);
+        walk_start(&w, hash, c->mask);
+        return set_probe(c, key, hash, op, &w, 0, -1, here);
+    }
+    if (cmp > 0)
+        return set_found(c, op, w.at);
+    walk_next(&w, c->mask);
+    return set_probe(c, key, hash, op, &w, k + 1, freeslot, here);
+}
+
 /* The real set of block c, empty as PySet_New made it, given c's table:
-   at the same places, so in the same order, each instance whose id is a
-   key made real first, where still alive; the real set holds only the
-   ints. 0, or -1
-   with an exception. */
+   at the same places, so in the same order, a deleted entry CPython's
+   dummy; in a set of ints, each instance whose id is a key made real
+   first, where still alive, the real set holding only the ints; in one of
+   objects, each block made real. 0, or -1 with an exception. */
 static int
 set_fill(le_compact_t *c, le_layout_t *l, PyObject *face, le_fill_t *f)
 {
     le_compact_set_t *b = (le_compact_set_t *)c;
     PySetObject *so = (PySetObject *)face;
-    (void)l;
+    bool objects = LE_SET_OBJECTS(l);
     size_t i, size = b->mask + 1;
     if (size > PySet_MINSIZE) {
         setentry *t = PyMem_New(setentry, size);
@@ -3881,19 +4414,46 @@ set_fill(le_compact_t *c, le_layout_t *l, PyObject *face, le_fill_t *f)
     for (i = 0; i < size; i++) {
         PyObject *key;
         le_compact_t *owner;
-        if (b->table[i].hash == -1)
+        le_set_entry_t *e = &b->table[i];
+        if (e->hash == -1)
             continue;
-        if (b->ids != NULL && b->ids[i] != 0 &&
-            (owner = id_block(b->table[i].key)) != NULL &&
-            real_of(owner, f) == NULL)
-            return -1;
-        key = PyLong_FromLong((long)b->table[i].key);
-        if (key == NULL)
-            return -1;
-        so->table[i].hash = b->table[i].hash;
+        if (entry_deleted(e, objects)) {
+            so->table[i].hash = -1;
+            so->table[i].key = set_dummy;
+            so->fill++;
+            continue;
+        }
+        if (objects) {
+            key = word_object(e->key);
+            if (key == NULL &&
+                (key = real_of((le_compact_t *)(e->key - LE_COMPACT_TAG),
+                               f)) == NULL)
+                return -1;
+            Py_INCREF(key);
+        }
+        else {
+            if (b->ids != NULL && b->ids[i] != 0 &&
+                (owner = id_block(e->key)) != NULL &&
+                real_of(owner, f) == NULL)
+                return -1;
+            key = PyLong_FromLong((long)e->key);
+            if (key == NULL)
+                return -1;
+        }
+        so->table[i].hash = e->hash;
         so->table[i].key = key;
         so->fill++;
         so->used++;
+    }
+    /* _PyFrozenSet_MaybeUntrack: tracked only where a key may be */
+    if (l->tp == &PyFrozenSet_Type && frozenset_untracks) {
+        PyObject_GC_UnTrack(face);
+        for (i = 0; i < size; i++)
+            if (so->table[i].key != NULL && so->table[i].key != set_dummy &&
+                word_may_track((uintptr_t)so->table[i].key)) {
+                PyObject_GC_Track(face);
+                break;
+            }
     }
     return 0;
 }
@@ -3920,59 +4480,117 @@ static const le_storage_t set_storage = {
 };
 
 /* Whether a set this file fills holds its keys at the places and in the
-   order CPython's does: keys added one at a time (colliding, of both
-   signs, past several resizes), and their hashes, against a real set's */
+   order CPython's does: a deleted entry reused or not, which is found
+   here, with CPython's dummy; then keys added one at a time (colliding,
+   of both signs, past several resizes), some deleted, against a real
+   set's. 'layout': a set of ints'. */
 static bool
-set_rule_matches(void)
+set_rule_matches(le_layout_t *layout)
 {
     le_compact_set_t c = {0};
-    PyObject *s = PySet_New(NULL), *it = NULL, *k;
+    PyObject *s = PySet_New(NULL), *it = NULL, *k, *o;
+    PyObject *k0 = PyLong_FromLong(0), *k8 = PyLong_FromLong(8);
+    PyObject *k16 = PyLong_FromLong(16);
+    PySetObject *so = (PySetObject *)s;
     size_t i = 0;
     long j;
-    bool ok = s != NULL;
+    bool ok = s != NULL && k0 != NULL && k8 != NULL && k16 != NULL;
+    c.head = (uintptr_t)layout;
     c.mask = LE_SET_MINSIZE - 1;
-    c.table = set_table_alloc(LE_SET_MINSIZE);
+    c.table = set_table_alloc(LE_SET_MINSIZE, LE_SET_OBJECTS(layout));
     ok = ok && c.table != NULL;
+    /* 0 and 8 at 0 and 1, 0 deleted; then 16 at 0 where deleted entries
+       are reused, else at 2 */
+    ok = ok && PySet_Add(s, k0) == 0 && PySet_Add(s, k8) == 0 &&
+         PySet_Discard(s, k0) == 1 && so->table[0].hash == -1;
+    set_dummy = ok ? so->table[0].key : NULL;
+    ok = ok && set_dummy != NULL && PySet_Add(s, k16) == 0 &&
+         so->table[1].hash == 8;
+    if (ok && so->table[0].hash == 16)
+        set_reuses_deleted = true;
+    else
+        ok = ok && so->table[2].hash == 16;
+    ok = ok && PySet_Clear(s) == 0;
     for (j = 0; ok && j < 600; j++) {
         long v = j % 3 == 0   ? j * 8
                  : j % 3 == 1 ? (j * 2654435761L) % 1000003 - 500000
                               : -(j << 40);
-        PyObject *o = PyLong_FromLong(v);
         Py_hash_t h = le_long_hash(v);
+        o = PyLong_FromLong(v);
         ok = o != NULL && PyObject_Hash(o) == h && PySet_Add(s, o) == 0 &&
              set_add(&c, (uintptr_t)v, h, 0) == 0;
+        if (ok && j % 7 == 3) {
+            bool found;
+            size_t at = set_find_int(&c, (uintptr_t)v, h, false, &found);
+            ok = found && PySet_Discard(s, o) == 1;
+            if (ok)
+                set_delete(&c, at);
+        }
         Py_XDECREF(o);
     }
-    ok = ok && (size_t)((PySetObject *)s)->mask == c.mask &&
-         PySet_GET_SIZE(s) == c.used && (it = PyObject_GetIter(s)) != NULL;
+    ok = ok && (size_t)so->mask == c.mask && PySet_GET_SIZE(s) == c.used &&
+         so->fill == c.fill && (it = PyObject_GetIter(s)) != NULL;
     while (ok && (k = PyIter_Next(it)) != NULL) {
-        while (i <= c.mask && c.table[i].hash == -1) i++;
+        while (i <= c.mask && !entry_live(&c.table[i], false)) i++;
         ok = i <= c.mask && PyLong_AsLong(k) == (long)c.table[i].key;
         i++;
         Py_DECREF(k);
     }
     Py_XDECREF(it);
     Py_XDECREF(s);
+    Py_XDECREF(k0);
+    Py_XDECREF(k8);
+    Py_XDECREF(k16);
     if (c.table != NULL)
         array_give(c.table, SET_TABLE_WORDS(c.mask));
     PyErr_Clear();
     return ok;
 }
 
+/* whether object.__hash__ is le_pointer_hash of the object's address */
+static bool
+pointer_hash_matches(void)
+{
+    PyObject *o = PyObject_CallObject((PyObject *)&PyBaseObject_Type, NULL);
+    bool ok = o != NULL && PyObject_Hash(o) == le_pointer_hash((uintptr_t)o);
+    Py_XDECREF(o);
+    PyErr_Clear();
+    return ok;
+}
+
+/* whether frozenset((1,)) is left untracked by the collector */
+static bool
+frozenset_untracked(void)
+{
+    PyObject *t = Py_BuildValue("(i)", 1), *f;
+    bool untracked;
+    f = t != NULL ? PyFrozenSet_New(t) : NULL;
+    untracked = f != NULL && !LE_GC_IS_TRACKED(f);
+    Py_XDECREF(f);
+    Py_XDECREF(t);
+    PyErr_Clear();
+    return untracked;
+}
+
 DEFINEFN void
 le_compact_set_init(void)
 {
-    /* a set block's four words, as its layout gives them: no objects */
-    static const unsigned char words[4] = {LE_SLOT_INT, LE_SLOT_INT,
-                                           LE_SLOT_INT, LE_SLOT_INT};
-    if (!set_rule_matches())
-        return;
-    le_set_layouts[0] = le_layout(&PySet_Type, 4, 0, words);
-    le_set_layouts[1] = le_layout(&PyFrozenSet_Type, 4, 0, words);
-    if (le_set_layouts[0] == NULL || le_set_layouts[1] == NULL) {
+    /* a set block's five words, as its layout gives them: no objects */
+    static const unsigned char words[5] = {
+        LE_SLOT_INT, LE_SLOT_INT, LE_SLOT_INT, LE_SLOT_INT, LE_SLOT_INT};
+    le_set_layouts[0] = le_layout(&PySet_Type, 5, 0, words);
+    le_set_layouts[1] = le_layout(&PyFrozenSet_Type, 5, 0, words);
+    le_set_layouts[2] = le_layout(&PySet_Type, 5, 1, words);
+    le_set_layouts[3] = le_layout(&PyFrozenSet_Type, 5, 1, words);
+    if (le_set_layouts[0] == NULL || le_set_layouts[1] == NULL ||
+        le_set_layouts[2] == NULL || le_set_layouts[3] == NULL ||
+        !set_rule_matches(le_set_layouts[0])) {
         PyErr_Clear();
         memset(le_set_layouts, 0, sizeof(le_set_layouts));
+        return;
     }
+    le_pointer_hash_matches = pointer_hash_matches();
+    frozenset_untracks = frozenset_untracked();
 }
 
 /*** Checks of blocks, in checked builds (compact.h:le_verify_block) ***/
@@ -4237,9 +4855,10 @@ static void
 set_check(le_compact_t *c, le_layout_t *l, const char *op)
 {
     le_compact_set_t *b = (le_compact_set_t *)c;
-    (void)l;
-    if (b->table == NULL ? b->used != 0 || b->ids != NULL
-                         : b->used < 0 || (size_t)b->used > b->mask)
+    if (b->table == NULL
+            ? b->used != 0 || b->ids != NULL
+            : b->used < 0 || b->fill < b->used || (size_t)b->fill > b->mask ||
+                  (b->ids != NULL && LE_SET_OBJECTS(l)))
         fail(op, c, NULL, "set of %ld keys in a table of %lu", (long)b->used,
              (unsigned long)(b->table == NULL ? 0 : b->mask + 1));
 }
