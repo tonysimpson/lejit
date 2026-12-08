@@ -3,8 +3,9 @@
  * (slot_nb_add and the rest of SLOT1BINFULL, the in-place SLOT1 ones, the
  * SLOT0 unary ones, slot_tp_richcompare, slot_mp_subscript,
  * slot_mp_ass_subscript, slot_tp_call, slot_tp_iter, slot_sq_length,
- * slot_tp_init): a user's __add__, __iadd__, __getitem__, __call__,
- * __iter__, __len__ or __init__ called from compiled code is a direct call
+ * slot_sq_contains, slot_tp_hash, slot_tp_init): a user's __add__,
+ * __iadd__, __getitem__, __call__, __iter__, __len__, __contains__,
+ * __hash__ or __init__ called from compiled code is a direct call
  * of the compiled function, as CALL_FUNCTION's, instead of the residual
  * slot function entering it from C through the eval hook.
  *
@@ -105,8 +106,9 @@ static PyObject *richcmp_name[6], *init_name;
 static richcmpfunc slot_tp_richcompare;
 
 /* The special method 'name' of tp (a heap type, through whose slot the
-   call came), at key 'key': 1 with *f the function (NULL: none), 0 if
-   the method isn't a plain function (the caller calls the slot function),
+   call came), at key 'key': 1 with *f the function (NULL: none), 0 with *f
+   the method if it isn't a plain function (the caller calls the slot
+   function, or handles None itself),
    2 on the path where the type changed (the repair is emitted: the caller
    calls the slot function), -1 on error. */
 static int
@@ -124,10 +126,8 @@ special_method(PsycoObject *po, PyTypeObject *tp, void *key, PyObject *name,
             return -1;
         return 2;
     }
-    if (descr != NULL && !PyFunction_Check(descr))
-        return 0;
     *f = descr;
-    return 1;
+    return descr == NULL || PyFunction_Check(descr) ? 1 : 0;
 }
 
 /* call_unbound(1, f, self, {args}): a direct call of f with self and
@@ -704,6 +704,160 @@ generic:
                               self);
 }
 
+/* the truth of a special method's result, as PyObject_IsTrue; its type
+   is known only where the method's body was compiled with it */
+static vinfo_t *
+result_truth(PsycoObject *po, vinfo_t *r)
+{
+    vinfo_t *x;
+    if (r == NULL)
+        return NULL;
+    if (Psyco_KnownType(r) != NULL)
+        x = PsycoObject_IsTrue(po, r);
+    else
+        x = psyco_generic_call(po, PyObject_IsTrue, CfCommonInquiry, "v", r);
+    vinfo_decref(r, po);
+    return x;
+}
+
+/* slot_sq_contains: __contains__ looked up on the type and called with
+   self and the value, its result's truth the answer; None raises. With no
+   __contains__ (gone since the slot was set) the slot function iterates
+   self. */
+static objobjproc slot_sq_contains;
+static PyObject *contains_name;
+
+static vinfo_t *
+pslot_sq_contains(PsycoObject *po, vinfo_t *self, vinfo_t *value)
+{
+    PyTypeObject *ts = Psyco_KnownType(self);
+    PyObject *m = NULL;
+    if (ts == NULL || ts->tp_as_sequence == NULL || po->pr.class_unchecked)
+        goto generic;
+    switch (special_method(po, ts, &ts->tp_as_sequence->sq_contains,
+                           contains_name, &m)) {
+        case 1:
+            break;
+        case 0:
+            if (m != Py_None)
+                goto generic;
+            PycException_SetTypeFormat(po, PyExc_TypeError,
+                                       LE_MSG_NOT_CONTAINER, NULL, ts, NULL);
+            return NULL;
+        case -1:
+            return NULL;
+        default:
+            goto generic;
+    }
+    if (m == NULL)
+        goto generic;
+    return result_truth(po, call_special(po, m, self, value));
+generic:
+    return psyco_generic_call(po, slot_sq_contains, CfCommonIntBoolOrError,
+                              "vv", self, value);
+}
+
+/* slot_tp_hash: __hash__ looked up on the type and called with self, its
+   result made a hash by cimpl_hash_result; None, or none, is
+   PyObject_HashNotImplemented's error */
+static hashfunc slot_tp_hash;
+static PyObject *hash_name;
+
+static Py_hash_t
+cimpl_hash_result(PyObject *res)
+{
+    Py_ssize_t h;
+    if (!PyLong_Check(res)) {
+        PyErr_SetString(PyExc_TypeError, LE_MSG_HASH_NOT_INT);
+        return -1;
+    }
+    /* outside a Py_hash_t's range, int's own hash mixes it */
+    h = PyLong_AsSsize_t(res);
+    if (h == -1 && PyErr_Occurred()) {
+        PyErr_Clear();
+        h = PyLong_Type.tp_hash(res);
+    }
+    return h == -1 ? -2 : h;
+}
+
+/* cimpl_hash_result, done here for a virtual int, whose word is its value,
+   and an id int, an address: its own hash */
+static vinfo_t *
+hash_of_result(PsycoObject *po, vinfo_t *r)
+{
+    vinfo_t *w;
+    condition_code_t cc;
+    if (PsycoLong_IsId(r) || PsycoLong_IsVirtual(r)) {
+        w = r->array->items[iLONG_VALUE];
+        if (!PsycoLong_IsId(r)) {
+            cc = integer_cmp_i(po, w, -1, Py_EQ);
+            if (cc == CC_ERROR)
+                return NULL;
+            if (runtime_condition_f(po, cc))
+                return vinfo_new(CompileTime_New(-2));
+        }
+        vinfo_incref(w);
+        return w;
+    }
+    return psyco_generic_call(
+        po, cimpl_hash_result,
+        CfReturnTypeLong | CfPyErrIfMinus1 | CfNoBlock | CfNoPython, "v", r);
+}
+
+static vinfo_t *
+unhashable(PsycoObject *po, PyTypeObject *tp)
+{
+    PycException_SetTypeFormat(po, PyExc_TypeError, LE_MSG_UNHASHABLE, NULL,
+                               tp, NULL);
+    return NULL;
+}
+
+static vinfo_t *
+pslot_tp_hash(PsycoObject *po, vinfo_t *self)
+{
+    PyTypeObject *ts = Psyco_KnownType(self);
+    PyObject *m = NULL;
+    vinfo_t *r, *h;
+    if (ts == NULL || po->pr.class_unchecked)
+        goto generic;
+    switch (special_method(po, ts, &ts->tp_hash, hash_name, &m)) {
+        case 1:
+            break;
+        case 0:
+            if (m != Py_None)
+                goto generic;
+            return unhashable(po, ts);
+        case -1:
+            return NULL;
+        default:
+            goto generic;
+    }
+    if (m == NULL)
+        return unhashable(po, ts);
+    r = call_special(po, m, self, NULL);
+    if (r == NULL)
+        return NULL;
+    h = hash_of_result(po, r);
+    vinfo_decref(r, po);
+    return h;
+generic:
+    return psyco_generic_call(po, slot_tp_hash,
+                              CfReturnTypeLong | CfPyErrIfMinus1, "v", self);
+}
+
+/* PyObject_HashNotImplemented, a class's tp_hash where it sets __hash__ to
+   None */
+static vinfo_t *
+phash_not_implemented(PsycoObject *po, vinfo_t *self)
+{
+    PyTypeObject *ts = Psyco_KnownType(self);
+    if (ts == NULL)
+        return psyco_generic_call(po, PyObject_HashNotImplemented,
+                                  CfReturnTypeLong | CfPyErrIfMinus1, "v",
+                                  self);
+    return unhashable(po, ts);
+}
+
 /* type_call(tp, args, NULL) for a heap class with no vectorcall whose
    tp_new is object_new and whose tp_init is slot_tp_init with a plain
    function as __init__, or object_init with no arguments; anything else is
@@ -1048,7 +1202,9 @@ probe_slots(void)
         PyDict_SetItemString(d, "__setitem__", Py_True) < 0 ||
         PyDict_SetItemString(d, "__call__", Py_True) < 0 ||
         PyDict_SetItemString(d, "__iter__", Py_True) < 0 ||
-        PyDict_SetItemString(d, "__len__", Py_True) < 0)
+        PyDict_SetItemString(d, "__len__", Py_True) < 0 ||
+        PyDict_SetItemString(d, "__contains__", Py_True) < 0 ||
+        PyDict_SetItemString(d, "__hash__", Py_True) < 0)
         goto done;
     t = PyObject_CallFunction((PyObject *)&PyType_Type, "s(O)O", "le_slots",
                               (PyObject *)&PyBaseObject_Type, d);
@@ -1111,6 +1267,15 @@ psy_typeobject_init(void)
     slot_sq_length = t->tp_as_sequence->sq_length;
     if (slot_sq_length != NULL)
         Psyco_DefineMeta(slot_sq_length, pslot_sq_length);
+    contains_name = slot_name("__contains__");
+    slot_sq_contains = t->tp_as_sequence->sq_contains;
+    if (slot_sq_contains != NULL)
+        Psyco_DefineMeta(slot_sq_contains, pslot_sq_contains);
+    hash_name = slot_name("__hash__");
+    slot_tp_hash = t->tp_hash;
+    if (slot_tp_hash != NULL)
+        Psyco_DefineMeta(slot_tp_hash, pslot_tp_hash);
+    Psyco_DefineMeta(PyObject_HashNotImplemented, phash_not_implemented);
     /* t is held for good: a class is in reference cycles, which freeing
        it would leave to the user's next gc.collect() */
 }

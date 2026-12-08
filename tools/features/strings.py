@@ -288,6 +288,12 @@ msg('TUPLE_INDEX_RANGE', 'a tuple index out of range', 'IndexError', '()[0]',
     text=True)
 
 # type
+msg('NOT_CONTAINER', 'x in y of a y whose __contains__ is None', 'TypeError',
+    '1 in cls(args[0].__name__, __contains__=None)()', [T()])
+msg('UNHASHABLE', 'hash() of an object whose __hash__ is None', 'TypeError',
+    'hash(cls(args[0].__name__, __hash__=None)())', [T()])
+msg('HASH_NOT_INT', "a __hash__ whose result isn't an int", 'TypeError',
+    'hash(cls("C", __hash__=lambda s: 1.5)())', text=True)
 msg('INIT_RETURNED', '__init__ returning something other than None',
     'TypeError', 'r = args[0]; cls("C", __init__=lambda s: r())()', [T()])
 
