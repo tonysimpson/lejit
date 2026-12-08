@@ -18,4 +18,17 @@ psyco_heap_type_call(PsycoObject *po, PyTypeObject *tp, vinfo_t *vtype,
 EXTERNFN PyObject *
 psyco_object_new_checked(PyTypeObject *tp);
 
+/* typeobject.c's slot functions of a class defining __getattr__, of one
+   defining __getattribute__ alone once used, and of one defining
+   __setattr__ or __delattr__; NULL if not found */
+EXTERNVAR getattrofunc psyco_slot_tp_getattr_hook;
+EXTERNVAR getattrofunc psyco_slot_tp_getattro;
+EXTERNVAR setattrofunc psyco_slot_tp_setattro;
+
+/* a direct call of f with self, the 'n' arguments 'arg' and the keywords
+   'kw' (NULL: none) */
+EXTERNFN vinfo_t *
+psyco_call_special_n(PsycoObject *po, PyObject *f, vinfo_t *self,
+                     vinfo_t **arg, int n, vinfo_t *kw);
+
 #endif /* _PSY_TYPEOBJECT_H */
