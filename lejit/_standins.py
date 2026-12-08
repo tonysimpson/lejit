@@ -21,16 +21,34 @@ from ._internal import standin  # noqa: E402
 _map, _filter, _real_over = builtins.map, builtins.filter, _core._real_over
 
 
+# The rare paths are functions of their own, so that the common one, which
+# compiled code inlines, has no comprehension or call with *args (either
+# keeps a function from being inlined where comprehensions are functions).
+
+def _map_iters(args):
+    if len(args) < 2:
+        _map(*args)  # CPython's error
+    return tuple([iter(i) for i in args[1:]])
+
+
+def _map_call(func, iters):
+    return func(*[next(i) for i in iters])
+
+
+def _filter_error(args):
+    _filter(*args)  # CPython's error
+
+
 @standin(builtins.map)
 class map:
     def __init__(self, *args):
-        if len(args) < 2:
-            _map(*args)  # CPython's error
-        self.func = args[0]
         if len(args) == 2:
+            self.func = args[0]
             self.iters = (iter(args[1]),)
         else:
-            self.iters = tuple([iter(i) for i in args[1:]])
+            iters = _map_iters(args)
+            self.func = args[0]
+            self.iters = iters
 
     def __iter__(self):
         return self
@@ -39,7 +57,7 @@ class map:
         iters = self.iters
         if len(iters) == 1:
             return self.func(next(iters[0]))
-        return self.func(*[next(i) for i in iters])
+        return _map_call(self.func, iters)
 
     def __real__(self):
         return _real_over(_map, self.func, self.iters)
@@ -49,7 +67,7 @@ class map:
 class filter:
     def __init__(self, *args):
         if len(args) != 2:
-            _filter(*args)  # CPython's error
+            _filter_error(args)
         self.func = args[0]
         self.it = iter(args[1])
 

@@ -1,5 +1,23 @@
 """LeJIT's own: what its standins are made with."""
+import dis
+
 from . import _core
+
+def _self_attributes(ns):
+    """The names a class's methods store on self, as 3.13+ lists them in
+    __static_attributes__."""
+    names = set(ns.get('__static_attributes__', ()))
+    for f in ns.values():
+        code = getattr(f, '__code__', None)
+        if code is None or not code.co_varnames:
+            continue
+        before = None
+        for ins in dis.get_instructions(code):
+            if ins.opname == 'STORE_ATTR' and before == code.co_varnames[0]:
+                names.add(ins.argval)
+            before = ins.argval if ins.opname.startswith('LOAD_FAST') else None
+    return sorted(names)
+
 
 # made real by a standin's own code, never forwarded
 _OWN = ('__new__', '__init__', '__doc__', '__getattribute__')
@@ -29,7 +47,13 @@ def standin(builtin, polymorphic_limit=None):
                 if name not in ns and name not in _OWN and callable(v):
                     ns[name] = _forward(name)
             code = ns['__init__'].__code__
+            names = _self_attributes(ns)
             f = type(builtin.__name__, f.__bases__, ns)
+            # the class's shared keys hold every name from the start, so
+            # that an instance compiled code makes keeps a slot for each
+            scratch = object.__new__(f)
+            for name in names:
+                setattr(scratch, name, None)
         else:
             code = f.__code__
         _core._standin(builtin, f, code.co_filename)
