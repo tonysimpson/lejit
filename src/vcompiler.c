@@ -1107,7 +1107,7 @@ mp_cap(mergepoint_t *mp)
     return mp->places > 1 ? MP_BLOCK_CAP * mp->places : MP_BLOCK_CAP;
 }
 
-static bool
+DEFINEFN bool
 mp_capped(mergepoint_t *mp)
 {
     return MP_BLOCK_CAP > 0 && mp != NULL && mp->blocks >= mp_cap(mp);

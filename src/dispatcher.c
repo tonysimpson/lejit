@@ -2595,11 +2595,12 @@ compatible_diff(vinfo_array_t **result, vinfo_t *a)
     (*result)->items[ocount] = a;
 }
 
-/* A compact block in 'a' where 'b' has a real object joins it, made real
-   by psyco_unfix (Objects/pobject.c:compact_real): only a change of form,
-   its id the same, so a local that is a block on one path and a real
-   object on another shares one version, and the compact path pays one
-   allocation where the forms meet. 'b's parts are compared with the
+/* Once the merge point has reached its cap, a compact block in 'a' where
+   'b' has a real object joins it, made real by psyco_unfix
+   (Objects/pobject.c:compact_real): only a change of form, its id the
+   same, so a local that is a block on one path and a real object on
+   another shares one version, and the compact path pays one allocation
+   where the forms meet. 'b's parts are compared with the
    parts the real object will have: its class, where the block's is
    known. Those are made here and kept until the compare ends, as a link
    in 'b' may still be resolved against them (fz_compatible_array). */
@@ -2642,12 +2643,13 @@ compact_joins_real(vinfo_t *a, Source bsource, int bcount,
     int n;
     /* compact_real gives a new reference, to an object; not where 'b'
        may be NULL, a local that may be unbound, as a dead one is at a
-       loop head (mergepoints.c:_bound_pass), nor where the block has a
-       compact version here: it would be made real on every pass to join
-       it */
+       loop head (mergepoints.c:_bound_pass). Below the merge point's cap
+       the block gets its own version, and past it not where the block
+       has a compact version here: either way it would be made real on
+       every pass to join this one */
     if ((bsource & (RunTime_NoRef | RunTime_NonNeg | RunTime_MaybeNull)) !=
             0 ||
-        compatible_has_compact_form(a))
+        !mp_capped(compatible_mp) || compatible_has_compact_form(a))
         return false;
     compatible_diff(result, a);
     if (bcount == 0)
