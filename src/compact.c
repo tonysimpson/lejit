@@ -1108,13 +1108,72 @@ static const lister_fastcall_fn lister_fastcalls[NLISTERS] = {
     get_referents_fastcall, get_stats_fastcall};
 #endif
 
+/* sys.getrefcount() wrapped, so that it counts as CPython would an object
+   made real from a block that blocks still link to: its block holds one
+   reference to it for all of those links, its count (a stale block, freed,
+   has count 0) */
+static PyObject *getrefcount_original;
+static PyMethodDef getrefcount_def;
+static bool getrefcount_tried = false; /* and found not to be wrappable */
+
+static PyObject *
+getrefcount_wrapped(PyObject *self, PyObject *o)
+{
+    PyCFunctionObject *f = (PyCFunctionObject *)getrefcount_original;
+    PyObject *r = f->m_ml->ml_meth(f->m_self, o);
+    le_compact_t *c;
+    Py_ssize_t n;
+    (void)self;
+    if (r == NULL || !le_twins_on)
+        return r;
+    c = le_place_block((uintptr_t)o);
+    if (c == NULL || c->head != ((uintptr_t)o | LE_COMPACT_TAG) ||
+        c->meta <= 1)
+        return r;
+    n = PyLong_AsSsize_t(r);
+    Py_DECREF(r);
+    if (n == -1 && PyErr_Occurred())
+        return NULL;
+    return PyLong_FromSsize_t(n + (Py_ssize_t)c->meta - 1);
+}
+
+static void
+getrefcount_wrap(void)
+{
+    PyObject *original = PySys_GetObject("getrefcount"), *wrapper;
+    if (original == NULL || !PyCFunction_Check(original) ||
+        ((PyCFunctionObject *)original)->m_ml->ml_flags != METH_O) {
+        getrefcount_tried = true;
+        return;
+    }
+    getrefcount_def.ml_name = "getrefcount";
+    getrefcount_def.ml_meth = getrefcount_wrapped;
+    getrefcount_def.ml_flags = METH_O;
+    getrefcount_def.ml_doc = ((PyCFunctionObject *)original)->m_ml->ml_doc;
+    wrapper = PyCFunction_NewEx(&getrefcount_def,
+                                ((PyCFunctionObject *)original)->m_self,
+                                ((PyCFunctionObject *)original)->m_module);
+    if (wrapper == NULL || PySys_SetObject("getrefcount", wrapper) < 0) {
+        Py_XDECREF(wrapper);
+        PyErr_Clear(); /* tried again at the finder's next run */
+        return;
+    }
+    Py_INCREF(original);
+    getrefcount_original = original;
+    Py_DECREF(wrapper);
+}
+
 static int
 hooks_pending(void *unused)
 {
     PyObject *gc = NULL, *name;
     int i;
     hooks_asked = false;
-    if (hooks_in || le_is_finalizing())
+    if (le_is_finalizing())
+        return 0;
+    if (getrefcount_original == NULL && !getrefcount_tried)
+        getrefcount_wrap();
+    if (hooks_in)
         return 0;
     name = PyUnicode_FromString("gc");
     if (name != NULL)
@@ -2179,10 +2238,13 @@ block_release(le_compact_t *c, size_t size)
 #endif
 }
 
+/* the frame has taken c's words, and with them what they refer to, which
+   it may have let go of already (a link to a block made real): only c is
+   checked */
 DEFINEFN void
 le_compact_release(le_compact_t *c)
 {
-    LE_VERIFY(le_verify_block(c, "take apart"));
+    LE_VERIFY(le_verify_word((uintptr_t)c | LE_COMPACT_TAG, "take apart"));
     c->meta = 0;
     block_release(c, block_size(LAYOUT_OF(c)));
 }

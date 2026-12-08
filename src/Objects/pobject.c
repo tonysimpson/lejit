@@ -3454,6 +3454,13 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
                 return false;
         }
     }
+    /* a value holding the virtual instance it is stored into is made real
+       first, and the instance with it: CPython made the holder first, as a
+       rule, and its collector finalises a dead cycle in the order made */
+    if (v != NULL && kind == (void *)cimpl_instance_dict_set &&
+        PsycoInstance_IsVirtual(obj) && vinfo_would_be_recursive(obj, v) &&
+        !compute_vinfo(v, po))
+        return false;
     /* a virtual instance takes the value where its dict would; a deletion
        of an attribute it has unsets it, and of one it hasn't is CPython's,
        for its error */
