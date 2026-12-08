@@ -2532,12 +2532,11 @@ genexpr_bind(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
     /* each checked by the consumer (psyco_genexpr_fusable) */
     if (nfrees != 0 && load_frees(po, vfunc, nfrees, freebuf, &frees) != 1)
         psyco_fatal_msg("generator closure");
-    /* compact instances go into a generator inlined in its loop as into
-       an inlined call */
+    /* compact instances, lists and iterators go into a generator inlined
+       in its loop as into an inlined call */
     if (!(mode == GENEXPR_INLINED
               ? psyco_limit_nested_weight_ex(po, args->array, NWI_FUNCALL,
-                                             NESTED_WEIGHT_END,
-                                             gen_arg_spared)
+                                             NESTED_WEIGHT_END, gen_arg_spared)
               : psyco_forking(po, args->array)) ||
         !fncall_init(fncall, co, nfrees))
         psyco_fatal_msg("generator call");

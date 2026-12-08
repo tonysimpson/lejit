@@ -5177,6 +5177,15 @@ long
 le_shape_find(PyObject *keys, PyObject *key)
 {
     Py_ssize_t i, n = PyTuple_GET_SIZE(keys);
+    if (PyLong_CheckExact(key)) {
+        for (i = 0; i < n; i++) {
+            PyObject *k = PyTuple_GET_ITEM(keys, i);
+            if (k == key || (PyLong_CheckExact(k) &&
+                             PyObject_RichCompareBool(k, key, Py_EQ) == 1))
+                return (long)i;
+        }
+        return -1;
+    }
     if (!PyUnicode_CheckExact(key))
         return -2;
     for (i = 0; i < n; i++)
@@ -5189,7 +5198,8 @@ le_shape_find(PyObject *keys, PyObject *key)
     }
 #endif
     for (i = 0; i < n; i++)
-        if (le_unicode_eq(PyTuple_GET_ITEM(keys, i), key))
+        if (PyUnicode_CheckExact(PyTuple_GET_ITEM(keys, i)) &&
+            le_unicode_eq(PyTuple_GET_ITEM(keys, i), key))
             return (long)i;
     return -1;
 }

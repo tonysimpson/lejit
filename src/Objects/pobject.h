@@ -635,11 +635,12 @@ PsycoInstance_Shared(vinfo_array_t *a);
    from the keys of its layout l (a compact dict's), or its class's (a
    compact instance's), l as just checked, or, with l NULL, of virtual
    holder's (a shaped dict's keys, a virtual instance's class's): a
-   compile-time int where key is a constant, an exact str, -1 where the
+   compile-time int where key is a constant, an exact str or int, -1 where the
    layout has no slot for it; for a dict's key known only at run time, the
    lookup at run time (le_shape_find). NULL on an error. le_shape_find: the
    entry of 'key' in a dict's keys 'keys', -1 where they have none, or -2
-   where key is no exact str, which only CPython's own lookup may compare. */
+   where key is no exact str or int, which only CPython's own lookup may
+   compare. */
 EXTERNFN vinfo_t *
 psyco_slot_of(PsycoObject *po, vinfo_t *holder, le_layout_t *l, vinfo_t *key);
 EXTERNFN long

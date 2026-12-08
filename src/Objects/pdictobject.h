@@ -21,9 +21,9 @@ EXTERNFN vinfo_t *
 PsycoDict_PendingKeywords(PyObject *names, vinfo_t **values);
 EXTERNFN PyObject *
 PsycoDict_PendingNames(vinfo_t *v, vinfo_t ***values);
-/* Shaped dicts (pdictobject.c): virtual dicts of exact str keys known
-   while compiling. ShapedDisplay: the dict of a display of n pairs, or
-   NULL where a key isn't an exact str constant.
+/* Shaped dicts (pdictobject.c): virtual dicts of exact str or int keys
+   known while compiling. ShapedDisplay: the dict of a display of n pairs,
+   or NULL where a key isn't an exact str or int constant.
    Released: called as a virtual value goes, so a shaped dict's values are
    dropped in entry order. */
 #define PsycoDict_SHAPED_MAX 16 /* keys, as an instance layout's slots */
