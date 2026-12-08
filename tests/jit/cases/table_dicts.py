@@ -302,7 +302,51 @@ def holes(n):
     return out
 
 
+class _Meddler:
+    # a value whose + changes its dict between the get and the store
+    def __init__(self, d, how):
+        self.d = d
+        self.how = how
+
+    def __add__(self, other):
+        if self.how == 0:
+            del self.d['b']
+        elif self.how == 1:
+            self.d.clear()
+        elif self.how == 2:
+            for j in range(20):
+                self.d['m%d' % j] = j
+        else:
+            del self.d['b']
+            self.d['b'] = 'back'
+        return other
+
+
+def fused_get_store(n):
+    # d[k] = d.get(k, x) + y: keys equal but not the same object, and a +
+    # that changes the dict in between
+    words = ''.join('w%d ' % (i % 7) for i in range(40)).split()
+    out = []
+    for i in range(n):
+        d = {}
+        for w in words:
+            d[w] = d.get(w, 0) + 1
+        for w in words[:9]:
+            d[w] = d[w] + 10
+        out.append(list(d.items()))
+        for how in range(4):
+            e = {}
+            e['a'] = 1
+            e['b'] = _Meddler(e, how)
+            e['c'] = 3
+            for k in 'ab' + 'c':
+                e[k] = e.get(k, 0) + 1
+            out.append(list(e.items()))
+    return out
+
+
 CASES = [
+    ('fused_get_store', [(5,)], {}),
     ('holes', [(4,)], {}),
     ('run_time_keys', [(6,)], {}),
     ('grows_and_shrinks', [(4,)], {}),

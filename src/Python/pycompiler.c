@@ -6215,6 +6215,8 @@ dict_str_fusion(PsycoObject *po, int next_instr)
     le_instr_t in = le_instr(c, i);
     int op = in.op, argc = in.arg;
     vinfo_t *d, *k, *res;
+    if (!PsycoDict_TableFusing(po, NULL, 0))
+        return -1;
     if (op == STORE_SUBSCR) {
         /* the get, four or five instructions back */
         for (p = i, j = 0; j < 4; j++)
@@ -6225,6 +6227,8 @@ dict_str_fusion(PsycoObject *po, int next_instr)
             return 0;
         d = NTOP(2);
         k = NTOP(1);
+        if (!PsycoDict_TableFusing(po, d, 2))
+            return -1;
         if (!PsycoDict_StrKey(d, k))
             return 0;
         if (!PsycoDict_StrSetItem(po, d, k, NTOP(3), true))
@@ -6244,6 +6248,8 @@ dict_str_fusion(PsycoObject *po, int next_instr)
         d = GETLOCAL(dlocal);
         k = NTOP(argc);
     }
+    if (!PsycoDict_TableFusing(po, d, 1))
+        return -1;
     if (!PsycoDict_StrKey(d, k))
         return PsycoDict_StrForget(po) ? 0 : -1;
     if (op == BINARY_SUBSCR) {

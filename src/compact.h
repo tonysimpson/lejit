@@ -682,6 +682,8 @@ typedef struct {
     Py_hash_t *hashes;
     size_t words; /* of the allocation; 0 for le_dict_empty */
     uintptr_t unicode;
+    /* new at each change to its keys: no two tables' states share one */
+    uint64_t version;
     int32_t indices[];
 } le_dict_table_t;
 #define LE_DKIX_EMPTY (-1)
@@ -714,7 +716,9 @@ EXTERNVAR le_layout_t *le_dict_table_layouts[LE_LAYOUT_SLOTS_MAX + 1];
    the value let go after the key. le_dict_next: the first live entry from
    i on, or -1. le_dict_sizeof: what sys.getsizeof gives. le_dict_resolve:
    the object a word stands for, the real one where its block was made
-   real. */
+   real. le_dict_word_drop: a block word's reference let go (which may
+   run Python). le_dict_store_grows: whether le_dict_lookup_store may grow
+   the table before it probes, for a key not an exact str. */
 EXTERNFN le_compact_t *
 le_dict_new(le_layout_t *layout, long presize);
 EXTERNFN int
@@ -729,6 +733,10 @@ le_dict_insert(le_compact_t *c, uintptr_t key, Py_hash_t hash,
                uintptr_t value);
 EXTERNFN void
 le_dict_replace(le_compact_t *c, long ix, uintptr_t value);
+EXTERNFN void
+le_dict_word_drop(uintptr_t w);
+EXTERNFN bool
+le_dict_store_grows(void);
 EXTERNFN uintptr_t
 le_dict_pop(le_compact_t *c, long ix);
 EXTERNFN void

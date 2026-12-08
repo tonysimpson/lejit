@@ -4647,6 +4647,8 @@ static bool dict_size_or_bits = false;
    (insertdict); or only as the key is added (insert_combined_dict) */
 enum { UNICODE_NEVER, UNICODE_AT_STORE, UNICODE_AT_ADD };
 static int dict_unicode_rule = UNICODE_NEVER;
+/* the last version a table took (le_dict_table_t.version) */
+static uint64_t dict_versions = 0;
 
 static size_t
 dict_size_for(Py_ssize_t minsize)
@@ -4686,6 +4688,7 @@ dict_table_alloc(size_t size, uintptr_t unicode)
     t->mask = size - 1;
     t->words = words;
     t->unicode = unicode;
+    t->version = ++dict_versions;
     memset(t->indices, 0xff, size * sizeof(int32_t));
     t->hashes = (Py_hash_t *)((uintptr_t *)t + DICT_HEAD_WORDS +
                               (size * sizeof(int32_t) + 7) / 8);
@@ -4785,6 +4788,7 @@ dict_table_add(le_dict_table_t **pt, uintptr_t key, Py_hash_t hash,
         t = *pt;
     }
     n = t->nentries;
+    t->version = ++dict_versions;
     t->indices[dict_empty_slot(t, hash)] = (int32_t)n;
     t->hashes[n] = hash;
     t->entries[2 * n] = key;
@@ -4957,6 +4961,18 @@ le_dict_replace(le_compact_t *c, long ix, uintptr_t value)
     word_drop(old);
 }
 
+DEFINEFN void
+le_dict_word_drop(uintptr_t w)
+{
+    word_drop(w);
+}
+
+DEFINEFN bool
+le_dict_store_grows(void)
+{
+    return dict_unicode_rule == UNICODE_AT_STORE;
+}
+
 /* entry ix taken out of t as delitem_common does: its index slot marked
    deleted (found by lookdict_index), its key's word in *pkey and its
    value's returned, with their references */
@@ -4971,6 +4987,7 @@ dict_table_take(le_dict_table_t *t, long ix, uintptr_t *pkey)
         i = (i * 5 + perturb + 1) & mask;
     }
     t->indices[i] = LE_DKIX_DUMMY;
+    t->version = ++dict_versions;
     *pkey = t->entries[2 * ix];
     value = t->entries[2 * ix + 1];
     t->entries[2 * ix] = 0;

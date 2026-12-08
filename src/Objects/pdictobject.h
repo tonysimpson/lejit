@@ -71,6 +71,12 @@ PsycoDict_MergeEmpty(PsycoObject *po, vinfo_t *d, vinfo_t *update);
    reuse it; StrForget clears it. */
 EXTERNFN bool
 PsycoDict_StrKey(vinfo_t *mp, vinfo_t *key);
+/* For dict_str_fusion, before the get (which 1) or the store (2) of a
+   fused pair, or with d NULL before any other instruction it sees: a get
+   from a table dict records the entry it finds, which the store reuses
+   while the table is unchanged; false on an error */
+EXTERNFN bool
+PsycoDict_TableFusing(PsycoObject *po, vinfo_t *d, int which);
 EXTERNFN vinfo_t *
 PsycoDict_StrGetItem(PsycoObject *po, vinfo_t *mp, vinfo_t *key, bool record);
 EXTERNFN vinfo_t *
