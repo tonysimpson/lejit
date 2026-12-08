@@ -1113,45 +1113,16 @@ mp_capped(mergepoint_t *mp)
     return MP_BLOCK_CAP > 0 && mp != NULL && mp->blocks >= mp_cap(mp);
 }
 
-/* whether 'a', at nesting 'depth', holds a compact block, other than
-   as one of the locals at depth 0 */
-static bool
-holds_inner_compact(PsycoObject *po, vinfo_array_t *a, int depth)
-{
-    int i, nlocals = le_code_nlocals(po->pr.co);
-    for (i = 0; i < a->count; i++) {
-        vinfo_t *v = a->items[i];
-        bool local = depth == 0 && i >= INDEX_LOC_LOCALS_PLUS &&
-                     i < INDEX_LOC_LOCALS_PLUS + nlocals;
-        if (v == NULL)
-            continue;
-        if (PsycoInstance_IsCompact(v)) {
-            if (!local)
-                return true;
-        }
-        else if (v->array != NullArray && depth < NESTED_WEIGHT_END &&
-                 holds_inner_compact(po, v->array, depth + 1))
-            return true;
-    }
-    return false;
-}
-
 static void
 mp_new_block(PsycoObject *po, mergepoint_t *mp)
 {
-    int places, i;
+    int places;
     if (mp == NULL)
         return;
     places = psyco_gen_inline_places_here(po);
     if (places > mp->places && mp->blocks < mp_cap(mp))
         mp->places = places;
     mp->blocks++;
-    for (i = 0; i < le_code_nlocals(po->pr.co) && i < 64; i++)
-        if (LOC_LOCALS_PLUS[i] != NULL &&
-            PsycoInstance_IsCompact(LOC_LOCALS_PLUS[i]))
-            mp->compact_locals |= (uint64_t)1 << i;
-    if (!mp->compact_inner && holds_inner_compact(po, &po->vlocals, 0))
-        mp->compact_inner = true;
     /* blocks made from now on make dead virtual locals real here
        (dispatcher.c:psyco_make_dead_virtuals_real) */
     if (mp->blocks == mp_cap(mp) && mp->real_from == 0)
