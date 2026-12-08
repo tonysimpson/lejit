@@ -2243,6 +2243,8 @@ le_compact_real(le_compact_t *c)
     return r;
 }
 
+static PyObject *real_name;
+
 /* A standin's block (ptypeobject.h) is made real as the builtin's object
    its __real__ gives: the standin's own object is made and filled, its
    parts with it, and __real__ called on it. That object is not in the
@@ -2273,8 +2275,20 @@ standin_real(le_compact_t *c, le_layout_t *l)
     if (f.stack != local)
         free(f.stack);
     filled_let_go(base);
+    /* by one name kept: a name made each call would be kept by the type's
+       method cache, a new one each time, until the cache was full */
+    if (ok && real_name == NULL &&
+        (real_name = PyUnicode_InternFromString("__real__")) == NULL)
+        ok = false;
     if (ok)
-        r = PyObject_CallMethod(own, "__real__", NULL);
+        r = PyObject_CallMethodObjArgs(own, real_name, NULL);
+    if (r == NULL && ok && PyErr_ExceptionMatches(PyExc_AttributeError)) {
+        /* made real before its __init__ set what __real__ reads (passed
+           to an __init__ not inlined): it stays the standin's own object */
+        PyErr_Clear();
+        Py_INCREF(own);
+        r = own;
+    }
     if (r == NULL)
         return NULL;
     c->head = (uintptr_t)r | LE_COMPACT_TAG;

@@ -4591,13 +4591,17 @@ compact_real(PsycoObject *po, vinfo_t *v)
 {
     PyTypeObject *tp = compact_type(v);
     vinfo_t *r;
+    /* a standin is made real as its builtin's object, or as its own where
+       its __init__ hadn't run (compact.c:standin_real) */
     if (tp != NULL && le_standin_builtin((PyObject *)tp) != NULL)
-        tp = (PyTypeObject *)le_standin_builtin((PyObject *)tp);
+        tp = NULL;
     bool own = compact_own_layout(v);
     if (!PsycoCompact_OwnBorrowed(po, NULL))
         return false;
+    /* noted, as it may run a standin's __real__ (its own or a part's),
+       whose return walks the frames */
     r = psyco_generic_call(po, le_compact_real,
-                           CfCommonNewRefPyObject | CfNoPython, "v",
+                           CfCommonNewRefPyObject | CfNoPython | CfWalks, "v",
                            v->array->items[iCOMPACT_BLOCK]);
     if (r == NULL)
         return false;
@@ -5605,7 +5609,7 @@ compute_link(PsycoObject *po, vinfo_t *v)
     if (!PsycoCompact_OwnBorrowed(po, NULL))
         return false;
     r = psyco_generic_call(po, cimpl_link_real,
-                           CfCommonNewRefPyObject | CfNoPython, "v",
+                           CfCommonNewRefPyObject | CfNoPython | CfWalks, "v",
                            v->array->items[iCOMPACT_BLOCK]);
     if (r == NULL)
         return false;

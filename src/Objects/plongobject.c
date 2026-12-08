@@ -71,8 +71,9 @@ id_made_plain(PsycoObject *po, vinfo_t *v)
         return false;
     if (psyco_generic_call(
             po, le_compact_id_real,
-            CfNoReturnValue | CfReturnTypeInt | CfPyErrIfNeg | CfNoPython, "v",
-            v->array->items[iLONG_VALUE]) == NULL)
+            CfNoReturnValue | CfReturnTypeInt | CfPyErrIfNeg | CfNoPython |
+                CfWalks,
+            "v", v->array->items[iLONG_VALUE]) == NULL)
         return false;
     if (po->pr.instances && !PsycoInstance_AfterCall(po, NULL))
         return false;
