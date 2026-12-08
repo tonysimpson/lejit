@@ -572,6 +572,31 @@ module_getattr(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name)
     return v;
 }
 
+/* Whether 'd' is object.__getattribute__, __setattr__ or __delattr__,
+   and with 'name' not NULL, the one of that name, else NULL. Loaded from
+   object they are always the wrappers in its dict (type's own are not
+   data descriptors), which nothing changes. */
+static PyObject *
+object_hook(PyObject *d, PyObject *name)
+{
+    if (name != NULL) {
+        if (!PyUnicode_CheckExact(name) ||
+            (PyUnicode_CompareWithASCIIString(name, "__getattribute__") != 0 &&
+             PyUnicode_CompareWithASCIIString(name, "__setattr__") != 0 &&
+             PyUnicode_CompareWithASCIIString(name, "__delattr__") != 0))
+            return NULL;
+        d = PyDict_GetItem(le_type_dict(&PyBaseObject_Type), name);
+    }
+    if (d == NULL || Py_TYPE(d) != &PyWrapperDescr_Type ||
+        PyDescr_TYPE(d) != &PyBaseObject_Type ||
+        (((PyWrapperDescrObject *)d)->d_wrapped !=
+             (void *)PyObject_GenericGetAttr &&
+         ((PyWrapperDescrObject *)d)->d_wrapped !=
+             (void *)PyObject_GenericSetAttr))
+        return NULL;
+    return d;
+}
+
 DEFINEFN
 vinfo_t *
 PsycoObject_GetAttr(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name)
@@ -605,6 +630,15 @@ PsycoObject_GetAttr(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name)
         (((PyTypeObject *)CompileTime_Get(o->source)->value)->tp_flags &
          Py_TPFLAGS_HEAPTYPE))
         return class_getattr(po, o, attr_name);
+    if (r > 0 && tp == &PyType_Type && is_compiletime(o->source) &&
+        CompileTime_Get(o->source)->value == (long)&PyBaseObject_Type) {
+        PyObject *d = object_hook(
+            NULL, (PyObject *)CompileTime_Get(attr_name->source)->value);
+        if (d != NULL) {
+            Py_INCREF(d);
+            return vinfo_new(CompileTime_NewSk(sk_new((long)d, SkFlagPyObj)));
+        }
+    }
 generic:
     return psyco_generic_call(po, PyObject_GetAttr, CfCommonNewRefPyObject,
                               "vv", o, attr_name);
@@ -1084,6 +1118,25 @@ safe_descriptor(PyTypeObject *dtp)
            dtp->tp_descr_get == NULL;
 }
 
+/* the names of the attribute hooks, interned */
+static PyObject *s_getattr, *s_getattribute, *s_setattr, *s_delattr;
+
+/* tp's attribute hook 'name' behind a guard of its own (Psyco_TypeLookup):
+   1 with *descr what it is (NULL: none), 0 on the path where the type
+   changed (with the repair emitted), -1 */
+static int
+hook_lookup(PsycoObject *po, PyTypeObject *tp, void *key, PyObject *name,
+            PyObject **descr)
+{
+    int r = Psyco_TypeLookup(po, tp, key, name, descr);
+    if (r == 0 &&
+        psyco_generic_call(po, cimpl_type_lookup_changed,
+                           CfNoReturnValue | CfNoPython | CfNoBlock, "lll",
+                           (long)tp, (long)name, (long)*descr) == NULL)
+        return -1;
+    return r;
+}
+
 /* What a load compiled after a passed guard does, as a function of the
    type: LOAD_GENERIC (the generic call), NULL (no class attribute: the
    instance dict only) or the descriptor or class attribute it specialises
@@ -1096,11 +1149,11 @@ safe_descriptor(PyTypeObject *dtp)
    tag. */
 #define LOAD_GENERIC ((PyObject *)1)
 static PyObject *
-load_kind(PyTypeObject *tp, PyObject *name)
+generic_load_kind(PyTypeObject *tp, PyObject *name)
 {
     PyObject *descr;
     PyTypeObject *dtp;
-    if (tp->tp_getattro != PyObject_GenericGetAttr || le_type_dict(tp) == NULL)
+    if (le_type_dict(tp) == NULL)
         return LOAD_GENERIC;
     descr = _PyType_Lookup(tp, name); /* borrowed */
     if (descr == NULL)
@@ -1115,6 +1168,70 @@ load_kind(PyTypeObject *tp, PyObject *name)
     if (c_descriptor(dtp) && !PyType_IsSubtype(tp, PyDescr_TYPE(descr)))
         return LOAD_GENERIC;
     return descr;
+}
+
+/* The load from an instance of 'tp' is a call of its __getattribute__, a
+   Python function, as it has no __getattr__ (CPython makes the call with
+   no C stack where it can: ceval's LOAD_ATTR_GETATTRIBUTE_OVERRIDDEN). */
+static bool
+load_calls_python(PyTypeObject *tp)
+{
+    PyObject *descr;
+    if (tp->tp_getattro == PyObject_GenericGetAttr)
+        return false;
+    descr = _PyType_Lookup(tp, s_getattribute);
+    return descr != NULL && Py_TYPE(descr) == &PyFunction_Type &&
+           _PyType_Lookup(tp, s_getattr) == NULL;
+}
+
+/* tp_getattro is slot_tp_getattr_hook with object's __getattribute__: the
+   generic load, then __getattr__ where it raises AttributeError */
+static bool
+getattr_hook_after_generic(PyTypeObject *tp)
+{
+    PyObject *descr;
+    if (psyco_slot_tp_getattr_hook == NULL ||
+        tp->tp_getattro != psyco_slot_tp_getattr_hook)
+        return false;
+    descr = _PyType_Lookup(tp, s_getattribute);
+    return descr != NULL && Py_TYPE(descr) == &PyWrapperDescr_Type &&
+           ((PyWrapperDescrObject *)descr)->d_wrapped ==
+               (void *)PyObject_GenericGetAttr;
+}
+
+/* The kinds of a type whose tp_getattro isn't the generic one, tagged in
+   the low bits, so that no state of the type in which the compiled code
+   would be wrong shares their guard:
+   - BYPASS_KIND(k): object.__getattribute__'s load (load_kind's
+     'generic_only'), which ignores tp_getattro: k as for the generic load;
+   - HOOK_KIND(k): getattr_hook_after_generic: k's load, and where it
+     finds nothing, a call of __getattr__ (behind a guard of its own); only
+     for a k whose load raises no AttributeError, which would go to
+     __getattr__ too;
+   - LOAD_CALLS_PYTHON: load_calls_python: a call of __getattribute__
+     (behind a guard of its own).
+   Any other is LOAD_GENERIC. */
+#define BYPASS_KIND(k) ((PyObject *)((uintptr_t)(k) | 3))
+#define HOOK_KIND(k) ((PyObject *)((uintptr_t)(k) | 5))
+#define LOAD_CALLS_PYTHON ((PyObject *)7)
+#define KIND_TAG(k) ((uintptr_t)(k) & 7)
+#define KIND_DESCR(k) ((PyObject *)((uintptr_t)(k) & ~(uintptr_t)7))
+static PyObject *
+load_kind(PyTypeObject *tp, PyObject *name, bool generic_only)
+{
+    PyObject *k = generic_load_kind(tp, name);
+    PyTypeObject *dtp = k != NULL && k != LOAD_GENERIC ? Py_TYPE(k) : NULL;
+    if (tp->tp_getattro == PyObject_GenericGetAttr)
+        return k;
+    if (generic_only)
+        return k == LOAD_GENERIC ? k : BYPASS_KIND(k);
+    if (k != LOAD_GENERIC && getattr_hook_after_generic(tp) &&
+        (dtp == NULL ||
+         (!(dtp->tp_flags & Py_TPFLAGS_HEAPTYPE) &&
+          (dtp->tp_descr_get == NULL || dtp == &PyFunction_Type ||
+           dtp == &PyMethodDescr_Type))))
+        return HOOK_KIND(k);
+    return load_calls_python(tp) ? LOAD_CALLS_PYTHON : LOAD_GENERIC;
 }
 
 /* CPython 3.7 never gives a version tag to a class whose metaclass isn't
@@ -1369,7 +1486,7 @@ method_load_by_cpython(PsycoObject *po, PyTypeObject *tp, vinfo_t *vname)
         by_cpython =
             descr != NULL &&
             PyType_HasFeature(Py_TYPE(descr), Py_TPFLAGS_METHOD_DESCRIPTOR) &&
-            load_kind(tp, name) == LOAD_GENERIC;
+            load_kind(tp, name, false) == LOAD_GENERIC;
     }
     LE_LOG_READ(po, by_cpython, type_witness(tp));
 #endif
@@ -1421,13 +1538,13 @@ DEFINEVAR bool psyco_cs_load_respawn = false;
    the type now gives, their guard takes the type as it is now, so they
    pass again; then the generic load. */
 static void
-load_type_changed(PyObject *obj, PyObject *name)
+load_type_changed(PyObject *obj, PyObject *name, bool generic_only)
 {
     PyTypeObject *tp = Py_TYPE(obj);
     load_guard_t *g;
     LE_STAT(psyco_stat_load_type_changes++);
     enable_version_tag(tp);
-    g = load_guard(tp, name, load_kind(tp, name), false);
+    g = load_guard(tp, name, load_kind(tp, name, generic_only), false);
     if (g != NULL) {
         load_guard_set(&g->guard, tp);
         LE_STAT(psyco_stat_load_repairs++);
@@ -1442,13 +1559,13 @@ load_type_changed(PyObject *obj, PyObject *name)
 static PyObject *
 cimpl_load_type_changed(PyObject *obj, PyObject *name)
 {
-    load_type_changed(obj, name);
+    load_type_changed(obj, name, false);
     return PyObject_GetAttr(obj, name);
 }
 static PyObject *
 cimpl_generic_load_type_changed(PyObject *obj, PyObject *name)
 {
-    load_type_changed(obj, name);
+    load_type_changed(obj, name, true);
     return PyObject_GenericGetAttr(obj, name);
 }
 
@@ -1706,43 +1823,12 @@ PsycoObject_SuperMethod(PsycoObject *po, vinfo_t *vclass, vinfo_t *self,
        but a function called with self or bound to it does the same, so
        tp_getattro doesn't matter. */
     if (!PyType_IsSubtype(tp, (PyTypeObject *)cls) || descr == NULL ||
-        !PyFunction_Check(descr))
+        !(PyFunction_Check(descr) || object_hook(descr, NULL)))
         return 0;
     le_piece_pin(descr); /* the compiled code calls it */
     *f = descr;
     return 1;
 }
-
-#if LE_STACK_SEGMENTS
-/* the name in an interned str made once, or NULL */
-static PyObject *
-interned(PyObject **cache, const char *name)
-{
-    if (*cache == NULL)
-        *cache = PyUnicode_InternFromString(name);
-    return *cache;
-}
-
-/* The load from an instance of 'tp' is a call of a Python function that
-   CPython makes with no C stack: the type's own __getattribute__ where it
-   has no __getattr__ (ceval's LOAD_ATTR_GETATTRIBUTE_OVERRIDDEN). */
-static bool
-load_calls_python(PyTypeObject *tp)
-{
-    static PyObject *s_getattribute, *s_getattr;
-    PyObject *descr;
-    if (interned(&s_getattribute, "__getattribute__") == NULL ||
-        interned(&s_getattr, "__getattr__") == NULL) {
-        PyErr_Clear();
-        return false;
-    }
-    if (tp->tp_getattro == PyObject_GenericGetAttr)
-        return false;
-    descr = _PyType_Lookup(tp, s_getattribute);
-    return descr != NULL && Py_TYPE(descr) == &PyFunction_Type &&
-           _PyType_Lookup(tp, s_getattr) == NULL;
-}
-#endif
 
 #if LE_HAS_MANAGED_DICT
 /* An instance of a class with a managed dict and no values made for its
@@ -1877,8 +1963,8 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
     PyObject *name, *descr;
     struct {
         PyObject *descr; /* load_kind's */
-        long calls_python;
     } kind;
+    bool hook;               /* HOOK_KIND */
     PyObject *getter = NULL; /* a property's, if a Python function */
     bool dict_first;         /* a descriptor whose type is a heap type */
     vinfo_t *vget = NULL;    /* then its type's __get__, read before the
@@ -1904,17 +1990,17 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
         goto generic;
 
     enable_version_tag(tp);
-    kind.descr = load_kind(tp, name);
-    kind.calls_python = false;
-#if LE_STACK_SEGMENTS
-    kind.calls_python = kind.descr == LOAD_GENERIC && load_calls_python(tp);
-#endif
+    kind.descr = load_kind(tp, name, generic != (void *)PyObject_GetAttr);
     LE_LOG_READ(po, kind, type_witness(tp));
     descr = kind.descr;
+    hook = KIND_TAG(descr) == KIND_TAG(HOOK_KIND(NULL));
+    if (KIND_TAG(descr) == KIND_TAG(HOOK_KIND(NULL)) ||
+        KIND_TAG(descr) == KIND_TAG(BYPASS_KIND(NULL)))
+        descr = KIND_DESCR(descr);
     /* a heap type's instance never gets a static type as its __class__ */
-    dict_first = descr != NULL && descr != LOAD_GENERIC &&
+    dict_first = descr != NULL && KIND_TAG(descr) == 0 &&
                  (Py_TYPE(descr)->tp_flags & Py_TPFLAGS_HEAPTYPE);
-    if (descr != NULL && descr != LOAD_GENERIC &&
+    if (descr != NULL && KIND_TAG(descr) == 0 &&
         Py_TYPE(descr) == &PyProperty_Type) {
         /* not the type's state: property.__init__ changes it */
         getter = ((le_property_t *)descr)->prop_get;
@@ -1929,7 +2015,7 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
     if (is_respawning(po))
         guard = &respawn_guard;
     else {
-        guard = load_guard(tp, name, descr, true);
+        guard = load_guard(tp, name, kind.descr, true);
         load_guard_set(&guard->guard, tp);
     }
 #if LE_CODESTATS
@@ -1953,12 +2039,22 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
     }
 
     /* the type is in a state that gives the kind compiled */
+    if (descr == LOAD_CALLS_PYTHON) {
+        PyObject *f;
+        r = hook_lookup(po, tp, (char *)&tp->tp_getattro + 1, s_getattribute,
+                        &f);
+        if (r < 0)
+            return NULL;
+        if (r > 0 && f != NULL && PyFunction_Check(f))
+            return psyco_call_special_n(po, f, obj, &vname, 1, NULL);
 #if LE_STACK_SEGMENTS
-    if (kind.calls_python)
         return psyco_generic_call(po, le_call_as_direct,
                                   CfCommonNewRefPyObject, "lvv", (long)generic,
                                   obj, vname);
+#else
+        goto generic;
 #endif
+    }
     if (descr == LOAD_GENERIC)
         goto generic;
     if (descr != NULL)
@@ -2108,7 +2204,15 @@ class_attribute:
         Py_INCREF(descr);
         return vinfo_new(CompileTime_NewSk(sk_new((long)descr, SkFlagPyObj)));
     }
-    /* not found: the generic call raises AttributeError */
+    /* not found: __getattr__, or the generic call raises AttributeError */
+    if (hook) {
+        PyObject *f;
+        r = hook_lookup(po, tp, &tp->tp_getattro, s_getattr, &f);
+        if (r < 0)
+            return NULL;
+        if (r > 0 && f != NULL && PyFunction_Check(f))
+            return psyco_call_special_n(po, f, obj, &vname, 1, NULL);
+    }
 generic:
     if (vget != NULL)
         vinfo_decref(vget, po);
@@ -2600,6 +2704,44 @@ slot_member(PyTypeObject *tp, PyObject *descr)
     return l;
 }
 
+/* object.__setattr__ or __delattr__ (value NULL) called on obj, check of
+   the class and all */
+static int
+cimpl_object_setattr(PyObject *obj, PyObject *name, PyObject *value)
+{
+    PyObject *f = PyDict_GetItem(le_type_dict(&PyBaseObject_Type),
+                                 value != NULL ? s_setattr : s_delattr);
+    PyObject *r = f == NULL ? NULL
+                  : value != NULL
+                      ? PyObject_CallFunctionObjArgs(f, obj, name, value, NULL)
+                      : PyObject_CallFunctionObjArgs(f, obj, name, NULL);
+    if (r == NULL)
+        return -1;
+    Py_DECREF(r);
+    return 0;
+}
+
+/* object.__setattr__ and __delattr__ refuse an instance of a class with a
+   C base that overrides tp_setattro (typeobject.c:hackcheck): never one of
+   a class whose MRO is Python classes and object */
+static bool
+object_setattr_applies(PyTypeObject *tp)
+{
+    PyObject *mro = tp->tp_mro;
+    Py_ssize_t i;
+    if (mro == NULL || !PyTuple_Check(mro))
+        return false;
+    for (i = 0; i < PyTuple_GET_SIZE(mro); i++) {
+        PyTypeObject *b = (PyTypeObject *)PyTuple_GET_ITEM(mro, i);
+        if (b != &PyBaseObject_Type &&
+            (!PyType_Check(b) || !(b->tp_flags & Py_TPFLAGS_HEAPTYPE) ||
+             (b->tp_setattro != PyObject_GenericSetAttr &&
+              b->tp_setattro != psyco_slot_tp_setattro)))
+            return false;
+    }
+    return true;
+}
+
 /* store_kind's for a store into a member: the descriptor with bit 1 set,
    never a function's address, which is in the code, nor another kind */
 #define SLOT_KIND(descr) ((void *)((uintptr_t)(descr) | 2))
@@ -2610,24 +2752,41 @@ slot_member(PyTypeObject *tp, PyObject *descr)
    descriptor for the name), SLOT_KIND for a member slot_member writes
    inline, else tp_setattro. A class attribute whose type is a heap type
    counts as a data descriptor: that type may gain __set__ without the
-   class's guard seeing it. Assigns the version tag first. */
+   class's guard seeing it. Assigns the version tag first.
+   With 'generic_only', for object.__setattr__ and __delattr__, which
+   ignore tp_setattro: as if it were PyObject_GenericSetAttr, or
+   cimpl_object_setattr where their check of the class (hackcheck) might
+   refuse it. */
 static void *
-store_kind(PyTypeObject *tp, PyObject *name)
+store_kind(PyTypeObject *tp, PyObject *name, bool generic_only)
 {
     PyObject *descr = NULL;
+    setattrofunc setattro = tp->tp_setattro;
+    if (generic_only && !object_setattr_applies(tp))
+        return (void *)cimpl_object_setattr;
+    if (generic_only)
+        setattro = PyObject_GenericSetAttr;
     if (le_type_dict(tp) != NULL)
         descr = _PyType_Lookup(tp, name); /* borrowed */
-    if (tp->tp_setattro == PyObject_GenericSetAttr &&
-        slot_member(tp, descr) != NULL)
+    if (setattro == PyObject_GenericSetAttr && slot_member(tp, descr) != NULL)
         return SLOT_KIND(descr);
-    if (tp->tp_setattro != PyObject_GenericSetAttr ||
+    if (setattro != PyObject_GenericSetAttr ||
         (tp->tp_dictoffset <= 0 && !has_managed_values(tp)) ||
         le_type_dict(tp) == NULL)
-        return tp->tp_setattro;
+        return setattro;
     if (descr != NULL && ((Py_TYPE(descr)->tp_flags & Py_TPFLAGS_HEAPTYPE) ||
                           Py_TYPE(descr)->tp_descr_set != NULL))
-        return tp->tp_setattro;
+        return setattro;
     return (void *)cimpl_instance_dict_set;
+}
+
+/* A store of object.__setattr__ or __delattr__ ignores tp_setattro: its
+   guard is not shared with other stores' where tp_setattro isn't the
+   generic one */
+static bool
+store_bypasses(PyTypeObject *tp, bool generic_only)
+{
+    return generic_only && tp->tp_setattro != PyObject_GenericSetAttr;
 }
 
 /* The guard of every store site of 'name' on 'tp' compiled to do 'kind'
@@ -2635,15 +2794,18 @@ store_kind(PyTypeObject *tp, PyObject *name)
    ever holds a state of the type in which store_kind gives 'kind', so any
    of those sites may set it to such a state. A record (dict_record). */
 static attr_guard_t *
-store_guard(PyTypeObject *tp, PyObject *name, void *kind, bool create)
+store_guard(PyTypeObject *tp, PyObject *name, void *kind, bool bypass,
+            bool create)
 {
-    static PyObject *guards = NULL; /* (type, name, kind) -> capsule address */
+    /* (type, name, kind, bypass) -> capsule address */
+    static PyObject *guards = NULL;
     PyObject *key;
     attr_guard_t *guard;
     bool made;
     if (guards == NULL && (guards = PyDict_New()) == NULL)
         return NULL;
-    key = Py_BuildValue("(kOk)", (unsigned long)tp, name, (unsigned long)kind);
+    key = Py_BuildValue("(kOki)", (unsigned long)tp, name, (unsigned long)kind,
+                        (int)bypass);
     if (key == NULL)
         return NULL;
     guard = dict_record(guards, key, sizeof(attr_guard_t), create, &made);
@@ -2669,13 +2831,31 @@ cimpl_store_type_changed(PyObject *obj, PyObject *name, PyObject *value)
     PyTypeObject *tp = Py_TYPE(obj);
     attr_guard_t *guard;
     enable_version_tag(tp);
-    guard = store_guard(tp, name, store_kind(tp, name), false);
+    guard = store_guard(tp, name, store_kind(tp, name, false), false, false);
     LE_STAT(psyco_stat_store_type_changes++);
     if (guard != NULL)
         store_guard_set(guard, tp);
     else if (PyErr_Occurred())
         return -1;
     return PyObject_SetAttr(obj, name, value);
+}
+
+/* the same for object.__setattr__ or __delattr__ */
+static int
+cimpl_generic_store_type_changed(PyObject *obj, PyObject *name,
+                                 PyObject *value)
+{
+    PyTypeObject *tp = Py_TYPE(obj);
+    attr_guard_t *guard;
+    enable_version_tag(tp);
+    guard = store_guard(tp, name, store_kind(tp, name, true),
+                        store_bypasses(tp, true), false);
+    LE_STAT(psyco_stat_store_type_changes++);
+    if (guard != NULL)
+        store_guard_set(guard, tp);
+    else if (PyErr_Occurred())
+        return -1;
+    return cimpl_object_setattr(obj, name, value);
 }
 
 /* a store to the first argument of an __init__: likely the next empty slot.
@@ -3042,18 +3222,21 @@ PsycoInstance_Widen(PsycoObject *po, vinfo_t *v)
    added later). An instance dict store on a class with shared keys
    (keys_inline, which a replay repeats) is inline_store. For a class
    without shared keys, a store into an existing combined dict uses the
-   name's hash computed now.
+   name's hash computed now. slot_tp_setattro's __setattr__ or
+   __delattr__, a Python function, is called directly, with the instance
+   and the value as they are, behind a guard of the method.
    Respawns: the kind and the type's attribute are read through the log,
    so a replay compiles what the compile did, with a guard of its own, as
    generic_getattr's. */
 static bool
 heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
-             vinfo_t *v)
+             vinfo_t *v, bool generic_only)
 {
     static attr_guard_t respawn_guard; /* written for trashed code only */
     struct {
         void *kind; /* store_kind's */
         PyObject *descr;
+        long bypass;
     } seen;
     void *kind;
     PyObject *descr;
@@ -3061,12 +3244,16 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
     vinfo_t *vd, *vv, *r;
     condition_code_t cc;
     int slot = -1; /* a virtual instance's, where it takes the value */
+    bool hook; /* __setattr__ or __delattr__, called with them as they are */
     enable_version_tag(tp);
-    seen.kind = store_kind(tp, name);
+    seen.kind = store_kind(tp, name, generic_only);
     seen.descr = _PyType_Lookup(tp, name); /* borrowed */
+    seen.bypass = store_bypasses(tp, generic_only);
     LE_LOG_READ(po, seen, type_witness(tp));
     kind = seen.kind;
     descr = seen.descr;
+    hook = !generic_only && psyco_slot_tp_setattro != NULL &&
+           kind == (void *)psyco_slot_tp_setattro;
     /* before the guard is chosen, as generic_getattr's: taken back; or,
        one whose home has no slot for the name, written back, to be stored
        into as a compact one is */
@@ -3086,7 +3273,7 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
         slot = v != NULL && kind == (void *)cimpl_instance_dict_set
                    ? instance_takes(po, obj, name, v)
                    : -1;
-        if (slot == -2 || (slot == -1 && !compute_vinfo(obj, po)))
+        if (slot == -2 || (slot == -1 && !hook && !compute_vinfo(obj, po)))
             return false;
         extra_assert(slot < 0 || instance_home(obj) == NULL ||
                      slot < instance_room(obj));
@@ -3110,7 +3297,7 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
                 vinfo_decref(vs, po);
             }
         }
-        if (slot < 0 && !compute_vinfo(obj, po))
+        if (slot < 0 && !hook && !compute_vinfo(obj, po))
             return false;
         if (slot >= 0 && PsycoInstance_IsVirtual(v) &&
             !instance_compact(po, v))
@@ -3124,7 +3311,7 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
        before the guard, and before the inline store's checks. An int or a
        float, which a compact slot may take unboxed, is made later if at
        all: making one never collects. */
-    if (v != NULL && !PsycoInstance_IsVirtual(obj) &&
+    if (v != NULL && !hook && !PsycoInstance_IsVirtual(obj) &&
         !(PsycoInstance_IsCompact(obj) &&
           (PsycoInstance_IsCompact(v) || boxes_without_gc(v))) &&
         !compute_vinfo(v, po))
@@ -3134,7 +3321,7 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
     if (is_respawning(po))
         guard = &respawn_guard;
     else {
-        guard = store_guard(tp, name, kind, true);
+        guard = store_guard(tp, name, kind, seen.bypass != 0, true);
         if (guard == NULL)
             OUT_OF_MEMORY();
         if (kind == SLOT_KIND(descr))
@@ -3148,8 +3335,39 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
     if (cc == CC_ERROR)
         return false;
     if (runtime_condition_f(po, cc)) {
-        r = psyco_generic_call(po, cimpl_store_type_changed, CfCommonIntZeroOk,
-                               v ? "vlv" : "vll", obj, (long)name, v);
+        r = psyco_generic_call(po,
+                               generic_only ? cimpl_generic_store_type_changed
+                                            : cimpl_store_type_changed,
+                               CfCommonIntZeroOk, v ? "vlv" : "vll", obj,
+                               (long)name, v);
+        return r != NULL;
+    }
+    if (hook) {
+        PyObject *f;
+        int found = hook_lookup(po, tp, (char *)&tp->tp_setattro + !v,
+                                v != NULL ? s_setattr : s_delattr, &f);
+        if (found < 0)
+            return false;
+        if (found > 0 && f != NULL && PyFunction_Check(f)) {
+            vinfo_t *args[2];
+            Py_INCREF(name);
+            args[0] =
+                vinfo_new(CompileTime_NewSk(sk_new((long)name, SkFlagPyObj)));
+            args[1] = v;
+            r = psyco_call_special_n(po, f, obj, args, v ? 2 : 1, NULL);
+            vinfo_decref(args[0], po);
+            if (r == NULL)
+                return false;
+            vinfo_decref(r, po);
+            return true;
+        }
+        /* object's, which slot_tp_setattro calls as Python code would */
+        if (found > 0 && f != NULL && Py_TYPE(f) == &PyWrapperDescr_Type &&
+            ((PyWrapperDescrObject *)f)->d_wrapped ==
+                (void *)PyObject_GenericSetAttr)
+            return heap_setattr(po, obj, tp, name, v, true);
+        r = Psyco_META3(po, kind, CfCommonIntZeroOk, v ? "vlv" : "vll", obj,
+                        (long)name, v);
         return r != NULL;
     }
     if (PsycoInstance_IsVirtual(obj))
@@ -3225,9 +3443,10 @@ static PyTypeObject *plain_class;
    and freed by its dealloc, as is every class in its MRO but object, so
    making one real is the allocation and its attributes, and dropping one
    unmade runs no other C; attribute access is the generic one, which
-   compiled loads and stores do; no finaliser or __del__ would run when it
-   dies; its attributes live where heap_setattr stores them; and its
-   instances can be made (not abstract). */
+   compiled loads and stores do, or __getattr__, __getattribute__,
+   __setattr__ or __delattr__ defined in Python, which they call; no finaliser
+   or __del__ would run when it dies; its attributes live where heap_setattr
+   stores them; and its instances can be made (not abstract). */
 DEFINEFN
 bool
 PsycoInstance_TemplateOk(PyTypeObject *tp)
@@ -3252,8 +3471,11 @@ PsycoInstance_TemplateOk(PyTypeObject *tp)
         tp->tp_weaklistoffset != p->tp_weaklistoffset ||
         (tp->tp_flags & layout) != (p->tp_flags & layout) ||
         tp->tp_alloc != p->tp_alloc || tp->tp_free != p->tp_free ||
-        tp->tp_getattro != PyObject_GenericGetAttr ||
-        tp->tp_setattro != PyObject_GenericSetAttr ||
+        (tp->tp_getattro != PyObject_GenericGetAttr &&
+         tp->tp_getattro != psyco_slot_tp_getattr_hook &&
+         tp->tp_getattro != psyco_slot_tp_getattro) ||
+        (tp->tp_setattro != PyObject_GenericSetAttr &&
+         tp->tp_setattro != psyco_slot_tp_setattro) ||
         tp->tp_finalize != NULL || tp->tp_del != NULL ||
         !(tp->tp_dictoffset > 0 || has_managed_values(tp)) ||
         tp->tp_mro == NULL || !PyTuple_Check(tp->tp_mro))
@@ -4798,6 +5020,28 @@ vinfo_t *
 PsycoCompact_Value(PsycoObject *po, vinfo_t *w, vinfo_t *lender)
 {
     return compact_value(po, w, lender);
+}
+
+DEFINEFN
+vinfo_t *
+PsycoCompact_ValueTaken(PsycoObject *po, vinfo_t *w)
+{
+    vinfo_t *block;
+    condition_code_t cc = compact_tagged(po, w);
+    if (cc == CC_ERROR)
+        return NULL;
+    /* the block's path compiled first, so that the merge points after
+       it have its form where a later block would join a real object
+       (dispatcher.c:compact_joins_real) */
+    if (!runtime_condition_t(po, cc)) {
+        vinfo_incref(w);
+        w->source = add_rtref(w->source);
+        return w;
+    }
+    block = integer_add_i(po, w, -LE_COMPACT_TAG, true);
+    if (block == NULL)
+        return NULL;
+    return block_value(po, block, NULL, true);
 }
 
 DEFINEFN
@@ -6447,8 +6691,8 @@ mega_fill(PyTypeObject *tp, PyObject *name)
     if (le_type_dict(tp) == NULL)
         return NULL;
     descr = _PyType_Lookup(tp, name); /* borrowed; assigns the tag */
-    kind = load_kind(tp, name);
-    skind = store_kind(tp, name);
+    kind = load_kind(tp, name, false);
+    skind = store_kind(tp, name, false);
     if (!version_tag_valid(tp))
         return NULL;
     fresh.tp = tp;
@@ -6471,7 +6715,7 @@ mega_fill(PyTypeObject *tp, PyObject *name)
         fresh.load = MEGA_INSTANCE;
     }
 #endif
-    if (kind == LOAD_GENERIC ||
+    if (KIND_TAG(kind) != 0 ||
         (kind != NULL && (Py_TYPE(kind)->tp_flags & Py_TPFLAGS_HEAPTYPE) &&
          PyDescr_IsData(kind)))
         fresh.load = MEGA_GENERIC;
@@ -6800,7 +7044,7 @@ PsycoObject_SetAttr(PsycoObject *po, vinfo_t *o, vinfo_t *vattrname,
     }
     /* a heap type's tp_setattro can change: read it only behind a guard */
     if ((tp->tp_flags & Py_TPFLAGS_HEAPTYPE) && tp->tp_setattro != NULL) {
-        bool ok = heap_setattr(po, o, tp, name, v);
+        bool ok = heap_setattr(po, o, tp, name, v, false);
         Py_DECREF(name);
         return ok;
     }
@@ -7067,6 +7311,53 @@ PsycoObject_SelfIter(PsycoObject *po, vinfo_t *obj)
     return obj;
 }
 
+/* A call of object.__getattribute__, __setattr__ or __delattr__, known
+   now, with a name known now (wrapperdescr_call, then wrap_binaryfunc,
+   wrap_setattr or wrap_delattr): the generic load or store, compiled, so
+   that the instance stays as it is. Any other call of a wrapper is
+   CPython's. */
+static vinfo_t *
+pwrapperdescr_call(PsycoObject *po, vinfo_t *func, vinfo_t *args, vinfo_t *kw)
+{
+    PyWrapperDescrObject *d;
+    vinfo_t *self, *vname;
+    PyObject *name;
+    PyTypeObject *tp;
+    int n = PsycoTuple_Load(args), r;
+    bool del;
+    if (!is_compiletime(func->source) || n < 2 || !psyco_knowntobe(kw, 0))
+        goto generic;
+    d = (PyWrapperDescrObject *)CompileTime_Get(func->source)->value;
+    if (object_hook((PyObject *)d, NULL) == NULL)
+        goto generic;
+    self = PsycoTuple_GET_ITEM(args, 0);
+    vname = PsycoTuple_GET_ITEM(args, 1);
+    if (!is_compiletime(vname->source))
+        goto generic;
+    name = (PyObject *)CompileTime_Get(vname->source)->value;
+    if (!PyUnicode_CheckExact(name))
+        goto generic;
+    if (d->d_wrapped == (void *)PyObject_GenericGetAttr && n == 2)
+        return generic_getattr(po, self, vname, PyObject_GenericGetAttr);
+    del = strcmp(d->d_base->name, "__delattr__") == 0;
+    if (n != (del ? 2 : 3))
+        goto generic;
+    r = Psyco_NeedTypeMega(po, self, &tp);
+    if (r < 0)
+        return NULL;
+    if (r > 0 && (tp->tp_flags & Py_TPFLAGS_HEAPTYPE)) {
+        bool ok;
+        Py_INCREF(name);
+        PyUnicode_InternInPlace(&name);
+        ok = heap_setattr(po, self, tp, name,
+                          del ? NULL : PsycoTuple_GET_ITEM(args, 2), true);
+        Py_DECREF(name);
+        return ok ? psyco_vi_None() : NULL;
+    }
+generic:
+    return psyco_residual_call(po, PyObject_Call, func, args, kw);
+}
+
 INITIALIZATIONFN
 void
 psy_object_init(void)
@@ -7074,6 +7365,7 @@ psy_object_init(void)
     /* associate the Python implementation of some functions with
        the one from Psyco */
     Psyco_DefineMeta(PyObject_GenericGetAttr, PsycoObject_GenericGetAttr);
+    Psyco_DefineCallMeta(&PyWrapperDescr_Type, pwrapperdescr_call);
     if (PyType_Ready(&MegaWitness_Type) < 0)
         OUT_OF_MEMORY();
     Psyco_DefineMeta(PyRangeIter_Type.tp_iter, PsycoObject_SelfIter);
@@ -7086,6 +7378,13 @@ psy_object_init(void)
     INIT_SVIRTUAL(psyco_link_or_none, compute_link, direct_compute_link, 0, 1,
                   NW_FORCE);
     template_name = PyUnicode_InternFromString("<lejit template>");
+    s_getattr = PyUnicode_InternFromString("__getattr__");
+    s_getattribute = PyUnicode_InternFromString("__getattribute__");
+    s_setattr = PyUnicode_InternFromString("__setattr__");
+    s_delattr = PyUnicode_InternFromString("__delattr__");
+    if (s_getattr == NULL || s_getattribute == NULL || s_setattr == NULL ||
+        s_delattr == NULL)
+        OUT_OF_MEMORY();
     plain_class = (PyTypeObject *)PyObject_CallFunction(
         (PyObject *)&PyType_Type, "s(O){}", "le_plain",
         (PyObject *)&PyBaseObject_Type);

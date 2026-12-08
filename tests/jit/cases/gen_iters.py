@@ -1,7 +1,9 @@
 # Iterators and the builtins over them, with generated metas:
 # PyObject_SelfIter (tp_iter of sequence and range iterators, object.c),
-# callable and hasattr (bltinmodule.c). iter, next, chr and ord stay C
-# calls; their cases check the paths anyway.
+# callable and hasattr (bltinmodule.c). chr and ord stay C calls, as do
+# iter and next but of an instance whose class defines __iter__ or
+# __next__ in Python (python_iterators.py); their cases check the paths
+# anyway.
 
 
 def msg(f, *a, **k):

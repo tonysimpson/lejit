@@ -385,8 +385,9 @@ le_layout_current(le_layout_t *l);
 EXTERNFN int
 le_block_move(le_compact_t *c, le_layout_t *to);
 #if ALL_CHECKS
-/* blocks moved to a wider layout (le_block_move), for tests */
-EXTERNVAR long le_stat_block_moves;
+/* blocks moved to a wider layout (le_block_move), and blocks made real
+   (le_compact_real), for tests */
+EXTERNVAR long le_stat_block_moves, le_stat_blocks_real;
 #endif
 /* le_layout_dict: the layout of compact dicts of 'keys' (borrowed, kept
    for good by the caller), 'made' of them made at once, in blocks of

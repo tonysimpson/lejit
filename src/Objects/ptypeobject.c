@@ -2,11 +2,13 @@
  * typeobject.c's slot functions for special methods defined in Python
  * (slot_nb_add and the rest of SLOT1BINFULL, the in-place SLOT1 ones, the
  * SLOT0 unary ones, slot_tp_richcompare, slot_mp_subscript,
- * slot_mp_ass_subscript, slot_tp_call, slot_tp_iter, slot_sq_length,
+ * slot_mp_ass_subscript, slot_tp_call, slot_tp_iter, slot_tp_iternext,
+ * slot_sq_length, slot_nb_bool, slot_sq_contains, slot_tp_hash,
  * slot_tp_init): a user's __add__, __iadd__, __getitem__, __call__,
- * __iter__, __len__ or __init__ called from compiled code is a direct call
- * of the compiled function, as CALL_FUNCTION's, instead of the residual
- * slot function entering it from C through the eval hook.
+ * __iter__, __next__, __len__, __bool__, __contains__, __hash__ or __init__
+ * called from compiled code is a direct call of the compiled function, as
+ * CALL_FUNCTION's, instead of the residual slot function entering it from C
+ * through the eval hook.
  *
  * The slot functions are static in typeobject.c: their addresses are read
  * from a class made at start-up (probe_slots), as Psyco did for
@@ -26,13 +28,13 @@
  * else it is binary_rest, CPython's end of SLOT1BINFULL with the types as
  * they are then.
  *
- * The calls of operators' methods, __len__ for len() and __init__ for a
- * class call may be inlined: what the slot function does with the result
- * (a NotImplemented test, the reflected call, the result's checks) is a
- * step (psyfunc.h:inline_step_fn), run after the direct call or, from the
- * continuation, once the inlined body has returned into the instruction.
- * There the step also does what the layers above the meta would have
- * done: an operator's rest once both methods declined
+ * The calls of operators' methods, __len__ for len(), __next__ for
+ * FOR_ITER and __init__ for a class call may be inlined: what the slot
+ * function does with the result (a NotImplemented test, the reflected call,
+ * the result's checks) is a step (psyfunc.h:inline_step_fn), run after the
+ * direct call or, from the continuation, once the inlined body has returned
+ * into the instruction. There the step also does what the layers above the
+ * meta would have done: an operator's rest once both methods declined
  * (pabstract.c:PsycoNumber_Declined), len()'s int. The other metas' calls
  * are never inlined.
  */
@@ -42,6 +44,10 @@
 #include "ptupleobject.h"
 #include "../initialize.h"
 #include "../psyfunc.h"
+
+DEFINEVAR getattrofunc psyco_slot_tp_getattr_hook = NULL;
+DEFINEVAR getattrofunc psyco_slot_tp_getattro = NULL;
+DEFINEVAR setattrofunc psyco_slot_tp_setattro = NULL;
 
 /* the slot functions, from probe_slots; NULL if not found */
 typedef struct {
@@ -105,8 +111,9 @@ static PyObject *richcmp_name[6], *init_name;
 static richcmpfunc slot_tp_richcompare;
 
 /* The special method 'name' of tp (a heap type, through whose slot the
-   call came), at key 'key': 1 with *f the function (NULL: none), 0 if
-   the method isn't a plain function (the caller calls the slot function),
+   call came), at key 'key': 1 with *f the function (NULL: none), 0 with *f
+   the method if it isn't a plain function (the caller calls the slot
+   function, or handles None itself),
    2 on the path where the type changed (the repair is emitted: the caller
    calls the slot function), -1 on error. */
 static int
@@ -124,18 +131,17 @@ special_method(PsycoObject *po, PyTypeObject *tp, void *key, PyObject *name,
             return -1;
         return 2;
     }
-    if (descr != NULL && !PyFunction_Check(descr))
-        return 0;
     *f = descr;
-    return 1;
+    return descr == NULL || PyFunction_Check(descr) ? 1 : 0;
 }
 
 /* call_unbound(1, f, self, {args}): a direct call of f with self and
    'n' more arguments and the keywords 'kw' (NULL: none), compiled
    separately (see the header) */
-static vinfo_t *
-call_special_n(PsycoObject *po, PyObject *f, vinfo_t *self, vinfo_t **arg,
-               int n, vinfo_t *kw)
+DEFINEFN
+vinfo_t *
+psyco_call_special_n(PsycoObject *po, PyObject *f, vinfo_t *self,
+                     vinfo_t **arg, int n, vinfo_t *kw)
 {
     vinfo_t *vf, *args, *r;
     int i;
@@ -157,7 +163,7 @@ call_special_n(PsycoObject *po, PyObject *f, vinfo_t *self, vinfo_t **arg,
 static vinfo_t *
 call_special(PsycoObject *po, PyObject *f, vinfo_t *self, vinfo_t *arg)
 {
-    return call_special_n(po, f, self, &arg, arg != NULL, NULL);
+    return psyco_call_special_n(po, f, self, &arg, arg != NULL, NULL);
 }
 
 /* r, or exactly psyco_vi_NotImplemented() on the path where it is
@@ -557,8 +563,8 @@ pslot_tp_call(PsycoObject *po, vinfo_t *self, vinfo_t *args, vinfo_t *kw)
             goto generic;
     }
     if (m != NULL)
-        return call_special_n(po, m, self, &PsycoTuple_GET_ITEM(args, 0), n,
-                              kw);
+        return psyco_call_special_n(po, m, self, &PsycoTuple_GET_ITEM(args, 0),
+                                    n, kw);
 generic:
     return psyco_generic_call(po, slot_tp_call, CfCommonNewRefPyObject, "vvv",
                               self, args, kw);
@@ -567,7 +573,7 @@ generic:
 /* slot_tp_iter: __iter__ looked up on the type, called with self; None or
    no __iter__ (not iterable, or iterated by __getitem__) is the slot
    function's */
-static getiterfunc slot_tp_iter;
+DEFINEVAR getiterfunc psyco_slot_tp_iter;
 static PyObject *iter_name;
 
 static vinfo_t *
@@ -588,8 +594,53 @@ pslot_tp_iter(PsycoObject *po, vinfo_t *self)
     if (m != NULL)
         return call_special(po, m, self, NULL);
 generic:
-    return psyco_generic_call(po, slot_tp_iter, CfCommonNewRefPyObject, "v",
-                              self);
+    return psyco_generic_call(po, psyco_slot_tp_iter, CfCommonNewRefPyObject,
+                              "v", self);
+}
+
+/* slot_tp_iternext: __next__ looked up on the type, called with self,
+   whose call_method raises AttributeError for a missing method: the slot
+   function then, as for a __next__ that isn't a plain function. Its
+   call may be inlined into FOR_ITER, which a StopIteration from it then
+   ends (pycompiler.c:psyco_pycompiler_mainloop). */
+DEFINEVAR iternextfunc psyco_slot_tp_iternext;
+static PyObject *next_name;
+
+/* __next__'s result is the slot's, and FOR_ITER's when inlined there */
+static vinfo_t *
+next_step(PsycoObject *po, vinfo_t *r, long no, vinfo_t **saved, bool inlined)
+{
+    return r;
+}
+
+static vinfo_t *
+pslot_tp_iternext(PsycoObject *po, vinfo_t *self)
+{
+    PyTypeObject *ts = Psyco_KnownType(self);
+    PyObject *m = NULL;
+    struct inline_step_s step;
+    if (ts == NULL || po->pr.class_unchecked)
+        goto generic;
+    switch (special_method(po, ts, &ts->tp_iternext, next_name, &m)) {
+        case 1:
+            break;
+        case -1:
+            return NULL;
+        default:
+            goto generic;
+    }
+    if (m == NULL)
+        goto generic;
+    step.fn = next_step;
+    step.no = 0;
+    step.nsaved = 0;
+    return psyco_call_with_step(
+        po, m, self, NULL, 0, &step,
+        po->pr.inline_op == (const void *)PsycoIter_Next &&
+            po->pr.inline_a == self);
+generic:
+    return psyco_generic_call(po, psyco_slot_tp_iternext, CfCommonIterNext,
+                              "v", self);
 }
 
 static vinfo_t *
@@ -615,7 +666,7 @@ pslot_mp_ass_subscript(PsycoObject *po, vinfo_t *self, vinfo_t *key,
         goto generic;
     args[0] = key;
     args[1] = value;
-    r = call_special_n(po, m, self, args, value != NULL ? 2 : 1, NULL);
+    r = psyco_call_special_n(po, m, self, args, value != NULL ? 2 : 1, NULL);
     if (r == NULL)
         return NULL;
     vinfo_decref(r, po);
@@ -702,6 +753,366 @@ pslot_sq_length(PsycoObject *po, vinfo_t *self)
 generic:
     return psyco_generic_call(po, slot_sq_length, CfCommonPySSizeTResult, "v",
                               self);
+}
+
+/* PsycoInstance_GenIter's question: whether every class in tp's MRO but
+   object is a heap class, so that no consumer takes the object by a C
+   type's fast path (a set's or a dict's) instead of iterating it, and its
+   only __len__ is a Python one */
+static bool
+mro_all_heap(PyTypeObject *tp)
+{
+    PyObject *mro = tp->tp_mro;
+    Py_ssize_t i, n;
+    if (mro == NULL || !PyTuple_Check(mro))
+        return false;
+    n = PyTuple_GET_SIZE(mro);
+    for (i = 0; i < n; i++) {
+        PyTypeObject *b = (PyTypeObject *)PyTuple_GET_ITEM(mro, i);
+        if (b != &PyBaseObject_Type && !(b->tp_flags & Py_TPFLAGS_HEAPTYPE))
+            return false;
+    }
+    return true;
+}
+
+static PyObject *length_hint_name;
+
+DEFINEFN int
+PsycoInstance_GenIter(PsycoObject *po, vinfo_t *self, int sizes, vinfo_t **it)
+{
+    PyTypeObject *ts = Psyco_KnownType(self);
+    PyObject *m = NULL, *hint;
+    PyCodeObject *co;
+    void *iter, *len_sq = NULL, *len_mp = NULL;
+    vinfo_t *r;
+    int i;
+    if (ts == NULL || po->pr.class_unchecked || !Psyco_SlotsMutable(ts) ||
+        psyco_slot_tp_iter == NULL || !mro_all_heap(ts))
+        return 0;
+    switch (Psyco_TypeSlot(po, ts, &ts->tp_iter, &iter)) {
+        case 1:
+            break;
+        case -1:
+            return -1;
+        default:
+            return 0;
+    }
+    if (iter != (void *)psyco_slot_tp_iter)
+        return 0;
+    switch (special_method(po, ts, &ts->tp_iter, iter_name, &m)) {
+        case 1:
+            break;
+        case -1:
+            return -1;
+        default:
+            return 0;
+    }
+    if (m == NULL)
+        return 0;
+    co = (PyCodeObject *)PyFunction_GET_CODE(m);
+    if ((co->co_flags & (CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR |
+                         CO_ITERABLE_COROUTINE)) != CO_GENERATOR ||
+        co->co_argcount != 1 || co->co_kwonlyargcount != 0)
+        return 0;
+    if (sizes > 0) {
+        switch (
+            Psyco_TypeSlot(po, ts, &ts->tp_as_sequence->sq_length, &len_sq)) {
+            case 1:
+                break;
+            case -1:
+                return -1;
+            default:
+                return 0;
+        }
+        switch (
+            Psyco_TypeSlot(po, ts, &ts->tp_as_mapping->mp_length, &len_mp)) {
+            case 1:
+                break;
+            case -1:
+                return -1;
+            default:
+                return 0;
+        }
+        /* asked for only where __len__ raised TypeError, or there is none */
+        switch (special_method(po, ts, (char *)&ts->tp_iter + 1,
+                               length_hint_name, &hint)) {
+            case 1:
+                break;
+            case -1:
+                return -1;
+            default:
+                return 0;
+        }
+        if (hint != NULL)
+            return 0;
+        if (len_sq == NULL && len_mp == NULL)
+            sizes = 0;
+    }
+    r = call_special(po, m, self, NULL);
+    if (r == NULL)
+        return -1;
+    for (i = 0; i < sizes; i++) {
+        vinfo_t *n = PsycoObject_Size(po, self);
+        if (n != NULL) {
+            vinfo_decref(n, po);
+            continue;
+        }
+        switch (runtime_NON_NULL_t(
+            po, PycException_Matches(po, PyExc_TypeError))) {
+            case true:
+                PycException_Clear(po);
+                break;
+            default:
+                vinfo_decref(r, po);
+                return -1;
+        }
+    }
+    *it = r;
+    return 1;
+}
+
+/* slot_nb_bool: __bool__ looked up on the type, called with self, its
+   result a bool. A missing __bool__ (the class lost it: __len__ is then
+   called) and one that isn't a plain function (None) are the slot
+   function's. */
+static inquiry slot_nb_bool;
+static PyObject *bool_name;
+
+/* slot_nb_bool's error for a result that isn't a bool */
+static int
+cimpl_bool_result_error(PyObject *self, PyObject *res)
+{
+#ifdef LE_MSG_BOOL_RETURNED_NON_BOOL_QUALIFIED
+    PyErr_Format(PyExc_TypeError, LE_MSG_BOOL_RETURNED_NON_BOOL_QUALIFIED,
+                 Py_TYPE(self), Py_TYPE(res));
+#else
+    (void)self;
+    PyErr_Format(PyExc_TypeError, LE_MSG_BOOL_RETURNED_NON_BOOL,
+                 Py_TYPE(res)->tp_name);
+#endif
+    return -1;
+}
+
+/* __bool__'s step: 1 for True, 0 for False, else the error (saved: self).
+   r isn't in the frame, so its type can't be promoted: one not known is
+   compared with True and False. */
+static vinfo_t *
+bool_step(PsycoObject *po, vinfo_t *r, long no, vinfo_t **saved, bool inlined)
+{
+    PyTypeObject *t = Psyco_KnownType(r);
+    condition_code_t cc;
+    vinfo_t *x = NULL;
+    (void)no;
+    (void)inlined;
+    if (t == &PyBool_Type) {
+        cc = integer_cmp_i(po, r, (long)Py_True, Py_EQ);
+        if (cc != CC_ERROR)
+            x = psyco_vinfo_condition(po, cc);
+        goto done;
+    }
+    if (t == NULL) {
+        cc = integer_cmp_i(po, r, (long)Py_True, Py_EQ);
+        if (cc == CC_ERROR)
+            goto done;
+        if (runtime_condition_t(po, cc)) {
+            x = psyco_vi_One();
+            goto done;
+        }
+        cc = integer_cmp_i(po, r, (long)Py_False, Py_EQ);
+        if (cc == CC_ERROR)
+            goto done;
+        if (runtime_condition_t(po, cc)) {
+            x = psyco_vi_Zero();
+            goto done;
+        }
+    }
+    psyco_generic_call(po, cimpl_bool_result_error,
+                       CfReturnTypeInt | CfPyErrAlways, "vv", saved[0], r);
+done:
+    vinfo_decref(r, po);
+    return x;
+}
+
+static vinfo_t *
+pslot_nb_bool(PsycoObject *po, vinfo_t *self)
+{
+    PyTypeObject *ts = Psyco_KnownType(self);
+    PyObject *m = NULL;
+    struct inline_step_s step;
+    if (ts == NULL || ts->tp_as_number == NULL || po->pr.class_unchecked)
+        goto generic;
+    switch (
+        special_method(po, ts, &ts->tp_as_number->nb_bool, bool_name, &m)) {
+        case 1:
+            break;
+        case -1:
+            return NULL;
+        default:
+            goto generic;
+    }
+    if (m == NULL)
+        goto generic;
+    step.fn = bool_step;
+    step.no = 0;
+    step.nsaved = 1;
+    step.saved[0] = self;
+    return psyco_call_with_step(po, m, self, NULL, 0, &step, false);
+generic:
+    return psyco_generic_call(po, slot_nb_bool, CfCommonInquiry, "v", self);
+}
+
+/* the truth of a special method's result, as PyObject_IsTrue; its type
+   is known only where the method's body was compiled with it */
+static vinfo_t *
+result_truth(PsycoObject *po, vinfo_t *r)
+{
+    vinfo_t *x;
+    if (r == NULL)
+        return NULL;
+    if (Psyco_KnownType(r) != NULL)
+        x = PsycoObject_IsTrue(po, r);
+    else
+        x = psyco_generic_call(po, PyObject_IsTrue, CfCommonInquiry, "v", r);
+    vinfo_decref(r, po);
+    return x;
+}
+
+/* slot_sq_contains: __contains__ looked up on the type and called with
+   self and the value, its result's truth the answer; None raises. With no
+   __contains__ (gone since the slot was set) the slot function iterates
+   self. */
+static objobjproc slot_sq_contains;
+static PyObject *contains_name;
+
+static vinfo_t *
+pslot_sq_contains(PsycoObject *po, vinfo_t *self, vinfo_t *value)
+{
+    PyTypeObject *ts = Psyco_KnownType(self);
+    PyObject *m = NULL;
+    if (ts == NULL || ts->tp_as_sequence == NULL || po->pr.class_unchecked)
+        goto generic;
+    switch (special_method(po, ts, &ts->tp_as_sequence->sq_contains,
+                           contains_name, &m)) {
+        case 1:
+            break;
+        case 0:
+            if (m != Py_None)
+                goto generic;
+            PycException_SetTypeFormat(po, PyExc_TypeError,
+                                       LE_MSG_NOT_CONTAINER, NULL, ts, NULL);
+            return NULL;
+        case -1:
+            return NULL;
+        default:
+            goto generic;
+    }
+    if (m == NULL)
+        goto generic;
+    return result_truth(po, call_special(po, m, self, value));
+generic:
+    return psyco_generic_call(po, slot_sq_contains, CfCommonIntBoolOrError,
+                              "vv", self, value);
+}
+
+/* slot_tp_hash: __hash__ looked up on the type and called with self, its
+   result made a hash by cimpl_hash_result; None, or none, is
+   PyObject_HashNotImplemented's error */
+static hashfunc slot_tp_hash;
+static PyObject *hash_name;
+
+static Py_hash_t
+cimpl_hash_result(PyObject *res)
+{
+    Py_ssize_t h;
+    if (!PyLong_Check(res)) {
+        PyErr_SetString(PyExc_TypeError, LE_MSG_HASH_NOT_INT);
+        return -1;
+    }
+    /* outside a Py_hash_t's range, int's own hash mixes it */
+    h = PyLong_AsSsize_t(res);
+    if (h == -1 && PyErr_Occurred()) {
+        PyErr_Clear();
+        h = PyLong_Type.tp_hash(res);
+    }
+    return h == -1 ? -2 : h;
+}
+
+/* cimpl_hash_result, done here for a virtual int, whose word is its value,
+   and an id int, an address: its own hash */
+static vinfo_t *
+hash_of_result(PsycoObject *po, vinfo_t *r)
+{
+    vinfo_t *w;
+    condition_code_t cc;
+    if (PsycoLong_IsId(r) || PsycoLong_IsVirtual(r)) {
+        w = r->array->items[iLONG_VALUE];
+        if (!PsycoLong_IsId(r)) {
+            cc = integer_cmp_i(po, w, -1, Py_EQ);
+            if (cc == CC_ERROR)
+                return NULL;
+            if (runtime_condition_f(po, cc))
+                return vinfo_new(CompileTime_New(-2));
+        }
+        vinfo_incref(w);
+        return w;
+    }
+    return psyco_generic_call(
+        po, cimpl_hash_result,
+        CfReturnTypeLong | CfPyErrIfMinus1 | CfNoBlock | CfNoPython, "v", r);
+}
+
+static vinfo_t *
+unhashable(PsycoObject *po, PyTypeObject *tp)
+{
+    PycException_SetTypeFormat(po, PyExc_TypeError, LE_MSG_UNHASHABLE, NULL,
+                               tp, NULL);
+    return NULL;
+}
+
+static vinfo_t *
+pslot_tp_hash(PsycoObject *po, vinfo_t *self)
+{
+    PyTypeObject *ts = Psyco_KnownType(self);
+    PyObject *m = NULL;
+    vinfo_t *r, *h;
+    if (ts == NULL || po->pr.class_unchecked)
+        goto generic;
+    switch (special_method(po, ts, &ts->tp_hash, hash_name, &m)) {
+        case 1:
+            break;
+        case 0:
+            if (m != Py_None)
+                goto generic;
+            return unhashable(po, ts);
+        case -1:
+            return NULL;
+        default:
+            goto generic;
+    }
+    if (m == NULL)
+        return unhashable(po, ts);
+    r = call_special(po, m, self, NULL);
+    if (r == NULL)
+        return NULL;
+    h = hash_of_result(po, r);
+    vinfo_decref(r, po);
+    return h;
+generic:
+    return psyco_generic_call(po, slot_tp_hash,
+                              CfReturnTypeLong | CfPyErrIfMinus1, "v", self);
+}
+
+/* PyObject_HashNotImplemented, a class's tp_hash where it sets __hash__ to
+   None */
+static vinfo_t *
+phash_not_implemented(PsycoObject *po, vinfo_t *self)
+{
+    PyTypeObject *ts = Psyco_KnownType(self);
+    if (ts == NULL)
+        return psyco_generic_call(po, PyObject_HashNotImplemented,
+                                  CfReturnTypeLong | CfPyErrIfMinus1, "v",
+                                  self);
+    return unhashable(po, ts);
 }
 
 /* type_call(tp, args, NULL) for a heap class with no vectorcall whose
@@ -1048,7 +1459,13 @@ probe_slots(void)
         PyDict_SetItemString(d, "__setitem__", Py_True) < 0 ||
         PyDict_SetItemString(d, "__call__", Py_True) < 0 ||
         PyDict_SetItemString(d, "__iter__", Py_True) < 0 ||
-        PyDict_SetItemString(d, "__len__", Py_True) < 0)
+        PyDict_SetItemString(d, "__next__", Py_True) < 0 ||
+        PyDict_SetItemString(d, "__len__", Py_True) < 0 ||
+        PyDict_SetItemString(d, "__bool__", Py_True) < 0 ||
+        PyDict_SetItemString(d, "__contains__", Py_True) < 0 ||
+        PyDict_SetItemString(d, "__hash__", Py_True) < 0 ||
+        PyDict_SetItemString(d, "__getattr__", Py_True) < 0 ||
+        PyDict_SetItemString(d, "__setattr__", Py_True) < 0)
         goto done;
     t = PyObject_CallFunction((PyObject *)&PyType_Type, "s(O)O", "le_slots",
                               (PyObject *)&PyBaseObject_Type, d);
@@ -1057,6 +1474,36 @@ probe_slots(void)
 done:
     Py_DECREF(d);
     return (PyTypeObject *)t;
+}
+
+/* slot_tp_getattro: what slot_tp_getattr_hook makes a class's
+   tp_getattro once a load finds it has __getattribute__ and no
+   __getattr__; NULL if not found */
+static getattrofunc
+probe_getattro(void)
+{
+    PyObject *d = PyDict_New(), *t = NULL, *obj = NULL, *r = NULL;
+    PyObject *len = PyDict_GetItemString(PyEval_GetBuiltins(), "len");
+    getattrofunc f = NULL;
+    if (d == NULL || len == NULL ||
+        PyDict_SetItemString(d, "__getattribute__", len) < 0)
+        goto done;
+    t = PyObject_CallFunction((PyObject *)&PyType_Type, "s(O)O", "le_getattro",
+                              (PyObject *)&PyBaseObject_Type, d);
+    if (t == NULL || !PyType_Check(t))
+        goto done;
+    obj = PyObject_CallFunctionObjArgs(t, NULL);
+    if (obj != NULL)
+        r = PyObject_GetAttrString(obj, "x"); /* len("x") */
+    if (r != NULL)
+        f = ((PyTypeObject *)t)->tp_getattro;
+done:
+    Py_XDECREF(r);
+    Py_XDECREF(obj);
+    Py_XDECREF(d);
+    PyErr_Clear();
+    /* t is held for good, as probe_slots' */
+    return f;
 }
 
 INITIALIZATIONFN
@@ -1104,13 +1551,34 @@ psy_typeobject_init(void)
     if (slot_tp_call != NULL)
         Psyco_DefineMeta(slot_tp_call, pslot_tp_call);
     iter_name = slot_name("__iter__");
-    slot_tp_iter = t->tp_iter;
-    if (slot_tp_iter != NULL)
-        Psyco_DefineMeta(slot_tp_iter, pslot_tp_iter);
+    psyco_slot_tp_iter = t->tp_iter;
+    if (psyco_slot_tp_iter != NULL)
+        Psyco_DefineMeta(psyco_slot_tp_iter, pslot_tp_iter);
+    next_name = slot_name("__next__");
+    psyco_slot_tp_iternext = t->tp_iternext;
+    if (psyco_slot_tp_iternext != NULL)
+        Psyco_DefineMeta(psyco_slot_tp_iternext, pslot_tp_iternext);
     len_name = slot_name("__len__");
+    length_hint_name = slot_name("__length_hint__");
     slot_sq_length = t->tp_as_sequence->sq_length;
     if (slot_sq_length != NULL)
         Psyco_DefineMeta(slot_sq_length, pslot_sq_length);
+    bool_name = slot_name("__bool__");
+    slot_nb_bool = t->tp_as_number->nb_bool;
+    if (slot_nb_bool != NULL)
+        Psyco_DefineMeta(slot_nb_bool, pslot_nb_bool);
+    contains_name = slot_name("__contains__");
+    slot_sq_contains = t->tp_as_sequence->sq_contains;
+    if (slot_sq_contains != NULL)
+        Psyco_DefineMeta(slot_sq_contains, pslot_sq_contains);
+    hash_name = slot_name("__hash__");
+    slot_tp_hash = t->tp_hash;
+    if (slot_tp_hash != NULL)
+        Psyco_DefineMeta(slot_tp_hash, pslot_tp_hash);
+    Psyco_DefineMeta(PyObject_HashNotImplemented, phash_not_implemented);
+    psyco_slot_tp_getattr_hook = t->tp_getattro;
+    psyco_slot_tp_getattro = probe_getattro();
+    psyco_slot_tp_setattro = t->tp_setattro;
     /* t is held for good: a class is in reference cycles, which freeing
        it would leave to the user's next gc.collect() */
 }

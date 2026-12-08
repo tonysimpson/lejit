@@ -1224,6 +1224,43 @@ def SUM_COMPLEX_COMPENSATED():
 
 
 @probe
+def LIST_INIT_SIZES():
+    """list(x) calls x.__len__ twice: before extending and for the length
+    hint (run)"""
+    calls = []
+
+    class A(object):
+        def __iter__(self):
+            return iter(())
+
+        def __len__(self):
+            calls.append(1)
+            return 0
+
+    list(A())
+    if len(calls) not in (1, 2):
+        raise Unanswered('list(x) called __len__ %d times' % len(calls))
+    return len(calls) == 2, 'list(x) called __len__ %d times' % len(calls)
+
+
+@probe
+def TUPLE_LENGTH_HINT():
+    """tuple(x) calls x.__len__ (run)"""
+    calls = []
+
+    class A(object):
+        def __iter__(self):
+            return iter(())
+
+        def __len__(self):
+            calls.append(1)
+            return 0
+
+    tuple(A())
+    return bool(calls), 'tuple(x) called __len__ %d times' % len(calls)
+
+
+@probe
 def SUM_EXACT_NUMBERS():
     """sum([1e100, True, -1e100]) loses the True, which leaves the float
     loop; where that loop adds no int compensated, it can't be seen, and

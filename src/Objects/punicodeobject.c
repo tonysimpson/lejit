@@ -22,6 +22,7 @@
 #include "psliceobject.h"
 #include "pmethodobject.h"
 #include "ptupleobject.h"
+#include "ptypeobject.h"
 #include "../pycodegen.h"
 #include "../psyfunc.h"
 #include "../Python/pycheader.h"
@@ -1734,7 +1735,15 @@ punicode_join(PsycoObject *po, vinfo_t *self, vinfo_t *x)
     vinfo_t *list, *r;
     PyTypeObject *tp;
     le_layout_t *l;
-    int fuse = psyco_genexpr_fuse(po, x);
+    int fuse = PsycoInstance_GenIter(po, x, 0, &list);
+    if (fuse < 0)
+        return NULL;
+    if (fuse > 0) {
+        r = punicode_join(po, self, list);
+        vinfo_decref(list, po);
+        return r;
+    }
+    fuse = psyco_genexpr_fuse(po, x);
     if (fuse < 0)
         return NULL;
     if (fuse > 0) {
