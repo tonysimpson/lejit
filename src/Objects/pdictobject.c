@@ -743,10 +743,67 @@ PsycoDict_NewTable(PsycoObject *po, long presize)
 
 /* hash(key) as a dict takes it, raising CPython's error for a key it
    can't hash; a run-time word */
+/* whether a dict wraps a TypeError hashing its key, as CPython's
+   dict_unhashable_type does: found at start-up */
+static bool unhashable_wrapped = false;
+
+static void
+cimpl_dict_unhashable(PyObject *key)
+{
+    PyObject *t, *v, *tb;
+    if (!PyErr_ExceptionMatches(PyExc_TypeError))
+        return;
+    PyErr_Fetch(&t, &v, &tb);
+    PyErr_NormalizeException(&t, &v, &tb);
+    PyErr_Format(PyExc_TypeError, "cannot use '%T' as a dict key (%S)", key,
+                 v);
+    Py_XDECREF(t);
+    Py_XDECREF(v);
+    Py_XDECREF(tb);
+}
+
+static bool
+unhashable_wrap_found(void)
+{
+    PyObject *d = PyDict_New(), *k = PyList_New(0), *t, *v, *tb, *s;
+    bool found = false;
+    if (d != NULL && k != NULL && PyDict_Contains(d, k) < 0 &&
+        PyErr_ExceptionMatches(PyExc_TypeError)) {
+        PyErr_Fetch(&t, &v, &tb);
+        PyErr_NormalizeException(&t, &v, &tb);
+        s = v != NULL ? PyObject_Str(v) : NULL;
+        found = s != NULL && PyUnicode_CompareWithASCIIString(
+                                 s,
+                                 "cannot use 'list' as a dict key "
+                                 "(unhashable type: 'list')") == 0;
+        Py_XDECREF(s);
+        Py_XDECREF(t);
+        Py_XDECREF(v);
+        Py_XDECREF(tb);
+    }
+    PyErr_Clear();
+    Py_XDECREF(d);
+    Py_XDECREF(k);
+    return found;
+}
+
 static vinfo_t *
 dict_hash(PsycoObject *po, vinfo_t *key)
 {
-    return PsycoObject_Hash(po, key);
+    /* a str's or bytes' hash runs no Python: a call that may would make
+       the frame's virtual values real */
+    PyTypeObject *tk = Psyco_KnownType(key);
+    vinfo_t *h = tk == &PyUnicode_Type || tk == &PyBytes_Type
+                     ? psyco_generic_call(po, tk->tp_hash,
+                                          CfReturnTypeLong | CfPyErrIfMinus1 |
+                                              CfNoPython | CfNoBlock,
+                                          "v", key)
+                     : PsycoObject_Hash(po, key);
+    if (h == NULL && unhashable_wrapped && PycException_Occurred(po) &&
+        PycException_IsPython(po) && PycException_AtRunTime(po))
+        psyco_generic_call(po, cimpl_dict_unhashable,
+                           CfReturnTypeVoid | CfPyErrAlways, "v", key);
+    return h;
 }
 
 /* the word a lookup gives C for key, which the frame keeps alive: a
@@ -901,11 +958,13 @@ key_eq(PsycoObject *po, vinfo_t *start, vinfo_t *key)
    made here as a compiled call: a run-time index, -1 where v doesn't
    hold key; PSYCO_ITEM_REAL where v was made real meanwhile (for the
    caller's real path, which may hash and compare again); NULL on an
-   error. 'store': the probe of a store (le_dict_lookup_store). */
+   error. 'store': the probe of a store (le_dict_lookup_store). *pword is
+   given again after an ==, which may have made key real. */
 static vinfo_t *
 table_find(PsycoObject *po, vinfo_t *v, vinfo_t *key, vinfo_t *hash,
-           vinfo_t *word, bool store)
+           vinfo_t **pword, bool store)
 {
+    vinfo_t *word = *pword;
     vinfo_t *block = v->array->items[iCOMPACT_BLOCK];
     vinfo_t *r, *ix = NULL, *table = NULL, *sk = NULL, *start = NULL;
     vinfo_t *eq = NULL, *mask;
@@ -933,6 +992,10 @@ table_find(PsycoObject *po, vinfo_t *v, vinfo_t *key, vinfo_t *hash,
         goto fail;
     eq = key_eq(po, start, key);
     if (eq == NULL)
+        goto fail;
+    vinfo_decref(word, po);
+    word = *pword = key_word(po, key);
+    if (word == NULL)
         goto fail;
     u = table_unchanged(po, v, table, ix, sk);
     if (u < 0) {
@@ -1034,17 +1097,17 @@ table_wanted(vinfo_t *v)
 }
 
 /* KeyError(key), as _PyErr_SetKeyError raises it */
-static int
+static void
 cimpl_key_error(PyObject *key)
 {
     _PyErr_SetKeyError(key);
-    return -1;
 }
 
 static vinfo_t *
 key_error(PsycoObject *po, vinfo_t *key)
 {
-    psyco_generic_call(po, cimpl_key_error, CfCommonIntZeroOk, "v", key);
+    psyco_generic_call(po, cimpl_key_error, CfReturnTypeVoid | CfPyErrAlways,
+                       "v", key);
     return NULL;
 }
 
@@ -1067,9 +1130,9 @@ table_read(PsycoObject *po, vinfo_t *v, vinfo_t *key, int op, vinfo_t *dflt)
         vinfo_xdecref(word, po);
         return k < 0 ? NULL : PSYCO_ITEM_REAL;
     }
-    ix = table_find(po, v, key, hash, word, false);
+    ix = table_find(po, v, key, hash, &word, false);
     vinfo_decref(hash, po);
-    vinfo_decref(word, po);
+    vinfo_xdecref(word, po);
     if (ix == NULL || ix == PSYCO_ITEM_REAL)
         return ix;
     cc = integer_cmp_i(po, ix, 0, Py_LT);
@@ -1117,7 +1180,7 @@ table_store(PsycoObject *po, vinfo_t *v, vinfo_t *key, vinfo_t *value)
         vinfo_xdecref(word, po);
         return k < 0 ? NULL : PSYCO_ITEM_REAL;
     }
-    ix = table_find(po, v, key, hash, word, true);
+    ix = table_find(po, v, key, hash, &word, true);
     if (ix == NULL || ix == PSYCO_ITEM_REAL) {
         r = ix;
         goto done;
@@ -1147,7 +1210,7 @@ done:
     if (ix != PSYCO_ITEM_REAL)
         vinfo_xdecref(ix, po);
     vinfo_decref(hash, po);
-    vinfo_decref(word, po);
+    vinfo_xdecref(word, po);
     return r;
 }
 
@@ -1185,7 +1248,7 @@ table_take(PsycoObject *po, vinfo_t *v, vinfo_t *key, int op, vinfo_t *dflt)
         vinfo_xdecref(word, po);
         return k < 0 ? NULL : PSYCO_ITEM_REAL;
     }
-    ix = table_find(po, v, key, hash, word, op == TABLE_SETDEFAULT);
+    ix = table_find(po, v, key, hash, &word, op == TABLE_SETDEFAULT);
     if (ix == NULL || ix == PSYCO_ITEM_REAL) {
         r = ix;
         goto done;
@@ -1243,7 +1306,7 @@ done:
     if (ix != PSYCO_ITEM_REAL)
         vinfo_xdecref(ix, po);
     vinfo_decref(hash, po);
-    vinfo_decref(word, po);
+    vinfo_xdecref(word, po);
     return r;
 }
 
@@ -1262,6 +1325,9 @@ bool
 PsycoDict_TableStore(PsycoObject *po, vinfo_t *d, vinfo_t *key, vinfo_t *value)
 {
     vinfo_t *r = table_store(po, d, key, value);
+    /* a display's dict joins the frame only once made: a call while it
+       is filled, finding no compact instance there, said none was */
+    po->pr.instances = 1;
     if (r == PSYCO_ITEM_REAL)
         return psyco_generic_call(po, PyDict_SetItem, CfCommonIntZeroOk, "vvv",
                                   d, key, value) != NULL;
@@ -2901,6 +2967,7 @@ psy_dictobject_init(void)
         dict_new_presized = NULL;
     define_str_probes();
     table_init();
+    unhashable_wrapped = unhashable_wrap_found();
     dict_pop_flags = dict_method_flags("pop");
     if (table_form_on() &&
         (dict_pop_flags == METH_FASTCALL || dict_pop_flags == METH_VARARGS))

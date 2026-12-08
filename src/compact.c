@@ -4350,30 +4350,95 @@ fail:
 
 /* the real dict of table block c, given its entries in order with their
    hashes */
+/* whether entry i's key may run Python to compare with another key of
+   its hash, which CPython compared when it was stored and the table did
+   without */
+static bool
+dict_entry_compares(le_dict_table_t *t, Py_ssize_t i)
+{
+    Py_hash_t hash = t->hashes[i];
+    size_t perturb = (size_t)hash, j = (size_t)hash & t->mask;
+    if (word_eq_plain(t->entries[2 * i], 0))
+        return false;
+    for (;;) {
+        int32_t ix = t->indices[j];
+        if (ix == LE_DKIX_EMPTY)
+            return false;
+        if (ix >= 0 && ix != i && t->hashes[ix] == hash)
+            return true;
+        perturb >>= DICT_PERTURB_SHIFT;
+        j = (j * 5 + perturb + 1) & t->mask;
+    }
+}
+
+/* The real dict, filled in entry order. A key that would run Python to
+   compare with another of its hash is put in first as a stand-in, a
+   new object(), which compares by identity alone, and then put in its
+   entry's place: filling runs no __eq__ the table didn't. With nothing
+   deleted while it fills, the real dict's entries are in the order put
+   in. */
 static int
 dict_table_fill(le_compact_t *c, le_layout_t *l, PyObject *face, le_fill_t *f)
 {
     le_dict_table_t *t = LE_DICT_TABLE(c);
-    Py_ssize_t i;
+    Py_ssize_t i, n = 0, m = 0;
+    /* the keys stood in for, and their places */
+    PyObject **held = NULL;
+    Py_ssize_t *at = NULL;
+    int r = 0;
     (void)l;
-    for (i = 0; i < t->nentries; i++) {
-        PyObject *key, *value;
-        int r;
+    for (i = 0; r == 0 && i < t->nentries; i++) {
+        PyObject *key, *value, *put;
         if (t->entries[2 * i] == 0)
             continue;
         key = slot_value(LE_SLOT_OBJECT, t->entries[2 * i], f);
-        if (key == NULL)
-            return -1;
+        if (key == NULL) {
+            r = -1;
+            break;
+        }
+        put = key;
+        if (dict_entry_compares(t, i)) {
+            if (held == NULL) {
+                held = PyMem_New(PyObject *, t->nentries);
+                at = PyMem_New(Py_ssize_t, t->nentries);
+            }
+            put = held == NULL || at == NULL
+                      ? NULL
+                      : PyBaseObject_Type.tp_alloc(&PyBaseObject_Type, 0);
+            if (put == NULL) {
+                Py_DECREF(key);
+                PyErr_NoMemory();
+                r = -1;
+                break;
+            }
+            Py_INCREF(key);
+            held[m] = key;
+            at[m++] = n;
+        }
         value = slot_value(LE_SLOT_OBJECT, t->entries[2 * i + 1], f);
         r = value == NULL
                 ? -1
-                : _PyDict_SetItem_KnownHash(face, key, value, t->hashes[i]);
+                : _PyDict_SetItem_KnownHash(face, put, value, t->hashes[i]);
+        if (put != key)
+            Py_DECREF(put);
         Py_DECREF(key);
         Py_XDECREF(value);
-        if (r < 0)
-            return -1;
+        n++;
     }
-    return 0;
+    for (i = 0; i < m; i++) {
+        if (r == 0) {
+            le_dictkeys_t *keys =
+                (le_dictkeys_t *)((PyDictObject *)face)->ma_keys;
+            PyObject **slot = le_dict_key_slot(keys, at[i]), *old = *slot;
+            *slot = held[i];
+            Py_DECREF(old);
+        }
+        else
+            Py_DECREF(held[i]);
+    }
+    PyMem_Free(held);
+    PyMem_Free(at);
+    return r;
 }
 
 static PyObject *

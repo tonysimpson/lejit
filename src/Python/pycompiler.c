@@ -5454,6 +5454,16 @@ compute_and_raise_exception(PsycoObject *po)
         return true;
 }
 
+DEFINEFN
+bool
+PycException_AtRunTime(PsycoObject *po)
+{
+    if (!compute_and_raise_exception(po))
+        return false;
+    clear_pseudo_exception(po);
+    return true;
+}
+
 /* min_max (bltinmodule.c) without key or default, one item at a time */
 static PyObject *
 cimpl_minmax_step(PyObject *best, PyObject *item, long op)

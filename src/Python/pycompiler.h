@@ -131,6 +131,11 @@ PycException_SetVInfo(PsycoObject *po, PyObject *e, vinfo_t *v);
 /* checking for the Python class of an exception */
 EXTERNFN vinfo_t *
 PycException_Matches(PsycoObject *po, PyObject *e);
+/* the Python exception raised, set at run time, as C code finds an error
+   it is given, and no longer raised while compiling; false on an error
+   (raised) */
+EXTERNFN bool
+PycException_AtRunTime(PsycoObject *po);
 
 PSY_INLINE bool
 PycException_Is(PsycoObject *po, source_virtual_t *sv)
