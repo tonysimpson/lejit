@@ -2570,6 +2570,7 @@ PsycoDict_StrKey(vinfo_t *mp, vinfo_t *key)
 {
     PyTypeObject *tk = Psyco_KnownType(key);
     return dict_get_fn != NULL && !is_shaped(mp) &&
+           !PsycoInstance_IsCompact(mp) &&
            Psyco_KnownType(mp) == &PyDict_Type &&
            (tk == NULL || tk == &PyUnicode_Type);
 }
