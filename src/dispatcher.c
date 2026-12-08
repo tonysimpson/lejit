@@ -2606,34 +2606,10 @@ compatible_diff(vinfo_array_t **result, vinfo_t *a)
    in 'b' may still be resolved against them (fz_compatible_array). */
 static vinfo_array_t *compatible_real_forms = NullArray;
 
-/* the state and merge point psyco_compatible compares */
-static PsycoObject *compatible_po;
+/* the merge point psyco_compatible compares at */
 static mergepoint_t *compatible_mp;
 /* the live state's frame_obj word, unset (a compile-time NULL) */
 static vinfo_t *compatible_word_unset;
-
-/* whether a block compiled at the merge point has a local that holds 'a'
-   as a compact block, or held a compact block anywhere but in a local (a
-   generator compiled into the loop keeps one in its frame, which may be
-   a local's too): that path has its own version there, which a state
-   that differs from it elsewhere doesn't join a real version to replace,
-   as a real object reached only now and then (the None ending a list)
-   would make the block real on every pass */
-static bool
-compatible_has_compact_form(vinfo_t *a)
-{
-    PsycoObject *po = compatible_po;
-    int i;
-    if (po == NULL || compatible_mp == NULL)
-        return false;
-    if (compatible_mp->compact_inner)
-        return true;
-    for (i = 0; i < le_code_nlocals(po->pr.co) && i < 64; i++)
-        if (LOC_LOCALS_PLUS[i] == a &&
-            (compatible_mp->compact_locals & ((uint64_t)1 << i)))
-            return true;
-    return false;
-}
 
 static bool
 compact_joins_real(vinfo_t *a, Source bsource, int bcount,
@@ -2644,12 +2620,11 @@ compact_joins_real(vinfo_t *a, Source bsource, int bcount,
     /* compact_real gives a new reference, to an object; not where 'b'
        may be NULL, a local that may be unbound, as a dead one is at a
        loop head (mergepoints.c:_bound_pass). Below the merge point's cap
-       the block gets its own version, and past it not where the block
-       has a compact version here: either way it would be made real on
-       every pass to join this one */
+       the block gets its own version: joining, it would be made real on
+       every pass */
     if ((bsource & (RunTime_NoRef | RunTime_NonNeg | RunTime_MaybeNull)) !=
             0 ||
-        !mp_capped(compatible_mp) || compatible_has_compact_form(a))
+        !mp_capped(compatible_mp))
         return false;
     compatible_diff(result, a);
     if (bcount == 0)
@@ -3187,7 +3162,10 @@ made_real_when_dead(vinfo_t *vi)
    real there: it is the object CPython holds in that local anyway, and
    then psyco_forget_dead_vars drops what is known about it, so states
    that differ only in it share a block. A virtual instance is made
-   compact instead, with what it reaches. Otherwise a big function's loop
+   compact instead, with what it reaches, but not at a loop head, where
+   its new form would split the loop's versions there once more, which
+   past the cap a live block would join only made real on every pass.
+   Otherwise a big function's loop
    heads keep one block per combination of what its dead locals held
    (re's parser: a character set's list and its bound append method,
    kept after use). Not before the cap: making real costs an allocation
@@ -3211,6 +3189,8 @@ psyco_make_dead_virtuals_real(PsycoObject *po, mergepoint_t *mp)
         if (!made_real_when_dead(vi))
             continue;
         if (PsycoInstance_IsVirtual(vi)) {
+            if (mp->loop_head)
+                continue;
             vinfo_array_t *a = array_new(1);
             int r;
             vinfo_incref(vi);
@@ -3688,6 +3668,62 @@ psyco_forget_layouts(PsycoObject *po, global_entries_t *ge)
     return changed;
 }
 
+/* whether local i of block snapshot 'b' is a real object, maybe NULL (a
+   dead local unbound on another path), that a compact block made real
+   joins */
+static bool
+snapshot_holds_real(vinfo_array_t *b, int i)
+{
+    vinfo_t *v = INDEX_LOC_LOCALS_PLUS + i < b->count
+                     ? b->items[INDEX_LOC_LOCALS_PLUS + i]
+                     : NULL;
+    return v != NULL && is_runtime(v->source) &&
+           (v->source & (RunTime_NoRef | RunTime_NonNeg)) == 0;
+}
+
+/* At the cap: each local that is a compact block here and a real object
+   in some block at this merge point is made real, as joining that block
+   would make it (compact_joins_real): otherwise locals that are each a
+   block on some passes and real on others, dead ones too, keep a version
+   per combination past the cap. */
+static bool
+make_compact_locals_real(PsycoObject *po, global_entries_t *ge)
+{
+    int n = le_code_nlocals(po->pr.co), nblocks = ge_count(ge);
+    int i, k;
+    vinfo_array_t **snapshots = NULL;
+    bool changed = false;
+    for (i = 0; i < n; i++) {
+        vinfo_t *v = LOC_LOCALS_PLUS[i];
+        if (v == NULL || !PsycoInstance_IsCompact(v))
+            continue;
+        if (snapshots == NULL) {
+            snapshots = PyMem_Calloc(nblocks + 1, sizeof(*snapshots));
+            if (snapshots == NULL)
+                OUT_OF_MEMORY();
+        }
+        for (k = 0; k < nblocks; k++) {
+            FrozenPsycoObject *fpo = &ge_blocks(ge)[k]->snapshot;
+            if (snapshots[k] == NULL) {
+                snapshots[k] = array_new(fz_top_array_count(fpo));
+                fz_unfreeze(snapshots[k], fpo);
+            }
+            if (snapshot_holds_real(snapshots[k], i)) {
+                psyco_unfix(po, v);
+                changed = true;
+                break;
+            }
+        }
+    }
+    if (snapshots != NULL) {
+        for (k = 0; k < nblocks; k++)
+            if (snapshots[k] != NULL)
+                array_delete(snapshots[k], NULL);
+        PyMem_Free(snapshots);
+    }
+    return changed;
+}
+
 /* The cap's generalisation (vcompiler.c:mp_capped), in the
    locals only.
    - The value of each virtual int or bool becomes run-time
@@ -3749,6 +3785,7 @@ psyco_forget_values(PsycoObject *po, global_entries_t *ge)
             want[i] = sk->value;
     }
     varies_at(ge, nlocals, want, varies);
+    changed |= make_compact_locals_real(po, ge);
 
     for (i = 0; i < nlocals; i++) {
         vinfo_t *a = LOC_LOCALS_PLUS[i];
@@ -4094,7 +4131,6 @@ psyco_compatible(PsycoObject *po, mergepoint_t *mp)
     psyco_park_offer(NULL, NULL); /* the state may change from here */
     for (i = 0; i < le_code_nlocals(po->pr.co); i++) canonical_int(po, i);
     compatible_drop_unused = !le_compiler()->keep_facts;
-    compatible_po = po;
     compatible_mp = mp;
     compatible_word_unset = psyco_frame_obj_word(po);
     if (compatible_word_unset != NULL &&
