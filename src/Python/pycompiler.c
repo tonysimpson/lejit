@@ -1876,10 +1876,25 @@ handler_drops_exception(PyCodeObject *co, int handler)
 #undef LOADS_E
 }
 
+/* an inlined frame called by FOR_ITER for the next item, whose
+   StopIteration ends the loop (LE_INLINE_CONT_ITER) */
+static bool
+level_ends_loop(PsycoObject *po)
+{
+    vinfo_t *cont;
+    if (!po->pr.inline_depth)
+        return false;
+    cont = LOC_INLINING->array->items[LOC_INLINE_CONT];
+    return cont != NULL &&
+           (CompileTime_Get(cont->array->items[LE_CONT_TAIL]->source)->value &
+            LE_INLINE_CONT_ITER) != 0;
+}
+
 /* Whether an exception raised now puts the frame's locals in its entry's
    frame now: not if this frame catches it (caught_here), nor for an
-   inlined frame whose caller drops it unseen. A frame it leaves has them
-   as they are when it leaves. */
+   inlined frame whose caller drops it unseen, as FOR_ITER does a
+   StopIteration (tested at run time). A frame it leaves has them as they
+   are when it leaves. */
 static bool
 locals_wanted_now(PsycoObject *po)
 {
@@ -1892,6 +1907,10 @@ locals_wanted_now(PsycoObject *po)
 #endif
     if (!po->pr.inline_depth)
         return !caught_here(po);
+    if (level_ends_loop(po) &&
+        runtime_NON_NULL_t(
+            po, PycException_Matches(po, PyExc_StopIteration)) == true)
+        return false;
     co = psyco_level_code(po, 0);
 #if LE_HAS_EXCEPTION_TABLE
     /* the machine frame's handler for its call, in its code */
@@ -9133,8 +9152,16 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
                               : psyco_gen_inline_next(po, iter, &v);
             if (inlined < 0)
                 break;
-            if (inlined == 0)
+            if (inlined == 0) {
+                /* a Python __next__ may be inlined, its body returning
+                   into the instruction's end */
+                po->pr.inline_tail = LE_INLINE_CONT_ITER;
+                po->pr.inline_op = (const void *)PsycoIter_Next;
+                po->pr.inline_a = iter;
                 v = PsycoIter_Next(po, iter);
+                po->pr.inline_tail = 0;
+                po->pr.inline_op = NULL;
+            }
             if (inlined == 3)
                 inlined = 0; /* stepped as PsycoIter_Next steps */
             if (inlined == 1 || (inlined == 0 && v != NULL)) {
@@ -9144,6 +9171,9 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
             else {
                 if (inlined == 0) {
                     extra_assert(PycException_Occurred(po));
+                    /* __next__'s body inlined: its end is the loop's */
+                    if (PycException_Is(po, &EInline))
+                        break;
                     /* catch PyExc_StopIteration */
                     v = PycException_Matches(po, PyExc_StopIteration);
                     if (runtime_NON_NULL_t(po, v) != true)
@@ -11548,6 +11578,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             vinfo_t *cont = v->array->items[LOC_INLINE_CONT];
             /* a generator compiled into its consumer's loop */
             bool gen = psyco_generator_mode(po) == GENEXPR_INLINED;
+            bool ends_loop = level_ends_loop(po);
             bool ran_python;
             int left_place;
             if (PycException_Is(po, &EYield)) {
@@ -11711,6 +11742,25 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 clear_pseudo_exception(po);
                 need_reference(po, inline_result);
                 continue;
+            }
+
+            /* a StopIteration from FOR_ITER's __next__ ends the loop, as
+               FOR_ITER's own test does, adding no traceback entry */
+            if (ends_loop && PycException_IsPython(po)) {
+                int stop = runtime_NON_NULL_t(
+                    po, PycException_Matches(po, PyExc_StopIteration));
+                if (stop < 0)
+                    break;
+                if (stop) {
+                    PycException_Clear(po);
+                    if (!LE_HAS_FOR_ITER_EXIT_KEEPS_ITER)
+                        POP_DECREF();
+                    po->pr.next_instr =
+                        le_instr(le_code(po->pr.co), po->pr.next_instr).target;
+                    opcode = FOR_ITER;
+                    at_jump_target = 1;
+                    continue;
+                }
             }
 
             /* stack unwind goes on in the parent frame */
