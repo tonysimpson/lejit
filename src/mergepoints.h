@@ -29,6 +29,10 @@ struct mergepoint_s {
     /* bit i (i < 64): a block compiled here has local i as a compact
        block (vcompiler.c:mp_new_block, dispatcher.c:compact_joins_real) */
     uint64_t compact_locals;
+    /* a block compiled here held a compact block elsewhere than as a
+       local: on the stack, or inside another value, such as a generator
+       compiled into the loop here keeps in its frame */
+    bool compact_inner;
     /* the locals dead here (mergepoints.c:_find_dead_locals): 'ndead'
        ints in the report, 'dead_at' ints from this merge point; read each
        with psyco_dead_local */
