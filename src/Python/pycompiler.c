@@ -5606,23 +5606,6 @@ compute_and_raise_exception(PsycoObject *po)
         return true;
 }
 
-/* min_max (bltinmodule.c) without key or default, one item at a time */
-static PyObject *
-cimpl_minmax_step(PyObject *best, PyObject *item, long op)
-{
-    if (best != NULL) {
-        int c = PyObject_RichCompareBool(item, best, (int)op);
-        if (c < 0)
-            return NULL;
-        if (c == 0) {
-            Py_INCREF(best);
-            return best;
-        }
-    }
-    Py_INCREF(item);
-    return item;
-}
-
 /* dict_merge_from_seq2's step on 'item', the item at 'index', into 'd':
    a list or tuple of two is its key and value. Anything else goes through
    CPython's own loop, after 'index' pairs into a dict of their own, so
@@ -10142,11 +10125,13 @@ compile_functions_and_returns(PsycoObject *po, int opcode, int oparg,
                 else if (mode == GENEXPR_ALL)
                     v = psyco_vi_Py_True();
                 else if (mode == GENEXPR_MIN || mode == GENEXPR_MAX ||
-                         mode == GENEXPR_MIN_KEY || mode == GENEXPR_MAX_KEY) {
-                    v = psyco_minmax_result(po, po->vlocals.items[slot + 1]);
-                    if (v == NULL)
-                        break;
-                }
+                         mode == GENEXPR_MIN_KEY || mode == GENEXPR_MAX_KEY)
+                    v = psyco_vi_None();
+                else if (mode == GENEXPR_MIN_SEEN ||
+                         mode == GENEXPR_MAX_SEEN ||
+                         mode == GENEXPR_MIN_KEY_SEEN ||
+                         mode == GENEXPR_MAX_KEY_SEEN)
+                    v = PsycoTuple_New(1, &po->vlocals.items[slot + 1]);
 #if LE_HAS_SUM_COMPENSATED
                 else if (mode == GENEXPR_SUM_FLOAT ||
                          mode == GENEXPR_SUM_COMPLEX) {
@@ -10258,27 +10243,44 @@ compile_functions_and_returns(PsycoObject *po, int opcode, int oparg,
                 vinfo_decref(*count, po);
                 *count = x;
             }
-            else if (mode == GENEXPR_MIN_KEY || mode == GENEXPR_MAX_KEY) {
-                if (!psyco_minmax_key_step(
-                        po, mode == GENEXPR_MIN_KEY ? Py_LT : Py_GT,
-                        po->vlocals.items[slot + 3],
+            else if (mode == GENEXPR_MIN || mode == GENEXPR_MAX ||
+                     mode == GENEXPR_MIN_KEY || mode == GENEXPR_MAX_KEY ||
+                     mode == GENEXPR_MIN_SEEN || mode == GENEXPR_MAX_SEEN ||
+                     mode == GENEXPR_MIN_KEY_SEEN ||
+                     mode == GENEXPR_MAX_KEY_SEEN) {
+                bool keyed = mode == GENEXPR_MIN_KEY ||
+                             mode == GENEXPR_MAX_KEY ||
+                             mode == GENEXPR_MIN_KEY_SEEN ||
+                             mode == GENEXPR_MAX_KEY_SEEN;
+                bool is_min = mode == GENEXPR_MIN || mode == GENEXPR_MIN_KEY ||
+                              mode == GENEXPR_MIN_SEEN ||
+                              mode == GENEXPR_MIN_KEY_SEEN;
+                bool seen = mode == GENEXPR_MIN_SEEN ||
+                            mode == GENEXPR_MAX_SEEN ||
+                            mode == GENEXPR_MIN_KEY_SEEN ||
+                            mode == GENEXPR_MAX_KEY_SEEN;
+                if (!psyco_minmax_step(
+                        po, is_min ? Py_LT : Py_GT,
+                        keyed ? po->vlocals.items[slot + 3] : NULL, seen,
                         &po->vlocals.items[slot + 1],
                         &po->vlocals.items[slot + 2], v, &x))
                     goto step_failed;
+                /* the code after the first item is another version, the
+                   best's kind known in it */
+                if (!seen) {
+                    vinfo_decref(po->vlocals.items[slot], po);
+                    po->vlocals.items[slot] = vinfo_new(CompileTime_NewSk(
+                        sk_new(keyed ? (is_min ? GENEXPR_MIN_KEY_SEEN
+                                               : GENEXPR_MAX_KEY_SEEN)
+                                     : (is_min ? GENEXPR_MIN_SEEN
+                                               : GENEXPR_MAX_SEEN),
+                               SkFlagFixed)));
+                }
                 /* the item, then its key, as min_max drops them */
                 POP_DECREF();
                 vinfo_xdecref(x, po);
                 PUSH(psyco_vi_None());
                 goto fine;
-            }
-            else if (mode == GENEXPR_MIN || mode == GENEXPR_MAX) {
-                x = psyco_generic_call(
-                    po, cimpl_minmax_step, CfCommonNewRefPyObject, "vvl", acc,
-                    v, (long)(mode == GENEXPR_MIN ? Py_LT : Py_GT));
-                if (x == NULL)
-                    goto step_failed;
-                po->vlocals.items[slot + 1] = x;
-                vinfo_decref(acc, po);
             }
             else {
                 if (mode != GENEXPR_CONTAINS)

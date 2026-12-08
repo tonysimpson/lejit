@@ -685,9 +685,15 @@ genexpr_consume(PsycoObject *po, vinfo_t *vgen, int mode, PyTypeObject *tp,
                 vinfo_t *start)
 {
     vinfo_t *acc, *result, *t, *comp = NULL;
-    if (mode == GENEXPR_LIST)
-        acc = psyco_generic_call(po, PyList_New, CfCommonNewRefPyObject, "l",
-                                 0L);
+    if (mode == GENEXPR_LIST) {
+        /* compact, its block the fused code's to fill, made real only where
+           C code takes it */
+        acc = PsycoList_New(po, 0, &acc);
+        if (acc != NULL && !PsycoList_Compact(po, acc)) {
+            vinfo_decref(acc, po);
+            acc = NULL;
+        }
+    }
     else if (mode == GENEXPR_SET)
         /* PySet_Add fills a frozenset not yet seen, as make_new_set does */
         acc = psyco_generic_call(po,
@@ -724,11 +730,10 @@ genexpr_consume(PsycoObject *po, vinfo_t *vgen, int mode, PyTypeObject *tp,
     vinfo_decref(acc, po);
     vinfo_xdecref(comp, po);
     if (result != NULL && (tp == &PyTuple_Type || tp == &PyFrozenSet_Type)) {
-        t = psyco_generic_call(po,
-                               tp == &PyTuple_Type
-                                   ? (void *)PyList_AsTuple
-                                   : (void *)cimpl_frozenset_end,
-                               CfCommonNewRefPyObject, "v", result);
+        t = tp == &PyTuple_Type
+                ? PsycoList_AsTuple(po, result)
+                : psyco_generic_call(po, cimpl_frozenset_end,
+                                     CfCommonNewRefPyObject, "v", result);
         vinfo_decref(result, po);
         result = t;
     }
@@ -836,80 +841,94 @@ pbuiltin_globals(PsycoObject *po, vinfo_t *vself, vinfo_t *vnull)
     return LOC_GLOBALS;
 }
 
-/* min_max's marker of no item, which the fused code returns for none
-   (psyco_minmax_result) */
-static PyObject *minmax_none;
-
+/* min_max's end for none: the default, or the error */
 static PyObject *
-cimpl_minmax_result(PyObject *best)
+cimpl_minmax_empty(PyObject *dflt, long is_min)
 {
-    if (best == NULL)
-        best = minmax_none;
-    Py_INCREF(best);
-    return best;
+    if (dflt == NULL) {
+        PyErr_Format(PyExc_ValueError, LE_MSG_MINMAX_EMPTY,
+                     is_min ? LE_MSG_MINMAX_NAME_MIN : LE_MSG_MINMAX_NAME_MAX);
+        return NULL;
+    }
+    Py_INCREF(dflt);
+    return dflt;
 }
 
-DEFINEFN vinfo_t *
-psyco_minmax_result(PsycoObject *po, vinfo_t *best)
-{
-    return psyco_generic_call(po, cimpl_minmax_result, CfCommonNewRefPyObject,
-                              "v", best);
-}
-
-/* min_max's end: the best item 'r', or for none the default, or its
-   error */
+/* the fused code's result 'r' made real: None for none, else a tuple of
+   the best item */
 static PyObject *
 cimpl_minmax_end(PyObject *r, PyObject *dflt, long is_min)
 {
-    if (r == minmax_none) {
-        if (dflt == NULL) {
-            PyErr_Format(
-                PyExc_ValueError, LE_MSG_MINMAX_EMPTY,
-                is_min ? LE_MSG_MINMAX_NAME_MIN : LE_MSG_MINMAX_NAME_MAX);
-            return NULL;
-        }
-        r = dflt;
-    }
+    if (r == Py_None)
+        return cimpl_minmax_empty(dflt, is_min);
+    r = PyTuple_GET_ITEM(r, 0);
     Py_INCREF(r);
     return r;
 }
 
 DEFINEFN bool
-psyco_minmax_key_step(PsycoObject *po, int op, vinfo_t *key, vinfo_t **best,
-                      vinfo_t **bestkey, vinfo_t *item, vinfo_t **drop)
+psyco_minmax_step(PsycoObject *po, int op, vinfo_t *key, bool seen,
+                  vinfo_t **best, vinfo_t **bestkey, vinfo_t *item,
+                  vinfo_t **drop)
 {
-    vinfo_t *t, *w, *val, *cmp;
-    condition_code_t cc;
-    int better = 1;
+    vinfo_t *t, *w, *val, *cmp, *than;
+    int better;
     *drop = NULL;
-    t = PsycoTuple_New(1, &item);
-    w = psyco_vi_Zero();
-    val = PsycoObject_Call(po, key, t, w);
-    vinfo_decref(w, po);
-    vinfo_decref(t, po);
-    if (val == NULL)
+    /* the types compared, promoted before anything is emitted: after a
+       key's call they can't be, and are compared as known or by CPython */
+    if (key == NULL && seen &&
+        (Psyco_NeedType(po, item) == NULL ||
+         Psyco_NeedType(po, *best) == NULL))
         return false;
-    cc = integer_non_null(po, *bestkey);
-    if (cc == CC_ERROR)
-        goto fail;
-    if (runtime_condition_t(po, cc)) {
-        /* by CPython's own comparison: the key's type isn't known, and
-           can't be promoted after the key has been called */
-        cmp = psyco_generic_call(po, PyObject_RichCompareBool, CfCommonInquiry,
-                                 "vvl", val, *bestkey, (long)op);
-        if (cmp == NULL)
-            goto fail;
-        better = runtime_NON_NULL_f(po, cmp); /* consumes cmp */
-        if (better < 0)
-            goto fail;
+    if (key != NULL) {
+        t = PsycoTuple_New(1, &item);
+        w = psyco_vi_Zero();
+        val = PsycoObject_Call(po, key, t, w);
+        vinfo_decref(w, po);
+        vinfo_decref(t, po);
+        if (val == NULL)
+            return false;
     }
+    else {
+        vinfo_incref(item);
+        val = item;
+    }
+    if (!seen) {
+        vinfo_incref(item);
+        vinfo_decref(*best, po);
+        *best = item;
+        if (key != NULL) {
+            vinfo_decref(*bestkey, po);
+            *bestkey = val;
+        }
+        else
+            *drop = val;
+        return true;
+    }
+    than = key != NULL ? *bestkey : *best;
+    if (key == NULL ||
+        (!po->pr.class_unchecked && Psyco_KnownType(val) != NULL &&
+         Psyco_KnownType(than) != NULL))
+        cmp = PsycoObject_RichCompareBool(po, val, than, op);
+    else
+        cmp = psyco_generic_call(po, PyObject_RichCompareBool, CfCommonInquiry,
+                                 "vvl", val, than, (long)op);
+    if (cmp == NULL)
+        goto fail;
+    better = runtime_NON_NULL_f(po, cmp); /* consumes cmp */
+    if (better < 0)
+        goto fail;
     if (!better) {
         *drop = val;
         return true;
     }
-    vinfo_decref(*bestkey, po);
+    if (key != NULL) {
+        vinfo_decref(*bestkey, po);
+        *bestkey = val;
+    }
+    else
+        *drop = val;
     vinfo_decref(*best, po);
-    *bestkey = val;
     vinfo_incref(item);
     *best = item;
     return true;
@@ -967,7 +986,19 @@ minmax_fused(PsycoObject *po, vinfo_t *vargs, vinfo_t *vkw, int op)
     vinfo_decref(x, po);
     if (r == NULL)
         return NULL;
-    if (dflt != NULL)
+    /* each kind of result the fused code returned is its own version */
+    if (PsycoTuple_Load(r) == 1) {
+        x = PsycoTuple_GET_ITEM(r, 0);
+        vinfo_incref(x);
+    }
+    else if (psyco_knowntobe(r, (long)Py_None) && dflt != NULL) {
+        vinfo_incref(dflt);
+        x = dflt;
+    }
+    else if (psyco_knowntobe(r, (long)Py_None))
+        x = psyco_generic_call(po, cimpl_minmax_empty, CfCommonNewRefPyObject,
+                               "ll", (long)NULL, (long)(op == Py_LT));
+    else if (dflt != NULL)
         x = psyco_generic_call(po, cimpl_minmax_end, CfCommonNewRefPyObject,
                                "vvl", r, dflt, (long)(op == Py_LT));
     else
@@ -2700,9 +2731,6 @@ psyco_bltinmodule_init(void)
     Py_XDECREF(min);
     Psyco_DefineKeywordsMeta(cimpl_min, pbuiltin_min_kw);
     Psyco_DefineKeywordsMeta(cimpl_max, pbuiltin_max_kw);
-    minmax_none = PyObject_CallObject((PyObject *)&PyBaseObject_Type, NULL);
-    if (minmax_none == NULL)
-        Py_FatalError("lejit: no marker for min() and max()");
     cimpl_round =
         Psyco_DefineModuleFast(md, "round", &round_flags, &pbuiltin_round);
     cimpl_sum = Psyco_DefineModuleFast(md, "sum", &sum_flags, &pbuiltin_sum);

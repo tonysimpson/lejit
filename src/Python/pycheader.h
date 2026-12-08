@@ -98,15 +98,15 @@
    a merge point) and the accumulator; and a third: where sum()
    compensates float sums, the compensation (pbltinmodule.c:psyco_sum_step),
    dict()'s count of the items it has had, and the best item's key in
-   GENEXPR_MIN_KEY and GENEXPR_MAX_KEY; and a fourth, their key function.
+   min() and max() with a key; and a fourth, their key function.
    Its RETURN_VALUE returns the result. */
 #define GENEXPR_LIST 1 /* list(), tuple(): acc is a list, append */
 #define GENEXPR_SET 2  /* set(): acc is a set, add */
 #define GENEXPR_SUM 3  /* sum(): acc = acc + value */
 #define GENEXPR_ANY 4  /* any(): return True on a true value */
 #define GENEXPR_ALL 5  /* all(): return False on a false value */
-/* min(), max(): acc is the best so far, or NULL; the result is the best,
-   or the marker of none (pbltinmodule.c:psyco_minmax_result) */
+/* min(), max() before their first item: the result is None for none
+   (pbltinmodule.c:psyco_minmax_step) */
 #define GENEXPR_MIN 6
 #define GENEXPR_MAX 7
 /* A coroutine awaited as soon as it is made (await f(x)), run as a call
@@ -141,6 +141,12 @@
    x; return True on an item equal to it, as _PySequence_IterSearch
    compares them (LE_HAS_ITERSEARCH_ITEM_FIRST), else False */
 #define GENEXPR_CONTAINS 18
+/* min(), max(), with a key or not, once they have an item: acc is the
+   best so far (and the next slot its key); the result is a tuple of it */
+#define GENEXPR_MIN_SEEN 19
+#define GENEXPR_MAX_SEEN 20
+#define GENEXPR_MIN_KEY_SEEN 21
+#define GENEXPR_MAX_KEY_SEEN 22
 /* pr.inline_left for a generator compiled into its loop left at its yield */
 #define INLINE_LEFT_PAUSED 2
 /* how deep frames are inlined, each in the one before (pr.inline_depth),
