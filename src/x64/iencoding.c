@@ -1614,11 +1614,16 @@ call_on_frame(PsycoObject *po, vinfo_t *ventry, Source argsources[],
     for (i = 0; i < REG_TOTAL; i++) {
         vinfo_t *content = REG_NUMBER(po, i);
         reg_pos[i] = RUNTIME_STACK_NONE;
-        if (content != NULL) {
-            PUSH_R(i);
-            psyco_inc_stackdepth(po);
-            reg_pos[i] = po->stack_depth;
+        if (content == NULL)
+            continue;
+        if (LE_SWITCHES_C(po)) {
+            /* in a body, to a slot of its own, where it stays until used */
+            NEED_REGISTER(i);
+            continue;
         }
+        PUSH_R(i);
+        psyco_inc_stackdepth(po);
+        reg_pos[i] = po->stack_depth;
     }
     END_CODE
     psyco_call_record_new(po, returns != NULL, false,
