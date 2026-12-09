@@ -19,6 +19,11 @@ def _self_attributes(ns):
     return sorted(names)
 
 
+# the classes a standin class was rebuilt from, held for good: each is in
+# reference cycles, which dropping it would leave to the user's next
+# gc.collect()
+_rebuilt = []
+
 # made real by a standin's own code, never forwarded
 _OWN = ('__new__', '__init__', '__doc__', '__getattribute__')
 
@@ -48,6 +53,7 @@ def standin(builtin, polymorphic_limit=None):
                     ns[name] = _forward(name)
             code = ns['__init__'].__code__
             names = _self_attributes(ns)
+            _rebuilt.append(f)
             f = type(builtin.__name__, f.__bases__, ns)
             # the class's shared keys hold every name from the start, so
             # that an instance compiled code makes keeps a slot for each

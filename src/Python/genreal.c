@@ -1869,6 +1869,9 @@ wrapper_type(void)
 done:
     Py_XDECREF(wrapper);
     Py_XDECREF(coro);
+    /* f and its globals hold each other: cleared, so neither is left to
+       the user's next gc.collect() */
+    PyDict_Clear(globals);
     Py_DECREF(globals);
     return tp;
 }

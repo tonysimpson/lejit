@@ -5276,7 +5276,8 @@ dict_rule_matches(void)
     t = (PyTypeObject *)PyObject_CallFunction((PyObject *)&PyType_Type,
                                               "s(O){}", "S", &PyUnicode_Type);
     sub = t == NULL ? NULL : PyObject_CallFunction((PyObject *)t, "s", "k0");
-    Py_XDECREF(t);
+    /* t is held for good: a class is in reference cycles, which dropping
+       it would leave to the user's next gc.collect() */
     if (ok && dict_unicode_rule == UNICODE_AT_ADD) {
         ok = sub != NULL && dict_real_shape(3, 1, true, sub, &size, &nentries);
         if (ok && nentries == 2)

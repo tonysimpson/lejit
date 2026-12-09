@@ -10,7 +10,9 @@ and no place two paths join: no `and`, `or` or if/else that meets again,
 only ifs that return. Rare paths are functions of their own.
 """
 import builtins
-import operator
+# the C module: operator.py replaces its own classes with these, leaving
+# them to the user's next gc.collect()
+import _operator
 
 from . import _core
 
@@ -29,7 +31,7 @@ from ._internal import standin  # noqa: E402
 _map, _filter, _zip, _enumerate = (
     builtins.map, builtins.filter, builtins.zip, builtins.enumerate)
 _min, _max, _any, _all = builtins.min, builtins.max, builtins.any, builtins.all
-_index = operator.index
+_index = _operator.index
 _NONE = object()
 
 
@@ -386,7 +388,7 @@ _str, _bytes, _sorted, _sum = (
     builtins.str, builtins.bytes, builtins.sorted, builtins.sum)
 _list_extend, _set_update, _dict_update = _list.extend, _set.update, _dict.update
 _str_join, _bytes_join = _str.join, _bytes.join
-_length_hint = operator.length_hint
+_length_hint = _operator.length_hint
 _int_value = int.__index__
 _float_value = float.__float__
 _object_getattribute = object.__getattribute__
