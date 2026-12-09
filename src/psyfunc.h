@@ -85,13 +85,6 @@ EXTERNFN PsycoObject *
 psyco_gen_inline_yield(PsycoObject *po, vinfo_t *value);
 EXTERNFN void
 psyco_gen_inline_ended(PsycoObject *po, vinfo_t *result);
-/* The generator compiled into a loop of the frame being compiled that
-   has just paused, whose body's frame object 'vframe' was asked for
-   while it ran (frames.c:psyco_inline_frame_left, a run-time reference
-   taken), made compact there, keeping that frame object as its own
-   (psyco_gen_inline_compact). False with an exception. */
-EXTERNFN bool
-psyco_gen_inline_became_real(PsycoObject *po, vinfo_t *vframe);
 /* 'vgen', paused, made compact there: a compact generator
    paused at that yield, its words on its tiny stack, resuming in an entry
    compiled for that place (generators.h:le_gen_pause_inlined). False

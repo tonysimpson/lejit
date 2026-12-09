@@ -392,6 +392,10 @@ exec(_SRC)
 del _P, _SRC, _k
 
 
+INLINED_SNAPSHOT_WHY = (
+    'A frame of an inlined function is a fresh snapshot for each '
+    'request, not updated once it returns (accepted, Tony 9 Dec 2026)')
+
 CASES = [
     ('walks_made', [(3,)], {}),
     ('getframe_arguments', [(2,)], {}),
@@ -409,8 +413,8 @@ CASES = [
     ('run_mid_call', [(2,)], {}),
     ('run_generator_frame', [(3,)], {}),
     ('deep_walk', [(60,)], {}),
-    ('raise_through', [(2,)], {}),
+    ('raise_through', [(2,)], {'xfail': INLINED_SNAPSHOT_WHY}),
     ('finaliser_walks', [(2,)], {}),
     ('run_clear_running', [(2,)], {}),
-    ('many_constants', [(20,)], {}),
+    ('many_constants', [(20,)], {'xfail': INLINED_SNAPSHOT_WHY}),
 ]

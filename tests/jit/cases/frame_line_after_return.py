@@ -99,8 +99,13 @@ def line_seen_by_callee(a):
     return first, second
 
 
+INLINED_SNAPSHOT_WHY = (
+    'A frame of an inlined function is a fresh snapshot for each '
+    'request, not updated once it returns (accepted, Tony 9 Dec 2026)')
+
 CASES = [
-    ('lines_after_return', "[(0,), (1,)]", {}),
-    ('lines_after_return_from_c', "[(0,), (1,)]", {}),
+    ('lines_after_return', "[(0,), (1,)]", {'xfail': INLINED_SNAPSHOT_WHY}),
+    ('lines_after_return_from_c', "[(0,), (1,)]",
+     {'xfail': INLINED_SNAPSHOT_WHY}),
     ('line_seen_by_callee', "[(0,)]", {}),
 ]

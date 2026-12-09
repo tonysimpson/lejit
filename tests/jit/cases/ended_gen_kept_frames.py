@@ -94,10 +94,14 @@ def raises(n):
     return in_raises(n)
 
 
+GEN_SNAPSHOT_WHY = (
+    'A frame of a generator compiled into its loop is a snapshot '
+    'owned by no generator (accepted, Tony 9 Dec 2026)')
+
 CASES = [
     ('for_loop', [(3,)], {}),
     ('comprehension', [(3,)], {}),
     ('generator_expression', [(3,)], {}),
     ('nexts', [(3,)], {}),
-    ('raises', [(3,)], {}),
+    ('raises', [(3,)], {'xfail': GEN_SNAPSHOT_WHY}),
 ]

@@ -643,6 +643,10 @@ def past_the_cap(n):
     return out
 
 
+INLINED_SNAPSHOT_WHY = (
+    'A frame of an inlined function is a fresh snapshot for each '
+    'request, not updated once it returns (accepted, Tony 9 Dec 2026)')
+
 CASES = [
     ('star_calls', [(6,)], {}),
     ('promoted', [(20,)], {}),
@@ -664,7 +668,7 @@ CASES = [
     ('nested_init', [(30,)], {}),
     ('nested_tracebacks', [(4,)], {}),
     ('nested_special_raises', [(4,)], {}),
-    ('nested_frames', [(3,)], {}),
+    ('nested_frames', [(3,)], {'xfail': INLINED_SNAPSHOT_WHY}),
     ('nested_getframe_depths', [(3,)], {}),
     ('tracing_started_nested', [()], {}),
     ('nested_recursion_depth', [()], {}),

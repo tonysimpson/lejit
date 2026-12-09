@@ -586,13 +586,17 @@ def globals_across_release(n):
     return out
 
 
+GEN_SNAPSHOT_WHY = (
+    'A frame of a generator compiled into its loop is a snapshot '
+    'owned by no generator (accepted, Tony 9 Dec 2026)')
+
 CASES = [
     ('trees', [(1,), (2,), (20,)], {}),
     ('sends', [(2,)], {}),
     ('raises', [(3,)], {}),
     ('pep479', [(3,)], {}),
     ('frames', [(2,)], {}),
-    ('kept_frames', [(3,)], {}),
+    ('kept_frames', [(3,)], {'xfail': GEN_SNAPSHOT_WHY}),
     ('drops', [(3,)], {}),
     ('closes', [(3,)], {}),
     ('holds', [(3,)], {}),

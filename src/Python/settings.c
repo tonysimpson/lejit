@@ -226,8 +226,13 @@ setter_ran(int i, long a, long b, long c, long d)
         r = originals[i](a, b, c, d);
 #if LE_HAS_MONITORING
     /* (module, args, nargs): the code object is the second argument */
-    if ((replaced_how[i] & REPLACED_LOCAL) && r != 0 && c == 3)
+    if ((replaced_how[i] & REPLACED_LOCAL) && r != 0 && c == 3) {
         local_events_set(((PyObject *const *)b)[1]);
+        /* a frame running that code goes on in ceval as the call it waits
+           in returns, where it can, as for a tool turned on: one
+           inlined in another may reach no test of its own first */
+        le_hand_off_all();
+    }
 #endif
     if (replaced_how[i] & REPLACED_SETS)
         le_settings_changed();

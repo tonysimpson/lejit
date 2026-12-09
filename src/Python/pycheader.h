@@ -111,8 +111,6 @@
 /* a generator's own body, run on its tiny stack (generators.h): a yield
    returns to the resumer and goes on when the call address is called */
 #define GENEXPR_BODY 17
-/* pr.inline_left for a generator compiled into its loop left at its yield */
-#define INLINE_LEFT_PAUSED 2
 /* how deep frames are inlined, each in the one before (pr.inline_depth),
    and how much the bodies inlined in one frame may weigh together, each
    at most mergepoints.c:INLINE_MAXIMUM_WEIGHT (psyfunc.c:inline_room) */
@@ -170,71 +168,59 @@ typedef struct {
        its own, a generator's compiled into its consumer's loop
        (pycompiler.c:level_blocks) */
     unsigned char block_bases[LE_INLINE_DEPTH];
-    char class_unchecked;   /* a call that may assign __class__ was emitted
-                               since the known types were last forgotten
-                               (pobject.c:Psyco_ForgetClasses) */
-    char python_call;       /* a call that may run Python code, so may have
-                               started tracing, was emitted in this instruction
-                               (pycompiler.c:resume_if_tracing) */
-    char proxy_write;       /* this instruction stores or deletes an item of
-                               what may be a frame-locals proxy */
-    char resume_pending;    /* test for tracing at the next instruction: after
-                               an inlined frame's return, or at a handler */
-    char inline_ran_python; /* the inlined frame made a call that may run
-                               Python, which may have written its caller's
-                               locals through a proxy */
-    char inline_left;       /* an inlined frame that ran Python returned, or
-                               a generator compiled into a loop paused
-                               (INLINE_LEFT_PAUSED): the instruction that
-                               called it lets its kept frame go
-                               (pycompiler.c:let_inline_frame_go) */
-    int inline_left_place;  /* where that frame returned (bytes), or -1 */
-    char frame_obj_taken;   /* the frame's exit took ownership of its
-                               frame objects (pycompiler.c:frame_obj_exit),
-                               which it lets go once its locals have gone */
-    char return_tagged;     /* the frame is on its way out
-                               (pycompiler.c:exit_function): its calls get
-                               no record, so a walk doesn't see it */
-    char inline_saved;      /* inline_ran_python of each inlined frame's
-                               parent, saved while it runs: level k's
-                               parent's at bit k - 1 */
-    char handing_off;       /* code compiled after a call by a replay to it
-                               (dispatcher.c:psyco_handoff_compile): the
-                               frame is handed to ceval at its next
-                               instruction in the level the call was in
-                               or one out from it; that level's
-                               inline_depth + 1 */
-    char go_interpreted;    /* the frame goes on in ceval from the next
-                               instruction: a type-promotion site's
-                               megamorphic version (Psyco_NeedType) */
-    char thrown;            /* a generator's entry for a throw() at its
-                               place: the exception set as it is entered
-                               is raised there, before any instruction
-                               (eval_hook.c:face_step);
-                               LE_THROWN_UNSTARTED at its body's start,
-                               where its traceback entry is CPython's
-                               unstarted frame's */
-    char params_words;      /* a body's entry whose parameters' slots may
-                               hold a block's word (generators.c:
-                               le_gen_start_enter), read before the first
-                               instruction */
-    char resume_only;       /* a paused body's entry at its yield
-                               (generators.h:le_gen_pause_t): the yield
-                               compiled is only the code that resumes */
-    char ex_call;           /* the call being compiled is an f(*a, **kw)
-                               call of a Python function, whose frame is
-                               counted without the recursion limit's test
-                               (psyfunc.c:psyco_call_pyfunc) */
-    char ex_keywords;       /* the call being compiled is an f(*a, **d)
-                               call whose keywords are a run-time exact dict
-                               the binder may read (psyco_dict_keywords);
-                               EX_KEYWORDS_OWN where the call site made d */
-    char ex_method;         /* the call being compiled is an f(*a, **kw)
-                               of a bound method, which CPython runs from C
-                               (PyObject_Call) */
-    int call_site;   /* 1 + the CALL_* instruction being compiled, or 0 */
-    char call_noted; /* the C call being emitted has a record: it can
-                        be walked over (codegen.c:psyco_note_call_site) */
+    char class_unchecked; /* a call that may assign __class__ was emitted
+                             since the known types were last forgotten
+                             (pobject.c:Psyco_ForgetClasses) */
+    char python_call;     /* a call that may run Python code, so may have
+                             started tracing, was emitted in this instruction
+                             (pycompiler.c:resume_if_tracing) */
+    char proxy_write;     /* this instruction stores or deletes an item of
+                             what may be a frame-locals proxy */
+    char resume_pending;  /* test for tracing at the next instruction: after
+                             an inlined frame's return, or at a handler */
+    char frame_obj_taken; /* the frame's exit took ownership of its
+                             frame objects (pycompiler.c:frame_obj_exit),
+                             which it lets go once its locals have gone */
+    char return_tagged;   /* the frame is on its way out
+                             (pycompiler.c:exit_function): its calls get
+                             no record, so a walk doesn't see it */
+    char handing_off;     /* code compiled after a call by a replay to it
+                             (dispatcher.c:psyco_handoff_compile): the
+                             frame is handed to ceval at its next
+                             instruction in the level the call was in
+                             or one out from it; that level's
+                             inline_depth + 1 */
+    char go_interpreted;  /* the frame goes on in ceval from the next
+                             instruction: a type-promotion site's
+                             megamorphic version (Psyco_NeedType) */
+    char thrown;          /* a generator's entry for a throw() at its
+                             place: the exception set as it is entered
+                             is raised there, before any instruction
+                             (eval_hook.c:face_step);
+                             LE_THROWN_UNSTARTED at its body's start,
+                             where its traceback entry is CPython's
+                             unstarted frame's */
+    char params_words;    /* a body's entry whose parameters' slots may
+                             hold a block's word (generators.c:
+                             le_gen_start_enter), read before the first
+                             instruction */
+    char resume_only;     /* a paused body's entry at its yield
+                             (generators.h:le_gen_pause_t): the yield
+                             compiled is only the code that resumes */
+    char ex_call;         /* the call being compiled is an f(*a, **kw)
+                             call of a Python function, whose frame is
+                             counted without the recursion limit's test
+                             (psyfunc.c:psyco_call_pyfunc) */
+    char ex_keywords;     /* the call being compiled is an f(*a, **d)
+                             call whose keywords are a run-time exact dict
+                             the binder may read (psyco_dict_keywords);
+                             EX_KEYWORDS_OWN where the call site made d */
+    char ex_method;       /* the call being compiled is an f(*a, **kw)
+                             of a bound method, which CPython runs from C
+                             (PyObject_Call) */
+    int call_site;        /* 1 + the CALL_* instruction being compiled, or 0 */
+    char call_noted;      /* the C call being emitted has a record: it can
+                             be walked over (codegen.c:psyco_note_call_site) */
     PyObject *changing_globals; /* names of globals detected to change: saved
                                    in snapshots, so a respawn replays the same
                                    LOAD_GLOBAL decisions; shared, so never

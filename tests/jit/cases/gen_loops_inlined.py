@@ -801,6 +801,10 @@ def holds_instances_stepped(n):
     return out
 
 
+GEN_SNAPSHOT_WHY = (
+    'A frame of a generator compiled into its loop is a snapshot '
+    'owned by no generator (accepted, Tony 9 Dec 2026)')
+
 CASES = [
     ('loops', [(0,), (1,), (4,)], {}),
     ('raises', [(4,)], {}),
@@ -809,13 +813,14 @@ CASES = [
     ('consumer_side', [(4,)], {}),
     ('many_kinds', [(3,)], {}),
     ('traced', [(3,)], {}),
-    ('kept_across_steps', [(3,)], {}),
+    ('kept_across_steps', [(3,)], {'xfail': GEN_SNAPSHOT_WHY}),
     ('via_inspect', [(3,)],
-     {'freed': 'where frames have no f_generator it is found with '
+     {'xfail': GEN_SNAPSHOT_WHY,
+      'freed': 'where frames have no f_generator it is found with '
                'gc.get_referrers(), which makes real the blocks this frame '
                'holds and hands the frame to ceval, its code then unused'}),
-    ('keeps_alive', [(3,)], {}),
-    ('frame_then_raise', [(3,)], {}),
+    ('keeps_alive', [(3,)], {'xfail': GEN_SNAPSHOT_WHY}),
+    ('frame_then_raise', [(3,)], {'xfail': GEN_SNAPSHOT_WHY}),
     ('trace_in_body', [(4,)], {}),
     ('filtered', [(0,), (1,), (7,)], {}),
     ('filter_raises', [(5,)], {}),

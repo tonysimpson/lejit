@@ -4218,11 +4218,9 @@ psyco_gen_inline_yield_from_place(PsycoObject *po)
 }
 
 /* The paused generator 'vgen' made compact where it is paused
-   (generators.h:le_gen_pause_inlined), its body's frame object 'vframe'
-   if it has one (a run-time reference taken, else NULL); false with an
-   exception */
+   (generators.h:le_gen_pause_inlined); false with an exception */
 static bool
-inlgen_pause(PsycoObject *po, vinfo_t *vgen, vinfo_t *vframe)
+inlgen_pause(PsycoObject *po, vinfo_t *vgen)
 {
     PyCodeObject *co = inlgen_code(vgen);
     le_code_t c = le_code(co);
@@ -4255,7 +4253,7 @@ inlgen_pause(PsycoObject *po, vinfo_t *vgen, vinfo_t *vframe)
                         inlgen_slot(
                             vgen, k < nplus ? locals + k : stack + k - nplus)];
         /* what it sends into at a yield from, compact too where it can be */
-        if (w != NULL && PsycoInlineGen_Check(w) && !inlgen_pause(po, w, NULL))
+        if (w != NULL && PsycoInlineGen_Check(w) && !inlgen_pause(po, w))
             goto error;
         if (w != NULL && PsycoGenexpr_Check(w) &&
             psyco_gen_make_compact(po, w) < 0)
@@ -4272,42 +4270,10 @@ inlgen_pause(PsycoObject *po, vinfo_t *vgen, vinfo_t *vframe)
         else if (p->kinds[k] != LE_GEN_PAUSE_NULL)
             args->items[k] = words[k];
     PyMem_Free(words);
-    /* the real object something asked for while it ran is filled
-       instead of a block */
-    if (vframe != NULL) {
-        vinfo_t *vwaiting =
-            psyco_generic_call(po, le_frame_left_coro_waiting,
-                               CfReturnTypeInt | CfNoPython, "v", vframe);
-        condition_code_t cc =
-            vwaiting == NULL ? CC_ERROR : integer_non_null(po, vwaiting);
-        if (cc == CC_ERROR) {
-            vinfo_xdecref(vwaiting, po);
-            array_release(args);
-            return false;
-        }
-        if (runtime_condition_f(po, cc)) {
-            vinfo_t *vreal = psyco_generic_call(po, le_gen_pause_inlined_real,
-                                                CfCommonNewRefPyObject, "lviv",
-                                                (long)p, vfunc, args, vframe);
-            vinfo_decref(vwaiting, po);
-            array_release(args);
-            if (vreal == NULL)
-                return false;
-            vinfo_array_shrink(po, vgen, 0);
-            vinfo_move(po, vgen, vreal);
-            Psyco_AssertType(po, vgen, &PyGen_Type);
-            return true;
-        }
-        vinfo_decref(vwaiting, po);
-    }
     /* releasing what its frame held before may run Python */
-    vblock = vframe != NULL
-                 ? psyco_generic_call(po, le_gen_pause_inlined,
-                                      CfReturnTypePtr | CfPyErrIfNull, "lviv",
-                                      (long)p, vfunc, args, vframe)
-                 : psyco_generic_call(po, le_gen_pause_inlined,
-                                      CfReturnTypePtr | CfPyErrIfNull, "lvil",
-                                      (long)p, vfunc, args, 0L);
+    vblock = psyco_generic_call(po, le_gen_pause_inlined,
+                                CfReturnTypePtr | CfPyErrIfNull, "lvi",
+                                (long)p, vfunc, args);
     array_release(args);
     if (vblock == NULL)
         return false;
@@ -4326,36 +4292,10 @@ error:
     return false;
 }
 
-/* the topmost generator compiled into a loop of the frame being compiled,
-   paused, on its stack: the one just stepped */
-static vinfo_t *
-inlgen_paused_on_stack(PsycoObject *po)
-{
-    int i = po->pr.stack_level;
-    while (i-- > 0) {
-        vinfo_t *v = po->vlocals.items[po->pr.stack_base + i];
-        if (v != NULL && PsycoInlineGen_Check(v))
-            return PsycoInlineGen_Place(v) >= 0 ? v : NULL;
-    }
-    return NULL;
-}
-
-DEFINEFN bool
-psyco_gen_inline_became_real(PsycoObject *po, vinfo_t *vframe)
-{
-    vinfo_t *vgen = po->pr.inline_depth ? psyco_gen_inline_stepped(po)
-                                        : inlgen_paused_on_stack(po);
-    bool ok;
-    psyco_assert(vgen != NULL && PsycoInlineGen_Check(vgen));
-    ok = inlgen_pause(po, vgen, vframe);
-    vinfo_decref(vframe, po);
-    return ok;
-}
-
 DEFINEFN bool
 psyco_gen_inline_compact(PsycoObject *po, vinfo_t *vgen)
 {
-    return inlgen_pause(po, vgen, NULL);
+    return inlgen_pause(po, vgen);
 }
 
 DEFINEFN bool
@@ -4363,7 +4303,7 @@ psyco_gen_inline_compute(PsycoObject *po, vinfo_t *vgen)
 {
     /* paused: running or ended, no instruction makes it real
        (pycompiler.c:psyco_can_go_interpreted) */
-    return inlgen_pause(po, vgen, NULL) && compute_vinfo(vgen, po);
+    return inlgen_pause(po, vgen) && compute_vinfo(vgen, po);
 }
 
 /* the generator compiled into the loop of the frame being compiled, whose
