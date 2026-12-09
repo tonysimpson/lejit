@@ -153,6 +153,8 @@ globals_cache.reused_addresses                     3.7,3.8,3.9,3.10,3.11,3.12,3.
 globals_cache.store_then_respawn                   3.15,3.16                          not looked at yet
 globals_cache.unknown_in_both                      3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet (3.10: seen on CI's image, not on pyenv's)
 hook_resumes.stack_charged                         3.10,3.11,3.12,3.13                not looked at yet
+inline_loops.frame_lines                           3.15                               an inlined frame asked for has its caller's frame made with it (frames.c:visit_link_frame), where CPython makes that when f_back is read
+inline_loops.recursion_limit                       3.15                               its RecursionError comes past the limit once the mark has moved for levels of another size (mechanisms/recursion.h), so its traceback is longer
 inlined_frames.caller                              3.10,3.11,3.12,3.13,3.14,3.16      not looked at yet
 inlined_frames.identity                            3.11,3.12,3.13,3.14,3.15,3.16      not looked at yet
 inlined_frames.local_written                       3.14,3.15,3.16                     not looked at yet

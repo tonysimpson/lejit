@@ -1171,6 +1171,8 @@ psyco_compile(PsycoObject *po, mergepoint_t *mp, bool continue_compilation)
 {
     vcompatible_t *cmp;
     XMM_FVAL_FORGET(po);
+    if (mp != NULL)
+        pyc_merge_state(po);
     /* no state a merge point keeps borrows a block */
     if (mp != NULL && po->pr.instances)
         PsycoCompact_OwnBorrowed(po, NULL);
@@ -1268,6 +1270,8 @@ psyco_compile_cond(PsycoObject *po, mergepoint_t *mp,
     vcompatible_t *cmp;
     psyco_resolved_cc(po2, condition);
     psyco_resolved_cc(po, INVERT_CC(condition));
+    if (mp != NULL)
+        pyc_merge_state(po2);
     cmp = mp == NULL ? NULL : psyco_compatible(po2, mp);
 
     extra_assert((int)condition < CC_TOTAL);
@@ -1316,6 +1320,8 @@ psyco_compile_code(PsycoObject *po, mergepoint_t *mp)
        the frame_obj word stored first, by the code compiled from a stub
        reached with it unset (dispatcher.h) */
     bool word_first = psyco_stub_word_pending(po);
+    if (mp != NULL)
+        pyc_merge_state(po);
     if ((mp != NULL && PsycoCompact_Borrows(po)) || word_first) {
         compile_now = psyco_code_open_count() < OPEN_EXTENTS_MAX;
         codebuf = psyco_new_code_buffer(po, NULL, &po->codelimit);

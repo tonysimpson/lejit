@@ -224,9 +224,12 @@ _PsycoEval_EvalCodeWithName(PsycoObject *po, PyObject *_co,
 /* for pycompiler.c */
 EXTERNFN vinfo_t *
 psyco_save_inline_po(PsycoObject *po, vinfo_t *func, vinfo_t *cont);
-/* po with the frame whose locals 'a' holds, at inlined depth 'depth' */
+/* po with the frame whose locals 'a' holds, at inlined depth 'depth';
+   entering an inlined frame, 'inlining' is its LOC_INLINING
+   (psyco_save_inline_po), else NULL */
 EXTERNFN PsycoObject *
-psyco_restore_inline_po(PsycoObject *po, vinfo_array_t **a, int depth);
+psyco_restore_inline_po(PsycoObject *po, vinfo_array_t **a, int depth,
+                        vinfo_t *inlining);
 
 EXTERNFN
 void

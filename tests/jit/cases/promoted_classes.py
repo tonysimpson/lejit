@@ -203,7 +203,9 @@ CASES = [
     ('classes_die', [()], {}),
     ('classes_die_at_loop_heads', [()], {}),
     ('classes_die_through_slots', [()], {}),
-    ('classes_die_after_inlined_maker', [()], {}),
+    ('classes_die_after_inlined_maker', [()],
+     {'warmup': (40, 'its classes go on compiling at the call sites in '
+                     'its inlined loop for some rounds')}),
     ('collected_while_running', [(20,)], {}),
     ('died_after_a_scan', [()], {}),
     ('megamorphic_stays', [()], {'checked': 'reads lejit._core._stats'}),
