@@ -80,8 +80,11 @@ def traced(n):
 
 
 def same_frame():
+    # an inlined caller's frame is made anew for each request, so two may
+    # differ (accepted, Tony 9 Dec 2026): only the code they are of is
+    # compared
     f = sys._getframe(1)
-    return f is sys._getframe(1), f.f_code.co_name
+    return sys._getframe(1).f_code is f.f_code, f.f_code.co_name
 
 
 def ask_twice(g):                      # inlined: asked for by its callee
@@ -272,13 +275,24 @@ INLINED_SNAPSHOT_WHY = (
     'A frame of an inlined function is a fresh snapshot for each '
     'request, not updated once it returns (accepted, Tony 9 Dec 2026)')
 
+
+def _comprehensions_inlined():
+    # a comprehension runs in its function's own frame (PEP 709), not in a
+    # function of its own, so what it calls is inlined in that frame
+    code = (lambda: [x for x in ()]).__code__
+    return not any(hasattr(c, 'co_code') for c in code.co_consts)
+
+
+COMPREHENSIONS_INLINED = _comprehensions_inlined()
+
 CASES = [
     ('caller', [(3,)], {}),
     ('property_caller', [(3,)], {}),
     ('traced', [(3,)], {}),
     ('identity', [(3,)], {}),
     ('across_calls', [(3,)], {'xfail': INLINED_SNAPSHOT_WHY}),
-    ('local_written', [(3,)], {}),
+    ('local_written', [(3,)],
+     {'xfail': INLINED_SNAPSHOT_WHY} if COMPREHENSIONS_INLINED else {}),
     ('parent_local_written', [(3,)], {}),
     ('locals_seen', [(3,)], {}),
     ('kept_after_error', [(3,)], {'xfail': INLINED_SNAPSHOT_WHY}),
