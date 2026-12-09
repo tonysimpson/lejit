@@ -3398,6 +3398,14 @@ shared_holds_all(le_piece_t *k, vinfo_array_t *a, le_piece_t *shared)
     return true;
 }
 
+/* whether le_piece_continue_shared would go on in a shared piece */
+DEFINEFN bool
+le_piece_may_share(vinfo_array_t *a)
+{
+    le_piece_t *k = le_compiler()->piece;
+    return k != NULL && k->nkeys > 0 && shared_holds_all(k, a, NULL);
+}
+
 DEFINEFN bool
 le_piece_continue_shared(vinfo_array_t *a)
 {

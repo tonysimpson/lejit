@@ -216,6 +216,8 @@ le_case_drop(void *site, long key);
    true. Code going on from a merge point there is shared by every value. */
 EXTERNFN bool
 le_piece_continue_shared(vinfo_array_t *a);
+EXTERNFN bool
+le_piece_may_share(vinfo_array_t *a);
 /* Touch stubs (codemanager.c). The stub a piece's code jumps to, which
    compiles a new piece and patches the jump to it (a respawn's, a coding
    pause's), is that jump's touch stub too: at each mark run as code grows,

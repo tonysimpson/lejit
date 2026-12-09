@@ -1212,8 +1212,10 @@ psyco_compile(PsycoObject *po, mergepoint_t *mp, bool continue_compilation)
            own from a merge point whose state holds none of them, so that
            it doesn't keep the values' code alive: other values' code jumps
            in here too. That piece stays current until the compile that
-           began the first ends. */
-        if (mp != NULL && le_piece_continue_shared(&po->vlocals))
+           began the first ends. Also where the main loop asks to go on
+           with no merge point (pycompiler.c, an inlined level left). */
+        if ((mp != NULL || continue_compilation) &&
+            le_piece_continue_shared(&po->vlocals))
             psyco_code_continue(&po->code, &po->codelimit);
 
         /* Enough space left, continue in the same buffer. */

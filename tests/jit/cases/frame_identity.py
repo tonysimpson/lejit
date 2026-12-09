@@ -2,13 +2,31 @@
 # CPython: asked for twice, through f_back or a traceback, it is the same
 # object, and what is stored on it (f_trace, extra f_locals keys) stays.
 # The function a case names runs in its real frame: each calls the one
-# tested, which has a loop, so it is called compiled, not inlined.
+# tested, which is called compiled, never inlined (lejit._core._not_inlined,
+# a test build's; the plain run and a release build call it as written).
 import gc, sys
 
 from ref_tracer import count_made, made
 
 
+TESTED = []
+
+
+def mark_tested():
+    # once LeJIT has started: the cases' modules are imported before
+    not_inlined = getattr(sys.modules.get('lejit._core'), '_not_inlined', None)
+    if not_inlined is not None:
+        for f in (clear_running, me_twice, caller_seen, back_same,
+                  calls_distinct, depths, store_extra, line_moves, raise_here,
+                  caught_then_asked, mid_call, generator_frame,
+                  caught_returned, trace_kept, attach, set_mid_call):
+            not_inlined(f)
+    TESTED.append(True)
+
+
 def via(fn, n):
+    if not TESTED:
+        mark_tested()
     t = 0
     for i in range(n):
         t += i
@@ -124,6 +142,8 @@ def caught_returned(n):
 
 
 def run_caught_returned(n):
+    if not TESTED:
+        mark_tested()
     tb = caught_returned(n)
     return tb.tb_frame.f_back is sys._getframe(), tb.tb_frame.f_locals['n']
 
@@ -136,6 +156,8 @@ def trace_kept(n):
 
 
 def trace_kept_caller(n):
+    if not TESTED:
+        mark_tested()
     t = 0
     for i in range(n):
         t += i
