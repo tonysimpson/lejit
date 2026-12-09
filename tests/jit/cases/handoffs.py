@@ -3,6 +3,7 @@
 # events from there on as CPython gives them: when the call returns, and
 # when it raises, as the frame's own 'exception' event and its handler.
 import sys
+from not_inlined import not_inlined
 
 
 def watch(*fns):
@@ -19,18 +20,16 @@ def watch(*fns):
     return events, tracer
 
 
+@not_inlined
 def start(tracer):
     """traces the caller, and new frames, from now"""
-    for _ in range(2):                # not inlined
-        pass
     if tracer is not None:
         sys._getframe(1).f_trace = tracer
         sys.settrace(tracer)
 
 
+@not_inlined
 def start_and_raise(tracer):
-    for _ in range(2):                # not inlined
-        pass
     if tracer is not None:
         sys._getframe(1).f_trace = tracer
         sys.settrace(tracer)
@@ -147,9 +146,8 @@ def run_traced(tracer, code):
         sys.settrace(None)
 
 
+@not_inlined
 def waits(tracer, args):
-    for _ in range(2):                # not inlined
-        pass
     t = 1
     run_traced(*args)                 # through C
     return t

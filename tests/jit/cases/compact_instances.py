@@ -4,6 +4,7 @@
 # have made: C functions, containers, identity, the collector and its
 # functions, and finalisers.
 import ctypes, gc, io, sys, threading, weakref
+from not_inlined import not_inlined
 
 
 class Node:
@@ -545,8 +546,8 @@ def dead_at_loop_head(n):
 
 
 class Branched:
+    @not_inlined
     def __init__(self, a, b):
-        # a join: the body is never inlined
         if a:
             self.y = b
             self.x = a
@@ -742,8 +743,8 @@ def made_real(n):
 
 
 class Firsts:
+    @not_inlined
     def __init__(self, i, next):
-        # a join: the body is never inlined
         if i % 3:
             self.f = float('nan') if i % 5 == 0 else i * 0.5
             self.n = i * 1000003 - 7

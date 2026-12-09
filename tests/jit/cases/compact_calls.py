@@ -3,6 +3,7 @@
 # looks from outside compiled code meanwhile finds the object CPython would
 # have made: C functions, containers, identity, frames and tracers.
 import ctypes, sys, threading, weakref
+from not_inlined import not_inlined
 
 
 class P:
@@ -248,9 +249,8 @@ def built(i):
 class Rep:
     __slots__ = ('rep', 'lev')
 
+    @not_inlined
     def __init__(self, rep, lev):
-        for x in ():  # a loop, so not inlined
-            pass
         self.rep = rep
         self.lev = lev
 

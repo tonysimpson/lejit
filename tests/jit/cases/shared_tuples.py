@@ -1,5 +1,6 @@
 # Virtual tuples passed into a compiled callee: CPython's one object.
 import sys, gc
+from not_inlined import not_inlined
 
 def look(t):
     return t[0] + t[1]
@@ -23,34 +24,29 @@ def reads_caller_twice(t):
     f = sys._getframe(1)
     return f.f_locals['t'] is f.f_locals['t']
 
-# a loop keeps these from being inlined
+# called, not inlined
+@not_inlined
 def reads_caller_called(t):
-    for i in range(1):
-        pass
     f = sys._getframe(1)
     return f.f_locals['t'] is f.f_locals['t'], f.f_locals['t'] is t
 
+@not_inlined
 def reads_two_up(t):
-    for i in range(1):
-        pass
     return sys._getframe(2).f_locals['t'] is t
 
+@not_inlined
 def passes_on(t):
-    for i in range(1):
-        pass
     return reads_two_up(t), give(t) is t
 
+@not_inlined
 def traced(t):
-    for i in range(1):
-        pass
     sys.settrace(lambda *a: None)
     x = t
     sys.settrace(None)
     return x
 
+@not_inlined
 def raises_called(t):
-    for i in range(1):
-        pass
     raise ValueError(t)
 
 def raises(t):
@@ -141,14 +137,12 @@ def tb_locals(n):
         return tb.tb_frame.f_locals['t'] is t
     return None
 
+@not_inlined
 def first_a(t):
-    for i in range(1):
-        pass
     return t
 
+@not_inlined
 def first_b(t):
-    for i in range(1):
-        pass
     return t[0]
 
 def megamorphic(n):
@@ -206,9 +200,8 @@ def kept_key(n):
     return KEPT[0] is t
 
 # a shared tuple is never returned unmade, even inside a new one
+@not_inlined
 def wrap(t):
-    for i in range(1):
-        pass
     return (t, 1)
 
 def returned_inside(n):
@@ -232,9 +225,8 @@ def kept_temporaries(n):
 
 # the binder's *args tuple is the callee's; the caller's tuples in it are
 # still the caller's
+@not_inlined
 def star(*a):
-    for i in range(1):
-        pass
     return a[0], a[-1]
 
 def star_items(n):

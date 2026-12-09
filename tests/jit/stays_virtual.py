@@ -587,6 +587,7 @@ def dead_at_head(n):
 
 
 class Branched:
+    @lejit._core._not_inlined
     def __init__(self, a, b):
         if a:
             self.y = b

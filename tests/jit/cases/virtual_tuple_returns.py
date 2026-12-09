@@ -5,46 +5,42 @@
 # deep or with too many parts to return unmade, mixed shapes past a call
 # site's cap, calls from C, and a virtual whose field must stay a constant
 # (a split's separator from a global: it is made, not returned unmade).
-# Each callee has a loop, so it is called, not inlined.
+# Each callee is called, not inlined.
+
+from not_inlined import not_inlined
 
 
+@not_inlined
 def pair(x):
-    for _ in range(1):
-        pass
     return x + 1.0, x * 2.0
 
 
+@not_inlined
 def nested(x):
-    for _ in range(1):
-        pass
     return (x, (x + 1, x * 0.5)), x > 3
 
 
+@not_inlined
 def deep(x):
     # deeper than a returned value may nest
-    for _ in range(1):
-        pass
     return ((((x + 1,),),),)
 
 
+@not_inlined
 def wide(x):
     # more run-time words than a return has registers for
-    for _ in range(1):
-        pass
     return x + 1, x + 2, x + 3, x + 4, x + 5, x + 6, x + 7
 
 
+@not_inlined
 def objects(s, x):
     # objects as items: an argument twice, a constant and None
-    for _ in range(1):
-        pass
     return s, s, 'k', None, x
 
 
+@not_inlined
 def shared(x):
     # one virtual met twice: the two items are one object
-    for _ in range(1):
-        pass
     inner = (x, x + 1)
     return inner, inner
 
@@ -116,10 +112,9 @@ def shared_inner(n):
     return out
 
 
+@not_inlined
 def shapes(i):
     # more shapes than a call site compiles for
-    for _ in range(1):
-        pass
     k = i % 7
     if k == 0:
         return i, i + 1
@@ -143,15 +138,13 @@ def past_the_cap(n):
     return out
 
 
+@not_inlined
 def key_pair(x):
-    for _ in range(1):
-        pass
     return x % 3, -x * 0.5
 
 
+@not_inlined
 def key_nested(x):
-    for _ in range(1):
-        pass
     return (x % 2, (x % 4, -x)), str(x)
 
 
@@ -166,9 +159,8 @@ def from_c(n):
 SEPARATOR = ':'
 
 
+@not_inlined
 def words(s):
-    for _ in range(1):
-        pass
     return s.split(SEPARATOR)
 
 

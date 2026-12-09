@@ -4,6 +4,7 @@
 import re
 import sys
 import threading
+from not_inlined import not_inlined
 # imported before LeJIT starts, as CPython's test runner does here: each
 # has a depth reader of CPython's tests, which LeJIT finds
 try:
@@ -117,9 +118,8 @@ def recursion_through_exceptions():
     return out
 
 
-def base_case():                      # a loop: called, not inlined
-    for _ in ():
-        pass
+@not_inlined
+def base_case():
     return 0
 
 

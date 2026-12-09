@@ -3,6 +3,7 @@
 # its slots hold go then too, so their __del__ and weakref callbacks run
 # at the same point in each case's log as in CPython.
 import gc, weakref
+from not_inlined import not_inlined
 
 LOG = []
 
@@ -232,7 +233,8 @@ def cycles(n):
     return sorted(LOG)
 
 
-# loops, so not inlined: what they return reaches the caller compact
+# called, not inlined: what they return reaches the caller compact
+@not_inlined
 def pairs_made(i):
     out = []
     for k in ('a', 'b'):
@@ -240,6 +242,7 @@ def pairs_made(i):
     return out
 
 
+@not_inlined
 def nodes_made(i):
     out = []
     for k in range(2):

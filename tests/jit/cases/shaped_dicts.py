@@ -5,6 +5,7 @@
 # a block of its values; whatever reaches it from outside compiled code
 # finds the dict CPython would have made.
 import gc, sys
+from not_inlined import not_inlined
 
 
 def record(n):
@@ -178,50 +179,43 @@ class Box:
         self.d = d
 
 
-# each helper below has a loop, so that it isn't inlined: the dicts it is
+# each helper below is called, not inlined: the dicts it is
 # given or returns cross a compiled call compact
+@not_inlined
 def _through(d):
-    for _ in range(1):
-        pass
     return d
 
 
+@not_inlined
 def _record(i):
-    for _ in range(1):
-        pass
     return {'id': i, 'name': 'n%d' % (i & 3), 'score': i * 0.5, 'ok': True}
 
 
+@not_inlined
 def _total(r):
-    for _ in range(1):
-        pass
     return r['id'] + r['score'] + len(r) + ('name' in r) + ('z' in r)
 
 
+@not_inlined
 def _bump(r):
-    for _ in range(1):
-        pass
     r['id'] = r['id'] + 1
     r['score'] = 'replaced'
 
 
+@not_inlined
 def _add_key(r):
-    for _ in range(1):
-        pass
     r['new'] = len(r)
 
 
+@not_inlined
 def _show(r):
-    for _ in range(1):
-        pass
     return repr(r), sorted(r), list(r.values())
 
 
 # a compact dict whose keys are names of dict methods: its methods are
 # still the class's
+@not_inlined
 def _items_of(d):
-    for _ in range(1):
-        pass
     return sorted((d or {}).items()), list(d.keys())
 
 
@@ -292,9 +286,8 @@ def compact_cycle(n):
     return out
 
 
+@not_inlined
 def _freed(log):
-    for _ in range(1):
-        pass
     d = {'one': Dies('one', log), 'two': Dies('two', log), 'n': 1}
     keep = Box(d)
     keep.d['one'] = Dies('one again', log)
@@ -310,6 +303,7 @@ def compact_freed_in_order(n):
     return log
 
 
+@not_inlined
 def _gen(n):
     for i in range(n):
         d = {'i': i, 'sq': i * i}
@@ -324,9 +318,8 @@ def compact_yielded(n):
     return out
 
 
+@not_inlined
 def _grow(r, i):
-    for _ in range(1):
-        pass
     r['k%d' % 0] = i
     r['added'] = i
     r.setdefault('kept', [i])

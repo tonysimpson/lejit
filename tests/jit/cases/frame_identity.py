@@ -2,37 +2,21 @@
 # CPython: asked for twice, through f_back or a traceback, it is the same
 # object, and what is stored on it (f_trace, extra f_locals keys) stays.
 # The function a case names runs in its real frame: each calls the one
-# tested, which is called compiled, never inlined (lejit._core._not_inlined,
-# a test build's; the plain run and a release build call it as written).
+# tested, which is called compiled, never inlined.
 import gc, sys
 
 from ref_tracer import count_made, made
-
-
-TESTED = []
-
-
-def mark_tested():
-    # once LeJIT has started: the cases' modules are imported before
-    not_inlined = getattr(sys.modules.get('lejit._core'), '_not_inlined', None)
-    if not_inlined is not None:
-        for f in (clear_running, me_twice, caller_seen, back_same,
-                  calls_distinct, depths, store_extra, line_moves, raise_here,
-                  caught_then_asked, mid_call, generator_frame,
-                  caught_returned, trace_kept, attach, set_mid_call):
-            not_inlined(f)
-    TESTED.append(True)
+from not_inlined import not_inlined
 
 
 def via(fn, n):
-    if not TESTED:
-        mark_tested()
     t = 0
     for i in range(n):
         t += i
     return fn(n)
 
 
+@not_inlined
 def me_twice(n):
     for i in range(n):
         pass
@@ -47,6 +31,7 @@ def inner_back(n):
     return sys._getframe(1)
 
 
+@not_inlined
 def caller_seen(n):                   # the caller's frame, from two callees
     for i in range(n):
         pass
@@ -60,6 +45,7 @@ def ask_back(n):
     return sys._getframe().f_back, sys._getframe(1)
 
 
+@not_inlined
 def back_same(n):
     for i in range(n):
         pass
@@ -73,6 +59,7 @@ def held(n):
     return sys._getframe()
 
 
+@not_inlined
 def calls_distinct(n):                # each call's frame is its own
     frames = [held(n) for i in range(3)]
     return [f is g for f in frames for g in frames].count(True)
@@ -86,6 +73,7 @@ def recurse(n):
     return recurse(n - 1)
 
 
+@not_inlined
 def depths(n):
     seen = recurse(n)
     again = recurse(n)
@@ -93,6 +81,7 @@ def depths(n):
             any(f is g for f in seen for g in again))
 
 
+@not_inlined
 def store_extra(n):
     for i in range(n):
         pass
@@ -102,6 +91,7 @@ def store_extra(n):
     return 'extra' in sys._getframe().f_locals, sys._getframe().f_locals['x']
 
 
+@not_inlined
 def line_moves(n):
     for i in range(n):
         pass
@@ -112,6 +102,7 @@ def line_moves(n):
     return f.f_lineno - first
 
 
+@not_inlined
 def raise_here(n):
     for i in range(n):
         pass
@@ -122,6 +113,7 @@ def raise_here(n):
         return e.__traceback__.tb_frame is me
 
 
+@not_inlined
 def caught_then_asked(n):             # the traceback's frame comes first
     for i in range(n):
         pass
@@ -132,6 +124,7 @@ def caught_then_asked(n):             # the traceback's frame comes first
     return tb.tb_frame is sys._getframe(), tb.tb_frame is inner_back(n)
 
 
+@not_inlined
 def caught_returned(n):
     for i in range(n):
         pass
@@ -142,12 +135,11 @@ def caught_returned(n):
 
 
 def run_caught_returned(n):
-    if not TESTED:
-        mark_tested()
     tb = caught_returned(n)
     return tb.tb_frame.f_back is sys._getframe(), tb.tb_frame.f_locals['n']
 
 
+@not_inlined
 def trace_kept(n):
     for i in range(n):
         pass
@@ -156,8 +148,6 @@ def trace_kept(n):
 
 
 def trace_kept_caller(n):
-    if not TESTED:
-        mark_tested()
     t = 0
     for i in range(n):
         t += i
@@ -173,12 +163,14 @@ def line_tracer(frame, event, arg):
     return line_tracer
 
 
+@not_inlined
 def attach(depth):
     for i in range(1):
         pass
     sys._getframe(depth).f_trace = line_tracer
 
 
+@not_inlined
 def set_mid_call(n):                  # f_trace set by a callee, then tracing
     for i in range(n):
         pass
@@ -191,6 +183,7 @@ def set_mid_call(n):                  # f_trace set by a callee, then tracing
     return total
 
 
+@not_inlined
 def mid_call(n):
     del LINES[:]
     t = set_mid_call(n)
@@ -202,6 +195,7 @@ def gen_body(n):
         yield sys._getframe()
 
 
+@not_inlined
 def generator_frame(n):
     g = gen_body(n)
     frames = list(g)
@@ -271,6 +265,7 @@ def finaliser_walks(n):               # the frame let go runs Python
     return r, list(WALKED)
 
 
+@not_inlined
 def clear_running(n):                # a running frame can't be cleared
     for i in range(n):
         pass

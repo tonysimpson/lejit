@@ -8,14 +8,14 @@
 # out of a generator compiled into its consumer; a shape returned to C by
 # an entry that unifies with code compiled for a call. A shape's doubles
 # travel in XMM registers beside its other parts: several of them, among
-# ints, exact to the bit, to compiled code and to C. Each callee has a
-# loop, so it is called, not inlined.
+# ints, exact to the bit, to compiled code and to C. Each callee is
+# called, not inlined.
 import sys
+from not_inlined import not_inlined
 
 
+@not_inlined
 def kinds(i):
-    for _ in range(1):
-        pass
     k = i % 4
     if k == 0:
         return i + 1
@@ -53,9 +53,8 @@ def summed(n):
     return total
 
 
+@not_inlined
 def five(i):
-    for _ in range(1):
-        pass
     k = i % 6
     if k == 0:
         return i * 3
@@ -96,9 +95,8 @@ def merged_late(n):
     return total
 
 
+@not_inlined
 def picky(i):
-    for _ in range(1):
-        pass
     if i == 7:
         raise KeyError(i)
     if i % 2:
@@ -116,9 +114,8 @@ def raising(n):
     return out
 
 
+@not_inlined
 def maybe(i):
-    for _ in range(1):
-        pass
     if i % 3 == 0:
         return None
     if i % 3 == 1:
@@ -135,9 +132,8 @@ def nones(n):
     return out, list(map(maybe, range(n)))
 
 
+@not_inlined
 def mixed_key(i):
-    for _ in range(1):
-        pass
     if i % 2:
         return i * 0.5
     return -i
@@ -149,9 +145,8 @@ def from_c(n):
             sorted(data, key=mixed_key))
 
 
+@not_inlined
 def kept(i, frames):
-    for _ in range(1):
-        pass
     frames.append(sys._getframe())
     if i % 3 == 0:
         return i
@@ -169,9 +164,8 @@ def kept_frames(n):
 
 
 SLOTS_SRC = """
+@not_inlined
 def five(i):
-    for _ in range(1):
-        pass
     k = i % 6
     if k == 0:
         return i * 3
@@ -193,6 +187,7 @@ def caller(n):
 """
 
 
+@not_inlined
 def collect(n=8):
     import gc
     for _ in range(n):
@@ -225,9 +220,8 @@ def slots_in_running_frame():
     return out
 
 
+@not_inlined
 def six(i):
-    for _ in range(1):
-        pass
     k = i % 7
     if k == 6:
         raise ValueError(i)
@@ -245,9 +239,8 @@ def errors_merged(n):
     return out
 
 
+@not_inlined
 def fails_first(i):
-    for _ in range(1):
-        pass
     if i < 3:
         raise IndexError(i)
     return i * 2
@@ -274,9 +267,8 @@ def errors_to_c(n):
     return out
 
 
+@not_inlined
 def kept_raising(i, frames):
-    for _ in range(1):
-        pass
     frames.append(sys._getframe())
     if i % 3 == 2:
         raise KeyError(i)
@@ -309,9 +301,8 @@ def errors_fused(n):
     return out
 
 
+@not_inlined
 def deep_raise(d):
-    for _ in range(1):
-        pass
     if d == 0:
         raise RuntimeError('bottom')
     return deep_raise(d - 1) + 1
@@ -331,15 +322,13 @@ def errors_deep(n):
     return out
 
 
+@not_inlined
 def pair_kw(a, b=None, **kw):
-    for _ in range(1):
-        pass
     return (a, b)
 
 
+@not_inlined
 def forwards_kw(a, b, **kw):
-    for _ in range(1):
-        pass
     return pair_kw(a, b, **kw)
 
 
@@ -351,9 +340,8 @@ def unified_entry(n):
             list(map(pair_kw, range(n), range(n))))
 
 
+@not_inlined
 def doubled(i, x):
-    for _ in range(1):
-        pass
     if i % 3 == 0:
         return x * 0.5
     if i % 3 == 1:

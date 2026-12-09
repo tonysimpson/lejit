@@ -1,10 +1,11 @@
 # Functions with cells of their own (a local or argument that a nested
 # function, lambda or generator expression reads), called from compiled
 # code: the binder makes the cells for the compiled or inlined callee
-# (psyfunc.c:bind_cells), as CPython makes them for the call. Callees with
-# no loop are inlined; those with one are called. closures.py tests the
+# (psyfunc.c:bind_cells), as CPython makes them for the call. Callees are
+# inlined; those marked @not_inlined (the _loop ones) are called. closures.py tests the
 # same code entered from the interpreter.
 import sys
+from not_inlined import not_inlined
 
 
 class D:
@@ -23,6 +24,7 @@ def scaled_sum(xs, k):
     return sum(x * k + m for x in xs)
 
 
+@not_inlined
 def scaled_sum_loop(xs, k):
     t = 0
     for j in range(3):
@@ -42,6 +44,7 @@ def adder(k):
     return lambda x: x + k
 
 
+@not_inlined
 def adder_loop(k):
     for _ in range(2):
         f = lambda x: x + k
@@ -67,6 +70,7 @@ def counter(start):
     return bump
 
 
+@not_inlined
 def counter_loop(start):
     n = start
     for _ in range(1):
@@ -107,6 +111,7 @@ def deleted(x):
         return type(e).__name__, str(e)
 
 
+@not_inlined
 def deleted_loop(x):
     y = x
     f = lambda: y
@@ -144,6 +149,7 @@ def own_locals(a):
     return sorted((k, v) for k, v in loc.items() if k in ('a', 'b')), g()
 
 
+@not_inlined
 def own_locals_loop(a):
     b = a * 2
     g = lambda: a + b
@@ -168,6 +174,7 @@ def seen_from_inner(a):
     return callers_locals(), g()
 
 
+@not_inlined
 def seen_from_inner_loop(a):
     b = a + 1
     g = lambda: a * b
@@ -186,6 +193,7 @@ def raises(a):
     return g() / 0
 
 
+@not_inlined
 def raises_loop(a):
     b = [a]
     g = lambda: b[0] + a

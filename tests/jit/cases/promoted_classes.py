@@ -4,6 +4,7 @@
 import gc
 import sys
 import weakref
+from not_inlined import not_inlined
 
 
 def make(k):
@@ -24,7 +25,8 @@ def make(k):
     return C
 
 
-# each has a loop, so none is inlined into its caller
+# none is inlined into its caller
+@not_inlined
 def by_attribute(objs):
     t = 0
     for o in objs:
@@ -32,6 +34,7 @@ def by_attribute(objs):
     return t
 
 
+@not_inlined
 def by_method(objs):
     t = 0
     for o in objs:
@@ -39,6 +42,7 @@ def by_method(objs):
     return t
 
 
+@not_inlined
 def by_len(objs):
     t = 0
     for o in objs:
@@ -46,6 +50,7 @@ def by_len(objs):
     return t
 
 
+@not_inlined
 def by_add(objs):
     t = 0
     for o in objs:
@@ -53,6 +58,7 @@ def by_add(objs):
     return t
 
 
+@not_inlined
 def by_type(objs):
     t = 0
     for o in objs:
@@ -60,6 +66,7 @@ def by_type(objs):
     return t
 
 
+@not_inlined
 def by_genexpr(objs):
     return sum(len(o) for o in objs)
 

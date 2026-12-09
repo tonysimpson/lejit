@@ -2,10 +2,11 @@
 # called: the inlined frame's caller is the function it is inlined in,
 # not that function's caller.
 import sys
+from not_inlined import not_inlined
 
 
+@not_inlined
 def walker(levels, b=None, c=None):
-    # a loop: compiled as its own frame, not inlined
     f = sys._getframe()
     n = levels[0] if b is None else b
     while n > 0:
