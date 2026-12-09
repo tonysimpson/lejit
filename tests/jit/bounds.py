@@ -170,7 +170,7 @@ def check_dead_locals():
     return 0 if ok else 1
 
 
-# which code is inlined: small straight-line code, globals or not
+# which code is inlined: small code, with loops or globals or not
 def small(a, b):
     return a + b
 
@@ -214,7 +214,7 @@ def check_inlinable():
     got = tuple(lejit._core._inlinable(f.__code__) for f in
                 (small, with_loop, uses_global, at_cap, past_cap, two_joins,
                  three_joins))
-    ok = got == (True, False, True, True, False, True, False)
+    ok = got == (True, True, True, True, False, True, False)
     if not ok or VERBOSE:
         print('%-4s inlinable small/with_loop/uses_global/at_cap/past_cap/'
               'two_joins/three_joins: %r' % ('ok' if ok else 'FAIL', got))
@@ -447,6 +447,14 @@ def check_link_or_none():
     before = lejit._core._stats()['blocks_real']
     link_runs(40)
     real = lejit._core._stats()['blocks_real'] - before
+    # both are inlined into link_runs, each of whose versions has their
+    # loops to itself: their own code, called from C, is what is bounded
+    t = None
+    for v in (8, 4, 12, 2, 6, 10, 14, 1, 3, 5, 7, 9, 11, 13, 15):
+        t = link_insert(t, v)
+    for n in (5, 20, 40):
+        list(map(link_find, (t,) * n, range(n)))
+        list(map(link_walk, (link_build(n),)))
     got = [max(lejit._core._merge_blocks(fn.__code__).values())
            for fn in (link_walk, link_find)]
     ok = real == 0 and max(got) <= 6
@@ -461,8 +469,10 @@ def check_joins():
         before = lejit._core._stats()['blocks_real']
         for _ in range(2):
             fn(40, JOIN_REAL[0])
+        # fn is inlined into run: its blocks are run's call site's
         return (lejit._core._stats()['blocks_real'] - before,
-                max(lejit._core._merge_blocks(fn.__code__).values()))
+                max(lejit._core._merge_blocks(fn.__code__,
+                                              run.__code__).values()))
     got = [run(fn) for fn in (join_real_first, join_compact_first,
                               join_carried)]
     ok = all(real == 0 and blocks <= 6 for real, blocks in got)

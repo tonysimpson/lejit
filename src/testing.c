@@ -284,42 +284,49 @@ fail:
 }
 
 /* for tests: {bytecode offset: blocks compiled there} at each merge point
-   that has any, or None if the code isn't compiled */
+   that has any, or None if the code isn't compiled; with a second code
+   object, the caller, the most at each over the call sites in the
+   caller's code, at any depth, that inlined the first */
 static PyObject *
-le_merge_blocks(PyObject *self, PyObject *co)
+le_merge_blocks(PyObject *self, PyObject *args)
 {
-    co_report_t *mps;
-    PyObject *result;
-    mergepoint_t *mp;
+    co_report_t *mps, *caller_mps = NULL;
+    PyObject *co, *caller = NULL, *result;
+    mergepoint_t *mp, *first;
+    int *most = NULL, count = 0;
     allocs_asked++;
-    if (!PyCode_Check(co)) {
-        PyErr_SetString(PyExc_TypeError,
-                        "_merge_blocks() needs a code object");
+    if (!PyArg_ParseTuple(args, "O!|O!:_merge_blocks", &PyCode_Type, &co,
+                          &PyCode_Type, &caller))
         return NULL;
-    }
     if (le_not_set_up("_merge_blocks"))
         return NULL;
     mps = psyco_get_merge_points((PyCodeObject *)co);
-    if (mps == NULL)
+    if (caller != NULL)
+        caller_mps = psyco_get_merge_points((PyCodeObject *)caller);
+    if (mps == NULL || (caller != NULL && caller_mps == NULL))
         Py_RETURN_NONE;
+    first = psyco_first_merge_point(mps);
+    for (mp = first; mp->bytecode_position >= 0; mp++) count++;
+    if (caller_mps != NULL) {
+        most = PyMem_Calloc(count + 1, sizeof(int));
+        if (most == NULL)
+            return PyErr_NoMemory();
+        psyco_site_blocks(caller_mps, (PyCodeObject *)co, most);
+    }
     result = PyDict_New();
-    if (result == NULL)
-        return NULL;
-    for (mp = psyco_first_merge_point(mps); mp->bytecode_position >= 0; mp++) {
+    for (mp = first; result != NULL && mp->bytecode_position >= 0; mp++) {
         PyObject *key, *n;
-        if (mp->blocks == 0)
+        int blocks = most != NULL ? most[mp - first] : mp->blocks;
+        if (blocks == 0)
             continue;
         key = PyLong_FromLong(mp->bytecode_position);
-        n = PyLong_FromLong(mp->blocks);
-        if (key == NULL || n == NULL || PyDict_SetItem(result, key, n) < 0) {
-            Py_XDECREF(key);
-            Py_XDECREF(n);
-            Py_DECREF(result);
-            return NULL;
-        }
-        Py_DECREF(key);
-        Py_DECREF(n);
+        n = PyLong_FromLong(blocks);
+        if (key == NULL || n == NULL || PyDict_SetItem(result, key, n) < 0)
+            Py_CLEAR(result);
+        Py_XDECREF(key);
+        Py_XDECREF(n);
     }
+    PyMem_Free(most);
     return result;
 }
 
@@ -774,8 +781,9 @@ DEFINEVAR PyMethodDef le_testing_methods[] = {
      "'not seen', 'unsupported', 'no entry point' or 'compiled'."},
     {"_dead_locals", le_dead_locals, METH_O,
      "{offset: [dead local names]} at each merge point, or None."},
-    {"_merge_blocks", le_merge_blocks, METH_O,
-     "{offset: blocks compiled} at each merge point with any, or None."},
+    {"_merge_blocks", le_merge_blocks, METH_VARARGS,
+     "{offset: blocks compiled} at each merge point with any, or None;\n"
+     "with a caller, the most at its call sites that inlined the code."},
     {"_inlinable", le_inlinable, METH_O,
      "True if calls to this code object are inlined."},
     {"_gen_stacks_check", le_gen_stacks_check, METH_NOARGS,

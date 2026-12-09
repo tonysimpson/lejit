@@ -2,37 +2,19 @@
 # listed (tests/jit/run.py): their objects check is expected to fail there.
 # Each line: the case, its Pythons, the reason. A Python comes off a case
 # once the case makes no more there (the runner names such cases).
-agen_awaitables.aclose_paths                       3.9,3.10                           consumer standin loop helpers aren't inlined yet
-agen_awaitables.already_running                    3.9,3.10                           consumer standin loop helpers aren't inlined yet
-agen_awaitables.unawaited                          3.14,3.15,3.16                     consumer standin loop helpers aren't inlined yet
-agen_awaitables.values                             3.9,3.10                           consumer standin loop helpers aren't inlined yet
-agen_awaitables.warned_by_cpython                  3.14,3.15,3.16                     consumer standin loop helpers aren't inlined yet
-agen_bodies.hooks                                  3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
-agen_bodies.tracing                                3.7,3.8,3.9,3.10,3.11,3.15,3.16    a compiled async generator's yield makes its value's wrapper, which CPython takes from its free list
+agen_bodies.hooks                                  3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
+agen_bodies.tracing                                3.9,3.10,3.11,3.15,3.16            a compiled async generator's yield makes its value's wrapper, which CPython takes from its free list
 arg_binding.builtin_errors                         3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 arg_binding.star_forwarding                        3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
-block_cycles.callback_order                        3.9,3.10,3.11                      consumer standin loop helpers aren't inlined yet
-block_cycles.closed_while_finding                  3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 consumer standin loop helpers aren't inlined yet
-block_ids.taken_after_stored                       3.15,3.16                          consumer standin loop helpers aren't inlined yet
-block_protocols.del_cases                          3.8,3.9,3.10,3.11,3.12,3.13        consumer standin loop helpers aren't inlined yet
-c_entries.few_and_many                             3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 consumer standin loop helpers aren't inlined yet
-c_entries.raising                                  3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 consumer standin loop helpers aren't inlined yet
-c_entries.recursion_through_c                      3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
-c_entries.with_cells                               3.7,3.8,3.9,3.10,3.11              consumer standin loop helpers aren't inlined yet
-c_entries.with_frees                               3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 consumer standin loop helpers aren't inlined yet
-callable_instances.calls                           3.7,3.8                            consumer standin loop helpers aren't inlined yet
-callable_instances.on_instance_ignored             3.7,3.8,3.9,3.10,3.11              consumer standin loop helpers aren't inlined yet
+c_entries.recursion_through_c                      3.7,3.8,3.9,3.10,3.12,3.13,3.14,3.16 not looked at yet
 callable_instances.replaced_on_class               3.13,3.14                          not looked at yet
 callable_instances.tracebacks                      3.14,3.16                          not looked at yet
-caller_locals.after_caught                         3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-caller_locals.by_other_names                       3.7,3.8,3.9,3.10,3.11,3.12,3.13    not looked at yet
+caller_locals.by_other_names                       3.11,3.12                          not looked at yet
 caller_locals.dead_values_in_loop                  3.10,3.11,3.12,3.13,3.14,3.16      not looked at yet
 caller_locals.repercent                            3.9,3.10,3.11,3.12,3.13            not looked at yet
-caller_locals.through_c                            3.7,3.8                            consumer standin loop helpers aren't inlined yet
 caller_locals.with_args                            3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 calls.make_generic                                 3.13,3.14                          not looked at yet
-calls.new_class_bases                              3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.16 not looked at yet
-calls.star_calls                                   3.13                               consumer standin loop helpers aren't inlined yet
+calls.new_class_bases                              3.10,3.11,3.12,3.13,3.14,3.16      not looked at yet
 catcher_locals.callee_deleted                      3.14,3.16                          not looked at yet
 catcher_locals.callee_getframe_caller              3.14                               not looked at yet
 catcher_locals.callee_post_mortem                  3.14,3.16                          not looked at yet
@@ -44,106 +26,46 @@ catcher_locals.traced                              3.14                         
 catcher_locals.walk                                3.14                               not looked at yet
 cffi_threads.callbacks_from_threads                3.14,3.15                          not looked at yet
 class_calls.fractions_calls                        3.12                               not looked at yet
-class_calls.kept                                   3.7,3.8,3.9,3.10,3.11,3.12,3.13    not looked at yet
-class_calls.keywords                               3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-class_calls.positional                             3.12                               consumer standin loop helpers aren't inlined yet
-class_calls.starred                                3.7,3.8,3.9,3.10,3.11,3.12,3.13    not looked at yet
-class_static_methods.namedtuples                   3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 consumer standin loop helpers aren't inlined yet
+class_calls.kept                                   3.12                               not looked at yet
+class_calls.starred                                3.12                               not looked at yet
 class_static_methods.tracebacks                    3.14,3.16                          not looked at yet
 closures.super_call                                3.14                               not looked at yet
 closures.unbound_free                              3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
-code_room.wide_residual                            3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-code_swaps.from_c                                  3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 consumer standin loop helpers aren't inlined yet
-code_swaps.new_defaults                            3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-code_swaps.self_call                               3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-code_swaps.star_self_call                          3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-code_swaps.swap_in_callee                          3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-code_swaps.swap_return                             3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-compact_instances.finalised                        3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-compact_list_results.pieces_forced                 3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 consumer standin loop helpers aren't inlined yet
-compact_list_results.ranged                        3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-compact_list_results.ranged_in_loop                3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-compact_list_results.ranged_seen                   3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-compact_list_results.repeated_and_sorted           3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-compact_list_results.slice_delete                  3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-compact_list_results.slice_store                   3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-compact_list_results.slice_store_aliased           3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-compact_lists.as_tuple_tracked                     3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-compact_lists.big_ints                             3.14,3.15,3.16                     consumer standin loop helpers aren't inlined yet
-compact_lists.built_from                           3.12,3.13                          consumer standin loop helpers aren't inlined yet
-compact_lists.extended                             3.12,3.13                          consumer standin loop helpers aren't inlined yet
-compact_lists.joined                               3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-compact_lists.mutated_while_reduced                3.14,3.15,3.16                     consumer standin loop helpers aren't inlined yet
-compact_lists.repeated_given                       3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-compact_lists.repeated_sizes                       3.7,3.8                            consumer standin loop helpers aren't inlined yet
-compact_lists.star_called                          3.12,3.13                          consumer standin loop helpers aren't inlined yet
-compact_set_keys.call_order                        3.14,3.15,3.16                     consumer standin loop helpers aren't inlined yet
-compact_sets.frozen                                3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-compact_sets.in_list                               3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-compact_sets.widened                               3.7,3.8,3.9,3.10,3.11,3.14,3.15,3.16 consumer standin loop helpers aren't inlined yet
-constant_returns.from_c                            3.14,3.15,3.16                     consumer standin loop helpers aren't inlined yet
-constant_returns.held                              3.14,3.15,3.16                     consumer standin loop helpers aren't inlined yet
-consumer_standins.errors                           3.9,3.10                           consumer standin loop helpers aren't inlined yet
-consumer_standins.results                          3.9                                consumer standin loop helpers aren't inlined yet
-conversion_calls.indexes                           3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
 coro_async_for.errors                              3.14,3.16                          not looked at yet
 coro_async_for.interrupted                         3.14,3.15,3.16                     not looked at yet
-coro_async_for.tracing                             3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14 not looked at yet
+coro_async_for.tracing                             3.7,3.12,3.13,3.14                 not looked at yet
 coro_async_for.with_asyncio                        3.14,3.15,3.16                     not looked at yet
-coro_async_with.errors                             3.7                                consumer standin loop helpers aren't inlined yet
 coro_async_with.handler_lasti                      3.14,3.16                          not looked at yet
-coro_async_with.started                            3.7,3.8,3.9,3.10                   consumer standin loop helpers aren't inlined yet
-coro_cpython_throws.thrown_down                    3.9,3.10,3.12,3.13,3.14,3.15,3.16  not looked at yet
+coro_cpython_throws.thrown_down                    3.15                               not looked at yet
 coro_iterable.with_asyncio                         3.12                               not looked at yet
-coro_keywords.made                                 3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-coro_keywords.origins                              3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
 coro_keywords.recursion                            3.7,3.8                            the last level under the recursion limit is the real call, which builds its **kw dict as CPython does
-coro_starts.handler_resumed                        3.12,3.14,3.15,3.16                gc's listers hand the coroutines holding compact objects to ceval, which builds their frames
+coro_starts.handler_resumed                        3.12,3.14,3.15                     gc's listers hand the coroutines holding compact objects to ceval, which builds their frames
 coro_starts.origins                                3.14                               not looked at yet
-coro_starts.suspended_referents                    3.12,3.13,3.14                     consumer standin loop helpers aren't inlined yet
 coro_starts.threads                                3.10,3.11,3.12,3.13,3.14,3.16      not looked at yet (varies with thread timing)
-coro_starts.thrown                                 3.12,3.13,3.14,3.15,3.16           gc's listers hand the coroutines holding compact objects to ceval, which builds their frames
+coro_starts.thrown                                 3.12,3.13,3.14,3.15                gc's listers hand the coroutines holding compact objects to ceval, which builds their frames
 ctypes_calls.changes                               3.7                                not looked at yet
 ctypes_calls.pointer_results                       3.7                                not looked at yet
 ctypes_calls.retyped_in_loop                       3.7                                not looked at yet
 ctypes_threads.callback_from_c                     3.10,3.11,3.12,3.13                not looked at yet; leaves more alive: dict
-dead_locals_one_form.bound_on_one_path             3.9,3.10,3.11,3.12,3.13            a read of f_locals that builds a value hands the frame to ceval, and the hand-off allocates
-dead_locals_one_form.deleted_and_rebound           3.10,3.11,3.12                     consumer standin loop helpers aren't inlined yet
-dead_locals_one_form.in_traceback                  3.11,3.12,3.13                     consumer standin loop helpers aren't inlined yet
-dead_locals_one_form.loop_variable                 3.9,3.10,3.11,3.12,3.13            reading f_locals hands the frame to ceval, which builds the frame it goes on with
-dead_locals_one_form.shared_constant               3.10,3.11,3.12                     consumer standin loop helpers aren't inlined yet
-dead_locals_one_form.traced                        3.7,3.8,3.9,3.10,3.11              consumer standin loop helpers aren't inlined yet
+dead_locals_one_form.bound_on_one_path             3.12                               a read of f_locals that builds a value hands the frame to ceval, and the hand-off allocates
+dead_locals_one_form.loop_variable                 3.12                               reading f_locals hands the frame to ceval, which builds the frame it goes on with
 dead_virtual_locals.in_traceback                   3.11,3.12,3.13                     not looked at yet
 dead_virtual_locals.numeric                        3.11,3.12,3.13,3.14,3.16           not looked at yet
 dead_virtual_locals.seen_by_frame                  3.11,3.12,3.13,3.14,3.16           not looked at yet
-deep_unwind.deep_generators                        3.14,3.15,3.16                     consumer standin loop helpers aren't inlined yet
 deep_unwind.deep_json                              3.14                               not looked at yet on 3.14; on 3.15 the walk that links the callers of the frame returned to makes one more frame object a round
 defining_class_methods.errors                      3.9                                not looked at yet
 dict_keyword_calls.errors                          3.15,3.16                          not looked at yet
-dict_keyword_calls.fills_parameters                3.7,3.8                            consumer standin loop helpers aren't inlined yet
-dict_keyword_calls.many_keys                       3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-dict_keyword_calls.own_dicts                       3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-dict_keyword_calls.submit_shape                    3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
 dict_watchers.builtin_deleted                      3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 dict_watchers.fresh_globals                        3.13,3.14                          not looked at yet
-dict_watchers.store_unbuilt_keys                   3.12,3.13                          consumer standin loop helpers aren't inlined yet
-ended_frame_locals.compiled_callee                 3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-ended_frame_locals.entered_from_c                  3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15 consumer standin loop helpers aren't inlined yet
 ended_frame_locals.task_freed                      3.14,3.16                          not looked at yet
 eval_breaker.interrupt_in_enter                    3.11,3.12,3.14,3.15,3.16           not looked at yet
-eval_breaker.interrupt_into_yield_from             3.11,3.12,3.13,3.14,3.15,3.16      a generator handed to ceval gets a frame object, which CPython makes only when asked
+eval_breaker.interrupt_into_yield_from             3.15                               a generator handed to ceval gets a frame object, which CPython makes only when asked
 eval_breaker.keyboard_interrupt                    3.11,3.12                          not looked at yet
-eval_breaker.pending_call_reads_lines_at_entry     3.7,3.8,3.9,3.10,3.11,3.14,3.15,3.16 consumer standin loop helpers aren't inlined yet
 exceptions.undefined_global                        3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 fastcall_c_calls.errors                            3.9,3.10,3.11,3.12,3.13            not looked at yet
-fastcall_c_calls.keywords                          3.7,3.8,3.11,3.12,3.13             consumer standin loop helpers aren't inlined yet
 file_descriptors.collect_in_compiled_code          3.13,3.14                          not looked at yet
-finaliser_order.cell_released_from_c               3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-float_free_list.subclass_never_kept                3.16                               consumer standin loop helpers aren't inlined yet
 float_powers.powers                                3.7,3.8,3.9,3.10                   not looked at yet
 float_registers.respawned                          3.13                               not looked at yet
-forward_star_kwargs.callees                        3.8                                consumer standin loop helpers aren't inlined yet
-forward_star_kwargs.chain                          3.7,3.8                            consumer standin loop helpers aren't inlined yet
 frame_c_api.direct_callee                          3.12                               not looked at yet (seen on CI's image, not on pyenv's)
 frame_c_api.lines_from_c                           3.14,3.15,3.16                     not looked at yet
 frame_c_api.seen_here                              3.12                               not looked at yet (seen on CI's 3.12 image, not on pyenv's)
@@ -153,28 +75,17 @@ frame_identity.getframe_arguments                  3.12,3.13,3.14,3.15,3.16     
 frame_identity.run_generator_frame                 3.14,3.16                          not looked at yet
 frame_identity.run_mid_call                        3.14                               not looked at yet
 frame_identity.trace_kept_caller                   3.14                               not looked at yet
-frame_locals_live.peeked                           3.7,3.8,3.9,3.10                   consumer standin loop helpers aren't inlined yet
 frame_locals_writes.cell_locals_to_fast            3.12                               a read of f_locals of a frame with a cell makes one object more a call; not looked at yet
 frame_locals_writes.cell_read                      3.12                               a read of f_locals of a frame with a cell makes one object more a call; not looked at yet
 frame_locals_writes.cell_written                   3.12                               a read of f_locals of a frame with a cell makes one object more a call; not looked at yet
-frame_locals_writes.gen_body_written_from_c        3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 consumer standin loop helpers aren't inlined yet
-frame_locals_writes.gen_callee_written             3.12,3.13,3.14,3.15,3.16           a generator's frame object ended by ceval from compiled code gets the compiled caller's frame object as f_back, after ceval made the real caller's
+frame_locals_writes.gen_callee_written             3.12,3.13,3.14,3.15                a generator's frame object ended by ceval from compiled code gets the compiled caller's frame object as f_back, after ceval made the real caller's
 frame_size.big_namedtuple                          3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
-frameless_entries.bind_errors                      3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 consumer standin loop helpers aren't inlined yet
-frameless_entries.caller_frames                    3.11,3.14,3.15,3.16                consumer standin loop helpers aren't inlined yet
-frameless_entries.defaults_replaced                3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 consumer standin loop helpers aren't inlined yet
 frameless_entries.getattr_deletes_itself           3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
-frameless_entries.keywords_and_defaults            3.14,3.15,3.16                     consumer standin loop helpers aren't inlined yet
 frameless_entries.names_not_identical              3.7,3.8,3.9,3.10,3.11,3.12         not looked at yet
-frameless_entries.other_globals                    3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
-frameless_entries.star_arguments                   3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 consumer standin loop helpers aren't inlined yet
+frameless_entries.other_globals                    3.13,3.14                          not looked at yet
 frameless_entries.thread_generator_frames          3.14,3.15,3.16                     not looked at yet
-frameless_entries.traced                           3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15 consumer standin loop helpers aren't inlined yet
 frames.current_frames                              3.11,3.12,3.13,3.14,3.16           not looked at yet
-frames.finaliser_caller                            3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 consumer standin loop helpers aren't inlined yet
 frames.make_namedtuple                             3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
-frames_matrix.kind_gen_from_c                      3.14,3.15,3.16                     consumer standin loop helpers aren't inlined yet
-frames_matrix.kind_gen_record                      3.7,3.8,3.9,3.10,3.14,3.15,3.16    consumer standin loop helpers aren't inlined yet
 frames_seen_from_c.attr_line                       3.11,3.12,3.13,3.14,3.16           not looked at yet (its inlined frame's frame object, which was never let go, is now made each call, with one allocation more than plain's, as inlined_frames.identity)
 frames_seen_from_c.back_names_kept_and_dropped     3.10,3.11,3.12,3.13,3.14           sys._getframe emulates the compiled callee out of the frame it gives (frames.c:visit_link_frame), where CPython makes no frame object for it
 frames_seen_from_c.c_warning_module                3.14,3.16                          not looked at yet
@@ -185,10 +96,7 @@ frames_seen_from_c.init_frames_caller              3.13,3.14                    
 frames_seen_from_c.lasti_through_c                 3.14                               not looked at yet
 frames_seen_from_c.lineno_chain                    3.11,3.12,3.13,3.14,3.15,3.16      not looked at yet
 frames_seen_from_c.module_of_made_objects          3.12,3.13,3.14,3.15,3.16           not looked at yet
-frames_seen_from_c.raised_back_names_interpreted   3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
 frames_seen_from_c.replaced_functions              3.14,3.16                          not looked at yet
-frames_seen_from_c.returned_back_names             3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 consumer standin loop helpers aren't inlined yet
-frames_seen_from_c.returned_back_names_interpreted 3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 consumer standin loop helpers aren't inlined yet
 frames_seen_from_c.trim_arity_case                 3.14,3.16                          not looked at yet
 frames_seen_from_c.warn_stacklevel                 3.14,3.15,3.16                     not looked at yet
 freeing.borrowed_globals_reused                    3.13,3.14                          not looked at yet
@@ -199,77 +107,43 @@ freeing.freed_lists_traced                         3.10,3.11,3.12,3.13,3.14,3.16
 freeing.genexpr_classes_die                        3.11,3.12,3.13,3.14,3.15,3.16      not looked at yet
 freeing.namedtuple_code_dies                       3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 freeing.promoted_reference_released                3.14,3.16                          not looked at yet
-freeing.recompiled_loops_free                      3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
+freeing.recompiled_loops_free                      3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 freeing.unscanned_freed_in_subinterpreter          3.14,3.15,3.16                     not looked at yet
-frozensets.comprehension                           3.9                                consumer standin loop helpers aren't inlined yet
-frozensets.display                                 3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-frozensets.holding                                 3.9,3.10,3.11,3.12                 consumer standin loop helpers aren't inlined yet
-frozensets.of_genexpr                              3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-frozensets.rebound                                 3.9                                consumer standin loop helpers aren't inlined yet
 function_watchers.annotated_inner                  3.15,3.16                          not looked at yet
 function_watchers.watched                          3.15,3.16                          not looked at yet
-gen_big_frames.many_arguments                      3.12,3.13                          consumer standin loop helpers aren't inlined yet
 gen_block_params.param_referents                   3.13,3.14,3.15,3.16                gc.get_referents() of a paused generator, as before generators kept blocks; not looked at yet
 gen_bodies.from_outside                            3.13                               not looked at yet
-gen_bodies.interrupted                             3.7,3.8,3.9,3.10,3.11,3.14,3.15,3.16 consumer standin loop helpers aren't inlined yet
 gen_bodies.many_types                              3.14,3.15,3.16                     not looked at yet
 gen_body_calls.collects                            3.10,3.11                          not looked at yet (as for gc.collect() in the body itself)
 gen_body_calls.realised                            3.14,3.16                          not looked at yet (as for a frame asked for in the body itself)
 gen_chain_steps.depth                              3.7,3.8,3.9,3.10,3.12,3.13,3.14,3.15,3.16 RecursionError comes past the limit at a depth mark bigger levels before placed (accepted), so more levels run
-gen_chain_steps.kept_frames                        3.14,3.15,3.16                     consumer standin loop helpers aren't inlined yet
 gen_chain_steps.monitored                          3.12,3.13,3.14,3.15,3.16           not looked at yet
 gen_chain_steps.skipped_frames                     3.14,3.16                          not looked at yet
 gen_chain_steps.thrown                             3.10,3.11,3.12,3.13,3.14,3.16      since compact tuples: a list of tuples goes compact in a generator body, which frees no region (not looked at further)
 gen_chain_steps.too_deep                           3.10,3.11,3.12,3.13,3.14,3.16      not looked at yet
-gen_close_drop.agen_at_drop                        3.14,3.15,3.16                     consumer standin loop helpers aren't inlined yet
-gen_close_drop.agen_returns_at_drop                3.14,3.15,3.16                     consumer standin loop helpers aren't inlined yet
-gen_close_drop.error_at_drop                       3.14,3.15,3.16                     consumer standin loop helpers aren't inlined yet
-gen_close_drop.locals_at_drop                      3.14,3.15,3.16                     consumer standin loop helpers aren't inlined yet
-gen_close_drop.never_awaited                       3.14,3.15,3.16                     consumer standin loop helpers aren't inlined yet
-gen_consumers.after_break                          3.14,3.15,3.16                     consumer standin loop helpers aren't inlined yet
-gen_consumers.frames                               3.14,3.15,3.16                     consumer standin loop helpers aren't inlined yet
-gen_consumers.mixed                                3.7,3.8,3.9,3.10,3.12,3.13,3.14,3.15,3.16 consumer standin loop helpers aren't inlined yet
-gen_consumers.traced                               3.11,3.12,3.13,3.14,3.15,3.16      consumer standin loop helpers aren't inlined yet
-gen_consumers.values                               3.14,3.15,3.16                     consumer standin loop helpers aren't inlined yet
-gen_direct.exception_nested                        3.9,3.10,3.11,3.12,3.13            consumer standin loop helpers aren't inlined yet
-gen_direct.in_thread                               3.15,3.16                          consumer standin loop helpers aren't inlined yet
 gen_direct.locals_written                          3.12,3.13,3.14,3.15,3.16           not looked at yet
 gen_direct.over_sequences                          3.15,3.16                          not looked at yet
 gen_direct.send_tracing                            3.12,3.13                          not looked at yet
-gen_end_locals.gi_frame_held                       3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-gen_frames_freeing.paused_after_write_through_free 3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 each round compiles new code: what preparing it makes outside the compile (le_code_prepare's bytes, the code's weak reference, code buffers) is counted
-gen_frames_freeing.paused_through_free             3.7,3.11,3.12,3.13,3.14,3.15,3.16  each round compiles new code: what preparing it makes outside the compile (le_code_prepare's bytes, the code's weak reference, code buffers) is counted
-gen_frames_locals.body_sees_itself                 3.11,3.14,3.15,3.16                reading f_locals hands the frame to ceval, which builds the frame it goes on with
+gen_frames_freeing.paused_after_write_through_free 3.7,3.13,3.15                      each round compiles new code: what preparing it makes outside the compile (le_code_prepare's bytes, the code's weak reference, code buffers) is counted
+gen_frames_freeing.paused_through_free             3.7,3.15                           each round compiles new code: what preparing it makes outside the compile (le_code_prepare's bytes, the code's weak reference, code buffers) is counted
+gen_frames_locals.body_sees_itself                 3.11,3.14                          reading f_locals hands the frame to ceval, which builds the frame it goes on with
 gen_functions.arguments_freed                      3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 gen_functions.early_stop                           3.14,3.15,3.16                     not looked at yet
-gen_functions.escapes                              3.16                               consumer standin loop helpers aren't inlined yet
-gen_functions.many_types                           3.16                               consumer standin loop helpers aren't inlined yet
-gen_functions.recursion_edge                       3.12,3.13,3.14,3.15,3.16           consumer standin loop helpers aren't inlined yet
-gen_fused.raises                                   3.16                               consumer standin loop helpers aren't inlined yet
-gen_loops_handlers.frames_in_handler               3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.16 a frame asked for in a generator compiled into its loop is made on its own, then the generator around it, where CPython's frame object comes with its generator
+gen_loops_handlers.frames_in_handler               3.11,3.12,3.13,3.14,3.16           a frame asked for in a generator compiled into its loop is made on its own, then the generator around it, where CPython's frame object comes with its generator
 gen_loops_handlers.nested_handlers                 3.12,3.13                          a generator's frame object ended by ceval from compiled code gets the compiled caller's frame object as f_back, after ceval made the real caller's
 gen_loops_inlined.filter_kinds                     3.11,3.12,3.13,3.14,3.15,3.16      not looked at yet (as many_kinds)
-gen_loops_inlined.keeps_alive                      3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.16 an inlined frame asked for has its caller's frame made with it (frames.c:visit_link_frame), where CPython makes that when f_back is read
+gen_loops_inlined.keeps_alive                      3.11,3.14,3.16                     an inlined frame asked for has its caller's frame made with it (frames.c:visit_link_frame), where CPython makes that when f_back is read
 gen_loops_inlined.many_kinds                       3.11,3.12,3.13,3.14,3.15,3.16      not looked at yet
 gen_loops_inlined.via_inspect                      3.14,3.16                          an inlined frame asked for has its caller's frame made with it (frames.c:visit_link_frame), where CPython makes that when f_back is read
-gen_real_adopted.async_generators                  3.14,3.15,3.16                     consumer standin loop helpers aren't inlined yet
-gen_real_adopted.thrown_first                      3.12,3.13                          consumer standin loop helpers aren't inlined yet
-gen_real_steps.awaits                              3.9,3.10,3.11,3.12,3.13            consumer standin loop helpers aren't inlined yet
-gen_real_steps.from_c                              3.14,3.15,3.16                     consumer standin loop helpers aren't inlined yet
-gen_real_view.async_generators                     3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 consumer standin loop helpers aren't inlined yet
 gen_virtual.closes                                 3.14                               not looked at yet
 gen_virtual.dropped_in_yield_from                  3.14,3.16                          not looked at yet
 gen_virtual.escapes_held                           3.12,3.13,3.14,3.16                not looked at yet
 gen_virtual.frame_clear                            3.11,3.12,3.13,3.14,3.16           not looked at yet
-gen_virtual.kept_frames                            3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-gen_virtual_chains.ceval_paused                    3.7,3.8,3.9,3.10,3.11,3.13         consumer standin loop helpers aren't inlined yet
-gen_virtual_chains.closes                          3.9,3.10                           consumer standin loop helpers aren't inlined yet
-gen_virtual_chains.kept_frames                     3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.16 not looked at yet
+gen_virtual_chains.kept_frames                     3.14,3.16                          not looked at yet
 gen_virtual_chains.local_resume_events             3.12,3.13                          a generator paused in the arguments of a C method call (leaf's got.append((yield ...))) stores the bound method in its frame as an object, where CPython keeps the method and its self apart
 gen_virtual_chains.raises                          3.10,3.11,3.12,3.13,3.14,3.16      since compact tuples: a list of tuples goes compact in a generator body, which frees no region (not looked at further)
 gen_virtual_chains.tracing_between                 3.11,3.12,3.13                     a generator paused in the arguments of a C method call (leaf's got.append((yield ...))) stores the bound method in its frame as an object, where CPython keeps the method and its self apart
 gen_yield_from.throws                              3.9,3.10                           not looked at yet
-gen_yield_from.tracing                             3.16                               consumer standin loop helpers aren't inlined yet
 genexpr_loops.many_kinds                           3.11,3.12,3.13,3.14,3.15,3.16      not looked at yet
 globals_cache.builtins_subclass                    3.13,3.14,3.15,3.16                not looked at yet
 globals_cache.deleted_global                       3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
@@ -279,75 +153,36 @@ globals_cache.reused_addresses                     3.7,3.8,3.9,3.10,3.11,3.12,3.
 globals_cache.store_then_respawn                   3.15,3.16                          not looked at yet
 globals_cache.unknown_in_both                      3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet (3.10: seen on CI's image, not on pyenv's)
 hook_resumes.stack_charged                         3.10,3.11,3.12,3.13                not looked at yet
-inlined_frames.caller                              3.7,3.8,3.10,3.11,3.12,3.13,3.14,3.16 not looked at yet
-inlined_frames.identity                            3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
+inline_loops.frame_lines                           3.15                               an inlined frame asked for has its caller's frame made with it (frames.c:visit_link_frame), where CPython makes that when f_back is read
+inline_loops.recursion_limit                       3.15                               its RecursionError comes past the limit once the mark has moved for levels of another size (mechanisms/recursion.h), so its traceback is longer
+inlined_frames.caller                              3.10,3.11,3.12,3.13,3.14,3.16      not looked at yet
+inlined_frames.identity                            3.11,3.12,3.13,3.14,3.15,3.16      not looked at yet
 inlined_frames.local_written                       3.14,3.15,3.16                     not looked at yet
-inlined_frames.locals_seen                         3.7,3.8,3.9,3.10,3.11,3.14,3.15,3.16 not looked at yet
+inlined_frames.locals_seen                         3.14,3.16                          not looked at yet
 inlined_globals.deleted                            3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 inlined_globals.own_globals                        3.13,3.14                          not looked at yet
-inlined_globals.traceback_locals                   3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
 inlining.special_tracebacks                        3.14,3.16                          not looked at yet, as callable_instances.tracebacks
-inlining.star_calls                                3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-inlining.traceback_locals                          3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-instance_consumers.not_iterated                    3.7,3.8,3.9,3.10,3.11              consumer standin loop helpers aren't inlined yet
 instance_consumers.replaced                        3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 replacing a class's __iter__ each round: iter(x) of such a class alone makes as many more
-instance_loops.consumers                           3.7,3.8,3.9,3.10,3.11              consumer standin loop helpers aren't inlined yet
-instance_loops.errors                              3.7,3.8,3.9,3.10,3.11              consumer standin loop helpers aren't inlined yet
-instance_loops.escapes                             3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 consumer standin loop helpers aren't inlined yet
-int_free_list.emptied_and_filled                   3.16                               consumer standin loop helpers aren't inlined yet
-int_free_list.never_kept                           3.16                               consumer standin loop helpers aren't inlined yet
 isinstance_metaclass.recursion_limit               3.7,3.8,3.14,3.15,3.16             3.7, 3.8 not looked at yet; 3.14 on: RecursionError comes past the limit at a depth mark bigger levels before placed (accepted), so more levels run
 isinstance_metaclass.registered_later              3.14                               not looked at yet
-keyword_c_calls.errors                             3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
-keyword_c_calls.fastcall                           3.11,3.12,3.13                     consumer standin loop helpers aren't inlined yet
-keyword_calls.others                               3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-keyword_calls.seen_by_frames                       3.11,3.12,3.13                     consumer standin loop helpers aren't inlined yet
-keyword_dict_callees.bound                         3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-keyword_dict_callees.fresh_each_call               3.7,3.8,3.9,3.10,3.11,3.14,3.15,3.16 consumer standin loop helpers aren't inlined yet
+keyword_c_calls.errors                             3.11,3.12,3.13,3.14,3.15,3.16      not looked at yet
 keyword_dict_callees.many                          3.7,3.8                            not looked at yet
-keyword_dict_callees.uses_kwargs                   3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15 consumer standin loop helpers aren't inlined yet
-keyword_only.changed                               3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-lazy_holds.arg_made_real                           3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-lazy_holds.raised                                  3.11,3.14,3.15                     consumer standin loop helpers aren't inlined yet
 lazy_holds.stack_value                             3.10,3.11,3.12                     not looked at yet (main makes as many)
-lazy_holds.tiny_stack                              3.7,3.8,3.9,3.10,3.11              consumer standin loop helpers aren't inlined yet
 lazy_imports.from_proxy                            3.15,3.16                          not looked at yet
 lazy_imports.global_reified                        3.16                               not looked at yet
 lazy_imports.missing_reified                       3.16                               not looked at yet
 len_calls.bad_result_traceback                     3.14,3.16                          not looked at yet, as callable_instances.tracebacks
 len_calls.raised_traceback                         3.14,3.16                          not looked at yet, as callable_instances.tracebacks
-list_iterators.split_words                         3.12,3.13                          consumer standin loop helpers aren't inlined yet
-list_iterators.tuples                              3.11,3.12,3.13                     consumer standin loop helpers aren't inlined yet
 list_slices.bounds                                 3.10,3.11,3.12,3.13,3.14,3.16      not looked at yet
-list_slices.changed_by_call                        3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-list_slices.changed_by_hash                        3.7,3.8,3.9,3.10,3.13              consumer standin loop helpers aren't inlined yet
-list_slices.changed_by_store                       3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-list_slices.concatenations                         3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-list_slices.death_changes_source                   3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-list_slices.move_to_front                          3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-list_slices.reverse_prefix                         3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-list_slices.rotate                                 3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-list_slices.seen_by_frame                          3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-list_slices.stores                                 3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.16 not looked at yet
+list_slices.stores                                 3.10,3.11,3.12,3.13,3.14,3.16      not looked at yet
 load_guards.bases_assigned                         3.14,3.15,3.16                     not looked at yet
 load_guards.class_attribute_gains_get              3.14,3.15,3.16                     not looked at yet
 load_guards.class_counter                          3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 load_guards.custom_mro                             3.9,3.14,3.15,3.16                 not looked at yet
-load_guards.init_delete_and_refill                 3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-load_guards.init_dict_made_first                   3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
 load_guards.name_added_after_absent                3.14                               not looked at yet
 managed_dict_methods.big_values                    3.13                               not looked at yet
 managed_dict_methods.future_methods                3.16                               not looked at yet
-megamorphic_attributes.class_assigned              3.11                               consumer standin loop helpers aren't inlined yet
-megamorphic_attributes.getattr_fallback            3.12,3.13                          consumer standin loop helpers aren't inlined yet
-megamorphic_attributes.getter_raises               3.11,3.12,3.13                     consumer standin loop helpers aren't inlined yet
-megamorphic_attributes.insertion_order             3.12,3.13                          consumer standin loop helpers aren't inlined yet
-megamorphic_attributes.instance_shadows_class      3.11,3.12,3.13                     consumer standin loop helpers aren't inlined yet
-megamorphic_attributes.missing                     3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-megamorphic_attributes.plain_reads                 3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-megamorphic_attributes.stores                      3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
 megamorphic_resume.traced_in_except                3.12,3.13                          not looked at yet
-module_code.annotations_kept                       3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
 module_code.builtins_replaced_and_changed          3.10,3.11,3.12,3.13,3.14           an import passes __import__ its arguments in a new tuple, where CPython calls the default __import__'s code directly
 module_code.del_of_a_missing_name                  3.10,3.11,3.12,3.13,3.14,3.15,3.16 a NameError from a compiled global load or delete costs one more allocation
 module_code.dict_subclass_globals                  3.13,3.14                          not looked at yet
@@ -356,109 +191,63 @@ module_code.import_sees_its_locals                 3.10,3.11,3.12,3.13,3.14,3.16
 module_code.lazy_modules                           3.10,3.11,3.12,3.13,3.14           an import passes __import__ its arguments in a new tuple, where CPython calls the default __import__'s code directly
 module_code.missing_name                           3.10,3.11,3.12,3.13,3.14,3.15,3.16 a NameError from a compiled global load or delete costs one more allocation
 module_code.same_code_both_ways                    3.14                               not looked at yet
-module_code.separate_locals                        3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14 not looked at yet
+module_code.separate_locals                        3.13,3.14                          not looked at yet
 module_code.star_import_all                        3.10,3.11,3.12,3.13,3.14,3.16      an import passes __import__ its arguments in a new tuple, where CPython calls the default __import__'s code directly
 module_code.star_import_dict                       3.10,3.11,3.12,3.13,3.14,3.16      an import passes __import__ its arguments in a new tuple, where CPython calls the default __import__'s code directly
 module_code.star_import_math                       3.14,3.16                          an import passes __import__ its arguments in a new tuple, where CPython calls the default __import__'s code directly
 module_code.star_import_no_dict                    3.10,3.11,3.12,3.13,3.14,3.16      an import passes __import__ its arguments in a new tuple, where CPython calls the default __import__'s code directly
 module_code.star_import_not_str                    3.10,3.11,3.12,3.13,3.14,3.16      an import passes __import__ its arguments in a new tuple, where CPython calls the default __import__'s code directly
 module_code.traceback_lines                        3.14                               an import passes __import__ its arguments in a new tuple, where CPython calls the default __import__'s code directly
-module_subclass_property.class_changed             3.10,3.11,3.12                     consumer standin loop helpers aren't inlined yet
 monitoring_changes.callee_sets_local_events        3.14,3.16                          not looked at yet
-monitoring_changes.local_events_on_callee          3.14,3.15,3.16                     consumer standin loop helpers aren't inlined yet
-monitoring_changes.local_events_on_generator       3.14,3.15,3.16                     a generator handed to ceval gets a frame object, and close() runs it to throw GeneratorExit where CPython ends it unrun
-monitoring_changes.local_events_on_inner           3.14,3.15,3.16                     a generator handed to ceval gets a frame object, and close() runs it to throw GeneratorExit where CPython ends it unrun
+monitoring_changes.local_events_on_generator       3.15                               a generator handed to ceval gets a frame object, and close() runs it to throw GeneratorExit where CPython ends it unrun
+monitoring_changes.local_events_on_inner           3.15                               a generator handed to ceval gets a frame object, and close() runs it to throw GeneratorExit where CPython ends it unrun
 monitoring_changes.thread_traces_all               3.14,3.16                          not looked at yet
 monitoring_changes.thread_turns_on_monitoring      3.12,3.13,3.14,3.15,3.16           not looked at yet
 monitoring_changes.written_after_tracing           3.14,3.15,3.16                     not looked at yet
-new_attributes.delete_then_add                     3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-new_attributes.dict_made_later                     3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-new_attributes.init_twice                          3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-new_attributes.insertion_order                     3.10,3.11,3.12,3.13                consumer standin loop helpers aren't inlined yet
-new_attributes.slots                               3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-object_new.kept                                    3.12,3.13                          consumer standin loop helpers aren't inlined yet
 opcode_forms.function_attributes                   3.15,3.16                          not looked at yet
 opcode_forms.imports                               3.10,3.11,3.12,3.13,3.14,3.16      not looked at yet
 own_cells.del_cell                                 3.14,3.15,3.16                     not looked at yet
-own_cells.frame_from_inner                         3.14,3.15,3.16                     consumer standin loop helpers aren't inlined yet
 own_cells.kept_by_closure                          3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 own_cells.tracer_events                            3.12                               reading f_locals hands the frame to ceval, which builds the frame it goes on with
 own_cells.unbound_cells                            3.14,3.15,3.16                     not looked at yet
 patterns.class_errors                              3.13,3.14,3.15,3.16                not looked at yet
 patterns.classify                                  3.13,3.14,3.15,3.16                not looked at yet
 patterns.many_items                                3.11,3.12,3.13                     not looked at yet
-patterns.mapping                                   3.10,3.11,3.12,3.13                not looked at yet
+patterns.mapping                                   3.11,3.12,3.13                     not looked at yet
 patterns.mapping_errors                            3.11,3.12,3.13                     not looked at yet
 promoted_classes.classes_die                       3.14,3.15,3.16                     not looked at yet
 promoted_classes.classes_die_after_inlined_maker   3.13,3.14                          not looked at yet
 promoted_classes.classes_die_at_loop_heads         3.14                               not looked at yet
 promoted_classes.classes_die_through_slots         3.14                               not looked at yet
 promoted_classes.collected_while_running           3.13,3.14                          not looked at yet
-python_iterators.traced                            3.7,3.8,3.9,3.10,3.11              consumer standin loop helpers aren't inlined yet
 qualified_type_errors.repeated_keyword             3.15,3.16                          not looked at yet
-rebound_hooks.module_attribute                     3.16                               consumer standin loop helpers aren't inlined yet
-rebound_hooks.module_global                        3.16                               consumer standin loop helpers aren't inlined yet
 recursion.limit_just_past_depth                    3.7,3.8,3.9,3.10                   not looked at yet
 recursion.overflow_handled_twice                   3.16                               not looked at yet
 recursion.same_depth_every_way                     3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 RecursionError comes past the limit at a depth mark bigger levels before placed (accepted), so more levels run
-recursion.sorted_depth                             3.13                               consumer standin loop helpers aren't inlined yet
 released_code.generator_stepped_across_collections 3.10                               not looked at yet
 released_code.paused_generator_resumes             3.14,3.15,3.16                     not looked at yet
 repeated_keyword.given_and_unpacked                3.15,3.16                          not looked at yet
 repeated_keyword.not_a_string                      3.15,3.16                          not looked at yet
 repeated_keyword.twice                             3.15,3.16                          not looked at yet
-residual_calls.callee_frames                       3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
-residual_keyword_calls.computed_values             3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
+residual_calls.callee_frames                       3.11,3.12,3.13,3.14,3.15,3.16      not looked at yet
 residual_keyword_calls.errors                      3.14                               not looked at yet
-residual_keyword_calls.megamorphic                 3.12                               consumer standin loop helpers aren't inlined yet
-return_contexts.errors_to_c                        3.14,3.15,3.16                     consumer standin loop helpers aren't inlined yet
-return_contexts.from_c                             3.14,3.15,3.16                     consumer standin loop helpers aren't inlined yet
-return_contexts.nones                              3.14,3.15,3.16                     consumer standin loop helpers aren't inlined yet
-return_contexts.unified_entry                      3.14,3.15,3.16                     consumer standin loop helpers aren't inlined yet
-reversed_ranges.big_values                         3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-reversed_ranges.held                               3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-reversed_ranges.held_in_generator                  3.12,3.13                          consumer standin loop helpers aren't inlined yet
-reversed_ranges.not_a_range                        3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-reversed_ranges.shadowed                           3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
 running_generators.running                         3.9,3.10,3.11,3.12,3.13,3.14,3.16  not looked at yet; on 3.15, since compact tuples: a list of tuples goes compact in a generator body, which frees no region (not looked at further)
 running_generators.running_resumed                 3.9,3.10,3.11,3.12,3.13,3.14,3.16  not looked at yet; on 3.15, since compact tuples: a list of tuples goes compact in a generator body, which frees no region (not looked at further)
-segment_runs.c_calls                               3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-shaped_dicts.duplicate_keys                        3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-shaped_dicts.grows                                 3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-shaped_dicts.run_time_keys                         3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-shaped_dicts.seen_by_frame_reads                   3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-shared_tuples.from_c_and_compiled                  3.14,3.15,3.16                     consumer standin loop helpers aren't inlined yet
 slot_changes.deleted_next                          3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 slot_changes.right_changed_by_left                 3.10,3.11,3.12,3.13,3.14,3.16      not looked at yet
 slot_stores.replaced_by_property                   3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
-standins.errors                                    3.7,3.8,3.9,3.10,3.11,3.12,3.13    not looked at yet
-standins.escapes                                   3.7,3.8,3.9,3.10,3.11              not looked at yet
-standins.keyword_escapes                           3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
-standins.keywords                                  3.10,3.11,3.12,3.13,3.16           not looked at yet
-standins.more_escapes                              3.7,3.8,3.9,3.10,3.11,3.13         not looked at yet
-standins.results                                   3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
-str_casemap.ascii_bytes                            3.7,3.8,3.9,3.10                   consumer standin loop helpers aren't inlined yet
 str_casemap.errors                                 3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
-str_casemap.escapes                                3.9,3.12,3.13,3.16                 not looked at yet
+str_casemap.escapes                                3.16                               not looked at yet
 str_casemap.frame_locals                           3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
-str_casemap.store_after_move                       3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-str_casemap.store_after_move_forms                 3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-str_views.escapes                                  3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
 str_views.frame_locals                             3.7,3.8,3.9,3.10,3.11              not looked at yet
 str_views.in_try                                   3.7,3.8,3.9,3.10                   not looked at yet
-sums.of_genexpr                                    3.7,3.8,3.9,3.10,3.11,3.15,3.16    consumer standin loop helpers aren't inlined yet
 sums.of_tuple                                      3.14,3.15,3.16                     not looked at yet
-sums.squares                                       3.12,3.13,3.14,3.15,3.16           consumer standin loop helpers aren't inlined yet
 sums.tuple_with_start                              3.14,3.15,3.16                     not looked at yet
-sums.with_start                                    3.14,3.15,3.16                     consumer standin loop helpers aren't inlined yet
-sums.word_totals                                   3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 consumer standin loop helpers aren't inlined yet
 super_attribute_changes.base_changes               3.12,3.13,3.14                     not looked at yet
 super_attribute_changes.bases_changed              3.12,3.13,3.14                     not looked at yet
 super_attribute_changes.class_cell                 3.12,3.13,3.14                     not looked at yet
-super_attribute_changes.forwarding                 3.12,3.13                          consumer standin loop helpers aren't inlined yet
-super_attribute_changes.getattribute_added         3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14 not looked at yet
-super_attribute_changes.kept                       3.12,3.13,3.14,3.15,3.16           consumer standin loop helpers aren't inlined yet
-super_attribute_changes.many_types                 3.12,3.13                          not looked at yet
+super_attribute_changes.getattribute_added         3.12,3.13,3.14                     not looked at yet
+super_attribute_changes.many_types                 3.12                               not looked at yet
 super_attributes.bound_method_kept                 3.12                               not looked at yet
 super_attributes.errors                            3.12                               not looked at yet
 super_attributes.shadowed_super                    3.14                               not looked at yet
@@ -466,55 +255,24 @@ super_changes.base_changes                         3.12,3.14                    
 super_changes.bases_changed                        3.12,3.13,3.14                     not looked at yet
 super_changes.class_cell                           3.11,3.12,3.13,3.14                not looked at yet
 super_changes.getattribute_added                   3.12,3.13,3.14                     not looked at yet
-super_changes.getattribute_added_called_from_c     3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
+super_changes.getattribute_added_called_from_c     3.12,3.13,3.14                     not looked at yet
 super_changes.many_types                           3.12,3.14                          not looked at yet
 super_frames.class_cell_changes                    3.12,3.14,3.15,3.16                not looked at yet
 super_frames.descriptor                            3.12                               not looked at yet
 super_frames.metaclass_getattribute                3.12                               not looked at yet
 table_dicts.holes                                  3.11,3.12,3.13,3.14,3.15,3.16      a str-keyed table dict with deleted entries made real: a new str holds each deleted place while its real dict fills
-table_dicts.iteration                              3.11                               consumer standin loop helpers aren't inlined yet
-table_dicts.run_time_keys                          3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-thirdparty_found.caller_locals                     3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-thirdparty_found.exec_delete_name                  3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14 not looked at yet
+thirdparty_found.exec_delete_name                  3.13,3.14                          not looked at yet
 thirdparty_found.exec_import_star                  3.13,3.14                          not looked at yet
 thirdparty_found.own_line                          3.14,3.16                          not looked at yet
-thirdparty_found.shared_keys_equal_name            3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-thirdparty_found.traced_peak                       3.15,3.16                          consumer standin loop helpers aren't inlined yet
-traceback_locals.caught_then_inlined               3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 consumer standin loop helpers aren't inlined yet
 traceback_locals.dies_by_count                     3.10,3.11,3.12,3.13,3.14,3.16      not looked at yet
-traceback_locals.finally_changes                   3.10,3.11,3.12                     consumer standin loop helpers aren't inlined yet
-traceback_locals.inlined                           3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
 tracing.turned_off                                 3.14,3.16                          not looked at yet
-tuple_iterators.escapes                            3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-tuple_iterators.forced                             3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-tuple_iterators.frame_lines                        3.9,3.10,3.11,3.12,3.13            reading f_locals hands the frame to ceval, which builds the frame it goes on with
-tuple_iterators.paused                             3.16                               consumer standin loop helpers aren't inlined yet
+tuple_iterators.frame_lines                        3.9,3.10,3.11,3.12                 reading f_locals hands the frame to ceval, which builds the frame it goes on with
 tuple_iterators.tracebacks                         3.14,3.16                          not looked at yet
 unbound_locals.read_all                            3.15,3.16                          not looked at yet
 unknown_type_methods.builtins                      3.10,3.11,3.12,3.13,3.14           not looked at yet
-unknown_type_methods.calls                         3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-unknown_type_methods.changed_class                 3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-unknown_type_methods.errors                        3.7,3.8,3.11,3.12,3.13             consumer standin loop helpers aren't inlined yet
 unpack_key_errors.call_twice                       3.15,3.16                          not looked at yet
 unpack_key_errors.merge_twice                      3.15,3.16                          not looked at yet
-unpack_messages.errors                             3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-unpack_messages.known                              3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-virtual_instances.dict_written                     3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-virtual_instances.from_returned                    3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-virtual_instances.function_field                   3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-virtual_instances.init_calls                       3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-virtual_instances.init_class_assigned              3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-virtual_instances.init_keywords                    3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-virtual_instances.init_stores_self                 3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-virtual_instances.method_field                     3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
 virtual_instances.property_added                   3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 a class changes in every round, one more allocation a change; not looked at yet
-virtual_instances.resumed_traced                   3.7,3.8,3.9,3.10,3.11              consumer standin loop helpers aren't inlined yet
 virtual_instances.toggled                          3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 a class changes in every round, one more allocation a change; not looked at yet
-virtual_objects.repeat_escapes                     3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
 virtual_objects.tuples_tracked                     3.14,3.16                          not looked at yet
-virtual_returns.from_c                             3.14,3.15,3.16                     consumer standin loop helpers aren't inlined yet
-virtual_tuple_returns.from_c                       3.14,3.15,3.16                     consumer standin loop helpers aren't inlined yet
-wide_calls.keywords                                3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-wide_calls.mixes                                   3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
-wide_calls.widths                                  3.7,3.8,3.9,3.10,3.11,3.12,3.13    consumer standin loop helpers aren't inlined yet
 word_ints.frame_sees                               3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 each f_locals read boxes a virtual int in the locals again

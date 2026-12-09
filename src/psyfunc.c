@@ -970,20 +970,30 @@ psyco_save_inline_po(PsycoObject *po, vinfo_t *func, vinfo_t *cont)
    bounds recursion through cells and closures; the bodies inlined in the
    machine frame weigh at most LE_INLINE_CHAIN_WEIGHT. A generator body
    compiled into its consumer's loop isn't weighed: its places bound it
-   (mergepoints.c:inlinable_generator). */
+   (mergepoints.c:inlinable_generator). A body with a loop isn't inlined
+   in such a generator, whose levels have no merge points
+   (pycompiler.c:inline_gen_round), nor where its loops' blocks would
+   overflow the block stack. */
 static bool
 inline_room(PsycoObject *po, PyCodeObject *co, co_report_t *mps)
 {
     int k, weight;
+    bool loops = (psyco_mp_flags(mps) & MP_FLAGS_LOOPS) != 0;
     if (!(psyco_mp_flags(mps) & MP_FLAGS_INLINABLE) ||
-        po->pr.inline_depth >= LE_INLINE_DEPTH)
+        po->pr.inline_depth >= LE_INLINE_DEPTH ||
+        (loops &&
+         po->pr.iblock + psyco_inline_loop_blocks(mps) > LE_MAXBLOCKS))
         return false;
     weight = psyco_inline_weight(mps);
     for (k = 0; k <= po->pr.inline_depth; k++) {
         PyCodeObject *c = psyco_level_code(po, k);
         if (c == co)
             return false;
-        if (k > 0 && !(c->co_flags & LE_BODY_FLAGS))
+        if (k > 0 && (c->co_flags & LE_BODY_FLAGS)) {
+            if (loops)
+                return false;
+        }
+        else if (k > 0)
             weight += psyco_inline_weight(psyco_get_merge_points(c));
     }
     return weight <= LE_INLINE_CHAIN_WEIGHT;
@@ -991,7 +1001,8 @@ inline_room(PsycoObject *po, PyCodeObject *co, co_report_t *mps)
 
 DEFINEFN
 PsycoObject *
-psyco_restore_inline_po(PsycoObject *po, vinfo_array_t **a, int depth)
+psyco_restore_inline_po(PsycoObject *po, vinfo_array_t **a, int depth,
+                        vinfo_t *inlining)
 {
     int i, oldcount = po->vlocals.count;
     vinfo_t *v;
@@ -1030,6 +1041,10 @@ psyco_restore_inline_po(PsycoObject *po, vinfo_array_t **a, int depth)
        entering one, its own, whose old locals were already moved out
        (psyco_save_inline_po) */
     po->pr.inline_depth = depth;
+    if (inlining != NULL) {
+        extra_assert(LOC_INLINING == NULL);
+        LOC_INLINING = inlining;
+    }
     pyc_data_build(po, psyco_get_merge_points(po->pr.co));
     /* in CPython's order, as the end of a called frame (pycompiler.c:
        exit_function) */
@@ -4205,7 +4220,7 @@ psyco_gen_inline_yield(PsycoObject *po, vinfo_t *value)
         words->items[k] = po->vlocals.items[k];
         po->vlocals.items[k] = NULL;
     }
-    po = psyco_restore_inline_po(po, &parent->array, up);
+    po = psyco_restore_inline_po(po, &parent->array, up, NULL);
     vinfo_decref(parent, po);
     vgen = psyco_gen_inline_stepped(po);
     psyco_assert(PsycoInlineGen_Check(vgen) &&
