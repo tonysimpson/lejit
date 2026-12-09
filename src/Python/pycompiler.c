@@ -6547,8 +6547,7 @@ pause_exc_swap(PsycoObject *po, int at, bool back)
 
 /* every level's locals and stack that the record of the call that hands
    the frame over couldn't give built, for ceval to take over; the others
-   are built from the record there, as a reader of the frame's locals
-   built them (frames.c:read_built_put); false on an error */
+   are built from the record there; false on an error */
 static bool
 handoff_values_built(PsycoObject *po)
 {
