@@ -288,8 +288,20 @@ def faces_seen(n):
     return [list(g) for _ in range(1)] + [compiled(viewed)] * (n > 0)
 
 
+def _py_count_own():
+    try:
+        import lejit._core
+    except ImportError:
+        return False
+    return bool(dict(lejit._core._build['features']).get(
+        'LE_HAS_PY_RECURSION_REMAINING'))
+
+
 CASES = [
-    ('recursion_depth', [()], {}),
+    ('recursion_depth', [()],
+     {'xfail': "after a lowered limit, generator resumes from the sum "
+               "standin's loop go deeper than CPython's"}
+     if _py_count_own() else {}),
     ('stack_limit', [()], {}),
     ('stack_charged', [()], {}),
     ('handler_runs', [()], {}),

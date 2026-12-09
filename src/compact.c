@@ -1992,6 +1992,9 @@ face_at_twin(le_compact_t *c, le_layout_t *l)
     return twin_move(c, r);
 }
 
+static PyObject *
+standin_real(le_compact_t *c, le_layout_t *l);
+
 /* the real object of block c, made if it isn't yet, borrowed; NULL with
    an exception */
 static PyObject *
@@ -2022,6 +2025,8 @@ real_of(le_compact_t *c, le_fill_t *f)
         f->cap = more;
     }
     layout = (le_layout_t *)LE_COMPACT_POINTER(c->head);
+    if (layout->ops == NULL && le_standin_builtin((PyObject *)layout->tp))
+        return standin_real(c, layout);
     r = layout->ops != NULL ? layout->ops->real(c) : face_at_twin(c, layout);
     if (r == NULL)
         return NULL;
@@ -2235,6 +2240,59 @@ le_compact_real(le_compact_t *c)
     if (f.stack != local)
         free(f.stack);
     filled_let_go(base);
+    return r;
+}
+
+static PyObject *real_name;
+
+/* A standin's block (ptypeobject.h) is made real as the builtin's object
+   its __real__ gives: the standin's own object is made and filled, its
+   parts with it, and __real__ called on it. That object is not in the
+   block's twin: an id given out made the block real first
+   (pbltinmodule.c:builtin_id). Borrowed; NULL with an exception, the block
+   then real as the standin's own object. */
+static PyObject *
+standin_real(le_compact_t *c, le_layout_t *l)
+{
+    to_fill_t local[FILL_LOCAL];
+    le_fill_t f = {local, 1, FILL_LOCAL};
+    int base = filled_nlinks;
+    PyObject *own = face_at_twin(c, l), *r = NULL;
+    bool ok = own != NULL;
+    if (!ok)
+        return NULL;
+    LE_STAT(le_stat_blocks_real++);
+    list_leave(c);
+    c->head = (uintptr_t)own | LE_COMPACT_TAG;
+    local[0].c = c;
+    local[0].layout = l;
+    while (ok && f.n > 0) {
+        le_compact_t *b = f.stack[--f.n].c;
+        le_layout_t *bl = f.stack[f.n].layout;
+        if (face_fill(b, bl, (PyObject *)LE_COMPACT_POINTER(b->head), &f) < 0)
+            ok = false;
+    }
+    if (f.stack != local)
+        free(f.stack);
+    filled_let_go(base);
+    /* by one name kept: a name made each call would be kept by the type's
+       method cache, a new one each time, until the cache was full */
+    if (ok && real_name == NULL &&
+        (real_name = PyUnicode_InternFromString("__real__")) == NULL)
+        ok = false;
+    if (ok)
+        r = PyObject_CallMethodObjArgs(own, real_name, NULL);
+    if (r == NULL && ok && PyErr_ExceptionMatches(PyExc_AttributeError)) {
+        /* made real before its __init__ set what __real__ reads (passed
+           to an __init__ not inlined): it stays the standin's own object */
+        PyErr_Clear();
+        Py_INCREF(own);
+        r = own;
+    }
+    if (r == NULL)
+        return NULL;
+    c->head = (uintptr_t)r | LE_COMPACT_TAG;
+    Py_DECREF(own);
     return r;
 }
 
@@ -2919,91 +2977,10 @@ le_list_sizeof(le_compact_list_t *c)
 
 /*** Builtins on compact lists ***/
 
-/* item i's raw value of a list of raw items, or a repeat of a raw value:
-   the int an int, True or False is; a double's bits otherwise */
-static inline uintptr_t
-raw_word(le_compact_list_t *c, int repeated, Py_ssize_t i)
-{
-    switch (repeated) {
-        case -1:
-            return c->items[i];
-        case LE_SLOT_TRUE:
-            return 1;
-        case LE_SLOT_FALSE:
-        case LE_SLOT_NONE:
-            return 0;
-    }
-    return c->value;
-}
-
 static inline double
 word_double(uintptr_t w)
 {
     return le_float_word(w);
-}
-
-DEFINEFN long
-le_list_sum_ints(le_compact_list_t *c)
-{
-    LE_VERIFY(le_verify_block((le_compact_t *)c, "list sum"));
-    int repeated = LE_LIST_REPEATED(LE_LIST_KIND(LAYOUT_OF(c)));
-    long total = 0;
-    Py_ssize_t i;
-    for (i = 0; i < c->size; i++)
-        if (__builtin_add_overflow(total, (long)raw_word(c, repeated, i),
-                                   &total) ||
-            total == LONG_MIN)
-            return LONG_MIN;
-    return total;
-}
-
-DEFINEFN long
-le_list_minmax_ints(le_compact_list_t *c, long is_min)
-{
-    LE_VERIFY(le_verify_block((le_compact_t *)c, "list min/max"));
-    int repeated = LE_LIST_REPEATED(LE_LIST_KIND(LAYOUT_OF(c)));
-    long best = (long)raw_word(c, repeated, 0);
-    Py_ssize_t i;
-    for (i = 1; i < c->size; i++) {
-        long x = (long)raw_word(c, repeated, i);
-        if (is_min ? x < best : x > best)
-            best = x;
-    }
-    return best;
-}
-
-DEFINEFN uintptr_t
-le_list_minmax_floats(le_compact_list_t *c, long is_min)
-{
-    LE_VERIFY(le_verify_block((le_compact_t *)c, "list min/max"));
-    int repeated = LE_LIST_REPEATED(LE_LIST_KIND(LAYOUT_OF(c)));
-    uintptr_t best = raw_word(c, repeated, 0);
-    Py_ssize_t i;
-    for (i = 1; i < c->size; i++) {
-        uintptr_t w = raw_word(c, repeated, i);
-        double x = word_double(w);
-        if (is_min ? x < word_double(best) : x > word_double(best))
-            best = w;
-    }
-    return best;
-}
-
-DEFINEFN long
-le_list_truth(le_compact_list_t *c, long all)
-{
-    LE_VERIFY(le_verify_block((le_compact_t *)c, "list all/any"));
-    int kind = LE_LIST_KIND(LAYOUT_OF(c)), repeated = LE_LIST_REPEATED(kind);
-    Py_ssize_t i;
-    if (repeated >= 0)
-        kind = repeated;
-    for (i = 0; i < c->size; i++) {
-        uintptr_t w =
-            raw_word(c, LE_LIST_REPEATED(LE_LIST_KIND(LAYOUT_OF(c))), i);
-        bool truth = kind == LE_LIST_FLOAT ? word_double(w) != 0.0 : w != 0;
-        if (truth != (bool)all)
-            return !all;
-    }
-    return all;
 }
 
 /* a stable merge sort of n words, through 'tmp' (room for n), by 'less':
@@ -3413,40 +3390,6 @@ le_list_call_with(PyObject *fn, le_compact_list_t *c, PyObject *arg)
         spare_iter = it;
     else
         Py_DECREF(it);
-    return r;
-}
-
-DEFINEFN PyObject *
-le_list_sum_wide(le_compact_list_t *c)
-{
-    LE_VERIFY(le_verify_block((le_compact_t *)c, "list sum"));
-    int repeated = LE_LIST_REPEATED(LE_LIST_KIND(LAYOUT_OF(c)));
-    __int128 total = 0;
-    unsigned __int128 magnitude;
-    PyObject *hi, *lo, *shift, *r;
-    Py_ssize_t i;
-    for (i = 0; i < c->size; i++) total += (long)raw_word(c, repeated, i);
-    if (total >= LONG_MIN && total <= LONG_MAX)
-        return PyLong_FromLong((long)total);
-    magnitude =
-        total < 0 ? -(unsigned __int128)total : (unsigned __int128)total;
-    hi = PyLong_FromUnsignedLongLong((unsigned long long)(magnitude >> 64));
-    shift = PyLong_FromLong(64);
-    r = hi == NULL || shift == NULL ? NULL : PyNumber_Lshift(hi, shift);
-    Py_XDECREF(hi);
-    Py_XDECREF(shift);
-    hi = r;
-    if (hi == NULL)
-        return NULL;
-    lo = PyLong_FromUnsignedLongLong((unsigned long long)magnitude);
-    r = lo == NULL ? NULL : PyNumber_Add(hi, lo);
-    Py_DECREF(hi);
-    Py_XDECREF(lo);
-    if (r != NULL && total < 0) {
-        PyObject *neg = PyNumber_Negative(r);
-        Py_DECREF(r);
-        r = neg;
-    }
     return r;
 }
 
@@ -5333,7 +5276,8 @@ dict_rule_matches(void)
     t = (PyTypeObject *)PyObject_CallFunction((PyObject *)&PyType_Type,
                                               "s(O){}", "S", &PyUnicode_Type);
     sub = t == NULL ? NULL : PyObject_CallFunction((PyObject *)t, "s", "k0");
-    Py_XDECREF(t);
+    /* t is held for good: a class is in reference cycles, which dropping
+       it would leave to the user's next gc.collect() */
     if (ok && dict_unicode_rule == UNICODE_AT_ADD) {
         ok = sub != NULL && dict_real_shape(3, 1, true, sub, &size, &nentries);
         if (ok && nentries == 2)

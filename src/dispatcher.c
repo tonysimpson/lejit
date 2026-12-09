@@ -3537,26 +3537,15 @@ bool
 psyco_forget_counters(PsycoObject *po)
 {
     bool changed = false;
-    int i, j;
+    int i;
     vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
     for (i = 0; i < le_code_nlocals(po->pr.co); i++)
         changed |= forget_counter(po, &LOC_LOCALS_PLUS[i]);
     /* and those of a generator compiled into a loop of this frame, paused:
        its loops go round through this one's (psyfunc.c:
        psyco_gen_inline_yield) */
-    for (i = 0; i < po->pr.stack_level; i++) {
-        vinfo_t *g = stack_a[i];
-        if (g != NULL && PsycoIterOver_Check(g)) {
-            /* and enumerate's index and the generators of a zip,
-               enumerate or map */
-            changed |= forget_counter(po, PsycoIterOver_Extra(g));
-            for (j = 0; j < PsycoIterOver_Count(g); j++)
-                changed |=
-                    forget_inlgen_counters(po, *PsycoIterOver_Item(g, j));
-        }
-        else
-            changed |= forget_inlgen_counters(po, g);
-    }
+    for (i = 0; i < po->pr.stack_level; i++)
+        changed |= forget_inlgen_counters(po, stack_a[i]);
     return changed;
 }
 
