@@ -616,8 +616,10 @@ le_set_copy(le_compact_set_t *c, le_layout_t *layout);
    le_set_find's, pausing again only where 'again': else comparisons from
    then on are made here.
    le_set_word_type: the type of key word w. le_set_word_shape: for a
-   block's word its head's low half (its layout, or tagged), else its object's
-   type. le_set_word_ref: w, a new reference taken. le_pointer_hash:
+   block's word its head's low half (its layout), else its object's type,
+   the real object's where C code made the block real. le_set_word_ref: w,
+   a new reference taken, or the real object C code made its block, a new
+   reference to that. le_pointer_hash:
    object.__hash__ of the object at address a, where le_pointer_hash_matches
    (found at start-up). */
 enum { LE_SET_FIND, LE_SET_ADD, LE_SET_DISCARD };

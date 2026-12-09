@@ -737,6 +737,178 @@ tuplerichcompare(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op)
                               (long)op);
 }
 
+/* tuple_hash, for a tuple whose items are known: CPython's algorithm over
+   the items' hashes, compiled, so that the tuple is never built. Which
+   algorithm CPython has is found at start-up (tuple_hash_kind). */
+enum { TUPLE_HASH_UNKNOWN, TUPLE_HASH_XXHASH, TUPLE_HASH_MULTIPLIER };
+static int tuple_hash_kind;
+
+#define XXPRIME_1 ((uint64_t)11400714785074694791ULL)
+#define XXPRIME_2 ((uint64_t)14029467366897019727ULL)
+#define XXPRIME_5 ((uint64_t)2870177450012600261ULL)
+
+static uint64_t
+xxhash_step(uint64_t acc, uint64_t lane)
+{
+    acc += lane * XXPRIME_2;
+    acc = (acc << 31) | (acc >> 33);
+    return acc * XXPRIME_1;
+}
+
+static uint64_t
+xxhash_end(uint64_t acc, long n)
+{
+    acc += (uint64_t)n ^ (XXPRIME_5 ^ 3527539UL);
+    return acc == (uint64_t)-1 ? 1546275796 : acc;
+}
+
+/* the hash of (1, 2) by each algorithm, to recognise CPython's */
+static int
+tuple_hash_detect(void)
+{
+    uint64_t x, mult = 1000003;
+    Py_hash_t h;
+    PyObject *t = Py_BuildValue("(ii)", 1, 2);
+    if (t == NULL)
+        return TUPLE_HASH_UNKNOWN;
+    h = PyObject_Hash(t);
+    Py_DECREF(t);
+    if (h ==
+        (Py_hash_t)xxhash_end(xxhash_step(xxhash_step(XXPRIME_5, 1), 2), 2))
+        return TUPLE_HASH_XXHASH;
+    x = (0x345678 ^ 1) * mult;
+    mult += 82520 + 2;
+    x = (x ^ 2) * mult;
+    x += 97531;
+    if (h == (Py_hash_t)x)
+        return TUPLE_HASH_MULTIPLIER;
+    PyErr_Clear();
+    return TUPLE_HASH_UNKNOWN;
+}
+
+static vinfo_t *
+word(long value)
+{
+    return vinfo_new(CompileTime_New(value));
+}
+
+/* 'acc op value', consuming 'acc' */
+static vinfo_t *
+hash_op(PsycoObject *po, vinfo_t *acc, long value,
+        vinfo_t *(*op)(PsycoObject *, vinfo_t *, vinfo_t *))
+{
+    vinfo_t *v = word(value), *r = op(po, acc, v);
+    vinfo_decref(v, po);
+    vinfo_decref(acc, po);
+    return r;
+}
+
+static vinfo_t *
+op_mul(PsycoObject *po, vinfo_t *a, vinfo_t *b)
+{
+    return integer_mul(po, a, b, false);
+}
+
+static vinfo_t *
+op_add(PsycoObject *po, vinfo_t *a, vinfo_t *b)
+{
+    return integer_add(po, a, b, false);
+}
+
+/* the rotation left by 31 of xxHash, consuming 'acc' */
+static vinfo_t *
+rotate31(PsycoObject *po, vinfo_t *acc)
+{
+    vinfo_t *left, *right, *r = NULL;
+    vinfo_incref(acc);
+    left = hash_op(po, acc, 31, integer_lshift);
+    if (left == NULL) {
+        vinfo_decref(acc, po);
+        return NULL;
+    }
+    right = integer_urshift_i(po, acc, 33);
+    vinfo_decref(acc, po);
+    if (right != NULL) {
+        r = integer_or(po, left, right);
+        vinfo_decref(right, po);
+    }
+    vinfo_decref(left, po);
+    return r;
+}
+
+static vinfo_t *
+items_hash(PsycoObject *po, vinfo_t *items)
+{
+    int n = PsycoTuple_Load(items), i;
+    uint64_t mult = 1000003;
+    vinfo_t *acc, *lane, *v;
+    condition_code_t cc;
+    bool xx = tuple_hash_kind == TUPLE_HASH_XXHASH;
+    acc = word(xx ? (long)XXPRIME_5 : 0x345678);
+    for (i = 0; i < n; i++) {
+        lane = PsycoObject_Hash(po, PsycoTuple_GET_ITEM(items, i));
+        if (lane == NULL) {
+            vinfo_decref(acc, po);
+            return NULL;
+        }
+        if (xx) {
+            v = hash_op(po, lane, (long)XXPRIME_2, op_mul);
+            if (v == NULL) {
+                vinfo_decref(acc, po);
+                return NULL;
+            }
+            lane = op_add(po, acc, v);
+            vinfo_decref(v, po);
+            vinfo_decref(acc, po);
+            acc = lane == NULL ? NULL : rotate31(po, lane);
+            if (acc != NULL)
+                acc = hash_op(po, acc, (long)XXPRIME_1, op_mul);
+        }
+        else {
+            v = integer_xor(po, acc, lane);
+            vinfo_decref(lane, po);
+            vinfo_decref(acc, po);
+            acc = v == NULL ? NULL : hash_op(po, v, (long)mult, op_mul);
+            mult += 82520 + 2 * (uint64_t)(n - 1 - i);
+        }
+        if (acc == NULL)
+            return NULL;
+    }
+    acc = hash_op(po, acc,
+                  xx ? (long)((uint64_t)n ^ (XXPRIME_5 ^ 3527539UL)) : 97531,
+                  op_add);
+    if (acc == NULL)
+        return NULL;
+    cc = integer_cmp_i(po, acc, -1, Py_EQ);
+    if (cc == CC_ERROR) {
+        vinfo_decref(acc, po);
+        return NULL;
+    }
+    if (runtime_condition_f(po, cc)) {
+        vinfo_decref(acc, po);
+        acc = word(xx ? 1546275796 : -2);
+    }
+    return acc;
+}
+
+static vinfo_t *
+ptuple_hash(PsycoObject *po, vinfo_t *t)
+{
+    vinfo_t *items, *r;
+    int known =
+        tuple_hash_kind == TUPLE_HASH_UNKNOWN ? 0 : items_of(po, t, &items);
+    if (known < 0)
+        return NULL;
+    if (known == 0)
+        return psyco_generic_call(po, PyTuple_Type.tp_hash,
+                                  CfReturnTypeLong | CfPyErrIfMinus1, "v", t);
+    r = items_hash(po, items);
+    vinfo_decref(items, po);
+    if (r != NULL)
+        PsycoTuple_CompactDone(po, t);
+    return r;
+}
+
 INITIALIZATIONFN
 void
 psy_tupleobject_init(void)
@@ -749,6 +921,8 @@ psy_tupleobject_init(void)
     Psyco_DefineMeta(PyTuple_Type.tp_iter, ptuple_iter);
     Psyco_DefineMeta(PyTuple_Type.tp_as_sequence->sq_repeat, tuplerepeat);
     Psyco_DefineMeta(PyTuple_Type.tp_richcompare, tuplerichcompare);
+    tuple_hash_kind = tuple_hash_detect();
+    Psyco_DefineMeta(PyTuple_Type.tp_hash, ptuple_hash);
 
     mm = PyTuple_Type.tp_as_mapping;
     if (mm) { /* Python >= 2.3 */
