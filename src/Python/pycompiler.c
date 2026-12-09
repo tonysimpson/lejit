@@ -11141,14 +11141,20 @@ level_blocks(PsycoObject *po, int pos)
 }
 #endif
 
-/* whether the (pseudo) exception being raised in a generator compiled
-   into its consumer's loop is caught at its own level, by a handler of
+/* whether the (pseudo) exception being raised in an inlined level is
+   caught there: a break or continue by its loop's block, or, in a
+   generator compiled into its consumer's loop, an exception by a handler of
    its code (mergepoints.c:handlers_away_from_yields), before it leaves for
    the consumer; PEP 479's runs as it leaves. 'handler_at' as in
    psyco_pycompiler_mainloop, or -1. */
 static bool
 level_catches(PsycoObject *po, int handler_at)
 {
+#if !LE_HAS_EXCEPTION_TABLE
+    /* a break or continue goes to its own loop's block, in any level */
+    if (PycException_Is(po, &EBreak) || PycException_Is(po, &EContinue))
+        return true;
+#endif
     if (psyco_generator_mode(po) != GENEXPR_INLINED)
         return false;
 #if LE_HAS_EXCEPTION_TABLE
@@ -11689,7 +11695,8 @@ psyco_pycompiler_mainloop(PsycoObject *po)
         /* An exception raised inside an inlined frame is passed to the
            parent, level by level out to the machine frame's, unless a
            generator compiled into its consumer's loop catches it itself
-           (inlinable functions have no handlers). */
+           (inlinable functions have no handlers), or it is a break or
+           continue, which its level's loop block takes. */
     unwind_inlined:
         /* the instruction left by an exception may have run Python */
         if (po->pr.inline_depth && po->pr.python_call)
