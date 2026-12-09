@@ -4071,16 +4071,22 @@ le_set_word_type(uintptr_t w)
 DEFINEFN uintptr_t
 le_set_word_shape(uintptr_t w)
 {
-    if (w & LE_COMPACT_TAG)
+    PyObject *o = word_object(w);
+    if (o == NULL)
         return (uint32_t)((le_compact_t *)(w - LE_COMPACT_TAG))->head;
-    return (uintptr_t)Py_TYPE((PyObject *)w);
+    return (uintptr_t)Py_TYPE(o);
 }
 
 DEFINEFN uintptr_t
 le_set_word_ref(uintptr_t w)
 {
-    word_ref(w);
-    return w;
+    PyObject *o = word_object(w);
+    if (o == NULL) {
+        Le_INCREF(w);
+        return w;
+    }
+    Py_INCREF(o);
+    return (uintptr_t)o;
 }
 
 /* whether key words a and b are one object (a block and its real object
@@ -4765,6 +4771,7 @@ word_eq_plain(uintptr_t w, int depth)
     PyTypeObject *tp = word_type(w);
     richcmpfunc f = tp->tp_richcompare;
     Py_ssize_t i;
+    PyObject *t;
     if (f == PyBaseObject_Type.tp_richcompare ||
         f == PyUnicode_Type.tp_richcompare ||
         f == PyLong_Type.tp_richcompare || f == PyFloat_Type.tp_richcompare ||
@@ -4773,9 +4780,11 @@ word_eq_plain(uintptr_t w, int depth)
     if (f != PyTuple_Type.tp_richcompare || depth > 4 ||
         (le_dict_resolve(w) & LE_COMPACT_TAG))
         return false;
-    for (i = 0; i < PyTuple_GET_SIZE((PyObject *)w); i++)
-        if (!word_eq_plain((uintptr_t)PyTuple_GET_ITEM((PyObject *)w, i),
-                           depth + 1))
+    /* a tuple being made real has its items filled after this */
+    t = (PyObject *)le_dict_resolve(w);
+    for (i = 0; i < PyTuple_GET_SIZE(t); i++)
+        if (PyTuple_GET_ITEM(t, i) == NULL ||
+            !word_eq_plain((uintptr_t)PyTuple_GET_ITEM(t, i), depth + 1))
             return false;
     return true;
 }
