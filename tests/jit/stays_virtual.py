@@ -45,7 +45,9 @@ themselves, hashed by id() (instance_set) or by their own __hash__ and
 __eq__ (hashed_set); or an instance a with
 statement enters and leaves, not bound to a name, which a frame with
 handlers would make real (with_block), hasattr() asks about
-(hasattr_block) or an attribute of which is deleted (del_block).
+(hasattr_block) or an attribute of which is deleted (del_block); or
+instances passed to an inlined body whose branches meet again
+(joined_calls).
 Counts the object
 allocator's allocations outside compiles (testing.c:le_allocs_begin), and
 blocks made real, after the loops are warm.
@@ -606,6 +608,19 @@ def branched_init(n):
     return s
 
 
+def larger(p, q):
+    return p if p.x > q.x or p.y > q.y else q
+
+
+def joined_calls(n):
+    t = 0
+    for i in range(n):
+        p = Point(i, i & 3)
+        q = Point(3, i)
+        t += larger(p, q).y
+    return t
+
+
 def int_set(n):
     s = 0
     for r in range(n // 100):
@@ -724,7 +739,7 @@ LOOPS = [fast_class, point, contains_hash, id_compare, id_compact_tree, for_gene
          called_in_generator, zip_mixed,
          extend_generator, dict_generator, max_key_generator,
          update_generator, generator_walk, compact_tree, compact_floats, returned_tree,
-         rebuilt_walk, unlinked_walk, dead_at_head, branched_init,
+         rebuilt_walk, unlinked_walk, dead_at_head, branched_init, joined_calls,
          node_list, comprehension_list, returned_list, filled_later, int_list,
          float_list, tuple_list, tuple_slot, int_set, id_set, with_block,
          hasattr_block, del_block, instance_set, hashed_set]

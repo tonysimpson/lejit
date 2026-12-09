@@ -146,10 +146,17 @@ psyco_report_free(co_report_t *whole)
    (a namedtuple of thousands of fields) and stays in ceval */
 #define MAX_FRAME_VALUES 1000
 
-/* inlining (upstream's rule): one merge point (the start), no block, and at
-   most this many instructions that are not "light" (produce little or no
-   code). A global read may be inlined. */
+/* inlining: no loop and no handler, and at most this many instructions
+   that are not "light" (produce little or no code). A global read may be
+   inlined. */
 #define INLINE_MAXIMUM_WEIGHT 16
+/* An inlined body has no merge points (psyco_inline_merge_points): each
+   path through it is compiled on its own, past its joins and on into its
+   caller up to the caller's next merge point. A body whose paths outnumber
+   its exits (returns and raises) by more than this isn't inlined: each
+   path beyond the first to reach an exit is one more copy of the code
+   after a join, and of the caller's code after the call. */
+#define INLINE_MAXIMUM_COPIES 4
 /* the most places a generator compiled into its consumer's loop can pause
    at. The consumer's loop is compiled once for each, so the compile grows
    faster than the places, while a heavier body still compiles cheaper
@@ -711,16 +718,33 @@ _find_merge_points(PyCodeObject *co, const le_instr_t *decoded, int ndecoded,
     Py_ssize_t mergepoint_index = 0;
     report_t *report;
     int k, flags = 0;
-    int weight = 0, loop_block = 0;
+    int weight = 0, loop_block = 0, any_loop_head = 0;
     Py_ssize_t entry_count_index = -1;
     Py_ssize_t entry_count_len = end_unit + 1;
     /* a byte per code unit each, on the heap: a function's code can be
        longer than the C stack */
     unsigned char *entry_count = PyMem_Calloc(5, entry_count_len);
     unsigned char *is_start, *breaker_check, *is_target, *is_loop_head;
+    /* per code unit: the paths from the start that reach it, counted up
+       to PATHS_MAX, exact where no jump goes back; and the copies, the
+       paths into exits less one each (INLINE_MAXIMUM_COPIES) */
+    int *paths = PyMem_Calloc(entry_count_len, sizeof(int));
+    int copies = 0;
     int bad_jump = 0;
-    if (entry_count == NULL)
+#define PATHS_MAX (1 << 20)
+#define PATHS_TO(unit)                                                   \
+    do {                                                                 \
+        Py_ssize_t _u = (unit);                                          \
+        if (_u > entry_count_index && _u < entry_count_len)              \
+            paths[_u] =                                                  \
+                Py_MIN(paths[_u] + paths[entry_count_index], PATHS_MAX); \
+    } while (0)
+    if (entry_count == NULL || paths == NULL) {
+        PyMem_Free(entry_count);
+        PyMem_Free(paths);
         return NULL;
+    }
+    paths[0] = 1;
     is_start = entry_count + entry_count_len;
     breaker_check = is_start + entry_count_len;
     is_target = breaker_check + entry_count_len;
@@ -738,6 +762,17 @@ _find_merge_points(PyCodeObject *co, const le_instr_t *decoded, int ndecoded,
         is_start[entry_count_index] = 1;
         if (!IS_LIGHT_INSTR(opcode))
             weight++;
+        if (le_op_flags(opcode) & LE_OPF_STOPS) {
+            if (paths[entry_count_index] > 0)
+                copies =
+                    Py_MIN(copies + paths[entry_count_index] - 1, PATHS_MAX);
+        }
+        else {
+            if (le_op_flags(opcode) & (LE_OPF_JUMPS | LE_OPF_BRANCHES))
+                PATHS_TO(TARGET_UNIT());
+            if (!(le_op_flags(opcode) & LE_OPF_JUMPS))
+                PATHS_TO(next_unit);
+        }
         /* after a call pycompiler.c tests at the end of the call itself,
            if it emitted a call that may block, except before an
            instruction ceval skips: then always, after that one */
@@ -813,6 +848,7 @@ _find_merge_points(PyCodeObject *co, const le_instr_t *decoded, int ndecoded,
     if (bad_jump) {
         *bad = 1;
         PyMem_Free(entry_count);
+        PyMem_Free(paths);
         return NULL;
     }
 
@@ -838,6 +874,7 @@ _find_merge_points(PyCodeObject *co, const le_instr_t *decoded, int ndecoded,
         if (entry_count[entry_count_index] > 1) {
             mergepoint_count++;
         }
+        any_loop_head |= is_loop_head[entry_count_index];
     }
 
     /* zeroed: each merge point has no block yet */
@@ -846,16 +883,14 @@ _find_merge_points(PyCodeObject *co, const le_instr_t *decoded, int ndecoded,
                entry_count_len);
     if (report == NULL) {
         PyMem_Free(entry_count);
+        PyMem_Free(paths);
         return NULL;
     }
     report->breaker_checks =
         (unsigned char *)&report->mergepoints[mergepoint_count + 1];
     memcpy(report->breaker_checks, breaker_check, entry_count_len);
-    /* the single merge point means no loop and no join: after the call
-       enters the inlined body (pycompiler.c, EInline) the next merge point
-       looked for is past the start, so inlined state is never snapshotted */
-    if (mergepoint_count == 1 && flags == 0 && !loop_block &&
-        weight <= INLINE_MAXIMUM_WEIGHT)
+    if (flags == 0 && !loop_block && !any_loop_head &&
+        weight <= INLINE_MAXIMUM_WEIGHT && copies <= INLINE_MAXIMUM_COPIES)
         flags |= MP_FLAGS_INLINABLE;
     report->flags = flags;
     report->inline_weight = weight;
@@ -877,6 +912,9 @@ _find_merge_points(PyCodeObject *co, const le_instr_t *decoded, int ndecoded,
     }
     report->mergepoints[mergepoint_count].bytecode_position = -1;
     PyMem_Free(entry_count);
+    PyMem_Free(paths);
+#undef PATHS_TO
+#undef PATHS_MAX
     _find_dead_locals(co, decoded, ndecoded, &report);
     return report;
 }
@@ -1978,16 +2016,13 @@ psyco_first_merge_point(co_report_t *mergepoints)
 }
 
 /* The report 'mergepoints' seen with no merge points, only its sentinel:
-   for a generator compiled into its consumer's loop
-   (pycompiler.c:pyc_data_build), whose state no merge point may snapshot,
-   as an inlined frame's never is. Its breaker checks and flags are
-   the report's own. Only for a report with MP_FLAGS_GEN_INLINABLE. */
+   for an inlined frame (pycompiler.c:pyc_data_build), whose state no
+   merge point may snapshot. Its breaker checks and flags are the
+   report's own. */
 DEFINEFN co_report_t *
 psyco_inline_merge_points(co_report_t *mergepoints)
 {
-    report_t *report = mergepoints->report;
-    psyco_assert(report->flags & MP_FLAGS_GEN_INLINABLE);
-    return &report->inline_view;
+    return &mergepoints->report->inline_view;
 }
 
 DEFINEFN int

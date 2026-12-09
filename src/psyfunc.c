@@ -1026,12 +1026,11 @@ psyco_restore_inline_po(PsycoObject *po, vinfo_array_t **a, int depth)
     vinfo_xdecref(array->items[LOC_INLINE_CONT], NULL);
     array_release(array);
 
-    pyc_data_build(po, psyco_get_merge_points(po->pr.co));
-
     /* the restored frame's depth: leaving an inlined frame, its parent's;
-       on entry the old locals were already moved out
+       entering one, its own, whose old locals were already moved out
        (psyco_save_inline_po) */
     po->pr.inline_depth = depth;
+    pyc_data_build(po, psyco_get_merge_points(po->pr.co));
     /* in CPython's order, as the end of a called frame (pycompiler.c:
        exit_function) */
     for (i = 0; i < oldcount; i++)
