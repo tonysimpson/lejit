@@ -120,7 +120,7 @@ pbytes_join(PsycoObject *po, vinfo_t *self, vinfo_t *x)
     acc = psyco_generic_call(po, PyList_New, CfCommonNewRefPyObject, "l", 0L);
     if (acc == NULL)
         return NULL;
-    list = psyco_call_genexpr(po, x, GENEXPR_LIST, acc, NULL, NULL);
+    list = psyco_call_genexpr(po, x, GENEXPR_LIST, acc, NULL);
     vinfo_decref(acc, po);
     if (list == NULL)
         return NULL;

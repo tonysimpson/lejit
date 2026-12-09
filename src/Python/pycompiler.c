@@ -6724,7 +6724,6 @@ value_goes_interpreted(vinfo_t *v)
 {
     return !(
         is_pseudo_exception_tuple(v) ||
-        (PsycoIterOver_Check(v) && !psyco_iter_over_can_go_interpreted(v)) ||
         (PsycoInlineGen_Check(v) &&
          (PsycoInlineGen_Place(v) < 0 || psyco_gen_inline_at_loop(v))));
 }
@@ -9380,21 +9379,11 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
             goto fine;
 
         case FOR_ITER: {
-            /* a generator compiled into the loop, or a zip, enumerate
-               or map over generators */
+            /* a generator compiled into the loop */
             vinfo_t *iter = LE_HAS_GET_ITER_INDEX ? NTOP(2) : TOP();
-            int inlined = PsycoIterOver_Check(iter)
-                              ? psyco_iter_over_next(po, iter, &v)
-                              : psyco_gen_inline_next(po, iter, &v);
+            int inlined = psyco_gen_inline_next(po, iter, &v);
             if (inlined < 0)
                 break;
-            if (inlined == 4) {
-                /* a filter dropped the value: the instruction again, from
-                   its merge point, the loop head */
-                JUMPTO(po->pr.next_instr);
-                mp = psyco_next_merge_point(po->pr.merge_points, next_instr);
-                goto fine;
-            }
             if (inlined == 0) {
                 /* a Python __next__ may be inlined, its body returning
                    into the instruction's end */
@@ -9405,8 +9394,6 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
                 po->pr.inline_tail = 0;
                 po->pr.inline_op = NULL;
             }
-            if (inlined == 3)
-                inlined = 0; /* stepped as PsycoIter_Next steps */
             if (inlined == 1 || (inlined == 0 && v != NULL)) {
                 /* iterator not exhausted */
                 PUSH(v);
@@ -10078,7 +10065,7 @@ start_directly(PsycoObject *po, int depth, bool drop)
     /* the body returns the await's value, or the marker that it
        suspended, having made its coroutine */
     x = psyco_call_genexpr(po, pending, GENEXPR_DIRECT,
-                           pending->array->items[iGENEXPR_FUNC], NULL, NULL);
+                           pending->array->items[iGENEXPR_FUNC], NULL);
     if (x == NULL)
         return -1;
     cc = integer_cmp_i(po, x, (long)psyco_coro_suspended, Py_EQ);
@@ -10152,18 +10139,8 @@ compile_functions_and_returns(PsycoObject *po, int opcode, int oparg,
                 long mode =
                     CompileTime_Get(po->vlocals.items[slot]->source)->value;
                 vinfo_decref(v, po);
-                if (mode == GENEXPR_ANY || mode == GENEXPR_CONTAINS)
+                if (mode == GENEXPR_CONTAINS)
                     v = psyco_vi_Py_False();
-                else if (mode == GENEXPR_ALL)
-                    v = psyco_vi_Py_True();
-                else if (mode == GENEXPR_MIN || mode == GENEXPR_MAX ||
-                         mode == GENEXPR_MIN_KEY || mode == GENEXPR_MAX_KEY)
-                    v = psyco_vi_None();
-                else if (mode == GENEXPR_MIN_SEEN ||
-                         mode == GENEXPR_MAX_SEEN ||
-                         mode == GENEXPR_MIN_KEY_SEEN ||
-                         mode == GENEXPR_MAX_KEY_SEEN)
-                    v = PsycoTuple_New(1, &po->vlocals.items[slot + 1]);
 #if LE_HAS_SUM_COMPENSATED
                 else if (mode == GENEXPR_SUM_FLOAT ||
                          mode == GENEXPR_SUM_COMPLEX) {
@@ -10275,65 +10252,22 @@ compile_functions_and_returns(PsycoObject *po, int opcode, int oparg,
                 vinfo_decref(*count, po);
                 *count = x;
             }
-            else if (mode == GENEXPR_MIN || mode == GENEXPR_MAX ||
-                     mode == GENEXPR_MIN_KEY || mode == GENEXPR_MAX_KEY ||
-                     mode == GENEXPR_MIN_SEEN || mode == GENEXPR_MAX_SEEN ||
-                     mode == GENEXPR_MIN_KEY_SEEN ||
-                     mode == GENEXPR_MAX_KEY_SEEN) {
-                bool keyed = mode == GENEXPR_MIN_KEY ||
-                             mode == GENEXPR_MAX_KEY ||
-                             mode == GENEXPR_MIN_KEY_SEEN ||
-                             mode == GENEXPR_MAX_KEY_SEEN;
-                bool is_min = mode == GENEXPR_MIN || mode == GENEXPR_MIN_KEY ||
-                              mode == GENEXPR_MIN_SEEN ||
-                              mode == GENEXPR_MIN_KEY_SEEN;
-                bool seen = mode == GENEXPR_MIN_SEEN ||
-                            mode == GENEXPR_MAX_SEEN ||
-                            mode == GENEXPR_MIN_KEY_SEEN ||
-                            mode == GENEXPR_MAX_KEY_SEEN;
-                if (!psyco_minmax_step(
-                        po, is_min ? Py_LT : Py_GT,
-                        keyed ? po->vlocals.items[slot + 3] : NULL, seen,
-                        &po->vlocals.items[slot + 1],
-                        &po->vlocals.items[slot + 2], v, &x))
-                    goto step_failed;
-                /* the code after the first item is another version, the
-                   best's kind known in it */
-                if (!seen) {
-                    vinfo_decref(po->vlocals.items[slot], po);
-                    po->vlocals.items[slot] = vinfo_new(CompileTime_NewSk(
-                        sk_new(keyed ? (is_min ? GENEXPR_MIN_KEY_SEEN
-                                               : GENEXPR_MAX_KEY_SEEN)
-                                     : (is_min ? GENEXPR_MIN_SEEN
-                                               : GENEXPR_MAX_SEEN),
-                               SkFlagFixed)));
-                }
-                /* the item, then its key, as min_max drops them */
-                POP_DECREF();
-                vinfo_xdecref(x, po);
-                PUSH(psyco_vi_None());
-                goto fine;
-            }
             else {
-                if (mode != GENEXPR_CONTAINS)
-                    x = PsycoObject_IsTrue(po, v);
-                else if (LE_HAS_ITERSEARCH_ITEM_FIRST)
+                psyco_assert(mode == GENEXPR_CONTAINS);
+                if (LE_HAS_ITERSEARCH_ITEM_FIRST)
                     x = PsycoObject_RichCompareBool(po, v, acc, Py_EQ);
                 else
                     x = PsycoObject_RichCompareBool(po, acc, v, Py_EQ);
                 cc = integer_NON_NULL(po, x);
                 if (cc == CC_ERROR)
                     goto step_failed;
-                if (mode == GENEXPR_ALL)
-                    cc = INVERT_CC(cc);
                 if (runtime_condition_f(po, cc)) {
-                    /* the value goes first, as the builtin drops it before
+                    /* the value goes first, as the consumer drops it before
                        it drops the generator */
                     POP_DECREF();
-                    PycException_Raise(
-                        po, vinfo_new(VirtualTime_New(&EReturn)),
-                        mode == GENEXPR_ALL ? psyco_vi_Py_False()
-                                            : psyco_vi_Py_True());
+                    PycException_Raise(po,
+                                       vinfo_new(VirtualTime_New(&EReturn)),
+                                       psyco_vi_Py_True());
                     break;
                 }
             }

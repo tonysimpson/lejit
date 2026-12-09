@@ -919,10 +919,9 @@ le_standin_builtin(PyObject *cls)
 }
 
 /* a builtin's call is the standin's, but in a standin, whose own calls of
-   the builtin (__real__'s) are CPython's. A call with keywords is the
-   builtin's: standins take their arguments by position. */
+   the builtin (__real__'s) are CPython's */
 DEFINEFN PyObject *
-le_standin_of(PsycoObject *po, vinfo_t *callable, vinfo_t *kw)
+le_standin_of(PsycoObject *po, vinfo_t *callable)
 {
     PyObject *b;
     int i;
@@ -932,7 +931,7 @@ le_standin_of(PsycoObject *po, vinfo_t *callable, vinfo_t *kw)
     b = (PyObject *)CompileTime_Get(callable->source)->value;
     for (i = 0; i < nstandins; i++)
         if (standin_builtin[i] == b)
-            return psyco_knowntobe(kw, 0) ? standin_obj[i] : NULL;
+            return standin_obj[i];
     return NULL;
 }
 
@@ -1020,34 +1019,8 @@ static PyTypeObject le_stepper_type = {
     .tp_iternext = stepper_next,
 };
 
-DEFINEFN PyObject *
-PsycoIter_Unstepped(PyObject *o)
-{
-    return Py_TYPE(o) == &le_stepper_type ? ((le_stepper_t *)o)->it : o;
-}
-
 /* the iterator 'it', or a stepper of it where its iter() is a Python
    __iter__ */
-static PyObject *
-cimpl_iter_real(PyObject *it);
-
-DEFINEFN PyObject *
-PsycoIter_Stepped(PyObject *it)
-{
-    return cimpl_iter_real(it);
-}
-
-/* lejit._core._real(o): o as code outside compiled code sees it, the
-   builtin's object its standin's __real__ gives for a standin's own */
-DEFINEFN PyObject *
-le_standin_real(PyObject *self, PyObject *o)
-{
-    if (le_standin_builtin((PyObject *)Py_TYPE(o)) != NULL)
-        return PyObject_CallMethod(o, "__real__", NULL);
-    Py_INCREF(o);
-    return o;
-}
-
 static PyObject *
 cimpl_iter_real(PyObject *it)
 {
@@ -1063,6 +1036,22 @@ cimpl_iter_real(PyObject *it)
     s->it = it;
     PyObject_GC_Track(s);
     return (PyObject *)s;
+}
+
+/* lejit._core._real(o): o as code outside compiled code sees it, the
+   builtin's object its standin's __real__ gives for a standin's own */
+DEFINEFN PyObject *
+le_standin_real(PyObject *self, PyObject *o)
+{
+    static PyObject *real_name;
+    if (le_standin_builtin((PyObject *)Py_TYPE(o)) == NULL) {
+        Py_INCREF(o);
+        return o;
+    }
+    if (real_name == NULL &&
+        (real_name = PyUnicode_InternFromString("__real__")) == NULL)
+        return NULL;
+    return PyObject_CallMethodObjArgs(o, real_name, NULL);
 }
 
 /* iter() of 'it', as the iterator cimpl_iter_real gives */

@@ -2551,7 +2551,7 @@ pending_untested(vinfo_t *vgen)
    (pycheader.h). 1, or -1 on an error. */
 static int
 genexpr_bind(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
-             vinfo_t *comp, vinfo_t *key, struct fncall_arg_s *fncall)
+             vinfo_t *comp, struct fncall_arg_s *fncall)
 {
     vinfo_t *vfunc = vgen->array->items[iGENEXPR_FUNC];
     vinfo_t *args = vgen->array->items[iGENEXPR_ARGS];
@@ -2588,11 +2588,6 @@ genexpr_bind(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
     else
         comp = psyco_vi_Zero();
     extra[2] = comp;
-    if (key != NULL)
-        vinfo_incref(key);
-    else
-        key = psyco_vi_Zero();
-    extra[3] = key;
     if (callee_builtins(po, vfunc, vglobals, false, &vbuiltins) != 1)
         psyco_fatal_msg("generator builtins");
     r = fncall_bind(fncall, po, vglobals, vbuiltins,
@@ -2603,7 +2598,6 @@ genexpr_bind(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
         psyco_fatal_msg("generator arguments");
     vinfo_decref(vmode, po);
     vinfo_decref(comp, po);
-    vinfo_decref(key, po);
     vinfo_decref(vbuiltins, po);
     return r;
 }
@@ -2615,7 +2609,7 @@ genexpr_bind(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
 DEFINEFN
 vinfo_t *
 psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
-                   vinfo_t *comp, vinfo_t *key)
+                   vinfo_t *comp)
 {
     vinfo_t *vfunc = vgen->array->items[iGENEXPR_FUNC];
     PyCodeObject *co = pending_code(vgen);
@@ -2628,7 +2622,7 @@ psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
     /* zeroed: gcc can't see that psyco_fatal_msg doesn't return */
     struct fncall_arg_s fncall = {0};
 
-    if (genexpr_bind(po, vgen, mode, acc, comp, key, &fncall) < 0)
+    if (genexpr_bind(po, vgen, mode, acc, comp, &fncall) < 0)
         return NULL;
 
     /* as psyco_call_pyfunc's non-inlining call; CPython runs the body from
@@ -3886,9 +3880,6 @@ inlgen_code(vinfo_t *vgen)
         ->value;
 }
 
-static vinfo_t *
-over_stepped(vinfo_t *v);
-
 /* the places the generator 'v' compiled into its loop, paused, can pause
    at, with those of the generators its yield from steps */
 static int
@@ -3911,24 +3902,9 @@ inlgen_places(vinfo_t *v)
 DEFINEFN int
 psyco_gen_inline_places_here(PsycoObject *po)
 {
-    int i, k;
+    int i;
     for (i = 0; i < po->pr.stack_level; i++) {
         vinfo_t *v = po->vlocals.items[po->pr.stack_base + i];
-        if (PsycoIterOver_Check(v)) {
-            /* each of a zip's generators can be at any of its places,
-               while any is stepped */
-            int places = 1, n = PsycoIterOver_Count(v);
-            bool any = false;
-            for (k = 0; k < n; k++) {
-                vinfo_t *g = *PsycoIterOver_Item(v, k);
-                if (PsycoInlineGen_Check(g) && PsycoInlineGen_Place(g) >= 0) {
-                    places *= inlgen_places(g);
-                    any = true;
-                }
-            }
-            if (any)
-                return n > 1 ? n * places : places;
-        }
         if (v != NULL && PsycoInlineGen_Check(v) &&
             PsycoInlineGen_Place(v) >= 0)
             return inlgen_places(v);
@@ -4135,7 +4111,7 @@ gen_inline_start(PsycoObject *po, vinfo_t *vgen)
     vinfo_t *acc = psyco_vi_Zero(), *v;
     /* zeroed: gcc can't see that psyco_fatal_msg doesn't return */
     struct fncall_arg_s fncall = {0};
-    int r = genexpr_bind(po, vgen, GENEXPR_INLINED, acc, NULL, NULL, &fncall);
+    int r = genexpr_bind(po, vgen, GENEXPR_INLINED, acc, NULL, &fncall);
     vinfo_decref(acc, po);
     if (r < 0)
         return -1;
@@ -4187,19 +4163,16 @@ gen_inline_resume(PsycoObject *po, vinfo_t *vgen)
 }
 
 /* the generator the instruction being compiled steps: a FOR_ITER's
-   iterator (or, for a zip, enumerate or map, the generator it is
-   stepping), or what a yield from's SEND in a generator body compiled into its
-   consumer's loop sends into, under the value sent and, where GET_ITER leaves
-   one, a NULL */
+   iterator, or what a yield from's SEND in a generator body compiled into
+   its consumer's loop sends into, under the value sent and, where GET_ITER
+   leaves one, a NULL */
 DEFINEFN vinfo_t *
 psyco_gen_inline_stepped(PsycoObject *po)
 {
     int op = le_instr(le_code(po->pr.co), po->pr.next_instr).op;
     int under = op == FOR_ITER ? 1 : 2;
-    vinfo_t *v = po->vlocals.items[po->pr.stack_base + po->pr.stack_level -
-                                   under - (LE_HAS_GET_ITER_INDEX ? 1 : 0)];
-    /* or the one a zip, enumerate or map is stepping */
-    return op == FOR_ITER && PsycoIterOver_Check(v) ? over_stepped(v) : v;
+    return po->vlocals.items[po->pr.stack_base + po->pr.stack_level - under -
+                             (LE_HAS_GET_ITER_INDEX ? 1 : 0)];
 }
 
 /* FOR_ITER's step of the generator 'vgen', compiled into the loop where it
@@ -4455,8 +4428,6 @@ inlgen_paused_on_stack(PsycoObject *po)
     int i = po->pr.stack_level;
     while (i-- > 0) {
         vinfo_t *v = po->vlocals.items[po->pr.stack_base + i];
-        if (PsycoIterOver_Check(v))
-            v = over_stepped(v);
         if (v != NULL && PsycoInlineGen_Check(v))
             return PsycoInlineGen_Place(v) >= 0 ? v : NULL;
     }
@@ -4586,445 +4557,6 @@ psyco_gen_inline_send(PsycoObject *po, vinfo_t *vgen, vinfo_t **out)
     return gen_inline_start(po, vgen);
 }
 
-/***************************************************************/
-/***   zip, enumerate, map and filter over generators         ***/
-
-/* A zip, enumerate, map or filter made over pending generators
-   (psyco_iter_over_new): its type, how many iterators it takes (a fixed
-   constant), the one its FOR_ITER steps or last stepped (a fixed
-   constant), enumerate's next index (an int) or map's or filter's
-   function (NULL for zip), then its iterators and the values a step has had
-   from the first ones while it steps the next (NULL between steps). Those go
-   first where the zip or map would drop them first: a zip's last tuple,
-   reused, holds them until it goes, after its iterators (over_index). A for
-   loop steps each iterator as its own, compiling a generator into its body
-   where it can (psyco_gen_inline_next), so neither the zip nor the
-   generators exist; a filter's FOR_ITER that drops a value goes back to
-   its own start, a loop in the loop. Anything else makes it real, over
-   its generators made real. */
-#define iOVER_COUNT (iOB_TYPE + 1)
-#define iOVER_STEPPED (iOB_TYPE + 2)
-#define iOVER_EXTRA (iOB_TYPE + 3)
-#define iOVER_ITEMS (iOB_TYPE + 4)
-#define OVER_MAX_ITEMS 8
-
-static source_virtual_t psyco_iter_over;
-
-DEFINEFN bool
-PsycoIterOver_Check(vinfo_t *v)
-{
-    return v != NULL && is_virtualtime(v->source) &&
-           VirtualTime_Get(v->source) == &psyco_iter_over;
-}
-
-DEFINEFN int
-PsycoIterOver_Count(vinfo_t *v)
-{
-    return (int)inlgen_fixed(v, iOVER_COUNT);
-}
-
-/* where its k'th iterator is, or the value held from it: a virtual's
-   items are released last first */
-static int
-over_index(vinfo_t *v, int k, bool held)
-{
-    bool zip = Psyco_KnownType(v) == &PyZip_Type;
-    return iOVER_ITEMS + k + (held != zip ? PsycoIterOver_Count(v) : 0);
-}
-
-/* its k'th iterator */
-DEFINEFN vinfo_t **
-PsycoIterOver_Item(vinfo_t *v, int k)
-{
-    return &v->array->items[over_index(v, k, false)];
-}
-
-DEFINEFN vinfo_t **
-PsycoIterOver_Extra(vinfo_t *v)
-{
-    return &v->array->items[iOVER_EXTRA];
-}
-
-static vinfo_t **
-over_held(vinfo_t *v, int k)
-{
-    return &v->array->items[over_index(v, k, true)];
-}
-
-/* the iterator it steps, or last stepped */
-static vinfo_t *
-over_stepped(vinfo_t *v)
-{
-    return *PsycoIterOver_Item(v, (int)inlgen_fixed(v, iOVER_STEPPED));
-}
-
-/* The first fields of the objects zip(), map(), enumerate() and filter()
-   make, which hold their iterators: the same in every version */
-typedef struct {
-    PyObject_HEAD Py_ssize_t tuplesize;
-    PyObject *ittuple;
-} le_zip_head_t;
-typedef struct {
-    PyObject_HEAD PyObject *iters;
-} le_map_head_t;
-typedef struct {
-    PyObject_HEAD Py_ssize_t en_index;
-    PyObject *en_sit;
-} le_enum_head_t;
-typedef struct {
-    PyObject_HEAD PyObject *func;
-    PyObject *it;
-} le_filter_head_t;
-
-/* the real zip, enumerate, map or filter over 'iters', a tuple: 'extra' is
-   enumerate's start or map's or filter's function. An iterator whose
-   iter() runs Python is given in a stepper (ptypeobject.h:
-   PsycoIter_HelperReal), whose iter() is itself, then held in its place:
-   CPython ran that iter() only when it took the iterators. */
-static PyObject *
-cimpl_iter_over_new(PyTypeObject *tp, PyObject *extra, PyObject *iters)
-{
-    PyObject *args, *r, **held, *old;
-    Py_ssize_t i, n = PyTuple_GET_SIZE(iters), first = tp != &PyZip_Type;
-    if (tp == &PyZip_Type)
-        r = PyObject_Call((PyObject *)tp, iters, NULL);
-    else {
-        args = PyTuple_New(n + 1);
-        if (args == NULL)
-            return NULL;
-        /* enumerate(x, start), map(f, x...), filter(f, x) */
-        for (i = 0; i < n; i++) {
-            Py_INCREF(PyTuple_GET_ITEM(iters, i));
-            PyTuple_SET_ITEM(args, tp == &PyEnum_Type ? i : first + i,
-                             PyTuple_GET_ITEM(iters, i));
-        }
-        Py_INCREF(extra);
-        PyTuple_SET_ITEM(args, tp == &PyEnum_Type ? n : 0, extra);
-        r = PyObject_Call((PyObject *)tp, args, NULL);
-        Py_DECREF(args);
-    }
-    if (r == NULL)
-        return NULL;
-    for (i = 0; i < n; i++) {
-        if (tp == &PyZip_Type)
-            held = &PyTuple_GET_ITEM(((le_zip_head_t *)r)->ittuple, i);
-        else if (tp == &PyMap_Type)
-            held = &PyTuple_GET_ITEM(((le_map_head_t *)r)->iters, i);
-        else if (tp == &PyEnum_Type)
-            held = &((le_enum_head_t *)r)->en_sit;
-        else
-            held = &((le_filter_head_t *)r)->it;
-        old = *held;
-        *held = PsycoIter_Unstepped(old);
-        if (*held != old) {
-            Py_INCREF(*held);
-            Py_DECREF(old);
-        }
-    }
-    return r;
-}
-
-/* lejit._core._real_over(tp, extra, iters): the real zip, enumerate, map
-   or filter tp over the iterators 'iters', a tuple, holding them as they
-   are: their iter() is not called again (a standin's __real__) */
-DEFINEFN PyObject *
-le_real_over(PyObject *self, PyObject *args)
-{
-    PyTypeObject *tp;
-    PyObject *extra, *iters, *stepped, *r;
-    Py_ssize_t i, n;
-    if (!PyArg_ParseTuple(args, "O!OO!", &PyType_Type, &tp, &extra,
-                          &PyTuple_Type, &iters))
-        return NULL;
-    if (tp != &PyZip_Type && tp != &PyEnum_Type && tp != &PyMap_Type &&
-        tp != &PyFilter_Type) {
-        PyErr_SetString(PyExc_TypeError, "lejit: not zip, enumerate, map or filter");
-        return NULL;
-    }
-    n = PyTuple_GET_SIZE(iters);
-    if ((tp == &PyEnum_Type || tp == &PyFilter_Type) && n != 1) {
-        PyErr_SetString(PyExc_TypeError, "lejit: one iterator");
-        return NULL;
-    }
-    stepped = PyTuple_New(n);
-    if (stepped == NULL)
-        return NULL;
-    for (i = 0; i < n; i++) {
-        PyObject *it = PsycoIter_Stepped(PyTuple_GET_ITEM(iters, i));
-        if (it == NULL) {
-            Py_DECREF(stepped);
-            return NULL;
-        }
-        PyTuple_SET_ITEM(stepped, i, it);
-    }
-    r = cimpl_iter_over_new(tp, extra, stepped);
-    Py_DECREF(stepped);
-    return r;
-}
-
-static bool
-compute_iter_over(PsycoObject *po, vinfo_t *v)
-{
-    int n = PsycoIterOver_Count(v), k;
-    vinfo_t *extra = *PsycoIterOver_Extra(v), *iters, *g;
-    /* a step between its iterators makes nothing real
-       (psyco_iter_over_can_go_interpreted) */
-    for (k = 0; k < n; k++) psyco_assert(*over_held(v, k) == NULL);
-    iters = PsycoTuple_New(n, PsycoIterOver_Item(v, 0));
-    g = psyco_generic_call(po, cimpl_iter_over_new, CfCommonNewRefPyObject,
-                           "lvv", (long)Psyco_KnownType(v),
-                           extra != NULL ? extra : psyco_vi_Zero(), iters);
-    vinfo_decref(iters, po);
-    if (g == NULL)
-        return false;
-    for (k = iOB_TYPE + 1; k < v->array->count; k++) {
-        vinfo_xdecref(v->array->items[k], po);
-        v->array->items[k] = NULL;
-    }
-    vinfo_move(po, v, g);
-    return true;
-}
-
-/* whether 'v' is a pending generator a zip, enumerate or map can hold
-   virtual */
-static bool
-over_takes(vinfo_t *v)
-{
-    return PsycoGenexpr_Check(v) && Psyco_KnownType(v) == &PyGen_Type;
-}
-
-/* whether 'v' is a list, tuple or range, whose iter() a zip or map can
-   take, as it does, with nothing seen: 1, 0, or -1 on promotion or error */
-static int
-over_takes_iter(PsycoObject *po, vinfo_t *v)
-{
-    PyTypeObject *tp = Psyco_NeedType(po, v);
-    if (tp == NULL)
-        return -1;
-    return tp == &PyList_Type || tp == &PyTuple_Type || tp == &PyRange_Type;
-}
-
-/* whether filter() with the function 'f' tests its values' truth itself
-   (None or bool, filter_next's checktrue): 1, 0 where it calls f, -1
-   where that isn't known now */
-static int
-filter_checks_truth(vinfo_t *f)
-{
-    PyTypeObject *tp;
-    if (is_compiletime(f->source)) {
-        PyObject *o = (PyObject *)CompileTime_Get(f->source)->value;
-        return o == Py_None || o == (PyObject *)&PyBool_Type;
-    }
-    tp = Psyco_KnownType(f);
-    return tp == NULL || tp == Py_TYPE(Py_None) || tp == &PyType_Type ? -1 : 0;
-}
-
-/* enumerate(), zip(), map() or filter(), the type 'tp', called with the
-   positional arguments 'vargs' and no keywords: 1 with the virtual one in
-   '*out' where its iterables are pending generators, and lists, tuples or
-   ranges with at least one generator (and enumerate's start an int of one
-   digit, filter's function one filter_checks_truth knows); 0 where not;
-   -1 on error */
-DEFINEFN int
-psyco_iter_over_new(PsycoObject *po, PyTypeObject *tp, vinfo_t *vargs,
-                    vinfo_t **out)
-{
-    int n = PsycoTuple_Load(vargs), k;
-    int first = tp == &PyMap_Type || tp == &PyFilter_Type;
-    int end = tp == &PyEnum_Type ? 1 : n;
-    bool gen = false;
-    vinfo_t *extra = NULL, *v, *it;
-    if (n < 1 + first || n > first + OVER_MAX_ITEMS ||
-        (tp == &PyEnum_Type && n > 2) || (tp == &PyFilter_Type && n != 2) ||
-        (tp == &PyFilter_Type &&
-         filter_checks_truth(PsycoTuple_GET_ITEM(vargs, 0)) < 0))
-        return 0;
-    for (k = first; k < end; k++)
-        gen = gen || over_takes(PsycoTuple_GET_ITEM(vargs, k));
-    if (!gen)
-        return 0;
-    for (k = first; k < end; k++) {
-        int r;
-        it = PsycoTuple_GET_ITEM(vargs, k);
-        if (!over_takes(it) && (r = over_takes_iter(po, it)) != 1)
-            return r;
-    }
-    if (tp == &PyEnum_Type) {
-        vinfo_t *w;
-        if (n == 1)
-            w = psyco_vi_Zero();
-        else {
-            int r;
-            if (Psyco_KnownType(PsycoTuple_GET_ITEM(vargs, 1)) != &PyLong_Type)
-                return 0;
-            r = PsycoLong_Word(po, PsycoTuple_GET_ITEM(vargs, 1), &w);
-            if (r <= 0)
-                return r;
-        }
-        extra = PsycoLong_FROM_WORD(w);
-        n = 1;
-    }
-    else if (first) {
-        extra = PsycoTuple_GET_ITEM(vargs, 0);
-        vinfo_incref(extra);
-        n--;
-    }
-    v = vinfo_new(VirtualTime_New(&psyco_iter_over));
-    v->array = array_new(iOVER_ITEMS + 2 * n);
-    v->array->items[iOB_TYPE] = vinfo_new(CompileTime_New((long)tp));
-    v->array->items[iOVER_COUNT] =
-        vinfo_new(CompileTime_NewSk(sk_new(n, SkFlagFixed)));
-    v->array->items[iOVER_STEPPED] =
-        vinfo_new(CompileTime_NewSk(sk_new(0, SkFlagFixed)));
-    v->array->items[iOVER_EXTRA] = extra;
-    for (k = 0; k < n; k++) {
-        it = PsycoTuple_GET_ITEM(vargs, first + k);
-        if (over_takes(it))
-            vinfo_incref(it);
-        else if ((it = PsycoObject_GetIter(po, it)) == NULL) {
-            vinfo_decref(v, po);
-            return -1;
-        }
-        *PsycoIterOver_Item(v, k) = it;
-    }
-    *out = v;
-    return 1;
-}
-
-/* What a step of 'v' makes of its iterators' values 'held': enumerate's
-   (index, value), with the index counted on; zip's tuple; map's call;
-   filter's value if it passes its test, else VINFO_OK. NULL with an
-   exception. */
-static vinfo_t *
-over_combine(PsycoObject *po, vinfo_t *v, vinfo_t **held, int n)
-{
-    PyTypeObject *tp = Psyco_KnownType(v);
-    vinfo_t **extra = PsycoIterOver_Extra(v), *r, *t, *w, *next;
-    if (tp == &PyFilter_Type) {
-        condition_code_t cc;
-        /* the value, held in v, may be promoted; the call's result is a
-           temporary, its truth a call where its type isn't known */
-        if (filter_checks_truth(*extra))
-            w = PsycoObject_IsTrue(po, held[0]);
-        else {
-            t = PsycoTuple_New(1, held);
-            w = psyco_vi_Zero();
-            r = PsycoObject_Call(po, *extra, t, w);
-            vinfo_decref(w, po);
-            vinfo_decref(t, po);
-            if (r == NULL)
-                return NULL;
-            w = Psyco_KnownType(r) != NULL
-                    ? PsycoObject_IsTrue(po, r)
-                    : psyco_generic_call(po, PyObject_IsTrue, CfCommonInquiry,
-                                         "v", r);
-            vinfo_decref(r, po);
-        }
-        cc = integer_NON_NULL(po, w);
-        if (cc == CC_ERROR)
-            return NULL;
-        if (!runtime_condition_t(po, cc))
-            return VINFO_OK;
-        vinfo_incref(held[0]);
-        return held[0];
-    }
-    if (tp == &PyEnum_Type) {
-        vinfo_t *pair[2];
-        /* the index as a machine word, as CPython's until past
-           PY_SSIZE_T_MAX; the int given out is another, which may become
-           real */
-        psyco_assert(PsycoLong_IsVirtual(*extra));
-        w = (*extra)->array->items[iLONG_VALUE];
-        next = integer_add_i(po, w, 1, false);
-        if (next == NULL)
-            return NULL;
-        vinfo_incref(w);
-        pair[0] = PsycoLong_FROM_WORD(w);
-        pair[1] = held[0];
-        r = PsycoTuple_New(2, pair);
-        vinfo_decref(pair[0], po);
-        vinfo_decref(*extra, po);
-        *extra = PsycoLong_FROM_WORD(next);
-        return r;
-    }
-    t = PsycoTuple_New(n, held);
-    if (tp == &PyZip_Type)
-        return t;
-    w = psyco_vi_Zero();
-    r = PsycoObject_Call(po, *extra, t, w);
-    vinfo_decref(w, po);
-    vinfo_decref(t, po);
-    return r;
-}
-
-/* FOR_ITER's step of 'v' (PsycoIterOver_Check): each iterator stepped in
-   turn, from the first whose value it doesn't hold, as
-   psyco_gen_inline_next steps one, a generator compiled into the loop
-   where it can be. As psyco_gen_inline_next: 1 with the value in '*out', 2
-   once an iterator has ended, -1 with EInline raised or an exception; 3
-   with '*out' an iterator's step that may have raised, for the
-   instruction to test; 4 where a filter dropped the value, for the
-   instruction to start again; 0 for the instruction's own step of 'v',
-   held by something else too, which makes it real. */
-DEFINEFN int
-psyco_iter_over_next(PsycoObject *po, vinfo_t *v, vinfo_t **out)
-{
-    int n = PsycoIterOver_Count(v), k, r;
-    vinfo_t *x, *held[OVER_MAX_ITEMS];
-    if (v->refcount != 1)
-        return 0;
-    for (k = 0; k < n && *over_held(v, k) != NULL; k++);
-    for (; k < n; k++) {
-        inlgen_set_fixed(po, v, iOVER_STEPPED, k);
-        r = psyco_gen_inline_next(po, *PsycoIterOver_Item(v, k), &x);
-        if (r < 0 || r == 2)
-            return r;
-        if (r == 0) {
-            x = PsycoIter_Next(po, *PsycoIterOver_Item(v, k));
-            if (x == NULL) {
-                *out = NULL;
-                return 3;
-            }
-        }
-        /* a generator compiled in that made its frame real is that
-           generator from now on, before the next is stepped */
-        else if (k + 1 < n && !psyco_inline_frame_go(po)) {
-            vinfo_decref(x, po);
-            return -1;
-        }
-        *over_held(v, k) = x;
-    }
-    /* held until made into the value: a promotion in a map's call
-       restarts the instruction, with nothing more to step */
-    for (k = 0; k < n; k++) held[k] = *over_held(v, k);
-    *out = over_combine(po, v, held, n);
-    if (*out == NULL)
-        return -1;
-    for (k = 0; k < n; k++) {
-        *over_held(v, k) = NULL;
-        vinfo_decref(held[k], po);
-    }
-    return *out == VINFO_OK ? 4 : 1;
-}
-
-/* whether the frame can go on interpreted, with 'v' made real: not in a
-   step between its iterators, nor with a generator compiled in that
-   ceval couldn't go on with (pycompiler.c:psyco_can_go_interpreted) */
-DEFINEFN bool
-psyco_iter_over_can_go_interpreted(vinfo_t *v)
-{
-    int n = PsycoIterOver_Count(v), k;
-    for (k = 0; k < n; k++) {
-        vinfo_t *g = *PsycoIterOver_Item(v, k);
-        if (*over_held(v, k) != NULL)
-            return false;
-        if (PsycoInlineGen_Check(g) &&
-            (PsycoInlineGen_Place(g) < 0 || psyco_gen_inline_at_loop(g)))
-            return false;
-    }
-    return true;
-}
-
 /* A coroutine made by an await's call (awaited_at_once) can run its body
    as a call from the await (pycompiler.c, YIELD_FROM or SEND): nothing can
    see the coroutine object CPython would have made while the body runs,
@@ -5074,8 +4606,6 @@ psycofunction_init(void)
     le_tracing_recheck(NULL); /* the first version seen */
 #endif
     cannot_block_init();
-    /* a weight of nothing, as a generator compiled into its loop */
-    INIT_SVIRTUAL_NOCALL(psyco_iter_over, compute_iter_over, 0);
     INIT_SVIRTUAL(virtual_anext, compute_anext, direct_compute_anext,
                   1 << iANEXT_GEN, 1, NW_FORCE);
 }

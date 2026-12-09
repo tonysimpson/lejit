@@ -35,17 +35,6 @@ EXTERNFN vinfo_t *
 psyco_sum_add(PsycoObject *po, vinfo_t *acc, vinfo_t *item);
 #endif
 
-/* min() and max() fused with a generator (GENEXPR_MIN...): the step of
-   'item', as min_max's loop takes it: its key called with it ('key', or
-   NULL for none), then the first item kept ('seen' false), or the key
-   compared with the best's (*bestkey, or *best without a key) and the
-   best and its key replaced where it is better, '*drop' what isn't kept,
-   for the caller to drop after the item. false on error. */
-EXTERNFN bool
-psyco_minmax_step(PsycoObject *po, int op, vinfo_t *key, bool seen,
-                  vinfo_t **best, vinfo_t **bestkey, vinfo_t *item,
-                  vinfo_t **drop);
-
 /* the pending generator 'vgen', only the call holding it, run fused into
    the container 'acc' it adds to, as list.extend, set.update and
    dict.update add what they iterate (GENEXPR_LIST, GENEXPR_SET or

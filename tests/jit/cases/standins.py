@@ -1,6 +1,7 @@
 # map(), filter(), zip(), enumerate(), min(), max(), any() and all()
 # compiled from LeJIT's Python standins
-# (lejit/_standins.py): results, errors and their messages, tracebacks,
+# (lejit/_standins.py), by position and by keyword: results, errors and
+# their messages and contexts, tracebacks,
 # the frame a callee sees as its caller, the order of the calls into
 # Python CPython makes, and the object such a map or filter is to code that
 # isn't compiled (its type, repr, __reduce__, pickling, interpreted steps).
@@ -248,6 +249,61 @@ def more_escapes(n):
     return out
 
 
+def run_context(f):
+    # the exception and whether CPython's code left it a context
+    try:
+        return f()
+    except Exception as e:
+        return ('raised', type(e).__name__, str(e), e.__context__ is None)
+
+
+def keywords(n):
+    out = []
+    for i in range(n):
+        out.append([list(zip(It([i, 1]), [2, 3], strict=True)),
+                    list(zip([i], It('a'), strict=Truth(i))),
+                    run_context(lambda: list(zip([i, 1], It('a'), strict=True))),
+                    run_context(lambda: list(zip([i], [1], It('ab'), strict=True))),
+                    run_context(lambda: list(zip(It([]), [1], strict=True))),
+                    run_context(lambda: list(zip([1], [2], [], strict=True))),
+                    run_context(lambda: zip([1], strict=True, x=1)),
+                    run_context(lambda: zip([1], stric=True)),
+                    list(map(add, It([i, 1]), [2, 3], strict=False)),
+                    run_context(lambda: list(map(add, [i, 1], It([2]), strict=True))),
+                    run_context(lambda: list(map(add, [i], It([2, 3]), strict=True))),
+                    run_context(lambda: map(add, strict=True)),
+                    list(enumerate(iterable=It('ab'), start=i)),
+                    list(enumerate(It('ab'), start=Index(i))),
+                    list(enumerate(start=i, iterable='ab')),
+                    run_context(lambda: enumerate(start=1)),
+                    run_context(lambda: enumerate('a', start=1, x=2)),
+                    run_context(lambda: enumerate('a', 1, start=2)),
+                    max(It([1, i, 3]), key=key, default=i),
+                    min(It([]), key=key, default=i),
+                    run_context(lambda: max([Num(1), Num(i)], key=None).v),
+                    run_context(lambda: max(It([]), key=key)),
+                    run_context(lambda: min(1, 2, key=key, default=0)),
+                    run_context(lambda: any([1], x=1)),
+                    run_context(lambda: filter(None, [1], x=1))])
+    out.append(LOG[:])
+    LOG.clear()
+    return out
+
+
+def keyword_escapes(n):
+    out = []
+    for i in range(n):
+        z = zip(It([i, 1, 2]), It('ab'), strict=True)
+        out.append(next(z))
+        out.append(z.__reduce__()[2:])
+        G.append(z)
+    out.append([run_context(lambda: list(g)) for g in G])
+    del G[:]
+    out.append(LOG[:])
+    LOG.clear()
+    return out
+
+
 CASES = [
     ('results', [(30,)], {}),
     ('errors', [(30,)], {}),
@@ -255,4 +311,6 @@ CASES = [
     ('more_results', [(30,)], {}),
     ('more_errors', [(30,)], {}),
     ('more_escapes', [(30,)], {}),
+    ('keywords', [(30,)], {}),
+    ('keyword_escapes', [(30,)], {}),
 ]

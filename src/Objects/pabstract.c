@@ -177,7 +177,7 @@ PsycoObject_Call(PsycoObject *po, vinfo_t *callable_object, vinfo_t *args,
 { /* 'kw' may not be NULL */
     ternaryfunc call;
     PyTypeObject *tp;
-    PyObject *standin = le_standin_of(po, callable_object, kw);
+    PyObject *standin = le_standin_of(po, callable_object);
     if (standin != NULL) {
         vinfo_t *vs, *r;
         Py_INCREF(standin);
@@ -2095,7 +2095,7 @@ contains_iter(PsycoObject *po, vinfo_t *it, vinfo_t *ob)
     if (fuse == 0)
         return psyco_generic_call(po, cimpl_contains_iter,
                                   CfCommonIntBoolOrError, "vv", it, ob);
-    r = psyco_call_genexpr(po, it, GENEXPR_CONTAINS, ob, NULL, NULL);
+    r = psyco_call_genexpr(po, it, GENEXPR_CONTAINS, ob, NULL);
     if (r == NULL)
         return NULL;
     Psyco_AssertType(po, r, &PyBool_Type);

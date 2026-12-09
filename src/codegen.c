@@ -616,8 +616,6 @@ level_stack_resumable(PsycoObject *po, int level)
         stack_base = le_code_nlocalsplus(co);
     for (i = stack_base; i < count && locals[i] != NULL; i++)
         if (PsycoInlineGen_Check(locals[i]) || PsycoGenexpr_Check(locals[i]) ||
-            (PsycoIterOver_Check(locals[i]) &&
-             !psyco_iter_over_can_go_interpreted(locals[i])) ||
             is_pseudo_exception_tuple(locals[i]))
             return false;
     return true;

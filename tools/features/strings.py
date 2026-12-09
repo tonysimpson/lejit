@@ -124,11 +124,13 @@ def msg(name, what, exc, code, args=(), text=False, ints=None, requires=None,
                                for s, a, c in shapes]})
 
 
-def frag(name, what, parent, hole, exc, code, args):
+def frag(name, what, parent, hole, exc, code, args, ints=None, requires=None):
     """A fragment: the text one argument of message `parent` shows in the
-    case `code` raises (an operator's name). It is set as it is."""
+    case `code` raises (an operator's name). It is set as it is. ints and
+    requires as for msg()."""
     ENTRIES.append({'name': name, 'what': what, 'exc': exc, 'parent': parent,
-                    'hole': hole, 'text': True, 'ints': None, 'requires': None,
+                    'hole': hole, 'text': True, 'ints': ints,
+                    'requires': requires,
                     'shapes': [{'suffix': '', 'args': args, 'code': code}]})
 
 
@@ -331,12 +333,41 @@ msg('SUPER_CLASS_NOT_TYPE', "super() whose __class__ isn't a type",
     'RuntimeError',
     'exec("def g(v):\\n __class__ = v\\n def f(self):\\n  __class__\\n'
     '  super()\\n return f\\ng(c())(1)", {"c": args[0]})', [T()])
-msg('MINMAX_EMPTY', 'min() or max() of an empty sequence', 'ValueError',
-    'min([])', [F('%s', 'min')])
-frag('MINMAX_NAME_MIN', "the name min()'s error shows", 'MINMAX_EMPTY', 0,
-     'ValueError', 'min([])', [F('%s', '')])
-frag('MINMAX_NAME_MAX', "the name max()'s error shows", 'MINMAX_EMPTY', 0,
-     'ValueError', 'max([])', [F('%s', '')])
+
+# zip() of an argument iter() rejects, where zip replaces iter()'s TypeError
+msg('ZIP_ARG_NOT_ITERABLE', 'zip() of an argument that is not iterable',
+    'TypeError', 'zip(*([[]] * (args[0] - 1) + [0]))', [I('zd')],
+    ints=[[7], [9]], requires='"#" in says("zip([], 0)")')
+
+# zip(strict=True) and map(strict=True): argument i + 1 ended before or
+# after the first i; the word ending is " " for i == 1, else "s 1-"
+_ZIP_STRICT = 'says("zip(strict=True)") == ""'
+_MAP_STRICT = 'says("map(len, (), strict=True)") == ""'
+_STRICT_ARGS = [I('zd'), F('%s', 's 1-'), I('zd')]
+msg('ZIP_STRICT_SHORTER', 'zip(strict=True) of an argument shorter than '
+    'those before it', 'ValueError',
+    'list(zip(*([[0]] * args[2] + [[]]), strict=True))', _STRICT_ARGS,
+    ints=[[7, 0, 6], [9, 0, 8]], requires=_ZIP_STRICT)
+msg('ZIP_STRICT_LONGER', 'zip(strict=True) of an argument longer than '
+    'those before it', 'ValueError',
+    'list(zip(*([[]] * args[2] + [[0]]), strict=True))', _STRICT_ARGS,
+    ints=[[7, 0, 6], [9, 0, 8]], requires=_ZIP_STRICT)
+frag('STRICT_ONE', 'the word ending a strict zip() shows after one argument',
+     'ZIP_STRICT_SHORTER', 1, 'ValueError',
+     'list(zip([0], [], strict=True))', [I('zd'), F('%s', ''), I('zd')],
+     ints=[[2, 0, 1], [2, 0, 1]], requires=_ZIP_STRICT)
+frag('STRICT_MANY', 'the word ending a strict zip() shows after several '
+     'arguments', 'ZIP_STRICT_SHORTER', 1, 'ValueError',
+     'list(zip([0], [0], [], strict=True))', [I('zd'), F('%s', ''), I('zd')],
+     ints=[[3, 0, 2], [3, 0, 2]], requires=_ZIP_STRICT)
+msg('MAP_STRICT_SHORTER', 'map(strict=True) of an argument shorter than '
+    'those before it', 'ValueError',
+    'list(map(lambda *a: 0, *([[0]] * args[2] + [[]]), strict=True))',
+    _STRICT_ARGS, ints=[[7, 0, 6], [9, 0, 8]], requires=_MAP_STRICT)
+msg('MAP_STRICT_LONGER', 'map(strict=True) of an argument longer than '
+    'those before it', 'ValueError',
+    'list(map(lambda *a: 0, *([[]] * args[2] + [[0]]), strict=True))',
+    _STRICT_ARGS, ints=[[7, 0, 6], [9, 0, 8]], requires=_MAP_STRICT)
 
 # ceval.c
 # where Python calls have a count of their own (with sys.monitoring, from
@@ -984,7 +1015,7 @@ def probe(python):
         suffix, text = found[0]
         out[e['name'] + ('_' + suffix if suffix else '')] = text
     for e in ENTRIES:
-        if 'parent' not in e:
+        if 'parent' not in e or raw[e['name']] is None:
             continue
         try:
             parent = out.get(e['parent'])

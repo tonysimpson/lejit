@@ -3015,55 +3015,6 @@ le_list_sum_ints(le_compact_list_t *c)
     return total;
 }
 
-DEFINEFN long
-le_list_minmax_ints(le_compact_list_t *c, long is_min)
-{
-    LE_VERIFY(le_verify_block((le_compact_t *)c, "list min/max"));
-    int repeated = LE_LIST_REPEATED(LE_LIST_KIND(LAYOUT_OF(c)));
-    long best = (long)raw_word(c, repeated, 0);
-    Py_ssize_t i;
-    for (i = 1; i < c->size; i++) {
-        long x = (long)raw_word(c, repeated, i);
-        if (is_min ? x < best : x > best)
-            best = x;
-    }
-    return best;
-}
-
-DEFINEFN uintptr_t
-le_list_minmax_floats(le_compact_list_t *c, long is_min)
-{
-    LE_VERIFY(le_verify_block((le_compact_t *)c, "list min/max"));
-    int repeated = LE_LIST_REPEATED(LE_LIST_KIND(LAYOUT_OF(c)));
-    uintptr_t best = raw_word(c, repeated, 0);
-    Py_ssize_t i;
-    for (i = 1; i < c->size; i++) {
-        uintptr_t w = raw_word(c, repeated, i);
-        double x = word_double(w);
-        if (is_min ? x < word_double(best) : x > word_double(best))
-            best = w;
-    }
-    return best;
-}
-
-DEFINEFN long
-le_list_truth(le_compact_list_t *c, long all)
-{
-    LE_VERIFY(le_verify_block((le_compact_t *)c, "list all/any"));
-    int kind = LE_LIST_KIND(LAYOUT_OF(c)), repeated = LE_LIST_REPEATED(kind);
-    Py_ssize_t i;
-    if (repeated >= 0)
-        kind = repeated;
-    for (i = 0; i < c->size; i++) {
-        uintptr_t w =
-            raw_word(c, LE_LIST_REPEATED(LE_LIST_KIND(LAYOUT_OF(c))), i);
-        bool truth = kind == LE_LIST_FLOAT ? word_double(w) != 0.0 : w != 0;
-        if (truth != (bool)all)
-            return !all;
-    }
-    return all;
-}
-
 /* a stable merge sort of n words, through 'tmp' (room for n), by 'less':
    runs of SORT_RUN by insertion, then merged in pairs */
 #define SORT_RUN 16

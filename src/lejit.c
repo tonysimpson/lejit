@@ -672,8 +672,6 @@ static PyMethodDef module_methods[] = {
      "Compile a standin in place of a builtin (lejit._internal.standin)."},
     {"_real", le_standin_real, METH_O,
      "The object as code outside compiled code sees it."},
-    {"_real_over", le_real_over, METH_VARARGS,
-     "A real zip, enumerate, map or filter over iterators as they are."},
     {"_layouts", le_layouts, METH_NOARGS,
      "{struct: size} of the copied structs, as this interpreter shows them."},
     {NULL, NULL, 0, NULL}};

@@ -97,18 +97,11 @@
    compile-time value, so versions for different consumers never match at
    a merge point) and the accumulator; and a third: where sum()
    compensates float sums, the compensation (pbltinmodule.c:psyco_sum_step),
-   dict()'s count of the items it has had, and the best item's key in
-   min() and max() with a key; and a fourth, their key function.
-   Its RETURN_VALUE returns the result. */
+   and dict()'s count of the items it has had. Its RETURN_VALUE returns the
+   result. */
 #define GENEXPR_LIST 1 /* list(), tuple(): acc is a list, append */
 #define GENEXPR_SET 2  /* set(): acc is a set, add */
 #define GENEXPR_SUM 3  /* sum(): acc = acc + value */
-#define GENEXPR_ANY 4  /* any(): return True on a true value */
-#define GENEXPR_ALL 5  /* all(): return False on a false value */
-/* min(), max() before their first item: the result is None for none
-   (pbltinmodule.c:psyco_minmax_step) */
-#define GENEXPR_MIN 6
-#define GENEXPR_MAX 7
 /* A coroutine awaited as soon as it is made (await f(x)), run as a call
    (psyfunc.c:psyco_coro_start): its RETURN_VALUE returns the await's
    value, and an await inside that suspends makes the coroutine compact
@@ -130,10 +123,6 @@
 /* dict(): acc is a dict, each value a key and value pair added as
    dict_merge_from_seq2 adds it */
 #define GENEXPR_DICT 14
-/* min(), max() with a key: as GENEXPR_MIN and GENEXPR_MAX, comparing the
-   key of each value */
-#define GENEXPR_MIN_KEY 15
-#define GENEXPR_MAX_KEY 16
 /* a generator's own body, run on its tiny stack (generators.h): a yield
    returns to the resumer and goes on when the call address is called */
 #define GENEXPR_BODY 17
@@ -141,12 +130,6 @@
    x; return True on an item equal to it, as _PySequence_IterSearch
    compares them (LE_HAS_ITERSEARCH_ITEM_FIRST), else False */
 #define GENEXPR_CONTAINS 18
-/* min(), max(), with a key or not, once they have an item: acc is the
-   best so far (and the next slot its key); the result is a tuple of it */
-#define GENEXPR_MIN_SEEN 19
-#define GENEXPR_MAX_SEEN 20
-#define GENEXPR_MIN_KEY_SEEN 21
-#define GENEXPR_MAX_KEY_SEEN 22
 /* pr.inline_left for a generator compiled into its loop left at its yield */
 #define INLINE_LEFT_PAUSED 2
 /* how deep frames are inlined, each in the one before (pr.inline_depth),
@@ -154,7 +137,7 @@
    at most mergepoints.c:INLINE_MAXIMUM_WEIGHT (psyfunc.c:inline_room) */
 #define LE_INLINE_DEPTH 5
 #define LE_INLINE_CHAIN_WEIGHT 32
-#define GENEXPR_SLOTS 4
+#define GENEXPR_SLOTS 3
 /* the code whose body may run compiled on its own frame, with the slots
    above (psyco_generator_mode) */
 #define LE_BODY_FLAGS (CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR)

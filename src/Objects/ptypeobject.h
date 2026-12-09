@@ -89,13 +89,10 @@ PsycoIter_HelperCode(PyCodeObject *co);
 /* the real iterator such a generator of code 'co' stands for: its first
    local's (the iterator, or the sequence), at 'index' (the sequence's
    next, or NULL for 0), 'started' where it has run to its yield; an
-   iterator whose iter() would run Python is
-   given in a stepper of it, which PsycoIter_Unstepped takes it out of */
+   iterator whose iter() would run Python is given in a stepper of it */
 EXTERNFN vinfo_t *
 PsycoIter_HelperReal(PsycoObject *po, PyCodeObject *co, vinfo_t *first,
                      vinfo_t *index, bool started);
-EXTERNFN PyObject *
-PsycoIter_Unstepped(PyObject *o);
 
 /* LeJIT's standins (lejit/_internal.py:standin), Python compiled in
    place of a builtin. Their code, all in one file, stands for C code and
@@ -105,17 +102,12 @@ le_standin_code(PyCodeObject *co);
 /* the builtin whose standin is the class 'cls', or NULL */
 EXTERNFN PyObject *
 le_standin_builtin(PyObject *cls);
-/* the standin compiled code calls in place of 'callable' with keywords
-   'kw', or NULL */
+/* the standin compiled code calls in place of 'callable', or NULL */
 EXTERNFN PyObject *
-le_standin_of(PsycoObject *po, vinfo_t *callable, vinfo_t *kw);
+le_standin_of(PsycoObject *po, vinfo_t *callable);
 EXTERNFN PyObject *
 le_standin_add(PyObject *self, PyObject *args);
 EXTERNFN PyObject *
 le_standin_real(PyObject *self, PyObject *o);
-/* 'it', or a stepper of it where its iter() would run Python (a new
-   reference) */
-EXTERNFN PyObject *
-PsycoIter_Stepped(PyObject *it);
 
 #endif /* _PSY_TYPEOBJECT_H */
