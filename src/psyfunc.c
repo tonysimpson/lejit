@@ -3976,8 +3976,9 @@ takes_iter_at_call(PyCodeObject *co)
     return false;
 }
 
-/* whether the frame being compiled, at a FOR_ITER, can't pause while the
-   loop runs: it is no body run on its own frame, or its loop has no yield
+/* whether the frame being compiled, at a FOR_ITER or an UNPACK_SEQUENCE,
+   can't pause while the loop runs: it is no body run on its own frame, it
+   unpacks, or its loop has no yield
    or await in it and its code no handler, from which one could be
    reached, but PEP 479's */
 static bool
@@ -3987,7 +3988,7 @@ loop_cannot_pause(PsycoObject *po)
     le_code_t c = le_code(po->pr.co);
     le_instr_t in = le_instr(c, po->pr.next_instr);
     int pos;
-    if (mode != GENEXPR_DIRECT)
+    if (mode != GENEXPR_DIRECT || in.op != FOR_ITER)
         return true;
     if (!psyco_handlers_only_pep479(po->pr.co))
         return false;
@@ -4097,16 +4098,18 @@ gen_inline_resume(PsycoObject *po, vinfo_t *vgen)
 }
 
 /* the generator the instruction being compiled steps: a FOR_ITER's
-   iterator, or what a yield from's SEND in a generator body compiled into
+   iterator, an UNPACK_SEQUENCE's (on top, pycompiler.c:unpack_iterated),
+   or what a yield from's SEND in a generator body compiled into
    its consumer's loop sends into, under the value sent and, where GET_ITER
    leaves one, a NULL */
 DEFINEFN vinfo_t *
 psyco_gen_inline_stepped(PsycoObject *po)
 {
     int op = le_instr(le_code(po->pr.co), po->pr.next_instr).op;
-    int under = op == FOR_ITER ? 1 : 2;
-    return po->vlocals.items[po->pr.stack_base + po->pr.stack_level - under -
-                             (LE_HAS_GET_ITER_INDEX ? 1 : 0)];
+    int under = op == UNPACK_SEQUENCE ? 1
+                                      : (op == FOR_ITER ? 1 : 2) +
+                                            (LE_HAS_GET_ITER_INDEX ? 1 : 0);
+    return po->vlocals.items[po->pr.stack_base + po->pr.stack_level - under];
 }
 
 /* FOR_ITER's step of the generator 'vgen', compiled into the loop where it

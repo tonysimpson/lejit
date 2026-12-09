@@ -90,6 +90,10 @@
    raises gives the default, its step's saved value, as the call's
    result (pycompiler.c:psyco_pycompiler_mainloop) */
 #define LE_INLINE_CONT_STOP (1 << 22)
+/* UNPACK_SEQUENCE's __next__: the instruction is compiled again, its
+   result taken in or, for a StopIteration it raises, its iterator ended
+   (pycompiler.c:unpack_iterated) */
+#define LE_INLINE_CONT_AGAIN (1 << 23)
 
 /* A generator or coroutine compiled into its consumer has two more
    slots, after its free variables and before the stack: what YIELD_VALUE
