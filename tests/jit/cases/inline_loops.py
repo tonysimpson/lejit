@@ -248,9 +248,9 @@ def on_alarm(signum, frame):
 
 
 def spin(flag):
+    # on one line, as where the handler runs in it differs between runs
     i = 0
-    while not flag:
-        i += 1
+    while not flag: i += 1  # noqa: E701
     return i
 
 
