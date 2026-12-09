@@ -428,6 +428,28 @@ cimpl_bind_dict(PyObject *func, const bind_dict_consts_t *k, PyObject *d,
     return bind_dict(func, k->co, k->npos, d, k->own, k->bits, out);
 }
 
+/* the **kwargs dict of a call, virtual where its keys fit the shaped form
+   (call_pyfunc makes it real for a call not inlined); NULL otherwise */
+static vinfo_t *
+kwargs_virtual(PsycoObject *po, PyObject *kwnames, vinfo_t **kwargs,
+               const Py_ssize_t *left, Py_ssize_t nleft)
+{
+    vinfo_t *keys[PsycoDict_SHAPED_MAX], *values[PsycoDict_SHAPED_MAX], *d;
+    Py_ssize_t i;
+    if (nleft > PsycoDict_SHAPED_MAX)
+        return NULL;
+    for (i = 0; i < nleft; i++) {
+        PyObject *k = PyTuple_GET_ITEM(kwnames, left[i]);
+        Py_INCREF(k);
+        keys[i] = vinfo_new(CompileTime_NewSk(sk_new((long)k, SkFlagPyObj)));
+        values[i] = kwargs[left[i]];
+    }
+    d = PsycoDict_ShapedDisplay(po, keys, values, (int)nleft);
+    for (i = 0; i < nleft; i++)
+        vinfo_decref(keys[i], po);
+    return d;
+}
+
 /* the arguments' part of ceval.c:_PyEval_EvalCodeWithName: -1 where it
    needs the real call, -2 on an error */
 DEFINEFN
@@ -542,7 +564,8 @@ _PsycoEval_EvalCodeWithName(PsycoObject *po, PyObject *_co,
             vinfo_incref(kwdict);
             d = kwdict;
         }
-        else {
+        else if ((d = kwargs_virtual(po, kwnames, kwargs, left, nleft)) ==
+                 NULL) {
             d = psyco_generic_call(po, PyDict_New, CfCommonNewRefPyObject, "");
             if (d == NULL) {
                 return -2;
@@ -2326,6 +2349,15 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         if (held >= 0) {
             int in_args = PsycoInstance_MakeCompact(po, arg_tuple->array);
             held = in_args < 0 ? -1 : held | in_args;
+        }
+        /* the **kwargs dict the binding made virtual is made real: the
+           callee's entry takes no virtual dict */
+        if (held >= 0 && (co->co_flags & CO_VARKEYWORDS)) {
+            vinfo_t *kd = fncall.inputvinfos->items[
+                INDEX_LOC_LOCALS_PLUS + co->co_argcount +
+                co->co_kwonlyargcount + ((co->co_flags & CO_VARARGS) ? 1 : 0)];
+            if (kd != NULL && PsycoDict_IsShaped(kd) && !compute_vinfo(kd, po))
+                held = -1;
         }
         /* before the arguments' sources are taken (psyco_build_frame): the
            callee borrows them, so what this frame borrows is owned first */
