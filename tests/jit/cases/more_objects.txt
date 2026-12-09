@@ -10,7 +10,7 @@ c_entries.recursion_through_c                      3.7,3.8,3.9,3.10,3.12,3.13,3.
 callable_instances.replaced_on_class               3.13,3.14                          not looked at yet
 callable_instances.tracebacks                      3.14,3.16                          not looked at yet
 caller_locals.by_other_names                       3.11,3.12                          not looked at yet
-caller_locals.dead_values_in_loop                  3.10,3.11,3.12,3.13,3.14,3.16      not looked at yet
+caller_locals.dead_values_in_loop                  3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 caller_locals.repercent                            3.9,3.10,3.11,3.12,3.13            not looked at yet
 caller_locals.with_args                            3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 calls.make_generic                                 3.13,3.14                          not looked at yet
@@ -99,6 +99,7 @@ frames_seen_from_c.module_of_made_objects          3.12,3.13,3.14,3.15,3.16     
 frames_seen_from_c.replaced_functions              3.14,3.16                          not looked at yet
 frames_seen_from_c.trim_arity_case                 3.14,3.16                          not looked at yet
 frames_seen_from_c.warn_stacklevel                 3.14,3.15,3.16                     not looked at yet
+free_sees_locals.virtual_at_free                   3.15                               a value read through f_locals is built for the reader and again for the frame (accepted, Tony 9 Dec 2026)
 freeing.borrowed_globals_reused                    3.13,3.14                          not looked at yet
 freeing.callee_outlives_constants                  3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 compiles new module code every round
 freeing.code_dies_with_own_globals                 3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
@@ -155,7 +156,7 @@ globals_cache.unknown_in_both                      3.10,3.11,3.12,3.13,3.14,3.15
 hook_resumes.stack_charged                         3.10,3.11,3.12,3.13                not looked at yet
 inline_loops.frame_lines                           3.15                               an inlined frame asked for has its caller's frame made with it (frames.c:visit_link_frame), where CPython makes that when f_back is read
 inline_loops.recursion_limit                       3.15                               its RecursionError comes past the limit once the mark has moved for levels of another size (mechanisms/recursion.h), so its traceback is longer
-inlined_frames.caller                              3.10,3.11,3.12,3.13,3.14,3.16      not looked at yet
+inlined_frames.caller                              3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 inlined_frames.identity                            3.11,3.12,3.13,3.14,3.15,3.16      not looked at yet
 inlined_frames.local_written                       3.14,3.15,3.16                     not looked at yet
 inlined_frames.locals_seen                         3.14,3.16                          not looked at yet

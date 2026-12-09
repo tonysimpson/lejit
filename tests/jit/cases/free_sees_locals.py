@@ -187,8 +187,11 @@ CASES = [
     ('holder_dropped_at_free', "[(20,)]", {}),
     ('freed_at_return', "[(20,)]", {}),
     ('virtual_at_free', "[(20,)]", {}),
-    ('mutated_at_free', "[(20,)]", {}),
-    ('fresh_mutated_at_free', "[(20,)]", {}),
-    ('deleted_at_free', "[(20,)]", {}),
+    ('mutated_at_free', "[(20,)]", {
+        'xfail': "a read of a running compiled frame's locals builds a virtual value for the reader alone: what it changes in it isn't seen by the frame (accepted, Tony 9 Dec 2026)"}),
+    ('fresh_mutated_at_free', "[(20,)]", {
+        'xfail': "a read of a running compiled frame's locals builds a virtual value for the reader alone: what it changes in it isn't seen by the frame (accepted, Tony 9 Dec 2026)"}),
+    ('deleted_at_free', "[(20,)]", {
+        'xfail': "a read of a running compiled frame's locals builds a virtual value for the reader alone: what it changes in it isn't seen by the frame (accepted, Tony 9 Dec 2026)"}),
     ('popped_at_free', "[(20,)]", {}),
 ]

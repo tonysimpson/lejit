@@ -1629,10 +1629,6 @@ typedef struct {
     /* what Python wrote in the level's locals, NOT_WRITTEN where nothing
        was (level_write), n_locals_plus of its code; owned. NULL if none. */
     PyObject **written;
-    /* the locals (the first 64) whose written value a read built from the
-       record (level_values): it stands for that value wherever the frame
-       holds it (handoff_values) */
-    uint64_t read_built;
     /* the coroutine of a body started by its await, made when something
        could see it (psyco_coros_realise): the record's reference */
     PyObject *coro;
@@ -2029,7 +2025,6 @@ level_written_take(frame_level_t *lv)
     if (written == NULL)
         return NULL;
     lv->written = NULL;
-    lv->read_built = 0;
 #ifdef PyFrameLocalsProxy_Check
     psyco_frames_exposed--;
 #endif
@@ -2102,8 +2097,6 @@ level_write(frame_level_t *lv, int i, PyObject *v)
     }
     old = lv->written[i];
     lv->written[i] = v;
-    if (i < 64)
-        lv->read_built &= ~((uint64_t)1 << i);
     if (old != NOT_WRITTEN)
         Py_XDECREF(old);
     if (!hand_off_frame(lv->rec->base)) {
@@ -2114,21 +2107,6 @@ level_write(frame_level_t *lv, int i, PyObject *v)
         le_settings_changed();
 #endif
     }
-}
-
-/* the objects reads built for level 'lv''s locals (read_built), given to
-   the vinfo_ts 'vl' (n of them) of the locals they were built from, so
-   that wherever else the frame holds those, the same object stands
-   (psyco_direct_once_begin) */
-static void
-read_built_put(frame_level_t *lv, vinfo_t **vl, int n)
-{
-    int i;
-    if (lv == NULL || lv->written == NULL)
-        return;
-    for (i = 0; i < n && i < 64; i++)
-        if ((lv->read_built >> i) & 1 && vl[i] != NULL)
-            psyco_direct_once_put(vl[i], lv->written[i]);
 }
 
 /* whether reading 'vi' builds an object (a virtual value's): a compact
@@ -2142,47 +2120,29 @@ read_builds(vinfo_t *vi)
 
 /* The running compiled level 'lv''s locals now, new references in
    values[n_locals_plus], NULL where unbound or unknown: what was written,
-   else what the record of the call its machine frame is in gives. With
-   'reading', where a value has to be built, the frame is handed to ceval
-   first and the value built is written (level_write), so the frame goes
-   on with that object; a virtual instance with a home is built in it
-   (psyco_record_homes). Where the frame can't be handed over, the reader
-   is given values built for it alone, and the frame goes on compiled.
-   False if it is in no call. */
+   else what the record of the call its machine frame is in gives. A value
+   that has to be built is built for the reader alone and the frame goes
+   on compiled: a later read builds another, and what the reader changes
+   in it isn't seen by the frame. Only a write hands the frame to ceval
+   (level_write). False if it is in no call. */
 static bool
-level_values(frame_level_t *lv, PyObject **values, bool reading)
+level_values(frame_level_t *lv, PyObject **values)
 {
     PyCodeObject *co = le_pyframe_code(lv->frame);
     char *base = lv->rec->base;
     le_call_record_t *r;
     vinfo_array_t *a;
     vinfo_t **vl;
-    int i, nv, level, n = n_locals_plus(co), nbuilt = 0, once;
-    int small[16], *built = small;
-    bool homes;
+    int i, nv, level, n = n_locals_plus(co), once;
     if (base_record(base, &r) == NULL || r == NULL)
         return false;
     level = r->count - 1 - lv->level;
     if (level < 0 || le_record_code(r, level) != co)
         return false;
-    if (reading && n > 16 && (built = PyMem_Malloc(n * sizeof(int))) == NULL)
-        reading = false;
     a = le_record_thaw(r);
     vl = le_record_level_vlocals(r, a, level, &nv) + INDEX_LOC_LOCALS_PLUS;
     nv -= INDEX_LOC_LOCALS_PLUS;
-    if (reading) {
-        for (i = 0; i < n && i < nv; i++)
-            if ((lv->written == NULL || lv->written[i] == NOT_WRITTEN) &&
-                read_builds(vl[i]))
-                break;
-        /* where the frame can't be handed over, nothing is: the next read
-           builds the value again */
-        reading = i < n && i < nv && hand_off_frame(base);
-    }
-    homes = psyco_record_homes;
-    psyco_record_homes = reading;
     once = psyco_direct_once_begin();
-    read_built_put(lv, vl, nv < n ? nv : n);
     for (i = 0; i < n; i++) {
         vinfo_t *vi = i < nv ? vl[i] : NULL;
         if (lv->written != NULL && lv->written[i] != NOT_WRITTEN) {
@@ -2194,20 +2154,9 @@ level_values(frame_level_t *lv, PyObject **values, bool reading)
         if (values[i] != NULL && slot_is_cell(co, i, false) &&
             !PyCell_Check(values[i]))
             Py_CLEAR(values[i]);
-        if (values[i] != NULL && reading && read_builds(vi))
-            built[nbuilt++] = i;
     }
     psyco_direct_once_end(once);
-    psyco_record_homes = homes;
     le_record_thaw_done(r, a);
-    for (i = 0; i < nbuilt; i++) {
-        Py_INCREF(values[built[i]]);
-        level_write(lv, built[i], values[built[i]]);
-        if (built[i] < 64 && lv->written != NULL)
-            lv->read_built |= (uint64_t)1 << built[i];
-    }
-    if (built != small)
-        PyMem_Free(built);
     return true;
 }
 
@@ -2355,7 +2304,7 @@ shadow_begin(PyFrameObject *f, shadow_t *sh)
     sh->cells = sh->put + n;
     values = sh->put;
     PyErr_Fetch(&t, &v, &tb);
-    if (!level_values(sh->lv, values, true)) {
+    if (!level_values(sh->lv, values)) {
         PyErr_Restore(t, v, tb);
         shadow_free(sh->mem);
         return f;
@@ -3004,7 +2953,7 @@ level_final_locals(frame_level_t *lv)
         n <= 32 ? small : PyMem_Malloc(n * sizeof(PyObject *) + 1);
     if (values == NULL)
         return;
-    if (level_values(lv, values, false))
+    if (level_values(lv, values))
         locals_put(lv->frame, values);
     if (values != small)
         PyMem_Free(values);
@@ -4981,7 +4930,7 @@ root_copy(PyFrameObject *f)
     if (c == NULL)
         OUT_OF_MEMORY();
     if ((lv = running_level(f)) == NULL ||
-        !level_values(lv, le_frame_args(le_frame_of(c)), true)) {
+        !level_values(lv, le_frame_args(le_frame_of(c)))) {
         Py_DECREF(c);
         return f;
     }
@@ -7482,8 +7431,7 @@ handoff_builtins(PyObject *globals, PyFunctionObject *func)
 /* the values ceval goes on with in level 'level' of record 'r' of the
    machine frame whose frame base is 'base', new references in 'values':
    the frame's 'nlocals' locals, then its first 'kept' stack items, which
-   may be NULL. A virtual value held in several places is built once, or
-   is the object a read built for it (read_built_put). False if
+   may be NULL. A virtual value held in several places is built once. False if
    one can't be had, none taken then. */
 static bool
 handoff_values(le_call_record_t *r, int level, char *base, PyObject **values,
@@ -7496,11 +7444,6 @@ handoff_values(le_call_record_t *r, int level, char *base, PyObject **values,
     vinfo_t **vl = le_record_level_vlocals(r, a, level, &n);
     bool ok = true;
     PyObject *t, *v, *tb;
-    le_frame_rec_t *fr = rec_at(base);
-    frame_level_t *lv = fr != NULL ? &fr->level[r->count - 1 - level] : NULL;
-    if (lv != NULL && (lv->written == NULL || lv->frame == NULL ||
-                       le_pyframe_code(lv->frame) != co))
-        lv = NULL;
     vl += INDEX_LOC_LOCALS_PLUS;
     n -= INDEX_LOC_LOCALS_PLUS;
     stack_base = n - co->co_stacksize;
@@ -7508,7 +7451,6 @@ handoff_values(le_call_record_t *r, int level, char *base, PyObject **values,
         stack_base = nlocals;
     PyErr_Fetch(&t, &v, &tb);
     once = psyco_direct_once_begin();
-    read_built_put(lv, vl, nlocals < n ? nlocals : n);
     for (i = 0; i < nlocals + kept && ok; i++) {
         int at = i < nlocals ? i : stack_base + i - nlocals;
         vinfo_t *vi = at < n ? vl[at] : NULL;

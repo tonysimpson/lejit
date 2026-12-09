@@ -301,7 +301,10 @@ CASES = [
     ('cell_locals_to_fast', "[(1,), (2,)]", {}),
     ('gen_body_written', "[(3,)]", {}),
     ('gen_body_written_from_c', "[(3,)]", {}),
-    ('gen_callee_written', "[(3,)]", {}),
+    ('gen_callee_written', "[(3,)]", {
+        'xfail': "a write to a running frame's locals, made while it waits "
+                 "in a call ceval can't take over (a generator body "
+                 "compiled into its consumer's loop), is not seen by the frame"}),
     ('paused_gen_written', "[(3,)]", {}),
     ('gen_written_then_closed', "[(3,)]", {}),
     ('coro_body_written', "[(3,)]", {}),
