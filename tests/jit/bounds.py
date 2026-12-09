@@ -195,13 +195,29 @@ def past_cap(a, b):
             (b - 1) + a * 2 + b + a)
 
 
+# branches that meet again: two if/elses make four paths to one return,
+# three copies of what follows; three make eight, seven copies, too many
+def two_joins(a, b):
+    x = 1 if a else 2
+    y = 1 if b else 2
+    return x + y
+
+
+def three_joins(a, b, c):
+    x = 1 if a else 2
+    y = 1 if b else 2
+    z = 1 if c else 2
+    return x + y + z
+
+
 def check_inlinable():
     got = tuple(lejit._core._inlinable(f.__code__) for f in
-                (small, with_loop, uses_global, at_cap, past_cap))
-    ok = got == (True, False, True, True, False)
+                (small, with_loop, uses_global, at_cap, past_cap, two_joins,
+                 three_joins))
+    ok = got == (True, False, True, True, False, True, False)
     if not ok or VERBOSE:
-        print('%-4s inlinable small/with_loop/uses_global/at_cap/past_cap: %r'
-              % ('ok' if ok else 'FAIL', got))
+        print('%-4s inlinable small/with_loop/uses_global/at_cap/past_cap/'
+              'two_joins/three_joins: %r' % ('ok' if ok else 'FAIL', got))
     return 0 if ok else 1
 
 

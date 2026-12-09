@@ -623,11 +623,9 @@ pyc_data_build(PsycoObject *po, co_report_t *merge_points)
             break;
     po->pr.stack_base = stack_base;
     po->pr.stack_level = i - stack_base;
-    /* a generator compiled into its consumer's loop has no merge points */
-    if ((co->co_flags & LE_BODY_FLAGS) &&
-        GENEXPR_SLOT_MODE(co) < po->vlocals.count &&
-        po->vlocals.items[GENEXPR_SLOT_MODE(co)] != NULL &&
-        psyco_generator_mode(po) == GENEXPR_INLINED)
+    /* an inlined frame has no merge points: each path through it is
+       compiled on its own, out to its parent's next merge point */
+    if (po->pr.inline_depth > 0)
         merge_points = psyco_inline_merge_points(merge_points);
     po->pr.merge_points = merge_points;
 }
@@ -11827,12 +11825,11 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             po->pr.val->array->items[LOC_INLINE_FUNC] = NULL;
             po->pr.val->array->items[LOC_INLINE_CONT] = NULL;
             /* copy po->pr.val->array to po->vlocals */
-            po = psyco_restore_inline_po(po, &po->pr.val->array, depth);
+            po = psyco_restore_inline_po(po, &po->pr.val->array, depth + 1);
             stack_a = po->vlocals.items + po->pr.stack_base;
             /* save the copy of the previous po->vlocals to LOC_INLINING */
             extra_assert(LOC_INLINING == NULL);
             LOC_INLINING = v;
-            po->pr.inline_depth = depth + 1;
             po->pr.block_bases[depth] = po->pr.iblock;
 #if !LE_HAS_EXCEPTION_TABLE
             if (psyco_generator_mode(po) == GENEXPR_INLINED)
