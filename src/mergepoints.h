@@ -121,21 +121,8 @@ psyco_site_blocks(co_report_t *v, PyCodeObject *co, int *most);
 /* the SETUP_LOOP blocks an inlinable body's code can push, at most */
 EXTERNFN int
 psyco_inline_loop_blocks(co_report_t *mergepoints);
-/* A generator compiled into its consumer's loop (mergepoints.c:
-   inlinable_generator): if the instruction at 'pos' is a loop head where
-   a step that comes to it again ends, the head's index (below
-   psyco_inline_pause_heads), with in '*place' where the generator is then
-   paused: after the yield whose resumption jumps straight back to it, or
-   at the head itself; and in '*push' whether the value sent is pushed
-   there, as the resumption pops it; else -1. From the report or its inline
-   view. */
-EXTERNFN int
-psyco_inline_pause_head(co_report_t *mergepoints, int pos, int *place,
-                        bool *push);
-EXTERNFN int
-psyco_inline_pause_heads(co_report_t *mergepoints);
-/* how many places such a generator can pause at: its yields and the loop
-   heads it pauses at */
+/* how many places a generator compiled into its consumer's loop
+   (mergepoints.c:inlinable_generator) can pause at: its yields */
 EXTERNFN int
 psyco_inline_places(co_report_t *mergepoints);
 

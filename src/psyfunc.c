@@ -971,9 +971,7 @@ psyco_save_inline_po(PsycoObject *po, vinfo_t *func, vinfo_t *cont)
    machine frame weigh at most LE_INLINE_CHAIN_WEIGHT. A generator body
    compiled into its consumer's loop isn't weighed: its places bound it
    (mergepoints.c:inlinable_generator). A body with a loop isn't inlined
-   in such a generator, whose levels have no merge points
-   (pycompiler.c:inline_gen_round), nor where its loops' blocks would
-   overflow the block stack. */
+   where its loops' blocks would overflow the block stack. */
 static bool
 inline_room(PsycoObject *po, PyCodeObject *co, co_report_t *mps)
 {
@@ -989,11 +987,7 @@ inline_room(PsycoObject *po, PyCodeObject *co, co_report_t *mps)
         PyCodeObject *c = psyco_level_code(po, k);
         if (c == co)
             return false;
-        if (k > 0 && (c->co_flags & LE_BODY_FLAGS)) {
-            if (loops)
-                return false;
-        }
-        else if (k > 0)
+        if (k > 0 && !(c->co_flags & LE_BODY_FLAGS))
             weight += psyco_inline_weight(psyco_get_merge_points(c));
     }
     return weight <= LE_INLINE_CHAIN_WEIGHT;
@@ -3902,28 +3896,6 @@ psyco_gen_inline_local(vinfo_t *vgen, int k)
                                            INDEX_LOC_LOCALS_PLUS + k)];
 }
 
-/* whether the generator 'vgen' compiled into its consumer's loop is
-   paused at a loop head (mergepoints.c:inlinable_generator), where no
-   generator of CPython's can be: stepped again at once, it is never made
-   real there */
-DEFINEFN bool
-psyco_gen_inline_at_loop(vinfo_t *vgen)
-{
-    long place = PsycoInlineGen_Place(vgen);
-    vinfo_t *d;
-    int pos;
-    bool push;
-    if (place < 0)
-        return false;
-    if (psyco_inline_pause_head(psyco_get_merge_points(inlgen_code(vgen)),
-                                (int)place, &pos, &push) >= 0 &&
-        pos == place)
-        return true;
-    /* or at a yield from of one paused at a loop head */
-    d = psyco_gen_inline_delegate(vgen);
-    return d != NULL && PsycoInlineGen_Check(d) && psyco_gen_inline_at_loop(d);
-}
-
 /* the frame item (as inlgen_word's 'k') holding what the generator 'vgen'
    compiled into its consumer's loop, paused at a yield from, sends into;
    else -1 */
@@ -4035,10 +4007,7 @@ loop_cannot_pause(PsycoObject *po)
    (mergepoints.c:inlinable_generator); the iterator a 3.15 generator
    expression takes at the call can't raise or run Python, so taking it
    in the loop instead can't be seen; the frame can't pause in the
-   loop, which would make its stack real; and where a
-   step can come back round without yielding (psyco_inline_pause_head),
-   the FOR_ITER is a merge point, where the loop it then restarts closes.
-   1, 0, or -1 on error. */
+   loop, which would make its stack real. 1, 0, or -1 on error. */
 static int
 gen_inlinable(PsycoObject *po, vinfo_t *vgen)
 {
@@ -4052,10 +4021,6 @@ gen_inlinable(PsycoObject *po, vinfo_t *vgen)
     mps = psyco_get_merge_points(co);
     if (!(co->co_flags & CO_GENERATOR) || mps == NULL ||
         !(psyco_mp_flags(mps) & MP_FLAGS_GEN_INLINABLE))
-        return 0;
-    if (psyco_inline_pause_heads(mps) > 0 &&
-        psyco_exact_merge_point(po->pr.merge_points, po->pr.next_instr) ==
-            NULL)
         return 0;
     if (!loop_cannot_pause(po))
         return 0;
@@ -4126,11 +4091,6 @@ gen_inline_resume(PsycoObject *po, vinfo_t *vgen)
         v->array->items[TOTAL_LOC_INLINE + k] = words[inlgen_slot(vgen, k)];
         words[inlgen_slot(vgen, k)] = NULL;
     }
-    /* paused at a loop head by a step that ran Python, which may have
-       asked for its frame object: this step is that step going on, with
-       that frame object, and lets it go at its end */
-    po->pr.inlgen_kept = inlgen_fixed(vgen, iINLGEN_KEPT) == INLGEN_KEPT;
-    inlgen_set_fixed(po, vgen, iINLGEN_KEPT, 0);
     PsycoInlineGen_SetPlace(po, vgen, INLGEN_RUNNING);
     PycException_Raise(po, vinfo_new(VirtualTime_New(&EInline)), v);
     return -1;
@@ -4172,7 +4132,7 @@ psyco_gen_inline_next(PsycoObject *po, vinfo_t *vgen, vinfo_t **out)
         if (place == INLGEN_ENDED)
             return 2;
         psyco_assert(place >= 0);
-        if (inlgen_fixed(vgen, iINLGEN_KEPT) == INLGEN_ESCAPES)
+        if (inlgen_fixed(vgen, iINLGEN_ESCAPES))
             return 0;
         return gen_inline_resume(po, vgen);
     }
@@ -4197,22 +4157,17 @@ psyco_gen_inline_next(PsycoObject *po, vinfo_t *vgen, vinfo_t **out)
 /* The yield of the generator compiled into its consumer's loop, whose
    frame is being compiled: the frame goes into the loop's generator,
    paused after the yield, and the consumer's frame is back, its FOR_ITER
-   to restart with 'value' in LOC_INLINING. With 'value' NULL, the step
-   has come back round to the loop head its yield's resumption jumps to
-   (mergepoints.c:inlinable_generator) without yielding, the value send()
-   would push already pushed: it is paused at its yield all the same,
-   which, resumed, goes on to the same loop head with the same stack, and
-   the FOR_ITER restarts with no value, to step it again. Returns the
-   consumer's PsycoObject. */
+   to restart with 'value' in LOC_INLINING, or with none for a generator
+   paused at a yield from of what isn't compiled in
+   (psyco_gen_inline_escape). Returns the consumer's PsycoObject. */
 DEFINEFN PsycoObject *
 psyco_gen_inline_yield(PsycoObject *po, vinfo_t *value)
 {
     vinfo_t *parent = LOC_INLINING, *vgen;
     int n = po->vlocals.count, k, up = po->pr.inline_depth - 1;
     long place = po->pr.inlgen_place;
-    /* under the value sent, which the instruction after the yield takes,
-       but at a loop head */
-    long depth = po->pr.stack_level - (po->pr.inlgen_at_loop ? 0 : 1);
+    /* under the value sent, which the instruction after the yield takes */
+    long depth = po->pr.stack_level - 1;
     vinfo_array_t *words;
     words = array_new(n);
     LOC_INLINING = NULL;
@@ -4231,19 +4186,9 @@ psyco_gen_inline_yield(PsycoObject *po, vinfo_t *value)
         vgen->array->items[iINLGEN_WORDS + inlgen_slot(vgen, k)] =
             words->items[k];
     array_release(words);
-    inlgen_set_fixed(po, vgen, iINLGEN_KEPT, 0);
     if (up == 0)
         LOC_INLINING = value;
     return po;
-}
-
-/* The generator 'vgen' just paused at a loop head, or at a yield from of
-   a generator that did (psyco_gen_inline_at_loop), by a step that ran
-   Python: the next step is that step going on (gen_inline_resume) */
-DEFINEFN void
-psyco_gen_inline_keep(PsycoObject *po, vinfo_t *vgen)
-{
-    inlgen_set_fixed(po, vgen, iINLGEN_KEPT, INLGEN_KEPT);
 }
 
 /* The generator 'vgen' just paused at a yield from of something not
@@ -4253,7 +4198,7 @@ psyco_gen_inline_keep(PsycoObject *po, vinfo_t *vgen)
 DEFINEFN void
 psyco_gen_inline_escape(PsycoObject *po, vinfo_t *vgen)
 {
-    inlgen_set_fixed(po, vgen, iINLGEN_KEPT, INLGEN_ESCAPES);
+    inlgen_set_fixed(po, vgen, iINLGEN_ESCAPES, 1);
 }
 
 /* the place the generator body compiled into its consumer's loop whose
@@ -4290,7 +4235,7 @@ inlgen_pause(PsycoObject *po, vinfo_t *vgen, vinfo_t *vframe)
     le_gen_pause_t *p;
     le_layout_t *layout;
     vinfo_array_t *args;
-    psyco_assert(place >= 0 && !psyco_gen_inline_at_loop(vgen));
+    psyco_assert(place >= 0);
     depth = (int)inlgen_fixed(vgen, iINLGEN_DEPTH);
     n = nplus + depth;
     /* paused at its YIELD_VALUE, or at its YIELD_FROM, where ceval runs

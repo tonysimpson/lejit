@@ -360,8 +360,7 @@ le_not_inlined(PyObject *self, PyObject *f)
     }
     if (le_not_set_up("_not_inlined"))
         return NULL;
-    mps = psyco_get_merge_points(
-        (PyCodeObject *)PyFunction_GET_CODE(f));
+    mps = psyco_get_merge_points((PyCodeObject *)PyFunction_GET_CODE(f));
     if (mps != NULL)
         psyco_mp_not_inlinable(mps);
     Py_INCREF(f);

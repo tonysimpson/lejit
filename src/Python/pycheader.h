@@ -232,24 +232,9 @@ typedef struct {
     char ex_method;         /* the call being compiled is an f(*a, **kw)
                                of a bound method, which CPython runs from C
                                (PyObject_Call) */
-    char inlgen_kept;       /* the step of a generator compiled into its
-                               consumer's loop being entered goes on from
-                               one that ran Python (psyfunc.c:
-                               gen_inline_resume) */
-    int inlgen_passed;      /* the loop heads a generator compiled into its
-                               consumer's loop (GENEXPR_INLINED) has passed
-                               in this step, by index (mergepoints.h:
-                               psyco_inline_pause_head): coming to one again
-                               ends the step (pycompiler.c:
-                               inline_gen_round); each inlined frame's
-                               parent's, saved while it runs */
-    int inlgen_passed_saved[LE_INLINE_DEPTH];
-    char inlgen_again; /* the yield from at the instruction being compiled
-                          again sent into a generator compiled in, which
-                          returned: it isn't a new pass of a loop head */
-    int call_site;     /* 1 + the CALL_* instruction being compiled, or 0 */
-    char call_noted;   /* the C call being emitted has a record: it can
-                          be walked over (codegen.c:psyco_note_call_site) */
+    int call_site;   /* 1 + the CALL_* instruction being compiled, or 0 */
+    char call_noted; /* the C call being emitted has a record: it can
+                        be walked over (codegen.c:psyco_note_call_site) */
     PyObject *changing_globals; /* names of globals detected to change: saved
                                    in snapshots, so a respawn replays the same
                                    LOAD_GLOBAL decisions; shared, so never
@@ -306,22 +291,19 @@ typedef struct {
     char in_step; /* an inlined call's step is being compiled: nothing may
                      promote (psyfunc.c:psyco_inline_continue) */
     co_report_t *merge_points; /* see mergepoints.h */
-    vinfo_t *exc;      /* current compile-time (pseudo) exception, see below */
-    vinfo_t *val;      /* exception value */
-    vinfo_t *tb;       /* traceback object */
-    char pieces;       /* a pieces list may be live (plistobject.c:
-                          PsycoList_ForcePieces); set when unsure */
-    char instances;    /* a virtual instance may be live (pobject.c:
-                          PsycoInstance_MakeReal); set when unsure */
-    char no_replay;    /* past the last place a replay can stop before a
-                          merge point: nothing may make a respawn point */
-    char inlgen_round; /* the EYield raised is inline_gen_round's, which
-                          pauses the generator at 'inlgen_place': after a
-                          yield, or a loop head ('inlgen_at_loop') */
-    char inlgen_at_loop;
-    char inlgen_escape; /* and is made real at its next step
-                           (psyfunc.c:psyco_gen_inline_escape) */
-    int inlgen_place;
+    vinfo_t *exc;     /* current compile-time (pseudo) exception, see below */
+    vinfo_t *val;     /* exception value */
+    vinfo_t *tb;      /* traceback object */
+    char pieces;      /* a pieces list may be live (plistobject.c:
+                         PsycoList_ForcePieces); set when unsure */
+    char instances;   /* a virtual instance may be live (pobject.c:
+                         PsycoInstance_MakeReal); set when unsure */
+    char no_replay;   /* past the last place a replay can stop before a
+                         merge point: nothing may make a respawn point */
+    int inlgen_place; /* where the EYield raised pauses the generator */
+    char inlgen_escape; /* the EYield is a yield from's of what isn't
+                           compiled in: the generator is made real at its
+                           next step (psyfunc.c:psyco_gen_inline_escape) */
     /* the identity words of tuples passed to direct calls in this
        instruction, by stack depth (psyfunc.c:psyco_take_shared_tuples) */
     int shared_pending;

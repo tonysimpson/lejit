@@ -101,14 +101,10 @@ psyco_gen_inline_compact(PsycoObject *po, vinfo_t *vgen);
 /* the same, then made real, as a compact generator is */
 EXTERNFN bool
 psyco_gen_inline_compute(PsycoObject *po, vinfo_t *vgen);
-EXTERNFN bool
-psyco_gen_inline_at_loop(vinfo_t *vgen);
 EXTERNFN vinfo_t *
 psyco_gen_inline_delegate(vinfo_t *vgen);
 EXTERNFN vinfo_t *
 psyco_gen_inline_stepped(PsycoObject *po);
-EXTERNFN void
-psyco_gen_inline_keep(PsycoObject *po, vinfo_t *vgen);
 EXTERNFN void
 psyco_gen_inline_escape(PsycoObject *po, vinfo_t *vgen);
 EXTERNFN int

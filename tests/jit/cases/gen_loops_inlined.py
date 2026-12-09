@@ -357,9 +357,7 @@ def trace_in_body(n):
     return out, seen
 
 
-# a step that goes round its loop without yielding (a filter, a continue):
-# it ends at the loop head as if paused at the yield, and the consumer's
-# loop steps it again
+# a step that goes round its loop without yielding (a filter, a continue)
 def odd_only(xs):
     for x in xs:
         if x % 2 == 0:
@@ -489,6 +487,37 @@ def summed(rows):
         for x in row:
             t += x
         yield t
+
+
+# loops inside a step: one with no yield, and a callee's, inlined in the
+# generator's level, one of which reads its caller's locals
+def summed(k, seen):
+    t = 0
+    for q in range(k):
+        t += q
+    if seen is not None:
+        seen.append(sorted(sys._getframe(1).f_locals))
+    return t
+
+
+def inner_loops_gen(n, seen):
+    i = 0
+    while i < n:
+        j = 0
+        while j < i % 4:
+            j += 1
+        if i % 2:
+            yield summed(i % 5, seen if i == 3 else None) + j
+        i += 1
+
+
+def inner_loops(n):
+    seen = []
+    out = [y for y in inner_loops_gen(n, seen)]
+    t = 0
+    for y in inner_loops_gen(n, None):
+        t += y
+    return out, t, seen
 
 
 def several(n):
@@ -794,6 +823,7 @@ CASES = [
     ('filter_finalisers', [(3,)], {}),
     ('filter_kinds', [(3,)], {}),
     ('filter_traced', [(7,)], {}),
+    ('inner_loops', [(0,), (1,), (9,)], {}),
     ('several', [(0,), (1,), (5,)], {}),
     ('several_finalisers', [(4,)], {}),
     ('several_raises', [(4,)], {}),
