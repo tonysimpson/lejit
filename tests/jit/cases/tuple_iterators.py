@@ -188,6 +188,51 @@ def shared(n):
     return out
 
 
+class Num:
+    def __init__(self, v):
+        self.v = v
+
+
+def star_loop(*args):
+    t = []
+    for a in args:
+        t.append(a)
+    return t
+
+
+def star_break(*args):
+    for a in args:
+        if a == 2:
+            break
+    else:
+        return 'no break'
+    return a
+
+
+def star_nested(*args):
+    return [(a, b) for a in args for b in args]
+
+
+def star_escapes(*args):
+    it = iter(args)
+    first = next(it)
+    return first, state(it), list(it), state(it)
+
+
+def unrolled(n):
+    # loops over small tuples the compiler knows the items of
+    out = []
+    for i in range(n):
+        p = Num(i)
+        out.append([star_loop(), star_loop(i), star_loop(i, 'a', 2.5, None, p)[:4],
+                    star_loop(*range(9)), star_break(1, 2, 3), star_break(5),
+                    star_nested(i, 1), star_escapes(i, 2, 3),
+                    [x for x in (i, i + 1, i * 2)], sum(x for x in (i, 1)),
+                    [type(x).__name__ for x in (i, 1.5, 'c', p)],
+                    [x.v for x in (p, Num(2))]])
+    return out
+
+
 CASES = [
     ('loops', [((1, 2, 3),), ((),), (('a',),)], {}),
     ('subclasses', [(3,), (0,)], {}),
@@ -205,4 +250,5 @@ CASES = [
     ('traced', [((0, 1, 2),)], {}),
     ('paused', [((1, 2, 3),), ((),)], {}),
     ('shared', [(3,)], {}),
+    ('unrolled', [(30,)], {}),
 ]

@@ -541,14 +541,13 @@ walk_frame_found(le_walk_t *w)
 static bool
 walk_step(le_walk_t *w);
 
-/* LeJIT's own generators over an iterator (ptypeobject.h:
-   PsycoIter_HelperCode) stand for no frame of CPython's: passed over */
+/* LeJIT's standins (ptypeobject.h) stand for no frame of CPython's:
+   passed over */
 DEFINEFN bool
 le_walk_next(le_walk_t *w)
 {
     while (walk_step(w))
-        if (w->rec == NULL ||
-            !PsycoIter_HelperCode(w->rec->frame[w->level].f_code))
+        if (w->rec == NULL || !le_standin_code(w->rec->frame[w->level].f_code))
             return true;
     return false;
 }
@@ -1730,7 +1729,6 @@ le_frame_carried(char *old, char *base)
     *word_at(base) = r;
     r->base = base;
     r->body = 1;
-
 }
 
 /* the record of that frame, or NULL if none is made */
@@ -4381,8 +4379,8 @@ paused_compacts(char *stack, void *arg)
     record_values(r, LE_GEN_FRAME_BASE(stack), &fv);
     for (i = 0; i < fv.n; i++)
         if (fv.v[i].form == LE_FORM_COMPACT)
-            fv_add(&h->compacts, fv.v[i].key, fv.v[i].value,
-                   LE_FORM_COMPACT, fv.v[i].owned);
+            fv_add(&h->compacts, fv.v[i].key, fv.v[i].value, LE_FORM_COMPACT,
+                   fv.v[i].owned);
     if (holds_compact(&fv)) {
         if (h->nbases == h->size) {
             int size = h->size ? 2 * h->size : 8;
@@ -8523,9 +8521,8 @@ DEFINEFN int
 le_gen_running_frame_visit(struct le_gen_words_s *w, visitproc visit,
                            void *arg)
 {
-    char *base = le_gen_state(w->call) == LE_GEN_RUNNING
-                     ? running_body_base(w)
-                     : ceval_frame(LE_GEN_FRAME_BASE(w->stack)) != NULL
+    char *base = le_gen_state(w->call) == LE_GEN_RUNNING ? running_body_base(w)
+                 : ceval_frame(LE_GEN_FRAME_BASE(w->stack)) != NULL
                      ? LE_GEN_FRAME_BASE(w->stack)
                      : NULL;
     frame_level_t *lv = base != NULL ? level_find(base, 0) : NULL;
@@ -9082,9 +9079,10 @@ ceval_throw_inner(le_gen_words_t *w, long k, PyObject **sent,
 #endif
 
 /* A throw into the generator whose body's record is 'fr' and frame base
-   'base', handed to ceval but not yet run there, paused in a yield from or an await: it goes into what that
-   awaits first, as genobject.c:_gen_throw does, since ceval raises a
-   throw at the yield from itself. True with what the inner yielded in
+   'base', handed to ceval but not yet run there, paused in a yield from or an
+   await: it goes into what that awaits first, as genobject.c:_gen_throw does,
+   since ceval raises a throw at the yield from itself. True with what the
+   inner yielded in
    '*yielded', the generator's yield; else false, with the exception to
    raise at the yield from set: the inner's, or, where it returned, a
    StopIteration of its value, which ceval takes as the yield from's result
@@ -9131,10 +9129,11 @@ le_gen_handoff_resumed(char *sp, PyObject *sent, long k, le_gen_words_t *w,
     if (fr == NULL || fr->gen == NULL)
         psyco_fatal_msg("a generator handed to ceval has no record");
     g = fr->gen;
-    co = fr->level[0].frame != NULL
-             ? le_pyframe_code(fr->level[0].frame)
-             : le_record_code(psyco_call_record_at(fr->handoff_ret),
-                              psyco_call_record_at(fr->handoff_ret)->count - 1);
+    co =
+        fr->level[0].frame != NULL
+            ? le_pyframe_code(fr->level[0].frame)
+            : le_record_code(psyco_call_record_at(fr->handoff_ret),
+                             psyco_call_record_at(fr->handoff_ret)->count - 1);
 #if LE_HAS_INTERPRETER_FRAME
     marker = *gen_place_at(g);
 #else

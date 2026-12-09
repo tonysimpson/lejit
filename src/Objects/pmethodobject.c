@@ -14,6 +14,7 @@
 #include "pmethodobject.h"
 #include "pdictobject.h"
 #include "ptupleobject.h"
+#include "ptypeobject.h"
 /* le_tstate_load */
 #include "../mechanisms/tstate.h"
 #include "../Python/frames.h"
@@ -221,6 +222,31 @@ PsycoCFunction_Call(PsycoObject *po, vinfo_t *func, vinfo_t *args,
             return NULL;
 
         vinfo_t *(*meta)(PsycoObject *, vinfo_t *, vinfo_t *);
+
+        /* a method with a standin: the standin called with self first */
+        {
+            PyObject *standin = le_standin_method(po, ml, vself);
+            int n = standin != NULL ? PsycoTuple_Load(args) : -1;
+            if (n >= 0) {
+                vinfo_t *vs, *all, *r;
+                int i;
+                all = PsycoTuple_New(n + 1, NULL);
+                vinfo_incref(vself);
+                PsycoTuple_GET_ITEM(all, 0) = vself;
+                for (i = 0; i < n; i++) {
+                    vinfo_incref(PsycoTuple_GET_ITEM(args, i));
+                    PsycoTuple_GET_ITEM(all, i + 1) =
+                        PsycoTuple_GET_ITEM(args, i);
+                }
+                Py_INCREF(standin);
+                vs = vinfo_new(
+                    CompileTime_NewSk(sk_new((long)standin, SkFlagPyObj)));
+                r = PsycoObject_Call(po, vs, all, kwargs);
+                vinfo_decref(vs, po);
+                vinfo_decref(all, po);
+                return r;
+            }
+        }
 
         /* _warnings.warn of a module imported again since LeJIT replaced
            it walks the frames as the replacement does */

@@ -34,6 +34,7 @@
 #include "vcompiler.h"
 #include "codemanager.h"
 #include "Python/pycompiler.h"
+#include "Objects/ptypeobject.h"
 
 /* What the rest of LeJIT holds of a report: one of its views, all its
    merge points, none (psyco_inline_merge_points), or a copy of them for a
@@ -940,6 +941,8 @@ _find_merge_points(PyCodeObject *co, const le_instr_t *decoded, int ndecoded,
                 entry_count_index * LE_UNIT;
             report->mergepoints[mergepoint_index].loop_head =
                 is_loop_head[entry_count_index];
+            report->mergepoints[mergepoint_index].uncapped =
+                le_standin_code(co);
             mergepoint_index++;
         }
     }
@@ -1125,11 +1128,11 @@ yield_has_handler(PyCodeObject *co, le_code_t c, int yield)
 #endif
 }
 
-/* whether a builtin consumer can run the generator of code 'co' fused
-   (psyfunc.c:psyco_call_genexpr), as a generator expression's: a plain
-   generator with yields (3.7 also allows a yield expression inside a
-   generator expression), no yield from, and no handler around a yield,
-   so that a consumer stopping early can drop it with no code run */
+/* whether a for loop can run the generator of code 'co' compiled into it
+   (psyfunc.c:psyco_gen_inline_next), as a generator expression's: a
+   plain generator with yields (3.7 also allows a yield expression inside
+   a generator expression), no yield from, and no handler around a yield,
+   so that a loop stopping early can drop it with no code run */
 static bool
 fusable(PyCodeObject *co)
 {

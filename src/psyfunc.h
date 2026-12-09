@@ -72,20 +72,10 @@ psyco_inline_continue(PsycoObject *po, vinfo_t *cont, vinfo_t *r);
 EXTERNFN int
 psyco_tracing_on(PsycoObject *po);
 
-/* generators fused with their consumer (pycheader.h GENEXPR_*) */
-EXTERNFN bool
-psyco_genexpr_fusable(PsycoObject *po, vinfo_t *v);
-/* psyco_genexpr_fusable, and not while tracing nor once its fusing has
-   stopped (emits those tests): 1 to fuse, 0 for the consumer's own call,
-   -1 with an exception */
-EXTERNFN int
-psyco_genexpr_fuse(PsycoObject *po, vinfo_t *v);
-/* 'comp' is sum()'s compensation where it compensates float sums
-   (pbltinmodule.c:psyco_sum_step), or NULL; 'key' min()'s and max()'s key
-   function (GENEXPR_MIN_KEY), or NULL */
+/* a coroutine awaited as soon as it is made, run as a call
+   (GENEXPR_DIRECT) */
 EXTERNFN vinfo_t *
-psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
-                   vinfo_t *comp, vinfo_t *key);
+psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, vinfo_t *acc);
 /* generators compiled into the for loop that steps them (GENEXPR_INLINED):
    FOR_ITER's step, the yield, and the end of the generator's frame by a
    return or an exception */
@@ -131,23 +121,6 @@ EXTERNFN int
 psyco_gen_inline_places_here(PsycoObject *po);
 EXTERNFN vinfo_t **
 psyco_gen_inline_local(vinfo_t *vgen, int k);
-/* zip(), enumerate() and map() over pending generators, which a for loop
-   steps as its own (psyfunc.c:psyco_iter_over_next) */
-EXTERNFN bool
-PsycoIterOver_Check(vinfo_t *v);
-EXTERNFN int
-PsycoIterOver_Count(vinfo_t *v);
-EXTERNFN vinfo_t **
-PsycoIterOver_Item(vinfo_t *v, int k);
-EXTERNFN vinfo_t **
-PsycoIterOver_Extra(vinfo_t *v);
-EXTERNFN int
-psyco_iter_over_new(PsycoObject *po, PyTypeObject *tp, vinfo_t *vargs,
-                    vinfo_t **out);
-EXTERNFN int
-psyco_iter_over_next(PsycoObject *po, vinfo_t *v, vinfo_t **out);
-EXTERNFN bool
-psyco_iter_over_can_go_interpreted(vinfo_t *v);
 /* compiled code's step of the generator 'vgen', as a for loop's */
 EXTERNFN vinfo_t *
 psyco_gen_step(PsycoObject *po, vinfo_t *vgen);

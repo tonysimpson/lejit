@@ -3789,7 +3789,8 @@ compute_instance(PsycoObject *po, vinfo_t *v)
     PyTypeObject *tp = instance_type(v);
     int slots[INST_SLOTS_MAX], i, n = instance_order(v, slots);
     vinfo_t *newobj;
-    if (instance_home(v) != NULL)
+    /* a standin's is made real by its __real__, from a block */
+    if (instance_home(v) != NULL || le_standin_builtin((PyObject *)tp) != NULL)
         return instance_compact(po, v) && compact_real(po, v);
     le_piece_pin((PyObject *)tp);
     newobj =
@@ -4398,7 +4399,7 @@ instance_compact(PsycoObject *po, vinfo_t *v)
         n = instance_room(v);
         extra_assert(nset <= n);
     }
-    else if (s == nset) {
+    else {
         n = layout_count(tp);
         LE_LOG_READ(po, n, 0);
         if (n < nset)
@@ -4572,7 +4573,9 @@ PsycoCompact_Settle(PsycoObject *po, vinfo_t *v)
     return PsycoTuple_IsPlain(v) ? tuple_compact(po, v) : compute_vinfo(v, po);
 }
 
-/* Made real (compact.c:le_compact_real); a known class stays known. The
+/* Made real (compact.c:le_compact_real); a known class stays known, as
+   the builtin for a standin's (ptypeobject.h), whose real object is the
+   builtin's. The
    real object is a new reference; the block's, where the frame owned
    one, goes as the block's word is let go. Making it real lets go of the
    links of every block made real with it, so borrowed blocks are owned
@@ -4588,11 +4591,17 @@ compact_real(PsycoObject *po, vinfo_t *v)
 {
     PyTypeObject *tp = compact_type(v);
     vinfo_t *r;
+    /* a standin is made real as its builtin's object, or as its own where
+       its __init__ hadn't run (compact.c:standin_real) */
+    if (tp != NULL && le_standin_builtin((PyObject *)tp) != NULL)
+        tp = NULL;
     bool own = compact_own_layout(v);
     if (!PsycoCompact_OwnBorrowed(po, NULL))
         return false;
+    /* noted, as it may run a standin's __real__ (its own or a part's),
+       whose return walks the frames */
     r = psyco_generic_call(po, le_compact_real,
-                           CfCommonNewRefPyObject | CfNoPython, "v",
+                           CfCommonNewRefPyObject | CfNoPython | CfWalks, "v",
                            v->array->items[iCOMPACT_BLOCK]);
     if (r == NULL)
         return false;
@@ -5600,7 +5609,7 @@ compute_link(PsycoObject *po, vinfo_t *v)
     if (!PsycoCompact_OwnBorrowed(po, NULL))
         return false;
     r = psyco_generic_call(po, cimpl_link_real,
-                           CfCommonNewRefPyObject | CfNoPython, "v",
+                           CfCommonNewRefPyObject | CfNoPython | CfWalks, "v",
                            v->array->items[iCOMPACT_BLOCK]);
     if (r == NULL)
         return false;

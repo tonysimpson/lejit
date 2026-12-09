@@ -1729,41 +1729,13 @@ static PyCFunction cfunc_unicode_join;
 
 /* unicode_join is PyUnicode_Join(self, x), which for an exact list or
    tuple is _PyUnicode_JoinArray over its items, one buffer: called
-   directly. A pending generator only the call holds is first run
-   fused into a list (GENEXPR_LIST, as list() runs it: psyfunc.c), which
-   is the list PySequence_Fast would make of the generator, so the items,
-   their order and the errors are the same, without the generator. */
+   directly */
 static vinfo_t *
 punicode_join(PsycoObject *po, vinfo_t *self, vinfo_t *x)
 {
     vinfo_t *list, *r;
     PyTypeObject *tp;
     le_layout_t *l;
-    int fuse = PsycoInstance_GenIter(po, x, GENITER_AGAIN, &list);
-    if (fuse < 0)
-        return NULL;
-    if (fuse > 0) {
-        r = punicode_join(po, self, list);
-        vinfo_decref(list, po);
-        return r;
-    }
-    fuse = psyco_genexpr_fuse(po, x);
-    if (fuse < 0)
-        return NULL;
-    if (fuse > 0) {
-        vinfo_t *acc = psyco_generic_call(po, PyList_New,
-                                          CfCommonNewRefPyObject, "l", 0L);
-        if (acc == NULL)
-            return NULL;
-        list = psyco_call_genexpr(po, x, GENEXPR_LIST, acc, NULL, NULL);
-        vinfo_decref(acc, po);
-        if (list == NULL)
-            return NULL;
-        r = psyco_generic_call(po, PyUnicode_Join, CfCommonNewRefPyObject,
-                               "vv", self, list);
-        vinfo_decref(list, po);
-        goto done;
-    }
     switch (PsycoList_Block(po, x, &l)) {
         case 1:
             /* a compact list's items read as a tuple of them */

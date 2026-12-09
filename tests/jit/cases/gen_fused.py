@@ -181,7 +181,8 @@ CASES = [
     ('finalisers', [(3,)], {}),
     ('lists', [(3,)], {}),
     ('referrers', [(0,)],
-     {'xfail': 'a generator run fused into its consumer has no generator '
-               'object for gc.get_referrers() to find holding its locals'}
+     {'xfail': 'a generator compiled into its consumer\'s loop has no '
+               'generator object for gc.get_referrers() to find holding its '
+               'locals'}
      if RUNNING_FOUND else {}),
 ]

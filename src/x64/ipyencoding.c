@@ -955,43 +955,42 @@ site_slot(const site_consts_t *k, long value)
    Python: the values held only in GP registers are pushed for the call's
    record, as a free's are (site_begin); the XMM ones the glue keeps in
    its own frame have no place in it. */
-#define CALL_GLUE(fn, start)                                   \
-    do {                                                       \
-        code_t *_glue = (fn);                                  \
-        char _xmm_call = po->xmm_call;                         \
-        free_site_t _site;                                     \
-        code = site_begin(po, code, REG_NONE, true, 0, &_site, \
-                          psyco_note_glue_call);               \
-        if (psyco_xmm_live(po)) {                              \
-            _glue = psyco_glue_keeping_xmm(_glue);             \
-            po->xmm_call = XMM_CALL_KEPT;                      \
-        }                                                      \
-        bool _switch = LE_BODY_CODE(po);                      \
-        if (_switch)                                           \
-            code = psyco_body_call_enter(po, code, 0,          \
-                                         FRAME_BASE_OFFSET()); \
-        else {                                                 \
-            LOAD_FRAME_BASE(REG_TRANSIENT_1);                  \
-            PUSH_R(REG_TRANSIENT_1);                           \
-            STORE_CURRENT_FRAME();                             \
-        }                                                      \
-        if (LE_RIP_NEAR(start, _glue)) {                       \
-            le_trace_call((code_t *)code, _glue);              \
-            WRITE_1(0xE8);                                     \
-            WRITE_32BIT((long)_glue - ((long)code + 4));       \
-            le_reloc_note(code - 4, LE_RELOC_JUMP, 4);         \
-            CALL_RECORD_HERE();                                \
-        }                                                      \
-        else {                                                 \
-            MOV_R_IABS(REG_TRANSIENT_1, (long)_glue);          \
-            CALL_R_HERE(REG_TRANSIENT_1);                      \
-        }                                                      \
-        if (_switch)                                           \
-            code = psyco_body_call_leave(code, 0);             \
-        else                                                   \
-            LEA_R_O(REG_X64_RSP, REG_X64_RSP, sizeof(long));   \
-        code = free_end(po, code, &_site);                     \
-        po->xmm_call = _xmm_call;                              \
+#define CALL_GLUE(fn, start)                                                \
+    do {                                                                    \
+        code_t *_glue = (fn);                                               \
+        char _xmm_call = po->xmm_call;                                      \
+        free_site_t _site;                                                  \
+        code = site_begin(po, code, REG_NONE, true, 0, &_site,              \
+                          psyco_note_glue_call);                            \
+        if (psyco_xmm_live(po)) {                                           \
+            _glue = psyco_glue_keeping_xmm(_glue);                          \
+            po->xmm_call = XMM_CALL_KEPT;                                   \
+        }                                                                   \
+        bool _switch = LE_BODY_CODE(po);                                    \
+        if (_switch)                                                        \
+            code = psyco_body_call_enter(po, code, 0, FRAME_BASE_OFFSET()); \
+        else {                                                              \
+            LOAD_FRAME_BASE(REG_TRANSIENT_1);                               \
+            PUSH_R(REG_TRANSIENT_1);                                        \
+            STORE_CURRENT_FRAME();                                          \
+        }                                                                   \
+        if (LE_RIP_NEAR(start, _glue)) {                                    \
+            le_trace_call((code_t *)code, _glue);                           \
+            WRITE_1(0xE8);                                                  \
+            WRITE_32BIT((long)_glue - ((long)code + 4));                    \
+            le_reloc_note(code - 4, LE_RELOC_JUMP, 4);                      \
+            CALL_RECORD_HERE();                                             \
+        }                                                                   \
+        else {                                                              \
+            MOV_R_IABS(REG_TRANSIENT_1, (long)_glue);                       \
+            CALL_R_HERE(REG_TRANSIENT_1);                                   \
+        }                                                                   \
+        if (_switch)                                                        \
+            code = psyco_body_call_leave(code, 0);                          \
+        else                                                                \
+            LEA_R_O(REG_X64_RSP, REG_X64_RSP, sizeof(long));                \
+        code = free_end(po, code, &_site);                                  \
+        po->xmm_call = _xmm_call;                                           \
     } while (0)
 static void
 load_operand(PsycoObject *po, code_t **pcode, Source src, reg_t rg,

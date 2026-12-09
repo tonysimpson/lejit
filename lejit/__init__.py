@@ -129,6 +129,7 @@ def start(check=False, error=False):
         return
     if check or when in ('warning', 'error'):
         _check(error or when == 'error')
+    from . import _standins  # noqa: F401
     _core._start()
     _started = True
 

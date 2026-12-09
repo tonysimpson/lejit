@@ -1642,21 +1642,13 @@ plist_remove(PsycoObject *po, vinfo_t *self, vinfo_t *x)
 
 static PyCFunction cfunc_list_extend;
 
-/* l.extend(x): a pending generator only the call holds runs fused
-   (psyfunc.c:psyco_call_genexpr), each value appended to the list, as
-   list_extend appends what it iterates; a list x into a compact l is
-   l[len(l):] = x, which list_extend's resize and copy are, both compact */
+/* l.extend(x): a list x into a compact l is l[len(l):] = x, which
+   list_extend's resize and copy are, both compact */
 static vinfo_t *
 plist_extend(PsycoObject *po, vinfo_t *self, vinfo_t *x)
 {
     vinfo_t *end;
     int done;
-    int fuse =
-        Psyco_KnownType(self) == &PyList_Type ? psyco_genexpr_fuse(po, x) : 0;
-    if (fuse < 0)
-        return NULL;
-    if (fuse > 0)
-        return psyco_genexpr_into(po, x, GENEXPR_LIST, self);
     if (Psyco_KnownType(self) == &PyList_Type &&
         Psyco_KnownType(x) == &PyList_Type) {
         end = vinfo_new(CompileTime_New(PY_SSIZE_T_MAX));
