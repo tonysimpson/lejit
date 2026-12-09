@@ -17,6 +17,7 @@
  */
 #include "piterobject.h"
 #include "plistobject.h"
+#include "ptupleobject.h"
 #include "punicodeobject.h"
 #include "../psyfunc.h"
 /* for plist_getitem */
@@ -62,10 +63,19 @@ PsycoListIter_NEW(PsycoObject *po, vinfo_t *list)
     return new_iter(po, list, &PyListIter_Type);
 }
 
+/* a loop over a virtual tuple of at most this many items is unrolled: its
+   iterator's index stays known, so each item keeps what is known of it */
+#define TUPLE_UNROLL_MAX 8
+
 DEFINEFN vinfo_t *
 PsycoTupleIter_NEW(PsycoObject *po, vinfo_t *tuple)
 {
-    return new_iter(po, tuple, &PyTupleIter_Type);
+    vinfo_t *it = new_iter(po, tuple, &PyTupleIter_Type);
+    if (it != NULL && is_virtualtime(tuple->source) &&
+        PsycoTuple_Load(tuple) >= 0 &&
+        PsycoTuple_Load(tuple) <= TUPLE_UNROLL_MAX)
+        vinfo_setitem(po, it, iSEQITER_IT_INDEX, psyco_vi_Zero());
+    return it;
 }
 
 static PyTypeObject *
