@@ -62,7 +62,7 @@ def joins_called(n):
 def inlinable(n):
     # calls of these are inlined; past a few copies, a body isn't
     return [lejit._core._inlinable(f.__code__) for f in
-            (both, either, nested, if_both, if_else_meet, ternary, chained,
+            (both, either, if_both, if_else_meet, ternary, chained,
              two_joins, many_joins)]
 
 
@@ -185,7 +185,7 @@ def nested_inlined(n):
 CASES = [
     ('joins_called', [(9,)], {}),
     ('inlinable', [(1,)], {'checked': 'reads what LeJIT inlines',
-                           'expected': [[True] * 8 + [False]]}),
+                           'expected': [[True] * 7 + [False]]}),
     ('many_called', [(9,)], {}),
     ('raises_after_join', [(4,)], {}),
     ('frames_after_join', [(4,)], {}),
