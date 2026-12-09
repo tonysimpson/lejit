@@ -9,13 +9,15 @@ import io
 import pdb
 import sys
 import traceback
+from not_inlined import not_inlined
 
 
 class Big:
     pass
 
 
-def raiser(n):                        # a loop: called, not inlined
+@not_inlined
+def raiser(n):
     t = 0
     for i in range(n):
         t += i
@@ -138,9 +140,8 @@ def callee_getframe(n):
     return getframe(n), getframe(n)
 
 
-def caller_of(depth):                 # a loop: called, not inlined
-    for _ in range(1):
-        pass
+@not_inlined
+def caller_of(depth):
     return sys._getframe(depth).f_locals.get('x')
 
 
@@ -371,7 +372,8 @@ class Logged:
         self.log.append('freed')
 
 
-def raiser_holding(n, log):           # a loop: called, not inlined
+@not_inlined
+def raiser_holding(n, log):
     held = Logged(log)
     for i in range(n):
         held.i = i

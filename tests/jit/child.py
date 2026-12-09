@@ -47,6 +47,8 @@ if use_lejit:
     if checked and not hasattr(lejit._core, '_stats'):
         sys.exit('lejit was not built for tests: build it with LEJIT_DEV_TRACE=1')
     lejit.start()
+    if 'not_inlined' in sys.modules:
+        sys.modules['not_inlined'].mark(lejit._core)
 # run with locals apart from its globals, so LeJIT never compiles it; it
 # names no object it counts, as loading a name bound to a lazy import's
 # object (3.15) imports its module

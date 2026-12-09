@@ -3,25 +3,23 @@
 # one call site than it compiles for, an exception from such a callee,
 # calls from C (sort keys, map, filter), recursion, and a callee whose
 # frame is kept, so its return goes through the frame's release. Each
-# callee has a loop, so it is called, not inlined.
+# callee is called, not inlined.
 import sys
+from not_inlined import not_inlined
 
 
+@not_inlined
 def half(x):
-    for _ in range(1):
-        pass
     return x * 0.5
 
 
+@not_inlined
 def plus_one(n):
-    for _ in range(1):
-        pass
     return n + 1
 
 
+@not_inlined
 def is_big(n):
-    for _ in range(1):
-        pass
     return n > 10
 
 
@@ -57,9 +55,8 @@ def held(n):
     return out
 
 
+@not_inlined
 def int_or_float(i):
-    for _ in range(1):
-        pass
     if i % 2:
         return i * 2
     return i * 1.5
@@ -72,11 +69,10 @@ def alternating(n):
     return total
 
 
+@not_inlined
 def many_kinds(i):
     # more kinds than a call site compiles for: ints, floats, bools, big
     # ints (made in the callee), None and strings
-    for _ in range(1):
-        pass
     k = i % 7
     if k == 0:
         return i + 1
@@ -100,9 +96,8 @@ def past_the_cap(n):
     return out
 
 
+@not_inlined
 def ratio(a, b):
-    for _ in range(1):
-        pass
     return a / b
 
 
@@ -116,9 +111,8 @@ def ratios(n):
     return out
 
 
+@not_inlined
 def checked_int(n):
-    for _ in range(1):
-        pass
     if n == 5:
         raise ValueError(n)
     return n * 3
@@ -134,21 +128,18 @@ def raising(n):
     return out
 
 
+@not_inlined
 def key_float(x):
-    for _ in range(1):
-        pass
     return -x * 1.5
 
 
+@not_inlined
 def key_int(x):
-    for _ in range(1):
-        pass
     return x % 5
 
 
+@not_inlined
 def odd(x):
-    for _ in range(1):
-        pass
     return x % 2 == 1
 
 
@@ -169,11 +160,10 @@ def recursion(n):
     return [fib(i) for i in range(n)]
 
 
+@not_inlined
 def kept_frame(x, frames):
     # a frame kept past its call: the return goes through its release,
     # with the value's word still in a register
-    for _ in range(1):
-        pass
     frames.append(sys._getframe())
     return x * 0.5 + 1.0
 
@@ -186,9 +176,8 @@ def kept_frames(n):
     return total, [f.f_code.co_name for f in frames], len(frames)
 
 
+@not_inlined
 def kept_caller(x, frames):
-    for _ in range(1):
-        pass
     frames.append(sys._getframe(1))
     return x + 7
 

@@ -312,10 +312,9 @@ def join_carried(n, real):
 JOIN_REAL = [JoinNode(1000)]
 
 
+# a compiled call that isn't inlined: o goes compact across it
+@lejit._core._not_inlined
 def join_opaque(o):
-    # a compiled call that isn't inlined: o goes compact across it
-    for _ in range(2):
-        pass
     return o
 
 

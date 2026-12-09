@@ -4,21 +4,20 @@
 # (returned as objects) at the same call site, more kinds there than it
 # compiles for, the same object every time (as CPython's constant is),
 # held by the caller, returned to C (map, sort keys), and through
-# recursion. Each callee but stats has a loop, so it is called, not
-# inlined.
+# recursion. Each callee but stats is called, not inlined.
+
+from not_inlined import not_inlined
 
 
+@not_inlined
 def empty_stats(node):
-    for _ in range(1):
-        pass
     if node is None:
         return 0, 0.0, 0
     return node, node * 0.5, node + 1
 
 
+@not_inlined
 def kinds(i):
-    for _ in range(1):
-        pass
     k = i % 7
     if k == 0:
         return None

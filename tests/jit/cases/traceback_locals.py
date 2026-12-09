@@ -4,13 +4,15 @@
 # again (dead_local).
 import sys
 import weakref
+from not_inlined import not_inlined
 
 
 class Obj:
     pass
 
 
-def raiser(n):                        # a loop: called, not inlined
+@not_inlined
+def raiser(n):
     o = Obj()
     w = weakref.ref(o)
     t = 0

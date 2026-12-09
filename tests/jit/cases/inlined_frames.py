@@ -3,6 +3,7 @@
 # itself, one object for the call, which goes on with what was set on it,
 # must be CPython's.
 import sys
+from not_inlined import not_inlined
 
 
 def where_called(x):
@@ -198,9 +199,9 @@ class Holder:
         self.w = None
 
 
-def nothing():                         # not inlined: a loop
-    for i in ():
-        pass
+@not_inlined
+def nothing():
+    pass
 
 
 def leave_by_jump(h, f):               # inlined: runs Python, then jumps

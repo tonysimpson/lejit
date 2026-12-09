@@ -10,6 +10,7 @@ import ctypes
 import gc
 import sys
 import warnings
+from not_inlined import not_inlined
 
 
 def _function(name, restype, *argtypes):
@@ -88,7 +89,8 @@ def raised_frame(probe, *args):
     return None
 
 
-# a compiled callee: it reads a global, so it is not inlined
+# a compiled callee, not inlined
+@not_inlined
 def callee(a):
     marker = [a]
     s = 'c%d' % a

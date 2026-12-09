@@ -2,6 +2,7 @@
 # inlined into their compiled caller: their results, errors, tracebacks and
 # frames must be CPython's.
 import sys, traceback, weakref
+from not_inlined import not_inlined
 
 
 def eval_a(i, j):                      # 8 operations
@@ -554,9 +555,8 @@ def tracing_started_nested():
     return r, m, NEST_EVENTS[:]
 
 
-def rec_base():                       # a loop: called, not inlined
-    for _ in ():
-        pass
+@not_inlined
+def rec_base():
     return 0
 
 
