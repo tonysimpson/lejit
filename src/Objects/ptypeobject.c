@@ -949,9 +949,52 @@ pstandin_stepped(PsycoObject *po, vinfo_t *module, vinfo_t *x)
     return stepped_type(tp) ? psyco_vi_Py_True() : psyco_vi_Py_False();
 }
 
+#ifdef _PyObject_GC_IS_TRACKED
+#define GC_TRACKED(o) _PyObject_GC_IS_TRACKED(o)
+#else
+#define GC_TRACKED(o) PyObject_GC_IsTracked(o)
+#endif
+
+/* whether 's', a frozenset, holds nothing the collector may need to see,
+   as CPython's untracking of a new frozenset tests its items */
+static bool
+frozen_items_untracked(PyObject *s)
+{
+    PyObject *it = PyObject_GetIter(s), *k;
+    bool r = it != NULL;
+    while (r && (k = PyIter_Next(it)) != NULL) {
+        if (PyObject_IS_GC(k) && (!PyTuple_CheckExact(k) || GC_TRACKED(k)))
+            r = false;
+        Py_DECREF(k);
+    }
+    Py_XDECREF(it);
+    PyErr_Clear();
+    return r;
+}
+
+/* whether CPython leaves untracked a new frozenset of untracked items */
+static int
+frozen_untracks(void)
+{
+    static int untracks = -1;
+    PyObject *t, *f;
+    if (untracks >= 0)
+        return untracks;
+    t = Py_BuildValue("(i)", 1);
+    f = t == NULL ? NULL : PyFrozenSet_New(t);
+    Py_XDECREF(t);
+    if (f == NULL) {
+        PyErr_Clear();
+        return 0;
+    }
+    untracks = !GC_TRACKED(f);
+    Py_DECREF(f);
+    return untracks;
+}
+
 /* lejit._core._frozen(s): the new set 's', which only its caller holds,
    made the frozenset frozenset_new would have filled with the same adds,
-   its table as it is: the type is the only difference */
+   its table as it is, and untracked where CPython would untrack it */
 DEFINEFN PyObject *
 le_standin_frozen(PyObject *self, PyObject *s)
 {
@@ -960,6 +1003,8 @@ le_standin_frozen(PyObject *self, PyObject *s)
         return NULL;
     }
     s->ob_type = &PyFrozenSet_Type;
+    if (frozen_untracks() && GC_TRACKED(s) && frozen_items_untracked(s))
+        PyObject_GC_UnTrack(s);
     Py_INCREF(s);
     return s;
 }
