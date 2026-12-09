@@ -438,6 +438,9 @@ Psyco_Meta3x(PsycoObject *po, void *c_function, int flags,
 /******************************************************************/
 /*** pyc_data_t implementation and snapshots for the dispatcher ***/
 
+/* the state made ready to compare at a merge point */
+EXTERNFN void
+pyc_merge_state(PsycoObject *po);
 /* construction for non-frozen snapshots */
 EXTERNFN void
 pyc_data_build(PsycoObject *po, co_report_t *merge_points);

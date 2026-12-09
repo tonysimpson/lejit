@@ -35,12 +35,28 @@
 #include "codemanager.h"
 #include "Python/pycompiler.h"
 
-/* What the rest of LeJIT holds of a report: one of its two views, all its
-   merge points or none (psyco_inline_merge_points) */
+/* What the rest of LeJIT holds of a report: one of its views, all its
+   merge points, none (psyco_inline_merge_points), or a copy of them for a
+   call site that inlines the code (psyco_site_merge_points) */
 struct co_report_s {
     struct report_s *report;
-    mergepoint_t *first; /* psyco_first_merge_point */
+    mergepoint_t *first;  /* psyco_first_merge_point */
+    struct site_s *sites; /* the call sites in this view's code that
+                             inlined a body with merge points of its own */
 };
+
+/* A call site's copy of the merge points of the code it inlined: blocks,
+   caps and snapshots of its own, which a call of that code from anywhere
+   else doesn't share. Owned by the view of the code that inlined it, and
+   so by the outermost code's report, freed with it. */
+typedef struct site_s {
+    struct site_s *next; /* the parent view's next site */
+    int at;              /* where the call is, in the parent's code */
+    long serial;         /* the inlined code's le_code_extra serial */
+    co_report_t view;
+    /* then the merge points, their sentinel and their dead locals */
+    mergepoint_t mergepoints[1];
+} site_t;
 
 /* the loop heads a generator compiled into its consumer's loop can have
    (inlinable_generator); one with more is not compiled in */
@@ -51,6 +67,7 @@ typedef struct report_s {
     co_report_t inline_view; /* psyco_inline_merge_points */
     int flags;
     int inline_weight; /* psyco_inline_weight */
+    int loop_blocks;   /* psyco_inline_loop_blocks */
     int fuse_stopped;  /* psyco_fuse_stopped */
     Py_ssize_t mergepoint_count;
     Py_ssize_t unit_count; /* code units in the bytecode */
@@ -71,22 +88,36 @@ typedef struct report_s {
     mergepoint_t mergepoints[1];
 } report_t;
 
-DEFINEFN void
-psyco_report_free(co_report_t *whole)
+/* the blocks listed at the merge points of view 'v' and of the call sites
+   in it, and those sites, go */
+static void
+entries_free(co_report_t *v)
 {
-    report_t *report;
-    Py_ssize_t i;
-    if (whole == NULL)
-        return;
-    report = whole->report;
-    for (i = 0; i < report->mergepoint_count; i++) {
-        global_entries_t *ge = &report->mergepoints[i].entries;
+    mergepoint_t *mp;
+    site_t *site, *next;
+    for (mp = v->first; mp->bytecode_position >= 0; mp++) {
+        global_entries_t *ge = &mp->entries;
         int k;
         psyco_ge_changed(ge);
         /* a block's piece may live on */
         for (k = 0; k < ge->nblocks; k++) ge->blocks[k]->ge = NULL;
         ge_free(ge);
     }
+    for (site = v->sites; site != NULL; site = next) {
+        next = site->next;
+        entries_free(&site->view);
+        PyMem_Free(site);
+    }
+}
+
+DEFINEFN void
+psyco_report_free(co_report_t *whole)
+{
+    report_t *report;
+    if (whole == NULL)
+        return;
+    report = whole->report;
+    entries_free(whole);
     PyMem_Free(report);
 }
 
@@ -145,16 +176,17 @@ psyco_report_free(co_report_t *whole)
    (a namedtuple of thousands of fields) and stays in ceval */
 #define MAX_FRAME_VALUES 1000
 
-/* inlining: no loop and no handler, and at most this many instructions
-   that are not "light" (produce little or no code). A global read may be
-   inlined. */
+/* inlining: no handler, and at most this many instructions that are not
+   "light" (produce little or no code). A global read may be inlined. */
 #define INLINE_MAXIMUM_WEIGHT 16
-/* An inlined body has no merge points (psyco_inline_merge_points): each
-   path through it is compiled on its own, past its joins and on into its
-   caller up to the caller's next merge point. A body whose paths outnumber
-   its exits (returns and raises) by more than this isn't inlined: each
-   path beyond the first to reach an exit is one more copy of the code
-   after a join, and of the caller's code after the call. */
+/* An inlined body with no loop has no merge points
+   (psyco_inline_merge_points): each path through it is compiled on its
+   own, past its joins and on into its caller up to the caller's next
+   merge point. Such a body whose paths outnumber its exits (returns and
+   raises) by more than this isn't inlined: each path beyond the first to
+   reach an exit is one more copy of the code after a join, and of the
+   caller's code after the call. A body with a loop has its merge points,
+   copied for each call site (psyco_site_merge_points). */
 #define INLINE_MAXIMUM_COPIES 4
 /* the most places a generator compiled into its consumer's loop can pause
    at. The consumer's loop is compiled once for each, so the compile grows
@@ -717,7 +749,7 @@ _find_merge_points(PyCodeObject *co, const le_instr_t *decoded, int ndecoded,
     Py_ssize_t mergepoint_index = 0;
     report_t *report;
     int k, flags = 0;
-    int weight = 0, loop_block = 0, any_loop_head = 0;
+    int weight = 0, loop_blocks = 0, any_loop_head = 0;
     Py_ssize_t entry_count_index = -1;
     Py_ssize_t entry_count_len = end_unit + 1;
     /* a byte per code unit each, on the heap: a function's code can be
@@ -813,7 +845,7 @@ _find_merge_points(PyCodeObject *co, const le_instr_t *decoded, int ndecoded,
             /* a block too, though a loop that returns from its first round
                makes no join */
             case SETUP_LOOP:
-                loop_block = 1;
+                loop_blocks++;
                 /* fall through */
             /* BREAK_LOOP goes to the SETUP_LOOP target, counted there;
                CALL_FINALLY's successors are the finally block and the next
@@ -888,11 +920,15 @@ _find_merge_points(PyCodeObject *co, const le_instr_t *decoded, int ndecoded,
     report->breaker_checks =
         (unsigned char *)&report->mergepoints[mergepoint_count + 1];
     memcpy(report->breaker_checks, breaker_check, entry_count_len);
-    if (flags == 0 && !loop_block && !any_loop_head &&
-        weight <= INLINE_MAXIMUM_WEIGHT && copies <= INLINE_MAXIMUM_COPIES)
+    if (loop_blocks || any_loop_head)
+        flags |= MP_FLAGS_LOOPS;
+    if (!(flags & (MP_FLAGS_HAS_EXCEPT | MP_FLAGS_HAS_FINALLY)) &&
+        weight <= INLINE_MAXIMUM_WEIGHT &&
+        ((flags & MP_FLAGS_LOOPS) || copies <= INLINE_MAXIMUM_COPIES))
         flags |= MP_FLAGS_INLINABLE;
     report->flags = flags;
     report->inline_weight = weight;
+    report->loop_blocks = loop_blocks;
     report->fuse_stopped = 0;
     report->inline_heads = 0;
     report->mergepoint_count = mergepoint_count;
@@ -1049,6 +1085,7 @@ _build_merge_points(PyCodeObject *co, bool *unsupported)
     report->whole.report = report->inline_view.report = report;
     report->whole.first = &report->mergepoints[0];
     report->inline_view.first = &report->mergepoints[report->mergepoint_count];
+    report->whole.sites = report->inline_view.sites = NULL;
     return &report->whole;
 not_ok:
     PyMem_Free(decoded);
@@ -2020,6 +2057,73 @@ DEFINEFN co_report_t *
 psyco_inline_merge_points(co_report_t *mergepoints)
 {
     return &mergepoints->report->inline_view;
+}
+
+DEFINEFN co_report_t *
+psyco_site_merge_points(co_report_t *parent, int at, PyCodeObject *co)
+{
+    co_report_t *mps = psyco_get_merge_points(co);
+    report_t *report = mps->report;
+    long serial = le_code_extra(co)->serial;
+    mergepoint_t *mp;
+    site_t *site;
+    int i, ndead = 0;
+    size_t size;
+    int *dead;
+    for (site = parent->sites; site != NULL; site = site->next)
+        if (site->at == at && site->serial == serial)
+            return &site->view;
+    for (i = 0; i < report->mergepoint_count; i++)
+        ndead += report->mergepoints[i].ndead;
+    size = sizeof(site_t) + report->mergepoint_count * sizeof(mergepoint_t) +
+           ndead * sizeof(int);
+    site = PyMem_Calloc(1, size);
+    if (site == NULL)
+        OUT_OF_MEMORY();
+    site->at = at;
+    site->serial = serial;
+    site->view.report = report;
+    site->view.first = site->mergepoints;
+    dead = (int *)&site->mergepoints[report->mergepoint_count + 1];
+    for (i = 0; i <= report->mergepoint_count; i++) {
+        const int *from;
+        mp = &site->mergepoints[i];
+        mp->bytecode_position = report->mergepoints[i].bytecode_position;
+        mp->loop_head = report->mergepoints[i].loop_head;
+        if (i == report->mergepoint_count)
+            break;
+        from = mp_dead(&report->mergepoints[i], &mp->ndead);
+        memcpy(dead, from, mp->ndead * sizeof(int));
+        mp->dead_at = (int)(dead - (int *)mp);
+        dead += mp->ndead;
+    }
+    site->next = parent->sites;
+    parent->sites = site;
+    return &site->view;
+}
+
+DEFINEFN void
+psyco_site_blocks(co_report_t *v, PyCodeObject *co, int *most)
+{
+    long serial = le_code_extra(co)->serial;
+    site_t *site;
+    for (site = v->sites; site != NULL; site = site->next) {
+        if (site->serial == serial) {
+            mergepoint_t *mp;
+            for (mp = site->view.first; mp->bytecode_position >= 0; mp++) {
+                int *m = &most[mp - site->view.first];
+                if (mp->blocks > *m)
+                    *m = mp->blocks;
+            }
+        }
+        psyco_site_blocks(&site->view, co, most);
+    }
+}
+
+DEFINEFN int
+psyco_inline_loop_blocks(co_report_t *mergepoints)
+{
+    return mergepoints->report->loop_blocks;
 }
 
 DEFINEFN int

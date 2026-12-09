@@ -104,6 +104,21 @@ psyco_first_merge_point(co_report_t *mergepoints);
 
 EXTERNFN co_report_t *
 psyco_inline_merge_points(co_report_t *mergepoints);
+/* The merge points of code 'co' inlined by the call at 'at' in the code
+   whose view is 'parent': a copy for that call site, made when first
+   asked for, its blocks and caps its own. For a body with a loop
+   (MP_FLAGS_LOOPS) inlined anywhere but in a generator compiled into its
+   consumer's loop (pycompiler.c:pyc_data_build). */
+EXTERNFN co_report_t *
+psyco_site_merge_points(co_report_t *parent, int at, PyCodeObject *co);
+/* for tests: the most blocks compiled at each merge point of 'co' (in
+   order, into 'most') at the call sites in view 'v', at any depth, that
+   inlined it */
+EXTERNFN void
+psyco_site_blocks(co_report_t *v, PyCodeObject *co, int *most);
+/* the SETUP_LOOP blocks an inlinable body's code can push, at most */
+EXTERNFN int
+psyco_inline_loop_blocks(co_report_t *mergepoints);
 /* A generator compiled into its consumer's loop (mergepoints.c:
    inlinable_generator): if the instruction at 'pos' is a loop head where
    a step that comes to it again ends, the head's index (below
@@ -132,6 +147,7 @@ psyco_exact_merge_point(co_report_t *mergepoints, int position);
 #define MP_FLAGS_INLINABLE 4      /* function could be inlined             */
 #define MP_FLAGS_RESUMABLE 32     /* psyco_is_resumable_generator          */
 #define MP_FLAGS_GEN_INLINABLE 64 /* mergepoints.c:inlinable_generator   */
+#define MP_FLAGS_LOOPS 128        /* the code has a loop                  */
 
 EXTERNFN int
 psyco_mp_flags(co_report_t *mergepoints);
