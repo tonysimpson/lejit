@@ -99,10 +99,8 @@ PsycoGenexpr_Check(vinfo_t *v);
    constant), where it is (a fixed constant: where it paused,
    INLGEN_RUNNING while its code is compiled into the loop, or
    INLGEN_ENDED), its function, how many stack items it paused with under
-   the value yielded (a fixed constant), how its next step goes (a fixed
-   constant: INLGEN_KEPT where the step that paused it at a loop head ran
-   Python, psyfunc.c:gen_inline_resume; INLGEN_ESCAPES where it is made
-   real first, psyfunc.c:psyco_gen_inline_escape; else 0),
+   the value yielded (a fixed constant), whether its next step makes it
+   real first (a fixed constant, psyfunc.c:psyco_gen_inline_escape),
    the value it returned to a yield from (psyfunc.c:psyco_gen_inline_ended),
    then, while it is paused, its frame's values, laid out by
    psyfunc.c:inlgen_slot. Only the loop's stack, or the body's stack,
@@ -113,11 +111,9 @@ PsycoGenexpr_Check(vinfo_t *v);
 #define iINLGEN_PLACE (iOB_TYPE + 2)
 #define iINLGEN_FUNC (iOB_TYPE + 3)
 #define iINLGEN_DEPTH (iOB_TYPE + 4)
-#define iINLGEN_KEPT (iOB_TYPE + 5)
+#define iINLGEN_ESCAPES (iOB_TYPE + 5)
 #define iINLGEN_RESULT (iOB_TYPE + 6)
 #define iINLGEN_WORDS (iOB_TYPE + 7)
-#define INLGEN_KEPT 1
-#define INLGEN_ESCAPES 2
 #define INLGEN_RUNNING (-1)
 #define INLGEN_ENDED (-2)
 EXTERNFN void
