@@ -111,8 +111,6 @@
 /* a generator's own body, run on its tiny stack (generators.h): a yield
    returns to the resumer and goes on when the call address is called */
 #define GENEXPR_BODY 17
-/* pr.inline_left for a generator compiled into its loop left at its yield */
-#define INLINE_LEFT_PAUSED 2
 /* how deep frames are inlined, each in the one before (pr.inline_depth),
    and how much the bodies inlined in one frame may weigh together, each
    at most mergepoints.c:INLINE_MAXIMUM_WEIGHT (psyfunc.c:inline_room) */
@@ -181,14 +179,9 @@ typedef struct {
     char resume_pending;    /* test for tracing at the next instruction: after
                                an inlined frame's return, or at a handler */
     char inline_ran_python; /* the inlined frame made a call that may run
-                               Python, which may have written its caller's
-                               locals through a proxy */
-    char inline_left;       /* an inlined frame that ran Python returned, or
-                               a generator compiled into a loop paused
-                               (INLINE_LEFT_PAUSED): the instruction that
-                               called it lets its kept frame go
-                               (pycompiler.c:let_inline_frame_go) */
-    int inline_left_place;  /* where that frame returned (bytes), or -1 */
+                               Python, which may have exposed or written its
+                               callers' locals or started a tool: each caller
+                               tests after it returns (resume_if_tracing) */
     char frame_obj_taken;   /* the frame's exit took ownership of its
                                frame objects (pycompiler.c:frame_obj_exit),
                                which it lets go once its locals have gone */

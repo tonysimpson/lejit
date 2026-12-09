@@ -41,11 +41,6 @@ le_frame_moved(char *old, char *base);
    and the call's word is emptied, so its exit takes none of it */
 EXTERNFN void
 le_frame_carried(char *old, char *base);
-/* the frame object 'f' (a reference it takes) asked for of a generator's
-   body compiled into its consumer's loop is that body's, paused on its
-   tiny stack at frame base 'base', from now on */
-EXTERNFN void
-le_frame_body_given(PyFrameObject *f, char *base);
 /* The frame object standing for the innermost compiled frame, running
    code 'co' in 'globals' and making the current C call: the real frame
    LeCode_Run runs, or the one asked for already. If it has none, 'make'
@@ -71,22 +66,6 @@ psyco_frames_compact_real(void);
    LeJIT knows it (borrowed), else NULL */
 EXTERNFN PyFunctionObject *
 psyco_innermost_function(PyCodeObject *co);
-/* Compiled code leaving an inlined frame that ran Python, whose machine
-   frame's frame_obj word 'word' is set, calls this with its level and the
-   place it returned at (bytes, or -1): the frame object asked for at that
-   level goes, left at that place. A generator's body compiled into its
-   consumer's loop, left 'paused' at its yield, keeps it: it is returned
-   (a new reference) for le_gen_pause_inlined. */
-EXTERNFN PyObject *
-psyco_inline_frame_left(le_frame_rec_t **word, long paused, long level,
-                        long place);
-/* Compiled code ending an inlined frame that ran Python by its return,
-   while the call's record still holds the frame's locals, calls this
-   where its machine frame's frame_obj word 'word' is set: the frame
-   object asked for at 'level' takes ownership as a call's does at its
-   exit (le_frame_take_ownership), left at 'place' (bytes), and goes. */
-EXTERNFN void
-psyco_inline_frame_ends(le_frame_rec_t **word, long level, long place);
 
 /* A compiled frame going on interpreted: psyco_resume_begin, then its
    f_localsplus and value stack items, in order, written by compiled code
@@ -501,14 +480,6 @@ psyco_coro_suspend_keep(PyObject *coro, PyObject *value, int real);
    was made */
 EXTERNFN PyObject *
 le_frame_coro_take(char *base);
-/* the same for a generator compiled into its consumer's loop, whose frame
-   object 'f' its yield gave up (psyco_inline_frame_left), as it is made
-   compact there */
-EXTERNFN PyObject *
-le_frame_left_coro_take(PyFrameObject *f);
-/* whether there is one for 'f' */
-EXTERNFN long
-le_frame_left_coro_waiting(PyFrameObject *f);
 /* a coroutine's origin, from the walk (frames.c) */
 EXTERNFN PyObject *
 le_coro_origin(le_frame_t *own, int depth);

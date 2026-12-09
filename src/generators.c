@@ -1005,61 +1005,33 @@ le_gen_pause_end(le_gen_pause_t *p, PyObject *value)
     return psyco_coro_suspend_keep((PyObject *)c, value, 0);
 }
 
-/* le_gen_pause_inlined's words of 'real' where something asked for it,
-   else of a new block in '*pc'; false with an exception */
+/* le_gen_pause_inlined, the block in '*pc'; false with an exception */
 static bool
 pause_inlined(le_gen_pause_t *p, PyFunctionObject *func, PyObject **words,
-              PyFrameObject *frame, PyObject *real, le_compact_t **pc)
+              le_compact_t **pc)
 {
     PyObject **at;
-    le_gen_words_t *w = pause_words(p, func, real, pc, &at);
+    le_gen_words_t *w = pause_words(p, func, NULL, pc, &at);
     int i;
-    if (w == NULL) {
-        Py_XDECREF(frame);
+    if (w == NULL)
         return false;
-    }
     for (i = 0; i < p->nwords; i++)
         if (p->kinds[i] != LE_GEN_PAUSE_NULL)
             at[p->nwords - 1 - i] = words[i];
     if (pause_words_own(p, w, at) < 0) {
-        Py_XDECREF(frame);
         if (*pc != NULL)
             le_compact_drop(*pc);
         return false;
     }
-    if (frame != NULL)
-        le_frame_body_given(frame, LE_GEN_FRAME_BASE(w->stack));
-    if (real != NULL)
-        le_gen_publish(real);
     return true;
 }
 
 DEFINEFN le_compact_t *
 le_gen_pause_inlined(le_gen_pause_t *p, PyFunctionObject *func,
-                     PyObject **words, PyFrameObject *frame)
+                     PyObject **words)
 {
     le_compact_t *c;
-    return pause_inlined(p, func, words, frame, NULL, &c) ? c : NULL;
-}
-
-DEFINEFN PyObject *
-le_gen_pause_inlined_real(le_gen_pause_t *p, PyFunctionObject *func,
-                          PyObject **words, PyFrameObject *frame)
-{
-    le_compact_t *c;
-    PyObject *real = le_frame_left_coro_take(frame);
-    if (real == NULL) {
-        Py_DECREF(frame);
-        PyErr_SetString(PyExc_SystemError,
-                        "LeJIT: a generator's object was not kept");
-        return NULL;
-    }
-    if (!pause_inlined(p, func, words, frame, real, &c)) {
-        le_gen_real_finished(real);
-        Py_DECREF(real);
-        return NULL;
-    }
-    return real;
+    return pause_inlined(p, func, words, &c) ? c : NULL;
 }
 
 /*** Steps from C ***/

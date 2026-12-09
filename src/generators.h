@@ -390,19 +390,11 @@ le_gen_pause_end(le_gen_pause_t *p, PyObject *value);
    psyco_gen_inline_next), escaping paused as 'p' says, of the function
    'func': compact there, as le_gen_pause_new and le_gen_pause_end make a
    coroutine, with no await to take it. 'words' are its words, listed as
-   'p' lists them, borrowed; 'frame' is the frame object asked for of its
-   body while it ran in the loop, if any, a reference taken, its body's
-   from now on. The block, a reference of its own, or NULL with an
-   exception. */
+   'p' lists them, borrowed. The block, a reference of its own, or NULL
+   with an exception. */
 EXTERNFN le_compact_t *
 le_gen_pause_inlined(le_gen_pause_t *p, PyFunctionObject *func,
-                     PyObject **words, PyFrameObject *frame);
-/* the same where something asked for its real object while it ran
-   (Python/frames.c:le_frame_left_coro_waiting): that object filled, a new
-   reference; NULL with an exception */
-EXTERNFN PyObject *
-le_gen_pause_inlined_real(le_gen_pause_t *p, PyFunctionObject *func,
-                          PyObject **words, PyFrameObject *frame);
+                     PyObject **words);
 /* the body entry of a body paused as 'p' says, compiled: its codebuf,
    with its call address in '*at'; Py_None where it can't be; NULL with an
    exception (eval_hook.c) */

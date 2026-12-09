@@ -270,13 +270,6 @@ psyco_can_go_interpreted(PsycoObject *po);
    on the stack where ceval has other items */
 EXTERNFN bool
 is_pseudo_exception_tuple(vinfo_t *v);
-/* the frame object kept for a generator compiled into the loop of the
-   frame being compiled, which has just paused at its yield having run
-   Python, goes, or is that generator's from then on: as at the end of an
-   instruction, for one that steps another generator after it (a zip's).
-   False with an exception. */
-EXTERNFN bool
-psyco_inline_frame_go(PsycoObject *po);
 /* what the generator being compiled does at a yield (GENEXPR_*,
    pycheader.h), or 0 if it is not a generator's code */
 EXTERNFN long
