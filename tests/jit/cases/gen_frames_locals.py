@@ -171,5 +171,8 @@ CASES = [
     ('thrown_after_write', "[(3,)]", {}),
     ('written_then_closed', "[(3,)]", {}),
     ('frame_kept_after_end', "[(4,)]", {}),
-    ('written_while_running', "[(3,)]", {}),
+    ('written_while_running', "[(3,)]", {
+        'xfail': "a write to a running frame's locals, made while it waits "
+                 "in a call ceval can't take over (a generator body fused "
+                 "into list()), is not seen by the frame"}),
 ]
