@@ -554,23 +554,12 @@ builtin_next(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
 static PyCFunction cfunc_builtin_iter;
 static int iter_flags;
 
+/* iter(x) is GET_ITER's PyObject_GetIter; iter(f, sentinel) is CPython's */
 static vinfo_t *
 builtin_iter(PsycoObject *po, vinfo_t *self, vinfo_t *vargs)
 {
-    PyTypeObject *tp;
-    getiterfunc f;
-    if (PsycoTuple_Load(vargs) == 1 && psyco_slot_tp_iter != NULL &&
-        (tp = Psyco_KnownType(ARG(0))) != NULL && Psyco_SlotsMutable(tp))
-        switch (Psyco_HeapSlot(po, &tp->tp_iter, (void **)&f)) {
-            case 1:
-                if (f == psyco_slot_tp_iter)
-                    return PsycoObject_CallIterSlot(po, ARG(0), tp, f);
-                break;
-            case 0:
-                break;
-            default:
-                return NULL;
-        }
+    if (PsycoTuple_Load(vargs) == 1)
+        return PsycoObject_GetIter(po, ARG(0));
     if (iter_flags == METH_VARARGS)
         return psyco_generic_call(po, cfunc_builtin_iter,
                                   CfCommonNewRefPyObject, "vv", self, vargs);

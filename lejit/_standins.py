@@ -4,9 +4,10 @@ Each does what CPython's C does, in the same order: it iterates each argument
 once and calls into Python where the C does. A call the C would reject calls
 the builtin itself, before anything is evaluated, for CPython's own error.
 
-The common path, which compiled code inlines, has no comprehension and no
-call with *args: before 3.12 either keeps a function from being inlined.
-Rare paths are functions of their own.
+The common path, which compiled code inlines, has no loop, no comprehension,
+no call with *args (before 3.12 either keeps a function from being inlined)
+and no place two paths join: no `and`, `or` or if/else that meets again,
+only ifs that return. Rare paths are functions of their own.
 """
 import builtins
 import operator
@@ -49,6 +50,9 @@ _STRICT_ONE = _message('STRICT_ONE')
 _STRICT_MANY = _message('STRICT_MANY')
 # where zip() puts its own message on an argument iter() rejects
 _ZIP_NOT_ITERABLE = _message('ZIP_ARG_NOT_ITERABLE')
+# the argument count zip's common path takes: none where that message
+# needs _zip_iters
+_ZIP_FAST = 2 if _ZIP_NOT_ITERABLE is None else -1
 
 
 class _IterWrapper:
@@ -117,12 +121,14 @@ def _strict_check(iters, i, shorter, longer):
                                    _STRICT_MANY, j))
 
 
-def _map_args(args, kwargs):
+def _map_init(self, args, kwargs):
     # map_new: strict first, then the count, then each iterator in turn
     strict = _strict(kwargs, _map, args, _MAP_SHORTER) if kwargs else False
     if len(args) < 2:
         _builtin(_map, args, {})
-    return args[0], _iters(args[1:]), strict
+    self.func = args[0]
+    self.iters = _iters(args[1:])
+    self.strict = strict
 
 
 def _map_next(func, iters, strict):
@@ -132,15 +138,13 @@ def _map_next(func, iters, strict):
 @standin(builtins.map)
 class map:
     def __init__(self, *args, **kwargs):
-        if len(args) == 2 and not kwargs:
-            self.func = args[0]
-            self.iters = (iter(args[1]),)
-            self.strict = False
-        else:
-            func, iters, strict = _map_args(args, kwargs)
-            self.func = func
-            self.iters = iters
-            self.strict = strict
+        if kwargs:
+            return _map_init(self, args, kwargs)
+        if len(args) != 2:
+            return _map_init(self, args, kwargs)
+        self.func = args[0]
+        self.iters = (iter(args[1]),)
+        self.strict = False
 
     def __iter__(self):
         return self
@@ -161,8 +165,10 @@ class map:
 @standin(builtins.filter)
 class filter:
     def __init__(self, *args, **kwargs):
-        if len(args) != 2 or kwargs:
-            _builtin(_filter, args, kwargs)
+        if kwargs:
+            return _builtin(_filter, args, kwargs)
+        if len(args) != 2:
+            return _builtin(_filter, args, kwargs)
         self.func = args[0]
         self.it = iter(args[1])
 
@@ -201,30 +207,38 @@ def _zip_iters(args):
     return tuple(iters)
 
 
+def _zip_init(self, args, kwargs):
+    # zip_new: strict first, then each iterator in turn
+    self.strict = _strict(kwargs, _zip, args, _ZIP_SHORTER) if kwargs else False
+    self.iters = _zip_iters(args)
+
+
+def _zip_next(iters, strict):
+    if not iters:
+        raise StopIteration
+    return tuple(_next_each(iters, strict, _ZIP_SHORTER, _ZIP_LONGER))
+
+
 @standin(builtins.zip)
 class zip:
     def __init__(self, *args, **kwargs):
-        # zip_new: strict first, then each iterator in turn
         if kwargs:
-            self.strict = _strict(kwargs, _zip, args, _ZIP_SHORTER)
-        else:
-            self.strict = False
-        if len(args) == 2 and _ZIP_NOT_ITERABLE is None:
-            self.iters = (iter(args[0]), iter(args[1]))
-        else:
-            self.iters = _zip_iters(args)
+            return _zip_init(self, args, kwargs)
+        if len(args) != _ZIP_FAST:
+            return _zip_init(self, args, kwargs)
+        self.strict = False
+        self.iters = (iter(args[0]), iter(args[1]))
 
     def __iter__(self):
         return self
 
     def __next__(self):
         iters = self.iters
-        if len(iters) == 2 and not self.strict:
-            return (next(iters[0]), next(iters[1]))
-        if not iters:
-            raise StopIteration
-        return tuple(_next_each(iters, self.strict, _ZIP_SHORTER,
-                                _ZIP_LONGER))
+        if self.strict:
+            return _zip_next(iters, True)
+        if len(iters) != 2:
+            return _zip_next(iters, False)
+        return (next(iters[0]), next(iters[1]))
 
     def __real__(self):
         real = _zip(*_wrapped(self.iters))
@@ -237,7 +251,7 @@ def _enumerate_signature(iterable, start=_NONE):
     return iterable, start
 
 
-def _enumerate_args(args, kwargs):
+def _enumerate_init(self, args, kwargs):
     # enum_new: (iterable, start=0), by position or name; the start as an
     # exact int before the iterator is taken
     try:
@@ -246,20 +260,19 @@ def _enumerate_args(args, kwargs):
         iterable = _NONE
     if iterable is _NONE:
         _builtin(_enumerate, args, kwargs)
-    n = 0 if start is _NONE else int.__index__(_index(start))
-    return n, iter(iterable)
+    self.n = 0 if start is _NONE else int.__index__(_index(start))
+    self.it = iter(iterable)
 
 
 @standin(builtins.enumerate)
 class enumerate:
     def __init__(self, *args, **kwargs):
-        if len(args) == 1 and not kwargs:
-            self.n = 0
-            self.it = iter(args[0])
-        else:
-            n, it = _enumerate_args(args, kwargs)
-            self.n = n
-            self.it = it
+        if kwargs:
+            return _enumerate_init(self, args, kwargs)
+        if len(args) != 1:
+            return _enumerate_init(self, args, kwargs)
+        self.n = 0
+        self.it = iter(args[0])
 
     def __iter__(self):
         return self
@@ -311,25 +324,31 @@ def _min_max(f, args, kwargs, is_max):
 
 @standin(builtins.max)
 def max(*args, **kwargs):
-    if len(args) == 2 and not kwargs:
-        a = args[0]
-        b = args[1]
-        return b if b > a else a
-    return _min_max(_max, args, kwargs, True)
+    if kwargs:
+        return _min_max(_max, args, kwargs, True)
+    if len(args) != 2:
+        return _min_max(_max, args, kwargs, True)
+    a = args[0]
+    b = args[1]
+    return b if b > a else a
 
 
 @standin(builtins.min)
 def min(*args, **kwargs):
-    if len(args) == 2 and not kwargs:
-        a = args[0]
-        b = args[1]
-        return b if b < a else a
-    return _min_max(_min, args, kwargs, False)
+    if kwargs:
+        return _min_max(_min, args, kwargs, False)
+    if len(args) != 2:
+        return _min_max(_min, args, kwargs, False)
+    a = args[0]
+    b = args[1]
+    return b if b < a else a
 
 
 @standin(builtins.any)
 def any(*args, **kwargs):
-    if len(args) != 1 or kwargs:
+    if kwargs:
+        return _builtin(_any, args, kwargs)
+    if len(args) != 1:
         return _builtin(_any, args, kwargs)
     for x in args[0]:
         if x:
@@ -339,7 +358,9 @@ def any(*args, **kwargs):
 
 @standin(builtins.all)
 def all(*args, **kwargs):
-    if len(args) != 1 or kwargs:
+    if kwargs:
+        return _builtin(_all, args, kwargs)
+    if len(args) != 1:
         return _builtin(_all, args, kwargs)
     for x in args[0]:
         if not x:
