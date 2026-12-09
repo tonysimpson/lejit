@@ -952,7 +952,15 @@ struct PsycoObject_s {
     unsigned long mp_serial; /* serial of the block started at the last merge
                                 point: the facts stamped since then are in use
                                 (dispatcher.c:compatible_unused_fact) */
-    pyc_data_t pr;           /* private language-dependent data       */
+    /* the loop head whose merge point began the block being compiled, or
+       NULL, and how many passes of its loop were compiled straight before
+       that block (vcompiler.c:loop_unrolls) */
+    mergepoint_t *loop_from;
+    int loop_passes;
+    /* the merge point being reached is reached from before it, not by a
+       backward jump (pycompiler.c); 0 where not known */
+    char loop_entry;
+    pyc_data_t pr; /* private language-dependent data       */
     /* set when a C call that may block is emitted (psyco_generic_call);
        pycompiler.c clears it before each instruction and tests eval_breaker
        after a CALL_* that set it (breaker_after_call) */
