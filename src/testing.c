@@ -347,6 +347,27 @@ le_inlinable(PyObject *self, PyObject *co)
                            (psyco_mp_flags(mps) & MP_FLAGS_INLINABLE) != 0);
 }
 
+/* for tests: calls to a function are never inlined, so a test can call it
+   compiled whatever its body */
+static PyObject *
+le_not_inlined(PyObject *self, PyObject *f)
+{
+    co_report_t *mps;
+    allocs_asked++;
+    if (!PyFunction_Check(f)) {
+        PyErr_SetString(PyExc_TypeError, "_not_inlined() needs a function");
+        return NULL;
+    }
+    if (le_not_set_up("_not_inlined"))
+        return NULL;
+    mps = psyco_get_merge_points(
+        (PyCodeObject *)PyFunction_GET_CODE(f));
+    if (mps != NULL)
+        psyco_mp_not_inlinable(mps);
+    Py_INCREF(f);
+    return f;
+}
+
 /* for tests: the metas Psyco_DefineModuleFn couldn't register */
 static PyObject *
 le_unregistered_metas(PyObject *self, PyObject *unused)
@@ -786,6 +807,8 @@ DEFINEVAR PyMethodDef le_testing_methods[] = {
      "with a caller, the most at its call sites that inlined the code."},
     {"_inlinable", le_inlinable, METH_O,
      "True if calls to this code object are inlined."},
+    {"_not_inlined", le_not_inlined, METH_O,
+     "The function, its calls never inlined from now on."},
     {"_gen_stacks_check", le_gen_stacks_check, METH_NOARGS,
      "None if generators' stack pool behaves, else AssertionError."},
     {"_unregistered_metas", le_unregistered_metas, METH_NOARGS,

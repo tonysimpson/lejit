@@ -153,6 +153,9 @@ psyco_exact_merge_point(co_report_t *mergepoints, int position);
 
 EXTERNFN int
 psyco_mp_flags(co_report_t *mergepoints);
+/* for tests: calls to the code are never inlined */
+EXTERNFN void
+psyco_mp_not_inlinable(co_report_t *mergepoints);
 /* the weight of an inlinable body (MP_FLAGS_INLINABLE): its instructions
    that aren't light */
 EXTERNFN int

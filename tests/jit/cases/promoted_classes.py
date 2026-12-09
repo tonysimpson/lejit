@@ -201,7 +201,9 @@ def megamorphic_stays():
 
 CASES = [
     ('classes_die', [()], {}),
-    ('classes_die_at_loop_heads', [()], {}),
+    ('classes_die_at_loop_heads', [()],
+     {'warmup': (40, 'its classes go on compiling at the call sites of the '
+                     'loops inlined into one_round for some rounds')}),
     ('classes_die_through_slots', [()], {}),
     ('classes_die_after_inlined_maker', [()],
      {'warmup': (40, 'its classes go on compiling at the call sites in '

@@ -11255,6 +11255,8 @@ psyco_pycompiler_mainloop(PsycoObject *po)
     /* an inlined body's result, returning into the call it was inlined
        for, and that call's LOC_INLINE_CONT */
     vinfo_t *inline_result = NULL, *inline_cont = NULL;
+    /* an inlined level returned in this instruction */
+    bool left_level = false;
 #if LE_CODESTATS
     PsycoObject *cs_saved_owner = cs_owner;
     cs_owner = po;
@@ -11555,6 +11557,22 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                         mp = NULL;
                     code1 = psyco_compile(po, mp, false);
                     goto finished;
+                }
+            }
+            /* code compiled for promoted values may go on in a shared
+               piece once an inlined level's own values are gone: a caller
+               with no merge point after the call would otherwise keep the
+               values' code alive. A block begins here, as at a merge
+               point, though none is registered (psyco_compile). */
+            if (left_level) {
+                left_level = false;
+                if (!is_respawning(po) && le_piece_may_share(&po->vlocals)) {
+                    SAVE_NEXT_INSTR(next_instr);
+                    po->pr.no_replay = 1;
+                    code1 = psyco_compile(po, NULL, true);
+                    if (code1 != NULL)
+                        goto finished;
+                    po->pr.no_replay = 0;
                 }
             }
 
@@ -11876,6 +11894,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                    gone. */
                 inline_result = po->pr.val;
                 inline_cont = cont;
+                left_level = true;
                 po->pr.val = NULL;
                 clear_pseudo_exception(po);
                 need_reference(po, inline_result);

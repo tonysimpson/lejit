@@ -2172,6 +2172,12 @@ psyco_mp_flags(co_report_t *mergepoints)
     return mergepoints->report->flags;
 }
 
+DEFINEFN void
+psyco_mp_not_inlinable(co_report_t *mergepoints)
+{
+    mergepoints->report->flags &= ~MP_FLAGS_INLINABLE;
+}
+
 DEFINEFN int
 psyco_inline_weight(co_report_t *mergepoints)
 {
