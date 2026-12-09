@@ -268,17 +268,21 @@ def final_locals(n):
                    for f in box]
 
 
+INLINED_SNAPSHOT_WHY = (
+    'A frame of an inlined function is a fresh snapshot for each '
+    'request, not updated once it returns (accepted, Tony 9 Dec 2026)')
+
 CASES = [
     ('caller', [(3,)], {}),
     ('property_caller', [(3,)], {}),
     ('traced', [(3,)], {}),
     ('identity', [(3,)], {}),
-    ('across_calls', [(3,)], {}),
+    ('across_calls', [(3,)], {'xfail': INLINED_SNAPSHOT_WHY}),
     ('local_written', [(3,)], {}),
     ('parent_local_written', [(3,)], {}),
     ('locals_seen', [(3,)], {}),
-    ('kept_after_error', [(3,)], {}),
+    ('kept_after_error', [(3,)], {'xfail': INLINED_SNAPSHOT_WHY}),
     ('kept_during_jump_exit', [(3,)], {}),
     ('frames_per_call', [(3,)], {}),
-    ('final_locals', [(3,)], {}),
+    ('final_locals', [(3,)], {'xfail': INLINED_SNAPSHOT_WHY}),
 ]

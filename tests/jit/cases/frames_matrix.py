@@ -227,14 +227,22 @@ def kind_resumed(n):
             [raised_frame(resumed, i, True) for i in range(n)])
 
 
+GEN_SNAPSHOT_WHY = (
+    'A frame of a generator compiled into its loop is a snapshot '
+    'owned by no generator (accepted, Tony 9 Dec 2026)')
+
+INLINED_SNAPSHOT_WHY = (
+    'A frame of an inlined function is a fresh snapshot for each '
+    'request, not updated once it returns (accepted, Tony 9 Dec 2026)')
+
 CASES = [
     ('kind_callee', [(3,)], {}),
-    ('kind_inlined', [(3,)], {}),
+    ('kind_inlined', [(3,)], {'xfail': INLINED_SNAPSHOT_WHY}),
     ('kind_from_ceval', [(3,)], {'interpreted': 'it can call exec'}),
     ('kind_frameless', [(3,)], {'checked': 'needs lejit._core._run_frameless'}),
     ('kind_gen_from_c', [(3,)], {}),
     ('kind_gen_record', [(3,)], {}),
-    ('kind_gen_in_loop', [(3,)], {}),
+    ('kind_gen_in_loop', [(3,)], {'xfail': GEN_SNAPSHOT_WHY}),
     ('kind_catching', [(3,)], {}),
     ('kind_resumed', [(3,)], {}),
 ]

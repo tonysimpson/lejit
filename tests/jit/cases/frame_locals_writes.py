@@ -283,6 +283,10 @@ def coro_body_written(n):
         return steps, e.value
 
 
+GEN_SNAPSHOT_WHY = (
+    'A frame of a generator compiled into its loop is a snapshot '
+    'owned by no generator (accepted, Tony 9 Dec 2026)')
+
 CASES = [
     ('written_then_read', "[(1,), (2,)]", {}),
     ('kept_then_changed', "[(1,), (2,)]", {}),
@@ -299,7 +303,7 @@ CASES = [
     ('cell_written_by_callee', "[(1,), (2,)]", {}),
     ('locals_to_fast', "[(1,), (2,)]", {}),
     ('cell_locals_to_fast', "[(1,), (2,)]", {}),
-    ('gen_body_written', "[(3,)]", {}),
+    ('gen_body_written', "[(3,)]", {'xfail': GEN_SNAPSHOT_WHY}),
     ('gen_body_written_from_c', "[(3,)]", {}),
     ('gen_callee_written', "[(3,)]", {
         'xfail': "a write to a running frame's locals, made while it waits "

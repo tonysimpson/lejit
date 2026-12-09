@@ -615,19 +615,13 @@ psyco_atcompiletime_static_type(PsycoObject *po, vinfo_t *vi, PyObject **out)
    to come is compared, as this level's, unless it waits for this level to
    return. At a merge point of an inlined level
    (mergepoints.c:psyco_site_merge_points) the blocks are those of its call
-   sites and its own place, so nothing else varies but whether each level ran
-   Python, which is taken as so from here on: each caller then tests for a
-   tool after the level returns (resume_if_tracing). */
+   sites and its own place, so nothing else varies. */
 DEFINEFN
 void
 pyc_merge_state(PsycoObject *po)
 {
     if (po->pr.handing_off > po->pr.inline_depth + 1)
         po->pr.handing_off = po->pr.inline_depth + 1;
-    if (po->pr.inline_depth) {
-        po->pr.inline_ran_python = 1;
-        po->pr.inline_saved |= (1 << po->pr.inline_depth) - 1;
-    }
 }
 
 DEFINEFN
@@ -11374,10 +11368,6 @@ psyco_pycompiler_mainloop(PsycoObject *po)
         fine:
             extra_assert(!PycException_Occurred(po));
             psyco_take_shared_tuples(po);
-            /* any instruction's Python, not only a call's, may have asked
-               for the inlined frame */
-            if (po->pr.inline_depth && po->pr.python_call)
-                po->pr.inline_ran_python = 1;
             if ((po->pr.python_call && ((le_op_flags(opcode) & LE_OPF_CALL) ||
                                         po->pr.proxy_write)) ||
                 po->pr.resume_pending) {
@@ -11519,8 +11509,6 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 level_blocks(po, po->pr.next_instr);
 #endif
             /* the parent's flag waits while the frame runs */
-            po->pr.inline_saved |= po->pr.inline_ran_python << depth;
-            po->pr.inline_ran_python = 0;
             Psyco_ForgetClasses(po); /* the arguments' types */
             /* go on with compilation */
             clear_pseudo_exception(po);
@@ -11568,9 +11556,6 @@ psyco_pycompiler_mainloop(PsycoObject *po)
            (inlinable functions have no handlers), or it is a break or
            continue, which its level's loop block takes. */
     unwind_inlined:
-        /* the instruction left by an exception may have run Python */
-        if (po->pr.inline_depth && po->pr.python_call)
-            po->pr.inline_ran_python = 1;
         if (po->pr.inline_depth && !level_catches(po,
 #if LE_HAS_BREAKER_AFTER_BACK_JUMP
                                                   handler_at
@@ -11587,7 +11572,6 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             bool gen = psyco_generator_mode(po) == GENEXPR_INLINED;
             bool ends_loop = level_ends_loop(po);
             bool stop_gives = level_stop_gives(po);
-            bool ran_python;
             if (PycException_Is(po, &EYield)) {
                 /* it yielded: its frame is kept in the loop's generator,
                    and FOR_ITER is compiled again, finding the value
@@ -11595,18 +11579,14 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 vinfo_t *value = po->pr.val;
                 /* made real at its next step, with every level out */
                 bool escape = po->pr.inlgen_escape;
-                bool ran;
                 po->pr.inlgen_escape = 0;
                 po->pr.val = NULL;
                 clear_pseudo_exception(po);
-                if (po->pr.python_call)
-                    po->pr.inline_ran_python = 1;
                 if (escape) {
                     vinfo_decref(value, po);
                     value = NULL;
                 }
                 for (;;) {
-                    ran = po->pr.inline_ran_python;
                     po = psyco_gen_inline_yield(po, value);
                     stack_a = po->vlocals.items + po->pr.stack_base;
                     depth = po->pr.inline_depth;
@@ -11620,19 +11600,11 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                     /* a generator compiled in too, at a yield from of the
                        one that yielded: it pauses there, the value sent
                        in place of what it sends, as ceval leaves it */
-                    po->pr.inline_ran_python =
-                        ((po->pr.inline_saved >> (depth - 1)) & 1) | ran;
-                    po->pr.inline_saved &= ~(1 << (depth - 1));
                     POP_DECREF();
                     PUSH(psyco_vi_None());
                     po->pr.inlgen_place =
                         psyco_gen_inline_yield_from_place(po);
                 }
-                po->pr.inline_saved &= ~1;
-                /* Python it ran may have exposed the consumer's frame */
-                if (ran)
-                    po->pr.resume_pending = 1;
-                po->pr.inline_ran_python = 0;
                 if (escape) {
                     /* FOR_ITER again, from its merge point */
                     po->pr.python_call = 0;
@@ -11643,9 +11615,6 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 need_reference(po, LOC_INLINING);
                 continue;
             }
-            /* a frame object asked for of it is finished when next
-               looked at (frames.c:rec_settle) */
-            ran_python = po->pr.inline_ran_python;
             /* its locals go in order, each block with its own last holder
                (exit_function) */
             if (po->pr.instances && !PsycoCompact_OwnBorrowed(po, NULL))
@@ -11664,21 +11633,15 @@ psyco_pycompiler_mainloop(PsycoObject *po)
 #if LE_HAS_BREAKER_AFTER_BACK_JUMP
             handler_at = -1;
 #endif
-            /* the parent's own flag, and what the frame ran, which may have
-               exposed the parent's frame too */
-            po->pr.inline_ran_python =
-                ((po->pr.inline_saved >> depth) & 1) | ran_python;
-            po->pr.inline_saved &= ~(1 << depth);
             if ((!returned && !stop_gives) || gen) {
                 vinfo_decref(cont, po);
                 cont = NULL;
             }
             if (gen)
                 psyco_gen_inline_ended(po, returned ? po->pr.val : NULL);
-            /* the inlined frame went on interpreted, or ran Python that may
-               have exposed the caller's frame: so may the caller, after the
-               instruction that called it */
-            if (resumed || ran_python)
+            /* the inlined frame went on interpreted: so may the caller,
+               after the instruction that called it */
+            if (resumed)
                 po->pr.resume_pending = 1;
             resumed = 0; /* the caller's handlers are still to run */
 

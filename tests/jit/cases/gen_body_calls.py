@@ -331,9 +331,13 @@ def recursion(n):
             run(lambda: [y for y in deep_forever(range(n))])[:2]]
 
 
+GEN_SNAPSHOT_WHY = (
+    'A frame of a generator compiled into its loop is a snapshot '
+    'owned by no generator (accepted, Tony 9 Dec 2026)')
+
 CASES = [
     ('raises', [(5,)], {}),
-    ('frames', [(3,)], {}),
+    ('frames', [(3,)], {'xfail': GEN_SNAPSHOT_WHY}),
     ('traced', [(4,)], {}),
     ('trace_in_callee', [(3,)], {}),
     ('profiled', [(4,)], {}),

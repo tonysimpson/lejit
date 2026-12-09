@@ -164,6 +164,10 @@ def current_frames():
     return _middle_of_current()
 
 
+INLINED_SNAPSHOT_WHY = (
+    'A frame of an inlined function is a fresh snapshot for each '
+    'request, not updated once it returns (accepted, Tony 9 Dec 2026)')
+
 CASES = [
     ('depth_names', "[(4,)]", {}),
     ('audited_names', [(2,)], {}),
@@ -175,5 +179,5 @@ CASES = [
     ('too_deep', "[()]", {}),
     ('finaliser_caller', "[()]", {}),
     ('traceback_frames', "[([1],)]", {}),
-    ('current_frames', [()], {}),
+    ('current_frames', [()], {'xfail': INLINED_SNAPSHOT_WHY}),
 ]

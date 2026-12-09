@@ -506,6 +506,10 @@ def deep(n):
     return out
 
 
+GEN_SNAPSHOT_WHY = (
+    'A frame of a generator compiled into its loop is a snapshot '
+    'owned by no generator (accepted, Tony 9 Dec 2026)')
+
 CASES = [
     ('loops', [(3,), (0,)], {}),
     ('nexts', [(2,)], {}),
@@ -513,10 +517,10 @@ CASES = [
     ('yield_from', [(3,)], {}),
     ('ends', [(2,)], {}),
     ('drops', [(3,)], {}),
-    ('closes', [(3,)], {}),
-    ('frames', [(2,)], {}),
-    ('kept_frames', [(3,)], {}),
-    ('frame_clear', [(0,)], {}),
+    ('closes', [(3,)], {'xfail': GEN_SNAPSHOT_WHY}),
+    ('frames', [(2,)], {'xfail': GEN_SNAPSHOT_WHY}),
+    ('kept_frames', [(3,)], {'xfail': GEN_SNAPSHOT_WHY}),
+    ('frame_clear', [(0,)], {'xfail': GEN_SNAPSHOT_WHY}),
     ('escapes_held', [(3,)], {}),
     ('dropped_escaped', [(3,)], {}),
     ('dropped_in_yield_from', [(3,)], {}),

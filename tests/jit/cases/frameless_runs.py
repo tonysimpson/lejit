@@ -334,8 +334,13 @@ def subinterpreter(n):
     return out
 
 
+INLINED_SNAPSHOT_WHY = (
+    'A frame of an inlined function is a fresh snapshot for each '
+    'request, not updated once it returns (accepted, Tony 9 Dec 2026)')
+
 CASES = [
-    ('chain', [(5,)], {'checked': 'needs lejit._core._run_frameless'}),
+    ('chain', [(5,)], {'xfail': INLINED_SNAPSHOT_WHY,
+                       'checked': 'needs lejit._core._run_frameless'}),
     ('nested', [(4,)], {'checked': 'needs lejit._core._run_frameless'}),
     ('exceptions', [(3,)], {'checked': 'needs lejit._core._run_frameless'}),
     ('outlives', [(3,)], {'checked': 'needs lejit._core._run_frameless'}),

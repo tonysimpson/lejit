@@ -10,6 +10,7 @@ c_entries.recursion_through_c                      3.7,3.8,3.9,3.10,3.12,3.13,3.
 callable_instances.replaced_on_class               3.13,3.14                          not looked at yet
 callable_instances.tracebacks                      3.14,3.16                          not looked at yet
 caller_locals.by_other_names                       3.11,3.12                          not looked at yet
+caller_locals.calls_operators                      3.15                               an inlined function's frame is made anew for each request (Tony, 9 Dec 2026)
 caller_locals.dead_values_in_loop                  3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 caller_locals.repercent                            3.9,3.10,3.11,3.12,3.13            not looked at yet
 caller_locals.with_args                            3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
@@ -39,6 +40,7 @@ coro_async_with.handler_lasti                      3.14,3.16                    
 coro_cpython_throws.thrown_down                    3.15                               not looked at yet
 coro_iterable.with_asyncio                         3.12                               not looked at yet
 coro_keywords.recursion                            3.7,3.8                            the last level under the recursion limit is the real call, which builds its **kw dict as CPython does
+coro_made.recursion                                3.15                               an inlined function's frame is made anew for each request (Tony, 9 Dec 2026)
 coro_starts.handler_resumed                        3.12,3.14,3.15                     gc's listers hand the coroutines holding compact objects to ceval, which builds their frames
 coro_starts.origins                                3.14                               not looked at yet
 coro_starts.threads                                3.10,3.11,3.12,3.13,3.14,3.16      not looked at yet (varies with thread timing)
@@ -71,6 +73,8 @@ frame_c_api.lines_from_c                           3.14,3.15,3.16               
 frame_c_api.seen_here                              3.12                               not looked at yet (seen on CI's 3.12 image, not on pyenv's)
 frame_c_api.two_down                               3.12                               not looked at yet (seen on CI's image, not on pyenv's)
 frame_function.outer                               3.14,3.15,3.16                     not looked at yet
+frame_functions.passed_in                          3.15                               an inlined function's frame is made anew for each request (Tony, 9 Dec 2026)
+frame_functions.through_calls                      3.15                               an inlined function's frame is made anew for each request (Tony, 9 Dec 2026)
 frame_identity.getframe_arguments                  3.12,3.13,3.14,3.15,3.16           not looked at yet
 frame_identity.run_generator_frame                 3.14,3.16                          not looked at yet
 frame_identity.run_mid_call                        3.14                               not looked at yet
@@ -78,24 +82,33 @@ frame_identity.trace_kept_caller                   3.14                         
 frame_locals_writes.cell_locals_to_fast            3.12                               a read of f_locals of a frame with a cell makes one object more a call; not looked at yet
 frame_locals_writes.cell_read                      3.12                               a read of f_locals of a frame with a cell makes one object more a call; not looked at yet
 frame_locals_writes.cell_written                   3.12                               a read of f_locals of a frame with a cell makes one object more a call; not looked at yet
+frame_locals_writes.gen_body_written               3.7                                an inlined function's frame is made anew for each request (Tony, 9 Dec 2026)
 frame_locals_writes.gen_callee_written             3.12,3.13,3.14,3.15                a generator's frame object ended by ceval from compiled code gets the compiled caller's frame object as f_back, after ceval made the real caller's
 frame_size.big_namedtuple                          3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 frameless_entries.getattr_deletes_itself           3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 frameless_entries.names_not_identical              3.7,3.8,3.9,3.10,3.11,3.12         not looked at yet
 frameless_entries.other_globals                    3.13,3.14                          not looked at yet
 frameless_entries.thread_generator_frames          3.14,3.15,3.16                     not looked at yet
+frames.call_back_chain                             3.15                               an inlined function's frame is made anew for each request (Tony, 9 Dec 2026)
 frames.current_frames                              3.11,3.12,3.13,3.14,3.16           not looked at yet
+frames.depth_names                                 3.15                               an inlined function's frame is made anew for each request (Tony, 9 Dec 2026)
 frames.make_namedtuple                             3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
+frames_matrix.kind_gen_from_c                      3.7                                an inlined function's frame is made anew for each request (Tony, 9 Dec 2026)
 frames_seen_from_c.attr_line                       3.11,3.12,3.13,3.14,3.16           not looked at yet (its inlined frame's frame object, which was never let go, is now made each call, with one allocation more than plain's, as inlined_frames.identity)
 frames_seen_from_c.back_names_kept_and_dropped     3.10,3.11,3.12,3.13,3.14           sys._getframe emulates the compiled callee out of the frame it gives (frames.c:visit_link_frame), where CPython makes no frame object for it
 frames_seen_from_c.c_warning_module                3.14,3.16                          not looked at yet
 frames_seen_from_c.c_warning_places                3.10,3.11,3.14,3.16                not looked at yet
 frames_seen_from_c.caller_module_name              3.14,3.15,3.16                     not looked at yet
+frames_seen_from_c.caught_middle                   3.15                               an inlined function's frame is made anew for each request (Tony, 9 Dec 2026)
+frames_seen_from_c.getframe_returned               3.15                               an inlined function's frame is made anew for each request (Tony, 9 Dec 2026)
 frames_seen_from_c.getframe_through                3.11,3.13,3.14,3.16                not looked at yet
 frames_seen_from_c.init_frames_caller              3.13,3.14                          not looked at yet
+frames_seen_from_c.kw_call_chain                   3.15                               an inlined function's frame is made anew for each request (Tony, 9 Dec 2026)
 frames_seen_from_c.lasti_through_c                 3.14                               not looked at yet
 frames_seen_from_c.lineno_chain                    3.11,3.12,3.13,3.14,3.15,3.16      not looked at yet
 frames_seen_from_c.module_of_made_objects          3.12,3.13,3.14,3.15,3.16           not looked at yet
+frames_seen_from_c.pos_call_chain                  3.15                               an inlined function's frame is made anew for each request (Tony, 9 Dec 2026)
+frames_seen_from_c.raised_back_names_interpreted   3.15                               an inlined function's frame is made anew for each request (Tony, 9 Dec 2026)
 frames_seen_from_c.replaced_functions              3.14,3.16                          not looked at yet
 frames_seen_from_c.trim_arity_case                 3.14,3.16                          not looked at yet
 frames_seen_from_c.warn_stacklevel                 3.14,3.15,3.16                     not looked at yet
@@ -113,8 +126,10 @@ freeing.unscanned_freed_in_subinterpreter          3.14,3.15,3.16               
 function_watchers.annotated_inner                  3.15,3.16                          not looked at yet
 function_watchers.watched                          3.15,3.16                          not looked at yet
 gen_block_params.param_referents                   3.13,3.14,3.15,3.16                gc.get_referents() of a paused generator, as before generators kept blocks; not looked at yet
+gen_bodies.for_recursion_limit                     3.15                               an inlined function's frame is made anew for each request (Tony, 9 Dec 2026)
 gen_bodies.from_outside                            3.13                               not looked at yet
 gen_bodies.many_types                              3.14,3.15,3.16                     not looked at yet
+gen_bodies.recursion_limit                         3.15                               an inlined function's frame is made anew for each request (Tony, 9 Dec 2026)
 gen_body_calls.collects                            3.10,3.11                          not looked at yet (as for gc.collect() in the body itself)
 gen_body_calls.realised                            3.14,3.16                          not looked at yet (as for a frame asked for in the body itself)
 gen_chain_steps.depth                              3.7,3.8,3.9,3.10,3.12,3.13,3.14,3.15,3.16 RecursionError comes past the limit at a depth mark bigger levels before placed (accepted), so more levels run
@@ -124,15 +139,18 @@ gen_chain_steps.thrown                             3.10,3.11,3.12,3.13,3.14,3.16
 gen_chain_steps.too_deep                           3.10,3.11,3.12,3.13,3.14,3.16      not looked at yet
 gen_direct.locals_written                          3.12,3.13,3.14,3.15,3.16           not looked at yet
 gen_direct.over_sequences                          3.15,3.16                          not looked at yet
+gen_direct.recursion_limit                         3.15                               an inlined function's frame is made anew for each request (Tony, 9 Dec 2026)
 gen_direct.send_tracing                            3.12,3.13                          not looked at yet
 gen_frames_freeing.paused_after_write_through_free 3.7,3.13,3.15                      each round compiles new code: what preparing it makes outside the compile (le_code_prepare's bytes, the code's weak reference, code buffers) is counted
 gen_frames_freeing.paused_through_free             3.7,3.15                           each round compiles new code: what preparing it makes outside the compile (le_code_prepare's bytes, the code's weak reference, code buffers) is counted
-gen_frames_locals.body_sees_itself                 3.11,3.14                          reading f_locals hands the frame to ceval, which builds the frame it goes on with
+gen_frames_locals.body_sees_itself                 3.11,3.14,3.15                     reading f_locals hands the frame to ceval, which builds the frame it goes on with
 gen_functions.arguments_freed                      3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 gen_functions.early_stop                           3.14,3.15,3.16                     not looked at yet
 gen_loops_handlers.frames_in_handler               3.11,3.12,3.13,3.14,3.16           a frame asked for in a generator compiled into its loop is made on its own, then the generator around it, where CPython's frame object comes with its generator
+gen_loops_handlers.handler_raises                  3.15                               an inlined function's frame is made anew for each request (Tony, 9 Dec 2026)
 gen_loops_handlers.nested_handlers                 3.12,3.13                          a generator's frame object ended by ceval from compiled code gets the compiled caller's frame object as f_back, after ceval made the real caller's
 gen_loops_inlined.filter_kinds                     3.11,3.12,3.13,3.14,3.15,3.16      not looked at yet (as many_kinds)
+gen_loops_inlined.frames                           3.15                               an inlined function's frame is made anew for each request (Tony, 9 Dec 2026)
 gen_loops_inlined.keeps_alive                      3.11,3.14,3.16                     an inlined frame asked for has its caller's frame made with it (frames.c:visit_link_frame), where CPython makes that when f_back is read
 gen_loops_inlined.many_kinds                       3.11,3.12,3.13,3.14,3.15,3.16      not looked at yet
 gen_loops_inlined.via_inspect                      3.14,3.16                          an inlined frame asked for has its caller's frame made with it (frames.c:visit_link_frame), where CPython makes that when f_back is read
@@ -140,6 +158,7 @@ gen_virtual.closes                                 3.14                         
 gen_virtual.dropped_in_yield_from                  3.14,3.16                          not looked at yet
 gen_virtual.escapes_held                           3.12,3.13,3.14,3.16                not looked at yet
 gen_virtual.frame_clear                            3.11,3.12,3.13,3.14,3.16           not looked at yet
+gen_virtual_chains.frames                          3.15                               an inlined function's frame is made anew for each request (Tony, 9 Dec 2026)
 gen_virtual_chains.kept_frames                     3.14,3.16                          not looked at yet
 gen_virtual_chains.local_resume_events             3.12,3.13                          a generator paused in the arguments of a C method call (leaf's got.append((yield ...))) stores the bound method in its frame as an object, where CPython keeps the method and its self apart
 gen_virtual_chains.raises                          3.10,3.11,3.12,3.13,3.14,3.16      since compact tuples: a list of tuples goes compact in a generator body, which frees no region (not looked at further)
@@ -154,13 +173,16 @@ globals_cache.reused_addresses                     3.7,3.8,3.9,3.10,3.11,3.12,3.
 globals_cache.store_then_respawn                   3.15,3.16                          not looked at yet
 globals_cache.unknown_in_both                      3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet (3.10: seen on CI's image, not on pyenv's)
 hook_resumes.stack_charged                         3.10,3.11,3.12,3.13                not looked at yet
+inline_loops.breaker_in_loop                       3.15                               an inlined function's frame is made anew for each request (Tony, 9 Dec 2026)
 inline_loops.frame_lines                           3.15                               an inlined frame asked for has its caller's frame made with it (frames.c:visit_link_frame), where CPython makes that when f_back is read
+inline_loops.frames_in_loop                        3.15                               an inlined function's frame is made anew for each request (Tony, 9 Dec 2026)
 inline_loops.recursion_limit                       3.15                               its RecursionError comes past the limit once the mark has moved for levels of another size (mechanisms/recursion.h), so its traceback is longer
 inlined_frames.caller                              3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 inlined_frames.identity                            3.11,3.12,3.13,3.14,3.15,3.16      not looked at yet
 inlined_frames.local_written                       3.14,3.15,3.16                     not looked at yet
 inlined_frames.locals_seen                         3.14,3.16                          not looked at yet
 inlined_globals.deleted                            3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
+inlined_globals.frames                             3.7                                an inlined function's frame is made anew for each request (Tony, 9 Dec 2026)
 inlined_globals.own_globals                        3.13,3.14                          not looked at yet
 inlining.special_tracebacks                        3.14,3.16                          not looked at yet, as callable_instances.tracebacks
 instance_consumers.replaced                        3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 replacing a class's __iter__ each round: iter(x) of such a class alone makes as many more
@@ -205,6 +227,7 @@ monitoring_changes.local_events_on_inner           3.15                         
 monitoring_changes.thread_traces_all               3.14,3.16                          not looked at yet
 monitoring_changes.thread_turns_on_monitoring      3.12,3.13,3.14,3.15,3.16           not looked at yet
 monitoring_changes.written_after_tracing           3.14,3.15,3.16                     not looked at yet
+moved_return_address.frames_distinct               3.15                               an inlined function's frame is made anew for each request (Tony, 9 Dec 2026)
 opcode_forms.function_attributes                   3.15,3.16                          not looked at yet
 opcode_forms.imports                               3.10,3.11,3.12,3.13,3.14,3.16      not looked at yet
 own_cells.del_cell                                 3.14,3.15,3.16                     not looked at yet
@@ -222,6 +245,7 @@ promoted_classes.classes_die_at_loop_heads         3.14                         
 promoted_classes.classes_die_through_slots         3.14                               not looked at yet
 promoted_classes.collected_while_running           3.13,3.14                          not looked at yet
 qualified_type_errors.repeated_keyword             3.15,3.16                          not looked at yet
+recursion.inlined_levels_counted                   3.15                               an inlined function's frame is made anew for each request (Tony, 9 Dec 2026)
 recursion.limit_just_past_depth                    3.7,3.8,3.9,3.10                   not looked at yet
 recursion.overflow_handled_twice                   3.16                               not looked at yet
 recursion.same_depth_every_way                     3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 RecursionError comes past the limit at a depth mark bigger levels before placed (accepted), so more levels run
