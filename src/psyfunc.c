@@ -445,8 +445,7 @@ kwargs_virtual(PsycoObject *po, PyObject *kwnames, vinfo_t **kwargs,
         values[i] = kwargs[left[i]];
     }
     d = PsycoDict_ShapedDisplay(po, keys, values, (int)nleft);
-    for (i = 0; i < nleft; i++)
-        vinfo_decref(keys[i], po);
+    for (i = 0; i < nleft; i++) vinfo_decref(keys[i], po);
     return d;
 }
 
@@ -2052,8 +2051,8 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     po->pr.ex_keywords = 0;
     po->pr.ex_method = 0;
 
-    /* a generator is run only by a consumer that knows it
-       (psyco_call_genexpr): until then it is a pending generator, of a
+    /* a generator is run only by a for loop that steps it
+       (psyco_gen_inline_next): until then it is a pending generator, of a
        function known now or still virtual, whose arguments bind here; a
        coroutine too, where it is awaited at once (psyco_coro_start). Any
        other coroutine is made here (coro_make). */
@@ -2294,8 +2293,10 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         /* a level that could pass the recursion limit is the real call
            instead, whose entry counts it and tests the limit as ceval's
            does (mechanisms/recursion.h:le_depth_t); one CPython counts
-           untested isn't tested */
-        if (checked > 0 && !refused && entered && !untested)
+           untested isn't tested, nor a standin's, which stands for C that
+           counts no level (frames.c:le_walk_next skips it) */
+        if (checked > 0 && !refused && entered && !untested &&
+            !le_standin_code(co))
             refused = runtime_condition_f(po, psyco_depth_low(po, 1));
 #if LE_HAS_EX_CALL_SKIPS_RECURSION_TEST
         /* the frame isn't entered through LeCode_Run, so no other frame
@@ -2353,9 +2354,10 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         /* the **kwargs dict the binding made virtual is made real: the
            callee's entry takes no virtual dict */
         if (held >= 0 && (co->co_flags & CO_VARKEYWORDS)) {
-            vinfo_t *kd = fncall.inputvinfos->items[
-                INDEX_LOC_LOCALS_PLUS + co->co_argcount +
-                co->co_kwonlyargcount + ((co->co_flags & CO_VARARGS) ? 1 : 0)];
+            vinfo_t *kd = fncall.inputvinfos
+                              ->items[INDEX_LOC_LOCALS_PLUS + co->co_argcount +
+                                      co->co_kwonlyargcount +
+                                      ((co->co_flags & CO_VARARGS) ? 1 : 0)];
             if (kd != NULL && PsycoDict_IsShaped(kd) && !compute_vinfo(kd, po))
                 held = -1;
         }
@@ -2547,11 +2549,11 @@ pending_untested(vinfo_t *vgen)
 }
 
 /* The frame of the pending generator 'vgen' bound in 'fncall', from its
-   parameters' values: 'mode', 'acc', 'comp' and 'key' in the GENEXPR slots
-   (pycheader.h). 1, or -1 on an error. */
+   parameters' values: 'mode' and 'acc' in the GENEXPR slots (pycheader.h).
+   1, or -1 on an error. */
 static int
 genexpr_bind(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
-             vinfo_t *comp, struct fncall_arg_s *fncall)
+             struct fncall_arg_s *fncall)
 {
     vinfo_t *vfunc = vgen->array->items[iGENEXPR_FUNC];
     vinfo_t *args = vgen->array->items[iGENEXPR_ARGS];
@@ -2562,11 +2564,11 @@ genexpr_bind(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
     vinfo_t **frees = NULL;
     int nfrees = PyCode_GetNumFree(co), r;
 
-    /* each checked by the consumer (psyco_genexpr_fusable) */
+    /* each checked by the caller (pending_runnable) */
     if (nfrees != 0 && load_frees(po, vfunc, nfrees, freebuf, &frees) != 1)
         psyco_fatal_msg("generator closure");
     /* compact instances, lists and iterators go into a generator inlined
-       in its loop as into an inlined call; into a consumer's fused body
+       in its loop as into an inlined call; into a coroutine's body
        compiled apart, compact instances go as into such a callee
        (psyco_call_pyfunc), virtual ones made compact */
     if (!(mode == GENEXPR_INLINED
@@ -2578,16 +2580,11 @@ genexpr_bind(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
                                                  PsycoInstance_IsCompact)) ||
         !fncall_init(fncall, co, nfrees))
         psyco_fatal_msg("generator call");
-    /* fixed: the fused code reads it at compile time (pycompiler.c), so a
-       snapshot for another consumer must not match by un-promoting it */
+    /* fixed: the compiled code reads it at compile time (pycompiler.c), so
+       a snapshot for another mode must not match by un-promoting it */
     vmode = vinfo_new(CompileTime_NewSk(sk_new(mode, SkFlagFixed)));
     extra[0] = vmode;
     extra[1] = acc;
-    if (comp != NULL)
-        vinfo_incref(comp);
-    else
-        comp = psyco_vi_Zero();
-    extra[2] = comp;
     if (callee_builtins(po, vfunc, vglobals, false, &vbuiltins) != 1)
         psyco_fatal_msg("generator builtins");
     r = fncall_bind(fncall, po, vglobals, vbuiltins,
@@ -2597,19 +2594,17 @@ genexpr_bind(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
     if (r == 0)
         psyco_fatal_msg("generator arguments");
     vinfo_decref(vmode, po);
-    vinfo_decref(comp, po);
     vinfo_decref(vbuiltins, po);
     return r;
 }
 
-/* Run a pending generator (PsycoGenexpr_New) for its consumer: its code
-   compiled with 'mode' and 'acc' in the two GENEXPR slots (pycheader.h),
-   called like a function of its arguments, returning the consumer's result
-   as a new reference. */
+/* Run a pending coroutine (PsycoGenexpr_New) awaited as soon as it is
+   made: its code compiled with GENEXPR_DIRECT and 'acc' in the GENEXPR
+   slots (pycheader.h), called like a function of its arguments, returning
+   the await's value as a new reference. */
 DEFINEFN
 vinfo_t *
-psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
-                   vinfo_t *comp)
+psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, vinfo_t *acc)
 {
     vinfo_t *vfunc = vgen->array->items[iGENEXPR_FUNC];
     PyCodeObject *co = pending_code(vgen);
@@ -2618,19 +2613,17 @@ psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
     PsycoObject *mypo;
     Source *sources;
     int argcount;
-    int through_c, held;
+    int held;
     /* zeroed: gcc can't see that psyco_fatal_msg doesn't return */
     struct fncall_arg_s fncall = {0};
 
-    if (genexpr_bind(po, vgen, mode, acc, comp, &fncall) < 0)
+    if (genexpr_bind(po, vgen, GENEXPR_DIRECT, acc, &fncall) < 0)
         return NULL;
 
-    /* as psyco_call_pyfunc's non-inlining call; CPython runs the body from
-       C, its consumer's, but awaits a coroutine with no C between. Where
-       the call that made it counted its frame untested, so does its await,
-       as ceval's SEND does. */
+    /* as psyco_call_pyfunc's non-inlining call: CPython awaits a coroutine
+       with no C between. Where the call that made it counted its frame
+       untested, so does its await, as ceval's SEND does. */
     result = NULL;
-    through_c = mode != GENEXPR_DIRECT ? LE_C_CONSUMER : LE_C_NONE;
     /* this frame's instances stay compact across the body, as across a
        compiled call, and are checked after it */
     held = PsycoInstance_MakeCompact(po, &po->vlocals);
@@ -2643,15 +2636,14 @@ psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
         return NULL;
     }
     vts = load_tstate(po);
-    if (vts != NULL && enter_maybe_untested(
-                           po, vts, through_c,
-                           mode == GENEXPR_DIRECT && pending_untested(vgen))) {
+    if (vts != NULL &&
+        enter_maybe_untested(po, vts, LE_C_NONE, pending_untested(vgen))) {
         vinfo_decref(vts, po);
         vts = NULL;
         Psyco_ForgetClasses(po);
         mypo = psyco_build_frame(po, &fncall, po->pr.auto_recursion, &sources);
         if (mypo == NULL) {
-            psyco_c_level_leave(po, through_c);
+            psyco_c_level_leave(po, LE_C_NONE);
             psyco_virtualize_exception(po);
         }
         else {
@@ -2659,9 +2651,9 @@ psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
             if (held)
                 mypo->pr.instances = 1;
             codebuf = compile_callee(mypo, co);
-            po->call_coro = mode == GENEXPR_DIRECT;
+            po->call_coro = 1;
             result = psyco_call_psyco(po, codebuf, le_returns_of(co), sources,
-                                      argcount, through_c, vfunc);
+                                      argcount, LE_C_NONE, vfunc);
             po->call_coro = 0;
             PyMem_FREE(sources);
             if (result != NULL && held &&
@@ -2957,11 +2949,8 @@ psyco_gen_make_compact(PsycoObject *po, vinfo_t *vgen)
     le_layout_t *layout;
     int i, n, r;
     bool ok = true;
-    /* one of LeJIT's own over an iterator is made that iterator
-       (pfuncobject.c:compute_genexpr) */
     if (vfunc == NULL || args == NULL ||
-        (n = PsycoTuple_Load(args)) != code_nparams(co) ||
-        PsycoIter_HelperCode(co))
+        (n = PsycoTuple_Load(args)) != code_nparams(co))
         return 0;
     /* a coroutine whose origin CPython would record, or that a wrapper
        would get, is made real by CPython's call (GS 31), behind the call
@@ -3770,16 +3759,8 @@ pending_runnable(PsycoObject *po, vinfo_t *v)
     return true;
 }
 
-DEFINEFN
-bool
-psyco_genexpr_fusable(PsycoObject *po, vinfo_t *v)
-{
-    return pending_runnable(po, v) &&
-           (pending_code(v)->co_flags & CO_GENERATOR) &&
-           psyco_is_fusable_generator(pending_code(v));
-}
-
-/* whether a type site in the fused code of 'v' (fusable) has seen too
+/* whether a type site in the compiled code of pending generator 'v' has
+   seen too
    many types (mergepoints.h:psyco_fuse_stopped), tested at run time: read
    now, the flag could change between a compile and its replay */
 static int
@@ -3798,27 +3779,6 @@ fuse_stopped(PsycoObject *po, vinfo_t *v)
     if (cc == CC_ERROR)
         return -1;
     return runtime_condition_f(po, cc);
-}
-
-/* the fused body is the generator's frame: a tracer, or another eval
-   hook, must see it */
-DEFINEFN
-int
-psyco_genexpr_fuse(PsycoObject *po, vinfo_t *v)
-{
-    int on;
-    vinfo_t *vts;
-    if (!psyco_genexpr_fusable(po, v))
-        return 0;
-    vts = load_tstate(po);
-    if (vts == NULL)
-        return -1;
-    on = call_refused(po, vts, pending_code(v));
-    vinfo_decref(vts, po);
-    if (on)
-        return on < 0 ? -1 : 0;
-    on = fuse_stopped(po, v);
-    return on < 0 ? -1 : !on;
 }
 
 /***************************************************************/
@@ -4098,8 +4058,8 @@ gen_inlinable(PsycoObject *po, vinfo_t *vgen)
     return 1;
 }
 
-/* The first step of 'vgen' (gen_inlinable): its frame bound as for a
-   fused consumer (psyco_call_genexpr) and entered as an inlined call's
+/* The first step of 'vgen' (gen_inlinable): its frame bound
+   (genexpr_bind) and entered as an inlined call's
    (pycompiler.c, EInline), which compiles its code from the start;
    'vgen' becomes the loop's inlined generator, running. -1 with EInline
    raised, or with an exception. */
@@ -4111,7 +4071,7 @@ gen_inline_start(PsycoObject *po, vinfo_t *vgen)
     vinfo_t *acc = psyco_vi_Zero(), *v;
     /* zeroed: gcc can't see that psyco_fatal_msg doesn't return */
     struct fncall_arg_s fncall = {0};
-    int r = genexpr_bind(po, vgen, GENEXPR_INLINED, acc, NULL, &fncall);
+    int r = genexpr_bind(po, vgen, GENEXPR_INLINED, acc, &fncall);
     vinfo_decref(acc, po);
     if (r < 0)
         return -1;
@@ -4182,7 +4142,7 @@ psyco_gen_inline_stepped(PsycoObject *po)
    is, or with an exception; 0 where it isn't, to step it as usual. Not
    while tracing or under another eval hook, which would see the
    generator's frame, nor once a type site in its code has seen too many
-   types (fuse_stopped), as psyco_genexpr_fuse. */
+   types (fuse_stopped). */
 DEFINEFN int
 psyco_gen_inline_next(PsycoObject *po, vinfo_t *vgen, vinfo_t **out)
 {
@@ -4317,19 +4277,6 @@ inlgen_pause(PsycoObject *po, vinfo_t *vgen, vinfo_t *vframe)
     le_layout_t *layout;
     vinfo_array_t *args;
     psyco_assert(place >= 0 && !psyco_gen_inline_at_loop(vgen));
-    if (PsycoIter_HelperCode(co)) {
-        /* one of LeJIT's own over an iterator becomes that iterator, which
-           its first local holds, at its sequence's index, the second */
-        vinfo_t *it = PsycoIter_HelperReal(
-            po, co, *psyco_gen_inline_local(vgen, 0),
-            co->co_nlocals > 2 ? *psyco_gen_inline_local(vgen, 1) : NULL,
-            true);
-        if (it == NULL)
-            return false;
-        vinfo_array_shrink(po, vgen, 0);
-        vinfo_move(po, vgen, it);
-        return true;
-    }
     depth = (int)inlgen_fixed(vgen, iINLGEN_DEPTH);
     n = nplus + depth;
     /* paused at its YIELD_VALUE, or at its YIELD_FROM, where ceval runs

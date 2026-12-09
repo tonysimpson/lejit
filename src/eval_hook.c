@@ -353,7 +353,6 @@ le_gen_pause_compile(PyCodeObject *co, le_code_extra_t *x, PyObject *globals,
     return (PyObject *)codebuf;
 }
 
-
 #if ALL_CHECKS
 DEFINEVAR long le_stat_gen_throws;
 #endif
@@ -1146,7 +1145,6 @@ le_entry_install(void)
         probes = stack_probes_load();
         if (probes != NULL) {
             plain_call = stack_probe_level(probes, "call_");
-            plain_step[LE_C_CONSUMER] = stack_probe_level(probes, "sum_");
             plain_step[LE_C_NEXT] = stack_probe_level(probes, "next_");
             plain_step[LE_C_SEND] = stack_probe_level(probes, "send_");
             plain_step[LE_C_EX_METHOD] = stack_probe_level(probes, "ex_");
@@ -1178,13 +1176,12 @@ le_entry_install(void)
         long lejit_call = stack_probe_level(probes, "call_");
         long lejit_step[LE_C_WAYS];
         int way;
-        lejit_step[LE_C_CONSUMER] = lejit_step[LE_C_EX_METHOD] =
-            stack_probe_level(probes, "sum_");
+        lejit_step[LE_C_EX_METHOD] = stack_probe_level(probes, "sum_");
         lejit_step[LE_C_NEXT] = stack_probe_level(probes, "next_");
         lejit_step[LE_C_SEND] = stack_probe_level(probes, "send_");
         if (lejit_call > 0 && plain_call > lejit_call)
             le_c_entry_charge = plain_call - lejit_call;
-        for (way = LE_C_CONSUMER; way < LE_C_WAYS; way++)
+        for (way = LE_C_NEXT; way < LE_C_WAYS; way++)
             if (lejit_step[way] > 0 && plain_step[way] > lejit_step[way])
                 le_c_step_charge[way] = plain_step[way] - lejit_step[way];
         /* probes is held for good: its functions and class are in

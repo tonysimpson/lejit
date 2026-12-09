@@ -2047,7 +2047,7 @@ traceback_at(PsycoObject *po, int lasti)
 {
     int lineno;
     /* LeJIT's own code stands for no frame */
-    if (PsycoIter_HelperCode(po->pr.co) || le_standin_code(po->pr.co))
+    if (le_standin_code(po->pr.co))
         return;
     lineno = PyCode_Addr2Line(po->pr.co, lasti);
     /* the frame_obj word, given when this frame catches the exception, so
@@ -5616,60 +5616,6 @@ PycException_AtRunTime(PsycoObject *po)
     return true;
 }
 
-/* dict_merge_from_seq2's step on 'item', the item at 'index', into 'd':
-   a list or tuple of two is its key and value. Anything else goes through
-   CPython's own loop, after 'index' pairs into a dict of their own, so
-   its errors say which item it was. 0, or -1 with an exception. */
-static int
-cimpl_dict_item(PyObject *d, PyObject *item, Py_ssize_t index)
-{
-    PyObject *seq, *own, *mark, *pair, *key, *value;
-    Py_ssize_t pos = 0, n, k;
-    int r;
-    if (PyTuple_CheckExact(item) || PyList_CheckExact(item)) {
-        n = PySequence_Fast_GET_SIZE(item);
-        if (n != 2) {
-            PyErr_Format(PyExc_ValueError, LE_MSG_DICT_ITEM_LENGTH, index, n);
-            return -1;
-        }
-        key = PySequence_Fast_GET_ITEM(item, 0);
-        value = PySequence_Fast_GET_ITEM(item, 1);
-        Py_INCREF(key);
-        Py_INCREF(value);
-        r = PyDict_SetItem(d, key, value);
-        Py_DECREF(key);
-        Py_DECREF(value);
-        return r;
-    }
-    /* (mark, None) * index, then the item, into a dict of their own:
-       'mark', a new object, is no key the item can have */
-    mark = PyObject_CallObject((PyObject *)&PyBaseObject_Type, NULL);
-    own = mark == NULL ? NULL : PyDict_New();
-    seq = own == NULL ? NULL : PyList_New(index + 1);
-    pair = seq == NULL ? NULL : PyTuple_Pack(2, mark, Py_None);
-    if (pair == NULL) {
-        Py_XDECREF(seq);
-        Py_XDECREF(own);
-        Py_XDECREF(mark);
-        return -1;
-    }
-    for (k = 0; k < index; k++) {
-        Py_INCREF(pair);
-        PyList_SET_ITEM(seq, k, pair);
-    }
-    Py_INCREF(item);
-    PyList_SET_ITEM(seq, index, item);
-    Py_DECREF(pair);
-    r = PyDict_MergeFromSeq2(own, seq, 1);
-    Py_DECREF(seq);
-    while (r == 0 && PyDict_Next(own, &pos, &key, &value))
-        if (key != mark)
-            r = PyDict_SetItem(d, key, value);
-    Py_DECREF(own);
-    Py_DECREF(mark);
-    return r;
-}
-
 /* 'kind' a generators.h le_gen_kind_t */
 static void
 cimpl_generator_stop(long kind)
@@ -6722,10 +6668,9 @@ psyco_generator_mode(PsycoObject *po)
 static bool
 value_goes_interpreted(vinfo_t *v)
 {
-    return !(
-        is_pseudo_exception_tuple(v) ||
-        (PsycoInlineGen_Check(v) &&
-         (PsycoInlineGen_Place(v) < 0 || psyco_gen_inline_at_loop(v))));
+    return !(is_pseudo_exception_tuple(v) ||
+             (PsycoInlineGen_Check(v) &&
+              (PsycoInlineGen_Place(v) < 0 || psyco_gen_inline_at_loop(v))));
 }
 
 DEFINEFN
@@ -9063,19 +9008,11 @@ compile_iteration(PsycoObject *po, int opcode, int oparg, int target,
         /* where GET_ITER leaves an index or NULL above the iterator, the
            iterator is always a real one, so the index is NULL */
         case GET_ITER:
-            /* LeJIT's own generators over an iterator are given it, its
-               type promoted here as iter()'s would be */
-            if (PsycoIter_HelperCode(po->pr.co)) {
-                if (Psyco_NeedType(po, TOP()) == NULL)
-                    break;
-            }
-            else {
-                x = PsycoObject_GetIter(po, TOP());
-                if (x == NULL)
-                    break;
-                POP_DECREF();
-                PUSH(x);
-            }
+            x = PsycoObject_GetIter(po, TOP());
+            if (x == NULL)
+                break;
+            POP_DECREF();
+            PUSH(x);
             if (LE_HAS_GET_ITER_INDEX)
                 PUSH(psyco_vi_Zero());
             goto fine;
@@ -10064,8 +10001,7 @@ start_directly(PsycoObject *po, int depth, bool drop)
     condition_code_t cc;
     /* the body returns the await's value, or the marker that it
        suspended, having made its coroutine */
-    x = psyco_call_genexpr(po, pending, GENEXPR_DIRECT,
-                           pending->array->items[iGENEXPR_FUNC], NULL);
+    x = psyco_call_genexpr(po, pending, pending->array->items[iGENEXPR_FUNC]);
     if (x == NULL)
         return -1;
     cc = integer_cmp_i(po, x, (long)psyco_coro_suspended, Py_EQ);
@@ -10117,7 +10053,6 @@ compile_functions_and_returns(PsycoObject *po, int opcode, int oparg,
     vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
     PyCodeObject *co = po->pr.co;
     vinfo_t *v, *x;
-    condition_code_t cc;
     int next_instr = *next_instr_io;
     int ended;
 
@@ -10129,56 +10064,26 @@ compile_functions_and_returns(PsycoObject *po, int opcode, int oparg,
         case RETURN_VALUE:
             POP(v);
         return_value:
-            if ((co->co_flags & CO_GENERATOR) &&
-                psyco_generator_mode(po) != GENEXPR_INLINED &&
-                psyco_generator_mode(po) != GENEXPR_BODY) {
-                /* a fused generator: return the consumer's result; the
-                 * generator's own return value is dropped, as the
-                 * consumers drop StopIteration's value */
-                int slot = GENEXPR_SLOT_MODE(co);
-                long mode =
-                    CompileTime_Get(po->vlocals.items[slot]->source)->value;
-                vinfo_decref(v, po);
-                if (mode == GENEXPR_CONTAINS)
-                    v = psyco_vi_Py_False();
-#if LE_HAS_SUM_COMPENSATED
-                else if (mode == GENEXPR_SUM_FLOAT ||
-                         mode == GENEXPR_SUM_COMPLEX) {
-                    v = psyco_sum_result(po, (int)mode,
-                                         po->vlocals.items[slot + 1],
-                                         po->vlocals.items[slot + 2]);
-                    if (v == NULL)
-                        break;
-                }
-#endif
-                else {
-                    v = po->vlocals.items[slot + 1];
-                    vinfo_incref(v);
-                }
-            }
             PycException_Raise(po, vinfo_new(VirtualTime_New(&EReturn)), v);
             break;
 
         case GEN_START:
-            /* a generator fused with its consumer is entered with nothing
-               pushed */
+            /* a generator compiled into its consumer is entered with
+               nothing pushed */
             goto fine;
 
         case RETURN_GENERATOR:
-            /* only in a generator fused with its consumer: push the
-               None its first send() would have, for the
-               POP_TOP that follows */
+            /* only in a generator compiled into its consumer: push the
+               None its first send() would have, for the POP_TOP that
+               follows */
             PUSH(psyco_vi_None());
             goto fine;
 
         case YIELD_VALUE: {
-            /* in a generator fused with its consumer (GENEXPR_*): do the
-               consumer's step, then push the value send() would have, for the
-               POP_TOP that follows */
+            /* in a generator compiled into its consumer (GENEXPR_*) */
             int slot = GENEXPR_SLOT_MODE(co);
             long mode =
                 CompileTime_Get(po->vlocals.items[slot]->source)->value;
-            vinfo_t *acc = po->vlocals.items[slot + 1];
             /* compiled into its consumer's loop: the frame is left, with
                the value send() would have pushed for the POP_TOP after,
                for FOR_ITER (psyfunc.c:psyco_gen_inline_yield) */
@@ -10190,7 +10095,6 @@ compile_functions_and_returns(PsycoObject *po, int opcode, int oparg,
                 PycException_Raise(po, vinfo_new(VirtualTime_New(&EYield)), v);
                 break;
             }
-            v = TOP();
             if (mode == GENEXPR_BODY) {
                 int jump, r = yield_body(po, next_instr, &jump);
                 if (r < 0)
@@ -10202,83 +10106,9 @@ compile_functions_and_returns(PsycoObject *po, int opcode, int oparg,
                 }
                 goto fine;
             }
-            if (mode == GENEXPR_DIRECT) {
-                pause_virtual(po, next_instr - LE_UNIT);
-                break;
-            }
-            /* the consumer's step */
-            if (mode == GENEXPR_LIST) {
-                if (!PsycoList_Append(po, acc, v))
-                    goto step_failed;
-            }
-            else if (mode == GENEXPR_SET) {
-                if (!psyco_generic_call(po, PySet_Add, CfCommonIntZeroOk, "vv",
-                                        acc, v))
-                    goto step_failed;
-            }
-#if LE_HAS_SUM_COMPENSATED
-            else if (mode == GENEXPR_SUM || mode == GENEXPR_SUM_FLOAT ||
-                     mode == GENEXPR_SUM_COMPLEX ||
-                     mode == GENEXPR_SUM_GENERIC) {
-                /* builtin_sum_impl's loop for the phase it is in; another
-                   phase is another version of the fused code */
-                int phase = (int)mode;
-                if (!psyco_sum_step(po, &phase, &po->vlocals.items[slot + 1],
-                                    &po->vlocals.items[slot + 2], v))
-                    goto step_failed;
-                if (phase != mode) {
-                    vinfo_decref(po->vlocals.items[slot], po);
-                    po->vlocals.items[slot] = vinfo_new(
-                        CompileTime_NewSk(sk_new(phase, SkFlagFixed)));
-                }
-            }
-#else
-            else if (mode == GENEXPR_SUM) {
-                x = psyco_sum_add(po, acc, v);
-                if (x == NULL)
-                    goto step_failed;
-                po->vlocals.items[slot + 1] = x;
-                vinfo_decref(acc, po);
-            }
-#endif
-            else if (mode == GENEXPR_DICT) {
-                vinfo_t **count = &po->vlocals.items[slot + 2];
-                if (!psyco_generic_call(po, cimpl_dict_item, CfCommonIntZeroOk,
-                                        "vvv", acc, v, *count))
-                    goto step_failed;
-                x = integer_add_i(po, *count, 1, false);
-                if (x == NULL)
-                    goto step_failed;
-                vinfo_decref(*count, po);
-                *count = x;
-            }
-            else {
-                psyco_assert(mode == GENEXPR_CONTAINS);
-                if (LE_HAS_ITERSEARCH_ITEM_FIRST)
-                    x = PsycoObject_RichCompareBool(po, v, acc, Py_EQ);
-                else
-                    x = PsycoObject_RichCompareBool(po, acc, v, Py_EQ);
-                cc = integer_NON_NULL(po, x);
-                if (cc == CC_ERROR)
-                    goto step_failed;
-                if (runtime_condition_f(po, cc)) {
-                    /* the value goes first, as the consumer drops it before
-                       it drops the generator */
-                    POP_DECREF();
-                    PycException_Raise(po,
-                                       vinfo_new(VirtualTime_New(&EReturn)),
-                                       psyco_vi_Py_True());
-                    break;
-                }
-            }
-            POP_DECREF();
-            PUSH(psyco_vi_None());
-            goto fine;
-        step_failed:
-            /* raised in the consumer, out of the generator's frame:
-               no traceback entry here */
-            ended = OPCODE_RERAISED;
-            goto out;
+            psyco_assert(mode == GENEXPR_DIRECT);
+            pause_virtual(po, next_instr - LE_UNIT);
+            break;
         }
 
         /* async for's next value: what awaiting __anext__() iterates,

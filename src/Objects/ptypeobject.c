@@ -796,104 +796,6 @@ generic:
                               self);
 }
 
-/* PsycoInstance_GenIter's question: whether every class in tp's MRO but
-   object is a heap class, so that no consumer takes the object by a C
-   type's fast path (a set's or a dict's) instead of iterating it, and its
-   only __len__ is a Python one */
-static bool
-mro_all_heap(PyTypeObject *tp)
-{
-    PyObject *mro = tp->tp_mro;
-    Py_ssize_t i, n;
-    if (mro == NULL || !PyTuple_Check(mro))
-        return false;
-    n = PyTuple_GET_SIZE(mro);
-    for (i = 0; i < n; i++) {
-        PyTypeObject *b = (PyTypeObject *)PyTuple_GET_ITEM(mro, i);
-        if (b != &PyBaseObject_Type && !(b->tp_flags & Py_TPFLAGS_HEAPTYPE))
-            return false;
-    }
-    return true;
-}
-
-static PyObject *length_hint_name;
-
-/* Iterating an instance inside one instruction, as a C function does (list(x),
-   sum(x), x in y...), is a loop, which compiled code has only in bytecode:
-   a generator over the instance's iterator, of LeJIT's own code
-   (iter_source), run fused into the consumer or compiled into the for loop
-   that steps it (psyfunc.c). It stands for that iterator: CPython has no
-   frame there, so it adds no traceback entry and no walk gives it
-   (PsycoIter_HelperCode); its GET_ITER takes its argument as it is, the
-   iterator already; and one made real, pending or paused at its yield, is
-   the iterator it steps (PsycoIter_HelperReal). items() steps an iterator,
-   items_again() iter() of one (PySequence_Fast's second iter());
-   seq_items() a sequence, by __getitem__ from 0 until IndexError or
-   StopIteration, as PySeqIter_New's iterator does, its index counted on
-   before the item is given. */
-static const char iter_source[] =
-    "def items(it):\n"
-    "    for v in it:\n"
-    "        yield v\n"
-    "def items_again(it):\n"
-    "    it = _iter(it)\n"
-    "    for v in it:\n"
-    "        yield v\n"
-    "def seq_items(o):\n"
-    "    i = 0\n"
-    "    while True:\n"
-    "        try:\n"
-    "            v = o[i]\n"
-    "        except _stop:\n"
-    "            return\n"
-    "        i += 1\n"
-    "        yield v\n";
-static PyObject *items_fn, *items_again_fn, *seq_items_fn;
-static PyCodeObject *items_code, *items_again_code, *seq_items_code;
-static ssizeargfunc slot_sq_item;
-
-static bool
-iter_helpers_init(void)
-{
-    PyObject *g = PyDict_New(), *code, *r, *stop;
-    bool ok = false;
-    if (g == NULL)
-        return false;
-    stop = PyTuple_Pack(2, PyExc_IndexError, PyExc_StopIteration);
-    code = Py_CompileString(iter_source, "<lejit>", Py_file_input);
-    if (stop == NULL || code == NULL ||
-        PyDict_SetItemString(g, "__builtins__", PyEval_GetBuiltins()) < 0 ||
-        PyDict_SetItemString(g, "_stop", stop) < 0 ||
-        PyDict_SetItemString(
-            g, "_iter", PyDict_GetItemString(PyEval_GetBuiltins(), "iter")) <
-            0)
-        goto done;
-    r = PyEval_EvalCode(code, g, g);
-    if (r == NULL)
-        goto done;
-    Py_DECREF(r);
-    items_fn = PyDict_GetItemString(g, "items");
-    items_again_fn = PyDict_GetItemString(g, "items_again");
-    seq_items_fn = PyDict_GetItemString(g, "seq_items");
-    if (items_fn == NULL || items_again_fn == NULL || seq_items_fn == NULL)
-        goto done;
-    /* held for good, with their globals */
-    Py_INCREF(items_fn);
-    Py_INCREF(items_again_fn);
-    Py_INCREF(seq_items_fn);
-    items_code = (PyCodeObject *)PyFunction_GET_CODE(items_fn);
-    items_again_code = (PyCodeObject *)PyFunction_GET_CODE(items_again_fn);
-    seq_items_code = (PyCodeObject *)PyFunction_GET_CODE(seq_items_fn);
-    ok = true;
-done:
-    Py_XDECREF(stop);
-    Py_XDECREF(code);
-    if (!ok)
-        items_fn = seq_items_fn = NULL;
-    Py_DECREF(g);
-    return ok;
-}
-
 /* the standins, by pointer: compared, never hashed, as frame walks and
    making blocks real test them at run time */
 #define STANDINS_MAX 64
@@ -935,6 +837,40 @@ le_standin_of(PsycoObject *po, vinfo_t *callable)
     return NULL;
 }
 
+/* the standin of method 'ml' (its C function) of 'self', where compiled
+   code knows self's type to be the type whose method descriptor the
+   standin stands for */
+DEFINEFN PyObject *
+le_standin_method(PsycoObject *po, PyMethodDef *ml, vinfo_t *self)
+{
+    int i;
+    if (nstandins == 0 || le_standin_code(po->pr.co))
+        return NULL;
+    for (i = 0; i < nstandins; i++) {
+        PyObject *b = standin_builtin[i];
+        if (Py_TYPE(b) == &PyMethodDescr_Type &&
+            ((PyMethodDescrObject *)b)->d_method == ml)
+            return Psyco_KnownType(self) == PyDescr_TYPE(b) ? standin_obj[i]
+                                                            : NULL;
+    }
+    return NULL;
+}
+
+/* the helper registered under 'name' (a str in place of the builtin),
+   which C code compiling an operation calls, or NULL */
+DEFINEFN PyObject *
+le_standin_named(PsycoObject *po, const char *name)
+{
+    int i;
+    if (le_standin_code(po->pr.co))
+        return NULL;
+    for (i = 0; i < nstandins; i++)
+        if (PyUnicode_Check(standin_builtin[i]) &&
+            PyUnicode_CompareWithASCIIString(standin_builtin[i], name) == 0)
+            return standin_obj[i];
+    return NULL;
+}
+
 /* lejit._core._standin(builtin, standin): compiled code calls standin in
    place of builtin; every standin's code is in one file, its code
    objects' co_filename, held for good */
@@ -972,72 +908,6 @@ le_standin_add(PyObject *self, PyObject *args)
     Py_RETURN_NONE;
 }
 
-DEFINEFN bool
-PsycoIter_HelperCode(PyCodeObject *co)
-{
-    return co != NULL && (co == items_code || co == items_again_code ||
-                          co == seq_items_code);
-}
-
-/* An iterator a C consumer is given in place of one of LeJIT's generators
-   over it (PsycoIter_HelperReal), when that iterator's iter() would run its
-   Python __iter__ again: it steps the iterator, and iter() of it is
-   itself, so the consumer runs nothing CPython's wouldn't. */
-typedef struct {
-    PyObject_HEAD PyObject *it;
-} le_stepper_t;
-
-static PyObject *
-stepper_next(PyObject *self)
-{
-    PyObject *it = ((le_stepper_t *)self)->it;
-    return Py_TYPE(it)->tp_iternext(it);
-}
-
-static int
-stepper_traverse(PyObject *self, visitproc visit, void *arg)
-{
-    Py_VISIT(((le_stepper_t *)self)->it);
-    return 0;
-}
-
-static void
-stepper_dealloc(PyObject *self)
-{
-    PyObject_GC_UnTrack(self);
-    Py_CLEAR(((le_stepper_t *)self)->it);
-    PyObject_GC_Del(self);
-}
-
-static PyTypeObject le_stepper_type = {
-    PyVarObject_HEAD_INIT(NULL, 0).tp_name = "iterator",
-    .tp_basicsize = sizeof(le_stepper_t),
-    .tp_dealloc = stepper_dealloc,
-    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC,
-    .tp_traverse = stepper_traverse,
-    .tp_iter = PyObject_SelfIter,
-    .tp_iternext = stepper_next,
-};
-
-/* the iterator 'it', or a stepper of it where its iter() is a Python
-   __iter__ */
-static PyObject *
-cimpl_iter_real(PyObject *it)
-{
-    le_stepper_t *s;
-    if (Py_TYPE(it)->tp_iter != psyco_slot_tp_iter) {
-        Py_INCREF(it);
-        return it;
-    }
-    s = PyObject_GC_New(le_stepper_t, &le_stepper_type);
-    if (s == NULL)
-        return NULL;
-    Py_INCREF(it);
-    s->it = it;
-    PyObject_GC_Track(s);
-    return (PyObject *)s;
-}
-
 /* lejit._core._real(o): o as code outside compiled code sees it, the
    builtin's object its standin's __real__ gives for a standin's own */
 DEFINEFN PyObject *
@@ -1054,200 +924,44 @@ le_standin_real(PyObject *self, PyObject *o)
     return PyObject_CallMethodObjArgs(o, real_name, NULL);
 }
 
-/* iter() of 'it', as the iterator cimpl_iter_real gives */
-static PyObject *
-cimpl_iter_again_real(PyObject *it)
-{
-    PyObject *r = PyObject_GetIter(it), *s;
-    if (r == NULL)
-        return NULL;
-    s = cimpl_iter_real(r);
-    Py_DECREF(r);
-    return s;
-}
-
-/* the real iterator of a sequence, at 'index' */
-static PyObject *
-cimpl_seq_iter_at(PyObject *o, long index)
-{
-    PyObject *it = PySeqIter_New(o), *r;
-    if (it == NULL || index == 0)
-        return it;
-    r = PyObject_CallMethod(it, "__setstate__", "l", index);
-    if (r == NULL) {
-        Py_DECREF(it);
-        return NULL;
-    }
-    Py_DECREF(r);
-    return it;
-}
-
-DEFINEFN vinfo_t *
-PsycoIter_HelperReal(PsycoObject *po, PyCodeObject *co, vinfo_t *first,
-                     vinfo_t *index, bool started)
-{
-    if (co == items_again_code && !started)
-        return psyco_generic_call(po, cimpl_iter_again_real,
-                                  CfCommonNewRefPyObject, "v", first);
-    if (co == items_code || co == items_again_code)
-        return psyco_generic_call(po, cimpl_iter_real,
-                                  CfCommonNewRefPyObject | CfNoPython, "v",
-                                  first);
-    return psyco_generic_call(po, cimpl_seq_iter_at, CfCommonNewRefPyObject,
-                              "vv", first,
-                              index != NULL ? index : psyco_vi_Zero());
-}
-
-/* r, iter() of self, checked: stepped by items(), or items_again() if
-   'again', but where it is known to be no instance whose iter() is itself
-   (r, a call's result, is in no frame a promotion could restart: items()
-   promotes it) */
-static vinfo_t *
-iter_items(PsycoObject *po, vinfo_t *r, bool again)
-{
-    PyTypeObject *tp = Psyco_KnownType(r);
-    vinfo_t *g;
-    if (tp != NULL && !(tp->tp_flags & Py_TPFLAGS_HEAPTYPE) &&
-        (!again || tp->tp_iter == PyObject_SelfIter))
-        return r;
-    g = call_special(po, again ? items_again_fn : items_fn, r, NULL);
-    vinfo_decref(r, po);
-    return g;
-}
-
-/* PyObject_Size(self), its TypeError ignored: false on another error */
+/* lejit._core._stepped(x): whether a consumer standin steps x in Python,
+   a generator or an instance of a heap type. Read from the type's slots
+   only: a type that never went through PyType_Ready may have no type of
+   its own, so Python code can't look at it. */
 static bool
-size_ignoring_type_error(PsycoObject *po, vinfo_t *self)
+stepped_type(PyTypeObject *tp)
 {
-    vinfo_t *n = PsycoObject_Size(po, self);
-    if (n != NULL) {
-        vinfo_decref(n, po);
-        return true;
-    }
-    if (runtime_NON_NULL_t(po, PycException_Matches(po, PyExc_TypeError)) !=
-        true)
-        return false;
-    PycException_Clear(po);
-    return true;
+    return tp == &PyGen_Type || (tp->tp_flags & Py_TPFLAGS_HEAPTYPE) != 0;
 }
 
-DEFINEFN int
-PsycoInstance_GenIter(PsycoObject *po, vinfo_t *self, int sizes, vinfo_t **it)
+DEFINEFN PyObject *
+le_standin_stepped(PyObject *self, PyObject *x)
 {
-    PyTypeObject *ts = Psyco_KnownType(self);
-    PyObject *m = NULL, *hint;
-    PyCodeObject *co;
-    void *iter, *item = NULL, *len_sq = NULL, *len_mp = NULL;
-    vinfo_t *r;
-    int i;
-    bool gen = false, again = (sizes & GENITER_AGAIN) != 0;
-    bool size_first = (sizes & GENITER_SIZE_FIRST) != 0;
-    sizes &= ~(GENITER_AGAIN | GENITER_SIZE_FIRST);
-    /* a call before in the instruction (another argument's iter()) leaves
-       a virtual or compact instance's class as it was: code that
-       assigned it would have made it real */
-    if (ts == NULL ||
-        (po->pr.class_unchecked && !PsycoInstance_IsVirtual(self) &&
-         !PsycoInstance_IsCompact(self)) ||
-        !Psyco_SlotsMutable(ts) || psyco_slot_tp_iter == NULL ||
-        items_fn == NULL || !mro_all_heap(ts))
-        return 0;
-    switch (Psyco_TypeSlot(po, ts, &ts->tp_iter, &iter)) {
-        case 1:
-            break;
-        case -1:
-            return -1;
-        default:
-            return 0;
+    return PyBool_FromLong(stepped_type(Py_TYPE(x)));
+}
+
+static vinfo_t *
+pstandin_stepped(PsycoObject *po, vinfo_t *module, vinfo_t *x)
+{
+    PyTypeObject *tp = Psyco_NeedType(po, x);
+    if (tp == NULL)
+        return NULL;
+    return stepped_type(tp) ? psyco_vi_Py_True() : psyco_vi_Py_False();
+}
+
+/* lejit._core._frozen(s): the new set 's', which only its caller holds,
+   made the frozenset frozenset_new would have filled with the same adds,
+   its table as it is: the type is the only difference */
+DEFINEFN PyObject *
+le_standin_frozen(PyObject *self, PyObject *s)
+{
+    if (Py_TYPE(s) != &PySet_Type) {
+        PyErr_BadInternalCall();
+        return NULL;
     }
-    if (iter == NULL) {
-        /* iterated by __getitem__ (PySequence_Check) */
-        switch (Psyco_TypeSlot(po, ts, &ts->tp_as_sequence->sq_item, &item)) {
-            case 1:
-                break;
-            case -1:
-                return -1;
-            default:
-                return 0;
-        }
-        if (item == NULL || item != (void *)slot_sq_item)
-            return 0;
-    }
-    else if (iter != (void *)psyco_slot_tp_iter)
-        return 0;
-    else {
-        switch (special_method(po, ts, &ts->tp_iter, iter_name, &m)) {
-            case 1:
-                break;
-            case -1:
-                return -1;
-            default:
-                return 0;
-        }
-        if (m == NULL)
-            return 0;
-        co = (PyCodeObject *)PyFunction_GET_CODE(m);
-        gen =
-            (co->co_flags & (CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR |
-                             CO_ITERABLE_COROUTINE)) == CO_GENERATOR &&
-            co->co_argcount == 1 && co->co_kwonlyargcount == 0;
-    }
-    if (sizes > 0) {
-        switch (
-            Psyco_TypeSlot(po, ts, &ts->tp_as_sequence->sq_length, &len_sq)) {
-            case 1:
-                break;
-            case -1:
-                return -1;
-            default:
-                return 0;
-        }
-        switch (
-            Psyco_TypeSlot(po, ts, &ts->tp_as_mapping->mp_length, &len_mp)) {
-            case 1:
-                break;
-            case -1:
-                return -1;
-            default:
-                return 0;
-        }
-        /* asked for only where __len__ raised TypeError, or there is none */
-        switch (special_method(po, ts, (char *)&ts->tp_iter + 1,
-                               length_hint_name, &hint)) {
-            case 1:
-                break;
-            case -1:
-                return -1;
-            default:
-                return 0;
-        }
-        if (hint != NULL)
-            return 0;
-        if (len_sq == NULL && len_mp == NULL)
-            sizes = 0;
-    }
-    if (size_first && sizes > 0 && !size_ignoring_type_error(po, self))
-        return -1;
-    if (iter == NULL)
-        r = call_special(po, seq_items_fn, self, NULL);
-    else if (gen)
-        r = call_special(po, m, self, NULL);
-    else {
-        r = call_special(po, m, self, NULL);
-        if (r != NULL)
-            r = PsycoObject_IterResult(po, ts, r);
-        if (r != NULL)
-            r = iter_items(po, r, again);
-    }
-    if (r == NULL)
-        return -1;
-    for (i = 0; i < sizes; i++)
-        if (!size_ignoring_type_error(po, self)) {
-            vinfo_decref(r, po);
-            return -1;
-        }
-    *it = r;
-    return 1;
+    s->ob_type = &PyFrozenSet_Type;
+    Py_INCREF(s);
+    return s;
 }
 
 /* slot_nb_bool: __bool__ looked up on the type, called with self, its
@@ -1920,8 +1634,10 @@ INITIALIZATIONFN
 void
 psy_typeobject_init(void)
 {
-    PyTypeObject *t = probe_slots();
+    PyTypeObject *t;
     size_t i;
+    Psyco_DefineMeta(le_standin_stepped, pstandin_stepped);
+    t = probe_slots();
     if (t == NULL) {
         PyErr_Clear();
         return;
@@ -1974,12 +1690,6 @@ psy_typeobject_init(void)
     block_special_name[LE_SPECIAL_CLASS] = slot_name("__class__");
     block_special_name[LE_SPECIAL_DICT] = slot_name("__dict__");
     len_name = slot_name("__len__");
-    length_hint_name = slot_name("__length_hint__");
-    slot_sq_item = t->tp_as_sequence->sq_item;
-    if (PyType_Ready(&le_stepper_type) < 0 || !iter_helpers_init()) {
-        PyErr_Clear();
-        items_fn = items_again_fn = seq_items_fn = NULL;
-    }
     slot_sq_length = t->tp_as_sequence->sq_length;
     if (slot_sq_length != NULL)
         Psyco_DefineMeta(slot_sq_length, pslot_sq_length);

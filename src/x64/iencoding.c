@@ -818,28 +818,27 @@ body_call_words(PsycoObject *po, code_t *code, int nwords)
 /* the word at source 'src' loaded into 'reg', from the body's frame,
    where the stack pointer as written, at the depth the words were counted
    from, is 'seg_at' above R12 */
-#define LOAD_SEG_SOURCE(src, reg, seg_at)                  \
-    do {                                                   \
-        if (is_compiletime(src))                           \
-            MOV_R_I(reg, CompileTime_Get(src)->value);     \
-        else if (RSOURCE_REG_IS_NONE(src))                 \
-            MOV_R_O(reg, REG_X64_R12,                      \
-                    (seg_at) - (long)RSOURCE_STACK(src));  \
-        else                                               \
-            MOV_R_R(reg, getreg(src));                     \
+#define LOAD_SEG_SOURCE(src, reg, seg_at)                                   \
+    do {                                                                    \
+        if (is_compiletime(src))                                            \
+            MOV_R_I(reg, CompileTime_Get(src)->value);                      \
+        else if (RSOURCE_REG_IS_NONE(src))                                  \
+            MOV_R_O(reg, REG_X64_R12, (seg_at) - (long)RSOURCE_STACK(src)); \
+        else                                                                \
+            MOV_R_R(reg, getreg(src));                                      \
     } while (0)
 
 /* the word at run-time source 'src' pushed on the thread's stack, from
    the body's frame as LOAD_SEG_SOURCE (po->real_stack set) */
-#define PUSH_SEG_SOURCE(src, seg_at)                                     \
-    do {                                                                 \
-        if (RSOURCE_REG_IS_NONE(src)) {                                  \
-            extra_assert(getstack(src) != RUNTIME_STACK_NONE);           \
-            PUSH_O(REG_X64_R12, (seg_at) - (long)RSOURCE_STACK(src));    \
-        }                                                                \
-        else {                                                           \
-            PUSH_R(getreg(src));                                         \
-        }                                                                \
+#define PUSH_SEG_SOURCE(src, seg_at)                                  \
+    do {                                                              \
+        if (RSOURCE_REG_IS_NONE(src)) {                               \
+            extra_assert(getstack(src) != RUNTIME_STACK_NONE);        \
+            PUSH_O(REG_X64_R12, (seg_at) - (long)RSOURCE_STACK(src)); \
+        }                                                             \
+        else {                                                        \
+            PUSH_R(getreg(src));                                      \
+        }                                                             \
     } while (0)
 
 /* back in the body after that call, its words and padding still pushed:
@@ -1092,12 +1091,12 @@ run_time_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
     /* a call with a record can hand the frame to ceval: the code
        after it is compiled again by a replay to here, going on in ceval
        from the next instruction (dispatcher.c:psyco_handoff_point) */
-    END_CALL_I_OR_R_THEN(c_function, REG_TRANSIENT_2,
-                         if (handoff) {
-                             po->code = code;
-                             psyco_handoff_point(po, record);
-                             code = po->code;
-                         });
+    END_CALL_I_OR_R_THEN(
+        c_function, REG_TRANSIENT_2, if (handoff) {
+            po->code = code;
+            psyco_handoff_point(po, record);
+            code = po->code;
+        });
     END_CODE
     psyco_xmm_forget(po);
     po->pr.call_noted = 0;

@@ -2977,42 +2977,10 @@ le_list_sizeof(le_compact_list_t *c)
 
 /*** Builtins on compact lists ***/
 
-/* item i's raw value of a list of raw items, or a repeat of a raw value:
-   the int an int, True or False is; a double's bits otherwise */
-static inline uintptr_t
-raw_word(le_compact_list_t *c, int repeated, Py_ssize_t i)
-{
-    switch (repeated) {
-        case -1:
-            return c->items[i];
-        case LE_SLOT_TRUE:
-            return 1;
-        case LE_SLOT_FALSE:
-        case LE_SLOT_NONE:
-            return 0;
-    }
-    return c->value;
-}
-
 static inline double
 word_double(uintptr_t w)
 {
     return le_float_word(w);
-}
-
-DEFINEFN long
-le_list_sum_ints(le_compact_list_t *c)
-{
-    LE_VERIFY(le_verify_block((le_compact_t *)c, "list sum"));
-    int repeated = LE_LIST_REPEATED(LE_LIST_KIND(LAYOUT_OF(c)));
-    long total = 0;
-    Py_ssize_t i;
-    for (i = 0; i < c->size; i++)
-        if (__builtin_add_overflow(total, (long)raw_word(c, repeated, i),
-                                   &total) ||
-            total == LONG_MIN)
-            return LONG_MIN;
-    return total;
 }
 
 /* a stable merge sort of n words, through 'tmp' (room for n), by 'less':
@@ -3422,40 +3390,6 @@ le_list_call_with(PyObject *fn, le_compact_list_t *c, PyObject *arg)
         spare_iter = it;
     else
         Py_DECREF(it);
-    return r;
-}
-
-DEFINEFN PyObject *
-le_list_sum_wide(le_compact_list_t *c)
-{
-    LE_VERIFY(le_verify_block((le_compact_t *)c, "list sum"));
-    int repeated = LE_LIST_REPEATED(LE_LIST_KIND(LAYOUT_OF(c)));
-    __int128 total = 0;
-    unsigned __int128 magnitude;
-    PyObject *hi, *lo, *shift, *r;
-    Py_ssize_t i;
-    for (i = 0; i < c->size; i++) total += (long)raw_word(c, repeated, i);
-    if (total >= LONG_MIN && total <= LONG_MAX)
-        return PyLong_FromLong((long)total);
-    magnitude =
-        total < 0 ? -(unsigned __int128)total : (unsigned __int128)total;
-    hi = PyLong_FromUnsignedLongLong((unsigned long long)(magnitude >> 64));
-    shift = PyLong_FromLong(64);
-    r = hi == NULL || shift == NULL ? NULL : PyNumber_Lshift(hi, shift);
-    Py_XDECREF(hi);
-    Py_XDECREF(shift);
-    hi = r;
-    if (hi == NULL)
-        return NULL;
-    lo = PyLong_FromUnsignedLongLong((unsigned long long)magnitude);
-    r = lo == NULL ? NULL : PyNumber_Add(hi, lo);
-    Py_DECREF(hi);
-    Py_XDECREF(lo);
-    if (r != NULL && total < 0) {
-        PyObject *neg = PyNumber_Negative(r);
-        Py_DECREF(r);
-        r = neg;
-    }
     return r;
 }
 

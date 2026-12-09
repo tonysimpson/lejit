@@ -141,11 +141,11 @@ psyco_mp_flags(co_report_t *mergepoints);
    that aren't light */
 EXTERNFN int
 psyco_inline_weight(co_report_t *mergepoints);
-/* a generator expression's flag, set once a type site in its fused code
-   (psyfunc.c:psyco_call_genexpr) has seen more than MEGAMORPHIC_MAX
-   types: from then on its consumers run it as a generator
-   (psyfunc.c:psyco_genexpr_fuse), so classes made per call don't each get
-   fused code that keeps them alive. Never cleared. */
+/* a generator's flag, set once a type site in its code compiled into a
+   for loop (psyfunc.c:psyco_gen_inline_next) has seen more than
+   MEGAMORPHIC_MAX types: from then on its loops step it as a generator,
+   so classes made per call don't each get compiled code that keeps them
+   alive. Never cleared. */
 EXTERNFN int *
 psyco_fuse_stopped(co_report_t *mergepoints);
 /* whether compiled code tests eval_breaker before the instruction at

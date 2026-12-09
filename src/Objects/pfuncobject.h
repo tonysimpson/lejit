@@ -76,10 +76,10 @@ PsycoFunction_SetField(PsycoObject *po, vinfo_t *func, int which,
    of): the function, its parameters' values in their order
    (psyfunc.c:bound_params), the globals, the code (a fixed constant), and
    whether the call counted its frame without testing the recursion limit
-   (a fixed constant: an f(*a, **kw) call, psyfunc.c:psyco_call_pyfunc). A
-   consumer that knows it (sum, any, all, min, max, list, tuple, set,
-   str.join) runs its code fused (psyfunc.c:psyco_call_genexpr); anything
-   else makes the real generator by calling the function with arguments
+   (a fixed constant: an f(*a, **kw) call, psyfunc.c:psyco_call_pyfunc). A for
+   loop that steps it compiles its code into the loop
+   (psyfunc.c:psyco_gen_inline_next); anything else makes the real
+   generator by calling the function with arguments
    that bind to those values. Delaying is safe because creating a
    generator runs no code. A coroutine awaited as soon as it is made is
    one too (psyfunc.c:psyco_coro_start). */

@@ -91,45 +91,26 @@
    result (pycompiler.c:psyco_pycompiler_mainloop) */
 #define LE_INLINE_CONT_STOP (1 << 22)
 
-/* A generator compiled into its consumer
-   (psyfunc.c:psyco_call_genexpr) has two more slots, after its free
-   variables and before the stack: what YIELD_VALUE does (GENEXPR_*, a
-   compile-time value, so versions for different consumers never match at
-   a merge point) and the accumulator; and a third: where sum()
-   compensates float sums, the compensation (pbltinmodule.c:psyco_sum_step),
-   and dict()'s count of the items it has had. Its RETURN_VALUE returns the
-   result. */
-#define GENEXPR_LIST 1 /* list(), tuple(): acc is a list, append */
-#define GENEXPR_SET 2  /* set(): acc is a set, add */
-#define GENEXPR_SUM 3  /* sum(): acc = acc + value */
+/* A generator or coroutine compiled into its consumer has two more
+   slots, after its free variables and before the stack: what YIELD_VALUE
+   does (GENEXPR_*, a compile-time value, so versions for different
+   consumers never match at a merge point) and 'acc', which the mode
+   gives a meaning. */
 /* A coroutine awaited as soon as it is made (await f(x)), run as a call
-   (psyfunc.c:psyco_coro_start): its RETURN_VALUE returns the await's
-   value, and an await inside that suspends makes the coroutine compact
-   there and returns psyco_coro_suspended (pycompiler.c:pause_virtual).
-   acc is its function. */
+   (psyfunc.c:psyco_coro_start, psyco_call_genexpr): its RETURN_VALUE
+   returns the await's value, and an await inside that suspends makes the
+   coroutine compact there and returns psyco_coro_suspended
+   (pycompiler.c:pause_virtual). acc is its function. */
 #define GENEXPR_DIRECT 9
-/* sum() where it compensates float sums, in the phase of builtin_sum_impl's
-   loop its result is in (pbltinmodule.c:psyco_sum_step): GENEXPR_SUM is
-   its int loop, then these */
-#define GENEXPR_SUM_FLOAT 10   /* acc a float, the compensation a double */
-#define GENEXPR_SUM_COMPLEX 11 /* acc the complex sum's state */
-#define GENEXPR_SUM_GENERIC 12 /* plain +, for good */
 /* A generator compiled into the for loop that steps it
    (psyfunc.c:psyco_gen_inline_next), inlined there from where it paused to
    its yield, which leaves it paused in the loop's virtual generator and
    gives the loop's FOR_ITER the value; its return ends it. acc is
    unused. */
 #define GENEXPR_INLINED 13
-/* dict(): acc is a dict, each value a key and value pair added as
-   dict_merge_from_seq2 adds it */
-#define GENEXPR_DICT 14
 /* a generator's own body, run on its tiny stack (generators.h): a yield
    returns to the resumer and goes on when the call address is called */
 #define GENEXPR_BODY 17
-/* x in y where y is iterated (pabstract.c:PsycoSequence_Contains): acc is
-   x; return True on an item equal to it, as _PySequence_IterSearch
-   compares them (LE_HAS_ITERSEARCH_ITEM_FIRST), else False */
-#define GENEXPR_CONTAINS 18
 /* pr.inline_left for a generator compiled into its loop left at its yield */
 #define INLINE_LEFT_PAUSED 2
 /* how deep frames are inlined, each in the one before (pr.inline_depth),
@@ -137,7 +118,7 @@
    at most mergepoints.c:INLINE_MAXIMUM_WEIGHT (psyfunc.c:inline_room) */
 #define LE_INLINE_DEPTH 5
 #define LE_INLINE_CHAIN_WEIGHT 32
-#define GENEXPR_SLOTS 3
+#define GENEXPR_SLOTS 2
 /* the code whose body may run compiled on its own frame, with the slots
    above (psyco_generator_mode) */
 #define LE_BODY_FLAGS (CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR)

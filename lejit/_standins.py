@@ -366,3 +366,576 @@ def all(*args, **kwargs):
         if not x:
             return False
     return True
+
+
+# --- consumers: builtins and methods that iterate what they are given.
+# Each iterates a generator or an instance of a class (whose iteration may
+# run Python) itself, in a compiled for loop, and gives anything else to
+# the builtin, which may have a fast path for it.
+
+def _gen():
+    yield
+
+
+_GENERATOR = type(_gen())
+del _gen
+_list, _tuple, _set, _frozenset, _dict = (
+    builtins.list, builtins.tuple, builtins.set, builtins.frozenset,
+    builtins.dict)
+_str, _bytes, _sorted, _sum = (
+    builtins.str, builtins.bytes, builtins.sorted, builtins.sum)
+_list_extend, _set_update, _dict_update = _list.extend, _set.update, _dict.update
+_str_join, _bytes_join = _str.join, _bytes.join
+_length_hint = operator.length_hint
+_int_value = int.__index__
+_float_value = float.__float__
+_object_getattribute = object.__getattribute__
+_ANYSET = (_set, _frozenset)
+
+
+def _feature(name):
+    return _core._build['features']['LE_HAS_' + name]
+
+
+_LIST_INIT_SIZES = _feature('LIST_INIT_SIZES')
+_TUPLE_LENGTH_HINT = _feature('TUPLE_LENGTH_HINT')
+_SUM_COMPENSATED = _feature('SUM_COMPENSATED')
+_SUM_INT_AS_DOUBLE = _feature('SUM_INT_AS_DOUBLE')
+_SUM_COMPLEX = _feature('SUM_COMPLEX_COMPENSATED')
+_SUM_EXACT_NUMBERS = _feature('SUM_EXACT_NUMBERS')
+_ITEM_FIRST = _feature('ITERSEARCH_ITEM_FIRST')
+_KEEPS_ERRORS = _feature('ITERSEARCH_KEEPS_ERRORS')
+_DICT_ITEM_LENGTH = _message('DICT_ITEM_LENGTH')
+_DICT_ITEM_NOT_SEQUENCE = _message('DICT_ITEM_NOT_SEQUENCE')
+_DICT_ITEM_NOT_ITERABLE = _message('DICT_ITEM_NOT_ITERABLE')
+_DICT_ITEM_NOTE = _message('DICT_ITEM_NOTE')
+_JOIN_NOT_ITERABLE = _message('JOIN_NOT_ITERABLE')
+_BYTES_JOIN_NOT_ITERABLE = _message('BYTES_JOIN_NOT_ITERABLE')
+_CONTAINS_NOT_ITERABLE = _message('CONTAINS_NOT_ITERABLE')
+# the C long builtin_sum_impl's int loop adds in
+_LONG_MIN = -(1 << 63)
+_LONG_MAX = (1 << 63) - 1
+
+
+# whether a consumer iterates x here: a generator or an instance of a
+# class, read in C, as a type that never went through PyType_Ready can't
+# be looked at from Python
+_stepped = _core._stepped
+
+
+def _one(args, kwargs):
+    """The argument of a call with one and no keywords, else _NONE."""
+    if kwargs:
+        return _NONE
+    if len(args) != 1:
+        return _NONE
+    return args[0]
+
+
+def _on(args, kwargs, tp):
+    """The argument of a method call with self of exact type tp and one
+    argument, no keywords; else _NONE."""
+    if kwargs:
+        return _NONE
+    if len(args) != 2:
+        return _NONE
+    if type(args[0]) is not tp:
+        return _NONE
+    return args[1]
+
+
+def _hinted(tp):
+    """Whether PyObject_LengthHint can run Python for an object of type
+    tp, an instance of a class."""
+    return hasattr(tp, '__len__') or hasattr(tp, '__length_hint__')
+
+
+def _extend(r, x, hint):
+    """list_extend(r, x), x _stepped: iter(x), then where 'hint' x's length
+    hint, then each item appended to list r."""
+    if type(x) is _GENERATOR:
+        for v in x:
+            r.append(v)
+    elif hint and _hinted(type(x)):
+        it = iter(x)
+        _length_hint(x)
+        for v in _IterWrapper(it):
+            r.append(v)
+    else:
+        for v in x:
+            r.append(v)
+
+
+def _size_first(x):
+    # list___init___impl's PyObject_Size before it extends the list
+    if type(x) is not _GENERATOR and hasattr(type(x), '__len__'):
+        try:
+            len(x)
+        except TypeError:
+            pass
+
+
+def _list_of(x):
+    if _LIST_INIT_SIZES:
+        _size_first(x)
+    r = []
+    _extend(r, x, True)
+    return r
+
+
+@standin(builtins.list)
+def list(*args, **kwargs):
+    x = _one(args, kwargs)
+    if x is _NONE:
+        return _builtin(_list, args, kwargs)
+    if _stepped(x):
+        return _list_of(x)
+    return _list(x)
+
+
+def _tuple_of(x):
+    # PySequence_Tuple
+    r = []
+    _extend(r, x, _TUPLE_LENGTH_HINT)
+    return _tuple(r)
+
+
+@standin(builtins.tuple)
+def tuple(*args, **kwargs):
+    x = _one(args, kwargs)
+    if x is _NONE:
+        return _builtin(_tuple, args, kwargs)
+    if _stepped(x):
+        return _tuple_of(x)
+    return _tuple(x)
+
+
+def _sorted_of(x):
+    # builtin_sorted: PySequence_List, then its sort()
+    r = []
+    _extend(r, x, True)
+    r.sort()
+    return r
+
+
+def _sorted_by(x, kwargs):
+    r = []
+    _extend(r, x, True)
+    r.sort(key=kwargs.get('key'), reverse=kwargs.get('reverse', False))
+    return r
+
+
+def _sorted_call(args, kwargs):
+    # list.sort's keywords passed as keywords, so the builtin is called
+    # directly; anything else goes to it as given, for its error
+    if len(args) != 1:
+        return _builtin(_sorted, args, kwargs)
+    if ('key' in kwargs) + ('reverse' in kwargs) != len(kwargs):
+        return _builtin(_sorted, args, kwargs)
+    x = args[0]
+    if _stepped(x):
+        return _sorted_by(x, kwargs)
+    return _sorted(x, key=kwargs.get('key'),
+                   reverse=kwargs.get('reverse', False))
+
+
+@standin(builtins.sorted)
+def sorted(*args, **kwargs):
+    x = _one(args, kwargs)
+    if x is _NONE:
+        return _sorted_call(args, kwargs)
+    if _stepped(x):
+        return _sorted_of(x)
+    return _sorted(x)
+
+
+@standin(_list.extend)
+def list_extend(*args, **kwargs):
+    x = _on(args, kwargs, _list)
+    if x is _NONE:
+        return _builtin(_list_extend, args, kwargs)
+    if _stepped(x):
+        return _extend(args[0], x, True)
+    return _list_extend(args[0], x)
+
+
+def _set_stepped(x):
+    # set_update_internal takes any set or frozenset by its fast path
+    if not _stepped(x):
+        return False
+    return not issubclass(type(x), _ANYSET)
+
+
+def _add_each(s, x):
+    # set_update_internal's loop
+    for v in x:
+        s.add(v)
+
+
+def _set_of(x):
+    s = _set()
+    _add_each(s, x)
+    return s
+
+
+def _frozenset_of(x):
+    s = _set()
+    _add_each(s, x)
+    if not s:
+        return _frozenset()
+    return _core._frozen(s)
+
+
+@standin(builtins.set)
+def set(*args, **kwargs):
+    x = _one(args, kwargs)
+    if x is _NONE:
+        return _builtin(_set, args, kwargs)
+    if _set_stepped(x):
+        return _set_of(x)
+    return _set(x)
+
+
+@standin(builtins.frozenset)
+def frozenset(*args, **kwargs):
+    x = _one(args, kwargs)
+    if x is _NONE:
+        return _builtin(_frozenset, args, kwargs)
+    if _set_stepped(x):
+        return _frozenset_of(x)
+    return _frozenset(x)
+
+
+@standin(_set.update)
+def set_update(*args, **kwargs):
+    x = _on(args, kwargs, _set)
+    if x is _NONE:
+        return _builtin(_set_update, args, kwargs)
+    if _set_stepped(x):
+        return _add_each(args[0], x)
+    return _set_update(args[0], x)
+
+
+def _seq2(x):
+    """Whether dict_update_arg takes x as a sequence of pairs, iterated here:
+    a generator, or an instance whose 'keys' is found nowhere, a lookup
+    that runs no Python."""
+    if not _stepped(x):
+        return False
+    tp = type(x)
+    if tp is _GENERATOR:
+        return True
+    if (tp.__getattribute__ is not _object_getattribute or
+            hasattr(tp, '__getattr__') or hasattr(tp, 'keys')):
+        return False
+    return getattr(x, 'keys', _NONE) is _NONE
+
+
+def _pair_length(i, n):
+    raise ValueError(_DICT_ITEM_LENGTH % (i, n))
+
+
+def _item_pair(item, i):
+    """PySequence_Fast(item) for dict_merge_from_seq2's element i, with
+    its error for one that isn't iterable."""
+    failed = False
+    try:
+        it = iter(item)
+    except TypeError:
+        failed = True
+    if not failed:
+        r = []
+        try:
+            _list_extend(r, it)
+        except TypeError as e:
+            if _DICT_ITEM_NOTE is None:
+                failed = True
+            else:
+                e.add_note(_DICT_ITEM_NOTE % i)
+                raise
+        if not failed:
+            return r
+        raise TypeError(_DICT_ITEM_NOT_SEQUENCE % i)
+    if _DICT_ITEM_NOTE is None:
+        raise TypeError(_DICT_ITEM_NOT_SEQUENCE % i)
+    e = TypeError(_DICT_ITEM_NOT_ITERABLE)
+    e.add_note(_DICT_ITEM_NOTE % i)
+    raise e
+
+
+def _merge_seq2(d, x):
+    # dict_merge_from_seq2 with override
+    i = 0
+    for item in x:
+        if type(item) is not _tuple and type(item) is not _list:
+            item = _item_pair(item, i)
+        if len(item) != 2:
+            _pair_length(i, len(item))
+        d[item[0]] = item[1]
+        i += 1
+
+
+def _dict_of(x):
+    d = {}
+    _merge_seq2(d, x)
+    return d
+
+
+@standin(builtins.dict)
+def dict(*args, **kwargs):
+    x = _one(args, kwargs)
+    if x is _NONE:
+        return _builtin(_dict, args, kwargs)
+    if _seq2(x):
+        return _dict_of(x)
+    return _dict(x)
+
+
+@standin(_dict.update)
+def dict_update(*args, **kwargs):
+    x = _on(args, kwargs, _dict)
+    if x is _NONE:
+        return _builtin(_dict_update, args, kwargs)
+    if _seq2(x):
+        return _merge_seq2(args[0], x)
+    return _dict_update(args[0], x)
+
+
+def _seq_fast(x, message):
+    """PySequence_Fast(x) of an x _stepped: a list of its items."""
+    r = []
+    if type(x) is _GENERATOR:
+        for v in x:
+            r.append(v)
+        return r
+    failed = False
+    try:
+        it = iter(x)
+    except TypeError:
+        failed = True
+    if failed:
+        raise TypeError(message)
+    # PySequence_List(it)
+    if _stepped(it):
+        _extend(r, it, True)
+    else:
+        _list_extend(r, it)
+    return r
+
+
+def _str_join_of(sep, x):
+    return _str_join(sep, _seq_fast(x, _JOIN_NOT_ITERABLE))
+
+
+def _bytes_join_of(sep, x):
+    return _bytes_join(sep, _seq_fast(x, _BYTES_JOIN_NOT_ITERABLE))
+
+
+@standin(_str.join)
+def str_join(*args, **kwargs):
+    x = _on(args, kwargs, _str)
+    if x is _NONE:
+        return _builtin(_str_join, args, kwargs)
+    if _stepped(x):
+        return _str_join_of(args[0], x)
+    return _str_join(args[0], x)
+
+
+@standin(_bytes.join)
+def bytes_join(*args, **kwargs):
+    x = _on(args, kwargs, _bytes)
+    if x is _NONE:
+        return _builtin(_bytes_join, args, kwargs)
+    if _stepped(x):
+        return _bytes_join_of(args[0], x)
+    return _bytes_join(args[0], x)
+
+
+def _sum_rejects(start):
+    # builtin_sum_impl's TypeError for a start it won't add to
+    tp = type(start)
+    return (issubclass(tp, _str) or issubclass(tp, _bytes) or
+            issubclass(tp, bytearray))
+
+
+def _sum_of(iterable, total):
+    if _SUM_COMPENSATED:
+        return _sum_phases(iterable, total)
+    # builtin_sum_impl's loops for exact ints and floats give what + gives
+    for x in iterable:
+        total = total + x
+    return total
+
+
+def _sum_call(args, kwargs):
+    # sum(iterable, start) by position, or a call the builtin takes
+    if kwargs:
+        return _builtin(_sum, args, kwargs)
+    if len(args) != 2:
+        return _builtin(_sum, args, kwargs)
+    if _sum_rejects(args[1]):
+        return _builtin(_sum, args, kwargs)
+    return _sum_of(args[0], args[1])
+
+
+@standin(builtins.sum)
+def sum(*args, **kwargs):
+    x = _one(args, kwargs)
+    if x is _NONE:
+        return _sum_call(args, kwargs)
+    return _sum_of(x, 0)
+
+
+def _cs_value(hi, lo):
+    # cs_to_double: the compensation where it is finite
+    if lo and lo - lo == 0.0:
+        return hi + lo
+    return hi
+
+
+def _sum_phase(total, after):
+    """The loop of builtin_sum_impl's that 'total' goes on in, after loop
+    'after': 1 ints, 2 floats, 3 complex numbers, 4 plain +."""
+    if after < 1 and type(total) is int and _LONG_MIN <= total <= _LONG_MAX:
+        return 1
+    if after < 2 and type(total) is float:
+        return 2
+    if after < 3 and _SUM_COMPLEX and type(total) is complex:
+        return 3
+    return 4
+
+
+def _sum_int(x):
+    """An int item's double, in the float or complex loop where it takes
+    it by PyLong_AsDouble; None where the loop ends."""
+    if type(x) is int:
+        return float(x)
+    if not _SUM_EXACT_NUMBERS and issubclass(type(x), int):
+        return float(_int_value(x))
+    return None
+
+
+def _sum_phases(iterable, total):
+    # builtin_sum_impl where it compensates float sums: one loop after
+    # another, never back to an earlier one; hi and lo the compensated
+    # float sum, of the real parts in the complex loop, im_hi and im_lo
+    # the imaginary parts'
+    phase = _sum_phase(total, 0)
+    hi = lo = im_hi = im_lo = 0.0
+    if phase == 2:
+        hi = total
+    elif phase == 3:
+        hi = total.real
+        im_hi = total.imag
+    for x in iterable:
+        if phase == 1:
+            total = total + x
+            if type(x) is int or type(x) is bool:
+                if (_LONG_MIN <= x <= _LONG_MAX and
+                        _LONG_MIN <= total <= _LONG_MAX):
+                    continue
+                phase = 4
+                continue
+            phase = _sum_phase(total, 1)
+            if phase == 2:
+                hi = total
+                lo = 0.0
+            elif phase == 3:
+                hi = total.real
+                im_hi = total.imag
+            continue
+        if phase == 2:
+            if type(x) is float:
+                d = x
+            elif _SUM_INT_AS_DOUBLE:
+                d = _sum_int(x)
+            else:
+                d = None
+                if issubclass(type(x), int):
+                    v = _int_value(x)
+                    if _LONG_MIN <= v <= _LONG_MAX:
+                        hi = hi + float(v)
+                        continue
+            if d is not None:
+                t = hi + d
+                if abs(hi) >= abs(d):
+                    lo += (hi - t) + d
+                else:
+                    lo += (d - t) + hi
+                hi = t
+                continue
+            total = _cs_value(hi, lo) + x
+            phase = _sum_phase(total, 2)
+            if phase == 3:
+                hi = total.real
+                lo = 0.0
+                im_hi = total.imag
+            continue
+        if phase == 3:
+            im = 0.0
+            if type(x) is complex:
+                d = x.real
+                im = x.imag
+            elif type(x) is float or (not _SUM_EXACT_NUMBERS and
+                                      issubclass(type(x), float)):
+                d = _float_value(x)
+            else:
+                d = _sum_int(x)
+            if d is not None:
+                t = hi + d
+                if abs(hi) >= abs(d):
+                    lo += (hi - t) + d
+                else:
+                    lo += (d - t) + hi
+                hi = t
+                if type(x) is complex:
+                    t = im_hi + im
+                    if abs(im_hi) >= abs(im):
+                        im_lo += (im_hi - t) + im
+                    else:
+                        im_lo += (im - t) + im_hi
+                    im_hi = t
+                continue
+            total = complex(_cs_value(hi, lo), _cs_value(im_hi, im_lo)) + x
+            phase = 4
+            continue
+        total = total + x
+    if phase == 2:
+        return _cs_value(hi, lo)
+    if phase == 3:
+        return complex(_cs_value(hi, lo), _cs_value(im_hi, im_lo))
+    return total
+
+
+@standin('contains')
+def contains(seq, x):
+    """x in seq, seq a generator or an instance of a class with no
+    __contains__: _PySequence_IterSearch."""
+    if type(seq) is _GENERATOR:
+        it = seq
+    else:
+        it = _contains_iter(seq)
+    for item in it:
+        if item is x:
+            return True
+        if _ITEM_FIRST:
+            if item == x:
+                return True
+        elif x == item:
+            return True
+    return False
+
+
+def _contains_iter(seq):
+    failed = False
+    try:
+        it = iter(seq)
+    except TypeError:
+        failed = True
+    except BaseException:
+        if _KEEPS_ERRORS:
+            raise
+        failed = True
+    if failed:
+        raise TypeError(_CONTAINS_NOT_ITERABLE % type(seq).__name__)
+    return _IterWrapper(it)

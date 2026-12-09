@@ -604,6 +604,25 @@ msg('UNPACK_NOT_ENOUGH_AFTER_STAR', 'a, *b, c, d = fewer values than after '
 msg('DICT_ITEM_LENGTH', 'dict(x) of an x with an item not of length 2',
     'ValueError', 'dict([(1, 2)] * args[0] + [(1,) * args[1]])',
     [I('zd'), I('zd')], ints=[[7, 3], [9, 4]])
+# dict(x) of an x with an item that isn't iterable: a message of its own
+# naming the item, or (where it notes the item) the TypeError
+# PySequence_Fast sets and a note naming the item
+_DICT_ITEM_NOTED = '"#" not in says("dict([1])")'
+msg('DICT_ITEM_NOT_SEQUENCE', "dict(x) of an x with an item that isn't "
+    "iterable", 'TypeError', 'dict([(1, 2)] * args[0] + [1])', [I('zd')],
+    ints=[[7], [9]], requires='not (%s)' % _DICT_ITEM_NOTED)
+msg('DICT_ITEM_NOT_ITERABLE', "dict(x) of an x with an item that isn't "
+    "iterable, where a note names the item", 'TypeError', 'dict([1])',
+    text=True, requires=_DICT_ITEM_NOTED)
+msg('DICT_ITEM_NOTE', "the note on dict(x)'s error for an item that isn't "
+    "iterable", 'TypeError',
+    'try:\n    dict([(1, 2)] * args[0] + [1])\n'
+    'except TypeError as e:\n    raise TypeError(e.__notes__[0])',
+    [I('zd')], ints=[[7], [9]], requires=_DICT_ITEM_NOTED)
+msg('JOIN_NOT_ITERABLE', "str.join() of something that isn't iterable",
+    'TypeError', "''.join(1)", text=True)
+msg('BYTES_JOIN_NOT_ITERABLE', "bytes.join() of something that isn't "
+    "iterable", 'TypeError', "b''.join(1)", text=True)
 msg('NO_ACTIVE_EXCEPTION', 'raise with no exception being handled',
     'RuntimeError', 'raise', text=True)
 msg('RAISE_NOT_INSTANCE', "raise of a class whose call doesn't make an "

@@ -534,9 +534,7 @@ le_list_widen(le_compact_list_t *c, le_layout_t *to);
 EXTERNFN Py_ssize_t
 le_list_sizeof(le_compact_list_t *c);
 /* Builtins on compact lists, which run no Python but where they call
-   'fn' or sort objects. Of raw items or a repeat of a raw value
-   (LE_LIST_REPEATED): le_list_sum_ints: sum() of ints, True and False, or
-   LONG_MIN where it doesn't fit a long less LONG_MIN. le_list_sort: list.sort() of
+   'fn' or sort objects. le_list_sort: list.sort() of
    any items, in place: in the block where no comparison can run Python
    (raw items; exact strs; tuples of ints, floats, strs or None, alike at
    each index), else in the real list it makes; 0, or -1 with an
@@ -547,12 +545,6 @@ le_list_sizeof(le_compact_list_t *c);
    iterator over c's items, as iter() of its real list would give them;
    le_list_call_with: fn(that iterator) or, where 'arg' isn't NULL,
    fn(that iterator, arg). */
-EXTERNFN long
-le_list_sum_ints(le_compact_list_t *c);
-/* le_list_sum_ints' sum where it didn't fit: a new int; NULL with a
-   MemoryError */
-EXTERNFN PyObject *
-le_list_sum_wide(le_compact_list_t *c);
 EXTERNFN int
 le_list_sort(le_compact_list_t *c);
 EXTERNFN le_compact_list_t *

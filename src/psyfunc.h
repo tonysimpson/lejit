@@ -72,19 +72,10 @@ psyco_inline_continue(PsycoObject *po, vinfo_t *cont, vinfo_t *r);
 EXTERNFN int
 psyco_tracing_on(PsycoObject *po);
 
-/* generators fused with their consumer (pycheader.h GENEXPR_*) */
-EXTERNFN bool
-psyco_genexpr_fusable(PsycoObject *po, vinfo_t *v);
-/* psyco_genexpr_fusable, and not while tracing nor once its fusing has
-   stopped (emits those tests): 1 to fuse, 0 for the consumer's own call,
-   -1 with an exception */
-EXTERNFN int
-psyco_genexpr_fuse(PsycoObject *po, vinfo_t *v);
-/* 'comp' is sum()'s compensation where it compensates float sums
-   (pbltinmodule.c:psyco_sum_step), dict()'s count, or NULL */
+/* a coroutine awaited as soon as it is made, run as a call
+   (GENEXPR_DIRECT) */
 EXTERNFN vinfo_t *
-psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
-                   vinfo_t *comp);
+psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, vinfo_t *acc);
 /* generators compiled into the for loop that steps them (GENEXPR_INLINED):
    FOR_ITER's step, the yield, and the end of the generator's frame by a
    return or an exception */

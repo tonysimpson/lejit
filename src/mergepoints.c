@@ -1053,11 +1053,11 @@ yield_has_handler(PyCodeObject *co, le_code_t c, int yield)
 #endif
 }
 
-/* whether a builtin consumer can run the generator of code 'co' fused
-   (psyfunc.c:psyco_call_genexpr), as a generator expression's: a plain
-   generator with yields (3.7 also allows a yield expression inside a
-   generator expression), no yield from, and no handler around a yield,
-   so that a consumer stopping early can drop it with no code run */
+/* whether a for loop can run the generator of code 'co' compiled into it
+   (psyfunc.c:psyco_gen_inline_next), as a generator expression's: a
+   plain generator with yields (3.7 also allows a yield expression inside
+   a generator expression), no yield from, and no handler around a yield,
+   so that a loop stopping early can drop it with no code run */
 static bool
 fusable(PyCodeObject *co)
 {
