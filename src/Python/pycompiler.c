@@ -11246,6 +11246,8 @@ psyco_pycompiler_mainloop(PsycoObject *po)
         le_code_t bytecode = le_code(co);
         /* 'next_instr' is the position in the byte-code of the next instr */
         int next_instr = po->pr.next_instr;
+        /* the instruction last compiled at this level, or -1 */
+        int instr_at = -1;
         mergepoint_t *mp =
             psyco_next_merge_point(po->pr.merge_points, next_instr + 1);
 
@@ -11364,6 +11366,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             /* no Python error is pending between instructions: a meta that
                tests for one would decide otherwise in a respawn's replay */
             extra_assert(!PyErr_Occurred());
+            instr_at = next_instr;
             in = le_instr(bytecode, next_instr);
             opcode = in.op;
             oparg = in.arg;
@@ -11486,6 +11489,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             Psyco_ForgetClasses(po);
             extra_assert(
                 mp == psyco_next_merge_point(po->pr.merge_points, next_instr));
+            po->loop_entry = next_instr > instr_at;
 
             /* are we running out of space in the current code buffer? The
                room left decides only where code goes, as a replay has

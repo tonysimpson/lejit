@@ -445,6 +445,8 @@ psyco_duplicate(PsycoObject *po)
     result->respawn_value = po->respawn_value;
     result->respawn_proxy = po->respawn_proxy;
     result->mp_serial = po->mp_serial;
+    result->loop_from = po->loop_from;
+    result->loop_passes = po->loop_passes;
     result->code = po->code;
     result->codelimit = po->codelimit;
     pyc_data_duplicate(&result->pr, &po->pr);
@@ -1137,8 +1139,34 @@ holds_inner_compact(PsycoObject *po, vinfo_array_t *a, int depth)
     return false;
 }
 
+/* Passes of a loop compiled straight. A loop head reached by its back edge
+   from a block begun there, with no other merge point and no run-time
+   branch of the bytecode since, whose state differs from a block there
+   only in what is known at compile time (a partial match), gets a block of
+   its own with what is known kept, up to this many times in a row. So an
+   innermost loop whose counter is known and that ends within them runs
+   with no loop left. A back edge that doesn't unroll marks the loop long:
+   from then on counters are forgotten wherever the loop is reached from,
+   so a longer loop costs these passes' copies once. Unrolled blocks don't
+   count to the cap. 0 disables. */
+#ifndef LOOP_UNROLL_PASSES
+#define LOOP_UNROLL_PASSES 4
+#endif
+static bool
+loop_unrolls(PsycoObject *po, mergepoint_t *mp, vcompatible_t *cmp)
+{
+    bool unroll;
+    if (mp == NULL || !mp->loop_head || po->loop_entry)
+        return false;
+    unroll = cmp != NULL && po->loop_from == mp &&
+             po->loop_passes < LOOP_UNROLL_PASSES && !mp_capped(mp);
+    if (!unroll)
+        mp->loop_long = true;
+    return unroll;
+}
+
 static void
-mp_new_block(PsycoObject *po, mergepoint_t *mp)
+mp_new_block(PsycoObject *po, mergepoint_t *mp, bool unrolled)
 {
     int places, i;
     if (mp == NULL)
@@ -1146,7 +1174,10 @@ mp_new_block(PsycoObject *po, mergepoint_t *mp)
     places = psyco_gen_inline_places_here(po);
     if (places > mp->places && mp->blocks < mp_cap(mp))
         mp->places = places;
-    mp->blocks++;
+    if (!unrolled)
+        mp->blocks++;
+    po->loop_passes = unrolled ? po->loop_passes + 1 : 0;
+    po->loop_from = mp->loop_head ? mp : NULL;
     for (i = 0; i < le_code_nlocals(po->pr.co) && i < 64; i++)
         if (LOC_LOCALS_PLUS[i] != NULL &&
             PsycoInstance_IsCompact(LOC_LOCALS_PLUS[i]))
@@ -1171,6 +1202,7 @@ code_t *
 psyco_compile(PsycoObject *po, mergepoint_t *mp, bool continue_compilation)
 {
     vcompatible_t *cmp;
+    bool unroll;
     XMM_FVAL_FORGET(po);
     if (mp != NULL)
         pyc_merge_state(po);
@@ -1226,7 +1258,13 @@ psyco_compile(PsycoObject *po, mergepoint_t *mp, bool continue_compilation)
             po->code = insn_code_label(codebuf->codestart);
         }
 
-        if (cmp != NULL) /* partial match */
+        unroll = loop_unrolls(po, mp, cmp);
+        if (unroll) {
+            /* a pass of the loop compiled straight, constants kept */
+            if (cmp != NULL)
+                psyco_stabilize(cmp);
+        }
+        else if (cmp != NULL) /* partial match */
         {
             /* cmp->diff points to an array of vinfo_ts: make them run-time */
             int i;
@@ -1238,22 +1276,25 @@ psyco_compile(PsycoObject *po, mergepoint_t *mp, bool continue_compilation)
         }
 
         /* a second block at this merge point: large int constants become
-           run-time objects first, and at a loop head so do counters'
-           values, which a pass changes, and signs are forgotten. Replay-safe
-           for the same reasons as the cap. */
-        if (mp != NULL && mp->blocks > 0 &&
-            (psyco_unpromote_large_ints(po) ||
-             (mp->loop_head &&
-              (psyco_forget_counters(po) || psyco_forget_signs(po)))))
+           run-time objects first, and at a loop head signs are forgotten,
+           and so are counters' values, which a pass changes, unless the
+           loop is reached from before it and isn't long, for its passes
+           compiled straight (loop_unrolls). Replay-safe for the same
+           reasons as the cap. */
+        else if (mp != NULL && mp->blocks > 0 &&
+                 (psyco_unpromote_large_ints(po) ||
+                  (mp->loop_head && (((!po->loop_entry || mp->loop_long) &&
+                                      psyco_forget_counters(po)) ||
+                                     psyco_forget_signs(po)))))
             return psyco_compile(po, mp, continue_compilation);
 
-        if (mp_capped(mp) && psyco_forget_values(po, &mp->entries))
+        else if (mp_capped(mp) && psyco_forget_values(po, &mp->entries))
             return psyco_compile(po, mp, continue_compilation);
 
         /* a promotion's compare at its own instruction ends here: what is
            compiled next runs instructions (dispatcher.c) */
         le_compiler()->keep_facts = false;
-        mp_new_block(po, mp);
+        mp_new_block(po, mp, unroll);
         if (continue_compilation)
             return NULL; /* I won't actually compile myself, let the caller
                             know */
@@ -1271,6 +1312,9 @@ psyco_compile_cond(PsycoObject *po, mergepoint_t *mp,
 {
     PsycoObject *po2 = PsycoObject_Duplicate(po);
     vcompatible_t *cmp;
+    /* a pass that branches at run time is not compiled straight
+       (loop_unrolls) */
+    po->loop_from = NULL;
     psyco_resolved_cc(po2, condition);
     psyco_resolved_cc(po, INVERT_CC(condition));
     if (mp != NULL)
@@ -1376,7 +1420,7 @@ psyco_compile_code(PsycoObject *po, mergepoint_t *mp)
     else if (compile_now) {
         /* call the entry point function which performs the actual compilation
            (this is the usual case) */
-        mp_new_block(po, mp);
+        mp_new_block(po, mp, false);
         code1 = GLOBAL_ENTRY_POINT(po);
     }
     else if (cmp != NULL) /* partial match */
