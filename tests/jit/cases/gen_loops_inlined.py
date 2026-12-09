@@ -805,6 +805,16 @@ GEN_SNAPSHOT_WHY = (
     'A frame of a generator compiled into its loop is a snapshot '
     'owned by no generator (accepted, Tony 9 Dec 2026)')
 
+
+def _comprehensions_inlined():
+    # a comprehension runs in its function's own frame (PEP 709), not in a
+    # function of its own, so what it calls is inlined in that frame
+    code = (lambda: [x for x in ()]).__code__
+    return not any(hasattr(c, 'co_code') for c in code.co_consts)
+
+
+COMPREHENSIONS_INLINED = _comprehensions_inlined()
+
 CASES = [
     ('loops', [(0,), (1,), (4,)], {}),
     ('raises', [(4,)], {}),
@@ -824,7 +834,8 @@ CASES = [
     ('trace_in_body', [(4,)], {}),
     ('filtered', [(0,), (1,), (7,)], {}),
     ('filter_raises', [(5,)], {}),
-    ('filter_frames', [(4,)], {}),
+    ('filter_frames', [(4,)],
+     {'xfail': GEN_SNAPSHOT_WHY} if COMPREHENSIONS_INLINED else {}),
     ('filter_finalisers', [(3,)], {}),
     ('filter_kinds', [(3,)], {}),
     ('filter_traced', [(7,)], {}),
@@ -832,12 +843,14 @@ CASES = [
     ('several', [(0,), (1,), (5,)], {}),
     ('several_finalisers', [(4,)], {}),
     ('several_raises', [(4,)], {}),
-    ('several_frames', [(7,)], {}),
+    ('several_frames', [(7,)],
+     {'xfail': GEN_SNAPSHOT_WHY} if COMPREHENSIONS_INLINED else {}),
     ('several_traced', [(5,)], {}),
     ('delegated', [(0,), (1,), (4,)], {}),
     ('delegated_raises', [(4,)], {}),
     ('delegated_finalisers', [(3,)], {}),
-    ('delegated_frames', [(7,)], {}),
+    ('delegated_frames', [(7,)],
+     {'xfail': GEN_SNAPSHOT_WHY} if COMPREHENSIONS_INLINED else {}),
     ('holds_instances', [(0,), (1,), (4,)], {}),
     ('holds_instances_stepped', [(3,)], {}),
 ]
