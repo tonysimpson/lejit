@@ -29,6 +29,12 @@ EXTERNFN vinfo_t *
 PsycoTuple_New(int count, vinfo_t **source);
 
 EXTERNVAR source_virtual_t psyco_computed_tuple;
+/* virtual tuples as psyco_computed_tuple's, made as such only to tell
+   them apart: the items an unpack has taken so far, on the stack under
+   its iterator, before and after the iterator ended
+   (pycompiler.c:unpack_iterated) */
+EXTERNVAR source_virtual_t psyco_unpacked_so_far;
+EXTERNVAR source_virtual_t psyco_unpacked_all;
 /* PyTuple_New(n) with the n references given, untracked as CPython builds
    it; NULL with each released on an error */
 EXTERNFN PyObject *

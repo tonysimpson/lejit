@@ -1963,6 +1963,14 @@ level_ends_loop(PsycoObject *po)
     return level_tail_has(po, LE_INLINE_CONT_ITER);
 }
 
+/* an inlined frame called by UNPACK_SEQUENCE for the next item, whose
+   StopIteration ends the iterator (LE_INLINE_CONT_AGAIN) */
+static bool
+level_ends_unpack(PsycoObject *po)
+{
+    return level_tail_has(po, LE_INLINE_CONT_AGAIN);
+}
+
 /* an inlined frame called by next(it, default), whose StopIteration gives
    the default (LE_INLINE_CONT_STOP) */
 static bool
@@ -1988,7 +1996,8 @@ locals_wanted_now(PsycoObject *po)
 #endif
     if (!po->pr.inline_depth)
         return !caught_here(po);
-    if ((level_ends_loop(po) || level_stop_gives(po)) &&
+    if ((level_ends_loop(po) || level_stop_gives(po) ||
+         level_ends_unpack(po)) &&
         runtime_NON_NULL_t(
             po, PycException_Matches(po, PyExc_StopIteration)) == true)
         return false;
@@ -7919,6 +7928,150 @@ forwards_local_dict(PyCodeObject *co, int next_instr)
 }
 #endif
 
+/* the items an unpack_iterated has taken so far, under its iterator, or
+   NULL where the instruction hasn't started on them */
+static vinfo_t *
+unpacked_so_far(PsycoObject *po)
+{
+    vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
+    vinfo_t *got;
+    if (STACK_LEVEL() < 2)
+        return NULL;
+    got = NTOP(2);
+    return got->source == VirtualTime_New(&psyco_unpacked_so_far) ||
+                   got->source == VirtualTime_New(&psyco_unpacked_all)
+               ? got
+               : NULL;
+}
+
+/* the result 'v' of an unpack_iterated's step (its reference taken) put
+   after the items so far */
+static void
+unpack_took(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
+    vinfo_t *got = unpacked_so_far(po), *r;
+    int k = got->array->count - iTUPLE_OB_ITEM, i;
+    r = PsycoTuple_New(k + 1, NULL);
+    for (i = 0; i < k; i++) {
+        vinfo_t *w = got->array->items[iTUPLE_OB_ITEM + i];
+        vinfo_incref(w);
+        PsycoTuple_SET_ITEM(r, i, w);
+    }
+    PsycoTuple_SET_ITEM(r, k, v);
+    r->source = VirtualTime_New(&psyco_unpacked_so_far);
+    stack_a[po->pr.stack_level - 2] = r;
+    vinfo_decref(got, po);
+}
+
+/* the items so far and the iterator of an unpack_iterated that failed
+   dropped as ceval's unpack_iterable drops them, the last item first and
+   the iterator last, before 'msg' (with 'n' and how many it got, or NULL
+   for an exception already set) is raised */
+static void
+unpack_failed(PsycoObject *po, int n, const char *msg)
+{
+    vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
+    vinfo_t *got, *it, **items;
+    int k, i;
+    char text[128];
+    POP(it);
+    POP(got);
+    items = got->array->items + iTUPLE_OB_ITEM;
+    k = got->array->count - iTUPLE_OB_ITEM;
+    for (i = 0; i < k; i++) vinfo_incref(items[i]);
+    for (i = k; i--;) vinfo_decref(items[i], po);
+    vinfo_decref(got, po);
+    vinfo_decref(it, po);
+    if (msg != NULL) {
+        PyOS_snprintf(text, sizeof(text), msg, n, k);
+        PycException_SetString(po, PyExc_ValueError, text);
+    }
+}
+
+/* UNPACK_SEQUENCE of 'n' (at least 2) from an iterable on top: iter(),
+   then n steps and one that must find the iterator ended, as ceval's
+   unpack_iterable, each step a FOR_ITER's (a generator compiled in where
+   it can be, psyfunc.c:psyco_gen_inline_next, else __next__ inlined where
+   it can be). Once it has the iterator, the stack holds in the iterable's
+   place the items so far (a tuple told apart by its source) under the
+   iterator, so that the instruction compiled again from there (after a
+   generator's yield, an inlined __next__'s return or StopIteration
+   (LE_INLINE_CONT_AGAIN), or a promotion) goes on where it was. False
+   with an exception set. */
+static bool
+unpack_iterated(PsycoObject *po, int n)
+{
+    vinfo_t **stack_a = po->vlocals.items + po->pr.stack_base;
+    vinfo_t *it, *got, *v;
+    int k, i, r;
+    if (unpacked_so_far(po) == NULL) {
+        it = PsycoObject_GetIter(po, TOP());
+        if (it == NULL)
+            return false;
+        POP_DECREF();
+        got = PsycoTuple_New(0, NULL);
+        got->source = VirtualTime_New(&psyco_unpacked_so_far);
+        PUSH(got);
+        PUSH(it);
+    }
+    for (;;) {
+        got = NTOP(2);
+        k = got->array->count - iTUPLE_OB_ITEM;
+        if (got->source == VirtualTime_New(&psyco_unpacked_all))
+            break;
+        /* the step that should have ended it took one more, the first
+           dropped (unpack_failed) */
+        if (k > n) {
+            unpack_failed(po, n, LE_MSG_UNPACK_TOO_MANY);
+            return false;
+        }
+        /* each step as a FOR_ITER after the call before it */
+        Psyco_ForgetClasses(po);
+        r = psyco_gen_inline_next(po, TOP(), &v);
+        if (r < 0)
+            return false;
+        if (r == 2)
+            break;
+        if (r == 0) {
+            it = TOP();
+            po->pr.inline_tail = LE_INLINE_CONT_AGAIN;
+            po->pr.inline_op = (const void *)PsycoIter_Next;
+            po->pr.inline_a = it;
+            v = PsycoIter_Next(po, it);
+            po->pr.inline_tail = 0;
+            po->pr.inline_op = NULL;
+            if (v == NULL) {
+                if (PycException_Is(po, &EInline))
+                    return false;
+                if (runtime_NON_NULL_t(
+                        po, PycException_Matches(po, PyExc_StopIteration)) !=
+                    true) {
+                    if (PycException_IsPython(po))
+                        unpack_failed(po, n, NULL);
+                    return false;
+                }
+                PycException_Clear(po);
+                break;
+            }
+        }
+        unpack_took(po, v);
+    }
+    if (k < n) {
+        unpack_failed(po, n, LE_MSG_UNPACK_NOT_ENOUGH);
+        return false;
+    }
+    POP_DECREF();
+    POP(got);
+    for (i = n; i--;) {
+        v = got->array->items[iTUPLE_OB_ITEM + i];
+        vinfo_incref(v);
+        PUSH(v);
+    }
+    vinfo_decref(got, po);
+    return true;
+}
+
 /* building and unpacking tuples, lists, sets, dicts, slices and strings */
 static int
 compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
@@ -8555,6 +8708,12 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
             PyTypeObject *vtp;
 
             v = TOP();
+            /* started on an iterator (unpack_iterated) */
+            if (unpacked_so_far(po) != NULL) {
+                if (!unpack_iterated(po, oparg))
+                    break;
+                goto fine;
+            }
             vtp = Psyco_NeedType(po, v);
             if (vtp == NULL)
                 break;
@@ -8662,9 +8821,24 @@ compile_build_and_unpack(PsycoObject *po, int opcode, int oparg, int target,
                 array_delete(array, po);
                 cimpl_unpack = cimpl_unpack_list;
             }
-            else
+            else {
+                /* any other iterable (a dict's message differs: ceval's) */
+                getiterfunc iter = NULL;
+                int known = 0;
+                if (oparg >= 2 && vtp != &PyDict_Type) {
+                    known =
+                        Psyco_TypeSlot(po, vtp, &vtp->tp_iter, (void **)&iter);
+                    if (known < 0)
+                        break;
+                }
+                if (known > 0 && iter != NULL) {
+                    if (!unpack_iterated(po, oparg))
+                        break;
+                    goto fine;
+                }
             unpack_generic:
                 cimpl_unpack = cimpl_unpack_iterable;
+            }
 
             {
                 vinfo_array_t *array = array_new(oparg);
@@ -11203,6 +11377,14 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 vinfo_decref(cont, po);
                 if (x == NULL)
                     break; /* an exception, or EInline for another call */
+                if (tail & LE_INLINE_CONT_AGAIN) {
+                    /* compiled again, with the item taken */
+                    unpack_took(po, x);
+                    next_instr = po->pr.next_instr;
+                    mp = psyco_next_merge_point(po->pr.merge_points,
+                                                next_instr + 1);
+                    continue;
+                }
                 if (tail & LE_INLINE_CONT_CALL) {
                     if (!call_ended(po, x, popped, next_instr))
                         break;
@@ -11575,6 +11757,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             /* a generator compiled into its consumer's loop */
             bool gen = psyco_generator_mode(po) == GENEXPR_INLINED;
             bool ends_loop = level_ends_loop(po);
+            bool ends_unpack = level_ends_unpack(po);
             bool stop_gives = level_stop_gives(po);
             if (PycException_Is(po, &EYield)) {
                 /* it yielded: its frame is kept in the loop's generator,
@@ -11693,6 +11876,21 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 }
             }
 
+            /* a StopIteration from UNPACK_SEQUENCE's __next__ ends its
+               iterator, the instruction compiled again to see it */
+            if (ends_unpack && PycException_IsPython(po)) {
+                int stop = runtime_NON_NULL_t(
+                    po, PycException_Matches(po, PyExc_StopIteration));
+                if (stop < 0)
+                    break;
+                if (stop) {
+                    PycException_Clear(po);
+                    unpacked_so_far(po)->source =
+                        VirtualTime_New(&psyco_unpacked_all);
+                    continue;
+                }
+            }
+
             /* a StopIteration from next()'s __next__ gives the default
                as the call's result, adding no traceback entry */
             if (stop_gives && !returned) {
@@ -11715,6 +11913,10 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 vinfo_decref(cont, po);
                 cont = NULL;
             }
+
+            /* an unpack's items and iterator dropped in ceval's order */
+            if (PycException_IsPython(po) && unpacked_so_far(po) != NULL)
+                unpack_failed(po, 0, NULL);
 
             /* stack unwind goes on in the parent frame */
             if (PycException_IsPython(po) && compute_and_raise_exception(po)) {

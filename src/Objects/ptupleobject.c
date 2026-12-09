@@ -26,6 +26,8 @@
 /***   Virtual tuples                                        ***/
 
 DEFINEVAR source_virtual_t psyco_computed_tuple;
+DEFINEVAR source_virtual_t psyco_unpacked_so_far;
+DEFINEVAR source_virtual_t psyco_unpacked_all;
 /* a virtual tuple passed to a compiled callee: its items, then the address
    of the identity word of the frame that made it (PsycoTuple_Share) */
 static source_virtual_t psyco_shared_tuple;
@@ -758,6 +760,8 @@ psy_tupleobject_init(void)
     /* the force and direct functions, with their weights */
     INIT_SVIRTUAL(psyco_computed_tuple, compute_tuple, direct_compute_tuple,
                   (-1 << iTUPLE_OB_ITEM), NW_TUPLES_NORMAL, NW_TUPLES_FUNCALL);
+    psyco_unpacked_so_far = psyco_computed_tuple;
+    psyco_unpacked_all = psyco_computed_tuple;
     INIT_SVIRTUAL(psyco_shared_tuple, compute_shared_tuple,
                   direct_compute_shared_tuple, (-1 << iTUPLE_OB_ITEM),
                   NW_TUPLES_NORMAL, NW_TUPLES_FUNCALL);
