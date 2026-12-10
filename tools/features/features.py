@@ -1220,12 +1220,6 @@ def range_iter_index(s):
     return _body_has(s, 'Objects/rangeobject.c', 'rangeiter_next', 'r->index')
 
 
-def range_iter_free_list(s):
-    """a range iterator is taken from the thread's free list where
-    rangeiter_dealloc keeps them (fast_range_iter), not always allocated"""
-    return _body_has(s, 'Objects/rangeobject.c', 'fast_range_iter', '_Py_FREELIST_POP')
-
-
 def float_state(s):
     """the interpreter keeps its float free list in its float_state, a
     _Py_float_state: an int numfree and free_list, linked through each free
@@ -2046,7 +2040,6 @@ OBJECTS = [
     ('DEALLOC_DEFERS_TO_TRASHCAN', dealloc_defers_to_trashcan),
     ('MANAGED_VALUES_POINTER', managed_values_pointer),
     ('RANGE_ITER_INDEX', range_iter_index),
-    ('RANGE_ITER_FREE_LIST', range_iter_free_list),
     ('FLOAT_STATE', float_state),
     ('FLOAT_FREELIST_ITEMS', float_freelist_items),
     ('FREELIST_GENERIC', freelist_generic),
