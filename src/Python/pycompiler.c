@@ -4834,6 +4834,19 @@ ex_call_owns_dict(PsycoObject *po)
         ;
 }
 
+/* whether dict 'd' is known while compiling to be empty: pending keywords
+   with no names, or a shaped dict with no keys */
+static bool
+dict_known_empty(vinfo_t *d)
+{
+    vinfo_t **values;
+    PyObject *keys = PsycoDict_PendingNames(d, &values);
+    long made;
+    if (keys == NULL && PsycoDict_IsShaped(d))
+        PsycoDict_ShapedParts(d, &keys, &made);
+    return keys != NULL && PyTuple_GET_SIZE(keys) == 0;
+}
+
 /* psyco_ext_do_call_ex's call, once callargs' type 't' is known. A
    compact list's items are made a tuple from its block, as
    PySequence_Tuple would make it from the list, which stays compact. */
@@ -4856,6 +4869,15 @@ ex_call(PsycoObject *po, vinfo_t *func, vinfo_t *callargs, vinfo_t *kwargs,
         }
     if (kwargs == NULL)
         kwargs = zero = psyco_vi_Zero();
+    else if (t == &PyTuple_Type && dict_known_empty(kwargs)) {
+        /* f(*args, **k) with k empty: a class's call takes an empty dict
+           as none, as its __new__ and __init__ do, Python or C */
+        PyTypeObject *ft = Psyco_NeedType(po, func);
+        if (ft == NULL)
+            return NULL;
+        if (ft == &PyType_Type)
+            kwargs = zero = psyco_vi_Zero();
+    }
     if (t == &PyTuple_Type && zero == NULL &&
         PsycoDict_PendingNames(kwargs, &kwvalues) != NULL) {
         /* f(*args, **k) with k empty (DICT_MERGE): a function's or a

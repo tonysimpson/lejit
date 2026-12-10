@@ -1089,9 +1089,22 @@ ptype_call(PsycoObject *po, vinfo_t *vtype, vinfo_t *varg, vinfo_t *vkw)
         if (r > 0)
             return x;
     }
-    if (m != 0 && t == (PyObject *)&PySet_Type && psyco_knowntobe(vkw, 0) &&
-        PsycoTuple_Load(varg) == 0)
-        return PsycoSet_New(po);
+    /* set(), list(), tuple() and dict(): what the empty display makes */
+    if (m != 0 && psyco_knowntobe(vkw, 0) && PsycoTuple_Load(varg) == 0) {
+        if (t == (PyObject *)&PySet_Type)
+            return PsycoSet_New(po);
+        if (t == (PyObject *)&PyList_Type)
+            return PsycoList_New(po, 0, &varg); /* no items read */
+        if (t == (PyObject *)&PyTuple_Type)
+            return PsycoTuple_New(0, NULL);
+        if (t == (PyObject *)&PyDict_Type) {
+            x = PsycoDict_ShapedDisplay(po, NULL, NULL, 0);
+            if (x == NULL)
+                x = PsycoDict_NewTable(po, 0);
+            if (x != NULL || PycException_Occurred(po))
+                return x;
+        }
+    }
     if (m != 0 && t == (PyObject *)&PyFrozenSet_Type &&
         psyco_knowntobe(vkw, 0) && PsycoTuple_Load(varg) == 1) {
         x = PsycoSet_Frozen(po, PsycoTuple_GET_ITEM(varg, 0));
