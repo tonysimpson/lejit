@@ -175,6 +175,11 @@ le_gen_layout(PyCodeObject *co);
    1; 0 where it is left to CPython; -1 with an exception */
 EXTERNFN int
 le_gen_compiled(PyFunctionObject *func);
+/* the same, and where it does, the body is kept for 'func''s globals and
+   builtins: a generator of the same code with other globals is CPython's,
+   as a call of a function is (eval_hook.c), not compiled again for each */
+EXTERNFN int
+le_gen_compiled_claim(PyFunctionObject *func);
 /* the same for a generator of code 'co' whose frame has these globals
    and builtins */
 EXTERNFN int

@@ -385,8 +385,8 @@ body_runs_compiled(PyCodeObject *co, PyObject *globals, PyObject *builtins)
     /* a body that runs as its own, not only fused into its consumer */
     if (mp == NULL || !(psyco_mp_flags(mp) & MP_FLAGS_RESUMABLE))
         return 0;
-    /* the entry, once compiled, is for one function's globals */
-    return x->body_entry[0] == NULL ||
+    /* the entry, once compiled or claimed, is for one function's globals */
+    return x->body_globals == NULL ||
            (x->body_globals == globals && x->body_builtins == builtins);
 }
 
@@ -424,6 +424,23 @@ le_gen_compiled(PyFunctionObject *func)
         return -1;
     return body_runs_compiled((PyCodeObject *)func->func_code,
                               func->func_globals, builtins);
+}
+
+DEFINEFN int
+le_gen_compiled_claim(PyFunctionObject *func)
+{
+    int r = le_gen_compiled(func);
+    le_code_extra_t *x;
+    if (r > 0 && (x = le_code_extra((PyCodeObject *)func->func_code))
+                         ->body_globals == NULL) {
+        x->body_globals = func->func_globals;
+#if LE_HAS_FRAME_BUILTINS_OF_FUNCTION
+        x->body_builtins = func->func_builtins;
+#else
+        x->body_builtins = psy_get_builtins(func->func_globals);
+#endif
+    }
+    return r;
 }
 
 DEFINEFN le_compact_t *

@@ -175,10 +175,36 @@ def kept_after(n):
         [f.f_lineno - waits.__code__.co_firstlineno for f in seen]
 
 
+def appends(t, tracer, i):
+    start(tracer)
+    t.append(('in', i))
+    return t
+
+
+# a list the caller made and an inlined call was given is one object for
+# both frames when they are handed over together
+def shares(tracer, i):
+    t = [i]
+    r = appends(t, tracer, i)
+    t.append('out')
+    return t, r is t
+
+
+def shared_list(n):
+    for i in range(20):
+        shares(None, i)
+    events, tracer = watch(shares)
+    try:
+        return shares(tracer, n)
+    finally:
+        sys.settrace(None)
+
+
 CASES = [
     ('raise_caught', [(3,)], {}),
     ('raise_passed', [(3,)], {}),
     ('returned', [(3,)], {}),
     ('backs', [(3,)], {}),
     ('kept_after', [(3,)], {}),
+    ('shared_list', [(3,)], {}),
 ]
