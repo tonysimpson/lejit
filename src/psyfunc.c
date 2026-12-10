@@ -2969,7 +2969,10 @@ psyco_gen_make_compact(PsycoObject *po, vinfo_t *vgen)
         if (r != 0)
             return r < 0 ? -1 : 0;
     }
-    r = le_gen_code_compiled(co);
+    r = is_compiletime(vfunc->source)
+            ? le_gen_compiled_claim(
+                  (PyFunctionObject *)CompileTime_Get(vfunc->source)->value)
+            : le_gen_code_compiled(co);
     layout = r > 0 ? le_gen_layout(co) : NULL;
     if (layout == NULL) {
         PyErr_Clear(); /* out of memory: made real instead */

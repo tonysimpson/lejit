@@ -227,6 +227,10 @@ le_code_extra_freed(le_code_extra_t *x, le_piece_t *p)
             Py_CLEAR(x->body_pauses);
             break;
         }
+    /* with none left, the next start's globals have the body */
+    if (x->body_entry[0] == NULL && x->body_entry[1] == NULL &&
+        x->body_pauses == NULL)
+        x->body_globals = x->body_builtins = NULL;
     /* the serial stays: the code object lives, and code compiled for it
        that is still reached replays with it */
 }

@@ -586,6 +586,27 @@ def globals_across_release(n):
     return out
 
 
+# one generator code with two globals, each stepped in turn: the body
+# isn't compiled again at each switch, which would keep memory each time
+ALT_GLOBALS = {'SCALE': 10}
+exec(LEAF_SRC, ALT_GLOBALS)
+alt_first = ALT_GLOBALS['scaled_leaf']
+alt_second = type(alt_first)(alt_first.__code__, {'SCALE': 1000})
+
+
+def two_steps(g):
+    return next(g) + next(g)
+
+
+def alternating_globals(n):
+    out = []
+    for i in range(n):
+        a = alt_first(3)
+        b = alt_second(3)
+        out.append(two_steps(a) + two_steps(b))
+    return out
+
+
 GEN_SNAPSHOT_WHY = (
     'A frame of a generator compiled into its loop is a snapshot '
     'owned by no generator (accepted, Tony 9 Dec 2026)')
@@ -607,4 +628,5 @@ CASES = [
     ('tracing_between', [(7,)], {}),
     ('local_resume_events', [(7,)], LOCAL_EVENTS),
     ('globals_across_release', [(5,)], {}),
+    ('alternating_globals', [(4,)], {}),
 ]
