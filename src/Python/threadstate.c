@@ -48,11 +48,8 @@ current_frame_find(void)
     le_thread_depth_low_at = (char *)&le_thread_state_here.depth_low - tp;
 }
 
-#if !LE_STACK_SEGMENTS
-/* CPython 3.14's soft limit (Python/ceval.c:_Py_InitializeRecursionLimits),
-   its margin as CPython's on x86-64 */
-#define STACK_MARGIN_BYTES (2048 * sizeof(void *))
-
+/* CPython 3.14's soft limit (Python/ceval.c:_Py_InitializeRecursionLimits)
+   for the thread's own stack */
 static uintptr_t
 stack_soft_limit(void)
 {
@@ -64,12 +61,11 @@ stack_soft_limit(void)
         return 0;
     if (pthread_attr_getstack(&attr, &addr, &size) == 0 &&
         pthread_attr_getguardsize(&attr, &guard) == 0 &&
-        size > guard + 2 * STACK_MARGIN_BYTES)
-        soft = (uintptr_t)addr + guard + 2 * STACK_MARGIN_BYTES;
+        size > guard + 2 * LE_STACK_MARGIN)
+        soft = (uintptr_t)addr + guard + 2 * LE_STACK_MARGIN;
     pthread_attr_destroy(&attr);
     return soft;
 }
-#endif
 
 /* the thread state was cleared: on its own thread, this thread's is
    listed again at its next entry, under whatever state it has then */
@@ -87,9 +83,11 @@ le_thread_state_list(PyThreadState *tstate)
 {
     le_thread_state *ts = &le_thread_state_here;
     PyObject *t, *v, *tb, *d, *c = NULL;
+    if (ts->c_stack_floor == 0)
+        ts->c_stack_floor = stack_soft_limit();
 #if !LE_STACK_SEGMENTS
     if (ts->c_stack_low == 0)
-        ts->c_stack_low = stack_soft_limit();
+        ts->c_stack_low = ts->c_stack_floor;
 #endif
     /* a setting may have changed while it was listed under another state,
        where no setter reached it: its next call asks */

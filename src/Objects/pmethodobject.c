@@ -255,11 +255,6 @@ PsycoCFunction_Call(PsycoObject *po, vinfo_t *func, vinfo_t *args,
                                       CfCommonNewRefPyObject, "vvv", func,
                                       args, kwargs);
 
-        /* one that reads ceval's count is called as CPython calls it,
-           where calling a C function counts a level there */
-        if (le_reads_depth((void *)ml->ml_meth))
-            goto use_proxy;
-
         if (!psyco_knowntobe(kwargs, (long)NULL)) {
             keywords_meta_fn kwmeta = keywords_meta(ml->ml_meth);
             vinfo_t *r;

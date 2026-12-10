@@ -100,5 +100,9 @@ CASES = [
     ('tuple_repeat_huge', [()], {}),
     ('repeat_by_constant_index', [(2,), (3,), ('s',), (2**63,)], {}),
     ('recursion_message', [()],
-     {'xfail': 'the RecursionError message names another check'} if NAMES_CHECK else {}),
+     dict({'objects': "an entry from C counts only its own level, so "
+                      "RecursionError comes a few levels later than CPython's "
+                      "(accepted, Tony 9 Dec 2026)"},
+          **({'xfail': 'the RecursionError message names another check'}
+             if NAMES_CHECK else {}))),
 ]

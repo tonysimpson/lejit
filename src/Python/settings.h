@@ -48,12 +48,6 @@ EXTERNFN void
 le_own_tools_forget(le_code_extra_t *x);
 #endif
 
-/* whether 'fn' is a C function that reads ceval's recursion count
-   (sys.setrecursionlimit's test of the depth), replaced to run with the
-   count brought up to date */
-EXTERNFN bool
-le_reads_depth(void *fn);
-
 /* ceval's eval_breaker handler (pyruntime.c:le_eval_breaker_handler)
    for compiled code, which also compares the settings version: a
    setting changed by another thread meanwhile hands this thread's

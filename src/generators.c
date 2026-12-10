@@ -1072,6 +1072,8 @@ breaker_at_step(le_gen_words_t *w, PyThreadState *ts, int state, long k)
 static bool
 step_refused(le_gen_words_t *w, PyThreadState *ts, int state)
 {
+    if (le_stack_refused((uintptr_t)__builtin_frame_address(0)))
+        return true;
     if (__builtin_expect((uintptr_t)__builtin_frame_address(0) >=
                              le_thread_state_get()->c_stack_soft_limit,
                          1))
@@ -1121,7 +1123,7 @@ step_c(le_gen_words_t *w, PyObject *sent, long k, int state, PyObject **out)
     FrameRuntime run = {.ts = ts, .step = 1};
     PyObject *r;
     le_thread_state *t;
-    uintptr_t low;
+    uintptr_t low, counted;
     int limit;
     bool block = real_of(w) == NULL;
     bool runs = state == LE_GEN_SUSPENDED || state == LE_GEN_CREATED;
@@ -1143,18 +1145,23 @@ step_c(le_gen_words_t *w, PyObject *sent, long k, int state, PyObject **out)
     t = le_thread_state_get();
     low = t->depth_low;
     limit = t->depth_limit;
+    /* an entry from C: the levels below it uncounted from here on, its
+       own counted by the walks that stop at it (frames.c:counted_glue),
+       and a mark of its own (mechanisms/recursion.h, depth section) */
+    counted = t->counted_frame;
+    t->counted_frame = t->current_frame;
+    t->walked_base = 0;
+    le_depth_limit_seen(ts);
+    le_depth_place(ts, (uintptr_t)__builtin_frame_address(0));
     r = le_gen_step_glue(w, sent, k,
                          psyco_complete_frame(le_frame_current(ts)),
                          LE_GEN_RUNNING_STUB(kind_of(w)), &run);
     if (runs)
         c_levels_leave(ts);
-    /* the recursion mark put back, as an entry from C puts back its own:
-       where the body's calls moved it on, it holds only while they run */
-    if (t->depth_low != low) {
-        t->depth_limit = limit;
-        le_thread_depth_low_set(low);
-        le_depth_limit_seen(ts);
-    }
+    t->counted_frame = counted;
+    t->depth_limit = limit;
+    le_thread_depth_low_set(low);
+    le_depth_limit_seen(ts);
     /* a block made real while it ran: the body paused or ended through
        the real one's words, which the block's are made to match for
        whoever reads them after the step */

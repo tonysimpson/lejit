@@ -33,22 +33,36 @@ typedef struct le_thread_state_s {
        stack's lowest usable byte plus twice CPython's margin, as CPython
        3.14's soft limit; 0 where the bounds aren't known */
     uintptr_t c_stack_low;
+    /* the lowest stack pointer an entry from C into compiled code or a
+       frame of LeJIT's eval hook may run at, below which it raises
+       RecursionError (mechanisms/recursion.h:le_stack_refused): the
+       lowest usable byte of the stack it is on, the thread's or a
+       segment, plus twice LE_STACK_MARGIN, as CPython 3.14's soft limit;
+       0 where the bounds aren't known */
+    uintptr_t c_stack_floor;
     /* Where a new Python level could first pass the recursion limit
        (mechanisms/recursion.h, depth section), as if every machine frame
        below were LeJIT's smallest (LE_FRAME_STACK, LE_FRAME_LEVELS):
        placed by the innermost entry from C
        into compiled code, from the levels the limit leaves it, and moved
        on, never past c_stack_low, by a compiled call below it that counts
-       the real depth and finds room. 0 while no entry has placed it. */
+       the depth and finds room. 0 while no entry has placed it. */
     uintptr_t depth_low;
     /* the recursion limit depth_low was placed for: one changed since
        moves it by as many levels (mechanisms/recursion.h:
        le_depth_limit_seen) */
     int depth_limit;
-    /* the current_frame at which ceval's count was last brought up to
-       date, while that holds (mechanisms/recursion.h:le_depth_count): it
-       holds every compiled level out from there */
+    /* the current_frame of the innermost entry from C, while it runs
+       (mechanisms/recursion.h:le_depth_count): the compiled levels out from
+       there are never counted */
     uintptr_t counted_frame;
+    /* the frame base of the compiled frame whose call le_depth_move_on
+       last found at the limit, or 0, the entry it ran under, and the
+       levels since that entry it found there, which the entry from C that
+       frame's real call makes counts (mechanisms/recursion.h:
+       le_depth_count) */
+    uintptr_t limit_base, limit_entry;
+    int limit_levels;
     /* What the last count of the levels ceval's count lacks for a moved
        depth_low found (frames.c:psyco_levels_uncounted_since), so that the
        next stops there: the frame base of the innermost compiled frame it
@@ -100,6 +114,9 @@ EXTERNVAR long le_returned_at;
    more than that there above its callee. Where frames take more, the levels
    reach depth_low before the limit, and the call that reaches it counts the
    real depth and moves it on (mechanisms/recursion.h:le_depth_move_on). */
+/* CPython's stack margin on x86-64 (Include/internal/pycore_ceval.h:
+   _PyOS_STACK_MARGIN_BYTES) */
+#define LE_STACK_MARGIN (2048 * sizeof(void *))
 #define LE_FRAME_STACK 24
 #define LE_FRAME_LEVELS (LE_INLINE_DEPTH + 1)
 
