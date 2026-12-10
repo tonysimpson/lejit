@@ -15,7 +15,9 @@ instance (called_in_generator), and
 generators a for loop steps through zip (zip_generators), enumerate
 (enumerate_generator) and map (map_generator), with no zip, enumerate or
 map object either, and a zip of a generator, a tuple and a range
-(zip_mixed); or a generator with two yields that list.extend()
+(zip_mixed), and generator expressions a for loop steps over zip
+(zip_genexpr) and enumerate (enumerate_genexpr) of a tuple; or a
+generator with two yields that list.extend()
 (extend_generator) or dict() (dict_generator) runs, or max() with a key
 and a default (max_key_generator) or set.update() (update_generator); or
 a tree of instances built in a loop and walked by recursive generators
@@ -305,6 +307,24 @@ def zip_mixed(n):
     for i in range(n):
         for x, y, z in zip(pairs(2), t, range(5)):
             a += x * y + z
+    return a
+
+
+def zip_genexpr(n):
+    a = 0
+    t = (1, 2, 3)
+    for i in range(n):
+        for v in (x * y for x, y in zip(t, range(3))):
+            a += v
+    return a
+
+
+def enumerate_genexpr(n):
+    a = 0
+    t = (1, 2, 3)
+    for i in range(n):
+        for v in (k * x for k, x in enumerate(t)):
+            a += v
     return a
 
 
@@ -752,7 +772,7 @@ def hashed_set(n):
 LOOPS = [fast_class, point, contains_hash, id_compare, id_compact_tree, for_generator, sum_generator, instance_consumers, max_list_generator, instance_loops,
          zip_generators,
          enumerate_generator, map_generator, yield_from, try_generator,
-         called_in_generator, zip_mixed,
+         called_in_generator, zip_mixed, zip_genexpr, enumerate_genexpr,
          extend_generator, dict_generator, max_key_generator,
          update_generator, generator_walk, compact_tree, compact_floats, returned_tree,
          rebuilt_walk, unlinked_walk, dead_at_head, branched_init, joined_calls,
