@@ -167,7 +167,7 @@ gen_virtual_chains.raises                          3.10,3.11,3.12,3.13,3.14,3.16
 gen_virtual_chains.tracing_between                 3.11,3.12,3.13                     a generator paused in the arguments of a C method call (leaf's got.append((yield ...))) stores the bound method in its frame as an object, where CPython keeps the method and its self apart
 gen_yield_from.throws                              3.9,3.10                           not looked at yet
 genexpr_loops.many_kinds                           3.11,3.12,3.13,3.14,3.15,3.16      not looked at yet
-genexpr_loops.standins                             3.15                               inside sum()'s standin a generator expression over zip/enumerate goes compact and makes the standin real (gen_inlinable refuses an inlined loop)
+genexpr_loops.standins                             3.15                               inside sum()'s standin a generator expression over zip/enumerate goes compact and makes the standin real (the standin's loop, _sum_phases, is too heavy to inline)
 globals_cache.builtins_subclass                    3.13,3.14,3.15,3.16                not looked at yet
 globals_cache.deleted_global                       3.10,3.11,3.12,3.13,3.14,3.15,3.16 not looked at yet
 globals_cache.exec_namespaces                      3.7,3.8,3.9,3.10,3.11,3.12,3.13,3.14,3.15,3.16 dead code is freed at the next mark, not as it dies each round, so what it held isn't taken again from CPython's free lists (marking each round makes as many as CPython)
