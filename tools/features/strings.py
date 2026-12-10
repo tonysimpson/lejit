@@ -371,9 +371,54 @@ msg('MAP_STRICT_LONGER', 'map(strict=True) of an argument longer than '
 
 # ceval.c
 # a Python call's, whose 'where' is empty before 3.12; LeJIT's own when the
-# machine stack runs low (mechanisms/recursion.h:le_stack_refused)
+# machine stack runs low (mechanisms/recursion.h:le_stack_refused) where
+# CPython doesn't measure the stack (STACK_OVERFLOW)
 msg('RECURSION_DEPTH', 'a Python call deeper than the recursion limit',
     'RecursionError', 'f = lambda: f()\nf()', text=True)
+# Recursion through C, a Python function map() calls calling map(), on a
+# thread with a stack of 'size' bytes: how deep it went before
+# RecursionError, and the error.
+_C_RECURSION = '''
+import sys, threading
+def c_recursion(size):
+    depth, err = [0], []
+    def f(_=0):
+        depth[0] += 1
+        list(map(f, [0]))
+    def run():
+        try:
+            f()
+        except RecursionError as e:
+            err.append(e)
+    limit = sys.getrecursionlimit()
+    sys.setrecursionlimit(10 ** 6)
+    threading.stack_size(size)
+    try:
+        t = threading.Thread(target=run)
+        t.start()
+        t.join()
+    finally:
+        threading.stack_size(0)
+        sys.setrecursionlimit(limit)
+    return depth[0], err[0]
+'''
+# CPython measures the machine stack where recursion through C goes about
+# four times as deep on a stack four times the size (counted, it goes as
+# deep on both or crashes, so it is tried in a child). The small stack goes
+# first, as a thread may be given a larger one freed before it.
+_STACK_MEASURED = (
+    '__import__("subprocess").run([__import__("sys").executable, "-I", "-S", '
+    '"-c", %r], stdout=-3, stderr=-3).returncode == 0'
+    % (_C_RECURSION + 'small = c_recursion(1 << 18)[0]\n'
+       'sys.exit(0 if c_recursion(1 << 20)[0] > 2 * small else 1)\n'))
+# ceval's frame entry's (its 'where' empty) when the machine stack runs low:
+# LeJIT's own then too (mechanisms/recursion.h:le_stack_refused). The stack
+# used isn't chosen by the probe: it is the number the message shows.
+msg('STACK_OVERFLOW', 'recursion through C past the stack CPython allows',
+    'RecursionError',
+    _C_RECURSION + 'err = c_recursion(1 << 18)[1]\n'
+    'shown[0] = __import__("re").search("[0-9]+", str(err)).group()\n'
+    'raise err', [I('d')], requires=_STACK_MEASURED)
 msg('CATCHING_NON_EXCEPTION', 'except given a class not derived from '
     'BaseException', 'TypeError',
     'try:\n    1 / 0\nexcept 1:\n    pass', text=True)

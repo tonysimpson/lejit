@@ -168,8 +168,10 @@ def found(text, lits, filled, lits_digits=frozenset()):
             if (text.startswith(head) and text.endswith(tail)
                     and len(text) >= len(head) + len(tail)):
                 middle = text[len(head):len(text) - len(tail)]
-                # a constant filled in, never a conversion
-                if middle and '%' not in middle and middle in lits:
+                # a constant filled in, never a conversion; "" where a
+                # %s is given an empty 'where'
+                if '%' not in middle and (middle in lits or
+                                          not middle and m.group() == '%s'):
                     return 'filled'
     return None
 

@@ -112,6 +112,7 @@ le_ref_tracer_word(void);
 
 #if LE_HAS_C_STACK_SOFT_LIMIT
 extern const long le_c_stack_soft_limit_at;
+extern const long le_c_stack_top_at;
 extern void
 le_c_stack_limits_set(PyThreadState *ts, uintptr_t base, uintptr_t top,
                       long room, uintptr_t saved[3]);

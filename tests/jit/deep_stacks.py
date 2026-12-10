@@ -7,7 +7,7 @@ it overflows) is skipped.
 
     python3.X tests/jit/deep_stacks.py [-k substring]
 """
-import os, subprocess, sys, threading, weakref
+import os, re, subprocess, sys, threading, weakref
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..')
 TIMEOUT = 120
@@ -211,6 +211,24 @@ def c_recursion_small_stacks():
     return in_threads(through_c, 1)
 
 
+# the same stopped by the stack alone: its message, with the numbers in it
+# (the stack used) masked
+def through_c_messages(i):
+    sys.setrecursionlimit(10 ** 6)
+    out = []
+    for call in (lambda: len(repr(nest_objects(10 ** 5))),
+                 lambda: via_map(10 ** 5)):
+        try:
+            out.append(call())
+        except RecursionError as e:
+            out.append(re.sub('[0-9]+', 'N', str(e)))
+    return out
+
+
+def c_recursion_messages():
+    return in_threads(through_c_messages, 1)
+
+
 def raise_down(n):
     if not n:
         raise ValueError('bottom')
@@ -326,7 +344,8 @@ def frees_at_every_depth():
 CASES = [deep_returns, deep_keyword_calls, deep_calls_through_cpython,
          through_c_still_limited, limit_raised_then_reached, generator_for_loops,
          stepped_generators,
-         small_thread_stacks, c_recursion_small_stacks, traceback_from_deep,
+         small_thread_stacks, c_recursion_small_stacks, c_recursion_messages,
+         traceback_from_deep,
          caller_locals_across_segments, deep_frees, deep_frees_short_of_stack,
          frees_at_every_depth]
 
