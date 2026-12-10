@@ -7539,7 +7539,8 @@ le_handoff_returned(long *sp, long *saved, long k)
     struct resume_s *body_st = NULL;
     void *marker = NULL;
     uintptr_t cf;
-    int i, j, d, from;
+    vinfo_array_t *thawed;
+    int i, j, d, from, once;
     bool raised, ok;
     if (held == NULL || held->handoff_ret == NULL)
         psyco_fatal_msg("a hand-off's call returned unknown");
@@ -7609,8 +7610,12 @@ le_handoff_returned(long *sp, long *saved, long k)
         PyErr_Fetch(&exc[0], &exc[1], &exc[2]);
     }
 
-    /* each level's values, the machine frame's (level 0) first */
+    /* each level's values, the machine frame's (level 0) first; a virtual
+       value several levels hold (a list an inlined call was given) is
+       built once for all of them */
     memset(lv, 0, (d + 1) * sizeof(handoff_level_t));
+    thawed = le_record_thaw(rec);
+    once = psyco_direct_once_begin();
     for (j = from; j <= d; j++) {
         handoff_level_t *l = &lv[j];
         int kept;
@@ -7643,6 +7648,8 @@ le_handoff_returned(long *sp, long *saved, long k)
         if (!ok) {
             PyMem_Free(l->values);
             l->values = NULL;
+            psyco_direct_once_end(once);
+            le_record_thaw_done(rec, thawed);
             /* the frame goes on compiled */
             handoff_levels_free(lv, j);
             if (raised)
@@ -7650,6 +7657,8 @@ le_handoff_returned(long *sp, long *saved, long k)
             return r;
         }
     }
+    psyco_direct_once_end(once);
+    le_record_thaw_done(rec, thawed);
     if (lv[d].nstack > rec->frame[0].stacktop) {
         /* a compiled callee's return is in its context k, which may be a
            shape: a call from C has no slots, and returns an object */

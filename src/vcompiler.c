@@ -577,10 +577,11 @@ static int nonce = -1, once_size;
 DEFINEFN int
 psyco_direct_once_begin(void)
 {
-    int was = nonce;
-    if (nonce < 0)
-        nonce = 0;
-    return was;
+    /* nested in another: what it builds is kept until the outer one ends */
+    if (nonce >= 0)
+        return -2;
+    nonce = 0;
+    return -1;
 }
 
 DEFINEFN void
@@ -597,9 +598,10 @@ psyco_direct_once_put(vinfo_t *vi, PyObject *o)
 DEFINEFN void
 psyco_direct_once_end(int was)
 {
-    int start = was < 0 ? 0 : was;
-    while (nonce > start) Py_DECREF(once[--nonce].o);
-    nonce = was;
+    if (was == -2)
+        return;
+    while (nonce > 0) Py_DECREF(once[--nonce].o);
+    nonce = -1;
 }
 
 DEFINEFN
