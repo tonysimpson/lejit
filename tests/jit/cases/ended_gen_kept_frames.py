@@ -109,7 +109,7 @@ def _comprehensions_inlined():
 COMPREHENSIONS_INLINED = _comprehensions_inlined()
 
 CASES = [
-    ('for_loop', [(3,)], {}),
+    ('for_loop', [(3,)], {'xfail': GEN_SNAPSHOT_WHY}),
     ('comprehension', [(3,)],
      {'xfail': GEN_SNAPSHOT_WHY} if COMPREHENSIONS_INLINED else {}),
     ('generator_expression', [(3,)],

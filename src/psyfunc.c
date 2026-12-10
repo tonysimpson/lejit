@@ -3969,18 +3969,23 @@ loop_cannot_pause(PsycoObject *po)
     return true;
 }
 
-/* whether the FOR_ITER being compiled can compile the pending generator
-   'vgen' into its loop: it steps it first, and is the only thing holding
-   it, which nothing in the loop can reach (an escape would need it made
-   real paused at its yield: compute_inline_gen); the code qualifies
-   (mergepoints.c:inlinable_generator); the frame can't pause in the
-   loop, which would make its stack real. 1 or 0. */
+/* whether the instruction being compiled, which steps the pending
+   generator 'vgen' first, can compile it into the loop one level further
+   in: it is the only thing holding it, which nothing in the loop can
+   reach (an escape would need it made real paused at its yield:
+   compute_inline_gen); the code qualifies
+   (mergepoints.c:inlinable_generator) and isn't already on the chain of
+   inlined frames from level 'first_level' in, which bounds recursion;
+   there is room for another level. A FOR_ITER's or an UNPACK_SEQUENCE's
+   frame also can't pause in the loop, which would make its stack real.
+   1 or 0. */
 static int
-gen_inlinable(PsycoObject *po, vinfo_t *vgen)
+gen_inlinable(PsycoObject *po, vinfo_t *vgen, int first_level)
 {
     PyCodeObject *co;
     co_report_t *mps;
-    if (po->pr.inline_depth || vgen->refcount != 1 ||
+    int k;
+    if (po->pr.inline_depth >= LE_INLINE_DEPTH || vgen->refcount != 1 ||
         !pending_runnable(po, vgen))
         return 0;
     co = pending_code(vgen);
@@ -3988,7 +3993,33 @@ gen_inlinable(PsycoObject *po, vinfo_t *vgen)
     if (!(co->co_flags & CO_GENERATOR) || mps == NULL ||
         !(psyco_mp_flags(mps) & MP_FLAGS_GEN_INLINABLE))
         return 0;
-    return loop_cannot_pause(po);
+    for (k = first_level; k <= po->pr.inline_depth; k++)
+        if (psyco_level_code(po, k) == co)
+            return 0;
+    return !psyco_gen_inline_by_loop(po) || loop_cannot_pause(po);
+}
+
+/* whether the frame being compiled steps the generator under its
+   instruction as a loop does, by a FOR_ITER or an UNPACK_SEQUENCE, not by
+   a yield from's SEND */
+DEFINEFN bool
+psyco_gen_inline_by_loop(PsycoObject *po)
+{
+    int op = le_instr(le_code(po->pr.co), po->pr.next_instr).op;
+    return op == FOR_ITER || op == UNPACK_SEQUENCE;
+}
+
+/* whether the loop being compiled restarts with the value the generator
+   compiled into it has just yielded (psyco_gen_inline_yield) */
+DEFINEFN bool
+psyco_gen_inline_yielded(PsycoObject *po)
+{
+    vinfo_t *vgen;
+    if (!psyco_gen_inline_by_loop(po))
+        return false;
+    vgen = psyco_gen_inline_stepped(po);
+    return PsycoInlineGen_Check(vgen) && PsycoInlineGen_Place(vgen) >= 0 &&
+           vgen->array->items[iINLGEN_RESULT] != NULL;
 }
 
 /* The first step of 'vgen' (gen_inlinable): its frame bound
@@ -4077,36 +4108,14 @@ psyco_gen_inline_stepped(PsycoObject *po)
     return po->vlocals.items[po->pr.stack_base + po->pr.stack_level - under];
 }
 
-/* FOR_ITER's step of the generator 'vgen', compiled into the loop where it
-   can be (gen_inlinable): 1 with the value it yielded in '*out', as the
-   instruction restarts after the yield (psyco_gen_inline_yield); 2 once it
-   has returned; -1 with EInline raised to compile its code from where it
-   is, or with an exception; 0 where it isn't, to step it as usual. Not
-   while tracing or under another eval hook, which would see the
-   generator's frame, nor once a type site in its code has seen too many
-   types (fuse_stopped). */
-DEFINEFN int
-psyco_gen_inline_next(PsycoObject *po, vinfo_t *vgen, vinfo_t **out)
+/* 'vgen' compiled into the loop of the instruction being compiled where
+   it can be (gen_inlinable, 'first_level' as there), and not refused:
+   -1 with EInline raised, or with an exception; 0 where it isn't */
+static int
+gen_inline_try(PsycoObject *po, vinfo_t *vgen, int first_level)
 {
     vinfo_t *vts;
-    int r;
-    if (PsycoInlineGen_Check(vgen)) {
-        long place = PsycoInlineGen_Place(vgen);
-        if (LOC_INLINING != NULL) {
-            *out = LOC_INLINING;
-            LOC_INLINING = NULL;
-            return 1;
-        }
-        if (place == INLGEN_ENDED)
-            return 2;
-        psyco_assert(place >= 0);
-        if (inlgen_fixed(vgen, iINLGEN_ESCAPES))
-            return 0;
-        return gen_inline_resume(po, vgen);
-    }
-    if (!PsycoGenexpr_Check(vgen))
-        return 0;
-    r = gen_inlinable(po, vgen);
+    int r = gen_inlinable(po, vgen, first_level);
     if (r <= 0)
         return r;
     vts = load_tstate(po);
@@ -4122,10 +4131,43 @@ psyco_gen_inline_next(PsycoObject *po, vinfo_t *vgen, vinfo_t **out)
     return gen_inline_start(po, vgen);
 }
 
+/* FOR_ITER's step of the generator 'vgen', compiled into the loop where it
+   can be (gen_inlinable), at any level: 1 with the value it yielded in '*out',
+   as the instruction restarts after the yield (psyco_gen_inline_yield); 2 once
+   it has returned; -1 with EInline raised to compile its code from where it
+   is, or with an exception; 0 where it isn't, to step it as usual. Not
+   while tracing or under another eval hook, which would see the
+   generator's frame, nor once a type site in its code has seen too many
+   types (fuse_stopped). */
+DEFINEFN int
+psyco_gen_inline_next(PsycoObject *po, vinfo_t *vgen, vinfo_t **out)
+{
+    if (PsycoInlineGen_Check(vgen)) {
+        long place = PsycoInlineGen_Place(vgen);
+        if (place >= 0 && vgen->array->items[iINLGEN_RESULT] != NULL) {
+            *out = vgen->array->items[iINLGEN_RESULT];
+            vgen->array->items[iINLGEN_RESULT] = NULL;
+            return 1;
+        }
+        if (place == INLGEN_ENDED)
+            return 2;
+        psyco_assert(place >= 0);
+        if (inlgen_fixed(vgen, iINLGEN_ESCAPES))
+            return 0;
+        return gen_inline_resume(po, vgen);
+    }
+    if (!PsycoGenexpr_Check(vgen))
+        return 0;
+    /* a generator of the machine frame's own code, a recursive one's,
+       is compiled in once */
+    return gen_inline_try(po, vgen, 1);
+}
+
 /* The yield of the generator compiled into its consumer's loop, whose
    frame is being compiled: the frame goes into the loop's generator,
    paused after the yield, and the consumer's frame is back, its FOR_ITER
-   to restart with 'value' in LOC_INLINING, or with none for a generator
+   to restart with 'value' kept in the generator (iINLGEN_RESULT, while it
+   is paused), or with none for a generator
    paused at a yield from of what isn't compiled in
    (psyco_gen_inline_escape). Returns the consumer's PsycoObject. */
 DEFINEFN PsycoObject *
@@ -4154,8 +4196,8 @@ psyco_gen_inline_yield(PsycoObject *po, vinfo_t *value)
         vgen->array->items[iINLGEN_WORDS + inlgen_slot(vgen, k)] =
             words->items[k];
     array_release(words);
-    if (up == 0)
-        LOC_INLINING = value;
+    if (value != NULL && psyco_gen_inline_by_loop(po))
+        vgen->array->items[iINLGEN_RESULT] = value;
     return po;
 }
 
@@ -4283,42 +4325,16 @@ psyco_gen_inline_ended(PsycoObject *po, vinfo_t *result)
     psyco_assert(PsycoInlineGen_Check(vgen));
     PsycoInlineGen_SetPlace(po, vgen, INLGEN_ENDED);
     /* a yield from's value; a for loop drops it at once */
-    if (result != NULL && po->pr.inline_depth) {
+    if (result != NULL && !psyco_gen_inline_by_loop(po)) {
         vinfo_incref(result);
         vinfo_xdecref(vgen->array->items[iINLGEN_RESULT], po);
         vgen->array->items[iINLGEN_RESULT] = result;
     }
 }
 
-/* whether a yield from in a generator body compiled into its consumer's
-   loop can compile the pending generator 'vgen' it sends into into that
-   loop too, as gen_inlinable for a for loop's, one level further in: it
-   is the only thing holding it, its code qualifies and isn't already on
-   the chain of inlined frames, which bounds recursion, and there is room
-   for another level. 1 or 0. */
-static int
-gen_nested_inlinable(PsycoObject *po, vinfo_t *vgen)
-{
-    PyCodeObject *co;
-    co_report_t *mps;
-    int k;
-    if (po->pr.inline_depth >= LE_INLINE_DEPTH || vgen->refcount != 1 ||
-        !pending_runnable(po, vgen))
-        return 0;
-    co = pending_code(vgen);
-    mps = psyco_get_merge_points(co);
-    if (!(co->co_flags & CO_GENERATOR) || mps == NULL ||
-        !(psyco_mp_flags(mps) & MP_FLAGS_GEN_INLINABLE))
-        return 0;
-    for (k = 0; k <= po->pr.inline_depth; k++)
-        if (psyco_level_code(po, k) == co)
-            return 0;
-    return 1;
-}
-
 /* A yield from's SEND, with None to send, in a generator body
    compiled into its consumer's loop: what it sends into, 'vgen', is
-   compiled into that loop too where it can be (gen_nested_inlinable),
+   compiled into that loop too where it can be (gen_inlinable),
    each step entering its frame from the yield from's, as
    psyco_gen_inline_next for a for loop; its yield pauses every frame out
    to the loop (pycompiler.c). 2 once it has returned, its value in
@@ -4327,8 +4343,6 @@ gen_nested_inlinable(PsycoObject *po, vinfo_t *vgen)
 DEFINEFN int
 psyco_gen_inline_send(PsycoObject *po, vinfo_t *vgen, vinfo_t **out)
 {
-    vinfo_t *vts;
-    int r;
     if (psyco_generator_mode(po) != GENEXPR_INLINED)
         return 0;
     if (PsycoInlineGen_Check(vgen)) {
@@ -4345,20 +4359,7 @@ psyco_gen_inline_send(PsycoObject *po, vinfo_t *vgen, vinfo_t **out)
     }
     if (!PsycoGenexpr_Check(vgen))
         return 0;
-    r = gen_nested_inlinable(po, vgen);
-    if (r <= 0)
-        return r;
-    vts = load_tstate(po);
-    if (vts == NULL)
-        return -1;
-    r = call_refused(po, vts, pending_code(vgen));
-    vinfo_decref(vts, po);
-    if (r)
-        return r < 0 ? -1 : 0;
-    r = fuse_stopped(po, vgen);
-    if (r != 0)
-        return r < 0 ? -1 : 0;
-    return gen_inline_start(po, vgen);
+    return gen_inline_try(po, vgen, 0);
 }
 
 /* A coroutine made by an await's call (awaited_at_once) can run its body

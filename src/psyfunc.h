@@ -85,6 +85,12 @@ EXTERNFN PsycoObject *
 psyco_gen_inline_yield(PsycoObject *po, vinfo_t *value);
 EXTERNFN void
 psyco_gen_inline_ended(PsycoObject *po, vinfo_t *result);
+/* whether the instruction being compiled steps it as a loop does, and
+   whether that loop restarts with the value it has just yielded */
+EXTERNFN bool
+psyco_gen_inline_by_loop(PsycoObject *po);
+EXTERNFN bool
+psyco_gen_inline_yielded(PsycoObject *po);
 /* 'vgen', paused, made compact there: a compact generator
    paused at that yield, its words on its tiny stack, resuming in an entry
    compiled for that place (generators.h:le_gen_pause_inlined). False
