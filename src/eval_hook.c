@@ -722,6 +722,8 @@ static __attribute__((noinline)) PyObject *
 LeFunc_Eval(PyThreadState *tstate, le_frame_t *frame, int throwflag)
 {
     PyObject *result, *entry_point;
+    if (le_stack_refused((uintptr_t)__builtin_frame_address(0)))
+        return le_frame_finish(tstate, frame, NULL, frame_done);
     entry_point =
         le_code_to_run(tstate, le_frame_code(frame), le_frame_globals(frame),
                        le_frame_locals(frame), le_frame_builtins(frame));
@@ -789,8 +791,7 @@ eval_frame(PyThreadState *tstate, le_frame_t *frame, int throwflag)
     return LeFunc_Eval(tstate, frame, throwflag);
 }
 
-/* the eval hook: ceval's count, which frames ceval runs read, given the
-   compiled levels of the code that entered C (mechanisms/recursion.h:
+/* the eval hook, an entry from C (mechanisms/recursion.h:
    le_depth_count) */
 static PyObject *
 LeEval_EvalFrame(PyThreadState *tstate, le_frame_t *frame, int throwflag)
@@ -799,7 +800,7 @@ LeEval_EvalFrame(PyThreadState *tstate, le_frame_t *frame, int throwflag)
     PyObject *result;
     /* a thread is listed when LeJIT first sees it: its first frame */
     le_thread_state_enter();
-    le_depth_count(tstate, &d, false);
+    le_depth_count(tstate, &d);
     result = eval_frame(tstate, frame, throwflag);
     le_depth_uncount(tstate, &d);
     return result;
@@ -841,6 +842,8 @@ LeFunc_Eval(PyFrameObject *frame, int throwflag)
 {
     PyThreadState *tstate = PyThreadState_GET();
     PyObject *result, *entry_point;
+    if (le_stack_refused((uintptr_t)__builtin_frame_address(0)))
+        return NULL;
     entry_point = le_code_to_run(tstate, frame->f_code, frame->f_globals,
                                  frame->f_locals, frame->f_builtins);
     if (entry_point != NULL)
@@ -868,8 +871,7 @@ eval_frame(PyFrameObject *frame, int throwflag)
     return LeFunc_Eval(frame, throwflag);
 }
 
-/* the eval hook: ceval's count, which frames ceval runs read, given the
-   compiled levels of the code that entered C (mechanisms/recursion.h:
+/* the eval hook, an entry from C (mechanisms/recursion.h:
    le_depth_count) */
 static PyObject *
 LeEval_EvalFrame(PyFrameObject *frame, int throwflag)
@@ -879,7 +881,7 @@ LeEval_EvalFrame(PyFrameObject *frame, int throwflag)
     PyObject *result;
     /* a thread is listed when LeJIT first sees it: its first frame */
     le_thread_state_enter();
-    le_depth_count(tstate, &d, false);
+    le_depth_count(tstate, &d);
     result = eval_frame(frame, throwflag);
     le_depth_uncount(tstate, &d);
     return result;

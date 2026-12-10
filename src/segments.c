@@ -334,7 +334,7 @@ segment_give(char *s)
 static long
 call_on_segment(segment_call_t *call)
 {
-    uintptr_t low = stack_low;
+    uintptr_t low = stack_low, floor = le_thread_state_here.c_stack_floor;
     char *lo = stack_lo, *hi = stack_hi, *s, *base;
 #if LE_HAS_C_STACK_SOFT_LIMIT
     PyThreadState *ts = PyThreadState_GET();
@@ -354,6 +354,7 @@ call_on_segment(segment_call_t *call)
     base = s + sysconf(_SC_PAGESIZE);
     stack_lo = base;
     stack_hi = s + SEGMENT_SIZE;
+    le_thread_state_here.c_stack_floor = (uintptr_t)base + 2 * LE_STACK_MARGIN;
 #if LE_HAS_C_STACK_SOFT_LIMIT
     /* compiled calls on the segment take from the room too, so the next
        segment is taken where they have used half of it, or
@@ -375,6 +376,7 @@ call_on_segment(segment_call_t *call)
     le_c_stack_limits_put_back(ts, saved);
 #endif
     le_thread_stack_low_set(low);
+    le_thread_state_here.c_stack_floor = floor;
     stack_lo = lo;
     stack_hi = hi;
     segment_give(s);

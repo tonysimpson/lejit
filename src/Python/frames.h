@@ -510,19 +510,16 @@ psyco_frame_goes_interpreted(PyCodeObject *co);
    compiled calls and inlined frames count nothing, so every level of each
    run but its own frame, which its entry counted, up to the frame in its
    C call, with the frames inlined in it, from the innermost run out to
-   the one in whose C call the count was last brought up to date
-   (threadstate.h:counted_frame). A run in no known call, or whose frame
-   ceval runs on, has none. */
-EXTERNFN int
-psyco_levels_uncounted(void);
-/* The same, walked only as far as the innermost frame the last call of
-   this walked, if it is still the same there (its frame base, return
+   the innermost entry from C (threadstate.h:counted_frame), beyond which
+   no level is counted. A run in no known call, or whose frame ceval runs
+   on, has none. Walked only as far as the innermost frame the last call
+   of this walked, if it is still the same there (its frame base, return
    address and caller's frame base, under the same entry and
    counted_frame), whose levels out from it it remembered; remembers them
    for the next. A frame at that place with other levels out from it
    would make the count wrong: only for placing depth_low
-   (mechanisms/recursion.h:le_depth_move_on), which takes the exact count
-   before it raises. */
+   (mechanisms/recursion.h:le_depth_move_on), which walks again, without
+   it, before it raises. */
 EXTERNFN int
 psyco_levels_uncounted_since(void);
 #if LE_STACK_SEGMENTS

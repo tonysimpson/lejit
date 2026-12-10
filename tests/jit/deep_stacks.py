@@ -155,6 +155,62 @@ def small_thread_stacks():
     return in_threads(lambda i: down(10 ** 5 + i), 4)
 
 
+# recursion through C that calls back into compiled code, where compiled
+# levels between the entries from C are not counted: the machine stack
+# stops it (mechanisms/recursion.h:le_stack_refused) in a small thread
+class Nested:
+    def __init__(self, child):
+        self.child = child
+
+    def __repr__(self):
+        return nested_repr(self)
+
+    def __eq__(self, other):
+        return nested_eq(self, other)
+
+    __hash__ = None
+
+
+def nested_repr(o):
+    return '(' + repr(o.child) + ')'
+
+
+def nested_eq(a, b):
+    return a.child == b.child
+
+
+def via_map(k):
+    return map_down(k)
+
+
+def map_down(k):
+    return sum(map(via_map, [k - 1])) + 1 if k else 0
+
+
+def through_c(i):
+    sys.setrecursionlimit(500)
+    out = []
+    for call in (lambda: len(repr(nest_objects(5000))),
+                 lambda: nest_objects(5000) == nest_objects(5000),
+                 lambda: via_map(5000)):
+        try:
+            out.append(call())
+        except RecursionError:
+            out.append('RecursionError')
+    return out
+
+
+def nest_objects(n):
+    o = None
+    for _ in range(n):
+        o = Nested(o)
+    return o
+
+
+def c_recursion_small_stacks():
+    return in_threads(through_c, 1)
+
+
 def raise_down(n):
     if not n:
         raise ValueError('bottom')
@@ -270,7 +326,7 @@ def frees_at_every_depth():
 CASES = [deep_returns, deep_keyword_calls, deep_calls_through_cpython,
          through_c_still_limited, limit_raised_then_reached, generator_for_loops,
          stepped_generators,
-         small_thread_stacks, traceback_from_deep,
+         small_thread_stacks, c_recursion_small_stacks, traceback_from_deep,
          caller_locals_across_segments, deep_frees, deep_frees_short_of_stack,
          frees_at_every_depth]
 

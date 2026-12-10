@@ -9,9 +9,7 @@
  * the C functions behind sys's and sys.monitoring's setters, found through
  * the functions' method definitions, so that callers holding them from
  * before LeJIT was imported are caught too. LeJIT's own (lejit.stop, a
- * frame's locals written) call le_settings_changed themselves. The C
- * functions that read ceval's recursion count are replaced the same way,
- * to run with it brought up to date. Where an
+ * frame's locals written) call le_settings_changed themselves. Where an
  * eval hook is installed by storing it into the interpreter, with no
  * setter to replace, compiled calls compare it themselves
  * (psyfunc.c:call_checked).
@@ -196,16 +194,11 @@ le_call_guard(void)
 /* Setters take at most four arguments, all words: (self, arg) for a
    METH_O, (self, args, nargs[, kwnames]) for a METH_FASTCALL, or a C
    setter's. One replacement each, which knows its original by its
-   number. The same replacement serves C functions that read ceval's
-   recursion count (sys.setrecursionlimit's test of the depth): those run
-   with the count brought up to date (mechanisms/recursion.h:
-   le_depth_count), as it lacks the compiled levels anywhere but near the
-   limit. */
+   number. */
 typedef long (*setter_fn)(long, long, long, long);
 #define SETTERS_MAX 24
 #define REPLACED_SETS 1  /* turns a setting on */
-#define REPLACED_READS 2 /* reads ceval's recursion count */
-#define REPLACED_LOCAL 4 /* sys.monitoring.set_local_events */
+#define REPLACED_LOCAL 2 /* sys.monitoring.set_local_events */
 static setter_fn originals[SETTERS_MAX];
 static void *replaced[SETTERS_MAX];
 static int replaced_how[SETTERS_MAX];
@@ -214,16 +207,7 @@ static int nreplaced;
 static long
 setter_ran(int i, long a, long b, long c, long d)
 {
-    long r;
-    if (replaced_how[i] & REPLACED_READS) {
-        PyThreadState *ts = PyThreadState_GET();
-        le_depth_t depth;
-        le_depth_count(ts, &depth, true);
-        r = originals[i](a, b, c, d);
-        le_depth_uncount(ts, &depth);
-    }
-    else
-        r = originals[i](a, b, c, d);
+    long r = originals[i](a, b, c, d);
 #if LE_HAS_MONITORING
     /* (module, args, nargs): the code object is the second argument */
     if ((replaced_how[i] & REPLACED_LOCAL) && r != 0 && c == 3) {
@@ -274,16 +258,6 @@ static setter_fn const setters[SETTERS_MAX] = {
     setter_6,  setter_7,  setter_8,  setter_9,  setter_10, setter_11,
     setter_12, setter_13, setter_14, setter_15, setter_16, setter_17,
     setter_18, setter_19, setter_20, setter_21, setter_22, setter_23};
-
-DEFINEFN bool
-le_reads_depth(void *fn)
-{
-    int i;
-    for (i = 0; i < nreplaced; i++)
-        if (replaced[i] == fn)
-            return (replaced_how[i] & REPLACED_READS) != 0;
-    return false;
-}
 
 /* the C function 'name' at 'fn' replaced, unless it is already, as 'how'
    says. Only setters that can turn a setting on are: one turned off is
@@ -359,10 +333,8 @@ le_settings_init(void)
         "set_coroutine_origin_tracking_depth",
         "set_coroutine_wrapper",
         NULL};
-    static const char *const test_modules[] = {"_testinternalcapi",
-                                               "_testcapi", NULL};
     const char *const *name;
-    PyObject *sys, *monitoring, *capi, *name_obj;
+    PyObject *sys, *monitoring;
     for (name = c_setters; *name != NULL; name++)
         replace(dlsym(RTLD_DEFAULT, *name), *name, REPLACED_SETS);
     sys = PyImport_ImportModule("sys");
@@ -372,8 +344,7 @@ le_settings_init(void)
     }
     for (name = sys_setters; *name != NULL; name++)
         replace_method(sys, *name, REPLACED_SETS);
-    /* it refuses a limit at or below the depth */
-    replace_method(sys, "setrecursionlimit", REPLACED_SETS | REPLACED_READS);
+    replace_method(sys, "setrecursionlimit", REPLACED_SETS);
     monitoring = PyObject_GetAttrString(sys, "monitoring");
     if (monitoring == NULL)
         PyErr_Clear();
@@ -384,17 +355,4 @@ le_settings_init(void)
         Py_DECREF(monitoring);
     }
     Py_DECREF(sys);
-    /* CPython's tests read the depth through their get_recursion_depth;
-       replaced only if imported before LeJIT starts, as LeJIT doesn't
-       import a module for tests itself */
-    for (name = test_modules; *name != NULL; name++) {
-        name_obj = PyUnicode_FromString(*name);
-        capi = name_obj == NULL ? NULL : PyImport_GetModule(name_obj);
-        Py_XDECREF(name_obj);
-        if (capi != NULL) {
-            replace_method(capi, "get_recursion_depth", REPLACED_READS);
-            Py_DECREF(capi);
-        }
-        PyErr_Clear();
-    }
 }

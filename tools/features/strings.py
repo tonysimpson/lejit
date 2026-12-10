@@ -370,11 +370,10 @@ msg('MAP_STRICT_LONGER', 'map(strict=True) of an argument longer than '
     _STRICT_ARGS, ints=[[7, 0, 6], [9, 0, 8]], requires=_MAP_STRICT)
 
 # ceval.c
-# where Python calls have a count of their own (with sys.monitoring, from
-# 3.12), set as it is; before, ceval adds a 'where' to it
+# a Python call's, whose 'where' is empty before 3.12; LeJIT's own when the
+# machine stack runs low (mechanisms/recursion.h:le_stack_refused)
 msg('RECURSION_DEPTH', 'a Python call deeper than the recursion limit',
-    'RecursionError', 'f = lambda: f()\nf()', text=True,
-    requires='hasattr(__import__("sys"), "monitoring")')
+    'RecursionError', 'f = lambda: f()\nf()', text=True)
 msg('CATCHING_NON_EXCEPTION', 'except given a class not derived from '
     'BaseException', 'TypeError',
     'try:\n    1 / 0\nexcept 1:\n    pass', text=True)

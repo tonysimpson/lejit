@@ -955,37 +955,6 @@ counted_glue(const le_walk_t *w, long **step)
 }
 
 DEFINEFN int
-psyco_levels_uncounted(void)
-{
-    le_thread_state *t = le_thread_state_get();
-    le_walk_t w;
-    bool more;
-    int n = 0;
-    if (t->current_frame == t->counted_frame)
-        return 0;
-    /* each compiled level but a run's own frame, out to the run whose C
-       call the count was brought up to date in, which counted it all */
-    for (more = le_walk_first(&w, PyThreadState_GET(), t); more;
-         more = le_walk_next(&w)) {
-        long *g, *step;
-        if (w.rec == NULL)
-            continue;
-        g = counted_glue(&w, &step);
-        if (g == NULL) {
-            n++;
-            /* the count was brought up to date in the C call the body
-               was stepped from */
-            if (step != NULL &&
-                (uintptr_t)GLUE_WORD(step, LE_GLUE_CF_AT) == t->counted_frame)
-                break;
-        }
-        else if ((uintptr_t)GLUE_WORD(g, LE_GLUE_CF_AT) == t->counted_frame)
-            break;
-    }
-    return n;
-}
-
-DEFINEFN int
 psyco_levels_uncounted_since(void)
 {
     le_thread_state *t = le_thread_state_get();

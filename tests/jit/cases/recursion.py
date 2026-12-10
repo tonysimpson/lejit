@@ -381,9 +381,8 @@ def gen_depth_at_or_past_limit():
                        for r, fresh in zip(here, gen_fresh)]
 
 
-# where C's own tests of the limit share the Python count, CPython's
-# depth through sorted()'s key differs from LeJIT's, which calls list.sort
-# directly (not looked into further)
+# the depth through sorted()'s key, from each start: LeJIT's comes later,
+# as the compiled levels between entries from C are not counted
 def sorted_depth():
     old = sys.getrecursionlimit()
     try:
@@ -526,21 +525,24 @@ def _c_shares_count():
         'LE_HAS_PY_RECURSION_REMAINING')
 
 
-SORTED = ({'xfail': "CPython's depth through sorted()'s key differs where "
-                    "C's tests share the Python count"}
-          if _c_shares_count() else {})
+LATER = ("an entry from C counts only its own level, so RecursionError may "
+         "come later than CPython's (accepted, Tony 9 Dec 2026)")
 
 
 CASES = [
-    ('limit_refused_at_depth', [()], {}),
+    ('limit_refused_at_depth', [()], {
+        'xfail': "ceval's count, which sys.setrecursionlimit's test of the "
+                 "depth reads, lacks the compiled levels between entries "
+                 "from C (accepted, Tony 9 Dec 2026)"}),
     ('limit_just_past_depth', [()], {}),
     ('levels_left_usable', [()], {}),
     ('same_depth_every_way', [()], {
         'xfail': "RecursionError comes deeper than CPython's through "
                  "list(map(f, ...)), the map standin's levels"}),
     ('gen_depth_at_or_past_limit', [()],
-     {'objects': 'the levels past the limit make generators of their own'}),
-    ('sorted_depth', [()], SORTED),
+     dict({'objects': 'the levels past the limit make generators of their own'},
+          **({'xfail': LATER} if _c_shares_count() else {}))),
+    ('sorted_depth', [()], {'xfail': LATER}),
     ('recursion_error_recovers', [()], {}),
     ('limit_changed_at_run_time', [()], {}),
     ('overflow_handled_twice', [()], {}),
