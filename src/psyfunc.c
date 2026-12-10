@@ -2014,6 +2014,19 @@ static int
 coro_make(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co, vinfo_t *args,
           bool untested, vinfo_t **out);
 
+/* the arguments in 'a' of a call that makes a generator: its virtual
+   instances and tuples go compact, its frame holding them as a callee's
+   does, while its lists and iterators stay virtual (gen_arg_spared) */
+static bool
+gen_args_compact(PsycoObject *po, vinfo_array_t *a)
+{
+    return args_gens_compact(po, a) >= 0 &&
+           PsycoInstance_MakeCompact(po, a) >= 0 &&
+           gen_args_tuples_compact(po, a, 0) &&
+           psyco_limit_nested_weight_ex(po, a, NWI_FUNCALL, NESTED_WEIGHT_END,
+                                        gen_arg_spared);
+}
+
 /* psyco_call_pyfunc, leaving the values a dict's keywords bound to in
    'held', for the caller to keep until the call is emitted */
 static vinfo_t *
@@ -2111,17 +2124,14 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     /* This is expected to have already been done on default arguments;
        see PsycoFunction_New() */
     /* a call keeps its virtual instances until it is known whether it is
-       inlined, and they go compact if it isn't; a generator's go compact,
-       its frame holding them as a callee's does, and so do its tuples,
-       while its lists and iterators stay virtual (gen_arg_spared) */
+       inlined, and they go compact if it isn't; a generator's go compact
+       (gen_args_compact), a generator expression's once the iterator its
+       call takes is taken: compacting may run Python (a decref), after
+       which iter() of an instance would no longer trust its class
+       (pr.class_unchecked) */
     may_inline = !generator && tail != 0 && allow_inline;
-    if (!(generator
-              ? args_gens_compact(po, arg_tuple->array) >= 0 &&
-                    PsycoInstance_MakeCompact(po, arg_tuple->array) >= 0 &&
-                    gen_args_tuples_compact(po, arg_tuple->array, 0) &&
-                    psyco_limit_nested_weight_ex(
-                        po, arg_tuple->array, NWI_FUNCALL, NESTED_WEIGHT_END,
-                        gen_arg_spared)
+    if (!(generator && !le_gen_iter_start(co)
+              ? gen_args_compact(po, arg_tuple->array)
               : psyco_limit_nested_weight_ex(po, arg_tuple->array, NWI_FUNCALL,
                                              NESTED_WEIGHT_END,
                                              tuple_or_instance_spared)) ||
@@ -2215,7 +2225,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     }
     if (generator) {
         int i;
-        vinfo_t *args = bound_params(&fncall);
+        vinfo_t *args = bound_params(&fncall), *viter = NULL;
         /* an argument can be borrowed from an object the caller drops
            before the generator is made (a bound method's self) */
         for (i = PsycoTuple_Load(args); i--;)
@@ -2229,7 +2239,18 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
                 goto fail_to_default;
             return r < 0 ? NULL : result;
         }
-        result = PsycoGenexpr_New(vfunc, args, vglobals, co, untested);
+        /* the iterator CPython's call takes before RETURN_GENERATOR, here,
+           where an exception from it comes from */
+        if (le_gen_iter_start(co)) {
+            viter = PsycoObject_GetIter(po, PsycoTuple_GET_ITEM(args, 0));
+            if (viter == NULL || !gen_args_compact(po, args->array)) {
+                vinfo_xdecref(viter, po);
+                vinfo_decref(args, po);
+                return NULL;
+            }
+        }
+        result = PsycoGenexpr_New(vfunc, args, vglobals, co, untested, viter);
+        vinfo_xdecref(viter, po);
         vinfo_decref(args, po);
         return result;
     }
@@ -2677,32 +2698,6 @@ psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, vinfo_t *acc)
     return result;
 }
 
-/* whether iter() of an object of type 'tp' can't raise but for memory,
-   nor run Python: so that taking it in a generator expression's
-   consumer, not in the body before RETURN_GENERATOR, can't be seen. A
-   heap type's tp_iter is read as first seen, behind a guard
-   (Psyco_TypeSlot): 0 on the path where it changed. 1, 0 or -1. */
-static int
-iter_cannot_raise(PsycoObject *po, PyTypeObject *tp)
-{
-    static PyTypeObject *const iterables[] = {
-        &PyList_Type,     &PyTuple_Type,      &PyRange_Type,
-        &PyDict_Type,     &PySet_Type,        &PyFrozenSet_Type,
-        &PyUnicode_Type,  &PyBytes_Type,      &PyByteArray_Type,
-        &PyDictKeys_Type, &PyDictValues_Type, &PyDictItems_Type};
-    getiterfunc iter;
-    size_t i;
-    int r = Psyco_TypeSlot(po, tp, &tp->tp_iter, (void **)&iter);
-    if (r <= 0)
-        return r;
-    if (iter == PyObject_SelfIter)
-        return 1;
-    for (i = 0; i < sizeof(iterables) / sizeof(iterables[0]); i++)
-        if (iter == iterables[i]->tp_iter)
-            return 1;
-    return 0;
-}
-
 #if LE_HAS_INTERPRETER_FRAME
 /* A generator's code word, in its frame (mechanisms/frames.h). The code is the
    one field known once read: the frame never changes it. On 3.14 the word is a
@@ -2817,7 +2812,7 @@ coro_make(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co, vinfo_t *args,
     vinfo_decref(vts, po);
     if (r != 0)
         return r < 0 ? -1 : 0;
-    vgen = psyco_gen_new_real(po, vfunc, args);
+    vgen = psyco_gen_new_real(po, vfunc, args, NULL);
     if (vgen == NULL)
         return -1;
     Psyco_AssertType(po, vgen, &PyCoro_Type);
@@ -2983,24 +2978,17 @@ psyco_gen_make_compact(PsycoObject *po, vinfo_t *vgen)
     if (!compute_vinfo(vfunc, po))
         return -1;
     /* a parameter that is a block goes in as its word, which the body's
-       start keeps (generators.c:le_gen_start_enter); the iterated one of
-       a generator expression is real */
-    for (i = 0; i < n; i++) {
-        vinfo_t *a = PsycoTuple_GET_ITEM(args, i);
-        if (!(i == 0 && le_gen_iter_start(co) ? compute_vinfo(a, po)
-                                              : PsycoCompact_Ready(po, a)))
+       start keeps (generators.c:le_gen_start_enter) */
+    for (i = 0; i < n; i++)
+        if (!PsycoCompact_Ready(po, PsycoTuple_GET_ITEM(args, i)))
             return -1;
-    }
-    /* the iterator CPython's call takes (generators.h:le_gen_iter_start),
-       which the block keeps after the parameters */
-    if (le_gen_iter_start(co)) {
-        viter = PsycoObject_GetIter(po, PsycoTuple_GET_ITEM(args, 0));
-        if (viter == NULL)
+    /* the iterator the call took (generators.h:le_gen_iter_start), which
+       the block keeps after the parameters */
+    viter = vgen->array->items[iGENEXPR_ITER];
+    if (viter != NULL) {
+        if (!compute_vinfo(viter, po))
             return -1;
-        if (!compute_vinfo(viter, po)) {
-            vinfo_decref(viter, po);
-            return -1;
-        }
+        vgen->array->items[iGENEXPR_ITER] = NULL;
     }
     vblock = psyco_compact_new(po, layout);
     if (runtime_condition_f(po, CC_E)) {
@@ -3956,26 +3944,6 @@ psyco_gen_inline_delegate(vinfo_t *vgen)
     return NULL;
 }
 
-/* whether the generator of code 'co' takes the iterator of its argument
-   before RETURN_GENERATOR, at the call, as a 3.15 generator expression
-   does */
-static bool
-takes_iter_at_call(PyCodeObject *co)
-{
-    le_code_t c = le_code(co);
-    int pos;
-    bool iter = false;
-    for (pos = 0; pos < c.size;) {
-        le_instr_t in = le_instr(c, pos);
-        if (in.op == RETURN_GENERATOR)
-            return iter;
-        if (in.op == GET_ITER)
-            iter = true;
-        pos = in.next;
-    }
-    return false;
-}
-
 /* whether the frame being compiled, at a FOR_ITER or an UNPACK_SEQUENCE,
    can't pause while the loop runs: it is no body run on its own frame, it
    unpacks, or its loop has no yield
@@ -4005,16 +3973,13 @@ loop_cannot_pause(PsycoObject *po)
    'vgen' into its loop: it steps it first, and is the only thing holding
    it, which nothing in the loop can reach (an escape would need it made
    real paused at its yield: compute_inline_gen); the code qualifies
-   (mergepoints.c:inlinable_generator); the iterator a 3.15 generator
-   expression takes at the call can't raise or run Python, so taking it
-   in the loop instead can't be seen; the frame can't pause in the
-   loop, which would make its stack real. 1, 0, or -1 on error. */
+   (mergepoints.c:inlinable_generator); the frame can't pause in the
+   loop, which would make its stack real. 1 or 0. */
 static int
 gen_inlinable(PsycoObject *po, vinfo_t *vgen)
 {
     PyCodeObject *co;
     co_report_t *mps;
-    PyTypeObject *tp;
     if (po->pr.inline_depth || vgen->refcount != 1 ||
         !pending_runnable(po, vgen))
         return 0;
@@ -4023,19 +3988,7 @@ gen_inlinable(PsycoObject *po, vinfo_t *vgen)
     if (!(co->co_flags & CO_GENERATOR) || mps == NULL ||
         !(psyco_mp_flags(mps) & MP_FLAGS_GEN_INLINABLE))
         return 0;
-    if (!loop_cannot_pause(po))
-        return 0;
-    if (takes_iter_at_call(co)) {
-        vinfo_t *args = vgen->array->items[iGENEXPR_ARGS];
-        if (PsycoTuple_Load(args) < 1)
-            return 0;
-        tp = Psyco_KnownType(PsycoTuple_GET_ITEM(args, 0));
-        if (tp == NULL)
-            return 0;
-        /* last, as it may add a guard */
-        return iter_cannot_raise(po, tp);
-    }
-    return 1;
+    return loop_cannot_pause(po);
 }
 
 /* The first step of 'vgen' (gen_inlinable): its frame bound
@@ -4064,6 +4017,18 @@ gen_inline_start(PsycoObject *po, vinfo_t *vgen)
     v->array->items[LOC_INLINE_CONT] = inline_cont_new(0, NULL);
     fncall_store_arguments(&fncall, v->array->items + TOTAL_LOC_INLINE);
     array_release(fncall.inputvinfos);
+    if (vgen->array->items[iGENEXPR_ITER] != NULL) {
+        /* entered past the GET_ITER its call ran, the iterator on its
+           stack as that leaves it (pycompiler.c, GET_ITER) */
+        vinfo_t **stack_a = v->array->items + TOTAL_LOC_INLINE +
+                            fncall.po_size - co->co_stacksize;
+        stack_a[0] = vgen->array->items[iGENEXPR_ITER];
+        vgen->array->items[iGENEXPR_ITER] = NULL;
+        if (LE_HAS_GET_ITER_INDEX)
+            stack_a[1] = psyco_vi_Zero();
+        v->array->items[LOC_INLINE_NEXT_INSTR] = vinfo_new(
+            CompileTime_NewSk(sk_new(le_gen_iter_start(co), SkFlagFixed)));
+    }
     /* the inlined frame names its code */
     le_piece_pin((PyObject *)co);
     PsycoInlineGen_FromPending(po, vgen, fncall.po_size);
@@ -4330,13 +4295,12 @@ psyco_gen_inline_ended(PsycoObject *po, vinfo_t *result)
    loop too, as gen_inlinable for a for loop's, one level further in: it
    is the only thing holding it, its code qualifies and isn't already on
    the chain of inlined frames, which bounds recursion, and there is room
-   for another level. 1, 0, or -1 on error. */
+   for another level. 1 or 0. */
 static int
 gen_nested_inlinable(PsycoObject *po, vinfo_t *vgen)
 {
     PyCodeObject *co;
     co_report_t *mps;
-    PyTypeObject *tp;
     int k;
     if (po->pr.inline_depth >= LE_INLINE_DEPTH || vgen->refcount != 1 ||
         !pending_runnable(po, vgen))
@@ -4349,15 +4313,6 @@ gen_nested_inlinable(PsycoObject *po, vinfo_t *vgen)
     for (k = 0; k <= po->pr.inline_depth; k++)
         if (psyco_level_code(po, k) == co)
             return 0;
-    if (takes_iter_at_call(co)) {
-        vinfo_t *args = vgen->array->items[iGENEXPR_ARGS];
-        if (PsycoTuple_Load(args) < 1)
-            return 0;
-        tp = Psyco_KnownType(PsycoTuple_GET_ITEM(args, 0));
-        if (tp == NULL)
-            return 0;
-        return iter_cannot_raise(po, tp);
-    }
     return 1;
 }
 

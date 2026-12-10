@@ -217,7 +217,8 @@ done:
 }
 
 DEFINEFN vinfo_t *
-psyco_gen_new_real(PsycoObject *po, vinfo_t *vfunc, vinfo_t *vparams)
+psyco_gen_new_real(PsycoObject *po, vinfo_t *vfunc, vinfo_t *vparams,
+                   vinfo_t *viter)
 {
     int i, n = PsycoTuple_Load(vparams);
     vinfo_array_t *array;
@@ -226,17 +227,23 @@ psyco_gen_new_real(PsycoObject *po, vinfo_t *vfunc, vinfo_t *vparams)
         /* a tuple known only at run time */
         if (!compute_vinfo(vparams, po))
             return NULL;
-        return psyco_generic_call(po, le_gen_new_real_tuple,
-                                  CfCommonNewRefPyObject, "vv", vfunc,
-                                  vparams);
+        return viter != NULL ? psyco_generic_call(po, le_gen_new_real_tuple,
+                                                  CfCommonNewRefPyObject,
+                                                  "vvv", vfunc, vparams, viter)
+                             : psyco_generic_call(po, le_gen_new_real_tuple,
+                                                  CfCommonNewRefPyObject,
+                                                  "vvl", vfunc, vparams, 0L);
     }
     array = array_new(n);
     for (i = 0; i < n; i++) {
         array->items[i] = PsycoTuple_GET_ITEM(vparams, i);
         vinfo_incref(array->items[i]);
     }
-    g = psyco_generic_call(po, le_gen_new_real, CfCommonNewRefPyObject, "vil",
-                           vfunc, array, (long)n);
+    g = viter != NULL
+            ? psyco_generic_call(po, le_gen_new_real, CfCommonNewRefPyObject,
+                                 "vilv", vfunc, array, (long)n, viter)
+            : psyco_generic_call(po, le_gen_new_real, CfCommonNewRefPyObject,
+                                 "vill", vfunc, array, (long)n, 0L);
     array_delete(array, po);
     return g;
 }
@@ -251,13 +258,15 @@ compute_genexpr(PsycoObject *po, vinfo_t *v)
     if (f == NULL || a == NULL)
         return false;
     /* LeJIT makes the generator, the call only where it can't */
-    g = psyco_gen_new_real(po, f, a);
+    g = psyco_gen_new_real(po, f, a, v->array->items[iGENEXPR_ITER]);
     if (g == NULL)
         return false;
     /* the call's function and arguments, which the generator's frame now
        holds, go as CPython's call drops them: kept, they would outlive a
        generator closed or cleared before its end */
-    for (i = iGENEXPR_FUNC; i <= iGENEXPR_GLOBALS; i++) {
+    for (i = iGENEXPR_FUNC; i <= iGENEXPR_ITER; i++) {
+        if (i == iGENEXPR_CODE || i == iGENEXPR_UNTESTED)
+            continue;
         vinfo_xdecref(v->array->items[i], po);
         v->array->items[i] = NULL;
     }
@@ -268,10 +277,10 @@ compute_genexpr(PsycoObject *po, vinfo_t *v)
 DEFINEFN
 vinfo_t *
 PsycoGenexpr_New(vinfo_t *vfunc, vinfo_t *params, vinfo_t *vglobals,
-                 PyCodeObject *co, bool untested)
+                 PyCodeObject *co, bool untested, vinfo_t *viter)
 {
     vinfo_t *r = vinfo_new(VirtualTime_New(&psyco_pending_genexpr));
-    r->array = array_new(iGENEXPR_UNTESTED + 1);
+    r->array = array_new(iGENEXPR_ITER + 1);
     r->array->items[iOB_TYPE] = vinfo_new(CompileTime_New(
         (long)((co->co_flags & CO_ASYNC_GENERATOR) ? &PyAsyncGen_Type
                : (co->co_flags & CO_COROUTINE)     ? &PyCoro_Type
@@ -287,6 +296,9 @@ PsycoGenexpr_New(vinfo_t *vfunc, vinfo_t *params, vinfo_t *vglobals,
         CompileTime_NewSk(sk_new((long)co, SkFlagPyObj | SkFlagFixed)));
     r->array->items[iGENEXPR_UNTESTED] =
         vinfo_new(CompileTime_NewSk(sk_new(untested, SkFlagFixed)));
+    if (viter != NULL)
+        vinfo_incref(viter);
+    r->array->items[iGENEXPR_ITER] = viter;
     return r;
 }
 
@@ -322,6 +334,7 @@ PsycoInlineGen_FromPending(PsycoObject *po, vinfo_t *v, int nwords)
         vinfo_new(CompileTime_NewSk(sk_new(0, SkFlagFixed)));
     vinfo_xdecref(old->items[iGENEXPR_ARGS], po);
     vinfo_xdecref(old->items[iGENEXPR_GLOBALS], po);
+    vinfo_xdecref(old->items[iGENEXPR_ITER], po);
     array_release(old);
     v->source = VirtualTime_New(&psyco_inline_gen);
 }
