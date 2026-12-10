@@ -39,9 +39,11 @@ le_function_tp_call(void);
 EXTERNFN PyObject *
 le_call_with_params(PyObject *func, PyObject *params);
 /* a new real generator of the function 'vfunc' called with the tuple of
-   parameters 'vparams' (generators.c:le_gen_new_real) */
+   parameters 'vparams', and 'viter' the iterator its call took or NULL
+   (generators.c:le_gen_new_real) */
 EXTERNFN vinfo_t *
-psyco_gen_new_real(PsycoObject *po, vinfo_t *vfunc, vinfo_t *vparams);
+psyco_gen_new_real(PsycoObject *po, vinfo_t *vfunc, vinfo_t *vparams,
+                   vinfo_t *viter);
 #ifdef Py_TPFLAGS_HAVE_VECTORCALL
 /* the vectorcall function a new function has (psy_funcobject_init) */
 EXTERNVAR vectorcallfunc le_usual_vectorcall;
@@ -76,21 +78,24 @@ PsycoFunction_SetField(PsycoObject *po, vinfo_t *func, int which,
    of): the function, its parameters' values in their order
    (psyfunc.c:bound_params), the globals, the code (a fixed constant), and
    whether the call counted its frame without testing the recursion limit
-   (a fixed constant: an f(*a, **kw) call, psyfunc.c:psyco_call_pyfunc). A for
+   (a fixed constant: an f(*a, **kw) call, psyfunc.c:psyco_call_pyfunc), and
+   the iterator CPython's call takes of a generator expression's argument
+   before RETURN_GENERATOR (generators.h:le_gen_iter_start), taken at the
+   call, or NULL. A for
    loop that steps it compiles its code into the loop
    (psyfunc.c:psyco_gen_inline_next); anything else makes the real
-   generator by calling the function with arguments
-   that bind to those values. Delaying is safe because creating a
-   generator runs no code. A coroutine awaited as soon as it is made is
-   one too (psyfunc.c:psyco_coro_start). */
+   generator from those values. Delaying is safe because creating a
+   generator runs no code but that iter(). A coroutine awaited as soon as it is
+   made is one too (psyfunc.c:psyco_coro_start). */
 #define iGENEXPR_FUNC (iOB_TYPE + 1)
 #define iGENEXPR_ARGS (iOB_TYPE + 2)
 #define iGENEXPR_GLOBALS (iOB_TYPE + 3)
 #define iGENEXPR_CODE (iOB_TYPE + 4)
 #define iGENEXPR_UNTESTED (iOB_TYPE + 5)
+#define iGENEXPR_ITER (iOB_TYPE + 6)
 EXTERNFN vinfo_t *
 PsycoGenexpr_New(vinfo_t *vfunc, vinfo_t *params, vinfo_t *vglobals,
-                 PyCodeObject *co, bool untested);
+                 PyCodeObject *co, bool untested, vinfo_t *viter);
 EXTERNFN bool
 PsycoGenexpr_Check(vinfo_t *v);
 /* A generator compiled into the for loop that steps it

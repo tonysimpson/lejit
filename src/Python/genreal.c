@@ -48,6 +48,7 @@
 #include "../x64/ipyencoding.h"
 #include "../mechanisms/frames.h"
 #include "../eval_hook.h"
+#include "../Objects/pfuncobject.h"
 #include "../mechanisms/recursion.h"
 #include "../mechanisms/tracing.h"
 
@@ -929,6 +930,63 @@ le_gen_make_real(le_compact_t *c)
     return (PyObject *)gen;
 }
 
+#if LE_HAS_OPCODE_RETURN_GENERATOR
+/* an iterator taken already, which iter() of this gives, once */
+typedef struct {
+    PyObject_HEAD PyObject *iter;
+} taken_iter_t;
+
+static PyObject *
+taken_iter_iter(PyObject *self)
+{
+    PyObject *it = ((taken_iter_t *)self)->iter;
+    ((taken_iter_t *)self)->iter = NULL;
+    if (it == NULL)
+        PyErr_SetString(PyExc_SystemError, "LeJIT: iterator given twice");
+    return it;
+}
+
+static void
+taken_iter_dealloc(PyObject *self)
+{
+    Py_XDECREF(((taken_iter_t *)self)->iter);
+    PyObject_Free(self);
+}
+
+static PyTypeObject taken_iter_type = {
+    PyVarObject_HEAD_INIT(NULL, 0).tp_name = "lejit.taken_iter",
+    .tp_basicsize = sizeof(taken_iter_t),
+    .tp_dealloc = taken_iter_dealloc,
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_iter = taken_iter_iter,
+};
+
+DEFINEFN PyObject *
+le_gen_call_iter_taken(PyObject *func, PyObject *params, PyObject *iter)
+{
+    PyObject *arg = PyTuple_GET_ITEM(params, 0), *g;
+    taken_iter_t *given;
+    if (!(taken_iter_type.tp_flags & Py_TPFLAGS_READY) &&
+        PyType_Ready(&taken_iter_type) < 0)
+        return NULL;
+    given = PyObject_New(taken_iter_t, &taken_iter_type);
+    if (given == NULL)
+        return NULL;
+    given->iter = Py_NewRef(iter);
+    PyTuple_SET_ITEM(params, 0, (PyObject *)given);
+    g = le_call_with_params(func, params);
+    PyTuple_SET_ITEM(params, 0, arg);
+    if (g != NULL) {
+        /* its parameter, as CPython's call leaves it */
+        le_frame_t *f = gen_frame(g);
+        Py_DECREF(le_frame_word_take(f, 0));
+        le_frame_word_put(f, 0, Py_NewRef(arg));
+    }
+    Py_DECREF(given);
+    return g;
+}
+#endif
+
 DEFINEFN bool
 le_gen_iter_taken_at_call(PyCodeObject *co)
 {
@@ -1002,7 +1060,7 @@ le_gen_of_call(PyThreadState *ts, le_frame_t *f, PyObject *done, bool *made)
     if (le_depth_test(ts))
         return le_frame_finish(ts, f, NULL, done);
     for (i = 0; i < n; i++) params[i] = LE_FRAME_WORD(f, i);
-    c = le_gen_create(func, params, n);
+    c = le_gen_create(func, params, n, NULL);
     if (c != NULL) {
         Le_INCREF((uintptr_t)c | LE_COMPACT_TAG);
         gen = le_compact_real(c);

@@ -38,6 +38,14 @@ le_gen_unstarted_clear(PyObject *g);
    it again */
 EXTERNFN bool
 le_gen_iter_taken_at_call(PyCodeObject *co);
+#if LE_HAS_OPCODE_RETURN_GENERATOR
+/* the real generator CPython's call of 'func' makes with the parameters
+   'params' (a tuple only the caller holds), whose iterator, taken at the
+   call (le_gen_iter_taken_at_call), is 'iter' already; NULL with an
+   exception */
+EXTERNFN PyObject *
+le_gen_call_iter_taken(PyObject *func, PyObject *params, PyObject *iter);
+#endif
 #if LE_HAS_INTERPRETER_FRAME
 /* the frame of the real 'g', whose body has ended, cleared as CPython
    clears an ended generator's: a frame object linked to it takes its own

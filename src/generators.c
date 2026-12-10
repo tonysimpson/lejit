@@ -427,13 +427,13 @@ le_gen_compiled(PyFunctionObject *func)
 }
 
 DEFINEFN le_compact_t *
-le_gen_create(PyFunctionObject *func, PyObject *const *args, Py_ssize_t nargs)
+le_gen_create(PyFunctionObject *func, PyObject *const *args, Py_ssize_t nargs,
+              PyObject *iter)
 {
     PyCodeObject *co = (PyCodeObject *)func->func_code;
     le_layout_t *layout;
     le_compact_t *c;
     le_gen_words_t *w;
-    PyObject *iter = NULL;
     Py_ssize_t i;
     int r = le_gen_compiled(func);
     if (r <= 0) {
@@ -443,19 +443,9 @@ le_gen_create(PyFunctionObject *func, PyObject *const *args, Py_ssize_t nargs)
         return NULL;
     }
     psyco_assert(nargs == params_of(co));
-    /* the iterator CPython's call takes, before anything is made */
-    if (le_gen_iter_start(co)) {
-        PyObject *arg = args[0];
-        if ((uintptr_t)arg & LE_COMPACT_TAG) {
-            arg = le_compact_real(
-                (le_compact_t *)((uintptr_t)arg - LE_COMPACT_TAG));
-            if (arg == NULL)
-                return NULL;
-            Py_DECREF(arg); /* the caller's word holds it */
-        }
-        if ((iter = PyObject_GetIter(arg)) == NULL)
-            return NULL;
-    }
+    /* the iterator CPython's call took, before anything was made */
+    psyco_assert((iter != NULL) == (le_gen_iter_start(co) != 0));
+    Py_XINCREF(iter);
     if ((layout = le_gen_layout(co)) == NULL ||
         (c = LeBlock_New(layout)) == NULL) {
         Py_XDECREF(iter);
@@ -1356,7 +1346,7 @@ coro_watched_now(PyFunctionObject *func)
 }
 
 DEFINEFN PyObject *
-le_gen_new_real(PyObject *func, PyObject **params, long n)
+le_gen_new_real(PyObject *func, PyObject **params, long n, PyObject *iter)
 {
     le_compact_t *c;
     PyObject *g;
@@ -1374,11 +1364,16 @@ le_gen_new_real(PyObject *func, PyObject **params, long n)
             Py_INCREF(params[i]);
             PyTuple_SET_ITEM(t, i, params[i]);
         }
+#if LE_HAS_OPCODE_RETURN_GENERATOR
+        g = iter != NULL ? le_gen_call_iter_taken(func, t, iter)
+                         : le_call_with_params(func, t);
+#else
         g = le_call_with_params(func, t);
+#endif
         Py_DECREF(t);
         return g;
     }
-    c = le_gen_create((PyFunctionObject *)func, params, n);
+    c = le_gen_create((PyFunctionObject *)func, params, n, iter);
     if (c == NULL)
         return NULL;
     Le_INCREF((uintptr_t)c | LE_COMPACT_TAG);
@@ -1388,10 +1383,10 @@ le_gen_new_real(PyObject *func, PyObject **params, long n)
 }
 
 DEFINEFN PyObject *
-le_gen_new_real_tuple(PyObject *func, PyObject *params)
+le_gen_new_real_tuple(PyObject *func, PyObject *params, PyObject *iter)
 {
     return le_gen_new_real(func, &PyTuple_GET_ITEM(params, 0),
-                           (long)PyTuple_GET_SIZE(params));
+                           (long)PyTuple_GET_SIZE(params), iter);
 }
 
 /*** A yield from's or await's loop thrown into (GS 24) ***/

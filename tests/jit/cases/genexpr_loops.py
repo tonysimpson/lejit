@@ -2,10 +2,10 @@
 # all(), which some CPythons compile into a loop in the caller over the
 # generator (3.14 for tuple, any and all; 3.15 for list and set too),
 # others into a call that LeJIT fuses. Where the generator expression takes
-# the iterator of its argument before it is a generator (3.15), the
-# consumer takes it instead, only for an iterable whose iter() can't raise
-# or run Python: what Python sees must be CPython's either way, errors and
-# tracebacks from that iter() included.
+# the iterator of its argument before it is a generator (3.15), LeJIT takes
+# it there too, and compiles the generator into its consumer with the
+# iterator taken: what Python sees must be CPython's, errors and tracebacks
+# from that iter() included, and its side effects once, in their order.
 import sys
 
 LOG = []
@@ -88,7 +88,7 @@ def closures(n):
 
 def not_taken_early(n):
     # an iterable whose __iter__ is Python, one that raises, and one that
-    # isn't iterable: the generator is CPython's, made at the call
+    # isn't iterable: iter() at the call
     LOG.clear()
     out = [list(x for x in PyIter(n)), list(LOG)]
     out.append(run(lambda: list(x for x in Refuses())))
@@ -218,6 +218,113 @@ def iter_set_later(n):
     return out
 
 
+def tb_lines(e):
+    out = []
+    tb = e.__traceback__
+    while tb is not None:
+        out.append((tb.tb_frame.f_code.co_name,
+                    tb.tb_lineno - tb.tb_frame.f_code.co_firstlineno))
+        tb = tb.tb_next
+    return out
+
+
+class Noisy:
+    # iter() with a side effect, and one that raises when told to
+    def __init__(self, n, fail=False):
+        self.n = n
+        self.fail = fail
+
+    def __iter__(self):
+        LOG.append(('iter', self.n))
+        if self.fail:
+            raise ValueError('refused %d' % self.n)
+        return iter(range(self.n))
+
+
+class NotAnIterator:
+    def __iter__(self):
+        return 5
+
+
+def note(tag, value):
+    LOG.append(tag)
+    return value
+
+
+def consumer(it, extra):
+    LOG.append('consumer entered')
+    return sum(it) + extra
+
+
+def iter_raises_where(n):
+    # the exception comes from the call that makes the generator
+    # expression, before the consumer's other argument and the consumer
+    out = []
+    for fail in (False, True):
+        LOG.clear()
+        try:
+            out.append(consumer((x * 2 for x in Noisy(n, fail)),
+                                note('extra', 1)))
+        except ValueError as e:
+            out.append(('raised', str(e), tb_lines(e)))
+        out.append(list(LOG))
+    LOG.clear()
+    try:
+        out.append(sum(x for x in n))
+    except TypeError as e:
+        out.append(('raised', str(e), tb_lines(e)))
+    try:
+        for x in (y for y in Noisy(n, True)):
+            out.append(x)
+    except ValueError as e:
+        out.append(('raised', str(e), tb_lines(e)))
+    try:
+        out.append(sum(x for x in NotAnIterator()))
+    except TypeError as e:
+        out.append(('raised', str(e), tb_lines(e)))
+    out.append(list(LOG))
+    return out
+
+
+def iter_order(n):
+    # iter() runs once, when the generator expression is made, between the
+    # arguments around it, and not again when it is stepped or made real
+    LOG.clear()
+    out = [consumer((x for x in note('iterable', Noisy(n))),
+                    note('after', 0))]
+    g = (x + 1 for x in Noisy(n))
+    LOG.append('made')
+    out.append(list(g))
+    gs = [(x for x in Noisy(i)) for i in range(n)]
+    LOG.append('all made')
+    out.append([sum(g) for g in gs])
+    total = 0
+    for x in (y * y for y in note('loop', Noisy(n))):
+        total += x
+    out.append(total)
+    out.append(list(LOG))
+    return out
+
+
+class Tree:
+    def __init__(self, n):
+        self.n = n
+
+    def __iter__(self):
+        for i in range(self.n):
+            yield i
+
+
+def standins(n):
+    t = Tree(n)
+    return [sum(1 for i, v in enumerate(t) if v >= i),
+            sum(a * b for a, b in zip(t, t)),
+            sum(x for x in map(abs, t)),
+            list(a + b for a, b in zip(t, range(n, 0, -1))),
+            max(i * v for i, v in enumerate(t, 1)) if n else 0,
+            run(lambda: sum(x for x in zip(t, 5)))]
+
+
 CASES = [
     ('consumers', [(0,), (1,), (3,)], {}),
     ('strings', [(0,), (3,)], {}),
@@ -230,4 +337,7 @@ CASES = [
     ('in_generator', [(3,)], {}),
     ('many_kinds', [(5,)], {}),
     ('iter_set_later', [(20,)], {}),
+    ('iter_raises_where', [(3,)], {}),
+    ('iter_order', [(3,)], {}),
+    ('standins', [(0,), (5,)], {}),
 ]
