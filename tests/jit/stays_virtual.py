@@ -39,7 +39,9 @@ stored into, sliced and unpacked (comprehension_list), returned compact
 kept raw, appended to, stored into and walked; or a list of tuples of an
 int and an instance, unpacked (tuple_list), and such a tuple stored in an
 instance's slot and read back (tuple_slot); or a set of ints added to,
-tested and iterated (int_set), or of the id()s of instances in a list,
+tested and iterated (int_set), or made with set(), as list(), dict()
+and tuple() make theirs, each as its empty display does
+(empty_constructors), or of the id()s of instances in a list,
 which stay compact, iterated too (id_set), or of the instances
 themselves, hashed by id() (instance_set) or by their own __hash__ and
 __eq__ (hashed_set); or an instance a with
@@ -634,6 +636,19 @@ def int_set(n):
     return s
 
 
+def empty_constructors(n):
+    s = 0
+    for i in range(n):
+        seen = set()
+        items = list()
+        table = dict()
+        seen.add(i & 7)
+        items.append(i)
+        table['k'] = i
+        s += len(seen) + len(items) + len(table) + len(tuple())
+    return s
+
+
 def id_set(n):
     s = 0
     for r in range(n // 100):
@@ -742,7 +757,8 @@ LOOPS = [fast_class, point, contains_hash, id_compare, id_compact_tree, for_gene
          update_generator, generator_walk, compact_tree, compact_floats, returned_tree,
          rebuilt_walk, unlinked_walk, dead_at_head, branched_init, joined_calls,
          node_list, comprehension_list, returned_list, filled_later, int_list,
-         float_list, tuple_list, tuple_slot, int_set, id_set, with_block,
+         float_list, tuple_list, tuple_slot, int_set, empty_constructors, id_set,
+         with_block,
          hasattr_block, del_block, instance_set, hashed_set]
 # loops that make a block real each pass for now: not checked for it
 MAKE_REAL = {branched_init}
