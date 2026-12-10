@@ -325,6 +325,76 @@ def standins(n):
             run(lambda: sum(x for x in zip(t, 5)))]
 
 
+# a generator expression over a generator, inside each consumer: the
+# consumer's loop may be compiled with the generator expression in it,
+# and the generator it steps in that too
+
+
+class Closing:
+    def __init__(self, n):
+        self.n = n
+
+    def __iter__(self):
+        try:
+            for i in range(self.n):
+                keep = Noted('k%d' % i)
+                yield i
+                del keep
+        finally:
+            LOG.append('closed')
+
+
+def frame_names(f):
+    out = []
+    while f is not None and len(out) < 4:
+        out.append(f.f_code.co_name)
+        f = f.f_back
+    return out
+
+
+def each_consumer(make):
+    return [run(lambda: sum(make())), run(lambda: max(make())),
+            run(lambda: min(make())), run(lambda: sorted(make())),
+            run(lambda: list(make())), run(lambda: tuple(make())),
+            run(lambda: len(set(make()))),
+            run(lambda: len(dict((x, x) for x in make()))),
+            run(lambda: ','.join(str(x) for x in make())),
+            run(lambda: any(x > 100 for x in make())),
+            run(lambda: all(x < 100 for x in make()))]
+
+
+def standin_bodies(n):
+    t = Tree(n)
+    return [each_consumer(lambda: (x * 2 for x in t)),
+            each_consumer(lambda: (raiser(x) for x in t)),
+            each_consumer(lambda: (1 // (x - 1) for x in t)),
+            each_consumer(lambda: (a * b for a, b in zip(t, t))),
+            each_consumer(lambda: (v - i for i, v in enumerate(t)))]
+
+
+def standin_early_exit(n):
+    # any() and all() stop at the first answer: the generator expression
+    # and the generator it steps are closed as they are dropped
+    out = []
+    for f in (lambda c: any(x >= 1 for x in c),
+              lambda c: all(x < 1 for x in c),
+              lambda c: any(x >= 1 for x in Closing(n)),
+              lambda c: next(x for x in c if x == 1)):
+        LOG.clear()
+        out.append((f(Closing(n)), list(LOG)))
+    return out
+
+
+def standin_frames(n):
+    t = Tree(n)
+    seen = lambda x: (x, frame_names(sys._getframe(1)))
+    return [sum(seen(x)[0] for x in t),
+            list(seen(x) for x in t),
+            max(seen(x) for x in t),
+            any(seen(x)[1] == [] for x in t),
+            sorted(seen(x) for x in t)]
+
+
 CASES = [
     ('consumers', [(0,), (1,), (3,)], {}),
     ('strings', [(0,), (3,)], {}),
@@ -340,4 +410,7 @@ CASES = [
     ('iter_raises_where', [(3,)], {}),
     ('iter_order', [(3,)], {}),
     ('standins', [(0,), (5,)], {}),
+    ('standin_bodies', [(0,), (4,)], {}),
+    ('standin_early_exit', [(3,)], {}),
+    ('standin_frames', [(3,)], {}),
 ]

@@ -107,8 +107,9 @@ PsycoGenexpr_Check(vinfo_t *v);
    the value yielded (a fixed constant), whether its next step makes it
    real first (a fixed constant, psyfunc.c:psyco_gen_inline_escape),
    the value it returned to a yield from (psyfunc.c:psyco_gen_inline_ended),
-   then, while it is paused, its frame's values, laid out by
-   psyfunc.c:inlgen_slot. Only the loop's stack, or the body's stack,
+   or, just paused, the value it yielded, until the loop takes it
+   (psyco_gen_inline_yield), then, while it is paused, its frame's values, laid
+   out by psyfunc.c:inlgen_slot. Only the loop's stack, or the body's stack,
    holds it. Anything else makes it a compact generator paused there
    (psyfunc.c:psyco_gen_inline_compact), made real where it must be. A
    pending generator becomes one in place. */

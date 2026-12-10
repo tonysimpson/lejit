@@ -120,12 +120,12 @@ def outer(n):
 
 def nested(n):
     out = []
-    # where the loop has outer's body compiled into it, inner is stepped
-    # from there; next() steps outer itself
+    # the loop has outer's body compiled into it, and inner's into outer's
+    # loop there; next() steps outer itself, inner compiled into its loop
     for x in outer(n):
         out.append(x)
     out.append(next(outer(n)))
-    return out, compiled(inner, outer)
+    return out, compiled(outer)
 
 
 # a local Python writes while the body runs, through the frame

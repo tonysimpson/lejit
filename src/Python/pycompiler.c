@@ -11421,7 +11421,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 /* nor a FOR_ITER restarting with the value its generator
                    compiled into the loop yielded, half-way through it
                    (psyfunc.c:psyco_gen_inline_yield) */
-                !(po->pr.inline_depth == 0 && LOC_INLINING != NULL)) {
+                !psyco_gen_inline_yielded(po)) {
                 if (!handoff_values_built(po))
                     break;
                 if (psyco_takes_over_at(po, next_instr)) {
@@ -11782,7 +11782,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                     if (escape)
                         psyco_gen_inline_escape(po,
                                                 psyco_gen_inline_stepped(po));
-                    if (depth == 0)
+                    if (psyco_gen_inline_by_loop(po))
                         break;
                     /* a generator compiled in too, at a yield from of the
                        one that yielded: it pauses there, the value sent
@@ -11799,7 +11799,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                     at_jump_target = 1;
                     continue;
                 }
-                need_reference(po, LOC_INLINING);
+                need_reference(po, value);
                 continue;
             }
             /* its locals go in order, each block with its own last holder
