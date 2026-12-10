@@ -478,13 +478,24 @@ le_depth_place(PyThreadState *ts, uintptr_t sp)
    RecursionError set and true. The machine stack is what stops recursion
    through C that ceval's count doesn't see in full, as the compiled
    levels between entries from C are never counted (depth section above),
-   as CPython 3.14's measured stack does. */
+   as CPython 3.14's measured stack does. The message is the one ceval's
+   frame entry gives where CPython measures the stack, with the stack used
+   counted from CPython's top as _Py_CheckRecursiveCall counts it. */
 static inline bool
 le_stack_refused(uintptr_t sp)
 {
     if (__builtin_expect(sp >= le_thread_state_get()->c_stack_floor, 1))
         return false;
+#if defined(LE_MSG_STACK_OVERFLOW) && LE_HAS_C_STACK_SOFT_LIMIT
+    {
+        uintptr_t top =
+            *(uintptr_t *)((char *)PyThreadState_GET() + le_c_stack_top_at);
+        PyErr_Format(PyExc_RecursionError, LE_MSG_STACK_OVERFLOW,
+                     (int)(top - sp) / 1024);
+    }
+#else
     PyErr_SetString(PyExc_RecursionError, LE_MSG_RECURSION_DEPTH);
+#endif
     return true;
 }
 

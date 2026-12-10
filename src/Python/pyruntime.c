@@ -1028,6 +1028,9 @@ le_ref_tracer_word(void)
 /* where a thread's C stack limit is (mechanisms/recursion.h) */
 const long le_c_stack_soft_limit_at =
     offsetof(_PyThreadStateImpl, c_stack_soft_limit);
+/* the top of the stack it measures from (mechanisms/recursion.h:
+   le_stack_refused) */
+const long le_c_stack_top_at = offsetof(_PyThreadStateImpl, c_stack_top);
 
 #include "internal/pycore_pythonrun.h"
 /* A thread's C stack limits set for the stack from 'base' up to 'top', as
