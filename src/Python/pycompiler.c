@@ -5462,7 +5462,8 @@ exit_function(PsycoObject *po)
        in that order), then the stack; where FRAME_CLEARED_LAST_FIRST, the
        stack top down, then the locals last to first. On a return CPython
        has popped the frame first, and a generator's at its end, a raise
-       as well. RELEASED(i) is the i-th to go. */
+       as well. RELEASED(i) is the i-th to go. A raise pops the stack top
+       down first, as ceval's unwinding does before the frame is cleared. */
     locals_plus = LOC_LOCALS_PLUS;
 #define RELEASED(i)                                        \
     (LE_HAS_FRAME_CLEARED_LAST_FIRST                       \
@@ -5476,6 +5477,12 @@ exit_function(PsycoObject *po)
             break;
         }
     n = po->vlocals.items + po->vlocals.count - locals_plus;
+    for (i = po->vlocals.count - 1; !returning && i >= po->pr.stack_base;
+         i--) {
+        vinfo_t *v = po->vlocals.items[i];
+        po->vlocals.items[i] = NULL;
+        vinfo_xdecref(v, po);
+    }
 #if LE_HAS_INTERPRETER_FRAME
     /* A cell the frame ceval made holds (a borrowed run-time value) would
        go when the frame ends, after the locals here: one that CPython
