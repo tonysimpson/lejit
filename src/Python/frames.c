@@ -2871,13 +2871,10 @@ psyco_coros_realise(void)
     realising = 0;
 }
 
-static PyFrameObject *
-level_caller(frame_level_t *lv);
-
 /* what level 'lv''s frame object ends with as its frame ends at 'place'
    (bytes, or -1), as CPython's frame takes ownership of its object as it
-   is cleared: the locals, from the call its machine frame is in, linked to its
-   caller if it outlives the frame, no longer running; or, a real frame's, the
+   is cleared: the locals, from the call its machine frame is in, no longer
+   running, with no caller found for it; or, a real frame's, the
    locals if anything but its frame and the record holds it. The record's
    reference is let go, or, for one that doesn't outlive the frame, returned,
    to go after the frame's locals. */
@@ -2906,20 +2903,12 @@ level_end(frame_level_t *lv, long place)
     PyObject *coro = lv->coro;
     int resumed = lv->resumed;
     lv->coro = NULL;
-    if (Py_REFCNT(f) > 1) {
-        if (!resumed)
-            level_final_locals(lv);
-        if (f->f_back == NULL &&
-            !(LE_HAS_FINISHED_GENERATOR_UNLINKED &&
-              (le_pyframe_code(f)->co_flags &
-               (CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR)))) {
-            /* it outlives its call: linked to its caller, as
-               CPython's is; where CPython leaves an ended generator's
-               without one, so is this */
-            f->f_back = level_caller(lv);
-            PyErr_Clear();
-        }
-    }
+    /* it outlives its call: no caller is found for it now, as for any
+       frame read after its call has returned; an exception leaving it
+       links it to the next traceback entry's frame
+       (psyco_frame_link_callee) */
+    if (Py_REFCNT(f) > 1 && !resumed)
+        level_final_locals(lv);
     /* left at the return it took, as ceval leaves it */
     if (place >= 0 && !resumed && f->f_trace == NULL)
         le_frame_set_lasti(le_frame_of(f), le_lasti_of((int)place));
