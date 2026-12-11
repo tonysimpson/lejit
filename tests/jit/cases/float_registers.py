@@ -483,3 +483,9 @@ CASES = [
     ('kinds_rotated', [(3,), (0.25,)], {}),
     ('dropped_and_reread', [(3,), (-2.5,)], {}),
 ]
+
+# accepted differences of snapshot frames (snapshot_frames.py)
+from snapshot_frames import marked, DEAD
+CASES = marked(CASES, {
+    'traceback_mid_chain': DEAD,
+})

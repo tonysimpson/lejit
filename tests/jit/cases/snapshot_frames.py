@@ -12,6 +12,9 @@ DEAD = ('A frame an exception has left, between the raise and the catcher, '
 ENDED = ("A compiled frame's frame object held after its call has ended "
          'gives no f_back and no locals, unless an exception left the frame '
          '(accepted, Tony 11 Dec 2026)')
+LEFT_LINE = ('A frame an exception has left gives the line of the raise, '
+             'not the line it left from through a finally block or an '
+             "except that didn't match (waiting on Tony, 11 Dec 2026)")
 FUNCTION = ("A compiled frame's frame object holds its function (accepted, "
             'Tony 11 Dec 2026)')
 

@@ -204,3 +204,9 @@ CASES = [
     ('mul_overflow_late', [(30,), (39,), (40,), (60,)], {}),
     ('back_down', [(M, M, 8, 50), (-M, M, 8, 50)], {}),
 ]
+
+# accepted differences of snapshot frames (snapshot_frames.py)
+from snapshot_frames import marked, DEAD
+CASES = marked(CASES, {
+    'traceback_sees': DEAD,
+})

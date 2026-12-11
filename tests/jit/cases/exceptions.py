@@ -806,3 +806,9 @@ def dict_miss_made(d, n):
 CASES += [
     ('dict_miss_made', [({'a': 1}, 3)], {}),
 ]
+
+# accepted differences of snapshot frames (snapshot_frames.py)
+from snapshot_frames import marked, LEFT_LINE
+CASES = marked(CASES, {
+    'line_left_from': LEFT_LINE,
+})

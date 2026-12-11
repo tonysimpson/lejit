@@ -670,3 +670,10 @@ CASES = [
     ('nested_recursion_depth', [()], {}),
     ('past_the_cap', [(40,)], {}),
 ]
+
+# accepted differences of snapshot frames (snapshot_frames.py)
+from snapshot_frames import marked, DEAD
+CASES = marked(CASES, {
+    'traceback_locals': DEAD,
+    'nested_tracebacks': DEAD,
+})
