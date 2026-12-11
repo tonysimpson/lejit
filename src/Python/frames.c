@@ -3868,7 +3868,6 @@ frame_set_trace(PyFrameObject *frame, PyObject *v, void *c)
 {
     visited_frame_t found;
     frame_level_t *lv;
-    PyFrameObject *real;
     le_walk_t w;
     if (trace_cpython->set((PyObject *)frame, v, trace_cpython->closure) < 0)
         return -1;
@@ -3878,10 +3877,6 @@ frame_set_trace(PyFrameObject *frame, PyObject *v, void *c)
         (lv = level_at(found.base, visited_kept(&found),
                        le_pyframe_code(frame), false)) == NULL)
         return 0;
-    if (found.frame != NULL && (real = visited_object(&found)) != NULL &&
-        real != frame &&
-        trace_cpython->set((PyObject *)real, v, trace_cpython->closure) < 0)
-        return -1; /* ceval goes on with the real frame LeCode_Run runs */
     if (lv->frame == NULL) {
         Py_INCREF(frame);
         level_set(lv, frame);
@@ -6467,16 +6462,17 @@ resume_begin_at(const visited_frame_t *v, FrameRuntime *run, PyCodeObject *co,
         st->root = v->run;
         le_frame_set_builtins(le_frame_of(st->f), builtins);
     }
-    else if (own && v->frame != NULL &&
-             (st->f = le_frame_object(v->frame)) != NULL)
-        Py_INCREF(st->f);
     else if (ours && kept == 0 && (lv = level_find(v->base, 0)) != NULL &&
              !lv->resumed && le_pyframe_code(lv->frame) == co) {
-        /* the frame asked for while compiled code ran the call */
+        /* a snapshot written through, ceval's frame from now on, even
+           where LeCode_Run runs a real frame of its own */
         st->f = level_resume(lv);
         Py_INCREF(st->f);
         le_frame_set_builtins(le_frame_of(st->f), builtins);
     }
+    else if (own && v->frame != NULL &&
+             (st->f = le_frame_object(v->frame)) != NULL)
+        Py_INCREF(st->f);
     else if (frame == RESUME_NO_FRAME)
         st->f = NULL; /* the caller makes the frame it needs */
 #if LE_HAS_INTERPRETER_FRAME
