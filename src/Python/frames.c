@@ -2517,7 +2517,7 @@ keep_level(char *base, int level, PyObject *co, PyObject *globals,
 }
 
 static PyFrameObject *
-linked_frame(int depth, PyObject *undo);
+linked_frame(int depth, PyObject *undo, bool lazy);
 
 DEFINEFN PyFrameObject *
 psyco_frameless_frame(PyFunctionObject *func)
@@ -2531,7 +2531,7 @@ psyco_frameless_frame(PyFunctionObject *func)
     if (f == NULL)
         OUT_OF_MEMORY();
     PyErr_Fetch(&t, &v, &tb);
-    f->f_back = linked_frame(1, NULL);
+    f->f_back = linked_frame(1, NULL, false);
     PyErr_Clear();
     PyErr_Restore(t, v, tb);
     return f;
@@ -3263,6 +3263,10 @@ struct link_s {
     PyFrameObject *top, *prev;
     PyObject *undo;
     bool prev_real; /* prev is a real frame, not an emulated one */
+    /* for Python, whose reads of f_back find a snapshot's caller then
+       (frame_get_back): the walk stops at the first snapshot. C code
+       reading f_back itself gets every frame linked. */
+    bool lazy;
 };
 
 static PyObject *
@@ -3313,7 +3317,7 @@ visit_link_frame(const visited_frame_t *v, void *data)
     }
     /* a snapshot, and a body's own frame, finds its caller when asked
        (frame_get_back), as CPython makes only the frame asked for */
-    if (l->undo == NULL && (kept_live(f) || is_noted(f)))
+    if (l->undo == NULL && (kept_live(f) || (l->lazy && is_noted(f))))
         return Py_None;
     l->prev = f;
     l->prev_real = visited_real(v, f);
@@ -3321,9 +3325,9 @@ visit_link_frame(const visited_frame_t *v, void *data)
 }
 
 static PyFrameObject *
-linked_frame(int depth, PyObject *undo)
+linked_frame(int depth, PyObject *undo, bool lazy)
 {
-    struct link_s l = {depth, NULL, NULL, undo, false};
+    struct link_s l = {depth, NULL, NULL, undo, false, lazy};
     pvisitframes(visit_link_frame, &l);
     return l.top;
 }
@@ -4089,7 +4093,7 @@ psyco_frame_callee_back(void)
     PyFrameObject *top;
     PyObject *t, *v, *tb;
     PyErr_Fetch(&t, &v, &tb);
-    top = linked_frame(0, NULL);
+    top = linked_frame(0, NULL, false);
     PyErr_Clear();
     PyErr_Restore(t, v, tb);
     return top;
@@ -4337,7 +4341,7 @@ getframe_at(int depth)
 #if LE_HAS_AUDIT_HOOKS && !LE_HAS_GETFRAME_AUDITS_RESULT
     {
         /* sys._getframe's audit event names the current frame */
-        PyFrameObject *cur = linked_frame(0, NULL);
+        PyFrameObject *cur = linked_frame(0, NULL, true);
         int err = PySys_Audit("sys._getframe", "O",
                               cur != NULL ? (PyObject *)cur : Py_None);
         Py_XDECREF(cur);
@@ -4345,7 +4349,7 @@ getframe_at(int depth)
             return NULL;
     }
 #endif
-    top = linked_frame(depth, NULL);
+    top = linked_frame(depth, NULL, true);
     if (top == NULL) {
         PyErr_SetString(PyExc_ValueError, LE_MSG_CALL_STACK_NOT_DEEP);
         return NULL;
@@ -4387,7 +4391,7 @@ le_getframemodulename(PyObject *self, PyObject *args, PyObject *kwds)
     }
     if (PySys_Audit("sys._getframemodulename", "i", depth) < 0)
         return NULL;
-    f = linked_frame(depth < 0 ? 0 : depth, NULL);
+    f = linked_frame(depth < 0 ? 0 : depth, NULL, false);
     if (f == NULL) {
         if (PyErr_Occurred())
             return NULL;
@@ -4480,7 +4484,7 @@ frames_linked(linked_t *l, int how)
     if (!(how & LINK_ALL))
         l->top = (PyFrameObject *)pvisitframes(visit_innermost, NULL);
     else if ((l->undo = PyList_New(0)) != NULL)
-        l->top = linked_frame(0, l->undo);
+        l->top = linked_frame(0, l->undo, false);
     if (l->top != NULL && (how & LINK_COPY_ROOT) && runs_compiled(l->top))
         l->top = root_copy(l->top);
     else if (l->top != NULL) {
@@ -5761,7 +5765,7 @@ capi_innermost(void)
     PyFrameObject *f;
     PyErr_Fetch(&t, &v, &tb);
     capi_finding++;
-    f = linked_frame(0, NULL);
+    f = linked_frame(0, NULL, false);
     if (f != NULL)
         view_sync(f, VIEW_PLACE);
     capi_finding--;
@@ -6234,7 +6238,7 @@ le_current_frames(PyObject *self, PyObject *unused)
     int err;
     if (d == NULL || !compiled_here())
         return d;
-    f = linked_frame(0, NULL);
+    f = linked_frame(0, NULL, false);
     if (f == NULL) {
         if (!PyErr_Occurred())
             return d;

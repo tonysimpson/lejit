@@ -634,7 +634,5 @@ CASES = [
 from snapshot_frames import marked, ENDED
 CASES = marked(CASES, {
     'getframe_returned': ENDED,
-    'back_names_kept_and_dropped': ENDED,
     'returned_back_names': ENDED,
-    'returned_back_names_interpreted': ENDED,
 })
