@@ -234,10 +234,6 @@ decref_may_run_python(PsycoObject *po, vinfo_t *v, PyTypeObject *tp)
 {
     if (!psyco_dealloc_may_run_python(tp))
         return;
-    /* the free's call is one that can run Python (psyco_note_free), on a
-       path taken only at run time: the word is set here, before it */
-    if (!po->pr.return_tagged)
-        psyco_frame_obj_word_set(po);
     po->pr.class_unchecked = 1;
     if (v != psyco_raw_block_word && PsycoCompact_AnyBorrowed(po))
         PsycoCompact_OwnBorrowed(po, NULL);

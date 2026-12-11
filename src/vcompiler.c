@@ -1365,29 +1365,18 @@ psyco_compile_code(PsycoObject *po, mergepoint_t *mp)
     vcompatible_t *cmp;
 
     /* What the frame borrows is owned first, as psyco_compile does, by code
-       in the new buffer, the only code of this block that runs; so is
-       the frame_obj word stored first, by the code compiled from a stub
-       reached with it unset (dispatcher.h) */
-    bool word_first = psyco_stub_word_pending(po);
+       in the new buffer, the only code of this block that runs */
     if (mp != NULL)
         pyc_merge_state(po);
-    if ((mp != NULL && PsycoCompact_Borrows(po)) || word_first) {
+    if (mp != NULL && PsycoCompact_Borrows(po)) {
         compile_now = psyco_code_open_count() < OPEN_EXTENTS_MAX;
         codebuf = psyco_new_code_buffer(po, NULL, &po->codelimit);
         po->code = insn_code_label(codebuf->codestart);
-        psyco_frame_header(po);
-        psyco_stub_word_begin(po);
         if (!compile_now)
             code1 = psyco_coding_pause(po, CC_ALWAYS_TRUE,
                                        &psyco_resume_compile, NULL, 0);
-        else if (mp != NULL)
+        else
             code1 = psyco_compile(po, mp, false);
-        else {
-            /* a respawn replays from the state after the store */
-            CodeBufferObject *after = psyco_proxy_code_buffer(po, NULL);
-            po->code = insn_code_label(after->codestart);
-            code1 = GLOBAL_ENTRY_POINT(po);
-        }
         CLOSE_CODE("block", codebuf->codestart, code1);
         return codebuf;
     }
@@ -1407,10 +1396,6 @@ psyco_compile_code(PsycoObject *po, mergepoint_t *mp)
     codebuf = psyco_new_code_buffer(po, mp == NULL ? NULL : &mp->entries,
                                     &po->codelimit);
     po->code = insn_code_label(codebuf->codestart);
-    /* a call's entry: the frame_obj word is given before anything is made
-       run-time, here or in a block it goes on to, so that its slot is
-       reserved before any value is pushed where it goes */
-    psyco_frame_header(po);
 
     if (compile_now && mp != NULL && mp->blocks > 0 &&
         (psyco_unpromote_large_ints(po) ||
@@ -1648,9 +1633,8 @@ PsycoObject_FromCode(PyCodeObject *co, PyObject *globals, PyObject *builtins,
 }
 
 /* A generator's body entered at its start on its tiny stack
-   (generators.h): its frame base at the top's marker, the frame_obj word
-   below it, set (le_gen_start_enter stores NULL there), and each slot's
-   word below that, owned where the body starts with a value in it
+   (generators.h): its frame base at the top's marker, and each slot's
+   word below it, owned where the body starts with a value in it
    (le_gen_body_slot); a generator expression that took its iterator at
    the call starts after its GET_ITER, the iterator owned in the word
    below (LE_GEN_START_DEPTH). 'need' is the code's record of how much
@@ -1677,10 +1661,6 @@ PsycoObject_FromBody(PyCodeObject *co, PyObject *globals, PyObject *builtins,
         vinfo_new(CompileTime_NewSk(sk_new((long)need, SkFlagFixed)));
     /* the marker, where a return address would be */
     LOC_CONTINUATION =
-        vinfo_new(RunTime_NewStack(po->stack_depth, false, false));
-    po->stack_depth += sizeof(long);
-    LOC_CONTINUATION->array = array_new(1);
-    LOC_CONTINUATION->array->items[0] =
         vinfo_new(RunTime_NewStack(po->stack_depth, false, false));
     for (i = 0; i < nplus; i++) {
         po->stack_depth += sizeof(long);
@@ -1738,10 +1718,6 @@ PsycoObject_FromBodyPause(PyCodeObject *co, PyObject *globals,
     LOC_SEGMENT =
         vinfo_new(CompileTime_NewSk(sk_new((long)need, SkFlagFixed)));
     LOC_CONTINUATION =
-        vinfo_new(RunTime_NewStack(po->stack_depth, false, false));
-    po->stack_depth += sizeof(long);
-    LOC_CONTINUATION->array = array_new(1);
-    LOC_CONTINUATION->array->items[0] =
         vinfo_new(RunTime_NewStack(po->stack_depth, false, false));
     po->pr.co = co; /* borrowed, as in PsycoObject_FromCode */
     for (i = 0; i < p->nwords; i++) {

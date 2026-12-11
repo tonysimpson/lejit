@@ -1916,7 +1916,6 @@ share_tuples(PsycoObject *po, vinfo_array_t *a, vinfo_t *own,
                 continue;
             }
             BEGIN_CODE
-            RESERVE_FRAME_WORD();
             PUSH_I8(0);
             psyco_inc_stackdepth(po);
             shared[*n].word = po->stack_depth;

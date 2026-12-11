@@ -14,33 +14,21 @@
 #include "../mechanisms/frames.h"
 #include "../segments.h"
 
-/* The record of the frame objects of a running compiled machine frame and
-   the frames inlined in it, which its frame_obj word points to
-   (codegen.h:psyco_frame_obj_word; frames.c). */
+/* The record of the frame objects and written values of a running
+   compiled machine frame and the frames inlined in it (frames.c), found
+   by its frame base on the list of every record, le_frame_records (NULL
+   while there is none). */
 typedef struct le_frame_rec_s le_frame_rec_t;
-/* Called from a compiled frame's exit whose frame_obj word 'word' is set
-   (pycompiler.c:frame_obj_exit), as CPython's frame takes ownership of its
-   frame object as it is cleared: each object asked for gets the frame's
-   final locals, through the map of this call, and 'place' (bytes, or -1)
-   as its instruction, is linked to its caller if it outlives the call,
-   and no longer runs; the record goes and the word is NULL. */
+EXTERNVAR le_frame_rec_t *le_frame_records;
+/* the frame of frame base 'base', a generator's or coroutine's body,
+   ends: its record goes, if it has one, its frame objects let go */
 EXTERNFN void
-le_frame_take_ownership(le_frame_rec_t **word, long place);
-/* after it, once the frame's locals are gone: the frame objects that
-   don't outlive the frame go, which hold copies of its locals; the
-   record goes, and the word is NULL */
-EXTERNFN void
-le_frame_release(le_frame_rec_t **word);
-/* a machine frame moved from frame base 'old' to 'base' */
+le_frame_body_ended(char *base);
+/* a machine frame moved from frame base 'old' to 'base': a body's tiny
+   stack moved, or a coroutine's body run as a call carried over to its
+   body on a tiny stack, where it pauses (generators.h:le_gen_pause_new) */
 EXTERNFN void
 le_frame_moved(char *old, char *base);
-/* The frame objects made for the machine frame of frame base 'old', a
-   coroutine's body run as a call, carried over to its body on its tiny
-   stack of frame base 'base', where it pauses (generators.h:
-   le_gen_pause_new): the record moves to that body's frame_obj word,
-   and the call's word is emptied, so its exit takes none of it */
-EXTERNFN void
-le_frame_carried(char *old, char *base);
 /* The frame object of the innermost compiled frame, of code 'co', if it
    is a generator's or coroutine's body that keeps its own (its
    generator's); a new reference, or NULL: every other frame's is a
@@ -562,9 +550,9 @@ EXTERNVAR code_t *le_handoff_stub;
 
 /* A generator's frames (frames.c, "Generators"). le_gen_body_frame: the
    frame object of the body of a started, unfinished generator whose words
-   are 'w', of the function 'func', the same object until the body ends,
-   kept by its frame_obj word; a new reference, or NULL (with an exception,
-   or none where there is no frame to give). */
+   are 'w', of the function 'func': a snapshot of it, running or paused;
+   a new reference, or NULL (with an exception, or none where there is no
+   frame to give). */
 struct le_gen_words_s;
 EXTERNFN PyFrameObject *
 le_gen_body_frame(struct le_gen_words_s *w, PyFunctionObject *func);

@@ -735,7 +735,6 @@ le_gen_start_enter(le_gen_words_t *w, PyObject *sent, long k)
     }
     LE_GEN_TOP(stack)->owner = w;
     LE_GEN_TOP(stack)->sp = stack - LE_GEN_START_DEPTH(co, iter);
-    ((PyObject **)(stack - LE_GEN_FRAME_DEPTH))[0] = NULL; /* frame_obj */
     for (i = 0; i < n; i++) {
         PyObject *v = NULL;
         switch (le_gen_body_slot(co, i)) {
@@ -933,7 +932,6 @@ pause_words(le_gen_pause_t *p, PyFunctionObject *func, PyObject *real,
     w->stack = stack;
     LE_GEN_TOP(stack)->owner = w;
     LE_GEN_TOP(stack)->sp = stack - depth;
-    ((PyObject **)(stack - LE_GEN_FRAME_DEPTH))[0] = NULL; /* frame_obj */
     memset(stack - depth, 0, depth - LE_GEN_FRAME_DEPTH);
     *pc = c;
     *words = (PyObject **)(stack - depth);
@@ -986,7 +984,7 @@ le_gen_pause_new(le_gen_pause_t *p, char *call_base)
         }
         return NULL;
     }
-    le_frame_carried(call_base, LE_GEN_FRAME_BASE(w->stack));
+    le_frame_moved(call_base, LE_GEN_FRAME_BASE(w->stack));
     pausing = c;
     pausing_real = real;
     return words;

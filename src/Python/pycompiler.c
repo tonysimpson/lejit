@@ -32,12 +32,9 @@
  * exception gets the same. On 3.7 a finally block entered by a
  * pseudo-exception (EReturn, EBreak, EContinue) differs from ceval: it
  * gets a single 3-tuple, which END_FINALLY tells apart from an exception
- * type. A generator's or coroutine's body has its frame_obj word
- * (codegen.h:psyco_emit_header): the record of its own frame object,
- * asked for while it runs (frames.c:keep_level), which each of its exits
- * tests where it is set (frame_obj_exit). Any other frame's frame object
- * is a snapshot made for each request; a traceback entry's has no locals
- * of its own, which are read from the frame's record while it runs.
+ * type. A frame's frame object is a snapshot made for each request; a
+ * traceback entry's has no locals of its own, which are read from the
+ * frame's record while it runs.
  */
 #include "pycompiler.h"
 #include "../codemanager.h"
@@ -1173,28 +1170,6 @@ cimpl_vt_traceback(PyCodeObject *code, PyObject *globals, int lasti,
     return newtb;
 }
 
-/* The pending exception, set aside while a frame's locals are made
-   real (map_reads_locals): the code that makes a virtual local real may
-   test for an error, and would take the pending one for its own. NULL if
-   out of memory: the exception then stays pending. */
-static PyObject **
-cimpl_exc_hold(void)
-{
-    PyObject **held = PyMem_Malloc(3 * sizeof(PyObject *));
-    if (held != NULL)
-        PyErr_Fetch(&held[0], &held[1], &held[2]);
-    return held;
-}
-
-static void
-cimpl_exc_restore(PyObject **held)
-{
-    if (held != NULL) {
-        PyErr_Restore(held[0], held[1], held[2]);
-        PyMem_Free(held);
-    }
-}
-
 #if LE_HAS_INTERPRETER_FRAME
 #define FRAME_localsplus FMUT(DEF_ITEMS(le_frame_t, localsplus))
 /* the frame's object, or NULL: Python can see the frame's words only
@@ -1638,77 +1613,26 @@ end_local_readable(PsycoObject *po, vinfo_t *v)
     return psyco_record_reads(v, 0) || compute_vinfo(v, po);
 }
 
-/* a virtual local no map can give (a list, which is mutable) made real,
-   so that the call's map gives every local to the frame object taking
-   them (le_frame_take_ownership); an exception pending meanwhile is set
-   aside, as the code that makes it real may test for an error */
-static bool
-map_reads_locals(PsycoObject *po)
-{
-    PyCodeObject *co = po->pr.co;
-    int i, n = le_code_nlocalsplus(co);
-    vinfo_t *held = NULL;
-    bool ok = true;
-    for (i = 0; i < n && ok; i++) {
-        vinfo_t *v = LOC_LOCALS_PLUS[i];
-        if (v == NULL || v->source == SOURCE_NOT_IMPORTANT ||
-            psyco_record_reads(v, 0))
-            continue;
-        if (held == NULL && PycException_Occurred(po) &&
-            PycException_Is(po, &ERtPython)) {
-            held = psyco_generic_call(po, cimpl_exc_hold,
-                                      CfReturnTypePtr | CfNoPython, "");
-            if (held == NULL)
-                return false;
-        }
-        ok = compute_vinfo(v, po);
-    }
-    if (held != NULL) {
-        if (ok)
-            ok = psyco_generic_call(po, cimpl_exc_restore,
-                                    CfNoReturnValue | CfNoPython, "v",
-                                    held) != NULL;
-        vinfo_decref(held, po);
-    }
-    return ok;
-}
+#define WORD_AT FMUT(DEF_ARRAY(long, 0))
 
-/* The frame objects asked for while the call ran (frames.c), whose record
-   its frame_obj word holds, take what the call ends with: its locals,
-   through the map of the call made for it, and 'place' (bytes, or -1) as
-   their instruction. Tested at each exit, the call compiled out of line
-   when first taken. */
+/* a coroutine's body run as a call (GENEXPR_DIRECT) ends: its record, if
+   something made one (frames.c:coro_realise), goes; tested by whether
+   any record is listed */
 static bool
-frame_obj_exit(PsycoObject *po, int place)
+direct_body_ended(PsycoObject *po)
 {
-    vinfo_t *word = psyco_frame_obj_word(po), *now;
+    vinfo_t *at = vinfo_new(CompileTime_New((long)&le_frame_records));
+    vinfo_t *any = psyco_get_nth_field(po, at, WORD_AT, 0);
     int on;
-    /* unset on this path: nothing ran that could ask for one */
-    if (word == NULL || is_compiletime(word->source))
-        return true;
-    /* a word of its own: the word's value changes under calls */
-    now = vinfo_new(RunTime_NewStack(getstack(word->source), false, false));
-    on = runtime_NON_NULL_f(po, now);
+    vinfo_decref(at, po);
+    if (any == NULL)
+        return false;
+    on = runtime_NON_NULL_f(po, any);
+    vinfo_decref(any, po);
     if (on <= 0)
         return on == 0;
-    if (!po->pr.inline_depth && !map_reads_locals(po))
-        return false;
-    po->pr.frame_obj_taken = 1;
-    return psyco_generic_call(po, le_frame_take_ownership, CfNoReturnValue,
-                              "rl", word, (long)place) != NULL;
-}
-
-/* the frame objects frame_obj_exit took let go, after the frame's locals,
-   which they keep copies of: as CPython's frame's own, they go no sooner
-   than what the frame holds */
-static bool
-frame_obj_release(PsycoObject *po)
-{
-    if (!po->pr.frame_obj_taken)
-        return true;
-    po->pr.frame_obj_taken = 0;
-    return psyco_generic_call(po, le_frame_release, CfNoReturnValue, "r",
-                              psyco_frame_obj_word(po)) != NULL;
+    return psyco_generic_call(po, le_frame_body_ended, CfNoReturnValue, "r",
+                              LOC_CONTINUATION) != NULL;
 }
 
 /* whether the inlined frame's continuation's tail has 'flag' */
@@ -2325,11 +2249,6 @@ typedef struct changed_global_s {
     global_guard_t *guard;
     code_t *resume; /* after the guard's jump */
     char form;
-    /* the guard is reached with the frame_obj word unset: its varying
-       version begins with the word's store and reserves its slot
-       (codegen.h:psyco_frame_obj_word_set_first), so it can't go back to
-       'resume', compiled without that slot */
-    char word_unset;
 } changed_global_t;
 enum { GLOBAL_TAGS, GLOBAL_ENTRY, GLOBAL_ABSENT }; /* the guard's forms */
 
@@ -2560,11 +2479,8 @@ load_global_rearmed(PsycoObject *po, changed_global_t *cg, vinfo_t **result)
     sg->globals = cg->globals;
     sg->name = cg->name;
     sg->value = cg->value;
-    sg->resume = NULL;
-    if (!cg->word_unset) {
-        sg->resume = cg->resume;
-        LE_RELOC_SLOT(&sg->resume);
-    }
+    sg->resume = cg->resume;
+    LE_RELOC_SLOT(&sg->resume);
     psyco_global_stale(po, cg->globals, cg->name, &sg->check, shape, offset,
                        stub);
     sg->varying = po->code;
@@ -2718,8 +2634,6 @@ load_cached(PsycoObject *po, PyObject *globals, PyObject *builtins,
         le_piece_pin(module != NULL ? module : builtins);
         cg->guard = guard;
         cg->form = form;
-        cg->word_unset = psyco_frame_obj_word(po) != NULL &&
-                         is_compiletime(psyco_frame_obj_word(po)->source);
     }
     /* not found: a run-time load raises NameError; the guard catches a
        later definition. A lazy import's proxy is replaced by the run-time
@@ -5524,15 +5438,10 @@ exit_function(PsycoObject *po)
        locals go, as CPython's frame is cleared after the generator says
        so, and its stack given back last (generators.h) */
     bool body = mode == GENEXPR_BODY;
-    /* the instruction the frame returns at */
-    int place =
-        le_place(le_code(po->pr.co), po->pr.next_instr & ~NEXT_INSTR_POP);
     extra_assert(!po->pr.inline_depth);
     (void)last;
 
-    /* the frame objects asked for take the locals as they end, and the
-       place a return leaves the frame at */
-    if (!frame_obj_exit(po, returning ? place : -1))
+    if (mode == GENEXPR_DIRECT && !direct_body_ended(po))
         return NULL;
     if (body) {
         vinfo_t *vtop;
@@ -5602,8 +5511,6 @@ exit_function(PsycoObject *po)
             vinfo_decref(v, po);
         }
     }
-    if (!frame_obj_release(po))
-        return NULL;
 
     /* a virtual instance returned goes back compact, for a compiled
        caller to hold */
@@ -6410,13 +6317,12 @@ resume_state(PsycoObject *po, int nstack, long frame)
         po->pr.inline_depth ? po->pr.block_bases[po->pr.inline_depth - 1] : 0;
     int nblocks = po->pr.iblock - base;
     int i;
-    vinfo_t *st, *word = psyco_frame_obj_word_set(po);
+    vinfo_t *st;
     defield_t values = FMUT(DEF_ARRAY(PyObject *, psyco_resume_values_offset));
 
     st = psyco_generic_call(
-        po, psyco_resume_begin, CfReturnTypePtr | CfPyErrIfNull,
-        word != NULL ? "lvvlrl" : "lvvlll", co, LOC_GLOBALS, LOC_BUILTINS,
-        (long)(nlocals + nstack), (long)word, frame);
+        po, psyco_resume_begin, CfReturnTypePtr | CfPyErrIfNull, "lvvll", co,
+        LOC_GLOBALS, LOC_BUILTINS, (long)(nlocals + nstack), frame);
     if (st == NULL)
         return 0;
     /* each value is written where ceval will find it, borrowed; the call
@@ -11040,12 +10946,6 @@ psyco_pycompiler_mainloop(PsycoObject *po)
     PyErr_Fetch(&old_py_exc, &old_py_val, &old_py_tb);
 
     le_compile_headroom_give();
-
-    /* every machine frame has its frame_obj word, however many frames are
-       inlined in it later: code is compiled lazily, so its entry can't
-       know whether a frame object will be asked for; it is set at the
-       first call that can run Python on each path */
-    psyco_frame_header(po);
 
     int at_jump_target = 0;
     if (po->pr.next_instr < -1) {

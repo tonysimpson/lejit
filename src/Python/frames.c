@@ -14,11 +14,9 @@
  * (emulate_frame): its code, place and function, and a note of the frame
  * it stands for, through which its locals are read and its f_back found
  * while that frame runs, and a write hands the frame to ceval; once the
- * call has ended it has no locals. Only a
- * generator's or coroutine's body keeps one object for its life, its
- * generator's, held by the record its machine frame's frame_obj word
- * points to, which each exit of body code tests (keep_level,
- * le_frame_take_ownership). A frame on its way out of a return makes its
+ * call has ended it has no locals. A generator's or coroutine's body's
+ * is one too, running or paused (le_gen_body_frame). A frame on its way
+ * out of a return makes its
  * calls with no record, so they don't see it. Code naming locals, vars,
  * dir, eval or exec is not compiled; reached by another name, they run
  * with the frame emulated and current (cimpl_with_frame). Every read of a
@@ -98,8 +96,8 @@ PyAPI_FUNC(int) _PyGen_SetStopIterationValue(PyObject *);
 /*** Reading records (frames.h:le_call_record_t)               ***/
 
 /* Thawing decompresses a record's whole state, and a walk reads the same
-   records again and again (each level's globals, function, place and
-   locals): the thawed states of recent records are kept, each until
+   le_frame_records again and again (each level's globals, function, place and
+   locals): the thawed states of recent le_frame_records are kept, each until
    another record takes its place while no reader holds it, or the code
    collection runs (le_record_thaws_forget). */
 #define THAWS 256
@@ -486,17 +484,6 @@ walk_compiled_at(le_walk_t *w, char **slot)
         w->base = slot[1];
         w->level = 0;
         w->state = WALK_COMPILED;
-#if ALL_CHECKS
-        /* the frame reached in a call that can run Python has set its
-           frame_obj word (codegen.h:psyco_emit_header) */
-        if (w->rec != NULL && w->rec->count > 0 && w->rec->co != NULL &&
-            (w->rec->co->co_flags &
-             (CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR)) &&
-            *(long *)(w->base - sizeof(long)) == LE_FRAME_WORD_UNSET)
-            psyco_fatal_msg(
-                "a walk reached a frame whose frame_obj word "
-                "is not set");
-#endif
         /* no record, as at a compiler stub's call before its compile
            has made its frame's record (a respawn's replay, where Python
            run by a collection or a free can walk): the frame is passed
@@ -1431,17 +1418,23 @@ visit_noted(const visited_frame_t *v, void *data)
     return NULL;
 }
 
+static bool
+paused_visited(char *base, PyCodeObject *co, visited_frame_t *v);
+
 /* the compiled frame, running now, that the frame object 'f' with a
-   LOCALS_NOTE stands for, in *found; false if none is */
+   LOCALS_NOTE stands for, in *found, or the generator's body paused at
+   its frame base; false if none is */
 static bool
 noted_running(PyFrameObject *f, visited_frame_t *found)
 {
     struct noted_s n;
     PyObject *r;
+    long key = (long)le_pyframe_stack(f)[NOTE_KEY];
     n.frame = f;
     r = pvisitframes(visit_noted, &n);
     if (r == NULL)
-        return false;
+        return key > 0 && (key & 7) == 0 &&
+               paused_visited((char *)(key >> 3), le_pyframe_code(f), found);
     Py_DECREF(r);
     *found = n.found;
     return true;
@@ -1560,24 +1553,15 @@ psyco_build_pyframe(PyCodeObject *co, PyObject *globals,
     return result;
 }
 
-/* The frame object of a running compiled machine frame, as CPython's
-   frame_obj: made when something first asks
-   for one, the same object for the level's whole run, as CPython's is
-   (f_trace, f_back, identity and what is stored in f_locals stay; ceval
-   goes on with it when the frame is handed over, psyco_resume_begin).
-   The machine frame has one word for them, its frame_obj word
-   (codegen.h:psyco_emit_header), set to NULL at its first call that can
-   run Python, just below its frame base (word_at). The first ask makes the
-   record the word points to, a slot for each level (0 the machine frame, then
-   each frame inlined in it), each holding its level's object. Nothing is
-   stored while none is asked for; each exit of the frame tests the word and
-   takes ownership (le_frame_take_ownership), and a hand-off to ceval
-   takes the objects into the frames it builds. A frame inlined in it has
-   none: each walk emulates it anew (emulate_frame).
-   An object's locals and line are read from the frame when asked for
-   (view_sync, kept_lasti). It finds its level through the note in its
-   empty value stack, or, where it has none, through the list of every
-   record. */
+/* The record of a running compiled machine frame and the frames inlined
+   in it, a level for each (0 the machine frame): made only for what has
+   to outlive a request, the values written in a level (level_write) and
+   the hand-off to ceval they cause, the frame objects ceval goes on with
+   (psyco_resume_begin), and a coroutine of a body run as a call made
+   real (coro_realise). Found by frame base on the list of every record;
+   a body's goes as the body ends (le_frame_body_ended), any other once
+   empty (rec_tidy). A level's object finds its level through the note
+   in its empty value stack. */
 typedef struct {
     PyFrameObject *frame; /* the record's reference; NULL: none asked for */
     le_frame_rec_t *rec;
@@ -1597,18 +1581,14 @@ typedef struct {
 
 struct le_frame_rec_s {
     char *base; /* the machine frame's frame base */
-    /* the frame has a frame_obj word, which points to the record: a
-       generator's or coroutine's body; any other frame's is found on the
-       list */
-    int word;
     /* the glue of the frameless run whose own frame the machine frame is,
        or NULL */
     long *root;
     le_frame_rec_t *prev, *next;
     frame_level_t level[LE_INLINE_DEPTH + 1];
-    /* taken (le_frame_take_ownership): no longer on the list, and only
-       its frame objects that don't outlive the frame are left, to go
-       after its locals (le_frame_release) */
+    /* taken (rec_take_ownership): no longer on the list, and only its
+       frame objects that don't outlive the frame are left, to go
+       (rec_release) */
     int taken;
     PyFrameObject *left[LE_INLINE_DEPTH + 1];
     /* the return address of the call the machine frame waits in, where a
@@ -1639,7 +1619,7 @@ struct le_frame_rec_s {
 };
 
 /* every record, for frame objects with no note and for the gc functions */
-static le_frame_rec_t *records = NULL;
+DEFINEVAR le_frame_rec_t *le_frame_records = NULL;
 /* records let go, kept for the next (most are made and freed again
    soon), linked by 'next' */
 #define RECS_SPARE_MAX 16
@@ -1651,38 +1631,19 @@ static int nrecs_spare = 0;
 static char frame_obj_note;
 #define FRAME_OBJ_NOTE ((PyObject *)&frame_obj_note)
 
-/* the frame_obj word of the compiled machine frame whose frame base is
-   'base': every compiled machine frame keeps it just below its return
-   address */
-static le_frame_rec_t **
-word_at(char *base)
-{
-    return (le_frame_rec_t **)(base - sizeof(long));
-}
-
-/* the machine frame whose frame base was 'old' is now at 'base' (a
-   body's tiny stack moved), its frame_obj word with it */
-DEFINEFN void
-le_frame_moved(char *old, char *base)
-{
-    le_frame_rec_t *r = *word_at(base);
-    if (r != NULL && r->base == old)
-        r->base = base;
-}
-
 static le_frame_rec_t *
 rec_at(char *base);
 
+/* the machine frame whose frame base was 'old' is now at 'base' (a
+   body's tiny stack moved, or a coroutine's frame carried onto one) */
 DEFINEFN void
-le_frame_carried(char *old, char *base)
+le_frame_moved(char *old, char *base)
 {
     le_frame_rec_t *r = rec_at(old);
     if (r == NULL)
         return;
-    *word_at(old) = NULL;
-    *word_at(base) = r;
     r->base = base;
-    r->body = 1;
+    r->body = on_tiny_stack(base);
 }
 
 /* the record of that frame, or NULL if none is made */
@@ -1692,7 +1653,7 @@ rec_at(char *base)
     le_frame_rec_t *r;
     if (base == NULL)
         return NULL;
-    for (r = records; r != NULL; r = r->next)
+    for (r = le_frame_records; r != NULL; r = r->next)
         if (r->base == base)
             return r;
     return NULL;
@@ -1709,10 +1670,9 @@ level_find(char *base, int level)
 }
 
 /* the record of the machine frame whose frame base is 'base', made if
-   need be, and put in its frame_obj word if it has one ('word'); NULL if
-   there is no memory */
+   need be; NULL if there is no memory */
 static le_frame_rec_t *
-rec_make(char *base, bool word)
+rec_make(char *base)
 {
     le_frame_rec_t *r = rec_at(base);
     int k;
@@ -1727,17 +1687,15 @@ rec_make(char *base, bool word)
     else if ((r = PyMem_Calloc(1, sizeof(le_frame_rec_t))) == NULL)
         return NULL;
     r->base = base;
+    r->body = on_tiny_stack(base);
     for (k = 0; k <= LE_INLINE_DEPTH; k++) {
         r->level[k].rec = r;
         r->level[k].level = k;
     }
-    r->next = records;
-    if (records != NULL)
-        records->prev = r;
-    records = r;
-    r->word = word;
-    if (word)
-        *word_at(base) = r;
+    r->next = le_frame_records;
+    if (le_frame_records != NULL)
+        le_frame_records->prev = r;
+    le_frame_records = r;
     return r;
 }
 
@@ -1751,17 +1709,15 @@ rec_unlist(le_frame_rec_t *r)
     if (r->prev != NULL)
         r->prev->next = r->next;
     else
-        records = r->next;
+        le_frame_records = r->next;
     if (r->next != NULL)
         r->next->prev = r->prev;
 }
 
-/* the record goes, its levels let go already; its word is NULL */
+/* the record goes, its levels let go already */
 static void
 rec_free(le_frame_rec_t *r)
 {
-    if (r->word && *word_at(r->base) == r)
-        *word_at(r->base) = NULL;
     rec_unlist(r);
     if (nrecs_spare < RECS_SPARE_MAX) {
         r->next = recs_spare;
@@ -1784,14 +1740,15 @@ level_code(frame_level_t *lv)
     return lv->frame != NULL ? le_pyframe_code(lv->frame) : lv->code;
 }
 
-/* A record of a frame with no frame_obj word goes once nothing is left
-   in it: no hand-off waits, no level holds anything */
+/* A record of a frame that isn't a body goes once nothing is left in
+   it: no hand-off waits, no level holds anything; a body's goes as the
+   body ends (le_frame_body_ended) */
 static void
 rec_tidy(le_frame_rec_t *r)
 {
     int k;
-    if (r == NULL || r->word || r->taken || r->handoff_ret != NULL ||
-        r->gen != NULL || r->body || r->step_words != NULL)
+    if (r == NULL || r->taken || r->handoff_ret != NULL || r->gen != NULL ||
+        r->body || r->step_words != NULL)
         return;
     for (k = 0; k <= LE_INLINE_DEPTH; k++)
         if (r->level[k].frame != NULL || r->level[k].written != NULL ||
@@ -1803,14 +1760,14 @@ rec_tidy(le_frame_rec_t *r)
 static PyFrameObject *
 level_take(frame_level_t *lv);
 
-/* the frame of record 'r', a frame with no frame_obj word, has run in
+/* the frame of record 'r', not a body, has run in
    ceval, or goes on compiled: the snapshots kept for ceval to go on with
    are let go, and the record goes once empty */
 static void
 rec_snapshots_drop(le_frame_rec_t *r)
 {
     int k;
-    if (r == NULL || r->word)
+    if (r == NULL || r->body)
         return;
     for (k = 0; k <= LE_INLINE_DEPTH; k++) {
         frame_level_t *lv = &r->level[k];
@@ -1824,12 +1781,11 @@ rec_snapshots_drop(le_frame_rec_t *r)
 }
 
 /* level 'kept' of the record of the machine frame whose frame base is
-   'base', of code 'co', made if need be ('word' as for rec_make); NULL if
-   there is no memory */
+   'base', of code 'co', made if need be; NULL if there is no memory */
 static frame_level_t *
-level_at(char *base, int kept, PyCodeObject *co, bool word)
+level_at(char *base, int kept, PyCodeObject *co)
 {
-    le_frame_rec_t *r = rec_make(base, word);
+    le_frame_rec_t *r = rec_make(base);
     if (r == NULL)
         return NULL;
     if (r->level[kept].frame == NULL)
@@ -1883,7 +1839,7 @@ level_of(PyFrameObject *f)
     le_frame_rec_t *r;
     frame_level_t *lv;
     int k;
-    if (records == NULL)
+    if (le_frame_records == NULL)
         return NULL;
     /* a generator's frame holds its own stack, and no note */
     if (le_pyframe_code(f)->co_stacksize >= NOTE_WORDS &&
@@ -1895,7 +1851,8 @@ level_of(PyFrameObject *f)
             return NULL;
     }
     else {
-        for (r = records, lv = NULL; r != NULL && lv == NULL; r = r->next)
+        for (r = le_frame_records, lv = NULL; r != NULL && lv == NULL;
+             r = r->next)
             for (k = 0; k <= LE_INLINE_DEPTH; k++)
                 if (r->level[k].frame == f) {
                     lv = &r->level[k];
@@ -2040,12 +1997,22 @@ level_written_take(frame_level_t *lv)
 static bool
 gen_hand_off(char *base);
 
+static char *
+body_frame_base(le_gen_words_t *w);
+
 /* the frame object ceval runs the body of words 'w' in, its real
-   generator 'g''s, made as the body's record's; false if it can't be */
+   generator 'g''s: a snapshot of the body, held by its record from now
+   on; false if it can't be */
 static bool
 body_frame_made(le_gen_words_t *w, PyObject *g)
 {
     PyFrameObject *f;
+    le_frame_rec_t *r;
+    char *base = body_frame_base(w);
+    if (base == NULL)
+        return false;
+    if (level_find(base, 0) != NULL)
+        return true;
 #if LE_HAS_INTERPRETER_FRAME
     f = le_gen_body_frame(
         w, le_frame_function((le_frame_t *)((char *)g + LE_GEN_FRAME_OFS)));
@@ -2055,7 +2022,12 @@ body_frame_made(le_gen_words_t *w, PyObject *g)
 #endif
     if (f == NULL)
         return false;
-    Py_DECREF(f);
+    if ((r = rec_make(base)) == NULL) {
+        Py_DECREF(f);
+        return false;
+    }
+    le_pyframe_set_executing(f, le_gen_state(w->call) == LE_GEN_RUNNING);
+    level_set(&r->level[0], f); /* the record's reference */
     return true;
 }
 
@@ -2192,11 +2164,10 @@ running_level(PyFrameObject *f)
     else if (runs_compiled(f)) {
         if (!is_body_code(co) && run_of_frame(le_frame_of(f), &e) &&
             (base = own_base(&e)) != NULL)
-            lv = level_at(base, 0, co, false);
+            lv = level_at(base, 0, co);
     }
     else if (is_noted(f) && noted_running(f, &v))
-        lv = level_at(v.base, visited_kept(&v), co,
-                      v.rec->co != NULL && is_body_code(v.rec->co));
+        lv = level_at(v.base, visited_kept(&v), co);
     return lv != NULL && (lv->coro == NULL || le_gen_is_ours(lv->coro)) ? lv
                                                                         : NULL;
 }
@@ -2455,7 +2426,7 @@ le_frames_running(int (*found)(code_t *at, void *arg), void *arg)
         }
     }
     /* the calls whose frames are handed to ceval as they return */
-    for (r = records; r != NULL; r = r->next)
+    for (r = le_frame_records; r != NULL; r = r->next)
         if (r->handoff_ret != NULL && found(r->handoff_ret, arg) < 0)
             return -1;
     return 0;
@@ -2469,49 +2440,28 @@ visited_globals(const visited_frame_t *v);
 static void
 coro_finish(PyObject *coro);
 
-/* Level 'level''s frame object of the machine frame whose frame base is
-   'base', of code 'co' in 'globals' and of the function 'func' where known,
-   at 'lasti': the one asked for already, else one made now and held by
-   the frame's record, in its frame_obj word. A frameless run's own frame's
-   record says it is the run's whose glue is 'root'. A new
-   reference, or NULL where the frame's word isn't found. */
+/* The frame object of a coroutine's body run as a call, whose frame base
+   is 'base', of function 'func': the one its record holds, else one made
+   now and held by the record, for the coroutine made real while it runs
+   (coro_realise). A new reference, or NULL. */
 static PyFrameObject *
-keep_level(char *base, int level, PyObject *co, PyObject *globals,
-           PyFunctionObject *func, int lasti, long *root)
+coro_frame_kept(char *base, PyFunctionObject *func)
 {
-    le_frame_rec_t *r;
-    frame_level_t *lv;
+    le_frame_rec_t *r = rec_make(base);
     PyFrameObject *f;
-    if (base == NULL)
+    if (r == NULL)
         return NULL;
-    /* only a generator's or coroutine's body keeps one, its generator's:
-       any other frame, and a frame inlined in it, is emulated anew for
-       each request (emulate_frame) */
-    if (level > 0 || !is_body_code((PyCodeObject *)co))
-        return NULL;
-    r = rec_at(base);
-    if (r != NULL && r->level[level].frame != NULL) {
-        lv = &r->level[level];
-        if (lv->resumed || le_pyframe_code(lv->frame) != (PyCodeObject *)co)
-            return NULL;
-        f = lv->frame;
+    if ((f = r->level[0].frame) != NULL) {
         Py_INCREF(f);
-        le_frame_set_lasti(le_frame_of(f), le_lasti_of(lasti));
         return f;
     }
-    if ((r = rec_make(base, true)) == NULL)
-        return NULL;
-    if (on_tiny_stack(base))
-        r->body = 1;
-    f = psyco_build_pyframe((PyCodeObject *)co, globals, func);
+    f = psyco_build_pyframe((PyCodeObject *)func->func_code,
+                            func->func_globals, func);
     if (f == NULL)
         OUT_OF_MEMORY();
-    le_frame_set_lasti(le_frame_of(f), le_lasti_of(lasti));
     /* running, as CPython's: frame.clear() refuses it */
     le_pyframe_set_executing(f, 1);
-    if (root != NULL)
-        r->root = root;
-    level_set(&r->level[level], f); /* the record's reference */
+    level_set(&r->level[0], f); /* the record's reference */
     Py_INCREF(f);
     return f;
 }
@@ -2566,18 +2516,6 @@ visited_function(const visited_frame_t *v)
                    ((PyFunctionObject *)f)->func_code == v->code
                ? (PyFunctionObject *)f
                : NULL;
-}
-
-/* the frame object of the visited compiled frame 'v', held by its frame's
-   record (keep_level) */
-static PyFrameObject *
-kept_frame(const visited_frame_t *v)
-{
-    if (v->run != NULL)
-        return keep_level(v->base, 0, v->code, visited_globals(v),
-                          glue_function(v->run), v->lasti, v->run);
-    return keep_level(v->base, visited_kept(v), v->code, visited_globals(v),
-                      visited_function(v), v->lasti, NULL);
 }
 
 #if LE_HAS_INTERPRETER_FRAME
@@ -2755,8 +2693,7 @@ coro_realise(char *base, PyFunctionObject *func)
     frame_level_t *lv = level_find(base, 0);
     PyFrameObject *f;
     if (lv == NULL) {
-        f = keep_level(base, 0, func->func_code, func->func_globals, func, -1,
-                       NULL);
+        f = coro_frame_kept(base, func);
         if (f == NULL)
             return NULL;
         Py_DECREF(f); /* the record holds it */
@@ -2778,10 +2715,10 @@ level_carried(frame_level_t *lv, PyFrameObject *f, char *base)
 {
     le_frame_rec_t *r;
     if (lv != NULL && lv->level == 0) {
-        le_frame_carried(lv->rec->base, base);
+        le_frame_moved(lv->rec->base, base);
         return true;
     }
-    r = rec_make(base, true);
+    r = rec_make(base);
     if (r == NULL)
         return false;
     r->body = 1;
@@ -2807,7 +2744,7 @@ coro_level(le_gen_words_t *w)
 {
     le_frame_rec_t *r;
     int k;
-    for (r = records; r != NULL; r = r->next)
+    for (r = le_frame_records; r != NULL; r = r->next)
         for (k = 0; k <= LE_INLINE_DEPTH; k++) {
             PyObject *coro = r->level[k].coro;
             if (coro != NULL && r->level[k].frame != NULL &&
@@ -2965,26 +2902,21 @@ rec_release(le_frame_rec_t *r)
     PyErr_Restore(t, v, tb);
 }
 
-DEFINEFN void
-le_frame_take_ownership(le_frame_rec_t **word, long place)
-{
-    if (*word != NULL)
-        rec_take_ownership(*word, place);
-}
-
-DEFINEFN void
-le_frame_release(le_frame_rec_t **word)
-{
-    if (*word != NULL)
-        rec_release(*word);
-}
-
 /* the frame ends: its record goes, its frame objects let go */
 static void
 rec_end(le_frame_rec_t *r)
 {
     rec_take_ownership(r, -1);
     rec_release(r);
+}
+
+DEFINEFN void
+le_frame_body_ended(char *base)
+{
+    le_frame_rec_t *r;
+    if (le_frame_records == NULL || (r = rec_at(base)) == NULL)
+        return;
+    rec_end(r);
 }
 
 static bool
@@ -3077,13 +3009,12 @@ psyco_innermost_function(PyCodeObject *co)
 }
 
 /* The frame object for a frame pvisitframes visits: a real frame ceval
-   runs, or a generator's or coroutine's body's own (keep_level), its
-   generator's; else a snapshot of the compiled frame made now, as every
-   request makes one: its place as it is, owned by nothing, with f_back
-   for the caller to link (visit_link_frame, caller_at). Its locals are
-   read from the frame's record when asked, while the frame runs
-   (view_sync): it keeps a note of the frame it stands for, which a read
-   or write through it finds (running_level). New reference. */
+   runs, else a snapshot of the compiled frame made now, as every request
+   makes one, a generator's or coroutine's body's too: its place as it is,
+   owned by nothing, with f_back for the caller to link (visit_link_frame,
+   caller_at). Its locals are read from the frame's record when asked, while
+   the frame runs (view_sync): it keeps a note of the frame it stands for,
+   which a read or write through it finds (running_level). New reference. */
 static PyFrameObject *
 emulate_frame(const visited_frame_t *v)
 {
@@ -3100,8 +3031,6 @@ emulate_frame(const visited_frame_t *v)
             return o;
         }
     }
-    if ((result = kept_frame(v)) != NULL)
-        return result;
     result = psyco_build_pyframe(
         co, visited_globals(v),
         v->frame != NULL ? le_frame_function(v->frame) : visited_function(v));
@@ -3804,7 +3733,7 @@ static le_frame_rec_t *
 handed_paused(PyFrameObject *f)
 {
     le_frame_rec_t *r;
-    for (r = records; r != NULL; r = r->next)
+    for (r = le_frame_records; r != NULL; r = r->next)
         if (r->gen != NULL && r->in_ceval && r->level[0].frame == f &&
             le_gen_is_ours(r->gen) &&
             le_gen_real_words(r->gen)->call == le_gen_handoff_stub)
@@ -3869,7 +3798,7 @@ frame_set_trace(PyFrameObject *frame, PyObject *v, void *c)
         !noted_running(frame, &found) || found.rec->co == NULL ||
         is_body_code(found.rec->co) ||
         (lv = level_at(found.base, visited_kept(&found),
-                       le_pyframe_code(frame), false)) == NULL)
+                       le_pyframe_code(frame))) == NULL)
         return 0;
     if (lv->frame == NULL) {
         Py_INCREF(frame);
@@ -5022,7 +4951,7 @@ coros_exc_lend(PyObject *args, int on)
             continue;
         /* running compiled: suspended, ended or gone on in ceval, no
            record holds it */
-        for (r = records; r != NULL && lv == NULL; r = r->next)
+        for (r = le_frame_records; r != NULL && lv == NULL; r = r->next)
             for (k = 0; k <= LE_INLINE_DEPTH; k++)
                 if (r->level[k].frame != NULL &&
                     r->level[k].coro == (PyObject *)gen) {
@@ -5140,7 +5069,7 @@ running_locals_lend(int *nlent)
             (own = entry_own_base(&e)) != NULL)
             lend_locals(&lent, nlent, &cap, frame, own, 0);
     }
-    for (r = records; r != NULL; r = r->next)
+    for (r = le_frame_records; r != NULL; r = r->next)
         for (k = 0; k <= LE_INLINE_DEPTH; k++) {
             frame_level_t *lv = &r->level[k];
             if (lv->frame != NULL && lv->coro != NULL)
@@ -6999,7 +6928,6 @@ psyco_resume_run_coro(struct resume_s *st, long lasti, long nstack, long level,
        record on a tiny stack of its own, which only that record needs */
     w->stack = stack;
     LE_GEN_TOP(stack)->owner = w;
-    ((PyObject **)(stack - LE_GEN_FRAME_DEPTH))[0] = NULL; /* frame_obj */
     if (!level_carried(lv != NULL && lv->frame == f ? lv : NULL, f,
                        LE_GEN_FRAME_BASE(stack)) ||
         (fr = rec_at(LE_GEN_FRAME_BASE(stack))) == NULL)
@@ -7052,8 +6980,8 @@ psyco_coro_taken(PyObject *out[])
    or an end does (gen_call_goes_on). */
 
 /* the stub is in the return slot 'at' of the call a frame waits in: the
-   frame's base is above it, and its frame_obj word's record keeps the
-   return address the stub replaced */
+   frame's base is above it, and its record keeps the return address the
+   stub replaced */
 DEFINEFN code_t *
 le_handoff_original(code_t **at)
 {
@@ -7233,7 +7161,7 @@ handoff_add(const le_walk_t *w, bool for_tools)
             PyErr_Clear();
             return;
         }
-        if ((fr = rec_make(w->base, true)) == NULL)
+        if ((fr = rec_make(w->base)) == NULL)
             return;
         fr->body = 1;
         fr->gen = g;
@@ -7242,10 +7170,9 @@ handoff_add(const le_walk_t *w, bool for_tools)
         if (was != body_words(w->base))
             fr->step_words = was;
     }
-    /* the original return address is kept by the frame's frame_obj word's
-       record, where the stub finds it */
-    else if ((fr = rec_make(w->base, r->co != NULL && is_body_code(r->co))) ==
-             NULL)
+    /* the original return address is kept by the frame's record, where
+       the stub finds it */
+    else if ((fr = rec_make(w->base)) == NULL)
         return; /* the frame goes on compiled */
     fr->handoff_ret = *at;
     fr->for_tools = for_tools;
@@ -7511,8 +7438,8 @@ le_handoff_returned(long *sp, long *saved, long k)
 {
     le_handoff_return_t r;
     /* the callee returned to the stub with its caller's frame base at the
-       stack pointer, the frame_obj word below it, whose record keeps the
-       return address the stub replaced, which gives the call's record */
+       stack pointer, whose record keeps the return address the stub
+       replaced, which gives the call's record */
     char **slot = (char **)sp - 1;
     char *base = (char *)sp[0];
     le_frame_rec_t *held = rec_at(base);
@@ -7841,14 +7768,14 @@ returned:
 
 /* A generator's body is a compiled machine frame on its tiny stack: its
    frame base b is the top's 'marker' (generators.h:le_gen_top_t), its
-   frame_obj word at b - 8, its values in slots below. Running, a walk
+   values in slots below. Running, a walk
    reaches it as any frame: by the frame base the call it waits in stored
    above its return address, and on to its resumer from the marker at b
    by the stack pointer above it, at the resume's return address
    (walk_compiled_at). Paused, its call address is read as a return
    address, leading to the yield's record, whose values are read against
-   b (paused_body). Its frame object is a compiled frame's, kept in its
-   frame_obj word (keep_level). */
+   b (paused_body). Its frame object is a snapshot, as any compiled
+   frame's (le_gen_body_frame). */
 
 DEFINEFN le_call_record_t *
 le_gen_record(le_gen_words_t *w)
@@ -8102,25 +8029,55 @@ running_body_base(le_gen_words_t *w)
     return NULL;
 }
 
-DEFINEFN PyFrameObject *
-le_gen_body_frame(le_gen_words_t *w, PyFunctionObject *func)
+struct stack_find_s {
+    char *base;
+    bool found;
+};
+
+static void
+stack_find(char *stack, void *arg)
+{
+    struct stack_find_s *sf = (struct stack_find_s *)arg;
+    if (LE_GEN_FRAME_BASE(stack) == sf->base)
+        sf->found = true;
+}
+
+/* the visited frame of the body of code 'co' paused at frame base 'base'
+   on a tiny stack in use, at the yield its record says, in *v; false if
+   none is paused there now */
+static bool
+paused_visited(char *base, PyCodeObject *co, visited_frame_t *v)
+{
+    struct stack_find_s sf = {base, false};
+    le_gen_words_t *w;
+    le_call_record_t *r;
+    if (!is_body_code(co))
+        return false;
+    le_gen_stacks_each(stack_find, &sf);
+    if (!sf.found || (w = body_words(base)) == NULL ||
+        LE_GEN_FRAME_BASE(w->stack) != base ||
+        (r = le_gen_record(w)) == NULL ||
+        le_record_code(r, r->count - 1) != co)
+        return false;
+    memset(v, 0, sizeof *v);
+    v->code = (PyObject *)co;
+    v->rec = r;
+    v->level = r->count - 1;
+    v->base = base;
+    v->lasti = paused_lasti(r);
+    return true;
+}
+
+/* the frame base of the body of the generator whose words are 'w',
+   running or paused, or NULL */
+static char *
+body_frame_base(le_gen_words_t *w)
 {
     int state = le_gen_state(w->call);
     char *base;
-    frame_level_t *lv;
-    le_call_record_t *r;
-    le_walk_t wk;
-    int level;
-    PyFrameObject *f;
-    le_code_extra_t *x;
-    if (state == LE_GEN_RUNNING && w->stack == le_gen_no_stack) {
-        lv = coro_level(w);
-        if (lv == NULL)
-            return NULL;
-        Py_INCREF(lv->frame);
-        return lv->frame;
-    }
     if (state == LE_GEN_RUNNING) {
+        if (w->stack == le_gen_no_stack)
+            return NULL;
         base = running_body_base(w);
         /* none compiled: handed to ceval, which runs its frame */
         if (base == NULL) {
@@ -8128,14 +8085,38 @@ le_gen_body_frame(le_gen_words_t *w, PyFunctionObject *func)
             if (fr != NULL && fr->in_ceval)
                 base = LE_GEN_FRAME_BASE(w->stack);
         }
+        return base;
     }
-    else if (state == LE_GEN_SUSPENDED || state == LE_GEN_HANDED_OFF)
-        base = LE_GEN_FRAME_BASE(w->stack);
-    else
+    if (state == LE_GEN_SUSPENDED || state == LE_GEN_HANDED_OFF)
+        return LE_GEN_FRAME_BASE(w->stack);
+    return NULL;
+}
+
+/* The frame object of the body of the generator whose words are 'w', of
+   function 'func' where known: a snapshot, as any compiled frame's, of
+   the body running or paused (its locals read when asked, emulate_frame),
+   or the frame ceval runs it in; NULL if it has none (finished). New
+   reference. */
+DEFINEFN PyFrameObject *
+le_gen_body_frame(le_gen_words_t *w, PyFunctionObject *func)
+{
+    int state = le_gen_state(w->call);
+    char *base;
+    frame_level_t *lv;
+    le_walk_t wk;
+    visited_frame_t v;
+    le_code_extra_t *x;
+    PyFrameObject *f;
+    if (state == LE_GEN_RUNNING && w->stack == le_gen_no_stack) {
+        lv = coro_level(w);
+        if (lv == NULL)
+            return NULL;
+        Py_INCREF(lv->frame);
+        return lv->frame;
+    }
+    if ((base = body_frame_base(w)) == NULL)
         return NULL;
-    if (base == NULL)
-        return NULL;
-    /* the one made already, ceval's own once it has the frame */
+    /* ceval's own once it has the frame */
     if ((lv = level_find(base, 0)) != NULL) {
         Py_INCREF(lv->frame);
         return lv->frame;
@@ -8143,23 +8124,26 @@ le_gen_body_frame(le_gen_words_t *w, PyFunctionObject *func)
     if (state == LE_GEN_RUNNING) {
         if (!walk_at(&wk, base, 0))
             return NULL;
-        r = wk.rec;
-        level = wk.level;
+        walk_visited(&wk, &v);
+        v.lasti = le_record_lasti(wk.rec, wk.level);
     }
-    else if ((r = le_gen_record(w)) != NULL)
-        level = r->count - 1;
-    else
-        return NULL;
+    else {
+        le_call_record_t *r = le_gen_record(w);
+        if (r == NULL)
+            return NULL;
+        memset(&v, 0, sizeof v);
+        v.code = (PyObject *)le_record_code(r, r->count - 1);
+        v.rec = r;
+        v.level = r->count - 1;
+        v.base = base;
+        v.lasti = paused_lasti(r);
+    }
     /* without the function, the globals the body was compiled for */
-    x = le_code_extra_get(le_record_code(r, level));
-    f = keep_level(
-        base, 0, (PyObject *)le_record_code(r, level),
-        func != NULL ? func->func_globals
-        : x != NULL  ? x->body_globals
-                     : NULL,
-        func,
-        state == LE_GEN_RUNNING ? le_record_lasti(r, level) : paused_lasti(r),
-        NULL);
+    x = le_code_extra_get((PyCodeObject *)v.code);
+    v.globals = func != NULL ? func->func_globals
+                : x != NULL  ? x->body_globals
+                             : NULL;
+    f = emulate_frame(&v);
     /* a paused frame isn't running: frame.clear() may clear it */
     if (f != NULL && state != LE_GEN_RUNNING)
         le_pyframe_set_executing(f, 0);
@@ -8328,7 +8312,7 @@ le_gen_unstarted_frame_start(struct le_gen_words_s *w, char *base)
     /* the body's values are read from its record from now on */
     for (k = 0; k < n_locals_plus(le_pyframe_code(f)); k++)
         Py_XDECREF(le_frame_word_take(le_frame_of(f), k));
-    r = rec_make(base, true);
+    r = rec_make(base);
     if (r == NULL) {
         Py_DECREF(f);
         return;
@@ -8372,8 +8356,8 @@ le_gen_unstarted_frame_drop(struct le_gen_words_s *w)
 /*** The hand-off of a paused generator (COMPILED_FRAMES Locals 9) ***/
 
 /* A write to a paused generator's locals replaces its call address with
-   le_gen_handoff_stub (x64/iprocessor.c), keeping the original in the
-   record its frame_obj word points to (gen_hand_off). The next resume
+   le_gen_handoff_stub (x64/iprocessor.c), keeping the original in its
+   record (gen_hand_off). The next resume
    calls the stub, which builds CPython's frame for the generator from the
    yield's record and what was written, with the value sent pushed or the
    exception thrown, and runs ceval on it as gen_send_ex runs a generator
@@ -8411,7 +8395,7 @@ gen_hand_off(char *base)
     /* its words are the real one's now; its frame object is made as ceval
        first runs it, as CPython makes none till asked */
     w = body_words(base);
-    if ((fr = rec_make(base, true)) == NULL)
+    if ((fr = rec_make(base)) == NULL)
         return false;
     fr->body = 1;
     fr->gen = g;
@@ -8441,7 +8425,8 @@ le_gen_locals_write(PyObject *g, int i, PyObject *v)
     int state = w != NULL ? le_gen_state(w->call) : LE_GEN_FINISHED;
     char *base;
     le_frame_t *frame;
-    PyFrameObject *f;
+    le_call_record_t *r;
+    PyCodeObject *co;
     frame_level_t *lv;
     if (state != LE_GEN_SUSPENDED && state != LE_GEN_HANDED_OFF) {
         PyErr_SetString(PyExc_SystemError,
@@ -8456,13 +8441,13 @@ le_gen_locals_write(PyObject *g, int i, PyObject *v)
         le_frame_word_put(frame, i, v);
         return 0;
     }
-    f = le_gen_body_frame(w, NULL);
-    if (f == NULL)
-        return PyErr_Occurred() ? -1 : 0;
-    lv = level_find(base, 0);
-    Py_DECREF(f); /* the record holds it */
-    if (lv == NULL || i < 0 ||
-        i >= n_locals_plus(le_pyframe_code(lv->frame))) {
+    r = le_gen_record(w);
+    co = r != NULL ? le_record_code(r, r->count - 1) : NULL;
+    if (co == NULL || i < 0 || i >= n_locals_plus(co)) {
+        PyErr_SetString(PyExc_SystemError, "no such local");
+        return -1;
+    }
+    if ((lv = level_at(base, 0, co)) == NULL) {
         PyErr_SetString(PyExc_SystemError, "no such local");
         return -1;
     }
@@ -8472,7 +8457,7 @@ le_gen_locals_write(PyObject *g, int i, PyObject *v)
 }
 
 #if LE_HAS_INTERPRETER_FRAME
-/* frame object 'f' made for a body (keep_level) is the generator's frame
+/* frame object 'f' made for a body (body_frame_made) is the generator's frame
    'to''s from now on, as CPython's are linked: its own frame, which
    nothing runs, lets go of what it holds, and is filled again if 'to' is
    cleared while 'f' outlives it (frameobject.c:take_ownership) */
@@ -8828,21 +8813,20 @@ gen_frame_left(PyObject *g, PyCodeObject *co)
 static void
 gen_ended(le_gen_words_t *w, char *base)
 {
-    le_frame_rec_t **word = word_at(base);
-    PyCodeObject *co = le_pyframe_code((*word)->level[0].frame);
+    le_frame_rec_t *fr = rec_at(base);
+    PyCodeObject *co = le_pyframe_code(fr->level[0].frame);
     w->call = LE_GEN_FINISHED_STUB(le_gen_kind_of(co));
 #if !LE_HAS_INTERPRETER_FRAME
-    (*word)->level[0].frame->f_gen = NULL;
+    fr->level[0].frame->f_gen = NULL;
 #else
 #if !LE_HAS_EVAL_FRAME_POPS
     /* where ceval leaves an ended generator's frame for its caller to
        clear (gen_send_ex2), it is cleared here */
-    le_gen_frame_clear((*word)->gen);
+    le_gen_frame_clear(fr->gen);
 #endif
-    gen_frame_left((*word)->gen, co);
+    gen_frame_left(fr->gen, co);
 #endif
-    le_frame_take_ownership(word, -1);
-    le_frame_release(word);
+    rec_end(fr);
     le_gen_stack_free(w->stack);
     w->stack = le_gen_no_stack;
 }
@@ -9212,7 +9196,7 @@ DEFINEFN void
 le_gen_frames_end(le_gen_words_t *w, bool cleared)
 {
     char *base = LE_GEN_FRAME_BASE(w->stack);
-    le_frame_rec_t **word = word_at(base), *fr = rec_at(base);
+    le_frame_rec_t *fr = rec_at(base);
     le_frame_t *frame = ceval_frame(base);
     PyObject *t, *v, *tb;
     if (fr == NULL)
@@ -9248,8 +9232,7 @@ le_gen_frames_end(le_gen_words_t *w, bool cleared)
                 level_final_locals(lv);
         }
     }
-    le_frame_take_ownership(word, -1);
-    le_frame_release(word);
+    rec_end(fr);
     PyErr_Restore(t, v, tb);
 }
 
