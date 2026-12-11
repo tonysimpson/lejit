@@ -157,6 +157,8 @@ LeCode_Run(PyThreadState *tstate, PyObject *codebuf, le_frame_t *f)
     run_leave(tstate, &fr, &depth, popped ? NULL : f);
     if (popped)
         return result;
+    if (result == NULL)
+        psyco_traceback_left(tstate, le_frame_code(f), le_frame_back(f));
 #if LE_HAS_EVAL_FRAME_POPS
     /* before le_frame_finish pops it */
     if (le_frame_outlives(f) != NULL)
@@ -204,6 +206,9 @@ le_run_frameless(PyThreadState *tstate, PyObject *codebuf,
             psyco_complete_frame(le_frame_current(tstate)), func);
     }
     run_leave(tstate, &fr, &depth, NULL);
+    if (result == NULL)
+        psyco_traceback_left(tstate, (PyCodeObject *)func->func_code,
+                             le_frame_current(tstate));
     for (i = 0; i < nargs; i++) Py_XDECREF(args[i]);
     Py_DECREF(func);
     return result;

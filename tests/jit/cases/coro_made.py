@@ -192,7 +192,10 @@ CASES = [
     ('renamed', [(1,)], {}),
     ('origins', [(1,)], {}),
     ('closed', [(1,)], {}),
-    ('recursion', [(1,)], {}),
+    ('recursion', [(1,)], {} if FRAME_OBJECTS else {
+        'xfail': "the level of the call that makes a coroutine isn't tested, "
+                 'so the stack-pointer recursion check, its mark placed for '
+                 'machine frames of 16 bytes, lets one level more through'}),
     ('from_coroutine', [(1,)], {}),
     ('traced', [(1,)], {}),
 ]

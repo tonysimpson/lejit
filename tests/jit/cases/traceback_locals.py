@@ -200,3 +200,12 @@ CASES = [
     ('dies_by_count', [(1,)], {}),
     ('caught_then_inlined', [(3,)], {}),
 ]
+
+# accepted differences of snapshot frames (snapshot_frames.py)
+from snapshot_frames import marked, DEAD
+CASES = marked(CASES, {
+    'kept': DEAD,
+    'inlined': DEAD,
+    'through': DEAD,
+    'finally_changes': DEAD,
+})

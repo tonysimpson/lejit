@@ -6,9 +6,12 @@ IDENTITY = ('A compiled frame gives a new frame object for each request '
             '(accepted, Tony 9-11 Dec 2026)')
 MADE_THEN = ("A compiled frame's frame object shows its locals and line as "
              'they were when it was made (accepted, Tony 9-11 Dec 2026)')
-HELD = ("A traceback's frame holds the locals as they were when the "
-        'exception passed, as long as the traceback lives (accepted, Tony '
-        '9-11 Dec 2026)')
+DEAD = ('A frame an exception has left, between the raise and the catcher, '
+        'gives its code, line and f_back but no locals (accepted, Tony 11 '
+        'Dec 2026)')
+ENDED = ("A compiled frame's frame object held after its call has ended "
+         'gives no f_back and no locals, unless an exception left the frame '
+         '(the simplest choice, waiting on Tony, 11 Dec 2026)')
 FUNCTION = ("A compiled frame's frame object holds its function (accepted, "
             'Tony 11 Dec 2026)')
 

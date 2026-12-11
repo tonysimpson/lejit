@@ -10,25 +10,26 @@
  * compiled frames and emulates them. Each run of compiled code from C has
  * a record on LeCode_Run's C stack (FrameRuntime), which its entry glue
  * keeps, found from the thread's chain of entry glues (entry_at). A
- * compiled frame's frame object
- * is held from when it is first asked for until the frame ends, by the
- * record its machine frame's frame_obj word points to, which each exit
- * tests (kept_frame, le_frame_take_ownership): one object for the call's
- * life, as CPython's, so f_trace and identity stay and ceval goes on with
- * it when tracing starts; it is running for frame.clear(), and its line
- * and locals are read again when asked for, from the record of the call it
- * is in. A frame on its way out of a return makes its calls with no record,
- * so they don't see it. Code naming locals, vars, dir, eval or exec
- * is not compiled; reached by another name, they run with the frame
- * emulated and current (cimpl_with_frame). Every read of a running
- * frame's locals (f_locals, those builtins, gc.get_referents) reads them
- * through a shadow (shadow_begin); an emulated frame's are written in
- * first, as they are then (view_sync). A traceback's frame gets
- * the locals when the exception leaves the frame (psyco_frame_write_locals);
- * the frame that catches it takes the entry's frame as its own
- * (psyco_frame_catch), which reads them while it runs and gets them at
- * the end (le_frame_take_ownership); a
- * virtual list becomes real as it becomes one of its locals
+ * compiled frame's frame object is a snapshot, made for each request
+ * (emulate_frame): its code, place and function, its locals as they are
+ * then, and a note of the frame it stands for, through which a write
+ * hands that frame to ceval and its f_back is found while it runs. Only a
+ * generator's or coroutine's body keeps one object for its life, its
+ * generator's, held by the record its machine frame's frame_obj word
+ * points to, which each exit of body code tests (keep_level,
+ * le_frame_take_ownership). A frame on its way out of a return makes its
+ * calls with no record, so they don't see it. Code naming locals, vars,
+ * dir, eval or exec is not compiled; reached by another name, they run
+ * with the frame emulated and current (cimpl_with_frame). Every read of a
+ * running frame's locals (f_locals, those builtins, gc.get_referents)
+ * reads them through a shadow (shadow_begin), or into a snapshot from its
+ * frame's record (view_sync). A traceback entry's frame is a snapshot
+ * made with no locals (psyco_traceback_frame): while its frame runs (it
+ * caught the exception) the note finds its locals and caller; once the
+ * exception has left it, the next entry's frame is its f_back
+ * (psyco_frame_link_callee, or psyco_traceback_left where the exception
+ * leaves compiled code), and it has no locals. A
+ * virtual list becomes real as it becomes a catching frame's local
  * (end_local_readable). Known gaps: virtual lists in other frames,
  * inlined frames' locals, a read from another thread or
  * from Python run outside a call that may run it (a finaliser), which
@@ -38,9 +39,7 @@
  * through C from compiled code keeps the f_back ceval gave it, which the
  * evaluators put tstate->frame back to, and the getter gives the compiled
  * frames it skips (frame_get_back); a real frame LeCode_Run runs gets its
- * current line from LeJIT's chain (frame_get_lineno). A traceback frame gets
- * the entry's over it as f_back (psyco_frame_link_callee); the one that
- * catches is the frame's own, which finds its caller. C code reading f_back,
+ * current line from LeJIT's chain (frame_get_lineno). C code reading f_back,
  * f_lasti or f_localsplus itself bypasses the getters: _warnings.warn runs
  * with every frame linked and placed (le_warn), a warning C raises is
  * given its place when shown (le_showwarnmsg), gc.get_referents runs with
@@ -914,26 +913,6 @@ psyco_frame_start_unregister(FrameRuntime *fr)
     nruns--;
 }
 
-/* f_localsplus[start...] = values: the locals of a frame object whose
-   words no compiled code reads (an emulated frame's, a traceback entry's,
-   one made for a generator compiled into its loop) */
-DEFINEFN
-void
-psyco_frame_write_locals(PyFrameObject *f, int start, PyObject **values,
-                         int count)
-{
-    le_frame_t *frame = le_frame_of(f);
-    int n = le_code_nlocalsplus(le_pyframe_code(f));
-    int i;
-    for (i = 0; i < count && start + i < n; i++) {
-        if (values[i] == LE_LOCAL_UNKNOWN)
-            continue;
-        /* NULL: unbound, or deleted since the last write */
-        Py_XINCREF(values[i]);
-        le_frame_word_set(frame, start + i, values[i]);
-    }
-}
-
 /* the glue whose entry counted the level the walk 'w' gives as its own,
    a run's own frame's, or NULL; where NULL, in '*step', the glue of a
    generator body's own level stepped from C (x64/iprocessor.c:
@@ -1316,25 +1295,25 @@ record_locals(le_call_record_t *r, int level, char *base, PyCodeObject *co,
 }
 
 /* f's locals now, 'values' (n_locals_plus of them, as record_locals
-   gives them): an unknown cell or free variable is left as it is */
+   gives them, references taken): NULL clears a local (unbound); an unknown
+   cell or free variable is left as it is */
 static void
 locals_put(PyFrameObject *f, PyObject **values)
 {
+    le_frame_t *frame = le_frame_of(f);
     int i, n = n_locals_plus(le_pyframe_code(f));
 #ifdef PyFrameLocalsProxy_Check
     view_read_t *r = view_save(f, n);
 #endif
-    for (i = le_code_nlocals(le_pyframe_code(f)); i < n; i++)
-        if (values[i] == NULL)
-            values[i] = LE_LOCAL_UNKNOWN;
-    psyco_frame_write_locals(f, 0, values, n);
+    for (i = 0; i < n; i++) {
+        if (values[i] == NULL && i >= le_code_nlocals(le_pyframe_code(f)))
+            continue;
+        le_frame_word_set(frame, i, values[i]);
+    }
 #ifdef PyFrameLocalsProxy_Check
     if (r != NULL)
-        for (i = 0; i < n; i++) r->after[i] = LE_FRAME_WORD(le_frame_of(f), i);
+        for (i = 0; i < n; i++) r->after[i] = LE_FRAME_WORD(frame, i);
 #endif
-    for (i = 0; i < n; i++)
-        if (values[i] != LE_LOCAL_UNKNOWN)
-            Py_XDECREF(values[i]);
 }
 
 /* f's locals now, as kept level 'kept' (0 the machine frame, then each
@@ -2022,7 +2001,7 @@ kept_lasti(frame_level_t *lv)
    yield it is at (base_record), and a write hands it to ceval at its next
    resume (gen_hand_off). */
 
-#define NOT_WRITTEN LE_LOCAL_UNKNOWN
+#define NOT_WRITTEN ((PyObject *)1)
 
 static void
 handoff_add(const le_walk_t *w, bool for_tools);
@@ -2482,7 +2461,7 @@ le_frames_running(int (*found)(code_t *at, void *arg), void *arg)
 }
 
 static PyFrameObject *
-emulate_frame(const visited_frame_t *v);
+emulate_frame(const visited_frame_t *v, bool locals);
 static PyObject *
 visited_globals(const visited_frame_t *v);
 
@@ -3058,32 +3037,46 @@ innermost_function(PyCodeObject *co, bool real)
 }
 
 /* The frame object for the innermost compiled frame of code 'co' that an
-   exception passes through, for its traceback entry: a snapshot linked to
-   snapshots of its callers, made now, so that its f_back stays after the
-   frames return. The one the callee's entry linked to, made as the
-   exception left it, is this frame's as it is now, and is taken. */
+   exception passes through, for its traceback entry: a shell made now,
+   with the frame's code, globals and function, without its locals or
+   callers. While the frame runs (it catches the exception) its note finds
+   it, so its locals and f_back are read from its record when asked
+   (view_sync, frame_get_back); once the exception leaves it, the next
+   entry's frame becomes its f_back (psyco_frame_link_callee). */
 DEFINEFN PyFrameObject *
 psyco_traceback_frame(PyCodeObject *co, PyObject *globals)
 {
     visited_frame_t v;
-    PyFrameObject *f = NULL, *back;
+    PyFrameObject *f;
     PyObject *t, *e, *tb;
     if (!innermost_visited(&v, NULL) || v.code != (PyObject *)co)
         return psyco_build_pyframe(co, globals, NULL);
     PyErr_Fetch(&t, &e, &tb);
-    if (tb != NULL && PyTraceBack_Check(tb) &&
-        (back = le_frame_object_back(((PyTracebackObject *)tb)->tb_frame)) !=
-            NULL &&
-        is_noted(back) && le_pyframe_code(back) == co &&
-        le_pyframe_stack(back)[NOTE_KEY] == (PyObject *)visited_key(&v)) {
-        Py_INCREF(back);
-        f = back;
-    }
-    if (f == NULL)
-        f = linked_frame(0, NULL);
+    f = emulate_frame(&v, false);
     PyErr_Clear();
     PyErr_Restore(t, e, tb);
     return f != NULL ? f : psyco_build_pyframe(co, globals, NULL);
+}
+
+DEFINEFN void
+psyco_traceback_left(PyThreadState *ts, PyCodeObject *co, le_frame_t *back)
+{
+    PyObject *t, *v, *tb;
+    PyFrameObject *h, *o;
+    if ((back = complete_frame(back)) == NULL ||
+        psyco_frame_called_from_callee(back))
+        return;
+    PyErr_Fetch(&t, &v, &tb);
+    if (tb != NULL && PyTraceBack_Check(tb) &&
+        (h = ((PyTracebackObject *)tb)->tb_frame)->f_back == NULL &&
+        is_noted(h) && le_pyframe_code(h) == co &&
+        (o = le_frame_object(back)) != NULL) {
+        le_pyframe_stack(h)[NOTE_KIND] = le_pyframe_stack(h)[NOTE_KEY] = NULL;
+        Py_INCREF(o);
+        h->f_back = o;
+    }
+    PyErr_Clear();
+    PyErr_Restore(t, v, tb);
 }
 
 DEFINEFN
@@ -3097,11 +3090,13 @@ psyco_innermost_function(PyCodeObject *co)
    runs, or a generator's or coroutine's body's own (keep_level), its
    generator's; else a snapshot of the compiled frame made now, as every
    request makes one: its place and locals as they are, owned by nothing,
-   with f_back for the caller to link (visit_link_frame, caller_at). It
-   keeps a note of the frame it stands for, which a write through it
-   finds while that frame runs (running_level). New reference. */
+   with f_back for the caller to link (visit_link_frame, caller_at); a
+   traceback entry's without its locals ('locals' false), which are read
+   while the frame runs. It keeps a note of the frame it stands for, which
+   a read or write through it finds while that frame runs (running_level).
+   New reference. */
 static PyFrameObject *
-emulate_frame(const visited_frame_t *v)
+emulate_frame(const visited_frame_t *v, bool locals)
 {
     PyCodeObject *co = (PyCodeObject *)v->code;
     PyFrameObject *result;
@@ -3124,8 +3119,8 @@ emulate_frame(const visited_frame_t *v)
     if (result == NULL)
         OUT_OF_MEMORY();
     le_frame_set_lasti(le_frame_of(result), le_lasti_of(v->lasti));
-    if (record_locals(v->rec, v->level, v->base, co,
-                      le_frame_args(le_frame_of(result))))
+    if (locals && record_locals(v->rec, v->level, v->base, co,
+                                le_frame_args(le_frame_of(result))))
         le_frame_words_own(le_frame_of(result), n_locals_plus(co));
     if (co->co_stacksize >= NOTE_WORDS) {
         le_pyframe_stack(result)[NOTE_KIND] = LOCALS_NOTE;
@@ -3299,7 +3294,7 @@ visit_link_frame(const visited_frame_t *v, void *data)
     if (l->top != NULL && l->undo == NULL && v->code != NULL &&
         is_body_code((PyCodeObject *)v->code) && kept_live(l->prev))
         return Py_None;
-    f = emulate_frame(v);
+    f = emulate_frame(v, true);
     if (l->undo != NULL && v->code != NULL && visited_real(v, f) &&
         v->lasti >= 0 &&
         (t = Py_BuildValue("Oi", f, le_frame_lasti(le_frame_of(f)))) != NULL) {
@@ -3413,7 +3408,7 @@ visit_back_frame(const visited_frame_t *v, void *data)
             b->found = v->frame != NULL && v->frame == le_frame_of(b->frame);
         return NULL;
     }
-    f = emulate_frame(v);
+    f = emulate_frame(v, true);
     if (f == NULL)
         return Py_None; /* stop */
     if (b->prev != NULL && b->prev->f_back != NULL) {
@@ -4059,6 +4054,10 @@ psyco_frame_link_callee(PyFrameObject *callee, PyFrameObject *f)
             return;
     }
 link:
+    /* the exception has left it: its note can no longer find it */
+    if (is_noted(callee))
+        le_pyframe_stack(callee)[NOTE_KIND] =
+            le_pyframe_stack(callee)[NOTE_KEY] = NULL;
     Py_INCREF(f);
     callee->f_back = f;
     Py_XDECREF(back);
@@ -5753,7 +5752,7 @@ static PyObject *
 visit_innermost(const visited_frame_t *v, void *unused)
 {
     (void)unused;
-    return (PyObject *)emulate_frame(v);
+    return (PyObject *)emulate_frame(v, true);
 }
 
 /* the innermost frame Python sees, a new reference or NULL, linked by

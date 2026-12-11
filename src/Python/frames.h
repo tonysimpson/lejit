@@ -53,6 +53,13 @@ psyco_innermost_frame(PyCodeObject *co);
    runs. A new reference, or NULL. */
 EXTERNFN PyFrameObject *
 psyco_traceback_frame(PyCodeObject *co, PyObject *globals);
+/* An exception leaves compiled code of code 'co' at an entry from ceval or
+   C, for the real frame 'back' (NULL if none): the frame of its newest
+   traceback entry, the entry's own, has left the call, and gets 'back''s
+   frame object as f_back, where no compiled code goes on to make an entry
+   that links it (psyco_frame_link_callee). */
+EXTERNFN void
+psyco_traceback_left(PyThreadState *ts, PyCodeObject *co, le_frame_t *back);
 /* the compact blocks that this thread's compiled frames hold across the
    calls they are in, locals and value stack, made real through their
    maps: for the gc functions that list objects (compact.c) */
@@ -513,16 +520,6 @@ EXTERNFN long
 psyco_direct_calls_size(const char *lo, const char *hi,
                         const le_direct_entry_t *e);
 #endif
-
-/* f_localsplus[start...] = values (up to count, within the frame's
-   locals), each with a new reference: the locals of a compiled frame, put
-   into the frame of its traceback entry, or a frame object whose words
-   no compiled code reads (frames.c:view_sync). NULL clears a slot (an
-   unbound local); LE_LOCAL_UNKNOWN leaves it. */
-#define LE_LOCAL_UNKNOWN ((PyObject *)1)
-EXTERNFN void
-psyco_frame_write_locals(PyFrameObject *f, int start, PyObject **values,
-                         int count);
 
 /* _warnings.warn's C function, and a call of 'warn', one of its function
    objects, with the compiled frames current as warn walks them */

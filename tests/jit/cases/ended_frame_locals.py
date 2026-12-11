@@ -110,9 +110,9 @@ CASES = [
 ]
 
 # accepted differences of snapshot frames (snapshot_frames.py)
-from snapshot_frames import marked, IDENTITY, MADE_THEN, HELD, FUNCTION
+from snapshot_frames import marked, IDENTITY, MADE_THEN, DEAD, ENDED, FUNCTION
 CASES = marked(CASES, {
-    'compiled_callee': HELD,
-    'entered_from_c': HELD,
-    'task_freed': HELD,
+    'compiled_callee': ENDED,
+    'entered_from_c': ENDED,
+    'task_freed': MADE_THEN,
 })

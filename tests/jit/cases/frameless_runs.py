@@ -362,7 +362,7 @@ CASES = [
 ]
 
 # accepted differences of snapshot frames (snapshot_frames.py)
-from snapshot_frames import marked, IDENTITY, MADE_THEN, HELD, FUNCTION
+from snapshot_frames import marked, IDENTITY, MADE_THEN, DEAD, ENDED, FUNCTION
 CASES = marked(CASES, {
     'identity': IDENTITY,
 })

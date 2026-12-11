@@ -159,6 +159,7 @@ def steps_on_loop(i):
 
 
 LOOP = asyncio.new_event_loop()
+asyncio.set_event_loop(LOOP)
 
 
 def with_asyncio(n):

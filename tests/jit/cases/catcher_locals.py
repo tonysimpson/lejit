@@ -535,13 +535,13 @@ CASES = [
 ]
 
 # accepted differences of snapshot frames (snapshot_frames.py)
-from snapshot_frames import marked, IDENTITY, MADE_THEN, HELD, FUNCTION
+from snapshot_frames import marked, IDENTITY, MADE_THEN, DEAD, ENDED, FUNCTION
 CASES = marked(CASES, {
     'one_frame': IDENTITY,
     'callee_one_frame': IDENTITY,
     'after_return': MADE_THEN,
-    'deleted': MADE_THEN,
-    'callee_deleted': MADE_THEN,
+    'walk': DEAD,
+    'callee_walk': DEAD,
     'traced': MADE_THEN,
     'callee_traced': MADE_THEN,
     'profiled': MADE_THEN,
