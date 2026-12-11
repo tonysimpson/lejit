@@ -32,11 +32,12 @@
  * exception gets the same. On 3.7 a finally block entered by a
  * pseudo-exception (EReturn, EBreak, EContinue) differs from ceval: it
  * gets a single 3-tuple, which END_FINALLY tells apart from an exception
- * type. Every machine frame has its frame_obj word (codegen.h:
- * psyco_emit_header): the record of the frame objects asked for while it
- * runs (frames.c), which each of its exits tests where it is set
- * (frame_obj_exit); a frame that catches takes the traceback
- * frame of the exception as its own (frames.c:psyco_frame_catch).
+ * type. A generator's or coroutine's body has its frame_obj word
+ * (codegen.h:psyco_emit_header): the record of its own frame object,
+ * asked for while it runs (frames.c:keep_level), which each of its exits
+ * tests where it is set (frame_obj_exit). Any other frame's frame object
+ * is a snapshot made for each request, and a traceback entry's gets the
+ * frame's locals as the exception passes (traceback_locals).
  */
 #include "pycompiler.h"
 #include "../codemanager.h"
@@ -888,33 +889,19 @@ cimpl_pyerr_fetch(PyObject *target[])
     }
 }
 
-/* the frame of 'tb', a traceback entry (or anything else, or NULL: then
-   nothing), taken as the catching frame's own through its frame_obj word
-   'word' if there is one (frames.c:psyco_frame_catch) */
-static void
-catch_into_word(PyObject *tb, le_frame_rec_t **word)
-{
-    if (word != NULL && tb != NULL && PyTraceBack_Check(tb))
-        psyco_frame_catch(((PyTracebackObject *)tb)->tb_frame, word);
-}
-
 /* Catching an exception, as 3.7 ceval.c's exception_unwind does for
    SETUP_EXCEPT: the handled exception that was current (tstate->exc_info) is
    saved, then the pending error is fetched, normalised and made current.
    target[] gets the six objects ceval pushes, bottom first: old tb, value,
    type, then new tb, value, type (new references). ceval may push NULL for
    the old tb/value; LeJIT's stack can't hold NULL, and None means the same
-   to exc_info readers. 'word' is the catching frame's frame_obj word,
-   which takes the frame of the entry made for it (frames.c:
-   psyco_frame_catch);
-   not where making the exception failed, as the traceback is then the
-   failure's. */
+   to exc_info readers. */
 static void
-cimpl_push_exc_info(PyObject *target[], le_frame_rec_t **word)
+cimpl_push_exc_info(PyObject *target[])
 {
     PyThreadState *tstate = PyThreadState_GET();
     PyObject *otype, *ovalue, *otb;
-    PyObject *exc, *val, *tb, *raised_tb;
+    PyObject *exc, *val, *tb;
     extra_assert(PyErr_Occurred());
     le_exc_info_get(tstate, &otype, &ovalue, &otb);
     target[0] = otb ? otb : Py_None;
@@ -928,7 +915,6 @@ cimpl_push_exc_info(PyObject *target[], le_frame_rec_t **word)
     if (otype == NULL)
         Py_INCREF(Py_None);
     PyErr_Fetch(&exc, &val, &tb);
-    raised_tb = tb;
     PyErr_NormalizeException(&exc, &val, &tb);
     PyException_SetTraceback(val, tb != NULL ? tb : Py_None);
     Py_INCREF(exc);
@@ -940,8 +926,6 @@ cimpl_push_exc_info(PyObject *target[], le_frame_rec_t **word)
     target[3] = tb;
     target[4] = val;
     target[5] = exc;
-    if (tb == raised_tb)
-        catch_into_word(tb, word);
 }
 
 /* The restoring half (ceval's UNWIND_EXCEPT_HANDLER), for POP_EXCEPT and for
@@ -969,18 +953,14 @@ cimpl_pop_exc_info(PyObject *type, PyObject *value, PyObject *tb)
    ceval.c's exception_unwind: the exception being raised is taken
    (exc.h:le_exc_take), and its value returned for the handler's stack (a
    new reference). The handled exception changes only at the handler's
-   PUSH_EXC_INFO. 'word' as for cimpl_push_exc_info. The thread's state
+   PUSH_EXC_INFO. The thread's state
    is given, as compiled code loads it (tstate.h:le_tstate_load), here and
    for PUSH_EXC_INFO and POP_EXCEPT. */
 static PyObject *
-cimpl_catch(PyThreadState *tstate, le_frame_rec_t **word)
+cimpl_catch(PyThreadState *tstate)
 {
-    PyObject *val, *tb;
     extra_assert(PyErr_Occurred());
-    val = le_exc_take(tstate);
-    tb = ((PyBaseExceptionObject *)val)->traceback;
-    catch_into_word(tb, word);
-    return val;
+    return le_exc_take(tstate);
 }
 
 /* PUSH_EXC_INFO: 'value' becomes the handled exception, and the one it
@@ -1120,47 +1100,15 @@ set_frame_place(PyFrameObject *f, int lasti, int lineno)
     f->f_lineno = LE_HAS_LINENO_WHEN_SET ? 0 : lineno;
 }
 
-/* a re-raise's place in the frame, where it has one: the exception leaves
-   the frame from there, with no new traceback entry */
-static void
-cimpl_reraise_place(PyCodeObject *code, int pos, int lineno,
-                    le_frame_rec_t **word)
-{
-    PyFrameObject *f = psyco_innermost_frame(code, NULL, word, 0);
-    if (f != NULL) {
-        set_frame_place(f, pos, lineno);
-        Py_DECREF(f);
-    }
-}
-
-/* the word a traceback entry is given for a generator compiled into its
-   consumer's loop that catches the exception itself (level_catches): its
-   entry takes its inlined frame's frame object, the one Python then asks
-   for in the handler, which reads its locals while it runs */
-static le_frame_rec_t *inline_catch_word;
-
+/* A traceback entry's frame: a generator's or coroutine's body's own
+   (frames.c:psyco_innermost_frame), else a snapshot made now, holding the
+   frame's function where LeJIT knows it, whose locals are written as the
+   exception passes (cimpl_tb_locals) and whose f_back is the entry's over
+   it (psyco_frame_link_callee). */
 static PyFrameObject *
-cimpl_new_frame(PyCodeObject *code, PyObject *globals, int lasti, int lineno,
-                le_frame_rec_t **word)
+cimpl_new_frame(PyCodeObject *code, PyObject *globals, int lasti, int lineno)
 {
-    /* The real frame if the code has one (run by LeCode_Run), or the one
-       asked for, so that the call's entries share one frame, as CPython's
-       do. A frame that catches the exception (it gives its frame_obj
-       word, 'word') has its own made now, which reads its locals and
-       caller while it runs and gets its locals at its end.
-       Otherwise a new one, holding the frame's function where LeJIT knows
-       it (psyco_build_pyframe), whose f_back is the entry's over it
-       (psyco_frame_link_callee). */
-    PyFrameObject *result;
-    if (word == &inline_catch_word) {
-        result = psyco_inline_frame_kept(code, globals);
-        word = NULL;
-    }
-    else
-        result = psyco_innermost_frame(code, globals, word, 1);
-    if (result == NULL)
-        result =
-            psyco_build_pyframe(code, globals, psyco_innermost_function(code));
+    PyFrameObject *result = psyco_traceback_frame(code, globals);
     if (result != NULL)
         set_frame_place(result, lasti, lineno);
     return result;
@@ -1168,10 +1116,10 @@ cimpl_new_frame(PyCodeObject *code, PyObject *globals, int lasti, int lineno,
 
 static void
 cimpl_rt_traceback(PyCodeObject *code, PyObject *globals, int lasti,
-                   int lineno, le_frame_rec_t **word)
+                   int lineno)
 {
     PyThreadState *tstate = PyThreadState_GET();
-    PyFrameObject *f = cimpl_new_frame(code, globals, lasti, lineno, word);
+    PyFrameObject *f = cimpl_new_frame(code, globals, lasti, lineno);
     /* an out-of-memory error just replaces the current exception */
     if (f != NULL) {
         /* the exception came out of the frame of the last entry: if that is an
@@ -1202,14 +1150,14 @@ cimpl_tb_locals(PyObject *tb, long start, PyObject *v0, PyObject *v1,
 
 static PyObject *
 cimpl_vt_traceback(PyCodeObject *code, PyObject *globals, int lasti,
-                   int lineno, le_frame_rec_t **word)
+                   int lineno)
 {
     /* PyTraceBack_Here() is the only API that makes a traceback object, so
        the entry is made on the current exception's and taken off it */
     PyObject *oldtb;
     PyObject *newtb;
     PyThreadState *tstate = PyThreadState_GET();
-    PyFrameObject *f = cimpl_new_frame(code, globals, lasti, lineno, word);
+    PyFrameObject *f = cimpl_new_frame(code, globals, lasti, lineno);
     if (f == NULL)
         return NULL;
     if (LE_FAIL(LE_FAIL_TRACEBACK)) {
@@ -1760,14 +1708,9 @@ traceback_locals(PsycoObject *po, vinfo_t *tb)
     }
 }
 
-/* A frame with handlers that catch: an exception it catches takes the
-   traceback frame of its entry as the frame's own (frames.c:
-   psyco_frame_catch), which reads its locals while it runs. Not one whose
-   handlers only pass the exception on
-   (mergepoints.c:psyco_handlers_only_implicit): its locals go to the
-   traceback's frame as the exception leaves, as with no handler. Not an
-   inlined frame, which has no handlers: its calls' records give its
-   parent's locals too (codegen.c:psyco_note_call_site). */
+/* A frame with handlers that catch: not one whose handlers only pass the
+   exception on (mergepoints.c:psyco_handlers_only_implicit). Not an
+   inlined frame, which has no handlers of its own. */
 static bool
 frame_catches(PsycoObject *po)
 {
@@ -1777,8 +1720,8 @@ frame_catches(PsycoObject *po)
            !psyco_handlers_only_implicit(po->pr.co);
 }
 
-/* A frame with handlers may be the frame of an exception it caught, whose
-   locals Python reads from this frame's maps while it runs
+/* A frame with handlers gives its locals to the traceback's frame of an
+   exception it catches, and they are read from its maps while it runs
    (frames.c:view_sync). A virtual value no map can give (a list,
    which is mutable) is made real as it becomes a local, so that a read
    finds it, as CPython's frame holds the object; a virtual instance goes
@@ -1799,23 +1742,28 @@ end_local_readable(PsycoObject *po, vinfo_t *v)
     return psyco_record_reads(v, 0) || compute_vinfo(v, po);
 }
 
-/* an exception raised now is caught in this frame, which has a word */
+/* an exception raised now is caught in this frame, whose handler, at
+   *handler, may see it */
 static bool
-caught_here(PsycoObject *po)
+caught_here(PsycoObject *po, int *handler)
 {
 #if LE_HAS_EXCEPTION_TABLE
     le_handler_t h;
-    return frame_catches(po) &&
-           le_handler_find(po->pr.co, po->pr.next_instr, &h);
+    if (!frame_catches(po) ||
+        !le_handler_find(po->pr.co, po->pr.next_instr, &h))
+        return false;
+    *handler = h.handler;
+    return true;
 #else
     int i;
     if (!frame_catches(po))
         return false;
     for (i = po->pr.iblock; i-- > 0;) {
-        int type = po->pr.blockstack[i].b_type;
-        if (type == SETUP_LOOP || type == EXCEPT_HANDLER)
+        le_block_t *b = &po->pr.blockstack[i];
+        if (b->b_type == SETUP_LOOP || b->b_type == EXCEPT_HANDLER)
             continue; /* unwound on the way to the next block */
-        return type == SETUP_EXCEPT || type == SETUP_FINALLY;
+        *handler = b->b_handler;
+        return b->b_type == SETUP_EXCEPT || b->b_type == SETUP_FINALLY;
     }
     return false;
 #endif
@@ -1980,10 +1928,9 @@ level_stop_gives(PsycoObject *po)
 }
 
 /* Whether an exception raised now puts the frame's locals in its entry's
-   frame now: not if this frame catches it (caught_here), nor for an
-   inlined frame whose caller drops it unseen, as FOR_ITER and
-   next(it, default) do a StopIteration (tested at run time). A frame it leaves
-   has them as they are when it leaves. */
+   frame now: not if a handler of this frame, or for an inlined frame of
+   its caller's, drops it unseen, nor where its caller does, as FOR_ITER
+   and next(it, default) do a StopIteration (tested at run time). */
 static bool
 locals_wanted_now(PsycoObject *po)
 {
@@ -1994,8 +1941,10 @@ locals_wanted_now(PsycoObject *po)
 #else
     int i;
 #endif
+    int handler;
     if (!po->pr.inline_depth)
-        return !caught_here(po);
+        return !caught_here(po, &handler) ||
+               !handler_drops_exception(po->pr.co, handler);
     if ((level_ends_loop(po) || level_stop_gives(po) ||
          level_ends_unpack(po)) &&
         runtime_NON_NULL_t(
@@ -2040,17 +1989,31 @@ PycException_Reraise(PsycoObject *po, vinfo_t *exc, vinfo_t *val, vinfo_t *tb)
         traceback_locals(po, tb);
 }
 
+/* a re-raise's place in a body's own frame object, where it has one: the
+   exception leaves the frame from there, with no new traceback entry */
+static void
+cimpl_reraise_place(PyCodeObject *code, int pos, int lineno)
+{
+    PyFrameObject *f = psyco_innermost_frame(code);
+    if (f != NULL) {
+        set_frame_place(f, pos, lineno);
+        Py_DECREF(f);
+    }
+}
+
 /* the frame's place set to pos at run time, for an exception raised again
-   (cimpl_reraise_place): a resumable generator's is its own frame's, which
-   its frame object reads */
+   (cimpl_reraise_place): only a generator's or coroutine's body keeps a
+   frame object, which reads it; any other frame's is a snapshot */
 static void
 reraise_place(PsycoObject *po, int pos)
 {
-    vinfo_t *word = po->pr.inline_depth ? NULL : psyco_frame_obj_word_set(po);
-    psyco_generic_call(po, cimpl_reraise_place, CfNoReturnValue,
-                       word != NULL ? "lllr" : "llll", (long)po->pr.co,
-                       (long)pos, (long)PyCode_Addr2Line(po->pr.co, pos),
-                       word != NULL ? (long)word : 0L);
+    if (po->pr.inline_depth || !(po->pr.co->co_flags & (CO_GENERATOR |
+                                                        CO_COROUTINE |
+                                                        CO_ASYNC_GENERATOR)))
+        return;
+    psyco_generic_call(po, cimpl_reraise_place, CfNoReturnValue, "lll",
+                       (long)po->pr.co, (long)pos,
+                       (long)PyCode_Addr2Line(po->pr.co, pos));
 }
 
 static bool
@@ -2087,20 +2050,12 @@ traceback_at(PsycoObject *po, int lasti)
     if (le_standin_code(po->pr.co))
         return;
     lineno = PyCode_Addr2Line(po->pr.co, lasti);
-    /* the frame_obj word, given when this frame catches the exception, so
-       that the entry's frame is the frame's own (cimpl_new_frame) */
-    vinfo_t *word = caught_here(po) ? psyco_frame_obj_word_set(po) : NULL;
-    const char *tags = word != NULL ? "lvllr" : "lvlll";
-    long kept = 0;
-    if (po->pr.inline_depth && level_catches(po, -1))
-        kept = (long)&inline_catch_word;
 
     if (PycException_Is(po, &ERtPython)) {
         /* Python exception is actually set at run-time */
-        if (psyco_generic_call(po, cimpl_rt_traceback, CfNoReturnValue, tags,
-                               (long)po->pr.co, LOC_GLOBALS, (long)lasti,
-                               (long)lineno,
-                               word != NULL ? (long)word : kept) != NULL &&
+        if (psyco_generic_call(po, cimpl_rt_traceback, CfNoReturnValue,
+                               "lvll", (long)po->pr.co, LOC_GLOBALS,
+                               (long)lasti, (long)lineno) != NULL &&
             locals_wanted_now(po))
             traceback_locals(po, NULL);
     }
@@ -2110,8 +2065,8 @@ traceback_at(PsycoObject *po, int lasti)
            memory, the MemoryError replaces it. */
         vinfo_t *tb =
             psyco_generic_call(po, cimpl_vt_traceback, CfCommonNewRefPyObject,
-                               tags, (long)po->pr.co, LOC_GLOBALS, (long)lasti,
-                               (long)lineno, word != NULL ? (long)word : kept);
+                               "lvll", (long)po->pr.co, LOC_GLOBALS,
+                               (long)lasti, (long)lineno);
         vinfo_xdecref(po->pr.tb, po);
         po->pr.tb = tb;
         if (tb != NULL && locals_wanted_now(po))
@@ -3468,7 +3423,7 @@ cimpl_trace_yield(PyCodeObject *co, PyObject *globals, long lasti,
         return 0;
     if (body)
         frame = le_gen_calling_body_frame();
-    else if ((frame = psyco_innermost_frame(co, NULL, NULL, 0)) == NULL &&
+    else if ((frame = psyco_innermost_frame(co)) == NULL &&
              (frame = psyco_build_pyframe(
                   co, globals, psyco_innermost_function(co))) != NULL)
         set_frame_place(frame, (int)lasti, PyCode_Addr2Line(co, (int)lasti));
@@ -5338,21 +5293,16 @@ cimpl_unpack_list(PyObject *listobject, long argcnt, PyObject **sp)
 /* 3.7 ceval.c do_raise's reraise, with ceval's traceback rule: a reraised
    exception gets no entry for this frame (ceval goes to exception_unwind),
    so the unwind loop records none, and the RuntimeError
-   for no active exception gets its entry here instead (ceval's error:).
-   A handler takes no frame from an exception raised again
-   (psyco_pycompiler_mainloop), so 'word', given when one in this frame will
-   catch it, takes the RuntimeError's frame here. */
+   for no active exception gets its entry here instead (ceval's error:). */
 static void
-cimpl_reraise(PyCodeObject *code, PyObject *globals, int lasti, int lineno,
-              le_frame_rec_t **word)
+cimpl_reraise(PyCodeObject *code, PyObject *globals, int lasti, int lineno)
 {
     PyObject *type, *value, *tb;
     PyThreadState *tstate = PyThreadState_GET();
     le_exc_info_topmost(tstate, &type, &value, &tb);
     if (type == Py_None || type == NULL) {
         PyErr_SetString(PyExc_RuntimeError, LE_MSG_NO_ACTIVE_EXCEPTION);
-        cimpl_rt_traceback(code, globals, lasti, lineno, word);
-        catch_into_word(le_exc_traceback(tstate), word);
+        cimpl_rt_traceback(code, globals, lasti, lineno);
         return;
     }
     Py_XINCREF(type);
@@ -10596,17 +10546,10 @@ compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
                                        w, v);
                     break;
                 case 0:
-                    if (caught_here(po))
-                        psyco_generic_call(
-                            po, cimpl_reraise, CfPyErrAlways, "lvllr",
-                            (long)co, LOC_GLOBALS, (long)po->pr.next_instr,
-                            (long)PyCode_Addr2Line(co, po->pr.next_instr),
-                            psyco_frame_obj_word_set(po));
-                    else
-                        psyco_generic_call(
-                            po, cimpl_reraise, CfPyErrAlways, "lvlll",
-                            (long)co, LOC_GLOBALS, (long)po->pr.next_instr,
-                            (long)PyCode_Addr2Line(co, po->pr.next_instr), 0L);
+                    psyco_generic_call(
+                        po, cimpl_reraise, CfPyErrAlways, "lvll", (long)co,
+                        LOC_GLOBALS, (long)po->pr.next_instr,
+                        (long)PyCode_Addr2Line(co, po->pr.next_instr));
                     break;
                 default:
                     PycException_SetString(po, PyExc_SystemError,
@@ -11305,11 +11248,6 @@ psyco_pycompiler_mainloop(PsycoObject *po)
     code_t *code1;
     int unwound = 0;  /* the frame went on interpreted (resume_if_tracing) */
     int reraised = 0; /* exception_unwind: an exception raised again */
-    /* the exception being unwound has no entry of this frame's from this
-       raise: its traceback starts at the frame of the call that caught it
-       before, which may be another's, so a handler here takes no frame
-       from it (psyco_frame_catch) */
-    int raised_again = 0;
     /* the place, as ceval's lasti, of an exception RERAISE raises again
        from the place under it; else -1 */
     int raise_lasti = -1;
@@ -11755,7 +11693,6 @@ psyco_pycompiler_mainloop(PsycoObject *po)
         thrown_in = 0;
         resumed = unwound;
         unwound = 0;
-        raised_again = reraised;
         reraised = 0;
 
         /* An exception raised inside an inlined frame is passed to the
@@ -11953,7 +11890,6 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                     break;
                 PsycoTraceBack_Here(po, po->pr.next_instr);
             }
-            raised_again = 0;
             /* an inlined parent, at a call or a yield from, catches
                nothing there: on to its own parent */
             if (depth)
@@ -11996,20 +11932,18 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             }
             else if (found) {
                 int next_instr;
-                vinfo_t *word, *v, *vts;
+                vinfo_t *v, *vts;
                 if (!compute_and_raise_exception(po))
                     break;
                 clear_pseudo_exception(po);
                 while (STACK_LEVEL() > h.depth) POP_DECREF();
                 if (h.lasti)
                     PUSH(offset_int(lasti));
-                word = raised_again ? NULL : psyco_frame_obj_word_set(po);
                 vts = le_tstate_load(po);
                 if (vts == NULL)
                     break;
                 v = psyco_generic_call(po, cimpl_catch, CfCommonNewRefPyObject,
-                                       word != NULL ? "vr" : "vl", vts,
-                                       word != NULL ? (long)word : 0L);
+                                       "v", vts);
                 vinfo_decref(vts, po);
                 if (v == NULL)
                     break;
@@ -12080,18 +12014,15 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                    it. */
                 int next_instr, i, handler = b->b_handler;
                 vinfo_array_t *array;
-                vinfo_t *word, *ok;
+                vinfo_t *ok;
                 if (!compute_and_raise_exception(po))
                     break;
                 clear_pseudo_exception(po);
                 block_setup(po, EXCEPT_HANDLER, -1,
                             STACK_LEVEL()); /* reuses *b */
                 array = array_new(6);
-                word = raised_again ? NULL : psyco_frame_obj_word_set(po);
                 ok = psyco_generic_call(po, cimpl_push_exc_info,
-                                        CfNoReturnValue,
-                                        word != NULL ? "Ar" : "Al", array,
-                                        word != NULL ? (long)word : 0L);
+                                        CfNoReturnValue, "A", array);
                 if (ok == NULL) {
                     array_release(array);
                     break;

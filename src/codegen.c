@@ -37,6 +37,11 @@ DEFINEFN
 void
 psyco_emit_header(PsycoObject *po)
 {
+    /* only a generator's or coroutine's body has one: its frame object
+       is its generator's (frames.c:keep_level) */
+    if (!(po->pr.co->co_flags &
+          (CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR)))
+        return;
     extra_assert(LOC_CONTINUATION->array->count == 0);
     /* nothing pushed yet: the word is just below the return address */
     extra_assert(po->stack_depth == getstack(LOC_CONTINUATION->source));

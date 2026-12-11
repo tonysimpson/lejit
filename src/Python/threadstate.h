@@ -104,11 +104,10 @@ EXTERNVAR long le_returned_at;
    least any can, LE_FRAME_STACK bytes, and held the most Python levels
    one can, LE_FRAME_LEVELS: the frame and the frames inlined in it, which
    take no stack of their own. LE_FRAME_STACK is the frame's return
-   address, the frame base its caller pushes above it, and its frame_obj
-   word below it (codegen.h:psyco_emit_header), which a frame making a
-   compiled call has always reserved: so a frame's calls and inlined
-   frames compare stack pointers at or below its frame base, and its
-   callee's frame base is at least LE_FRAME_STACK below its own. A call
+   address and the frame base its caller pushes above it: so a frame's
+   calls and inlined frames compare stack pointers at or below its frame
+   base, and its callee's frame base is at least LE_FRAME_STACK below its
+   own. A call
    out of a generator's body pushes its frame base and arguments
    on the thread's stack (x64/iencoding.c:body_call_words), and leaves
    more than that there above its callee. Where frames take more, the levels
@@ -117,7 +116,7 @@ EXTERNVAR long le_returned_at;
 /* CPython's stack margin on x86-64 (Include/internal/pycore_ceval.h:
    _PyOS_STACK_MARGIN_BYTES) */
 #define LE_STACK_MARGIN (2048 * sizeof(void *))
-#define LE_FRAME_STACK 24
+#define LE_FRAME_STACK 16
 #define LE_FRAME_LEVELS (LE_INLINE_DEPTH + 1)
 
 EXTERNVAR _Thread_local le_thread_state le_thread_state_here
