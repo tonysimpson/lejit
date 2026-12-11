@@ -866,3 +866,10 @@ CASES = [
     ('for_exception_state', [(3,)], {}),
     ('genexpr_not_iterator', [(3,)], {}),
 ]
+
+# accepted differences of snapshot frames (snapshot_frames.py)
+from snapshot_frames import marked, IDENTITY
+CASES = marked(CASES, {
+    'for_loops': IDENTITY,
+    'from_inside': IDENTITY,
+})

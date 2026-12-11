@@ -1375,14 +1375,20 @@ visited_kept(const visited_frame_t *v)
     return v->rec->count - 1 - v->level;
 }
 
-/* the visited compiled frame's key in its frame object's note: its run
-   negated, or its frame base and kept level, which no other frame
-   visited then has */
+static bool
+on_tiny_stack(char *base);
+
+/* the visited compiled frame's key in its frame object's note, which no
+   other frame visited then has: its run negated, or its frame base and
+   kept level; in a generator's body, whose tiny stack may move, its
+   generator's words for the base */
 static long
 visited_key(const visited_frame_t *v)
 {
     if (v->run != NULL)
         return -(long)v->run;
+    if (on_tiny_stack(v->base))
+        return ((long)((le_gen_top_t *)v->base)->owner << 3) | visited_kept(v);
     return ((long)v->base << 3) | visited_kept(v);
 }
 
@@ -1419,25 +1425,44 @@ visit_noted(const visited_frame_t *v, void *data)
 }
 
 static bool
-paused_visited(char *base, PyCodeObject *co, visited_frame_t *v);
+paused_visited(le_gen_words_t *w, PyCodeObject *co, visited_frame_t *v);
 
 /* the compiled frame, running now, that the frame object 'f' with a
-   LOCALS_NOTE stands for, in *found, or the generator's body paused at
-   its frame base; false if none is */
+   LOCALS_NOTE stands for, in *found; false if none is */
 static bool
-noted_running(PyFrameObject *f, visited_frame_t *found)
+noted_walked(PyFrameObject *f, visited_frame_t *found)
 {
     struct noted_s n;
     PyObject *r;
-    long key = (long)le_pyframe_stack(f)[NOTE_KEY];
     n.frame = f;
     r = pvisitframes(visit_noted, &n);
     if (r == NULL)
-        return key > 0 && (key & 7) == 0 &&
-               paused_visited((char *)(key >> 3), le_pyframe_code(f), found);
+        return false;
     Py_DECREF(r);
     *found = n.found;
     return true;
+}
+
+/* the generator's words whose body, paused, the frame object 'f' with a
+   LOCALS_NOTE stands for, its frame in *found; NULL if it stands for none */
+static le_gen_words_t *
+noted_paused(PyFrameObject *f, visited_frame_t *found)
+{
+    long key = (long)le_pyframe_stack(f)[NOTE_KEY];
+    le_gen_words_t *w = (le_gen_words_t *)(key >> 3);
+    return key > 0 && (key & 7) == 0 &&
+                   paused_visited(w, le_pyframe_code(f), found)
+               ? w
+               : NULL;
+}
+
+/* the compiled frame, running now or a generator's body paused, that the
+   frame object 'f' with a LOCALS_NOTE stands for, in *found; false if
+   none is */
+static bool
+noted_running(PyFrameObject *f, visited_frame_t *found)
+{
+    return noted_walked(f, found) || noted_paused(f, found) != NULL;
 }
 
 /* f's locals now, from the visited compiled frame 'v' */
@@ -3661,10 +3686,21 @@ static PyObject *
 frame_get_generator(PyFrameObject *frame, void *closure)
 {
     frame_level_t *lv = live_level(frame);
+    visited_frame_t found;
+    bool walked = false;
+    le_gen_words_t *w = NULL;
+    if (lv != NULL && lv->level == 0 && on_tiny_stack(lv->rec->base))
+        w = body_words(lv->rec->base);
+    else if (lv == NULL && is_noted(frame)) {
+        walked = noted_walked(frame, &found);
+        if (!walked)
+            w = noted_paused(frame, &found);
+        else if (visited_kept(&found) == 0 && on_tiny_stack(found.base))
+            w = body_words(found.base);
+    }
     /* a body's frame on its tiny stack: its generator, made real */
-    if (lv != NULL && lv->level == 0 && on_tiny_stack(lv->rec->base)) {
-        le_gen_words_t *w = body_words(lv->rec->base);
-        PyObject *g = w != NULL ? le_gen_real_of_words(w) : NULL;
+    if (w != NULL) {
+        PyObject *g = le_gen_real_of_words(w);
         if (g != NULL) {
             Py_INCREF(g);
             return g;
@@ -3675,6 +3711,8 @@ frame_get_generator(PyFrameObject *frame, void *closure)
     /* a coroutine's body running as a call: its real object, made now */
     psyco_coros_realise();
     lv = live_level(frame);
+    if (lv == NULL && walked)
+        lv = level_find(found.base, visited_kept(&found));
     if (lv != NULL && lv->coro != NULL && le_gen_is_ours(lv->coro)) {
         Py_INCREF(lv->coro);
         return lv->coro;
@@ -3886,7 +3924,7 @@ stands_for_running(PyFrameObject *f)
         le_pyframe_code(f)->co_stacksize < NOTE_WORDS ||
         le_pyframe_stack(f)[NOTE_KIND] != LOCALS_NOTE)
         return false;
-    return noted_running(f, &found);
+    return noted_walked(f, &found);
 }
 
 static le_frame_t *
@@ -3898,15 +3936,23 @@ static PyObject *
 paused_body_gen(PyFrameObject *f)
 {
     frame_level_t *lv = live_level(f);
+    visited_frame_t found;
     le_gen_words_t *w;
+    char *base;
     int state;
     PyObject *g;
-    if (lv == NULL || lv->level != 0 || !lv->rec->body)
+    if (lv != NULL && lv->level == 0 && lv->rec->body) {
+        base = lv->rec->base;
+        w = body_words(base);
+    }
+    else if (is_noted(f) && !noted_walked(f, &found) &&
+             (w = noted_paused(f, &found)) != NULL)
+        base = found.base;
+    else
         return NULL;
-    w = body_words(lv->rec->base);
     state = le_gen_state(w->call);
     if ((state != LE_GEN_SUSPENDED && state != LE_GEN_HANDED_OFF) ||
-        ceval_frame(lv->rec->base) != NULL)
+        ceval_frame(base) != NULL)
         return NULL;
     if ((g = le_gen_real_of_words(w)) == NULL)
         PyErr_Clear();
@@ -6320,12 +6366,11 @@ resume_begin_at(const visited_frame_t *v, FrameRuntime *run, PyCodeObject *co,
 DEFINEFN
 struct resume_s *
 psyco_resume_begin(PyCodeObject *co, PyObject *globals, PyObject *builtins,
-                   long nvalues, le_frame_rec_t **word, long frame)
+                   long nvalues, long frame)
 {
     visited_frame_t v;
     FrameRuntime *run = NULL;
     bool found = innermost_visited(&v, &run);
-    (void)word; /* the walk finds the frame */
     return resume_begin_at(found ? &v : NULL, run, co, globals, builtins,
                            nvalues, frame);
 }
@@ -8030,33 +8075,33 @@ running_body_base(le_gen_words_t *w)
 }
 
 struct stack_find_s {
+    le_gen_words_t *w;
     char *base;
-    bool found;
 };
 
 static void
 stack_find(char *stack, void *arg)
 {
     struct stack_find_s *sf = (struct stack_find_s *)arg;
-    if (LE_GEN_FRAME_BASE(stack) == sf->base)
-        sf->found = true;
+    if (LE_GEN_TOP(stack)->owner == sf->w)
+        sf->base = LE_GEN_FRAME_BASE(stack);
 }
 
-/* the visited frame of the body of code 'co' paused at frame base 'base'
-   on a tiny stack in use, at the yield its record says, in *v; false if
-   none is paused there now */
+/* the visited frame of the body of code 'co' of the generator whose
+   words are 'w', paused on a tiny stack in use, at the yield its record
+   says, in *v; false if none is paused now ('w' may be gone: only the
+   stacks in use are trusted to say it is there) */
 static bool
-paused_visited(char *base, PyCodeObject *co, visited_frame_t *v)
+paused_visited(le_gen_words_t *w, PyCodeObject *co, visited_frame_t *v)
 {
-    struct stack_find_s sf = {base, false};
-    le_gen_words_t *w;
+    struct stack_find_s sf = {w, NULL};
+    char *base;
     le_call_record_t *r;
     if (!is_body_code(co))
         return false;
     le_gen_stacks_each(stack_find, &sf);
-    if (!sf.found || (w = body_words(base)) == NULL ||
-        LE_GEN_FRAME_BASE(w->stack) != base ||
-        (r = le_gen_record(w)) == NULL ||
+    if ((base = sf.base) == NULL || LE_GEN_FRAME_BASE(w->stack) != base ||
+        LE_GEN_IS_RUNNING(w->call) || (r = le_gen_record(w)) == NULL ||
         le_record_code(r, r->count - 1) != co)
         return false;
     memset(v, 0, sizeof *v);

@@ -420,8 +420,9 @@ CASES = [
 ]
 
 # accepted differences of snapshot frames (snapshot_frames.py)
-from snapshot_frames import marked, IDENTITY, MADE_THEN, DEAD, ENDED, FUNCTION
+from snapshot_frames import marked, DEAD, ENDED, FUNCTION, IDENTITY, MADE_THEN
 CASES = marked(CASES, {
+    'run_generator_frame': IDENTITY,
     'run_back_same': IDENTITY,
     'run_caller_seen': IDENTITY,
     'run_caught_returned': IDENTITY,

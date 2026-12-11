@@ -650,3 +650,12 @@ CASES = [
     ('handler_resumed', [(1,)], {}),
     ('suspended_referents', [(1,)], {}),
 ]
+
+# accepted differences of snapshot frames (snapshot_frames.py)
+from snapshot_frames import marked, IDENTITY
+CASES = marked(CASES, {
+    'frame_generator': IDENTITY,
+    'handler_resumed': IDENTITY,
+    'origins': IDENTITY,
+    'realised': IDENTITY,
+})

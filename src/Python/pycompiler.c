@@ -1627,8 +1627,7 @@ direct_body_ended(PsycoObject *po)
     vinfo_decref(at, po);
     if (any == NULL)
         return false;
-    on = runtime_NON_NULL_f(po, any);
-    vinfo_decref(any, po);
+    on = runtime_NON_NULL_f(po, any); /* takes 'any' */
     if (on <= 0)
         return on == 0;
     return psyco_generic_call(po, le_frame_body_ended, CfNoReturnValue, "r",

@@ -117,3 +117,9 @@ CASES = [
     ('nexts', [(3,)], {}),
     ('raises', [(3,)], {'xfail': GEN_SNAPSHOT_WHY}),
 ]
+
+# accepted differences of snapshot frames (snapshot_frames.py)
+from snapshot_frames import marked, ENDED
+CASES = marked(CASES, {
+    'nexts': ENDED,
+})

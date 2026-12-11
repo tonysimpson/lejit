@@ -76,7 +76,7 @@ psyco_innermost_function(PyCodeObject *co);
 struct resume_s;
 EXTERNFN struct resume_s *
 psyco_resume_begin(PyCodeObject *co, PyObject *globals, PyObject *builtins,
-                   long nvalues, le_frame_rec_t **word, long frame);
+                   long nvalues, long frame);
 EXTERNVAR const long psyco_resume_values_offset;
 EXTERNFN void
 psyco_resume_values(struct resume_s *st, long n);

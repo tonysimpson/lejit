@@ -514,3 +514,9 @@ CASES = [
     ('exc_info', [(0,)], {}),
     ('reraised_elsewhere', [(3,)], {}),
 ]
+
+# accepted differences of snapshot frames (snapshot_frames.py)
+from snapshot_frames import marked, IDENTITY
+CASES = marked(CASES, {
+    'states': IDENTITY,
+})
