@@ -431,8 +431,9 @@ le_gen_compiled_claim(PyFunctionObject *func)
 {
     int r = le_gen_compiled(func);
     le_code_extra_t *x;
-    if (r > 0 && (x = le_code_extra((PyCodeObject *)func->func_code))
-                         ->body_globals == NULL) {
+    if (r > 0 &&
+        (x = le_code_extra((PyCodeObject *)func->func_code))->body_globals ==
+            NULL) {
         x->body_globals = func->func_globals;
 #if LE_HAS_FRAME_BUILTINS_OF_FUNCTION
         x->body_builtins = func->func_builtins;

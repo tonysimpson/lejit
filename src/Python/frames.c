@@ -11,9 +11,10 @@
  * a record on LeCode_Run's C stack (FrameRuntime), which its entry glue
  * keeps, found from the thread's chain of entry glues (entry_at). A
  * compiled frame's frame object is a snapshot, made for each request
- * (emulate_frame): its code, place and function, its locals as they are
- * then, and a note of the frame it stands for, through which a write
- * hands that frame to ceval and its f_back is found while it runs. Only a
+ * (emulate_frame): its code, place and function, and a note of the frame
+ * it stands for, through which its locals are read and its f_back found
+ * while that frame runs, and a write hands the frame to ceval; once the
+ * call has ended it has no locals. Only a
  * generator's or coroutine's body keeps one object for its life, its
  * generator's, held by the record its machine frame's frame_obj word
  * points to, which each exit of body code tests (keep_level,
@@ -2461,7 +2462,7 @@ le_frames_running(int (*found)(code_t *at, void *arg), void *arg)
 }
 
 static PyFrameObject *
-emulate_frame(const visited_frame_t *v, bool locals);
+emulate_frame(const visited_frame_t *v);
 static PyObject *
 visited_globals(const visited_frame_t *v);
 
@@ -3041,7 +3042,7 @@ psyco_traceback_frame(PyCodeObject *co, PyObject *globals)
     if (!innermost_visited(&v, NULL) || v.code != (PyObject *)co)
         return psyco_build_pyframe(co, globals, NULL);
     PyErr_Fetch(&t, &e, &tb);
-    f = emulate_frame(&v, false);
+    f = emulate_frame(&v);
     PyErr_Clear();
     PyErr_Restore(t, e, tb);
     return f != NULL ? f : psyco_build_pyframe(co, globals, NULL);
@@ -3078,14 +3079,13 @@ psyco_innermost_function(PyCodeObject *co)
 /* The frame object for a frame pvisitframes visits: a real frame ceval
    runs, or a generator's or coroutine's body's own (keep_level), its
    generator's; else a snapshot of the compiled frame made now, as every
-   request makes one: its place and locals as they are, owned by nothing,
-   with f_back for the caller to link (visit_link_frame, caller_at); a
-   traceback entry's without its locals ('locals' false), which are read
-   while the frame runs. It keeps a note of the frame it stands for, which
-   a read or write through it finds while that frame runs (running_level).
-   New reference. */
+   request makes one: its place as it is, owned by nothing, with f_back
+   for the caller to link (visit_link_frame, caller_at). Its locals are
+   read from the frame's record when asked, while the frame runs
+   (view_sync): it keeps a note of the frame it stands for, which a read
+   or write through it finds (running_level). New reference. */
 static PyFrameObject *
-emulate_frame(const visited_frame_t *v, bool locals)
+emulate_frame(const visited_frame_t *v)
 {
     PyCodeObject *co = (PyCodeObject *)v->code;
     PyFrameObject *result;
@@ -3108,9 +3108,6 @@ emulate_frame(const visited_frame_t *v, bool locals)
     if (result == NULL)
         OUT_OF_MEMORY();
     le_frame_set_lasti(le_frame_of(result), le_lasti_of(v->lasti));
-    if (locals && record_locals(v->rec, v->level, v->base, co,
-                                le_frame_args(le_frame_of(result))))
-        le_frame_words_own(le_frame_of(result), n_locals_plus(co));
     if (co->co_stacksize >= NOTE_WORDS) {
         le_pyframe_stack(result)[NOTE_KIND] = LOCALS_NOTE;
         le_pyframe_stack(result)[NOTE_KEY] = (PyObject *)visited_key(v);
@@ -3283,7 +3280,7 @@ visit_link_frame(const visited_frame_t *v, void *data)
     if (l->top != NULL && l->undo == NULL && v->code != NULL &&
         is_body_code((PyCodeObject *)v->code) && kept_live(l->prev))
         return Py_None;
-    f = emulate_frame(v, true);
+    f = emulate_frame(v);
     if (l->undo != NULL && v->code != NULL && visited_real(v, f) &&
         v->lasti >= 0 &&
         (t = Py_BuildValue("Oi", f, le_frame_lasti(le_frame_of(f)))) != NULL) {
@@ -3397,7 +3394,7 @@ visit_back_frame(const visited_frame_t *v, void *data)
             b->found = v->frame != NULL && v->frame == le_frame_of(b->frame);
         return NULL;
     }
-    f = emulate_frame(v, true);
+    f = emulate_frame(v);
     if (f == NULL)
         return Py_None; /* stop */
     if (b->prev != NULL && b->prev->f_back != NULL) {
@@ -5741,7 +5738,7 @@ static PyObject *
 visit_innermost(const visited_frame_t *v, void *unused)
 {
     (void)unused;
-    return (PyObject *)emulate_frame(v, true);
+    return (PyObject *)emulate_frame(v);
 }
 
 /* the innermost frame Python sees, a new reference or NULL, linked by
