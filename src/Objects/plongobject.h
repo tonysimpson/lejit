@@ -77,8 +77,9 @@ PsycoLong_FROM_WORD(vinfo_t *vlong)
 EXTERNFN int
 PsycoLong_MediumValue(PsycoObject *po, vinfo_t *v, vinfo_t **pval);
 /* the value of an int known to be one as a word, a new reference in *pw:
-   a virtual int's word (any C long), or a real int's MEDIUM_VALUE. 1; 0 on
-   the path where it has more than one digit; -1 on error or promotion */
+   a virtual int's word, a constant's value where it fits in a word, or a
+   real int's where it fits. 1; 0 on the path where it doesn't;
+   -1 on error or promotion */
 EXTERNFN int
 PsycoLong_Word(PsycoObject *po, vinfo_t *v, vinfo_t **pw);
 /* the run-time condition that a real int has at most n digits; CC_ERROR

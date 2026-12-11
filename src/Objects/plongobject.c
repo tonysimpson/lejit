@@ -11,8 +11,8 @@
  * virtual operand is its whole word instead, with no range test: + - *
  * with the processor's overflow test (only an overflow goes to the slot),
  * & | ^, the left side of >>, compares, and a dividend over a constant
- * divisor. & | ^ and the left side of >> take a real int of up to two
- * digits too.
+ * divisor. Those take a constant or a real int that fits in a word too
+ * (whole_word).
  *
  * + - * unary - ~ + abs(), bool, / and ** are translated from
  * longobject.c with the word representation (below). Not translated: the
@@ -196,17 +196,13 @@ PsycoLong_MediumValue(PsycoObject *po, vinfo_t *v, vinfo_t **pval)
     return plong_medium_value(po, v, pval);
 }
 
+static int
+whole_word(PsycoObject *po, vinfo_t *v, vinfo_t **pw);
+
 DEFINEFN int
 PsycoLong_Word(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
 {
-    if (!id_made_plain(po, v))
-        return -1;
-    if (PsycoLong_IsVirtual(v)) {
-        *pw = v->array->items[iLONG_VALUE];
-        vinfo_incref(*pw);
-        return 1;
-    }
-    return plong_medium_value(po, v, pw);
+    return whole_word(po, v, pw);
 }
 
 static vinfo_t *
@@ -693,15 +689,12 @@ long_abs(PsycoObject *po, vinfo_t *v)
     return made_long(po, long_long(po, v));
 }
 
-/* whether a word read by PsycoLong_Word is known to be one digit: a real
-   int's is range-tested and a bool's is 0 or 1; a virtual int's only if it
-   is a constant */
+/* whether a word read by PsycoLong_Word is known to be one digit: only a
+   constant's */
 static bool
-word_is_medium(vinfo_t *v, vinfo_t *w)
+word_is_medium(vinfo_t *w)
 {
     long c;
-    if (v->source != VirtualTime_New(&psyco_computed_long))
-        return true;
     if (!is_compiletime(w->source))
         return false;
     c = CompileTime_Get(w->source)->value;
@@ -739,7 +732,7 @@ long_binop(PsycoObject *po, vinfo_t *a, vinfo_t *b, binaryfunc slot, int cf,
             vinfo_decref(w_a, po);
             return NULL;
     }
-    ovf = !word_is_medium(a, w_a) || !word_is_medium(b, w_b);
+    ovf = !word_is_medium(w_a) || !word_is_medium(w_b);
     x = op(po, w_a, w_b, ovf);
     vinfo_decref(w_a, po);
     vinfo_decref(w_b, po);
@@ -924,14 +917,50 @@ plong_richcompare(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op)
    which keeps the result inside a word. */
 enum { OP_AND, OP_OR, OP_XOR, OP_LSHIFT, OP_RSHIFT };
 
-/* An operand of & | ^ or the left side of >>, which are exact on any word,
-   as a word in *pw: a virtual int's or a run-time int's kept word, a
-   constant's value if it fits, or a run-time int of up to two digits read
-   with no split and kept as its word (whoever wants one digit range-tests
-   a kept word). 1; 0 if it doesn't fit (the caller falls back); -1 on
-   error or promotion. */
+/* An int as a word in *pw, for operations exact on any word (& | ^, the
+   left side of >>, compares, and + - * with their overflow test): a
+   virtual int's or a run-time int's kept word, a constant's value if it
+   fits, or a run-time int's where it fits: up to two digits read inline
+   with no split, more by a C call; kept as its word (whoever wants one
+   digit range-tests a kept word). 1; 0 if it doesn't fit (the caller falls
+   back); -1 on error or promotion. */
+/* a run-time int of more than two digits as a word, or LONG_MIN where it
+   doesn't fit (LONG_MIN itself is one too: it goes the slow way) */
+static long
+cimpl_long_wide_word(PyObject *v)
+{
+    int overflow;
+    long x = PyLong_AsLongAndOverflow(v, &overflow);
+    return overflow != 0 ? LONG_MIN : x;
+}
+
+/* whole_word of a run-time int of more than two digits: a C call, rarely
+   reached, and kept as its word as whole_word keeps one */
 static int
-bitop_word(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
+wide_word(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
+{
+    condition_code_t cc;
+    vinfo_t *w = psyco_generic_call(po, cimpl_long_wide_word,
+                                    CfPure | CfReturnTypeLong, "v", v);
+    if (w == NULL)
+        return -1;
+    cc = integer_cmp_i(po, w, LONG_MIN, Py_NE);
+    if (cc == CC_ERROR) {
+        vinfo_decref(w, po);
+        return -1;
+    }
+    if (!runtime_condition_t(po, cc)) {
+        vinfo_decref(w, po);
+        return 0;
+    }
+    vinfo_incref(w);
+    vinfo_setitem(po, v, iLONG_VALUE, w);
+    *pw = w;
+    return 1;
+}
+
+static int
+whole_word(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
 {
     vinfo_t *size, *w;
     condition_code_t cc;
@@ -958,7 +987,7 @@ bitop_word(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
     if (cc == CC_ERROR)
         return -1;
     if (!runtime_condition_t(po, cc))
-        return 0;
+        return wide_word(po, v, pw);
 #if LE_HAS_LONG_VALUE
     size = psyco_get_const(po, v, LONG_lv_tag);
 #else
@@ -984,11 +1013,11 @@ plong_bitop(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op, void *slot)
     if (r <= 0)
         return r < 0 ? NULL : psyco_vi_NotImplemented();
     r = op == OP_LSHIFT ? plong_medium_value(po, v, &a)
-                        : bitop_word(po, v, &a);
+                        : whole_word(po, v, &a);
     if (r <= 0)
         return r < 0 ? NULL : plong_fallback2(po, slot, v, w);
     r = op == OP_LSHIFT || op == OP_RSHIFT ? plong_medium_value(po, w, &b)
-                                           : bitop_word(po, w, &b);
+                                           : whole_word(po, w, &b);
     if (r <= 0) {
         vinfo_decref(a, po);
         return r < 0 ? NULL : plong_fallback2(po, slot, v, w);
