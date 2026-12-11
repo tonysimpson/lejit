@@ -629,3 +629,12 @@ CASES = [
      {'clear_type_cache': "inspect's signature parser looks visit_ names up "
                           'that it makes afresh'}),
 ]
+
+# accepted differences of snapshot frames (snapshot_frames.py)
+from snapshot_frames import marked, ENDED
+CASES = marked(CASES, {
+    'getframe_returned': ENDED,
+    'back_names_kept_and_dropped': ENDED,
+    'returned_back_names': ENDED,
+    'returned_back_names_interpreted': ENDED,
+})

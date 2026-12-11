@@ -3311,8 +3311,9 @@ visit_link_frame(const visited_frame_t *v, void *data)
         Py_XDECREF(l->prev->f_back); /* the tuple holds it */
         l->prev->f_back = f;         /* takes the reference */
     }
-    /* a body's own frame finds its caller when asked (frame_get_back) */
-    if (l->undo == NULL && kept_live(f))
+    /* a snapshot, and a body's own frame, finds its caller when asked
+       (frame_get_back), as CPython makes only the frame asked for */
+    if (l->undo == NULL && (kept_live(f) || is_noted(f)))
         return Py_None;
     l->prev = f;
     l->prev_real = visited_real(v, f);
@@ -3377,6 +3378,9 @@ struct back_s {
     int kept;
     PyCodeObject *co;
     long *root;
+    /* or, with 'noted', the compiled frame the snapshot 'noted' stands
+       for (its note's key), which the walk tells is running */
+    PyFrameObject *noted;
 };
 
 static PyObject *
@@ -3385,7 +3389,12 @@ visit_back_frame(const visited_frame_t *v, void *data)
     struct back_s *b = (struct back_s *)data;
     PyFrameObject *f;
     if (!b->found) {
-        if (b->frame == NULL && b->root != NULL)
+        if (b->noted != NULL)
+            b->found =
+                v->rec != NULL &&
+                v->code == (PyObject *)le_pyframe_code(b->noted) &&
+                visited_key(v) == (long)le_pyframe_stack(b->noted)[NOTE_KEY];
+        else if (b->frame == NULL && b->root != NULL)
             b->found = v->run == b->root;
         else if (b->frame == NULL)
             b->found = v->rec != NULL && v->code == (PyObject *)b->co &&
@@ -3415,10 +3424,10 @@ visit_back_frame(const visited_frame_t *v, void *data)
         b->top = f; /* the reference returned */
     else
         b->prev->f_back = f;
-    /* a body's own frame finds its own caller when asked
-       (frame_get_back), whose callers get frame objects only then, as
-       CPython's do */
-    if (kept_live(f))
+    /* a snapshot, and a body's own frame, finds its own caller when
+       asked (frame_get_back), whose callers get frame objects only then,
+       as CPython's do */
+    if (kept_live(f) || is_noted(f))
         return Py_None;
     b->prev = f;
     return NULL;
@@ -3664,17 +3673,18 @@ frame_get_back(PyFrameObject *frame, void *closure)
 {
     PyFrameObject *back = le_frame_object_back(frame), *found = NULL;
     run_entry_t e;
-    visited_frame_t v;
     PyObject *r;
-    if (back == NULL && is_noted(frame) && noted_running(frame, &v)) {
-        /* a snapshot whose frame still runs: linked now */
-        back = v.run != NULL ? root_caller(v.run)
-                             : caller_at(v.base, visited_kept(&v),
-                                         le_pyframe_code(frame));
+    bool noted_found = false;
+    if (back == NULL && is_noted(frame)) {
+        /* a snapshot whose frame still runs: linked now, from the one
+           walk that finds the frame */
+        struct back_s b = {.noted = frame};
+        pvisitframes(visit_back_frame, &b);
         PyErr_Clear();
-        frame->f_back = back;
+        noted_found = b.found;
+        back = frame->f_back = b.top;
     }
-    else if (back == NULL && kept_live(frame)) {
+    if (!noted_found && back == NULL && kept_live(frame)) {
         back = level_caller(live_level(frame));
         /* a generator's frame keeps no caller once its step is over, as
            gen_send_ex leaves it: not stored */

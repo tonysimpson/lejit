@@ -365,4 +365,5 @@ CASES = [
 from snapshot_frames import marked, IDENTITY, MADE_THEN, DEAD, ENDED, FUNCTION
 CASES = marked(CASES, {
     'identity': IDENTITY,
+    'outlives': ENDED,
 })

@@ -429,4 +429,5 @@ CASES = marked(CASES, {
     'run_me_twice': IDENTITY,
     'run_raise_here': IDENTITY,
     'run_store_extra': IDENTITY,
+    'deep_walk': ENDED,
 })

@@ -130,4 +130,5 @@ CASES = marked(CASES, {
     'passed_in': DEAD,
     'closure_seen': FUNCTION,
     'watched': FUNCTION,
+    'kept_after_return': ENDED,
 })
