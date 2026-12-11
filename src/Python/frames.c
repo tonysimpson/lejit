@@ -2351,6 +2351,9 @@ shadow_begin(PyFrameObject *f, shadow_t *sh)
     memcpy(sh->mem, sh->own, head);
     /* no value stack: what reads the frame's words reads the locals */
     le_gen_frame_set_depth(shadow_frame(sh), 0);
+    /* the shadow's frame object is f, for what C asks of it (where
+       PyEval_GetLocals keeps its dict), not one CPython would make */
+    shadow_frame(sh)->frame_obj = f;
 #else
     memcpy(sh->mem, f, head);
     /* no value stack: what reads the frame's words reads the locals */
