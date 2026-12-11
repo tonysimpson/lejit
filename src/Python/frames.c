@@ -1824,17 +1824,17 @@ static PyFrameObject *
 level_take(frame_level_t *lv);
 
 /* the frame of record 'r', a frame with no frame_obj word, has run in
-   ceval: the snapshots ceval went on with are let go, and the record goes
-   once empty */
+   ceval, or goes on compiled: the snapshots kept for ceval to go on with
+   are let go, and the record goes once empty */
 static void
-rec_resumed_end(le_frame_rec_t *r)
+rec_snapshots_drop(le_frame_rec_t *r)
 {
     int k;
     if (r == NULL || r->word)
         return;
     for (k = 0; k <= LE_INLINE_DEPTH; k++) {
         frame_level_t *lv = &r->level[k];
-        if (lv->frame != NULL && lv->resumed) {
+        if (lv->frame != NULL) {
             PyFrameObject *f = level_take(lv);
             le_pyframe_set_executing(f, 0);
             Py_DECREF(f);
@@ -3848,6 +3848,47 @@ frame_set_lineno(PyFrameObject *frame, PyObject *v, void *c)
 
 static PyGetSetDef lineno_getset = {NULL, (getter)frame_get_lineno,
                                     (setter)frame_set_lineno};
+
+/* frame.f_trace, replaced too: set on a snapshot whose frame still runs,
+   it is a write, and the frame goes on in ceval with the snapshot as the
+   call it waits in returns, as a debugger sets f_trace on the frames out
+   before it starts tracing */
+static PyGetSetDef *trace_cpython;
+
+static int
+frame_set_trace(PyFrameObject *frame, PyObject *v, void *c)
+{
+    visited_frame_t found;
+    frame_level_t *lv;
+    le_walk_t w;
+    if (trace_cpython->set((PyObject *)frame, v, trace_cpython->closure) < 0)
+        return -1;
+    if (v == NULL || v == Py_None || !is_noted(frame) ||
+        !noted_running(frame, &found) || found.rec->co == NULL ||
+        is_body_code(found.rec->co) ||
+        (lv = level_at(found.base, visited_kept(&found),
+                       le_pyframe_code(frame), false)) == NULL)
+        return 0;
+    if (lv->frame == NULL) {
+        Py_INCREF(frame);
+        level_set(lv, frame);
+        le_pyframe_set_executing(frame, 1);
+    }
+    if (walk_at(&w, found.base, 0))
+        handoff_add(&w, false);
+    if (lv->rec->handoff_ret == NULL)
+        rec_snapshots_drop(lv->rec); /* it goes on compiled */
+    return 0;
+}
+
+static PyObject *
+frame_get_trace(PyFrameObject *frame, void *c)
+{
+    return trace_cpython->get((PyObject *)frame, trace_cpython->closure);
+}
+
+static PyGetSetDef trace_getset = {NULL, (getter)frame_get_trace,
+                                   (setter)frame_set_trace};
 
 /* frame.f_lasti, replaced too, from the same place as f_lineno */
 
@@ -6281,6 +6322,7 @@ psyco_frames_init(void)
     generator_cpython =
         getset_replace(&PyFrame_Type, "f_generator", &generator_getset);
     lineno_cpython = getset_replace(&PyFrame_Type, "f_lineno", &lineno_getset);
+    trace_cpython = getset_replace(&PyFrame_Type, "f_trace", &trace_getset);
     locals_cpython = getset_replace(&PyFrame_Type, "f_locals", &locals_getset);
     lasti_cpython = getset_replace(&PyFrame_Type, "f_lasti", &lasti_getset);
     clear_cpython =
@@ -6766,7 +6808,7 @@ resume_eval(struct resume_s *st)
         *h = st->hidden.next;
     }
     if (st->written_base != NULL)
-        rec_resumed_end(rec_at(st->written_base));
+        rec_snapshots_drop(rec_at(st->written_base));
     Py_XDECREF(f);
     PyMem_Free(st);
     return result;
@@ -7534,7 +7576,7 @@ le_handoff_returned(long *sp, long *saved, long k)
             if (le_tracing_now(ts, le_record_code(rec, i)))
                 break;
         if (i > d) {
-            rec_tidy(held);
+            rec_snapshots_drop(held);
             return r;
         }
     }
