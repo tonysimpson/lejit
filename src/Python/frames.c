@@ -1392,6 +1392,14 @@ visited_key(const visited_frame_t *v)
     return ((long)v->base << 3) | visited_kept(v);
 }
 
+static le_frame_rec_t *
+rec_at(char *base);
+static le_gen_words_t *
+body_words(char *base);
+
+static long
+visited_first_key(const visited_frame_t *v);
+
 /* the visited real frame's object (borrowed), made if it has none, or
    NULL */
 static PyFrameObject *
@@ -1416,7 +1424,8 @@ visit_noted(const visited_frame_t *v, void *data)
 {
     struct noted_s *n = (struct noted_s *)data;
     if (v->rec != NULL && v->code == (PyObject *)le_pyframe_code(n->frame) &&
-        visited_key(v) == (long)le_pyframe_stack(n->frame)[NOTE_KEY]) {
+        (visited_key(v) == (long)le_pyframe_stack(n->frame)[NOTE_KEY] ||
+         visited_first_key(v) == (long)le_pyframe_stack(n->frame)[NOTE_KEY])) {
         n->found = *v;
         Py_INCREF(Py_True);
         return Py_True;
@@ -1426,6 +1435,8 @@ visit_noted(const visited_frame_t *v, void *data)
 
 static bool
 paused_visited(le_gen_words_t *w, PyCodeObject *co, visited_frame_t *v);
+static le_gen_words_t *
+first_words(char *first);
 
 /* the compiled frame, running now, that the frame object 'f' with a
    LOCALS_NOTE stands for, in *found; false if none is */
@@ -1450,10 +1461,14 @@ noted_paused(PyFrameObject *f, visited_frame_t *found)
 {
     long key = (long)le_pyframe_stack(f)[NOTE_KEY];
     le_gen_words_t *w = (le_gen_words_t *)(key >> 3);
-    return key > 0 && (key & 7) == 0 &&
-                   paused_visited(w, le_pyframe_code(f), found)
-               ? w
-               : NULL;
+    if (key <= 0 || (key & 7) != 0)
+        return NULL;
+    if (paused_visited(w, le_pyframe_code(f), found))
+        return w;
+    /* made while the body ran as a call */
+    w = first_words((char *)(key >> 3));
+    return w != NULL && paused_visited(w, le_pyframe_code(f), found) ? w
+                                                                     : NULL;
 }
 
 /* the compiled frame, running now or a generator's body paused, that the
@@ -1627,6 +1642,11 @@ struct le_frame_rec_s {
     /* the machine frame is a generator's body, its frame base on its tiny
        stack (generators.h:le_gen_top_t) */
     int body;
+    /* the frame base of a body run as a call (a coroutine started by its
+       await), where a snapshot of it was made: the snapshot's key, which
+       finds the body after it moves to a tiny stack (le_frame_moved), as
+       the record moves with it; else NULL */
+    char *first;
     /* that generator handed to ceval (gen_handoff_resumed): the real
        generator ceval runs, borrowed (it holds the tiny stack this record
        is found from), and whether ceval has its frame yet */
@@ -1681,6 +1701,32 @@ rec_at(char *base)
     for (r = le_frame_records; r != NULL; r = r->next)
         if (r->base == base)
             return r;
+    return NULL;
+}
+
+/* the key of a snapshot made of the visited frame, a body on its tiny
+   stack, while it ran as a call, or 0 */
+static long
+visited_first_key(const visited_frame_t *v)
+{
+    le_frame_rec_t *r;
+    if (le_frame_records == NULL || v->run != NULL ||
+        !on_tiny_stack(v->base) || (r = rec_at(v->base)) == NULL ||
+        r->first == NULL)
+        return 0;
+    return ((long)r->first << 3) | visited_kept(v);
+}
+
+/* the words of the generator whose body, run as a call at frame base
+   'first' when a snapshot of it was made, is on a tiny stack now, or
+   NULL */
+static le_gen_words_t *
+first_words(char *first)
+{
+    le_frame_rec_t *r;
+    for (r = le_frame_records; r != NULL; r = r->next)
+        if (r->first == first && r->body)
+            return body_words(r->base);
     return NULL;
 }
 
@@ -1773,7 +1819,7 @@ rec_tidy(le_frame_rec_t *r)
 {
     int k;
     if (r == NULL || r->taken || r->handoff_ret != NULL || r->gen != NULL ||
-        r->body || r->step_words != NULL)
+        r->body || r->first != NULL || r->step_words != NULL)
         return;
     for (k = 0; k <= LE_INLINE_DEPTH; k++)
         if (r->level[k].frame != NULL || r->level[k].written != NULL ||
@@ -3065,6 +3111,14 @@ emulate_frame(const visited_frame_t *v)
     if (co->co_stacksize >= NOTE_WORDS) {
         le_pyframe_stack(result)[NOTE_KIND] = LOCALS_NOTE;
         le_pyframe_stack(result)[NOTE_KEY] = (PyObject *)visited_key(v);
+        /* a body run as a call may move to a tiny stack, its record
+           with it, which keeps the key */
+        if (v->rec != NULL && v->run == NULL && is_body_code(co) &&
+            !on_tiny_stack(v->base)) {
+            le_frame_rec_t *r = rec_make(v->base);
+            if (r != NULL)
+                r->first = v->base;
+        }
     }
     return result;
 }
@@ -3879,14 +3933,22 @@ static PyGetSetDef lasti_getset = {NULL, (getter)frame_get_lasti};
    frame's shadow (shadow_begin) */
 static PyGetSetDef *locals_cpython;
 
+static PyFrameObject *
+noted_ceval_frame(PyFrameObject *f);
+
 static PyObject *
 frame_get_locals(PyFrameObject *frame, void *closure)
 {
     PyObject *locals;
+    PyFrameObject *ceval;
 #if LE_HAS_INTERPRETER_FRAME
     shadow_t sh;
     sh.f = NULL;
 #endif
+    /* a body's snapshot once ceval runs the body: the locals of the
+       frame ceval runs it in */
+    if (is_noted(frame) && (ceval = noted_ceval_frame(frame)) != NULL)
+        return frame_get_locals(ceval, closure);
 #ifdef PyFrameLocalsProxy_Check
     view_begin();
 #endif
@@ -8111,6 +8173,29 @@ paused_visited(le_gen_words_t *w, PyCodeObject *co, visited_frame_t *v)
     v->base = base;
     v->lasti = paused_lasti(r);
     return true;
+}
+
+/* the frame object ceval runs the body of a generator in, handed to it
+   from compiled code, that the snapshot 'f' with a LOCALS_NOTE was made
+   of while compiled code ran it (borrowed), or NULL */
+static PyFrameObject *
+noted_ceval_frame(PyFrameObject *f)
+{
+    long key = (long)le_pyframe_stack(f)[NOTE_KEY];
+    struct stack_find_s sf = {NULL, NULL};
+    frame_level_t *lv;
+    if (key <= 0 || (key & 7) != 0 || !is_body_code(le_pyframe_code(f)) ||
+        le_frame_records == NULL)
+        return NULL;
+    sf.w = first_words((char *)(key >> 3));
+    if (sf.w == NULL)
+        sf.w = (le_gen_words_t *)(key >> 3);
+    le_gen_stacks_each(stack_find, &sf);
+    if (sf.base == NULL || (lv = level_find(sf.base, 0)) == NULL ||
+        lv->frame == NULL || lv->frame == f ||
+        le_pyframe_code(lv->frame) != le_pyframe_code(f))
+        return NULL;
+    return lv->frame;
 }
 
 /* the frame base of the body of the generator whose words are 'w',

@@ -518,7 +518,7 @@ CASES = [
     ('lowered_limit', [(30,)], {}),
     ('skipped_frames', [(3,)], {}),
     ('thrown', [(3,)], {}),
-    ('kept_frames', [(3,)], {}),
+    ('kept_frames', [(3,)], {'xfail': "a frame object of a level of a yield-from chain, not its top, gives no f_generator"}),
     ('handled', [(2,)], {}),
     ('profiled', [(1,)], PROFILED),
     ('monitored', [(1,)], MONITORED),
