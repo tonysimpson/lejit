@@ -3057,28 +3057,33 @@ innermost_function(PyCodeObject *co, bool real)
     return visited_function(&v);
 }
 
+/* The frame object for the innermost compiled frame of code 'co' that an
+   exception passes through, for its traceback entry: a snapshot linked to
+   snapshots of its callers, made now, so that its f_back stays after the
+   frames return. The one the callee's entry linked to, made as the
+   exception left it, is this frame's as it is now, and is taken. */
 DEFINEFN PyFrameObject *
 psyco_traceback_frame(PyCodeObject *co, PyObject *globals)
 {
     visited_frame_t v;
-    PyFrameObject *f;
-    PyFunctionObject *func = NULL;
-    bool found = innermost_visited(&v, NULL) && v.code == (PyObject *)co;
-    if (found && (f = visited_kept_frame(&v, co)) != NULL) {
-        Py_INCREF(f);
-        return f;
+    PyFrameObject *f = NULL, *back;
+    PyObject *t, *e, *tb;
+    if (!innermost_visited(&v, NULL) || v.code != (PyObject *)co)
+        return psyco_build_pyframe(co, globals, NULL);
+    PyErr_Fetch(&t, &e, &tb);
+    if (tb != NULL && PyTraceBack_Check(tb) &&
+        (back = le_frame_object_back(((PyTracebackObject *)tb)->tb_frame)) !=
+            NULL &&
+        is_noted(back) && le_pyframe_code(back) == co &&
+        le_pyframe_stack(back)[NOTE_KEY] == (PyObject *)visited_key(&v)) {
+        Py_INCREF(back);
+        f = back;
     }
-    if (found)
-        func = v.run != NULL     ? glue_function(v.run)
-               : v.frame != NULL ? le_frame_function(v.frame)
-                                 : visited_function(&v);
-    f = psyco_build_pyframe(co, globals, func);
-    /* noted, so that its f_back is found while the frame runs */
-    if (f != NULL && found && co->co_stacksize >= NOTE_WORDS) {
-        le_pyframe_stack(f)[NOTE_KIND] = LOCALS_NOTE;
-        le_pyframe_stack(f)[NOTE_KEY] = (PyObject *)visited_key(&v);
-    }
-    return f;
+    if (f == NULL)
+        f = linked_frame(0, NULL);
+    PyErr_Clear();
+    PyErr_Restore(t, e, tb);
+    return f != NULL ? f : psyco_build_pyframe(co, globals, NULL);
 }
 
 DEFINEFN
