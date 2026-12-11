@@ -3537,6 +3537,11 @@ view_sync(PyFrameObject *f, int what)
         return lasti;
     if ((lv = running_level(f)) != NULL) {
         rec_tidy(lv->rec);
+#if !LE_HAS_INTERPRETER_FRAME
+        /* CPython reads the frame object's own words: they are given the
+           running frame's now */
+        fill_noted_locals(f);
+#endif
         return lasti;
     }
     if ((lv = live_level(f)) != NULL)
