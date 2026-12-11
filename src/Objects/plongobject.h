@@ -78,7 +78,7 @@ EXTERNFN int
 PsycoLong_MediumValue(PsycoObject *po, vinfo_t *v, vinfo_t **pval);
 /* the value of an int known to be one as a word, a new reference in *pw:
    a virtual int's word, a constant's value where it fits in a word, or a
-   real int's of up to two digits. 1; 0 on the path where it doesn't fit;
+   real int's where it fits. 1; 0 on the path where it doesn't;
    -1 on error or promotion */
 EXTERNFN int
 PsycoLong_Word(PsycoObject *po, vinfo_t *v, vinfo_t **pw);

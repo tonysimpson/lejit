@@ -11,8 +11,8 @@
  * virtual operand is its whole word instead, with no range test: + - *
  * with the processor's overflow test (only an overflow goes to the slot),
  * & | ^, the left side of >>, compares, and a dividend over a constant
- * divisor. Those take a constant that fits in a word and a real int of up
- * to two digits too (whole_word).
+ * divisor. Those take a constant or a real int that fits in a word too
+ * (whole_word).
  *
  * + - * unary - ~ + abs(), bool, / and ** are translated from
  * longobject.c with the word representation (below). Not translated: the
@@ -920,9 +920,45 @@ enum { OP_AND, OP_OR, OP_XOR, OP_LSHIFT, OP_RSHIFT };
 /* An int as a word in *pw, for operations exact on any word (& | ^, the
    left side of >>, compares, and + - * with their overflow test): a
    virtual int's or a run-time int's kept word, a constant's value if it
-   fits, or a run-time int of up to two digits read with no split and kept
-   as its word (whoever wants one digit range-tests a kept word). 1; 0 if
-   it doesn't fit (the caller falls back); -1 on error or promotion. */
+   fits, or a run-time int's where it fits: up to two digits read inline
+   with no split, more by a C call; kept as its word (whoever wants one
+   digit range-tests a kept word). 1; 0 if it doesn't fit (the caller falls
+   back); -1 on error or promotion. */
+/* a run-time int of more than two digits as a word, or LONG_MIN where it
+   doesn't fit (LONG_MIN itself is one too: it goes the slow way) */
+static long
+cimpl_long_wide_word(PyObject *v)
+{
+    int overflow;
+    long x = PyLong_AsLongAndOverflow(v, &overflow);
+    return overflow != 0 ? LONG_MIN : x;
+}
+
+/* whole_word of a run-time int of more than two digits: a C call, rarely
+   reached, and kept as its word as whole_word keeps one */
+static int
+wide_word(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
+{
+    condition_code_t cc;
+    vinfo_t *w = psyco_generic_call(po, cimpl_long_wide_word,
+                                    CfPure | CfReturnTypeLong, "v", v);
+    if (w == NULL)
+        return -1;
+    cc = integer_cmp_i(po, w, LONG_MIN, Py_NE);
+    if (cc == CC_ERROR) {
+        vinfo_decref(w, po);
+        return -1;
+    }
+    if (!runtime_condition_t(po, cc)) {
+        vinfo_decref(w, po);
+        return 0;
+    }
+    vinfo_incref(w);
+    vinfo_setitem(po, v, iLONG_VALUE, w);
+    *pw = w;
+    return 1;
+}
+
 static int
 whole_word(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
 {
@@ -951,7 +987,7 @@ whole_word(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
     if (cc == CC_ERROR)
         return -1;
     if (!runtime_condition_t(po, cc))
-        return 0;
+        return wide_word(po, v, pw);
 #if LE_HAS_LONG_VALUE
     size = psyco_get_const(po, v, LONG_lv_tag);
 #else
