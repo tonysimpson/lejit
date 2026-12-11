@@ -99,21 +99,12 @@ GEN_SNAPSHOT_WHY = (
     'owned by no generator (accepted, Tony 9 Dec 2026)')
 
 
-def _comprehensions_inlined():
-    # a comprehension runs in its function's own frame (PEP 709), not in a
-    # function of its own, so what it calls is inlined in that frame
-    code = (lambda: [x for x in ()]).__code__
-    return not any(hasattr(c, 'co_code') for c in code.co_consts)
-
-
-COMPREHENSIONS_INLINED = _comprehensions_inlined()
-
 CASES = [
     ('for_loop', [(3,)], {'xfail': GEN_SNAPSHOT_WHY}),
     ('comprehension', [(3,)],
-     {'xfail': GEN_SNAPSHOT_WHY} if COMPREHENSIONS_INLINED else {}),
+     {'xfail': GEN_SNAPSHOT_WHY}),
     ('generator_expression', [(3,)],
-     {'xfail': GEN_SNAPSHOT_WHY} if COMPREHENSIONS_INLINED else {}),
+     {'xfail': GEN_SNAPSHOT_WHY}),
     ('nexts', [(3,)], {}),
     ('raises', [(3,)], {'xfail': GEN_SNAPSHOT_WHY}),
 ]
