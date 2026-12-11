@@ -3368,28 +3368,17 @@ le_list_iter(le_compact_list_t *c)
     return (PyObject *)it;
 }
 
-/* one iterator kept for the next call, as CPython keeps freed objects */
-static block_iter_t *spare_iter = NULL;
-
 DEFINEFN PyObject *
 le_list_call_with(PyObject *fn, le_compact_list_t *c, PyObject *arg)
 {
     LE_VERIFY(le_verify_block((le_compact_t *)c, "list call"));
-    block_iter_t *it = spare_iter;
+    block_iter_t *it = (block_iter_t *)le_list_iter(c);
     PyObject *r;
-    if (it != NULL) {
-        spare_iter = NULL;
-        it->list = c;
-        it->index = 0;
-    }
-    else if ((it = (block_iter_t *)le_list_iter(c)) == NULL)
+    if (it == NULL)
         return NULL;
     r = PyObject_CallFunctionObjArgs(fn, (PyObject *)it, arg, NULL);
     it->list = NULL;
-    if (Py_REFCNT(it) == 1 && spare_iter == NULL)
-        spare_iter = it;
-    else
-        Py_DECREF(it);
+    Py_DECREF(it);
     return r;
 }
 

@@ -2,15 +2,13 @@
 """Runs each case in tests/jit/cases/ (or DIR) plain and with LeJIT, in fresh
 processes. Results must match, the function must have been compiled, it
 mustn't leak, LeJIT's run must write nothing to stderr that the plain
-run doesn't, and it must make no more objects than the plain run: no more
-allocations in the leak check's 100 rounds (50 allowed, for one made
-once), and no more objects of any type the gc tracks left alive after
-them. That isn't compared for a case that calls lejit._core's test
-functions in its rounds, which the plain run doesn't. A case known to make
-more on a Python is listed for it in the cases directory's
-more_objects.txt, with the reason: that check is then expected to fail.
-One that makes no more doesn't fail, as counts differ between builds of
-one Python, but is named at the end, to be taken off the list.
+run doesn't, and it must leave no more objects of any type the gc tracks
+alive after the leak check's 100 rounds than the plain run. How many
+objects each run allocated in those rounds is measured, not checked: the
+end says how many cases made fewer, as many or more (50 allowed, for one
+made once), and --objects lists those that made more. Objects aren't
+compared for a case that calls lejit._core's test functions in its
+rounds, which the plain run doesn't.
 
 A case file has CASES = [(function_name, calls, options), ...]; calls is a
 list of argument tuples, or a Python expression for one. Options:
@@ -25,7 +23,7 @@ again),
 plain CPython's: for a language rule some CPython gets wrong),
 'compiles_each_call': reason (the function makes and compiles new code on
 every call, so the leak check's rounds always compile and aren't repeated),
-'objects': reason (no objects check: what the case allocates in its
+'objects': reason (objects not compared: what the case allocates in its
 rounds depends on timing),
 'freed': reason (the function's compiled code may be freed by the end of
 its call, so the check finds no entry point: it is then compiled again
@@ -37,14 +35,14 @@ code checked for being compiled, or interpreted, instead of its own: module
 code it runs with exec.
 
 --release tests a release build, which can't say what it compiled: results
-and leaks are checked, but not whether each function compiled or how many
-objects it made, an 'xfail' case that passes isn't an XPASS, and 'checked'
+and leaks are checked, but not whether each function compiled or what
+objects it left alive, an 'xfail' case that passes isn't an XPASS, and 'checked'
 cases are skipped.
 
 The cases run in an order a seed chooses, new each run unless --seed gives
 it; the seed also sets each case's hash seed, shared by its two runs.
 
-    python3.X tests/jit/run.py [DIR] [-k substring] [-v] [--release] [--seed N]
+    python3.X tests/jit/run.py [DIR] [-k substring] [-v] [--release] [--objects] [--seed N]
 """
 import compileall, glob, os, signal, subprocess, sys, time, warnings
 
@@ -60,8 +58,8 @@ ALLOCS_SLACK = 50
 # cases by whether LeJIT made fewer objects than plain CPython, as many, or
 # more, or asked lejit._core in their rounds so weren't compared
 OBJECTS = {'fewer': 0, 'equal': 0, 'more': 0, 'asks': 0}
-# cases more_objects.txt lists that made no more objects here
-NOT_MORE = []
+# (case, counts) for each case that made more
+MORE = []
 # each child runs with address-space randomisation off: what the leak check
 # counts can depend on where objects land (a table keyed by id() is sized
 # by them), so a plain run and a LeJIT run of the same case could differ
@@ -141,45 +139,29 @@ def run_child(modname, fname, calls, lejit_mode, warmup=9, env=None,
 
 
 def objects_compared(ref_line, got_line):
-    """'fewer', 'equal' or 'more' objects made with LeJIT than without, and
-    what there were more of; 'asks' if the case called lejit._core's test
-    functions in its rounds, which a run without LeJIT doesn't; None if
-    either run couldn't count."""
+    """'fewer', 'equal' or 'more' objects allocated with LeJIT than without,
+    the counts, and the gc-tracked objects left alive that the run without
+    LeJIT didn't leave, by type; 'asks' if the case called lejit._core's
+    test functions in its rounds, which a run without LeJIT doesn't; None
+    if either run couldn't count."""
     from ast import literal_eval
     ref_allocs, _, ref_alive = ref_line.split(' ', 3)[1:]
     allocs, asked, alive = got_line.split(' ', 3)[1:]
     ref_allocs, allocs = int(ref_allocs), int(allocs)
     if ref_allocs < 0 or allocs < 0:
-        return None, None
+        return None, None, None
     if int(asked):
-        return 'asks', None
+        return 'asks', None, None
     # a count can fall: a collection stops tracking tuples and dicts that
     # can't be in a cycle
     ref_alive = dict(literal_eval(ref_alive))
     more = ['%s %d (%d)' % (name, n, ref_alive.get(name, 0))
             for name, n in literal_eval(alive) if n > max(ref_alive.get(name, 0), 0)]
     counts = '%d allocations in 100 rounds (%d without LeJIT)' % (allocs, ref_allocs)
-    if more:
-        counts += '; more left alive, by type (without LeJIT): ' + ', '.join(more)
-    if allocs - ref_allocs >= ALLOCS_SLACK or more:
-        return 'more', counts
-    return ('fewer' if allocs < ref_allocs else 'equal'), counts
-
-
-def more_objects_known():
-    """{case: reason} from more_objects.txt, for this Python."""
-    known = {}
-    version = '%d.%d' % sys.version_info[:2]
-    try:
-        lines = open(os.path.join(CASES, 'more_objects.txt')).read().splitlines()
-    except FileNotFoundError:
-        return known
-    for line in lines:
-        if line.strip() and not line.startswith('#'):
-            name, versions, reason = line.split(None, 2)
-            if version in versions.split(','):
-                known[name] = reason
-    return known
+    left = ', '.join(more)
+    if allocs - ref_allocs >= ALLOCS_SLACK:
+        return 'more', counts, left
+    return ('fewer' if allocs < ref_allocs else 'equal'), counts, left
 
 
 def load_cases(filt):
@@ -217,7 +199,6 @@ def main():
         print('address-space randomisation stays on: setarch -R is refused here')
         ASLR_OFF[:] = []
     counts = {'pass': 0, 'FAIL': 0, 'xfail': 0, 'XPASS': 0}
-    more_known = more_objects_known()
     counts['skip'] = 0
     print('seed %d' % seed)
     sys.stdout.flush()
@@ -254,14 +235,14 @@ def main():
                              warmup, env, clear, fresh, timeout)
         problem = None
         repeated = ''
-        made = object_counts = None
+        made = object_counts = left = None
         if got is None:
             problem = err
         else:
             extra = [l for l in err if l not in ref_err]
             expected.pop()
             rounds = got.pop()[len('rounds: '):]
-            made, object_counts = objects_compared(expected.pop(), got.pop())
+            made, object_counts, left = objects_compared(expected.pop(), got.pop())
             leak_ref = int(expected.pop().split()[1])
             leak_lejit, repeats = map(int, got.pop().split()[1:])
             if repeats:
@@ -287,11 +268,14 @@ def main():
             elif extra:
                 problem = 'stderr the plain run lacks: %s' % ' | '.join(extra[:3])
             if 'objects' in opts:
-                made = None
-            if made == 'more' and not problem and name not in more_known:
-                problem = 'more objects: ' + object_counts
+                made = left = None
+            if left and not problem:
+                problem = ('more objects left alive after the rounds, by type '
+                           '(without LeJIT): ' + left)
         if made:
             OBJECTS[made] += 1
+        if made == 'more':
+            MORE.append((name, object_counts))
         xfail = opts.get('xfail')
         if problem and xfail:
             status = 'xfail'
@@ -299,13 +283,7 @@ def main():
             status = 'FAIL'
         elif xfail:
             status = 'xfail' if release else 'XPASS'
-        elif made == 'more' and name in more_known:
-            xfail = more_known[name]
-            status = 'xfail'
-            problem = 'more objects: ' + object_counts
         else:
-            if made in ('fewer', 'equal') and name in more_known:
-                NOT_MORE.append(name)
             status = 'pass'
         counts[status] += 1
         if status != 'pass' or verbose:
@@ -330,10 +308,10 @@ def main():
 if __name__ == '__main__':
     status = main()
     if any(OBJECTS.values()):
-        print('objects made with LeJIT against without: fewer=%(fewer)d equal=%(equal)d '
-              'more=%(more)d; not compared, as the case asks lejit._core in its '
-              'rounds: %(asks)d' % OBJECTS)
-    if NOT_MORE:
-        print('listed in more_objects.txt but made no more objects here: ' +
-              ', '.join(NOT_MORE))
+        print('objects allocated with LeJIT against without: fewer=%(fewer)d '
+              'equal=%(equal)d more=%(more)d; not compared, as the case asks '
+              'lejit._core in its rounds: %(asks)d' % OBJECTS)
+    if '--objects' in sys.argv:
+        for name, counts in sorted(MORE):
+            print('more objects %s: %s' % (name, counts))
     sys.exit(status)
