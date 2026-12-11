@@ -418,3 +418,15 @@ CASES = [
     ('run_clear_running', [(2,)], {}),
     ('many_constants', [(20,)], {'xfail': INLINED_SNAPSHOT_WHY}),
 ]
+
+# accepted differences of snapshot frames (snapshot_frames.py)
+from snapshot_frames import marked, IDENTITY, MADE_THEN, HELD, FUNCTION
+CASES = marked(CASES, {
+    'run_back_same': IDENTITY,
+    'run_caller_seen': IDENTITY,
+    'run_caught_returned': IDENTITY,
+    'run_caught_then_asked': IDENTITY,
+    'run_me_twice': IDENTITY,
+    'run_raise_here': IDENTITY,
+    'run_store_extra': IDENTITY,
+})

@@ -3118,9 +3118,9 @@ emulate_frame(const visited_frame_t *v)
     }
     if ((result = kept_frame(v)) != NULL)
         return result;
-    result = psyco_build_pyframe(co, visited_globals(v),
-                                 v->frame != NULL ? le_frame_function(v->frame)
-                                                  : visited_function(v));
+    result = psyco_build_pyframe(
+        co, visited_globals(v),
+        v->frame != NULL ? le_frame_function(v->frame) : visited_function(v));
     if (result == NULL)
         OUT_OF_MEMORY();
     le_frame_set_lasti(le_frame_of(result), le_lasti_of(v->lasti));
@@ -3408,8 +3408,7 @@ visit_back_frame(const visited_frame_t *v, void *data)
             b->found = v->run == b->root;
         else if (b->frame == NULL)
             b->found = v->rec != NULL && v->code == (PyObject *)b->co &&
-                       v->base == b->base &&
-                       visited_kept(v) == b->kept;
+                       v->base == b->base && visited_kept(v) == b->kept;
         else
             b->found = v->frame != NULL && v->frame == le_frame_of(b->frame);
         return NULL;
@@ -9246,8 +9245,7 @@ le_gen_frames_end(le_gen_words_t *w, bool cleared)
         int k;
         for (k = 0; k <= LE_INLINE_DEPTH; k++) {
             frame_level_t *lv = &fr->level[k];
-            if (lv->frame != NULL && !lv->resumed &&
-                Py_REFCNT(lv->frame) > 1)
+            if (lv->frame != NULL && !lv->resumed && Py_REFCNT(lv->frame) > 1)
                 level_final_locals(lv);
         }
     }

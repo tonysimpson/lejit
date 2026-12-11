@@ -291,27 +291,13 @@ def comprehensions(n):
     return out
 
 
-def _comprehensions_inlined():
-    # a comprehension runs in its function's own frame (PEP 709), not in a
-    # function of its own, so what it calls is inlined in that frame
-    code = (lambda: [x for x in ()]).__code__
-    return not any(hasattr(c, 'co_code') for c in code.co_consts)
-
-
-COMPREHENSIONS_INLINED = _comprehensions_inlined()
-
-GEN_SNAPSHOT_WHY = (
-    'A frame of a generator compiled into its loop is a snapshot '
-    'owned by no generator (accepted, Tony 9 Dec 2026)')
-
 CASES = [
     ('parsing', [(0,), (1,), (7,)], {}),
     ('exc_info_seen', [(4,)], {}),
     ('handler_raises', [(4,)], {}),
     ('with_exits', [(4,)], {}),
     ('pep479', [(5,)], {}),
-    ('frames_in_handler', [(3,)],
-     {'xfail': GEN_SNAPSHOT_WHY} if COMPREHENSIONS_INLINED else {}),
+    ('frames_in_handler', [(3,)], {}),
     ('consumer_raises', [(4,)], {}),
     ('returns_through_finally', [(0,), (3,)], {}),
     ('loop_in_try', [(0,), (4,)], {}),

@@ -123,3 +123,10 @@ CASES = [
     ('kept_after_return', [()], {}),
     ('watched', [(4,)], {}),
 ]
+
+# accepted differences of snapshot frames (snapshot_frames.py)
+from snapshot_frames import marked, IDENTITY, MADE_THEN, HELD, FUNCTION
+CASES = marked(CASES, {
+    'closure_seen': FUNCTION,
+    'watched': FUNCTION,
+})

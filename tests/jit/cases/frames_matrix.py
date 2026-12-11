@@ -258,3 +258,14 @@ CASES = [
     ('kind_catching', [(3,)], {}),
     ('kind_resumed', [(3,)], {}),
 ]
+
+# accepted differences of snapshot frames (snapshot_frames.py)
+from snapshot_frames import marked, IDENTITY, MADE_THEN, HELD, FUNCTION
+CASES = marked(CASES, {
+    'kind_callee': IDENTITY,
+    'kind_catching': IDENTITY,
+    'kind_frameless': IDENTITY,
+    'kind_from_ceval': IDENTITY,
+    'kind_gen_from_c': IDENTITY,
+    'kind_gen_record': IDENTITY,
+})

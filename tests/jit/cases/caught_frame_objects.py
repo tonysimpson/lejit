@@ -44,3 +44,9 @@ def exceptions(n):
 CASES = [
     ('exceptions', [(20,)], CHECKED),
 ]
+
+# accepted differences of snapshot frames (snapshot_frames.py)
+from snapshot_frames import marked, IDENTITY, MADE_THEN, HELD, FUNCTION
+CASES = marked(CASES, {
+    'exceptions': IDENTITY,
+})

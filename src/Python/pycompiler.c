@@ -1743,7 +1743,7 @@ end_local_readable(PsycoObject *po, vinfo_t *v)
 }
 
 /* an exception raised now is caught in this frame, whose handler, at
-   *handler, may see it */
+ *handler, may see it */
 static bool
 caught_here(PsycoObject *po, int *handler)
 {
@@ -2007,9 +2007,9 @@ cimpl_reraise_place(PyCodeObject *code, int pos, int lineno)
 static void
 reraise_place(PsycoObject *po, int pos)
 {
-    if (po->pr.inline_depth || !(po->pr.co->co_flags & (CO_GENERATOR |
-                                                        CO_COROUTINE |
-                                                        CO_ASYNC_GENERATOR)))
+    if (po->pr.inline_depth ||
+        !(po->pr.co->co_flags &
+          (CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR)))
         return;
     psyco_generic_call(po, cimpl_reraise_place, CfNoReturnValue, "lll",
                        (long)po->pr.co, (long)pos,
@@ -2053,9 +2053,9 @@ traceback_at(PsycoObject *po, int lasti)
 
     if (PycException_Is(po, &ERtPython)) {
         /* Python exception is actually set at run-time */
-        if (psyco_generic_call(po, cimpl_rt_traceback, CfNoReturnValue,
-                               "lvll", (long)po->pr.co, LOC_GLOBALS,
-                               (long)lasti, (long)lineno) != NULL &&
+        if (psyco_generic_call(po, cimpl_rt_traceback, CfNoReturnValue, "lvll",
+                               (long)po->pr.co, LOC_GLOBALS, (long)lasti,
+                               (long)lineno) != NULL &&
             locals_wanted_now(po))
             traceback_locals(po, NULL);
     }
@@ -2063,10 +2063,9 @@ traceback_at(PsycoObject *po, int lasti)
         /* We only have a virtual-time exception (not set in Python),
            so we build po->pr.tb without actually setting it either. Out of
            memory, the MemoryError replaces it. */
-        vinfo_t *tb =
-            psyco_generic_call(po, cimpl_vt_traceback, CfCommonNewRefPyObject,
-                               "lvll", (long)po->pr.co, LOC_GLOBALS,
-                               (long)lasti, (long)lineno);
+        vinfo_t *tb = psyco_generic_call(
+            po, cimpl_vt_traceback, CfCommonNewRefPyObject, "lvll",
+            (long)po->pr.co, LOC_GLOBALS, (long)lasti, (long)lineno);
         vinfo_xdecref(po->pr.tb, po);
         po->pr.tb = tb;
         if (tb != NULL && locals_wanted_now(po))
