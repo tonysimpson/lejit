@@ -108,3 +108,11 @@ CASES = [
     ('compiled_callee', [(3, False), (3, True)], {}),
     ('task_freed', [(2, '_PyTask'), (2, '_CTask')], {}),
 ]
+
+# accepted differences of snapshot frames (snapshot_frames.py)
+from snapshot_frames import marked, IDENTITY, MADE_THEN, DEAD, ENDED, FUNCTION
+CASES = marked(CASES, {
+    'compiled_callee': ENDED,
+    'entered_from_c': ENDED,
+    'task_freed': MADE_THEN,
+})

@@ -449,3 +449,9 @@ CASES = [
     ('wrong_count', [(2,)], {}),
     ('methods', [(3,)], {}),
 ]
+
+# accepted differences of snapshot frames (snapshot_frames.py)
+from snapshot_frames import marked, DEAD
+CASES = marked(CASES, {
+    'traceback_cells': DEAD,
+})

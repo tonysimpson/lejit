@@ -306,3 +306,9 @@ CASES = [
     ('replaced', [(5,)], {}),
     ('traced', [(3,)], {}),
 ]
+
+# accepted differences of snapshot frames (snapshot_frames.py)
+from snapshot_frames import marked, DEAD
+CASES = marked(CASES, {
+    'error_traceback': DEAD,
+})

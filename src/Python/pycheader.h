@@ -182,9 +182,6 @@ typedef struct {
                              what may be a frame-locals proxy */
     char resume_pending;  /* test for tracing at the next instruction: after
                              an inlined frame's return, or at a handler */
-    char frame_obj_taken; /* the frame's exit took ownership of its
-                             frame objects (pycompiler.c:frame_obj_exit),
-                             which it lets go once its locals have gone */
     char return_tagged;   /* the frame is on its way out
                              (pycompiler.c:exit_function): its calls get
                              no record, so a walk doesn't see it */

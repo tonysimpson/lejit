@@ -583,7 +583,6 @@ gen_start_inline(code_t *code, code_t *slow)
     MOV_R_O(REG_X64_R10, REG_X64_RSI, CODE_EXTRA_AT(body_depth));
     SUB_R_R(REG_X64_RCX, REG_X64_R10);
     MOV_O_R(REG_X64_R9, GEN_TOP_AT(sp), REG_X64_RCX);
-    MOV_O_I32(REG_X64_R9, -LE_GEN_FRAME_DEPTH, 0); /* frame_obj */
     /* slot by slot down from slot 0 (LE_GEN_LOCAL): the parameters,
        taken from the block */
     LEA_R_O(REG_X64_RAX, REG_X64_R9, -LE_GEN_FRAME_DEPTH - (long)sizeof(long));
@@ -796,11 +795,6 @@ write_stub_trampoline(PsycoObject *po, bool respawn)
     MOV_R_R(REG_X64_RSP, REG_X64_R12);
     SUB_R_R(REG_X64_RSP, REG_X64_R10);
     END_SHORT_JUMP(0);
-    /* the word below the stack pointer is left as it is: it is the
-       frame_obj word's slot of a frame that hasn't reserved it yet
-       (codegen.h:psyco_emit_header), which the compile's C entry stores
-       in where it is unset (dispatcher.c:stub_word_enter) */
-    LEA_R_O(REG_X64_RSP, REG_X64_RSP, -(long)sizeof(long));
     for (i = 0; i < LE_STUB_SAVED_REGS; i++) PUSH_R(le_stub_saved_regs[i]);
     SUB_R_I8(REG_X64_RSP, LE_STUB_XMM_AREA);
     for (i = 0; i < 7; i++) MOVSD_O_XMM(REG_X64_RSP, 8 * i, 8 + i);
@@ -812,7 +806,7 @@ write_stub_trampoline(PsycoObject *po, bool respawn)
     MOV_R_R(REG_X64_RDX, REG_X64_R10);
     ADD_R_R(REG_X64_RDX, REG_X64_RSP);
     LEA_R_O(REG_X64_RDX, REG_X64_RDX,
-            (LE_STUB_SAVED_REGS + 1) * (long)sizeof(long) + LE_STUB_XMM_AREA);
+            LE_STUB_SAVED_REGS * (long)sizeof(long) + LE_STUB_XMM_AREA);
     MOV_R_R(REG_X64_RDI, REG_X64_R11); /* the stub's record */
     /* the C call on the thread's stack, below the resume's return
        address for a body, whose place is in the word below the stack
@@ -863,7 +857,6 @@ write_stub_trampoline(PsycoObject *po, bool respawn)
     XOR_R_R(REG_X64_R10, REG_X64_R10);
     END_SHORT_JUMP(3);
     for (i = LE_STUB_SAVED_REGS; i--;) POP_R(le_stub_saved_regs[i]);
-    LEA_R_O(REG_X64_RSP, REG_X64_RSP, sizeof(long));
     TEST_R_R(REG_X64_R10, REG_X64_R10);
     BEGIN_SHORT_COND_JUMP(4, CC_E);
     MOV_R_R(REG_X64_RSP, REG_X64_R10);

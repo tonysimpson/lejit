@@ -653,3 +653,10 @@ CASES = [
     ('coro_send', [(1,)], {}),
     ('in_thread', [(20,)], {}),
 ]
+
+# accepted differences of snapshot frames (snapshot_frames.py)
+from snapshot_frames import marked, IDENTITY
+CASES = marked(CASES, {
+    'frames': IDENTITY,
+    'tracebacks': IDENTITY,
+})

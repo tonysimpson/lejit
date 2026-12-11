@@ -449,3 +449,9 @@ def arguments_freed(n):
 
 
 CASES.append(('arguments_freed', [(1,)], {}))
+
+# accepted differences of snapshot frames (snapshot_frames.py)
+from snapshot_frames import marked, DEAD
+CASES = marked(CASES, {
+    'traceback_frames': DEAD,
+})

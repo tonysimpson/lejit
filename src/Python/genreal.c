@@ -587,6 +587,7 @@ le_gen_ended(le_gen_top_t *top)
 {
     uintptr_t after = ((real_tail_t *)top->owner)->real;
     PyObject *g;
+    le_frame_body_ended((char *)top);
     if (!(after & LE_COMPACT_TAG))
         return;
     g = (PyObject *)(after - LE_COMPACT_TAG);

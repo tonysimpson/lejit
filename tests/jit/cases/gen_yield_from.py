@@ -484,3 +484,9 @@ CASES = [
     ('exception_state', [(1,)], {}),
     ('end_locals', [(2,)], {}),
 ]
+
+# accepted differences of snapshot frames (snapshot_frames.py)
+from snapshot_frames import marked, DEAD
+CASES = marked(CASES, {
+    'end_locals': DEAD,
+})

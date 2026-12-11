@@ -197,3 +197,9 @@ CASES = [
     ('coroutine_raises_inlined', [(3,)], {}),
     ('builtins_replaced', [(20,)], {}),
 ]
+
+# accepted differences of snapshot frames (snapshot_frames.py)
+from snapshot_frames import marked, DEAD
+CASES = marked(CASES, {
+    'traceback_locals': DEAD,
+})

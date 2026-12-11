@@ -557,8 +557,8 @@ direct_xobj_vinfo(vinfo_t *vi, char *data);
    direct_xobj_vinfo, however many places, nested ones too, hold its
    vinfo_t: a frame handed to ceval holds one object there. A begin
    inside another's scope does nothing: what is built is kept until the
-   outer one ends. psyco_direct_once_put gives 'vi' the object 'o' (borrowed), one a read
-   built before. */
+   outer one ends. psyco_direct_once_put gives 'vi' the object 'o' (borrowed),
+   one a read built before. */
 EXTERNFN int
 psyco_direct_once_begin(void);
 EXTERNFN void

@@ -14,49 +14,40 @@
 #include "../mechanisms/frames.h"
 #include "../segments.h"
 
-/* The record of the frame objects of a running compiled machine frame and
-   the frames inlined in it, which its frame_obj word points to
-   (codegen.h:psyco_frame_obj_word; frames.c). */
+/* The record of the frame objects and written values of a running
+   compiled machine frame and the frames inlined in it (frames.c), found
+   by its frame base on the list of every record, le_frame_records (NULL
+   while there is none). */
 typedef struct le_frame_rec_s le_frame_rec_t;
-/* Called from a compiled frame's exit whose frame_obj word 'word' is set
-   (pycompiler.c:frame_obj_exit), as CPython's frame takes ownership of its
-   frame object as it is cleared: each object asked for gets the frame's
-   final locals, through the map of this call, and 'place' (bytes, or -1)
-   as its instruction, is linked to its caller if it outlives the call,
-   and no longer runs; the record goes and the word is NULL. */
+EXTERNVAR le_frame_rec_t *le_frame_records;
+/* the frame of frame base 'base', a generator's or coroutine's body,
+   ends: its record goes, if it has one, its frame objects let go */
 EXTERNFN void
-le_frame_take_ownership(le_frame_rec_t **word, long place);
-/* after it, once the frame's locals are gone: the frame objects that
-   don't outlive the frame go, which hold copies of its locals; the
-   record goes, and the word is NULL */
-EXTERNFN void
-le_frame_release(le_frame_rec_t **word);
-/* a machine frame moved from frame base 'old' to 'base' */
+le_frame_body_ended(char *base);
+/* a machine frame moved from frame base 'old' to 'base': a body's tiny
+   stack moved, or a coroutine's body run as a call carried over to its
+   body on a tiny stack, where it pauses (generators.h:le_gen_pause_new) */
 EXTERNFN void
 le_frame_moved(char *old, char *base);
-/* The frame objects made for the machine frame of frame base 'old', a
-   coroutine's body run as a call, carried over to its body on its tiny
-   stack of frame base 'base', where it pauses (generators.h:
-   le_gen_pause_new): the record moves to that body's frame_obj word,
-   and the call's word is emptied, so its exit takes none of it */
+/* The frame object of the innermost compiled frame, of code 'co', if it
+   is a generator's or coroutine's body that keeps its own (its
+   generator's); a new reference, or NULL: every other frame's is a
+   snapshot made for each request. */
+EXTERNFN PyFrameObject *
+psyco_innermost_frame(PyCodeObject *co);
+/* The frame object of a traceback entry for the innermost compiled frame,
+   of code 'co' in 'globals': a body's own (psyco_innermost_frame), else a
+   snapshot made now, whose f_back is found when asked while the frame
+   runs. A new reference, or NULL. */
+EXTERNFN PyFrameObject *
+psyco_traceback_frame(PyCodeObject *co, PyObject *globals);
+/* An exception leaves compiled code of code 'co' at an entry from ceval or
+   C, for the real frame 'back' (NULL if none): the frame of its newest
+   traceback entry, the entry's own, has left the call, and gets 'back''s
+   frame object as f_back, where no compiled code goes on to make an entry
+   that links it (psyco_frame_link_callee). */
 EXTERNFN void
-le_frame_carried(char *old, char *base);
-/* The frame object standing for the innermost compiled frame, running
-   code 'co' in 'globals' and making the current C call: the real frame
-   LeCode_Run runs, or the one asked for already. If it has none, 'make'
-   and its frame_obj word 'word' given (it catches the exception), one
-   made now, held by the record in that word. A new reference, or
-   NULL. */
-EXTERNFN PyFrameObject *
-psyco_innermost_frame(PyCodeObject *co, PyObject *globals,
-                      le_frame_rec_t **word, int make);
-/* the frame object of the innermost frame inlined in the innermost
-   compiled frame, of code 'co' in 'globals', made now if need be: a
-   generator compiled into its consumer's loop that catches an exception,
-   whose traceback's frame is the one Python asks for in the handler. A
-   new reference, or NULL. */
-EXTERNFN PyFrameObject *
-psyco_inline_frame_kept(PyCodeObject *co, PyObject *globals);
+psyco_traceback_left(PyThreadState *ts, PyCodeObject *co, le_frame_t *back);
 /* the compact blocks that this thread's compiled frames hold across the
    calls they are in, locals and value stack, made real through their
    maps: for the gc functions that list objects (compact.c) */
@@ -85,7 +76,7 @@ psyco_innermost_function(PyCodeObject *co);
 struct resume_s;
 EXTERNFN struct resume_s *
 psyco_resume_begin(PyCodeObject *co, PyObject *globals, PyObject *builtins,
-                   long nvalues, le_frame_rec_t **word, long frame);
+                   long nvalues, long frame);
 EXTERNVAR const long psyco_resume_values_offset;
 EXTERNFN void
 psyco_resume_values(struct resume_s *st, long n);
@@ -93,12 +84,6 @@ psyco_resume_values(struct resume_s *st, long n);
 EXTERNFN void
 psyco_resume_block(struct resume_s *st, long type, long handler, long level);
 #endif
-/* A compiled frame catching an exception whose traceback's frame is 'f':
-   where the frame has no frame object yet, 'f' is its own from then on,
-   held by its frame_obj word 'word', so that it gets the locals the call
-   ends with, as CPython's frame is the traceback's */
-EXTERNFN void
-psyco_frame_catch(PyFrameObject *f, le_frame_rec_t **word);
 EXTERNFN void
 psyco_frame_link_callee(PyFrameObject *callee, PyFrameObject *f);
 #if LE_HAS_INTERPRETER_FRAME
@@ -133,14 +118,6 @@ psyco_call_lasti(PyCodeObject *co, int pos);
 /* the frame 'f' has just run and outlives its call (le_frame_outlives) */
 EXTERNFN void
 psyco_frame_returned(le_frame_t *f);
-/* the real frame object 'f', if compiled code runs it, keeps the locals
-   its run ends with */
-EXTERNFN void
-psyco_frame_stands(PyFrameObject *f);
-/* the same for 'back', if it has a frame object something else holds too:
-   a frame that called from it may have outlived its call */
-EXTERNFN void
-psyco_frame_back_stands(le_frame_t *back);
 /* a frame whose caller is 'back' is called from a compiled callee or
    inlined frame of the real frame 'back' */
 EXTERNFN int
@@ -532,16 +509,6 @@ psyco_direct_calls_size(const char *lo, const char *hi,
                         const le_direct_entry_t *e);
 #endif
 
-/* f_localsplus[start...] = values (up to count, within the frame's
-   locals), each with a new reference: the locals of a compiled frame, put
-   into the frame of its traceback entry, or a frame object whose words
-   no compiled code reads (frames.c:view_sync). NULL clears a slot (an
-   unbound local); LE_LOCAL_UNKNOWN leaves it. */
-#define LE_LOCAL_UNKNOWN ((PyObject *)1)
-EXTERNFN void
-psyco_frame_write_locals(PyFrameObject *f, int start, PyObject **values,
-                         int count);
-
 /* _warnings.warn's C function, and a call of 'warn', one of its function
    objects, with the compiled frames current as warn walks them */
 EXTERNVAR PyCFunction le_c_warn;
@@ -583,9 +550,9 @@ EXTERNVAR code_t *le_handoff_stub;
 
 /* A generator's frames (frames.c, "Generators"). le_gen_body_frame: the
    frame object of the body of a started, unfinished generator whose words
-   are 'w', of the function 'func', the same object until the body ends,
-   kept by its frame_obj word; a new reference, or NULL (with an exception,
-   or none where there is no frame to give). */
+   are 'w', of the function 'func': a snapshot of it, running or paused;
+   a new reference, or NULL (with an exception, or none where there is no
+   frame to give). */
 struct le_gen_words_s;
 EXTERNFN PyFrameObject *
 le_gen_body_frame(struct le_gen_words_s *w, PyFunctionObject *func);

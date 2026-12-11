@@ -157,6 +157,8 @@ LeCode_Run(PyThreadState *tstate, PyObject *codebuf, le_frame_t *f)
     run_leave(tstate, &fr, &depth, popped ? NULL : f);
     if (popped)
         return result;
+    if (result == NULL)
+        psyco_traceback_left(tstate, le_frame_code(f), le_frame_back(f));
 #if LE_HAS_EVAL_FRAME_POPS
     /* before le_frame_finish pops it */
     if (le_frame_outlives(f) != NULL)
@@ -204,6 +206,9 @@ le_run_frameless(PyThreadState *tstate, PyObject *codebuf,
             psyco_complete_frame(le_frame_current(tstate)), func);
     }
     run_leave(tstate, &fr, &depth, NULL);
+    if (result == NULL)
+        psyco_traceback_left(tstate, (PyCodeObject *)func->func_code,
+                             le_frame_current(tstate));
     for (i = 0; i < nargs; i++) Py_XDECREF(args[i]);
     Py_DECREF(func);
     return result;
@@ -734,14 +739,8 @@ LeFunc_Eval(PyThreadState *tstate, le_frame_t *frame, int throwflag)
     else if (psyco_frame_called_from_callee(le_frame_current(tstate)))
         result = eval_from_callee(tstate, frame, throwflag);
 #endif
-    else {
+    else
         result = original_eval_frame(tstate, frame, throwflag);
-#if LE_HAS_EVAL_FRAME_POPS
-        /* ceval has popped the frame, giving one that outlives it its
-           caller's frame object */
-        psyco_frame_back_stands(le_frame_current(tstate));
-#endif
-    }
 #if !LE_HAS_EVAL_FRAME_POPS
     /* where the frame is popped by now, LeCode_Run did this before */
     if (le_frame_outlives(frame) != NULL)

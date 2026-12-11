@@ -221,3 +221,13 @@ CASES = [
     ('listed', [()], {}),
     ('at_return', [()], {}),
 ]
+
+# accepted differences of snapshot frames (snapshot_frames.py): where a
+# frame's f_locals is a dict kept on the frame object (no PEP 667 proxy),
+# a new frame object per request drops the dict, and what it held, sooner
+from snapshot_frames import marked, IDENTITY
+if isinstance((lambda: sys._getframe().f_locals)(), dict):
+    CASES = marked(CASES, {
+        'peeked': IDENTITY,
+        'listed': IDENTITY,
+    })

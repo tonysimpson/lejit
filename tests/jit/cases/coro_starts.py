@@ -650,3 +650,15 @@ CASES = [
     ('handler_resumed', [(1,)], {}),
     ('suspended_referents', [(1,)], {}),
 ]
+
+# accepted differences of snapshot frames (snapshot_frames.py)
+from snapshot_frames import marked, IDENTITY
+CASES = marked(CASES, {
+    'handler_resumed': IDENTITY,
+    'origins': IDENTITY,
+    'realised': IDENTITY,
+})
+
+# where frames have no f_generator, the case gets None either way
+if hasattr(types.FrameType, 'f_generator'):
+    CASES = marked(CASES, {'frame_generator': IDENTITY})

@@ -47,8 +47,7 @@ typedef struct le_gen_words_s {
    frame base b is &marker: the marker, where a return address would be,
    tells a body's frame from others; a walk out of a running body goes on
    at the resume's return address, above the words the body's call
-   pushed (Python/frames.c:walk_out_slot). The body's frame_obj word is
-   at b - 8, its slots below. */
+   pushed (Python/frames.c:walk_out_slot). Its slots are below b. */
 typedef struct le_gen_top_s {
     code_t *marker;        /* le_gen_marker, written at allocation */
     size_t size;           /* the stack's size, its pool class */
@@ -115,10 +114,10 @@ le_gen_body_slot(PyCodeObject *co, int i)
     return LE_GEN_SLOT_PARAM;
 }
 /* The body's frame on its tiny stack: its frame base at the top's
-   marker, the frame_obj word below it, then a word for each slot of the
-   frame, slot i at LE_GEN_LOCAL(stack, i); its stack pointer at entry is
-   LE_GEN_ENTRY_DEPTH(co) below the stack's address. */
-#define LE_GEN_FRAME_DEPTH ((long)sizeof(le_gen_top_t) + (long)sizeof(long))
+   marker, then a word for each slot of the frame, slot i at
+   LE_GEN_LOCAL(stack, i); its stack pointer at entry is LE_GEN_ENTRY_DEPTH(co)
+   below the stack's address. */
+#define LE_GEN_FRAME_DEPTH ((long)sizeof(le_gen_top_t))
 #define LE_GEN_LOCAL(stack, i) \
     ((PyObject **)((stack) - LE_GEN_FRAME_DEPTH) - 1 - (i))
 #define LE_GEN_ENTRY_DEPTH(co) \

@@ -498,7 +498,36 @@ HOOKED = {'xfail': HOOKED_WHY} if _hook_changes(_deep_lasti) else {}
 HOOKED_TRACE = {'xfail': HOOKED_WHY} if _hook_changes(_traced_events) else {}
 
 
+# A frame taken before an awaited body's first pause, written after it:
+# the body runs as a call until it pauses, then moves.
+@types.coroutine
+def _paused():
+    yield 'p'
+
+
+async def _writes_after_pause(n):
+    f = sys._getframe()
+    a = n
+    await _paused()
+    f.f_locals['a'] = 'written'
+    return a, sorted(f.f_locals)
+
+
+async def _awaits_writer(n):
+    return await _writes_after_pause(n)
+
+
+def written_after_first_pause(n):
+    c = _awaits_writer(n)
+    try:
+        while True:
+            c.send(None)
+    except StopIteration as e:
+        return e.value
+
+
 CASES = [
+    ('written_after_first_pause', [(k,) for k in range(4)], {}),
     ('basics', [(3,), (0,)], {}),
     ('states', [(3,)], {}),
     ('thrown', [(3,)], {}),
@@ -514,3 +543,9 @@ CASES = [
     ('exc_info', [(0,)], {}),
     ('reraised_elsewhere', [(3,)], {}),
 ]
+
+# accepted differences of snapshot frames (snapshot_frames.py)
+from snapshot_frames import marked, IDENTITY
+CASES = marked(CASES, {
+    'states': IDENTITY,
+})

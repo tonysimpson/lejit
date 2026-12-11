@@ -258,3 +258,9 @@ CASES = [
     ('star_items', [(3,)], {}),
     ('kept_temporaries', [(5,)], {}),
 ]
+
+# accepted differences of snapshot frames (snapshot_frames.py)
+from snapshot_frames import marked, DEAD
+CASES = marked(CASES, {
+    'tb_locals': DEAD,
+})

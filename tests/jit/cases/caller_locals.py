@@ -273,3 +273,9 @@ CASES = [
     ('calls_operators', "[(3,)]", {}),
     ('past_inlined', "[(3, 4)]", {}),
 ]
+
+# accepted differences of snapshot frames (snapshot_frames.py)
+from snapshot_frames import marked, DEAD
+CASES = marked(CASES, {
+    'traceback_frame': DEAD,
+})

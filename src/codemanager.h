@@ -422,12 +422,11 @@ typedef struct le_compiler_s {
     int nopen, opencap;
     le_piece_t **open_pieces;
     int nopen_pieces, open_piecescap;
-    /* dispatcher.c's: the stub entered (stub_frame_begin, stub_word_enter),
+    /* dispatcher.c's: the stub entered (stub_frame_begin),
        the state offered to the next block (psyco_park_offer), and
        whether the compare at a promotion's own instruction runs, when no
        known fact is dropped (compatible_unused_fact) */
     le_call_record_t **stub_frame_word;
-    stub_word_t stub_word;
     parked_state_t *offered_ps;
     PsycoObject *offered_po;
     bool keep_facts;

@@ -1005,3 +1005,10 @@ CASES = [
     ('id_kept_in_loop', "[(100,)]", {}),
     ('id_in_container', "[(3,)]", {}),
 ]
+
+# accepted differences of snapshot frames (snapshot_frames.py)
+from snapshot_frames import marked, DEAD
+CASES = marked(CASES, {
+    'traceback_locals': DEAD,
+    'init_raises': DEAD,
+})
