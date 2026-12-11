@@ -3868,6 +3868,7 @@ frame_set_trace(PyFrameObject *frame, PyObject *v, void *c)
 {
     visited_frame_t found;
     frame_level_t *lv;
+    PyFrameObject *real;
     le_walk_t w;
     if (trace_cpython->set((PyObject *)frame, v, trace_cpython->closure) < 0)
         return -1;
@@ -3877,6 +3878,10 @@ frame_set_trace(PyFrameObject *frame, PyObject *v, void *c)
         (lv = level_at(found.base, visited_kept(&found),
                        le_pyframe_code(frame), false)) == NULL)
         return 0;
+    if (found.frame != NULL && (real = visited_object(&found)) != NULL &&
+        real != frame &&
+        trace_cpython->set((PyObject *)real, v, trace_cpython->closure) < 0)
+        return -1; /* ceval goes on with the real frame LeCode_Run runs */
     if (lv->frame == NULL) {
         Py_INCREF(frame);
         level_set(lv, frame);
