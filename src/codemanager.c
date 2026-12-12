@@ -1792,6 +1792,7 @@ piece_free(le_piece_t *p, le_piece_t *pins_to)
     psyco_const_forget(p);
     for (i = 0; i < p->nbufs; i++) {
         p->bufs[i]->piece = NULL;
+        p->bufs[i]->log = NULL; /* its entries are the piece's */
         Py_DECREF(p->bufs[i]);
     }
     le_compiler()->piece = was;
