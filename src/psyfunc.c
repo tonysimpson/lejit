@@ -923,7 +923,8 @@ psyco_inline_continue(PsycoObject *po, vinfo_t *cont, vinfo_t *r)
     /* a further call the step makes may be inlined too */
     po->pr.inline_tail =
         (int)(tail &
-              (LE_INLINE_CONT_POPS | LE_INLINE_CONT_CALL | LE_INLINE_CONT_OP));
+              (LE_INLINE_CONT_POPS | LE_INLINE_CONT_CALL | LE_INLINE_CONT_OP |
+               LE_INLINE_CONT_DROP | LE_INLINE_CONT_WITH_NULL));
     po->pr.in_step = 1;
     x = fn(po, r, CompileTime_Get(items[LE_CONT_STEP_NO]->source)->value,
            items + LE_CONT_SAVED, true);
