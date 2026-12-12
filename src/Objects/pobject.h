@@ -489,7 +489,8 @@ Psyco_TemplateGuard(PsycoObject *po, PyTypeObject *tp, psyco_template_t *t);
    PsycoInstance_TemplateOk: the facts about a class its virtual instances
    rely on, part of a class call's template. PsycoInstance_New: behind the
    guard of template t, 1 with a new one of tp in *out, as object_new makes
-   it, 0 where t's facts don't hold, -1. PsycoInstance_Widen: at a merge
+   it, 0 where t's facts don't hold or the class needed more names than a
+   block has slots, -1. PsycoInstance_Widen: at a merge
    point past its cap, whether its attributes known not set became ones
    that may be. PsycoInstance_MakeReal makes every one that may be live
    real, before a call that may run Python where no record can give

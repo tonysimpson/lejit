@@ -3120,16 +3120,17 @@ slot_store(PsycoObject *po, vinfo_t *obj, long offset, vinfo_t *v)
 static PyObject *
 layout_name(PyTypeObject *tp, int s);
 
-/* The class keys of virtual instance 'o' given 'name' as CPython's store
+/* The class keys of an instance of class tp with the attributes in
+   'slots' (n of them, in the order set) given 'name' as CPython's store
    would give it them: an instance of the class, made as object.__new__
-   makes it, takes the attributes 'o' has, in its order, then 'name',
-   through CPython's own store, and is dropped. Not for a class with a
-   finaliser, nor one object.__new__ refuses (an abstract class). */
+   makes it, takes those attributes, in that order, then 'name', through
+   CPython's own store, and is dropped. Not for a class with a finaliser,
+   nor one object.__new__ refuses (an abstract class). */
 static void
-class_keys_grow(vinfo_t *o, PyTypeObject *tp, PyObject *name)
+class_keys_grow(PyTypeObject *tp, const int *slots, int n, PyObject *name)
 {
     PyObject *type, *value, *tb, *args, *scratch;
-    int slots[INST_SLOTS_MAX], n, i;
+    int i;
     if (tp->tp_finalize != NULL || tp->tp_del != NULL)
         return;
     PyErr_Fetch(&type, &value, &tb);
@@ -3137,7 +3138,6 @@ class_keys_grow(vinfo_t *o, PyTypeObject *tp, PyObject *name)
     scratch = args ? PyBaseObject_Type.tp_new(tp, args, NULL) : NULL;
     Py_XDECREF(args);
     if (scratch != NULL) {
-        n = instance_order(o, slots);
         for (i = 0; i < n; i++)
             if (PyObject_GenericSetAttr(scratch, layout_name(tp, slots[i]),
                                         Py_None) < 0)
@@ -3163,7 +3163,8 @@ class_keys_have(PsycoObject *po, vinfo_t *o, PyObject *name)
        only grow, so code compiled for them stays right; a replay reads
        the answer from the log */
     if (!have && !is_respawning(po)) {
-        class_keys_grow(o, tp, name);
+        int slots[INST_SLOTS_MAX], n = instance_order(o, slots);
+        class_keys_grow(tp, slots, n, name);
         keys = class_keys(tp);
         have = keys == NULL || class_keys_index(keys, name) >= 0;
     }
@@ -3287,30 +3288,69 @@ layout_slot(PyTypeObject *tp, PyObject *name)
     return (int)PyList_GET_SIZE(names) - 1;
 }
 
-/* the number of slots the class's layout has now: a block made with as
-   many takes, in place, the attributes a callee sets first. Where the
-   instances have dicts, the names CPython's shared keys for the class
-   hold join the layout first, as a class's code that never ran compiled
-   sets them. */
-static int
-layout_count(PyTypeObject *tp)
+/* The slots every instance block of a class has: one for each name the
+   class may learn, so that a block made before its class learned a name
+   takes it in place, in an unset slot (le_layout_store). The arenas give
+   every instance block this much room. */
+#define INST_ROOM INST_SLOTS_MAX
+
+/* Classes that needed a name past their layout's last slot: their
+   instances are made real from then on, never compact (PsycoInstance_New,
+   instance_take). */
+static le_addrmap_t classes_full;
+
+static bool
+class_full(PyTypeObject *tp)
 {
-    Py_ssize_t n, i;
-    if (has_managed_values(tp))
-        n = class_keys(tp)->dk_nentries;
-    else {
-        le_dictkeys_t *keys =
-            (tp->tp_flags & Py_TPFLAGS_HEAPTYPE)
-                ? (le_dictkeys_t *)((PyHeapTypeObject *)tp)->ht_cached_keys
-                : NULL;
-        for (i = 0; keys != NULL && i < keys->dk_nentries; i++) {
-            PyObject *key = *le_dict_key_slot(keys, i);
-            if (key != NULL && PyUnicode_CheckExact(key))
-                layout_slot(tp, key);
-        }
-        n = PyList_GET_SIZE(own_layout(tp));
+    return psyco_record_find(&classes_full, tp) != NULL;
+}
+
+static void
+class_set_full(PyTypeObject *tp)
+{
+    PyObject **rec = psyco_record(&classes_full, tp);
+    if (*rec == NULL) {
+        Py_INCREF(Py_True);
+        *rec = Py_True;
     }
-    return n < INST_SLOTS_MAX ? (int)n : INST_SLOTS_MAX;
+}
+
+/* the set slots of block layout l, in the order set, into 'slots': their
+   number */
+static int
+layout_order(le_layout_t *l, int *slots)
+{
+    int s, n = 0;
+    for (s = 0; s < l->nslots; s++)
+        if (LE_SLOT_SET(l, s)) {
+            slots[n] = l->order != 0 ? (int)((l->order >> (4 * n)) & 15) : s;
+            n++;
+        }
+    return n;
+}
+
+/* Before a store of 'name' into a compact block of layout l: a name new to
+   the class joins its keys, as CPython's store into an instance with the
+   block's attributes would join it (class_keys_grow), and its layout,
+   last, as a virtual instance's store joins them (class_keys_have,
+   layout_slot). A name with no slot left marks the class full. A replay
+   reads the slot the compile found (psyco_slot_of). */
+static void
+compact_learns(PsycoObject *po, le_layout_t *l, PyObject *name)
+{
+    PyTypeObject *tp = l->tp;
+    le_dictkeys_t *keys;
+    int slots[INST_SLOTS_MAX], n;
+    if (is_respawning(po) || !PyUnicode_CheckExact(name) ||
+        layout_find(tp, name) >= 0)
+        return;
+    keys = (tp->tp_flags & Py_TPFLAGS_HEAPTYPE) ? class_keys(tp) : NULL;
+    if (keys != NULL && class_keys_index(keys, name) < 0) {
+        n = layout_order(l, slots);
+        class_keys_grow(tp, slots, n, name);
+    }
+    if (layout_slot(tp, name) < 0)
+        class_set_full(tp);
 }
 
 /* the slot virtual instance 'o' takes 'v' as its attribute 'name' in;
@@ -3325,7 +3365,10 @@ instance_takes(PsycoObject *po, vinfo_t *o, PyObject *name, vinfo_t *v)
     r = class_keys_have(po, o, name);
     if (r <= 0)
         return r < 0 ? -2 : -1;
-    return layout_slot(instance_type(o), name);
+    r = layout_slot(instance_type(o), name);
+    if (r < 0)
+        class_set_full(instance_type(o));
+    return r;
 }
 
 /* Whether slot s of virtual instance 'o' is set: 1 or 0, from then on
@@ -3444,12 +3487,7 @@ PsycoInstance_AttrNames(PsycoObject *po, vinfo_t *v, PyObject **names)
         if (l->keys != NULL)
             return 0;
         tp = l->tp;
-        for (s = 0; s < l->nslots; s++)
-            if (LE_SLOT_SET(l, s)) {
-                slots[n] =
-                    l->order != 0 ? (int)((l->order >> (4 * n)) & 15) : s;
-                n++;
-            }
+        n = layout_order(l, slots);
     }
     else
         return 0;
@@ -3570,7 +3608,8 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
                      slot < instance_room(obj));
     }
     /* a compact instance's slot is written in place, where it has one for
-       the name: with a value that is compact or real */
+       the name, which its class learns first: with a value that is compact
+       or real */
     if (PsycoInstance_IsCompact(obj)) {
         le_layout_t *l;
         slot = -1;
@@ -3579,8 +3618,11 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
             if (known < 0)
                 return false;
             if (known > 0) {
-                vinfo_t *vname = vinfo_new(CompileTime_New((long)name));
-                vinfo_t *vs = psyco_slot_of(po, obj, l, vname);
+                vinfo_t *vname, *vs;
+                if (v != NULL)
+                    compact_learns(po, l, name);
+                vname = vinfo_new(CompileTime_New((long)name));
+                vs = psyco_slot_of(po, obj, l, vname);
                 vinfo_decref(vname, po);
                 if (vs == NULL)
                     return false;
@@ -3795,7 +3837,12 @@ PsycoInstance_New(PsycoObject *po, PyTypeObject *tp, psyco_template_t *t,
                   vinfo_t **out)
 {
     vinfo_t *v;
-    int r = Psyco_TemplateGuard(po, tp, t);
+    int r;
+    bool full = class_full(tp);
+    LE_LOG_READ(po, full, 0);
+    if (full)
+        return 0;
+    r = Psyco_TemplateGuard(po, tp, t);
     if (r <= 0)
         return r;
     v = vinfo_new(VirtualTime_New(&psyco_computed_instance));
@@ -4442,22 +4489,11 @@ instance_compact(PsycoObject *po, vinfo_t *v)
     vinfo_array_t *fields;
     vinfo_t *block, *home = instance_home(v);
     le_layout_t *layout;
-    /* an instance with no attribute set yet, given to its __init__ where
-       that isn't inlined, has a slot for each attribute the class has, for
-       the callee to set in place. The class's layout grows as code runs:
-       a replay makes the block its compile made. One with a home has the
-       home's slots, never fewer than it has fields (heap_setattr). */
-    for (s = 0; s < nset && instance_unset(v, s); s++);
-    if (home != NULL) {
-        n = instance_room(v);
-        extra_assert(nset <= n);
-    }
-    else {
-        n = layout_count(tp);
-        LE_LOG_READ(po, n, 0);
-        if (n < nset)
-            n = nset;
-    }
+    /* the class's room, for a name a callee or a later store sets; one
+       with a home has the home's slots, never fewer than it has fields
+       (heap_setattr) */
+    n = home != NULL ? instance_room(v) : INST_ROOM;
+    extra_assert(nset <= n);
     fields = array_new(n);
     for (s = 0; s < n; s++) {
         vinfo_t *f, *w;
@@ -6584,7 +6620,7 @@ static bool
 instance_back(PsycoObject *po, vinfo_t *v, le_layout_t *l)
 {
     PyTypeObject *tp = l->tp;
-    int s, n = (int)l->nslots;
+    int s, n = (int)l->nslots, nfields = n;
     unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
     vinfo_array_t *fields = array_new(n);
     vinfo_t *block, *vl;
@@ -6618,8 +6654,11 @@ instance_back(PsycoObject *po, vinfo_t *v, le_layout_t *l)
     if (!ok)
         goto fail;
     v->array->items[iCOMPACT_BLOCK] = NULL;
+    /* fields up to the last slot set, as a virtual instance has, so that
+       none is for a name the class hasn't got; a store grows them */
+    while (nfields > 0 && !LE_SLOT_SET(l, nfields - 1)) nfields--;
     vinfo_array_shrink(po, v, 0);
-    vinfo_array_grow(v, iINST_SLOTS + n);
+    vinfo_array_grow(v, iINST_SLOTS + nfields);
     Py_INCREF(tp);
     v->array->items[iOB_TYPE] = vinfo_new(
         CompileTime_NewSk(sk_new((long)tp, SkFlagPyObj | SkFlagFixed)));
@@ -6628,7 +6667,7 @@ instance_back(PsycoObject *po, vinfo_t *v, le_layout_t *l)
     v->array->items[iINST_HOME] = block;
     v->array->items[iINST_ROOM] =
         vinfo_new(CompileTime_NewSk(sk_new(n, SkFlagFixed)));
-    for (s = 0; s < n; s++) {
+    for (s = 0; s < nfields; s++) {
         INST_SLOT(v, s) = fields->items[s];
         fields->items[s] = NULL;
     }
@@ -6839,49 +6878,38 @@ taken_type_kept(PyTypeObject *tp)
    id), of its class's formats, its attributes copied in, and o freed, its
    memory given back; NULL, o unchanged, where compiled code can't take
    it: held by more than one reference (its holder's), weakly referenced,
-   of a class that isn't a plain one, an attribute with no slot (where
-   LeJIT keeps the class's names, one it hasn't seen), a dict held by more
-   than o, or not in LeJIT's arenas. No
-   Python runs. */
+   of a class that isn't a plain one or is full, an attribute with no slot
+   (where LeJIT keeps the class's names, one it hasn't seen), a dict held by
+   more than o, or not in LeJIT's arenas. No Python runs. */
 static le_compact_t *
 instance_take(PyObject *o)
 {
     PyTypeObject *tp = Py_TYPE(o);
-    int slots[LE_LAYOUT_SLOTS_MAX], n, i, nslots;
+    int slots[LE_LAYOUT_SLOTS_MAX], n, i;
     PyObject *values[LE_LAYOUT_SLOTS_MAX];
     unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
     uintptr_t order = 0;
     bool ascending = true;
     le_layout_t *layout;
     le_compact_t *c;
-    if (Py_REFCNT(o) != 1 || !PsycoInstance_TemplateOk(tp) ||
+    if (Py_REFCNT(o) != 1 || !PsycoInstance_TemplateOk(tp) || class_full(tp) ||
         (tp->tp_weaklistoffset != 0 &&
          *(PyObject **)((char *)o + tp->tp_weaklistoffset) != NULL))
         return NULL;
     n = taken_attributes(o, tp, slots, values);
     if (n < 0)
         return NULL;
-    if (has_managed_values(tp))
-        nslots = (int)class_keys(tp)->dk_nentries;
-    else {
-        PyObject *names = psyco_record_find(&own_layouts, tp);
-        nslots = names != NULL ? (int)PyList_GET_SIZE(names) : 0;
-    }
-    if (nslots > LE_LAYOUT_SLOTS_MAX)
-        nslots = LE_LAYOUT_SLOTS_MAX;
     memset(kinds, LE_SLOT_UNSET, sizeof(kinds));
     for (i = 0; i < n; i++) {
         int s = slots[i];
         if (kinds[s] != LE_SLOT_UNSET)
             return NULL;
-        if (s >= nslots)
-            nslots = s + 1;
         kinds[s] = (unsigned char)le_format_join(le_class_format(tp, NULL, s),
                                                  real_kind(values[i]));
         order |= (uintptr_t)s << (4 * i);
         ascending &= i == 0 || s > slots[i - 1];
     }
-    layout = le_layout(tp, nslots, ascending ? 0 : order, kinds);
+    layout = le_layout(tp, INST_ROOM, ascending ? 0 : order, kinds);
     if (layout == NULL) {
         PyErr_Clear();
         return NULL;
