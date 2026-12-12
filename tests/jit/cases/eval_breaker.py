@@ -507,7 +507,9 @@ CASES = [
     ('interrupt_in_enter', [()], {}),
     ('interrupt_into_yield_from', [()],
      {'clear_type_cache': '_testcapi looks send up by a new name each time'}),
-    ('signal_in_c_loop', [()], TIMED),
+    ('signal_in_c_loop', [()],
+     dict(TIMED, warmup=(5000, 'the entry check compiles its branch the '
+                               'first time the signal lands there'))),
     ('signal_in_c_call_from_c_loop', [()], TIMED),
     ('keyboard_interrupt_inlined_body', [()],
      dict(TIMED, warmup=(5000, 'the entry check compiles its branch the '

@@ -342,6 +342,7 @@ place_take_more(le_block_class_t *k)
     else if ((a = arena_new(k)) == NULL)
         return NULL;
     k->cur = a;
+    k->cur_blocks = a->blocks;
     k->free = a->free;
     k->free_base = a->free_base;
     if (k->free != k->free_base)

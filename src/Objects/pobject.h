@@ -276,6 +276,12 @@ PsycoObject_GetMethod(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name,
 EXTERNFN bool
 PsycoObject_SetAttr(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name,
                     vinfo_t *v);
+/* PyObject_GetAttr's AttributeError context, 'o' and 'attr_name', on
+   the exception raised at run time (where CPython sets it); false on an
+   error */
+EXTERNFN bool
+PsycoObject_AttributeErrorContext(PsycoObject *po, vinfo_t *o,
+                                  vinfo_t *attr_name);
 #if ALL_CHECKS
 /* inline attribute stores that missed (called the C helper), and misses
    that changed their (class, name) cache: lejit._core._stats() */
@@ -776,6 +782,15 @@ PsycoCompact_AnyBorrowed(PsycoObject *po);
 EXTERNFN vinfo_t *
 PsycoCompact_RawBlock(vinfo_t *v);
 EXTERNVAR vinfo_t *psyco_raw_block_word;
+/* PsycoCompact_GenBlock: compact v's block word where it is a generator's
+   of a layout known here, '*layout' then that layout, else NULL.
+   psyco_gen_block_word: the block word being released with such a value
+   (vcompiler.c:vinfo_release), else NULL, its layout
+   psyco_gen_block_layout. */
+EXTERNFN vinfo_t *
+PsycoCompact_GenBlock(vinfo_t *v, le_layout_t **layout);
+EXTERNVAR vinfo_t *psyco_gen_block_word;
+EXTERNVAR le_layout_t *psyco_gen_block_layout;
 /* whether the frame holds a compact instance borrowed from a lender, which
    PsycoCompact_OwnBorrowed would own */
 EXTERNFN bool

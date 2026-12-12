@@ -52,6 +52,8 @@ __eq__ (hashed_set); or an instance a with
 statement enters and leaves, not bound to a name, which a frame with
 handlers would make real (with_block), hasattr() asks about
 (hasattr_block) or an attribute of which is deleted (del_block); or
+instances of a class whose __setattr__, inlined, checks the name and calls
+object.__setattr__, stored with two names (setattr_hook); or
 instances passed to an inlined body whose branches meet again
 (joined_calls).
 Counts the object
@@ -808,6 +810,25 @@ def hashed_set(n):
     return s
 
 
+class Checked:
+    def __setattr__(self, name, value):
+        if name not in ('a', 'b'):
+            raise AttributeError(name)
+        object.__setattr__(self, name, value)
+
+
+def setattr_hook(n):
+    c = 0
+    for i in range(n):
+        s = Checked()
+        if i % 2:
+            s.a = 5
+        else:
+            s.b = 1
+        c += hasattr(s, 'a')
+    return c
+
+
 LOOPS = [fast_class, point, contains_hash, id_compare, id_compact_tree, for_generator, sum_generator, instance_consumers, max_list_generator, instance_loops,
          zip_generators,
          enumerate_generator, map_generator, yield_from, try_generator,
@@ -819,7 +840,7 @@ LOOPS = [fast_class, point, contains_hash, id_compare, id_compact_tree, for_gene
          node_list, comprehension_list, returned_list, filled_later, int_list,
          float_list, tuple_list, tuple_slot, int_set, empty_constructors, id_set,
          with_block,
-         hasattr_block, del_block, instance_set, hashed_set]
+         hasattr_block, del_block, setattr_hook, instance_set, hashed_set]
 # loops that make a block real each pass for now: not checked for it
 MAKE_REAL = {branched_init}
 allocating = 0

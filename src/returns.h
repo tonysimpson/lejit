@@ -32,10 +32,13 @@
    returns its errors in that context too, wherever it runs, and a yield
    returns to the stepping code as a return does. A shape returned as
    context 0 puts 1 in RAX, which only C entries read
-   (le_return_from_c). Code that runs between a callee's return and its
-   caller's code (the stub, the hand-off stub) keeps RAX, the part
-   registers and R10. A step resumes a yield the same way, the yield's
-   code after it switching on the context it resumes in (segments.h). */
+   (le_return_from_c). A generator's code numbers its end's contexts
+   apart from its yields' (le_returns_t.ends), so the stepping code tells
+   "ended" from "yielded" by the context alone. Code that runs between a
+   callee's return and its caller's code (the stub, the hand-off stub) keeps
+   RAX, the part registers and R10. A step resumes a yield the same way, the
+   yield's code after it switching on the context it resumes in (segments.h).
+ */
 #ifndef _RETURNS_H
 #define _RETURNS_H
 
@@ -54,11 +57,18 @@
 typedef struct le_return_shape_s le_return_shape_t;
 
 /* a code object's contexts (le_code_extra_t.returns): context k is an
-   object where shapes[k] is NULL */
+   object where shapes[k] is NULL, and a generator's end where bit k of
+   'ends' is set; a generator's code has two object contexts, 0 for its
+   yields and one for its end */
 typedef struct le_returns_s {
     int count;
+    unsigned ends;
     le_return_shape_t *shapes[LE_RETURN_CONTEXTS];
 } le_returns_t;
+/* whether context 'k' of 't' is a generator's end; never the error's or
+   the merged version's */
+#define LE_RETURNS_IS_END(t, k) \
+    ((k) < (t)->count && ((t)->ends & (1u << (k))) != 0)
 
 /* The register a callee leaves its context number in, just before its
    plain 'ret' (R10: no value travels in it, and nothing a caller keeps
@@ -152,9 +162,14 @@ EXTERNFN le_returns_t *
 le_returns_of(PyCodeObject *co);
 EXTERNFN void
 le_returns_free(le_returns_t *t);
-/* the object context's number, given one if it has none */
+/* the object context's number, given one if it has none; a
+   generator's yields' */
 EXTERNFN int
 le_returns_object(le_returns_t *t);
+/* the object context a return, which in a generator's code is its end,
+   comes back in */
+EXTERNFN int
+le_returns_end_object(le_returns_t *t);
 
 /* the object a shape returned with its parts in the registers 'slots'
    (iencoding.h:LE_RETURN_SLOTS) stands for, taking the parts' references;

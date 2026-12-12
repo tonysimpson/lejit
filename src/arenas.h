@@ -11,9 +11,12 @@
    'free' and 'free_base': the stack of free places of the arena 'cur',
    which places are taken from, block addresses, which compiled code pops
    (x64/ipyencoding.c:psyco_compact_new); 'free' is the first field, its
-   top. 'partial': the class's other arenas with a free place, the one
-   given one last first. 'n' places an arena; an index is an offset times
-   its reciprocal (0 where n is 1), shifted down by 32. */
+   top. 'cur_blocks': where the blocks of 'cur' start, its 'n' places
+   'stride' apart, NULL with no 'cur': compiled code pushes a block of
+   'cur' freed (x64/ipyencoding.c:gen_block_free). 'partial': the class's other
+   arenas with a free place, the one given one last first. 'n' places an arena;
+   an index is an offset times its reciprocal (0 where n is 1), shifted down
+   by 32. */
 struct le_block_class_s {
     le_compact_t **free;
     le_compact_t **free_base;
@@ -21,6 +24,7 @@ struct le_block_class_s {
     size_t n;
     uint64_t stride_recip, tsize_recip;
     struct le_arena_s *cur;
+    char *cur_blocks;
     struct le_arena_s *partial;
     le_block_class_t *next;
 };

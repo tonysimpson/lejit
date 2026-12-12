@@ -39,6 +39,7 @@
 #include "../arenas.h"
 #include "../Python/frames.h"
 #include "../generators.h"
+#include "../psyfunc.h"
 
 /* Before a run-time value's type is promoted: if it was forgotten and
    vi->type_hint holds it, a guard against it, which leaves the type known
@@ -2033,6 +2034,19 @@ cimpl_attribute_error_context(PyObject *obj, PyObject *name)
 }
 #endif
 
+DEFINEFN
+bool
+PsycoObject_AttributeErrorContext(PsycoObject *po, vinfo_t *o,
+                                  vinfo_t *attr_name)
+{
+#if LE_HAS_GETATTR_SETS_ERROR_CONTEXT
+    return psyco_generic_call(po, cimpl_attribute_error_context,
+                              CfNoReturnValue, "vv", o, attr_name) != NULL;
+#else
+    return true;
+#endif
+}
+
 /* r, the result of __getattr__ called for a load: where the load is
    PyObject_GetAttr's and r is an AttributeError raised, given the object
    and the name as PyObject_GetAttr gives them (no specialised load of
@@ -2041,13 +2055,47 @@ static vinfo_t *
 error_context(PsycoObject *po, vinfo_t *r, void *generic, vinfo_t *obj,
               vinfo_t *vname)
 {
-#if LE_HAS_GETATTR_SETS_ERROR_CONTEXT
     if (r == NULL && generic == (void *)PyObject_GetAttr &&
         PycException_Occurred(po) && PycException_Is(po, &ERtPython) &&
-        psyco_generic_call(po, cimpl_attribute_error_context, CfNoReturnValue,
-                           "vv", obj, vname) == NULL)
+        !PsycoObject_AttributeErrorContext(po, obj, vname))
         return NULL;
-#endif
+    return r;
+}
+
+/* a hook's result as the attribute instruction's */
+static vinfo_t *
+hook_result_step(PsycoObject *po, vinfo_t *r, long no, vinfo_t **saved,
+                 bool inlined)
+{
+    return r;
+}
+
+/* The call of the Python hook 'f' with 'obj' and 'n' more arguments, the
+   first the name. Its body may be inlined where the instruction being
+   compiled is the operation 'op' on 'obj' (pr.inline_op), returning into
+   its end; with 'context' (a load's __getattr__), an exception it raises
+   then gets the AttributeError context error_context gives the call's. */
+static vinfo_t *
+call_hook(PsycoObject *po, PyObject *f, vinfo_t *obj, vinfo_t **args, int n,
+          const void *op, bool context)
+{
+    struct inline_step_s step;
+    bool load = op == (const void *)PsycoObject_GetAttr;
+    bool inline_ok = po->pr.inline_op == op && po->pr.inline_a == obj &&
+                     (!load || po->pr.inline_b == args[0]);
+    vinfo_t *r;
+    step.fn = hook_result_step;
+    step.no = 0;
+    step.nsaved = 0;
+    if (inline_ok && context && LE_HAS_GETATTR_SETS_ERROR_CONTEXT &&
+        po->pr.inline_tail != 0) {
+        po->pr.inline_tail |= LE_INLINE_CONT_ATTR_ERROR;
+        step.nsaved = 2;
+        step.saved[0] = obj;
+        step.saved[1] = args[0];
+    }
+    r = psyco_call_with_step(po, f, obj, args, n, &step, inline_ok);
+    po->pr.inline_tail &= ~LE_INLINE_CONT_ATTR_ERROR;
     return r;
 }
 
@@ -2152,7 +2200,8 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
         if (r < 0)
             return NULL;
         if (r > 0 && f != NULL && PyFunction_Check(f))
-            return psyco_call_special_n(po, f, obj, &vname, 1, NULL);
+            return call_hook(po, f, obj, &vname, 1, PsycoObject_GetAttr,
+                             false);
 #if LE_STACK_SEGMENTS
         return psyco_generic_call(po, le_call_as_direct, flags, "lvv",
                                   (long)generic, obj, vname);
@@ -2318,8 +2367,10 @@ class_attribute:
             return NULL;
         if (r > 0 && f != NULL && PyFunction_Check(f))
             return error_context(
-                po, psyco_call_special_n(po, f, obj, &vname, 1, NULL), generic,
-                obj, vname);
+                po,
+                call_hook(po, f, obj, &vname, 1, PsycoObject_GetAttr,
+                          generic == (void *)PyObject_GetAttr),
+                generic, obj, vname);
     }
     else if (lookup)
         return psyco_vi_Zero();
@@ -3599,7 +3650,8 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
             args[0] =
                 vinfo_new(CompileTime_NewSk(sk_new((long)name, SkFlagPyObj)));
             args[1] = v;
-            r = psyco_call_special_n(po, f, obj, args, v ? 2 : 1, NULL);
+            r = call_hook(po, f, obj, args, v ? 2 : 1, PsycoObject_SetAttr,
+                          false);
             vinfo_decref(args[0], po);
             if (r == NULL)
                 return false;
@@ -7948,6 +8000,28 @@ PsycoCompact_RawBlock(vinfo_t *v)
     l = (le_layout_t *)CompileTime_Get(vl->source)->value;
     if (l == NULL || ((uintptr_t)l & LE_COMPACT_TAG) || l->raw == 0)
         return NULL;
+    return v->array->items[iCOMPACT_BLOCK];
+}
+
+DEFINEVAR vinfo_t *psyco_gen_block_word = NULL;
+DEFINEVAR le_layout_t *psyco_gen_block_layout = NULL;
+
+DEFINEFN
+vinfo_t *
+PsycoCompact_GenBlock(vinfo_t *v, le_layout_t **layout)
+{
+    vinfo_t *vl;
+    le_layout_t *l;
+    if (!PsycoInstance_IsCompact(v) || v->array->count <= iCOMPACT_LAYOUT)
+        return NULL;
+    vl = v->array->items[iCOMPACT_LAYOUT];
+    if (vl == NULL || !is_compiletime(vl->source))
+        return NULL;
+    l = (le_layout_t *)CompileTime_Get(vl->source)->value;
+    if (l == NULL || ((uintptr_t)l & LE_COMPACT_TAG) ||
+        le_gen_layout_kind(l) < 0)
+        return NULL;
+    *layout = l;
     return v->array->items[iCOMPACT_BLOCK];
 }
 

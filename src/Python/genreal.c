@@ -63,6 +63,8 @@ typedef struct {
     uintptr_t real;
 } real_tail_t;
 #define TAIL_WORDS ((Py_ssize_t)(sizeof(real_tail_t) / sizeof(PyObject *)))
+_Static_assert(offsetof(real_tail_t, real) == LE_GEN_REAL_WORD_AT,
+               "LeJIT: the word after a generator's words is its own");
 
 /* the kind of a generator type: its index in le_gen_kind_t, else -1 */
 static inline int

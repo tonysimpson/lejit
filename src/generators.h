@@ -170,6 +170,10 @@ le_gen_words_of(PyObject *g);
 /* the layout of the blocks of generators of 'co'; NULL with an exception */
 EXTERNFN le_layout_t *
 le_gen_layout(PyCodeObject *co);
+/* the kind of generator whose blocks have layout 'l', or -1 where
+   le_gen_layout gives no layout 'l' */
+EXTERNFN int
+le_gen_layout_kind(le_layout_t *l);
 /* whether a generator of 'func' runs its body compiled, as LeJIT's:
    1; 0 where it is left to CPython; -1 with an exception */
 EXTERNFN int
@@ -271,10 +275,6 @@ EXTERNFN code_t *
 le_gen_start_enter(le_gen_words_t *w, PyObject *sent, long k);
 EXTERNFN void
 le_gen_stub_raise(le_gen_words_t *w, PyObject *sent, long k, long which);
-/* the body's end (Python/pycompiler.c:exit_function): its tiny stack,
-   of frame base 'frame_base', given back, its words naming no stack */
-EXTERNFN void
-le_gen_body_stack_free(char *frame_base);
 /* A body paused inside an exception handler, whose compiled code made the
    exception it handles the resumer's (no resume links the generator's
    exception state): at the pause, le_gen_exc_take makes the generator of
@@ -326,7 +326,8 @@ le_gen_stacks_each(void (*fn)(char *stack, void *arg), void *arg);
    on the ring le_gen_handed_out, held by the GIL; stacks given back go
    on their thread's free list of their class, the thread-local array of
    lists le_gen_free_lists_at bytes from the thread pointer. The start
-   stub takes one inline (x64/iprocessor.c). */
+   stub takes one inline (x64/iprocessor.c), and a body's end gives its
+   own back inline (x64/iencoding.c:gen_stack_free). */
 typedef struct le_gen_pool_head_s {
     struct le_gen_pool_head_s *next, *prev;
     int cls;
