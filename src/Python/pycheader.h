@@ -237,6 +237,10 @@ typedef struct {
                                    in snapshots, so a respawn replays the same
                                    LOAD_GLOBAL decisions; shared, so never
                                    changed in place (mark_varying) */
+    PyObject *stored_globals;   /* names the machine frame's own code stores
+                                   or deletes, likewise: read only at
+                                   inline_depth 0, as an inlined function's
+                                   globals may be another module's */
     le_block_t blockstack[LE_MAXBLOCKS]; /* for try and loop blocks */
 
     /* fields after 'blockstack' are not saved in a FrozenPsycoObject */

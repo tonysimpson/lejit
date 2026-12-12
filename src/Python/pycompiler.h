@@ -444,6 +444,7 @@ pyc_data_release(pyc_data_t *pyc)
     vinfo_xdecref(pyc->exc, NULL);
     vinfo_xdecref(pyc->tb, NULL);
     Py_XDECREF(pyc->changing_globals);
+    Py_XDECREF(pyc->stored_globals);
 }
 PSY_INLINE void
 pyc_data_duplicate(pyc_data_t *target, pyc_data_t *source)
@@ -453,6 +454,7 @@ pyc_data_duplicate(pyc_data_t *target, pyc_data_t *source)
     target->val = NULL;
     target->tb = NULL;
     Py_XINCREF(target->changing_globals);
+    Py_XINCREF(target->stored_globals);
 }
 
 /* construction for frozen snapshots */
@@ -466,6 +468,7 @@ frozen_copy(pyc_data_t *target, pyc_data_t *source)
 {
     memcpy(target, source, frozen_size(source));
     Py_XINCREF(target->changing_globals);
+    Py_XINCREF(target->stored_globals);
 }
 
 /* the fields a snapshot doesn't keep, as fpo_unfreeze leaves them, so that

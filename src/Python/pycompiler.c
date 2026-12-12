@@ -2206,9 +2206,9 @@ pop_except_handler(PsycoObject *po, bool unwind)
 
 /* copy-on-write: snapshots and forked branches share the dict */
 static void
-mark_varying(PsycoObject *po, PyObject *key)
+mark_in(PyObject **marks, PyObject *key)
 {
-    PyObject *old = po->pr.changing_globals;
+    PyObject *old = *marks;
     PyObject *d;
     if (old != NULL && PyDict_GetItem(old, key) != NULL)
         return;
@@ -2216,7 +2216,28 @@ mark_varying(PsycoObject *po, PyObject *key)
     if (d == NULL || PyDict_SetItem(d, key, Py_True))
         OUT_OF_MEMORY();
     Py_XDECREF(old);
-    po->pr.changing_globals = d;
+    *marks = d;
+}
+
+static void
+mark_varying(PsycoObject *po, PyObject *key)
+{
+    mark_in(&po->pr.changing_globals, key);
+}
+
+/* a name the code stores or deletes is loaded at run time by that code
+   only; in a function inlined here, a guard sees whether it changed */
+static void
+mark_stored(PsycoObject *po, PyObject *name)
+{
+    if (po->pr.inline_depth == 0)
+        mark_in(&po->pr.stored_globals, name);
+}
+
+static bool
+is_marked(PyObject *marks, PyObject *key)
+{
+    return marks != NULL && PyDict_GetItem(marks, key) != NULL;
 }
 
 DEFINEFN
@@ -2582,8 +2603,9 @@ load_cached(PsycoObject *po, PyObject *globals, PyObject *builtins,
     *result = NULL;
     if (module != NULL && (key = PyTuple_Pack(2, module, name)) == NULL)
         OUT_OF_MEMORY();
-    varying = po->pr.changing_globals != NULL &&
-              PyDict_GetItem(po->pr.changing_globals, key) != NULL;
+    varying = is_marked(po->pr.changing_globals, key) ||
+              (module == NULL && po->pr.inline_depth == 0 &&
+               is_marked(po->pr.stored_globals, name));
     if (module != NULL)
         Py_DECREF(key);
     if (varying)
@@ -7453,7 +7475,7 @@ compile_attributes_and_globals(PsycoObject *po, int opcode, int oparg,
             vinfo_t *v;
             v = NTOP(1);
             name = vinfo_new(CompileTime_New((long)GETNAMEV(oparg)));
-            mark_varying(po, GETNAMEV(oparg));
+            mark_stored(po, GETNAMEV(oparg));
             /* a NULL value (`del g` where DELETE_GLOBAL is gone) deletes */
             if (psyco_knowntobe(v, 0))
                 err = psyco_generic_call(po, cimpl_delete_global,
@@ -7476,7 +7498,7 @@ compile_attributes_and_globals(PsycoObject *po, int opcode, int oparg,
             vinfo_t *err;
             vinfo_t *name;
             name = vinfo_new(CompileTime_New((long)GETNAMEV(oparg)));
-            mark_varying(po, GETNAMEV(oparg));
+            mark_stored(po, GETNAMEV(oparg));
             err =
                 psyco_generic_call(po, cimpl_delete_global, CfCommonIntZeroOk,
                                    "vv", name, LOC_GLOBALS);
@@ -10807,7 +10829,7 @@ compile_imports(PsycoObject *po, int opcode, int oparg, int target,
             if (!psyco_generic_call(po, cimpl_setup_annotations,
                                     CfCommonIntZeroOk, "v", LOC_GLOBALS))
                 break;
-            mark_varying(po, s_annotations);
+            mark_stored(po, s_annotations);
             goto fine;
 
         default:
