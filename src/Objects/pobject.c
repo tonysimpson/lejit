@@ -7951,6 +7951,28 @@ PsycoCompact_RawBlock(vinfo_t *v)
     return v->array->items[iCOMPACT_BLOCK];
 }
 
+DEFINEVAR vinfo_t *psyco_gen_block_word = NULL;
+DEFINEVAR le_layout_t *psyco_gen_block_layout = NULL;
+
+DEFINEFN
+vinfo_t *
+PsycoCompact_GenBlock(vinfo_t *v, le_layout_t **layout)
+{
+    vinfo_t *vl;
+    le_layout_t *l;
+    if (!PsycoInstance_IsCompact(v) || v->array->count <= iCOMPACT_LAYOUT)
+        return NULL;
+    vl = v->array->items[iCOMPACT_LAYOUT];
+    if (vl == NULL || !is_compiletime(vl->source))
+        return NULL;
+    l = (le_layout_t *)CompileTime_Get(vl->source)->value;
+    if (l == NULL || ((uintptr_t)l & LE_COMPACT_TAG) ||
+        le_gen_layout_kind(l) < 0)
+        return NULL;
+    *layout = l;
+    return v->array->items[iCOMPACT_BLOCK];
+}
+
 DEFINEFN
 bool
 PsycoCompact_OwnBorrowed(PsycoObject *po, vinfo_array_t *extra)

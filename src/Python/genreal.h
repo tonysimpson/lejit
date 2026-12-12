@@ -22,9 +22,14 @@ le_gen_stepped_real_words(PyObject *g);
 
 /* The body whose top is 'top' ends, its finished stub stored and its
    locals not yet gone: a real one shows itself ended, as CPython's does
-   while it clears the frame */
+   while it clears the frame. Nothing to do for a block's body where no
+   frame record is listed (Python/frames.h:le_frame_records), which
+   compiled code tests first (pycompiler.c:gen_body_ended). */
 EXTERNFN void
 le_gen_ended(le_gen_top_t *top);
+/* the word after a generator's words: a real one's own address, tagged;
+   a block's function (generators.c), never tagged */
+#define LE_GEN_REAL_WORD_AT ((long)sizeof(le_gen_words_t))
 
 /* frame.clear() on the frame object of 'g', ours and not started yet:
    ended as CPython's clear ends it, a coroutine warned of as never
