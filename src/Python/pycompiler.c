@@ -7359,9 +7359,16 @@ compile_attributes_and_globals(PsycoObject *po, int opcode, int oparg,
             owner = NTOP(1);
             v = NTOP(2);
             name = vinfo_new(CompileTime_New((long)GETNAMEV(oparg)));
+            /* a Python __setattr__ may be inlined, its body returning into
+               the instruction's end */
+            po->pr.inline_tail = LE_INLINE_CONT_OP | LE_INLINE_CONT_DROP | 2;
+            po->pr.inline_op = (const void *)PsycoObject_SetAttr;
+            po->pr.inline_a = owner;
             /* a NULL value (`del o.a` where DELETE_ATTR is gone) deletes */
             err = PsycoObject_SetAttr(po, owner, name,
                                       psyco_knowntobe(v, 0) ? NULL : v);
+            po->pr.inline_tail = 0;
+            po->pr.inline_op = NULL;
             vinfo_decref(name, po);
             if (!err) {
                 break;
@@ -7379,7 +7386,13 @@ compile_attributes_and_globals(PsycoObject *po, int opcode, int oparg,
             vinfo_t *owner;
             owner = NTOP(1);
             name = vinfo_new(CompileTime_New((long)GETNAMEV(oparg)));
+            /* a Python __delattr__ may be inlined, as for STORE_ATTR */
+            po->pr.inline_tail = LE_INLINE_CONT_OP | LE_INLINE_CONT_DROP | 1;
+            po->pr.inline_op = (const void *)PsycoObject_SetAttr;
+            po->pr.inline_a = owner;
             err = PsycoObject_SetAttr(po, owner, name, NULL);
+            po->pr.inline_tail = 0;
+            po->pr.inline_op = NULL;
             vinfo_decref(name, po);
             if (!err) {
                 break;
@@ -7438,7 +7451,15 @@ compile_attributes_and_globals(PsycoObject *po, int opcode, int oparg,
             vinfo_t *res;
             owner = NTOP(1);
             name = vinfo_new(CompileTime_New((long)GETNAMEV(oparg)));
+            /* a Python __getattr__ or __getattribute__ may be inlined, its
+               body returning into the instruction's end */
+            po->pr.inline_tail = LE_INLINE_CONT_OP | 1;
+            po->pr.inline_op = (const void *)PsycoObject_GetAttr;
+            po->pr.inline_a = owner;
+            po->pr.inline_b = name;
             res = PsycoObject_GetAttr(po, owner, name);
+            po->pr.inline_tail = 0;
+            po->pr.inline_op = NULL;
             vinfo_decref(name, po);
             if (res == NULL) {
                 break;
@@ -7458,7 +7479,15 @@ compile_attributes_and_globals(PsycoObject *po, int opcode, int oparg,
             int unbound;
             obj = NTOP(1);
             name = vinfo_new(CompileTime_New((long)GETNAMEV(oparg)));
+            /* as LOAD_ATTR's, the attribute pushed with its NULL */
+            po->pr.inline_tail =
+                LE_INLINE_CONT_OP | LE_INLINE_CONT_WITH_NULL | 1;
+            po->pr.inline_op = (const void *)PsycoObject_GetAttr;
+            po->pr.inline_a = obj;
+            po->pr.inline_b = name;
             unbound = PsycoObject_GetMethod(po, obj, name, &meth);
+            po->pr.inline_tail = 0;
+            po->pr.inline_op = NULL;
             vinfo_decref(name, po);
             if (unbound < 0) {
                 break;
@@ -11029,9 +11058,16 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                     if (!call_ended(po, x, popped, next_instr))
                         break;
                 }
+                else if (tail & LE_INLINE_CONT_DROP) {
+                    vinfo_decref(x, po);
+                    POP_DECREF_N(popped);
+                }
                 else {
                     POP_DECREF_N(popped);
-                    PUSH(x);
+                    if (tail & LE_INLINE_CONT_WITH_NULL)
+                        PUSH_WITH_NULL(x);
+                    else
+                        PUSH(x);
                 }
                 goto fine;
             }
@@ -11398,6 +11434,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             bool ends_loop = level_ends_loop(po);
             bool ends_unpack = level_ends_unpack(po);
             bool stop_gives = level_stop_gives(po);
+            bool attr_error = level_tail_has(po, LE_INLINE_CONT_ATTR_ERROR);
             if (PycException_Is(po, &EYield)) {
                 /* it yielded: its frame is kept in the loop's generator,
                    and FOR_ITER is compiled again, finding the value
@@ -11459,7 +11496,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
 #if LE_HAS_BREAKER_AFTER_BACK_JUMP
             handler_at = -1;
 #endif
-            if ((!returned && !stop_gives) || gen) {
+            if ((!returned && !stop_gives && !attr_error) || gen) {
                 vinfo_decref(cont, po);
                 cont = NULL;
             }
@@ -11568,7 +11605,20 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                 if (gen && !psyco_generic_call(po, cimpl_generator_stop,
                                                CfNoReturnValue, "l", 0L))
                     break;
+                /* a load's __getattr__ or __getattribute__, as
+                   PyObject_GetAttr after it */
+                if (cont != NULL &&
+                    !PsycoObject_AttributeErrorContext(
+                        po, cont->array->items[LE_CONT_SAVED],
+                        cont->array->items[LE_CONT_SAVED + 1])) {
+                    vinfo_decref(cont, po);
+                    break;
+                }
                 PsycoTraceBack_Here(po, po->pr.next_instr);
+            }
+            if (cont != NULL) {
+                vinfo_decref(cont, po);
+                cont = NULL;
             }
             /* an inlined parent, at a call or a yield from, catches
                nothing there: on to its own parent */

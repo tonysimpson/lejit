@@ -94,6 +94,17 @@
    result taken in or, for a StopIteration it raises, its iterator ended
    (pycompiler.c:unpack_iterated) */
 #define LE_INLINE_CONT_AGAIN (1 << 23)
+/* STORE_ATTR's and DELETE_ATTR's __setattr__ or __delattr__ (with _OP):
+   its result dropped, nothing pushed */
+#define LE_INLINE_CONT_DROP (1 << 24)
+/* LOAD_METHOD's (with _OP): its result pushed with the NULL of an
+   attribute that is not a method */
+#define LE_INLINE_CONT_WITH_NULL (1 << 25)
+/* LOAD_ATTR's or LOAD_METHOD's __getattr__ (with _OP): an exception it
+   raises gets PyObject_GetAttr's AttributeError context, of the owner and
+   name its step saves
+   (pycompiler.c:psyco_pycompiler_mainloop) */
+#define LE_INLINE_CONT_ATTR_ERROR (1 << 26)
 
 /* A generator or coroutine compiled into its consumer has two more
    slots, after its free variables and before the stack: what YIELD_VALUE
@@ -261,10 +272,11 @@ typedef struct {
                         returns into the instruction (LOC_INLINE_CONT);
                         read and cleared by the first Python call it
                         reaches */
-    /* the operation an operator's, len()'s, FOR_ITER's or next()'s tail is
-       for, and its operands (next()'s default the second), which a special
-       method's meta compares with its own before letting its call take the
-       tail (Objects/ptypeobject.c) */
+    /* the operation an operator's, len()'s, FOR_ITER's, next()'s or an
+       attribute instruction's tail is for, and its operands (next()'s
+       default the second, a load's name), which a special method's meta
+       compares with its own before letting its call take the tail
+       (Objects/ptypeobject.c, Objects/pobject.c:call_hook) */
     const void *inline_op;
     vinfo_t *inline_a, *inline_b;
     /* where binary_op1 or binary_iop1 is while it calls a slot's meta:
