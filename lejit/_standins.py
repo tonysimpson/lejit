@@ -8,6 +8,14 @@ The common path, which compiled code inlines, has no loop, no comprehension,
 no call with *args (before 3.12 either keeps a function from being inlined)
 and no place two paths join: no `and`, `or` or if/else that meets again,
 only ifs that return. Rare paths are functions of their own.
+
+The builtins a standin reads are a copy taken when this module loads, as
+CPython's C names its types and functions directly: a program that replaces
+builtins.int doesn't change what sum() does. A loop reads the builtins and
+module values it needs as default arguments, which compiled code takes as
+constants; a global or builtin is looked up, and checked, at every load.
+An int constant held in a local is made run-time at a loop head, so such
+values are bools or literals in the code (the C long's limits).
 """
 import builtins
 # the C module: operator.py replaces its own classes with these, leaving
@@ -15,6 +23,8 @@ import builtins
 import _operator
 
 from . import _core
+
+__builtins__ = dict(builtins.__dict__)
 
 
 def _forward(name):
@@ -90,7 +100,8 @@ def _iters(args):
     return tuple([iter(a) for a in args])
 
 
-def _next_each(iters, strict, shorter, longer):
+def _next_each(iters, strict, shorter, longer, range=range, len=len,
+               next=next, StopIteration=StopIteration):
     """The next item of each iterator; where one ends, StopIteration, or
     under strict the ValueError if the others don't end with it."""
     items = []
@@ -300,7 +311,7 @@ def _key_none():
 _KEY_NONE = _key_none()
 
 
-def _min_max(f, args, kwargs, is_max):
+def _min_max(f, args, kwargs, is_max, _NONE=_NONE):
     # bltinmodule.c min_max: one iterable or several arguments, key and
     # default by name (default with one iterable only); each item's key
     # compared with the best's, > for max and < for min, the first of
@@ -396,7 +407,7 @@ _ANYSET = (_set, _frozenset)
 
 
 def _feature(name):
-    return _core._build['features']['LE_HAS_' + name]
+    return bool(_core._build['features']['LE_HAS_' + name])
 
 
 _LIST_INIT_SIZES = _feature('LIST_INIT_SIZES')
@@ -414,9 +425,6 @@ _DICT_ITEM_NOTE = _message('DICT_ITEM_NOTE')
 _JOIN_NOT_ITERABLE = _message('JOIN_NOT_ITERABLE')
 _BYTES_JOIN_NOT_ITERABLE = _message('BYTES_JOIN_NOT_ITERABLE')
 _CONTAINS_NOT_ITERABLE = _message('CONTAINS_NOT_ITERABLE')
-# the C long builtin_sum_impl's int loop adds in
-_LONG_MIN = -(1 << 63)
-_LONG_MAX = (1 << 63) - 1
 
 
 # whether a consumer iterates x here: a generator or an instance of a
@@ -665,7 +673,8 @@ def _item_pair(item, i):
     raise e
 
 
-def _merge_seq2(d, x):
+def _merge_seq2(d, x, type=type, len=len, _tuple=_tuple, _list=_list,
+                _item_pair=_item_pair, _pair_length=_pair_length):
     # dict_merge_from_seq2 with override
     i = 0
     for item in x:
@@ -795,10 +804,12 @@ def _cs_value(hi, lo):
     return hi
 
 
-def _sum_phase(total, after):
+def _sum_phase(total, after, type=type, int=int, float=float,
+               complex=complex, _SUM_COMPLEX=_SUM_COMPLEX):
     """The loop of builtin_sum_impl's that 'total' goes on in, after loop
     'after': 1 ints, 2 floats, 3 complex numbers, 4 plain +."""
-    if after < 1 and type(total) is int and _LONG_MIN <= total <= _LONG_MAX:
+    if (after < 1 and type(total) is int and
+            -0x8000000000000000 <= total <= 0x7fffffffffffffff):
         return 1
     if after < 2 and type(total) is float:
         return 2
@@ -807,7 +818,8 @@ def _sum_phase(total, after):
     return 4
 
 
-def _sum_int(x):
+def _sum_int(x, type=type, int=int, float=float, issubclass=issubclass,
+             _SUM_EXACT_NUMBERS=_SUM_EXACT_NUMBERS, _int_value=_int_value):
     """An int item's double, in the float or complex loop where it takes
     it by PyLong_AsDouble; None where the loop ends."""
     if type(x) is int:
@@ -817,7 +829,12 @@ def _sum_int(x):
     return None
 
 
-def _sum_phases(iterable, total):
+def _sum_phases(iterable, total, type=type, int=int, bool=bool, float=float,
+                complex=complex, abs=abs, issubclass=issubclass,
+                _SUM_INT_AS_DOUBLE=_SUM_INT_AS_DOUBLE,
+                _SUM_EXACT_NUMBERS=_SUM_EXACT_NUMBERS, _int_value=_int_value,
+                _float_value=_float_value, _sum_phase=_sum_phase,
+                _sum_int=_sum_int, _cs_value=_cs_value):
     # builtin_sum_impl where it compensates float sums: one loop after
     # another, never back to an earlier one; hi and lo the compensated
     # float sum, of the real parts in the complex loop, im_hi and im_lo
@@ -833,8 +850,9 @@ def _sum_phases(iterable, total):
         if phase == 1:
             total = total + x
             if type(x) is int or type(x) is bool:
-                if (_LONG_MIN <= x <= _LONG_MAX and
-                        _LONG_MIN <= total <= _LONG_MAX):
+                # the C long builtin_sum_impl's int loop adds in
+                if (-0x8000000000000000 <= x <= 0x7fffffffffffffff and
+                        -0x8000000000000000 <= total <= 0x7fffffffffffffff):
                     continue
                 phase = 4
                 continue
@@ -855,7 +873,7 @@ def _sum_phases(iterable, total):
                 d = None
                 if issubclass(type(x), int):
                     v = _int_value(x)
-                    if _LONG_MIN <= v <= _LONG_MAX:
+                    if -0x8000000000000000 <= v <= 0x7fffffffffffffff:
                         hi = hi + float(v)
                         continue
             if d is not None:
@@ -910,7 +928,8 @@ def _sum_phases(iterable, total):
 
 
 @standin('contains')
-def contains(seq, x):
+def contains(seq, x, type=type, _GENERATOR=_GENERATOR,
+             _ITEM_FIRST=_ITEM_FIRST):
     """x in seq, seq a generator or an instance of a class with no
     __contains__: _PySequence_IterSearch."""
     if type(seq) is _GENERATOR:
