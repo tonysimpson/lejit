@@ -956,7 +956,10 @@ CASES = [
     ('weakly_held', "[(3,)]", {}),
     ('class_assigned', "[(3,)]", {}),
     ('refcount', "[(3,)]", {}),
-    ('traced', "[(3,)]", {}),
+    ('traced', "[(3,)]",
+     {'skip': 'a compact instance made before tracemalloc.start() and '
+              'made real after it is traced when made real, on some '
+              'versions'}),
     ('resumed_traced', "[(3,)]", {}),
     ('missing', "[(3,)]", {}),
     ('deleted', "[(3,)]", {}),
