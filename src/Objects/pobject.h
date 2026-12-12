@@ -587,6 +587,36 @@ PsycoInstance_LoopHead(PsycoObject *po);
    1 if a compact instance is left in 'a', 0 if none, -1 on an error. */
 EXTERNFN int
 PsycoInstance_MakeCompact(PsycoObject *po, vinfo_array_t *a);
+/* the same, but for the nspared virtual instances in 'spared', which a
+   compiled call shares (psyfunc.c:share_instances) */
+EXTERNFN int
+PsycoInstance_MakeCompactBut(PsycoObject *po, vinfo_array_t *a,
+                             vinfo_t *const *spared, int nspared);
+/* Virtual instances passed into a compiled call that isn't inlined, as
+   their fields and an identity word (pobject.c:iINST_WORD).
+   PsycoInstance_IsShared: whether v is one. PsycoInstance_Shareable:
+   whether virtual instance v can be: not shared yet, with no home and not
+   a standin's. PsycoInstance_Share: v shared, the address of its word
+   'vaddr' (consumed). PsycoInstance_Unshare: v the frame's alone again,
+   where no frame has seen the word. PsycoInstance_WordOwned: the word at
+   stack depth 'word', with the count it owns, for the call's record (a
+   hand-off lets go of it). PsycoInstance_Take, after the call, for v
+   shared by it: v becomes the block the word holds, if a frame of the
+   call made one, else stays virtual, the frame's alone again where it
+   pushed the word at stack depth 'word' (else 'word' is -1, and v stays
+   shared with the frame that did); false on an error. */
+EXTERNFN bool
+PsycoInstance_IsShared(vinfo_t *v);
+EXTERNFN bool
+PsycoInstance_Shareable(vinfo_t *v);
+EXTERNFN void
+PsycoInstance_Share(vinfo_t *v, vinfo_t *vaddr);
+EXTERNFN void
+PsycoInstance_Unshare(PsycoObject *po, vinfo_t *v);
+EXTERNFN vinfo_t *
+PsycoInstance_WordOwned(int word);
+EXTERNFN bool
+PsycoInstance_Take(PsycoObject *po, vinfo_t *v, int word);
 /* the names of virtual or compact instance v's attributes, in the order
    its dict would hold them, a new tuple in *names: 1; 0 where v isn't one
    (or C code made it real); -1 on an error */
