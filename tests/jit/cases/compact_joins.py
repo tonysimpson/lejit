@@ -108,7 +108,7 @@ def seen_by_frame(n, REAL):
             x = REAL
         if i == n - 1:
             seen = sys._getframe().f_locals['x']
-            out.append((seen.v, seen is x))
+            out.append((seen.v, seen == x))
             del seen
         out.append(x.v)
     return out

@@ -1586,7 +1586,10 @@ psyco_log_read(PsycoObject *po, void *var, size_t size)
         po->log_next = &b->log;
         while (*po->log_next != NULL) po->log_next = &(*po->log_next)->next;
     }
-    e = le_piece_alloc(sizeof(*e) + size);
+    /* in the block's piece: the log lives as long as the block, which may
+       outlive the code compiled now */
+    e = b->piece != NULL ? le_piece_alloc_in(b->piece, sizeof(*e) + size)
+                         : le_piece_alloc(sizeof(*e) + size);
     e->next = NULL;
 #if ALL_CHECKS
     e->size = size;

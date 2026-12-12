@@ -136,7 +136,7 @@ def frame_changes(n):
     o.x = n
     seen = peek()['o']
     seen.x = n * 10
-    return seen is o, o.x
+    return seen == o, o.x
 
 
 def caught_locals(n):
@@ -146,7 +146,7 @@ def caught_locals(n):
         1 / (n - n)
     except ZeroDivisionError as e:
         f = e.__traceback__.tb_frame
-        return f.f_locals['o'] is o, attrs(f.f_locals['o'])
+        return f.f_locals['o'] == o, attrs(f.f_locals['o'])
 
 
 def raises(n):

@@ -4,23 +4,6 @@
 # compiled for among them.
 import gc
 import sys
-from itertools import repeat
-
-def _collects_inside_c_calls():
-    # whether a collection can start at an allocation inside a C call, as
-    # in a compile, rather than only between instructions
-    seen = []
-    def note(phase, info):
-        seen.append(phase)
-    old = gc.get_threshold()
-    gc.callbacks.append(note)
-    gc.set_threshold(1)
-    try:
-        made = list(zip(map(list, repeat((), 1000)), map(len, repeat(seen, 1000))))
-    finally:
-        gc.set_threshold(*old)
-        gc.callbacks.remove(note)
-    return made[-1][1] > made[0][1]
 
 
 SOURCE = '''
@@ -142,7 +125,7 @@ def _sized(k):
 
 def finaliser_reads_a_compact_list(n):
     # a list a comprehension made, passed to a function whose first call
-    # compiles; the finaliser makes it real through its caller's locals
+    # compiles; the finaliser reads it through its caller's locals
     res = []
     for k in range(n):
         ps = [i for i in range(5)]
@@ -163,9 +146,5 @@ CASES = [
                'gc.collect() frees its code, which no compiled frame runs'}),
     ('finaliser_reads_a_compact_list', [(30,)],
      {'compiles_each_call': 'it makes new functions on every call',
-      'objects': 'when the finaliser runs depends on the compiles',
-      **({'xfail': 'the compact list is made real twice: "GC object already '
-                   'tracked" on 3.7, "a compact block not at its place in '
-                   'the list" on 3.11 (KNOWN_BUGS)'}
-         if _collects_inside_c_calls() else {})}),
+      'objects': 'when the finaliser runs depends on the compiles'}),
 ]

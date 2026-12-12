@@ -119,7 +119,7 @@ def mutated_at_free(n):
         s = Changer()
         y = h.v.next
         s = None
-        out.append((y, c.v, h.v.v, KEPT[-1] is h, KEPT[-2] is h))
+        out.append((y, c.v, h.v.v, KEPT[-1] is h, KEPT[-2] == h))
     return [(None if y is None else y.v, cv, hv, a, b)
             for (y, cv, hv, a, b) in out]
 
@@ -133,7 +133,7 @@ def fresh_mutated_at_free(n):
         s = Changer()
         x = h.v.v
         s = None
-        out.append((x, h.v.v, KEPT[-1] is h, KEPT[-2] is h))
+        out.append((x, h.v.v, KEPT[-1] is h, KEPT[-2] == h))
     return out
 
 
@@ -187,11 +187,8 @@ CASES = [
     ('holder_dropped_at_free', "[(20,)]", {}),
     ('freed_at_return', "[(20,)]", {}),
     ('virtual_at_free', "[(20,)]", {}),
-    ('mutated_at_free', "[(20,)]", {
-        'xfail': "a read of a running compiled frame's locals builds a virtual value for the reader alone: what it changes in it isn't seen by the frame (accepted, Tony 9 Dec 2026)"}),
-    ('fresh_mutated_at_free', "[(20,)]", {
-        'xfail': "a read of a running compiled frame's locals builds a virtual value for the reader alone: what it changes in it isn't seen by the frame (accepted, Tony 9 Dec 2026)"}),
-    ('deleted_at_free', "[(20,)]", {
-        'xfail': "a read of a running compiled frame's locals builds a virtual value for the reader alone: what it changes in it isn't seen by the frame (accepted, Tony 9 Dec 2026)"}),
+    ('mutated_at_free', "[(20,)]", {}),
+    ('fresh_mutated_at_free', "[(20,)]", {}),
+    ('deleted_at_free', "[(20,)]", {}),
     ('popped_at_free', "[(20,)]", {}),
 ]

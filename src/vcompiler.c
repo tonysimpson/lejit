@@ -619,6 +619,20 @@ psyco_direct_once_end(int was)
     nonce = -1;
 }
 
+DEFINEVAR PyObject *(*le_direct_reader)(vinfo_t *vi, char *data) = NULL;
+
+DEFINEFN PyObject *
+psyco_direct_once_get(vinfo_t *vi)
+{
+    int i;
+    for (i = 0; i < nonce; i++)
+        if (once[i].vi == vi) {
+            Py_INCREF(once[i].o);
+            return once[i].o;
+        }
+    return NULL;
+}
+
 DEFINEFN
 PyObject *
 direct_xobj_vinfo(vinfo_t *vi, char *data)
@@ -639,6 +653,8 @@ direct_xobj_vinfo(vinfo_t *vi, char *data)
             case VirtualTime: {
                 source_virtual_t *sv = VirtualTime_Get(vi->source);
                 int i;
+                if (le_direct_reader != NULL)
+                    return le_direct_reader(vi, data);
                 if (sv->direct_compute_fn == NULL)
                     Py_FatalError("Psyco: value not directly computable");
                 if (nonce < 0 || !sv->direct_hands_off)

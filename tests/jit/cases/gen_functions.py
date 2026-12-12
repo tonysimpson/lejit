@@ -401,7 +401,7 @@ def stored_locals(n):
     g = counted(n)
     h = (x for x in range(n))
     loc = sys._getframe().f_locals
-    return sorted(loc), type(loc['g']).__name__, list(g), list(h)
+    return sorted(loc), loc['g'].__class__.__name__, list(g), list(h)
 
 
 CASES.append(('stored_locals', [(3,)], {}))

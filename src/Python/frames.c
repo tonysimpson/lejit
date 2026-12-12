@@ -86,6 +86,7 @@ PyAPI_FUNC(int) _PyGen_SetStopIterationValue(PyObject *);
 #include "../returns.h"
 #include "../generators.h"
 #include "genreal.h"
+#include "frameproxy.h"
 #include "pbltinmodule.h"
 #include "../Objects/ptupleobject.h"
 /* dlsym */
@@ -1262,14 +1263,121 @@ slot_is_cell(PyCodeObject *co, int i, bool may)
 #endif
 }
 
+/***************************************************************/
+/* Frame reads give proxies (frameproxy.h). While a reader reads a local
+   (read_value), direct_xobj_vinfo gives each virtual value as proxy_read
+   says: a compact block as a proxy of it; a value whose built object can
+   change (direct_hands_off) as a proxy of where the frame holds it; any
+   other built as usual, its parts read the same way. 'reading' is the
+   read under way: where the frame is, the record, level and machine
+   frame it is read from, the local, and the path from it to the value
+   being built (each part's index in its parent's array, the vinfo_ts in
+   'stack'). 'root', where set, is built as a view, not given a proxy
+   (le_proxy_place_value). */
+typedef struct {
+    le_proxy_place_t place;
+    le_call_record_t *r;
+    int level, local, depth;
+    char *base, *data;
+    vinfo_t *root;
+    vinfo_t *stack[LE_PROXY_PATH + 1];
+    signed char path[LE_PROXY_PATH];
+} reading_t;
+static reading_t reading;
+
+static PyObject *
+proxy_read(vinfo_t *vi, char *data)
+{
+    source_virtual_t *sv = VirtualTime_Get(vi->source);
+    vinfo_t *word = psyco_block_word(vi);
+    int depth = reading.depth, k;
+    PyObject *o;
+    if (data != reading.data) {
+        /* another frame's values, built by code a read runs (a free's) */
+        le_direct_reader = NULL;
+        o = direct_xobj_vinfo(vi, data);
+        le_direct_reader = proxy_read;
+        return o;
+    }
+    if (word != NULL) {
+        le_compact_t *c = (le_compact_t *)direct_read_vinfo(word, data);
+        if (c == NULL) {
+            /* a link or None's None */
+            Py_INCREF(Py_None);
+            return Py_None;
+        }
+        return le_proxy_block(&reading.place, c);
+    }
+    if (sv->direct_compute_fn == NULL)
+        Py_FatalError("Psyco: value not directly computable");
+    if (vi != reading.root && depth > 0 && depth <= LE_PROXY_PATH) {
+        /* its place in the value being built */
+        vinfo_t *parent = reading.stack[depth - 1];
+        for (k = 0; k < parent->array->count; k++)
+            if (parent->array->items[k] == vi)
+                break;
+        reading.path[depth - 1] = (signed char)(k < 128 ? k : -1);
+    }
+    if (vi != reading.root && sv->direct_hands_off && depth <= LE_PROXY_PATH &&
+        (depth == 0 || reading.path[depth - 1] >= 0) &&
+        memchr(reading.path, -1, depth) == NULL)
+        return le_proxy_local(&reading.place, reading.local, reading.path,
+                              depth, Psyco_KnownType(vi));
+    if (depth <= LE_PROXY_PATH)
+        reading.stack[depth] = vi;
+    reading.depth = depth + 1;
+    o = sv->direct_compute_fn(vi, data);
+    reading.depth = depth;
+    return o;
+}
+
+/* le_record_value for a reader: local 'local'
+   of level 'level' of record 'r' of the machine frame whose frame base is
+   'base', whose vinfo_t is 'vi', or, with 'depth' > 0, the part 'path'
+   leads to from it, 'vi' its own: built as a view where it is the value of
+   a proxy, its compact and changing parts given as proxies */
+static PyObject *
+read_value(le_call_record_t *r, int level, char *base, int local, vinfo_t *vi,
+           const signed char *path, int depth)
+{
+    reading_t was = reading;
+    PyObject *(*reader_was)(vinfo_t *, char *) = le_direct_reader, *o;
+    reading.place.base = base;
+    reading.place.kept = r->count - 1 - level;
+    reading.place.co = le_record_code(r, level);
+    if (on_tiny_stack(base)) {
+        reading.place.ret = NULL;
+        reading.place.words = ((le_gen_top_t *)base)->owner;
+    }
+    else {
+        reading.place.ret = le_handoff_original((code_t **)base);
+        reading.place.words = NULL;
+    }
+    reading.r = r;
+    reading.level = level;
+    reading.base = base;
+    reading.data = le_record_data(r, base);
+    reading.local = local;
+    reading.depth = depth;
+    reading.root = path != NULL ? vi : NULL;
+    if (depth > 0)
+        memcpy(reading.path, path, depth);
+    le_direct_reader = proxy_read;
+    o = le_record_value(r, vi, base);
+    le_direct_reader = reader_was;
+    reading = was;
+    return o;
+}
+
 /* The locals of level 'level' of record 'r' of the machine frame whose
    frame base is 'base', for code 'co', as new references in
    values[n_locals_plus(co)], NULL where unknown (unbound, dead, or a
-   virtual value not computable here). False if the record has no such
+   virtual value not computable here); for a 'reader' (the frame object
+   read) as read_value gives them. False if the record has no such
    level. */
 static bool
 record_locals(le_call_record_t *r, int level, char *base, PyCodeObject *co,
-              PyObject **values)
+              PyObject **values, PyObject *reader)
 {
     vinfo_array_t *a;
     vinfo_t **vl;
@@ -1280,7 +1388,10 @@ record_locals(le_call_record_t *r, int level, char *base, PyCodeObject *co,
     vl = le_record_level_vlocals(r, a, level, &n) + INDEX_LOC_LOCALS_PLUS;
     n -= INDEX_LOC_LOCALS_PLUS;
     for (i = 0; i < nv; i++) {
-        values[i] = i < n ? le_record_value(r, vl[i], base) : NULL;
+        values[i] = i >= n ? NULL
+                    : reader != NULL
+                        ? read_value(r, level, base, i, vl[i], NULL, 0)
+                        : le_record_value(r, vl[i], base);
         if (values[i] != NULL && slot_is_cell(co, i, false) &&
             !PyCell_Check(values[i]))
             Py_CLEAR(values[i]);
@@ -1315,11 +1426,12 @@ locals_put(PyFrameObject *f, PyObject **values)
    frame inlined in it) of the machine frame whose frame base is 'base',
    as the record of the call it is in says */
 static bool
-base_locals(char *base, int kept, PyCodeObject *co, PyObject **values)
+base_locals(char *base, int kept, PyCodeObject *co, PyObject **values,
+            PyObject *reader)
 {
     le_call_record_t *r;
     return base_call(base, &r) != NULL && r != NULL &&
-           record_locals(r, r->count - 1 - kept, base, co, values);
+           record_locals(r, r->count - 1 - kept, base, co, values, reader);
 }
 
 static void
@@ -1331,7 +1443,7 @@ locals_from_base(PyFrameObject *f, char *base, int kept)
     values = n <= 32 ? small : PyMem_Malloc(n * sizeof(PyObject *) + 1);
     if (values == NULL)
         return;
-    if (base_locals(base, kept, le_pyframe_code(f), values))
+    if (base_locals(base, kept, le_pyframe_code(f), values, (PyObject *)f))
         locals_put(f, values);
     if (values != small)
         PyMem_Free(values);
@@ -1497,7 +1609,8 @@ locals_from_visited(PyFrameObject *f, const visited_frame_t *v)
         n <= 32 ? small : PyMem_Malloc(n * sizeof(PyObject *) + 1);
     if (values == NULL)
         return;
-    if (record_locals(v->rec, v->level, v->base, le_pyframe_code(f), values))
+    if (record_locals(v->rec, v->level, v->base, le_pyframe_code(f), values,
+                      (PyObject *)f))
         locals_put(f, values);
     if (values != small)
         PyMem_Free(values);
@@ -1512,11 +1625,16 @@ is_noted(PyFrameObject *f)
            le_pyframe_stack(f)[NOTE_KIND] == LOCALS_NOTE;
 }
 
+static bool
+noted_follow(PyFrameObject *f);
+
 static void
 fill_noted_locals(PyFrameObject *f)
 {
     visited_frame_t found;
     if (!is_noted(f))
+        return;
+    if (noted_follow(f))
         return;
     if (!noted_running(f, &found)) {
         le_pyframe_stack(f)[NOTE_KIND] = le_pyframe_stack(f)[NOTE_KEY] = NULL;
@@ -1616,6 +1734,16 @@ typedef struct {
     /* what Python wrote in the level's locals, NOT_WRITTEN where nothing
        was (level_write), n_locals_plus of its code; owned. NULL if none. */
     PyObject **written;
+    /* the locals (the first 64) whose written value was built from the
+       record as a proxy handed the frame off (le_proxy_place_value): it
+       stands for that value wherever the frame holds it (handoff_values) */
+    uint64_t read_built;
+    /* the frame ceval runs the level in after a proxy's use handed it off
+       (le_proxy_place_hand_off, which sets 'follow' to the frame's
+       visited_key), while it runs (resume_locals to its return): the
+       snapshots read before show its locals (noted_follow) */
+    le_frame_t *running;
+    long follow;
     /* the coroutine of a body started by its await, made when something
        could see it (psyco_coros_realise): the record's reference */
     PyObject *coro;
@@ -1833,7 +1961,7 @@ rec_tidy(le_frame_rec_t *r)
         return;
     for (k = 0; k <= LE_INLINE_DEPTH; k++)
         if (r->level[k].frame != NULL || r->level[k].written != NULL ||
-            r->level[k].coro != NULL)
+            r->level[k].coro != NULL || r->level[k].running != NULL)
             return;
     rec_free(r);
 }
@@ -1857,6 +1985,8 @@ rec_snapshots_drop(le_frame_rec_t *r)
             le_pyframe_set_executing(f, 0);
             Py_DECREF(f);
         }
+        lv->running = NULL;
+        lv->follow = 0;
     }
     rec_tidy(r);
 }
@@ -2030,8 +2160,10 @@ kept_lasti(frame_level_t *lv)
    read gets them from the record of the call the frame is in, a write is
    kept with the level (level_write) and hands the frame to ceval as that
    call returns (le_hand_off), which goes on with what was written. A read
-   that has to build a value (a virtual one) writes the object it built,
-   so ceval goes on with that same object. CPython's own readers and
+   gives compact and changing virtual values as proxies (frameproxy.h),
+   making nothing real; a use of a proxy that hands off writes the objects
+   built (le_proxy_place_value), so ceval goes on with those same objects.
+   CPython's own readers and
    writers (FastToLocals, LocalsToFast, the frame-locals proxy, GetVar)
    run on a shadow of the frame's words, made from them for the one call
    (shadow_begin) and compared after it (shadow_end): the frame object's
@@ -2069,6 +2201,7 @@ level_written_take(frame_level_t *lv)
     if (written == NULL)
         return NULL;
     lv->written = NULL;
+    lv->read_built = 0;
 #ifdef PyFrameLocalsProxy_Check
     psyco_frames_exposed--;
 #endif
@@ -2138,24 +2271,45 @@ hand_off_frame(char *base)
    frame goes on compiled; on the versions with a frame-locals proxy it
    goes on interpreted at its next resume test instead
    (psyco_frame_goes_interpreted). */
+/* the level's written values, none written yet if it had none; false if
+   there is no memory */
+static bool
+level_written_made(frame_level_t *lv)
+{
+    int k, n = n_locals_plus(level_code(lv));
+    if (lv->written != NULL)
+        return true;
+    if ((lv->written = PyMem_Malloc(n * sizeof(PyObject *) + 1)) == NULL)
+        return false;
+    for (k = 0; k < n; k++) lv->written[k] = NOT_WRITTEN;
+#ifdef PyFrameLocalsProxy_Check
+    psyco_frames_exposed++;
+#endif
+    return true;
+}
+
 static void
 level_write(frame_level_t *lv, int i, PyObject *v)
 {
-    int k, n = n_locals_plus(level_code(lv));
+    int n = n_locals_plus(level_code(lv));
     PyObject *old;
-    if (lv->written == NULL) {
-        lv->written = PyMem_Malloc(n * sizeof(PyObject *) + 1);
-        if (lv->written == NULL) {
-            Py_XDECREF(v);
+    if (v != NULL && le_proxy_check(v)) {
+        /* the object the proxy stands for */
+        PyObject *real = le_proxy_real(v);
+        Py_DECREF(v);
+        if ((v = real) == NULL) {
+            PyErr_Clear();
             return; /* the write is lost */
         }
-        for (k = 0; k < n; k++) lv->written[k] = NOT_WRITTEN;
-#ifdef PyFrameLocalsProxy_Check
-        psyco_frames_exposed++;
-#endif
+    }
+    if (!level_written_made(lv)) {
+        Py_XDECREF(v);
+        return; /* the write is lost */
     }
     old = lv->written[i];
     lv->written[i] = v;
+    if (i < 64)
+        lv->read_built &= ~((uint64_t)1 << i);
     if (old != NOT_WRITTEN)
         Py_XDECREF(old);
     if (hand_off_frame(lv->rec->base))
@@ -2191,9 +2345,11 @@ read_builds(vinfo_t *vi)
    that has to be built is built for the reader alone and the frame goes
    on compiled: a later read builds another, and what the reader changes
    in it isn't seen by the frame. Only a write hands the frame to ceval
-   (level_write). False if it is in no call. */
+   (level_write). For a 'reader' (the frame object read), compact and
+   changing virtual values are given as proxies (read_value) instead. False
+   if it is in no call. */
 static bool
-level_values(frame_level_t *lv, PyObject **values)
+level_values(frame_level_t *lv, PyObject **values, PyObject *reader)
 {
     PyCodeObject *co = level_code(lv);
     char *base = lv->rec->base;
@@ -2217,7 +2373,8 @@ level_values(frame_level_t *lv, PyObject **values)
             Py_XINCREF(values[i]);
             continue;
         }
-        values[i] = le_record_value(r, vi, base);
+        values[i] = reader != NULL ? read_value(r, level, base, i, vi, NULL, 0)
+                                   : le_record_value(r, vi, base);
         if (values[i] != NULL && slot_is_cell(co, i, false) &&
             !PyCell_Check(values[i]))
             Py_CLEAR(values[i]);
@@ -2225,6 +2382,40 @@ level_values(frame_level_t *lv, PyObject **values)
     psyco_direct_once_end(once);
     le_record_thaw_done(r, a);
     return true;
+}
+
+/* The snapshot 'f' with a LOCALS_NOTE, whose frame a proxy's use handed
+   to ceval (le_proxy_place_hand_off): while ceval runs it, 'f' is given
+   its locals from there. False if it isn't running so. */
+static bool
+noted_follow(PyFrameObject *f)
+{
+    long key = (long)le_pyframe_stack(f)[NOTE_KEY];
+    PyCodeObject *co = le_pyframe_code(f);
+    le_frame_rec_t *r;
+    int i, k, n;
+    for (r = le_frame_records; r != NULL; r = r->next)
+        for (k = 0; k <= LE_INLINE_DEPTH; k++) {
+            le_frame_t *g = r->level[k].running;
+            PyObject *small[32], **values;
+            if (g == NULL || le_frame_code(g) != co ||
+                r->level[k].follow != key)
+                continue;
+            n = n_locals_plus(co);
+            values =
+                n <= 32 ? small : PyMem_Malloc(n * sizeof(PyObject *) + 1);
+            if (values == NULL)
+                return true;
+            for (i = 0; i < n; i++) {
+                values[i] = LE_FRAME_WORD(g, i);
+                Py_XINCREF(values[i]);
+            }
+            locals_put(f, values);
+            if (values != small)
+                PyMem_Free(values);
+            return true;
+        }
+    return false;
 }
 
 /* the running compiled level the frame object 'f' stands for, whose
@@ -2371,7 +2562,7 @@ shadow_begin(PyFrameObject *f, shadow_t *sh)
     sh->cells = sh->put + n;
     values = sh->put;
     PyErr_Fetch(&t, &v, &tb);
-    if (!level_values(sh->lv, values)) {
+    if (!level_values(sh->lv, values, (PyObject *)f)) {
         PyErr_Restore(t, v, tb);
         shadow_free(sh->mem);
         rec_tidy(sh->lv->rec);
@@ -2471,6 +2662,168 @@ shadow_end(shadow_t *sh)
         le_pyframe_set_executing(sh->f, 1);
     }
     rec_tidy(sh->lv->rec);
+}
+
+/* the compiled frame at a proxy's place, found as pvisitframes visits it */
+struct place_s {
+    const le_proxy_place_t *pl;
+    visited_frame_t found;
+};
+
+static PyObject *
+visit_place(const visited_frame_t *v, void *data)
+{
+    struct place_s *p = (struct place_s *)data;
+    const le_proxy_place_t *pl = p->pl;
+    if (v->rec == NULL || v->code != (PyObject *)pl->co ||
+        visited_kept(v) != pl->kept)
+        return NULL;
+    if (pl->words != NULL
+            ? !on_tiny_stack(v->base) ||
+                  ((le_gen_top_t *)v->base)->owner != pl->words
+            : v->base != pl->base ||
+                  le_handoff_original((code_t **)v->base) != pl->ret)
+        return NULL;
+    p->found = *v;
+    Py_INCREF(Py_True);
+    return Py_True;
+}
+
+/* the level of the compiled frame at 'pl', running or a generator's body
+   paused, and its visited_key in *key if 'key' isn't NULL; NULL if there
+   is none. Its record goes after (rec_tidy). */
+static frame_level_t *
+place_level(const le_proxy_place_t *pl, long *key)
+{
+    struct place_s p;
+    PyObject *r;
+    frame_level_t *lv;
+    p.pl = pl;
+    if ((r = pvisitframes(visit_place, &p)) != NULL)
+        Py_DECREF(r);
+    else if (PyErr_Occurred() || pl->words == NULL ||
+             !paused_visited(pl->words, pl->co, &p.found) ||
+             visited_kept(&p.found) != pl->kept) {
+        PyErr_Clear();
+        return NULL;
+    }
+    lv = level_at(p.found.base, pl->kept, pl->co);
+    if (key != NULL)
+        *key = visited_key(&p.found);
+    return lv != NULL && (lv->coro == NULL || le_gen_is_ours(lv->coro)) ? lv
+                                                                        : NULL;
+}
+
+DEFINEFN bool
+le_proxy_place_running(const le_proxy_place_t *pl)
+{
+    frame_level_t *lv = place_level(pl, NULL);
+    if (lv == NULL)
+        return false;
+    rec_tidy(lv->rec);
+    return true;
+}
+
+DEFINEFN void
+le_proxy_place_hand_off(const le_proxy_place_t *pl)
+{
+    long key;
+    frame_level_t *lv = place_level(pl, &key);
+    if (lv == NULL)
+        return;
+    if (hand_off_frame(lv->rec->base) && !lv->rec->body)
+        lv->follow = key; /* resume_locals */
+    rec_tidy(lv->rec);
+}
+
+/* the part 'path' leads to from 'vi', or NULL */
+static vinfo_t *
+path_part(vinfo_t *vi, const signed char *path, int depth)
+{
+    int k;
+    for (k = 0; k < depth && vi != NULL; k++)
+        vi = is_virtualtime(vi->source) && vi->array != NULL &&
+                     path[k] < vi->array->count
+                 ? vi->array->items[path[k]]
+                 : NULL;
+    return vi;
+}
+
+/* every local of the level 'lv' that has to be built (as level 'level' of
+   record 'r') built and written, so the frame, handed to ceval, goes on
+   with the same objects; within a psyco_direct_once scope, which keeps
+   them for the caller */
+static void
+level_built_write(frame_level_t *lv, le_call_record_t *r, int level,
+                  vinfo_t **vl, int nv)
+{
+    int i, n = n_locals_plus(level_code(lv));
+    bool homes = psyco_record_homes;
+    /* a virtual instance with a home is built in it */
+    psyco_record_homes = true;
+    for (i = 0; i < n && i < nv; i++) {
+        PyObject *o;
+        if ((lv->written != NULL && lv->written[i] != NOT_WRITTEN) ||
+            !read_builds(vl[i]) ||
+            (o = le_record_value(r, vl[i], lv->rec->base)) == NULL)
+            continue;
+        level_write(lv, i, o);
+        if (i < 64 && lv->written != NULL)
+            lv->read_built |= (uint64_t)1 << i;
+    }
+    psyco_record_homes = homes;
+}
+
+DEFINEFN PyObject *
+le_proxy_place_value(const le_proxy_place_t *pl, int local,
+                     const signed char *path, int depth, bool real)
+{
+    frame_level_t *lv = place_level(pl, NULL);
+    le_call_record_t *r;
+    vinfo_array_t *a;
+    vinfo_t **vl, *vi;
+    int nv, level, once;
+    PyObject *o = NULL, *t, *ev, *tb;
+    char *base;
+    if (lv == NULL)
+        return NULL;
+    base = lv->rec->base;
+    if (base_record(base, &r) == NULL || r == NULL ||
+        (level = r->count - 1 - lv->level) < 0 ||
+        le_record_code(r, level) != pl->co || local >= n_locals_plus(pl->co)) {
+        rec_tidy(lv->rec);
+        return NULL;
+    }
+    if (lv->written != NULL && lv->written[local] != NOT_WRITTEN) {
+        /* written since: a part of what was there has gone */
+        o = depth == 0 ? lv->written[local] : NULL;
+        Py_XINCREF(o);
+        rec_tidy(lv->rec);
+        return o;
+    }
+    a = le_record_thaw(r);
+    vl = le_record_level_vlocals(r, a, level, &nv) + INDEX_LOC_LOCALS_PLUS;
+    nv -= INDEX_LOC_LOCALS_PLUS;
+    vi = path_part(local < nv ? vl[local] : NULL, path, depth);
+    if (vi == NULL || !record_readable(vi, 0))
+        ;
+    else if (!real)
+        o = read_value(r, level, base, local, vi, path, depth);
+    else {
+        PyObject *(*reader_was)(vinfo_t *, char *) = le_direct_reader;
+        le_direct_reader = NULL;
+        PyErr_Fetch(&t, &ev, &tb);
+        once = psyco_direct_once_begin();
+        level_built_write(lv, r, level, vl, nv);
+        if ((o = psyco_direct_once_get(vi)) == NULL)
+            o = le_record_value(r, vi, base);
+        psyco_direct_once_end(once);
+        PyErr_Restore(t, ev, tb);
+        le_direct_reader = reader_was;
+    }
+    le_record_thaw_done(r, a);
+    rec_tidy(lv->rec);
+    return o;
 }
 
 /* Every return address of every thread's compiled frames, by the frame
@@ -2908,7 +3261,7 @@ level_final_locals(frame_level_t *lv)
         n <= 32 ? small : PyMem_Malloc(n * sizeof(PyObject *) + 1);
     if (values == NULL)
         return;
-    if (level_values(lv, values))
+    if (level_values(lv, values, NULL))
         locals_put(lv->frame, values);
     if (values != small)
         PyMem_Free(values);
@@ -4856,7 +5209,8 @@ root_copy(PyFrameObject *f)
     if (c == NULL)
         OUT_OF_MEMORY();
     lv = running_level(f);
-    found = lv != NULL && level_values(lv, le_frame_args(le_frame_of(c)));
+    found = lv != NULL &&
+            level_values(lv, le_frame_args(le_frame_of(c)), (PyObject *)f);
     if (lv != NULL)
         rec_tidy(lv->rec);
     if (!found) {
@@ -5150,7 +5504,7 @@ lend_locals(lent_t **lent, int *nlent, int *cap, le_frame_t *frame, char *base,
     values = PyMem_Malloc(n_locals_plus(co) * sizeof(PyObject *) + 1);
     if (values == NULL)
         return;
-    if (!base_locals(base, own, co, values)) {
+    if (!base_locals(base, own, co, values, NULL)) {
         PyMem_Free(values);
         return;
     }
@@ -6375,6 +6729,7 @@ psyco_frames_init(void)
 #ifdef PyFrameLocalsProxy_Check
     frame_locals_proxy_init();
 #endif
+    le_proxy_init();
     frame_builtins_init();
     getset_replace(&PyFrame_Type, "f_back", &back_getset);
     generator_cpython =
@@ -6643,6 +6998,8 @@ resume_locals(struct resume_s *st, le_frame_t *frame, int nlocals)
             }
         written_free(written, nlocals);
     }
+    if (lv != NULL && lv->follow && level_code(lv) == le_frame_code(frame))
+        lv->running = frame; /* till it returns */
     for (i = 0; i < nlocals; i++) {
         PyObject *old = le_frame_word_take(frame, i);
         le_frame_word_put(frame, i, st->values[i]);
@@ -7563,13 +7920,24 @@ handoff_values(le_call_record_t *r, int level, char *base, PyObject **values,
     vinfo_t **vl = le_record_level_vlocals(r, a, level, &n);
     bool ok = true;
     PyObject *t, *v, *tb;
+    PyObject *(*reader_was)(vinfo_t *, char *) = le_direct_reader;
+    le_frame_rec_t *fr = rec_at(base);
+    frame_level_t *lv = fr != NULL ? &fr->level[r->count - 1 - level] : NULL;
+    if (lv != NULL && (lv->written == NULL || level_code(lv) != co))
+        lv = NULL;
     vl += INDEX_LOC_LOCALS_PLUS;
     n -= INDEX_LOC_LOCALS_PLUS;
     stack_base = n - co->co_stacksize;
     if (stack_base < nlocals)
         stack_base = nlocals;
     PyErr_Fetch(&t, &v, &tb);
+    le_direct_reader = NULL;
     once = psyco_direct_once_begin();
+    /* a value a proxy's hand-off built for a local is the object
+       wherever else the frame holds it (le_proxy_place_value) */
+    for (i = 0; lv != NULL && i < nlocals && i < n && i < 64; i++)
+        if ((lv->read_built >> i) & 1 && vl[i] != NULL)
+            psyco_direct_once_put(vl[i], lv->written[i]);
     for (i = 0; i < nlocals + kept && ok; i++) {
         int at = i < nlocals ? i : stack_base + i - nlocals;
         vinfo_t *vi = at < n ? vl[at] : NULL;
@@ -7595,6 +7963,7 @@ handoff_values(le_call_record_t *r, int level, char *base, PyObject **values,
         values[k++] = o;
     }
     psyco_direct_once_end(once);
+    le_direct_reader = reader_was;
     PyErr_Restore(t, v, tb);
     le_record_thaw_done(r, a);
     if (!ok)
@@ -8067,6 +8436,10 @@ handoff_returned(long *sp, long *saved, long k)
         LE_FRAME_PLACE(lv[j].st->frame) += lv[j].call_units;
 #endif
         result = resume_eval(lv[j].st);
+        if (rec_at(base) == held) {
+            held->level[lv[j].level].running = NULL;
+            held->level[lv[j].level].follow = 0;
+        }
     }
     if (held->body) {
         le_frame_set_current(ts, orig);
