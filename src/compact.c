@@ -4438,7 +4438,7 @@ set_fill(le_compact_t *c, le_layout_t *l, PyObject *face, le_fill_t *f)
 {
     le_compact_set_t *b = (le_compact_set_t *)c;
     PySetObject *so = (PySetObject *)face;
-    bool objects = LE_SET_OBJECTS(l);
+    bool objects = LE_SET_OBJECTS(l), track = false;
     size_t i, size = b->mask + 1;
     if (size > PySet_MINSIZE) {
         setentry *t = PyMem_New(setentry, size);
@@ -4463,6 +4463,8 @@ set_fill(le_compact_t *c, le_layout_t *l, PyObject *face, le_fill_t *f)
             continue;
         }
         if (objects) {
+            /* from its word: a block made real here is filled later */
+            track = track || word_may_track(e->key);
             key = word_object(e->key);
             if (key == NULL &&
                 (key = real_of((le_compact_t *)(e->key - LE_COMPACT_TAG),
@@ -4487,12 +4489,8 @@ set_fill(le_compact_t *c, le_layout_t *l, PyObject *face, le_fill_t *f)
     /* _PyFrozenSet_MaybeUntrack: tracked only where a key may be */
     if (l->tp == &PyFrozenSet_Type && frozenset_untracks) {
         PyObject_GC_UnTrack(face);
-        for (i = 0; i < size; i++)
-            if (so->table[i].key != NULL && so->table[i].key != set_dummy &&
-                word_may_track((uintptr_t)so->table[i].key)) {
-                PyObject_GC_Track(face);
-                break;
-            }
+        if (track)
+            PyObject_GC_Track(face);
     }
     return 0;
 }
