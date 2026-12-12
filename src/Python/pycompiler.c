@@ -1644,6 +1644,49 @@ direct_body_ended(PsycoObject *po)
                               LOC_CONTINUATION) != NULL;
 }
 
+/* a generator's body on its tiny stack, of frame base 'vtop', ends
+   (genreal.c:le_gen_ended), which is called only where a frame record is
+   listed or the generator is real */
+static bool
+gen_body_ended(PsycoObject *po, vinfo_t *vtop)
+{
+    vinfo_t *at = vinfo_new(CompileTime_New((long)&le_frame_records));
+    vinfo_t *any = psyco_get_nth_field(po, at, WORD_AT, 0);
+    vinfo_t *owner, *word, *tag, *tagged;
+    condition_code_t cc;
+    int on;
+    vinfo_decref(at, po);
+    if (any == NULL)
+        return false;
+    on = runtime_NON_NULL_f(po, any); /* takes 'any' */
+    if (on < 0)
+        return false;
+    if (!on) {
+        owner = psyco_get_field_offset(po, vtop, WORD_AT,
+                                       offsetof(le_gen_top_t, owner));
+        if (owner == NULL)
+            return false;
+        word = psyco_get_field_offset(po, owner, WORD_AT, LE_GEN_REAL_WORD_AT);
+        vinfo_decref(owner, po);
+        if (word == NULL)
+            return false;
+        tag = vinfo_new(CompileTime_New(LE_COMPACT_TAG));
+        tagged = integer_and(po, word, tag);
+        vinfo_decref(tag, po);
+        vinfo_decref(word, po);
+        if (tagged == NULL)
+            return false;
+        cc = integer_cmp_i(po, tagged, 0, Py_NE);
+        vinfo_decref(tagged, po);
+        if (cc == CC_ERROR)
+            return false;
+        if (!runtime_condition_f(po, cc))
+            return true;
+    }
+    return psyco_generic_call(po, le_gen_ended, CfNoReturnValue, "v", vtop) !=
+           NULL;
+}
+
 /* whether the inlined frame's continuation's tail has 'flag' */
 static bool
 level_tail_has(PsycoObject *po, long flag)
@@ -5457,8 +5500,7 @@ exit_function(PsycoObject *po)
         psyco_gen_finished_store(
             po, LE_GEN_FINISHED_STUB(le_gen_kind_of(po->pr.co)));
         vtop = psyco_gen_frame_base(po);
-        if (psyco_generic_call(po, le_gen_ended, CfNoReturnValue, "v", vtop) ==
-            NULL) {
+        if (!gen_body_ended(po, vtop)) {
             vinfo_decref(vtop, po);
             return NULL;
         }

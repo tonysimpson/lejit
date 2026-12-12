@@ -215,17 +215,6 @@ le_gen_stub_raise(le_gen_words_t *w, PyObject *sent, long k, long which)
         PyErr_SetNone(PyExc_StopIteration);
 }
 
-DEFINEFN void
-le_gen_body_stack_free(char *frame_base)
-{
-    le_gen_top_t *top = (le_gen_top_t *)frame_base;
-    le_gen_words_t *w = top->owner;
-    /* the memory stays as it is until this thread takes a stack again:
-       the end still reads its frame */
-    le_gen_stack_free((char *)(top + 1));
-    w->stack = le_gen_no_stack;
-}
-
 #if LE_HAS_EXC_INFO_VALUE_ONLY
 DEFINEFN int
 le_gen_exc_take(char *frame_base, PyObject *saved)
@@ -309,6 +298,14 @@ block_close(le_compact_t *c)
     le_gen_drop(c);
     if (c->head & LE_COMPACT_TAG)
         return;
+    /* begun or ended, it holds nothing after its function, which compiled
+       code's free of an ended one relies on (x64/ipyencoding.c:
+       gen_block_free) */
+    for (k = 3; k < n && c->slots[2] != 0; k++)
+        LE_VERIFY(c->slots[k] == 0
+                      ? (void)0
+                      : Py_FatalError("lejit: an ended generator's block "
+                                      "holds more than its function"));
     for (k = 2; k < n; k++) {
         uintptr_t word = c->slots[k];
         c->slots[k] = 0;
@@ -365,6 +362,16 @@ le_gen_layout(PyCodeObject *co)
     return le_layout_words(kind_types[le_gen_kind_of(co)],
                            3 + params_of(co) + (le_gen_iter_start(co) != 0),
                            &block_ops);
+}
+
+DEFINEFN int
+le_gen_layout_kind(le_layout_t *l)
+{
+    int kind;
+    if (l->ops != &block_ops)
+        return -1;
+    for (kind = 0; kind_types[kind] != l->tp; kind++);
+    return kind;
 }
 
 /* whether the body of 'co' runs compiled on its tiny stack, for the

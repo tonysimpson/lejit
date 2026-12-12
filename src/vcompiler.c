@@ -168,11 +168,26 @@ vinfo_release(vinfo_t *vi, PsycoObject *po)
         /* a compact value's block freed with it, where its layout holds
            no reference, is freed with a plain call (psyco_decref_rt) */
         vinfo_t *raw = po != NULL ? PsycoCompact_RawBlock(vi) : NULL;
+        le_layout_t *gen_layout = NULL;
+        vinfo_t *gen = po != NULL && raw == NULL
+                           ? PsycoCompact_GenBlock(vi, &gen_layout)
+                           : NULL;
         if (raw != NULL) {
             vinfo_t *outer = psyco_raw_block_word;
             psyco_raw_block_word = raw;
             array_delete(vi->array, po);
             psyco_raw_block_word = outer;
+        }
+        else if (gen != NULL) {
+            /* a generator's block, freed inline where it has ended
+               (psyco_decref_rt) */
+            vinfo_t *outer = psyco_gen_block_word;
+            le_layout_t *outer_layout = psyco_gen_block_layout;
+            psyco_gen_block_word = gen;
+            psyco_gen_block_layout = gen_layout;
+            array_delete(vi->array, po);
+            psyco_gen_block_word = outer;
+            psyco_gen_block_layout = outer_layout;
         }
         else
             array_delete(vi->array, po);
