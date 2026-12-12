@@ -1473,6 +1473,18 @@ psyco_code_piece(code_t *code)
     return c->piece;
 }
 
+DEFINEFN le_piece_t *
+psyco_code_room_owner(code_t *code)
+{
+    le_compiler_t *c = le_compiler();
+    int i;
+    for (i = c->nopen; i--;)
+        if (c->open_ext[i].start <= code && code <= c->open_ext[i].end)
+            return c->open_ext[i].room ? c->open_ext[i].room_piece
+                                       : c->open_ext[i].piece;
+    return c->piece;
+}
+
 DEFINEFN void *
 le_piece_alloc(size_t size)
 {
@@ -1518,7 +1530,12 @@ le_piece_arena_alloc(le_piece_t *o, size_t size)
 DEFINEFN void
 le_piece_on_free(void (*fn)(void *), void *closure)
 {
-    le_piece_t *o = le_compiler()->piece;
+    le_piece_on_free_in(le_compiler()->piece, fn, closure);
+}
+
+DEFINEFN void
+le_piece_on_free_in(le_piece_t *o, void (*fn)(void *), void *closure)
+{
     if (o == NULL)
         return;
     if (le_grow(&o->releases, &o->releasescap, o->nreleases + 1, 8,

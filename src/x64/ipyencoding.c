@@ -2272,6 +2272,38 @@ psyco_global_absent_rearm(global_absent_patch_t *patch, PyObject *globals,
 }
 
 DEFINEFN
+condition_code_t
+psyco_global_spot(PsycoObject *po)
+{
+    BEGIN_CODE
+    NEED_CC();
+    END_CODE
+    return CC_ALWAYS_TRUE;
+}
+
+/* nop dword [rax + rax + disp8]: its last four bytes, where the jump's
+   rel32 was, must not read as that rel32, which a checked build's note
+   would relocate as the code moves */
+DEFINEFN
+void
+psyco_global_spot_arm(code_t *at, code_t *stub)
+{
+    dword_t rest = 0x0000441F; /* 1F 44 00 00 */
+    if (rest == (dword_t)(stub - (at + SIZE_OF_FAR_JUMP)))
+        rest = 0x0100441F;
+    le_patch_word(at, (code_t)0x0F);
+    le_patch_word((dword_t *)(at + 1), rest);
+}
+
+DEFINEFN
+void
+psyco_global_spot_trip(code_t *at, code_t *stub)
+{
+    le_patch_word(at, (code_t)0xE9); /* jmp rel32 */
+    le_patch_rel32(at + SIZE_OF_FAR_JUMP, stub);
+}
+
+DEFINEFN
 void
 psyco_global_guard_move(global_patch_t *entry, long shape, long offset)
 {

@@ -2571,6 +2571,233 @@ cimpl_dict_set_known(PyObject *dict, PyObject *name, PyObject *value,
 
 DEFINEVAR uint64_t le_dict_version = (uint64_t)1 << 63;
 
+#if LE_HAS_DICT_WATCHERS
+/* -2 until first asked for, -1 if none could be had */
+static int dict_watcher_id = -2;
+
+static int
+dict_event(PyDict_WatchEvent event, PyObject *dict, PyObject *key,
+           PyObject *value);
+
+DEFINEFN
+bool
+le_dict_watch(PyDictObject *mp)
+{
+    if (dict_watcher_id == -2) {
+        dict_watcher_id = PyDict_AddWatcher(dict_event);
+        if (dict_watcher_id < 0)
+            PyErr_Clear(); /* all taken: compiled code caches less */
+    }
+    if (dict_watcher_id < 0)
+        return false;
+    if (PyDict_Watch(dict_watcher_id, (PyObject *)mp) < 0)
+        OUT_OF_MEMORY(); /* only for a bad id or a non-dict */
+    return true;
+}
+
+/* The listed spots, chained in buckets by dict and name hash. A trip
+   writes into the code, and a nop is written back only by
+   le_global_spot_rearm, from the spot's own stub. */
+static le_spot_link_t **spot_buckets;
+static size_t spot_buckets_size, spot_links;
+/* how often each (dict, name hash) tripped, saturating; names that share
+   a counter only fall back sooner */
+#define SPOT_TRIPS_SIZE 4096
+static unsigned char spot_trips[SPOT_TRIPS_SIZE];
+
+static size_t
+spot_mix(PyObject *dict, Py_hash_t hash)
+{
+    return (((uintptr_t)dict >> 4) ^ (size_t)hash) * 0x9E3779B97F4A7C15u >> 17;
+}
+
+static void
+spot_link_out(le_spot_link_t *l)
+{
+    if (l->pprev == NULL)
+        return;
+    *l->pprev = l->next;
+    if (l->next != NULL)
+        l->next->pprev = l->pprev;
+    l->next = NULL;
+    l->pprev = NULL;
+    spot_links--;
+}
+
+static void
+spot_link_in(le_spot_link_t *l)
+{
+    le_spot_link_t **b = &spot_buckets[spot_mix(l->dict, l->spot->hash) &
+                                       (spot_buckets_size - 1)];
+    l->next = *b;
+    if (l->next != NULL)
+        l->next->pprev = &l->next;
+    l->pprev = b;
+    *b = l;
+    spot_links++;
+}
+
+static bool
+spot_buckets_grow(void)
+{
+    size_t i, old = spot_buckets_size;
+    size_t size = old ? 2 * old : 256;
+    le_spot_link_t **was = spot_buckets, *l, *next;
+    le_spot_link_t **table = PyMem_RawCalloc(size, sizeof(le_spot_link_t *));
+    if (table == NULL)
+        return false;
+    spot_buckets = table;
+    spot_buckets_size = size;
+    spot_links = 0;
+    for (i = 0; i < old; i++)
+        for (l = was[i]; l != NULL; l = next) {
+            next = l->next;
+            spot_link_in(l);
+        }
+    PyMem_RawFree(was);
+    return true;
+}
+
+static void
+spot_unlist(le_global_spot_t *s)
+{
+    spot_link_out(&s->link[0]);
+    spot_link_out(&s->link[1]);
+}
+
+/* a piece holding the spot's code is freed */
+static void
+spot_release(void *closure)
+{
+    le_global_spot_t *s = (le_global_spot_t *)closure;
+    spot_unlist(s);
+    if (--s->holders == 0)
+        PyMem_Free(s);
+}
+
+static bool
+spot_list(le_global_spot_t *s)
+{
+    int i;
+    spot_unlist(s);
+    for (i = 0; i < 2; i++)
+        if (s->link[i].dict != NULL &&
+            !le_dict_watch((PyDictObject *)s->link[i].dict))
+            return false;
+    if (2 * (spot_links + 2) > spot_buckets_size && !spot_buckets_grow())
+        return false;
+    for (i = 0; i < 2; i++)
+        if (s->link[i].dict != NULL)
+            spot_link_in(&s->link[i]);
+    return true;
+}
+
+static void
+spot_trip(le_global_spot_t *s)
+{
+    spot_unlist(s);
+    psyco_global_spot_trip(s->at, s->stub);
+}
+
+DEFINEFN
+le_global_spot_t *
+le_global_spot_new(code_t *at, code_t *stub, PyObject *name, PyObject *globals,
+                   PyObject *builtins)
+{
+    le_piece_t *o = psyco_code_piece(at), *owner = psyco_code_room_owner(at);
+    le_global_spot_t *s = PyMem_Calloc(1, sizeof(le_global_spot_t));
+    if (s == NULL)
+        OUT_OF_MEMORY();
+    s->holders = (o != NULL) + (owner != NULL && owner != o);
+    if (s->holders == 0) /* kept for good, as the code is */
+        s->holders = 1;
+    else {
+        if (o != NULL)
+            le_piece_on_free_in(o, spot_release, s);
+        if (owner != NULL && owner != o)
+            le_piece_on_free_in(owner, spot_release, s);
+    }
+    s->at = at;
+    s->stub = stub;
+    LE_RELOC_SLOT(&s->at);
+    LE_RELOC_SLOT(&s->stub);
+    s->name = name;
+    s->hash = PyObject_Hash(name);
+    s->link[0].dict = globals;
+    s->link[1].dict = builtins != globals ? builtins : NULL;
+    s->link[0].spot = s->link[1].spot = s;
+    psyco_global_spot_arm(at, stub);
+    if (!spot_list(s))
+        psyco_global_spot_trip(at, stub);
+    return s;
+}
+
+DEFINEFN
+bool
+le_global_spot_rearm(le_global_spot_t *s)
+{
+    if (!spot_list(s))
+        return false;
+    psyco_global_spot_arm(s->at, s->stub);
+    return true;
+}
+
+DEFINEFN
+int
+le_global_spot_trips(PyObject *dict, PyObject *name)
+{
+    Py_hash_t hash = PyObject_Hash(name);
+    return spot_trips[spot_mix(dict, hash) & (SPOT_TRIPS_SIZE - 1)];
+}
+
+/* A trip unlists both links of its spot: the other, if next in the
+   chain walked, is skipped. Every spot of the dict: */
+static int
+spots_trip_all(PyObject *dict)
+{
+    le_spot_link_t *l, *next;
+    size_t i;
+    for (i = 0; i < spot_buckets_size; i++)
+        for (l = spot_buckets[i]; l != NULL; l = next) {
+            next = l->next;
+            if (l->dict == dict) {
+                if (next != NULL && next->spot == l->spot)
+                    next = next->next;
+                spot_trip(l->spot);
+            }
+        }
+    return 0;
+}
+
+/* the spots of the name 'key', an exact str of hash 'hash', in 'dict',
+   in the chain from 'l' */
+static int
+spots_trip_name(PyObject *dict, PyObject *key, Py_hash_t hash,
+                le_spot_link_t *l)
+{
+    le_spot_link_t *next;
+    bool tripped = false;
+    for (; l != NULL; l = next) {
+        next = l->next;
+        if (l->dict == dict && l->spot->hash == hash &&
+            (l->spot->name == key ||
+             PyUnicode_Compare(l->spot->name, key) == 0)) {
+            if (next != NULL && next->spot == l->spot)
+                next = next->next;
+            spot_trip(l->spot);
+            tripped = true;
+        }
+    }
+    if (tripped) {
+        unsigned char *t =
+            &spot_trips[spot_mix(dict, hash) & (SPOT_TRIPS_SIZE - 1)];
+        if (*t < UCHAR_MAX)
+            (*t)++;
+    }
+    return 0;
+}
+#endif
+
 #if !LE_HAS_DICT_VERSION_TAG
 /* the counts, open addressed by dict address: each a record of its own,
    so its address stays when the table grows. Compiled code reads them, so
@@ -2586,8 +2813,6 @@ static size_t dict_counts_size, dict_counts_used;
 #define DICT_COUNTS_POOL 256
 static dict_count_t dict_counts_pool[DICT_COUNTS_POOL];
 static size_t dict_counts_pool_used;
-/* -2 until first asked for, -1 if none could be had */
-static int dict_watcher_id = -2;
 
 static size_t
 dict_count_slot(dict_count_t **table, size_t size, PyDictObject *mp)
@@ -2595,21 +2820,6 @@ dict_count_slot(dict_count_t **table, size_t size, PyDictObject *mp)
     size_t i = ((uintptr_t)mp >> 4) * 0x9E3779B97F4A7C15u & (size - 1);
     while (table[i] != NULL && table[i]->dict != mp) i = (i + 1) & (size - 1);
     return i;
-}
-
-/* every event of a watched dict comes before the change */
-static int
-dict_event(PyDict_WatchEvent event, PyObject *dict, PyObject *key,
-           PyObject *value)
-{
-    dict_count_t *c;
-    if (dict_counts_size == 0)
-        return 0;
-    c = dict_counts[dict_count_slot(dict_counts, dict_counts_size,
-                                    (PyDictObject *)dict)];
-    if (c != NULL)
-        c->count++;
-    return 0;
 }
 
 static bool
@@ -2635,12 +2845,7 @@ le_dict_counter(PyDictObject *mp)
 {
     size_t i;
     dict_count_t *c;
-    if (dict_watcher_id == -2) {
-        dict_watcher_id = PyDict_AddWatcher(dict_event);
-        if (dict_watcher_id < 0)
-            PyErr_Clear(); /* all taken: compiled code caches less */
-    }
-    if (dict_watcher_id < 0)
+    if (!le_dict_watch(mp))
         return NULL;
     if (2 * (dict_counts_used + 1) > dict_counts_size && !dict_counts_grow())
         OUT_OF_MEMORY();
@@ -2657,9 +2862,50 @@ le_dict_counter(PyDictObject *mp)
         dict_counts[i] = c;
         dict_counts_used++;
     }
-    if (PyDict_Watch(dict_watcher_id, (PyObject *)mp) < 0)
-        OUT_OF_MEMORY(); /* only for a bad id or a non-dict */
     return &c->count;
+}
+#endif
+
+#if LE_HAS_DICT_WATCHERS
+#if !LE_HAS_DICT_VERSION_TAG
+static void
+dict_event_count(PyObject *dict)
+{
+    dict_count_t *c = dict_counts[dict_count_slot(
+        dict_counts, dict_counts_size, (PyDictObject *)dict)];
+    if (c != NULL)
+        c->count++;
+}
+#endif
+
+/* Every event of a watched dict comes before the change. A store's walks
+   no further than an empty bucket, with only tail calls, as it comes with
+   every store into a module's globals. */
+static int
+dict_event(PyDict_WatchEvent event, PyObject *dict, PyObject *key,
+           PyObject *value)
+{
+    Py_hash_t hash;
+    le_spot_link_t *l;
+#if !LE_HAS_DICT_VERSION_TAG
+    if (dict_counts_size != 0)
+        dict_event_count(dict);
+#endif
+    if (spot_links == 0)
+        return 0;
+    if (event != PyDict_EVENT_ADDED && event != PyDict_EVENT_MODIFIED &&
+        event != PyDict_EVENT_DELETED) /* cleared, cloned into, freed */
+        return spots_trip_all(dict);
+    if (!PyUnicode_CheckExact(key)) /* it may equal any name */
+        return spots_trip_all(dict);
+    /* a str's hash, kept once made, as it is for a key */
+    hash = *(Py_hash_t *)((char *)key + LE_OFS_PyASCIIObject__hash);
+    if (hash == -1)
+        hash = PyObject_Hash(key);
+    l = spot_buckets[spot_mix(dict, hash) & (spot_buckets_size - 1)];
+    if (l == NULL)
+        return 0;
+    return spots_trip_name(dict, key, hash, l);
 }
 #endif
 

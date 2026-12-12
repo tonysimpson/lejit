@@ -2431,6 +2431,14 @@ psyco_dont_respawn(void *arg, int extrasize)
 }
 
 DEFINEFN
+code_t *
+psyco_respawn_jump_end(void *arg, int extrasize)
+{
+    respawn_t *rs = (respawn_t *)(((char *)arg) + extrasize);
+    return (code_t *)rs->write_jmp;
+}
+
+DEFINEFN
 int(runtime_NON_NULL_f)(PsycoObject *po, vinfo_t *vi)
 {
     condition_code_t cc = integer_NON_NULL(po, vi);

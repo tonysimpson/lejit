@@ -2033,6 +2033,8 @@ OBJECTS = [
     ('LONG_VALUE', long_value),
     ('TYPE_GET_DICT', D('PyType_GetDict gives a type\'s dict, which a static builtin type keeps in the interpreter (its tp_dict is NULL)',
                         lambda s: _public(s, 'PyType_GetDict'))),
+    ('DICT_WATCHERS', D('a dict watcher (PyDict_AddWatcher) is told of every change to a dict it watches, before the change',
+                        lambda s: _public(s, 'PyDict_AddWatcher'))),
     ('IMMORTAL_OBJECTS', D('an object whose refcount\'s low 32 bits are negative is immortal: Py_INCREF and Py_DECREF leave it alone (_Py_IsImmortal)',
                            lambda s: _public(s, '_Py_IsImmortal'))),
     ('DEALLOC_HOOKS', D('_Py_Dealloc does more than call tp_dealloc: it reports to the ref tracer (PyRefTracer_SetTracer), and may defer a deep dealloc to the trashcan',
