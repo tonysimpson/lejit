@@ -937,6 +937,7 @@ _find_merge_points(PyCodeObject *co, const le_instr_t *decoded, int ndecoded,
                 is_loop_head[entry_count_index];
             report->mergepoints[mergepoint_index].uncapped =
                 le_standin_code(co);
+            report->mergepoints[mergepoint_index].code_instrs = ndecoded;
             mergepoint_index++;
         }
     }
@@ -1933,6 +1934,7 @@ psyco_site_merge_points(co_report_t *parent, int at, PyCodeObject *co)
         mp = &site->mergepoints[i];
         mp->bytecode_position = report->mergepoints[i].bytecode_position;
         mp->loop_head = report->mergepoints[i].loop_head;
+        mp->code_instrs = report->mergepoints[i].code_instrs;
         if (i == report->mergepoint_count)
             break;
         from = mp_dead(&report->mergepoints[i], &mp->ndead);

@@ -11261,6 +11261,8 @@ psyco_pycompiler_mainloop(PsycoObject *po)
 #if LE_CODESTATS
             codestats_begin(po, next_instr, le_op(bytecode, next_instr));
 #endif
+            psyco_block_code_count(po);
+            po->block_mark = po->code;
             /* no Python error is pending between instructions: a meta that
                tests for one would decide otherwise in a respawn's replay */
             extra_assert(!PyErr_Occurred());

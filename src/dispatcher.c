@@ -961,6 +961,7 @@ park_freeze(parked_state_t *ps)
     ps->fz = fz;
     ps->respawn_proxy = po->respawn_proxy;
     ps->merge_points = po->pr.merge_points;
+    ps->block_mp = po->block_mp;
     ps->mp_serial = po->mp_serial;
     ps->respawn_cnt = po->respawn_cnt;
     ps->stack_base = po->pr.stack_base;
@@ -973,6 +974,8 @@ park_freeze(parked_state_t *ps)
 DEFINEFN void
 psyco_park(parked_state_t *ps, PsycoObject *po, vinfo_t *fix)
 {
+    /* where it resumes, code is written elsewhere */
+    psyco_block_code_count(po);
     ps->live = po;
     ps->fix = fix;
     ps->older = ps->newer = NULL;
@@ -1014,6 +1017,7 @@ psyco_unpark(parked_state_t *ps, vinfo_t **fix)
         po = fpo_unfreeze(&ps->fz);
         po->respawn_proxy = ps->respawn_proxy;
         po->pr.merge_points = ps->merge_points;
+        po->block_mp = ps->block_mp;
         po->mp_serial = ps->mp_serial;
         po->respawn_cnt = ps->respawn_cnt;
         po->pr.stack_base = ps->stack_base;
@@ -2462,7 +2466,9 @@ PsycoObject_EmergencyCodeRoom(PsycoObject *po)
            to reach this point. Normally, pycompiler.c regularly checks
            that we are not reaching the end of the buffer, and if so,
            pauses compilation. */
+        psyco_block_code_count(po);
         psyco_code_continue(&po->code, &po->codelimit);
+        po->block_mark = po->code;
     }
     else {
         /* respawning case: trash everything written so far */
