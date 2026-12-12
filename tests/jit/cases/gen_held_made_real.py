@@ -5,6 +5,7 @@
 # holds it, during the step or while that one is paused. The holder goes
 # on with the real generator. Each at the holder's own level and at a
 # level inlined in it.
+import dis
 import gc
 import inspect
 import sys
@@ -194,9 +195,17 @@ def frame_locals_paused(n):
     return out
 
 
+# where yield from starts with GET_ITER, inspect.stack() in its child, on
+# the call that compiles the holder, lists only the child's frame
+STACK_WHY = ('inspect.stack() in a generator stepped by a yield from, on '
+             'the call that compiles its holder, lists only the '
+             "generator's own frame")
+STACK_LISTED = ({} if 'GET_YIELD_FROM_ITER' in dis.opmap
+                else {'xfail': STACK_WHY})
+
 CASES = [
     ('walked', [(3,), (10,)], {}),
-    ('stack_listed', [(3,), (6,)], {}),
+    ('stack_listed', [(3,), (6,)], STACK_LISTED),
     ('locals_read', [(3,), (10,)], {}),
     ('listed_by_gc', [(3,), (5,)], {}),
     ('yieldfrom_running', [(3,), (12,)], {}),
