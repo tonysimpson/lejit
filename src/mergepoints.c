@@ -64,7 +64,7 @@ typedef struct report_s {
     co_report_t inline_view; /* psyco_inline_merge_points */
     int flags;
     int inline_weight; /* psyco_inline_weight */
-    int loop_blocks;   /* psyco_inline_loop_blocks */
+    int blocks;        /* psyco_inline_blocks */
     int fuse_stopped;  /* psyco_fuse_stopped */
     Py_ssize_t mergepoint_count;
     Py_ssize_t unit_count; /* code units in the bytecode */
@@ -167,8 +167,9 @@ psyco_report_free(co_report_t *whole)
    (a namedtuple of thousands of fields) and stays in ceval */
 #define MAX_FRAME_VALUES 1000
 
-/* inlining: no handler, and at most this many instructions that are not
-   "light" (produce little or no code). A global read may be inlined. */
+/* inlining: at most this many instructions that are not "light"
+   (produce little or no code), a handler's counted too. A global read may
+   be inlined. */
 #define INLINE_MAXIMUM_WEIGHT 16
 /* An inlined body with no loop has no merge points
    (psyco_inline_merge_points): each path through it is compiled on its
@@ -176,8 +177,8 @@ psyco_report_free(co_report_t *whole)
    merge point. Such a body whose paths outnumber its exits (returns and
    raises) by more than this isn't inlined: each path beyond the first to
    reach an exit is one more copy of the code after a join, and of the
-   caller's code after the call. A body with a loop has its merge points,
-   copied for each call site (psyco_site_merge_points). */
+   caller's code after the call. A body with a loop or a handler has its
+   merge points, copied for each call site (psyco_site_merge_points). */
 #define INLINE_MAXIMUM_COPIES 4
 /* the most places a generator compiled into its consumer's loop can pause
    at. The consumer's loop is compiled once for each, so the compile grows
@@ -740,7 +741,7 @@ _find_merge_points(PyCodeObject *co, const le_instr_t *decoded, int ndecoded,
     Py_ssize_t mergepoint_index = 0;
     report_t *report;
     int k, flags = 0;
-    int weight = 0, loop_blocks = 0, any_loop_head = 0;
+    int weight = 0, loop_blocks = 0, handler_blocks = 0, any_loop_head = 0;
     Py_ssize_t entry_count_index = -1;
     Py_ssize_t entry_count_len = end_unit + 1;
     /* a byte per code unit each, on the heap: a function's code can be
@@ -820,6 +821,7 @@ _find_merge_points(PyCodeObject *co, const le_instr_t *decoded, int ndecoded,
                goes on from it at its loop top, which tests eval_breaker */
             case SETUP_EXCEPT:
                 flags |= MP_FLAGS_HAS_EXCEPT;
+                handler_blocks++;
                 MP_HERE();
                 entry_count[JUMP_TARGET(TARGET_UNIT())] = 8;
                 BREAKER_CHECK(TARGET_UNIT());
@@ -828,6 +830,7 @@ _find_merge_points(PyCodeObject *co, const le_instr_t *decoded, int ndecoded,
             case SETUP_FINALLY:
             case SETUP_WITH:
                 flags |= MP_FLAGS_HAS_FINALLY;
+                handler_blocks++;
                 MP_HERE();
                 entry_count[JUMP_TARGET(TARGET_UNIT())] = 8;
                 BREAKER_CHECK(TARGET_UNIT());
@@ -913,13 +916,15 @@ _find_merge_points(PyCodeObject *co, const le_instr_t *decoded, int ndecoded,
     memcpy(report->breaker_checks, breaker_check, entry_count_len);
     if (loop_blocks || any_loop_head)
         flags |= MP_FLAGS_LOOPS;
-    if (!(flags & (MP_FLAGS_HAS_EXCEPT | MP_FLAGS_HAS_FINALLY)) &&
-        weight <= INLINE_MAXIMUM_WEIGHT &&
-        ((flags & MP_FLAGS_LOOPS) || copies <= INLINE_MAXIMUM_COPIES))
+    if (weight <= INLINE_MAXIMUM_WEIGHT &&
+        ((flags &
+          (MP_FLAGS_LOOPS | MP_FLAGS_HAS_EXCEPT | MP_FLAGS_HAS_FINALLY)) ||
+         copies <= INLINE_MAXIMUM_COPIES))
         flags |= MP_FLAGS_INLINABLE;
     report->flags = flags;
     report->inline_weight = weight;
-    report->loop_blocks = loop_blocks;
+    /* each try or with block, and the handler's block that replaces it */
+    report->blocks = loop_blocks + 2 * handler_blocks;
     report->fuse_stopped = 0;
     report->mergepoint_count = mergepoint_count;
     report->unit_count = entry_count_len - 1;
@@ -1959,9 +1964,9 @@ psyco_site_blocks(co_report_t *v, PyCodeObject *co, int *most)
 }
 
 DEFINEFN int
-psyco_inline_loop_blocks(co_report_t *mergepoints)
+psyco_inline_blocks(co_report_t *mergepoints)
 {
-    return mergepoints->report->loop_blocks;
+    return mergepoints->report->blocks;
 }
 
 DEFINEFN int

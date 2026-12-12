@@ -970,17 +970,15 @@ psyco_save_inline_po(PsycoObject *po, vinfo_t *func, vinfo_t *cont)
    bounds recursion through cells and closures; the bodies inlined in the
    machine frame weigh at most LE_INLINE_CHAIN_WEIGHT. A generator body
    compiled into its consumer's loop isn't weighed: its places bound it
-   (mergepoints.c:inlinable_generator). A body with a loop isn't inlined
-   where its loops' blocks would overflow the block stack. */
+   (mergepoints.c:inlinable_generator). A body isn't inlined where its
+   blocks would overflow the block stack. */
 static bool
 inline_room(PsycoObject *po, PyCodeObject *co, co_report_t *mps)
 {
     int k, weight;
-    bool loops = (psyco_mp_flags(mps) & MP_FLAGS_LOOPS) != 0;
     if (!(psyco_mp_flags(mps) & MP_FLAGS_INLINABLE) ||
         po->pr.inline_depth >= LE_INLINE_DEPTH ||
-        (loops &&
-         po->pr.iblock + psyco_inline_loop_blocks(mps) > LE_MAXBLOCKS))
+        po->pr.iblock + psyco_inline_blocks(mps) > LE_MAXBLOCKS)
         return false;
     weight = psyco_inline_weight(mps);
     for (k = 0; k <= po->pr.inline_depth; k++) {

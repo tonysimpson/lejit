@@ -635,13 +635,14 @@ pyc_data_build(PsycoObject *po, co_report_t *merge_points)
             break;
     po->pr.stack_base = stack_base;
     po->pr.stack_level = i - stack_base;
-    /* an inlined frame with no loop has no merge points: each path
-       through it is compiled on its own, out to its parent's next merge
-       point. One with a loop has the copy of its call site, found from
-       the outermost code through each level's call
+    /* an inlined frame with no loop or handler has no merge points: each
+       path through it is compiled on its own, out to its parent's next
+       merge point. One with a loop or handler has the copy of its call
+       site, found from the outermost code through each level's call
        (psyco_site_merge_points), so a replay finds the same. */
     if (po->pr.inline_depth > 0) {
-        if (!(psyco_mp_flags(merge_points) & MP_FLAGS_LOOPS))
+        if (!(psyco_mp_flags(merge_points) &
+              (MP_FLAGS_LOOPS | MP_FLAGS_HAS_EXCEPT | MP_FLAGS_HAS_FINALLY)))
             merge_points = psyco_inline_merge_points(merge_points);
         else {
             int k;
@@ -1590,13 +1591,11 @@ gen_frame_place(PsycoObject *po, int place)
 #endif
 
 /* A frame with handlers that catch: not one whose handlers only pass the
-   exception on (mergepoints.c:psyco_handlers_only_implicit). Not an
-   inlined frame, which has no handlers of its own. */
+   exception on (mergepoints.c:psyco_handlers_only_implicit). */
 static bool
 frame_catches(PsycoObject *po)
 {
-    return !po->pr.inline_depth &&
-           (psyco_mp_flags(po->pr.merge_points) &
+    return (psyco_mp_flags(po->pr.merge_points) &
             (MP_FLAGS_HAS_EXCEPT | MP_FLAGS_HAS_FINALLY)) != 0 &&
            !psyco_handlers_only_implicit(po->pr.co);
 }
@@ -1724,7 +1723,7 @@ reraise_place(PsycoObject *po, int pos)
 }
 
 static bool
-level_catches(PsycoObject *po, int handler_at);
+level_catches(PsycoObject *po, bool resumed, int handler_at);
 
 static void
 traceback_at(PsycoObject *po, int lasti);
@@ -10880,26 +10879,25 @@ level_blocks(PsycoObject *po, int pos)
 #endif
 
 /* whether the (pseudo) exception being raised in an inlined level is
-   caught there: a break or continue by its loop's block, or, in a
-   generator compiled into its consumer's loop, an exception by a handler of
-   its code (mergepoints.c:handlers_away_from_yields), before it leaves for
-   the consumer; PEP 479's runs as it leaves. 'handler_at' as in
-   psyco_pycompiler_mainloop, or -1. */
+   caught there, before it leaves for the caller: a break or continue by
+   its loop's block, an exception by a handler of its code (in a generator
+   compiled into its consumer's loop, one away from its yields,
+   mergepoints.c:handlers_away_from_yields); PEP 479's runs as it leaves.
+   'handler_at' as in psyco_pycompiler_mainloop, or -1. Not once 'resumed':
+   ceval went on with the level and ran its handlers. */
 static bool
-level_catches(PsycoObject *po, int handler_at)
+level_catches(PsycoObject *po, bool resumed, int handler_at)
 {
 #if !LE_HAS_EXCEPTION_TABLE
     /* a break or continue goes to its own loop's block, in any level */
     if (PycException_Is(po, &EBreak) || PycException_Is(po, &EContinue))
         return true;
 #endif
-    if (psyco_generator_mode(po) != GENEXPR_INLINED)
-        return false;
 #if LE_HAS_EXCEPTION_TABLE
     {
         le_handler_t h;
         int op;
-        if (!PycException_IsPython(po) ||
+        if (resumed || !PycException_IsPython(po) ||
             !le_handler_find(po->pr.co,
                              handler_at >= 0 ? handler_at : po->pr.next_instr,
                              &h))
@@ -10913,6 +10911,7 @@ level_catches(PsycoObject *po, int handler_at)
     }
 #else
     (void)handler_at;
+    (void)resumed; /* ceval took the level's blocks with it */
     /* a yield inside a loop leaves its block, running nothing */
     return po->pr.iblock > po->pr.block_bases[po->pr.inline_depth - 1] &&
            !PycException_Is(po, &EYield);
@@ -11376,12 +11375,11 @@ psyco_pycompiler_mainloop(PsycoObject *po)
         reraised = 0;
 
         /* An exception raised inside an inlined frame is passed to the
-           parent, level by level out to the machine frame's, unless a
-           generator compiled into its consumer's loop catches it itself
-           (inlinable functions have no handlers), or it is a break or
-           continue, which its level's loop block takes. */
+           parent, level by level out to the machine frame's, unless the
+           level's own handlers catch it, or it is a break or continue,
+           which its level's loop block takes. */
     unwind_inlined:
-        if (po->pr.inline_depth && !level_catches(po,
+        if (po->pr.inline_depth && !level_catches(po, resumed,
 #if LE_HAS_BREAKER_AFTER_BACK_JUMP
                                                   handler_at
 #else
