@@ -490,7 +490,9 @@ CASES = [
     ('with_asyncio', [(3,)],
      {'warmup': (60, "asyncio's paths go on compiling for some rounds"),
       'clear_type_cache': "asyncio's task_wakeup looks up the result of "
-                          "gather()'s future by a name made afresh each time"}),
+                          "gather()'s future by a name made afresh each time",
+      'leaks': 'on 3.7 code compiles in the first rounds after the type '
+               'cache is cleared, which release builds cannot see'}),
     ('handlers', [(0,)], {}),
     ('started', [(0,)], {}),
     ('suspended_in_handlers', [(0,)], {}),
