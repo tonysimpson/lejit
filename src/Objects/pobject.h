@@ -718,6 +718,16 @@ EXTERNFN int
 PsycoCompact_Check(PsycoObject *po, vinfo_t *v, le_layout_t **pl);
 EXTERNFN int
 PsycoCompact_Layout(PsycoObject *po, vinfo_t *v, le_layout_t **pl);
+/* compact v, of a known layout its class has deprecated, moved to its
+   class's current one (compact.h:le_block_current), its head not trusted;
+   false on an error.
+   PsycoCompact_KnownLayout: what compact v's known layout, one of a
+   class's, is in its class's current formats; NULL where v isn't compact
+   or has no such layout known. */
+EXTERNFN bool
+PsycoCompact_Current(PsycoObject *po, vinfo_t *v);
+EXTERNFN le_layout_t *
+PsycoCompact_KnownLayout(vinfo_t *v);
 EXTERNFN bool
 PsycoCompact_Settle(PsycoObject *po, vinfo_t *v);
 /* PsycoCompact_Settle at a loop head, past the last place a replay can

@@ -2782,6 +2782,64 @@ settle_conditions(PsycoObject *po, vinfo_t *vi, int level)
     return true;
 }
 
+/* the layout of the compact instance shape sh returns, one of a class's;
+   NULL where it returns none */
+static le_layout_t *
+shape_layout(le_return_shape_t *sh)
+{
+    const long *f;
+    if (sh == NULL || sh->items[0] != VR_VIRTUAL ||
+        (source_virtual_t *)sh->items[1] != &psyco_compact_instance ||
+        sh->items[2] <= iCOMPACT_LAYOUT)
+        return NULL;
+    f = sh->items + 3 * (iCOMPACT_LAYOUT + 1);
+    if (f[0] != VR_CONST || ((le_layout_t *)f[1])->formats == NULL)
+        return NULL;
+    return (le_layout_t *)f[1];
+}
+
+static le_layout_t *
+layout_now(le_layout_t *l)
+{
+    if (l != NULL && (l = le_layout_current(l)) == NULL)
+        OUT_OF_MEMORY();
+    return l;
+}
+
+/* A code's returns are where its paths meet: a compact instance returned
+   joins one returned before, as at a merge point
+   (compact.h:le_layouts_join), and goes in its class's current layout.
+   It returns in the context of one returned before whose layout that has
+   replaced: the caller's code checks the head before it reads a slot, and
+   finds the current layout there, as when other code has moved the block.
+   false on an error. */
+static bool
+returns_join(PsycoObject *po, le_returns_t *t, vinfo_t *retval)
+{
+    le_layout_t *l = PsycoCompact_KnownLayout(retval), *before = NULL;
+    int k;
+    if (l == NULL)
+        return true;
+    for (k = 0; k < t->count; k++)
+        if (le_layouts_join(l, layout_now(shape_layout(t->shapes[k]))))
+            break;
+    if (!PsycoCompact_Current(po, retval))
+        return false;
+    l = PsycoCompact_KnownLayout(retval);
+    for (k = 0; k < t->count && before == NULL; k++) {
+        before = shape_layout(t->shapes[k]);
+        if (before == l || layout_now(before) != l)
+            before = NULL;
+    }
+    /* a replay finds more shapes */
+    LE_LOG_READ(po, before, 0);
+    if (before != NULL)
+        vinfo_setitem(
+            po, retval, iCOMPACT_LAYOUT,
+            vinfo_new(CompileTime_NewSk(sk_new((long)before, SkFlagFixed))));
+    return true;
+}
+
 /* psyco_return_context, or with 'lives' a yield's (psyco_gen_seg_yield),
    after which the frame goes on holding what it held: each object part
    gets a reference of its own for the caller, and a value holding a
@@ -2797,6 +2855,8 @@ return_context(PsycoObject *po, vinfo_t *retval, Source *retsource, bool lives)
     int k = -1, j;
     w.count = w.nparts = w.nvirtuals = 0;
     w.compact = false;
+    if (!returns_join(po, t, retval))
+        return -1;
     if (is_compiletime(retval->source)) {
         long value = CompileTime_Get(retval->source)->value;
         made = constant_as_virtual(retval);

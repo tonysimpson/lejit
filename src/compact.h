@@ -76,11 +76,14 @@ le_verify_heap(const char *op);
    the int's value. LE_SLOT_FLOAT: a double, or, in a list's items only, a
    float constant tagged (LE_FLOAT_CONST_TAG): an instance's or a dict's slot
    may hold a NaN, whose bits can look tagged. LE_SLOT_BOOL: 0 or 1.
-   LE_SLOT_NONE, _TRUE and _FALSE: that object, the word unused. Only
-   LE_SLOT_OBJECT, _LINK and _LINK_OR_NONE hold a reference (LE_SLOT_HOLDS),
-   the last none where its word is 0. A virtual value of another kind is
+   LE_SLOT_NONE, _TRUE and _FALSE: that object, the word unused.
+   LE_SLOT_MAYBE_UNSET: any object, as LE_SLOT_OBJECT, or 0 where unset, as
+   CPython's shared-key values are NULL. Only LE_SLOT_OBJECT, _LINK,
+   _LINK_OR_NONE and _MAYBE_UNSET hold a reference (LE_SLOT_HOLDS), the
+   last two none where their word is 0. A virtual value of another kind is
    boxed, LE_SLOT_OBJECT. Formats only widen (le_format_join): unset, then
-   one raw format, then a link, then a link or None, then any object.
+   one raw format, then a link, then a link or None, then any object, then
+   maybe unset.
  */
 enum {
     LE_SLOT_OBJECT,
@@ -93,11 +96,16 @@ enum {
     LE_SLOT_LINK,
     LE_SLOT_LINK_OR_NONE,
     LE_SLOT_UNSET,
+    LE_SLOT_MAYBE_UNSET,
     LE_SLOT_KINDS
 };
 #define LE_SLOT_HOLDS(kind)                                \
     ((kind) == LE_SLOT_OBJECT || (kind) == LE_SLOT_LINK || \
-     (kind) == LE_SLOT_LINK_OR_NONE)
+     (kind) == LE_SLOT_LINK_OR_NONE || (kind) == LE_SLOT_MAYBE_UNSET)
+/* whether a word of format 'kind' is a real object or a tagged block,
+   where it isn't 0 */
+#define LE_SLOT_ANY_OBJECT(kind) \
+    ((kind) == LE_SLOT_OBJECT || (kind) == LE_SLOT_MAYBE_UNSET)
 #define LE_SLOT_LINKS(kind)                              \
     ((kind) == LE_SLOT_LINK || (kind) == LE_SLOT_NONE || \
      (kind) == LE_SLOT_LINK_OR_NONE)
@@ -111,6 +119,8 @@ le_format_join(int a, int b)
         return a;
     if (a == LE_SLOT_UNSET)
         return b;
+    if (a == LE_SLOT_MAYBE_UNSET || b == LE_SLOT_MAYBE_UNSET)
+        return LE_SLOT_MAYBE_UNSET;
     if ((a == LE_SLOT_TRUE || a == LE_SLOT_FALSE || a == LE_SLOT_BOOL) &&
         (b == LE_SLOT_TRUE || b == LE_SLOT_FALSE || b == LE_SLOT_BOOL))
         return LE_SLOT_BOOL;
@@ -143,6 +153,14 @@ le_format_join(int a, int b)
    A store into an unset slot gives the block another layout (found again
    from 'next', by slot and format stored; 0 until first asked for); other
    blocks keep theirs.
+
+   Set and unset widen too: where a merge point sees blocks of two layouts
+   of a class that differ only in which slots are set (le_layouts_join),
+   those slots become maybe unset in the class's formats. A layout with one
+   of them unset is then behind, and its current layout has it maybe unset,
+   its blocks' words 0: their move is only a new head. The order lists
+   maybe-unset slots as set ones (a slot that is unset at run time is
+   skipped), one made maybe unset that way last.
 
    'cls' is the class of arena its blocks are cut from (arenas.h), set
    as one is first made (le_layout_class). A compact tuple's layout has
@@ -358,7 +376,7 @@ struct le_block_ops_s {
     ((head) & LE_COMPACT_TAG                                      \
          ? (head) & ((((uintptr_t)1 << 48) - 1) & ~(uintptr_t)15) \
          : (head) & (uintptr_t)0xFFFFFFF0)
-/* whether slot s of a block with layout l is set */
+/* whether slot s of a block with layout l is set, or maybe unset */
 #define LE_SLOT_SET(l, s) ((l)->kinds[s] != LE_SLOT_UNSET)
 
 /* le_layout: the layout of tp with nslots slots set in 'order', of
@@ -397,10 +415,25 @@ le_layout_store(le_layout_t *l, Py_ssize_t s, int kind);
    s, an instance's attribute, is deleted: unset, and out of the order */
 EXTERNFN le_layout_t *
 le_layout_unset(le_layout_t *l, Py_ssize_t s);
+/* le_layout_last: the layout a block of layout l has once its maybe-unset
+   slot s, unset at run time, is set: last in the order, as a dict adds a
+   new key */
+EXTERNFN le_layout_t *
+le_layout_last(le_layout_t *l, Py_ssize_t s);
 EXTERNFN le_layout_t *
 le_layout_current(le_layout_t *l);
+/* le_layouts_join: where instance layouts a and b, current in one class's
+   formats and both in slot order, differ only in which slots are set,
+   those slots made maybe unset in the class's formats; whether they
+   were */
+EXTERNFN bool
+le_layouts_join(le_layout_t *a, le_layout_t *b);
 EXTERNFN int
 le_block_move(le_compact_t *c, le_layout_t *to);
+/* le_block_current: block c, unless made real, moved to the current
+   layout of the one its head has; 0, or -1 with a MemoryError */
+EXTERNFN int
+le_block_current(le_compact_t *c);
 #if ALL_CHECKS
 /* blocks moved to a wider layout (le_block_move), and blocks made real
    (le_compact_real), for tests */

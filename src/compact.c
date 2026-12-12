@@ -1389,22 +1389,33 @@ formats_of(PyTypeObject *tp, PyObject *keys, bool make)
     return k;
 }
 
-/* whether layout l has a set slot of a format narrower than its class's */
+/* whether layout l has a set slot of a format narrower than its class's,
+   or an unset one its class has maybe unset */
 static bool
 layout_behind(le_layout_t *l)
 {
     Py_ssize_t s;
     if (l->formats == NULL)
         return false;
-    for (s = 0; s < l->nslots; s++)
-        if (LE_SLOT_SET(l, s) && l->kinds[s] != l->formats->formats[s])
+    for (s = 0; s < l->nslots; s++) {
+        int format = l->formats->formats[s];
+        if (l->kinds[s] != format &&
+            (LE_SLOT_SET(l, s) || format == LE_SLOT_MAYBE_UNSET))
             return true;
+    }
     return false;
+}
+
+/* format f once class k has bailed: any object, where it is set */
+static int
+format_bailed(int f)
+{
+    return f == LE_SLOT_UNSET || f == LE_SLOT_MAYBE_UNSET ? f : LE_SLOT_OBJECT;
 }
 
 /* class k's formats widened to hold 'kinds' (n of them): each layout of k
    that is behind it then is deprecated. Past LE_WIDENINGS_MAX widenings
-   every set format is any object, and stays so. */
+   of set formats every set format is any object, and stays so. */
 static void
 formats_widen(le_formats_t *k, Py_ssize_t n, const unsigned char *kinds)
 {
@@ -1414,23 +1425,21 @@ formats_widen(le_formats_t *k, Py_ssize_t n, const unsigned char *kinds)
     for (s = 0; s < n; s++) {
         int was = k->formats[s];
         int now = le_format_join(was, kinds[s]);
-        if (k->bailed && now != LE_SLOT_UNSET)
-            now = LE_SLOT_OBJECT;
+        if (k->bailed)
+            now = format_bailed(now);
         if (now == was)
             continue;
         k->formats[s] = (unsigned char)now;
-        if (was != LE_SLOT_UNSET) {
-            widened = true;
+        if (was != LE_SLOT_UNSET)
             k->widened++;
-        }
+        widened |= was != LE_SLOT_UNSET || now == LE_SLOT_MAYBE_UNSET;
     }
     if (!widened)
         return;
     if (k->widened > LE_WIDENINGS_MAX && !k->bailed) {
         k->bailed = true;
         for (s = 0; s < LE_LAYOUT_SLOTS_MAX; s++)
-            if (k->formats[s] != LE_SLOT_UNSET)
-                k->formats[s] = LE_SLOT_OBJECT;
+            k->formats[s] = (unsigned char)format_bailed(k->formats[s]);
     }
     for (i = 0; i < nlayouts; i++)
         if (layouts[i]->formats == k && !layouts[i]->deprecated)
@@ -1443,13 +1452,31 @@ le_class_format(PyTypeObject *tp, PyObject *keys, Py_ssize_t s)
     le_formats_t *k = formats_of(tp, keys, false);
     if (k == NULL || !has_formats(tp))
         return LE_SLOT_UNSET;
-    if (k->bailed)
+    if (k->bailed && k->formats[s] != LE_SLOT_MAYBE_UNSET)
         return LE_SLOT_OBJECT;
     return k->formats[s];
 }
 
 static size_t
 layout_twin(le_layout_t *l, size_t *presize);
+
+/* 'kinds' and *order (nslots slots) with each unset slot class k has maybe
+   unset made maybe unset, last in the order where it isn't slot order */
+static void
+maybe_unset_fill(le_formats_t *k, Py_ssize_t nslots, unsigned char *kinds,
+                 uintptr_t *order)
+{
+    Py_ssize_t s, n = 0;
+    for (s = 0; s < nslots; s++) n += kinds[s] != LE_SLOT_UNSET;
+    for (s = 0; s < nslots; s++) {
+        if (kinds[s] != LE_SLOT_UNSET || k->formats[s] != LE_SLOT_MAYBE_UNSET)
+            continue;
+        kinds[s] = LE_SLOT_MAYBE_UNSET;
+        if (*order != 0)
+            *order |= (uintptr_t)s << (4 * n);
+        n++;
+    }
+}
 
 static le_layout_t *
 layout_of(PyTypeObject *tp, Py_ssize_t nslots, uintptr_t order,
@@ -1558,24 +1585,27 @@ le_layout_function(PyObject *co, Py_ssize_t nslots, const unsigned char *kinds)
     return l;
 }
 
-/* the order of a block of layout l once its unset slot s is set, last */
+/* the order of a block of layout l with slot s out of it, and then, where
+   'last', set after the others */
 static uintptr_t
-order_after(le_layout_t *l, Py_ssize_t s)
+order_with(le_layout_t *l, Py_ssize_t s, bool last)
 {
     uintptr_t order = 0;
-    Py_ssize_t i, k, n = 0, last = -1;
+    Py_ssize_t i, k = -1, n = 0, kept = 0, before = -1;
     bool sorted = true;
     for (i = 0; i < l->nslots; i++) n += LE_SLOT_SET(l, i);
-    for (i = 0; i <= n; i++) {
+    for (i = 0; i < n + last; i++) {
         if (i == n)
             k = s;
         else if (l->order != 0)
             k = (Py_ssize_t)((l->order >> (4 * i)) & 15);
         else
-            for (k = last + 1; !LE_SLOT_SET(l, k); k++);
-        sorted &= k > last;
-        last = k;
-        order |= (uintptr_t)k << (4 * i);
+            for (k++; !LE_SLOT_SET(l, k); k++);
+        if (k == s && i < n)
+            continue;
+        sorted &= k > before;
+        before = k;
+        order |= (uintptr_t)k << (4 * kept++);
     }
     return sorted ? 0 : order;
 }
@@ -1590,7 +1620,7 @@ le_layout_store(le_layout_t *l, Py_ssize_t s, int kind)
         return next;
     /* a dict's slots are its entries' order */
     if (!LE_SLOT_SET(l, s) && l->keys == NULL)
-        order = order_after(l, s);
+        order = order_with(l, s, true);
     memcpy(kinds, l->kinds, sizeof(kinds));
     kinds[s] = (unsigned char)kind;
     next = layout_of(l->tp, l->nslots, order, kinds, l->keys);
@@ -1603,30 +1633,24 @@ DEFINEFN le_layout_t *
 le_layout_unset(le_layout_t *l, Py_ssize_t s)
 {
     unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
-    uintptr_t order = 0;
-    Py_ssize_t i, k = -1, n = 0, kept = 0, last = -1;
-    bool sorted = true;
-    for (i = 0; i < l->nslots; i++) n += LE_SLOT_SET(l, i);
-    for (i = 0; i < n; i++) {
-        if (l->order != 0)
-            k = (Py_ssize_t)((l->order >> (4 * i)) & 15);
-        else
-            for (k++; !LE_SLOT_SET(l, k); k++);
-        if (k == s)
-            continue;
-        sorted &= k > last;
-        last = k;
-        order |= (uintptr_t)k << (4 * kept++);
-    }
     memcpy(kinds, l->kinds, sizeof(kinds));
     kinds[s] = LE_SLOT_UNSET;
-    return layout_of(l->tp, l->nslots, sorted ? 0 : order, kinds, l->keys);
+    return layout_of(l->tp, l->nslots, order_with(l, s, false), kinds,
+                     l->keys);
+}
+
+DEFINEFN le_layout_t *
+le_layout_last(le_layout_t *l, Py_ssize_t s)
+{
+    return layout_of(l->tp, l->nslots, order_with(l, s, true), l->kinds,
+                     l->keys);
 }
 
 DEFINEFN le_layout_t *
 le_layout_current(le_layout_t *l)
 {
     unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
+    uintptr_t order = l->order;
     Py_ssize_t s;
     if (!l->deprecated)
         return l;
@@ -1634,21 +1658,48 @@ le_layout_current(le_layout_t *l)
     for (s = 0; s < l->nslots; s++)
         if (LE_SLOT_SET(l, s))
             kinds[s] = l->formats->formats[s];
-    return layout_of(l->tp, l->nslots, l->order, kinds, l->keys);
+    maybe_unset_fill(l->formats, l->nslots, kinds, &order);
+    return layout_of(l->tp, l->nslots, order, kinds, l->keys);
+}
+
+DEFINEFN bool
+le_layouts_join(le_layout_t *a, le_layout_t *b)
+{
+    unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
+    Py_ssize_t s;
+    bool differ = false;
+    if (b == NULL || a == b || a->formats == NULL ||
+        a->formats != b->formats || a->keys != NULL || a->ops != NULL ||
+        a->order != 0 || b->order != 0 || a->nslots != b->nslots)
+        return false;
+    for (s = 0; s < a->nslots; s++) {
+        bool set = LE_SLOT_SET(a, s);
+        kinds[s] = LE_SLOT_UNSET;
+        if (set == LE_SLOT_SET(b, s))
+            continue;
+        kinds[s] = LE_SLOT_MAYBE_UNSET;
+        differ = true;
+    }
+    for (s = 0; s < a->nslots; s++)
+        if (kinds[s] == LE_SLOT_UNSET && a->kinds[s] != b->kinds[s])
+            return false;
+    if (differ)
+        formats_widen(a->formats, a->nslots, kinds);
+    return differ;
 }
 
 static PyObject *
 slot_value(int kind, uintptr_t w, le_fill_t *f);
 
 /* word w of format 'from' as format 'to', which is wider: a new
-   reference where 'to' holds one (a link's own is kept); false with a
-   MemoryError */
+   reference where 'to' holds one (a link's own is kept, and an object's
+   for maybe unset); false with a MemoryError */
 static bool
 word_widen(uintptr_t w, int from, int to, uintptr_t *out)
 {
     PyObject *o;
-    if (from == to || from == LE_SLOT_LINK ||
-        (from == LE_SLOT_LINK_OR_NONE && w != 0)) {
+    if (from == to || from == LE_SLOT_UNSET || from == LE_SLOT_OBJECT ||
+        from == LE_SLOT_LINK || (from == LE_SLOT_LINK_OR_NONE && w != 0)) {
         *out = w;
         return true;
     }
@@ -1687,7 +1738,7 @@ le_block_move(le_compact_t *c, le_layout_t *to)
         /* the references word_widen made: a value boxed */
         while (--s >= 0)
             if (words[s] != c->slots[s] && words[s] != 0 &&
-                to->kinds[s] == LE_SLOT_OBJECT)
+                LE_SLOT_ANY_OBJECT(to->kinds[s]))
                 Py_DECREF((PyObject *)words[s]);
         return -1;
     }
@@ -1695,6 +1746,16 @@ le_block_move(le_compact_t *c, le_layout_t *to)
     c->head = (c->head & ~(uintptr_t)0xFFFFFFFF) | (uintptr_t)to;
     LE_VERIFY(le_verify_block(c, "moved"));
     return 0;
+}
+
+DEFINEFN int
+le_block_current(le_compact_t *c)
+{
+    le_layout_t *to;
+    if (c->head & LE_COMPACT_TAG || !LAYOUT_OF(c)->deprecated)
+        return 0;
+    to = le_layout_current(LAYOUT_OF(c));
+    return to == NULL ? -1 : le_block_move(c, to);
 }
 
 /* the types of the layouts with ops (le_compact_type_own) */
@@ -2219,6 +2280,8 @@ face_parts(le_compact_t *b, le_layout_t *l, PyObject *obj, le_fill_t *f)
             else
                 do s++;
                 while (!LE_SLOT_SET(l, s));
+            if (l->kinds[s] == LE_SLOT_MAYBE_UNSET && b->slots[s] == 0)
+                continue;
             value = slot_value(l->kinds[s], b->slots[s], f);
             r = value == NULL ? -1 : face_put(st, obj, s, value);
         }
@@ -5569,8 +5632,8 @@ quarantine_drain(void)
 }
 
 static const char *const kind_names[LE_SLOT_KINDS] = {
-    "object", "int",  "float", "None",         "True",
-    "False",  "bool", "link",  "link or None", "unset"};
+    "object", "int",  "float",        "None",  "True",       "False",
+    "bool",   "link", "link or None", "unset", "maybe unset"};
 
 static bool
 is_layout(uintptr_t a)
@@ -5728,6 +5791,10 @@ check_part(le_compact_t *c, le_run_t *r, Py_ssize_t i, const char *op)
         case LE_SLOT_FLOAT:
             if (w == POISON)
                 fail(op, c, NULL, "%s %ld is poisoned", where, (long)i);
+            break;
+        case LE_SLOT_MAYBE_UNSET:
+            if (w != 0)
+                check_object_word(w, c, op, where, i);
             break;
         case LE_SLOT_LINK_OR_NONE:
             if (w == 0)

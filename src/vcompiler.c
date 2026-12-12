@@ -1247,6 +1247,10 @@ psyco_compile(PsycoObject *po, mergepoint_t *mp, bool continue_compilation)
        after it, the state would leave a block of its own that only
        forgets them, which a promotion of one of them here would match,
        jumping back to the promotion forever */
+    /* at any merge point's later block, compact locals whose layouts
+       differ from a block's there only in which slots are set join it */
+    if (mp != NULL)
+        psyco_join_layouts(po, mp);
     if (mp != NULL && mp->loop_head && mp->blocks > 0)
         psyco_forget_layouts(po, &mp->entries);
     cmp = mp == NULL ? NULL : psyco_compatible(po, mp);

@@ -3527,6 +3527,31 @@ snapshot_differs(vinfo_array_t *b, int i, int part, long value)
            CompileTime_Get(w->source)->value != value;
 }
 
+/* the state of block k of ge, from 'snapshots', unfrozen into it first
+   where it isn't yet */
+static vinfo_array_t *
+snapshot_of(global_entries_t *ge, vinfo_array_t **snapshots, int k)
+{
+    if (snapshots[k] == NULL) {
+        FrozenPsycoObject *fpo = &ge_blocks(ge)[k]->snapshot;
+        snapshots[k] = array_new(fz_top_array_count(fpo));
+        fz_unfreeze(snapshots[k], fpo);
+    }
+    return snapshots[k];
+}
+
+static void
+snapshots_free(vinfo_array_t **snapshots, int n)
+{
+    int k;
+    if (snapshots == NULL)
+        return;
+    for (k = 0; k < n; k++)
+        if (snapshots[k] != NULL)
+            array_delete(snapshots[k], NULL);
+    PyMem_Free(snapshots);
+}
+
 /* part 'part' of compact local i, a constant, made run-time where a block
    in 'snapshots' (unfrozen as needed) has the local as a compact block
    without it */
@@ -3541,12 +3566,7 @@ forget_unshared(PsycoObject *po, global_entries_t *ge,
         return false;
     value = CompileTime_Get(w->source)->value;
     for (k = 0; k < ge_count(ge); k++) {
-        FrozenPsycoObject *fpo = &ge_blocks(ge)[k]->snapshot;
-        if (snapshots[k] == NULL) {
-            snapshots[k] = array_new(fz_top_array_count(fpo));
-            fz_unfreeze(snapshots[k], fpo);
-        }
-        if (snapshot_differs(snapshots[k], i, part, value)) {
+        if (snapshot_differs(snapshot_of(ge, snapshots, k), i, part, value)) {
             psyco_unfix(po, w);
             return true;
         }
@@ -3571,7 +3591,7 @@ psyco_forget_layouts(PsycoObject *po, global_entries_t *ge)
     int n = le_code_nlocals(po->pr.co), nblocks = ge_count(ge);
     vinfo_array_t **snapshots = NULL;
     bool changed = false;
-    int i, k;
+    int i;
     /* not in a promotion's compare at its own instruction: the layout
        promoted there would be forgotten again, and the state would jump
        back into the block that promoted it, forever */
@@ -3595,13 +3615,49 @@ psyco_forget_layouts(PsycoObject *po, global_entries_t *ge)
         changed |= forget_unshared(po, ge, snapshots, i, iCOMPACT_LAYOUT);
         changed |= forget_unshared(po, ge, snapshots, i, iOB_TYPE);
     }
-    if (snapshots != NULL) {
-        for (k = 0; k < nblocks; k++)
-            if (snapshots[k] != NULL)
-                array_delete(snapshots[k], NULL);
-        PyMem_Free(snapshots);
-    }
+    snapshots_free(snapshots, nblocks);
     return changed;
+}
+
+/* Where a compact local's layout differs from a block's at this merge
+   point only in which slots are set, those slots become maybe unset in
+   its class (compact.h:le_layouts_join). Each compact local of a
+   deprecated layout then moves to its class's current one, so that it
+   joins the block compiled for that. Not in a promotion's compare at its
+   own instruction, as psyco_forget_layouts. */
+DEFINEFN void
+psyco_join_layouts(PsycoObject *po, mergepoint_t *mp)
+{
+    global_entries_t *ge = &mp->entries;
+    int n = le_code_nlocals(po->pr.co), nblocks = ge_count(ge);
+    vinfo_array_t **snapshots = NULL;
+    int i, k;
+    /* a replay finds more blocks here: it reads whether the compile
+       found any */
+    bool later = mp->blocks > 0 && !le_compiler()->keep_facts;
+    LE_LOG_READ(po, later, 0);
+    if (!later)
+        return;
+    for (i = 0; i < n; i++) {
+        vinfo_t *v = LOC_LOCALS_PLUS[i];
+        le_layout_t *l = PsycoCompact_KnownLayout(v);
+        if (l == NULL)
+            continue;
+        if (snapshots == NULL) {
+            snapshots = PyMem_Calloc(nblocks + 1, sizeof(*snapshots));
+            if (snapshots == NULL)
+                OUT_OF_MEMORY();
+        }
+        for (k = 0; k < nblocks; k++) {
+            vinfo_array_t *b = snapshot_of(ge, snapshots, k);
+            if (INDEX_LOC_LOCALS_PLUS + i < b->count &&
+                le_layouts_join(l, PsycoCompact_KnownLayout(
+                                       b->items[INDEX_LOC_LOCALS_PLUS + i])))
+                break;
+        }
+        PsycoCompact_Current(po, v);
+    }
+    snapshots_free(snapshots, nblocks);
 }
 
 /* The cap's generalisation (vcompiler.c:mp_capped), in the
