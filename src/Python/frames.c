@@ -7005,9 +7005,10 @@ resume_locals(struct resume_s *st, le_frame_t *frame, int nlocals)
     }
     if (lv != NULL && lv->follow && lv->handed == NULL &&
         level_code(lv) == le_frame_code(frame)) {
-        lv->handed = le_frame_object(frame);
-        Py_XINCREF(lv->handed);
-        PyErr_Clear();
+        if ((lv->handed = le_frame_object(frame)) != NULL)
+            Py_INCREF(lv->handed);
+        else
+            PyErr_Clear(); /* no memory: earlier snapshots show none */
     }
     for (i = 0; i < nlocals; i++) {
         PyObject *old = le_frame_word_take(frame, i);
