@@ -116,9 +116,29 @@ compute_function(PsycoObject *po, vinfo_t *v)
     SET_FIELD(FUNC_defaults, 3);
 #undef SET_FIELD
 
-    /* move the resulting non-virtual Python object back into 'v' */
+    /* move the resulting non-virtual Python object back into 'v'. Its
+       code, globals and qualified name stay known; the other fields are
+       forgotten, as SET_FUNCTION_ATTRIBUTE run by ceval after a hand-off
+       made here, or a setter, can still change them. */
     vinfo_move(po, v, newobj);
+    {
+        const int changing[4] = {iFUNC_CLOSURE, iFUNC_ANNOTATIONS,
+                                 iFUNC_KWDEFAULTS, iFUNC_DEFAULTS};
+        int i;
+        for (i = 0; i < 4; i++)
+            if (changing[i] < v->array->count) {
+                vinfo_xdecref(v->array->items[changing[i]], po);
+                v->array->items[changing[i]] = NULL;
+            }
+    }
     return true;
+}
+
+DEFINEFN
+bool
+PsycoFunction_IsVirtual(vinfo_t *v)
+{
+    return v->source == VirtualTime_New(&psyco_computed_function);
 }
 
 DEFINEFN
@@ -715,6 +735,21 @@ pfunction_call(PsycoObject *po, vinfo_t *func, vinfo_t *arg, vinfo_t *kw)
         !psyco_dict_keywords(po, kw))
         goto fallback;
 
+    /* a compact function, still compact: its code is its layout's */
+    if (PsycoInstance_IsCompact(func)) {
+        le_layout_t *l;
+        switch (PsycoCompact_Check(po, func, &l)) {
+            case 1:
+                if (l->tp != &PyFunction_Type || l->keys == NULL)
+                    goto fallback;
+                return psyco_call_compact_function(
+                    po, func, (PyCodeObject *)l->keys, arg, kw);
+            case 0:
+                break; /* made real by C code: a run-time function now */
+            default:
+                return NULL;
+        }
+    }
     if (!is_virtualtime(func->source)) {
         /* run-time or compile-time values: promote the
            function object as a whole into compile-time */

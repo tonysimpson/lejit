@@ -158,8 +158,12 @@ le_format_join(int a, int b)
    order, a tuple of exact str and int kept for good, slot i entry i's value,
    all set, the slots past them unset: room for keys added while compact.
    'order' is how many of its keys CPython made the dict with at once (a
-   display's), which sizes its face's table. 'keys' is NULL in every other
-   layout. */
+   display's), which sizes its face's table. A compact function's layout
+   (le_layout_function) has 'tp' &PyFunction_Type and 'keys' its code
+   object, kept for good; its slots are LE_FUNC_...: the globals and the
+   qualified name (real objects), then the defaults, keyword defaults and
+   annotations (unset where it has none), then a slot for each cell of its
+   closure. 'keys' is NULL in every other layout. */
 #define LE_WIDENINGS_MAX 8
 typedef struct le_block_ops_s le_block_ops_t;
 typedef struct le_storage_s le_storage_t;
@@ -415,6 +419,20 @@ le_layout_dict(PyObject *keys, uintptr_t made, const unsigned char *kinds,
                Py_ssize_t room);
 EXTERNFN PyObject *
 le_dict_presized(PyObject *keys, long made);
+/* le_layout_function: the layout of compact functions of code 'co'
+   (taken for good where the layout is new), of 'nslots' slots of 'kinds'
+   (compact.h:le_layout_t); NULL with a MemoryError */
+enum {
+    LE_FUNC_GLOBALS,
+    LE_FUNC_QUALNAME,
+    LE_FUNC_DEFAULTS,
+    LE_FUNC_KWDEFAULTS,
+    LE_FUNC_ANNOTATIONS,
+    LE_FUNC_CELLS
+};
+EXTERNFN le_layout_t *
+le_layout_function(PyObject *co, Py_ssize_t nslots,
+                   const unsigned char *kinds);
 /* le_compact_address: block c's id, the address its object has, or will
    have once real, in its twin (arenas.h); 0 where it has none.
    le_layout_class: layout l's 'cls', found where it isn't yet; NULL with a

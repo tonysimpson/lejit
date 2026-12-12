@@ -335,7 +335,7 @@ block_links(le_compact_t *c, void (*see)(uintptr_t, void *), void *arg)
 
 /* what each type's blocks are (le_storage_t), below */
 static const le_storage_t instance_storage, tuple_storage, list_storage,
-    set_storage, dict_storage, dict_table_storage;
+    set_storage, dict_storage, dict_table_storage, function_storage;
 
 /*** The cycle finder ***/
 
@@ -1293,6 +1293,8 @@ storage_of(PyTypeObject *tp, PyObject *keys)
         return &set_storage;
     if (tp == &PyDict_Type)
         return keys != NULL ? &dict_storage : &dict_table_storage;
+    if (tp == &PyFunction_Type)
+        return &function_storage;
     return &instance_storage;
 }
 
@@ -1351,7 +1353,7 @@ static bool
 has_formats(PyTypeObject *tp)
 {
     return tp != &PyTuple_Type && tp != &PyList_Type && tp != &PySet_Type &&
-           tp != &PyFrozenSet_Type;
+           tp != &PyFrozenSet_Type && tp != &PyFunction_Type;
 }
 
 /* the class of layouts of tp and keys, made where 'make'; NULL where
@@ -1541,6 +1543,16 @@ le_layout_dict(PyObject *keys, uintptr_t made, const unsigned char *kinds,
                Py_ssize_t room)
 {
     return layout_of(&PyDict_Type, room, made, kinds, keys);
+}
+
+DEFINEFN le_layout_t *
+le_layout_function(PyObject *co, Py_ssize_t nslots, const unsigned char *kinds)
+{
+    size_t before = nlayouts;
+    le_layout_t *l = layout_of(&PyFunction_Type, nslots, 0, kinds, co);
+    if (l != NULL && nlayouts > before)
+        Py_INCREF(co);
+    return l;
 }
 
 /* the order of a block of layout l once its unset slot s is set, last */
@@ -3436,6 +3448,61 @@ static const le_storage_t instance_storage = {
     .put = le_instance_fill,
 };
 
+/*** Compact functions ***/
+
+/* A compact function's face: the function MAKE_FUNCTION would have made,
+   of its code, globals and qualified name, which are real objects */
+static PyObject *
+function_face(le_compact_t *c, le_layout_t *l)
+{
+    return PyFunction_NewWithQualName(l->keys,
+                                      (PyObject *)c->slots[LE_FUNC_GLOBALS],
+                                      (PyObject *)c->slots[LE_FUNC_QUALNAME]);
+}
+
+/* its closure, of its cells, then the fields set as ceval sets them,
+   without the setters' checks */
+static int
+function_fill(le_compact_t *c, le_layout_t *l, PyObject *face, le_fill_t *f)
+{
+    PyFunctionObject *func = (PyFunctionObject *)face;
+    PyObject **fields[3] = {&func->func_defaults, &func->func_kwdefaults,
+                            &func->func_annotations};
+    Py_ssize_t s, ncells = l->nslots - LE_FUNC_CELLS;
+    if (ncells > 0) {
+        PyObject *closure = PyTuple_New(ncells);
+        if (closure == NULL)
+            return -1;
+        for (s = 0; s < ncells; s++) {
+            PyObject *cell = slot_value(l->kinds[LE_FUNC_CELLS + s],
+                                        c->slots[LE_FUNC_CELLS + s], f);
+            if (cell == NULL) {
+                Py_DECREF(closure);
+                return -1;
+            }
+            PyTuple_SET_ITEM(closure, s, cell);
+        }
+        Py_XSETREF(func->func_closure, closure);
+    }
+    for (s = LE_FUNC_DEFAULTS; s < LE_FUNC_CELLS; s++) {
+        PyObject *value;
+        if (!LE_SLOT_SET(l, s))
+            continue;
+        value = slot_value(l->kinds[s], c->slots[s], f);
+        if (value == NULL)
+            return -1;
+        Py_XSETREF(*fields[s - LE_FUNC_DEFAULTS], value);
+    }
+    return 0;
+}
+
+static const le_storage_t function_storage = {
+    .movable = true,
+    .slots = true,
+    .face = function_face,
+    .fill = function_fill,
+};
+
 /* A compact dict's face: the dict CPython makes of the same display,
    presized as it was, its values inserted in entry order, so its table and
    its entries' places are CPython's */
@@ -4371,7 +4438,7 @@ set_fill(le_compact_t *c, le_layout_t *l, PyObject *face, le_fill_t *f)
 {
     le_compact_set_t *b = (le_compact_set_t *)c;
     PySetObject *so = (PySetObject *)face;
-    bool objects = LE_SET_OBJECTS(l);
+    bool objects = LE_SET_OBJECTS(l), track = false;
     size_t i, size = b->mask + 1;
     if (size > PySet_MINSIZE) {
         setentry *t = PyMem_New(setentry, size);
@@ -4396,6 +4463,8 @@ set_fill(le_compact_t *c, le_layout_t *l, PyObject *face, le_fill_t *f)
             continue;
         }
         if (objects) {
+            /* from its word: a block made real here is filled later */
+            track = track || word_may_track(e->key);
             key = word_object(e->key);
             if (key == NULL &&
                 (key = real_of((le_compact_t *)(e->key - LE_COMPACT_TAG),
@@ -4420,12 +4489,8 @@ set_fill(le_compact_t *c, le_layout_t *l, PyObject *face, le_fill_t *f)
     /* _PyFrozenSet_MaybeUntrack: tracked only where a key may be */
     if (l->tp == &PyFrozenSet_Type && frozenset_untracks) {
         PyObject_GC_UnTrack(face);
-        for (i = 0; i < size; i++)
-            if (so->table[i].key != NULL && so->table[i].key != set_dummy &&
-                word_may_track((uintptr_t)so->table[i].key)) {
-                PyObject_GC_Track(face);
-                break;
-            }
+        if (track)
+            PyObject_GC_Track(face);
     }
     return 0;
 }

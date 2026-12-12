@@ -895,7 +895,8 @@ le_gen_make_real(le_compact_t *c)
     PyCodeObject *co = (PyCodeObject *)func->func_code;
     int state = le_gen_state(from->call), n = params_of(co);
     PyGenObject *gen;
-    if (state == LE_GEN_CREATED && words_real(BLOCK_PARAMS(c), n) < 0)
+    if (state == LE_GEN_CREATED &&
+        words_real(BLOCK_PARAMS(c), n + (le_gen_iter_start(co) != 0)) < 0)
         return NULL;
     /* a parameter holding it made it real already, through the cycle
        (compact.c:real_of) */

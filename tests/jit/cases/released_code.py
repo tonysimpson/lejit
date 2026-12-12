@@ -7,6 +7,7 @@
 # as before.
 import gc
 import sys
+from itertools import starmap
 
 
 def went_cold():
@@ -119,9 +120,10 @@ def compiled(f):
 
 
 def ran_through_collections_stays():
-    # entered once through the hook (map), then running through more
-    # full collections than make code cold: just returned, it isn't cold
-    t = list(map(long_loop, [6]))
+    # entered once through the hook (starmap, which has no standin, so
+    # C calls it), then running through more full collections than make
+    # code cold: just returned, it isn't cold
+    t = list(starmap(long_loop, [(6,)]))
     gc.collect()
     return t, compiled(long_loop)
 

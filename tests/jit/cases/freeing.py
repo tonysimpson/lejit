@@ -10,6 +10,7 @@ import gc
 import os
 import types
 import weakref
+from itertools import starmap
 
 # a checked build with CPPFLAGS=-DLE_SMALL_EXTENTS pauses compiles often
 SMALL_EXTENTS = '-DLE_SMALL_EXTENTS' in os.environ.get('CPPFLAGS', '').split()
@@ -150,7 +151,8 @@ def unscanned_freed_in_subinterpreter():
         for k in range(50):
             ns = {}
             _exec(SRC, ns)
-            sum(map(ns['f'], (k,)))  # from C: no call site holds f
+            # starmap has no standin: C calls f, and no call site holds it
+            sum(starmap(ns['f'], ((k,),)))
             refs.append(weakref.ref(ns['f'].__code__))
         del ns
         r = _testcapi.run_in_subinterp('import gc; gc.collect()')

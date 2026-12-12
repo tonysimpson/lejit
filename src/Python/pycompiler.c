@@ -1515,26 +1515,36 @@ stack_words_taken(PsycoObject *po)
     return true;
 }
 
-/* a body's parameters at its entry, each a real object or a block's word
-   (generators.c:le_gen_start_enter), read as what they hold, their
-   references the frame's */
+/* word *pw of a body's entry, a real object or a block's word, read as
+   what it holds, its reference the frame's */
+static bool
+entry_word_read(PsycoObject *po, vinfo_t **pw)
+{
+    vinfo_t *w = *pw, *v;
+    w->source = remove_rtref(w->source);
+    v = PsycoCompact_ValueTaken(po, w);
+    if (v == NULL)
+        return false;
+    *pw = v;
+    vinfo_decref(w, po);
+    return true;
+}
+
+/* a body's parameters at its entry (generators.c:le_gen_start_enter),
+   and the iterator a generator expression's call took, on its stack */
 static bool
 params_words_read(PsycoObject *po)
 {
     PyCodeObject *co = po->pr.co;
     int i;
     po->pr.params_words = 0;
-    for (i = 0; i < le_code_nlocalsplus(co); i++) {
-        vinfo_t *w = LOC_LOCALS_PLUS[i], *v;
-        if (le_gen_body_slot(co, i) != LE_GEN_SLOT_PARAM)
-            continue;
-        w->source = remove_rtref(w->source);
-        v = PsycoCompact_ValueTaken(po, w);
-        if (v == NULL)
+    for (i = 0; i < le_code_nlocalsplus(co); i++)
+        if (le_gen_body_slot(co, i) == LE_GEN_SLOT_PARAM &&
+            !entry_word_read(po, &LOC_LOCALS_PLUS[i]))
             return false;
-        LOC_LOCALS_PLUS[i] = v;
-        vinfo_decref(w, po);
-    }
+    if (le_gen_iter_start(co) &&
+        !entry_word_read(po, &po->vlocals.items[po->pr.stack_base]))
+        return false;
     return true;
 }
 
