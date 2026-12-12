@@ -3484,7 +3484,9 @@ PsycoInstance_AttrNames(PsycoObject *po, vinfo_t *v, PyObject **names)
         r = compact_check(po, v, &l);
         if (r <= 0)
             return r;
-        if (l->keys != NULL)
+        /* which maybe-unset slots are set is known only where it runs */
+        if (l->keys != NULL ||
+            memchr(l->kinds, LE_SLOT_MAYBE_UNSET, (size_t)l->nslots) != NULL)
             return 0;
         tp = l->tp;
         n = layout_order(l, slots);
@@ -4198,7 +4200,7 @@ compact_fill(PsycoObject *po, vinfo_t *block, le_layout_t *layout,
             vinfo_xdecref(w, po);
             continue;
         }
-        if (layout->kinds[s] == LE_SLOT_OBJECT) {
+        if (LE_SLOT_ANY_OBJECT(layout->kinds[s]) && !psyco_knowntobe(f, 0)) {
             vinfo_incref(f);
             consume_reference(po, f);
             ok = psyco_put_field_offset(po, block, COMPACT_word,
@@ -4347,12 +4349,13 @@ class_format(PsycoObject *po, PyTypeObject *tp, PyObject *keys, int s)
    slot_kind, consumed, or a compact's tagged block for LE_SLOT_LINK), in a
    slot of the wider format 'to': True or False as a raw bool's word, a
    link's block as an object's word, as it is (in a link or None, its
-   block's where it isn't 0), None in a link or None as 0, else v made
-   real, its object the word. false on an error. */
+   block's where it isn't 0), an unset slot's 0 as it is, None in a link
+   or None as 0, else v made real, its object the word. false on an
+   error. */
 static bool
 word_widen(PsycoObject *po, vinfo_t *v, int kind, int to, vinfo_t **pw)
 {
-    if (kind == to || kind == LE_SLOT_LINK ||
+    if (kind == to || kind == LE_SLOT_UNSET || kind == LE_SLOT_LINK ||
         (kind == LE_SLOT_LINK_OR_NONE && !psyco_knowntobe(*pw, 0)))
         return true;
     if (to == LE_SLOT_LINK_OR_NONE) {
@@ -5222,6 +5225,36 @@ PsycoInstance_CompactType(PsycoObject *po, vinfo_t *obj, PyTypeObject **tp)
 static int
 compact_check_head(PsycoObject *po, vinfo_t *obj, le_layout_t **pl);
 
+/* compact instance obj's block given layout l, in its head */
+static bool
+layout_put(PsycoObject *po, vinfo_t *obj, le_layout_t *l)
+{
+    vinfo_t *vl = vinfo_new(CompileTime_New((long)l));
+    bool ok = psyco_put_field_offset(po, obj->array->items[iCOMPACT_BLOCK],
+                                     COMPACT_dword, COMPACT_HEAD, vl);
+    vinfo_decref(vl, po);
+    if (ok)
+        vinfo_setitem(
+            po, obj, iCOMPACT_LAYOUT,
+            vinfo_new(CompileTime_NewSk(sk_new((long)l, SkFlagFixed))));
+    return ok;
+}
+
+/* whether a block of layout a moves to layout b by its head alone: each
+   slot of the same format, or unset made maybe unset, whose word is 0
+   either way */
+static bool
+head_moves(le_layout_t *a, le_layout_t *b)
+{
+    Py_ssize_t s;
+    for (s = 0; s < a->nslots; s++)
+        if (a->kinds[s] != b->kinds[s] &&
+            !(a->kinds[s] == LE_SLOT_UNSET &&
+              b->kinds[s] == LE_SLOT_MAYBE_UNSET))
+            return false;
+    return true;
+}
+
 /* obj, checked to be of layout *pl, 1: where that is deprecated, its block
    is moved to its class's current layout (le_block_move), *pl then; -1 on
    an error */
@@ -5239,6 +5272,10 @@ compact_current(PsycoObject *po, vinfo_t *obj, le_layout_t **pl)
     LE_LOG_READ(po, to, 0);
     if (to == *pl)
         return 1;
+    if (head_moves(*pl, to)) {
+        *pl = to;
+        return layout_put(po, obj, to) ? 1 : -1;
+    }
     if (psyco_generic_call(
             po, le_block_move, CfCommonIntZeroOk | CfNoPython | CfWalks, "vl",
             obj->array->items[iCOMPACT_BLOCK], (long)to) == NULL)
@@ -5247,6 +5284,49 @@ compact_current(PsycoObject *po, vinfo_t *obj, le_layout_t **pl)
                   vinfo_new(CompileTime_NewSk(sk_new((long)to, SkFlagFixed))));
     *pl = to;
     return 1;
+}
+
+DEFINEFN
+le_layout_t *
+PsycoCompact_KnownLayout(vinfo_t *v)
+{
+    vinfo_t *vl;
+    le_layout_t *l;
+    if (v == NULL || !PsycoInstance_IsCompact(v) ||
+        v->array->count <= iCOMPACT_LAYOUT)
+        return NULL;
+    vl = v->array->items[iCOMPACT_LAYOUT];
+    if (vl == NULL || !is_compiletime(vl->source))
+        return NULL;
+    l = (le_layout_t *)CompileTime_Get(vl->source)->value;
+    if (l->formats == NULL)
+        return NULL;
+    l = le_layout_current(l);
+    if (l == NULL)
+        OUT_OF_MEMORY();
+    return l;
+}
+
+DEFINEFN
+bool
+PsycoCompact_Current(PsycoObject *po, vinfo_t *v)
+{
+    /* the block's head may have changed since it was last checked: the
+       move reads it where the code runs, and the next access checks it */
+    le_layout_t *l = PsycoCompact_KnownLayout(v);
+    vinfo_t *vl = v->array->items[iCOMPACT_LAYOUT];
+    if (l == NULL)
+        return true;
+    LE_LOG_READ(po, l, 0);
+    if (l == (le_layout_t *)CompileTime_Get(vl->source)->value)
+        return true;
+    if (psyco_generic_call(po, le_block_current,
+                           CfCommonIntZeroOk | CfNoPython | CfWalks, "v",
+                           v->array->items[iCOMPACT_BLOCK]) == NULL)
+        return false;
+    vinfo_setitem(po, v, iCOMPACT_LAYOUT,
+                  vinfo_new(CompileTime_NewSk(sk_new((long)l, SkFlagFixed))));
+    return true;
 }
 
 /* Before a slot access: whether obj's head is the layout last checked,
@@ -5951,6 +6031,18 @@ PsycoBlock_GetSlot(PsycoObject *po, vinfo_t *holder, le_layout_t *l, int s)
             if (w == NULL)
                 return NULL;
     }
+    if (kind == LE_SLOT_MAYBE_UNSET) {
+        condition_code_t cc = integer_non_null(po, w);
+        if (cc == CC_ERROR) {
+            vinfo_decref(w, po);
+            return NULL;
+        }
+        if (runtime_condition_f(po, INVERT_CC(cc))) {
+            vinfo_decref(w, po);
+            return COMPACT_UNSET;
+        }
+        kind = LE_SLOT_OBJECT;
+    }
     if (kind == LE_SLOT_OBJECT && le_twins_on &&
         (l->tp->tp_flags & Py_TPFLAGS_HEAPTYPE))
         return slot_taken_back(po, holder, block, s, w);
@@ -6150,6 +6242,26 @@ compact_store_into(PsycoObject *po, vinfo_t *obj, PyObject *name, int s,
     return PsycoBlock_SetSlot(po, obj, l, s, v) ? 0 : -1;
 }
 
+/* whether slot s of compact instance obj, of layout l, is set: one maybe
+   unset tested where the code runs. 1 or 0, or -1 on an error. */
+static int
+slot_set(PsycoObject *po, vinfo_t *obj, le_layout_t *l, int s)
+{
+    vinfo_t *w;
+    condition_code_t cc;
+    if (l->kinds[s] != LE_SLOT_MAYBE_UNSET)
+        return LE_SLOT_SET(l, s);
+    w = psyco_get_field_offset(po, obj->array->items[iCOMPACT_BLOCK],
+                               COMPACT_word, COMPACT_SLOT(s));
+    if (w == NULL)
+        return -1;
+    cc = integer_non_null(po, w);
+    vinfo_decref(w, po);
+    if (cc == CC_ERROR)
+        return -1;
+    return !runtime_condition_f(po, INVERT_CC(cc));
+}
+
 /* del obj.name of compact instance obj, whose slot s it is, in place: the
    slot unset and its value dropped. Where C code made it real, or the
    slot isn't set now, CPython's deletion. 0, or -1 on an error. */
@@ -6159,10 +6271,13 @@ compact_delete(PsycoObject *po, vinfo_t *obj, PyObject *name, int s)
     vinfo_t *block, *old = NULL, *w, *r;
     le_layout_t *l, *next;
     bool ok;
-    int known = compact_check(po, obj, &l);
+    int set, known = compact_check(po, obj, &l);
     if (known < 0)
         return -1;
-    if (known == 0 || s >= l->nslots || !LE_SLOT_SET(l, s)) {
+    set = known != 0 && s < l->nslots ? slot_set(po, obj, l, s) : 0;
+    if (set < 0)
+        return -1;
+    if (!set) {
         if (known != 0 && !compute_vinfo(obj, po))
             return -1;
         r = psyco_generic_call(po, cimpl_instance_dict_set, CfCommonIntZeroOk,
@@ -6184,15 +6299,7 @@ compact_delete(PsycoObject *po, vinfo_t *obj, PyObject *name, int s)
     w = psyco_vi_Zero();
     ok = psyco_put_field_offset(po, block, COMPACT_word, COMPACT_SLOT(s), w);
     vinfo_decref(w, po);
-    if (ok) {
-        w = vinfo_new(CompileTime_New((long)next));
-        ok = psyco_put_field_offset(po, block, COMPACT_dword, COMPACT_HEAD, w);
-        vinfo_decref(w, po);
-    }
-    if (ok)
-        vinfo_setitem(
-            po, obj, iCOMPACT_LAYOUT,
-            vinfo_new(CompileTime_NewSk(sk_new((long)next, SkFlagFixed))));
+    ok = ok && layout_put(po, obj, next);
     if (old != NULL) {
         r = ok ? psyco_generic_call(po, cimpl_compact_drop,
                                     CfNoReturnValue | CfNoPython, "v", old)
@@ -6201,6 +6308,61 @@ compact_delete(PsycoObject *po, vinfo_t *obj, PyObject *name, int s)
         ok = r != NULL;
     }
     return ok ? 0 : -1;
+}
+
+/* whether a slot after s in the order of block 'holder', of layout l, is
+   set: 1 or 0, the maybe-unset ones tested where the code runs; -1 on an
+   error */
+static int
+set_after(PsycoObject *po, vinfo_t *holder, le_layout_t *l, int s)
+{
+    vinfo_t *block = holder->array->items[iCOMPACT_BLOCK];
+    vinfo_t *any = psyco_vi_Zero(), *w, *both;
+    int slots[INST_SLOTS_MAX], i = layout_order(l, slots);
+    condition_code_t cc;
+    while (slots[--i] != s) {
+        if (l->kinds[slots[i]] != LE_SLOT_MAYBE_UNSET) {
+            vinfo_decref(any, po);
+            return 1;
+        }
+        w = psyco_get_field_offset(po, block, COMPACT_word,
+                                   COMPACT_SLOT(slots[i]));
+        both = w == NULL ? NULL : integer_or(po, any, w);
+        vinfo_xdecref(w, po);
+        vinfo_decref(any, po);
+        if (both == NULL)
+            return -1;
+        any = both;
+    }
+    cc = integer_non_null(po, any);
+    vinfo_decref(any, po);
+    if (cc == CC_ERROR)
+        return -1;
+    return runtime_condition_f(po, cc);
+}
+
+/* Before a store into maybe-unset slot s of 'holder', of layout *pl: where
+   s is unset the name is new to the block, which a dict adds after those
+   it has, so where a slot after s in the order is set the block takes the
+   layout with s last (le_layout_last), *pl then. false on an error. */
+static bool
+maybe_unset_store(PsycoObject *po, vinfo_t *holder, le_layout_t **pl, int s)
+{
+    le_layout_t *last = le_layout_last(*pl, s);
+    int set, after;
+    if (last == NULL)
+        OUT_OF_MEMORY();
+    LE_LOG_READ(po, last, 0);
+    if (last == *pl)
+        return true;
+    set = slot_set(po, holder, *pl, s);
+    after = set == 0 ? set_after(po, holder, *pl, s) : 0;
+    if (set < 0 || after < 0)
+        return false;
+    if (set || !after)
+        return true;
+    *pl = last;
+    return layout_put(po, holder, last);
 }
 
 DEFINEFN
@@ -6283,6 +6445,11 @@ PsycoBlock_SetSlot(PsycoObject *po, vinfo_t *holder, le_layout_t *l, int s,
         vinfo_xdecref(word, po);
         return false;
     }
+    if (to == LE_SLOT_MAYBE_UNSET && to == kind &&
+        !maybe_unset_store(po, holder, &l, s)) {
+        vinfo_xdecref(word, po);
+        return false;
+    }
     if (LE_SLOT_HOLDS(to) &&
         !(to == LE_SLOT_LINK_OR_NONE && vkind == LE_SLOT_NONE))
         /* the slot's reference: the frame's own where this is v's last
@@ -6303,15 +6470,8 @@ PsycoBlock_SetSlot(PsycoObject *po, vinfo_t *holder, le_layout_t *l, int s,
     ok = word == NULL || psyco_put_field_offset(po, block, COMPACT_word,
                                                 COMPACT_SLOT(s), word);
     vinfo_xdecref(word, po);
-    if (ok && to != kind) {
-        r = vinfo_new(CompileTime_New((long)next));
-        ok = psyco_put_field_offset(po, block, COMPACT_dword, COMPACT_HEAD, r);
-        vinfo_decref(r, po);
-        if (ok)
-            vinfo_setitem(
-                po, holder, iCOMPACT_LAYOUT,
-                vinfo_new(CompileTime_NewSk(sk_new((long)next, SkFlagFixed))));
-    }
+    if (ok && to != kind)
+        ok = layout_put(po, holder, next);
     if (old != NULL) {
         r = ok ? psyco_generic_call(po, cimpl_compact_drop,
                                     CfNoReturnValue | CfNoPython, "v", old)
@@ -6716,8 +6876,11 @@ psyco_take_back(PsycoObject *po, vinfo_t *v)
     s = compact_check(po, v, &l);
     if (s < 0)
         return NULL;
+    /* nor one with a maybe-unset slot, whose word slot_taken can't give
+       as a field that may be NULL */
     if (s == 0 || !l->storage->slots || l->ops != NULL || l->keys != NULL ||
-        l->tp != tp)
+        l->tp != tp ||
+        memchr(l->kinds, LE_SLOT_MAYBE_UNSET, (size_t)l->nslots) != NULL)
         goto unchanged;
     for (s = 0; !instance && s < l->nslots; s++)
         if (l->kinds[s] == LE_SLOT_UNSET)
@@ -6842,6 +7005,7 @@ real_word(int kind, PyObject *v)
 {
     switch (kind) {
         case LE_SLOT_OBJECT:
+        case LE_SLOT_MAYBE_UNSET:
             Py_INCREF(v);
             return (uintptr_t)v;
         case LE_SLOT_INT:
