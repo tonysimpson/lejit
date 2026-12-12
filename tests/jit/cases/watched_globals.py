@@ -151,20 +151,24 @@ def _module():
     return m
 
 
+MOD = _module()
+MOD_F = MOD.f
+
+
 def cleared(n):
     # the module's dict cleared, then refilled from another dict
-    m = _module()
-    f = m.f
+    d = MOD.__dict__
+    d.update({'K': 5, 'f': MOD_F})
     out = []
     for i in range(n):
         try:
-            out.append(f())
+            out.append(MOD_F())
         except NameError as e:
             out.append(str(e))
         if i == 2:
-            m.__dict__.clear()
+            d.clear()
         elif i == 4:
-            m.__dict__.update({'K': 7, 'f': f})
+            d.update({'K': 7, 'f': MOD_F})
     return out
 
 
@@ -245,7 +249,7 @@ CASES = [
     ('in_generator', [(10,), (10,)], {}),
     ('builtin_rebound', [(10,), (10,)], {}),
     ('deleted', [(7,), (7,)], {}),
-    ('cleared', [(7,), (7,)], {'compiles_each_call': 'calls exec'}),
+    ('cleared', [(7,), (7,)], {}),
     ('reused_addresses', [()], {'compiles_each_call': 'calls exec'}),
     ('counter', [(50,), (60,)], {}),
     ('toggled', [(50,), (51,)], {}),
