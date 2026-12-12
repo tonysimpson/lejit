@@ -2383,9 +2383,10 @@ site_enter(le_return_site_t *site, long k, long *saved)
         site->versions < LE_RETURN_VERSIONS)
         return site_version(site, i, k);
     /* the general context: the version compiled for an object, which is
-       the inline context's if that is the object */
+       the inline context's if that is the object, but for a generator's,
+       whose end and yields each have their own (returns.h) */
     if (site->merged == NULL) {
-        if (site->inline_context >= 0 &&
+        if (site->inline_context >= 0 && t->ends == 0 &&
             returns_object_at(t) == site->inline_context) {
             site->merged = site->zero;
             site->merged_piece = site->piece;

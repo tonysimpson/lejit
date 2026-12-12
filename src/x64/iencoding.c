@@ -1305,7 +1305,7 @@ call:
 
 /* the ways a resume goes on at a yield (generators.h): a value sent, an
    object. The error context raises the exception set. */
-static le_returns_t gen_resumes = {1, {NULL}};
+static le_returns_t gen_resumes = {.count = 1};
 
 #define TOP_AT(field) \
     (-(long)sizeof(le_gen_top_t) + (long)offsetof(le_gen_top_t, field))
@@ -1341,30 +1341,53 @@ psyco_gen_frame_base(PsycoObject *po)
     return v;
 }
 
+/* The tiny stack whose top is at R12 back to this thread's free list of
+   its class, as le_gen_stack_free gives it back, its words naming no
+   stack (le_gen_no_stack). Its memory stays as it is until this thread
+   takes a stack again, so the body's frame is still read until it
+   returns. The words returned are kept: the scratch registers and RAX,
+   pushed. */
+static code_t *
+gen_stack_free(code_t *code, PsycoObject *po)
+{
+    reg_t head = REG_TRANSIENT_1, other = REG_TRANSIENT_2,
+          cls = REG_FUNCTIONS_RETURN;
+    PUSH_R(cls);
+    psyco_inc_stackdepth(po);
+    /* its header, the class's size below its address */
+    LEA_R_O(head, REG_X64_R12, sizeof(le_gen_top_t));
+    MOV_R_O(other, REG_X64_R12, offsetof(le_gen_top_t, size));
+    SUB_R_R(head, other);
+    /* off the ring of stacks handed out */
+    MOV_R_O(other, head, offsetof(le_gen_pool_head_t, next));
+    MOV_R_O(cls, head, offsetof(le_gen_pool_head_t, prev));
+    MOV_O_R(cls, offsetof(le_gen_pool_head_t, next), other);
+    MOV_O_R(other, offsetof(le_gen_pool_head_t, prev), cls);
+    /* onto its class's free list, at the thread pointer's offset */
+    MOVSX_QR_DO(cls, head, offsetof(le_gen_pool_head_t, cls));
+    SHIFT_LEFT_BY(cls, 3);
+    MOV_R_FS(other, 0);
+    ADD_R_R(other, cls);
+    MOV_R_O(cls, other, le_gen_free_lists_at);
+    MOV_O_R(head, offsetof(le_gen_pool_head_t, next), cls);
+    MOV_O_I32(head, offsetof(le_gen_pool_head_t, prev), 0);
+    MOV_O_R(other, le_gen_free_lists_at, head);
+    MOV_R_O(other, REG_X64_R12, offsetof(le_gen_top_t, owner));
+    MOV_R_I(head, (long)le_gen_no_stack);
+    MOV_O_R(other, offsetof(le_gen_words_t, stack), head);
+    POP_R(cls);
+    psyco_dec_stackdepth(po);
+    return code;
+}
+
 DEFINEFN code_t *
 psyco_gen_body_return(PsycoObject *po, Source retval, int context)
 {
     code_t *code;
-    int i;
     BEGIN_CODE
     if (retval != SOURCE_DUMMY)
         LOAD_REG_FROM(retval, REG_FUNCTIONS_RETURN);
-    /* the tiny stack back to its pool, the words returned kept on it over
-       the call: it stays as it is until this thread takes a stack again */
-    PUSH_R(REG_FUNCTIONS_RETURN);
-    psyco_inc_stackdepth(po);
-    for (i = 0; i < LE_RETURN_PARTS; i++) {
-        PUSH_R(le_return_regs[i]);
-        psyco_inc_stackdepth(po);
-    }
-    MOV_R_R(REG_X64_RDI, REG_X64_R12);
-    CALL_I(le_gen_body_stack_free);
-    for (i = LE_RETURN_PARTS; i--;) {
-        POP_R(le_return_regs[i]);
-        psyco_dec_stackdepth(po);
-    }
-    POP_R(REG_FUNCTIONS_RETURN);
-    psyco_dec_stackdepth(po);
+    code = gen_stack_free(code, po);
     RETURN_CONTEXT_SET(context);
     RET();
     po->stack_depth = 0;
@@ -2628,6 +2651,9 @@ shape_new(struct vr_walk *w)
     return sh;
 }
 
+static int
+returns_object_new(le_returns_t *t);
+
 DEFINEFN le_returns_t *
 le_returns_of(PyCodeObject *co)
 {
@@ -2636,10 +2662,13 @@ le_returns_of(PyCodeObject *co)
     if (x->returns == NULL) {
         if ((x->returns = PyMem_Calloc(1, sizeof(le_returns_t))) == NULL)
             OUT_OF_MEMORY();
-        /* a generator's steps return objects in context 0 */
+        /* a generator's steps return objects in context 0, and its end
+           in another of its own */
         if (co->co_flags & (CO_GENERATOR | CO_COROUTINE | CO_ASYNC_GENERATOR |
-                            CO_ITERABLE_COROUTINE))
+                            CO_ITERABLE_COROUTINE)) {
             le_returns_object(x->returns);
+            x->returns->ends = 1u << returns_object_new(x->returns);
+        }
     }
     return x->returns;
 }
@@ -2661,27 +2690,49 @@ le_returns_free(le_returns_t *t)
     PyMem_Free(t);
 }
 
-DEFINEFN int
-le_returns_object(le_returns_t *t)
+/* a new object context */
+static int
+returns_object_new(le_returns_t *t)
 {
-    int k;
-    for (k = 0; k < t->count; k++)
-        if (t->shapes[k] == NULL)
-            return k;
     psyco_assert(t->count < LE_RETURN_CONTEXTS);
     t->shapes[t->count] = NULL;
     return t->count++;
 }
 
-/* the context of the walked shape, numbered if it is new and there is
-   room for it beside the object's; -1 if not */
+/* the object context, the end's or not, numbered if it has none */
 static int
-returns_shape(le_returns_t *t, struct vr_walk *w)
+returns_object(le_returns_t *t, bool end)
+{
+    int k;
+    for (k = 0; k < t->count; k++)
+        if (t->shapes[k] == NULL && LE_RETURNS_IS_END(t, k) == end)
+            return k;
+    return returns_object_new(t);
+}
+
+DEFINEFN int
+le_returns_object(le_returns_t *t)
+{
+    return returns_object(t, false);
+}
+
+DEFINEFN int
+le_returns_end_object(le_returns_t *t)
+{
+    return returns_object(t, t->ends != 0);
+}
+
+/* the context of the walked shape, the end's or not, numbered if it is
+   new and there is room for it beside the object's; -1 if not */
+static int
+returns_shape(le_returns_t *t, struct vr_walk *w, bool end)
 {
     int k;
     bool object = false;
     for (k = 0; k < t->count; k++) {
         le_return_shape_t *sh = t->shapes[k];
+        if (LE_RETURNS_IS_END(t, k) != end)
+            continue;
         if (sh == NULL)
             object = true;
         else if (sh->nitems == w->count &&
@@ -2691,6 +2742,8 @@ returns_shape(le_returns_t *t, struct vr_walk *w)
     if (t->count >= LE_RETURN_CONTEXTS - (object ? 0 : 1))
         return -1;
     t->shapes[t->count] = shape_new(w);
+    if (end)
+        t->ends |= 1u << t->count;
     return t->count++;
 }
 
@@ -2732,11 +2785,13 @@ settle_conditions(PsycoObject *po, vinfo_t *vi, int level)
 /* psyco_return_context, or with 'lives' a yield's (psyco_gen_seg_yield),
    after which the frame goes on holding what it held: each object part
    gets a reference of its own for the caller, and a value holding a
-   compact block goes as an object */
+   compact block goes as an object. A return of a generator's code is
+   its end, in a context of the end's. */
 static int
 return_context(PsycoObject *po, vinfo_t *retval, Source *retsource, bool lives)
 {
     le_returns_t *t = le_returns_of(po->pr.co);
+    bool end = !lives && t->ends != 0;
     struct vr_walk w;
     vinfo_t *v = retval, *made = NULL;
     int k = -1, j;
@@ -2750,7 +2805,7 @@ return_context(PsycoObject *po, vinfo_t *retval, Source *retsource, bool lives)
         else if ((vr_static_object((PyObject *)value) ||
                   vr_lasting_constant((PyObject *)value, 0)) &&
                  vr_add(&w, VR_CONST, value, SkFlagPyObj))
-            k = returns_shape(t, &w);
+            k = returns_shape(t, &w, end);
     }
     if (is_virtualtime(v->source)) {
         if (!settle_conditions(po, v, 0)) {
@@ -2762,7 +2817,7 @@ return_context(PsycoObject *po, vinfo_t *retval, Source *retsource, bool lives)
             for (j = 0; j < w.nparts; j++)
                 blocks = blocks || (w.pflags[j] & VR_BLOCK);
             if (!lives || !blocks)
-                k = returns_shape(t, &w);
+                k = returns_shape(t, &w, end);
         }
     }
     if (k < 0) {
@@ -2776,7 +2831,7 @@ return_context(PsycoObject *po, vinfo_t *retval, Source *retsource, bool lives)
             retval->array = NullArray;
         }
         *retsource = retval->source;
-        return le_returns_object(t);
+        return returns_object(t, end);
     }
     /* a yield's frame goes on holding its doubles, which no register
        keeps until the resume */
