@@ -355,6 +355,13 @@ def type_cache_emptied(n):
     return out
 
 
+# attempt() is inlined: each way out of it (its return, its handler)
+# compiles the rest of the round on its own, so the attribute sites there
+# see the classes made afresh by each call on several paths, and take more
+# rounds to go megamorphic
+ATTEMPT_INLINED = {'warmup': (60, 'attribute sites after an inlined '
+                              'handler go megamorphic later')}
+
 CASES = [
     ('plain_reads', [(3,)], {}),
     ('instance_shadows_class', [(3,)], {}),
@@ -362,7 +369,7 @@ CASES = [
     ('slots', [(3,)], {}),
     ('builtin_descriptors', [(2,)], {}),
     ('missing', [(2,)], {}),
-    ('class_changes', [(5,)], {}),
+    ('class_changes', [(5,)], ATTEMPT_INLINED),
     ('getattr_fallback', [(3,)], {}),
     ('class_assigned', [(12,)],
      {'clear_type_cache': 'its rounds look up names on so many new classes '
@@ -370,7 +377,7 @@ CASES = [
     ('stores', [(4,)], {}),
     ('insertion_order', [(4,)], {}),
     ('property_reinit', [(5,)], {}),
-    ('getter_arity', [(2,)], {}),
+    ('getter_arity', [(2,)], ATTEMPT_INLINED),
     ('getter_raises', [(2,)], {}),
     ('known_property', [(20,)], {}),
     ('classes_die', [(5,)], {}),
