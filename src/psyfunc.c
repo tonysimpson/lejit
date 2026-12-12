@@ -2942,15 +2942,14 @@ cimpl_gen_stop(PyObject *value)
 }
 
 static int
-gen_words_finished(PsycoObject *po, vinfo_t *vwords, code_t *finished);
+gen_ended(PsycoObject *po, PyCodeObject *co, vinfo_t *vwords, int context);
 
-/* After a resume came back in context 'context' with 'vres': the step's
-   outcome for gen_send, the generator's end told by its call address
-   being 'finished', its kind's (generators.h): NULL with the exception
+/* After a resume of a generator of 'co' came back in context 'context'
+   with 'vres': the step's outcome for gen_send: NULL with the exception
    set in 'po' */
 static vinfo_t *
-gen_resumed(PsycoObject *po, vinfo_t *vwords, vinfo_t *vres, int context,
-            vinfo_array_t *out, int through_c, code_t *finished)
+gen_resumed(PsycoObject *po, PyCodeObject *co, vinfo_t *vwords, vinfo_t *vres,
+            int context, vinfo_array_t *out, int through_c)
 {
     vinfo_t *v;
     int r;
@@ -2960,7 +2959,7 @@ gen_resumed(PsycoObject *po, vinfo_t *vwords, vinfo_t *vres, int context,
     }
     if (context == 0)
         vres->source = add_rtref(vres->source);
-    r = gen_words_finished(po, vwords, finished);
+    r = gen_ended(po, co, vwords, context);
     if (r < 0) {
         vinfo_decref(vres, po);
         return NULL;
@@ -2985,17 +2984,24 @@ gen_resumed(PsycoObject *po, vinfo_t *vwords, vinfo_t *vres, int context,
     return NULL;
 }
 
-/* whether the generator of words 'vwords' has ended (its call address
-   its kind's finished stub, 'finished'): 1, 0, -1 */
+/* whether the generator of code 'co' and words 'vwords', resumed, came
+   back in context 'context' from its end: told by the context (returns.h),
+   but in the version a return site merged, which reads whether its call
+   address is its kind's finished stub. 1, 0, -1 */
 static int
-gen_words_finished(PsycoObject *po, vinfo_t *vwords, code_t *finished)
+gen_ended(PsycoObject *po, PyCodeObject *co, vinfo_t *vwords, int context)
 {
     vinfo_t *vcall;
     condition_code_t cc;
+    if (context != LE_RETURN_MERGED)
+        return LE_RETURNS_IS_END(le_returns_of(co), context);
     vcall = psyco_get_field_offset(po, vwords, FMUT(DEF_ARRAY(long, 0)),
                                    offsetof(le_gen_words_t, call));
-    cc = vcall == NULL ? CC_ERROR
-                       : integer_cmp_i(po, vcall, (long)finished, Py_EQ);
+    cc = vcall == NULL
+             ? CC_ERROR
+             : integer_cmp_i(po, vcall,
+                             (long)LE_GEN_FINISHED_STUB(le_gen_kind_of(co)),
+                             Py_EQ);
     vinfo_xdecref(vcall, po);
     return gen_test(po, cc);
 }
@@ -3005,11 +3011,10 @@ gen_words_finished(PsycoObject *po, vinfo_t *vwords, code_t *finished)
    where an await in its body paused, 'vres' then yielded on up by the
    await; 0 with what a yield of its own gave, the await's value; NULL
    with StopAsyncIteration where it ended, or with its exception. The
-   context says which: nothing is read but where a value's context comes
-   from a yield or the end. */
+   context says which (gen_ended). */
 static vinfo_t *
-agen_resumed(PsycoObject *po, vinfo_t *vwords, vinfo_t *vres, int context,
-             vinfo_array_t *out)
+agen_resumed(PsycoObject *po, PyCodeObject *co, vinfo_t *vwords, vinfo_t *vres,
+             int context, vinfo_array_t *out)
 {
     int r;
     if (context == LE_RETURN_ERROR) {
@@ -3022,7 +3027,7 @@ agen_resumed(PsycoObject *po, vinfo_t *vwords, vinfo_t *vres, int context,
         out->items[0] = vres;
         return psyco_vi_One();
     }
-    r = gen_words_finished(po, vwords, LE_GEN_FINISHED_STUB(LE_GEN_ASYNC));
+    r = gen_ended(po, co, vwords, context);
     if (r < 0) {
         vinfo_decref(vres, po);
         return NULL;
@@ -3348,9 +3353,8 @@ gen_resume_words(PsycoObject *po, vinfo_t *vgen, vinfo_t *vwords,
         return -1;
     }
     *result = le_gen_kind_of(co) == LE_GEN_ASYNC
-                  ? agen_resumed(po, vwords, v, context, out)
-                  : gen_resumed(po, vwords, v, context, out, through_c,
-                                LE_GEN_FINISHED_STUB(le_gen_kind_of(co)));
+                  ? agen_resumed(po, co, vwords, v, context, out)
+                  : gen_resumed(po, co, vwords, v, context, out, through_c);
     vinfo_decref(vwords, po);
     return 1;
 }
