@@ -455,13 +455,18 @@ le_depth_uncount(PyThreadState *ts, le_depth_t *d)
    (x64/iencoding.h:STORE_CURRENT_FRAME); or for a generator's body,
    whose frame base is on its stack, where its calls run on the
    thread's stack, just above the call (x64/iencoding.c:
-   psyco_body_call_enter). */
+   psyco_body_call_enter). A body's frame base is told by its tiny
+   stack's marker (generators.h:le_gen_top_t), not by where it is: a tiny
+   stack may be mapped above the thread's. */
+EXTERNVAR code_t *le_gen_marker;
 static inline uintptr_t
 le_depth_caller_top(le_thread_state *t)
 {
     uintptr_t cf = t->current_frame;
     uintptr_t base = *(uintptr_t *)cf;
-    return base > cf ? base : cf + 2 * sizeof(long);
+    return base > cf && *(code_t **)base != le_gen_marker
+               ? base
+               : cf + 2 * sizeof(long);
 }
 
 /* depth_low placed for the levels ceval's count of 'ts' leaves below the
