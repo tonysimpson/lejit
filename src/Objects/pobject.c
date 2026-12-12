@@ -38,6 +38,7 @@
 #include "../compact.h"
 #include "../arenas.h"
 #include "../Python/frames.h"
+#include "../generators.h"
 
 /* Before a run-time value's type is promoted: if it was forgotten and
    vi->type_hint holds it, a guard against it, which leaves the type known
@@ -4545,6 +4546,69 @@ tuple_compact(PsycoObject *po, vinfo_t *v)
     return values_compact(po, v, iTUPLE_OB_ITEM, NULL, 0, 0);
 }
 
+/* Virtual function v made compact (compact.h:le_layout_function): its
+   globals and qualified name, its defaults, keyword defaults and
+   annotations, each made ready for a block, then its closure's cells.
+   Real where its closure isn't a virtual tuple of a cell for each of its
+   code's free variables, or has more than a layout's slots. */
+static bool
+function_compact(PsycoObject *po, vinfo_t *v)
+{
+    const int parts[LE_FUNC_CELLS] = {iFUNC_GLOBALS, iFUNC_QUALNAME,
+                                      iFUNC_DEFAULTS, iFUNC_KWDEFAULTS,
+                                      iFUNC_ANNOTATIONS};
+    vinfo_t *vcode = v->array->items[iFUNC_CODE];
+    vinfo_t *closure = v->array->items[iFUNC_CLOSURE];
+    unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
+    vinfo_array_t *fields;
+    vinfo_t *block;
+    le_layout_t *layout;
+    PyObject *co;
+    long mask = 0;
+    int s, n, ncells = 0;
+    if (!is_compiletime(vcode->source))
+        return compute_vinfo(v, po);
+    co = (PyObject *)CompileTime_Get(vcode->source)->value;
+    if (!psyco_known_NULL(closure))
+        ncells = PsycoTuple_IsPlain(closure) ? PsycoTuple_Load(closure) : -1;
+    n = LE_FUNC_CELLS + ncells;
+    if (ncells != PyCode_GetNumFree((PyCodeObject *)co) ||
+        n > LE_LAYOUT_SLOTS_MAX ||
+        is_virtualtime(v->array->items[iFUNC_GLOBALS]->source) ||
+        is_virtualtime(v->array->items[iFUNC_QUALNAME]->source))
+        return compute_vinfo(v, po);
+    fields = array_new(n);
+    for (s = 0; s < n; s++) {
+        vinfo_t *f = s < LE_FUNC_CELLS
+                         ? v->array->items[parts[s]]
+                         : PsycoTuple_GET_ITEM(closure, s - LE_FUNC_CELLS);
+        if (psyco_known_NULL(f)) {
+            kinds[s] = LE_SLOT_UNSET;
+            fields->items[s] = psyco_vi_Zero();
+            continue;
+        }
+        if (!PsycoCompact_Ready(po, f))
+            goto fail;
+        kinds[s] = LE_SLOT_OBJECT;
+        vinfo_incref(f);
+        fields->items[s] = f;
+    }
+    if (!fields_blocks(po, fields, kinds, &mask, NULL, NULL, v->array, 0))
+        goto fail;
+    layout = le_layout_function(co, n, kinds);
+    if (layout == NULL)
+        OUT_OF_MEMORY();
+    block = compact_make(po, layout, mask, fields);
+    array_delete(fields, po);
+    if (block == NULL)
+        return false;
+    PsycoCompact_Become(po, v, block, layout);
+    return true;
+fail:
+    array_delete(fields, po);
+    return false;
+}
+
 /* Shaped dict v made compact, as a tuple of its values is, with room for
    as many keys as CPython's table for the keys it was made with takes
    before it grows (USABLE_FRACTION of the size _PyDict_NewPresized gives,
@@ -5319,6 +5383,13 @@ PsycoCompact_Ready(PsycoObject *po, vinfo_t *v)
         return tuple_compact(po, v);
     if (PsycoDict_IsShaped(v))
         return dict_compact(po, v);
+    if (PsycoFunction_IsVirtual(v))
+        return function_compact(po, v);
+    if (PsycoGenexpr_Check(v)) {
+        int r = psyco_gen_make_compact(po, v);
+        if (r != 0)
+            return r > 0;
+    }
     return PsycoInstance_IsCompact(v) || compute_vinfo(v, po);
 }
 

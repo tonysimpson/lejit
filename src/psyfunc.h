@@ -32,6 +32,11 @@ psyco_dict_keywords(PsycoObject *po, vinfo_t *kw);
 EXTERNFN vinfo_t *
 psyco_call_closure(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
                    vinfo_t *arg_tuple);
+/* the same for a compact function of code 'co' (compact.h:
+   le_layout_function), with 'kw' as pfuncobject.c's call has it */
+EXTERNFN vinfo_t *
+psyco_call_compact_function(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
+                            vinfo_t *arg_tuple, vinfo_t *kw);
 
 /* A step run on a special method's result 'r' (a new reference, which it
    takes), with its number and the values saved for it (borrowed). Run by

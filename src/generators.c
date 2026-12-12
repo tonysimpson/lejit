@@ -787,7 +787,7 @@ le_gen_start_enter(le_gen_words_t *w, PyObject *sent, long k)
         }
         else
 #endif
-            *LE_GEN_LOCAL(stack, n) = param_take(&s, params_of(co), false);
+            *LE_GEN_LOCAL(stack, n) = param_take(&s, params_of(co), !thrown);
     }
     w->stack = stack;
     le_gen_unstarted_frame_start(w, LE_GEN_FRAME_BASE(stack));

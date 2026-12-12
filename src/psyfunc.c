@@ -1521,6 +1521,28 @@ callee_builtins(PsycoObject *po, vinfo_t *vfunc, vinfo_t *vglobals,
 
 #define MAX_CALL_FREES 64
 
+/* Slot s of compact function vfunc's block (compact.h:LE_FUNC_...): its
+   run-time word, borrowed, read once and kept in vfunc's own items past
+   its compact ones, as a constant field is kept: a function's block never
+   changes while it is compact. NULL on an error. */
+#define iCFUNC_SLOTS (iCOMPACT_LENDER + 1)
+static vinfo_t *
+function_slot(PsycoObject *po, vinfo_t *vfunc, int s)
+{
+    vinfo_t *w;
+    if (iCFUNC_SLOTS + s < vfunc->array->count &&
+        vfunc->array->items[iCFUNC_SLOTS + s] != NULL)
+        return vfunc->array->items[iCFUNC_SLOTS + s];
+    w = psyco_get_field_offset(
+        po, vfunc->array->items[iCOMPACT_BLOCK], FMUT(DEF_ARRAY(long, 0)),
+        (long)offsetof(le_compact_t, slots) + s * (long)sizeof(long));
+    if (w == NULL)
+        return NULL;
+    vinfo_array_grow(vfunc, iCFUNC_SLOTS + s + 1);
+    vfunc->array->items[iCFUNC_SLOTS + s] = w;
+    return w;
+}
+
 /* The cells of the free variables of 'vfunc' (not NULL), whose code has
    'nfrees' of them, in *frees: a function still virtual (MAKE_FUNCTION
    here: a comprehension, say) has them as its closure tuple's items, any
@@ -1539,6 +1561,25 @@ load_frees(PsycoObject *po, vinfo_t *vfunc, int nfrees, vinfo_t **buf,
     int i;
     if (nfrees > MAX_CALL_FREES)
         return 0;
+    if (PsycoInstance_IsCompact(vfunc)) {
+        /* a compact function's cells are its block's last slots
+           (compact.h:LE_FUNC_CELLS), borrowed as a run-time function's */
+        le_layout_t *l;
+        int r = PsycoCompact_Check(po, vfunc, &l);
+        if (r < 0)
+            return -1;
+        if (r > 0) {
+            if (l->tp != &PyFunction_Type ||
+                l->nslots != LE_FUNC_CELLS + nfrees)
+                return 0;
+            for (i = 0; i < nfrees; i++)
+                if ((buf[i] = function_slot(po, vfunc, LE_FUNC_CELLS + i)) ==
+                    NULL)
+                    return -1;
+            *frees = buf;
+            return 1;
+        }
+    }
     if (is_virtualtime(vfunc->source)) {
         closure = vinfo_getitem(vfunc, iFUNC_CLOSURE);
         if (closure == NULL || PsycoTuple_Load(closure) != nfrees)
@@ -1838,8 +1879,8 @@ gen_args_tuples_compact(PsycoObject *po, vinfo_array_t *a, int depth)
             if (!PsycoCompact_Settle(po, v))
                 return false;
         }
-        else if (!PsycoInstance_IsCompact(v) && v->array != NullArray &&
-                 depth < NESTED_WEIGHT_END &&
+        else if (!PsycoInstance_IsCompact(v) && !PsycoGenexpr_Check(v) &&
+                 v->array != NullArray && depth < NESTED_WEIGHT_END &&
                  !gen_args_tuples_compact(po, v->array, depth + 1))
             return false;
     }
@@ -1854,6 +1895,42 @@ tuple_or_compact_spared(vinfo_t *v)
 {
     return tuple_spared(v) || PsycoInstance_IsCompact(v) ||
            PsycoCompact_IsLink(v);
+}
+
+/* What the arguments 'a' of a call hold, at any depth, that can't cross
+   it virtual: a value 'spared' keeps stays so, weighed as within a
+   function (NWI_NORMAL), and any other past its kind's weight at calls
+   (NWI_FUNCALL) goes compact where it has a compact form, else real
+   (pobject.c:PsycoCompact_Ready). A pending generator is not looked into:
+   its arguments were settled as it was made (gen_args_compact), and its
+   argument tuple stays plain for its consumer to bind. */
+static bool
+args_settle(PsycoObject *po, vinfo_array_t *a, bool (*spared)(vinfo_t *),
+            signed char nw_end)
+{
+    int i;
+    for (i = a->count; i--;) {
+        vinfo_t *vi = a->items[i];
+        signed char nw = nw_end;
+        if (vi == NULL)
+            continue;
+        if (is_virtualtime(vi->source)) {
+            source_virtual_t *sv = VirtualTime_Get(vi->source);
+            nw -= spared != NULL && spared(vi)
+                      ? sv->nested_weight[NWI_NORMAL]
+                      : sv->nested_weight[NWI_FUNCALL];
+            if (nw <= 0) {
+                if (!PsycoCompact_Ready(po, vi))
+                    return false;
+                continue;
+            }
+            if (PsycoGenexpr_Check(vi))
+                continue;
+        }
+        if (vi->array != NullArray && !args_settle(po, vi->array, spared, nw))
+            return false;
+    }
+    return true;
 }
 
 /* the code of a pending generator */
@@ -2022,8 +2099,7 @@ gen_args_compact(PsycoObject *po, vinfo_array_t *a)
     return args_gens_compact(po, a) >= 0 &&
            PsycoInstance_MakeCompact(po, a) >= 0 &&
            gen_args_tuples_compact(po, a, 0) &&
-           psyco_limit_nested_weight_ex(po, a, NWI_FUNCALL, NESTED_WEIGHT_END,
-                                        gen_arg_spared);
+           args_settle(po, a, gen_arg_spared, NESTED_WEIGHT_END);
 }
 
 /* psyco_call_pyfunc, leaving the values a dict's keywords bound to in
@@ -2131,9 +2207,8 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     may_inline = !generator && tail != 0 && allow_inline;
     if (!(generator
               ? le_gen_iter_start(co) || gen_args_compact(po, arg_tuple->array)
-              : psyco_limit_nested_weight_ex(po, arg_tuple->array, NWI_FUNCALL,
-                                             NESTED_WEIGHT_END,
-                                             tuple_or_instance_spared)) ||
+              : args_settle(po, arg_tuple->array, tuple_or_instance_spared,
+                            NESTED_WEIGHT_END)) ||
         (kwnames != NULL && !psyco_forking(po, kw->array)))
         return NULL;
 
@@ -2170,14 +2245,13 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
        that isn't inlined makes its arguments' instances compact, as the
        ones it may hold through the frame are below. */
     if (inlining
-            ? !psyco_limit_nested_weight_ex(po, arg_tuple->array, NWI_FUNCALL,
-                                            NESTED_WEIGHT_END, instance_spared)
+            ? !args_settle(po, arg_tuple->array, instance_spared,
+                           NESTED_WEIGHT_END)
             : !generator &&
                   (args_gens_compact(po, arg_tuple->array) < 0 ||
                    PsycoInstance_MakeCompact(po, arg_tuple->array) < 0 ||
-                   !psyco_limit_nested_weight_ex(
-                       po, arg_tuple->array, NWI_FUNCALL, NESTED_WEIGHT_END,
-                       tuple_or_compact_spared))) {
+                   !args_settle(po, arg_tuple->array, tuple_or_compact_spared,
+                                NESTED_WEIGHT_END))) {
         vinfo_decref(vbuiltins, po);
         return NULL;
     }
@@ -2253,8 +2327,10 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         vinfo_decref(args, po);
         return result;
     }
-    if (inlining && frees == freebuf && is_runtime(vfunc->source)) {
-        /* Cells loaded from a run-time function are borrowed from it, which is
+    if (inlining && frees == freebuf &&
+        (is_runtime(vfunc->source) || PsycoInstance_IsCompact(vfunc))) {
+        /* Cells loaded from a run-time or compact function are borrowed from
+           it, which is
            enough for a call: the caller holds the function until it returns a
            real object. An inlined body's result can still be virtual and hold
            a cell (a closure it made), and the caller drops the function before
@@ -2522,6 +2598,40 @@ fallback:
     return PsycoFunction_RealCall(po, vfunc, arg_tuple, NULL, true);
 }
 
+/* A compact function (compact.h:le_layout_function) of code 'co', called
+   as a nested function known only at run time is (psyco_call_closure): its
+   code is its layout's, its cells are read from its block at the call, and
+   its globals must be this frame's (a run-time test). A call that would use
+   its defaults, or that has keywords, is the real one. */
+DEFINEFN
+vinfo_t *
+psyco_call_compact_function(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
+                            vinfo_t *arg_tuple, vinfo_t *kw)
+{
+    vinfo_t *vglobals, *vnodefaults, *result;
+    condition_code_t cc;
+    int n = PsycoTuple_Load(arg_tuple);
+    if (!psyco_known_NULL(kw) || n < co->co_argcount)
+        goto fallback;
+    vglobals = function_slot(po, vfunc, LE_FUNC_GLOBALS);
+    if (vglobals == NULL)
+        return NULL;
+    cc = integer_cmp(po, vglobals, LOC_GLOBALS, Py_NE);
+    if (cc == CC_ERROR)
+        return NULL;
+    if (runtime_condition_f(po, cc))
+        goto fallback;
+    vnodefaults = psyco_vi_Zero();
+    result =
+        psyco_call_pyfunc(po, vfunc, co, LOC_GLOBALS, vnodefaults, arg_tuple,
+                          NULL, NULL, po->pr.auto_recursion, true);
+    vinfo_decref(vnodefaults, po);
+    return result;
+
+fallback:
+    return PsycoFunction_RealCall(po, vfunc, arg_tuple, kw, true);
+}
+
 /* the code of a pending generator */
 static PyCodeObject *
 pending_code(vinfo_t *vgen)
@@ -2600,12 +2710,10 @@ genexpr_bind(PsycoObject *po, vinfo_t *vgen, int mode, vinfo_t *acc,
        compiled apart, compact instances go as into such a callee
        (psyco_call_pyfunc), virtual ones made compact */
     if (!(mode == GENEXPR_INLINED
-              ? psyco_limit_nested_weight_ex(po, args->array, NWI_FUNCALL,
-                                             NESTED_WEIGHT_END, gen_arg_spared)
+              ? args_settle(po, args->array, gen_arg_spared, NESTED_WEIGHT_END)
               : PsycoInstance_MakeCompact(po, args->array) >= 0 &&
-                    psyco_limit_nested_weight_ex(po, args->array, NWI_FUNCALL,
-                                                 NESTED_WEIGHT_END,
-                                                 PsycoInstance_IsCompact)) ||
+                    args_settle(po, args->array, PsycoInstance_IsCompact,
+                                NESTED_WEIGHT_END)) ||
         !fncall_init(fncall, co, nfrees))
         psyco_fatal_msg("generator call");
     /* fixed: the compiled code reads it at compile time (pycompiler.c), so
@@ -2985,10 +3093,10 @@ psyco_gen_make_compact(PsycoObject *po, vinfo_t *vgen)
         if (!PsycoCompact_Ready(po, PsycoTuple_GET_ITEM(args, i)))
             return -1;
     /* the iterator the call took (generators.h:le_gen_iter_start), which
-       the block keeps after the parameters */
+       the block keeps after the parameters, as one of them */
     viter = vgen->array->items[iGENEXPR_ITER];
     if (viter != NULL) {
-        if (!compute_vinfo(viter, po))
+        if (!PsycoCompact_Ready(po, viter))
             return -1;
         vgen->array->items[iGENEXPR_ITER] = NULL;
     }
@@ -3006,9 +3114,12 @@ psyco_gen_make_compact(PsycoObject *po, vinfo_t *vgen)
                                                  : (long)le_gen_no_stack));
         }
         else if (i == 3 + n) {
-            v = viter;
-            viter = NULL;
-            consume_reference(po, v);
+            v = PsycoCompact_Word(po, viter);
+            if (v == NULL) {
+                ok = false;
+                break;
+            }
+            consume_reference(po, viter);
         }
         else if (i == 2) {
             v = vfunc;
@@ -3743,7 +3854,7 @@ pending_runnable(PsycoObject *po, vinfo_t *v)
     if (psyco_get_merge_points(co) == NULL || nfrees > MAX_CALL_FREES)
         return false;
     /* a virtual function's cells: its closure tuple's (load_frees) */
-    if (nfrees > 0 && is_virtualtime(vfunc->source)) {
+    if (nfrees > 0 && PsycoFunction_IsVirtual(vfunc)) {
         closure = vinfo_getitem(vfunc, iFUNC_CLOSURE);
         if (closure == NULL || PsycoTuple_Load(closure) != nfrees)
             return false;

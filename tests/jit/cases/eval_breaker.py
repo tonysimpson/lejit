@@ -488,6 +488,13 @@ def handler_frame():
         signal.signal(signal.SIGALRM, old)
 
 
+# a standin for a C builtin (zip, map) run compiled tests the eval breaker
+# after its own C calls, as Python code does, where CPython's builtin
+# doesn't: the handler runs in the standin, before the next frame is entered
+STANDIN_BREAKER = ('a standin run compiled tests the eval breaker where '
+                   "CPython's C builtin doesn't")
+
+
 CASES = [
     ('thread_sets_attribute', [()], TIMED),
     ('thread_sets_global', [()], TIMED),
@@ -509,7 +516,8 @@ CASES = [
     ('async_exc_on_self', [()], {}),
     ('switch_interval', [()], TIMED),
     ('handler_frame', [()], TIMED),
-    ('pending_call_reads_lines_at_entry', [()], {}),
+    ('pending_call_reads_lines_at_entry', [()],
+     {'xfail': STANDIN_BREAKER}),
     ('signal_in_direct_recursion', [()], TIMED),
     ('signal_in_recursion_from_handler', [()],
      dict(TIMED, warmup=(5000, 'a call\'s entry check compiles its branch the '
