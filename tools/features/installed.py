@@ -448,6 +448,7 @@ HEADER_DETECTORS = {
     'TYPE_GET_DICT': public('PyType_GetDict'),
     'IMMORTAL_OBJECTS': public('_Py_IsImmortal'),
     'DICT_WATCHER_BITS': internal(features.dict_watcher_bits),
+    'DICT_WATCHERS': public('PyDict_AddWatcher'),
     'PYCORE_INTERPFRAME_H': pycore_header('pycore_interpframe.h'),
     'FRAME_STACKREFS': internal(features.frame_stackrefs),
     'FRAME_INITIALIZE_TSTATE': internal(features.frame_initialize_tstate),

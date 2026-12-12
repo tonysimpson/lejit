@@ -173,11 +173,13 @@ le_piece_pin(PyObject *o);
 /* memory for a record the code uses, freed with the piece (zeroed) */
 EXTERNFN void *
 le_piece_alloc(size_t size);
-/* fn(closure) is called as the current piece is freed, before its
-   records are */
+/* fn(closure) is called as the current piece, or 'o', is freed, before
+   its records are */
 EXTERNFN void
 le_piece_on_free(void (*fn)(void *), void *closure);
-/* the same for piece 'o' */
+EXTERNFN void
+le_piece_on_free_in(le_piece_t *o, void (*fn)(void *), void *closure);
+/* memory as le_piece_alloc's for piece 'o' */
 EXTERNFN void *
 le_piece_alloc_in(le_piece_t *o, size_t size);
 /* the same, zeroed, carved with others from a block of the piece's */
@@ -187,6 +189,10 @@ le_piece_arena_alloc(le_piece_t *o, size_t size);
    with it: the current piece if 'code' is in none */
 EXTERNFN le_piece_t *
 psyco_code_piece(code_t *code);
+/* the piece whose memory holds that code, with which it is freed: a call's
+   room's owner (psyco_code_open_room), else the same */
+EXTERNFN le_piece_t *
+psyco_code_room_owner(code_t *code);
 /* 'x''s code object died: its pieces belong to no code object and are
    no longer roots, for the mark to free */
 EXTERNFN void

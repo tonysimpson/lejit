@@ -456,6 +456,47 @@ EXTERNVAR uint64_t le_dict_version;
 #define LE_DICT_VERSION_STEP 1
 #endif
 
+#if LE_HAS_DICT_WATCHERS
+/* LeJIT's one dict watcher, taken when first asked for, watches 'mp' from
+   now on: false if no watcher could be had */
+EXTERNFN bool
+le_dict_watch(PyDictObject *mp);
+
+/* Watched globals (Python/pycompiler.c:load_cached). A cached global or
+   builtin load is a spot of 5 bytes in the code: a nop while it is listed
+   under its dicts and name, which the watcher, told of a change to the
+   name or of the dict cleared, replaced or freed, unlists and makes a jump
+   to 'stub' (x64/ipyencoding.c:psyco_global_spot_trip). */
+typedef struct le_spot_link_s {
+    struct le_spot_link_s *next, **pprev; /* in its bucket; NULL unlisted */
+    PyObject *dict;                       /* borrowed */
+    struct le_global_spot_s *spot;
+} le_spot_link_t;
+typedef struct le_global_spot_s {
+    le_spot_link_t link[2]; /* under globals, then builtins if any */
+    PyObject *name;         /* an exact str, held by the piece */
+    Py_hash_t hash;
+    code_t *at, *stub;
+    int holders; /* the pieces not yet freed of those below */
+} le_global_spot_t;
+/* a new spot at 'at', a jump to 'stub' as the respawn wrote it: armed and
+   listed under 'globals' and, unless NULL, 'builtins', until the piece
+   whose code it is or the piece whose memory holds that code (a call's
+   room's owner) is freed */
+EXTERNFN le_global_spot_t *
+le_global_spot_new(code_t *at, code_t *stub, PyObject *name, PyObject *globals,
+                   PyObject *builtins);
+/* the spot, unlisted (tripped), armed and listed again; false if the
+   dicts can't be watched (it stays a jump) */
+EXTERNFN bool
+le_global_spot_rearm(le_global_spot_t *s);
+/* how often the name's spots in 'dict' were tripped by its changes:
+   past LE_GLOBAL_SPOT_TRIPS, its loads guard inline instead */
+EXTERNFN int
+le_global_spot_trips(PyObject *dict, PyObject *name);
+#define LE_GLOBAL_SPOT_TRIPS 4
+#endif
+
 #if !LE_HAS_DICT_VERSION_TAG
 /* Where dicts have no version tag, LeJIT's dict watcher counts the events
    of each dict it watches: the address of the count of 'mp', which is

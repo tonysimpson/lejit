@@ -464,6 +464,18 @@ psyco_global_stale(PsycoObject *po, PyObject *globals, PyObject *name,
                    global_patch_t *check, long shape, long offset,
                    code_t *stub);
 
+/* A watched global's spot (Objects/pobject.h, le_global_spot_t).
+   psyco_global_spot frees the flags, which the stub's call would clobber,
+   and gives CC_ALWAYS_TRUE, for which the respawn writes its jump to the
+   stub there: psyco_global_spot_arm makes that jump a 5-byte nop, and
+   psyco_global_spot_trip makes it the jump again. */
+EXTERNFN condition_code_t
+psyco_global_spot(PsycoObject *po);
+EXTERNFN void
+psyco_global_spot_arm(code_t *at, code_t *stub);
+EXTERNFN void
+psyco_global_spot_trip(code_t *at, code_t *stub);
+
 /* A global loaded at run time from the entry of globals that holds the
    name, the shape and offset written into the code as the guard's entry
    form: keys of that shape holding the name there give its value, increfed;

@@ -402,6 +402,10 @@ EXTERNFN code_t *
 psyco_do_respawn(void *arg, int extrasize);
 EXTERNFN code_t *
 psyco_dont_respawn(void *arg, int extrasize);
+/* the end of the jump to the stub of the closure psyco_prepare_respawn_ex
+   gave */
+EXTERNFN code_t *
+psyco_respawn_jump_end(void *arg, int extrasize);
 EXTERNFN void
 psyco_respawn_detected(PsycoObject *po);
 /* a compile entered by a stub has its frame's state in 'po': the stub's

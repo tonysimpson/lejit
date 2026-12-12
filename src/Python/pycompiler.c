@@ -2302,7 +2302,15 @@ done:
    and value, so the entry compared can't hold another object at the same
    address, and holds builtins, whose tag the guard reads; globals stays
    borrowed: a new dict at its address is looked up again. The records
-   live as long as the owner. */
+   live as long as the owner.
+   Where dicts have watchers the load has no guard but a spot (pobject.h,
+   le_global_spot_t), which LeJIT's watcher makes a jump to
+   do_changed_global when the name changes in globals, or in builtins for
+   a name globals lack, or the dict is cleared, refilled or freed. The
+   same object arms the spot again; anything else respawns into the
+   varying version, as does a name whose spots tripped
+   LE_GLOBAL_SPOT_TRIPS times (a counter), whose later loads have the
+   guard. */
 typedef union {
     global_patch_t entry;
     uint64_t tags[2]; /* of globals and builtins */
@@ -2319,10 +2327,13 @@ typedef struct changed_global_s {
                            for a module's attribute */
     PyObject *module;   /* the module whose dict 'globals' is, or NULL */
     global_guard_t *guard;
-    code_t *resume; /* after the guard's jump */
+    struct le_global_spot_s *spot; /* the spot form's */
+    code_t *resume;                /* after the guard's jump */
     char form;
 } changed_global_t;
-enum { GLOBAL_TAGS, GLOBAL_ENTRY, GLOBAL_ABSENT }; /* the guard's forms */
+/* the guard's forms; the spot, where dicts have watchers, is no guard:
+   the watcher makes it a jump here when the name changes */
+enum { GLOBAL_TAGS, GLOBAL_ENTRY, GLOBAL_ABSENT, GLOBAL_SPOT };
 
 /* The shape of the keys of a dict and where in them the entry holding
    name and value has its key, its value in the next word: false if there
@@ -2370,6 +2381,17 @@ global_tags_set(global_guard_t *guard, PyObject *globals, PyObject *builtins)
 DEFINEVAR long psyco_stat_global_fails = 0;
 #endif
 
+#if LE_HAS_DICT_WATCHERS
+/* the name's spots tripped often, in globals or builtins */
+static bool
+global_churns(PyObject *globals, PyObject *builtins, PyObject *name)
+{
+    return le_global_spot_trips(globals, name) >= LE_GLOBAL_SPOT_TRIPS ||
+           (builtins != NULL &&
+            le_global_spot_trips(builtins, name) >= LE_GLOBAL_SPOT_TRIPS);
+}
+#endif
+
 static code_t *
 do_changed_global(changed_global_t *cg)
 {
@@ -2378,8 +2400,21 @@ do_changed_global(changed_global_t *cg)
     changed_global_t *prev = le_compiler()->respawning_global;
     PyObject *x = PyDict_GetItem(cg->globals, cg->name);
     LE_STAT(psyco_stat_global_fails++);
-    if (x == NULL && cg->form != GLOBAL_ENTRY)
+    if (x == NULL && cg->form != GLOBAL_ENTRY && cg->builtins != NULL)
         x = PyDict_GetItem(cg->builtins, cg->name);
+#if LE_HAS_DICT_WATCHERS
+    if (cg->form == GLOBAL_SPOT) {
+        /* a name that keeps changing is loaded at run time from here on */
+        if (x == cg->value &&
+            !global_churns(cg->globals, cg->builtins, cg->name) &&
+            le_global_spot_rearm(cg->spot))
+            return psyco_dont_respawn(cg, sizeof(*cg));
+        le_compiler()->respawning_global = NULL;
+        code = psyco_do_respawn(cg, sizeof(*cg));
+        le_compiler()->respawning_global = prev;
+        return code;
+    }
+#endif
     if (x != cg->value) {
         /* the respawn compiles a version that never comes back here */
         if (cg->form == GLOBAL_ENTRY && x != NULL &&
@@ -2597,8 +2632,8 @@ load_cached(PsycoObject *po, PyObject *globals, PyObject *builtins,
     global_absent_t absent;
     long shape = 0, offset = 0;
     char form = GLOBAL_TAGS;
-    bool varying, uncounted = false;
-    PyObject *seen;
+    bool varying, uncounted = false, spot = false;
+    PyObject *seen, *in_globals;
 
     *result = NULL;
     if (module != NULL && (key = PyTuple_Pack(2, module, name)) == NULL)
@@ -2612,7 +2647,7 @@ load_cached(PsycoObject *po, PyObject *globals, PyObject *builtins,
         return load_global_varying(po, globals, builtins, module, name, NULL,
                                    result);
 
-    value = PyDict_GetItem(globals, name);
+    value = in_globals = PyDict_GetItem(globals, name);
     if (value != NULL) {
         if (global_entry_find(globals, name, value, &shape, &offset))
             form = GLOBAL_ENTRY;
@@ -2634,6 +2669,14 @@ load_cached(PsycoObject *po, PyObject *globals, PyObject *builtins,
 #endif
     seen = value;
     varying = uncounted || (value != NULL && le_looks_short_lived(value));
+#if LE_HAS_DICT_WATCHERS
+    /* a spot needs no guard: the watcher tells of the name's changes,
+       until it changes too often */
+    spot = !varying && (module == NULL || value != NULL) &&
+           !global_churns(globals, builtins, name) &&
+           le_dict_watch((PyDictObject *)globals) &&
+           (builtins == NULL || le_dict_watch((PyDictObject *)builtins));
+#endif
 
     /* A respawn replays compilation from the block's snapshot with the
        dicts as they are then, so the site decides from the log. Every
@@ -2644,31 +2687,43 @@ load_cached(PsycoObject *po, PyObject *globals, PyObject *builtins,
        or its module, which the dicts' tags don't see. */
     LE_LOG_READ(po, seen, globals_witness(globals, builtins));
     LE_LOG_READ(po, varying, 0);
+#if LE_HAS_DICT_WATCHERS
+    LE_LOG_READ(po, spot, 0);
+#endif
     if (varying)
         return load_global_varying(po, globals, builtins, module, name, NULL,
                                    result);
-    if (seen != value || uncounted) {
+    if (spot) {
+        value = seen;
+        form = GLOBAL_SPOT;
+    }
+    else if (seen != value || uncounted) {
         value = seen;
         form = GLOBAL_ENTRY;
         shape = -1;
         offset = 0;
     }
-    if (is_respawning(po))
-        guard = &respawn_guard;
-    else {
-        guard = le_piece_alloc(sizeof(global_guard_t));
+    if (form == GLOBAL_SPOT) {
+        guard = NULL;
+        cc = psyco_global_spot(po);
     }
-    if (module != NULL)
-        memset(&tags, 0, sizeof(tags));
-    else
-        global_tags_set(&tags, globals, builtins);
-    if (form == GLOBAL_TAGS)
-        *guard = tags;
-    cc = psyco_global_guard(po, globals, builtins, name, value,
-                            form == GLOBAL_ENTRY ? &guard->entry : NULL, shape,
-                            offset, form == GLOBAL_ABSENT ? &absent : NULL,
-                            &guard->absent,
-                            form == GLOBAL_TAGS ? guard->tags : tags.tags);
+    else {
+        if (is_respawning(po))
+            guard = &respawn_guard;
+        else
+            guard = le_piece_alloc(sizeof(global_guard_t));
+        if (module != NULL)
+            memset(&tags, 0, sizeof(tags));
+        else
+            global_tags_set(&tags, globals, builtins);
+        if (form == GLOBAL_TAGS)
+            *guard = tags;
+        cc = psyco_global_guard(
+            po, globals, builtins, name, value,
+            form == GLOBAL_ENTRY ? &guard->entry : NULL, shape, offset,
+            form == GLOBAL_ABSENT ? &absent : NULL, &guard->absent,
+            form == GLOBAL_TAGS ? guard->tags : tags.tags);
+    }
     if (cc == CC_ERROR)
         return false;
 
@@ -2707,6 +2762,15 @@ load_cached(PsycoObject *po, PyObject *globals, PyObject *builtins,
         le_piece_pin(module != NULL ? module : builtins);
         cg->guard = guard;
         cg->form = form;
+#if LE_HAS_DICT_WATCHERS
+        if (form == GLOBAL_SPOT) {
+            code_t *end = psyco_respawn_jump_end(cg, sizeof(*cg));
+            /* a name globals hold changes only there */
+            cg->spot = le_global_spot_new(
+                end - SIZE_OF_FAR_JUMP, le_jump_target(end), name, globals,
+                in_globals != NULL ? NULL : builtins);
+        }
+#endif
     }
     /* not found: a run-time load raises NameError; the guard catches a
        later definition. A lazy import's proxy is replaced by the run-time
