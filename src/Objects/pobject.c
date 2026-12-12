@@ -4503,15 +4503,32 @@ float_const_word(PyObject *o)
         CompileTime_New((long)(LE_FLOAT_CONST_TAG + (uintptr_t)o)));
 }
 
+/* whether double w is a NaN, -1 on an error */
+static int
+float_word_nan(PsycoObject *po, vinfo_t *w)
+{
+    condition_code_t cc;
+    if (is_compiletime(w->source)) {
+        long bits = CompileTime_Get(w->source)->value;
+        double d;
+        memcpy(&d, &bits, sizeof(d));
+        return isnan(d);
+    }
+    cc = psyco_float_cmp(po, Py_NE, w, w);
+    if (cc == CC_ERROR)
+        return -1;
+    return runtime_condition_f(po, cc);
+}
+
 /* The format (LE_SLOT_...) value v is stored in, by itself, with the word
    that stores it, a new reference in *pw, for LE_SLOT_INT, _FLOAT and
    _BOOL: a virtual int's word, a constant int CPython caches, a float's
    double, read from a run-time float (as the float's own slot is), or a
-   virtual bool's word. None, True and False are formats of their own,
-   with no word. Any other value is LE_SLOT_OBJECT, *pw NULL: no other
-   constant is a format, so a constant int CPython doesn't cache, or a
-   float constant, is kept as its object, the one object CPython stores.
-   -1 on an error. */
+   virtual bool's word. A float constant is a double too, as any float:
+   a read boxes it afresh, so it is not the constant object. None, True
+   and False are formats of their own, with no word. Any other value is
+   LE_SLOT_OBJECT, *pw NULL: a constant int CPython doesn't cache is kept
+   as its object, the one object CPython stores. -1 on an error. */
 static int
 slot_kind(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
 {
@@ -4539,7 +4556,9 @@ slot_kind(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
                                                  : LE_SLOT_FALSE;
     }
     if (v->source == VirtualTime_New(&psyco_computed_float) ||
-        (is_runtime(v->source) && Psyco_KnownType(v) == &PyFloat_Type)) {
+        (is_runtime(v->source) && Psyco_KnownType(v) == &PyFloat_Type) ||
+        (is_compiletime(v->source) && CompileTime_Get(v->source)->value &&
+         PyFloat_CheckExact((PyObject *)CompileTime_Get(v->source)->value))) {
         *pw = PsycoFloat_AS_DOUBLE(po, v);
         if (*pw == NULL)
             return LE_SLOT_OBJECT;
@@ -4814,11 +4833,11 @@ fail:
 /* Virtual tuple v made compact, a block of the layout of its length and
    item kinds, with every virtual instance, list or tuple it holds; real
    where its length has no layout. Items are kept as an instance's slots
-   are (slot_kind), but for a NaN, which is kept as an object
-   (PsycoCompact_RawKind): a tuple compares its items by identity first,
-   as a dict compares its values. A shaped dict (keys not NULL) is made
-   compact the same way, its values from v's part 'first' on, in a block
-   with room for 'room' keys. */
+   are (slot_kind), but for a NaN, which is kept as an object: a tuple
+   compares its items by identity first, as a dict compares its values;
+   a tuple keeps a float constant as its object too. A shaped dict (keys not
+   NULL) is made compact the same way, its values from v's part 'first' on, in
+   a block with room for 'room' keys. */
 static bool
 values_compact(PsycoObject *po, vinfo_t *v, int first, PyObject *keys,
                long made, int room)
@@ -4839,10 +4858,17 @@ values_compact(PsycoObject *po, vinfo_t *v, int first, PyObject *keys,
         vinfo_t *f = v->array->items[first + s], *w;
         int kind = slot_kind(po, f, &w);
         if (kind == LE_SLOT_FLOAT) {
-            /* the same word, or an object where it is a NaN: a tuple
-               compares its items by identity first */
-            vinfo_decref(w, po);
-            kind = PsycoCompact_RawKind(po, f, &w);
+            /* an object where it is a NaN: a tuple compares its items by
+               identity first. A tuple keeps a float constant as its
+               object, as its layout is its own and widens nothing. */
+            int nan = keys == NULL && is_compiletime(f->source)
+                          ? 1
+                          : float_word_nan(po, w);
+            if (nan != 0) {
+                vinfo_decref(w, po);
+                w = NULL;
+                kind = nan < 0 ? -1 : LE_SLOT_OBJECT;
+            }
         }
         if (kind < 0)
             goto fail;
@@ -5897,27 +5923,11 @@ PsycoCompact_RawKind(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
     if (kind == LE_SLOT_FLOAT) {
         /* a NaN is kept as an object: it is found by identity in a
            container, and its bits could be a tagged constant's */
-        vinfo_t *w = *pw;
-        bool nan;
-        if (is_compiletime(w->source)) {
-            long bits = CompileTime_Get(w->source)->value;
-            double d;
-            memcpy(&d, &bits, sizeof(d));
-            nan = isnan(d);
-        }
-        else {
-            condition_code_t cc = psyco_float_cmp(po, Py_NE, w, w);
-            if (cc == CC_ERROR) {
-                vinfo_decref(w, po);
-                *pw = NULL;
-                return -1;
-            }
-            nan = runtime_condition_f(po, cc);
-        }
-        if (nan) {
-            vinfo_decref(w, po);
+        int nan = float_word_nan(po, *pw);
+        if (nan != 0) {
+            vinfo_decref(*pw, po);
             *pw = NULL;
-            return LE_SLOT_OBJECT;
+            return nan < 0 ? -1 : LE_SLOT_OBJECT;
         }
     }
     else if (kind >= 0 && kind != LE_SLOT_INT) {
