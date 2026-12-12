@@ -1625,11 +1625,16 @@ is_noted(PyFrameObject *f)
            le_pyframe_stack(f)[NOTE_KIND] == LOCALS_NOTE;
 }
 
+static bool
+noted_follow(PyFrameObject *f);
+
 static void
 fill_noted_locals(PyFrameObject *f)
 {
     visited_frame_t found;
     if (!is_noted(f))
+        return;
+    if (noted_follow(f))
         return;
     if (!noted_running(f, &found)) {
         le_pyframe_stack(f)[NOTE_KIND] = le_pyframe_stack(f)[NOTE_KEY] = NULL;
@@ -1733,6 +1738,12 @@ typedef struct {
        record as a proxy handed the frame off (le_proxy_place_value): it
        stands for that value wherever the frame holds it (handoff_values) */
     uint64_t read_built;
+    /* the frame object ceval goes on with after a proxy's use handed the
+       frame off (le_proxy_place_hand_off, which sets 'follow'): the
+       record's reference, held till the frame ends, for the snapshots read
+       before to show its locals (noted_follow) */
+    PyFrameObject *handed;
+    long follow; /* the visited_key of the frame handed off, or 0 */
     /* the coroutine of a body started by its await, made when something
        could see it (psyco_coros_realise): the record's reference */
     PyObject *coro;
@@ -1950,7 +1961,7 @@ rec_tidy(le_frame_rec_t *r)
         return;
     for (k = 0; k <= LE_INLINE_DEPTH; k++)
         if (r->level[k].frame != NULL || r->level[k].written != NULL ||
-            r->level[k].coro != NULL)
+            r->level[k].coro != NULL || r->level[k].handed != NULL)
             return;
     rec_free(r);
 }
@@ -1974,6 +1985,8 @@ rec_snapshots_drop(le_frame_rec_t *r)
             le_pyframe_set_executing(f, 0);
             Py_DECREF(f);
         }
+        Py_CLEAR(lv->handed);
+        lv->follow = 0;
     }
     rec_tidy(r);
 }
@@ -2371,6 +2384,41 @@ level_values(frame_level_t *lv, PyObject **values, PyObject *reader)
     return true;
 }
 
+/* The snapshot 'f' with a LOCALS_NOTE, whose frame a proxy's use handed
+   to ceval (le_proxy_place_hand_off): until the frame ends, its record
+   holds the frame object ceval runs it in, whose locals 'f' is given
+   now. False if there is none. */
+static bool
+noted_follow(PyFrameObject *f)
+{
+    long key = (long)le_pyframe_stack(f)[NOTE_KEY];
+    PyCodeObject *co = le_pyframe_code(f);
+    le_frame_rec_t *r;
+    int i, k, n;
+    for (r = le_frame_records; r != NULL; r = r->next)
+        for (k = 0; k <= LE_INLINE_DEPTH; k++) {
+            PyFrameObject *g = r->level[k].handed;
+            PyObject *small[32], **values;
+            if (g == NULL || le_pyframe_code(g) != co ||
+                r->level[k].follow != key)
+                continue;
+            n = n_locals_plus(co);
+            values =
+                n <= 32 ? small : PyMem_Malloc(n * sizeof(PyObject *) + 1);
+            if (values == NULL)
+                return true;
+            for (i = 0; i < n; i++) {
+                values[i] = LE_FRAME_WORD(le_frame_of(g), i);
+                Py_XINCREF(values[i]);
+            }
+            locals_put(f, values);
+            if (values != small)
+                PyMem_Free(values);
+            return true;
+        }
+    return false;
+}
+
 /* the running compiled level the frame object 'f' stands for, whose
    locals are read and written through the record (level_values,
    level_write): a body's own frame, a snapshot whose frame still runs
@@ -2643,9 +2691,10 @@ visit_place(const visited_frame_t *v, void *data)
 }
 
 /* the level of the compiled frame at 'pl', running or a generator's body
-   paused; NULL if there is none. Its record goes after (rec_tidy). */
+   paused, and its visited_key in *key if 'key' isn't NULL; NULL if there
+   is none. Its record goes after (rec_tidy). */
 static frame_level_t *
-place_level(const le_proxy_place_t *pl)
+place_level(const le_proxy_place_t *pl, long *key)
 {
     struct place_s p;
     PyObject *r;
@@ -2660,6 +2709,8 @@ place_level(const le_proxy_place_t *pl)
         return NULL;
     }
     lv = level_at(p.found.base, pl->kept, pl->co);
+    if (key != NULL)
+        *key = visited_key(&p.found);
     return lv != NULL && (lv->coro == NULL || le_gen_is_ours(lv->coro)) ? lv
                                                                         : NULL;
 }
@@ -2667,7 +2718,7 @@ place_level(const le_proxy_place_t *pl)
 DEFINEFN bool
 le_proxy_place_running(const le_proxy_place_t *pl)
 {
-    frame_level_t *lv = place_level(pl);
+    frame_level_t *lv = place_level(pl, NULL);
     if (lv == NULL)
         return false;
     rec_tidy(lv->rec);
@@ -2677,10 +2728,12 @@ le_proxy_place_running(const le_proxy_place_t *pl)
 DEFINEFN void
 le_proxy_place_hand_off(const le_proxy_place_t *pl)
 {
-    frame_level_t *lv = place_level(pl);
+    long key;
+    frame_level_t *lv = place_level(pl, &key);
     if (lv == NULL)
         return;
-    hand_off_frame(lv->rec->base);
+    if (hand_off_frame(lv->rec->base))
+        lv->follow = key; /* resume_locals */
     rec_tidy(lv->rec);
 }
 
@@ -2726,7 +2779,7 @@ DEFINEFN PyObject *
 le_proxy_place_value(const le_proxy_place_t *pl, int local,
                      const signed char *path, int depth, bool real)
 {
-    frame_level_t *lv = place_level(pl);
+    frame_level_t *lv = place_level(pl, NULL);
     le_call_record_t *r;
     vinfo_array_t *a;
     vinfo_t **vl, *vi;
@@ -3274,13 +3327,17 @@ rec_take_ownership(le_frame_rec_t *r, long place)
 static void
 rec_release(le_frame_rec_t *r)
 {
-    PyFrameObject *left[LE_INLINE_DEPTH + 1];
+    PyFrameObject *left[LE_INLINE_DEPTH + 1], *handed[LE_INLINE_DEPTH + 1];
     PyObject *t, *v, *tb;
     int k;
     memcpy(left, r->left, sizeof left);
+    for (k = 0; k <= LE_INLINE_DEPTH; k++) handed[k] = r->level[k].handed;
     rec_free(r);
     PyErr_Fetch(&t, &v, &tb);
-    for (k = LE_INLINE_DEPTH; k >= 0; k--) Py_XDECREF(left[k]);
+    for (k = LE_INLINE_DEPTH; k >= 0; k--) {
+        Py_XDECREF(left[k]);
+        Py_XDECREF(handed[k]);
+    }
     PyErr_Restore(t, v, tb);
 }
 
@@ -6945,6 +7002,12 @@ resume_locals(struct resume_s *st, le_frame_t *frame, int nlocals)
                 written[i] = NOT_WRITTEN;
             }
         written_free(written, nlocals);
+    }
+    if (lv != NULL && lv->follow && lv->handed == NULL &&
+        level_code(lv) == le_frame_code(frame)) {
+        lv->handed = le_frame_object(frame);
+        Py_XINCREF(lv->handed);
+        PyErr_Clear();
     }
     for (i = 0; i < nlocals; i++) {
         PyObject *old = le_frame_word_take(frame, i);
