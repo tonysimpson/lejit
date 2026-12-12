@@ -99,56 +99,86 @@ PyAPI_FUNC(int) _PyGen_SetStopIterationValue(PyObject *);
 /* Thawing decompresses a record's whole state, and a walk reads the same
    le_frame_records again and again (each level's globals, function, place and
    locals): the thawed states of recent le_frame_records are kept, each until
-   another record takes its place while no reader holds it, or the code
-   collection runs (le_record_thaws_forget). */
-#define THAWS 256
-static struct {
+   its set's least recently used way is wanted while no reader holds it, or the
+   code collection runs (le_record_thaws_forget). The set is picked by a
+   multiplicative hash of the whole address, as records often lie a page apart
+   in their code buffers. */
+#define THAW_SET_BITS 7
+#define THAW_WAYS 2
+typedef struct {
     le_call_record_t *r; /* NULL once its code is freed */
     vinfo_array_t *a;
     int users;
-} thaws[THAWS];
+} thaw_t;
+/* each set's ways, most recently used first */
+static thaw_t thaws[1 << THAW_SET_BITS][THAW_WAYS];
+
+static thaw_t *
+thaw_set(le_call_record_t *r)
+{
+    return thaws[((uint64_t)(uintptr_t)r * 0x9E3779B97F4A7C15ull) >>
+                 (64 - THAW_SET_BITS)];
+}
+
+static vinfo_array_t *
+thaw_to_front(thaw_t *set, int way)
+{
+    thaw_t used = set[way];
+    memmove(set + 1, set, way * sizeof(thaw_t));
+    set[0] = used;
+    return used.a;
+}
 
 DEFINEFN vinfo_array_t *
 le_record_thaw(le_call_record_t *r)
 {
-    int k = (int)(((uintptr_t)r >> 4) % THAWS);
-    if (thaws[k].r == r && thaws[k].a != NULL) {
-        thaws[k].users++;
-        return thaws[k].a;
+    thaw_t *set = thaw_set(r);
+    int way;
+    for (way = 0; way < THAW_WAYS; way++) {
+        if (set[way].r == r && set[way].a != NULL) {
+            set[way].users++;
+            return thaw_to_front(set, way);
+        }
     }
-    if (thaws[k].users > 0)
+    way = THAW_WAYS - 1;
+    while (way >= 0 && set[way].users > 0) way--;
+    if (way < 0)
         return psyco_thaw(r->frozen);
-    if (thaws[k].a != NULL)
-        array_delete(thaws[k].a, NULL);
-    thaws[k].r = r;
-    thaws[k].a = psyco_thaw(r->frozen);
-    thaws[k].users = 1;
-    return thaws[k].a;
+    if (set[way].a != NULL)
+        array_delete(set[way].a, NULL);
+    set[way].r = r;
+    set[way].a = psyco_thaw(r->frozen);
+    set[way].users = 1;
+    return thaw_to_front(set, way);
 }
 
 DEFINEFN void
 le_record_thaw_done(le_call_record_t *r, vinfo_array_t *a)
 {
-    int k = (int)(((uintptr_t)r >> 4) % THAWS);
-    if (thaws[k].a != a) {
-        array_delete(a, NULL);
-        return;
+    thaw_t *set = thaw_set(r);
+    int way;
+    for (way = 0; way < THAW_WAYS; way++) {
+        if (set[way].a == a) {
+            if (--set[way].users == 0 && set[way].r == NULL) {
+                array_delete(a, NULL);
+                set[way].a = NULL;
+            }
+            return;
+        }
     }
-    if (--thaws[k].users == 0 && thaws[k].r == NULL) {
-        array_delete(a, NULL);
-        thaws[k].a = NULL;
-    }
+    array_delete(a, NULL);
 }
 
 DEFINEFN void
 le_record_thaws_forget(void)
 {
-    int k;
-    for (k = 0; k < THAWS; k++) {
-        thaws[k].r = NULL;
-        if (thaws[k].users == 0 && thaws[k].a != NULL) {
-            array_delete(thaws[k].a, NULL);
-            thaws[k].a = NULL;
+    thaw_t *t = &thaws[0][0];
+    thaw_t *end = t + sizeof(thaws) / sizeof(thaw_t);
+    for (; t < end; t++) {
+        t->r = NULL;
+        if (t->users == 0 && t->a != NULL) {
+            array_delete(t->a, NULL);
+            t->a = NULL;
         }
     }
 }
