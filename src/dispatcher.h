@@ -234,6 +234,11 @@ psyco_forget_signs(PsycoObject *po);
    changed */
 EXTERNFN bool
 psyco_forget_layouts(PsycoObject *po, global_entries_t *ge);
+/* at a merge point, compact locals' layouts that differ from a block's
+   there only in which slots are set joined (compact.h:le_layouts_join),
+   and those deprecated moved to their class's current one */
+EXTERNFN void
+psyco_join_layouts(PsycoObject *po, mergepoint_t *mp);
 #if LE_CODESTATS
 EXTERNVAR int psyco_cs_align_rejects;
 #endif
