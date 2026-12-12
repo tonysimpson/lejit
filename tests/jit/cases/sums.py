@@ -71,6 +71,43 @@ def word_totals(n):
             sum((x for x in (n, 1.5, 2 ** 70)), 2 ** 31)]
 
 
+def replaced_builtins(n):
+    """sum() and max() while a program has replaced the builtins they would
+    look up: CPython's C names its types and functions directly, so the
+    replacements are never called and the results don't change"""
+    import builtins
+    log = []
+    real = {name: getattr(builtins, name)
+            for name in ('type', 'int', 'bool', 'float', 'len', 'abs')}
+
+    def spy(name):
+        f = real[name]
+
+        def replacement(*args):
+            log.append(name)
+            return f(*args)
+        return replacement
+
+    def items():
+        yield n
+        yield True
+        yield 2 ** 62
+        yield 1.5
+        yield n
+        yield 1e100
+        yield -1e100
+
+    for name in real:
+        setattr(builtins, name, spy(name))
+    try:
+        out = [sum(x for x in items()), sum(items(), 0.5),
+               sum(x * x for x in range(n)), max(n, 3)]
+    finally:
+        for name in real:
+            setattr(builtins, name, real[name])
+    return out, log
+
+
 SEQS = '''[
     [1e100, 1.0, -1e100], [0.1] * 10, [1, 2, 3], [], [True, 2, False],
     [1e100j, 1j, -1e100j], [1, 2.5, 1j], [1j, 1e100, 1.0, -1e100],
@@ -96,4 +133,5 @@ CASES = [
     ('mixed', [(1,), (7,)], {}),
     ('squares', [(30,), (0,), (100000,)], {}),
     ('word_totals', [(0,), (1,), (2,), (60000,)], {}),
+    ('replaced_builtins', [(0,), (5,), (40,)], {}),
 ]
