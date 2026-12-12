@@ -1118,11 +1118,11 @@ record_build(PsycoObject *po, const resume_level_t *levels, bool site,
     r->coro = po->call_coro;
     r->await_pause = false;
     r->yield_from = false;
+    r->breaker = false;
     r->depth = (unsigned char)po->pr.inline_depth;
     r->cont_from = NULL;
     r->cont_cnt = 0;
     r->cont_code = NULL;
-    r->cont_k = 0;
     if (count == 0)
         return r;
     /* newest first: level d at 'lasti', each out from it where it calls

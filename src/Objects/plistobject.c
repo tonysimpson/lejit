@@ -231,7 +231,7 @@ PsycoList_AsTuple(PsycoObject *po, vinfo_t *v)
     if (PsycoInstance_IsCompact(v))
         return psyco_generic_call(
             po, le_compact_as_tuple,
-            CfCommonNewRefPyObject | CfNoPython | CfNoBlock, "v",
+            CfCommonNewRefPyObject | CfNoPython | CfWalks | CfNoBlock, "v",
             v->array->items[iCOMPACT_BLOCK]);
     return psyco_generic_call(po, PyList_AsTuple,
                               CfCommonNewRefPyObject | CfNoPython | CfNoBlock,
@@ -1324,8 +1324,9 @@ clist_ass_slice(PsycoObject *po, vinfo_t *o, vinfo_t *i, vinfo_t *j,
     if (to != ko) {
         le_layout_t *wider = le_list_layouts[to];
         if (psyco_generic_call(
-                po, le_list_widen, CfCommonIntZeroOk | CfNoPython | CfNoBlock,
-                "vl", o->array->items[iCOMPACT_BLOCK], (long)wider) == NULL)
+                po, le_list_widen,
+                CfCommonIntZeroOk | CfNoPython | CfWalks | CfNoBlock, "vl",
+                o->array->items[iCOMPACT_BLOCK], (long)wider) == NULL)
             return -1;
         vinfo_setitem(
             po, o, iCOMPACT_LAYOUT,
@@ -1344,8 +1345,9 @@ clist_ass_slice(PsycoObject *po, vinfo_t *o, vinfo_t *i, vinfo_t *j,
     }
     else
         r = psyco_generic_call(
-            po, le_list_ass_slice, CfCommonIntZeroOk | CfNoPython | CfNoBlock,
-            "vvvv", o->array->items[iCOMPACT_BLOCK], i, j,
+            po, le_list_ass_slice,
+            CfCommonIntZeroOk | CfNoPython | CfWalks | CfNoBlock, "vvvv",
+            o->array->items[iCOMPACT_BLOCK], i, j,
             value != NULL ? value->array->items[iCOMPACT_BLOCK]
                           : psyco_vi_Zero());
     return r != NULL ? 1 : -1;
@@ -1627,10 +1629,10 @@ plist_remove(PsycoObject *po, vinfo_t *self, vinfo_t *x)
                 return NULL;
             if (tp != &PyLong_Type && tp != &PyBool_Type)
                 break;
-            if (psyco_generic_call(po, le_list_remove_int,
-                                   CfCommonIntZeroOk | CfNoPython | CfNoBlock,
-                                   "vv", self->array->items[iCOMPACT_BLOCK],
-                                   x) == NULL)
+            if (psyco_generic_call(
+                    po, le_list_remove_int,
+                    CfCommonIntZeroOk | CfNoPython | CfWalks | CfNoBlock, "vv",
+                    self->array->items[iCOMPACT_BLOCK], x) == NULL)
                 return NULL;
             return psyco_vi_None();
         case -1:

@@ -1503,7 +1503,7 @@ psyco_gen_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent,
         END_CODE
     }
     if (detect_respawn(po))
-        context = (int)po->respawn_value;
+        context = psyco_respawn_context(po);
     else if (!is_respawning(po)) {
         extra_assert(site != NULL);
         psyco_return_site_init(po, site, &gen_resumes, ret, zero, 0);

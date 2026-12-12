@@ -550,9 +550,13 @@ PsycoInstance_HasCompact(vinfo_t *v);
 /* PsycoInstance_AfterCall: after a call that may run Python, made with
    compact instances in the frame and in 'args' (or NULL), each that the
    call made real is made real in the frame, its class forgotten; false
-   on an error */
+   on an error. A generator's block is checked only in code a holder
+   switch compiled (pycheader.h: holders_switched). PsycoInstance_AfterPause:
+   the same after a body's resume, generators' blocks included. */
 EXTERNFN bool
 PsycoInstance_AfterCall(PsycoObject *po, vinfo_array_t *args);
+EXTERNFN bool
+PsycoInstance_AfterPause(PsycoObject *po);
 EXTERNFN int
 le_instance_fill(PyObject *obj, Py_ssize_t s, PyObject *value);
 /* whether le_instance_fill puts an instance of tp's attributes into a

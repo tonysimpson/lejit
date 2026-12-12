@@ -3232,7 +3232,7 @@ gen_block_stepped(PsycoObject *po, vinfo_t *vgen, vinfo_t **pvwords)
     if (PsycoInstance_IsCompact(vgen))
         return true;
     w = psyco_generic_call(po, le_gen_stepped_real_words,
-                           CfReturnTypePtr | CfNoPython, "v", vgen);
+                           CfReturnTypePtr | CfNoPython | CfWalks, "v", vgen);
     if (w == NULL)
         return false;
     vinfo_decref(*pvwords, po);

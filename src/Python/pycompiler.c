@@ -6111,7 +6111,8 @@ pause_exc_swap(PsycoObject *po, int at, bool back)
     base = psyco_gen_frame_base(po);
     if (back)
         x = psyco_generic_call(po, le_gen_exc_give,
-                               CfCommonNewRefPyObject | CfNoPython, "v", base);
+                               CfCommonNewRefPyObject | CfNoPython | CfWalks,
+                               "v", base);
     else
         x = psyco_generic_call(po, le_gen_exc_take,
                                CfReturnTypeInt | CfPyErrIfNeg, "vv", base,
@@ -6202,7 +6203,7 @@ static bool
 pause_blocks(PsycoObject *po, bool resumed)
 {
     if (resumed)
-        return PsycoInstance_AfterCall(po, NULL);
+        return PsycoInstance_AfterPause(po);
     return PsycoInstance_MakeCompact(po, &po->vlocals) >= 0 &&
            PsycoCompact_OwnBorrowed(po, NULL);
 }
@@ -9716,9 +9717,10 @@ pause_virtual(PsycoObject *po, int place)
     v = psyco_gen_frame_base(po);
     /* Python runs there only where it fails, out of memory: the kinds
        described stay true until the words are stored */
-    vbase = psyco_generic_call(po, le_gen_pause_new,
-                               CfReturnTypePtr | CfPyErrIfNull | CfNoPython,
-                               "lv", (long)p, v);
+    vbase = psyco_generic_call(
+        po, le_gen_pause_new,
+        CfReturnTypePtr | CfPyErrIfNull | CfNoPython | CfWalks, "lv", (long)p,
+        v);
     vinfo_decref(v, po);
     if (vbase == NULL)
         return;
