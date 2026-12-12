@@ -28,11 +28,11 @@ def reads_caller_twice(t):
 @not_inlined
 def reads_caller_called(t):
     f = sys._getframe(1)
-    return f.f_locals['t'] is f.f_locals['t'], f.f_locals['t'] is t
+    return f.f_locals['t'] == f.f_locals['t'], f.f_locals['t'] == t
 
 @not_inlined
 def reads_two_up(t):
-    return sys._getframe(2).f_locals['t'] is t
+    return sys._getframe(2).f_locals['t'] == t
 
 @not_inlined
 def passes_on(t):

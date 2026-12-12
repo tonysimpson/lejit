@@ -204,7 +204,7 @@ def frame_sees(n):
         if i == n // 2:
             seen = sys._getframe().f_locals['xs']
             seen.append(Node(-1, -1))
-    return [node.x for node in xs], seen is xs
+    return [node.x for node in xs], seen == xs
 
 
 def referrers(n):

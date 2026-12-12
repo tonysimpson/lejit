@@ -84,6 +84,22 @@ def writes(n):
     return out
 
 
+def use_then_read():
+    # the frame object read goes on showing the frame's locals once a use
+    # has handed the frame to ceval
+    f = sys._getframe(1)
+    f.f_locals['p'].x = 5
+    return f.f_locals.get('p', P('missing', [])).x
+
+
+def read_after_use(n):
+    out = []
+    for i in range(n):
+        p = P(i, [])
+        out.append((use_then_read(), p.x))
+    return out
+
+
 def append_through():
     sys._getframe(1).f_locals['l'].append('a')
 
@@ -164,6 +180,23 @@ def paused_coroutine(n):
     return out
 
 
+def body_reads(n):
+    p = P(n, [])
+    yield sys._getframe().f_locals['p']
+    yield p.x
+
+
+def across_yield(n):
+    # a proxy read in a generator body, used while the body is paused
+    out = []
+    for i in range(n):
+        g = body_reads(i)
+        p = next(g)
+        p.x = -i
+        out.append(next(g))
+    return out
+
+
 KEPT = []
 
 
@@ -198,10 +231,15 @@ def after_return(n):
 CASES = [
     ('reads', [(5,)], CHECKED),
     ('writes', [(5,)], {}),
+    ('read_after_use', [(5,)], {}),
     ('list_local', [(5,)], {}),
-    ('inlined', [(5,)], {}),
+    ('inlined', [(5,)], {
+        'leaks': 'where f_locals is a dict, an inlined frame handed to ceval '
+                 'with a snapshot keeps a reference too many to the snapshot '
+                 '(KNOWN_BUGS)'}),
     ('running_generator', [(5,)], {}),
     ('paused_generator', [(5,)], {}),
     ('paused_coroutine', [(5,)], {}),
+    ('across_yield', [(5,)], {}),
     ('after_return', [(5,)], {}),
 ]

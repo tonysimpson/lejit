@@ -45,9 +45,18 @@ EXTERNFN PyObject *
 le_proxy_real(PyObject *o);
 EXTERNFN void
 le_proxy_init(void);
+/* the frame of the frame object 'frame' has ended, or the object is no
+   longer its running frame's: its proxies let it go, each holding the
+   real object where its value was made real, else dead. The caller holds
+   a reference to 'frame'. */
+EXTERNFN void
+le_proxy_frame_gone(PyObject *frame);
 /* le_proxy_sweep: each proxy lets go of its block where the block is
-   real (holding the real object from then on) or its frame has gone:
-   before the collections that look for cycles of blocks */
+   real (holding the real object from then on), and of its block and frame
+   object where its frame has gone: before gc.collect() and the
+   collections that look for cycles of blocks, so neither a frame object
+   whose f_locals holds its proxies nor a block holding a real object that
+   holds its proxy waits for the collector */
 EXTERNFN void
 le_proxy_sweep(void);
 

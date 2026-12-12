@@ -2000,6 +2000,7 @@ static PyFrameObject *
 level_take(frame_level_t *lv)
 {
     PyFrameObject *f = lv->frame;
+    le_proxy_frame_gone((PyObject *)f);
     if (le_pyframe_code(f)->co_stacksize >= NOTE_WORDS &&
         le_pyframe_stack(f)[NOTE_KIND] == FRAME_OBJ_NOTE)
         le_pyframe_stack(f)[NOTE_KIND] = le_pyframe_stack(f)[NOTE_KEY] = NULL;
@@ -2603,7 +2604,8 @@ shadow_end(shadow_t *sh)
 DEFINEFN bool
 le_proxy_frame_running(PyObject *frame)
 {
-    frame_level_t *lv = running_level((PyFrameObject *)frame);
+    frame_level_t *lv =
+        frame != NULL ? running_level((PyFrameObject *)frame) : NULL;
     if (lv == NULL)
         return false;
     rec_tidy(lv->rec);
@@ -2613,10 +2615,18 @@ le_proxy_frame_running(PyObject *frame)
 DEFINEFN void
 le_proxy_frame_hand_off(PyObject *frame)
 {
-    frame_level_t *lv = running_level((PyFrameObject *)frame);
+    PyFrameObject *f = (PyFrameObject *)frame;
+    frame_level_t *lv = f != NULL ? running_level(f) : NULL;
     if (lv == NULL)
         return;
-    hand_off_frame(lv->rec->base);
+    if (hand_off_frame(lv->rec->base) && lv->frame == NULL &&
+        !le_frame_is_executing(f)) {
+        /* the frame object read is the one ceval goes on with, as for a
+           write (shadow_end) */
+        Py_INCREF(f);
+        level_set(lv, f);
+        le_pyframe_set_executing(f, 1);
+    }
     rec_tidy(lv->rec);
 }
 
@@ -2663,7 +2673,7 @@ le_proxy_frame_value(PyObject *frame, int local, const signed char *path,
                      int depth, bool real)
 {
     PyFrameObject *f = (PyFrameObject *)frame;
-    frame_level_t *lv = running_level(f);
+    frame_level_t *lv = f != NULL ? running_level(f) : NULL;
     le_call_record_t *r;
     vinfo_array_t *a;
     vinfo_t **vl, *vi;
@@ -3161,6 +3171,8 @@ level_end(frame_level_t *lv, long place)
     PyObject *coro = lv->coro;
     int resumed = lv->resumed;
     lv->coro = NULL;
+    if (!resumed)
+        le_proxy_frame_gone((PyObject *)f);
     /* it outlives its call: no caller is found for it now, as for any
        frame read after its call has returned; an exception leaving it
        links it to the next traceback entry's frame
@@ -4428,6 +4440,7 @@ psyco_frame_returned(le_frame_t *f)
 {
     PyFrameObject *top;
     le_frame_t *back = le_frame_back(f);
+    le_proxy_frame_gone((PyObject *)le_frame_outlives(f));
     if (!psyco_frame_called_from_callee(back))
         return; /* the frame it was called from is its f_back */
     top = psyco_frame_callee_back();
@@ -9843,6 +9856,8 @@ le_gen_frames_end(le_gen_words_t *w, bool cleared)
         int k;
         for (k = 0; k <= LE_INLINE_DEPTH; k++) {
             frame_level_t *lv = &fr->level[k];
+            if (lv->frame != NULL && !lv->resumed)
+                le_proxy_frame_gone((PyObject *)lv->frame);
             if (lv->frame != NULL && !lv->resumed && Py_REFCNT(lv->frame) > 1)
                 level_final_locals(lv);
         }

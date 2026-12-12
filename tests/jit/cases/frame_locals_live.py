@@ -229,6 +229,5 @@ CASES = [
 from snapshot_frames import marked, IDENTITY
 if isinstance((lambda: sys._getframe().f_locals)(), dict):
     CASES = marked(CASES, {
-        'peeked': IDENTITY,
         'listed': IDENTITY,
     })
