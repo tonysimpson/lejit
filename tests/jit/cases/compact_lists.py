@@ -405,7 +405,7 @@ def raw_frame_sees(n):
         if i == n // 2:
             seen = sys._getframe().f_locals['xs']
             seen.append(-1)
-    return xs, seen is xs
+    return xs, seen == xs
 
 
 def raw_in_instance(n):

@@ -342,10 +342,10 @@ set_ct_value(CompileTimeSource s, long v)
  *
  *  bool direct_hands_off
  *     the object direct_compute_fn builds can change (an instance, a
- *     list, an iterator), so it is kept only by a frame read that hands
- *     the frame to ceval, which goes on with it (Python/frames.c:
- *     level_values); a return or a frame that goes on compiled can't use
- *     it.
+ *     list, an iterator), so a frame read gives it as a proxy, and it is
+ *     built for good only as the frame is handed to ceval, which goes on
+ *     with it (Python/frames.c:le_proxy_frame_value); a return or a frame
+ *     that goes on compiled can't use it.
  *
  *  long pyobject_mask
  *     a bitfield, one bit per item in the vinfo_t's array: the bit is set
@@ -565,6 +565,14 @@ EXTERNFN void
 psyco_direct_once_put(vinfo_t *vi, PyObject *o);
 EXTERNFN void
 psyco_direct_once_end(int was);
+/* psyco_direct_once_get: the object built once for 'vi' in the scope
+   open now, a new reference, or NULL */
+EXTERNFN PyObject *
+psyco_direct_once_get(vinfo_t *vi);
+/* While set, direct_xobj_vinfo gives each virtual value (a compact
+   block's included) as this says instead of building it: a frame read
+   that shows values through proxies (Python/frames.c:proxy_read). */
+EXTERNVAR PyObject *(*le_direct_reader)(vinfo_t *vi, char *data);
 
 PSY_INLINE bool
 vinfo_known_equal(vinfo_t *v, vinfo_t *w)

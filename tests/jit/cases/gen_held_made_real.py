@@ -1,10 +1,10 @@
 # A generator held compact by a compiled frame paused in a call, its step
 # or another, is made real meanwhile by something reaching it through a
-# frame: a walk out through f_back (sys._getframe, inspect.stack), a read
-# of the holder's f_locals, or gi_yieldfrom of the real generator that
-# holds it, during the step or while that one is paused. The holder goes
-# on with the real generator. Each at the holder's own level and at a
-# level inlined in it.
+# frame: a walk out through f_back (sys._getframe, inspect.stack), a use
+# of the holder's f_locals that makes it real, or gi_yieldfrom of the real
+# generator that holds it, during the step or while that one is paused.
+# The holder goes on with the real generator. Each at the holder's own
+# level and at a level inlined in it.
 import dis
 import gc
 import inspect
@@ -20,7 +20,9 @@ def names(f, levels=4):
 
 
 def kinds(loc):
-    return sorted(type(v).__name__ for v in loc.values())
+    # hash() makes a value the read gave real, which the holder then goes
+    # on with
+    return sorted([hash(v), v.__class__.__name__][1] for v in loc.values())
 
 
 def walking(k, at, out):
@@ -189,7 +191,7 @@ def frame_locals_paused(n):
         g = holder(k)
         got = [next(g)]
         loc = g.gi_frame.f_locals
-        got.append(sorted(type(v).__name__ for v in loc.values()))
+        got.append(sorted(v.__class__.__name__ for v in loc.values()))
         got.extend(g)
         out.append(got)
     return out

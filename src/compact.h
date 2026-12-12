@@ -498,6 +498,14 @@ typedef struct {
 EXTERNVAR le_block_list_t le_compact_blocks;
 EXTERNFN PyObject *
 le_compact_real(le_compact_t *c);
+/* le_compact_view: an object made now as block c's real object would be,
+   with its parts as they are, the block left as it is: each part that is
+   a block not made real is given as 'wrap' gives it (a new reference, or
+   NULL with an exception). A new reference; the real object where C code
+   made c real; NULL with an exception, or with none where c's kind has no
+   view (a block laid out by its own code, a standin's). */
+EXTERNFN PyObject *
+le_compact_view(le_compact_t *c, PyObject *(*wrap)(le_compact_t *c));
 EXTERNFN void
 le_compact_collect(void);
 /* le_gc_hooks_ask: gc's collect and listers wrapped soon, if the program

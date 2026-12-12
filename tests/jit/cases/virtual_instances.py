@@ -136,7 +136,7 @@ def frame_changes(n):
     o.x = n
     seen = peek()['o']
     seen.x = n * 10
-    return seen is o, o.x
+    return seen == o, o.x
 
 
 def caught_locals(n):

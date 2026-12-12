@@ -92,7 +92,7 @@ def annotated(n):
 @not_inlined
 def frame_reads(f):
     loc = sys._getframe().f_locals
-    return loc['f'] is f, loc['f']()
+    return loc['f'] == f, loc['f']()
 
 
 def frame_sees(n):

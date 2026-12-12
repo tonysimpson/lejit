@@ -136,7 +136,7 @@ def look_back(p, n):
     f = sys._getframe(n + 3)
     q = f.f_locals['q']
     q.x += 1000
-    return f.f_locals['p'] is p, q.y
+    return f.f_locals['p'] == p, q.y
 
 
 def frame_sees(n):

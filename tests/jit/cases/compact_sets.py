@@ -170,7 +170,7 @@ def frame_sees(n):
         if i == n // 2:
             seen = sys._getframe().f_locals['s']
             seen.add(-1)
-    return list(s), seen is s
+    return list(s), seen == s
 
 
 def referents(n):

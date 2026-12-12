@@ -25,6 +25,7 @@
 #include "Objects/ptypeobject.h"
 #include "segments.h"
 #include "Python/frames.h"
+#include "Python/frameproxy.h"
 #include "arenas.h"
 #include "Python/pyruntime.h"
 #include "mechanisms/store_gc.h"
@@ -914,6 +915,7 @@ cycles_pending(void *unused)
         return 0;
     PyErr_Fetch(&t, &v, &tb);
     hooks_pending(NULL);
+    le_proxy_sweep();
     cycles_find(whole);
     clock_young();
     PyErr_Clear();
@@ -966,6 +968,7 @@ before_lister(int which, bool collect_all)
 #endif
     if (collect_all)
         le_collect_at_gc_collect(true);
+    le_proxy_sweep();
     if (which != LISTER_COLLECT)
         psyco_frames_compact_real();
     listing = which != LISTER_COLLECT;
@@ -2007,6 +2010,27 @@ face_at_twin(le_compact_t *c, le_layout_t *l)
 static PyObject *
 standin_real(le_compact_t *c, le_layout_t *l);
 
+/* While a view is made (le_compact_view), a block its parts reach is
+   given as view_wrap gives it, kept in view_made, instead of made real */
+static PyObject *(*view_wrap)(le_compact_t *c);
+static PyObject *view_made;
+
+/* block c as a part of the view being made, borrowed; NULL with an
+   exception */
+static PyObject *
+view_part(le_compact_t *c)
+{
+    PyObject *w = view_wrap(c);
+    if (w == NULL)
+        return NULL;
+    if (PyList_Append(view_made, w) < 0) {
+        Py_DECREF(w);
+        return NULL;
+    }
+    Py_DECREF(w);
+    return w;
+}
+
 /* the real object of block c, made if it isn't yet, borrowed; NULL with
    an exception */
 static PyObject *
@@ -2021,6 +2045,8 @@ real_of(le_compact_t *c, le_fill_t *f)
     }
     if (c->head & LE_COMPACT_TAG)
         return (PyObject *)LE_COMPACT_POINTER(c->head);
+    if (view_wrap != NULL)
+        return view_part(c);
     if (f->n == f->cap) {
         /* the first FILL_LOCAL are le_compact_real's own */
         Py_ssize_t more = f->cap * 2 + 16;
@@ -2177,13 +2203,12 @@ face_put(const le_storage_t *st, PyObject *obj, Py_ssize_t i, PyObject *value)
    of a block made real are not read again, and what they held lives as
    long as the real object keeps it. 0, or -1 with an exception. */
 static int
-face_fill(le_compact_t *b, le_layout_t *l, PyObject *obj, le_fill_t *f)
+face_parts(le_compact_t *b, le_layout_t *l, PyObject *obj, le_fill_t *f)
 {
     const le_storage_t *st = l->storage;
     le_run_t run[2];
     int nruns = block_runs(b, l, run), r = 0;
     Py_ssize_t i, s, nset = st->slots ? l->nset : 0;
-    uint32_t left;
     if (st->fill != NULL)
         r = st->fill(b, l, obj, f);
     else {
@@ -2216,6 +2241,16 @@ face_fill(le_compact_t *b, le_layout_t *l, PyObject *obj, le_fill_t *f)
         if (r == 0 && st->done != NULL)
             st->done(obj);
     }
+    return r;
+}
+
+static int
+face_fill(le_compact_t *b, le_layout_t *l, PyObject *obj, le_fill_t *f)
+{
+    le_run_t run[2];
+    int r = face_parts(b, l, obj, f);
+    Py_ssize_t i, s;
+    uint32_t left;
     for (left = l->refs; left != 0; left &= left - 1)
         if (b->slots[__builtin_ctz(left)] != 0)
             filled_drop(b->slots[__builtin_ctz(left)]);
@@ -2240,7 +2275,10 @@ le_compact_real(le_compact_t *c)
     to_fill_t local[FILL_LOCAL];
     le_fill_t f = {local, 0, FILL_LOCAL};
     int base = filled_nlinks;
-    PyObject *r = real_of(c, &f);
+    PyObject *(*wrap)(le_compact_t *) = view_wrap, *r;
+    /* a view being made may run code that makes a block real (a hash) */
+    view_wrap = NULL;
+    r = real_of(c, &f);
     if (r != NULL)
         Py_INCREF(r);
     while (r != NULL && f.n > 0) {
@@ -2252,7 +2290,39 @@ le_compact_real(le_compact_t *c)
     if (f.stack != local)
         free(f.stack);
     filled_let_go(base);
+    view_wrap = wrap;
     return r;
+}
+
+DEFINEFN PyObject *
+le_compact_view(le_compact_t *c, PyObject *(*wrap)(le_compact_t *c))
+{
+    PyObject *(*was)(le_compact_t *) = view_wrap, *made_was = view_made, *v;
+    to_fill_t local[FILL_LOCAL];
+    le_fill_t f = {local, 0, FILL_LOCAL};
+    le_layout_t *l;
+    if (c->head & LE_COMPACT_TAG) {
+        v = real_of(c, &f);
+        Py_XINCREF(v);
+        return v;
+    }
+    l = LAYOUT_OF(c);
+    if (l->ops != NULL || le_standin_builtin((PyObject *)l->tp) != NULL)
+        return NULL;
+    if ((view_made = PyList_New(0)) == NULL) {
+        view_made = made_was;
+        return NULL;
+    }
+    view_wrap = wrap;
+    v = l->storage->face(c, l);
+    if (v != NULL && face_parts(c, l, v, &f) < 0)
+        Py_CLEAR(v);
+    view_wrap = was;
+    Py_DECREF(view_made);
+    view_made = made_was;
+    if (f.stack != local)
+        free(f.stack);
+    return v;
 }
 
 static PyObject *real_name;

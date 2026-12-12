@@ -162,7 +162,7 @@ def frame_read(n):
     seen = []
     while True:
         f = sys._getframe().f_locals
-        seen.append(f['node'] is node)
+        seen.append(f['node'] == node)
         seen.append(f['node'].value if f['node'] is not None else None)
         del f
         if node is None:

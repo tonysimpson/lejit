@@ -8,7 +8,8 @@ KEEP = []
 
 
 def show(x, seen=None):
-    t = type(x)
+    # a value LeJIT shows through a proxy answers __class__ as itself
+    t = x.__class__
     if t in (int, float, bool, str, type(None)):
         return repr(x)
     if seen is None:
