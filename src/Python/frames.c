@@ -7865,11 +7865,11 @@ returned:
         rec_end(held);
     *rax = (long)result;
     /* the frame returns as its own return would, its caller left to
-       remove its arguments: an object in its code's object context, an
-       error in the error context */
+       remove its arguments: an object in its code's object context (its
+       end's), an error in the error context */
     r.target = *(code_t **)base;
     r.r10 = result == NULL ? LE_RETURN_ERROR
-                           : le_returns_object(le_returns_of(lv[0].co));
+                           : le_returns_end_object(le_returns_of(lv[0].co));
     saved[LE_RETURN_PARTS + 1] = (long)(base + sizeof(long));
     return r;
 }
@@ -9145,7 +9145,7 @@ le_gen_handoff_resumed(char *sp, PyObject *sent, long k, le_gen_words_t *w,
         paused = false;
     to.r10 = result == NULL ? LE_RETURN_ERROR
              : paused       ? ceval_yield_context(co, &result)
-                            : le_returns_object(le_returns_of(co));
+                            : le_returns_end_object(le_returns_of(co));
     if (paused) {
 #if LE_HAS_INTERPRETER_FRAME
         fr->place = LE_FRAME_PLACE(le_frame_of(fr->level[0].frame));
@@ -9188,7 +9188,7 @@ gen_call_goes_on(le_frame_rec_t *fr, char *base, char **out,
     le_thread_state_get()->current_frame = cf;
     r.r10 = result == NULL ? LE_RETURN_ERROR
             : paused       ? ceval_yield_context(co, &result)
-                           : le_returns_object(le_returns_of(co));
+                           : le_returns_end_object(le_returns_of(co));
     if (paused) {
 #if LE_HAS_INTERPRETER_FRAME
         fr->place = LE_FRAME_PLACE(le_frame_of(fr->level[0].frame));
