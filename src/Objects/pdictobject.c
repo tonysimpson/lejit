@@ -707,9 +707,10 @@ table_form(PsycoObject *po, vinfo_t *v)
     if (is_table_layout(l))
         return 1;
     to = le_dict_table_layouts[l->nslots];
-    if (psyco_generic_call(po, le_dict_to_table,
-                           CfCommonIntZeroOk | CfNoPython | CfNoBlock, "vl",
-                           v->array->items[iCOMPACT_BLOCK], (long)to) == NULL)
+    if (psyco_generic_call(
+            po, le_dict_to_table,
+            CfCommonIntZeroOk | CfNoPython | CfWalks | CfNoBlock, "vl",
+            v->array->items[iCOMPACT_BLOCK], (long)to) == NULL)
         return -1;
     vinfo_setitem(po, v, iCOMPACT_LAYOUT,
                   vinfo_new(CompileTime_NewSk(sk_new((long)to, SkFlagFixed))));

@@ -145,6 +145,13 @@ psyco_resume_run(struct resume_s *st, long lasti, long nstack);
 /* One level of a record: the fields of CPython's frame, by their names,
    for the frame the call is in or one inlined in it. Its values (f_globals,
    f_funcobj, localsplus) are in the record's frozen vinfo_ts. */
+/* a version of the code after a call, compiled by a replay to it */
+struct le_replay_s {
+    struct le_replay_s *next;
+    long k;
+    code_t *code;
+};
+
 typedef struct {
     PyCodeObject *f_code; /* NULL in the records of glues and stubs */
     /* its instruction (bytes, as psyco_call_lasti gives it): where ceval
@@ -210,6 +217,8 @@ struct le_call_record_s {
        top (LE_GEN_AWAITED_DEPTH), as CPython's genobject.c:_PyGen_yf
        tells by the instruction after it, known when it is compiled */
     bool yield_from;
+    /* the eval breaker's call (dispatcher.c:psyco_handoff_point) */
+    bool breaker;
     /* the inlining depth its state was frozen at, its levels and those
        newer that ceval runs during the call (vcompiler.h:call_in_ceval) */
     unsigned char depth;
@@ -218,9 +227,9 @@ struct le_call_record_s {
        and the count of respawn points to it */
     void *cont_from;
     int cont_cnt;
-    /* that code once compiled, for the context 'cont_k' */
-    code_t *cont_code;
-    long cont_k;
+    /* that code as compiled, one version for each context and flags
+       asked */
+    struct le_replay_s *cont_code;
 #if ALL_CHECKS
     void *cont_check;
 #endif
@@ -547,6 +556,23 @@ EXTERNFN le_handoff_return_t
 le_handoff_returned(long *sp, long *saved, long k);
 /* where a call's return address is replaced by it (x64/iprocessor.c) */
 EXTERNVAR code_t *le_handoff_stub;
+
+/* The holder switch (frames.c): the block 'c' (compact.h:le_compact_t),
+   a generator's, has been made real, and every compiled frame waiting in a
+   call holding it goes on after it in code compiled for that, through
+   le_switch_stub, which calls le_switch_returned as le_handoff_stub calls
+   le_handoff_returned. le_switch_compile_begin and _end are around a compile
+   of the code after a call at its return site for the frame of frame base
+   'base': _end says whether a switch reached the frame meanwhile. */
+EXTERNFN void
+le_holders_switch(void *c);
+EXTERNFN le_handoff_return_t
+le_switch_returned(long *sp, long *saved, long k);
+EXTERNVAR code_t *le_switch_stub;
+EXTERNFN int
+le_switch_compile_begin(char *base);
+EXTERNFN bool
+le_switch_compile_end(int at);
 
 /* A generator's frames (frames.c, "Generators"). le_gen_body_frame: the
    frame object of the body of a started, unfinished generator whose words

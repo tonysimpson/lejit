@@ -452,8 +452,9 @@ walk_chain_from(le_walk_t *w, le_frame_t *f, char **cf)
     walk_chain_glue(w, f, cf, glue_out(cf));
 }
 
-DEFINEFN bool
-le_walk_first(le_walk_t *w, PyThreadState *ts, le_thread_state *t)
+/* the walk 'w' set to start, its first frame given by walk_step */
+static void
+walk_start(le_walk_t *w, PyThreadState *ts, le_thread_state *t)
 {
     uintptr_t cf = t != NULL ? le_thread_walk_from(t) : 0;
     long *g = t != NULL && cf == t->current_frame ? (long *)t->entry : NULL;
@@ -466,6 +467,15 @@ le_walk_first(le_walk_t *w, PyThreadState *ts, le_thread_state *t)
         g = glue_out((char **)cf - 1);
     walk_chain_glue(w, le_frame_current(ts), cf != 0 ? (char **)cf - 1 : NULL,
                     g);
+}
+
+static bool
+walk_step(le_walk_t *w);
+
+DEFINEFN bool
+le_walk_first(le_walk_t *w, PyThreadState *ts, le_thread_state *t)
+{
+    walk_start(w, ts, t);
     return le_walk_next(w);
 }
 
@@ -526,9 +536,6 @@ walk_frame_found(le_walk_t *w)
             w->frame = chain;
     }
 }
-
-static bool
-walk_step(le_walk_t *w);
 
 /* LeJIT's standins (ptypeobject.h) stand for no frame of CPython's:
    passed over */
@@ -1639,6 +1646,9 @@ struct le_frame_rec_s {
     /* that hand-off is for a tool that was on, not for a write: with
        none on when the call returns, the frame goes on compiled */
     int for_tools;
+    /* a holder switch reached the frame too: where it goes on compiled,
+       it does so in code a replay compiled for the switch */
+    int switched;
     /* the machine frame is a generator's body, its frame base on its tiny
        stack (generators.h:le_gen_top_t) */
     int body;
@@ -7094,10 +7104,17 @@ psyco_coro_taken(PyObject *out[])
 /* the stub is in the return slot 'at' of the call a frame waits in: the
    frame's base is above it, and its record keeps the return address the
    stub replaced */
+static code_t *
+switched_original(char **slot);
+static code_t *
+switched_take(char **slot);
+
 DEFINEFN code_t *
 le_handoff_original(code_t **at)
 {
     le_frame_rec_t *r;
+    if (*at == le_switch_stub)
+        return switched_original((char **)at);
     if (*at != le_handoff_stub)
         return *at;
     r = rec_at((char *)at[1]);
@@ -7231,7 +7248,7 @@ handoff_takes_over(le_call_record_t *r, char *base)
 static bool
 handoff_continues(le_call_record_t *r)
 {
-    return r->cont_from != NULL;
+    return r->cont_from != NULL && !r->breaker;
 }
 
 /* the frame the walk 'w' gives, its machine frame's own level, waits in
@@ -7247,6 +7264,8 @@ handoff_add(const le_walk_t *w, bool for_tools)
     FrameRuntime *run =
         LE_WALK_RUN_OWN(w) ? (FrameRuntime *)GLUE_WORD(w->glue, LE_GLUE_RUN_AT)
                            : NULL;
+    code_t *ret;
+    bool switched = *at == le_switch_stub;
     if (compile_call(w->slot) || r->count == 0 || *at == le_handoff_stub ||
         (run != NULL && run->resumed) ||
         (hidden_frames != NULL && is_hidden(w->base)))
@@ -7286,7 +7305,10 @@ handoff_add(const le_walk_t *w, bool for_tools)
        the stub finds it */
     else if ((fr = rec_make(w->base)) == NULL)
         return; /* the frame goes on compiled */
-    fr->handoff_ret = *at;
+    /* one the holder switch redirected is handed off with its switch */
+    ret = switched ? switched_take((char **)at) : *at;
+    fr->handoff_ret = ret;
+    fr->switched = switched;
     fr->for_tools = for_tools;
     *at = le_handoff_stub;
 }
@@ -7325,6 +7347,182 @@ le_hand_off_all(void)
     for (t = le_thread_state_next(NULL); t != NULL;
          t = le_thread_state_next(t))
         le_hand_off_thread(t);
+}
+
+/***************************************************************/
+/* The holder switch. Compiled code waiting in a call (a holder) goes on
+   after it with what it knew when it was compiled of the values it
+   holds: a generator's block laid out as when it was made. Making such a
+   block real makes that false, and nothing checks it after the call:
+   instead, each compiled frame that holds the block (each machine frame
+   once, its inlined levels with it) has the return address of the call
+   it waits in replaced by le_switch_stub (x64/iprocessor.c), the original
+   kept here by its slot. Returned to, le_switch_returned puts the
+   original back and goes on in the code after the call compiled again by
+   a replay to it (dispatcher.c:psyco_replay_compile), which checks the
+   blocks the frame holds (pycheader.h: holders_switched). A frame handed
+   to ceval keeps its switch on its record ('switched') for where it goes
+   on compiled. A frame waiting in a compile at its call's return site
+   has the code being compiled for the old state replaced by the
+   switch's when that compile ends (le_switch_compile_end). */
+
+typedef struct {
+    char **slot;
+    code_t *ret;
+} switched_t;
+static switched_t *switched_v;
+static int switched_n, switched_size;
+
+static int
+switched_find(char **slot)
+{
+    int i;
+    for (i = 0; i < switched_n; i++)
+        if (switched_v[i].slot == slot)
+            return i;
+    return -1;
+}
+
+static code_t *
+switched_original(char **slot)
+{
+    int i = switched_find(slot);
+    return i < 0 ? le_switch_stub : switched_v[i].ret;
+}
+
+static code_t *
+switched_take(char **slot)
+{
+    int i = switched_find(slot);
+    code_t *ret;
+    if (i < 0)
+        return NULL;
+    ret = switched_v[i].ret;
+    switched_v[i] = switched_v[--switched_n];
+    return ret;
+}
+
+/* the frames in a compile at a return site, by frame base, and whether a
+   switch reached each meanwhile */
+typedef struct {
+    char *base;
+    bool switched;
+} compiling_t;
+static compiling_t *compiling_v;
+static int compiling_n, compiling_size;
+
+DEFINEFN int
+le_switch_compile_begin(char *base)
+{
+    if (le_grow(&compiling_v, &compiling_size, compiling_n + 1, 8,
+                sizeof *compiling_v) < 0)
+        psyco_fatal_msg("out of memory for a holder switch");
+    compiling_v[compiling_n].base = base;
+    compiling_v[compiling_n].switched = false;
+    return compiling_n++;
+}
+
+DEFINEFN bool
+le_switch_compile_end(int at)
+{
+    bool r = compiling_v[at].switched;
+    compiling_n = at;
+    return r;
+}
+
+/* whether the machine frame the walk 'w' gives at its own level holds
+   the block 'c' in the call it waits in; where that can't be read for
+   lack of memory, it is taken to */
+static bool
+frame_holds(const le_walk_t *w, void *c)
+{
+    frame_values_t fv = {NULL, 0, 0, false};
+    bool r;
+    int i;
+    record_values(w->rec, w->base, &fv);
+    r = fv.failed;
+    for (i = 0; i < fv.n && !r; i++)
+        r = fv.v[i].form == LE_FORM_COMPACT && fv.v[i].value == c;
+    PyMem_Free(fv.v);
+    return r;
+}
+
+/* the frame the walk 'w' gives, at its own level, goes on after its
+   call in the code compiled for the switch */
+static void
+holder_switch(const le_walk_t *w)
+{
+    code_t **at = (code_t **)w->slot;
+    le_frame_rec_t *fr;
+    int i;
+    if (compile_call(w->slot)) {
+        /* the code after its call being compiled; a branch's compile
+           reads nothing a call left */
+        if (returned_call(w->slot) != NULL)
+            for (i = 0; i < compiling_n; i++)
+                if (compiling_v[i].base == w->base)
+                    compiling_v[i].switched = true;
+        return;
+    }
+    if (*at == le_switch_stub)
+        return;
+    if (*at == le_handoff_stub) {
+        if ((fr = rec_at(w->base)) != NULL)
+            fr->switched = 1;
+        return;
+    }
+    /* every call a frame can wait in holding a block can be replayed to
+       (dispatcher.c:psyco_handoff_point) */
+    psyco_assert(w->rec->cont_from != NULL);
+    if (le_grow(&switched_v, &switched_size, switched_n + 1, 8,
+                sizeof *switched_v) < 0)
+        psyco_fatal_msg("out of memory for a holder switch");
+    switched_v[switched_n].slot = w->slot;
+    switched_v[switched_n++].ret = *at;
+    *at = le_switch_stub;
+}
+
+DEFINEFN void
+le_holders_switch(void *c)
+{
+    PyObject *et, *ev, *etb;
+    le_thread_state *t;
+    le_walk_t w;
+    PyErr_Fetch(&et, &ev, &etb);
+    for (t = le_thread_state_next(NULL); t != NULL;
+         t = le_thread_state_next(t))
+        for (walk_start(&w, t->tstate, t); walk_step(&w);)
+            /* each machine frame once, at its own level; a standin's
+               too, which walks pass over */
+            if (w.rec != NULL && w.rec->count > 0 &&
+                w.level == w.rec->count - 1 && frame_holds(&w, c))
+                holder_switch(&w);
+    PyErr_Restore(et, ev, etb);
+}
+
+DEFINEFN le_handoff_return_t
+le_switch_returned(long *sp, long *saved, long k)
+{
+    /* the callee returned to the stub with the stack pointer just past
+       the slot whose return address it replaced */
+    char **slot = (char **)sp - 1;
+    code_t *ret = switched_take(slot);
+    le_call_record_t *rec;
+    le_handoff_return_t r;
+    PyObject *et, *ev, *etb;
+    if (ret == NULL)
+        psyco_fatal_msg("a holder switch's call returned unknown");
+    *slot = (char *)ret;
+    rec = psyco_call_record_at(ret);
+    /* a C function leaves no context */
+    if (!rec->site)
+        k = 0;
+    saved[LE_RETURN_PARTS + 1] = (long)sp;
+    PyErr_Fetch(&et, &ev, &etb);
+    r.target = psyco_replay_compile(rec, k, LE_RESPAWN_SWITCH);
+    PyErr_Restore(et, ev, etb);
+    r.r10 = k;
+    return r;
 }
 
 /* the builtins of a frame of 'func' (or, NULL, of code run in 'globals'),
@@ -7545,8 +7743,31 @@ call_units(le_call_record_t *r, int level)
 }
 #endif
 
+static le_handoff_return_t
+handoff_returned(long *sp, long *saved, long k);
+
 DEFINEFN le_handoff_return_t
 le_handoff_returned(long *sp, long *saved, long k)
+{
+    le_frame_rec_t *held = rec_at((char *)sp[0]);
+    code_t *ret = held != NULL ? held->handoff_ret : NULL;
+    bool switched = held != NULL && held->switched;
+    le_handoff_return_t r = handoff_returned(sp, saved, k);
+    /* going on compiled after the call where a holder switch reached the
+       frame: in the code compiled for it */
+    if (switched && r.target == ret) {
+        le_call_record_t *rec = psyco_call_record_at(ret);
+        PyObject *et, *ev, *etb;
+        PyErr_Fetch(&et, &ev, &etb);
+        r.target =
+            psyco_replay_compile(rec, rec->site ? k : 0, LE_RESPAWN_SWITCH);
+        PyErr_Restore(et, ev, etb);
+    }
+    return r;
+}
+
+static le_handoff_return_t
+handoff_returned(long *sp, long *saved, long k)
 {
     le_handoff_return_t r;
     /* the callee returned to the stub with its caller's frame base at the
@@ -7574,7 +7795,7 @@ le_handoff_returned(long *sp, long *saved, long k)
     uintptr_t cf;
     vinfo_array_t *thawed;
     int i, j, d, from, once;
-    bool raised, ok;
+    bool raised, ok, switched_now = false;
     if (held == NULL || held->handoff_ret == NULL)
         psyco_fatal_msg("a hand-off's call returned unknown");
     ret = held->handoff_ret;
@@ -7603,10 +7824,14 @@ le_handoff_returned(long *sp, long *saved, long k)
     /* a C function leaves no context */
     if (!rec->site)
         k = 0;
-    /* back in the frame, compiled: the return as it came */
+    /* back in the frame, compiled: the return as it came (where a holder
+       switch reached the frame, le_handoff_returned goes on in the code
+       compiled for it instead) */
     saved[LE_RETURN_PARTS + 1] = (long)sp;
     r.r10 = k;
     r.target = ret;
+    switched_now = held->switched;
+    held->switched = 0;
     /* an error, a compiled callee's in its error context, a C
        function's as 0 (or -1 from the eval breaker's handler), is
        raised in the innermost frame by ceval, as CPython's call raises
@@ -7632,7 +7857,9 @@ le_handoff_returned(long *sp, long *saved, long k)
            over there */
         PyObject *et, *ev, *etb;
         PyErr_Fetch(&et, &ev, &etb);
-        r.target = psyco_handoff_compile(rec, k);
+        r.target = psyco_replay_compile(
+            rec, k,
+            LE_RESPAWN_HANDOFF | (switched_now ? LE_RESPAWN_SWITCH : 0));
         PyErr_Restore(et, ev, etb);
         return r;
     }

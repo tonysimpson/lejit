@@ -735,8 +735,8 @@ psyco_gen_publish(PsycoObject *po, vinfo_t *vreal, int at_await)
 {
     /* as a call for now: the stores inline once each of them is placed */
     (void)at_await;
-    psyco_generic_call(po, le_gen_publish, CfNoReturnValue | CfNoPython, "v",
-                       vreal);
+    psyco_generic_call(po, le_gen_publish,
+                       CfNoReturnValue | CfNoPython | CfWalks, "v", vreal);
 }
 
 /*** Made real ***/
@@ -931,6 +931,8 @@ le_gen_make_real(le_compact_t *c)
        keeps only its link to it (compact.c:free_made_real) */
     Py_DECREF(func);
     c->slots[2] = 0;
+    /* the compiled frames that hold it go on with the real one */
+    le_holders_switch(c);
     return (PyObject *)gen;
 }
 

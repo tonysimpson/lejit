@@ -5073,10 +5073,13 @@ seen_before(vinfo_array_t **seen, vinfo_t *v)
 /* After a call that may run Python, each compact instance in 'a' whose
    block the callee, or C code it called, made real is made real here too,
    its class forgotten (forget_mutable_type): the callee may have assigned
-   __class__. Each is checked once, however many places hold it ('seen'). */
+   __class__. Each is checked once, however many places hold it ('seen').
+   A generator's block only where 'gens': making one real switches the
+   frames that hold it to code compiled for that (Python/frames.c, "The
+   holder switch"), which checks them. */
 static bool
 after_call_walk(PsycoObject *po, vinfo_array_t *a, int depth,
-                vinfo_array_t **seen)
+                vinfo_array_t **seen, bool gens)
 {
     int i;
     for (i = 0; i < a->count; i++) {
@@ -5086,14 +5089,14 @@ after_call_walk(PsycoObject *po, vinfo_array_t *a, int depth,
             continue;
         if (!PsycoInstance_IsCompact(v)) {
             if (v->array != NullArray && depth < NESTED_WEIGHT_END &&
-                !after_call_walk(po, v->array, depth + 1, seen))
+                !after_call_walk(po, v->array, depth + 1, seen, gens))
                 return false;
             continue;
         }
         if (seen_before(seen, v))
             continue;
         if (compact_own_layout(v)) {
-            if (!gen_made_real(po, v))
+            if (gens && !gen_made_real(po, v))
                 return false;
             continue;
         }
@@ -5114,15 +5117,31 @@ after_call_walk(PsycoObject *po, vinfo_array_t *a, int depth,
     return true;
 }
 
+static bool
+after_call(PsycoObject *po, vinfo_array_t *args, bool gens)
+{
+    vinfo_array_t *seen = NullArray;
+    bool ok = after_call_walk(po, &po->vlocals, 0, &seen, gens) &&
+              (args == NULL || after_call_walk(po, args, 0, &seen, gens));
+    array_release(seen);
+    return ok;
+}
+
 DEFINEFN
 bool
 PsycoInstance_AfterCall(PsycoObject *po, vinfo_array_t *args)
 {
-    vinfo_array_t *seen = NullArray;
-    bool ok = after_call_walk(po, &po->vlocals, 0, &seen) &&
-              (args == NULL || after_call_walk(po, args, 0, &seen));
-    array_release(seen);
-    return ok;
+    bool gens = po->pr.holders_switched;
+    po->pr.holders_switched = 0;
+    return after_call(po, args, gens);
+}
+
+DEFINEFN
+bool
+PsycoInstance_AfterPause(PsycoObject *po)
+{
+    po->pr.holders_switched = 0;
+    return after_call(po, NULL, true);
 }
 
 /* obj's layout as last checked, promoted where it is run-time, unless
@@ -5184,9 +5203,9 @@ compact_current(PsycoObject *po, vinfo_t *obj, le_layout_t **pl)
     LE_LOG_READ(po, to, 0);
     if (to == *pl)
         return 1;
-    if (psyco_generic_call(po, le_block_move, CfCommonIntZeroOk | CfNoPython,
-                           "vl", obj->array->items[iCOMPACT_BLOCK],
-                           (long)to) == NULL)
+    if (psyco_generic_call(
+            po, le_block_move, CfCommonIntZeroOk | CfNoPython | CfWalks, "vl",
+            obj->array->items[iCOMPACT_BLOCK], (long)to) == NULL)
         return -1;
     vinfo_setitem(po, obj, iCOMPACT_LAYOUT,
                   vinfo_new(CompileTime_NewSk(sk_new((long)to, SkFlagFixed))));
@@ -5967,10 +5986,12 @@ PsycoBlock_GetItem(PsycoObject *po, vinfo_t *holder, le_layout_t *l,
                 return w == NULL ? NULL
                                  : PsycoCompact_KindValue(po, holder, kind, w);
         }
-        /* items of several kinds: each boxed as C code would */
-        return psyco_generic_call(po, le_compact_item,
-                                  CfCommonNewRefPyObject | CfNoPython, "vv",
-                                  block, i);
+        /* items of several kinds: each boxed as C code would; a
+           generator's block made real walks the frames (Python/frames.c,
+           "The holder switch") */
+        return psyco_generic_call(
+            po, le_compact_item, CfCommonNewRefPyObject | CfNoPython | CfWalks,
+            "vv", block, i);
     }
     /* a list: its variable part */
     kind = LE_LIST_KIND(l);
@@ -6201,9 +6222,10 @@ PsycoBlock_SetSlot(PsycoObject *po, vinfo_t *holder, le_layout_t *l, int s,
                 OUT_OF_MEMORY();
             LE_LOG_READ(po, now, 0);
             if (now != l) {
-                if (psyco_generic_call(po, le_block_move,
-                                       CfCommonIntZeroOk | CfNoPython, "vl",
-                                       block, (long)now) == NULL) {
+                if (psyco_generic_call(
+                        po, le_block_move,
+                        CfCommonIntZeroOk | CfNoPython | CfWalks, "vl", block,
+                        (long)now) == NULL) {
                     vinfo_xdecref(word, po);
                     return false;
                 }
@@ -6291,10 +6313,10 @@ item_word(PsycoObject *po, vinfo_t *holder, le_layout_t **pl, vinfo_t *v,
                                                           : LE_LIST_OBJECT;
     if (to != now) {
         le_layout_t *wider = le_list_layouts[to];
-        if (psyco_generic_call(po, le_list_widen,
-                               CfCommonIntZeroOk | CfNoPython | CfNoBlock,
-                               "vl", holder->array->items[iCOMPACT_BLOCK],
-                               (long)wider) == NULL) {
+        if (psyco_generic_call(
+                po, le_list_widen,
+                CfCommonIntZeroOk | CfNoPython | CfWalks | CfNoBlock, "vl",
+                holder->array->items[iCOMPACT_BLOCK], (long)wider) == NULL) {
             vinfo_decref(word, po);
             return NULL;
         }

@@ -2068,28 +2068,39 @@ handing_off(PsycoObject *po)
     po->pr.handing_off = po->pr.inline_depth + 1;
 }
 
+/* the flags of a replay to a call (LE_RESPAWN_*) taken up: the respawn
+   value without them */
+static long
+replay_flags_take(PsycoObject *po, long k)
+{
+    if (k < 0)
+        return k;
+    if (k & LE_RESPAWN_HANDOFF)
+        handing_off(po);
+    if (k & LE_RESPAWN_SWITCH)
+        po->pr.holders_switched = 1;
+    return k & ~(LE_RESPAWN_HANDOFF | LE_RESPAWN_SWITCH);
+}
+
 DEFINEFN int
 psyco_respawn_context(PsycoObject *po)
 {
-    int k = (int)po->respawn_value;
-    if (k >= 0 && (k & LE_RESPAWN_HANDOFF)) {
-        handing_off(po);
-        k &= ~LE_RESPAWN_HANDOFF;
-    }
-    return k;
+    return (int)replay_flags_take(po, po->respawn_value);
 }
 
 DEFINEFN void
 psyco_handoff_point(PsycoObject *po, le_call_record_t *r)
 {
-    /* the replay reached the call */
+    /* the replay reached the call: a hand-off's, a switch's or both */
     if (detect_respawn(po)) {
-        handing_off(po);
+        replay_flags_take(po, po->respawn_value);
         return;
     }
-    /* not that hand-off's own call, which ceval takes over after */
-    if (r == NULL || is_respawning(po) || r->count == 0 || po->pr.breaker_at)
+    if (r == NULL || is_respawning(po) || r->count == 0)
         return;
+    /* the eval breaker's call is replayed to only for a holder switch:
+       ceval takes a hand-off over after it */
+    r->breaker = po->pr.breaker_at != 0;
     r->cont_from = po->respawn_proxy;
     r->cont_cnt = po->respawn_cnt;
 #if ALL_CHECKS
@@ -2108,30 +2119,44 @@ site_version_compile(le_return_site_t *site, long value, le_piece_t **piece,
 DEFINEFN code_t *
 psyco_handoff_compile(le_call_record_t *r, long k)
 {
-    /* one kept, for the context last asked */
-    if (r->cont_code != NULL && r->cont_k == k)
-        return r->cont_code;
+    return psyco_replay_compile(r, k, LE_RESPAWN_HANDOFF);
+}
+
+DEFINEFN code_t *
+psyco_replay_compile(le_call_record_t *r, long k, long flags)
+{
+    struct le_replay_s *v;
+    le_piece_t *piece;
+    code_t *code;
+    for (v = r->cont_code; v != NULL; v = v->next)
+        if (v->k == (k | flags))
+            return v->code;
     if (r->site) {
         /* a version of the code after a call to compiled code */
-        le_piece_t *piece;
-        r->cont_code = site_version_compile(
-            LE_RETURN_SITE_OF(r), k | LE_RESPAWN_HANDOFF, &piece, NULL);
+        le_piece_t *made;
+        piece = LE_RETURN_SITE_OF(r)->piece;
+        code =
+            site_version_compile(LE_RETURN_SITE_OF(r), k | flags, &made, NULL);
     }
     else {
         respawn_t rs;
-        le_piece_t *from = le_piece_of((CodeBufferObject *)r->cont_from);
+        piece = le_piece_of((CodeBufferObject *)r->cont_from);
         rs.write_jmp = NULL;
         rs.respawn_cnt = r->cont_cnt;
         rs.respawn_from = (CodeBufferObject *)r->cont_from;
 #if ALL_CHECKS
         rs.check = *(struct respawn_check_s *)r->cont_check;
 #endif
-        LE_PIECE_ENTER(le_piece_begin(from->x, from));
-        r->cont_code = respawn_guarded(&rs, LE_RESPAWN_HANDOFF);
+        LE_PIECE_ENTER(le_piece_begin(piece->x, piece));
+        code = respawn_guarded(&rs, flags);
         LE_PIECE_LEAVE();
     }
-    r->cont_k = k;
-    return r->cont_code;
+    v = le_piece_alloc_in(piece, sizeof *v);
+    v->k = k | flags;
+    v->code = code;
+    v->next = r->cont_code;
+    r->cont_code = v;
+    return code;
 }
 
 /*****************************************************************/
@@ -2313,8 +2338,23 @@ site_enter(le_return_site_t *site, long k, long *saved);
 DEFINEFN code_t *
 le_return_site_enter(le_return_site_t *site, long k, long *saved)
 {
-    code_t *r = site_enter(site, k, saved);
     char **cf = (char **)le_thread_state_get()->current_frame;
+    long value = saved[LE_RETURN_PARTS];
+    int at = le_switch_compile_begin(cf[0]);
+    code_t *r = site_enter(site, k, saved);
+    /* a holder switch reached the frame while its code compiled: the
+       code compiled for it instead, for the value as site_enter left it,
+       an object where it made one */
+    if (le_switch_compile_end(at)) {
+        PyObject *et, *ev, *etb;
+        PyErr_Fetch(&et, &ev, &etb);
+        r = psyco_replay_compile(
+            (le_call_record_t *)(site + 1),
+            saved[LE_RETURN_PARTS] != value ? LE_RETURN_MERGED : k,
+            LE_RESPAWN_SWITCH);
+        PyErr_Restore(et, ev, etb);
+    }
+    cf = (char **)le_thread_state_get()->current_frame;
     le_gen_stack_fit(&cf[0], &cf[2 + LE_XMM_SAVE_WORDS + 1],
                      (char **)&saved[2 + LE_RETURN_PARTS]);
     return r;
