@@ -702,7 +702,8 @@ fz_restore_invariant(FrozenPsycoObject *fpo)
    itself, is left out: most of one code object's snapshots differ only
    there. Equal bytes make an equal copy for fpo_unfreeze, so sharing
    changes nothing a snapshot says; the shared copy holds its own
-   reference to changing_globals, so an equal pointer is the same object.
+   references to changing_globals and stored_globals, so an equal pointer
+   is the same object.
    A hash set by contents, chained, each item counted by the snapshots
    holding it. */
 typedef struct pyc_shared_s {
@@ -784,6 +785,7 @@ pyc_unshare(pyc_data_t *p)
     *pe = e->next;
     pyc_set_count--;
     Py_XDECREF(e->pyc.changing_globals);
+    Py_XDECREF(e->pyc.stored_globals);
     PyMem_Free(e);
 }
 

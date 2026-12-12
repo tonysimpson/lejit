@@ -5,6 +5,7 @@
 # again (it is compiled for one globals dict). Class bodies, exec with
 # locals of their own, and a dict subclass as globals stay interpreted.
 import builtins
+import ctypes
 import sys
 import types
 
@@ -328,6 +329,105 @@ def same_code_both_ways():
 
 same_code_both_ways.compiled_code = SHARED
 
+
+# Module code that rebinds names and runs a loop in a function inlined into
+# it: the module code's own stores make it load those names at run time,
+# but the inlined functions keep the module's class and function as
+# constants, so the loop's instances stay virtual: it allocates less than
+# once a pass (testing.c:le_allocs_begin, counted at one warm call site;
+# the counter's own call may allocate). Each run rebinds the same objects,
+# so no guard fails.
+ALLOCS = []
+
+
+def _allocs_counter():
+    lejit = sys.modules.get('lejit')
+    if lejit is None or not lejit._started or \
+            not hasattr(lejit._core, '_stats'):
+        return (lambda: None), (lambda: 0)
+    if not ALLOCS:
+        core = ctypes.PyDLL(lejit._core.__file__)
+        core.le_allocs_end.restype = ctypes.c_long
+        ALLOCS[:] = core.le_allocs_begin, core.le_allocs_end
+    return ALLOCS
+
+
+INLINED_LOOP = compile('''
+Rect = Rect
+area = area
+for j in range(20):
+    allocs_begin()
+    total = loop(50)
+    made = allocs_end()
+result = total, made < 25
+''', '<inlined_loop>', 'exec')
+
+# a module that names its class and functions, so they aren't taken for
+# short-lived ones (codemanager.c:looks_short_lived)
+own = types.ModuleType('le_inlined_names')
+sys.modules['le_inlined_names'] = own
+OWN = own.__dict__
+OWN['__builtins__'] = builtins
+exec('''
+class Rect:
+    def __init__(self, w, h):
+        self.w = w
+        self.h = h
+def area(s):
+    return s.w * s.h
+def make(i):
+    return area(Rect(i, 2))
+def loop(n):
+    total = 0
+    for i in range(n):
+        total = (total + make(i)) & 127
+    return total
+''', OWN)
+
+
+def inlined_functions_keep_module_names():
+    OWN['allocs_begin'], OWN['allocs_end'] = _allocs_counter()
+    run(INLINED_LOOP, OWN)
+    return OWN['result']
+
+
+inlined_functions_keep_module_names.compiled_code = INLINED_LOOP
+
+
+# the same names bound by module code, read by functions of another module
+# (this one's) inlined into it
+class Rect:
+    def __init__(self, w, h):
+        self.w = w
+        self.h = h
+
+
+def area(s):
+    return s.w * s.h
+
+
+def make(i):
+    return area(Rect(i, 2))
+
+
+def loop(n):
+    total = 0
+    for i in range(n):
+        total = (total + make(i)) & 127
+    return total
+
+
+OTHER = {'__builtins__': builtins, 'Rect': Rect, 'area': area, 'loop': loop}
+
+
+def another_module_keeps_its_names():
+    OTHER['allocs_begin'], OTHER['allocs_end'] = _allocs_counter()
+    run(INLINED_LOOP, OTHER)
+    return OTHER['result']
+
+
+another_module_keeps_its_names.compiled_code = INLINED_LOOP
+
 CASES = [
     ('numeric_loop', [()], {}),
     ('string_loop', [()], {}),
@@ -363,4 +463,6 @@ CASES = [
      {'interpreted': 'a dict subclass\'s __setitem__ sees the stores'}),
     ('same_code_both_ways', [()],
      {}),
+    ('inlined_functions_keep_module_names', [()] * 3, {}),
+    ('another_module_keeps_its_names', [()] * 3, {}),
 ]
