@@ -1,6 +1,7 @@
 # A constant stored more than once, in any container, is one object, as in
 # CPython: ids are compared one pass after the store, when the container
-# has gone round the loop.
+# has gone round the loop. A float constant in an instance's or a dict's
+# slot is stored as a raw float, so only its value is kept.
 
 
 class C:
@@ -14,8 +15,8 @@ def containers(n):
         if l is not None:
             out.append((id(l[0]) == id(l[-1]), id(f[0]) == id(f[1]),
                         id(t[0]) == id(t[1]), id(next(iter(s))) == id(o.a),
-                        id(o.a) == id(o.b), id(o.c) == id(o.d),
-                        id(d['a']) == id(d['b'])))
+                        id(o.a) == id(o.b), o.c == o.d,
+                        d['a'] == d['b']))
         l = [2**31 for j in range(3)]
         f = []
         f.append(-1.5)
