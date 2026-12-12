@@ -1,20 +1,23 @@
 #include "frameproxy.h"
+#include "../generators.h"
+#include "genreal.h"
 
 /* A compiled frame's value shown to a frame reader (frameproxy.h).
    Forwarding is modelled on CPython's weakref.proxy
    (Objects/weakrefobject.c). */
 typedef struct proxy_s {
-    PyObject_HEAD PyObject *frame; /* the frame object read */
-    void *ret, *base;              /* where its machine frame was */
-    le_compact_t *block;           /* counted; NULL for a virtual value */
+    PyObject_HEAD le_proxy_place_t place; /* its frame; place.co held */
+    /* a body's generator, which keeps its words: the real object, or its
+       block, counted */
+    PyObject *gen;
+    le_compact_t *gen_block;
+    le_compact_t *block; /* counted; NULL for a virtual value */
     int local, depth;
     signed char path[LE_PROXY_PATH];
     PyObject *real; /* once made real */
     int dead;
-    /* on the list of proxies counting a block (le_proxy_sweep) */
+    /* on the list of proxies (le_proxy_sweep) */
     struct proxy_s *prev, *next;
-    /* on the list of proxies holding a frame (le_proxy_frame_gone) */
-    struct proxy_s *aprev, *anext;
 } proxy_t;
 
 /* one type for values that can't be called, one for those that can, so
@@ -37,60 +40,47 @@ block_real(le_compact_t *c)
     return (c->head & LE_COMPACT_TAG) && LE_COMPACT_POINTER(c->head) != 0;
 }
 
-/* The proxies holding a frame object. A frame's f_locals dict, kept on
-   the frame object, holds the proxies read from it: each proxy lets the
-   frame object go as its frame ends where that is seen
-   (le_proxy_frame_gone), else at the next sweep (le_proxy_sweep). */
-static proxy_t *anchored = NULL;
+/* Every proxy. A block's count is unseen by CPython's collector, so a
+   cycle through one (a block holding a real object that holds the proxy)
+   would never be freed: the collections that look for cycles of blocks
+   first let each proxy go of its block where it no longer needs it
+   (le_proxy_sweep). */
+static proxy_t *proxies = NULL;
 
-static void
-anchor_let_go(proxy_t *p)
-{
-    if (p->frame == NULL)
-        return;
-    if (p->aprev != NULL)
-        p->aprev->anext = p->anext;
-    else
-        anchored = p->anext;
-    if (p->anext != NULL)
-        p->anext->aprev = p->aprev;
-    p->aprev = p->anext = NULL;
-    Py_CLEAR(p->frame);
-}
-
-/* a proxy of a value of type tp (NULL: unknown) */
+/* a proxy of a value of type tp (NULL: unknown) of the frame at 'place' */
 static proxy_t *
-proxy_new(PyObject *frame, void *ret, void *base, PyTypeObject *tp)
+proxy_new(const le_proxy_place_t *place, PyTypeObject *tp)
 {
     proxy_t *p = PyObject_GC_New(proxy_t, tp != NULL && tp->tp_call != NULL
                                               ? &ProxyLocalCallable_Type
                                               : &ProxyLocal_Type);
     if (p == NULL)
         return NULL;
-    Py_INCREF(frame);
-    p->frame = frame;
-    p->ret = ret;
-    p->base = base;
+    p->place = *place;
+    Py_INCREF(place->co);
+    p->gen = NULL;
+    p->gen_block = NULL;
+    if (place->words != NULL) {
+        PyObject *g = le_gen_holder_of_words(place->words, &p->gen_block);
+        if (g != NULL) {
+            Py_INCREF(g);
+            p->gen = g;
+        }
+        else
+            Le_INCREF((uintptr_t)p->gen_block | LE_COMPACT_TAG);
+    }
     p->block = NULL;
     p->local = p->depth = 0;
     p->real = NULL;
     p->dead = 0;
-    p->prev = p->next = NULL;
-    p->aprev = NULL;
-    p->anext = anchored;
-    if (anchored != NULL)
-        anchored->aprev = p;
-    anchored = p;
+    p->prev = NULL;
+    p->next = proxies;
+    if (proxies != NULL)
+        proxies->prev = p;
+    proxies = p;
     PyObject_GC_Track(p);
     return p;
 }
-
-/* The proxies that count a block. A block's count is unseen by CPython's
-   collector, so a cycle through one (a block holding a real object that
-   holds the proxy) would never be freed: the collections that look for
-   cycles of blocks first let each proxy go of its block where it no
-   longer needs it (le_proxy_sweep). */
-static proxy_t *counting = NULL;
 
 static void
 block_let_go(proxy_t *p)
@@ -99,18 +89,46 @@ block_let_go(proxy_t *p)
     if (c == NULL)
         return;
     p->block = NULL;
-    if (p->prev != NULL)
-        p->prev->next = p->next;
-    else
-        counting = p->next;
-    if (p->next != NULL)
-        p->next->prev = p->prev;
-    p->prev = p->next = NULL;
     le_compact_drop(c);
 }
 
+/* the proxy's frame is gone, or its value real: it holds nothing of it */
+static void
+place_let_go(proxy_t *p)
+{
+    le_compact_t *c = p->gen_block;
+    p->gen_block = NULL;
+    Py_CLEAR(p->gen);
+    if (c != NULL)
+        le_compact_drop(c);
+}
+
+/* where p's frame is, its generator's words now */
+static const le_proxy_place_t *
+place_of(proxy_t *p)
+{
+    if (p->gen != NULL)
+        p->place.words = le_gen_words_of(p->gen);
+    else if (p->gen_block != NULL)
+        p->place.words =
+            p->gen_block->head == LE_COMPACT_TAG /* forgotten */
+                ? NULL
+                : le_gen_words_of(
+                      (PyObject *)((uintptr_t)p->gen_block | LE_COMPACT_TAG));
+    else
+        return p->place.words == NULL ? &p->place : NULL;
+    return p->place.words != NULL ? &p->place : NULL;
+}
+
+static bool
+place_running(proxy_t *p)
+{
+    const le_proxy_place_t *pl = place_of(p);
+    return pl != NULL && le_proxy_place_running(pl);
+}
+
 DEFINEFN PyObject *
-le_proxy_block(PyObject *frame, le_compact_t *c, void *ret, void *base)
+le_proxy_block(const le_proxy_place_t *place, le_compact_t *c)
 {
     proxy_t *p;
     if (block_real(c)) {
@@ -118,24 +136,19 @@ le_proxy_block(PyObject *frame, le_compact_t *c, void *ret, void *base)
         Py_INCREF(r);
         return r;
     }
-    if ((p = proxy_new(frame, ret, base,
-                       ((le_layout_t *)LE_COMPACT_POINTER(c->head))->tp)) ==
-        NULL)
+    if ((p = proxy_new(
+             place, ((le_layout_t *)LE_COMPACT_POINTER(c->head))->tp)) == NULL)
         return NULL;
     Le_INCREF((uintptr_t)c | LE_COMPACT_TAG);
     p->block = c;
-    p->next = counting;
-    if (counting != NULL)
-        counting->prev = p;
-    counting = p;
     return (PyObject *)p;
 }
 
 DEFINEFN PyObject *
-le_proxy_local(PyObject *frame, int local, const signed char *path, int depth,
-               void *ret, void *base, PyTypeObject *tp)
+le_proxy_local(const le_proxy_place_t *place, int local,
+               const signed char *path, int depth, PyTypeObject *tp)
 {
-    proxy_t *p = proxy_new(frame, ret, base, tp);
+    proxy_t *p = proxy_new(place, tp);
     if (p == NULL)
         return NULL;
     p->local = local;
@@ -150,7 +163,9 @@ dead(proxy_t *p)
 {
     p->dead = 1;
     block_let_go(p);
-    PyErr_Format(PyExc_ReferenceError, "Dead frame %p:%p", p->ret, p->base);
+    place_let_go(p);
+    PyErr_Format(PyExc_ReferenceError, "Dead frame %p:%p", p->place.ret,
+                 p->place.base);
     return NULL;
 }
 
@@ -166,15 +181,17 @@ proxy_real(proxy_t *p)
         return dead(p);
     if (p->block != NULL) {
         if (!block_real(p->block)) {
-            if ((p->block->head & LE_COMPACT_TAG) ||
-                !le_proxy_frame_running(p->frame))
+            if ((p->block->head & LE_COMPACT_TAG) || !place_running(p))
                 return dead(p);
-            le_proxy_frame_hand_off(p->frame);
+            le_proxy_place_hand_off(place_of(p));
         }
         r = le_compact_real(p->block);
     }
     else {
-        r = le_proxy_frame_value(p->frame, p->local, p->path, p->depth, true);
+        const le_proxy_place_t *pl = place_of(p);
+        r = pl != NULL
+                ? le_proxy_place_value(pl, p->local, p->path, p->depth, true)
+                : NULL;
         if (r == NULL && !PyErr_Occurred())
             return dead(p);
     }
@@ -182,6 +199,7 @@ proxy_real(proxy_t *p)
         return NULL;
     p->real = r;
     block_let_go(p);
+    place_let_go(p);
     return r;
 }
 
@@ -200,7 +218,7 @@ static proxy_t *viewing;
 static PyObject *
 view_wrap(le_compact_t *c)
 {
-    return le_proxy_block(viewing->frame, c, viewing->ret, viewing->base);
+    return le_proxy_block(place_of(viewing), c);
 }
 
 /* what 'p' stands for now, as a reader sees it, a new reference: the real
@@ -220,15 +238,17 @@ proxy_view(proxy_t *p)
     if (p->block != NULL) {
         if (block_real(p->block))
             return le_proxy_real((PyObject *)p);
-        if ((p->block->head & LE_COMPACT_TAG) ||
-            !le_proxy_frame_running(p->frame))
+        if ((p->block->head & LE_COMPACT_TAG) || !place_running(p))
             return dead(p);
         viewing = p;
         v = le_compact_view(p->block, view_wrap);
         viewing = was;
     }
     else {
-        v = le_proxy_frame_value(p->frame, p->local, p->path, p->depth, false);
+        const le_proxy_place_t *pl = place_of(p);
+        v = pl != NULL
+                ? le_proxy_place_value(pl, p->local, p->path, p->depth, false)
+                : NULL;
         if (v == NULL && !PyErr_Occurred())
             return dead(p);
     }
@@ -488,7 +508,7 @@ proxy_getattr(PyObject *self, PyObject *name)
         !(p->block->head & LE_COMPACT_TAG) && PyUnicode_Check(name) &&
         PyUnicode_CompareWithASCIIString(name, "__class__") == 0) {
         /* its class, which even a block with no view knows */
-        if (!le_proxy_frame_running(p->frame))
+        if (!place_running(p))
             return dead(p);
         tp = ((le_layout_t *)LE_COMPACT_POINTER(p->block->head))->tp;
         Py_INCREF(tp);
@@ -710,7 +730,7 @@ proxy_ipow(PyObject *self, PyObject *b, PyObject *c)
 static int
 proxy_traverse(PyObject *self, visitproc visit, void *arg)
 {
-    Py_VISIT(PROXY(self)->frame);
+    Py_VISIT(PROXY(self)->gen);
     Py_VISIT(PROXY(self)->real);
     return 0;
 }
@@ -718,7 +738,7 @@ proxy_traverse(PyObject *self, visitproc visit, void *arg)
 static int
 proxy_clear(PyObject *self)
 {
-    anchor_let_go(PROXY(self));
+    Py_CLEAR(PROXY(self)->gen);
     Py_CLEAR(PROXY(self)->real);
     return 0;
 }
@@ -726,40 +746,46 @@ proxy_clear(PyObject *self)
 static void
 proxy_dealloc(PyObject *self)
 {
+    proxy_t *p = PROXY(self);
     PyObject_GC_UnTrack(self);
-    block_let_go(PROXY(self));
+    if (p->prev != NULL)
+        p->prev->next = p->next;
+    else
+        proxies = p->next;
+    if (p->next != NULL)
+        p->next->prev = p->prev;
+    block_let_go(p);
+    place_let_go(p);
     proxy_clear(self);
+    Py_DECREF(p->place.co);
     PyObject_GC_Del(self);
 }
 
-/* what 'p' holds once its frame has ended, or its block made real */
+/* what 'p' holds once its block is made real, or its frame has ended */
 static void
-settle(proxy_t *p, bool ended)
+settle(proxy_t *p)
 {
+    if (p->real != NULL || p->dead ||
+        (p->block == NULL && p->gen == NULL && p->gen_block == NULL))
+        return; /* holds nothing that waits */
+    if (p->gen_block != NULL && block_real(p->gen_block)) {
+        /* the generator made real: the collector sees it held */
+        p->gen = (PyObject *)LE_COMPACT_POINTER(p->gen_block->head);
+        Py_INCREF(p->gen);
+        le_compact_drop(p->gen_block);
+        p->gen_block = NULL;
+    }
     if (p->block != NULL && block_real(p->block)) {
-        /* the real object, which the collector sees it hold */
         p->real = (PyObject *)LE_COMPACT_POINTER(p->block->head);
         Py_INCREF(p->real);
         block_let_go(p);
+        place_let_go(p);
     }
-    else if (ended ||
-             (p->block != NULL && (p->block->head & LE_COMPACT_TAG))) {
-        if (p->real == NULL)
-            p->dead = 1;
+    else if ((p->block != NULL && (p->block->head & LE_COMPACT_TAG)) ||
+             !place_running(p)) {
+        p->dead = 1;
         block_let_go(p);
-    }
-    if (ended)
-        anchor_let_go(p);
-}
-
-DEFINEFN void
-le_proxy_frame_gone(PyObject *frame)
-{
-    proxy_t *p, *next;
-    for (p = anchored; p != NULL; p = next) {
-        next = p->anext;
-        if (p->frame == frame)
-            settle(p, true);
+        place_let_go(p);
     }
 }
 
@@ -769,23 +795,17 @@ le_proxy_sweep(void)
     PyObject **held, *t, *v, *tb;
     proxy_t *p;
     Py_ssize_t n = 0, i;
-    if (counting == NULL && anchored == NULL)
+    if (proxies == NULL)
         return;
-    for (p = anchored; p != NULL; p = p->anext) n++;
-    for (p = counting; p != NULL; p = p->next) n += p->frame == NULL;
-    if ((held = PyMem_Malloc((n + 1) * sizeof(PyObject *))) == NULL)
+    for (p = proxies; p != NULL; p = p->next) n++;
+    if ((held = PyMem_Malloc(n * sizeof(PyObject *))) == NULL)
         return;
-    i = 0;
-    for (p = anchored; p != NULL; p = p->anext) held[i++] = (PyObject *)p;
-    for (p = counting; p != NULL; p = p->next)
-        if (p->frame == NULL)
-            held[i++] = (PyObject *)p;
-    for (i = 0; i < n; i++) Py_INCREF(held[i]);
-    PyErr_Fetch(&t, &v, &tb);
-    for (i = 0; i < n; i++) {
-        p = PROXY(held[i]);
-        settle(p, p->frame == NULL || !le_proxy_frame_running(p->frame));
+    for (p = proxies, i = 0; p != NULL; p = p->next, i++) {
+        Py_INCREF(p);
+        held[i] = (PyObject *)p;
     }
+    PyErr_Fetch(&t, &v, &tb);
+    for (i = 0; i < n; i++) settle(PROXY(held[i]));
     for (i = 0; i < n; i++) Py_DECREF(held[i]);
     PyMem_Free(held);
     PyErr_Restore(t, v, tb);

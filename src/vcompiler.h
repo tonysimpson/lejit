@@ -344,7 +344,7 @@ set_ct_value(CompileTimeSource s, long v)
  *     the object direct_compute_fn builds can change (an instance, a
  *     list, an iterator), so a frame read gives it as a proxy, and it is
  *     built for good only as the frame is handed to ceval, which goes on
- *     with it (Python/frames.c:le_proxy_frame_value); a return or a frame
+ *     with it (Python/frames.c:le_proxy_place_value); a return or a frame
  *     that goes on compiled can't use it.
  *
  *  long pyobject_mask

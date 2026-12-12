@@ -233,10 +233,7 @@ CASES = [
     ('writes', [(5,)], {}),
     ('read_after_use', [(5,)], {}),
     ('list_local', [(5,)], {}),
-    ('inlined', [(5,)], {
-        'leaks': 'where f_locals is a dict, an inlined frame handed to ceval '
-                 'with a snapshot keeps a reference too many to the snapshot '
-                 '(KNOWN_BUGS)'}),
+    ('inlined', [(5,)], {}),
     ('running_generator', [(5,)], {}),
     ('paused_generator', [(5,)], {}),
     ('paused_coroutine', [(5,)], {}),

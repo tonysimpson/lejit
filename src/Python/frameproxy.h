@@ -26,16 +26,32 @@
    frame is in now. */
 #define LE_PROXY_PATH 4
 
-/* le_proxy_block: block c of the frame object 'frame' read (borrowed;
-   'ret' and 'base' where its machine frame is, for the message), as a
-   reader is given it: a new proxy, or its real object where C code made
-   it real; a new reference, NULL with an exception. le_proxy_local: the
-   same for a virtual value, as above, of type tp (NULL: unknown). */
+/* Where a proxy's frame is: a compiled frame named by its machine
+   frame's frame base and return address (as the frame base word gives it,
+   before any hand-off), its level among the machine frame's (0 the
+   machine frame, then each frame inlined in it) and its code; for a
+   generator's body, by its generator's words in place of the two
+   addresses. A proxy holds no frame object, so a frame read makes no
+   cycle through the f_locals dict holding its proxies: whether the frame
+   still runs is found when the proxy is used. A later frame at exactly
+   the same place passes for it. */
+typedef struct {
+    char *base;
+    void *ret;
+    int kept;
+    PyCodeObject *co;             /* borrowed */
+    struct le_gen_words_s *words; /* a body's generator's words, or NULL */
+} le_proxy_place_t;
+
+/* le_proxy_block: block c of the frame at 'place', as a reader is given
+   it: a new proxy, or its real object where C code made it real; a new
+   reference, NULL with an exception. le_proxy_local: the same for a
+   virtual value, as above, of type tp (NULL: unknown). */
 EXTERNFN PyObject *
-le_proxy_block(PyObject *frame, le_compact_t *c, void *ret, void *base);
+le_proxy_block(const le_proxy_place_t *place, le_compact_t *c);
 EXTERNFN PyObject *
-le_proxy_local(PyObject *frame, int local, const signed char *path, int depth,
-               void *ret, void *base, PyTypeObject *tp);
+le_proxy_local(const le_proxy_place_t *place, int local,
+               const signed char *path, int depth, PyTypeObject *tp);
 /* whether o is a proxy; le_proxy_real: the real object it stands for,
    made real and its frame handed off as any use that hands off makes it,
    a new reference; NULL with an exception */
@@ -45,36 +61,29 @@ EXTERNFN PyObject *
 le_proxy_real(PyObject *o);
 EXTERNFN void
 le_proxy_init(void);
-/* the frame of the frame object 'frame' has ended, or the object is no
-   longer its running frame's: its proxies let it go, each holding the
-   real object where its value was made real, else dead. The caller holds
-   a reference to 'frame'. */
-EXTERNFN void
-le_proxy_frame_gone(PyObject *frame);
 /* le_proxy_sweep: each proxy lets go of its block where the block is
-   real (holding the real object from then on), and of its block and frame
-   object where its frame has gone: before gc.collect() and the
-   collections that look for cycles of blocks, so neither a frame object
-   whose f_locals holds its proxies nor a block holding a real object that
-   holds its proxy waits for the collector */
+   real (holding the real object from then on), or where its frame has
+   gone: before gc.collect() and the collections that look for cycles of
+   blocks, so a block holding a real object that holds its proxy doesn't
+   wait for its frame's next use */
 EXTERNFN void
 le_proxy_sweep(void);
 
-/* What frames.c gives the proxies of the frame object 'frame' read.
-   le_proxy_frame_running: whether its compiled frame still runs (or waits
-   to go on in ceval). le_proxy_frame_hand_off: that frame goes on in ceval
+/* What frames.c gives proxies of the frame at 'place'.
+   le_proxy_place_running: whether that compiled frame still runs (or
+   waits to go on in ceval). le_proxy_place_hand_off: it goes on in ceval
    after the call it waits in, or as its paused body is next resumed,
-   where it can. le_proxy_frame_value: the virtual value a proxy names, a
+   where it can. le_proxy_place_value: the virtual value a proxy names, a
    new reference: with 'real', made real, written to its local and the
-   frame handed off; else a view of it built for the reader, its
-   compact and changing parts given as proxies. NULL with no exception
-   where the frame has gone, or the value with it. */
+   frame handed off; else a view of it built for the reader, its compact
+   and changing parts given as proxies. NULL with no exception where the
+   frame has gone, or the value with it. */
 EXTERNFN bool
-le_proxy_frame_running(PyObject *frame);
+le_proxy_place_running(const le_proxy_place_t *place);
 EXTERNFN void
-le_proxy_frame_hand_off(PyObject *frame);
+le_proxy_place_hand_off(const le_proxy_place_t *place);
 EXTERNFN PyObject *
-le_proxy_frame_value(PyObject *frame, int local, const signed char *path,
-                     int depth, bool real);
+le_proxy_place_value(const le_proxy_place_t *place, int local,
+                     const signed char *path, int depth, bool real);
 
 #endif /* _FRAMEPROXY_H */

@@ -9,6 +9,10 @@
    NULL with an exception */
 EXTERNFN PyObject *
 le_gen_real_of_words(le_gen_words_t *w);
+/* what keeps the words 'w': the real generator (borrowed), or NULL and
+   in *block its compact block */
+EXTERNFN PyObject *
+le_gen_holder_of_words(le_gen_words_t *w, le_compact_t **block);
 
 #if ALL_CHECKS
 /* generators made real (le_gen_make_real), for lejit._core._stats */
