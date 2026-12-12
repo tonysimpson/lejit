@@ -6614,8 +6614,8 @@ psyco_frames_init(void)
         PyErr_Print();
 #ifdef PyFrameLocalsProxy_Check
     frame_locals_proxy_init();
-    le_proxy_init();
 #endif
+    le_proxy_init();
     frame_builtins_init();
     getset_replace(&PyFrame_Type, "f_back", &back_getset);
     generator_cpython =
