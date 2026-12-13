@@ -2894,7 +2894,9 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
             goto pyerr;
         }
         argcount = get_arguments_count(&mypo->vlocals);
-        if (held || shi.n > 0)
+        /* as a snapshot of the callee's state would say: its **kwargs
+           dict may have come in virtual */
+        if (held || shi.n > 0 || kd != NULL)
             mypo->pr.instances = 1;
 
         /* compile the function (this frees mypo) */
