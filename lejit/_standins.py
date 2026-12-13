@@ -11,9 +11,9 @@ only ifs that return. Rare paths are functions of their own.
 
 The builtins a standin reads are a copy taken when this module loads, as
 CPython's C names its types and functions directly: a program that replaces
-builtins.int doesn't change what sum() does. A loop reads the builtins and
-module values it needs as default arguments, which compiled code takes as
-constants; a global or builtin is looked up, and checked, at every load.
+builtins.int doesn't change what sum() does. Compiled code takes this
+module's globals and builtins, and its functions' code and defaults, as
+constants with no guard: nothing changes them after it loads.
 An int constant held in a local is made run-time at a loop head, so such
 values are bools or literals in the code (the C long's limits).
 """
@@ -1189,6 +1189,7 @@ def _reversed_of(seq, reversed_iterator=reversed_iterator):
 
 def _reversed_sequence(seq, type=type, len=len, _tuple=_tuple, _str=_str,
                        _bytes=_bytes, _range=_range,
+                       _range_reversed=_range.__reversed__,
                        reversed_iterator=reversed_iterator):
     tp = type(seq)
     if tp is _tuple:
@@ -1198,15 +1199,13 @@ def _reversed_sequence(seq, type=type, len=len, _tuple=_tuple, _str=_str,
     if tp is _bytes:
         return reversed_iterator(seq, len(seq), True)
     if tp is _range:
-        return seq.__reversed__()
+        return _range_reversed(seq)
     return _reversed_of(seq)
 
 
 def _reversed_call(args, kwargs, len=len, type=type, _list=_list,
                    list_reverseiterator=list_reverseiterator,
                    _reversed_sequence=_reversed_sequence):
-    # the standin's values as default arguments: each global it read would
-    # be looked up at every call
     if kwargs:
         return _builtin(_reversed, args, kwargs)
     if len(args) != 1:

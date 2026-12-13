@@ -3024,6 +3024,20 @@ load_global_cached(PsycoObject *po, PyObject *name, vinfo_t **result)
     builtins = (PyObject *)CompileTime_Get(LOC_BUILTINS->source)->value;
     if (!PyDict_CheckExact(globals) || !PyDict_CheckExact(builtins))
         return true;
+    /* a standin's globals and builtins are its module's own, set as LeJIT
+       starts and never changed: their values are constants, unguarded */
+    if (le_standin_code(po->pr.co)) {
+        PyObject *value = PyDict_GetItem(globals, name);
+        if (value == NULL)
+            value = PyDict_GetItem(builtins, name);
+        if (value != NULL) {
+            le_piece_pin(value);
+            Py_INCREF(value);
+            *result =
+                vinfo_new(CompileTime_NewSk(sk_new((long)value, SkFlagPyObj)));
+            return true;
+        }
+    }
     return load_cached(po, globals, builtins, NULL, name, result);
 }
 

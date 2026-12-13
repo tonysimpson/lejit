@@ -115,6 +115,50 @@ pmethod_get(PsycoObject *po, PyMethodDescrObject *descr, vinfo_t *obj,
     return PsycoCFunction_New(po, descr->d_method, obj);
 }
 
+/* method_descriptor's call, desc(obj, *args), where obj's type is a
+   subtype of the descriptor's d_type: the call of the method bound to
+   obj, as the descriptor's own call makes after descr_check. Anything
+   else, and a method taking its defining class, is CPython's call, as is
+   one whose count or keywords the method refuses: its message names the
+   descriptor, which the bound method's doesn't. */
+static vinfo_t *
+PsycoMethodDescr_Call(PsycoObject *po, vinfo_t *func, vinfo_t *args,
+                      vinfo_t *kw)
+{
+    PyMethodDescrObject *descr;
+    PyTypeObject *tp;
+    vinfo_t *bound, *rest, *r;
+    int flags, n = PsycoTuple_Load(args);
+    if (!is_compiletime(func->source) || n < 1)
+        goto generic;
+    descr = (PyMethodDescrObject *)CompileTime_Get(func->source)->value;
+#ifdef METH_METHOD
+    if (descr->d_method->ml_flags & METH_METHOD)
+        goto generic;
+#endif
+    flags =
+        descr->d_method->ml_flags & ~(METH_CLASS | METH_STATIC | METH_COEXIST);
+    if (!psyco_known_NULL(kw) && !(flags & METH_KEYWORDS))
+        goto generic;
+    if ((flags == METH_NOARGS && n != 1) || (flags == METH_O && n != 2))
+        goto generic;
+    tp = Psyco_NeedType(po, PsycoTuple_GET_ITEM(args, 0));
+    if (tp == NULL)
+        return NULL;
+    if (!PyType_IsSubtype(tp, PyDescr_TYPE(descr)))
+        goto generic;
+    /* the compiled code holds the descriptor, whose method this is */
+    bound =
+        PsycoCFunction_New(po, descr->d_method, PsycoTuple_GET_ITEM(args, 0));
+    rest = PsycoTuple_New(n - 1, &PsycoTuple_GET_ITEM(args, 1));
+    r = PsycoObject_Call(po, bound, rest, kw);
+    vinfo_decref(rest, po);
+    vinfo_decref(bound, po);
+    return r;
+generic:
+    return psyco_residual_call(po, PyObject_Call, func, args, kw);
+}
+
 /* getset_get: the getter through its meta, where it has one */
 static vinfo_t *
 pgetset_get(PsycoObject *po, PyGetSetDescrObject *descr, vinfo_t *obj,
@@ -135,6 +179,7 @@ psy_descrobject_init(void)
     Psyco_DefineMeta(PyGetSetDescr_Type.tp_descr_get, pgetset_get);
     Psyco_DefineMeta(PyMemberDescr_Type.tp_descr_get, member_get);
     Psyco_DefineMeta(PyMethodDescr_Type.tp_descr_get, pmethod_get);
+    Psyco_DefineCallMeta(&PyMethodDescr_Type, PsycoMethodDescr_Call);
 #ifdef METH_METHOD
     /* a bound method holds the pending one's descriptor and obj */
     INIT_SVIRTUAL_NOCALL(psyco_pending_cmethod, compute_pending_cmethod, 1);
