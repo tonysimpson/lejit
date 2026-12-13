@@ -11,20 +11,20 @@
  * reserves memory for its real object from the same allocator, not
  * initialised and unknown to the collector, and the address its object
  * will have there is its id (compact.c:le_compact_address). Making it
- * real has CPython build the object in that memory, through a hook on the
- * object allocator put in at start-up: armed with the reservation, its
- * next allocation of the object's size on this thread is given it; every
- * other allocation and free passes to the allocator under it. Taking a
- * real object back to a block keeps its memory as the block's reservation
- * the same way: armed with it, the hook leaves its next free undone.
- *
- * tracemalloc.stop() puts back the allocator tracemalloc found when it
- * started. Where it traced when LeJIT started, that is the one under the
- * hook, which would take the hook out for good; so the hook is then put
- * in only while armed, over whatever allocator is in then.
+ * real has CPython build the object in that memory, through a hook put
+ * over the object allocator in place then, only while it is armed with the
+ * reservation: its next allocation of the object's size on this thread is
+ * given it; every other allocation and free passes to the allocator under
+ * it. Taking a real object back to a block keeps its memory as the
+ * block's reservation the same way: armed with it, the hook leaves its
+ * next free undone. Out of those times CPython's allocations pay nothing.
+ * The hook is over tracemalloc's, where it traces, so it tells tracemalloc
+ * of the memory it gives and of the free it leaves undone, as the
+ * allocator under it would have.
+ * Another thread that allocates while the hook is in (another
+ * interpreter's, with a GIL of its own) passes through it.
  */
 #include "blockmem.h"
-#include "codemanager.h"
 
 static le_block_class_t *classes = NULL;
 
@@ -84,12 +84,14 @@ le_reserve_free(void *p)
 
 /*** The hook ***/
 
-/* what the hook passes allocations to */
+/* what the hook passes allocations to; the armings open, on every
+   thread; 'stuck': the hook stays in for good, as something was put over
+   it while it was in */
 static PyMemAllocatorEx under;
-/* tracemalloc traced at start-up: the hook is in only while armed, by
-   'arms' armings */
-static bool traced_at_start = false;
 static int arms = 0;
+/* tracemalloc's domain for PyMem and PyObject blocks */
+#define LE_TRACEMALLOC_DOMAIN 0
+static bool stuck = false;
 
 /* what is armed on this thread: 'size' SIZE_MAX, which the allocator is
    never asked for, where nothing is; 'given' whether it was */
@@ -104,6 +106,7 @@ hook_malloc(void *ctx, size_t size)
     if (__builtin_expect(size == armed.size, 0)) {
         armed.size = SIZE_MAX;
         armed.given = true;
+        PyTraceMalloc_Track(LE_TRACEMALLOC_DOMAIN, (uintptr_t)armed.at, size);
         return armed.at;
     }
     return under.malloc(under.ctx, size);
@@ -131,42 +134,37 @@ hook_free(void *ctx, void *ptr)
     if (__builtin_expect(ptr == keep && ptr != NULL, 0)) {
         keep = NULL;
         kept = true;
+        PyTraceMalloc_Untrack(LE_TRACEMALLOC_DOMAIN, (uintptr_t)ptr);
         return;
     }
     under.free(under.ctx, ptr);
 }
 
-static void
-hook_in(void)
+/* an arming begins: the hook in over the allocator in place, where it
+   isn't */
+static inline void
+arm_begin(void)
 {
     PyMemAllocatorEx hook = {NULL, hook_malloc, hook_calloc, hook_realloc,
                              hook_free};
+    if (arms++ > 0 || stuck)
+        return;
     PyMem_GetAllocator(PYMEM_DOMAIN_OBJ, &under);
     PyMem_SetAllocator(PYMEM_DOMAIN_OBJ, &hook);
 }
 
-/* an arming begins: the hook in, where it is in only while armed */
-static inline void
-arm_begin(void)
-{
-    if (traced_at_start && arms++ == 0)
-        hook_in();
-}
-
-/* an arming ends: the hook out, where it is in only while armed; where
-   something was put over it meanwhile, it stays in for good, as where
-   tracemalloc didn't trace at start-up */
+/* an arming ends: the hook out, where it is the last open */
 static inline void
 arm_end(void)
 {
     PyMemAllocatorEx now;
-    if (!traced_at_start || --arms > 0)
+    if (--arms > 0 || stuck)
         return;
     PyMem_GetAllocator(PYMEM_DOMAIN_OBJ, &now);
     if (now.malloc == hook_malloc)
         PyMem_SetAllocator(PYMEM_DOMAIN_OBJ, &under);
     else
-        traced_at_start = false;
+        stuck = true;
 }
 
 DEFINEFN le_armed_t
@@ -209,9 +207,4 @@ DEFINEFN void
 le_blockmem_init(void)
 {
     PyMem_GetAllocator(PYMEM_DOMAIN_OBJ, &found);
-    traced_at_start = le_tracemalloc_tracing() != 0;
-    if (traced_at_start)
-        return;
-    hook_in();
-    le_untraced_object_allocator_changed();
 }

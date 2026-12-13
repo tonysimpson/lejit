@@ -560,10 +560,6 @@ EXTERNFN void
 le_untraced_begin(void);
 EXTERNFN void
 le_untraced_end(void);
-/* told the object allocator under tracemalloc's place changed, while it
-   doesn't trace (blockmem.c's hook put in) */
-EXTERNFN void
-le_untraced_object_allocator_changed(void);
 /* 1 if tracemalloc traces, 0 if not, -1 if that can't be told; may call
    Python */
 EXTERNFN int
