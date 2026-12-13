@@ -462,6 +462,7 @@ psyco_duplicate(PsycoObject *po)
     result->mp_serial = po->mp_serial;
     result->loop_from = po->loop_from;
     result->loop_passes = po->loop_passes;
+    result->block_mp = po->block_mp;
     result->code = po->code;
     result->codelimit = po->codelimit;
     pyc_data_duplicate(&result->pr, &po->pr);
@@ -477,6 +478,7 @@ PsycoObject_Delete(PsycoObject *po)
 #if LE_CODESTATS
     psyco_codestats_delete(po);
 #endif
+    psyco_block_code_count(po);
     pyc_data_release(&po->pr);
     deallocate_array(&po->vlocals, NULL);
     PyMem_FREE(po);
@@ -1123,30 +1125,70 @@ cs_state(PsycoObject *po)
 }
 #endif
 
-/* The cap per merge point: once this many
-   blocks have been compiled at a merge point, a state that matches none of
-   them is generalised (dispatcher.c:psyco_forget_values) and compared
-   again, so it joins a general block instead of starting one more. The
-   count changes over time, but a respawn replay never passes a merge
-   point: it starts from the snapshot of the block, taken after this
-   decision, and the generalisation emits no respawn point. 0 disables.
-   A loop that steps a generator compiled into it has a copy for each place
-   the generator can pause at (psyfunc.c:psyco_gen_inline_yield), so its
-   cap is this many per place. */
+/* The cap per merge point: once MP_BLOCKS_KEPT blocks have been compiled
+   there and they have written MP_CODE_PER_INSTR bytes of machine code for
+   each instruction of the code it is in, or once MP_BLOCK_CAP blocks have,
+   a state that matches none
+   of them is generalised (dispatcher.c:psyco_forget_values) and compared
+   again, so it joins a general block instead of starting one more. So a
+   loop whose versions are small keeps more of them than one whose versions
+   are big, but never fewer than MP_BLOCKS_KEPT. The code counted is what the
+   main loop writes from the block's start until the next merge point, the code
+   compiled later from its pauses and promotions included
+   (psyco_block_code_count). Both change over time, but a respawn replay never
+   passes a merge point: it starts from the snapshot of the block, taken after
+   this decision, and the generalisation emits no respawn point. A replay's
+   code is not counted. MP_BLOCK_CAP 0 disables the cap, MP_CODE_PER_INSTR 0
+   the budget. A loop that steps a generator compiled into it has a copy for
+   each place the generator can pause at (psyfunc.c:psyco_gen_inline_yield), so
+   its cap and budget are this many per place. */
 #ifndef MP_BLOCK_CAP
-#define MP_BLOCK_CAP 6
+#define MP_BLOCK_CAP 32
 #endif
-static int
-mp_cap(mergepoint_t *mp)
+/* inlined bodies count in the bytes but not in the instructions */
+#ifndef MP_BLOCKS_KEPT
+#define MP_BLOCKS_KEPT 6
+#endif
+#ifndef MP_CODE_PER_INSTR
+#define MP_CODE_PER_INSTR 64
+#endif
+static bool
+mp_full(mergepoint_t *mp)
 {
-    return mp->places > 1 ? MP_BLOCK_CAP * mp->places : MP_BLOCK_CAP;
+    long places = mp->places > 1 ? mp->places : 1;
+    return mp->blocks >= MP_BLOCK_CAP * places ||
+           (MP_CODE_PER_INSTR > 0 && mp->blocks >= MP_BLOCKS_KEPT * places &&
+            mp->code_bytes >= MP_CODE_PER_INSTR * places * mp->code_instrs);
 }
 
 DEFINEFN bool
 mp_capped(mergepoint_t *mp)
 {
-    return MP_BLOCK_CAP > 0 && mp != NULL && !mp->uncapped &&
-           mp->blocks >= mp_cap(mp);
+    return MP_BLOCK_CAP > 0 && mp != NULL && !mp->uncapped && mp_full(mp);
+}
+
+/* blocks made from now on make dead virtual locals real at 'mp'
+   (dispatcher.c:psyco_make_dead_virtuals_real), once it is full */
+static void
+mp_note_full(mergepoint_t *mp)
+{
+    if (mp->real_from == 0 && mp_full(mp))
+        mp->real_from = psyco_next_serial + 1;
+}
+
+DEFINEFN void
+psyco_block_code_count(PsycoObject *po)
+{
+    mergepoint_t *mp = po->block_mp;
+    if (po->block_mark != NULL && mp != NULL && !is_respawning(po)) {
+        long n = (char *)po->code - (char *)po->block_mark;
+        /* nothing, where the code went on elsewhere uncounted */
+        if (n > 0 && n < BLOCK_CODE_STEP_MAX) {
+            mp->code_bytes += n;
+            mp_note_full(mp);
+        }
+    }
+    po->block_mark = NULL;
 }
 
 /* whether 'a', at nesting 'depth', holds a compact block, other than
@@ -1205,10 +1247,13 @@ mp_new_block(PsycoObject *po, mergepoint_t *mp, bool unrolled)
     if (mp == NULL)
         return;
     places = psyco_gen_inline_places_here(po);
-    if (places > mp->places && mp->blocks < mp_cap(mp))
+    if (places > mp->places && !mp_full(mp))
         mp->places = places;
     if (!unrolled)
         mp->blocks++;
+    /* the code from here is this block's; an unrolled pass's counts to
+       no merge point, as its block doesn't */
+    po->block_mp = unrolled ? NULL : mp;
     po->loop_passes = unrolled ? po->loop_passes + 1 : 0;
     po->loop_from = mp->loop_head ? mp : NULL;
     for (i = 0; i < le_code_nlocals(po->pr.co) && i < 64; i++)
@@ -1217,10 +1262,7 @@ mp_new_block(PsycoObject *po, mergepoint_t *mp, bool unrolled)
             mp->compact_locals |= (uint64_t)1 << i;
     if (!mp->compact_inner && holds_inner_compact(po, &po->vlocals, 0))
         mp->compact_inner = true;
-    /* blocks made from now on make dead virtual locals real here
-       (dispatcher.c:psyco_make_dead_virtuals_real) */
-    if (mp->blocks == mp_cap(mp) && mp->real_from == 0)
-        mp->real_from = psyco_next_serial + 1;
+    mp_note_full(mp);
     po->mp_serial = po->respawn_proxy->serial;
 #if LE_CODESTATS
     cs_state(po);
@@ -1236,6 +1278,8 @@ psyco_compile(PsycoObject *po, mergepoint_t *mp, bool continue_compilation)
 {
     vcompatible_t *cmp;
     bool unroll;
+    /* the code before the merge point is counted to the block it is in */
+    psyco_block_code_count(po);
     XMM_FVAL_FORGET(po);
     if (mp != NULL)
         pyc_merge_state(po);

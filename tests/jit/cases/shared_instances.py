@@ -309,8 +309,9 @@ LINES = []
 
 
 def tracer(frame, event, arg):
-    if frame.f_code is traced.__code__:
-        LINES.append((event, frame.f_lineno - traced.__code__.co_firstlineno))
+    co = frame.f_code
+    if co is traced.__code__ or co is write_traced.__code__:
+        LINES.append((co.co_name, event, frame.f_lineno - co.co_firstlineno))
     return tracer
 
 
@@ -338,6 +339,291 @@ def tracing(n):
     return out, seen
 
 
+
+# Step 2: a callee's stores into attributes a shared instance has keep it
+# virtual; the new values come back with the return. The caller, an
+# exception's path, escapes, nested and recursive writers, frame reads,
+# finalisers, collections, tracers and class changes all see them.
+
+
+@not_inlined
+def move(p, dx, dy):
+    p.x = p.x + dx
+    p.y = p.y + dy
+
+
+@not_inlined
+def retype(p, how):
+    if how == 0:
+        p.x = 1.5
+    elif how == 1:
+        p.x = 'text'
+    elif how == 2:
+        p.x = None
+    elif how == 3:
+        p.x = (p.y, 2)
+    elif how == 4:
+        p.x = P(how, -how)
+    else:
+        p.x = [how]
+    return p.y
+
+
+@not_inlined
+def swap_two(p, q):
+    p.x, q.x = q.x, p.x
+    return p.y + q.y
+
+
+@not_inlined
+def bump_twice(p, q):
+    p.x += 1
+    q.x += 10
+    return p.x
+
+
+def writes_seen(n):
+    out = []
+    for i in range(n):
+        p = P(i, 3)
+        move(p, 1, 2)
+        out.append((p.x, p.y))
+        for how in range(6):
+            p = P(i, how)
+            r = retype(p, how)
+            x = p.x
+            out.append((r, type(x).__name__,
+                        (x.x, x.y) if isinstance(x, P) else x))
+        p, q = P(i, 1), P(-i, 2)
+        out.append((swap_two(p, q), p.x, q.x))
+        out.append((bump_twice(p, p), p.x))
+    return out
+
+
+@not_inlined
+def count_up(p, k):
+    for j in range(k):
+        p.x += j
+    return p.x
+
+
+@not_inlined
+def maybe_write(p, on):
+    if on:
+        p.y = -p.y
+    return p.x
+
+
+def writes_branches(n):
+    out = []
+    for i in range(n):
+        p = P(i, 1)
+        r = count_up(p, i % 4)
+        q = P(i, i)
+        s = maybe_write(q, i % 2)
+        out.append((r, p.x, s, q.y))
+    return out
+
+
+@not_inlined
+def write_fail(p, how):
+    p.x = p.x * 2
+    if how:
+        p.y = 'late'
+    raise ValueError(p.x)
+
+
+def writes_raised(n):
+    out = []
+    for i in range(n):
+        p = P(i, 7)
+        try:
+            write_fail(p, i % 2)
+        except ValueError as e:
+            out.append((e.args[0], p.x, p.y))
+    return out
+
+
+@not_inlined
+def write_keep(p, v):
+    p.x = v
+    KEPT.append(p)
+    p.y = v + 1
+    return p.x
+
+
+def writes_escape(n):
+    del KEPT[:]
+    out = []
+    for i in range(n):
+        p = P(i, 0)
+        r = write_keep(p, i * 3)
+        out.append((r, KEPT[-1] is p, p.x, p.y, KEPT[-1].y))
+    del KEPT[:]
+    return out
+
+
+@not_inlined
+def inner_write(p, v):
+    p.x = v
+    return p.y
+
+
+@not_inlined
+def outer_write(p, v):
+    p.y = v
+    a = inner_write(p, v + 1)
+    p.y = p.y + p.x
+    b = inner_write(p, v + 2)
+    return a, b
+
+
+@not_inlined
+def down_write(p, k):
+    if k == 0:
+        return p.x
+    p.x = p.x + k
+    r = down_write(p, k - 1)
+    p.y = p.y + r
+    return r
+
+
+def writes_nested(n):
+    out = []
+    for i in range(n):
+        p = P(i, 0)
+        r = outer_write(p, i)
+        out.append((r, p.x, p.y))
+        q = P(i, 1)
+        out.append((down_write(q, 3), q.x, q.y))
+    return out
+
+
+@not_inlined
+def write_look(p, k):
+    p.x = k
+    f = sys._getframe(1)
+    seen = f.f_locals['p'].x
+    p.y = k * 2
+    return seen
+
+
+def writes_frames(n):
+    out = []
+    for i in range(n):
+        p = P(-i, 'p')
+        r = write_look(p, i)
+        out.append((r, p.x, p.y, sys._getframe().f_locals['p'].y))
+    return out
+
+
+@not_inlined
+def write_drops(p, k):
+    v = Noisy(k)
+    p.x = k * 5
+    del v
+    return p.x
+
+
+@not_inlined
+def write_drops_unknown(p, held, k):
+    v = held.pop()
+    p.x = k * 9
+    del v
+    return p.x
+
+
+@not_inlined
+def write_collects(p, k):
+    p.x = k * 7
+    gc.collect()
+    return p.x
+
+
+def writes_finalisers(n):
+    del DIED[:]
+    out = []
+    for i in range(n):
+        p = P(i, 1)
+        out.append((write_drops(p, i), p.x))
+        p = P(i, 3)
+        out.append((write_drops_unknown(p, [Noisy(-i)], i), p.x))
+        p = P(i, 2)
+        out.append((write_collects(p, i), p.x))
+    seen = list(DIED)
+    del DIED[:]
+    return out, seen
+
+
+class Old:
+    def __init__(self, k):
+        self.k = k
+
+    def __del__(self):
+        DIED.append(('old', self.k))
+
+
+@not_inlined
+def replace_old(p, k):
+    p.x = k
+    DIED.append(('stored', k))
+    return k
+
+
+def writes_old_value(n):
+    del DIED[:]
+    for i in range(n):
+        p = P(Old(i), 0)
+        replace_old(p, i)
+        DIED.append(('back', p.x))
+    seen = list(DIED)
+    del DIED[:]
+    return seen
+
+
+@not_inlined
+def write_recast(p):
+    p.x = p.x + 1
+    p.__class__ = Q
+    p.y = 'after'
+    return p.x
+
+
+def writes_class_change(n):
+    out = []
+    for i in range(n):
+        p = P(i, 2)
+        r = write_recast(p)
+        out.append((r, type(p).__name__, p.x, p.y))
+    return out
+
+
+@not_inlined
+def write_traces(p):
+    p.x = p.x + 1
+    sys._getframe(1).f_trace = tracer
+    sys.settrace(tracer)
+    p.y = p.y + 1
+    return p.x
+
+
+def write_traced(i):
+    p = P(i, 4)
+    x = write_traces(p)
+    y = p.y + x
+    p.x = y
+    sys.settrace(None)
+    return p.x, y
+
+
+def writes_tracing(n):
+    del LINES[:]
+    out = [write_traced(i) for i in range(n)]
+    seen = list(LINES)
+    del LINES[:]
+    return out, seen
+
+
 CASES = [
     ('read_only', "[(30,)]", {}),
     ('callee_writes', "[(30,)]", {}),
@@ -350,4 +636,17 @@ CASES = [
     ('finalisers', "[(10,)]", {}),
     ('class_changes', "[(10,)]", {}),
     ('tracing', "[(5,)]", {}),
+    ('writes_seen', "[(20,)]", {}),
+    ('writes_branches', "[(20,)]", {}),
+    ('writes_raised', "[(20,)]", {}),
+    ('writes_escape', "[(20,)]", {}),
+    ('writes_nested', "[(20,)]", {}),
+    ('writes_frames', "[(10,)]", {}),
+    ('writes_finalisers', "[(10,)]", {}),
+    ('writes_old_value', "[(10,)]",
+     {'xfail': "The value a callee's store replaces in a shared instance "
+               "is let go of when the call returns, not at the store: the "
+               "caller holds it until then"}),
+    ('writes_class_change', "[(10,)]", {}),
+    ('writes_tracing', "[(5,)]", {}),
 ]

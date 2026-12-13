@@ -2,7 +2,7 @@
    counters and what it made of a code object. Only checked builds
    (LEJIT_DEV_TRACE=1) have them, and the code size counts only codestats
    builds (LEJIT_DEV_CODESTATS=1). lejit.c adds them to the module. */
-#include "arenas.h"
+#include "blockmem.h"
 #include "Python/frames.h"
 #include "eval_hook.h"
 #include "segments.h"
@@ -330,6 +330,44 @@ le_merge_blocks(PyObject *self, PyObject *args)
     return result;
 }
 
+/* for tests: {bytecode offset: (blocks, bytes of machine code they wrote,
+   whether the merge point is past its cap or budget)} at each merge point
+   of 'co' that has blocks (vcompiler.c:mp_capped), or None if the code
+   isn't compiled */
+static PyObject *
+le_merge_capped(PyObject *self, PyObject *co)
+{
+    co_report_t *mps;
+    mergepoint_t *mp;
+    PyObject *result;
+    allocs_asked++;
+    if (!PyCode_Check(co)) {
+        PyErr_SetString(PyExc_TypeError,
+                        "_merge_capped() needs a code object");
+        return NULL;
+    }
+    if (le_not_set_up("_merge_capped"))
+        return NULL;
+    mps = psyco_get_merge_points((PyCodeObject *)co);
+    if (mps == NULL)
+        Py_RETURN_NONE;
+    result = PyDict_New();
+    for (mp = psyco_first_merge_point(mps);
+         result != NULL && mp->bytecode_position >= 0; mp++) {
+        PyObject *key, *v;
+        if (mp->blocks == 0)
+            continue;
+        key = PyLong_FromLong(mp->bytecode_position);
+        v = Py_BuildValue("(ilO)", mp->blocks, mp->code_bytes,
+                          mp_capped(mp) ? Py_True : Py_False);
+        if (key == NULL || v == NULL || PyDict_SetItem(result, key, v) < 0)
+            Py_CLEAR(result);
+        Py_XDECREF(key);
+        Py_XDECREF(v);
+    }
+    return result;
+}
+
 /* for tests: would calls to this code be inlined? */
 static PyObject *
 le_inlinable(PyObject *self, PyObject *co)
@@ -449,9 +487,7 @@ le_unreadied_iter(long n, int typed)
 }
 
 /* For tests/jit: counts the object allocator's allocations (PyObject_Malloc,
-   _Calloc, and _Realloc of NULL) made outside compiles, but for a block's
-   real object made in its twin (arenas.c:le_twin_arm), whose place the
-   block already had, from
+   _Calloc, and _Realloc of NULL) made outside compiles, from
    le_allocs_begin to le_allocs_end. They are plain C functions, called
    through ctypes, so a run without LeJIT counts the same way without
    importing lejit. */
@@ -463,7 +499,7 @@ static void *
 allocs_malloc(void *ctx, size_t size)
 {
     void *p = allocs_under.malloc(allocs_under.ctx, size);
-    allocs_made += le_compiler()->depth == 0 && !le_twin_handed(p);
+    allocs_made += le_compiler()->depth == 0;
     return p;
 }
 
@@ -514,14 +550,6 @@ le_allocs_end(void)
     PyMem_SetAllocator(PYMEM_DOMAIN_OBJ, &allocs_under);
     allocs_on = false;
     return allocs_made;
-}
-
-/* the objects in LeJIT's twins, which sys.getallocatedblocks doesn't
-   count, for tests/jit's leak check; 0 without LeJIT */
-LE_EXPORTED long
-le_twins_count(void)
-{
-    return le_twins_live;
 }
 
 /* the calls to lejit._core's test functions since le_allocs_begin */
@@ -804,6 +832,8 @@ DEFINEVAR PyMethodDef le_testing_methods[] = {
     {"_merge_blocks", le_merge_blocks, METH_VARARGS,
      "{offset: blocks compiled} at each merge point with any, or None;\n"
      "with a caller, the most at its call sites that inlined the code."},
+    {"_merge_capped", le_merge_capped, METH_O,
+     "Blocks, their code bytes and whether past the cap, per merge point."},
     {"_inlinable", le_inlinable, METH_O,
      "True if calls to this code object are inlined."},
     {"_not_inlined", le_not_inlined, METH_O,

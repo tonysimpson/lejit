@@ -1095,6 +1095,7 @@ PsycoCtypes_Call(PsycoObject *po, PyTypeObject *tp, vinfo_t *vf,
     vinfo_t *w[MAX_ARGS], *vptr, *vfn, *vts, *r;
     char tags[MAX_ARGS + 1];
     int n, i, nints = 0, ok;
+    bool held;
     long lflags;
     Py_ssize_t rlength = 0;
     ctype_t rt = {K_NONE, 0, false}, at[MAX_ARGS];
@@ -1251,8 +1252,9 @@ PsycoCtypes_Call(PsycoObject *po, PyTypeObject *tp, vinfo_t *vf,
         goto fail;
 
     /* the GIL released around the call, as ctypes releases it */
-    vts = le_gil_release_call(po);
+    vts = le_gil_release_call(po, &held);
     if (vts == NULL) {
+        le_gil_take_call(po, NULL, held);
         vinfo_decref(vfn, po);
         goto fail;
     }
@@ -1303,7 +1305,8 @@ PsycoCtypes_Call(PsycoObject *po, PyTypeObject *tp, vinfo_t *vf,
     vinfo_decref(vfn, po);
     for (i = 0; i < n; i++) vinfo_decref(w[i], po);
     n = 0;
-    if (r == NULL || !le_gil_take_call(po, vts)) {
+    if (r == NULL || !le_gil_take_call(po, vts, held)) {
+        le_gil_take_call(po, NULL, held);
         if (r != NULL && r != VINFO_OK)
             vinfo_decref(r, po);
         vinfo_decref(vts, po);

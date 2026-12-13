@@ -14,10 +14,14 @@
    (Objects/pobject.c, the block's word as a run-time value of
    le_block_type) or C code holding it, as an object's reference count is.
    At zero it is freed (le_block_dealloc), in the order CPython's deallocs
-   would take it apart. */
+   would take it apart. 'id' is the block's id (le_compact_address): 0
+   until its first id() reserves its real object's memory, then the
+   address the object has there; once made real, its class
+   (blockmem.h), which the freed block goes back to. */
 typedef struct {
     uintptr_t head;
     uintptr_t meta;
+    uintptr_t id;
     uintptr_t slots[];
 } le_compact_t;
 #if ALL_CHECKS
@@ -161,10 +165,11 @@ le_format_join(int a, int b)
    maybe-unset slots as set ones (a slot that is unset at run time is
    skipped), one made maybe unset that way last.
 
-   'cls' is the class of arena its blocks are cut from (arenas.h), set
-   as one is first made (le_layout_class). A compact tuple's layout has
-   'tp' &PyTuple_Type and a slot for
-   each item, in order (Objects/pobject.c:tuple_compact). 'raw' is a
+   'cls' is the class its blocks come from (blockmem.h). 'rsize' is what the
+   allocation of its real object asks for, which an id reserves, and 'presize'
+   how far into that the object starts; 'rsize' is 0 where an id makes the
+   block real first. A compact tuple's layout has 'tp' &PyTuple_Type and a slot
+   for each item, in order (Objects/pobject.c:tuple_compact). 'raw' is a
    block's size in words where it holds no reference (no object slot, no
    variable part), else 0: compiled code frees such a block
    with nothing to walk. A block of a layout with 'ops' (le_layout_words)
@@ -191,7 +196,7 @@ typedef struct {
     uintptr_t order;
     uintptr_t raw;
     le_block_class_t *cls;
-    size_t presize; /* how far into its twin its real object starts */
+    size_t rsize, presize;
     unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
     bool deprecated; /* its class's formats are wider now */
     bool objects;    /* whether a slot of the fixed part holds a reference */
@@ -224,12 +229,12 @@ typedef struct {
    (the face). 'slots': the fixed part's slots are the object's parts
    (instances, tuples), not the engine's own words (a list's size, a
    set's table). 'backwards': CPython's dealloc lets go of the parts last
-   to first. 'movable': a face that isn't in its block's twin, as CPython
-   took it from a free list, may be moved there as it is made (no part of
-   it points into it). 'var': what its variable part is (LE_VAR_...). face: the
-   real object of block c, empty, with room for its parts; NULL with an
-   exception. put: 'value', a reference, taken, given to the face as part i (a
-   slot, or an item); 0, or -1 with an exception. done: after every part is
+   to first. 'movable': a face that isn't in its block's reservation, as
+   CPython took it from a free list, may be moved there as it is made (no
+   part of it points into it). 'var': what its variable part is (LE_VAR_...).
+   face: the real object of block c, empty, with room for its parts; NULL with
+   an exception. put: 'value', a reference, taken, given to the face as part i
+   (a slot, or an item); 0, or -1 with an exception. done: after every part is
    put. fill: where the type fills its face its own way (a set: its table), in
    place of put. check: what checked builds check beyond the words. */
 /* A variable part: none; a list's items (le_compact_list_t), in an
@@ -267,6 +272,7 @@ struct le_storage_s {
 typedef struct {
     uintptr_t head;
     uintptr_t meta;
+    uintptr_t id;
     Py_ssize_t size;
     Py_ssize_t allocated;
     union {
@@ -291,13 +297,13 @@ enum {
    empty entry's hash is -1. Its layout's 'order' says what its keys are
    (LE_SET_OBJECTS). Ints: each key an int kept as its C long, with its
    hash; a deleted entry is hash 0, key 1, which no int has. Where a key
-   is the id() of a compact instance, 'ids' (NULL until one is) is 1 at
-   the key's index, so that reading it gives an id int, and making the
-   set real makes the instance at that address real first, where still
-   alive; neither holds a reference, and neither is scanned by the
-   collector. Objects: each key a real object, which the block holds a
-   reference to, or a compact block with the low bit set, counted; a
-   deleted entry is hash 0, key 0. */
+   is the id() of a compact instance, 'ids' (NULL until one is) holds
+   its block at the key's index, so that reading it gives an id int, and
+   making the set real makes that block real first, where it is still
+   the one of that id (le_compact_id_real); neither holds a reference,
+   and neither is scanned by the collector. Objects: each key a real object,
+   which the block holds a reference to, or a compact block with the low bit
+   set, counted; a deleted entry is hash 0, key 0. */
 typedef struct {
     Py_hash_t hash;
     uintptr_t key;
@@ -305,6 +311,7 @@ typedef struct {
 typedef struct {
     uintptr_t head;
     uintptr_t meta;
+    uintptr_t id;
     Py_ssize_t used;
     Py_ssize_t fill;
     size_t mask;
@@ -442,11 +449,9 @@ EXTERNFN le_layout_t *
 le_layout_function(PyObject *co, Py_ssize_t nslots,
                    const unsigned char *kinds);
 /* le_compact_address: block c's id, the address its object has, or will
-   have once real, in its twin (arenas.h); 0 where it has none.
-   le_layout_class: layout l's 'cls', found where it isn't yet; NULL with a
-   MemoryError. */
-EXTERNFN le_block_class_t *
-le_layout_class(le_layout_t *l);
+   have once real: its reservation, made at the first call (blockmem.h);
+   0 where its layout has none ('rsize' 0) or there is no memory, with no
+   exception set: the caller makes it real instead. */
 /* le_layout_words: the layout of tp's blocks of 'nwords' words after the
    head and meta, laid out as 'ops' says; NULL with a MemoryError.
    le_compact_made_real: block c, of such a layout, now forwards to its
@@ -470,23 +475,18 @@ EXTERNFN void
 le_compact_release(le_compact_t *c);
 EXTERNFN uintptr_t
 le_compact_address(le_compact_t *c);
-/* le_compact_id_real: the block whose id is 'id', where one is alive and
-   not real, made real, so that C code reading the address finds its
-   object; 0, or -1 with an exception */
+/* le_compact_id_real: block c, which id 'id' was taken of, made real
+   where it is still alive, not real, and of that id, so that C code
+   reading the address finds its object. c may have been freed since:
+   blocks are never given back (blockmem.h), and a freed one's id is 0.
+   0, or -1 with an exception. */
 EXTERNFN int
-le_compact_id_real(uintptr_t id);
+le_compact_id_real(uintptr_t id, le_compact_t *c);
 EXTERNFN le_compact_t *
 LeBlock_New(le_layout_t *layout);
-/* LeBlock_Take: the block at the place of real object o, which is in the
-   twin of a place of layout's class (arenas.h:le_twin_block), born as
-   LeBlock_New's are, the place now the block's: the caller fills its
-   words, then frees o at once; NULL, with no exception set, where o isn't
-   in such a twin or there is no memory. */
-EXTERNFN le_compact_t *
-LeBlock_Take(le_layout_t *layout, PyObject *o);
 /* What compiled code reads to make a block as LeBlock_New does where
    one of its class is free (x64/ipyencoding.c:psyco_compact_new): the
-   class's free blocks (arenas.h), and the list of blocks not made real
+   class's free blocks (blockmem.h), and the list of blocks not made real
    (le_compact_blocks).
    The list is there so that the cycle finder finds every block: those
    from 'young' on were made since the finder last looked, and 'at_whole'
@@ -601,7 +601,8 @@ le_list_call_with(PyObject *fn, le_compact_list_t *c, PyObject *arg);
    of objects ([2], [3]), NULL where sets are not made compact (CPython's
    table wasn't recognised at start-up). le_set_new: an empty one of
    'layout'; NULL with a MemoryError. Of a set of ints: le_set_add: key
-   (its hash 'hash') added, marked an id where 'id' is 1; 0, or -1 with a
+   (its hash 'hash') added, marked an id of block 'id' where that isn't 0;
+   0, or -1 with a
    MemoryError. le_set_lookup: whether c holds key. le_set_discard_int:
    key taken out; whether it was there. le_long_hash: hash() of the int of
    value v. le_set_next: the index of c's first live entry from i, or -1.

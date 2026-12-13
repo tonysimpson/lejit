@@ -966,6 +966,11 @@ struct PsycoObject_s {
        that block (vcompiler.c:loop_unrolls) */
     mergepoint_t *loop_from;
     int loop_passes;
+    /* the merge point whose block the code being written belongs to, or
+       NULL, and where that code's bytes not yet counted to it begin, or
+       NULL (vcompiler.c:psyco_block_code_count) */
+    mergepoint_t *block_mp;
+    code_t *block_mark;
     /* the merge point being reached is reached from before it, not by a
        backward jump (pycompiler.c); 0 where not known */
     char loop_entry;
@@ -1064,9 +1069,17 @@ vinfo_move(PsycoObject *po, vinfo_t *vtarget, vinfo_t *vsource);
 EXTERNFN code_t *
 psyco_compile(PsycoObject *po, mergepoint_t *mp, bool continue_compilation);
 
-/* whether 'mp' has compiled as many blocks as its cap */
+/* whether 'mp' has compiled as many blocks as its cap, or as much code as
+   its budget (vcompiler.c) */
 EXTERNFN bool
 mp_capped(mergepoint_t *mp);
+/* counts the code written since 'po->block_mark' to the merge point of the
+   block it belongs to, and clears the mark: the main loop marks each
+   instruction's start, and the code goes on elsewhere at a merge point,
+   a pause and a jump to a new extent */
+#define BLOCK_CODE_STEP_MAX 65536
+EXTERNFN void
+psyco_block_code_count(PsycoObject *po);
 
 /* Conditional compilation: the state 'po' is compiled to be executed only if
    'condition' holds. In general this creates a coding pause for it to be

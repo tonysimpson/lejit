@@ -111,6 +111,7 @@ typedef struct parked_state_s {
             FrozenPsycoObject fz; /* unused (fpo_mark_unused) once released */
             CodeBufferObject *respawn_proxy;
             co_report_t *merge_points;
+            mergepoint_t *block_mp;
             unsigned long mp_serial;
             int respawn_cnt, stack_base, stack_level;
             short fixpath[FIXPATH_MAX]; /* ended by -1 if shorter */

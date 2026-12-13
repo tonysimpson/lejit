@@ -36,7 +36,7 @@
 #include "../segments.h"
 #include "../initialize.h"
 #include "../compact.h"
-#include "../arenas.h"
+#include "../blockmem.h"
 #include "../Python/frames.h"
 #include "../generators.h"
 #include "../psyfunc.h"
@@ -987,12 +987,23 @@ helper:
    - [iINST_ROOM] the home's slots, known, or NULL;
    - [iINST_WORD] while it is passed into a compiled call that isn't
      inlined (psyfunc.c:share_instances), the address of its identity
-     word, run-time, else NULL. Every frame of the call sees the same
-     fields and none writes them: the first that needs the object (a
-     store, an escape, a call that may run Python) makes it compact
+     word, run-time, else NULL. Every frame of the call is given the
+     same fields: the first that needs the object (a store it can't keep
+     in its fields, an escape, a call that may run Python) makes it compact
      through the word (instance_compact), whose block the others take
      after their calls (PsycoInstance_Take). The frame that pushed the
      word owns its count;
+   - [iINST_WRITTEN] while it is shared, fixed: its index among the
+     instances the call shares (psyfunc.c:share_instances) << 16, and the
+     slots this frame has written since it was given it, a bit mask. A
+     store into a slot already set writes the field here, in this frame
+     alone; the frame's holder (pycheader.h:INDEX_LOC_SHARED) keeps it
+     at its index from then on, and the frame's return gives the new
+     values back to its caller in its return context
+     (PsycoInstance_Writes, x64/iencoding.c:return_context), which takes
+     them into its own fields (PsycoInstance_Take). Any other store, and
+     an escape, makes it compact through the word, with the fields as
+     this frame has them. NULL while it isn't shared;
    - then one field per slot of the class's layout (layout_slot): the
      fixed 0 while the attribute is known not set, a run-time value that
      may be NULL (RunTime_MaybeNull) where it is set on some paths only
@@ -1000,11 +1011,14 @@ helper:
      a virtual object too.
    Made real (compute_instance) as CPython made it: the allocation, then
    each value stored into the instance's own storage; one with a home is
-   made compact in it, then real from it, its face in the home's twin.
+   made compact in it, then real from it, its face in the home's
+   reservation where an id was taken.
    Every call that may run Python makes them compact
    (PsycoInstance_MakeCompact) or real (PsycoInstance_MakeReal) first, but
    a free: a __del__ it runs may read the frame, whose record gives them
-   (direct_compute_instance). A return makes them compact. */
+   (direct_compute_instance). A return from a compiled call that isn't
+   inlined gives them back in their parts where its context can carry
+   them (x64/iencoding.c:vr_walk), else compact. */
 static source_virtual_t psyco_computed_instance;
 #define iINST_KEYS (iOB_TYPE + 1)
 #define iINST_KEYS_AT (iOB_TYPE + 2)
@@ -1012,7 +1026,8 @@ static source_virtual_t psyco_computed_instance;
 #define iINST_HOME (iOB_TYPE + 4)
 #define iINST_ROOM (iOB_TYPE + 5)
 #define iINST_WORD (iOB_TYPE + 6)
-#define iINST_SLOTS (iOB_TYPE + 7)
+#define iINST_WRITTEN (iOB_TYPE + 7)
+#define iINST_SLOTS (iOB_TYPE + 8)
 #define INST_SLOTS_MAX 16 /* the order packs a slot in 4 bits */
 #define INST_SLOT(v, s) ((v)->array->items[iINST_SLOTS + (s)])
 #define NW_INSTANCES 4
@@ -3558,11 +3573,39 @@ layout_slot(PyTypeObject *tp, PyObject *name)
     return (int)PyList_GET_SIZE(names) - 1;
 }
 
-/* The slots every instance block of a class has: one for each name the
-   class may learn, so that a block made before its class learned a name
-   takes it in place, in an unset slot (le_layout_store). The arenas give
-   every instance block this much room. */
+/* the most slots an instance block has */
 #define INST_ROOM INST_SLOTS_MAX
+
+/* the names class tp has slots for now */
+static int
+layout_count(PyTypeObject *tp)
+{
+    PyObject *names;
+    Py_ssize_t n;
+    if (has_managed_values(tp))
+        n = class_keys(tp)->dk_nentries;
+    else {
+        names = psyco_record_find(&own_layouts, tp);
+        n = names != NULL ? PyList_GET_SIZE(names) : 0;
+    }
+    return n < INST_ROOM ? (int)n : INST_ROOM;
+}
+
+/* The slots an instance block of class tp is made with, 'nset' or more:
+   one for each name the class has, ROOM_SPARE more for names it learns
+   later (le_layout_store), and the word pymalloc's 16-byte rounding would
+   leave free. A block given a name it has no slot for is made real. */
+#define ROOM_SPARE 2
+
+static int
+class_room(PyTypeObject *tp, int nset)
+{
+    int n = layout_count(tp);
+    if (n < nset)
+        n = nset;
+    n += ROOM_SPARE + (3 + n + ROOM_SPARE) % 2;
+    return n < INST_ROOM ? n : INST_ROOM;
+}
 
 /* Classes that needed a name past their layout's last slot: their
    instances are made real from then on, never compact (PsycoInstance_New,
@@ -3718,6 +3761,95 @@ instance_has(PsycoObject *po, vinfo_t *o, PyObject *name)
     return present ? s : -1;
 }
 
+#define WRITTEN_MASK 0xffff
+#define WRITTEN_INDEX 16
+
+/* shared virtual instance v's iINST_WRITTEN, -1 for none */
+static long
+instance_written_word(vinfo_t *v)
+{
+    vinfo_t *m = v->array->items[iINST_WRITTEN];
+    return m != NULL ? CompileTime_Get(m->source)->value : -1;
+}
+
+/* the slots shared virtual instance v was written in by this frame */
+static int
+instance_written_mask(vinfo_t *v)
+{
+    long w = instance_written_word(v);
+    return w < 0 ? 0 : (int)(w & WRITTEN_MASK);
+}
+
+static void
+instance_set_written(PsycoObject *po, vinfo_t *v, long word)
+{
+    vinfo_setitem(po, v, iINST_WRITTEN,
+                  vinfo_new(CompileTime_NewSk(sk_new(word, SkFlagFixed))));
+}
+
+/* the machine frame's holder of the shared instances it wrote */
+static vinfo_t **
+holder_of(PsycoObject *po)
+{
+    return &psyco_level_vlocals(po, 0)[INDEX_LOC_SHARED];
+}
+
+/* written shared virtual instance v kept by the machine frame's holder,
+   at its index */
+static void
+holder_keep(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_t **h = holder_of(po);
+    int i = (int)(instance_written_word(v) >> WRITTEN_INDEX);
+    if (*h == NULL) {
+        *h = vinfo_new(SOURCE_NOT_IMPORTANT);
+        (*h)->array = array_new(i + 1);
+    }
+    else if ((*h)->array->count <= i)
+        vinfo_array_grow(*h, i + 1);
+    if ((*h)->array->items[i] == NULL) {
+        vinfo_incref(v);
+        (*h)->array->items[i] = v;
+    }
+}
+
+/* shared virtual instance v, no longer virtual, out of the holder,
+   unless the holder's is its last reference, which the frame's exit lets
+   go of: whoever is making it compact or real is still using it */
+static void
+holder_drop(PsycoObject *po, vinfo_t *v, long word)
+{
+    vinfo_t *h = *holder_of(po);
+    int i = (int)(word >> WRITTEN_INDEX);
+    if (word >= 0 && h != NULL && i < h->array->count &&
+        h->array->items[i] == v && v->refcount > 1)
+        vinfo_setitem(po, h, i, NULL);
+}
+
+/* slot s of shared virtual instance v written by this frame */
+static void
+instance_written(PsycoObject *po, vinfo_t *v, int s)
+{
+    instance_set_written(po, v, instance_written_word(v) | (1L << s));
+    holder_keep(po, v);
+}
+
+/* whether a store of 'name' into shared virtual instance 'obj' can be
+   kept in this frame's fields: into a slot set on every path, which
+   leaves its order and its slots as the caller has them. A replay reads
+   the slot the compile found. */
+static bool
+shared_writes_at(PsycoObject *po, vinfo_t *obj, PyObject *name)
+{
+    int s = layout_find(instance_type(obj), name);
+    vinfo_t *f;
+    LE_LOG_READ(po, s, 0);
+    if (s < 0 || s >= instance_nslots(obj) || instance_unset(obj, s))
+        return false;
+    f = INST_SLOT(obj, s);
+    return !(is_runtime(f->source) && is_maybe_null(f->source));
+}
+
 /* del o.name of virtual instance 'o', set in slot s: it leaves the order,
    as a key deleted from its dict */
 static bool
@@ -3844,8 +3976,13 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
     hook = !generic_only && psyco_slot_tp_setattro != NULL &&
            kind == (void *)psyco_slot_tp_setattro;
     /* an instance a call shares is the same object in every frame of it:
-       a store makes it compact through its word first */
-    if (PsycoInstance_IsShared(obj) && !instance_compact(po, obj))
+       a store into an attribute it has on every path is kept in this
+       frame's fields, for its return to give back; any other makes it
+       compact through its word first */
+    if (PsycoInstance_IsShared(obj) &&
+        !(v != NULL && kind == (void *)cimpl_instance_dict_set &&
+          !PsycoInstance_IsVirtual(v) && shared_writes_at(po, obj, name)) &&
+        !instance_compact(po, obj))
         return false;
     /* before the guard is chosen, as generic_getattr's: taken back; or,
        one whose home has no slot for the name, written back, to be stored
@@ -3985,9 +4122,15 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
                         (long)name, v);
         return r != NULL;
     }
-    if (PsycoInstance_IsVirtual(obj))
-        return v != NULL ? instance_set(po, obj, slot, v)
-                         : instance_delete(po, obj, slot);
+    if (PsycoInstance_IsVirtual(obj)) {
+        if (v == NULL)
+            return instance_delete(po, obj, slot);
+        if (!instance_set(po, obj, slot, v))
+            return false;
+        if (PsycoInstance_IsShared(obj))
+            instance_written(po, obj, slot);
+        return true;
+    }
     if (PsycoInstance_IsCompact(obj))
         return (v != NULL ? compact_store(po, obj, name, slot, v)
                           : compact_delete(po, obj, name, slot)) == 0;
@@ -4205,8 +4348,8 @@ DEFINEVAR bool psyco_record_homes = false;
 /* made real from a call's record, as a frame read finds it while a free
    runs Python (Python/frames.c:level_values): as compute_instance makes
    it, the attributes stored in the order they were set. One with a home
-   is made in it (its face in the home's twin, so its id is the one given
-   out) only while psyco_record_homes says the frame is being handed to
+   is made in it (its face in the home's reservation, so its id is the one
+   given out) only while psyco_record_homes says the frame is being handed to
    ceval, which goes on with that object; a home made real before is
    given as it is. Otherwise the frame goes on compiled and fills its home
    itself, so the reader is given a copy. A shared one (iINST_WORD) is its
@@ -4229,7 +4372,7 @@ direct_compute_instance(vinfo_t *v, char *data)
             le_layout_t *empty;
             le_compact_t *c;
             memset(kinds, LE_SLOT_UNSET, sizeof kinds);
-            empty = le_layout(tp, INST_ROOM, 0, kinds);
+            empty = le_layout(tp, class_room(tp, 0), 0, kinds);
             c = empty != NULL ? LeBlock_New(empty) : NULL;
             if (c == NULL)
                 return NULL;
@@ -4360,6 +4503,7 @@ own_reference(PsycoObject *po, vinfo_t *v)
 
 #define COMPACT_word FMUT(DEF_ARRAY(long, 0))
 #define COMPACT_HEAD offsetof(le_compact_t, head)
+#define COMPACT_ID offsetof(le_compact_t, id)
 /* the head's low half: the layout, or the real object tagged */
 #define COMPACT_dword FMUT(DEF_ARRAY(unsigned int, 0))
 /* the head's high half, which holds its flags */
@@ -4632,6 +4776,32 @@ slot_kind(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
     return LE_SLOT_OBJECT;
 }
 
+DEFINEFN
+bool
+PsycoInstance_ReturnFields(PsycoObject *po, vinfo_t *v)
+{
+    int s;
+    for (s = 0; s < instance_nslots(v); s++) {
+        vinfo_t *f = INST_SLOT(v, s), *word;
+        int kind;
+        if (instance_unset(v, s) || !is_compiletime(f->source))
+            continue;
+        kind = slot_kind(po, f, &word);
+        if (kind < 0)
+            return false;
+        if (word == NULL)
+            continue;
+        if (kind == LE_SLOT_INT)
+            vinfo_setitem(po, v, iINST_SLOTS + s, PsycoLong_FROM_WORD(word));
+        else if (kind == LE_SLOT_FLOAT)
+            vinfo_setitem(po, v, iINST_SLOTS + s,
+                          PsycoFloat_FROM_DOUBLE(word));
+        else
+            vinfo_decref(word, po);
+    }
+    return true;
+}
+
 /* le_class_format, which a store may change after this compile: a
    replay reads what the compile read (LE_LOG_READ) */
 static int
@@ -4865,10 +5035,14 @@ instance_compact(PsycoObject *po, vinfo_t *v)
     vinfo_array_t *fields;
     vinfo_t *block, *home = instance_home(v);
     le_layout_t *layout;
-    /* the class's room, for a name a callee or a later store sets; one
-       with a home has the home's slots, never fewer than it has fields
+    /* one with a home has the home's slots, never fewer than it has fields
        (heap_setattr) */
-    n = home != NULL ? instance_room(v) : INST_ROOM;
+    if (home != NULL)
+        n = instance_room(v);
+    else {
+        n = class_room(tp, nset);
+        LE_LOG_READ(po, n, 0);
+    }
     extra_assert(nset <= n);
     fields = array_new(n);
     for (s = 0; s < n; s++) {
@@ -4926,7 +5100,10 @@ instance_compact(PsycoObject *po, vinfo_t *v)
         if (block == NULL)
             return false;
         if (instance_word(v) != NULL) {
+            long written = instance_written_word(v);
             int r = word_takes(po, v, block);
+            if (r >= 0)
+                holder_drop(po, v, written);
             if (r <= 0)
                 return r == 0;
         }
@@ -5161,17 +5338,30 @@ compute_compact(PsycoObject *po, vinfo_t *v)
     return compact_real(po, v);
 }
 
+static condition_code_t
+compact_head_tagged(PsycoObject *po, vinfo_t *obj);
+
+/* the block's id word where it is set and C code hasn't made the block
+   real; else le_compact_address, which reserves */
 DEFINEFN
 vinfo_t *
 PsycoInstance_CompactAddress(PsycoObject *po, vinfo_t *v)
 {
     vinfo_t *a;
-    condition_code_t cc;
-    if (!le_twins_on) {
-        if (!compute_vinfo(v, po))
+    condition_code_t cc = compact_head_tagged(po, v);
+    if (cc == CC_ERROR)
+        return NULL;
+    if (!runtime_condition_f(po, cc)) {
+        a = psyco_get_field_offset(po, v->array->items[iCOMPACT_BLOCK],
+                                   COMPACT_word, COMPACT_ID);
+        cc = a == NULL ? CC_ERROR : integer_non_null(po, a);
+        if (cc == CC_ERROR) {
+            vinfo_xdecref(a, po);
             return NULL;
-        vinfo_incref(v);
-        return v;
+        }
+        if (runtime_condition_t(po, cc))
+            return a;
+        vinfo_decref(a, po);
     }
     a = psyco_generic_call(po, le_compact_address,
                            CfReturnTypePtr | CfNoPython, "v",
@@ -5421,6 +5611,27 @@ PsycoInstance_Shareable(vinfo_t *v)
 }
 
 DEFINEFN
+int
+PsycoInstance_SharedIndex(vinfo_t *v)
+{
+    long w;
+    if (!PsycoInstance_IsShared(v))
+        return -1;
+    w = instance_written_word(v);
+    return w < 0 ? -1 : (int)(w >> WRITTEN_INDEX);
+}
+
+/* the class keys are learnt again, as after a call (PsycoInstance_Take) */
+DEFINEFN
+int
+PsycoInstance_ReturnedItem(int i)
+{
+    if (i == iOB_TYPE || i == iINST_ORDER)
+        return LE_INSTANCE_ITEM_KNOWN;
+    return i < iINST_SLOTS ? LE_INSTANCE_ITEM_NONE : LE_INSTANCE_ITEM_FIELD;
+}
+
+DEFINEFN
 void
 PsycoInstance_Share(vinfo_t *v, vinfo_t *vaddr)
 {
@@ -5432,6 +5643,78 @@ void
 PsycoInstance_Unshare(PsycoObject *po, vinfo_t *v)
 {
     vinfo_setitem(po, v, iINST_WORD, NULL);
+    vinfo_setitem(po, v, iINST_WRITTEN, NULL);
+}
+
+DEFINEFN
+long
+PsycoInstance_ShareWritten(PsycoObject *po, vinfo_t *v, int index)
+{
+    long word = instance_written_word(v);
+    instance_set_written(po, v, (long)index << WRITTEN_INDEX);
+    return word;
+}
+
+DEFINEFN
+bool
+PsycoInstance_WritesCompact(PsycoObject *po, vinfo_t *holder)
+{
+    int i;
+    if (holder == NULL)
+        return true;
+    for (i = 0; i < holder->array->count; i++) {
+        vinfo_t *v = holder->array->items[i];
+        if (v != NULL && PsycoInstance_IsShared(v) &&
+            instance_written_mask(v) != 0 && !instance_compact(po, v))
+            return false;
+    }
+    return true;
+}
+
+DEFINEFN
+int
+PsycoInstance_Writes(PsycoObject *po, vinfo_t *holder, vinfo_t **out)
+{
+    vinfo_t *ws = NULL;
+    int i, s;
+    *out = NULL;
+    if (holder == NULL)
+        return 0;
+    for (i = 0; i < holder->array->count; i++) {
+        vinfo_t *v = holder->array->items[i], *fs;
+        int mask;
+        vinfo_array_t *values;
+        if (v == NULL || !PsycoInstance_IsShared(v) ||
+            (mask = instance_written_mask(v)) == 0)
+            continue;
+        /* values that hold virtual instances go compact, as a returned
+           value's do (PsycoInstance_ReturnCompact) */
+        values = array_new(instance_nslots(v));
+        for (s = 0; s < values->count; s++)
+            if (mask & (1 << s)) {
+                vinfo_incref(INST_SLOT(v, s));
+                values->items[s] = INST_SLOT(v, s);
+            }
+        if (PsycoInstance_MakeCompact(po, values) < 0) {
+            array_delete(values, po);
+            vinfo_xdecref(ws, po);
+            return -1;
+        }
+        /* still shared and written: a value may have held it */
+        if (!PsycoInstance_IsShared(v) || instance_written_mask(v) == 0) {
+            array_delete(values, po);
+            continue;
+        }
+        fs = vinfo_new(SOURCE_NOT_IMPORTANT);
+        fs->array = values;
+        if (ws == NULL) {
+            ws = vinfo_new(SOURCE_NOT_IMPORTANT);
+            ws->array = array_new(holder->array->count);
+        }
+        ws->array->items[i] = fs;
+    }
+    *out = ws;
+    return ws != NULL;
 }
 
 DEFINEFN
@@ -5445,8 +5728,10 @@ PsycoInstance_WordOwned(int word)
 
 DEFINEFN
 bool
-PsycoInstance_Take(PsycoObject *po, vinfo_t *v, int word)
+PsycoInstance_Take(PsycoObject *po, vinfo_t *v, int word, long saved,
+                   vinfo_t *written)
 {
+    int s, mask = 0;
     vinfo_t *w;
     condition_code_t cc;
     if (!PsycoInstance_IsShared(v)) {
@@ -5475,6 +5760,8 @@ PsycoInstance_Take(PsycoObject *po, vinfo_t *v, int word)
     if (runtime_condition_f(po, cc)) {
         /* a frame of the call made it compact; where this frame pushed
            the word, the word's count goes after */
+        if (word < 0)
+            holder_drop(po, v, saved);
         if (!word_real(po, v))
             return false;
         if (word >= 0) {
@@ -5484,8 +5771,24 @@ PsycoInstance_Take(PsycoObject *po, vinfo_t *v, int word)
         }
         return true;
     }
+    /* the fields the call wrote, as they were when it returned */
+    for (s = 0; written != NULL && s < written->array->count; s++) {
+        vinfo_t *f = written->array->items[s];
+        if (f == NULL)
+            continue;
+        psyco_assert(s < instance_nslots(v) && !instance_unset(v, s));
+        vinfo_incref(f);
+        vinfo_setitem(po, v, iINST_SLOTS + s, f);
+        mask |= 1 << s;
+    }
     if (word >= 0)
         PsycoInstance_Unshare(po, v);
+    else {
+        /* passed on: shared still with the frame that pushed the word */
+        instance_set_written(po, v, saved | mask);
+        if ((saved | mask) & WRITTEN_MASK)
+            holder_keep(po, v);
+    }
     /* the callee may have grown or replaced the class keys */
     vinfo_setitem(po, v, iINST_KEYS, NULL);
     vinfo_setitem(po, v, iINST_KEYS_AT, NULL);
@@ -6466,8 +6769,7 @@ PsycoBlock_GetSlot(PsycoObject *po, vinfo_t *holder, le_layout_t *l, int s)
         }
         kind = LE_SLOT_OBJECT;
     }
-    if (kind == LE_SLOT_OBJECT && le_twins_on &&
-        (l->tp->tp_flags & Py_TPFLAGS_HEAPTYPE))
+    if (kind == LE_SLOT_OBJECT && (l->tp->tp_flags & Py_TPFLAGS_HEAPTYPE))
         return slot_taken_back(po, holder, block, s, w);
     return PsycoCompact_KindValue(po, holder, kind, w);
 }
@@ -7457,13 +7759,14 @@ taken_type_kept(PyTypeObject *tp)
     return true;
 }
 
-/* Real instance o made compact: the block at its twin's place (the same
-   id), of its class's formats, its attributes copied in, and o freed, its
-   memory given back; NULL, o unchanged, where compiled code can't take
-   it: held by more than one reference (its holder's), weakly referenced,
-   of a class that isn't a plain one or is full, an attribute with no slot
-   (where LeJIT keeps the class's names, one it hasn't seen), a dict held by
-   more than o, or not in LeJIT's arenas. No Python runs. */
+/* Real instance o made compact: a block of its class's formats, its
+   attributes copied in, and o freed, its memory kept as the block's
+   reservation (blockmem.h:le_keep_arm), so that its id stays; NULL, o
+   unchanged, where compiled code can't take it: held by more than one
+   reference (its holder's), weakly referenced, of a class that isn't a
+   plain one or is full, an attribute with no slot (where LeJIT keeps the
+   class's names, one it hasn't seen), a dict held by more than o, or no
+   memory. No Python runs. */
 static le_compact_t *
 instance_take(PyObject *o)
 {
@@ -7473,6 +7776,7 @@ instance_take(PyObject *o)
     unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
     uintptr_t order = 0;
     bool ascending = true;
+    int top = 0;
     le_layout_t *layout;
     le_compact_t *c;
     if (Py_REFCNT(o) != 1 || !PsycoInstance_TemplateOk(tp) || class_full(tp) ||
@@ -7491,19 +7795,28 @@ instance_take(PyObject *o)
                                                  real_kind(values[i]));
         order |= (uintptr_t)s << (4 * i);
         ascending &= i == 0 || s > slots[i - 1];
+        if (s >= top)
+            top = s + 1;
     }
-    layout = le_layout(tp, INST_ROOM, ascending ? 0 : order, kinds);
+    layout = le_layout(tp, class_room(tp, top), ascending ? 0 : order, kinds);
     if (layout == NULL) {
         PyErr_Clear();
         return NULL;
     }
-    if (!taken_type_kept(tp) || (c = LeBlock_Take(layout, o)) == NULL)
+    if (layout->rsize == 0 || !taken_type_kept(tp) ||
+        (c = LeBlock_New(layout)) == NULL) {
+        PyErr_Clear();
         return NULL;
+    }
     for (i = 0; i < n; i++)
         c->slots[slots[i]] = real_word(kinds[slots[i]], values[i]);
     /* its dealloc lets go of what the block now holds a reference of its
-       own to, and gives its memory back, the place staying the block's */
+       own to; its memory stays, the block's id, where its free comes now
+       (not where CPython puts the dealloc off to a shallower one) */
+    le_keep_arm((char *)o - layout->presize);
     Py_DECREF(o);
+    if (le_keep_disarm())
+        c->id = (uintptr_t)o;
     return c;
 }
 

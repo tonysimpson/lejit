@@ -5684,9 +5684,10 @@ exit_function(PsycoObject *po)
         }
     }
 
-    /* a virtual instance returned goes back compact, for a compiled
-       caller to hold */
-    if (PycException_Is(po, &EReturn) && (mode == 0 || body) &&
+    /* a virtual instance a generator returns goes back compact, for a
+       compiled caller to hold; a function's goes in its parts where its
+       context can carry them (psyco_return_context) */
+    if (PycException_Is(po, &EReturn) && body &&
         is_virtualtime(po->pr.val->source) &&
         PsycoInstance_ReturnCompact(po, po->pr.val) < 0)
         return NULL;
@@ -5694,7 +5695,7 @@ exit_function(PsycoObject *po)
         /* in its return context (returns.h): a virtual value is made only
            where something needs the object, and a constant's caller
            knows it */
-        context = psyco_return_context(po, po->pr.val, &retsource);
+        context = psyco_return_context(po, po->pr.val, &retsource, mode == 0);
         if (context < 0)
             return NULL;
         /* a shape's word in RAX, made here */
@@ -5702,6 +5703,16 @@ exit_function(PsycoObject *po)
             retsource != SOURCE_DUMMY && retsource != po->pr.val->source;
     }
     else {
+        /* what the frame wrote into the instances its caller shares with
+           it goes compact through their words, as its error's context
+           carries nothing */
+        if (!PsycoInstance_WritesCompact(po, LOC_SHARED))
+            return NULL;
+        if (LOC_SHARED != NULL) {
+            vinfo_t *holder = LOC_SHARED;
+            LOC_SHARED = NULL;
+            vinfo_decref(holder, po);
+        }
         if (!compute_and_raise_exception(po))
             return NULL;
         /* PEP 479, as gen_send_ex: StopIteration leaving a fused generator
@@ -11298,6 +11309,8 @@ psyco_pycompiler_mainloop(PsycoObject *po)
 #if LE_CODESTATS
             codestats_begin(po, next_instr, le_op(bytecode, next_instr));
 #endif
+            psyco_block_code_count(po);
+            po->block_mark = po->code;
             /* no Python error is pending between instructions: a meta that
                tests for one would decide otherwise in a respawn's replay */
             extra_assert(!PyErr_Occurred());

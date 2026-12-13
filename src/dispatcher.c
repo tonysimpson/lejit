@@ -962,6 +962,7 @@ park_freeze(parked_state_t *ps)
     ps->fz = fz;
     ps->respawn_proxy = po->respawn_proxy;
     ps->merge_points = po->pr.merge_points;
+    ps->block_mp = po->block_mp;
     ps->mp_serial = po->mp_serial;
     ps->respawn_cnt = po->respawn_cnt;
     ps->stack_base = po->pr.stack_base;
@@ -974,6 +975,8 @@ park_freeze(parked_state_t *ps)
 DEFINEFN void
 psyco_park(parked_state_t *ps, PsycoObject *po, vinfo_t *fix)
 {
+    /* where it resumes, code is written elsewhere */
+    psyco_block_code_count(po);
     ps->live = po;
     ps->fix = fix;
     ps->older = ps->newer = NULL;
@@ -1015,6 +1018,7 @@ psyco_unpark(parked_state_t *ps, vinfo_t **fix)
         po = fpo_unfreeze(&ps->fz);
         po->respawn_proxy = ps->respawn_proxy;
         po->pr.merge_points = ps->merge_points;
+        po->block_mp = ps->block_mp;
         po->mp_serial = ps->mp_serial;
         po->respawn_cnt = ps->respawn_cnt;
         po->pr.stack_base = ps->stack_base;
@@ -2386,7 +2390,8 @@ site_enter(le_return_site_t *site, long k, long *saved)
        throw-in is only ever a yield's (generators.h) */
     if (k == LE_RETURN_ERROR || k == LE_GEN_THROW_IN ||
         k == LE_GEN_AWAIT_PAUSE || i >= 0 ||
-        site->versions < LE_RETURN_VERSIONS)
+        site->versions < LE_RETURN_VERSIONS ||
+        le_return_shape_shares(t->shapes[k]))
         return site_version(site, i, k);
     /* the general context: the version compiled for an object, which is
        the inline context's if that is the object, but for a generator's,
@@ -2463,7 +2468,9 @@ PsycoObject_EmergencyCodeRoom(PsycoObject *po)
            to reach this point. Normally, pycompiler.c regularly checks
            that we are not reaching the end of the buffer, and if so,
            pauses compilation. */
+        psyco_block_code_count(po);
         psyco_code_continue(&po->code, &po->codelimit);
+        po->block_mark = po->code;
     }
     else {
         /* respawning case: trash everything written so far */
