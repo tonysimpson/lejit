@@ -2576,9 +2576,8 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     /* a call keeps its virtual instances until it is known whether it is
        inlined, and they go compact if it isn't; a generator's go compact
        (gen_args_compact), a generator expression's once the iterator its
-       call takes is taken: compacting, or making an iterator real, may run
-       Python (a decref, a call), after which iter() of an instance would
-       no longer trust its class (pr.class_unchecked) */
+       call takes is taken, as compacting, or making an iterator real, may
+       run Python (a decref, a call) */
     may_inline = !generator && tail != 0 && allow_inline;
     if (!(generator
               ? le_gen_iter_start(co) || gen_args_compact(po, arg_tuple->array)
