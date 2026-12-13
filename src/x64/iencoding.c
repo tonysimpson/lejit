@@ -894,6 +894,18 @@ psyco_call_record_nop(PsycoObject *po, code_t *code)
     return code;
 }
 
+DEFINEFN code_t *
+psyco_call_replay_here(PsycoObject *po, code_t *code)
+{
+    le_call_record_t *record = po->call_record;
+    po->call_replay = 0;
+    if (record != NULL)
+        code = psyco_call_record_nop(po, code);
+    po->code = code;
+    psyco_handoff_point(po, record);
+    return po->code;
+}
+
 DEFINEFN le_call_record_t *
 psyco_call_record_at(code_t *ip)
 {

@@ -6137,20 +6137,36 @@ handoff_values_built(PsycoObject *po);
 static bool
 value_goes_interpreted(vinfo_t *v);
 
+/* whether ceval can take the frame being compiled over from its call's
+   record, or a replay from it, at an instruction boundary: every level,
+   and the values on their stacks, which a generator compiled into a
+   loop or a coroutine's body run as a call (GENEXPR_DIRECT) is not */
+static bool
+frame_by_record(PsycoObject *po)
+{
+    int k, i;
+    for (k = 0; k <= po->pr.inline_depth; k++) {
+        vinfo_t **vl = psyco_level_vlocals(po, k);
+        int n = psyco_level_vlocals_count(po, k);
+        if (!psyco_level_resumable(po, k))
+            return false;
+        for (i = INDEX_LOC_LOCALS_PLUS; i < n; i++)
+            if (vl[i] != NULL && !value_goes_interpreted(vl[i]))
+                return false;
+    }
+    return true;
+}
+
 static int
 resume_if_tracing(PsycoObject *po, int next_instr, int *unwound)
 {
     int on;
-    bool marked = po->pr.resume_marked;
-    po->pr.resume_marked = 0;
-    /* a generator's body tests nothing: a tool turned on reaches it as
-       any frame, through the settings path */
-    if (po->pr.inline_depth == 0 && psyco_generator_mode(po) == GENEXPR_BODY)
-        return 1;
-    /* a tool turned on hands the frame to ceval as the instruction's
-       call returns, where it can (frames.c:le_hand_off_thread) */
-    if (!psyco_can_go_interpreted(po) ||
-        (marked && !po->pr.proxy_write && !po->pr.resume_pending))
+    /* a tool turned on, or a locals write, hands the frame to ceval from
+       the call it waits in (frames.c:handoff_add), which every call that
+       can run Python can do, at the instruction boundary its record or a
+       replay from it reaches: only a frame that can't be handed over so
+       tests */
+    if (!psyco_can_go_interpreted(po) || frame_by_record(po))
         return 1;
     on = psyco_tracing_on(po);
     if (on <= 0)
@@ -9558,7 +9574,6 @@ compile_calls(PsycoObject *po, int opcode, int oparg, int target,
             po->pr.inline_tail = LE_INLINE_CONT_CALL | pops;
             po->pr.main_call_kept = STACK_LEVEL() - pops;
             po->pr.main_call_pops = pops;
-            po->pr.resume_marked = 0;
             /* f(*a, **d) makes its arguments first (ex_direct_call) */
             if (!ex)
                 po->pr.main_call = po->pr.inline_depth + 1;
@@ -11284,7 +11299,10 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                    compiled into the loop yielded, half-way through it
                    (psyfunc.c:psyco_gen_inline_yield) */
                 !psyco_gen_inline_yielded(po)) {
-                if (!handoff_values_built(po))
+                /* what the frame borrows is owned, as for the call that
+                   hands it over */
+                if (!handoff_values_built(po) ||
+                    (po->pr.instances && !PsycoCompact_OwnBorrowed(po, NULL)))
                     break;
                 if (psyco_takes_over_at(po, next_instr)) {
                     po->pr.handing_off = 0;
@@ -11294,7 +11312,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             }
             if (po->pr.go_interpreted) {
                 po->pr.go_interpreted = 0;
-                if (psyco_can_go_interpreted(po)
+                if (psyco_can_go_interpreted(po) && !frame_by_record(po)
                         ? !resume_in_ceval(po, next_instr, &unwound)
                         : !frame_hands_off(po, next_instr))
                     break;
@@ -11954,7 +11972,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
                    which suspends the coroutine in it with its handled
                    exception (mergepoints.c:handler_yields_kept) */
                 if (psyco_handler_awaits(po->pr.co, handler)) {
-                    if (psyco_can_go_interpreted(po))
+                    if (psyco_can_go_interpreted(po) && !frame_by_record(po))
                         po->pr.go_interpreted = 1;
                     else if (!frame_hands_off(po, handler))
                         break;

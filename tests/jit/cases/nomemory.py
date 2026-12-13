@@ -268,6 +268,78 @@ def memory_runs_out_at_megamorphic_site():
     return _cache['mega']
 
 
+# memory_runs_out_handing_off: a compiled frame waiting in a call is
+# handed to ceval as the call turns a tool on or writes the frame's
+# locals, the n-th allocation from there failing: the call gets a
+# MemoryError, or it all goes on as without the failure
+HANDING = """
+import sys, _testcapi
+how, mode, n = sys.argv[1], sys.argv[2], int(sys.argv[3])
+if mode == 'lejit':
+    sys.path.insert(0, %r)
+    import lejit
+    lejit.start()
+events = []
+
+def tracer(frame, event, arg):
+    events.append(event)
+    return tracer
+
+def turn_on(f):
+    if how == 'trace':
+        sys.settrace(tracer)
+    elif how == 'profile':
+        sys.setprofile(tracer)
+    else:
+        f.f_locals['a'] = 5
+
+def turn_off():
+    sys.settrace(None)
+    sys.setprofile(None)
+
+def inner(n):
+    f = sys._getframe(1)
+    if n >= 0:
+        _testcapi.set_nomemory(n, n + 1)
+    try:
+        turn_on(f)
+        r = 'on'
+    except MemoryError:
+        r = 'MemoryError'
+    finally:
+        _testcapi.remove_mem_hooks()
+    turn_off()
+    return r
+
+def outer(n):
+    a = 1
+    r = inner(n)
+    b = a + 1
+    return b, r
+
+outer(-1)
+outer(-1)
+try:
+    print(outer(n))
+except MemoryError:
+    print('MemoryError')
+""" % ROOT
+
+
+def memory_runs_out_handing_off(how, lo, hi):
+    if ('handing', how, lo, hi) not in _cache:
+        mode = 'lejit' if 'lejit' in sys.modules else 'plain'
+        expected = _run(HANDING, how, 'plain', -1)[1]
+        bad = []
+        for n in range(lo, hi):
+            c, out = _run(HANDING, how, mode, n)
+            if c < 0 or (c == 0 and out != expected and
+                          b"MemoryError" not in out):
+                bad.append((n, c, out))
+        _cache['handing', how, lo, hi] = bad
+    return _cache['handing', how, lo, hi]
+
+
 def injected(counts):
     # the plain run has nothing to inject: the oracle is []
     if 'lejit' not in sys.modules:
@@ -307,6 +379,9 @@ CASES = [
      {'leaks': 'runs child processes', 'timeout': SLOW}),
     ('memory_runs_out_at_megamorphic_site', [()],
      {'leaks': 'runs child processes'}),
+    ('memory_runs_out_handing_off',
+     [('trace', 0, 40), ('profile', 0, 40), ('locals', 0, 40)],
+     {'leaks': 'runs child processes', 'timeout': SLOW}),
     ('injected', [(INJECT_COUNTS,)], {'leaks': 'runs child processes',
                                    'checked': 'calls lejit._core._fail_after'}),
 ]

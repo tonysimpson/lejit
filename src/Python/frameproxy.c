@@ -183,7 +183,8 @@ proxy_real(proxy_t *p)
         if (!block_real(p->block)) {
             if ((p->block->head & LE_COMPACT_TAG) || !place_running(p))
                 return dead(p);
-            le_proxy_place_hand_off(place_of(p));
+            if (le_proxy_place_hand_off(place_of(p)) < 0)
+                return NULL;
         }
         r = le_compact_real(p->block);
     }

@@ -2207,7 +2207,7 @@ kept_lasti(frame_level_t *lv)
 
 #define NOT_WRITTEN ((PyObject *)1)
 
-static void
+static int
 handoff_add(const le_walk_t *w, bool for_tools);
 static bool
 runs_compiled(PyFrameObject *f);
@@ -2280,8 +2280,9 @@ body_frame_made(le_gen_words_t *w, PyObject *g)
 
 /* the frame whose machine frame's frame base is 'base' goes on in ceval
    when the call it waits in returns, or a paused generator's body when it
-   is next resumed; false if it can't */
-static bool
+   is next resumed: 1, or 0 if it can't, -1 with MemoryError if there's no
+   memory for it */
+static int
 hand_off_frame(char *base)
 {
     le_walk_t w;
@@ -2289,12 +2290,13 @@ hand_off_frame(char *base)
     if (paused_body(base, &r) != NULL)
         return gen_hand_off(base);
     if (!walk_at(&w, base, 0))
-        return false;
-    handoff_add(&w, false);
+        return 0;
+    if (handoff_add(&w, false) < 0)
+        return -1;
     if (*(code_t **)w.slot != le_handoff_stub)
-        return false;
+        return 0;
     rec_at(base)->for_tools = 0;
-    return true;
+    return 1;
 }
 
 /* Python writes 'v' (a reference it takes, NULL to unbind) in local i of
@@ -2303,7 +2305,8 @@ hand_off_frame(char *base)
    over half-way, a value the frame owns that ceval can't be given), the
    frame goes on compiled; on the versions with a frame-locals proxy it
    goes on interpreted at its next resume test instead
-   (psyco_frame_goes_interpreted). */
+   (psyco_frame_goes_interpreted). -1 with MemoryError if there's no
+   memory for the write or the hand-off. */
 /* the level's written values, none written yet if it had none; false if
    there is no memory */
 static bool
@@ -2321,23 +2324,23 @@ level_written_made(frame_level_t *lv)
     return true;
 }
 
-static void
+static int
 level_write(frame_level_t *lv, int i, PyObject *v)
 {
     int n = n_locals_plus(level_code(lv));
     PyObject *old;
+    int handed;
     if (v != NULL && le_proxy_check(v)) {
         /* the object the proxy stands for */
         PyObject *real = le_proxy_real(v);
         Py_DECREF(v);
-        if ((v = real) == NULL) {
-            PyErr_Clear();
-            return; /* the write is lost */
-        }
+        if ((v = real) == NULL)
+            return -1;
     }
     if (!level_written_made(lv)) {
         Py_XDECREF(v);
-        return; /* the write is lost */
+        PyErr_NoMemory();
+        return -1;
     }
     old = lv->written[i];
     lv->written[i] = v;
@@ -2345,22 +2348,24 @@ level_write(frame_level_t *lv, int i, PyObject *v)
         lv->read_built &= ~((uint64_t)1 << i);
     if (old != NOT_WRITTEN)
         Py_XDECREF(old);
-    if (hand_off_frame(lv->rec->base))
-        return;
+    if ((handed = hand_off_frame(lv->rec->base)) > 0)
+        return 0;
     if (lv->frame == NULL) {
         /* a snapshot's frame: nothing keeps the write past it, and it
            goes on compiled without it */
         written_free(level_written_take(lv), n);
-        return;
+        return handed;
     }
     {
 #ifdef PyFrameLocalsProxy_Check
 #if LE_HAS_MONITORING
         le_quiet_version = (uint64_t)-1; /* compiled code's test fails */
 #endif
-        le_settings_changed();
+        if (le_settings_changed() < 0)
+            handed = -1;
 #endif
     }
+    return handed;
 }
 
 /* whether reading 'vi' builds an object (a virtual value's): a compact
@@ -2563,7 +2568,8 @@ gen_caller_realise(PyFrameObject *f)
 
 /* the frame object to give a reader of 'f''s locals: a shadow if 'f'
    stands for a running compiled level (sh->f set), else 'f' itself. Any
-   exception set stays. */
+   exception set stays. Where there's no memory for the shadow, sh->f is
+   set and sh->mem NULL: shadow_end raises MemoryError. */
 static PyFrameObject *
 shadow_begin(PyFrameObject *f, shadow_t *sh)
 {
@@ -2589,6 +2595,7 @@ shadow_begin(PyFrameObject *f, shadow_t *sh)
     sh->mem = shadow_alloc(head + (3 * n + 1) * sizeof(PyObject *));
     if (sh->mem == NULL) {
         rec_tidy(sh->lv->rec);
+        sh->f = f;
         return f;
     }
     sh->put = (PyObject **)(sh->mem + head + n * sizeof(PyObject *));
@@ -2596,9 +2603,16 @@ shadow_begin(PyFrameObject *f, shadow_t *sh)
     values = sh->put;
     PyErr_Fetch(&t, &v, &tb);
     if (!level_values(sh->lv, values, (PyObject *)f)) {
+        bool no_memory =
+            PyErr_Occurred() && PyErr_ExceptionMatches(PyExc_MemoryError);
+        PyErr_Clear();
         PyErr_Restore(t, v, tb);
         shadow_free(sh->mem);
         rec_tidy(sh->lv->rec);
+        if (no_memory) {
+            sh->f = f;
+            sh->mem = NULL;
+        }
         return f;
     }
     PyErr_Restore(t, v, tb);
@@ -2645,15 +2659,23 @@ shadow_begin(PyFrameObject *f, shadow_t *sh)
 
 /* the shadow's words are compared with what it was given: each changed
    is written in the frame's locals, as a cell whose contents changed
-   (they are the frame's own cells) is; then it goes */
-static void
+   (they are the frame's own cells) is; then it goes. -1 with the
+   exception of the first write that failed, where none was set before. */
+static int
 shadow_end(shadow_t *sh)
 {
     le_frame_t *frame;
-    PyObject *t, *v, *tb, *locals;
-    int i;
+    PyObject *t, *v, *tb, *locals, *ft = NULL, *fv = NULL, *ftb = NULL;
+    int i, failed = 0;
     if (sh->f == NULL)
-        return;
+        return 0;
+    if (sh->mem == NULL) {
+        /* the call ran on the frame object itself: what it wrote is lost */
+        if (PyErr_Occurred())
+            return 0;
+        PyErr_NoMemory();
+        return -1;
+    }
     frame = shadow_frame(sh);
     nshadowed--;
 #if LE_HAS_INTERPRETER_FRAME
@@ -2673,18 +2695,32 @@ shadow_end(shadow_t *sh)
     PyErr_Fetch(&t, &v, &tb);
     for (i = 0; i < sh->n; i++) {
         PyObject *now = LE_FRAME_WORD(frame, i);
+        int w = 0;
         if (now != sh->put[i]) {
             Py_XINCREF(now);
-            level_write(sh->lv, i, now);
+            w = level_write(sh->lv, i, now);
         }
         else if (sh->cells[i] != NOT_WRITTEN && now != NULL &&
                  PyCell_GET(now) != sh->cells[i]) {
             Py_INCREF(now);
-            level_write(sh->lv, i, now);
+            w = level_write(sh->lv, i, now);
         }
+        if (w < 0 && !failed) {
+            failed = 1;
+            PyErr_Fetch(&ft, &fv, &ftb);
+        }
+        PyErr_Clear();
     }
     for (i = 0; i < sh->n; i++) Py_XDECREF(le_frame_word_take(frame, i));
-    PyErr_Restore(t, v, tb);
+    if (failed && t == NULL)
+        PyErr_Restore(ft, fv, ftb);
+    else {
+        failed = 0;
+        Py_XDECREF(ft);
+        Py_XDECREF(fv);
+        Py_XDECREF(ftb);
+        PyErr_Restore(t, v, tb);
+    }
     shadow_free(sh->mem);
     if (sh->lv->frame == NULL && sh->lv->written != NULL &&
         !le_frame_is_executing(sh->f)) {
@@ -2695,6 +2731,7 @@ shadow_end(shadow_t *sh)
         le_pyframe_set_executing(sh->f, 1);
     }
     rec_tidy(sh->lv->rec);
+    return -failed;
 }
 
 /* the compiled frame at a proxy's place, found as pvisitframes visits it */
@@ -2757,16 +2794,18 @@ le_proxy_place_running(const le_proxy_place_t *pl)
     return true;
 }
 
-DEFINEFN void
+DEFINEFN int
 le_proxy_place_hand_off(const le_proxy_place_t *pl)
 {
     long key;
+    int handed;
     frame_level_t *lv = place_level(pl, &key);
     if (lv == NULL)
-        return;
-    if (hand_off_frame(lv->rec->base) && !lv->rec->body)
+        return 0;
+    if ((handed = hand_off_frame(lv->rec->base)) > 0 && !lv->rec->body)
         lv->follow = key; /* resume_locals */
     rec_tidy(lv->rec);
+    return handed < 0 ? -1 : 0;
 }
 
 /* the part 'path' leads to from 'vi', or NULL */
@@ -2785,8 +2824,8 @@ path_part(vinfo_t *vi, const signed char *path, int depth)
 /* every local of the level 'lv' that has to be built (as level 'level' of
    record 'r') built and written, so the frame, handed to ceval, goes on
    with the same objects; within a psyco_direct_once scope, which keeps
-   them for the caller */
-static void
+   them for the caller. -1 with an exception if a write failed. */
+static int
 level_built_write(frame_level_t *lv, le_call_record_t *r, int level,
                   vinfo_t **vl, int nv)
 {
@@ -2800,11 +2839,15 @@ level_built_write(frame_level_t *lv, le_call_record_t *r, int level,
             !read_builds(vl[i]) ||
             (o = le_record_value(r, vl[i], lv->rec->base)) == NULL)
             continue;
-        level_write(lv, i, o);
+        if (level_write(lv, i, o) < 0) {
+            psyco_record_homes = homes;
+            return -1;
+        }
         if (i < 64 && lv->written != NULL)
             lv->read_built |= (uint64_t)1 << i;
     }
     psyco_record_homes = homes;
+    return 0;
 }
 
 DEFINEFN PyObject *
@@ -2847,8 +2890,14 @@ le_proxy_place_value(const le_proxy_place_t *pl, int local,
         le_direct_reader = NULL;
         PyErr_Fetch(&t, &ev, &tb);
         once = psyco_direct_once_begin();
-        level_built_write(lv, r, level, vl, nv);
-        if ((o = psyco_direct_once_get(vi)) == NULL)
+        if (level_built_write(lv, r, level, vl, nv) < 0) {
+            /* the error replaces any set before */
+            Py_XDECREF(t);
+            Py_XDECREF(ev);
+            Py_XDECREF(tb);
+            PyErr_Fetch(&t, &ev, &tb);
+        }
+        else if ((o = psyco_direct_once_get(vi)) == NULL)
             o = le_record_value(r, vi, base);
         psyco_direct_once_end(once);
         PyErr_Restore(t, ev, tb);
@@ -3481,7 +3530,8 @@ psyco_innermost_function(PyCodeObject *co)
    owned by nothing, with f_back for the caller to link (visit_link_frame,
    caller_at). Its locals are read from the frame's record when asked, while
    the frame runs (view_sync): it keeps a note of the frame it stands for,
-   which a read or write through it finds (running_level). New reference. */
+   which a read or write through it finds (running_level). New reference, or
+   NULL with an exception. */
 static PyFrameObject *
 emulate_frame(const visited_frame_t *v)
 {
@@ -3502,7 +3552,7 @@ emulate_frame(const visited_frame_t *v)
         co, visited_globals(v),
         v->frame != NULL ? le_frame_function(v->frame) : visited_function(v));
     if (result == NULL)
-        OUT_OF_MEMORY();
+        return NULL;
     le_frame_set_lasti(le_frame_of(result), le_lasti_of(v->lasti));
     if (co->co_stacksize >= NOTE_WORDS) {
         le_pyframe_stack(result)[NOTE_KIND] = LOCALS_NOTE;
@@ -3688,7 +3738,8 @@ visit_link_frame(const visited_frame_t *v, void *data)
     if (l->top != NULL && l->undo == NULL && v->code != NULL &&
         is_body_code((PyCodeObject *)v->code) && kept_live(l->prev))
         return Py_None;
-    f = emulate_frame(v);
+    if ((f = emulate_frame(v)) == NULL)
+        return Py_None; /* stop, with the exception */
     if (l->undo != NULL && v->code != NULL && visited_real(v, f) &&
         v->lasti >= 0 &&
         (t = Py_BuildValue("Oi", f, le_frame_lasti(le_frame_of(f)))) != NULL) {
@@ -4298,8 +4349,8 @@ frame_set_trace(PyFrameObject *frame, PyObject *v, void *c)
         level_set(lv, frame);
         le_pyframe_set_executing(frame, 1);
     }
-    if (walk_at(&w, found.base, 0))
-        handoff_add(&w, false);
+    if (walk_at(&w, found.base, 0) && handoff_add(&w, false) < 0)
+        return -1;
     if (lv->rec->handoff_ret == NULL)
         rec_snapshots_drop(lv->rec); /* it goes on compiled */
     return 0;
@@ -4360,7 +4411,8 @@ frame_get_locals(PyFrameObject *frame, void *closure)
 #endif
     locals = locals_cpython->get((PyObject *)frame, locals_cpython->closure);
 #if LE_HAS_INTERPRETER_FRAME
-    shadow_end(&sh);
+    if (shadow_end(&sh) < 0)
+        Py_CLEAR(locals);
 #endif
 #ifdef PyFrameLocalsProxy_Check
     view_end();
@@ -4672,8 +4724,10 @@ compact_holders_hand_off(void)
         if (w.rec == NULL || w.level != w.rec->count - 1)
             continue;
         record_values(w.rec, w.base, &fv);
-        if (holds_compact(&fv))
-            handoff_add(&w, false);
+        /* the gc functions list what was made real: none can be left
+           in a frame going on compiled */
+        if (holds_compact(&fv) && handoff_add(&w, false) < 0)
+            OUT_OF_MEMORY();
         PyMem_Free(fv.v);
     }
 }
@@ -4921,8 +4975,11 @@ frames_linked(linked_t *l, int how)
     l->undo = NULL;
     PyErr_Fetch(&t, &v, &tb);
     capi_finding++;
-    if (!(how & LINK_ALL))
+    if (!(how & LINK_ALL)) {
         l->top = (PyFrameObject *)pvisitframes(visit_innermost, NULL);
+        if (l->top == (PyFrameObject *)Py_None)
+            l->top = NULL;
+    }
     else if ((l->undo = PyList_New(0)) != NULL)
         l->top = linked_frame(0, l->undo, false);
     if (l->top != NULL && (how & LINK_COPY_ROOT) && runs_compiled(l->top))
@@ -4943,17 +5000,19 @@ frames_linked(linked_t *l, int how)
     PyErr_Restore(t, v, tb);
 }
 
-static void
+static int
 frames_unlinked(linked_t *l)
 {
+    int r;
     le_frame_set_current(PyThreadState_GET(), l->saved);
     if (l->top != NULL && le_frame_of(l->top) != l->saved)
         le_pyframe_current_end(l->top);
-    shadow_end(&l->sh);
+    r = shadow_end(&l->sh);
     if (l->undo != NULL) {
         restore_links(l->undo);
         Py_DECREF(l->undo);
     }
+    return r;
 }
 
 /* fn(arg) run with every frame linked and the innermost current
@@ -4969,8 +5028,8 @@ le_with_frames_linked(int (*fn)(void *), void *arg)
     if (compiled)
         frames_linked(&l, LINK_ALL);
     r = fn(arg);
-    if (compiled)
-        frames_unlinked(&l);
+    if (compiled && frames_unlinked(&l) < 0)
+        r = -1;
     Py_XDECREF(l.top);
     return r;
 }
@@ -4988,7 +5047,8 @@ le_warn_with_frames(PyObject *warn, PyObject *args, PyObject *kwds)
     PyObject *result;
     frames_linked(&l, LINK_ALL);
     result = PyObject_Call(warn, args, kwds);
-    frames_unlinked(&l);
+    if (frames_unlinked(&l) < 0)
+        Py_CLEAR(result);
     Py_XDECREF(l.top);
     return result;
 }
@@ -5301,8 +5361,8 @@ cimpl_with_frame(long which, PyObject *self, PyObject *args)
                             "LeJIT: unexpected builtin form");
             result = NULL;
     }
-    if (reads)
-        frames_unlinked(&l);
+    if (reads && frames_unlinked(&l) < 0)
+        Py_CLEAR(result);
     Py_XDECREF(l.top);
     return result;
 }
@@ -5672,7 +5732,9 @@ le_get_referents(PyObject *self, PyObject *args)
     running_locals_return(lent, nlent);
 #if !LE_HAS_INTERPRETER_FRAME
     Py_DECREF(given);
-    for (i = n - 1; i >= 0; i--) shadow_end(&sh[i]);
+    for (i = n - 1; i >= 0; i--)
+        if (shadow_end(&sh[i]) < 0)
+            Py_CLEAR(result);
     PyMem_Free(sh);
 #endif
     for (i = 0; i < n; i++)
@@ -5847,6 +5909,26 @@ static struct {
    read (view_begin, view_end). Another interpreter, which runs nothing
    compiled and has a GIL and an allocator of its own, runs CPython's
    alone: the reads are shared state of the main one. */
+/* a slot's outcome where a write through the proxy failed: its error */
+static PyObject *
+proxy_failed_object(PyObject *result)
+{
+    Py_XDECREF(result);
+    return NULL;
+}
+
+static Py_ssize_t
+proxy_failed_number(Py_ssize_t result)
+{
+    (void)result;
+    return -1;
+}
+
+#define PROXY_FAILED(result)             \
+    _Generic((result),                   \
+        PyObject *: proxy_failed_object, \
+        default: proxy_failed_number)(result)
+
 #define PROXY_CALL(type, a, write, b, call)                           \
     do {                                                              \
         type result;                                                  \
@@ -5859,8 +5941,8 @@ static struct {
         if ((b) != NULL)                                              \
             expose_proxy(b, 0, &sb);                                  \
         result = call;                                                \
-        shadow_end(&sb);                                              \
-        shadow_end(&sa);                                              \
+        if ((shadow_end(&sb) < 0) | (shadow_end(&sa) < 0))            \
+            result = PROXY_FAILED(result);                            \
         view_end();                                                   \
         return result;                                                \
     } while (0)
@@ -6192,8 +6274,9 @@ capi_compiled_innermost(PyThreadState *ts)
 static PyObject *
 visit_innermost(const visited_frame_t *v, void *unused)
 {
+    PyFrameObject *f = emulate_frame(v);
     (void)unused;
-    return (PyObject *)emulate_frame(v);
+    return f != NULL ? (PyObject *)f : Py_None; /* stop, with the exception */
 }
 
 /* the innermost frame Python sees, a new reference or NULL, linked by
@@ -6233,12 +6316,14 @@ capi_sync(PyFrameObject *f, shadow_t *sh)
     return f;
 }
 
-static void
+static int
 capi_done(shadow_t *sh)
 {
+    int r;
     capi_finding++;
-    shadow_end(sh);
+    r = shadow_end(sh);
     capi_finding--;
+    return r;
 }
 
 /* CPython's 'fn' run with the innermost frame Python sees current, where
@@ -6252,8 +6337,8 @@ capi_call_current(PyObject *(*fn)(void), int locals)
     if (compiled)
         frames_linked(&l, locals ? LINK_LOCALS : 0);
     r = fn();
-    if (compiled)
-        frames_unlinked(&l);
+    if (compiled && frames_unlinked(&l) < 0)
+        r = NULL; /* borrowed */
     if (l.top != NULL)
         capi_hold(l.top); /* what it gave borrowed may be the frame's */
     return r;
@@ -6289,8 +6374,8 @@ capi_new_with_frame(PyTypeObject *type, PyObject *args, PyObject *kwds)
     if (compiled)
         frames_linked(&l, LINK_ALL);
     r = cpython(type, args, kwds);
-    if (compiled)
-        frames_unlinked(&l);
+    if (compiled && frames_unlinked(&l) < 0)
+        Py_CLEAR(r);
     Py_XDECREF(l.top);
     return r;
 }
@@ -6437,7 +6522,8 @@ capi_frame_getlocals(PyFrameObject *f)
 {
     shadow_t sh;
     PyObject *r = frame_getlocals_cpython(capi_sync(f, &sh));
-    capi_done(&sh);
+    if (capi_done(&sh) < 0)
+        Py_CLEAR(r);
     return r;
 }
 
@@ -6446,7 +6532,8 @@ capi_frame_getvar(PyFrameObject *f, PyObject *name)
 {
     shadow_t sh;
     PyObject *r = frame_getvar_cpython(capi_sync(f, &sh), name);
-    capi_done(&sh);
+    if (capi_done(&sh) < 0)
+        Py_CLEAR(r);
     return r;
 }
 
@@ -6455,7 +6542,8 @@ capi_frame_getvarstring(PyFrameObject *f, const char *name)
 {
     shadow_t sh;
     PyObject *r = frame_getvarstring_cpython(capi_sync(f, &sh), name);
-    capi_done(&sh);
+    if (capi_done(&sh) < 0)
+        Py_CLEAR(r);
     return r;
 }
 
@@ -6464,8 +6552,7 @@ capi_frame_fasttolocalswitherror(PyFrameObject *f)
 {
     shadow_t sh;
     int r = frame_fasttolocalswitherror_cpython(capi_sync(f, &sh));
-    capi_done(&sh);
-    return r;
+    return capi_done(&sh) < 0 ? -1 : r;
 }
 
 static void
@@ -6473,7 +6560,8 @@ capi_frame_fasttolocals(PyFrameObject *f)
 {
     shadow_t sh;
     frame_fasttolocals_cpython(capi_sync(f, &sh));
-    capi_done(&sh);
+    if (capi_done(&sh) < 0)
+        PyErr_Clear(); /* as CPython's does */
 }
 
 #ifndef PyFrameLocalsProxy_Check
@@ -6486,7 +6574,8 @@ capi_frame_localstofast(PyFrameObject *f, int clear)
 {
     shadow_t sh;
     frame_localstofast_cpython(capi_sync(f, &sh), clear);
-    capi_done(&sh);
+    if (capi_done(&sh) < 0)
+        PyErr_Clear(); /* as CPython's does */
 }
 #endif
 
@@ -6513,12 +6602,14 @@ capi_warn_begin(linked_t *l)
     return compiled;
 }
 
-static void
-capi_warn_end(linked_t *l, bool compiled)
+/* 'r' the warning's outcome, -1 if a write to the frames' locals failed */
+static int
+capi_warn_end(linked_t *l, bool compiled, int r)
 {
-    if (compiled)
-        frames_unlinked(l);
+    if (compiled && frames_unlinked(l) < 0)
+        r = -1;
     Py_XDECREF(l->top);
+    return r;
 }
 
 static int
@@ -6527,7 +6618,7 @@ capi_err_warnex(PyObject *category, const char *text, Py_ssize_t level)
     linked_t l = {NULL, NULL, NULL};
     bool compiled = capi_warn_begin(&l);
     int r = err_warnex_cpython(category, text, level);
-    capi_warn_end(&l, compiled);
+    r = capi_warn_end(&l, compiled, r);
     return r;
 }
 
@@ -6547,7 +6638,7 @@ capi_err_warnformat(PyObject *category, Py_ssize_t level, const char *format,
         return -1;
     compiled = capi_warn_begin(&l);
     r = err_warnformat_cpython(category, level, "%U", msg);
-    capi_warn_end(&l, compiled);
+    r = capi_warn_end(&l, compiled, r);
     Py_DECREF(msg);
     return r;
 }
@@ -6568,7 +6659,7 @@ capi_err_resourcewarning(PyObject *source, Py_ssize_t level,
         return -1;
     compiled = capi_warn_begin(&l);
     r = err_resourcewarning_cpython(source, level, "%U", msg);
-    capi_warn_end(&l, compiled);
+    r = capi_warn_end(&l, compiled, r);
     Py_DECREF(msg);
     return r;
 }
@@ -6586,7 +6677,8 @@ capi_err_writeunraisablemsg(const char *err_msg, PyObject *obj)
     linked_t l = {NULL, NULL, NULL};
     bool compiled = capi_warn_begin(&l);
     err_writeunraisablemsg_cpython(err_msg, obj);
-    capi_warn_end(&l, compiled);
+    if (capi_warn_end(&l, compiled, 0) < 0)
+        PyErr_Clear(); /* it has no caller to raise in */
 }
 #endif
 
@@ -7635,18 +7727,19 @@ handoff_takes_over(le_call_record_t *r, char *base)
 
 /* whether the code after the call of record 'r' can be compiled again to
    go on to the first instruction boundary where ceval can take the frame
-   over, and hand it over there (dispatcher.c:psyco_handoff_compile), a
+   over, and hand it over there (dispatcher.c:psyco_replay_compile), a
    generator's body in its generator */
 static bool
 handoff_continues(le_call_record_t *r)
 {
-    return r->cont_from != NULL && !r->breaker;
+    return r->cont_from != NULL;
 }
 
 /* the frame the walk 'w' gives, its machine frame's own level, waits in
    its call, to go on in ceval as the call returns, if every level of its
-   record can; 'for_tools' if only while a tool is on */
-static void
+   record can; 'for_tools' if only while a tool is on. -1 with MemoryError
+   if there's no memory for it: the frame goes on compiled. */
+static int
 handoff_add(const le_walk_t *w, bool for_tools)
 {
     le_call_record_t *r = w->rec;
@@ -7661,12 +7754,12 @@ handoff_add(const le_walk_t *w, bool for_tools)
     if (compile_call(w->slot) || r->count == 0 || *at == le_handoff_stub ||
         (run != NULL && run->resumed) ||
         (hidden_frames != NULL && is_hidden(w->base)))
-        return;
+        return 0;
     /* ceval takes over after the calls the levels wait in; or, where it
        can't, the frame goes on to the end of the instruction first */
     takes = handoff_takes_over(r, w->base);
     if (!takes && !handoff_continues(r))
-        return;
+        psyco_fatal_msg("a hand-off's call has no way to ceval");
     /* a body ceval can't take over here goes on compiled to where it can
        (or, run as its consumer's call, psyfunc.c:psyco_call_genexpr, to
        its end), its generator made real only there */
@@ -7676,16 +7769,17 @@ handoff_add(const le_walk_t *w, bool for_tools)
            written or a tool turned on */
         PyObject *g;
         le_gen_words_t *was = body_words(w->base);
-        if ((g = le_gen_real_of_words(was)) == NULL) {
+        if ((g = le_gen_real_of_words(was)) == NULL ||
+            !body_frame_made(body_words(w->base), g)) {
+            if (PyErr_Occurred() && PyErr_ExceptionMatches(PyExc_MemoryError))
+                return -1;
             PyErr_Clear();
-            return;
+            return 0;
         }
-        if (!body_frame_made(body_words(w->base), g)) {
-            PyErr_Clear();
-            return;
+        if ((fr = rec_make(w->base)) == NULL) {
+            PyErr_NoMemory();
+            return -1;
         }
-        if ((fr = rec_make(w->base)) == NULL)
-            return;
         fr->body = 1;
         fr->gen = g;
         /* made real by this: the step running it reads its outcome from
@@ -7695,22 +7789,24 @@ handoff_add(const le_walk_t *w, bool for_tools)
     }
     /* the original return address is kept by the frame's record, where
        the stub finds it */
-    else if ((fr = rec_make(w->base)) == NULL)
-        return; /* the frame goes on compiled */
+    else if ((fr = rec_make(w->base)) == NULL) {
+        PyErr_NoMemory();
+        return -1;
+    }
     /* one the holder switch redirected is handed off with its switch */
     ret = switched ? switched_take((char **)at) : *at;
     fr->handoff_ret = ret;
     fr->switched = switched;
     fr->for_tools = for_tools;
     *at = le_handoff_stub;
+    return 0;
 }
 
 DEFINEFN int
 le_hand_off_caller(void)
 {
     char **slot = (char **)le_thread_state_get()->current_frame - 1;
-    hand_off_frame(slot[1]);
-    return 0;
+    return hand_off_frame(slot[1]) < 0 ? -1 : 0;
 }
 
 DEFINEFN PyFrameObject *
@@ -7720,7 +7816,7 @@ le_gen_calling_body_frame(void)
     return le_gen_body_frame(body_words(slot[1]), NULL);
 }
 
-DEFINEFN void
+DEFINEFN int
 le_hand_off_thread(le_thread_state *t)
 {
     le_walk_t w;
@@ -7728,17 +7824,34 @@ le_hand_off_thread(le_thread_state *t)
     for (more = le_walk_first(&w, t->tstate, t); more; more = le_walk_next(&w))
         /* each machine frame once, at its own level, the outermost of its
            record */
-        if (w.rec != NULL && w.level == w.rec->count - 1)
-            handoff_add(&w, true);
+        if (w.rec != NULL && w.level == w.rec->count - 1 &&
+            handoff_add(&w, true) < 0)
+            return -1;
+    return 0;
 }
 
-DEFINEFN void
+DEFINEFN int
 le_hand_off_all(void)
 {
-    le_thread_state *t;
+    le_thread_state *t, *here = le_thread_state_get();
+    PyObject *et, *ev, *etb;
+    bool failed = false;
+    PyErr_Fetch(&et, &ev, &etb);
     for (t = le_thread_state_next(NULL); t != NULL;
          t = le_thread_state_next(t))
-        le_hand_off_thread(t);
+        if (le_hand_off_thread(t) < 0) {
+            PyErr_Clear();
+            if (t == here)
+                failed = true;
+            else
+                t->handoff_seen = 0; /* le_eval_breaker_run */
+        }
+    if (et != NULL || !failed) {
+        PyErr_Restore(et, ev, etb);
+        return 0;
+    }
+    PyErr_NoMemory();
+    return -1;
 }
 
 /***************************************************************/
@@ -8255,26 +8368,14 @@ handoff_returned(long *sp, long *saved, long k)
             return r;
         }
     }
-    if (!handoff_takes_over(rec, base)) {
-        /* handoff_add found the code after the call can go on to the
-           first instruction where ceval can take the frame, and hand it
-           over there */
-        PyObject *et, *ev, *etb;
-        PyErr_Fetch(&et, &ev, &etb);
-        r.target = psyco_replay_compile(
-            rec, k,
-            LE_RESPAWN_HANDOFF | (switched_now ? LE_RESPAWN_SWITCH : 0));
-        PyErr_Restore(et, ev, etb);
-        return r;
-    }
+    if (!handoff_takes_over(rec, base) ||
+        (raised && !PyErr_Occurred() && !(held->body && d == 0)))
+        goto replayed;
     if (held->body && d == 0)
         return gen_call_returned(held, base, rec, saved, k, raised, r);
     from = held->body;
-    if (raised) {
-        if (!PyErr_Occurred())
-            return r;
+    if (raised)
         PyErr_Fetch(&exc[0], &exc[1], &exc[2]);
-    }
 
     /* each level's values, the machine frame's (level 0) first; a virtual
        value several levels hold (a list an inlined call was given) is
@@ -8316,11 +8417,24 @@ handoff_returned(long *sp, long *saved, long k)
             l->values = NULL;
             psyco_direct_once_end(once);
             le_record_thaw_done(rec, thawed);
-            /* the frame goes on compiled */
             handoff_levels_free(lv, j);
             if (raised)
                 PyErr_Restore(exc[0], exc[1], exc[2]);
-            return r;
+            /* out of memory: raised from the frame, which ends, as from
+               its call; else the code after the call goes on to where
+               ceval can take the frame */
+            if (!held->body && PyErr_Occurred() &&
+                PyErr_ExceptionMatches(PyExc_MemoryError)) {
+                PyErr_Clear();
+                PyErr_NoMemory();
+                if (handoff_owned(rec, base, &fv))
+                    owned_drop(&fv);
+                else
+                    PyMem_Free(fv.v);
+                result = NULL;
+                goto returned;
+            }
+            goto replayed;
         }
     }
     psyco_direct_once_end(once);
@@ -8361,8 +8475,20 @@ handoff_returned(long *sp, long *saved, long k)
         lv[0].st = body_st;
         lv[0].co = le_record_code(rec, d);
     }
-    else if (!handoff_owned(rec, base, &fv))
-        OUT_OF_MEMORY(); /* handoff_add found them */
+    else if (!handoff_owned(rec, base, &fv)) {
+        /* out of memory: raised from the frame, which ends, as from its
+           call; what it owns past those found is lost */
+        owned_drop(&fv);
+        handoff_levels_free(lv, d);
+        if (raised) {
+            Py_XDECREF(exc[0]);
+            Py_XDECREF(exc[1]);
+            Py_XDECREF(exc[2]);
+        }
+        PyErr_NoMemory();
+        result = NULL;
+        goto returned;
+    }
     /* nothing can fail from here: the frames are ceval's */
     for (j = from; j <= d; j++) {
         PyObject *builtins = handoff_builtins(lv[j].globals, lv[j].func);
@@ -8417,11 +8543,23 @@ handoff_returned(long *sp, long *saved, long k)
                                rec->frame[l->level].blocks[3 * i + 2]);
 #endif
         if (!resume_fill(st, handoff_lasti(rec, l->level), l->nstack)) {
-            if (d == 0) {
-                result = NULL;
+            /* out of memory, 'st' freed: the level out raises MemoryError
+               from its call, or the frame does, as from its own call */
+            handoff_levels_free(lv + j + 1, d - j - 1);
+            if (raised && j < d)
+                for (i = 0; i < 3; i++) Py_XDECREF(exc[i]);
+            PyErr_Clear();
+            PyErr_NoMemory();
+            result = NULL;
+            if (j == 0)
                 goto returned;
+            d = j - 1;
+            if (d >= from) {
+                lv[d].st->throwflag = 1;
+                PyErr_Fetch(&lv[d].st->exc[0], &lv[d].st->exc[1],
+                            &lv[d].st->exc[2]);
             }
-            OUT_OF_MEMORY();
+            break;
         }
 #if LE_HAS_FRAME_INSTR_PTR
         if (j < d) {
@@ -8506,6 +8644,19 @@ returned:
     r.r10 = result == NULL ? LE_RETURN_ERROR
                            : le_returns_end_object(le_returns_of(lv[0].co));
     saved[LE_RETURN_PARTS + 1] = (long)(base + sizeof(long));
+    return r;
+replayed:
+    /* the code after the call, compiled again by a replay to it, goes on
+       to the first instruction where ceval can take the frame over, and
+       hands it over there */
+    {
+        PyObject *et, *ev, *etb;
+        PyErr_Fetch(&et, &ev, &etb);
+        r.target = psyco_replay_compile(
+            rec, k,
+            LE_RESPAWN_HANDOFF | (switched_now ? LE_RESPAWN_SWITCH : 0));
+        PyErr_Restore(et, ev, etb);
+    }
     return r;
 }
 
@@ -9222,8 +9373,7 @@ le_gen_locals_write(PyObject *g, int i, PyObject *v)
         return -1;
     }
     Py_XINCREF(v);
-    level_write(lv, i, v);
-    return 0;
+    return level_write(lv, i, v);
 }
 
 #if LE_HAS_INTERPRETER_FRAME

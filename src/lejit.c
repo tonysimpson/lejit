@@ -369,7 +369,8 @@ le_code_extra(PyCodeObject *co)
     le_code_extras = &r->x;
 #if LE_HAS_MONITORING
     /* tools a code was given before LeJIT saw it */
-    le_own_tools_seen(co, &r->x);
+    if (le_own_tools_seen(co, &r->x) < 0)
+        PyErr_Clear(); /* tried again at the next eval breaker */
 #endif
     return &r->x;
 }

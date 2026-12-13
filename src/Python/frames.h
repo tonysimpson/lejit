@@ -217,13 +217,11 @@ struct le_call_record_s {
        top (LE_GEN_AWAITED_DEPTH), as CPython's genobject.c:_PyGen_yf
        tells by the instruction after it, known when it is compiled */
     bool yield_from;
-    /* the eval breaker's call (dispatcher.c:psyco_handoff_point) */
-    bool breaker;
     /* the inlining depth its state was frozen at, its levels and those
        newer that ceval runs during the call (vcompiler.h:call_in_ceval) */
     unsigned char depth;
     /* where a replay starts to reach the call (dispatcher.c:
-       psyco_handoff_compile), its code block, NULL if there is none,
+       psyco_replay_compile), its code block, NULL if there is none,
        and the count of respawn points to it */
     void *cont_from;
     int cont_cnt;
@@ -388,6 +386,10 @@ psyco_yield_record_new(PsycoObject *po, int lasti, const long *reg_pos);
    at a call (codegen.c) */
 EXTERNFN bool
 psyco_resumable(PsycoObject *po);
+/* whether level 'level' of the frame being compiled can be handed to
+   ceval at a call or an instruction (codegen.c) */
+EXTERNFN bool
+psyco_level_resumable(PsycoObject *po, int level);
 /* whether ceval could take over the frame being compiled before the
    instruction at 'at', as a hand-off there (pycompiler.c:frame_hands_off)
    would have it do (codegen.c) */
@@ -526,23 +528,27 @@ le_warn_with_frames(PyObject *warn, PyObject *args, PyObject *kwds);
 
 /* Every compiled frame that waits in a call and can go on in ceval is
    handed to ceval when the call returns (frames.c, "Handing a running
-   compiled frame to ceval"): this thread's, or every thread's. */
+   compiled frame to ceval"): this thread's, or every thread's. -1 with
+   MemoryError if a frame couldn't be (le_hand_off_all: one of this
+   thread's, where no exception was set before; another thread tries
+   again at its next eval breaker). */
 struct le_thread_state_s;
-EXTERNFN void
+EXTERNFN int
 le_hand_off_thread(struct le_thread_state_s *t);
 /* Called from compiled code that goes on in ceval when this call
    returns, at the instruction its record names: a coroutine's body
    entering an exception handler that can await
    (mergepoints.c:psyco_handler_awaits), as ceval keeps the exception
    handled in the coroutine, a body whose locals were written, or a frame
-   whose hand-off waited for its instruction's end. 0. */
+   whose hand-off waited for its instruction's end. 0, or -1 with
+   MemoryError. */
 EXTERNFN int
 le_hand_off_caller(void);
 /* the frame object of the generator's body that calls this, a new
    reference; NULL, with an exception or none */
 EXTERNFN PyFrameObject *
 le_gen_calling_body_frame(void);
-EXTERNFN void
+EXTERNFN int
 le_hand_off_all(void);
 /* Called by le_handoff_stub: 'sp' is the stack pointer the call
    returned with, 'k' its return context (returns.h), 'saved' the

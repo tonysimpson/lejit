@@ -15,8 +15,11 @@ EXTERNVAR uint64_t le_settings_version;
 
 /* A setting has changed: the version moves on, and every thread's
    threshold is set where no stack pointer passes it, so that each
-   thread's next compiled call asks le_call_guard. With the GIL held. */
-EXTERNFN void
+   thread's next compiled call asks le_call_guard. With the GIL held.
+   -1 with MemoryError if this thread's frames couldn't be handed to
+   ceval for a tool on (and no exception was set before); a thread whose
+   frames couldn't be tries again at its next eval breaker. */
+EXTERNFN int
 le_settings_changed(void);
 
 /* What a compiled call whose stack pointer is below its thread's threshold
@@ -39,8 +42,8 @@ le_call_guard(void);
    'x->own_tools' made to say whether it has one, and the count of such
    codes kept. While any has, every compiled call is checked (le_call_guard),
    so that a direct call never skips a callee's own events; one turned on
-   trips every thread's threshold (le_settings_changed). */
-EXTERNFN void
+   trips every thread's threshold (le_settings_changed), -1 as it gives. */
+EXTERNFN int
 le_own_tools_seen(PyCodeObject *co, le_code_extra_t *x);
 
 /* record 'x' is being freed: its code no longer counted */

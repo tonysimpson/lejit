@@ -664,6 +664,7 @@ site_begin(PsycoObject *po, code_t *code, reg_t rg, bool python, int xmm_area,
     /* the record goes below the code (psyco_code_record) */
     po->code = code;
     note(po, reg_pos);
+    po->call_replay = po->pr.call_noted && po->pr.co != NULL;
     return code;
 }
 
@@ -677,6 +678,7 @@ free_end(PsycoObject *po, code_t *code, free_site_t *fs)
     }
     po->pr.call_noted = fs->outer_noted;
     po->call_record = fs->outer_record;
+    po->call_replay = 0;
     return code;
 }
 
