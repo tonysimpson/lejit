@@ -2478,12 +2478,14 @@ gen_args_compact(PsycoObject *po, vinfo_array_t *a)
 }
 
 /* psyco_call_pyfunc, leaving the values a dict's keywords bound to in
-   'held', for the caller to keep until the call is emitted */
+   'held', for the caller to keep until the call is emitted. 'passed' is
+   every value the call is given, positionally and by keyword, settled
+   alike before the call. */
 static vinfo_t *
 call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
             vinfo_t *vglobals, vinfo_t *vdefaults, vinfo_t *arg_tuple,
             vinfo_t *kw, PyObject *kwdefs, int recursion, bool allow_inline,
-            vinfo_array_t **held)
+            vinfo_array_t *passed, vinfo_array_t **held)
 {
     PyObject *kwnames = NULL;
     vinfo_t **kwargs = NULL;
@@ -2569,22 +2571,19 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
        is not implemented (but this is probably not useful to implement);
        revert to the default behaviour */
 
-    /* Force mutable arguments out of virtual-time,
-       including the processor condition codes */
-    /* This is expected to have already been done on default arguments;
-       see PsycoFunction_New() */
-    /* a call keeps its virtual instances until it is known whether it is
-       inlined, and they go compact if it isn't; a generator's go compact
+    /* What the call is given, by position or keyword, that can't cross
+       it virtual is settled; defaults were settled as the function was
+       made (PsycoFunction_New). A call keeps its virtual instances until
+       it is known whether it is inlined, and shares them with a callee
+       that isn't (share_instances); a generator's go compact
        (gen_args_compact), a generator expression's once the iterator its
        call takes is taken: compacting, or making an iterator real, may run
        Python (a decref, a call), after which iter() of an instance would
        no longer trust its class (pr.class_unchecked) */
     may_inline = !generator && tail != 0 && allow_inline;
-    if (!(generator
-              ? le_gen_iter_start(co) || gen_args_compact(po, arg_tuple->array)
-              : args_settle(po, arg_tuple->array, tuple_or_instance_spared,
-                            LE_TIER(po)->nested_weight)) ||
-        (kwnames != NULL && !psyco_forking(po, kw->array)))
+    if (!(generator ? le_gen_iter_start(co) || gen_args_compact(po, passed)
+                    : args_settle(po, passed, tuple_or_instance_spared,
+                                  LE_TIER(po)->nested_weight)))
         return NULL;
 
     /* prepare a frame */
@@ -2617,20 +2616,17 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
                allow_inline && inline_room(po, co, fncall.merge_points);
     /* an inlined body shares the caller's vinfo_t's, its virtual tuples
        too, which a frame read of it builds anew at each read. A call that
-       isn't inlined makes its arguments' instances compact, as the ones
-       it may hold through the frame are below. */
+       isn't inlined shares its arguments' instances with the callee, or,
+       past the entry's cap, makes them compact, a state the entry has a
+       block for. */
     share = !inlining && !generator && !entry_capped(po, &fncall);
-    if (inlining
-            ? !args_settle(po, arg_tuple->array, tuple_or_instance_spared,
-                           LE_TIER(po)->nested_weight)
-            : !generator &&
-                  ((!share && args_gens_compact(po, arg_tuple->array) < 0) ||
-                   (!share &&
-                    PsycoInstance_MakeCompact(po, arg_tuple->array) < 0) ||
-                   !args_settle(po, arg_tuple->array,
-                                share ? tuple_compact_or_shared_spared
-                                      : tuple_or_compact_spared,
-                                LE_TIER(po)->nested_weight))) {
+    if (!inlining && !generator &&
+        ((!share && args_gens_compact(po, passed) < 0) ||
+         (!share && PsycoInstance_MakeCompact(po, passed) < 0) ||
+         !args_settle(
+             po, passed,
+             share ? tuple_compact_or_shared_spared : tuple_or_compact_spared,
+             LE_TIER(po)->nested_weight))) {
         vinfo_decref(vbuiltins, po);
         return NULL;
     }
@@ -2853,10 +2849,10 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
             held = -1;
         if (held == 0)
             held =
-                PsycoInstance_MakeCompactBut(po, &po->vlocals, shi.v, shi.n);
+                PsycoInstance_Crossing(po, &po->vlocals) & LE_CROSSING_COMPACT;
         if (held >= 0) {
-            int in_args = PsycoInstance_MakeCompactBut(po, arg_tuple->array,
-                                                       shi.v, shi.n);
+            int in_args =
+                PsycoInstance_MakeCompactBut(po, passed, shi.v, shi.n);
             held = in_args < 0 ? -1 : held | in_args;
         }
         /* before the arguments' sources are taken (psyco_build_frame): the
@@ -2925,8 +2921,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
             vinfo_decref(w, po);
         }
         PyMem_FREE(sources);
-        if (result != NULL && held &&
-            !PsycoInstance_AfterCall(po, arg_tuple->array)) {
+        if (result != NULL && held && !PsycoInstance_AfterCall(po, passed)) {
             vinfo_decref(result, po);
             result = NULL;
         }
@@ -2981,8 +2976,24 @@ psyco_call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
             return NULL;
         arg_tuple = promoted;
     }
-    result = call_pyfunc(po, vfunc, co, vglobals, vdefaults, arg_tuple, kw,
-                         kwdefs, recursion, allow_inline, &held);
+    {
+        /* the arguments' parts, then a keywords' dict's, borrowed */
+        vinfo_t **kwvalues;
+        int nargs = arg_tuple->array->count, nkw = 0;
+        vinfo_array_t *passed;
+        if (kw != NULL && !psyco_known_NULL(kw) &&
+            PsycoDict_PendingNames(kw, &kwvalues) != NULL)
+            nkw = kw->array->count;
+        passed = array_new(nargs + nkw);
+        memcpy(passed->items, arg_tuple->array->items,
+               nargs * sizeof(vinfo_t *));
+        if (nkw > 0)
+            memcpy(passed->items + nargs, kw->array->items,
+                   nkw * sizeof(vinfo_t *));
+        result = call_pyfunc(po, vfunc, co, vglobals, vdefaults, arg_tuple, kw,
+                             kwdefs, recursion, allow_inline, passed, &held);
+        array_release(passed);
+    }
     if (held != NULL)
         array_delete(held, po);
     vinfo_xdecref(promoted, po);
@@ -3190,9 +3201,9 @@ psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, vinfo_t *acc)
        with no C between. Where the call that made it counted its frame
        untested, so does its await, as ceval's SEND does. */
     result = NULL;
-    /* this frame's instances stay compact across the body, as across a
-       compiled call, and are checked after it */
-    held = PsycoInstance_MakeCompact(po, &po->vlocals);
+    /* this frame's instances stay as they are across the body, as across
+       a compiled call; compact ones are checked after it */
+    held = PsycoInstance_Crossing(po, &po->vlocals) & LE_CROSSING_COMPACT;
     for (int k = 0; held == 0 && k < fncall.inputvinfos->count; k++)
         if (fncall.inputvinfos->items[k] != NULL &&
             PsycoInstance_HasCompact(fncall.inputvinfos->items[k]))
@@ -4133,8 +4144,8 @@ psyco_anext_send_status(PsycoObject *po, vinfo_t *vanext, vinfo_t *varg,
         !CompileTime_Get(vanext->array->items[iANEXT_STATE]->source)->value;
     int r;
     /* as gen_send */
-    if (PsycoInstance_MakeCompact(po, &po->vlocals) < 0 ||
-        !PsycoCompact_OwnBorrowed(po, NULL))
+    PsycoInstance_Crossing(po, &po->vlocals);
+    if (!PsycoCompact_OwnBorrowed(po, NULL))
         return NULL;
     r = gen_words_of(po, vgen, &PyAsyncGen_Type, &co, &vreal, &vwords);
     if (r < 0)
@@ -4183,12 +4194,12 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
 {
     vinfo_t *v;
     int r;
-    /* the frame's instances stay compact across the step, as across a
-       compiled call (psyco_call_pyfunc): the step's call record makes
-       them real for a frame read, and the frame checks them after it
-       (gen_resume_words) */
-    if (PsycoInstance_MakeCompact(po, &po->vlocals) < 0 ||
-        !PsycoCompact_OwnBorrowed(po, NULL))
+    /* the frame's instances stay as they are across the step, as across
+       a compiled call (psyco_call_pyfunc): a frame read finds them through
+       the step's call record, and the frame checks its compact ones after
+       it (gen_resume_words) */
+    PsycoInstance_Crossing(po, &po->vlocals);
+    if (!PsycoCompact_OwnBorrowed(po, NULL))
         return NULL;
     r = gen_resume_step(po, vgen, varg, out, through_c, &v);
     if (r != 0)

@@ -282,6 +282,16 @@ le_record_level_vlocals(le_call_record_t *r, vinfo_array_t *thawed, int level,
    unbound, or a virtual value not computable here */
 EXTERNFN PyObject *
 le_record_value(le_call_record_t *r, vinfo_t *vi, char *base);
+/* A shared virtual instance or shaped dict 'v' read from a record whose
+   data is 'data', whose identity word at 'w' is still empty: built
+   (in *out, NULL with an exception if that fails) from the innermost
+   compiled frame of this thread that holds it, which has every write the
+   frames made into it, and true; false inside that build, which the
+   caller makes from 'v' itself. Where the build fills the word while
+   frames wait in their calls (a proxy's use, a gc lister), every frame
+   holding it is handed to ceval, to go on with the object. */
+EXTERNFN bool
+le_shared_elsewhere(void *w, vinfo_t *v, char *data, PyObject **out);
 /* the 'i'th of level 'level''s localsplus (locals, cells, frees, stack),
    as le_record_value */
 EXTERNFN PyObject *

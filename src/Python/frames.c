@@ -240,6 +240,125 @@ record_readable(vinfo_t *vi, int depth)
     }
 }
 
+/* the shared value in 'a', at any depth, whose identity word is at 'w' */
+static vinfo_t *
+shared_held(vinfo_array_t *a, char *data, le_compact_t **w, int depth)
+{
+    int i;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *vi = a->items[i], *word, *found;
+        if (vi == NULL || vi->array == NullArray)
+            continue;
+        word = PsycoInstance_SharedWord(vi);
+        if (word != NULL && is_runtime(word->source) &&
+            getstack(word->source) != RUNTIME_STACK_NONE &&
+            (le_compact_t **)direct_read_vinfo(word, data) == w)
+            return vi;
+        if (depth < 32 &&
+            (found = shared_held(vi->array, data, w, depth + 1)) != NULL)
+            return found;
+    }
+    return NULL;
+}
+
+static int
+handoff_add(const le_walk_t *w, bool for_tools);
+
+/* the word whose value is being built (le_shared_elsewhere); whether a
+   build fills words while the frames holding them wait in their calls;
+   and whether the frame built is the innermost holder of every value it
+   shares, its calls having returned (le_handoff_returned) */
+static le_compact_t **shared_building = NULL;
+static bool shared_waiting = false, shared_returned = false;
+
+/* The innermost compiled frame of this thread holding the shared value
+   whose word is at 'w' handed to ceval, to go on with the object the word
+   holds, or will as that frame's hand-off builds it from its own fields,
+   which have every write. Every frame outer than it waits in a call that
+   passed the value on, and takes the word as that call returns. */
+static void
+shared_innermost_hand_off(le_compact_t **w)
+{
+    le_walk_t wk;
+    bool more;
+    for (more = le_walk_first(&wk, PyThreadState_Get(), le_thread_state_get());
+         more; more = le_walk_next(&wk)) {
+        vinfo_array_t *a;
+        bool held;
+        if (wk.rec == NULL || wk.level != wk.rec->count - 1)
+            continue;
+        a = le_record_thaw(wk.rec);
+        held = shared_held(a, le_record_data(wk.rec, wk.base), w, 0) != NULL;
+        le_record_thaw_done(wk.rec, a);
+        if (held) {
+            if (handoff_add(&wk, false) < 0)
+                PyErr_Clear(); /* the frame goes on compiled */
+            return;
+        }
+    }
+}
+
+/* each shared value in 'a', at any depth, whose word is empty: its
+   innermost holder handed to ceval (shared_innermost_hand_off) */
+static void
+shared_words_hand_off(vinfo_array_t *a, char *data, int depth)
+{
+    int i;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *vi = a->items[i], *word;
+        if (vi == NULL || vi->array == NullArray)
+            continue;
+        word = PsycoInstance_SharedWord(vi);
+        if (word != NULL && is_runtime(word->source) &&
+            getstack(word->source) != RUNTIME_STACK_NONE) {
+            le_compact_t **w = (le_compact_t **)direct_read_vinfo(word, data);
+            if (*w == NULL)
+                shared_innermost_hand_off(w);
+        }
+        if (depth < 32)
+            shared_words_hand_off(vi->array, data, depth + 1);
+    }
+}
+
+DEFINEFN bool
+le_shared_elsewhere(void *word, vinfo_t *v, char *data, PyObject **out)
+{
+    le_compact_t **w = (le_compact_t **)word;
+    le_walk_t wk;
+    bool more;
+    le_call_record_t *rh = NULL;
+    vinfo_array_t *ah = NULL;
+    vinfo_t *vh = NULL;
+    char *dh = NULL;
+    le_compact_t **was = shared_building;
+    if (was == w || shared_returned)
+        return false;
+    for (more = le_walk_first(&wk, PyThreadState_Get(), le_thread_state_get());
+         more; more = le_walk_next(&wk)) {
+        if (wk.rec == NULL || wk.level != wk.rec->count - 1)
+            continue;
+        ah = le_record_thaw(wk.rec);
+        dh = le_record_data(wk.rec, wk.base);
+        if ((vh = shared_held(ah, dh, w, 0)) != NULL) {
+            rh = wk.rec;
+            break;
+        }
+        le_record_thaw_done(wk.rec, ah);
+    }
+    if (vh == NULL) {
+        vh = v;
+        dh = data;
+    }
+    shared_building = w;
+    *out = VirtualTime_Get(vh->source)->direct_compute_fn(vh, dh);
+    shared_building = was;
+    if (rh != NULL)
+        le_record_thaw_done(rh, ah);
+    if (*out != NULL && *w != NULL && shared_waiting)
+        shared_innermost_hand_off(w);
+    return true;
+}
+
 DEFINEFN PyObject *
 le_record_value(le_call_record_t *r, vinfo_t *vi, char *base)
 {
@@ -1786,6 +1905,13 @@ typedef struct {
        record as a proxy handed the frame off (le_proxy_place_value): it
        stands for that value wherever the frame holds it (handoff_values) */
     uint64_t read_built;
+    /* the objects a gc lister built for the level's value stack, from the
+       record of the call it waits in (virtual_holders_built), NULL where
+       none was, the first 'nstack_built' items: each stands for that value
+       wherever the frame holds it, as 'read_built' does. Owned, kept
+       only with 'written'. */
+    PyObject **stack_built;
+    int nstack_built;
     /* the frame ceval runs the level in after a proxy's use handed it off
        (le_proxy_place_hand_off, which sets 'follow' to the frame's
        visited_key), while it runs (resume_locals to its return): the
@@ -2240,12 +2366,24 @@ written_free(PyObject **written, int n)
     PyMem_Free(written);
 }
 
+/* the objects built for the level's value stack go */
+static void
+stack_built_free(frame_level_t *lv)
+{
+    int i;
+    for (i = 0; i < lv->nstack_built; i++) Py_XDECREF(lv->stack_built[i]);
+    PyMem_Free(lv->stack_built);
+    lv->stack_built = NULL;
+    lv->nstack_built = 0;
+}
+
 /* what was written in the level's locals, the level's no longer: NULL if
    nothing was */
 static PyObject **
 level_written_take(frame_level_t *lv)
 {
     PyObject **written = lv->written;
+    stack_built_free(lv);
     if (written == NULL)
         return NULL;
     lv->written = NULL;
@@ -2845,9 +2983,10 @@ level_built_write(frame_level_t *lv, le_call_record_t *r, int level,
                   vinfo_t **vl, int nv)
 {
     int i, n = n_locals_plus(level_code(lv));
-    bool homes = psyco_record_homes;
+    bool homes = psyco_record_homes, waiting = shared_waiting;
     /* a virtual instance with a home is built in it */
     psyco_record_homes = true;
+    shared_waiting = true;
     for (i = 0; i < n && i < nv; i++) {
         PyObject *o;
         if ((lv->written != NULL && lv->written[i] != NOT_WRITTEN) ||
@@ -2856,12 +2995,14 @@ level_built_write(frame_level_t *lv, le_call_record_t *r, int level,
             continue;
         if (level_write(lv, i, o) < 0) {
             psyco_record_homes = homes;
+            shared_waiting = waiting;
             return -1;
         }
         if (i < 64 && lv->written != NULL)
             lv->read_built |= (uint64_t)1 << i;
     }
     psyco_record_homes = homes;
+    shared_waiting = waiting;
     return 0;
 }
 
@@ -3268,6 +3409,7 @@ level_carried(frame_level_t *lv, PyFrameObject *f, char *base)
     lv->frame = NULL;
     lv->written = NULL;
     lv->resumed = 0;
+    stack_built_free(lv);
     return true;
 }
 
@@ -4845,6 +4987,112 @@ compact_holders_hand_off(void)
     }
 }
 
+/* whether 'vi' is or holds, a few levels deep, a virtual value whose
+   built object can change (direct_hands_off) */
+static bool
+holds_changing(vinfo_t *vi, int depth)
+{
+    int i;
+    if (vi == NULL || !is_virtualtime(vi->source) ||
+        psyco_block_word(vi) != NULL)
+        return false;
+    if (VirtualTime_Get(vi->source)->direct_hands_off)
+        return true;
+    for (i = 0; depth < 4 && i < vi->array->count; i++)
+        if (holds_changing(vi->array->items[i], depth + 1))
+            return true;
+    return false;
+}
+
+/* level 'k' of record 'r' (thawed in 'a') of the machine frame whose frame
+   base is 'base': its locals and value stack built, if 'build', into the
+   level's record (level_built_write, stack_built); else whether one holds
+   a changing virtual value. -1 with an exception if a build failed. */
+static int
+level_virtuals(le_call_record_t *r, vinfo_array_t *a, int k, char *base,
+               bool build)
+{
+    PyCodeObject *co = le_record_code(r, k);
+    int i, n, nl = le_code_nlocalsplus(co), stack_base, top = 0;
+    vinfo_t **vl = le_record_level_vlocals(r, a, k, &n);
+    frame_level_t *lv;
+    vl += INDEX_LOC_LOCALS_PLUS;
+    n -= INDEX_LOC_LOCALS_PLUS;
+    stack_base = n - co->co_stacksize;
+    if (stack_base < nl)
+        stack_base = nl;
+    /* the value stack up to its first unset item (record_values) */
+    while (stack_base + top < n && vl[stack_base + top] != NULL) top++;
+    if (!build) {
+        for (i = 0; i < nl && i < n; i++)
+            if (holds_changing(vl[i], 0))
+                return 1;
+        for (i = 0; i < top && stack_base + i < n; i++)
+            if (holds_changing(vl[stack_base + i], 0))
+                return 1;
+        return 0;
+    }
+    lv = level_at(base, r->count - 1 - k, co);
+    if (lv == NULL || level_code(lv) != co || !level_written_made(lv)) {
+        PyErr_NoMemory();
+        return -1;
+    }
+    if (level_built_write(lv, r, k, vl, n) < 0)
+        return -1;
+    if (lv->written == NULL)
+        return 0; /* not handed off after all: it goes on compiled */
+    if (lv->stack_built == NULL && top > 0) {
+        lv->stack_built = PyMem_Calloc(top, sizeof(PyObject *));
+        if (lv->stack_built == NULL) {
+            PyErr_NoMemory();
+            return -1;
+        }
+        lv->nstack_built = top;
+    }
+    for (i = 0; i < lv->nstack_built && stack_base + i < n; i++)
+        if (lv->stack_built[i] == NULL && read_builds(vl[stack_base + i]))
+            lv->stack_built[i] = le_record_value(r, vl[stack_base + i], base);
+    return 0;
+}
+
+/* Before a gc function lists objects: each compiled frame of this thread
+   holding a virtual value whose object can change, in a local or on its
+   value stack, is handed to ceval, and its values are built now and kept
+   with its levels for ceval to go on with, so that they are listed, as
+   CPython's frames hold the objects. */
+static void
+virtual_holders_built(void)
+{
+    le_walk_t w;
+    bool more;
+    for (more = le_walk_first(&w, PyThreadState_Get(), le_thread_state_get());
+         more; more = le_walk_next(&w)) {
+        le_call_record_t *r = w.rec;
+        vinfo_array_t *a;
+        int k, held = 0;
+        if (r == NULL || w.level != r->count - 1)
+            continue;
+        a = le_record_thaw(r);
+        for (k = 0; k < r->count && held == 0; k++)
+            held = level_virtuals(r, a, k, w.base, false);
+        if (held && handoff_add(&w, false) == 0 &&
+            *(code_t **)w.slot == le_handoff_stub) {
+            PyObject *(*reader_was)(vinfo_t *, char *) = le_direct_reader;
+            int once = psyco_direct_once_begin();
+            le_direct_reader = NULL;
+            for (k = 0; k < r->count; k++)
+                if (level_virtuals(r, a, k, w.base, true) < 0)
+                    PyErr_Clear(); /* that level's are built as it resumes */
+            psyco_direct_once_end(once);
+            le_direct_reader = reader_was;
+        }
+        else
+            PyErr_Clear();
+        le_record_thaw_done(r, a);
+        rec_tidy(rec_at(w.base));
+    }
+}
+
 DEFINEFN void
 psyco_frames_compact_real(void)
 {
@@ -4855,6 +5103,7 @@ psyco_frames_compact_real(void)
     /* the frames holding them go on in ceval, as the calls they wait in
        return, or as the bodies are resumed */
     compact_holders_hand_off();
+    virtual_holders_built();
     psyco_frames_visit(visit_compact_real, NULL);
     /* and those paused bodies hold: found first, as making one real can
        move a generator's words */
@@ -7912,6 +8161,14 @@ handoff_add(const le_walk_t *w, bool for_tools)
     fr->switched = switched;
     fr->for_tools = for_tools;
     *at = le_handoff_stub;
+    /* a value it shares with frames it called is built from its own
+       record as it is handed off: the innermost of them, whose fields have
+       every write, goes first */
+    {
+        vinfo_array_t *a = le_record_thaw(r);
+        shared_words_hand_off(a, le_record_data(r, w->base), 0);
+        le_record_thaw_done(r, a);
+    }
     return 0;
 }
 
@@ -8199,6 +8456,9 @@ handoff_values(le_call_record_t *r, int level, char *base, PyObject **values,
     for (i = 0; lv != NULL && i < nlocals && i < n && i < 64; i++)
         if ((lv->read_built >> i) & 1 && vl[i] != NULL)
             psyco_direct_once_put(vl[i], lv->written[i]);
+    for (i = 0; lv != NULL && i < lv->nstack_built && stack_base + i < n; i++)
+        if (lv->stack_built[i] != NULL && vl[stack_base + i] != NULL)
+            psyco_direct_once_put(vl[stack_base + i], lv->stack_built[i]);
     for (i = 0; i < nlocals + kept && ok; i++) {
         int at = i < nlocals ? i : stack_base + i - nlocals;
         vinfo_t *vi = at < n ? vl[at] : NULL;
@@ -8522,9 +8782,11 @@ handoff_returned(long *sp, long *saved, long k)
         l->values =
             PyMem_Malloc((l->nlocals + l->nstack + 1) * sizeof(PyObject *));
         psyco_record_homes = true;
+        shared_returned = true;
         ok = l->values != NULL && l->globals != NULL &&
              handoff_values(rec, l->level, base, l->values, l->nlocals, kept);
         psyco_record_homes = false;
+        shared_returned = false;
         if (!ok) {
             PyMem_Free(l->values);
             l->values = NULL;

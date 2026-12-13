@@ -8,6 +8,7 @@
 #include "../psyfunc.h"
 #include "../pycodegen.h"
 #include "../Python/pbltinmodule.h"
+#include "../Python/frames.h"
 #include "../initialize.h"
 #include <dlfcn.h>
 
@@ -221,6 +222,8 @@ direct_shaped_dict(vinfo_t *v, char *data)
         w = (le_compact_t **)direct_read_vinfo(word, data);
         if (*w != NULL)
             return le_compact_real(*w);
+        if (le_shared_elsewhere(w, v, data, &d))
+            return d;
     }
     d = le_dict_presized(keys, made);
     if (d == NULL)
