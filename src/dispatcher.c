@@ -2400,7 +2400,19 @@ le_return_site_enter(le_return_site_t *site, long k, long *saved)
     le_compiling_t c;
     code_t *r;
     le_compile_begin(&c, cf[0]);
-    r = site_enter(site, k, saved);
+    /* a paused body handed off where ceval can't go on from its yield
+       (Python/frames.c:gen_hand_off), resumed: the code after it as a
+       replay compiles it, for nothing else */
+    if (k & LE_RESPAWN_HANDOFF) {
+        PyObject *et, *ev, *etb;
+        PyErr_Fetch(&et, &ev, &etb);
+        r = psyco_replay_compile((le_call_record_t *)(site + 1),
+                                 k & ~LE_RESPAWN_HANDOFF, LE_RESPAWN_HANDOFF);
+        PyErr_Restore(et, ev, etb);
+        c.handed_off = false;
+    }
+    else
+        r = site_enter(site, k, saved);
     /* a hand-off reached the frame while its code compiled: the code
        compiled for it instead, for the value as site_enter left it, an
        object where it made one */

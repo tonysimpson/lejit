@@ -1835,6 +1835,12 @@ struct le_frame_rec_s {
        is found from), and whether ceval has its frame yet */
     PyObject *gen;
     int in_ceval;
+    /* a paused body handed off at a yield ceval can't go on from: its
+       next resume goes on in the code after the yield compiled again by a
+       replay to it, which hands the body to ceval at the first
+       instruction boundary where it can (dispatcher.c:
+       le_return_site_enter) */
+    int replay;
     /* the words of the compact block the generator was made real from
        while a step through them ran, which that step reads its outcome
        from once it returns (psyfunc.c:gen_resumed), or NULL */
@@ -9384,7 +9390,12 @@ le_gen_unstarted_frame_drop(struct le_gen_words_s *w)
    exception thrown, and runs ceval on it as gen_send_ex runs a generator
    (gen_handoff_resumed); when ceval yields, the stub stays its call
    address and returns as a yield does, so every later resume goes
-   straight to ceval. A body waiting in a call it makes is handed to ceval
+   straight to ceval. Where ceval can't go on from the yield's record (a
+   generator compiled into the body on its stack, a handler's place, a
+   value the record can't give), the resume goes on in the code after the
+   yield compiled again by a replay to it, which hands the body to ceval
+   at the first instruction boundary where it can (gen_resume_replayed).
+   A body waiting in a call it makes is handed to ceval
    as any compiled frame is (handoff_add), and goes on in ceval in the
    same way once the call returns (le_handoff_returned). From 3.11 ceval
    runs the frame inside the generator, which the frame object made for
@@ -9399,19 +9410,24 @@ gen_hand_off(char *base)
     PyObject *g;
     if (w->call == le_gen_handoff_stub)
         return true;
-    if ((rec = le_gen_record(w)) == NULL || rec->count != 1 ||
-        rec->frame[0].takeover != LE_TAKEOVER_AFTER)
+    if ((rec = le_gen_record(w)) == NULL)
         return false;
+    /* ceval goes on after the yield only from a record of the body's own
+       level alone that gives what the body owns */
+    if (rec->count != 1 || rec->frame[0].takeover != LE_TAKEOVER_AFTER)
+        goto replayed;
     {
         frame_values_t fv = {NULL, 0, 0, false};
         bool owned = handoff_owned(rec, base, &fv);
         PyMem_Free(fv.v);
         if (!owned)
-            return false;
+            goto replayed;
     }
     if ((g = le_gen_real_of_words(w)) == NULL) {
+        if (PyErr_ExceptionMatches(PyExc_MemoryError))
+            return false;
         PyErr_Clear();
-        return false;
+        goto replayed;
     }
     /* its words are the real one's now; its frame object is made as ceval
        first runs it, as CPython makes none till asked */
@@ -9423,13 +9439,25 @@ gen_hand_off(char *base)
     fr->handoff_ret = w->call;
     w->call = le_gen_handoff_stub;
     return true;
+replayed:
+    /* every yield's resume is a return site a replay reaches */
+    psyco_assert(rec->site);
+    if ((fr = rec_make(base)) == NULL) {
+        PyErr_NoMemory();
+        return false;
+    }
+    fr->body = 1;
+    fr->replay = 1;
+    fr->handoff_ret = w->call;
+    w->call = le_gen_handoff_stub;
+    return true;
 }
 
 DEFINEFN bool
 le_gen_hand_off(le_gen_words_t *w)
 {
     /* the exception a throw set is kept; one the hand-off's own failure
-       set is dropped, the body going on compiled */
+       set (out of memory) is dropped, the body going on compiled */
     PyObject *t, *v, *tb;
     bool r;
     PyErr_Fetch(&t, &v, &tb);
@@ -9945,6 +9973,25 @@ built_throw_inner(le_frame_rec_t *fr, char *base, long k, PyObject **yielded)
     return false;
 }
 
+/* the paused body of words 'w', handed off at its yield 'fr', resumed in
+   context 'k' with 'sent': it goes on in the code after the yield that a
+   replay to it compiles (le_return_site_enter, given the context with
+   LE_RESPAWN_HANDOFF through the resume's entry for other contexts),
+   which hands it to ceval at the first boundary where it can */
+static le_gen_handoff_t
+gen_resume_replayed(le_frame_rec_t *fr, le_gen_words_t *w, PyObject *sent,
+                    long k, long *out)
+{
+    le_gen_handoff_t to;
+    w->call = fr->handoff_ret;
+    fr->handoff_ret = NULL;
+    fr->replay = 0;
+    out[0] = (long)sent;
+    to.target = w->call - LE_GEN_THROW_ENTRY;
+    to.r10 = k | LE_RESPAWN_HANDOFF;
+    return to;
+}
+
 DEFINEFN le_gen_handoff_t
 le_gen_handoff_resumed(char *sp, PyObject *sent, long k, le_gen_words_t *w,
                        long *out)
@@ -9961,6 +10008,8 @@ le_gen_handoff_resumed(char *sp, PyObject *sent, long k, le_gen_words_t *w,
     _Py_CODEUNIT *marker;
 #endif
     out[1] = (long)w;
+    if (fr != NULL && fr->replay)
+        return gen_resume_replayed(fr, w, sent, k, out);
     if (fr == NULL || fr->gen == NULL)
         psyco_fatal_msg("a generator handed to ceval has no record");
     g = fr->gen;
@@ -10007,15 +10056,8 @@ le_gen_handoff_resumed(char *sp, PyObject *sent, long k, le_gen_words_t *w,
     if (fr->in_ceval)
         st = gen_frame_again(fr, sent, raised);
     else if ((st = gen_frame_build(fr, base, sent, raised, false)) == NULL &&
-             !PyErr_Occurred()) {
-        /* it goes on compiled, resumed at its yield as the stub was */
-        w->call = fr->handoff_ret;
-        fr->handoff_ret = NULL;
-        out[0] = (long)sent;
-        to.target = k != 0 ? w->call - LE_GEN_THROW_ENTRY : w->call;
-        to.r10 = k;
-        return to;
-    }
+             !PyErr_Occurred())
+        return gen_resume_replayed(fr, w, sent, k, out);
     /* the frame holds the value sent, pushed */
     if (!raised)
         Py_DECREF(sent);
