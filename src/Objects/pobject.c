@@ -899,7 +899,8 @@ class_members(PyTypeObject *tp, PyMemberDef **defs)
                 continue;
             if (m->type != T_OBJECT_EX || n == INST_SLOTS_MAX ||
                 m->offset < (Py_ssize_t)sizeof(PyObject) ||
-                m->offset + (Py_ssize_t)sizeof(PyObject *) > tp->tp_basicsize ||
+                m->offset + (Py_ssize_t)sizeof(PyObject *) >
+                    tp->tp_basicsize ||
                 (n > 0 && m->offset <= defs[n - 1]->offset))
                 return -1;
 #ifdef Py_RELATIVE_OFFSET
@@ -2743,16 +2744,16 @@ error:
    own. A heap metaclass's attribute is looked up behind a guard of its
    own (Psyco_TypeLookup), keyed by the class's guard: a data descriptor,
    or one whose type is a heap type, which may gain __set__, is CPython's
-   load; its other attributes come only after the class's own. Else the class's attribute, compiled under a guard of the class as
-   generic_getattr's, whose kind (class_load_kind) is the attribute with
-   bit 1 set, so loads from instances and from classes keep guards of
-   their own: a function, a C slot's wrapper or an attribute that isn't a
-   descriptor is the constant; a static or class method's __get__ is called
-   with no instance; anything else, or no attribute, is CPython's load. An
-   instance of a heap type may have or gain a __get__ (in its class, or by
-   a new __class__) that the guard doesn't see: compiled code checks its
-   type's tp_descr_get is NULL, and is CPython's load if not, so that the
-   kind doesn't depend on it. */
+   load; its other attributes come only after the class's own. Else the class's
+   attribute, compiled under a guard of the class as generic_getattr's, whose
+   kind (class_load_kind) is the attribute with bit 1 set, so loads from
+   instances and from classes keep guards of their own: a function, a C slot's
+   wrapper or an attribute that isn't a descriptor is the constant; a static or
+   class method's __get__ is called with no instance; anything else, or no
+   attribute, is CPython's load. An instance of a heap type may have or gain a
+   __get__ (in its class, or by a new __class__) that the guard doesn't see:
+   compiled code checks its type's tp_descr_get is NULL, and is CPython's load
+   if not, so that the kind doesn't depend on it. */
 #define CLASS_KIND(descr) ((PyObject *)((uintptr_t)(descr) | 2))
 static PyObject *
 class_load_kind(PyTypeObject *cls, PyObject *name)
@@ -2822,8 +2823,9 @@ class_getattr(PsycoObject *po, vinfo_t *vcls, vinfo_t *vname)
         PyTypeObject *meta = Py_TYPE(cls), *mtp;
         PyObject *mdescr;
         int r = Psyco_TypeLookup(
-            po, meta, (char *)load_guard(cls, name, CLASS_KIND(descr), true) + 1,
-            name, &mdescr);
+            po, meta,
+            (char *)load_guard(cls, name, CLASS_KIND(descr), true) + 1, name,
+            &mdescr);
         if (r < 0)
             return NULL;
         if (r == 0) {
@@ -3978,8 +3980,7 @@ layout_count(PyTypeObject *tp)
 static int
 class_room(PyTypeObject *tp, int nset)
 {
-    int n = layout_count(tp),
-        spare = instance_has_dict(tp) ? ROOM_SPARE : 0;
+    int n = layout_count(tp), spare = instance_has_dict(tp) ? ROOM_SPARE : 0;
     if (n < nset)
         n = nset;
     n += spare + (3 + n + spare) % 2;
@@ -4363,9 +4364,9 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
     attr_guard_t *guard;
     vinfo_t *vd, *vv, *r;
     condition_code_t cc;
-    int slot = -1; /* a virtual instance's, where it takes the value */
+    int slot = -1;   /* a virtual instance's, where it takes the value */
     int member = -1; /* the slot of a member the store is into, or -1 */
-    bool own; /* into the instance's own storage: its dict or a member */
+    bool own;  /* into the instance's own storage: its dict or a member */
     bool hook; /* __setattr__ or __delattr__, called with them as they are */
     enable_version_tag(tp);
     seen.kind = store_kind(tp, name, generic_only);
@@ -4419,8 +4420,7 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
        first, and the instance with it: CPython made the holder first, as a
        rule, and its collector finalises a dead cycle in the order made */
     if (v != NULL && own && PsycoInstance_IsVirtual(obj) &&
-        vinfo_would_be_recursive(obj, v) &&
-        !compute_vinfo(v, po))
+        vinfo_would_be_recursive(obj, v) && !compute_vinfo(v, po))
         return false;
     /* a virtual instance takes the value where its dict would; a deletion
        of an attribute it has unsets it, and of one it hasn't is CPython's,
@@ -4430,9 +4430,9 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
             slot = -1;
         else if (member >= 0) {
             int present = v == NULL ? instance_present(po, obj, member) : 1;
-            slot = present < 0                                 ? -2
-                   : present == 0 || (v != NULL &&
-                                      vinfo_would_be_recursive(obj, v))
+            slot = present < 0 ? -2
+                   : present == 0 ||
+                           (v != NULL && vinfo_would_be_recursive(obj, v))
                        ? -1
                        : member;
         }

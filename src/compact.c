@@ -659,7 +659,8 @@ dead_counted(le_compact_t *c)
                            ? le_instance_members(l->tp)
                            : l->nslots;
         for (s = first; s < l->nslots && !LE_SLOT_SET(l, s); s++);
-        return PyType_IS_GC(l->tp) + (s < l->nslots && dict_tracked(c, l, first));
+        return PyType_IS_GC(l->tp) +
+               (s < l->nslots && dict_tracked(c, l, first));
     }
     return 1;
 }
