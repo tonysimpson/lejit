@@ -100,8 +100,8 @@ static int arms = 0;
 
 /* what is armed on this thread: 'size' SIZE_MAX, which the allocator is
    never asked for, where nothing is; 'given' whether it was */
-static _Thread_local le_armed_t armed __attribute__((tls_model(
-    "initial-exec"))) = {NULL, SIZE_MAX, false};
+static _Thread_local le_armed_t armed
+    __attribute__((tls_model("initial-exec"))) = {NULL, SIZE_MAX, false};
 static _Thread_local void *keep __attribute__((tls_model("initial-exec")));
 static _Thread_local bool kept __attribute__((tls_model("initial-exec")));
 

@@ -3559,10 +3559,39 @@ layout_slot(PyTypeObject *tp, PyObject *name)
     return (int)PyList_GET_SIZE(names) - 1;
 }
 
-/* The slots every instance block of a class has: one for each name the
-   class may learn, so that a block made before its class learned a name
-   takes it in place, in an unset slot (le_layout_store). */
+/* the most slots an instance block has */
 #define INST_ROOM INST_SLOTS_MAX
+
+/* the names class tp has slots for now */
+static int
+layout_count(PyTypeObject *tp)
+{
+    PyObject *names;
+    Py_ssize_t n;
+    if (has_managed_values(tp))
+        n = class_keys(tp)->dk_nentries;
+    else {
+        names = psyco_record_find(&own_layouts, tp);
+        n = names != NULL ? PyList_GET_SIZE(names) : 0;
+    }
+    return n < INST_ROOM ? (int)n : INST_ROOM;
+}
+
+/* The slots an instance block of class tp is made with, 'nset' or more:
+   one for each name the class has, ROOM_SPARE more for names it learns
+   later (le_layout_store), and the word pymalloc's 16-byte rounding would
+   leave free. A block given a name it has no slot for is made real. */
+#define ROOM_SPARE 2
+
+static int
+class_room(PyTypeObject *tp, int nset)
+{
+    int n = layout_count(tp);
+    if (n < nset)
+        n = nset;
+    n += ROOM_SPARE + (3 + n + ROOM_SPARE) % 2;
+    return n < INST_ROOM ? n : INST_ROOM;
+}
 
 /* Classes that needed a name past their layout's last slot: their
    instances are made real from then on, never compact (PsycoInstance_New,
@@ -4229,7 +4258,7 @@ direct_compute_instance(vinfo_t *v, char *data)
             le_layout_t *empty;
             le_compact_t *c;
             memset(kinds, LE_SLOT_UNSET, sizeof kinds);
-            empty = le_layout(tp, INST_ROOM, 0, kinds);
+            empty = le_layout(tp, class_room(tp, 0), 0, kinds);
             c = empty != NULL ? LeBlock_New(empty) : NULL;
             if (c == NULL)
                 return NULL;
@@ -4891,10 +4920,14 @@ instance_compact(PsycoObject *po, vinfo_t *v)
     vinfo_array_t *fields;
     vinfo_t *block, *home = instance_home(v);
     le_layout_t *layout;
-    /* the class's room, for a name a callee or a later store sets; one
-       with a home has the home's slots, never fewer than it has fields
+    /* one with a home has the home's slots, never fewer than it has fields
        (heap_setattr) */
-    n = home != NULL ? instance_room(v) : INST_ROOM;
+    if (home != NULL)
+        n = instance_room(v);
+    else {
+        n = class_room(tp, nset);
+        LE_LOG_READ(po, n, 0);
+    }
     extra_assert(nset <= n);
     fields = array_new(n);
     for (s = 0; s < n; s++) {
@@ -7564,6 +7597,7 @@ instance_take(PyObject *o)
     unsigned char kinds[LE_LAYOUT_SLOTS_MAX];
     uintptr_t order = 0;
     bool ascending = true;
+    int top = 0;
     le_layout_t *layout;
     le_compact_t *c;
     if (Py_REFCNT(o) != 1 || !PsycoInstance_TemplateOk(tp) || class_full(tp) ||
@@ -7582,8 +7616,10 @@ instance_take(PyObject *o)
                                                  real_kind(values[i]));
         order |= (uintptr_t)s << (4 * i);
         ascending &= i == 0 || s > slots[i - 1];
+        if (s >= top)
+            top = s + 1;
     }
-    layout = le_layout(tp, INST_ROOM, ascending ? 0 : order, kinds);
+    layout = le_layout(tp, class_room(tp, top), ascending ? 0 : order, kinds);
     if (layout == NULL) {
         PyErr_Clear();
         return NULL;

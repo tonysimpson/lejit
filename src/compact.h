@@ -166,12 +166,11 @@ le_format_join(int a, int b)
    maybe-unset slots as set ones (a slot that is unset at run time is
    skipped), one made maybe unset that way last.
 
-   'cls' is the class its blocks come from (blockmem.h). 'rsize' is what the allocation of its
-   real object asks for, which an id reserves, and 'presize' how far
-   into that the object starts; 'rsize' is 0 where an id makes the block
-   real first. A compact tuple's layout has
-   'tp' &PyTuple_Type and a slot for
-   each item, in order (Objects/pobject.c:tuple_compact). 'raw' is a
+   'cls' is the class its blocks come from (blockmem.h). 'rsize' is what the
+   allocation of its real object asks for, which an id reserves, and 'presize'
+   how far into that the object starts; 'rsize' is 0 where an id makes the
+   block real first. A compact tuple's layout has 'tp' &PyTuple_Type and a slot
+   for each item, in order (Objects/pobject.c:tuple_compact). 'raw' is a
    block's size in words where it holds no reference (no object slot, no
    variable part), else 0: compiled code frees such a block
    with nothing to walk. A block of a layout with 'ops' (le_layout_words)
@@ -233,10 +232,10 @@ typedef struct {
    set's table). 'backwards': CPython's dealloc lets go of the parts last
    to first. 'movable': a face that isn't in its block's reservation, as
    CPython took it from a free list, may be moved there as it is made (no
-   part of it points into it). 'var': what its variable part is (LE_VAR_...). face: the
-   real object of block c, empty, with room for its parts; NULL with an
-   exception. put: 'value', a reference, taken, given to the face as part i (a
-   slot, or an item); 0, or -1 with an exception. done: after every part is
+   part of it points into it). 'var': what its variable part is (LE_VAR_...).
+   face: the real object of block c, empty, with room for its parts; NULL with
+   an exception. put: 'value', a reference, taken, given to the face as part i
+   (a slot, or an item); 0, or -1 with an exception. done: after every part is
    put. fill: where the type fills its face its own way (a set: its table), in
    place of put. check: what checked builds check beyond the words. */
 /* A variable part: none; a list's items (le_compact_list_t), in an
@@ -327,9 +326,9 @@ enum {
    its block at the key's index, so that reading it gives an id int, and
    making the set real makes that block real first, where it is still
    the one of that id (le_compact_id_real); neither holds a reference,
-   and neither is scanned by the collector. Objects: each key a real object, which the block holds a
-   reference to, or a compact block with the low bit set, counted; a
-   deleted entry is hash 0, key 0. */
+   and neither is scanned by the collector. Objects: each key a real object,
+   which the block holds a reference to, or a compact block with the low bit
+   set, counted; a deleted entry is hash 0, key 0. */
 typedef struct {
     Py_hash_t hash;
     uintptr_t key;
