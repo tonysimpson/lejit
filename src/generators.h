@@ -461,8 +461,9 @@ le_gen_make_real(le_compact_t *c);
 EXTERNFN PyObject *
 le_gen_new_made_real(le_compact_t *c);
 /* le_compact_real for compiled code making real a block it holds (every
-   borrowed block it holds owned first): where its reference is the
-   block's only one, no other frame is looked for as a holder */
+   borrowed block it holds owned first), which checks the generators'
+   blocks it holds after the call: where its reference is the block's
+   only one, no other frame is looked for as a holder; else others are */
 EXTERNFN PyObject *
 le_compact_real_held(le_compact_t *c);
 /* the real object of a coroutine's body running as a plain call from its

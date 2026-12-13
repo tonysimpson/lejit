@@ -569,9 +569,10 @@ EXTERNVAR code_t *le_handoff_stub;
 
 /* A generator's block 'c' (compact.h:le_compact_t) has been made real:
    every compiled frame waiting in a call holding it is handed to ceval
-   there (frames.c) */
+   there (frames.c), but the one of frame base 'maker' (or NULL) that made
+   it real and checks its blocks itself */
 EXTERNFN void
-le_holders_hand_off(void *c);
+le_holders_hand_off(void *c, char *maker);
 /* A compile from run time for the frame of frame base 'base' (a stub's,
    a respawn's, a return site's), open from le_compile_begin to
    le_compile_end, 'c' on the compiling thread's stack: whether a hand-off

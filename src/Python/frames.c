@@ -7030,6 +7030,9 @@ struct resume_s {
     FrameRuntime *fr;
     struct hidden_s hidden;
     int nstack;
+    /* 'f' made its frame's frame object before ceval runs it, which it
+       stops being once run (le_pyframe_eval_end) */
+    int executing;
 #if !LE_HAS_EXCEPTION_TABLE
     int iblock;
     PyTryBlock blocks[CO_MAXBLOCKS];
@@ -7439,7 +7442,7 @@ resume_eval(struct resume_s *st)
         thread_frame_end(frame);
     }
     else {
-        marked = le_pyframe_eval_begin(ts, f);
+        marked = le_pyframe_eval_begin(ts, f) || st->executing;
         result = le_eval_frame_default(frame, st->throwflag);
         le_pyframe_eval_end(f, marked);
     }
@@ -8145,7 +8148,7 @@ frame_holds(const le_walk_t *w, void *c)
 }
 
 DEFINEFN void
-le_holders_hand_off(void *c)
+le_holders_hand_off(void *c, char *maker)
 {
     PyObject *et, *ev, *etb;
     le_thread_state *t;
@@ -8157,8 +8160,8 @@ le_holders_hand_off(void *c)
             /* each machine frame once, at its own level; a standin's
                too, which walks pass over */
             if (w.rec != NULL && w.rec->count > 0 &&
-                w.level == w.rec->count - 1 && frame_holds(&w, c) &&
-                handoff_add(&w, false) < 0)
+                w.level == w.rec->count - 1 && w.base != maker &&
+                frame_holds(&w, c) && handoff_add(&w, false) < 0)
                 /* the block is real already, and the frame can't go on
                    compiled */
                 OUT_OF_MEMORY();
@@ -8460,11 +8463,13 @@ le_handoff_returned(long *sp, long *saved, long k)
     /* an error, a compiled callee's in its error context, a C
        function's as 0 (or -1 from the eval breaker's handler), is
        raised in the innermost frame by ceval, as CPython's call raises
-       it there */
+       it there; and at the eval breaker's, one a throw into a body's
+       yield from set before it, which the body raises there */
     raised = k == LE_RETURN_ERROR ||
              (rec->frame[0].takeover == LE_TAKEOVER_AFTER ? k == 0 && *rax == 0
-              : rec->frame[0].takeover == LE_TAKEOVER_AGAIN ? (int)*rax != 0
-                                                            : false);
+              : rec->frame[0].takeover == LE_TAKEOVER_AGAIN
+                  ? (int)*rax != 0 || PyErr_Occurred() != NULL
+                  : false);
     if (held->for_tools) {
         /* handed off for a tool that is off again */
         held->for_tools = 0;
@@ -8683,8 +8688,20 @@ le_handoff_returned(long *sp, long *saved, long k)
     if (orig != NULL && orig == lv[0].st->frame)
         orig = le_frame_back(orig);
 #if LE_HAS_INTERPRETER_FRAME
-    for (j = 0; j < d; j++)
-        lv[j].st->frame->previous = j == 0 ? orig : lv[j - 1].st->frame;
+    for (j = 0; j < d; j++) {
+        struct resume_s *st = lv[j].st;
+        st->frame->previous = j == 0 ? orig : lv[j - 1].st->frame;
+#if !LE_HAS_EVAL_FRAME_POPS
+        /* a frame object's own frame, which the levels in from it run
+           above: a walk from them finds the frame object as its frame's,
+           and CPython makes it no other */
+        if (st->f != NULL && le_pyframe_owns(st->f) &&
+            !le_frame_is_executing(st->f)) {
+            le_pyframe_set_executing(st->f, 1);
+            st->executing = 1;
+        }
+#endif
+    }
 #else
     for (j = 1; j <= d; j++) {
         PyFrameObject *back = lv[j].st->f->f_back;
