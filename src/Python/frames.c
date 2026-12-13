@@ -246,6 +246,9 @@ le_record_value(le_call_record_t *r, vinfo_t *vi, char *base)
     PyObject *t, *v, *tb, *o;
     if (vi == NULL || !record_readable(vi, 0))
         return NULL;
+    /* a constant or a run-time value is only read: nothing can fail */
+    if (!is_virtualtime(vi->source))
+        return direct_xobj_vinfo(vi, le_record_data(r, base));
     PyErr_Fetch(&t, &v, &tb);
     /* Psyco's: the object a frozen vinfo_t stands for in a frame's
        memory, built if it is virtual; 'x' as in Py_XINCREF, it may be
