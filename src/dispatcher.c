@@ -5006,7 +5006,9 @@ promotion_drop_deprecated(rt_promotion_t *fs)
    megamorphic version. At a static-type site a value that is not a static
    type goes there without being made a constant; that version is valid for
    any value, so the cache may point to it even if the object dies and its
-   address is reused. At a fused site a value past MEGAMORPHIC_MAX stops the
+   address is reused, and one that finds the cache full ends the site's
+   values as one past MEGAMORPHIC_MAX does, rather than making a piece for
+   each value it evicts. At a fused site a value past MEGAMORPHIC_MAX stops the
    generator expression's fusing. */
 static code_t *
 do_promotion(rt_promotion_t *fs, long key)
@@ -5059,7 +5061,9 @@ do_promotion(rt_promotion_t *fs, long key)
             else
                 result = detected_megamorphic_pyobj_site(
                     fs, (pflags & PFlagInterpret) != 0);
-            if (past_max) {
+            /* a value sent there that finds the cache full would evict
+               another: the site has seen more values than it holds */
+            if (past_max || fs->ncached == 1 + PROMOTION_CHAIN_MAX) {
                 /* from now on every new value goes there */
                 promotion_cache_fallback(fs, result);
                 return result;

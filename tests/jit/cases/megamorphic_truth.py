@@ -2,7 +2,8 @@
 # MEGAMORPHIC_MAX types): CPython's own call decides them, in a function
 # and in a generator's body, which goes on compiled. Classes answer through
 # __bool__, __len__, neither, or by raising; __eq__ answers, declines or
-# raises.
+# raises. isinstance of many classes goes on in the site's megamorphic
+# version, builtins it sees later included.
 
 
 class Plain:
@@ -85,7 +86,7 @@ class Node(Plain):
         parent = parent or self.parent
         yield self.k, parent is None
         for c in self.kids:
-            if c != []:
+            if c != [] and isinstance(c, Plain):
                 yield from c.walk(self)
 
 
@@ -102,6 +103,16 @@ def _tree(d, i=0):
 TREE = _tree(3)
 
 
+def kinds(n):
+    # isinstance of values of many classes, heap types and then builtins
+    # the site hasn't seen
+    out = []
+    for i in range(n):
+        v = VALUES[i % 20] if i < 60 else VALUES[20 + i % 10]
+        out.append((isinstance(v, Plain), isinstance(v, (int, str))))
+    return out
+
+
 def walk(n):
     return [list(TREE.walk()) for _ in range(n)]
 
@@ -109,5 +120,6 @@ def walk(n):
 CASES = [
     ('truths', [(90,)], {}),
     ('compares', [(90,)], {}),
+    ('kinds', [(90,)], {}),
     ('walk', [(4,)], {}),
 ]
