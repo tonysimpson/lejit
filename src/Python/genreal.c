@@ -804,6 +804,8 @@ real_new(PyFunctionObject *func)
     if (gen == NULL)
         return NULL;
     le_gen_init_names(gen, func);
+    /* as CPython's make_gen: publish reads it */
+    gen->gi_frame_state = FRAME_CREATED;
     gen->gi_exc_state.exc_value = NULL;
     gen->gi_exc_state.previous_item = NULL;
     le_frame_init_gen(gen_frame((PyObject *)gen), func, 0,
@@ -927,6 +929,10 @@ le_gen_make_real(le_compact_t *c)
         params_put(gen, func, BLOCK_PARAMS(c), n);
     }
 #if LE_HAS_INTERPRETER_FRAME
+    /* it has run: one that has ended is published as ceval leaves one
+       whose run returned, its frame cleared */
+    if (state != LE_GEN_CREATED)
+        gen->gi_frame_state = FRAME_EXECUTING;
     /* its first step tested the hooks already */
     if (state != LE_GEN_CREATED && Py_TYPE(gen) == &PyAsyncGen_Type)
         gen->gi_hooks_inited = 1;

@@ -98,16 +98,17 @@ long_hash(PsycoObject *po, vinfo_t *w)
 }
 
 /* What a compact set of ints keeps for v: 1, its key's word in *pkey and
-   its hash in *phash, each a new reference, and in *pid whether v is an
-   id int; 0 where v is not an int the set can keep so; -1 on an error. */
+   its hash in *phash, each a new reference, and in *pid, where v is an id
+   int, its block's word (borrowed), else NULL; 0 where v is not an int the
+   set can keep so; -1 on an error. */
 static int
 set_key(PsycoObject *po, vinfo_t *v, vinfo_t **pkey, vinfo_t **phash,
-        bool *pid)
+        vinfo_t **pid)
 {
     vinfo_t *w;
     int kind;
-    *pid = PsycoLong_IsId(v);
-    if (*pid) {
+    *pid = PsycoLong_IsId(v) ? v->array->items[iID_BLOCK] : NULL;
+    if (*pid != NULL) {
         /* an address, below the hash modulus: its own hash */
         w = v->array->items[iLONG_VALUE];
         vinfo_incref(w);
@@ -646,7 +647,7 @@ cset_op(PsycoObject *po, vinfo_t *set, vinfo_t *v, long op, vinfo_t **found)
 {
     vinfo_t *key, *hash, *word, *r;
     le_layout_t *l;
-    bool id;
+    vinfo_t *id;
     int k = set_key(po, v, &key, &hash, &id);
     *found = NULL;
     if (k < 0)
@@ -671,13 +672,13 @@ cset_op(PsycoObject *po, vinfo_t *set, vinfo_t *v, long op, vinfo_t **found)
                     po, le_set_discard_int,
                     CfReturnTypeInt | CfNoPython | CfNoBlock, "vvv", block,
                     key, hash);
-            else if (!id)
+            else if (id == NULL)
                 *found = cset_add(po, set, key, hash) ? psyco_vi_Zero() : NULL;
             else
                 *found = psyco_generic_call(
                              po, le_set_add,
                              CfCommonIntZeroOk | CfNoPython | CfNoBlock,
-                             "vvvl", block, key, hash, 1L) != NULL
+                             "vvvv", block, key, hash, id) != NULL
                              ? psyco_vi_Zero()
                              : NULL;
             key_drop(po, key, hash);
@@ -1072,14 +1073,17 @@ cset_key_at(PsycoObject *po, vinfo_t *set, le_layout_t *l, vinfo_t *i)
     mark = psyco_get_field_array(po, ids, CSET_word, i);
     vinfo_decref(ids, po);
     cc = mark == NULL ? CC_ERROR : integer_non_null(po, mark);
-    vinfo_xdecref(mark, po);
     if (cc == CC_ERROR) {
+        vinfo_xdecref(mark, po);
         vinfo_decref(key, po);
         return NULL;
     }
-    if (!runtime_condition_t(po, cc))
+    if (!runtime_condition_t(po, cc)) {
+        vinfo_decref(mark, po);
         return PsycoCompact_RawValue(key, LE_SLOT_INT);
-    r = PsycoLong_Id(key);
+    }
+    r = PsycoLong_Id(key, mark);
+    vinfo_decref(mark, po);
     vinfo_decref(key, po);
     return r;
 }

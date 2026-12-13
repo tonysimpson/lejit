@@ -3,7 +3,7 @@
 #include "../returns.h"
 #include "../segments.h"
 #include "../compact.h"
-#include "../arenas.h"
+#include "../blockmem.h"
 #include "../generators.h"
 #include "../pycodegen.h"
 #include "../codemanager.h"
@@ -179,29 +179,27 @@ free_list_count_add(code_t *code, const le_free_list_t *fl, reg_t t, int by)
     return code;
 }
 
-/*   RG = [class's free]; cmp [class's free_base], RG; je SLOW
+/*   RG = [class's free]; test RG, RG; je SLOW
      t = the list; rax = [t + count]; cmp [t + limit], rax; je SLOW
-     RG -= 8; [class's free] = RG; RG = [RG]; [t + count] = rax + 1
+     [class's free] = [RG]; [t + count] = rax + 1
      [[t + blocks] + 8 * rax] = RG; [RG + head] = layout | rax << index
-     [RG + meta] = 1 (the count, the maker's); jmp DONE
+     [RG + meta] = 1 (the count, the maker's); [RG + id] = 0; jmp DONE
    SLOW: (live XMM saved) call LeBlock_New(layout); RG = rax
    DONE: test RG, RG
    This is LeBlock_New's path for a block of a layout with no ops when
-   one of its class is free (arenas.h). A block reused so holds what it held
-   when it was freed: the caller writes every word. Checked builds always call
-   LeBlock_New, which checks the block it reuses. */
+   one of its class is free (blockmem.h). A block reused so holds what it
+   held when it was freed: the caller writes every slot. Checked builds
+   always call LeBlock_New, which checks the block it reuses. */
 DEFINEFN vinfo_t *
 psyco_compact_new(PsycoObject *po, le_layout_t *layout)
 {
-    le_block_class_t *cls = le_layout_class(layout);
-    bool inline_path = !ALL_CHECKS && cls != NULL;
+    le_block_class_t *cls = layout->cls;
+    bool inline_path = !ALL_CHECKS;
     char xmm_call = po->xmm_call;
     int xmm_live, xmm_area = 0;
     vinfo_t *v;
     reg_t rg, t = REG_TRANSIENT_1, kept = REG_TRANSIENT_2;
     code_t *empty = NULL, *full = NULL, *done = NULL;
-    if (cls == NULL)
-        PyErr_Clear(); /* no memory: LeBlock_New's call raises it */
     if (!is_respawning(po) && po->codelimit - po->code < 256)
         PsycoObject_EmergencyCodeRoom(po);
     BEGIN_CODE
@@ -217,18 +215,19 @@ psyco_compact_new(PsycoObject *po, le_layout_t *layout)
     xmm_live = xmm_live_count(po);
     if (inline_path) {
         _Static_assert(offsetof(le_block_class_t, free) == 0,
-                       "the top of the class's free stack is its first word");
+                       "the class's free list is its first word");
+        _Static_assert(offsetof(le_compact_t, head) == 0,
+                       "a free block's head is the next");
         MOV_R_I(kept, (long)&cls->free);
         MOV_R_A(rg, kept);
-        CMP_R_O8(rg, kept, offsetof(le_block_class_t, free_base));
+        TEST_R_R(rg, rg);
         code = short_jump(code, CC_E, &empty);
         MOV_R_I(t, (long)&le_compact_blocks);
         MOV_R_O8(REG_X64_RAX, t, offsetof(le_block_list_t, nblocks));
         CMP_R_O8(REG_X64_RAX, t, offsetof(le_block_list_t, limit));
         code = short_jump(code, CC_E, &full);
-        LEA_R_O(rg, rg, -(long)sizeof(le_compact_t *));
-        MOV_A_R(kept, rg);
-        MOV_R_A(rg, rg);
+        MOV_R_A(REG_X64_RCX, rg);
+        MOV_A_R(kept, REG_X64_RCX);
         LEA_R_O(REG_X64_RCX, REG_X64_RAX, 1);
         MOV_O_R(t, offsetof(le_block_list_t, nblocks), REG_X64_RCX);
         MOV_R_A(t, t); /* blocks is the first word */
@@ -238,6 +237,7 @@ psyco_compact_new(PsycoObject *po, le_layout_t *layout)
         OR_R_R(REG_X64_RAX, REG_X64_RCX);
         MOV_A_R(rg, REG_X64_RAX);
         MOV_O_I32(rg, offsetof(le_compact_t, meta), 1);
+        MOV_O_I32(rg, offsetof(le_compact_t, id), 0);
         code = near_jump(code, CC_ALWAYS_TRUE, &done);
         short_jump_land(code, empty);
         short_jump_land(code, full);
@@ -794,11 +794,11 @@ decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg,
     ((long)offsetof(le_compact_t, slots) + (long)sizeof(uintptr_t) * (k))
 
 /* Block RG, a generator's of layout 'l' as last checked, at count zero,
-   freed as le_block_dealloc frees it where it has ended and its place is
-   in its class's arena 'cur', with nothing but its function to let go, a
-   reference that isn't the last: the function let go, its place pushed on
-   the class's free stack (arenas.c:place_give), its entry in the list of
-   blocks a hole (compact.c:list_hole). Anything else goes to 'slow', which
+   freed as le_block_dealloc frees it where it has ended, with nothing but
+   its function to let go, a reference that isn't the last: the function
+   let go, the block pushed on its class's free list (blockmem.h), its
+   entry in the list of blocks a hole (compact.c:list_hole). A generator's
+   block has no id. Anything else goes to 'slow', which
    calls le_block_dealloc. An ended block holds nothing after its function
    (the start took its parameters, or ending unstarted let go of them all,
    its function too). Uses the registers C calls may change: no tracked
@@ -807,7 +807,7 @@ static code_t *
 gen_block_free(code_t *code, PsycoObject *po, reg_t rg, le_layout_t *l,
                code_t *slow)
 {
-    le_block_class_t *cls = le_layout_class(l);
+    le_block_class_t *cls = l->cls;
     reg_t func = REG_TRANSIENT_1, at = REG_TRANSIENT_2;
     reg_t index = REG_X64_RAX, list = REG_X64_RCX, blocks = REG_X64_RDX;
     code_t *loop, *not_last, *empty, *ended, *young_kept, *done;
@@ -828,12 +828,6 @@ gen_block_free(code_t *code, PsycoObject *po, reg_t rg, le_layout_t *l,
     CMP_I8_A(1, func);
 #endif
     FAR_COND_JUMP_TO(slow, CC_E);
-    MOV_R_I(at, (long)cls);
-    MOV_R_R(index, rg);
-    MOV_R_O(list, at, offsetof(le_block_class_t, cur_blocks));
-    SUB_R_R(index, list);
-    CMP_I32_R((long)(cls->n * cls->stride), index);
-    FAR_COND_JUMP_TO(slow, CC_uGE);
 
     /* freed: nothing goes to C from here */
 #if LE_HAS_IMMORTAL_OBJECTS
@@ -842,16 +836,16 @@ gen_block_free(code_t *code, PsycoObject *po, reg_t rg, le_layout_t *l,
     SUB_A_I8(func, 1);
 #endif
     MOV_O_I32(rg, BLOCK_SLOT_AT(2), 0);
-    _Static_assert(offsetof(le_block_class_t, free) == 0,
-                   "the top of the class's free stack is its first word");
-    MOV_R_A(list, at);
-    MOV_A_R(list, rg);
-    ADD_R_I8(list, sizeof(le_compact_t *));
-    MOV_A_R(at, list);
-    /* list_hole: the entry a hole, then, where it was the last, the list
-       ends before every hole at its end */
     MOV_R_A(index, rg);
     SHIFT_RIGHT_BY(index, LE_INDEX_SHIFT);
+    _Static_assert(offsetof(le_block_class_t, free) == 0,
+                   "the class's free list is its first word");
+    MOV_R_I(at, (long)&cls->free);
+    MOV_R_A(list, at);
+    MOV_A_R(rg, list);
+    MOV_A_R(at, rg);
+    /* list_hole: the entry a hole, then, where it was the last, the list
+       ends before every hole at its end */
     MOV_R_I(list, (long)&le_compact_blocks);
     MOV_R_A(blocks, list); /* blocks is the first word */
     XOR_R_R(at, at);
@@ -894,10 +888,6 @@ block_decref_calling(code_t *code, PsycoObject *po, reg_t rg, bool raw,
     /* checked builds call C, which checks the block it frees */
     if (ALL_CHECKS)
         gen = NULL;
-    if (gen != NULL && le_layout_class(gen) == NULL) {
-        PyErr_Clear(); /* no memory: the C path */
-        gen = NULL;
-    }
     NEED_CC_REG(rg);
     SUB_O8_I8(rg, BLOCK_META_OFFSET, 1);
     BEGIN_COND_JUMP_OF(0, CC_NE, true);

@@ -18,6 +18,10 @@
 struct mergepoint_s {
     int bytecode_position;
     int blocks; /* blocks compiled from here (vcompiler.c, the cap) */
+    /* the machine code those blocks wrote, in bytes, and the instructions
+       of the code the merge point is in: the cap's budget (vcompiler.c) */
+    long code_bytes;
+    int code_instrs;
     int places; /* the most places a generator compiled into the loop
                    here can pause at, as the cap's multiple, or 0 */
     global_entries_t entries;

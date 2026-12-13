@@ -49,6 +49,7 @@
 #include "Objects/pobject.h"
 #include "Objects/pboolobject.h"
 #include "Objects/pfloatobject.h"
+#include "Objects/plistobject.h"
 #include "Objects/plongobject.h"
 #include "Objects/pfuncobject.h"
 #include "Python/pycompiler.h" /* for pyc_data_xxx() */
@@ -961,6 +962,7 @@ park_freeze(parked_state_t *ps)
     ps->fz = fz;
     ps->respawn_proxy = po->respawn_proxy;
     ps->merge_points = po->pr.merge_points;
+    ps->block_mp = po->block_mp;
     ps->mp_serial = po->mp_serial;
     ps->respawn_cnt = po->respawn_cnt;
     ps->stack_base = po->pr.stack_base;
@@ -973,6 +975,8 @@ park_freeze(parked_state_t *ps)
 DEFINEFN void
 psyco_park(parked_state_t *ps, PsycoObject *po, vinfo_t *fix)
 {
+    /* where it resumes, code is written elsewhere */
+    psyco_block_code_count(po);
     ps->live = po;
     ps->fix = fix;
     ps->older = ps->newer = NULL;
@@ -1014,6 +1018,7 @@ psyco_unpark(parked_state_t *ps, vinfo_t **fix)
         po = fpo_unfreeze(&ps->fz);
         po->respawn_proxy = ps->respawn_proxy;
         po->pr.merge_points = ps->merge_points;
+        po->block_mp = ps->block_mp;
         po->mp_serial = ps->mp_serial;
         po->respawn_cnt = ps->respawn_cnt;
         po->pr.stack_base = ps->stack_base;
@@ -2463,7 +2468,9 @@ PsycoObject_EmergencyCodeRoom(PsycoObject *po)
            to reach this point. Normally, pycompiler.c regularly checks
            that we are not reaching the end of the buffer, and if so,
            pauses compilation. */
+        psyco_block_code_count(po);
         psyco_code_continue(&po->code, &po->codelimit);
+        po->block_mark = po->code;
     }
     else {
         /* respawning case: trash everything written so far */
@@ -3144,8 +3151,9 @@ made_real_when_dead(vinfo_t *vi)
 /* Past a merge point's cap, a dead local holding a virtual object is made
    real there: it is the object CPython holds in that local anyway, and
    then psyco_forget_dead_vars drops what is known about it, so states
-   that differ only in it share a block. A virtual instance is made
-   compact instead, with what it reaches. Otherwise a big function's loop
+   that differ only in it share a block. A virtual instance or list is
+   made compact instead, with what it reaches: a list made real would
+   make the instances it holds real too. Otherwise a big function's loop
    heads keep one block per combination of what its dead locals held
    (re's parser: a character set's list and its bound append method,
    kept after use). Not before the cap: making real costs an allocation
@@ -3176,6 +3184,10 @@ psyco_make_dead_virtuals_real(PsycoObject *po, mergepoint_t *mp)
             r = PsycoInstance_MakeCompact(po, a);
             array_delete(a, po);
             if (r < 0)
+                return false;
+        }
+        else if (PsycoList_IsVirtual(vi)) {
+            if (!PsycoList_Compact(po, vi))
                 return false;
         }
         else if (!compute_vinfo(vi, po))

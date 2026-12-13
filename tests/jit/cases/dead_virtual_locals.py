@@ -8,14 +8,30 @@
 # holding objects too; they too must show CPython's values, read from
 # the frame in the loop, from a callee, after the loop and from a
 # traceback, and the objects beside them must be finalised in CPython's
-# order.
+# order. A dead list holding instances is made compact, not real, so
+# the instances in it stay compact.
 import sys
 import weakref
+
+CHECKED = {'checked': 'reads lejit._core._stats'}
 
 
 class Obj:
     def meth(self):
         return 1
+
+
+class Cell:
+    def __init__(self, x, y):
+        self.x = x
+        self.y = y
+
+
+def _made_real():
+    lejit = sys.modules.get('lejit')
+    if lejit is None or not lejit._started:
+        return 0
+    return lejit._core._stats()['blocks_real']
 
 
 def shapes(n):
@@ -55,10 +71,15 @@ def seen_by_frame(n):
             out.append(m())
         if i & 8:
             out.append(i)
+        # read while the frame runs: a value the frame holds virtual is
+        # shown through a proxy, which dies with the frame and is an
+        # object of its own at each read; where the list is shown as
+        # itself, the bound method's owner is that same list
         loc = sys._getframe().f_locals
-        row = [loc.get('chars'), loc.get('pair'), 'm' in loc]
+        row = [repr(loc.get('chars')), repr(loc.get('pair')), 'm' in loc]
         if 'add' in loc:
-            row.append(loc['add'].__self__ is loc['chars'])
+            chars = loc['chars']
+            row.append(loc['add'].__self__ is chars or type(chars) is not list)
         out.append(row)
     return out
 
@@ -246,6 +267,30 @@ def ints_beside_finalisers(n):
     return out
 
 
+def list_of_instances(n):
+    made = _made_real()
+    out = []
+    keep = []
+    for i in range(n):
+        if i & 1:
+            pair = (i, str(i))
+            out.append(pair[1])
+        if i & 2:
+            m = Obj().meth
+            out.append(m())
+        if i & 4:
+            k = i * 3
+            out.append(k + 1)
+        if i & 8:
+            out.append('x')
+        a = Cell(i, 0)
+        keep.append(a)
+        row = [a, Cell(0, i)]
+        for c in row:
+            out.append(c.x + c.y)
+    return out, _made_real() - made
+
+
 CASES = [
     ('shapes', [(64,)], {}),
     ('seen_by_frame', [(48,)], {}),
@@ -256,4 +301,5 @@ CASES = [
     ('ints_beside_objects', [(64,)], {}),
     ('ints_beside_objects_traceback', [(48,)], {}),
     ('ints_beside_finalisers', [(48,)], {}),
+    ('list_of_instances', [(64,)] * 3, CHECKED),
 ]

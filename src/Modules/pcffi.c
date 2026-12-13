@@ -502,6 +502,7 @@ direct_call(PsycoObject *po, signature_t *sig, vinfo_t *vargs)
     vinfo_t *w[MAX_ARGS] = {NULL}, *vts, *r;
     char tags[MAX_ARGS + 1];
     int i, n = sig->nargs, ok, cflags;
+    bool held = false;
     if (PsycoTuple_Load(vargs) != n)
         return NULL;
     /* each argument's guard comes before anything is run */
@@ -519,7 +520,7 @@ direct_call(PsycoObject *po, signature_t *sig, vinfo_t *vargs)
     le_piece_pin((PyObject *)sig->fct);
 
     r = NULL;
-    vts = le_gil_release_call(po);
+    vts = le_gil_release_call(po, &held);
     if (vts == NULL)
         goto done;
     if (psyco_generic_call(po, cffi_exports[EXPORT_RESTORE_ERRNO],
@@ -537,7 +538,7 @@ direct_call(PsycoObject *po, signature_t *sig, vinfo_t *vargs)
     if (psyco_generic_call(po, cffi_exports[EXPORT_SAVE_ERRNO],
                            CfNoReturnValue | CfNoPython | CfNoBlock,
                            "") == NULL ||
-        !le_gil_take_call(po, vts)) {
+        !le_gil_take_call(po, vts, held)) {
         if (r != VINFO_OK)
             vinfo_decref(r, po);
         r = NULL;
@@ -545,6 +546,7 @@ direct_call(PsycoObject *po, signature_t *sig, vinfo_t *vargs)
     }
     r = box_result(po, &sig->result, sig->result.kind == K_VOID ? NULL : r);
 done:
+    le_gil_take_call(po, NULL, held);
     vinfo_xdecref(vts, po);
     for (i = 0; i < n; i++) vinfo_decref(w[i], po);
     return r;
