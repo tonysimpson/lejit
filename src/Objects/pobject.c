@@ -4034,6 +4034,17 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
     descr = seen.descr;
     hook = !generic_only && psyco_slot_tp_setattro != NULL &&
            kind == (void *)psyco_slot_tp_setattro;
+    /* a compact instance's slot stores a constant tuple in its form */
+    if (v != NULL && kind == (void *)cimpl_instance_dict_set &&
+        PsycoInstance_IsCompact(obj)) {
+        vinfo_t *form = PsycoTuple_StoredForm(v);
+        bool ok = true;
+        if (form != v)
+            ok = heap_setattr(po, obj, tp, name, form, generic_only);
+        vinfo_decref(form, po);
+        if (form != v)
+            return ok;
+    }
     /* an instance a call shares is the same object in every frame of it:
        a store into an attribute it has on every path is kept in this
        frame's fields, for its return to give back; any other makes it
@@ -4765,6 +4776,18 @@ float_word_nan(PsycoObject *po, vinfo_t *w)
     return runtime_condition_f(po, cc);
 }
 
+DEFINEFN
+vinfo_t *
+PsycoCompact_StoredItem(PsycoObject *po, vinfo_t *v, int i)
+{
+    vinfo_t *f = v->array->items[i], *form = PsycoTuple_StoredForm(f);
+    if (form != f)
+        vinfo_setitem(po, v, i, form);
+    else
+        vinfo_decref(form, po);
+    return v->array->items[i];
+}
+
 /* The format (LE_SLOT_...) value v is stored in, by itself, with the word
    that stores it, a new reference in *pw, for LE_SLOT_INT, _FLOAT and
    _BOOL: an int's word where it fits one (a run-time int's where it has
@@ -5203,7 +5226,7 @@ instance_compact(PsycoObject *po, vinfo_t *v)
             fields->items[s] = psyco_vi_Zero();
             continue;
         }
-        f = INST_SLOT(v, s);
+        f = PsycoCompact_StoredItem(po, v, iINST_SLOTS + s);
         kind = slot_kind(po, f, &w);
         if (kind < 0)
             goto fail;
@@ -5293,7 +5316,7 @@ values_compact(PsycoObject *po, vinfo_t *v, int first, PyObject *keys,
     fields = array_new(room);
     for (s = n; s < room; s++) kinds[s] = LE_SLOT_UNSET;
     for (s = 0; s < n; s++) {
-        vinfo_t *f = v->array->items[first + s], *w;
+        vinfo_t *f = PsycoCompact_StoredItem(po, v, first + s), *w;
         int kind = slot_kind(po, f, &w);
         if (kind == LE_SLOT_FLOAT) {
             /* an object where it is a NaN: a tuple compares its items by
@@ -7552,10 +7575,9 @@ item_append(PsycoObject *po, vinfo_t *holder, le_layout_t *l, vinfo_t *v,
     return ok;
 }
 
-DEFINEFN
-vinfo_t *
-PsycoBlock_SetItem(PsycoObject *po, vinfo_t *holder, vinfo_t *i, vinfo_t *v,
-                   const char *range)
+static vinfo_t *
+block_set_item(PsycoObject *po, vinfo_t *holder, vinfo_t *i, vinfo_t *v,
+               const char *range)
 {
     le_layout_t *l;
     condition_code_t cc;
@@ -7587,6 +7609,18 @@ PsycoBlock_SetItem(PsycoObject *po, vinfo_t *holder, vinfo_t *i, vinfo_t *v,
     }
     assert_nonneg(i);
     return item_store(po, holder, l, i, v, kind, word) ? VINFO_OK : NULL;
+}
+
+/* a constant tuple stored in its form (PsycoTuple_StoredForm) */
+DEFINEFN
+vinfo_t *
+PsycoBlock_SetItem(PsycoObject *po, vinfo_t *holder, vinfo_t *i, vinfo_t *v,
+                   const char *range)
+{
+    vinfo_t *form = PsycoTuple_StoredForm(v);
+    vinfo_t *r = block_set_item(po, holder, i, form, range);
+    vinfo_decref(form, po);
+    return r;
 }
 
 #define COMPACT_META offsetof(le_compact_t, meta)

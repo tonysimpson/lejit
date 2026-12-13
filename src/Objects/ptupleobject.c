@@ -20,6 +20,9 @@
  */
 #include "ptupleobject.h"
 #include "piterobject.h"
+#include "pboolobject.h"
+#include "pfloatobject.h"
+#include "plongobject.h"
 #include "../initialize.h"
 
 /***************************************************************/
@@ -254,8 +257,64 @@ PsycoTuple_New(int count, vinfo_t **source)
     return v;
 }
 
-/* do not load a constant tuple into a vinfo_array_t if longer than: */
-#define CT_TUPLE_LOAD_SIZE_LIMIT 15
+DEFINEFN
+vinfo_t *
+psyco_constant_form(PyObject *o, int nw)
+{
+    vinfo_t *v;
+    int i, n;
+    if (Py_TYPE(o) == &PyBool_Type)
+        return PsycoBool_FROM_WORD(vinfo_new(CompileTime_New(o == Py_True)));
+    if (Py_TYPE(o) == &PyLong_Type) {
+        int overflow;
+        long x = PyLong_AsLongAndOverflow(o, &overflow);
+        if (overflow != 0)
+            return NULL;
+        return PsycoLong_FROM_WORD(vinfo_new(CompileTime_New(x)));
+    }
+    if (Py_TYPE(o) == &PyFloat_Type) {
+        double d = PyFloat_AS_DOUBLE(o);
+        long bits;
+        if (isnan(d))
+            return NULL;
+        memcpy(&bits, &d, sizeof(bits));
+        return PsycoFloat_FROM_DOUBLE(vinfo_new(CompileTime_New(bits)));
+    }
+    if (Py_TYPE(o) != &PyTuple_Type)
+        return NULL;
+    n = (int)PyTuple_GET_SIZE(o);
+    nw -= psyco_computed_tuple.nested_weight[NWI_NORMAL];
+    if (n == 0 || n > CT_TUPLE_LOAD_SIZE_LIMIT || nw <= 0)
+        return NULL;
+    v = PsycoTuple_New(n, NULL);
+    for (i = 0; i < n; i++) {
+        PyObject *item = PyTuple_GET_ITEM(o, i);
+        vinfo_t *w = psyco_constant_form(item, nw);
+        if (w == NULL) {
+            Py_INCREF(item);
+            w = vinfo_new(CompileTime_NewSk(sk_new((long)item, SkFlagPyObj)));
+        }
+        PsycoTuple_SET_ITEM(v, i, w);
+    }
+    return v;
+}
+
+DEFINEFN
+vinfo_t *
+PsycoTuple_StoredForm(vinfo_t *v)
+{
+    PyObject *o;
+    vinfo_t *form = NULL;
+    if (is_compiletime(v->source) &&
+        (o = (PyObject *)CompileTime_Get(v->source)->value) != NULL &&
+        Py_TYPE(o) == &PyTuple_Type)
+        form = psyco_constant_form(o, NESTED_WEIGHT_END);
+    if (form == NULL) {
+        vinfo_incref(v);
+        form = v;
+    }
+    return form;
+}
 
 static int
 tuple_load(vinfo_t *tuple, int limit)

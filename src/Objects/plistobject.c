@@ -185,10 +185,12 @@ vlist_compact(PsycoObject *po, vinfo_t *v, int kind, Py_ssize_t allocated,
 static bool
 vlist_settle(PsycoObject *po, vinfo_t *v, vinfo_t *item)
 {
-    int kind;
+    int kind, i;
     vinfo_array_t *words;
     if (le_list_layouts[0] == NULL || vlist_length(v) > CLIST_WORDS_MAX)
         return compute_vinfo(v, po);
+    for (i = 0; i < vlist_length(v); i++)
+        PsycoCompact_StoredItem(po, v, VLIST_ITEMS + i);
     words = array_new(vlist_length(v));
     kind = vlist_kind(po, v, item, words);
     if (kind < 0) {
@@ -1457,7 +1459,7 @@ plist_repeat(PsycoObject *po, vinfo_t *a, vinfo_t *n)
         return psyco_generic_call(po, PyList_Type.tp_as_sequence->sq_repeat,
                                   CfCommonNewRefPyObject, "vv", a, n);
     }
-    v = a->array->items[VLIST_ITEMS];
+    v = PsycoCompact_StoredItem(po, a, VLIST_ITEMS);
     if (is_compiletime(v->source)) {
         PyObject *o = (PyObject *)CompileTime_Get(v->source)->value;
         kind = o == Py_None    ? LE_SLOT_NONE

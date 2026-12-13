@@ -7,14 +7,14 @@
  *    (SkFlagFixed) must match exactly; other differing constants are returned
  *    in 'diff' to be un-promoted, and so is a virtual int's known value where
  *    the snapshot's is run-time. Before comparing, normal_form writes
- *    a constant int, bool or float in a local as a virtual number, so the
- *    two forms of a counter compare. A return-address test
- *    (compare_return_address) rejects otherwise good matches whose
- *    return-address slot differs: a callee returns with a plain 'ret'.
- *    A run-time value's known field that the snapshot lacks is dropped if
- *    nothing since the last merge point relied on it (rule 1,
- *    compatible_unused_fact), except in the compare a promotion's
- *    continuation makes at its own instruction, where it would loop.
+ *    a constant int, bool, float or tuple in a local in the form a
+ *    run-time value of its kind takes, so the two forms compare. A
+ * return-address test (compare_return_address) rejects otherwise good matches
+ * whose return-address slot differs: a callee returns with a plain 'ret'. A
+ * run-time value's known field that the snapshot lacks is dropped if nothing
+ * since the last merge point relied on it (rule 1, compatible_unused_fact),
+ * except in the compare a promotion's continuation makes at its own
+ * instruction, where it would loop.
  *  - psyco_forget_values: the cap per merge point's generalisation
  *    (vcompiler.c:mp_capped). A constant it makes run-time is a
  *    forgotten value: flagged RunTime_Megamorphic, as a megamorphic site's
@@ -52,6 +52,7 @@
 #include "Objects/plistobject.h"
 #include "Objects/plongobject.h"
 #include "Objects/pfuncobject.h"
+#include "Objects/ptupleobject.h"
 #include "Python/pycompiler.h" /* for pyc_data_xxx() */
 #include "blockalloc.h"
 #include "codegen.h"
@@ -3238,86 +3239,48 @@ compare_return_address(vinfo_t *a, RunTimeSource bsource, alignment_test_t *t)
         t->match = getstack(a->source) == getstack(bsource);
 }
 
-/* One form for numbers at merge points: a local holding a constant
-   int that fits a word, a bool or a float (not a NaN, which is found by
-   identity) becomes the virtual int, bool or float of that value, the
-   form a run-time value of its kind takes. Otherwise "still the
-   constant" and "a virtual number" never match, and every combination of
-   them starts a new block. The object made real from it is a new one
-   where CPython doesn't cache it, so `is` against the constant may be
-   False (accepted, as for numbers in containers). Never a fixed
-   (promoted) constant. Only locals: they always hold an object
-   (LOAD_CONST's constants have no SkFlagPyObj to tell). Done from the
-   state alone, before both the comparison and the snapshot: a respawn
-   replay starts from the rewritten snapshot.
-   The vinfo is rewritten in place only if locals are all that hold it.
-   Otherwise it is also a known field of something, often of a constant
-   ('a, b = t' with a constant tuple t, an inlined call's constant
-   argument), which must stay constant there (vcompiler.c:coherent_array):
-   the locals holding it get a new virtual number instead. */
+/* One form for constants at merge points: a local holding a constant
+   whose kind has a run-time form other than its pointer (an int that fits
+   a word, a bool, a float, a tuple: ptupleobject.h:psyco_constant_form)
+   holds that form instead. Otherwise "still the constant" and "a value
+   built at run time" never match, and every combination of them starts a
+   new block. The object made real from it is a new one where CPython
+   doesn't cache it, so `is` against the constant may be False (accepted,
+   as for numbers in containers). Never a fixed (promoted) constant. Only
+   locals: they always hold an object (LOAD_CONST's constants have no
+   SkFlagPyObj to tell). Done from the state alone, before both the
+   comparison and the snapshot: a respawn replay starts from the rewritten
+   snapshot. The locals holding the constant get the new value; the
+   constant itself may also be a known field of something, often of a
+   constant ('a, b = t' with a constant tuple t, an inlined call's
+   constant argument), which must stay constant there
+   (vcompiler.c:coherent_array). */
 static void
 normal_form(PsycoObject *po, int index)
 {
     vinfo_t *a = LOC_LOCALS_PLUS[index];
     vinfo_t *v;
     source_known_t *sk;
-    PyObject *o;
-    source_virtual_t *sv;
-    long value;
-    int i, in_locals, total, item, nlocals = le_code_nlocals(po->pr.co);
+    int i, in_locals, nlocals = le_code_nlocals(po->pr.co);
     if (a == NULL || !is_compiletime(a->source))
         return;
     sk = CompileTime_Get(a->source);
     /* fixed: promoted, or 0 for an unbound local */
     if ((sk->refcount1_flags & SkFlagFixed) || sk->value == 0)
         return;
-    o = (PyObject *)sk->value;
-    if (Py_TYPE(o) == &PyBool_Type) {
-        sv = &psyco_computed_bool;
-        value = o == Py_True;
-        total = LONG_TOTAL;
-        item = iLONG_VALUE;
-    }
-    else if (Py_TYPE(o) == &PyLong_Type) {
-        int overflow;
-        value = PyLong_AsLongAndOverflow(o, &overflow);
-        if (overflow != 0)
-            return;
-        sv = &psyco_computed_long;
-        total = LONG_TOTAL;
-        item = iLONG_VALUE;
-    }
-    else if (Py_TYPE(o) == &PyFloat_Type && !isnan(PyFloat_AS_DOUBLE(o))) {
-        double d = PyFloat_AS_DOUBLE(o);
-        memcpy(&value, &d, sizeof(value));
-        sv = &psyco_computed_float;
-        total = FLOAT_TOTAL;
-        item = iFLOAT_OB_FVAL;
-    }
-    else
+    v = psyco_constant_form((PyObject *)sk->value, NESTED_WEIGHT_END);
+    if (v == NULL)
         return;
     /* the locals before 'index' hold no such constant any more */
     in_locals = 0;
     for (i = index; i < nlocals; i++) in_locals += LOC_LOCALS_PLUS[i] == a;
-    if (a->refcount == in_locals) {
-        vinfo_array_shrink(po, a, 0); /* cached fields of the object */
-        a->source = VirtualTime_New(sv);
-        sk_decref(sk);
-        v = a;
-    }
-    else
-        v = vinfo_new(VirtualTime_New(sv));
-    v->array = array_new(total);
-    v->array->items[iOB_TYPE] = vinfo_new(CompileTime_New((long)Py_TYPE(o)));
-    v->array->items[item] = vinfo_new(CompileTime_New(value));
-    if (v != a)
-        for (i = index; i < nlocals; i++)
-            if (LOC_LOCALS_PLUS[i] == a) {
-                if (--in_locals > 0)
-                    vinfo_incref(v);
-                LOC_LOCALS_PLUS[i] = v;
-                vinfo_decref(a, po);
-            }
+    for (i = index; i < nlocals; i++)
+        if (LOC_LOCALS_PLUS[i] == a) {
+            if (--in_locals > 0)
+                vinfo_incref(v);
+            LOC_LOCALS_PLUS[i] = v;
+            vinfo_decref(a, po);
+        }
 }
 
 /* What the blocks at one merge point hold in each top-level item, built

@@ -29,6 +29,26 @@ EXTERNFN vinfo_t *
 PsycoTuple_New(int count, vinfo_t **source);
 
 EXTERNVAR source_virtual_t psyco_computed_tuple;
+
+/* do not load a constant tuple into a vinfo_array_t if longer than: */
+#define CT_TUPLE_LOAD_SIZE_LIMIT 15
+
+/* The form a run-time value of constant o's kind takes, a new reference,
+   or NULL where that is the constant itself. An int that fits a word, a
+   bool or a float (not a NaN, which is found by identity) is a virtual
+   number of its value. A tuple of 1 to CT_TUPLE_LOAD_SIZE_LIMIT items is
+   a virtual tuple of its items' forms, as far as the nested weight 'nw'
+   left allows (vcompiler.h): a tuple nested deeper stays a constant
+   item. The empty tuple, a tuple subclass and every other kind keep the
+   constant, whose pointer is their form. An object made real from the
+   form is a new one, so `is` against the constant is False.
+   PsycoTuple_StoredForm: v as a compact container or slot stores it, a
+   new reference: a constant tuple its form, so it goes compact as a
+   tuple built at run time does; anything else v itself. */
+EXTERNFN vinfo_t *
+psyco_constant_form(PyObject *o, int nw);
+EXTERNFN vinfo_t *
+PsycoTuple_StoredForm(vinfo_t *v);
 /* virtual tuples as psyco_computed_tuple's, made as such only to tell
    them apart: the items an unpack has taken so far, on the stack under
    its iterator, before and after the iterator ended
