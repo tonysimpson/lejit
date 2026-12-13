@@ -6816,8 +6816,10 @@ compile_locals_and_stack(PsycoObject *po, int opcode, int oparg, int target,
             /* a pending generator a local holds is never fused (more
                than a temporary holds it), and the frame's records can't
                give it or a virtual one: it is made compact as it becomes
-               a local, or real where it can't be */
-            if (PsycoGenexpr_Check(value)) {
+               a local, or real where it can't be. A standin's locals are
+               no frame's that Python sees (frames.c:le_walk_next): they
+               keep it pending. */
+            if (PsycoGenexpr_Check(value) && !le_standin_code(po->pr.co)) {
                 int r = psyco_gen_make_compact(po, value);
                 if (r < 0 || (r == 0 && !compute_vinfo(value, po)))
                     break;
