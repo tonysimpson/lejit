@@ -123,6 +123,12 @@ PycException_Restore(PsycoObject *po, vinfo_t *exc, vinfo_t *val, vinfo_t *tb)
 EXTERNFN bool
 PsycoException_MakeHandled(PsycoObject *po);
 
+/* the traceback entries still virtual of the level being compiled made
+   (pycompiler.c: psyco_computed_tbentry), as a call is inlined into it:
+   false on error */
+EXTERNFN bool
+PsycoException_MakeEntries(PsycoObject *po);
+
 /* for Python exceptions detected at compile-time */
 EXTERNFN void
 PycException_SetString(PsycoObject *po, PyObject *e, const char *text);
