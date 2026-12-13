@@ -235,6 +235,12 @@ le_gen_real_of_words(le_gen_words_t *w)
     return r;
 }
 
+DEFINEFN bool
+le_gen_words_real(le_gen_words_t *w)
+{
+    return (((real_tail_t *)w)->real & LE_COMPACT_TAG) != 0;
+}
+
 DEFINEFN PyObject *
 le_gen_holder_of_words(le_gen_words_t *w, le_compact_t **block)
 {

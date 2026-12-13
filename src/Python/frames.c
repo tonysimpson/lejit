@@ -3494,6 +3494,80 @@ rec_end(le_frame_rec_t *r)
     rec_release(r);
 }
 
+/* The frame objects real generators' bodies keep (body_frame_kept), whose
+   frames their generators traverse, as CPython's generator does its
+   frame's, their own traverse leaving them out (frame_traverse): a set,
+   open addressed */
+static struct {
+    PyFrameObject **slot;
+    size_t cap, n, used; /* 'used' counts the slots marked gone too */
+} gen_framed;
+#define FRAMED_GONE ((PyFrameObject *)1)
+
+static size_t
+framed_at(PyFrameObject *f)
+{
+    size_t i = (size_t)(((uintptr_t)f >> 4) * 0x9E3779B97F4A7C15ull) &
+               (gen_framed.cap - 1);
+    while (gen_framed.slot[i] != NULL && gen_framed.slot[i] != f)
+        i = (i + 1) & (gen_framed.cap - 1);
+    return i;
+}
+
+static bool
+framed_has(PyFrameObject *f)
+{
+    return gen_framed.n != 0 && gen_framed.slot[framed_at(f)] == f;
+}
+
+/* false if out of memory: its frame is then left to its own traverse */
+static bool
+framed_add(PyFrameObject *f)
+{
+    size_t i;
+    if (framed_has(f))
+        return true;
+    if (2 * (gen_framed.used + 1) > gen_framed.cap) {
+        PyFrameObject **old = gen_framed.slot;
+        size_t k, cap = gen_framed.cap, ncap = 16;
+        while (ncap < 4 * (gen_framed.n + 1)) ncap *= 2;
+        gen_framed.slot = PyMem_Calloc(ncap, sizeof(PyFrameObject *));
+        if (gen_framed.slot == NULL) {
+            gen_framed.slot = old;
+            return false;
+        }
+        gen_framed.cap = ncap;
+        gen_framed.used = gen_framed.n;
+        for (k = 0; k < cap; k++)
+            if (old[k] != NULL && old[k] != FRAMED_GONE)
+                gen_framed.slot[framed_at(old[k])] = old[k];
+        PyMem_Free(old);
+    }
+    i = framed_at(f);
+    gen_framed.slot[i] = f;
+    gen_framed.n++;
+    gen_framed.used++;
+    return true;
+}
+
+static void
+framed_remove(PyFrameObject *f)
+{
+    if (framed_has(f)) {
+        gen_framed.slot[framed_at(f)] = FRAMED_GONE;
+        gen_framed.n--;
+    }
+}
+
+/* 'f', kept by the body whose frame base is 'base', is in the set if its
+   generator is real */
+static void
+framed_if_real(char *base, PyFrameObject *f)
+{
+    if (le_gen_words_real(((le_gen_top_t *)base)->owner))
+        framed_add(f);
+}
+
 /* The frame object a body on its tiny stack, whose frame base is 'base',
    kept in its generator's top words (body_frame_kept) goes to the body's
    record, made if need be, as level 0's: its end gives it what a frame
@@ -3507,6 +3581,7 @@ body_frame_to_record(char *base)
     if (!on_tiny_stack(base) || (f = top->frame) == NULL)
         return le_frame_records != NULL ? rec_at(base) : NULL;
     top->frame = NULL;
+    framed_remove(f);
     r = rec_make(base);
     if (r != NULL && r->level[0].frame == NULL) {
         level_set(&r->level[0], f); /* takes the reference */
@@ -3670,6 +3745,7 @@ body_frame_kept(char *base, PyFrameObject *f)
     extra_assert(top->frame == NULL);
     Py_INCREF(f);
     top->frame = f;
+    framed_if_real(base, f);
 }
 
 /* The frame object compiled frame 'rec''s level 'level' (0 the newest)
@@ -4636,6 +4712,82 @@ static PyGetSetDef locals_getset = {NULL, (getter)frame_get_locals};
    refuses its running frames, by CPython's method with the frame marked
    running for the call */
 static PyMethodDef *clear_cpython, clear_def;
+
+/* CPython's frame traverse visits the frame object's own fields, then,
+   if the object owns its frame, the frame's */
+static traverseproc frame_traverse_cpython;
+
+#if LE_HAS_INTERPRETER_FRAME
+static int
+count_visit(PyObject *o, void *arg)
+{
+    (void)o;
+    (*(int *)arg)++;
+    return 0;
+}
+
+struct skip_s {
+    int skip;
+    visitproc visit;
+    void *arg;
+};
+
+static int
+skip_visit(PyObject *o, void *arg)
+{
+    struct skip_s *s = (struct skip_s *)arg;
+    if (s->skip > 0) {
+        s->skip--;
+        return 0;
+    }
+    return s->visit(o, s->arg);
+}
+
+/* whether the frame object 'f''s own traverse leaves its frame out
+   (gen_framed); then CPython's is run as it runs for a frame object that
+   doesn't own its frame */
+static bool
+framed_now(PyFrameObject *f)
+{
+    return framed_has(f) && le_pyframe_owns(f) &&
+           le_frame_of(f)->owner == FRAME_OWNED_BY_FRAME_OBJECT;
+}
+
+static int
+frame_traverse(PyObject *o, visitproc visit, void *arg)
+{
+    PyFrameObject *f = (PyFrameObject *)o;
+    int r;
+    if (!framed_now(f))
+        return frame_traverse_cpython(o, visit, arg);
+    le_frame_of(f)->owner = FRAME_OWNED_BY_THREAD;
+    r = frame_traverse_cpython(o, visit, arg);
+    le_frame_of(f)->owner = FRAME_OWNED_BY_FRAME_OBJECT;
+    return r;
+}
+#endif
+
+/* what the frame of the frame object 'f' in gen_framed holds, for its
+   generator's traverse: what CPython's traverse visits past the object's
+   own fields, which are counted first */
+static int
+framed_traverse(PyFrameObject *f, visitproc visit, void *arg)
+{
+#if LE_HAS_INTERPRETER_FRAME
+    struct skip_s s = {0, visit, arg};
+    if (!framed_now(f))
+        return 0;
+    le_frame_of(f)->owner = FRAME_OWNED_BY_THREAD;
+    frame_traverse_cpython((PyObject *)f, count_visit, &s.skip);
+    le_frame_of(f)->owner = FRAME_OWNED_BY_FRAME_OBJECT;
+    return frame_traverse_cpython((PyObject *)f, skip_visit, &s);
+#else
+    (void)f;
+    (void)visit;
+    (void)arg;
+    return 0;
+#endif
+}
 
 static bool
 stands_for_running(PyFrameObject *f)
@@ -7100,6 +7252,10 @@ psyco_frames_init(void)
     clear_cpython =
         method_replace(&PyFrame_Type, "clear", METH_NOARGS,
                        (PyCFunction)(void (*)(void))frame_clear, &clear_def);
+    frame_traverse_cpython = PyFrame_Type.tp_traverse;
+#if LE_HAS_INTERPRETER_FRAME
+    PyFrame_Type.tp_traverse = frame_traverse;
+#endif
     capi_init();
 }
 
@@ -9516,9 +9672,12 @@ DEFINEFN void
 le_gen_body_rekey(char *base)
 {
     PyFrameObject *f = ((le_gen_top_t *)base)->frame;
-    if (f != NULL && le_pyframe_code(f)->co_stacksize >= NOTE_WORDS &&
+    if (f == NULL)
+        return;
+    if (le_pyframe_code(f)->co_stacksize >= NOTE_WORDS &&
         le_pyframe_stack(f)[NOTE_KIND] == LOCALS_NOTE)
         le_pyframe_stack(f)[NOTE_KEY] = (PyObject *)body_key(base);
+    framed_if_real(base, f);
 }
 
 DEFINEFN int
@@ -9553,14 +9712,7 @@ le_gen_kept_frame_visit(struct le_gen_words_s *w, visitproc visit, void *arg)
         (f = LE_GEN_TOP(w->stack)->frame) == NULL)
         return 0;
     Py_VISIT(f);
-#if LE_HAS_INTERPRETER_FRAME
-    /* the locals mapping read of one marked running, which its own
-       traverse then leaves out */
-    if (le_pyframe_owns(f) &&
-        le_frame_of(f)->owner != FRAME_OWNED_BY_FRAME_OBJECT)
-        Py_VISIT(le_frame_of(f)->f_locals);
-#endif
-    return 0;
+    return framed_traverse(f, visit, arg);
 }
 
 DEFINEFN void
