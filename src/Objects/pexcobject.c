@@ -80,29 +80,12 @@ attr_args(PyObject *name, PyObject *obj)
     return args;
 }
 
-/* the instance made: the class called, then the items set on it */
+/* the items set on the exception 'value' just made; NULL on error */
 static PyObject *
-cimpl_exc_make(PyObject *type, PyObject *args, PyObject *cause,
-               PyObject *context, PyObject *tb, PyObject *name, PyObject *obj)
+exc_finish(PyObject *value, PyObject *cause, PyObject *context, PyObject *tb)
 {
-    /* type_call's two steps, as the class's vectorcall would do them, with
-       the tuple made only once */
-    PyTypeObject *tp = (PyTypeObject *)type;
-    PyObject *value, *made = NULL;
-    if (name != NULL && (args = made = attr_args(name, obj)) == NULL)
-        return NULL;
-    value = tp->tp_new(tp, args, NULL);
-    if (value != NULL && tp->tp_init(value, args, NULL) < 0)
-        Py_CLEAR(value);
-    Py_XDECREF(made);
     if (value == NULL)
         return NULL;
-    if (name != NULL && attr_context_set &&
-        (PyObject_SetAttr(value, s_name, name) < 0 ||
-         PyObject_SetAttr(value, s_obj, obj) < 0)) {
-        Py_DECREF(value);
-        return NULL;
-    }
     if (cause != NULL) {
         /* None: 'from None', no cause and the context suppressed */
         if (cause == Py_None)
@@ -123,6 +106,42 @@ cimpl_exc_make(PyObject *type, PyObject *args, PyObject *cause,
     return value;
 }
 
+/* the class called with 'args': type_call's two steps, as the class's
+   vectorcall would do them, with the tuple made only once */
+static PyObject *
+exc_new(PyTypeObject *tp, PyObject *args)
+{
+    PyObject *value = tp->tp_new(tp, args, NULL);
+    if (value != NULL && tp->tp_init(value, args, NULL) < 0)
+        Py_CLEAR(value);
+    return value;
+}
+
+/* the instance made: the class called, then the items set on it */
+static PyObject *
+cimpl_exc_make(PyObject *type, PyObject *args, PyObject *cause,
+               PyObject *context, PyObject *tb)
+{
+    return exc_finish(exc_new((PyTypeObject *)type, args), cause, context, tb);
+}
+
+/* PyObject_GetAttr's AttributeError for 'obj' without 'name' made */
+static PyObject *
+cimpl_exc_make_attr(PyObject *name, PyObject *obj, PyObject *cause,
+                    PyObject *context, PyObject *tb)
+{
+    PyObject *args = attr_args(name, obj), *value;
+    if (args == NULL)
+        return NULL;
+    value = exc_new((PyTypeObject *)PyExc_AttributeError, args);
+    Py_DECREF(args);
+    if (value != NULL && attr_context_set &&
+        (PyObject_SetAttr(value, s_name, name) < 0 ||
+         PyObject_SetAttr(value, s_obj, obj) < 0))
+        Py_CLEAR(value);
+    return exc_finish(value, cause, context, tb);
+}
+
 static bool
 compute_exception(PsycoObject *po, vinfo_t *v)
 {
@@ -132,12 +151,16 @@ compute_exception(PsycoObject *po, vinfo_t *v)
     int i;
     for (i = iEXC_CAUSE; i < EXC_TOTAL; i++)
         items[i] = v->array->items[i] != NULL ? v->array->items[i] : zero;
-    newobj = psyco_generic_call(
-        po, cimpl_exc_make, CfCommonNewRefPyObject | CfNoPython, "vvvvvvv",
-        v->array->items[iOB_TYPE],
-        v->array->items[iEXC_ARGS] != NULL ? v->array->items[iEXC_ARGS] : zero,
-        items[iEXC_CAUSE], items[iEXC_CONTEXT], items[iEXC_TRACEBACK],
-        items[iEXC_ATTR_NAME], items[iEXC_ATTR_OBJ]);
+    if (v->array->items[iEXC_ATTR_NAME] != NULL)
+        newobj = psyco_generic_call(
+            po, cimpl_exc_make_attr, CfCommonNewRefPyObject | CfNoPython,
+            "vvvvv", items[iEXC_ATTR_NAME], items[iEXC_ATTR_OBJ],
+            items[iEXC_CAUSE], items[iEXC_CONTEXT], items[iEXC_TRACEBACK]);
+    else
+        newobj = psyco_generic_call(
+            po, cimpl_exc_make, CfCommonNewRefPyObject | CfNoPython, "vvvvv",
+            v->array->items[iOB_TYPE], v->array->items[iEXC_ARGS],
+            items[iEXC_CAUSE], items[iEXC_CONTEXT], items[iEXC_TRACEBACK]);
     vinfo_decref(zero, po);
     if (newobj == NULL)
         return false;
