@@ -1,8 +1,9 @@
 # A local holding a large int constant (outside -5..256), a small one and
 # a run-time one at the same merge point (deltablue's change(v, 17 / 1050 /
-# 5 / 2000)). From the second block on, the large constant is made a
-# run-time object (dispatcher.c:psyco_unpromote_large_ints): the same
-# object, so `is` against the constant must still hold, as in CPython.
+# 5 / 2000)). At a merge point an int constant takes the form a run-time
+# int does (dispatcher.c:normal_form), a virtual int of known value, so
+# `is` against the constant may be False there (accepted): values are
+# compared.
 
 BIG = 1050
 
@@ -11,7 +12,7 @@ def change(v, new_value):
     out = []
     for i in range(v):
         out.append(new_value + i)
-    return out, new_value is BIG, new_value is 1050
+    return out, new_value == BIG, new_value == 1050
 
 
 def chain():
@@ -27,12 +28,12 @@ def chain():
 
 def loop_identity(n):
     # a large constant in a loop-carried local, then replaced by run-time
-    # values: identity with the constant must survive the merge point
+    # values: its value must survive the merge point
     x = 100000
     k = 7
     same = 0
     for i in range(n):
-        if x is 100000:
+        if x == 100000:
             same += 1
         if i == 2:
             x = x + i       # a new object: no longer the constant
@@ -53,7 +54,7 @@ def mixed(seq):
             last = 7
         else:
             last = s * 1000
-        acc.append((last, last is 300))
+        acc.append((last, last == 300))
     return acc
 
 

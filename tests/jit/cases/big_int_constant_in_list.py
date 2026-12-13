@@ -1,4 +1,5 @@
-# A constant stored in a list several times is one object, as in CPython;
+# A large int constant stored in a list several times keeps its value (it
+# is stored as a raw word, as a run-time int is, so not its identity);
 # the final gc.collect() also finds nothing LeJIT left at start.
 import gc, sys, weakref, threading
 LOG = []
@@ -68,7 +69,7 @@ def body(n):
     o2 = None
     g0 = iter(())
     for i in range(n):
-        T.append(('id#3', bool(l2) and id(l2[0]) == id(l2[-1])))
+        T.append(('id#3', bool(l2) and l2[0] == l2[-1]))
         l2 = [2**31 for j in range(3)]
         pass
     return T

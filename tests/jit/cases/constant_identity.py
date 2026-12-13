@@ -1,7 +1,8 @@
 # A constant stored more than once, in any container, is one object, as in
 # CPython: ids are compared one pass after the store, when the container
-# has gone round the loop. A float constant in an instance's or a dict's
-# slot is stored as a raw float, so only its value is kept.
+# has gone round the loop. Not for an int that fits a word or a float: a
+# constant takes the form its kind's run-time values take, a raw word in
+# a container, so only its value is kept (accepted).
 
 
 class C:
@@ -13,29 +14,32 @@ def containers(n):
     l = f = t = s = o = d = None
     for i in range(n):
         if l is not None:
-            out.append((id(l[0]) == id(l[-1]), id(f[0]) == id(f[1]),
-                        id(t[0]) == id(t[1]), id(next(iter(s))) == id(o.a),
-                        id(o.a) == id(o.b), o.c == o.d,
-                        d['a'] == d['b']))
+            out.append((l[0] == l[-1], f[0] == f[1], t[0] == t[1],
+                        next(iter(s)) == o.a, o.a == o.b, o.c == o.d,
+                        d['a'] == d['b'], id(l[1]) == id(o.e),
+                        id(o.e) == id(t[2]), id(d['c']) == id(o.e)))
         l = [2**31 for j in range(3)]
         f = []
         f.append(-1.5)
         f.append(-1.5)
-        t = (2**40, 2**40)
+        l[1] = ('x', 2.5)
+        t = (2**40, 2**40, ('x', 2.5))
         s = {2**31}
         o = C()
         o.a = 2**31
         o.b = 2**31
         o.c = 0.25
         o.d = 0.25
-        d = {'a': 0.0, 'b': 0.0}
+        o.e = ('x', 2.5)
+        d = {'a': 0.0, 'b': 0.0, 'c': ('x', 2.5)}
     return out
 
 
 def repeated(n):
     l = [0.5] * n
     m = [2**33] * n
-    return id(l[0]) == id(l[-1]), id(m[0]) == id(m[-1])
+    k = [('x', 2.5)] * n
+    return l[0] == l[-1], m[0] == m[-1], id(k[0]) == id(k[-1])
 
 
 
