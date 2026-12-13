@@ -610,15 +610,16 @@ word_may_track(uintptr_t w)
            (!PyTuple_CheckExact(o) || LE_GC_IS_TRACKED(o));
 }
 
-/* whether a dict made of block c's fixed part, of layout l, would be
-   tracked */
+/* whether a dict made of block c's fixed part, of layout l, from slot
+   'first' on, would be tracked */
 static bool
-dict_tracked(le_compact_t *c, le_layout_t *l)
+dict_tracked(le_compact_t *c, le_layout_t *l, int first)
 {
     uint32_t left;
     if (!dicts_tracked_by_value)
         return true;
-    for (left = l->refs; left != 0; left &= left - 1)
+    for (left = l->refs & ~(((uint32_t)1 << first) - 1); left != 0;
+         left &= left - 1)
         if (word_may_track(c->slots[__builtin_ctz(left)]))
             return true;
     return false;
@@ -649,12 +650,17 @@ dead_counted(le_compact_t *c)
     if (st == &tuple_storage)
         return tuple_tracked(c, l);
     if (st == &dict_storage)
-        return dict_tracked(c, l);
+        return dict_tracked(c, l, 0);
     if (st == &dict_table_storage)
         return dict_table_tracked(c);
-    if (st == &instance_storage)
-        return PyType_IS_GC(l->tp) + (le_instance_fills_dict(l->tp) &&
-                                      l->nset > 0 && dict_tracked(c, l));
+    if (st == &instance_storage) {
+        /* members __slots__ gave it come first, and are no dict's */
+        int s, first = le_instance_fills_dict(l->tp)
+                           ? le_instance_members(l->tp)
+                           : l->nslots;
+        for (s = first; s < l->nslots && !LE_SLOT_SET(l, s); s++);
+        return PyType_IS_GC(l->tp) + (s < l->nslots && dict_tracked(c, l, first));
+    }
     return 1;
 }
 

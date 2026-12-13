@@ -870,12 +870,12 @@ instance_has_dict(PyTypeObject *tp)
 /* the most attributes a virtual or compact instance has */
 #define INST_SLOTS_MAX 16 /* the order packs a slot in 4 bits */
 
-/* The members __slots__ gave heap class tp, where its instances keep
-   their attributes in them alone (no dict): into 'defs', base classes'
-   first, which is their order in the object; their number, or -1 where
-   its instances have a dict, a member that isn't an object one, more
-   than INST_SLOTS_MAX, or two of one name. A member is the slot of the
-   attribute only where the class's lookup of its name finds its
+/* The members __slots__ gave heap class tp and its bases: into 'defs',
+   base classes' first, which is their order in the object; their number,
+   or -1 where a class in its MRO but object is a static type, or there is
+   a member that isn't an object one, more than INST_SLOTS_MAX, or two of
+   one name. They are the first slots of its layout. A member is the slot
+   of the attribute only where the class's lookup of its name finds its
    descriptor (member_slot). */
 static int
 class_members(PyTypeObject *tp, PyMemberDef **defs)
@@ -883,8 +883,8 @@ class_members(PyTypeObject *tp, PyMemberDef **defs)
     PyObject *mro = tp->tp_mro;
     Py_ssize_t i;
     int n = 0, k;
-    if (!(tp->tp_flags & Py_TPFLAGS_HEAPTYPE) || instance_has_dict(tp) ||
-        tp->tp_itemsize != 0 || mro == NULL || !PyTuple_Check(mro))
+    if (!(tp->tp_flags & Py_TPFLAGS_HEAPTYPE) || tp->tp_itemsize != 0 ||
+        mro == NULL || !PyTuple_Check(mro))
         return -1;
     for (i = PyTuple_GET_SIZE(mro) - 1; i >= 0; i--) {
         PyTypeObject *b = (PyTypeObject *)PyTuple_GET_ITEM(mro, i);
@@ -913,6 +913,40 @@ class_members(PyTypeObject *tp, PyMemberDef **defs)
         }
     }
     return n;
+}
+
+/* whether heap class tp's instances have no members: nothing but the
+   object, its dict and its weak references */
+static bool
+no_members(PyTypeObject *tp)
+{
+    Py_ssize_t size = sizeof(PyObject);
+    if (tp->tp_dictoffset > 0)
+        size += sizeof(PyObject *);
+    if (tp->tp_weaklistoffset > 0)
+        size += sizeof(PyObject *);
+    return tp->tp_basicsize == size;
+}
+
+/* the number of members that are the first slots of heap class tp's
+   layout (class_members), into 'defs' */
+static int
+layout_members(PyTypeObject *tp, PyMemberDef **defs)
+{
+    int n;
+    if (no_members(tp))
+        return 0;
+    n = class_members(tp, defs);
+    return n > 0 ? n : 0;
+}
+
+/* whether heap class tp's instances keep their attributes in members
+   alone */
+static bool
+members_alone(PyTypeObject *tp)
+{
+    PyMemberDef *defs[INST_SLOTS_MAX];
+    return !instance_has_dict(tp) && class_members(tp, defs) >= 0;
 }
 
 /* the slot of class tp's attribute whose descriptor the class's lookup
@@ -2509,12 +2543,12 @@ generic_getattr(PsycoObject *po, vinfo_t *obj, vinfo_t *vname, void *generic)
     else if (descr != NULL)
         f = Py_TYPE(descr)->tp_descr_get;
 
-    /* an instance whose class keeps its attributes in members alone: a
-       virtual one's member is known, a compact one's read in place; an
-       unset one is CPython's load, for its error (hasattr's lookup:
-       none) */
-    if (!instance_has_dict(tp) &&
-        (PsycoInstance_IsVirtual(obj) || PsycoInstance_IsCompact(obj))) {
+    /* a member __slots__ gave the class: a virtual instance's is known, a
+       compact one's read in place; an unset one is CPython's load, for its
+       error (hasattr's lookup: none). One whose class keeps its attributes
+       in members alone has nothing else of its own. */
+    if ((PsycoInstance_IsVirtual(obj) || PsycoInstance_IsCompact(obj)) &&
+        (member_slot(tp, descr) >= 0 || !instance_has_dict(tp))) {
         int s = member_slot(tp, descr);
         if (s < 0)
             goto class_attribute;
@@ -2854,8 +2888,10 @@ cimpl_instance_dict_set(PyObject *obj, PyObject *name, PyObject *value)
     PyTypeObject *tp = Py_TYPE(obj);
     PyObject **dictptr = (PyObject **)((char *)obj + tp->tp_dictoffset);
     /* values with no dict: CPython's own store (the type has no data
-       descriptor for the name); members alone, too */
-    if (has_managed_values(tp) || !instance_has_dict(tp))
+       descriptor for the name); members alone, or members and a managed
+       dict with no values, too */
+    if (has_managed_values(tp) || !instance_has_dict(tp) ||
+        (tp->tp_dictoffset < 0 && !no_members(tp)))
         return PyObject_GenericSetAttr(obj, name, value);
 #if LE_HAS_OBJECTDICT_SETITEM_LINKABLE && LE_HAS_OBJECTDICT_SETITEM_OBJECT
     /* a missing name's error is CPython's own, which names the type */
@@ -3521,7 +3557,8 @@ store_kind(PyTypeObject *tp, PyObject *name, bool generic_only)
     if (setattro == PyObject_GenericSetAttr && slot_member(tp, descr) != NULL)
         return SLOT_KIND(descr);
     if (setattro != PyObject_GenericSetAttr ||
-        (tp->tp_dictoffset <= 0 && !has_managed_values(tp)) ||
+        (tp->tp_dictoffset <= 0 && !has_managed_values(tp) &&
+         !(tp->tp_dictoffset < 0 && !no_members(tp))) ||
         le_type_dict(tp) == NULL)
         return setattro;
     if (descr != NULL && ((Py_TYPE(descr)->tp_flags & Py_TPFLAGS_HEAPTYPE) ||
@@ -3818,9 +3855,13 @@ class_keys_have(PsycoObject *po, vinfo_t *o, PyObject *name)
    class sets it, and keeps it, so code compiled for a slot stays right as
    the class gains names. Where instances keep values (has_managed_values)
    the layout is the class keys, which CPython grows the same way and
-   never replaces; where they keep them in members alone, those members
-   (class_members), which never change; elsewhere it is LeJIT's own list
-   of names, kept per class. */
+   never replaces; elsewhere it is LeJIT's own list of names, kept per
+   class. The members __slots__ gave its instances come first, which never
+   change (layout_members): the slot of a name in the class keys is its
+   index past them. A member is never found by its name, as a name in the
+   dict may be the same, but where the class's descriptor is its
+   (member_slot); where the instances keep their attributes in members
+   alone, their names are the layout. */
 static le_addrmap_t own_layouts; /* class -> list of names */
 
 static PyObject *
@@ -3829,10 +3870,14 @@ own_layout(PyTypeObject *tp)
     PyObject **rec = psyco_record(&own_layouts, tp);
     PyMemberDef *defs[INST_SLOTS_MAX];
     int i, n;
-    if (*rec == NULL && (*rec = PyList_New(0)) == NULL)
-        OUT_OF_MEMORY();
-    n = class_members(tp, defs);
-    for (i = (int)PyList_GET_SIZE(*rec); i < n; i++) {
+    if (*rec == NULL) {
+        if ((*rec = PyList_New(0)) == NULL)
+            OUT_OF_MEMORY();
+        n = layout_members(tp, defs);
+    }
+    else
+        n = 0;
+    for (i = 0; i < n; i++) {
         PyObject *name = PyUnicode_InternFromString(defs[i]->name);
         if (name == NULL || PyList_Append(*rec, name) < 0)
             OUT_OF_MEMORY();
@@ -3850,8 +3895,8 @@ layout_find(PyTypeObject *tp, PyObject *name)
     PyMemberDef *defs[INST_SLOTS_MAX];
     const char *utf8;
     Py_ssize_t i;
-    int n = class_members(tp, defs);
-    if (n >= 0) {
+    int n = layout_members(tp, defs);
+    if (!instance_has_dict(tp)) {
         utf8 = PyUnicode_AsUTF8(name);
         if (utf8 == NULL) {
             PyErr_Clear();
@@ -3864,10 +3909,10 @@ layout_find(PyTypeObject *tp, PyObject *name)
     }
     if (has_managed_values(tp)) {
         i = class_keys_index(class_keys(tp), name);
-        return i < INST_SLOTS_MAX ? (int)i : -1;
+        return i >= 0 && i + n < INST_SLOTS_MAX ? (int)i + n : -1;
     }
     names = psyco_record_find(&own_layouts, tp);
-    for (i = 0; names != NULL && i < PyList_GET_SIZE(names); i++) {
+    for (i = n; names != NULL && i < PyList_GET_SIZE(names); i++) {
         PyObject *f = PyList_GET_ITEM(names, i);
         if (f == name || le_unicode_eq(f, name))
             return (int)i;
@@ -3879,8 +3924,10 @@ layout_find(PyTypeObject *tp, PyObject *name)
 static PyObject *
 layout_name(PyTypeObject *tp, int s)
 {
-    if (has_managed_values(tp))
-        return *le_dict_key_slot(class_keys(tp), s);
+    PyMemberDef *defs[INST_SLOTS_MAX];
+    int n = layout_members(tp, defs);
+    if (s >= n && has_managed_values(tp))
+        return *le_dict_key_slot(class_keys(tp), s - n);
     return PyList_GET_ITEM(own_layout(tp), s);
 }
 
@@ -3891,9 +3938,8 @@ static int
 layout_slot(PyTypeObject *tp, PyObject *name)
 {
     PyObject *names;
-    PyMemberDef *defs[INST_SLOTS_MAX];
     int s = layout_find(tp, name);
-    if (s >= 0 || has_managed_values(tp) || class_members(tp, defs) >= 0)
+    if (s >= 0 || has_managed_values(tp) || !instance_has_dict(tp))
         return s;
     names = own_layout(tp);
     if (PyList_GET_SIZE(names) >= INST_SLOTS_MAX)
@@ -3912,15 +3958,13 @@ layout_count(PyTypeObject *tp)
 {
     PyObject *names;
     PyMemberDef *defs[INST_SLOTS_MAX];
-    Py_ssize_t n = class_members(tp, defs);
-    if (n >= 0)
+    Py_ssize_t n = layout_members(tp, defs);
+    if (!instance_has_dict(tp))
         ;
     else if (has_managed_values(tp))
-        n = class_keys(tp)->dk_nentries;
-    else {
-        names = psyco_record_find(&own_layouts, tp);
-        n = names != NULL ? PyList_GET_SIZE(names) : 0;
-    }
+        n += class_keys(tp)->dk_nentries;
+    else if ((names = psyco_record_find(&own_layouts, tp)) != NULL)
+        n = PyList_GET_SIZE(names);
     return n < INST_ROOM ? (int)n : INST_ROOM;
 }
 
@@ -3934,9 +3978,8 @@ layout_count(PyTypeObject *tp)
 static int
 class_room(PyTypeObject *tp, int nset)
 {
-    PyMemberDef *defs[INST_SLOTS_MAX];
     int n = layout_count(tp),
-        spare = class_members(tp, defs) >= 0 ? 0 : ROOM_SPARE;
+        spare = instance_has_dict(tp) ? ROOM_SPARE : 0;
     if (n < nset)
         n = nset;
     n += spare + (3 + n + spare) % 2;
@@ -4242,6 +4285,15 @@ PsycoInstance_AttrNames(PsycoObject *po, vinfo_t *v, PyObject **names)
     }
     else
         return 0;
+    /* those in its dict: not members */
+    if (instance_has_dict(tp)) {
+        PyMemberDef *defs[INST_SLOTS_MAX];
+        int k = 0, m = layout_members(tp, defs);
+        for (s = 0; s < n; s++)
+            if (slots[s] >= m)
+                slots[k++] = slots[s];
+        n = k;
+    }
     *names = PyTuple_New(n);
     if (*names == NULL)
         OUT_OF_MEMORY();
@@ -4324,9 +4376,9 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
     descr = seen.descr;
     hook = !generic_only && psyco_slot_tp_setattro != NULL &&
            kind == (void *)psyco_slot_tp_setattro;
-    /* a member of an instance whose class keeps its attributes in members
-       alone is its slot, as a name in its dict would be */
-    if (kind == SLOT_KIND(descr) && !instance_has_dict(tp) &&
+    /* a member __slots__ gave the class is the instance's slot, as a name
+       in its dict would be */
+    if (kind == SLOT_KIND(descr) &&
         (PsycoInstance_IsVirtual(obj) || PsycoInstance_IsCompact(obj)))
         member = member_slot(tp, descr);
     own = kind == (void *)cimpl_instance_dict_set || member >= 0;
@@ -4532,6 +4584,9 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
             goto dict_set;
         return inline_store(po, obj, tp, v, store_cache(tp, name), false);
     }
+    /* a managed dict with no values (members first, 3.13+): CPython's */
+    if (tp->tp_dictoffset < 0)
+        goto dict_set;
     if (v != NULL && keys_inline(po, tp))
         return inline_store(po, obj, tp, v, store_cache(tp, name), false);
     if (v != NULL) {
@@ -4601,26 +4656,37 @@ PsycoInstance_TemplateOk(PyTypeObject *tp)
                                  | Py_TPFLAGS_MANAGED_WEAKREF
 #endif
                                  | Py_TPFLAGS_HAVE_GC;
-    /* a __weakref__ slot is where a plain class's weak references are */
-    const unsigned long weakref_flag = 0
+    /* where members come first, a __weakref__ slot may be left out, and
+       their dict has no values in the object (3.13+) */
+    const unsigned long optional = 0
 #ifdef Py_TPFLAGS_MANAGED_WEAKREF
-                                       | Py_TPFLAGS_MANAGED_WEAKREF
+                                   | Py_TPFLAGS_MANAGED_WEAKREF
+#endif
+#ifdef Py_TPFLAGS_INLINE_VALUES
+                                   | Py_TPFLAGS_INLINE_VALUES
 #endif
         ;
     PyTypeObject *p = plain_class;
     PyMemberDef *defs[INST_SLOTS_MAX];
     Py_ssize_t i;
-    bool members;
+    bool plain, members;
     if (p == NULL || !(tp->tp_flags & Py_TPFLAGS_HEAPTYPE))
         return false;
-    members = class_members(tp, defs) >= 0;
+    plain = instance_has_dict(tp) && no_members(tp);
+    members = !plain && class_members(tp, defs) >= 0;
     if ((tp->tp_flags & Py_TPFLAGS_IS_ABSTRACT) || tp->tp_itemsize != 0 ||
-        (!members && (tp->tp_basicsize != p->tp_basicsize ||
-                      tp->tp_dictoffset != p->tp_dictoffset ||
-                      tp->tp_weaklistoffset != p->tp_weaklistoffset ||
-                      (tp->tp_flags & layout) != (p->tp_flags & layout))) ||
-        (members && (tp->tp_flags & layout & ~weakref_flag) !=
-                        Py_TPFLAGS_HAVE_GC) ||
+        (plain && (tp->tp_basicsize != p->tp_basicsize ||
+                   tp->tp_dictoffset != p->tp_dictoffset ||
+                   tp->tp_weaklistoffset != p->tp_weaklistoffset ||
+                   (tp->tp_flags & layout) != (p->tp_flags & layout))) ||
+        (!plain && !members) ||
+        (members && !instance_has_dict(tp) &&
+         (tp->tp_flags & layout & ~optional) != Py_TPFLAGS_HAVE_GC) ||
+        /* members and a dict where a plain class has it */
+        (members && instance_has_dict(tp) &&
+         ((tp->tp_flags & layout & ~optional) !=
+              (p->tp_flags & layout & ~optional) ||
+          (tp->tp_dictoffset < 0) != (p->tp_dictoffset < 0))) ||
         tp->tp_alloc != p->tp_alloc || tp->tp_free != p->tp_free ||
         (tp->tp_getattro != PyObject_GenericGetAttr &&
          tp->tp_getattro != psyco_slot_tp_getattr_hook &&
@@ -4672,21 +4738,21 @@ PsycoInstance_New(PsycoObject *po, PyTypeObject *tp, psyco_template_t *t,
    virtual instance, whose guard found the class gave no data descriptor
    for the name */
 static bool
-instance_store_made(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp,
-                    PyObject *name, vinfo_t *v)
+instance_store_made(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, int s,
+                    vinfo_t *v)
 {
-    if (!instance_has_dict(tp)) {
+    PyMemberDef *defs[INST_SLOTS_MAX];
+    PyObject *name;
+    if (s < layout_members(tp, defs)) {
         /* its member, which holds nothing yet */
-        PyMemberDef *defs[INST_SLOTS_MAX];
-        int s = layout_find(tp, name);
-        extra_assert(s >= 0 && s < class_members(tp, defs));
-        class_members(tp, defs);
         if (!psyco_put_field_offset(po, obj, SLOT_object, defs[s]->offset, v))
             return false;
         consume_reference(po, v);
         return true;
     }
-    if (has_managed_values(tp) || keys_inline(po, tp))
+    name = layout_name(tp, s);
+    if (has_managed_values(tp) ||
+        ((tp->tp_dictoffset > 0 || no_members(tp)) && keys_inline(po, tp)))
         return inline_store(po, obj, tp, v, store_cache(tp, name), true);
     return psyco_generic_call(po, cimpl_instance_dict_set,
                               CfCommonIntZeroOk | CfNoPython, "vlv", obj,
@@ -4695,15 +4761,12 @@ instance_store_made(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp,
 
 /* the store of a value that may be NULL: none then */
 static int
-cimpl_instance_store_present(PyObject *obj, PyObject *name, PyObject *value)
+cimpl_instance_store_present(PyObject *obj, long s, PyObject *value)
 {
     if (value == NULL)
         return 0;
-    if (!instance_has_dict(Py_TYPE(obj))) {
-        Py_INCREF(value);
-        return le_instance_fill(obj, layout_find(Py_TYPE(obj), name), value);
-    }
-    return cimpl_instance_dict_set(obj, name, value);
+    Py_INCREF(value);
+    return le_instance_fill(obj, s, value);
 }
 
 /* made real: the allocation type_call made, then the attributes in the
@@ -4730,14 +4793,13 @@ compute_instance(PsycoObject *po, vinfo_t *v)
         return false;
     for (i = 0; i < n; i++) {
         vinfo_t *f = INST_SLOT(v, slots[i]);
-        PyObject *name = layout_name(tp, slots[i]);
         bool ok = compute_vinfo(f, po);
         if (ok && is_maybe_null(f->source))
             ok = psyco_generic_call(po, cimpl_instance_store_present,
                                     CfCommonIntZeroOk | CfNoPython, "vlv",
-                                    newobj, (long)name, f) != NULL;
+                                    newobj, (long)slots[i], f) != NULL;
         else if (ok)
-            ok = instance_store_made(po, newobj, tp, name, f);
+            ok = instance_store_made(po, newobj, tp, slots[i], f);
         if (!ok) {
             vinfo_decref(newobj, po);
             return false;
@@ -8306,7 +8368,7 @@ taken_attributes(PyObject *o, PyTypeObject *tp, int *slots, PyObject **values)
     PyObject **dictptr = NULL, *name, *value;
     PyMemberDef *defs[INST_SLOTS_MAX];
     Py_ssize_t pos = 0;
-    int n = 0, m, nmembers = class_members(tp, defs);
+    int n = 0, m, nmembers = layout_members(tp, defs);
     for (m = 0; m < nmembers; m++) {
         value = *(PyObject **)((char *)o + defs[m]->offset);
         if (value != NULL) {
@@ -8314,7 +8376,7 @@ taken_attributes(PyObject *o, PyTypeObject *tp, int *slots, PyObject **values)
             values[n++] = value;
         }
     }
-    if (nmembers >= 0)
+    if (!instance_has_dict(tp))
         return n;
 #if LE_MANAGED_VALUES
     PyObject **vals = has_managed_values(tp) ? instance_values(o) : NULL;
@@ -8340,9 +8402,9 @@ taken_attributes(PyObject *o, PyTypeObject *tp, int *slots, PyObject **values)
 #endif
             if (vals[ix] == NULL)
                 continue;
-            if (ix >= LE_LAYOUT_SLOTS_MAX)
+            if (ix + nmembers >= LE_LAYOUT_SLOTS_MAX)
                 return -1;
-            slots[n] = ix;
+            slots[n] = ix + nmembers;
             values[n++] = vals[ix];
         }
         return n;
@@ -8551,8 +8613,14 @@ instance_fill_dict(PyObject *obj, Py_ssize_t s, PyObject *value)
 DEFINEFN bool
 le_instance_in_members(PyTypeObject *tp)
 {
+    return members_alone(tp);
+}
+
+DEFINEFN int
+le_instance_members(PyTypeObject *tp)
+{
     PyMemberDef *defs[INST_SLOTS_MAX];
-    return class_members(tp, defs) >= 0;
+    return layout_members(tp, defs);
 }
 
 DEFINEFN bool
@@ -8572,8 +8640,8 @@ DEFINEFN int
 le_instance_fill(PyObject *obj, Py_ssize_t s, PyObject *value)
 {
     PyMemberDef *defs[INST_SLOTS_MAX];
-    if (!instance_has_dict(Py_TYPE(obj)) &&
-        class_members(Py_TYPE(obj), defs) > s) {
+    int m = layout_members(Py_TYPE(obj), defs);
+    if (s < m) {
         *(PyObject **)((char *)obj + defs[s]->offset) = value;
         return 0;
     }
@@ -8581,8 +8649,8 @@ le_instance_fill(PyObject *obj, Py_ssize_t s, PyObject *value)
     if (has_managed_values(Py_TYPE(obj))) {
         PyObject **values = instance_values(obj);
         if (values != NULL) {
-            values[s] = value;
-            values_add_order(values, s);
+            values[s - m] = value;
+            values_add_order(values, s - m);
             return 0;
         }
     }

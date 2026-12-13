@@ -159,6 +159,49 @@ def mixed(n):
     return out
 
 
+class Base:
+    __slots__ = ('x',)
+
+
+class Open(Base):
+    x = 'class'
+
+    def __init__(self, v):
+        self.x = v
+        self.y = v + 1
+
+
+def member_and_dict_names(n):
+    out = []
+    for i in range(n):
+        o = Open(i)
+        out.append((o.x, o.y, o.__dict__, err(Base.x.__get__, o, Open)))
+        Base.x.__set__(o, 'member')
+        out.append((o.x, Base.x.__get__(o, Open)))
+        del o.x
+        out.append((o.x, o.__dict__))
+    return out
+
+
+class Tracked(P):
+    def __init__(self, x, y, z):
+        P.__init__(self, x, y)
+        self.z = z
+
+
+def mixed_tree(n):
+    head = None
+    for i in range(n):
+        head = Tracked(i, head, [i])
+    total = 0
+    node = head
+    while node is not None:
+        total += node.x + node.z[0]
+        node = node.y
+    kept = [head]
+    return total, sorted(kept[0].__dict__), gc.collect() >= 0
+
+
 class Weak:
     __slots__ = ('v', '__weakref__')
 
@@ -332,6 +375,8 @@ CASES = [
     ('descriptors', [(3,)], {}),
     ('shadowed', [(3,)], {}),
     ('mixed', [(3,)], {}),
+    ('member_and_dict_names', [(3,)], {}),
+    ('mixed_tree', [(40,)], {}),
     ('weak_slots', [(3,)], {}),
     ('class_assign', [(3,)], {}),
     ('copies', [(3,)], {}),
