@@ -1187,21 +1187,6 @@ def _reversed_of(seq, reversed_iterator=reversed_iterator):
     return reversed_iterator(seq, len(seq), False)
 
 
-@standin(builtins.reversed)
-def reversed(*args, **kwargs):
-    seq = _one(args, kwargs)
-    if seq is _NONE:
-        return _builtin(_reversed, args, kwargs)
-    return _reversed_one(seq)
-
-
-def _reversed_one(seq, type=type, _list=_list,
-                  list_reverseiterator=list_reverseiterator):
-    if type(seq) is _list:
-        return list_reverseiterator(seq)
-    return _reversed_sequence(seq)
-
-
 def _reversed_sequence(seq, type=type, len=len, _tuple=_tuple, _str=_str,
                        _bytes=_bytes, _range=_range,
                        reversed_iterator=reversed_iterator):
@@ -1215,3 +1200,23 @@ def _reversed_sequence(seq, type=type, len=len, _tuple=_tuple, _str=_str,
     if tp is _range:
         return seq.__reversed__()
     return _reversed_of(seq)
+
+
+def _reversed_call(args, kwargs, len=len, type=type, _list=_list,
+                   list_reverseiterator=list_reverseiterator,
+                   _reversed_sequence=_reversed_sequence):
+    # the standin's values as default arguments: each global it read would
+    # be looked up at every call
+    if kwargs:
+        return _builtin(_reversed, args, kwargs)
+    if len(args) != 1:
+        return _builtin(_reversed, args, kwargs)
+    seq = args[0]
+    if type(seq) is _list:
+        return list_reverseiterator(seq)
+    return _reversed_sequence(seq)
+
+
+@standin(builtins.reversed)
+def reversed(*args, **kwargs):
+    return _reversed_call(args, kwargs)
