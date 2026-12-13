@@ -1029,6 +1029,7 @@ static source_virtual_t psyco_computed_instance;
 #define iINST_WRITTEN (iOB_TYPE + 7)
 #define iINST_SLOTS (iOB_TYPE + 8)
 #define INST_SLOTS_MAX 16 /* the order packs a slot in 4 bits */
+#define iCOMPACT_TAKEN (iCOMPACT_LENDER + 1)
 #define INST_SLOT(v, s) ((v)->array->items[iINST_SLOTS + (s)])
 #define NW_INSTANCES 4
 
@@ -1042,7 +1043,11 @@ static source_virtual_t psyco_computed_instance;
      access promotes it (compact_check);
    - [iCOMPACT_LENDER] for one read from a slot or an item, borrowed
      (its block has RunTime_NoRef), the block word it was read from, so
-     that holder stays counted while this one is used; else absent.
+     that holder stays counted while this one is used; else absent;
+   - [iCOMPACT_TAKEN] for one taken back after a call (word_compact),
+     until its instruction ends (PsycoInstance_TakenSettle), a known 1:
+     its layout isn't promoted meanwhile, as a promotion would start the
+     instruction, and the call in it, again; else absent.
    The block word is a value of le_block_type (compact.h): where the frame
    owns it (no RunTime_NoRef), the block's count has the frame's
    reference, which Psyco's reference calls move and drop as they do an
@@ -4994,9 +4999,12 @@ block_value(PsycoObject *po, vinfo_t *block, vinfo_t *lender, bool taken);
 /* Shared virtual instance v, after the call, the block a frame of the
    call made through its word at stack depth 'word', with the word's
    count: compact, its layout and class read from the block's head, so
-   that a slot access after the call promotes the layout, and an instance
-   dropped after the call costs no more than its block's count; real
-   where C code made the block real. False on an error. */
+   that a slot access in a later instruction promotes the layout, and an
+   instance dropped after the call costs no more than its block's count;
+   in this instruction one that needs its layout is made real instead
+   (iCOMPACT_TAKEN). Real where C code made the block real. Its class
+   before the call is a hint either way, as word_real's. False on an
+   error. */
 static bool
 word_compact(PsycoObject *po, vinfo_t *v, int word)
 {
@@ -5007,24 +5015,59 @@ word_compact(PsycoObject *po, vinfo_t *v, int word)
     if (taken == NULL)
         return false;
     vinfo_array_shrink(po, v, 0);
-    if (!is_virtualtime(taken->source)) {
-        /* its class a hint, as word_real's */
+    if (!is_virtualtime(taken->source))
         vinfo_move(po, v, taken);
-        Py_INCREF(tp);
-        if (v->type_hint != NULL)
-            sk_decref(v->type_hint);
-        v->type_hint = sk_new((long)tp, SkFlagPyObj);
-        return true;
+    else {
+        /* v, in place, for every holder of it */
+        vinfo_array_grow(v, iCOMPACT_TAKEN + 1);
+        for (i = 0; i < taken->array->count; i++) {
+            v->array->items[i] = taken->array->items[i];
+            taken->array->items[i] = NULL;
+        }
+        v->array->items[iCOMPACT_TAKEN] = vinfo_new(CompileTime_New(1));
+        v->source = taken->source;
+        vinfo_decref(taken, po);
+        po->pr.compact_taken = 1;
     }
-    /* v, in place, for every holder of it */
-    vinfo_array_grow(v, taken->array->count);
-    for (i = 0; i < taken->array->count; i++) {
-        v->array->items[i] = taken->array->items[i];
-        taken->array->items[i] = NULL;
-    }
-    v->source = taken->source;
-    vinfo_decref(taken, po);
+    Py_INCREF(tp);
+    if (v->type_hint != NULL)
+        sk_decref(v->type_hint);
+    v->type_hint = sk_new((long)tp, SkFlagPyObj);
     return true;
+}
+
+/* whether compact instance v was taken back after a call in this
+   instruction (iCOMPACT_TAKEN) */
+static bool
+compact_taken(vinfo_t *v)
+{
+    return v->array->count > iCOMPACT_TAKEN &&
+           v->array->items[iCOMPACT_TAKEN] != NULL;
+}
+
+static void
+taken_settle(PsycoObject *po, vinfo_array_t *a, int depth)
+{
+    int i;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *v = a->items[i];
+        if (v == NULL || v->array == NullArray)
+            continue;
+        if (PsycoInstance_IsCompact(v) && compact_taken(v))
+            vinfo_setitem(po, v, iCOMPACT_TAKEN, NULL);
+        else if (depth < NESTED_WEIGHT_END)
+            taken_settle(po, v->array, depth + 1);
+    }
+}
+
+DEFINEFN
+void
+PsycoInstance_TakenSettle(PsycoObject *po)
+{
+    if (!po->pr.compact_taken)
+        return;
+    po->pr.compact_taken = 0;
+    taken_settle(po, &po->vlocals, 0);
 }
 
 /* Shared virtual instance v (iINST_WORD) made compact as 'block', owned:
@@ -6014,6 +6057,12 @@ compact_layout(PsycoObject *po, vinfo_t *obj, le_layout_t **pl)
     vinfo_t *vtp = obj->array->items[iOB_TYPE];
     source_known_t *sk;
     if (is_runtime(vl->source)) {
+        if (compact_taken(obj)) {
+            /* real, its class a guarded hint (word_compact) */
+            if (!compute_vinfo(obj, po))
+                return -1;
+            return 0;
+        }
         if (is_megamorphic(vl->source))
             return 0;
         LE_STAT(psyco_stat_layout_promotions++);

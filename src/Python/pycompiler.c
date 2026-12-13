@@ -11417,6 +11417,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
         fine:
             extra_assert(!PycException_Occurred(po));
             psyco_take_shared_tuples(po);
+            PsycoInstance_TakenSettle(po);
             if ((po->pr.python_call && ((le_op_flags(opcode) & LE_OPF_CALL) ||
                                         po->pr.proxy_write)) ||
                 po->pr.resume_pending) {
@@ -11504,6 +11505,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             }
         } /* end of the main loop, exit if pseudo-exception */
         psyco_take_shared_tuples(po);
+        PsycoInstance_TakenSettle(po);
 
         psyco_assert_coherent(po);
 

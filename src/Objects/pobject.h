@@ -628,6 +628,10 @@ PsycoInstance_WordOwned(int word);
 EXTERNFN bool
 PsycoInstance_Take(PsycoObject *po, vinfo_t *v, int word, long saved,
                    vinfo_t *written);
+/* at the end of an instruction, the instances it took back compact after
+   a call may have their layouts promoted again (pobject.c:iCOMPACT_TAKEN) */
+EXTERNFN void
+PsycoInstance_TakenSettle(PsycoObject *po);
 /* For the shared instances a frame wrote (pycheader.h:INDEX_LOC_SHARED's
    'holder', or NULL), at its return. PsycoInstance_Writes: what it wrote
    into them, for its return context, in *out: NULL if nothing, else a
