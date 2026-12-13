@@ -362,9 +362,16 @@ vinfo_t *
 PsycoObject_IsTrue(PsycoObject *po, vinfo_t *vi)
 {
     PyTypeObject *tp;
-    tp = (PyTypeObject *)Psyco_NeedType(po, vi);
-    if (tp == NULL)
-        return NULL;
+    /* a value of many types at this site is tested by CPython's call */
+    switch (Psyco_NeedTypeMega(po, vi, &tp)) {
+        case 1:
+            break;
+        case 0:
+            return psyco_generic_call(po, PyObject_IsTrue, CfCommonInquiry,
+                                      "v", vi);
+        default:
+            return NULL;
+    }
     /* XXX tony: Need some way to check Py_True/Py_False quickly */
     /* XXX tony: Should make sure result is 0 or 1 like cPython */
     if (tp == Py_None->ob_type)
@@ -8919,12 +8926,23 @@ try_rich_compare(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op)
     richcmpfunc fw;
     vinfo_t *res;
 
-    vtp = (PyTypeObject *)Psyco_NeedType(po, v);
-    if (vtp == NULL)
-        return NULL;
-    wtp = (PyTypeObject *)Psyco_NeedType(po, w);
-    if (wtp == NULL)
-        return NULL;
+    /* an operand of many types at this site is compared by CPython's call */
+    switch (Psyco_NeedTypeMega(po, v, &vtp)) {
+        case 1:
+            break;
+        case 0:
+            goto changed;
+        default:
+            return NULL;
+    }
+    switch (Psyco_NeedTypeMega(po, w, &wtp)) {
+        case 1:
+            break;
+        case 0:
+            goto changed;
+        default:
+            return NULL;
+    }
     if (Psyco_TypesStale(po, vtp, wtp)) /* min(a, b, c)'s second compare */
         goto changed;
     switch (Psyco_TypeSlot(po, vtp, &vtp->tp_richcompare, (void **)&fv)) {
@@ -8990,7 +9008,8 @@ try_rich_compare(PsycoObject *po, vinfo_t *v, vinfo_t *w, int op)
     }
     return psyco_vi_NotImplemented();
 
-changed: /* a heap type's slot is not what was compiled, or may not be */
+changed: /* a heap type's slot is not what was compiled, or may not be, or
+            an operand is megamorphic */
     return psyco_generic_call(po, PyObject_RichCompare, CfCommonNewRefPyObject,
                               "vvl", v, w, (long)op);
 }
