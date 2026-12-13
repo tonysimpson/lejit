@@ -54,9 +54,22 @@ le_block_class(size_t size)
 
 /* the object allocator found at start-up */
 static PyMemAllocatorEx found;
+
+/* counted by walking the free lists, as compiled code pushes and pops
+   them inline */
+LE_EXPORTED long
+le_blocks_kept_count(void)
+{
+    le_block_class_t *k;
+    le_compact_t *c;
+    long n = 0;
 #if ALL_CHECKS
-DEFINEVAR long le_blocks_kept = 0;
+    n = le_blocks_quarantined();
 #endif
+    for (k = classes; k != NULL; k = k->next)
+        for (c = k->free; c != NULL; c = (le_compact_t *)c->head) n++;
+    return n;
+}
 
 DEFINEFN le_compact_t *
 le_block_alloc(le_block_class_t *k)
@@ -64,9 +77,6 @@ le_block_alloc(le_block_class_t *k)
     le_compact_t *c = k->free;
     if (c != NULL) {
         k->free = (le_compact_t *)c->head;
-#if ALL_CHECKS
-        le_blocks_kept--;
-#endif
         return c;
     }
     c = found.malloc(found.ctx, k->size);

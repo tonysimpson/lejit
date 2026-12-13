@@ -18,7 +18,6 @@
 #include "psyco.h"
 #include "psyfunc.h"
 #include "testing.h"
-#include "blockmem.h"
 #include "Python/genreal.h"
 #include <sched.h>
 
@@ -513,14 +512,6 @@ le_allocs_end(void)
     PyMem_SetAllocator(PYMEM_DOMAIN_OBJ, &allocs_under);
     allocs_on = false;
     return allocs_made;
-}
-
-/* the blocks LeJIT keeps freed, which sys.getallocatedblocks counts, for
-   tests/jit's leak check; 0 without LeJIT */
-LE_EXPORTED long
-le_blocks_kept_count(void)
-{
-    return le_blocks_kept;
 }
 
 /* the calls to lejit._core's test functions since le_allocs_begin */

@@ -25,19 +25,20 @@ EXTERNFN le_block_class_t *
 le_block_class(size_t size);
 EXTERNFN le_compact_t *
 le_block_alloc(le_block_class_t *k);
+/* the blocks freed and kept, which sys.getallocatedblocks counts, for
+   tests/jit's leak check; le_blocks_quarantined those of them checked
+   builds keep from reuse (compact.c:quarantine) */
+LE_EXPORTED long
+le_blocks_kept_count(void);
 #if ALL_CHECKS
-/* the blocks freed and kept, which sys.getallocatedblocks counts: for
-   tests/jit's leak check (testing.c) */
-EXTERNVAR long le_blocks_kept;
+EXTERNFN long
+le_blocks_quarantined(void);
 #endif
 static inline void
 le_block_free(le_block_class_t *k, le_compact_t *c)
 {
     c->head = (uintptr_t)k->free;
     k->free = c;
-#if ALL_CHECKS
-    le_blocks_kept++;
-#endif
 }
 
 /* le_reserve: memory for a real object whose allocation asks for 'size'

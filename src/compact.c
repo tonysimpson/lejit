@@ -5563,7 +5563,12 @@ quarantine(le_compact_t *c, size_t size, le_block_class_t *k)
     kept[nkept].c = c;
     kept[nkept].cls = k;
     kept[nkept++].size = size;
-    le_blocks_kept++;
+}
+
+DEFINEFN long
+le_blocks_quarantined(void)
+{
+    return (long)nkept;
 }
 
 /* each block kept, its poison checked, given back */
@@ -5581,7 +5586,6 @@ quarantine_drain(void)
                      "word %lu of a freed block was written: %#lx",
                      (unsigned long)i, (unsigned long)((uintptr_t *)c)[i]);
         c->id = 0;
-        le_blocks_kept--;
         le_block_free(kept[j].cls, c);
     }
     nkept = 0;

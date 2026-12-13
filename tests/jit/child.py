@@ -20,25 +20,27 @@ calls = eval(sys.argv[5], dict(vars(mod), nan=float('nan'), inf=float('inf')))
 # functions meanwhile. Both start after the warm-up, so what compiling
 # makes and keeps isn't counted.
 # sys.getallocatedblocks counts the blocks LeJIT keeps freed for reuse, so
-# the leak check takes them off (testing.c:le_blocks_kept_count; none in a
-# release run)
+# the leak check takes them off (blockmem.c:le_blocks_kept_count)
 import gc
+import ctypes, importlib.machinery, os
 allocs_begin = allocs_end = allocs_asked = None
 kept = int
 counting = sys.argv[10] == '1'
+core = os.path.join(sys.argv[1], 'lejit',
+                    '_core' + importlib.machinery.EXTENSION_SUFFIXES[0])
+try:
+    core = ctypes.PyDLL(core)
+    kept = core.le_blocks_kept_count
+    kept.restype = ctypes.c_long
+except (OSError, AttributeError):
+    kept = int
 if counting:
-    import ctypes, importlib.machinery, os
-    core = os.path.join(sys.argv[1], 'lejit',
-                        '_core' + importlib.machinery.EXTENSION_SUFFIXES[0])
     try:
-        core = ctypes.PyDLL(core)
         allocs_begin, allocs_end = core.le_allocs_begin, core.le_allocs_end
         allocs_asked = core.le_allocs_asked
-        kept = core.le_blocks_kept_count
-        allocs_end.restype = allocs_asked.restype = kept.restype = ctypes.c_long
-    except (OSError, AttributeError):
+        allocs_end.restype = allocs_asked.restype = ctypes.c_long
+    except AttributeError:
         allocs_begin = allocs_end = allocs_asked = None
-        kept = int
 # '0' plain, '1' a checked build of LeJIT, 'release' a release build, which
 # can't say whether it compiled the function
 use_lejit = sys.argv[6] != '0'
@@ -113,8 +115,8 @@ gc.enable()
 # compiles then and keeps its code, which is not a leak. A leak grows in
 # every run. A case that compiles new code on every call always compiles
 # during the rounds, so its rounds are run once. A release build can't
-# tell whether anything compiled, so rounds that left blocks are run once
-# more and the second run counts.
+# tell whether anything compiled, so rounds that left blocks are run
+# again, up to as often as a checked build's, and the last run counts.
 max_repeats = 0 if sys.argv[9] == '1' else 3
 release = sys.argv[6] == 'release'
 repeats = 0
@@ -157,7 +159,7 @@ while True:
     gc.collect()
     leak = (sys.getallocatedblocks() - kept()) - before
     if release:
-        if leak <= 0 or repeats == min(max_repeats, 1):
+        if leak <= 0 or repeats == max_repeats:
             break
     elif not checked or lejit._core._stats()['code_buffers'] == buffers or repeats == max_repeats:
         break
