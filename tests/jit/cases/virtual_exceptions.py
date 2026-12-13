@@ -473,6 +473,119 @@ def miss_finally(n):
     return out
 
 
+# hasattr and getattr with a default: a __getattr__ hook's AttributeError
+# is "absent", never looked at
+
+class Lazy:
+    def __init__(self):
+        self.real = 1
+
+    def __getattr__(self, name):
+        if name.startswith('v'):
+            return name * 2
+        if name == 'boom':
+            raise KeyError(name)
+        if name == 'sub':
+            raise SubAttrError(name)
+        raise AttributeError(name)
+
+
+class SubAttrError(AttributeError):
+    pass
+
+
+class Slotted:
+    __slots__ = ('a',)
+
+
+def hasattr_hook(n):
+    out = []
+    o = Lazy()
+    for i in range(n):
+        out.append((hasattr(o, 'real'), hasattr(o, 'vx'), hasattr(o, 'nope'),
+                    hasattr(o, 'sub'), exc_info()))
+    return out
+
+
+def getattr_default_hook(n):
+    out = []
+    o = Lazy()
+    d = object()
+    for i in range(n):
+        out.append((getattr(o, 'real', 0), getattr(o, 'vy', 0),
+                    getattr(o, 'nope', i), getattr(o, 'sub', None) is None,
+                    getattr(o, 'nope', d) is d, exc_info()))
+    return out
+
+
+def hasattr_hook_raises(n):
+    out = []
+    o = Lazy()
+    for i in range(n):
+        for f in (lambda: hasattr(o, 'boom'),
+                  lambda: getattr(o, 'boom', 1)):
+            try:
+                out.append(f())
+            except KeyError as e:
+                out.append(describe(e))
+    return out
+
+
+def hasattr_in_handler(n):
+    out = []
+    o = Lazy()
+    for i in range(n):
+        try:
+            raise ValueError(i)
+        except ValueError:
+            out.append((hasattr(o, 'nope'), getattr(o, 'nope', 5),
+                        exc_info()[0]))
+            try:
+                o.nope
+            except AttributeError as e:
+                out.append(describe(e)[:4])
+    return out
+
+
+def hasattr_any(n):
+    out = []
+    s = Slotted()
+    for i in range(n):
+        if i % 2:
+            s.a = i
+        else:
+            try:
+                del s.a
+            except AttributeError:
+                pass
+        for o in (s, 1, 'x', [], None, Lazy, Lazy()):
+            out.append((hasattr(o, 'a'), getattr(o, 'a', 'd'),
+                        hasattr(o, 'real'), getattr(o, '__len__', 0) != 0))
+    return out
+
+
+class Property:
+    @property
+    def p(self):
+        raise AttributeError('inside')
+
+    @property
+    def q(self):
+        raise ValueError('q')
+
+
+def getattr_property(n):
+    out = []
+    o = Property()
+    for i in range(n):
+        out.append((hasattr(o, 'p'), getattr(o, 'p', 'd')))
+        try:
+            hasattr(o, 'q')
+        except ValueError as e:
+            out.append(describe(e))
+    return out
+
+
 CASES = [
     ('caught_unseen', [(5,)], {}),
     ('caught_as', [(3,)], {}),
@@ -506,4 +619,10 @@ CASES = [
     ('index_unseen', [(20,)], {}),
     ('miss_escapes', [(3,)], {}),
     ('miss_finally', [(3,)], {}),
+    ('hasattr_hook', [(3,)], {}),
+    ('getattr_default_hook', [(3,)], {}),
+    ('hasattr_hook_raises', [(3,)], {}),
+    ('hasattr_in_handler', [(3,)], {}),
+    ('hasattr_any', [(4,)], {}),
+    ('getattr_property', [(3,)], {}),
 ]

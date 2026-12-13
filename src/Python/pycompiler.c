@@ -12093,6 +12093,7 @@ psyco_pycompiler_mainloop(PsycoObject *po)
             bool ends_loop = level_ends_loop(po);
             bool ends_unpack = level_ends_unpack(po);
             bool stop_gives = level_stop_gives(po);
+            bool absent_gives = level_tail_has(po, LE_INLINE_CONT_ABSENT);
             bool attr_error = level_tail_has(po, LE_INLINE_CONT_ATTR_ERROR);
             if (PycException_Is(po, &EYield)) {
                 /* it yielded: its frame is kept in the loop's generator,
@@ -12155,7 +12156,8 @@ psyco_pycompiler_mainloop(PsycoObject *po)
 #if LE_HAS_BREAKER_AFTER_BACK_JUMP
             handler_at = -1;
 #endif
-            if ((!returned && !stop_gives && !attr_error) || gen) {
+            if ((!returned && !stop_gives && !absent_gives && !attr_error) ||
+                gen) {
                 vinfo_decref(cont, po);
                 cont = NULL;
             }
@@ -12228,11 +12230,15 @@ psyco_pycompiler_mainloop(PsycoObject *po)
 
             /* a StopIteration from next()'s __next__ gives the default
                as the call's result, adding no traceback entry */
-            if (stop_gives && !returned) {
+            /* the same for an AttributeError from hasattr's or getattr's
+               __getattr__, which gives False or the default */
+            if ((stop_gives || absent_gives) && !returned) {
                 int stop =
                     PycException_IsPython(po)
-                        ? runtime_NON_NULL_t(po, PycException_Matches(
-                                                     po, PyExc_StopIteration))
+                        ? runtime_NON_NULL_t(
+                              po, PycException_Matches(
+                                      po, stop_gives ? PyExc_StopIteration
+                                                     : PyExc_AttributeError))
                         : 0;
                 if (stop < 0) {
                     vinfo_decref(cont, po);

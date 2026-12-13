@@ -668,8 +668,10 @@ PsycoObject_LookupAttr(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name)
         v = psyco_generic_call(po, cimpl_lookup_attr,
                                CfReturnTypePtr | CfNewRef | CfPyErrCheckNull,
                                "vv", o, attr_name);
-    /* an AttributeError from a descriptor or a property's getter */
-    if (v == NULL && PycException_Occurred(po) && PycException_IsPython(po)) {
+    /* an AttributeError from a descriptor or a property's getter (a hook
+       inlined gives its own, LE_INLINE_CONT_ABSENT) */
+    if (v == NULL && PycException_Occurred(po) && PycException_IsPython(po) &&
+        !PycException_Is(po, &EInline)) {
         r = runtime_NON_NULL_t(po,
                                PycException_Matches(po, PyExc_AttributeError));
         if (r != true)
@@ -2149,12 +2151,21 @@ error_context(PsycoObject *po, vinfo_t *r, void *generic, vinfo_t *obj,
     return r;
 }
 
-/* a hook's result as the attribute instruction's */
+/* a hook's result as the attribute instruction's; inlined into hasattr
+   ('no' 1), True, unless it is the False saved for an AttributeError
+   (LE_INLINE_CONT_ABSENT) */
 static vinfo_t *
 hook_result_step(PsycoObject *po, vinfo_t *r, long no, vinfo_t **saved,
                  bool inlined)
 {
-    return r;
+    vinfo_t *one, *b;
+    if (!inlined || !no || r == saved[0])
+        return r;
+    vinfo_decref(r, po);
+    one = psyco_vi_One();
+    b = PsycoBool_FromLong(po, one);
+    vinfo_decref(one, po);
+    return b;
 }
 
 /* The call of the Python hook 'f' with 'obj' and 'n' more arguments, the
@@ -2170,10 +2181,26 @@ call_hook(PsycoObject *po, PyObject *f, vinfo_t *obj, vinfo_t **args, int n,
     bool load = op == (const void *)PsycoObject_GetAttr;
     bool inline_ok = po->pr.inline_op == op && po->pr.inline_a == obj &&
                      (!load || po->pr.inline_b == args[0]);
-    vinfo_t *r;
+    vinfo_t *r, *made = NULL;
     step.fn = hook_result_step;
     step.no = 0;
     step.nsaved = 0;
+    /* hasattr's or getattr's with a default (PsycoObject_LookupAttrHook):
+       the name, then the default, NULL for hasattr's False */
+    if (op == (const void *)PsycoObject_LookupAttr) {
+        inline_ok = po->pr.inline_op == op && po->pr.inline_a == obj &&
+                    po->pr.inline_b == args[0];
+        if (inline_ok && (po->pr.inline_tail & LE_INLINE_CONT_ABSENT)) {
+            step.no = po->pr.inline_dflt == NULL;
+            step.nsaved = 1;
+            if (step.no) {
+                vinfo_t *zero = psyco_vi_Zero();
+                made = PsycoBool_FromLong(po, zero);
+                vinfo_decref(zero, po);
+            }
+            step.saved[0] = step.no ? made : po->pr.inline_dflt;
+        }
+    }
     if (inline_ok && context && LE_HAS_GETATTR_SETS_ERROR_CONTEXT &&
         po->pr.inline_tail != 0) {
         po->pr.inline_tail |= LE_INLINE_CONT_ATTR_ERROR;
@@ -2183,6 +2210,7 @@ call_hook(PsycoObject *po, PyObject *f, vinfo_t *obj, vinfo_t **args, int n,
     }
     r = psyco_call_with_step(po, f, obj, args, n, &step, inline_ok);
     po->pr.inline_tail &= ~LE_INLINE_CONT_ATTR_ERROR;
+    vinfo_xdecref(made, po);
     return r;
 }
 
@@ -2455,7 +2483,9 @@ class_attribute:
         if (r > 0 && f != NULL && PyFunction_Check(f))
             return error_context(
                 po,
-                call_hook(po, f, obj, &vname, 1, PsycoObject_GetAttr,
+                call_hook(po, f, obj, &vname, 1,
+                          lookup ? (const void *)PsycoObject_LookupAttr
+                                 : (const void *)PsycoObject_GetAttr,
                           generic == (void *)PyObject_GetAttr),
                 generic, obj, vname);
     }
