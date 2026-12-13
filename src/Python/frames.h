@@ -36,11 +36,12 @@ le_frame_moved(char *old, char *base);
 EXTERNFN PyFrameObject *
 psyco_innermost_frame(PyCodeObject *co);
 /* The frame object of a traceback entry for the innermost compiled frame,
-   of code 'co' in 'globals': a body's own (psyco_innermost_frame), else a
-   snapshot made now, whose f_back is found when asked while the frame
-   runs. A new reference, or NULL. */
+   of code 'co' in 'globals': the snapshot an entry of the exception being
+   raised or handled in thread 'ts' already holds for it, else one made
+   now, whose f_back is found when asked while the frame runs. A new
+   reference, or NULL. */
 EXTERNFN PyFrameObject *
-psyco_traceback_frame(PyCodeObject *co, PyObject *globals);
+psyco_traceback_frame(PyThreadState *ts, PyCodeObject *co, PyObject *globals);
 /* An exception leaves compiled code of code 'co' at an entry from ceval or
    C, for the real frame 'back' (NULL if none): the frame of its newest
    traceback entry, the entry's own, has left the call, and gets 'back''s

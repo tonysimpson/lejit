@@ -2901,6 +2901,10 @@ le_frames_running(int (*found)(code_t *at, void *arg), void *arg)
 
 static PyFrameObject *
 emulate_frame(const visited_frame_t *v);
+static PyFrameObject *
+exception_snapshot(PyThreadState *ts, const visited_frame_t *v);
+static PyFrameObject *
+emulate_new(const visited_frame_t *v);
 static PyObject *
 visited_globals(const visited_frame_t *v);
 
@@ -3426,22 +3430,28 @@ innermost_function(PyCodeObject *co, bool real)
 }
 
 /* The frame object for the innermost compiled frame of code 'co' that an
-   exception passes through, for its traceback entry: a shell made now,
-   with the frame's code, globals and function, without its locals or
-   callers. While the frame runs (it catches the exception) its note finds
-   it, so its locals and f_back are read from its record when asked
-   (view_sync, frame_get_back); once the exception leaves it, the next
-   entry's frame becomes its f_back (psyco_frame_link_callee). */
+   exception passes through, for its traceback entry: the one an entry
+   of the exception being raised or handled already holds for it
+   (exception_snapshot), else a shell made now, with the frame's code, globals
+   and function, without its locals or callers. While the frame runs (it
+   catches the exception) its note finds it, so its locals and f_back are read
+   from its record when asked (view_sync, frame_get_back); once the exception
+   leaves it, the next entry's frame becomes its f_back
+   (psyco_frame_link_callee). */
 DEFINEFN PyFrameObject *
-psyco_traceback_frame(PyCodeObject *co, PyObject *globals)
+psyco_traceback_frame(PyThreadState *ts, PyCodeObject *co, PyObject *globals)
 {
     visited_frame_t v;
     PyFrameObject *f;
     PyObject *t, *e, *tb;
     if (!innermost_visited(&v, NULL) || v.code != (PyObject *)co)
         return psyco_build_pyframe(co, globals, NULL);
+    if ((f = exception_snapshot(ts, &v)) != NULL) {
+        Py_INCREF(f);
+        return f;
+    }
     PyErr_Fetch(&t, &e, &tb);
-    f = emulate_frame(&v);
+    f = emulate_new(&v);
     PyErr_Clear();
     PyErr_Restore(t, e, tb);
     return f != NULL ? f : psyco_build_pyframe(co, globals, NULL);
@@ -3475,15 +3485,63 @@ psyco_innermost_function(PyCodeObject *co)
     return innermost_function(co, true);
 }
 
+/* the snapshot of the visited compiled frame 'v' that the head entry of
+   traceback 'tb' holds, while it still stands for that frame, or NULL */
+static PyFrameObject *
+traceback_snapshot(const visited_frame_t *v, PyObject *tb)
+{
+    PyFrameObject *f;
+    if (tb == NULL || !PyTraceBack_Check(tb))
+        return NULL;
+    f = ((PyTracebackObject *)tb)->tb_frame;
+    return le_pyframe_code(f) == (PyCodeObject *)v->code && is_noted(f) &&
+                   le_pyframe_stack(f)[NOTE_KEY] == (PyObject *)visited_key(v)
+               ? f
+               : NULL;
+}
+
+/* The snapshot already made of the visited compiled frame 'v' for the
+   exception being raised or the one being handled, borrowed, or NULL: the
+   head entry of either traceback is the frame the exception last passed
+   through, which is 'v' where 'v' raises again or catches it. CPython has
+   one frame object for a call; snapshots of other requests are not kept. */
+static PyFrameObject *
+exception_snapshot(PyThreadState *ts, const visited_frame_t *v)
+{
+    PyObject *type, *value, *tb;
+    PyFrameObject *f;
+    if (v->frame != NULL ||
+        ((PyCodeObject *)v->code)->co_stacksize < NOTE_WORDS)
+        return NULL;
+    if ((f = traceback_snapshot(v, le_exc_traceback(ts))) != NULL)
+        return f;
+    le_exc_info_topmost(ts, &type, &value, &tb);
+    return traceback_snapshot(v, tb);
+}
+
 /* The frame object for a frame pvisitframes visits: a real frame ceval
-   runs, else a snapshot of the compiled frame made now, as every request
-   makes one, a generator's or coroutine's body's too: its place as it is,
+   runs, else the snapshot of the compiled frame that the exception being
+   raised or handled holds (exception_snapshot), else one made now, a
+   generator's or coroutine's body's too: its place as it is,
    owned by nothing, with f_back for the caller to link (visit_link_frame,
    caller_at). Its locals are read from the frame's record when asked, while
    the frame runs (view_sync): it keeps a note of the frame it stands for,
    which a read or write through it finds (running_level). New reference. */
 static PyFrameObject *
 emulate_frame(const visited_frame_t *v)
+{
+    PyFrameObject *f =
+        v->frame == NULL ? exception_snapshot(PyThreadState_GET(), v) : NULL;
+    if (f == NULL)
+        return emulate_new(v);
+    le_frame_set_lasti(le_frame_of(f), le_lasti_of(v->lasti));
+    Py_INCREF(f);
+    return f;
+}
+
+/* the same, made now */
+static PyFrameObject *
+emulate_new(const visited_frame_t *v)
 {
     PyCodeObject *co = (PyCodeObject *)v->code;
     PyFrameObject *result;

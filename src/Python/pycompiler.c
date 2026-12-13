@@ -1103,9 +1103,10 @@ set_frame_place(PyFrameObject *f, int lasti, int lineno)
    frame's function where LeJIT knows it, with no locals of its own, whose
    f_back is the entry's over it (psyco_frame_link_callee). */
 static PyFrameObject *
-cimpl_new_frame(PyCodeObject *code, PyObject *globals, int lasti, int lineno)
+cimpl_new_frame(PyThreadState *tstate, PyCodeObject *code, PyObject *globals,
+                int lasti, int lineno)
 {
-    PyFrameObject *result = psyco_traceback_frame(code, globals);
+    PyFrameObject *result = psyco_traceback_frame(tstate, code, globals);
     if (result != NULL)
         set_frame_place(result, lasti, lineno);
     return result;
@@ -1116,7 +1117,7 @@ cimpl_rt_traceback(PyCodeObject *code, PyObject *globals, int lasti,
                    int lineno)
 {
     PyThreadState *tstate = PyThreadState_GET();
-    PyFrameObject *f = cimpl_new_frame(code, globals, lasti, lineno);
+    PyFrameObject *f = cimpl_new_frame(tstate, code, globals, lasti, lineno);
     /* an out-of-memory error just replaces the current exception */
     if (f != NULL) {
         /* the exception came out of the frame of the last entry: if that is an
@@ -1140,7 +1141,7 @@ cimpl_vt_traceback(PyCodeObject *code, PyObject *globals, int lasti,
     PyObject *oldtb;
     PyObject *newtb;
     PyThreadState *tstate = PyThreadState_GET();
-    PyFrameObject *f = cimpl_new_frame(code, globals, lasti, lineno);
+    PyFrameObject *f = cimpl_new_frame(tstate, code, globals, lasti, lineno);
     if (f == NULL)
         return NULL;
     if (LE_FAIL(LE_FAIL_TRACEBACK)) {
