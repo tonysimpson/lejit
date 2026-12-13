@@ -648,7 +648,10 @@ CASES = [
     ('collected', [(1,)], {}),
     ('handler_kinds', [(1,)], {}),
     ('handler_resumed', [(1,)], {}),
-    ('suspended_referents', [(1,)], {}),
+    ('suspended_referents', [(1,)],
+     {'xfail': "gc.get_referents() of a LeJIT coroutine lists its body's "
+               "locals where CPython's frame object holds them (3.7-3.10)"}
+     if _frame_objects() else {}),
 ]
 
 # accepted differences of snapshot frames (snapshot_frames.py)

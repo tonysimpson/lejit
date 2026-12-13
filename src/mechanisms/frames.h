@@ -191,8 +191,10 @@ le_frame_start(le_frame_t *f)
 }
 /* the frame object Python sees (borrowed), made if it has none:
    PyEval_GetFrame makes the current frame's, so the frame is made current
-   for it on 'ts', the running thread. NULL with no exception set if it
-   can't be made. */
+   for it on 'ts', the running thread. A frame a frame object owns is that
+   object's own, whose frame_obj is NULL: another made for it would be
+   held by nothing that frees it. NULL with no exception set if it can't
+   be made. */
 static inline PyFrameObject *
 le_frame_object_of(PyThreadState *ts, le_frame_t *f)
 {
@@ -200,6 +202,9 @@ le_frame_object_of(PyThreadState *ts, le_frame_t *f)
     PyFrameObject *o;
     if (f->frame_obj != NULL)
         return f->frame_obj;
+    if (f->owner == FRAME_OWNED_BY_FRAME_OBJECT)
+        return (PyFrameObject *)((char *)f -
+                                 offsetof(PyFrameObject, _f_frame_data));
     cur = le_frame_current(ts);
     le_frame_set_current(ts, f);
     o = le_cpython_eval_getframe();

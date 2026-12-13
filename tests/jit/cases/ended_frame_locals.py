@@ -103,6 +103,14 @@ def task_freed(n, task_type):
     return out
 
 
+
+def _feature(name):
+    try:
+        import lejit._core
+    except ImportError:
+        return False
+    return bool(dict(lejit._core._build['features']).get(name))
+
 CASES = [
     ('entered_from_c', [(3,)], {}),
     ('compiled_callee', [(3, False), (3, True)], {}),
@@ -114,5 +122,7 @@ from snapshot_frames import marked, IDENTITY, MADE_THEN, DEAD, ENDED, FUNCTION
 CASES = marked(CASES, {
     'compiled_callee': ENDED,
     'entered_from_c': ENDED,
-    'task_freed': MADE_THEN,
 })
+# task_freed passes where ceval doesn't pop the frames it runs
+if _feature('LE_HAS_EVAL_FRAME_POPS'):
+    CASES = marked(CASES, {'task_freed': MADE_THEN})
