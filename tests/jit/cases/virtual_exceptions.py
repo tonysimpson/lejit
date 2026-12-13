@@ -586,6 +586,77 @@ def getattr_property(n):
     return out
 
 
+# a missing attribute of an instance
+
+class NoAttr:
+    def __init__(self):
+        self.here = 1
+
+
+class NoAttrLongNameXxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx:
+    pass
+
+
+def attr_details(e):
+    return (describe(e), str(e), getattr(e, 'name', 'none'),
+            getattr(e, 'obj', 'none') is not 'none')
+
+
+def attr_miss_as(n):
+    out = []
+    objs = [NoAttr(), NoAttrLongNameXxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx(),
+            Slotted()]
+    for i in range(n):
+        for o in objs:
+            try:
+                out.append(o.missing)
+            except AttributeError as e:
+                out.append(attr_details(e))
+                out.append(e.obj is o if hasattr(e, 'obj') else None)
+    return out
+
+
+def attr_miss_unseen(n):
+    o = NoAttr()
+    c = 0
+    for i in range(n):
+        try:
+            c += o.missing
+        except AttributeError:
+            c -= 1
+        c += o.here
+    return c, exc_info()
+
+
+def attr_miss_callee(o):
+    return o.missing
+
+
+def attr_miss_escapes(n):
+    out = []
+    o = NoAttr()
+    for i in range(n):
+        try:
+            attr_miss_callee(o)
+        except AttributeError as e:
+            out.append(attr_details(e))
+    return out
+
+
+def attr_miss_chained(n):
+    out = []
+    o = NoAttr()
+    for i in range(n):
+        try:
+            try:
+                o.missing
+            except AttributeError:
+                {}[i]
+        except KeyError as e:
+            out.append((describe(e), attr_details(e.__context__)))
+    return out
+
+
 CASES = [
     ('caught_unseen', [(5,)], {}),
     ('caught_as', [(3,)], {}),
@@ -625,4 +696,8 @@ CASES = [
     ('hasattr_in_handler', [(3,)], {}),
     ('hasattr_any', [(4,)], {}),
     ('getattr_property', [(3,)], {}),
+    ('attr_miss_as', [(3,)], {}),
+    ('attr_miss_unseen', [(20,)], {}),
+    ('attr_miss_escapes', [(3,)], {}),
+    ('attr_miss_chained', [(3,)], {}),
 ]

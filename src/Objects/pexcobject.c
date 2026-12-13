@@ -57,18 +57,49 @@ cimpl_handled_now(void)
     return value;
 }
 
+/* PyObject_GenericGetAttr's message for a missing attribute: the
+   longest type name it shows; and whether PyObject_GetAttr gives the
+   error its name and obj (found by asking CPython, psy_excobject_init) */
+static int attr_msg_width = 50;
+static bool attr_context_set;
+static PyObject *s_name, *s_obj;
+
+/* the AttributeError's arguments, as PyObject_GenericGetAttr formats them */
+static PyObject *
+attr_args(PyObject *name, PyObject *obj)
+{
+    PyObject *msg = PyUnicode_FromFormat(
+        attr_msg_width == 50 ? "'%.50s' object has no attribute '%U'"
+                             : "'%.100s' object has no attribute '%U'",
+        Py_TYPE(obj)->tp_name, name);
+    PyObject *args;
+    if (msg == NULL)
+        return NULL;
+    args = PyTuple_Pack(1, msg);
+    Py_DECREF(msg);
+    return args;
+}
+
 /* the instance made: the class called, then the items set on it */
 static PyObject *
 cimpl_exc_make(PyObject *type, PyObject *args, PyObject *cause,
-               PyObject *context, PyObject *tb)
+               PyObject *context, PyObject *tb, PyObject *name, PyObject *obj)
 {
     /* type_call's two steps, as the class's vectorcall would do them, with
        the tuple made only once */
     PyTypeObject *tp = (PyTypeObject *)type;
-    PyObject *value = tp->tp_new(tp, args, NULL);
+    PyObject *value, *made = NULL;
+    if (name != NULL && (args = made = attr_args(name, obj)) == NULL)
+        return NULL;
+    value = tp->tp_new(tp, args, NULL);
+    if (value != NULL && tp->tp_init(value, args, NULL) < 0)
+        Py_CLEAR(value);
+    Py_XDECREF(made);
     if (value == NULL)
         return NULL;
-    if (tp->tp_init(value, args, NULL) < 0) {
+    if (name != NULL && attr_context_set &&
+        (PyObject_SetAttr(value, s_name, name) < 0 ||
+         PyObject_SetAttr(value, s_obj, obj) < 0)) {
         Py_DECREF(value);
         return NULL;
     }
@@ -102,9 +133,11 @@ compute_exception(PsycoObject *po, vinfo_t *v)
     for (i = iEXC_CAUSE; i < EXC_TOTAL; i++)
         items[i] = v->array->items[i] != NULL ? v->array->items[i] : zero;
     newobj = psyco_generic_call(
-        po, cimpl_exc_make, CfCommonNewRefPyObject | CfNoPython, "vvvvv",
-        v->array->items[iOB_TYPE], v->array->items[iEXC_ARGS],
-        items[iEXC_CAUSE], items[iEXC_CONTEXT], items[iEXC_TRACEBACK]);
+        po, cimpl_exc_make, CfCommonNewRefPyObject | CfNoPython, "vvvvvvv",
+        v->array->items[iOB_TYPE],
+        v->array->items[iEXC_ARGS] != NULL ? v->array->items[iEXC_ARGS] : zero,
+        items[iEXC_CAUSE], items[iEXC_CONTEXT], items[iEXC_TRACEBACK],
+        items[iEXC_ATTR_NAME], items[iEXC_ATTR_OBJ]);
     vinfo_decref(zero, po);
     if (newobj == NULL)
         return false;
@@ -191,10 +224,60 @@ PsycoException_New(PsycoObject *po, vinfo_t *vtype, vinfo_t *args)
     return v;
 }
 
+DEFINEFN
+void
+PsycoException_RaiseAttr(PsycoObject *po, vinfo_t *obj, vinfo_t *name)
+{
+    vinfo_t *inst = vinfo_new(VirtualTime_New(&psyco_computed_exception));
+    inst->array = array_new(EXC_TOTAL);
+    inst->array->items[iOB_TYPE] = vinfo_new(
+        CompileTime_NewSk(sk_new((long)PyExc_AttributeError, SkFlagFixed)));
+    vinfo_incref(name);
+    inst->array->items[iEXC_ATTR_NAME] = name;
+    vinfo_incref(obj);
+    inst->array->items[iEXC_ATTR_OBJ] = obj;
+    PsycoException_Raise(po, inst);
+}
+
+/* what PyObject_GetAttr gives for a missing attribute of an instance of
+   a class with a name of 60 characters */
+static void
+attr_error_probe(void)
+{
+    PyObject *cls, *inst, *t, *v, *tb, *n, *s;
+    char name[61];
+    memset(name, 'n', 60);
+    name[60] = 0;
+    s_name = PyUnicode_InternFromString("name");
+    s_obj = PyUnicode_InternFromString("obj");
+    cls = PyObject_CallFunction((PyObject *)&PyType_Type, "s(O){}", name,
+                                (PyObject *)&PyBaseObject_Type);
+    inst = cls != NULL ? PyObject_CallFunctionObjArgs(cls, NULL) : NULL;
+    if (inst != NULL && PyObject_GetAttrString(inst, "missing") == NULL &&
+        PyErr_ExceptionMatches(PyExc_AttributeError)) {
+        PyErr_Fetch(&t, &v, &tb);
+        PyErr_NormalizeException(&t, &v, &tb);
+        s = v != NULL ? PyObject_Str(v) : NULL;
+        if (s != NULL && PyUnicode_GET_LENGTH(s) > 90)
+            attr_msg_width = 100;
+        Py_XDECREF(s);
+        n = v != NULL ? PyObject_GetAttr(v, s_name) : NULL;
+        attr_context_set = n != NULL && n != Py_None;
+        Py_XDECREF(n);
+        Py_XDECREF(t);
+        Py_XDECREF(v);
+        Py_XDECREF(tb);
+    }
+    PyErr_Clear();
+    Py_XDECREF(inst);
+    Py_XDECREF(cls);
+}
+
 INITIALIZATIONFN
 void
 psy_excobject_init(void)
 {
+    attr_error_probe();
     /* mutable, and made real across calls */
     INIT_SVIRTUAL_NOCALL(psyco_computed_exception, compute_exception, 4);
 }

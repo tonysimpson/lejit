@@ -26,6 +26,7 @@
 #include "../pycodegen.h"
 #include "../codemanager.h"
 #include "pboolobject.h"
+#include "pexcobject.h"
 #include "pdictobject.h"
 #include "pfloatobject.h"
 #include "pfuncobject.h"
@@ -2574,6 +2575,11 @@ class_attribute:
     }
     else if (lookup)
         return psyco_vi_Zero();
+    /* PyObject_GetAttr's AttributeError, made only if something looks */
+    else if (generic == (void *)PyObject_GetAttr && vget == NULL) {
+        PsycoException_RaiseAttr(po, obj, vname);
+        return NULL;
+    }
 generic:
     if (vget != NULL)
         vinfo_decref(vget, po);

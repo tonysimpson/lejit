@@ -11,7 +11,8 @@
      was raised with the thread's handled exception as its context, which
      is the same until this frame's handled exception changes
      (pycompiler.c:pin_contexts); else its context (None for none);
-   - traceback: NULL for none, else what it had when last caught. */
+   - traceback: NULL for none, else what it had when last caught;
+   - see iEXC_ATTR_NAME. */
 #define EXC_args DEF_FIELD(PyBaseExceptionObject, args, OB_type)
 #define iEXC_ARGS FIELD_INDEX(EXC_args)
 #define EXC_cause DEF_FIELD(PyBaseExceptionObject, cause, EXC_args)
@@ -20,7 +21,12 @@
 #define iEXC_CONTEXT FIELD_INDEX(EXC_context)
 #define EXC_traceback DEF_FIELD(PyBaseExceptionObject, traceback, EXC_context)
 #define iEXC_TRACEBACK FIELD_INDEX(EXC_traceback)
-#define EXC_TOTAL FIELDS_TOTAL(EXC_traceback)
+/* then, for an AttributeError a load raised with no arguments given:
+   the name and the object, from which the message and (where CPython sets
+   them) its name and obj are made (PsycoException_RaiseAttr) */
+#define iEXC_ATTR_NAME FIELDS_TOTAL(EXC_traceback)
+#define iEXC_ATTR_OBJ (iEXC_ATTR_NAME + 1)
+#define EXC_TOTAL (iEXC_ATTR_OBJ + 1)
 
 /* the context item's value for "the thread's handled exception" */
 #define LE_EXC_CONTEXT_NOW 1
@@ -68,6 +74,12 @@ PsycoException_Raise(PsycoObject *po, vinfo_t *inst);
    allows) made with the one argument 'arg' (none if NULL) and raised */
 EXTERNFN void
 PsycoException_RaiseNew(PsycoObject *po, PyObject *type, vinfo_t *arg);
+
+/* PyObject_GetAttr's AttributeError for an instance 'obj' of a type
+   without the attribute 'name' (an exact str) and without __getattr__,
+   virtual, raised */
+EXTERNFN void
+PsycoException_RaiseAttr(PsycoObject *po, vinfo_t *obj, vinfo_t *name);
 
 /* the thread's handled exception as sys.exc_info() finds it, or None (a new
    reference) */
