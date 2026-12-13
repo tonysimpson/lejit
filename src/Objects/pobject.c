@@ -5520,17 +5520,69 @@ compact_head_tagged(PsycoObject *po, vinfo_t *obj);
 #define CELL_ADDRESS \
     (offsetof(le_compact_t, slots) + LE_CELL_ADDRESS * sizeof(uintptr_t))
 
+/* le_compact_cell's making of a cell for 'block', of layout l, with no
+   id, inline: its reservation and its cell taken from their classes'
+   lists, or from C where empty, and written as le_compact_id_set writes
+   them; the cell, or NULL on an error. Where there is no memory for the
+   reservation, le_compact_cell is called, as without this. */
+static vinfo_t *
+cell_made(PsycoObject *po, vinfo_t *block, le_layout_t *l)
+{
+    le_layout_t *cl = le_cell_layout();
+    vinfo_t *res, *cell, *w;
+    bool ok;
+    if (cl == NULL)
+        return NULL;
+    res = psyco_reserve_take(po, l->rcls);
+    if (runtime_condition_f(po, CC_E)) {
+        vinfo_decref(res, po);
+        return psyco_generic_call(po, le_compact_cell,
+                                  CfReturnTypePtr | CfNoPython, "v", block);
+    }
+    cell = psyco_compact_new(po, cl);
+    if (runtime_condition_f(po, CC_E)) {
+        psyco_generic_call(po, le_reserve_free, CfNoReturnValue, "v", res);
+        vinfo_decref(res, po);
+        vinfo_decref(cell, po);
+        PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)), NULL);
+        return NULL;
+    }
+    w = vinfo_new(CompileTime_New((long)l->rcls));
+    ok = psyco_put_field_offset(po, res, COMPACT_word, 0, w);
+    vinfo_decref(w, po);
+    w = ok ? integer_add_i(po, res, (long)l->presize, false) : NULL;
+    vinfo_decref(res, po);
+    ok = w != NULL &&
+         psyco_put_field_offset(po, cell, COMPACT_word,
+                                COMPACT_SLOT(LE_CELL_ADDRESS), w) &&
+         psyco_put_field_offset(po, cell, COMPACT_word,
+                                COMPACT_SLOT(LE_CELL_TARGET), block) &&
+         psyco_put_field_offset(po, cell, COMPACT_word,
+                                COMPACT_SLOT(LE_CELL_REFS), psyco_vi_Zero()) &&
+         psyco_put_field_offset(po, block, COMPACT_word, COMPACT_ID, cell);
+    vinfo_xdecref(w, po);
+    if (!ok) {
+        vinfo_decref(cell, po);
+        return NULL;
+    }
+    return cell;
+}
+
 /* the block's id word where it is set and C code hasn't made the block
-   real; else le_compact_cell, which makes it */
+   real; else a new cell, made inline where its layout is known */
 DEFINEFN
 int
 PsycoInstance_CompactCell(PsycoObject *po, vinfo_t *v, vinfo_t **pcell)
 {
     vinfo_t *block = v->array->items[iCOMPACT_BLOCK], *a;
+    vinfo_t *vl = v->array->items[iCOMPACT_LAYOUT];
+    le_layout_t *l = NULL;
     condition_code_t cc = compact_head_tagged(po, v);
     if (cc == CC_ERROR)
         return -1;
     if (!runtime_condition_f(po, cc)) {
+        if (vl != NULL && is_compiletime(vl->source))
+            l = (le_layout_t *)CompileTime_Get(vl->source)->value;
         a = psyco_get_field_offset(po, block, COMPACT_word, COMPACT_ID);
         cc = a == NULL ? CC_ERROR : integer_non_null(po, a);
         if (cc == CC_ERROR) {
@@ -5543,8 +5595,10 @@ PsycoInstance_CompactCell(PsycoObject *po, vinfo_t *v, vinfo_t **pcell)
         }
         vinfo_decref(a, po);
     }
-    a = psyco_generic_call(po, le_compact_cell, CfReturnTypePtr | CfNoPython,
-                           "v", block);
+    a = l != NULL && l->rsize != 0
+            ? cell_made(po, block, l)
+            : psyco_generic_call(po, le_compact_cell,
+                                 CfReturnTypePtr | CfNoPython, "v", block);
     if (a == NULL)
         return -1;
     cc = integer_non_null(po, a);
@@ -8096,8 +8150,12 @@ instance_take(PyObject *o)
        (not where CPython puts the dealloc off to a shallower one) */
     le_keep_arm((char *)o - layout->presize);
     Py_DECREF(o);
-    if (le_keep_disarm() && le_compact_id_set(c, (uintptr_t)o) < 0)
-        le_reserve_free((char *)o - layout->presize);
+    if (le_keep_disarm()) {
+        /* its own memory, given back to the allocator */
+        *(void **)((char *)o - layout->presize) = NULL;
+        if (le_compact_id_set(c, (uintptr_t)o) < 0)
+            le_reserve_free((char *)o - layout->presize);
+    }
     return c;
 }
 

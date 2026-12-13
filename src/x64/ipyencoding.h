@@ -500,6 +500,12 @@ psyco_float_from_double(PsycoObject *po, vinfo_t *fval);
    flags are set by testing it, zero where LeBlock_New failed. */
 EXTERNFN vinfo_t *
 psyco_compact_new(PsycoObject *po, le_layout_t *layout);
+/* Memory reserved for a real object, from class 'cls', in a register,
+   popped inline where the class has one free, else by le_reserve
+   (blockmem.h); its first word not written; the flags set by testing it,
+   zero where there is no memory. */
+EXTERNFN vinfo_t *
+psyco_reserve_take(PsycoObject *po, le_block_class_t *cls);
 /* the word w of a compact instance's object slot at 'offset' in 'block',
    read as a real object: tested inline, then made compact in its place
    where compiled code alone holds it (pobject.h:le_slot_take_back); the
