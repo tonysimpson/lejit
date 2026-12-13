@@ -223,8 +223,6 @@ psyco_forget_counters(PsycoObject *po);
    about it is dropped */
 EXTERNFN void
 psyco_ge_changed(global_entries_t *ge);
-EXTERNFN bool
-psyco_unpromote_large_ints(PsycoObject *po);
 
 /* no run-time value in the state is known to be non-negative any more;
    whether anything changed */
