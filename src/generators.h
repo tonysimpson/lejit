@@ -456,6 +456,10 @@ psyco_gen_resume(PsycoObject *po, vinfo_t *vgen, vinfo_t *vsent, int how,
    layout's 'real' op) */
 EXTERNFN PyObject *
 le_gen_make_real(le_compact_t *c);
+/* the same for a block le_gen_create has just made, which nothing else
+   has seen: no compiled frame can hold it, so none is looked for */
+EXTERNFN PyObject *
+le_gen_new_made_real(le_compact_t *c);
 /* the real object of a coroutine's body running as a plain call from its
    await, made when something asks for it (Python/frames.c:coro_realise):
    running, with no stack until the body pauses (le_gen_pause_new); a new
