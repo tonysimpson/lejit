@@ -9309,7 +9309,9 @@ le_handoff_returned(long *sp, long *saved, long k)
             held->level[lv[j].level].follow = 0;
         }
     }
-    if (held->body) {
+    /* 'held' is read no more unless it is still the frame's: the frames
+       ceval ran can have ended it, and its memory be another's */
+    if (from) {
         le_frame_set_current(ts, orig);
         le_thread_state_get()->current_frame = cf;
 #if !LE_HAS_INTERPRETER_FRAME
