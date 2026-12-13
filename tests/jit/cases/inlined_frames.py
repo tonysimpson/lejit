@@ -285,6 +285,29 @@ def _comprehensions_inlined():
 
 COMPREHENSIONS_INLINED = _comprehensions_inlined()
 
+# a tuple passed into an inlined body stays as it is in the caller: read
+# through either frame it has the same items, and its identity is one
+def tuple_seen(k):
+    f = sys._getframe(1)
+    return f.f_locals['t'], f.f_back.f_locals['t'], k
+
+
+def tuple_body(t, u, seen):         # inlined: no loop, join or global
+    a = t[0] + t[2]
+    if seen:
+        return a, t is u, tuple_seen(t[1]), id(t)
+    return a, t is u, len(t), id(t)
+
+
+def tuple_args(n):
+    out = []
+    for i in range(n):
+        t = (i, 'x%d' % i, i * 2)
+        a, same, more, ident = tuple_body(t, t, i % 2)
+        out.append((a, same, more, ident == id(t), t))
+    return out
+
+
 CASES = [
     ('caller', [(3,)], {}),
     ('property_caller', [(3,)], {}),
@@ -298,4 +321,5 @@ CASES = [
     ('kept_during_jump_exit', [(3,)], {}),
     ('frames_per_call', [(3,)], {}),
     ('final_locals', [(3,)], {'xfail': INLINED_SNAPSHOT_WHY}),
+    ('tuple_args', [(30,)], {}),
 ]

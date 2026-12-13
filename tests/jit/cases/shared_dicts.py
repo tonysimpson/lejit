@@ -104,6 +104,26 @@ def callee_changes(n):
     return out
 
 
+@not_inlined
+def made_compact(d, k):
+    # a key known only at run time makes it compact through its word
+    return d[k]
+
+
+def taken_back(n):
+    out = []
+    for i in range(n):
+        d = {'a': i, 'b': -i}
+        x = made_compact(d, 'ab'[i % 2]) + d['b']
+        d['c'] = x
+        y = d['a']
+        out.append((x, y, d, made_compact({'a': 1}, 'a')))
+        e = {'a': i}
+        made_compact(e, 'a')
+        out.append(e)
+    return out
+
+
 KEPT = []
 
 
@@ -437,6 +457,7 @@ CASES = [
     ('read_only', "[(30,)]", {}),
     ('callee_writes', "[(30,)]", {}),
     ('callee_changes', "[(20,)]", {}),
+    ('taken_back', "[(30,)]", {}),
     ('callee_stores', "[(30,)]", {}),
     ('passed_on', "[(30,)]", {}),
     ('raised', "[(20,)]", {}),

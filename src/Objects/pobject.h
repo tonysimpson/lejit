@@ -608,7 +608,8 @@ PsycoInstance_MakeCompactBut(PsycoObject *po, vinfo_array_t *a,
    stack depth 'word', with the count it owns, for the call's record (a
    hand-off lets go of it). PsycoInstance_Take, after the call, for v
    shared by it: v becomes the block the word holds, if a frame of the
-   call made one, else stays virtual with the fields the call wrote
+   call made one (compact where this frame pushed the word, else real
+   from it), else stays virtual with the fields the call wrote
    ('written': NULL, or one new value or NULL per slot), the frame's
    alone again where it pushed the word at stack depth 'word' (else
    'word' is -1, and v stays shared with the frame that did, written in
@@ -641,6 +642,10 @@ PsycoInstance_FieldWritten(PsycoObject *po, vinfo_t *v, int s);
    error */
 EXTERNFN int
 PsycoInstance_WordTakes(PsycoObject *po, vinfo_t *v, vinfo_t *block);
+/* at the end of an instruction, the instances it took back compact after
+   a call may have their layouts promoted again (pobject.c:iCOMPACT_TAKEN) */
+EXTERNFN void
+PsycoInstance_TakenSettle(PsycoObject *po);
 /* For the shared instances a frame wrote (pycheader.h:INDEX_LOC_SHARED's
    'holder', or NULL), at its return. PsycoInstance_Writes: what it wrote
    into them, for its return context, in *out: NULL if nothing, else a

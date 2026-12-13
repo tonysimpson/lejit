@@ -2613,13 +2613,13 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
        (pr.inline_tail). */
     inlining = !generator && tail != 0 && through_c == LE_C_NONE &&
                allow_inline && inline_room(po, co, fncall.merge_points);
-    /* an inlined body shares the caller's vinfo_t's, but a frame read of an
-       inlined frame rebuilds a virtual tuple: forced, as before. A call
-       that isn't inlined makes its arguments' instances compact, as the
-       ones it may hold through the frame are below. */
+    /* an inlined body shares the caller's vinfo_t's, its virtual tuples
+       too, which a frame read of it builds anew at each read. A call that
+       isn't inlined makes its arguments' instances compact, as the ones
+       it may hold through the frame are below. */
     share = !inlining && !generator && !entry_capped(po, &fncall);
     if (inlining
-            ? !args_settle(po, arg_tuple->array, instance_spared,
+            ? !args_settle(po, arg_tuple->array, tuple_or_instance_spared,
                            NESTED_WEIGHT_END)
             : !generator &&
                   ((!share && args_gens_compact(po, arg_tuple->array) < 0) ||
