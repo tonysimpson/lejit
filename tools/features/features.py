@@ -2038,6 +2038,8 @@ OBJECTS = [
                         lambda s: _public(s, 'PyType_GetDict'))),
     ('DICT_WATCHERS', D('a dict watcher (PyDict_AddWatcher) is told of every change to a dict it watches, before the change',
                         lambda s: _public(s, 'PyDict_AddWatcher'))),
+    ('TYPE_WATCHERS', D('a type watcher (PyType_AddWatcher) is told of a change to a class it watches while the class has a valid version tag, from Python or from C (PyType_Modified)',
+                        lambda s: _public(s, 'PyType_AddWatcher'))),
     ('IMMORTAL_OBJECTS', D('an object whose refcount\'s low 32 bits are negative is immortal: Py_INCREF and Py_DECREF leave it alone (_Py_IsImmortal)',
                            lambda s: _public(s, '_Py_IsImmortal'))),
     ('DEALLOC_HOOKS', D('_Py_Dealloc does more than call tp_dealloc: it reports to the ref tracer (PyRefTracer_SetTracer), and may defer a deep dealloc to the trashcan',
