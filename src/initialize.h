@@ -28,6 +28,8 @@ psy_object_init(void); /* Objects/pobject.c */
 EXTERNFN void
 psy_bytesobject_init(void); /* Objects/pbytesobject.c */
 EXTERNFN void
+psy_weakrefobject_init(void); /* Objects/pweakrefobject.c */
+EXTERNFN void
 psy_classobject_init(void); /* Objects/pclassobject.c */
 EXTERNFN void
 psy_descrobject_init(void); /* Objects/pdescrobject.c */
