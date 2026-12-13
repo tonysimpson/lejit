@@ -655,9 +655,10 @@ dead_counted(le_compact_t *c)
         return dict_table_tracked(c);
     if (st == &instance_storage) {
         /* members __slots__ gave it come first, and are no dict's */
-        int s, first = le_instance_fills_dict(l->tp)
-                           ? le_instance_members(l->tp)
-                           : l->nslots;
+        int s, first;
+        if (l->nset == 0 || !le_instance_fills_dict(l->tp))
+            return PyType_IS_GC(l->tp);
+        first = le_instance_members(l->tp);
         for (s = first; s < l->nslots && !LE_SLOT_SET(l, s); s++);
         return PyType_IS_GC(l->tp) +
                (s < l->nslots && dict_tracked(c, l, first));
