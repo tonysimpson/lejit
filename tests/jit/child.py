@@ -20,27 +20,33 @@ calls = eval(sys.argv[5], dict(vars(mod), nan=float('nan'), inf=float('inf')))
 # functions meanwhile. Both start after the warm-up, so what compiling
 # makes and keeps isn't counted.
 # sys.getallocatedblocks counts the blocks LeJIT keeps freed for reuse, so
-# the leak check takes them off (blockmem.c:le_blocks_kept_count)
+# the leak check takes them off (blockmem.c:le_blocks_kept_count, looked up
+# after the calls whose results count, so that a release run's process is
+# as it was before them)
 import gc
-import ctypes, importlib.machinery, os
 allocs_begin = allocs_end = allocs_asked = None
 kept = int
 counting = sys.argv[10] == '1'
-core = os.path.join(sys.argv[1], 'lejit',
-                    '_core' + importlib.machinery.EXTENSION_SUFFIXES[0])
-try:
-    core = ctypes.PyDLL(core)
-    kept = core.le_blocks_kept_count
-    kept.restype = ctypes.c_long
-except (OSError, AttributeError):
-    kept = int
-if counting:
+
+
+def core_function(name):
+    import ctypes, importlib.machinery, os
+    path = os.path.join(sys.argv[1], 'lejit',
+                        '_core' + importlib.machinery.EXTENSION_SUFFIXES[0])
     try:
-        allocs_begin, allocs_end = core.le_allocs_begin, core.le_allocs_end
-        allocs_asked = core.le_allocs_asked
-        allocs_end.restype = allocs_asked.restype = ctypes.c_long
-    except AttributeError:
-        allocs_begin = allocs_end = allocs_asked = None
+        f = getattr(ctypes.PyDLL(path), name)
+    except (OSError, AttributeError):
+        return None
+    f.restype = ctypes.c_long
+    return f
+
+
+if counting:
+    allocs_begin = core_function('le_allocs_begin')
+    allocs_end = core_function('le_allocs_end')
+    allocs_asked = core_function('le_allocs_asked')
+    if allocs_asked is None:
+        allocs_begin = allocs_end = None
 # '0' plain, '1' a checked build of LeJIT, 'release' a release build, which
 # can't say whether it compiled the function
 use_lejit = sys.argv[6] != '0'
@@ -99,6 +105,7 @@ if checked:
 # rounds, would be released by the sweep (codemanager.c) during them and
 # compiled again after them
 clear_type_cache = sys._clear_type_cache if sys.argv[8] == '1' else int
+kept = core_function('le_blocks_kept_count') or int
 warmup = int(sys.argv[7])
 for _ in range(warmup):
     if _ == warmup - 1:
