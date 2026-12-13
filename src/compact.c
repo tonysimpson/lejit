@@ -2367,6 +2367,24 @@ weak_made_real(le_compact_t *cell, PyObject *r)
     weak_list_free(ws, n, local);
 }
 
+/* the weakrefs on 'cell''s list cleared, its target dying, where none has
+   a callback; whether they were */
+static bool
+weak_clear(le_compact_t *cell)
+{
+    le_compact_t *w = (le_compact_t *)cell->slots[LE_CELL_REFS], *next;
+    for (; w != NULL; w = (le_compact_t *)w->slots[LE_WEAKREF_NEXT])
+        if (w->slots[LE_WEAKREF_CALLBACK] != 0)
+            return false;
+    for (w = (le_compact_t *)cell->slots[LE_CELL_REFS]; w != NULL; w = next) {
+        next = (le_compact_t *)w->slots[LE_WEAKREF_NEXT];
+        w->slots[LE_WEAKREF_NEXT] = 0;
+    }
+    cell->slots[LE_CELL_REFS] = 0;
+    cell->slots[LE_CELL_TARGET] = 0;
+    return true;
+}
+
 /* Block c, not made real, dying with compact weakrefs, held by the free
    (close_later): its cell emptied, so that each weakref gives None from
    now on, and each with a callback made real on a stand target, oldest
@@ -3043,6 +3061,7 @@ free_block(le_compact_t *c)
     uint32_t left = l->refs;
     bool var = false;
     Py_ssize_t i = 0;
+    size_t queued = early_nrefs;
     LE_VERIFY(le_verify_free(c, "free"));
     for (;;) {
         if (l->ops != NULL) {
@@ -3052,10 +3071,15 @@ free_block(le_compact_t *c)
         }
         if (!var && left == l->refs) {
             /* first here: weakrefs to it are cleared, and their
-               callbacks run, before it lets go of anything (weak_free) */
+               callbacks run, before it lets go of anything (weak_free);
+               at once where none has a callback and no Python could run
+               before, as nothing is kept to drop yet */
             if (weak_listed(b)) {
-                close_later(b);
-                goto next;
+                if (queued != early_nrefs ||
+                    !weak_clear((le_compact_t *)b->id)) {
+                    close_later(b);
+                    goto next;
+                }
             }
             if (l->storage == &weakref_storage)
                 weakref_unlink(b);

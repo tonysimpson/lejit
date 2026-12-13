@@ -113,6 +113,20 @@ def sibling_sees_alive(n):
     return taken_log()
 
 
+# the same with no callback: the weakref is cleared only as the target dies
+def sibling_sees_alive_plain(n):
+    for i in range(n):
+        target = Node(i)
+        R.append(weakref.ref(target))
+        p = Pair(Peeks(), target)
+        del target
+        LOG.append('drop')
+        p = None
+        LOG.append(('dropped', R[0]() is None))
+        del R[:]
+    return taken_log()
+
+
 # a block of raw slots alone: its free runs the callback
 def raw_target(n):
     for i in range(n):
@@ -317,6 +331,7 @@ CASES = [
     ('callbacks_newest_first', "[(1,), (10,)]", {}),
     ('callbacks_before_parts', "[(1,), (10,)]", {}),
     ('sibling_sees_alive', "[(1,), (10,)]", {}),
+    ('sibling_sees_alive_plain', "[(1,), (10,)]", {}),
     ('raw_target', "[(1,), (10,)]", {}),
     ('made_real_by_target', "[(1,), (10,)]", {}),
     ('made_real_alone', "[(1,), (10,)]", {}),
