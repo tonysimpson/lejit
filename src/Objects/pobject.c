@@ -712,7 +712,7 @@ PsycoObject_LookupAttr(PsycoObject *po, vinfo_t *o, vinfo_t *attr_name)
      bound method made from it stays valid if the class changes later.
    Known gap: an instance __dict__ key with a Python __eq__ that changes the
    class during the lookup. */
-typedef struct {
+typedef struct attr_guard_s {
     unsigned long
         flags; /* tp_flags as compiled; 0 (never valid) if unusable */
     unsigned long tag;
@@ -736,11 +736,63 @@ version_tag_valid(PyTypeObject *tp)
 #endif
 }
 
-/* the type differs from the guard's: a condition code */
+/* whether 'guard' holds tp's state as it is now */
+static bool
+guard_holds_now(attr_guard_t *guard, PyTypeObject *tp)
+{
+    return version_tag_valid(tp) && guard->tag == tp->tp_version_tag &&
+           guard->flags == tp->tp_flags;
+}
+
+/* The type differs from the guard's: a condition code. A path checks a
+   class's state once until something that can change a class is emitted
+   (LE_TYPES_MAY_CHANGE): the first guard of the class compares it with a
+   state of its own, set to the class's state now and never changed, which
+   stands for every guard of the class after it on the path whose record
+   holds that same state when compiled, as each fact a record stands for
+   depends only on the class's state. A record that doesn't hold it keeps
+   its own check. The first guard's failed path checks each guard on its
+   own, as before. Which guards are left out depends on the state of
+   classes when compiling, so it is logged for a replay; the state's
+   address is logged too, so that a block respawned from a replay leaves
+   out guards after it as the first compile did. */
 static condition_code_t
 type_changed(PsycoObject *po, PyTypeObject *tp, attr_guard_t *guard)
 {
-    return psyco_type_guard(po, tp, &guard->flags, &guard->tag);
+    int i, n = po->pr.types_checked;
+    attr_guard_t *state = NULL;
+    char known;
+    for (i = 0; i < n; i++)
+        if (po->pr.type_checked[i].tp == tp)
+            break;
+    if (i < n) {
+        state = po->pr.type_checked[i].state;
+        known = state != NULL && guard_holds_now(state, tp) &&
+                guard_holds_now(guard, tp);
+        LE_LOG_READ(po, known, 0);
+        if (known)
+            return CC_ALWAYS_FALSE;
+        return psyco_type_guard(po, tp, &guard->flags, &guard->tag);
+    }
+    known = n < LE_TYPES_CHECKED && guard_holds_now(guard, tp);
+    LE_LOG_READ(po, known, 0);
+    if (!known)
+        return psyco_type_guard(po, tp, &guard->flags, &guard->tag);
+    if (!is_respawning(po)) {
+        state =
+            le_piece_arena_alloc(le_compiler()->piece, sizeof(attr_guard_t));
+        *state = *guard;
+    }
+    LE_LOG_READ(po, state, 0);
+    po->pr.type_checked[n].tp = tp;
+    po->pr.types_checked = n + 1;
+    if (runtime_condition_f(
+            po, psyco_type_guard(po, tp, &state->flags, &state->tag))) {
+        po->pr.type_checked[n].state = NULL;
+        return psyco_type_guard(po, tp, &guard->flags, &guard->tag);
+    }
+    po->pr.type_checked[n].state = state;
+    return CC_ALWAYS_FALSE;
 }
 
 /* borrowed, or NULL with no exception set (PyDict_GetItem) */
@@ -3400,8 +3452,10 @@ inline_store(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, vinfo_t *v,
     }
 #endif
     /* the old value's dealloc may run Python */
-    if (!fresh)
+    if (!fresh) {
         po->pr.class_unchecked = 1;
+        LE_TYPES_MAY_CHANGE(po);
+    }
     psyco_inline_store_begin(po, &s);
     if (runtime_condition_f(po, CC_NE)) {
         PycException_Raise(po, vinfo_new(VirtualTime_New(&ERtPython)), NULL);
@@ -3431,6 +3485,7 @@ slot_store(PsycoObject *po, vinfo_t *obj, long offset, vinfo_t *v)
     }
     consume_reference(po, v);
     po->pr.class_unchecked = 1;
+    LE_TYPES_MAY_CHANGE(po);
     psyco_xdecref_v(po, old);
     vinfo_decref(old, po);
     return VINFO_OK;

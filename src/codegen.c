@@ -388,6 +388,9 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
             po->pr.class_unchecked = 1; /* it may assign __class__ */
             po->pr.python_call = 1;
         }
+        /* any call may: some that run no Python code free objects,
+           whose finalisers can, or start a collection */
+        LE_TYPES_MAY_CHANGE(po);
         /* a call that runs no Python is noted only where it walks or a
            collection can run in it, and with no store: its return address
            finds it */

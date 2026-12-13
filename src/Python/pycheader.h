@@ -136,6 +136,8 @@
 /* the most frames inlined, each in the one before (pr.inline_depth); a
    tier's inline_depth is at most this (vcompiler.h:le_tier_t) */
 #define LE_INLINE_DEPTH 5
+/* the most classes a path keeps checked at once (pr.type_checked) */
+#define LE_TYPES_CHECKED 4
 #define GENEXPR_SLOTS 2
 /* the code whose body may run compiled on its own frame, with the slots
    above (psyco_generator_mode) */
@@ -323,7 +325,19 @@ typedef struct {
     /* an instance was taken back compact after a call in this instruction
        (pobject.c:iCOMPACT_TAKEN) */
     char compact_taken;
+    /* the classes whose state one guard checked on this path, with
+       nothing since that could change a class (pobject.c:type_changed);
+       a new block starts with none */
+    char types_checked;
+    struct {
+        PyTypeObject *tp;
+        struct attr_guard_s *state; /* NULL: that guard fails here */
+    } type_checked[LE_TYPES_CHECKED];
 } pyc_data_t;
+
+/* what may change a class's state (Python code, a finaliser, a C call
+   that may collect) has been emitted */
+#define LE_TYPES_MAY_CHANGE(po) ((po)->pr.types_checked = 0)
 
 #define AUTO_RECURSION_MAX 200
 #define AUTO_RECURSION(r) ((r) > AUTO_RECURSION_MAX ? AUTO_RECURSION_MAX : (r))
