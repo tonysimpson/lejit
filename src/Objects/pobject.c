@@ -5341,45 +5341,71 @@ compute_compact(PsycoObject *po, vinfo_t *v)
 static condition_code_t
 compact_head_tagged(PsycoObject *po, vinfo_t *obj);
 
+#define CELL_ADDRESS \
+    (offsetof(le_compact_t, slots) + LE_CELL_ADDRESS * sizeof(uintptr_t))
+
 /* the block's id word where it is set and C code hasn't made the block
-   real; else le_compact_address, which reserves */
+   real; else le_compact_cell, which makes it */
+DEFINEFN
+int
+PsycoInstance_CompactCell(PsycoObject *po, vinfo_t *v, vinfo_t **pcell)
+{
+    vinfo_t *block = v->array->items[iCOMPACT_BLOCK], *a;
+    condition_code_t cc = compact_head_tagged(po, v);
+    if (cc == CC_ERROR)
+        return -1;
+    if (!runtime_condition_f(po, cc)) {
+        a = psyco_get_field_offset(po, block, COMPACT_word, COMPACT_ID);
+        cc = a == NULL ? CC_ERROR : integer_non_null(po, a);
+        if (cc == CC_ERROR) {
+            vinfo_xdecref(a, po);
+            return -1;
+        }
+        if (runtime_condition_t(po, cc)) {
+            *pcell = a;
+            return 1;
+        }
+        vinfo_decref(a, po);
+    }
+    a = psyco_generic_call(po, le_compact_cell, CfReturnTypePtr | CfNoPython,
+                           "v", block);
+    if (a == NULL)
+        return -1;
+    cc = integer_non_null(po, a);
+    if (cc == CC_ERROR) {
+        vinfo_decref(a, po);
+        return -1;
+    }
+    if (runtime_condition_t(po, cc)) {
+        *pcell = a;
+        return 1;
+    }
+    vinfo_decref(a, po);
+    return compute_vinfo(v, po) ? 0 : -1;
+}
+
+DEFINEFN
+vinfo_t *
+PsycoCompact_CellAddress(PsycoObject *po, vinfo_t *cell)
+{
+    return psyco_get_field_offset(po, cell, COMPACT_word, CELL_ADDRESS);
+}
+
 DEFINEFN
 vinfo_t *
 PsycoInstance_CompactAddress(PsycoObject *po, vinfo_t *v)
 {
-    vinfo_t *a;
-    condition_code_t cc = compact_head_tagged(po, v);
-    if (cc == CC_ERROR)
-        return NULL;
-    if (!runtime_condition_f(po, cc)) {
-        a = psyco_get_field_offset(po, v->array->items[iCOMPACT_BLOCK],
-                                   COMPACT_word, COMPACT_ID);
-        cc = a == NULL ? CC_ERROR : integer_non_null(po, a);
-        if (cc == CC_ERROR) {
-            vinfo_xdecref(a, po);
+    vinfo_t *cell, *a;
+    switch (PsycoInstance_CompactCell(po, v, &cell)) {
+        case -1:
             return NULL;
-        }
-        if (runtime_condition_t(po, cc))
-            return a;
-        vinfo_decref(a, po);
+        case 0:
+            vinfo_incref(v);
+            return v;
     }
-    a = psyco_generic_call(po, le_compact_address,
-                           CfReturnTypePtr | CfNoPython, "v",
-                           v->array->items[iCOMPACT_BLOCK]);
-    if (a == NULL)
-        return NULL;
-    cc = integer_non_null(po, a);
-    if (cc == CC_ERROR) {
-        vinfo_decref(a, po);
-        return NULL;
-    }
-    if (runtime_condition_t(po, cc))
-        return a;
-    vinfo_decref(a, po);
-    if (!compute_vinfo(v, po))
-        return NULL;
-    vinfo_incref(v);
-    return v;
+    a = PsycoCompact_CellAddress(po, cell);
+    vinfo_decref(cell, po);
+    return a;
 }
 
 /* whether compact instance c is the real object 'obj', which it is once
@@ -7815,8 +7841,8 @@ instance_take(PyObject *o)
        (not where CPython puts the dealloc off to a shallower one) */
     le_keep_arm((char *)o - layout->presize);
     Py_DECREF(o);
-    if (le_keep_disarm())
-        c->id = (uintptr_t)o;
+    if (le_keep_disarm() && le_compact_id_set(c, (uintptr_t)o) < 0)
+        le_reserve_free((char *)o - layout->presize);
     return c;
 }
 
@@ -8795,6 +8821,14 @@ PsycoCompact_Owned(PsycoObject *po, vinfo_t *block)
 {
     block_word(block);
     block->source = add_rtref(block->source);
+}
+
+DEFINEFN
+void
+PsycoCompact_Count(PsycoObject *po, vinfo_t *block)
+{
+    block_word(block);
+    need_reference(po, block);
 }
 
 DEFINEFN

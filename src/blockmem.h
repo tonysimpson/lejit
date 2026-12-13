@@ -18,13 +18,16 @@ struct le_block_class_s {
 /* le_block_class: the class of blocks of 'size' bytes, rounded up to 16;
    NULL with a MemoryError. le_block_alloc: a block of class k, its words
    anything; NULL with a MemoryError. le_block_free: block c, of class k,
-   freed: kept on k's list. Blocks are never given back to the allocator,
-   so a word that once named a block can still be read after it is freed
-   (compact.c:le_compact_id_real). */
+   freed: kept on k's list. le_blocks_release: every block kept given back
+   to the allocator, as CPython empties its own free lists at a full
+   collection (compact.c:le_compact_collect). Nothing reads a freed block:
+   an id names its block through a weak cell (compact.h:LE_CELL_TARGET). */
 EXTERNFN le_block_class_t *
 le_block_class(size_t size);
 EXTERNFN le_compact_t *
 le_block_alloc(le_block_class_t *k);
+EXTERNFN void
+le_blocks_release(void);
 /* the blocks freed and kept, which sys.getallocatedblocks counts, for
    tests/jit's leak check; le_blocks_quarantined those of them checked
    builds keep from reuse (compact.c:quarantine) */

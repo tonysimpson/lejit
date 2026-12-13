@@ -14,9 +14,9 @@
    (Objects/pobject.c, the block's word as a run-time value of
    le_block_type) or C code holding it, as an object's reference count is.
    At zero it is freed (le_block_dealloc), in the order CPython's deallocs
-   would take it apart. 'id' is the block's id (le_compact_address): 0
-   until its first id() reserves its real object's memory, then the
-   address the object has there; once made real, its class
+   would take it apart. 'id' is 0 until the block's first id() reserves its
+   real object's memory, then its weak cell (LE_CELL_TARGET), which holds
+   the address the object has there; once made real, its class
    (blockmem.h), which the freed block goes back to. */
 typedef struct {
     uintptr_t head;
@@ -298,10 +298,10 @@ enum {
    (LE_SET_OBJECTS). Ints: each key an int kept as its C long, with its
    hash; a deleted entry is hash 0, key 1, which no int has. Where a key
    is the id() of a compact instance, 'ids' (NULL until one is) holds
-   its block at the key's index, so that reading it gives an id int, and
-   making the set real makes that block real first, where it is still
-   the one of that id (le_compact_id_real); neither holds a reference,
-   and neither is scanned by the collector. Objects: each key a real object,
+   its block's weak cell, counted, at the key's index, so that reading it
+   gives an id int, and making the set real makes that block real first,
+   where it is still alive and compact (le_compact_id_real); the
+   collector scans none of them. Objects: each key a real object,
    which the block holds a reference to, or a compact block with the low bit
    set, counted; a deleted entry is hash 0, key 0. */
 typedef struct {
@@ -449,9 +449,10 @@ EXTERNFN le_layout_t *
 le_layout_function(PyObject *co, Py_ssize_t nslots,
                    const unsigned char *kinds);
 /* le_compact_address: block c's id, the address its object has, or will
-   have once real: its reservation, made at the first call (blockmem.h);
-   0 where its layout has none ('rsize' 0) or there is no memory, with no
-   exception set: the caller makes it real instead. */
+   have once real: its reservation, made with its cell at the first call
+   (blockmem.h, le_compact_cell); 0 where its layout has none ('rsize' 0)
+   or there is no memory, with no exception set: the caller makes it real
+   instead. */
 /* le_layout_words: the layout of tp's blocks of 'nwords' words after the
    head and meta, laid out as 'ops' says; NULL with a MemoryError.
    le_compact_made_real: block c, of such a layout, now forwards to its
@@ -475,13 +476,33 @@ EXTERNFN void
 le_compact_release(le_compact_t *c);
 EXTERNFN uintptr_t
 le_compact_address(le_compact_t *c);
-/* le_compact_id_real: block c, which id 'id' was taken of, made real
-   where it is still alive, not real, and of that id, so that C code
-   reading the address finds its object. c may have been freed since:
-   blocks are never given back (blockmem.h), and a freed one's id is 0.
-   0, or -1 with an exception. */
+/* A weak cell: a block of a layout of its own, holding nothing, made at a
+   block's first id() (le_compact_cell), which reserves its real object's
+   memory. Slot LE_CELL_TARGET is the block, uncounted, until the block
+   dies or is made real, then 0; slot LE_CELL_ADDRESS is the id, the
+   address its real object has, or will have. The block's 'id' word holds
+   the cell, counted; each holder of the id (an id int, a compact set's
+   id marks) counts it too, so an id outlives its block without anything
+   reading a freed block. Counted, kept and let go of as any block is;
+   never made real. le_compact_cell: block c's cell, made, with its
+   reservation, where it has none; NULL, with no exception set, where c is
+   real, its layout reserves nothing or there is no memory.
+   le_compact_id_set: block c, with no id, given 'address', memory reserved
+   for its real object, as its id, with a cell; -1 with no exception set
+   where there is no memory. le_block_is_cell: whether block c is a cell.
+   le_compact_id_real: cell's block, where it is still alive and compact,
+   made real, so that C code reading the address finds its object; 0, or
+   -1 with an exception. */
+#define LE_CELL_TARGET 0
+#define LE_CELL_ADDRESS 1
+EXTERNFN le_compact_t *
+le_compact_cell(le_compact_t *c);
 EXTERNFN int
-le_compact_id_real(uintptr_t id, le_compact_t *c);
+le_compact_id_set(le_compact_t *c, uintptr_t address);
+EXTERNFN bool
+le_block_is_cell(le_compact_t *c);
+EXTERNFN int
+le_compact_id_real(le_compact_t *cell);
 EXTERNFN le_compact_t *
 LeBlock_New(le_layout_t *layout);
 /* What compiled code reads to make a block as LeBlock_New does where

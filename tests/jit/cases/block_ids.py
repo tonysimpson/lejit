@@ -2,8 +2,9 @@
 # its real object will have: the same before and after it becomes real,
 # for instances, tuples, lists and dicts, unique while it lives, and what
 # ctypes, the default repr and hash find there. The id holds nothing: the
-# value dies as its last name goes, the int id() gave still alive.
-import ctypes
+# value dies as its last name goes, the int id() gave still alive, and
+# still the same number once the value's memory is given back and reused.
+import ctypes, gc, sys
 
 
 class Node:
@@ -160,6 +161,81 @@ def id_after_store(n):
     return out
 
 
+# the id kept past its object's death, through gc.collect(), which gives
+# freed memory back, and objects made after, then used as a number
+def id_outlives_object(n):
+    out = []
+    for i in range(n):
+        node = Node(i)
+        k = id(node)
+        same = k == id(node)
+        node = None
+        gc.collect()
+        junk = [Node(j) for j in range(8)]
+        out.append((same, k - k, (k + 1) - k, len(junk)))
+    return out
+
+
+# the same, while a lister makes real what compiled frames hold
+def id_outlives_into_lister(n):
+    out = []
+    for i in range(n):
+        node = Node(i)
+        k = id(node)
+        alive = Node(-i)
+        j = id(alive)
+        node = None
+        listed = any(o is alive for o in gc.get_objects())
+        out.append((listed, k - k, j == id(alive), alive.x))
+    return out
+
+
+# a set of ids holding an id across its object's death and the memory's
+# reuse, then read back, then made real; and one whose object still lives,
+# found by ctypes once the set is real
+def set_of_ids_across_death(n):
+    out = []
+    for i in range(n):
+        seen = set()
+        node = Node(i)
+        seen.add(id(node))
+        node = None
+        gc.collect()
+        junk = [Node(j) for j in range(8)]
+        out.append((len(seen), [k - k for k in seen], len(junk)))
+        live = Node(i)
+        both = set()
+        both.add(id(live))
+        gone = Node(i + 1)
+        both.add(id(gone))
+        gone = None
+        made = sorted(both)
+        found = [ctypes.cast(k, ctypes.py_object).value for k in made
+                 if k == id(live)]
+        out.append((len(made), found[0] is live, len(found)))
+    return out
+
+
+# blocks freed are given back to the allocator at gc.collect(), as CPython
+# gives back its objects' memory
+def held_and_dropped(n):
+    held = []
+    for i in range(n):
+        held.append(Node(i))
+    total = 0
+    for node in held:
+        total += node.x
+    return total
+
+
+def given_back(n):
+    gc.collect()
+    before = sys.getallocatedblocks()
+    total = held_and_dropped(n) + held_and_dropped(n)
+    gc.collect()
+    return total, sys.getallocatedblocks() - before < n // 10
+
+
 CASES = [
     ('kept_then_real', "[(1,), (30,)]", {}),
     ('taken_after_stored', "[(1,), (30,)]", {}),
@@ -170,4 +246,8 @@ CASES = [
     ('set_holds_nothing', "[(1,), (10,)]", {}),
     ('cast_finds_compact', "[(1,), (10,)]", {}),
     ('id_after_store', "[(1,), (10,)]", {}),
+    ('id_outlives_object', "[(1,), (10,)]", {}),
+    ('id_outlives_into_lister', "[(1,), (5,)]", {}),
+    ('set_of_ids_across_death', "[(1,), (10,)]", {}),
+    ('given_back', "[(20000,), (20000,)]", {}),
 ]

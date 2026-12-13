@@ -44,10 +44,12 @@ PsycoLong_IsVirtual(vinfo_t *v)
 
 /* An id int (plongobject.c "id ints"): id() of a compact instance, a
    virtual int whose [iLONG_VALUE] is the address the instance has once
-   real and [iID_BLOCK] its block's word, which holds no reference.
-   PsycoLong_Id: a new one, of 'address' and 'block' (both borrowed). */
-#define iID_BLOCK LONG_TOTAL
-#define ID_TOTAL (iID_BLOCK + 1)
+   real and [iID_CELL] its block's weak cell (compact.h:LE_CELL_TARGET),
+   a block's word it holds a count of. PsycoLong_Id: a new one, of
+   'address' (borrowed) and 'cell', a run-time word read now, borrowed,
+   which is given a count of its own. */
+#define iID_CELL LONG_TOTAL
+#define ID_TOTAL (iID_CELL + 1)
 EXTERNVAR source_virtual_t psyco_computed_id;
 
 PSY_INLINE bool
@@ -61,7 +63,7 @@ PsycoLong_IsId(vinfo_t *v)
 EXTERNFN PyObject *
 PsycoLong_Shared(long value);
 EXTERNFN vinfo_t *
-PsycoLong_Id(vinfo_t *address, vinfo_t *block);
+PsycoLong_Id(PsycoObject *po, vinfo_t *address, vinfo_t *cell);
 
 /* !! consumes a reference to vlong. PsycoLong_FromLong() does not. */
 PSY_INLINE vinfo_t *

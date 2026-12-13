@@ -1071,10 +1071,13 @@ record_collect(vinfo_t *vi, char *data, bool object, frame_values_t *fv)
         return;
     switch (gettime(vi->source)) {
         case RunTime:
+            /* a block's word outside a compact value: an id int's cell */
             if (getstack(vi->source) != RUNTIME_STACK_NONE &&
                 (object || !(vi->source & RunTime_NoRef))) {
                 char *at = data + getstack(vi->source);
-                fv_add(fv, (long)at, *(void **)at, LE_FORM_REAL,
+                fv_add(fv, (long)at, *(void **)at,
+                       Psyco_KnownType(vi) == &le_block_type ? LE_FORM_COMPACT
+                                                             : LE_FORM_REAL,
                        !(vi->source & RunTime_NoRef));
             }
             /* what the compiler knows it holds, as a tuple built of items
@@ -4598,18 +4601,20 @@ visit_compact_real(void *value, int form, int owned, void *unused)
 {
     (void)owned;
     (void)unused;
-    if (form == LE_FORM_COMPACT)
+    if (form == LE_FORM_COMPACT && !le_block_is_cell((le_compact_t *)value))
         Py_XDECREF(le_compact_real((le_compact_t *)value));
     return 0;
 }
 
-/* whether 'fv' holds a compact block */
+/* whether 'fv' holds a compact block, not counting weak cells, which are
+   never made real */
 static bool
 holds_compact(const frame_values_t *fv)
 {
     int i;
     for (i = 0; i < fv->n; i++)
-        if (fv->v[i].form == LE_FORM_COMPACT)
+        if (fv->v[i].form == LE_FORM_COMPACT &&
+            !le_block_is_cell((le_compact_t *)fv->v[i].value))
             return true;
     return false;
 }
