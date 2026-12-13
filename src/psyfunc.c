@@ -1670,8 +1670,8 @@ pin_unowned_object(vinfo_t *v)
     }
     else if (is_virtualtime(v->source)) {
         long mask = VirtualTime_Get(v->source)->pyobject_mask;
-        int i;
-        for (i = 0; i < v->array->count; i++)
+        int i, n = psyco_virtual_items(v);
+        for (i = 0; i < n; i++)
             if (i < LONG_BIT - 1 ? (mask >> i) & 1 : mask < 0)
                 pin_unowned_object(v->array->items[i]);
     }
@@ -1839,12 +1839,14 @@ bind_dict_keywords(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co, int npos,
     return 1;
 }
 
-/* Virtual tuples go into a separately compiled callee virtual, sharing an
-   identity word on this frame's stack (ptupleobject.h:PsycoTuple_Share) */
+/* Virtual values with identity that can't change (tuples, str and bytes
+   views) go into a callee virtual: an inlined body shares the caller's
+   vinfo_t's, and a separately compiled callee an identity word on this
+   frame's stack (pobject.h:psyco_vshare) */
 static bool
 tuple_spared(vinfo_t *v)
 {
-    return PsycoTuple_IsPlain(v) || PsycoTuple_IsShared(v);
+    return psyco_vshareable(v) || psyco_vshared(v);
 }
 
 /* virtual and compact instances, virtual lists and shaped dicts stay so
@@ -2144,7 +2146,11 @@ gen_crossing_settle(PsycoObject *po, vinfo_t *v)
 #define MAX_SHARED_TUPLES 8
 struct shared_tuple_s {
     vinfo_t *v;
-    int word; /* the identity word's stack depth */
+    /* the identity word's stack depth; -1 for a value this frame was
+       given shared and passes on, whose index for the call it had before
+       is 'index_was' */
+    int word;
+    int index_was;
 };
 
 /* Pending generator 'v', passed into a call that isn't inlined, crosses
@@ -2185,16 +2191,19 @@ share_gen(PsycoObject *po, vinfo_t *v, bool gens,
     return r > 0 || (r == 0 && compute_vinfo(v, po));
 }
 
-/* each plain virtual tuple in 'a', at any depth, shared with a new word,
-   pushed as NULL with its address above it; past MAX_SHARED_TUPLES, forced.
-   The binder's *args tuple 'own' is the callee's alone, as no frame here
-   holds it: it goes plain, as CPython's is a new object too, and only its
-   items are shared. */
+/* each plain virtual tuple in 'a', at any depth, or other value of a kind
+   with a shared form (a str or bytes view), shared with a new word,
+   pushed as NULL with its address above it, and one this frame was given
+   shared passed on with its word; each indexed 'base' plus its place in
+   'shared', so that a return can name it (pobject.h:psyco_vshare); past
+   MAX_SHARED_TUPLES, forced. The binder's *args tuple 'own' is the
+   callee's alone, as no frame here holds it: it goes plain, as CPython's
+   is a new object too, and only its items are shared. */
 static bool
 share_tuples(PsycoObject *po, vinfo_array_t *a, vinfo_t *own,
-             struct shared_tuple_s *shared, int *n, bool gens)
+             struct shared_tuple_s *shared, int *n, bool gens, int base)
 {
-    int i;
+    int i, k;
     for (i = 0; i < a->count; i++) {
         vinfo_t *vi = a->items[i];
         if (vi == NULL || !is_virtualtime(vi->source))
@@ -2206,7 +2215,7 @@ share_tuples(PsycoObject *po, vinfo_array_t *a, vinfo_t *own,
                 return false;
             continue;
         }
-        if (vi != own && PsycoTuple_IsPlain(vi)) {
+        if (vi != own && psyco_vshareable(vi)) {
             if (*n == MAX_SHARED_TUPLES) {
                 if (!compute_vinfo(vi, po))
                     return false;
@@ -2219,12 +2228,27 @@ share_tuples(PsycoObject *po, vinfo_array_t *a, vinfo_t *own,
             PUSH_R(REG_X64_RSP);
             psyco_inc_stackdepth(po);
             END_CODE
-            PsycoTuple_Share(vi, vinfo_new(RunTime_NewStack(po->stack_depth,
-                                                            false, false)));
+            psyco_vshare(
+                vi, vinfo_new(RunTime_NewStack(po->stack_depth, false, false)),
+                base + *n);
             vinfo_incref(vi);
             shared[(*n)++].v = vi;
         }
-        if (!share_tuples(po, vi->array, NULL, shared, n, false))
+        else if (psyco_vshared(vi)) {
+            for (k = 0; k < *n && shared[k].v != vi; k++);
+            if (k < *n)
+                continue;
+            if (*n == MAX_SHARED_TUPLES) {
+                if (!compute_vinfo(vi, po))
+                    return false;
+                continue;
+            }
+            shared[*n].word = -1;
+            shared[*n].index_was = psyco_vshared_reindex(vi, base + *n);
+            vinfo_incref(vi);
+            shared[(*n)++].v = vi;
+        }
+        if (!share_tuples(po, vi->array, NULL, shared, n, false, base))
             return false;
     }
     return true;
@@ -2350,7 +2374,7 @@ static void
 take_gen_word(PsycoObject *po, vinfo_t *v, int word);
 
 /* the word at stack depth 'word' made plain again if still NULL, else its
-   object, with its reference, becomes the tuple 'v'; a generator's as
+   object, with its reference, becomes 'v'; a generator's as
    take_gen_word says */
 static void
 take_word(PsycoObject *po, vinfo_t *v, int word)
@@ -2364,11 +2388,11 @@ take_word(PsycoObject *po, vinfo_t *v, int word)
     condition_code_t cc = integer_non_null(po, vw);
     if (runtime_condition_f(po, cc)) {
         vw->source = add_rtref(vw->source);
-        PsycoTuple_Unshare(po, v, vw);
+        psyco_vunshare(po, v, vw);
     }
     else {
         vinfo_decref(vw, po);
-        PsycoTuple_Unshare(po, v, NULL);
+        psyco_vunshare(po, v, NULL);
     }
 }
 
@@ -2403,7 +2427,7 @@ take_gen_word(PsycoObject *po, vinfo_t *v, int word)
         PsycoInlineGen_Ended(po, v);
 }
 
-/* the shared tuple or generator in 'a', at any depth, whose identity word
+/* the shared value or generator in 'a', at any depth, whose identity word
    is at stack depth 'word' (its address was pushed just above it) */
 static vinfo_t *
 find_shared(vinfo_array_t *a, int word)
@@ -2420,8 +2444,8 @@ find_shared(vinfo_array_t *a, int word)
                 return vi;
             continue;
         }
-        if (PsycoTuple_IsShared(vi)) {
-            vinfo_t *vaddr = vi->array->items[vi->array->count - 1];
+        if (psyco_vshared(vi)) {
+            vinfo_t *vaddr = psyco_vshared_word(vi);
             if (getstack(vaddr->source) == word + (int)sizeof(long))
                 return vi;
         }
@@ -2439,7 +2463,12 @@ take_shared_tuples(PsycoObject *po, struct shared_tuple_s *shared, int n)
 {
     int k;
     for (k = 0; k < n; k++) {
-        if (po->pr.shared_pending == LE_SHARED_PENDING)
+        if (shared[k].word < 0) {
+            /* passed on: the frame's own index again */
+            if (psyco_vshared(shared[k].v))
+                psyco_vshared_reindex(shared[k].v, shared[k].index_was);
+        }
+        else if (po->pr.shared_pending == LE_SHARED_PENDING)
             take_word(po, shared[k].v, shared[k].word);
         else
             /* a generator's as its negative */
@@ -2517,6 +2546,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
     vinfo_t **frees = NULL;
     vinfo_t *freebuf[MAX_CALL_FREES];
     struct shared_tuple_s shared[MAX_SHARED_TUPLES];
+    vinfo_t *sharing[MAX_SHARED_INSTANCES + MAX_SHARED_TUPLES];
     struct fncall_arg_s fncall;
     /* an f(*a, **d) call's dict, bound at run time (bind_dict_keywords) */
     bool dict_kw = psyco_dict_keywords(po, kw);
@@ -2885,14 +2915,17 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
             return NULL;
         }
         Psyco_ForgetClasses(po);
-        if (!share_tuples(po, fncall.inputvinfos, own, shared, &nshared,
-                          share)) {
+        if (!share_tuples(po, fncall.inputvinfos, own, shared, &nshared, share,
+                          shi.n)) {
             /* no frame has seen the words */
             while (nshared--) {
                 if (PsycoGenexpr_Check(shared[nshared].v))
                     vinfo_setitem(po, shared[nshared].v, iGENEXPR_WORD, NULL);
+                else if (shared[nshared].word < 0)
+                    psyco_vshared_reindex(shared[nshared].v,
+                                          shared[nshared].index_was);
                 else
-                    PsycoTuple_Unshare(po, shared[nshared].v, NULL);
+                    psyco_vunshare(po, shared[nshared].v, NULL);
                 vinfo_decref(shared[nshared].v, po);
             }
             take_instances(po, &shi, false, NULL);
@@ -2928,9 +2961,13 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
                     PsycoInstance_WordOwned(shi.word[k]);
         /* get the run-time argument sources and push them on the stack
            and write the actual CALL */
-        result =
-            psyco_call_psyco(po, codebuf, le_returns_of(co), sources, argcount,
-                             through_c, vfunc, shi.v, shi.n, &writes);
+        /* a return names a shared value by its index in these: the
+           instances, then the tuples and views */
+        for (k = 0; k < shi.n; k++) sharing[k] = shi.v[k];
+        for (k = 0; k < nshared; k++) sharing[shi.n + k] = shared[k].v;
+        result = psyco_call_psyco(po, codebuf, le_returns_of(co), sources,
+                                  argcount, through_c, vfunc, sharing,
+                                  shi.n + nshared, &writes);
         while (po->call_nowned > 0) {
             vinfo_t *w = po->call_owned[(int)--po->call_nowned];
             w->source = remove_rtref(w->source);

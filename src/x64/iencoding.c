@@ -2381,6 +2381,8 @@ struct vr_walk {
     bool instances;
     /* the value holds one (returns_shape) */
     bool instance;
+    /* the value is or holds a tuple or view the call shares */
+    bool shares;
 };
 
 /* an object a shape may name: one that lives for good */
@@ -2524,11 +2526,19 @@ vr_walk(struct vr_walk *w, vinfo_t *vi, bool obj, int level)
                 if (!PsycoInstance_Shareable(vi))
                     return false;
             }
-            /* a shared tuple's identity may already be held by a caller */
+            /* a tuple or view the call shares: the caller's own, named by
+               its index (pobject.h:psyco_vshare) */
+            if (psyco_vshared(vi)) {
+                int shared = psyco_vshared_index(vi);
+                if (!w->instances || shared < 0)
+                    return false;
+                w->shares = true;
+                return vr_add(w, VR_SHARED, shared, 0);
+            }
             if (sv->direct_compute_fn == NULL ||
                 (sv->direct_hands_off && !instance) || level >= VR_DEPTH ||
                 psyco_vsource_cc(vi->source) != CC_ALWAYS_FALSE ||
-                psyco_frame_word_index(vi) >= 0 || PsycoTuple_IsShared(vi))
+                psyco_frame_word_index(vi) >= 0)
                 return false;
             for (i = 0; i < w->nvirtuals; i++)
                 if (w->virtuals[i] == vi)
@@ -3010,7 +3020,7 @@ return_context(PsycoObject *po, vinfo_t *retval, Source *retsource, bool lives,
         if (!settle_conditions(po, retval, 0) || !settle_fields(po, retval, 0))
             return -1;
         w.count = w.nparts = w.nvirtuals = 0;
-        w.compact = w.instance = false;
+        w.compact = w.instance = w.shares = false;
         w.instances = true;
         compacted = !vr_walk(&w, retval, true, 0);
         if (compacted && (PsycoInstance_ReturnCompact(po, retval) < 0 ||
@@ -3022,7 +3032,7 @@ return_context(PsycoObject *po, vinfo_t *retval, Source *retsource, bool lives,
         return -1;
 again:
     w.count = w.nparts = w.nvirtuals = 0;
-    w.compact = w.instance = false;
+    w.compact = w.instance = w.shares = false;
     w.instances = instances;
     if (is_compiletime(retval->source)) {
         long value = CompileTime_Get(retval->source)->value;
@@ -3041,7 +3051,8 @@ again:
             return -1;
         }
         /* an instance the call shares is no virtual of this value's */
-        if (vr_walk(&w, v, true, 0) && (w.nvirtuals > 0 || w.compact)) {
+        if (vr_walk(&w, v, true, 0) &&
+            (w.nvirtuals > 0 || w.compact || w.shares)) {
             bool blocks = w.compact;
             for (j = 0; j < w.nparts; j++)
                 blocks = blocks || (w.pflags[j] & VR_BLOCK);

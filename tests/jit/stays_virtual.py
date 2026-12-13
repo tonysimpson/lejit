@@ -62,7 +62,9 @@ instances passed to an inlined body whose branches meet again
 by an __init__ that calls super().__init__() up to object's
 (super_init), by a frozen dataclass (frozen_dataclass), by a class with a
 __new__ of its own (own_new) and by a class method calling
-super(C, cls).__new__(cls) (new_in_classmethod).
+super(C, cls).__new__(cls) (new_in_classmethod); or str views, slices,
+strip() and partition()'s, passed to inlined and compiled helpers and
+returned by one (str_parser), and bytes slices so (bytes_parser).
 Counts the object
 allocator's allocations outside compiles (testing.c:le_allocs_begin), and
 blocks made real, after the loops are warm. That is speed, not a result:
@@ -941,6 +943,55 @@ def new_in_classmethod(n):
     return c
 
 
+LINES = ['  name = value one  ', 'key=v', ' x =  y z ', 'caf\xe9 = cr\xe8me']
+
+
+def field_width(w):
+    return len(w) + (w == 'key')
+
+
+@lejit._core._not_inlined
+def field_far(w):
+    return len(w) + (w == 'v')
+
+
+@lejit._core._not_inlined
+def trimmed_far(w):
+    return w.strip()
+
+
+def str_parser(n):
+    t = 0
+    for i in range(n):
+        line = LINES[i & 3]
+        k, sep, v = line.partition('=')
+        t += field_width(k.strip()) + field_far(v.strip())
+        t += field_far(line[1:5]) + len(trimmed_far(line[0:-1]))
+    return t
+
+
+PACKETS = [b'GET /a HTTP/1.1\r\n', b'\x00\x01\x02\x03payload', b'abcd']
+
+
+@lejit._core._not_inlined
+def chunk_far(c):
+    return len(c) + (c == b'GET ') + c[0]
+
+
+def chunk_head(c):
+    return c[0:2]
+
+
+def bytes_parser(n):
+    t = 0
+    for i in range(n):
+        data = PACKETS[i % 3]
+        head = data[0:4]
+        t += chunk_far(head) + chunk_far(data[1:]) + len(chunk_head(head))
+        t += head == b'abcd'
+    return t
+
+
 LOOPS = [fast_class, point, contains_hash, id_compare, id_compact_tree, for_generator, sum_generator, instance_consumers, max_list_generator, instance_loops,
          zip_generators,
          enumerate_generator, map_generator, yield_from, try_generator,
@@ -954,7 +1005,8 @@ LOOPS = [fast_class, point, contains_hash, id_compare, id_compact_tree, for_gene
          float_list, tuple_list, reversed_list, tuple_slot, int_set, empty_constructors, id_set,
          with_block,
          hasattr_block, del_block, setattr_hook, instance_set, hashed_set,
-         class_read, super_init, frozen_dataclass, own_new, new_in_classmethod]
+         class_read, super_init, frozen_dataclass, own_new, new_in_classmethod,
+         str_parser, bytes_parser]
 # loops that make a block real each pass for now: not checked for it
 MAKE_REAL = {branched_init}
 allocating = 0

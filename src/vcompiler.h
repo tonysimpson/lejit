@@ -353,6 +353,13 @@ set_ct_value(CompileTimeSource s, long v)
  *     forced to have a reference if the virtual object escapes the current
  *     scope, which so far is only possible through compactobject attrs).
  *
+ *  source_virtual_t *shared, *plain
+ *     a kind whose values have an identity but can't change (a tuple, a
+ *     str view) has a 'shared' form, which it takes while a separately
+ *     compiled callee holds it too, an identity word's address its last
+ *     item; the shared form's 'plain' is the kind it goes back to
+ *     (pobject.h:psyco_vshare).
+ *
  *  signed char nested_weight[2];
  *     a value > 0 prevents infinite nesting of virtual 'vinfo_t's inside
  *     of other virtual 'vinfo_t's: the sum of all 'nested_weight' fields
@@ -372,6 +379,8 @@ set_ct_value(CompileTimeSource s, long v)
         (sv).nested_weight[NWI_NORMAL] = w_normal;                    \
         (sv).nested_weight[NWI_FUNCALL] = w_funcall;                  \
         (sv).direct_hands_off = false;                                \
+        (sv).shared = NULL;                                           \
+        (sv).plain = NULL;                                            \
     } while (0)
 #define INIT_SVIRTUAL_NOCALL(sv, fn, w_normal) \
     INIT_SVIRTUAL(sv, fn, NULL, 0, w_normal, NW_FORCE)

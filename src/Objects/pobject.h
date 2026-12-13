@@ -643,6 +643,51 @@ PsycoInstance_Crossing(PsycoObject *po, vinfo_array_t *a);
    on an error. */
 EXTERNFN bool
 PsycoInstance_IsShared(vinfo_t *v);
+/* Identity words. A virtual value of a kind with a shared form
+   (source_virtual_t.shared: a tuple, a str or bytes view) goes into a
+   separately compiled callee as itself, sharing one identity word, a
+   machine-stack word of the frame that made it, whose address 'vaddr'
+   (run-time) and its index in the call's shared values (a fixed constant,
+   which a return names it by: x64/iencoding.c:vr_walk) become its last two
+   items (psyco_vshare). Any frame that forces
+   it, or builds it from a record, uses the word's object, making it there
+   first if the word is still NULL; the word owns a reference until the
+   frame that made it tests it after the call and either makes the value
+   plain again (psyco_vunshare with NULL) or takes the word's object and its
+   reference ('vword'). psyco_vshare_kind sets up 'shared' as the shared
+   form of 'plain': unless 'shared' has functions of its own, forced by
+   'make' on the plain value (NULL: plain's own compute_fn) and built from
+   a record by plain's direct_compute_fn, which must not read past the
+   plain value's items; made real, it keeps its first 'kept' items (-1:
+   all), its object's known fields. */
+EXTERNFN void
+psyco_vshare_kind(source_virtual_t *shared, source_virtual_t *plain,
+                  compute_fn_t make, int kept);
+/* v's kind has a shared form, or v is in one */
+EXTERNFN bool
+psyco_vshareable(vinfo_t *v);
+EXTERNFN bool
+psyco_vshared(vinfo_t *v);
+EXTERNFN void
+psyco_vshare(vinfo_t *v, vinfo_t *vaddr, int index);
+/* shared v's word address; its index, or -1 if not known here; its index
+   set to 'index' for a call it is passed on into, the old one given */
+EXTERNFN vinfo_t *
+psyco_vshared_word(vinfo_t *v);
+EXTERNFN int
+psyco_vshared_index(vinfo_t *v);
+EXTERNFN int
+psyco_vshared_reindex(vinfo_t *v, int index);
+/* how many of virtual v's items are its own, not a shared value's word
+   address and index */
+EXTERNFN int
+psyco_virtual_items(vinfo_t *v);
+EXTERNFN void
+psyco_vunshare(PsycoObject *po, vinfo_t *v, vinfo_t *vword);
+/* the object of identity word 'word', which becomes 'built' if it is still
+   empty; a new reference */
+EXTERNFN PyObject *
+psyco_vshare_object(PyObject **word, PyObject *built);
 /* the address of shared v's identity word, or NULL for one not shared */
 EXTERNFN vinfo_t *
 PsycoInstance_SharedWord(vinfo_t *v);
