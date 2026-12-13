@@ -19,6 +19,7 @@
 #include "plistobject.h"
 #include "ptupleobject.h"
 #include "punicodeobject.h"
+#include "pbytesobject.h"
 #include "../psyfunc.h"
 /* for plist_getitem */
 #include "../initialize.h"
@@ -154,6 +155,128 @@ cimpl_tupleiter_exhausted(void)
     return it;
 }
 
+/* an iterator of type 'tp' has seqiterobject's layout: it, made by 'it'
+   and stepped once, holds index 1 and its sequence */
+static bool
+seqiter_layout(PyObject *it)
+{
+    PyObject *s = it == NULL ? NULL : ((seqiterobject *)it)->it_seq, *c;
+    bool ok;
+    c = it == NULL ? NULL : Py_TYPE(it)->tp_iternext(it);
+    ok = c != NULL && ((seqiterobject *)it)->it_index == 1 &&
+         ((seqiterobject *)it)->it_seq == s &&
+         Py_TYPE(it)->tp_basicsize == sizeof(seqiterobject);
+    Py_XDECREF(c);
+    PyErr_Clear();
+    return ok;
+}
+
+/* str's iterator types: an ASCII string's (one of its own from 3.12) and
+   any other's, found by making them; NULL until found, or where their
+   layout is not seqiterobject's */
+static PyTypeObject *str_iter_types[2];
+
+static PyObject *
+str_iter_probe(int ascii)
+{
+    PyObject *s = PyUnicode_FromOrdinal(ascii ? 'a' : 0xe9), *it;
+    if (s == NULL)
+        return NULL;
+    it = PyObject_GetIter(s);
+    Py_DECREF(s);
+    return it;
+}
+
+DEFINEFN bool
+PsycoStrIter_Known(void)
+{
+    static int known = -1;
+    int i;
+    if (known >= 0)
+        return known;
+    known = 1;
+    for (i = 0; i < 2; i++) {
+        PyObject *it = str_iter_probe(i);
+        if (!seqiter_layout(it))
+            known = 0;
+        else
+            str_iter_types[i] = Py_TYPE(it);
+        Py_XDECREF(it);
+    }
+    if (!known)
+        str_iter_types[0] = str_iter_types[1] = NULL;
+    return known;
+}
+
+static int bytes_iter_known = -1;
+
+DEFINEFN bool
+PsycoBytesIter_Known(void)
+{
+    if (bytes_iter_known < 0) {
+        PyObject *b = PyBytes_FromStringAndSize("ab", 2);
+        PyObject *it = b == NULL ? NULL : PyObject_GetIter(b);
+        bytes_iter_known =
+            seqiter_layout(it) && Py_TYPE(it) == &PyBytesIter_Type;
+        Py_XDECREF(it);
+        Py_XDECREF(b);
+        PyErr_Clear();
+    }
+    return bytes_iter_known;
+}
+
+DEFINEFN vinfo_t *
+PsycoBytesIter_New(PsycoObject *po, vinfo_t *seq)
+{
+    vinfo_incref(seq);
+    return new_iter(po, seq, &PyBytesIter_Type);
+}
+
+static bool
+is_bytesiter(vinfo_t *v)
+{
+    return bytes_iter_known == 1 && iter_type(v) == &PyBytesIter_Type;
+}
+
+/* an exhausted bytes iterator, as striter_next leaves it */
+static PyObject *
+cimpl_bytesiter_exhausted(void)
+{
+    PyObject *b = PyBytes_FromStringAndSize("", 0), *it;
+    if (b == NULL)
+        return NULL;
+    it = PyObject_GetIter(b);
+    Py_DECREF(b);
+    if (it != NULL)
+        cimpl_listiter_finish(it);
+    return it;
+}
+
+DEFINEFN vinfo_t *
+PsycoStrIter_New(PsycoObject *po, vinfo_t *seq, bool ascii)
+{
+    vinfo_incref(seq);
+    return new_iter(po, seq, str_iter_types[ascii]);
+}
+
+static bool
+is_striter(vinfo_t *v)
+{
+    PyTypeObject *tp = iter_type(v);
+    return tp != NULL && (tp == str_iter_types[0] || tp == str_iter_types[1]);
+}
+
+/* an exhausted str iterator of type 'tp', as unicodeiter_next leaves it */
+static PyObject *
+cimpl_striter_exhausted(PyTypeObject *tp)
+{
+    PyObject *it = str_iter_probe(tp == str_iter_types[1]), *r;
+    if (it == NULL)
+        return NULL;
+    while ((r = Py_TYPE(it)->tp_iternext(it)) != NULL) Py_DECREF(r);
+    return it;
+}
+
 static vinfo_t *
 piter_stop(PsycoObject *po)
 {
@@ -187,7 +310,7 @@ piter_iternext(PsycoObject *po, vinfo_t *v)
     vinfo_t *index;
     vinfo_t *result;
     PyTypeObject *tp;
-    bool cached, list, tuple;
+    bool cached, list, tuple, str, bytes;
 
     /* a constant iterator's fields change under the compiled code */
     if (is_compiletime(v->source)) {
@@ -199,6 +322,8 @@ piter_iternext(PsycoObject *po, vinfo_t *v)
         is_virtualtime(v->source) || vinfo_getitem(v, iSEQITER_IT_SEQ) != NULL;
     list = is_listiter(v);
     tuple = is_tupleiter(v);
+    str = is_striter(v);
+    bytes = is_bytesiter(v);
 
     if (vinfo_getitem(v, iSEQITER_SPLIT_POS) != NULL) {
         seq = vinfo_getitem(v, iSEQITER_IT_SEQ);
@@ -264,6 +389,34 @@ piter_iternext(PsycoObject *po, vinfo_t *v)
     }
     assert_nonneg(index);
 
+    if (str) {
+        /* unicodeiter_next and unicode_ascii_iter_next, which end at the
+           length */
+        switch (PsycoUnicode_IterChar(po, seq, index, &result)) {
+            case -1:
+                result = NULL;
+                goto fail;
+            case 0:
+                result = NULL;
+                goto ended;
+            case 2:
+                vinfo_decref(index, po);
+                return psyco_generic_call(po, iter_type(v)->tp_iternext,
+                                          CfCommonIterNext, "v", v);
+        }
+        goto advance;
+    }
+    if (bytes) {
+        switch (PsycoBytes_IterItem(po, seq, index, &result)) {
+            case -1:
+                result = NULL;
+                goto fail;
+            case 0:
+                result = NULL;
+                goto ended;
+        }
+        goto advance;
+    }
     if (PyType_IsSubtype(tp, &PyList_Type)) {
         /* If the sequence is a list, explicitly ignore a
            user-overridden __getitem__ slot, as CPython's
@@ -282,6 +435,7 @@ piter_iternext(PsycoObject *po, vinfo_t *v)
     if (result == NULL && piter_ends(po) == true) {
         /* as CPython: clear the error, then drop the sequence */
         PycException_Clear(po);
+    ended:
         if (is_virtualtime(v->source)) {
             vinfo_t *zero = psyco_vi_Zero();
             bool ok = psyco_put_field(po, v, SEQITER_it_seq, zero);
@@ -291,8 +445,9 @@ piter_iternext(PsycoObject *po, vinfo_t *v)
         }
         else {
             if (psyco_generic_call(po,
-                                   list ? (void *)cimpl_listiter_finish
-                                        : (void *)cimpl_seqiter_drop_seq,
+                                   list || str || bytes
+                                       ? (void *)cimpl_listiter_finish
+                                       : (void *)cimpl_seqiter_drop_seq,
                                    CfNoReturnValue, "v", v) == NULL)
                 goto fail;
             vinfo_setitem(po, v, iSEQITER_IT_SEQ, psyco_vi_Zero());
@@ -300,7 +455,9 @@ piter_iternext(PsycoObject *po, vinfo_t *v)
         piter_stop(po);
     }
     else {
-        vinfo_t *index_plus_1 = integer_add_i(po, index, 1, true);
+        vinfo_t *index_plus_1;
+    advance:
+        index_plus_1 = integer_add_i(po, index, 1, true);
         if (index_plus_1 == NULL ||
             !psyco_put_field(po, v, SEQITER_it_index, index_plus_1)) {
             vinfo_decref(result, po);
@@ -330,12 +487,19 @@ compute_seqiter(PsycoObject *po, vinfo_t *v)
 
     if (psyco_knowntobe(seq, 0)) {
         /* exhausted: its index is never read again */
-        newobj = psyco_generic_call(
-            po,
-            is_listiter(v)    ? (void *)cimpl_listiter_exhausted
-            : is_tupleiter(v) ? (void *)cimpl_tupleiter_exhausted
-                              : (void *)cimpl_seqiter_exhausted,
-            CfCommonNewRefPyObject, "");
+        newobj =
+            is_bytesiter(v) ? psyco_generic_call(po, cimpl_bytesiter_exhausted,
+                                                 CfCommonNewRefPyObject, "")
+            : is_striter(v)
+                ? psyco_generic_call(po, cimpl_striter_exhausted,
+                                     CfCommonNewRefPyObject, "l",
+                                     (long)iter_type(v))
+                : psyco_generic_call(
+                      po,
+                      is_listiter(v)    ? (void *)cimpl_listiter_exhausted
+                      : is_tupleiter(v) ? (void *)cimpl_tupleiter_exhausted
+                                        : (void *)cimpl_seqiter_exhausted,
+                      CfCommonNewRefPyObject, "");
         if (newobj == NULL)
             return false;
         psyco_forget_field(po, v, SEQITER_it_index);
@@ -346,7 +510,9 @@ compute_seqiter(PsycoObject *po, vinfo_t *v)
 
     newobj = psyco_generic_call(
         po,
-        is_listiter(v) || is_tupleiter(v) ? PyObject_GetIter : PySeqIter_New,
+        is_listiter(v) || is_tupleiter(v) || is_striter(v) || is_bytesiter(v)
+            ? PyObject_GetIter
+            : PySeqIter_New,
         CfCommonNewRefPyObject, "v", seq);
     if (newobj == NULL)
         return false;
@@ -403,6 +569,13 @@ psy_iterobject_init(void)
     Psyco_DefineMeta(PySeqIter_Type.tp_iternext, &piter_iternext);
     Psyco_DefineMeta(PyListIter_Type.tp_iternext, &piter_iternext);
     Psyco_DefineMeta(PyTupleIter_Type.tp_iternext, &piter_iternext);
+    if (PsycoBytesIter_Known())
+        Psyco_DefineMeta(PyBytesIter_Type.tp_iternext, &piter_iternext);
+    if (PsycoStrIter_Known()) {
+        Psyco_DefineMeta(str_iter_types[0]->tp_iternext, &piter_iternext);
+        if (str_iter_types[1]->tp_iternext != str_iter_types[0]->tp_iternext)
+            Psyco_DefineMeta(str_iter_types[1]->tp_iternext, &piter_iternext);
+    }
     Psyco_DefineMeta(PyGen_Type.tp_iternext, &pgen_iternext);
     cfunc_gen_send =
         Psyco_DefineMethodFn(&PyGen_Type, "send", METH_O, &pgen_send);

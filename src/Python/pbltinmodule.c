@@ -11,6 +11,7 @@
 #include "../Objects/ptypeobject.h"
 #include "../Objects/pconvert.h"
 #include "../Objects/pdictobject.h"
+#include "../Objects/punicodeobject.h"
 #include "../psyfunc.h"
 #include "../mergepoints.h"
 #include "../initialize.h"
@@ -39,6 +40,8 @@ static PyCFunction cfunc_builtin_next;
 static PyCFunction cfunc_builtin_format;
 static PyCFunction cfunc_builtin_pow;
 static PyCFunction cfunc_builtin_setattr;
+static PyCFunction cfunc_builtin_ord;
+static PyCFunction cfunc_builtin_chr;
 
 /* CPython's code, copied for the metas to call at run time */
 static PyObject *
@@ -443,6 +446,48 @@ builtin_issubclass(PsycoObject *po, vinfo_t *module, vinfo_t *vargs)
     res = PsycoBool_FromZeroOrOne(po, retval);
     vinfo_decref(retval, po);
     return res;
+}
+
+/* ord() of a str character is its code point; anything else, and a str
+   of another length, goes to the builtin */
+static vinfo_t *
+builtin_ord(PsycoObject *po, vinfo_t *module, vinfo_t *c)
+{
+    vinfo_t *r = PsycoUnicode_Ord(po, c);
+    if (r == (vinfo_t *)1)
+        return psyco_generic_call(po, cfunc_builtin_ord,
+                                  CfCommonNewRefPyObject, "vv", module, c);
+    return r == NULL ? NULL : PsycoLong_FROM_LONG(po, r);
+}
+
+/* chr() of an int that is a word in range(0x110000) is a character not
+   made yet; anything else goes to the builtin, which raises */
+static vinfo_t *
+builtin_chr(PsycoObject *po, vinfo_t *module, vinfo_t *i)
+{
+    vinfo_t *w, *r;
+    condition_code_t cc;
+    PyTypeObject *tp = Psyco_NeedType(po, i);
+    if (tp == NULL)
+        return NULL;
+    if (tp == &PyLong_Type)
+        switch (PsycoLong_Word(po, i, &w)) {
+            case -1:
+                return NULL;
+            case 1:
+                cc = integer_cmp_i(po, w, 0x110000, Py_LT | COMPARE_UNSIGNED);
+                if (cc == CC_ERROR) {
+                    vinfo_decref(w, po);
+                    return NULL;
+                }
+                r = runtime_condition_t(po, cc) ? PsycoUnicode_Char(po, w)
+                                                : NULL;
+                vinfo_decref(w, po);
+                if (r != NULL)
+                    return r;
+        }
+    return psyco_generic_call(po, cfunc_builtin_chr, CfCommonNewRefPyObject,
+                              "vv", module, i);
 }
 
 static vinfo_t *
@@ -1217,6 +1262,8 @@ psyco_bltinmodule_init(void)
     cfunc_builtin_issubclass = Psyco_DefineModuleFn(
         md, "issubclass", METH_FASTCALL, &builtin_issubclass);
     cfunc_builtin_len = Psyco_DefineModuleFn(md, "len", METH_O, &builtin_len);
+    cfunc_builtin_ord = Psyco_DefineModuleFn(md, "ord", METH_O, &builtin_ord);
+    cfunc_builtin_chr = Psyco_DefineModuleFn(md, "chr", METH_O, &builtin_chr);
     iter = Psyco_GetModuleObject(md, "iter", &PyCFunction_Type);
     if (iter != NULL) {
         iter_flags = PyCFunction_GET_FLAGS(iter);

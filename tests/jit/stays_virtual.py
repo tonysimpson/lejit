@@ -45,7 +45,8 @@ stored into, sliced and unpacked (comprehension_list), returned compact
 kept raw, appended to, stored into and walked; or a list of tuples of an
 int and an instance, unpacked (tuple_list), or walked backwards by reversed()
 (reversed_list), and such a tuple stored in an
-instance's slot and read back (tuple_slot); or a set of ints added to,
+instance's slot and read back (tuple_slot); or characters of a str or bytes scanned, indexed and compared
+(char_scan, char_index, bytes_scan); or a set of ints added to,
 tested and iterated (int_set), or made with set(), as list(), dict()
 and tuple() make theirs, each as its empty display does
 (empty_constructors), or of the id()s of instances in a list,
@@ -941,7 +942,49 @@ def new_in_classmethod(n):
     return c
 
 
-LOOPS = [fast_class, point, contains_hash, id_compare, id_compact_tree, for_generator, sum_generator, instance_consumers, max_list_generator, instance_loops,
+TEXT_WIDE = 'the year 1984 began early, é€😀 ' * 2
+TEXT_ASCII = 'the year 1984 began early ' * 2
+TEXT_BYTES = b'the year 1984 began early ' * 2
+SEPARATORS = frozenset(' ,.;')
+
+
+def char_scan(n):
+    t = 0
+    for i in range(n):
+        for ch in TEXT_ASCII:
+            if ch == 'a' or '0' <= ch <= '9' or ch in SEPARATORS:
+                t += 1
+        for ch in TEXT_WIDE:
+            if ch in 'aeiou€' or ord(ch) > 1000:
+                t += 1
+    return t
+
+
+def char_index(n):
+    t = 0
+    s = TEXT_WIDE
+    for i in range(n):
+        j = 0
+        while j < len(s):
+            c = s[j]
+            if c == 'e' or c == '😀':
+                t += ord(c)
+            j += 1
+        t += chr(97 + i % 26) == 'q'
+    return t
+
+
+def bytes_scan(n):
+    t = 0
+    for i in range(n):
+        for x in TEXT_BYTES:
+            if x == 97 or x in b' ,.':
+                t += 1
+        t += TEXT_BYTES[i % 10] + (TEXT_BYTES == b'the')
+    return t
+
+
+LOOPS = [char_scan, char_index, bytes_scan, fast_class, point, contains_hash, id_compare, id_compact_tree, for_generator, sum_generator, instance_consumers, max_list_generator, instance_loops,
          zip_generators,
          enumerate_generator, map_generator, yield_from, try_generator,
          called_in_generator, zip_mixed, zip_genexpr, enumerate_genexpr,
