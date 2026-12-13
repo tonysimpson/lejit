@@ -1039,6 +1039,15 @@ le_gen_real_finished(PyObject *g)
 }
 
 DEFINEFN PyObject *
+le_gen_new_finished(PyObject *func)
+{
+    PyObject *g = le_gen_new_running((PyFunctionObject *)func);
+    if (g != NULL)
+        le_gen_real_finished(g);
+    return g;
+}
+
+DEFINEFN PyObject *
 le_gen_new_running(PyFunctionObject *func)
 {
     PyCodeObject *co = (PyCodeObject *)func->func_code;

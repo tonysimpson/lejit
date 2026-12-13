@@ -121,6 +121,14 @@ EXTERNFN int
 psyco_gen_inline_places_here(PsycoObject *po);
 EXTERNFN vinfo_t **
 psyco_gen_inline_local(vinfo_t *vgen, int k);
+/* A pending generator passed into a compiled call that isn't inlined
+   crosses it as itself, its code and its arguments' values, with an
+   identity word on the caller's stack (psyfunc.c:share_gen): two words,
+   the block made of it, then whether it has ended. psyco_gen_word: the
+   address of that word of a pending generator, or of one compiled into
+   its loop, that a caller shares with this frame, or NULL. */
+EXTERNFN vinfo_t *
+psyco_gen_word(vinfo_t *v);
 /* compiled code's step of the generator 'vgen', as a for loop's */
 EXTERNFN vinfo_t *
 psyco_gen_step(PsycoObject *po, vinfo_t *vgen);

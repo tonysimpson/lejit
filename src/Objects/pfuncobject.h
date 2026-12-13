@@ -90,13 +90,18 @@ PsycoFunction_SetField(PsycoObject *po, vinfo_t *func, int which,
    (psyfunc.c:psyco_gen_inline_next); anything else makes the real
    generator from those values. Delaying is safe because creating a
    generator runs no code but that iter(). A coroutine awaited as soon as it is
-   made is one too (psyfunc.c:psyco_coro_start). */
+   made is one too (psyfunc.c:psyco_coro_start). While it is passed into a
+   compiled call that isn't inlined (psyfunc.c:share_gen), the address of
+   its identity word on the caller's stack, run-time, else NULL
+   (iGENEXPR_WORD): the callee compiles it into its loop, or makes it
+   compact, and says which through the word (psyfunc.c:gen_word_put). */
 #define iGENEXPR_FUNC (iOB_TYPE + 1)
 #define iGENEXPR_ARGS (iOB_TYPE + 2)
 #define iGENEXPR_GLOBALS (iOB_TYPE + 3)
 #define iGENEXPR_CODE (iOB_TYPE + 4)
 #define iGENEXPR_UNTESTED (iOB_TYPE + 5)
 #define iGENEXPR_ITER (iOB_TYPE + 6)
+#define iGENEXPR_WORD (iOB_TYPE + 7)
 EXTERNFN vinfo_t *
 PsycoGenexpr_New(vinfo_t *vfunc, vinfo_t *params, vinfo_t *vglobals,
                  PyCodeObject *co, bool untested, vinfo_t *viter);
@@ -112,22 +117,30 @@ PsycoGenexpr_Check(vinfo_t *v);
    real first (a fixed constant, psyfunc.c:psyco_gen_inline_escape),
    the value it returned to a yield from (psyfunc.c:psyco_gen_inline_ended),
    or, just paused, the value it yielded, until the loop takes it
-   (psyco_gen_inline_yield), then, while it is paused, its frame's values, laid
-   out by psyfunc.c:inlgen_slot. Only the loop's stack, or the body's stack,
-   holds it. Anything else makes it a compact generator paused there
-   (psyfunc.c:psyco_gen_inline_compact), made real where it must be. A
-   pending generator becomes one in place. */
+   (psyco_gen_inline_yield), the identity word it was given as a pending
+   generator (iGENEXPR_WORD), then, while it is paused, its frame's values,
+   laid out by psyfunc.c:inlgen_slot. Only the loop's stack, the body's
+   stack, or what Python can't see holds it (psyfunc.c:gen_holders_hidden).
+   Anything else makes it a compact generator paused there
+   (psyfunc.c:psyco_gen_inline_compact), made real where it must be; ended,
+   a real generator that has finished. A pending generator becomes one in
+   place. */
 #define iINLGEN_CODE (iOB_TYPE + 1)
 #define iINLGEN_PLACE (iOB_TYPE + 2)
 #define iINLGEN_FUNC (iOB_TYPE + 3)
 #define iINLGEN_DEPTH (iOB_TYPE + 4)
 #define iINLGEN_ESCAPES (iOB_TYPE + 5)
 #define iINLGEN_RESULT (iOB_TYPE + 6)
-#define iINLGEN_WORDS (iOB_TYPE + 7)
+#define iINLGEN_WORD (iOB_TYPE + 7)
+#define iINLGEN_WORDS (iOB_TYPE + 8)
 #define INLGEN_RUNNING (-1)
 #define INLGEN_ENDED (-2)
 EXTERNFN void
 PsycoInlineGen_FromPending(PsycoObject *po, vinfo_t *v, int nwords);
+/* pending generator 'v' run to its end elsewhere (psyfunc.c:take_gen_word):
+   one compiled into a loop that has ended */
+EXTERNFN void
+PsycoInlineGen_Ended(PsycoObject *po, vinfo_t *v);
 EXTERNFN bool
 PsycoInlineGen_Check(vinfo_t *v);
 EXTERNFN long
