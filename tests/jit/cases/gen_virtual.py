@@ -326,6 +326,19 @@ def escapes_held(n):
     return out
 
 
+# ended in the compiled loop over it, then made real: its frame is
+# cleared as CPython's is when its run returns, so its function and what
+# its frame held die with it, when the next call lets it go
+def ended_escapes(n):
+    HELD.clear()
+    out = []
+    g = (x * 2 for x in list(range(n)))
+    for x in g:
+        out.append(x)
+    HELD.append(g)
+    return out
+
+
 # made real, then the compiled code drops the last reference: not started,
 # paused in a try/finally and ended; each dies as a generator does
 def dropped_escaped(n):
@@ -522,6 +535,7 @@ CASES = [
     ('kept_frames', [(3,)], {'xfail': GEN_SNAPSHOT_WHY}),
     ('frame_clear', [(0,)], {'xfail': GEN_SNAPSHOT_WHY}),
     ('escapes_held', [(3,)], {}),
+    ('ended_escapes', [(0,), (3,)], {}),
     ('dropped_escaped', [(3,)], {}),
     ('dropped_in_yield_from', [(3,)], {}),
     ('stored', [(3,)], {}),

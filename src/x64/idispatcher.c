@@ -140,18 +140,32 @@ data_transfer_ref(vinfo_t *a, RunTimeSource bsource, struct dmove_s *dm)
                the original reference owned by 'a' (if any) and for
                the following copies the following increfing code is
                executed as well. */
+            bool save_cc, block = Psyco_KnownType(a) == &le_block_type;
             RTVINFO_IN_REG(a);
             rg = RUNTIME_REG(a);
-            if (Psyco_KnownType(a) == &le_block_type) {
-                bool save_cc = HAS_CCREG(po);
-                if (save_cc)
-                    PUSH_CC();
-                ADD_O8_I8(rg, BLOCK_META_OFFSET, 1);
-                if (save_cc)
-                    POP_CC();
+            save_cc = HAS_CCREG(po);
+            if (save_cc)
+                PUSH_CC();
+            if (is_maybe_null(a->source)) {
+                /* a link or None's word, or a local that may be unbound */
+                TEST_R_R(rg, rg);
+                BEGIN_COND_JUMP_OF(1, CC_E, false);
+                if (block) {
+                    ADD_O8_I8(rg, BLOCK_META_OFFSET, 1);
+                }
+                else {
+                    INC_OB_REFCNT_internal(rg);
+                }
+                END_JUMP_OF(1);
             }
-            else
-                INC_OB_REFCNT_CC(rg);
+            else if (block) {
+                ADD_O8_I8(rg, BLOCK_META_OFFSET, 1);
+            }
+            else {
+                INC_OB_REFCNT_internal(rg);
+            }
+            if (save_cc)
+                POP_CC();
         }
     }
     /* 'a' must no longer own a reference at this point.
