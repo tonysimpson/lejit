@@ -887,8 +887,10 @@ cycles_find(bool whole)
    that each of CPython's collections looks at it, and asks the finder to
    run after it (cycles_pending), at the next eval breaker check: a
    collection may run inside any allocation, where compiled frames have no
-   map. */
+   map. After a full collection the free lists are emptied there too, as
+   CPython empties its own. */
 static PyObject *cycle_clock = NULL;
+static bool release_asked = false;
 
 static int
 clock_traverse(PyObject *self, visitproc visit, void *arg)
@@ -896,8 +898,11 @@ clock_traverse(PyObject *self, visitproc visit, void *arg)
     (void)self;
     (void)visit;
     (void)arg;
-    if (!le_is_finalizing())
-        cycles_ask(false);
+    if (le_is_finalizing())
+        return 0;
+    if (le_gc_collecting_all())
+        release_asked = true;
+    cycles_ask(false);
     return 0;
 }
 
@@ -938,6 +943,10 @@ cycles_pending(void *unused)
     hooks_pending(NULL);
     le_proxy_sweep();
     cycles_find(whole);
+    if (release_asked) {
+        release_asked = false;
+        free_lists_release();
+    }
     clock_young();
     PyErr_Clear();
     PyErr_Restore(t, v, tb);

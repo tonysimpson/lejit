@@ -181,7 +181,7 @@ free_list_count_add(code_t *code, const le_free_list_t *fl, reg_t t, int by)
 
 /*   RG = [class's free]; test RG, RG; je SLOW
      t = the list; rax = [t + count]; cmp [t + limit], rax; je SLOW
-     [class's free] = [RG]; [t + count] = rax + 1
+     [class's free] = [RG]; [class's count] -= 1; [t + count] = rax + 1
      [[t + blocks] + 8 * rax] = RG; [RG + head] = layout | rax << index
      [RG + meta] = 1 (the count, the maker's); [RG + id] = 0; jmp DONE
    SLOW: (live XMM saved) call LeBlock_New(layout); RG = rax
@@ -218,6 +218,8 @@ psyco_compact_new(PsycoObject *po, le_layout_t *layout)
                        "the class's free list is its first word");
         _Static_assert(offsetof(le_compact_t, head) == 0,
                        "a free block's head is the next");
+        _Static_assert(offsetof(le_block_class_t, count) < 128,
+                       "the class's count is at an 8-bit offset");
         MOV_R_I(kept, (long)&cls->free);
         MOV_R_A(rg, kept);
         TEST_R_R(rg, rg);
@@ -228,6 +230,7 @@ psyco_compact_new(PsycoObject *po, le_layout_t *layout)
         code = short_jump(code, CC_E, &full);
         MOV_R_A(REG_X64_RCX, rg);
         MOV_A_R(kept, REG_X64_RCX);
+        SUB_O8_I8(kept, offsetof(le_block_class_t, count), 1);
         LEA_R_O(REG_X64_RCX, REG_X64_RAX, 1);
         MOV_O_R(t, offsetof(le_block_list_t, nblocks), REG_X64_RCX);
         MOV_R_A(t, t); /* blocks is the first word */
@@ -795,8 +798,9 @@ decref_dealloc_calling(code_t *code, PsycoObject *po, reg_t rg,
 
 /* Block RG, a generator's of layout 'l' as last checked, at count zero,
    freed as le_block_dealloc frees it where it has ended, with nothing but
-   its function to let go, a reference that isn't the last: the function
-   let go, the block pushed on its class's free list (blockmem.h), its
+   its function to let go, a reference that isn't the last, and its class's
+   free list not full: the function let go, the block pushed on the list
+   (blockmem.h), its
    entry in the list of blocks a hole (compact.c:list_hole). A generator's
    block has no id. Anything else goes to 'slow', which
    calls le_block_dealloc. An ended block holds nothing after its function
@@ -828,6 +832,12 @@ gen_block_free(code_t *code, PsycoObject *po, reg_t rg, le_layout_t *l,
     CMP_I8_A(1, func);
 #endif
     FAR_COND_JUMP_TO(slow, CC_E);
+    /* its class's list full: given back, in C */
+    _Static_assert(offsetof(le_block_class_t, free) == 0,
+                   "the class's free list is its first word");
+    MOV_R_I(at, (long)&cls->free);
+    CMP_I32_O(LE_BLOCKS_KEPT_MOST, at, offsetof(le_block_class_t, count));
+    FAR_COND_JUMP_TO(slow, CC_NB);
 
     /* freed: nothing goes to C from here */
 #if LE_HAS_IMMORTAL_OBJECTS
@@ -838,12 +848,10 @@ gen_block_free(code_t *code, PsycoObject *po, reg_t rg, le_layout_t *l,
     MOV_O_I32(rg, BLOCK_SLOT_AT(2), 0);
     MOV_R_A(index, rg);
     SHIFT_RIGHT_BY(index, LE_INDEX_SHIFT);
-    _Static_assert(offsetof(le_block_class_t, free) == 0,
-                   "the class's free list is its first word");
-    MOV_R_I(at, (long)&cls->free);
     MOV_R_A(list, at);
     MOV_A_R(rg, list);
     MOV_A_R(at, rg);
+    ADD_O8_I8(at, offsetof(le_block_class_t, count), 1);
     /* list_hole: the entry a hole, then, where it was the last, the list
        ends before every hole at its end */
     MOV_R_I(list, (long)&le_compact_blocks);

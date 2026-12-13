@@ -53,6 +53,10 @@ le_common_constant(int i);
    or a debug flag (gc.DEBUG_SAVEALL keeps it, the others print it) */
 extern bool
 le_gc_seen(void);
+/* while the collector looks at an object it collects: whether it
+   collects every generation */
+extern bool
+le_gc_collecting_all(void);
 #if !LE_HAS_TSTATE_EVAL_BREAKER && !LE_HAS_EVAL_BREAKER_GC
 /* the flag CPython's collector sets while it collects, which keeps the
    collections an allocation would start from starting */

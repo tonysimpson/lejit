@@ -374,6 +374,31 @@ le_gc_seen(void)
            (gc->callbacks != NULL && PyList_GET_SIZE(gc->callbacks) != 0);
 }
 
+/* whether list 'head' is empty: its first word, the next, is itself */
+static inline bool
+gc_list_empty(PyGC_Head *head)
+{
+    return (*(uintptr_t *)head & ~(uintptr_t)7) == (uintptr_t)head;
+}
+
+/* The collector merges the generations it collects into the oldest of
+   them before it looks at any object, so at a full collection the younger
+   lists are empty; at any other, the list the object is on is one of them.
+   The incremental collector's equivalent is the increment that takes the
+   last of the old objects not yet visited, the young merged into it. */
+bool
+le_gc_collecting_all(void)
+{
+    struct _gc_runtime_state *gc = gc_state();
+#if LE_HAS_GC_GENERATION0
+    return gc_list_empty(&gc->generations[0].head) &&
+           gc_list_empty(&gc->generations[1].head);
+#else
+    return gc_list_empty(&gc->young.head) &&
+           gc_list_empty(&gc->old[gc->visited_space ^ 1].head);
+#endif
+}
+
 #if !LE_HAS_TSTATE_EVAL_BREAKER && !LE_HAS_EVAL_BREAKER_GC
 int *
 le_gc_collecting(void)

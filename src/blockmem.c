@@ -5,8 +5,9 @@
  * (pymalloc, or the debug hooks), called directly, so that a tracemalloc
  * started later doesn't see them; where tracemalloc traced then, from
  * whatever object allocator is in at the time, as tracemalloc's hook fails
- * once it is stopped. Each size's freed blocks are kept on a list, which
- * compiled code pops and pushes inline, and given back at gc.collect().
+ * once it is stopped. Each size's freed blocks are kept on a list, up to
+ * a cap, which compiled code pops and pushes inline, and given back at a
+ * full collection.
  *
  * A block has no address of its own that Python sees. Its first id()
  * reserves memory for its real object from the same allocator, not
@@ -68,19 +69,15 @@ obj_free(void *ctx, void *p)
     PyObject_Free(p);
 }
 
-/* counted by walking the free lists, as compiled code pushes and pops
-   them inline */
 LE_EXPORTED long
 le_blocks_kept_count(void)
 {
     le_block_class_t *k;
-    le_compact_t *c;
     long n = 0;
 #if ALL_CHECKS
     n = le_blocks_quarantined();
 #endif
-    for (k = classes; k != NULL; k = k->next)
-        for (c = k->free; c != NULL; c = (le_compact_t *)c->head) n++;
+    for (k = classes; k != NULL; k = k->next) n += (long)k->count;
     return n;
 }
 
@@ -93,6 +90,7 @@ le_block_alloc(le_block_class_t *k)
     extra_assert(PyGILState_Check());
     if (c != NULL) {
         k->free = (le_compact_t *)c->head;
+        k->count--;
         return c;
     }
     c = found.malloc(found.ctx, k->size);
@@ -105,12 +103,20 @@ DEFINEFN void
 le_blocks_release(void)
 {
     le_block_class_t *k;
-    for (k = classes; k != NULL; k = k->next)
+    for (k = classes; k != NULL; k = k->next) {
         while (k->free != NULL) {
             le_compact_t *c = k->free;
             k->free = (le_compact_t *)c->head;
             found.free(found.ctx, c);
         }
+        k->count = 0;
+    }
+}
+
+DEFINEFN void
+le_block_give_back(le_compact_t *c)
+{
+    found.free(found.ctx, c);
 }
 
 DEFINEFN void *
