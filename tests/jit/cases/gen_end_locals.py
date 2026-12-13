@@ -166,11 +166,3 @@ CASES = [
     ('gi_frame_held', [(k,) for k in range(3)], {}),
     ('weakref_callbacks', [(k,) for k in range(3)], {}),
 ]
-
-# accepted differences of snapshot frames (snapshot_frames.py)
-from snapshot_frames import marked, DEAD, ENDED
-CASES = marked(CASES, {
-    'at_raise': DEAD,
-    'gi_frame_held': ENDED,
-    'own_frame_held': ENDED,
-})

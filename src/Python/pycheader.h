@@ -52,7 +52,14 @@
    even where no local holds them any more (pobject.h:
    PsycoInstance_Writes); else NULL */
 #define INDEX_LOC_SHARED 5
-#define INDEX_LOC_LOCALS_PLUS 6 /* start of local variables + stack */
+/* the frame's frame object, once its own code has asked for it (a
+   traceback entry, sys._getframe()): owned, and given again at each later
+   request of the frame's (pycompiler.c:frame_held_set); a value that may be
+   NULL after a merge point; NULL before the first request. Generator and
+   coroutine code holds none here (pycompiler.c:frame_holds): a body keeps
+   its own in its generator (Python/frames.c:body_frame_kept). */
+#define INDEX_LOC_FRAME 6
+#define INDEX_LOC_LOCALS_PLUS 7 /* start of local variables + stack */
 
 /* LOC_INLINING's array, while a frame is inlined: the parent's code
    object, position and code serial (psyfunc.c:psyco_save_inline_po), the
@@ -149,6 +156,7 @@
 #define LOC_BUILTINS (po->vlocals.items[INDEX_LOC_BUILTINS])
 #define LOC_SEGMENT (po->vlocals.items[INDEX_LOC_SEGMENT])
 #define LOC_SHARED (po->vlocals.items[INDEX_LOC_SHARED])
+#define LOC_FRAME (po->vlocals.items[INDEX_LOC_FRAME])
 #define LOC_LOCALS_PLUS (po->vlocals.items + INDEX_LOC_LOCALS_PLUS)
 
 /* a try or loop block of the code being compiled */

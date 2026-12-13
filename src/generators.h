@@ -53,6 +53,10 @@ typedef struct le_gen_top_s {
     size_t size;           /* the stack's size, its pool class */
     le_gen_words_t *owner; /* the words naming it (moved when made real) */
     char *sp;              /* where the paused body's frame ends */
+    /* the body's frame object, once asked for (Python/frames.c:
+       body_frame_kept): owned, kept across its yields until it ends */
+    PyFrameObject *frame;
+    void *unused; /* keeps the top a multiple of 16 bytes */
 } le_gen_top_t;
 #define LE_GEN_TOP(stack) ((le_gen_top_t *)(stack) - 1)
 #define LE_GEN_FRAME_BASE(stack) ((char *)&LE_GEN_TOP(stack)->marker)
