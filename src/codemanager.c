@@ -3666,6 +3666,13 @@ le_untraced_begin(void)
 }
 
 DEFINEFN void
+le_untraced_object_allocator_changed(void)
+{
+    if (have_under && !untraced)
+        PyMem_GetAllocator(PYMEM_DOMAIN_OBJ, &untraced_domains[2].under);
+}
+
+DEFINEFN void
 le_untraced_end(void)
 {
     int i;
