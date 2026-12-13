@@ -4689,21 +4689,6 @@ boxes_without_gc(vinfo_t *v)
            v->source == VirtualTime_New(&psyco_computed_float);
 }
 
-/* a float constant's word in a raw float slot or item: its address,
-   tagged (LE_FLOAT_CONST_TAG), so that it keeps its identity, the
-   constant kept for good, as the words may outlive the code */
-static vinfo_t *
-float_const_word(PyObject *o)
-{
-    static PyObject *kept = NULL;
-    if (kept == NULL && (kept = PySet_New(NULL)) == NULL)
-        OUT_OF_MEMORY();
-    if (PySet_Add(kept, o) < 0)
-        OUT_OF_MEMORY();
-    return vinfo_new(
-        CompileTime_New((long)(LE_FLOAT_CONST_TAG + (uintptr_t)o)));
-}
-
 /* whether double w is a NaN, -1 on an error */
 static int
 float_word_nan(PsycoObject *po, vinfo_t *w)
@@ -4723,13 +4708,12 @@ float_word_nan(PsycoObject *po, vinfo_t *w)
 
 /* The format (LE_SLOT_...) value v is stored in, by itself, with the word
    that stores it, a new reference in *pw, for LE_SLOT_INT, _FLOAT and
-   _BOOL: a virtual int's word, a constant int CPython caches, a float's
-   double, read from a run-time float (as the float's own slot is), or a
-   virtual bool's word. A float constant is a double too, as any float:
-   a read boxes it afresh, so it is not the constant object. None, True
-   and False are formats of their own, with no word. Any other value is
-   LE_SLOT_OBJECT, *pw NULL: a constant int CPython doesn't cache is kept
-   as its object, the one object CPython stores. -1 on an error. */
+   _BOOL: an int's word where it fits one (a run-time int's where it has
+   one digit), a float's double, read from a run-time float (as the
+   float's own slot is), or a virtual bool's word. A constant takes the
+   same form: a read boxes it afresh, so it is not the constant object.
+   None, True and False are formats of their own, with no word. Any other
+   value is LE_SLOT_OBJECT, *pw NULL. -1 on an error. */
 static int
 slot_kind(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
 {
@@ -4743,6 +4727,12 @@ slot_kind(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
             return LE_SLOT_OBJECT;
         vinfo_incref(*pw);
         return LE_SLOT_INT;
+    }
+    if (is_runtime(v->source) && Psyco_KnownType(v) == &PyLong_Type) {
+        int r = PsycoLong_MediumValue(po, v, pw);
+        if (r <= 0)
+            *pw = NULL;
+        return r < 0 ? -1 : r == 1 ? LE_SLOT_INT : LE_SLOT_OBJECT;
     }
     if (v->source == VirtualTime_New(&psyco_computed_bool)) {
         vinfo_t *w = vinfo_getitem(v, iLONG_VALUE);
@@ -4775,24 +4765,9 @@ slot_kind(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
         if (o == Py_False)
             return LE_SLOT_FALSE;
         if (o != NULL && PyLong_CheckExact(o)) {
-            /* only an int CPython caches: boxing its word again gives
-               this object back, where a constant stored twice is one
-               object in CPython. A compile may run while a run-time
-               exception is set, which this keeps. */
             int overflow;
-            PyObject *et, *ev, *tb;
-            long x;
-            bool cached = false;
-            PyErr_Fetch(&et, &ev, &tb);
-            x = PyLong_AsLongAndOverflow(o, &overflow);
-            if (overflow == 0 && !(x == -1 && PyErr_Occurred())) {
-                PyObject *box = PyLong_FromLong(x);
-                cached = box == o;
-                Py_XDECREF(box);
-            }
-            PyErr_Clear();
-            PyErr_Restore(et, ev, tb);
-            if (cached) {
+            long x = PyLong_AsLongAndOverflow(o, &overflow);
+            if (overflow == 0) {
                 *pw = vinfo_new(CompileTime_New(x));
                 return LE_SLOT_INT;
             }
@@ -5149,8 +5124,8 @@ fail:
    item kinds, with every virtual instance, list or tuple it holds; real
    where its length has no layout. Items are kept as an instance's slots
    are (slot_kind), but for a NaN, which is kept as an object: a tuple
-   compares its items by identity first, as a dict compares its values;
-   a tuple keeps a float constant as its object too. A shaped dict (keys not
+   compares its items by identity first, as a dict compares its values. A
+   shaped dict (keys not
    NULL) is made compact the same way, its values from v's part 'first' on, in
    a block with room for 'room' keys. */
 static bool
@@ -5174,11 +5149,8 @@ values_compact(PsycoObject *po, vinfo_t *v, int first, PyObject *keys,
         int kind = slot_kind(po, f, &w);
         if (kind == LE_SLOT_FLOAT) {
             /* an object where it is a NaN: a tuple compares its items by
-               identity first. A tuple keeps a float constant as its
-               object, as its layout is its own and widens nothing. */
-            int nan = keys == NULL && is_compiletime(f->source)
-                          ? 1
-                          : float_word_nan(po, w);
+               identity first */
+            int nan = float_word_nan(po, w);
             if (nan != 0) {
                 vinfo_decref(w, po);
                 w = NULL;
@@ -6476,22 +6448,10 @@ PsycoCompact_RawKind(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
         *pw = NULL;
         return LE_SLOT_OBJECT;
     }
-    if (is_runtime(v->source) && Psyco_KnownType(v) == &PyLong_Type) {
-        /* a real int of one digit: its value */
-        int r = PsycoLong_MediumValue(po, v, pw);
-        if (r <= 0)
-            *pw = NULL;
-        return r < 0 ? -1 : r == 1 ? LE_SLOT_INT : LE_SLOT_OBJECT;
-    }
-    if (is_compiletime(v->source) &&
-        PyFloat_CheckExact((PyObject *)CompileTime_Get(v->source)->value)) {
-        *pw = float_const_word((PyObject *)CompileTime_Get(v->source)->value);
-        return LE_SLOT_FLOAT;
-    }
     kind = slot_kind(po, v, pw);
     if (kind == LE_SLOT_FLOAT) {
         /* a NaN is kept as an object: it is found by identity in a
-           container, and its bits could be a tagged constant's */
+           container */
         int nan = float_word_nan(po, *pw);
         if (nan != 0) {
             vinfo_decref(*pw, po);
@@ -6506,39 +6466,6 @@ PsycoCompact_RawKind(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
         return LE_SLOT_OBJECT;
     }
     return kind;
-}
-
-DEFINEFN
-vinfo_t *
-PsycoCompact_FloatValue(PsycoObject *po, vinfo_t *w)
-{
-    condition_code_t cc;
-    vinfo_t *top = integer_rshift_i(po, w, LE_FLOAT_CONST_SHIFT), *o;
-    if (top == NULL) {
-        vinfo_decref(w, po);
-        return NULL;
-    }
-    cc = integer_cmp_i(po, top, LE_FLOAT_CONST_TOP, Py_EQ);
-    vinfo_decref(top, po);
-    if (cc == CC_ERROR) {
-        vinfo_decref(w, po);
-        return NULL;
-    }
-    if (!runtime_condition_f(po, cc))
-        return PsycoCompact_RawValue(w, LE_SLOT_FLOAT);
-    o = integer_add_i(po, w, -(long)LE_FLOAT_CONST_TAG, true);
-    vinfo_decref(w, po);
-    if (o == NULL)
-        return NULL;
-    if (is_compiletime(o->source)) {
-        long k = CompileTime_Get(o->source)->value;
-        vinfo_decref(o, po);
-        return vinfo_new(
-            CompileTime_NewSk(sk_new(k, SkFlagPyObj | SkFlagBorrowed)));
-    }
-    own_reference(po, o);
-    Psyco_AssertType(po, o, &PyFloat_Type);
-    return o;
 }
 
 DEFINEFN
@@ -6974,10 +6901,6 @@ PsycoBlock_GetItem(PsycoObject *po, vinfo_t *holder, le_layout_t *l,
     }
     if (w == NULL)
         return NULL;
-    /* a raw float list's word may be a float constant
-       (compact.h:LE_FLOAT_CONST_TAG) */
-    if (kind == LE_LIST_FLOAT)
-        return PsycoCompact_FloatValue(po, w);
     /* an empty list's, compiled where the bounds are tested at run time,
        is never read */
     return PsycoCompact_KindValue(

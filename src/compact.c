@@ -2247,8 +2247,7 @@ filled_drop(uintptr_t w)
 /* the value word w of kind 'kind' holds, set, as a new reference: a raw
    value boxed, as CPython would make it (small ints from its cache), a
    block's real object, made where it isn't (into f, or alone where f is
-   NULL); NULL with an exception. A slot's float word is a plain double,
-   a NaN too; a list item's may be a float constant tagged (item_value). */
+   NULL); NULL with an exception. */
 static PyObject *
 slot_value(int kind, uintptr_t w, le_fill_t *f)
 {
@@ -2289,19 +2288,6 @@ slot_value(int kind, uintptr_t w, le_fill_t *f)
         return NULL;
     Py_INCREF(value);
     return value;
-}
-
-/* slot_value for a list item's word, which may be a float constant
-   tagged (compact.h:LE_FLOAT_CONST_TAG), never a NaN */
-static PyObject *
-item_value(int kind, uintptr_t w, le_fill_t *f)
-{
-    if (kind == LE_SLOT_FLOAT && le_float_word_const(w)) {
-        PyObject *value = (PyObject *)(w - LE_FLOAT_CONST_TAG);
-        Py_INCREF(value);
-        return value;
-    }
-    return slot_value(kind, w, f);
 }
 
 /* st's put of 'value' as part i of face 'obj': an instance's and a
@@ -2349,7 +2335,7 @@ face_parts(le_compact_t *b, le_layout_t *l, PyObject *obj, le_fill_t *f)
         }
         if (nruns > 1 && run[1].times > 0) {
             PyObject *value =
-                r == 0 ? item_value(run[1].kind, run[1].words[0], f) : NULL;
+                r == 0 ? slot_value(run[1].kind, run[1].words[0], f) : NULL;
             r = value == NULL ? -1 : 0;
             for (i = 0; r == 0 && i < run[1].times; i++) {
                 Py_INCREF(value);
@@ -2360,7 +2346,7 @@ face_parts(le_compact_t *b, le_layout_t *l, PyObject *obj, le_fill_t *f)
         else if (nruns > 1)
             for (i = 0; r == 0 && i < run[1].n; i++) {
                 PyObject *value =
-                    item_value(RUN_KIND(&run[1], i), run[1].words[i], f);
+                    slot_value(RUN_KIND(&run[1], i), run[1].words[i], f);
                 r = value == NULL ? -1 : face_put(st, obj, i, value);
             }
         if (r == 0 && st->done != NULL)
@@ -3026,7 +3012,7 @@ le_list_ass_slice(le_compact_list_t *c, Py_ssize_t lo, Py_ssize_t hi,
     for (i = 0; i < n; i++) {
         uintptr_t w = v->items[i];
         if (kind == LE_LIST_OBJECT && from != LE_LIST_OBJECT) {
-            PyObject *o = item_value(from, w, NULL);
+            PyObject *o = slot_value(from, w, NULL);
             if (o == NULL) {
                 while (i > 0) Py_DECREF((PyObject *)in[--i]);
                 if (in != local)
@@ -3106,7 +3092,7 @@ le_list_widen(le_compact_list_t *c, le_layout_t *to)
                 for (i = 1; i < c->size; i++) Le_INCREF(w);
         }
         else if (c->size > 0 && kind == LE_LIST_OBJECT) {
-            value = item_value(repeated, w, NULL);
+            value = slot_value(repeated, w, NULL);
             if (value == NULL) {
                 array_give(items, c->size);
                 return -1;
@@ -3129,7 +3115,7 @@ le_list_widen(le_compact_list_t *c, le_layout_t *to)
         if (items == NULL)
             return -1;
         for (i = 0; i < c->size; i++) {
-            PyObject *value = item_value(from, c->items[i], NULL);
+            PyObject *value = slot_value(from, c->items[i], NULL);
             if (value == NULL) {
                 while (i > 0) Py_DECREF((PyObject *)items[--i]);
                 array_give(items, c->allocated);
@@ -3201,7 +3187,9 @@ le_list_sizeof(le_compact_list_t *c)
 static inline double
 word_double(uintptr_t w)
 {
-    return le_float_word(w);
+    double d;
+    memcpy(&d, &w, sizeof(d));
+    return d;
 }
 
 /* a stable merge sort of n words, through 'tmp' (room for n), by 'less':
@@ -3270,7 +3258,7 @@ sort_class(int kind, uintptr_t w, uintptr_t *pv)
             *pv = kind == LE_SLOT_TRUE;
             return SORT_INT;
         case LE_SLOT_FLOAT:
-            d = le_float_word(w);
+            d = word_double(w);
             memcpy(pv, &d, sizeof(d));
             return isnan(d) ? SORT_OTHER : SORT_FLOAT;
         case LE_SLOT_NONE:
@@ -3782,7 +3770,7 @@ run_item(le_run_t *r, Py_ssize_t i)
         Py_INCREF((PyObject *)w);
         return (PyObject *)w;
     }
-    return item_value(kind, w, NULL);
+    return slot_value(kind, w, NULL);
 }
 
 DEFINEFN PyObject *
@@ -3855,12 +3843,6 @@ le_compact_as_tuple(le_compact_t *c)
                 return as_tuple_done(t);
             case LE_SLOT_FLOAT:
                 for (; i < n; i++) {
-                    if (le_float_word_const(r.words[i])) {
-                        /* a float constant, kept as the one object */
-                        to[i] = (PyObject *)(r.words[i] - LE_FLOAT_CONST_TAG);
-                        Py_INCREF(to[i]);
-                        continue;
-                    }
                     memcpy(&d, &r.words[i], sizeof(d));
                     if ((to[i] = PyFloat_FromDouble(d)) == NULL) {
                         Py_DECREF(t);

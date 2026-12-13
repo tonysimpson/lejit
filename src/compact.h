@@ -77,9 +77,8 @@ le_verify_heap(const char *op);
    bit set, counted, so that a read needs no test. LE_SLOT_LINK_OR_NONE: a
    link's word, or 0 for None, so that a linked structure's None doesn't
    widen its slot to any object. LE_SLOT_INT: a C long,
-   the int's value. LE_SLOT_FLOAT: a double, or, in a list's items only, a
-   float constant tagged (LE_FLOAT_CONST_TAG): an instance's or a dict's slot
-   may hold a NaN, whose bits can look tagged. LE_SLOT_BOOL: 0 or 1.
+   the int's value. LE_SLOT_FLOAT: a double; an instance's or a dict's slot
+   may hold a NaN, a list's items never. LE_SLOT_BOOL: 0 or 1.
    LE_SLOT_NONE, _TRUE and _FALSE: that object, the word unused.
    LE_SLOT_MAYBE_UNSET: any object, as LE_SLOT_OBJECT, or 0 where unset, as
    CPython's shared-key values are NULL. Only LE_SLOT_OBJECT, _LINK,
@@ -281,30 +280,6 @@ typedef struct {
         uintptr_t value;
     };
 } le_compact_list_t;
-
-/* A raw float list's item, or its repeated value, is a double, never a
-   NaN, or a float constant: the object's address plus LE_FLOAT_CONST_TAG,
-   the bits of a NaN no stored double has, so that the list keeps the
-   constant's identity, as CPython's holds the one object. Such constants
-   are kept for good (Objects/pobject.c:PsycoCompact_RawKind). */
-#define LE_FLOAT_CONST_TAG ((uintptr_t)0x7FF8 << 48)
-#define LE_FLOAT_CONST_SHIFT 51
-#define LE_FLOAT_CONST_TOP 0xFFF /* a tagged word shifted right, signed */
-static inline bool
-le_float_word_const(uintptr_t w)
-{
-    return ((intptr_t)w >> LE_FLOAT_CONST_SHIFT) == LE_FLOAT_CONST_TOP;
-}
-/* the value of such a word */
-static inline double
-le_float_word(uintptr_t w)
-{
-    double d;
-    if (le_float_word_const(w))
-        return PyFloat_AS_DOUBLE((PyObject *)(w - LE_FLOAT_CONST_TAG));
-    memcpy(&d, &w, sizeof(d));
-    return d;
-}
 
 enum {
     LE_LIST_OBJECT = LE_SLOT_OBJECT,

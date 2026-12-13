@@ -1,5 +1,6 @@
-# A float constant stored in a list several times is one object, as in
-# CPython; the final gc.collect() also finds nothing LeJIT left at start.
+# A float constant stored in a list several times keeps its value (it is
+# stored as a raw double, as any float, so not its identity); the final
+# gc.collect() also finds nothing LeJIT left at start.
 import gc, sys, weakref, threading
 LOG = []
 KEEP = []
@@ -69,7 +70,7 @@ def body(n):
     g0 = iter(())
     for i in range(n):
         l1 = [0.0 for j in range(3)]
-        T.append(('id#1', bool(l1) and id(l1[0]) == id(l1[-1])))
+        T.append(('id#1', bool(l1) and l1[0] == l1[-1]))
         pass
     return T
 
