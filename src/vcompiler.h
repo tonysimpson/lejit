@@ -552,10 +552,10 @@ EXTERNFN long
 direct_read_vinfo(vinfo_t *vi, char *data);
 EXTERNFN PyObject *
 direct_xobj_vinfo(vinfo_t *vi, char *data);
-/* Between psyco_direct_once_begin and _end, a virtual value whose built
-   object can change (direct_hands_off) is built once by
-   direct_xobj_vinfo, however many places, nested ones too, hold its
-   vinfo_t: a frame handed to ceval holds one object there. A begin
+/* Between psyco_direct_once_begin and _end, a virtual value is built
+   once by direct_xobj_vinfo, however many places, nested ones too, hold
+   its vinfo_t: a frame handed to ceval holds one object there, as an
+   inlined frame and its caller hold one tuple. A begin
    inside another's scope does nothing: what is built is kept until the
    outer one ends. psyco_direct_once_put gives 'vi' the object 'o' (borrowed),
    one a read built before. */
