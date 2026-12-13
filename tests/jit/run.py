@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Runs each case in tests/jit/cases/ (or DIR) plain and with LeJIT, in fresh
 processes. Results must match, the function must have been compiled, it
-mustn't leak, LeJIT's run must write nothing to stderr that the plain
+mustn't leak (keep more than LEAK_SLACK memory blocks more after the leak
+check's 100 rounds than the plain run keeps after its own, or than none
+where that run gave blocks back; child.py says when the rounds are run
+again), LeJIT's run must write nothing to stderr that the plain
 run doesn't, and it must leave no more objects of any type the gc tracks
 alive after the leak check's 100 rounds than the plain run. How many
 objects each run allocated in those rounds is measured, not checked: the
@@ -111,7 +114,8 @@ def run_child(modname, fname, calls, lejit_mode, warmup=9, env=None,
            '1' if clear_type_cache else '0',
            '1' if compiles_each_call else '0',
            # a release build has no counter, and the runs stay as they were
-           '0' if '--release' in sys.argv else '1']
+           '0' if '--release' in sys.argv else '1',
+           str(LEAK_SLACK)]
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
                          start_new_session=True)
     try:
@@ -243,10 +247,11 @@ def main():
             expected.pop()
             rounds = got.pop()[len('rounds: '):]
             made, object_counts, left = objects_compared(expected.pop(), got.pop())
-            leak_ref = int(expected.pop().split()[1])
+            leak_ref, repeats_ref = map(int, expected.pop().split()[1:])
             leak_lejit, repeats = map(int, got.pop().split()[1:])
-            if repeats:
-                repeated = 'code compiled during the rounds, so they were run %d times' % (repeats + 1)
+            if repeats or repeats_ref:
+                repeated = ('the rounds were run %d times (%d without LeJIT), as code '
+                            'compiled or the count of blocks moved' % (repeats + 1, repeats_ref + 1))
             results = got if release else got[:-1]
             if 'expected' in opts:
                 expected = ['ok ' + repr(r) for r in opts['expected']]
@@ -259,7 +264,9 @@ def main():
                     opts.get('freed') and
                     got[-1] == 'compiled: no (no entry point)'):
                 problem = got[-1]
-            elif leak_lejit - leak_ref > LEAK_SLACK and not opts.get('leaks'):
+            # what plain CPython kept in its last rounds is taken off;
+            # rounds where it gave blocks back count as none kept
+            elif leak_lejit - max(leak_ref, 0) > LEAK_SLACK and not opts.get('leaks'):
                 problem = 'leaks: %d more blocks after 100 extra rounds (%d without LeJIT)' % (
                     leak_lejit, leak_ref)
                 problem += '; blocks every 10 rounds, then collected: ' + rounds

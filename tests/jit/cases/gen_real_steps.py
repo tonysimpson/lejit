@@ -203,7 +203,10 @@ CASES = [
     ('from_c', [(2,)], {}),
     ('interpreted_yield_from', [(2,)], {}),
     ('awaits', [(2,)], {}),
-    ('with_asyncio', [(2,)], {}),
+    ('with_asyncio', [(2,)],
+     {'leaks': "on 3.13 and 3.15 what LeJIT's run keeps settles only over some "
+               '500 rounds (about 100, 80, 60, 50 blocks a 100 rounds), past '
+               "the leak check's repeats"}),
     ('freed_paused', [(2,)], {}),
     ('cycle_through_paused', [(2,)], {}),
     ('exception_seen', [(2,)], {}),
