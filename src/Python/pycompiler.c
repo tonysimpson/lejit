@@ -4838,23 +4838,21 @@ cimpl_call_exit(PyObject *exit_func, PyObject *exc, PyObject *val,
 }
 
 /* with on a virtual or compact instance: __enter__ and __exit__ of its
-   class, plain functions, so that it stays one. 1 with *res what
-   __enter__ returned and *exit __exit__ bound to mgr (a virtual method);
-   0 where CPython's code is to do it all, nothing having run yet; -1. */
+   class, plain functions, so that it stays one. 1 with *exit __exit__
+   bound to mgr (a virtual method) and *enter the __enter__ function
+   (borrowed); 0 where CPython's code is to do it all; -1. */
 static int
-with_enter_known(PsycoObject *po, vinfo_t *mgr, vinfo_t **exit, vinfo_t **res)
+with_methods_known(PsycoObject *po, vinfo_t *mgr, vinfo_t **exit,
+                   PyObject **enter)
 {
-    PyObject *enter, *exit_func;
+    PyObject *exit_func;
     vinfo_t *vf;
-    int r = PsycoInstance_ClassAttr(po, mgr, LE_SPECIAL_ENTER, &enter);
-    if (r <= 0 || enter == NULL || !PyFunction_Check(enter))
+    int r = PsycoInstance_ClassAttr(po, mgr, LE_SPECIAL_ENTER, enter);
+    if (r <= 0 || *enter == NULL || !PyFunction_Check(*enter))
         return r < 0 ? -1 : 0;
     r = PsycoInstance_ClassAttr(po, mgr, LE_SPECIAL_EXIT, &exit_func);
     if (r <= 0 || exit_func == NULL || !PyFunction_Check(exit_func))
         return r < 0 ? -1 : 0;
-    *res = psyco_call_special(po, enter, mgr, NULL);
-    if (*res == NULL)
-        return -1;
     Py_INCREF(exit_func);
     vf = vinfo_new(CompileTime_NewSk(sk_new((long)exit_func, SkFlagPyObj)));
     *exit = PsycoMethod_New(vf, mgr);
@@ -4862,8 +4860,39 @@ with_enter_known(PsycoObject *po, vinfo_t *mgr, vinfo_t **exit, vinfo_t **res)
     return 1;
 }
 
+/* the step on __enter__'s result: the with's block, where the version has
+   one, goes under it with its handler at 'handler' (-1: none) */
+static vinfo_t *
+with_entered(PsycoObject *po, vinfo_t *r, long handler, vinfo_t **saved,
+             bool inlined)
+{
+    (void)saved;
+    (void)inlined;
+    if (handler >= 0)
+        block_setup(po, SETUP_FINALLY, (int)handler, po->pr.stack_level);
+    return r;
+}
+
+/* mgr.__enter__(), the with's exit having replaced mgr on the stack, as
+   ceval's has while it runs. Its body may be inlined, returning into the
+   instruction's end (NULL with EInline), which pushes its result; the
+   with's block goes under the result (with_entered). */
+static vinfo_t *
+with_enter_call(PsycoObject *po, PyObject *enter, vinfo_t *mgr, int handler)
+{
+    struct inline_step_s step;
+    vinfo_t *r;
+    step.fn = with_entered;
+    step.no = handler;
+    step.nsaved = 0;
+    po->pr.inline_tail = LE_INLINE_CONT_OP; /* pops nothing */
+    r = psyco_call_with_step(po, enter, mgr, NULL, 0, &step, true);
+    po->pr.inline_tail = 0;
+    return r;
+}
+
 /* whether the with's __exit__ is a plain function known now, with its
-   self (with_enter_known's virtual method, or LOAD_SPECIAL's function
+   self (with_methods_known's virtual method, or LOAD_SPECIAL's function
    under its self, *self, NULL for none): *f the function, *self its self */
 static bool
 with_exit_known(vinfo_t *exit, vinfo_t **self, PyObject **f)
@@ -10507,12 +10536,17 @@ compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
            __enter__'s result goes over it */
         case BEFORE_WITH: {
             vinfo_array_t *array;
-            int known = with_enter_known(po, TOP(), &v, &x);
+            PyObject *enter;
+            int known = with_methods_known(po, TOP(), &v, &enter);
             if (known < 0)
                 break;
             if (known > 0) {
                 POP_DECREF();
                 PUSH(v);
+                x = with_enter_call(po, enter,
+                                    v->array->items[iMETHOD_IM_SELF], -1);
+                if (x == NULL)
+                    break;
                 PUSH(x);
                 goto fine;
             }
@@ -10660,15 +10694,18 @@ compile_blocks_and_exceptions(PsycoObject *po, int opcode, int oparg,
            under an EXCEPT_HANDLER block. */
         case SETUP_WITH: {
             vinfo_array_t *array;
-            int known = with_enter_known(po, TOP(), &v, &x);
+            PyObject *enter;
+            int known = with_methods_known(po, TOP(), &v, &enter);
             if (known < 0)
                 break;
             if (known > 0) {
                 POP_DECREF();
                 PUSH(v);
-                block_setup(po, SETUP_FINALLY,
-                            INSTR_OFFSET() + LE_JUMP_BYTES(oparg),
-                            STACK_LEVEL());
+                x = with_enter_call(po, enter,
+                                    v->array->items[iMETHOD_IM_SELF],
+                                    INSTR_OFFSET() + LE_JUMP_BYTES(oparg));
+                if (x == NULL)
+                    break;
                 PUSH(x);
                 goto fine;
             }
