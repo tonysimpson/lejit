@@ -330,6 +330,17 @@ words_copy(uintptr_t *to, const uintptr_t *from, Py_ssize_t n, int kind)
         memcpy(to, from, n * sizeof(uintptr_t));
 }
 
+/* what a block laid out by its own code gives (le_block_ops_t.refs) is
+   passed on to block_links' 'see' */
+static void (*ops_see)(uintptr_t, void *);
+static void *ops_arg;
+
+static void
+ops_give(PyObject *o)
+{
+    ops_see((uintptr_t)o, ops_arg);
+}
+
 /* each link block c holds, given to 'see': every word of an object
    part, tagged where it is one */
 static void
@@ -342,8 +353,12 @@ block_links(le_compact_t *c, void (*see)(uintptr_t, void *), void *arg)
     if (c->head & LE_COMPACT_TAG)
         return;
     l = LAYOUT_OF(c);
-    if (l->ops != NULL)
+    if (l->ops != NULL) {
+        ops_see = see;
+        ops_arg = arg;
+        l->ops->refs(c, ops_give);
         return;
+    }
     for (left = l->refs; left != 0; left &= left - 1)
         if (c->slots[__builtin_ctz(left)] != 0)
             see(c->slots[__builtin_ctz(left)], arg);
