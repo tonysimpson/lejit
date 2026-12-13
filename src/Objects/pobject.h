@@ -900,6 +900,10 @@ EXTERNFN vinfo_t *
 PsycoCompact_ValueTaken(PsycoObject *po, vinfo_t *w);
 EXTERNFN bool
 PsycoCompact_Ready(PsycoObject *po, vinfo_t *v);
+/* item i of virtual v, about to be made compact, put in the form its
+   block stores it (ptupleobject.h:PsycoTuple_StoredForm); borrowed */
+EXTERNFN vinfo_t *
+PsycoCompact_StoredItem(PsycoObject *po, vinfo_t *v, int i);
 EXTERNFN vinfo_t *
 PsycoCompact_Word(PsycoObject *po, vinfo_t *v);
 EXTERNFN bool

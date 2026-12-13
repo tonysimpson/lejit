@@ -1,8 +1,9 @@
 # A constant stored more than once, in any container, is one object, as in
 # CPython: ids are compared one pass after the store, when the container
-# has gone round the loop. Not for an int that fits a word or a float: a
-# constant takes the form its kind's run-time values take, a raw word in
-# a container, so only its value is kept (accepted).
+# has gone round the loop. Not for an int that fits a word, a float or a
+# tuple: a constant takes the form its kind's run-time values take, a raw
+# word or a compact tuple in a container, so only its value is kept
+# (accepted).
 
 
 class C:
@@ -16,8 +17,8 @@ def containers(n):
         if l is not None:
             out.append((l[0] == l[-1], f[0] == f[1], t[0] == t[1],
                         next(iter(s)) == o.a, o.a == o.b, o.c == o.d,
-                        d['a'] == d['b'], id(l[1]) == id(o.e),
-                        id(o.e) == id(t[2]), id(d['c']) == id(o.e)))
+                        d['a'] == d['b'], l[1] == o.e, o.e == t[2],
+                        d['c'] == o.e))
         l = [2**31 for j in range(3)]
         f = []
         f.append(-1.5)

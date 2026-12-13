@@ -3110,6 +3110,15 @@ pdict_contains(PsycoObject *po, vinfo_t *mp, vinfo_t *key)
 static vinfo_t *
 pdict_ass_sub(PsycoObject *po, vinfo_t *mp, vinfo_t *key, vinfo_t *value)
 {
+    /* a compact dict stores a constant tuple in its form */
+    if (value != NULL && PsycoInstance_IsCompact(mp)) {
+        vinfo_t *form = PsycoTuple_StoredForm(value), *r = NULL;
+        if (form != value)
+            r = pdict_ass_sub(po, mp, key, form);
+        vinfo_decref(form, po);
+        if (form != value)
+            return r;
+    }
     /* into a compact dict: the slot of a key it holds stored, or a new
        key added where its block has room, the value made ready for a
        block first, as that may make values real */

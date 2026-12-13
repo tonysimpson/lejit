@@ -3,7 +3,8 @@
 # holding None, ints, floats and complex numbers, with other constants
 # (returned as objects) at the same call site, more kinds there than it
 # compiles for, the same object every time (as CPython's constant is),
-# held by the caller, returned to C (map, sort keys), and through
+# held by the caller (in a list: an equal tuple, as a constant tuple
+# stored in a container is), returned to C (map, sort keys), and through
 # recursion. Each callee but stats is called, not inlined.
 
 from not_inlined import not_inlined
@@ -62,7 +63,7 @@ def held(n):
     out = []
     for i in range(n):
         out.append(empty_stats(None))
-    return len(out), len(set(map(id, out)))
+    return len(out), all(t == (0, 0.0, 0) for t in out), type(out[-1])
 
 
 def from_c(n):
