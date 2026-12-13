@@ -221,17 +221,24 @@ struct le_returns_s;
 /* A call of the compiled code at 'codebuf', whose code object's return
    contexts are 'returns' (returns.h). 'through_c' as
    psyco_c_level_leave's; 'vfunc' is the function called, or NULL, which
-   the call's record keeps (frames.h:le_call_record_t) */
+   the call's record keeps (frames.h:le_call_record_t). Where 'writes'
+   isn't NULL, *writes is set to what the callee wrote into the virtual
+   instances the call shares, received with its value
+   (pobject.h:PsycoInstance_Writes), or NULL. */
 EXTERNFN vinfo_t *
 psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
                  struct le_returns_s *returns, Source argsources[],
-                 int argcount, int through_c, vinfo_t *vfunc);
+                 int argcount, int through_c, vinfo_t *vfunc,
+                 vinfo_t **writes);
 /* A return of 'retval' (x64/iencoding.c): its context in the code
    object's table (returns.h), numbered if new, and what goes in RAX in
    *retsource. A shape's parts are loaded into their registers, each
    object part owned by the caller, and a compact instance's block goes
    with the count the frame owned; an object is computed and its
-   reference given. -1 on an error. */
+   reference given. What the frame wrote into the virtual instances its
+   caller shares with it (pycheader.h:INDEX_LOC_SHARED) goes in the
+   context too, or, where it can't, they are made compact. -1 on an
+   error. */
 EXTERNFN int
 psyco_return_context(PsycoObject *po, vinfo_t *retval, Source *retsource);
 /* fills a compiled call's return site (returns.h) as the call is

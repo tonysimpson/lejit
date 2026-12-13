@@ -2038,6 +2038,9 @@ struct shared_instances_s {
     /* the identity word's stack depth, where this frame pushed it; -1 for
        one it passes on, shared by an outer frame */
     int word[MAX_SHARED_INSTANCES];
+    /* what this frame knew of its writes into each, the callee given
+       none (PsycoInstance_ShareWritten) */
+    long written[MAX_SHARED_INSTANCES];
 };
 
 /* Each virtual instance in 'a', at any depth, given to the callee as its
@@ -2077,6 +2080,7 @@ share_instances(PsycoObject *po, vinfo_array_t *a,
                 PsycoInstance_Share(vi, vinfo_new(RunTime_NewStack(
                                             po->stack_depth, false, false)));
             }
+            sh->written[sh->n] = PsycoInstance_ShareWritten(po, vi, sh->n);
             vinfo_incref(vi);
             sh->v[sh->n++] = vi;
         }
@@ -2087,16 +2091,22 @@ share_instances(PsycoObject *po, vinfo_array_t *a,
 }
 
 /* After the call, on its error path too: each instance it shared taken
-   back from its word (PsycoInstance_Take) */
+   back from its word, with the fields the call wrote, 'writes' as
+   PsycoInstance_Writes gives them (PsycoInstance_Take) */
 static bool
-take_instances(PsycoObject *po, struct shared_instances_s *sh, bool emit)
+take_instances(PsycoObject *po, struct shared_instances_s *sh, bool emit,
+               vinfo_t *writes)
 {
     bool ok = true;
     while (sh->n > 0) {
-        sh->n--;
+        vinfo_t *v = sh->v[--sh->n];
         if (emit && ok)
-            ok = PsycoInstance_Take(po, sh->v[sh->n], sh->word[sh->n]);
-        vinfo_decref(sh->v[sh->n], po);
+            ok = PsycoInstance_Take(
+                po, v, sh->word[sh->n], sh->written[sh->n],
+                writes != NULL && sh->n < writes->array->count
+                    ? writes->array->items[sh->n]
+                    : NULL);
+        vinfo_decref(v, po);
     }
     return ok;
 }
@@ -2541,6 +2551,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
                               co->co_kwonlyargcount]
                 : NULL;
         struct shared_instances_s shi;
+        vinfo_t *writes = NULL;
         int held = 0, k;
         shi.n = 0;
         /* the **kwargs dict the binding made virtual is made real: the
@@ -2578,7 +2589,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
             for (k = 0; k < shi.n; k++)
                 if (shi.word[k] >= 0 && PsycoInstance_IsShared(shi.v[k]))
                     PsycoInstance_Unshare(po, shi.v[k]);
-            take_instances(po, &shi, false);
+            take_instances(po, &shi, false, NULL);
             psyco_c_level_leave(po, through_c);
             array_delete(fncall.inputvinfos, po);
             vinfo_decref(vbuiltins, po);
@@ -2591,7 +2602,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
                 PsycoTuple_Unshare(po, shared[nshared].v, NULL);
                 vinfo_decref(shared[nshared].v, po);
             }
-            take_instances(po, &shi, false);
+            take_instances(po, &shi, false, NULL);
             psyco_c_level_leave(po, through_c);
             array_delete(fncall.inputvinfos, po);
             vinfo_decref(vbuiltins, po);
@@ -2599,7 +2610,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         }
         mypo = psyco_build_frame(po, &fncall, recursion, &sources);
         if (mypo == NULL) {
-            take_instances(po, &shi, false);
+            take_instances(po, &shi, false, NULL);
             psyco_c_level_leave(po, through_c);
             goto pyerr;
         }
@@ -2623,7 +2634,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         /* get the run-time argument sources and push them on the stack
            and write the actual CALL */
         result = psyco_call_psyco(po, codebuf, le_returns_of(co), sources,
-                                  argcount, through_c, vfunc);
+                                  argcount, through_c, vfunc, &writes);
         while (po->call_nowned > 0) {
             vinfo_t *w = po->call_owned[(int)--po->call_nowned];
             w->source = remove_rtref(w->source);
@@ -2639,10 +2650,12 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
            compiled for each way the callee returns (psyco_call_psyco) */
         if (!take_instances(po, &shi,
                             result != NULL || (PycException_Occurred(po) &&
-                                               PycException_IsPython(po)))) {
+                                               PycException_IsPython(po)),
+                            writes)) {
             vinfo_xdecref(result, po);
             result = NULL;
         }
+        vinfo_xdecref(writes, po);
         take_shared_tuples(po, shared, nshared);
     }
     vinfo_decref(vbuiltins, po);
@@ -2921,7 +2934,7 @@ psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, vinfo_t *acc)
             codebuf = compile_callee(mypo, co);
             po->call_coro = 1;
             result = psyco_call_psyco(po, codebuf, le_returns_of(co), sources,
-                                      argcount, LE_C_NONE, vfunc);
+                                      argcount, LE_C_NONE, vfunc, NULL);
             po->call_coro = 0;
             PyMem_FREE(sources);
             if (result != NULL && held &&

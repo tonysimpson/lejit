@@ -4,6 +4,7 @@
 # only an AttributeError giving False; del unsets the attribute, or raises
 # CPython's AttributeError; dir lists the attributes and the class's names,
 # or calls the class's __dir__. Anything else is CPython's own.
+import sys
 
 
 class Manager:
@@ -180,6 +181,59 @@ def with_compact(n):
                 if i % 2:
                     raise KeyError(i)
     return out
+
+
+class Bare:
+    def __init__(self, i):
+        self.i = i
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, tp, value, tb):
+        return False
+
+
+def _made_real():
+    lejit = sys.modules.get('lejit')
+    if lejit is None or not lejit._started:
+        return 0
+    return lejit._core._stats()['blocks_real']
+
+
+def with_nothing_made_real(n):
+    # __enter__'s body is inlined, so the manager stays virtual; counted
+    # in the second loop, once the code is compiled
+    out = []
+    for rounds in range(2):
+        before = _made_real()
+        for i in range(n):
+            with Bare(i) as b:
+                out.append(b.i)
+        made = _made_real() - before
+    return out, made
+
+
+class EnterRaises(Manager):
+    def __enter__(self):
+        self.log.append(('enter', self.i))
+        if self.i % 2:
+            raise KeyError(self.i)
+        return self
+
+
+def with_enter_raises(n):
+    # an exception from __enter__ is raised before the block: its
+    # __exit__ isn't called
+    log = []
+    out = []
+    for i in range(n):
+        try:
+            with EnterRaises(i, log, suppress=True) as m:
+                out.append(m.i)
+        except KeyError as e:
+            out.append(('caught', str(e)))
+    return out, log
 
 
 class Prop:
@@ -396,6 +450,9 @@ CASES = [
     ('with_not_function', [(3,)], {}),
     ('with_on_instance_ignored', [(3,)], {}),
     ('with_compact', [(8,)], {}),
+    ('with_nothing_made_real', [(50,)],
+     {'checked': 'reads lejit._core._stats'}),
+    ('with_enter_raises', [(5,)], {}),
     ('hasattr_cases', [(4,)], {}),
     ('hasattr_compact', [(8,)], {}),
     ('del_cases', [(4,)], {}),

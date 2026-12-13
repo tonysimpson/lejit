@@ -987,12 +987,23 @@ helper:
    - [iINST_ROOM] the home's slots, known, or NULL;
    - [iINST_WORD] while it is passed into a compiled call that isn't
      inlined (psyfunc.c:share_instances), the address of its identity
-     word, run-time, else NULL. Every frame of the call sees the same
-     fields and none writes them: the first that needs the object (a
-     store, an escape, a call that may run Python) makes it compact
+     word, run-time, else NULL. Every frame of the call is given the
+     same fields: the first that needs the object (a store it can't keep
+     in its fields, an escape, a call that may run Python) makes it compact
      through the word (instance_compact), whose block the others take
      after their calls (PsycoInstance_Take). The frame that pushed the
      word owns its count;
+   - [iINST_WRITTEN] while it is shared, fixed: its index among the
+     instances the call shares (psyfunc.c:share_instances) << 16, and the
+     slots this frame has written since it was given it, a bit mask. A
+     store into a slot already set writes the field here, in this frame
+     alone; the frame's holder (pycheader.h:INDEX_LOC_SHARED) keeps it
+     at its index from then on, and the frame's return gives the new
+     values back to its caller in its return context
+     (PsycoInstance_Writes, x64/iencoding.c:return_context), which takes
+     them into its own fields (PsycoInstance_Take). Any other store, and
+     an escape, makes it compact through the word, with the fields as
+     this frame has them. NULL while it isn't shared;
    - then one field per slot of the class's layout (layout_slot): the
      fixed 0 while the attribute is known not set, a run-time value that
      may be NULL (RunTime_MaybeNull) where it is set on some paths only
@@ -1013,7 +1024,8 @@ static source_virtual_t psyco_computed_instance;
 #define iINST_HOME (iOB_TYPE + 4)
 #define iINST_ROOM (iOB_TYPE + 5)
 #define iINST_WORD (iOB_TYPE + 6)
-#define iINST_SLOTS (iOB_TYPE + 7)
+#define iINST_WRITTEN (iOB_TYPE + 7)
+#define iINST_SLOTS (iOB_TYPE + 8)
 #define INST_SLOTS_MAX 16 /* the order packs a slot in 4 bits */
 #define INST_SLOT(v, s) ((v)->array->items[iINST_SLOTS + (s)])
 #define NW_INSTANCES 4
@@ -3747,6 +3759,95 @@ instance_has(PsycoObject *po, vinfo_t *o, PyObject *name)
     return present ? s : -1;
 }
 
+#define WRITTEN_MASK 0xffff
+#define WRITTEN_INDEX 16
+
+/* shared virtual instance v's iINST_WRITTEN, -1 for none */
+static long
+instance_written_word(vinfo_t *v)
+{
+    vinfo_t *m = v->array->items[iINST_WRITTEN];
+    return m != NULL ? CompileTime_Get(m->source)->value : -1;
+}
+
+/* the slots shared virtual instance v was written in by this frame */
+static int
+instance_written_mask(vinfo_t *v)
+{
+    long w = instance_written_word(v);
+    return w < 0 ? 0 : (int)(w & WRITTEN_MASK);
+}
+
+static void
+instance_set_written(PsycoObject *po, vinfo_t *v, long word)
+{
+    vinfo_setitem(po, v, iINST_WRITTEN,
+                  vinfo_new(CompileTime_NewSk(sk_new(word, SkFlagFixed))));
+}
+
+/* the machine frame's holder of the shared instances it wrote */
+static vinfo_t **
+holder_of(PsycoObject *po)
+{
+    return &psyco_level_vlocals(po, 0)[INDEX_LOC_SHARED];
+}
+
+/* written shared virtual instance v kept by the machine frame's holder,
+   at its index */
+static void
+holder_keep(PsycoObject *po, vinfo_t *v)
+{
+    vinfo_t **h = holder_of(po);
+    int i = (int)(instance_written_word(v) >> WRITTEN_INDEX);
+    if (*h == NULL) {
+        *h = vinfo_new(SOURCE_NOT_IMPORTANT);
+        (*h)->array = array_new(i + 1);
+    }
+    else if ((*h)->array->count <= i)
+        vinfo_array_grow(*h, i + 1);
+    if ((*h)->array->items[i] == NULL) {
+        vinfo_incref(v);
+        (*h)->array->items[i] = v;
+    }
+}
+
+/* shared virtual instance v, no longer virtual, out of the holder,
+   unless the holder's is its last reference, which the frame's exit lets
+   go of: whoever is making it compact or real is still using it */
+static void
+holder_drop(PsycoObject *po, vinfo_t *v, long word)
+{
+    vinfo_t *h = *holder_of(po);
+    int i = (int)(word >> WRITTEN_INDEX);
+    if (word >= 0 && h != NULL && i < h->array->count &&
+        h->array->items[i] == v && v->refcount > 1)
+        vinfo_setitem(po, h, i, NULL);
+}
+
+/* slot s of shared virtual instance v written by this frame */
+static void
+instance_written(PsycoObject *po, vinfo_t *v, int s)
+{
+    instance_set_written(po, v, instance_written_word(v) | (1L << s));
+    holder_keep(po, v);
+}
+
+/* whether a store of 'name' into shared virtual instance 'obj' can be
+   kept in this frame's fields: into a slot set on every path, which
+   leaves its order and its slots as the caller has them. A replay reads
+   the slot the compile found. */
+static bool
+shared_writes_at(PsycoObject *po, vinfo_t *obj, PyObject *name)
+{
+    int s = layout_find(instance_type(obj), name);
+    vinfo_t *f;
+    LE_LOG_READ(po, s, 0);
+    if (s < 0 || s >= instance_nslots(obj) || instance_unset(obj, s))
+        return false;
+    f = INST_SLOT(obj, s);
+    return !(is_runtime(f->source) && is_maybe_null(f->source));
+}
+
 /* del o.name of virtual instance 'o', set in slot s: it leaves the order,
    as a key deleted from its dict */
 static bool
@@ -3873,8 +3974,13 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
     hook = !generic_only && psyco_slot_tp_setattro != NULL &&
            kind == (void *)psyco_slot_tp_setattro;
     /* an instance a call shares is the same object in every frame of it:
-       a store makes it compact through its word first */
-    if (PsycoInstance_IsShared(obj) && !instance_compact(po, obj))
+       a store into an attribute it has on every path is kept in this
+       frame's fields, for its return to give back; any other makes it
+       compact through its word first */
+    if (PsycoInstance_IsShared(obj) &&
+        !(v != NULL && kind == (void *)cimpl_instance_dict_set &&
+          !PsycoInstance_IsVirtual(v) && shared_writes_at(po, obj, name)) &&
+        !instance_compact(po, obj))
         return false;
     /* before the guard is chosen, as generic_getattr's: taken back; or,
        one whose home has no slot for the name, written back, to be stored
@@ -4014,9 +4120,15 @@ heap_setattr(PsycoObject *po, vinfo_t *obj, PyTypeObject *tp, PyObject *name,
                         (long)name, v);
         return r != NULL;
     }
-    if (PsycoInstance_IsVirtual(obj))
-        return v != NULL ? instance_set(po, obj, slot, v)
-                         : instance_delete(po, obj, slot);
+    if (PsycoInstance_IsVirtual(obj)) {
+        if (v == NULL)
+            return instance_delete(po, obj, slot);
+        if (!instance_set(po, obj, slot, v))
+            return false;
+        if (PsycoInstance_IsShared(obj))
+            instance_written(po, obj, slot);
+        return true;
+    }
     if (PsycoInstance_IsCompact(obj))
         return (v != NULL ? compact_store(po, obj, name, slot, v)
                           : compact_delete(po, obj, name, slot)) == 0;
@@ -4985,7 +5097,10 @@ instance_compact(PsycoObject *po, vinfo_t *v)
         if (block == NULL)
             return false;
         if (instance_word(v) != NULL) {
+            long written = instance_written_word(v);
             int r = word_takes(po, v, block);
+            if (r >= 0)
+                holder_drop(po, v, written);
             if (r <= 0)
                 return r == 0;
         }
@@ -5507,6 +5622,78 @@ void
 PsycoInstance_Unshare(PsycoObject *po, vinfo_t *v)
 {
     vinfo_setitem(po, v, iINST_WORD, NULL);
+    vinfo_setitem(po, v, iINST_WRITTEN, NULL);
+}
+
+DEFINEFN
+long
+PsycoInstance_ShareWritten(PsycoObject *po, vinfo_t *v, int index)
+{
+    long word = instance_written_word(v);
+    instance_set_written(po, v, (long)index << WRITTEN_INDEX);
+    return word;
+}
+
+DEFINEFN
+bool
+PsycoInstance_WritesCompact(PsycoObject *po, vinfo_t *holder)
+{
+    int i;
+    if (holder == NULL)
+        return true;
+    for (i = 0; i < holder->array->count; i++) {
+        vinfo_t *v = holder->array->items[i];
+        if (v != NULL && PsycoInstance_IsShared(v) &&
+            instance_written_mask(v) != 0 && !instance_compact(po, v))
+            return false;
+    }
+    return true;
+}
+
+DEFINEFN
+int
+PsycoInstance_Writes(PsycoObject *po, vinfo_t *holder, vinfo_t **out)
+{
+    vinfo_t *ws = NULL;
+    int i, s;
+    *out = NULL;
+    if (holder == NULL)
+        return 0;
+    for (i = 0; i < holder->array->count; i++) {
+        vinfo_t *v = holder->array->items[i], *fs;
+        int mask;
+        vinfo_array_t *values;
+        if (v == NULL || !PsycoInstance_IsShared(v) ||
+            (mask = instance_written_mask(v)) == 0)
+            continue;
+        /* values that hold virtual instances go compact, as a returned
+           value's do (PsycoInstance_ReturnCompact) */
+        values = array_new(instance_nslots(v));
+        for (s = 0; s < values->count; s++)
+            if (mask & (1 << s)) {
+                vinfo_incref(INST_SLOT(v, s));
+                values->items[s] = INST_SLOT(v, s);
+            }
+        if (PsycoInstance_MakeCompact(po, values) < 0) {
+            array_delete(values, po);
+            vinfo_xdecref(ws, po);
+            return -1;
+        }
+        /* still shared and written: a value may have held it */
+        if (!PsycoInstance_IsShared(v) || instance_written_mask(v) == 0) {
+            array_delete(values, po);
+            continue;
+        }
+        fs = vinfo_new(SOURCE_NOT_IMPORTANT);
+        fs->array = values;
+        if (ws == NULL) {
+            ws = vinfo_new(SOURCE_NOT_IMPORTANT);
+            ws->array = array_new(holder->array->count);
+        }
+        ws->array->items[i] = fs;
+    }
+    *out = ws;
+    return ws != NULL;
 }
 
 DEFINEFN
@@ -5520,8 +5707,10 @@ PsycoInstance_WordOwned(int word)
 
 DEFINEFN
 bool
-PsycoInstance_Take(PsycoObject *po, vinfo_t *v, int word)
+PsycoInstance_Take(PsycoObject *po, vinfo_t *v, int word, long saved,
+                   vinfo_t *written)
 {
+    int s, mask = 0;
     vinfo_t *w;
     condition_code_t cc;
     if (!PsycoInstance_IsShared(v)) {
@@ -5550,6 +5739,8 @@ PsycoInstance_Take(PsycoObject *po, vinfo_t *v, int word)
     if (runtime_condition_f(po, cc)) {
         /* a frame of the call made it compact; where this frame pushed
            the word, the word's count goes after */
+        if (word < 0)
+            holder_drop(po, v, saved);
         if (!word_real(po, v))
             return false;
         if (word >= 0) {
@@ -5559,8 +5750,24 @@ PsycoInstance_Take(PsycoObject *po, vinfo_t *v, int word)
         }
         return true;
     }
+    /* the fields the call wrote, as they were when it returned */
+    for (s = 0; written != NULL && s < written->array->count; s++) {
+        vinfo_t *f = written->array->items[s];
+        if (f == NULL)
+            continue;
+        psyco_assert(s < instance_nslots(v) && !instance_unset(v, s));
+        vinfo_incref(f);
+        vinfo_setitem(po, v, iINST_SLOTS + s, f);
+        mask |= 1 << s;
+    }
     if (word >= 0)
         PsycoInstance_Unshare(po, v);
+    else {
+        /* passed on: shared still with the frame that pushed the word */
+        instance_set_written(po, v, saved | mask);
+        if ((saved | mask) & WRITTEN_MASK)
+            holder_keep(po, v);
+    }
     /* the callee may have grown or replaced the class keys */
     vinfo_setitem(po, v, iINST_KEYS, NULL);
     vinfo_setitem(po, v, iINST_KEYS_AT, NULL);
