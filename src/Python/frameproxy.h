@@ -73,14 +73,15 @@ le_proxy_sweep(void);
    le_proxy_place_running: whether that compiled frame still runs (or
    waits to go on in ceval). le_proxy_place_hand_off: it goes on in ceval
    after the call it waits in, or as its paused body is next resumed,
-   where it can. le_proxy_place_value: the virtual value a proxy names, a
+   where it can, -1 with MemoryError if there's no memory for it.
+   le_proxy_place_value: the virtual value a proxy names, a
    new reference: with 'real', made real, written to its local and the
    frame handed off; else a view of it built for the reader, its compact
    and changing parts given as proxies. NULL with no exception where the
    frame has gone, or the value with it. */
 EXTERNFN bool
 le_proxy_place_running(const le_proxy_place_t *place);
-EXTERNFN void
+EXTERNFN int
 le_proxy_place_hand_off(const le_proxy_place_t *place);
 EXTERNFN PyObject *
 le_proxy_place_value(const le_proxy_place_t *place, int local,
