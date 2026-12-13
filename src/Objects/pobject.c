@@ -1015,7 +1015,9 @@ helper:
    Every call that may run Python makes them compact
    (PsycoInstance_MakeCompact) or real (PsycoInstance_MakeReal) first, but
    a free: a __del__ it runs may read the frame, whose record gives them
-   (direct_compute_instance). A return makes them compact. */
+   (direct_compute_instance). A return from a compiled call that isn't
+   inlined gives them back in their parts where its context can carry
+   them (x64/iencoding.c:vr_walk), else compact. */
 static source_virtual_t psyco_computed_instance;
 #define iINST_KEYS (iOB_TYPE + 1)
 #define iINST_KEYS_AT (iOB_TYPE + 2)
@@ -4769,6 +4771,32 @@ slot_kind(PsycoObject *po, vinfo_t *v, vinfo_t **pw)
     return LE_SLOT_OBJECT;
 }
 
+DEFINEFN
+bool
+PsycoInstance_ReturnFields(PsycoObject *po, vinfo_t *v)
+{
+    int s;
+    for (s = 0; s < instance_nslots(v); s++) {
+        vinfo_t *f = INST_SLOT(v, s), *word;
+        int kind;
+        if (instance_unset(v, s) || !is_compiletime(f->source))
+            continue;
+        kind = slot_kind(po, f, &word);
+        if (kind < 0)
+            return false;
+        if (word == NULL)
+            continue;
+        if (kind == LE_SLOT_INT)
+            vinfo_setitem(po, v, iINST_SLOTS + s, PsycoLong_FROM_WORD(word));
+        else if (kind == LE_SLOT_FLOAT)
+            vinfo_setitem(po, v, iINST_SLOTS + s,
+                          PsycoFloat_FROM_DOUBLE(word));
+        else
+            vinfo_decref(word, po);
+    }
+    return true;
+}
+
 /* le_class_format, which a store may change after this compile: a
    replay reads what the compile read (LE_LOG_READ) */
 static int
@@ -5561,6 +5589,27 @@ PsycoInstance_Shareable(vinfo_t *v)
     return PsycoInstance_IsVirtual(v) && instance_word(v) == NULL &&
            instance_home(v) == NULL &&
            le_standin_builtin((PyObject *)instance_type(v)) == NULL;
+}
+
+DEFINEFN
+int
+PsycoInstance_SharedIndex(vinfo_t *v)
+{
+    long w;
+    if (!PsycoInstance_IsShared(v))
+        return -1;
+    w = instance_written_word(v);
+    return w < 0 ? -1 : (int)(w >> WRITTEN_INDEX);
+}
+
+/* the class keys are learnt again, as after a call (PsycoInstance_Take) */
+DEFINEFN
+int
+PsycoInstance_ReturnedItem(int i)
+{
+    if (i == iOB_TYPE || i == iINST_ORDER)
+        return LE_INSTANCE_ITEM_KNOWN;
+    return i < iINST_SLOTS ? LE_INSTANCE_ITEM_NONE : LE_INSTANCE_ITEM_FIELD;
 }
 
 DEFINEFN

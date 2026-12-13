@@ -1137,15 +1137,17 @@ xmm_spill_args(PsycoObject *po, code_t *code, Source argsources[],
 }
 
 static vinfo_t *
-return_received(PsycoObject *po, le_returns_t *t, int k, vinfo_t **writes);
+return_received(PsycoObject *po, le_returns_t *t, int k,
+                vinfo_t *const *shared, int nshared, vinfo_t **writes);
 static int
-return_context(PsycoObject *po, vinfo_t *retval, Source *retsource,
-               bool lives);
+return_context(PsycoObject *po, vinfo_t *retval, Source *retsource, bool lives,
+               bool instances);
 DEFINEFN
 vinfo_t *
 psyco_call_psyco(PsycoObject *po, CodeBufferObject *codebuf,
                  le_returns_t *returns, Source argsources[], int argcount,
-                 int through_c, vinfo_t *vfunc, vinfo_t **writes)
+                 int through_c, vinfo_t *vfunc, vinfo_t *const *shared,
+                 int nshared, vinfo_t **writes)
 {
     vinfo_t *written = NULL;
     /* this is a simplified version of psyco_generic_call() which
@@ -1296,7 +1298,7 @@ call:
     }
     /* leave the depth counted by the caller (psyco_call_pyfunc), with the
        result received */
-    vresult = return_received(po, returns, context, &written);
+    vresult = return_received(po, returns, context, shared, nshared, &written);
     if (!psyco_c_level_leave(po, through_c)) {
         vinfo_decref(vresult, po);
         vinfo_xdecref(written, po);
@@ -1462,7 +1464,7 @@ psyco_gen_yield(PsycoObject *po, vinfo_t *vvalue, vinfo_t **sent,
             k = LE_GEN_AWAIT_PAUSE;
         }
         else
-            k = return_context(po, vvalue, &s, true);
+            k = return_context(po, vvalue, &s, true, false);
         if (k < 0)
             return -1;
         /* context 0 is an object, made there (le_returns_of) */
@@ -1758,7 +1760,7 @@ call:
     if (*context == LE_GEN_AWAIT_PAUSE)
         return run_time_result(po, CfReturnTypePtr);
     if (*context != 0)
-        return return_received(po, returns, *context, NULL);
+        return return_received(po, returns, *context, NULL, 0, NULL);
     return run_time_result(po, CfReturnTypePtr);
 }
 
@@ -2305,23 +2307,26 @@ psyco_int32_below_in(PsycoObject *po, vinfo_t *vbase, long offset, long value)
    and the caller's code after the call is compiled for its shape. A
    virtual met twice in one value is refused, as making it once is what
    shows its identity. A shape names no object but static ones, a compact
-   instance's class and lasting constants, which the code returning it
-   and each caller's code compiled for it hold. A part that is a float's
-   double goes in an XMM register, as C returns doubles: the parts in
-   order, the general ones in le_return_regs and the doubles in XMM0 on
-   (iencoding.h:LE_RETURN_SLOTS). */
+   or virtual instance's class and lasting constants, which the code
+   returning it and each caller's code compiled for it hold. A part that
+   is a float's double goes in an XMM register, as C returns doubles: the
+   parts in order, the general ones in le_return_regs and the doubles in
+   XMM0 on (iencoding.h:LE_RETURN_SLOTS). */
 DEFINEVAR const reg_t le_return_regs[LE_RETURN_PARTS] = {
     REG_X64_RDX, REG_X64_RCX, REG_X64_RSI,
     REG_X64_RDI, REG_X64_R8,  REG_X64_R9};
 
-#define VR_NODES 24
+#define VR_NODES 64
 /* how deep virtuals may nest in a returned value */
 #define VR_DEPTH 3
 #define VR_NONE 0
 #define VR_CONST 1   /* value, and the constant's SkFlag... */
 #define VR_PART 2    /* part number, VR_OBJ | VR_NONNEG */
 #define VR_VIRTUAL 3 /* source_virtual_t, item count */
-#define VR_OBJ 1     /* the part is an object; the caller owns it */
+/* a virtual instance the call shares, returned as itself: its index
+   among them (pobject.h:PsycoInstance_SharedIndex) */
+#define VR_SHARED 5
+#define VR_OBJ 1 /* the part is an object; the caller owns it */
 #define VR_NONNEG 2
 /* with VR_OBJ: the part is a compact block's word, whose count the
    caller owns (compact.h:le_block_type) */
@@ -2343,7 +2348,7 @@ struct le_return_shape_s {
        tuple its items, each a part number or ~ a static object */
     int fast, nfast;
     long fastitems[LE_RETURN_PARTS];
-    bool compact; /* it holds a compact instance */
+    bool compact; /* it holds a compact or virtual instance */
 };
 #define VRF_NONE 0
 #define VRF_LONG 1 /* fastitems[0] the part holding the value */
@@ -2360,6 +2365,10 @@ struct vr_walk {
     vinfo_t *virtuals[VR_NODES];
     int nvirtuals;
     bool compact;
+    /* virtual instances may go in their parts: a function's return */
+    bool instances;
+    /* the value holds one (returns_shape) */
+    bool instance;
 };
 
 /* an object a shape may name: one that lives for good */
@@ -2487,9 +2496,25 @@ vr_walk(struct vr_walk *w, vinfo_t *vi, bool obj, int level)
             source_virtual_t *sv = VirtualTime_Get(vi->source);
             int i, n = vi->array->count;
             bool compact = PsycoInstance_IsCompact(vi);
+            bool instance = PsycoInstance_IsVirtual(vi);
+            if (instance) {
+                int shared;
+                if (!w->instances)
+                    return false;
+                /* the caller's own object, which it takes after the call
+                   with what the callee wrote into it */
+                w->instance = true;
+                shared = PsycoInstance_SharedIndex(vi);
+                if (shared >= 0) {
+                    w->compact = true;
+                    return vr_add(w, VR_SHARED, shared, 0);
+                }
+                if (!PsycoInstance_Shareable(vi))
+                    return false;
+            }
             /* a shared tuple's identity may already be held by a caller */
-            if (sv->direct_compute_fn == NULL || sv->direct_hands_off ||
-                level >= VR_DEPTH ||
+            if (sv->direct_compute_fn == NULL ||
+                (sv->direct_hands_off && !instance) || level >= VR_DEPTH ||
                 psyco_vsource_cc(vi->source) != CC_ALWAYS_FALSE ||
                 psyco_frame_word_index(vi) >= 0 || PsycoTuple_IsShared(vi))
                 return false;
@@ -2501,11 +2526,28 @@ vr_walk(struct vr_walk *w, vinfo_t *vi, bool obj, int level)
             w->virtuals[w->nvirtuals++] = vi;
             if (!vr_add(w, VR_VIRTUAL, (long)sv, n))
                 return false;
-            w->compact |= compact;
+            w->compact |= compact || instance;
             for (i = 0; i < n; i++) {
                 long mask = sv->pyobject_mask;
                 bool o = i < LONG_BIT - 1 ? (mask >> i) & 1 : mask < 0;
                 vinfo_t *item = vi->array->items[i];
+                if (instance) {
+                    int how = PsycoInstance_ReturnedItem(i);
+                    if (how == LE_INSTANCE_ITEM_NONE) {
+                        if (!vr_add(w, VR_NONE, 0, 0))
+                            return false;
+                        continue;
+                    }
+                    if (how == LE_INSTANCE_ITEM_KNOWN) {
+                        source_known_t *sk = CompileTime_Get(item->source);
+                        psyco_assert(is_compiletime(item->source));
+                        if (!vr_add(w, VR_CONST, sk->value,
+                                    sk->refcount1_flags & SkFlagMask))
+                            return false;
+                        continue;
+                    }
+                    o = true;
+                }
                 if (compact && i == iCOMPACT_BLOCK) {
                     if (!is_runtime(item->source))
                         return false;
@@ -2584,9 +2626,10 @@ vr_writes(struct vr_walk *w, vinfo_t *writes)
     return true;
 }
 
-/* whether shape sh carries writes after its value (vr_writes) */
+/* whether shape sh holds an instance the call shares (VR_SHARED) or
+   carries writes after its value (vr_writes) */
 static bool
-shape_writes(const le_return_shape_t *sh)
+shape_shares(const le_return_shape_t *sh)
 {
     int k = 0, pending = 1;
     /* past the value's items */
@@ -2594,6 +2637,8 @@ shape_writes(const le_return_shape_t *sh)
         pending--;
         if (sh->items[k] == VR_VIRTUAL)
             pending += (int)sh->items[k + 2];
+        else if (sh->items[k] == VR_SHARED)
+            return true;
         k += 3;
     }
     return k < sh->nitems;
@@ -2668,6 +2713,10 @@ vr_made(const long *items, int *k, vinfo_t **parts)
                 v->array->items[i] = vr_made(items, k, parts);
             return v;
         default:
+            /* an instance the call shares is made compact before
+               anything outside compiled code could take its return
+               (le_return_shape_shares) */
+            psyco_assert(kind != VR_SHARED);
             return NULL;
     }
 }
@@ -2774,7 +2823,11 @@ le_returns_end_object(le_returns_t *t)
 }
 
 /* the context of the walked shape, the end's or not, numbered if it is
-   new and there is room for it beside the object's; -1 if not */
+   new and there is room for it beside the object's; -1 if not. A shape
+   holding a virtual instance leaves the last room for the instances made
+   compact where no context is left for theirs (return_context), whose
+   layouts join there into one context (returns_join): else each further
+   shape would be made real. */
 static int
 returns_shape(le_returns_t *t, struct vr_walk *w, bool end)
 {
@@ -2790,7 +2843,7 @@ returns_shape(le_returns_t *t, struct vr_walk *w, bool end)
                  memcmp(sh->items, w->items, w->count * sizeof(long)) == 0)
             return k;
     }
-    if (t->count >= LE_RETURN_CONTEXTS - (object ? 0 : 1))
+    if (t->count >= LE_RETURN_CONTEXTS - (object ? 0 : 1) - w->instance)
         return -1;
     t->shapes[t->count] = shape_new(w);
     if (end)
@@ -2829,6 +2882,22 @@ settle_conditions(PsycoObject *po, vinfo_t *vi, int level)
         return true;
     for (i = 0; i < vi->array->count; i++)
         if (!settle_conditions(po, vi->array->items[i], level + 1))
+            return false;
+    return true;
+}
+
+/* the fields of each virtual instance in vi that goes back in its parts
+   given their numbers (pobject.h:PsycoInstance_ReturnFields) */
+static bool
+settle_fields(PsycoObject *po, vinfo_t *vi, int level)
+{
+    int i;
+    if (vi == NULL || !is_virtualtime(vi->source) || level >= VR_DEPTH)
+        return true;
+    if (PsycoInstance_Shareable(vi) && !PsycoInstance_ReturnFields(po, vi))
+        return false;
+    for (i = 0; i < vi->array->count; i++)
+        if (!settle_fields(po, vi->array->items[i], level + 1))
             return false;
     return true;
 }
@@ -2895,12 +2964,15 @@ returns_join(PsycoObject *po, le_returns_t *t, vinfo_t *retval)
    after which the frame goes on holding what it held: each object part
    gets a reference of its own for the caller, and a value holding a
    compact block goes as an object. A return of a generator's code is
-   its end, in a context of the end's. */
+   its end, in a context of the end's. With 'instances', a virtual
+   instance returned goes in its parts where the context can carry it,
+   else every one in the value is made compact first. */
 static int
-return_context(PsycoObject *po, vinfo_t *retval, Source *retsource, bool lives)
+return_context(PsycoObject *po, vinfo_t *retval, Source *retsource, bool lives,
+               bool instances)
 {
     le_returns_t *t = le_returns_of(po->pr.co);
-    bool end = !lives && t->ends != 0, shaped = false;
+    bool end = !lives && t->ends != 0, shaped = false, compacted = false;
     struct vr_walk w;
     vinfo_t *v = retval, *made = NULL, *writes = NULL;
     vinfo_t *holder = !lives && po->vlocals.count > INDEX_LOC_SHARED
@@ -2909,12 +2981,26 @@ return_context(PsycoObject *po, vinfo_t *retval, Source *retsource, bool lives)
     int k = -1, j;
     if (!returns_join(po, t, retval))
         return -1;
+    /* before the writes are taken, which a shared instance made compact
+       here would change */
+    if (instances && is_virtualtime(retval->source)) {
+        if (!settle_conditions(po, retval, 0) || !settle_fields(po, retval, 0))
+            return -1;
+        w.count = w.nparts = w.nvirtuals = 0;
+        w.compact = w.instance = false;
+        w.instances = true;
+        compacted = !vr_walk(&w, retval, true, 0);
+        if (compacted && (PsycoInstance_ReturnCompact(po, retval) < 0 ||
+                          !returns_join(po, t, retval)))
+            return -1;
+    }
     /* what the frame wrote into the instances its caller shares with it */
     if (PsycoInstance_Writes(po, holder, &writes) < 0)
         return -1;
 again:
     w.count = w.nparts = w.nvirtuals = 0;
-    w.compact = false;
+    w.compact = w.instance = false;
+    w.instances = instances;
     if (is_compiletime(retval->source)) {
         long value = CompileTime_Get(retval->source)->value;
         made = constant_as_virtual(retval);
@@ -2931,7 +3017,8 @@ again:
             vinfo_xdecref(writes, po);
             return -1;
         }
-        if (vr_walk(&w, v, true, 0) && w.nvirtuals > 0) {
+        /* an instance the call shares is no virtual of this value's */
+        if (vr_walk(&w, v, true, 0) && (w.nvirtuals > 0 || w.compact)) {
             bool blocks = w.compact;
             for (j = 0; j < w.nparts; j++)
                 blocks = blocks || (w.pflags[j] & VR_BLOCK);
@@ -2951,6 +3038,17 @@ again:
         vinfo_decref(writes, po);
         writes = NULL;
         if (!PsycoInstance_WritesCompact(po, holder))
+            return -1;
+        goto again;
+    }
+    if (k < 0 && shaped && w.compact && instances && !compacted) {
+        /* no context is left for this shape: its instances go compact,
+           whose shape may have one */
+        compacted = true;
+        v = retval;
+        shaped = false;
+        if (PsycoInstance_ReturnCompact(po, retval) < 0 ||
+            !returns_join(po, t, retval))
             return -1;
         goto again;
     }
@@ -3033,9 +3131,10 @@ again:
 }
 
 DEFINEFN int
-psyco_return_context(PsycoObject *po, vinfo_t *retval, Source *retsource)
+psyco_return_context(PsycoObject *po, vinfo_t *retval, Source *retsource,
+                     bool instances)
 {
-    return return_context(po, retval, retsource, false);
+    return return_context(po, retval, retsource, false, instances);
 }
 
 DEFINEFN
@@ -3085,7 +3184,7 @@ le_return_box(le_return_shape_t *sh, const long *slots)
    registers into ones of the caller's */
 static vinfo_t *
 vr_received_value(PsycoObject *po, const le_return_shape_t *sh, int *k,
-                  vinfo_t **parts)
+                  vinfo_t **parts, vinfo_t *const *shared, int nshared)
 {
     const long *items = sh->items;
     long kind = items[*k], value = items[*k + 1], extra = items[*k + 2];
@@ -3123,8 +3222,15 @@ vr_received_value(PsycoObject *po, const le_return_shape_t *sh, int *k,
             v = vinfo_new(VirtualTime_New((source_virtual_t *)value));
             v->array = array_new(extra);
             for (i = 0; i < extra; i++)
-                v->array->items[i] = vr_received_value(po, sh, k, parts);
+                v->array->items[i] =
+                    vr_received_value(po, sh, k, parts, shared, nshared);
             return v;
+        case VR_SHARED:
+            /* a callee's code is entered only by calls that share the
+               instances its entry was compiled for */
+            psyco_assert(value < nshared);
+            vinfo_incref(shared[value]);
+            return shared[value];
         default:
             return NULL;
     }
@@ -3132,10 +3238,11 @@ vr_received_value(PsycoObject *po, const le_return_shape_t *sh, int *k,
 
 /* the value of context 'k' of the callee's contexts 't' (an object for
    LE_RETURN_MERGED), taken from the registers its return left it in, and
-   in *writes what the callee wrote into the instances the call shares
-   (vr_writes), or NULL */
+   in *writes what the callee wrote into the instances the call shares,
+   'shared' (vr_writes), or NULL */
 static vinfo_t *
-return_received(PsycoObject *po, le_returns_t *t, int k, vinfo_t **writes)
+return_received(PsycoObject *po, le_returns_t *t, int k,
+                vinfo_t *const *shared, int nshared, vinfo_t **writes)
 {
     le_return_shape_t *sh =
         k != LE_RETURN_MERGED && k < t->count ? t->shapes[k] : NULL;
@@ -3148,11 +3255,11 @@ return_received(PsycoObject *po, le_returns_t *t, int k, vinfo_t **writes)
         v->source = add_rtref(v->source);
         return v;
     }
-    v = vr_received_value(po, sh, &i, parts);
+    v = vr_received_value(po, sh, &i, parts, shared, nshared);
     if (i < sh->nitems) {
         /* generator steps are never given any */
         psyco_assert(writes != NULL);
-        *writes = vr_received_value(po, sh, &i, parts);
+        *writes = vr_received_value(po, sh, &i, parts, shared, nshared);
     }
     if (sh->compact)
         po->pr.instances = 1;
@@ -3160,7 +3267,7 @@ return_received(PsycoObject *po, le_returns_t *t, int k, vinfo_t **writes)
 }
 
 DEFINEFN bool
-le_return_shape_writes(const le_return_shape_t *sh)
+le_return_shape_shares(const le_return_shape_t *sh)
 {
-    return sh != NULL && shape_writes(sh);
+    return sh != NULL && shape_shares(sh);
 }

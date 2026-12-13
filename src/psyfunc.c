@@ -2633,8 +2633,9 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
                     PsycoInstance_WordOwned(shi.word[k]);
         /* get the run-time argument sources and push them on the stack
            and write the actual CALL */
-        result = psyco_call_psyco(po, codebuf, le_returns_of(co), sources,
-                                  argcount, through_c, vfunc, &writes);
+        result =
+            psyco_call_psyco(po, codebuf, le_returns_of(co), sources, argcount,
+                             through_c, vfunc, shi.v, shi.n, &writes);
         while (po->call_nowned > 0) {
             vinfo_t *w = po->call_owned[(int)--po->call_nowned];
             w->source = remove_rtref(w->source);
@@ -2933,8 +2934,9 @@ psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, vinfo_t *acc)
                 mypo->pr.instances = 1;
             codebuf = compile_callee(mypo, co);
             po->call_coro = 1;
-            result = psyco_call_psyco(po, codebuf, le_returns_of(co), sources,
-                                      argcount, LE_C_NONE, vfunc, NULL);
+            result =
+                psyco_call_psyco(po, codebuf, le_returns_of(co), sources,
+                                 argcount, LE_C_NONE, vfunc, NULL, 0, NULL);
             po->call_coro = 0;
             PyMem_FREE(sources);
             if (result != NULL && held &&
