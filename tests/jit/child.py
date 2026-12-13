@@ -121,16 +121,21 @@ for _ in range(warmup):
         except Exception:
             pass
 gc.enable()
-# In a checked build, if anything compiled during the rounds, they are run
-# again (up to three times) and the last run counts: a branch first taken
-# late (a thread switch or a signal landing at a check not reached before)
-# compiles then and keeps its code, which is not a leak. A leak grows in
-# every run. A case that compiles new code on every call always compiles
-# during the rounds, so its rounds are run once. A release build can't
-# tell whether anything compiled, so rounds that left blocks are run
-# again, up to as often as a checked build's, and the last run counts.
+# The rounds are run again (up to three times) and the last run counts
+# while they changed the count of blocks by more than the leak check
+# allows either way, or, in a checked build, while any code compiled or
+# was freed during them. The plain run does the same, so what CPython
+# fills once (its type cache, interned strings, free lists: on 3.13 a few
+# hundred blocks over a few hundred rounds) settles in both runs before
+# they are compared. A leak grows in every run. Code compiled before the rounds
+# and freed at their closing collection gives back its blocks once, which
+# would hide a leak: a release build sees that only when it gives back more
+# than the slack. A branch first taken late (a thread switch or a
+# signal landing at a check not reached before) compiles then and keeps
+# its code, which is not a leak. A case that compiles new code on every
+# call always compiles during the rounds, so its rounds are run once.
 max_repeats = 0 if sys.argv[9] == '1' else 3
-release = sys.argv[6] == 'release'
+slack = int(sys.argv[11])
 repeats = 0
 while True:
     clear_type_cache()
@@ -170,10 +175,13 @@ while True:
     clear_type_cache()
     gc.collect()
     leak = (sys.getallocatedblocks() - kept()) - before
-    if release:
-        if leak <= 0 or repeats == max_repeats:
-            break
-    elif not checked or lejit._core._stats()['code_buffers'] == buffers or repeats == max_repeats:
+    steady = abs(leak) <= slack
+    if checked:
+        stats = lejit._core._stats()
+        steady = steady and (stats['code_buffers'] == buffers and
+                             stats['marks'][1] == marks[1])
+        del stats
+    if steady or repeats == max_repeats:
         break
     repeats += 1
 out.append('leak: %d %d' % (leak, repeats))

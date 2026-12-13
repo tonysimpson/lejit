@@ -3,6 +3,7 @@ import sys
 
 CALLS = [0]
 KEPT = []
+KEPT_ONCE = []
 # an instance of a new class at each of 30 calls in the counted rounds
 # (calls 11 to 110 of the run): reading its attribute compiles a path for
 # that class, keeping about 180 blocks, more than the leak check allows
@@ -39,7 +40,15 @@ def leaks():
     return 1
 
 
+# kept in the first counted rounds only, more than the leak check allows
+def fills_once():
+    if 'lejit' in sys.modules and len(KEPT_ONCE) < 100:
+        KEPT_ONCE.append(object())
+    return 1
+
+
 CASES = [
+    ('fills_once', [()], {}),
     ('compiles_late', [()], {}),
     ('compiles_late_and_leaks', [()], {}),
     ('leaks', [()], {}),
