@@ -2361,7 +2361,7 @@ level_write(frame_level_t *lv, int i, PyObject *v)
 }
 
 /* whether reading 'vi' builds an object (a virtual value's): a compact
-   block's is the one its twin always is */
+   block's real object is made once, at its id where one was taken */
 static bool
 read_builds(vinfo_t *vi)
 {

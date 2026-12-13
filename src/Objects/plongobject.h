@@ -44,7 +44,10 @@ PsycoLong_IsVirtual(vinfo_t *v)
 
 /* An id int (plongobject.c "id ints"): id() of a compact instance, a
    virtual int whose [iLONG_VALUE] is the address the instance has once
-   real. PsycoLong_Id: a new one, of 'address' (borrowed). */
+   real and [iID_BLOCK] its block's word, which holds no reference.
+   PsycoLong_Id: a new one, of 'address' and 'block' (both borrowed). */
+#define iID_BLOCK LONG_TOTAL
+#define ID_TOTAL (iID_BLOCK + 1)
 EXTERNVAR source_virtual_t psyco_computed_id;
 
 PSY_INLINE bool
@@ -58,7 +61,7 @@ PsycoLong_IsId(vinfo_t *v)
 EXTERNFN PyObject *
 PsycoLong_Shared(long value);
 EXTERNFN vinfo_t *
-PsycoLong_Id(vinfo_t *address);
+PsycoLong_Id(vinfo_t *address, vinfo_t *block);
 
 /* !! consumes a reference to vlong. PsycoLong_FromLong() does not. */
 PSY_INLINE vinfo_t *

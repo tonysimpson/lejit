@@ -370,11 +370,21 @@ builtin_id(PsycoObject *po, vinfo_t *self, vinfo_t *v)
     }
 #endif
     if (PsycoInstance_IsCompact(v) && !audited) {
-        vinfo_t *address = PsycoInstance_CompactAddress(po, v);
+        vinfo_t *address = PsycoInstance_CompactAddress(po, v), *block;
         if (address == NULL)
             return NULL;
-        /* unless its block had no twin and it was made real */
-        id = PsycoInstance_IsCompact(v) ? PsycoLong_Id(address) : NULL;
+        /* unless it could have no id and was made real; the block's word
+           copied, so that the id holds no reference */
+        id = NULL;
+        if (PsycoInstance_IsCompact(v)) {
+            block = make_runtime_copy(po, v->array->items[iCOMPACT_BLOCK]);
+            if (block == NULL) {
+                vinfo_decref(address, po);
+                return NULL;
+            }
+            id = PsycoLong_Id(address, block);
+            vinfo_decref(block, po);
+        }
         vinfo_decref(address, po);
         if (id != NULL)
             return id;
