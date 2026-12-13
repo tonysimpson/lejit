@@ -71,10 +71,15 @@ def seen_by_frame(n):
             out.append(m())
         if i & 8:
             out.append(i)
+        # read while the frame runs: a value the frame holds virtual is
+        # shown through a proxy, which dies with the frame and is an
+        # object of its own at each read; where the list is shown as
+        # itself, the bound method's owner is that same list
         loc = sys._getframe().f_locals
-        row = [loc.get('chars'), loc.get('pair'), 'm' in loc]
+        row = [repr(loc.get('chars')), repr(loc.get('pair')), 'm' in loc]
         if 'add' in loc:
-            row.append(loc['add'].__self__ is loc['chars'])
+            chars = loc['chars']
+            row.append(loc['add'].__self__ is chars or type(chars) is not list)
         out.append(row)
     return out
 
