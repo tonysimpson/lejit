@@ -154,6 +154,23 @@ def cell_locals_to_fast(a):
     return c, inner()
 
 
+def written_by_or(a):
+    # the write is made by the proxy's in-place or, an operator's call
+    x = a
+    p = sys._getframe().f_locals
+    p |= {'x': a * 7}
+    return x
+
+
+def written_beside_a_closure(a):
+    # a cell that has made a closure over it, then a call out that writes
+    x = a
+    c = a
+    g = lambda: c
+    write_callers_dict('x', a * 3)
+    return x, g()
+
+
 def write_callers_dict(name, v):
     if _locals_to_fast is not None:
         f = sys._getframe(1)
@@ -303,6 +320,8 @@ CASES = [
     ('cell_written_by_callee', "[(1,), (2,)]", {}),
     ('locals_to_fast', "[(1,), (2,)]", {}),
     ('cell_locals_to_fast', "[(1,), (2,)]", {}),
+    ('written_by_or', "[(1,), (2,)]", {}),
+    ('written_beside_a_closure', "[(1,), (2,)]", {}),
     ('gen_body_written', "[(3,)]", {'xfail': GEN_SNAPSHOT_WHY}),
     ('gen_body_written_from_c', "[(3,)]", {}),
     ('gen_callee_written', "[(3,)]", {

@@ -1481,9 +1481,22 @@ respawn_compile(respawn_t *rs, long respawn_value)
     return codebuf->codestart;
 }
 
+/* as psyco_respawn_detected; with 'kept', a replay that ends here goes on
+   where the code written so far has got to, which stays: the point is
+   inside the code of one operation, whose jumps from before it are still
+   to be landed (psyco_handoff_point) */
+static void
+respawn_detected(PsycoObject *po, bool kept);
+
 DEFINEFN
 void
 psyco_respawn_detected(PsycoObject *po)
+{
+    respawn_detected(po, false);
+}
+
+static void
+respawn_detected(PsycoObject *po, bool kept)
 {
     /* this is called when detect_respawn() succeeds. We can now proceed
        to the next code block in the picture above. When we reach the
@@ -1524,6 +1537,13 @@ psyco_respawn_detected(PsycoObject *po)
         po->respawn_cnt = -respawn_cnt;
         /* where that block's compile built its snapshot */
         Psyco_ForgetConstantClasses(po);
+    }
+    if (finished && kept) {
+        /* the code written so far stays, entered only by the jumps back
+           of the operation the point is in, whose jumps from before it
+           land in it; the replay's code starts here */
+        codebuf->codestart = po->code;
+        return;
     }
     /* restart at the beginning of the buffer, overriding the code written
        so far. What the overwritten code made (constants, frame records) is
@@ -2102,15 +2122,13 @@ DEFINEFN void
 psyco_handoff_point(PsycoObject *po, le_call_record_t *r)
 {
     /* the replay reached the call: a hand-off's, a switch's or both */
-    if (detect_respawn(po)) {
+    if (detect_respawn_ex(po)) {
+        respawn_detected(po, true);
         replay_flags_take(po, po->respawn_value);
         return;
     }
     if (r == NULL || is_respawning(po) || r->count == 0)
         return;
-    /* the eval breaker's call is replayed to only for a holder switch:
-       ceval takes a hand-off over after it */
-    r->breaker = po->pr.breaker_at != 0;
     r->cont_from = po->respawn_proxy;
     r->cont_cnt = po->respawn_cnt;
 #if ALL_CHECKS
@@ -2125,12 +2143,6 @@ psyco_handoff_point(PsycoObject *po, le_call_record_t *r)
 static code_t *
 site_version_compile(le_return_site_t *site, long value, le_piece_t **piece,
                      struct le_in_place_s *in_place);
-
-DEFINEFN code_t *
-psyco_handoff_compile(le_call_record_t *r, long k)
-{
-    return psyco_replay_compile(r, k, LE_RESPAWN_HANDOFF);
-}
 
 DEFINEFN code_t *
 psyco_replay_compile(le_call_record_t *r, long k, long flags)

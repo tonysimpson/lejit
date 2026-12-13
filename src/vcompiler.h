@@ -930,6 +930,10 @@ struct PsycoObject_s {
     /* the record of the next call written, which its no-op after it
        names (x64/iencoding.h:CALL_RECORD_HERE), or NULL for none */
     le_call_record_t *call_record;
+    /* the next call written is a free's or a glue's, written inside the
+       code of an operation: the point a replay to it reaches is right
+       after it (dispatcher.c:psyco_handoff_point) */
+    char call_replay;
     /* the next call runs po's own level in ceval, a frame of CPython's
        chain while it lasts: its record has only the levels out from it */
     char call_in_ceval;

@@ -2,6 +2,7 @@
 # call it waits in (frames.c:le_hand_off_thread), so the tool sees its
 # events from there on as CPython gives them: when the call returns, and
 # when it raises, as the frame's own 'exception' event and its handler.
+import dis
 import sys
 from not_inlined import not_inlined
 
@@ -200,7 +201,124 @@ def shared_list(n):
         sys.settrace(None)
 
 
+class Starts:
+    """turns 'tracer' on for its finaliser's caller and new frames"""
+
+    def __init__(self, tracer):
+        self.tracer = tracer
+
+    def __del__(self):
+        if self.tracer is not None:
+            sys._getframe(1).f_trace = self.tracer
+            sys.settrace(self.tracer)
+
+
+class Holder:
+    pass
+
+
+def freed_in_subscript(tracer, n):
+    t = n
+    t = (Starts(tracer), t)[1] + 1
+    t += 2
+    return t
+
+
+def freed_in_len(tracer, n):
+    t = n
+    t = len([Starts(tracer), t]) * t
+    t += 2
+    return t
+
+
+def freed_in_store(tracer, n):
+    o = Holder()
+    o.a = Starts(tracer)
+    t = n
+    o.a = t; t += o.a
+    t += 1
+    return t
+
+
+def freed_in_local(tracer, n):
+    s = Starts(tracer)
+    t = n
+    s = t; t += s
+    t += 1
+    return t
+
+
+def freed_at_line_end(tracer, n):
+    s = Starts(tracer)
+    t = n
+    s = t
+    t += s
+    return t
+
+
+class Adds:
+    """turns 'tracer' on in its __add__, and in its property"""
+
+    def __init__(self, tracer):
+        self.tracer = tracer
+
+    def __add__(self, other):
+        if self.tracer is not None:
+            sys._getframe(1).f_trace = self.tracer
+            sys.settrace(self.tracer)
+        return other + 1
+
+    @property
+    def value(self):
+        if self.tracer is not None:
+            sys._getframe(1).f_trace = self.tracer
+            sys.settrace(self.tracer)
+        return 2
+
+
+def started_in_operator(tracer, n):
+    a = Adds(tracer)
+    t = n
+    t = (a + t) * 2; t += 1
+    t += 2
+    return t
+
+
+def started_in_property(tracer, n):
+    a = Adds(tracer)
+    t = n
+    t = a.value * t; t += 1
+    t += 2
+    return t
+
+
+# a free that runs a finaliser turning a tool on, in the middle of an
+# instruction or at its end, hands the frame to ceval from its next
+# instruction
+def freed(n, which):
+    fn = globals()[which]
+    for i in range(20):
+        fn(None, n)
+    events, tracer = watch(fn)
+    try:
+        r = fn(tracer, n)
+    finally:
+        sys.settrace(None)
+    return r, events
+
+
+# ceval given a frame at the start of a line gives no 'line' event for it
+# where it takes the place to go on from as the last instruction run
+LINE_START = ({'xfail': 'a frame handed to ceval at the start of a line '
+               'misses its line event'}
+              if 'LOAD_FAST_LOAD_FAST' in dis.opmap else {})
+
+
 CASES = [
+    ('freed', [(3, 'freed_in_subscript'), (3, 'freed_in_len'),
+               (3, 'freed_in_store'), (3, 'freed_in_local')], {}),
+    ('freed', [(3, 'freed_at_line_end')], LINE_START),
+    ('freed', [(3, 'started_in_operator'), (3, 'started_in_property')], {}),
     ('raise_caught', [(3,)], {}),
     ('raise_passed', [(3,)], {}),
     ('returned', [(3,)], {}),

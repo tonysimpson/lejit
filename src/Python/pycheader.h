@@ -205,7 +205,7 @@ typedef struct {
                              (pycompiler.c:exit_function): its calls get
                              no record, so a walk doesn't see it */
     char handing_off;     /* code compiled after a call by a replay to it
-                             (dispatcher.c:psyco_handoff_compile): the
+                             (dispatcher.c:psyco_replay_compile): the
                              frame is handed to ceval at its next
                              instruction in the level the call was in
                              or one out from it; that level's
@@ -261,9 +261,6 @@ typedef struct {
     int main_call_pops; /* and the items it takes above them */
     /* 1 + the instruction an eval_breaker test is before, or 0 */
     int breaker_at;
-    char resume_marked; /* the call of the instruction being compiled can
-                          hand the frame to ceval (codegen.c:
-                          psyco_resume_mark) */
     /* the instruction being compiled resumed a generator: a call like
        any other, whose threshold compare is all a changed setting needs
        (psyfunc.c:gen_resume_words), with no test after it */

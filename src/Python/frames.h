@@ -217,13 +217,11 @@ struct le_call_record_s {
        top (LE_GEN_AWAITED_DEPTH), as CPython's genobject.c:_PyGen_yf
        tells by the instruction after it, known when it is compiled */
     bool yield_from;
-    /* the eval breaker's call (dispatcher.c:psyco_handoff_point) */
-    bool breaker;
     /* the inlining depth its state was frozen at, its levels and those
        newer that ceval runs during the call (vcompiler.h:call_in_ceval) */
     unsigned char depth;
     /* where a replay starts to reach the call (dispatcher.c:
-       psyco_handoff_compile), its code block, NULL if there is none,
+       psyco_replay_compile), its code block, NULL if there is none,
        and the count of respawn points to it */
     void *cont_from;
     int cont_cnt;
@@ -388,6 +386,10 @@ psyco_yield_record_new(PsycoObject *po, int lasti, const long *reg_pos);
    at a call (codegen.c) */
 EXTERNFN bool
 psyco_resumable(PsycoObject *po);
+/* whether level 'level' of the frame being compiled can be handed to
+   ceval at a call or an instruction (codegen.c) */
+EXTERNFN bool
+psyco_level_resumable(PsycoObject *po, int level);
 /* whether ceval could take over the frame being compiled before the
    instruction at 'at', as a hand-off there (pycompiler.c:frame_hands_off)
    would have it do (codegen.c) */

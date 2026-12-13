@@ -7635,12 +7635,12 @@ handoff_takes_over(le_call_record_t *r, char *base)
 
 /* whether the code after the call of record 'r' can be compiled again to
    go on to the first instruction boundary where ceval can take the frame
-   over, and hand it over there (dispatcher.c:psyco_handoff_compile), a
+   over, and hand it over there (dispatcher.c:psyco_replay_compile), a
    generator's body in its generator */
 static bool
 handoff_continues(le_call_record_t *r)
 {
-    return r->cont_from != NULL && !r->breaker;
+    return r->cont_from != NULL;
 }
 
 /* the frame the walk 'w' gives, its machine frame's own level, waits in
@@ -7666,7 +7666,7 @@ handoff_add(const le_walk_t *w, bool for_tools)
        can't, the frame goes on to the end of the instruction first */
     takes = handoff_takes_over(r, w->base);
     if (!takes && !handoff_continues(r))
-        return;
+        psyco_fatal_msg("a hand-off's call has no way to ceval");
     /* a body ceval can't take over here goes on compiled to where it can
        (or, run as its consumer's call, psyfunc.c:psyco_call_genexpr, to
        its end), its generator made real only there */
@@ -7685,7 +7685,7 @@ handoff_add(const le_walk_t *w, bool for_tools)
             return;
         }
         if ((fr = rec_make(w->base)) == NULL)
-            return;
+            OUT_OF_MEMORY();
         fr->body = 1;
         fr->gen = g;
         /* made real by this: the step running it reads its outcome from
@@ -7694,9 +7694,9 @@ handoff_add(const le_walk_t *w, bool for_tools)
             fr->step_words = was;
     }
     /* the original return address is kept by the frame's record, where
-       the stub finds it */
+       the stub finds it; nothing can say there is no memory for it */
     else if ((fr = rec_make(w->base)) == NULL)
-        return; /* the frame goes on compiled */
+        OUT_OF_MEMORY();
     /* one the holder switch redirected is handed off with its switch */
     ret = switched ? switched_take((char **)at) : *at;
     fr->handoff_ret = ret;
@@ -8255,26 +8255,14 @@ handoff_returned(long *sp, long *saved, long k)
             return r;
         }
     }
-    if (!handoff_takes_over(rec, base)) {
-        /* handoff_add found the code after the call can go on to the
-           first instruction where ceval can take the frame, and hand it
-           over there */
-        PyObject *et, *ev, *etb;
-        PyErr_Fetch(&et, &ev, &etb);
-        r.target = psyco_replay_compile(
-            rec, k,
-            LE_RESPAWN_HANDOFF | (switched_now ? LE_RESPAWN_SWITCH : 0));
-        PyErr_Restore(et, ev, etb);
-        return r;
-    }
+    if (!handoff_takes_over(rec, base) ||
+        (raised && !PyErr_Occurred() && !(held->body && d == 0)))
+        goto replayed;
     if (held->body && d == 0)
         return gen_call_returned(held, base, rec, saved, k, raised, r);
     from = held->body;
-    if (raised) {
-        if (!PyErr_Occurred())
-            return r;
+    if (raised)
         PyErr_Fetch(&exc[0], &exc[1], &exc[2]);
-    }
 
     /* each level's values, the machine frame's (level 0) first; a virtual
        value several levels hold (a list an inlined call was given) is
@@ -8316,11 +8304,24 @@ handoff_returned(long *sp, long *saved, long k)
             l->values = NULL;
             psyco_direct_once_end(once);
             le_record_thaw_done(rec, thawed);
-            /* the frame goes on compiled */
             handoff_levels_free(lv, j);
             if (raised)
                 PyErr_Restore(exc[0], exc[1], exc[2]);
-            return r;
+            /* out of memory: raised from the frame, which ends, as from
+               its call; else the code after the call goes on to where
+               ceval can take the frame */
+            if (!held->body && PyErr_Occurred() &&
+                PyErr_ExceptionMatches(PyExc_MemoryError)) {
+                PyErr_Clear();
+                PyErr_NoMemory();
+                if (handoff_owned(rec, base, &fv))
+                    owned_drop(&fv);
+                else
+                    PyMem_Free(fv.v);
+                result = NULL;
+                goto returned;
+            }
+            goto replayed;
         }
     }
     psyco_direct_once_end(once);
@@ -8506,6 +8507,19 @@ returned:
     r.r10 = result == NULL ? LE_RETURN_ERROR
                            : le_returns_end_object(le_returns_of(lv[0].co));
     saved[LE_RETURN_PARTS + 1] = (long)(base + sizeof(long));
+    return r;
+replayed:
+    /* the code after the call, compiled again by a replay to it, goes on
+       to the first instruction where ceval can take the frame over, and
+       hands it over there */
+    {
+        PyObject *et, *ev, *etb;
+        PyErr_Fetch(&et, &ev, &etb);
+        r.target = psyco_replay_compile(
+            rec, k,
+            LE_RESPAWN_HANDOFF | (switched_now ? LE_RESPAWN_SWITCH : 0));
+        PyErr_Restore(et, ev, etb);
+    }
     return r;
 }
 
