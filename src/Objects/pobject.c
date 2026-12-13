@@ -8637,15 +8637,10 @@ le_instance_fills_dict(PyTypeObject *tp)
 #endif
 }
 
-DEFINEFN int
-le_instance_fill(PyObject *obj, Py_ssize_t s, PyObject *value)
+/* le_instance_fill of slot s past the m members, which come first */
+static inline int
+instance_fill_rest(PyObject *obj, Py_ssize_t s, Py_ssize_t m, PyObject *value)
 {
-    PyMemberDef *defs[INST_SLOTS_MAX];
-    int m = layout_members(Py_TYPE(obj), defs);
-    if (s < m) {
-        *(PyObject **)((char *)obj + defs[s]->offset) = value;
-        return 0;
-    }
 #if LE_MANAGED_VALUES
     if (has_managed_values(Py_TYPE(obj))) {
         PyObject **values = instance_values(obj);
@@ -8655,8 +8650,31 @@ le_instance_fill(PyObject *obj, Py_ssize_t s, PyObject *value)
             return 0;
         }
     }
+#else
+    (void)m;
 #endif
     return instance_fill_dict(obj, s, value);
+}
+
+/* le_instance_fill where the class has members: apart, so that a plain
+   class's fill stays small */
+static int __attribute__((noinline, cold))
+member_fill(PyObject *obj, Py_ssize_t s, PyObject *value)
+{
+    PyMemberDef *defs[INST_SLOTS_MAX];
+    int m = layout_members(Py_TYPE(obj), defs);
+    if (s >= m)
+        return instance_fill_rest(obj, s, m, value);
+    *(PyObject **)((char *)obj + defs[s]->offset) = value;
+    return 0;
+}
+
+DEFINEFN int
+le_instance_fill(PyObject *obj, Py_ssize_t s, PyObject *value)
+{
+    if (!no_members(Py_TYPE(obj)))
+        return member_fill(obj, s, value);
+    return instance_fill_rest(obj, s, 0, value);
 }
 
 /* The loop-head rule: what keeps growing from one pass to the next leaves
