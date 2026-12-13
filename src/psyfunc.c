@@ -24,6 +24,7 @@
  */
 #include "psyfunc.h"
 #include "returns.h"
+#include "Objects/prangeobject.h"
 #include "Objects/pdictobject.h"
 #include "Objects/pfuncobject.h"
 #include "Objects/plistobject.h"
@@ -1848,10 +1849,13 @@ instance_spared(vinfo_t *v)
            PsycoDict_IsShaped(v) || pending_spared(v);
 }
 
+/* a virtual range too, which an inlined body shares as it is, so its
+   identity holds; a call that isn't inlined makes it real below */
 static bool
 tuple_or_instance_spared(vinfo_t *v)
 {
-    return tuple_spared(v) || instance_spared(v);
+    vinfo_t *words[3];
+    return tuple_spared(v) || instance_spared(v) || PsycoRange_Words(v, words);
 }
 
 /* what a pending generator's arguments keep: what an inlined call's do,
