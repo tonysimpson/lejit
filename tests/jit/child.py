@@ -95,7 +95,12 @@ if checked:
 # not a lambda: the harness's own compiled code, called once between the
 # rounds, would be released by the sweep (codemanager.c) during them and
 # compiled again after them
-clear_type_cache = sys._clear_type_cache if sys.argv[8] == '1' else int
+clear_type_cache = int
+if sys.argv[8] == '1':
+    # the old name warns on 3.14 and later, and LeJIT would compile the
+    # warning's display between the rounds
+    clear_type_cache = (getattr(sys, '_clear_internal_caches', None) or
+                        sys._clear_type_cache)
 warmup = int(sys.argv[7])
 for _ in range(warmup):
     if _ == warmup - 1:
