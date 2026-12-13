@@ -192,6 +192,9 @@ def param_cycle_unstarted(n):
     return out
 
 
+HANDED_OFF_WHY = ('its frame goes to ceval as a generator it holds is made '
+                  'real, and the collections it makes free its compiled code')
+
 CASES = [
     ('walked', [(12,)], {}),
     ('walked_real_first', [(8,)], {}),
@@ -202,5 +205,5 @@ CASES = [
     ('held_in_body', [(5,)], {}),
     ('param_cycle', [(3,)], {}),
     ('param_cycle_unwatched', [(3,)], {}),
-    ('param_cycle_unstarted', [(3,)], {}),
+    ('param_cycle_unstarted', [(3,)], {'freed': HANDED_OFF_WHY}),
 ]

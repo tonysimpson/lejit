@@ -902,8 +902,10 @@ params_put(PyGenObject *gen, PyFunctionObject *func, uintptr_t *params, int n)
 DEFINEVAR long le_stat_gen_real;
 #endif
 
-/* the block le_gen_new_made_real is making real, whose holders aren't
-   looked for; a block its parameters hold is made real with a search */
+/* the block being made real that no compiled frame but the caller can
+   hold, whose holders aren't looked for (le_gen_new_made_real,
+   le_compact_real_held); a block its parameters hold is made real with a
+   search */
 static le_compact_t *made_new;
 
 DEFINEFN PyObject *
@@ -952,10 +954,18 @@ le_gen_make_real(le_compact_t *c)
        keeps only its link to it (compact.c:free_made_real) */
     Py_DECREF(func);
     c->slots[2] = 0;
-    /* the compiled frames that hold it go on with the real one */
+    /* the compiled frames that hold it go on in ceval */
     if (c != made_new)
-        le_holders_switch(c);
+        le_holders_hand_off(c);
     return (PyObject *)gen;
+}
+
+DEFINEFN PyObject *
+le_compact_real_held(le_compact_t *c)
+{
+    /* the caller's reference the only one: no other frame holds it */
+    return LE_COMPACT_COUNT(c) == 1 ? le_gen_new_made_real(c)
+                                    : le_compact_real(c);
 }
 
 DEFINEFN PyObject *

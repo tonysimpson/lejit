@@ -5487,7 +5487,7 @@ compact_real(PsycoObject *po, vinfo_t *v)
         return false;
     /* noted, as it may run a standin's __real__ (its own or a part's),
        whose return walks the frames */
-    r = psyco_generic_call(po, le_compact_real,
+    r = psyco_generic_call(po, le_compact_real_held,
                            CfCommonNewRefPyObject | CfNoPython | CfWalks, "v",
                            v->array->items[iCOMPACT_BLOCK]);
     if (r == NULL)
@@ -6221,16 +6221,13 @@ DEFINEFN
 bool
 PsycoInstance_AfterCall(PsycoObject *po, vinfo_array_t *args)
 {
-    bool gens = po->pr.holders_switched;
-    po->pr.holders_switched = 0;
-    return after_call(po, args, gens);
+    return after_call(po, args, po->pr.handing_off != 0);
 }
 
 DEFINEFN
 bool
 PsycoInstance_AfterPause(PsycoObject *po)
 {
-    po->pr.holders_switched = 0;
     return after_call(po, NULL, true);
 }
 

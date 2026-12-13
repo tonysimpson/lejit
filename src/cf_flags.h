@@ -26,8 +26,8 @@
 /* with CfNoPython: the C function walks this thread's frames
    (Python/frames.c), so the call sets the thread's current_frame
    (x64/iencoding.h:STORE_CURRENT_FRAME); as does one that can make a
-   generator's block real, which switches the frames holding it
-   (Python/frames.c:le_holders_switch) */
+   generator's block real, which hands the frames holding it to ceval
+   (Python/frames.c:le_holders_hand_off) */
 #define CfWalks 0x4000
 
 #define VINFO_OK ((vinfo_t *)1)

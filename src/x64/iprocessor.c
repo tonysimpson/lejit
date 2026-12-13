@@ -1151,38 +1151,6 @@ write_handoff_stub(PsycoObject *po)
     END_CODE
 }
 
-/* Where a holder switch put a call's return address (Python/frames.c,
-   "The holder switch"): as le_handoff_stub, calling le_switch_returned,
-   which gives the code to go on in, compiled for the switch, with the
-   registers and stack pointer as the call returned. */
-DEFINEVAR code_t *le_switch_stub;
-
-static void
-write_switch_stub(PsycoObject *po)
-{
-    BEGIN_CODE
-    code = glue_call_record(po, code);
-    MOV_R_R(REG_X64_R11, REG_X64_R10);
-    PUSH_R(REG_X64_R11);
-    PUSH_R(REG_X64_RAX);
-    code = push_return_parts(code);
-    LEA_R_O(REG_X64_RDI, REG_X64_RSP, (LE_RETURN_PARTS + 2) * 8);
-    MOV_R_R(REG_X64_RSI, REG_X64_RSP);
-    MOV_R_R(REG_X64_RDX, REG_X64_R11);
-    code = push_return_doubles(code);
-    code = c_stack_take(code);
-    CALL_I(le_switch_returned);
-    code = c_stack_give(code);
-    code = pop_return_doubles(code);
-    MOV_R_R(REG_X64_R11, REG_X64_RAX);
-    MOV_R_R(REG_X64_R10, REG_X64_RDX);
-    code = pop_return_parts(code);
-    POP_R(REG_X64_RAX);
-    POP_R(REG_X64_RSP);
-    JMP_R(REG_X64_R11);
-    END_CODE
-}
-
 DEFINEFN code_t *
 psyco_write_stub(code_t *code, void *record)
 {
@@ -1304,8 +1272,6 @@ psyco_processor_init(void)
     write_stub_trampoline(po, true);
     le_handoff_stub = po->code;
     write_handoff_stub(po);
-    le_switch_stub = po->code;
-    write_switch_stub(po);
     write_gen_handoff_stub(po);
     write_gen_stubs(po);
     write_gen_step_glue(po);

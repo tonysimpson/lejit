@@ -2143,9 +2143,7 @@ replay_flags_take(PsycoObject *po, long k)
         return k;
     if (k & LE_RESPAWN_HANDOFF)
         handing_off(po);
-    if (k & LE_RESPAWN_SWITCH)
-        po->pr.holders_switched = 1;
-    return k & ~(LE_RESPAWN_HANDOFF | LE_RESPAWN_SWITCH);
+    return k & ~LE_RESPAWN_HANDOFF;
 }
 
 DEFINEFN int
@@ -2401,23 +2399,21 @@ le_return_site_enter(le_return_site_t *site, long k, long *saved)
     long value = saved[LE_RETURN_PARTS];
     le_compiling_t c;
     code_t *r;
-    int flags = 0;
     le_compile_begin(&c, cf[0]);
     r = site_enter(site, k, saved);
-    /* a holder switch or a hand-off reached the frame while its code
-       compiled: the code compiled for it instead, for the value as
-       site_enter left it, an object where it made one */
-    if (c.switched || c.handed_off) {
+    /* a hand-off reached the frame while its code compiled: the code
+       compiled for it instead, for the value as site_enter left it, an
+       object where it made one */
+    if (c.handed_off) {
         PyObject *et, *ev, *etb;
         PyErr_Fetch(&et, &ev, &etb);
         do {
-            flags |= (c.switched ? LE_RESPAWN_SWITCH : 0) |
-                     (c.handed_off ? LE_RESPAWN_HANDOFF : 0);
-            c.switched = c.handed_off = false;
+            c.handed_off = false;
             r = psyco_replay_compile(
                 (le_call_record_t *)(site + 1),
-                saved[LE_RETURN_PARTS] != value ? LE_RETURN_MERGED : k, flags);
-        } while (c.switched || c.handed_off);
+                saved[LE_RETURN_PARTS] != value ? LE_RETURN_MERGED : k,
+                LE_RESPAWN_HANDOFF);
+        } while (c.handed_off);
         PyErr_Restore(et, ev, etb);
     }
     le_compile_end(&c);
