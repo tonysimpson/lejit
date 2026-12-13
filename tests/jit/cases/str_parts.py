@@ -303,6 +303,21 @@ def bytes_errors(a):
     return out
 
 
+def items(a, n):
+    out = []
+    for i in range(n):
+        s = 'ab' + str(i % 10)
+        t = 'é' + a + 'Ω'
+        u = a + 'x'
+        out.append((s[0], s[1], s[2], s[-1], t[0], t[-1], u[0] if u else '',
+                    s[0] is 'a', t[0] is 'é'))
+    try:
+        out.append(('ab' + str(n))[9])
+    except IndexError as e:
+        out.append(str(e))
+    return out
+
+
 def compares(a, i):
     out = []
     for k in range(i):
@@ -342,5 +357,6 @@ CASES = [
     ('subclasses', [('ab',), ('',)], {}),
     ('bytes_parts', [(b'ab', b'c', 3), (b'', b'', -1), (b'x', b'', 10)], {}),
     ('bytes_errors', [(b'a',)], {}),
+    ('items', [('ab', 12), ('', 3)], {}),
     ('compares', [('ab', 5), ('', 3)], {}),
 ]

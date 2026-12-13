@@ -44,6 +44,12 @@ PsycoUnicode_BuiltEq(PsycoObject *po, vinfo_t *v, vinfo_t *w);
 EXTERNFN vinfo_t *
 PsycoUnicode_PartsStartsWith(PsycoObject *po, vinfo_t *v, vinfo_t *prefix);
 
+/* s[i] of a str built from parts, for a constant i in a constant part
+   before any other: the character, cached as CPython's is; VINFO_OK
+   otherwise */
+EXTERNFN vinfo_t *
+PsycoUnicode_BuiltItem(PsycoObject *po, vinfo_t *v, vinfo_t *i);
+
 /* len() of bytes built from parts, or VINFO_OK */
 EXTERNFN vinfo_t *
 PsycoBytes_BuiltLength(PsycoObject *po, vinfo_t *v);

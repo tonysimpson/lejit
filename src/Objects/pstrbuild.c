@@ -374,10 +374,9 @@ cimpl_bytes_build(long n, const long *w)
     }
     if (n > 0 && p[0].format && sz == 1) {
         for (i = 0; p[i].len == 0; i++);
-        res = PyBytes_FromStringAndSize(p[i].tag == PART_STR
-                                            ? PyBytes_AS_STRING(p[i].obj)
-                                            : p[i].digits,
-                                        1);
+        res = PyBytes_FromStringAndSize(
+            p[i].tag == PART_STR ? PyBytes_AS_STRING(p[i].obj) : p[i].digits,
+            1);
         goto done;
     }
     res = PyBytes_FromStringAndSize(NULL, sz);
@@ -385,10 +384,10 @@ cimpl_bytes_build(long n, const long *w)
         goto done;
     d = PyBytes_AS_STRING(res);
     for (i = 0; i < n; i++) {
-        memcpy(d,
-               p[i].tag == PART_STR ? PyBytes_AS_STRING(p[i].obj)
-                                    : p[i].digits,
-               p[i].len);
+        memcpy(
+            d,
+            p[i].tag == PART_STR ? PyBytes_AS_STRING(p[i].obj) : p[i].digits,
+            p[i].len);
         d += p[i].len;
     }
 done:
@@ -720,8 +719,8 @@ words_of(vinfo_t *v, long *n)
         *n = parts_count(v);
         for (i = 0; i < *n; i++)
             part_words(v->array->items[iPARTS_FIRST + i], (whole >> i) & 1,
-                       i == 0 && (whole & PARTS_FORMAT) ? PART_FORMAT : 0,
-                       &a, &nw);
+                       i == 0 && (whole & PARTS_FORMAT) ? PART_FORMAT : 0, &a,
+                       &nw);
     }
     else {
         *n = 1;
@@ -746,8 +745,8 @@ parts_call(PsycoObject *po, void *fn, int flags, vinfo_t *v, vinfo_t *extra)
         r = psyco_generic_call(po, fn, flags | CfNoPython | CfNoBlock, "liv",
                                n, a, extra);
     else
-        r = psyco_generic_call(po, fn, flags | CfNoPython | CfNoBlock, "li",
-                               n, a);
+        r = psyco_generic_call(po, fn, flags | CfNoPython | CfNoBlock, "li", n,
+                               a);
     array_delete(a, po);
     return r;
 }
@@ -756,9 +755,9 @@ static bool
 compute_parts(PsycoObject *po, vinfo_t *v)
 {
     bool str = is_strparts(v);
-    vinfo_t *r = parts_call(po, str ? (void *)cimpl_str_build
-                                    : (void *)cimpl_bytes_build,
-                            CfCommonNewRefPyObject, v, NULL);
+    vinfo_t *r = parts_call(
+        po, str ? (void *)cimpl_str_build : (void *)cimpl_bytes_build,
+        CfCommonNewRefPyObject, v, NULL);
     if (r == NULL)
         return false;
     /* the length stays, if known: it is the real string's */
@@ -953,8 +952,7 @@ parts_add_held(PsycoObject *po, parts_t *P, vinfo_t *v, int mode,
 }
 
 static int
-parts_add(PsycoObject *po, parts_t *P, vinfo_t *v, int mode,
-          PyTypeObject *tp)
+parts_add(PsycoObject *po, parts_t *P, vinfo_t *v, int mode, PyTypeObject *tp)
 {
     return parts_add_held(po, P, v, mode, tp, 1);
 }
@@ -983,9 +981,8 @@ parts_new(PsycoObject *po, parts_t *P, int mode, PyTypeObject *tp)
                                       : &psyco_computed_bytesparts));
     v->array = array_new(iPARTS_FIRST + P->n);
     v->array->items[iOB_TYPE] = vinfo_new(CompileTime_New((long)tp));
-    v->array->items[iPARTS_WHOLE] = vinfo_new(CompileTime_NewSk(
-        sk_new(P->whole | (mode == MODE_FORMAT ? PARTS_FORMAT : 0),
-               SkFlagFixed)));
+    v->array->items[iPARTS_WHOLE] = vinfo_new(CompileTime_NewSk(sk_new(
+        P->whole | (mode == MODE_FORMAT ? PARTS_FORMAT : 0), SkFlagFixed)));
     for (i = 0; i < P->n; i++) v->array->items[iPARTS_FIRST + i] = P->items[i];
     P->n = 0;
     return v;
@@ -1080,8 +1077,7 @@ punicode_concat(PsycoObject *po, vinfo_t *left, vinfo_t *right)
 
 DEFINEFN
 vinfo_t *
-PsycoUnicode_Append(PsycoObject *po, vinfo_t *left, vinfo_t *right,
-                    bool steal)
+PsycoUnicode_Append(PsycoObject *po, vinfo_t *left, vinfo_t *right, bool steal)
 {
     parts_t P = {.n = 0, .whole = 0};
     vinfo_t *obj = NULL, *alen = NULL, *r;
@@ -1096,9 +1092,9 @@ PsycoUnicode_Append(PsycoObject *po, vinfo_t *left, vinfo_t *right,
         /* the local is about to hold the sum: a virtual only it and the
            stack hold can't be told apart from a copy */
         steal = false;
-        ok = left->refcount <= 2
-                 ? parts_add_held(po, &P, left, MODE_CONCAT, &PyUnicode_Type, 2)
-                 : 0;
+        ok = left->refcount <= 2 ? parts_add_held(po, &P, left, MODE_CONCAT,
+                                                  &PyUnicode_Type, 2)
+                                 : 0;
         if (ok == 0) {
             parts_clear(po, &P);
             if (!compute_vinfo(left, po))
@@ -1264,8 +1260,8 @@ convert(PsycoObject *po, vinfo_t *v, int c)
         return str_of(po, v);
     if (c == 'r')
         return PsycoObject_Repr(po, v);
-    return psyco_generic_call(po, PyObject_ASCII, CfCommonNewRefPyObject,
-                              "v", v);
+    return psyco_generic_call(po, PyObject_ASCII, CfCommonNewRefPyObject, "v",
+                              v);
 }
 
 /* A constant format as its pieces: text, and fields each taking a value
@@ -1287,8 +1283,7 @@ format_clear(format_t *f)
 
 /* text fmt[i:j] as a piece; false where there are too many */
 static bool
-format_text(format_t *f, PyObject *fmt, Py_ssize_t i, Py_ssize_t j,
-            bool bytes)
+format_text(format_t *f, PyObject *fmt, Py_ssize_t i, Py_ssize_t j, bool bytes)
 {
     PyObject *t;
     if (i == j)
@@ -1326,8 +1321,8 @@ parse_percent(format_t *f, PyObject *fmt, bool bytes)
     Py_ssize_t n = bytes ? PyBytes_GET_SIZE(fmt) : PyUnicode_GET_LENGTH(fmt);
     Py_ssize_t i, start = 0;
     int kind = bytes ? 1 : PyUnicode_KIND(fmt);
-    const void *data = bytes ? (void *)PyBytes_AS_STRING(fmt)
-                             : PyUnicode_DATA(fmt);
+    const void *data =
+        bytes ? (void *)PyBytes_AS_STRING(fmt) : PyUnicode_DATA(fmt);
     f->nfields = f->npieces = 0;
     for (i = 0; i < n; i++) {
         Py_UCS4 c = PyUnicode_READ(kind, data, i), d;
@@ -1564,7 +1559,8 @@ punicode_mod(PsycoObject *po, vinfo_t *v, vinfo_t *w)
         return NULL;
     if (n < 0 || !parse_percent(&f, fmt, false))
         goto generic;
-    switch (f.nfields == 0 ? 0 : percent_values_known(po, &f, args, n, false)) {
+    switch (f.nfields == 0 ? 0
+                           : percent_values_known(po, &f, args, n, false)) {
         case 1:
             r = format_build(po, &f, args, false, &PyUnicode_Type);
             break;
@@ -1589,7 +1585,8 @@ pbytes_mod(PsycoObject *po, vinfo_t *v, vinfo_t *w)
     PyObject *fmt;
     int n;
     if (!is_compiletime(v->source) ||
-        !PyBytes_CheckExact(fmt = (PyObject *)CompileTime_Get(v->source)->value))
+        !PyBytes_CheckExact(fmt =
+                                (PyObject *)CompileTime_Get(v->source)->value))
         goto generic;
     n = percent_args(po, w, &args, &one);
     if (n == -2)
@@ -1608,8 +1605,8 @@ pbytes_mod(PsycoObject *po, vinfo_t *v, vinfo_t *w)
     if (r != VINFO_OK)
         return r;
 generic:
-    return psyco_generic_call(po, bytes_mod, CfCommonCheckNotImplemented,
-                              "vv", v, w);
+    return psyco_generic_call(po, bytes_mod, CfCommonCheckNotImplemented, "vv",
+                              v, w);
 }
 
 static PyCFunction cfunc_unicode_format;
@@ -1617,8 +1614,7 @@ static PyCFunction cfunc_unicode_format;
 /* str.format (do_string_format) of a constant format and positional
    values */
 static vinfo_t *
-punicode_format(PsycoObject *po, vinfo_t *self, vinfo_t *args,
-                vinfo_t *kwargs)
+punicode_format(PsycoObject *po, vinfo_t *self, vinfo_t *args, vinfo_t *kwargs)
 {
     format_t f;
     vinfo_t **items, *r = VINFO_OK;
@@ -1639,9 +1635,8 @@ punicode_format(PsycoObject *po, vinfo_t *self, vinfo_t *args,
         if (r != VINFO_OK)
             return r;
     }
-    return psyco_generic_call(po, cfunc_unicode_format,
-                              CfCommonNewRefPyObject, "vvv", self, args,
-                              kwargs);
+    return psyco_generic_call(po, cfunc_unicode_format, CfCommonNewRefPyObject,
+                              "vvv", self, args, kwargs);
 }
 
 /* bytes_concat */
@@ -1746,17 +1741,47 @@ PsycoUnicode_BuiltEq(PsycoObject *po, vinfo_t *v, vinfo_t *w)
 
 DEFINEFN
 vinfo_t *
+PsycoUnicode_BuiltItem(PsycoObject *po, vinfo_t *v, vinfo_t *i)
+{
+    Py_ssize_t k;
+    int n;
+    if (!is_strparts(v) || !is_compiletime(i->source))
+        return VINFO_OK;
+    k = CompileTime_Get(i->source)->value;
+    for (n = 0; n < parts_count(v) && k >= 0; n++) {
+        vinfo_t *p = v->array->items[iPARTS_FIRST + n];
+        PyObject *o;
+        Py_UCS4 c;
+        if (!is_compiletime(p->source))
+            break;
+        o = (PyObject *)CompileTime_Get(p->source)->value;
+        if (k >= PyUnicode_GET_LENGTH(o)) {
+            k -= PyUnicode_GET_LENGTH(o);
+            continue;
+        }
+        c = PyUnicode_READ_CHAR(o, k);
+        if (c >= 256)
+            break;
+        o = PyUnicode_FromOrdinal(c);
+        if (o == NULL)
+            OUT_OF_MEMORY();
+        return vinfo_new(CompileTime_NewSk(sk_new((long)o, SkFlagPyObj)));
+    }
+    return VINFO_OK;
+}
+
+DEFINEFN
+vinfo_t *
 PsycoUnicode_PartsStartsWith(PsycoObject *po, vinfo_t *v, vinfo_t *prefix)
 {
     PyObject *t;
-    if (!(is_strparts(v) || is_strbuf(v)) ||
-        !is_compiletime(prefix->source) ||
+    if (!(is_strparts(v) || is_strbuf(v)) || !is_compiletime(prefix->source) ||
         !PyUnicode_CheckExact(
             t = (PyObject *)CompileTime_Get(prefix->source)->value))
         return VINFO_OK;
     (void)t;
-    return parts_call(po, cimpl_str_parts_startswith,
-                      CfCommonIntBoolOrError, v, prefix);
+    return parts_call(po, cimpl_str_parts_startswith, CfCommonIntBoolOrError,
+                      v, prefix);
 }
 
 /* ---- start-up ---- */
@@ -1791,7 +1816,8 @@ psy_strbuild_init(void)
     Psyco_DefineMeta(bytes_mod, pbytes_mod);
     {
         /* a str the formats can't have made: not cached, not interned */
-        PyObject *s = PyUnicode_FromString("shared?"), *e = PyUnicode_New(0, 0);
+        PyObject *s = PyUnicode_FromString("shared?"),
+                 *e = PyUnicode_New(0, 0);
         PyObject *pf = PyUnicode_FromString("%s%s");
         PyObject *bf = PyUnicode_FromString("{}{}");
         PyObject *a = PyTuple_Pack(2, e, s), *r;
@@ -1812,16 +1838,16 @@ psy_strbuild_init(void)
     }
     if (method_flags(&PyUnicode_Type, "format", &flags) != NULL &&
         flags == (METH_VARARGS | METH_KEYWORDS))
-        cfunc_unicode_format = Psyco_DefineMethodFn(
-            &PyUnicode_Type, "format", flags, punicode_format);
+        cfunc_unicode_format = Psyco_DefineMethodFn(&PyUnicode_Type, "format",
+                                                    flags, punicode_format);
     cfunc_bytes_join =
         Psyco_DefineMethodFn(&PyBytes_Type, "join", METH_O, pbytes_join);
-    INIT_SVIRTUAL(psyco_computed_strparts, compute_parts,
-                  direct_compute_parts, ~0UL << iPARTS_FIRST, 4, NW_FORCE);
+    INIT_SVIRTUAL(psyco_computed_strparts, compute_parts, direct_compute_parts,
+                  ~0UL << iPARTS_FIRST, 4, NW_FORCE);
     INIT_SVIRTUAL(psyco_computed_bytesparts, compute_parts,
                   direct_compute_parts, ~0UL << iPARTS_FIRST, 4, NW_FORCE);
     INIT_SVIRTUAL(psyco_computed_decimal, compute_decimal,
                   direct_compute_decimal, 1 << iDEC_INT, 4, NW_FORCE);
-    INIT_SVIRTUAL(psyco_computed_strbuf, compute_strbuf,
-                  direct_compute_strbuf, 1 << iBUF_OBJ, 4, NW_FORCE);
+    INIT_SVIRTUAL(psyco_computed_strbuf, compute_strbuf, direct_compute_strbuf,
+                  1 << iBUF_OBJ, 4, NW_FORCE);
 }

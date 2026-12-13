@@ -958,7 +958,7 @@ def built_measured(n):
         v = '{}:{}'.format(i, a)
         if s == 'ab3' or t == 'ab-7' or v == '1:ab':
             c += 1
-        c += len(s) + len(t) + len(u) + len(v)
+        c += len(s) + len(t) + len(u) + len(v) + (s[0] == 'a')
     return c
 
 

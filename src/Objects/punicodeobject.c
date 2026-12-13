@@ -897,7 +897,9 @@ punicode_subscript(PsycoObject *po, vinfo_t *v, vinfo_t *key)
                                   CfCommonNewRefPyObject, "vv", v, key);
     if (i == NULL)
         return NULL;
-    r = punicode_item(po, v, i);
+    r = PsycoUnicode_BuiltItem(po, v, i);
+    if (r == VINFO_OK)
+        r = punicode_item(po, v, i);
     vinfo_decref(i, po);
     return r;
 }
