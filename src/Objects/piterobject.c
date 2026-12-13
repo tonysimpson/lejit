@@ -204,7 +204,11 @@ piter_iternext(PsycoObject *po, vinfo_t *v)
         seq = vinfo_getitem(v, iSEQITER_IT_SEQ);
         if (psyco_knowntobe(seq, 0))
             return piter_stop(po);
-        return PsycoUnicode_SplitNext(po, v, seq);
+        if (PsycoUnicode_IsSplitList(seq))
+            return PsycoUnicode_SplitNext(po, v, seq);
+        /* the list was made real under the iterator: the same items, which
+           its index goes on through */
+        vinfo_setitem(po, v, iSEQITER_SPLIT_POS, NULL);
     }
     seq = psyco_get_const(po, v, SEQITER_it_seq);
     if (seq == NULL)

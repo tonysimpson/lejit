@@ -2212,14 +2212,23 @@ share_tuples(PsycoObject *po, vinfo_array_t *a, vinfo_t *own,
     return true;
 }
 
-/* virtual instances that can be shared, and what tuple_or_compact_spared
-   keeps, go into a separately compiled callee as they are: each instance
-   shared with an identity word (share_instances) */
+/* virtual instances and shaped dicts that can be shared, and what
+   tuple_or_compact_spared keeps, go into a separately compiled callee as
+   they are: each instance or dict shared with an identity word
+   (share_instances) */
 static bool
 tuple_compact_or_shared_spared(vinfo_t *v)
 {
     return tuple_or_compact_spared(v) || PsycoInstance_IsShared(v) ||
-           PsycoInstance_Shareable(v) || pending_spared(v);
+           PsycoInstance_Shareable(v) || PsycoDict_IsShaped(v) ||
+           pending_spared(v);
+}
+
+/* whether shaped dict v can be shared: not shared yet */
+static bool
+dict_shareable(vinfo_t *v)
+{
+    return PsycoDict_IsShaped(v) && !PsycoDict_IsShared(v);
 }
 
 /* whether a callee's entry has had as many blocks as its cap allows, so
@@ -2246,13 +2255,15 @@ struct shared_instances_s {
     long written[MAX_SHARED_INSTANCES];
 };
 
-/* Each virtual instance in 'a', at any depth, given to the callee as its
-   fields and an identity word (pobject.h:PsycoInstance_Share): a new word,
-   pushed as NULL with its address above it, or, for one this frame was
-   given shared, the word it was given. One that can't be shared, or past
-   MAX_SHARED_INSTANCES, is made compact. */
+/* Each virtual instance and shaped dict in 'a', at any depth, given to
+   the callee as its fields and an identity word (pobject.h:
+   PsycoInstance_Share): a new word, pushed as NULL with its address above
+   it, or, for one this frame was given shared, the word it was given. One
+   that can't be shared, or past MAX_SHARED_INSTANCES, is made compact.
+   The binder's **kwargs dict 'own' is the callee's alone, as no frame
+   here holds it: it goes as it is, with no word. */
 static bool
-share_instances(PsycoObject *po, vinfo_array_t *a,
+share_instances(PsycoObject *po, vinfo_array_t *a, vinfo_t *own,
                 struct shared_instances_s *sh)
 {
     int i, k;
@@ -2261,12 +2272,14 @@ share_instances(PsycoObject *po, vinfo_array_t *a,
         if (vi == NULL || !is_virtualtime(vi->source) ||
             PsycoInstance_IsCompact(vi) || PsycoGenexpr_Check(vi))
             continue;
-        if (PsycoInstance_IsVirtual(vi)) {
+        if (PsycoInstance_IsVirtual(vi) ||
+            (PsycoDict_IsShaped(vi) && vi != own)) {
             for (k = 0; k < sh->n && sh->v[k] != vi; k++);
             if (k < sh->n)
                 continue;
             if (sh->n == MAX_SHARED_INSTANCES ||
-                !(PsycoInstance_IsShared(vi) || PsycoInstance_Shareable(vi))) {
+                !(PsycoInstance_IsShared(vi) || PsycoInstance_Shareable(vi) ||
+                  dict_shareable(vi))) {
                 if (!PsycoCompact_Ready(po, vi))
                     return false;
                 continue;
@@ -2287,7 +2300,7 @@ share_instances(PsycoObject *po, vinfo_array_t *a,
             vinfo_incref(vi);
             sh->v[sh->n++] = vi;
         }
-        if (!share_instances(po, vi->array, sh))
+        if (!share_instances(po, vi->array, NULL, sh))
             return false;
     }
     return true;
@@ -2600,13 +2613,13 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
        (pr.inline_tail). */
     inlining = !generator && tail != 0 && through_c == LE_C_NONE &&
                allow_inline && inline_room(po, co, fncall.merge_points);
-    /* an inlined body shares the caller's vinfo_t's, but a frame read of an
-       inlined frame rebuilds a virtual tuple: forced, as before. A call
-       that isn't inlined makes its arguments' instances compact, as the
-       ones it may hold through the frame are below. */
+    /* an inlined body shares the caller's vinfo_t's, its virtual tuples
+       too, which a frame read of it builds anew at each read. A call that
+       isn't inlined makes its arguments' instances compact, as the ones
+       it may hold through the frame are below. */
     share = !inlining && !generator && !entry_capped(po, &fncall);
     if (inlining
-            ? !args_settle(po, arg_tuple->array, instance_spared,
+            ? !args_settle(po, arg_tuple->array, tuple_or_instance_spared,
                            NESTED_WEIGHT_END)
             : !generator &&
                   ((!share && args_gens_compact(po, arg_tuple->array) < 0) ||
@@ -2811,17 +2824,19 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
                               co->co_kwonlyargcount]
                 : NULL;
         struct shared_instances_s shi;
-        vinfo_t *writes = NULL;
+        vinfo_t *writes = NULL, *kd = NULL;
         int held = 0, k;
         shi.n = 0;
-        /* the **kwargs dict the binding made virtual is made real: the
-           callee's entry takes no virtual dict */
+        /* the **kwargs dict the binding made virtual goes in virtual, with
+           no word, as only the callee holds it; made real for an entry
+           past its cap, which takes a state it has a block for */
         if (co->co_flags & CO_VARKEYWORDS) {
-            vinfo_t *kd = fncall.inputvinfos
-                              ->items[INDEX_LOC_LOCALS_PLUS + co->co_argcount +
-                                      co->co_kwonlyargcount +
-                                      ((co->co_flags & CO_VARARGS) ? 1 : 0)];
-            if (kd != NULL && PsycoDict_IsShaped(kd) && !compute_vinfo(kd, po))
+            kd = fncall.inputvinfos
+                     ->items[INDEX_LOC_LOCALS_PLUS + co->co_argcount +
+                             co->co_kwonlyargcount +
+                             ((co->co_flags & CO_VARARGS) ? 1 : 0)];
+            if (kd != NULL && PsycoDict_IsShaped(kd) && !share &&
+                !compute_vinfo(kd, po))
                 held = -1;
         }
         /* the virtual instances it is given are shared with the callee,
@@ -2832,7 +2847,7 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
            block each, which both read and write. The arguments may hold
            one that no local does yet (the instance a class call makes). */
         if (held == 0 && share &&
-            !share_instances(po, fncall.inputvinfos, &shi))
+            !share_instances(po, fncall.inputvinfos, kd, &shi))
             held = -1;
         if (held == 0)
             held =
@@ -2879,7 +2894,9 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
             goto pyerr;
         }
         argcount = get_arguments_count(&mypo->vlocals);
-        if (held || shi.n > 0)
+        /* as a snapshot of the callee's state would say: its **kwargs
+           dict may have come in virtual */
+        if (held || shi.n > 0 || kd != NULL)
             mypo->pr.instances = 1;
 
         /* compile the function (this frees mypo) */

@@ -624,6 +624,58 @@ def writes_tracing(n):
     return out, seen
 
 
+class Two:
+    def __init__(self, a):
+        self.a = a
+
+    def __iter__(self):
+        yield self.a
+        yield 2
+
+
+# a callee that makes the instance compact through its word, by a
+# generator holding it, or a new attribute, or giving it to C code
+@not_inlined
+def walks(p):
+    t = 0
+    for x in p:
+        t += x
+    return t
+
+
+@not_inlined
+def walks_grows(p, k):
+    t = walks(p)
+    if k % 3 == 0:
+        p.b = k
+    if k % 4 == 0:
+        p.a = 'a%d' % k
+    return t
+
+
+@not_inlined
+def walks_keeps(p, kept):
+    kept.append(p)
+    return walks(p)
+
+
+def taken_compact(n):
+    out, kept = [], []
+    for i in range(n):
+        t = walks(Two(i))
+        p = Two(i)
+        q = p
+        r = walks_grows(p, i)
+        out.append((t, r, p.a, getattr(p, 'b', None), p is q,
+                    sorted(p.__dict__)))
+        p = Two(-i)
+        r = walks_keeps(p, kept)
+        p.a = r
+        out.append((r, kept[-1] is p, kept[-1].a))
+    gc.collect()
+    return out, [k.a for k in kept]
+
+
 CASES = [
     ('read_only', "[(30,)]", {}),
     ('callee_writes', "[(30,)]", {}),
@@ -649,4 +701,5 @@ CASES = [
                "caller holds it until then"}),
     ('writes_class_change', "[(10,)]", {}),
     ('writes_tracing', "[(5,)]", {}),
+    ('taken_compact', "[(30,)]", {}),
 ]

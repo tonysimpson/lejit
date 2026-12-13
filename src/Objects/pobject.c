@@ -1029,6 +1029,7 @@ static source_virtual_t psyco_computed_instance;
 #define iINST_WRITTEN (iOB_TYPE + 7)
 #define iINST_SLOTS (iOB_TYPE + 8)
 #define INST_SLOTS_MAX 16 /* the order packs a slot in 4 bits */
+#define iCOMPACT_TAKEN (iCOMPACT_LENDER + 1)
 #define INST_SLOT(v, s) ((v)->array->items[iINST_SLOTS + (s)])
 #define NW_INSTANCES 4
 
@@ -1042,7 +1043,11 @@ static source_virtual_t psyco_computed_instance;
      access promotes it (compact_check);
    - [iCOMPACT_LENDER] for one read from a slot or an item, borrowed
      (its block has RunTime_NoRef), the block word it was read from, so
-     that holder stays counted while this one is used; else absent.
+     that holder stays counted while this one is used; else absent;
+   - [iCOMPACT_TAKEN] for one taken back after a call (word_compact),
+     until its instruction ends (PsycoInstance_TakenSettle), a known 1:
+     its layout isn't promoted meanwhile, as a promotion would start the
+     instruction, and the call in it, again; else absent.
    The block word is a value of le_block_type (compact.h): where the frame
    owns it (no RunTime_NoRef), the block's count has the frame's
    reference, which Psyco's reference calls move and drop as they do an
@@ -1113,11 +1118,54 @@ instance_word(vinfo_t *v)
     return v->array->items[iINST_WORD];
 }
 
+/* where virtual instance or shaped dict v keeps its identity word while
+   shared (iINST_WORD, pdictobject.c:iDICT_WORD), its written mask the
+   part after it, and its fields from *first on */
+static int
+shared_parts(vinfo_t *v, int *first)
+{
+    int word;
+    if (PsycoInstance_IsVirtual(v)) {
+        *first = iINST_SLOTS;
+        return iINST_WORD;
+    }
+    word = PsycoDict_SharedParts();
+    *first = word + 2;
+    return word;
+}
+
+/* the address of shared v's identity word */
+static vinfo_t *
+shared_word(vinfo_t *v)
+{
+    int first;
+    return v->array->items[shared_parts(v, &first)];
+}
+
+/* how many fields shared v has */
+static int
+shared_nfields(vinfo_t *v)
+{
+    int first;
+    shared_parts(v, &first);
+    return v->array->count - first;
+}
+
+/* field s of shared v */
+static vinfo_t *
+shared_field(vinfo_t *v, int s)
+{
+    int first;
+    shared_parts(v, &first);
+    return v->array->items[first + s];
+}
+
 DEFINEFN
 bool
 PsycoInstance_IsShared(vinfo_t *v)
 {
-    return PsycoInstance_IsVirtual(v) && instance_word(v) != NULL;
+    return (PsycoInstance_IsVirtual(v) && instance_word(v) != NULL) ||
+           PsycoDict_IsShared(v);
 }
 
 /* how many slots virtual instance v's home has */
@@ -3764,11 +3812,13 @@ instance_has(PsycoObject *po, vinfo_t *o, PyObject *name)
 #define WRITTEN_MASK 0xffff
 #define WRITTEN_INDEX 16
 
-/* shared virtual instance v's iINST_WRITTEN, -1 for none */
+/* shared virtual instance or shaped dict v's iINST_WRITTEN (or
+   iDICT_WRITTEN), -1 for none */
 static long
 instance_written_word(vinfo_t *v)
 {
-    vinfo_t *m = v->array->items[iINST_WRITTEN];
+    int first;
+    vinfo_t *m = v->array->items[shared_parts(v, &first) + 1];
     return m != NULL ? CompileTime_Get(m->source)->value : -1;
 }
 
@@ -3783,7 +3833,8 @@ instance_written_mask(vinfo_t *v)
 static void
 instance_set_written(PsycoObject *po, vinfo_t *v, long word)
 {
-    vinfo_setitem(po, v, iINST_WRITTEN,
+    int first;
+    vinfo_setitem(po, v, shared_parts(v, &first) + 1,
                   vinfo_new(CompileTime_NewSk(sk_new(word, SkFlagFixed))));
 }
 
@@ -3826,12 +3877,20 @@ holder_drop(PsycoObject *po, vinfo_t *v, long word)
         vinfo_setitem(po, h, i, NULL);
 }
 
-/* slot s of shared virtual instance v written by this frame */
+/* slot s of shared virtual instance v, or entry s of a shared shaped
+   dict, written by this frame */
 static void
 instance_written(PsycoObject *po, vinfo_t *v, int s)
 {
     instance_set_written(po, v, instance_written_word(v) | (1L << s));
     holder_keep(po, v);
+}
+
+DEFINEFN
+void
+PsycoInstance_FieldWritten(PsycoObject *po, vinfo_t *v, int s)
+{
+    instance_written(po, v, s);
 }
 
 /* whether a store of 'name' into shared virtual instance 'obj' can be
@@ -4972,20 +5031,109 @@ cimpl_word_real(le_compact_t **word)
 static bool
 word_real(PsycoObject *po, vinfo_t *v)
 {
-    PyTypeObject *tp = instance_type(v);
+    bool dict = PsycoDict_IsShaped(v);
+    PyTypeObject *tp = dict ? &PyDict_Type : instance_type(v);
     vinfo_t *w = psyco_generic_call(
         po, cimpl_word_real, CfCommonNewRefPyObject | CfNoPython | CfNoBlock,
-        "v", instance_word(v));
+        "v", shared_word(v));
     if (w == NULL)
         return false;
     /* v, in place, for every holder of it */
     vinfo_array_shrink(po, v, 0);
     vinfo_move(po, v, w);
+    /* a dict's class can't change */
+    if (dict) {
+        Psyco_AssertType(po, v, &PyDict_Type);
+        return true;
+    }
     Py_INCREF(tp);
     if (v->type_hint != NULL)
         sk_decref(v->type_hint);
     v->type_hint = sk_new((long)tp, SkFlagPyObj);
     return true;
+}
+
+static vinfo_t *
+block_value(PsycoObject *po, vinfo_t *block, vinfo_t *lender, bool taken);
+
+/* Shared virtual instance v, after the call, the block a frame of the
+   call made through its word at stack depth 'word', with the word's
+   count: compact, its layout and class read from the block's head, so
+   that a slot access in a later instruction promotes the layout, and an
+   instance dropped after the call costs no more than its block's count;
+   in this instruction one that needs its layout is made real instead
+   (iCOMPACT_TAKEN). Real where C code made the block real. Its class
+   before the call is a hint either way, as word_real's. False on an
+   error. */
+static bool
+word_compact(PsycoObject *po, vinfo_t *v, int word)
+{
+    vinfo_t *taken = block_value(
+        po, vinfo_new(RunTime_NewStack(word, false, false)), NULL, true);
+    PyTypeObject *tp = instance_type(v);
+    bool dict = PsycoDict_IsShaped(v);
+    int i;
+    if (taken == NULL)
+        return false;
+    vinfo_array_shrink(po, v, 0);
+    if (!is_virtualtime(taken->source))
+        vinfo_move(po, v, taken);
+    else {
+        /* v, in place, for every holder of it */
+        vinfo_array_grow(v, iCOMPACT_TAKEN + 1);
+        for (i = 0; i < taken->array->count; i++) {
+            v->array->items[i] = taken->array->items[i];
+            taken->array->items[i] = NULL;
+        }
+        v->array->items[iCOMPACT_TAKEN] = vinfo_new(CompileTime_New(1));
+        v->source = taken->source;
+        vinfo_decref(taken, po);
+        po->pr.compact_taken = 1;
+    }
+    /* a dict's class can't change: known, for the compact dict paths */
+    if (dict) {
+        Psyco_AssertType(po, v, &PyDict_Type);
+        return true;
+    }
+    Py_INCREF(tp);
+    if (v->type_hint != NULL)
+        sk_decref(v->type_hint);
+    v->type_hint = sk_new((long)tp, SkFlagPyObj);
+    return true;
+}
+
+/* whether compact instance v was taken back after a call in this
+   instruction (iCOMPACT_TAKEN) */
+static bool
+compact_taken(vinfo_t *v)
+{
+    return v->array->count > iCOMPACT_TAKEN &&
+           v->array->items[iCOMPACT_TAKEN] != NULL;
+}
+
+static void
+taken_settle(PsycoObject *po, vinfo_array_t *a, int depth)
+{
+    int i;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *v = a->items[i];
+        if (v == NULL || v->array == NullArray)
+            continue;
+        if (PsycoInstance_IsCompact(v) && compact_taken(v))
+            vinfo_setitem(po, v, iCOMPACT_TAKEN, NULL);
+        else if (depth < NESTED_WEIGHT_END)
+            taken_settle(po, v->array, depth + 1);
+    }
+}
+
+DEFINEFN
+void
+PsycoInstance_TakenSettle(PsycoObject *po)
+{
+    if (!po->pr.compact_taken)
+        return;
+    po->pr.compact_taken = 0;
+    taken_settle(po, &po->vlocals, 0);
 }
 
 /* Shared virtual instance v (iINST_WORD) made compact as 'block', owned:
@@ -5001,7 +5149,7 @@ word_takes(PsycoObject *po, vinfo_t *v, vinfo_t *block)
     condition_code_t cc;
     other = psyco_generic_call(po, cimpl_word_share,
                                CfReturnTypePtr | CfNoPython | CfNoBlock, "vv",
-                               instance_word(v), block);
+                               shared_word(v), block);
     if (other == NULL) {
         vinfo_decref(block, po);
         return -1;
@@ -5183,6 +5331,11 @@ values_compact(PsycoObject *po, vinfo_t *v, int first, PyObject *keys,
     array_delete(fields, po);
     if (block == NULL)
         return false;
+    if (keys != NULL && PsycoDict_IsShared(v)) {
+        int r = PsycoInstance_WordTakes(po, v, block);
+        if (r <= 0)
+            return r == 0;
+    }
     PsycoCompact_Become(po, v, block, layout);
     return true;
 fail:
@@ -5594,7 +5747,8 @@ compact_walk(PsycoObject *po, vinfo_array_t *a, int depth, bool *held,
         if (PsycoInstance_IsVirtual(v) && !is_spared(spared, nspared, v) &&
             !instance_compact(po, v))
             return false;
-        if (PsycoDict_IsShaped(v) && !dict_compact(po, v))
+        if (PsycoDict_IsShaped(v) && !is_spared(spared, nspared, v) &&
+            !dict_compact(po, v))
             return false;
         if (PsycoInstance_IsCompact(v))
             *held = true;
@@ -5658,18 +5812,31 @@ PsycoInstance_ReturnedItem(int i)
 }
 
 DEFINEFN
+int
+PsycoInstance_WordTakes(PsycoObject *po, vinfo_t *v, vinfo_t *block)
+{
+    long written = instance_written_word(v);
+    int r = word_takes(po, v, block);
+    if (r >= 0)
+        holder_drop(po, v, written);
+    return r;
+}
+
+DEFINEFN
 void
 PsycoInstance_Share(vinfo_t *v, vinfo_t *vaddr)
 {
-    v->array->items[iINST_WORD] = vaddr;
+    int first;
+    v->array->items[shared_parts(v, &first)] = vaddr;
 }
 
 DEFINEFN
 void
 PsycoInstance_Unshare(PsycoObject *po, vinfo_t *v)
 {
-    vinfo_setitem(po, v, iINST_WORD, NULL);
-    vinfo_setitem(po, v, iINST_WRITTEN, NULL);
+    int first, word = shared_parts(v, &first);
+    vinfo_setitem(po, v, word, NULL);
+    vinfo_setitem(po, v, word + 1, NULL);
 }
 
 DEFINEFN
@@ -5691,7 +5858,7 @@ PsycoInstance_WritesCompact(PsycoObject *po, vinfo_t *holder)
     for (i = 0; i < holder->array->count; i++) {
         vinfo_t *v = holder->array->items[i];
         if (v != NULL && PsycoInstance_IsShared(v) &&
-            instance_written_mask(v) != 0 && !instance_compact(po, v))
+            instance_written_mask(v) != 0 && !PsycoCompact_Ready(po, v))
             return false;
     }
     return true;
@@ -5715,11 +5882,11 @@ PsycoInstance_Writes(PsycoObject *po, vinfo_t *holder, vinfo_t **out)
             continue;
         /* values that hold virtual instances go compact, as a returned
            value's do (PsycoInstance_ReturnCompact) */
-        values = array_new(instance_nslots(v));
+        values = array_new(shared_nfields(v));
         for (s = 0; s < values->count; s++)
             if (mask & (1 << s)) {
-                vinfo_incref(INST_SLOT(v, s));
-                values->items[s] = INST_SLOT(v, s);
+                vinfo_incref(shared_field(v, s));
+                values->items[s] = shared_field(v, s);
             }
         if (PsycoInstance_MakeCompact(po, values) < 0) {
             array_delete(values, po);
@@ -5774,7 +5941,7 @@ PsycoInstance_Take(PsycoObject *po, vinfo_t *v, int word, long saved,
     }
     w = word >= 0
             ? vinfo_new(RunTime_NewStack(word, false, false))
-            : psyco_get_field_offset(po, instance_word(v), COMPACT_word, 0);
+            : psyco_get_field_offset(po, shared_word(v), COMPACT_word, 0);
     if (w == NULL)
         return false;
     cc = integer_non_null(po, w);
@@ -5784,27 +5951,25 @@ PsycoInstance_Take(PsycoObject *po, vinfo_t *v, int word, long saved,
     }
     vinfo_decref(w, po);
     if (runtime_condition_f(po, cc)) {
-        /* a frame of the call made it compact; where this frame pushed
-           the word, the word's count goes after */
-        if (word < 0)
-            holder_drop(po, v, saved);
-        if (!word_real(po, v))
-            return false;
-        if (word >= 0) {
-            w = vinfo_new(RunTime_NewStack(word, true, false));
-            block_word(w);
-            vinfo_decref(w, po);
-        }
-        return true;
+        /* a frame of the call made it compact. Where this frame pushed
+           the word, v takes the block with the word's count; else the
+           frame that pushed it holds the count, and v is made real */
+        if (word >= 0)
+            return word_compact(po, v, word);
+        holder_drop(po, v, saved);
+        return word_real(po, v);
     }
     /* the fields the call wrote, as they were when it returned */
     for (s = 0; written != NULL && s < written->array->count; s++) {
         vinfo_t *f = written->array->items[s];
+        int first;
         if (f == NULL)
             continue;
-        psyco_assert(s < instance_nslots(v) && !instance_unset(v, s));
+        psyco_assert(s < shared_nfields(v) &&
+                     (PsycoDict_IsShaped(v) || !instance_unset(v, s)));
         vinfo_incref(f);
-        vinfo_setitem(po, v, iINST_SLOTS + s, f);
+        shared_parts(v, &first);
+        vinfo_setitem(po, v, first + s, f);
         mask |= 1 << s;
     }
     if (word >= 0)
@@ -5816,8 +5981,10 @@ PsycoInstance_Take(PsycoObject *po, vinfo_t *v, int word, long saved,
             holder_keep(po, v);
     }
     /* the callee may have grown or replaced the class keys */
-    vinfo_setitem(po, v, iINST_KEYS, NULL);
-    vinfo_setitem(po, v, iINST_KEYS_AT, NULL);
+    if (PsycoInstance_IsVirtual(v)) {
+        vinfo_setitem(po, v, iINST_KEYS, NULL);
+        vinfo_setitem(po, v, iINST_KEYS_AT, NULL);
+    }
     return true;
 }
 
@@ -6006,6 +6173,12 @@ compact_layout(PsycoObject *po, vinfo_t *obj, le_layout_t **pl)
     vinfo_t *vtp = obj->array->items[iOB_TYPE];
     source_known_t *sk;
     if (is_runtime(vl->source)) {
+        if (compact_taken(obj)) {
+            /* real, its class a guarded hint (word_compact) */
+            if (!compute_vinfo(obj, po))
+                return -1;
+            return 0;
+        }
         if (is_megamorphic(vl->source))
             return 0;
         LE_STAT(psyco_stat_layout_promotions++);

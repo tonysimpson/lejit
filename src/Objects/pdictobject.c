@@ -62,6 +62,9 @@ PsycoDict_SetItemC(PsycoObject *po, vinfo_t *vdict, PyObject *key,
    [iOB_TYPE] dict, [iDICT_MA_USED] the count, [iDICT_KEYS] the keys in
    insertion order, a tuple constant, [iDICT_MADE] how many of them CPython
    made the dict with at once (a display, a call's keywords given to C),
+   [iDICT_WORD] and [iDICT_WRITTEN] a shaped dict's identity word and
+   writes while it is passed into a compiled call that isn't inlined, as a
+   virtual instance's (pobject.c:iINST_WORD, iINST_WRITTEN), else NULL,
    then the values in the keys' order. Made real (dict_face) as CPython
    made it: presized for those keys, then the others inserted, so its
    table, its allocations and its entries' positions are CPython's.
@@ -81,14 +84,20 @@ PsycoDict_SetItemC(PsycoObject *po, vinfo_t *vdict, PyObject *key,
    'in', get and setdefault with a constant key are done while compiling; a
    read, 'in' or get with a key known only at run time makes it compact
    (shaped_rt_compact); anything else makes it real, as for a virtual
-   list. */
+   list. One passed into a compiled call that isn't inlined crosses it as
+   its values and an identity word, as a virtual instance does
+   (pobject.h:PsycoInstance_Share): a store into a key it holds stays in
+   the frame's values, for its return to give back; anything else makes
+   it compact, or real, through the word. */
 static source_virtual_t psyco_pending_keywords;
 static source_virtual_t psyco_shaped_dict;
 static bool
 table_form_on(void);
 #define iDICT_KEYS FIELDS_TOTAL(DICT_ma_used)
 #define iDICT_MADE (iDICT_KEYS + 1)
-#define iDICT_VALUES (iDICT_KEYS + 2)
+#define iDICT_WORD (iDICT_KEYS + 2)
+#define iDICT_WRITTEN (iDICT_KEYS + 3)
+#define iDICT_VALUES (iDICT_KEYS + 4)
 #define iPENDING_NAMES iDICT_KEYS
 #define iPENDING_VALUES iDICT_VALUES
 #define SHAPED_MAX PsycoDict_SHAPED_MAX
@@ -173,6 +182,9 @@ dict_face(PsycoObject *po, vinfo_t *v)
     long made = CompileTime_Get(v->array->items[iDICT_MADE]->source)->value;
     int i, n = (int)PyTuple_GET_SIZE(names);
     vinfo_t *d;
+    /* a shared one is its word's: made compact through it, then real */
+    if (PsycoDict_IsShared(v))
+        return PsycoCompact_Ready(po, v) && compute_vinfo(v, po);
     if (made <= 5)
         d = psyco_generic_call(po, PyDict_New, CfCommonNewRefPyObject, "");
     else
@@ -190,6 +202,57 @@ dict_face(PsycoObject *po, vinfo_t *v)
     vinfo_array_shrink(po, v, iOB_TYPE + 1);
     vinfo_move(po, v, d);
     return true;
+}
+
+/* Made from a call's record, as a frame read finds it, as dict_face makes
+   it. A shared one is its word's block where it has one, made real; else,
+   while the frame is handed to ceval (psyco_record_homes), the word takes
+   a block made real as the dict built, so every frame of the call goes on
+   with that object. */
+static PyObject *
+direct_shaped_dict(vinfo_t *v, char *data)
+{
+    PyObject *keys = dict_keys_of(v), *d;
+    long made = CompileTime_Get(v->array->items[iDICT_MADE]->source)->value;
+    vinfo_t *word = v->array->items[iDICT_WORD];
+    le_compact_t **w = NULL;
+    Py_ssize_t i, n = PyTuple_GET_SIZE(keys);
+    if (word != NULL) {
+        w = (le_compact_t **)direct_read_vinfo(word, data);
+        if (*w != NULL)
+            return le_compact_real(*w);
+    }
+    d = le_dict_presized(keys, made);
+    if (d == NULL)
+        return NULL;
+    for (i = 0; i < n; i++) {
+        PyObject *value =
+            direct_xobj_vinfo(v->array->items[iDICT_VALUES + i], data);
+        int r = value == NULL
+                    ? -1
+                    : PyDict_SetItem(d, PyTuple_GET_ITEM(keys, i), value);
+        Py_XDECREF(value);
+        if (r < 0) {
+            Py_DECREF(d);
+            return NULL;
+        }
+    }
+    if (w != NULL && psyco_record_homes) {
+        unsigned char kinds[SHAPED_MAX];
+        le_layout_t *l;
+        le_compact_t *c;
+        memset(kinds, LE_SLOT_UNSET, sizeof kinds);
+        l = le_layout_dict(keys, (uintptr_t)made, kinds, n > 0 ? n : 1);
+        c = l != NULL ? LeBlock_New(l) : NULL;
+        if (c == NULL) {
+            Py_DECREF(d);
+            return NULL;
+        }
+        Py_INCREF(d);
+        le_compact_made_real(c, d);
+        *w = c; /* the block's maker's count */
+    }
+    return d;
 }
 
 static vinfo_t *
@@ -244,6 +307,20 @@ PsycoDict_IsShaped(vinfo_t *v)
     return v->source == VirtualTime_New(&psyco_shaped_dict);
 }
 #define is_shaped PsycoDict_IsShaped
+
+DEFINEFN
+bool
+PsycoDict_IsShared(vinfo_t *v)
+{
+    return is_shaped(v) && v->array->items[iDICT_WORD] != NULL;
+}
+
+DEFINEFN
+int
+PsycoDict_SharedParts(void)
+{
+    return iDICT_WORD;
+}
 
 DEFINEFN
 int
@@ -307,6 +384,11 @@ shaped_store(PsycoObject *po, vinfo_t *v, PyObject *key, vinfo_t *value)
     if (vinfo_would_be_recursive(v, value))
         return false;
     e = shaped_find(v, key);
+    /* a shared one keeps a store into a key it holds; anything else goes
+       through its word */
+    if (PsycoDict_IsShared(v) &&
+        (e < 0 || PsycoInstance_IsVirtual(value) || is_shaped(value)))
+        return false;
     if (e < 0) {
         keys = dict_keys_of(v);
         n = PyTuple_GET_SIZE(keys);
@@ -324,6 +406,8 @@ shaped_store(PsycoObject *po, vinfo_t *v, PyObject *key, vinfo_t *value)
     need_reference(po, value);
     vinfo_incref(value);
     vinfo_setitem(po, v, iDICT_VALUES + e, value);
+    if (PsycoDict_IsShared(v))
+        PsycoInstance_FieldWritten(po, v, e);
     return true;
 }
 
@@ -728,6 +812,11 @@ PsycoDict_TableNew(PsycoObject *po, vinfo_t *v)
         (long)layout, 0L);
     if (block == NULL)
         return false;
+    if (PsycoDict_IsShared(v)) {
+        int r = PsycoInstance_WordTakes(po, v, block);
+        if (r <= 0)
+            return r == 0;
+    }
     PsycoCompact_Become(po, v, block, layout);
     return true;
 }
@@ -3046,6 +3135,14 @@ pdict_ass_sub(PsycoObject *po, vinfo_t *mp, vinfo_t *key, vinfo_t *value)
         PyObject *k = const_key(key);
         if (value != NULL && k != NULL && shaped_store(po, mp, k, value))
             return VINFO_OK;
+        /* a shared one it can't keep goes compact through its word, and
+           takes the store as a compact dict */
+        if (PsycoDict_IsShared(mp)) {
+            if (!PsycoCompact_Ready(po, mp))
+                return NULL;
+            if (PsycoInstance_IsCompact(mp))
+                return pdict_ass_sub(po, mp, key, value);
+        }
     }
     if (table_wanted(mp)) {
         vinfo_t *r = value != NULL ? table_store(po, mp, key, value)
@@ -3231,7 +3328,12 @@ psy_dictobject_init(void)
         &PyDict_Type, "setdefault", METH_FASTCALL, &dict_setdefault);
     /* a dict is mutable: made real before any call it would go into */
     INIT_SVIRTUAL_NOCALL(psyco_pending_keywords, dict_face, NW_VLISTS);
-    INIT_SVIRTUAL_NOCALL(psyco_shaped_dict, dict_face, NW_VLISTS);
+    /* a shaped dict is read from a record as an instance is, as it can
+       cross a compiled call (direct_shaped_dict): its values are
+       objects */
+    INIT_SVIRTUAL(psyco_shaped_dict, dict_face, direct_shaped_dict,
+                  ~((1L << iDICT_VALUES) - 1), NW_VLISTS, NW_FORCE);
+    psyco_shaped_dict.direct_hands_off = true;
     no_names = PyTuple_New(0);
     shapes = PyDict_New();
     le_compact_dict_init();

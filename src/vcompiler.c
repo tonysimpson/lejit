@@ -659,7 +659,7 @@ direct_xobj_vinfo(vinfo_t *vi, char *data)
                     return le_direct_reader(vi, data);
                 if (sv->direct_compute_fn == NULL)
                     Py_FatalError("Psyco: value not directly computable");
-                if (nonce < 0 || !sv->direct_hands_off)
+                if (nonce < 0)
                     return sv->direct_compute_fn(vi, data);
                 for (i = 0; i < nonce; i++)
                     if (once[i].vi == vi) {

@@ -324,6 +324,9 @@ typedef struct {
        instruction, by stack depth (psyfunc.c:psyco_take_shared_tuples) */
     int shared_pending;
     int shared_words[LE_SHARED_PENDING];
+    /* an instance was taken back compact after a call in this instruction
+       (pobject.c:iCOMPACT_TAKEN) */
+    char compact_taken;
 } pyc_data_t;
 
 #define AUTO_RECURSION_MAX 200

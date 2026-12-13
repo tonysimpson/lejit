@@ -54,6 +54,14 @@ PsycoDict_IsShaped(vinfo_t *v);
    v->array->items from the index returned, one for each key */
 EXTERNFN int
 PsycoDict_ShapedParts(vinfo_t *v, PyObject **keys, long *made);
+/* PsycoDict_IsShared: whether shaped dict v is passed into a compiled
+   call that isn't inlined, as a virtual instance is (pobject.h:
+   PsycoInstance_Share). PsycoDict_SharedParts: the index of a shaped
+   dict's identity word, its written mask the next. */
+EXTERNFN bool
+PsycoDict_IsShared(vinfo_t *v);
+EXTERNFN int
+PsycoDict_SharedParts(void);
 
 /* PendingEmpty: pending keywords with no names, an empty dict not made
    yet. MergeEmpty: DICT_MERGE of 'update' into 'd' (a dict, or such
