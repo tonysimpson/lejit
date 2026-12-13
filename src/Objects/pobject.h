@@ -594,7 +594,9 @@ EXTERNFN int
 PsycoInstance_MakeCompactBut(PsycoObject *po, vinfo_array_t *a,
                              vinfo_t *const *spared, int nspared);
 /* Virtual instances passed into a compiled call that isn't inlined, as
-   their fields and an identity word (pobject.c:iINST_WORD).
+   their fields and an identity word (pobject.c:iINST_WORD); shaped dicts
+   too, as their values and a word (pdictobject.c:iDICT_WORD), which
+   every function here but PsycoInstance_Shareable takes as an instance.
    PsycoInstance_IsShared: whether v is one. PsycoInstance_Shareable:
    whether virtual instance v can be: not shared yet, with no home and not
    a standin's. PsycoInstance_Share: v shared, the address of its word
@@ -627,6 +629,18 @@ PsycoInstance_WordOwned(int word);
 EXTERNFN bool
 PsycoInstance_Take(PsycoObject *po, vinfo_t *v, int word, long saved,
                    vinfo_t *written);
+/* entry s of shared shaped dict v written by this frame, kept in its
+   values for the frame's return to give back, as a store into a slot of
+   a shared instance is */
+EXTERNFN void
+PsycoInstance_FieldWritten(PsycoObject *po, vinfo_t *v, int s);
+/* shared shaped dict v made compact as 'block', owned, as a shared
+   instance is (pobject.c:word_takes): 1 where its word takes the block,
+   for v to become it; 0 where v was made real from the block another
+   frame of the call gave the word first, 'block' dropped; -1 on an
+   error */
+EXTERNFN int
+PsycoInstance_WordTakes(PsycoObject *po, vinfo_t *v, vinfo_t *block);
 /* For the shared instances a frame wrote (pycheader.h:INDEX_LOC_SHARED's
    'holder', or NULL), at its return. PsycoInstance_Writes: what it wrote
    into them, for its return context, in *out: NULL if nothing, else a
