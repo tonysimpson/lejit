@@ -2,10 +2,11 @@
  * Memory for blocks and for the real objects their ids name.
  *
  * Blocks come from the object allocator found when LeJIT starts
- * (pymalloc, or whatever hook was in by then: tracemalloc, the debug
- * hooks), called directly, so that a tracemalloc started later doesn't
- * see them. Each size's freed blocks are kept on a list, which compiled
- * code pops and pushes inline, and never given back.
+ * (pymalloc, or the debug hooks), called directly, so that a tracemalloc
+ * started later doesn't see them; where tracemalloc traced then, from
+ * whatever object allocator is in at the time, as tracemalloc's hook fails
+ * once it is stopped. Each size's freed blocks are kept on a list, which
+ * compiled code pops and pushes inline, and never given back.
  *
  * A block has no address of its own that Python sees. Its first id()
  * reserves memory for its real object from the same allocator, not
@@ -54,6 +55,18 @@ le_block_class(size_t size)
 
 /* the object allocator found at start-up */
 static PyMemAllocatorEx found;
+
+static void *
+obj_malloc(void *ctx, size_t size)
+{
+    return PyObject_Malloc(size);
+}
+
+static void
+obj_free(void *ctx, void *p)
+{
+    PyObject_Free(p);
+}
 
 /* counted by walking the free lists, as compiled code pushes and pops
    them inline */
@@ -229,8 +242,11 @@ le_blockmem_init(void)
 {
     PyMem_GetAllocator(PYMEM_DOMAIN_OBJ, &found);
     traced_at_start = le_tracemalloc_tracing() != 0;
-    if (traced_at_start)
+    if (traced_at_start) {
+        found.malloc = obj_malloc;
+        found.free = obj_free;
         return;
+    }
     hook_in();
     le_untraced_object_allocator_changed();
 }
