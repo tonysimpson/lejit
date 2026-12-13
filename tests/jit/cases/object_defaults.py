@@ -432,6 +432,38 @@ def class_new_calls(n):
     return (total.n, total.d, out)
 
 
+class Node:
+    def __init__(self, v):
+        self.v = v
+
+    def mro(self):
+        return 'own mro'
+
+    def __repr__(self):
+        return 'Node(%r)' % self.v
+
+
+class Leaf(Node):
+    def __init__(self, v):
+        Node.__init__(self, v)
+        object.__init__(self)
+        self.leaf = True
+
+
+# loads from a class of a name type has too: the class's own first, as
+# type_getattro, unless type's is a data descriptor
+def class_loads(n):
+    out = []
+    for i in range(n):
+        leaf = Leaf(i)
+        out.append((leaf.v, leaf.leaf, Leaf.mro(leaf), Node.__repr__(leaf),
+                    Neither.__init__ is object.__init__,
+                    Neither.__new__ is object.__new__, Node.__name__,
+                    Neither.mro(), Leaf.__new__(Leaf).__class__.__name__,
+                    Neither.__repr__(Neither())[:16]))
+    return out
+
+
 class ExcessNew:
     def __new__(cls, *args):
         return super().__new__(cls, *args)
@@ -463,4 +495,5 @@ CASES = [
     ('object_new', [(3,)], {}),
     ('class_new_calls', [(3,)], {}),
     ('excess_new', [(3,)], {}),
+    ('class_loads', [(3,)], {}),
 ]

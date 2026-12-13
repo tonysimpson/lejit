@@ -2500,13 +2500,14 @@ error:
 
 /* A load from a heap class whose metaclass is type, as type_getattro
    does it.
-   An attribute of type itself (static, so looked up now) is CPython's
-   load. Else the class's attribute, compiled under a guard of the class as
+   A data descriptor of type itself (static, so looked up now) is
+   CPython's load; type's other attributes come only after the class's
+   own. Else the class's attribute, compiled under a guard of the class as
    generic_getattr's, whose kind (class_load_kind) is the attribute with
    bit 1 set, so loads from instances and from classes keep guards of
-   their own: a function or an attribute that isn't a descriptor is the
-   constant; a static or class method's __get__ is called with no
-   instance; anything else, or no attribute, is CPython's load. An
+   their own: a function, a C slot's wrapper or an attribute that isn't a
+   descriptor is the constant; a static or class method's __get__ is called
+   with no instance; anything else, or no attribute, is CPython's load. An
    instance of a heap type may have or gain a __get__ (in its class, or by
    a new __class__) that the guard doesn't see: compiled code checks its
    type's tp_descr_get is NULL, and is CPython's load if not, so that the
@@ -2515,9 +2516,9 @@ error:
 static PyObject *
 class_load_kind(PyTypeObject *cls, PyObject *name)
 {
-    PyObject *descr;
+    PyObject *descr = _PyType_Lookup(&PyType_Type, name);
     PyTypeObject *dtp;
-    if (_PyType_Lookup(&PyType_Type, name) != NULL)
+    if (descr != NULL && Py_TYPE(descr)->tp_descr_set != NULL)
         return LOAD_GENERIC;
     descr = _PyType_Lookup(cls, name); /* borrowed */
     if (descr == NULL)
@@ -2525,7 +2526,7 @@ class_load_kind(PyTypeObject *cls, PyObject *name)
     dtp = Py_TYPE(descr);
     if ((dtp->tp_flags & Py_TPFLAGS_HEAPTYPE) || dtp->tp_descr_get == NULL ||
         dtp == &PyFunction_Type || dtp == &PyStaticMethod_Type ||
-        dtp == &PyClassMethod_Type)
+        dtp == &PyClassMethod_Type || dtp == &PyWrapperDescr_Type)
         return descr;
     return LOAD_GENERIC;
 }
@@ -2585,7 +2586,8 @@ class_getattr(PsycoObject *po, vinfo_t *vcls, vinfo_t *vname)
         if (runtime_condition_f(po, cc))
             goto generic;
     }
-    else if (dtp->tp_descr_get != NULL && dtp != &PyFunction_Type)
+    else if (dtp->tp_descr_get != NULL && dtp != &PyFunction_Type &&
+             dtp != &PyWrapperDescr_Type) /* both give themselves */
         return Psyco_META3(po, dtp->tp_descr_get, CfCommonNewRefPyObject,
                            "lll", descr, 0, cls);
     Py_INCREF(descr);
