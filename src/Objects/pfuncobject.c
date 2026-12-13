@@ -662,10 +662,12 @@ pfunction_simple_call(PsycoObject *po, vinfo_t *func, PyObject *f,
     PyObject *kwdefs = NULL;
     int tuple_size;
     bool as_direct = true;
+    bool fixed;
 
     /* the code and the defaults are those compiled while f still has
-       them */
+       them; a standin's are LeJIT's own, never changed, so unguarded */
     co = compiled_code(f);
+    fixed = le_standin_code(co);
 #ifdef Py_TPFLAGS_HAVE_VECTORCALL
     /* as vectorcall_replaced, read when compiling the call */
     if (*(vectorcallfunc *)((char *)f + Py_TYPE(f)->tp_vectorcall_offset) !=
@@ -675,7 +677,7 @@ pfunction_simple_call(PsycoObject *po, vinfo_t *func, PyObject *f,
         goto fallback;
     }
 #endif
-    switch (field_changed(po, f, FUNC_code_now, (PyObject *)co)) {
+    switch (fixed ? 0 : field_changed(po, f, FUNC_code_now, (PyObject *)co)) {
         case 0:
             break;
         case 1:
@@ -694,8 +696,9 @@ pfunction_simple_call(PsycoObject *po, vinfo_t *func, PyObject *f,
         PyObject *rec;
         if (!names_every_kwonly(co, kwnames) &&
             (rec = compiled_kwdefaults(f)) != NULL) {
-            switch (field_changed(po, f, FUNC_kwdefaults_now,
-                                  PyTuple_GET_ITEM(rec, 0))) {
+            switch (fixed ? 0
+                          : field_changed(po, f, FUNC_kwdefaults_now,
+                                          PyTuple_GET_ITEM(rec, 0))) {
                 case 0:
                     break;
                 case 1:
@@ -703,9 +706,11 @@ pfunction_simple_call(PsycoObject *po, vinfo_t *func, PyObject *f,
                 default:
                     return NULL;
             }
-            switch (word_changed(
-                po, PyLong_AsVoidPtr(PyTuple_GET_ITEM(rec, 1)),
-                PyLong_AsUnsignedLongLong(PyTuple_GET_ITEM(rec, 2)))) {
+            switch (fixed ? 0
+                          : word_changed(
+                                po, PyLong_AsVoidPtr(PyTuple_GET_ITEM(rec, 1)),
+                                PyLong_AsUnsignedLongLong(
+                                    PyTuple_GET_ITEM(rec, 2)))) {
                 case 0:
                     break;
                 case 1:
@@ -721,7 +726,7 @@ pfunction_simple_call(PsycoObject *po, vinfo_t *func, PyObject *f,
        use the defaults */
     defl = compiled_defaults(f);
     tuple_size = PsycoTuple_Load(arg);
-    if (tuple_size < 0 || tuple_size < co->co_argcount)
+    if (!fixed && (tuple_size < 0 || tuple_size < co->co_argcount))
         switch (field_changed(po, f, FUNC_defaults_now, defl)) {
             case 0:
                 break;

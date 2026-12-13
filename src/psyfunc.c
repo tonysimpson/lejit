@@ -2731,8 +2731,9 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         for (i = 0; i < nfrees; i++) need_reference(po, freebuf[i]);
     }
     /* a traced call, or one under another eval hook, goes through the
-       hook (call_refused) */
-    {
+       hook (call_refused). An inlined standin stands for C, which neither
+       hook sees and whose entry tests nothing: it has no test. */
+    if (!inlining || !le_standin_code(co)) {
         bool refused, entered = true;
         int checked;
         vinfo_t *vts = load_tstate(po);
