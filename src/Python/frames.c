@@ -1707,9 +1707,38 @@ frame_object_of_call(PyCodeObject *co, PyFunctionObject *func)
 long le_stat_frame_objects = 0;
 #endif
 
+/* A frame object made by PyFrame_New, linked to no frame: frame objects
+   are not made in stack order. An exception pending, one a traceback entry
+   is made for, is set aside, as a constructor that looks up the globals'
+   __builtins__ takes it for a failed lookup; where PyFrame_New links the
+   frame to the thread's current one, that is set aside too. */
 static PyFrameObject *
-le_pyframe_new(PyThreadState *ts, PyCodeObject *co, PyObject *globals,
-               PyFunctionObject *func)
+frame_object_by_cpython(PyCodeObject *co, PyObject *globals)
+{
+    PyThreadState *ts = PyThreadState_GET();
+    PyFrameObject *f;
+    PyObject *t, *v, *tb;
+#if !LE_HAS_INTERPRETER_FRAME
+    le_frame_t *back = le_frame_current(ts);
+    le_frame_set_current(ts, NULL);
+#endif
+    PyErr_Fetch(&t, &v, &tb);
+    f = le_pyframe_new_by_cpython(ts, co, globals);
+#if !LE_HAS_INTERPRETER_FRAME
+    le_frame_set_current(ts, back);
+#endif
+    if (f == NULL) {
+        Py_XDECREF(t);
+        Py_XDECREF(v);
+        Py_XDECREF(tb);
+        return NULL;
+    }
+    PyErr_Restore(t, v, tb);
+    return f;
+}
+
+static PyFrameObject *
+le_pyframe_new(PyCodeObject *co, PyObject *globals, PyFunctionObject *func)
 {
 #if ALL_CHECKS
     le_stat_frame_objects++;
@@ -1720,33 +1749,16 @@ le_pyframe_new(PyThreadState *ts, PyCodeObject *co, PyObject *globals,
 #else
     (void)func;
 #endif
-    return le_pyframe_new_by_cpython(ts, co, globals);
+    return frame_object_by_cpython(co, globals);
 }
 
 DEFINEFN PyFrameObject *
 psyco_build_pyframe(PyCodeObject *co, PyObject *globals,
                     PyFunctionObject *func)
 {
-    PyThreadState *tstate = PyThreadState_GET();
-    le_frame_t *back = le_frame_current(tstate);
-    PyFrameObject *result;
-    PyObject *t, *v, *tb;
-
-    /* frame objects are not made in stack order, so none is linked to the
-       thread's current frame. An exception pending, one a traceback entry
-       is made for, is set aside: a constructor that looks up the
-       globals' __builtins__ takes it for a failed lookup. */
-    PyErr_Fetch(&t, &v, &tb);
-    le_frame_set_current(tstate, NULL);
-    result = le_pyframe_new(tstate, co, globals, func);
-    le_frame_set_current(tstate, back);
-    if (result == NULL) {
-        Py_XDECREF(t);
-        Py_XDECREF(v);
-        Py_XDECREF(tb);
+    PyFrameObject *result = le_pyframe_new(co, globals, func);
+    if (result == NULL)
         return NULL;
-    }
-    PyErr_Restore(t, v, tb);
     le_frame_set_lasti(le_frame_of(result), -1);
     /* a frame reused from the code's free one may hold a note */
     if (co->co_stacksize > NOTE_KIND)
@@ -3395,6 +3407,8 @@ le_frame_body_ended(char *base)
 
 static bool
 innermost_visited(visited_frame_t *v, FrameRuntime **run);
+static void
+walk_visited(const le_walk_t *w, visited_frame_t *v);
 
 /* the frame object asked for of the visited innermost compiled frame
    'v', a frame inlined in a compiled frame or not, if it is of code 'co'
@@ -3441,22 +3455,54 @@ innermost_function(PyCodeObject *co, bool real)
    from its record when asked (view_sync, frame_get_back); once the exception
    leaves it, the next entry's frame becomes its f_back
    (psyco_frame_link_callee). */
+/* the compiled frame whose call into C returns at 'slot', at its newest
+   level, as a walk gives it; false if 'slot' holds no such call's return
+   address */
+static bool
+slot_visited(char **slot, visited_frame_t *v)
+{
+    le_walk_t w;
+    if (glue_of((code_t *)slot[0]) >= 0 ||
+        (w.rec = slot_call_record(slot)) == NULL || w.rec->count == 0)
+        return false;
+    w.slot = slot;
+    w.base = slot[1];
+    w.level = 0;
+    w.state = WALK_COMPILED;
+    walk_frame_found(&w);
+    walk_visited(&w, v);
+    return true;
+}
+
 DEFINEFN PyFrameObject *
-psyco_traceback_frame(PyThreadState *ts, PyCodeObject *co, PyObject *globals)
+psyco_traceback_frame(PyThreadState *ts, char **slot, PyCodeObject *co,
+                      PyObject *globals)
 {
     visited_frame_t v;
     PyFrameObject *f;
-    PyObject *t, *e, *tb;
-    if (!innermost_visited(&v, NULL) || v.code != (PyObject *)co)
+    if (!(slot_visited(slot, &v) && v.code == (PyObject *)co) &&
+        !(innermost_visited(&v, NULL) && v.code == (PyObject *)co))
         return psyco_build_pyframe(co, globals, NULL);
+#if ALL_CHECKS
+    {
+        /* the same frame as the walk from the thread's newest gives */
+        visited_frame_t walked;
+        bool found = slot_visited(slot, &walked) &&
+                     walked.code == (PyObject *)co &&
+                     innermost_visited(&walked, NULL);
+        extra_assert(!found ||
+                     (walked.rec == v.rec && walked.level == v.level &&
+                      walked.base == v.base && walked.run == v.run &&
+                      walked.frame == v.frame));
+        (void)found;
+    }
+#endif
     if ((f = exception_snapshot(ts, &v)) != NULL) {
         Py_INCREF(f);
         return f;
     }
-    PyErr_Fetch(&t, &e, &tb);
+    v.globals = globals;
     f = emulate_new(&v);
-    PyErr_Clear();
-    PyErr_Restore(t, e, tb);
     return f != NULL ? f : psyco_build_pyframe(co, globals, NULL);
 }
 
@@ -3547,6 +3593,7 @@ static PyFrameObject *
 emulate_new(const visited_frame_t *v)
 {
     PyCodeObject *co = (PyCodeObject *)v->code;
+    PyFunctionObject *func;
     PyFrameObject *result;
     extra_assert(co != NULL);
     if (v->frame != NULL) {
@@ -3559,9 +3606,14 @@ emulate_new(const visited_frame_t *v)
             return o;
         }
     }
-    result = psyco_build_pyframe(
-        co, visited_globals(v),
-        v->frame != NULL ? le_frame_function(v->frame) : visited_function(v));
+    func =
+        v->frame != NULL ? le_frame_function(v->frame) : visited_function(v);
+    /* a function's globals are its frame's: none read from the record */
+    result = psyco_build_pyframe(co,
+                                 func != NULL && v->globals == NULL
+                                     ? func->func_globals
+                                     : visited_globals(v),
+                                 func);
     if (result == NULL)
         OUT_OF_MEMORY();
     le_frame_set_lasti(le_frame_of(result), le_lasti_of(v->lasti));

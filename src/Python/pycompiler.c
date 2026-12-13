@@ -1098,15 +1098,19 @@ set_frame_place(PyFrameObject *f, int lasti, int lineno)
     f->f_lineno = LE_HAS_LINENO_WHEN_SET ? 0 : lineno;
 }
 
+/* where the return address of the call into this C function is: the call
+   compiled code made, at a traceback entry, whose frame the entry is for */
+#define LE_CALL_SLOT() ((char **)__builtin_frame_address(0) + 1)
+
 /* A traceback entry's frame: a generator's or coroutine's body's own
    (frames.c:psyco_innermost_frame), else a snapshot made now, holding the
    frame's function where LeJIT knows it, with no locals of its own, whose
    f_back is the entry's over it (psyco_frame_link_callee). */
 static PyFrameObject *
-cimpl_new_frame(PyThreadState *tstate, PyCodeObject *code, PyObject *globals,
-                int lasti, int lineno)
+cimpl_new_frame(PyThreadState *tstate, char **slot, PyCodeObject *code,
+                PyObject *globals, int lasti, int lineno)
 {
-    PyFrameObject *result = psyco_traceback_frame(tstate, code, globals);
+    PyFrameObject *result = psyco_traceback_frame(tstate, slot, code, globals);
     if (result != NULL)
         set_frame_place(result, lasti, lineno);
     return result;
@@ -1117,7 +1121,8 @@ cimpl_rt_traceback(PyCodeObject *code, PyObject *globals, int lasti,
                    int lineno)
 {
     PyThreadState *tstate = PyThreadState_GET();
-    PyFrameObject *f = cimpl_new_frame(tstate, code, globals, lasti, lineno);
+    PyFrameObject *f =
+        cimpl_new_frame(tstate, LE_CALL_SLOT(), code, globals, lasti, lineno);
     /* an out-of-memory error just replaces the current exception */
     if (f != NULL) {
         /* the exception came out of the frame of the last entry: if that is an
@@ -1141,7 +1146,8 @@ cimpl_vt_traceback(PyCodeObject *code, PyObject *globals, int lasti,
     PyObject *oldtb;
     PyObject *newtb;
     PyThreadState *tstate = PyThreadState_GET();
-    PyFrameObject *f = cimpl_new_frame(tstate, code, globals, lasti, lineno);
+    PyFrameObject *f =
+        cimpl_new_frame(tstate, LE_CALL_SLOT(), code, globals, lasti, lineno);
     if (f == NULL)
         return NULL;
     if (LE_FAIL(LE_FAIL_TRACEBACK)) {
