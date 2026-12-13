@@ -3530,7 +3530,8 @@ psyco_innermost_function(PyCodeObject *co)
    owned by nothing, with f_back for the caller to link (visit_link_frame,
    caller_at). Its locals are read from the frame's record when asked, while
    the frame runs (view_sync): it keeps a note of the frame it stands for,
-   which a read or write through it finds (running_level). New reference. */
+   which a read or write through it finds (running_level). New reference, or
+   NULL with an exception. */
 static PyFrameObject *
 emulate_frame(const visited_frame_t *v)
 {
@@ -3551,7 +3552,7 @@ emulate_frame(const visited_frame_t *v)
         co, visited_globals(v),
         v->frame != NULL ? le_frame_function(v->frame) : visited_function(v));
     if (result == NULL)
-        OUT_OF_MEMORY();
+        return NULL;
     le_frame_set_lasti(le_frame_of(result), le_lasti_of(v->lasti));
     if (co->co_stacksize >= NOTE_WORDS) {
         le_pyframe_stack(result)[NOTE_KIND] = LOCALS_NOTE;
@@ -3737,7 +3738,8 @@ visit_link_frame(const visited_frame_t *v, void *data)
     if (l->top != NULL && l->undo == NULL && v->code != NULL &&
         is_body_code((PyCodeObject *)v->code) && kept_live(l->prev))
         return Py_None;
-    f = emulate_frame(v);
+    if ((f = emulate_frame(v)) == NULL)
+        return Py_None; /* stop, with the exception */
     if (l->undo != NULL && v->code != NULL && visited_real(v, f) &&
         v->lasti >= 0 &&
         (t = Py_BuildValue("Oi", f, le_frame_lasti(le_frame_of(f)))) != NULL) {
@@ -4973,8 +4975,11 @@ frames_linked(linked_t *l, int how)
     l->undo = NULL;
     PyErr_Fetch(&t, &v, &tb);
     capi_finding++;
-    if (!(how & LINK_ALL))
+    if (!(how & LINK_ALL)) {
         l->top = (PyFrameObject *)pvisitframes(visit_innermost, NULL);
+        if (l->top == (PyFrameObject *)Py_None)
+            l->top = NULL;
+    }
     else if ((l->undo = PyList_New(0)) != NULL)
         l->top = linked_frame(0, l->undo, false);
     if (l->top != NULL && (how & LINK_COPY_ROOT) && runs_compiled(l->top))
@@ -6269,8 +6274,9 @@ capi_compiled_innermost(PyThreadState *ts)
 static PyObject *
 visit_innermost(const visited_frame_t *v, void *unused)
 {
+    PyFrameObject *f = emulate_frame(v);
     (void)unused;
-    return (PyObject *)emulate_frame(v);
+    return f != NULL ? (PyObject *)f : Py_None; /* stop, with the exception */
 }
 
 /* the innermost frame Python sees, a new reference or NULL, linked by
@@ -6671,7 +6677,8 @@ capi_err_writeunraisablemsg(const char *err_msg, PyObject *obj)
     linked_t l = {NULL, NULL, NULL};
     bool compiled = capi_warn_begin(&l);
     err_writeunraisablemsg_cpython(err_msg, obj);
-    r = capi_warn_end(&l, compiled, r);
+    if (capi_warn_end(&l, compiled, 0) < 0)
+        PyErr_Clear(); /* it has no caller to raise in */
 }
 #endif
 
@@ -8536,11 +8543,23 @@ handoff_returned(long *sp, long *saved, long k)
                                rec->frame[l->level].blocks[3 * i + 2]);
 #endif
         if (!resume_fill(st, handoff_lasti(rec, l->level), l->nstack)) {
-            if (d == 0) {
-                result = NULL;
+            /* out of memory, 'st' freed: the level out raises MemoryError
+               from its call, or the frame does, as from its own call */
+            handoff_levels_free(lv + j + 1, d - j - 1);
+            if (raised && j < d)
+                for (i = 0; i < 3; i++) Py_XDECREF(exc[i]);
+            PyErr_Clear();
+            PyErr_NoMemory();
+            result = NULL;
+            if (j == 0)
                 goto returned;
+            d = j - 1;
+            if (d >= from) {
+                lv[d].st->throwflag = 1;
+                PyErr_Fetch(&lv[d].st->exc[0], &lv[d].st->exc[1],
+                            &lv[d].st->exc[2]);
             }
-            OUT_OF_MEMORY();
+            break;
         }
 #if LE_HAS_FRAME_INSTR_PTR
         if (j < d) {
