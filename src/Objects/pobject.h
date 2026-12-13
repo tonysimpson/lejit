@@ -607,6 +607,18 @@ PsycoInstance_MakeCompact(PsycoObject *po, vinfo_array_t *a);
 EXTERNFN int
 PsycoInstance_MakeCompactBut(PsycoObject *po, vinfo_array_t *a,
                              vinfo_t *const *spared, int nspared);
+/* Before a call that may run Python: what 'a' holds, at any depth, its
+   virtual instances and shaped dicts left as they are: LE_CROSSING_COMPACT
+   if a compact instance, which the frame checks after the call
+   (PsycoInstance_AfterCall), and LE_CROSSING_VIRTUAL if a virtual instance
+   or shaped dict. A frame read gets those from the call's record
+   (Python/frames.c:le_record_value), a shared one from the innermost frame
+   holding it (le_shared_elsewhere), and anything that needs them real
+   hands the frames holding them to ceval (psyco_frames_compact_real). */
+#define LE_CROSSING_COMPACT 1
+#define LE_CROSSING_VIRTUAL 2
+EXTERNFN int
+PsycoInstance_Crossing(PsycoObject *po, vinfo_array_t *a);
 /* Virtual instances passed into a compiled call that isn't inlined, as
    their fields and an identity word (pobject.c:iINST_WORD); shaped dicts
    too, as their values and a word (pdictobject.c:iDICT_WORD), which
@@ -631,6 +643,9 @@ PsycoInstance_MakeCompactBut(PsycoObject *po, vinfo_array_t *a,
    on an error. */
 EXTERNFN bool
 PsycoInstance_IsShared(vinfo_t *v);
+/* the address of shared v's identity word, or NULL for one not shared */
+EXTERNFN vinfo_t *
+PsycoInstance_SharedWord(vinfo_t *v);
 EXTERNFN bool
 PsycoInstance_Shareable(vinfo_t *v);
 EXTERNFN void

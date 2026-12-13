@@ -1205,6 +1205,13 @@ shared_word(vinfo_t *v)
     return v->array->items[shared_parts(v, &first)];
 }
 
+DEFINEFN
+vinfo_t *
+PsycoInstance_SharedWord(vinfo_t *v)
+{
+    return PsycoInstance_IsShared(v) ? shared_word(v) : NULL;
+}
+
 /* how many fields shared v has */
 static int
 shared_nfields(vinfo_t *v)
@@ -4508,9 +4515,11 @@ DEFINEVAR bool psyco_record_homes = false;
    ceval, which goes on with that object; a home made real before is
    given as it is. Otherwise the frame goes on compiled and fills its home
    itself, so the reader is given a copy. A shared one (iINST_WORD) is its
-   word's block where it has one, made real; else, while the frame is
-   handed to ceval, it is made in a new block its word takes, as a home
-   is, so every frame of the call goes on with that object. */
+   word's block where it has one, made real; else it is built from the
+   innermost frame that holds it, which has every write made into it
+   (Python/frames.c:le_shared_elsewhere), and, while the frame is handed
+   to ceval, made in a new block its word takes, as a home is, so every
+   frame of the call goes on with that object. */
 static PyObject *
 direct_compute_instance(vinfo_t *v, char *data)
 {
@@ -4522,6 +4531,8 @@ direct_compute_instance(vinfo_t *v, char *data)
         le_compact_t **w = (le_compact_t **)direct_read_vinfo(word, data);
         if (*w != NULL)
             return le_compact_real(*w);
+        if (le_shared_elsewhere(w, v, data, &obj))
+            return obj;
         if (psyco_record_homes) {
             unsigned char kinds[INST_ROOM];
             le_layout_t *empty;
@@ -5171,18 +5182,32 @@ static vinfo_t *
 block_value(PsycoObject *po, vinfo_t *block, vinfo_t *lender, bool taken);
 
 /* Shared virtual instance v, after the call, the block a frame of the
-   call made through its word at stack depth 'word', with the word's
-   count: compact, its layout and class read from the block's head, so
-   that a slot access in a later instruction promotes the layout, and an
-   instance dropped after the call costs no more than its block's count;
-   in this instruction one that needs its layout is made real instead
-   (iCOMPACT_TAKEN). Real where C code made the block real. Its class
-   is the one it had, as word_real's. False on an error. */
+   call made through its word: compact, its layout and class read from
+   the block's head, so that a slot access in a later instruction promotes
+   the layout, and an instance dropped after the call costs no more than
+   its block's count; in this instruction one that needs its layout is
+   made real instead (iCOMPACT_TAKEN). Where this frame pushed the word at
+   stack depth 'word', v takes the word's count; where it passed v on
+   ('word' -1), the frame that pushed it keeps that, and v counts the
+   block once more. Real where C code made the block real. Its class is
+   the one it had, as word_real's. False on an error. */
 static bool
 word_compact(PsycoObject *po, vinfo_t *v, int word)
 {
-    vinfo_t *taken = block_value(
-        po, vinfo_new(RunTime_NewStack(word, false, false)), NULL, true);
+    vinfo_t *taken;
+    if (word >= 0)
+        taken = block_value(
+            po, vinfo_new(RunTime_NewStack(word, false, false)), NULL, true);
+    else {
+        /* a count of its own, which block_value takes as the word's */
+        vinfo_t *block =
+            psyco_get_field_offset(po, shared_word(v), COMPACT_word, 0);
+        if (block == NULL)
+            return false;
+        PsycoCompact_Count(po, block);
+        block->source = remove_rtref(block->source);
+        taken = block_value(po, block, NULL, true);
+    }
     PyTypeObject *tp = instance_type(v);
     bool dict = PsycoDict_IsShaped(v);
     int i;
@@ -5814,6 +5839,44 @@ PsycoObject_Is(PsycoObject *po, vinfo_t *a, vinfo_t *b)
     /* a link or None is tested here: each path then knows which it is */
     if (!PsycoCompact_LinkResolve(po, a) || !PsycoCompact_LinkResolve(po, b))
         return CC_ERROR;
+    if (read_raw(b) && !read_raw(a)) {
+        vinfo_t *t = a;
+        a = b;
+        b = t;
+    }
+    /* a constant stored raw is read back raw: compared with the constant,
+       by value too, whether the slot was made compact yet or not */
+    if (read_raw(a) && is_compiletime(b->source) && !psyco_known_NULL(b)) {
+        PyObject *k = (PyObject *)CompileTime_Get(b->source)->value;
+        if (a->source == VirtualTime_New(&psyco_computed_long) &&
+            Py_TYPE(k) == &PyLong_Type) {
+            int overflow;
+            long value = PyLong_AsLongAndOverflow(k, &overflow);
+            if (overflow) {
+                PyErr_Clear();
+                return CC_ALWAYS_FALSE;
+            }
+            return integer_cmp_i(po, a->array->items[iLONG_VALUE], value,
+                                 Py_EQ);
+        }
+        if (a->source == VirtualTime_New(&psyco_computed_float) &&
+            Py_TYPE(k) == &PyFloat_Type) {
+            double d = PyFloat_AS_DOUBLE(k);
+            long bits;
+            vinfo_t *vk;
+            memcpy(&bits, &d, sizeof(bits));
+            vk = vinfo_new(CompileTime_New(bits));
+            r = psyco_generic_call(po, cimpl_same_double,
+                                   CfPure | CfReturnTypeInt | CfNoPython, "dd",
+                                   a->array->items[iFLOAT_OB_FVAL], vk);
+            vinfo_decref(vk, po);
+            if (r == NULL)
+                return CC_ERROR;
+            cc = integer_non_null(po, r);
+            vinfo_decref(r, po);
+            return cc;
+        }
+    }
     if (read_raw(a) && read_raw(b)) {
         if (a->source != b->source)
             return CC_ALWAYS_FALSE;
@@ -5939,6 +6002,35 @@ int
 PsycoInstance_MakeCompact(PsycoObject *po, vinfo_array_t *a)
 {
     return PsycoInstance_MakeCompactBut(po, a, NULL, 0);
+}
+
+/* PsycoInstance_Crossing's walk of 'a': what it holds, in *found */
+static void
+crossing_walk(vinfo_array_t *a, int depth, int *found)
+{
+    int i;
+    for (i = 0; i < a->count; i++) {
+        vinfo_t *v = a->items[i];
+        if (v == NULL)
+            continue;
+        if (PsycoInstance_IsVirtual(v) || PsycoDict_IsShaped(v))
+            *found |= LE_CROSSING_VIRTUAL;
+        if (PsycoInstance_IsCompact(v))
+            *found |= LE_CROSSING_COMPACT;
+        else if (v->array != NullArray && depth < NESTED_WEIGHT_END)
+            crossing_walk(v->array, depth + 1, found);
+    }
+}
+
+DEFINEFN
+int
+PsycoInstance_Crossing(PsycoObject *po, vinfo_array_t *a)
+{
+    int found = 0;
+    crossing_walk(a, 0, &found);
+    if (found)
+        po->pr.instances = 1;
+    return found;
 }
 
 DEFINEFN
@@ -6111,13 +6203,10 @@ PsycoInstance_Take(PsycoObject *po, vinfo_t *v, int word, long saved,
     }
     vinfo_decref(w, po);
     if (runtime_condition_f(po, cc)) {
-        /* a frame of the call made it compact. Where this frame pushed
-           the word, v takes the block with the word's count; else the
-           frame that pushed it holds the count, and v is made real */
-        if (word >= 0)
-            return word_compact(po, v, word);
-        holder_drop(po, v, saved);
-        return word_real(po, v);
+        /* a frame of the call made it compact: v takes the block */
+        if (word < 0)
+            holder_drop(po, v, saved);
+        return word_compact(po, v, word);
     }
     /* the fields the call wrote, as they were when it returned */
     for (s = 0; written != NULL && s < written->array->count; s++) {
