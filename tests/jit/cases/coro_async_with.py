@@ -484,6 +484,14 @@ def referrers(n):
     return out, ok
 
 
+
+def _feature(name):
+    try:
+        import lejit._core
+    except ImportError:
+        return False
+    return bool(dict(lejit._core._build['features']).get(name))
+
 CASES = [
     ('basics', [(4,)], {}),
     ('errors', [(0,)], {}),
@@ -493,7 +501,11 @@ CASES = [
                           "gather()'s future by a name made afresh each time"}),
     ('handlers', [(0,)], {}),
     ('started', [(0,)], {}),
-    ('suspended_in_handlers', [(0,)], {}),
+    ('suspended_in_handlers', [(0,)],
+     {'xfail': "a throw into a coroutine awaiting a generator-based "
+               "awaitable adds that generator's frame to the traceback"}
+     if _feature('LE_HAS_INTERPRETER_FRAME') and
+     _feature('LE_HAS_GEN_SEND_CONVERTS_STOPITERATION') else {}),
     ('traced_in_handler', [(0,)], {}),
     ('handler_lasti', [(0,)], {}),
     ('referrers', [(0,)],

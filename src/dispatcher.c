@@ -1382,14 +1382,15 @@ respawn_guarded(respawn_t *rs, long respawn_value)
     if (sigsetjmp(g.env, 0) != 0)
         psyco_guard_retry(&g); /* the replay starts from the snapshot again */
     r = respawn_compile(rs, respawn_value);
-    if (rs->write_jmp != NULL &&
-        le_jump_target((code_t *)rs->write_jmp) != stub) {
+    if (rs->write_jmp == NULL || le_compiler()->handoff_compile)
+        ; /* the code is the frame's alone */
+    else if (le_jump_target((code_t *)rs->write_jmp) != stub) {
         /* another compile of the respawn, begun while this one ran,
            repointed the jump first: that code stays, and this one's goes */
         psyco_guard_undo();
         r = le_jump_target((code_t *)rs->write_jmp);
     }
-    else if (rs->write_jmp != NULL) {
+    else {
         /* fix the jump to point to the new code */
         le_touch_add((code_t *)rs->write_jmp, r);
         change_cond_jump_target(rs->write_jmp, r);
@@ -1682,12 +1683,17 @@ stub_frame_end(le_call_record_t **was)
     c->stub_frame_word = was;
 }
 
+static void
+handing_off(PsycoObject *po);
+
 DEFINEFN void
 le_stub_frame_made(PsycoObject *po)
 {
     le_call_record_t **word = le_compiler()->stub_frame_word;
     if (word != NULL && *word == NULL)
         *word = psyco_stub_record(po);
+    if (le_compiler()->handoff_compile)
+        handing_off(po);
 }
 
 /* 'value' is RSI as the stub left it: a promotion's run-time value (the
@@ -1715,6 +1721,30 @@ psyco_stub_enter(void *record, long value)
     return stub_fit(stub_enter(record, value));
 }
 
+/* the stub's compile, 'fn' called on 'closure'; compiled again, unlisted,
+   while a hand-off reached the frame meanwhile (handoff_compile) */
+static code_t *
+stub_compile(code_t *(*fn)(void *, long), void *closure, long value)
+{
+    le_compiler_t *cm = le_compiler();
+    le_compiling_t c;
+    code_t *result;
+    PyObject *et = NULL, *ev = NULL, *etb = NULL;
+    le_compile_begin(&c, *(char **)le_thread_state_get()->current_frame);
+    result = fn(closure, value);
+    while (c.handed_off) {
+        if (!cm->handoff_compile)
+            PyErr_Fetch(&et, &ev, &etb);
+        c.handed_off = false;
+        cm->handoff_compile = true;
+        result = fn(closure, value);
+    }
+    if (cm->handoff_compile)
+        PyErr_Restore(et, ev, etb);
+    le_compile_end(&c);
+    return result;
+}
+
 static code_t *
 stub_enter(void *record, long value)
 {
@@ -1729,7 +1759,8 @@ stub_enter(void *record, long value)
         LE_PIECE_ENTER(r->piece == NULL || r->fn == (void *)do_promotion
                            ? r->piece
                            : le_piece_begin(r->piece->x, r->piece));
-        result = r->fn(r + 1, value);
+        result =
+            stub_compile((code_t * (*)(void *, long)) r->fn, r + 1, value);
         LE_PIECE_LEAVE();
         LE_STUB_LEAVE();
         stub_frame_end(was);
@@ -1959,7 +1990,7 @@ respawn_enter(code_t *record)
         le_call_record_t **was = stub_frame_begin();
         LE_STUB_ENTER(o, record);
         LE_PIECE_ENTER(le_piece_begin(o->x, o));
-        result = do_respawn(&rs, 0);
+        result = stub_compile((code_t * (*)(void *, long)) do_respawn, &rs, 0);
         LE_PIECE_LEAVE();
         LE_STUB_LEAVE();
         stub_frame_end(was);
@@ -2098,6 +2129,10 @@ static void
 handing_off(PsycoObject *po)
 {
     po->pr.handing_off = po->pr.inline_depth + 1;
+    /* the event may have been a __class__ assignment: what is left of
+       the instruction reads the classes again (Psyco_TypesStale), and
+       its end forgets them */
+    po->pr.class_unchecked = 1;
 }
 
 /* the flags of a replay to a call (LE_RESPAWN_*) taken up: the respawn
@@ -2365,20 +2400,28 @@ le_return_site_enter(le_return_site_t *site, long k, long *saved)
 {
     char **cf = (char **)le_thread_state_get()->current_frame;
     long value = saved[LE_RETURN_PARTS];
-    int at = le_switch_compile_begin(cf[0]);
-    code_t *r = site_enter(site, k, saved);
-    /* a holder switch reached the frame while its code compiled: the
-       code compiled for it instead, for the value as site_enter left it,
-       an object where it made one */
-    if (le_switch_compile_end(at)) {
+    le_compiling_t c;
+    code_t *r;
+    int flags = 0;
+    le_compile_begin(&c, cf[0]);
+    r = site_enter(site, k, saved);
+    /* a holder switch or a hand-off reached the frame while its code
+       compiled: the code compiled for it instead, for the value as
+       site_enter left it, an object where it made one */
+    if (c.switched || c.handed_off) {
         PyObject *et, *ev, *etb;
         PyErr_Fetch(&et, &ev, &etb);
-        r = psyco_replay_compile(
-            (le_call_record_t *)(site + 1),
-            saved[LE_RETURN_PARTS] != value ? LE_RETURN_MERGED : k,
-            LE_RESPAWN_SWITCH);
+        do {
+            flags |= (c.switched ? LE_RESPAWN_SWITCH : 0) |
+                     (c.handed_off ? LE_RESPAWN_HANDOFF : 0);
+            c.switched = c.handed_off = false;
+            r = psyco_replay_compile(
+                (le_call_record_t *)(site + 1),
+                saved[LE_RETURN_PARTS] != value ? LE_RETURN_MERGED : k, flags);
+        } while (c.switched || c.handed_off);
         PyErr_Restore(et, ev, etb);
     }
+    le_compile_end(&c);
     cf = (char **)le_thread_state_get()->current_frame;
     le_gen_stack_fit(&cf[0], &cf[2 + LE_XMM_SAVE_WORDS + 1],
                      (char **)&saved[2 + LE_RETURN_PARTS]);
@@ -4530,6 +4573,8 @@ do_promotion_internal_body(rt_promotion_t *fs, long key, source_known_t *sk)
 
         /* listed only once compiled; another compile may have listed the
            value meanwhile, and this one's code goes */
+        if (le_compiler()->handoff_compile)
+            return result;
         {
             code_t *listed = promotion_case_code(fs, key);
             if (listed != NULL) {
@@ -4613,6 +4658,8 @@ detected_megamorphic_body(rt_promotion_t *fs, bool interpret)
         le_compiler()->keep_facts = false;
         CLOSE_CODE("megamorphic", start, codeend);
 
+        if (le_compiler()->handoff_compile)
+            return result;
         {
             code_t *listed = promotion_case_code(fs, -1);
             if (listed != NULL) {
@@ -4962,6 +5009,17 @@ do_promotion(rt_promotion_t *fs, long key)
 #if LE_CODESTATS
     psyco_cs_promo_miss(fs->cs_site);
 #endif
+    /* compiled again for a hand-off: as the value's own case, or as the
+       site's megamorphic version where the value has none */
+    if (le_compiler()->handoff_compile)
+        return promotion_case_code(fs, key) == NULL &&
+                       (pflags & PFlagMegamorphic)
+                   ? detected_megamorphic_pyobj_site(
+                         fs, (pflags & PFlagInterpret) != 0)
+                   : do_promotion_internal(fs, key,
+                                           (pflags & PFlagPyObj)
+                                               ? SkFlagFixed | SkFlagPyObj
+                                               : SkFlagFixed);
     if (le_compiler()->piece != NULL && le_compiler()->piece->narmed > 0 &&
         le_case_touch(fs, key) &&
         (result = promotion_case_code(fs, key)) != NULL) {

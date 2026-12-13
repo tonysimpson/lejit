@@ -53,6 +53,10 @@ typedef struct le_gen_top_s {
     size_t size;           /* the stack's size, its pool class */
     le_gen_words_t *owner; /* the words naming it (moved when made real) */
     char *sp;              /* where the paused body's frame ends */
+    /* the body's frame object, once asked for (Python/frames.c:
+       body_frame_kept): owned, kept across its yields until it ends */
+    PyFrameObject *frame;
+    void *unused; /* keeps the top a multiple of 16 bytes */
 } le_gen_top_t;
 #define LE_GEN_TOP(stack) ((le_gen_top_t *)(stack) - 1)
 #define LE_GEN_FRAME_BASE(stack) ((char *)&LE_GEN_TOP(stack)->marker)
@@ -456,6 +460,10 @@ psyco_gen_resume(PsycoObject *po, vinfo_t *vgen, vinfo_t *vsent, int how,
    layout's 'real' op) */
 EXTERNFN PyObject *
 le_gen_make_real(le_compact_t *c);
+/* the same for a block le_gen_create has just made, which nothing else
+   has seen: no compiled frame can hold it, so none is looked for */
+EXTERNFN PyObject *
+le_gen_new_made_real(le_compact_t *c);
 /* the real object of a coroutine's body running as a plain call from its
    await, made when something asks for it (Python/frames.c:coro_realise):
    running, with no stack until the body pauses (le_gen_pause_new); a new

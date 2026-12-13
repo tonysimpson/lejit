@@ -205,9 +205,3 @@ CASES = [
     ('stop_iteration_in_body', [(2,)], {}),
     ('async_generators', [(2,)], {}),
 ]
-
-# accepted differences of snapshot frames (snapshot_frames.py)
-from snapshot_frames import marked, IDENTITY
-CASES = marked(CASES, {
-    'frames': IDENTITY,
-})

@@ -412,6 +412,7 @@ def _feature(name):
 
 _LIST_INIT_SIZES = _feature('LIST_INIT_SIZES')
 _TUPLE_LENGTH_HINT = _feature('TUPLE_LENGTH_HINT')
+_LIST_REVITER_ENDS_KEEPING_LIST = _feature('LIST_REVITER_ENDS_KEEPING_LIST')
 _SUM_COMPENSATED = _feature('SUM_COMPENSATED')
 _SUM_INT_AS_DOUBLE = _feature('SUM_INT_AS_DOUBLE')
 _SUM_COMPLEX = _feature('SUM_COMPLEX_COMPENSATED')
@@ -468,12 +469,31 @@ def _extend(r, x, hint):
             r.append(v)
     elif hint and _hinted(type(x)):
         it = iter(x)
-        _length_hint(x)
+        _hint(x)
         for v in _IterWrapper(it):
             r.append(v)
     else:
         for v in x:
             r.append(v)
+
+
+def _hint(x):
+    """PyObject_LengthHint(x), x _stepped, for what it runs: a reverse
+    iterator's own in Python, a list's reading nothing Python sees."""
+    tp = type(x)
+    if tp is list_reverseiterator:
+        return
+    if tp is reversed_iterator:
+        return _reversed_hint(x)
+    _length_hint(x)
+
+
+def _reversed_hint(x):
+    # PyObject_LengthHint drops the TypeError of a __length_hint__
+    try:
+        x.__length_hint__()
+    except TypeError:
+        pass
 
 
 def _size_first(x):
@@ -960,3 +980,243 @@ def _contains_iter(seq):
     if failed:
         raise TypeError(_CONTAINS_NOT_ITERABLE % type(seq).__name__)
     return _IterWrapper(it)
+
+
+# --- reversed(): the list's reverse iterator for an exact list, reversed's
+# object for a sequence with no __reversed__, the object __reversed__ gives
+# for anything else. The builtin's call may give another type's object, so
+# a function stands for the call and a class for each type's objects. A
+# class a standin's code calls is a default argument: a class read from a
+# global is called by CPython, its object made real.
+
+_reversed = builtins.reversed
+_range = builtins.range
+_LIST_REVERSEITER = type(_reversed([]))
+_REVERSED_LIST = _list.__dict__['__reversed__']
+_NOT_REVERSIBLE = _message('NOT_REVERSIBLE')
+_function = type(_one)
+_type_mro = type.__dict__['__mro__'].__get__
+_type_dict = type.__dict__['__dict__'].__get__
+_type_name = type.__dict__['__name__'].__get__
+_reverse_iter = _core._reverse_iter
+
+
+def _type_lookup(tp, name):
+    """_PyType_Lookup: name in the dict of the first class of tp's MRO
+    that has it, else _NONE."""
+    for c in _type_mro(tp):
+        d = _type_dict(c)
+        if name in d:
+            return d[name]
+    return _NONE
+
+
+def _reverse_ended(it):
+    # listreviter_next and reversed_next: an ended iterator lets go of its
+    # sequence. Its caller raises StopIteration itself, so that where it is
+    # compiled into a for loop the loop just ends.
+    it.index = -1
+    it.seq = None
+
+
+def _list_reverse_ends(i, seq):
+    # listreviter_next: past the first item, or past the end of a list
+    # that got shorter
+    if i < 0:
+        return True
+    return i >= len(seq)
+
+
+def _list_reverse_ended(it, i):
+    # past the first item, where listreviter_next keeps the list, it
+    # changes nothing
+    if i >= 0:
+        return _reverse_ended(it)
+    if _LIST_REVITER_ENDS_KEEPING_LIST:
+        return
+    return _reverse_ended(it)
+
+
+def _reverse_setstate(it, tp, state):
+    # the builtin's __setstate__ on a copy, for its checks and its clamping
+    # of the index to the sequence's length; then the copy's index, which
+    # its __reduce__ leaves out where it is -1 and the iterator has ended
+    copy = _reverse_iter(tp, it.seq, it.index)
+    copy.__setstate__(state)
+    if it.seq is None:
+        return
+    reduced = copy.__reduce__()
+    if len(reduced) < 3:
+        it.index = -1
+        return
+    it.index = reduced[2]
+
+
+@standin(_LIST_REVERSEITER)
+class list_reverseiterator:
+    def __init__(self, seq):
+        self.seq = seq
+        self.index = len(seq) - 1
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        # the list's length read at every step, as it may change
+        i = self.index
+        seq = self.seq
+        if _list_reverse_ends(i, seq):
+            _list_reverse_ended(self, i)
+            raise StopIteration
+        self.index = i - 1
+        return seq[i]
+
+    def __length_hint__(self):
+        seq = self.seq
+        if seq is None:
+            return 0
+        n = self.index + 1
+        if len(seq) < n:
+            return 0
+        return n
+
+    def __setstate__(self, state):
+        _reverse_setstate(self, _LIST_REVERSEITER, state)
+
+    def __real__(self):
+        return _reverse_iter(_LIST_REVERSEITER, self.seq, self.index)
+
+
+@standin(_LIST_REVERSEITER)
+def list_reverseiterator_call(*args, **kwargs):
+    # only reversed() makes one: a call of the type is CPython's error
+    return _builtin(_LIST_REVERSEITER, args, kwargs)
+
+
+def _reversed_item(it, i):
+    # reversed_next: PySequence_GetItem, whose IndexError or StopIteration
+    # ends the iterator, cleared: then _NONE
+    ended = False
+    try:
+        item = it.seq[i]
+    except (IndexError, StopIteration):
+        ended = True
+    if ended:
+        _reverse_ended(it)
+        return _NONE
+    it.index = i - 1
+    return item
+
+
+def _reversed_step(it):
+    # reversed_next: the next item, or _NONE where it has ended
+    i = it.index
+    if i < 0:
+        _reverse_ended(it)
+        return _NONE
+    if it.plain:
+        it.index = i - 1
+        return it.seq[i]
+    return _reversed_item(it, i)
+
+
+@standin(_reversed)
+class reversed_iterator:
+    def __init__(self, seq, n, plain):
+        self.seq = seq
+        self.index = n - 1
+        # an exact tuple, str or bytes: every index below its length holds
+        # an item
+        self.plain = plain
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        item = _reversed_step(self)
+        if item is _NONE:
+            raise StopIteration
+        return item
+
+    def __length_hint__(self):
+        seq = self.seq
+        if seq is None:
+            return 0
+        n = len(seq)
+        if n < self.index + 1:
+            return 0
+        return self.index + 1
+
+    def __setstate__(self, state):
+        _reverse_setstate(self, _reversed, state)
+
+    def __real__(self):
+        return _reverse_iter(_reversed, self.seq, self.index)
+
+
+def _not_reversible(seq):
+    raise TypeError(_NOT_REVERSIBLE % _type_name(type(seq)))
+
+
+def _reversed_of(seq, reversed_iterator=reversed_iterator):
+    """reversed_new_impl for anything but an exact list, tuple, str, bytes or
+    range: the C builtin for an object of a static type, whose slots Python
+    can't read; else as the C does, in Python."""
+    if not _stepped(seq):
+        return _reversed(seq)
+    tp = type(seq)
+    m = _type_lookup(tp, '__reversed__')
+    if m is None:
+        return _not_reversible(seq)
+    if m is _REVERSED_LIST:
+        # a list's subclass: the list's own iterator, which reads the list
+        # past any __len__ or __getitem__ the subclass has
+        return _REVERSED_LIST(seq)
+    if m is not _NONE:
+        if type(m) is _function:
+            return m(seq)
+        get = _type_lookup(type(m), '__get__')
+        if get is not _NONE:
+            m = get(m, seq, tp)
+        return m()
+    # PySequence_Check: not a dict, and a __getitem__ (a class's sq_item)
+    if _dict in _type_mro(tp):
+        return _not_reversible(seq)
+    if _type_lookup(tp, '__getitem__') is _NONE:
+        return _not_reversible(seq)
+    return reversed_iterator(seq, len(seq), False)
+
+
+def _reversed_sequence(seq, type=type, len=len, _tuple=_tuple, _str=_str,
+                       _bytes=_bytes, _range=_range,
+                       reversed_iterator=reversed_iterator):
+    tp = type(seq)
+    if tp is _tuple:
+        return reversed_iterator(seq, len(seq), True)
+    if tp is _str:
+        return reversed_iterator(seq, len(seq), True)
+    if tp is _bytes:
+        return reversed_iterator(seq, len(seq), True)
+    if tp is _range:
+        return seq.__reversed__()
+    return _reversed_of(seq)
+
+
+def _reversed_call(args, kwargs, len=len, type=type, _list=_list,
+                   list_reverseiterator=list_reverseiterator,
+                   _reversed_sequence=_reversed_sequence):
+    # the standin's values as default arguments: each global it read would
+    # be looked up at every call
+    if kwargs:
+        return _builtin(_reversed, args, kwargs)
+    if len(args) != 1:
+        return _builtin(_reversed, args, kwargs)
+    seq = args[0]
+    if type(seq) is _list:
+        return list_reverseiterator(seq)
+    return _reversed_sequence(seq)
+
+
+@standin(builtins.reversed)
+def reversed(*args, **kwargs):
+    return _reversed_call(args, kwargs)

@@ -15,8 +15,10 @@ def work(x):
 
 def compiled(*fns):
     lejit = sys.modules.get('lejit')
+    # a case may import lejit in the plain run too, without starting it;
     # a release build can't say what compiled
-    if lejit is None or not hasattr(lejit._core, '_code_info'):
+    if (lejit is None or not lejit._started or
+            not hasattr(lejit._core, '_code_info')):
         return True
     return all(lejit._core._code_info(f.__code__) == 'compiled'
                for f in fns)

@@ -335,9 +335,3 @@ CASES = [
                'dropped paused, is closed with no trace events, as after a '
                'break in a for loop over it'} if CLOSE_TRACED else {}),
 ]
-
-# accepted differences of snapshot frames (snapshot_frames.py)
-from snapshot_frames import marked, IDENTITY
-CASES = marked(CASES, {
-    'frames': IDENTITY,
-})

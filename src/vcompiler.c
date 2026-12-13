@@ -22,6 +22,7 @@
 #include "vcompiler.h"
 #include "generators.h"
 #include "Python/pycompiler.h"
+#include "Python/frames.h"
 #include "Objects/pobject.h"
 #include "Objects/pboolobject.h"
 #include "Objects/pfloatobject.h"
@@ -1005,7 +1006,10 @@ do_resume_coding(coding_pause_t *cp, long value)
     r = do_resume_coding_body(cp, stub);
     psyco_guard_pop(&g);
     LE_COMPILE_END(LE_ENTER_PAUSE);
-    if (--cp->users == 0 && le_compiler()->stub_piece == NULL)
+    /* kept for the compile again a hand-off asks for */
+    if (--cp->users == 0 && le_compiler()->stub_piece == NULL &&
+        !(le_compiler()->compiling != NULL &&
+          le_compiler()->compiling->handed_off))
         psyco_park_release(&cp->state);
     return psyco_code_moved(r);
 }
@@ -1030,7 +1034,8 @@ do_resume_coding_body(coding_pause_t *cp, code_t *stub)
 
     /* another compile of the pause, begun while this one ran, repointed
        its jump first: that code stays, and this one's goes */
-    if (le_jump_target((code_t *)cp->jump_to_fix) != stub) {
+    if (!le_compiler()->handoff_compile &&
+        le_jump_target((code_t *)cp->jump_to_fix) != stub) {
         psyco_guard_undo();
         return le_jump_target((code_t *)cp->jump_to_fix);
     }
@@ -1039,8 +1044,10 @@ do_resume_coding_body(coding_pause_t *cp, code_t *stub)
        with the stub's piece: the stub is the jump's touch stub, and
        compiles again once the code is freed unused. A stub kept for good
        is never entered again. */
-    le_touch_add((code_t *)cp->jump_to_fix, target);
-    change_cond_jump_target(cp->jump_to_fix, target);
+    if (!le_compiler()->handoff_compile) {
+        le_touch_add((code_t *)cp->jump_to_fix, target);
+        change_cond_jump_target(cp->jump_to_fix, target);
+    }
     return target;
 }
 

@@ -606,6 +606,29 @@ le_layouts(PyObject *self, PyObject *unused)
                    ok) < 0)
         goto error;
 
+    /* the reverse iterators of a tuple of one and of a list */
+    Py_XDECREF(it);
+    it = PyObject_CallFunctionObjArgs((PyObject *)&PyReversed_Type, tuple,
+                                      NULL);
+    if (it == NULL)
+        goto error;
+    ok = Py_TYPE(it) == &PyReversed_Type &&
+         PyReversed_Type.tp_basicsize == sizeof(reverseiterobject) &&
+         ((reverseiterobject *)it)->seq == tuple &&
+         ((reverseiterobject *)it)->index == 0;
+    Py_DECREF(it);
+    it =
+        PyObject_CallFunctionObjArgs((PyObject *)&PyReversed_Type, list, NULL);
+    if (it == NULL)
+        goto error;
+    ok = ok && Py_TYPE(it) == &PyListRevIter_Type &&
+         PyListRevIter_Type.tp_basicsize == sizeof(reverseiterobject) &&
+         ((reverseiterobject *)it)->seq == list &&
+         ((reverseiterobject *)it)->index == -1;
+    if (add_layout(result, "reverseiterobject", PyReversed_Type.tp_basicsize,
+                   ok) < 0)
+        goto error;
+
     /* Objects/funcobject.c's classmethod and staticmethod, of a list */
     cm = PyClassMethod_New(list);
     sm = cm ? PyStaticMethod_New(list) : NULL;
@@ -681,6 +704,8 @@ static PyMethodDef module_methods[] = {
      "The object as code outside compiled code sees it."},
     {"_stepped", le_standin_stepped, METH_O,
      "Whether a consumer standin steps the object in Python."},
+    {"_reverse_iter", le_standin_reverse_iter, METH_VARARGS,
+     "A reverse iterator of a sequence, at an index."},
     {"_frozen", le_standin_frozen, METH_O,
      "A new set only the caller holds, made a frozenset."},
     {"_layouts", le_layouts, METH_NOARGS,
@@ -731,7 +756,10 @@ build_dict(void)
             0 ||
         add_layout(layouts, "PyDictKeysObject", sizeof(le_dictkeys_t), 1) <
             0 ||
-        add_layout(layouts, "classmethod", sizeof(le_wrapped_callable), 1) < 0)
+        add_layout(layouts, "classmethod", sizeof(le_wrapped_callable), 1) <
+            0 ||
+        add_layout(layouts, "reverseiterobject", sizeof(reverseiterobject),
+                   1) < 0)
         goto error;
     if (add_str(d, "source_version", LE_FEATURES_SOURCE_VERSION) < 0 ||
         add_str(d, "build", ALL_CHECKS ? "checked" : "release") < 0 ||

@@ -65,16 +65,32 @@ typedef _PyInterpreterFrame le_frame_t;
    NULL for none), le_frame_word_take the reference it holds (NULL for
    none), leaving none, and le_frame_word_put one it takes (NULL for none)
    where it holds none. Where the words are _PyStackRefs, one may be a
-   reference it doesn't own (tagged), which take makes a new one of. */
+   reference it doesn't own (tagged), which take makes a new one of, or
+   the index ceval's GET_ITER leaves over a sequence (a tagged int), which
+   is no object: LE_FRAME_WORD and take give NULL for it, take leaving
+   none. */
 #if LE_HAS_FRAME_STACKREFS
 #define LE_FRAME_FUNCOBJ(f) PyStackRef_AsPyObjectBorrow((f)->f_funcobj)
-#define LE_FRAME_WORD(f, k) PyStackRef_AsPyObjectBorrow((f)->localsplus[k])
+#if LE_HAS_GET_ITER_INDEX
+#define LE_FRAME_WORD_IS_INDEX(r) PyStackRef_IsTaggedInt(r)
+#else
+#define LE_FRAME_WORD_IS_INDEX(r) 0
+#endif
+static inline PyObject *
+le_frame_word(le_frame_t *f, int k)
+{
+    _PyStackRef r = f->localsplus[k];
+    return LE_FRAME_WORD_IS_INDEX(r) ? NULL : PyStackRef_AsPyObjectBorrow(r);
+}
+#define LE_FRAME_WORD(f, k) le_frame_word((f), (k))
 static inline PyObject *
 le_frame_word_take(le_frame_t *f, int k)
 {
     _PyStackRef r = f->localsplus[k];
     f->localsplus[k] = PyStackRef_NULL;
-    return PyStackRef_IsNull(r) ? NULL : PyStackRef_AsPyObjectSteal(r);
+    return PyStackRef_IsNull(r) || LE_FRAME_WORD_IS_INDEX(r)
+               ? NULL
+               : PyStackRef_AsPyObjectSteal(r);
 }
 static inline void
 le_frame_word_put(le_frame_t *f, int k, PyObject *o)
@@ -175,8 +191,10 @@ le_frame_start(le_frame_t *f)
 }
 /* the frame object Python sees (borrowed), made if it has none:
    PyEval_GetFrame makes the current frame's, so the frame is made current
-   for it on 'ts', the running thread. NULL with no exception set if it
-   can't be made. */
+   for it on 'ts', the running thread. A frame a frame object owns is that
+   object's own, whose frame_obj is NULL: another made for it would be
+   held by nothing that frees it. NULL with no exception set if it can't
+   be made. */
 static inline PyFrameObject *
 le_frame_object_of(PyThreadState *ts, le_frame_t *f)
 {
@@ -184,6 +202,9 @@ le_frame_object_of(PyThreadState *ts, le_frame_t *f)
     PyFrameObject *o;
     if (f->frame_obj != NULL)
         return f->frame_obj;
+    if (f->owner == FRAME_OWNED_BY_FRAME_OBJECT)
+        return (PyFrameObject *)((char *)f -
+                                 offsetof(PyFrameObject, _f_frame_data));
     cur = le_frame_current(ts);
     le_frame_set_current(ts, f);
     o = le_cpython_eval_getframe();
