@@ -676,6 +676,41 @@ def taken_compact(n):
     return out, [k.a for k in kept]
 
 
+# a class called where its __init__ can't be inlined, past the deepest
+# inlined level: the instance stays virtual and crosses __init__ shared
+def deep_make(i):
+    p = P(i, 2)
+    return (p.x, p.y, norm2(p), p)
+
+
+def deep_5(i):
+    return deep_make(i)
+
+
+def deep_4(i):
+    return deep_5(i)
+
+
+def deep_3(i):
+    return deep_4(i)
+
+
+def deep_2(i):
+    return deep_3(i)
+
+
+def deep_1(i):
+    return deep_2(i)
+
+
+def deep_init(n):
+    out = []
+    for i in range(n):
+        x, y, n2, p = deep_1(i)
+        out.append((x, y, n2, p.x, p.y, type(p).__name__))
+    return out
+
+
 CASES = [
     ('read_only', "[(30,)]", {}),
     ('callee_writes', "[(30,)]", {}),
@@ -702,4 +737,5 @@ CASES = [
     ('writes_class_change', "[(10,)]", {}),
     ('writes_tracing', "[(5,)]", {}),
     ('taken_compact', "[(30,)]", {}),
+    ('deep_init', "[(30,)]", {}),
 ]
