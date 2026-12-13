@@ -862,6 +862,7 @@ fpo_unfreeze(FrozenPsycoObject *fpo)
     po->pr.next_instr = fpo->fz_next_instr;
     pyc_data_build(po, psyco_get_merge_points(po->pr.co));
     po->pr.pieces = 1;
+    po->pr.handled = 1;
     po->pr.instances = 1;
     psyco_assert_coherent(po);
     return po;

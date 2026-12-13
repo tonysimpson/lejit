@@ -18,6 +18,7 @@
 #include "../codegen.h"
 #include "../dispatcher.h"
 #include "../mechanisms/recursion.h"
+#include "../Objects/pexcobject.h"
 
 /* the metas of Python/bltinmodule.c's abs, callable, delattr, divmod,
    getattr, hasattr, hash, id, isinstance, issubclass, len, pow and setattr;
@@ -1140,6 +1141,16 @@ ptype_call(PsycoObject *po, vinfo_t *vtype, vinfo_t *varg, vinfo_t *vkw)
             PsycoTuple_Load(varg) == 2 ? PsycoTuple_GET_ITEM(varg, 1) : NULL);
         if (x != VINFO_OK)
             return x;
+    }
+    /* an exception class whose instances may be virtual: made only if
+       something looks at it */
+    if (m != 0 && PyExceptionClass_Check(t) && psyco_knowntobe(vkw, 0) &&
+        PsycoTuple_Load(varg) >= 0) {
+        int plain = PsycoException_Plain(po, (PyTypeObject *)t);
+        if (plain < 0)
+            return NULL;
+        if (plain > 0)
+            return PsycoException_New(po, vtype, varg);
     }
     /* a class known now (a cached global, a class attribute): its code
        already holds it */

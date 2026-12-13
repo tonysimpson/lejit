@@ -2829,6 +2829,13 @@ call_pyfunc(PsycoObject *po, vinfo_t *vfunc, PyCodeObject *co,
         vinfo_t *writes = NULL, *kd = NULL;
         int held = 0, k;
         shi.n = 0;
+        /* the callee may read the thread's handled exception */
+        if (!PsycoException_MakeHandled(po)) {
+            psyco_c_level_leave(po, through_c);
+            array_delete(fncall.inputvinfos, po);
+            vinfo_decref(vbuiltins, po);
+            return NULL;
+        }
         /* the **kwargs dict the binding made virtual goes in virtual, with
            no word, as only the callee holds it; made real for an entry
            past its cap, which takes a state it has a block for */
@@ -3183,6 +3190,9 @@ psyco_call_genexpr(PsycoObject *po, vinfo_t *vgen, vinfo_t *acc)
     /* zeroed: gcc can't see that psyco_fatal_msg doesn't return */
     struct fncall_arg_s fncall = {0};
 
+    /* the body may read the thread's handled exception */
+    if (!PsycoException_MakeHandled(po))
+        return NULL;
     if (genexpr_bind(po, vgen, GENEXPR_DIRECT, acc, &fncall) < 0)
         return NULL;
 
@@ -4183,6 +4193,9 @@ gen_send(PsycoObject *po, vinfo_t *vgen, vinfo_t *varg, PyCFunction send,
 {
     vinfo_t *v;
     int r;
+    /* the body may read the thread's handled exception */
+    if (!PsycoException_MakeHandled(po))
+        return NULL;
     /* the frame's instances stay compact across the step, as across a
        compiled call (psyco_call_pyfunc): the step's call record makes
        them real for a frame read, and the frame checks them after it

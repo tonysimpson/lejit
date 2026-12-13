@@ -42,6 +42,7 @@ initialize_all_files(void)
     psy_rangeobject_init();
     psy_setobject_init();
     psy_sliceobject_init();
+    psy_excobject_init();
     psy_tupleobject_init();
     psy_typeobject_init();
     psy_convert_init();

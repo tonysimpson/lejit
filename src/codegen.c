@@ -234,6 +234,10 @@ generic_call(PsycoObject *po, void *c_function, vinfo_t *vtarget, int flags,
     if (po->pr.pieces && !(flags & CfNoPython) &&
         !PsycoList_ForcePieces(po, NULL))
         return NULL;
+    /* Python may read the thread's handled exception */
+    if (po->pr.handled && !(flags & CfNoPython) &&
+        !PsycoException_MakeHandled(po))
+        return NULL;
 
     for (count = 0; arguments[count]; count++) {
         long arg;

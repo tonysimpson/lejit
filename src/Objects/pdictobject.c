@@ -2,6 +2,7 @@
 #include "../compact.h"
 #include "pmethodobject.h"
 #include "ptupleobject.h"
+#include "pexcobject.h"
 #include "punicodeobject.h"
 /* LE_GC_IS_TRACKED */
 #include "../mechanisms/store_gc.h"
@@ -1401,18 +1402,11 @@ table_wanted(vinfo_t *v)
                              Psyco_KnownType(v) == &PyDict_Type));
 }
 
-/* KeyError(key), as _PyErr_SetKeyError raises it */
-static void
-cimpl_key_error(PyObject *key)
-{
-    _PyErr_SetKeyError(key);
-}
-
+/* KeyError(key), virtual: made only if something looks at it */
 static vinfo_t *
 key_error(PsycoObject *po, vinfo_t *key)
 {
-    psyco_generic_call(po, cimpl_key_error, CfReturnTypeVoid | CfPyErrAlways,
-                       "v", key);
+    PsycoException_RaiseNew(po, PyExc_KeyError, key);
     return NULL;
 }
 
@@ -2600,6 +2594,29 @@ store_found(PyDictObject *mp, PyObject *key, Py_ssize_t ix, PyObject *value)
     return 0;
 }
 
+/* 'missing': a key a subscript didn't find, whose KeyError compiled code
+   raises virtual; a value no dict holds, as nothing else can reach it */
+static PyObject key_missing = {.ob_refcnt = 1, .ob_type = &PyBaseObject_Type};
+
+static PyObject *
+missing(void)
+{
+    Py_INCREF(&key_missing);
+    return &key_missing;
+}
+
+/* d[k] for an exact dict and a key whose hash and compare run no Python
+   (an exact int): the value, or 'missing' */
+static PyObject *
+cimpl_dict_getitem_known(PyObject *mp, PyObject *key)
+{
+    PyObject *value = PyDict_GetItemWithError(mp, key);
+    if (value == NULL)
+        return PyErr_Occurred() ? NULL : missing();
+    Py_INCREF(value);
+    return value;
+}
+
 /* 'record': the get of a fused pair */
 static PyObject *
 cimpl_dictstr_getitem(PyDictObject *mp, PyObject *key, long record)
@@ -2614,10 +2631,8 @@ cimpl_dictstr_getitem(PyDictObject *mp, PyObject *key, long record)
         return dict_subscript_fn((PyObject *)mp, key);
     if (ix == -3)
         return NULL;
-    if (ix < 0) {
-        _PyErr_SetKeyError(key); /* dict_subscript's KeyError */
-        return NULL;
-    }
+    if (ix < 0)
+        return missing(); /* dict_subscript's KeyError, raised virtual */
     if (record)
         remember(mp, key, ix);
     Py_INCREF(value);
@@ -2868,6 +2883,18 @@ unless_needed(PsycoObject *po, vinfo_t *r, long sentinel, bool *need)
     return r;
 }
 
+/* r, a subscript's result, or NULL with the virtual KeyError(key) raised
+   on the branch where it is 'missing' */
+static vinfo_t *
+unless_missing(PsycoObject *po, vinfo_t *r, vinfo_t *key)
+{
+    bool miss;
+    r = unless_needed(po, r, (long)&key_missing, &miss);
+    if (miss)
+        return key_error(po, key);
+    return r;
+}
+
 #define PROBE_FLAGS (CfNoPython | CfNoBlock)
 
 /* each: the probe of k, a view or a case map; NULL (or false) with *need
@@ -2967,9 +2994,11 @@ PsycoDict_StrGetItem(PsycoObject *po, vinfo_t *mp, vinfo_t *key, bool record)
     }
     if (!PsycoUnicode_ForceKey(po, key))
         return NULL;
-    return psyco_generic_call(po, cimpl_dictstr_getitem,
-                              CfCommonNewRefPyObject, "vvl", mp, key,
-                              (long)record);
+    return unless_missing(
+        po,
+        psyco_generic_call(po, cimpl_dictstr_getitem, CfCommonNewRefPyObject,
+                           "vvl", mp, key, (long)record),
+        key);
 }
 
 DEFINEFN
@@ -3053,6 +3082,14 @@ pdict_subscript(PsycoObject *po, vinfo_t *mp, vinfo_t *key)
         if (e == -1 && !compute_vinfo(mp, po))
             return NULL;
     }
+    if (Psyco_KnownType(mp) == &PyDict_Type &&
+        Psyco_KnownType(key) == &PyLong_Type)
+        return unless_missing(
+            po,
+            psyco_generic_call(po, cimpl_dict_getitem_known,
+                               CfCommonNewRefPyObject | CfNoPython, "vv", mp,
+                               key),
+            key);
     if (!PsycoDict_StrKey(mp, key))
         return psyco_generic_call(po, dict_subscript_fn,
                                   CfCommonNewRefPyObject, "vv", mp, key);
